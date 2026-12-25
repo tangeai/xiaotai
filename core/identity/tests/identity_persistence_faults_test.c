@@ -9,8 +9,10 @@
 
 #define SPACE "tirtc_cfg"
 #define FAULT XIAOTAI_ERR_TIMEOUT
-static const char *const keys[] = {"device_id", "secret", "client_id", "endpoint"};
-enum { KEY_COUNT = sizeof(keys) / sizeof(keys[0]), FAIL_COMMIT = KEY_COUNT + 1 };
+/* The entries in the order each operation touches them. */
+static const char *const save_keys[] = {"device_id", "secret", "client_id", "endpoint", "identity_v1"};
+static const char *const erase_keys[] = {"device_id", "secret", "client_id", "endpoint", "identity_v1"};
+enum { KEY_COUNT = sizeof(save_keys) / sizeof(save_keys[0]), FAIL_COMMIT = KEY_COUNT + 1 };
 static const xiaotai_identity_t before = {
     .device_id = "fixture-prior-id", .device_key = "fixture-prior-key", .client_id = "fixture-prior-client",
 };
@@ -68,9 +70,11 @@ static void verify_reloaded(bool erase)
     CHECK(xiaotai_kv_get_str("other", "device_id", text, sizeof(text), WAIT_MS) == XIAOTAI_OK &&
           !strcmp(text, "other-owner"));
     CHECK(xiaotai_kv_get_str(SPACE, "endpoint", text, sizeof(text), WAIT_MS) == XIAOTAI_ERR_NOT_FOUND);
+    size_t size = sizeof(text);
+    CHECK(xiaotai_kv_get(SPACE, "identity_v1", text, &size, WAIT_MS) == XIAOTAI_ERR_NOT_FOUND);
     if (erase) {
         for (size_t i = 0; i < KEY_COUNT; ++i) {
-            CHECK(xiaotai_kv_get_str(SPACE, keys[i], text, sizeof(text), WAIT_MS) == XIAOTAI_ERR_NOT_FOUND);
+            CHECK(xiaotai_kv_get_str(SPACE, erase_keys[i], text, sizeof(text), WAIT_MS) == XIAOTAI_ERR_NOT_FOUND);
         }
         CHECK(test_load(NULL) == XIAOTAI_IDENTITY_ABSENT);
     } else {
@@ -84,10 +88,15 @@ static void verify_reloaded(bool erase)
 static void check_failure(bool erase, unsigned stage)
 {
     test_clear();
-    test_set_str(SPACE, keys[0], before.device_id);
-    test_set_str(SPACE, keys[1], before.device_key);
-    test_set_str(SPACE, keys[2], before.client_id);
-    test_set_str(SPACE, keys[3], "obsolete");
+    test_set_str(SPACE, "device_id", before.device_id);
+    test_set_str(SPACE, "secret", before.device_key);
+    test_set_str(SPACE, "client_id", before.client_id);
+    test_set_str(SPACE, "endpoint", "obsolete");
+    uint8_t record[392] = {1};
+    memcpy(record + 4, before.device_id, 65);
+    memcpy(record + 69, before.device_key, 257);
+    memcpy(record + 326, before.client_id, 65);
+    CHECK(xiaotai_kv_set(SPACE, "identity_v1", record, sizeof(record), WAIT_MS) == XIAOTAI_OK);
     test_set_str(SPACE, "unrelated", "keep");
     test_set_str("other", "device_id", "other-owner");
     CHECK(test_load(NULL) == XIAOTAI_IDENTITY_VALID);
@@ -98,7 +107,7 @@ static void check_failure(bool erase, unsigned stage)
 
     if (stage == 0) xiaotai_kv_host_fail(FAULT);
     else if (stage == FAIL_COMMIT) atomic_store(&fail_next_commit, true);
-    else xiaotai_kv_host_fail_key(keys[stage - 1], FAULT);
+    else xiaotai_kv_host_fail_key((erase ? erase_keys : save_keys)[stage - 1], FAULT);
     completion_t failure = {0};
     CHECK(xiaotai_signal_init(&failure.done) == XIAOTAI_OK);
     submit(erase, &failure);
@@ -193,6 +202,6 @@ int main(int argc, char **argv)
     for (unsigned stage = 0; stage <= FAIL_COMMIT; ++stage) check_failure(argc == 2, stage);
     if (argc == 1) check_admission();
     test_clear();
-    puts("identity: open, four key operations and commit propagate errors and permit retry");
+    puts("identity: open, five key operations and commit propagate errors and permit retry");
     return 0;
 }
