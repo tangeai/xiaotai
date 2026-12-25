@@ -4,6 +4,9 @@
 #include "driver/ledc.h"
 #include "esp_timer.h"
 #include "esp_idf_version.h"
+#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 2, 0)
+#include "esp_private/esp_gpio_reserve.h"
+#endif
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "freertos/task.h"
@@ -248,6 +251,24 @@ static uint32_t resolution(uint32_t hz)
     }
     return best;
 }
+static void pwm_pin_revoke(uint32_t pin)
+{
+#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 2, 0)
+    if (pin < 64)
+        (void)esp_gpio_revoke(UINT64_C(1) << pin);
+#else
+    (void)pin;
+#endif
+}
+static void pwm_pin_reserve(uint32_t pin)
+{
+#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 2, 0)
+    if (pin < 64)
+        (void)esp_gpio_reserve(UINT64_C(1) << pin);
+#else
+    (void)pin;
+#endif
+}
 static int program(xiaotai_pwm_t *d, uint32_t hz, uint32_t duty, uint32_t *ppm)
 {
     uint32_t bits = resolution(hz);
@@ -265,16 +286,42 @@ static int program(xiaotai_pwm_t *d, uint32_t hz, uint32_t duty, uint32_t *ppm)
     int e = ledc_timer_config(&timer);
     if (e)
         return e;
-    ledc_channel_config_t channel = {.speed_mode = SPEED,
-                                     .timer_sel = d->index,
-                                     .channel = d->index,
-                                     .gpio_num = d->pin,
-                                     .duty = ticks == scale ? 0 : ticks};
-    e = ledc_channel_config(&channel);
-    if (!e && (!ticks || ticks == scale))
+    if (!d->hz) {
+        /* Hand over IDF's GPIO reservation from p_open()'s bus_pin_setup() to
+         * LEDC without calling gpio_reset_pin(), keeping the pin actively
+         * driven LOW with zero glitch and avoiding duplicate-reserve warnings. */
+        pwm_pin_revoke(d->pin);
+        ledc_channel_config_t channel = {.speed_mode = SPEED,
+                                         .timer_sel = d->index,
+                                         .channel = d->index,
+                                         .gpio_num = d->pin,
+                                         .duty = ticks == scale ? 0 : ticks};
+        e = ledc_channel_config(&channel);
+        if (e) {
+            pwm_pin_reserve(d->pin);
+            release_timer(d->index);
+            return e;
+        }
+        if (!ticks || ticks == scale)
+            e = ledc_stop(SPEED, d->index, ticks == scale);
+        if (e) {
+#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(6, 1, 0)
+            ledc_channel_config_t del = {.speed_mode = SPEED, .channel = d->index, .deconfigure = true};
+            (void)ledc_channel_config(&del);
+#else
+            pwm_pin_revoke(d->pin);
+#endif
+            release_timer(d->index);
+            (void)bus_pin_setup(d->pin, 1, 0);
+            return e;
+        }
+    } else if (!ticks || ticks == scale) {
         e = ledc_stop(SPEED, d->index, ticks == scale);
-    if (e && !d->hz)
-        release_timer(d->index);
+    } else {
+        e = ledc_set_duty(SPEED, d->index, ticks);
+        if (!e)
+            e = ledc_update_duty(SPEED, d->index);
+    }
     if (!e)
         *ppm = ((uint64_t)ticks * 1000000 + scale / 2) / scale;
     return e;
@@ -305,11 +352,18 @@ int bus_wave_stop(xiaotai_pwm_t *d)
         e = ledc_channel_config(&cfg);
         if (e)
             return e;
+#else
+        pwm_pin_revoke(d->pin);
 #endif
         e = release_timer(d->index);
         if (e)
             return e;
         d->hz = 0;
+    } else {
+        pwm_pin_revoke(d->pin);
     }
-    return bus_pin_setup(d->pin, 1, 0);
+    int e = bus_pin_setup(d->pin, 1, 0);
+    if (!e)
+        pwm_pin_revoke(d->pin);
+    return e;
 }

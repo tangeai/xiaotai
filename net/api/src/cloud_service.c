@@ -53,6 +53,8 @@ static xiaotai_err_t discover(Session *s, char *body, uint32_t ms)
     xiaotai_err_t err =
         xiaotai_discovery_fetch(s->data->url, ms, required, 1, body, XIAOTAI_DISCOVERY_DOCUMENT_MAX,
                                 &s->data->services, &r);
+    if (err == XIAOTAI_ERR_NOT_FOUND)
+        err = XIAOTAI_ERR_INVALID_RESPONSE;
     atomic_store(&s->discovery, err ? DISCOVERY_FAILED : DISCOVERY_READY);
     return err;
 }

@@ -119,8 +119,14 @@ def print_build(
     *,
     out: Path | None = None,
     factory_updater: Path | None = None,
+    release: bool = False,
 ) -> tuple[list[str], Path]:
-    command, cwd = build_command(root, board, variant, product, out=out, factory_updater=factory_updater)
+    if release:
+        command, cwd = build_command(
+            root, board, variant, product, out=out, factory_updater=factory_updater, release=True
+        )
+    else:
+        command, cwd = build_command(root, board, variant, product, out=out, factory_updater=factory_updater)
     variant_data = next(item for item in board.data["variants"] if item["name"] == variant)
     print(f"board: {board.id}")
     print(f"variant: {variant}")
@@ -317,9 +323,21 @@ def main() -> int:
                 _, resolved = gen.validate(root, board.manifest_path, root / override)
                 if resolved["id"] != override.parent.name:
                     raise ManifestError("--product directory must match the product ID")
-            if out_dir is not None or factory_updater is not None:
+            if args.release and getattr(board, "project_dir", None) == board_registry.GENERIC_APP:
+                import build_3_0
+
+                updater_src = factory_updater
+                if updater_src is None:
+                    adjacent = board.manifest_path.with_name("factory") / "c6-updater.img"
+                    if adjacent.is_file():
+                        updater_src = adjacent
+                build_3_0.check_factory_updater_policy(board.data, updater_src, release=True)
+            if out_dir is not None or factory_updater is not None or (
+                args.release and getattr(board, "project_dir", None) == board_registry.GENERIC_APP
+            ):
                 command, cwd = print_build(
-                    root, board, variant, override, out=out_dir, factory_updater=factory_updater
+                    root, board, variant, override, out=out_dir, factory_updater=factory_updater,
+                    release=args.release,
                 )
             else:
                 command, cwd = print_build(root, board, variant, override)

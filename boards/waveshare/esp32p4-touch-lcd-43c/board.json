@@ -38,6 +38,26 @@
     {"name": "boot", "role": "system", "software_readable": false},
     {"name": "reset", "role": "system", "software_readable": false}
   ],
+  "coprocessors": {
+    "c6": {
+      "target": "esp32c6",
+      "module": "ESP32-C6-MINI-1-N4",
+      "flash_bytes": 4194304,
+      "roles": ["wifi"],
+      "transport": {
+        "bus": "sdio",
+        "mode": "streaming",
+        "clock_khz": 40000,
+        "bus_width": 4
+      },
+      "firmware": {
+        "stack": "esp-hosted",
+        "protocol_version": "3.0.7",
+        "app_project": "eh_cp_wifi_sta",
+        "provisioning": "factory-updater"
+      }
+    }
+  },
   "wiring": {
     "p4": {
       "revision_min": 100,
@@ -62,8 +82,7 @@
         "cmd_pin": 19,
         "data_pins": [14, 15, 16, 17],
         "reset_pin": 54,
-        "reset_active_level": "low",
-        "slave_version": "2.13.1"
+        "reset_active_level": "low"
       },
       "dsi": {
         "lanes": 2,
@@ -111,7 +130,7 @@
         "mic_slot": 2,
         "reference_slot": 1
       },
-      "network": {"driver": "hosted", "link_timeout_ms": 10000},
+      "network": {"driver": "hosted", "coprocessor": "c6", "link_timeout_ms": 10000},
       "buttons": [
         {"driver": "button_gpio", "pin": 23, "active_low": true, "pullup": true},
         {"driver": "button_gpio", "pin": 21, "active_low": true, "pullup": true},

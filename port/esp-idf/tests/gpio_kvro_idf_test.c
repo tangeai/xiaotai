@@ -19,6 +19,7 @@
 #include "chip_suite.h"
 #include "driver/gpio.h"
 #include "driver/ledc.h"
+#include "esp_private/esp_gpio_reserve.h"
 #include "esp_timer.h"
 #include "freertos/queue.h"
 #include "freertos/task.h"
@@ -60,7 +61,41 @@ static struct {
     gpio_isr_t isr_fn[64];
     void *isr_arg[64];
     int isr_service_calls;
+    uint64_t reserved_mask;
+    int gpio_reserve_conflicts;
+    int ledc_reserve_conflicts;
+    uint64_t ledc_occupied_mask[8];
+    int ledc_ch_config_calls;
+    int ledc_ch_deconfig_calls;
+    int ledc_set_duty_calls;
+    int ledc_update_duty_calls;
+    int ledc_stop_calls;
+    uint32_t ledc_last_duty[8];
+    uint32_t ledc_last_idle[8];
+    uint32_t ledc_timer_freq[8];
+    esp_err_t next_ledc_ch_err;
+    esp_err_t next_ledc_duty_err;
+    esp_err_t next_ledc_stop_err;
 } s_gpio;
+
+uint64_t esp_gpio_reserve(uint64_t gpio_mask)
+{
+    const uint64_t old = s_gpio.reserved_mask;
+    s_gpio.reserved_mask |= gpio_mask;
+    return old;
+}
+
+uint64_t esp_gpio_revoke(uint64_t gpio_mask)
+{
+    const uint64_t old = s_gpio.reserved_mask;
+    s_gpio.reserved_mask &= ~gpio_mask;
+    return old;
+}
+
+bool esp_gpio_is_reserved(uint64_t gpio_mask)
+{
+    return (s_gpio.reserved_mask & gpio_mask) != 0U;
+}
 
 esp_err_t gpio_config(const gpio_config_t *cfg)
 {
@@ -71,7 +106,13 @@ esp_err_t gpio_config(const gpio_config_t *cfg)
         return rc;
     }
     for (int i = 0; i < 64; ++i) {
-        if (cfg->pin_bit_mask & (UINT64_C(1) << i)) {
+        const uint64_t bit = UINT64_C(1) << i;
+        if (cfg->pin_bit_mask & bit) {
+            if (cfg->mode == GPIO_MODE_OUTPUT || cfg->mode == GPIO_MODE_INPUT_OUTPUT) {
+                if (esp_gpio_reserve(bit) & bit) {
+                    ++s_gpio.gpio_reserve_conflicts;
+                }
+            }
             s_gpio.last_cfg[i] = *cfg;
             ++s_gpio.config_calls[i];
         }
@@ -84,6 +125,7 @@ esp_err_t gpio_reset_pin(gpio_num_t gpio_num)
     assert(gpio_num >= 0 && gpio_num < 64);
     ++s_gpio.reset_calls[gpio_num];
     s_gpio.level[gpio_num] = 0U;
+    (void)esp_gpio_revoke(UINT64_C(1) << gpio_num);
     return ESP_OK;
 }
 
@@ -136,10 +178,81 @@ esp_err_t gpio_isr_handler_remove(gpio_num_t gpio_num)
 }
 
 esp_err_t ledc_timer_pause(ledc_mode_t m, uint32_t t) { (void)m; (void)t; return ESP_OK; }
-esp_err_t ledc_timer_config(const ledc_timer_config_t *c) { (void)c; return ESP_OK; }
-esp_err_t ledc_channel_config(const ledc_channel_config_t *c) { (void)c; return ESP_OK; }
-esp_err_t ledc_stop(ledc_mode_t m, uint32_t ch, uint32_t lvl) { (void)m; (void)ch; (void)lvl; return ESP_OK; }
-uint32_t ledc_get_freq(ledc_mode_t m, uint32_t t) { (void)m; (void)t; return 1000U; }
+esp_err_t ledc_timer_config(const ledc_timer_config_t *c)
+{
+    assert(c != NULL && c->timer_num < 8U);
+    if (c->deconfigure) {
+        s_gpio.ledc_timer_freq[c->timer_num] = 0U;
+    } else {
+        s_gpio.ledc_timer_freq[c->timer_num] = c->freq_hz;
+    }
+    return ESP_OK;
+}
+esp_err_t ledc_channel_config(const ledc_channel_config_t *c)
+{
+    assert(c != NULL && c->channel < 8U);
+    if (c->deconfigure) {
+        ++s_gpio.ledc_ch_deconfig_calls;
+        if (s_gpio.ledc_occupied_mask[c->channel] != 0U) {
+            (void)esp_gpio_revoke(s_gpio.ledc_occupied_mask[c->channel]);
+            s_gpio.ledc_occupied_mask[c->channel] = 0U;
+        }
+        return ESP_OK;
+    }
+    if (s_gpio.next_ledc_ch_err != ESP_OK) {
+        esp_err_t rc = s_gpio.next_ledc_ch_err;
+        s_gpio.next_ledc_ch_err = ESP_OK;
+        return rc;
+    }
+    ++s_gpio.ledc_ch_config_calls;
+    assert(c->gpio_num >= 0 && c->gpio_num < 64);
+    const uint64_t bit = UINT64_C(1) << c->gpio_num;
+    if (esp_gpio_reserve(bit) & bit) {
+        ++s_gpio.ledc_reserve_conflicts;
+    }
+    s_gpio.ledc_occupied_mask[c->channel] |= bit;
+    s_gpio.ledc_last_duty[c->channel] = c->duty;
+    return ESP_OK;
+}
+esp_err_t ledc_set_duty(ledc_mode_t m, uint32_t ch, uint32_t duty)
+{
+    (void)m;
+    assert(ch < 8U);
+    if (s_gpio.next_ledc_duty_err != ESP_OK) {
+        esp_err_t rc = s_gpio.next_ledc_duty_err;
+        s_gpio.next_ledc_duty_err = ESP_OK;
+        return rc;
+    }
+    ++s_gpio.ledc_set_duty_calls;
+    s_gpio.ledc_last_duty[ch] = duty;
+    return ESP_OK;
+}
+esp_err_t ledc_update_duty(ledc_mode_t m, uint32_t ch)
+{
+    (void)m;
+    assert(ch < 8U);
+    ++s_gpio.ledc_update_duty_calls;
+    return ESP_OK;
+}
+esp_err_t ledc_stop(ledc_mode_t m, uint32_t ch, uint32_t lvl)
+{
+    (void)m;
+    assert(ch < 8U);
+    if (s_gpio.next_ledc_stop_err != ESP_OK) {
+        esp_err_t rc = s_gpio.next_ledc_stop_err;
+        s_gpio.next_ledc_stop_err = ESP_OK;
+        return rc;
+    }
+    ++s_gpio.ledc_stop_calls;
+    s_gpio.ledc_last_idle[ch] = lvl;
+    return ESP_OK;
+}
+uint32_t ledc_get_freq(ledc_mode_t m, uint32_t t)
+{
+    (void)m;
+    assert(t < 8U);
+    return s_gpio.ledc_timer_freq[t] ? s_gpio.ledc_timer_freq[t] : 1000U;
+}
 
 int64_t esp_timer_get_time(void) { return xiaotai_time_us(); }
 
@@ -522,6 +635,107 @@ static void test_idf_gpio_pull(void)
     s_gpio.level[12] = 1U;
     assert(pwm->close(ch) == XIAOTAI_OK);
     assert(s_gpio.level[12] == 0U && s_gpio.last_cfg[12].mode == GPIO_MODE_INPUT_OUTPUT);
+    assert(s_gpio.ledc_reserve_conflicts == 0);
+    assert(s_gpio.gpio_reserve_conflicts == 0);
+    assert(!esp_gpio_is_reserved(UINT64_C(1) << 12));
+}
+
+static void test_idf_pwm_gpio_reserve(void)
+{
+    const xiaotai_gpio_ops_t *gpio = (const xiaotai_gpio_ops_t *)xiaotai_chip_query(XIAOTAI_CHIP_GPIO)->ops;
+    const xiaotai_pwm_ops_t *pwm = (const xiaotai_pwm_ops_t *)xiaotai_chip_query(XIAOTAI_CHIP_PWM)->ops;
+    const uint32_t pin = 26U;
+    const uint64_t bit = UINT64_C(1) << pin;
+
+    s_gpio.ledc_reserve_conflicts = 0;
+    s_gpio.gpio_reserve_conflicts = 0;
+    s_gpio.ledc_ch_config_calls = 0;
+    s_gpio.ledc_ch_deconfig_calls = 0;
+    s_gpio.ledc_set_duty_calls = 0;
+    s_gpio.ledc_update_duty_calls = 0;
+    s_gpio.ledc_stop_calls = 0;
+
+    /* 1. ST7701 active-low backlight lifecycle on GPIO 26:
+     *    GPIO HIGH (off) -> close -> PWM open (initial LOW, zero reset glitch)
+     *    -> first set (5 kHz 20%) -> brightness update (50%) -> sleep (100% idle HIGH)
+     *    -> wake (50%) -> freq change (2 kHz 25%) -> close (drives LOW, releases reserve)
+     *    -> re-open GPIO HIGH (off) -> close. Zero GPIO/LEDC reserve conflicts throughout. */
+    xiaotai_gpio_t *bl_gpio = NULL;
+    assert(gpio->open(pin, XIAOTAI_GPIO_OUTPUT, 1U, 100U, &bl_gpio) == XIAOTAI_OK && bl_gpio != NULL);
+    assert(s_gpio.level[pin] == 1U && esp_gpio_is_reserved(bit));
+    assert(gpio->close(bl_gpio) == XIAOTAI_OK);
+    assert(!esp_gpio_is_reserved(bit));
+
+    xiaotai_pwm_t *ch = NULL;
+    uint32_t hz = 0U, ppm = 0U;
+    const int resets_before_open = s_gpio.reset_calls[pin];
+    assert(pwm->open(pin, &ch) == XIAOTAI_OK && ch != NULL);
+    assert(s_gpio.level[pin] == 0U && esp_gpio_is_reserved(bit));
+    assert(s_gpio.reset_calls[pin] == resets_before_open);
+
+    /* First pwm->set configures LEDC channel once without gpio_reset_pin() glitch or conflict. */
+    assert(pwm->set(ch, 5000U, 200000U, &hz, &ppm) == XIAOTAI_OK && hz == 5000U);
+    assert(s_gpio.ledc_ch_config_calls == 1);
+    assert(s_gpio.reset_calls[pin] == resets_before_open);
+    assert(esp_gpio_is_reserved(bit));
+    assert(s_gpio.ledc_reserve_conflicts == 0 && s_gpio.gpio_reserve_conflicts == 0);
+
+    /* Subsequent pwm->set updates duty via ledc_set_duty/ledc_update_duty, never re-calling ledc_channel_config. */
+    assert(pwm->set(ch, 5000U, 500000U, &hz, &ppm) == XIAOTAI_OK && hz == 5000U);
+    assert(s_gpio.ledc_ch_config_calls == 1);
+    assert(s_gpio.ledc_set_duty_calls == 1 && s_gpio.ledc_update_duty_calls == 1);
+    assert(s_gpio.ledc_reserve_conflicts == 0 && s_gpio.gpio_reserve_conflicts == 0);
+
+    /* 100% endpoint (active-low OFF / sleep) stops LEDC with idle HIGH without re-reserving. */
+    assert(pwm->set(ch, 5000U, 1000000U, &hz, &ppm) == XIAOTAI_OK && ppm == 1000000U);
+    assert(s_gpio.ledc_ch_config_calls == 1 && s_gpio.ledc_last_idle[0] == 1U);
+
+    /* Resuming from 100% endpoint and changing frequency also never re-reserves. */
+    assert(pwm->set(ch, 2000U, 250000U, &hz, &ppm) == XIAOTAI_OK && hz == 2000U);
+    assert(s_gpio.ledc_ch_config_calls == 1 && s_gpio.ledc_update_duty_calls == 2);
+
+    /* Rollback on mid-update duty failure preserves previous freq/duty without conflict. */
+    s_gpio.next_ledc_duty_err = ESP_FAIL;
+    assert(pwm->set(ch, 1000U, 750000U, &hz, &ppm) == XIAOTAI_FAIL);
+    assert(s_gpio.ledc_timer_freq[0] == 2000U);
+    assert(s_gpio.ledc_reserve_conflicts == 0 && s_gpio.gpio_reserve_conflicts == 0);
+
+    /* Close stops LEDC, deconfigures channel, drives pin LOW, and releases IDF reserve. */
+    s_gpio.level[pin] = 1U;
+    assert(pwm->close(ch) == XIAOTAI_OK);
+    assert(s_gpio.ledc_ch_deconfig_calls == 1);
+    assert(s_gpio.level[pin] == 0U && s_gpio.last_cfg[pin].mode == GPIO_MODE_INPUT_OUTPUT);
+    assert(!esp_gpio_is_reserved(bit));
+    assert(s_gpio.ledc_reserve_conflicts == 0 && s_gpio.gpio_reserve_conflicts == 0);
+
+    /* Re-opening GPIO on the same pin after pwm->close() has zero conflict. */
+    assert(gpio->open(pin, XIAOTAI_GPIO_OUTPUT, 1U, 100U, &bl_gpio) == XIAOTAI_OK && bl_gpio != NULL);
+    assert(s_gpio.gpio_reserve_conflicts == 0);
+    assert(gpio->close(bl_gpio) == XIAOTAI_OK);
+
+    /* 2. Active-high close/re-open cycle & close-without-set cycle: zero conflicts. */
+    assert(pwm->open(pin, &ch) == XIAOTAI_OK && ch != NULL);
+    assert(pwm->close(ch) == XIAOTAI_OK);
+    assert(s_gpio.level[pin] == 0U && !esp_gpio_is_reserved(bit));
+    assert(s_gpio.gpio_reserve_conflicts == 0 && s_gpio.ledc_reserve_conflicts == 0);
+
+    /* 3. First pwm->set failure inside ledc_channel_config restores GPIO reservation cleanly. */
+    assert(pwm->open(pin, &ch) == XIAOTAI_OK && ch != NULL);
+    s_gpio.next_ledc_ch_err = ESP_FAIL;
+    assert(pwm->set(ch, 5000U, 500000U, &hz, &ppm) == XIAOTAI_FAIL);
+    assert(esp_gpio_is_reserved(bit));
+    assert(pwm->set(ch, 5000U, 500000U, &hz, &ppm) == XIAOTAI_OK);
+    assert(pwm->close(ch) == XIAOTAI_OK);
+    assert(!esp_gpio_is_reserved(bit));
+
+    /* 4. First pwm->set failure inside ledc_stop (0% endpoint) tears down LEDC and restores GPIO reserve. */
+    assert(pwm->open(pin, &ch) == XIAOTAI_OK && ch != NULL);
+    s_gpio.next_ledc_stop_err = ESP_FAIL;
+    assert(pwm->set(ch, 5000U, 0U, &hz, &ppm) == XIAOTAI_FAIL);
+    assert(esp_gpio_is_reserved(bit));
+    assert(pwm->close(ch) == XIAOTAI_OK);
+    assert(!esp_gpio_is_reserved(bit));
+    assert(s_gpio.gpio_reserve_conflicts == 0 && s_gpio.ledc_reserve_conflicts == 0);
 }
 
 typedef struct {
@@ -741,6 +955,7 @@ static void test_idf_kv_ro(void)
 int main(void)
 {
     test_idf_gpio_pull();
+    test_idf_pwm_gpio_reserve();
     test_idf_kv_ro();
     atomic_store(&s_mock_stop, true);
     if (s_irq_thread_started) {

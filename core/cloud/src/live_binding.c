@@ -790,6 +790,42 @@ xiaotai_err_t xiaotai_live_binding_state(xiaotai_ui_binding_t *out)
     return XIAOTAI_OK;
 }
 
+xiaotai_err_t xiaotai_live_binding_mark_unbound(void)
+{
+    ensure_sync();
+    lock();
+    if (!s_bind.configured) {
+        unlock();
+        return XIAOTAI_OK;
+    }
+    if (s_bind.busy || s_bind.close_pending) {
+        unlock();
+        return XIAOTAI_ERR_BUSY;
+    }
+    const xiaotai_live_binding_env_t env = s_bind.env;
+    unlock();
+
+    const xiaotai_err_t id_state = check_absent_identity(&env);
+    if (id_state == XIAOTAI_OK) return XIAOTAI_ERR_INVALID_STATE;
+    if (id_state != XIAOTAI_ERR_NOT_FOUND) return id_state;
+
+    lock();
+    if (!s_bind.configured) {
+        unlock();
+        return XIAOTAI_OK;
+    }
+    if (s_bind.busy || s_bind.close_pending) {
+        unlock();
+        return XIAOTAI_ERR_BUSY;
+    }
+    s_bind.receipt_retryable = false;
+    s_bind.state.state = XIAOTAI_UI_UNBOUND;
+    s_bind.state.delivery = XIAOTAI_UI_DELIVERY_NOT_SENT;
+    wipe_bytes(s_bind.state.code, sizeof(s_bind.state.code));
+    unlock();
+    return XIAOTAI_OK;
+}
+
 xiaotai_err_t xiaotai_live_binding_recover_login(void)
 {
     if (!xiaotai_on_owner()) return XIAOTAI_ERR_INVALID_STATE;
