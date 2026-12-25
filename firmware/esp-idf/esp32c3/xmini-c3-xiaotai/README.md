@@ -18,7 +18,8 @@
 ```sh
 idf.py -C firmware/esp-idf/esp32c3/xmini-c3-xiaotai -B <构建目录> set-target esp32c3
 idf.py -C firmware/esp-idf/esp32c3/xmini-c3-xiaotai -B <构建目录> build
-python3 tools/firmware/app_only_flash.py <构建目录> --project firmware/esp-idf/esp32c3/xmini-c3-xiaotai --port <串口>
+python3 -m esptool --chip esp32c3 -p <串口> --after no-reset read-flash 0x8000 0xc00 board_pt.bin
+python3 tools/firmware/app_only_flash.py <构建目录> --project firmware/esp-idf/esp32c3/xmini-c3-xiaotai --port <串口> --protect-below 0x10000 --after hard-reset --board-partition-table board_pt.bin
 ```
 
 分区表与 2.x 一字不差（`nvs` 0x9000、`phy_init` 0xf000、`factory` 0x10000 到 flash 末尾）；`app_only_flash.py` 只检查、不烧录，核对后打印只写 `factory`（0x10000）的 esptool 命令，`nvs` 里的配网和绑定保留。**不要用 `idf.py flash`**：它会改写引导程序和分区表。

@@ -9,7 +9,8 @@
 板上的 USB 口接芯片的 USB Serial/JTAG，下载和控制台走同一个口。开发烧录只写应用槽 `factory`（0x10000），分区表与 2.x 一致，`nvs` 里的设置、配网和绑定保留：
 
 ```sh
-python3 tools/firmware/app_only_flash.py <构建目录> --project firmware/esp-idf/esp32c3/xmini-c3-xiaotai --port <串口>
+python3 -m esptool --chip esp32c3 -p <串口> --after no-reset read-flash 0x8000 0xc00 board_pt.bin
+python3 tools/firmware/app_only_flash.py <构建目录> --project firmware/esp-idf/esp32c3/xmini-c3-xiaotai --port <串口> --protect-below 0x10000 --after hard-reset --board-partition-table board_pt.bin
 # 打印：python -m esptool --chip esp32c3 -p <串口> ... write-flash 0x10000 <构建目录>/xmini_c3_xiaotai.bin
 ```
 
