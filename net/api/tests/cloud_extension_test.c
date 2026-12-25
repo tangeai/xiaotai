@@ -73,6 +73,7 @@ static const char *response, *expected_id;
 static bool reject_login, check_login;
 static const char *expected_profiles;
 char http_profile[2304];
+static char http_voip_call[2304];
 static const char late_ring[] =
     "{\"channel\":\"wx\",\"type\":\"call_incoming\",\"payload\":{\"wx_from\":\"fixture\","
     "\"wx_user_openid\":\"fallback\",\"wx_room_id\":\"old\",\"peer_id\":\"agent\",\"token\":\"access\"}}";
@@ -101,6 +102,10 @@ static void http(void *ctx, const xiaotai_http_host_request_t *q, xiaotai_http_h
         char json[2304] = {0};
         assert(q->body_size < sizeof json);
         memcpy(json, q->body, q->body_size);
+        if (strstr(q->url, "/voip/device/call")) {
+            strcpy(http_voip_call, json);
+            assert(strstr(json, "\"calling_timeout_sec\":30"));
+        }
         if (strstr(q->url, "/device/profile")) {
             assert(!strstr(json, "\"type\"") && !strstr(json, "\"build_number\":0"));
             strcpy(http_profile, json);
@@ -164,7 +169,7 @@ static void http(void *ctx, const xiaotai_http_host_request_t *q, xiaotai_http_h
 }
 
 static xiaotai_signal_t delivered, stopped, frame;
-static Event events[144 + 3 * 4], last; /* Three additional fatal video sessions. */
+static Event events[144 + 3 * 4 + 16], last; /* Additional video/subscription sessions. */
 static atomic_uint published;
 static unsigned consumed;
 static xiaotai_signal_t dialing, resume, tick;
@@ -213,6 +218,9 @@ static CS(room_signal) room_event;
 static atomic_uint wx_count, wx_emitted, room_count;
 static CS(call_signal) calls[12];
 static atomic_uint signals, commands, keys, sent, received;
+static atomic_uint_fast64_t last_key_gen;
+static atomic_uint last_key_stream;
+static atomic_bool inject_sub_nonkey, inject_sub_video_on, inject_sub_early_video;
 static atomic_bool fatal_send;
 static atomic_int video_error;
 static atomic_bool lose_key, fail_send, hold_send;
@@ -255,9 +263,14 @@ static void extra_event(const xiaotai_event_t *e, void *ctx)
         commands++;
     } else {
         CS(rtc_key_event) k;
-        assert(e->size == sizeof k && commands == 2 && events[published - 1].state == RTC(CONNECTED));
+        assert(e->size == sizeof k && events[published - 1].state == RTC(CONNECTED));
         memcpy(&k, e->data, sizeof k);
-        assert(k.generation == (keys ? 37U : 32U) && k.stream == 9);
+        if (k.generation >= 50U) {
+            atomic_store(&last_key_gen, k.generation);
+            atomic_store(&last_key_stream, k.stream);
+        } else {
+            assert(commands == 2 && k.generation == (keys ? 37U : 32U) && k.stream == 9);
+        }
         keys++;
     }
     xiaotai_signal_give(&changed);
@@ -381,6 +394,15 @@ static unsigned poll_backend(void *self)
         up.on_ended(up.ctx, 7, XIAOTAI_RTC_END_REMOTE, 0);
         xiaotai_signal_give(&dialing);
     }
+    if (atomic_exchange(&inject_sub_nonkey, false)) {
+        up.on_subscription(up.ctx, 7, XIAOTAI_RTC_MEDIA_VIDEO, 11, false, true);
+        up.on_subscription(up.ctx, 7, XIAOTAI_RTC_MEDIA_AUDIO, 10, true, true);
+        up.on_subscription(up.ctx, 7, XIAOTAI_RTC_MEDIA_VIDEO, 11, true, false);
+        xiaotai_signal_give(&dialing);
+    }
+    if (atomic_exchange(&inject_sub_video_on, false)) {
+        up.on_subscription(up.ctx, 7, XIAOTAI_RTC_MEDIA_VIDEO, 11, true, true);
+    }
     if (pin) {
         assert(++spins <= 4 && "owner must block so the producer can unpin");
         if (yielded) {
@@ -494,6 +516,9 @@ static xiaotai_err_t connect_service(void *self, const char *peer, const char *t
     if (broken_batch == 2)
         for (unsigned i = 0; i < 9; ++i)
             up.on_key_request(up.ctx, 7, 9);
+    if (atomic_exchange(&inject_sub_early_video, false)) {
+        up.on_subscription(up.ctx, 7, XIAOTAI_RTC_MEDIA_VIDEO, 11, true, true);
+    }
     if (with_events) {
         uint8_t data[] = {1, 0, 77};
         up.on_command(up.ctx, 99, 1, NULL, 3000);
@@ -1017,6 +1042,10 @@ static void signal_cases(Session *s, const CS(session_options) *opt, const CS(lo
     CS(voip_contact) target = {"app", "model", "openid", "Alice"};
     early_ring = one;
     assert(!CS(voip_call)(s, &target, 2, 42));
+    assert(strstr(http_voip_call, "\"wx_room_type\":\"video\"") &&
+           strstr(http_voip_call, "\"calling_timeout_sec\":30") &&
+           strstr(http_voip_call, "\"wx_caller_camera_status\":0") &&
+           strstr(http_voip_call, "\"wx_listener_camera_status\":0"));
     early_ring = NULL;
     wait_count(&wx_count, 1);
     message(one, false,
@@ -2261,6 +2290,16 @@ void cloud_extension_test(const char *only)
     for (unsigned i = 0; i < 2; ++i) {
         response = i ? "{\"code\":0,\"data\":{}}" : "{\"code\":0,\"data\":{\"call_id\":\"legacy-0\"}}";
         assert(!CS(voip_call)(s, &retry, i, 109 + i));
+        assert(strstr(http_voip_call, "\"calling_timeout_sec\":30"));
+        if (i == 0) {
+            assert(strstr(http_voip_call, "\"wx_room_type\":\"voice\"") &&
+                   strstr(http_voip_call, "\"wx_caller_camera_status\":1") &&
+                   strstr(http_voip_call, "\"wx_listener_camera_status\":1"));
+        } else {
+            assert(strstr(http_voip_call, "\"wx_room_type\":\"video\"") &&
+                   strstr(http_voip_call, "\"wx_caller_camera_status\":0") &&
+                   strstr(http_voip_call, "\"wx_listener_camera_status\":1"));
+        }
         char ring[1984];
         int n = snprintf(ring, sizeof ring, "{\"channel\":\"wx\",\"type\":\"call_incoming\",\"payload\":{"
                          "\"wx_from\":\"fixture\",\"wx_call_id\":\"legacy-%u\",\"wx_room_id\":\"legacy-room-%u\","
@@ -2290,6 +2329,38 @@ void cloud_extension_test(const char *only)
     expected_profiles = NULL;
     const CS(profile_fields) legacy = {.version = "3.0.0", .chip = "model", .board = "board"};
     assert(!CS(profile)(s, &legacy));
+    /* Issue #160: remote peer video subscribe emits RTC_KEY; unsubscribe/local/audio do not. */
+    response = "{\"code\":200,\"data\":{\"peer_id\":\"agent\",\"token\":\"access\",\"role_id\":\"sub\"}}";
+    assert(!CS(ai_access)(s, &current));
+    const unsigned keys_before = keys;
+    expected_id = "rtc-only";
+    assert(!CS(rtc_start)(s, RTC(DIAL), 50));
+    expect(50, RTC(READY));
+    assert(!CS(rtc_connect)(s, 50, current.ref));
+    expect(50, RTC(CONNECTED));
+    inject_sub_nonkey = true;
+    cfg.wake(cfg.wake_ctx);
+    assert(xiaotai_signal_take(&dialing, 3000));
+    assert(!CS(rtc_subscribe_audio)(s, 50, 3, true));
+    assert(keys == keys_before);
+    inject_sub_video_on = true;
+    cfg.wake(cfg.wake_ctx);
+    wait_count(&keys, keys_before + 1);
+    assert(atomic_load(&last_key_gen) == 50U && atomic_load(&last_key_stream) == 11U);
+    finish(s, 50);
+
+    /* Pre-CONNECTED remote video subscribe in same batch as on_connected delivers after CONNECTED. */
+    assert(!CS(ai_access)(s, &current));
+    inject_sub_early_video = true;
+    assert(!CS(rtc_start)(s, RTC(DIAL), 51));
+    expect(51, RTC(READY));
+    assert(!CS(rtc_connect)(s, 51, current.ref));
+    expect(51, RTC(CONNECTED));
+    wait_count(&keys, keys_before + 2);
+    assert(atomic_load(&last_key_gen) == 51U && atomic_load(&last_key_stream) == 11U);
+    finish(s, 51);
+    expected_id = NULL;
+
     voip_lock_check_session = NULL;
     response = NULL;
     assert(!CS(session_destroy)(&s));

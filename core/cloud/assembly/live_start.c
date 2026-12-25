@@ -1244,6 +1244,16 @@ static void on_rtc_command_event(const xiaotai_event_t *event, void *ctx)
     xiaotai_mem_free(ev);
 }
 
+static void on_rtc_key_event(const xiaotai_event_t *event, void *ctx)
+{
+    (void)ctx;
+    if (!event || !event->data || event->size != sizeof(xiaotai_cloud_service_rtc_key_event)) return;
+    xiaotai_cloud_service_rtc_key_event ev;
+    memcpy(&ev, event->data, sizeof(ev));
+    if (ev.generation == 0U) return;
+    (void)xiaotai_media_request_key(ev.generation);
+}
+
 static void on_presence_changed_event(const xiaotai_event_t *event, void *ctx)
 {
     (void)ctx;
@@ -1662,6 +1672,9 @@ static xiaotai_err_t live_module_init(void)
     }
     if (err == XIAOTAI_OK) {
         err = xiaotai_event_subscribe(XIAOTAI_EVENT_CLOUD_SERVICE_RTC_COMMAND, on_rtc_command_event, NULL);
+    }
+    if (err == XIAOTAI_OK) {
+        err = xiaotai_event_subscribe(XIAOTAI_EVENT_CLOUD_SERVICE_RTC_KEY, on_rtc_key_event, NULL);
     }
     if (err != XIAOTAI_OK) {
         XIAOTAI_LOGE(TAG, "live module init failed: %d", (int)err);

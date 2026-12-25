@@ -74,6 +74,11 @@ typedef struct {
     uint16_t size;
 } command_cell_t;
 
+enum {
+    TIRTC_DEFAULT_SEND_BUFFER_BYTES = 100U * 1024U,
+    TIRTC_EXTERNAL_SEND_BUFFER_BYTES = 2U * 1024U * 1024U,
+};
+
 static struct {
     xiaotai_rtc_tirtc_config_t config;
     xiaotai_rtc_upcalls_t upcalls;
@@ -81,6 +86,7 @@ static struct {
     bool polling;
     unsigned run; /* owner only: a STOPPED upcall may release and restart inline */
     bool inited, started, stopping;
+    size_t send_buffer_limit;
     xiaotai_rtc_tirtc_jitter_t jitter;
     int jitter_detail;
     atomic_bool held[XIAOTAI_RTC_TIRTC_VIDEO_SLOTS_MAX];
@@ -619,13 +625,23 @@ static xiaotai_err_t op_start(void *self, const xiaotai_rtc_start_t *options, co
         !options->device_secret[0] || options->links < 1 || options->links > XIAOTAI_RTC_LINKS_MAX)
         return XIAOTAI_ERR_INVALID_ARG;
     if (s.inited) return XIAOTAI_ERR_INVALID_STATE;
-    /* The order of deployed firmware: the connection count before
-     * TiRtcInit(), the entry, the secret and the client id after it. */
+    /* The order of deployed firmware: connection count and send buffer cap
+     * before TiRtcInit(), the entry, the secret and the client id after it. */
     const int links = options->links;
     int code = TiRtcSetOption(TIRTC_OPT_MAX_CONNECTIONS, &links, sizeof links);
     if (code < 0) {
         *detail = code;
         return xiaotai_rtc_tirtc_err(code);
+    }
+    size_t send_limit = TIRTC_DEFAULT_SEND_BUFFER_BYTES;
+    if (xiaotai_mem_has_external()) {
+        const uint32_t max_send = TIRTC_EXTERNAL_SEND_BUFFER_BYTES;
+        code = TiRtcSetOption(TIRTC_OPT_MAX_SEND_BUFFER, &max_send, sizeof max_send);
+        if (code < 0) {
+            *detail = code;
+            return xiaotai_rtc_tirtc_err(code);
+        }
+        send_limit = max_send;
     }
     code = TiRtcInit();
     if (code < 0) {
@@ -659,6 +675,7 @@ static xiaotai_err_t op_start(void *self, const xiaotai_rtc_start_t *options, co
                                             (size_t)XIAOTAI_RTC_TIRTC_COMMAND_QUEUE * XIAOTAI_RTC_TIRTC_COMMAND_MAX);
     atomic_store(&s.admission, GATE_OPEN);
     s.inited = true;
+    s.send_buffer_limit = send_limit;
     s.audio_conn = 0;
     s.started = true;
     code = TiRtcStart(options->device_id, &callbacks);
@@ -667,6 +684,7 @@ static xiaotai_err_t op_start(void *self, const xiaotai_rtc_start_t *options, co
         TiRtcUninit(); /* join producers before dropping unpublished slots and storage */
         s.inited = false;
         s.started = false;
+        s.send_buffer_limit = 0;
         s.upcalls = (xiaotai_rtc_upcalls_t){0};
         xiaotai_mem_free(s.command_bytes);
         s.command_bytes = NULL;
@@ -722,6 +740,7 @@ static void op_uninit(void *self)
     s.inited = false;
     s.started = false;
     s.stopping = false;
+    s.send_buffer_limit = 0;
     s.upcalls = (xiaotai_rtc_upcalls_t){0};
 }
 
@@ -868,8 +887,10 @@ static xiaotai_err_t op_send(void *self, xiaotai_rtc_conn_t conn, const xiaotai_
         else return XIAOTAI_ERR_NOT_SUPPORTED;
         fi.flags = frame->key ? TIRTC_FRAME_FLAG_KEY_FRAME : 0U;
         if (s.audio_conn == conn) {
-            /* Reserve 1/8 of the smallest SDK default (100 KiB) for audio. */
-            const size_t budget = 100U * 1024U * 7U / 8U;
+            /* Reserve 1/8 of the active send buffer limit for audio
+             * (256 KiB of 2 MiB with external RAM, 12.5 KiB of 100 KiB otherwise). */
+            const size_t limit = s.send_buffer_limit ? s.send_buffer_limit : TIRTC_DEFAULT_SEND_BUFFER_BYTES;
+            const size_t budget = (limit / 8U) * 7U;
             const size_t used = TiRtcGetSendBufferUsed((tirtc_conn_t)conn);
             if (used >= budget || size > budget - used) return XIAOTAI_ERR_BUSY;
         }

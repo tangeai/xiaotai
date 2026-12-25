@@ -41,10 +41,16 @@ int TiRtcSetOption(TIRTCOPTION opt, const void *data, uint32_t len)
     log_call(opt == TIRTC_OPT_SERVICE_ENDPOINT ? "opt:endpoint"
              : opt == TIRTC_OPT_DEVICE_SECRET_KEY ? "opt:secret"
              : opt == TIRTC_OPT_MAX_CONNECTIONS   ? "opt:links"
+             : opt == TIRTC_OPT_MAX_SEND_BUFFER   ? "opt:sendbuf"
              : opt == TIRTC_OPT_CLIENT_ID         ? "opt:client"
                                                   : "opt:?");
     if (opt == TIRTC_OPT_DEVICE_SECRET_KEY) fake_tirtc.secret_length = len;
     if (opt == TIRTC_OPT_MAX_CONNECTIONS && len == sizeof(int)) memcpy(&fake_tirtc.links, data, sizeof(int));
+    if (opt == TIRTC_OPT_MAX_SEND_BUFFER) {
+        ++fake_tirtc.max_send_buffer_calls;
+        if (data && len == sizeof(uint32_t)) memcpy(&fake_tirtc.max_send_buffer, data, sizeof(uint32_t));
+        if (fake_tirtc.send_buffer_option_result) return fake_tirtc.send_buffer_option_result;
+    }
     return fake_tirtc.option_result;
 }
 

@@ -12,6 +12,13 @@ endif()
 xiaotai_host_test(core_media_wire SOURCES wire_test.c camera_fixture.c
                   ../../../hal/src/video_encoder.c LINK xiaotai_media xiaotai_hal)
 xiaotai_enable_video_camera(core_media_wire)
+xiaotai_host_test(core_media_h264_downscale SOURCES h264_downscale_test.c
+                  ../../../hal/src/video_encoder.c LINK xiaotai_media xiaotai_hal)
+xiaotai_enable_video_camera(core_media_h264_downscale)
+target_link_options(core_media_h264_downscale PRIVATE "LINKER:--wrap=xiaotai_mem_alloc")
+xiaotai_host_test(core_media_camera_stack SOURCES camera_stack_test.c LINK xiaotai_media xiaotai_hal)
+target_link_options(core_media_camera_stack PRIVATE "LINKER:--wrap=xiaotai_task_create"
+                    "LINKER:--wrap=xiaotai_mem_has_external")
 xiaotai_host_test(core_media_diagnostics SOURCES diagnostics_test.c LINK xiaotai_media xiaotai_hal)
 xiaotai_host_test(core_media_playback_rollback SOURCES playback_rollback_test.c LINK xiaotai_media xiaotai_hal xiaotai_framework)
 xiaotai_host_test(core_media_loopback SOURCES loopback_test.c LINK xiaotai_media xiaotai_hal)
