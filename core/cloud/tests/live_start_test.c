@@ -118,6 +118,8 @@ static _Atomic uintptr_t g_cmd_wiped_ptr;
 static atomic_int g_fail_xiaotai_run_non_owner;
 static atomic_bool g_fail_restart_intent;
 static atomic_uint g_fallback_restart_calls;
+static atomic_uint g_live_online_task_creates;
+static atomic_uint g_live_bind_task_creates;
 static xiaotai_signal_t g_owner_pause_entered;
 static xiaotai_signal_t g_owner_pause_release;
 static xiaotai_signal_t g_install_entered;
@@ -196,6 +198,21 @@ static void prod_http_responder(void *ctx, const xiaotai_http_host_request_t *q,
     r->body = (const uint8_t *)body;
     r->body_size = strlen(body);
     r->status = 200;
+}
+
+xiaotai_err_t __real_xiaotai_task_create(const xiaotai_task_config_t *cfg, xiaotai_task_t *task);
+xiaotai_err_t __wrap_xiaotai_task_create(const xiaotai_task_config_t *cfg, xiaotai_task_t *task)
+{
+    if (cfg && cfg->name) {
+        if (strcmp(cfg->name, "live_online") == 0) {
+            assert(cfg->stack == XIAOTAI_MEM_BULK);
+            atomic_fetch_add(&g_live_online_task_creates, 1U);
+        } else if (strcmp(cfg->name, "live_bind") == 0) {
+            assert(cfg->stack == XIAOTAI_MEM_BULK);
+            atomic_fetch_add(&g_live_bind_task_creates, 1U);
+        }
+    }
+    return __real_xiaotai_task_create(cfg, task);
 }
 
 xiaotai_err_t __real_xiaotai_mqtt_create(const xiaotai_mqtt_config_t *, xiaotai_mqtt_t **);
@@ -2367,6 +2384,8 @@ int main(int argc, char **argv)
     test_b2_2_memo4_rtc_command_wipe();
     test_b2_2_memo6_factory_reset_online_stop_and_queue_exhaust();
     test_b2_2_c2_p1_3_fallback_restart_returns_exits_worker();
+    assert(atomic_load(&g_live_online_task_creates) > 0U);
+    assert(atomic_load(&g_live_bind_task_creates) > 0U);
     printf("cloud_live_start: PASS\n");
     return 0;
 }

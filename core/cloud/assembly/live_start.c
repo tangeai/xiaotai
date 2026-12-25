@@ -1552,7 +1552,7 @@ static void live_module_start(void)
         .entry = live_online_worker,
         .arg = s_cloud_session,
         .stack_bytes = LIVE_START_WORKER_STACK_BYTES,
-        .stack = XIAOTAI_MEM_INTERNAL,
+        .stack = XIAOTAI_MEM_BULK,
         .priority = LIVE_START_WORKER_PRIORITY,
         .core = XIAOTAI_CORE_ANY,
     };

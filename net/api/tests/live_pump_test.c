@@ -110,6 +110,9 @@ static atomic_uint s_last_submit_ts;
 static atomic_bool s_last_submit_key;
 static atomic_bool s_hold_in_submit;
 static atomic_bool s_fail_next_pump_task;
+static atomic_uint s_live_pump_task_creates;
+static atomic_uint s_cloud_rtc_task_creates;
+static atomic_uint s_cloud_renew_task_creates;
 
 static const uint8_t k_h264_idr[] = {0, 0, 1, 7, 1, 0, 0, 1, 8, 1, 0, 0, 1, 5, 0xAA};
 static const uint8_t k_h264_delta[] = {0, 0, 1, 0x41, 0xBB};
@@ -122,9 +125,20 @@ uint32_t __wrap_xiaotai_random(void) { return 0x12345678U; }
 xiaotai_err_t __real_xiaotai_task_create(const xiaotai_task_config_t *config, xiaotai_task_t *task);
 xiaotai_err_t __wrap_xiaotai_task_create(const xiaotai_task_config_t *config, xiaotai_task_t *task)
 {
-    if (config && config->name && strcmp(config->name, "live_pump") == 0 &&
-        atomic_exchange(&s_fail_next_pump_task, false)) {
-        return XIAOTAI_ERR_NO_MEM;
+    if (config && config->name) {
+        if (strcmp(config->name, "live_pump") == 0) {
+            assert(config->stack == XIAOTAI_MEM_BULK);
+            atomic_fetch_add(&s_live_pump_task_creates, 1U);
+            if (atomic_exchange(&s_fail_next_pump_task, false)) {
+                return XIAOTAI_ERR_NO_MEM;
+            }
+        } else if (strcmp(config->name, "cloud_rtc") == 0) {
+            assert(config->stack == XIAOTAI_MEM_BULK);
+            atomic_fetch_add(&s_cloud_rtc_task_creates, 1U);
+        } else if (strcmp(config->name, "cloud_renew") == 0) {
+            assert(config->stack == XIAOTAI_MEM_BULK);
+            atomic_fetch_add(&s_cloud_renew_task_creates, 1U);
+        }
     }
     return __real_xiaotai_task_create(config, task);
 }
@@ -976,6 +990,9 @@ int main(void)
     xiaotai_signal_deinit(&s_owner_check_done);
     xiaotai_signal_deinit(&s_aba_entered);
     xiaotai_signal_deinit(&s_aba_release);
+    assert(atomic_load(&s_live_pump_task_creates) > 0U);
+    assert(atomic_load(&s_cloud_rtc_task_creates) > 0U);
+    assert(atomic_load(&s_cloud_renew_task_creates) > 0U);
     printf("net_live_pump: PASS\n");
     return 0;
 }

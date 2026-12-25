@@ -232,6 +232,7 @@ xiaotai_err_t xiaotai_cloud_service_session_create(const xiaotai_cloud_service_s
                                      .entry = scheduler,
                                      .arg = s,
                                      .stack_bytes = 12288,
+                                     .stack = XIAOTAI_MEM_BULK,
                                      .priority = 4,
                                      .core = XIAOTAI_CORE_ANY};
         e = xiaotai_task_create(&cfg, &s->timer);

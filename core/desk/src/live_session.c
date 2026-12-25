@@ -1502,7 +1502,7 @@ xiaotai_err_t live_sess_enqueue_ai_io(const live_ai_io_op_t *op)
         .entry = ai_io_worker,
         .arg = NULL,
         .stack_bytes = LIVE_AI_IO_STACK_BYTES,
-        .stack = XIAOTAI_MEM_INTERNAL,
+        .stack = XIAOTAI_MEM_BULK,
         .priority = LIVE_AI_IO_PRIORITY,
         .core = XIAOTAI_CORE_ANY,
     };

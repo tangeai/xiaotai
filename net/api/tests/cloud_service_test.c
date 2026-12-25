@@ -48,6 +48,28 @@ static pthread_mutex_t fixture = PTHREAD_MUTEX_INITIALIZER;
 static atomic_bool pause_reject, rejecting;
 static bool synced, stamp, busy;
 static atomic_int renewals, heartbeat, nonce_calls;
+static atomic_uint cloud_renew_creates, bind_guest_creates, room_renew_creates, cloud_rtc_creates;
+
+xiaotai_err_t __real_xiaotai_task_create(const xiaotai_task_config_t *cfg, xiaotai_task_t *task);
+xiaotai_err_t __wrap_xiaotai_task_create(const xiaotai_task_config_t *cfg, xiaotai_task_t *task)
+{
+    if (cfg && cfg->name) {
+        if (!strcmp(cfg->name, "cloud_renew")) {
+            assert(cfg->stack == XIAOTAI_MEM_BULK);
+            atomic_fetch_add(&cloud_renew_creates, 1U);
+        } else if (!strcmp(cfg->name, "bind_guest")) {
+            assert(cfg->stack == XIAOTAI_MEM_BULK);
+            atomic_fetch_add(&bind_guest_creates, 1U);
+        } else if (!strcmp(cfg->name, "room_renew")) {
+            assert(cfg->stack == XIAOTAI_MEM_BULK);
+            atomic_fetch_add(&room_renew_creates, 1U);
+        } else if (!strcmp(cfg->name, "cloud_rtc")) {
+            assert(cfg->stack == XIAOTAI_MEM_BULK);
+            atomic_fetch_add(&cloud_rtc_creates, 1U);
+        }
+    }
+    return __real_xiaotai_task_create(cfg, task);
+}
 uint32_t __wrap_xiaotai_random(void)
 {
     return (uint32_t)++nonce_calls;
@@ -279,6 +301,10 @@ int main(int argc, char **argv)
     for (unsigned i = 0; i < sizeof cases / sizeof cases[0]; i++)
         regression(cases[i]);
     cloud_extension_test(NULL);
+    assert(atomic_load(&cloud_renew_creates) > 0U);
+    assert(atomic_load(&bind_guest_creates) > 0U);
+    assert(atomic_load(&room_renew_creates) > 0U);
+    assert(atomic_load(&cloud_rtc_creates) > 0U);
     return 0;
 }
 
