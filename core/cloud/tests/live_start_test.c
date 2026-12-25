@@ -206,9 +206,11 @@ xiaotai_err_t __wrap_xiaotai_task_create(const xiaotai_task_config_t *cfg, xiaot
     if (cfg && cfg->name) {
         if (strcmp(cfg->name, "live_online") == 0) {
             assert(cfg->stack == XIAOTAI_MEM_BULK);
+            assert(cfg->stack_bytes >= 16384U);
             atomic_fetch_add(&g_live_online_task_creates, 1U);
         } else if (strcmp(cfg->name, "live_bind") == 0) {
             assert(cfg->stack == XIAOTAI_MEM_BULK);
+            assert(cfg->stack_bytes >= 16384U);
             atomic_fetch_add(&g_live_bind_task_creates, 1U);
         }
     }

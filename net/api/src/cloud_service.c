@@ -207,7 +207,7 @@ xiaotai_err_t xiaotai_cloud_service_session_create(const xiaotai_cloud_service_s
         e = field(opts->builtin_url, sizeof opts->builtin_url, false);
     if (e)
         return e;
-    Session *s = xiaotai_mem_calloc(XIAOTAI_MEM_INTERNAL, 1, sizeof *s);
+    Session *s = xiaotai_mem_calloc(XIAOTAI_MEM_BULK, 1, sizeof *s);
     if (!s)
         return XIAOTAI_ERR_NO_MEM;
     atomic_init(&s->discovery, DISCOVERY_NEW);

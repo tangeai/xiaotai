@@ -71,12 +71,28 @@ static void respond(void *ctx, const xiaotai_http_host_request_t *q, xiaotai_htt
     r->status = 200;
 }
 
+static _Thread_local unsigned g_in_port_mqtt_create;
+static atomic_uint g_bulk_large_callocs;
+
+void *__real_xiaotai_mem_calloc(xiaotai_mem_kind_t kind, size_t count, size_t size);
+void *__wrap_xiaotai_mem_calloc(xiaotai_mem_kind_t kind, size_t count, size_t size)
+{
+    const size_t total = count * size;
+    if (g_in_port_mqtt_create == 0U && total >= 512U) {
+        assert(kind == XIAOTAI_MEM_BULK);
+        atomic_fetch_add(&g_bulk_large_callocs, 1U);
+    }
+    return __real_xiaotai_mem_calloc(kind, count, size);
+}
+
 xiaotai_err_t __real_xiaotai_mqtt_create_with_options(const xiaotai_mqtt_config_t *,
                                                       const xiaotai_mqtt_create_options_t *, Client **);
 xiaotai_err_t __wrap_xiaotai_mqtt_create_with_options(const xiaotai_mqtt_config_t *c,
                                                       const xiaotai_mqtt_create_options_t *o, Client **out)
 {
+    ++g_in_port_mqtt_create;
     xiaotai_err_t e = __real_xiaotai_mqtt_create_with_options(c, o, out);
+    --g_in_port_mqtt_create;
     if (!e) {
         atomic_fetch_add(&g_opens, 1U);
         uint8_t qos = 1U;
@@ -135,6 +151,7 @@ xiaotai_err_t __wrap_xiaotai_task_create(const xiaotai_task_config_t *cfg, xiaot
 {
     if (cfg && cfg->name && strcmp(cfg->name, "live_bind") == 0) {
         assert(cfg->stack == XIAOTAI_MEM_BULK);
+        assert(cfg->stack_bytes >= 16384U);
         atomic_fetch_add(&g_live_bind_task_creates, 1U);
     }
     return __real_xiaotai_task_create(cfg, task);
@@ -832,6 +849,7 @@ int main(void)
     test_p0_3_not_sent_receipt_retry_and_close();
     test_c5_2_close_bound_busy_over_1s_never_abandons();
     assert(atomic_load(&g_live_bind_task_creates) > 0U);
+    assert(atomic_load(&g_bulk_large_callocs) > 0U);
     xiaotai_live_binding_reset();
     xiaotai_framework_reset();
     xiaotai_signal_deinit(&g_report_release);

@@ -489,7 +489,7 @@ static xiaotai_err_t ensure_worker_locked(void)
         .name = "live_bind",
         .entry = bind_worker,
         .arg = w,
-        .stack_bytes = 8192U,
+        .stack_bytes = 16384U,
         .stack = XIAOTAI_MEM_BULK,
         .priority = 4U,
         .core = XIAOTAI_CORE_ANY,

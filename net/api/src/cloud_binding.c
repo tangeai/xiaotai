@@ -499,7 +499,7 @@ static xiaotai_err_t launch(Session *s, int64_t end)
         atomic_fetch_sub(&occupied, 1);
         return XIAOTAI_ERR_BUSY;
     }
-    Attempt *a = xiaotai_mem_calloc(XIAOTAI_MEM_INTERNAL, 1, sizeof *a);
+    Attempt *a = xiaotai_mem_calloc(XIAOTAI_MEM_BULK, 1, sizeof *a);
     xiaotai_err_t e = XIAOTAI_ERR_NO_MEM;
     if (!a)
         goto fail;
@@ -709,7 +709,7 @@ xiaotai_err_t xiaotai_cloud_service_bind_report(Session *s, const xiaotai_cloud_
             old->fault == XIAOTAI_CLOUD_SERVICE_BIND_IDENTITY_MISMATCH || !reap(old))
             return cloud_leave(s, EXCLUSIVE, XIAOTAI_ERR_BUSY);
     }
-    Binding *b = xiaotai_mem_calloc(XIAOTAI_MEM_INTERNAL, 1, sizeof *b);
+    Binding *b = xiaotai_mem_calloc(XIAOTAI_MEM_BULK, 1, sizeof *b);
     if (!b)
         return cloud_leave(s, EXCLUSIVE, XIAOTAI_ERR_NO_MEM);
     e = cloud_auth(s, in->identity, in->fingerprint, ms, &b->credentials);

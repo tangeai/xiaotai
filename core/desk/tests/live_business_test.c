@@ -35,6 +35,7 @@ xiaotai_err_t __wrap_xiaotai_task_create(const xiaotai_task_config_t *cfg, xiaot
 {
     if (cfg && cfg->name && strcmp(cfg->name, "live_ai_io") == 0) {
         assert(cfg->stack == XIAOTAI_MEM_BULK);
+        assert(cfg->stack_bytes >= 16384U);
         atomic_fetch_add(&s_live_ai_io_task_creates, 1U);
     }
     return __real_xiaotai_task_create(cfg, task);
