@@ -14,6 +14,7 @@ GPIO = {
     "esp32p4": set(range(55)),
 }
 DRIVERS = {
+    "gpio_expander": {"pca9557"},
     "display": {"ssd1306", "st7789", "st7796", "co5300"},
     "audio": {"es8311"},
     "buttons": {"button_gpio"},
@@ -36,6 +37,7 @@ P4_REVISION_CPU_MHZ = {100: 360, 300: 400, 301: 400}
 SLAVE_VERSION_RE = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+\Z")
 # Required and optional members. Names map to HAL fields, never free-form C.
 FIELDS = {
+    "pca9557": ("address outputs", ""),
     "i2c": ("port sda_pin scl_pin hz pullup", ""),
     "i2s": ("i2s_port mclk_pin bclk_pin ws_pin din_pin dout_pin", "mclk_multiple dma_descriptors dma_frames"),
     "spi": ("spi_host sclk_pin mosi_pin hz", ""),
@@ -51,7 +53,7 @@ FIELDS = {
     "hosted": ("", "link_timeout_ms tx_buffers_on_demand"),
     "ssd1306": ("address", "alternate_address mirror_x mirror_y"),
     "lcd": ("cs_pin dc_pin reset_pin backlight_pin transfer_pixels",
-            "spi_mode bgr invert swap_xy mirror_x mirror_y backlight_active_low backlight_hz "
+            "spi_mode bgr invert swap_xy mirror_x mirror_y backlight_active_low backlight_hz backlight_mode "
             "backlight_timer backlight_channel touch_address touch_reset_pin touch_mirror_x touch_mirror_y touch_swap_xy"),
     "st7701": ("pixel_clock_hz format buffers hbp hsync hfp vbp vsync vfp rotation reset_pin backlight_pin",
                "backlight_hz backlight_active_low"),
@@ -59,7 +61,7 @@ FIELDS = {
                "touch_address touch_hz touch_mirror_x touch_mirror_y touch_swap_xy gap_x switch_only init_commands"),
     "csi": ("sccb_hz sensor_address sensor_id_reg sensor_id fps", "rotation buffers setup"),
     "dvp": ("xclk_pin xclk_hz xclk_timer xclk_channel data_pins vsync_pin href_pin pclk_pin",
-            "sensor_id alternate_sensor_id rotation buffers power_settle_ms"),
+            "sensor_id alternate_sensor_id rotation buffers power_settle_ms power_pin"),
 }
 FLAGS = set("pullup active_low mirror_x mirror_y bgr invert swap_xy touch_mirror_x touch_mirror_y "
             "touch_swap_xy amp_active_low backlight_active_low tx_buffers_on_demand polling switch_only".split())
@@ -284,6 +286,18 @@ def validate(board):
 def validate_drivers(board):
     if board["platform"] == "beken" and board.get("schema_version") == 2:
         return _validate_bk7258(board)
+    validate_contract(board)
+    # The current generator emits literal HAL members. Never emit a virtual
+    # output as a GPIO, silently leave CS floating or prune a consumer.
+    devices = board["wiring"]["devices"]
+    if "gpio_expander" in devices:
+        raise WiringError("/wiring/devices/gpio_expander", "expander assembly not implemented")
+    if "backlight_mode" in devices.get("display", {}):
+        raise WiringError("/wiring/devices/display/backlight_mode", "digital backlight assembly not implemented")
+
+
+def validate_contract(board):
+    """Check electrical declarations only. Production callers must use validate()."""
     path = "/wiring"
 
     def require(condition, message, pointer=None):
@@ -316,8 +330,21 @@ def validate_drivers(board):
         require("aec" not in caps, "no AEC provider in this profile", "/capabilities")
     buses, devices = wiring["buses"], wiring["devices"]
     require(isinstance(devices, dict) and {"audio", "network"} <= devices.keys() <= ALL_DEVICE_ROLES,
-            "expected audio, network and optional display/touch/adc/buttons/camera")
-    addresses = set()
+            "expected audio, network and optional display/touch/adc/buttons/camera/gpio_expander")
+    addresses, lines = set(), set()
+
+    def virtual_output(value, field):
+        require(isinstance(value, dict) and value.get("expander") == "pca9557" and
+                value.keys() <= {"expander", "line", "active_low", "external_pullup"} and
+                type(value.get("active_low")) is bool, "invalid expander reference")
+        require("gpio_expander" in devices, "missing expander")
+        line = value.get("line")
+        require(type(line) is int and 0 <= line < 8, "invalid expander line")
+        require(line not in lines, "duplicate expander line")
+        require(field != "cs_pin" or value["active_low"], "external CS must be active low")
+        require(value.get("external_pullup") is True if line == 0 else "external_pullup" not in value,
+                "external_pullup required only for open-drain P0")
+        lines.add(line)
 
     def pin(value, field):
         require(type(value) is int, field + " must be a GPIO number")
@@ -338,6 +365,11 @@ def validate_drivers(board):
             path = prefix + "/" + key
             if key in FLAGS:
                 require(type(value) is bool, key + " must be boolean")
+            elif key == "power_pin" or (isinstance(value, dict) and
+                                        (kind, key) in (("lcd", "cs_pin"), ("es8311", "amp_pin"))):
+                virtual_output(value, key)
+            elif key == "backlight_mode":
+                require(value == "gpio", "invalid backlight mode")
             elif key == "pin" or key.endswith("_pin"):
                 pin(value, key)
             elif key == "data_pins":
@@ -575,15 +607,32 @@ def validate_drivers(board):
         require(not display.get("touch_swap_xy") or width == height,
                 "cannot transpose rectangular touch", "/wiring/devices/display/touch_swap_xy")
     if display.get("backlight_pin", -1) >= 0:
-        require("backlight_hz" in display, "backlight needs PWM frequency", "/wiring/devices/display/backlight_hz")
+        require("backlight_mode" in display or "backlight_hz" in display,
+                "backlight needs PWM frequency", "/wiring/devices/display/backlight_hz")
     elif panel == "st7701":
         require("backlight_hz" not in display,
                 "st7701 backlight_hz requires connected backlight_pin", "/wiring/devices/display/backlight_hz")
+    if "backlight_mode" in display:
+        require(display["backlight_pin"] >= 0 and "backlight_active_low" in display,
+                "digital backlight needs GPIO and polarity", "/wiring/devices/display/backlight_pin")
+        require(not {"backlight_hz", "backlight_timer", "backlight_channel"} & display.keys(),
+                "digital backlight conflicts with PWM fields", "/wiring/devices/display/backlight_mode")
     require("alternate_address" not in audio or "address" in audio,
             "missing primary codec address", "/wiring/devices/audio/address")
     if "address" not in audio:
         require(24 not in addresses, "default codec address already used", "/wiring/devices/audio/address")
     hooks = wiring.get("hooks", [])
+    if "gpio_expander" in devices:
+        chip = devices["gpio_expander"]
+        path = "/wiring/devices/gpio_expander"
+        require(target == "esp32s3", "no expander profile on target", path + "/driver")
+        require(0x18 <= chip["address"] <= 0x1f, "invalid PCA9557 address", path + "/address")
+        require(buses["i2c"]["hz"] <= 400000, "PCA9557 requires at most 400000 Hz", "/wiring/buses/i2c/hz")
+        require(lines and chip["outputs"] == sum(1 << n for n in lines),
+                "expander outputs must match owned lines", path + "/outputs")
+        require(not hooks, "expander conflicts with hooks", "/wiring/hooks")
+        require(not isinstance(audio["amp_pin"], dict) or "amp_active_low" not in audio,
+                "duplicate amplifier polarity", "/wiring/devices/audio/amp_active_low")
     require(isinstance(hooks, list) and all(h in ("init", "amp", "camera_power") for h in hooks) and
             len(set(hooks)) == len(hooks), "invalid hooks", "/wiring/hooks")
     require("amp" not in hooks or audio["amp_pin"] == -1, "amp hook conflicts with GPIO", "/wiring/devices/audio/amp_pin")
