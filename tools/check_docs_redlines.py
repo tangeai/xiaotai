@@ -7,13 +7,11 @@
   - **/README*.md（含根目录 README*.md）
 
 红线规则：
-  1. INTERNAL_TRACKING：拦截内部研发跟踪清单、复查待办与排期流水账
-     （如“后续验证清单”“#400 复查”“随 #157 移除”“待 #123 完成”等；
-     docs/adr/ 下保留架构决策引用 Issue 的正常语境，仅拦显式复查/验证清单）
-  2. INTERNAL_JARGON：拦截内部协作角色名与阶段代号
-     （如“小钛架构”“架构侧”“Wave 1”等）
-  3. LOCAL_PATH：拦截本机绝对路径（/Users/、/home/、C:\\Users\\、/mnt/<drive>/）
-  4. BROKEN_LINK：核查新增行中的相对 Markdown 链接目标存在，无断链
+  1. INTERNAL_TRACKING：拦截内部研发跟踪清单、复查待办、排期流水账与内部协作等待措辞
+     （如“后续验证清单”“复查清单”“#999 复查”“#999 排期”“随 #999 移除”“待某方拍板/复核/同步”等；
+     docs/adr/ 下保留架构决策引用 Issue 的正常语境，仅拦显式复查/验证清单与内部排期）
+  2. LOCAL_PATH：拦截本机绝对路径（/Users/、/home/、C:\\Users\\、/mnt/<盘符>/）
+  3. BROKEN_LINK：核查新增行中的相对 Markdown 链接目标存在，无断链
 
 纯 Python 3 标准库实现，不依赖外部包。
 """
@@ -32,32 +30,33 @@ import sys
 from urllib.parse import unquote
 
 ROOT = Path(__file__).resolve().parents[1]
+EMPTY_TREE_SHA = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 
 # 规则定义：(规则 ID, 简述, 正则, 是否在 docs/adr/ 下豁免)
 TRACKING_PATTERNS: tuple[tuple[str, str, re.Pattern[str], bool], ...] = (
     (
         "INTERNAL_TRACKING",
-        "公开文档不得写入内部“后续验证清单”",
-        re.compile(r"后续验证清单"),
+        "公开文档不得写入内部“后续验证清单”或“复查清单”",
+        re.compile(r"后续验证清单|复查清单"),
         False,
     ),
     (
         "INTERNAL_TRACKING",
-        "公开文档不得写入内部 PR/Issue 复查待办（如“#400 复查”）",
-        re.compile(r"(?<![A-Za-z0-9_])#\d+\s*复查"),
+        "公开文档不得写入带 Issue/PR 编号的内部复查或排期记录（如“#999 复查”“#999 排期”）",
+        re.compile(r"(?<![A-Za-z0-9_])#\d+\s*(?:复查|排期)"),
         False,
     ),
     (
         "INTERNAL_TRACKING",
-        "公开文档不得写入带 Issue 编号的内部待办清单项（如“- [ ] #400 ...”）",
+        "公开文档不得写入带 Issue 编号的内部待办清单项（如“- [ ] #999 ...”）",
         re.compile(r"^\s*[-*]\s*\[\s*[xX ]?\s*\]\s*#\d+\b"),
         False,
     ),
     (
         "INTERNAL_TRACKING",
-        "公开文档不得写入“随/待/等 #N 移除/迁移/完成”类内部跟踪流水账",
+        "公开文档不得写入“随/待/等 #N 移除/改名/迁移/调整/合入”类内部跟踪流水账",
         re.compile(
-            r"(?:随|待|等|留待)\s*#\d+\s*(?:移除|改名|迁移|删除|完成|合并|合入|验证|清理|落地|处理|收口)"
+            r"(?:随|待|等|留待)\s*#\d+\s*(?:移除|改名|重命名|迁移|删除|调整|完成|合并|合入|验证|清理|落地|处理|收口)"
         ),
         True,
     ),
@@ -67,19 +66,10 @@ TRACKING_PATTERNS: tuple[tuple[str, str, re.Pattern[str], bool], ...] = (
         re.compile(r"内部排期|研发排期|打回记录|返修记录"),
         False,
     ),
-)
-
-JARGON_PATTERNS: tuple[tuple[str, str, re.Pattern[str], bool], ...] = (
     (
-        "INTERNAL_JARGON",
-        "公开文档不得出现内部团队角色名或协作简称",
-        re.compile(r"小钛架构|小钛硬件|小钛应用|小钛产品|小钛测试|架构侧"),
-        False,
-    ),
-    (
-        "INTERNAL_JARGON",
-        "公开文档不得出现内部波次/编排术语（如 Wave N、Orca、chat-scratch）",
-        re.compile(r"\bWave\s*[0-9]+★?|\bOrca\b|\bbot:|chat-scratch"),
+        "INTERNAL_TRACKING",
+        "公开文档不得写入内部协作等待措辞（如“待某方同步/排期/拍板/复核/确认”）",
+        re.compile(r"(?<!\[)待(?!维护方确认)[^，。；！？、\s\[\]]{1,6}(?:同步|排期|拍板|复核|确认)"),
         False,
     ),
 )
@@ -99,7 +89,7 @@ LOCAL_PATH_PATTERNS: tuple[tuple[str, str, re.Pattern[str], bool], ...] = (
     ),
 )
 
-ALL_TEXT_RULES = TRACKING_PATTERNS + JARGON_PATTERNS + LOCAL_PATH_PATTERNS
+ALL_TEXT_RULES = TRACKING_PATTERNS + LOCAL_PATH_PATTERNS
 
 LINK_RE = re.compile(r"!?\[[^\]]*\]\(([^)\s]+)(?:\s+(?:\"[^\"]*\"|'[^']*'))?\)")
 INLINE_CODE_RE = re.compile(r"`[^`]*`")
@@ -132,6 +122,8 @@ class DocFinding:
 
 def normalize(path: str) -> str:
     text = path.replace("\\", "/").strip()
+    if len(text) >= 2 and text[0] == '"' and text[-1] == '"':
+        text = text[1:-1]
     while text.startswith("./"):
         text = text[2:]
     return text.lstrip("/")
@@ -149,7 +141,7 @@ def is_target_doc(path: str) -> bool:
 
 def _git_run(root: Path, *args: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        ["git", "-C", str(root), *args],
+        ["git", "-c", "core.quotepath=false", "-C", str(root), *args],
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -158,18 +150,50 @@ def _git_run(root: Path, *args: str) -> subprocess.CompletedProcess[str]:
     )
 
 
+def _rev_commit(root: Path, ref: str) -> str | None:
+    res = _git_run(root, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}")
+    if res.returncode == 0 and res.stdout.strip():
+        return res.stdout.strip()
+    return None
+
+
 def resolve_auto_base(root: Path) -> str | None:
-    """尝试自动解析基线引用；浅克隆缺失基线时回退到 HEAD（仅查未提交改动）。"""
-    candidates = ["origin/3.0"]
+    """自动解析基线引用，避免 CI 浅克隆退化为空扫，并兼容 0 提交空仓库。
+
+    优先级：
+      1. origin/3.0（若存在且与 HEAD 有共同祖先或本身就是目标分支）
+      2. origin/$GITHUB_BASE_REF 或 $GITHUB_BASE_REF（CI 环境变量指定）
+      3. 若 HEAD 为双亲合并提交（如 GitHub Actions pull_request 默认浅克隆），取 HEAD^1
+      4. 本地 3.0 或 FETCH_HEAD（仅当指向不同于 HEAD 的提交，防止浅克隆空扫）
+      5. HEAD~1（若存在）
+      6. None（仅检查相对 HEAD 或空树的未提交/暂存改动）
+    """
+    head_sha = _rev_commit(root, "HEAD")
+    if head_sha is None:
+        return None
+
+    if _rev_commit(root, "origin/3.0") is not None:
+        return "origin/3.0"
+
     env_base = os.environ.get("GITHUB_BASE_REF", "").strip()
     if env_base:
-        candidates.insert(0, f"origin/{env_base}")
-        candidates.append(env_base)
-    candidates.extend(["FETCH_HEAD", "3.0"])
-    for ref in candidates:
-        res = _git_run(root, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}")
-        if res.returncode == 0:
+        for ref in (f"origin/{env_base}", env_base):
+            sha = _rev_commit(root, ref)
+            if sha is not None and sha != head_sha:
+                return ref
+
+    # GitHub Actions pull_request 浅克隆签出的是双亲合并提交（HEAD^1 为基线，HEAD^2 为 PR 顶端）
+    if _rev_commit(root, "HEAD^2") is not None and _rev_commit(root, "HEAD^1") is not None:
+        return "HEAD^1"
+
+    for ref in ("3.0", "FETCH_HEAD"):
+        sha = _rev_commit(root, ref)
+        if sha is not None and sha != head_sha:
             return ref
+
+    if _rev_commit(root, "HEAD~1") is not None:
+        return "HEAD~1"
+
     return None
 
 
@@ -210,6 +234,8 @@ def _read_doc_content(root: Path, rel_path: str, head_ref: str | None) -> str | 
 
 
 def _target_exists(root: Path, resolved_rel: str, head_ref: str | None) -> bool:
+    if resolved_rel in (".", ""):
+        return True
     if resolved_rel.startswith(".."):
         return False
     if head_ref is None:
@@ -255,41 +281,45 @@ def collect_added_doc_lines(
     base: str | None,
     head_ref: str | None = None,
 ) -> dict[str, list[tuple[int, str]]]:
-    """收集相对 base 的新增文档行。
+    """收集相对 base 的新增文档行（启用 -M 重命名检测，纯 git mv 不误报）。
 
     - 指定 head_ref 时：严格比较 base...head_ref（回退 base..head_ref），不读工作树。
-    - 未指定 head_ref 时：比较 merge-base(base, HEAD) 到当前工作树，并包含未跟踪的新增文档。
+    - 未指定 head_ref 时：比较 merge-base(base, HEAD) 到当前工作树（0 提交空仓库回退空树），
+      并包含未跟踪的新增文档。
     """
     if head_ref is not None:
         if not base:
             raise ValueError("指定 --head 时必须同时提供 --base")
         diff_res = _git_run(
-            root, "diff", "-U0", "--no-renames", f"{base}...{head_ref}", "--", "*.md"
+            root, "diff", "-M", "-U0", f"{base}...{head_ref}", "--", "*.md"
         )
         if diff_res.returncode != 0:
             diff_res = _git_run(
-                root, "diff", "-U0", "--no-renames", f"{base}..{head_ref}", "--", "*.md"
+                root, "diff", "-M", "-U0", f"{base}..{head_ref}", "--", "*.md"
             )
             if diff_res.returncode != 0:
                 raise RuntimeError(diff_res.stderr.strip() or f"git diff {base}..{head_ref} 失败")
         raw_added = parse_added_lines(diff_res.stdout)
         return {p: lines for p, lines in raw_added.items() if is_target_doc(p)}
 
-    # 工作树模式：合并已提交相对基线的改动 + 暂存区 + 工作区改动
-    diff_base = "HEAD"
-    if base:
-        mb = _git_run(root, "merge-base", base, "HEAD")
-        if mb.returncode == 0 and mb.stdout.strip():
-            diff_base = mb.stdout.strip()
-        else:
-            diff_base = base
+    has_head = _rev_commit(root, "HEAD") is not None
+    if not has_head:
+        diff_base = EMPTY_TREE_SHA
+    else:
+        diff_base = "HEAD"
+        if base:
+            mb = _git_run(root, "merge-base", base, "HEAD")
+            if mb.returncode == 0 and mb.stdout.strip():
+                diff_base = mb.stdout.strip()
+            else:
+                diff_base = base
 
-    diff_res = _git_run(root, "diff", "-U0", "--no-renames", diff_base, "--", "*.md")
+    diff_res = _git_run(root, "diff", "-M", "-U0", diff_base, "--", "*.md")
     if diff_res.returncode != 0:
         raise RuntimeError(diff_res.stderr.strip() or f"git diff {diff_base} 失败")
     added = {p: lines for p, lines in parse_added_lines(diff_res.stdout).items() if is_target_doc(p)}
 
-    # 扫描工作树中未跟踪的新增文档文件
+    # 扫描工作树中未跟踪的新增文档文件（含中文路径）
     untracked = _git_run(root, "ls-files", "--others", "--exclude-standard", "--", "*.md")
     if untracked.returncode == 0:
         for rel_path in untracked.stdout.splitlines():
@@ -320,7 +350,7 @@ def scan_added_lines(
         base_dir = posixpath.dirname(rel_path)
 
         for lineno, line in added_by_file[rel_path]:
-            # 1-3: 文本红线规则（同一行同类规则只报首个命中，避免重复刷屏）
+            # 1-2: 文本红线规则（同一行同类规则只报首个命中，避免重复刷屏）
             hit_rules: set[str] = set()
             for rule_id, msg, regex, exempt_adr in ALL_TEXT_RULES:
                 if rule_id in hit_rules:
@@ -340,7 +370,7 @@ def scan_added_lines(
                         )
                     )
 
-            # 4: 相对 Markdown 链接断链核查（跳过代码块与行内代码）
+            # 3: 相对 Markdown 链接断链核查（跳过代码块与行内代码）
             if lineno in fenced_lines:
                 continue
             cleaned = INLINE_CODE_RE.sub("", line)
@@ -389,8 +419,7 @@ def main(argv: list[str] | None = None) -> int:
     root = Path(args.root).resolve()
     base = args.base
     if base is not None:
-        verify = _git_run(root, "rev-parse", "--verify", "--quiet", f"{base}^{{commit}}")
-        if verify.returncode != 0:
+        if _rev_commit(root, base) is None:
             msg = f"无法解析基线引用 {base}，请先执行 git fetch origin 3.0"
             if args.json:
                 print(json.dumps({"ok": False, "error": msg, "findings": []}, ensure_ascii=False))
@@ -414,7 +443,7 @@ def main(argv: list[str] | None = None) -> int:
             json.dumps(
                 {
                     "ok": not findings,
-                    "base": base or "HEAD",
+                    "base": base or ("HEAD" if _rev_commit(root, "HEAD") else "EMPTY_TREE"),
                     "head": args.head or "WORKTREE",
                     "findings": [f.to_dict() for f in findings],
                 },
@@ -426,11 +455,12 @@ def main(argv: list[str] | None = None) -> int:
         for item in findings:
             print(f"  {item.render()}", file=sys.stderr)
         print(
-            "修复建议：公开文档只写“能做什么 / 怎么用 / 怎么开发”，移除内部跟踪清单、排期、内部角色术语与本机路径，并修复断链。",
+            "修复建议：公开文档只写“能做什么 / 怎么用 / 怎么开发”，移除内部跟踪清单、排期、协作等待措辞与本机路径，并修复断链。",
             file=sys.stderr,
         )
     else:
-        scope = f"{base}..{args.head}" if args.head else f"{base or 'HEAD'}..WORKTREE"
+        base_label = base or ("HEAD" if _rev_commit(root, "HEAD") else "EMPTY_TREE")
+        scope = f"{base_label}..{args.head}" if args.head else f"{base_label}..WORKTREE"
         print(f"公开文档红线检查通过（范围：{scope}）")
 
     return 1 if findings else 0

@@ -16,7 +16,6 @@ import unittest
 REPO = Path(__file__).resolve().parents[2]
 TOOLS = REPO / "tools"
 CHECK_DOCS = TOOLS / "check_docs_redlines.py"
-CHECK_PR = TOOLS / "check_pr_ready.py"
 HELPER_SCRIPTS = (
     "check_docs_redlines.py",
     "check_pr_ready.py",
@@ -29,7 +28,7 @@ HELPER_SCRIPTS = (
 
 
 class _TempGitRepoMixin:
-    def init_repo(self) -> Path:
+    def init_repo(self, *, with_initial_commit: bool = True) -> Path:
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name)
@@ -48,14 +47,24 @@ class _TempGitRepoMixin:
         (root / "docs/guide.md").write_text("# 指南\n\n正常说明。\n", encoding="utf-8")
         (root / "docs/existing.md").write_text("# 既有文档\n\n已有目标。\n", encoding="utf-8")
         (root / "README.md").write_text("# Demo\n\n介绍。\n", encoding="utf-8")
-        self.git("add", "-A")
-        self.git("commit", "-qm", "chore: 初始化基线\n\nRefs #1\n\nSigned-off-by: Tester <tester@example.org>")
-        self.git("branch", "baseline")
+        if with_initial_commit:
+            self.git("add", "-A")
+            self.git(
+                "commit",
+                "-qm",
+                "chore: 初始化基线\n\nRefs #900\n\nSigned-off-by: Tester <tester@example.org>",
+            )
+            self.git("branch", "baseline")
         return root
 
     def git(self, *args: str) -> str:
         return subprocess.check_output(
-            ["git", *args], cwd=self.root, env=self.env, text=True, encoding="utf-8", errors="replace"
+            ["git", "-c", "core.quotepath=false", *args],
+            cwd=self.root,
+            env=self.env,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
         ).strip()
 
     def write(self, rel_path: str, content: str | bytes) -> Path:
@@ -91,61 +100,135 @@ class DocsRedlinesTests(_TempGitRepoMixin, unittest.TestCase):
             errors="replace",
         )
 
-    def test_catches_pr409_pr381_pr348_tracking_and_jargon(self):
+    def test_catches_internal_tracking_and_scheduling_patterns(self):
         self.write(
-            "port/byle/README.md",
-            "# BR28 移植\n\n"
-            "### #263 后续验证清单\n\n"
-            "- [ ] #400 复查。补充并发初始化测试。\n",
+            "port/sample/README.md",
+            "# 示例移植\n\n"
+            "### #901 后续验证清单\n\n"
+            "- [ ] #902 复查。补充并发初始化测试。\n"
+            "### 复查清单\n",
         )
         self.write(
             "docs/boards/sample.md",
             "# 板卡说明\n\n"
-            "手写 board.c 随 #157 移除。\n"
-            "待 #348 完成 后同步更新内部排期。\n"
-            "请小钛架构与架构侧按 Wave 2★ 复核。\n",
+            "旧接口随 #903 重命名，待 #904 合入后调整。\n"
+            "#905 排期：下周处理内部排期。\n"
+            "此项待接口组拍板后再待服务端同步。\n",
         )
-        self.commit_all("docs: 添加违规示例\n\nRefs #409")
+        self.commit_all("docs: 添加内部跟踪与排期示例\n\nRefs #999")
         res = self.run_docs_check("--base", "baseline", "--json")
         self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
         payload = json.loads(res.stdout)
         rules = {(item["rule"], item["path"], item["line"]) for item in payload["findings"]}
-        self.assertIn(("INTERNAL_TRACKING", "port/byle/README.md", 3), rules)
-        self.assertIn(("INTERNAL_TRACKING", "port/byle/README.md", 5), rules)
+        self.assertIn(("INTERNAL_TRACKING", "port/sample/README.md", 3), rules)
+        self.assertIn(("INTERNAL_TRACKING", "port/sample/README.md", 5), rules)
+        self.assertIn(("INTERNAL_TRACKING", "port/sample/README.md", 6), rules)
         self.assertIn(("INTERNAL_TRACKING", "docs/boards/sample.md", 3), rules)
         self.assertIn(("INTERNAL_TRACKING", "docs/boards/sample.md", 4), rules)
-        self.assertIn(("INTERNAL_JARGON", "docs/boards/sample.md", 5), rules)
+        self.assertIn(("INTERNAL_TRACKING", "docs/boards/sample.md", 5), rules)
 
-    def test_catches_local_paths_and_broken_links(self):
+    def test_allows_formal_public_titles_and_neutral_placeholders(self):
+        self.write(
+            "docs/public-index.md",
+            "# 小钛架构与二次开发\n\n"
+            "## 小钛产品文档\n\n"
+            "## 小钛测试与硬件验证\n\n"
+            "## 小钛硬件平台说明与小钛应用开发指南\n\n"
+            "详见 [既有文档](existing.md)，未知参数标记为 [待维护方确认……] 或 [待排期]。\n",
+        )
+        self.commit_all("docs: 正式公开标题放行验证\n\nRefs #906")
+        res = self.run_docs_check("--base", "baseline", "--json")
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+
+    def test_catches_chinese_paths_committed_and_untracked(self):
+        self.write(
+            "docs/中文开发指南.md",
+            "# 中文指南\n\n### #910 后续验证清单\n",
+        )
+        self.commit_all("docs: 新增中文路径文档\n\nRefs #910")
+        # 再放一份未跟踪的中文路径文档在工作区
+        self.write(
+            "docs/子目录/未跟踪中文说明.md",
+            "# 未跟踪文档\n\n本地路径：/Users/alice/demo\n",
+        )
+        res = self.run_docs_check("--base", "baseline", "--json")
+        self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+        payload = json.loads(res.stdout)
+        paths = {(item["rule"], item["path"]) for item in payload["findings"]}
+        self.assertIn(("INTERNAL_TRACKING", "docs/中文开发指南.md"), paths)
+        self.assertIn(("LOCAL_PATH", "docs/子目录/未跟踪中文说明.md"), paths)
+
+    def test_catches_local_paths_and_broken_links_and_allows_repo_root_link(self):
         self.write(
             "docs/guide.md",
             "# 指南\n\n"
             "正常说明。\n"
-            "本地路径：/Users/alice/xiaotai/build\n"
+            "本地路径：/Users/alice/demo/build\n"
             "Linux 路径：/home/dev/work\n"
             "Windows 路径：C:\\Users\\bob\\repo\n"
-            "参见 [缺失文档](not-exists.md) 与 [有效文档](existing.md)。\n",
+            "参见 [缺失文档](not-exists.md)、[有效文档](existing.md) 与 [仓库根](../)。\n",
         )
-        self.commit_all("docs: 本地路径与断链\n\nRefs #10")
-        res = self.run_docs_check("--base", "baseline", "--json")
+        self.commit_all("docs: 本地路径与链接检查\n\nRefs #911")
+        res = self.run_docs_check("--base", "baseline", "--head", "HEAD", "--json")
         self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
         payload = json.loads(res.stdout)
-        by_rule = {}
+        by_rule: dict[str, list[dict]] = {}
         for item in payload["findings"]:
             by_rule.setdefault(item["rule"], []).append(item)
         self.assertEqual(len(by_rule.get("LOCAL_PATH", [])), 3)
         self.assertEqual(len(by_rule.get("BROKEN_LINK", [])), 1)
         self.assertIn("not-exists.md", by_rule["BROKEN_LINK"][0]["message"])
 
-    def test_ignores_untouched_legacy_lines(self):
-        # 在基线之前已有存量违规行
-        self.write("docs/legacy.md", "# 存量\n\n后续验证清单：历史遗留。\n普通行。\n")
-        self.commit_all("chore: 基线存量\n\nRefs #1")
+    def test_pure_git_mv_rename_with_legacy_lines_does_not_false_positive(self):
+        self.write("docs/old-legacy.md", "# 历史文件\n\n后续验证清单：历史存量。\n")
+        self.commit_all("chore: 基线含历史文档\n\nRefs #912")
         self.git("branch", "-f", "baseline", "HEAD")
 
-        # 本次只修改普通行，不碰历史违规行
+        self.git("mv", "docs/old-legacy.md", "docs/renamed-legacy.md")
+        self.commit_all("docs: 纯重命名文档\n\nRefs #913")
+        res = self.run_docs_check("--base", "baseline", "--json")
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+
+    def test_shallow_merge_commit_auto_base_catches_pr_redlines(self):
+        # 模拟 GitHub Actions pull_request 浅克隆：无 origin/3.0，HEAD 为双亲合并提交
+        self.git("checkout", "-qb", "pr-topic")
+        self.write("docs/pr-doc.md", "# 新文档\n\n### #920 后续验证清单\n")
+        self.commit_all("docs: PR 分支新增违规文档\n\nRefs #920")
+
+        self.git("checkout", "-q", "baseline")
+        self.write("docs/base-other.md", "# 基线改动\n\n正常说明。\n")
+        self.commit_all("docs: 基线分支演进\n\nRefs #921")
+
+        self.git("merge", "--no-ff", "-qm", "Merge pr-topic into baseline", "pr-topic")
+        # 删掉多余分支名，仅留当前双亲合并提交作为 HEAD（无 origin/3.0）
+        self.git("branch", "-D", "pr-topic")
+        self.git("checkout", "--detach", "-q", "HEAD")
+        self.git("branch", "-D", "baseline")
+
+        res = self.run_docs_check("--json")
+        self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+        payload = json.loads(res.stdout)
+        self.assertEqual(payload["base"], "HEAD^1")
+        self.assertTrue(any(f["path"] == "docs/pr-doc.md" for f in payload["findings"]))
+
+    def test_unborn_empty_repo_handles_gracefully(self):
+        self.init_repo(with_initial_commit=False)
+        # 0 提交空仓库、无违规时返回 0（不报 exit code 2）
+        res_clean = self.run_docs_check("--json")
+        self.assertEqual(res_clean.returncode, 0, res_clean.stdout + res_clean.stderr)
+
+        # 未跟踪新增文档含违规时正常拦截并返回 1
+        self.write("docs/first.md", "# 首个文档\n\n内部排期：待定。\n")
+        res_bad = self.run_docs_check("--json")
+        self.assertEqual(res_bad.returncode, 1, res_bad.stdout + res_bad.stderr)
+
+    def test_ignores_untouched_legacy_lines(self):
+        self.write("docs/legacy.md", "# 存量\n\n后续验证清单：历史遗留。\n普通行。\n")
+        self.commit_all("chore: 基线存量\n\nRefs #914")
+        self.git("branch", "-f", "baseline", "HEAD")
+
         self.write("docs/legacy.md", "# 存量\n\n后续验证清单：历史遗留。\n普通行。\n新增正常技术说明，参见 [指南](guide.md)。\n")
-        self.commit_all("docs: 补充说明\n\nRefs #2")
+        self.commit_all("docs: 补充说明\n\nRefs #915")
         res = self.run_docs_check("--base", "baseline", "--json")
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
 
@@ -153,37 +236,36 @@ class DocsRedlinesTests(_TempGitRepoMixin, unittest.TestCase):
         self.write(
             "docs/adr/0009-sample.md",
             "# ADR-0009 示例\n\n"
-            "背景：过渡实现随 #157 移除，正式接口见 [指南](../guide.md)。\n",
+            "背景：过渡实现随 #930 移除，正式接口见 [指南](../guide.md)。\n",
         )
         self.write(
             "CHANGELOG.md",
-            "# Changelog\n\n- 后续验证清单与 Wave 1 属于非 docs/README 文件，不误拦。\n",
+            "# Changelog\n\n- 后续验证清单属于非 docs/README 文件，不误拦。\n",
         )
         self.write(
             "docs/guide.md",
             "# 指南\n\n"
-            "正常说明，参见 [已有文档](existing.md#section) 和 [官网](https://example.com/x)。\n"
+            "正常说明，参见 [已有文档](existing.md#section)、[仓库根](../) 和 [官网](https://example.com/x)。\n"
             "行内代码示例 `[示例](fake.md)` 不算断链。\n\n"
             "```markdown\n"
             "[代码块内示例](also-fake.md)\n"
             "```\n",
         )
-        self.commit_all("docs: 正常技术文档与 ADR\n\nRefs #12")
-        res = self.run_docs_check("--base", "baseline", "--json")
+        self.commit_all("docs: 正常技术文档与 ADR\n\nRefs #931")
+        res = self.run_docs_check("--base", "baseline", "--head", "HEAD", "--json")
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
 
-    def test_real_repo_recent_20_prs_zero_false_positives(self):
-        # 在主仓库浅克隆（不足 21 笔提交）时自动跳过
+    def test_real_repo_recent_30_prs_zero_false_positives(self):
         check_ref = subprocess.run(
-            ["git", "-C", str(REPO), "rev-list", "-n", "21", "origin/3.0"],
+            ["git", "-c", "core.quotepath=false", "-C", str(REPO), "rev-list", "-n", "31", "origin/3.0"],
             capture_output=True,
             text=True,
             check=False,
         )
         commits = [c for c in check_ref.stdout.splitlines() if c.strip()]
-        if check_ref.returncode != 0 or len(commits) < 21:
-            self.skipTest("origin/3.0 历史不足 20 笔提交（浅克隆）")
-        for sha in commits[:20]:
+        if check_ref.returncode != 0 or len(commits) < 31:
+            self.skipTest("origin/3.0 历史不足 30 笔提交（浅克隆）")
+        for sha in commits[:30]:
             res = subprocess.run(
                 [sys.executable, str(CHECK_DOCS), "--root", str(REPO), "--base", f"{sha}~1", "--head", sha],
                 capture_output=True,
@@ -221,18 +303,16 @@ class CheckPrReadyTests(_TempGitRepoMixin, unittest.TestCase):
 
     def test_conflict_detection_via_merge_tree(self):
         self.write("shared.txt", "line-base\n")
-        self.commit_all("chore: 基线文件\n\nRefs #1")
+        self.commit_all("chore: 基线文件\n\nRefs #940")
         self.git("branch", "-f", "baseline", "HEAD")
 
-        # 基线分支改同一行
         self.git("checkout", "-q", "baseline")
         self.write("shared.txt", "line-from-baseline\n")
-        self.commit_all("chore: 基线修改\n\nRefs #2")
+        self.commit_all("chore: 基线修改\n\nRefs #941")
 
-        # 开发分支改同一行制造冲突
         self.git("checkout", "-qb", "feat-conflict", "HEAD~1")
         self.write("shared.txt", "line-from-feature\n")
-        self.commit_all("feat: 冲突修改\n\nRefs #3")
+        self.commit_all("feat: 冲突修改\n\nRefs #942")
 
         code, report = self.run_pr_ready("--base", "baseline", "--quick")
         self.assertEqual(code, 1)
@@ -242,9 +322,9 @@ class CheckPrReadyTests(_TempGitRepoMixin, unittest.TestCase):
 
     def test_history_oversize_blob_detected_even_after_deletion(self):
         self.write("blob.dat", b"A" * (600 * 1024))
-        self.commit_all("feat: 误提交大文件\n\nRefs #384")
+        self.commit_all("feat: 误提交大文件\n\nRefs #943")
         (self.root / "blob.dat").unlink()
-        self.commit_all("chore: 删除大文件\n\nRefs #384")
+        self.commit_all("chore: 删除大文件\n\nRefs #943")
 
         code, report = self.run_pr_ready("--base", "baseline", "--quick")
         self.assertEqual(code, 1)
@@ -252,10 +332,18 @@ class CheckPrReadyTests(_TempGitRepoMixin, unittest.TestCase):
         self.assertEqual(chk["status"], "FAIL")
         self.assertTrue(any("blob.dat" in line for line in chk["details"]))
 
+    def test_staged_whitespace_is_detected(self):
+        self.write("docs/guide.md", "# 指南\n\n正常说明。   \n")
+        self.git("add", "docs/guide.md")
+        code, report = self.run_pr_ready("--base", "baseline", "--quick")
+        self.assertEqual(code, 1)
+        chk = self.find_check(report, "diff_whitespace")
+        self.assertEqual(chk["status"], "FAIL")
+        self.assertTrue(any("docs/guide.md" in line for line in chk["details"]))
+
     def test_protected_path_label_and_mixed_change_warning(self):
-        # 仅改受保护路径：提示挂 interface-change，不报混改
         self.write("skills/pre-pr-check/SKILL.md", "# test\n")
-        self.commit_all("docs(skills): 更新预检技能\n\nRefs #100")
+        self.commit_all("docs(skills): 更新预检技能\n\nRefs #944")
         code, report = self.run_pr_ready("--base", "baseline", "--quick")
         self.assertEqual(code, 0)
         self.assertTrue(report["needs_interface_change_label"])
@@ -264,9 +352,8 @@ class CheckPrReadyTests(_TempGitRepoMixin, unittest.TestCase):
         self.assertIn("interface-change", chk["summary"])
         self.assertNotIn("混改", chk["summary"])
 
-        # 再混入业务实现文件：触发显著混改告警
         self.write("core/call/src/demo.c", "int demo(void) { return 0; }\n")
-        self.commit_all("feat(core): 混入业务实现\n\nRefs #100")
+        self.commit_all("feat(core): 混入业务实现\n\nRefs #944")
         code2, report2 = self.run_pr_ready("--base", "baseline", "--quick")
         self.assertEqual(code2, 0)
         chk2 = self.find_check(report2, "protected_paths")
@@ -274,7 +361,6 @@ class CheckPrReadyTests(_TempGitRepoMixin, unittest.TestCase):
         self.assertIn("混改", chk2["summary"])
 
     def test_bulk_kernel_sync_object_is_blocked_and_split_passes(self):
-        # 反例：将内嵌 xiaotai_mutex_t / xiaotai_signal_t 的结构体分配进 XIAOTAI_MEM_BULK
         self.write(
             "net/api/src/bad_session.h",
             "typedef struct {\n"
@@ -291,14 +377,13 @@ class CheckPrReadyTests(_TempGitRepoMixin, unittest.TestCase):
             "    return s;\n"
             "}\n",
         )
-        self.commit_all("fix(net/api): 错误迁入 BULK\n\nRefs #394")
+        self.commit_all("fix(net/api): 错误迁入 BULK\n\nRefs #945")
         code, report = self.run_pr_ready("--base", "baseline", "--quick")
         self.assertEqual(code, 1)
         chk = self.find_check(report, "c_memory_guardrails")
         self.assertEqual(chk["status"], "FAIL")
         self.assertTrue(any("BULK_KERNEL_OBJ" in d and "BadSession" in d for d in chk["details"]))
 
-        # 正例：拆分为内部 RAM 控制头 + BULK 纯数据负载
         self.write(
             "net/api/src/bad_session.h",
             "typedef struct {\n"
@@ -319,15 +404,18 @@ class CheckPrReadyTests(_TempGitRepoMixin, unittest.TestCase):
             "    return s;\n"
             "}\n",
         )
-        self.commit_all("fix(net/api): 拆分为内部控制头与 BULK 纯数据负载\n\nRefs #394")
+        self.commit_all("fix(net/api): 拆分为内部控制头与 BULK 纯数据负载\n\nRefs #945")
         code2, report2 = self.run_pr_ready("--base", "baseline", "--quick")
         self.assertEqual(code2, 0)
         chk2 = self.find_check(report2, "c_memory_guardrails")
         self.assertEqual(chk2["status"], "PASS", chk2)
 
-    def test_raw_heap_and_unconditioned_stack_warnings(self):
+    def test_raw_heap_multiline_block_comment_and_unconditioned_stack(self):
         self.write(
             "core/demo/src/worker.c",
+            "/* 多行注释示例：\n"
+            " * 历史注释里提到 malloc(128) 不应误报。\n"
+            " */\n"
             "void start_demo(void) {\n"
             "    void *p = malloc(64);\n"
             "    xiaotai_task_config_t cfg = {\n"
@@ -336,38 +424,117 @@ class CheckPrReadyTests(_TempGitRepoMixin, unittest.TestCase):
             "    };\n"
             "}\n",
         )
-        # 测试文件允许裸 malloc，不应告警
         self.write(
             "core/demo/tests/worker_test.c",
             "void test_demo(void) { void *p = malloc(32); free(p); }\n",
         )
-        self.commit_all("feat(core): 裸堆与固定大栈样例\n\nRefs #394")
+        self.commit_all("feat(core): 裸堆与多行注释样例\n\nRefs #946")
         code, report = self.run_pr_ready("--base", "baseline", "--quick")
         self.assertEqual(code, 0)
         chk = self.find_check(report, "c_memory_guardrails")
         self.assertEqual(chk["status"], "WARN")
-        self.assertTrue(any("RAW_HEAP" in d and "worker.c" in d for d in chk["details"]))
+        raw_hits = [d for d in chk["details"] if "RAW_HEAP" in d]
+        self.assertEqual(len(raw_hits), 1, raw_hits)
+        self.assertIn("worker.c:5", raw_hits[0])
         self.assertTrue(any("UNCONDITIONED_STACK" in d for d in chk["details"]))
         self.assertFalse(any("worker_test.c" in d for d in chk["details"]))
+
+    def test_test_shrinkage_warns_on_removed_cases_and_passes_on_growth(self):
+        self.write(
+            "tools/tests/test_sample_unit.py",
+            "import unittest\n"
+            "class Demo(unittest.TestCase):\n"
+            "    def test_alpha(self):\n"
+            "        self.assertEqual(1, 1)\n"
+            "    def test_beta(self):\n"
+            "        self.assertEqual(2, 2)\n",
+        )
+        self.commit_all("test: 基线单测\n\nRefs #947")
+        self.git("branch", "-f", "baseline", "HEAD")
+
+        # 反例：删掉一个既有测试函数
+        self.write(
+            "tools/tests/test_sample_unit.py",
+            "import unittest\n"
+            "class Demo(unittest.TestCase):\n"
+            "    def test_alpha(self):\n"
+            "        self.assertEqual(1, 1)\n",
+        )
+        self.commit_all("test: 误删用例\n\nRefs #947")
+        code, report = self.run_pr_ready("--base", "baseline", "--quick")
+        self.assertEqual(code, 0)
+        chk = self.find_check(report, "test_shrinkage")
+        self.assertEqual(chk["status"], "WARN")
+        self.assertTrue(any("TEST_SHRINK" in d and "test_beta" in d for d in chk["details"]))
+
+        # 正例：恢复并新增测试函数
+        self.write(
+            "tools/tests/test_sample_unit.py",
+            "import unittest\n"
+            "class Demo(unittest.TestCase):\n"
+            "    def test_alpha(self):\n"
+            "        self.assertEqual(1, 1)\n"
+            "    def test_beta(self):\n"
+            "        self.assertEqual(2, 2)\n"
+            "    def test_gamma(self):\n"
+            "        self.assertEqual(3, 3)\n",
+        )
+        self.commit_all("test: 恢复并补充用例\n\nRefs #947")
+        code2, report2 = self.run_pr_ready("--base", "baseline", "--quick")
+        self.assertEqual(code2, 0)
+        chk2 = self.find_check(report2, "test_shrinkage")
+        self.assertEqual(chk2["status"], "PASS", chk2)
+
+    def test_schema_dollar_newline_trap_fails_and_safe_anchor_passes(self):
+        self.write(
+            "boards/schema/sample.schema.json",
+            '{\n'
+            '  "properties": {\n'
+            '    "board_id": {"type": "string", "pattern": "^[a-z0-9-]+$"}\n'
+            '  }\n'
+            '}\n',
+        )
+        self.commit_all("feat(schema): 引入末尾美元符正则\n\nRefs #948")
+        code, report = self.run_pr_ready("--base", "baseline", "--quick")
+        self.assertEqual(code, 1)
+        chk = self.find_check(report, "schema_newline_trap")
+        self.assertEqual(chk["status"], "FAIL")
+        self.assertTrue(any("SCHEMA_DOLLAR_EOF" in d for d in chk["details"]))
+
+        # 修正为 (?![\s\S]) 与 \Z 及转义字面量 \$ 均应通过
+        self.write(
+            "boards/schema/sample.schema.json",
+            '{\n'
+            '  "properties": {\n'
+            '    "board_id": {"type": "string", "pattern": "^[a-z0-9-]+(?![\\\\s\\\\S])"},\n'
+            '    "tag": {"type": "string", "pattern": "^[a-z]+\\\\Z"},\n'
+            '    "currency": {"type": "string", "pattern": "^[0-9]+\\\\$"}\n'
+            '  }\n'
+            '}\n',
+        )
+        self.commit_all("fix(schema): 替换为安全行尾锚点\n\nRefs #948")
+        code2, report2 = self.run_pr_ready("--base", "baseline", "--quick")
+        self.assertEqual(code2, 0)
+        chk2 = self.find_check(report2, "schema_newline_trap")
+        self.assertEqual(chk2["status"], "PASS", chk2)
 
     def test_board_id_naming_warning_and_clean_pass(self):
         self.write(
             "boards/waveshare/demo/board.json",
             json.dumps({"id": "waveshare-esp32c6-touch-amoled-18"}, ensure_ascii=False) + "\n",
         )
-        self.commit_all("feat(boards): 新增未连字符芯片名板卡\n\nRefs #361")
+        self.commit_all("feat(boards): 新增未连字符芯片名板卡\n\nRefs #949")
         code, report = self.run_pr_ready("--base", "baseline", "--quick")
         self.assertEqual(code, 0)
         chk = self.find_check(report, "board_naming")
         self.assertEqual(chk["status"], "WARN")
         self.assertTrue(any("esp32-c6" in d for d in chk["details"]))
 
-        # 修正为官方连字符命名后通过
         self.write(
             "boards/waveshare/demo/board.json",
             json.dumps({"id": "waveshare-esp32-c6-touch-amoled-1-8"}, ensure_ascii=False) + "\n",
         )
-        self.commit_all("fix(boards): 修正为官方连字符命名\n\nRefs #361")
+        self.commit_all("fix(boards): 修正为官方连字符命名\n\nRefs #949")
         code2, report2 = self.run_pr_ready("--base", "baseline", "--quick")
         self.assertEqual(code2, 0)
         chk2 = self.find_check(report2, "board_naming")
@@ -375,12 +542,12 @@ class CheckPrReadyTests(_TempGitRepoMixin, unittest.TestCase):
 
     def test_commit_refs_and_json_contract(self):
         self.write("note.txt", "hello\n")
-        self.commit_all("chore: 误写自动关单\n\nCloses #160")
+        self.commit_all("chore: 误写自动关单\n\nCloses #950")
         code, report = self.run_pr_ready("--base", "baseline", "--quick")
         self.assertEqual(code, 0)
         chk = self.find_check(report, "commit_refs")
         self.assertEqual(chk["status"], "WARN")
-        self.assertTrue(any("Closes #160" in d for d in chk["details"]))
+        self.assertTrue(any("Closes #950" in d for d in chk["details"]))
         for key in (
             "base",
             "mode",

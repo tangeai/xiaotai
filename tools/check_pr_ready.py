@@ -8,8 +8,9 @@
   3. 受保护路径检查（interface-change 标签提示 + 混改预警）
   4. 公开文档红线静态扫描（tools/check_docs_redlines.py）
   5. 跨平台内存与 C 静态护栏（生产裸堆、XIAOTAI_MEM_BULK 内嵌内核同步对象、无 PSRAM 栈分档提示）
-  6. 板卡命名与裁剪矩阵联动检测（board.json ID 命名提醒、build.py --validate、generate_3_0_config.py）
-  7. 既有核心门禁（3.0 分层边界、固件目录布局、第三方许可，--full 追加全量测试与 check.sh）
+  6. 测试缩水检测与 JSON Schema 尾随换行陷阱检测
+  7. 板卡命名与裁剪矩阵联动检测（board.json ID 命名提醒、build.py --validate、generate_3_0_config.py）
+  8. 既有核心门禁（3.0 分层边界、固件目录布局、第三方许可，--full 追加全量测试与 check.sh）
 """
 
 from __future__ import annotations
@@ -100,6 +101,15 @@ MATRIX_TEST_SCRIPTS = (
 
 HUNK_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
 
+TEST_DEF_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"^\s*def\s+(test_[A-Za-z0-9_]*)\s*\("),
+    re.compile(r"^\s*(?:static\s+)?void\s+(test_[A-Za-z0-9_]*)\s*\("),
+    re.compile(r"^\s*(?:TEST|TEST_F|TEST_P|RUN_TEST)\s*\(([^)]*)\)"),
+)
+TEST_ASSERT_PY_RE = re.compile(r"\b(?:self\.assert[A-Za-z0-9_]*|assert)\b")
+TEST_ASSERT_C_RE = re.compile(r"\b(?:assert|ASSERT_[A-Za-z0-9_]*|EXPECT_[A-Za-z0-9_]*|TEST_ASSERT[A-Za-z0-9_]*|CHECK)\s*\(")
+SCHEMA_PATTERN_RE = re.compile(r'"pattern"\s*:\s*"((?:\\.|[^"\\])*)"')
+
 
 @dataclass
 class CheckResult:
@@ -123,6 +133,8 @@ class CheckResult:
 
 def normalize(path: str) -> str:
     text = path.replace("\\", "/").strip()
+    if len(text) >= 2 and text[0] == '"' and text[-1] == '"':
+        text = text[1:-1]
     while text.startswith("./"):
         text = text[2:]
     return text.lstrip("/")
@@ -141,7 +153,7 @@ def run_cmd(cmd: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
 
 
 def git_run(root: Path, *args: str) -> subprocess.CompletedProcess[str]:
-    return run_cmd(["git", "-C", str(root), *args], cwd=root)
+    return run_cmd(["git", "-c", "core.quotepath=false", "-C", str(root), *args], cwd=root)
 
 
 def collect_changed_files(root: Path, base: str) -> tuple[list[str], list[str]]:
@@ -203,37 +215,54 @@ def parse_added_lines_from_diff(diff_text: str) -> dict[str, list[tuple[int, str
     return added
 
 
-def strip_c_comments_and_strings(line: str) -> str:
-    """单行轻量剥离 C 注释与字符串字面量，避免把注释或日志文本误判为代码。"""
-    out: list[str] = []
-    i = 0
-    n = len(line)
-    in_str = ""
-    while i < n:
-        ch = line[i]
-        if in_str:
-            if ch == "\\" and i + 1 < n:
-                i += 2
+def strip_c_file_comments_and_strings(lines: list[str]) -> list[str]:
+    """按文件逐行状态机剥离 C/C++ 单行注释、跨行 /* ... */ 块注释与字符串字面量。"""
+    stripped: list[str] = []
+    in_block = False
+    for line in lines:
+        out: list[str] = []
+        i = 0
+        n = len(line)
+        in_str = ""
+        while i < n:
+            if in_block:
+                end = line.find("*/", i)
+                if end < 0:
+                    break
+                in_block = False
+                i = end + 2
                 continue
-            if ch == in_str:
-                in_str = ""
-            i += 1
-            continue
-        if ch == "/" and i + 1 < n and line[i + 1] == "/":
-            break
-        if ch == "/" and i + 1 < n and line[i + 1] == "*":
-            end = line.find("*/", i + 2)
-            if end < 0:
+            ch = line[i]
+            if in_str:
+                if ch == "\\" and i + 1 < n:
+                    i += 2
+                    continue
+                if ch == in_str:
+                    in_str = ""
+                i += 1
+                continue
+            if ch == "/" and i + 1 < n and line[i + 1] == "/":
                 break
-            i = end + 2
-            continue
-        if ch in ('"', "'"):
-            in_str = ch
+            if ch == "/" and i + 1 < n and line[i + 1] == "*":
+                end = line.find("*/", i + 2)
+                if end < 0:
+                    in_block = True
+                    break
+                i = end + 2
+                continue
+            if ch in ('"', "'"):
+                in_str = ch
+                i += 1
+                continue
+            out.append(ch)
             i += 1
-            continue
-        out.append(ch)
-        i += 1
-    return "".join(out)
+        stripped.append("".join(out))
+    return stripped
+
+
+def strip_c_comments_and_strings(line: str) -> str:
+    """单行剥离辅助函数（复用跨行状态机实现）。"""
+    return strip_c_file_comments_and_strings([line])[0]
 
 
 def is_test_or_vendor_c_path(path: str) -> bool:
@@ -332,20 +361,19 @@ def load_translation_unit_structs(root: Path, rel_path: str) -> dict[str, str]:
     return parse_c_structs(combined)
 
 
-def _extract_statement_around(lines: list[str], lineno: int) -> str:
-    """提取包含第 lineno 行（1-indexed）的单条 C 语句，避免跨 `;` 混入相邻语句。"""
+def _extract_statement_around(stripped_lines: list[str], lineno: int) -> str:
+    """从已剥离注释与字符串的源码行中提取包含第 lineno 行（1-indexed）的单条 C 语句，避免跨 `;` 混入相邻语句。"""
     idx = lineno - 1
-    if idx < 0 or idx >= len(lines):
+    if idx < 0 or idx >= len(stripped_lines):
         return ""
-    # 合并窗口内去除注释与字符串的文本，同时追踪目标行所在字符区间
     win_start = max(0, idx - 4)
-    win_end = min(len(lines), idx + 5)
+    win_end = min(len(stripped_lines), idx + 5)
     parts: list[str] = []
     target_start = 0
     target_end = 0
     cursor = 0
     for i in range(win_start, win_end):
-        seg = strip_c_comments_and_strings(lines[i]).strip()
+        seg = stripped_lines[i].strip()
         if i == idx:
             target_start = cursor
             target_end = cursor + len(seg)
@@ -371,9 +399,9 @@ def _extract_statement_around(lines: list[str], lineno: int) -> str:
     return joined[left:right].strip()
 
 
-def _infer_bulk_alloc_types(lines: list[str], lineno: int, structs: dict[str, str]) -> set[str]:
+def _infer_bulk_alloc_types(stripped_lines: list[str], lineno: int, structs: dict[str, str]) -> set[str]:
     """针对第 lineno 行（1-indexed）的 XIAOTAI_MEM_BULK 分配语句，推断其目标结构体类型名。"""
-    stmt = _extract_statement_around(lines, lineno)
+    stmt = _extract_statement_around(stripped_lines, lineno)
     if not stmt or not BULK_ALLOC_RE.search(stmt):
         return set()
 
@@ -393,7 +421,7 @@ def _infer_bulk_alloc_types(lines: list[str], lineno: int, structs: dict[str, st
         found.add(lhs_m.group(1))
 
     # 3) sizeof(*var) 或 sizeof(*obj->field)：在附近 80 行内查找 var 的指针声明
-    window_text = "\n".join(lines[max(0, lineno - 80) : lineno])
+    window_text = "\n".join(stripped_lines[max(0, lineno - 80) : lineno])
     for m in SIZEOF_DEREF_RE.finditer(stmt):
         expr = m.group(1)
         if "->" in expr:
@@ -434,7 +462,7 @@ def _find_sync_primitives_in_struct(
     body = structs.get(type_name, "")
     if not body:
         return [], []
-    cleaned_body = "\n".join(strip_c_comments_and_strings(l) for l in body.splitlines())
+    cleaned_body = "\n".join(strip_c_file_comments_and_strings(body.splitlines()))
     syncs = sorted(set(KERNEL_SYNC_RE.findall(cleaned_body)))
     atomics = sorted(set(ATOMIC_FIELD_RE.findall(cleaned_body)))
     if depth < 1:
@@ -554,13 +582,23 @@ def check_dco(root: Path, base: str) -> CheckResult:
 
 def check_diff_whitespace(root: Path, base: str, wt_files: list[str]) -> CheckResult:
     issues: list[str] = []
-    res = git_run(root, "diff", "--check", f"{base}...HEAD")
-    if res.returncode != 0 and res.stdout.strip():
-        issues.extend(res.stdout.strip().splitlines()[:15])
-    if wt_files:
-        wt_res = git_run(root, "diff", "--check")
-        if wt_res.returncode != 0 and wt_res.stdout.strip():
-            issues.extend(wt_res.stdout.strip().splitlines()[:15])
+    seen: set[str] = set()
+    commands = [
+        ("diff", "--check", f"{base}...HEAD"),
+        ("diff", "--cached", "--check"),
+        ("diff", "--check"),
+    ]
+    for cmd_args in commands:
+        res = git_run(root, *cmd_args)
+        if res.returncode != 0 and res.stdout.strip():
+            for line in res.stdout.strip().splitlines():
+                if line not in seen:
+                    seen.add(line)
+                    issues.append(line)
+                    if len(issues) >= 20:
+                        break
+        if len(issues) >= 20:
+            break
     if issues:
         return CheckResult(
             id="diff_whitespace",
@@ -711,7 +749,7 @@ def check_docs_redlines_gate(root: Path, base: str) -> CheckResult:
             id="docs_redlines",
             name="4. 公开文档红线静态扫描",
             status=STATUS_PASS,
-            summary="新增公开文档行未发现内部跟踪/角色术语/本机路径或断链",
+            summary="新增公开文档行未发现内部跟踪/排期等待/本机路径或断链",
         )
     details: list[str] = []
     try:
@@ -729,7 +767,7 @@ def check_docs_redlines_gate(root: Path, base: str) -> CheckResult:
         status=STATUS_FAIL,
         summary=f"发现 {len(details)} 处公开文档红线违规",
         details=details,
-        fix="公开文档只写“能做什么 / 怎么用 / 怎么开发”，删除内部排期/Issue 跟踪/复查待办/内部角色名与本机路径，并修复相对链接",
+        fix="公开文档只写“能做什么 / 怎么用 / 怎么开发”，删除内部跟踪清单、排期/协作等待措辞与本机路径，并修复相对链接",
     )
 
 
@@ -764,12 +802,13 @@ def check_c_memory_guardrails(root: Path, base: str, wt_files: list[str]) -> Che
         if not full.is_file():
             continue
         file_lines = full.read_text(encoding="utf-8", errors="replace").splitlines()
+        stripped_lines = strip_c_file_comments_and_strings(file_lines)
         is_test_or_vendor = is_test_or_vendor_c_path(rel_path)
         is_portable_prod = rel_path.startswith(PORTABLE_C_PREFIXES) and not is_test_or_vendor
         structs: dict[str, str] | None = None
 
         for lineno, raw_line in added_by_file[rel_path]:
-            code = strip_c_comments_and_strings(raw_line)
+            code = stripped_lines[lineno - 1] if 1 <= lineno <= len(stripped_lines) else strip_c_comments_and_strings(raw_line)
             if not code.strip():
                 continue
 
@@ -781,13 +820,11 @@ def check_c_memory_guardrails(root: Path, base: str, wt_files: list[str]) -> Che
 
             # 5b: XIAOTAI_MEM_BULK 分配内嵌内核同步对象检测（ESP-IDF StaticSemaphore_t 内部 RAM 契约）
             if not is_test_or_vendor and "XIAOTAI_MEM_BULK" in code:
-                ctx_start = max(0, lineno - 3)
-                ctx_end = min(len(file_lines), lineno + 3)
-                ctx_text = " ".join(strip_c_comments_and_strings(l) for l in file_lines[ctx_start:ctx_end])
-                if BULK_ALLOC_RE.search(ctx_text):
+                stmt_text = _extract_statement_around(stripped_lines, lineno)
+                if BULK_ALLOC_RE.search(stmt_text):
                     if structs is None:
                         structs = load_translation_unit_structs(root, rel_path)
-                    target_types = _infer_bulk_alloc_types(file_lines, lineno, structs)
+                    target_types = _infer_bulk_alloc_types(stripped_lines, lineno, structs)
                     for type_name in sorted(target_types):
                         syncs, atomics = _find_sync_primitives_in_struct(type_name, structs)
                         if syncs:
@@ -805,7 +842,7 @@ def check_c_memory_guardrails(root: Path, base: str, wt_files: list[str]) -> Che
             if not is_test_or_vendor:
                 stack_m = STACK_BYTES_NUM_RE.search(code)
                 if stack_m and int(stack_m.group(1)) >= 12288:
-                    nearby = "\n".join(file_lines[max(0, lineno - 5) : min(len(file_lines), lineno + 5)])
+                    nearby = "\n".join(stripped_lines[max(0, lineno - 5) : min(len(stripped_lines), lineno + 5)])
                     if "xiaotai_mem_has_external" not in nearby:
                         warnings.append(
                             f"[UNCONDITIONED_STACK] {rel_path}:{lineno}: 任务栈固定设为 {stack_m.group(1)} B，"
@@ -839,6 +876,200 @@ def check_c_memory_guardrails(root: Path, base: str, wt_files: list[str]) -> Che
         name="5. 跨平台内存与 C 静态护栏",
         status=STATUS_PASS,
         summary=f"已扫描 {len(added_by_file)} 个改动 C/H 文件，未发现裸堆或 PSRAM 内核对象违规",
+    )
+
+
+def _is_test_source_file(path: str) -> bool:
+    name = normalize(path).rsplit("/", 1)[-1].lower()
+    if name.startswith("test_") and name.endswith((".py", ".c", ".cpp", ".cc")):
+        return True
+    return name.endswith(
+        ("_test.py", "_tests.py", "_test.c", "_tests.c", "_test.cpp", "_tests.cpp", "_test.cc")
+    )
+
+
+def _match_test_def_name(line: str) -> str | None:
+    for rx in TEST_DEF_PATTERNS:
+        m = rx.match(line)
+        if m:
+            return m.group(1).strip()
+    return None
+
+
+def _count_test_asserts(path: str, line: str) -> int:
+    if path.endswith(".py"):
+        code = line.split("#", 1)[0]
+        return len(TEST_ASSERT_PY_RE.findall(code))
+    code = strip_c_comments_and_strings(line)
+    return len(TEST_ASSERT_C_RE.findall(code))
+
+
+def check_test_shrinkage(root: Path, base: str) -> CheckResult:
+    """检测测试文件整文件删除、测试函数/用例净减少或断言净减少（防止清理时误删仍在仓组件测试）。"""
+    mb = git_run(root, "merge-base", base, "HEAD")
+    diff_base = mb.stdout.strip() if mb.returncode == 0 and mb.stdout.strip() else base
+    diff_res = git_run(root, "diff", "-M", "-U0", diff_base)
+    if diff_res.returncode != 0:
+        return CheckResult("test_shrinkage", "5b. 测试用例缩水检测", STATUS_SKIP, "无法获取差异，已跳过测试缩水检测")
+
+    file_stats: dict[str, dict[str, object]] = {}
+    cur_old: str | None = None
+    cur_new: str | None = None
+    active_path: str | None = None
+
+    for raw in diff_res.stdout.splitlines():
+        if raw.startswith("--- "):
+            src = raw[4:]
+            cur_old = None if src == "/dev/null" else normalize(src[2:] if src.startswith("a/") else src)
+            active_path = None
+            continue
+        if raw.startswith("+++ "):
+            dst = raw[4:]
+            cur_new = None if dst == "/dev/null" else normalize(dst[2:] if dst.startswith("b/") else dst)
+            if cur_new is None and cur_old and _is_test_source_file(cur_old):
+                st = file_stats.setdefault(
+                    cur_old, {"deleted": False, "rem_defs": [], "add_defs": [], "rem_asserts": 0, "add_asserts": 0}
+                )
+                st["deleted"] = True
+                active_path = cur_old
+            elif cur_new and _is_test_source_file(cur_new):
+                file_stats.setdefault(
+                    cur_new, {"deleted": False, "rem_defs": [], "add_defs": [], "rem_asserts": 0, "add_asserts": 0}
+                )
+                active_path = cur_new
+            else:
+                active_path = None
+            continue
+        if active_path is None:
+            continue
+        if raw.startswith("-") and not raw.startswith("---"):
+            line = raw[1:]
+            st = file_stats[active_path]
+            name = _match_test_def_name(line)
+            if name:
+                st["rem_defs"].append(name)
+            st["rem_asserts"] += _count_test_asserts(active_path, line)
+        elif raw.startswith("+") and not raw.startswith("+++"):
+            line = raw[1:]
+            st = file_stats[active_path]
+            name = _match_test_def_name(line)
+            if name:
+                st["add_defs"].append(name)
+            st["add_asserts"] += _count_test_asserts(active_path, line)
+
+    if not file_stats:
+        return CheckResult(
+            id="test_shrinkage",
+            name="5b. 测试用例缩水检测",
+            status=STATUS_PASS,
+            summary="本次未修改既有测试文件",
+        )
+
+    warnings: list[str] = []
+    for rel_path in sorted(file_stats):
+        st = file_stats[rel_path]
+        rem_defs: list[str] = st["rem_defs"]
+        add_defs: list[str] = st["add_defs"]
+        rem_asserts: int = st["rem_asserts"]
+        add_asserts: int = st["add_asserts"]
+        if st["deleted"]:
+            warnings.append(
+                f"[TEST_DELETED] {rel_path}: 整文件删除测试文件（移除 {len(rem_defs)} 个用例 / {rem_asserts} 处断言），"
+                "请确认被测组件已移除，严禁误删仍在仓组件的回归测试"
+            )
+            continue
+        if len(rem_defs) > len(add_defs):
+            removed_only = [n for n in rem_defs if n not in add_defs][:6]
+            names_hint = f"（如 {', '.join(removed_only)}）" if removed_only else ""
+            warnings.append(
+                f"[TEST_SHRINK] {rel_path}: 测试用例净减少（-{len(rem_defs)} / +{len(add_defs)}）{names_hint}"
+            )
+        elif rem_asserts > add_asserts and len(add_defs) == 0:
+            warnings.append(
+                f"[ASSERT_SHRINK] {rel_path}: 测试断言净减少（-{rem_asserts} / +{add_asserts}），请确认未削弱既有回归约束"
+            )
+
+    if warnings:
+        return CheckResult(
+            id="test_shrinkage",
+            name="5b. 测试用例缩水检测",
+            status=STATUS_WARN,
+            summary=f"检测到 {len(warnings)} 处测试文件/用例或断言净减少，请核对是否误删",
+            details=warnings,
+            fix="核对被删用例与断言是否属于仍在仓组件；若属误删请恢复并补齐回归测试",
+        )
+    return CheckResult(
+        id="test_shrinkage",
+        name="5b. 测试用例缩水检测",
+        status=STATUS_PASS,
+        summary=f"已核对 {len(file_stats)} 个改动测试文件，无测试用例或断言缩水",
+    )
+
+
+def _regex_ends_with_unescaped_dollar(pattern: str) -> bool:
+    if not pattern.endswith("$"):
+        return False
+    backslashes = 0
+    idx = len(pattern) - 2
+    while idx >= 0 and pattern[idx] == "\\":
+        backslashes += 1
+        idx -= 1
+    return (backslashes % 2) == 0
+
+
+def check_schema_newline_trap(root: Path, base: str, wt_files: list[str]) -> CheckResult:
+    """拦截 boards/schema/*.json 新增/修改的 pattern 使用末尾 `$`（Python jsonschema 会放行尾随换行）。"""
+    mb = git_run(root, "merge-base", base, "HEAD")
+    diff_base = mb.stdout.strip() if mb.returncode == 0 and mb.stdout.strip() else base
+    diff_res = git_run(root, "diff", "-M", "-U0", diff_base, "--", "boards/schema/*.json")
+    added_by_file = parse_added_lines_from_diff(diff_res.stdout) if diff_res.returncode == 0 else {}
+
+    for rel_path in wt_files:
+        norm = normalize(rel_path)
+        if not (norm.startswith("boards/schema/") and norm.endswith(".json")) or norm in added_by_file:
+            continue
+        full = root / norm
+        if full.is_file():
+            text = full.read_text(encoding="utf-8", errors="replace")
+            added_by_file[norm] = [(i, l) for i, l in enumerate(text.splitlines(), 1)]
+
+    if not added_by_file:
+        return CheckResult(
+            id="schema_newline_trap",
+            name="5c. JSON Schema 尾随换行陷阱检测",
+            status=STATUS_PASS,
+            summary="本次未改动 boards/schema/*.json",
+        )
+
+    errors: list[str] = []
+    for rel_path in sorted(added_by_file):
+        for lineno, line in added_by_file[rel_path]:
+            for m in SCHEMA_PATTERN_RE.finditer(line):
+                raw_json_str = m.group(1)
+                try:
+                    decoded = json.loads(f'"{raw_json_str}"')
+                except ValueError:
+                    decoded = raw_json_str
+                if isinstance(decoded, str) and _regex_ends_with_unescaped_dollar(decoded):
+                    errors.append(
+                        f"[SCHEMA_DOLLAR_EOF] {rel_path}:{lineno}: pattern=\"{decoded}\" 以 `$` 结尾，"
+                        "Python jsonschema 会放行末尾换行符，导致与 re.fullmatch 漂移"
+                    )
+
+    if errors:
+        return CheckResult(
+            id="schema_newline_trap",
+            name="5c. JSON Schema 尾随换行陷阱检测",
+            status=STATUS_FAIL,
+            summary=f"发现 {len(errors)} 处 JSON Schema pattern 使用末尾 `$` 陷阱",
+            details=errors,
+            fix='将 pattern 末尾的 `$` 改为 `(?![\\s\\S])` 或 `\\Z`（禁止放行末尾换行符）',
+        )
+    return CheckResult(
+        id="schema_newline_trap",
+        name="5c. JSON Schema 尾随换行陷阱检测",
+        status=STATUS_PASS,
+        summary=f"已检查 {len(added_by_file)} 份 Schema 变更，无末尾 `$` 尾随换行陷阱",
     )
 
 
@@ -1286,6 +1517,8 @@ def run_pr_ready(
 
     checks.append(check_docs_redlines_gate(root, base))
     checks.append(check_c_memory_guardrails(root, base, wt_files))
+    checks.append(check_test_shrinkage(root, base))
+    checks.append(check_schema_newline_trap(root, base, wt_files))
     checks.extend(check_board_naming_and_matrix(root, base, all_changed, full=full, quick=quick))
     checks.extend(check_core_gates(root, base, all_changed, full=full))
 
