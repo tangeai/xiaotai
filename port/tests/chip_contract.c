@@ -16,6 +16,7 @@
 #include "xiaotai/port/ble_provision.h"
 #include "xiaotai/port/kws.h"
 #include "xiaotai/port/audio_ready.h"
+#include "xiaotai/port/touch.h"
 #include <stddef.h>
 
 #ifdef __cplusplus
@@ -50,6 +51,19 @@ TABLE(pwm, 3);
 TABLE(dsi, 3);
 CHECK_LAYOUT(XIAOTAI_CHIP_DSI == 20U && XIAOTAI_DSI_API_VERSION_MAJOR == 1U, "DSI v1");
 TABLE(stream, 7);
+TABLE(pcm_control, 10);
+TABLE(camera_control, 9);
+TABLE(display_control, 8);
+TABLE(touch, 1);
+CHECK_LAYOUT(offsetof(xiaotai_pcm_control_ops_t, stream) == 0 &&
+             offsetof(xiaotai_camera_control_ops_t, stream) == 0 &&
+             offsetof(xiaotai_display_control_ops_t, stream) == 0, "stream prefix");
+CHECK_LAYOUT(XIAOTAI_CHIP_TOUCH == 38U && XIAOTAI_CHIP_API_VERSION_MINOR >= 4U &&
+             XIAOTAI_TOUCH_API_VERSION_MAJOR == 1U && sizeof(xiaotai_touch_sample_t) == 20,
+             "touch v1");
+CHECK_LAYOUT(XIAOTAI_PCM_API_VERSION_MINOR >= 1U && sizeof(xiaotai_pcm_observation_t) == 16 &&
+             XIAOTAI_CAMERA_API_VERSION_MINOR >= 2U && XIAOTAI_DISPLAY_API_VERSION_MINOR >= 2U,
+             "optional stream controls");
 TABLE(pcm, 7);
 TABLE(camera, 7);
 TABLE(display, 7);
@@ -316,6 +330,89 @@ static xiaotai_err_t stream_close(xiaotai_stream_t *stream, uint32_t timeout_ms)
     return stream->held && fault != EARLY_CLOSE ? XIAOTAI_ERR_BUSY : XIAOTAI_OK;
 }
 
+static xiaotai_err_t sample_poll(uint32_t endpoint, xiaotai_touch_sample_t *out)
+{
+    (void)endpoint;
+    (void)out;
+    return XIAOTAI_ERR_TIMEOUT;
+}
+
+static xiaotai_err_t percent(xiaotai_stream_t *stream, uint32_t value)
+{
+    (void)stream;
+    return value <= 100U ? XIAOTAI_OK : XIAOTAI_ERR_INVALID_ARG;
+}
+
+static xiaotai_err_t control(xiaotai_stream_t *stream)
+{
+    (void)stream;
+    return XIAOTAI_OK;
+}
+
+static xiaotai_err_t observe(xiaotai_loan_t *loan, xiaotai_pcm_observation_t *out)
+{
+    (void)loan;
+    (void)out;
+    return XIAOTAI_ERR_NOT_SUPPORTED;
+}
+
+static xiaotai_err_t key_flag(xiaotai_loan_t *loan, uint32_t *out)
+{
+    (void)loan;
+    (void)out;
+    return XIAOTAI_ERR_NOT_SUPPORTED;
+}
+
+static int test_controls(void)
+{
+    xiaotai_stream_ops_t v1 = {stream_open, acquire, release, submit, wait_job, cancel_job, stream_close};
+    xiaotai_pcm_control_ops_t pcm = {v1, percent, control, observe};
+    xiaotai_camera_control_ops_t camera = {v1, control, key_flag};
+    xiaotai_display_control_ops_t display = {v1, percent};
+    xiaotai_touch_ops_t touch = {sample_poll};
+    xiaotai_chip_cap_t caps[] = {
+        {sizeof(xiaotai_chip_cap_t), XIAOTAI_CHIP_PCM, 1, 1, 0,
+         XIAOTAI_PCM_CAPTURE | XIAOTAI_PCM_PLAYBACK | XIAOTAI_PCM_VOLUME |
+         XIAOTAI_PCM_DISCARD | XIAOTAI_PCM_OBSERVATION, 16, sizeof(pcm), &pcm},
+        {sizeof(xiaotai_chip_cap_t), XIAOTAI_CHIP_CAMERA, 1, 2, 0,
+         XIAOTAI_CAMERA_CAPTURE | XIAOTAI_CAMERA_KEYFRAME, 16, sizeof(camera), &camera},
+        {sizeof(xiaotai_chip_cap_t), XIAOTAI_CHIP_DISPLAY, 1, 2, 0,
+         XIAOTAI_DISPLAY_FULL | XIAOTAI_DISPLAY_BACKLIGHT, 16, sizeof(display), &display},
+        {sizeof(xiaotai_chip_cap_t), XIAOTAI_CHIP_TOUCH, 1, 0, 0,
+         XIAOTAI_TOUCH_SINGLE, 1, sizeof(touch), &touch}
+    };
+    for (size_t i = 0; i < sizeof(caps) / sizeof(caps[0]); ++i) {
+        xiaotai_chip_cap_t cap = caps[i];
+        REQUIRE(chip_check_cap(&cap, cap.id, 0) == XIAOTAI_OK);
+        cap.ops_size--;
+        REQUIRE(chip_check_cap(&cap, cap.id, 0) == XIAOTAI_ERR_INVALID_SIZE);
+        if (!cap.minor) continue;
+        /* Advertised extension on a genuine short v1 table: never read its tail. */
+        cap.ops = &v1;
+        cap.ops_size = sizeof(v1);
+        REQUIRE(chip_check_cap(&cap, cap.id, 0) == XIAOTAI_ERR_INVALID_SIZE);
+        cap.minor--;
+        REQUIRE(chip_check_cap(&cap, cap.id, 0) == XIAOTAI_ERR_NOT_SUPPORTED);
+    }
+    xiaotai_chip_cap_t cap = caps[0];
+    cap.features = XIAOTAI_PCM_CAPTURE | XIAOTAI_PCM_VOLUME;
+    REQUIRE(chip_check_cap(&cap, cap.id, 0) == XIAOTAI_ERR_NOT_SUPPORTED);
+    cap.features = XIAOTAI_PCM_REFERENCE | XIAOTAI_PCM_OBSERVATION;
+    REQUIRE(chip_check_cap(&cap, cap.id, 0) == XIAOTAI_ERR_NOT_SUPPORTED);
+    pcm.observe = NULL;
+    camera.is_keyframe = NULL;
+    display.set_backlight = NULL;
+    touch.poll = NULL;
+    for (size_t i = 0; i < sizeof(caps) / sizeof(caps[0]); ++i)
+        REQUIRE(chip_check_cap(&caps[i], caps[i].id, 0) == XIAOTAI_ERR_NOT_SUPPORTED);
+    /* A higher minor and an unknown bit do not require any extension. */
+    cap.features = XIAOTAI_PCM_CAPTURE | (1U << 31);
+    cap.ops = &v1;
+    cap.ops_size = sizeof(v1);
+    REQUIRE(chip_check_cap(&cap, cap.id, 0) == XIAOTAI_OK);
+    return 0;
+}
+
 static int test_stream(void)
 {
     xiaotai_stream_ops_t ops = {stream_open, acquire, release, submit, wait_job, cancel_job, stream_close};
@@ -551,5 +648,6 @@ int main(void)
     REQUIRE(test_i2c() == 0);
     REQUIRE(test_spi() == 0);
     REQUIRE(test_stream() == 0);
+    REQUIRE(test_controls() == 0);
     return 0;
 }

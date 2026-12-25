@@ -15,6 +15,7 @@
 #include "xiaotai/port/ble_provision.h"
 #include "xiaotai/port/kws.h"
 #include "xiaotai/port/audio_ready.h"
+#include "xiaotai/port/touch.h"
 #include <stddef.h>
 
 static uint32_t capture_modes(uint32_t id)
@@ -118,6 +119,11 @@ xiaotai_err_t chip_check_cap(const xiaotai_chip_cap_t *cap, uint32_t id, uint32_
         if (bits & XIAOTAI_OTA_ROLLBACK) NEED(ops->confirm && ops->rollback);
         break;
     }
+    case XIAOTAI_CHIP_TOUCH: {
+        LOAD(xiaotai_touch_ops_t);
+        NEED((bits & XIAOTAI_TOUCH_SINGLE) && ops->poll);
+        break;
+    }
     case XIAOTAI_CHIP_SLEEP: {
         LOAD(xiaotai_sleep_ops_t);
         NEED(!cap->limit && (bits & (XIAOTAI_SLEEP_TIMER | XIAOTAI_SLEEP_PIN)));
@@ -132,6 +138,24 @@ xiaotai_err_t chip_check_cap(const xiaotai_chip_cap_t *cap, uint32_t id, uint32_
         NEED(ops->open && ops->close);
         if (capture) NEED(ops->acquire && ops->release);
         if (submit) NEED(ops->submit && ops->wait && ops->cancel);
+        if (id == XIAOTAI_CHIP_PCM &&
+            (bits & (XIAOTAI_PCM_VOLUME | XIAOTAI_PCM_DISCARD | XIAOTAI_PCM_OBSERVATION))) {
+            NEED(cap->minor >= 1U);
+            LOAD(xiaotai_pcm_control_ops_t);
+            if (bits & XIAOTAI_PCM_VOLUME) NEED(submit && ops->set_volume);
+            if (bits & XIAOTAI_PCM_DISCARD) NEED(submit && ops->discard);
+            if (bits & XIAOTAI_PCM_OBSERVATION) NEED((bits & XIAOTAI_PCM_CAPTURE) && ops->observe);
+        }
+        if (id == XIAOTAI_CHIP_CAMERA && (bits & XIAOTAI_CAMERA_KEYFRAME)) {
+            NEED(cap->minor >= 2U);
+            LOAD(xiaotai_camera_control_ops_t);
+            NEED(ops->request_keyframe && ops->is_keyframe);
+        }
+        if (id == XIAOTAI_CHIP_DISPLAY && (bits & XIAOTAI_DISPLAY_BACKLIGHT)) {
+            NEED(cap->minor >= 2U);
+            LOAD(xiaotai_display_control_ops_t);
+            NEED(ops->set_backlight);
+        }
         break;
     }
     }
