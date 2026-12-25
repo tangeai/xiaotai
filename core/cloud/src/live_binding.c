@@ -21,6 +21,9 @@
 #include "xiaotai/port/mem.h"
 #include "xiaotai/port/os.h"
 
+#define LIVE_BIND_STACK_BYTES 8192U
+#define LIVE_BIND_STACK_BYTES_EXTERNAL 16384U
+
 typedef enum {
     WORK_NONE = 0,
     WORK_START,
@@ -489,7 +492,7 @@ static xiaotai_err_t ensure_worker_locked(void)
         .name = "live_bind",
         .entry = bind_worker,
         .arg = w,
-        .stack_bytes = 8192U,
+        .stack_bytes = xiaotai_mem_has_external() ? LIVE_BIND_STACK_BYTES_EXTERNAL : LIVE_BIND_STACK_BYTES,
         .stack = XIAOTAI_MEM_BULK,
         .priority = 4U,
         .core = XIAOTAI_CORE_ANY,

@@ -49,6 +49,63 @@ static atomic_bool pause_reject, rejecting;
 static bool synced, stamp, busy;
 static atomic_int renewals, heartbeat, nonce_calls;
 static atomic_uint cloud_renew_creates, bind_guest_creates, room_renew_creates, cloud_rtc_creates;
+static atomic_bool mem_audit_active;
+static atomic_uint mem_internal_calls, mem_internal_large_calls, mem_bulk_calls, mem_bulk_large_calls;
+static atomic_size_t mem_internal_bytes, mem_internal_max_bytes, mem_bulk_bytes, mem_bulk_max_bytes;
+static _Thread_local unsigned in_port_alloc;
+
+static void mem_audit_reset(bool active)
+{
+    atomic_store(&mem_audit_active, false);
+    atomic_store(&mem_internal_calls, 0U);
+    atomic_store(&mem_internal_large_calls, 0U);
+    atomic_store(&mem_internal_bytes, 0U);
+    atomic_store(&mem_internal_max_bytes, 0U);
+    atomic_store(&mem_bulk_calls, 0U);
+    atomic_store(&mem_bulk_large_calls, 0U);
+    atomic_store(&mem_bulk_bytes, 0U);
+    atomic_store(&mem_bulk_max_bytes, 0U);
+    atomic_store(&mem_audit_active, active);
+}
+
+static void mem_audit_record(xiaotai_mem_kind_t kind, size_t total)
+{
+    if (!atomic_load(&mem_audit_active) || in_port_alloc > 0U)
+        return;
+    if (kind == XIAOTAI_MEM_INTERNAL) {
+        atomic_fetch_add(&mem_internal_calls, 1U);
+        atomic_fetch_add(&mem_internal_bytes, total);
+        size_t prev = atomic_load(&mem_internal_max_bytes);
+        while (total > prev && !atomic_compare_exchange_weak(&mem_internal_max_bytes, &prev, total))
+            ;
+        if (total >= 1024U)
+            atomic_fetch_add(&mem_internal_large_calls, 1U);
+    } else if (kind == XIAOTAI_MEM_BULK) {
+        atomic_fetch_add(&mem_bulk_calls, 1U);
+        atomic_fetch_add(&mem_bulk_bytes, total);
+        if (total >= 1024U)
+            atomic_fetch_add(&mem_bulk_large_calls, 1U);
+        size_t prev = atomic_load(&mem_bulk_max_bytes);
+        while (total > prev && !atomic_compare_exchange_weak(&mem_bulk_max_bytes, &prev, total))
+            ;
+    }
+}
+
+void *__real_xiaotai_mem_calloc(xiaotai_mem_kind_t kind, size_t count, size_t size);
+void *__wrap_xiaotai_mem_calloc(xiaotai_mem_kind_t kind, size_t count, size_t size)
+{
+    if (count != 0U && size > SIZE_MAX / count)
+        return NULL;
+    mem_audit_record(kind, count * size);
+    return __real_xiaotai_mem_calloc(kind, count, size);
+}
+
+void *__real_xiaotai_mem_alloc(xiaotai_mem_kind_t kind, size_t size);
+void *__wrap_xiaotai_mem_alloc(xiaotai_mem_kind_t kind, size_t size)
+{
+    mem_audit_record(kind, size);
+    return __real_xiaotai_mem_alloc(kind, size);
+}
 
 xiaotai_err_t __real_xiaotai_task_create(const xiaotai_task_config_t *cfg, xiaotai_task_t *task);
 xiaotai_err_t __wrap_xiaotai_task_create(const xiaotai_task_config_t *cfg, xiaotai_task_t *task)
@@ -306,6 +363,7 @@ static void respond(void *ctx, const xiaotai_http_host_request_t *q, xiaotai_htt
 static xiaotai_cloud_service_report_fields report = {.fingerprint = "fixture"};
 static void matrix(void);
 static void extra(void);
+static void bulk_heap_allocations(void);
 static void authenticated(xiaotai_cloud_service_session *s);
 void cloud_extension_test(const char *only);
 int main(int argc, char **argv)
@@ -320,6 +378,7 @@ int main(int argc, char **argv)
     if (argc == 2) {
         synced = true;
         if (!strcmp(argv[1], "extension")) cloud_extension_test(NULL);
+        else if (!strcmp(argv[1], "bulk_heap")) bulk_heap_allocations();
         else regression(argv[1]);
         return 0;
     }
@@ -354,7 +413,12 @@ int main(int argc, char **argv)
                            "fields", "slow",   "protocol", "reference", "room", "refused", "disconnected", "cancelled"};
     for (unsigned i = 0; i < sizeof cases / sizeof cases[0]; i++)
         regression(cases[i]);
+    mem_audit_reset(true);
     cloud_extension_test(NULL);
+    atomic_store(&mem_audit_active, false);
+    assert(atomic_load(&mem_internal_large_calls) == 0U);
+    assert(atomic_load(&mem_bulk_large_calls) >= 10U);
+    bulk_heap_allocations();
     assert(atomic_load(&cloud_renew_creates) > 0U);
     assert(atomic_load(&bind_guest_creates) > 0U);
     assert(atomic_load(&room_renew_creates) > 0U);
@@ -446,7 +510,9 @@ xiaotai_err_t __wrap_xiaotai_mqtt_create_with_options(const xiaotai_mqtt_config_
         original = c->handler;
     assert(original == c->handler);
     copy.handler = intercept;
+    ++in_port_alloc;
     xiaotai_err_t e = __real_xiaotai_mqtt_create_with_options(&copy, o, out);
+    --in_port_alloc;
     if (!e) {
         guest = *out;
         if (scenario == START_HOLD)
@@ -761,7 +827,9 @@ xiaotai_err_t __wrap_xiaotai_mqtt_create(const xiaotai_mqtt_config_t *c, Client 
         assert(c->reconnect_ms >= config.bind_budget_ms + config.cleanup_margin_ms);
         fallback++;
     }
+    ++in_port_alloc;
     xiaotai_err_t result = __real_xiaotai_mqtt_create(c, out);
+    --in_port_alloc;
     extern Client *online_client;
     if (!result && !strcmp(c->client_id, "sn_fixture")) online_client = *out;
     return result;
@@ -1282,5 +1350,96 @@ static void review(const char *name)
         assert(xiaotai_cloud_service_session_destroy(&s) == XIAOTAI_ERR_BUSY && s);
         returned = true;
     }
+    release(&s);
+}
+
+/* Regression (#163): Session and Attempt must keep their small kernel-sync
+ * control headers (mutex/signal/task) in XIAOTAI_MEM_INTERNAL while placing
+ * large pure-data payloads (SessionData, AttemptData, Binding, request/book/
+ * RTC buffers) in XIAOTAI_MEM_BULK so internal SRAM is preserved safely. */
+static void bulk_heap_allocations(void)
+{
+    xiaotai_http_host_set_responder(respond, NULL, true);
+    Session *s = NULL;
+    Reason why = XIAOTAI_CLOUD_SERVICE_BIND_REASON_NONE;
+    size_t total_bulk_freed = 0U;
+    size_t total_internal_headers = 0U;
+
+    /* 0. OOM rollback for Session header (1st) and SessionData (2nd): 0 leaks */
+    const int64_t live_before_session_oom = xiaotai_mem_host_outstanding();
+    for (unsigned nth = 1U; nth <= 2U; ++nth) {
+        xiaotai_mem_host_fail_nth(nth);
+        assert(xiaotai_cloud_service_session_create(&config, &s) == XIAOTAI_ERR_NO_MEM && !s);
+        assert(!xiaotai_mem_host_fail_pending());
+        assert(xiaotai_mem_host_outstanding() == live_before_session_oom);
+    }
+
+    /* 1. Session (cloud_service.c): small INTERNAL control header + large BULK SessionData */
+    mem_audit_reset(true);
+    assert(!xiaotai_cloud_service_session_create(&config, &s) && s);
+    atomic_store(&mem_audit_active, false);
+    assert(atomic_load(&mem_internal_calls) == 1U);
+    assert(atomic_load(&mem_internal_max_bytes) > 0U && atomic_load(&mem_internal_max_bytes) < 1024U);
+    assert(atomic_load(&mem_internal_large_calls) == 0U);
+    assert(atomic_load(&mem_bulk_calls) == 1U);
+    assert(atomic_load(&mem_bulk_max_bytes) >= 24576U);
+    total_internal_headers += atomic_load(&mem_internal_bytes);
+    total_bulk_freed += atomic_load(&mem_bulk_bytes);
+
+    /* 2. Binding (cloud_binding.c, pure data) -> XIAOTAI_MEM_BULK */
+    mem_audit_reset(true);
+    assert(!xiaotai_cloud_service_bind_report(s, &report, 500));
+    atomic_store(&mem_audit_active, false);
+    assert(atomic_load(&mem_internal_large_calls) == 0U);
+    assert(atomic_load(&mem_bulk_large_calls) >= 1U);
+    assert(atomic_load(&mem_bulk_max_bytes) >= 1024U);
+    total_bulk_freed += atomic_load(&mem_bulk_max_bytes);
+
+    /* 3a. OOM rollback for Attempt header (1st) and AttemptData (2nd): 0 leaks */
+    const int64_t live_before_attempt_oom = xiaotai_mem_host_outstanding();
+    for (unsigned nth = 1U; nth <= 2U; ++nth) {
+        xiaotai_mem_host_fail_nth(nth);
+        assert(xiaotai_cloud_service_bind_open(s, 500, &why) == XIAOTAI_ERR_NO_MEM);
+        assert(!xiaotai_mem_host_fail_pending());
+        assert(xiaotai_mem_host_outstanding() == live_before_attempt_oom);
+    }
+
+    /* 3b. Attempt (cloud_binding.c): small INTERNAL control header + ~19 KiB BULK AttemptData */
+    mem_audit_reset(true);
+    assert(!xiaotai_cloud_service_bind_open(s, 500, &why) && why == XIAOTAI_CLOUD_SERVICE_BIND_REASON_NONE);
+    atomic_store(&mem_audit_active, false);
+    assert(atomic_load(&mem_internal_calls) == 1U);
+    assert(atomic_load(&mem_internal_max_bytes) > 0U && atomic_load(&mem_internal_max_bytes) < 1024U);
+    assert(atomic_load(&mem_internal_large_calls) == 0U);
+    assert(atomic_load(&mem_bulk_calls) == 1U);
+    assert(atomic_load(&mem_bulk_max_bytes) >= 16384U);
+    total_internal_headers += atomic_load(&mem_internal_bytes);
+    total_bulk_freed += atomic_load(&mem_bulk_bytes);
+
+    /* Combined SRAM savings check (>47 KiB in BULK, <1.5 KiB sync headers in INTERNAL) */
+    assert(total_bulk_freed >= 47000U);
+    assert(total_internal_headers < 1536U);
+
+    release(&s);
+    assert(xiaotai_mem_host_outstanding() == live_before_session_oom);
+
+    /* 4. Login + contacts + room_assignment + room_connect -> all large blocks in BULK */
+    assert(!xiaotai_cloud_service_session_create(&config, &s) && s);
+    xiaotai_cloud_service_login_fields login = {.identity = {"fixture", "test"}, .fingerprint = "fixture"};
+    assert(!xiaotai_cloud_service_session_login(s, &login, 500));
+    xiaotai_cloud_service_contact list[4];
+    xiaotai_cloud_service_contact_stats stats;
+    xiaotai_cloud_service_link link = {.session_id = "0123456789abcdef0123456789abcdef"};
+    xiaotai_cloud_service_access acc;
+    mem_audit_reset(true);
+    reply = "{\"code\":200,\"data\":{\"contacts\":[]}}";
+    assert(!xiaotai_cloud_service_contacts(s, list, 4, &stats));
+    reply = NULL;
+    assert(!xiaotai_cloud_service_room_assignment(s, &link.room));
+    assert(!xiaotai_cloud_service_room_connect(s, &link, &acc));
+    atomic_store(&mem_audit_active, false);
+    assert(atomic_load(&mem_internal_large_calls) == 0U);
+    assert(atomic_load(&mem_bulk_large_calls) >= 3U);
+
     release(&s);
 }

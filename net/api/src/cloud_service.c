@@ -28,7 +28,7 @@ xiaotai_err_t cloud_enter(Session *s, enum admission mode)
         if (atomic_compare_exchange_weak(&s->gate, &old, old | mode))
             break;
     }
-    if (mode != EXCLUSIVE && !s->token[0])
+    if (mode != EXCLUSIVE && !s->data->token[0])
         return cloud_leave(s, mode, XIAOTAI_ERR_INVALID_STATE);
     return XIAOTAI_OK;
 }
@@ -51,7 +51,8 @@ static xiaotai_err_t discover(Session *s, char *body, uint32_t ms)
     const char *required[] = {"device"};
     xiaotai_discovery_result_t r;
     xiaotai_err_t err =
-        xiaotai_discovery_fetch(s->url, ms, required, 1, body, XIAOTAI_DISCOVERY_DOCUMENT_MAX, &s->services, &r);
+        xiaotai_discovery_fetch(s->data->url, ms, required, 1, body, XIAOTAI_DISCOVERY_DOCUMENT_MAX,
+                                &s->data->services, &r);
     if (err == XIAOTAI_ERR_NOT_FOUND)
         err = XIAOTAI_ERR_INVALID_RESPONSE;
     atomic_store(&s->discovery, err ? DISCOVERY_FAILED : DISCOVERY_READY);
@@ -102,10 +103,10 @@ xiaotai_err_t cloud_auth(Session *s, const Identity *id, const char *fingerprint
             char token[1024] = {0};
             err = xiaotai_api_login(&api, service(s, "device"), &auth, token, sizeof token, NULL);
             if (!err) {
-                memcpy(s->token, token, sizeof token);
-                strcpy(s->device, id->device_id);
-                erase(s->device_secret, sizeof s->device_secret);
-                strcpy(s->device_secret, id->device_key);
+                memcpy(s->data->token, token, sizeof token);
+                strcpy(s->data->device, id->device_id);
+                erase(s->data->device_secret, sizeof s->data->device_secret);
+                strcpy(s->data->device_secret, id->device_key);
                 invalidate_access(s);
                 ++s->login_generation;
                 s->heartbeat_s = 0;
@@ -136,16 +137,16 @@ xiaotai_err_t xiaotai_cloud_service_session_login_with_client_id(
     cloud_rtc_collect(s);
     if (s->online || s->binding || s->rtc)
         return cloud_leave(s, EXCLUSIVE, XIAOTAI_ERR_BUSY);
-    size_t length = client_id ? strnlen(client_id, sizeof s->rtc_client_id) : 0;
-    if (length == sizeof s->rtc_client_id)
+    size_t length = client_id ? strnlen(client_id, sizeof s->data->rtc_client_id) : 0;
+    if (length == sizeof s->data->rtc_client_id)
         return cloud_leave(s, EXCLUSIVE, XIAOTAI_ERR_INVALID_SIZE);
     e = cloud_auth(s, &in->identity, in->fingerprint, timeout_ms, NULL);
     /* Commit with the rest of the login generation before reopening admission. */
     if (!e) {
-        erase(&s->signals, sizeof s->signals);
-        erase(s->rtc_client_id, sizeof s->rtc_client_id);
+        erase(&s->data->signals, sizeof s->data->signals);
+        erase(s->data->rtc_client_id, sizeof s->data->rtc_client_id);
         if (length)
-            memcpy(s->rtc_client_id, client_id, length);
+            memcpy(s->data->rtc_client_id, client_id, length);
     }
     return cloud_leave(s, EXCLUSIVE, e);
 }
@@ -172,15 +173,15 @@ static void scheduler(void *ctx)
                 }
             }
             if (s->online_ready && !atomic_exchange(&s->signal_busy, true)) {
-                if (*s->signals.closed_room && !strcmp(s->signals.closed_room, s->joined.room.id) &&
-                    s->signals.version >= s->joined.room.version) {
+                if (*s->data->signals.closed_room && !strcmp(s->data->signals.closed_room, s->data->joined.room.id) &&
+                    s->data->signals.version >= s->data->joined.room.version) {
                     s->next_room = 0;
                     ++s->room_generation;
-                    erase(&s->joined, sizeof s->joined);
-                    s->signals.closed_room[0] = 0;
+                    erase(&s->data->joined, sizeof s->data->joined);
+                    s->data->signals.closed_room[0] = 0;
                 }
-                if (s->voip_access_id && s->voip_access_id != s->signals.incoming.id &&
-                    s->voip_access_id != s->signals.outgoing.id)
+                if (s->voip_access_id && s->voip_access_id != s->data->signals.incoming.id &&
+                    s->voip_access_id != s->data->signals.outgoing.id)
                     invalidate_access(s);
                 signal_unlock(s);
             }
@@ -212,13 +213,20 @@ xiaotai_err_t xiaotai_cloud_service_session_create(const xiaotai_cloud_service_s
     Session *s = xiaotai_mem_calloc(XIAOTAI_MEM_INTERNAL, 1, sizeof *s);
     if (!s)
         return XIAOTAI_ERR_NO_MEM;
+    s->data = xiaotai_mem_calloc(XIAOTAI_MEM_BULK, 1, sizeof *s->data);
+    if (!s->data) {
+        xiaotai_mem_free(s);
+        return XIAOTAI_ERR_NO_MEM;
+    }
     atomic_init(&s->discovery, DISCOVERY_NEW);
-    s->opts = *opts;
-    if (!s->opts.http_ms)
-        s->opts.http_ms = XIAOTAI_API_TIMEOUT_MS;
+    s->data->opts = *opts;
+    if (!s->data->opts.http_ms)
+        s->data->opts.http_ms = XIAOTAI_API_TIMEOUT_MS;
     unsigned serial = atomic_load(&sequence);
     do {
         if (serial == UINT_MAX) {
+            erase(s->data, sizeof *s->data);
+            xiaotai_mem_free(s->data);
             xiaotai_mem_free(s);
             return XIAOTAI_ERR_NO_MEM;
         }
@@ -226,7 +234,7 @@ xiaotai_err_t xiaotai_cloud_service_session_create(const xiaotai_cloud_service_s
     atomic_init(&s->signal_busy, false);
     atomic_init(&s->receiving, false);
     s->serial = serial + 1;
-    e = xiaotai_discovery_url(opts->override_base, opts->builtin_url, s->url, sizeof s->url, NULL);
+    e = xiaotai_discovery_url(opts->override_base, opts->builtin_url, s->data->url, sizeof s->data->url, NULL);
     if (!e)
         e = xiaotai_signal_init(&s->tick);
     if (!e) {
@@ -241,9 +249,12 @@ xiaotai_err_t xiaotai_cloud_service_session_create(const xiaotai_cloud_service_s
         if (e)
             xiaotai_signal_deinit(&s->tick);
     }
-    if (e)
+    if (e) {
+        erase(s->data, sizeof *s->data);
+        xiaotai_mem_free(s->data);
+        erase(s, sizeof *s);
         xiaotai_mem_free(s);
-    else
+    } else
         *out = s;
     return e;
 }
@@ -266,9 +277,9 @@ static xiaotai_err_t stop_online(Session *s)
     if (!e) {
         if (s->voip_access_id) invalidate_access(s);
         signal_lock(s);
-        xiaotai_cloud_service_room assignment = s->signals.room;
-        erase(&s->signals, sizeof s->signals);
-        s->signals.room = assignment;
+        xiaotai_cloud_service_room assignment = s->data->signals.room;
+        erase(&s->data->signals, sizeof s->data->signals);
+        s->data->signals.room = assignment;
         signal_unlock(s);
         s->online = NULL;
         s->online_stopped = false;
@@ -290,23 +301,23 @@ xiaotai_err_t xiaotai_cloud_service_online_start(Session *s, uint32_t timeout_ms
     xiaotai_err_t e = cloud_enter(s, EXCLUSIVE);
     if (e)
         return e;
-    if (!s->token[0] || s->online)
+    if (!s->data->token[0] || s->online)
         return cloud_leave(s, EXCLUSIVE, XIAOTAI_ERR_INVALID_STATE);
     if (!service(s, "mqtt"))
         return cloud_leave(s, EXCLUSIVE, XIAOTAI_ERR_NOT_FOUND);
-    if (strpbrk(s->device, "/+#"))
+    if (strpbrk(s->data->device, "/+#"))
         return cloud_leave(s, EXCLUSIVE, XIAOTAI_ERR_INVALID_ARG);
     int64_t end = after_ms(timeout_ms);
     char id[68], up[96], cmd[96], notify[96], ack[96];
-    snprintf(id, sizeof id, "sn_%s", s->device);
+    snprintf(id, sizeof id, "sn_%s", s->data->device);
     snprintf(up, sizeof up, "device/%s/up", id);
     snprintf(cmd, sizeof cmd, "device/%s/cmd", id);
     snprintf(notify, sizeof notify, "device/%s/notify", id);
     snprintf(ack, sizeof ack, "device/%s/ack", id);
     xiaotai_presence_config_t c = {.uri = service(s, "mqtt"),
                                    .client_id = id,
-                                   .username = s->device,
-                                   .password = s->token,
+                                   .username = s->data->device,
+                                   .password = s->data->token,
                                    .status_topic = up,
                                    .frame_topic = cmd,
                                    .signal_topic = notify,
@@ -374,8 +385,11 @@ xiaotai_err_t xiaotai_cloud_service_session_destroy(Session **ptr)
         return cloud_leave(s, EXCLUSIVE, e);
     while (!atomic_load(&s->finished))
         xiaotai_delay_ms(1);
-    xiaotai_signal_deinit(&s->tick);
     invalidate_access(s);
+    erase(s->data, sizeof *s->data);
+    xiaotai_mem_free(s->data);
+    s->data = NULL;
+    xiaotai_signal_deinit(&s->tick);
     erase(s, sizeof *s);
     xiaotai_mem_free(s);
     *ptr = NULL;

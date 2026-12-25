@@ -194,7 +194,7 @@ xiaotai_err_t cloud_reject_invite(Session *s, const char *body, const char *toke
         memcpy(q->rejection + n, token, k);
         q->op = REJECT_INVITE;
         q->stream = reason;
-        q->deadline = after_ms(s->opts.http_ms);
+        q->deadline = after_ms(s->data->opts.http_ms);
         atomic_store(&q->state, QUEUED);
         wake(r);
         return wait_control(r);
@@ -235,7 +235,7 @@ static xiaotai_err_t room_control(Run *r, xiaotai_rtc_backend_t b, int *detail)
         xiaotai_json_object_begin(&w, "params");
         if (q->op == JOIN_ROOM) {
             xiaotai_json_put_string(&w, "room_id", r->room);
-            xiaotai_json_put_string(&w, "device_id", r->session->device);
+            xiaotai_json_put_string(&w, "device_id", r->session->data->device);
             for (unsigned i = 0; i < 2; i++) {
                 xiaotai_json_object_begin(&w, i ? "output_audio" : "input_audio");
                 xiaotai_json_put_string(&w, "codec", "g711a");
@@ -362,7 +362,7 @@ static xiaotai_err_t control(Session *s, uint64_t gen, enum Operation op, uint8_
     int state = FREE;
     if (!atomic_compare_exchange_strong(&q->state, &state, BUILDING))
         return cloud_leave(s, BUSINESS, XIAOTAI_ERR_BUSY);
-    q->deadline = after_ms(s->opts.http_ms);
+    q->deadline = after_ms(s->data->opts.http_ms);
     q->op = op;
     q->stream = stream;
     q->on = on;
@@ -1053,7 +1053,7 @@ static void drive(Run *r, xiaotai_rtc_backend_t b)
         if (phase == PENDING) {
             if (r->invitation) XIAOTAI_LOGI("rtc", "WHIP READY rtc=%llu", (unsigned long long)r->generation);
             atomic_store(&r->phase, DIALING);
-            r->deadline = after_ms(r->session->opts.http_ms);
+            r->deadline = after_ms(r->session->data->opts.http_ms);
             xiaotai_err_t (*dial)(void *, const char *, const char *, uint32_t, int *) =
                 r->device ? b.ops->connect : b.ops->connect_service;
             xiaotai_err_t e = dial ? dial(b.self, r->access.peer, r->access.token, 1, &detail) : XIAOTAI_FAIL;
@@ -1128,10 +1128,10 @@ static void owner(void *arg)
     r->pool = xiaotai_mem_alloc(XIAOTAI_MEM_BULK, 2U * 65536);
 #endif
     xiaotai_rtc_backend_t b = backend(r);
-    xiaotai_rtc_start_t options = {.device_id = s->device,
-                                   .device_secret = s->device_secret,
+    xiaotai_rtc_start_t options = {.device_id = s->data->device,
+                                   .device_secret = s->data->device_secret,
                                    .endpoint = service(s, "tirtc"),
-                                   .client_id = s->rtc_client_id[0] ? s->rtc_client_id : NULL,
+                                   .client_id = s->data->rtc_client_id[0] ? s->data->rtc_client_id : NULL,
                                    .links = 1};
     xiaotai_rtc_upcalls_t up = {.ctx = r,
                                 .on_system = system_event,
@@ -1146,7 +1146,7 @@ static void owner(void *arg)
     int detail = 0;
     active = r;
     atomic_store(&pins, 0);
-    r->deadline = after_ms(s->opts.http_ms);
+    r->deadline = after_ms(s->data->opts.http_ms);
     xiaotai_err_t e = b.ops ? b.ops->start(b.self, &options, &up, &detail) : XIAOTAI_FAIL;
     if (e)
         r->result = left_ms(r->deadline) ? mapped(e) : XIAOTAI_ERR_TIMEOUT;
@@ -1179,7 +1179,7 @@ static void owner(void *arg)
         drain(r, b);
     if (r->invitation) {
         signal_lock(s);
-        Invitation *slots[] = {&s->signals.incoming, &s->signals.outgoing};
+        Invitation *slots[] = {&s->data->signals.incoming, &s->data->signals.outgoing};
         for (unsigned i = 0; i < 2; ++i)
             if (r->invitation_epoch == online_generation(s) && slots[i]->id == r->invitation)
                 erase(slots[i], sizeof *slots[i]);
@@ -1314,22 +1314,22 @@ xiaotai_err_t xiaotai_cloud_service_rtc_connect(Session *s, uint64_t generation,
     int phase = atomic_load(&r->phase);
     if (phase == PENDING || phase == DIALING)
         e = XIAOTAI_ERR_BUSY;
-    else if (phase != READY || !s->access.token[0] || ref.opaque[0] != s->serial ||
+    else if (phase != READY || !s->data->access.token[0] || ref.opaque[0] != s->serial ||
              ref.opaque[1] != s->access_generation ||
              !atomic_compare_exchange_strong(&r->phase, &phase, WRITING))
         e = XIAOTAI_ERR_INVALID_STATE;
     else {
         signal_lock(s);
-        bool stale = (s->voip_access_id && s->voip_access_id != s->signals.outgoing.id &&
-                      s->voip_access_id != s->signals.incoming.id) ||
-                     (*s->access_room && strcmp(s->access_room, s->signals.room.id));
+        bool stale = (s->voip_access_id && s->voip_access_id != s->data->signals.outgoing.id &&
+                      s->voip_access_id != s->data->signals.incoming.id) ||
+                     (*s->data->access_room && strcmp(s->data->access_room, s->data->signals.room.id));
         signal_unlock(s);
         if (stale) {
             invalidate_access(s);
             atomic_store(&r->phase, READY);
             return cloud_leave(s, BUSINESS, XIAOTAI_ERR_INVALID_STATE);
         }
-        if (*s->access_room) {
+        if (*s->data->access_room) {
             r->roster = xiaotai_mem_calloc(XIAOTAI_MEM_BULK, 1, sizeof *r->roster);
             if (!r->roster) {
                 atomic_store(&r->phase, READY);
@@ -1340,9 +1340,9 @@ xiaotai_err_t xiaotai_cloud_service_rtc_connect(Session *s, uint64_t generation,
         }
         r->invitation = s->voip_access_id;
         r->invitation_epoch = online_generation(s);
-        strcpy(r->room, s->access_room);
+        strcpy(r->room, s->data->access_room);
         r->device = s->device_access;
-        r->access = s->access;
+        r->access = s->data->access;
         invalidate_access(s);
         atomic_store(&r->phase, PENDING);
         wake(r);

@@ -26,15 +26,31 @@
 static xiaotai_signal_t s_settled;
 static atomic_bool s_fail_worker_run;
 static atomic_uint s_live_ai_io_task_creates;
+static atomic_bool s_has_external_ram;
+static atomic_uint s_live_ai_io_ext_creates;
+static atomic_uint s_live_ai_io_noext_creates;
 static pthread_t s_test_main_tid;
 
 static void on_settled(void *ctx);
+
+bool __real_xiaotai_mem_has_external(void);
+bool __wrap_xiaotai_mem_has_external(void)
+{
+    return atomic_load(&s_has_external_ram);
+}
 
 xiaotai_err_t __real_xiaotai_task_create(const xiaotai_task_config_t *cfg, xiaotai_task_t *task);
 xiaotai_err_t __wrap_xiaotai_task_create(const xiaotai_task_config_t *cfg, xiaotai_task_t *task)
 {
     if (cfg && cfg->name && strcmp(cfg->name, "live_ai_io") == 0) {
         assert(cfg->stack == XIAOTAI_MEM_BULK);
+        if (atomic_load(&s_has_external_ram)) {
+            assert(cfg->stack_bytes >= 16384U);
+            atomic_fetch_add(&s_live_ai_io_ext_creates, 1U);
+        } else {
+            assert(cfg->stack_bytes == 8192U);
+            atomic_fetch_add(&s_live_ai_io_noext_creates, 1U);
+        }
         atomic_fetch_add(&s_live_ai_io_task_creates, 1U);
     }
     return __real_xiaotai_task_create(cfg, task);
@@ -6475,7 +6491,13 @@ int main(int argc, char **argv)
     if (!only || !strcmp(only, "p0_4")) test_p0_4_room_requires_cloud_and_real_assignment();
     if (!only || !strcmp(only, "wire")) test_live_assembly_install_and_wiring();
     if (!only || !strcmp(only, "reg_ai")) test_reg_ai_connect_reject_ended_fail_and_0x2100();
-    if (!only || !strcmp(only, "reg_ai_async")) test_reg_ai_start_nonblocking_owner();
+    if (!only || !strcmp(only, "reg_ai_async")) {
+        atomic_store(&s_has_external_ram, false);
+        test_reg_ai_start_nonblocking_owner();
+        atomic_store(&s_has_external_ram, true);
+        test_reg_ai_start_nonblocking_owner();
+        atomic_store(&s_has_external_ram, false);
+    }
     if (!only || !strcmp(only, "reg_online")) test_reg_wifi_ip_does_not_forge_cloud_online();
     if (!only || !strcmp(only, "reg_p0_1")) test_reg_p0_1_hangup_during_subscribe_drains_and_no_start_session();
     if (!only || !strcmp(only, "reg_p0_1_ready")) test_reg_p0_1_ready_business_busy_drains_without_worker();
@@ -6494,7 +6516,11 @@ int main(int argc, char **argv)
     if (!only || !strcmp(only, "b2_2_c2_p0")) test_b2_2_c2_p0_worker_drain_keeps_fg_lease_and_gates_call_lease();
     if (!only || !strcmp(only, "b2_2_c2_p1_1")) test_b2_2_c2_p1_1_answer_reads_authoritative_returning_snapshot();
     if (!only || !strcmp(only, "b2_2_c2_p1_2")) test_b2_2_c2_p1_2_ai_stop_holds_lease_until_end_and_idle();
-    if (!only) assert(atomic_load(&s_live_ai_io_task_creates) > 0U);
+    if (!only) {
+        assert(atomic_load(&s_live_ai_io_task_creates) > 0U);
+        assert(atomic_load(&s_live_ai_io_noext_creates) > 0U);
+        assert(atomic_load(&s_live_ai_io_ext_creates) > 0U);
+    }
     xiaotai_live_reset();
     xiaotai_framework_reset();
     xiaotai_signal_deinit(&s_settled);
