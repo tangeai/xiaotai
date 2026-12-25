@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "xiaotai/hal_audio_handoff.h"
+#define XIAOTAI_HAL_AUDIO_TIMING 1
+#include "xiaotai/hal.h"
 
 /* A standalone media consumer. No detector or platform symbols at link time. */
 #ifdef __cplusplus
@@ -34,3 +36,16 @@ CHECK_TYPE(&xiaotai_hal_kws_stop, xiaotai_err_t (*)(detector_t *, uint32_t));
 CHECK_TYPE(&xiaotai_hal_audio_watch,
            xiaotai_err_t (*)(route_t, uint32_t, uint32_t, ready_fn, void *, watch_t **));
 CHECK_TYPE(&xiaotai_hal_audio_unwatch, xiaotai_err_t (*)(watch_t *, uint32_t));
+
+/* A timed PCM path still uses the original HAL part handles. This file
+ * is compiled in C and C++ without linking a board provider. */
+CHECK_TYPE(((xiaotai_audio_read_info_t *)0)->timestamp_us, uint64_t);
+CHECK_TYPE(((xiaotai_audio_read_info_t *)0)->level_mdb, int32_t);
+CHECK_TYPE(((xiaotai_audio_read_info_t *)0)->observation, xiaotai_err_t);
+CHECK_TYPE(((xiaotai_audio_read_info_t *)0)->event, bool);
+CHECK_TYPE(((xiaotai_audio_read_info_t *)0)->loud, bool);
+CHECK_TYPE(&xiaotai_hal_audio_read_info,
+           xiaotai_err_t (*)(const xiaotai_audio_input_t *, xiaotai_audio_read_info_t *));
+CHECK_TYPE(&xiaotai_hal_audio_write_timed,
+           xiaotai_err_t (*)(const xiaotai_audio_output_t *, void *, size_t, uint32_t));
+CHECK_TYPE(&xiaotai_hal_audio_discard, xiaotai_err_t (*)(const xiaotai_audio_output_t *));
