@@ -20,6 +20,9 @@ size_t rtos_get_psram_total_heap_size(void);
 size_t rtos_get_psram_free_heap_size(void);
 size_t rtos_get_psram_minimum_free_heap_size(void);
 
+bk_err_t rtos_create_sram_thread(beken_thread_t *thread, uint8_t priority, const char *name,
+                                 beken_thread_function_t function, uint32_t stack_size,
+                                 beken_thread_arg_t arg);
 bk_err_t rtos_create_thread(beken_thread_t *thread, uint8_t priority, const char *name,
                             beken_thread_function_t function, uint32_t stack_size,
                             beken_thread_arg_t arg);

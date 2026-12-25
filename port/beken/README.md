@@ -67,7 +67,7 @@ python3 -m venv .tools/bk-python
 | 共享 I2C 控制器锁 | `i2c_lock.h`、`i2c_lock.c` | 对物理控制器（默认 `id=2` / `SIM_I2C1` on GPIO42/43）提供统一互斥锁与引用计数，同步包裹 `XIAOTAI_CHIP_I2C` 事务与 `bk_camera_open()`/`bk_camera_close()` 的 SCCB 阶段，并在相机关闭后为活跃触摸客户端自动恢复总线 |
 | 四大外设总线 | `bus_bk.c`、`pins_bk.c`（复用 `port/common/bus.c`） | GPIO（含 `XIAOTAI_GPIO_TASK` 异步分发与注销排空）、I2C、SPI（内部对 GPIO2/3/4 透明封装硬件 SPI/QSPI1 加速，不向 ⑤/⑥ 暴露双控制器交接）、PWM |
 | 基础运行时 | `os.c`、`mem.c`、`sys.c`、`diag.c`、`digest.c`、`scratch.c` | Armino SMP FreeRTOS / `rtos_*`、SRAM/PSRAM（`XIAOTAI_MEM_BULK`）、TRNG、mbedTLS SHA-256/HMAC-SHA256、Flash 分区 scratch |
-| 存储 / 日志 / 控制台 / 时钟 | `kv_ef.c`、`log.c`、`console.c`、`clock.c` | EasyFlash 命名空间与严格类型隔离 KV、系统日志阈值、UART0 控制台、AON RTC + lwIP UDP 并行 NTP |
+| 存储 / 日志 / 控制台 / 时钟 | `kv_ef.c`、`log.c`、`console.c`、`clock.c` | EasyFlash 命名空间与严格类型隔离 KV、系统日志阈值、`ap_cmd`/CLI 邮箱控制台桥接（`xt` / `xiaotai`）、AON RTC + lwIP UDP 并行 NTP |
 | 网络与传输 | `wifi.c`、`http.c`、`mqtt.c` | Armino Wi-Fi STA/AP/扫描封装、lwIP + mbedTLS HTTP/1.1 与 MQTT 3.1.1 客户端 |
 | 媒体与加速通道 | `pcm.c`、`codec.c`、`display.c`、`camera.c` | 片上 ADC/DAC 8/16 kHz PCM、Armino AEC、单屏 SPI/QSPI1 与双 QSPI 眼屏显示、DVP H.264（含 `DVP_IOCTL_CMD_H264_IDR_RESET`） |
 
