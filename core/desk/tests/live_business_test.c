@@ -5134,6 +5134,160 @@ static void test_issue_313_ai_voice_control(void)
     puts("  [pass] issue_313_ai_voice_control");
 }
 
+/* Asks the AI to call `name`; `action` picks the kind of contact it may be. */
+static void ai161_say_call(uint64_t ai_rtc, const char *action, const char *name)
+{
+    char json[320];
+    snprintf(json, sizeof json,
+             "{\"jsonrpc\":\"2.0\",\"id\":\"book\",\"method\":\"device_action\","
+             "\"params\":{\"name\":\"%s\",\"arguments\":{\"contact_name\":\"%s\",\"call_type\":\"audio\"}}}",
+             action, name);
+    feed_ai_cmd(ai_rtc, XIAOTAI_AI_WIRE_COMMAND, json);
+    settle();
+}
+
+static bool ai161_refused_as_ambiguous(void)
+{
+    return snap_now().ai.state == XIAOTAI_UI_SESSION_ACTIVE && snap_now().call.state == XIAOTAI_UI_CALL_IDLE &&
+           strstr(g_cloud.last_cmd_payload, "\"status\":\"ambiguous_target\"") != NULL;
+}
+
+/* #161: the contacts book keeps as many entries as the build has room for, and
+ * a call by voice never picks a kept contact whose name an entry left out also
+ * carries. Runs once per capacity (CMakeLists.txt). */
+static void test_issue_161_book_capacity(void)
+{
+#ifdef CONFIG_XIAOTAI_DESK_CONTACTS_MAX
+    enum { KEPT = CONFIG_XIAOTAI_DESK_CONTACTS_MAX };
+#else
+    enum { KEPT = 64 };
+#endif
+    enum { EACH = KEPT + 3 };
+    static xiaotai_cloud_service_contact items[2 * EACH];
+    ai313_setup(false);
+    memset(items, 0, sizeof items);
+    for (unsigned i = 0U; i < EACH; ++i) {
+        items[i].source = XIAOTAI_CLOUD_SERVICE_CONTACT_DEVICE;
+        items[i].online_known = items[i].online = true;
+        snprintf(items[i].id, sizeof items[i].id, "dev-%u", i);
+        snprintf(items[i].name, sizeof items[i].name, "Room %u", i);
+        items[EACH + i].source = XIAOTAI_CLOUD_SERVICE_CONTACT_WECHAT;
+        snprintf(items[EACH + i].id, sizeof items[i].id, "wx-%u", i);
+        snprintf(items[EACH + i].name, sizeof items[i].name, "Friend %u", i);
+    }
+    /* Left out: a device named like device 1, one named like WeChat contact 0,
+     * one named like the ID of device 4, and a WeChat contact named like device 2. */
+    snprintf(items[KEPT].name, sizeof items[0].name, "room1");
+    snprintf(items[KEPT + 1].name, sizeof items[0].name, "Friend 0");
+    snprintf(items[KEPT + 2].name, sizeof items[0].name, "dev-4");
+    snprintf(items[EACH + KEPT].name, sizeof items[0].name, "ROOM 2");
+    const xiaotai_cloud_service_contact_stats stats = {
+        .count = 2U * EACH,
+        .devices = EACH,
+        .wechat = EACH,
+        .has_first_wechat = true,
+        .first_wechat = {.wx_app_id = "app", .wx_model_id = "model", .wx_user_openid = "wx-0", .name = "Friend 0"},
+    };
+    assert(xiaotai_live_set_book(items, 2U * EACH, &stats) == XIAOTAI_OK);
+
+    /* Devices do not use up the room of WeChat contacts, nor the other way round. */
+    const xiaotai_ui_snapshot_t s = snap_now();
+    assert(s.device_count == KEPT && s.wechat_count == EACH);
+    assert(g_live.wechat_entry_count == KEPT);
+    assert(sizeof g_live.devices / sizeof g_live.devices[0] == KEPT);
+    assert(sizeof g_live.wechats / sizeof g_live.wechats[0] == KEPT);
+    xiaotai_ui_contact_t shown = {0};
+    char last[32];
+    snprintf(last, sizeof last, "Room %u", KEPT - 1U);
+    assert(xiaotai_ui_contact(s.contacts_generation, KEPT - 1U, &shown) == XIAOTAI_OK && !strcmp(shown.name, last));
+    assert(xiaotai_ui_contact(s.contacts_generation, KEPT, &shown) == XIAOTAI_ERR_NOT_FOUND);
+
+    const uint64_t ai_rtc = ai313_start_active_ai();
+    ai161_say_call(ai_rtc, "call_contact", "Room 1");
+    assert(ai161_refused_as_ambiguous());
+    ai161_say_call(ai_rtc, "call_device", "Room 1");
+    assert(ai161_refused_as_ambiguous());
+    ai161_say_call(ai_rtc, "call_contact", "Room 2");
+    assert(ai161_refused_as_ambiguous());
+    ai161_say_call(ai_rtc, "call_contact", "Friend 0");
+    assert(ai161_refused_as_ambiguous());
+    assert(g_cloud.last_dial_peer[0] == '\0' && g_ai313_wx_calls == 0U);
+
+    /* The list that WeChat calls are made from replaces the one above. Now the
+     * contact left out is named like device 3, no longer like device 2. */
+    static xiaotai_cloud_service_wechat_entry entries[EACH];
+    memset(entries, 0, sizeof entries);
+    for (unsigned i = 0U; i < EACH; ++i) {
+        entries[i].ref.opaque[0] = 1U;
+        entries[i].ref.opaque[1] = i + 1U;
+        snprintf(entries[i].name, sizeof entries[i].name, "Friend %u", i);
+    }
+    snprintf(entries[KEPT].name, sizeof entries[0].name, "ROOM 3");
+    assert(xiaotai_live_set_wechat_entries(entries, EACH) == XIAOTAI_OK);
+    const xiaotai_ui_snapshot_t w = snap_now();
+    assert(w.device_count == KEPT && w.wechat_count == KEPT && g_live.wechat_entry_count == KEPT);
+    xiaotai_ui_wechat_contact_t friend = {0};
+    snprintf(last, sizeof last, "Friend %u", KEPT - 1U);
+    assert(xiaotai_ui_wechat_contact(w.wechat_contacts_revision, KEPT - 1U, &friend) == XIAOTAI_OK &&
+           !strcmp(friend.name, last));
+    assert(xiaotai_ui_wechat_contact(w.wechat_contacts_revision, KEPT, &friend) == XIAOTAI_ERR_NOT_FOUND);
+    ai161_say_call(ai_rtc, "call_contact", "Room 3");
+    assert(ai161_refused_as_ambiguous());
+    ai161_say_call(ai_rtc, "call_contact", "Room 1");
+    assert(ai161_refused_as_ambiguous());
+    ai161_say_call(ai_rtc, "call_contact", "Friend 0");
+    assert(ai161_refused_as_ambiguous());
+
+    /* Asked for the device, the WeChat contact left out does not matter. */
+    ai161_say_call(ai_rtc, "call_device", "Room 3");
+    assert(snap_now().call.state == XIAOTAI_UI_CALL_DIALING && !strcmp(g_cloud.last_dial_peer, "dev-3"));
+
+    /* Nor does the device left out when asked for the WeChat contact. */
+    ai313_setup(false);
+    assert(xiaotai_live_set_book(items, 2U * EACH, &stats) == XIAOTAI_OK);
+    ai161_say_call(ai313_start_active_ai(), "call_wechat", "Friend 0");
+    assert(g_ai313_wx_calls == 1U && !strcmp(g_ai313_wx_contact.wx_user_openid, "wx-0"));
+
+    /* An ID given as the name is not a shared name. */
+    ai313_setup(false);
+    assert(xiaotai_live_set_book(items, 2U * EACH, &stats) == XIAOTAI_OK);
+    ai161_say_call(ai313_start_active_ai(), "call_contact", "dev-4");
+    assert(snap_now().call.state == XIAOTAI_UI_CALL_DIALING && !strcmp(g_cloud.last_dial_peer, "dev-4"));
+
+    /* The quick call still reaches the first WeChat contact. */
+    ai313_setup(false);
+    assert(xiaotai_live_set_book(items, 2U * EACH, &stats) == XIAOTAI_OK);
+    g_ai313_assert_off_owner = false; /* dialled by hand, on the owner */
+    const xiaotai_ui_request_t quick = make_req(XIAOTAI_UI_WECHAT_AUDIO_DIAL, snap_now().contacts_generation);
+    assert(xiaotai_ui_post(&quick) == XIAOTAI_OK);
+    settle();
+    assert(g_ai313_wx_calls == 1U && !strcmp(g_ai313_wx_contact.wx_user_openid, "wx-0"));
+
+    /* A device left out can still call: its ID stands in for the name. */
+    ai313_setup(false);
+    assert(xiaotai_live_set_book(items, 2U * EACH, &stats) == XIAOTAI_OK);
+    xiaotai_cloud_service_call_signal incoming = {
+        .kind = XIAOTAI_CLOUD_SERVICE_CALL_INCOMING, .online_generation = 1U, .room_id = "room-left-out"};
+    snprintf(incoming.caller_id, sizeof incoming.caller_id, "dev-%u", (unsigned)KEPT);
+    assert(xiaotai_live_feed_call_signal(&incoming) == XIAOTAI_OK);
+    settle();
+    assert(snap_now().call.state == XIAOTAI_UI_CALL_RINGING && !strcmp(snap_now().call.peer, incoming.caller_id));
+
+    /* Going offline forgets the book, the names left out included. */
+    assert(live_name_left_out(&g_live.left_out_devices, "friend0"));
+    assert(live_name_left_out(&g_live.left_out_wechats, "room2"));
+    assert(xiaotai_live_set_online(false, 0U) == XIAOTAI_OK);
+    settle();
+    assert(!live_name_left_out(&g_live.left_out_devices, "friend0"));
+    assert(!live_name_left_out(&g_live.left_out_wechats, "room2"));
+
+    /* The same contacts without the ones left out: nothing is ambiguous. */
+    ai313_setup(false);
+    assert(xiaotai_live_set_book(items, KEPT, NULL) == XIAOTAI_OK);
+    ai161_say_call(ai313_start_active_ai(), "call_contact", "Room 1");
+    assert(snap_now().call.state == XIAOTAI_UI_CALL_DIALING && !strcmp(g_cloud.last_dial_peer, "dev-1"));
+}
+
 static void test_issue_313_p0_p1_regressions(void)
 {
     /* R1 (P1): Missing 4-digit room password MUST be rejected immediately without
@@ -7526,7 +7680,12 @@ static void test_listen_restarts_once_after_answered_call(void)
 
 int main(int argc, char **argv)
 {
+#ifdef CONFIG_XIAOTAI_DESK_CONTACTS_MAX
+    /* No other case fills the contacts book: its capacity changes nothing there. */
+    const char *only = argc > 1 ? argv[1] : "book_capacity";
+#else
     const char *only = argc > 1 ? argv[1] : NULL;
+#endif
     assert(xiaotai_signal_init(&s_settled) == XIAOTAI_OK);
     if (!only || !strcmp(only, "p0_2_vol")) test_issue_160_p0_2_default_volume_60();
     if (!only || !strcmp(only, "p0_3_passive")) test_issue_160_p0_3_passive_view_listen();
@@ -7622,6 +7781,7 @@ int main(int argc, char **argv)
     if (!only || !strcmp(only, "reg_p0_2")) test_reg_p0_2_oom_fail_delivery();
     if (!only || !strcmp(only, "reg_p0_3")) test_reg_p0_3_reset_waits_for_slow_ai_io();
     if (!only || !strcmp(only, "ai_voice_313")) test_issue_313_ai_voice_control();
+    if (!only || !strcmp(only, "book_capacity")) test_issue_161_book_capacity();
     if (!only || !strcmp(only, "ai_voice_313_reg")) test_issue_313_p0_p1_regressions();
     if (!only || !strcmp(only, "ai_voice_313_c3")) test_issue_313_commit3_regressions();
     if (!only || !strcmp(only, "actions_25_27")) test_issue_313_actions_25_26_27_full();

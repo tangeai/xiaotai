@@ -1998,7 +1998,7 @@ bool live_sess_ai_on_rtc_event_locked(const xiaotai_cloud_service_rtc_event *ev)
     return true;
 }
 
-static bool normalize_contact_name(const char *src, char *dst, size_t cap)
+bool live_normalize_contact_name(const char *src, char *dst, size_t cap)
 {
     if (!src || !dst || cap == 0U) return false;
     size_t used = 0U;
@@ -2113,7 +2113,7 @@ static void handle_ai_tool_command_owner(uint64_t biz_gen, uint64_t rtc_gen, con
     } else if (msg->tool_kind == XIAOTAI_AI_WIRE_TOOL_CALL_CONTACT) {
         char wanted_name[65] = {0};
         const bool has_name = msg->target_name[0] != '\0' &&
-                              normalize_contact_name(msg->target_name, wanted_name, sizeof wanted_name);
+                              live_normalize_contact_name(msg->target_name, wanted_name, sizeof wanted_name);
         const bool has_id = msg->target_id[0] != '\0';
         if (!has_name && !has_id) {
             err_code = -32602;
@@ -2125,16 +2125,19 @@ static void handle_ai_tool_command_owner(uint64_t biz_gen, uint64_t rtc_gen, con
         } else {
             size_t matches = 0U;
             bool matched_wechat = false;
+            bool matched_by_name = false; /* not by an ID given as the name */
             uint16_t matched_idx = 0U;
 
             if (msg->channel != XIAOTAI_AI_WIRE_CHANNEL_WECHAT) {
                 for (uint16_t i = 0U; i < g_live.snap.device_count; ++i) {
                     const live_device_entry_t *d = &g_live.devices[i];
                     bool hit = false;
+                    bool by_name = false;
                     if (has_name) {
                         char norm[65] = {0};
-                        hit = (normalize_contact_name(d->name, norm, sizeof norm) && strcmp(norm, wanted_name) == 0) ||
-                              (!has_id && strcmp(d->id, msg->target_name) == 0);
+                        by_name = live_normalize_contact_name(d->name, norm, sizeof norm) &&
+                                  strcmp(norm, wanted_name) == 0;
+                        hit = by_name || (!has_id && strcmp(d->id, msg->target_name) == 0);
                         if (hit && has_id && strcmp(d->id, msg->target_id) != 0) hit = false;
                     } else {
                         hit = strcmp(d->id, msg->target_id) == 0;
@@ -2143,6 +2146,7 @@ static void handle_ai_tool_command_owner(uint64_t biz_gen, uint64_t rtc_gen, con
                         ++matches;
                         if (matches == 1U) {
                             matched_wechat = false;
+                            matched_by_name = by_name;
                             matched_idx = i;
                         }
                     }
@@ -2153,10 +2157,12 @@ static void handle_ai_tool_command_owner(uint64_t biz_gen, uint64_t rtc_gen, con
                     const live_wechat_entry_t *w = &g_live.wechats[j];
                     const char *wname = w->display_name[0] ? w->display_name : w->contact.name;
                     bool hit = false;
+                    bool by_name = false;
                     if (has_name) {
                         char norm[65] = {0};
-                        hit = (normalize_contact_name(wname, norm, sizeof norm) &&
-                               strcmp(norm, wanted_name) == 0) ||
+                        by_name = live_normalize_contact_name(wname, norm, sizeof norm) &&
+                                  strcmp(norm, wanted_name) == 0;
+                        hit = by_name ||
                               (!has_id && (strcmp(w->id, msg->target_name) == 0 ||
                                            (!w->has_opaque_ref && strcmp(w->contact.wx_user_openid, msg->target_name) == 0)));
                         if (hit && has_id && strcmp(w->id, msg->target_id) != 0 &&
@@ -2171,16 +2177,25 @@ static void handle_ai_tool_command_owner(uint64_t biz_gen, uint64_t rtc_gen, con
                         ++matches;
                         if (matches == 1U) {
                             matched_wechat = true;
+                            matched_by_name = by_name;
                             matched_idx = j;
                         }
                     }
                 }
             }
 
+            /* The book may hold more contacts than are kept here. */
+            const bool left_out =
+                matches == 1U && matched_by_name && !has_id &&
+                ((msg->channel != XIAOTAI_AI_WIRE_CHANNEL_WECHAT &&
+                  live_name_left_out(&g_live.left_out_devices, wanted_name)) ||
+                 (msg->channel != XIAOTAI_AI_WIRE_CHANNEL_DEVICE &&
+                  live_name_left_out(&g_live.left_out_wechats, wanted_name)));
+
             if (matches == 0U) {
                 err_status = "not_found";
                 err_message = "未找到这个联系人";
-            } else if (matches > 1U) {
+            } else if (matches > 1U || left_out) {
                 err_status = "ambiguous_target";
                 err_message = "找到多个同名联系人，请说明设备或微信联系人";
             } else if (matched_wechat) {

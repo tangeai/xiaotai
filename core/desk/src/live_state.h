@@ -6,6 +6,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "desk_config.h"
 #include "live_internal.h"
 #include "xiaotai/ai_wire.h"
 #include "xiaotai/framework.h"
@@ -14,8 +15,8 @@
 #include "xiaotai/port/os.h"
 #include "xiaotai/resource_lease.h"
 
-#define LIVE_MAX_DEVICES 64U
-#define LIVE_MAX_WECHATS 64U
+#define LIVE_MAX_DEVICES XIAOTAI_DESK_CONTACTS_MAX
+#define LIVE_MAX_WECHATS XIAOTAI_DESK_CONTACTS_MAX
 #define LIVE_MAX_RECENT_CALLS 16U
 #define LIVE_QUEUE_CAP 32U
 #define LIVE_AI_IO_CAP 6U
@@ -116,6 +117,14 @@ typedef struct {
     char room_password[XIAOTAI_UI_ROOM_PASSWORD_DIGITS + 1U];
 } live_ai_handoff_t;
 
+/* Contacts beyond the capacity are not kept, only hashes of their names: a call
+ * by voice asks instead of dialling a kept contact of the same name. */
+#define LIVE_LEFT_OUT_MAX 48U
+typedef struct {
+    uint16_t count; /* above LIVE_LEFT_OUT_MAX: not all of them are listed */
+    uint32_t names[LIVE_LEFT_OUT_MAX];
+} live_left_out_t;
+
 typedef struct {
     xiaotai_cloud_service_voip_contact contact; /* legacy fallback only; zero when opaque_ref is used */
     xiaotai_cloud_service_wechat_ref opaque_ref;
@@ -201,6 +210,7 @@ typedef struct {
     live_device_entry_t devices[LIVE_MAX_DEVICES];
     live_wechat_entry_t wechats[LIVE_MAX_WECHATS];
     uint16_t wechat_entry_count;
+    live_left_out_t left_out_devices, left_out_wechats;
 
     /* Call private state (owner serialized). */
     xiaotai_media_video_capabilities_t caps;
@@ -382,6 +392,9 @@ bool live_lock_try_acquire(void);
 void live_lock_release(void);
 
 void live_copy_utf8(char *dst, size_t cap, const char *src);
+bool live_normalize_contact_name(const char *src, char *dst, size_t cap);
+/* Whether a contact left out carries this normalized name. */
+bool live_name_left_out(const live_left_out_t *list, const char *normalized);
 void live_recompute_actions_locked(void);
 void live_publish_locked(void);
 uint64_t live_alloc_gen_locked(void);
