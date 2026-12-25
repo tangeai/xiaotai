@@ -223,6 +223,159 @@ class FactoryRecovery(unittest.TestCase):
             self.assertEqual(flasher["otadata"]["file"], "ota_data_initial.bin")
             self.assertEqual((build / "c6-updater.img").read_bytes(), updater.read_bytes())
 
+    def test_c6_updater_fsm_host_replay(self):
+        fsm_dir = ROOT / "firmware/esp-idf/common/c6-factory-updater/host/main"
+        test_src = ROOT / "tests/host/c6_factory_updater_fsm_test.c"
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "c6_factory_updater_fsm_test"
+            subprocess.run(
+                [
+                    "cc", "-std=c11", "-Wall", "-Wextra", "-Werror",
+                    "-fsanitize=address,undefined",
+                    "-I", str(fsm_dir),
+                    str(test_src),
+                    str(fsm_dir / "upgrade_fsm.c"),
+                    "-o", str(out),
+                ],
+                check=True,
+            )
+            res = subprocess.run([str(out)], capture_output=True, text=True, check=False)
+            self.assertEqual(res.returncode, 0, f"stdout:\n{res.stdout}\nstderr:\n{res.stderr}")
+            self.assertIn("all assertions passed", res.stdout)
+
+    def test_c6_updater_source_hardware_alignment_and_patch(self):
+        updater_root = ROOT / "firmware/esp-idf/common/c6-factory-updater"
+        host_defaults = (updater_root / "host/sdkconfig.defaults").read_text(encoding="utf-8")
+        for token in (
+            'CONFIG_IDF_TARGET="esp32p4"',
+            "CONFIG_ESP32P4_SELECTS_REV_LESS_V3=y",
+            "CONFIG_ESP32P4_REV_MIN_100=y",
+            "CONFIG_ESP_HOSTED_SDIO_RESET_ACTIVE_LOW=y",
+            "# CONFIG_ESP_HOSTED_SDIO_RESET_ACTIVE_HIGH is not set",
+            "CONFIG_ESP_HOSTED_SDIO_GPIO_RESET_SLAVE=54",
+            "CONFIG_ESP_HOSTED_SDIO_PIN_CLK=18",
+            "CONFIG_ESP_HOSTED_SDIO_PIN_CMD=19",
+            "CONFIG_ESP_HOSTED_SDIO_PIN_D0=14",
+            "CONFIG_ESP_HOSTED_SDIO_PIN_D1=15",
+            "CONFIG_ESP_HOSTED_SDIO_PIN_D2=16",
+            "CONFIG_ESP_HOSTED_SDIO_PIN_D3=17",
+            "# CONFIG_SPIRAM is not set",
+        ):
+            self.assertIn(token, host_defaults)
+        self.assertNotIn("CONFIG_ESP_HOSTED_SDIO_RESET_ACTIVE_HIGH=y", host_defaults)
+
+        patch_text = (updater_root / "host/patches/legacy-init.patch").read_text(encoding="utf-8")
+        for token in (
+            "xt_unversioned_c6",
+            "xt_c6_init_fw_version",
+            "ESP_PRIV_FIRMWARE_VERSION",
+            "H_RESET_VAL_INACTIVE",
+            "H_RESET_VAL_ACTIVE",
+        ):
+            self.assertIn(token, patch_text)
+
+        upgrade_src = (updater_root / "host/main/upgrade.c").read_text(encoding="utf-8")
+        self.assertNotIn("nvs_flash_deinit_partition", upgrade_src)
+        slave_manifest = (updater_root / "slave/main/idf_component.yml").read_text(encoding="utf-8")
+        host_manifest = (updater_root / "host/main/idf_component.yml").read_text(encoding="utf-8")
+        self.assertIn('"==3.0.7"', slave_manifest)
+        self.assertIn('"==2.13.1"', host_manifest)
+
+    def test_build_c6_updater_validation_and_build_py_linkage(self):
+        from firmware import build_c6_updater
+
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            # 1) Size boundary: factory partition limit 0x1F0000 (strictly smaller required)
+            valid_img = work / "valid.img"
+            valid_img.write_bytes(b"\xe9" + b"\x00" * (build_c6_updater.FACTORY_PARTITION_BYTES - 2))
+            size, digest = build_c6_updater.validate_esp_image(
+                valid_img, label="updater", max_exclusive=build_c6_updater.FACTORY_PARTITION_BYTES
+            )
+            self.assertEqual(size, build_c6_updater.FACTORY_PARTITION_BYTES - 1)
+            self.assertEqual(len(digest), 64)
+
+            for bad_size in (
+                0,
+                build_c6_updater.FACTORY_PARTITION_BYTES,
+                build_c6_updater.FACTORY_PARTITION_BYTES + 1,
+            ):
+                bad_img = work / f"bad_{bad_size}.img"
+                bad_img.write_bytes((b"\xe9" + b"\x00" * (bad_size - 1)) if bad_size else b"")
+                with self.assertRaises(build_c6_updater.BuildError):
+                    build_c6_updater.validate_esp_image(
+                        bad_img, label="updater", max_exclusive=build_c6_updater.FACTORY_PARTITION_BYTES
+                    )
+
+            bad_magic = work / "bad_magic.img"
+            bad_magic.write_bytes(b"\x00" * 1024)
+            with self.assertRaises(build_c6_updater.BuildError):
+                build_c6_updater.validate_esp_image(
+                    bad_magic, label="updater", max_exclusive=build_c6_updater.FACTORY_PARTITION_BYTES
+                )
+
+            # 2) Host sdkconfig drift guard (rejects ACTIVE_HIGH or missing pin)
+            good_cfg = work / "good.sdkconfig"
+            good_cfg.write_text("\n".join(build_c6_updater.REQUIRED_HOST_SDKCONFIG) + "\n", encoding="utf-8")
+            build_c6_updater.validate_host_sdkconfig(good_cfg)
+
+            bad_cfg = work / "bad.sdkconfig"
+            bad_cfg.write_text(
+                "\n".join(build_c6_updater.REQUIRED_HOST_SDKCONFIG).replace(
+                    "# CONFIG_ESP_HOSTED_SDIO_RESET_ACTIVE_HIGH is not set",
+                    "CONFIG_ESP_HOSTED_SDIO_RESET_ACTIVE_HIGH=y",
+                ) + "\n",
+                encoding="utf-8",
+            )
+            with self.assertRaises(build_c6_updater.BuildError):
+                build_c6_updater.validate_host_sdkconfig(bad_cfg)
+
+            # 3) Clean env -u IDF_PATH command wraps activate_esp_idf.sh
+            cmd_no_idf = build_c6_updater.idf_command(["build"], root=ROOT, env={})
+            self.assertEqual(cmd_no_idf[0], "bash")
+            self.assertIn("activate_esp_idf.sh", " ".join(cmd_no_idf))
+
+            # 4) Dry-run orchestration & tools/build.py --factory-updater linkage
+            out_img = work / "out" / "c6-updater.img"
+            dry = build_c6_updater.build_updater(
+                output_path=out_img,
+                build_dir=work / "build",
+                dry_run=True,
+                root=ROOT,
+                env={},
+            )
+            self.assertEqual(dry["factory_partition_bytes"], 0x1F0000)
+
+            staged_out = work / "staged_43c"
+            res = subprocess.run(
+                [
+                    sys.executable, str(ROOT / "tools/build.py"),
+                    "--board", "waveshare-esp32p4-touch-lcd-43c-v10",
+                    "--factory-updater", str(valid_img),
+                    "--dry-run",
+                ],
+                capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertIn("--factory-updater", res.stdout)
+
+            gen_res = subprocess.run(
+                [
+                    sys.executable, str(ROOT / "tools/build_3_0.py"),
+                    "--board", str(ROOT / "boards/waveshare/esp32p4-touch-lcd-43c/board.json"),
+                    "--product", str(ROOT / "products/companion/product.json"),
+                    "--out", str(staged_out),
+                    "--factory-updater", str(valid_img),
+                    "--generate-only",
+                ],
+                capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(gen_res.returncode, 0, gen_res.stderr)
+            self.assertEqual(
+                (staged_out / "project/factory/c6-updater.img").stat().st_size,
+                valid_img.stat().st_size,
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
