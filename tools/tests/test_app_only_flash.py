@@ -64,7 +64,7 @@ class AppOnlyFlash(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             build = self.build(tmp, rows[v3], app_offset=0x10000, chip="esp32s3", files=files)
             table = Path(tmp) / "board_pt.bin"
-            for guide in (ROOT / "docs/boards/lckfb-szpi-esp32s3-v3/README.md", v3 / "README.md"):
+            for guide in (ROOT / "docs/boards/lckfb-szpi-esp32s3/README.md", v3 / "README.md"):
                 command, = [line for line in guide.read_text(encoding="utf-8").splitlines()
                             if line.startswith("python3 tools/firmware/app_only_flash.py ")]
                 named = {"<构建目录>": str(build), "<串口>": "PORT", "board_pt.bin": str(table),

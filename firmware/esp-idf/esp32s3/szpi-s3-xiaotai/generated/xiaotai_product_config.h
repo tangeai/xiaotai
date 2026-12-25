@@ -6,7 +6,7 @@
 #define XIAOTAI_PRODUCT_CONFIG_H
 
 #define XIAOTAI_PRODUCT_ID             "companion"
-#define XIAOTAI_BOARD_ID               "lckfb-szpi-esp32s3-v3"
+#define XIAOTAI_BOARD_ID               "lckfb-szpi-esp32s3"
 #define XIAOTAI_BOARD_VENDOR           "LCKFB"
 #define XIAOTAI_BOARD_MODEL            "\347\253\213\345\210\233\302\267\345\256\236\346\210\230\346\264\276 ESP32-S3"
 #define XIAOTAI_BOARD_TITLE            "LCKFB S3"

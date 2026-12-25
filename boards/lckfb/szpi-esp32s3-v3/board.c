@@ -191,7 +191,7 @@ static const xiaotai_display_t *display(void *ctx, size_t index)
 static void report(void *ctx, xiaotai_hal_write_fn_t write, void *write_ctx)
 {
     (void)ctx;
-    write(write_ctx, "board lckfb-szpi-esp32s3-v3 (ESP32-S3, 16 MB flash, 8 MB PSRAM)");
+    write(write_ctx, "board lckfb-szpi-esp32s3 (ESP32-S3, 16 MB flash, 8 MB PSRAM)");
     char line[160];
     int at = snprintf(line, sizeof(line), "i2c0 (sda 1, scl 2, 100 kHz) answers at:");
     for (unsigned address = 0x08; address < 0x78 && at > 0 && (size_t)at < sizeof(line) - 6; ++address)
@@ -206,7 +206,7 @@ static void report(void *ctx, xiaotai_hal_write_fn_t write, void *write_ctx)
 }
 
 static const xiaotai_board_ops_t s_board = {
-    .identity = {.model = "lckfb-szpi-esp32s3-v3", .revision = "1.0.1",
+    .identity = {.model = "lckfb-szpi-esp32s3", .revision = "1.0.1",
                  .profile_model = "LCKFB-SZPI-ESP32S3-V1.0.1", .profile_chip = "ESP32-S3"},
     .init = init,
     .audio_input = audio_input,
