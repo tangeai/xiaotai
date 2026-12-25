@@ -334,6 +334,15 @@ int main(void)
     assert(!xiaotai_media_prepare(10, &cfg));
     assert(!xiaotai_media_stop(10, 0));
 
+    /* Native XIAOTAI_CAMERA_H264 passthrough takes priority over an independent H.264 encoder. */
+    camera_desc = (xiaotai_camera_desc_t){.formats = XIAOTAI_CAMERA_H264 | XIAOTAI_CAMERA_YUV420_PAIRED,
+        .max_width = 640, .max_height = 480, .row_align = 16, .max_fps = 20};
+    assert(xiaotai_media_get_preferred_video_mode() == XIAOTAI_VIDEO_H264);
+    const unsigned starts_before = starts;
+    assert(!xiaotai_media_prepare(11, &cfg));
+    assert(starts == starts_before);
+    assert(!xiaotai_media_stop(11, 0));
+
     xiaotai_signal_deinit(&pending);
     xiaotai_signal_deinit(&proceed);
 }
