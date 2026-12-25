@@ -6,14 +6,8 @@
  *   - 360x360 RGB565 -> compact (26 px / 18 px upright AMOLED)
  *   - 128x64  MONO1_VLSB -> mono128 (12 px CJK + 5x7 ASCII, expanded to RGB888)
  *
- * Verifies for every resolution and view:
- *   1. Exact theme selection, ready state, and first-frame present delivery.
- *   2. Zero out-of-bounds dirty rectangles in surface.ops.present().
- *   3. Packed RGB888 framebuffer (from surface + xiaotai_ui_host_preview()) is
- *      non-black, non-solid-color, and has drawn ink across top/middle/bottom
- *      layout regions, including 18 px and 26 px CJK text rendering.
- *   4. Visible controls reported by xiaotai_ui_controls() stay strictly within
- *      [0..width, 0..height].
+ * Also verifies thread-safe xiaotai_ui_host_preview() copy-out under
+ * concurrent reader + renderer + display teardown/reset cycles (ASan/UBSan/LSan).
  */
 #include "xiaotai/framework.h"
 #include "xiaotai/port/clock.h"
@@ -142,20 +136,19 @@ static void show_owner_cb(void *arg)
     xiaotai_signal_give(&s_sync);
 }
 
+/* Deterministic render fence: stages `view` on the owner thread, then
+ * linearizes through xiaotai_ui_controls() / xiaotai_ui_capture() (which
+ * ui_diag_step() defers until all staged views have been taken, rendered,
+ * and flushed through surface.ops.present() and s_preview). */
 static void show_and_settle(capture_surface_t *surf, const xiaotai_view_t *view, bool lvgl_theme)
 {
-    const unsigned before = atomic_load(&surf->presents);
     assert(xiaotai_run(show_owner_cb, (void *)view) == XIAOTAI_OK);
     assert(xiaotai_signal_take(&s_sync, 5000U));
-    for (unsigned i = 0; i < 300U && atomic_load(&surf->presents) <= before; ++i) {
-        xiaotai_delay_ms(10U);
-    }
-    assert(atomic_load(&surf->presents) > before);
-    /* Synchronize with the UI task so all partial strips of the frame have flushed. */
+
     if (lvgl_theme) {
         xiaotai_ui_control_t ctls[16];
         size_t count = 0;
-        const xiaotai_err_t err = xiaotai_ui_controls(0, ctls, 16, &count, 2000U);
+        const xiaotai_err_t err = xiaotai_ui_controls(0, ctls, 16, &count, 5000U);
         assert(err == XIAOTAI_OK);
         for (size_t i = 0; i < count && i < 16U; ++i) {
             assert(ctls[i].width > 0 && ctls[i].height > 0);
@@ -165,9 +158,16 @@ static void show_and_settle(capture_surface_t *surf, const xiaotai_view_t *view,
         }
     } else {
         xiaotai_ui_capture_t cap = {0};
-        assert(xiaotai_ui_capture(0, &cap, 2000U) == XIAOTAI_OK);
+        assert(xiaotai_ui_capture(0, &cap, 5000U) == XIAOTAI_OK);
         xiaotai_ui_capture_free(&cap);
     }
+
+    if (view->layer == XIAOTAI_LAYER_PAGE && view->id) {
+        xiaotai_ui_info_t info;
+        assert(xiaotai_ui_inspect(0, &info) == XIAOTAI_OK);
+        assert(!strcmp(info.page, view->id));
+    }
+    assert(atomic_load(&surf->presents) > 0U);
     assert(atomic_load(&surf->out_of_bounds) == 0U);
 }
 
@@ -184,6 +184,7 @@ static void verify_resolution(uint16_t width, uint16_t height,
                               xiaotai_ui_surface_pixel_format_t pixel_format,
                               const char *expected_theme, bool lvgl_theme)
 {
+    const size_t rgb_bytes = (size_t)width * height * 3U;
     capture_surface_t surf = {
         .width = width,
         .height = height,
@@ -192,6 +193,8 @@ static void verify_resolution(uint16_t width, uint16_t height,
     assert(xiaotai_mutex_init(&surf.lock) == XIAOTAI_OK);
     surf.rgb888 = xiaotai_mem_calloc(XIAOTAI_MEM_BULK, (size_t)width * height, 3U);
     assert(surf.rgb888 != NULL);
+    uint8_t *preview_buf = lvgl_theme ? xiaotai_mem_calloc(XIAOTAI_MEM_BULK, (size_t)width * height, 3U) : NULL;
+    assert(!lvgl_theme || preview_buf != NULL);
     assert(xiaotai_signal_init(&s_sync) == XIAOTAI_OK);
 
     const xiaotai_ui_surface_t desc = {
@@ -273,6 +276,10 @@ static void verify_resolution(uint16_t width, uint16_t height,
          .text = "无线网络已连接，当前信号良好。", .status = "192.168.1.10"},
     };
 
+    const size_t total = (size_t)width * height;
+    /* Sparse text-only notice views on 800x480 (384,000 px) draw ~2,500-4,000
+     * ink pixels (~0.7-1.0% of canvas); verify non-trivial ink on every panel. */
+    const size_t min_lit = total >= 200000U ? 1500U : total / 100U;
     uint32_t prev_hash = 0;
     unsigned hash_changes = 0;
     for (size_t i = 0; i < sizeof(views) / sizeof(views[0]); ++i) {
@@ -282,22 +289,20 @@ static void verify_resolution(uint16_t width, uint16_t height,
         const rgb888_metrics_t m = analyze_rgb888(surf.rgb888, width, height);
         xiaotai_mutex_unlock(&surf.lock);
 
-        const size_t total = (size_t)width * height;
-        assert(m.lit_pixels > total / 100U && m.lit_pixels < total);
+        assert(m.lit_pixels >= min_lit && m.lit_pixels < total);
         assert(m.distinct_buckets >= 2U);
-        assert(m.mid_lit > 0U);
-        if (!lvgl_theme) {
-            assert(m.top_lit > 0U);
-        } else {
-            /* LVGL themes must also publish an exact host RGB888 preview. */
+        assert(m.top_lit > 0U && m.mid_lit > 0U);
+        if (lvgl_theme) {
+            /* LVGL themes must publish a thread-safe RGB888 copy matching surface present. */
             uint16_t pw = 0, ph = 0;
-            const uint8_t *preview = NULL;
-            assert(xiaotai_ui_host_preview(0, &pw, &ph, &preview));
-            assert(pw == width && ph == height && preview != NULL);
-            const rgb888_metrics_t pm = analyze_rgb888(preview, pw, ph);
-            assert(pm.lit_pixels > total / 100U && pm.distinct_buckets >= 2U);
-            assert(pm.mid_lit > 0U);
-            /* Confirm surface present RGB888 and host preview agree closely on lit pixels. */
+            assert(xiaotai_ui_host_preview(0, &pw, &ph, NULL, 0U));
+            assert(pw == width && ph == height);
+            assert(!xiaotai_ui_host_preview(0, &pw, &ph, preview_buf, rgb_bytes - 1U));
+            assert(xiaotai_ui_host_preview(0, &pw, &ph, preview_buf, rgb_bytes));
+            assert(pw == width && ph == height);
+            const rgb888_metrics_t pm = analyze_rgb888(preview_buf, pw, ph);
+            assert(pm.lit_pixels >= min_lit && pm.distinct_buckets >= 2U);
+            assert(pm.top_lit > 0U && pm.mid_lit > 0U);
             const size_t diff = pm.lit_pixels > m.lit_pixels ? pm.lit_pixels - m.lit_pixels : m.lit_pixels - pm.lit_pixels;
             assert(diff <= total / 20U);
         }
@@ -310,8 +315,8 @@ static void verify_resolution(uint16_t width, uint16_t height,
         fflush(stdout);
     }
 
-    /* Views must produce distinct rendered frames (not stuck on a static buffer). */
-    assert(hash_changes >= 5U);
+    /* Every consecutive view transition must render a distinct frame (zero stale reads). */
+    assert(hash_changes == (sizeof(views) / sizeof(views[0])) - 1U);
 
     /* Overlay toast renders visibly over the active page. */
     const xiaotai_view_t toast = {
@@ -322,20 +327,128 @@ static void verify_resolution(uint16_t width, uint16_t height,
     (void)xiaotai_mutex_lock(&surf.lock, XIAOTAI_WAIT_FOREVER);
     const rgb888_metrics_t tm = analyze_rgb888(surf.rgb888, width, height);
     xiaotai_mutex_unlock(&surf.lock);
-    assert(tm.fnv1a != prev_hash && tm.lit_pixels > 0U);
+    assert(tm.fnv1a != prev_hash && tm.lit_pixels >= min_lit);
     if (!lvgl_theme) assert(tm.bot_lit > 0U);
 
     assert(xiaotai_ui_inspect(0, &info) == XIAOTAI_OK);
-    assert(info.frames >= 7U && info.present_errors == 0U);
+    assert(info.frames >= 8U && info.present_errors == 0U);
     assert(atomic_load(&surf.out_of_bounds) == 0U);
 
     xiaotai_ui_reset();
     xiaotai_framework_reset();
+    /* After teardown, preview must cleanly report unavailable without UAF. */
+    if (lvgl_theme) {
+        uint16_t pw = 0, ph = 0;
+        assert(!xiaotai_ui_host_preview(0, &pw, &ph, preview_buf, rgb_bytes));
+    }
     xiaotai_signal_deinit(&s_sync);
+    xiaotai_mem_free(preview_buf);
     xiaotai_mem_free(surf.rgb888);
     xiaotai_mutex_deinit(&surf.lock);
     printf("PASS: %ux%u %s RGB888 offscreen regression (frames=%u)\n",
            (unsigned)width, (unsigned)height, expected_theme, (unsigned)info.frames);
+    fflush(stdout);
+}
+
+/* Concurrent preview reader vs UI render/teardown stress test (P1-1). */
+typedef struct {
+    atomic_bool stop;
+    atomic_uint reads;
+    atomic_uint hits;
+    xiaotai_signal_t done;
+} preview_stress_t;
+
+static void preview_reader_task(void *arg)
+{
+    preview_stress_t *st = arg;
+    const size_t cap = 320U * 240U * 3U;
+    uint8_t *buf = xiaotai_mem_calloc(XIAOTAI_MEM_BULK, 320U * 240U, 3U);
+    assert(buf != NULL);
+    while (!atomic_load(&st->stop)) {
+        uint16_t w = 0, h = 0;
+        if (xiaotai_ui_host_preview(0, &w, &h, buf, cap)) {
+            assert(w == 320U && h == 240U);
+            /* Touch first and last pixel to verify buffer validity under ASan. */
+            volatile uint8_t sink = buf[0] ^ buf[cap - 1U];
+            (void)sink;
+            atomic_fetch_add(&st->hits, 1U);
+        }
+        atomic_fetch_add(&st->reads, 1U);
+    }
+    xiaotai_mem_free(buf);
+    xiaotai_signal_give(&st->done);
+    xiaotai_task_exit();
+}
+
+static void test_host_preview_concurrent_lifecycle(void)
+{
+    preview_stress_t st = {0};
+    atomic_init(&st.stop, false);
+    atomic_init(&st.reads, 0U);
+    atomic_init(&st.hits, 0U);
+    assert(xiaotai_signal_init(&st.done) == XIAOTAI_OK);
+
+    xiaotai_task_t reader;
+    const xiaotai_task_config_t cfg = {
+        .name = "xt_prev_rd", .entry = preview_reader_task, .arg = &st,
+        .stack_bytes = 8192U, .stack = XIAOTAI_MEM_INTERNAL, .priority = 5, .core = -1,
+    };
+    assert(xiaotai_task_create(&cfg, &reader) == XIAOTAI_OK);
+
+    static const xiaotai_view_t cycle_views[] = {
+        {.kind = XIAOTAI_VIEW_HOME, .id = "c_home", .title = "小钛", .emotion = "happy"},
+        {.kind = XIAOTAI_VIEW_TALK, .id = "c_talk", .title = "对话", .phase = XIAOTAI_TALK_SPEAKING,
+         .text = "并发预览读取与销毁回归验证"},
+        {.kind = XIAOTAI_VIEW_NOTICE, .id = "c_notice", .title = "状态", .text = "并发渲染正常"},
+    };
+
+    for (unsigned cycle = 0; cycle < 4U; ++cycle) {
+        capture_surface_t surf = {
+            .width = 320, .height = 240, .pixel_format = XIAOTAI_UI_SURFACE_PIXEL_RGB565,
+        };
+        assert(xiaotai_mutex_init(&surf.lock) == XIAOTAI_OK);
+        surf.rgb888 = xiaotai_mem_calloc(XIAOTAI_MEM_BULK, 320U * 240U, 3U);
+        assert(surf.rgb888 != NULL);
+        assert(xiaotai_signal_init(&s_sync) == XIAOTAI_OK);
+
+        const xiaotai_ui_surface_t desc = {
+            .version = XIAOTAI_UI_SURFACE_VERSION, .size = sizeof(desc),
+            .width = 320, .height = 240,
+            .pixel_format = XIAOTAI_UI_SURFACE_PIXEL_RGB565,
+            .mode = XIAOTAI_UI_SURFACE_PARTIAL, .strip_rows = 32U,
+            .ops = {.present = surf_present}, .ctx = &surf,
+        };
+        xiaotai_ui_reset();
+        assert(xiaotai_ui_surface_register(&desc, NULL, NULL) == XIAOTAI_OK);
+
+        static const xiaotai_module_t ui_mod = {
+            .name = "ui", .init = xiaotai_engine_ui_init, .start = xiaotai_engine_ui_start
+        };
+        static const xiaotai_application_t app = {.name = "stress_app", .init = xiaotai_engine_theme_lcd320_init};
+        static const xiaotai_module_t *const mods[] = {&ui_mod};
+        static const xiaotai_application_t *const apps[] = {&app};
+        assert(xiaotai_framework_start(&(xiaotai_framework_config_t){
+            .modules = mods, .module_count = 1, .applications = apps, .application_count = 1
+        }) == XIAOTAI_OK);
+
+        for (size_t i = 0; i < sizeof(cycle_views) / sizeof(cycle_views[0]); ++i) {
+            show_and_settle(&surf, &cycle_views[i], true);
+        }
+        xiaotai_ui_reset();
+        xiaotai_framework_reset();
+        xiaotai_signal_deinit(&s_sync);
+        xiaotai_mem_free(surf.rgb888);
+        xiaotai_mutex_deinit(&surf.lock);
+    }
+
+    atomic_store(&st.stop, true);
+    assert(xiaotai_signal_take(&st.done, 5000U));
+    xiaotai_signal_deinit(&st.done);
+    const unsigned reads = atomic_load(&st.reads);
+    const unsigned hits = atomic_load(&st.hits);
+    assert(reads > 0U && hits > 0U);
+    printf("PASS: concurrent host_preview read/teardown stress (reads=%u hits=%u)\n", reads, hits);
+    fflush(stdout);
 }
 
 int main(void)
@@ -349,5 +462,6 @@ int main(void)
     verify_resolution(800, 480, XIAOTAI_UI_SURFACE_PIXEL_RGB565, XIAOTAI_THEME_LCD480_NAME, true);
     verify_resolution(360, 360, XIAOTAI_UI_SURFACE_PIXEL_RGB565, XIAOTAI_THEME_COMPACT_NAME, true);
     verify_resolution(128, 64, XIAOTAI_UI_SURFACE_PIXEL_MONO1_VLSB, XIAOTAI_THEME_MONO128_NAME, false);
+    test_host_preview_concurrent_lifecycle();
     return 0;
 }

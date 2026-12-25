@@ -334,6 +334,14 @@ void ui_local_rejection_toast(ui_display_t *display, const char *text, uint32_t 
 
 /* ---------------------------------------------------------------- taking */
 
+bool ui_layers_pending_locked(const ui_display_t *display)
+{
+    for (size_t i = 0; i < UI_LAYER_COUNT; ++i) {
+        if (display->slots[i].block && display->slots[i].pending) return true;
+    }
+    return false;
+}
+
 bool ui_layers_take(ui_display_t *display, uint32_t now_ms, xiaotai_ui_scene_t *scene,
                     ui_take_t take[UI_LAYER_COUNT])
 {

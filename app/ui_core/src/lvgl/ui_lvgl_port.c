@@ -5,6 +5,7 @@
 #include "xiaotai/port/mem.h"
 #include "xiaotai/port/sys.h"
 
+#include <stdatomic.h>
 #include <string.h>
 
 enum { PORT_STRIP_ROWS = 16, HOST_PREVIEW_DISPLAYS = 2 };
@@ -14,20 +15,52 @@ enum { PORT_STRIP_ROWS = 16, HOST_PREVIEW_DISPLAYS = 2 };
 #endif
 
 #if XIAOTAI_UI_HOST_PREVIEW
+/* Leaf mutex in static internal RAM; never acquires g_ui.lock or lvgl_lock
+ * while held so lock ordering cannot invert. */
+static xiaotai_mutex_t s_preview_lock;
+static atomic_int s_preview_lock_state; /* 0: uninit, 1: initing, 2: ready */
+
 static struct {
     uint16_t width, height;
     uint8_t *rgb;
 } s_preview[HOST_PREVIEW_DISPLAYS];
 
+static bool preview_lock(void)
+{
+    int state = atomic_load_explicit(&s_preview_lock_state, memory_order_acquire);
+    while (state != 2) {
+        if (state == 0) {
+            int expected = 0;
+            if (atomic_compare_exchange_strong_explicit(&s_preview_lock_state, &expected, 1,
+                                                        memory_order_acq_rel, memory_order_acquire)) {
+                if (xiaotai_mutex_init(&s_preview_lock) != XIAOTAI_OK) {
+                    atomic_store_explicit(&s_preview_lock_state, 0, memory_order_release);
+                    return false;
+                }
+                atomic_store_explicit(&s_preview_lock_state, 2, memory_order_release);
+                break;
+            }
+        }
+        state = atomic_load_explicit(&s_preview_lock_state, memory_order_acquire);
+    }
+    return xiaotai_mutex_lock(&s_preview_lock, XIAOTAI_WAIT_FOREVER);
+}
+
+static void preview_unlock(void) { xiaotai_mutex_unlock(&s_preview_lock); }
+
 static void preview_store(const ui_display_t *display, const lv_area_t *area, const uint8_t *data, uint8_t bpp)
 {
     const uint8_t index = display->host.index;
     const xiaotai_ui_surface_t *desc = &display->surface;
-    if (index >= HOST_PREVIEW_DISPLAYS) return;
+    if (index >= HOST_PREVIEW_DISPLAYS || !preview_lock()) return;
     if (!s_preview[index].rgb || s_preview[index].width != desc->width || s_preview[index].height != desc->height) {
+        uint8_t *fresh = xiaotai_mem_calloc(XIAOTAI_MEM_BULK, (size_t)desc->width * desc->height, 3U);
+        if (!fresh) {
+            preview_unlock();
+            return;
+        }
         xiaotai_mem_free(s_preview[index].rgb);
-        s_preview[index].rgb = xiaotai_mem_calloc(XIAOTAI_MEM_BULK, (size_t)desc->width * desc->height, 3U);
-        if (!s_preview[index].rgb) return;
+        s_preview[index].rgb = fresh;
         s_preview[index].width = desc->width;
         s_preview[index].height = desc->height;
     }
@@ -48,15 +81,29 @@ static void preview_store(const ui_display_t *display, const lv_area_t *area, co
             }
         }
     }
+    preview_unlock();
 }
 
-bool xiaotai_ui_host_preview(uint8_t display, uint16_t *width, uint16_t *height, const uint8_t **rgb888)
+bool xiaotai_ui_host_preview(uint8_t display, uint16_t *width, uint16_t *height,
+                             uint8_t *out_rgb888, size_t capacity)
 {
-    if (display >= HOST_PREVIEW_DISPLAYS || !s_preview[display].rgb || !width || !height || !rgb888) return false;
-    *width = s_preview[display].width;
-    *height = s_preview[display].height;
-    *rgb888 = s_preview[display].rgb;
-    return true;
+    if (display >= HOST_PREVIEW_DISPLAYS || !width || !height) return false;
+    if (atomic_load_explicit(&s_preview_lock_state, memory_order_acquire) != 2) return false;
+    if (!preview_lock()) return false;
+    bool ok = false;
+    if (s_preview[display].rgb && s_preview[display].width && s_preview[display].height) {
+        const size_t need = (size_t)s_preview[display].width * s_preview[display].height * 3U;
+        *width = s_preview[display].width;
+        *height = s_preview[display].height;
+        if (!out_rgb888) {
+            ok = true;
+        } else if (capacity >= need) {
+            memcpy(out_rgb888, s_preview[display].rgb, need);
+            ok = true;
+        }
+    }
+    preview_unlock();
+    return ok;
 }
 #else
 static void preview_store(const ui_display_t *display, const lv_area_t *area, const uint8_t *data, uint8_t bpp)
@@ -67,12 +114,14 @@ static void preview_store(const ui_display_t *display, const lv_area_t *area, co
     (void)bpp;
 }
 
-bool xiaotai_ui_host_preview(uint8_t display, uint16_t *width, uint16_t *height, const uint8_t **rgb888)
+bool xiaotai_ui_host_preview(uint8_t display, uint16_t *width, uint16_t *height,
+                             uint8_t *out_rgb888, size_t capacity)
 {
     (void)display;
     (void)width;
     (void)height;
-    (void)rgb888;
+    (void)out_rgb888;
+    (void)capacity;
     return false;
 }
 #endif
@@ -213,9 +262,15 @@ void ui_lvgl_port_close(ui_display_t *display, lv_display_t *root)
     ui_free_aligned(pixels);
 #if XIAOTAI_UI_HOST_PREVIEW
     const uint8_t index = display->host.index;
-    if (index < HOST_PREVIEW_DISPLAYS) {
-        xiaotai_mem_free(s_preview[index].rgb);
+    if (index < HOST_PREVIEW_DISPLAYS &&
+        atomic_load_explicit(&s_preview_lock_state, memory_order_acquire) == 2 &&
+        preview_lock()) {
+        uint8_t *old = s_preview[index].rgb;
         s_preview[index].rgb = NULL;
+        s_preview[index].width = 0U;
+        s_preview[index].height = 0U;
+        preview_unlock();
+        xiaotai_mem_free(old);
     }
 #else
     (void)display;

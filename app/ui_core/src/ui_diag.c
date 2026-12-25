@@ -325,6 +325,10 @@ static xiaotai_err_t collect_controls(ui_display_t *d, ui_diag_request_t *r)
 static void service(ui_display_t *d, ui_diag_request_t **slot, bool capture)
 {
     lock();
+    if (ui_layers_pending_locked(d)) {
+        unlock();
+        return;
+    }
     ui_diag_request_t *r = *slot;
     if (r) r->running = true;
     unlock();

@@ -51,12 +51,14 @@ uint32_t xiaotai_ui_host_paint(const xiaotai_ui_host_t *host, void *widget, cons
     return 0;
 }
 
-bool xiaotai_ui_host_preview(uint8_t display, uint16_t *width, uint16_t *height, const uint8_t **rgb888)
+bool xiaotai_ui_host_preview(uint8_t display, uint16_t *width, uint16_t *height,
+                             uint8_t *out_rgb888, size_t capacity)
 {
     (void)display;
     (void)width;
     (void)height;
-    (void)rgb888;
+    (void)out_rgb888;
+    (void)capacity;
     return false;
 }
 #else

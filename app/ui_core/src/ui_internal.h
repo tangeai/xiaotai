@@ -391,6 +391,7 @@ void ui_local_rejection_toast(ui_display_t *display, const char *text, uint32_t 
  * scene's three layers (the other scene members belong to the scene code),
  * reports per layer whether a view arrived, and removes a toast or an overlay
  * whose duration ran out at `now_ms`. Returns true when any layer changed. */
+bool ui_layers_pending_locked(const ui_display_t *display);
 bool ui_layers_take(ui_display_t *display, uint32_t now_ms, xiaotai_ui_scene_t *scene,
                     ui_take_t take[UI_LAYER_COUNT]);
 

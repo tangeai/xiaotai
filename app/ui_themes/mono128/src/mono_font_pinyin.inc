@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: OFL-1.1
 // Generated Noto Sans SC Regular 12px; SIL Open Font License 1.1.
 // Source: https://github.com/notofonts/noto-cjk (NotoSansSC-Regular.otf)
 // Source SHA-256: faa6c9df652116dde789d351359f3d7e5d2285a2b2a1f04a2d7244df706d5ea9

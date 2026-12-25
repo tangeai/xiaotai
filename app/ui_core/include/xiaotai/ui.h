@@ -85,9 +85,12 @@ xiaotai_err_t xiaotai_ui_surface_register(const xiaotai_ui_surface_t *surface,
  * when deriving wall-clock display fields from xiaotai_clock_unix_ms(). */
 void xiaotai_ui_set_tz_offset_min(int16_t minutes);
 
-/* [any] Host LVGL preview: latest rendered frame as packed RGB888 rows
- * (width * height * 3 bytes). Returns false if unavailable or no frame yet. */
-bool xiaotai_ui_host_preview(uint8_t display, uint16_t *width, uint16_t *height, const uint8_t **rgb888);
+/* [any] Host LVGL preview: thread-safe copy of the latest rendered frame as
+ * packed RGB888 rows (width * height * 3 bytes) into caller-owned out_rgb888
+ * (capacity bytes). Passing out_rgb888 == NULL queries dimensions only.
+ * Returns false if unavailable, no frame yet, or capacity is too small. */
+bool xiaotai_ui_host_preview(uint8_t display, uint16_t *width, uint16_t *height,
+                             uint8_t *out_rgb888, size_t capacity);
 
 xiaotai_err_t xiaotai_engine_ui_init(void);
 void xiaotai_engine_ui_start(void);

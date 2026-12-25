@@ -6,13 +6,20 @@
   "font_index": 2,
   "source_sha256": "b76b0433203017ca80401b2ee0dd69350349871c4b19d504c34dbdd80541690a",
   "file": "../src/mono_font_cn.inc",
-  "sha256": "a3ce7c8be8a91172645284835ac8f8c897bae8d9ab686fd790a412e10b4590d4",
+  "sha256": "e6f4118e3d894a2ef40b273555a789d1831273b90ad6beb442948d3200c0b7eb",
   "glyphs": 21087,
   "pinyin_supplement": {
     "file": "../src/mono_font_pinyin.inc",
     "family": "Noto Sans SC Regular",
     "source_sha256": "faa6c9df652116dde789d351359f3d7e5d2285a2b2a1f04a2d7244df706d5ea9",
-    "sha256": "a538b42eb168113c3387aabd72662b3137b789ab2e2d147afe2e6b33220451bc",
+    "sha256": "ce00a38a287d2e151eebb61e33623cc4ed45fc536adb540890913e9fba15577b",
     "glyphs": 50
+  },
+  "shards_sha256": {
+    "../src/shards/mono_font_cn_a0_00.inc": "9b47f704936ce4756100a15a81bb59b58418b5dc0f2604fd6c4cebad3e347f0f",
+    "../src/shards/mono_font_cn_a0_01.inc": "8a88106823b7834c93a5bbb1e2a9a6838f238e181f24195dd0f31374ad4b3cb0",
+    "../src/shards/mono_font_cn_a0_02.inc": "ef228cc9b0177f64f0b3fc0923925aabbc0b84ba78d20cd46a2cb6f4e991877d",
+    "../src/shards/mono_font_cn_a0_03.inc": "c89cc64a8254f4aea603609aab2a02ac80f96c4dde54f993ac4c84a055e5ecfc",
+    "../src/shards/mono_font_cn_a0_04.inc": "61a26952694f8c2651680ec650da0cc8fbf805ddf8b975a847e53a8065ae51e7"
   }
 }
