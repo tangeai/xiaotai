@@ -13,13 +13,16 @@
   "tier": "T1",
   "status": "bring-up",
   "peripherals": {
-    "display": {"presence": "required", "kind": "text-oled", "part": "SSD1306", "width": 128, "height": 64, "color_bits": 1},
+    "display": {"presence": "required", "kind": "text-oled", "part": "SSD1306", "width": 128, "height": 64, "color_bits": 1, "count": 1},
     "touch": {"presence": "absent"},
     "camera": {"presence": "absent"},
     "microphone": {"presence": "required", "part": "ES8311", "sample_rate_hz": 16000, "channels": 2},
     "speaker": {"presence": "required", "part": "ES8311", "sample_rate_hz": 16000, "channels": 2},
     "buttons": {"presence": "required", "count": 1}
   },
+  "keys": [
+    {"name": "boot", "role": "system", "software_readable": true, "as": "main"}
+  ],
   "wiring": {
     "buses": {
       "i2c": {"port": 0, "sda_pin": 0, "scl_pin": 1, "hz": 400000, "pullup": true},

@@ -52,6 +52,14 @@ static xiaotai_err_t init(void *ctx)
     };
     err = xiaotai_display_ssd1306_create(&display, &s_display);
     if (err != XIAOTAI_OK) return err;
+    const xiaotai_display_t *panel = s_display;
+    if (panel) {
+        static xiaotai_display_t view;
+        view = *panel;
+        view.desc.flags &= ~(XIAOTAI_DISPLAY_SCREENS(65536) | XIAOTAI_DISPLAY_FULL_UI_MASK);
+        view.desc.flags |= XIAOTAI_DISPLAY_SCREENS(1);
+        s_display = &view;
+    }
     uint8_t audio_addr = 24;
     if (xiaotai_i2c_bus_probe(s_i2c, audio_addr) != XIAOTAI_OK) {
         audio_addr = 25;

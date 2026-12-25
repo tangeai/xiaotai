@@ -852,7 +852,13 @@ class WiringTests(unittest.TestCase):
     def test_c3_preserves_module_probes_and_key_filter(self):
         path = REPO / "boards/xmini/c3-v3-v3/board.json"
         self.assertFalse(path.with_name("board.c").exists())
-        code = gen.render(REPO, path, P4_PRODUCT)["xiaotai_board_gen.c"].decode("ascii")
+        files = gen.render(REPO, path, P4_PRODUCT)
+        header = files[gen.HEADER_NAME].decode("ascii")
+        self.assertRegex(header, r"XIAOTAI_BOARD_DISPLAY_COUNT\s+1\b")
+        self.assertRegex(header, r"XIAOTAI_BOARD_KEY_COUNT\s+1\b")
+        self.assertRegex(header, r"XIAOTAI_BOARD_KEY_0_NAME\s+XIAOTAI_KEY_NAME_BOOT\b")
+        self.assertRegex(header, r"XIAOTAI_BOARD_KEY_0_LOGICAL\s+XIAOTAI_KEY_NAME_MAIN\b")
+        code = files["xiaotai_board_gen.c"].decode("ascii")
         for text in ("display_addr = 60;", "display_addr = 61;", "audio_addr = 24;", "audio_addr = 25;",
                      ".debounce_ms = 80,", ".amp_pin = 10,", '.profile_model = "Xmini-C3-V3"'):
             self.assertIn(text, code)
