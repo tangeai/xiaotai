@@ -4356,6 +4356,27 @@ static void assert_strict_view_teardown_order(bool expect_unsub, bool expect_pum
     }
 }
 
+/* An ended call keeps who it was with and why it ended, not the marks of a live one. */
+static void test_ended_call_drops_live_marks(void)
+{
+    boot_env(5000U, 5000U);
+    const xiaotai_cloud_service_call_signal ring = {.online_generation = 1U,
+        .kind = XIAOTAI_CLOUD_SERVICE_CALL_INCOMING, .room_id = "live-marks", .caller_id = "peer"};
+    assert(xiaotai_live_feed_call_signal(&ring) == XIAOTAI_OK);
+    settle();
+    const uint64_t gen = snap_now().call.generation;
+    view_post(XIAOTAI_UI_ANSWER, gen);
+    xiaotai_ui_snapshot_t s = wait_for_call_state(gen, XIAOTAI_UI_CALL_TALKING, 1000U);
+    assert(s.call.state == XIAOTAI_UI_CALL_TALKING);
+    assert(s.call.previous_released && s.call.cloud_connected && s.call.media_ready);
+    view_post(XIAOTAI_UI_HANGUP, gen);
+    s = snap_now();
+    assert(s.call.state == XIAOTAI_UI_CALL_IDLE && s.call.generation == gen);
+    assert(!s.call.previous_released && !s.call.cloud_connected && !s.call.media_ready && !s.call.ringing);
+    assert(s.call.incoming && !strcmp(s.call.peer, "peer") && s.call.end_reason == XIAOTAI_UI_LOCAL_HANGUP);
+    puts("  [pass] ended_call_drops_live_marks");
+}
+
 static void test_p1_4_strict_teardown_order(void)
 {
     /* 4a. Normal VIEW_CLOSE: unsub_14 < pump_stop < media_stop < rtc_idle < activity_end. */
@@ -4531,6 +4552,50 @@ static void test_p0_answer_preempt_view_busy_hangup(void)
     puts("  [pass] p0_answer_preempt_view_busy_hangup");
 }
 
+/* Who ended a connected call: the peer, or a link that failed under it. */
+static void test_call_end_names_the_side(void)
+{
+    static const struct { xiaotai_err_t result; uint8_t reason; } k_ends[] = {
+        {XIAOTAI_OK, XIAOTAI_UI_PEER_HANGUP},
+        {XIAOTAI_FAIL, XIAOTAI_UI_CLOUD_FAILED},
+        {XIAOTAI_ERR_TIMEOUT, XIAOTAI_UI_CLOUD_FAILED},
+    };
+    for (unsigned i = 0U; i < sizeof k_ends / sizeof k_ends[0]; ++i) {
+        boot_env(5000U, 5000U);
+        const xiaotai_cloud_service_call_signal ring = {.online_generation = 1U,
+            .kind = XIAOTAI_CLOUD_SERVICE_CALL_INCOMING, .room_id = "end-side", .caller_id = "peer"};
+        assert(xiaotai_live_feed_call_signal(&ring) == XIAOTAI_OK);
+        settle();
+        const uint64_t gen = snap_now().call.generation;
+        view_post(XIAOTAI_UI_ANSWER, gen);
+        assert(wait_for_call_state(gen, XIAOTAI_UI_CALL_TALKING, 1000U).call.state == XIAOTAI_UI_CALL_TALKING);
+        const xiaotai_cloud_service_rtc_event ev = {.generation = g_cloud.last_rtc_gen,
+            .state = XIAOTAI_CLOUD_SERVICE_RTC_ENDED, .result = k_ends[i].result};
+        assert(xiaotai_live_feed_rtc_event(&ev) == XIAOTAI_OK);
+        settle();
+        const xiaotai_ui_snapshot_t s = snap_now();
+        assert(s.call.state == XIAOTAI_UI_CALL_IDLE && s.call.generation == gen);
+        assert(s.call.end_reason == k_ends[i].reason);
+    }
+    /* A normal close before the call connected is still a failed connection. */
+    boot_env(5000U, 5000U);
+    g_cloud.auto_rtc_connect = false;
+    const xiaotai_cloud_service_call_signal ring = {.online_generation = 1U,
+        .kind = XIAOTAI_CLOUD_SERVICE_CALL_INCOMING, .room_id = "end-early", .caller_id = "peer"};
+    assert(xiaotai_live_feed_call_signal(&ring) == XIAOTAI_OK);
+    settle();
+    view_post(XIAOTAI_UI_ANSWER, snap_now().call.generation);
+    settle();
+    assert(snap_now().call.state == XIAOTAI_UI_CALL_CONNECTING);
+    const xiaotai_cloud_service_rtc_event early = {.generation = g_cloud.last_rtc_gen,
+        .state = XIAOTAI_CLOUD_SERVICE_RTC_ENDED, .result = XIAOTAI_OK};
+    assert(xiaotai_live_feed_rtc_event(&early) == XIAOTAI_OK);
+    settle();
+    const xiaotai_ui_snapshot_t s = snap_now();
+    assert(s.call.state == XIAOTAI_UI_CALL_IDLE && s.call.end_reason == XIAOTAI_UI_CLOUD_FAILED && !s.call.talking_s);
+    puts("  [pass] call_end_names_the_side");
+}
+
 static void test_rel_a_closed_preempt_replay_busy(void)
 {
     /* When RTC_CLOSED arrives while backend is still transiently BUSY, preemption
@@ -4605,6 +4670,40 @@ static void test_rel_b_view_io_done_queue_full_delivery(void)
     assert(snap_now().view.state == XIAOTAI_UI_SESSION_IDLE && xiaotai_lease_idle());
     assert(g_cloud.rtc_sub_audio_calls == 2U && g_cloud.last_sub_audio_stream == 14U && !g_cloud.last_sub_audio_on);
     puts("  [pass] rel_b_view_io_done_queue_full_delivery");
+}
+
+/* The length of the last call stays readable until the next call starts. */
+static void test_call_length_after_hangup(void)
+{
+    boot_env(5000U, 5000U);
+    xiaotai_cloud_service_call_signal ring = {.online_generation = 1U,
+        .kind = XIAOTAI_CLOUD_SERVICE_CALL_INCOMING, .room_id = "length-1", .caller_id = "peer"};
+    assert(xiaotai_live_feed_call_signal(&ring) == XIAOTAI_OK);
+    settle();
+    const uint64_t gen = snap_now().call.generation;
+    view_post(XIAOTAI_UI_ANSWER, gen);
+    assert(wait_for_call_state(gen, XIAOTAI_UI_CALL_TALKING, 1000U).call.state == XIAOTAI_UI_CALL_TALKING);
+    xiaotai_os_host_advance_us(65000000);
+    view_post(XIAOTAI_UI_HANGUP, gen);
+    xiaotai_ui_snapshot_t s = snap_now();
+    assert(s.call.state == XIAOTAI_UI_CALL_IDLE && s.call.generation == gen);
+    assert(s.call.talking_s >= 65U && s.call.talking_s < 75U);
+    const uint32_t length = s.call.talking_s;
+    xiaotai_ui_recent_call_t recent = {0}; /* the call list shows the same length */
+    assert(xiaotai_ui_recent_call(s.recent_calls_revision, 0U, &recent) == XIAOTAI_OK && recent.duration_s == length);
+    xiaotai_os_host_advance_us(5000000);
+    assert(snap_now().call.talking_s == length);
+
+    /* The next call starts from zero, and one that never connected has no length. */
+    snprintf(ring.room_id, sizeof ring.room_id, "length-2");
+    assert(xiaotai_live_feed_call_signal(&ring) == XIAOTAI_OK);
+    settle();
+    s = snap_now();
+    assert(s.call.state == XIAOTAI_UI_CALL_RINGING && s.call.talking_s == 0U);
+    view_post(XIAOTAI_UI_REJECT, s.call.generation);
+    s = snap_now();
+    assert(s.call.state == XIAOTAI_UI_CALL_IDLE && s.call.talking_s == 0U);
+    puts("  [pass] call_length_after_hangup");
 }
 
 static void test_p0_watchdog_reentrant_reset(void)
@@ -7586,8 +7685,10 @@ int main(int argc, char **argv)
     if (!only || !strcmp(only, "p1_3")) test_p1_3_real_entry_preemption();
     if (!only || !strcmp(only, "p1_4")) test_p1_4_strict_teardown_order();
     if (!only || !strcmp(only, "p0_hangup")) test_p0_answer_preempt_view_busy_hangup();
+    if (!only || !strcmp(only, "end_side")) test_call_end_names_the_side();
     if (!only || !strcmp(only, "rel_a")) test_rel_a_closed_preempt_replay_busy();
     if (!only || !strcmp(only, "rel_b")) test_rel_b_view_io_done_queue_full_delivery();
+    if (!only || !strcmp(only, "call_length")) test_call_length_after_hangup();
     if (!only || !strcmp(only, "p0_watchdog_reset")) test_p0_watchdog_reentrant_reset();
     if (!only || !strcmp(only, "frames")) test_view_frames();
     if (!only) {
@@ -7620,6 +7721,7 @@ int main(int argc, char **argv)
     if (!only || !strcmp(only, "reg_p0_1_ready")) test_reg_p0_1_ready_business_busy_drains_without_worker();
     if (!only || !strcmp(only, "reg_p0_1_retry")) test_reg_p0_1_retry_ai_during_busy_does_not_clear_draining();
     if (!only || !strcmp(only, "reg_p0_2")) test_reg_p0_2_oom_fail_delivery();
+    if (!only || !strcmp(only, "call_marks")) test_ended_call_drops_live_marks();
     if (!only || !strcmp(only, "reg_p0_3")) test_reg_p0_3_reset_waits_for_slow_ai_io();
     if (!only || !strcmp(only, "ai_voice_313")) test_issue_313_ai_voice_control();
     if (!only || !strcmp(only, "ai_voice_313_reg")) test_issue_313_p0_p1_regressions();
