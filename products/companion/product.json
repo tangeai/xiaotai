@@ -4,7 +4,7 @@
   "applications": ["companion"],
   "home": "companion",
   "required_features": ["ai_talk", "call"],
-  "optional_features": ["video_call"],
+  "optional_features": ["wechat", "room", "live_view", "video_call"],
   "interaction": {"profile": "touch-full", "layout": "large", "voice_control": true},
   "arbitration": {"policy": "phone", "ring_timeout_s": 30},
   "plugins": []

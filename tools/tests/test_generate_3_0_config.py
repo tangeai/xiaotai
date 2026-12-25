@@ -603,7 +603,7 @@ class WiringTests(unittest.TestCase):
         product["interaction"].update(profile="headless-key", layout="none")
         for entry in (gen.validate, gen.render):
             with self.subTest(entry=entry.__name__), mock.patch.object(gen, "read_json", side_effect=[board, product]):
-                with self.assertRaisesRegex(gen.ConfigError, "OVER_BUDGET.*576768.*524288"):
+                with self.assertRaisesRegex(gen.ConfigError, "OVER_BUDGET.*601344.*524288"):
                     entry(REPO, P4_BOARD, P4_PRODUCT)
 
         # External builds really prune the panel. They must keep the smaller estimate.
@@ -612,7 +612,7 @@ class WiringTests(unittest.TestCase):
         custom.write_text(json.dumps(product))
         gen.validate(REPO, external, custom)
         files = gen.render(REPO, external, custom)
-        self.assertEqual(json.loads(files["budget.json"])["total"]["ram_bytes"], 236800)
+        self.assertEqual(json.loads(files["budget.json"])["total"]["ram_bytes"], 261376)
         self.assertNotIn(b"xiaotai_display_st7796_create", files["xiaotai_board_gen.c"])
 
     def test_custom_ram_limit_applies_to_validation_and_render(self):
@@ -2600,7 +2600,7 @@ int main(void) {{
             self.assertEqual(dispatcher.contract_errors(REPO, manifest), [])
         board, product = gen.validate(REPO, manifest, P4_PRODUCT)
         self.assertEqual(product["interaction"], {"profile": "touch-full", "layout": "compact", "voice_control": True})
-        self.assertEqual(product["features"], ["ai_talk", "call"])
+        self.assertEqual(product["features"], ["ai_talk", "call", "wechat", "room"])
         out = self.work / "waveshare_c6_staged"
         target, project = stage(manifest, P4_PRODUCT, out, None)
         self.assertEqual(target, "esp32c6")
