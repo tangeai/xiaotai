@@ -108,7 +108,7 @@ static xiaotai_at_diag_config_t config(void)
 {
     return (xiaotai_at_diag_config_t){.version = "3.0.0-dev",
                                       .build = 0,
-                                      .board = "waveshare-p4-rev3-v3",
+                                      .board = "waveshare-esp32-p4-wifi6-touch-lcd-3-5",
                                       .hw_rev = "rev3",
                                       .status = status,
                                       .hal = hal,
@@ -136,7 +136,7 @@ int main(void)
 
     /* AT+VERSION: the configured version and board, the port's chip and the
      * ELF digest cut to 16 hex digits. */
-    CHECK(!strcmp(run("AT+VERSION"), "+VERSION: version=3.0.0-dev build=0 board=waveshare-p4-rev3-v3 hw_rev=rev3 "
+    CHECK(!strcmp(run("AT+VERSION"), "+VERSION: version=3.0.0-dev build=0 board=waveshare-esp32-p4-wifi6-touch-lcd-3-5 hw_rev=rev3 "
                                      "chip=esp32p4 elf=99a77cc48696caa7|OK|"));
     CHECK(!strncmp(run("at+version"), "+VERSION: version=3.0.0-dev ", 28));
     firmware_known = false;

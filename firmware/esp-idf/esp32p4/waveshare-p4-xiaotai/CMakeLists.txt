@@ -1,7 +1,7 @@
 # Waveshare ESP32-P4-WIFI6-Touch-LCD-3.5 (chip revision 3.x), 3.0 basic build
-# (board boards/waveshare/p4-rev3-v3, product products/companion).
+# (board boards/waveshare/esp32-p4-wifi6-touch-lcd-3-5, product products/companion).
 # The 3.0 layers join as ESP-IDF components through ../../xiaotai_components.cmake;
-# the board package is boards/waveshare/p4-rev3-v3. The same port, framework,
+# the board package is boards/waveshare/esp32-p4-wifi6-touch-lcd-3-5. The same port, framework,
 # hal, core/desk and app/desk_console sources as the Windows sample and the
 # ESP32-S31 build. No TiRTC by default; the optional TiRTC build takes the
 # official files of one net/rtc/sources.json entry:

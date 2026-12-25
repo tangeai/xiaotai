@@ -25,7 +25,7 @@ import build_3_0 as build  # noqa: E402
 from build_3_0 import stage  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[2]
-P4_BOARD = REPO / "boards/waveshare/p4-rev3-v3/board.json"
+P4_BOARD = REPO / "boards/waveshare/esp32-p4-wifi6-touch-lcd-3-5/board.json"
 P4_PRODUCT = REPO / "products/companion/product.json"
 
 HOST_BOARD = {
@@ -1025,7 +1025,7 @@ class RepositoryTargets(unittest.TestCase):
         # AUDIO_IN AUDIO_OUT DISPLAY TOUCH KEY CAMERA NETWORK, as the P4 basic build always required.
         self.assertIn("XIAOTAI_PRODUCT_NEEDS_MASK     0x0000033Du", header)
         self.assertIn('#define XIAOTAI_PRODUCT_TIER_NAME      "T3"', header)
-        self.assertIn('set(XIAOTAI_BOARD_DIR "boards/waveshare/p4-rev3-v3")', cmake)
+        self.assertIn('set(XIAOTAI_BOARD_DIR "boards/waveshare/esp32-p4-wifi6-touch-lcd-3-5")', cmake)
         for name in ("xiaotai_hal_hosted", "xiaotai_hal_camera", "xiaotai_discovery", "xiaotai_signaling",
                      "xiaotai_status_panel"):
             self.assertIn(f"    {name}\n", cmake)
@@ -1189,7 +1189,7 @@ class RepositoryTargets(unittest.TestCase):
     def test_output_is_the_same_on_every_system(self):
         """Windows 和 Linux 字节相同：只用 LF，不写本机路径，路径写法不影响结果。"""
         first = gen.render(REPO, P4_BOARD, P4_PRODUCT)
-        odd = REPO / "boards" / ".." / "boards" / "waveshare" / "p4-rev3-v3" / "board.json"
+        odd = REPO / "boards" / ".." / "boards" / "waveshare" / "esp32-p4-wifi6-touch-lcd-3-5" / "board.json"
         self.assertEqual(first, gen.render(REPO, odd, P4_PRODUCT))
         for content in first.values():
             self.assertNotIn(b"\r", content)
@@ -1693,14 +1693,14 @@ class P4DsiTouchAdcAndKeysTests(unittest.TestCase):
         self.assertIn("ota_1,      app,  ota_1,    0x740000,  0x730000,", partitions)
 
     def test_registered_generic_app_board_uses_shared_live_app_not_standalone_stub(self):
-        board_path = REPO / "boards/waveshare/p4-rev3-v3/board.json"
+        board_path = REPO / "boards/waveshare/esp32-p4-wifi6-touch-lcd-3-5/board.json"
         board = copy.deepcopy(self.board)
         self.assertFalse(gen.standalone(board, board_path, P4_PRODUCT, REPO))
 
     def test_hosted_p4_boards_emit_portal_and_serial_provisioning_mask(self):
         for rel in (
             "boards/waveshare/esp32p4-touch-lcd-43c/board.json",
-            "boards/waveshare/p4-rev3-v3/board.json",
+            "boards/waveshare/esp32-p4-wifi6-touch-lcd-3-5/board.json",
         ):
             with self.subTest(board=rel):
                 files = gen.render(REPO, REPO / rel, P4_PRODUCT)

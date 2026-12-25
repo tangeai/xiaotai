@@ -143,7 +143,7 @@ class ExternalProject(unittest.TestCase):
 
     def test_camera_cost_and_source_follow_feature_selection(self):
         self.cli("init", self.directory, "--only", "product")
-        self.board.write_bytes((ROOT / "boards/waveshare/p4-rev3-v3/board.json").read_bytes())
+        self.board.write_bytes((ROOT / "boards/waveshare/esp32-p4-wifi6-touch-lcd-3-5/board.json").read_bytes())
         for camera in (True, False):
             if not camera:
                 product = json.loads(self.product.read_text())

@@ -2,7 +2,7 @@
 
 [返回开发板目录](../README.md)
 
-板卡 ID：`waveshare-p4-rev3-v3`。这是 3.0 基础版第一块跑通开机自测的硬件样例，**还没有发布固件**。屏、触摸、音频（ES8311）、摄像头（OV5647）、主按键和网络（板上 ESP32-C6 协处理器的 Wi-Fi）都已接入 3.0（`hal/drivers`）。现在开机做板表、能力核对、屏幕测试画面、录放音自检、取 3 帧摄像头画面、按键空闲检查、10 步桌面自测，再由 3.0 网络引擎（`net/`）握手协处理器、联网一次后断开。
+板卡 ID：`waveshare-esp32-p4-wifi6-touch-lcd-3-5`。这是 3.0 基础版第一块跑通开机自测的硬件样例，**还没有发布固件**。屏、触摸、音频（ES8311）、摄像头（OV5647）、主按键和网络（板上 ESP32-C6 协处理器的 Wi-Fi）都已接入 3.0（`hal/drivers`）。现在开机做板表、能力核对、屏幕测试画面、录放音自检、取 3 帧摄像头画面、按键空闲检查、10 步桌面自测，再由 3.0 网络引擎（`net/`）握手协处理器、联网一次后断开。
 
 ## 烧录
 
@@ -63,7 +63,7 @@ Wi-Fi 走板上 ESP32-C6 协处理器：ESP-Hosted 3.0.7 经 SDIO（4 线，40 M
 
 ## 原理图与硬件资料
 
-硬件事实见 [`boards/waveshare/p4-rev3-v3/board.json`](../../../boards/waveshare/p4-rev3-v3/board.json) 与板级说明；原理图以微雪官方发布的资料为准。
+硬件事实见 [`boards/waveshare/esp32-p4-wifi6-touch-lcd-3-5/board.json`](../../../boards/waveshare/esp32-p4-wifi6-touch-lcd-3-5/board.json) 与板级说明；原理图以微雪官方发布的资料为准。
 
 ## 开发
 
@@ -98,7 +98,7 @@ python3 tools/run_win_sample.py
   - 开机：复位 3 次，3/3 正常启动，没有访问异常，没有错误或警告日志；启动日志认出 32 MB PSRAM。每次的串口摘要都是：
 
     ```text
-    hal init 0x0: waveshare-p4-rev3-v3 rev rev3 (ESP32-P4-WIFI6-Touch-LCD-3.5, ESP32-P4)
+    hal init 0x0: waveshare-esp32-p4-wifi6-touch-lcd-3-5 rev rev3 (ESP32-P4-WIFI6-Touch-LCD-3.5, ESP32-P4)
     product needs 0x1d: not met, missing 0x1d
     PASS：10/10 步符合预期
     xiaotai 3.0 basic self-test: 10/10
@@ -167,7 +167,7 @@ python3 tools/run_win_sample.py
   - 内存：断网后内部 RAM 空闲 300451 字节，比上一版多 15240 字节；最大空闲块 147456 字节，多 16 KB。最低水位仍是 143292 字节：新加的分阶段打印表明，hal 初始化后最低已到 161104，音频检查打开 I2S 时降到 145004，联网再降到 143292，都在状态屏分配之前，所以条带变小不影响最低水位。
   - 没做的：没有走 HTTPS；没有改音频驱动的 DMA 缓冲来抬最低水位。
 - 清单驱动构建（2026-12-17，第十版固件）：
-  - 结构：组件列表、板包目录和产品需求位都由 `tools/generate_3_0_config.py` 从 `boards/waveshare/p4-rev3-v3/board.json` 和 `products/companion/product.json` 生成，工程不再手写；生成的组件列表与上一版手写的完全相同，需求位同为 0x0000033D。
+  - 结构：组件列表、板包目录和产品需求位都由 `tools/generate_3_0_config.py` 从 `boards/waveshare/esp32-p4-wifi6-touch-lcd-3-5/board.json` 和 `products/companion/product.json` 生成，工程不再手写；生成的组件列表与上一版手写的完全相同，需求位同为 0x0000033D。
   - 固件：0 告警，1490512 字节（多出的 128 字节是开机打印的清单行），SHA-256 `1fe0cbc69fb8480dd292996c60748222c68188038c2d015552be5cb04f1c4351`。
   - 复位 3 次，3/3 打印同一条清单行，需求位核对 `met, missing 0x0`；自测 10/10；屏、音频、摄像头、按键、网络、状态屏检查都是 0 失败；HTTP 3/3 状态码 200、391 字节、89～261 ms（客户端计时）；串口 0 个 IP 地址；0 条错误日志、异常 0 次；`nvs` MD5 不变。内存与上一版相同：内部 RAM 空闲 300451 字节、最低 143292 字节。
 - 内部 RAM 低点量清与清单收口（2026-12-17，第十一版固件）：

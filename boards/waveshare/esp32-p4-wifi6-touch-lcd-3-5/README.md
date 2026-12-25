@@ -19,7 +19,7 @@
 通用入口（激活 ESP-IDF 6.1 环境后在仓库根目录执行；可用 `--tirtc-dir` 指定本地 SDK，优先于环境变量 `XIAOTAI_TIRTC_DIR`）：
 
 ```sh
-python tools/build_3_0.py --board boards/waveshare/p4-rev3-v3/board.json --product products/companion/product.json --out build/p4
+python tools/build_3_0.py --board boards/waveshare/esp32-p4-wifi6-touch-lcd-3-5/board.json --product products/companion/product.json --out build/p4
 ```
 
 输出目录须为空。改接线后运行 `python tools/generate_3_0_config.py --all` 同步原工程的生成文件，再洁净构建，避免旧 sdkconfig 覆盖默认引脚。
