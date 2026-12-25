@@ -79,11 +79,10 @@ CONFIG_CAMERA_OV5647_CSI_LINESYNC_ENABLE=y
 CONFIG_ESP_VIDEO_DISABLE_MIPI_CSI_DRIVER_BACKUP_BUFFER=y
 CONFIG_ESP_VIDEO_ENABLE_ISP_PIPELINE_CONTROLLER=y
 CONFIG_CAM_CTLR_MIPI_CSI_ISR_CACHE_SAFE=y
-# Network engine (net/): the basic build has no provisioning. Neither the
-# setup access point with its page nor the serial path is built, so leaving the
-# network never opens a setup method.
-# CONFIG_XIAOTAI_NET_PROVISION_PORTAL is not set
-# CONFIG_XIAOTAI_NET_PROVISION_SERIAL is not set
+# Network engine (net/): enable captive setup access point portal and serial
+# provisioning commands on ESP32-P4 builds.
+CONFIG_XIAOTAI_NET_PROVISION_PORTAL=y
+CONFIG_XIAOTAI_NET_PROVISION_SERIAL=y
 # A device call keeps several sockets for its P2P link while the HTTP client
 # still needs one for the hangup: 16, as the other boards of the 2.x line.
 # Deeper TCP/UDP windows and mailboxes (allocated in PSRAM via

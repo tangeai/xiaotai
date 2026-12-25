@@ -33,6 +33,11 @@ foreach(case
 endforeach()
 target_link_options(hal_live_display_rollback PRIVATE "LINKER:--wrap=xiaotai_task_create")
 
+xiaotai_host_test(hal_live_display_rotation SOURCES live_display_test.c
+                  ../adapters/display_st7701.c ../drivers/st7701/st7701.c
+                  LINK xiaotai_hal xiaotai_port INCLUDE_ONLY xiaotai_framework INCLUDE ../drivers/include)
+target_compile_definitions(hal_live_display_rotation PRIVATE LIVE_DISPLAY_MODE=8)
+
 xiaotai_host_test(hal_display_st7701 SOURCES display_st7701_test.c display_st7701_contract.c
                   ../adapters/display_st7701.c ../drivers/st7701/st7701.c
                   LINK xiaotai_hal xiaotai_port INCLUDE ../drivers/include)

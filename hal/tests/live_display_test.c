@@ -11,6 +11,7 @@
  *   LIVE_DISPLAY_MODE=5  board->init() failure
  *   LIVE_DISPLAY_MODE=6  standalone xiaotai_hal_touch(0) decoupled from display->present()
  *   LIVE_DISPLAY_MODE=7  no-touch multi-key (3-key, full 7-key bits 5..18, declared_keys, dedup/non-user)
+ *   LIVE_DISPLAY_MODE=8  display rotation 1/2/3 (90/180/270), touch inverse, OOB/OOM, ST7701 e2e backlight
  */
 #include "xiaotai/board_ops.h"
 #include "xiaotai/hal.h"
@@ -18,6 +19,13 @@
 #include "xiaotai/port/atomic.h"
 #include "xiaotai/port/os.h"
 #include "xiaotai_mem_host.h"
+#if LIVE_DISPLAY_MODE == 8
+#include "xiaotai/drivers/display_st7701.h"
+#include "xiaotai/port/display.h"
+#include "xiaotai/port/dsi.h"
+#include "xiaotai/port/gpio.h"
+#include "xiaotai/port/pwm.h"
+#endif
 
 #include <assert.h>
 #include <stdint.h>
@@ -157,6 +165,18 @@ static struct {
     int ignored_poll_calls;
 #endif
 
+#if LIVE_DISPLAY_MODE == 8
+    const xiaotai_display_t *mode8_display;
+    uint16_t mode8_native_w;
+    uint16_t mode8_native_h;
+    uint16_t mode8_fb[800U * 480U];
+    unsigned mode8_submit_count;
+    int mode8_pwm_live;
+    int mode8_bl_gpio_live;
+    int mode8_bl_pin_level;
+    uint32_t mode8_last_ppm;
+#endif
+
     seq_event_t seq[64];
     size_t seq_len;
 } g;
@@ -209,6 +229,7 @@ static xiaotai_err_t stub_display_set_backlight(void *self, uint8_t percent)
 }
 #endif
 
+#if LIVE_DISPLAY_MODE != 8
 static xiaotai_err_t stub_display_present(void *self, const xiaotai_rect_t *area, const void *pixels)
 {
     (void)self;
@@ -247,8 +268,9 @@ static xiaotai_err_t stub_display_present(void *self, const xiaotai_rect_t *area
     atomic_store_explicit(&g.in_display_op, false, memory_order_release);
     return res;
 }
+#endif
 
-#if LIVE_DISPLAY_MODE != 1 && LIVE_DISPLAY_MODE != 6 && LIVE_DISPLAY_MODE != 7
+#if LIVE_DISPLAY_MODE != 1 && LIVE_DISPLAY_MODE != 6 && LIVE_DISPLAY_MODE != 7 && LIVE_DISPLAY_MODE != 8
 static xiaotai_err_t stub_display_read_touch(void *self, xiaotai_touch_point_t *points, size_t capacity, size_t *count)
 {
     (void)self;
@@ -331,6 +353,45 @@ static xiaotai_touch_t s_standalone_touch = {
 };
 #endif
 
+#if LIVE_DISPLAY_MODE == 8
+static xiaotai_err_t stub_rot_display_present(void *self, const xiaotai_rect_t *area, const void *pixels)
+{
+    (void)self;
+    assert(area && pixels && area->width > 0U && area->height > 0U);
+    assert((uint32_t)area->x + (uint32_t)area->width <= (uint32_t)g.mode8_native_w);
+    assert((uint32_t)area->y + (uint32_t)area->height <= (uint32_t)g.mode8_native_h);
+    ++g.present_calls;
+    g.last_pixels_ptr = pixels;
+    g.last_rect = *area;
+    const uint16_t *src = (const uint16_t *)pixels;
+    for (uint16_t dy = 0U; dy < area->height; ++dy) {
+        uint16_t *dst_row = g.mode8_fb + (size_t)(area->y + dy) * g.mode8_native_w + area->x;
+        memcpy(dst_row, src + (size_t)dy * area->width, (size_t)area->width * sizeof(uint16_t));
+    }
+    return XIAOTAI_OK;
+}
+
+static xiaotai_display_t s_rot_display = {
+    .desc = {
+        .width = 800U,
+        .height = 480U,
+        .pixel = XIAOTAI_PIXEL_RGB565,
+        .touch = false,
+        .render = XIAOTAI_RENDER_PARTIAL,
+        .rotation = 1U,
+        .buffer_align = 4U,
+        .transfer_pixels = 0U,
+        .flags = XIAOTAI_DISPLAY_DIMMABLE,
+    },
+    .open = stub_display_open,
+    .set_backlight = stub_display_set_backlight,
+    .present = stub_rot_display_present,
+    .read_touch = NULL,
+    .self = &g,
+};
+#endif
+
+#if LIVE_DISPLAY_MODE != 8
 static xiaotai_display_t s_display = {
 #if LIVE_DISPLAY_MODE == 1
     .desc = {
@@ -364,7 +425,7 @@ static xiaotai_display_t s_display = {
     .set_backlight = stub_display_set_backlight,
     .present = stub_display_present,
     .read_touch = stub_legacy_read_touch_forbidden,
-#elif LIVE_DISPLAY_MODE == 7
+#elif LIVE_DISPLAY_MODE == 7 || LIVE_DISPLAY_MODE == 8
     .desc = {
         .width = 320,
         .height = 160,
@@ -400,6 +461,7 @@ static xiaotai_display_t s_display = {
 #endif
     .self = &g,
 };
+#endif
 #endif
 
 #if LIVE_DISPLAY_MODE != 3
@@ -791,6 +853,8 @@ static const xiaotai_display_t *board_display(void *ctx, size_t index)
 #if LIVE_DISPLAY_MODE == 2 || LIVE_DISPLAY_MODE == 3
     (void)index;
     return NULL;
+#elif LIVE_DISPLAY_MODE == 8
+    return index == 0U ? g.mode8_display : NULL;
 #else
     return index == 0U ? &s_display : NULL;
 #endif
@@ -1246,9 +1310,9 @@ static void run_rollback_and_retry(void)
     s_display.desc.pixel = XIAOTAI_PIXEL_MONO1;
     expect_prepare_fail(XIAOTAI_ERR_NOT_SUPPORTED);
 
-    /* 2. Unsupported rotation. */
+    /* 2. Unsupported rotation (> 3). */
     s_display.desc = good_desc;
-    s_display.desc.rotation = 1U;
+    s_display.desc.rotation = 4U;
     expect_prepare_fail(XIAOTAI_ERR_NOT_SUPPORTED);
 
     /* 3. transfer_pixels too small for one row. */
@@ -1752,6 +1816,412 @@ static void run_multi_key_no_touch(void)
 }
 #endif
 
+#if LIVE_DISPLAY_MODE == 8
+/* Exact physical -> logical formula from hal/adapters/touch_gt911.c so we prove
+ * live_display's logical -> physical pixel mapping is its strict inverse. */
+static void gt911_phys_to_logical(uint16_t px, uint16_t py, uint16_t nw, uint16_t nh, uint8_t rot,
+                                  uint16_t *lx, uint16_t *ly)
+{
+    switch (rot) {
+    case 1U:
+        *lx = (uint16_t)(nh - 1U - py);
+        *ly = px;
+        break;
+    case 2U:
+        *lx = (uint16_t)(nw - 1U - px);
+        *ly = (uint16_t)(nh - 1U - py);
+        break;
+    case 3U:
+        *lx = py;
+        *ly = (uint16_t)(nw - 1U - px);
+        break;
+    default:
+        *lx = px;
+        *ly = py;
+        break;
+    }
+}
+
+static uint16_t rot_pattern(uint16_t lx, uint16_t ly, uint16_t salt)
+{
+    return (uint16_t)((((uint32_t)lx * 37U + (uint32_t)ly * 131U) ^ salt) | 1U);
+}
+
+static void verify_rotation_mode(uint8_t rot, uint16_t lw, uint16_t lh)
+{
+    const bool swapped = (rot == 1U || rot == 3U);
+    const uint16_t nw = swapped ? lh : lw;
+    const uint16_t nh = swapped ? lw : lh;
+
+    xiaotai_mem_host_clear();
+    xiaotai_mem_host_ledger_start();
+    memset(g.mode8_fb, 0xA5, sizeof(g.mode8_fb));
+    g.mode8_native_w = nw;
+    g.mode8_native_h = nh;
+    g.present_calls = 0;
+    g.backlight_calls = 0;
+    g.backlight_off_calls = 0;
+    g.key_open_calls = 0;
+    g.key_poll_calls = 0;
+
+    s_rot_display.desc = (xiaotai_display_desc_t){
+        .width = lw,
+        .height = lh,
+        .pixel = XIAOTAI_PIXEL_RGB565,
+        .touch = false,
+        .render = XIAOTAI_RENDER_PARTIAL,
+        .rotation = rot,
+        .buffer_align = 4U,
+        .transfer_pixels = 0U,
+        .flags = XIAOTAI_DISPLAY_DIMMABLE,
+    };
+    g.mode8_display = &s_rot_display;
+
+    /* OOM on strip/rotation buffer allocation fails cleanly with zero leaks. */
+    xiaotai_mem_host_fail_nth(1U);
+    uint32_t needs = s_needs_sentinel;
+    xiaotai_live_display_t out = make_display_sentinel();
+    const xiaotai_live_display_t sentinel = out;
+    assert(xiaotai_hal_live_prepare(&needs, &out) == XIAOTAI_ERR_NO_MEM);
+    assert(needs == s_needs_sentinel && display_equals(&out, &sentinel));
+    assert(xiaotai_mem_host_outstanding() == 0);
+
+    /* Normal prepare clears entire native framebuffer and lights backlight. */
+    assert(xiaotai_hal_live_prepare(&needs, &out) == XIAOTAI_OK);
+    assert(out.width == lw && out.height == lh && out.strip_rows == 24U);
+    assert(g.backlight_calls == 1 && g.last_backlight == 100U);
+
+    /* Without XIAOTAI_DISPLAY_DMA_BUFFER, strip/rotation buffer uses XIAOTAI_MEM_BULK. */
+    xiaotai_mem_host_ledger_entry_t entries[8];
+    size_t count = 0U;
+    assert(xiaotai_mem_host_ledger_snapshot(entries, 8U, &count));
+    bool saw_bulk = false;
+    for (size_t i = 0U; i < count; ++i) {
+        if (!entries[i].task && entries[i].kind == XIAOTAI_MEM_BULK &&
+            entries[i].bytes == (size_t)lw * 24U * sizeof(uint16_t) + 3U) {
+            saw_bulk = true;
+        }
+    }
+    assert(saw_bulk);
+    const uint32_t allocs_after_prepare = xiaotai_mem_host_allocations();
+
+    /* Entire native framebuffer was zeroed by clear_display_black(). */
+    for (size_t i = 0U; i < (size_t)nw * (size_t)nh; ++i) {
+        assert(g.mode8_fb[i] == 0U);
+    }
+
+    /* Full-frame strip submission across all logical rows. */
+    static uint16_t strip_buf[800U * 24U];
+    for (uint16_t y = 0U; y < lh;) {
+        const uint16_t rows = (uint16_t)(lh - y < out.strip_rows ? lh - y : out.strip_rows);
+        for (uint16_t sy = 0U; sy < rows; ++sy) {
+            for (uint16_t sx = 0U; sx < lw; ++sx) {
+                strip_buf[(size_t)sy * lw + sx] = rot_pattern(sx, (uint16_t)(y + sy), 0x5A3CU);
+            }
+        }
+        assert(out.present(0U, y, lw, rows, strip_buf) == XIAOTAI_OK);
+        y = (uint16_t)(y + rows);
+    }
+    assert(xiaotai_mem_host_allocations() == allocs_after_prepare);
+
+    /* Every single physical pixel matches the exact inverse of touch_gt911.c! */
+    for (uint16_t py = 0U; py < nh; ++py) {
+        for (uint16_t px = 0U; px < nw; ++px) {
+            uint16_t lx = 0U, ly = 0U;
+            gt911_phys_to_logical(px, py, nw, nh, rot, &lx, &ly);
+            assert(lx < lw && ly < lh);
+            assert(g.mode8_fb[(size_t)py * nw + px] == rot_pattern(lx, ly, 0x5A3CU));
+        }
+    }
+
+    /* Partial sub-rectangle strip at odd coordinates updates only its exact rotated region. */
+    const uint16_t sub_x = 113U, sub_y = 77U, sub_w = 29U, sub_h = 13U;
+    for (uint16_t sy = 0U; sy < sub_h; ++sy) {
+        for (uint16_t sx = 0U; sx < sub_w; ++sx) {
+            strip_buf[(size_t)sy * sub_w + sx] =
+                rot_pattern((uint16_t)(sub_x + sx), (uint16_t)(sub_y + sy), 0xC3A5U);
+        }
+    }
+    assert(out.present(sub_x, sub_y, sub_w, sub_h, strip_buf) == XIAOTAI_OK);
+    for (uint16_t py = 0U; py < nh; ++py) {
+        for (uint16_t px = 0U; px < nw; ++px) {
+            uint16_t lx = 0U, ly = 0U;
+            gt911_phys_to_logical(px, py, nw, nh, rot, &lx, &ly);
+            const bool inside = lx >= sub_x && lx < sub_x + sub_w && ly >= sub_y && ly < sub_y + sub_h;
+            const uint16_t expected = rot_pattern(lx, ly, inside ? 0xC3A5U : 0x5A3CU);
+            assert(g.mode8_fb[(size_t)py * nw + px] == expected);
+        }
+    }
+
+    /* Out-of-bounds, zero-size, oversize strip, and uint16 overflow are rejected without touching driver. */
+    const int calls_before = g.present_calls;
+    assert(out.present(0U, 0U, 10U, 10U, NULL) == XIAOTAI_ERR_INVALID_ARG);
+    assert(out.present(0U, 0U, 0U, 10U, strip_buf) == XIAOTAI_ERR_INVALID_ARG);
+    assert(out.present(0U, 0U, 10U, 0U, strip_buf) == XIAOTAI_ERR_INVALID_ARG);
+    assert(out.present(0U, 0U, 10U, 25U, strip_buf) == XIAOTAI_ERR_INVALID_ARG);
+    assert(out.present((uint16_t)(lw - 5U), 0U, 6U, 4U, strip_buf) == XIAOTAI_ERR_INVALID_ARG);
+    assert(out.present(0U, (uint16_t)(lh - 5U), 4U, 6U, strip_buf) == XIAOTAI_ERR_INVALID_ARG);
+    assert(out.present(65530U, 0U, 10U, 4U, strip_buf) == XIAOTAI_ERR_INVALID_ARG);
+    assert(out.present(0U, 65530U, 4U, 10U, strip_buf) == XIAOTAI_ERR_INVALID_ARG);
+    assert(g.present_calls == calls_before);
+
+    xiaotai_hal_live_test_stop();
+    assert(xiaotai_mem_host_outstanding() == 0);
+}
+
+static void verify_rotation_even_constraints(void)
+{
+    xiaotai_mem_host_clear();
+    g.mode8_native_w = 480U;
+    g.mode8_native_h = 800U;
+    s_rot_display.desc = (xiaotai_display_desc_t){
+        .width = 800U,
+        .height = 479U, /* odd native width when rot=1 with EVEN_AREAS */
+        .pixel = XIAOTAI_PIXEL_RGB565,
+        .render = XIAOTAI_RENDER_PARTIAL,
+        .rotation = 1U,
+        .buffer_align = 4U,
+        .flags = XIAOTAI_DISPLAY_EVEN_AREAS,
+    };
+    g.mode8_display = &s_rot_display;
+    uint32_t needs = 0U;
+    xiaotai_live_display_t out = {0};
+    assert(xiaotai_hal_live_prepare(&needs, &out) == XIAOTAI_ERR_NOT_SUPPORTED);
+    assert(xiaotai_mem_host_outstanding() == 0);
+
+    s_rot_display.desc.height = 480U;
+    s_rot_display.desc.width = 799U; /* odd native height when rot=1 with EVEN_ROWS */
+    s_rot_display.desc.flags = XIAOTAI_DISPLAY_EVEN_ROWS;
+    assert(xiaotai_hal_live_prepare(&needs, &out) == XIAOTAI_ERR_NOT_SUPPORTED);
+    assert(xiaotai_mem_host_outstanding() == 0);
+
+    s_rot_display.desc.width = 800U;
+    s_rot_display.desc.flags = XIAOTAI_DISPLAY_EVEN_AREAS | XIAOTAI_DISPLAY_EVEN_ROWS;
+    assert(xiaotai_hal_live_prepare(&needs, &out) == XIAOTAI_OK);
+    static const uint16_t px[16] = {1};
+    assert(out.present(0U, 1U, 2U, 2U, px) == XIAOTAI_ERR_INVALID_ARG); /* odd native x */
+    assert(out.present(0U, 0U, 2U, 3U, px) == XIAOTAI_ERR_INVALID_ARG); /* odd native w */
+    assert(out.present(1U, 0U, 2U, 2U, px) == XIAOTAI_ERR_INVALID_ARG); /* odd native y */
+    assert(out.present(0U, 0U, 3U, 2U, px) == XIAOTAI_ERR_INVALID_ARG); /* odd native h */
+    assert(out.present(2U, 4U, 4U, 2U, px) == XIAOTAI_OK);
+    xiaotai_hal_live_test_stop();
+    assert(xiaotai_mem_host_outstanding() == 0);
+}
+
+/* Mock L7 capabilities for end-to-end live_display -> display_st7701 -> st7701 test. */
+static int s_m8_dsi_tok, s_m8_disp_tok, s_m8_job_tok, s_m8_rst_tok, s_m8_bl_gpio_tok, s_m8_pwm_tok;
+
+static xiaotai_err_t m8_dsi_open(uint32_t ep, xiaotai_dsi_t **out)
+{
+    (void)ep;
+    *out = (xiaotai_dsi_t *)&s_m8_dsi_tok;
+    return XIAOTAI_OK;
+}
+static xiaotai_err_t m8_dsi_write(xiaotai_dsi_t *b, uint8_t cmd, const uint8_t *p, uint32_t n, uint32_t ms)
+{
+    (void)b; (void)cmd; (void)p; (void)n; (void)ms;
+    return XIAOTAI_OK;
+}
+static xiaotai_err_t m8_dsi_close(xiaotai_dsi_t *b)
+{
+    (void)b;
+    return XIAOTAI_OK;
+}
+static xiaotai_err_t m8_gpio_open(uint32_t pin, uint32_t dir, uint32_t init, uint32_t ms, xiaotai_gpio_t **out)
+{
+    (void)dir; (void)ms;
+    if (pin == 27U) {
+        *out = (xiaotai_gpio_t *)&s_m8_rst_tok;
+    } else {
+        ++g.mode8_bl_gpio_live;
+        g.mode8_bl_pin_level = init ? 1 : 0;
+        *out = (xiaotai_gpio_t *)&s_m8_bl_gpio_tok;
+    }
+    return XIAOTAI_OK;
+}
+static xiaotai_err_t m8_gpio_write(xiaotai_gpio_t *p, uint32_t lvl, uint32_t ms)
+{
+    (void)ms;
+    if (p == (xiaotai_gpio_t *)&s_m8_bl_gpio_tok) g.mode8_bl_pin_level = lvl ? 1 : 0;
+    return XIAOTAI_OK;
+}
+static xiaotai_err_t m8_gpio_read(xiaotai_gpio_t *p, uint32_t *lvl, uint32_t ms)
+{
+    (void)p; (void)lvl; (void)ms;
+    return XIAOTAI_ERR_NOT_SUPPORTED;
+}
+static xiaotai_err_t m8_gpio_close(xiaotai_gpio_t *p)
+{
+    if (p == (xiaotai_gpio_t *)&s_m8_bl_gpio_tok) {
+        --g.mode8_bl_gpio_live;
+        g.mode8_bl_pin_level = -1;
+    }
+    return XIAOTAI_OK;
+}
+static xiaotai_err_t m8_pwm_open(uint32_t pin, xiaotai_pwm_t **out)
+{
+    (void)pin;
+    ++g.mode8_pwm_live;
+    *out = (xiaotai_pwm_t *)&s_m8_pwm_tok;
+    return XIAOTAI_OK;
+}
+static xiaotai_err_t m8_pwm_set(xiaotai_pwm_t *p, uint32_t hz, uint32_t ppm, uint32_t *ahz, uint32_t *appm)
+{
+    (void)p;
+    g.mode8_last_ppm = ppm;
+    *ahz = hz;
+    *appm = ppm;
+    return XIAOTAI_OK;
+}
+static xiaotai_err_t m8_pwm_close(xiaotai_pwm_t *p)
+{
+    (void)p;
+    --g.mode8_pwm_live;
+    return XIAOTAI_OK;
+}
+static xiaotai_err_t m8_disp_open(const xiaotai_stream_config_t *cfg, xiaotai_stream_t **out, uint32_t *align)
+{
+    assert(cfg && cfg->width == 480U && cfg->height == 800U);
+    *align = 4U;
+    *out = (xiaotai_stream_t *)&s_m8_disp_tok;
+    return XIAOTAI_OK;
+}
+static xiaotai_err_t m8_disp_submit(xiaotai_stream_t *s, const uint8_t *in, const xiaotai_buffer_t *info,
+                                    const uint8_t *ref, uint8_t *out, uint32_t cap, xiaotai_job_t **job)
+{
+    (void)s; (void)ref; (void)out; (void)cap;
+    assert(in && info && job);
+    assert(info->x + info->width <= 480U && info->y + info->height <= 800U);
+    ++g.mode8_submit_count;
+    const uint16_t *src = (const uint16_t *)in;
+    for (uint32_t dy = 0U; dy < info->height; ++dy) {
+        memcpy(g.mode8_fb + (size_t)(info->y + dy) * 480U + info->x,
+               src + (size_t)dy * info->width, (size_t)info->width * sizeof(uint16_t));
+    }
+    *job = (xiaotai_job_t *)&s_m8_job_tok;
+    return XIAOTAI_OK;
+}
+static xiaotai_err_t m8_disp_wait(xiaotai_job_t *j, uint32_t ms, xiaotai_err_t *res, uint32_t *prod)
+{
+    (void)j; (void)ms;
+    *res = XIAOTAI_OK;
+    *prod = 0U;
+    return XIAOTAI_OK;
+}
+static xiaotai_err_t m8_disp_cancel(xiaotai_job_t *j, uint32_t ms)
+{
+    (void)j; (void)ms;
+    return XIAOTAI_OK;
+}
+static xiaotai_err_t m8_disp_close(xiaotai_stream_t *s, uint32_t ms)
+{
+    (void)s; (void)ms;
+    return XIAOTAI_OK;
+}
+
+static const xiaotai_chip_cap_t *m8_query(uint32_t id)
+{
+    static const xiaotai_dsi_ops_t dsi_ops = {m8_dsi_open, m8_dsi_write, m8_dsi_close};
+    static const xiaotai_gpio_ops_t gpio_ops = {
+        .open = m8_gpio_open, .read = m8_gpio_read, .write = m8_gpio_write, .close = m8_gpio_close,
+    };
+    static const xiaotai_pwm_ops_t pwm_ops = {m8_pwm_open, m8_pwm_set, m8_pwm_close};
+    static const xiaotai_display_ops_t disp_ops = {
+        .open = m8_disp_open, .submit = m8_disp_submit, .wait = m8_disp_wait, .cancel = m8_disp_cancel,
+        .close = m8_disp_close,
+    };
+    static const xiaotai_chip_cap_t dsi_cap = {
+        sizeof(dsi_cap), XIAOTAI_CHIP_DSI, 1, 0, 0, 0, 64, sizeof(dsi_ops), &dsi_ops,
+    };
+    static const xiaotai_chip_cap_t gpio_cap = {
+        sizeof(gpio_cap), XIAOTAI_CHIP_GPIO, 1, 0, 0, 0, 64, sizeof(gpio_ops), &gpio_ops,
+    };
+    static const xiaotai_chip_cap_t pwm_cap = {
+        sizeof(pwm_cap), XIAOTAI_CHIP_PWM, 1, 0, 0, 0, 40000, sizeof(pwm_ops), &pwm_ops,
+    };
+    static const xiaotai_chip_cap_t disp_cap = {
+        sizeof(disp_cap), XIAOTAI_CHIP_DISPLAY, 1, 0, 0,
+        XIAOTAI_DISPLAY_FULL | XIAOTAI_DISPLAY_REGION, 480U * 800U * 2U, sizeof(disp_ops), &disp_ops,
+    };
+    switch (id) {
+    case XIAOTAI_CHIP_DSI: return &dsi_cap;
+    case XIAOTAI_CHIP_GPIO: return &gpio_cap;
+    case XIAOTAI_CHIP_PWM: return &pwm_cap;
+    case XIAOTAI_CHIP_DISPLAY: return &disp_cap;
+    default: return NULL;
+    }
+}
+
+static void verify_st7701_e2e(uint16_t deg)
+{
+    xiaotai_mem_host_clear();
+    memset(g.mode8_fb, 0x5A, sizeof(g.mode8_fb));
+    g.mode8_submit_count = 0U;
+    g.mode8_pwm_live = 0;
+    g.mode8_bl_gpio_live = 0;
+    g.mode8_bl_pin_level = -1;
+    g.mode8_last_ppm = UINT32_MAX;
+
+    const xiaotai_display_st7701_config_t cfg = {
+        .query = m8_query,
+        .endpoint = 0U,
+        .native_width = 480U,
+        .native_height = 800U,
+        .rotation = deg,
+        .reset_pin = 27,
+        .backlight_pin = 26,
+        .backlight_hz = 5000U,
+        .backlight_active_low = true,
+    };
+    const xiaotai_display_t *st7701 = NULL;
+    assert(xiaotai_display_st7701_create(&cfg, &st7701) == XIAOTAI_OK && st7701 != NULL);
+    g.mode8_display = st7701;
+
+    uint32_t needs = 0U;
+    xiaotai_live_display_t out = {0};
+    assert(xiaotai_hal_live_prepare(&needs, &out) == XIAOTAI_OK);
+    const bool swapped = (deg == 90U || deg == 270U);
+    assert(out.width == (swapped ? 800U : 480U));
+    assert(out.height == (swapped ? 480U : 800U));
+    /* First-frame gate MUST be unlocked and active-low PWM lit to 100% (0 ppm)! */
+    assert(g.mode8_submit_count > 0U);
+    assert(g.mode8_pwm_live == 1 && g.mode8_bl_gpio_live == 0 && g.mode8_last_ppm == 0U);
+    for (size_t i = 0U; i < 480U * 800U; ++i) assert(g.mode8_fb[i] == 0U);
+
+    /* Present a rotated strip through display_st7701 and verify native pixels. */
+    static uint16_t patch[64U * 12U];
+    for (uint16_t sy = 0U; sy < 12U; ++sy) {
+        for (uint16_t sx = 0U; sx < 64U; ++sx) {
+            patch[(size_t)sy * 64U + sx] = rot_pattern((uint16_t)(16U + sx), (uint16_t)(24U + sy), 0x7E1DU);
+        }
+    }
+    assert(out.present(16U, 24U, 64U, 12U, patch) == XIAOTAI_OK);
+    for (uint16_t py = 0U; py < 800U; ++py) {
+        for (uint16_t px = 0U; px < 480U; ++px) {
+            uint16_t lx = 0U, ly = 0U;
+            gt911_phys_to_logical(px, py, 480U, 800U, (uint8_t)(deg / 90U), &lx, &ly);
+            const bool inside = lx >= 16U && lx < 80U && ly >= 24U && ly < 36U;
+            assert(g.mode8_fb[(size_t)py * 480U + px] == (inside ? rot_pattern(lx, ly, 0x7E1DU) : 0U));
+        }
+    }
+
+    xiaotai_hal_live_test_stop();
+    assert(xiaotai_mem_host_outstanding() == 0);
+}
+
+static void run_rotation_and_st7701_e2e(void)
+{
+    verify_rotation_mode(1U, 800U, 480U);
+    verify_rotation_mode(2U, 800U, 480U);
+    verify_rotation_mode(3U, 800U, 480U);
+    verify_rotation_even_constraints();
+    verify_st7701_e2e(90U);
+    verify_st7701_e2e(180U);
+    verify_st7701_e2e(270U);
+    puts("hal_live_display_rotation: ok");
+}
+#endif
+
 int main(void)
 {
 #if LIVE_DISPLAY_MODE == 0
@@ -1770,6 +2240,8 @@ int main(void)
     run_standalone_touch();
 #elif LIVE_DISPLAY_MODE == 7
     run_multi_key_no_touch();
+#elif LIVE_DISPLAY_MODE == 8
+    run_rotation_and_st7701_e2e();
 #else
 #error "Unknown LIVE_DISPLAY_MODE"
 #endif

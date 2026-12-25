@@ -62,7 +62,7 @@
         "cmd_pin": 19,
         "data_pins": [14, 15, 16, 17],
         "reset_pin": 54,
-        "reset_active_level": "high",
+        "reset_active_level": "low",
         "slave_version": "2.13.1"
       },
       "dsi": {

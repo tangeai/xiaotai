@@ -29,8 +29,10 @@ typedef struct {
     xiaotai_stream_t *stream;
     xiaotai_job_t *inflight_job; /* retained until wait()/cancel() succeeds */
     uint32_t stream_mode;
-    uint16_t first_frame_y; /* contiguous full-width rows [0, first_frame_y) flushed */
-    uint16_t first_frame_x; /* contiguous full-height cols [0, first_frame_x) flushed */
+    uint16_t first_frame_y;     /* contiguous full-width rows [0, first_frame_y) flushed */
+    uint16_t first_frame_y_rev; /* contiguous full-width rows [nh - first_frame_y_rev, nh) flushed */
+    uint16_t first_frame_x;     /* contiguous full-height cols [0, first_frame_x) flushed */
+    uint16_t first_frame_x_rev; /* contiguous full-height cols [nw - first_frame_x_rev, nw) flushed */
     uint8_t desired_backlight;
     bool frame_ready;
     bool dma_locked; /* latched when wait() and cancel() both fail */
@@ -86,7 +88,9 @@ static xiaotai_err_t bring_up_panel(st7701_part_t *p)
     }
     p->inflight_job = NULL;
     p->first_frame_y = 0u;
+    p->first_frame_y_rev = 0u;
     p->first_frame_x = 0u;
+    p->first_frame_x_rev = 0u;
     p->desired_backlight = 0u;
     p->frame_ready = false;
     p->dma_locked = false;
@@ -212,10 +216,11 @@ static xiaotai_err_t drain_inflight(st7701_part_t *p, uint32_t timeout_ms, xiaot
     return err;
 }
 
-/* Track contiguous first-frame coverage starting from (0, 0) so a standalone
- * bottom-right 2x2 patch or gapped strip never unlocks the backlight early.
- * Supports single full-screen flush, top-to-bottom full-width horizontal bands,
- * and left-to-right full-height vertical bands (e.g. rotated partial render). */
+/* Track contiguous first-frame coverage from any full panel edge so a
+ * standalone bottom-right 2x2 patch or gapped strip never unlocks the
+ * backlight early. Supports single full-screen flush, top-to-bottom or
+ * bottom-to-top full-width horizontal bands (0°/180°), and left-to-right or
+ * right-to-left full-height vertical bands (90°/270°). */
 static bool advance_first_frame(st7701_part_t *p, const xiaotai_rect_t *area)
 {
     const uint32_t nw = p->cfg.native_width;
@@ -225,13 +230,26 @@ static bool advance_first_frame(st7701_part_t *p, const xiaotai_rect_t *area)
     const uint32_t x1 = x0 + area->width;
     const uint32_t y1 = y0 + area->height;
 
-    if (x0 == 0u && x1 >= nw && y0 <= p->first_frame_y && y1 > p->first_frame_y) {
-        p->first_frame_y = (uint16_t)(y1 > nh ? nh : y1);
+    if (x0 == 0u && x1 >= nw) {
+        if (y0 <= p->first_frame_y && y1 > p->first_frame_y) {
+            p->first_frame_y = (uint16_t)(y1 > nh ? nh : y1);
+        }
+        const uint32_t bot_edge = nh - p->first_frame_y_rev;
+        if (y1 >= bot_edge && y0 < bot_edge) {
+            p->first_frame_y_rev = (uint16_t)(nh - y0);
+        }
     }
-    if (y0 == 0u && y1 >= nh && x0 <= p->first_frame_x && x1 > p->first_frame_x) {
-        p->first_frame_x = (uint16_t)(x1 > nw ? nw : x1);
+    if (y0 == 0u && y1 >= nh) {
+        if (x0 <= p->first_frame_x && x1 > p->first_frame_x) {
+            p->first_frame_x = (uint16_t)(x1 > nw ? nw : x1);
+        }
+        const uint32_t right_edge = nw - p->first_frame_x_rev;
+        if (x1 >= right_edge && x0 < right_edge) {
+            p->first_frame_x_rev = (uint16_t)(nw - x0);
+        }
     }
-    return p->first_frame_y >= nh || p->first_frame_x >= nw;
+    return p->first_frame_y >= nh || p->first_frame_y_rev >= nh ||
+           p->first_frame_x >= nw || p->first_frame_x_rev >= nw;
 }
 
 static xiaotai_err_t part_present(void *self, const xiaotai_rect_t *area, const void *pixels)
@@ -349,7 +367,9 @@ xiaotai_err_t xiaotai_display_st7701_create(const xiaotai_display_st7701_config_
     p->inflight_job = NULL;
     p->stream_mode = mode;
     p->first_frame_y = 0u;
+    p->first_frame_y_rev = 0u;
     p->first_frame_x = 0u;
+    p->first_frame_x_rev = 0u;
     p->desired_backlight = 0u;
     p->frame_ready = false;
     p->dma_locked = false;

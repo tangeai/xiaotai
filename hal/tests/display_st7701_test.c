@@ -417,6 +417,30 @@ int main(void)
     assert(disp2->open(disp2->self, NULL) == XIAOTAI_ERR_BUSY);
     assert(disp2->open_bound(disp2->self, failing_binder, &bctx) == XIAOTAI_ERR_BUSY);
 
+    /* Reverse-direction contiguous rotated strips (270 deg right-to-left vertical bands
+     * and 180 deg bottom-to-top horizontal bands) unlock first-frame backlight gate while
+     * still rejecting gapped strips. */
+    memset(&g, 0, sizeof(g));
+    g.bl_pin_level = -1;
+    const xiaotai_display_t *disp_rtl = NULL;
+    assert(xiaotai_display_st7701_create(&cfg, &disp_rtl) == XIAOTAI_OK && disp_rtl != NULL);
+    assert(disp_rtl->open(disp_rtl->self, NULL) == XIAOTAI_OK);
+    assert(disp_rtl->set_backlight(disp_rtl->self, 80) == XIAOTAI_OK);
+    assert(g.pwm_live == 0 && g.bl_pin_level == 1);
+    /* Right-to-left vertical bands with a gap must stay locked. */
+    xiaotai_rect_t v_right = {320, 0, 160, 800};
+    xiaotai_rect_t v_left = {0, 0, 160, 800};
+    xiaotai_rect_t v_mid = {160, 0, 160, 800};
+    assert(disp_rtl->present(disp_rtl->self, &v_right, full_pixels) == XIAOTAI_OK);
+    assert(g.pwm_live == 0 && g.bl_pin_level == 1);
+    assert(disp_rtl->present(disp_rtl->self, &v_left, full_pixels) == XIAOTAI_OK);
+    assert(g.pwm_live == 0 && g.bl_pin_level == 1);
+    assert(disp_rtl->present(disp_rtl->self, &v_mid, full_pixels) == XIAOTAI_OK);
+    assert(g.pwm_live == 0 && g.bl_pin_level == 1);
+    /* Completing contiguous right-to-left sweep from 480 down to 0 unlocks backlight to 80%. */
+    assert(disp_rtl->present(disp_rtl->self, &v_left, full_pixels) == XIAOTAI_OK);
+    assert(g.pwm_live == 1 && g.bl_gpio_live == 0 && g.last_ppm == 200000u);
+
     puts("hal_display_st7701: ok");
     return 0;
 }

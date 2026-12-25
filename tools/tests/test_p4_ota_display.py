@@ -39,6 +39,8 @@ class P4OtaDisplay(unittest.TestCase):
             "CONFIG_LWIP_TCPIP_RECVMBOX_SIZE=64",
             "CONFIG_LWIP_TCP_SACK_OUT=y",
             "CONFIG_LWIP_TCP_OOSEQ_MAX_PBUFS=4",
+            "CONFIG_XIAOTAI_NET_PROVISION_PORTAL=y",
+            "CONFIG_XIAOTAI_NET_PROVISION_SERIAL=y",
         ):
             self.assertIn(line, p4_defaults)
         self.assertNotIn("CONFIG_SPIRAM_MALLOC_RESERVE_INTERNAL=196608", p4_defaults)
@@ -48,6 +50,13 @@ class P4OtaDisplay(unittest.TestCase):
         ).read_text(encoding="utf-8").splitlines()
         self.assertNotIn("CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=64", s3_defaults)
         self.assertNotIn("CONFIG_ESP_HOSTED_DFLT_TASK_FROM_SPIRAM=y", s3_defaults)
+        self.assertNotIn("CONFIG_XIAOTAI_NET_PROVISION_PORTAL=y", s3_defaults)
+        self.assertNotIn("CONFIG_XIAOTAI_NET_PROVISION_SERIAL=y", s3_defaults)
+
+    def test_dsi_dpi_color_done_isr_callback_is_iram_safe(self):
+        src = (ROOT / "port/esp-idf/dsi_idf.c").read_text(encoding="utf-8")
+        self.assertIn('#include "esp_attr.h"', src)
+        self.assertIn("static bool IRAM_ATTR on_dpi_color_done(", src)
 
 
 if __name__ == "__main__":
