@@ -455,6 +455,69 @@ int main(void)
     assert(xiaotai_media_stop(7, 0) == XIAOTAI_MEDIA_OK);
     assert(g_finishes == 1U);
 
+    /* 8. XIAOTAI_H264_VOIP on 1280x960@45fps -> direct 4x downscale to 320x240@15fps, 200 kbps. */
+    reset_counters();
+    g_src_w = 1280;
+    g_src_h = 960;
+    g_src_rows = 960;
+    g_src_frame_bytes = (size_t)g_src_w * g_src_rows * 3U / 2U;
+    fill_ouyy_evyy_pattern(g_src_frame, g_src_w, g_src_h, g_src_rows);
+    g_cam_desc.max_width = 1280;
+    g_cam_desc.max_height = 960;
+    g_cam_desc.max_fps = 45;
+    assert(xiaotai_media_prepare_profile(8, &cfg, XIAOTAI_PLAYBACK_DEFAULT, XIAOTAI_H264_VOIP) == XIAOTAI_MEDIA_OK);
+    assert(g_open_attempts == 1U && g_open_succeeds == 1U);
+    assert(g_open_cfgs[0].width == 320U && g_open_cfgs[0].height == 240U && g_open_cfgs[0].rows == 240U);
+    assert(g_open_cfgs[0].fps == 15U && g_open_cfgs[0].bitrate_bps == 200000U);
+    assert(g_open_cfgs[0].min_qp == 30U && g_open_cfgs[0].max_qp == 46U && g_open_cfgs[0].key_interval == 30U);
+    assert(xiaotai_media_start(8) == XIAOTAI_MEDIA_OK);
+    poll_one(8);
+    assert(xiaotai_media_stop(8, 0) == XIAOTAI_MEDIA_OK);
+    assert(g_encode_count >= 1U && g_finishes == 1U);
+    verify_downscale_4x(1280, 960);
+
+    /* 9. XIAOTAI_H264_VOIP on 640x480@30fps -> direct 2x downscale to 320x240@15fps, 200 kbps. */
+    reset_counters();
+    g_src_w = 640;
+    g_src_h = 480;
+    g_src_rows = 480;
+    g_src_frame_bytes = (size_t)g_src_w * g_src_rows * 3U / 2U;
+    fill_ouyy_evyy_pattern(g_src_frame, g_src_w, g_src_h, g_src_rows);
+    g_cam_desc.max_width = 640;
+    g_cam_desc.max_height = 480;
+    g_cam_desc.max_fps = 30;
+    assert(xiaotai_media_prepare_profile(9, &cfg, XIAOTAI_PLAYBACK_DEFAULT, XIAOTAI_H264_VOIP) == XIAOTAI_MEDIA_OK);
+    assert(g_open_attempts == 1U && g_open_succeeds == 1U);
+    assert(g_open_cfgs[0].width == 320U && g_open_cfgs[0].height == 240U && g_open_cfgs[0].rows == 240U);
+    assert(g_open_cfgs[0].fps == 15U && g_open_cfgs[0].bitrate_bps == 200000U);
+    assert(xiaotai_media_start(9) == XIAOTAI_MEDIA_OK);
+    poll_one(9);
+    assert(xiaotai_media_stop(9, 0) == XIAOTAI_MEDIA_OK);
+    assert(g_encode_count >= 1U && g_finishes == 1U);
+    verify_downscale_2x(640, 480);
+
+    /* 10. XIAOTAI_H264_VOIP on 320x240@10fps -> native 1x, preserves lower 10fps, 200 kbps. */
+    reset_counters();
+    g_src_w = 320;
+    g_src_h = 240;
+    g_src_rows = 240;
+    g_src_frame_bytes = (size_t)g_src_w * g_src_rows * 3U / 2U;
+    fill_ouyy_evyy_pattern(g_src_frame, g_src_w, g_src_h, g_src_rows);
+    g_cam_desc.max_width = 320;
+    g_cam_desc.max_height = 240;
+    g_cam_desc.max_fps = 10;
+    assert(xiaotai_media_prepare_profile(10, &cfg, XIAOTAI_PLAYBACK_DEFAULT, XIAOTAI_H264_VOIP) == XIAOTAI_MEDIA_OK);
+    assert(g_open_attempts == 1U && g_open_cfgs[0].width == 320U && g_open_cfgs[0].height == 240U);
+    assert(g_open_cfgs[0].fps == 10U && g_open_cfgs[0].bitrate_bps == 200000U);
+    assert(xiaotai_media_stop(10, 0) == XIAOTAI_MEDIA_OK);
+
+    /* 11. Invalid H.264 profile (> XIAOTAI_H264_VOIP) and non-H264 with VOIP profile are rejected. */
+    assert(xiaotai_media_prepare_profile(11, &cfg, XIAOTAI_PLAYBACK_DEFAULT,
+                                         (xiaotai_h264_profile_t)(XIAOTAI_H264_VOIP + 1)) == XIAOTAI_MEDIA_INVALID);
+    const xiaotai_media_config_t audio_only = {.decode_audio = true};
+    assert(xiaotai_media_prepare_profile(12, &audio_only, XIAOTAI_PLAYBACK_DEFAULT, XIAOTAI_H264_VOIP) ==
+           XIAOTAI_MEDIA_INVALID);
+
     printf("core_media_h264_downscale: PASS\n");
     return 0;
 }

@@ -219,6 +219,7 @@ typedef struct {
     uint8_t guide, call_down, call_orig_video_dir;
     bool call_talked, call_contact_index_valid;
     uint16_t call_contact_index;
+    uint16_t voip_video_pull_seq;
     xiaotai_cloud_service_voip_ref voip_ref, last_incoming;
     uint64_t call_online, room_online;
     int64_t assignment_version;

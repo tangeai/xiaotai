@@ -100,7 +100,9 @@ static bool scene(xiaotai_json_writer_t *w, const char *name, xiaotai_cloud_serv
     const char *codec[] = {
         [CODEC(NONE)] = "none", [CODEC(PCMA)] = "alaw", [CODEC(H264)] = "h264", [CODEC(MJPEG)] = "mjpeg"};
     uint8_t fields[] = {value.up_audio, value.down_audio, value.up_video, value.down_video};
-    if (value.op > XIAOTAI_CLOUD_SERVICE_PROFILE_REPLACE) return false;
+    if (value.op > XIAOTAI_CLOUD_SERVICE_PROFILE_REPLACE ||
+        (unsigned)layout.video_res_mode > XIAOTAI_CLOUD_SERVICE_VIDEO_RES_MODE_FILL_SCREEN)
+        return false;
     bool replace = value.op == XIAOTAI_CLOUD_SERVICE_PROFILE_REPLACE;
     if (replace != !!(fields[0] | fields[1] | fields[2] | fields[3])) return false;
     if (!value.op) return true;
@@ -134,6 +136,22 @@ static bool scene(xiaotai_json_writer_t *w, const char *name, xiaotai_cloud_serv
     }
     if (replace && value.up_video > CODEC(NONE) && layout.has_video_layout && !video_layout(w, layout))
         return false;
+    if (replace && value.down_video > CODEC(NONE) && layout.has_down_video_rotation) {
+        unsigned down_rot = layout.down_video_rotation_deg;
+        if (down_rot != 90U && down_rot != 180U && down_rot != 270U) down_rot = 0U;
+        xiaotai_json_put_int(w, "down_video_rotation", down_rot);
+    }
+    if (replace && (value.up_video > CODEC(NONE) || value.down_video > CODEC(NONE)) && layout.has_mirror) {
+        xiaotai_json_put_bool(w, "hor_mirror", layout.hor_mirror);
+        xiaotai_json_put_bool(w, "vert_mirror", layout.vert_mirror);
+    }
+    if (replace && value.down_video > CODEC(NONE) &&
+        layout.video_res_mode != XIAOTAI_CLOUD_SERVICE_VIDEO_RES_MODE_NONE) {
+        const char *mode_text = layout.video_res_mode == XIAOTAI_CLOUD_SERVICE_VIDEO_RES_MODE_FILL_SCREEN
+                                    ? "fill_screen"
+                                    : "fit_screen";
+        xiaotai_json_put_string(w, "video_res_mode", mode_text);
+    }
     if (replace && voip) {
         xiaotai_json_put_int(w, "calling_timeout_sec", 30);
         if (voip->screen_width && voip->screen_height) {

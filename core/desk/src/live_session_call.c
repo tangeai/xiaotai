@@ -351,7 +351,7 @@ static void try_commit_talking_owner(uint64_t gen)
                    g_live.snap.call.cloud_connected == 1U &&
                    g_live.snap.call.media_ready == 1U) {
             ready = true;
-            video = g_live.snap.call.video != 0U;
+            video = (g_live.snap.call.video != 0U) || (g_live.call_down != 0U);
             rtc_gen = g_live.call_rtc_gen;
         }
     }
@@ -1000,7 +1000,14 @@ void live_sess_start_answer_owner(uint64_t gen)
     }
 
     uint8_t up = 0, down = 0;
-    if (requested) live_video_pair(caps, true, &up, &down);
+    if (requested) {
+        live_video_pair(caps, true, &up, &down);
+        if (!up && caps.down_mask && caps.screen_width && caps.screen_height) {
+            down = (caps.down_mask & (1U << XIAOTAI_VIDEO_H264))
+                       ? XIAOTAI_VIDEO_H264
+                       : ((caps.down_mask & (1U << XIAOTAI_VIDEO_MJPEG)) ? XIAOTAI_VIDEO_MJPEG : 0U);
+        }
+    }
     const xiaotai_video_mode_t mode = use_caps ? up : live_sess_preferred_video(query);
     /* Arm independent answer deadline timer BEFORE revoking existing activity
      * or entering ANSWERING. Refusing to proceed when timer allocation fails
@@ -1187,9 +1194,11 @@ static void call_subscribed_owner(void *ctx)
         .capture = true, .transmit = true, .decode_audio = true, .playback = true,
         .video = video, .down_video = down,
     };
+    const xiaotai_h264_profile_t h264_profile =
+        (wechat && video == XIAOTAI_VIDEO_H264) ? XIAOTAI_H264_VOIP : XIAOTAI_H264_LIVE;
     xiaotai_media_status_t mst = mops->prepare_profile
                                      ? mops->prepare_profile(rtc, &mcfg,
-                                                             XIAOTAI_PLAYBACK_CONTINUOUS, XIAOTAI_H264_LIVE)
+                                                             XIAOTAI_PLAYBACK_CONTINUOUS, h264_profile)
                                      : XIAOTAI_MEDIA_OK;
     if (wechat) XIAOTAI_LOGI(LIVE_TAG, "wx media_prepare rtc=%llu video_mode=%u rc=%d",
                              (unsigned long long)rtc, (unsigned)video, (int)mst);
@@ -1237,6 +1246,16 @@ static bool call_wire_current(const live_ai_io_op_t *op)
     return match;
 }
 
+static uint16_t next_voip_video_pull_seq(void)
+{
+    live_lock_acquire();
+    uint16_t seq = (uint16_t)(g_live.voip_video_pull_seq + 1U);
+    if (seq == 0U) seq = 1U;
+    g_live.voip_video_pull_seq = seq;
+    live_lock_release();
+    return seq;
+}
+
 void live_sess_call_exec_io_op(live_ai_io_op_t *op)
 {
     if (!op) return;
@@ -1254,6 +1273,15 @@ void live_sess_call_exec_io_op(live_ai_io_op_t *op)
         e = op->cops.rtc_subscribe_video
             ? op->cops.rtc_subscribe_video(op->cs, op->rtc_gen, op->wechat ? 1 : LIVE_VIDEO_STREAM_CAMERA, true)
             : XIAOTAI_ERR_NOT_SUPPORTED;
+        if (!e && op->wechat && call_wire_current(op)) {
+            const uint16_t seq = next_voip_video_pull_seq();
+            const uint8_t enabled = 1U;
+            const uint32_t word = ((uint32_t)seq << 16) | VOIP_VIDEO_PULL_COMMAND;
+            e = op->cops.rtc_send_command
+                ? op->cops.rtc_send_command(op->cs, op->rtc_gen, word, &enabled, sizeof enabled)
+                : XIAOTAI_ERR_NOT_SUPPORTED;
+            XIAOTAI_LOGI(LIVE_TAG, "wx tx 0x1105 seq=%u err=%d", (unsigned)seq, (int)e);
+        }
     }
     if (!e && op->payload_len && call_wire_current(op)) {
         e = op->cops.rtc_send_command

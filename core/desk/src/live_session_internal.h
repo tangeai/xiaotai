@@ -6,6 +6,7 @@
 
 #define LIVE_TAG "live_session"
 #define CALL_COMMAND 0x2000U
+#define VOIP_VIDEO_PULL_COMMAND 0x1105U
 #define ROOM_COMMAND 0x2200U
 #define CALL_SETTLE_MS 300U
 #define WECHAT_STAGE_MS 35000U

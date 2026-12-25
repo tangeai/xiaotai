@@ -100,11 +100,24 @@ void *__wrap_xiaotai_mem_calloc(xiaotai_mem_kind_t kind, size_t count, size_t si
     return __real_xiaotai_mem_calloc(kind, count, size);
 }
 
+atomic_bool mock_has_external;
+atomic_bool mock_fail_large_pool_once;
+
 void *__real_xiaotai_mem_alloc(xiaotai_mem_kind_t kind, size_t size);
 void *__wrap_xiaotai_mem_alloc(xiaotai_mem_kind_t kind, size_t size)
 {
+    if (kind == XIAOTAI_MEM_BULK && size == 2U * 131072U &&
+        atomic_exchange(&mock_fail_large_pool_once, false)) {
+        return NULL;
+    }
     mem_audit_record(kind, size);
     return __real_xiaotai_mem_alloc(kind, size);
+}
+
+bool __real_xiaotai_mem_has_external(void);
+bool __wrap_xiaotai_mem_has_external(void)
+{
+    return atomic_load(&mock_has_external) || __real_xiaotai_mem_has_external();
 }
 
 xiaotai_err_t __real_xiaotai_task_create(const xiaotai_task_config_t *cfg, xiaotai_task_t *task);
