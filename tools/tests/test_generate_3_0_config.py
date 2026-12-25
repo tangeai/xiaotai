@@ -773,15 +773,24 @@ class WiringTests(unittest.TestCase):
                     self.assertIn("{0x3a, (const uint8_t[]){85}, 1, 0}", code)
                     self.assertIn("{0x11, NULL, 0, 120}", code)
                     self.assertNotIn("touch_cst820", code)
-                    for key, value in (("gap_x", 16), ("switch_only", True), ("init_commands", [[17, [256], 0]])):
+                    for key, value in (("gap_x", 15), ("gap_x", 65536 - 478), ("switch_only", 1),
+                                       ("init_commands", [[17, [256], 0]])):
                         invalid = copy.deepcopy(board)
                         invalid["wiring"]["devices"]["display"][key] = value
-                        with self.assertRaises(gen.ConfigError):
+                        with self.subTest(key=key, value=value), self.assertRaises(gen.ConfigError):
                             gen.validate(REPO, self.manifest(invalid), P4_PRODUCT)
+                    panel.update(gap_x=16, switch_only=True)
                     board["peripherals"]["touch"]["part"] = "CST820"
-                    panel["touch_address"] = 0x15
-                    with self.assertRaises(gen.ConfigError):
+                    with self.assertRaisesRegex(gen.ConfigError, "0x15"):
                         gen.validate(REPO, self.manifest(board), P4_PRODUCT)
+                    panel["touch_address"] = 0x15
+                    _, offset = stage(self.manifest(board), P4_PRODUCT, self.path.parent / "offset", None)
+                    source = offset / "generated/xiaotai_board_gen.c"
+                    board_smoke.compile_board(REPO, source, offset)
+                    code = source.read_text(encoding="ascii")
+                    for setting in (".gap_x = 16,", ".switch_only = true,", ".touch_address = 21,",
+                                    ".touch_cst820 = true,"):
+                        self.assertIn(setting, code)
                 if family == "p4":
                     defaults = (project / "generated/xiaotai_hosted.defaults").read_text(encoding="utf-8")
                     self.assertIn("CONFIG_ESP_HOSTED_HOST_SDIO_PIN_CLK=15\n", defaults)

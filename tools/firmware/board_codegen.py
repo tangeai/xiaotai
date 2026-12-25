@@ -300,6 +300,8 @@ def render(board, quote):
                 spec.update(buses["qspi"], width=w, height=h)
                 if spec.pop("init_commands", None):
                     spec.update(init="s_init", init_count=len(commands))
+                if "touch_address" in spec and parts["touch"]["part"] == "CST820":
+                    spec["touch_cst820"] = True
             elif panel == "st7701":
                 rot = spec["rotation"]
                 native_w, native_h = (h, w) if rot in (90, 270) else (w, h)

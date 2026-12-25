@@ -2,7 +2,8 @@
 /* ESP-IDF: xiaotai/drivers/display_co5300.h. The panel goes through esp_lcd's
  * SPI panel IO in quad mode and Espressif's CO5300 controller driver (which
  * frames each command for quad SPI); the touch controller is read directly
- * over I2C (CST92xx: report at 0xD000, acknowledged by writing 0xAB back).
+ * over I2C (CST92xx: report at 0xD000, acknowledged by writing 0xAB back;
+ * CST820: report at 0x02, not acknowledged).
  * present() returns once the panel IO reports the colour transfer done, so
  * the caller may reuse its buffer. */
 #include "xiaotai/drivers/display_co5300.h"
@@ -25,6 +26,9 @@
 #define TOUCH_REPORT 0xD000u
 #define TOUCH_MARKER 0xABu
 #define TOUCH_PRESSED 0x06u   /* low nibble of a point's first byte, bit 0 ignored */
+#define CST820_ADDRESS 0x15
+#define CST820_REPORT 0x02u   /* finger count, X high, X low, Y high, Y low */
+#define CST820_AUTO_SLEEP 0xfeu  /* non-zero: no automatic standby */
 #define TRANSFER_TIMEOUT_MS 1000
 #define CLEAR_ROWS 16u
 
@@ -113,11 +117,40 @@ static xiaotai_err_t clear(co5300_t *d)
     return err;
 }
 
-static xiaotai_err_t touch_read(co5300_t *d, uint8_t *data, size_t size)
+static xiaotai_err_t touch_read(co5300_t *d, const uint8_t *reg, size_t reg_size, uint8_t *data, size_t size)
 {
-    const uint8_t reg[2] = {TOUCH_REPORT >> 8, TOUCH_REPORT & 0xff};
-    return xiaotai_i2c_bus_esp_transmit_receive(d->config.touch_bus, d->touch, reg, sizeof reg, data, size,
+    return xiaotai_i2c_bus_esp_transmit_receive(d->config.touch_bus, d->touch, reg, reg_size, data, size,
                                                 TOUCH_TIMEOUT_MS);
+}
+
+/* Point 0 (5 bytes), the point count, the marker. The controller holds the
+ * report until the host acknowledges it. */
+static xiaotai_err_t read_cst92xx(co5300_t *d, bool *pressed, uint16_t *x, uint16_t *y)
+{
+    static const uint8_t reg[] = {TOUCH_REPORT >> 8, TOUCH_REPORT & 0xff};
+    static const uint8_t ack[] = {TOUCH_REPORT >> 8, TOUCH_REPORT & 0xff, TOUCH_MARKER};
+    uint8_t raw[7];
+    xiaotai_err_t err = touch_read(d, reg, sizeof reg, raw, sizeof raw);
+    if (err == XIAOTAI_OK) {
+        err = xiaotai_i2c_bus_esp_transmit(d->config.touch_bus, d->touch, ack, sizeof ack, TOUCH_TIMEOUT_MS);
+    }
+    if (err != XIAOTAI_OK) return err;
+    *pressed = raw[6] == TOUCH_MARKER && (raw[5] & 0x7fu) && (raw[0] & 0x0eu) == TOUCH_PRESSED;
+    *x = (uint16_t)((raw[1] << 4) | (raw[3] >> 4));
+    *y = (uint16_t)((raw[2] << 4) | (raw[3] & 0x0fu));
+    return XIAOTAI_OK;
+}
+
+static xiaotai_err_t read_cst820(co5300_t *d, bool *pressed, uint16_t *x, uint16_t *y)
+{
+    static const uint8_t reg = CST820_REPORT;
+    uint8_t raw[5];
+    const xiaotai_err_t err = touch_read(d, &reg, 1, raw, sizeof raw);
+    if (err != XIAOTAI_OK) return err;
+    *pressed = (raw[0] & 0x0fu) != 0;
+    *x = (uint16_t)(((raw[1] & 0x0fu) << 8) | raw[2]);
+    *y = (uint16_t)(((raw[3] & 0x0fu) << 8) | raw[4]);
+    return XIAOTAI_OK;
 }
 
 static xiaotai_err_t open_touch(co5300_t *d)
@@ -130,6 +163,11 @@ static xiaotai_err_t open_touch(co5300_t *d)
     err = xiaotai_i2c_bus_esp_add_device(c->touch_bus, address,
                                          c->touch_hz ? c->touch_hz : xiaotai_i2c_bus_hz(c->touch_bus), &dev);
     if (err == XIAOTAI_OK) d->touch = (i2c_master_dev_handle_t)dev;
+    if (err == XIAOTAI_OK && c->touch_cst820) {
+        /* A sleeping controller does not answer until it is touched. */
+        static const uint8_t awake[] = {CST820_AUTO_SLEEP, 1};
+        err = xiaotai_i2c_bus_esp_transmit(c->touch_bus, d->touch, awake, sizeof awake, TOUCH_TIMEOUT_MS);
+    }
     return err;
 }
 
@@ -165,6 +203,7 @@ static xiaotai_err_t display_open(void *self, xiaotai_display_handles_t *handles
         }
         if (err == ESP_OK) err = esp_lcd_panel_reset(d->panel);
         if (err == ESP_OK) err = esp_lcd_panel_init(d->panel);
+        if (err == ESP_OK && c->gap_x) err = esp_lcd_panel_set_gap(d->panel, c->gap_x, 0);
         xiaotai_err_t result = from_esp(err);
         if (result == XIAOTAI_OK) result = clear(d);
         if (result == XIAOTAI_OK) result = from_esp(esp_lcd_panel_disp_on_off(d->panel, true));
@@ -195,7 +234,7 @@ static xiaotai_err_t display_set_backlight(void *self, uint8_t percent)
         if (err == ESP_OK) d->dark = true;
         return from_esp(err);
     }
-    err = esp_lcd_panel_co5300_set_brightness(d->panel, percent);
+    if (!d->config.switch_only) err = esp_lcd_panel_co5300_set_brightness(d->panel, percent);
     if (err == ESP_OK && d->dark) err = esp_lcd_panel_disp_on_off(d->panel, true);
     if (err == ESP_OK) d->dark = false;
     return from_esp(err);
@@ -221,25 +260,16 @@ static xiaotai_err_t display_read_touch(void *self, xiaotai_touch_point_t *point
     if (!count) return XIAOTAI_ERR_INVALID_ARG;
     *count = 0;
     if (!d->open || !d->touch) return XIAOTAI_ERR_INVALID_STATE;
-    /* Point 0 (5 bytes), the point count, the marker. */
-    uint8_t raw[7];
-    xiaotai_err_t err = touch_read(d, raw, sizeof raw);
-    /* The controller holds the report until the host acknowledges it. */
-    static const uint8_t ack[] = {TOUCH_REPORT >> 8, TOUCH_REPORT & 0xff, TOUCH_MARKER};
-    if (err == XIAOTAI_OK) {
-        err = xiaotai_i2c_bus_esp_transmit(d->config.touch_bus, d->touch, ack, sizeof ack, TOUCH_TIMEOUT_MS);
-    }
+    const xiaotai_display_co5300_config_t *c = &d->config;
+    bool pressed = false;
+    uint16_t x = 0, y = 0;
+    const xiaotai_err_t err = c->touch_cst820 ? read_cst820(d, &pressed, &x, &y) : read_cst92xx(d, &pressed, &x, &y);
     ++d->touch_reads;
     if (err != XIAOTAI_OK) {
         ++d->touch_errors;
         return err;
     }
-    if (raw[6] != TOUCH_MARKER || !(raw[5] & 0x7fu) || (raw[0] & 0x0eu) != TOUCH_PRESSED || !capacity || !points)
-        return XIAOTAI_OK;
-    const xiaotai_display_co5300_config_t *c = &d->config;
-    uint16_t x = (uint16_t)((raw[1] << 4) | (raw[3] >> 4));
-    uint16_t y = (uint16_t)((raw[2] << 4) | (raw[3] & 0x0fu));
-    if (x >= c->width || y >= c->height) return XIAOTAI_OK;
+    if (!pressed || !capacity || !points || x >= c->width || y >= c->height) return XIAOTAI_OK;
     if (c->touch_mirror_x) x = (uint16_t)(c->width - 1u - x);
     if (c->touch_mirror_y) y = (uint16_t)(c->height - 1u - y);
     points[0] = c->touch_swap_xy ? (xiaotai_touch_point_t){.x = y, .y = x} : (xiaotai_touch_point_t){.x = x, .y = y};
@@ -252,7 +282,9 @@ xiaotai_err_t xiaotai_display_co5300_create(const xiaotai_display_co5300_config_
 {
     if (!config || !out || !config->width || !config->height || !config->hz || (config->width | config->height) & 1u ||
         config->transfer_pixels / config->width < 2u || (config->init != NULL) != (config->init_count != 0) ||
-        config->init_count > UINT16_MAX || (config->touch_swap_xy && config->width != config->height))
+        config->init_count > UINT16_MAX || (config->touch_swap_xy && config->width != config->height) ||
+        (config->gap_x & 1u) || (uint32_t)config->gap_x + config->width > 65536u ||
+        (config->touch_cst820 && (!config->touch_bus || config->touch_address != CST820_ADDRESS)))
         return XIAOTAI_ERR_INVALID_ARG;
     for (size_t i = 0; i < config->init_count; ++i)
         if (config->init[i].size && !config->init[i].data) return XIAOTAI_ERR_INVALID_ARG;
@@ -278,7 +310,8 @@ xiaotai_err_t xiaotai_display_co5300_create(const xiaotai_display_co5300_config_
         .width = config->width, .height = config->height,
         .pixel = XIAOTAI_PIXEL_RGB565, .touch = config->touch_bus != NULL, .render = XIAOTAI_RENDER_PARTIAL,
         .buffer_align = 4, .transfer_pixels = (uint32_t)d->rows * config->width,
-        .flags = XIAOTAI_DISPLAY_SWAP_BYTES | XIAOTAI_DISPLAY_DMA_BUFFER | XIAOTAI_DISPLAY_DIMMABLE |
+        .flags = XIAOTAI_DISPLAY_SWAP_BYTES | XIAOTAI_DISPLAY_DMA_BUFFER |
+                 (config->switch_only ? 0 : XIAOTAI_DISPLAY_DIMMABLE) |
                  XIAOTAI_DISPLAY_EVEN_AREAS | XIAOTAI_DISPLAY_EVEN_ROWS,
     };
     d->part.open = display_open;
@@ -301,7 +334,8 @@ void xiaotai_display_co5300_report(const xiaotai_display_t *display, xiaotai_hal
              d->open ? "open" : "closed", (unsigned)d->transfers, (unsigned)d->timeouts, (unsigned)d->refused);
     write(ctx, line);
     if (!d->config.touch_bus) return;
-    snprintf(line, sizeof(line), "touch cst92xx at 0x%02x: open 0x%x, %u reads, %u read errors",
+    snprintf(line, sizeof(line), "touch %s at 0x%02x: open 0x%x, %u reads, %u read errors",
+             d->config.touch_cst820 ? "cst820" : "cst92xx",
              (unsigned)(d->config.touch_address ? d->config.touch_address : TOUCH_DEFAULT_ADDRESS),
              (unsigned)d->touch_error, (unsigned)d->touch_reads, (unsigned)d->touch_errors);
     write(ctx, line);

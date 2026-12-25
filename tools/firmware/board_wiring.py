@@ -537,8 +537,10 @@ def validate_contract(board):
     elif "touch_address" in display:
         required.add("touch")
         touch = parts.get("touch", {}).get("part")
-        require(touch in (("CST9217", "CST9220", "CST9217/CST9220") if panel == "co5300" else ("FT5x06",)),
+        require(touch in (("CST9217", "CST9220", "CST9217/CST9220", "CST820") if panel == "co5300" else ("FT5x06",)),
                 "touch controller mismatch", "/peripherals/touch/part")
+        require(touch != "CST820" or display["touch_address"] == 0x15,
+                "CST820 answers at 0x15 only", "/wiring/devices/display/touch_address")
     else:
         require(not any(k.startswith("touch_") for k in display),
                 "touch_address required", "/wiring/devices/display/touch_address")
@@ -598,10 +600,7 @@ def validate_contract(board):
         gap = display.get("gap_x", 0)
         for axis in ("width", "height"):
             require(parts["display"][axis] % 2 == 0, "expected even panel extent", "/peripherals/display/" + axis)
-        # Do not activate new controls before the driver can honor them.
-        require(gap == 0, "column offset not implemented", "/wiring/devices/display/gap_x")
-        require(not display.get("switch_only"), "power-only control not implemented",
-                "/wiring/devices/display/switch_only")
+        require(gap % 2 == 0 and gap + width <= 65536, "invalid column offset", "/wiring/devices/display/gap_x")
         require(2 <= display["transfer_pixels"] // width <= 65535,
                 "invalid row budget", "/wiring/devices/display/transfer_pixels")
         require(not display.get("touch_swap_xy") or width == height,

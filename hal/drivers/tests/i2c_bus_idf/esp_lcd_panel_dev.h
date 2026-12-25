@@ -14,4 +14,5 @@ typedef struct {
     int reset_gpio_num;
     int rgb_ele_order;
     uint32_t bits_per_pixel;
+    void *vendor_config;
 } esp_lcd_panel_dev_config_t;
