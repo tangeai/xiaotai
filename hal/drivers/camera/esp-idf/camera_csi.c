@@ -2,10 +2,11 @@
 /* ESP-IDF: xiaotai/drivers/camera_csi.h on esp_video (the MIPI CSI V4L2
  * device). Taken over from the 2.x CSI camera part, smaller: user-pointer
  * frame buffers in external RAM aligned to its cache line, one loan at a time,
- * the newest frame delivered and older ready ones handed back. VIDIOC_STREAMON
- * is pinned to Core 0 so esp_cam_new_csi_ctlr() binds its DW-GDMA channel to
- * ESP-IDF's private shared "dw_gdma0" interrupt group on the same core as
- * MIPI-DSI panels (e.g. ST7701), even when the caller task runs unpinned. */
+ * the newest frame delivered and older ready ones handed back. Both
+ * hold_dma_clock() (dw_gdma_new_channel) and VIDIOC_STREAMON are pinned to
+ * Core 0 so DW-GDMA channels attach to ESP-IDF's private shared "dw_gdma0"
+ * interrupt group on the same core as MIPI-DSI panels (e.g. ST7701), even when
+ * the caller task runs on Core 1 or unpinned. */
 #include "xiaotai/drivers/camera_csi.h"
 
 #include <errno.h>
@@ -31,8 +32,22 @@
 
 #define MAX_BUFFERS 4U
 #define SCCB_TIMEOUT_MS 20
-#define STREAMON_HELPER_STACK_BYTES 6144U
-#define STREAMON_HELPER_PRIORITY 5U
+#define CORE0_HELPER_STACK_BYTES 6144U
+#define CORE0_HELPER_PRIORITY 5U
+
+#if (defined(CONFIG_FREERTOS_UNICORE) && CONFIG_FREERTOS_UNICORE) || \
+    (defined(CONFIG_FREERTOS_NUMBER_OF_CORES) && (CONFIG_FREERTOS_NUMBER_OF_CORES <= 1)) || \
+    (defined(portNUM_PROCESSORS) && (portNUM_PROCESSORS <= 1))
+#define CSI_SINGLE_CORE 1
+#else
+#define CSI_SINGLE_CORE 0
+#if !defined(INC_TASK_H)
+struct tskTaskControlBlock;
+/* Declared in ESP-IDF freertos/idf_additions.h; returns the pinned core ID or
+ * tskNO_AFFINITY for unpinned tasks (passing NULL queries the current task). */
+extern int xTaskGetCoreID(struct tskTaskControlBlock *xTask);
+#endif
+#endif
 
 typedef struct {
     xiaotai_camera_t part;
@@ -90,11 +105,74 @@ static xiaotai_err_t sccb_write(csi_t *c, uint16_t reg, uint8_t value)
                ? XIAOTAI_OK : XIAOTAI_FAIL;
 }
 
-/* Keeps the CSI DMA group's clock on for the whole run: destroying its last
- * channel drops the clock before the interrupt is freed (2.x finding, still so
- * in ESP-IDF 6.x), and an interrupt could then read a gated status. */
-static xiaotai_err_t hold_dma_clock(csi_t *c)
+typedef xiaotai_err_t (*csi_core0_fn_t)(void *arg);
+
+typedef struct {
+    csi_core0_fn_t fn;
+    void *arg;
+    xiaotai_err_t err;
+    xiaotai_signal_t done;
+} csi_core0_ctx_t;
+
+static void csi_core0_worker(void *arg)
 {
+    csi_core0_ctx_t *ctx = (csi_core0_ctx_t *)arg;
+    ctx->err = ctx->fn(ctx->arg);
+    xiaotai_signal_give(&ctx->done);
+    xiaotai_task_exit();
+}
+
+static bool csi_pinned_to_core0(void)
+{
+#if CSI_SINGLE_CORE
+    return true;
+#else
+    return xTaskGetCoreID(NULL) == 0;
+#endif
+}
+
+static xiaotai_err_t run_on_core0(const char *task_name, csi_core0_fn_t fn, void *arg)
+{
+    if (csi_pinned_to_core0()) return fn(arg);
+    /* Keep the completion signal and context strictly in internal RAM so
+     * ESP-IDF's StaticSemaphore_t contract holds even when the caller's stack
+     * lives in external RAM (XIAOTAI_MEM_BULK). */
+    csi_core0_ctx_t *ctx = xiaotai_mem_calloc(XIAOTAI_MEM_INTERNAL, 1, sizeof(*ctx));
+    if (!ctx) return XIAOTAI_ERR_NO_MEM;
+    ctx->fn = fn;
+    ctx->arg = arg;
+    ctx->err = XIAOTAI_FAIL;
+    xiaotai_err_t err = xiaotai_signal_init(&ctx->done);
+    if (err != XIAOTAI_OK) {
+        xiaotai_mem_free(ctx);
+        return err;
+    }
+    xiaotai_task_t worker = {0};
+    const xiaotai_task_config_t cfg = {
+        .name = task_name,
+        .entry = csi_core0_worker,
+        .arg = ctx,
+        .stack_bytes = CORE0_HELPER_STACK_BYTES,
+        .stack = XIAOTAI_MEM_INTERNAL,
+        .priority = CORE0_HELPER_PRIORITY,
+        .core = 0,
+    };
+    err = xiaotai_task_create(&cfg, &worker);
+    if (err != XIAOTAI_OK) {
+        xiaotai_signal_deinit(&ctx->done);
+        xiaotai_mem_free(ctx);
+        return err;
+    }
+    (void)xiaotai_signal_take(&ctx->done, XIAOTAI_WAIT_FOREVER);
+    xiaotai_signal_deinit(&ctx->done);
+    err = ctx->err;
+    xiaotai_mem_free(ctx);
+    return err;
+}
+
+static xiaotai_err_t hold_dma_clock_work(void *arg)
+{
+    csi_t *c = (csi_t *)arg;
     if (c->dma_guard) return XIAOTAI_OK;
     const dw_gdma_channel_alloc_config_t guard = {
         .src = {.block_transfer_type = DW_GDMA_BLOCK_TRANSFER_CONTIGUOUS, .role = DW_GDMA_ROLE_MEM,
@@ -103,7 +181,19 @@ static xiaotai_err_t hold_dma_clock(csi_t *c)
                 .handshake_type = DW_GDMA_HANDSHAKE_SW, .num_outstanding_requests = 1},
         .flow_controller = DW_GDMA_FLOW_CTRL_SELF,
     };
-    return dw_gdma_new_channel(&guard, &c->dma_guard) == ESP_OK ? XIAOTAI_OK : XIAOTAI_FAIL;
+    dw_gdma_channel_handle_t chan = NULL;
+    if (dw_gdma_new_channel(&guard, &chan) != ESP_OK || !chan) return XIAOTAI_FAIL;
+    c->dma_guard = chan;
+    return XIAOTAI_OK;
+}
+
+/* Keeps the CSI DMA group's clock on for the whole run: destroying its last
+ * channel drops the clock before the interrupt is freed (2.x finding, still so
+ * in ESP-IDF 6.x), and an interrupt could then read a gated status. */
+static xiaotai_err_t hold_dma_clock(csi_t *c)
+{
+    if (c->dma_guard) return XIAOTAI_OK;
+    return run_on_core0("csi_dma_guard", hold_dma_clock_work, c);
 }
 
 static xiaotai_err_t start_video(csi_t *c)
@@ -179,56 +269,24 @@ static xiaotai_err_t queue(csi_t *c, unsigned index)
     return ioctl(c->fd, VIDIOC_QBUF, &buf) == 0 ? XIAOTAI_OK : ioctl_error(c);
 }
 
-typedef struct {
-    csi_t *csi;
-    xiaotai_signal_t done;
-    xiaotai_err_t lock_err;
-    int rc;
-    int err;
-} csi_streamon_ctx_t;
-
-static void csi_streamon_worker(void *arg)
+static xiaotai_err_t streamon_work(void *arg)
 {
-    csi_streamon_ctx_t *ctx = (csi_streamon_ctx_t *)arg;
-    ctx->lock_err = xiaotai_i2c_bus_esp_lock(ctx->csi->config.sccb);
-    if (ctx->lock_err == XIAOTAI_OK) {
-        int type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
-        ctx->rc = ioctl(ctx->csi->fd, VIDIOC_STREAMON, &type);
-        ctx->err = ctx->rc == 0 ? 0 : errno;
-        xiaotai_i2c_bus_esp_unlock(ctx->csi->config.sccb);
+    csi_t *c = (csi_t *)arg;
+    if (xiaotai_i2c_bus_esp_lock(c->config.sccb) != XIAOTAI_OK) return XIAOTAI_ERR_TIMEOUT;
+    int type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
+    const int rc = ioctl(c->fd, VIDIOC_STREAMON, &type);
+    const int err = rc == 0 ? 0 : errno;
+    xiaotai_i2c_bus_esp_unlock(c->config.sccb);
+    if (rc != 0) {
+        c->last_errno = err;
+        return v4l_error(err);
     }
-    xiaotai_signal_give(&ctx->done);
-    xiaotai_task_exit();
+    return XIAOTAI_OK;
 }
 
 static xiaotai_err_t streamon_on_core0(csi_t *c)
 {
-    csi_streamon_ctx_t ctx = {.csi = c, .lock_err = XIAOTAI_FAIL, .rc = -1, .err = 0};
-    xiaotai_err_t err = xiaotai_signal_init(&ctx.done);
-    if (err != XIAOTAI_OK) return err;
-    xiaotai_task_t worker = {0};
-    const xiaotai_task_config_t cfg = {
-        .name = "csi_streamon",
-        .entry = csi_streamon_worker,
-        .arg = &ctx,
-        .stack_bytes = STREAMON_HELPER_STACK_BYTES,
-        .stack = XIAOTAI_MEM_INTERNAL,
-        .priority = STREAMON_HELPER_PRIORITY,
-        .core = 0,
-    };
-    err = xiaotai_task_create(&cfg, &worker);
-    if (err != XIAOTAI_OK) {
-        xiaotai_signal_deinit(&ctx.done);
-        return err;
-    }
-    (void)xiaotai_signal_take(&ctx.done, XIAOTAI_WAIT_FOREVER);
-    xiaotai_signal_deinit(&ctx.done);
-    if (ctx.lock_err != XIAOTAI_OK) return XIAOTAI_ERR_TIMEOUT;
-    if (ctx.rc != 0) {
-        c->last_errno = ctx.err;
-        return v4l_error(ctx.err);
-    }
-    return XIAOTAI_OK;
+    return run_on_core0("csi_streamon", streamon_work, c);
 }
 
 static xiaotai_err_t open_stream(csi_t *c)
