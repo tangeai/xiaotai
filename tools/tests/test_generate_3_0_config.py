@@ -794,6 +794,33 @@ class WiringTests(unittest.TestCase):
         with self.assertRaisesRegex(gen.ConfigError, "no PSRAM"):
             gen.render(REPO, self.manifest(board), product)
 
+    def test_dvp_external_clock_does_not_claim_a_gpio(self):
+        board = self.board
+        board["target"] = "esp32s3"
+        board["resources"]["psram_bytes"] = 8388608
+        board["capabilities"].append("camera-mjpeg")
+        board["wiring"]["buses"]["i2c"]["sda_pin"] = 1
+        board["peripherals"]["camera"] = dict(
+            presence="required", part="GC0308", codec="mjpeg", width=320, height=240)
+        board["wiring"]["devices"]["camera"] = dict(
+            driver="dvp", xclk_pin=-1, xclk_hz=24000000, xclk_timer=0, xclk_channel=1,
+            vsync_pin=16, href_pin=17, pclk_pin=18, data_pins=[19, 20, 21, 11, 12, 13, 38, 39])
+        path = self.manifest(board)
+        if find_spec("jsonschema") is not None:
+            self.assertEqual(dispatcher.contract_errors(REPO, path), [])
+        files = gen.render(REPO, path, P4_PRODUCT)
+        self.assertIn(b".xclk_pin = -1,", files["xiaotai_board_gen.c"])
+        self.assertIn(b".xclk_hz = 24000000,", files["xiaotai_board_gen.c"])
+        for field, value in (("xclk_pin", -2), ("xclk_pin", 16), ("pclk_pin", -1), ("xclk_hz", 0)):
+            with self.subTest(field=field, value=value):
+                invalid = copy.deepcopy(board)
+                invalid["wiring"]["devices"]["camera"][field] = value
+                path = self.manifest(invalid)
+                with self.assertRaises(gen.ConfigError):
+                    gen.render(REPO, path, P4_PRODUCT)
+                if find_spec("jsonschema") is not None:
+                    self.assertTrue(dispatcher.contract_errors(REPO, path))
+
     def test_color_drivers_compile_with_real_factory_signatures(self):
         for family, path in (("p4", P4_BOARD), ("s3", REPO / "boards/lckfb/szpi-esp32s3-v3/board.json"),
                              ("s31", REPO / "boards/espressif/esp-mosaico-v3/board.json")):

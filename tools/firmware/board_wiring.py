@@ -348,7 +348,7 @@ def validate_contract(board):
 
     def pin(value, field):
         require(type(value) is int, field + " must be a GPIO number")
-        if value == -1 and field in ("amp_pin", "reset_pin", "touch_reset_pin", "backlight_pin", "int_pin"):
+        if value == -1 and field in ("amp_pin", "reset_pin", "touch_reset_pin", "backlight_pin", "int_pin", "xclk_pin"):
             return
         require(value in GPIO[target], f"invalid GPIO {value}: {field}")
         require(value not in straps or allowed.get(path) == value, "undocumented strapping pin")
