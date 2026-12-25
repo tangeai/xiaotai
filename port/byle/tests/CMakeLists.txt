@@ -25,15 +25,17 @@ xiaotai_host_test(port_byle_task
     INCLUDE .. .)
 target_compile_definitions(port_byle_task PRIVATE XIAOTAI_BYLE_TASK_SDK_HEADER="mock_task.h")
 
-# Run the real shared worker against a simulated BR28 VM record.
-xiaotai_host_test(port_byle_kv
-    SOURCES kv_test.c ../kv_vm.c ../../common/kv_worker.c ../../common/log_gate.c
-        ../../host/os.c ../../host/mem.c
-    INCLUDE_ONLY xiaotai_port
-    INCLUDE . ../../common ../../host/include)
-target_include_directories(port_byle_kv BEFORE PRIVATE ../include)
-target_compile_definitions(port_byle_kv PRIVATE
-    XIAOTAI_BYLE_KV_SDK_HEADER="mock_kv.h" XIAOTAI_BYLE_KV_VM_ID=1)
-target_link_options(port_byle_kv PRIVATE
-    "LINKER:--wrap=xiaotai_mem_alloc" "LINKER:--wrap=xiaotai_mem_free")
-target_link_libraries(port_byle_kv PRIVATE Threads::Threads)
+# Exercise both the unconfigured default and a simulated user VM item.
+foreach(target IN ITEMS port_byle_kv port_byle_kv_unassigned)
+    xiaotai_host_test(${target}
+        SOURCES kv_test.c ../kv_vm.c ../../common/kv_worker.c ../../common/log_gate.c
+            ../../host/os.c ../../host/mem.c
+        INCLUDE_ONLY xiaotai_port
+        INCLUDE . ../../common ../../host/include)
+    target_include_directories(${target} BEFORE PRIVATE ../include)
+    target_compile_definitions(${target} PRIVATE XIAOTAI_BYLE_KV_SDK_HEADER="mock_kv.h")
+    target_link_options(${target} PRIVATE "LINKER:--wrap=xiaotai_require_internal_stack"
+        "LINKER:--wrap=xiaotai_mem_alloc" "LINKER:--wrap=xiaotai_mem_free")
+    target_link_libraries(${target} PRIVATE Threads::Threads)
+endforeach()
+target_compile_definitions(port_byle_kv PRIVATE XIAOTAI_BYLE_KV_VM_ID=1)
