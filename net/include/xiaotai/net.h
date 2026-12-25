@@ -803,8 +803,11 @@ typedef struct {
     const char *space;
     /* Namespace (at most XIAOTAI_KV_NAME_MAX characters, static storage,
      * other than space) where firmware that ran on the device before keeps
-     * its network in the record layout's credential entries ("credentials",
-     * else "ssid" and "password"). NULL: none. Used like the network part's
+     * its network. Read "credentials", then only if absent the 2.x blob
+     * "credentials_v1" (104 bytes: little-endian uint32 version 1, SSID[33],
+     * password[65], two padding bytes), then only if both are absent "ssid"
+     * and "password". An invalid record does not revive older strings.
+     * NULL: none. Used like the network part's
      * launcher network: read once when the driver first started, only while
      * nothing is stored in space and no provisioning boot is requested, and
      * only when the part has no launcher network or that has none to give.
