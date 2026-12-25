@@ -215,6 +215,40 @@ typedef struct xiaotai_audio_output {
     void *self;
 } xiaotai_audio_output_t;
 
+/* Optional PCM timing operations. Only engines and providers built together
+ * with XIAOTAI_HAL_AUDIO_TIMING=1 use them. No new part fields, indices or
+ * mandatory board symbols. Other engines keep read/write and their existing
+ * queue policy. Pass the original part returned by the HAL after init.
+ * NULL: INVALID_ARG. Unserved part: NOT_SUPPORTED. Closed: INVALID_STATE.
+ * Never call during open/close, from interrupts, or from callbacks. */
+#if defined(XIAOTAI_HAL_AUDIO_TIMING) && XIAOTAI_HAL_AUDIO_TIMING
+typedef struct {
+    uint64_t timestamp_us;      /* first PCM frame, monotonic system clock */
+    xiaotai_err_t observation;  /* OK if measured, NOT_SUPPORTED if absent */
+    bool event, loud;           /* hardware indication anywhere in the block */
+    int32_t level_mdb;          /* last measured level in millidecibels */
+} xiaotai_audio_read_info_t;
+
+/* [rt] Sole reader, at most once per successful read, before the next
+ * read. Copies values without blocking. INVALID_STATE until a successful
+ * read. Failed query leaves *out unchanged. If observation is not OK the
+ * timestamp remains usable; ignore the other measurements. */
+xiaotai_err_t xiaotai_hal_audio_read_info(const xiaotai_audio_input_t *input,
+                                          xiaotai_audio_read_info_t *out);
+
+/* [rt] Sole writer, instead of write for a block. Same size and in-place
+ * rules. timeout_ms is the remaining device wait budget in milliseconds,
+ * zero for a poll. TIMEOUT if exhausted. On every return the caller owns
+ * data again; never retry a block on error (partial output is possible). */
+xiaotai_err_t xiaotai_hal_audio_write_timed(const xiaotai_audio_output_t *output,
+                                            void *data, size_t size, uint32_t timeout_ms);
+
+/* [rt] Sole writer, at a discontinuity between writes. Drop pending
+ * playback without waiting for playout. Keep capture, volume and mute.
+ * Unlike flush_frames this is an operation, not a latency estimate. */
+xiaotai_err_t xiaotai_hal_audio_discard(const xiaotai_audio_output_t *output);
+#endif
+
 /* ----------------------------------------------------------------- display */
 
 /* Manifests (board.json parts.display[].pixel, a theme's display.pixel) spell
