@@ -483,6 +483,89 @@ static void test_pending_key_release_on_busy_and_guards(void)
     xiaotai_live_ui_reset();
 }
 
+/* A release that found the UI busy waits for the next poll. When the panel fails from then on, that wait must
+ * still end: nothing else closes the microphone. One release stays one ROOM_LISTEN, also after the panel is back. */
+static void test_pending_release_retries_while_poll_fails(void)
+{
+    static const xiaotai_live_input_t none = {0}, press = {.keys = XIAOTAI_LIVE_KEY_PRESSED},
+                                      release = {.keys = XIAOTAI_LIVE_KEY_RELEASED};
+    const xiaotai_live_display_t keyed = {.poll = asm_poll_cb};
+    bool acted = false;
+    xiaotai_live_ui_reset();
+    g_fw_active = false;
+    g_poll_err = g_snap_err = XIAOTAI_OK;
+    g_post_busy_left = 0U;
+    assert(xiaotai_live_ui_install(&keyed) == XIAOTAI_OK);
+    memset(&g_snap, 0, sizeof g_snap);
+    g_snap.revision = 30U;
+    g_snap.resident = 1U;
+    g_snap.room.state = XIAOTAI_UI_SESSION_ACTIVE;
+    g_snap.room.generation = 301U;
+
+    /* Case 1: the snapshot (0) or the queue (1) is busy at the release and once more after the panel fails. */
+    for (unsigned queue = 0U; queue < 2U; ++queue) {
+        g_post_count = 0U;
+        g_next_input = press;
+        assert(xiaotai_live_ui_poll_input(NULL, NULL, &acted) == XIAOTAI_OK && acted);
+        assert(g_post_count == 1U && g_last_post.action == XIAOTAI_UI_ROOM_TALK);
+        if (queue) g_post_busy_left = 2U;
+        else g_snap_err = XIAOTAI_ERR_BUSY;
+        g_next_input = release;
+        assert(xiaotai_live_ui_poll_input(NULL, NULL, &acted) == XIAOTAI_ERR_BUSY && !acted && g_post_count == 1U);
+
+        g_next_input = none;
+        g_poll_err = XIAOTAI_ERR_TIMEOUT;
+        assert(xiaotai_live_ui_poll_input(NULL, NULL, &acted) == XIAOTAI_ERR_TIMEOUT && !acted && g_post_count == 1U);
+        g_snap_err = XIAOTAI_OK;
+        /* The UI is free, the panel still fails: the release goes out, the caller still gets the touch error. */
+        assert(xiaotai_live_ui_poll_input(NULL, NULL, &acted) == XIAOTAI_ERR_TIMEOUT && acted);
+        assert(g_post_count == 2U && g_last_post.action == XIAOTAI_UI_ROOM_LISTEN && g_last_post.generation == 301U);
+
+        for (unsigned i = 0U; i < 100U; ++i) { /* 50 more failing polls, then 50 good ones */
+            if (i == 50U) g_poll_err = XIAOTAI_OK;
+            assert(xiaotai_live_ui_poll_input(NULL, NULL, &acted) == g_poll_err && !acted && g_post_count == 2U);
+        }
+    }
+
+    /* Case 2: nothing waits. Failing polls post nothing, and the release read between two of them goes out once. */
+    g_post_count = 0U;
+    g_next_input = press;
+    assert(xiaotai_live_ui_poll_input(NULL, NULL, &acted) == XIAOTAI_OK && acted && g_post_count == 1U);
+    g_poll_err = XIAOTAI_ERR_TIMEOUT;
+    assert(xiaotai_live_ui_poll_input(NULL, NULL, &acted) == XIAOTAI_ERR_TIMEOUT && !acted && g_post_count == 1U);
+    g_poll_err = XIAOTAI_OK;
+    g_next_input = release;
+    assert(xiaotai_live_ui_poll_input(NULL, NULL, &acted) == XIAOTAI_OK && acted);
+    assert(g_post_count == 2U && g_last_post.action == XIAOTAI_UI_ROOM_LISTEN);
+    g_poll_err = XIAOTAI_ERR_TIMEOUT;
+    assert(xiaotai_live_ui_poll_input(NULL, NULL, &acted) == XIAOTAI_ERR_TIMEOUT && !acted && g_post_count == 2U);
+
+    /* Case 3: a new press takes over from the waiting release. The key is down, so failing polls must not close
+     * the microphone under it. */
+    g_poll_err = XIAOTAI_OK;
+    g_post_busy_left = 1U;
+    assert(xiaotai_live_ui_poll_input(NULL, NULL, &acted) == XIAOTAI_ERR_BUSY && g_post_count == 2U);
+    g_next_input = press;
+    assert(xiaotai_live_ui_poll_input(NULL, NULL, &acted) == XIAOTAI_OK && acted);
+    assert(g_post_count == 3U && g_last_post.action == XIAOTAI_UI_ROOM_TALK);
+    g_poll_err = XIAOTAI_ERR_TIMEOUT;
+    assert(xiaotai_live_ui_poll_input(NULL, NULL, &acted) == XIAOTAI_ERR_TIMEOUT && !acted && g_post_count == 3U);
+
+    /* Case 4: the room changed while the release waited. It is dropped, not sent to the new room. */
+    g_poll_err = XIAOTAI_OK;
+    g_post_busy_left = 1U;
+    g_next_input = release;
+    assert(xiaotai_live_ui_poll_input(NULL, NULL, &acted) == XIAOTAI_ERR_BUSY && g_post_count == 3U);
+    g_snap.room.generation = 302U;
+    g_poll_err = XIAOTAI_ERR_TIMEOUT;
+    assert(xiaotai_live_ui_poll_input(NULL, NULL, &acted) == XIAOTAI_ERR_TIMEOUT && !acted && g_post_count == 3U);
+    g_poll_err = XIAOTAI_OK;
+    g_next_input = none;
+    assert(xiaotai_live_ui_poll_input(NULL, NULL, &acted) == XIAOTAI_OK && !acted && g_post_count == 3U);
+
+    xiaotai_live_ui_reset();
+}
+
 static void test_live_ui_app_provider(void)
 {
     xiaotai_live_ui_reset();
@@ -2710,6 +2793,7 @@ int main(void)
 
     test_live_ui_install_and_modes();
     test_pending_key_release_on_busy_and_guards();
+    test_pending_release_retries_while_poll_fails();
     test_live_ui_app_provider();
     test_poll_failure_does_not_block_first_frame();
     test_strip10_swap_bytes_busy_retry_first_frame();

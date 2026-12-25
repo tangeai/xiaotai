@@ -123,6 +123,10 @@ static atomic_bool s_touch_down = false;
 static atomic_uint s_touch_x = 0U;
 static atomic_uint s_touch_y = 0U;
 
+/* What poll() still owes its caller; guarded by s_poll_busy. */
+static uint32_t s_held_keys;  /* key edges read together with a touch error */
+static bool s_delivered_down; /* touch state in the last delivered sample */
+
 static size_t strip_alignment(uint8_t buffer_align)
 {
     if (buffer_align != 0U && (buffer_align & (buffer_align - 1U)) != 0U) return 0U;
@@ -420,17 +424,40 @@ static xiaotai_err_t live_display_poll(xiaotai_live_input_t *out)
     }
 
     xiaotai_live_input_t sample = {0};
+    xiaotai_err_t touch_err = XIAOTAI_OK;
     if (s_touch || (s_display && s_display->read_touch)) {
-        const xiaotai_err_t err = read_touch_snapshot(&sample.down, &sample.x, &sample.y);
-        if (err != XIAOTAI_OK) {
-            atomic_store_explicit(&s_poll_busy, false, memory_order_release);
-            return err;
+        touch_err = read_touch_snapshot(&sample.down, &sample.x, &sample.y);
+    }
+    const bool held = s_held_keys != 0U;
+    if (held) {
+        /* On their own: edges the drivers have by now wait for the next poll,
+         * so a press and its release never share one sample. */
+        sample.keys = s_held_keys;
+    } else {
+        for (size_t i = 0U; i < LIVE_KEY_SLOT_COUNT; ++i) {
+            sample.keys |= map_key_edges(s_keys[i], s_key_specs[i].pressed_bit, s_key_specs[i].released_bit);
         }
     }
-    for (size_t i = 0U; i < LIVE_KEY_SLOT_COUNT; ++i) {
-        sample.keys |= map_key_edges(s_keys[i], s_key_specs[i].pressed_bit, s_key_specs[i].released_bit);
+    if (touch_err != XIAOTAI_OK) {
+        if (!held) {
+            /* One result cannot carry both: report the error now, *out
+             * untouched, and hand the edges over at the next poll. */
+            s_held_keys = sample.keys;
+            atomic_store_explicit(&s_poll_busy, false, memory_order_release);
+            return touch_err;
+        }
+        /* Still failing, but this error was reported last time and the edges
+         * must not wait for the panel to recover: letting the talk key go
+         * closes the microphone. Where the finger is now is unknown. Keep down
+         * as last delivered, so recovery is no second landing, at a point off
+         * every panel, so the key sets off no press the UI still holds back. */
+        sample.down = s_delivered_down;
+        sample.x = UINT16_MAX;
+        sample.y = UINT16_MAX;
     }
 
+    s_held_keys = 0U;
+    s_delivered_down = sample.down;
     *out = sample;
     atomic_store_explicit(&s_poll_busy, false, memory_order_release);
     return XIAOTAI_OK;
@@ -606,6 +633,8 @@ xiaotai_err_t xiaotai_hal_live_prepare(uint32_t *available_needs, xiaotai_live_d
     }
 
     atomic_store_explicit(&s_display_busy, false, memory_order_release);
+    s_held_keys = 0U;
+    s_delivered_down = false;
     atomic_store_explicit(&s_poll_busy, false, memory_order_release);
 
     if (touch || (display && display->read_touch)) {
