@@ -145,6 +145,42 @@ done
 网络探测和后台校时尚未接通，不能独立运行完整时钟服务。
 双核读写、中断延迟、低功耗唤醒后的误差及重启状态待实板验证。
 
+### 校时服务器的 IPv4 解析
+
+`clock_dns_internal.h` 只供百里端口内部使用。初始状态离线。网络任务在 Wi-Fi 的
+`Init_LwIP` 完成、地址和 DNS 就绪后，通过 `byle_clock_dns_link()` 发布非零连接代次。
+断网前传 0，重新连接使用新代次。同代通知不打断解析。此入口要求 TCP/IP 线程在投递和回调期间有效。
+
+`byle_clock_dns_begin()` 复制最多四个服务器名，接收单调微秒绝对截止时间，返回非零批次号表示已投递。
+一次只接收一个批次。`byle_clock_dns_read()` 仅在就绪时写出网络字节序地址。
+到期、取消或换网后不再返回地址。调用方在所有退出路径调用 `byle_clock_dns_finish()`，
+若返回假则丢弃该批次的结果。取消只使端口的等待失效，回调不持有调用者栈地址。
+解析不会设置时钟或打开同步门禁。网卡事件接线、UDP 探测和后台校时仍需集成。
+
+主机运行 `python3 tools/run_3_0_host_tests.py -R '^port_byle_clock_dns$'`。
+以下命令复用上文的 `time.o` 和固定 SDK。应用头沿用 SDK Makefile 的 `LWIP_USE_BT`，
+只使用两种配置一致的 IPv4 和回调接口。解析在 TCP/IP 线程执行，不依赖该头的核心锁宏或 DNS 槽数。
+链接时应使用 Wi-Fi 专用库。检查四个私有入口、解析函数、投递函数和核心锁均已定义。
+
+```bash
+wifi="$sdk/apps/bylesdk/net_app/net/lwip_2_1_3"
+lw="$wifi/lwip/include"
+"$tc/bin/clang.exe" -target pi32v2 -mcpu=r3 -integrated-as -std=gnu11 -Oz -Wall -Wextra -Werror \
+  -mllvm -pi32v2-large-program=true -DCONFIG_CPU_BR28 -DCONFIG_UCOS_ENABLE -DLWIP_USE_BT \
+  -I port/include -I port/common -I port/byle/include -isystem "$tc/pi32v2-include" \
+  -isystem "$inc" -isystem "$inc/system" -isystem "$inc/system/generic" \
+  -isystem "$inc/driver" -isystem "$inc/driver/cpu/br28" -isystem "$inc/driver/cpu/br28/asm" \
+  -isystem "$inc/system/os" -isystem "$lw/src/include" -isystem "$lw/port" \
+  -isystem "$lw" -isystem "$lw/src" -isystem "$lw/src/include/lwip" -isystem "$lw/port/arch" \
+  -flto -c port/byle/clock_dns.c -o "$work/clock_dns.bc.o"
+PATH="$tc/bin:$PATH" "$tc/bin/pi32v2-lto-wrapper.exe" -r --plugin-opt=mcpu=r3 \
+  --plugin-opt=-pi32v2-large-program=true -o "$work/dns-lwip.o" \
+  "$work/clock_dns.bc.o" "$work/time.o" --start-group "$wifi/lwip_2_1_3_byle.a" \
+  "$wifi/lwip_port.a" "$tc/pi32v2-lib/r3-large/"{libc,libcompiler-rt}.a --end-group
+"$tc/bin/llvm-nm.exe" --defined-only "$work/dns-lwip.o" | \
+  grep -E ' (byle_clock_dns_.*|dns_gethostbyname|tcpip_try_callback|lock_tcpip_core)$'
+```
+
 ## 同步对象
 
 在 Linux 或 WSL 运行 `python3 tools/run_3_0_host_tests.py -R '^port_byle_'`。
