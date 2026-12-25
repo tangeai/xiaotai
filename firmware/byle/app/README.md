@@ -31,3 +31,26 @@ python -B firmware/byle/app/check_link.py -v
 - 当前控制台配置为 UART0 TX（PA6，115200），未启用接收。待核实实际底板接线、启动与双核调度。预期串口行包含 `BR28 minimal heap_free=… heap_min=…`，分别为采样时可用堆和原厂记录的最低可用堆。任务栈高水位需另行采集，端口当前返回 0 表示不可用。
 
 **不要烧录 `boot.elf`。** 该文件只供链接分析。工程未启用小钛 KV 写入，原厂启动仍会初始化内部文件系统和 syscfg。VM 恢复路径可能改写闪存。分区、已有数据保护、下载范围和授权均需独立核对。
+
+## 只读核对 Flash 布局
+
+`check_flash.py` 仅比较单 Bank 参考布局。它校验 `budget.json` 中登记的 SDK 和 ELF 摘要，用已校验的 pi32 工具读取节表和符号，检查 `.text`、`.data`、`.data_code` 的复制顺序和长度。链接入口 `0x06000120` 是 CPU 地址，不能据此指定物理写入偏移。只有链接产物时，脚本会显示三段总字节数并因证据不足返回非零。
+
+```powershell
+python -B firmware/byle/app/test_flash.py -v
+python -B firmware/byle/app/check_flash.py --build ../br28-boot --config $env:BYLE_FLASH_CONFIG --assets $env:BYLE_ASSETS --flash-bytes $env:BYLE_FLASH_BYTES --erase-bytes $env:BYLE_ERASE_BYTES
+```
+
+- `BYLE_FLASH_CONFIG` 指向保留的原厂 `flash_config.ini`，`BYLE_ASSETS` 指向对应的 SDK 资源根。只统计 `byletools/` 下的 `cfg_tool.bin`、`p11_code.bin`、`otafiles/nor_ota.bin` 和 `apps/bylesdk/byle_kws_app/kwsA_source/kwstone.cfg`。与三段长度相加，按参考脚本拒绝对齐前总数达到 `0x2C9000` 的情况。该估算不含引导头、工具附加数据或实际擦除范围。
+- 容量与擦除单位须来自待核对设备的独立证据，以字节填写。脚本仅接受与参考配置一致的 4 MiB 和 4 KiB 扇区，无法探测芯片。VM 内部还存在以 256 字节为步长的擦除分支，不能推断下载器的实际擦除方式。
+- 依据 [Build 31 打包说明](https://github.com/tangeai/xiaotai/blob/1b5d8cefb90e9c3064be84edc9a9bdaea62d8fb5/third_party/README.md) 与同版本离线模板，以下范围均为左闭右开。配置中 `VM_LEN` 的 32 KiB 是最小值，整段保留区都应保护。
+
+| 范围 | 核对依据 |
+| --- | --- |
+| `[0, 0x2C9000)` | 仅为载荷上限。引导、程序、资源、升级文件的实际映射须另查打包回执 |
+| `[0x2C9000, 0x3F9000)` | VM 与 syscfg 保护范围，不代表有效记录长度 |
+| `[0x3F9000, 0x3FD000)` | KWSRESIF 资源 |
+| `[0x3FE000, 0x3FF000)` | BTIF 保留区 |
+| `[0x3FD000, 0x3FE000)` 和 `[0x3FF000, 0x400000)` | 用途未确认，整页保护 |
+
+检查返回 0 仅说明上述数字一致。原厂 `cpu/download_byle.c` 在当前最小配置下仍选择双 Bank、动态 VM 地址及 `-format vm`，不能直接执行。即使未配置小钛 KV，原厂初始化也可能因 VM 标记异常或恢复需要改写闪存。确认实际布局、启动写入行为和可恢复备份前，禁止打包下载或擦写。
