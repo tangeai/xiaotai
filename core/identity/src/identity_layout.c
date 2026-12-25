@@ -2,7 +2,8 @@
 /* Storage layouts of the device identity, exactly as deployed firmware keeps
  * them, so a device keeps its binding across the firmware change and a
  * rollback still reads what this firmware wrote:
- *   separate entries  "device_id", "secret", "client_id" strings
+ *   separate entries  "device_id", "secret", "client_id" strings; 2.x since
+ *                     v1.2.0 keeps the same three in one blob "identity_v1"
  *   record            one 322-byte blob "identity": device_id[65], device_key[257]
  * A further layout is one more classifier and one more pair of operation
  * builders here. */
@@ -101,9 +102,36 @@ xiaotai_err_t xiaotai_identity_classify_record(xiaotai_err_t result, const uint8
     return XIAOTAI_OK;
 }
 
+/* The record of 2.x, by its own rule: only a missing record permits the
+ * entries. A version, size, type or field it would not accept is unbound,
+ * never an older identity from the entries, and binding may replace it. */
+static xiaotai_err_t read_versioned(const char *space, xiaotai_identity_t *identity, xiaotai_identity_state_t *state)
+{
+    enum { ID = 4, SECRET = ID + sizeof(identity->device_id), CLIENT = SECRET + sizeof(identity->device_key) };
+    _Static_assert(CLIENT + sizeof(identity->client_id) + 1U == XIAOTAI_IDENTITY_VERSIONED_BYTES, "2.x record layout");
+    static const uint8_t version[ID] = {1U};
+    uint8_t record[XIAOTAI_IDENTITY_VERSIONED_BYTES];
+    size_t size = sizeof(record);
+    const xiaotai_err_t result =
+        xiaotai_kv_get_blob_strict(space, XIAOTAI_IDENTITY_KEY_VERSIONED, record, &size, XIAOTAI_KV_WAIT_MAX_MS);
+    xiaotai_identity_wipe(identity, sizeof(*identity));
+    if (result == XIAOTAI_ERR_NOT_FOUND) return result;
+    const bool readable = shape_result(result) || result == XIAOTAI_ERR_INVALID_ARG; /* INVALID_ARG: another type */
+    *state = readable ? XIAOTAI_IDENTITY_INCOMPLETE : XIAOTAI_IDENTITY_UNREADABLE;
+    if (result == XIAOTAI_OK && size == sizeof(record) && !memcmp(record, version, sizeof(version))) {
+        memcpy(identity->device_id, record + ID, sizeof(identity->device_id));
+        memcpy(identity->device_key, record + SECRET, sizeof(identity->device_key));
+        memcpy(identity->client_id, record + CLIENT, sizeof(identity->client_id));
+        (void)xiaotai_identity_classify_strings(XIAOTAI_OK, XIAOTAI_OK, XIAOTAI_OK, identity, state);
+    }
+    xiaotai_identity_wipe(record, sizeof(record));
+    return readable ? XIAOTAI_OK : result;
+}
+
 static xiaotai_err_t read_strings(const char *space, xiaotai_identity_t *identity, xiaotai_identity_state_t *state)
 {
-    xiaotai_identity_wipe(identity, sizeof(*identity));
+    const xiaotai_err_t versioned = read_versioned(space, identity, state);
+    if (versioned != XIAOTAI_ERR_NOT_FOUND) return versioned;
     const xiaotai_err_t id = xiaotai_kv_get_str(space, XIAOTAI_IDENTITY_KEY_DEVICE_ID, identity->device_id,
                                                 sizeof(identity->device_id), XIAOTAI_KV_WAIT_MAX_MS);
     /* Stop at a storage failure: another wait of up to XIAOTAI_KV_WAIT_MAX_MS
@@ -156,7 +184,8 @@ size_t xiaotai_identity_layout_save_ops(const xiaotai_identity_settings_t *setti
         return 1U;
     }
     /* Deployed order: a power loss after device_id leaves a set that reads
-     * as INCOMPLETE; the obsolete entry goes last, its absence is no error. */
+     * as INCOMPLETE; the obsolete entries go last, their absence is no error.
+     * 2.x prefers its record, so a rollback must not find the old one. */
     ops[0] = (xiaotai_kv_op_t){.kind = XIAOTAI_KV_OP_SET_STR, .key = XIAOTAI_IDENTITY_KEY_DEVICE_ID,
                                .data = identity->device_id};
     ops[1] = (xiaotai_kv_op_t){.kind = XIAOTAI_KV_OP_SET_STR, .key = XIAOTAI_IDENTITY_KEY_SECRET,
@@ -164,7 +193,8 @@ size_t xiaotai_identity_layout_save_ops(const xiaotai_identity_settings_t *setti
     ops[2] = (xiaotai_kv_op_t){.kind = XIAOTAI_KV_OP_SET_STR, .key = XIAOTAI_IDENTITY_KEY_CLIENT_ID,
                                .data = identity->client_id};
     ops[3] = (xiaotai_kv_op_t){.kind = XIAOTAI_KV_OP_ERASE, .key = XIAOTAI_IDENTITY_KEY_ENDPOINT};
-    return 4U;
+    ops[4] = (xiaotai_kv_op_t){.kind = XIAOTAI_KV_OP_ERASE, .key = XIAOTAI_IDENTITY_KEY_VERSIONED};
+    return XIAOTAI_IDENTITY_OPS_MAX;
 }
 
 size_t xiaotai_identity_layout_erase_ops(const xiaotai_identity_settings_t *settings,
@@ -179,7 +209,7 @@ size_t xiaotai_identity_layout_erase_ops(const xiaotai_identity_settings_t *sett
      * instead of clearing the namespace, so a later owner's entries stay. */
     static const char *const keys[XIAOTAI_IDENTITY_OPS_MAX] = {
         XIAOTAI_IDENTITY_KEY_DEVICE_ID, XIAOTAI_IDENTITY_KEY_SECRET, XIAOTAI_IDENTITY_KEY_CLIENT_ID,
-        XIAOTAI_IDENTITY_KEY_ENDPOINT};
+        XIAOTAI_IDENTITY_KEY_ENDPOINT, XIAOTAI_IDENTITY_KEY_VERSIONED};
     for (size_t i = 0; i < XIAOTAI_IDENTITY_OPS_MAX; ++i) {
         ops[i] = (xiaotai_kv_op_t){.kind = XIAOTAI_KV_OP_ERASE, .key = keys[i]};
     }

@@ -99,6 +99,10 @@ xiaotai_err_t __wrap_xiaotai_mqtt_wait_stopped(Client *c, xiaotai_mqtt_stop_tick
     return e;
 }
 
+/* Key operations of one save: three entries set, the obsolete "endpoint" and
+ * the record of 2.x erased. */
+#define SAVE_WRITES 5U
+
 static unsigned commits(void)
 {
     xiaotai_kv_host_counts_t counts;
@@ -233,7 +237,7 @@ static void normal(bool already_saved, bool conflict)
     }
     xiaotai_kv_host_counts_t counts;
     xiaotai_kv_host_counts(&counts);
-    assert(counts.writes == 4 && counts.commits == 1);
+    assert(counts.writes == SAVE_WRITES && counts.commits == 1);
     release(&b);
     restart_login();
 }
@@ -357,7 +361,7 @@ static void late_fault(first_bind_t *b, bool conflict, bool saved)
                                     XIAOTAI_CLOUD_SERVICE_BIND_MALFORMED_GRANT));
     xiaotai_kv_host_counts_t counts;
     xiaotai_kv_host_counts(&counts);
-    assert(counts.writes == (saved ? 4U : 0U) && commits() == (unsigned)saved && !publishes && opens == 1);
+    assert(counts.writes == (saved ? SAVE_WRITES : 0U) && commits() == (unsigned)saved && !publishes && opens == 1);
     xiaotai_mqtt_host_allow_retry(guest);
     release(b);
 }
