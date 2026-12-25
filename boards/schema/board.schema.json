@@ -21,7 +21,7 @@
   ],
   "properties": {
     "schema_version": {"enum": [1, 2]},
-    "id": {"type": "string", "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"},
+    "id": {"type": "string", "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*(?![\\s\\S])"},
     "vendor": {"type": "string", "pattern": "\\S"},
     "model": {"type": "string", "pattern": "\\S"},
     "revision": {"type": ["string", "null"]},
@@ -135,9 +135,9 @@
         "additionalProperties": false,
         "required": ["name", "default"],
         "properties": {
-          "name": {"type": "string", "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"},
+          "name": {"type": "string", "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*(?![\\s\\S])"},
           "default": {"type": "boolean"},
-          "interaction_profile": {"type": "string", "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"},
+          "interaction_profile": {"type": "string", "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*(?![\\s\\S])"},
           "layout_profile": {"enum": ["none", "compact", "large"]},
           "peripherals": {"$ref": "#/$defs/peripherals"}
         }
@@ -213,7 +213,7 @@
       "then": {"properties": {"capabilities": {"contains": {"const": "camera-h264"}}}}
     },
     {
-      "if": {"required": ["migration"], "properties": {"migration": {"required": ["legacy_storage"]}}},
+      "if": {"required": ["migration"], "properties": {"migration": {"type": "object", "required": ["legacy_storage"]}}},
       "then": {"properties": {"schema_version": {"const": 2}, "platform": {"const": "esp-idf"}}}
     },
     {
@@ -561,7 +561,7 @@
     }
   ],
   "$defs": {
-    "storageSpace": {"type": "string", "pattern": "^[A-Za-z0-9_]{1,15}$"},
+    "storageSpace": {"type": "string", "pattern": "^[A-Za-z0-9_]{1,15}(?![\\s\\S])"},
     "legacyStorage": {
       "description": "Where firmware shipped on this board before 3.0 keeps its binding and network, copied from that firmware. Omit it when 3.0 reads that storage by default.",
       "type": "object",
@@ -577,7 +577,7 @@
             "layout": {"const": "record"},
             "space": {"$ref": "#/$defs/storageSpace"},
             "fingerprint": {"enum": ["upper-colon", "lower-colon"]},
-            "client_prefix": {"type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,50}$"}
+            "client_prefix": {"type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,50}(?![\\s\\S])"}
           }
         },
         "wifi": {

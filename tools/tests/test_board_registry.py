@@ -499,6 +499,9 @@ class BoardSchemaTwoTest(unittest.TestCase):
             "wifi.space is invalid": self.legacy_storage(wifi={"space": "old-fw"}),
             "wifi requires exactly": self.legacy_storage(wifi={"password": "x"}),
             "supports only identity and wifi": self.legacy_storage(volume={"space": "oldfw"}),
+            # A pattern ending in $ would let these through: Python's $ also matches before a final newline.
+            "identity.space is invalid": self.legacy_storage(identity={"space": "oldfw\n"}),
+            "identity.client_prefix is invalid": self.legacy_storage(identity={"client_prefix": "c3\n"}),
         }
         empty = self.manifest2(migration={"stage": "board-adapter", "legacy_storage": {}})
         for message, data in bad.items():
@@ -529,6 +532,40 @@ class BoardSchemaTwoTest(unittest.TestCase):
                               "schema 1": self.manifest(migration=good[0]["migration"])}.items():
             with self.subTest(schema=message):
                 self.assertFalse(validator.is_valid(data))
+
+    def test_names_ending_in_a_newline_are_rejected_by_registry_and_schema(self):
+        variant = self.manifest()["variants"][0]
+        cases = {
+            "id": self.manifest(id=self.manifest()["id"] + "\n"),
+            "name": self.manifest(variants=[{**variant, "name": variant["name"] + "\n"}]),
+            "interaction_profile": self.manifest(
+                variants=[{**variant, "interaction_profile": variant["interaction_profile"] + "\n"}]),
+        }
+        for field, data in cases.items():
+            with self.subTest(registry=field):
+                self.assertRejected(data, "")
+        try:
+            import jsonschema
+        except ImportError:
+            self.skipTest("jsonschema is not installed")
+        root = Path(__file__).resolve().parents[2]
+        schema = json.loads((root / "boards/schema/board.schema.json").read_text(encoding="utf-8"))
+        validator = jsonschema.Draft202012Validator(schema)
+        validator.validate(self.manifest())
+        for field, data in cases.items():
+            with self.subTest(schema=field):
+                self.assertFalse(validator.is_valid(data))
+
+    def test_board_with_unread_legacy_storage_is_not_built(self):
+        """A native project builds from its committed files: only this check stops it."""
+        for project in ("firmware", registry.GENERIC_APP):
+            with self.subTest(project=project):
+                root = self.make_root()
+                self.write_manifest(root, self.legacy_storage())
+                board, = load_boards(root)
+                board.data["project_dir"] = project
+                with self.assertRaisesRegex(ManifestError, "legacy_storage"):
+                    build_command(root, board, "default")
 
     def test_schema_file_agrees_with_registry(self):
         try:

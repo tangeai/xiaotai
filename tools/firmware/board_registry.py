@@ -578,7 +578,9 @@ def validate_manifest(
         raise ManifestError("exactly one variant must be default")
 
     migration = _require_type(data, "migration", dict)
-    if not {"stage"} <= migration.keys() <= {"stage", "legacy_storage"} or migration["stage"] not in MIGRATION_STAGES:
+    if not migration.keys() <= {"stage", "legacy_storage"}:
+        raise ManifestError("migration supports only stage and legacy_storage", "/migration")
+    if migration.get("stage") not in MIGRATION_STAGES:
         raise ManifestError("migration.stage is invalid")
     if "legacy_storage" in migration:
         if version != 2 or platform != "esp-idf":
@@ -679,6 +681,10 @@ def build_command(
         raise ManifestError("--out and --factory-updater require a schema 2 ESP-IDF shared-app board")
     if not board.has_variant(variant):
         raise ManifestError(f"{board.id}: unknown variant {variant}")
+    if "legacy_storage" in board.data["migration"]:
+        # As in generate_3_0_config.render(), which a native project's build does not run.
+        raise ManifestError("migration.legacy_storage is not read by the firmware yet: "
+                            "a build would hide the binding of every upgraded device")
     project_dir = board.project_path(root)
     if board.project_dir == GENERIC_APP:
         selected_product = product or Path(COMPANION)
