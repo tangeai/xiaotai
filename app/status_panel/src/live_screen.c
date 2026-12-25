@@ -376,7 +376,7 @@ static void render_row(const xiaotai_live_screen_t *s, const xiaotai_live_screen
         };
         const xiaotai_live_screen_area_t yes_r = split_rect(&btn_band, 0U, 2U, 8U);
         const xiaotai_live_screen_area_t no_r = split_rect(&btn_band, 1U, 2U, 8U);
-        draw_box_row(s, row, &yes_r, y, yes_bg, v->overlay_yes, white, count);
+        if (v->overlay_yes[0]) draw_box_row(s, row, &yes_r, y, yes_bg, v->overlay_yes, white, count);
         draw_box_row(s, row, &no_r, y, no_bg, v->overlay_no, white, count);
     }
 
@@ -386,6 +386,13 @@ finish_row:
             row[x] = (uint16_t)((row[x] >> 8) | (row[x] << 8));
         }
     }
+}
+
+/* ringing stays set until the call talks (ui_contract.h). An incoming call can be answered or rejected only before
+ * ANSWERING; from then on it can only be hung up. */
+static bool call_answerable(const xiaotai_ui_call_t *call)
+{
+    return call->ringing != 0U && call->state <= XIAOTAI_UI_CALL_RINGING;
 }
 
 /* ------------------------------------------- pure snapshot -> view builder */
@@ -583,7 +590,7 @@ static void build_compact_view(const xiaotai_live_screen_t *s, const xiaotai_ui_
         }
         set_line(v, 0, XIAOTAI_LIVE_INK_PLAIN, status);
     } else if (snap->call.ringing || snap->call.state != XIAOTAI_UI_CALL_IDLE) {
-        set_line(v, 0, XIAOTAI_LIVE_INK_PLAIN, snap->call.ringing ? "INCOMING CALL" :
+        set_line(v, 0, XIAOTAI_LIVE_INK_PLAIN, call_answerable(&snap->call) ? "INCOMING CALL" :
                  snap->call.state == XIAOTAI_UI_CALL_TALKING ? "IN CALL" : "CALL CONNECTING");
         if (compact_text(snap->call.peer)) wrap_lines(s, v, 1, 4, XIAOTAI_LIVE_INK_PLAIN, snap->call.peer);
     } else if (snap->room.state != XIAOTAI_UI_SESSION_IDLE) {
@@ -645,9 +652,10 @@ static void build_eye_view(const xiaotai_live_screen_t *s, const xiaotai_ui_snap
         default: guide = "绑定失败"; break;
         }
     } else if (snap->call.ringing || snap->call.state != XIAOTAI_UI_CALL_IDLE) {
-        status = snap->call.ringing ? "来电" : "通话中";
+        const bool answerable = call_answerable(&snap->call);
+        status = answerable ? "来电" : snap->call.ringing ? "正在接通" : "通话中";
         detail = snap->call.peer;
-        guide = snap->call.ringing ? "按键接听" : "按键挂断";
+        guide = answerable ? "按键接听" : "按键挂断";
     } else {
         v->eye = eye_shape(snap);
         return;
@@ -866,10 +874,12 @@ static void build_view(const xiaotai_live_screen_t *s, const xiaotai_ui_snapshot
 
     if (snap->call.ringing != 0U) {
         v->overlay = true;
-        if (snap->call.peer[0]) snprintf(v->overlay_text, sizeof v->overlay_text, "来电：%s", snap->call.peer);
-        else snprintf(v->overlay_text, sizeof v->overlay_text, "设备来电");
-        snprintf(v->overlay_yes, sizeof v->overlay_yes, "接听");
-        snprintf(v->overlay_no, sizeof v->overlay_no, "拒接");
+        const bool answerable = call_answerable(&snap->call);
+        if (snap->call.peer[0]) snprintf(v->overlay_text, sizeof v->overlay_text, "%s：%s",
+                                         answerable ? "来电" : "正在接通", snap->call.peer);
+        else snprintf(v->overlay_text, sizeof v->overlay_text, "%s", answerable ? "设备来电" : "正在接通");
+        if (answerable) snprintf(v->overlay_yes, sizeof v->overlay_yes, "接听");
+        snprintf(v->overlay_no, sizeof v->overlay_no, "%s", answerable ? "拒接" : "挂断");
     }
 }
 
@@ -877,7 +887,12 @@ static uint16_t shown_action(const xiaotai_live_screen_t *s, uint16_t x, uint16_
 {
     const xiaotai_live_screen_view_t *v = &s->shown;
     if (v->overlay) {
-        if (!point_in(&s->overlay_rect, x, y)) return BTN_NONE;
+        const bool answerable = v->overlay_yes[0] != '\0';
+        if (!point_in(&s->overlay_rect, x, y)) {
+            /* The call page behind has 挂断 as its only button, and the overlay may leave it in sight. */
+            return !answerable && v->buttons[0].action == BTN_HANGUP && point_in(&s->row_rect, x, y) ? BTN_HANGUP
+                                                                                                     : BTN_NONE;
+        }
         const uint16_t half_h = (uint16_t)(s->overlay_rect.height / 2U);
         const xiaotai_live_screen_area_t btn_band = {
             .x = (uint16_t)(s->overlay_rect.x + 8U),
@@ -887,8 +902,9 @@ static uint16_t shown_action(const xiaotai_live_screen_t *s, uint16_t x, uint16_
         };
         const xiaotai_live_screen_area_t yes_r = split_rect(&btn_band, 0U, 2U, 8U);
         const xiaotai_live_screen_area_t no_r = split_rect(&btn_band, 1U, 2U, 8U);
-        if (point_in(&yes_r, x, y)) return BTN_OVERLAY_YES;
-        if (point_in(&no_r, x, y)) return BTN_OVERLAY_NO;
+        /* The place of 接听 stays empty, so a second tap there cannot end the call it just answered. */
+        if (point_in(&yes_r, x, y)) return answerable ? BTN_OVERLAY_YES : BTN_NONE;
+        if (point_in(&no_r, x, y)) return answerable ? BTN_OVERLAY_NO : BTN_HANGUP;
         return BTN_NONE;
     }
     if (v->tab == 1U && point_in(&s->lines_rect, x, y)) {
@@ -1248,7 +1264,8 @@ xiaotai_err_t xiaotai_live_screen_key(xiaotai_live_screen_t *screen)
     if (err != XIAOTAI_OK) return err;
     if (!snap.resident) return XIAOTAI_ERR_NOT_SUPPORTED;
     if (snap.call.ringing != 0U) {
-        return post_action(XIAOTAI_UI_ANSWER, snap.call.generation, 0U, 0U);
+        return post_action(call_answerable(&snap.call) ? XIAOTAI_UI_ANSWER : XIAOTAI_UI_HANGUP, snap.call.generation,
+                           0U, 0U);
     }
     if (snap.ai.state == XIAOTAI_UI_SESSION_ACTIVE) {
         return post_action(XIAOTAI_UI_AI_SUBMIT, snap.ai.generation, 0U, 0U);
@@ -1316,6 +1333,8 @@ static bool s_ui_app_foreground = true;
 static bool s_ui_pending_release;
 static uint64_t s_ui_pending_release_gen;
 static xiaotai_key_gesture_state_t s_ui_gesture;
+static uint64_t s_ui_answered_gen; /* undeclared keys only: the call a press answered, and the latest press on it */
+static uint32_t s_ui_answered_ms;
 static xiaotai_live_screen_t s_ui_app_screen;
 static uint16_t *s_ui_app_strip;
 static bool s_ui_app_bound;
@@ -1497,6 +1516,7 @@ static void reset_ui_input_state(void)
     s_ui_last_room_gen = 0U;
     s_ui_room_hold_gen = 0U;
     s_ui_room_press_gen = 0U;
+    s_ui_answered_gen = 0U;
     s_ui_app_foreground = true;
     s_ui_poll_err_count = 0U;
     s_ui_poll_last_err = XIAOTAI_OK;
@@ -1519,6 +1539,31 @@ static xiaotai_err_t installed_present_adapter(const xiaotai_live_screen_area_t 
         return XIAOTAI_ERR_INVALID_STATE;
     }
     return s_ui_display.present(area->x, area->y, area->width, area->height, pixels);
+}
+
+static uint32_t monotonic_now_ms(void)
+{
+    const int64_t us = xiaotai_time_us();
+    return us > 0 ? (uint32_t)((uint64_t)us / 1000U) : 0U;
+}
+
+/* Undeclared keys act on the press itself. The rest of a double click must not hang up the call it just answered. */
+static xiaotai_err_t press_incoming_call(const xiaotai_ui_call_t *call, bool *acted)
+{
+    const uint32_t now_ms = monotonic_now_ms();
+    const bool answer = call_answerable(call);
+    if (!answer && s_ui_answered_gen == call->generation &&
+        (uint32_t)(now_ms - s_ui_answered_ms) < XIAOTAI_KEY_DOUBLE_WINDOW_MS) {
+        s_ui_answered_ms = now_ms;
+        return XIAOTAI_OK;
+    }
+    if (acted) *acted = true;
+    const xiaotai_err_t err = post_action(answer ? XIAOTAI_UI_ANSWER : XIAOTAI_UI_HANGUP, call->generation, 0U, 0U);
+    if (answer && err == XIAOTAI_OK) {
+        s_ui_answered_gen = call->generation;
+        s_ui_answered_ms = now_ms;
+    }
+    return err;
 }
 
 static xiaotai_err_t dispatch_main_key(const xiaotai_live_screen_t *screen, uint32_t keys, bool *acted)
@@ -1589,10 +1634,7 @@ static xiaotai_err_t dispatch_main_key(const xiaotai_live_screen_t *screen, uint
         if (acted) *acted = true;
         return post_action(XIAOTAI_UI_BIND_CONFIRM, snap.binding.generation, 0U, 0U);
     }
-    if (snap.call.ringing != 0U) {
-        if (acted) *acted = true;
-        return post_action(XIAOTAI_UI_ANSWER, snap.call.generation, 0U, 0U);
-    }
+    if (snap.call.ringing != 0U) return press_incoming_call(&snap.call, acted);
     if (screen && screen->config.dual_eyes && snap.call.state != XIAOTAI_UI_CALL_IDLE) {
         if (acted) *acted = true;
         return post_action(XIAOTAI_UI_HANGUP, snap.call.generation, 0U, 0U);
@@ -1608,18 +1650,12 @@ static xiaotai_err_t dispatch_main_key(const xiaotai_live_screen_t *screen, uint
     return post_action(XIAOTAI_UI_AI_START, 0U, 0U, 0U);
 }
 
-static uint32_t monotonic_now_ms(void)
-{
-    const int64_t us = xiaotai_time_us();
-    return us > 0 ? (uint32_t)((uint64_t)us / 1000U) : 0U;
-}
-
 static xiaotai_key_ctx_t snapshot_key_ctx(const xiaotai_ui_snapshot_t *snap)
 {
     if (snap->provisioning != XIAOTAI_UI_SETUP_OFF) return XIAOTAI_KEY_CTX_PROVISIONING;
     if (snap->binding.state == XIAOTAI_UI_BIND_PENDING_CONFIRM) return XIAOTAI_KEY_CTX_BIND_CONFIRM;
     if (binding_is_foreground(snap->binding.state)) return XIAOTAI_KEY_CTX_PROVISIONING;
-    if (snap->call.ringing != 0U) return XIAOTAI_KEY_CTX_RINGING;
+    if (call_answerable(&snap->call)) return XIAOTAI_KEY_CTX_RINGING;
     if (snap->call.state != XIAOTAI_UI_CALL_IDLE) return XIAOTAI_KEY_CTX_IN_CALL;
     if (snap->room.state == XIAOTAI_UI_SESSION_ACTIVE) return XIAOTAI_KEY_CTX_ROOM_ACTIVE;
     if (snap->room.state == XIAOTAI_UI_SESSION_CONNECTING) return XIAOTAI_KEY_CTX_ROOM_CONNECTING;

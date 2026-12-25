@@ -53,3 +53,10 @@ target_link_options(live_assembly_smoke PRIVATE
 if(TEST live_assembly_smoke)
     set_tests_properties(live_assembly_smoke PROPERTIES LABELS status_panel TIMEOUT 30)
 endif()
+
+# Touch and keys through the real business: hanging up an answered call before it talks.
+xiaotai_host_test(app_live_call_hangup SOURCES live_call_hangup_test.c LINK xiaotai_status_panel
+                  INCLUDE ../src ../../../core/desk/src)
+if(TEST app_live_call_hangup)
+    set_tests_properties(app_live_call_hangup PROPERTIES TIMEOUT 60)
+endif()
