@@ -247,6 +247,9 @@ python3 "$repo_dir/tools/tests/test_p0_boundary_matrix.py"
 # GitHub 关卡：提交卫生（密钥与未登记二进制）以及受保护路径、模板与 CODEOWNERS。
 python3 "$repo_dir/tools/check_commit_hygiene.py"
 python3 "$repo_dir/tools/tests/test_github_guardrails.py"
+# 公开文档红线与本地 PR 一键自查回归测试。
+python3 "$repo_dir/tools/check_docs_redlines.py"
+python3 "$repo_dir/tools/tests/test_pr_ready.py"
 python3 "$repo_dir/tools/check_firmware_layout.py"
 python3 "$repo_dir/tools/tests/test_firmware_layout.py"
 # 3.0 manifest-driven config: committed generated files match board + product manifests.

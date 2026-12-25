@@ -36,6 +36,8 @@ bash tools/check.sh
 | 脚本 | 用途 |
 | --- | --- |
 | [check.sh](check.sh) | 运行仓库全量检查。提交前使用，也是主机 CI 入口。 |
+| [check_pr_ready.py](check_pr_ready.py) | 统一一键本地 PR 自查入口（`--base`、`--quick`、`--full`、`--json`），在推送与提 PR 前串联冲突预检、历史卫生、DCO/Refs、受保护路径、公开文档红线、C 内存护栏、测试缩水检测、Schema 尾随换行检测、板卡命名与核心门禁。 |
+| [check_docs_redlines.py](check_docs_redlines.py) | 公开文档红线静态扫描：仅检查相对基线新增行，拦截内部跟踪清单、复查待办、排期/协作等待措辞、本机绝对路径与相对 Markdown 断链。 |
 | [check_commit_hygiene.py](check_commit_hygiene.py) | 扫描已跟踪文件中的私钥、常见访问令牌、凭证文件和未登记二进制；发现即失败。 |
 | [check_protected_paths.py](check_protected_paths.py) | 列出改动中的框架与契约路径。检查本身不失败，供 CI 打 `interface-change` 标签并写检查摘要。 |
 | [github_guardrails.py](github_guardrails.py) | 上述两项关卡的共用匹配与扫描逻辑。 |

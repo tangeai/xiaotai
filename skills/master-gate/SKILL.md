@@ -78,9 +78,16 @@ description: 小钛 3.0 总控把关。提 PR 前、合入前、或现场出现�
 4. **公共基础不反向依赖**：`common/` 引用 ①–⑥ 的实现 → **打回**。
 5. **规则与检查同步**：改了规则却没改对应 Skill（或反过来）→ **打回**。
 6. **验证状态**：把「已编译」写成实板通过 → **打回**。
-7. **2.x 路径**：`product/`、`platforms/` 里的越层问题记为「待迁移」提示；新代码必须写进 3.0 目录。
+7. **公开文档与干净提交历史**：`docs/` 或 `**/README*.md` 新增行写入内部跟踪/排期/复查清单/本机路径或相对断链，或提交历史携带超限大文件/未登记二进制、与 `origin/3.0` 存在合并冲突 → **打回**。
+8. **2.x 路径**：`product/`、`platforms/` 里的越层问题记为「待迁移」提示；新代码必须写进 3.0 目录。
 
-提交前确认已运行 `bash tools/check.sh`、`python3 tools/check_3_0_boundaries.py`、`python3 tools/build.py --validate`、`python3 -B tools/tests/test_check_3_0_boundaries.py`、`python3 -B tools/tests/test_p0_boundary_matrix.py`。
+提交与追加返修提交前，先运行第一道一键自查命令：
+
+```bash
+python3 tools/check_pr_ready.py --base origin/3.0
+```
+
+再按改动范围补齐 `python3 tools/check_pr_ready.py --base origin/3.0 --full`（或分别确认 `bash tools/check.sh`、`python3 tools/check_3_0_boundaries.py`、`python3 tools/build.py --validate`、`python3 -B tools/tests/test_check_3_0_boundaries.py`、`python3 -B tools/tests/test_p0_boundary_matrix.py`）。
 
 ## 第五步：汇总结论
 
