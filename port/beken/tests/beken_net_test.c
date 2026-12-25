@@ -49,6 +49,7 @@
 
 void clock_bk_test_shutdown(void);
 void mqtt_bk_test_set_next_msg_id(xiaotai_mqtt_t *client, uint16_t next_id);
+int _gettimeofday(struct timeval *tv, void *tz);
 
 /* ------------------------------------------- memory & task placement hooks */
 
@@ -173,6 +174,8 @@ static struct {
     atomic_int concurrent_ssl_faults;
     atomic_bool ssl_in_use;
     int64_t rtc_unix_ms;
+    atomic_int rtc_get_calls;
+    bk_err_t rtc_get_next_err;
 } s_tls;
 
 uint32_t xiaotai_random(void) { return 0xCAFEBABEU; }
@@ -181,6 +184,13 @@ uint64_t bk_aon_rtc_get_us(void) { return (uint64_t)xiaotai_time_us(); }
 bk_err_t bk_rtc_gettimeofday(struct timeval *tv, void *ptz)
 {
     (void)ptz;
+    atomic_fetch_add(&s_tls.rtc_get_calls, 1);
+    if (s_tls.rtc_get_next_err != BK_OK) {
+        const bk_err_t rc = s_tls.rtc_get_next_err;
+        s_tls.rtc_get_next_err = BK_OK;
+        return rc;
+    }
+    assert(tv != NULL);
     tv->tv_sec = (time_t)(s_tls.rtc_unix_ms / 1000);
     tv->tv_usec = (suseconds_t)((s_tls.rtc_unix_ms % 1000) * 1000);
     return BK_OK;
@@ -1234,6 +1244,30 @@ static void test_clock_service(void)
     assert(xiaotai_clock_set_unix_ms(t_2026) == XIAOTAI_OK);
     assert(xiaotai_clock_synced());
     assert(xiaotai_clock_unix_ms() == t_2026);
+
+    /* Issue #163: newlib _gettimeofday() syscall bridge MUST exist in port/beken/clock.c
+     * and forward to bk_rtc_gettimeofday() instead of falling through to libnosys (-1/ENOSYS),
+     * preventing uninitialized 0xA5A5A5A5 stack timeval corruption in libTiRTC.a. */
+    const int get_before_null = atomic_load(&s_tls.rtc_get_calls);
+    errno = 0;
+    assert(_gettimeofday(NULL, NULL) == -1);
+    assert(errno == EINVAL);
+    assert(atomic_load(&s_tls.rtc_get_calls) == get_before_null);
+
+    s_tls.rtc_unix_ms = 1767225600123LL;
+    struct timeval tv;
+    memset(&tv, 0xA5, sizeof(tv));
+    assert(_gettimeofday(&tv, NULL) == 0);
+    assert(atomic_load(&s_tls.rtc_get_calls) == get_before_null + 1);
+    assert(tv.tv_sec == (time_t)1767225600LL);
+    assert(tv.tv_usec == (suseconds_t)123000);
+
+    s_tls.rtc_get_next_err = BK_FAIL;
+    errno = 0;
+    assert(_gettimeofday(&tv, NULL) == -1);
+    assert(errno == EIO);
+    assert(atomic_load(&s_tls.rtc_get_calls) == get_before_null + 2);
+
     clock_bk_test_shutdown();
 }
 

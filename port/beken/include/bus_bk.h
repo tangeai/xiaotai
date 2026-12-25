@@ -43,6 +43,7 @@ typedef struct {
     int pwdn_pin;             /* -1 or 0xff if unused */
     int reset_pin;            /* -1 or 0xff if unused */
     int power_pin;            /* -1 or 0xff if unused */
+    int shared_power_pin;     /* -1 or 0xff if unused; shared peripheral rail (never driven low on camera close) */
 } xiaotai_bk_camera_pins_t;
 
 xiaotai_err_t xiaotai_bk_camera_set_pins(uint32_t endpoint, const xiaotai_bk_camera_pins_t *pins);

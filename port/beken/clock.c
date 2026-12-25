@@ -35,6 +35,29 @@ static int64_t tv_to_ms(const struct timeval *tv)
     return (int64_t)tv->tv_sec * 1000 + (int64_t)tv->tv_usec / 1000;
 }
 
+#ifdef XIAOTAI_BEKEN_HOST_TEST
+int _gettimeofday(struct timeval *tv, void *tz);
+#endif
+
+/* Newlib's gettimeofday() and time() reach the platform wall clock through
+ * _gettimeofday(). BK-AVDK does not provide that syscall in this configuration
+ * and otherwise falls back to libnosys (which returns -1 / ENOSYS, leaving
+ * caller stack timevals uninitialized). Bridge it to AON RTC so libc time()
+ * and vendored libTiRTC.a (SA_time / Logf) always read valid wall-clock time. */
+int _gettimeofday(struct timeval *tv, void *tz)
+{
+    if (!tv) {
+        errno = EINVAL;
+        return -1;
+    }
+    const bk_err_t rc = bk_rtc_gettimeofday(tv, tz);
+    if (rc != BK_OK) {
+        errno = EIO;
+        return -1;
+    }
+    return 0;
+}
+
 int64_t clock_wall_ms(void)
 {
     struct timeval tv = {0};
