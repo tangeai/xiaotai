@@ -35,7 +35,8 @@ typedef enum {
     XIAOTAI_UI_SURFACE_PIXEL_RGB565 = 0, /* 16 bpp, row-major, little-endian (SWAP_BYTES if big-endian wire) */
     XIAOTAI_UI_SURFACE_PIXEL_MONO1,      /* 1 bpp, row-major, MSB-left */
     XIAOTAI_UI_SURFACE_PIXEL_RGB888,     /* 24 bpp, row-major, B-G-R byte order */
-    XIAOTAI_UI_SURFACE_PIXEL_MONO1_VLSB  /* 1 bpp, vertical 8-row pages, LSB-top */
+    XIAOTAI_UI_SURFACE_PIXEL_MONO1_VLSB, /* 1 bpp, vertical 8-row pages, LSB-top */
+    XIAOTAI_UI_SURFACE_PIXEL_XRGB8888   /* 32 bpp, row-major B-G-R-X, X ignored, 0 or >= 4 * width stride */
 } xiaotai_ui_surface_pixel_format_t;
 
 /* Presentation / framebuffer ownership model. Append only. */
@@ -107,7 +108,7 @@ typedef struct xiaotai_ui_surface_ops {
  * instructs ① to use portable software rendering transparently. */
 typedef struct xiaotai_ui_surface_accel {
     /* Fill dst_rect inside dst with solid color encoded in dst->pixel_format
-     * (low 16 bits for RGB565, low 24 bits for RGB888, bit 0 for MONO1). */
+     * (low 16 bits for RGB565, low 24 bits for RGB888 or XRGB8888, bit 0 for MONO1). */
     int (*fill)(void *ctx, const xiaotai_ui_surface_buffer_t *dst,
                 const xiaotai_ui_surface_rect_t *dst_rect, uint32_t color);
     /* Blit src_rect from src into dst_rect of dst with optional scaling and
