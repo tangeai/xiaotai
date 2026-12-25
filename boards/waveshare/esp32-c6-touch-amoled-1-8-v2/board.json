@@ -1,0 +1,86 @@
+{
+  "schema_version": 2,
+  "id": "waveshare-esp32-c6-touch-amoled-1-8-v2",
+  "vendor": "Waveshare",
+  "model": "ESP32-C6-Touch-AMOLED-1.8",
+  "revision": "V2",
+  "platform": "esp-idf",
+  "target": "esp32c6",
+  "sdk": {"name": "ESP-IDF", "version": "6.1.1"},
+  "project_dir": "firmware/esp-idf/app",
+  "tier": "T1",
+  "status": "bring-up",
+  "capabilities": ["audio", "buttons", "display", "touch", "wifi"],
+  "resources": {"flash_bytes": 16777216, "psram_bytes": 0, "ram_bytes": 524288},
+  "evidence": {
+    "hardware_ir": "docs/boards/waveshare-esp32-c6-touch-amoled-1-8-v2/hardware-ir.json"
+  },
+  "peripherals": {
+    "display": {
+      "presence": "required",
+      "kind": "color-lcd",
+      "part": "CO5300",
+      "width": 368,
+      "height": 448,
+      "color_bits": 16,
+      "count": 1,
+      "full_ui_capable": true
+    },
+    "touch": {"presence": "required", "part": "CST820"},
+    "camera": {"presence": "absent"},
+    "microphone": {"presence": "required", "part": "ES8311", "sample_rate_hz": 16000, "channels": 2},
+    "speaker": {"presence": "required", "part": "ES8311", "sample_rate_hz": 16000, "channels": 2},
+    "buttons": {"presence": "required", "count": 1}
+  },
+  "keys": [
+    {"name": "boot", "role": "system", "software_readable": true, "as": "main"},
+    {"name": "power", "role": "system", "software_readable": false}
+  ],
+  "wiring": {
+    "buses": {
+      "i2c": {"port": 0, "sda_pin": 8, "scl_pin": 7, "hz": 400000, "pullup": true},
+      "qspi": {"spi_host": 1, "sclk_pin": 0, "data_pins": [1, 2, 3, 4], "hz": 40000000},
+      "i2s": {
+        "i2s_port": 0,
+        "mclk_pin": 19,
+        "bclk_pin": 20,
+        "ws_pin": 22,
+        "din_pin": 21,
+        "dout_pin": 23,
+        "mclk_multiple": 256,
+        "dma_descriptors": 4,
+        "dma_frames": 160
+      }
+    },
+    "devices": {
+      "display": {
+        "driver": "co5300",
+        "cs_pin": 5,
+        "reset_pin": -1,
+        "transfer_pixels": 5888,
+        "gap_x": 16,
+        "switch_only": true,
+        "touch_address": 21,
+        "touch_hz": 400000,
+        "init_commands": [
+          [254, [0], 0],
+          [196, [128], 0],
+          [58, [85], 0],
+          [53, [0], 0],
+          [83, [32], 0],
+          [81, [255], 0],
+          [99, [255], 0],
+          [42, [0, 0, 1, 111], 0],
+          [43, [0, 0, 1, 191], 0],
+          [17, [], 120]
+        ]
+      },
+      "audio": {"driver": "es8311", "address": 24, "amp_pin": -1, "mic_gain_db": 24},
+      "network": {"driver": "wifi"},
+      "buttons": {"driver": "button_gpio", "pin": 9, "active_low": true, "pullup": true, "debounce_ms": 80}
+    },
+    "hooks": ["init", "amp"]
+  },
+  "variants": [{"name": "default", "default": true}],
+  "migration": {"stage": "board-adapter"}
+}

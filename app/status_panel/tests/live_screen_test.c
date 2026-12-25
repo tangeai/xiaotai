@@ -18,9 +18,15 @@
 #include "xiaotai/port/os.h"
 #include "xiaotai/ui_contract.h"
 
+#ifdef TEST_PORTRAIT
+#define W 368U
+#define H 448U
+#define ROWS 16U
+#else
 #define W 480U
 #define H 320U
 #define ROWS 24U
+#endif
 
 /* Test stub state implementing ui_contract.h and framework timer/active queries
  * for pure Layer-1 verification. */

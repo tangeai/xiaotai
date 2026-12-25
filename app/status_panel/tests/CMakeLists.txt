@@ -13,6 +13,9 @@ else()
 endif()
 xiaotai_host_test(live_screen SOURCES ${live_screen_sources} INCLUDE_ONLY xiaotai_framework xiaotai_port INCLUDE ../src)
 target_compile_definitions(live_screen PRIVATE XIAOTAI_STATUS_PANEL_CJK=${live_screen_cjk})
+# The same behavior on an upright panel: 368x448, as on the ESP32-C6 AMOLED board.
+xiaotai_host_test(live_screen_portrait SOURCES ${live_screen_sources} INCLUDE_ONLY xiaotai_framework xiaotai_port INCLUDE ../src)
+target_compile_definitions(live_screen_portrait PRIVATE XIAOTAI_STATUS_PANEL_CJK=${live_screen_cjk} TEST_PORTRAIT=1)
 
 # The real button adapter, live_display.c and live_screen.c with a failing touch panel, once per touch entry.
 list(TRANSFORM live_screen_sources REPLACE "^live_screen_test\\.c$" live_key_under_touch_failure_test.c
