@@ -31,11 +31,10 @@ CONFIG_ESP_WIFI_STATIC_TX_BUFFER_NUM=6
 CONFIG_LWIP_MAX_SOCKETS=16
 # Cloud online clock_sync configures 2 NTP servers (ntp.aliyun.com, pool.ntp.org).
 CONFIG_LWIP_SNTP_MAX_SERVERS=2
-# Network engine (net/): the basic build has no provisioning. Neither the
-# setup access point with its page nor the serial path is built, so leaving the
-# network never opens a setup method (the same as the P4 and S31 builds).
-# CONFIG_XIAOTAI_NET_PROVISION_PORTAL is not set
-# CONFIG_XIAOTAI_NET_PROVISION_SERIAL is not set
+# Network engine (net/): the setup access point with its page, and the serial
+# provisioning commands, as on the ESP32-P4 and ESP32-C6 profiles.
+CONFIG_XIAOTAI_NET_PROVISION_PORTAL=y
+CONFIG_XIAOTAI_NET_PROVISION_SERIAL=y
 # DVP camera (espressif/esp32-camera, hal/drivers/camera), as on the 2.x
 # board: frames in PSRAM, DMA staging kept in internal RAM (direct PSRAM DMA
 # corrupts GC2145 lines) and capped at 8 KB instead of 16 KB so QVGA YUV422

@@ -50,8 +50,9 @@ class P4OtaDisplay(unittest.TestCase):
         ).read_text(encoding="utf-8").splitlines()
         self.assertNotIn("CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=64", s3_defaults)
         self.assertNotIn("CONFIG_ESP_HOSTED_DFLT_TASK_FROM_SPIRAM=y", s3_defaults)
-        self.assertNotIn("CONFIG_XIAOTAI_NET_PROVISION_PORTAL=y", s3_defaults)
-        self.assertNotIn("CONFIG_XIAOTAI_NET_PROVISION_SERIAL=y", s3_defaults)
+        # A new or erased board has no other way onto a network.
+        self.assertIn("CONFIG_XIAOTAI_NET_PROVISION_PORTAL=y", s3_defaults)
+        self.assertIn("CONFIG_XIAOTAI_NET_PROVISION_SERIAL=y", s3_defaults)
 
     def test_dsi_dpi_color_done_isr_callback_is_iram_safe(self):
         src = (ROOT / "port/esp-idf/dsi_idf.c").read_text(encoding="utf-8")
