@@ -53,6 +53,18 @@
       "sha256": "28e94ed3194c0897aa354148be0395aba2218d0e057aedfb41d67db137ffb6f4"
     }
   ],
+  "linux_packages": [
+    {
+      "id": "rockchip-rv1103-linux",
+      "version": "2.3.0",
+      "chip": "rv1103",
+      "system": "Linux ARMv7 uClibc hard-float",
+      "toolchain": "arm-rockchip830-linux-uclibcgnueabihf",
+      "abi": "armv7-uclibc-hard-float",
+      "path": "rockchip-rv1103/tirtc__rockchip-rv1103__arm-rockchip830-linux-uclibcgnueabihf__v2.3.0__standard",
+      "sha256": "d1aa7e99abe66c3826e177ceb8f478afa1d77c964874e7d772f4d2d27098a62b"
+    }
+  ],
   "components": [
     {
       "id": "esp32p4-idf6.1",

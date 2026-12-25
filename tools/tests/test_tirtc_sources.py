@@ -31,6 +31,32 @@ class TirtcSources(unittest.TestCase):
             self.assertTrue(ts.url(self.data, entry).endswith(".tgz"))
         self.assertEqual(ts.tracked_binaries(), [])
 
+    def test_linux_is_an_explicit_release_only(self):
+        data = self.data
+        entry = ts.package(data, "rockchip-rv1103-linux")
+        self.assertEqual(entry["abi"], "armv7-uclibc-hard-float")
+        self.assertIn(entry, ts.entries(data))
+        self.assertTrue(ts.url(data, entry).startswith(ts.RELEASE_ROOT + "/rockchip-rv1103/"))
+        self.assertTrue(ts.url(data, entry).endswith("__v2.3.0__standard.tgz"))
+        self.assertEqual(ts.find(data, "rv1103", "5.5"), (None, None))
+        previous = copy.deepcopy(data)
+        del previous["linux_packages"]
+        ts.validate(previous)
+        for chip, version in (("esp32s3", "5.5"), ("esp32p4", "5.5")):
+            self.assertEqual(ts.find(data, chip, version), ts.find(previous, chip, version))
+        for other in data["development"] + data["vendored"]:
+            self.assertNotIn(other, ts.entries(data))
+            self.assertEqual(ts.package(data, other["id"]), other)
+        for field, value in (("chip", "esp32p4"), ("toolchain", "gcc"),
+                             ("sha256", "short"), ("path", "../bad"),
+                             ("abi", "arm-linux-gnueabihf"), ("version", "latest"),
+                             ("system", "Linux"), ("path", entry["path"] + "\n"),
+                             ("id", data["development"][0]["id"])):
+            bad = copy.deepcopy(data)
+            bad["linux_packages"][0][field] = value
+            with self.subTest(field=field), self.assertRaises(ts.SourceError):
+                ts.validate(bad)
+
     def test_s31_comes_from_the_official_component(self):
         entry, gap = ts.find(self.data, "esp32s31", "6.1")
         self.assertIsNone(gap)
