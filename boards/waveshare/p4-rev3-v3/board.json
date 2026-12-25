@@ -13,14 +13,17 @@
   "tier": "T3",
   "status": "bring-up",
   "peripherals": {
-    "display": {"presence": "required", "kind": "color-lcd", "part": "ST7796", "width": 480, "height": 320, "color_bits": 16},
+    "display": {"presence": "required", "kind": "color-lcd", "part": "ST7796", "width": 480, "height": 320,
+                "color_bits": 16, "count": 1, "full_ui_capable": true},
     "touch": {"presence": "required", "part": "FT5x06"},
     "camera": {"presence": "required", "part": "OV5647", "codec": "h264", "width": 1280, "height": 960},
     "microphone": {"presence": "required", "part": "ES8311", "sample_rate_hz": 16000, "channels": 2},
     "speaker": {"presence": "required", "part": "ES8311", "sample_rate_hz": 16000, "channels": 2},
     "buttons": {"presence": "required", "count": 1}
   },
+  "keys": [{"name": "main", "role": "user", "software_readable": true}],
   "wiring": {
+    "p4": {"revision_min": 301, "cpu_mhz": 400},
     "buses": {
       "i2c": {"port": 1, "sda_pin": 7, "scl_pin": 8, "hz": 400000, "pullup": true},
       "i2s": {"i2s_port": 1, "mclk_pin": 13, "bclk_pin": 12, "ws_pin": 10, "din_pin": 11, "dout_pin": 9,

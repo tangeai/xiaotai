@@ -67,6 +67,14 @@ static xiaotai_err_t init(void *ctx)
     };
     err = xiaotai_display_st7796_create(&display, &s_display);
     if (err != XIAOTAI_OK) return err;
+    const xiaotai_display_t *panel = s_display;
+    if (panel) {
+        static xiaotai_display_t view;
+        view = *panel;
+        view.desc.flags &= ~(XIAOTAI_DISPLAY_SCREENS(65536) | XIAOTAI_DISPLAY_FULL_UI_MASK);
+        view.desc.flags |= (XIAOTAI_DISPLAY_SCREENS(1) | XIAOTAI_DISPLAY_FULL_UI_CAPABLE);
+        s_display = &view;
+    }
     const xiaotai_audio_es8311_config_t audio = {
         .amp_enable_ms = 120,
         .amp_pin = 53,
