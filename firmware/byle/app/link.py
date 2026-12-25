@@ -61,6 +61,16 @@ def flags(path, name):
     return re.search(rf"^{name} := (.*)$", make, re.M)[1].split()
 
 
+def verify_readers(tools):
+    verify(tools / "llvm-nm.exe", "12eb85d0d2f890e7ee425ed50646910fd344ae311d4f7b9e9848594f74fcf519")
+    verify(tools / "llvm-objdump.exe", "d5504ba6a1a242f4b1f352ab005e444c818bb14353e0d603e34c08742688ffe1")
+
+
+def toolchain():
+    require(os.getenv("BYLE_PI32_DIR"), "Set BYLE_PI32_DIR to the installed pi32 directory")
+    return Path(os.environ["BYLE_PI32_DIR"]).resolve(strict=True)
+
+
 def link(sdk, tc, out):
     tools = tc / "bin"
     lib = tc / "pi32v2-lib/r3-large"
@@ -68,8 +78,7 @@ def link(sdk, tc, out):
     verify(tools / "pi32v2-lto-wrapper.exe", "ff78492bbc19f0f2a1751319e332fdcba43a368319685d58da6c5e15e16f9bb7")
     verify(tools / "pi32v2-ld.exe", "3ebf2459513df420e9ef62f226e2c75ca2ec2d572b6665f1fc7126594fc67e44")
     verify(tools / "LLVMgold.dll", "f8bd47bcda472a8c3dd659df36a8d72de1ab96c8befa9a9121f95f598339836f")
-    verify(tools / "llvm-nm.exe", "12eb85d0d2f890e7ee425ed50646910fd344ae311d4f7b9e9848594f74fcf519")
-    verify(tools / "llvm-objdump.exe", "d5504ba6a1a242f4b1f352ab005e444c818bb14353e0d603e34c08742688ffe1")
+    verify_readers(tools)
     verify(lib / "libc.a", "9421760d0e9e8fdc283d8a2bbb9754aa3a846cafe98974b91d14b30f4d2a23a3")
     verify(lib / "libm.a", "96bc6239ab76d5f7186781bc5612534c05dc1b49a2bb4ec4b1c2a160447d3816")
     verify(lib / "libcompiler-rt.a", "d91de93147d28e47deb9537c7b7b8d9d01ce7d1640eee955e2ae344d7107a6b0")
@@ -168,6 +177,7 @@ def inspect_elf(tools, out):
 
 def build(repo, tc, out):
     # Publish one complete directory. A link with a bad entry can still leave an ELF.
+    out = Path(os.path.abspath(out))
     require(not os.path.lexists(out), f"Output already exists: {out}")
     out.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=out.parent) as temp:
@@ -188,6 +198,4 @@ if __name__ == "__main__":
     parser.add_argument("--sdk", required=True, type=Path, help="local SDK Git repository")
     parser.add_argument("--out", required=True, type=Path, help="new output directory")
     args = parser.parse_args()
-    require(os.getenv("BYLE_PI32_DIR"), "Set BYLE_PI32_DIR to the installed pi32 directory")
-    tc = Path(os.environ["BYLE_PI32_DIR"]).resolve(strict=True)
-    print(build(args.sdk, tc, args.out.absolute()))
+    print(build(args.sdk, toolchain(), args.out))

@@ -8,13 +8,18 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-import link
+if __package__:
+    from . import check_flash, link
+else:
+    import check_flash
+    import link
 
 
 class BootLink(unittest.TestCase):
     def setUp(self):
+        self.assertTrue(os.getenv("BYLE_SDK_DIR"), "Set BYLE_SDK_DIR to the local SDK repository")
         self.sdk = Path(os.environ["BYLE_SDK_DIR"]).resolve(strict=True)
-        self.tc = Path(os.environ["BYLE_PI32_DIR"]).resolve(strict=True)
+        self.tc = link.toolchain()
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
@@ -47,18 +52,25 @@ class BootLink(unittest.TestCase):
         for folder in ("include", "byle", "common"):
             shutil.copytree(link.ROOT / "port" / folder, self.root / "port" / folder,
                             ignore=shutil.ignore_patterns("tests", "__pycache__"))
-        units = ("byle/main", "common/main", "byle/spi")
+        units = ("byle/probe/main", "common/probe/main", "byle/probe/spi")
         for i, unit in enumerate(units):
             probe = self.root / "port" / (unit + ".c")
+            probe.parent.mkdir(parents=True, exist_ok=True)
             probe.write_text(f"int probe_{i}(void) {{ return {i}; }}\n", encoding="utf-8")
         with patch.object(link, "ROOT", self.root), patch.object(link, "PORT_UNITS", units + link.PORT_UNITS):
             link.build(self.sdk, self.tc, self.out)
         self.assertTrue((self.out / "budget.json").is_file())
+        self.assertGreater(check_flash.inspect(self.out), 0)
         elf = (self.out / "boot.elf").read_bytes()
         with self.assertRaisesRegex(SystemExit, "Output already exists"):
             link.build(self.sdk, self.tc, self.out)
+        with self.assertRaisesRegex(SystemExit, "Output already exists"):
+            link.build(self.sdk, self.tc, self.root / "unused" / ".." / "out")
+        self.assertFalse((self.root / "unused").exists())
         self.assertEqual((self.out / "boot.elf").read_bytes(), elf)
 
 
 if __name__ == "__main__":
+    link.require(os.getenv("BYLE_SDK_DIR"), "Set BYLE_SDK_DIR to the local SDK repository")
+    link.toolchain()
     unittest.main()
