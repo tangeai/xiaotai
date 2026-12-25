@@ -6,17 +6,30 @@
 
 ## 烧录
 
-板上的 USB 口接芯片的 USB Serial/JTAG，下载和控制台走同一个口。开发烧录只写应用槽 `factory`（0x10000），前提是板上已经是同一张分区表，此时 `nvs` 里的设置、配网和绑定保留。先读回板上的分区表，再由工具核对：
+板上的 USB 口接芯片的 USB Serial/JTAG，下载和控制台走同一个口。分区表和 2.0.0 起的 [2.x 固件](../lckfb-esp32s3/README.md)相同：`nvs` 0x9000，`otadata` 0x10000，两个应用槽 `ota_0` 0x20000 和 `ota_1` 0x720000。
+
+开发烧录只写 `ota_0`，`nvs` 里的设置、配网和绑定保留。先读回板上的分区表，再由工具核对：
 
 ```sh
 python3 -m esptool --chip esp32s3 -p <串口> --after no-reset read-flash 0x8000 0xc00 board_pt.bin
-python3 tools/firmware/app_only_flash.py <构建输出目录>/build --project <构建输出目录>/project --port <串口> --protect-below 0x10000 --after hard-reset --board-partition-table board_pt.bin
-# 打印：python -m esptool --chip esp32s3 -p <串口> ... write-flash 0x10000 <构建输出目录>/build/xiaotai_app.bin
+python3 tools/firmware/app_only_flash.py <构建输出目录>/build --project <构建输出目录>/project --port <串口> --protect-below 0x20000 --after hard-reset --board-partition-table board_pt.bin
+# 打印：python -m esptool --chip esp32s3 -p <串口> ... write-flash 0x20000 <构建输出目录>/build/xiaotai_app.bin
 ```
 
-**板上装着 2.x 时不能这样烧。** 2.0.0 起的 [2.x 固件](../lckfb-esp32s3/README.md)是双 OTA 布局：0x10000 是 `otadata`，`ota_0` 从 0x20000 开始。把 3.0 应用写到 0x10000 会同时覆盖这两处，2.x 无法再启动，板上的旧分区表也不认识 `factory`。工具会报 `board has no app slot factory` 并拒绝，不要去掉 `--board-partition-table` 硬写。从 2.x 换到本版要连引导程序和分区表一起换，步骤还没有验证。
+写之前看开机日志里的 `Loaded app from partition at offset`，确认板子正从哪个槽启动：
 
-不要用 `idf.py flash` 或 `write-flash @flash_args`：它们会改写引导程序和分区表。板子跑飞时按住 BOOT 再按 RST 进下载模式。
+- `0x20000`：正在用 `ota_0`，可以这样烧。
+- `0x720000`：设备在线升级过，正在用 `ota_1`。只写 `ota_0` 不会生效，开机仍是原来的固件。
+
+**这样烧没有退路。** `ota_0` 里原来的固件会被覆盖，新固件起不来也不会自动退回。目前的串口工具不会选没在用的槽，也不能在失败后自动退回。
+
+早期 3.0 开发版是单应用分区，工具会报 `board has no app slot ota_0` 并拒绝，不要去掉 `--board-partition-table` 硬写。这样的板和空板要在 `<构建输出目录>/build` 里整套写一次，会改写引导程序、分区表和 `otadata`，不写 `nvs`（待实板验证）：
+
+```sh
+python3 -m esptool --chip esp32s3 -p <串口> write-flash @flash_args
+```
+
+装着 2.x 的板不要用 `idf.py flash` 或整套写。板子跑飞时按住 BOOT 再按 RST 进下载模式。
 
 ## 首次使用
 
@@ -63,7 +76,7 @@ ESP-IDF 6.1（Xtensa 工具链 esp-15.2.0_20251204）。依赖组件由 [`idf_co
 
 产品选择在 [`products/companion/product.json`](../../../products/companion/product.json)。
 
-工程是各板共用的 [`firmware/esp-idf/app`](../../../firmware/esp-idf/app/CMakeLists.txt)，S3 的依赖版本、分区表和 `sdkconfig` 默认值在 [`firmware/esp-idf/common/chips/esp32s3`](../../../firmware/esp-idf/common/chips/esp32s3)。
+工程是各板共用的 [`firmware/esp-idf/app`](../../../firmware/esp-idf/app/CMakeLists.txt)，S3 的依赖版本和 `sdkconfig` 默认值在 [`firmware/esp-idf/common/chips/esp32s3`](../../../firmware/esp-idf/common/chips/esp32s3)。
 
 开机流程、检查项和诊断控制台命令见[共用应用说明](../../../firmware/esp-idf/common/xiaotai_esp_app/README.md)。
 
@@ -108,5 +121,6 @@ python3 tools/run_3_0_host_tests.py
 
 - 板卡清单 `status` 为 `bring-up`：不进下载页和发布资产。
 - 已实板验证（板表还是手写 `board.c` 时，`3.0@231222c3` 和 `3.0@884f0778`，记录在 [#176](https://github.com/tangeai/xiaotai/issues/176)）：屏、背光、触摸、按键、网页配网、首次绑定落盘和重启免重绑、AI 语音对话、摄像头远端出图与实时查看、设备对讲、微信语音和视频通话。
+- 待实板验证：双槽分区。包括给装着 2.x 的板只换应用后绑定和 Wi-Fi 还在、整套写空板、新镜像确认前断电能退回旧槽。
 - 待实板验证：改为共享工程和生成板表之后还没有上过板。生成的引脚、总线和器件参数与手写板表相同，IO 扩展器改由 `hal/adapters/gpio_expander_pca9557.c` 驱动，上板要重点看屏、触摸、功放和摄像头供电，以及从空 Wi-Fi 开始配网和绑定。
 - TODO：上板后补串口日志摘要、固件 SHA-256 和功能矩阵。

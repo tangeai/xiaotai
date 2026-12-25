@@ -2,7 +2,7 @@
 
 3.0 的 schema 2 板卡清单：只写硬件事实。共享产品清单（应用、交互偏好、可选功能）在 [`products/companion`](../../../products/companion/product.json)。
 
-工程是各板共用的 [`firmware/esp-idf/app`](../../../firmware/esp-idf/app/CMakeLists.txt)，S3 的依赖、分区和 `sdkconfig` 默认值在 [`firmware/esp-idf/common/chips/esp32s3`](../../../firmware/esp-idf/common/chips/esp32s3)。
+工程是各板共用的 [`firmware/esp-idf/app`](../../../firmware/esp-idf/app/CMakeLists.txt)，S3 的依赖和 `sdkconfig` 默认值在 [`firmware/esp-idf/common/chips/esp32s3`](../../../firmware/esp-idf/common/chips/esp32s3)。
 
 编译、烧录和实板记录见[板卡使用说明](../../../docs/boards/lckfb-szpi-esp32s3/README.md)。同一块板的 2.x 清单 [`boards/lckfb/esp32s3`](../esp32s3/README.md) 和 2.x 工程不动，两套各编各的。
 
@@ -17,7 +17,7 @@
 | 摄像头 | DVP，GC2145/GC0308，320×240，软件编 MJPEG |
 | 级别 | T2；状态 bring-up：没有发布固件 |
 
-分区是单应用布局（nvs 0x9000、phy_init、factory 0x10000、xt_scratch）。板上已是这张分区表时，只换应用会保留配网和绑定；2.0.0 起的 2.x 是双 OTA 布局（0x10000 为 otadata），两者的应用不能互刷；烧录只写应用槽（`tools/firmware/app_only_flash.py` 给出命令）。
+分区由 `wiring.s3.partition_layout` 声明为 `legacy-dual-ota`，和 2.0.0 起的 2.x 相同：`nvs` 0x9000、`phy_init` 0xf000、`otadata` 0x10000、`ota_0` 0x20000、`ota_1` 0x720000，两个槽各 7 MiB，引导程序打开回滚。只换应用时，配网和绑定保留。早期 3.0 开发版是单应用布局，两者的应用不能互刷。烧录步骤见板卡使用说明。
 
 板表由 `board.json` 的 `wiring` 生成（`tools/generate_3_0_config.py`），每次构建重新生成，不入库；改接线只改 `board.json`。零件全部来自 `hal/drivers` 的可复用驱动：
 
