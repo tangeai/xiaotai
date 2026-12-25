@@ -24,10 +24,12 @@ if(ESP_PLATFORM)
     return()
 endif()
 
-xiaotai_host_require(xiaotai_desk)
+# Compiled without a header of the business: xiaotai_desk only defines what
+# xiaotai/desk_ui_contract.h and xiaotai/ui_contract.h declare, at link time.
+xiaotai_host_require(xiaotai_framework xiaotai_port xiaotai_desk)
 add_library(xiaotai_status_panel STATIC ${panel_sources})
 target_include_directories(xiaotai_status_panel PUBLIC include)
-target_link_libraries(xiaotai_status_panel PUBLIC xiaotai_desk)
+target_link_libraries(xiaotai_status_panel PUBLIC xiaotai_framework xiaotai_port INTERFACE $<LINK_ONLY:xiaotai_desk>)
 target_compile_definitions(xiaotai_status_panel PRIVATE XIAOTAI_STATUS_PANEL_CJK=${panel_cjk})
 if(XIAOTAI_HOST_TESTS)
     add_subdirectory(tests)

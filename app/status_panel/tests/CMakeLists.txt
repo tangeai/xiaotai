@@ -42,6 +42,16 @@ if(XIAOTAI_HOST_SANITIZE)
              "${CMAKE_CURRENT_SOURCE_DIR}/../src/live_screen.c")
 endif()
 
+# ① needs no header of ②: only the contract, the common foundation and the port.
+if(XIAOTAI_HOST_SANITIZE)
+    add_test(NAME app_status_panel_headers_c11
+             COMMAND ${CMAKE_C_COMPILER} -std=c11 -pedantic-errors -Wall -Wextra -Werror -fsyntax-only
+             "-I${XIAOTAI_ROOT}/common/framework/include" "-I${XIAOTAI_ROOT}/port/include"
+             "-I${CMAKE_CURRENT_SOURCE_DIR}/../include" "-I${CMAKE_CURRENT_SOURCE_DIR}/../src"
+             "${CMAKE_CURRENT_SOURCE_DIR}/../src/status_panel.c"
+             "${CMAKE_CURRENT_SOURCE_DIR}/../src/touch_ui.c")
+endif()
+
 xiaotai_host_test(live_assembly_smoke SOURCES live_assembly_smoke_test.c
                   LINK xiaotai_live_start xiaotai_status_panel xiaotai_desk_console xiaotai_net xiaotai_at xiaotai_eventlog
                   INCLUDE ../src ../../desk_console/src ../../../core/desk/src)

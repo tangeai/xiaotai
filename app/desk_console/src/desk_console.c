@@ -5,16 +5,9 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "xiaotai/ai_chat.h"
 #include "xiaotai/at_diag.h"
-#include "xiaotai/bridge.h"
-#include "xiaotai/call.h"
-#include "xiaotai/cloud.h"
-#include "xiaotai/contacts.h"
-#include "xiaotai/desk.h"
-#include "xiaotai/desk_status.h"
+#include "xiaotai/desk_ui_contract.h"
 #include "xiaotai/framework.h"
-#include "xiaotai/intercom.h"
 #include "xiaotai/port/os.h"
 
 #define HANDLED_WAIT_MS 2000U
@@ -32,7 +25,7 @@ static xiaotai_bridge_stats_t s_bridge_base;
  * and the contacts book's counts, taken when the book was loaded. */
 static bool s_diag;
 static uint32_t s_diag_needs, s_diag_present;
-static size_t s_contacts[XIAOTAI_CONTACT_SOURCES + 1U]; /* device, WeChat, all */
+static xiaotai_desk_ui_contacts_t s_contacts;
 
 /* Real protocol frames (xiaotai/protocol.h), as the AI service and the call
  * signalling send them. */
@@ -180,38 +173,10 @@ xiaotai_err_t xiaotai_desk_console_publish(const char *json, size_t length, void
 
 xiaotai_err_t xiaotai_desk_console_contacts(void)
 {
-    static const char list[] =
-        "{\"code\":200,\"data\":{\"contacts\":["
-        "{\"type\":\"device\",\"device_id\":\"dev-kitchen\",\"remark\":\"Kitchen\",\"online\":true,"
-        "\"number\":\"8001\"},"
-        "{\"type\":\"voip\",\"device_id\":\"wx-alice\",\"name\":\"Alice\"},"
-        "{\"type\":\"device\",\"device_id\":\"dev-study\",\"device_name\":\"Study\",\"online\":false},"
-        "{\"type\":\"voip\",\"device_id\":\"wx-bob\",\"name\":\"Bob\"}]}}";
-    static xiaotai_contact_t storage[4];
-    static xiaotai_contacts_t book;
-    static xiaotai_json_token_t tokens[48];
-    xiaotai_err_t err = xiaotai_contacts_init(&book, storage, sizeof storage / sizeof storage[0]);
-    if (err == XIAOTAI_OK) err = xiaotai_contacts_load(&book, list, sizeof list - 1U, tokens, 48);
-    if (err != XIAOTAI_OK) return err;
-    s_contacts[XIAOTAI_CONTACT_DEVICE] = xiaotai_contacts_count(&book, XIAOTAI_CONTACT_DEVICE);
-    s_contacts[XIAOTAI_CONTACT_WECHAT] = xiaotai_contacts_count(&book, XIAOTAI_CONTACT_WECHAT);
-    s_contacts[XIAOTAI_CONTACT_SOURCES] = xiaotai_contacts_count(&book, XIAOTAI_CONTACT_ANY);
-    return xiaotai_desk_contacts(&book);
+    return xiaotai_desk_ui_sample_contacts(&s_contacts);
 }
 
 /* ------------------------------------------------- read-only diagnostics */
-
-static const char *activity(const xiaotai_desk_status_t *status)
-{
-    if (status->call != XIAOTAI_CALL_IDLE) return "call";
-    if (status->ai == XIAOTAI_AI_CHAT_LISTENING || status->ai == XIAOTAI_AI_CHAT_THINKING ||
-        status->ai == XIAOTAI_AI_CHAT_SPEAKING)
-        return "ai";
-    if (status->intercom == XIAOTAI_INTERCOM_LISTENING || status->intercom == XIAOTAI_INTERCOM_TALKING ||
-        status->intercom == XIAOTAI_INTERCOM_RECEIVING)
-        return "room";
-    return "none";
-}
 
 /* AT+STATUS: the link, which activity holds the audio, the call's and the AI
  * chat's state and generation (the call: its ordinal, the ended ones plus the
@@ -222,23 +187,21 @@ static void diag_status(xiaotai_at_diag_out_t *out, void *ctx)
     (void)ctx;
     xiaotai_desk_status_t status;
     xiaotai_desk_status_get(&status);
+    xiaotai_desk_ui_names_t names;
+    xiaotai_desk_ui_names(&status, &names);
     xiaotai_at_diag_printf(out, "+STATUS: net=%s net_gen=%ld ups=%lu downs=%lu activity=%s revision=%lu",
                            !status.network_known ? "unknown" : status.network_up ? "up" : "down",
                            (long)status.network_generation, (unsigned long)status.network_ups,
-                           (unsigned long)status.network_downs, activity(&status), (unsigned long)status.revision);
-    xiaotai_at_diag_printf(out, "+STATUS-CALL: state=%s gen=%lu",
-                           xiaotai_call_state_name((xiaotai_call_state_t)status.call),
-                           (unsigned long)(status.calls_ended + (status.call != XIAOTAI_CALL_IDLE ? 1U : 0U)));
-    xiaotai_at_diag_printf(out, "+STATUS-AI: state=%s gen=%lu paused_by_call=%d",
-                           xiaotai_ai_chat_state_name((xiaotai_ai_chat_state_t)status.ai),
+                           (unsigned long)status.network_downs, names.activity, (unsigned long)status.revision);
+    xiaotai_at_diag_printf(out, "+STATUS-CALL: state=%s gen=%lu", names.call,
+                           (unsigned long)(status.calls_ended + (status.call ? 1U : 0U)));
+    xiaotai_at_diag_printf(out, "+STATUS-AI: state=%s gen=%lu paused_by_call=%d", names.ai,
                            (unsigned long)status.ai_sentences, status.ai_paused_by_call ? 1 : 0);
     xiaotai_at_diag_printf(out, "+STATUS-CONTACTS: count=%lu device=%lu wechat=%lu",
-                           (unsigned long)s_contacts[XIAOTAI_CONTACT_SOURCES],
-                           (unsigned long)s_contacts[XIAOTAI_CONTACT_DEVICE],
-                           (unsigned long)s_contacts[XIAOTAI_CONTACT_WECHAT]);
+                           (unsigned long)s_contacts.total, (unsigned long)s_contacts.device,
+                           (unsigned long)s_contacts.wechat);
     xiaotai_at_diag_printf(out, "+STATUS-INTERCOM: state=%s members=%u talker=%d paused_by_call=%d rooms=%lu",
-                           xiaotai_intercom_state_name((xiaotai_intercom_state_t)status.intercom),
-                           (unsigned)status.intercom_members, status.intercom_talker[0] ? 1 : 0,
+                           names.intercom, (unsigned)status.intercom_members, status.intercom_talker[0] ? 1 : 0,
                            status.intercom_by_call ? 1 : 0, (unsigned long)status.intercom_rooms);
 }
 
@@ -362,25 +325,12 @@ void xiaotai_desk_console_api_config(const xiaotai_desk_console_api_t *config)
     if (!s_api.board) s_api.board = defaults.board;
 }
 
-/* Never run a diagnostic against a truncated address or profile. Empty
- * required fields let the service report the corresponding failed stage. */
-static void diagnostic_field(char *dst, size_t cap, const char *value)
-{
-    if (value && strlen(value) < cap) strcpy(dst, value);
-}
-
 bool xiaotai_desk_console_api_selftest(void)
 {
-    xiaotai_cloud_options_t device = {0}, call = {0};
-    xiaotai_cloud_profile_t profile = {0};
-    diagnostic_field(device.override_base, sizeof device.override_base, s_api.device_base);
-    diagnostic_field(call.override_base, sizeof call.override_base, s_api.call_base);
-    diagnostic_field(profile.version, sizeof profile.version, s_api.version);
-    diagnostic_field(profile.chip, sizeof profile.chip, s_api.chip);
-    diagnostic_field(profile.board, sizeof profile.board, s_api.board);
-    xiaotai_cloud_report_t r;
-    const xiaotai_err_t err = xiaotai_cloud_selftest(s_api.device_base ? &device : NULL,
-                                                     s_api.call_base ? &call : NULL, &profile, &r);
+    const xiaotai_desk_ui_api_config_t config = {.device_base = s_api.device_base, .call_base = s_api.call_base,
+                                                 .version = s_api.version, .chip = s_api.chip, .board = s_api.board};
+    xiaotai_desk_ui_api_report_t r;
+    const xiaotai_err_t err = xiaotai_desk_ui_api_selftest(&config, &r);
     if (err == XIAOTAI_ERR_NO_MEM) {
         xiaotai_desk_console_say("API 回环未通过：内存不足", NULL);
         return false;
