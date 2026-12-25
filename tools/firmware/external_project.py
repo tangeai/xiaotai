@@ -29,6 +29,7 @@ def scaffold(template):
         for role in ("display", "buttons"):
             board["capabilities"].remove(role)
             del devices[role], board["peripherals"][role]
+        board["keys"] = []
     elif template != "oled":
         buses["spi"] = dict(spi_host=1, sclk_pin=12, mosi_pin=13, hz=40000000)
         devices["display"] = dict(driver="st7789", cs_pin=11, reset_pin=-1, dc_pin=14,
