@@ -722,6 +722,18 @@ static void launcher_fallback(void)
     puts("launcher network: used only while nothing is stored, never saved, provisioning boot and bad values skip it");
 }
 
+/* The driver was given exactly this pair, in one join. */
+static bool joined_with(const char *ssid, const char *password)
+{
+    xiaotai_net_host_record_t records[XIAOTAI_NET_HOST_RECORDS_MAX];
+    const size_t n = xiaotai_net_host_records(records, XIAOTAI_NET_HOST_RECORDS_MAX);
+    if (!token_for(ssid, 1)) return false;
+    for (size_t i = 0; i < n; ++i) {
+        if (records[i].call == XIAOTAI_NET_HOST_JOIN) return !strcmp(records[i].credentials.password, password);
+    }
+    return false;
+}
+
 #define IMPORT "legacy_cfg"
 
 static void start_import(const char *own, const char *import)
@@ -920,7 +932,7 @@ static void import_2x_record(void)
     /* Joined, never copied as ours, never touched: 2.x finds it after a rollback. */
     assert(xiaotai_kv_set(IMPORT, "credentials_v1", record, 104, WAIT) == XIAOTAI_OK);
     start_import(SPACE, IMPORT);
-    assert(xiaotai_net_has_saved_credentials() && token_for(old.ssid, 1));
+    assert(xiaotai_net_has_saved_credentials() && joined_with(old.ssid, old.password));
     read_credentials(XIAOTAI_ERR_NOT_FOUND, NULL);
     assert(xiaotai_net_forget_credentials() == XIAOTAI_OK);
     settle();
@@ -933,14 +945,24 @@ static void import_2x_record(void)
     assert(xiaotai_kv_erase_space(SPACE, WAIT) == XIAOTAI_OK);
     assert(xiaotai_kv_set(IMPORT, "credentials_v1", record, 104, WAIT) == XIAOTAI_OK);
     start_import(SPACE, IMPORT);
-    assert(token_for(old.ssid, 1));
+    assert(joined_with(old.ssid, ""));
     stop_keep();
     memcpy(record + 37, old.password, strlen(old.password));
+
+    /* 2.x never looked at the padding, so neither does the import. */
+    memset(record + 102, 0xff, 2);
+    assert(xiaotai_kv_erase_space(SPACE, WAIT) == XIAOTAI_OK);
+    assert(xiaotai_kv_set(IMPORT, "credentials_v1", record, 104, WAIT) == XIAOTAI_OK);
+    start_import(SPACE, IMPORT);
+    assert(joined_with(old.ssid, old.password));
+    stop_keep();
+    import_v1_is(record, 104);
+    memset(record + 102, 0, 2);
 
     /* 2.x writes the record before it removes the strings, so it wins over them;
      * a record 2.x would reject never brings the older strings back. */
     const xiaotai_net_credentials_t strings = fixture('s', 8);
-    for (unsigned bad = 0; bad < 7; ++bad) {
+    for (unsigned bad = 0; bad < 10; ++bad) {
         uint8_t changed[105];
         memcpy(changed, record, sizeof(changed));
         size_t size = 104;
@@ -950,18 +972,55 @@ static void import_2x_record(void)
         if (bad == 4) changed[4] = 0;
         if (bad == 5) size = 103;
         if (bad == 6) size = 105;
+        if (bad == 7) memset(changed + 38, 0, 64); /* one character */
+        if (bad == 8) memset(changed + 44, 0, 58); /* seven */
+        if (bad == 9) memset(changed + 37, 'x', 65); /* no terminator */
         assert(xiaotai_kv_erase_space(SPACE, WAIT) == XIAOTAI_OK);
         assert(xiaotai_kv_set_str(IMPORT, "ssid", strings.ssid, WAIT) == XIAOTAI_OK);
         assert(xiaotai_kv_set_str(IMPORT, "password", strings.password, WAIT) == XIAOTAI_OK);
         assert(xiaotai_kv_set(IMPORT, "credentials_v1", changed, size, WAIT) == XIAOTAI_OK);
         start_import(SPACE, IMPORT);
         assert(xiaotai_net_has_saved_credentials() == (bad == 0));
-        if (bad == 0) assert(token_for(old.ssid, 1));
+        if (bad == 0) assert(joined_with(old.ssid, old.password));
         else assert(!token_for("", 0));
         stop_keep();
         import_v1_is(changed, size);
         import_unchanged(NULL, 0, strings.ssid, strings.password);
     }
+
+    /* An entry of another type is no missing record either. */
+    assert(xiaotai_kv_erase_space(SPACE, WAIT) == XIAOTAI_OK);
+    assert(xiaotai_kv_set_str(IMPORT, "credentials_v1", "text", WAIT) == XIAOTAI_OK);
+    start_import(SPACE, IMPORT);
+    assert(!xiaotai_net_has_saved_credentials() && !token_for("", 0));
+    stop_keep();
+    import_unchanged(NULL, 0, strings.ssid, strings.password);
+
+    /* A record of 3.0 beside it wins; a cut one, or an entry of another type,
+     * does not bring the 2.x record back. */
+    const xiaotai_net_credentials_t newer = fixture('n', 9);
+    uint8_t current[99] = {1};
+    memcpy(current + 1, &newer, sizeof(newer));
+    for (size_t size = sizeof(current); size >= sizeof(current) - 1U; --size) {
+        assert(xiaotai_kv_erase_space(SPACE, WAIT) == XIAOTAI_OK);
+        assert(xiaotai_kv_erase_space(IMPORT, WAIT) == XIAOTAI_OK);
+        assert(xiaotai_kv_set(IMPORT, "credentials_v1", record, 104, WAIT) == XIAOTAI_OK);
+        assert(xiaotai_kv_set(IMPORT, "credentials", current, size, WAIT) == XIAOTAI_OK);
+        start_import(SPACE, IMPORT);
+        if (size == sizeof(current)) assert(joined_with(newer.ssid, newer.password));
+        else assert(!xiaotai_net_has_saved_credentials() && !token_for("", 0));
+        stop_keep();
+        import_v1_is(record, 104);
+        import_unchanged(current, size, NULL, NULL);
+    }
+    assert(xiaotai_kv_erase_space(SPACE, WAIT) == XIAOTAI_OK);
+    assert(xiaotai_kv_erase_space(IMPORT, WAIT) == XIAOTAI_OK);
+    assert(xiaotai_kv_set(IMPORT, "credentials_v1", record, 104, WAIT) == XIAOTAI_OK);
+    assert(xiaotai_kv_set_str(IMPORT, "credentials", "text", WAIT) == XIAOTAI_OK);
+    start_import(SPACE, IMPORT);
+    assert(!xiaotai_net_has_saved_credentials() && !token_for("", 0));
+    stop_keep();
+    import_v1_is(record, 104);
 
     /* Only an import reads it: this engine's own namespace keeps its own rules. */
     assert(xiaotai_kv_erase_space(IMPORT, WAIT) == XIAOTAI_OK);
