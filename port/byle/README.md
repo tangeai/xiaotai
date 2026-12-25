@@ -84,7 +84,7 @@ inc="$sdk/include_lib"
   -isystem "$inc" -isystem "$inc/system" -isystem "$inc/system/generic" \
   -isystem "$inc/driver" -isystem "$inc/driver/cpu/br28" \
   -isystem "$inc/driver/cpu/br28/asm" -isystem "$inc/system/os" \
-  -c port/byle/time.c -o "$work/time.o"
+  -I port/common -c port/byle/time.c -o "$work/time.o"
 "$tc/bin/llvm-objdump.exe" -h "$work/time.o"
 "$tc/bin/llvm-nm.exe" -u "$work/time.o"
 ```
@@ -93,6 +93,41 @@ inc="$sdk/include_lib"
 - 最小工程启动时，在 SDK 定时器可用后由单个任务调用私有的 `byle_time_init()`，失败须报告并停止依赖计时的启动步骤。它注册一个允许低功耗的每小时采样回调，保证两次采样间隔小于 32 位 tick 的半周期。
 - 后续互斥锁、信号量和队列操作各用一个 `byle_wait_deadline()`。每次等待前调用 `byle_wait_next()`，轮询走非阻塞接口，永久等待单独处理，只有有限等待使用返回的正 tick 数。每段最多 65535 tick，醒来后按同一截止时间重算剩余量。
 - 这个步骤只编译目标文件。完整链接、双核与中断下的时间单调性、同优先级让出、低功耗唤醒和 UART 5 ms 边界均待实板验证。
+
+## 本次启动的 Unix 毫秒时钟
+
+固定 SDK 的 `gettimeofday()` 取自 `jiffies_msec()`，没有提供可信的日历起点。
+`time.c` 为共享 `clock_gate.c` 提供 `clock_wall_set` 和 `clock_wall_ms`。
+每次启动先返回 0，不读取或改写 RTC 和 VM。即便启用 `trust_kept_time`，本端口也没有跨重启的保留时间。
+
+在 `byle_time_init()` 成功且共享时钟初始化后，任务可用 `xiaotai_clock_set_unix_ms()` 写入可信 UTC 毫秒。
+时间必须严格晚于 `XIAOTAI_CLOCK_VALID_AFTER_S`。使用前检查 `xiaotai_clock_synced()`。
+读写在同一把计时锁内采样，按校准后经过的整毫秒推进，到 `INT64_MAX` 饱和。
+校时可以后退，不改变等待截止时间。毫秒是表示单位，实际精度取决于计数器、休眠和校时源。
+日历时钟接口供任务使用，中断计时仍用 `xiaotai_time_us()`。
+
+主机运行 `python3 tools/run_3_0_host_tests.py -R '^port_byle_(sync|time)$|^port_clock'`。
+`port_byle_sync` 使用共享门禁和模拟调度器验证启动、跨 tick、校时交错、回绕和饱和。
+在上述 Git Bash 窗口可单独验证原厂目标链接。
+
+```bash
+for unit in byle/time byle/sync byle/mem common/clock_gate common/clock_ntp; do
+  "$tc/bin/clang.exe" -target pi32v2 -mcpu=r3 -integrated-as -std=gnu11 -Oz -Wall -Wextra -Werror \
+    -mllvm -pi32v2-large-program=true -DCONFIG_CPU_BR28 -DCONFIG_UCOS_ENABLE \
+    -I port/include -I port/common -I port/byle/include -isystem "$tc/pi32v2-include" \
+    -isystem "$inc" -isystem "$inc/system" -isystem "$inc/system/generic" \
+    -isystem "$inc/driver" -isystem "$inc/driver/cpu/br28" \
+    -isystem "$inc/driver/cpu/br28/asm" -isystem "$inc/system/os" \
+    -c "port/$unit.c" -o "$work/${unit##*/}.o" || exit 1
+done
+"$tc/bin/pi32v2-ld.exe" -r "$work"/{time,sync,mem,clock_gate,clock_ntp}.o \
+  "$tc/pi32v2-lib/r3-large/libcompiler-rt.a" -o "$work/clock-port.o"
+"$tc/bin/llvm-nm.exe" "$work/clock-port.o" | grep 'clock_wall_'
+```
+
+两个 `clock_wall_*` 符号均应为已定义的 `T`。这里只验证可重定位链接。
+网络探测、后台校时和 POSIX 时区支持尚未接通，不能独立运行完整时钟服务。
+双核读写、中断延迟、低功耗唤醒后的误差及重启状态待实板验证。
 
 ## 同步对象
 
