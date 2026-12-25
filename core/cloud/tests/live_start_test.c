@@ -85,6 +85,9 @@ static unsigned g_console_init_calls;
 
 /* Production online / binding / presence chain telemetry */
 static atomic_uint g_http_reports;
+static atomic_int g_report_fail_left;
+static atomic_int g_live_bind_create_fail_left;
+static atomic_uint g_bind_budget_ms;
 static atomic_uint g_http_logins;
 static atomic_uint g_http_profiles;
 static char g_last_profile_json[2048];
@@ -281,6 +284,10 @@ xiaotai_err_t __wrap_xiaotai_task_create(const xiaotai_task_config_t *cfg, xiaot
             }
             atomic_fetch_add(&g_live_online_task_creates, 1U);
         } else if (strcmp(cfg->name, "live_bind") == 0) {
+            if (atomic_load(&g_live_bind_create_fail_left) > 0) {
+                atomic_fetch_sub(&g_live_bind_create_fail_left, 1);
+                return XIAOTAI_ERR_NO_MEM;
+            }
             assert(cfg->stack == XIAOTAI_MEM_BULK);
             if (atomic_load(&g_has_external_ram)) {
                 assert(cfg->stack_bytes >= 16384U);
@@ -661,6 +668,9 @@ static void reset_harness(void)
     g_ui_init_calls = 0U;
     g_console_init_calls = 0U;
     atomic_store(&g_http_reports, 0U);
+    atomic_store(&g_report_fail_left, 0);
+    atomic_store(&g_live_bind_create_fail_left, 0);
+    atomic_store(&g_bind_budget_ms, 0U);
     atomic_store(&g_http_logins, 0U);
     atomic_store(&g_http_profiles, 0U);
     atomic_store(&g_http_contacts, 0U);
@@ -2775,6 +2785,144 @@ static void test_issue_160_rtc_key_requests_media_keyframe(void)
     printf("  [pass] issue_160_rtc_key_requests_media_keyframe\n");
 }
 
+xiaotai_err_t __real_xiaotai_cloud_service_session_create(const xiaotai_cloud_service_session_options *options,
+                                                          xiaotai_cloud_service_session **out);
+xiaotai_err_t __wrap_xiaotai_cloud_service_session_create(const xiaotai_cloud_service_session_options *options,
+                                                          xiaotai_cloud_service_session **out)
+{
+    xiaotai_cloud_service_session_options copy = *options;
+    /* Only shortens how long a code lasts, so that a test can outlive it. */
+    if (atomic_load(&g_bind_budget_ms)) copy.bind_budget_ms = atomic_load(&g_bind_budget_ms);
+    return __real_xiaotai_cloud_service_session_create(&copy, out);
+}
+
+static void failing_report_responder(void *ctx, const xiaotai_http_host_request_t *q, xiaotai_http_host_reply_t *r)
+{
+    if (strstr(q->url, "/report") && atomic_load(&g_report_fail_left) > 0) {
+        atomic_fetch_sub(&g_report_fail_left, 1);
+        atomic_fetch_add(&g_http_reports, 1U);
+        r->body = (const uint8_t *)"{\"code\":500}";
+        r->body_size = strlen((const char *)r->body);
+        r->status = 500;
+        return;
+    }
+    prod_http_responder(ctx, q, r);
+}
+
+static bool snap_bind_failed(const xiaotai_ui_snapshot_t *s) { return s->binding.state == XIAOTAI_UI_BIND_FAILED; }
+
+static void boot_unbound(void)
+{
+    static const uint8_t mac[6] = {0xAAU, 0xBBU, 0xCCU, 0xDDU, 0xEEU, 0xFFU};
+    xiaotai_http_host_set_responder(failing_report_responder, NULL, false);
+    g_delegate_fw_start = true;
+    xiaotai_app_start("http://ep.example.test/services", fake_boot);
+    assert(xiaotai_live_start_last_error() == XIAOTAI_OK);
+    const xiaotai_args_t up = {.value = 1};
+    assert(xiaotai_event_emit("net.live.mac", &up, mac, sizeof mac) == XIAOTAI_OK);
+    assert(xiaotai_event_emit("net.up", &up, NULL, 0U) == XIAOTAI_OK);
+}
+
+/* No code could be fetched: later requests follow without a user action, further apart each time. */
+static void test_bind_code_fetch_failure_retries(void)
+{
+    reset_harness();
+    atomic_store(&g_report_fail_left, 2);
+    boot_unbound();
+    xiaotai_ui_snapshot_t snap;
+    assert(wait_snap(snap_bind_failed, &snap, 4000U));
+    const int64_t failed_us = xiaotai_time_us();
+    assert(wait_snap(snap_waiting_with_code, &snap, 10000U));
+    const int64_t waited_ms = (xiaotai_time_us() - failed_us) / 1000;
+    assert(atomic_load(&g_http_reports) == 3U);
+    assert(waited_ms >= 5000 && waited_ms < 9000); /* 2 s, then 4 s */
+}
+
+/* An expired code is replaced; the user's cancel is not. */
+static void test_bind_code_expiry_refreshes_until_cancel(void)
+{
+    reset_harness();
+    atomic_store(&g_bind_budget_ms, 1500U);
+    boot_unbound();
+    xiaotai_ui_snapshot_t snap;
+    assert(wait_snap(snap_waiting_with_code, &snap, 4000U));
+    const uint64_t first = snap.binding.generation;
+    assert(wait_snap(snap_bind_failed, &snap, 6000U));
+    assert(wait_snap(snap_waiting_with_code, &snap, 5000U));
+    assert(snap.binding.generation > first && atomic_load(&g_http_reports) == 2U);
+
+    const xiaotai_ui_request_t cancel = {.version = XIAOTAI_UI_CONTRACT_VERSION, .size = sizeof cancel,
+        .action = XIAOTAI_UI_BIND_CANCEL, .generation = snap.binding.generation};
+    assert(xiaotai_ui_post(&cancel) == XIAOTAI_OK);
+    assert(wait_snap(snap_unbound, &snap, 5000U));
+    xiaotai_delay_ms(5000U);
+    assert(xiaotai_ui_snapshot(&snap) == XIAOTAI_OK);
+    assert(snap.binding.state == XIAOTAI_UI_UNBOUND && atomic_load(&g_http_reports) == 2U);
+}
+
+/* The user retries by hand and then cancels: the retry scheduled before that does not come back. */
+static void test_bind_cancel_drops_scheduled_retry(void)
+{
+    reset_harness();
+    atomic_store(&g_bind_budget_ms, 1500U);
+    atomic_store(&g_report_fail_left, 2);
+    boot_unbound();
+    xiaotai_ui_snapshot_t snap;
+    assert(wait_snap(snap_bind_failed, &snap, 4000U));
+    const uint64_t first = snap.binding.generation;
+    const int64_t deadline = xiaotai_time_us() + 5000000LL;
+    while (!(wait_snap(snap_bind_failed, &snap, 1000U) && snap.binding.generation > first))
+        assert(xiaotai_time_us() < deadline);
+
+    /* The next automatic request is 4 s away. */
+    xiaotai_ui_request_t request = {.version = XIAOTAI_UI_CONTRACT_VERSION, .size = sizeof request,
+        .action = XIAOTAI_UI_BIND_RETRY, .generation = snap.binding.generation};
+    assert(xiaotai_ui_post(&request) == XIAOTAI_OK);
+    assert(wait_snap(snap_waiting_with_code, &snap, 2000U));
+    request.action = XIAOTAI_UI_BIND_CANCEL;
+    request.generation = snap.binding.generation;
+    assert(xiaotai_ui_post(&request) == XIAOTAI_OK);
+    assert(wait_snap(snap_unbound, &snap, 2500U));
+    xiaotai_delay_ms(6000U);
+    assert(xiaotai_ui_snapshot(&snap) == XIAOTAI_OK);
+    assert(snap.binding.state == XIAOTAI_UI_UNBOUND && atomic_load(&g_http_reports) == 3U);
+
+    /* A new connection starts binding again, as before. */
+    const xiaotai_args_t down = {.value = 1}, up = {.value = 2};
+    assert(xiaotai_event_emit("net.down", &down, NULL, 0U) == XIAOTAI_OK);
+    assert(xiaotai_event_emit("net.up", &up, NULL, 0U) == XIAOTAI_OK);
+    assert(wait_snap(snap_waiting_with_code, &snap, 1500U));
+}
+
+/* A new connection does not sit out the wait left from the old one. */
+static void test_bind_retry_restarts_on_reconnect(void)
+{
+    reset_harness();
+    atomic_store(&g_report_fail_left, 3);
+    boot_unbound();
+    const int64_t deadline = xiaotai_time_us() + 12000000LL;
+    xiaotai_ui_snapshot_t snap;
+    while (atomic_load(&g_http_reports) < 3U || !wait_snap(snap_bind_failed, &snap, 500U))
+        assert(xiaotai_time_us() < deadline);
+    xiaotai_delay_ms(200U);
+    assert(atomic_load(&g_http_reports) == 3U); /* now waiting 8 s */
+    const xiaotai_args_t down = {.value = 1}, up = {.value = 2};
+    assert(xiaotai_event_emit("net.down", &down, NULL, 0U) == XIAOTAI_OK);
+    assert(xiaotai_event_emit("net.up", &up, NULL, 0U) == XIAOTAI_OK);
+    assert(wait_snap(snap_waiting_with_code, &snap, 1500U));
+}
+
+/* The binding task could not be created once (memory short): binding still starts. */
+static void test_bind_task_creation_failure_retries(void)
+{
+    reset_harness();
+    atomic_store(&g_live_bind_create_fail_left, 1);
+    boot_unbound();
+    xiaotai_ui_snapshot_t snap;
+    assert(wait_snap(snap_waiting_with_code, &snap, 8000U));
+    assert(atomic_load(&g_live_bind_create_fail_left) == 0 && atomic_load(&g_http_reports) == 1U);
+}
+
 int main(int argc, char **argv)
 {
     if (argc == 2) {
@@ -2797,6 +2945,11 @@ int main(int argc, char **argv)
         if (strcmp(argv[1], "issue_160_410") == 0) { test_issue_160_login_410_unbound_and_non_unbound_faults(); return 0; }
         if (strcmp(argv[1], "issue_160_p1_3") == 0) { test_issue_160_p1_3_board_identity_registration(); return 0; }
         if (strcmp(argv[1], "issue_160_rtc_key") == 0) { test_issue_160_rtc_key_requests_media_keyframe(); return 0; }
+        if (strcmp(argv[1], "bind_fetch_retry") == 0) { test_bind_code_fetch_failure_retries(); return 0; }
+        if (strcmp(argv[1], "bind_expiry") == 0) { test_bind_code_expiry_refreshes_until_cancel(); return 0; }
+        if (strcmp(argv[1], "bind_cancel") == 0) { test_bind_cancel_drops_scheduled_retry(); return 0; }
+        if (strcmp(argv[1], "bind_reconnect") == 0) { test_bind_retry_restarts_on_reconnect(); return 0; }
+        if (strcmp(argv[1], "bind_task_retry") == 0) { test_bind_task_creation_failure_retries(); return 0; }
     }
     test_profile_directions();
     test_profile_shutdown();

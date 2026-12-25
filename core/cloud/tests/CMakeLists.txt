@@ -50,9 +50,14 @@ target_link_options(cloud_live_start PRIVATE
     LINKER:--wrap=xiaotai_mem_free LINKER:--wrap=xiaotai_live_wipe LINKER:--wrap=xiaotai_run LINKER:--wrap=xiaotai_restart
     LINKER:--wrap=xiaotai_intent_post LINKER:--wrap=xiaotai_task_exit
     LINKER:--wrap=xiaotai_task_create LINKER:--wrap=xiaotai_mem_has_external
-    LINKER:--wrap=xiaotai_kv_backend_commit LINKER:--wrap=xiaotai_media_request_key)
+    LINKER:--wrap=xiaotai_kv_backend_commit LINKER:--wrap=xiaotai_media_request_key
+    LINKER:--wrap=xiaotai_cloud_service_session_create)
 if(TEST cloud_live_start)
     set_tests_properties(cloud_live_start PROPERTIES LABELS cloud TIMEOUT 30)
+    foreach(case bind_fetch_retry bind_expiry bind_cancel bind_reconnect bind_task_retry)
+        add_test(NAME cloud_live_start_${case} COMMAND cloud_live_start ${case})
+        set_tests_properties(cloud_live_start_${case} PROPERTIES LABELS cloud TIMEOUT 40)
+    endforeach()
 endif()
 
 # Issue #160 P1-3: verify compile-time XIAOTAI_BOARD_ID propagates to both AT+VERSION and /profile.
@@ -75,6 +80,7 @@ target_link_options(cloud_live_start_board_id PRIVATE
     LINKER:--wrap=xiaotai_mem_free LINKER:--wrap=xiaotai_live_wipe LINKER:--wrap=xiaotai_run LINKER:--wrap=xiaotai_restart
     LINKER:--wrap=xiaotai_intent_post LINKER:--wrap=xiaotai_task_exit
     LINKER:--wrap=xiaotai_task_create LINKER:--wrap=xiaotai_mem_has_external
-    LINKER:--wrap=xiaotai_kv_backend_commit LINKER:--wrap=xiaotai_media_request_key)
+    LINKER:--wrap=xiaotai_kv_backend_commit LINKER:--wrap=xiaotai_media_request_key
+    LINKER:--wrap=xiaotai_cloud_service_session_create)
 add_test(NAME cloud_live_start_board_id COMMAND cloud_live_start_board_id issue_160_p1_3)
 set_tests_properties(cloud_live_start_board_id PROPERTIES LABELS cloud TIMEOUT 30)

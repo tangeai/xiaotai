@@ -66,6 +66,7 @@
 #define LIVE_START_CLEANUP_MARGIN_MS 10000U
 #define LIVE_START_BUSY_RETRY_MS 50U
 #define LIVE_START_RETRY_MS 2000U
+#define LIVE_START_BIND_RETRY_MAX_MS 60000U
 #define LIVE_START_CONTACTS_RETRY_BASE_MS 2000U
 #define LIVE_START_CONTACTS_RETRY_MAX_MS 60000U
 #define LIVE_START_WORKER_STACK_BYTES 8192U
@@ -121,6 +122,11 @@ static uint32_t s_contacts_retry_base_ms;
 static bool s_stats_log_dirty;
 static bool s_bind_started;
 static bool s_bind_auto_retried;
+static uint32_t s_bind_retry_ms;      /* wait before the last scheduled code request */
+static int64_t s_bind_next_retry_us;  /* no new code before this time */
+static int64_t s_bind_code_us;        /* when the current code appeared; 0 without one */
+static uint64_t s_bind_failed_gen;    /* attempt whose failure is already scheduled */
+static bool s_bind_cancelled;         /* by the user: no new code until the network returns */
 static bool s_bind_require_local_confirm = (XIAOTAI_BIND_REQUIRE_LOCAL_CONFIRM != 0);
 static uint32_t s_available_needs;
 static bool s_has_available_needs;
@@ -302,20 +308,46 @@ static bool ensure_clock_synced(void)
     }
 }
 
+static void bind_retry_clear_locked(void)
+{
+    s_bind_retry_ms = 0U;
+    s_bind_next_retry_us = 0;
+    s_bind_code_us = 0;
+    s_bind_cancelled = false;
+}
+
+/* A code that could not be fetched or has expired is replaced without a user
+ * action. Waits double up to the maximum unless the last code had its time. */
+static void bind_retry_schedule(void)
+{
+    coord_lock();
+    const int64_t now = xiaotai_time_us();
+    if (s_bind_code_us != 0 && now - s_bind_code_us >= (int64_t)LIVE_START_BIND_RETRY_MAX_MS * 1000LL) {
+        s_bind_retry_ms = 0U;
+    }
+    s_bind_code_us = 0;
+    s_bind_retry_ms = s_bind_retry_ms == 0U ? LIVE_START_RETRY_MS : s_bind_retry_ms * 2U;
+    if (s_bind_retry_ms > LIVE_START_BIND_RETRY_MAX_MS) s_bind_retry_ms = LIVE_START_BIND_RETRY_MAX_MS;
+    s_bind_next_retry_us = now + (int64_t)s_bind_retry_ms * 1000LL;
+    s_bind_started = false;
+    coord_unlock();
+    wake_worker();
+}
+
 static void owner_trigger_first_bind(void *ctx)
 {
     (void)ctx;
     coord_lock();
-    const uint64_t gen = s_pending_bind_gen;
+    /* The worker may have asked just before the cancel reached the owner. */
+    if (s_bind_cancelled) s_bind_started = false;
+    const uint64_t gen = s_bind_cancelled ? 0U : s_pending_bind_gen;
     s_pending_bind_gen = 0U;
     coord_unlock();
     if (gen == 0U) return;
     const xiaotai_err_t err = xiaotai_live_first_bind_start(gen);
     if (err != XIAOTAI_OK && err != XIAOTAI_ERR_BUSY) {
-        coord_lock();
-        s_bind_started = false;
-        coord_unlock();
         XIAOTAI_LOGW(TAG, "first bind start returned %d", (int)err);
+        bind_retry_schedule();
     }
 }
 
@@ -723,6 +755,8 @@ static void live_online_worker(void *arg)
         const int64_t contacts_next_us = s_contacts_next_retry_us;
         const bool stats_log_dirty = s_stats_log_dirty;
         const bool bind_started = s_bind_started;
+        const int64_t bind_next_retry_us = s_bind_next_retry_us;
+        const bool bind_cancelled = s_bind_cancelled;
         const bool factory_reset_pending = s_factory_reset_pending;
         const bool factory_reset_finish_pending = s_factory_reset_finish_pending;
         const uint32_t factory_reset_gen = s_factory_reset_gen;
@@ -864,6 +898,7 @@ static void live_online_worker(void *arg)
             coord_lock();
             s_bind_started = false;
             s_bind_auto_retried = false;
+            bind_retry_clear_locked();
             s_online_next_retry_us = 0;
             s_online_retry_net_gen = 0U;
             coord_unlock();
@@ -909,7 +944,12 @@ static void live_online_worker(void *arg)
                 }
                 continue;
             }
-            if (!bind_started) {
+            if (!bind_started && !bind_cancelled) {
+                const int64_t bind_wait_us = bind_next_retry_us - xiaotai_time_us();
+                if (bind_next_retry_us != 0 && bind_wait_us > 0) {
+                    (void)xiaotai_signal_take(&s_worker_sig, (uint32_t)((bind_wait_us + 999LL) / 1000LL));
+                    continue;
+                }
                 const xiaotai_err_t cfg_err = xiaotai_live_start_bind_fingerprint(mac);
                 if (cfg_err == XIAOTAI_OK) {
                     xiaotai_ui_binding_t cur_bind = {0};
@@ -1106,6 +1146,8 @@ static void stop_online_worker(void)
     s_pending_sig_count = 0U;
     s_bind_started = false;
     s_bind_auto_retried = false;
+    bind_retry_clear_locked();
+    s_bind_failed_gen = 0U;
     s_pending_bind_gen = 0U;
     s_pending_retry_gen = 0U;
     ++s_factory_reset_gen;
@@ -1149,6 +1191,7 @@ static void on_net_up_event(const xiaotai_event_t *event, void *ctx)
     if (!was_up || s_net_gen != old_gen) {
         s_online_next_retry_us = 0;
         s_online_retry_net_gen = 0U;
+        bind_retry_clear_locked();
     }
     coord_unlock();
     wake_worker();
@@ -1495,6 +1538,7 @@ static xiaotai_err_t live_factory_reset_bridge(void *ctx)
     s_factory_reset_phase = FR_PHASE_WAIT_NET;
     s_factory_reset_timer = 0U;
     s_factory_reset_erase_err = XIAOTAI_OK;
+    bind_retry_clear_locked();
     if (s_factory_reset_timeout_ms != 0U) timeout_ms = s_factory_reset_timeout_ms;
     coord_unlock();
 
@@ -1542,9 +1586,24 @@ static void live_bind_state_bridge(const xiaotai_ui_binding_t *binding, void *ct
         s_online_retry_net_gen = 0U;
         coord_unlock();
         wake_worker();
-    } else if (binding->state == XIAOTAI_UI_BIND_FAILED || binding->state == XIAOTAI_UI_UNBOUND) {
+    } else if (binding->state == XIAOTAI_UI_BIND_WAITING) {
         coord_lock();
+        if (binding->code[0] != '\0' && s_bind_code_us == 0) s_bind_code_us = xiaotai_time_us();
+        coord_unlock();
+    } else if (binding->state == XIAOTAI_UI_BIND_FAILED) {
+        coord_lock();
+        /* The same state can be delivered twice; one attempt schedules once. */
+        const bool fresh = s_bind_failed_gen != binding->generation;
+        s_bind_failed_gen = binding->generation;
+        coord_unlock();
+        if (fresh) bind_retry_schedule();
+    } else if (binding->state == XIAOTAI_UI_UNBOUND) {
+        /* A retry scheduled before a manual one must not undo the user's cancel.
+         * A factory reset cancels too; if it fails, binding goes on. */
+        coord_lock();
+        bind_retry_clear_locked();
         s_bind_started = false;
+        s_bind_cancelled = !s_factory_reset_pending;
         coord_unlock();
     }
 }
