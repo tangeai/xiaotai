@@ -545,7 +545,11 @@ static void test_live_module_provider(void)
     xiaotai_net_config_t cfg = {0};
     net_config_configured(&cfg);
     assert(cfg.space != NULL && strcmp(cfg.space, "xiaotai_net") == 0);
+#ifdef XIAOTAI_NET_LIVE_IMPORT_SPACE
+    assert(cfg.import_space != NULL && strcmp(cfg.import_space, "early_fw") == 0);
+#else
     assert(cfg.import_space != NULL && strcmp(cfg.import_space, "wifi_cfg") == 0);
+#endif
     assert(cfg.dns_fallback == XIAOTAI_NET_DNS_FALLBACK_NEVER);
 
     /* Once framework starts with this module, repeat call returns INVALID_STATE

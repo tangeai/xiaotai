@@ -126,6 +126,18 @@ class ExternalProject(unittest.TestCase):
                     self.assertNotIn("display", (generated / "xiaotai_board_gen.c").read_text())
                     self.assertNotIn("CONFIG_SPIRAM=y", (project / "sdkconfig.defaults").read_text())
 
+    def test_new_boards_do_not_inherit_the_storage_of_the_reference_board(self):
+        """样板取自已发过早期固件的板：新板照抄它的存储位置，就会去读写别人的命名空间。"""
+        reference = json.loads((ROOT / "boards/xmini/c3-v3/board.json").read_text())
+        self.assertIn("legacy_storage", reference["migration"])
+        for template in ("headless", "oled", "lcd", "touch"):
+            with self.subTest(template=template):
+                path = self.directory / template
+                self.cli("init", path, "--only", "board", "--template", template)
+                board = json.loads((path / "board.json").read_text())
+                self.assertEqual(list(board["migration"]), ["stage"])
+        self.assertEqual(list(board_smoke.new_board(ROOT)["migration"]), ["stage"])
+
     def test_single_manifest_defaults_and_safe_init(self):
         for kind in ("board", "product"):
             path = self.directory / kind

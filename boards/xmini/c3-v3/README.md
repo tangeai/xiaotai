@@ -14,7 +14,20 @@
 
 分区沿用 2.x 布局（nvs 0x9000、phy_init 0xf000、factory 0x10000 到 flash 末尾），已配网、已绑定的板只换应用时数据保留；烧录只写应用槽（`tools/firmware/app_only_flash.py` 给出命令）。
 
-板表：`board.json` 的 `wiring` 经 `tools/generate_3_0_config.py --all` 生成 `generated/xiaotai_board_gen.c`（纯 C，`xiaotai/board_ops.h`），零件全部来自 `hal/drivers` 的可复用驱动：
+## 从 0.5.5 升级
+
+3.0 之前的固件（0.5.5）把数据存在 `nvs` 的 `xmini` 命名空间，和 3.0 的默认位置不同。`board.json` 的 `migration.legacy_storage` 写明了这些位置，取自 [0.5.5 的产品清单](https://github.com/tangeai/xiaotai-esp32/blob/v0.5.5/products/xiaotai-xmini-c3-v3/product.json)：
+
+| 数据 | 老固件的存法 | 3.0 的处理 |
+|---|---|---|
+| 设备绑定 | `identity`，一整条 322 字节；绑定时用小写冒号的设备指纹，client_id 前缀是 `c3` | 沿用同一条记录和同样的指纹、前缀。记录读不懂时不会重新绑定，也不会覆盖它 |
+| Wi-Fi | `wifi`，一整条 98 字节 | 只读，不改写 |
+
+只换应用、不擦 `nvs` 时，绑定留在原处，退回 0.5.5 仍能读到。早先用过 3.0 开发版并在上面绑定的板，绑定存在 3.0 的默认位置，换到这一版后要重新绑定。升级和退回都待实板验证。
+
+## 板表
+
+`board.json` 的 `wiring` 经 `tools/generate_3_0_config.py --all` 生成 `generated/xiaotai_board_gen.c`（纯 C，`xiaotai/board_ops.h`），零件全部来自 `hal/drivers` 的可复用驱动：
 
 | 零件 | 驱动 | 板级事实 |
 |---|---|---|

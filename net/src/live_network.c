@@ -17,6 +17,11 @@ _Static_assert(XIAOTAI_LIVE_SETUP_ADDRESS_MAX == sizeof(((xiaotai_live_network_t
                "setup_address capacity mismatch");
 
 #define NET_LIVE_URL_MAX 256U
+/* Where firmware before 3.0 kept its network: "wifi_cfg" on every 2.x product.
+ * The build names another namespace for a board that shipped before 2.x. */
+#ifndef XIAOTAI_NET_LIVE_IMPORT_SPACE
+#define XIAOTAI_NET_LIVE_IMPORT_SPACE "wifi_cfg"
+#endif
 
 static char s_live_discovery_url[NET_LIVE_URL_MAX];
 static bool s_reprov_pending;
@@ -245,7 +250,7 @@ xiaotai_err_t xiaotai_net_live_module(const char *url, xiaotai_module_t *out)
 
     static const xiaotai_net_config_t k_live_net_config = {
         .space = "xiaotai_net",
-        .import_space = "wifi_cfg",
+        .import_space = XIAOTAI_NET_LIVE_IMPORT_SPACE,
 #if (!defined(CONFIG_XIAOTAI_NET_PROVISION_PORTAL) || !CONFIG_XIAOTAI_NET_PROVISION_PORTAL) && \
     (!defined(CONFIG_XIAOTAI_NET_PROVISION_SERIAL) || !CONFIG_XIAOTAI_NET_PROVISION_SERIAL)
         .skip_history_update = true,

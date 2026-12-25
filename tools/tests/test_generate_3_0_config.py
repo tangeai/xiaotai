@@ -85,15 +85,6 @@ class BoardCapabilityTests(unittest.TestCase):
                     with self.assertRaisesRegex(gen.ConfigError, "project_dir.*firmware/esp-idf/app"):
                         gen.render(REPO, location, P4_PRODUCT)
 
-    def test_declared_legacy_storage_is_not_silently_ignored(self):
-        path = REPO / "boards/xmini/c3-v3/board.json"
-        board = gen.read_json(path)
-        board["migration"]["legacy_storage"] = {"wifi": {"layout": "plain", "space": "oldfw"}}
-        gen.board_registry.validate_manifest(REPO, path, board, {}, {})
-        with mock.patch.object(gen, "read_json", side_effect=[board, gen.read_json(P4_PRODUCT)]):
-            with self.assertRaisesRegex(gen.ConfigError, "legacy_storage"):
-                gen.render(REPO, path, P4_PRODUCT)
-
     @unittest.skipUnless(find_spec("jsonschema"), "strict contract tests require jsonschema >= 4.10")
     def test_single_file_validation_checks_registered_project_owner(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1223,6 +1214,44 @@ class RepositoryTargets(unittest.TestCase):
                             else (source / "partitions.csv").read_bytes())
                 self.assertEqual((project / "partitions.csv").read_bytes(), expected)
         self.assertEqual(staged, set(build.PROFILES))
+
+    def test_early_firmware_storage_reaches_only_the_board_that_declares_it(self):
+        """早期固件的绑定存法只跟着声明它的板走：别的板多出一行，就会去读错地方。"""
+        c3 = REPO / "boards/xmini/c3-v3/board.json"
+        product = REPO / "products/companion/product.json"
+        expected = [
+            'set(XIAOTAI_LEGACY_IDENTITY_SPACE "xmini")',
+            'set(XIAOTAI_LEGACY_IDENTITY_FINGERPRINT "XIAOTAI_FINGERPRINT_LOWER_COLON")',
+            'set(XIAOTAI_LEGACY_IDENTITY_CLIENT_PREFIX "c3")',
+            'set(XIAOTAI_LEGACY_WIFI_SPACE "xmini")',
+        ]
+
+        def legacy_lines(files):
+            return [line for line in files[gen.CMAKE_NAME].decode("ascii").splitlines() if "LEGACY" in line]
+
+        self.assertEqual(legacy_lines(gen.render(REPO, c3, product)), expected)
+        others = [board for board, _, _ in gen.TARGETS if REPO / board != c3]
+        self.assertTrue(others)
+        for board in others:
+            with self.subTest(board=board):
+                self.assertEqual(legacy_lines(gen.render(REPO, REPO / board, product)), [])
+
+        # Each part stands alone, and the enumerator is the one the engine's header declares.
+        data = gen.read_json(c3)
+        storage = data["migration"]["legacy_storage"]
+        header = (REPO / "core/identity/include/xiaotai/identity.h").read_text(encoding="utf-8")
+        for spelling, name in (("upper-colon", "UPPER"), ("lower-colon", "LOWER")):
+            enumerator = f"XIAOTAI_FINGERPRINT_{name}_COLON"
+            self.assertRegex(header, rf"\b{enumerator}\b")
+            storage["identity"]["fingerprint"] = spelling
+            data["migration"]["legacy_storage"] = {"identity": storage["identity"]}
+            with mock.patch.object(gen, "read_json", side_effect=[data, gen.read_json(product)]):
+                lines = legacy_lines(gen.render(REPO, c3, product))
+            self.assertEqual(lines, [expected[0], f'set(XIAOTAI_LEGACY_IDENTITY_FINGERPRINT "{enumerator}")',
+                                     expected[2]])
+        data["migration"]["legacy_storage"] = {"wifi": storage["wifi"]}
+        with mock.patch.object(gen, "read_json", side_effect=[data, gen.read_json(product)]):
+            self.assertEqual(legacy_lines(gen.render(REPO, c3, product)), expected[3:])
 
     def test_all_targets_resolve_one_product(self):
         self.assertEqual({p for _, p, _ in gen.TARGETS}, {"products/companion/product.json"})

@@ -377,10 +377,12 @@ static void strings_classifier(void)
     for (size_t i = 4; i < sizeof(identity.device_key); ++i) CHECK(identity.device_key[i] == '\0');
     for (size_t i = 3; i < sizeof(identity.client_id); ++i) CHECK(identity.client_id[i] == '\0');
 
-    /* Record: a storage failure is reported, a wrong size is a shape. */
+    /* Record: a storage failure is reported, a wrong size or type is a shape. */
     CHECK(xiaotai_identity_classify_record(XIAOTAI_ERR_TIMEOUT, NULL, 0, &identity, &state) == XIAOTAI_ERR_TIMEOUT);
     CHECK(state == XIAOTAI_IDENTITY_UNREADABLE);
     CHECK(xiaotai_identity_classify_record(XIAOTAI_ERR_INVALID_SIZE, NULL, 400, &identity, &state) == XIAOTAI_OK);
+    CHECK(state == XIAOTAI_IDENTITY_UNREADABLE);
+    CHECK(xiaotai_identity_classify_record(XIAOTAI_ERR_INVALID_ARG, NULL, 0, &identity, &state) == XIAOTAI_OK);
     CHECK(state == XIAOTAI_IDENTITY_UNREADABLE);
     CHECK(xiaotai_identity_classify_record(XIAOTAI_ERR_NOT_FOUND, NULL, 0, &identity, &state) == XIAOTAI_OK);
     CHECK(state == XIAOTAI_IDENTITY_ABSENT);
@@ -438,10 +440,14 @@ static void record_reads(void)
     make_record(record, "dev-1", "");
     CHECK(load_record(record, XIAOTAI_IDENTITY_RECORD_BYTES) == XIAOTAI_IDENTITY_UNREADABLE);
 
-    /* A string entry of that name is another type: not there. */
+    /* A string entry of that name is another type: a shape too, not an absent
+     * record, also where a storage failure permits binding again. */
+    xiaotai_identity_config_t rebinds = k_record;
+    rebinds.storage_error_unbound = true;
     test_clear();
     test_set_str("xmini", "identity", "dev-1");
-    CHECK(test_load(&k_record) == XIAOTAI_IDENTITY_ABSENT);
+    CHECK(test_load(&k_record) == XIAOTAI_IDENTITY_UNREADABLE);
+    CHECK(test_load(&rebinds) == XIAOTAI_IDENTITY_UNREADABLE);
 
     /* Storage failure. */
     make_record(record, "dev-1", "key-1");

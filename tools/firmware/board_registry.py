@@ -684,10 +684,6 @@ def build_command(
         raise ManifestError("--tirtc-dir requires a schema 2 ESP-IDF board")
     if not board.has_variant(variant):
         raise ManifestError(f"{board.id}: unknown variant {variant}")
-    if "legacy_storage" in board.data["migration"]:
-        # As in generate_3_0_config.render(), which a native project's build does not run.
-        raise ManifestError("migration.legacy_storage is not read by the firmware yet: "
-                            "a build would hide the binding of every upgraded device")
     project_dir = board.project_path(root)
     if board.project_dir == GENERIC_APP:
         selected_product = product or Path(COMPANION)
