@@ -97,7 +97,8 @@ typedef enum {
 /* Same lifecycle and rollback as prepare. The original prepare selects
  * DEFAULT and LIVE. Choices apply only to this generation. Continuous
  * playback primes for 320 ms of audio or 320 ms from the first block,
- * whichever comes first. Burst playback accommodates 20 s of queued audio.
+ * whichever comes first. Burst playback accommodates 20 s of queued audio on
+ * boards with external RAM and at least 400 ms on boards without.
  * Unknown values, non-default policy without playback or non-default H.264
  * profile without H.264 return INVALID. Missing capability returns UNSUPPORTED
  * and buffer allocation failure returns NO_MEMORY. Never substitute another
