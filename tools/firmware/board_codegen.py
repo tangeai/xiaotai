@@ -183,6 +183,39 @@ def _render_beken(board, quote):
     return "\n".join(lines).encode("ascii")
 
 
+# Consumers of expander lines: the wiring field, then the generated switch.
+# The first is the panel driver's own hook for a chip select it cannot drive.
+_EXPANDER_SWITCHES = (
+    ("display", "cs_pin", "xiaotai_err_t xiaotai_board_spi_lcd_select(bool selected)", "selected"),
+    ("audio", "amp_pin", "static xiaotai_err_t switch_amp(void *ctx, bool on)", "on"),
+    ("camera", "power_pin", "static xiaotai_err_t switch_camera(void *ctx, bool on)", "on"),
+)
+
+
+def _expander_outputs(devices):
+    """Outputs the expander owns, as (output, signature, argument)."""
+    found = []
+    for role, field, signature, argument in _EXPANDER_SWITCHES:
+        output = devices.get(role, {}).get(field)
+        if isinstance(output, dict):
+            found.append((output, signature, argument))
+    return found
+
+
+def _expander_switches(outputs):
+    lines = ["static xiaotai_gpio_expander_pca9557_t *s_expander;"]
+    for output, signature, argument in outputs:
+        lines.append("")
+        if not signature.startswith("static"):
+            lines.append(signature + ";")
+        lines.extend([signature, "{"])
+        if "void *ctx" in signature:
+            lines.append("    (void)ctx;")
+        level = ("!" if output["active_low"] else "") + argument
+        lines.extend([f"    return xiaotai_gpio_expander_pca9557_write(s_expander, {output['line']}, {level});", "}"])
+    return lines
+
+
 def render(board, quote):
     if "sdk_managed" in board:
         return _render_beken(board, quote)
@@ -200,6 +233,8 @@ def render(board, quote):
         else:
             wired_buttons = [{**btn, "_role": role} for btn, role in zip(raw_buttons, explicit_roles)]
     multi_buttons = len(wired_buttons) >= 2
+    expander = devices.get("gpio_expander")
+    switches = _expander_outputs(devices)
     factories = {}
     if wired_buttons:
         factories["buttons"] = ("button_gpio", ["input"])
@@ -220,6 +255,7 @@ def render(board, quote):
         "#include <stdio.h>",
         *(['#include "bus_idf.h"'] if panel == "st7701" else []),
         '#include "xiaotai/board_ops.h"',
+        *(['#include "xiaotai/drivers/gpio_expander_pca9557.h"'] if expander else []),
         '#include "xiaotai/drivers/i2c_bus.h"',
         *[f'#include "xiaotai/drivers/{name}.h"' for _, name, _ in active],
         "",
@@ -254,6 +290,8 @@ def render(board, quote):
             payload = "(const uint8_t[])" + literal(data) if data else "NULL"
             lines.append(f"    {{0x{cmd:02x}, {payload}, {len(data)}, {delay}}},")
         lines.append("};")
+    if expander:
+        lines.extend(_expander_switches(switches))
 
     def config(name, var, fields):
         lines.append(f"    const xiaotai_{name}_config_t {var} = {{")
@@ -267,6 +305,13 @@ def render(board, quote):
     i2c = buses["i2c"]
     config("i2c_bus", "bus", i2c)
     check("xiaotai_i2c_bus_open(&bus, &s_i2c)")
+    if expander:
+        # Every consumer starts switched off, before any part can use its line.
+        config("gpio_expander_pca9557", "expander", {
+            "bus": "s_i2c", "address": expander["address"], "outputs": expander["outputs"],
+            "levels": sum(1 << output["line"] for output, _, _ in switches if output["active_low"]),
+        })
+        check("xiaotai_gpio_expander_pca9557_open(&expander, &s_expander)")
     if "init" in hooks:
         check("xiaotai_board_hook_init(s_i2c)")
     for role, name, outputs in active:
@@ -347,6 +392,10 @@ def render(board, quote):
                     w, h = h, w
                 spec.update(buses["spi"], native_width=w, native_height=h)
                 spec.setdefault("touch_reset_pin", -1)
+                if isinstance(spec["cs_pin"], dict):
+                    spec["cs_pin"] = -1  # selected through the hook above
+                if spec.pop("backlight_mode", None):
+                    spec["backlight_hz"] = 0  # a level, not PWM
             if "touch_address" in spec:
                 spec["touch_bus"] = "s_i2c"
         elif role == "touch":
@@ -391,6 +440,8 @@ def render(board, quote):
                 )
             if "amp" in hooks:
                 spec.update(amp="xiaotai_board_hook_amp", amp_ctx="s_i2c")
+            elif isinstance(spec.get("amp_pin"), dict):
+                spec.update(amp_pin=-1, amp="switch_amp")
         elif role == "network":
             spec.pop("coprocessor", None)
             spec["provisioning"] = (
@@ -402,6 +453,8 @@ def render(board, quote):
                 spec.update(setup="s_setup", setup_count=len(setup))
             if "camera_power" in hooks:
                 spec.update(power="xiaotai_board_hook_camera_power", power_ctx="s_i2c")
+            elif spec.pop("power_pin", None):
+                spec["power"] = "switch_camera"
         config(name, role, spec)
         check(f"xiaotai_{name}_create(&{role}, " + ", ".join("&s_" + g for g in outputs) + ")")
         if role == "display" and ("count" in parts[role] or "full_ui_capable" in parts[role]):
