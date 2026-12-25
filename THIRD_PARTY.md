@@ -18,6 +18,9 @@
 | ESP32-P4 工程中的预编译 H.264 库及配套组件 | 按组件许可证分发 | Apache-2.0 | 板卡工程携带的二进制和头文件，组件目录含 Apache-2.0 LICENSE |
 | `product/third_party/lua/` | MIT | MIT | Lua 5.4.9 解释器和辅助 API。固定来源、SHA-256 和许可见 [Lua 随包说明](product/third_party/lua/README.md) |
 | `product/third_party/micropython/` | MIT | MIT | MicroPython 1.29.0 Embed，固定来源、摘要及许可见 [MicroPython 随包说明](product/third_party/micropython/README.md)。 |
+| 3.0 通用界面层与主机测试所用 LVGL v9.5.0 | 构建与主机测试外部拉取（不随仓库分发源码） | MIT | [lvgl/lvgl](https://github.com/lvgl/lvgl) 标签 `v9.5.0`（提交 `85aa60d18b3d5e5588d7b247abf90198f07c8a63`）。与 2.x 遗留工程及字体回归测试锁定的 LVGL 8.3.11（`74d0a816a440eea53e030c4f1af842a94f7ce3d3`）隔离使用 |
+| 3.0 通用彩屏界面中文字库（Noto Sans SC Medium 500 派生字形） | SIL OFL 1.1 | OFL-1.1 | [google/fonts](https://raw.githubusercontent.com/google/fonts/2894aab31764f10f29c421bdfd2340d3b382d384/ofl/notosanssc/NotoSansSC%5Bwght%5D.ttf)（提交 `2894aab31764f10f29c421bdfd2340d3b382d384`，与 `tangeai/xiaotai-esp32@v0.5.5` 随附 `NotoSansSC[wght].ttf` 字节一致，SHA-256 `a3041811a78c361b1de50f953c805e0244951c21c5bd412f7232ef0d899af0da`；版权归 Adobe 2014–2021，保留字族名 `Source`）。3.0 仅收录纯 OFL-1.1 字形，不含任何来源不明的旧位图；分发时保留 OFL-1.1 许可与版权声明 |
+| 3.0 单色界面 5×7 点阵字模（Lierda 5×7） | 随仓库分发 | Apache-2.0 | 源自 [`tangeai/xiaotai-lierda`](https://github.com/tangeai/xiaotai-lierda/blob/366dec0ef2da3dc1061a1e77bbccf741f0aa6c6e/examples/NT26FxDx_OpenKit/tirtc_lite/src/ui/ssd1306_display.c) 提交 `366dec0ef2da3dc1061a1e77bbccf741f0aa6c6e`（基于利尔达 SSD1306 示例），经 `tangeai/xiaotai-esp32@v0.5.5`（`781dcd4a176f4f5ea9b53eeb391b3133e85fd581`）`sdk/themes/xiaotai_theme_mono128/src/mono_glyph5.c` 引入，字模表与像素渲染代码分离；保留 Lierda Science & Technology Group Co., Ltd.（2023）与 Shenzhen Tange Intelligent Technology Co., Ltd.（2026）版权及 Apache-2.0 许可声明 |
 | IDF managed components | 遵循各组件许可证 | 待确认 | `dependencies.lock` 锁定的供应商组件。保留各组件 LICENSE 和 NOTICE |
 
 Voicute 本地参考源码提交：`61e76c5a12ac33da0def7bceba2e07228ad03e63`。

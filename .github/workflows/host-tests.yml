@@ -35,9 +35,18 @@ jobs:
           path: .tools/lvgl-host-test
           persist-credentials: false
 
+      - name: Check out LVGL 9.5.0 for 3.0 UI host tests
+        uses: actions/checkout@v7
+        with:
+          repository: lvgl/lvgl
+          ref: 85aa60d18b3d5e5588d7b247abf90198f07c8a63
+          path: .tools/lvgl-9.5.0
+          persist-credentials: false
+
       - name: Run full repository checks
         env:
           XIAOTAI_HOST_LVGL: .tools/lvgl-host-test
+          XIAOTAI_HOST_LVGL9: ${{ github.workspace }}/.tools/lvgl-9.5.0
         run: bash tools/check.sh
 
   # 3.0 port/ and common/: host tests under the sanitizers, plus the Cortex-M33
@@ -62,7 +71,17 @@ jobs:
           python3 tools/generate_3_0_config.py --all --check
           python3 tools/tests/test_generate_3_0_config.py
 
+      - name: Check out LVGL 9.5.0 for 3.0 UI host tests
+        uses: actions/checkout@v7
+        with:
+          repository: lvgl/lvgl
+          ref: 85aa60d18b3d5e5588d7b247abf90198f07c8a63
+          path: .tools/lvgl-9.5.0
+          persist-credentials: false
+
       - name: Run port and common host tests
+        env:
+          XIAOTAI_HOST_LVGL9: ${{ github.workspace }}/.tools/lvgl-9.5.0
         run: python3 tools/run_3_0_host_tests.py
 
       - name: Audit common/ symbols on Cortex-M33
