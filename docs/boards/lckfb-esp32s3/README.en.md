@@ -1,5 +1,7 @@
 # LCKFB ESP32-S3
 
+Hardware checks, current status and acceptance steps for the dedicated native aquarium build are in [Native aquarium candidate (Chinese)](NATIVE_AQUARIUM.md).
+
 [ESP32 and BK7258 serial commands](../../development/SERIAL_COMMANDS.en.md)
 
 [Back to boards](../README.en.md) · [Firmware and release notes](../../downloads.en.md#lckfb-esp32s3)
@@ -26,7 +28,7 @@ The full image overwrites saved Wi-Fi credentials, device binding and service-di
 
 Connector and download-mode details are in the [official board guide (Chinese)](https://wiki.lckfb.com/zh-hans/szpi-esp32s3/beginner/introduction.html).
 
-Compare its SHA-256 with the release notes. Use `Get-FileHash -Algorithm SHA256 "BIN-path"` on Windows, `sha256sum "BIN-path"` on Linux, or `shasum -a 256 "BIN-path"` on macOS.
+To verify the download, compare the BIN SHA-256 with the release notes. Use `Get-FileHash -Algorithm SHA256 "BIN-path"` on Windows, `sha256sum "BIN-path"` on Linux, or `shasum -a 256 "BIN-path"` on macOS.
 
 ## First use
 
@@ -34,7 +36,9 @@ Confirm the complete `_merged.bin` was flashed at `0x0` and the device rebooted,
 
 ### 1. Configure Wi-Fi
 
-On first flashing, after `wifi-clear`, or when the saved network fails, the display requests a network connection and the device broadcasts an open `XiaoTai-XXXX` hotspot. Connect a phone; “no internet” is expected.
+On first flashing, after `wifi-clear`, or when the saved network fails, the display shows “配置网络” (configure network) with the steps, and the device broadcasts an open `XiaoTai-XXXX` hotspot.
+
+Connect a phone; “no internet” is expected.
 
 If the setup page does not open, visit `http://192.168.6.1`, select a 2.4 GHz Wi-Fi network, enter its password, and submit. A reappearing hotspot means connection failed; check password and signal coverage.
 
@@ -50,7 +54,7 @@ Successful binding opens the home screen; serial `status` should show the platfo
 
 Try an AI conversation, then open browser live view and two-way audio. With contacts available, try device or WeChat calls. Ending a session should return to the home screen. Development acceptance checks are in Testing.
 
-To change networks or bind again, open Device settings → Reset device, confirm, then repeat setup and binding. Serial `wifi-clear` and `tirtc-clear` remain available for development/support; do not erase all Flash.
+To change networks or bind again, open **设备设置 → 重置设备** (Device settings → Reset device), confirm, then repeat setup and binding. Serial `wifi-clear` and `tirtc-clear` remain available for development/support; do not erase all Flash.
 
 See the [firmware project guide (Chinese)](../../../firmware/esp-idf/esp32s3/lckfb-esp32s3-xiaotai/README.md) for diagnostic commands.
 
@@ -60,7 +64,9 @@ The recognition-frame icon at the top of the home screen shows recognition statu
 
 Recognition pauses during AI conversations, live view, and device/WeChat calls. At least 1 minute separates uploads and the next trigger. The screen shows recording, upload, analysis, and cooldown.
 
-Result text scrolls twice before disappearing, and the analysis is spoken. “Audio recognition is disabled or unavailable” means server configuration disallows uploading; check the recognition switch, types, and quota. See [Interaction profiles (Chinese)](../../product/PRODUCT_INTERACTION_PROFILES.md) for full behavior.
+Result text scrolls twice before disappearing, and the analysis is spoken. “声音识别未开启或不可用” (audio recognition is disabled or unavailable) means server configuration disallows uploading; check the recognition switch, types, and quota.
+
+See [Interaction profiles (Chinese)](../../product/PRODUCT_INTERACTION_PROFILES.md) for full behavior.
 
 ## Other flashing methods
 
@@ -243,11 +249,11 @@ The WeChat profile reports `up_video_mt=mjpeg` and `down_video_mt=none` for comp
 During a connected WeChat video call, the device sends 320×240 MJPEG on stream 1 at a target of 8 fps
 and drops incoming video frames. Bidirectional A-law / 8 kHz audio uses stream 0.
 
-WeChat rotates the device feed 270° clockwise according to `camera_rotation=270`.
-The device reports `aspect_ratio=1.3333333333` (4:3) for its 320×240 source and `object_fit=contain`.
+The device reports the source aspect ratio `aspect_ratio=1.3333333333` (4:3). WeChat rotates the device
+feed 270° clockwise according to `camera_rotation=270` and scales it to fit according to `object_fit=contain`.
 
 Home quick-call defaults to video, and WeChat contacts offer voice and video. Device calls use audio only.
-Outgoing and incoming WeChat calls, audio, redial, and H5 handover still require hardware validation.
+Video and audio in outgoing and incoming WeChat calls, hanging up and redialing, and H5 handover still require hardware validation.
 
 ## Serial time-server configuration
 
@@ -290,7 +296,7 @@ replace serial validation on hardware running the exact image.
 Use decimal NTP IPv4 addresses without leading zeroes, such as `10.0.0.1`; `010.0.0.1` is rejected.
 
 Successful `tirtc-set` / `tirtc-clear` blocks background binding writes until reboot; retry if storage is busy.
-Credentials use a versioned record, with legacy reads supported. Old keys are retired before publishing a new identity.
+Credentials use one versioned record; the older three-key format can still be read. Old keys are retired before publishing a new identity.
 Upgrading does not require rebinding.
 
 After changing credentials, clear binding in the current firmware before downgrading to firmware without the new record format.
@@ -314,4 +320,6 @@ Inspect or update configuration, then run `restart`. The firmware does not repea
 
 ## Updating to 2.0.0
 
-Install the full 2.0.0 package over USB once. Subsequent online updates use the application BIN. The initial layout is otadata 0x10000, ota_0 0x20000, ota_1 0x720000 (0x700000 each). A new OTA image is confirmed after the platform accepts the device profile. Hardware rollback testing is pending.
+Install the full 2.0.0 package over USB once. Subsequent online updates use the application BIN. The initial layout is otadata 0x10000, ota_0 0x20000, ota_1 0x720000 (0x700000 each).
+
+A new OTA image is confirmed after the device is online and the platform accepts its profile. Power-loss and rollback testing on hardware is pending.
