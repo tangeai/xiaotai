@@ -69,3 +69,27 @@ python -B third_party/tools/verify_byle_baseline.py --sdk "$sdk" --reference "$r
 `reference_sha256` 覆盖原清单、三个脚本、`series` 及九个模板。文件按相对 `third_party/` 的路径排序，CRLF 归一为 LF 后各取 SHA-256。每行由小写十六进制摘要、两个空格、路径和 LF 组成，对全部行再取 SHA-256。脚本仅运行核对过的临时副本。
 
 旧模板 `0001` 和 `0006` 仍引用旧平台和工程路径。重放只用于核对迁移前的行为。3.0 的平台实现和最小工程需单独适配这些依赖。请勿提交 SDK、安装包、目标文件或固件。
+
+## B1-1 单调时钟与等待
+
+在 Linux 或 WSL 运行 `python3 tools/run_3_0_host_tests.py -R '^port_byle_time$'`。
+测试用模拟寄存器和调度器覆盖启动偏置、跨 tick 采样、回绕、零延时、提前唤醒和长等待分段。
+
+继续使用上文 Git Bash 窗口中已核验的干净 SDK。厂商头使用内联汇编，目标文件按 GNU C11 编译。
+
+```bash
+inc="$sdk/include_lib"
+"$tc/bin/clang.exe" -target pi32v2 -mcpu=r3 -integrated-as -std=gnu11 -Oz -Werror \
+  -isystem "$tc/pi32v2-include" -I port/include -DCONFIG_CPU_BR28 -DCONFIG_UCOS_ENABLE \
+  -isystem "$inc" -isystem "$inc/system" -isystem "$inc/system/generic" \
+  -isystem "$inc/driver" -isystem "$inc/driver/cpu/br28" \
+  -isystem "$inc/driver/cpu/br28/asm" -isystem "$inc/system/os" \
+  -c port/byle/time.c -o "$work/time.o"
+"$tc/bin/llvm-objdump.exe" -h "$work/time.o"
+"$tc/bin/llvm-nm.exe" -u "$work/time.o"
+```
+
+- 固定版本的 `system.a` 将 `jiffies` 初值设为 10，频率为 100 Hz。使用核 0 的计数器在 tick 内插值。升级 SDK 时复核初值、频率和定时器重装行为。
+- 最小工程启动时，在 SDK 定时器可用后由单个任务调用私有的 `byle_time_init()`，失败须报告并停止依赖计时的启动步骤。它注册一个允许低功耗的每小时采样回调，保证两次采样间隔小于 32 位 tick 的半周期。
+- 后续互斥锁、信号量和队列操作各用一个 `byle_wait_deadline()`。每次等待前调用 `byle_wait_next()`，轮询走非阻塞接口，永久等待单独处理，只有有限等待使用返回的正 tick 数。每段最多 65535 tick，醒来后按同一截止时间重算剩余量。
+- 这个步骤只编译目标文件。完整链接、双核与中断下的时间单调性、同优先级让出、低功耗唤醒和 UART 5 ms 边界均待实板验证。
