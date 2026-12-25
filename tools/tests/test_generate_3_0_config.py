@@ -1145,21 +1145,34 @@ class RepositoryTargets(unittest.TestCase):
             self.assertEqual("video_call" in effective["features"],
                              any(c.startswith("camera-") for c in board["capabilities"]))
 
+    def test_p4_board_declares_its_hosted_coprocessor(self):
+        """3.5 寸板的 C6 写在板表里，型号、协议和总线策略随它生成，开机日志才报得出期望版本。"""
+        files = gen.render(REPO, P4_BOARD, P4_PRODUCT)
+        defaults = files["xiaotai_hosted.defaults"].decode("ascii").splitlines()
+        for line in ("CONFIG_ESP_HOSTED_CP_TARGET_ESP32C6=y", "CONFIG_ESP_HOSTED_HOST_TRANSPORT_BUS_SDIO=y",
+                     "CONFIG_ESP_HOSTED_HOST_SDIO_BUS_WIDTH_4=y", "CONFIG_ESP_HOSTED_HOST_SDIO_CLK_KHZ=40000",
+                     "CONFIG_ESP_HOSTED_HOST_SDIO_RX_STREAMING_MODE=y"):
+            self.assertIn(line, defaults)
+        header = files["xiaotai_product_config.h"].decode("ascii")
+        for name, value in (("PROTOCOL_VERSION", "3.0.7"), ("APP_PROJECT", "eh_cp_wifi_sta"),
+                            ("PROVISIONING", "manual")):
+            self.assertRegex(header, rf'#define XIAOTAI_COPROCESSOR_{name} +"{re.escape(value)}"')
+
     def test_p4_needs_and_components(self):
         files = gen.render(REPO, P4_BOARD, P4_PRODUCT)
         header = files[gen.HEADER_NAME].decode("utf-8")
         cmake = files[gen.CMAKE_NAME].decode("utf-8")
         # AUDIO_IN AUDIO_OUT DISPLAY TOUCH KEY CAMERA NETWORK, as the P4 basic build always required.
-        self.assertIn("XIAOTAI_PRODUCT_NEEDS_MASK     0x0000033Du", header)
-        self.assertIn('#define XIAOTAI_PRODUCT_TIER_NAME      "T3"', header)
+        self.assertRegex(header, r"#define XIAOTAI_PRODUCT_NEEDS_MASK +0x0000033Du\n")
+        self.assertRegex(header, r'#define XIAOTAI_PRODUCT_TIER_NAME +"T3"\n')
         self.assertIn('set(XIAOTAI_BOARD_DIR "boards/waveshare/esp32-p4-wifi6-touch-lcd-3-5")', cmake)
         for name in ("xiaotai_hal_hosted", "xiaotai_hal_camera", "xiaotai_discovery", "xiaotai_signaling",
                      "xiaotai_status_panel"):
             self.assertIn(f"    {name}\n", cmake)
         # The single version source and the board revision the device profile carries.
         version = (REPO / "VERSION").read_text(encoding="utf-8").strip()
-        self.assertIn(f'#define XIAOTAI_FIRMWARE_VERSION       "{version}"', header)
-        self.assertIn('#define XIAOTAI_BOARD_REVISION         "rev3"', header)
+        self.assertRegex(header, rf'#define XIAOTAI_FIRMWARE_VERSION +"{re.escape(version)}"\n')
+        self.assertRegex(header, r'#define XIAOTAI_BOARD_REVISION +"rev3"\n')
         self.assertIn(f'set(XIAOTAI_FIRMWARE_VERSION "{version}")', cmake)
 
     def test_s31_title_and_non_ascii_model(self):

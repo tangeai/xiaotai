@@ -5,33 +5,42 @@
 #ifndef XIAOTAI_PRODUCT_CONFIG_H
 #define XIAOTAI_PRODUCT_CONFIG_H
 
-#define XIAOTAI_PRODUCT_ID             "companion"
-#define XIAOTAI_BOARD_ID               "waveshare-esp32-p4-wifi6-touch-lcd-3-5"
-#define XIAOTAI_BOARD_VENDOR           "Waveshare"
-#define XIAOTAI_BOARD_MODEL            "ESP32-P4-WIFI6-Touch-LCD-3.5"
-#define XIAOTAI_BOARD_TITLE            "Waveshare P4"
-#define XIAOTAI_BOARD_PLATFORM         "esp-idf"
-#define XIAOTAI_BOARD_TARGET           "esp32p4"
-#define XIAOTAI_BOARD_REVISION         "rev3"
-#define XIAOTAI_FIRMWARE_VERSION       "3.0.0-dev"
-#define XIAOTAI_FIRMWARE_BUILD         0u
-#define XIAOTAI_PRODUCT_TIER           3
-#define XIAOTAI_PRODUCT_TIER_NAME      "T3"
-#define XIAOTAI_BOARD_TIER_NAME        "T3"
-#define XIAOTAI_PRODUCT_HOME           "companion"
-#define XIAOTAI_PRODUCT_FEATURES       "ai_talk,call,video_call"
-#define XIAOTAI_PRODUCT_PLUGINS        ""
-#define XIAOTAI_PRODUCT_INTERACTION    "touch-full"
-#define XIAOTAI_PRODUCT_LAYOUT         "compact"
-#define XIAOTAI_PRODUCT_VOICE_CONTROL  1
-#define XIAOTAI_PRODUCT_RING_TIMEOUT_S 30
-#define XIAOTAI_BOARD_DISPLAY_COUNT    1
-#define XIAOTAI_BOARD_FULL_UI_CAPABLE  1
-#define XIAOTAI_BOARD_DISPLAY_FLAGS    (XIAOTAI_DISPLAY_SCREENS(1) | XIAOTAI_DISPLAY_FULL_UI_CAPABLE)
-#define XIAOTAI_BOARD_KEY_COUNT        1
-#define XIAOTAI_BOARD_KEY_0_NAME       XIAOTAI_KEY_NAME_MAIN
-#define XIAOTAI_BOARD_KEY_0_LOGICAL    XIAOTAI_KEY_NAME_MAIN
-#define XIAOTAI_PRODUCT_NEEDS_MASK     0x0000033Du
+#define XIAOTAI_PRODUCT_ID                   "companion"
+#define XIAOTAI_BOARD_ID                     "waveshare-esp32-p4-wifi6-touch-lcd-3-5"
+#define XIAOTAI_BOARD_VENDOR                 "Waveshare"
+#define XIAOTAI_BOARD_MODEL                  "ESP32-P4-WIFI6-Touch-LCD-3.5"
+#define XIAOTAI_BOARD_TITLE                  "Waveshare P4"
+#define XIAOTAI_BOARD_PLATFORM               "esp-idf"
+#define XIAOTAI_BOARD_TARGET                 "esp32p4"
+#define XIAOTAI_BOARD_REVISION               "rev3"
+#define XIAOTAI_FIRMWARE_VERSION             "3.0.0-dev"
+#define XIAOTAI_FIRMWARE_BUILD               0u
+#define XIAOTAI_PRODUCT_TIER                 3
+#define XIAOTAI_PRODUCT_TIER_NAME            "T3"
+#define XIAOTAI_BOARD_TIER_NAME              "T3"
+#define XIAOTAI_PRODUCT_HOME                 "companion"
+#define XIAOTAI_PRODUCT_FEATURES             "ai_talk,call,video_call"
+#define XIAOTAI_PRODUCT_PLUGINS              ""
+#define XIAOTAI_PRODUCT_INTERACTION          "touch-full"
+#define XIAOTAI_PRODUCT_LAYOUT               "compact"
+#define XIAOTAI_PRODUCT_VOICE_CONTROL        1
+#define XIAOTAI_PRODUCT_RING_TIMEOUT_S       30
+#define XIAOTAI_COPROCESSOR_COUNT            1
+#define XIAOTAI_COPROCESSOR_KEY              "c6"
+#define XIAOTAI_COPROCESSOR_TARGET           "esp32c6"
+#define XIAOTAI_COPROCESSOR_ROLES            "wifi"
+#define XIAOTAI_COPROCESSOR_BUS              "sdio"
+#define XIAOTAI_COPROCESSOR_STACK            "esp-hosted"
+#define XIAOTAI_COPROCESSOR_PROTOCOL_VERSION "3.0.7"
+#define XIAOTAI_COPROCESSOR_APP_PROJECT      "eh_cp_wifi_sta"
+#define XIAOTAI_COPROCESSOR_PROVISIONING     "manual"
+#define XIAOTAI_BOARD_DISPLAY_COUNT          1
+#define XIAOTAI_BOARD_FULL_UI_CAPABLE        1
+#define XIAOTAI_BOARD_DISPLAY_FLAGS          (XIAOTAI_DISPLAY_SCREENS(1) | XIAOTAI_DISPLAY_FULL_UI_CAPABLE)
+#define XIAOTAI_BOARD_KEY_COUNT              1
+#define XIAOTAI_BOARD_KEY_0_NAME             XIAOTAI_KEY_NAME_MAIN
+#define XIAOTAI_BOARD_KEY_0_LOGICAL          XIAOTAI_KEY_NAME_MAIN
+#define XIAOTAI_PRODUCT_NEEDS_MASK           0x0000033Du
 /* The same bits by name from xiaotai/needs.h: */
 #define XIAOTAI_PRODUCT_NEEDS ( \
     XIAOTAI_NEED_AUDIO_IN | \
