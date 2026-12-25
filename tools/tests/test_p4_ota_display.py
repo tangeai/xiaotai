@@ -25,6 +25,7 @@ class P4OtaDisplay(unittest.TestCase):
         ).read_text(encoding="utf-8").splitlines()
         for line in (
             "CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=64",
+            "CONFIG_SPIRAM_MALLOC_RESERVE_INTERNAL=131072",
             "CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY=y",
             "CONFIG_NVS_ALLOCATE_CACHE_IN_SPIRAM=y",
             "CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y",
@@ -40,6 +41,7 @@ class P4OtaDisplay(unittest.TestCase):
             "CONFIG_LWIP_TCP_OOSEQ_MAX_PBUFS=4",
         ):
             self.assertIn(line, p4_defaults)
+        self.assertNotIn("CONFIG_SPIRAM_MALLOC_RESERVE_INTERNAL=196608", p4_defaults)
 
         s3_defaults = (
             ROOT / "firmware/esp-idf/esp32s3/szpi-s3-xiaotai/sdkconfig.defaults"

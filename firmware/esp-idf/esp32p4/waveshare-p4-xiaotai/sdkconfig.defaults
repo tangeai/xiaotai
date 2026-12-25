@@ -20,10 +20,11 @@ CONFIG_SPIRAM_SPEED_200M=y
 CONFIG_SPIRAM_BOOT_INIT=y
 CONFIG_SPIRAM_MEMTEST=y
 # Route general malloc() >= 64 B, EXT_RAM_BSS_ATTR / lwIP BSS, NVS cache, and
-# mbedTLS buffers to 32 MB PSRAM so early startup still has >= 192 KB of
-# internal SRAM left for esp_psram_extram_reserve_dma_pool() and DMA paths.
+# mbedTLS buffers to 32 MB PSRAM, and cap the reserved internal DMA pool at
+# 128 KB (within the 180 KB largest contiguous DMA block when L2 cache is 256 KB)
+# so esp_psram_extram_reserve_dma_pool() leaves headroom after 64 B cache-line alignment.
 CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=64
-CONFIG_SPIRAM_MALLOC_RESERVE_INTERNAL=196608
+CONFIG_SPIRAM_MALLOC_RESERVE_INTERNAL=131072
 CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY=y
 CONFIG_NVS_ALLOCATE_CACHE_IN_SPIRAM=y
 CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y
