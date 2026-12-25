@@ -4,7 +4,7 @@ from copy import deepcopy
 import re
 import shutil
 
-from . import product_registry
+from . import board_codegen, product_registry
 from .firmware_version import BK7258_BASELINES
 
 # Planning allowances in KiB (flash, internal RAM, external RAM). These are
@@ -40,6 +40,8 @@ def select(board, product):
     board = deepcopy(board)
     wiring = board["wiring"]
     devices = wiring["devices"]
+    if "gpio_expander" in devices:
+        devices["gpio_expander"]["levels"] = board_codegen.expander_off_levels(devices)
     features = set(product["features"])
     profile = product["interaction"]["profile"]
     disabled = set()

@@ -420,14 +420,9 @@ def validate_drivers(board):
     if board["platform"] == "beken" and board.get("schema_version") == 2:
         return _validate_bk7258(board)
     validate_contract(board)
-    # The current generator emits literal HAL members. Never emit a virtual
-    # output as a GPIO, silently leave CS floating or prune a consumer.
-    devices = board["wiring"]["devices"]
-    if "gpio_expander" in devices:
-        raise WiringError("/wiring/devices/gpio_expander", "expander assembly not implemented")
-    if "backlight_mode" in devices.get("display", {}):
-        raise WiringError("/wiring/devices/display/backlight_mode", "digital backlight assembly not implemented")
-    if devices["audio"]["driver"] == "inmp441_max98357a":
+    # The current generator opens one codec on one bus. Never emit a board
+    # whose microphone or speaker stays silent.
+    if board["wiring"]["devices"]["audio"]["driver"] == "inmp441_max98357a":
         raise WiringError("/wiring/devices/audio/driver", "split I2S assembly not implemented")
 
 
