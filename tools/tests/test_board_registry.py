@@ -7,6 +7,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from firmware import board_registry as registry  # noqa: E402
 from firmware.board_registry import ManifestError, build_command, load_boards  # noqa: E402
 
 
@@ -657,6 +658,70 @@ class BoardContractTest(unittest.TestCase):
                     board_wiring.validate(self.board)
         buses["i2s"]["mclk_pin"] = mclk
         self.assertEqual(self.validate(self.board, 0), set())
+
+    def test_szpi_s3_straps_are_registered_exactly(self):
+        from build import check_wiring
+        from firmware import board_wiring
+
+        catalog = json.loads((self.schema / "devices.json").read_text())["devices"]
+        chip = json.loads((self.schema / "chips.json").read_text())["chips"]["esp32s3"]
+        board_id = "lckfb-szpi-esp32s3"
+        self.assertEqual(set(chip["documented_straps"]), {board_id})
+        self.board.update(id=board_id, target="esp32s3", tier="T2", project_dir="firmware/esp-idf/app")
+        self.board["resources"].update(psram_bytes=8388608)
+        self.board["capabilities"].append("camera-mjpeg")
+        self.board["peripherals"]["camera"] = dict(presence="required", part="GC2145", codec="mjpeg",
+                                                   width=320, height=240)
+        buses, devices = self.wiring["buses"], self.wiring["devices"]
+        buses["i2c"].update(sda_pin=1, scl_pin=2)
+        buses["i2s"].update(mclk_pin=38, bclk_pin=14, ws_pin=13, din_pin=12, dout_pin=45)
+        devices["buttons"]["pin"] = 0
+        devices["audio"]["amp_pin"] = -1
+        camera = devices["camera"] = dict(driver="dvp", xclk_pin=5, xclk_hz=20000000, xclk_timer=1, xclk_channel=1,
+                                          data_pins=[16, 18, 8, 17, 15, 6, 4, 9], vsync_pin=3, href_pin=46, pclk_pin=7)
+
+        def findings():
+            errors = []
+            check_wiring(self.board, chip, catalog, lambda code, path, *_: errors.append((code, path)))
+            return set(errors)
+
+        registered = {("STRAPPING_PIN", path) for path in (
+            "/wiring/devices/buttons/pin", "/wiring/devices/camera/vsync_pin",
+            "/wiring/devices/camera/href_pin", "/wiring/buses/i2s/dout_pin")}
+        self.assertEqual(findings(), set())
+        board_wiring.validate(self.board)
+        # The 2.x entry of the same board and any other design inherit nothing.
+        for other in ("lckfb-esp32s3", "new-design"):
+            self.board["id"] = other
+            self.assertEqual(findings(), registered)
+        self.board["id"] = board_id
+        # The two camera pins are not interchangeable, and one registered pin serves one signal.
+        camera.update(vsync_pin=46, href_pin=3)
+        self.assertEqual(findings(), {("STRAPPING_PIN", "/wiring/devices/camera/vsync_pin"),
+                                      ("STRAPPING_PIN", "/wiring/devices/camera/href_pin")})
+        camera.update(vsync_pin=3, href_pin=46, xclk_pin=0)
+        self.assertIn("PIN_CONFLICT", {code for code, _ in findings()})
+
+    def test_profile_model_is_explicit_ascii(self):
+        from firmware import board_codegen
+
+        def reported():
+            code = board_codegen.render(self.board, json.dumps).decode("ascii")
+            return re.search(r'\.profile_model = "([^"]*)"', code).group(1)
+
+        self.board.update(id="new-design", model="Fixture", revision="V2", project_dir="firmware/esp-idf/app")
+        self.wiring["buses"]["i2s"]["mclk_pin"] = 3
+        self.assertEqual(reported(), "Fixture-V2")
+        self.board["profile_model"] = "ALREADY-REPORTED V1.0"
+        self.assertEqual(reported(), "ALREADY-REPORTED V1.0")
+        validator = self.validator("board")
+        self.assertTrue(validator.is_valid(self.board))
+        for bad in ("", " LEADING", "TRAILING ", "\u5b9e\u6218\u6d3e", "A\nB", "A\n", None, 7):
+            with self.subTest(value=bad):
+                self.board["profile_model"] = bad
+                self.assertFalse(validator.is_valid(self.board))
+                with self.assertRaises(ManifestError):
+                    registry.validate_manifest(self.root, Path("board.json"), self.board, {}, {}, check_project=False)
 
     def test_c6_requires_real_internal_memory_budget(self):
         from firmware import board_wiring

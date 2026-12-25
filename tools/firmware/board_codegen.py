@@ -172,7 +172,8 @@ def _render_beken(board, quote):
     lines.extend([
         "", "static const xiaotai_board_ops_t s_board = {",
         f'    .identity = {{.model = {quote(board["id"])}, .revision = {quote(board.get("revision") or "")},',
-        f'                 .profile_model = {quote(board["model"])}, .profile_chip = {quote(board["target"].upper())}}},',
+        f'                 .profile_model = {quote(board.get("profile_model", board["model"]))},'
+        f' .profile_chip = {quote(board["target"].upper())}}},',
         "    .init = init,",
         *(["    .input = get_input,"] if bound_buttons else []),
         "    .network = get_network,",
@@ -419,6 +420,7 @@ def render(board, quote):
     # PCB revisions (revN) are reported separately, not part of the hardware model.
     if revision and not revision.lower().startswith("rev") and not model.endswith(revision):
         model += "-" + revision
+    model = board.get("profile_model", model)
     desc = f"board {board['id']} ({chip}, {board['tier']})"
     scan = f'i2c{i2c["port"]} (sda {i2c["sda_pin"]}, scl {i2c["scl_pin"]}, {i2c["hz"] // 1000} kHz) answers at:'
     report_lines = []
