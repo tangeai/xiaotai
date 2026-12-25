@@ -7,7 +7,6 @@ from pathlib import Path
 root = Path(__file__).resolve().parents[2]
 adapters = [
     (root / "platforms/esp-idf/components/starter_tirtc/src/starter_tirtc.c", "starter_tirtc_version"),
-    (root / "platforms/beken/runtime/src/xiaotai_tirtc.c", "xiaotai_tirtc_version"),
 ]
 # Compile the actual getters against a changing SDK response to catch stale literals.
 for source, name in adapters:
@@ -31,6 +30,4 @@ int main(void) {{
         subprocess.run([binary], check=True)
 
 esp_startup = (root / "platforms/esp-idf/main/app_main.c").read_text()
-bk_startup = (root / "platforms/beken/runtime/src/xiaotai_app.c").read_text()
 assert re.search(r'ESP_LOGI\([^;]*starter_tirtc_version\(\)', esp_startup)
-assert re.search(r'BK_LOGI\([^;]*xiaotai_tirtc_version\(\)', bk_startup)

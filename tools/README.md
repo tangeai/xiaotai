@@ -59,7 +59,6 @@ bash tools/check.sh
 
 | 脚本 | 用途 |
 | --- | --- |
-| [generate_bk_prompt_assets.py](generate_bk_prompt_assets.py) | 用共用提示音和铃声 WAV 生成 BK 固件的只读 PCM 资源。 |
 | [generate_product_font.py](generate_product_font.py) | 生成指定字号的 LVGL 中文字形及常用符号。 |
 | [generate_ui_icons.py](generate_ui_icons.py) | 生成共用界面图标资源及 PNG 预览。 |
 

@@ -172,9 +172,9 @@ ESP 的 app 日志级别调整 ESP-IDF 默认过滤器，编译上限会限制�
 ## 实现与验证入口
 
 命令注册、参数检查和返回文本见
-[`xiaotai_console.c`](../../platforms/beken/runtime/src/xiaotai_console.c)；
-请求处理见 [`xiaotai_app.c`](../../platforms/beken/runtime/src/xiaotai_app.c)。
-两块 BK 板链接同一份 BK 命令实现，GPIO、串口接线及支持的产品功能以各板指南为准。
+[`desk_console.c`](../../app/desk_console/src/desk_console.c)；
+实时业务编排见 [`live_session.c`](../../core/desk/src/live_session.c)。
+两块 BK 板通过共享工程 [`firmware/beken/app/`](../../firmware/beken/app/README.md) 链接同一套命令与业务实现，GPIO、串口接线及支持的产品功能以各板指南为准。
 
 ## 启动异常时使用串口
 

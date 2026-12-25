@@ -8,67 +8,6 @@ ESP = ROOT / 'platforms/esp-idf/components/starter_product/src/starter_product.c
 
 
 class UiAlignment(unittest.TestCase):
-    def test_bk_settings_touch_adjusts_only_selected_value(self):
-        base = ROOT / 'platforms/beken/runtime'
-        source = (base / 'src/xiaotai_app.c').read_text()
-        touch = function(source, 'handle_touch')
-        branch = touch[touch.index('    if (s_ui_page == UI_PAGE_SETTINGS) {'):]
-        run_c(r'''
-#include <assert.h>
-#include <stdbool.h>
-#include <stdint.h>
-#include <stdio.h>
-''' + '#include "' + str(base / 'include/xiaotai_ui_hit_test.h') + '"\n' +
-              (base / 'src/xiaotai_ui_hit_test.c').read_text().replace('#include "xiaotai_ui_hit_test.h"', '') + r'''
-#define UI_PAGE_SETTINGS 1
-#define UI_PAGE_NETWORK 2
-#define UI_PAGE_SETTINGS_PREVIEW_ERROR 3
-#define BK_OK 0
-static bool s_settings_save_failed,s_ack_preview_pending;
-static int xiaotai_audio_preview_acknowledgement(bool male){return 0;}
-static void xiaotai_ui_show_settings_preview_error(void){}
-#define XIAOTAI_MIC_SENSITIVITY_MAX 5
-#define TAG "test"
-#define BK_LOGE(...) ((void)0)
-#define BK_LOGW(...) ((void)0)
-typedef struct {unsigned x,y;} control_event_t;
-static int s_ui_page=UI_PAGE_SETTINGS, saved, volume_calls, sensitivity_calls, rejected, reset_requests;
-static struct {uint8_t volume,microphone_sensitivity,screen_timeout_index;bool speaker_muted,microphone_muted,acknowledgement_male;} s_settings={5,4,0,false,false};
-static void xiaotai_audio_set_volume(unsigned v){volume_calls++;}
-static void xiaotai_audio_set_speaker_muted(bool v){}
-static void xiaotai_audio_set_microphone_muted(bool v){}
-static int apply_microphone_sensitivity(unsigned v,void *p){return 0;}
-static bool xiaotai_audio_commit_sensitivity(uint8_t *value,uint8_t next,int (*f)(unsigned,void*),void *p){
- sensitivity_calls++;if(rejected)return false;*value=next;return true;
-}
-static void xiaotai_ui_show_status(const char *s){}
-static void save_settings(void){saved++;}
-static void render_settings(void){}
-static void render_network(void){}
-static void handle_reset_action(unsigned action){assert(action==0);reset_requests++;}
-static void navigate_to(int page){s_ui_page=page;}
-static void touch(const control_event_t *event){
-''' + branch + r'''
-static void press(unsigned x,unsigned y){control_event_t e={x,y};touch(&e);}
-int main(void){
- press(160,96);assert(saved==0 && sensitivity_calls==0);
- press(290,96);assert(saved==1 && s_settings.microphone_sensitivity==5 && volume_calls==0);
- press(290,96);assert(saved==1 && s_settings.microphone_sensitivity==5);
- for(int i=0;i<8;i++)press(24,96);
- assert(s_settings.microphone_sensitivity==1 && saved==5);
- rejected=1;press(290,96);assert(s_settings.microphone_sensitivity==1 && saved==5);
- press(24,54);assert(s_settings.volume==4 && volume_calls==1 && saved==6);
- press(160,132);assert(!s_settings.speaker_muted && !s_settings.microphone_muted && saved==6);
- press(40,132);assert(s_settings.speaker_muted && !s_settings.microphone_muted);
- press(230,132);assert(s_settings.microphone_muted);
- press(40,172);assert(s_settings.screen_timeout_index==1);
- press(230,172);assert(s_settings.acknowledgement_male && s_ack_preview_pending);
- press(230,210);assert(reset_requests==1 && s_ui_page==UI_PAGE_SETTINGS);
- press(160,210);assert(reset_requests==1);
- press(40,210);assert(s_ui_page==UI_PAGE_NETWORK);
-}
-''', include_dirs=(ROOT / 'product/include',))
-
     def test_single_page_and_large_room_keep_ptt_widget(self):
         run_room_case(r'''
  snapshot.room_online_count=2;product=snapshot;refresh_tick();

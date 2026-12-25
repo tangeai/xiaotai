@@ -48,9 +48,7 @@ flowchart TB
 
 `firmware/` contains the composition roots. ESP-IDF and Beken remain separate SDK projects. The root `tools/build.py` selects one board and one variant, then dispatches to the native build command.
 
-Shared Beken sessions, platform protocols, and media implementations live in `platforms/beken/runtime`; shared build tooling and SDK patches live in `platforms/beken/tools`.
-
-The LCKFB and MGKFB BK7258 boards retain independent native projects, application-core (AP) and communication-core (CP) configurations, entry points, partitions, and build counters. Their respective `boards/` adapters manage GPIO and power. The MGKFB project does not take source files from the LCKFB native project.
+Beken BK7258 boards build through the shared `firmware/beken/app/` project with `port/beken/` and `hal/beken/`, generating board configuration from each `boards/<vendor>/bk7258/board.json` manifest. `platforms/beken/third_party/tirtc` holds the pinned TiRTC library for AVDK SMP, and `platforms/beken/tools` holds shared SDK patches and diagnostic utilities.
 
 New boards and platforms must follow these directory and manifest boundaries and provide the materials, tests, and hardware evidence required by [Contributing](CONTRIBUTING.en.md).
 

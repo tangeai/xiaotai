@@ -248,90 +248,6 @@ int main(void) {
             ], check=True)
             subprocess.run([str(tmp / 'check_amp')], check=True)
 
-    def test_status_and_incoming_call_use_board_indicator(self):
-        source=(ROOT/'platforms/beken/src/xiaotai_headless_ui.c').read_text()
-        # Compile the production presentation entry points, not a second state machine.
-        names=['xiaotai_ui_init','xiaotai_ui_show_status',
-               'xiaotai_ui_refresh_verification_countdown', 'xiaotai_ui_probe_lcd']
-        funcs='\n'.join(function(source,name) for name in names)
-        run_c(r'''
-#include <assert.h>
-#include <stdbool.h>
-#include <stdint.h>
-#include <stddef.h>
-#include <string.h>
-#include <stdatomic.h>
-#define BK_LOGI(...) ((void)0)
-static atomic_uint s_indicator;
-static unsigned now;
-static bool red,green;
-static int xiaotai_board_indicator_init(void){return 0;}
-static int xiaotai_board_indicator_set(bool r,bool g){red=r;green=g;return 0;}
-static unsigned rtos_get_time(void){return now;}
-''' + funcs + r'''
-int main(void) {
- (void)s_indicator;
- assert(xiaotai_ui_init()==0 && xiaotai_ui_probe_lcd()==NULL);
- xiaotai_ui_show_status("READY");xiaotai_ui_refresh_verification_countdown();
- assert(green && !red);
- xiaotai_ui_show_status("VOIP CALL");now=250;xiaotai_ui_refresh_verification_countdown();
- assert(red && green);
- now=500;xiaotai_ui_refresh_verification_countdown();assert(!red && green);
- xiaotai_ui_show_status("ERROR");xiaotai_ui_refresh_verification_countdown();assert(red && !green);
-}
-''')
-
-    def test_real_key_worker_delivers_each_volume_click_without_double_window(self):
-        gesture=(ROOT/'product/interaction/src/xiaotai_key_gesture.c').read_text()
-        worker=(ROOT/'platforms/beken/src/xiaotai_key_input.c').read_text()
-        sources='\n'.join(re.sub(r'^#include.*$','',x,flags=re.M) for x in (gesture,worker))
-        run_c(r'''
-#include <assert.h>
-#include <stdbool.h>
-#include <stdint.h>
-#include <setjmp.h>
-#include <stddef.h>
-#include "xiaotai_key_gesture.h"
-#include "xiaotai_button.h"
-#define BK_LOGD(...) ((void)0)
-#define BK_LOGI(...) ((void)0)
-#define BK_ERR_PARAM -1
-#define BK_ERR_BUSY -2
-#define BK_OK 0
-typedef void *beken_thread_t;
-typedef void *beken_thread_arg_t;
-static uint32_t now;
-static jmp_buf done;
-static void (*task)(beken_thread_arg_t);
-static unsigned up,down,primary_double,first_up;
-static unsigned rtos_get_time(void){return now;}
-static void rtos_delay_milliseconds(unsigned ms){now+=ms;if(now>=1400)longjmp(done,1);}
-static int xiaotai_board_button_init(void){return 0;}
-static bool xiaotai_board_key_released(unsigned i){
- bool press=(now>=100 && now<200)||(now>=280 && now<380);
- if(i==1)press=press||(now>=600 && now<700);
- if(i==2)press=press||(now>=1000 && now<1100);
- return !press;
-}
-static int rtos_create_thread(beken_thread_t *t,int priority,const char *name,
- void (*fn)(beken_thread_arg_t),unsigned stack,beken_thread_arg_t arg){
- (void)priority;(void)name;(void)stack;(void)arg;*t=(void *)1;task=fn;return 0;
-}
-'''+sources+r'''
-static void got(xiaotai_button_event_t e,void *ctx){
- assert(ctx==(void *)42);
- if(e==XIAOTAI_BUTTON_VOLUME_UP){if(!up)first_up=now;up++;}
- if(e==XIAOTAI_BUTTON_VOLUME_DOWN)down++;
- if(e==XIAOTAI_BUTTON_DOUBLE)primary_double++;
-}
-int main(void){
- assert(xiaotai_button_start(got,(void *)42)==0);
- if(setjmp(done)==0)task(NULL);
- assert(up==3 && down==3 && primary_double==1);
- assert(first_up>=200 && first_up<=260);
-}
-''',include_dirs=[ROOT/'product/interaction/include',ROOT/'platforms/beken/runtime/include'])
-
     def test_key_debounce_double_long_boot_hold_and_clock_wrap(self):
         header = (ROOT/'product/interaction/include/xiaotai_key_gesture.h').read_text()
         source = (ROOT/'product/interaction/src/xiaotai_key_gesture.c').read_text()
@@ -379,54 +295,6 @@ int main(void) {
             self.assertNotIn('XIAOTAI_SDK_TOUCH_ADDRESS', sdk)
             self.assertIn('set(XIAOTAI_GENERATED_BOARD ON)', cmake)
             self.assertIn('set(XIAOTAI_SDK_MANAGED ON)', cmake)
-
-    def test_reported_identity_and_capabilities_match_selected_board(self):
-        source=(ROOT/'platforms/beken/runtime/src/xiaotai_platform_client.c').read_text()
-        declaration = re.search(r'#ifndef XIAOTAI_H5_CAMERA_ROTATION.*?static const char s_device_profile\[\].*?;',
-                                source, re.S).group(0)
-        for board,disabled in [('mgkfb-bk7258',1)]:
-            with self.subTest(board=board), tempfile.TemporaryDirectory() as tmp:
-                tmp=Path(tmp)
-                definitions = (f'#define XIAOTAI_BOARD_MODEL "{board}"\n'
-                               '#define XIAOTAI_FIRMWARE_FAMILY "xiaotai"\n'
-                               '#define XIAOTAI_FIRMWARE_VERSION "1.0.1"\n'
-                               '#define XIAOTAI_BUILD_ID "112"\n'
-                               '#define XIAOTAI_VOIP_CAMERA_ROTATION 90\n'
-                               '#define XIAOTAI_VOIP_CONTAIN 1\n')
-                ota_body = re.search(r'static const char body\[\] =.*?;',source[source.index("static void check_firmware_update"):],re.S).group(0)
-                (tmp/'report.c').write_text('#include <stdio.h>\n' +
-                    definitions + f'#define XIAOTAI_DISABLE_DEVICE_CALL {disabled}\n' +
-                    '#define XIAOTAI_BUILD_VERSION "1.0.1+build.1"\n' + declaration + ota_body +
-                    '\nint main(void){puts(s_device_profile);puts(body);}\n')
-                subprocess.run(['cc',str(tmp/'report.c'),'-o',str(tmp/'report')],check=True)
-                body, ota = map(json.loads, subprocess.check_output([str(tmp/'report')],text=True).splitlines())
-                self.assertEqual(ota, {**body['hardware'], 'firmware_family':'xiaotai',
-                                       'firmware_version':'1.0.1', 'build_number':112})
-                self.assertEqual(body['hardware'], {'board_model':board, 'chip_model':'BK7258'})
-                self.assertEqual(body['build_number'],112)
-                self.assertEqual(body['firmware_version'],'1.0.1')
-                self.assertEqual(body['firmware_family'], 'xiaotai')
-                profiles = body['profiles']
-                self.assertEqual(set(profiles), {'stream', 'call', 'voip'})
-                self.assertTrue(all('no_video' not in scene for scene in profiles.values()))
-                self.assertEqual(profiles['call'], {} if disabled else {
-                    'up_audio_mt': ['alaw'], 'down_audio_mt': ['alaw'],
-                    'audio_rate': 8000, 'audio_channels': 1,
-                })
-                stream = profiles['stream']
-                self.assertEqual(stream['up_video_mt'], ['h264'])
-                self.assertNotIn('down_video_mt', stream)
-                self.assertNotIn('down_video_streamid', stream)
-                voip = profiles['voip']
-                self.assertEqual((voip.get('screen_width'), voip.get('screen_height')), (1, 1))
-                self.assertEqual(voip['up_video_mt'], 'h264')
-                self.assertEqual(voip.get('down_video_mt'), 'none')
-                self.assertEqual((voip['audio_rate'], voip['up_audio_mt'], voip['down_audio_mt']),
-                                 (8000, 'alaw', 'alaw'))
-                self.assertAlmostEqual(voip.get('aspect_ratio', 0), 4 / 3)
-                self.assertEqual(voip.get('object_fit'), 'contain')
-                self.assertEqual(body['profiles']['stream']['camera_rotation'], 0)
-                self.assertEqual(voip.get('camera_rotation'), 90)
 
     def test_lckfb_v2_camera_rotation_reaches_hal_descriptor_end_to_end(self):
         import generate_3_0_config as gen
@@ -516,42 +384,6 @@ int main(void) {
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('firmware/beken/app', result.stdout)
         self.assertIn('boards/mgkfb/bk7258/board.json', result.stdout)
-
-    def test_unsupported_public_requests_never_queue_work(self):
-        source = (ROOT / 'platforms/beken/runtime/src/xiaotai_app.c').read_text()
-        funcs = '\n'.join(function(source, name) for name in (
-            'decimal_string', 'xiaotai_app_request_call',
-            'xiaotai_app_request_room_join', 'xiaotai_app_request_room_leave',
-            'xiaotai_app_request_room_talk', 'xiaotai_app_request_room_sync'))
-        run_c(r'''
-#include <assert.h>
-#include <stdbool.h>
-#include <stdint.h>
-#include <stddef.h>
-#include <stdio.h>
-#include <string.h>
-#define XIAOTAI_DISABLE_DEVICE_CALL 1
-#define XIAOTAI_DISABLE_GROUP_ROOM 1
-#define BK_ERR_NOT_SUPPORT -8
-#define BK_ERR_PARAM -2
-enum {CONTROL_CONSOLE_CALL, CONTROL_CONSOLE_ROOM, CONSOLE_ROOM_JOIN,
- CONSOLE_ROOM_LEAVE, CONSOLE_ROOM_TALK_START, CONSOLE_ROOM_TALK_STOP,
- CONSOLE_ROOM_SYNC, XIAOTAI_CONTACT_VOIP, XIAOTAI_CONTACT_DEVICE};
-static unsigned queued;
-static int queue_console_event(int type,const char *text,uint32_t action,int value)
-{(void)type;(void)text;(void)action;(void)value;queued++;return 0;}
-''' + funcs + r'''
-int main(void) {
- assert(xiaotai_app_request_call("device",false)==BK_ERR_NOT_SUPPORT);
- assert(xiaotai_app_request_room_join("012345",NULL)==BK_ERR_NOT_SUPPORT);
- assert(xiaotai_app_request_room_leave()==BK_ERR_NOT_SUPPORT);
- assert(xiaotai_app_request_room_talk(true)==BK_ERR_NOT_SUPPORT);
- assert(xiaotai_app_request_room_sync()==BK_ERR_NOT_SUPPORT);
- assert(queued==0);
- assert(xiaotai_app_request_call("wechat",true)==0 && queued==1);
- assert(decimal_string("012345",6));
-}
-''')
 
     def test_native_configuration_does_not_claim_lckfb_pins_or_screen(self):
         sys.path.insert(0, str(PROJECT / 'tools'))

@@ -220,7 +220,7 @@ Room-assignment triggers follow the [Room refresh rules (Chinese)](docs/product/
 
 ## Shared implementations and cross-board regression
 
-Before changing shared drivers or SDK patches in `platforms/beken/runtime` or `platforms/beken/src`, identify the boards that link them and affected features. This includes MGKFB and LCKFB BK7258. Patches added for one board also reach the other through shared build scripts.
+Before changing shared drivers or SDK patches in `firmware/beken/app`, `port/beken`, `hal/beken`, or `platforms/beken/tools/patches`, identify the boards that link them and affected features. This includes MGKFB and LCKFB BK7258. Patches added for one board also reach the other through shared build scripts.
 
 - Keep pins, polarity, power sequencing, and component differences in board adapters. Select feature differences explicitly through variants; do not infer them from board names in shared media code or make one board's limits global defaults.
 - Commit directory moves, interface extraction, and behavior fixes separately. Preserve parameters, formats, and lifecycles during migration; demonstrate this with existing tests and builds before changing functionality.

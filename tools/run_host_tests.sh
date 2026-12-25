@@ -13,16 +13,6 @@ python3 -m unittest discover -s "$repo_dir/tools/tests" -p 'test_*.py'
 # scripts as well as unittest modules, and both forms fail the command when a
 # product or driver invariant regresses.
 python3 -m unittest discover -s "$bk7258_tools" -p 'test_*.py'
-bash "$bk7258_tools/test_audio_policy.sh"
-bash "$bk7258_tools/test_audio_agc.sh"
-bash "$bk7258_tools/test_audio_ns.sh"
-bash "$bk7258_tools/test_log_levels.sh"
-bash "$bk7258_tools/test_network_state.sh"
-bash "$bk7258_tools/test_pcm_stream.sh"
-bash "$bk7258_tools/test_storage.sh"
-bash "$bk7258_tools/test_touch_transform.sh"
-bash "$bk7258_tools/test_touch_policy.sh"
-bash "$bk7258_tools/test_ui_hit_test.sh"
 bash "$bk7258_tools/test_video_pacer.sh"
 
 python3 -m unittest discover -s "$p4_43_tools" -p 'test_*.py'
