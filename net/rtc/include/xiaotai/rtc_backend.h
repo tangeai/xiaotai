@@ -49,7 +49,7 @@ typedef enum {
 typedef enum {
     XIAOTAI_RTC_AUDIO_PCMA_8K = 0, /* both directions */
     XIAOTAI_RTC_AUDIO_ALAW_16K = 3, /* send only, 320 bytes per 20 ms */
-    XIAOTAI_RTC_AUDIO_OPUS_16K = 4, /* receive only unless opus_16k_duplex is selected */
+    XIAOTAI_RTC_AUDIO_OPUS_16K = 4, /* send requires opus_16k_duplex and explicit uplink selection */
 } xiaotai_rtc_audio_codec_t;
 
 /* Bit of a codec in xiaotai_rtc_caps_t.video_codecs. */
@@ -190,8 +190,10 @@ typedef struct {
     /* Sends one frame. XIAOTAI_ERR_BUSY: the stack's buffer is full, try the
      * next frame (for video: the next key frame). XIAOTAI_ERR_INVALID_STATE:
      * conn is not a connection. XIAOTAI_ERR_NOT_SUPPORTED: a medium or
-     * codec the backend does not carry. Never send unsupported audio as
-     * PCMA. Invalid audio direction, key or length: XIAOTAI_ERR_INVALID_ARG. */
+     * codec the backend does not carry, including OPUS_16K without
+     * opus_16k_duplex even when the fixed downlink is supported. Never
+     * send unsupported audio as PCMA. Invalid direction for a supported
+     * codec, key or length: XIAOTAI_ERR_INVALID_ARG. */
     xiaotai_err_t (*send)(void *self, xiaotai_rtc_conn_t conn, const xiaotai_rtc_frame_t *frame,
                           const uint8_t *data, size_t size, int *detail);
     /* Optional. Hands the upcalls the stack queued (from its own threads, or

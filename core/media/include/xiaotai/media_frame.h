@@ -58,9 +58,9 @@ typedef enum {
  * infer a format from length. The decoder checks the decoded duration.
  *
  * Only when both endpoints explicitly agree before starting a generation,
- * take may deliver one 20 ms mono OPUS_16K packet per uplink frame and/or
- * submit may accept a complete variable-duration OPUS_16K packet up to
- * 120 ms on downlink. The two standard pairs above never imply this mode.
+ * UP_OPUS_16K selects one 20 ms mono FRAME_OPUS_16K packet per take,
+ * DOWN_OPUS_16K_PACKET selects one complete FRAME_OPUS_16K packet up to
+ * 120 ms per submit. The two standard pairs above never imply this mode.
  * No new frame tags, ownership rules or generation transitions. */
 
 /* Pass the nonzero generation bound at stream setup, never retag late work.
