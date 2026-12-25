@@ -322,14 +322,22 @@ def main() -> int:
             print(f"validated {len(boards)} board manifests")
             return 0
 
-        selected = boards if args.all else [find_board(boards, args.board)]
+        # An optional Linux SDK must not prevent existing firmware builds.
+        selected = (sorted(boards, key=lambda b: b.data["platform"] == "linux")
+                    if args.all else [find_board(boards, args.board)])
         if args.all and args.variant:
             raise ManifestError("--variant can only be used with --board")
         if args.release and args.dry_run:
             raise ManifestError("--release cannot be combined with --dry-run")
 
         failures: list[tuple[str, int]] = []
+        effective_release = args.release or os.environ.get("XIAOTAI_BUILD_PROFILE") == "release"
         for index, board in enumerate(selected):
+            if board.data["platform"] == "linux" and effective_release:
+                if args.all:
+                    print(f"Skipping {board.id}: Linux application builds are local only.")
+                    continue
+                raise ManifestError("Linux application builds cannot be released")
             if index:
                 print()
             variant = args.variant or board.default_variant()
@@ -337,7 +345,6 @@ def main() -> int:
             out_dir = getattr(args, "out", None)
             factory_updater = getattr(args, "factory_updater", None)
             cli_tirtc = getattr(args, "tirtc_dir", None)
-            effective_release = args.release or os.environ.get("XIAOTAI_BUILD_PROFILE") == "release"
             resolved_product = None
             if override is not None:
                 import generate_3_0_config as gen
@@ -411,6 +418,8 @@ def main() -> int:
                 if drift:
                     raise ManifestError("; ".join(drift))
                 version, _ = gen.firmware_version(root)
+            elif board.data["platform"] == "linux":
+                version = (root / "VERSION").read_text(encoding="ascii").strip()
             else:
                 version = read_board_version(root, board.id)
             label = "product-version" if board.data["platform"] == "beken" else "firmware-version"

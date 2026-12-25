@@ -146,6 +146,7 @@ static void start_order(void)
     const xiaotai_rtc_backend_t backend = s_session.config.backend;
     CHECK(xiaotai_rtc_backend_valid(&backend) && backend.ops->cancel == NULL);
     const xiaotai_rtc_caps_t *caps = backend.ops->caps(backend.self);
+    CHECK(!caps->terminal_opus_16k);
     CHECK(strcmp(caps->name, "tirtc 2.6.3") == 0 && caps->video && !caps->cancel_pending && caps->key_requests &&
           caps->video_codecs == (XIAOTAI_RTC_VIDEO_BIT(XIAOTAI_RTC_VIDEO_H264) | XIAOTAI_RTC_VIDEO_BIT(XIAOTAI_RTC_VIDEO_MJPEG)));
 
@@ -935,6 +936,139 @@ static void external_send_buffer(void)
     fake_has_external_ram = false;
 }
 
+#ifdef XIAOTAI_RTC_EXTENDED_SDK
+/* Bulk media is opt-in. Exercise actual callbacks and a JPEG over UINT16_MAX. */
+enum { BULK_SLOTS = 3 };
+static int received, closed, remote_changes, local_changes;
+static void bulk_frame(void *ctx, xiaotai_rtc_conn_t conn, const xiaotai_rtc_frame_t *frame,
+                       const uint8_t *data, size_t size)
+{
+    (void)ctx;
+    CHECK(conn == 77);
+    if (frame->media == XIAOTAI_RTC_MEDIA_VIDEO) {
+        CHECK(frame->codec == XIAOTAI_RTC_VIDEO_MJPEG && size == 70001);
+        CHECK(data[0] == 0xff && data[size - 1] == 0xd9);
+    } else {
+        CHECK(frame->media == XIAOTAI_RTC_MEDIA_AUDIO && frame->codec == XIAOTAI_RTC_AUDIO_OPUS_16K);
+        CHECK(size == 521 && data[520] == 0x73);
+    }
+    ++received;
+}
+static unsigned boundaries;
+static void bulk_command(void *ctx, xiaotai_rtc_conn_t conn, uint32_t word, const uint8_t *data, size_t size)
+{
+    (void)ctx;
+    CHECK(conn == 77 && word == 0x2100 && size == 1);
+    CHECK(received == data[0]);
+    ++boundaries;
+}
+static void bulk_closed(void *ctx, xiaotai_rtc_conn_t conn)
+{
+    (void)ctx;
+    CHECK(conn == 77);
+    ++closed;
+}
+static void bulk_subscription(void *ctx, xiaotai_rtc_conn_t conn, xiaotai_rtc_media_t media, uint8_t id,
+                              bool remote, bool on)
+{
+    (void)ctx;
+    CHECK(conn == 77 && media == XIAOTAI_RTC_MEDIA_VIDEO && id == 11);
+    if (remote) {
+        CHECK(on);
+        ++remote_changes;
+    } else {
+        CHECK(on == (local_changes == 0));
+        ++local_changes;
+    }
+}
+static void full_duplex_media(void)
+{
+    fake_tirtc_reset();
+    static uint8_t jpeg[70001];
+    jpeg[0] = 0xff;
+    jpeg[70000] = 0xd9;
+    uint8_t opus[521] = {0};
+    opus[520] = 0x73;
+    static uint8_t pool[BULK_SLOTS * sizeof jpeg];
+    const xiaotai_rtc_tirtc_config_t cfg = {.opus_16k = true, .video_pool = {pool, BULK_SLOTS, sizeof jpeg}};
+    const xiaotai_rtc_backend_t b = xiaotai_rtc_tirtc(&cfg);
+    CHECK(b.ops->caps(b.self)->terminal_opus_16k && !b.ops->caps(b.self)->alaw_16k_up_opus_16k_down);
+    const xiaotai_rtc_upcalls_t up = {.on_frame = bulk_frame, .on_closed = bulk_closed,
+                                        .on_subscription = bulk_subscription, .on_command = bulk_command};
+    int detail = 0;
+    CHECK(b.ops->start(b.self, &options, &up, &detail) == XIAOTAI_OK);
+    const xiaotai_rtc_frame_t audio = {.stream = 1, .media = XIAOTAI_RTC_MEDIA_AUDIO, .codec = XIAOTAI_RTC_AUDIO_OPUS_16K};
+    CHECK(b.ops->send(b.self, 77, &audio, opus, sizeof opus, &detail) == XIAOTAI_OK);
+    CHECK(fake_tirtc.sent.media == TIRTC_AUDIO_OPUS && fake_tirtc.sent.flags == TIRTC_AUDIOSAMPLE_16K16B1C);
+    CHECK(fake_tirtc.max_send_buffer_calls == 1U && fake_tirtc.max_send_buffer == 1024U * 1024U);
+    CHECK(strstr(fake_tirtc.log, "opt:links opt:sendbuf init") != NULL);
+    const xiaotai_rtc_frame_t video = {.media = XIAOTAI_RTC_MEDIA_VIDEO, .stream = 11, .key = true,
+                                       .timestamp_ms = 40, .codec = XIAOTAI_RTC_VIDEO_MJPEG};
+    queued_bytes = 896U * 1024U - sizeof jpeg;
+    CHECK(b.ops->send(b.self, 77, &video, jpeg, sizeof jpeg, &detail) == XIAOTAI_OK);
+    ++queued_bytes;
+    CHECK(b.ops->send(b.self, 77, &video, jpeg, sizeof jpeg, &detail) == XIAOTAI_ERR_BUSY);
+    queued_bytes = 0;
+    CHECK(b.ops->reject_service && b.ops->reject_service(b.self, "{}", "private", 1, &detail) == XIAOTAI_OK);
+    CHECK(b.ops->reject_service(b.self, "{}", "", 1, &detail) == XIAOTAI_ERR_INVALID_ARG);
+    fake_tirtc.service_result = 403;
+    CHECK(b.ops->reject_service(b.self, "{}", "private", 1, &detail) == XIAOTAI_FAIL);
+    CHECK(b.ops->subscribe_video(b.self, 77, 11, true, &detail) == XIAOTAI_OK);
+    CHECK(b.ops->subscribe_video(b.self, 77, 11, false, &detail) == XIAOTAI_OK);
+    CHECK(fake_tirtc.cbs->on_subscribe_video(CONN(77), 11) == 0);
+    TIRTCFRAMEINFO fi = {.stream_id = 11, .media = TIRTC_VIDEO_JPEG, .length = sizeof jpeg};
+    xiaotai_rtc_tirtc_stats_t before, after;
+    xiaotai_rtc_tirtc_stats(&before);
+    for (int i = 0; i < 12; ++i) fake_tirtc.cbs->on_video(CONN(77), &fi, jpeg);
+    ++fi.length;
+    fake_tirtc.cbs->on_video(CONN(77), &fi, jpeg);
+    jpeg[0] = 0; /* the borrow ended at the callback boundary */
+    fi = (TIRTCFRAMEINFO){.stream_id = 1, .media = TIRTC_AUDIO_OPUS, .length = sizeof opus,
+                          .flags = TIRTC_AUDIOSAMPLE_16K16B1C};
+    /* A boundary belongs between the frames that preceded and followed
+     * its callback, even if the owner polls only after a whole burst. */
+    uint8_t expected = BULK_SLOTS;
+    fake_tirtc.cbs->on_command(CONN(77), 0x2100, &expected, 1);
+    enum { BURST = 10 };
+    for (int i = 0; i < BURST; ++i) {
+        fake_tirtc.cbs->on_audio(CONN(77), &fi, opus);
+        if (i == 3) {
+            expected += 4;
+            fake_tirtc.cbs->on_command(CONN(77), 0x2100, &expected, 1);
+        }
+    }
+    opus[520] = 0;
+    fake_tirtc.cbs->on_disconnected(CONN(77));
+    CHECK(!received && !closed && !remote_changes && local_changes == 2);
+    (void)xiaotai_rtc_tirtc_poll();
+    xiaotai_rtc_tirtc_stats(&after);
+    CHECK(boundaries == 2 && received == BULK_SLOTS + BURST && closed == 1 && remote_changes == 1 && local_changes == 2);
+    CHECK(after.dropped - before.dropped == 13 - BULK_SLOTS);
+
+    /* Refill the frame pool, then fill the control ring. A stopped latch
+     * must survive saturation, close admission and retire all borrowed frames. */
+    jpeg[0] = 0xff;
+    fi = (TIRTCFRAMEINFO){.stream_id = 11, .media = TIRTC_VIDEO_JPEG, .length = sizeof jpeg};
+    for (unsigned i = 0; i < BULK_SLOTS; ++i) fake_tirtc.cbs->on_video(CONN(77), &fi, jpeg);
+    for (unsigned i = BULK_SLOTS; i < XIAOTAI_RTC_TIRTC_QUEUE; ++i)
+        fake_tirtc.cbs->on_request_key_frame(CONN(77), 11);
+    CHECK(b.ops->stop(b.self, &detail) == XIAOTAI_OK);
+    fake_tirtc.cbs->on_event(TIRTC_EVENT_SYS_STOPPED, NULL, 0);
+    CHECK(b.ops->poll(b.self) == XIAOTAI_RTC_TIRTC_QUEUE + 1U);
+    CHECK(received == 2 * BULK_SLOTS + BURST);
+    CHECK(fake_tirtc.cbs->on_subscribe_video(CONN(77), 11) == TIRTC_E_BUSY);
+    CHECK(b.ops->reject_service(b.self, "{}", "private", 1, &detail) == XIAOTAI_ERR_INVALID_STATE);
+    fake_tirtc.cbs->on_video(CONN(77), &fi, jpeg);
+    CHECK(!b.ops->poll(b.self));
+    b.ops->uninit(b.self);
+    CHECK(fake_tirtc.uninits == 1);
+    /* The next session must not replay a late callback. */
+    fresh(NULL);
+    started();
+    stopped();
+}
+#endif
+
 int main(void)
 {
     error_codes();
@@ -952,6 +1086,9 @@ int main(void)
     late_stop_at_release();
 #ifdef TIRTC_TEST_WRAP
     stop_while_reserved();
+#endif
+#ifdef XIAOTAI_RTC_EXTENDED_SDK
+    full_duplex_media();
 #endif
 #if defined(XIAOTAI_TIRTC_HAS_JITTER) && (XIAOTAI_TIRTC_HAS_JITTER == 0)
     printf("net_rtc_tirtc (XIAOTAI_TIRTC_HAS_JITTER=0): all checks passed\n");

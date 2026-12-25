@@ -53,3 +53,22 @@ Voicute 本地参考源码提交：`61e76c5a12ac33da0def7bceba2e07228ad03e63`。
 
 用 `python3 tools/tirtc_sources.py check` 在离线环境下核对清单规则、仓库二进制策略与 BK7258 迁移目录的全部文件 SHA-256 及 `build-info.env`。
 用 `python3 tools/tirtc_sources.py locate bk7258-avdk3.1.1.10-mini --json` 或 `python3 tools/tirtc_sources.py verify bk7258-avdk3.1.1.10-mini platforms/beken/third_party/tirtc` 单独查询或核验该条目。ESP-IDF 选包与 `fetch` 下载流程不会选中此条目。
+
+## RV1106 用户态应用
+
+来源基线为 本仓库 Linux 参考实现（提交 `42a5a17dd530a006abae517dabee5986099d7389`）。本次将业务、界面、网络、媒体和系统适配按 3.0 分离，保留 [原声明和来源说明](port/linux/rv1106/THIRD_PARTY_NOTICES.md)。下表的 SHA-256 是下载归档或指定文件的摘要，构建时对每个外部输入按相应清单核验。第三方权利仍由各自权利人保留。
+
+| 输入与版本 | 许可和来源 | SHA-256 或逐项校验表 |
+| --- | --- | --- |
+| 面板、表情、生成字体 | [参考 UI 与字体声明](app/status_panel/companion/third_party/ui-notices.md)，MIT、OFL-1.1 | [表情及原始资源](app/status_panel/companion/third_party/xiaotai-face-source.json)，[字体目录](app/status_panel/companion/assets/) |
+| LVGL v8.3.11 | [上游 74d0a816](https://github.com/lvgl/lvgl/tree/74d0a816a440eea53e030c4f1af842a94f7ce3d3)，MIT，内嵌字体另计 | [构建源清单](port/linux/rv1106/third_party/lvgl-sources.json) 的 SHA-256 为 `7a7557ba9aa2d2b4b5c9e707e09f3f279e3c0af7306209e01cb951bb500417de` |
+| Voicute 滤波器 | [上游 8002ba9a](https://github.com/voicute/onnx-wakeword/tree/8002ba9a14d80c0f71447920d3f1c8ee986b1432)，MIT | [来源与逐文件摘要](core/media/sense/third_party/voicute-kws/provenance.json) |
+| 可选唤醒模型 | 项目自有 v9.3 Voice R2 或另行授权的外部 v9.3 资源 | [模型与分类头逐对摘要和输出量化](port/linux/rv1106/tools/wake_profiles.json) |
+| TiRTC 2.3.0 standard | [官方登记](net/rtc/sources.json)，原厂条款，rockchip-rv1103 Linux ARMv7 | `d1aa7e99abe66c3826e177ceb8f478afa1d77c964874e7d772f4d2d27098a62b` |
+| 幸狐 Linux SDK | [上游 824b817f](https://github.com/LuckfoxTECH/luckfox-pico/tree/824b817f889c2cbff1d48fcdb18ab494a68f69d1)，各组件原厂条款 | [固件基线](port/linux/rv1106/third_party/firmware-baseline.json) 与应用包的逐文件摘要 |
+| libopus 1.3.1 | [Xiph](https://downloads.xiph.org/releases/opus/opus-1.3.1.tar.gz)，BSD-3-Clause | `65b58e1e25b2a114157014736a3d9dfeaad8d41be1c8179866f144a2fb44ff9d` |
+| libjpeg-turbo 3.2.1 | [上游发行版](https://github.com/libjpeg-turbo/libjpeg-turbo/releases/tag/3.2.1)，按所用组件保留 IJG、BSD-3-Clause 和 Zlib 声明 | `c27ad72a68da151177929aa969ae773a2da5ac2af9ce946079314fdac8cece7f` |
+| libmosquitto 2.0.18 | [Eclipse Mosquitto](https://mosquitto.org/files/source/mosquitto-2.0.18.tar.gz)，EPL-2.0 或 EDL-1.0（BSD-3-Clause），见原厂双许可声明 | `d665fe7d0032881b1371a47f34169ee4edab67903b2cd2b4c083822823f4448a` |
+| CA 信任库，2026-10-20 版 | [curl 信任库](https://curl.se/ca/)，MPL-2.0，[来源记录](port/linux/rv1106/config/trust/provenance.json) | `796f1389bfea13c0ed78f663b765baaff54a508e5483786bd6ece73c5e3e3cbe` |
+
+本次只用于本地构建验证。CA 证书集的 MPL-2.0 许可和应用包内的原厂动态库需要在合入或分发前按[项目许可流程](docs/licensing.md)确认。可选推理运行库及输入另见[版本登记](port/linux/rv1106/third_party/kws-runtime-sources.txt)。设备端运行库、模型及 SDK 的使用与再分发范围分别核对。这里没有代替维护者作出审批。

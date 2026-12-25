@@ -36,7 +36,12 @@ RAM_LIMITS = {"esp32c6": 512 * 1024}
 
 ID_PATTERN = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 PROFILE_MODEL_PATTERN = re.compile(r"[!-~](?:[ -~]*[!-~])?")
+LINUX_APP = "firmware/linux"
+LINUX_SDK_BY_TARGET = {
+    "rv1106": {"name": "luckfox-pico-buildroot", "version": "824b817f889c2cbff1d48fcdb18ab494a68f69d1"},
+}
 PLATFORM_TARGETS = {
+    "linux": set(LINUX_SDK_BY_TARGET),
     "esp-idf": {"esp32c3", "esp32c6", "esp32s3", "esp32p4", "esp32s31"},
     "beken": {"bk7258", "bk7259"},
 }
@@ -302,7 +307,9 @@ def select_variant(data: dict[str, Any], variant: str | None = None) -> dict[str
 def _validate_project(root: Path, path: Path, data: dict[str, Any]) -> None:
     """Bind native projects to their owners even when validating a single manifest."""
     project = data["project_dir"]
-    expected = f"firmware/{data['platform']}/app"
+    # Embedded Linux has one shared CMake project at the platform root.
+    # Its existing desktop sample is never a physical board target.
+    expected = LINUX_APP if data["platform"] == "linux" else f"firmware/{data['platform']}/app"
     if data["schema_version"] == 2 and project == expected:
         return
     manifest = path.resolve()
@@ -475,7 +482,22 @@ def validate_manifest(
     resources = _require_type(data, "resources", dict)
     base = {"flash_bytes", "psram_bytes"}
     optional = {"ram_bytes", "reserved_bytes", "octal_memory"} if version == 2 else set()
-    if not base <= resources.keys() <= base | optional:
+    if platform == "linux":
+        if version != 2 or data["project_dir"] != LINUX_APP or sdk != LINUX_SDK_BY_TARGET.get(target):
+            raise ManifestError("embedded Linux requires the shared project, schema 2 and the pinned SDK")
+        if data.get("status") not in STATUSES:
+            raise ManifestError("embedded Linux requires an explicit release status")
+        if set(resources) != {"flash_bytes", "psram_bytes", "ddr_bytes", "emmc_bytes"}:
+            raise ManifestError("embedded Linux requires separate DDR and eMMC resource facts")
+        if resources["flash_bytes"] is not None or resources["psram_bytes"] is not None:
+            raise ManifestError("do not substitute eMMC/DDR for flash/PSRAM")
+        for key in ("ddr_bytes", "emmc_bytes"):
+            value = resources[key]
+            if value is not None and (type(value) is not int or value < 1):
+                raise ManifestError(f"resources.{key} must be a positive integer or null")
+    elif data["project_dir"] == LINUX_APP:
+        raise ManifestError("the shared Linux project requires a registered Linux platform")
+    elif not base <= resources.keys() <= base | optional:
         raise ManifestError("resources requires flash_bytes and psram_bytes")
     if type(resources.get("octal_memory", False)) is not bool:
         raise ManifestError("resources.octal_memory must be boolean")
@@ -570,6 +592,8 @@ def validate_manifest(
         default_count += int(variant["default"])
     if (managed or "wiring" in data) and variants != [{"name": "default", "default": True}]:
         raise ManifestError("wiring requires a single default variant")
+    if platform == "linux":
+        _require_linux_variant(data)
     if len(variant_names) != len(set(variant_names)):
         raise ManifestError("variant names must be unique")
     if default_count != 1:
@@ -638,7 +662,7 @@ def load_boards(root: Path) -> list[Board]:
                 f"{board.manifest_path.relative_to(root)}"
             )
         seen[board.id] = board.manifest_path
-        if board.project_dir not in (GENERIC_APP, BEKEN_APP) and board.project_dir in projects:
+        if board.project_dir not in (GENERIC_APP, BEKEN_APP, LINUX_APP) and board.project_dir in projects:
             errors.append(
                 f"project_dir {board.project_dir} is registered by multiple boards; "
                 "use a platform-project manifest only after it selects one board adapter"
@@ -654,6 +678,13 @@ def find_board(boards: Iterable[Board], board_id: str) -> Board:
     if not matches:
         raise ManifestError(f"unknown board id: {board_id}")
     return matches[0]
+
+
+def _require_linux_variant(data: dict[str, Any]) -> None:
+    # The integrated builder consumes top-level peripherals. Never silently
+    # ignore an alternate hardware description or an override in a variant.
+    if data["variants"] != [{"name": "default", "default": True}]:
+        raise ManifestError("embedded Linux currently supports only the default hardware variant")
 
 
 def beken_build_dir(root: Path, board: Board, variant: str, product: Path = Path(COMPANION)) -> Path:
@@ -689,6 +720,10 @@ def build_command(
         raise ManifestError("migration.legacy_storage is not read by the firmware yet: "
                             "a build would hide the binding of every upgraded device")
     project_dir = board.project_path(root)
+    if board.data["platform"] == "linux":
+        _require_linux_variant(board.data)
+        return [sys.executable, "tools/build_linux.py", "--board", str(board.manifest_path.resolve()),
+                "--product", "products/companion/product.json"], root
     if board.project_dir == GENERIC_APP:
         selected_product = product or Path(COMPANION)
         command = [

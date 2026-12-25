@@ -442,3 +442,7 @@ xiaotai_api_grant_t xiaotai_api_grant_parse(const char *type, const char *json, 
     wipe(key, sizeof key);
     return kind;
 }
+
+/* All firmware source lists already compile api.c. Keep the call encoder
+ * here so standalone SDK assemblies and the async transport link it once. */
+#include "api_call.inc"

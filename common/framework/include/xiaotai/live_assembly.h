@@ -29,6 +29,8 @@ extern "C" {
  * L5 explicitly maps board input edges onto these bits so L1 depends only on
  * xiaotai/live_assembly.h and never includes hal.h. Covers all 7 standard
  * software-readable user keys (main, vol_up, vol_down, ptt, call, aux1, aux2). */
+/* Optional hint for a buffered input source. Does not represent a key. */
+#define XIAOTAI_LIVE_INPUT_MORE           (1U << 31)
 #define XIAOTAI_LIVE_KEY_PRESSED           (1U << 5)
 #define XIAOTAI_LIVE_KEY_RELEASED          (1U << 6)
 #define XIAOTAI_LIVE_KEY_VOL_UP_PRESSED    (1U << 7)
@@ -232,6 +234,20 @@ xiaotai_err_t xiaotai_live_ui_app(xiaotai_application_t *out);
  * xiaotai_framework_start(). Returns XIAOTAI_ERR_INVALID_ARG on NULL out;
  * errors leave *out untouched. */
 xiaotai_err_t xiaotai_live_console_app(xiaotai_application_t *out);
+
+/* Optional main-task renderer. The glue owns surface lifetime and brightness.
+ * Input still uses the live display poll callback. An RGB565 presenter is
+ * not required for a native surface. No handles cross into the UI. */
+struct xiaotai_ui_surface;
+int xiaotai_live_surface_open(struct xiaotai_ui_surface *out);
+void xiaotai_live_surface_close(void);
+int xiaotai_live_device_recover(void);
+int xiaotai_live_render_owner(void);
+uint64_t xiaotai_live_millis(void);
+int app_ui_start(const struct xiaotai_ui_surface *surface, const xiaotai_live_display_t *input);
+unsigned app_ui_tick(void);
+void app_ui_stop(void);
+int xt_console_request(const char *command, long pid, char *reply, size_t capacity);
 
 #ifdef __cplusplus
 }

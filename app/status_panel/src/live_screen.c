@@ -2,6 +2,7 @@
 /* Layer-1 live status screen: pure state layout, RGB565 strip rendering, and
  * touch/key input mapping consuming ONLY common/framework/include/xiaotai/ui_contract.h. */
 #include "live_screen.h"
+#include "live_actions.h"
 
 #include <inttypes.h>
 #include <stdatomic.h>
@@ -945,19 +946,6 @@ static uint16_t shown_action(const xiaotai_live_screen_t *s, uint16_t x, uint16_
     return BTN_NONE;
 }
 
-static xiaotai_err_t post_action(uint8_t action, uint64_t generation, uint16_t value, uint8_t muted)
-{
-    const xiaotai_ui_request_t req = {
-        .version = XIAOTAI_UI_CONTRACT_VERSION,
-        .size = sizeof req,
-        .action = (uint8_t)action,
-        .muted = muted,
-        .value = value,
-        .generation = generation,
-    };
-    return xiaotai_ui_post(&req);
-}
-
 static xiaotai_err_t release_room_mic_for_leave(xiaotai_live_screen_t *screen, const xiaotai_ui_snapshot_t *snap);
 static xiaotai_err_t release_room_mic_for_leave_fresh(xiaotai_live_screen_t *screen);
 static void suppress_combo_rescue_on_page_switch(void);
@@ -1152,7 +1140,7 @@ static xiaotai_err_t adjust_volume(const xiaotai_ui_snapshot_t *snap, bool up, b
     if (next < 0) next = 0;
     if (next > 100) next = 100;
     if (snap->muted || next == snap->volume_percent) return XIAOTAI_OK;
-    xiaotai_err_t err = post_action(XIAOTAI_UI_SET_OUTPUT, 0, (uint16_t)next, snap->muted);
+    xiaotai_err_t err = live_post_action(XIAOTAI_UI_SET_OUTPUT, 0, (uint16_t)next, snap->muted);
     if (acted && err == XIAOTAI_OK) *acted = true;
     return err;
 }
@@ -1179,7 +1167,7 @@ xiaotai_err_t xiaotai_live_screen_touch(xiaotai_live_screen_t *screen, uint16_t 
                 return release_room_mic_for_leave_fresh(screen);
             }
             if (next_page == 2U && snap->room.state == XIAOTAI_UI_SESSION_IDLE)
-                return post_action(XIAOTAI_UI_ROOM_SYNC, 0, 0, 0);
+                return live_post_action(XIAOTAI_UI_ROOM_SYNC, 0, 0, 0);
         }
         return XIAOTAI_OK;
     }
@@ -1194,31 +1182,31 @@ xiaotai_err_t xiaotai_live_screen_touch(xiaotai_live_screen_t *screen, uint16_t 
         if (prev_page == 2U) {
             (void)release_room_mic_for_leave_fresh(screen);
         }
-        return post_action(XIAOTAI_UI_ANSWER, snap->call.generation, 0U, 0U);
+        return live_post_action(XIAOTAI_UI_ANSWER, snap->call.generation, 0U, 0U);
     }
     case BTN_OVERLAY_NO:
-        return post_action(XIAOTAI_UI_REJECT, snap->call.generation, 0U, 0U);
+        return live_post_action(XIAOTAI_UI_REJECT, snap->call.generation, 0U, 0U);
     case BTN_WECHAT_AUDIO:
     case BTN_WECHAT_VIDEO: {
         const uint8_t dial = action == BTN_WECHAT_AUDIO ? XIAOTAI_UI_WECHAT_AUDIO_DIAL : XIAOTAI_UI_WECHAT_VIDEO_DIAL;
-        const xiaotai_err_t err = post_action(dial, snap->contacts_generation, 0, 0);
+        const xiaotai_err_t err = live_post_action(dial, snap->contacts_generation, 0, 0);
         screen->dial_failed = err != XIAOTAI_OK;
         return err;
     }
     case BTN_AI_START:
-        return post_action(XIAOTAI_UI_AI_START, 0U, 0U, 0U);
+        return live_post_action(XIAOTAI_UI_AI_START, 0U, 0U, 0U);
     case BTN_AI_SUBMIT:
-        return post_action(XIAOTAI_UI_AI_SUBMIT, snap->ai.generation, 0U, 0U);
+        return live_post_action(XIAOTAI_UI_AI_SUBMIT, snap->ai.generation, 0U, 0U);
     case BTN_AI_STOP:
-        return post_action(XIAOTAI_UI_AI_STOP, snap->ai.generation, 0U, 0U);
+        return live_post_action(XIAOTAI_UI_AI_STOP, snap->ai.generation, 0U, 0U);
     case BTN_HANGUP:
-        return post_action(XIAOTAI_UI_HANGUP, snap->call.generation, 0U, 0U);
+        return live_post_action(XIAOTAI_UI_HANGUP, snap->call.generation, 0U, 0U);
     case BTN_ROOM_JOIN:
-        return post_action(XIAOTAI_UI_ROOM_JOIN, 0U, 0U, 0U);
+        return live_post_action(XIAOTAI_UI_ROOM_JOIN, 0U, 0U, 0U);
     case BTN_ROOM_TALK: {
         const bool closing = snap->ptt != 0U;
         const xiaotai_err_t err =
-            post_action(closing ? XIAOTAI_UI_ROOM_LISTEN : XIAOTAI_UI_ROOM_TALK, snap->room.generation, 0U, 0U);
+            live_post_action(closing ? XIAOTAI_UI_ROOM_LISTEN : XIAOTAI_UI_ROOM_TALK, snap->room.generation, 0U, 0U);
         if (err == XIAOTAI_OK) {
             screen->room_mic_latched = !closing;
             screen->room_mic_saw_ptt = false;
@@ -1228,17 +1216,17 @@ xiaotai_err_t xiaotai_live_screen_touch(xiaotai_live_screen_t *screen, uint16_t 
     }
     case BTN_ROOM_LEAVE:
         (void)release_room_mic_for_leave_fresh(screen);
-        return post_action(XIAOTAI_UI_ROOM_LEAVE, snap->room.generation, 0U, 0U);
+        return live_post_action(XIAOTAI_UI_ROOM_LEAVE, snap->room.generation, 0U, 0U);
     case BTN_VOL_DOWN:
     case BTN_VOL_UP:
         return adjust_volume(snap, action == BTN_VOL_UP, NULL);
     case BTN_MUTE:
-        return post_action(XIAOTAI_UI_SET_OUTPUT, 0U, snap->volume_percent, snap->muted ? 0U : 1U);
+        return live_post_action(XIAOTAI_UI_SET_OUTPUT, 0U, snap->volume_percent, snap->muted ? 0U : 1U);
     case BTN_VIEW:
         if (snap->view.state != XIAOTAI_UI_SESSION_IDLE) {
-            return post_action(XIAOTAI_UI_VIEW_CLOSE, snap->view.generation, 0U, 0U);
+            return live_post_action(XIAOTAI_UI_VIEW_CLOSE, snap->view.generation, 0U, 0U);
         }
-        return post_action(XIAOTAI_UI_VIEW_OPEN, 0U, 0U, 0U);
+        return live_post_action(XIAOTAI_UI_VIEW_OPEN, 0U, 0U, 0U);
     case BTN_MORE: {
         const uint16_t next = (uint16_t)(screen->contacts_from + CONTACTS_SHOWN);
         if (next < snap->device_count) {
@@ -1250,11 +1238,11 @@ xiaotai_err_t xiaotai_live_screen_touch(xiaotai_live_screen_t *screen, uint16_t 
         return XIAOTAI_OK;
     }
     case BTN_BIND_CONFIRM:
-        return post_action(XIAOTAI_UI_BIND_CONFIRM, snap->binding.generation, 0U, 0U);
+        return live_post_action(XIAOTAI_UI_BIND_CONFIRM, snap->binding.generation, 0U, 0U);
     case BTN_BIND_CANCEL:
-        return post_action(XIAOTAI_UI_BIND_CANCEL, snap->binding.generation, 0U, 0U);
+        return live_post_action(XIAOTAI_UI_BIND_CANCEL, snap->binding.generation, 0U, 0U);
     case BTN_BIND_RETRY:
-        return post_action(XIAOTAI_UI_BIND_RETRY, snap->binding.generation, 0U, 0U);
+        return live_post_action(XIAOTAI_UI_BIND_RETRY, snap->binding.generation, 0U, 0U);
     default:
         if (action >= BTN_CALL0 && action <= BTN_CALL2) {
             const uint16_t idx = (uint16_t)(screen->contacts_from + (action - BTN_CALL0));
@@ -1265,7 +1253,7 @@ xiaotai_err_t xiaotai_live_screen_touch(xiaotai_live_screen_t *screen, uint16_t 
                 if (err) return err;
                 dial = video.duplex_mask ? XIAOTAI_UI_DEVICE_VIDEO_SENDRECV : XIAOTAI_UI_DEVICE_VIDEO_SENDONLY;
             }
-            return post_action(dial, snap->contacts_generation, idx, 0U);
+            return live_post_action(dial, snap->contacts_generation, idx, 0U);
         }
         return XIAOTAI_ERR_NOT_FOUND;
     }
@@ -1279,16 +1267,16 @@ xiaotai_err_t xiaotai_live_screen_key(xiaotai_live_screen_t *screen)
     if (err != XIAOTAI_OK) return err;
     if (!snap.resident) return XIAOTAI_ERR_NOT_SUPPORTED;
     if (snap.call.ringing != 0U) {
-        return post_action(call_answerable(&snap.call) ? XIAOTAI_UI_ANSWER : XIAOTAI_UI_HANGUP, snap.call.generation,
+        return live_post_action(call_answerable(&snap.call) ? XIAOTAI_UI_ANSWER : XIAOTAI_UI_HANGUP, snap.call.generation,
                            0U, 0U);
     }
     if (snap.ai.state == XIAOTAI_UI_SESSION_ACTIVE) {
-        return post_action(XIAOTAI_UI_AI_SUBMIT, snap.ai.generation, 0U, 0U);
+        return live_post_action(XIAOTAI_UI_AI_SUBMIT, snap.ai.generation, 0U, 0U);
     }
     if (snap.ai.state != XIAOTAI_UI_SESSION_IDLE) {
-        return post_action(XIAOTAI_UI_AI_STOP, snap.ai.generation, 0U, 0U);
+        return live_post_action(XIAOTAI_UI_AI_STOP, snap.ai.generation, 0U, 0U);
     }
-    return post_action(XIAOTAI_UI_AI_START, 0U, 0U, 0U);
+    return live_post_action(XIAOTAI_UI_AI_START, 0U, 0U, 0U);
 }
 
 void xiaotai_live_screen_invalidate(xiaotai_live_screen_t *screen)
@@ -1382,7 +1370,7 @@ static void clear_pending_release(void)
 static xiaotai_err_t post_room_listen_with_retry(uint64_t room_gen, bool *acted)
 {
     if (room_gen == 0U) return XIAOTAI_OK;
-    const xiaotai_err_t perr = post_action(XIAOTAI_UI_ROOM_LISTEN, room_gen, 0U, 0U);
+    const xiaotai_err_t perr = live_post_action(XIAOTAI_UI_ROOM_LISTEN, room_gen, 0U, 0U);
     if (perr == XIAOTAI_OK) {
         clear_pending_release();
         if (acted) *acted = true;
@@ -1573,7 +1561,7 @@ static xiaotai_err_t press_incoming_call(const xiaotai_ui_call_t *call, bool *ac
         return XIAOTAI_OK;
     }
     if (acted) *acted = true;
-    const xiaotai_err_t err = post_action(answer ? XIAOTAI_UI_ANSWER : XIAOTAI_UI_HANGUP, call->generation, 0U, 0U);
+    const xiaotai_err_t err = live_post_action(answer ? XIAOTAI_UI_ANSWER : XIAOTAI_UI_HANGUP, call->generation, 0U, 0U);
     if (answer && err == XIAOTAI_OK) {
         s_ui_answered_gen = call->generation;
         s_ui_answered_ms = now_ms;
@@ -1625,7 +1613,7 @@ static xiaotai_err_t dispatch_main_key(const xiaotai_live_screen_t *screen, uint
         /* Never clear pending_release solely from transient snap.ptt == 0:
          * an earlier LISTEN1 + queued TALK2 in FIFO can momentarily show ptt==0
          * before TALK2 dequeues. Deliver one ROOM_LISTEN into FIFO to close. */
-        const xiaotai_err_t perr = post_action(XIAOTAI_UI_ROOM_LISTEN, snap.room.generation, 0U, 0U);
+        const xiaotai_err_t perr = live_post_action(XIAOTAI_UI_ROOM_LISTEN, snap.room.generation, 0U, 0U);
         if (perr == XIAOTAI_OK) {
             clear_pending_release();
             if (acted) *acted = true;
@@ -1639,7 +1627,7 @@ static xiaotai_err_t dispatch_main_key(const xiaotai_live_screen_t *screen, uint
     }
 
     if (snap.room.state == XIAOTAI_UI_SESSION_ACTIVE && pressed) {
-        const xiaotai_err_t perr = post_action(XIAOTAI_UI_ROOM_TALK, snap.room.generation, 0U, 0U);
+        const xiaotai_err_t perr = live_post_action(XIAOTAI_UI_ROOM_TALK, snap.room.generation, 0U, 0U);
         if (perr == XIAOTAI_OK && acted) *acted = true;
         return perr;
     }
@@ -1647,22 +1635,22 @@ static xiaotai_err_t dispatch_main_key(const xiaotai_live_screen_t *screen, uint
 
     if (snap.binding.state == XIAOTAI_UI_BIND_PENDING_CONFIRM) {
         if (acted) *acted = true;
-        return post_action(XIAOTAI_UI_BIND_CONFIRM, snap.binding.generation, 0U, 0U);
+        return live_post_action(XIAOTAI_UI_BIND_CONFIRM, snap.binding.generation, 0U, 0U);
     }
     if (snap.call.ringing != 0U) return press_incoming_call(&snap.call, acted);
     if (screen && screen->config.dual_eyes && snap.call.state != XIAOTAI_UI_CALL_IDLE) {
         if (acted) *acted = true;
-        return post_action(XIAOTAI_UI_HANGUP, snap.call.generation, 0U, 0U);
+        return live_post_action(XIAOTAI_UI_HANGUP, snap.call.generation, 0U, 0U);
     }
     if (!snap.resident) return XIAOTAI_ERR_NOT_SUPPORTED;
     if (acted) *acted = true;
     if (snap.ai.state == XIAOTAI_UI_SESSION_ACTIVE) {
-        return post_action(XIAOTAI_UI_AI_SUBMIT, snap.ai.generation, 0U, 0U);
+        return live_post_action(XIAOTAI_UI_AI_SUBMIT, snap.ai.generation, 0U, 0U);
     }
     if (snap.ai.state != XIAOTAI_UI_SESSION_IDLE) {
-        return post_action(XIAOTAI_UI_AI_STOP, snap.ai.generation, 0U, 0U);
+        return live_post_action(XIAOTAI_UI_AI_STOP, snap.ai.generation, 0U, 0U);
     }
-    return post_action(XIAOTAI_UI_AI_START, 0U, 0U, 0U);
+    return live_post_action(XIAOTAI_UI_AI_START, 0U, 0U, 0U);
 }
 
 static xiaotai_key_ctx_t snapshot_key_ctx(const xiaotai_ui_snapshot_t *snap)
@@ -1680,7 +1668,7 @@ static xiaotai_key_ctx_t snapshot_key_ctx(const xiaotai_ui_snapshot_t *snap)
 
 static xiaotai_err_t post_with_acted(uint8_t action, uint64_t generation, uint16_t value, uint8_t muted, bool *acted)
 {
-    const xiaotai_err_t err = post_action(action, generation, value, muted);
+    const xiaotai_err_t err = live_post_action(action, generation, value, muted);
     if (err == XIAOTAI_OK && acted) *acted = true;
     return err;
 }

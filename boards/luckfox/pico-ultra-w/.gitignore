@@ -1,0 +1,11 @@
+# Local installation files and system images stay outside the hardware description.
+*.zip
+*.tar
+*.tar.gz
+*.tgz
+*.img
+*.so
+*.so.*
+*.a
+*.exe
+*.dll

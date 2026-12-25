@@ -113,11 +113,16 @@ void xiaotai_delay_ms(uint32_t ms)
 
 bool xiaotai_in_isr(void) { return false; }
 
-/* Absolute CLOCK_MONOTONIC deadline for condition waits. */
+/* Timed waits must use the same clock as cond_init. Darwin implements
+ * absolute waits on CLOCK_REALTIME and has no pthread_condattr_setclock. */
 static struct timespec deadline(uint32_t ms)
 {
     struct timespec at;
+#if defined(__APPLE__)
+    clock_gettime(CLOCK_REALTIME, &at);
+#else
     clock_gettime(CLOCK_MONOTONIC, &at);
+#endif
     at.tv_sec += ms / 1000;
     at.tv_nsec += (long)(ms % 1000) * 1000000L;
     if (at.tv_nsec >= 1000000000L) {
@@ -129,11 +134,15 @@ static struct timespec deadline(uint32_t ms)
 
 static void cond_init(pthread_cond_t *cond)
 {
+#if defined(__APPLE__)
+    pthread_cond_init(cond, NULL);
+#else
     pthread_condattr_t attr;
     pthread_condattr_init(&attr);
     pthread_condattr_setclock(&attr, CLOCK_MONOTONIC);
     pthread_cond_init(cond, &attr);
     pthread_condattr_destroy(&attr);
+#endif
 }
 
 /* Wait until ready() holds or the timeout passes; mutex held on entry and exit. */

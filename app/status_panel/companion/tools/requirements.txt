@@ -1,0 +1,4 @@
+# Ubuntu x86_64, CPython 3.10 or 3.12. Build host only.
+Pillow==10.2.0 \
+    --hash=sha256:322bdf3c9b556e9ffb18f93462e5f749d3444ce081290352c6070d014c93feb2 \
+    --hash=sha256:127cee571038f252a552760076407f9cff79761c3d436a12af6000cd182a9d04

@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: MIT
+set(CMAKE_SYSTEM_NAME Linux)
+set(CMAKE_SYSTEM_PROCESSOR arm)
+set(triple arm-rockchip830-linux-uclibcgnueabihf)
+set(tool "$ENV{SDK_ROOT}/tools/linux/toolchain/${triple}/bin/${triple}")
+set(CMAKE_C_COMPILER "${tool}-gcc")
+set(CMAKE_CXX_COMPILER "${tool}-g++")
+set(CMAKE_SYSROOT "$ENV{SDK_ROOT}/sysdrv/source/buildroot/buildroot-2023.02.6/output/host/arm-buildroot-linux-uclibcgnueabihf/sysroot")
+set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)
+set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY ONLY)
+set(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE ONLY)
+set(CMAKE_FIND_ROOT_PATH_MODE_PACKAGE ONLY)
+set(CMAKE_BUILD_TYPE Release CACHE STRING "Release or Debug")

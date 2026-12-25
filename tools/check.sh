@@ -26,6 +26,16 @@ python3 "$repo_dir/tools/tests/test_board_registry.py"
 python3 "$repo_dir/boards/schema/test_br28.py"
 python3 "$repo_dir/boards/schema/test_bk7258.py"
 python3 "$repo_dir/tools/tests/test_external_project.py"
+python3 "$repo_dir/tools/tests/test_rv1106_contracts.py"
+if [[ -f "$repo_dir/boards/luckfox/pico-ultra-w/board.json" ]]; then
+    python3 "$repo_dir/tools/tests/test_embedded_linux.py"
+    if [[ "$(uname -s)" == Linux ]]; then
+        python3 "$repo_dir/tools/run_terminal_tests.py" --available
+    fi
+fi
+if [[ -f "$repo_dir/core/desk/companion/session.c" ]]; then
+    python3 "$repo_dir/tools/tests/test_terminal_layers.py"
+fi
 python3 "$repo_dir/tools/tests/test_retired_board.py"
 python3 "$repo_dir/tools/tests/test_mgkfb_board.py"
 python3 "$repo_dir/tools/tests/test_bk_probe_identity.py"

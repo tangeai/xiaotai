@@ -34,6 +34,20 @@ _Static_assert((XIAOTAI_RTC_TIRTC_QUEUE & (XIAOTAI_RTC_TIRTC_QUEUE - 1U)) == 0, 
 _Static_assert((XIAOTAI_RTC_TIRTC_COMMAND_QUEUE & (XIAOTAI_RTC_TIRTC_COMMAND_QUEUE - 1U)) == 0,
                "command queue is a power of two");
 
+/* Only payload bytes go to BULK. Keep sequence numbers and slot pins
+ * with the other callback state. Standard SDK builds reserve no extra slots. */
+enum {
+    VIDEO_SLOTS = XIAOTAI_RTC_TIRTC_VIDEO_SLOTS_MAX,
+#ifdef XIAOTAI_RTC_EXTENDED_SDK
+    AUDIO_SLOTS = XIAOTAI_RTC_TIRTC_QUEUE,
+#else
+    AUDIO_SLOTS = 0,
+#endif
+    AUDIO_MAX = 1500
+};
+_Static_assert(AUDIO_SLOTS + VIDEO_SLOTS <= UINT8_MAX, "frame slot index");
+#define COMMAND_BYTES ((size_t)XIAOTAI_RTC_TIRTC_COMMAND_QUEUE * XIAOTAI_RTC_TIRTC_COMMAND_MAX)
+
 typedef enum {
     EV_SYSTEM = 0,
     EV_CONNECTED,
@@ -72,6 +86,9 @@ typedef struct {
     uintptr_t conn;
     uint32_t word;
     uint16_t size;
+#ifdef XIAOTAI_RTC_EXTENDED_SDK
+    unsigned events_before;
+#endif
 } command_cell_t;
 
 enum {
@@ -81,6 +98,9 @@ enum {
 
 static struct {
     xiaotai_rtc_tirtc_config_t config;
+#ifdef XIAOTAI_RTC_EXTENDED_SDK
+    xiaotai_rtc_caps_t terminal_caps;
+#endif
     xiaotai_rtc_upcalls_t upcalls;
     atomic_uint admission; /* GATE_OPEN or GATE_STOPPED, plus producer pins for both rings */
     bool polling;
@@ -89,7 +109,7 @@ static struct {
     size_t send_buffer_limit;
     xiaotai_rtc_tirtc_jitter_t jitter;
     int jitter_detail;
-    atomic_bool held[XIAOTAI_RTC_TIRTC_VIDEO_SLOTS_MAX];
+    atomic_bool held[VIDEO_SLOTS + AUDIO_SLOTS];
     cell_t cells[XIAOTAI_RTC_TIRTC_QUEUE];
     atomic_uint head;
     unsigned tail;
@@ -104,6 +124,7 @@ static struct {
     xiaotai_rtc_conn_t audio_conn;
     uint32_t delivered, audio_sent, video_sent, inbound_refused, key_requests_in, key_requests_out;
 } s;
+
 
 #define TEXT_(x) #x
 #define TEXT(x) TEXT_(x)
@@ -203,11 +224,19 @@ static bool push_command(uintptr_t conn, uint32_t word, const void *data, uint32
     }
     unsigned pos = atomic_load_explicit(&s.command_head, memory_order_relaxed);
     command_cell_t *cell;
+#ifdef XIAOTAI_RTC_EXTENDED_SDK
+    unsigned before = 0;
+#endif
     for (;;) {
         cell = &s.commands[pos & (XIAOTAI_RTC_TIRTC_COMMAND_QUEUE - 1U)];
         const unsigned seq = atomic_load_explicit(&cell->seq, memory_order_acquire);
         const int diff = (int)(seq - pos);
         if (diff == 0) {
+#ifdef XIAOTAI_RTC_EXTENDED_SDK
+            /* Mark the boundary at reservation. A later command cannot
+             * overtake an earlier command whose bytes are still being copied. */
+            if (s.config.opus_16k) before = atomic_load(&s.head);
+#endif
             if (atomic_compare_exchange_weak_explicit(&s.command_head, &pos, pos + 1U, memory_order_relaxed,
                                                       memory_order_relaxed))
                 break;
@@ -219,6 +248,9 @@ static bool push_command(uintptr_t conn, uint32_t word, const void *data, uint32
         }
     }
     const size_t index = pos & (XIAOTAI_RTC_TIRTC_COMMAND_QUEUE - 1U);
+#ifdef XIAOTAI_RTC_EXTENDED_SDK
+    cell->events_before = before;
+#endif
     cell->conn = conn;
     cell->word = word;
     cell->size = (uint16_t)size;
@@ -340,13 +372,26 @@ static void on_disconnected(tirtc_conn_t hconn)
     push(&e, 0);
 }
 
+static uint8_t *frame_bytes(unsigned index)
+{
+    const xiaotai_rtc_tirtc_video_pool_t *pool = &s.config.video_pool;
+#ifdef XIAOTAI_RTC_EXTENDED_SDK
+    if (index >= VIDEO_SLOTS) return s.command_bytes + COMMAND_BYTES + (index - VIDEO_SLOTS) * AUDIO_MAX;
+#endif
+    return pool->storage + index * pool->frame_bytes;
+}
+
 static bool enqueue_frame(tirtc_conn_t hconn, xiaotai_rtc_media_t media, uint8_t codec, const TIRTCFRAMEINFO *fi,
                      const void *data)
 {
     if (!fi || (fi->length && !data)) return false;
     const xiaotai_rtc_tirtc_video_pool_t *pool = &s.config.video_pool;
-    bool pooled = media == XIAOTAI_RTC_MEDIA_VIDEO && pool->slots;
-    if (fi->length > (pooled ? pool->frame_bytes : XIAOTAI_RTC_TIRTC_FRAME_MAX)) {
+    const bool audio = AUDIO_SLOTS && media == XIAOTAI_RTC_MEDIA_AUDIO && s.config.opus_16k;
+    const bool video = media == XIAOTAI_RTC_MEDIA_VIDEO && pool->slots;
+    const unsigned slots = audio ? AUDIO_SLOTS : video ? pool->slots : 0U;
+    const unsigned first = audio ? VIDEO_SLOTS : 0U;
+    const size_t capacity = audio ? AUDIO_MAX : video ? pool->frame_bytes : XIAOTAI_RTC_TIRTC_FRAME_MAX;
+    if (fi->length > capacity) {
         atomic_fetch_add(&s.dropped, 1U);
         return false;
     }
@@ -360,11 +405,11 @@ static bool enqueue_frame(tirtc_conn_t hconn, xiaotai_rtc_media_t media, uint8_t
                   .codec = codec},
         .size = fi->length,
     };
-    if (pooled) {
-        for (unsigned i = 0; i < pool->slots; ++i) {
+    if (slots) {
+        for (unsigned i = first; i < first + slots; ++i) {
             if (atomic_exchange(&s.held[i], true)) continue;
             e.slot = i + 1;
-            if (fi->length) memcpy(pool->storage + i * pool->frame_bytes, data, fi->length);
+            if (fi->length) memcpy(frame_bytes(i), data, fi->length);
             if (enqueue(&e, 0)) return true;
             atomic_store(&s.held[i], false);
             return false;
@@ -379,16 +424,21 @@ static bool enqueue_frame(tirtc_conn_t hconn, xiaotai_rtc_media_t media, uint8_t
 static void on_audio(tirtc_conn_t hconn, const TIRTCFRAMEINFO *fi, void *data)
 {
     if (!enter_callback(false)) return;
+    uint8_t codec = XIAOTAI_RTC_AUDIO_PCMA_8K;
+#ifdef XIAOTAI_RTC_EXTENDED_SDK
+    if (fi && s.config.opus_16k && fi->media == TIRTC_AUDIO_OPUS && fi->flags == TIRTC_AUDIOSAMPLE_16K16B1C)
+        codec = XIAOTAI_RTC_AUDIO_OPUS_16K;
+    else
+#endif
     if (!fi || fi->media != TIRTC_AUDIO_ALAW || fi->flags != TIRTC_AUDIOSAMPLE_8K16B1C) {
         atomic_fetch_add(&s.audio_rejected, 1U);
         leave_callback(false);
         return;
     }
     atomic_fetch_add(&s.audio_received, 1U);
-    leave_callback(enqueue_frame(hconn, XIAOTAI_RTC_MEDIA_AUDIO, XIAOTAI_RTC_VIDEO_NONE, fi, data));
+    leave_callback(enqueue_frame(hconn, XIAOTAI_RTC_MEDIA_AUDIO, codec, fi, data));
 }
 
-/* H.264 and JPEG pictures; what does not fit the ring is dropped (counted). */
 static void on_video(tirtc_conn_t hconn, const TIRTCFRAMEINFO *fi, void *data)
 {
     if (!enter_callback(false)) return;
@@ -509,10 +559,9 @@ static void deliver(const event_t *e)
         break;
     }
     case EV_FRAME: {
-        const xiaotai_rtc_tirtc_video_pool_t *p = &s.config.video_pool;
-        const uint8_t *bytes = e->slot ? p->storage + (e->slot - 1) * p->frame_bytes : e->data;
-        if (up->on_frame) up->on_frame(up->ctx, e->conn, &e->frame, bytes, e->size);
-        if (e->slot) atomic_store(&s.held[e->slot - 1], false);
+        const uint8_t *bytes = e->slot ? frame_bytes(e->slot - 1U) : e->data;
+        if (up->on_frame && !refused(e->conn)) up->on_frame(up->ctx, e->conn, &e->frame, bytes, e->size);
+        if (e->slot) atomic_store(&s.held[e->slot - 1U], false);
         break;
     }
     case EV_SUBSCRIPTION:
@@ -538,6 +587,37 @@ static void deliver(const event_t *e)
     }
 }
 
+#ifdef XIAOTAI_RTC_EXTENDED_SDK
+/* The two bounded rings stay independent. For Opus, merge their heads so
+ * an audio packet cannot pass a preceding control message or vice versa.
+ * Read event publication first: an event arriving after this check cannot
+ * slip through while we are checking for an older command. Never wait for a
+ * preempted producer or drain more than one live batch. */
+static unsigned poll_ordered(event_t *e)
+{
+    unsigned count = 0;
+    while (count < XIAOTAI_RTC_TIRTC_QUEUE + XIAOTAI_RTC_TIRTC_COMMAND_QUEUE) {
+        const cell_t *event = &s.cells[s.tail & (XIAOTAI_RTC_TIRTC_QUEUE - 1U)];
+        bool ready = atomic_load_explicit(&event->seq, memory_order_acquire) == s.tail + 1U;
+        if (s.command_tail != atomic_load(&s.command_head)) {
+            const unsigned i = s.command_tail & (XIAOTAI_RTC_TIRTC_COMMAND_QUEUE - 1U);
+            if (atomic_load_explicit(&s.commands[i].seq, memory_order_acquire) != s.command_tail + 1U) break;
+            if ((int)(s.commands[i].events_before - s.tail) <= 0) {
+                if (!deliver_command()) break;
+                ++count;
+                continue;
+            }
+        }
+        if (!ready || !pop(e)) break;
+        deliver(e);
+        ++s.delivered;
+        ++count;
+    }
+    return count;
+}
+
+#endif
+
 unsigned xiaotai_rtc_tirtc_poll(void)
 {
     if (!s.inited || s.polling) return 0;
@@ -545,15 +625,28 @@ unsigned xiaotai_rtc_tirtc_poll(void)
     unsigned n = 0;
     event_t e;
     for (;;) {
-        while (pop(&e)) {
-            deliver(&e);
-            ++s.delivered;
-            ++n;
+#ifdef XIAOTAI_RTC_EXTENDED_SDK
+        if (s.config.opus_16k) {
+            n += poll_ordered(&e);
+        } else
+#endif
+        {
+            while (pop(&e)) {
+                deliver(&e);
+                ++s.delivered;
+                ++n;
+            }
+            while (deliver_command()) ++n;
         }
-        while (deliver_command()) ++n;
 
         const unsigned gate = atomic_load(&s.admission);
-        if (!(gate & GATE_STOPPED)) break;
+        if (!(gate & GATE_STOPPED)) {
+#ifdef XIAOTAI_RTC_EXTENDED_SDK
+            if (s.config.opus_16k && (s.tail != atomic_load(&s.head) || s.command_tail != atomic_load(&s.command_head)))
+                wake_owner();
+#endif
+            break;
+        }
         if (gate != GATE_STOPPED) {
             /* Poll may have consumed the last wake just before its producer
              * unpins. Re-arm the owner instead of touching wake_ctx after
@@ -578,6 +671,9 @@ unsigned xiaotai_rtc_tirtc_poll(void)
 static const xiaotai_rtc_caps_t *op_caps(void *self)
 {
     (void)self;
+#ifdef XIAOTAI_RTC_EXTENDED_SDK
+    if (s.config.opus_16k) return &s.terminal_caps;
+#endif
     return &caps;
 }
 
@@ -603,10 +699,14 @@ static void enable_jitter(void)
 #endif
 }
 
-/* Strings go with their terminator, as deployed firmware gave them. */
+/* The older package takes the string length without its terminator. */
 static int set_text(TIRTCOPTION option, const char *text)
 {
+#if defined(XIAOTAI_RTC_EXTENDED_SDK) && TIRTC_VERSION_MAJOR == 2 && TIRTC_VERSION_MINOR < 5
+    return TiRtcSetOption(option, text, (uint32_t)strlen(text));
+#else
     return TiRtcSetOption(option, text, (uint32_t)strlen(text) + 1U);
+#endif
 }
 
 static xiaotai_err_t op_start(void *self, const xiaotai_rtc_start_t *options, const xiaotai_rtc_upcalls_t *upcalls,
@@ -619,12 +719,14 @@ static xiaotai_err_t op_start(void *self, const xiaotai_rtc_start_t *options, co
         (!p.storage || !p.slots || !p.frame_bytes || p.slots > XIAOTAI_RTC_TIRTC_VIDEO_SLOTS_MAX ||
          p.frame_bytes > XIAOTAI_RTC_TIRTC_VIDEO_FRAME_MAX))
         return XIAOTAI_ERR_INVALID_ARG;
-    for (unsigned i = 0; !s.inited && i < p.slots; i++)
-        atomic_store(&s.held[i], false);
     if (!options || !upcalls || !options->device_id || !options->device_id[0] || !options->device_secret ||
         !options->device_secret[0] || options->links < 1 || options->links > XIAOTAI_RTC_LINKS_MAX)
         return XIAOTAI_ERR_INVALID_ARG;
     if (s.inited) return XIAOTAI_ERR_INVALID_STATE;
+#ifndef XIAOTAI_RTC_EXTENDED_SDK
+    if (s.config.opus_16k) return XIAOTAI_ERR_NOT_SUPPORTED;
+#endif
+    for (unsigned i = 0; i < VIDEO_SLOTS + AUDIO_SLOTS; ++i) atomic_store(&s.held[i], false);
     /* The order of deployed firmware: connection count and send buffer cap
      * before TiRtcInit(), the entry, the secret and the client id after it. */
     const int links = options->links;
@@ -634,8 +736,13 @@ static xiaotai_err_t op_start(void *self, const xiaotai_rtc_start_t *options, co
         return xiaotai_rtc_tirtc_err(code);
     }
     size_t send_limit = TIRTC_DEFAULT_SEND_BUFFER_BYTES;
-    if (xiaotai_mem_has_external()) {
-        const uint32_t max_send = TIRTC_EXTERNAL_SEND_BUFFER_BYTES;
+    uint32_t max_send = xiaotai_mem_has_external() ? TIRTC_EXTERNAL_SEND_BUFFER_BYTES : 0U;
+#ifdef XIAOTAI_RTC_EXTENDED_SDK
+    /* A terminal with a video pool uses unified memory. Preserve its 1 MiB
+     * limit and use that same value for the audio reservation below. */
+    if (!max_send && s.config.opus_16k && p.slots) max_send = 1024U * 1024U;
+#endif
+    if (max_send) {
         code = TiRtcSetOption(TIRTC_OPT_MAX_SEND_BUFFER, &max_send, sizeof max_send);
         if (code < 0) {
             *detail = code;
@@ -670,9 +777,13 @@ static xiaotai_err_t op_start(void *self, const xiaotai_rtc_start_t *options, co
     memset(s.refused, 0, sizeof s.refused);
     ring_reset();
     command_ring_reset();
-    if (!s.command_bytes)
-        s.command_bytes = xiaotai_mem_alloc(XIAOTAI_MEM_BULK,
-                                            (size_t)XIAOTAI_RTC_TIRTC_COMMAND_QUEUE * XIAOTAI_RTC_TIRTC_COMMAND_MAX);
+    const size_t audio_bytes = s.config.opus_16k ? (size_t)AUDIO_SLOTS * AUDIO_MAX : 0;
+    s.command_bytes = xiaotai_mem_alloc(XIAOTAI_MEM_BULK, COMMAND_BYTES + audio_bytes);
+    if (!s.command_bytes && audio_bytes) {
+        TiRtcUninit();
+        s.upcalls = (xiaotai_rtc_upcalls_t){0};
+        return XIAOTAI_ERR_NO_MEM;
+    }
     atomic_store(&s.admission, GATE_OPEN);
     s.inited = true;
     s.send_buffer_limit = send_limit;
@@ -843,6 +954,10 @@ static xiaotai_err_t op_reject(void *self, const char *service, const char *toke
     (void)self;
     *detail = 0;
     if (!service || !*service || !token || !*token || !reason) return XIAOTAI_ERR_INVALID_ARG;
+#ifdef XIAOTAI_RTC_EXTENDED_SDK
+    if (s.config.opus_16k && s.inited && !(atomic_load(&s.admission) & GATE_OPEN))
+        return XIAOTAI_ERR_INVALID_STATE;
+#endif
     /* Device authentication is implicit. Never send the WHIP token to the service endpoint. */
     int code = TiRtcServiceRequest("/v1/wxvoip/reject", service, NULL, ignored_reply, NULL);
     if (code > 0) return XIAOTAI_FAIL;
@@ -875,8 +990,17 @@ static xiaotai_err_t op_send(void *self, xiaotai_rtc_conn_t conn, const xiaotai_
     int code;
     switch (frame->media) {
     case XIAOTAI_RTC_MEDIA_AUDIO:
-        fi.media = TIRTC_AUDIO_ALAW;
-        fi.flags = TIRTC_AUDIOSAMPLE_8K16B1C;
+        if (frame->codec == XIAOTAI_RTC_AUDIO_PCMA_8K) {
+            fi.media = TIRTC_AUDIO_ALAW;
+            fi.flags = TIRTC_AUDIOSAMPLE_8K16B1C;
+#ifdef XIAOTAI_RTC_EXTENDED_SDK
+        } else if (frame->codec == XIAOTAI_RTC_AUDIO_OPUS_16K && s.config.opus_16k) {
+            fi.media = TIRTC_AUDIO_OPUS;
+            fi.flags = TIRTC_AUDIOSAMPLE_16K16B1C;
+#endif
+        } else {
+            return XIAOTAI_ERR_NOT_SUPPORTED;
+        }
         s.audio_conn = conn;
         code = TiRtcSendAudioStream((tirtc_conn_t)conn, &fi, data);
         if (code >= 0) ++s.audio_sent;
@@ -888,7 +1012,7 @@ static xiaotai_err_t op_send(void *self, xiaotai_rtc_conn_t conn, const xiaotai_
         fi.flags = frame->key ? TIRTC_FRAME_FLAG_KEY_FRAME : 0U;
         if (s.audio_conn == conn) {
             /* Reserve 1/8 of the active send buffer limit for audio
-             * (256 KiB of 2 MiB with external RAM, 12.5 KiB of 100 KiB otherwise). */
+             * (256 KiB of 2 MiB, 128 KiB of 1 MiB, or 12.5 KiB of 100 KiB). */
             const size_t limit = s.send_buffer_limit ? s.send_buffer_limit : TIRTC_DEFAULT_SEND_BUFFER_BYTES;
             const size_t budget = (limit / 8U) * 7U;
             const size_t used = TiRtcGetSendBufferUsed((tirtc_conn_t)conn);
@@ -955,7 +1079,13 @@ static const xiaotai_rtc_backend_ops_t ops = {
 
 xiaotai_rtc_backend_t xiaotai_rtc_tirtc(const xiaotai_rtc_tirtc_config_t *config)
 {
-    if (!s.inited) s.config = config ? *config : (xiaotai_rtc_tirtc_config_t){0};
+    if (!s.inited) {
+        s.config = config ? *config : (xiaotai_rtc_tirtc_config_t){0};
+#ifdef XIAOTAI_RTC_EXTENDED_SDK
+        s.terminal_caps = caps;
+        s.terminal_caps.terminal_opus_16k = s.config.opus_16k;
+#endif
+    }
     return (xiaotai_rtc_backend_t){.ops = &ops, .self = &s};
 }
 

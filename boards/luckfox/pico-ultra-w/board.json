@@ -1,0 +1,26 @@
+{
+  "schema_version": 2,
+  "id": "luckfox-pico-ultra-w",
+  "vendor": "Luckfox",
+  "model": "Luckfox Pico Ultra W",
+  "revision": null,
+  "platform": "linux",
+  "target": "rv1106",
+  "sdk": {"name": "luckfox-pico-buildroot", "version": "824b817f889c2cbff1d48fcdb18ab494a68f69d1"},
+  "project_dir": "firmware/linux",
+  "tier": "T3",
+  "status": "bring-up",
+  "capabilities": ["aec", "audio", "camera-h264", "display", "touch", "wifi"],
+  "resources": {"flash_bytes": null, "psram_bytes": null, "emmc_bytes": 7818182656, "ddr_bytes": null},
+  "peripherals": {
+    "display": {"presence": "required", "kind": "color-lcd", "part": "LF40-720720-ARK", "width": 720, "height": 720, "color_bits": 32},
+    "touch": {"presence": "required", "part": "Goodix Capacitive TouchScreen"},
+    "camera": {"presence": "required", "part": "MIS5001", "codec": "h264", "width": 1280, "height": 720},
+    "microphone": {"presence": "required", "part": "rv1106-acodec", "sample_rate_hz": 16000, "channels": 1},
+    "speaker": {"presence": "required", "part": "rv1106-acodec", "sample_rate_hz": 16000, "channels": 2},
+    "buttons": {"presence": "absent"}
+  },
+  "variants": [{"name": "default", "default": true}],
+  "migration": {"stage": "board-adapter"},
+  "evidence": {"probe_report": "boards/luckfox/pico-ultra-w/probe-report.hardware.json"}
+}

@@ -27,6 +27,14 @@
  * Never includes xiaotai/net.h, xiaotai/presence.h, xiaotai/esp_app.h,
  * xiaotai/hal.h, xiaotai/port/console.h, or any L1 app header, and never calls
  * xiaotai_console_open() or libc heap functions. */
+#include "xiaotai/app_start.h"
+#include "xiaotai/live_assembly.h"
+
+#if defined(XIAOTAI_LIVE_POLL) && XIAOTAI_LIVE_POLL
+/* The main-task host supplies the queued cloud owner, including its
+ * offline mode. Never start a second online worker for this composition. */
+#include "assembly.h"
+#else
 #include "live_start.h"
 
 #include <stdbool.h>
@@ -41,7 +49,6 @@
 #include "xiaotai/cloud_service.h"
 #include "xiaotai/framework.h"
 #include "xiaotai/identity.h"
-#include "xiaotai/live_assembly.h"
 #include "xiaotai/live_business.h"
 #include "xiaotai/media_control.h"
 #include "xiaotai/port/atomic.h"
@@ -1819,8 +1826,13 @@ void xiaotai_live_start_reset(void)
     s_has_available_needs = false;
 }
 
+#endif
+
 void xiaotai_app_start(const char *url, void (*boot)(void))
 {
+#if defined(XIAOTAI_LIVE_POLL) && XIAOTAI_LIVE_POLL
+    if (xiaotai_framework_active() || !companion_begin()) return;
+#else
     if (xiaotai_framework_active()) {
         s_last_err = XIAOTAI_ERR_INVALID_STATE;
         XIAOTAI_LOGE(TAG, "cannot start: framework already active");
@@ -1829,6 +1841,7 @@ void xiaotai_app_start(const char *url, void (*boot)(void))
 
     s_last_err = XIAOTAI_OK;
     xiaotai_at_set_board(&s_live_at_board);
+#endif
 
     /* Step 1: Run optional board boot hook once before HAL initialization. */
     if (boot != NULL) {
@@ -1839,6 +1852,9 @@ void xiaotai_app_start(const char *url, void (*boot)(void))
     uint32_t available_needs = 0U;
     xiaotai_live_display_t display = {0};
     xiaotai_err_t err = xiaotai_hal_live_prepare(&available_needs, &display);
+#if defined(XIAOTAI_LIVE_POLL) && XIAOTAI_LIVE_POLL
+    if (err == XIAOTAI_OK) companion_prepared(url, available_needs, &display);
+#else
     if (err != XIAOTAI_OK) {
         s_last_err = err;
         XIAOTAI_LOGE(TAG, "hal live prepare failed: %d", (int)err);
@@ -1947,8 +1963,11 @@ void xiaotai_app_start(const char *url, void (*boot)(void))
         memset(s_url, 0, sizeof(s_url));
         return;
     }
+#endif
 }
 
+#if !defined(XIAOTAI_LIVE_POLL) || !XIAOTAI_LIVE_POLL
 void xiaotai_esp_app_start(const char *url, void (*boot)(void)) {
     xiaotai_app_start(url, boot);
 }
+#endif
