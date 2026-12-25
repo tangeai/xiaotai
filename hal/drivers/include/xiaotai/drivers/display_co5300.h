@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 /* CO5300 AMOLED controller on a quad SPI bus, with an optional CST9217/CST9220
- * touch controller on an I2C bus, as one xiaotai_display_t (xiaotai/hal.h).
- * The panel has no backlight: set_backlight() is the controller's brightness
- * register (0 turns the picture off, then on again at the next non-zero
- * value). The controller's frame memory takes areas that start on an even
- * column and row and end on an odd one: the descriptor carries
- * XIAOTAI_DISPLAY_EVEN_AREAS and XIAOTAI_DISPLAY_EVEN_ROWS, and present()
- * refuses other areas. open() paints the whole frame black before it turns
- * the panel on, so no noise shows. RGB565 goes out high byte first: the
- * renderer swaps (XIAOTAI_DISPLAY_SWAP_BYTES). */
+ * or CST820 touch controller on an I2C bus, as one xiaotai_display_t
+ * (xiaotai/hal.h). The panel has no backlight: set_backlight() is the
+ * controller's brightness register (0 turns the picture off, then on again at
+ * the next non-zero value); with switch_only it is just off and on. The
+ * controller's frame memory takes areas that start on an even column and row
+ * and end on an odd one: the descriptor carries XIAOTAI_DISPLAY_EVEN_AREAS and
+ * XIAOTAI_DISPLAY_EVEN_ROWS, and present() refuses other areas. open() paints
+ * the whole frame black before it turns the panel on, so no noise shows.
+ * RGB565 goes out high byte first: the renderer swaps
+ * (XIAOTAI_DISPLAY_SWAP_BYTES). */
 #include <stddef.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -47,14 +48,12 @@ typedef struct {
     uint8_t touch_address;             /* 0 defaults to 0x5a for CST92xx only */
     uint32_t touch_hz;                 /* 0: the bus speed */
     bool touch_mirror_x, touch_mirror_y, touch_swap_xy;
-    /* Future contract only. The current driver neither checks nor applies
-     * these fields; direct C callers must leave all three zero.
-     * Once supported, an odd gap, gap + width > 65536 or CST820 without
-     * its bus and explicit address shall return XIAOTAI_ERR_INVALID_ARG.
-     * switch_only shall suppress both brightness writes and DIMMABLE. */
+    /* Zero keeps the behavior of a panel without them. create() returns
+     * XIAOTAI_ERR_INVALID_ARG for an odd gap, gap + width > 65536, or CST820
+     * without its bus and explicit address. */
     uint16_t gap_x;                    /* even column offset of visible glass */
     bool touch_cst820;                 /* requires touch_bus and explicit 0x15; report at 0x02 */
-    bool switch_only;                  /* no brightness writes; zero off, nonzero on */
+    bool switch_only;                  /* no brightness writes, not DIMMABLE; zero off, nonzero on */
 } xiaotai_display_co5300_config_t;
 
 /* [board] Creates the part without touching the hardware; open() powers it.
