@@ -18,7 +18,7 @@ from firmware import product_build  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 MOSAICO = ROOT / "firmware/esp-idf/esp32s31/mosaico-s31-xiaotai"
-P4 = ROOT / "firmware/esp-idf/esp32p4/waveshare-p4-xiaotai"
+P4 = ROOT / "firmware/esp-idf/common/chips/esp32p4"
 
 
 def table_bytes(rows):
@@ -142,6 +142,30 @@ class AppOnlyFlash(unittest.TestCase):
         self.assertNotIn("--no-stub", command)
         nvs = next(row for row in rows if row[0] == "nvs")
         self.assertLessEqual(nvs[3] + nvs[4], 0x10000)  # settings sit below the only written offset
+
+    def test_p4_documented_command_runs(self):
+        """3.5 寸板走共享工程：文档命令指向构建输出目录里的工程，照原命令执行要能过，换了布局的板要拦下。"""
+        rows = af.read_csv(P4 / "partitions.csv")
+        guide = ROOT / "docs/boards/waveshare-esp32-p4-wifi6-touch-lcd-3-5/README.md"
+        lines = guide.read_text(encoding="utf-8").replace("\\\n", " ").splitlines()
+        command, = [line for line in lines if line.startswith("python3 tools/firmware/app_only_flash.py ")]
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp) / "out"
+            (out_dir / "project").mkdir(parents=True)
+            (out_dir / "project/partitions.csv").write_bytes((P4 / "partitions.csv").read_bytes())
+            (out_dir / "build").mkdir()
+            self.build(out_dir / "build", rows, app_offset=0x10000, chip="esp32p4",
+                       files={"0x2000": "bootloader/bootloader.bin", "0x8000": "partition_table/partition-table.bin"})
+            table = Path(tmp) / "board_pt.bin"
+            named = {"<串口>": "PORT", "board_pt.bin": str(table)}
+            args = [named.get(word, word.replace("<构建输出目录>", str(out_dir))) for word in command.split()[2:]]
+            for board, code in ((rows, 0), (replace(rows, "factory", offset=0x20000, size=0xfe0000), 1)):
+                with self.subTest(code=code):
+                    table.write_bytes(board_bytes(board))
+                    out = io.StringIO()
+                    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+                        self.assertEqual(af.main(args), code, out.getvalue())
+                    self.assertEqual(out.getvalue().count("write-flash 0x10000"), 1 - code)
 
     def test_xmini_documented_command_runs(self):
         """应用槽在 0x10000，低于工具默认的 2 MB 保护线，文档命令必须自带参数才跑得通。"""

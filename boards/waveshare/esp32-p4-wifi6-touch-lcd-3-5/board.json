@@ -7,7 +7,7 @@
   "platform": "esp-idf",
   "target": "esp32p4",
   "sdk": {"name": "ESP-IDF", "version": "6.1"},
-  "project_dir": "firmware/esp-idf/esp32p4/waveshare-p4-xiaotai",
+  "project_dir": "firmware/esp-idf/app",
   "capabilities": ["aec", "audio", "buttons", "camera-h264", "display", "touch", "wifi-hosted"],
   "resources": {"flash_bytes": 16777216, "psram_bytes": 33554432},
   "tier": "T3",
@@ -57,5 +57,5 @@
     }
   },
   "variants": [{"name": "default", "default": true}],
-  "migration": {"stage": "platform-project"}
+  "migration": {"stage": "board-adapter"}
 }

@@ -29,6 +29,7 @@ REPO = Path(__file__).resolve().parents[2]
 P4_BOARD = REPO / "boards/waveshare/esp32-p4-wifi6-touch-lcd-3-5/board.json"
 P4_PRODUCT = REPO / "products/companion/product.json"
 SZPI_BOARD = REPO / "boards/lckfb/szpi-esp32s3/board.json"
+MOSAICO_BOARD = REPO / "boards/espressif/esp-mosaico-v3/board.json"
 
 HOST_BOARD = {
     "schema_version": 2, "id": "test-host-v3", "vendor": "Test", "model": "Host desk",
@@ -102,7 +103,7 @@ class BoardCapabilityTests(unittest.TestCase):
             (root / "tools").mkdir()
             shutil.copy(REPO / "tools/firmware_layout_allowlist.txt", root / "tools")
             c3 = gen.read_json(REPO / "boards/xmini/c3-v3/board.json")
-            for source in (P4_BOARD, REPO / "boards/lckfb/esp32s3/board.json"):
+            for source in (P4_BOARD, MOSAICO_BOARD, REPO / "boards/lckfb/esp32s3/board.json"):
                 with self.subTest(manifest=source):
                     path = root / source.relative_to(REPO)
                     path.parent.mkdir(parents=True)
@@ -118,7 +119,7 @@ class BoardCapabilityTests(unittest.TestCase):
     def test_single_file_copy_of_registered_board_cannot_claim_another_project(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "board.json"
-            board = gen.read_json(P4_BOARD)
+            board = gen.read_json(MOSAICO_BOARD)  # still on its own project
             path.write_text(json.dumps(board))
             self.assertEqual(dispatcher.contract_errors(REPO, path), [])
             board["project_dir"] = "firmware/esp-idf/esp32c3/xmini-c3-xiaotai"
@@ -599,6 +600,14 @@ class WiringTests(unittest.TestCase):
             self.assertFalse(self.schema_accepts(board))
 
     def test_legacy_output_format_does_not_skip_product_budget(self):
+        path = REPO / "boards/xmini/c3-v3/board.json"
+        self.assertIn(path.relative_to(REPO).as_posix(), {board for board, _, _ in gen.LEGACY_TARGETS})
+        legacy = gen.read_json(path)
+        legacy["resources"]["ram_bytes"] = 131072
+        with mock.patch.object(gen, "read_json", side_effect=[legacy, gen.read_json(P4_PRODUCT)]):
+            with self.assertRaisesRegex(gen.ConfigError, "OVER_BUDGET.*131072"):
+                gen.render(REPO, path, P4_PRODUCT)
+        # The same holds for a registered board on the shared project.
         board = gen.read_json(P4_BOARD)
         board["resources"]["ram_bytes"] = 512 * 1024
         board["wiring"]["devices"]["display"]["transfer_pixels"] = 368 * 448
@@ -1090,8 +1099,8 @@ class WiringTests(unittest.TestCase):
         _, project = stage(P4_BOARD, P4_PRODUCT, self.path.parent / "p4", None)
         code = (project / "generated/xiaotai_board_gen.c").read_text(encoding="ascii")
 
-        # Pin the rev3 wiring independently of the legacy table: regenerating
-        # both from a swapped DIN/DOUT pair would still give identical files.
+        # Pin the rev3 wiring here: the generated table is not committed, so a
+        # swapped DIN/DOUT pair in board.json would show up nowhere else.
         def check_config(driver, **expected):
             block = re.search(rf"\bxiaotai_{driver}_config_t\s+\w+\s*=\s*\{{([^}}]*)\}};", code)
             self.assertIsNotNone(block, driver)
@@ -1103,11 +1112,20 @@ class WiringTests(unittest.TestCase):
 
         check_config("i2c_bus", port=1, sda_pin=7, scl_pin=8, hz=400000)
         display = check_config("display_st7796", touch_bus="s_i2c", touch_address=0x38,
-                               touch_reset_pin=29, touch_mirror_y="true", touch_swap_xy="true")
+                               touch_reset_pin=29, touch_mirror_y="true", touch_swap_xy="true",
+                               spi_host=1, hz=80000000, sclk_pin=21, mosi_pin=20, cs_pin=23, dc_pin=26,
+                               reset_pin=27, transfer_pixels=19200, bgr="true", invert="true", swap_xy="true",
+                               mirror_x="true", mirror_y="true", backlight_pin=28, backlight_hz=5000,
+                               backlight_timer=1, backlight_channel=1)
         self.assertEqual(display.get("touch_mirror_x", "false"), "false")
         check_config("audio_es8311", bus="s_i2c", i2c_hz=100000, i2s_port=1,
                      mclk_pin=13, bclk_pin=12, ws_pin=10, din_pin=11, dout_pin=9,
-                     rate_hz=16000, mclk_multiple=256, amp_pin=53)
+                     rate_hz=16000, mclk_multiple=256, amp_pin=53, amp_enable_ms=120, mic_gain_db=30,
+                     dma_descriptors=6, dma_frames=240)
+        check_config("button_gpio", pin=35, active_low="true", pullup="true", role='"main"')
+        check_config("coprocessor_hosted", link_timeout_ms=10000)
+        check_config("camera_csi", sccb="s_i2c", sccb_hz=100000, sensor_address=54, sensor_id_reg=12298,
+                     width=1280, height=960, fps=45, buffers=3)
 
     def test_p4_shared_rev3_profile(self):
         _, project = stage(P4_BOARD, P4_PRODUCT, self.path.parent / "p4", None)
@@ -1137,9 +1155,6 @@ class WiringTests(unittest.TestCase):
         self.assertFalse(P4_BOARD.with_name("board.c").exists())
         _, project = stage(P4_BOARD, P4_PRODUCT, self.path.parent / "p4", None)
         generated = project / "generated"
-        legacy = REPO / gen.read_json(P4_BOARD)["project_dir"]
-        for name in ("xiaotai_board_gen.c", "xiaotai_hosted.defaults"):
-            self.assertEqual((generated / name).read_bytes(), (legacy / "generated" / name).read_bytes())
         code = (generated / "xiaotai_board_gen.c").read_text(encoding="ascii")
         for field in ('.profile_model = "ESP32-P4-WIFI6-Touch-LCD-3.5"', ".native_width = 320,",
                       ".native_height = 480,", ".amp_pin = 53,", ".touch_reset_pin = 29,", ".pin = 35,",
@@ -1147,10 +1162,22 @@ class WiringTests(unittest.TestCase):
                       "{{14848, 32, 32}, {15360, 4, 4}, {15361, 128, 128}}"):
             self.assertIn(field, code)
         board_smoke.compile_board(REPO, generated / "xiaotai_board_gen.c", project)
-        settings = (generated / "xiaotai_hosted.defaults").read_text(encoding="ascii")
-        self.assertIn("CONFIG_ESP_HOSTED_HOST_RESET_GPIO=54", settings)
-        for i in range(4):
-            self.assertIn(f"CONFIG_ESP_HOSTED_HOST_SDIO_PIN_D{i}={14 + i}", settings)
+        # The whole file: Hosted takes its pins and bus policy from here alone.
+        self.assertEqual((generated / "xiaotai_hosted.defaults").read_text(encoding="ascii").splitlines(), [
+            "CONFIG_ESP_HOSTED_HOST_RESET_GPIO=54",
+            "CONFIG_ESP_HOSTED_HOST_SDIO_PIN_CLK=18",
+            "CONFIG_ESP_HOSTED_HOST_SDIO_PIN_CMD=19",
+            *(f"CONFIG_ESP_HOSTED_HOST_SDIO_PIN_D{i}={14 + i}" for i in range(4)),
+            "CONFIG_SLAVE_IDF_TARGET_ESP32C6=y",
+            "CONFIG_ESP_HOSTED_CP_TARGET_ESP32C6=y",
+            "CONFIG_ESP_HOSTED_HOST_TRANSPORT_BUS_SDIO=y",
+            "# CONFIG_ESP_HOSTED_HOST_SDIO_BUS_WIDTH_1 is not set",
+            "CONFIG_ESP_HOSTED_HOST_SDIO_BUS_WIDTH_4=y",
+            "CONFIG_ESP_HOSTED_HOST_SDIO_CLK_KHZ=40000",
+            "# CONFIG_ESP_HOSTED_HOST_SDIO_RX_NONE is not set",
+            "# CONFIG_ESP_HOSTED_HOST_SDIO_RX_MAX_SIZE is not set",
+            "CONFIG_ESP_HOSTED_HOST_SDIO_RX_STREAMING_MODE=y",
+        ])
 
     def test_szpi_s3_camera_rotation_is_zero(self):
         files = gen.render(REPO, SZPI_BOARD, P4_PRODUCT)
@@ -1207,7 +1234,8 @@ class RepositoryTargets(unittest.TestCase):
         # Boards on the shared project commit no generated files; their partition table is the chip's
         # unless the board declares its own.
         boards.extend((board, P4_PRODUCT, build.IDF / build.PROFILES[target]) for target, board in (
-            ("esp32c6", REPO / "boards/waveshare/esp32-c6-touch-amoled-1-8-v2/board.json"), ("esp32s3", SZPI_BOARD)))
+            ("esp32c6", REPO / "boards/waveshare/esp32-c6-touch-amoled-1-8-v2/board.json"),
+            ("esp32p4", P4_BOARD), ("esp32s3", SZPI_BOARD)))
         for board, product, source in boards:
             data = gen.read_json(board)
             if data["platform"] != "esp-idf":
@@ -1275,9 +1303,16 @@ class RepositoryTargets(unittest.TestCase):
         self.assertNotIn("xiaotai_hal_hosted", cmake)
 
     def test_main_requires_only_generated_components(self):
-        """两个 ESP-IDF 工程的 main 只要清单选中的组件；要了板子给不起的层（S31 没有摄像头）就拦下。"""
+        """共享工程和 S31 工程的 main 只要清单选中的组件；要了板子给不起的层（S31 没有摄像头）就拦下。"""
         for board in (P4_BOARD, REPO / "boards/espressif/esp-mosaico-v3/board.json"):
             self.assertEqual(gen.main_component_drift(REPO, board), [])
+        # The shared main names its requirements in variables, which the scan above cannot see.
+        shared = (REPO / "firmware/esp-idf/app/main/CMakeLists.txt").read_text(encoding="utf-8")
+        required = set(re.findall(r"\bxiaotai_\w+", re.search(r"set\(deps ([^)]*)\)", shared).group(1)))
+        self.assertIn("xiaotai_esp_app", required)
+        cmake = gen.render(REPO, P4_BOARD, P4_PRODUCT)[gen.CMAKE_NAME].decode("ascii")
+        selected = set(re.search(r"set\(XIAOTAI_COMPONENTS\n([^)]*)\)", cmake).group(1).split())
+        self.assertLessEqual(required, selected)
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             data = json.loads((REPO / "boards/espressif/esp-mosaico-v3/board.json").read_text(encoding="utf-8"))

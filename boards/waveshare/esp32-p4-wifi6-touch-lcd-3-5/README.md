@@ -1,6 +1,8 @@
 # 微雪 ESP32-P4-WIFI6-Touch-LCD-3.5（芯片 rev3）· 3.0 板卡清单
 
-3.0 的 schema 2 板卡清单：只写硬件事实。共享产品清单（应用、交互偏好、可选功能）在 [`products/companion`](../../../products/companion/product.json)。工程目录：[`firmware/esp-idf/esp32p4/waveshare-p4-xiaotai`](../../../firmware/esp-idf/esp32p4/waveshare-p4-xiaotai/README.md)。
+3.0 的 schema 2 板卡清单：只写硬件事实。共享产品清单（应用、交互偏好、可选功能）在 [`products/companion`](../../../products/companion/product.json)。
+
+工程是各板共用的 [`firmware/esp-idf/app`](../../../firmware/esp-idf/app/CMakeLists.txt)，P4 的依赖、分区和 `sdkconfig` 默认值在 [`firmware/esp-idf/common/chips/esp32p4`](../../../firmware/esp-idf/common/chips/README.md)。编译、烧录和实板记录见[板卡使用说明](../../../docs/boards/waveshare-esp32-p4-wifi6-touch-lcd-3-5/README.md)。
 
 | 项 | 内容 |
 |---|---|
@@ -22,7 +24,7 @@
 python tools/build_3_0.py --board boards/waveshare/esp32-p4-wifi6-touch-lcd-3-5/board.json --product products/companion/product.json --out build/p4
 ```
 
-输出目录须为空。改接线后运行 `python tools/generate_3_0_config.py --all` 同步原工程的生成文件，再洁净构建，避免旧 sdkconfig 覆盖默认引脚。
+输出目录须为空，这样旧的 sdkconfig 不会盖住新引脚。改接线只改 `board.json`，板表和引脚在每次构建时重新生成，不入库。
 
 板表：`board.json` 的 `wiring` 生成 `xiaotai_board_gen.c`（纯 C，`xiaotai/board_ops.h`），驱动在 `hal/drivers`。已接入：
 
@@ -30,5 +32,5 @@ python tools/build_3_0.py --board boards/waveshare/esp32-p4-wifi6-touch-lcd-3-5/
 - 屏：ST7796，SPI2，SCLK 21、MOSI 20、CS 23、DC 26、复位 27；背光 PWM 28；FT5x06 触摸在 I2C 上，复位 29。
 - 音频：ES8311，I2C 地址 0x18、100 kHz；I2S1，MCLK 13、BCLK 12、WS 10、DIN 11、DOUT 9，16 kHz，MCLK 256 倍；DMA 6 块 × 240 帧；功放 GPIO53 高电平开、等 120 ms；麦克风增益 30 dB。
 - 网络：ESP32-C6 协处理器的 Wi-Fi，ESP-Hosted 经 SDIO（4 线，40 MHz；CLK 18、CMD 19、D0～D3 14～17；协处理器复位 GPIO54 低有效）。C6 的型号、协议版本和总线策略写在 `board.json` 的 `coprocessors.c6`，连同引脚生成到 `xiaotai_hosted.defaults`，零件在 `hal/drivers/hosted`。C6 上要先有 ESP-Hosted 3.0.7 的 `eh_cp_wifi_sta` 固件；这版固件只读它的版本，不升级它（`provisioning` 为 `manual`）。
-- 摄像头：OV5647，MIPI CSI，配置走共享 I2C 总线（地址 0x36，100 kHz，ID 0x5647）；输出 1280×960 YUV420，安装方向顺时针转 270°（`rotation` 3），3 块帧缓冲；开流写 3 个防闪烁寄存器。传感器型号和格式在固件工程的 `sdkconfig.defaults`，零件在 `hal/drivers/camera`。
+- 摄像头：OV5647，MIPI CSI，配置走共享 I2C 总线（地址 0x36，100 kHz，ID 0x5647）；输出 1280×960 YUV420，安装方向顺时针转 270°（`rotation` 3），3 块帧缓冲；开流写 3 个防闪烁寄存器。传感器型号和格式在 `firmware/esp-idf/common/chips/esp32p4/sdkconfig.defaults`，零件在 `hal/drivers/camera`。
 - 按键：主按键 GPIO35，低电平按下，内部上拉，去抖 50 ms。
