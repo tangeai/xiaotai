@@ -20,6 +20,9 @@ typedef struct {
     void *user_ctx;
     int lcd_cmd_bits;
     int lcd_param_bits;
+    struct {
+        bool quad_mode;
+    } flags;
 } esp_lcd_panel_io_spi_config_t;
 
 esp_err_t esp_lcd_new_panel_io_spi(esp_lcd_spi_bus_handle_t bus, const esp_lcd_panel_io_spi_config_t *config,
