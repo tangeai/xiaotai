@@ -179,7 +179,8 @@ xiaotai_media_status_t media_audio_prepare(media_session_t *s)
         if (!s->output) return XIAOTAI_MEDIA_NO_MEMORY;
     }
     if (s->cfg.decode_audio) {
-        s->capacity = s->policy == XIAOTAI_PLAYBACK_BURST        ? XIAOTAI_PCMA_RATE_HZ * 20
+        const unsigned burst = xiaotai_mem_has_external() ? BURST_BYTES_EXTERNAL : BURST_BYTES_INTERNAL;
+        s->capacity = s->policy == XIAOTAI_PLAYBACK_BURST        ? burst
                       : s->policy == XIAOTAI_PLAYBACK_CONTINUOUS ? PRIME_BYTES + XIAOTAI_PCMA_DOWN_MAX
                                                                  : PLAY_DEPTH * XIAOTAI_PCMA_DOWN_MAX;
         s->queue = xiaotai_mem_alloc(XIAOTAI_MEM_BULK, s->capacity * sizeof *s->queue);

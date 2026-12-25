@@ -5,6 +5,13 @@
 #include "xiaotai/port/os.h"
 
 enum { PLAY_DEPTH = 8, PRIME_BYTES = XIAOTAI_PCMA_RATE_HZ * 320 / 1000, PACKET_END = 256 };
+
+/* Burst playback queue, in PCMA bytes; each takes a 16-bit slot. Without
+ * external RAM 20 s (320000 bytes in one block) can never be allocated.
+ * 400 ms is the floor there: each AI answer starts with a burst, and 200 ms
+ * lost its first syllable on a real board (issue #422). */
+enum { BURST_BYTES_EXTERNAL = XIAOTAI_PCMA_RATE_HZ * 20, BURST_BYTES_INTERNAL = XIAOTAI_PCMA_RATE_HZ * 400 / 1000 };
+
 static inline void media_add(uint64_t *counter, uint64_t n)
 {
     *counter = UINT64_MAX - *counter < n ? UINT64_MAX : *counter + n;
