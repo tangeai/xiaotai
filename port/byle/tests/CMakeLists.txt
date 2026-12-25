@@ -12,3 +12,9 @@ xiaotai_host_test(port_byle_sync
 target_compile_definitions(port_byle_sync PRIVATE
     XIAOTAI_BYLE_TIME_SDK_HEADER="mock_time.h"
     XIAOTAI_BYLE_SYNC_SDK_HEADER="mock_sync.h")
+
+xiaotai_host_test(port_byle_mem
+    SOURCES mem_test.c ../mem.c
+    INCLUDE_ONLY xiaotai_port
+    INCLUDE .. .)
+target_compile_definitions(port_byle_mem PRIVATE XIAOTAI_BYLE_MEM_SDK_HEADER="mock_mem.h")
