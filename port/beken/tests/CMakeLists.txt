@@ -23,7 +23,9 @@ xiaotai_host_test(port_beken_chip_bus
         ../../tests/chip_suite.c
     INCLUDE_ONLY xiaotai_port
     INCLUDE mock_armino .. ../include ../../common ../../tests)
-target_compile_definitions(port_beken_chip_bus PRIVATE XIAOTAI_BEKEN_HOST_TEST=1)
+target_compile_definitions(port_beken_chip_bus PRIVATE
+    XIAOTAI_BEKEN_HOST_TEST=1
+    XIAOTAI_BK_DISABLE_DEFAULT_CA=1)
 target_link_libraries(port_beken_chip_bus PRIVATE Threads::Threads)
 
 xiaotai_host_test(port_beken_kv_ef
@@ -97,6 +99,28 @@ if(UNIX)
             ../../host/mem.c
         INCLUDE_ONLY xiaotai_port
         INCLUDE mock_armino .. ../include ../../common)
-    target_compile_definitions(port_beken_net PRIVATE XIAOTAI_BEKEN_HOST_TEST=1 XIAOTAI_BK_MOCK_FCNTL=1)
+    target_compile_definitions(port_beken_net PRIVATE
+        XIAOTAI_BEKEN_HOST_TEST=1
+        XIAOTAI_BK_MOCK_FCNTL=1
+        XIAOTAI_BK_DISABLE_DEFAULT_CA=1)
     target_link_libraries(port_beken_net PRIVATE Threads::Threads)
+
+    xiaotai_host_test(port_beken_default_ca
+        SOURCES
+            beken_default_ca_test.c
+            ../chip_bk.c
+            ../tls_ca.c
+            ../http.c
+            ../mqtt.c
+            ../../common/http_rules.c
+            ../../common/mqtt_config.c
+            ../../common/mqtt_stop.c
+            ../../host/os.c
+            ../../host/mem.c
+        INCLUDE_ONLY xiaotai_port
+        INCLUDE mock_armino .. ../include ../../common)
+    target_compile_definitions(port_beken_default_ca PRIVATE
+        XIAOTAI_BEKEN_HOST_TEST=1
+        XIAOTAI_BK_MOCK_FCNTL=1)
+    target_link_libraries(port_beken_default_ca PRIVATE Threads::Threads)
 endif()
