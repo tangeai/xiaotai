@@ -27,6 +27,13 @@ endif()
 xiaotai_host_test(framework_stack_measure STACK SOURCES stack_measure_test.c LINK xiaotai_framework)
 xiaotai_host_test(framework_command_completion SOURCES command_completion_test.c LINK xiaotai_framework)
 target_link_options(framework_command_completion PRIVATE "LINKER:--wrap=xiaotai_signal_give")
+xiaotai_host_test(framework_task_scope SOURCES task_scope_test.c LINK xiaotai_framework TIMEOUT 30)
+target_link_options(framework_task_scope PRIVATE
+    "LINKER:--wrap=xiaotai_signal_give" "LINKER:--wrap=xiaotai_signal_take"
+    "LINKER:--wrap=xiaotai_delay_ms" "LINKER:--wrap=xiaotai_mem_calloc"
+    "LINKER:--wrap=xiaotai_mem_free"
+    "LINKER:--wrap=xiaotai_signal_init" "LINKER:--wrap=xiaotai_signal_deinit"
+    "LINKER:--wrap=xiaotai_task_create")
 xiaotai_host_test(framework_subscription_lifecycle SOURCES subscription_lifecycle_test.c
                   LINK xiaotai_framework INCLUDE ../src)
 target_link_options(framework_subscription_lifecycle PRIVATE "LINKER:--wrap=xiaotai_mem_calloc"

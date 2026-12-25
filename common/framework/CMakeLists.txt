@@ -8,7 +8,7 @@
 # reach the preferences service through the store the identity engine
 # installs, not through a link to it). Build options: Kconfig and
 # include/xiaotai/framework_config.h.
-set(sources src/framework.c src/settings.c src/commands.c)
+set(sources src/framework.c src/settings.c src/commands.c src/task_scope.c)
 if(ESP_PLATFORM)
     idf_component_register(SRCS ${sources} INCLUDE_DIRS "include" PRIV_INCLUDE_DIRS "src" "internal"
                            REQUIRES xiaotai_port)
