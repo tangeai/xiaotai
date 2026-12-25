@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
+#include <stdint.h>
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -8,6 +10,35 @@ extern "C" {
 /* Platform-neutral entry point for application assembly and startup.
  * url is the discovery URL. boot is an optional pre-assembly hook (NULL to skip). */
 void xiaotai_app_start(const char *url, void (*boot)(void));
+
+/* Build facts a desktop start-up project hands over by value, all but heading
+ * from its generated xiaotai_product_config.h. Every string is required,
+ * UTF-8 and NUL-terminated. */
+typedef struct xiaotai_app_info {
+    const char *heading;        /* title of the command list the user sees */
+    const char *product;        /* XIAOTAI_PRODUCT_ID */
+    const char *tier;           /* XIAOTAI_PRODUCT_TIER_NAME */
+    const char *interaction;    /* XIAOTAI_PRODUCT_INTERACTION */
+    const char *board;          /* XIAOTAI_BOARD_ID */
+    const char *board_title;    /* XIAOTAI_BOARD_TITLE */
+    const char *board_revision; /* XIAOTAI_BOARD_REVISION */
+    const char *chip;           /* XIAOTAI_BOARD_TARGET */
+    const char *version;        /* XIAOTAI_FIRMWARE_VERSION */
+    uint32_t build;             /* XIAOTAI_FIRMWARE_BUILD */
+    uint32_t needs;             /* XIAOTAI_PRODUCT_NEEDS_MASK (XIAOTAI_NEED_*) */
+} xiaotai_app_info_t;
+
+/* Command-line entry of a desktop sample, called instead of
+ * xiaotai_app_start(). Defined by app/desk_console, not by the framework.
+ *
+ * Thread: the process's main thread, once per process, after platform setup
+ * (such as the console code page). Reads commands from stdin and blocks until
+ * "quit" or the end of input.
+ * Ownership: info and its strings stay the caller's and must remain valid and
+ * unchanged until this returns.
+ * Returns the process exit code: 0 after a normal end; 1 when info is NULL, a
+ * string is missing, or the start failed, with the reason printed on stdout. */
+int xiaotai_app_run_console(const xiaotai_app_info_t *info);
 
 #ifdef __cplusplus
 }
