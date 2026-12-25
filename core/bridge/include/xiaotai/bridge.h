@@ -25,14 +25,13 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "xiaotai/desk_ui_contract.h" /* the event names and the counters */
 #include "xiaotai/framework.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-#define XIAOTAI_BRIDGE_EVENT_FRAME "presence.frame"
-#define XIAOTAI_BRIDGE_EVENT_CHANGED "presence.changed"
 /* Sends the device profile again (no arguments). */
 #define XIAOTAI_BRIDGE_INTENT_PROFILE "bridge.profile"
 
@@ -54,14 +53,6 @@ typedef struct {
     const char *family;
 } xiaotai_bridge_config_t;
 
-typedef struct {
-    uint32_t frames_in;      /* frames handed to the desk */
-    uint32_t frames_refused; /* frames the protocol layer refused, or the queue */
-    uint32_t frames_out;     /* replies and profiles sent */
-    uint32_t profiles;       /* of which, device profiles */
-    uint32_t send_failures;
-} xiaotai_bridge_stats_t;
-
 /* [glue, before xiaotai_framework_start()] XIAOTAI_ERR_INVALID_ARG, with the
  * bridge left as it was, for a missing send function or a profile the
  * protocol layer refuses (xiaotai_protocol_profile_fill: a version that is
@@ -76,9 +67,6 @@ const xiaotai_module_t *xiaotai_bridge_module(void);
  * (may be NULL). XIAOTAI_ERR_INVALID_STATE before a configuration;
  * XIAOTAI_ERR_INVALID_SIZE when out is too small. */
 xiaotai_err_t xiaotai_bridge_profile(char *out, size_t capacity, size_t *length);
-
-/* [any] Counters since the last configuration. */
-void xiaotai_bridge_stats(xiaotai_bridge_stats_t *stats);
 
 #ifdef __cplusplus
 }
