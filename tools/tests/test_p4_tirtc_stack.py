@@ -132,11 +132,12 @@ class P4TiRtcStackTest(unittest.TestCase):
         )
         self.assertEqual(buf.getvalue(), "")
 
-        # BK7258 uses vendored TiRTC and esp32c3 has no component entry: neither triggers false guard.
+        # BK7258 uses vendored TiRTC and esp32c5 has no component entry: neither triggers false guard.
         bk_board = json.loads((ROOT / "boards/lckfb/bk7258/board.json").read_text(encoding="utf-8"))
-        c3_board = json.loads((ROOT / "boards/xmini/c3-v3/board.json").read_text(encoding="utf-8"))
-        self.assertIsNone(tirtc_policy.find_tirtc_component(ROOT, "esp32c3", "6.1"))
-        for other_board in (bk_board, c3_board):
+        c5_board = json.loads((ROOT / "boards/xmini/c3-v3/board.json").read_text(encoding="utf-8"))
+        c5_board["target"] = "esp32c5"
+        self.assertIsNone(tirtc_policy.find_tirtc_component(ROOT, "esp32c5", "6.1"))
+        for other_board in (bk_board, c5_board):
             buf = io.StringIO()
             self.assertEqual(
                 tirtc_policy.check_tirtc_policy(
@@ -311,6 +312,84 @@ class P4TiRtcStackTest(unittest.TestCase):
         self.assertIn('list(APPEND SDKCONFIG_DEFAULTS "sdkconfig.tirtc")', app_cmake)
         self.assertIn("removing stale sdkconfig to apply sdkconfig.tirtc", app_cmake)
         self.assertIn('file(REMOVE "${CMAKE_CURRENT_LIST_DIR}/sdkconfig")', app_cmake)
+
+
+class InternalOnlyChipsTest(unittest.TestCase):
+    """ESP32-C3、ESP32-C6 没有外部内存：登记、配置、发布拦截三处要说同一件事。"""
+
+    BOARDS = {"esp32c3": "boards/xmini/c3-v3/board.json",
+              "esp32c6": "boards/waveshare/esp32-c6-touch-amoled-1-8-v2/board.json"}
+
+    def test_every_registered_component_has_matching_sdk_settings(self):
+        """登记了库却没有对应配置，发布构建会既要求带库、又不让带库。"""
+        components = json.loads((ROOT / "net/rtc/sources.json").read_text(encoding="utf-8"))["components"]
+        self.assertEqual({entry["chip"] for entry in components}, set(build_3_0.PROFILES))
+        for entry in components:
+            with self.subTest(chip=entry["chip"]):
+                profile = build_3_0.IDF / build_3_0.PROFILES[entry["chip"]]
+                lines = (profile / "sdkconfig.tirtc").read_text(encoding="utf-8").splitlines()
+                other = {"newlib": "PICOLIBC", "picolibc": "NEWLIB"}[entry["libc"]]
+                self.assertIn(f"CONFIG_FREERTOS_HZ={entry['abi']['freertos_hz']}", lines)
+                self.assertIn(f"CONFIG_LIBC_{entry['libc'].upper()}=y", lines)
+                self.assertIn(f"# CONFIG_LIBC_{other} is not set", lines)
+                cmake = profile / "CMakeLists.txt"
+                if cmake.is_file():  # 自带工程的芯片要自己接开关，否则指定了目录也编不进去。
+                    text = cmake.read_text(encoding="utf-8")
+                    self.assertIn(f'set(XIAOTAI_TIRTC_PACKAGE "{entry["id"]}"', text)
+                    for token in ("xiaotai_rtc_tirtc)", 'sdkconfig.tirtc")',
+                                  'set(ENV{XIAOTAI_TIRTC_DIR} "${XIAOTAI_TIRTC_DIR}")'):
+                        self.assertIn(token, text)
+
+    def test_each_chip_resolves_only_its_own_package(self):
+        from firmware import tirtc_policy
+
+        for chip, manifest in self.BOARDS.items():
+            board = json.loads((ROOT / manifest).read_text(encoding="utf-8"))
+            profile = build_3_0.IDF / build_3_0.PROFILES[chip]
+            with self.subTest(chip=chip), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                (root / "net/rtc").mkdir(parents=True)
+                shutil.copyfile(ROOT / "net/rtc/sources.json", root / "net/rtc/sources.json")
+
+                def resolve(**kwargs):
+                    return tirtc_policy.resolve_tirtc_dir(root, board, profile_dir=profile, env={}, **kwargs)
+
+                # 只取了别的芯片的包：不能自动拿来用。
+                for other in ("esp32c3", "esp32c6", "esp32p4"):
+                    if other != chip:
+                        _make_fake_tirtc(root / f"tirtc-sdk/{other}-idf6.1")
+                sdk, entry, source = resolve()
+                self.assertEqual((sdk, entry["id"], source), (None, f"{chip}-idf6.1", "missing"))
+                own = _make_fake_tirtc(root / f"tirtc-sdk/{chip}-idf6.1")
+                self.assertEqual(resolve()[::2], (own.resolve(), "auto"))
+                self.assertEqual(resolve(cli_tirtc_dir="")[::2], (None, "disabled"))
+                (own / "include/tirtc/basedef.h").unlink()
+                self.assertEqual(resolve()[::2], (None, "missing"))
+                with self.assertRaisesRegex(ValueError, f"fetch {chip}-idf6.1"):
+                    resolve(cli_tirtc_dir=str(own))
+
+    def test_release_requires_the_package_and_development_says_what_is_off(self):
+        for chip, manifest in self.BOARDS.items():
+            name = json.loads((ROOT / manifest).read_text(encoding="utf-8"))["id"]
+            env = {k: v for k, v in os.environ.items() if k not in ("XIAOTAI_TIRTC_DIR", "XIAOTAI_BUILD_PROFILE")}
+            with self.subTest(board=name), tempfile.TemporaryDirectory() as tmp, \
+                    mock.patch.dict(os.environ, env, clear=True):
+                board = ROOT / manifest
+                product = ROOT / "products/companion/product.json"
+                with self.assertRaisesRegex(build_3_0.gen.ConfigError, f"fetch {chip}-idf6.1"):
+                    build_3_0.stage(board, product, Path(tmp) / "release", None, release=True)
+                self.assertFalse((Path(tmp) / "release").exists())
+                notice = io.StringIO()
+                with contextlib.redirect_stderr(notice):
+                    build_3_0.stage(board, product, Path(tmp) / "plain", None)
+                self.assertIn(f"fetch {chip}-idf6.1", notice.getvalue())
+                sdk = _make_fake_tirtc(Path(tmp) / "sdk")
+                notice = io.StringIO()
+                with contextlib.redirect_stderr(notice):
+                    _, project = build_3_0.stage(board, product, Path(tmp) / "with", sdk, release=True)
+                self.assertNotIn("WARNING", notice.getvalue())
+                self.assertEqual((project / "sdkconfig.tirtc").read_bytes(),
+                                 (build_3_0.IDF / build_3_0.PROFILES[chip] / "sdkconfig.tirtc").read_bytes())
 
 
 if __name__ == "__main__":

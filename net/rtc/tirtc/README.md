@@ -32,4 +32,6 @@ idf.py -C firmware/esp-idf/esp32p4/waveshare-p4-xiaotai -B <构建目录> -DXIAO
 
 ESP32-S31 用 `esp32s31-idf6.1`（`firmware/esp-idf/esp32s31/mosaico-s31-xiaotai` 的开关同 P4）。ESP32-S3 用 `esp32s3-idf6.1`（编译命令见[板卡使用说明](../../../docs/boards/lckfb-szpi-esp32s3/README.md)；库按 picolibc、1000 Hz、PSRAM 上原子操作走软件实现编，`firmware/esp-idf/common/chips/esp32s3/sdkconfig.tirtc` 对齐这三项）。
 
+ESP32-C3 用 `esp32c3-idf6.1`，ESP32-C6 用 `esp32c6-idf6.1`，编译命令见 [Xmini-C3 V3](../../../docs/boards/xmini-c3-v3/README.md) 和[微雪 C6](../../../docs/boards/waveshare-esp32-c6-touch-amoled-1-8-v2/README.md) 的使用说明。这两颗芯片没有外部内存，后端的命令缓冲、会话任务栈和 SDK 的发送缓冲都从内部内存出，资源预算按这个口径算（`tools/firmware/product_build.py`）。
+
 配置阶段按清单再核一遍：每个文件的 SHA-256、芯片、ESP-IDF 版本、节拍和 C 库（newlib 或 picolibc，来自官方契约），编译期核对 ABI 尺寸；任何一项不符都停止构建。仓库里不放任何 TiRTC 库文件。

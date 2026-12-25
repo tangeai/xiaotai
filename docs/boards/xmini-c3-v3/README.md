@@ -50,7 +50,7 @@ python3 tools/firmware/app_only_flash.py <构建目录> --project firmware/esp-i
 
 ## 环境与依赖
 
-ESP-IDF 6.1（RISC-V 工具链 esp-15.2.0_20251204）。依赖组件由 `main/idf_component.yml` 钉版本（`esp_codec_dev` 1.6.2、`mqtt` 1.1.0）。SSD1306 驱动是仓库自己的纯 C 零件（`hal/drivers`），不用原厂组件。这块板暂不提供 TiRTC 构建。
+ESP-IDF 6.1（RISC-V 工具链 esp-15.2.0_20251204）。依赖组件由 `main/idf_component.yml` 钉版本（`esp_codec_dev` 1.6.2、`mqtt` 1.1.0）。SSD1306 驱动是仓库自己的纯 C 零件（`hal/drivers`），不用原厂组件。可选的 TiRTC 用官方组件仓的 ESP-IDF 6.1 库 2.6.3（[`net/rtc/sources.json`](../../../net/rtc/sources.json) 的 `esp32c3-idf6.1`），只取包核对哈希，不进仓库。
 
 ## 原理图与硬件资料
 
@@ -67,6 +67,16 @@ idf.py -C firmware/esp-idf/esp32c3/xmini-c3-xiaotai -B <构建目录> set-target
 idf.py -C firmware/esp-idf/esp32c3/xmini-c3-xiaotai -B <构建目录> build
 idf.py -C firmware/esp-idf/esp32c3/xmini-c3-xiaotai -B <构建目录> size-components
 ```
+
+默认不含 TiRTC。要带 TiRTC，先取官方库，再用一个新的构建目录编译（会叠加 `sdkconfig.tirtc`，节拍换成 1000 Hz）：
+
+```sh
+python3 tools/tirtc_sources.py fetch esp32c3-idf6.1
+idf.py -C firmware/esp-idf/esp32c3/xmini-c3-xiaotai -B <构建目录> -DIDF_TARGET=esp32c3 \
+    -DSDKCONFIG=<构建目录>/sdkconfig -DXIAOTAI_TIRTC_DIR="$PWD/tirtc-sdk/esp32c3-idf6.1" build
+```
+
+这一档目前只能验证编译，还不能对话，原因见[内存账本](#内存与-flash-账本)。
 
 ## 测试
 
@@ -89,6 +99,10 @@ ESP-IDF 6.1.0 干净树、默认构建（无 TiRTC，按体积优化）的 `idf.
 | Flash 数据 `.rodata` 等 | **247 598** | |
 | 整个镜像 | 1 237 074（`.bin` 0x12e1c0） | 应用槽 0xff0000，用了 7% |
 | 其中 3.0 各层（`xiaotai_*`、板包、`main`） | DRAM 22 732，Flash 代码 153 548，Flash 数据 5 283 | 最大的是网络引擎（Flash 36 422）、端口层、共用 L6 应用（DRAM 4 341） |
+
+带 TiRTC 的构建（ESP-IDF 6.1.1，2026-12-25）：镜像 1 877 584 字节，应用槽余 89%。静态内存 180 900 / 321 296 字节（56.3%），剩 140 396 字节，启动完成后系统再还给堆约 72 KB。同一份代码不带 TiRTC 时，镜像 1 510 896 字节，静态内存 171 906 字节。
+
+编译放得下，**运行时大概率放不下**。按代码逐项相加，联网并常驻在线约用 204 KB，可用的堆一共约 212 KB。开始一次对话还要至少 52 KB（会话任务栈 12 KB、命令缓冲 16 KB、采音放音的任务栈和缓冲 24 KB），TiRTC 自己的线程和连接另算。所以这块板要先减内存，才能对话。这些是估算，待实板验证。
 
 单色屏只占 1 KB 页缓冲（驱动里）加状态屏 8 行的 RGB565 条带（2 KB，运行时申请），没有整帧彩色缓冲。
 

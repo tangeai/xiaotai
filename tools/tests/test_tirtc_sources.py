@@ -43,6 +43,42 @@ class TirtcSources(unittest.TestCase):
         self.assertEqual(entry["id"], "esp32s3-idf6.0")
         self.assertEqual(ts.find(self.data, "esp32c5", "6.0"), (None, None))
 
+    def test_chips_without_external_ram_come_from_the_same_component_commit(self):
+        """两颗没有外部内存的芯片：C 库不同，任务结构尺寸也不同，不能互换。"""
+        p4 = ts.package(self.data, "esp32p4-idf6.1")
+        for chip, libc, static_task, digest in (
+            ("esp32c3", "picolibc", 96, "0b4edae643d0cd0f5d8e7789b345f2b8473b8ad26008a7e84e93d5fde8645ded"),
+            ("esp32c6", "newlib", 336, "a659d6064e546e92fd57232d9a23f870cd4f82b1930d8465df20fff6d2fe3d3f"),
+        ):
+            for idf in ("6.1", "6.1.0", "6.1.1"):
+                with self.subTest(chip=chip, idf=idf):
+                    entry, gap = ts.find(self.data, chip, idf)
+                    self.assertIsNone(gap)
+                    self.assertEqual(entry["id"], f"{chip}-idf6.1")
+            self.assertEqual((entry["libc"], entry["abi"]["static_task"]), (libc, static_task))
+            self.assertEqual(entry["files"]["lib/libTiRTC.a"],
+                             {"path": f"tirtc/lib/6.1/{chip}/libTiRTC.a", "sha256": digest})
+            self.assertEqual(entry["contract"], f"tirtc/contracts/6.1/{chip}.json")
+            self.assertIn(f"espressif_{chip}_idf6_1_0", entry["package"])
+            for key in ("version", "system", "toolchain", "idf_versions", "commit"):
+                self.assertEqual(entry[key], p4[key], key)
+            # 组件仓只有 6.1 这一条线，不能拿去配别的 ESP-IDF。
+            for idf in ("6.0.3", "5.5.5"):
+                self.assertEqual(ts.find(self.data, chip, idf), (None, None))
+
+    def test_every_component_archive_is_its_own(self):
+        """照抄条目最容易漏改芯片名或哈希：每颗芯片的库、契约、原包都只属于自己。"""
+        entries = self.data["components"]
+        for field in ("chip", "contract", "package", "package_sha256"):
+            values = [entry[field] for entry in entries]
+            self.assertEqual(len(values), len(set(values)), field)
+        archives = [entry["files"]["lib/libTiRTC.a"]["sha256"] for entry in entries]
+        self.assertEqual(len(archives), len(set(archives)))
+        for entry in entries:
+            self.assertEqual(entry["id"], f"{entry['chip']}-idf6.1")
+            for text in (entry["contract"], entry["package"], entry["files"]["lib/libTiRTC.a"]["path"]):
+                self.assertRegex(text, rf"(?<![a-z0-9]){entry['chip']}(?![a-z0-9])")
+
     def test_rejects_other_sources(self):
         bad = copy.deepcopy(self.data)
         bad["release"] = "http://example.com/tirtc"
@@ -235,7 +271,8 @@ class VendoredBekenSources(unittest.TestCase):
 
     def test_existing_esp_and_jl701n_entries_preserved(self):
         self.assertEqual(len(self.data["packages"]), 4)
-        self.assertEqual(len(self.data["components"]), 3)
+        self.assertEqual([entry["id"] for entry in self.data["components"]],
+                         [f"{chip}-idf6.1" for chip in ("esp32p4", "esp32s31", "esp32s3", "esp32c3", "esp32c6")])
         self.assertEqual(len(self.data["development"]), 1)
         self.assertEqual(self.data["development"][0]["id"], "jl701n-nano-mini-ci")
 
