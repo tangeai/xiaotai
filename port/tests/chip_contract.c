@@ -68,6 +68,11 @@ TABLE(pcm, 7);
 TABLE(camera, 7);
 TABLE(display, 7);
 TABLE(codec, 7);
+CHECK_LAYOUT(XIAOTAI_CODEC_API_VERSION_MAJOR == 1U && XIAOTAI_CODEC_API_VERSION_MINOR >= 1U &&
+             XIAOTAI_CODEC_ROTATE90_COVER == 64U, "optional raw image transform");
+CHECK_LAYOUT((XIAOTAI_CODEC_JPEG_ENCODE | XIAOTAI_CODEC_JPEG_DECODE | XIAOTAI_CODEC_H264_ENCODE |
+              XIAOTAI_CODEC_H264_DECODE | XIAOTAI_CODEC_AEC | XIAOTAI_CODEC_DENOISE) == 63U,
+             "preserve codec v1.0 modes");
 CHECK_LAYOUT(sizeof(xiaotai_spi_segment_t) == 2 * sizeof(void *) + 8, "segment stride");
 CHECK_LAYOUT(sizeof(xiaotai_gpio_provider_t) == 5 * sizeof(void *), "provider");
 CHECK_LAYOUT(ALIGN(xiaotai_buffer_t) == ALIGN(uint64_t), "timestamp alignment");
@@ -438,7 +443,17 @@ static int test_stream(void)
     transform.expected_result = XIAOTAI_ERR_INVALID_RESPONSE;
     xiaotai_chip_cap_t codec = cap;
     codec.id = XIAOTAI_CHIP_CODEC;
+    codec.features = XIAOTAI_CODEC_ROTATE90_COVER;
+    REQUIRE(chip_check_cap(&codec, codec.id, 0) == XIAOTAI_ERR_NOT_SUPPORTED);
+    codec.minor = 1;
+    REQUIRE(chip_check_cap(&codec, codec.id, 1) == XIAOTAI_OK);
+    ops.cancel = NULL;
+    REQUIRE(chip_check_cap(&codec, codec.id, 1) == XIAOTAI_ERR_NOT_SUPPORTED);
+    ops.cancel = cancel_job;
+    codec.minor = 0;
     codec.features = XIAOTAI_CODEC_DENOISE;
+    REQUIRE(chip_check_cap(&codec, codec.id, 0) == XIAOTAI_OK);
+    REQUIRE(chip_check_cap(&codec, codec.id, 1) == XIAOTAI_ERR_NOT_SUPPORTED);
     fault = JOB_FAILURE;
     REQUIRE(chip_check_stream(&codec, codec.id, &transform, 0) == 0);
     fault = BAD_PRODUCED;

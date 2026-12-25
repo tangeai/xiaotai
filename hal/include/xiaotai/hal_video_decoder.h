@@ -106,6 +106,28 @@ xiaotai_err_t xiaotai_hal_video_decoder_release(xiaotai_hal_video_decoder_t *dec
  * session buffers with zero leaks even if hardware teardown reports an error. */
 xiaotai_err_t xiaotai_hal_video_decoder_close(xiaotai_hal_video_decoder_t *decoder);
 
+/* Optional decoded-frame acceleration, independent of the decoder backend.
+ * One worker owns each handle. Do not call from interrupts or frame callbacks.
+ * Open reserves a fixed output viewport. No allocation in the frame path.
+ * Unsupported viewport or unavailable hardware: NOT_SUPPORTED, *out = NULL.
+ * Width and height are nonzero pixels. No device is selected by the caller. */
+typedef struct xiaotai_hal_video_cover xiaotai_hal_video_cover_t;
+xiaotai_err_t xiaotai_hal_video_cover_open(uint16_t width, uint16_t height,
+                                            xiaotai_hal_video_cover_t **out);
+
+/* Rotate the visible source 90 degrees clockwise, center crop to the target
+ * aspect and scale to fill. Only native XRGB8888 is accepted. The destination
+ * is tightly packed (width * height * 4 bytes) and must not overlap the source.
+ * Borrow both ranges only until return, even on failure. A decoder loan and
+ * its release token stay with the caller. Ignore output on failure and use
+ * software fitting if desired. No implicit fallback or device-side retry. */
+xiaotai_err_t xiaotai_hal_video_cover_rotate90(xiaotai_hal_video_cover_t *cover,
+                                              const xiaotai_hal_video_frame_t *source,
+                                              uint8_t *output, size_t capacity);
+
+/* Consume the handle after the last call returns. NULL is a no-op. */
+void xiaotai_hal_video_cover_close(xiaotai_hal_video_cover_t *cover);
+
 #ifdef __cplusplus
 }
 #endif
