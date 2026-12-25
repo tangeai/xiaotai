@@ -8,6 +8,13 @@
 #include "xiaotai/rtc_backend.h"
 #ifdef XIAOTAI_CLOUD_TIRTC
 #include "xiaotai/rtc_tirtc.h"
+enum {
+    CLOUD_RTC_VIDEO_POOL_SLOTS = 2U,
+    CLOUD_RTC_VIDEO_POOL_FRAME_INTERNAL = 65536U,
+    CLOUD_RTC_VIDEO_POOL_FRAME_EXTERNAL = 131072U,
+};
+_Static_assert(CLOUD_RTC_VIDEO_POOL_FRAME_EXTERNAL <= XIAOTAI_RTC_TIRTC_VIDEO_FRAME_MAX,
+               "external video pool slot must fit TiRTC video frame limit");
 #endif
 
 typedef xiaotai_cloud_service_rtc_mode Mode;
@@ -93,6 +100,7 @@ typedef struct CloudRtc {
     Options bridge;
     Lane audio, video;
     uint8_t *pool;
+    uint32_t pool_frame_bytes;
     /* Owner only, including inline callbacks. */
     bool delivery_failed, down_need_key, audio_sent, audio_received, video_attempted;
     uint32_t audio_rx_dropped;
@@ -119,11 +127,13 @@ static xiaotai_rtc_backend_t backend(Run *r)
 #ifdef XIAOTAI_CLOUD_TIRTC
     /* The pool is lent by this generation through backend uninit. */
     return xiaotai_rtc_tirtc(
-        &(xiaotai_rtc_tirtc_config_t){.wake = wake,
-                                      .wake_ctx = r,
-                                      .accept_inbound = r->mode == RTC(LISTEN),
-                                      .video_pool = r->pool ? (xiaotai_rtc_tirtc_video_pool_t){r->pool, 2, 65536}
-                                                            : (xiaotai_rtc_tirtc_video_pool_t){0}});
+        &(xiaotai_rtc_tirtc_config_t){
+            .wake = wake,
+            .wake_ctx = r,
+            .accept_inbound = r->mode == RTC(LISTEN),
+            .video_pool = r->pool
+                ? (xiaotai_rtc_tirtc_video_pool_t){r->pool, CLOUD_RTC_VIDEO_POOL_SLOTS, r->pool_frame_bytes}
+                : (xiaotai_rtc_tirtc_video_pool_t){0}});
 #else
     (void)r;
     return (xiaotai_rtc_backend_t){0};
@@ -1151,7 +1161,16 @@ static void owner(void *arg)
      * both require done, so the owner can borrow it without taking the gate. */
     Session *s = r->session;
 #ifdef XIAOTAI_CLOUD_TIRTC
-    r->pool = xiaotai_mem_alloc(XIAOTAI_MEM_BULK, 2U * 65536);
+    r->pool_frame_bytes = xiaotai_mem_has_external()
+        ? CLOUD_RTC_VIDEO_POOL_FRAME_EXTERNAL
+        : CLOUD_RTC_VIDEO_POOL_FRAME_INTERNAL;
+    r->pool = xiaotai_mem_alloc(XIAOTAI_MEM_BULK,
+                                (size_t)CLOUD_RTC_VIDEO_POOL_SLOTS * r->pool_frame_bytes);
+    if (!r->pool && r->pool_frame_bytes > CLOUD_RTC_VIDEO_POOL_FRAME_INTERNAL) {
+        r->pool_frame_bytes = CLOUD_RTC_VIDEO_POOL_FRAME_INTERNAL;
+        r->pool = xiaotai_mem_alloc(XIAOTAI_MEM_BULK,
+                                    (size_t)CLOUD_RTC_VIDEO_POOL_SLOTS * r->pool_frame_bytes);
+    }
 #endif
     xiaotai_rtc_backend_t b = backend(r);
     xiaotai_rtc_start_t options = {.device_id = s->data->device,

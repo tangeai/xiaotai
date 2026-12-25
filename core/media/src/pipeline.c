@@ -161,7 +161,7 @@ xiaotai_media_status_t xiaotai_media_prepare_profile(uint64_t g, const xiaotai_m
     if (!g) return leave(XIAOTAI_MEDIA_INVALID);
     if (active || g <= attempted) return leave(XIAOTAI_MEDIA_STATE);
     attempted = g;
-    if (!cfg || (unsigned)policy > XIAOTAI_PLAYBACK_BURST || (unsigned)profile > XIAOTAI_H264_SELF_TEST ||
+    if (!cfg || (unsigned)policy > XIAOTAI_PLAYBACK_BURST || (unsigned)profile > XIAOTAI_H264_VOIP ||
         (policy && !cfg->playback) || (profile && cfg->video != XIAOTAI_VIDEO_H264) ||
         (!cfg->capture && !cfg->decode_audio && !cfg->video && !cfg->down_video) ||
         cfg->down_video > XIAOTAI_VIDEO_MJPEG || (cfg->transmit && !cfg->capture) ||
