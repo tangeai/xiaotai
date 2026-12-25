@@ -72,17 +72,29 @@ xiaotai_err_t xiaotai_task_create(const xiaotai_task_config_t *config, xiaotai_t
         config->priority >= configMAX_PRIORITIES) {
         return XIAOTAI_ERR_INVALID_ARG;
     }
+    BK_OBJ(task, task)->handle = NULL;
     bk_err_t rc;
     if (config->stack == XIAOTAI_MEM_BULK && xiaotai_mem_has_external()) {
         rc = rtos_create_psram_thread(&BK_OBJ(task, task)->handle, (uint8_t)config->priority,
                                       config->name, (beken_thread_function_t)config->entry,
                                       config->stack_bytes, (beken_thread_arg_t)config->arg);
     } else {
-        rc = rtos_create_thread(&BK_OBJ(task, task)->handle, (uint8_t)config->priority,
-                                config->name, (beken_thread_function_t)config->entry,
-                                config->stack_bytes, (beken_thread_arg_t)config->arg);
+        /* Real bk_avdk_smp 398cab28 rtos_pub_smp.c:142 forwards rtos_create_thread()
+         * to rtos_create_psram_thread() whenever CONFIG_TASK_STACK_IN_PSRAM &&
+         * CONFIG_PSRAM_AS_SYS_MEMORY are enabled. Call rtos_create_sram_thread()
+         * (rtos_pub_smp.c:256 -> xTaskCreatePinnedToCore -> pvPortMalloc /
+         * bk_wrap_sram_malloc) so XIAOTAI_MEM_INTERNAL tasks keep stack and TCB
+         * strictly in internal SRAM; FreeRTOS prvDeleteTCB() frees both via
+         * vPortFree() after xiaotai_task_exit() -> rtos_delete_thread(NULL). */
+        rc = rtos_create_sram_thread(&BK_OBJ(task, task)->handle, (uint8_t)config->priority,
+                                     config->name, (beken_thread_function_t)config->entry,
+                                     config->stack_bytes, (beken_thread_arg_t)config->arg);
     }
-    return rc == BK_OK ? XIAOTAI_OK : XIAOTAI_ERR_NO_MEM;
+    if (rc != BK_OK) {
+        BK_OBJ(task, task)->handle = NULL;
+        return XIAOTAI_ERR_NO_MEM;
+    }
+    return XIAOTAI_OK;
 }
 
 void xiaotai_task_exit(void)

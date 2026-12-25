@@ -9,12 +9,13 @@
 #include "xiaotai/port/scratch.h"
 #include "xiaotai/port/sys.h"
 
+#include <bk_cli.h>
 #include <components/log.h>
 #include <components/netif.h>
+#include <components/shell_task.h>
 #include <components/system.h>
 #include <driver/flash_partition.h>
 #include <driver/trng.h>
-#include <driver/uart.h>
 #include <modules/wifi.h>
 #include <os/mem.h>
 #include <os/os.h>
@@ -45,10 +46,9 @@ static uint8_t s_printf_enable = 1U;
 static uint8_t s_printf_sync = 0U;
 static uint8_t s_flash[8192];
 static bk_logic_partition_t s_flash_info = {.partition_start_addr = 0U, .partition_length = sizeof(s_flash)};
-static char s_uart_tx[256];
-static size_t s_uart_tx_len;
-static const char s_uart_rx[] = "ping\n";
-static size_t s_uart_rx_pos;
+static char s_shell_tx[256];
+static size_t s_shell_tx_len;
+static const struct cli_command *s_cli_xt;
 static wifi_ap_config_t s_last_ap_cfg;
 static wifi_sta_config_t s_last_sta_cfg;
 static wifi_scan_ap_info_t s_scan_aps[2] = {
@@ -131,25 +131,22 @@ bk_err_t bk_flash_partition_read(bk_partition_t part, uint8_t *buf, uint32_t off
     return BK_OK;
 }
 
-bk_err_t bk_uart_init(uart_id_t id, const uart_config_t *cfg) { (void)id; (void)cfg; return BK_OK; }
-int bk_uart_read_bytes(uart_id_t id, void *data, uint32_t size, uint32_t timeout_ms)
+int cli_register_commands(const struct cli_command *commands, int num_commands)
 {
-    (void)id; (void)timeout_ms;
-    const size_t avail = sizeof(s_uart_rx) - 1U - s_uart_rx_pos;
-    if (avail == 0U) return 0;
-    const size_t n = size < avail ? size : avail;
-    memcpy(data, s_uart_rx + s_uart_rx_pos, n);
-    s_uart_rx_pos += n;
-    return (int)n;
+    for (int i = 0; i < num_commands; ++i) {
+        if (commands[i].name && strcmp(commands[i].name, "xt") == 0) {
+            s_cli_xt = &commands[i];
+        }
+    }
+    return 0;
 }
-bk_err_t bk_uart_write_bytes(uart_id_t id, const void *data, uint32_t size)
+int shell_log_raw_data(const uint8_t *data, uint16_t data_len)
 {
-    (void)id;
-    const size_t room = sizeof(s_uart_tx) - s_uart_tx_len;
-    const size_t n = size < room ? size : room;
-    memcpy(s_uart_tx + s_uart_tx_len, data, n);
-    s_uart_tx_len += n;
-    return BK_OK;
+    const size_t room = sizeof(s_shell_tx) - s_shell_tx_len;
+    const size_t n = data_len < room ? data_len : room;
+    memcpy(s_shell_tx + s_shell_tx_len, data, n);
+    s_shell_tx_len += n;
+    return 1;
 }
 
 int main(void)
@@ -204,13 +201,17 @@ int main(void)
     assert(xiaotai_scratch_read(16U, got, sizeof(got)) == XIAOTAI_OK);
     assert(memcmp(pat, got, sizeof(pat)) == 0);
 
-    /* 5. Console open/info/write/read over UART0. */
+    /* 5. Console open/info/write/read over ap_cmd / bk_cli mailbox bridge. */
     assert(xiaotai_console_open(NULL) == XIAOTAI_OK);
+    assert(s_cli_xt != NULL);
     xiaotai_console_info_t cinfo = {0};
     xiaotai_console_info(&cinfo);
-    assert(cinfo.present && strcmp(cinfo.device, "uart0") == 0 && cinfo.baud_rate == 115200U);
+    assert(cinfo.present && strcmp(cinfo.device, "ap_cmd") == 0 && cinfo.baud_rate == 0U);
     assert(xiaotai_console_write("ok", 2U) == XIAOTAI_OK);
-    assert(s_uart_tx_len == 2U && memcmp(s_uart_tx, "ok", 2U) == 0);
+    assert(s_shell_tx_len == 2U && memcmp(s_shell_tx, "ok", 2U) == 0);
+    char cli_rsp[64] = {0};
+    char *ping_argv[] = {"xt", "ping"};
+    s_cli_xt->function(cli_rsp, (int)sizeof(cli_rsp), 2, ping_argv);
     char rx_buf[16] = {0};
     assert(xiaotai_console_read(rx_buf, sizeof(rx_buf), 10U) == 5U);
     assert(memcmp(rx_buf, "ping\n", 5U) == 0);

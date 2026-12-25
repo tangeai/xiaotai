@@ -61,6 +61,7 @@ if(COMMAND armino_component_register)
         PRIV_INCLUDE_DIRS "${XIAOTAI_PORT_BEKEN_PRIV_INCLUDE_DIRS}"
         PRIV_REQUIRES
             bk_common
+            bk_cli
             bk_rtos
             bk_wifi
             bk_netif
