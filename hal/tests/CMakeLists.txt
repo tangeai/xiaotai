@@ -52,6 +52,8 @@ xiaotai_host_test(hal_display_st7701 SOURCES display_st7701_test.c display_st770
                   LINK xiaotai_hal xiaotai_port INCLUDE ../drivers/include)
 xiaotai_host_test(hal_audio_es8311_contract SOURCES audio_es8311_contract.c
                   INCLUDE_ONLY xiaotai_hal xiaotai_port INCLUDE ../drivers/include)
+xiaotai_host_test(hal_audio_inmp441_max98357a_contract SOURCES audio_inmp441_max98357a_contract.c
+                  INCLUDE_ONLY xiaotai_hal xiaotai_port INCLUDE ../drivers/include)
 xiaotai_host_test(hal_touch_gt911_contract SOURCES touch_gt911_contract.c
                   INCLUDE_ONLY xiaotai_hal xiaotai_port INCLUDE ../drivers/include)
 xiaotai_host_test(hal_gpio_expander_pca9557_contract SOURCES gpio_expander_pca9557_contract.c
