@@ -559,6 +559,9 @@ def render(root: Path, board_path: Path, product_path: Path, *, tirtc=False,
            variant: str | None = None) -> dict[str, bytes]:
     physical_board, product, board, report, isolated = _validate_assembly(
         root, board_path, product_path, variant=variant, tirtc=tirtc)
+    if "legacy_storage" in physical_board.get("migration", {}):
+        # Declaration only so far. Building anyway would hide the binding of every upgraded device.
+        raise ConfigError("migration.legacy_storage 还没有接进固件：现在生成的固件认不出设备原有的绑定")
     needs = product_needs(root, board, product)
     bits = need_bits(root)
     mask = sum(bits[name] for name in needs)
