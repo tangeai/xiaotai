@@ -14,6 +14,9 @@ void live_sess_cancel_call_timers_locked(void)
         xiaotai_timer_cancel(g_live.ring_timer_id);
         g_live.ring_timer_id = 0U;
     }
+    xiaotai_timer_cancel(g_live.link_timer_id);
+    g_live.link_timer_id = 0U;
+    g_live.link_deadline_us = 0;
     if (g_live.answer_timer_id != 0U) {
         xiaotai_timer_cancel(g_live.answer_timer_id);
         g_live.answer_timer_id = 0U;
@@ -408,6 +411,56 @@ static void on_ring_timeout(void *ctx)
     }
     /* RING_TIMEOUT leaves any existing foreground activity untouched! */
     live_sess_finish_call_owner(gen, XIAOTAI_UI_RING_TIMEOUT, false);
+}
+
+#define RING_LINK_GRACE_MS 8000U
+
+static void on_link_grace(void *ctx)
+{
+    const uint64_t gen = (uint64_t)(uintptr_t)ctx;
+    live_lock_acquire();
+    const bool lost = g_live.snap.call.generation == gen && g_live.snap.call.state == XIAOTAI_UI_CALL_RINGING &&
+                      g_live.link_deadline_us != 0;
+    g_live.link_timer_id = 0U;
+    g_live.link_deadline_us = 0;
+    live_lock_release();
+    if (lost) live_sess_finish_call_owner(gen, XIAOTAI_UI_CLOUD_FAILED, false);
+}
+
+/* A WeChat invitation belongs to one online generation and cannot be answered
+ * after the next login, so its ringing page ends with the link. A device call is
+ * answered by room id and survives a short drop. */
+static void link_lost_owner(void *ctx)
+{
+    (void)ctx;
+    if (!live_sess_enter_operation()) return;
+    live_lock_acquire();
+    const uint64_t gen = g_live.snap.call.generation;
+    bool end = !g_live.net_connected && g_live.snap.call.state == XIAOTAI_UI_CALL_RINGING;
+    if (end && g_live.wechat) {
+        /* No request can reach the platform now, and this one is void after the next login. */
+        g_sess.incoming = (live_sess_voip_rejection_t){0};
+    } else if (end) {
+        if (g_live.link_deadline_us == 0) {
+            xiaotai_timer_cancel(g_live.link_timer_id);
+            g_live.link_timer_id = 0U;
+            g_live.link_deadline_us = xiaotai_time_us() + (int64_t)RING_LINK_GRACE_MS * 1000;
+            end = xiaotai_timer_start(RING_LINK_GRACE_MS, on_link_grace, (void *)(uintptr_t)gen,
+                                      &g_live.link_timer_id) != XIAOTAI_OK;
+        } else {
+            end = false;
+        }
+    }
+    live_lock_release();
+    if (end) live_sess_finish_call_owner(gen, XIAOTAI_UI_CLOUD_FAILED, false);
+    live_sess_leave_operation();
+}
+
+void live_session_on_link_lost(void)
+{
+    if (!xiaotai_framework_active()) return;
+    if (xiaotai_on_owner()) link_lost_owner(NULL);
+    else if (xiaotai_run(link_lost_owner, NULL) != XIAOTAI_OK) XIAOTAI_LOGW(LIVE_TAG, "link lost: owner queue full");
 }
 
 void live_sess_on_answer_timeout(void *ctx)

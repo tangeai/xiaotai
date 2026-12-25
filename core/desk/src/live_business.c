@@ -924,6 +924,12 @@ static void drop_online_data_locked(void)
     invalidate_recent_call_indices_locked();
 }
 
+/* Wi-Fi and the cloud login come back in either order, and a ringing call needs both. */
+static void note_link_back_locked(void)
+{
+    if (g_live.net_connected && g_live.cloud_online) g_live.link_deadline_us = 0;
+}
+
 xiaotai_err_t xiaotai_live_set_online(bool online, uint64_t online_generation)
 {
     const bool cloud_ok = online && online_generation != 0U;
@@ -938,6 +944,7 @@ xiaotai_err_t xiaotai_live_set_online(bool online, uint64_t online_generation)
     }
     g_live.cloud_online = cloud_ok;
     g_live.online_gen = cloud_ok ? online_generation : 0U;
+    note_link_back_locked();
     g_live.snap.online = cloud_ok ? 1U : 0U;
     if (g_live.network_view.cloud_connected != g_live.snap.online) {
         g_live.network_view.cloud_connected = g_live.snap.online;
@@ -1299,6 +1306,7 @@ xiaotai_err_t xiaotai_live_refresh_net_snapshot(void)
             cancel_ai_handoff_on_offline_locked();
             drop_online_data_locked();
         }
+        note_link_back_locked();
         /* Local Wi-Fi/IPv4 connectivity NEVER masquerades as cloud MQTT online. */
         g_live.snap.online = (link_ready && g_live.cloud_online) ? 1U : 0U;
         const uint8_t cloud_now = g_live.snap.online;
@@ -1316,6 +1324,7 @@ xiaotai_err_t xiaotai_live_refresh_net_snapshot(void)
             XIAOTAI_LOGI(LIVE_BIZ_TAG, "local net link=%u cloud_online=%u", link_ready ? 1U : 0U, (unsigned)cloud_now);
             live_sess_schedule_passive_view_reconcile();
         }
+        if (link_changed && !link_ready) live_session_on_link_lost();
         return XIAOTAI_OK;
     }
 
@@ -1325,6 +1334,7 @@ xiaotai_err_t xiaotai_live_refresh_net_snapshot(void)
     if (err != XIAOTAI_OK) return err;
     if (net.setup_state > XIAOTAI_UI_SETUP_DONE) return XIAOTAI_ERR_INVALID_RESPONSE;
     live_lock_acquire();
+    const bool link_lost = g_live.net_connected && !net.online;
     g_live.net_connected = net.online;
     if (!net.online) {
         g_live.cloud_online = false;
@@ -1332,6 +1342,7 @@ xiaotai_err_t xiaotai_live_refresh_net_snapshot(void)
         cancel_ai_handoff_on_offline_locked();
         drop_online_data_locked();
     }
+    note_link_back_locked();
     g_live.snap.online = (net.online && g_live.cloud_online) ? 1U : 0U;
     g_live.snap.provisioning = net.setup_state;
     if (net.setup_state == XIAOTAI_UI_SETUP_OFF) {
@@ -1344,6 +1355,7 @@ xiaotai_err_t xiaotai_live_refresh_net_snapshot(void)
     live_publish_locked();
     live_lock_release();
     live_sess_schedule_passive_view_reconcile();
+    if (link_lost) live_session_on_link_lost();
     return XIAOTAI_OK;
 }
 

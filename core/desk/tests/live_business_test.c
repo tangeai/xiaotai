@@ -3207,6 +3207,191 @@ static void closed_event(uint64_t rtc)
     assert(xiaotai_lease_idle());
 }
 
+static void set_link(bool up)
+{
+    g_asm.net.online = up;
+    assert(xiaotai_live_refresh_net_snapshot() == XIAOTAI_OK);
+    settle();
+}
+
+static void ring_device(uint64_t online_generation, const char *room)
+{
+    xiaotai_cloud_service_call_signal ring = {
+        .online_generation = online_generation, .kind = XIAOTAI_CLOUD_SERVICE_CALL_INCOMING, .caller_id = "peer"};
+    snprintf(ring.room_id, sizeof ring.room_id, "%s", room);
+    assert(xiaotai_live_feed_call_signal(&ring) == XIAOTAI_OK);
+    settle();
+    assert(snap_now().call.state == XIAOTAI_UI_CALL_RINGING);
+}
+
+static void pass_ms(uint32_t ms)
+{
+    xiaotai_os_host_advance_us((int64_t)ms * 1000);
+    settle();
+}
+
+/* A device call that is ringing when Wi-Fi drops can still be answered once the
+ * device is online again, and its page ends after eight seconds offline. */
+static void test_ringing_across_link_drop(void)
+{
+    boot_env(30000U, 15000U);
+    set_link(true);
+    ring_device(1U, "link-1");
+    set_link(false);
+    pass_ms(5000U);
+    set_link(true);
+    assert(xiaotai_live_set_online(true, 2U) == XIAOTAI_OK);
+    pass_ms(5000U);
+    assert(snap_now().call.state == XIAOTAI_UI_CALL_RINGING);
+    /* The next drop has its own eight seconds. */
+    set_link(false);
+    pass_ms(5000U);
+    assert(snap_now().call.state == XIAOTAI_UI_CALL_RINGING);
+    set_link(true);
+    assert(xiaotai_live_set_online(true, 3U) == XIAOTAI_OK);
+    view_post(XIAOTAI_UI_ANSWER, snap_now().call.generation);
+    xiaotai_ui_snapshot_t s = wait_for_call_state(snap_now().call.generation, XIAOTAI_UI_CALL_TALKING, 1000U);
+    assert(s.call.state == XIAOTAI_UI_CALL_TALKING);
+    /* A connected call is left to its own transport event. */
+    set_link(false);
+    pass_ms(8100U);
+    assert(snap_now().call.state == XIAOTAI_UI_CALL_TALKING);
+    view_post(XIAOTAI_UI_HANGUP, snap_now().call.generation);
+
+    set_link(true);
+    assert(xiaotai_live_set_online(true, 4U) == XIAOTAI_OK);
+    ring_device(4U, "link-2");
+    set_link(false);
+    pass_ms(7000U);
+    set_link(true); /* Wi-Fi alone is not enough, the cloud login is still missing */
+    assert(snap_now().call.state == XIAOTAI_UI_CALL_RINGING);
+    pass_ms(1100U);
+    s = snap_now();
+    assert(s.call.state == XIAOTAI_UI_CALL_IDLE && !s.call.ringing && s.call.end_reason == XIAOTAI_UI_CLOUD_FAILED);
+    puts("  [pass] ringing_across_link_drop");
+}
+
+/* A WeChat invitation dies with its online generation, so nothing is left to wait for. */
+static void test_wechat_ringing_ends_with_link(void)
+{
+    boot_env(30000U, 15000U);
+    install_extensions(&g_cloud);
+    set_link(true);
+    wx_event(XIAOTAI_CLOUD_SERVICE_VOIP_INCOMING, 0, 41);
+    assert(snap_now().call.state == XIAOTAI_UI_CALL_RINGING);
+    const unsigned rejected = (unsigned)wx_reject_count;
+    set_link(true); /* a provisioning refresh with the link still up changes nothing */
+    assert(snap_now().call.state == XIAOTAI_UI_CALL_RINGING);
+    set_link(false);
+    const xiaotai_ui_snapshot_t s = snap_now();
+    assert(s.call.state == XIAOTAI_UI_CALL_IDLE && !s.call.ringing && s.call.end_reason == XIAOTAI_UI_CLOUD_FAILED);
+    assert(wx_reject_count == rejected); /* nothing is sent without a link */
+    puts("  [pass] wechat_ringing_ends_with_link");
+}
+
+/* A new drop cancels the old timer and gets eight seconds of its own. */
+static void test_second_link_drop_has_own_limit(void)
+{
+    /* The login notice may overtake the Wi-Fi one, or follow it. */
+    for (unsigned login_first = 0U; login_first < 2U; ++login_first) {
+        boot_env(30000U, 15000U);
+        set_link(true);
+        ring_device(1U, "link-1");
+        set_link(false);
+        pass_ms(3000U);
+        if (login_first) assert(xiaotai_live_set_online(true, 2U) == XIAOTAI_OK);
+        set_link(true);
+        if (!login_first) assert(xiaotai_live_set_online(true, 2U) == XIAOTAI_OK);
+        pass_ms(1000U);
+        set_link(false);
+        pass_ms(5000U); /* nine seconds after the first drop, five after the second */
+        assert(snap_now().call.state == XIAOTAI_UI_CALL_RINGING);
+        pass_ms(3100U);
+        assert(snap_now().call.state == XIAOTAI_UI_CALL_IDLE);
+    }
+    puts("  [pass] second_link_drop_has_own_limit");
+}
+
+/* An online notice that was queued before the drop does not stop the eight seconds. */
+static void test_late_online_notice_keeps_link_limit(void)
+{
+    boot_env(30000U, 15000U);
+    set_link(true);
+    ring_device(1U, "link-1");
+    set_link(false);
+    assert(xiaotai_live_set_online(true, 1U) == XIAOTAI_OK);
+    assert(xiaotai_live_set_online(false, 0U) == XIAOTAI_OK);
+    pass_ms(8100U);
+    assert(snap_now().call.state == XIAOTAI_UI_CALL_IDLE);
+    puts("  [pass] late_online_notice_keeps_link_limit");
+}
+
+/* A reset takes the running limit with it, also when the framework stays up. */
+static void test_reset_drops_the_link_limit(void)
+{
+    static const xiaotai_live_config_t config = {.version = XIAOTAI_LIVE_CONFIG_VERSION,
+        .size = sizeof config, .ring_timeout_ms = 30000U, .answer_timeout_ms = 15000U};
+    boot_env(30000U, 15000U);
+    set_link(true);
+    ring_device(1U, "link-1");
+    set_link(false);
+    pass_ms(3000U);
+    xiaotai_live_reset();
+    assert(xiaotai_live_register(&config) == XIAOTAI_OK);
+    const xiaotai_live_assembly_hooks_t hooks = {
+        .net_snapshot = fa_net_snapshot, .pump_start = fa_pump_start, .pump_stop = fa_pump_stop};
+    xiaotai_live_set_assembly(&hooks);
+    xiaotai_live_set_cloud((xiaotai_cloud_service_session *)(uintptr_t)0x1, &k_fake_cloud_ops);
+    set_link(true);
+    assert(xiaotai_live_set_online(true, 1U) == XIAOTAI_OK);
+    ring_device(1U, "link-2");
+    set_link(false);
+    pass_ms(5500U); /* eight and a half seconds after the drop before the reset */
+    assert(snap_now().call.state == XIAOTAI_UI_CALL_RINGING);
+    pass_ms(2700U);
+    assert(snap_now().call.state == XIAOTAI_UI_CALL_IDLE);
+    puts("  [pass] reset_drops_the_link_limit");
+}
+
+/* Only ringing ends here. A WeChat call that was answered is left to its transport. */
+static void test_answered_wechat_survives_link_drop(void)
+{
+    boot_env(30000U, 15000U);
+    install_extensions(&g_cloud);
+    set_link(true);
+    wx_event(XIAOTAI_CLOUD_SERVICE_VOIP_INCOMING, 0, 41);
+    view_post(XIAOTAI_UI_ANSWER, snap_now().call.generation);
+    settle();
+    const uint8_t before = snap_now().call.state;
+    assert(before != XIAOTAI_UI_CALL_RINGING && before != XIAOTAI_UI_CALL_IDLE);
+    set_link(false);
+    assert(snap_now().call.state == before);
+    puts("  [pass] answered_wechat_survives_link_drop");
+}
+
+/* The product installs its network hook through xiaotai_live_business_install. */
+static void test_ringing_link_drop_installed(void)
+{
+    const xiaotai_live_pump_t pump = {.start = asm_pump_start_cb, .stop = asm_pump_stop_cb};
+    for (unsigned wechat = 0U; wechat < 2U; ++wechat) {
+        memset(&g_live_asm, 0, sizeof g_live_asm);
+        g_live_asm.net = (xiaotai_live_network_t){.generation = 1U, .up = true, .ipv4 = true};
+        boot_with_pump(30000U, 15000U, &pump);
+        if (wechat) install_extensions(&g_cloud);
+        assert(xiaotai_live_refresh_net_snapshot() == XIAOTAI_OK);
+        if (wechat) wx_event(XIAOTAI_CLOUD_SERVICE_VOIP_INCOMING, 0, 41);
+        else ring_device(1U, "link-1");
+        assert(snap_now().call.state == XIAOTAI_UI_CALL_RINGING);
+        g_live_asm.net.up = g_live_asm.net.ipv4 = false;
+        assert(xiaotai_live_refresh_net_snapshot() == XIAOTAI_OK);
+        settle();
+        assert(snap_now().call.state == (wechat ? XIAOTAI_UI_CALL_IDLE : XIAOTAI_UI_CALL_RINGING));
+        pass_ms(8100U);
+        assert(snap_now().call.state == XIAOTAI_UI_CALL_IDLE);
+    }
+    puts("  [pass] ringing_link_drop_installed");
+}
+
 static void quiesce_call(void *ctx)
 {
     (void)ctx;
@@ -7552,6 +7737,13 @@ int main(int argc, char **argv)
     if (!only || !strcmp(only, "wire")) test_device_answer(false);
     if (!only || !strcmp(only, "modes")) test_video_modes();
     if (!only || !strcmp(only, "handshake")) test_handshake_abort();
+    if (!only || !strcmp(only, "ring_link")) test_ringing_across_link_drop();
+    if (!only || !strcmp(only, "ring_link_wechat")) test_wechat_ringing_ends_with_link();
+    if (!only || !strcmp(only, "ring_link_again")) test_second_link_drop_has_own_limit();
+    if (!only || !strcmp(only, "ring_link_late")) test_late_online_notice_keeps_link_limit();
+    if (!only || !strcmp(only, "ring_link_reset")) test_reset_drops_the_link_limit();
+    if (!only || !strcmp(only, "ring_link_answered")) test_answered_wechat_survives_link_drop();
+    if (!only || !strcmp(only, "ring_link_installed")) test_ringing_link_drop_installed();
     if (!only || !strcmp(only, "closed")) test_view_closed();
     if (!only || !strcmp(only, "reset_call")) test_view_reset(CALL_PREPARE);
     if (!only || !strcmp(only, "reset_prepare")) test_view_reset(VIEW_PREPARE);
