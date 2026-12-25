@@ -33,6 +33,19 @@ xiaotai_host_test(port_mqtt_lifecycle SOURCES mqtt_lifecycle_test.c LINK xiaotai
 target_link_options(port_mqtt_lifecycle PRIVATE "LINKER:--wrap=xiaotai_mem_calloc"
     "LINKER:--wrap=xiaotai_mem_free" "LINKER:--wrap=xiaotai_task_create"
     "LINKER:--wrap=xiaotai_time_us" "LINKER:--wrap=xiaotai_events_wait")
+# Keep filesystem and local socket tests off non-Linux build hosts. The
+# socket test uses the existing simulated OS until a native image is built.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING)
+    xiaotai_host_test(port_linux_storage
+        SOURCES ../linux/tests/kv_file_test.c ../linux/kv_file.c
+        INCLUDE ../include ../common)
+    xiaotai_host_test(port_linux_local
+        SOURCES ../linux/tests/local_test.c ../linux/local.c
+        LINK xiaotai_port)
+    xiaotai_host_test(port_linux_process
+        SOURCES ../linux/tests/process_test.c ../linux/process.c)
+endif()
+
 xiaotai_host_test(port_chip_contract SOURCES chip_contract.c chip_suite.c INCLUDE_ONLY xiaotai_port)
 xiaotai_host_test(port_bus SOURCES bus_test.c chip_suite.c LINK xiaotai_port)
 target_link_options(port_bus PRIVATE "LINKER:--wrap=pthread_mutex_lock" "LINKER:--wrap=pthread_mutex_unlock")
