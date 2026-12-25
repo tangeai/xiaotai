@@ -94,12 +94,13 @@ if(TEST net_store)
     add_test(NAME net_store_timeout COMMAND net_store timeout)
     add_test(NAME net_store_launcher COMMAND net_store launcher)
     add_test(NAME net_store_import COMMAND net_store import)
+    add_test(NAME net_store_import_2x COMMAND net_store import_2x)
     add_test(NAME net_store_forget_suppress COMMAND net_store forget_suppress)
     add_test(NAME net_history COMMAND net_store history)
     add_test(NAME net_history_492 COMMAND net_store history_492)
     add_test(NAME net_store_legacy_failures COMMAND net_store legacy_failures)
     add_test(NAME net_history_legacy_failures COMMAND net_store legacy_history_failures)
-    set_tests_properties(net_store_plain net_store_serial net_store_timeout net_store_launcher net_store_import
+    set_tests_properties(net_store_plain net_store_serial net_store_timeout net_store_launcher net_store_import net_store_import_2x
         net_store_forget_suppress net_history net_history_492
         net_store_legacy_failures net_history_legacy_failures
         PROPERTIES LABELS xiaotai_net TIMEOUT 30)
