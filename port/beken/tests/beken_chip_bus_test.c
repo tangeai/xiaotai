@@ -23,11 +23,13 @@
 #include <audio_record.h>
 #include <components/bk_camera_ctlr.h>
 #include <driver/gpio.h>
+#include <driver/h264.h>
 #include <driver/i2c.h>
 #include <driver/lcd_spi.h>
 #include <driver/pwm.h>
 #include <driver/qspi.h>
 #include <driver/spi.h>
+#include <frame_buffer.h>
 #include <gpio_driver.h>
 #include <modules/aec.h>
 
@@ -60,8 +62,20 @@ static struct {
     xiaotai_signal_t cam_resume_open;
     avdk_err_t cam_open_err;
     avdk_err_t cam_close_err;
+    avdk_err_t cam_set_frame_cfg_err;
+    bool cam_hw_opened;
+    uint16_t cam_ctlr_img_fmt;
+    uint16_t cam_ctlr_reserved_w;
     int cam_close_calls;
     int cam_idr_calls;
+    int cam_set_frame_cfg_calls;
+    bk_dvp_frame_config_t cam_last_frame_cfg;
+    int cam_h264_fps_calls;
+    uint32_t cam_last_h264_fps;
+    bk_err_t cam_h264_fps_next_err;
+    int cam_encode_malloc_calls;
+    int cam_encode_free_calls;
+    int cam_encode_outstanding;
     uint8_t cam_last_i2c_id;
     const bk_dvp_callback_t *cam_cbs;
 
@@ -91,6 +105,8 @@ static struct {
     int gpio_disable_output_calls[64];
     int gpio_disable_irq_calls[64];
     int gpio_unmap_calls[64];
+    int gpio_high_calls[64];
+    int gpio_low_calls[64];
     bk_err_t gpio_unmap_next_err;
     bk_err_t gpio_set_config_next_err;
 
@@ -335,8 +351,22 @@ bk_err_t bk_gpio_set_config(gpio_id_t id, const gpio_config_t *config)
     }
     return BK_OK;
 }
-bk_err_t bk_gpio_set_output_high(gpio_id_t id) { if (id < 64U) m.gpio_levels[id] = 1U; return BK_OK; }
-bk_err_t bk_gpio_set_output_low(gpio_id_t id) { if (id < 64U) m.gpio_levels[id] = 0U; return BK_OK; }
+bk_err_t bk_gpio_set_output_high(gpio_id_t id)
+{
+    if (id < 64U) {
+        m.gpio_levels[id] = 1U;
+        ++m.gpio_high_calls[id];
+    }
+    return BK_OK;
+}
+bk_err_t bk_gpio_set_output_low(gpio_id_t id)
+{
+    if (id < 64U) {
+        m.gpio_levels[id] = 0U;
+        ++m.gpio_low_calls[id];
+    }
+    return BK_OK;
+}
 uint32_t bk_gpio_get_input(gpio_id_t id) { return id < 64U ? m.gpio_levels[id] : 0U; }
 bk_err_t bk_gpio_set_interrupt_type(gpio_id_t id, gpio_int_type_t type)
 {
@@ -401,6 +431,9 @@ avdk_err_t bk_camera_dvp_ctlr_new(bk_camera_ctlr_handle_t *handle, bk_dvp_ctlr_c
 {
     m.cam_cbs = cfg->cbs;
     m.cam_last_i2c_id = cfg->config.i2c_config.id;
+    m.cam_ctlr_img_fmt = cfg->config.img_format;
+    m.cam_ctlr_reserved_w = cfg->config.width;
+    m.cam_hw_opened = false;
     *handle = &s_dummy_cam_obj;
     return AVDK_ERR_OK;
 }
@@ -420,6 +453,8 @@ avdk_err_t bk_camera_open(bk_camera_ctlr_handle_t handle)
     const avdk_err_t rc = m.cam_open_err;
     if (rc != AVDK_ERR_OK) {
         (void)bk_i2c_deinit((i2c_id_t)id);
+    } else {
+        m.cam_hw_opened = true;
     }
     check_i2c_leave(id);
     return rc;
@@ -435,6 +470,7 @@ avdk_err_t bk_camera_close(bk_camera_ctlr_handle_t handle)
     xiaotai_delay_ms(2U);
     const avdk_err_t rc = m.cam_close_err;
     if (rc == AVDK_ERR_OK) {
+        m.cam_hw_opened = false;
         (void)bk_i2c_deinit((i2c_id_t)id);
     }
     check_i2c_leave(id);
@@ -445,9 +481,69 @@ avdk_err_t bk_camera_delete(bk_camera_ctlr_handle_t handle) { (void)handle; retu
 
 avdk_err_t bk_camera_ioctl(bk_camera_ctlr_handle_t handle, uint32_t cmd, void *arg)
 {
-    (void)handle; (void)arg;
+    (void)handle;
+    if (cmd == (uint32_t)DVP_IOCTL_CMD_SET_FRAME_CONFIG) {
+        /* Mirrors real bk_camera_dvp_ctlr.c:85-99: must be called before open,
+         * in IMAGE_H264 mode, with 640x480@FPS20 or 320x240@FPS15. */
+        assert(!m.cam_hw_opened);
+        assert(arg != NULL);
+        ++m.cam_set_frame_cfg_calls;
+        const bk_dvp_frame_config_t *frame = (const bk_dvp_frame_config_t *)arg;
+        m.cam_last_frame_cfg = *frame;
+        if (m.cam_set_frame_cfg_err != AVDK_ERR_OK) {
+            const avdk_err_t err = m.cam_set_frame_cfg_err;
+            m.cam_set_frame_cfg_err = AVDK_ERR_OK;
+            return err;
+        }
+        const bool supported =
+            (frame->width == 640U && frame->height == 480U && frame->fps == FPS20) ||
+            (frame->width == 320U && frame->height == 240U && frame->fps == FPS15);
+        if (!supported || frame->width > m.cam_ctlr_reserved_w || m.cam_ctlr_img_fmt != IMAGE_H264) {
+            return AVDK_ERR_GENERIC;
+        }
+        return AVDK_ERR_OK;
+    }
     if (cmd == (uint32_t)DVP_IOCTL_CMD_H264_IDR_RESET) ++m.cam_idr_calls;
     return AVDK_ERR_OK;
+}
+
+bk_err_t bk_h264_updata_encode_fps(uint32_t fps)
+{
+    /* Mirrors real h264_driver.c:660: H.264 driver is initialized inside bk_camera_open(). */
+    assert(m.cam_hw_opened && m.cam_ctlr_img_fmt == IMAGE_H264);
+    ++m.cam_h264_fps_calls;
+    m.cam_last_h264_fps = fps;
+    if (m.cam_h264_fps_next_err != BK_OK) {
+        const bk_err_t rc = m.cam_h264_fps_next_err;
+        m.cam_h264_fps_next_err = BK_OK;
+        return rc;
+    }
+    return BK_OK;
+}
+
+frame_buffer_t *frame_buffer_encode_malloc(uint32_t size)
+{
+    frame_buffer_t *fb = (frame_buffer_t *)calloc(1U, sizeof(frame_buffer_t) + size + 32U);
+    if (!fb) return NULL;
+    fb->frame = (uint8_t *)(fb + 1);
+    fb->size = size;
+    fb->flag = 0x8338U;
+    fb->frame_crc = 0x5AU;
+    ++m.cam_encode_malloc_calls;
+    ++m.cam_encode_outstanding;
+    return fb;
+}
+
+void frame_buffer_encode_free(frame_buffer_t *frame)
+{
+    assert(frame != NULL);
+    /* Catch double-free or mismatched pool frees (e.g. non-encode malloc). */
+    assert(frame->flag == 0x8338U && frame->frame_crc == 0x5AU);
+    frame->flag = 0xF00FU;
+    ++m.cam_encode_free_calls;
+    assert(m.cam_encode_outstanding > 0);
+    --m.cam_encode_outstanding;
+    free(frame);
 }
 
 struct audio_record { uint32_t rate; };
@@ -1245,11 +1341,163 @@ static void test_gpio_dual_edge_pwm_display_pcm_codec(void)
     assert(codec->close(aec, 100U) == XIAOTAI_OK);
 }
 
+static void test_camera_2_1_alignment(void)
+{
+    const xiaotai_stream_ops_t *cam = (const xiaotai_stream_ops_t *)xiaotai_chip_query(XIAOTAI_CHIP_CAMERA)->ops;
+    assert(cam != NULL);
+
+    /* Configure exact mgkfb-bk7258 camera pins: power=GPIO49, shared_power=GPIO52.
+     * Start with GPIO52 LOW to verify cam_open() powers the shared rail independently
+     * without relying on display open side effects. */
+    const xiaotai_bk_camera_pins_t mgkfb_pins = {
+        .sccb_controller = BK_I2C_SIM_CONTROLLER_DEFAULT,
+        .scl_pin = 42,
+        .sda_pin = 43,
+        .pwdn_pin = -1,
+        .reset_pin = 28,
+        .power_pin = 49,
+        .shared_power_pin = 52,
+    };
+    assert(xiaotai_bk_camera_set_pins(0U, &mgkfb_pins) == XIAOTAI_OK);
+    m.gpio_levels[52] = 0U;
+    m.gpio_levels[49] = 0U;
+    m.gpio_high_calls[52] = 0;
+    m.gpio_low_calls[52] = 0;
+    m.gpio_high_calls[49] = 0;
+    m.gpio_low_calls[49] = 0;
+    m.cam_set_frame_cfg_calls = 0;
+    m.cam_h264_fps_calls = 0;
+    m.cam_last_h264_fps = 0U;
+    m.cam_encode_malloc_calls = 0;
+    m.cam_encode_free_calls = 0;
+    assert(m.cam_encode_outstanding == 0);
+
+    /* 1. H.264 640x480 open: DVP_IOCTL_CMD_SET_FRAME_CONFIG (640x480@FPS20),
+     * shared_power_pin=52 & power_pin=49 asserted HIGH, bk_h264_updata_encode_fps(20). */
+    const xiaotai_stream_config_t h264_vga = {
+        .struct_size = sizeof(h264_vga),
+        .endpoint = 0U,
+        .mode = XIAOTAI_CAMERA_CAPTURE,
+        .format = XIAOTAI_FORMAT_H264,
+        .width = 640U,
+        .height = 480U,
+    };
+    xiaotai_stream_t *s = NULL;
+    uint32_t align = 0U;
+    assert(cam->open(&h264_vga, &s, &align) == XIAOTAI_OK && s != NULL);
+    assert(m.cam_set_frame_cfg_calls == 1);
+    assert(m.cam_last_frame_cfg.width == 640U && m.cam_last_frame_cfg.height == 480U &&
+           m.cam_last_frame_cfg.fps == FPS20);
+    assert(m.cam_h264_fps_calls == 1 && m.cam_last_h264_fps == 20U);
+    assert(m.gpio_levels[52] == 1U && m.gpio_high_calls[52] >= 1 && m.gpio_low_calls[52] == 0);
+    assert(m.gpio_levels[49] == 1U && m.gpio_high_calls[49] >= 1);
+
+    /* 2. Queue depth 4 + frame_buffer_encode_malloc / frame_buffer_encode_free:
+     * Push 5 valid frames while caller holds off acquire(). Slots 1..4 stay queued
+     * in FIFO order; 5th overflows and is freed immediately via frame_buffer_encode_free. */
+    for (uint8_t idx = 1U; idx <= 5U; ++idx) {
+        frame_buffer_t *fb = m.cam_cbs->malloc(IMAGE_H264, 128U);
+        assert(fb != NULL);
+        fb->frame[0] = 0x00; fb->frame[1] = 0x00; fb->frame[2] = 0x00;
+        fb->frame[3] = 0x01; fb->frame[4] = idx == 1U ? 0x65U : 0x41U;
+        fb->frame[5] = idx;
+        fb->length = 64U;
+        m.cam_cbs->complete(IMAGE_H264, fb, 0);
+    }
+    assert(m.cam_encode_malloc_calls == 5);
+    assert(m.cam_encode_free_calls == 1);
+    assert(m.cam_encode_outstanding == 4);
+
+    /* Acquire and release frames 1 & 2 in strict FIFO order. */
+    for (uint8_t expect = 1U; expect <= 2U; ++expect) {
+        xiaotai_loan_t *loan = NULL;
+        const uint8_t *fdata = NULL;
+        xiaotai_buffer_t finfo = {.struct_size = sizeof(finfo)};
+        assert(cam->acquire(s, &loan, &fdata, &finfo, 50U) == XIAOTAI_OK);
+        assert(finfo.bytes == 64U && fdata[5] == expect);
+        assert(cam->release(loan) == XIAOTAI_OK);
+    }
+    assert(m.cam_encode_free_calls == 3);
+    assert(m.cam_encode_outstanding == 2);
+
+    /* Close with frames 3 & 4 still queued: close drains & frees them cleanly,
+     * drops power_pin=49 LOW, and MUST NOT pull shared_power_pin=52 LOW! */
+    assert(cam->close(s, 100U) == XIAOTAI_OK);
+    assert(m.cam_encode_free_calls == 5 && m.cam_encode_outstanding == 0);
+    assert(m.gpio_levels[49] == 0U && m.gpio_low_calls[49] >= 1);
+    assert(m.gpio_levels[52] == 1U && m.gpio_low_calls[52] == 0);
+
+    /* 3. H.264 320x240 open: selects FPS15 & bk_h264_updata_encode_fps(15). */
+    const xiaotai_stream_config_t h264_qvga = {
+        .struct_size = sizeof(h264_qvga),
+        .endpoint = 0U,
+        .mode = XIAOTAI_CAMERA_CAPTURE,
+        .format = XIAOTAI_FORMAT_H264,
+        .width = 320U,
+        .height = 240U,
+    };
+    assert(cam->open(&h264_qvga, &s, &align) == XIAOTAI_OK && s != NULL);
+    assert(m.cam_set_frame_cfg_calls == 2);
+    assert(m.cam_last_frame_cfg.width == 320U && m.cam_last_frame_cfg.height == 240U &&
+           m.cam_last_frame_cfg.fps == FPS15);
+    assert(m.cam_h264_fps_calls == 2 && m.cam_last_h264_fps == 15U);
+    assert(cam->close(s, 100U) == XIAOTAI_OK);
+    assert(m.gpio_levels[52] == 1U && m.gpio_low_calls[52] == 0);
+
+    /* 4. DVP_IOCTL_CMD_SET_FRAME_CONFIG failure returns INVALID_ARG cleanly. */
+    m.cam_set_frame_cfg_err = AVDK_ERR_GENERIC;
+    s = NULL;
+    assert(cam->open(&h264_vga, &s, &align) == XIAOTAI_ERR_INVALID_ARG && s == NULL);
+    assert(m.gpio_levels[52] == 1U && m.gpio_low_calls[52] == 0);
+
+    /* 5. Open failure rollback pulls power_pin=49 LOW but keeps shared_power_pin=52 HIGH. */
+    m.cam_open_err = AVDK_ERR_GENERIC;
+    assert(cam->open(&h264_vga, &s, &align) == XIAOTAI_FAIL && s == NULL);
+    m.cam_open_err = AVDK_ERR_OK;
+    assert(m.gpio_levels[49] == 0U);
+    assert(m.gpio_levels[52] == 1U && m.gpio_low_calls[52] == 0);
+
+    /* 6. Non-H.264 (JPEG) open must NOT call SET_FRAME_CONFIG or bk_h264_updata_encode_fps,
+     * while still using matched frame_buffer_encode_malloc / frame_buffer_encode_free. */
+    const int set_cfg_before_jpeg = m.cam_set_frame_cfg_calls;
+    const int h264_fps_before_jpeg = m.cam_h264_fps_calls;
+    const xiaotai_stream_config_t jpeg_vga = {
+        .struct_size = sizeof(jpeg_vga),
+        .endpoint = 0U,
+        .mode = XIAOTAI_CAMERA_CAPTURE,
+        .format = XIAOTAI_FORMAT_JPEG,
+        .width = 640U,
+        .height = 480U,
+    };
+    assert(cam->open(&jpeg_vga, &s, &align) == XIAOTAI_OK && s != NULL);
+    assert(m.cam_set_frame_cfg_calls == set_cfg_before_jpeg);
+    assert(m.cam_h264_fps_calls == h264_fps_before_jpeg);
+    frame_buffer_t *jfb = m.cam_cbs->malloc(IMAGE_MJPEG, 128U);
+    assert(jfb != NULL);
+    jfb->length = 32U;
+    m.cam_cbs->complete(IMAGE_MJPEG, jfb, 0);
+    assert(cam->close(s, 100U) == XIAOTAI_OK);
+    assert(m.cam_encode_outstanding == 0);
+
+    /* Restore default camera pin config. */
+    const xiaotai_bk_camera_pins_t default_pins = {
+        .sccb_controller = BK_I2C_SIM_CONTROLLER_DEFAULT,
+        .scl_pin = 42,
+        .sda_pin = 43,
+        .pwdn_pin = 40,
+        .reset_pin = 41,
+        .power_pin = -1,
+        .shared_power_pin = -1,
+    };
+    assert(xiaotai_bk_camera_set_pins(0U, &default_pins) == XIAOTAI_OK);
+}
+
 int main(void)
 {
     test_capabilities();
     test_spi_and_d4_qspi1();
     test_shared_i2c2_camera_mutex_errors_and_rollback();
+    test_camera_2_1_alignment();
     test_gpio_dual_edge_pwm_display_pcm_codec();
     pins_bk_test_shutdown();
     bk_i2c_shared_test_reset();

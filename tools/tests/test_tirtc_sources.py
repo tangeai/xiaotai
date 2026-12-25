@@ -35,9 +35,16 @@ class TirtcSources(unittest.TestCase):
         entry = self.data["linux_packages"][0]
         missing = dict(entry)
         del missing["path"]
-        for bad in (entry, [None], [missing], [dict(entry, idf_versions=["6.1"])],
-                    [dict(entry, version=230)], [entry, dict(entry)]):
-            with self.subTest(invalid=bad), self.assertRaises(ts.SourceError):
+        cases = (
+            (entry, "linux_packages must be a list"),
+            ([None], "Linux package fields"),
+            ([missing], "Linux package fields"),
+            ([dict(entry, idf_versions=["6.1"])], "Linux package fields"),
+            ([dict(entry, version=230)], "Linux package fields"),
+            ([entry, dict(entry)], "duplicate package"),
+        )
+        for bad, expected in cases:
+            with self.subTest(invalid=bad), self.assertRaisesRegex(ts.SourceError, expected):
                 ts.validate(dict(self.data, linux_packages=bad))
 
     def test_linux_offline_package_verification(self):
@@ -49,7 +56,7 @@ class TirtcSources(unittest.TestCase):
             archive.write_bytes(content)
             ts.verify(entry, archive)
             archive.write_bytes(content + b"extra")
-            with self.assertRaises(ts.SourceError):
+            with self.assertRaisesRegex(ts.SourceError, "SHA-256 .* is not the official"):
                 ts.verify(entry, archive)
 
     def test_linux_is_an_explicit_release_only(self):

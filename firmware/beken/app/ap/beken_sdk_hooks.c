@@ -72,6 +72,11 @@ void xiaotai_beken_pre_assembly_boot(void)
             .pwdn_pin = XIAOTAI_SDK_CAMERA_PWDN_PIN,
             .reset_pin = XIAOTAI_SDK_CAMERA_RESET_PIN,
             .power_pin = XIAOTAI_SDK_CAMERA_POWER_PIN,
+#if defined(XIAOTAI_SDK_CAMERA_SHARED_POWER_PIN)
+            .shared_power_pin = XIAOTAI_SDK_CAMERA_SHARED_POWER_PIN,
+#else
+            .shared_power_pin = -1,
+#endif
         };
         (void)xiaotai_bk_camera_set_pins(0U, &cam_pins);
     }
