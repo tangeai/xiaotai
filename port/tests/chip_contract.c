@@ -29,6 +29,15 @@
 #define TABLE(name, count) \
     CHECK_LAYOUT(sizeof(xiaotai_##name##_ops_t) == (count) * sizeof(void *), #name); \
     CHECK_LAYOUT(ALIGN(xiaotai_##name##_ops_t) == ALIGN(void *), #name)
+CHECK_LAYOUT(XIAOTAI_STREAM_API_VERSION_MAJOR == 1U && XIAOTAI_STREAM_API_VERSION_MINOR >= 1U,
+             "stream format registry v1.1");
+CHECK_LAYOUT(XIAOTAI_FORMAT_S16LE == 1U && XIAOTAI_FORMAT_RGB565LE == 2U &&
+             XIAOTAI_FORMAT_YUYV == 3U && XIAOTAI_FORMAT_JPEG == 4U &&
+             XIAOTAI_FORMAT_H264 == 5U, "v1.0 format IDs");
+CHECK_LAYOUT(XIAOTAI_FORMAT_NV12 == 6U && XIAOTAI_CAMERA_API_VERSION_MAJOR == 1U &&
+             XIAOTAI_CAMERA_API_VERSION_MINOR >= 1U, "optional NV12 capture");
+CHECK_LAYOUT(XIAOTAI_FORMAT_XRGB8888 == 7U && XIAOTAI_DISPLAY_API_VERSION_MAJOR == 1U &&
+             XIAOTAI_DISPLAY_API_VERSION_MINOR >= 1U, "optional XRGB8888 display");
 TABLE(i2c, 3);
 TABLE(spi, 3);
 TABLE(gpio, 8);

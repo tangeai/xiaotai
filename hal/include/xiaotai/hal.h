@@ -231,6 +231,7 @@ typedef enum {
      * least significant bit on top; bytes run left to right, then page by page
      * downwards (the native layout of SSD1306-class panels). */
     XIAOTAI_PIXEL_MONO1_VLSB,
+    XIAOTAI_PIXEL_XRGB8888,   /* 32 bits per pixel in memory: blue, green, red, unused */
 } xiaotai_pixel_t;
 
 /* How the renderer hands frames to the panel. */
@@ -555,6 +556,8 @@ enum {
     /* Hardware-encoded Annex B H.264 access unit delivered directly by the
      * camera pipeline. */
     XIAOTAI_CAMERA_H264 = 1u << 4,
+    /* Tight even-sized Y plane then interleaved UV, width * height * 3/2 bytes. */
+    XIAOTAI_CAMERA_NV12 = 1u << 5,
 };
 
 enum {

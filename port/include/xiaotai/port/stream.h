@@ -8,7 +8,7 @@ extern "C" {
 #endif
 
 #define XIAOTAI_STREAM_API_VERSION_MAJOR 1U
-#define XIAOTAI_STREAM_API_VERSION_MINOR 0U
+#define XIAOTAI_STREAM_API_VERSION_MINOR 1U
 #define XIAOTAI_STREAM_API_VERSION_PATCH 0U
 
 /* Shared fixed v1 layouts. Each channel publishes its own ops and version.
@@ -18,6 +18,11 @@ extern "C" {
 #define XIAOTAI_FORMAT_YUYV 3U
 #define XIAOTAI_FORMAT_JPEG 4U
 #define XIAOTAI_FORMAT_H264 5U
+/* Optional v1.1 formats. Existing v1.0 layouts and format IDs are unchanged.
+ * NV12 capture: even dimensions, Y followed by interleaved UV, both rows
+ * padded to the same stride. XRGB8888 display: B, G, R, unused byte. */
+#define XIAOTAI_FORMAT_NV12 6U
+#define XIAOTAI_FORMAT_XRGB8888 7U
 
 typedef struct xiaotai_stream xiaotai_stream_t;
 typedef struct xiaotai_job xiaotai_job_t;
