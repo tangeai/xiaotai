@@ -106,6 +106,15 @@
       ]
     },
     "wiring": {"$ref": "#/$defs/wiring"},
+    "coprocessors": {
+      "description": "External wireless or auxiliary coprocessors/modems keyed by logical board name (e.g. c6, lte).",
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": false,
+      "patternProperties": {
+        "^[a-z][a-z0-9_-]*(?![\\s\\S])": {"$ref": "#/$defs/coprocessor"}
+      }
+    },
     "sdk_managed": {"type": "object"},
     "status": {"enum": ["released", "bring-up"]},
     "evidence": {
@@ -143,7 +152,15 @@
     {
       "if": {"properties": {"schema_version": {"const": 1}}},
       "then": {
-        "not": {"anyOf": [{"required": ["tier"]}, {"required": ["peripherals"]}, {"required": ["wiring"]}, {"required": ["keys"]}]},
+        "not": {
+          "anyOf": [
+            {"required": ["tier"]},
+            {"required": ["peripherals"]},
+            {"required": ["wiring"]},
+            {"required": ["keys"]},
+            {"required": ["coprocessors"]}
+          ]
+        },
         "properties": {
           "variants": {"items": {"required": ["interaction_profile", "layout_profile"]}},
           "resources": {"maxProperties": 2}
@@ -394,6 +411,113 @@
           }
         }
       }
+    },
+    {
+      "if": {"required": ["coprocessors"]},
+      "then": {
+        "properties": {
+          "wiring": {
+            "properties": {
+              "buses": {
+                "properties": {
+                  "sdio": {"not": {"required": ["slave_version"]}}
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": ["coprocessors", "wiring"],
+        "properties": {
+          "wiring": {"required": ["p4"]},
+          "coprocessors": {
+            "type": "object",
+            "not": {
+              "additionalProperties": {
+                "not": {
+                  "type": "object",
+                  "required": ["firmware"],
+                  "properties": {
+                    "firmware": {
+                      "type": "object",
+                      "required": ["provisioning"],
+                      "properties": {"provisioning": {"const": "factory-updater"}}
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "wiring": {
+            "properties": {
+              "p4": {
+                "required": ["partition_layout"],
+                "properties": {"partition_layout": {"const": "factory-dual-ota"}}
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": ["coprocessors", "wiring"],
+        "properties": {
+          "coprocessors": {
+            "type": "object",
+            "not": {
+              "additionalProperties": {
+                "not": {
+                  "type": "object",
+                  "required": ["transport"],
+                  "properties": {
+                    "transport": {
+                      "type": "object",
+                      "required": ["bus"],
+                      "properties": {"bus": {"const": "sdio"}}
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "wiring": {
+            "properties": {
+              "buses": {"required": ["sdio"]}
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": ["wiring"],
+        "properties": {
+          "wiring": {
+            "required": ["devices"],
+            "properties": {
+              "devices": {
+                "required": ["network"],
+                "properties": {
+                  "network": {"required": ["coprocessor"]}
+                }
+              }
+            }
+          }
+        }
+      },
+      "then": {"required": ["coprocessors"]}
     },
     {
       "if": {"required": ["wiring"]},
@@ -805,7 +929,13 @@
               "allOf": [
                 {
                   "if": {"required": ["driver"], "properties": {"driver": {"enum": ["hosted"]}}},
-                  "then": {"$ref": "#/$defs/hosted"}
+                  "then": {
+                    "$ref": "#/$defs/hosted",
+                    "properties": {
+                      "coprocessor": {"$ref": "#/$defs/coprocessorKey"}
+                    },
+                    "unevaluatedProperties": false
+                  }
                 },
                 {
                   "if": {"required": ["driver"], "properties": {"driver": {"enum": ["wifi"]}}},
@@ -1314,9 +1444,100 @@
         "debounce_ms": {"$ref": "#/$defs/uint16"}
       }
     },
-    "hosted": {
+    "coprocessorKey": {
+      "description": "Logical key referencing an entry in top-level coprocessors.",
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_-]*(?![\\s\\S])"
+    },
+    "coprocessor": {
+      "description": "External wireless or auxiliary coprocessor/modem contract.",
       "type": "object",
       "additionalProperties": false,
+      "required": ["target", "roles", "transport", "firmware"],
+      "properties": {
+        "target": {
+          "description": "Normalized lowercase coprocessor or modem chip/family slug (e.g. esp32c6, esp32c3, esp32c5, esp32c61, esp32c2, esp32s3, esp32, wifi190, ec800m). Restricted to official ESP-Hosted targets when firmware.stack is esp-hosted.",
+          "examples": ["esp32c6", "esp32c3", "esp32c5", "esp32c61", "esp32c2", "esp32s3", "esp32", "wifi190", "ec800m"],
+          "type": "string",
+          "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*(?![\\s\\S])"
+        },
+        "module": {
+          "description": "Installed module part number (e.g. ESP32-C6-MINI-1-N4, EC800M-CN).",
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "flash_bytes": {
+          "description": "Installed coprocessor flash in bytes.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "roles": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {"enum": ["wifi", "ble", "thread", "cellular", "gpio"]}
+        },
+        "transport": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["bus"],
+          "properties": {
+            "bus": {"enum": ["sdio", "spi", "spi-hd", "uart", "usb"]},
+            "mode": {"enum": ["streaming", "packet"]},
+            "clock_khz": {"type": "integer", "minimum": 1},
+            "bus_width": {"type": "integer", "enum": [1, 4]}
+          }
+        },
+        "firmware": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["stack", "provisioning"],
+          "properties": {
+            "stack": {"enum": ["esp-hosted", "esp-at", "at-modem", "custom-rpc"]},
+            "protocol_version": {
+              "description": "Coprocessor protocol/firmware version (major.minor.patch). Required when stack is esp-hosted.",
+              "type": "string",
+              "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+(?![\\s\\S])"
+            },
+            "app_project": {
+              "description": "Coprocessor firmware project identifier (e.g. eh_cp_wifi_sta).",
+              "type": "string",
+              "minLength": 1,
+              "pattern": "\\S"
+            },
+            "provisioning": {"enum": ["factory-updater", "partition-ota", "http-ota", "manual"]}
+          },
+          "if": {
+            "required": ["stack"],
+            "properties": {"stack": {"const": "esp-hosted"}}
+          },
+          "then": {"required": ["protocol_version"]}
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "required": ["firmware"],
+            "properties": {
+              "firmware": {
+                "required": ["stack"],
+                "properties": {"stack": {"const": "esp-hosted"}}
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "target": {
+                "enum": ["esp32", "esp32s2", "esp32s3", "esp32c2", "esp32c3", "esp32c5", "esp32c6", "esp32c61"]
+              }
+            }
+          }
+        }
+      ]
+    },
+    "hosted": {
+      "type": "object",
       "required": ["driver"],
       "properties": {
         "driver": {"enum": ["hosted"]},
