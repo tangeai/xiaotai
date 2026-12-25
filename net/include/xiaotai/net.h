@@ -806,11 +806,13 @@ typedef struct {
      * its network. Read "credentials", then only if absent the 2.x blob
      * "credentials_v1" (104 bytes: little-endian uint32 version 1, SSID[33],
      * password[65], two padding bytes), then only if both are absent "ssid"
-     * and "password". An invalid record does not revive older strings.
-     * NULL: none. Used like the network part's
-     * launcher network: read once when the driver first started, only while
-     * nothing is stored in space and no provisioning boot is requested, and
-     * only when the part has no launcher network or that has none to give.
+     * and "password", then only if none of these entries is there the blob
+     * "wifi" of XIAOTAI_NET_STORE_PLAIN with its read rule (passwords of 1..7
+     * bytes included). An entry that cannot be used does not revive what comes
+     * after it. NULL: none. Used like the network part's launcher network:
+     * read once when the driver first started, only while nothing is stored in
+     * space and no provisioning boot is requested, and only when the part has
+     * no launcher network or that has none to give.
      * Never written, erased or committed, and never saved as this engine's
      * network; by default it enters the history in space like any network.
      * So a device keeps the earlier firmware's settings byte for byte while
