@@ -509,9 +509,11 @@ static void control(const net_message_t *message)
             }
         }
     } else {
-        const bool unsaved = net_provision_submission_pending();
+        const bool unsaved = net_provision_submission_unsaved();
         if (unsaved) drop_unsaved();
-        if (forget) {
+        /* Never discard a submission that is still being verified or first stored. */
+        else if (net_provision_submission_pending()) err = XIAOTAI_ERR_INVALID_STATE;
+        if (err == XIAOTAI_OK && forget) {
             err = net_store_forget();
             if (err == XIAOTAI_OK) {
                 net_state->has_credentials = false;

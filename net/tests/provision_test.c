@@ -45,6 +45,19 @@ xiaotai_err_t __wrap_xiaotai_restart_request(const char *reason, uint32_t ticket
     return XIAOTAI_OK;
 }
 
+/* A submission that the worker takes just before a control request, on
+ * another thread, gets the status lock. */
+static atomic_bool submit_first;
+static xiaotai_err_t submit(const xiaotai_net_credentials_t *credentials, uint32_t method);
+xiaotai_net_status_t *__real_net_status_edit(void);
+xiaotai_net_status_t *__wrap_net_status_edit(void);
+xiaotai_net_status_t *__wrap_net_status_edit(void)
+{
+    if (!net_on_worker() && atomic_exchange(&submit_first, false))
+        assert(submit(&fresh, XIAOTAI_PROVISION_SERIAL) == XIAOTAI_OK);
+    return __real_net_status_edit();
+}
+
 const xiaotai_network_t *xiaotai_hal_network(size_t index) { return index ? NULL : &wifi; }
 
 static xiaotai_net_provision_status_t status(void)
@@ -901,6 +914,7 @@ static void store_start_over(void)
     static const xiaotai_net_credentials_t blank;
     assert(!memcmp(&net_state->provision_candidate, &blank, sizeof(blank)));
     assert(!memcmp(&net_state->link.candidate, &blank, sizeof(blank)));
+    assert(!memcmp(&net_state->link.attempt_credentials, &blank, sizeof(blank)));
     assert(!memcmp(&net_state->credentials, &blank, sizeof(blank)));
     const uint32_t dropped = store_failures();
     for (unsigned s = 0; s < 60; ++s) advance(1000);
@@ -931,6 +945,128 @@ static void store_start_over(void)
     stop();
 }
 
+/* The driver refuses the first `refused` calls to leave the unsaved network. */
+static void store_start_over_leave(unsigned refused)
+{
+    static const xiaotai_net_credentials_t blank;
+    const uint32_t token = boot_until_store_fails();
+    const unsigned before = calls(XIAOTAI_NET_HOST_LEAVE, NULL);
+    const xiaotai_net_host_step_t refuse = {.result = XIAOTAI_FAIL};
+    for (unsigned i = 0; i < refused; ++i) assert(xiaotai_net_host_step(XIAOTAI_NET_HOST_LEAVE, &refuse) == XIAOTAI_OK);
+    xiaotai_kv_host_fail_key(NULL, XIAOTAI_OK);
+    assert(xiaotai_net_reprovision(false) == XIAOTAI_OK);
+    settle();
+    assert(!net_state->link.verifying);
+    assert(!memcmp(&net_state->link.candidate, &blank, sizeof(blank)));
+    assert(!memcmp(&net_state->provision_candidate, &blank, sizeof(blank)));
+    for (unsigned i = 0; i < refused; ++i) advance(500);
+    const bool released = refused < 4;
+    assert(calls(XIAOTAI_NET_HOST_LEAVE, NULL) == before + (released ? refused + 1 : refused));
+    if (released) {
+        lost(token, XIAOTAI_NET_LOSS_REQUESTED);
+        assert(!memcmp(&net_state->link.attempt_credentials, &blank, sizeof(blank)));
+    }
+    xiaotai_net_status_t link;
+    xiaotai_net_status(&link);
+    assert(!link.control_pending && link.control_error == (released ? XIAOTAI_OK : XIAOTAI_FAIL));
+    assert(link.state == XIAOTAI_NET_HELD && status().state == XIAOTAI_NET_PROVISION_OPEN && status().methods);
+
+    assert(submit(&old, XIAOTAI_PROVISION_PORTAL) == XIAOTAI_OK);
+    advance(1);
+    if (!released) lost(token, XIAOTAI_NET_LOSS_REQUESTED);
+    up(join(&old, 2), old.ssid);
+    assert(status().state == XIAOTAI_NET_PROVISION_DONE && atomic_load(&restarts) == 1);
+    assert_stored(false, &old);
+    stop();
+}
+
+/* Starting over without `forget` keeps the network saved earlier; an
+ * exclusive product, which restarts to provision, still refuses. */
+static void store_start_over_saved(void)
+{
+    const xiaotai_net_config_t live = config(false, false, false);
+    boot(&live);
+    assert(submit(&old, XIAOTAI_PROVISION_PORTAL) == XIAOTAI_OK);
+    advance(1);
+    up(join(&old, 1), old.ssid);
+    assert_stored(false, &old);
+    stop();
+
+    boot(&live);
+    const uint32_t token = join(&old, 1);
+    up(token, old.ssid);
+    assert(submit(&fresh, XIAOTAI_PROVISION_SERIAL) == XIAOTAI_OK);
+    advance(1);
+    lost(token, XIAOTAI_NET_LOSS_REQUESTED);
+    xiaotai_kv_host_fail_key("credentials", XIAOTAI_FAIL);
+    const uint32_t candidate = join(&fresh, 2);
+    up(candidate, fresh.ssid);
+    assert(status().state == XIAOTAI_NET_PROVISION_STORE_FAILED);
+    assert(xiaotai_net_reprovision(false) == XIAOTAI_OK);
+    settle();
+    lost(candidate, XIAOTAI_NET_LOSS_REQUESTED);
+    xiaotai_kv_host_fail_key(NULL, XIAOTAI_OK);
+    assert(status().state == XIAOTAI_NET_PROVISION_OPEN && net_state->has_credentials);
+    assert_stored(false, &old);
+    assert(xiaotai_net_provision_close() == XIAOTAI_OK);
+    settle();
+    up(join(&old, 3), old.ssid);
+    assert(!atomic_load(&restarts));
+    stop();
+
+    xiaotai_kv_host_clear();
+    const xiaotai_net_config_t exclusive = config(true, false, false);
+    boot(&exclusive);
+    assert(submit(&fresh, XIAOTAI_PROVISION_PORTAL) == XIAOTAI_OK);
+    advance(1);
+    xiaotai_kv_host_fail_key("wifi", XIAOTAI_FAIL);
+    up(join(&fresh, 1), fresh.ssid);
+    assert(status().state == XIAOTAI_NET_PROVISION_STORE_FAILED);
+    assert(xiaotai_net_reprovision(false) == XIAOTAI_ERR_INVALID_STATE);
+    assert(xiaotai_net_reprovision(true) == XIAOTAI_ERR_INVALID_STATE);
+    xiaotai_kv_host_fail_key(NULL, XIAOTAI_OK);
+    for (unsigned s = 0; s < 3; ++s) advance(1000);
+    assert(status().state == XIAOTAI_NET_PROVISION_DONE && atomic_load(&restarts) == 1);
+    assert_stored(true, &fresh);
+    stop();
+}
+
+static xiaotai_err_t start_over(void) { return xiaotai_net_reprovision(false); }
+static xiaotai_err_t start_over_forget(void) { return xiaotai_net_reprovision(true); }
+
+/* Whoever gets the status lock first wins: no control request may act on a
+ * submission that is being verified. */
+static void control_race(void)
+{
+    static const struct { const char *name; xiaotai_err_t (*request)(void); bool exclusive; } races[] = {
+        {"disconnect", xiaotai_net_disconnect, false},
+        {"retry", xiaotai_net_retry, false},
+        {"provision_close", xiaotai_net_provision_close, false},
+        {"reprovision", start_over, false},
+        {"reprovision forget", start_over_forget, false},
+        {"exclusive reprovision", start_over, true},
+    };
+    for (size_t i = 0; i < sizeof(races) / sizeof(races[0]); ++i) {
+        xiaotai_kv_host_clear();
+        const xiaotai_net_config_t cfg = config(races[i].exclusive, false, false);
+        boot(&cfg);
+        atomic_store(&submit_first, true);
+        const xiaotai_err_t result = races[i].request();
+        printf("control race: %s returned 0x%x\n", races[i].name, (unsigned)result);
+        fflush(stdout);
+        assert(!atomic_load(&submit_first) && result == XIAOTAI_ERR_INVALID_STATE);
+        settle();
+        xiaotai_net_status_t link;
+        xiaotai_net_status(&link);
+        assert(!link.control_pending && status().state == XIAOTAI_NET_PROVISION_VERIFYING);
+        advance(1);
+        up(join(&fresh, 1), fresh.ssid);
+        assert(status().state == XIAOTAI_NET_PROVISION_DONE && atomic_load(&restarts) == 1);
+        assert_stored(races[i].exclusive, &fresh);
+        stop();
+    }
+}
+
 int main(int argc, char **argv)
 {
     assert(xiaotai_kv_init() == XIAOTAI_OK);
@@ -947,6 +1083,12 @@ int main(int argc, char **argv)
     else if (!strcmp(argv[1], "store_notice")) store_notice(true);
     else if (!strcmp(argv[1], "store_auto")) store_auto();
     else if (!strcmp(argv[1], "store_start_over")) store_start_over();
+    else if (!strcmp(argv[1], "store_start_over_leave")) {
+        store_start_over_leave(1);
+        store_start_over_leave(4);
+    }
+    else if (!strcmp(argv[1], "store_start_over_saved")) store_start_over_saved();
+    else if (!strcmp(argv[1], "control_race")) control_race();
     else if (!strcmp(argv[1], "xmini_credentials")) xmini_credentials();
     else if (!strcmp(argv[1], "xmini_portal_storage")) xmini_portal_storage();
     else assert(false);

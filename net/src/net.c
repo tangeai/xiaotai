@@ -191,9 +191,10 @@ xiaotai_err_t net_link_control_enqueue(net_job_fn_t fn, uint32_t arg, net_contro
     if (!xiaotai_net_driver_bound()) return XIAOTAI_ERR_NOT_SUPPORTED;
     xiaotai_err_t result = net_gate_config_begin();
     if (result != XIAOTAI_OK) return result;
+    xiaotai_net_status_t *status = net_status_edit();
+    /* Under the status lock: submit() checks control_pending and claims the submission under the same lock. */
     const bool submission_blocks = net_provision_submission_pending() &&
                                    !(kind == NET_CONTROL_START_OVER && net_provision_submission_unsaved());
-    xiaotai_net_status_t *status = net_status_edit();
     if (!status->control_pending && !submission_blocks &&
         !(kind == NET_CONTROL_RETRY && status->prepare.retry_blocked)) {
         result = net_post(fn, arg, NULL, 0);

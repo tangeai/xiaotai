@@ -114,6 +114,24 @@ async function main() {
   assert.equal(storage.get('form').hidden, true);
   assert.deepEqual(storage.submissions, ['synthetic-ap']);
   console.log('net_page_ui: storage failure shown while the device retries, then success, no duplicate POST');
+
+  // Provisioning started over on the device: the form unlocks at once and takes the next submission.
+  const restarted = portal([
+    [verifying, {state: 'store_failed', error: 'storage'}, {state: 'open', error: 'none'}],
+    [{state: 'done', restart: true}],
+  ]);
+  await restarted.enter('synthetic-ap');
+  checkFailure(restarted, '小钛已重新开始配网，刚才填写的网络没有保存，请重新提交。');
+  assert.equal(restarted.polls.length, 3);
+  await restarted.enter('replacement-ap');
+  assert.equal(restarted.get('complete').hidden, false);
+  assert.deepEqual(restarted.submissions, ['synthetic-ap', 'replacement-ap']);
+
+  // Storage stays broken for the whole wait: say so instead of blaming the hotspot.
+  const broken = portal([[verifying, ...Array(60).fill({state: 'store_failed', error: 'storage'})]]);
+  await broken.enter('synthetic-ap');
+  checkFailure(broken, '小钛一直没能保存网络，仍在自动重试。请查看设备屏幕；若仍未联网，请在设备上重新配网。');
+  console.log('net_page_ui: started over on the device, storage broken for the whole wait: both unlock the form');
 }
 
 main().catch(error => { console.error(error); process.exitCode = 1; });
