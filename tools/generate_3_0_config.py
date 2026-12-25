@@ -723,9 +723,9 @@ def render(root: Path, board_path: Path, product_path: Path, *, tirtc=False,
     ]
     if "profile_model" in board:
         model = board["profile_model"]
-        if len(model) > 47 or set(model) & set('"\\'):
-            # The profile field holds 47 bytes and cuts the rest off silently.
-            raise ConfigError(f"profile_model 最长 47 字节，不能含引号或反斜杠：{model}")
+        if len(model) > 47 or set(model) & set('"\\#$'):
+            # The profile field cuts off after 47 bytes; CMake drops a definition with # and expands $<...>.
+            raise ConfigError(f'profile_model 最长 47 字节，不能含 " \\ # $：{model}')
         cmake.insert(-1, f"set(XIAOTAI_PROFILE_MODEL {cmake_string(model)})")
     files = {HEADER_NAME: "\n".join(header).encode("utf-8")}
     if isolated:

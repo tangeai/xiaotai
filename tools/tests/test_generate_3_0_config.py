@@ -1295,7 +1295,8 @@ class RepositoryTargets(unittest.TestCase):
 
     def test_profile_model_the_device_cannot_report_whole_is_rejected(self):
         path = REPO / "boards/lckfb/szpi-esp32s3/board.json"
-        for model, fits in (("M" * 47, True), ("M" * 48, False), ('A"B', False), ("A\\B", False)):
+        for model, fits in (("M" * 47, True), ("M" * 48, False), ('A"B', False), ("A\\B", False),
+                            ("A#B", False), ("A$<0:x>B", False)):
             board = dict(gen.read_json(path), profile_model=model)
             with self.subTest(model=model), \
                     mock.patch.object(gen, "read_json", side_effect=[board, gen.read_json(P4_PRODUCT)]):
