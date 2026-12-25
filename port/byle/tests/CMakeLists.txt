@@ -6,9 +6,12 @@ xiaotai_host_test(port_byle_time
 target_compile_definitions(port_byle_time PRIVATE XIAOTAI_BYLE_TIME_SDK_HEADER="mock_time.h")
 
 xiaotai_host_test(port_byle_sync
-    SOURCES sync_test.c ../time.c ../sync.c ../../common/clock_gate.c
+    SOURCES sync_test.c ../time.c ../sync.c ../timezone.c ../../common/clock_gate.c
     INCLUDE_ONLY xiaotai_port
     INCLUDE .. . ../../common)
+# Source properties are local to this test directory. Keep libc intact for all other users.
+set_property(SOURCE ../../common/clock_gate.c APPEND PROPERTY COMPILE_DEFINITIONS
+    setenv=byle_zone_setenv tzset=byle_zone_apply localtime_r=byle_zone_localtime_r)
 target_compile_definitions(port_byle_sync PRIVATE XIAOTAI_CLOCK_TEST_CONTROLS=1
     XIAOTAI_BYLE_TIME_SDK_HEADER="mock_time.h"
     XIAOTAI_BYLE_SYNC_SDK_HEADER="mock_sync.h")
