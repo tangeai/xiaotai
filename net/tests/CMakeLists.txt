@@ -151,6 +151,7 @@ xiaotai_host_test(net_beken_platform SOURCES beken_platform_test.c ../beken/udp.
                   INCLUDE ../src "${CMAKE_CURRENT_BINARY_DIR}")
 target_compile_definitions(net_beken_platform PRIVATE NET_SOCKET_TEST=1 NET_HTTP_PORT=18736
                           CONFIG_XIAOTAI_NET_PATTERN_PROBE=1 CONFIG_XIAOTAI_NET_PATH_TRACE=1)
+target_link_options(net_beken_platform PRIVATE "LINKER:--wrap=xiaotai_task_create")
 xiaotai_host_test(net_beken_wifi SOURCES beken_wifi_test.c ../beken/wifi_driver.c
                   ../src/wifi_policy.c ../src/dns_fallback.c
                   LINK xiaotai_port INCLUDE_ONLY xiaotai_net xiaotai_framework xiaotai_hal INCLUDE ../src .)

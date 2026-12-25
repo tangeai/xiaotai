@@ -38,6 +38,7 @@ enum {
     WIFI_SECURITY_WPA3_SAE,
     WIFI_SECURITY_WPA3_WPA2_MIXED,
     WIFI_SECURITY_EAP,
+    WIFI_SECURITY_OWE,
     WIFI_SECURITY_AUTO
 };
 typedef int wifi_security_t;
