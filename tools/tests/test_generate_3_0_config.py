@@ -7,6 +7,7 @@ import csv
 import io
 from importlib.util import find_spec
 import json
+import math
 from pathlib import Path
 import re
 import shutil
@@ -938,6 +939,62 @@ class WiringTests(unittest.TestCase):
         board["resources"].update(psram_bytes=8388608, octal_memory=True)
         with self.assertRaisesRegex(gen.ConfigError, "no PSRAM"):
             gen.render(REPO, self.manifest(board), product)
+
+    def test_tirtc_budget_moves_inside_only_on_chips_without_external_ram(self):
+        """没有外部内存的芯片，TiRTC 的缓冲全算进内部内存；有外部内存的板，数字一个不变。"""
+        KIB = 1024
+        product = gen.read_json(P4_PRODUCT)
+
+        def costs(board, tirtc=True):
+            _, resolved = gen.validate(REPO, self.manifest(board), P4_PRODUCT)
+            return gen.product_build.budget(board, resolved, tirtc)
+
+        for path in (P4_BOARD, SZPI_BOARD, REPO / "boards/waveshare/esp32p4-touch-lcd-43c/board.json"):
+            with self.subTest(path=path):
+                _, resolved = gen.validate(REPO, path, P4_PRODUCT)
+                report = gen.product_build.budget(gen.read_json(path), resolved, True)
+                self.assertEqual(report["components"]["tirtc"],
+                                 {"flash_bytes": 1024 * KIB, "ram_bytes": 48 * KIB, "psram_bytes": 512 * KIB})
+        inside = {"flash_bytes": 1024 * KIB, "ram_bytes": (48 + 128) * KIB, "psram_bytes": 0}
+        board = self.c6_board()
+        self.assertEqual(costs(board)["components"]["tirtc"], inside)
+        self.assertNotIn("tirtc", costs(board, False)["components"])
+        plain, whole = costs(board, False)["total"], costs(board)["total"]
+        self.assertEqual({key: whole[key] - plain[key] for key in whole}, inside)
+        gen.render(REPO, self.path, P4_PRODUCT, tirtc=True)
+        gen.render(REPO, REPO / "boards/xmini/c3-v3/board.json", P4_PRODUCT, tirtc=True)
+
+        # 内部内存差一个字节也不放行，而且只有带 TiRTC 的那一档被拦。
+        board["resources"]["ram_bytes"] = whole["ram_bytes"]
+        gen.render(REPO, self.manifest(board), P4_PRODUCT, tirtc=True)
+        board["resources"]["ram_bytes"] -= 1
+        gen.render(REPO, self.manifest(board), P4_PRODUCT)
+        with self.assertRaises(gen.BudgetError) as failure:
+            gen.render(REPO, self.path, P4_PRODUCT, tirtc=True)
+        self.assertEqual([e["path"] for e in failure.exception.errors], ["/resources/ram_bytes"])
+
+        # 能接外部内存的芯片没配外部内存，照旧拦在外部内存上，不许改算内部内存绕过去。
+        szpi = gen.read_json(SZPI_BOARD)
+        for missing in (0, None):
+            szpi["resources"]["psram_bytes"] = missing
+            with self.subTest(missing=missing), mock.patch.object(gen, "read_json", side_effect=[szpi, product]):
+                with self.assertRaises(gen.BudgetError) as failure:
+                    gen.render(REPO, SZPI_BOARD, P4_PRODUCT, tirtc=True)
+            self.assertIn("/resources/psram_bytes", [e["path"] for e in failure.exception.errors])
+
+    def test_tirtc_internal_estimate_follows_the_sizes_in_the_code(self):
+        """估算里的 128 KiB 是三处代码的和，哪处改了大小都要回来改估算。"""
+        def number(path, pattern):
+            found = re.search(pattern, (REPO / path).read_text(encoding="utf-8"))
+            self.assertIsNotNone(found, pattern)
+            return math.prod(int(factor) for factor in re.findall(r"[0-9]+", found.group(1)))
+
+        header = "net/rtc/tirtc/include/xiaotai/rtc_tirtc.h"
+        send = number("net/rtc/tirtc/src/rtc_tirtc.c", r"TIRTC_DEFAULT_SEND_BUFFER_BYTES = ([0-9U *]+),")
+        commands = (number(header, r"#define XIAOTAI_RTC_TIRTC_COMMAND_QUEUE ([0-9]+U)")
+                    * number(header, r"#define XIAOTAI_RTC_TIRTC_COMMAND_MAX ([0-9]+U)"))
+        stack = number("net/api/src/cloud_rtc.c", r'"cloud_rtc",(?s:.*?)\.stack_bytes = ([0-9]+),')
+        self.assertEqual(send + commands + stack, gen.product_build.TIRTC_INTERNAL_KIB * 1024)
 
     def test_dvp_external_clock_does_not_claim_a_gpio(self):
         board = self.board
@@ -2618,7 +2675,7 @@ int main(void) {{
         board_smoke.compile_board(REPO, src, self.work)
 
     def test_registered_waveshare_c6_amoled_manifest_stages_and_compiles_board_table(self):
-        """微雪 C6 AMOLED 走共享工程：竖屏触摸界面、内部内存预算、扩展口钩子，且不接受 TiRTC 包。"""
+        """微雪 C6 AMOLED 走共享工程：竖屏触摸界面、内部内存预算、扩展口钩子，缺文件的 TiRTC 目录不收。"""
         manifest = REPO / "boards/waveshare/esp32-c6-touch-amoled-1-8-v2/board.json"
         if find_spec("jsonschema") is not None:
             self.assertEqual(dispatcher.contract_errors(REPO, manifest), [])
@@ -2651,8 +2708,9 @@ int main(void) {{
                          manifest.with_name("board_hooks.c").read_bytes())
         self.assertIn(" TOUCH", (generated / "xiaotai_3_0.cmake").read_text(encoding="ascii"))
         self.assertIn("0x10000, 0xff0000,", (project / "partitions.csv").read_text(encoding="ascii"))
-        with self.assertRaisesRegex(gen.ConfigError, "TiRTC"):
+        with self.assertRaisesRegex(gen.ConfigError, "TiRTC.*esp32c6-idf6.1"):
             stage(manifest, P4_PRODUCT, self.work / "rtc", self.work)
+        self.assertFalse((self.work / "rtc").exists())
 
 
 if __name__ == "__main__":

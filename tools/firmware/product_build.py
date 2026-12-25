@@ -16,6 +16,13 @@ ALLOWANCES = {
     "room": (48, 12, 0), "video_call": (96, 8, 0), "live_view": (64, 8, 0),
     "lua": (256, 8, 256), "tirtc": (1024, 48, 512),
 }
+# These chips have no external memory bus, whatever a manifest declares. There
+# the external share of "tirtc" shrinks to what the code asks for without it,
+# and comes out of internal RAM: the SDK's default send buffer cap (100), the
+# command ring (16) and the session task's stack (12). The two received-video
+# slots are left out: a session starts without them.
+NO_EXTERNAL_RAM = frozenset({"esp32c3", "esp32c6"})
+TIRTC_INTERNAL_KIB = 100 + 16 + 12
 KEYS = ("flash_bytes", "ram_bytes", "psram_bytes")
 MIB = 1 << 20
 
@@ -98,6 +105,9 @@ def budget(board, product, tirtc=False):
     names.extend(product["features"])
     names.extend(product["plugins"])
     costs = {name: dict(zip(KEYS, (v * 1024 for v in ALLOWANCES[name]))) for name in names}
+    if tirtc and board["target"] in NO_EXTERNAL_RAM:
+        costs["tirtc"]["ram_bytes"] += TIRTC_INTERNAL_KIB * 1024
+        costs["tirtc"]["psram_bytes"] = 0
     costs["reserved"] = resources.get("reserved_bytes", {})
     padding = -costs["reserved"].get("flash_bytes", 0) % 4096
     costs["partitions"] = {"flash_bytes": 65536 + padding}

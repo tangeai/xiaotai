@@ -167,6 +167,82 @@
           "sha256": "23883b8040838fcda10927523536def667cfe7be7fcd8b6f4a1c9410d3e03c04"
         }
       }
+    },
+    {
+      "id": "esp32c3-idf6.1",
+      "version": "2.6.3",
+      "chip": "esp32c3",
+      "system": "ESP-IDF 6.1.0",
+      "toolchain": "riscv32-esp15.2.0_20251204",
+      "idf_versions": [
+        "6.1.0",
+        "6.1.1"
+      ],
+      "commit": "b17179ae7fe875fbf734543a1848d31c4a93d51f",
+      "contract": "tirtc/contracts/6.1/esp32c3.json",
+      "package": "tirtc__espressif_esp32c3_idf6_1_0__esp-idf6.1.0-riscv32-esp15.2.0_20251204__v2.6.3__mini.tgz",
+      "package_sha256": "fdfad6cb01dc5da6909cb74215d57ded39efe20bc1c38a5e4e83249b9dab5903",
+      "abi": {
+        "static_semaphore": 84,
+        "static_task": 96,
+        "tick": 4,
+        "time": 8,
+        "semaphore_alignment": 4,
+        "freertos_hz": 1000
+      },
+      "libc": "picolibc",
+      "files": {
+        "lib/libTiRTC.a": {
+          "path": "tirtc/lib/6.1/esp32c3/libTiRTC.a",
+          "sha256": "0b4edae643d0cd0f5d8e7789b345f2b8473b8ad26008a7e84e93d5fde8645ded"
+        },
+        "include/tirtc/tiRTC.h": {
+          "path": "tirtc/include/tirtc/tiRTC.h",
+          "sha256": "98a2102a40ebff4bd03128b4e6c44c30bc59f0f22071e989cc9ddecf8f47bc84"
+        },
+        "include/tirtc/basedef.h": {
+          "path": "tirtc/include/tirtc/basedef.h",
+          "sha256": "23883b8040838fcda10927523536def667cfe7be7fcd8b6f4a1c9410d3e03c04"
+        }
+      }
+    },
+    {
+      "id": "esp32c6-idf6.1",
+      "version": "2.6.3",
+      "chip": "esp32c6",
+      "system": "ESP-IDF 6.1.0",
+      "toolchain": "riscv32-esp15.2.0_20251204",
+      "idf_versions": [
+        "6.1.0",
+        "6.1.1"
+      ],
+      "commit": "b17179ae7fe875fbf734543a1848d31c4a93d51f",
+      "contract": "tirtc/contracts/6.1/esp32c6.json",
+      "package": "tirtc__espressif_esp32c6_idf6_1_0__esp-idf6.1.0-riscv32-esp15.2.0_20251204__v2.6.3__mini.tgz",
+      "package_sha256": "4bb3f3200f19b481de16c233911dbfa2fea1590e225e550d80c076da1a1ecdfb",
+      "abi": {
+        "static_semaphore": 84,
+        "static_task": 336,
+        "tick": 4,
+        "time": 8,
+        "semaphore_alignment": 4,
+        "freertos_hz": 1000
+      },
+      "libc": "newlib",
+      "files": {
+        "lib/libTiRTC.a": {
+          "path": "tirtc/lib/6.1/esp32c6/libTiRTC.a",
+          "sha256": "a659d6064e546e92fd57232d9a23f870cd4f82b1930d8465df20fff6d2fe3d3f"
+        },
+        "include/tirtc/tiRTC.h": {
+          "path": "tirtc/include/tirtc/tiRTC.h",
+          "sha256": "98a2102a40ebff4bd03128b4e6c44c30bc59f0f22071e989cc9ddecf8f47bc84"
+        },
+        "include/tirtc/basedef.h": {
+          "path": "tirtc/include/tirtc/basedef.h",
+          "sha256": "23883b8040838fcda10927523536def667cfe7be7fcd8b6f4a1c9410d3e03c04"
+        }
+      }
     }
   ],
   "development": [

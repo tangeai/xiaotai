@@ -24,6 +24,8 @@ python3 tools/tirtc_sources.py verify esp32s3-idf6.0 包.tgz  # 自己下载的�
 python3 tools/tirtc_sources.py fetch esp32p4-idf6.1          # 官方组件仓文件取到 tirtc-sdk/esp32p4-idf6.1/ 并逐个核对
 python3 tools/tirtc_sources.py fetch esp32s31-idf6.1         # 同上，ESP32-S31
 python3 tools/tirtc_sources.py fetch esp32s3-idf6.1          # 同上，ESP32-S3（Xtensa，picolibc）
+python3 tools/tirtc_sources.py fetch esp32c3-idf6.1          # 同上，ESP32-C3（没有外部内存，picolibc）
+python3 tools/tirtc_sources.py fetch esp32c6-idf6.1          # 同上，ESP32-C6（没有外部内存，newlib）
 ```
 
 规则：
@@ -37,7 +39,8 @@ python3 tools/tirtc_sources.py fetch esp32s3-idf6.1          # 同上，ESP32-S3
 - 官网包：ESP32-S3、ESP32-P4 的 TiRTC 2.6.3（ESP-IDF 6.0.3、5.5.x 两条线）。
 - 官方组件仓：ESP32-P4 的 TiRTC 2.6.3（ESP-IDF 6.1.0），组件仓提交 b17179ae，库 SHA-256 `b2340c66…`，官方契约标为可量产。
 - 官方组件仓：ESP32-S31 的 TiRTC 2.6.3（ESP-IDF 6.1.0），同一提交 b17179ae，库 SHA-256 `223ca3a6…`，按 picolibc、1000 Hz 编（`StaticTask_t` 100 字节），官方契约标为可量产。
-- 缺口：无（`missing` 为空）。官网发布站仍没有 ESP32-S31 的包，S31 只从官方组件仓取。
+- 官方组件仓：ESP32-C3、ESP32-C6 的 TiRTC 2.6.3（ESP-IDF 6.1.0），同一提交 b17179ae，按 1000 Hz 编，官方契约标为可量产。C3 的库 SHA-256 `0b4edae6…`，按 picolibc 编（`StaticTask_t` 96 字节）；C6 的库 SHA-256 `a659d606…`，按 newlib 编（`StaticTask_t` 336 字节）。
+- 缺口：无（`missing` 为空）。官网发布站仍没有 ESP32-S31、ESP32-C3、ESP32-C6 的包，这三颗只从官方组件仓取。
 - 后端契约与会话核心已在（主机测试 `net_rtc_session`；微雪 P4 基础版开机用板上回环后端跑一通完整呼叫）。
 - TiRTC 后端已在 `tirtc/`：主机上用薄假包测试；微雪 P4 与 ESP32-S31 Mosaico 都有默认关闭的 TiRTC 构建开关，打开后链接官方组件仓的 ESP-IDF 6.1 库。后端契约多了可选的服务能力（`caps.services`）：`connect_service`（`TiRtcWhipConnect`，按服务描述和 bearer 令牌连 AI）、命令通道 `command` / `on_command`（命令走自己的环，单条最长 2 KB，缓冲在启动时从大块内存取）、`subscribe_audio`；启动顺序按已部署固件：连接数、`TiRtcInit`、JitterBuffer、入口、密钥、client id（字符串带结尾 0）、`TiRtcStart`。可选 `accept_inbound` 把对端打进来的连接经 `on_inbound` 交给上层（本机主叫、被叫接听后连回本机）。微雪 P4 已用它在预发环境跑通真实 AI 对话、对讲房间和与 2.x 设备的双向互呼。
 - 官方 2.6.3 没有 `TiRtcEnableAudioJitterBuffer`：后端按弱引用调用，包里有才调；需要 SDK 发布方在新版本里提供。
