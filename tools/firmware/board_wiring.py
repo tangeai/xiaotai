@@ -798,7 +798,7 @@ def validate_contract(board):
         require(lines and chip["outputs"] == sum(1 << n for n in lines),
                 "expander outputs must match owned lines", path + "/outputs")
         require(not hooks, "expander conflicts with hooks", "/wiring/hooks")
-        require(not isinstance(audio["amp_pin"], dict) or "amp_active_low" not in audio,
+        require(not isinstance(audio.get("amp_pin"), dict) or "amp_active_low" not in audio,
                 "duplicate amplifier polarity", "/wiring/devices/audio/amp_active_low")
     require(isinstance(hooks, list) and all(h in ("init", "amp", "camera_power") for h in hooks) and
             len(set(hooks)) == len(hooks), "invalid hooks", "/wiring/hooks")

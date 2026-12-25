@@ -122,6 +122,18 @@ class ExpanderContract(unittest.TestCase):
                 with self.assertRaisesRegex(wiring.WiringError, reason):
                     wiring.validate(self.board)
 
+    def test_audio_without_an_amplifier_pin(self):
+        """MAX98357A has no amp_pin; the expander then only owns the display and camera lines."""
+        self.d["audio"] = dict(driver="inmp441_max98357a", mic_slot=0)
+        self.w["buses"]["i2s"] = dict(rx=dict(i2s_port=0, bclk_pin=5, ws_pin=4, din_pin=6),
+                                      tx=dict(i2s_port=1, bclk_pin=1, ws_pin=2, dout_pin=7))
+        self.board["peripherals"]["microphone"]["part"] = "INMP441"
+        self.board["peripherals"]["speaker"]["part"] = "MAX98357A"
+        self.chip["outputs"] = 5
+        wiring.validate_contract(self.board)
+        with change(self.chip, "outputs", 7), self.assertRaisesRegex(wiring.WiringError, "outputs"):
+            wiring.validate_contract(self.board)
+
     def test_startup_pins_stay_guarded(self):
         """A virtual output claims no GPIO, and the shared startup-pin guard still covers native CS."""
         schema = ROOT / "boards/schema"

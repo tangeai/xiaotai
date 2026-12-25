@@ -999,7 +999,7 @@
         },
         {
           "if": {"required": ["hooks"], "properties": {"hooks": {"contains": {"const": "amp"}}}},
-          "then": {"properties": {"devices": {"properties": {"audio": {"properties": {"amp_pin": {"const": -1}}}}}}}
+          "then": {"properties": {"devices": {"properties": {"audio": {"required": ["amp_pin"], "properties": {"amp_pin": {"const": -1}}}}}}}
         },
         {
           "if": {"required": ["hooks"], "properties": {"hooks": {"contains": {"const": "camera_power"}}}},
@@ -1174,6 +1174,12 @@
             "dout_pin": {"$ref": "#/$defs/pin"}
           }
         }
+      },
+      "not": {
+        "anyOf": [
+          {"properties": {"rx": {"properties": {"i2s_port": {"const": 0}}}, "tx": {"properties": {"i2s_port": {"const": 0}}}}},
+          {"properties": {"rx": {"properties": {"i2s_port": {"const": 1}}}, "tx": {"properties": {"i2s_port": {"const": 1}}}}}
+        ]
       }
     },
     "i2s": {
