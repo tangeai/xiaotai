@@ -1281,6 +1281,30 @@ class RepositoryTargets(unittest.TestCase):
         with mock.patch.object(gen, "read_json", side_effect=[data, gen.read_json(product)]):
             self.assertEqual(legacy_lines(gen.render(REPO, c3, product)), expected[3:])
 
+    def test_only_a_written_profile_model_replaces_the_cloud_model(self):
+        """云端型号默认是板 ID。板表写了 profile_model 才换成它，沿用 2.x 已上报的名字。"""
+        written = {}
+        for path in sorted((REPO / "boards").glob("*/*/board.json")):
+            board = gen.read_json(path)
+            if board.get("schema_version") != 2 or "wiring" not in board:
+                continue
+            cmake = gen.render(REPO, path, P4_PRODUCT)[gen.CMAKE_NAME].decode("utf-8")
+            for value in re.findall(r"^set\(XIAOTAI_PROFILE_MODEL (.*)\)$", cmake, re.M):
+                written[board["id"]] = value
+        self.assertEqual(written, {"lckfb-szpi-esp32s3": '"lckfb-esp32s3"'})
+
+    def test_profile_model_the_device_cannot_report_whole_is_rejected(self):
+        path = REPO / "boards/lckfb/szpi-esp32s3/board.json"
+        for model, fits in (("M" * 47, True), ("M" * 48, False), ('A"B', False), ("A\\B", False)):
+            board = dict(gen.read_json(path), profile_model=model)
+            with self.subTest(model=model), \
+                    mock.patch.object(gen, "read_json", side_effect=[board, gen.read_json(P4_PRODUCT)]):
+                if fits:
+                    self.assertIn(model.encode(), gen.render(REPO, path, P4_PRODUCT)[gen.CMAKE_NAME])
+                else:
+                    with self.assertRaisesRegex(gen.ConfigError, "profile_model"):
+                        gen.render(REPO, path, P4_PRODUCT)
+
     def test_all_targets_resolve_one_product(self):
         self.assertEqual({p for _, p, _ in gen.TARGETS}, {"products/companion/product.json"})
         for b, p, _ in gen.TARGETS:

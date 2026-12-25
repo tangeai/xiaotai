@@ -56,6 +56,11 @@
 #ifndef XIAOTAI_BOARD_ID
 #define XIAOTAI_BOARD_ID "xiaotai"
 #endif
+/* Set only for boards whose manifest writes "profile_model": the model name
+ * already deployed firmware reported for this hardware. */
+#ifndef XIAOTAI_PROFILE_MODEL
+#define XIAOTAI_PROFILE_MODEL XIAOTAI_BOARD_ID
+#endif
 #define LIVE_START_RING_TIMEOUT_MS 30000U
 #define LIVE_START_ANSWER_TIMEOUT_MS 15000U
 #define LIVE_START_HTTP_TIMEOUT_MS 15000U
@@ -247,7 +252,7 @@ static void live_board_identity(xiaotai_at_board_identity_t *identity)
 #else
     identity->revision = NULL;
 #endif
-    identity->profile_model = XIAOTAI_BOARD_ID;
+    identity->profile_model = XIAOTAI_PROFILE_MODEL;
     identity->profile_chip = (fw.chip && fw.chip[0]) ? fw.chip : "generic";
 }
 
@@ -273,7 +278,7 @@ static void build_profile_fields(xiaotai_cloud_service_profile_fields *out)
     xiaotai_firmware(&fw);
     copy_bounded(out->version, sizeof(out->version), version_text_valid(fw.version) ? fw.version : "3.0.0-dev");
     copy_bounded(out->chip, sizeof(out->chip), (fw.chip && fw.chip[0]) ? fw.chip : "generic");
-    copy_bounded(out->board, sizeof(out->board), XIAOTAI_BOARD_ID);
+    copy_bounded(out->board, sizeof(out->board), XIAOTAI_PROFILE_MODEL);
     copy_bounded(out->family, sizeof(out->family), "xiaotai");
 }
 
