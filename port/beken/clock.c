@@ -116,7 +116,7 @@ bool clock_service_start(const clock_servers_t *servers, bool release_after_star
         .entry = clock_service_worker,
         .arg = NULL,
         .stack_bytes = BK_CLOCK_SVC_STACK,
-        .stack = XIAOTAI_MEM_INTERNAL,
+        .stack = XIAOTAI_MEM_BULK,
         .priority = BK_CLOCK_SVC_PRIO,
         .core = XIAOTAI_CORE_ANY,
     };

@@ -8,6 +8,7 @@
 #include "xiaotai/port/kv.h"
 #include "xiaotai/port/log.h"
 #include "xiaotai/port/mem.h"
+#include "xiaotai/port/os.h"
 #include <easyflash.h>
 
 #include <assert.h>
@@ -21,6 +22,18 @@
 static atomic_bool s_fail_internal_alloc;
 static atomic_uint s_internal_allocs;
 static atomic_uint s_bulk_allocs;
+static atomic_uint s_kv_task_creates;
+static atomic_int s_kv_task_stack_kind = -1;
+
+xiaotai_err_t __real_xiaotai_task_create(const xiaotai_task_config_t *config, xiaotai_task_t *task);
+xiaotai_err_t __wrap_xiaotai_task_create(const xiaotai_task_config_t *config, xiaotai_task_t *task)
+{
+    if (config && config->name && strcmp(config->name, "xiaotai_kv") == 0) {
+        atomic_fetch_add(&s_kv_task_creates, 1U);
+        atomic_store(&s_kv_task_stack_kind, (int)config->stack);
+    }
+    return __real_xiaotai_task_create(config, task);
+}
 
 void *__real_xiaotai_mem_alloc(xiaotai_mem_kind_t kind, size_t size);
 void *__wrap_xiaotai_mem_alloc(xiaotai_mem_kind_t kind, size_t size)
@@ -158,6 +171,9 @@ int main(void)
     xiaotai_err_t local_err = XIAOTAI_FAIL;
     assert(xiaotai_kv_init_boot(&local_err) == XIAOTAI_OK);
     assert(s_ef_init_calls == 1);
+    /* Flash safety guard: xiaotai_kv worker MUST keep its stack in internal SRAM. */
+    assert(atomic_load(&s_kv_task_creates) == 1U);
+    assert(atomic_load(&s_kv_task_stack_kind) == (int)XIAOTAI_MEM_INTERNAL);
 
     /* 1. String, blob, and integer round-trip through kv_worker -> kv_ef. */
     const uint8_t blob_in[5] = {0xDE, 0xAD, 0xBE, 0xEF, 0x42};
