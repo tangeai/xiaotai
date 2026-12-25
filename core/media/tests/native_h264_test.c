@@ -1,0 +1,526 @@
+// SPDX-License-Identifier: MIT
+/* Regression tests for native XIAOTAI_CAMERA_H264 zero-encode passthrough and
+ * asynchronous IDR tolerance (500 ms throttled keyframe retry without media_fault). */
+#include "xiaotai/board_ops.h"
+#include "xiaotai/framework.h"
+#include "xiaotai/media_control.h"
+#include "xiaotai/media_frame.h"
+#include "xiaotai/port/os.h"
+#include "xiaotai_os_host.h"
+#undef NDEBUG
+#include <assert.h>
+#include <stdatomic.h>
+#include <stdio.h>
+#include <string.h>
+
+static const uint8_t k_idr[] = {
+    0x00, 0x00, 0x00, 0x01, 0x67, 0x42, 0x00, 0x1E, 0x80,
+    0x00, 0x00, 0x01, 0x68, 0xCE, 0x3C, 0x80,
+    0x00, 0x00, 0x01, 0x65, 0x88, 0x84, 0x00, 0x11,
+};
+static const uint8_t k_delta[] = {0x00, 0x00, 0x01, 0x41, 0x9A, 0x24, 0x6C};
+static const uint8_t k_jpeg[] = {0xFF, 0xD8, 0x01, 0x02, 0xFF, 0xD9};
+
+typedef struct {
+    const uint8_t *data;
+    size_t size;
+    uint32_t format;
+    bool key;
+    int64_t advance_us;
+    int64_t captured_us;
+    bool wait_gate;
+    unsigned expected_key_reqs;
+    bool check_key_reqs;
+} frame_step_t;
+
+static xiaotai_camera_t g_camera;
+static xiaotai_camera_mode_t g_opened_mode;
+static xiaotai_task_t g_owner;
+static atomic_uint g_powered, g_opened, g_closed, g_borrowed, g_returned;
+static atomic_uint g_key_requests;
+static atomic_uint g_fault_events;
+static xiaotai_signal_t g_sync_done, g_step_waiting, g_step_go;
+
+static const frame_step_t *g_script;
+static size_t g_script_len;
+static atomic_size_t g_script_pos;
+static atomic_bool g_hold_not_found;
+
+static void on_media_fault(const xiaotai_event_t *event, void *ctx)
+{
+    (void)ctx;
+    assert(event && event->data && event->size == sizeof(uint64_t));
+    atomic_fetch_add(&g_fault_events, 1U);
+}
+
+static xiaotai_err_t observer_init(void)
+{
+    return xiaotai_event_subscribe("media.fault", on_media_fault, NULL);
+}
+
+static void sync_job(void *ctx)
+{
+    (void)ctx;
+    xiaotai_signal_give(&g_sync_done);
+}
+
+static void flush_events(void)
+{
+    assert(xiaotai_run(sync_job, NULL) == XIAOTAI_OK);
+    assert(xiaotai_signal_take(&g_sync_done, 3000));
+}
+
+static xiaotai_err_t cam_power(void *self, bool on)
+{
+    (void)self;
+    if (on) {
+        assert(atomic_load(&g_powered) == 0U);
+        atomic_store(&g_powered, 1U);
+        assert(xiaotai_task_borrow_current(&g_owner) == XIAOTAI_OK);
+    } else {
+        assert(atomic_load(&g_powered) == 1U);
+        assert(atomic_load(&g_opened) == atomic_load(&g_closed));
+        assert(xiaotai_task_is_current(&g_owner));
+        atomic_store(&g_powered, 0U);
+    }
+    return XIAOTAI_OK;
+}
+
+static xiaotai_err_t cam_open(void *self, const xiaotai_camera_mode_t *mode)
+{
+    (void)self;
+    assert(atomic_load(&g_powered) == 1U && xiaotai_task_is_current(&g_owner));
+    g_opened_mode = *mode;
+    atomic_fetch_add(&g_opened, 1U);
+    return XIAOTAI_OK;
+}
+
+static xiaotai_err_t cam_close(void *self)
+{
+    (void)self;
+    assert(atomic_load(&g_borrowed) == atomic_load(&g_returned));
+    assert(xiaotai_task_is_current(&g_owner));
+    atomic_fetch_add(&g_closed, 1U);
+    return XIAOTAI_OK;
+}
+
+static xiaotai_err_t cam_request_keyframe(void *self)
+{
+    (void)self;
+    assert(atomic_load(&g_powered) == 1U && xiaotai_task_is_current(&g_owner));
+    /* Never request a keyframe while a camera frame is still on loan. */
+    assert(atomic_load(&g_borrowed) == atomic_load(&g_returned));
+    atomic_fetch_add(&g_key_requests, 1U);
+    return XIAOTAI_OK;
+}
+
+static xiaotai_err_t cam_borrow(void *self, xiaotai_camera_frame_t *frame)
+{
+    (void)self;
+    assert(atomic_load(&g_borrowed) == atomic_load(&g_returned));
+    assert(xiaotai_task_is_current(&g_owner));
+    if (atomic_load(&g_hold_not_found)) return XIAOTAI_ERR_NOT_FOUND;
+
+    const size_t pos = atomic_load(&g_script_pos);
+    if (!g_script || pos >= g_script_len) return XIAOTAI_ERR_NOT_FOUND;
+
+    const frame_step_t *step = &g_script[pos];
+    if (step->wait_gate) {
+        xiaotai_signal_give(&g_step_waiting);
+        assert(xiaotai_signal_take(&g_step_go, 3000));
+    }
+    if (step->check_key_reqs) {
+        assert(atomic_load(&g_key_requests) == step->expected_key_reqs);
+    }
+    if (step->advance_us > 0) {
+        xiaotai_os_host_advance_us(step->advance_us);
+    }
+    atomic_store(&g_script_pos, pos + 1U);
+    atomic_fetch_add(&g_borrowed, 1U);
+
+    *frame = (xiaotai_camera_frame_t){
+        .data = step->data,
+        .size = step->size,
+        .width = g_opened_mode.width,
+        .height = g_opened_mode.height,
+        .rows = g_opened_mode.height,
+        .format = step->format ? step->format : g_opened_mode.format,
+        .captured_us = step->captured_us,
+        .key = step->key,
+    };
+    return XIAOTAI_OK;
+}
+
+static xiaotai_err_t cam_release(void *self, xiaotai_camera_frame_t *frame)
+{
+    (void)self;
+    (void)frame;
+    assert(atomic_load(&g_borrowed) == atomic_load(&g_returned) + 1U);
+    assert(xiaotai_task_is_current(&g_owner));
+    atomic_fetch_add(&g_returned, 1U);
+    return XIAOTAI_OK;
+}
+
+static const xiaotai_camera_t *board_camera(void *self, size_t index)
+{
+    (void)self;
+    return index == 0U ? &g_camera : NULL;
+}
+
+const xiaotai_board_ops_t *xiaotai_board_selected(void)
+{
+    static const xiaotai_board_ops_t board = {.camera = board_camera};
+    return &board;
+}
+
+typedef struct {
+    xiaotai_frame_format_t format;
+    const uint8_t *data;
+    size_t size;
+    uint32_t timestamp_ms;
+    bool key;
+} captured_frame_t;
+
+static captured_frame_t g_last_frame;
+static bool g_reject_next;
+
+static xiaotai_frame_result_t capture_sink(uint64_t g, const xiaotai_media_frame_t *f)
+{
+    (void)g;
+    g_last_frame = (captured_frame_t){
+        .format = f->format,
+        .data = f->data,
+        .size = f->size,
+        .timestamp_ms = f->timestamp_ms,
+        .key = f->key,
+    };
+    if (g_reject_next) {
+        g_reject_next = false;
+        return XIAOTAI_FRAME_FAILED;
+    }
+    return XIAOTAI_FRAME_OK;
+}
+
+static xiaotai_frame_result_t poll_one_result(uint64_t gen)
+{
+    const int64_t deadline = xiaotai_time_us() + 3000000LL;
+    xiaotai_frame_result_t r;
+    do {
+        assert(xiaotai_time_us() < deadline);
+        r = xiaotai_media_take(gen, XIAOTAI_FRAME_VIDEO, capture_sink);
+        if (r == XIAOTAI_FRAME_AGAIN) xiaotai_delay_ms(1);
+    } while (r == XIAOTAI_FRAME_AGAIN);
+    return r;
+}
+
+static void poll_one(uint64_t gen)
+{
+    assert(poll_one_result(gen) == XIAOTAI_FRAME_OK);
+}
+
+static void wait_key_requests(unsigned expected)
+{
+    const int64_t deadline = xiaotai_time_us() + 3000000LL;
+    while (atomic_load(&g_key_requests) < expected) {
+        assert(xiaotai_time_us() < deadline);
+        xiaotai_delay_ms(1);
+    }
+    assert(atomic_load(&g_key_requests) == expected);
+}
+
+static void wait_script_pos(size_t expected)
+{
+    const int64_t deadline = xiaotai_time_us() + 3000000LL;
+    while (atomic_load(&g_script_pos) < expected) {
+        assert(xiaotai_time_us() < deadline);
+        xiaotai_delay_ms(1);
+    }
+}
+
+static void reset_camera(uint32_t formats, bool with_req_key)
+{
+    g_camera = (xiaotai_camera_t){
+        .desc =
+            {
+                .formats = formats,
+                .max_width = 640,
+                .max_height = 480,
+                .max_fps = 20,
+                .rotation = 1,
+            },
+        .set_power = cam_power,
+        .open = cam_open,
+        .close = cam_close,
+        .borrow = cam_borrow,
+        .release = cam_release,
+        .request_keyframe = with_req_key ? cam_request_keyframe : NULL,
+    };
+    g_script = NULL;
+    g_script_len = 0;
+    atomic_store(&g_script_pos, 0U);
+    atomic_store(&g_hold_not_found, false);
+    atomic_store(&g_key_requests, 0U);
+    atomic_store(&g_fault_events, 0U);
+}
+
+static void test_capabilities_no_external_encoder(void)
+{
+    reset_camera(XIAOTAI_CAMERA_H264, true);
+
+    xiaotai_media_video_capabilities_t caps = {0};
+    assert(xiaotai_media_get_video_capabilities(&caps) == XIAOTAI_MEDIA_OK);
+    assert(caps.up_mask == (1u << XIAOTAI_VIDEO_H264));
+    assert(caps.down_mask == 0U);
+    assert(caps.duplex_mask == 0U);
+    assert(caps.up_width == 640U && caps.up_height == 480U);
+    assert(caps.up_rotation_deg == 90U);
+    assert(xiaotai_media_get_preferred_video_mode() == XIAOTAI_VIDEO_H264);
+
+    /* MJPEG is not supported when camera only exposes native H.264. */
+    const xiaotai_media_config_t mjpeg_cfg = {.video = XIAOTAI_VIDEO_MJPEG};
+    assert(xiaotai_media_prepare(1, &mjpeg_cfg) == XIAOTAI_MEDIA_UNSUPPORTED);
+}
+
+static void test_startup_async_idr_throttle_and_rtc_key(void)
+{
+    reset_camera(XIAOTAI_CAMERA_H264, true);
+
+    /* Frames 0..3: transitional P-frames before first IDR:
+     *   - startup triggers request_keyframe #1 before first borrow
+     *   - frame 0 (+100ms < 500ms): dropped, no retry, no fault
+     *   - frame 1 (+250ms, total ~350ms < 500ms): dropped, no retry, no fault
+     *   - frame 2 (+200ms, total >=550ms >= 500ms): dropped, triggers retry #2, no fault
+     *   - frame 3 (+100ms < 500ms after #2): dropped, no retry, no fault
+     * Frame 4: IDR -> delivered
+     * Frame 5: P-frame -> delivered
+     * Frame 6 (gated): mid-stream RTC_KEY requested during borrow -> P-frame dropped, retry #3
+     * Frame 7 (+150ms < 500ms): dropped, no retry
+     * Frame 8 (+400ms >= 550ms): dropped, triggers retry #4
+     * Frame 9: IDR -> delivered
+     * Frame 10: P-frame -> delivered
+     */
+    const frame_step_t steps[] = {
+        {k_delta, sizeof k_delta, 0, false, 100000, 100000, false, 1U, true},
+        {k_delta, sizeof k_delta, 0, false, 250000, 350000, false, 1U, true},
+        {k_delta, sizeof k_delta, 0, false, 200000, 550000, false, 1U, true},
+        {k_delta, sizeof k_delta, 0, false, 100000, 650000, false, 2U, true},
+        {k_idr, sizeof k_idr, 0, true, 50000, 700000, false, 2U, true},
+        {k_delta, sizeof k_delta, 0, false, 50000, 750000, false, 2U, true},
+        {k_delta, sizeof k_delta, 0, false, 50000, 800000, true, 2U, true},
+        {k_delta, sizeof k_delta, 0, false, 150000, 950000, false, 3U, true},
+        {k_delta, sizeof k_delta, 0, false, 400000, 1350000, false, 3U, true},
+        {k_idr, sizeof k_idr, 0, true, 50000, 1400000, false, 4U, true},
+        {k_delta, sizeof k_delta, 0, false, 50000, 1450000, false, 4U, true},
+    };
+    g_script = steps;
+    g_script_len = sizeof steps / sizeof steps[0];
+
+    const xiaotai_media_config_t cfg = {.video = XIAOTAI_VIDEO_H264};
+    assert(xiaotai_media_prepare(2, &cfg) == XIAOTAI_MEDIA_OK);
+    assert(xiaotai_media_start(2) == XIAOTAI_MEDIA_OK);
+    assert(g_opened_mode.format == XIAOTAI_CAMERA_H264);
+
+    /* First frame delivered MUST be frame 4 (IDR), skipping frames 0..3 cleanly. */
+    poll_one(2);
+    assert(g_last_frame.format == XIAOTAI_FRAME_H264);
+    assert(g_last_frame.key == true);
+    assert(g_last_frame.data == k_idr && g_last_frame.size == sizeof k_idr);
+    assert(g_last_frame.timestamp_ms == 700U);
+    assert(atomic_load(&g_key_requests) == 2U);
+
+    /* Next frame delivered MUST be frame 5 (P-frame). */
+    poll_one(2);
+    assert(g_last_frame.format == XIAOTAI_FRAME_H264);
+    assert(g_last_frame.key == false);
+    assert(g_last_frame.data == k_delta && g_last_frame.size == sizeof k_delta);
+    assert(g_last_frame.timestamp_ms == 750U);
+
+    /* Park worker at frame 6 gate, request mid-stream keyframe (RTC_KEY), then release. */
+    assert(xiaotai_signal_take(&g_step_waiting, 3000));
+    assert(xiaotai_media_request_key(2) == XIAOTAI_MEDIA_OK);
+    xiaotai_signal_give(&g_step_go);
+
+    /* Next frame delivered MUST be frame 9 (IDR), skipping transitional P-frames 6..8. */
+    poll_one(2);
+    assert(g_last_frame.format == XIAOTAI_FRAME_H264);
+    assert(g_last_frame.key == true);
+    assert(g_last_frame.data == k_idr && g_last_frame.size == sizeof k_idr);
+    assert(g_last_frame.timestamp_ms == 1400U);
+    assert(atomic_load(&g_key_requests) == 4U);
+
+    /* Subsequent P-frame (frame 10) resumes normal passthrough. */
+    poll_one(2);
+    assert(g_last_frame.format == XIAOTAI_FRAME_H264);
+    assert(g_last_frame.key == false);
+    assert(g_last_frame.data == k_delta && g_last_frame.size == sizeof k_delta);
+    assert(g_last_frame.timestamp_ms == 1450U);
+
+    xiaotai_media_diagnostics_t diag = {0};
+    assert(xiaotai_media_get_diagnostics(2, &diag) == XIAOTAI_MEDIA_OK);
+    assert(diag.raw_frames == 11U);
+    assert(diag.video_drops == 7U); /* 4 startup P-frames + 3 RTC_KEY transitional P-frames */
+
+    /* Test RTC_KEY arriving while camera has no frame ready (NOT_FOUND): must trigger
+     * request_keyframe immediately at loop top without waiting for a P-frame. */
+    atomic_store(&g_hold_not_found, true);
+    assert(xiaotai_media_request_key(2) == XIAOTAI_MEDIA_OK);
+    wait_key_requests(5U);
+
+    flush_events();
+    assert(atomic_load(&g_fault_events) == 0U);
+    assert(xiaotai_media_stop(2, 0) == XIAOTAI_MEDIA_OK);
+    assert(atomic_load(&g_powered) == 0U);
+    assert(atomic_load(&g_opened) == atomic_load(&g_closed));
+    assert(atomic_load(&g_borrowed) == atomic_load(&g_returned));
+}
+
+static void test_restart_reset_and_null_request_keyframe(void)
+{
+    /* Session 3 starts immediately after session 2 without advancing the clock by 500ms;
+     * state MUST be freshly reset so request_keyframe fires immediately on start.
+     * Also verify that a sink rejection (XIAOTAI_FRAME_FAILED) triggers a fresh keyframe
+     * request and drops transitional P-frames without raising media_fault. */
+    reset_camera(XIAOTAI_CAMERA_H264, true);
+    const frame_step_t steps_s3[] = {
+        {k_idr, sizeof k_idr, 0, true, 0, 2000000, false, 1U, true},
+        {k_delta, sizeof k_delta, 0, false, 50000, 2050000, false, 2U, true},
+        {k_idr, sizeof k_idr, 0, true, 50000, 2100000, false, 2U, true},
+    };
+    g_script = steps_s3;
+    g_script_len = sizeof steps_s3 / sizeof steps_s3[0];
+
+    const xiaotai_media_config_t cfg = {.video = XIAOTAI_VIDEO_H264};
+    assert(xiaotai_media_prepare(3, &cfg) == XIAOTAI_MEDIA_OK);
+    assert(xiaotai_media_start(3) == XIAOTAI_MEDIA_OK);
+    g_reject_next = true;
+    assert(poll_one_result(3) == XIAOTAI_FRAME_FAILED);
+    assert(g_last_frame.format == XIAOTAI_FRAME_H264 && g_last_frame.key == true);
+    /* After sink failure, transitional P-frame is dropped and next delivered frame is IDR. */
+    poll_one(3);
+    assert(g_last_frame.format == XIAOTAI_FRAME_H264 && g_last_frame.key == true);
+    assert(g_last_frame.timestamp_ms == 2100U);
+    assert(atomic_load(&g_key_requests) == 2U);
+    flush_events();
+    assert(atomic_load(&g_fault_events) == 0U);
+    assert(xiaotai_media_stop(3, 0) == XIAOTAI_MEDIA_OK);
+
+    /* Session 4: camera with request_keyframe == NULL still drops initial P-frames cleanly
+     * without crashing or faulting, then delivers the periodic IDR and subsequent P-frame. */
+    reset_camera(XIAOTAI_CAMERA_H264, false);
+    const frame_step_t steps_s4[] = {
+        {k_delta, sizeof k_delta, 0, false, 100000, 2100000, false, 0U, false},
+        {k_delta, sizeof k_delta, 0, false, 600000, 2700000, false, 0U, false},
+        {k_idr, sizeof k_idr, 0, true, 50000, 2750000, false, 0U, false},
+        {k_delta, sizeof k_delta, 0, false, 50000, 2800000, false, 0U, false},
+    };
+    g_script = steps_s4;
+    g_script_len = sizeof steps_s4 / sizeof steps_s4[0];
+    assert(xiaotai_media_prepare(4, &cfg) == XIAOTAI_MEDIA_OK);
+    assert(xiaotai_media_start(4) == XIAOTAI_MEDIA_OK);
+    poll_one(4);
+    assert(g_last_frame.format == XIAOTAI_FRAME_H264 && g_last_frame.key == true);
+    poll_one(4);
+    assert(g_last_frame.format == XIAOTAI_FRAME_H264 && g_last_frame.key == false);
+    flush_events();
+    assert(atomic_load(&g_fault_events) == 0U);
+    assert(xiaotai_media_stop(4, 0) == XIAOTAI_MEDIA_OK);
+}
+
+static void test_empty_frame_fault_and_jpeg_regression(void)
+{
+    /* Session 5: empty (0-length) native H.264 frame MUST still raise media_fault. */
+    reset_camera(XIAOTAI_CAMERA_H264, true);
+    const frame_step_t steps_bad[] = {
+        {k_delta, 0U, 0, false, 0, 3000000, false, 0U, false},
+    };
+    g_script = steps_bad;
+    g_script_len = 1U;
+    const xiaotai_media_config_t h264_cfg = {.video = XIAOTAI_VIDEO_H264};
+    assert(xiaotai_media_prepare(5, &h264_cfg) == XIAOTAI_MEDIA_OK);
+    assert(xiaotai_media_start(5) == XIAOTAI_MEDIA_OK);
+    wait_script_pos(1U);
+    /* Wait briefly for worker to record media_fault and release the frame. */
+    const int64_t deadline = xiaotai_time_us() + 3000000LL;
+    while (atomic_load(&g_fault_events) == 0U) {
+        flush_events();
+        assert(xiaotai_time_us() < deadline);
+        xiaotai_delay_ms(1);
+    }
+    assert(xiaotai_media_stop(5, 0) == XIAOTAI_MEDIA_IO);
+
+    /* Session 6: malformed non-Annex-B native H.264 frame MUST also raise media_fault. */
+    static const uint8_t k_garbage[] = {0x12, 0x34, 0x56, 0x78};
+    reset_camera(XIAOTAI_CAMERA_H264, true);
+    const frame_step_t steps_corrupt[] = {
+        {k_garbage, sizeof k_garbage, 0, false, 0, 3050000, false, 0U, false},
+    };
+    g_script = steps_corrupt;
+    g_script_len = 1U;
+    assert(xiaotai_media_prepare(6, &h264_cfg) == XIAOTAI_MEDIA_OK);
+    assert(xiaotai_media_start(6) == XIAOTAI_MEDIA_OK);
+    wait_script_pos(1U);
+    const int64_t deadline2 = xiaotai_time_us() + 3000000LL;
+    while (atomic_load(&g_fault_events) == 0U) {
+        flush_events();
+        assert(xiaotai_time_us() < deadline2);
+        xiaotai_delay_ms(1);
+    }
+    assert(xiaotai_media_stop(6, 0) == XIAOTAI_MEDIA_IO);
+
+    /* Session 7: dual-format camera (H.264 + JPEG) retains zero-regression JPEG passthrough. */
+    reset_camera(XIAOTAI_CAMERA_H264 | XIAOTAI_CAMERA_JPEG, true);
+    xiaotai_media_video_capabilities_t caps = {0};
+    assert(xiaotai_media_get_video_capabilities(&caps) == XIAOTAI_MEDIA_OK);
+    assert(caps.up_mask == ((1u << XIAOTAI_VIDEO_H264) | (1u << XIAOTAI_VIDEO_MJPEG)));
+    assert(xiaotai_media_get_preferred_video_mode() == XIAOTAI_VIDEO_H264);
+
+    const frame_step_t steps_jpeg[] = {
+        {k_jpeg, sizeof k_jpeg, XIAOTAI_CAMERA_JPEG, false, 0, 3100000, false, 0U, false},
+    };
+    g_script = steps_jpeg;
+    g_script_len = 1U;
+    const xiaotai_media_config_t mjpeg_cfg = {.video = XIAOTAI_VIDEO_MJPEG};
+    assert(xiaotai_media_prepare(7, &mjpeg_cfg) == XIAOTAI_MEDIA_OK);
+    assert(xiaotai_media_start(7) == XIAOTAI_MEDIA_OK);
+    assert(g_opened_mode.format == XIAOTAI_CAMERA_JPEG);
+    poll_one(7);
+    assert(g_last_frame.format == XIAOTAI_FRAME_MJPEG);
+    assert(g_last_frame.key == true);
+    assert(g_last_frame.data == k_jpeg && g_last_frame.size == sizeof k_jpeg);
+    assert(atomic_load(&g_key_requests) == 0U);
+    flush_events();
+    assert(atomic_load(&g_fault_events) == 0U);
+    assert(xiaotai_media_stop(7, 0) == XIAOTAI_MEDIA_OK);
+    assert(atomic_load(&g_powered) == 0U);
+    assert(atomic_load(&g_opened) == atomic_load(&g_closed));
+    assert(atomic_load(&g_borrowed) == atomic_load(&g_returned));
+}
+
+int main(void)
+{
+    assert(xiaotai_hal_init() == XIAOTAI_OK);
+    assert(xiaotai_signal_init(&g_sync_done) == XIAOTAI_OK);
+    assert(xiaotai_signal_init(&g_step_waiting) == XIAOTAI_OK);
+    assert(xiaotai_signal_init(&g_step_go) == XIAOTAI_OK);
+
+    static const xiaotai_module_t observer = {.name = "native_h264_test", .init = observer_init};
+    static const xiaotai_module_t *const modules[] = {&observer};
+    const xiaotai_framework_config_t fw = {
+        .modules = modules,
+        .module_count = 1,
+        .queue_depth = 64,
+    };
+    assert(xiaotai_framework_start(&fw) == XIAOTAI_OK);
+
+    test_capabilities_no_external_encoder();
+    test_startup_async_idr_throttle_and_rtc_key();
+    test_restart_reset_and_null_request_keyframe();
+    test_empty_frame_fault_and_jpeg_regression();
+
+    xiaotai_framework_reset();
+    xiaotai_signal_deinit(&g_step_go);
+    xiaotai_signal_deinit(&g_step_waiting);
+    xiaotai_signal_deinit(&g_sync_done);
+    printf("core_media_native_h264: PASS\n");
+    return 0;
+}

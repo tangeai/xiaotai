@@ -67,8 +67,12 @@ static xiaotai_media_status_t select_video(const xiaotai_camera_t *c, xiaotai_vi
         !c->desc.max_width || !c->desc.max_height)
         return XIAOTAI_MEDIA_UNSUPPORTED;
     *ops = NULL;
-    uint32_t format = XIAOTAI_CAMERA_JPEG;
-    if (video != XIAOTAI_VIDEO_MJPEG || !(c->desc.formats & format)) {
+    uint32_t format = 0;
+    if (video == XIAOTAI_VIDEO_H264 && (c->desc.formats & XIAOTAI_CAMERA_H264)) {
+        format = XIAOTAI_CAMERA_H264;
+    } else if (video == XIAOTAI_VIDEO_MJPEG && (c->desc.formats & XIAOTAI_CAMERA_JPEG)) {
+        format = XIAOTAI_CAMERA_JPEG;
+    } else {
         *ops = media_encoder_for(video);
         if (!*ops || !(c->desc.formats & (*ops)->input_format)) return XIAOTAI_MEDIA_UNSUPPORTED;
         format = (*ops)->input_format;
@@ -146,6 +150,20 @@ static uint32_t elapsed(int64_t start)
  * cameras already running at or below the target rate. */
 #define MEDIA_H264_MIN_INTERVAL_US 50000LL
 #define MEDIA_H264_VOIP_MIN_INTERVAL_US 62000LL
+/* Throttle repeated keyframe requests while waiting for an asynchronous
+ * camera IDR frame to take effect. */
+#define MEDIA_H264_KEYFRAME_RETRY_US 500000ULL
+
+static void request_camera_keyframe(const xiaotai_camera_t *c, bool *has_req_us, uint64_t *last_req_us)
+{
+    if (!c->request_keyframe) return;
+    const uint64_t now_us = (uint64_t)xiaotai_time_us();
+    if (!*has_req_us || (uint64_t)(now_us - *last_req_us) >= MEDIA_H264_KEYFRAME_RETRY_US) {
+        (void)c->request_keyframe(c->self);
+        *last_req_us = now_us;
+        *has_req_us = true;
+    }
+}
 
 static void stream(media_session_t *s)
 {
@@ -153,9 +171,13 @@ static void stream(media_session_t *s)
     media_lane_t *lane = &s->lanes[XIAOTAI_FRAME_VIDEO];
     const bool pace = s->ops && s->cfg.video == XIAOTAI_VIDEO_MJPEG && s->cfg.decode_audio;
     const bool h264_throttle = s->ops && s->cfg.video == XIAOTAI_VIDEO_H264;
+    const bool native_h264 = !s->ops && s->cfg.video == XIAOTAI_VIDEO_H264;
     int64_t next_us = 0;
     bool has_last_h264_us = false;
     int64_t last_h264_us = 0;
+    bool wait_keyframe = false;
+    bool has_key_req_us = false;
+    uint64_t last_key_req_us = 0;
     s->key = true;
     while (s->phase == RUNNING) {
         /* Wait without a camera loan. Recheck stop at least every 20 ms. */
@@ -168,7 +190,14 @@ static void stream(media_session_t *s)
                 continue;
             }
         }
+        bool req_key = false;
+        if (native_h264 && s->key) {
+            s->key = false;
+            wait_keyframe = true;
+            req_key = true;
+        }
         media_unlock();
+        if (req_key) request_camera_keyframe(c, &has_key_req_us, &last_key_req_us);
         xiaotai_camera_frame_t raw = {0};
         int64_t start = xiaotai_time_us();
         xiaotai_err_t err = c->borrow(c->self, &raw);
@@ -215,8 +244,13 @@ static void stream(media_session_t *s)
             if (!running) break;
             continue;
         }
+        if (native_h264 && force) wait_keyframe = true;
         xiaotai_media_frame_t packet = {
-            .data = raw.data, .size = raw.size, .format = XIAOTAI_FRAME_MJPEG, .key = true};
+            .data = raw.data,
+            .size = raw.size,
+            .format = native_h264 ? XIAOTAI_FRAME_H264 : XIAOTAI_FRAME_MJPEG,
+            .key = native_h264 ? raw.key : true,
+        };
         uint32_t duration = 0;
         bool loan = false;
         if (!raw.data || !raw.size || raw.format != s->mode.format)
@@ -227,10 +261,16 @@ static void stream(media_session_t *s)
             err = s->ops->encode(s->encoder, &raw, force, &packet);
             duration = elapsed(start);
             loan = !err;
-        }
-        else
+        } else {
             packet.timestamp_ms = (uint32_t)(stamp_us / 1000);
-        bool good = !err && valid(s->cfg.video, &packet) && (!force || packet.key);
+        }
+        const bool frame_valid = !err && valid(s->cfg.video, &packet);
+        const bool awaiting_key = native_h264 && frame_valid && wait_keyframe && !packet.key;
+        const bool good = frame_valid && !awaiting_key && (!force || packet.key);
+        if (native_h264 && good && packet.key) {
+            wait_keyframe = false;
+            has_key_req_us = false;
+        }
         if (good && h264_throttle) {
             last_h264_us = stamp_us;
             has_last_h264_us = true;
@@ -249,12 +289,14 @@ static void stream(media_session_t *s)
         media_unlock();
         bool failed = loan && s->ops->release(s->encoder, &packet);
         if (c->release(c->self, &raw)) failed = true;
-        if (failed || !good) {
+        if (failed || (!good && !awaiting_key)) {
             if (failed || err != XIAOTAI_ERR_BUSY) media_fault(s);
             xiaotai_delay_ms(20);
+        } else if (awaiting_key) {
+            request_camera_keyframe(c, &has_key_req_us, &last_key_req_us);
         }
         media_lock();
-        if (failed || !good) s->key = true;
+        if (failed || (!good && !awaiting_key)) s->key = true;
     }
 }
 
