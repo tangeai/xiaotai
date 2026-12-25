@@ -328,12 +328,12 @@ PATH="$tc/bin:$PATH" "$tc/bin/pi32v2-lto-wrapper.exe" -r --plugin-opt=mcpu=r3 \
 在 Linux 或 WSL 运行 `python3 tools/run_3_0_host_tests.py -R '^port_byle_kv$'`。
 主机用独立进程间保留的模拟 VM 检查重启读回、删除和错误处理。
 在上文内存编译参数中补充 `-I port/byle/include -I port/common`，分别编译
-`port/byle/kv_vm.c`、`port/common/kv_worker.c` 和 `port/common/log_gate.c`。
+`port/byle/kv_vm.c`、`port/byle/log.c`、`port/common/kv_worker.c` 和 `port/common/log_gate.c`。
 仅编译探针可用 `-DXIAOTAI_BYLE_KV_VM_ID=1` 覆盖启用路径，不能据此分配实板 ID。
 两个共享源文件按下一节选择 BR28 原子操作头。
 
 ```bash
-"$tc/bin/pi32v2-ld.exe" -r "$work"/{time,sync,mem,task,kv_vm,kv_worker,log_gate}.o -o "$work/kv-port.o"
+"$tc/bin/pi32v2-ld.exe" -r "$work"/{time,sync,mem,task,kv_vm,kv_worker,log_gate,log}.o -o "$work/kv-port.o"
 "$tc/bin/llvm-nm.exe" -u "$work/kv-port.o"
 ```
 
@@ -369,3 +369,50 @@ python -B port/byle/tests/check_atomic_link.py
 固定运行库直接保存和恢复中断配置并执行 `lockset`、`flush` 和 `lockclr`，
 不经过 SDK 的全局锁嵌套计数。不要在持有该锁时嵌套调用，也不要在不可屏蔽中断中使用。
 跨核可见性、中断状态恢复和最坏延迟仍需在硬件上验证。
+
+## 应用日志与系统日志
+
+普通任务在双核调度、单调时基、片内分配和原厂调试控制台可用后调用 `xiaotai_log_start()`。
+在启动其他日志使用者前检查 `byle_log_ready()`，未就绪时应报告启动失败或重试。
+重复启动不会创建第二个输出任务。此检查只确认输出任务已创建且调用上下文合适，不确认串口送达。
+
+- 应用使用共享 `log_gate.c` 的级别和模块过滤，阈值的异步保存与恢复由 `log_store.c` 和 KV 提供。
+  日志宏在调度未就绪、中断、关中断和 SDK 全局 CPU 锁内跳过输出与参数求值。
+  只在普通任务的锁外调用，勿在实时回调中格式化，也不要在持锁时直接调用共享原子门禁。
+- 发送方把 `级别 (启动后毫秒) 模块: 正文` 写入 4 个 256 字节静态槽之一。行内 CR、LF 和 NUL 替换为空格。
+  超过 254 字节时回退到完整 UTF-8 字符并以 `...` 收尾，另留换行和终止符。只记录已脱敏的诊断信息，
+  禁止传入密钥、口令、令牌、设备标识和用户内容。输出端不会自动识别敏感字段。
+- 低优先级任务使用 2048 字节片内栈，按预留顺序在锁外调用固定 SDK 的 `puts`，该函数不补换行。
+  原厂输出可能等待互斥量、增加时间前缀或轮询 UART，串口关闭时也可能无输出。
+  槽满不等待，`byle_log_dropped()` 统计端口丢弃的行和格式化失败。复位前不保证排空。
+- 系统阈值仅控制 SDK `log_print`。关闭、错误、警告、信息、调试依次映射为 5、4、3、2、1，
+  可选上限受编译时 `__LOG_LEVEL` 限制。对原厂直接调用的 `printf`、`putchar` 或裸串口写入无效。
+
+主机运行 `python3 tools/run_3_0_host_tests.py -R '^port_byle_log$'`。
+在上述 Git Bash 环境下可用原厂库检查可重定位链接。
+
+```bash
+units=(byle/{log,time,mem,task,sync,kv_vm} common/{kv_worker,log_gate,log_store})
+objects=()
+for unit in "${units[@]}"; do
+  obj="$work/${unit##*/}.bc.o"
+  "$tc/bin/clang.exe" -target pi32v2 -mcpu=r3 -integrated-as -std=gnu11 -Oz -Wall -Wextra -Werror \
+    -mllvm -pi32v2-large-program=true -DCONFIG_CPU_BR28 -DCONFIG_UCOS_ENABLE \
+    '-DXIAOTAI_PORT_ATOMIC_HEADER="xiaotai_atomic_port.h"' \
+    -I port/include -I port/common -I port/byle/include -isystem "$tc/pi32v2-include" \
+    -isystem "$inc" -isystem "$inc/system" -isystem "$inc/system/generic" \
+    -isystem "$inc/driver" -isystem "$inc/driver/cpu/br28" -isystem "$inc/driver/cpu/br28/asm" \
+    -isystem "$inc/system/os" -flto -c "port/$unit.c" -o "$obj" || exit 1
+  objects+=("$obj")
+done
+PATH="$tc/bin:$PATH" "$tc/bin/pi32v2-lto-wrapper.exe" -r --plugin-opt=mcpu=r3 \
+  --plugin-opt=-pi32v2-large-program=true -o "$work/log-sdk.o" "${objects[@]}" \
+  --start-group "$sdk/cpu/br28/liba/"{system,cpu}.a \
+  "$tc/pi32v2-lib/r3-large/"{libc,libcompiler-rt}.a --end-group
+"$tc/bin/llvm-nm.exe" --defined-only "$work/log-sdk.o" | \
+  grep -E ' (byle_log_.*|xiaotai_log_.*|log_level|puts|vsnprintf|putbyte)$'
+"$tc/bin/llvm-nm.exe" -u "$work/log-sdk.o"
+```
+
+应无未解析的 `xiaotai_*`、`byle_*`、`__sync_*` 或 `__atomic_*`。仍需整机配置及 ROM 符号。
+调试串口的实际输出、双核并发、队列压力和输出任务的栈水位待实板验证。
