@@ -1116,6 +1116,19 @@ class RepositoryTargets(unittest.TestCase):
                     f"{defaults.relative_to(REPO)} 的 CONFIG_LWIP_SNTP_MAX_SERVERS={matches[0]} 小于 2",
                 )
 
+    def test_szpi_s3_display_and_system_keys(self):
+        board = REPO / "boards/lckfb/szpi-esp32s3-v3/board.json"
+        header = gen.render(REPO, board, P4_PRODUCT)[gen.HEADER_NAME].decode()
+        for field, value in (
+            ("DISPLAY_COUNT", "1"), ("FULL_UI_CAPABLE", "1"),
+            ("KEY_COUNT", "2"),
+            ("KEY_0_NAME", "XIAOTAI_KEY_NAME_BOOT"),
+            ("KEY_0_LOGICAL", "XIAOTAI_KEY_NAME_MAIN"),
+            ("KEY_1_NAME", "XIAOTAI_KEY_NAME_RESET"),
+            ("KEY_1_LOGICAL", "XIAOTAI_KEY_NAME_NONE"),
+        ):
+            self.assertRegex(header, rf"XIAOTAI_BOARD_{field}\s+{value}\b")
+
     def test_szpi_s3_sdkconfig_tightens_camera_and_wifi_dma_buffers(self):
         """实战派 S3 须保持关闭 CAMERA_PSRAM_DMA、将相机 DMA 单块上限收紧到 8192 字节，
         并收紧 PSRAM 模式下 Wi-Fi 静态 RX/TX DMA 缓冲与 RX BA 窗口，避免通话开相机 DMA 分配失败。"""
