@@ -20,6 +20,8 @@ if(TEST desk_status)
     set_tests_properties(desk_status PROPERTIES TIMEOUT 30)
 endif()
 
+xiaotai_host_test(desk_ui SOURCES desk_ui_test.c LINK xiaotai_desk TIMEOUT 30)
+
 xiaotai_host_test(desk_live_business SOURCES live_business_test.c view_devices.c
     ../../media/tests/camera_fixture.c LINK xiaotai_desk xiaotai_hal INCLUDE ../src)
 if(TEST desk_live_business)

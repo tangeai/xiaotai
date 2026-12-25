@@ -54,7 +54,7 @@ static void status(const char *line, const char *activity, const char *call, con
 #define CAPTION "frame {\"type\":\"ai.caption\",\"caption_type\":1,"
 #define NO_ROOM "+STATUS-INTERCOM: state=idle members=0 talker=0 paused_by_call=0 rooms=0|"
 
-int main(void)
+static void start(void)
 {
     const xiaotai_module_t *modules[] = {xiaotai_call_module(), xiaotai_ai_chat_module(), xiaotai_intercom_module(),
                                          xiaotai_desk_module(xiaotai_desk_console_say, NULL), xiaotai_bridge_module()};
@@ -68,6 +68,11 @@ int main(void)
     const xiaotai_desk_console_diag_t diag = {.version = "3.0.0-rc.2", .build = 2, .board = "desk-test",
                                               .hw_rev = "v3", .needs = 0x3, .present = 0x1};
     assert(xiaotai_desk_console_diag(&diag) == XIAOTAI_OK);
+}
+
+int main(void)
+{
+    start();
 
     /* Nothing reported yet, no contacts book. */
     said("AT+STATUS", "+STATUS: net=unknown net_gen=0 ups=0 downs=0 activity=none revision=1|"
@@ -139,8 +144,11 @@ int main(void)
     said("bridge", "信令桥：收 0 拒 1 发 ");
     assert(strstr(s_out, "（档案 1） 失败 0|"));
 
-    /* The sample book, given late here: the counts follow. */
+    /* Started again with the sample book, which is given before the framework
+     * starts: the counts follow. */
+    xiaotai_framework_reset();
     assert(xiaotai_desk_console_contacts() == XIAOTAI_OK);
+    start();
     said("contacts", "联系人 4 个：设备 2，微信 2");
     said("AT+STATUS", "+STATUS-CONTACTS: count=4 device=2 wechat=2|");
     said("api", "API 回环：绑定码 482913（上报 2 次）→授权→登录→档案→联系人 4 个（设备 2，微信 2）；"

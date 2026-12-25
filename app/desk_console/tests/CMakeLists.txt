@@ -13,7 +13,7 @@ endif()
 # ① needs no header of ②: only the contract, the common foundation and the port.
 if(XIAOTAI_HOST_SANITIZE)
     add_test(NAME app_desk_console_headers_c11
-             COMMAND ${CMAKE_C_COMPILER} -std=c11 -Wall -Wextra -Werror -fsyntax-only
+             COMMAND ${CMAKE_C_COMPILER} -std=c11 -pedantic-errors -Wall -Wextra -Werror -fsyntax-only
              "-I${XIAOTAI_ROOT}/common/framework/include" "-I${XIAOTAI_ROOT}/port/include"
              "-I${XIAOTAI_ROOT}/port/host/include" "-I${XIAOTAI_ROOT}/common/at/include"
              "-I${CMAKE_CURRENT_SOURCE_DIR}/../include"
