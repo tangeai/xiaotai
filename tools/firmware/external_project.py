@@ -7,7 +7,6 @@ import argparse
 import json
 from pathlib import Path
 import subprocess
-import tempfile
 
 import build_3_0
 import generate_3_0_config as gen
@@ -123,9 +122,10 @@ def main(argv, contract_errors):
         file = "project"
         if args.action == "build" and not args.generate_only:
             build_3_0.idf_script()  # Fail before staging so --out remains reusable.
-        out = args.out.resolve() if args.out else Path(tempfile.mkdtemp(prefix="xiaotai-"))
-        target, project = build_3_0.stage(board, product, out, None)
-        print(f"Output: {out}", flush=True)
+        target, project = build_3_0.stage(board, product, args.out.resolve() if args.out else None, None)
+        out = project.parent
+        if args.out:  # stage() prints the default one itself.
+            print(f"Output: {out}", flush=True)
         if args.action == "sim":
             return simulate(project, out)
         return 0 if args.generate_only else build_3_0.compile_project(target, project, out, None)
