@@ -918,6 +918,8 @@ static void drop_online_data_locked(void)
     g_live.snap.wechat_count = g_live.snap.device_count = 0;
     g_live.wechat_entry_count = 0U;
     memset(g_live.wechats, 0, sizeof g_live.wechats);
+    g_live.left_out_devices.count = 0U;
+    g_live.left_out_wechats.count = 0U;
     g_live.has_wechat = false;
     g_live.guide = 0;
     memset(&g_live.first_wechat, 0, sizeof g_live.first_wechat);
@@ -974,6 +976,31 @@ xiaotai_err_t xiaotai_live_set_contacts(const xiaotai_cloud_service_contact *ite
     return xiaotai_live_set_book(items, count, NULL);
 }
 
+static uint32_t name_hash(const char *name)
+{
+    uint32_t hash = 2166136261U; /* FNV-1a */
+    for (; *name != '\0'; ++name) hash = (hash ^ (unsigned char)*name) * 16777619U;
+    return hash;
+}
+
+static void leave_out(live_left_out_t *list, const char *name)
+{
+    char norm[65] = {0};
+    if (!live_normalize_contact_name(name, norm, sizeof norm) || list->count > LIVE_LEFT_OUT_MAX) return;
+    if (list->count < LIVE_LEFT_OUT_MAX) list->names[list->count] = name_hash(norm);
+    ++list->count;
+}
+
+bool live_name_left_out(const live_left_out_t *list, const char *normalized)
+{
+    if (list->count > LIVE_LEFT_OUT_MAX) return true;
+    const uint32_t hash = name_hash(normalized);
+    for (uint16_t i = 0U; i < list->count; ++i) {
+        if (list->names[i] == hash) return true;
+    }
+    return false;
+}
+
 xiaotai_err_t xiaotai_live_set_book(const xiaotai_cloud_service_contact *items, size_t count,
                                     const xiaotai_cloud_service_contact_stats *stats)
 {
@@ -981,6 +1008,8 @@ xiaotai_err_t xiaotai_live_set_book(const xiaotai_cloud_service_contact *items, 
     live_lock_acquire();
     memset(g_live.devices, 0, sizeof g_live.devices);
     memset(g_live.wechats, 0, sizeof g_live.wechats);
+    g_live.left_out_devices.count = 0U;
+    g_live.left_out_wechats.count = 0U;
     uint16_t devices = 0U;
     uint16_t wechat = 0U;
     uint16_t wechat_entries = 0U;
@@ -991,7 +1020,11 @@ xiaotai_err_t xiaotai_live_set_book(const xiaotai_cloud_service_contact *items, 
         if (items[i].source == XIAOTAI_CLOUD_SERVICE_CONTACT_WECHAT) {
             ++wechat;
             const size_t id_len = strnlen(items[i].id, sizeof(items[i].id));
-            if (id_len > 0U && id_len < sizeof(items[i].id) && wechat_entries < LIVE_MAX_WECHATS) {
+            const bool id_ok = id_len > 0U && id_len < sizeof(items[i].id);
+            if (id_ok && wechat_entries >= LIVE_MAX_WECHATS) {
+                leave_out(&g_live.left_out_wechats, items[i].name);
+                ++dropped;
+            } else if (id_ok) {
                 live_wechat_entry_t *dst = &g_live.wechats[wechat_entries];
                 memcpy(dst->id, items[i].id, id_len + 1U);
                 if (wechat == 1U && has_first_wx) {
@@ -1028,6 +1061,7 @@ xiaotai_err_t xiaotai_live_set_book(const xiaotai_cloud_service_contact *items, 
                 g_live.devices[devices].online = (items[i].online_known && items[i].online) ? 1U : 0U;
                 ++devices;
             } else {
+                leave_out(&g_live.left_out_devices, items[i].name);
                 ++dropped;
             }
         } else {
@@ -1084,8 +1118,13 @@ xiaotai_err_t xiaotai_live_set_wechat_entries(const xiaotai_cloud_service_wechat
     live_lock_acquire();
     xiaotai_live_wipe(&g_live.first_wechat, sizeof g_live.first_wechat);
     xiaotai_live_wipe(g_live.wechats, sizeof g_live.wechats);
+    g_live.left_out_wechats.count = 0U;
     uint16_t n = 0U;
-    for (size_t i = 0U; i < count && n < LIVE_MAX_WECHATS; ++i) {
+    for (size_t i = 0U; i < count; ++i) {
+        if (n >= LIVE_MAX_WECHATS) {
+            leave_out(&g_live.left_out_wechats, entries[i].name);
+            continue;
+        }
         live_wechat_entry_t *dst = &g_live.wechats[n];
         dst->opaque_ref = entries[i].ref;
         live_copy_utf8(dst->display_name, sizeof dst->display_name, entries[i].name);

@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: MIT
+# Build options of the desk business. Each symbol maps to the macro of the
+# same name without CONFIG_ in src/desk_config.h, which also holds the value
+# used where Kconfig does not exist (the host). Keep both in step.
+menu "XiaoTai desk business"
+
+    config XIAOTAI_DESK_CONTACTS_MAX
+        int "Devices, and WeChat contacts, kept from the contacts book"
+        range 16 64
+        default 64 if SPIRAM
+        default 16
+        help
+            Room for this many devices and for as many WeChat contacts, held in
+            static memory: about 550 bytes for one of each. The first ones in
+            the order of the platform are kept. A contact left out cannot be
+            called from here; a device left out can still call this one, shown
+            by its ID.
+
+endmenu
