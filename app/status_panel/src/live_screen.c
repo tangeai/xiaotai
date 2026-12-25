@@ -403,6 +403,7 @@ static const char *emotion_word(const char *emotion)
         {"happy", "开心"},   {"gentle", "温和"}, {"sad", "难过"},     {"angry", "生气"},   {"surprised", "惊讶"},
         {"calm", "平静"},    {"neutral", "平静"}, {"thinking", "思考"}, {"shy", "害羞"},    {"excited", "兴奋"},
         {"worried", "担心"}, {"sleepy", "困了"}, {"cool", "酷"},      {"loving", "喜爱"},  {"confused", "疑惑"},
+        {"laughing", "大笑"}, {"relaxed", "放松"}, {"confident", "自信"},
     };
     for (size_t i = 0U; i < sizeof k_words / sizeof k_words[0]; ++i) {
         if (strcmp(emotion, k_words[i][0]) == 0) return k_words[i][1];
