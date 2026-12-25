@@ -19,7 +19,8 @@
 #define XIAOTAI_IDENTITY_KEY_CLIENT_ID "client_id"
 #define XIAOTAI_IDENTITY_KEY_ENDPOINT "endpoint"
 /* The record 2.x keeps in the same namespace since v1.2.0 instead of the
- * separate entries, which it removes; read before the separate entries:
+ * separate entries, which it removes; it counts unless all three entries are
+ * there:
  * uint32 version = 1 (little endian), char device_id[65], secret[257],
  * client_id[65], one byte of padding. */
 #define XIAOTAI_IDENTITY_KEY_VERSIONED "identity_v1"
@@ -77,10 +78,11 @@ xiaotai_err_t xiaotai_identity_classify_record(xiaotai_err_t result, const uint8
 
 /* Reads the identity in the configured layout with the storage port's
  * synchronous calls, each waiting at most XIAOTAI_KV_WAIT_MAX_MS, and
- * classifies it as above. The separate-entry layout reads the record of 2.x
- * first (VALID, or INCOMPLETE when 2.x would reject it). Only without one it
- * reads device_id, then secret, then client_id only when both are in range.
- * It stops at the first storage failure.
+ * classifies it as above. The separate-entry layout reads device_id, then
+ * secret, then client_id only when both are in range. Unless all three are
+ * there and in range, the record of 2.x decides (VALID, or INCOMPLETE when 2.x
+ * would reject it), and only without one the entries that were found. It stops
+ * at the first storage failure.
  * [any task that may wait for storage] */
 xiaotai_err_t xiaotai_identity_layout_read(const xiaotai_identity_settings_t *settings, xiaotai_identity_t *identity,
                                            xiaotai_identity_state_t *state);
@@ -98,8 +100,8 @@ size_t xiaotai_identity_layout_save_ops(const xiaotai_identity_settings_t *setti
                                         xiaotai_kv_op_t ops[XIAOTAI_IDENTITY_OPS_MAX]);
 
 /* Operations of an erase; returns their count. Separate entries: ERASE of the
- * three entries, "endpoint", then the record of 2.x so a partial erase never
- * falls back to stale strings. Record: ERASE of the record entry only (its
+ * record of 2.x, the three entries, then "endpoint", so a partial erase never
+ * falls back to an older record. Record: ERASE of the record entry only (its
  * namespace holds other owners' data). */
 size_t xiaotai_identity_layout_erase_ops(const xiaotai_identity_settings_t *settings,
                                          xiaotai_kv_op_t ops[XIAOTAI_IDENTITY_OPS_MAX]);
