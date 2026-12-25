@@ -68,7 +68,7 @@ class BoardCapabilityTests(unittest.TestCase):
             self.validate(data)
 
     def test_repository_project_is_bound_to_the_original_board_and_chip(self):
-        path = REPO / "boards/xmini/c3-v3-v3/board.json"
+        path = REPO / "boards/xmini/c3-v3/board.json"
         legacy = gen.read_json(path)
         new = REPO / "boards/new/design/board.json"
         for location, board in (
@@ -90,7 +90,7 @@ class BoardCapabilityTests(unittest.TestCase):
             shutil.copytree(REPO / "boards/schema", root / "boards/schema")
             (root / "tools").mkdir()
             shutil.copy(REPO / "tools/firmware_layout_allowlist.txt", root / "tools")
-            c3 = gen.read_json(REPO / "boards/xmini/c3-v3-v3/board.json")
+            c3 = gen.read_json(REPO / "boards/xmini/c3-v3/board.json")
             for source in (P4_BOARD, REPO / "boards/lckfb/esp32s3/board.json"):
                 with self.subTest(manifest=source):
                     path = root / source.relative_to(REPO)
@@ -163,7 +163,7 @@ class BoardCapabilityTests(unittest.TestCase):
     @unittest.skipUnless(find_spec("jsonschema"), "strict contract tests require jsonschema >= 4.10")
     def test_strict_validation_uses_declared_target_ram_limit(self):
         # Exercise a target policy through the strict entry without extending the chip schema.
-        board = gen.read_json(REPO / "boards/xmini/c3-v3-v3/board.json")
+        board = gen.read_json(REPO / "boards/xmini/c3-v3/board.json")
         with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(gen.board_registry.RAM_LIMITS, esp32c3=524288):
             path = Path(tmp) / "board.json"
             for ram, reserved in ((524289, 0), (524288, 524287), (524288, 0)):
@@ -269,7 +269,7 @@ class BoardCapabilityTests(unittest.TestCase):
         self.assertIn(("HARDWARE", "/keys"), diagnostics(board))
         board["peripherals"]["buttons"]["count"] = 4
         self.assertIn(("HARDWARE", "/keys"), diagnostics(board))
-        self.board = gen.read_json(REPO / "boards/xmini/c3-v3-v3/board.json")
+        self.board = gen.read_json(REPO / "boards/xmini/c3-v3/board.json")
         self.board["keys"] = board["keys"][:2]
         self.board["peripherals"]["buttons"]["count"] = 2
         self.assertIn(("HARDWARE", "/keys"), diagnostics(self.board))
@@ -694,7 +694,7 @@ class WiringTests(unittest.TestCase):
         board = self.c6_board()
         board["wiring"]["devices"]["display"]["transfer_pixels"] = 368 * 448
         # A real registered location supplies the README and existing IDF project.
-        path = REPO / "boards/xmini/c3-v3-v3/board.json"
+        path = REPO / "boards/xmini/c3-v3/board.json"
         product = gen.read_json(P4_PRODUCT)
         with mock.patch.object(gen, "read_json", side_effect=[board, product]):
             with self.assertRaisesRegex(gen.ConfigError, "OVER_BUDGET.*524288"):
@@ -973,7 +973,7 @@ class WiringTests(unittest.TestCase):
                 self.assertNotIn("XIAOTAI_TIRTC_DIR", call.call_args.kwargs["env"])
 
     def test_c3_preserves_module_probes_and_key_filter(self):
-        path = REPO / "boards/xmini/c3-v3-v3/board.json"
+        path = REPO / "boards/xmini/c3-v3/board.json"
         self.assertFalse(path.with_name("board.c").exists())
         files = gen.render(REPO, path, P4_PRODUCT)
         header = files[gen.HEADER_NAME].decode("ascii")

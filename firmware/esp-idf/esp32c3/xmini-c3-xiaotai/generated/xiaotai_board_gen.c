@@ -126,7 +126,7 @@ static const xiaotai_network_t *get_network(void *ctx, size_t index)
 static void report(void *ctx, xiaotai_hal_write_fn_t write, void *write_ctx)
 {
     (void)ctx;
-    write(write_ctx, "board xmini-c3-v3-v3 (ESP32-C3, T1)");
+    write(write_ctx, "board xmini-c3-v3 (ESP32-C3, T1)");
     char line[160] = "i2c0 (sda 0, scl 1, 400 kHz) answers at:";
     size_t at = 40;
     for (unsigned a = 8; a < 120 && at < sizeof(line) - 6; ++a) {
@@ -141,7 +141,7 @@ static void report(void *ctx, xiaotai_hal_write_fn_t write, void *write_ctx)
 }
 
 static const xiaotai_board_ops_t s_board = {
-    .identity = {.model = "xmini-c3-v3-v3", .revision = "V3",
+    .identity = {.model = "xmini-c3-v3", .revision = "V3",
                  .profile_model = "Xmini-C3-V3", .profile_chip = "ESP32-C3"},
     .init = init,
     .input = get_input,

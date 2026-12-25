@@ -78,7 +78,7 @@ class ExternalProject(unittest.TestCase):
                 self.assertNotRegex(adapter.read_text(), r"xiaotai_app_|xiaotai_ui_|XIAOTAI_PRODUCT_FEATURES")
 
     def test_headless_hardware_pointers(self):
-        data = json.loads((ROOT / "boards/xmini/c3-v3-v3/board.json").read_text())
+        data = json.loads((ROOT / "boards/xmini/c3-v3/board.json").read_text())
         data["capabilities"].remove("display")
         del data["wiring"]["devices"]["display"], data["peripherals"]["display"]
         self.directory.mkdir()
@@ -139,7 +139,7 @@ class ExternalProject(unittest.TestCase):
             self.cli("build", path, "--generate-only", "--out", path / "out")
             header = (path / "out/project/generated/xiaotai_product_config.h").read_text()
             self.assertIn('"companion"', header)
-            self.assertIn('"example-touch"' if kind == "board" else '"xmini-c3-v3-v3"', header)
+            self.assertIn('"example-touch"' if kind == "board" else '"xmini-c3-v3"', header)
 
     def test_camera_cost_and_source_follow_feature_selection(self):
         self.cli("init", self.directory, "--only", "product")

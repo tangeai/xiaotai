@@ -101,7 +101,7 @@ class Br28Schema(unittest.TestCase):
         board["sdk_managed"]["network"] = self.board["sdk_managed"]["network"]
         board["sdk_managed"]["buttons"]["gesture"] = "double"
         self.assertFalse(self.validator.is_valid(board))
-        esp = read(ROOT / "boards/xmini/c3-v3-v3/board.json")
+        esp = read(ROOT / "boards/xmini/c3-v3/board.json")
         self.validator.validate(esp)
         esp["sdk_managed"] = self.board["sdk_managed"]
         self.assertFalse(self.validator.is_valid(esp))

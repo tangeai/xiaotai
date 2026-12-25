@@ -141,7 +141,7 @@ class AppOnlyFlash(unittest.TestCase):
             build = self.build(tmp, rows, app_offset=0x10000, chip="esp32c3",
                                files={"0x0": "bootloader/bootloader.bin", "0x8000": "partition_table/partition-table.bin"})
             table = Path(tmp) / "board_pt.bin"
-            for guide in (ROOT / "docs/boards/xmini-c3-v3-v3/README.md", project / "README.md"):
+            for guide in (ROOT / "docs/boards/xmini-c3-v3/README.md", project / "README.md"):
                 command, = [line for line in guide.read_text(encoding="utf-8").splitlines()
                             if line.startswith("python3 tools/firmware/app_only_flash.py ")]
                 named = {"<构建目录>": str(build), "<串口>": "PORT", "board_pt.bin": str(table),

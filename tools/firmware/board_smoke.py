@@ -12,7 +12,7 @@ import tempfile
 
 
 def new_board(root):
-    board = json.loads((root / "boards/xmini/c3-v3-v3/board.json").read_text(encoding="utf-8"))
+    board = json.loads((root / "boards/xmini/c3-v3/board.json").read_text(encoding="utf-8"))
     board.update(id="fixture-oled-mini", vendor="Fixture", model="OLED Mini", revision="A",
                  project_dir="firmware/esp-idf/app")
     board["wiring"]["buses"]["i2c"].update(sda_pin=3, scl_pin=2)

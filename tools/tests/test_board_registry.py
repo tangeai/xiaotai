@@ -495,7 +495,7 @@ class BoardContractTest(unittest.TestCase):
     schema = root / "boards/schema"
 
     def setUp(self):
-        self.board = json.loads((self.root / "boards/xmini/c3-v3-v3/board.json").read_text())
+        self.board = json.loads((self.root / "boards/xmini/c3-v3/board.json").read_text())
         self.wiring = self.board["wiring"]
 
     def validator(self, name):

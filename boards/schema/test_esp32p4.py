@@ -492,7 +492,7 @@ class P4Wiring(unittest.TestCase):
         self.assertFalse(self.validator.is_valid(extra_hosted))
 
         # Non-hosted network device (wifi) rejects coprocessor reference.
-        wifi_ref = read(HERE.parent / "xmini/c3-v3-v3/board.json")
+        wifi_ref = read(HERE.parent / "xmini/c3-v3/board.json")
         wifi_ref["coprocessors"] = {
             "lte": {
                 "target": "ec800m",

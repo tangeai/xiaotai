@@ -40,7 +40,7 @@
 
 ## 六种可运行的清单组合
 
-展开任一示例，把两个 JSON 对象分别保存为工作目录下的 `board.json` 和 `product.json`。每组都能单独校验和生成。示例基于[大屏板表](../../boards/waveshare/esp32-p4-wifi6-touch-lcd-3-5/board.json)、[双屏接线样本](../../boards/schema/fixtures/mgkfb-bk7258-v3.json)、[单色屏板表](../../boards/xmini/c3-v3-v3/board.json)和[陪伴产品](../../products/companion/product.json)，用于演示不同装配方式。请在仓库的 `.local/` 下试用，避免用示例覆盖已登记的同名板卡。接入实物前按原理图和探测记录核实型号、引脚、屏幕能力与可读键。
+展开任一示例，把两个 JSON 对象分别保存为工作目录下的 `board.json` 和 `product.json`。每组都能单独校验和生成。示例基于[大屏板表](../../boards/waveshare/esp32-p4-wifi6-touch-lcd-3-5/board.json)、[双屏接线样本](../../boards/schema/fixtures/mgkfb-bk7258-v3.json)、[单色屏板表](../../boards/xmini/c3-v3/board.json)和[陪伴产品](../../products/companion/product.json)，用于演示不同装配方式。请在仓库的 `.local/` 下试用，避免用示例覆盖已登记的同名板卡。接入实物前按原理图和探测记录核实型号、引脚、屏幕能力与可读键。
 
 <details>
 <summary>1. 单大彩屏触屏</summary>
@@ -391,7 +391,7 @@
 ```json
 {
   "schema_version": 2,
-  "id": "xmini-c3-v3-v3",
+  "id": "xmini-c3-v3",
   "vendor": "Xmini",
   "model": "Xmini-C3",
   "revision": "V3",
@@ -486,7 +486,7 @@
 ```json
 {
   "schema_version": 2,
-  "id": "xmini-c3-v3-v3",
+  "id": "xmini-c3-v3",
   "vendor": "Xmini",
   "model": "Xmini-C3",
   "revision": "V3",
@@ -568,7 +568,7 @@
 ```json
 {
   "schema_version": 2,
-  "id": "xmini-c3-v3-v3",
+  "id": "xmini-c3-v3",
   "vendor": "Xmini",
   "model": "Xmini-C3",
   "revision": "V3",
