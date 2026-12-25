@@ -232,6 +232,8 @@ void live_sess_finish_call_owner(uint64_t gen, xiaotai_ui_call_reason_t reason, 
         live_sess_leave_view_locked();
         live_lock_release();
         if (check_sys) live_sess_try_complete_pending_system_action_owner();
+        /* A call that only rang held no lease, so nothing else brings the listener back. */
+        live_sess_schedule_passive_view_reconcile();
     }
 }
 
