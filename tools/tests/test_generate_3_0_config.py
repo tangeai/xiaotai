@@ -912,8 +912,14 @@ class WiringTests(unittest.TestCase):
         board["resources"]["ram_bytes"] = 524288
         wiring["devices"]["display"]["transfer_pixels"] = 5888
         self.manifest(board)
-        with self.assertRaisesRegex(gen.ConfigError, "no IDF profile"):
-            stage(self.path, product, self.path.parent / "no-profile", None)
+        with mock.patch.dict(build.PROFILES):
+            del build.PROFILES["esp32c6"]
+            with self.assertRaisesRegex(gen.ConfigError, "no IDF profile"):
+                stage(self.path, product, self.path.parent / "no-profile", None)
+        target, project = stage(self.path, product, self.path.parent / "c6", None)
+        self.assertEqual(target, "esp32c6")
+        self.assertIn("# CONFIG_SPIRAM is not set", (project / "sdkconfig.defaults").read_text(encoding="utf-8"))
+        self.assertIn("espressif/esp_lcd_co5300:", (project / "main/idf_component.yml").read_text(encoding="utf-8"))
         wiring["buses"]["qspi"]["data_pins"][3] = 4
         with self.assertRaisesRegex(gen.ConfigError, "strapping"):
             gen.validate(REPO, self.manifest(board), product)
@@ -1123,7 +1129,10 @@ class RepositoryTargets(unittest.TestCase):
     def test_registered_boards_stage_the_whole_application(self):
         """登记板必须生成完整应用工程，不能悄悄换成只有首页的样例，也不能丢掉本板的分区表。"""
         staged = set()
-        for board, product, generated in gen.TARGETS:
+        # ESP32-C6 has no project of its own: its board uses the shared one with the chip profile.
+        shared = ("boards/waveshare/esp32-c6-touch-amoled-1-8-v2/board.json", "products/companion/product.json",
+                  "firmware/esp-idf/common/chips/esp32c6/generated")
+        for board, product, generated in (*gen.TARGETS, shared):
             data = gen.read_json(REPO / board)
             if data["platform"] != "esp-idf":
                 continue
@@ -1228,7 +1237,7 @@ class RepositoryTargets(unittest.TestCase):
                 continue
             checked += 1
             if board["project_dir"] == "firmware/esp-idf/app":
-                manifest = REPO / "firmware/esp-idf" / board["target"] / build.PROFILES[board["target"]] / "main/idf_component.yml"
+                manifest = build.IDF / build.PROFILES[board["target"]] / "main/idf_component.yml"
             else:
                 manifest = REPO / board["project_dir"] / "main" / "idf_component.yml"
             self.assertTrue(manifest.is_file(), f"{board['id']}: 缺少 {manifest.relative_to(REPO)}")
@@ -1273,11 +1282,11 @@ class RepositoryTargets(unittest.TestCase):
         self.assertEqual(gen.c_string('a"b\\c'), '"a\\042b\\134c"')
 
     def test_esp_idf_profiles_declare_sntp_max_servers_at_least_two(self):
-        """4 个 3.0 ESP-IDF 工程的 sdkconfig.defaults 均需声明 CONFIG_LWIP_SNTP_MAX_SERVERS>=2，
+        """每份 3.0 ESP-IDF 芯片配置的 sdkconfig.defaults 均需声明 CONFIG_LWIP_SNTP_MAX_SERVERS>=2，
         与 live_start 传入 2 个 NTP 服务器匹配，避免 port/esp-idf/clock.c 拒绝启动 SNTP。"""
-        self.assertEqual(len(build.PROFILES), 4)
+        self.assertEqual(set(build.PROFILES), {"esp32c3", "esp32c6", "esp32p4", "esp32s3", "esp32s31"})
         for target, profile in sorted(build.PROFILES.items()):
-            defaults = build.IDF / target / profile / "sdkconfig.defaults"
+            defaults = build.IDF / profile / "sdkconfig.defaults"
             with self.subTest(target=target, profile=profile):
                 self.assertTrue(defaults.is_file(), f"缺少 {defaults}")
                 text = defaults.read_text(encoding="utf-8")
@@ -2583,6 +2592,43 @@ int main(void) {{
         src = self.work / "check_43c_board_gen.c"
         src.write_bytes(files["xiaotai_board_gen.c"])
         board_smoke.compile_board(REPO, src, self.work)
+
+    def test_registered_waveshare_c6_amoled_manifest_stages_and_compiles_board_table(self):
+        """微雪 C6 AMOLED 走共享工程：竖屏触摸界面、内部内存预算、扩展口钩子，且不接受 TiRTC 包。"""
+        manifest = REPO / "boards/waveshare/esp32-c6-touch-amoled-1-8-v2/board.json"
+        if find_spec("jsonschema") is not None:
+            self.assertEqual(dispatcher.contract_errors(REPO, manifest), [])
+        board, product = gen.validate(REPO, manifest, P4_PRODUCT)
+        self.assertEqual(product["interaction"], {"profile": "touch-full", "layout": "compact", "voice_control": True})
+        self.assertEqual(product["features"], ["ai_talk", "call"])
+        out = self.work / "waveshare_c6_staged"
+        target, project = stage(manifest, P4_PRODUCT, out, None)
+        self.assertEqual(target, "esp32c6")
+        generated = project / "generated"
+        code = (generated / "xiaotai_board_gen.c").read_text(encoding="ascii")
+        for token in (
+            '.model = "waveshare-esp32-c6-touch-amoled-1-8-v2"',
+            "xiaotai_display_co5300_create",
+            ".width = 368,",
+            ".height = 448,",
+            ".gap_x = 16,",
+            ".switch_only = true,",
+            ".touch_cst820 = true,",
+            ".init_count = 10,",
+            "xiaotai_board_hook_init(s_i2c)",
+            ".amp = xiaotai_board_hook_amp,",
+            '.role = "main"',
+        ):
+            self.assertIn(token, code)
+        for absent in ("camera", "hosted", '"power"'):
+            self.assertNotIn(absent, code)
+        board_smoke.compile_board(REPO, generated / "xiaotai_board_gen.c", self.work)
+        self.assertEqual((project / "main/board_hooks.c").read_bytes(),
+                         manifest.with_name("board_hooks.c").read_bytes())
+        self.assertIn(" TOUCH", (generated / "xiaotai_3_0.cmake").read_text(encoding="ascii"))
+        self.assertIn("0x10000, 0xff0000,", (project / "partitions.csv").read_text(encoding="ascii"))
+        with self.assertRaisesRegex(gen.ConfigError, "TiRTC"):
+            stage(manifest, P4_PRODUCT, self.work / "rtc", self.work)
 
 
 if __name__ == "__main__":

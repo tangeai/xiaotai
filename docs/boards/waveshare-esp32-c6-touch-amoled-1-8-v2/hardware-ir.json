@@ -1,0 +1,63 @@
+{
+  "schema_version": 2,
+  "board": {
+    "id": "waveshare_esp32_c6_touch_amoled_1_8_v2",
+    "vendor": "Waveshare（微雪电子）",
+    "model": "ESP32-C6-Touch-AMOLED-1.8",
+    "hardware_revision": "V2"
+  },
+  "sources": [
+    {
+      "id": "vendor-schematic",
+      "kind": "schematic",
+      "location": "https://files.waveshare.com/wiki/ESP32-C6-Touch-AMOLED-1.8/ESP32-C6-Touch-AMOLED-1.8-Schematic.pdf",
+      "revision": "SHA-256 6bc07ff8bd40298e20f60a6f4f99550f5215f85457504c78bbfb16a348f6b56d"
+    },
+    {
+      "id": "vendor-wiki",
+      "kind": "official-board-wiki",
+      "location": "https://docs.waveshare.net/ESP32-C6-Touch-AMOLED-1.8/",
+      "revision": "2026-12-25 核对：V1、V2 引脚相同，V2 改用 CO5300 与 CST820，V3（PCB 丝印 V1.2）改过部分引脚"
+    },
+    {
+      "id": "board-package-2x",
+      "kind": "reference-code",
+      "location": "https://github.com/tangeai/xiaotai-esp32/tree/781dcd4a176f4f5ea9b53eeb391b3133e85fd581/boards/waveshare/esp32-c6-touch-amoled-1.8",
+      "revision": "git commit 781dcd4a，板包标注 V2"
+    }
+  ],
+  "verification_grades": {
+    "corroborated": "原理图与 2.x 板包一致",
+    "schematic_only": "只有原理图依据",
+    "reference_code_only": "只有 2.x 板包依据",
+    "unknown": "没有可靠依据，待实测"
+  },
+  "soc": {
+    "target": "esp32c6",
+    "flash": "XM25QH128D，16 MB",
+    "psram_mb": 0,
+    "verification": "corroborated",
+    "source_refs": ["vendor-schematic", "board-package-2x"]
+  },
+  "hardware_resources": [
+    {"name": "i2c0", "pins": {"sda": 8, "scl": 7}, "facts": "触摸、扩展口、音频和电源芯片共用", "verification": "corroborated"},
+    {"name": "display", "part": "CO5300", "pins": {"sclk": 0, "d0": 1, "d1": 2, "d2": 3, "d3": 4, "cs": 5}, "facts": "QSPI，368×448", "verification": "corroborated"},
+    {"name": "display_offset", "facts": "可见区从第 16 列开始", "verification": "reference_code_only"},
+    {"name": "display_init", "facts": "初始化命令、复位 20 ms、等待 150 ms、时钟 40 MHz", "verification": "reference_code_only"},
+    {"name": "touch", "part": "CST820", "address": "0x15", "pins": {"int": 15}, "facts": "复位 20 ms、等待 120 ms；清单用轮询，不接中断", "verification": "corroborated"},
+    {"name": "io_expander", "part": "TCA9554PWR", "address": "0x20", "pins": {"p3": "SYS_OUT", "p4": "屏幕复位", "p5": "触摸复位", "p7": "功放使能"}, "verification": "corroborated"},
+    {"name": "codec", "part": "ES8311", "address": "0x18", "pins": {"mclk": 19, "bclk": 20, "ws": 22, "din": 21, "dout": 23}, "facts": "单麦、单扬声器", "verification": "corroborated"},
+    {"name": "amplifier", "part": "NS4150B", "facts": "使能接扩展口 P7，高有效", "verification": "corroborated"},
+    {"name": "boot_key", "pins": {"gpio": 9}, "facts": "低有效，10 kΩ 上拉，100 nF 对地", "verification": "corroborated"},
+    {"name": "power_key", "part": "AXP2101", "facts": "接电源芯片 PWRON，状态经 SYS_OUT 到扩展口 P3", "verification": "schematic_only"},
+    {"name": "camera", "present": false, "verification": "corroborated"}
+  ],
+  "unknowns": [
+    "V2 实物的 PCB 丝印",
+    "GPIO9 上的 100 nF 是否影响冷启动时的启动模式采样",
+    "功放使能后到出声稳定的时间",
+    "触摸坐标方向与屏幕四边的实际对齐",
+    "内部内存在联网和界面同时运行时的最低余量"
+  ],
+  "runtime_evidence": []
+}

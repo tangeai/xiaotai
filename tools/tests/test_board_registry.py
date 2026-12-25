@@ -45,7 +45,7 @@ class BoardRegistryTest(unittest.TestCase):
                 self.assertEqual(board.project_dir, "firmware/beken/app")
                 v2_shared_seen.add(board.id)
                 continue
-            if board.id == "waveshare-esp32p4-touch-lcd-43c-v10":
+            if board.id in ("waveshare-esp32p4-touch-lcd-43c-v10", "waveshare-esp32-c6-touch-amoled-1-8-v2"):
                 self.assertEqual(board.data["schema_version"], 2)
                 self.assertEqual(board.project_dir, "firmware/esp-idf/app")
                 v2_shared_seen.add(board.id)
@@ -57,7 +57,8 @@ class BoardRegistryTest(unittest.TestCase):
                 self.assertIn(f'set(XIAOTAI_BOARD_MODEL "{catalog.pop(board.id)}")',
                               cmake.read_text(encoding="utf-8"))
         self.assertEqual(v2_shared_seen,
-                         {"lckfb-bk7258", "mgkfb-bk7258", "waveshare-esp32p4-touch-lcd-43c-v10"})
+                         {"lckfb-bk7258", "mgkfb-bk7258", "waveshare-esp32p4-touch-lcd-43c-v10",
+                          "waveshare-esp32-c6-touch-amoled-1-8-v2"})
         self.assertFalse(catalog)
 
     def test_stock_s3_spec_matches_board_driver_configuration(self):

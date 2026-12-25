@@ -26,6 +26,7 @@
 | `waveshare-esp32-p4-wifi6-touch-lcd-3-5` | 微雪 ESP32-P4-WIFI6-Touch-LCD-3.5（芯片 rev3，480×320 屏） | ESP32-P4 / ESP-IDF 6.1 | 16 MB Flash / 32 MB PSRAM | AEC、音频、屏幕、触摸、H.264 摄像头、Wi-Fi（C6 协处理器） | 3.0 基础版已实板验证：开机自测 10/10，屏、触摸、音频、摄像头、按键与 C6 协处理器 Wi-Fi 已接入，网络走 3.0 网络引擎，屏上显示实时状态面板 | 未发布 · [开发板指南](waveshare-esp32-p4-wifi6-touch-lcd-3-5/README.md) |
 | `lckfb-szpi-esp32s3` | 立创·实战派 ESP32-S3（PCB V1.0.1，320×240 屏） | ESP32-S3 / ESP-IDF 6.1 | 16 MB Flash / 8 MB PSRAM | 屏幕、触摸、按键、Wi-Fi、音频（ES7210 + ES8311）、摄像头（DVP MJPEG） | 未实板验证（3.0 基础版，只编译） | 未发布 · [开发板指南](lckfb-szpi-esp32s3/README.md) |
 | `xmini-c3-v3` | Xmini-C3 V3（128×64 单色 OLED） | ESP32-C3 / ESP-IDF 6.1 | 16 MB Flash / 无 PSRAM | 单色屏、按键、音频（ES8311）、Wi-Fi；T1，无摄像头、无触摸 | 未实板验证（3.0 基础版，只编译） | 未发布 · [开发板指南](xmini-c3-v3/README.md) |
+| `waveshare-esp32-c6-touch-amoled-1-8-v2` | 微雪 ESP32-C6-Touch-AMOLED-1.8（硬件 V2，368×448 竖屏） | ESP32-C6 / ESP-IDF 6.1.1 | 16 MB Flash / 无 PSRAM | 屏幕、触摸、按键、音频（ES8311）、Wi-Fi；T1，无摄像头 | 未实板验证（3.0 基础版，只编译） | 未发布 · [开发板指南](waveshare-esp32-c6-touch-amoled-1-8-v2/README.md) |
 
 ## 板卡 ID 更名对照
 

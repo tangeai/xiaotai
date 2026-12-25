@@ -16,11 +16,13 @@ from firmware import product_build
 
 IDF = gen.ROOT / "firmware/esp-idf"
 # Chip profiles pin IDF dependencies, flash layout, memory and ABI settings.
+# common/chips/<target> is their shared home; the others still borrow a board project.
 PROFILES = {
-    "esp32c3": "xmini-c3-xiaotai",
-    "esp32p4": "waveshare-p4-xiaotai",
-    "esp32s3": "szpi-s3-xiaotai",
-    "esp32s31": "mosaico-s31-xiaotai",
+    "esp32c3": "esp32c3/xmini-c3-xiaotai",
+    "esp32c6": "common/chips/esp32c6",
+    "esp32p4": "esp32p4/waveshare-p4-xiaotai",
+    "esp32s3": "esp32s3/szpi-s3-xiaotai",
+    "esp32s31": "esp32s31/mosaico-s31-xiaotai",
 }
 
 
@@ -70,7 +72,7 @@ def stage(board_path: Path, product: Path, out: Path | None, sdk: Path | None,
     target = board["target"]
     if board["platform"] != "esp-idf" or target not in PROFILES:
         raise gen.ConfigError("no IDF profile for this platform/target")
-    profile = IDF / target / PROFILES[target]
+    profile = IDF / PROFILES[target]
     if sdk and (not sdk.is_dir() or not (profile / "sdkconfig.tirtc").is_file()):
         raise gen.ConfigError("missing or unsupported TiRTC package")
     wiring = board.get("wiring")
