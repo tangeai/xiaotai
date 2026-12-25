@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
+#include <stddef.h>
 #include <stdint.h>
 #include "xiaotai/port/err.h"
 
@@ -9,14 +10,16 @@ extern "C" {
 #endif
 
 /* Shared value catalogue for ① and ②. Only ② owns and changes state.
- * Version 2.0.0 (larger request and snapshot). Append IDs only.
+ * Version 3.0.0 (companion UI actions, bounded hot snapshot and revision-gated
+ * on-demand read-only subviews). Append IDs only.
  * In structs all enum codes are uint8_t,
  * flags are 0/1 and text is UTF-8, NUL-terminated even when truncated at
  * a character boundary. Empty text means absent. No borrowed storage. */
-#define XIAOTAI_UI_CONTRACT_VERSION 2U
+#define XIAOTAI_UI_CONTRACT_VERSION 3U
 #define XIAOTAI_UI_ROOM_CODE_DIGITS 6U
 #define XIAOTAI_UI_ROOM_PASSWORD_DIGITS 4U
 #define XIAOTAI_UI_SETUP_ADDRESS_MAX 48U /* includes NUL */
+#define XIAOTAI_UI_SIGNAL_DISCONNECTED 0xFFU
 
 typedef enum {
     XIAOTAI_UI_AI_START = 1,
@@ -49,11 +52,27 @@ enum {
     XIAOTAI_UI_DEVICE_VIDEO_SENDRECV = 24,
     XIAOTAI_UI_REPROVISION = 25,       /* [local-only] enter Wi-Fi reprovisioning; external post returns NOT_ALLOWED */
     XIAOTAI_UI_FACTORY_RESET = 26,     /* [local-only] local factory reset / rescue; external post returns NOT_ALLOWED */
-    XIAOTAI_UI_ROOM_JOIN_ASSIGNED = 27 /* refresh and join pre-assigned/recent room only; never creates a room */
+    XIAOTAI_UI_ROOM_JOIN_ASSIGNED = 27, /* refresh and join pre-assigned/recent room only; never creates a room */
+    XIAOTAI_UI_ROOM_CREATE_OPEN = 28,      /* create open (passwordless) room (touch UI only) */
+    XIAOTAI_UI_ROOM_CREATE_PROTECTED = 29, /* create 4-digit password room (touch UI only) */
+    XIAOTAI_UI_ROOM_DISCONNECT = 30,       /* disconnect local room media without cancelling platform assignment */
+    XIAOTAI_UI_CALL_MIC_TOGGLE = 31,       /* toggle active call microphone mute */
+    XIAOTAI_UI_CALL_CAMERA_TOGGLE = 32,    /* toggle active video call local camera */
+    XIAOTAI_UI_CALL_VIDEO_ROTATE = 33,     /* rotate active call received video 90 degrees clockwise */
+    XIAOTAI_UI_BIND_REPLAY_CODE = 34,      /* [local-only] replay current binding verification code audio */
+    XIAOTAI_UI_SETTING_SET = 35,           /* update one setting: muted=xiaotai_ui_setting_key_t, value=setting value */
+    XIAOTAI_UI_CONTACTS_REFRESH = 36,      /* explicitly trigger asynchronous contacts refresh */
+    XIAOTAI_UI_VIEW_TALKBACK_STOP = 37     /* local privacy cut-off for active remote view / talkback */
 };
 
-/* ROOM_JOIN_INVITE only, including external console input. Both fields
- * require exactly the stated number of ASCII digits followed by NUL.
+/* ROOM_JOIN_INVITE and ROOM_CREATE_PROTECTED payload, including external
+ * console input for ROOM_JOIN_INVITE.
+ * - ROOM_JOIN_INVITE: code requires exactly XIAOTAI_UI_ROOM_CODE_DIGITS (6)
+ *   ASCII digits followed by NUL; password is either empty (all zero bytes)
+ *   for an open/passwordless room, or exactly XIAOTAI_UI_ROOM_PASSWORD_DIGITS
+ *   (4) ASCII digits followed by NUL (1..3 digits are malformed).
+ * - ROOM_CREATE_PROTECTED: code must be all zero bytes; password is either
+ *   empty (② generates a 4-digit password) or exactly 4 ASCII digits + NUL.
  * Preserve leading zeros. Reject malformed input with INVALID_ARG before
  * enqueueing. Never log or echo the password. Wipe copies after use or
  * discard, including the caller's copy after post returns. */
@@ -68,22 +87,35 @@ typedef struct {
 
 /* DIAL/VIDEO_DIAL select a device index in contacts_generation. SET_OUTPUT
  * supplies percent (0..100) and muted. Device video actions use the same
- * index and generation as DIAL. WeChat uses the first WeChat contact in
- * platform order for contacts_generation, or shows authorization guidance
- * if absent. ROOM_SYNC uses generation zero on explicit user entry only.
+ * index and generation as DIAL.
+ * WECHAT_AUDIO_DIAL/WECHAT_VIDEO_DIAL use contacts_generation and select a
+ * zero-based WeChat contact index in platform order via value (0 selects the
+ * first WeChat contact; 0..wechat_count-1 matches xiaotai_ui_wechat_contact()).
+ * When wechat_count is 0, value 0 shows authorization guidance.
+ * ROOM_SYNC uses generation zero on explicit user entry only.
  * ROOM_JOIN uses the assigned room or creates one if absent (touch UI).
  * ROOM_JOIN_ASSIGNED refreshes and joins only a pre-assigned/recent room and
  * never creates one. ROOM_JOIN_INVITE requires a matching assignment after
- * joining, never falls back to creation. AI_START, room join variants,
- * VIEW_OPEN, SET_OUTPUT, REPROVISION and FACTORY_RESET use generation 0.
- * REPROVISION and FACTORY_RESET are local-only; external post returns
- * NOT_ALLOWED.
+ * joining, never falls back to creation; empty invite.password joins an open
+ * room, 4 ASCII digits joins a password-protected room.
+ * ROOM_CREATE_OPEN and ROOM_CREATE_PROTECTED create a new room (touch UI only)
+ * with generation 0; ROOM_DISCONNECT echoes nonzero room.generation and ends
+ * local room media while preserving platform assignment.
+ * CALL_MIC_TOGGLE, CALL_CAMERA_TOGGLE and CALL_VIDEO_ROTATE echo nonzero
+ * call.generation with muted 0, value 0 and zero invite.
+ * VIEW_TALKBACK_STOP echoes nonzero view.generation with muted 0, value 0.
+ * SETTING_SET uses generation 0, muted = nonzero xiaotai_ui_setting_key_t,
+ * value = bounded setting value, and zero invite.
+ * AI_START, room join/create variants, VIEW_OPEN, SET_OUTPUT, SETTING_SET,
+ * CONTACTS_REFRESH, REPROVISION and FACTORY_RESET use generation 0.
+ * All binding actions (including BIND_REPLAY_CODE), REPROVISION and
+ * FACTORY_RESET are local-only; external post returns NOT_ALLOWED.
  * For an existing call, binding or other session, echo its nonzero
  * generation, never "whichever is current". Zero every unused field. */
 typedef struct {
     uint16_t version, size;
     uint8_t action, muted;
-    uint16_t value; /* device index or percent */
+    uint16_t value; /* device/wechat index, percent, or setting value */
     uint64_t generation;
     xiaotai_ui_room_invite_t invite;
     uint8_t reserved[4]; /* must be zero, fixed 32-byte layout */
@@ -113,6 +145,13 @@ typedef enum {
     XIAOTAI_UI_BUSY_REJECT
 } xiaotai_ui_call_reason_t;
 
+typedef enum {
+    XIAOTAI_UI_CALL_VIDEO_NONE = 0,
+    XIAOTAI_UI_CALL_VIDEO_SENDONLY,
+    XIAOTAI_UI_CALL_VIDEO_SENDRECV,
+    XIAOTAI_UI_CALL_VIDEO_RECVONLY
+} xiaotai_ui_call_video_dir_t;
+
 typedef struct {
     uint64_t generation; /* retained with end_reason in IDLE until next call */
     uint32_t talking_s;
@@ -135,6 +174,15 @@ typedef enum {
 } xiaotai_ui_bind_state_t;
 
 typedef enum {
+    XIAOTAI_UI_BIND_REASON_NONE = 0,
+    XIAOTAI_UI_BIND_REASON_IDENTITY_MISMATCH,
+    XIAOTAI_UI_BIND_REASON_MALFORMED_GRANT,
+    XIAOTAI_UI_BIND_REASON_SUBSCRIPTION_REJECTED,
+    XIAOTAI_UI_BIND_REASON_EXPIRED,
+    XIAOTAI_UI_BIND_REASON_NETWORK
+} xiaotai_ui_bind_reason_t;
+
+typedef enum {
     XIAOTAI_UI_DELIVERY_NOT_SENT = 0,
     XIAOTAI_UI_DELIVERY_UNKNOWN,
     XIAOTAI_UI_DELIVERY_CONFIRMED
@@ -152,6 +200,29 @@ typedef enum {
     XIAOTAI_UI_SESSION_ACTIVE,
     XIAOTAI_UI_SESSION_ENDING
 } xiaotai_ui_session_state_t;
+
+typedef enum {
+    XIAOTAI_UI_AI_IDLE = 0,
+    XIAOTAI_UI_AI_LISTENING,
+    XIAOTAI_UI_AI_THINKING,
+    XIAOTAI_UI_AI_SPEAKING
+} xiaotai_ui_ai_phase_t;
+
+typedef enum {
+    XIAOTAI_UI_SPEAKER_NONE = 0,
+    XIAOTAI_UI_SPEAKER_ASSISTANT,
+    XIAOTAI_UI_SPEAKER_USER
+} xiaotai_ui_speaker_t;
+
+typedef enum {
+    XIAOTAI_UI_ROOM_ERR_NONE = 0,
+    XIAOTAI_UI_ROOM_ERR_NOT_FOUND,
+    XIAOTAI_UI_ROOM_ERR_WRONG_PASSWORD,
+    XIAOTAI_UI_ROOM_ERR_LOCKED,
+    XIAOTAI_UI_ROOM_ERR_FULL,
+    XIAOTAI_UI_ROOM_ERR_NETWORK,
+    XIAOTAI_UI_ROOM_ERR_CLOSED
+} xiaotai_ui_room_error_t;
 
 typedef struct {
     uint64_t generation;
@@ -198,6 +269,39 @@ typedef struct {
     xiaotai_ui_session_t ai, room, view;
     xiaotai_ui_call_t call;
     xiaotai_ui_binding_t binding;
+
+    /* v3 tail extension (+80 B, bounded within +104 B SRAM/stack budget).
+     * Zero-initialized callers remain valid without changing earlier offsets. */
+    uint64_t settings_revision;        /* nonzero when settings subview is readable */
+    uint64_t network_revision;         /* nonzero when network subview is readable */
+    uint64_t diag_revision;            /* nonzero when diagnostics subview is readable */
+    uint64_t wechat_contacts_revision; /* nonzero when WeChat contacts subview is readable */
+    uint64_t recent_calls_revision;    /* nonzero when recent calls subview is readable */
+    uint32_t bind_remaining_s;         /* remaining binding code seconds; 0 if unknown/expired */
+    uint32_t ai_caption_duration_ms;   /* estimated spoken duration of ai_text in ms; 0 unknown */
+    uint32_t ai_caption_seq;           /* monotonic sequence for streaming caption updates */
+    uint16_t recent_calls_count;       /* readable entries in xiaotai_ui_recent_call() */
+    uint16_t bind_total_s;             /* server validity window in seconds; 0 unknown */
+    uint8_t bind_expiry_known;         /* 0/1: 1 when bind_remaining_s comes from server exp */
+    uint8_t bind_reason;               /* xiaotai_ui_bind_reason_t */
+    uint8_t call_mic_muted;            /* 0/1: active call microphone muted */
+    uint8_t call_camera_off;           /* 0/1: active video call local camera off */
+    uint8_t call_video_rotation;       /* 0..3 clockwise 90-degree steps */
+    uint8_t call_video_dir;            /* xiaotai_ui_call_video_dir_t */
+    uint8_t call_is_wechat;            /* 0=device call, 1=WeChat call */
+    uint8_t ai_phase;                  /* xiaotai_ui_ai_phase_t */
+    uint8_t ai_speaker;                /* xiaotai_ui_speaker_t of ai_text */
+    uint8_t ai_level;                  /* voice activity 0..3 */
+    uint8_t ai_vision_active;          /* 0/1: AI vision active in session */
+    uint8_t room_has_password;         /* 0/1: current room has a 4-digit password */
+    uint8_t room_created_locally;      /* 0/1: current room created on this device */
+    uint8_t room_error;                /* xiaotai_ui_room_error_t */
+    uint8_t view_talkback;             /* 0/1: H5 remote two-way talkback active */
+    uint8_t mic_muted;                 /* 0/1: global microphone mute state */
+    uint8_t wifi_signal_bars;          /* 0..3 bars, or XIAOTAI_UI_SIGNAL_DISCONNECTED */
+    uint8_t time_synced;               /* 0/1: wall clock synchronized */
+    uint8_t home_emotion_index;        /* 0..22: selected idle home expression index */
+    uint8_t reserved_v3[5];            /* must be zero */
 } xiaotai_ui_snapshot_t;
 
 /* [any task] Caller initializes version and size to XIAOTAI_UI_CONTRACT_VERSION and
@@ -251,6 +355,116 @@ xiaotai_err_t xiaotai_ui_wechat_view(uint64_t revision, xiaotai_ui_wechat_view_t
 xiaotai_err_t xiaotai_ui_video_view(uint64_t revision, xiaotai_ui_video_view_t *out);
 xiaotai_err_t xiaotai_ui_room_member(uint64_t revision, uint16_t index, xiaotai_ui_room_member_t *out);
 
+/* ------------------------------------------- v3 on-demand read-only subviews */
+
+typedef enum {
+    XIAOTAI_UI_SETTING_VOLUME = 1,      /* 0..100 percent */
+    XIAOTAI_UI_SETTING_SPEAKER_ENABLED, /* 0/1 */
+    XIAOTAI_UI_SETTING_MIC_ENABLED,     /* 0/1 */
+    XIAOTAI_UI_SETTING_MIC_SENSITIVITY, /* 1..5 */
+    XIAOTAI_UI_SETTING_VOICE_GUIDE,     /* 0/1 */
+    XIAOTAI_UI_SETTING_VOICE_WAKE,      /* 0/1 */
+    XIAOTAI_UI_SETTING_BRIGHTNESS,      /* 0..100 percent */
+    XIAOTAI_UI_SETTING_AUTO_SLEEP_S,    /* 0=never, or seconds (60/300/600/1800) */
+    XIAOTAI_UI_SETTING_ACK_TONE,        /* xiaotai_ui_ack_tone_t */
+    XIAOTAI_UI_SETTING_AI_VISION,       /* 0/1 */
+    XIAOTAI_UI_SETTING_HOME_EMOTION     /* 0..22 expression index */
+} xiaotai_ui_setting_key_t;
+
+typedef enum {
+    XIAOTAI_UI_ACK_TONE_OFF = 0,
+    XIAOTAI_UI_ACK_TONE_FEMALE,
+    XIAOTAI_UI_ACK_TONE_MALE
+} xiaotai_ui_ack_tone_t;
+
+typedef struct {
+    uint32_t supported_mask;    /* bit (1U << xiaotai_ui_setting_key_t) */
+    uint16_t auto_sleep_s;      /* 0=never, otherwise seconds */
+    uint8_t volume_percent;     /* 0..100 */
+    uint8_t speaker_enabled;    /* 0/1 */
+    uint8_t mic_enabled;        /* 0/1 */
+    uint8_t mic_sensitivity;    /* 1..5 */
+    uint8_t voice_guide;        /* 0/1 */
+    uint8_t voice_wake;         /* 0/1 */
+    uint8_t brightness_percent; /* 0..100 */
+    uint8_t ack_tone;           /* xiaotai_ui_ack_tone_t */
+    uint8_t ai_vision;          /* 0/1 */
+    uint8_t home_emotion;       /* 0..22 */
+    uint8_t saving_pending;     /* 0/1: async persistence in flight */
+    uint8_t reserved[3];        /* must be zero */
+} xiaotai_ui_settings_view_t;
+
+typedef struct {
+    int16_t rssi_dbm;      /* 0 when unknown or disconnected */
+    uint8_t connected;     /* 0/1: link associated */
+    uint8_t has_ipv4;      /* 0/1 */
+    uint8_t signal_bars;   /* 0..3, or XIAOTAI_UI_SIGNAL_DISCONNECTED */
+    uint8_t cloud_connected; /* 0/1: signaling/presence connected */
+    uint8_t time_synced;   /* 0/1: wall clock synced */
+    uint8_t channel;       /* radio channel, 0 if unknown */
+    char ssid[33];         /* display-only SSID, empty when disconnected */
+    char ipv4[16];         /* dotted IPv4 + NUL, empty if none */
+    char mac[18];          /* "AA:BB:CC:DD:EE:FF" + NUL */
+    char service_host[65]; /* display-only service host, no credentials */
+} xiaotai_ui_network_view_t;
+
+typedef struct {
+    uint32_t uptime_s;
+    uint32_t build_number;
+    uint32_t internal_free_bytes;
+    uint32_t internal_min_free_bytes;
+    uint32_t bulk_free_bytes; /* 0 without external RAM */
+    uint32_t online_count;
+    uint32_t offline_count;
+    uint32_t heartbeat_count;
+    uint32_t publish_failures;
+    uint8_t has_external_mem; /* 0/1 */
+    uint8_t bound;            /* 0/1 */
+    uint8_t audio_ready;      /* 0/1 */
+    uint8_t camera_ready;     /* 0/1 */
+    char firmware_version[24];
+    char device_id[65];       /* display ID only, never device_key */
+    char ai_role[65];         /* active AI role display name, empty if unset */
+} xiaotai_ui_diag_view_t;
+
+typedef struct {
+    uint8_t video_capable; /* 0/1 */
+    uint8_t reserved[3];   /* must be zero */
+    char name[65];         /* UTF-8 display name, NUL-terminated; never carries wx_* credentials */
+} xiaotai_ui_wechat_contact_t;
+
+typedef enum {
+    XIAOTAI_UI_CALL_DIR_OUTGOING = 0,
+    XIAOTAI_UI_CALL_DIR_INCOMING,
+    XIAOTAI_UI_CALL_DIR_MISSED
+} xiaotai_ui_call_dir_t;
+
+typedef struct {
+    uint32_t timestamp_s;        /* Unix seconds when time synced, else 0 */
+    uint32_t duration_s;         /* 0 for missed or unanswered calls */
+    uint16_t contact_index;      /* device or WeChat index in contacts_generation */
+    uint8_t contact_index_valid; /* 0/1 */
+    uint8_t is_wechat;           /* 0=device, 1=WeChat */
+    uint8_t direction;           /* xiaotai_ui_call_dir_t */
+    uint8_t video;               /* 0=audio, 1=video */
+    uint8_t end_reason;          /* xiaotai_ui_call_reason_t */
+    uint8_t reserved;            /* must be zero */
+    char peer[65];               /* UTF-8 display name, NUL-terminated */
+} xiaotai_ui_recent_call_t;
+
+/* [any task] Thread-safe nonblocking read-only copies gated by each subview's
+ * nonzero revision in xiaotai_ui_snapshot_t (settings_revision,
+ * network_revision, diag_revision, wechat_contacts_revision,
+ * recent_calls_revision). No I/O, tokens, keys or credentials.
+ * Indexed list queries read 0..wechat_count-1 and 0..recent_calls_count-1.
+ * INVALID_ARG on NULL out or zero revision, INVALID_STATE on stale revision,
+ * NOT_FOUND past the end, BUSY on contention. Errors leave outputs untouched. */
+xiaotai_err_t xiaotai_ui_settings_view(uint64_t revision, xiaotai_ui_settings_view_t *out);
+xiaotai_err_t xiaotai_ui_network_view(uint64_t revision, xiaotai_ui_network_view_t *out);
+xiaotai_err_t xiaotai_ui_diag_view(uint64_t revision, xiaotai_ui_diag_view_t *out);
+xiaotai_err_t xiaotai_ui_wechat_contact(uint64_t revision, uint16_t index, xiaotai_ui_wechat_contact_t *out);
+xiaotai_err_t xiaotai_ui_recent_call(uint64_t revision, uint16_t index, xiaotai_ui_recent_call_t *out);
+
 /* [trusted local display only] Copy the four digits and NUL only for an
  * active room created here. Never publish in the general snapshot, expose
  * to external commands or return an invite password. Wipe after display.
@@ -262,12 +476,34 @@ xiaotai_err_t xiaotai_ui_room_password_local(uint64_t room_generation, xiaotai_u
 /* [any task] One nonblocking copy per user action. OK means queued only.
  * BUSY on contention/full queue, NOT_FOUND if unregistered, INVALID_STATE
  * for disabled or stale targets. Recheck on owner dispatch. Only the local
- * input path may confirm personal approval or trigger local reprovisioning /
- * factory reset. Open channels must use the external entry, which returns
- * NOT_ALLOWED for local-only actions (including all binding actions,
- * REPROVISION and FACTORY_RESET). Never infer origin from payload. */
+ * input path may confirm personal approval, replay binding code audio, or
+ * trigger local reprovisioning / factory reset. Open channels must use the
+ * external entry, which returns NOT_ALLOWED for local-only actions (including
+ * all binding actions, REPROVISION and FACTORY_RESET). Never infer origin from
+ * payload. */
 xiaotai_err_t xiaotai_ui_post(const xiaotai_ui_request_t *request);
 xiaotai_err_t xiaotai_ui_post_external(const xiaotai_ui_request_t *request);
+
+#if defined(__cplusplus)
+#define XIAOTAI_UI_STATIC_ASSERT(cond, msg) static_assert((cond), msg)
+#elif defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
+#define XIAOTAI_UI_STATIC_ASSERT(cond, msg) _Static_assert((cond), msg)
+#endif
+
+#ifdef XIAOTAI_UI_STATIC_ASSERT
+XIAOTAI_UI_STATIC_ASSERT(XIAOTAI_UI_CONTRACT_VERSION == 3U, "ui contract v3");
+XIAOTAI_UI_STATIC_ASSERT(XIAOTAI_UI_VIEW_TALKBACK_STOP < 64, "ui action IDs fit 64-bit mask");
+XIAOTAI_UI_STATIC_ASSERT(XIAOTAI_UI_SETTING_HOME_EMOTION < 32, "setting keys fit 32-bit mask");
+XIAOTAI_UI_STATIC_ASSERT(sizeof(xiaotai_ui_request_t) == 32U, "request fixed 32-byte ABI");
+XIAOTAI_UI_STATIC_ASSERT(sizeof(xiaotai_ui_snapshot_t) <= 608U, "hot snapshot SRAM/stack budget");
+XIAOTAI_UI_STATIC_ASSERT(sizeof(xiaotai_ui_snapshot_t) <= UINT16_MAX, "snapshot size fits uint16_t");
+XIAOTAI_UI_STATIC_ASSERT(sizeof(xiaotai_ui_settings_view_t) <= 32U, "settings subview budget");
+XIAOTAI_UI_STATIC_ASSERT(sizeof(xiaotai_ui_network_view_t) <= 160U, "network subview budget");
+XIAOTAI_UI_STATIC_ASSERT(sizeof(xiaotai_ui_diag_view_t) <= 224U, "diag subview budget");
+XIAOTAI_UI_STATIC_ASSERT(sizeof(xiaotai_ui_wechat_contact_t) <= 72U, "wechat contact budget");
+XIAOTAI_UI_STATIC_ASSERT(sizeof(xiaotai_ui_recent_call_t) <= 96U, "recent call budget");
+#undef XIAOTAI_UI_STATIC_ASSERT
+#endif
 
 #ifdef __cplusplus
 }

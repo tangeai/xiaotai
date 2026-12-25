@@ -38,13 +38,17 @@ class FontSelection(unittest.TestCase):
 
     def test_layout_selects_declared_font_or_none(self):
         layouts = json.loads((ROOT / 'product/interaction/profiles.json').read_text())['layouts']
+        self.assertEqual({name: profile['font_size_px'] for name, profile in layouts.items()},
+                         {'none': 0, 'compact': 18, 'large': 26})
+        legacy_font_map = {0: 0, 18: 16, 26: 24}
         for layout, profile in layouts.items():
             with self.subTest(layout=layout):
-                self.assert_layout_font(layout, profile['font_size_px'])
+                self.assert_layout_font(layout, legacy_font_map[profile['font_size_px']])
 
     def assert_layout_font(self, layout, size):
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory) / 'sources'
+            defs = Path(directory) / 'defs'
             script = Path(directory) / 'test.cmake'
             script.write_text(f'''
 set(XIAOTAI_STARTER_PRODUCT_ASSET_DIR "{ROOT}/product/assets/audio")
@@ -57,6 +61,7 @@ endfunction()
 function(target_add_binary_data)
 endfunction()
 function(target_compile_definitions)
+  file(APPEND "{defs}" "${{ARGN}}\\n")
 endfunction()
 include("{COMPONENT}/CMakeLists.txt")
 ''')
@@ -64,6 +69,7 @@ include("{COMPONENT}/CMakeLists.txt")
             sources = output.read_text().split(';')
             fonts = [Path(s).name for s in sources if '/ui_font_cn_' in s]
             self.assertEqual(fonts, [f'ui_font_cn_{size}.c'] if size else [])
+            self.assertIn(f'XIAOTAI_PRODUCT_FONT_SIZE={size}', defs.read_text())
 
     def test_no_direct_small_font_or_cross_size_fallback(self):
         source = (COMPONENT / 'src/starter_product.c').read_text()

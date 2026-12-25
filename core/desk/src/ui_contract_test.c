@@ -11,15 +11,42 @@
 #define ALIGNOF _Alignof
 #endif
 
-CHECK(XIAOTAI_UI_CONTRACT_VERSION == 2, "version");
+CHECK(XIAOTAI_UI_CONTRACT_VERSION == 3U, "version");
 CHECK(XIAOTAI_UI_BIND_CANCEL == 18 && XIAOTAI_UI_ROOM_JOIN_INVITE == 19, "append action IDs");
 CHECK(XIAOTAI_UI_WECHAT_AUDIO_DIAL == 20 && XIAOTAI_UI_WECHAT_VIDEO_DIAL == 21 &&
       XIAOTAI_UI_ROOM_SYNC == 22 && XIAOTAI_UI_DEVICE_VIDEO_SENDONLY == 23 &&
       XIAOTAI_UI_DEVICE_VIDEO_SENDRECV == 24, "existing independent action IDs");
 CHECK(XIAOTAI_UI_REPROVISION == 25 && XIAOTAI_UI_FACTORY_RESET == 26 &&
       XIAOTAI_UI_ROOM_JOIN_ASSIGNED == 27, "key reprovision/rescue/assigned-room action IDs");
+CHECK(XIAOTAI_UI_ROOM_CREATE_OPEN == 28 &&
+      XIAOTAI_UI_ROOM_CREATE_PROTECTED == 29 &&
+      XIAOTAI_UI_ROOM_DISCONNECT == 30 &&
+      XIAOTAI_UI_CALL_MIC_TOGGLE == 31 &&
+      XIAOTAI_UI_CALL_CAMERA_TOGGLE == 32 &&
+      XIAOTAI_UI_CALL_VIDEO_ROTATE == 33 &&
+      XIAOTAI_UI_BIND_REPLAY_CODE == 34 &&
+      XIAOTAI_UI_SETTING_SET == 35 &&
+      XIAOTAI_UI_CONTACTS_REFRESH == 36 &&
+      XIAOTAI_UI_VIEW_TALKBACK_STOP == 37,
+      "companion v3 action IDs 28..37");
 CHECK(XIAOTAI_UI_ROOM_JOIN_INVITE < 64 && XIAOTAI_UI_REPROVISION < 64 &&
-      XIAOTAI_UI_FACTORY_RESET < 64 && XIAOTAI_UI_ROOM_JOIN_ASSIGNED < 64, "action mask");
+      XIAOTAI_UI_FACTORY_RESET < 64 && XIAOTAI_UI_ROOM_JOIN_ASSIGNED < 64 &&
+      XIAOTAI_UI_VIEW_TALKBACK_STOP < 64, "action mask");
+#define UI_ACTION_BIT(a) (UINT64_C(1) << (a))
+#define UI_V3_ACTIONS_OR                                                                              \
+    (UI_ACTION_BIT(XIAOTAI_UI_ROOM_CREATE_OPEN) | UI_ACTION_BIT(XIAOTAI_UI_ROOM_CREATE_PROTECTED) |   \
+     UI_ACTION_BIT(XIAOTAI_UI_ROOM_DISCONNECT) | UI_ACTION_BIT(XIAOTAI_UI_CALL_MIC_TOGGLE) |          \
+     UI_ACTION_BIT(XIAOTAI_UI_CALL_CAMERA_TOGGLE) | UI_ACTION_BIT(XIAOTAI_UI_CALL_VIDEO_ROTATE) |     \
+     UI_ACTION_BIT(XIAOTAI_UI_BIND_REPLAY_CODE) | UI_ACTION_BIT(XIAOTAI_UI_SETTING_SET) |             \
+     UI_ACTION_BIT(XIAOTAI_UI_CONTACTS_REFRESH) | UI_ACTION_BIT(XIAOTAI_UI_VIEW_TALKBACK_STOP))
+#define UI_V3_ACTIONS_SUM                                                                             \
+    (UI_ACTION_BIT(XIAOTAI_UI_ROOM_CREATE_OPEN) + UI_ACTION_BIT(XIAOTAI_UI_ROOM_CREATE_PROTECTED) +   \
+     UI_ACTION_BIT(XIAOTAI_UI_ROOM_DISCONNECT) + UI_ACTION_BIT(XIAOTAI_UI_CALL_MIC_TOGGLE) +          \
+     UI_ACTION_BIT(XIAOTAI_UI_CALL_CAMERA_TOGGLE) + UI_ACTION_BIT(XIAOTAI_UI_CALL_VIDEO_ROTATE) +     \
+     UI_ACTION_BIT(XIAOTAI_UI_BIND_REPLAY_CODE) + UI_ACTION_BIT(XIAOTAI_UI_SETTING_SET) +             \
+     UI_ACTION_BIT(XIAOTAI_UI_CONTACTS_REFRESH) + UI_ACTION_BIT(XIAOTAI_UI_VIEW_TALKBACK_STOP))
+CHECK(UI_V3_ACTIONS_OR == UI_V3_ACTIONS_SUM, "v3 action mask bits pairwise disjoint");
+CHECK((UI_V3_ACTIONS_OR & ((UINT64_C(1) << 28) - 1U)) == 0U, "v3 action bits do not collide with v2");
 CHECK(((UINT64_C(1) << XIAOTAI_UI_REPROVISION) & (UINT64_C(1) << XIAOTAI_UI_FACTORY_RESET)) == 0U &&
       ((UINT64_C(1) << XIAOTAI_UI_REPROVISION) & (UINT64_C(1) << XIAOTAI_UI_ROOM_JOIN_ASSIGNED)) == 0U &&
       ((UINT64_C(1) << XIAOTAI_UI_FACTORY_RESET) & (UINT64_C(1) << XIAOTAI_UI_ROOM_JOIN_ASSIGNED)) == 0U &&
@@ -54,10 +81,36 @@ CHECK(offsetof(xiaotai_ui_snapshot_t, version) == 0 &&
       offsetof(xiaotai_ui_snapshot_t, revision) == 8 &&
       offsetof(xiaotai_ui_snapshot_t, actions) == 16 &&
       offsetof(xiaotai_ui_snapshot_t, contacts_generation) == 24 &&
+      offsetof(xiaotai_ui_snapshot_t, settings_revision) == (ALIGNOF(uint64_t) == 8U ? 504U : 496U) &&
       sizeof(((xiaotai_ui_snapshot_t *)0)->actions) == 8 &&
       sizeof(((xiaotai_ui_snapshot_t *)0)->contacts_generation) == 8 &&
-      sizeof(xiaotai_ui_snapshot_t) == (ALIGNOF(uint64_t) == 8U ? 504U : 496U),
-      "snapshot layout");
+      sizeof(xiaotai_ui_snapshot_t) == (ALIGNOF(uint64_t) == 8U ? 584U : 576U) &&
+      sizeof(xiaotai_ui_snapshot_t) <= (ALIGNOF(uint64_t) == 8U ? 608U : 600U),
+      "snapshot v3 layout and +104B budget");
+CHECK(XIAOTAI_UI_SIGNAL_DISCONNECTED == 0xFFU, "disconnected signal sentinel");
+CHECK(XIAOTAI_UI_AI_IDLE == 0 && XIAOTAI_UI_AI_LISTENING == 1 &&
+      XIAOTAI_UI_AI_THINKING == 2 && XIAOTAI_UI_AI_SPEAKING == 3, "ai phases");
+CHECK(XIAOTAI_UI_SPEAKER_NONE == 0 && XIAOTAI_UI_SPEAKER_ASSISTANT == 1 &&
+      XIAOTAI_UI_SPEAKER_USER == 2, "caption speakers");
+CHECK(XIAOTAI_UI_SETTING_VOLUME == 1 && XIAOTAI_UI_SETTING_HOME_EMOTION == 11 &&
+      XIAOTAI_UI_SETTING_HOME_EMOTION < 32, "setting keys fit supported_mask");
+CHECK(sizeof(xiaotai_ui_settings_view_t) == 20U &&
+      sizeof(xiaotai_ui_network_view_t) == 140U &&
+      sizeof(xiaotai_ui_diag_view_t) == 196U &&
+      sizeof(xiaotai_ui_wechat_contact_t) == 69U &&
+      sizeof(xiaotai_ui_recent_call_t) == 84U,
+      "v3 on-demand subview sizes");
+CHECK(sizeof(((xiaotai_ui_wechat_contact_t *)0)->name) == 65U, "wechat contact name");
+CHECK(sizeof(((xiaotai_ui_recent_call_t *)0)->peer) == 65U, "recent call peer");
+CHECK(sizeof(((xiaotai_ui_network_view_t *)0)->ssid) == 33U &&
+      sizeof(((xiaotai_ui_network_view_t *)0)->ipv4) == 16U &&
+      sizeof(((xiaotai_ui_network_view_t *)0)->mac) == 18U &&
+      sizeof(((xiaotai_ui_network_view_t *)0)->service_host) == 65U,
+      "network view fields");
+CHECK(sizeof(((xiaotai_ui_diag_view_t *)0)->firmware_version) == 24U &&
+      sizeof(((xiaotai_ui_diag_view_t *)0)->device_id) == 65U &&
+      sizeof(((xiaotai_ui_diag_view_t *)0)->ai_role) == 65U,
+      "diag view fields");
 CHECK(XIAOTAI_UI_SETUP_ADDRESS_MAX == 48 &&
       sizeof(((xiaotai_ui_snapshot_t *)0)->setup_address) == 48, "setup address");
 CHECK(XIAOTAI_UI_SETUP_SAVING == 4 && XIAOTAI_UI_SETUP_SAVE_FAILED == 5 &&
@@ -71,6 +124,11 @@ CHECK(sizeof(&xiaotai_ui_snapshot) > 0, "snapshot");
 CHECK(sizeof(&xiaotai_ui_contact) > 0, "contact");
 CHECK(sizeof(&xiaotai_ui_find_device) > 0, "device lookup");
 CHECK(sizeof(&xiaotai_ui_room_password_local) > 0, "local room password");
+CHECK(sizeof(&xiaotai_ui_settings_view) > 0, "settings subview");
+CHECK(sizeof(&xiaotai_ui_network_view) > 0, "network subview");
+CHECK(sizeof(&xiaotai_ui_diag_view) > 0, "diag subview");
+CHECK(sizeof(&xiaotai_ui_wechat_contact) > 0, "wechat contact subview");
+CHECK(sizeof(&xiaotai_ui_recent_call) > 0, "recent call subview");
 
 /* Conflicting types or missing C linkage must fail in a standalone unit. */
 #ifdef __cplusplus
@@ -82,6 +140,11 @@ xiaotai_err_t xiaotai_ui_snapshot(xiaotai_ui_snapshot_t *);
 xiaotai_err_t xiaotai_ui_contact(uint64_t, uint16_t, xiaotai_ui_contact_t *);
 xiaotai_err_t xiaotai_ui_find_device(uint64_t, const xiaotai_ui_device_id_t *, uint16_t *);
 xiaotai_err_t xiaotai_ui_room_password_local(uint64_t, xiaotai_ui_room_password_t *);
+xiaotai_err_t xiaotai_ui_settings_view(uint64_t, xiaotai_ui_settings_view_t *);
+xiaotai_err_t xiaotai_ui_network_view(uint64_t, xiaotai_ui_network_view_t *);
+xiaotai_err_t xiaotai_ui_diag_view(uint64_t, xiaotai_ui_diag_view_t *);
+xiaotai_err_t xiaotai_ui_wechat_contact(uint64_t, uint16_t, xiaotai_ui_wechat_contact_t *);
+xiaotai_err_t xiaotai_ui_recent_call(uint64_t, uint16_t, xiaotai_ui_recent_call_t *);
 #ifdef __cplusplus
 }
 #endif

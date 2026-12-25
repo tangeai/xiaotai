@@ -13,6 +13,16 @@ if(XIAOTAI_HOST_SANITIZE)
              COMMAND ${CMAKE_CXX_COMPILER} -std=c++17 -x c++ ${live_assembly_contract_flags})
     set_tests_properties(framework_live_assembly_contract_c11 framework_live_assembly_contract_cpp17
                          PROPERTIES LABELS "xiaotai_framework" TIMEOUT 30)
+    # Compile ui_surface.h with ONLY common/framework/include (no port/, hal/, net/ or SDK paths).
+    set(ui_surface_contract_flags -pedantic-errors -Wall -Wextra -Werror -fsyntax-only
+        "-I${XIAOTAI_ROOT}/common/framework/include"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../src/ui_surface_contract_test.c")
+    add_test(NAME framework_ui_surface_contract_c11
+             COMMAND ${CMAKE_C_COMPILER} -std=c11 ${ui_surface_contract_flags})
+    add_test(NAME framework_ui_surface_contract_cpp17
+             COMMAND ${CMAKE_CXX_COMPILER} -std=c++17 -x c++ ${ui_surface_contract_flags})
+    set_tests_properties(framework_ui_surface_contract_c11 framework_ui_surface_contract_cpp17
+                         PROPERTIES LABELS "xiaotai_framework" TIMEOUT 30)
 endif()
 xiaotai_host_test(framework_stack_measure STACK SOURCES stack_measure_test.c LINK xiaotai_framework)
 xiaotai_host_test(framework_command_completion SOURCES command_completion_test.c LINK xiaotai_framework)
