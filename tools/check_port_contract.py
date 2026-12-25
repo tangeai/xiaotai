@@ -41,7 +41,7 @@ SOURCE_DIRS = (
     "net/src", "net/discovery/src", "net/api/src", "net/signaling/src", "net/rtc/src",
     "core/identity/src", "core/media/src", "core/call/src", "core/ai_chat/src", "core/intercom/src", "core/protocol/src",
     "core/contacts/src", "core/cloud/src", "core/desk/src", "core/bridge/src",
-    "app/desk_console/src", "app/status_panel/src",
+    "app/desk_console/src", "app/status_panel/src", "app/ui_core/src",
 )
 # 公开头目录：上面每个组件的 include/，加框架的内部头。
 INCLUDE_DIRS = (
@@ -50,8 +50,13 @@ INCLUDE_DIRS = (
     "hal/include", "net/include", "net/discovery/include", "net/api/include", "net/signaling/include", "net/rtc/include",
     "core/identity/include", "core/media/include", "core/call/include", "core/ai_chat/include", "core/intercom/include",
     "core/protocol/include", "core/contacts/include", "core/cloud/include", "core/desk/include", "core/bridge/include",
-    "app/desk_console/include", "app/status_panel/include",
+    "app/desk_console/include", "app/status_panel/include", "app/ui_core/include",
 )
+# 允许尚未落地的目录：目录不存在时跳过，一旦落地即自动纳管。
+OPTIONAL_DIRS = frozenset({
+    "app/ui_core/src",
+    "app/ui_core/include",
+})
 
 # 声明移植函数的头文件 → 分组。新芯片照组实现：OS 是任务、锁、队列、内存，KV 是持久存储，
 # Log 是日志与控制台，Time 是时钟与系统信息，Net 是联网（HTTP、MQTT 与网络驱动），Board 是板级包。
@@ -116,15 +121,42 @@ def declarations() -> dict[str, str]:
     return groups
 
 
+def collect_sources(root: Path = ROOT) -> list[Path]:
+    """收集待审计的纯 C 源文件；尚未落地的可选目录跳过，存在即自动纳管。"""
+    sources: list[Path] = []
+    for folder in SOURCE_DIRS:
+        directory = root / folder
+        if not directory.is_dir():
+            if folder in OPTIONAL_DIRS:
+                continue
+            raise FileNotFoundError(f"缺少必选源码目录：{folder}")
+        sources.extend(sorted(directory.glob("*.c")))
+    return sources
+
+
+def collect_include_dirs(root: Path = ROOT) -> list[Path]:
+    """收集待审计的头文件搜索目录；尚未落地的可选目录跳过，存在即自动纳管。"""
+    dirs: list[Path] = []
+    for folder in INCLUDE_DIRS:
+        directory = root / folder
+        if not directory.is_dir():
+            if folder in OPTIONAL_DIRS:
+                continue
+            raise FileNotFoundError(f"缺少必选头文件目录：{folder}")
+        dirs.append(directory)
+    return dirs
+
+
 def compile_layers(gcc: Path) -> tuple[list[str], list[str], int]:
     """编译全部纯 C 层；返回（问题，外部符号，源文件数）。"""
-    sources = [path for folder in SOURCE_DIRS for path in sorted((ROOT / folder).glob("*.c"))]
+    sources = collect_sources()
+    include_dirs = collect_include_dirs()
     problems: list[str] = []
     with tempfile.TemporaryDirectory(prefix="xiaotai-contract-") as tmp:
         work = Path(tmp)
         for name, text in probe_m33.PROBE_HEADERS.items():
             (work / name).write_text(text, encoding="utf-8")
-        flags = [*probe_m33.CFLAGS, *NEWLIB_FIXES, f"-I{work}", *[f"-I{ROOT / path}" for path in INCLUDE_DIRS]]
+        flags = [*probe_m33.CFLAGS, *NEWLIB_FIXES, f"-I{work}", *[f"-I{path}" for path in include_dirs]]
         objects = []
         for index, source in enumerate(sources):
             out = work / f"{index:03d}_{source.stem}.o"

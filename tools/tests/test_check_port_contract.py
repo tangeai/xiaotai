@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -77,6 +78,64 @@ class CommittedContract(unittest.TestCase):
         document = json.loads(contract.CONTRACT.read_text(encoding="utf-8"))
         for group in contract.GROUPS:
             self.assertTrue(document["groups"][group], group)
+
+
+class UiCoreDiscovery(unittest.TestCase):
+    def _make_required_tree(self, root: Path) -> None:
+        for folder in (*contract.SOURCE_DIRS, *contract.INCLUDE_DIRS):
+            if folder in contract.OPTIONAL_DIRS:
+                continue
+            (root / folder).mkdir(parents=True, exist_ok=True)
+        (root / "app/status_panel/src/status_panel.c").write_text("int sp(void) { return 0; }\n", encoding="utf-8")
+
+    def test_ui_core_is_registered_as_optional(self):
+        self.assertIn("app/ui_core/src", contract.SOURCE_DIRS)
+        self.assertIn("app/ui_core/include", contract.INCLUDE_DIRS)
+        self.assertIn("app/ui_core/src", contract.OPTIONAL_DIRS)
+        self.assertIn("app/ui_core/include", contract.OPTIONAL_DIRS)
+
+    def test_missing_ui_core_is_skipped_without_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._make_required_tree(root)
+            sources = contract.collect_sources(root)
+            includes = contract.collect_include_dirs(root)
+            self.assertEqual(sources, [root / "app/status_panel/src/status_panel.c"])
+            self.assertNotIn(root / "app/ui_core/include", includes)
+            self.assertIn(root / "app/status_panel/include", includes)
+
+    def test_present_ui_core_is_included_automatically(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._make_required_tree(root)
+            ui_src = root / "app/ui_core/src"
+            ui_inc = root / "app/ui_core/include/xiaotai"
+            ui_lvgl = ui_src / "lvgl"
+            ui_src.mkdir(parents=True)
+            ui_inc.mkdir(parents=True)
+            ui_lvgl.mkdir(parents=True)
+            gesture = ui_src / "key_gesture.c"
+            gesture.write_text("int ui_core_gesture(void) { return 0; }\n", encoding="utf-8")
+            (ui_inc / "key_gesture.h").write_text("int ui_core_gesture(void);\n", encoding="utf-8")
+            (ui_lvgl / "ui_lvgl.c").write_text("#include \"lvgl.h\"\n", encoding="utf-8")
+
+            sources = contract.collect_sources(root)
+            includes = contract.collect_include_dirs(root)
+            self.assertIn(gesture, sources)
+            self.assertNotIn(ui_lvgl / "ui_lvgl.c", sources)
+            self.assertIn(root / "app/ui_core/include", includes)
+
+    def test_missing_required_directory_raises(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._make_required_tree(root)
+            (root / "app/status_panel/src/status_panel.c").unlink()
+            (root / "app/status_panel/src").rmdir()
+            with self.assertRaises(FileNotFoundError):
+                contract.collect_sources(root)
+            (root / "app/status_panel/include").rmdir()
+            with self.assertRaises(FileNotFoundError):
+                contract.collect_include_dirs(root)
 
 
 if __name__ == "__main__":

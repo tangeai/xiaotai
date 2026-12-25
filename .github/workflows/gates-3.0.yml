@@ -91,7 +91,17 @@ jobs:
           sudo apt-get install --yes build-essential cmake ninja-build python3
           sudo apt-get install --yes --no-install-recommends gcc-arm-none-eabi libnewlib-arm-none-eabi
 
+      - name: Check out LVGL 9.5.0 for 3.0 UI host tests
+        uses: actions/checkout@v7
+        with:
+          repository: lvgl/lvgl
+          ref: 85aa60d18b3d5e5588d7b247abf90198f07c8a63
+          path: .tools/lvgl-9.5.0
+          persist-credentials: false
+
       - name: Run 3.0 host contract tests
+        env:
+          XIAOTAI_HOST_LVGL9: ${{ github.workspace }}/.tools/lvgl-9.5.0
         run: python3 tools/run_3_0_host_tests.py
 
       - name: Audit common symbols and the port contract
