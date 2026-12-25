@@ -216,6 +216,7 @@
     async function waitForSave(accepted) {
       message(accepted.verify ? '小钛正在验证网络，请稍等。' : '小钛正在保存网络，请稍等。');
       const deadline = Date.now() + 40000;
+      let storeFailed = false;
       while (Date.now() < deadline) {
         const response = await request('/api/wifi/status');
         if (!response.ok) throw new Error('status');
@@ -226,12 +227,20 @@
                   progress.error === 'timeout' ? '连接网络超时，请检查信号和密码后重试。' : '网络未通过验证，请检查密码后重试。');
           return null;
         }
-        if (progress.state === 'store_failed') {
-          message('设备未能保存配置。请在设备上重试保存。');
+        if (progress.state === 'open') {
+          message('小钛已重新开始配网，刚才填写的网络没有保存，请重新提交。');
           return null;
+        }
+        if (progress.state === 'store_failed') {
+          storeFailed = true;
+          message('小钛暂时没能保存网络，正在自动重试，请稍等。');
         }
         if (progress.state === 'storing') message('小钛正在保存网络，请稍等。');
         await sleep(1000);
+      }
+      if (storeFailed) {
+        message('小钛一直没能保存网络，仍在自动重试。请查看设备屏幕；若仍未联网，请在设备上重新配网。');
+        return null;
       }
       throw new Error('save timeout');
     }

@@ -19,8 +19,6 @@ COMPANION = "products/companion/product.json"
 # Original board ID -> (schema, manifest, project). An entry only grants
 # access while the project remains on the migration allowlist.
 LEGACY_BOARDS = {
-    "waveshare-esp32-p4-wifi6-touch-lcd-3-5": (2, "boards/waveshare/esp32-p4-wifi6-touch-lcd-3-5/board.json",
-                            "firmware/esp-idf/esp32p4/waveshare-p4-xiaotai"),
     "espressif-esp-mosaico-v3": (2, "boards/espressif/esp-mosaico-v3/board.json",
                                 "firmware/esp-idf/esp32s31/mosaico-s31-xiaotai"),
     "xmini-c3-v3": (2, "boards/xmini/c3-v3/board.json",
@@ -684,10 +682,6 @@ def build_command(
         raise ManifestError("--tirtc-dir requires a schema 2 ESP-IDF board")
     if not board.has_variant(variant):
         raise ManifestError(f"{board.id}: unknown variant {variant}")
-    if "legacy_storage" in board.data["migration"]:
-        # As in generate_3_0_config.render(), which a native project's build does not run.
-        raise ManifestError("migration.legacy_storage is not read by the firmware yet: "
-                            "a build would hide the binding of every upgraded device")
     project_dir = board.project_path(root)
     if board.project_dir == GENERIC_APP:
         selected_product = product or Path(COMPANION)

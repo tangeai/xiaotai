@@ -85,7 +85,7 @@ xiaotai_err_t xiaotai_identity_classify_record(xiaotai_err_t result, const uint8
         return XIAOTAI_OK;
     }
     *state = XIAOTAI_IDENTITY_UNREADABLE;
-    if (result == XIAOTAI_ERR_INVALID_SIZE) return XIAOTAI_OK;
+    if (result == XIAOTAI_ERR_INVALID_SIZE || result == XIAOTAI_ERR_INVALID_ARG) return XIAOTAI_OK;
     if (result != XIAOTAI_OK) return result;
     if (size != XIAOTAI_IDENTITY_RECORD_BYTES || record == NULL) return XIAOTAI_OK;
     const uint8_t *id = record;
@@ -156,7 +156,7 @@ static xiaotai_err_t read_record(const char *space, xiaotai_identity_t *identity
     uint8_t record[XIAOTAI_IDENTITY_RECORD_BYTES];
     size_t size = sizeof(record);
     const xiaotai_err_t result =
-        xiaotai_kv_get(space, XIAOTAI_IDENTITY_KEY_RECORD, record, &size, XIAOTAI_KV_WAIT_MAX_MS);
+        xiaotai_kv_get_blob_strict(space, XIAOTAI_IDENTITY_KEY_RECORD, record, &size, XIAOTAI_KV_WAIT_MAX_MS);
     const xiaotai_err_t err = xiaotai_identity_classify_record(result, record, size, identity, state);
     xiaotai_identity_wipe(record, sizeof(record));
     return err;

@@ -1,0 +1,1210 @@
+{
+ "features": {
+  "ai_talk": {
+   "name": "AI 对话",
+   "about": "按键或触摸后直接说话，小钛用语音回答，有屏时同时显示字幕。",
+   "setup": "需要联网并绑定账号",
+   "readme": [
+    "AI 对话",
+    "AI 对讲",
+    "AI（人工智能）对讲"
+   ],
+   "component": "xiaotai_ai_chat",
+   "aka": [
+    "AI 聊天",
+    "和 AI 聊天",
+    "AI",
+    "聊天"
+   ]
+  },
+  "call": {
+   "name": "设备互呼",
+   "about": "两台小钛之间打语音电话，可以接听、拒接和挂断。",
+   "setup": "需要联网绑定，通讯录里有另一台设备",
+   "readme": [
+    "设备互呼",
+    "设备呼叫",
+    "设备间呼叫",
+    "设备语音呼叫"
+   ],
+   "component": "xiaotai_call",
+   "aka": [
+    "设备通话"
+   ]
+  },
+  "wechat": {
+   "name": "微信通话",
+   "about": "设备和家人的微信互相打电话，对方不用装 App。",
+   "setup": "需要联网绑定，并在小程序里授权微信联系人",
+   "readme": [
+    "微信语音通话",
+    "微信音视频通话",
+    "微信通话",
+    "微信 VoIP"
+   ],
+   "component": "xiaotai_contacts",
+   "aka": [
+    "微信电话",
+    "微信视频",
+    "微信"
+   ]
+  },
+  "room": {
+   "name": "多人对讲",
+   "about": "几台设备进同一个房间，按住说话，像对讲机一样用。",
+   "setup": "需要联网绑定，并创建或加入房间",
+   "readme": [
+    "多人对讲",
+    "多人房间"
+   ],
+   "component": "xiaotai_intercom",
+   "aka": [
+    "对讲",
+    "对讲机"
+   ]
+  },
+  "live_view": {
+   "name": "网页实时查看",
+   "about": "在网页上看设备摄像头的画面，还能和设备那头对讲。",
+   "setup": "需要联网绑定，画面在网页上看",
+   "readme": [
+    "网页看画面",
+    "实时查看"
+   ],
+   "component": "xiaotai_hal_camera",
+   "aka": [
+    "看家",
+    "监控",
+    "网页查看"
+   ]
+  },
+  "video_call": {
+   "name": "视频通话",
+   "about": "通话时把设备摄像头的画面发给对方。",
+   "setup": "需要联网绑定，通话双方都支持视频",
+   "readme": [
+    "微信音视频通话",
+    "微信视频通话",
+    "视频仅上行",
+    "视频通话接通"
+   ],
+   "component": "xiaotai_call"
+  }
+ },
+ "plugins": {
+  "lua": {
+   "name": "Lua 界面插件",
+   "about": "登记后，产品清单会声明要用 Lua 写的界面或小作品。"
+  }
+ },
+ "profiles": {
+  "touch-full": {
+   "name": "触摸屏版",
+   "about": "菜单和功能都在屏幕上点。"
+  },
+  "display-key": {
+   "name": "有屏按键版",
+   "about": "屏幕显示字幕、来电和状态，用按键、语音或网页操作。"
+  },
+  "headless-key": {
+   "name": "无屏按键版",
+   "about": "没有屏幕，靠语音、提示音和按键。"
+  }
+ },
+ "layouts": {
+  "none": {
+   "name": "不排版",
+   "about": "无屏设备使用。"
+  },
+  "compact": {
+   "name": "小屏布局",
+   "about": "{font} 像素字，适合 320×240 一类的小屏。"
+  },
+  "large": {
+   "name": "大屏布局",
+   "about": "{font} 像素字，屏幕宽和高都要够大。"
+  }
+ },
+ "products": {
+  "companion": {
+   "name": "伴侣",
+   "about": "放在桌上的 AI 伙伴：AI 对话和通话必备，有摄像头时加上视频通话。"
+  },
+  "doorbell": {
+   "name": "门铃",
+   "about": "装在门口：首页是门铃，通话必备，其余功能按板子能力加上。"
+  }
+ },
+ "starts": [
+  {
+   "id": "speaker",
+   "name": "语音小音箱",
+   "about": "没有屏幕，靠说话和按键聊天、打微信电话。",
+   "features": {
+    "ai_talk": "required",
+    "wechat": "optional"
+   },
+   "hardware": [
+    "audio"
+   ],
+   "interaction": {
+    "profile": "headless-key",
+    "layout": "none",
+    "voice_control": true
+   }
+  },
+  {
+   "id": "watch",
+   "name": "看家小摄像头",
+   "about": "出门在外打开网页看家里，也能对着设备喊话。",
+   "features": {
+    "live_view": "required",
+    "wechat": "optional",
+    "call": "optional"
+   },
+   "hardware": [
+    "camera",
+    "audio"
+   ]
+  },
+  {
+   "id": "intercom",
+   "name": "家庭对讲机",
+   "about": "每个房间放一台，按住就能喊全家。",
+   "features": {
+    "room": "required",
+    "call": "optional"
+   },
+   "hardware": [
+    "audio",
+    "buttons"
+   ]
+  },
+  {
+   "id": "video",
+   "name": "视频陪伴屏",
+   "about": "给老人孩子用：看得见家人，也能随时问 AI。",
+   "features": {
+    "video_call": "required",
+    "wechat": "required",
+    "ai_talk": "optional"
+   },
+   "hardware": [
+    "display",
+    "camera",
+    "audio"
+   ]
+  }
+ ],
+ "schemes": {
+  "esp-touch": {
+   "name": "2.x 触摸界面",
+   "about": "已发布固件在 ESP32-S3 触摸板上的完整界面。",
+   "look": "esp"
+  },
+  "live-touch": {
+   "name": "3.0 触摸界面",
+   "about": "四个页签、初次设置和来电浮层，3.0 彩屏板都用它。",
+   "look": "live"
+  },
+  "live-oled": {
+   "name": "3.0 单色小屏界面",
+   "about": "128×64 单色屏上的英文状态行，没有可点的按钮。",
+   "look": "oled"
+  },
+  "standalone": {
+   "name": "3.0 裁剪工程首页",
+   "about": "按方案裁剪出的独立工程目前只画这一个首页。",
+   "look": "home"
+  },
+  "console": {
+   "name": "电脑上的文字控制台",
+   "about": "虚拟板没有图形屏幕，用文字命令体验流程。",
+   "look": "console",
+   "selectable": false
+  },
+  "web": {
+   "name": "手机和电脑网页",
+   "about": "不在设备屏幕上显示的网页，包括配网页、素材工具和设计原型。",
+   "look": "none",
+   "selectable": false
+  },
+  "live-eyes": {
+   "name": "3.0 双眼界面",
+   "about": "两块小圆屏显示眼睛，配网、绑定和来电时换成短文字。",
+   "look": "eyes",
+   "aka": [
+    "双眼睛",
+    "眼睛"
+   ]
+  }
+ },
+ "kinds": {
+  "feature": "随功能出现",
+  "system": "系统自带",
+  "runtime": "运行时弹出",
+  "switch": "由构建开关决定",
+  "tool": "电脑上的工具",
+  "prototype": "设计原型",
+  "unknown": "未归类"
+ },
+ "pages": {
+  "esp-touch/PAGE_HOME_FACE": {
+   "name": "表情首页",
+   "about": "开机后的主页，点一下开始 AI 对话。",
+   "kind": "system",
+   "sketch": "face"
+  },
+  "esp-touch/PAGE_HOME_CLOCK": {
+   "name": "时钟首页",
+   "about": "首页左右切换后的时钟样式。",
+   "kind": "system",
+   "sketch": "clock"
+  },
+  "esp-touch/PAGE_AI_CHAT": {
+   "name": "AI 聊天",
+   "about": "显示对话文字和 AI 状态。",
+   "kind": "feature",
+   "sketch": "chat",
+   "features": [
+    "ai_talk"
+   ]
+  },
+  "esp-touch/PAGE_MENU": {
+   "name": "功能菜单",
+   "about": "进入各个功能的入口页。",
+   "kind": "system"
+  },
+  "esp-touch/PAGE_CONTACTS": {
+   "name": "通讯录",
+   "about": "微信联系人和其他设备的列表。",
+   "kind": "feature",
+   "features": [
+    "wechat",
+    "call"
+   ]
+  },
+  "esp-touch/PAGE_CONTACT_DETAIL": {
+   "name": "联系人详情",
+   "about": "确认对方后再拨号，减少误拨。",
+   "kind": "feature",
+   "features": [
+    "wechat",
+    "call"
+   ]
+  },
+  "esp-touch/PAGE_EMOJIS": {
+   "name": "表情包",
+   "about": "21 个本地表情的目录。",
+   "kind": "system",
+   "sketch": "grid"
+  },
+  "esp-touch/PAGE_EMOJI_PREVIEW": {
+   "name": "表情预览",
+   "about": "看大图，满意再应用到主页。",
+   "kind": "system",
+   "sketch": "face"
+  },
+  "esp-touch/PAGE_SETTINGS": {
+   "name": "设备设置",
+   "about": "音量、麦克风灵敏度、息屏、网络和重置。",
+   "kind": "system",
+   "sketch": "settings"
+  },
+  "esp-touch/PAGE_RESET_CONFIRM": {
+   "name": "重置确认",
+   "about": "说明会清除什么，再次确认才执行。",
+   "kind": "system"
+  },
+  "esp-touch/PAGE_NETWORK": {
+   "name": "配网与网络信息",
+   "about": "没联网时引导配网，联网后显示网络信息。",
+   "kind": "system"
+  },
+  "esp-touch/PAGE_BINDING": {
+   "name": "绑定设备",
+   "about": "显示六位验证码，把设备绑到账号。",
+   "kind": "system",
+   "sketch": "code"
+  },
+  "esp-touch/PAGE_CALL": {
+   "name": "通话",
+   "about": "来电、拨号和通话中的操作。",
+   "kind": "runtime",
+   "features": [
+    "wechat",
+    "call",
+    "video_call"
+   ]
+  },
+  "esp-touch/PAGE_CALL_RESULT": {
+   "name": "通话结果",
+   "about": "通话结束后短暂显示，再回到首页。",
+   "kind": "runtime",
+   "features": [
+    "wechat",
+    "call",
+    "video_call"
+   ]
+  },
+  "esp-touch/PAGE_DIAGNOSTICS": {
+   "name": "运行状态",
+   "about": "资源、音频和事件三栏，排查问题时看。",
+   "kind": "system",
+   "sketch": "list"
+  },
+  "esp-touch/PAGE_WECHAT_QR": {
+   "name": "微信扫码添加",
+   "about": "没有微信联系人时显示小程序码。",
+   "kind": "feature",
+   "sketch": "qr",
+   "features": [
+    "wechat"
+   ]
+  },
+  "esp-touch/PAGE_ROOM": {
+   "name": "多人对讲",
+   "about": "创建或加入房间，看成员，按住说话。",
+   "kind": "feature",
+   "features": [
+    "room"
+   ]
+  },
+  "esp-touch/PAGE_ROOM_CODE": {
+   "name": "输入房间号",
+   "about": "输入 6 位房间号加入。",
+   "kind": "feature",
+   "sketch": "keypad",
+   "features": [
+    "room"
+   ]
+  },
+  "esp-touch/PAGE_ROOM_PASSWORD": {
+   "name": "房间密码",
+   "about": "设置或输入 4 位密码。",
+   "kind": "feature",
+   "sketch": "keypad",
+   "features": [
+    "room"
+   ]
+  },
+  "esp-touch/PAGE_ROOM_LEAVE_CONFIRM": {
+   "name": "退出房间确认",
+   "about": "说明后果后再退出。",
+   "kind": "feature",
+   "features": [
+    "room"
+   ]
+  },
+  "esp-touch/PAGE_SCRIPT": {
+   "name": "脚本作品页",
+   "about": "显示用 Lua 等脚本写的小作品。",
+   "kind": "switch",
+   "sketch": "blocks"
+  },
+  "esp-touch/PAGE_AQUARIUM": {
+   "name": "鱼缸",
+   "about": "养鱼小作品，通话时还能互相串门。",
+   "kind": "switch",
+   "sketch": "fish"
+  },
+  "live-touch/build_setup_view": {
+   "name": "初次设置（连网）",
+   "about": "用手机连热点，填好家里的 Wi-Fi。",
+   "kind": "system"
+  },
+  "live-touch/build_binding_view": {
+   "name": "初次设置（绑定）",
+   "about": "显示绑定码，在小程序里输入就完成绑定，设备自动保存并上线。",
+   "kind": "system"
+  },
+  "live-touch/AI 对话": {
+   "name": "AI 对话页签（含微信通话按钮）",
+   "about": "开始对话、看回答，也能直接打微信。",
+   "kind": "feature",
+   "features": [
+    "ai_talk",
+    "wechat"
+   ]
+  },
+  "live-touch/联系人": {
+   "name": "联系人页签",
+   "about": "列出其他设备，点一下就呼叫。",
+   "kind": "feature",
+   "features": [
+    "call",
+    "video_call"
+   ]
+  },
+  "live-touch/对讲": {
+   "name": "对讲页签",
+   "about": "加入房间，点一下说话，再点一下停。",
+   "kind": "feature",
+   "features": [
+    "room"
+   ]
+  },
+  "live-touch/设置": {
+   "name": "设置页签",
+   "about": "音量、静音和是否允许网页查看。",
+   "kind": "system"
+  },
+  "live-touch/overlay": {
+   "name": "来电浮层",
+   "about": "在任何页面都会弹出，可接听或拒接。",
+   "kind": "runtime",
+   "features": [
+    "wechat",
+    "call",
+    "video_call"
+   ]
+  },
+  "live-oled/provisioning": {
+   "name": "配网状态",
+   "about": "显示热点名和配网进度。",
+   "kind": "system"
+  },
+  "live-oled/binding": {
+   "name": "绑定状态",
+   "about": "显示绑定码和绑定进度。",
+   "kind": "system"
+  },
+  "live-oled/call": {
+   "name": "来电与通话",
+   "about": "显示来电人和通话状态。",
+   "kind": "runtime",
+   "features": [
+    "wechat",
+    "call",
+    "video_call"
+   ]
+  },
+  "live-oled/room": {
+   "name": "对讲状态",
+   "about": "显示房间号和是否在说话。",
+   "kind": "runtime",
+   "features": [
+    "room"
+   ]
+  },
+  "live-oled/ai": {
+   "name": "AI 对话状态",
+   "about": "显示 AI 的连接和对话状态。",
+   "kind": "runtime",
+   "features": [
+    "ai_talk"
+   ]
+  },
+  "live-oled/idle": {
+   "name": "待机",
+   "about": "显示是否已绑定、是否在线。",
+   "kind": "system"
+  },
+  "standalone/home": {
+   "name": "裁剪工程首页",
+   "about": "显示首页名和编入的功能，用来确认裁剪结果。",
+   "kind": "system"
+  },
+  "console/desk": {
+   "name": "文字控制台",
+   "about": "在电脑上用命令走一遍 AI、来电和对讲流程。",
+   "kind": "tool"
+  },
+  "web/net/web/setup.html": {
+   "name": "手机配网页",
+   "about": "手机连上设备热点后打开，选择家里的 Wi-Fi。",
+   "kind": "system"
+  },
+  "web/tools/aquarium/author.html": {
+   "name": "鱼缸素材编辑器",
+   "about": "在电脑上编辑鱼缸素材。",
+   "kind": "tool"
+  },
+  "web/tools/aquarium/preview.html": {
+   "name": "鱼缸电脑预览",
+   "about": "不用设备，先在电脑上看鱼缸效果。",
+   "kind": "tool"
+  },
+  "web/docs/product/prototype.html": {
+   "name": "桌面机器人原型",
+   "about": "早期交互设计稿。",
+   "kind": "prototype"
+  },
+  "web/docs/product/ap-provisioning-prototype.html": {
+   "name": "配网流程原型",
+   "about": "配网页的设计稿。",
+   "kind": "prototype"
+  },
+  "live-eyes/provisioning": {
+   "name": "配网提示",
+   "about": "左眼显示状态和热点名，右眼显示手机操作。",
+   "kind": "system",
+   "sketch": "eyes-text"
+  },
+  "live-eyes/binding": {
+   "name": "绑定提示",
+   "about": "左眼显示绑定码，右眼显示手机操作。",
+   "kind": "system",
+   "sketch": "eyes-text"
+  },
+  "live-eyes/call": {
+   "name": "来电与通话",
+   "about": "显示来电人，提示按键接听或挂断。",
+   "kind": "runtime",
+   "sketch": "eyes-text",
+   "features": [
+    "wechat",
+    "call",
+    "video_call"
+   ]
+  },
+  "live-eyes/idle": {
+   "name": "表情眼睛",
+   "about": "平时平静，对话时跟着 AI 的情绪变化。",
+   "kind": "system",
+   "sketch": "eyes"
+  }
+ },
+ "components": {
+  "xiaotai_port": {
+   "name": "芯片接口"
+  },
+  "xiaotai_framework": {
+   "name": "应用框架与会话仲裁"
+  },
+  "xiaotai_hal": {
+   "name": "外设抽象"
+  },
+  "xiaotai_hal_drivers": {
+   "name": "外设驱动"
+  },
+  "xiaotai_hal_hosted": {
+   "name": "Wi-Fi 协处理器"
+  },
+  "xiaotai_hal_camera": {
+   "name": "摄像头与视频编码"
+  },
+  "xiaotai_eventlog": {
+   "name": "事件日志"
+  },
+  "xiaotai_at": {
+   "name": "串口诊断命令"
+  },
+  "xiaotai_json": {
+   "name": "JSON 读写"
+  },
+  "xiaotai_identity": {
+   "name": "设备身份"
+  },
+  "xiaotai_discovery": {
+   "name": "服务发现"
+  },
+  "xiaotai_net": {
+   "name": "联网与配网"
+  },
+  "xiaotai_signaling": {
+   "name": "在线信令"
+  },
+  "xiaotai_rtc": {
+   "name": "实时音视频会话"
+  },
+  "xiaotai_media": {
+   "name": "音视频处理"
+  },
+  "xiaotai_call": {
+   "name": "通话业务"
+  },
+  "xiaotai_ai_chat": {
+   "name": "AI 对话业务"
+  },
+  "xiaotai_intercom": {
+   "name": "对讲业务"
+  },
+  "xiaotai_protocol": {
+   "name": "平台协议"
+  },
+  "xiaotai_contacts": {
+   "name": "通讯录"
+  },
+  "xiaotai_api": {
+   "name": "云端接口"
+  },
+  "xiaotai_cloud": {
+   "name": "绑定与常驻在线"
+  },
+  "xiaotai_desk": {
+   "name": "桌面样例状态"
+  },
+  "xiaotai_bridge": {
+   "name": "信令与业务连接"
+  },
+  "xiaotai_desk_console": {
+   "name": "文字控制台"
+  },
+  "xiaotai_status_panel": {
+   "name": "屏幕界面"
+  },
+  "xiaotai_esp_app": {
+   "name": "ESP 板共用启动流程"
+  }
+ },
+ "apps": {
+  "product/lua_apps/aquarium.lua": {
+   "name": "鱼缸（独立版）",
+   "about": "Lua 写的养鱼小作品。"
+  },
+  "product/lua_apps/aquarium_checkpoint.lua": {
+   "name": "鱼缸（固件内置版）",
+   "about": "构建时编进固件的鱼缸。",
+   "role": "app"
+  },
+  "product/lua_apps/aquarium_scene_spec.py": {
+   "name": "鱼缸场景说明",
+   "about": "生成内置鱼缸时用的数据。",
+   "role": "helper"
+  },
+  "product/lua_apps/aquarium_sprite_pack.py": {
+   "name": "鱼缸素材打包",
+   "about": "生成内置鱼缸时用的素材。",
+   "role": "helper"
+  },
+  "product/lua_apps/blocks.lua": {
+   "name": "移动方块",
+   "about": "最短的 Lua 示例：点哪里，方块就去哪里。"
+  },
+  "product/lua_apps/car_demo.lua": {
+   "name": "小车避障逻辑",
+   "about": "主机测试里的示例，用来验证脚本和画面引擎配合。",
+   "role": "test"
+  },
+  "product/python_apps/aquarium.py": {
+   "name": "鱼缸（MicroPython）",
+   "about": "兼容解释器的历史示例，默认不编入。"
+  },
+  "product/script_apps/aquarium.json": {
+   "name": "鱼缸（旧脚本格式）",
+   "about": "早期脚本实验，默认不编入。"
+  },
+  "product/script_apps/blocks.json": {
+   "name": "移动方块（旧脚本格式）",
+   "about": "早期脚本实验，默认不编入。"
+  }
+ },
+ "switches": {
+  "STARTER_AQUARIUM": "编入鱼缸",
+  "STARTER_LUA_APP": "编入 Lua 作品运行环境",
+  "STARTER_DUAL_SCRIPT_APP": "统一脚本宿主，支持 USB 换作品",
+  "STARTER_AQUARIUM_LUA_ONLY": "只提供 Lua 版鱼缸",
+  "STARTER_SCRIPT_APP": "旧脚本格式实验",
+  "STARTER_SCRIPT_MICROPYTHON": "MicroPython 兼容解释器",
+  "STARTER_SCRIPT_CHECKPOINT_AQUARIUM": "带存档的内置鱼缸",
+  "STARTER_SCRIPT_SCENE_AQUARIUM": "由宿主绘制内置鱼缸",
+  "STARTER_AI_UPLINK_G711A_16K": "AI 对话用 16 kHz 上行",
+  "STARTER_CALL_WIDEBAND_TRIAL": "设备互呼宽带音频试验",
+  "STARTER_AUDIO_PACKET_TRACE": "录音与音频包追踪",
+  "STARTER_PIPELINE_DIAGNOSTICS": "音视频流水线诊断",
+  "XIAOTAI_WAKE_THRESHOLD_MILLI": "语音唤醒灵敏度"
+ },
+ "actions": {
+  "AI_START": "开始 AI 对话",
+  "AI_SUBMIT": "说完，让 AI 回答",
+  "AI_STOP": "结束 AI 对话",
+  "DIAL": "语音呼叫设备",
+  "VIDEO_DIAL": "视频呼叫设备",
+  "ANSWER": "接听",
+  "REJECT": "拒接",
+  "HANGUP": "挂断",
+  "ROOM_JOIN": "进入对讲房间",
+  "ROOM_TALK": "开始说话",
+  "ROOM_LISTEN": "停止说话，继续听",
+  "ROOM_LEAVE": "离开房间",
+  "ROOM_CREATE_OPEN": "新建不设口令的房间",
+  "ROOM_CREATE_PROTECTED": "新建带四位口令的房间",
+  "ROOM_DISCONNECT": "断开对讲，保留平台分配的房间",
+  "CALL_MIC_TOGGLE": "通话中开关麦克风",
+  "CALL_CAMERA_TOGGLE": "视频通话中开关摄像头",
+  "CALL_VIDEO_ROTATE": "把对方画面转 90 度",
+  "BIND_REPLAY_CODE": "重播绑定验证码",
+  "SETTING_SET": "改一项设置",
+  "CONTACTS_REFRESH": "刷新联系人",
+  "VIEW_TALKBACK_STOP": "停止正在进行的远程查看和对讲",
+  "VIEW_OPEN": "允许网页查看",
+  "VIEW_CLOSE": "关闭网页查看",
+  "SET_OUTPUT": "调音量或静音",
+  "BIND_CONFIRM": "在设备上确认绑定，默认不启用，二次开发时可以打开",
+  "BIND_RETRY": "重试绑定",
+  "BIND_CANCEL": "在设备上取消绑定，和确认绑定一起启用",
+  "ROOM_JOIN_INVITE": "用房间号加入",
+  "WECHAT_AUDIO_DIAL": "微信语音呼叫",
+  "WECHAT_VIDEO_DIAL": "微信视频呼叫",
+  "ROOM_SYNC": "刷新房间分配",
+  "DEVICE_VIDEO_SENDONLY": "单向视频呼叫",
+  "DEVICE_VIDEO_SENDRECV": "双向视频呼叫",
+  "REPROVISION": "重新配网",
+  "FACTORY_RESET": "恢复出厂设置",
+  "ROOM_JOIN_ASSIGNED": "进入已分配的房间"
+ },
+ "roles": {
+  "display": "屏幕",
+  "touch": "触摸",
+  "camera": "摄像头",
+  "microphone": "麦克风",
+  "speaker": "喇叭",
+  "buttons": "按键",
+  "audio": "音频",
+  "network": "网络",
+  "power": "电源",
+  "gpio_expander": "引脚扩展"
+ },
+ "capabilities": {
+  "audio": "麦克风和喇叭",
+  "display": "屏幕",
+  "touch": "触摸",
+  "buttons": "按键",
+  "camera": "摄像头",
+  "camera-h264": "摄像头（H.264）",
+  "camera-mjpeg": "摄像头（MJPEG）",
+  "wifi": "Wi-Fi",
+  "wifi-hosted": "Wi-Fi（协处理器）",
+  "aec": "回声消除",
+  "usb-cdc": "USB 串口"
+ },
+ "uses": {
+  "fixed": "刷已发布的 2.x 固件",
+  "other": "做 3.0 选配"
+ },
+ "same_board": "和上一项是同一块板，",
+ "paths": {
+  "fixed": {
+   "name": "现成固件",
+   "about": "刷入已发布的 2.x 固件就能用。功能跟着固件走，不能按方案增减。"
+  },
+  "tailored": {
+   "name": "可按方案裁剪",
+   "about": "能生成独立的 3.0 工程，没选的功能不会编入。"
+  },
+  "recorded": {
+   "name": "只记录意向",
+   "about": "选择会写进 3.0 配置，但工程仍编入全部业务模块，没选的功能不会去掉。"
+  },
+  "config": {
+   "name": "只能生成配置",
+   "about": "能核对方案并生成配置文件，仓库还没有对应的工程生成入口。"
+  },
+  "host": {
+   "name": "电脑上试",
+   "about": "在 Windows 或 Linux 上运行的虚拟板，不需要硬件，也没有真实音视频。"
+  },
+  "broken": {
+   "name": "板表有问题",
+   "about": "板表没有通过仓库校验，暂时不能选。"
+  }
+ },
+ "facts": {
+  "没有触摸界面不能创建房间": {
+   "file": "docs/product/PRODUCT_INTERACTION_PROFILES.md",
+   "contains": "**不开放本机创建房间**",
+   "id": "no_local_room"
+  },
+  "裁剪工程不联网、不登录": {
+   "file": "tools/firmware/project/main.c",
+   "absent": "xiaotai_esp_app_start",
+   "id": "standalone_offline"
+  },
+  "完整的 3.0 应用会登录和绑定": {
+   "file": "firmware/esp-idf/app/main/main.c",
+   "contains": "xiaotai_esp_app_start(",
+   "id": "full_online"
+  },
+  "实时音视频只在带 TiRTC 时编入": {
+   "file": "net/api/CMakeLists.txt",
+   "contains": "XIAOTAI_CLOUD_TIRTC=1",
+   "id": "rtc_needs_tirtc"
+  },
+  "3.0 工程默认不带 TiRTC": {
+   "file": "firmware/esp-idf/common/xiaotai_esp_app/CMakeLists.txt",
+   "contains": "if(XIAOTAI_TIRTC_DIR OR NOT \"$ENV{XIAOTAI_TIRTC_DIR}\" STREQUAL \"\")",
+   "id": "tirtc_optional"
+  },
+  "现成固件不收产品清单": {
+   "file": "tools/generate_3_0_config.py",
+   "contains": "3.0 生成器只收 schema_version 2 的板清单",
+   "id": "schema2_only"
+  }
+ },
+ "next": [
+  {
+   "id": "product",
+   "name": "做成自己的产品",
+   "steps": [
+    {
+     "title": "先给别人看效果",
+     "detail": "已发布固件的板子可以直接下载烧录，再用真机演示。",
+     "path": "docs/downloads.md",
+     "needs": [
+      "docs/downloads.md"
+     ]
+    },
+    {
+     "title": "看懂清单里的每一项",
+     "detail": "产品清单能写什么、缺能力时怎么处理。",
+     "path": "products/README.md",
+     "needs": [
+      "products/README.md"
+     ]
+    },
+    {
+     "title": "正式放进仓库",
+     "detail": "新产品按贡献流程单独提交，并过产品界面检查。",
+     "path": "skills/product-ui/SKILL.md",
+     "needs": [
+      "skills/product-ui/SKILL.md"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "script",
+   "name": "写 Lua 小作品",
+   "steps": [
+    {
+     "title": "从最短的示例改起",
+     "detail": "移动方块只有十来行，改完就能打包。",
+     "path": "product/lua_apps/blocks.lua",
+     "needs": [
+      "product/lua_apps/blocks.lua"
+     ]
+    },
+    {
+     "title": "打包",
+     "detail": "把源码打成设备能装的作品包，并输出校验值。",
+     "command": "python tools/lua_app.py pack blocks product/lua_apps/blocks.lua .local/lua/blocks.luaapp",
+     "needs": [
+      "tools/lua_app.py",
+      "product/lua_apps/blocks.lua"
+     ]
+    },
+    {
+     "title": "查接口",
+     "detail": "画图、触摸、存档能用哪些函数。",
+     "path": "docs/product/aquarium/16-lua-app-development.md",
+     "needs": [
+      "docs/product/aquarium/16-lua-app-development.md"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "code",
+   "name": "改 C 代码",
+   "steps": [
+    {
+     "title": "生成独立工程",
+     "detail": "只生成源码和配置，不编译，不需要工具链。",
+     "command": "python tools/build_3_0.py --board {manifest} --product {product} --out {out} --generate-only",
+     "needs": [
+      "tools/build_3_0.py"
+     ],
+     "paths": [
+      "tailored",
+      "recorded"
+     ],
+     "platforms": [
+      "esp-idf"
+     ]
+    },
+    {
+     "title": "看构建命令",
+     "detail": "只打印命令，不编译。产品配置要放在以产品名命名的目录里。",
+     "command": "python tools/build.py --board {board} --product {product} --dry-run",
+     "needs": [
+      "tools/build.py"
+     ],
+     "paths": [
+      "tailored",
+      "recorded"
+     ],
+     "shared": true
+    },
+    {
+     "title": "不接硬件先跑一遍",
+     "detail": "Windows 上用文字控制台体验 AI、来电和对讲，需要先装 ziglang。",
+     "command": "python tools/run_win_sample.py --play",
+     "needs": [
+      "tools/run_win_sample.py"
+     ]
+    },
+    {
+     "title": "找到要改的那一层",
+     "detail": "界面、业务、网络和驱动各有目录和规则。",
+     "path": "AGENTS.md",
+     "needs": [
+      "AGENTS.md"
+     ]
+    },
+    {
+     "title": "提交前自查",
+     "detail": "逐项检查分层和验证状态。",
+     "path": "skills/pre-pr-check/SKILL.md",
+     "needs": [
+      "skills/pre-pr-check/SKILL.md"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "board",
+   "name": "接自己的板子",
+   "steps": [
+    {
+     "title": "生成一份板表草稿",
+     "detail": "可选无屏、单色屏、彩屏和触摸四种模板，接线要按自己的原理图改。",
+     "command": "python tools/build.py init {newboard} --only board --template touch",
+     "needs": [
+      "tools/firmware/external_project.py"
+     ]
+    },
+    {
+     "title": "填板表",
+     "detail": "引脚、器件和容量怎么写，怎样看校验结果。",
+     "path": "boards/schema/README.md",
+     "needs": [
+      "boards/schema/README.md"
+     ]
+    },
+    {
+     "title": "加一个新外设",
+     "detail": "目录里没有的屏、触摸或音频芯片，按驱动规范接入。",
+     "path": "skills/new-peripheral-driver/SKILL.md",
+     "needs": [
+      "skills/new-peripheral-driver/SKILL.md"
+     ]
+    },
+    {
+     "title": "换一款新芯片",
+     "detail": "仓库还没支持的芯片，从移植步骤开始。",
+     "path": "docs/framework/porting-new-chip.md",
+     "needs": [
+      "docs/framework/porting-new-chip.md"
+     ]
+    }
+   ]
+  }
+ ],
+ "software": {
+  "listed": "已发布固件的说明里写有这项功能",
+  "unlisted": "已发布固件的说明里没有列出这项功能",
+  "offline": "会编入裁剪工程，但裁剪工程不联网、不登录，还用不起来",
+  "built": "3.0 工程里有对应的业务模块",
+  "console": "能在电脑的文字控制台走一遍流程，没有真实音视频",
+  "config": "能写进配置，仓库还没有对应的工程",
+  "missing": "板子缺少需要的硬件",
+  "none": "先选一块板子才能判断",
+  "denied": "已发布固件不支持这项功能"
+ },
+ "page_states": {
+  "on": {
+   "name": "已生效",
+   "about": "固件里本来就有，勾不勾都会显示。"
+  },
+  "switch": {
+   "name": "要开构建开关",
+   "about": "这是固件开关，不是勾选能决定的。代码在仓库里，这块板默认没有编入。"
+  },
+  "later": {
+   "name": "要另接",
+   "about": "只记录意向。这份方案对应的固件里没有它，要改界面代码。"
+  },
+  "stays": {
+   "name": "仍会显示",
+   "about": "只记录意向。固件现在没有隐藏它的设置，要改界面代码。"
+  },
+  "off": {
+   "name": "不要",
+   "about": "没有选。"
+  }
+ },
+ "issues": {
+  "NO_BOARD": "还没有选板子。可以先存方案，选好板子才能导出产品配置。",
+  "BOARD_BROKEN": "这块板的板表没有通过仓库校验：{detail}",
+  "UNKNOWN": "当前仓库里没有{kind}「{id}」。已保留在方案里，处理后才能导出。",
+  "UNKNOWN_PAGE": "当前仓库里没有页面「{id}」。已保留在方案里，不影响导出。",
+  "FEATURE_HW": "「{feature}」需要{need}，这块板没有。",
+  "FEATURE_SKIP": "「{feature}」需要{need}，这块板没有。它是可选功能，生成时会略过。",
+  "FEATURE_UNLISTED": "已发布固件的说明里没有列出「{feature}」，用之前先看板卡说明。",
+  "NO_FEATURE": "还没有选功能。导出后的产品只有基本界面。",
+  "HW_LACK": "你需要{part}，这块板没有。",
+  "HW_OFF": "你选了不用{part}，但「{feature}」要用它。",
+  "HW_UI": "你选了不用{part}，但「{profile}」要用它。",
+  "UI_ERROR": "这块板用不了当前的操作方式：{detail}",
+  "UI_ADJUST": "你选的是{asked}，这块板生成时会改成{real}。",
+  "UI_FIXED": "现成固件的操作方式固定为{real}，你选的{asked}不会生效。",
+  "LAYOUT_PAIR": "「{profile}」应搭配「{layout}」。",
+  "PLUGIN_SKIP": "这块板不满足「{plugin}」的条件（{tier} 及以上，并且有{need}），生成时会略过。",
+  "PLUGIN_ONLY": "「{plugin}」只会写进配置，3.0 目前没有代码读取它。",
+  "PLUGIN_FIXED": "现成固件不读取产品配置，「{plugin}」不会生效。",
+  "PAGE_FEATURE": "页面「{page}」要配合{feature}使用，现在没有选。",
+  "PAGE_LATER": "这些页面要另接：{names}。已记进界面方案，不会写进产品配置。{older}",
+  "PAGE_STAYS": "去掉的页面仍会显示：{names}。已记进界面方案，要改界面代码才能隐藏。",
+  "PAGE_SWITCH": "这些页面要打开构建开关才会编入：{names}。",
+  "NAME_EMPTY": "给产品起个英文名，例如 my-xiaotai。",
+  "NAME_FORMAT": "产品名只能用小写字母、数字和连字符，例如 my-xiaotai。",
+  "NAME_HARDWARE": "产品名里不能有芯片、板卡或厂商名（{word}）。",
+  "NAME_TAKEN": "仓库里已经有产品「{id}」，换个名字，避免混淆。",
+  "HOME": "首页「{home}」不在应用列表里，或名称不合格。",
+  "RING": "响铃时间要填大于 0 的整数秒。",
+  "FIXED_BOARD": "这块板用现成的 2.x 固件，功能跟着固件走，不接收产品配置。{extra}",
+  "HOST_RUN": "用下面的命令在电脑上运行。它固定用仓库自带的「{product}」，不读取这份方案：",
+  "HOST_BOARD": "这是电脑上的虚拟板，用文字控制台体验，没有真实音视频和网络。",
+  "TIRTC_OFF": "这块板的 3.0 工程能登录和绑定，但仓库里不带 TiRTC。先用 tools/tirtc_sources.py 取到本地，构建时会自动带上，AI、通话、对讲和网页查看才能连通。",
+  "VIDEO_ONEWAY": "已发布固件的视频通话只把设备这边的画面传给对方，设备屏幕上看不到对方。",
+  "VIDEO_UNKNOWN": "板卡说明没有写清视频通话时能不能在屏幕上看到对方，先看说明再决定。",
+  "NO_SETUP": "这块板的 3.0 工程默认没有编入配网，只用设备里已存的网络。新板要先打开配网的构建开关。",
+  "FROM_2X": "已经刷着 2.x 固件的板，换到 3.0 前先看板卡说明。分区或协处理器固件可能要一起换，不能只刷应用。",
+  "NO_TRANSPORT": "这块板的 3.0 工程还没有 TiRTC 构建，AI、通话、对讲和网页查看暂时不能连通。",
+  "STANDALONE": "按你的方案裁剪出的工程只启动选中的模块{screen}。它不联网、不登录，不能真正对话、通话或看画面。{full}{rtc}",
+  "REGISTERED": "这份方案和仓库里的「{product}」内容相同，直接构建这个产品，就能得到完整的 3.0 应用，会登录和绑定。",
+  "RECORDED": "方案会写进配置，但这块板的工程仍编入全部业务模块，没选的功能不会去掉。{unread}",
+  "BUDGET": "估算放不下：{detail}",
+  "EVIDENCE": "实板记录：{record}",
+  "STALE": "这份方案是在另一个仓库版本里做的，已按当前仓库重新核对。",
+  "CONTENT_ONLY": "屏幕显示「{content}」只会写进配置，3.0 目前按板子的屏幕决定画面，没有代码读取它。",
+  "CONTENT_FIXED": "现成固件不读取产品配置，屏幕显示「{content}」不会生效。",
+  "ROOM_JOIN": "没有触摸界面时，不能在设备上创建房间。先在网页上创建，再在设备上加入。",
+  "READY": "想先用起来，这块板有已发布的 2.x 固件 {version}：{abilities}。{gap}功能跟着固件走，不能增减。选配只用在 3.0 工程。",
+  "EVIDENCE_OLD": "仓库里的实板记录（{record}）对应已发布的固件。3.0 工程没有单独的记录，按待实板验证看。",
+  "UNREAD": "{names}会写进配置，但还没有代码读取，改了固件也不会变。",
+  "FEATURE_DENIED": "已发布固件不支持「{feature}」，板卡说明里已经写明。",
+  "ALL_SCREENS": "仓库里的板子都带屏幕，没有专门的无屏板。可以选一块不用它的屏幕，也可以接自己的板子。"
+ },
+ "fixes": {
+  "board": "换成 {name}",
+  "twin": "同一块板，{name}",
+  "optional": "改为有就更好",
+  "drop_feature": "去掉「{name}」",
+  "add_feature": "加上「{name}」",
+  "use_part": "改为要用{name}",
+  "skip_part": "不再要求{name}",
+  "ui": "改用{name}",
+  "drop_plugin": "去掉「{name}」",
+  "drop_unknown": "从方案里去掉",
+  "use": "换成「{name}」",
+  "drop_page": "不要这个页面",
+  "name": "改成 {name}",
+  "home": "首页改为 {name}",
+  "apps": "去掉不合格的应用名",
+  "ring": "改为 30 秒",
+  "ready": "想现在就用，换成 {name}",
+  "ui_content": "不指定屏幕显示内容",
+  "pick": "选 {name}"
+ },
+ "errors": {
+  "json": "这不是有效的 JSON 文件，方案没有变化。{where}常见原因是少了括号、引号或逗号。",
+  "json_line": "问题在第 {line} 行附近。",
+  "format": "这不是选配方案、界面方案或产品配置，方案没有变化。",
+  "version": "方案版本是 {version}，这里只认版本 1，方案没有变化。",
+  "field": "文件里的「{field}」格式不对，方案没有变化。"
+ },
+ "standalone_screen": {
+  "yes": "和一个首页",
+  "no": "，没有屏幕画面"
+ },
+ "standalone_more": {
+  "full": "这块板要联网用，就构建仓库自带的「{product}」：它会登录和绑定，但功能不能裁剪。",
+  "rtc": "AI、通话、对讲和网页查看还要 TiRTC：先用 tools/tirtc_sources.py 取到本地，构建时会自动带上。"
+ },
+ "contents": {
+  "full": {
+   "name": "完整界面",
+   "about": "菜单和功能页都在屏幕上，板表要写明屏幕放得下，并且能触摸。"
+  },
+  "status": {
+   "name": "状态和字幕",
+   "about": "只显示时间、来电、通话状态和 AI 字幕。"
+  },
+  "eyes": {
+   "name": "双眼表情",
+   "about": "用眼睛表达情绪，配网和来电时换成短文字。",
+   "aka": [
+    "双眼睛",
+    "眼睛"
+   ]
+  },
+  "custom": {
+   "name": "自己画",
+   "about": "画面由你的界面代码决定。"
+  },
+  "none": {
+   "name": "不显示",
+   "about": "不用屏幕，要搭配无屏按键版。",
+   "aka": [
+    "不要屏幕"
+   ]
+  }
+ },
+ "ui_errors": [
+  {
+   "contains": "display_content=full 不能使用 layout=none",
+   "text": "显示「完整界面」时，布局不能选“不排版”。"
+  },
+  {
+   "contains": "display_content=full 需要",
+   "text": "显示「完整界面」要选触摸屏版，并且板表写明屏幕放得下完整界面、能触摸。"
+  },
+  {
+   "contains": "full_ui_capable=false 冲突",
+   "text": "这块屏放不下完整触摸界面，请选“状态和字幕”“双眼表情”或“自己画”。"
+  },
+  {
+   "contains": "display_content=none 需要",
+   "text": "屏幕选了“不显示”，要搭配无屏按键版。"
+  },
+  {
+   "contains": "需要显示屏和有屏交互档",
+   "text": "选了屏幕显示的内容，就要用有屏幕的操作方式。"
+  },
+  {
+   "contains": "必须启用 voice_control",
+   "text": "没有触摸和按键可用时，要打开语音控制。"
+  },
+  {
+   "contains": "需要板子具备 audio",
+   "text": "语音控制需要麦克风和喇叭。"
+  }
+ ],
+ "ready_gap": {
+  "denied": "板卡说明写明它不支持{names}。",
+  "unlisted": "说明里没有列出{names}。",
+  "extra": "它还自带{names}，去不掉。"
+ },
+ "settings": {
+  "profile": "操作方式",
+  "layout": "布局",
+  "content": "屏幕显示",
+  "home": "首页",
+  "ring": "响铃时间",
+  "plugins": "插件"
+ },
+ "unread_note": "{names}也还没有代码读取，改了固件不会变。",
+ "vendors": {
+  "Waveshare": "微雪",
+  "M5Stack": "M5Stack"
+ },
+ "software_all": {
+  "listed": "这块板已发布固件的说明里，这些功能都有。",
+  "unlisted": "这块板已发布固件的说明里，没有列出这些功能。",
+  "denied": "这块板的已发布固件不支持这些功能。",
+  "offline": "这些功能会编入裁剪工程，但裁剪工程不联网、不登录，还用不起来。",
+  "built": "这块板的 3.0 工程里，这些功能都有对应的业务模块。",
+  "console": "在电脑的文字控制台里能走一遍流程，没有真实音视频。",
+  "config": "这些功能能写进配置，仓库还没有对应的工程。",
+  "none": "先选一块板子，才能判断这些功能能不能用。"
+ },
+ "and_more": "等 {count} 个",
+ "released": "{model}（已发布固件 {version}{video}）",
+ "video_ways": {
+  "up": "，视频通话看不到对方",
+  "both": "，视频通话双向"
+ },
+ "older_pages": "这里只说 3.0 工程，已发布的 2.x 固件自带哪些页面要看板卡说明。"
+}

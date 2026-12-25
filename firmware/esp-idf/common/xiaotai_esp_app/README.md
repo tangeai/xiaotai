@@ -1,6 +1,6 @@
 # xiaotai_esp_app · ESP-IDF 各板共用的 3.0 基础应用（L6）
 
-ESP-IDF 板卡工程（`firmware/esp-idf/<芯片>/<板>`）共用的一份 `app_main` 流程，头文件 [`include/xiaotai/esp_app.h`](include/xiaotai/esp_app.h)。板卡工程只留三样：板表（`boards/` 下的板包）、`sdkconfig` 和几处板级钩子；其余都在这里，改一处，各板一起生效。
+ESP-IDF 板卡工程（共享工程 `firmware/esp-idf/app`，和还没迁完的 `firmware/esp-idf/<芯片>/<板>`）共用的一份 `app_main` 流程，头文件 [`include/xiaotai/esp_app.h`](include/xiaotai/esp_app.h)。板卡工程只留三样：板表（`boards/` 下的板包）、`sdkconfig` 和几处板级钩子；其余都在这里，改一处，各板一起生效。
 
 做的事，按顺序：
 

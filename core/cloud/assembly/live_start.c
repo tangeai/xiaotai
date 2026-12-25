@@ -2007,6 +2007,25 @@ void xiaotai_app_start(const char *url, void (*boot)(void))
         memcpy(s_url, url, url_len + 1U);
     }
 
+#ifdef XIAOTAI_LIVE_LEGACY_IDENTITY_SPACE
+    /* This board's firmware before 3.0 kept the binding as one record. Keep that
+     * record in use, with the fingerprint and client id the device was bound with;
+     * one that cannot be read is never treated as unbound, so nothing overwrites it. */
+    static const xiaotai_identity_config_t k_legacy_identity = {
+        .layout = XIAOTAI_IDENTITY_LAYOUT_RECORD,
+        .space = XIAOTAI_LIVE_LEGACY_IDENTITY_SPACE,
+        .fingerprint = XIAOTAI_LIVE_LEGACY_FINGERPRINT,
+        .client_prefix = XIAOTAI_LIVE_LEGACY_CLIENT_PREFIX,
+        .storage_error_unbound = false,
+    };
+    err = xiaotai_identity_configure(&k_legacy_identity);
+    if (err != XIAOTAI_OK) {
+        s_last_err = err;
+        XIAOTAI_LOGE(TAG, "identity configure failed: %d", (int)err);
+        return;
+    }
+#endif
+
     s_identity_mod = (xiaotai_module_t){
         .name = "identity",
         .init = xiaotai_engine_identity_init,

@@ -21,7 +21,7 @@ class P4OtaDisplay(unittest.TestCase):
 
     def test_p4_profile_enables_spiram_hosted_csi_and_lwip_defaults(self):
         p4_defaults = (
-            ROOT / "firmware/esp-idf/esp32p4/waveshare-p4-xiaotai/sdkconfig.defaults"
+            ROOT / "firmware/esp-idf/common/chips/esp32p4/sdkconfig.defaults"
         ).read_text(encoding="utf-8").splitlines()
         for line in (
             "CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=64",

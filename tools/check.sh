@@ -23,6 +23,7 @@ python3 "$repo_dir/tools/tests/test_esp_script_profile.py"
 
 bash "$repo_dir/tools/tests/test_esp_idf_activation.sh"
 python3 "$repo_dir/tools/tests/test_board_registry.py"
+python3 "$repo_dir/skills/first-use/scripts/test_first_use.py"
 python3 "$repo_dir/boards/schema/test_br28.py"
 python3 "$repo_dir/boards/schema/test_bk7258.py"
 python3 "$repo_dir/tools/tests/test_external_project.py"

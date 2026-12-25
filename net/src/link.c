@@ -3,6 +3,7 @@
 #include <string.h>
 
 #include "internal.h"
+#include "store.h"
 #include "xiaotai/port/log.h"
 #include "xiaotai/port/sys.h"
 
@@ -327,7 +328,7 @@ static void clear_attempt(void)
     link->drain_until_us = 0;
     link->leave_error = XIAOTAI_OK;
     link->drain_exhausted = false;
-    memset(&link->attempt_credentials, 0, sizeof(link->attempt_credentials));
+    net_store_wipe(&link->attempt_credentials, sizeof(link->attempt_credentials));
     memset(&link->verified_address, 0, sizeof(link->verified_address));
     net_deadline_clear(NET_DEADLINE_LEAVE);
     net_deadline_clear(NET_DEADLINE_ADDRESS);
@@ -527,7 +528,7 @@ static void forget_verification(void)
     net_link_t *link = &net_state->link;
     link->verifying = false;
     memset(&link->observer, 0, sizeof(link->observer));
-    memset(&link->candidate, 0, sizeof(link->candidate));
+    net_store_wipe(&link->candidate, sizeof(link->candidate));
     memset(&link->verified_address, 0, sizeof(link->verified_address));
 }
 
@@ -545,9 +546,11 @@ static void hold(bool user, xiaotai_net_provision_reason_t reason)
         const xiaotai_net_driver_t *driver = net_state->driver;
         drain_until_us = after_ms(LEAVE_TOTAL_MS);
         leave = driver->leave(driver->self);
-        if (leave != XIAOTAI_OK && leave != XIAOTAI_ERR_INVALID_STATE) {
+        if (leave != XIAOTAI_OK && leave != XIAOTAI_ERR_INVALID_STATE && !link->verifying) {
             /* A refused manual command did not invalidate a usable address.
-             * A real address loss still goes through the driver event path. */
+             * A real address loss still goes through the driver event path.
+             * A candidate never had a published address: it is dropped below
+             * and leave() is called again. */
             finish_control(leave);
             return;
         }
@@ -556,9 +559,10 @@ static void hold(bool user, xiaotai_net_provision_reason_t reason)
     forget_verification();
     offline(XIAOTAI_NET_HELD, 0, user);
     if (user) net_units_link_provision(true, reason);
-    if (leaving_live && leave == XIAOTAI_OK) {
+    if (leaving_live && leave != XIAOTAI_ERR_INVALID_STATE) {
         link->drain = NET_DRAIN_HOLD;
         link->leave_calls = 1U;
+        link->leave_error = leave;
         link->drain_until_us = drain_until_us;
         const int64_t next = after_ms(LEAVE_WINDOW_MS);
         net_deadline_set(NET_DEADLINE_LEAVE, next < drain_until_us ? next : drain_until_us, leave_due);
@@ -607,8 +611,8 @@ static void control_job(const net_message_t *message)
     else net_link_resume();
 }
 
-xiaotai_err_t xiaotai_net_retry(void) { return net_link_control_enqueue(control_job, 0, true); }
-xiaotai_err_t xiaotai_net_disconnect(void) { return net_link_control_enqueue(control_job, 1, false); }
+xiaotai_err_t xiaotai_net_retry(void) { return net_link_control_enqueue(control_job, 0, NET_CONTROL_RETRY); }
+xiaotai_err_t xiaotai_net_disconnect(void) { return net_link_control_enqueue(control_job, 1, NET_CONTROL_PLAIN); }
 
 bool net_link_attempting(void) { return net_state->link.token != 0; }
 

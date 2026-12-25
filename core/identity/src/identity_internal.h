@@ -66,11 +66,12 @@ xiaotai_err_t xiaotai_identity_classify_strings(xiaotai_err_t device_id, xiaotai
                                                 xiaotai_identity_state_t *state);
 
 /* Record layout: the state one blob read gives (result and size as
- * xiaotai_kv_get returned them). Absent: ABSENT. Larger than the record
- * (XIAOTAI_ERR_INVALID_SIZE), another size, a field without its terminator or
- * an empty field: UNREADABLE with XIAOTAI_OK, a shape this firmware must not
- * overwrite. Any other failure is returned with *state UNREADABLE. identity is
- * filled only for VALID (client id empty) and wiped otherwise. */
+ * xiaotai_kv_get_blob_strict returned them). Absent: ABSENT. Larger than the
+ * record (XIAOTAI_ERR_INVALID_SIZE), another type (XIAOTAI_ERR_INVALID_ARG),
+ * another size, a field without its terminator or an empty field: UNREADABLE
+ * with XIAOTAI_OK, a shape this firmware must not overwrite. Any other failure
+ * is returned with *state UNREADABLE. identity is filled only for VALID
+ * (client id empty) and wiped otherwise. */
 xiaotai_err_t xiaotai_identity_classify_record(xiaotai_err_t result, const uint8_t *record, size_t size,
                                                xiaotai_identity_t *identity, xiaotai_identity_state_t *state);
 

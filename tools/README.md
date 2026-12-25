@@ -44,7 +44,7 @@ ValueError: invalid firmware version '${XIAOTAI_FIRMWARE_VERSION}'; expected x.y
 | --- | --- | --- | --- |
 | Xmini-C3 V3 `xmini-c3-v3` | [编译](../docs/boards/xmini-c3-v3/README.md#编译) | [烧录](../docs/boards/xmini-c3-v3/README.md#烧录) | `xmini_c3_xiaotai.bin` |
 | 立创·实战派 ESP32-S3（3.0）`lckfb-szpi-esp32s3` | [编译](../docs/boards/lckfb-szpi-esp32s3/README.md#编译) | [烧录](../docs/boards/lckfb-szpi-esp32s3/README.md#烧录) | `xiaotai_app.bin` |
-| 微雪 ESP32-P4 3.5 寸 `waveshare-esp32-p4-wifi6-touch-lcd-3-5` | [编译](../docs/boards/waveshare-esp32-p4-wifi6-touch-lcd-3-5/README.md#编译) | [烧录](../docs/boards/waveshare-esp32-p4-wifi6-touch-lcd-3-5/README.md#烧录) | `waveshare_p4_xiaotai.bin` |
+| 微雪 ESP32-P4 3.5 寸 `waveshare-esp32-p4-wifi6-touch-lcd-3-5` | [编译](../docs/boards/waveshare-esp32-p4-wifi6-touch-lcd-3-5/README.md#编译) | [烧录](../docs/boards/waveshare-esp32-p4-wifi6-touch-lcd-3-5/README.md#烧录) | `xiaotai_app.bin` |
 
 板上的分区表和工程不一致时，`app_only_flash.py` 会拒绝，不要绕过。例如立创·实战派 ESP32-S3
 还装着 2.x 固件时就不能这样烧。

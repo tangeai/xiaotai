@@ -1,0 +1,618 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: MIT -->
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>小钛选配</title>
+<style>
+:root {
+  color-scheme: light;
+  --ground: #ecf1f1; --paper: #fff; --ink: #14252b; --muted: #50636a; --line: #cfd9db; --line-strong: #8fa3a8;
+  --teal: #007084; --teal-deep: #00515f; --tint: #e0f0f2;
+  --amber: #7d4400; --amber-bg: #fff2dc; --red: #9d2318; --red-bg: #fdeae7; --green: #17603d; --green-bg: #e4f3ea;
+  --radius: 10px; --side: 340px;
+  font: 15px/1.6 "Microsoft YaHei UI", "PingFang SC", "Noto Sans SC", "Source Han Sans SC", system-ui, sans-serif;
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; background: var(--ground); color: var(--ink); overflow-wrap: anywhere; }
+button, input, select { font: inherit; color: inherit; }
+button { cursor: pointer; }
+h1, h2, h3, p, ul, ol, fieldset, legend, dl, dd { margin: 0; padding: 0; border: 0; }
+ul, ol { list-style: none; }
+h1 { font-size: 22px; line-height: 1.35; }
+h2 { font-size: 17px; line-height: 1.4; }
+h3 { font-size: 15px; }
+code { font: 13px/1.5 Consolas, "SF Mono", Menlo, "Microsoft YaHei UI", monospace; }
+:focus-visible { outline: 3px solid #f0a020; outline-offset: 2px; }
+.muted { color: var(--muted); }
+.small { font-size: 13px; }
+
+.top { position: sticky; top: 0; z-index: 20; display: flex; align-items: center; gap: 8px 20px; flex-wrap: wrap; padding: 10px 24px; background: var(--teal-deep); color: #fff; }
+.brand { font-size: 17px; font-weight: 700; white-space: nowrap; }
+.steps { display: flex; gap: 4px; flex: 1; }
+.steps button { border: 0; background: transparent; color: #d5e8eb; padding: 7px 14px; border-radius: 7px; white-space: nowrap; }
+.steps button:hover { background: #0d6372; color: #fff; }
+.steps button[aria-current] { background: #fff; color: var(--teal-deep); font-weight: 700; }
+.steps .bad::after { content: ""; display: inline-block; width: 8px; height: 8px; margin-left: 6px; border-radius: 50%; background: #ff9d8a; vertical-align: 2px; }
+.steps [aria-current].bad::after { background: var(--red); }
+.tools { display: flex; gap: 4px; }
+.tools button { border: 1px solid #5d929c; background: transparent; color: #fff; padding: 5px 12px; border-radius: 7px; white-space: nowrap; }
+.tools button:hover { background: #0d6372; }
+.tools button:disabled { opacity: .45; cursor: default; }
+
+.frame { display: grid; grid-template-columns: minmax(0, 1fr) var(--side); gap: 24px; max-width: 1400px; margin: 0 auto; padding: 24px; align-items: start; }
+.view > * + * { margin-top: 24px; }
+.view h1:focus { outline: none; }
+.head { display: flex; flex-wrap: wrap; align-items: end; justify-content: space-between; gap: 8px 20px; }
+.head p { margin-top: 2px; }
+.group > * + * { margin-top: 12px; }
+.group-title { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 12px; }
+
+a { color: var(--teal); font-weight: 600; }
+.chips { display: flex; flex-wrap: wrap; gap: 8px; }
+.chip { display: inline-flex; align-items: center; gap: 7px; min-height: 38px; padding: 5px 14px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--paper); cursor: pointer; }
+.chip:hover { border-color: var(--teal); }
+.chip:has(input:checked), .chip[aria-pressed="true"] { border-color: var(--teal); background: var(--tint); box-shadow: inset 0 0 0 1px var(--teal); }
+.chip input { accent-color: var(--teal); width: 16px; height: 16px; margin: 0; }
+.starts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.starts button { display: flex; flex-direction: column; text-align: left; padding: 10px 14px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--paper); }
+.starts button:hover { border-color: var(--teal); }
+.starts button[aria-pressed="true"] { border-color: var(--teal); box-shadow: inset 0 0 0 1px var(--teal); background: var(--tint); }
+.starts span { display: block; }
+
+.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 12px; }
+.card { position: relative; display: flex; flex-direction: column; gap: 6px; padding: 14px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--paper); cursor: pointer; }
+.card:hover { border-color: var(--teal); }
+.card:has(> input:checked) { border-color: var(--teal); box-shadow: inset 0 0 0 1px var(--teal); }
+.card:has(> input:focus-visible) { outline: 3px solid #f0a020; outline-offset: 2px; }
+.card:not(:has(.pic, .shot)) > strong { padding-right: 24px; }
+.card > input { position: absolute; top: 12px; right: 12px; width: 18px; height: 18px; margin: 0; accent-color: var(--teal); }
+.card .pic { height: 104px; display: grid; place-items: center; }
+.card .pic img, .card .pic svg { max-width: 100%; max-height: 104px; }
+.tags { display: flex; flex-wrap: wrap; gap: 4px; }
+.tag { padding: 0 7px; border-radius: 5px; background: var(--ground); color: var(--muted); font-size: 13px; line-height: 22px; }
+.state { font-size: 13px; color: var(--muted); }
+.good { color: var(--green); }
+.warn { color: var(--amber); }
+.bad-text { color: var(--red); }
+
+.rows { border: 1px solid var(--line); border-radius: var(--radius); background: var(--paper); }
+.row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px 16px; align-items: center; padding: 14px 16px; }
+.row + .row { border-top: 1px solid var(--line); }
+.row label.pick { display: grid; grid-template-columns: 20px minmax(0, 1fr); gap: 2px 12px; cursor: pointer; }
+.row label.pick input { width: 18px; height: 18px; margin: 4px 0 0; accent-color: var(--teal); }
+.row label.pick > span { grid-column: 2; }
+.switch { display: inline-flex; border: 1px solid var(--line-strong); border-radius: 8px; overflow: hidden; }
+.switch label { padding: 4px 12px; font-size: 13px; cursor: pointer; }
+.switch label + label { border-left: 1px solid var(--line-strong); }
+.switch input { position: absolute; opacity: 0; pointer-events: none; }
+.switch label:has(input:checked) { background: var(--teal); color: #fff; }
+.switch label:has(input:focus-visible) { outline: 3px solid #f0a020; }
+
+.twin { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; margin-top: 12px; padding: 12px 16px; border: 1px solid var(--teal); border-radius: var(--radius); background: var(--tint); }
+.twin > .small { flex-basis: 100%; }
+
+.settings { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 14px 20px; padding: 16px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--paper); }
+.field > span { display: block; margin-bottom: 4px; }
+.field input:not([type=checkbox]), .field select, .search { width: 100%; min-height: 38px; padding: 5px 10px; border: 1px solid var(--line-strong); border-radius: 8px; background: #fff; }
+.search.search { width: 200px; }
+
+.pages { display: grid; grid-template-columns: repeat(auto-fill, minmax(196px, 1fr)); gap: 12px; }
+.pages .card { padding: 10px; }
+.pages .shot { border-radius: 6px; overflow: hidden; background: #07151c; aspect-ratio: 4 / 3; display: grid; place-items: center; }
+.pages .shot svg { width: 100%; height: 100%; display: block; }
+.pages .card > input { top: 16px; right: 16px; width: 20px; height: 20px; border-radius: 4px; box-shadow: 0 0 0 2px #fff; background: #fff; }
+.pages .card:not(:has(> input:checked)) .shot { opacity: .42; }
+
+.side { position: sticky; top: 78px; max-height: calc(100vh - 98px); overflow: auto; padding: 18px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--paper); }
+.side > * + * { margin-top: 14px; }
+.device { display: grid; place-items: center; padding: 14px; border-radius: 8px; background: var(--ground); }
+.device svg { width: 100%; max-height: 190px; }
+.facts div { display: grid; grid-template-columns: 68px minmax(0, 1fr); gap: 8px; padding: 5px 0; border-top: 1px solid var(--line); }
+.facts dt { color: var(--muted); }
+.issue { padding: 10px 12px; border-radius: 8px; background: var(--amber-bg); }
+.issue.error { background: var(--red-bg); }
+.issue.info { background: var(--ground); }
+.issue + .issue { margin-top: 8px; }
+.issue .fixes { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.issue button { padding: 3px 10px; border: 1px solid currentColor; border-radius: 7px; background: #fff; font-size: 13px; text-align: left; }
+.issue.error button { color: var(--red); }
+.issue button { color: var(--amber); }
+.issue.info button { color: var(--teal-deep); }
+.issue button:hover { text-decoration: underline; }
+
+.primary, .plain { min-height: 40px; padding: 7px 18px; border-radius: 8px; border: 1px solid var(--teal); }
+.primary { background: var(--teal); color: #fff; font-weight: 700; }
+.primary:hover { background: var(--teal-deep); }
+.primary:disabled { border-color: var(--line-strong); background: #dde4e5; color: #56676c; cursor: not-allowed; font-weight: 400; }
+.plain { background: #fff; color: var(--teal-deep); }
+.plain:hover { background: var(--tint); }
+.plain:disabled { border-color: var(--line); color: var(--muted); background: transparent; cursor: default; }
+.actions { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+.verdict { padding: 16px 18px; border-radius: var(--radius); background: var(--green-bg); }
+.verdict.no { background: var(--red-bg); }
+.verdict.use { background: var(--tint); }
+.verdict > * + * { margin-top: 8px; }
+.where { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); border: 1px solid var(--line); border-radius: var(--radius); background: var(--paper); }
+.where > div { padding: 14px 16px; }
+.where > div + div { border-left: 1px solid var(--line); }
+.where li { margin-top: 6px; }
+pre { margin: 0; padding: 12px 14px; border-radius: 8px; background: #12262d; color: #e4f1f3; overflow: auto; white-space: pre-wrap; }
+.cmd { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: center; margin-top: 6px; }
+.cmd button { padding: 4px 12px; border: 1px solid var(--line-strong); border-radius: 7px; background: #fff; }
+.next { display: grid; gap: 14px; padding: 16px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--paper); }
+details > summary { cursor: pointer; padding: 4px 0; }
+details.box { border: 1px solid var(--line); border-radius: var(--radius); background: var(--paper); padding: 8px 16px; }
+details.box + details.box { margin-top: 8px; }
+.scroll { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; font-size: 14px; }
+td, th { padding: 7px 12px 7px 0; border-top: 1px solid var(--line); text-align: left; vertical-align: top; }
+th { color: var(--muted); font-weight: 400; }
+td:first-child { min-width: 130px; }
+td code { color: var(--muted); }
+
+.nav { display: flex; justify-content: space-between; gap: 12px; }
+.toast { position: fixed; left: 50%; bottom: 24px; z-index: 40; transform: translateX(-50%); display: flex; gap: 14px; align-items: center; max-width: calc(100vw - 32px); padding: 10px 18px; border-radius: 9px; background: #12262d; color: #fff; }
+.toast.error { background: var(--red); }
+.toast button { border: 0; background: transparent; color: #fff; text-decoration: underline; white-space: nowrap; }
+.bar { display: none; }
+
+@media (max-width: 980px) {
+  .frame { grid-template-columns: minmax(0, 1fr); padding: 16px 16px 96px; gap: 16px; }
+  .top { padding: 8px 12px; gap: 6px 10px; }
+  .brand { flex: 1; }
+  .steps { order: 3; flex: 1 0 100%; justify-content: space-between; }
+  .steps button { padding: 6px 8px; flex: 1; }
+  .tools button { padding: 4px 9px; }
+  .side { display: none; position: fixed; inset: auto 0 64px 0; z-index: 30; max-height: 72vh; border-radius: 14px 14px 0 0; box-shadow: 0 -6px 24px #14252b33; }
+  .side.open { display: block; }
+  .bar { position: fixed; inset: auto 0 0 0; z-index: 31; display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 64px; padding: 8px 16px; border-top: 1px solid var(--line); background: var(--paper); }
+  .bar p { min-width: 0; font-size: 13px; line-height: 1.45; }
+  .bar button { white-space: nowrap; }
+  .toast { bottom: 78px; width: max-content; }
+  .where { grid-template-columns: minmax(0, 1fr); }
+  .where > div + div { border-left: 0; border-top: 1px solid var(--line); }
+  .row { grid-template-columns: minmax(0, 1fr); }
+  .row .switch { justify-self: start; margin-left: 32px; }
+}
+@media (max-width: 480px) {
+  .cards { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .cards .card { padding: 10px; }
+  .starts, .pages { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .search.search { width: 150px; }
+  .steps button { font-size: 14px; padding: 6px 4px; }
+}
+@media (prefers-reduced-motion: no-preference) { .chip, .card, .starts button { transition: border-color .12s; } }
+</style>
+</head>
+<body>
+<header class="top">
+  <span class="brand">小钛选配</span>
+  <nav class="steps" id="steps" aria-label="步骤"></nav>
+  <div class="tools">
+    <button type="button" id="undo" data-act="undo">撤销</button>
+    <button type="button" id="open-file" data-act="pick-file">导入</button>
+    <button type="button" id="reset" data-act="reset">重来</button>
+  </div>
+</header>
+<div class="frame">
+  <main class="view" id="view"></main>
+  <aside class="side" id="side" aria-label="我的方案"></aside>
+</div>
+<div class="bar"><p id="bar"></p><button type="button" class="plain" id="toggle-side" data-act="side" aria-expanded="false" aria-controls="side">查看方案</button></div>
+<input type="file" id="file" accept=".json,application/json" hidden>
+<div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+<noscript><p style="padding:24px">这个页面需要浏览器允许运行脚本。也可以在仓库里运行 first_use.py menu，按编号选择。</p></noscript>
+<script>/*RULES*/</script>
+<script type="application/json" id="data">/*DATA*/</script>
+<script>
+"use strict";
+const { catalog: C, preset, tool } = JSON.parse(document.getElementById("data").textContent);
+const T = C.copy, $ = id => document.getElementById(id), clone = value => structuredClone(value);
+const STEPS = [["hardware", "硬件"], ["features", "功能"], ["pages", "页面"], ["confirm", "确认"], ["all", "仓库全貌"]];
+
+/* ---------- 模板：默认转义，导入的内容不会被当成标签 ---------- */
+class Raw { constructor(text) { this.text = text; } }
+const esc = value => String(value).replace(/[&<>"']/g, ch => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
+const put = value => value instanceof Raw ? value.text : Array.isArray(value) ? value.map(put).join("") : value === null || value === undefined || value === false ? "" : esc(value);
+const html = (parts, ...values) => new Raw(parts.reduce((out, part, i) => out + put(values[i - 1]) + part));
+
+/* ---------- 状态 ---------- */
+const presetKey = JSON.stringify(preset), store = "xiaotai-first-use";
+let plan = preset ? clone(preset) : Rules.empty(C), step = "hardware", role = null, past = [], fitOnly = false;
+try {
+  const saved = JSON.parse(localStorage.getItem(store) || "null");
+  if (saved && saved.preset === presetKey) { plan = Rules.load(C, saved.plan); step = STEPS.some(s => s[0] === saved.step) ? saved.step : step; }
+} catch { /* 存储不可用或内容损坏时从头开始 */ }
+const keep = () => { try { localStorage.setItem(store, JSON.stringify({ preset: presetKey, plan, step })); } catch { /* 不影响使用 */ } };
+
+function change(edit, message) {
+  past.push(clone(plan));
+  if (past.length > 50) past.shift();
+  edit(plan);
+  render();
+  if (message) toast(message, true);
+}
+const apply = op => change(p => Rules.apply(p, op));
+let toastTimer;
+function toast(text, undo = false, bad = false) {
+  clearTimeout(toastTimer);
+  $("toast").className = "toast" + (bad ? " error" : "");
+  $("toast").innerHTML = put(html`<span>${text}</span>${undo && html`<button type="button" data-act="undo">撤销</button>`}${bad && html`<button type="button" data-act="close-toast">关闭</button>`}`);
+  $("toast").hidden = false;
+  if (!bad) toastTimer = setTimeout(() => { $("toast").hidden = true; }, 5000);
+}
+
+/* ---------- 示意图：坐标来自固件绘制函数，没有坐标的按页面类型画 ---------- */
+const LOOK = { esp: ["#07151c", "#17313d", "#fff", "#72def8"], live: ["#0a1018", "#1c263a", "#fff", "#4fc3d6"], oled: ["#000", "#000", "#c9ecff", "#c9ecff"], eyes: ["#000", "#000", "#fff", "#72def8"], home: ["#07151c", "#17313d", "#fff", "#72def8"], console: ["#101418", "#1b2329", "#d6e2e6", "#8bd49c"], none: ["#f7fafa", "#e1e9ea", "#14252b", "#007084"] };
+const wide = text => [...text].reduce((sum, ch) => sum + (ch.charCodeAt(0) > 255 ? 1 : .56), 0);
+function cut(text, width, size) {
+  if (wide(text) * size <= width) return text;
+  let out = "";
+  for (const ch of text) { if ((wide(out + ch) + 1) * size > width) break; out += ch; }
+  return out + "…";
+}
+function label(x, y, text, size, color, anchor = "start", width = 300) {
+  return html`<text x="${x}" y="${y}" font-size="${size}" fill="${color}" text-anchor="${anchor}">${cut(text, width, size)}</text>`;
+}
+const box = (x, y, w, h, fill, r = 8) => html`<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${r}" fill="${fill}"/>`;
+function face(k, cx, cy, happy) {
+  const eye = x => happy ? html`<path d="M${x - 20} ${cy + 6}q20 -34 40 0" fill="none" stroke="${k[3]}" stroke-width="9" stroke-linecap="round"/>` : box(x - 14, cy - 24, 28, 48, k[3], 14);
+  return html`${eye(cx - 46)}${eye(cx + 46)}`;
+}
+function sketch(page, k) {
+  const words = page.words.filter(w => w !== page.title), list = (from, count) => words.slice(0, count).map((w, i) => html`${box(16, from + i * 42, 288, 34, k[1])}${label(28, from + 22 + i * 42, w, 15, k[2], "start", 264)}`);
+  switch (page.sketch) {
+    case "face": return html`${face(k, 160, 118)}<path d="M136 172q24 18 48 0" fill="none" stroke="${k[3]}" stroke-width="6" stroke-linecap="round"/>`;
+    case "clock": return html`<text x="160" y="140" font-size="72" font-weight="700" fill="${k[2]}" text-anchor="middle">10:08</text>`;
+    case "chat": return html`${box(16, 56, 190, 40, k[1])}${label(28, 81, "明天要带伞吗？", 15, k[2])}${box(84, 110, 220, 62, "#0d4a57")}${label(96, 135, "明天有小雨，", 15, k[2])}${label(96, 157, "出门记得带伞。", 15, k[2])}`;
+    case "grid": return html`${[0, 1, 2, 3, 4, 5].map(i => box(16 + i % 3 * 98, 56 + Math.floor(i / 3) * 84, 90, 74, k[1]))}${[0, 1, 2, 3, 4, 5].map(i => html`<circle cx="${61 + i % 3 * 98}" cy="${93 + Math.floor(i / 3) * 84}" r="16" fill="${k[3]}" opacity="${1 - i * .1}"/>`)}`;
+    case "settings": return html`${["音量", "麦克风", "息屏"].map((w, i) => html`${label(20, 78 + i * 50, w, 16, k[2])}${box(100, 68 + i * 50, 196, 8, k[1], 4)}${box(100, 68 + i * 50, 130 - i * 36, 8, k[3], 4)}<circle cx="${230 - i * 36}" cy="${72 + i * 50}" r="10" fill="${k[2]}"/>`)}`;
+    case "code": return html`<text x="160" y="134" font-size="48" font-weight="700" letter-spacing="8" fill="${k[2]}" text-anchor="middle">000000</text>${label(160, 176, "六位验证码", 16, k[3], "middle")}`;
+    case "list": return words.length ? list(52, 4) : html`${[0, 1, 2, 3].map(i => html`${box(16, 52 + i * 44, 288, 36, k[1])}${box(28, 65 + i * 44, 130 - i * 16, 9, k[3], 4)}`)}`;
+    case "qr": return html`${box(96, 52, 128, 128, "#fff", 4)}${Array.from({ length: 81 }, (_, i) => (i * 7 + Math.floor(i / 9) * 5) % 3 ? null : box(105 + i % 9 * 12.4, 61 + Math.floor(i / 9) * 12.4, 11, 11, "#14252b", 0))}${label(160, 212, "微信扫码", 16, k[2], "middle")}`;
+    case "keypad": return html`${label(160, 72, "_ _ _ _", 24, k[2], "middle")}${Array.from({ length: 12 }, (_, i) => html`${box(56 + i % 3 * 72, 88 + Math.floor(i / 3) * 36, 64, 30, k[1])}${label(88 + i % 3 * 72, 109 + Math.floor(i / 3) * 36, "123456789<0>"[i], 16, k[2], "middle")}`)}`;
+    case "blocks": return html`${box(60, 70, 64, 64, k[3])}${box(196, 130, 64, 64, "#f0a020")}`;
+    case "fish": return html`${box(0, 40, 320, 200, "#0d4a63", 0)}${[[90, 100], [210, 140], [140, 190]].map(([x, y], i) => html`<path d="M${x} ${y}q26 -24 52 0q-26 24 -52 0l-18 -12v24z" fill="${["#f0a020", "#ff8f73", "#72def8"][i]}"/>`)}`;
+    case "status": return html`<circle cx="160" cy="100" r="26" fill="none" stroke="${k[3]}" stroke-width="6" stroke-dasharray="110 60"/>${label(160, 172, words[0] || "正在连接", 20, k[2], "middle")}`;
+    case "call": return html`<circle cx="160" cy="92" r="32" fill="${k[1]}"/>${label(160, 152, "通话中", 20, k[2], "middle")}${box(40, 180, 110, 40, k[1])}${label(95, 206, "静音", 16, k[2], "middle")}${box(170, 180, 110, 40, "#b3372a")}${label(225, 206, "挂断", 16, "#fff", "middle")}`;
+    default: return words.length ? list(56, 4) : html`${label(160, 128, page.name, 20, k[2], "middle")}`;
+  }
+}
+function shot(page, scheme) {
+  const k = LOOK[scheme.look] || LOOK.none, svg = (view, body) => html`<svg viewBox="${view}" role="img" aria-label="${page.name} 示意图" font-family="inherit">${body}</svg>`;
+  if (scheme.look === "oled") return svg("-8 -20 144 104", html`${box(-4, -4, 136, 72, "#1d2a30", 4)}${box(0, 0, 128, 64, "#000", 0)}${["XIAOTAI 3.0 ONLINE", ...page.words.slice(0, 2)].map((w, i) => html`<text x="3" y="${11 + i * 13}" font-size="8.5" font-family="Consolas, monospace" fill="${k[2]}">${cut(w, 136, 8.5)}</text>`)}`);
+  if (scheme.look === "eyes") {
+    const pair = page.eyes && page.eyes[0], say = i => (pair && pair[i]) || ["请稍候", "连接中"][i], fitted = text => Math.min(20, 118 / wide(text)), eye = (x, i) => html`<circle cx="${x}" cy="120" r="72" fill="#05090b" stroke="#33454c" stroke-width="3"/>${page.sketch === "eyes-text" ? html`<text x="${x}" y="126" font-size="${fitted(say(i))}" fill="#fff" text-anchor="middle">${say(i)}</text>` : html`<circle cx="${x}" cy="120" r="36" fill="${k[3]}"/><circle cx="${x + 10}" cy="110" r="10" fill="#fff"/>`}`;
+    return svg("0 0 320 240", html`${eye(82, 0)}${eye(238, 1)}`);
+  }
+  if (scheme.look === "live") {
+    const tabs = page.tabs || [], same = w => scheme.pages.some(p => p !== page && p.words.includes(w)), body = page.words.filter(w => !tabs.includes(w) && !same(w)).slice(0, 3);
+    return svg("0 0 320 240", html`${box(0, 0, 320, 240, k[0], 0)}${box(0, 0, 320, 34, "#007084", 0)}${label(12, 23, "小钛 3.0  在线", 15, "#fff")}${tabs.map((name, i) => html`${box(i * 80 + 1, 36, 78, 32, name === page.title ? "#007084" : k[1], 0)}${label(i * 80 + 40, 57, name, 14, "#fff", "middle", 76)}`)}${body.map((w, i) => html`${box(12, (tabs.length ? 80 : 50) + i * 50, 296, 42, k[1], 4)}${label(24, (tabs.length ? 106 : 76) + i * 50, w, 15, "#fff", "start", 272)}`)}${!body.length && label(160, 150, page.name, 18, "#fff", "middle")}`);
+  }
+  if (scheme.look === "console") return svg("0 0 320 240", html`${box(0, 0, 320, 240, k[0], 0)}${["> help", "> ai start", "AI: 你好", "> call answer"].map((w, i) => html`<text x="16" y="${44 + i * 30}" font-size="16" font-family="Consolas, monospace" fill="${i % 2 ? k[3] : k[2]}">${w}</text>`)}`);
+  if (scheme.look === "home") return svg("0 0 320 240", html`${box(0, 0, 320, 240, k[0], 0)}${label(160, 100, plan.home, 30, k[2], "middle", 290)}${label(160, 146, Object.keys(plan.features).join(" ") || "ready", 15, k[3], "middle", 290)}`);
+  if (page.draw.length >= 2 && !page.sketch) {
+    return svg("0 0 320 240", html`${box(0, 0, 320, 240, k[0], 0)}${page.title && label(160, 27, page.title, 18, k[2], "middle")}${page.draw.map(d => d.t === "button" ? html`${box(d.x, d.y, d.w, d.h, k[1])}${label(d.x + d.w / 2, d.y + d.h / 2 + 5, d.s, 15, k[2], "middle", d.w - 8)}` : d.s === page.title ? null : label(d.c ? 160 : d.x, d.y + 15, d.s, 15, d.c ? k[2] : k[3], d.c ? "middle" : "start", Math.min(d.w, 316 - (d.c ? 0 : d.x))))}`);
+  }
+  return svg("0 0 320 240", html`${box(0, 0, 320, 240, k[0], 0)}${page.title && page.sketch !== "face" && label(160, 27, page.title, 18, k[2], "middle")}${sketch(page, k)}`);
+}
+
+const part = (board, name) => board.parts.find(p => p.role === name && p.presence !== "absent");
+const isEyes = board => (part(board, "display") || {}).count === 2;
+function screenText(board) {
+  const display = part(board, "display");
+  if (!display) return "无屏幕";
+  const size = `${display.width}×${display.height}`;
+  return isEyes(board) ? `两块 ${display.width / 2}×${display.height} 圆屏` : display.kind === "text-oled" ? `${size} 单色屏` : `${size} ${Rules.has(board, "touch") ? "触摸屏" : "彩屏"}`;
+}
+const family = board => C.boards.filter(b => b.lead === board.lead);
+const release = board => {
+  const version = board.download && board.download.split("+")[0];
+  if (board.path === "fixed") return version ? `已发布 ${version}` : "版本见板卡说明";
+  const use = board.path === "recorded" ? "3.0 只记录意向" : "3.0 可选配";
+  return board.path === "host" ? "在电脑上运行" : version ? `${use}，另有已发布的 ${version}` : "3.0 开发中，固件未发布";
+};
+const downloadLink = board => board.link && html`<p>刷入前：${board.before}步骤看 <code>${board.guide || "docs/boards/README.md"}</code>。</p><p><a href="${board.link}" target="_blank" rel="noopener noreferrer">下载 ${board.download} 固件</a><span class="small muted">（打开 GitHub，要联网）</span></p>`;
+/* 屏幕能不能放下完整界面、有哪些软件可读的按键，只照板表写，没写就说没写 */
+const declared = board => {
+  const display = part(board, "display"), full = display && display.full_ui_capable;
+  return `${display ? `；完整界面：${full === true ? "放得下" : full === false ? "放不下" : "板表没有写"}` : ""}${board.keys ? `；可用按键：${board.keys.join("、") || "没有"}` : ""}`;
+};
+/* 按板表画一块板：屏幕比例、摄像头和按键都来自板表 */
+function boardPicture(board, inner = null, headless = false) {
+  const display = board && !headless ? part(board, "display") : null;
+  if (!display) return html`<svg viewBox="0 0 260 170" role="img" aria-label="没有屏幕的设备示意图">${box(55, 15, 150, 140, "#233a42", 26)}${Array.from({ length: 24 }, (_, i) => html`<circle cx="${92 + i % 6 * 15}" cy="${50 + Math.floor(i / 6) * 15}" r="3.5" fill="#72def8" opacity=".75"/>`)}<circle cx="130" cy="130" r="9" fill="#fff"/></svg>`;
+  if (isEyes(board)) return html`<svg viewBox="0 0 260 170" role="img" aria-label="双眼设备示意图">${box(12, 25, 236, 120, "#233a42", 40)}${inner || html`${[82, 178].map(x => html`<circle cx="${x}" cy="85" r="44" fill="#05090b"/><circle cx="${x}" cy="85" r="21" fill="#72def8"/><circle cx="${x + 6}" cy="79" r="6" fill="#fff"/>`)}`}</svg>`;
+  const scale = Math.min(200 / display.width, 128 / display.height), w = display.width * scale, h = display.height * scale, x = (260 - w) / 2, y = (170 - h) / 2;
+  return html`<svg viewBox="0 0 260 170" role="img" aria-label="${board.model} 示意图">${box(x - 14, y - 12, w + 28, h + 24, "#233a42", 12)}${box(x, y, w, h, display.kind === "text-oled" ? "#000" : "#07151c", 2)}${inner ? html`<svg x="${x}" y="${y}" width="${w}" height="${h}" viewBox="${inner[0]}" preserveAspectRatio="xMidYMid meet">${inner[1]}</svg>` : display.kind === "text-oled" ? html`<text x="${x + 8}" y="${y + 26}" font-size="16" font-family="Consolas, monospace" fill="#c9ecff">XIAOTAI 3.0</text>` : html`<svg x="${x}" y="${y}" width="${w}" height="${h}" viewBox="0 0 320 240">${face(LOOK.esp, 160, 120)}</svg>`}${Rules.has(board, "camera") && html`<circle cx="${x + w / 2}" cy="${y - 6}" r="3.6" fill="#72def8"/>`}${Rules.has(board, "buttons") && html`<circle cx="${x + w + 7}" cy="${y + h / 2}" r="3.6" fill="#fff"/>`}</svg>`;
+}
+
+/* ---------- 各步 ---------- */
+const boardOf = () => Rules.find(C.boards, plan.board);
+const partName = id => T.capabilities[id] || id;
+const names = (items, tail = "") => items.map(partName).join("、") + tail;
+function fit(board) {
+  const missing = Rules.lacks(C, plan, board), wanted = Object.values(plan.hardware).some(Boolean) || Object.values(plan.features).includes("required");
+  if (missing.length) return { ok: false, text: "缺" + names(missing), tone: "bad-text" };
+  const gaps = Object.keys(plan.features).filter(id => plan.features[id] === "required" && board.path === "fixed" && ["denied", "unlisted"].includes(Rules.featureState(C, plan, id, board)));
+  if (gaps.length) return { ok: false, text: `固件说明没有列出${gaps.map(id => Rules.words(C, "features", id)).join("、")}`, tone: "warn" };
+  return { ok: true, text: wanted ? "硬件都满足" : "", tone: "good" };
+}
+
+function hardwareStep() {
+  const board = boardOf(), begins = [...C.products, ...C.starts], groups = Object.keys(T.paths).map(path => [path, C.boards.filter(b => b.path === path && b.lead === b.id)]).filter(([, list]) => list.length);
+  return html`
+  <div class="head"><div><h1 tabindex="-1" id="title">选硬件</h1><p class="muted">选一块板子，再勾出要用的硬件。没有板子也能先往后选。</p></div></div>
+  <section class="group"><div class="group-title"><h2>从哪里开始</h2><span class="muted small">可以跳过。选了会填好功能，后面都能改。</span></div>
+    <div class="starts">${begins.map(s => html`<button type="button" id="start-${s.id}" data-act="start" data-id="${s.id}" aria-pressed="${plan.start === s.id}"><strong>${s.name || s.id}</strong><span class="small muted">${s.about || ""}</span></button>`)}</div></section>
+  <section class="group"><div class="group-title"><h2>要用哪些硬件</h2><span class="muted small">${board ? "已按这块板勾好，去掉不用的，或勾上还缺的。" : "勾上以后，下面会标出哪些板子满足。"}</span></div>
+    <div class="chips">${Rules.PARTS.map(id => html`<label class="chip"><input type="checkbox" id="part-${id}" data-act="part" data-id="${id}" ${(plan.hardware[id] ?? (board ? Rules.has(board, id) : false)) && new Raw("checked")}>${partName(id)}${plan.hardware[id] === true && board && !Rules.has(board, id) && html`<span class="small bad-text">这块板没有</span>`}</label>`)}</div></section>
+  <section class="group"><div class="head"><h2>选板子</h2><label class="chip"><input type="checkbox" id="fit-only" data-act="fit-only" ${fitOnly && new Raw("checked")}>只看满足要求的</label></div>
+    <label class="chip"><input type="radio" name="board" id="board-none" data-act="board" data-id="" ${!plan.board && new Raw("checked")}>还没有板子，先看功能和页面</label></section>
+  ${groups.map(([path, list]) => {
+    const shownList = fitOnly ? list.filter(b => family(b).some(x => fit(x).ok)) : list, both = board && board.twins.length && shownList.some(b => b.id === board.lead) ? family(board) : [];
+    return html`<section class="group"><div class="group-title"><h3>${T.paths[path].name}</h3><span class="muted small">${T.paths[path].about}</span></div>
+      ${shownList.length ? html`<div class="cards">${shownList.map(b => { const mine = board && board.lead === b.id, f = fit(mine ? board : b); return html`<label class="card"><input type="radio" name="board" id="board-${b.id}" data-act="board" data-id="${mine ? board.id : b.id}" ${mine && new Raw("checked")}><span class="pic">${b.image ? html`<img src="${b.image}" alt="${b.model}">` : boardPicture(b)}</span><strong>${b.model}</strong><span class="small muted">${b.revision && b.path !== "host" && `版次 ${b.revision}，`}${screenText(b)}，${release(b)}${b.twins.length > 0 && "；也能" + T.uses.other}</span><span class="tags">${Rules.PARTS.filter(p => p !== "display" && Rules.has(b, p)).map(p => html`<span class="tag">${partName(p)}</span>`)}</span>${f.text && html`<span class="small ${f.tone}">${f.text}</span>`}</label>`; })}</div>${both.length > 0 && html`<div class="twin"><span><strong>${board.model}</strong>　同一块板有两种用法，选你要的：</span><span class="switch" role="radiogroup" aria-label="这块板怎么用">${both.map(b => html`<label><input type="radio" name="use" id="use-${b.id}" data-act="board" data-id="${b.id}" ${b === board && new Raw("checked")}>${Rules.useOf(C, b)}</label>`)}</span><span class="small muted">${T.paths[board.path].name}：${T.paths[board.path].about}</span></div>`}` : html`<p class="muted small">这一类没有满足要求的板子。</p>`}</section>`;
+  })}
+  ${next("features", "下一步：选功能")}`;
+}
+
+const next = (to, text, back = null) => html`<div class="nav">${back ? html`<button type="button" class="plain" data-act="step" data-id="${back}">上一步</button>` : html`<span></span>`}<button type="button" class="primary" id="next" data-act="step" data-id="${to}">${text}</button></div>`;
+const TONE = { listed: "good", built: "good", console: "good", unlisted: "warn", denied: "bad-text", offline: "warn", config: "warn", missing: "bad-text", none: "muted" };
+const options = (items, value, first) => html`${first && html`<option value="" ${value === null && new Raw("selected")}>${first}</option>`}${items.map(([id, name]) => html`<option value="${id}" ${value === id && new Raw("selected")}>${name}</option>`)}`;
+
+function featuresStep() {
+  const board = boardOf(), auto = Rules.interaction(C, { ...plan, interaction: { ...plan.interaction, profile: null, layout: null, voice_control: null } }, board), ui = Rules.interaction(C, plan, board);
+  const homes = [...new Set([...C.products.flatMap(p => p.data.applications), ...plan.applications])];
+  const states = new Set(C.features.map(f => Rules.featureState(C, plan, f.id, board)).filter(s => s !== "missing")), shared = states.size === 1 ? [...states][0] : null;
+  return html`
+  <div class="head"><div><h1 tabindex="-1" id="title">选功能</h1><p class="muted">“必须有”的功能缺硬件就不能导出；“有就更好”的缺硬件时会自动略过。</p></div></div>
+  ${shared && html`<p class="${TONE[shared]}">${T.software_all[shared]}</p>`}
+  <div class="rows">${C.features.map(f => {
+    const level = plan.features[f.id], state = Rules.featureState(C, plan, f.id, board), fact = board && board.features[f.id];
+    return html`<div class="row"><label class="pick"><input type="checkbox" id="feature-${f.id}" data-act="feature" data-id="${f.id}" ${level && new Raw("checked")}><span><strong>${f.name}</strong>　${f.about}</span><span class="small muted">需要${names(f.needs)}${f.setup && "；" + f.setup}</span>${state !== shared && html`<span class="small ${TONE[state]}">${state === "missing" && fact ? `这块板没有${names(fact.missing)}` : T.software[state]}</span>`}</label>
+      ${level && html`<span class="switch" role="radiogroup" aria-label="${f.name}的要求">${[["required", "必须有"], ["optional", "有就更好"]].map(([v, n]) => html`<label><input type="radio" name="level-${f.id}" id="level-${f.id}-${v}" data-act="level" data-id="${f.id}" value="${v}" ${level === v && new Raw("checked")}>${n}</label>`)}</span>`}</div>`;
+  })}</div>
+  <section class="group"><div class="group-title"><h2>怎么操作</h2><span class="muted small">不选时按板子推荐：${Rules.words(C, "profiles", auto.profile)}，${Rules.words(C, "layouts", auto.layout)}。</span></div>
+    <div class="cards">
+      <label class="card"><input type="radio" name="profile" id="profile-auto" data-act="profile" data-id="" ${plan.interaction.profile === null && new Raw("checked")}><strong>按板子推荐</strong><span class="small muted">换板子时跟着变。</span></label>
+      ${C.profiles.map(p => html`<label class="card"><input type="radio" name="profile" id="profile-${p.id}" data-act="profile" data-id="${p.id}" ${plan.interaction.profile === p.id && new Raw("checked")}><strong>${p.name}</strong><span class="small muted">${p.about}</span>${board && board.path !== "fixed" && p.needs.some(n => !Rules.has(board, n)) && html`<span class="small warn">这块板没有${names(p.needs.filter(n => !Rules.has(board, n)))}</span>`}</label>`)}</div></section>
+  <section class="group"><h2>其他设置</h2><div class="settings">
+    <label class="field"><span>布局</span><select id="layout" data-act="layout">${options(C.layouts.map(l => [l.id, l.name]), plan.interaction.layout, `按板子推荐（${Rules.words(C, "layouts", plan.interaction.layout === null ? ui.layout : auto.layout)}）`)}</select></label>
+    ${C.contents.length > 0 && html`<label class="field"><span>屏幕上显示什么</span><select id="content" data-act="content">${options(C.contents.map(x => [x.id, x.name]), plan.interaction.display_content, "不指定，跟着板子走")}</select></label>`}
+    <label class="field"><span>语音控制</span><select id="voice" data-act="voice">${options([["on", "开"], ["off", "关"]], plan.interaction.voice_control === null ? null : plan.interaction.voice_control ? "on" : "off", `按板子推荐（${auto.voice_control ? "开" : "关"}）`)}</select></label>
+    <label class="field"><span>开机首页</span><select id="home" data-act="home">${options(homes.map(id => [id, Rules.words(C, "products", id)]), plan.home, null)}</select></label>
+    <label class="field"><span>来电响铃（秒）</span><input type="number" id="ring" min="1" step="1" data-act="ring" value="${plan.ring_timeout_s}"></label>
+    ${C.plugins.map(p => html`<div class="field"><span>插件</span><label class="chip"><input type="checkbox" id="plugin-${p.id}" data-act="plugin" data-id="${p.id}" ${plan.plugins.includes(p.id) && new Raw("checked")}>${p.name}</label><p class="small muted">${p.about}${C.boards.every(b => b.unread.includes("plugins")) && "3.0 目前只记录，没有代码读取它。"}</p></div>`)}
+  </div></section>
+  ${next("pages", "下一步：选页面", "hardware")}`;
+}
+
+function pagesStep() {
+  const active = Rules.activeSchemes(C, plan), target = Rules.targetScheme(C, plan), scheme = Rules.find(C.schemes, target), board = boardOf();
+  const rows = Object.fromEntries(Rules.pageRows(C, plan).map(r => [r.key, r])), kinds = scheme ? [...new Set(scheme.pages.map(p => p.kind))] : [];
+  const near = s => active.includes(s.id) ? 0 : board && board.schemes.includes(s.id) ? 1 : 2, ordered = C.schemes.filter(s => s.selectable).sort((a, b) => near(a) - near(b));
+  const changed = scheme && scheme.pages.some(p => Rules.own(plan.pages.changes, p.key));
+  return html`
+  <div class="head"><div><h1 tabindex="-1" id="title">选页面</h1><p class="muted">勾出想要的画面，存成界面方案。这里的勾选只记录意向，不会改固件；标“已生效”的是固件现在就有的画面。</p></div></div>
+  <section class="group"><h2>用哪套界面</h2><div class="cards">${ordered.map(s => html`<label class="card"><input type="radio" name="scheme" id="scheme-${s.id}" data-act="scheme" data-id="${s.id}" ${target === s.id && new Raw("checked")}><strong>${s.name}</strong><span class="small muted">${s.about}</span><span class="small ${active.includes(s.id) ? "good" : "muted"}">${active.includes(s.id) ? "这份方案生成后就有" : board ? "这块板要另接" : "先选板子才能判断"}，${s.pages.length} 个画面</span></label>`)}</div>
+    ${board && !active.length && html`<p class="small warn">这份方案生成后没有屏幕画面。下面选的页面都要另接。</p>`}</section>
+  ${scheme && html`<section class="group"><div class="head"><h2>${scheme.name}的画面</h2><div class="actions"><input class="search" type="search" id="page-search" data-search="#page-list" placeholder="找页面" aria-label="找页面"><button type="button" class="plain" data-act="pages-default" id="pages-default" ${!changed && new Raw("disabled")}>恢复默认</button></div></div>
+    <p class="small muted">图是按固件里的画面位置和文字画的示意，不是实拍。换一套界面时，这里的勾选会保留。</p>
+    <div id="page-list">${kinds.map(kind => html`<div class="group" data-block><h3 style="margin-top:18px">${C.kinds[kind]}</h3><div class="pages">${scheme.pages.filter(p => p.kind === kind).map(p => { const r = rows[p.key]; return html`<label class="card" data-text="${p.name} ${p.about}" title="${p.source}"><span class="shot">${shot(p, scheme)}</span><input type="checkbox" id="page-${p.key}" data-act="page" data-id="${p.key}" ${r.want && new Raw("checked")}><strong>${p.name}</strong><span class="small muted">${p.about}</span>${p.features.length > 0 && !p.features.some(id => plan.features[id]) && html`<span class="small muted">配合${p.features.map(id => `「${Rules.words(C, "features", id)}」`).join("或")}使用，现在没有选</span>`}${board && html`<span class="small ${{ on: "good", later: "warn", stays: "warn", switch: "warn", off: "muted" }[r.state]}">${T.page_states[r.state].name}</span>`}</label>`; })}</div></div>`)}</div>
+    <div class="actions"><button type="button" class="plain" id="save-pages" data-act="save-pages">单独保存界面方案</button><span class="small muted">以后可以用“导入”套到别的方案上。</span></div></section>`}
+  ${next("confirm", "下一步：确认", "features")}`;
+}
+
+/* 还没选的不是错误，单独归一类，不标红 */
+const TODO = ["NO_BOARD", "NO_FEATURE"], isTodo = issue => TODO.includes(issue.code);
+const issueBox = issue => html`<div class="issue ${isTodo(issue) ? "info" : issue.level}" data-code="${issue.code}"><p>${issue.text}</p>${issue.fixes.length > 0 && html`<div class="fixes">${issue.fixes.map(f => html`<button type="button" data-act="fix" data-op="${JSON.stringify(f.op)}">${f.text}</button>`)}</div>`}</div>`;
+const command = text => html`<div class="cmd"><pre><code>${text}</code></pre><button type="button" data-act="copy" data-text="${text}">复制</button></div>`;
+const fillCommand = (text, board) => Object.entries({ tool, plan: `${plan.name || "plan"}-plan.json`, manifest: board ? board.manifest : "", board: board ? board.id : "", product: `${plan.name}/product.json`, out: `.local/first-use/${plan.name}`, newboard: ".local/my-board" }).reduce((s, [k, v]) => s.replaceAll(`{${k}}`, v), text);
+
+function confirmStep(issues, verdict) {
+  const board = boardOf(), data = Rules.product(C, plan), errors = issues.filter(i => i.level === "error"), rows = Rules.pageRows(C, plan), skipped = issues.filter(i => i.code === "FEATURE_SKIP" || i.code === "PLUGIN_SKIP");
+  const ui = data.interaction, scheme = Rules.find(C.schemes, Rules.targetScheme(C, plan)), count = state => rows.filter(r => r.state === state).length;
+  const kept = Object.keys(plan.features).filter(id => !issues.some(i => i.code === "FEATURE_SKIP" && i.subject === id)).map(id => Rules.words(C, "features", id)).join("、");
+  const roles = C.next.map(r => ({ ...r, steps: r.steps.filter(s => !s.paths || (verdict.export && s.paths.includes(verdict.path) && (!s.platforms || s.platforms.includes(board.platform)) && (!s.shared || board.shared))) })), current = roles.find(r => r.id === role) || roles[0];
+  const adjust = issues.find(i => i.code === "UI_ADJUST"), off = Object.keys(plan.hardware).filter(id => plan.hardware[id] === false);
+  const reason = verdict.path === "fixed" ? "这块板用现成固件，不接收产品配置" : verdict.path === "none" ? "选好板子才能导出" : "处理完上面的项才能导出";
+  return html`
+  <div class="head"><div><h1 tabindex="-1" id="title">确认方案</h1><p class="muted">看清每一项会落到哪里，再保存或导出。</p></div></div>
+  <label class="field" style="display:block;max-width:360px"><span>产品英文名</span><input type="text" id="name" data-act="name" value="${plan.name}" autocomplete="off" spellcheck="false"></label>
+  ${errors.length ? html`<section class="verdict ${errors.every(isTodo) ? "use" : "no"}"><h2>${errors.every(isTodo) ? "还差一步" : `还有 ${errors.length} 处要处理`}</h2>${errors.map(issueBox)}</section>`
+    : verdict.path === "fixed" ? html`<section class="verdict use"><h2>直接用现成固件</h2><p>${board.model} 已发布 ${board.download || "的版本见板卡说明"}。</p>${downloadLink(board) || html`<p>刷入方法看 <code>${board.guide || "docs/boards/README.md"}</code>。</p>`}${issues.filter(i => ["FIXED_BOARD", "VIDEO_ONEWAY", "FEATURE_UNLISTED", "FEATURE_DENIED"].includes(i.code)).map(issueBox)}</section>`
+    : html`<section class="verdict"><h2>可以导出产品配置</h2>${verdict.path !== "recorded" && html`<p>${T.paths[verdict.path].about}</p>`}${issues.filter(i => ["STANDALONE", "RECORDED", "NO_TRANSPORT", "TIRTC_OFF", "READY", "VIDEO_ONEWAY"].includes(i.code)).map(issueBox)}${issues.some(i => i.code === "READY") && downloadLink(board)}${verdict.path === "host" ? board.command && html`<p>${Rules.hostRun(C)}</p>${command(board.command)}` : verdict.registered && html`${issues.filter(i => i.code === "REGISTERED").map(i => html`<p>${i.text}</p>`)}${command(board.command)}`}</section>`}
+  <section class="group"><h2>每一项会去哪里</h2><div class="where">
+    <div><h3>${verdict.path === "fixed" ? "跟着现成固件走" : "写进产品配置"}</h3><ul>${verdict.path === "fixed" ? html`<li>${board.abilities || "功能见板卡说明"}</li><li>操作方式和页面都由固件决定</li>` : html`<li>功能：${kept || "没有选"}</li><li>操作方式：${Rules.words(C, "profiles", ui.profile)}</li><li>布局：${Rules.words(C, "layouts", ui.layout)}；语音控制${ui.voice_control ? "开" : "关"}</li>${ui.display_content && html`<li>屏幕显示：${Rules.words(C, "contents", ui.display_content)}${board && board.unread.includes("content") && "（只写进配置）"}</li>`}<li>首页：${Rules.words(C, "products", plan.home)}；响铃 ${plan.ring_timeout_s} 秒</li>${plan.plugins.length > 0 && html`<li>插件：${plan.plugins.map(id => Rules.words(C, "plugins", id)).join("、")}</li>`}`}</ul></div>
+    <div><h3>生成时自动处理</h3><ul>${verdict.path === "fixed" ? html`<li>没有生成步骤</li>` : html`${skipped.map(i => html`<li>${i.text}</li>`)}${adjust && html`<li>${adjust.text}</li>`}${verdict.path === "tailored" && !verdict.registered && html`<li>没有功能用到的屏幕、触摸、摄像头和音频驱动会从裁剪工程里去掉</li>`}${verdict.path === "recorded" && html`<li>不会去掉没选的业务模块</li>`}${!skipped.length && !adjust && !["tailored", "recorded"].includes(verdict.path) && html`<li>没有</li>`}`}</ul></div>
+    <div><h3>只记录意向，不会改固件</h3><ul>${off.length > 0 && html`<li>不用${names(off)}</li>`}<li>界面方案：${scheme ? scheme.name : plan.pages.scheme}</li>${board ? Object.entries(T.page_states).filter(([s]) => s !== "off" && count(s)).map(([s, v]) => html`<li>${v.name} ${count(s)} 个：${v.about}</li>`) : html`<li>勾选了 ${rows.filter(r => r.want).length} 个页面，选好板子才知道哪些已生效</li>`}${verdict.path === "fixed" && html`<li>功能选择，用来对照固件</li>`}</ul></div>
+  </div></section>
+  <section class="group"><h2>保存和导出</h2><div class="actions"><button type="button" class="${verdict.export ? "plain" : "primary"}" id="save-plan" data-act="save-plan">保存方案</button><button type="button" class="${verdict.export ? "primary" : "plain"}" id="save-product" data-act="save-product" ${!verdict.export && new Raw("disabled")}>导出产品配置</button><button type="button" class="plain" id="save-pages" data-act="save-pages">保存界面方案</button>${!verdict.export && html`<span class="small muted">${reason}</span>`}</div>
+    <p class="small muted">方案文件能再导入继续改。产品配置就是仓库认识的 product.json，放进以产品名命名的目录使用。</p>
+    ${verdict.path !== "none" && html`<div><p>用仓库原有工具核对一遍，结果写到新目录，不编译：</p>${command(fillCommand("python {tool} check {plan}", board))}<p class="small muted">在仓库根目录运行，文件名换成你保存的位置。macOS 和 Linux 用 python3。</p></div>`}
+    ${verdict.path !== "fixed" && html`<details><summary>看产品配置内容</summary><pre><code id="product-json">${JSON.stringify(data, null, 2)}</code></pre></details>`}</section>
+  <section class="group"><div class="group-title"><h2>接下来</h2><span class="muted small">按你要做的事挑一条。</span></div>
+    <div class="chips" role="group" aria-label="接下来做什么">${roles.map(r => html`<button type="button" class="chip" id="role-${r.id}" data-act="role" data-id="${r.id}" aria-pressed="${r === current}">${r.name}</button>`)}</div>
+    <div class="next">${current.steps.map(s => html`<div><h3>${s.title}</h3><p class="muted">${s.detail}</p>${s.command ? command(fillCommand(s.command, board)) : html`<p><code>${s.path}</code></p>`}</div>`)}</div></section>
+  ${next("all", "看仓库全貌", "pages")}`;
+}
+
+function allStep() {
+  const src = value => html`<code>${value}</code>`, roleName = id => C.roles[id] || id;
+  const sections = [
+    ["板子", ["板子", "屏幕和硬件", "怎么用", "实板记录", "来源"], C.boards.map(b => [b.twins.length ? `${b.model}（同一块板，${Rules.useOf(C, b)}）` : b.model, `${screenText(b)}；${names(b.capabilities)}${declared(b)}`, T.paths[b.path].name, b.record ? b.record + (b.download && b.path !== "fixed" ? "（已发布的 2.x 固件）" : "") : "没有记录", src(b.manifest)])],
+    ["草稿板表", ["标识", "型号", "来源"], C.drafts.map(d => [d.id, d.model, src(d.source)]), "校验用的样例，不能选。"],
+    ["现有产品", ["产品", "说明", "来源"], C.products.map(p => [p.name || p.id, p.about || "", src(p.source)])],
+    ["功能", ["功能", "说明", "需要"], C.features.map(f => [f.name, f.about || "", names(f.needs)])],
+    ["操作方式", ["名称", "说明", "需要"], C.profiles.map(p => [p.name, p.about || "", names(p.needs) || "没有要求"])],
+    ["布局", ["名称", "说明", "需要"], C.layouts.map(p => [p.name, p.about || "", names(p.needs) || "没有要求"])],
+    ["屏幕显示", ["名称", "说明"], C.contents.map(x => [x.name, x.about || "还没有说明"])],
+    ["插件", ["名称", "说明", "需要"], C.plugins.map(p => [p.name, p.about || "", `${p.tier} 及以上；${names(p.needs)}`])],
+    ...C.schemes.map(s => ["页面：" + s.name, ["页面", "说明", "类型", "来源"], s.pages.map(p => [p.name, p.about, C.kinds[p.kind], src(p.source)]), s.about]),
+    ["脚本作品", ["作品", "说明", "类型", "来源"], C.apps.map(a => [a.name, a.about || "还没有说明", { app: "作品", helper: "素材工具", test: "测试示例" }[a.role] || a.role, src(a.id)]), "新作品放进 product/ 对应目录后，重新生成这个页面就会出现。"],
+    ["组成模块", ["模块", "名称"], C.components.map(x => [x.name, src(x.id)]), "由板子和功能决定，不用单独选。"],
+    ["可接器件", ["用途", "型号", "已写进板表目录", "来源"], C.devices.map(d => [roleName(d.role), d.models.join("、"), d.wired ? "是" : "只有驱动", src(d.sources[0])]), "接自己的板子时用，现有板子上不能随意更换。"],
+    ["界面动作", ["动作", "名称", "来源"], C.actions.map(a => [a.about || "还没有说明", src(a.id.replace("XIAOTAI_UI_", "")), src(a.source)]), "界面能发出的操作，写界面时用。"],
+    ["构建开关", ["说明", "名称", "来源"], C.switches.map(s => [s.about || s.prompt || "没有说明", src(s.id), src(s.source)]), "改固件代码时用，不属于选配项。"],
+  ];
+  return html`
+  <div class="head"><div><h1 tabindex="-1" id="title">仓库全貌</h1><p class="muted">仓库里登记的全部内容，按类展开。来源是仓库内的文件和行号。</p></div><div class="actions"><input class="search" type="search" id="all-search" data-search="#all-list" placeholder="查找" aria-label="查找全部内容"><button type="button" class="plain" data-act="expand" id="expand">全部展开</button></div></div>
+  <div id="all-list">${sections.map(([title, heads, rows, note]) => html`<details class="box" data-block><summary><strong>${title}</strong>　<span class="muted">${rows.length} 项</span></summary>${note && html`<p class="small muted">${note}</p>`}<div class="scroll"><table><thead><tr>${heads.map(h => html`<th>${h}</th>`)}</tr></thead><tbody>${rows.map(cells => html`<tr data-text="${cells.map(x => x instanceof Raw ? x.text.replace(/<[^>]+>/g, "") : x).join(" ")}">${cells.map(x => html`<td>${x}</td>`)}</tr>`)}</tbody></table></div></details>`)}</div>
+  <section class="group"><h2>缺口和待补说明</h2>${C.gaps.length ? html`<ul>${C.gaps.map(g => html`<li>${g.kind}：${g.detail} ${src(g.source)}</li>`)}</ul>` : html`<p class="muted">没有。</p>`}</section>
+  <section class="group"><h2>仓库更新以后</h2><p>重新运行一次，板子、产品、功能、页面和作品都会按新的仓库刷新：</p>${command(`python ${tool} open`)}<p class="small muted">当前内容来自 ${C.source.version}，提交 ${C.source.commit || "未知"}，指纹 ${C.source.fingerprint}。</p></section>`;
+}
+
+/* ---------- 我的方案 ---------- */
+function sideView(issues, verdict) {
+  const board = boardOf(), data = Rules.product(C, plan), rows = Rules.pageRows(C, plan), scheme = Rules.find(C.schemes, Rules.targetScheme(C, plan)), real = Rules.resolved(C, plan, board);
+  const wanted = scheme ? scheme.pages.filter(p => rows.some(r => r.key === p.key && r.want)) : [];
+  const first = wanted.find(p => ["face", "clock", "eyes"].includes(p.sketch)) || wanted.find(p => p.kind === "feature") || wanted[0] || (scheme && scheme.pages[0]);
+  const profile = Array.isArray(real) ? real[0] : data.interaction.profile, headless = profile === "headless-key" && !Rules.activeSchemes(C, plan).length;
+  let inner = null;
+  if (board && first && !headless && !isEyes(board) && ["esp", "live", "oled", "home"].includes(scheme.look)) {
+    const drawn = shot(first, scheme).text, at = drawn.indexOf(">");
+    inner = [scheme.look === "oled" ? "0 0 128 64" : "0 0 320 240", new Raw(drawn.slice(at + 1, drawn.lastIndexOf("</svg>")))];
+  }
+  const count = state => rows.filter(r => r.state === state).length, pageText = ["on", "switch", "later", "stays"].filter(count).map(s => `${T.page_states[s].name} ${count(s)}`).join("，");
+  // 确认页正文已经写出的提示，这里不再重复
+  const clear = !issues.some(i => i.level === "error");
+  const said = i => step === "confirm" && (i.level === "error" || clear && ["STANDALONE", "RECORDED", "NO_TRANSPORT", "TIRTC_OFF", "READY", "VIDEO_ONEWAY", "FIXED_BOARD", "FEATURE_UNLISTED", "FEATURE_DENIED", "REGISTERED"].includes(i.code));
+  const by = level => issues.filter(i => i.level === level && !isTodo(i) && !said(i)), todo = issues.filter(i => isTodo(i) && !said(i));
+  return html`<h2>我的方案</h2>
+  <div class="device">${boardPicture(board, inner, headless)}</div>
+  ${inner && html`<p class="small muted">示意：${first.name}，${T.page_states[rows.find(r => r.key === first.key).state].name}</p>`}
+  <dl class="facts small">
+    <div><dt>板子</dt><dd>${board ? Rules.boardLabel(C, board) : plan.board || "还没选"}</dd></div>
+    <div><dt>功能</dt><dd>${Object.keys(plan.features).map(id => Rules.words(C, "features", id) + (plan.features[id] === "optional" ? "（可选）" : "")).join("、") || "还没选"}</dd></div>
+    <div><dt>操作</dt><dd>${Rules.words(C, "profiles", data.interaction.profile)}，${Rules.words(C, "layouts", data.interaction.layout)}${data.interaction.display_content && `，显示${Rules.words(C, "contents", data.interaction.display_content)}`}</dd></div>
+    <div><dt>页面</dt><dd>${!scheme ? plan.pages.scheme : board || plan.pages.scheme ? scheme.name : `还没定，先按 ${scheme.name}`}<br>${board ? pageText : `勾选 ${rows.filter(r => r.want).length} 个，选好板子才知道哪些已生效`}</dd></div>
+  </dl>
+  ${todo.length > 0 && html`<section><h3>还要选</h3>${todo.map(issueBox)}</section>`}
+  ${by("error").length > 0 && html`<section><h3 class="bad-text">要处理 ${by("error").length}</h3>${by("error").map(issueBox)}</section>`}
+  ${by("warn").length > 0 && html`<section><h3 class="warn">请留意 ${by("warn").length}</h3>${by("warn").map(issueBox)}</section>`}
+  ${verdict.ok && html`<p class="good">${verdict.export ? "可以导出产品配置。" : "直接用现成固件，不用导出。"}</p>`}
+  ${by("info").length > 0 && html`<details id="info"><summary class="small">说明 ${by("info").length}</summary>${by("info").map(issueBox)}</details>`}`;
+}
+
+/* ---------- 渲染 ---------- */
+function filter(input) {
+  const query = input.value.trim().toLowerCase(), list = document.querySelector(input.dataset.search);
+  if (!list) return;
+  for (const block of list.querySelectorAll("[data-block]")) {
+    let hits = 0;
+    for (const item of block.querySelectorAll("[data-text]")) { item.hidden = Boolean(query) && !item.dataset.text.toLowerCase().includes(query); hits += !item.hidden; }
+    block.hidden = Boolean(query) && !hits;
+    if (block.tagName === "DETAILS" && query) block.open = hits > 0;
+  }
+}
+function render(focusTitle = false) {
+  const active = document.activeElement, id = active && active.id, at = active && active.type === "text" ? active.selectionStart : null, y = scrollY;
+  const query = Object.fromEntries([...document.querySelectorAll("[data-search]")].map(i => [i.id, i.value])), open = [...document.querySelectorAll("#side details[open]")].map(d => d.id);
+  const issues = Rules.evaluate(C, plan), verdict = Rules.outcome(C, plan, issues), errors = issues.filter(i => i.level === "error" && !isTodo(i)).length;
+  $("steps").innerHTML = put(STEPS.map(([key, name]) => html`<button type="button" id="step-${key}" data-act="step" data-id="${key}" class="${issues.some(i => i.step === key && i.level === "error" && !isTodo(i)) ? "bad" : ""}" ${key === step && new Raw('aria-current="step"')}>${name}</button>`));
+  $("view").innerHTML = put({ hardware: hardwareStep, features: featuresStep, pages: pagesStep, confirm: () => confirmStep(issues, verdict), all: allStep }[step]());
+  $("side").innerHTML = put(sideView(issues, verdict));
+  const board = boardOf();
+  $("bar").textContent = `${board ? board.model : "还没选板子"}，${Object.keys(plan.features).length} 项功能` + (errors ? `，${errors} 处要处理` : verdict.export ? "，可以导出" : "");
+  $("undo").disabled = !past.length;
+  for (const [key, value] of Object.entries(query)) if (value && $(key)) { $(key).value = value; filter($(key)); }
+  for (const key of open) if ($(key)) $(key).open = true;
+  if (focusTitle) { scrollTo(0, 0); $("title").focus(); }
+  else {
+    scrollTo(0, y);
+    if (id && $(id)) { $(id).focus({ preventScroll: true }); if (at !== null) $(id).setSelectionRange(at, at); }
+  }
+  keep();
+}
+function go(to) { step = to; $("toast").hidden = true; $("side").classList.remove("open"); $("toggle-side").setAttribute("aria-expanded", "false"); render(true); }
+
+function download(name, value) {
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(new Blob([JSON.stringify(value, null, 2) + "\n"], { type: "application/json" }));
+  link.download = name;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(link.href), 10000);
+  toast(`已保存 ${name}`);
+}
+const fileName = tail => (/^[a-z0-9-]{1,60}$/.test(plan.name) ? plan.name : "xiaotai") + tail;
+
+const CLICK = {
+  step: d => go(d.id),
+  start: d => {
+    if (plan.start === d.id) { change(p => { const fresh = Rules.empty(C); fresh.board = p.board; Object.assign(p, fresh); }, "已清空起点填的内容，板子保留。"); return; }
+    change(p => Object.assign(p, Rules.start(C, d.id, p.board)), `已按「${Rules.find([...C.products, ...C.starts], d.id).name || d.id}」填好，板子保留。`);
+  },
+  fix: d => apply(JSON.parse(d.op)),
+  undo: () => { if (past.length) { plan = past.pop(); $("toast").hidden = true; render(); } },
+  "close-toast": () => { $("toast").hidden = true; },
+  reset: () => { go("hardware"); change(p => Object.assign(p, preset ? clone(preset) : Rules.empty(C)), "已恢复到最初。"); },
+  "pick-file": () => $("file").click(),
+  side: () => { const open = $("side").classList.toggle("open"); $("toggle-side").setAttribute("aria-expanded", String(open)); $("toggle-side").textContent = open ? "收起" : "查看方案"; },
+  "pages-default": () => { const scheme = Rules.find(C.schemes, Rules.targetScheme(C, plan)); change(p => { for (const page of scheme.pages) delete p.pages.changes[page.key]; }); },
+  "save-plan": () => download(fileName("-plan.json"), plan),
+  "save-pages": () => download(fileName("-pages.json"), Rules.pagesFile(C, plan)),
+  "save-product": () => { if (Rules.outcome(C, plan, Rules.evaluate(C, plan)).export) download("product.json", Rules.product(C, plan)); },
+  role: d => { role = d.id; render(); },
+  expand: () => { const all = [...document.querySelectorAll("#all-list details")], open = all.some(x => !x.open); all.forEach(x => { x.open = open; }); $("expand").textContent = open ? "全部收起" : "全部展开"; },
+  copy: async (d, node) => {
+    try { await navigator.clipboard.writeText(d.text); node.textContent = "已复制"; } catch { getSelection().selectAllChildren(node.previousElementSibling); node.textContent = "已选中"; }
+    setTimeout(() => { node.textContent = "复制"; }, 2000);
+  },
+};
+const CHANGE = {
+  board: d => apply({ set: "board", value: d.id || null }),
+  part: (d, node) => { const board = boardOf(); apply({ part: d.id, to: node.checked ? true : board && Rules.has(board, d.id) ? false : null }); },
+  "fit-only": (d, node) => { fitOnly = node.checked; render(); },
+  feature: (d, node) => apply({ feature: d.id, to: node.checked ? "required" : null }),
+  level: (d, node) => apply({ feature: d.id, to: node.value }),
+  profile: d => apply({ ui: { profile: d.id || null } }),
+  content: (d, node) => apply({ ui: { display_content: node.value || null } }),
+  layout: (d, node) => apply({ ui: { layout: node.value || null } }),
+  voice: (d, node) => apply({ ui: { voice_control: node.value ? node.value === "on" : null } }),
+  home: (d, node) => change(p => { p.home = node.value; if (!p.applications.includes(node.value)) p.applications = [node.value, ...p.applications]; }),
+  ring: (d, node) => apply({ set: "ring", value: Number.isInteger(Number(node.value)) ? Number(node.value) : 0 }),
+  plugin: (d, node) => apply({ plugin: d.id, to: node.checked }),
+  scheme: d => apply({ set: "scheme", value: d.id }),
+  page: (d, node) => apply({ page: d.id, to: node.checked }),
+};
+document.addEventListener("click", event => {
+  const node = event.target.closest("button[data-act]");
+  if (node && CLICK[node.dataset.act]) CLICK[node.dataset.act](node.dataset, node);
+});
+document.addEventListener("change", event => {
+  const act = event.target.dataset.act;
+  if (act && CHANGE[act]) CHANGE[act](event.target.dataset, event.target);
+});
+const typed = event => {
+  if (event.isComposing) return;
+  if (event.target.dataset.search) filter(event.target);
+  else if (event.target.id === "name") { plan.name = event.target.value.trim(); render(); }
+};
+document.addEventListener("input", typed);
+document.addEventListener("compositionend", typed);
+$("file").addEventListener("change", async event => {
+  const file = event.target.files[0];
+  event.target.value = "";
+  if (!file) return;
+  let raw;
+  try { raw = JSON.parse((await file.text()).replace(/^\uFEFF/, "")); } catch (error) {
+    const line = /line (\d+)/.exec(error.message);  // Safari 不报行号
+    toast(T.errors.json.replace("{where}", line ? T.errors.json_line.replace("{line}", line[1]) : ""), false, true); return;
+  }
+  try {
+    const loaded = Rules.load(C, raw, plan);
+    go(raw.format === Rules.PAGES_FORMAT ? "pages" : "confirm");
+    change(p => Object.assign(p, loaded), `已导入 ${file.name}`);
+  } catch (error) { toast(error.message, false, true); }
+});
+render();
+</script>
+</body>
+</html>

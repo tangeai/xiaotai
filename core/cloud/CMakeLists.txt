@@ -25,6 +25,14 @@ if(ESP_PLATFORM)
         if(XIAOTAI_BIND_REQUIRE_LOCAL_CONFIRM)
             target_compile_definitions(xiaotai_live_start PRIVATE XIAOTAI_BIND_REQUIRE_LOCAL_CONFIRM=1)
         endif()
+        # Set by the project's generated/xiaotai_3_0.cmake for a board whose firmware
+        # before 3.0 stored its binding as one record (board.json migration.legacy_storage).
+        if(XIAOTAI_LEGACY_IDENTITY_SPACE)
+            target_compile_definitions(xiaotai_live_start PRIVATE
+                "XIAOTAI_LIVE_LEGACY_IDENTITY_SPACE=\"${XIAOTAI_LEGACY_IDENTITY_SPACE}\""
+                "XIAOTAI_LIVE_LEGACY_FINGERPRINT=${XIAOTAI_LEGACY_IDENTITY_FINGERPRINT}"
+                "XIAOTAI_LIVE_LEGACY_CLIENT_PREFIX=\"${XIAOTAI_LEGACY_IDENTITY_CLIENT_PREFIX}\"")
+        endif()
     endif()
     return()
 endif()

@@ -38,5 +38,11 @@
     }
   },
   "variants": [{"name": "default", "default": true}],
-  "migration": {"stage": "platform-project"}
+  "migration": {
+    "stage": "platform-project",
+    "legacy_storage": {
+      "identity": {"layout": "record", "space": "xmini", "fingerprint": "lower-colon", "client_prefix": "c3"},
+      "wifi": {"layout": "plain", "space": "xmini"}
+    }
+  }
 }

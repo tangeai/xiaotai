@@ -26,6 +26,7 @@
     {"name": "reset", "role": "system", "software_readable": false}
   ],
   "wiring": {
+    "s3": {"partition_layout": "legacy-dual-ota"},
     "buses": {
       "i2c": {"port": 0, "sda_pin": 1, "scl_pin": 2, "hz": 100000, "pullup": true},
       "spi": {"spi_host": 2, "sclk_pin": 41, "mosi_pin": 40, "hz": 80000000},

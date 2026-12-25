@@ -425,9 +425,6 @@ def validate_drivers(board):
     # whose microphone or speaker stays silent.
     if board["wiring"]["devices"]["audio"]["driver"] == "inmp441_max98357a":
         raise WiringError("/wiring/devices/audio/driver", "split I2S assembly not implemented")
-    if "s3" in board["wiring"]:
-        # Without this the project would silently keep the single-app table.
-        raise WiringError("/wiring/s3/partition_layout", "S3 partition assembly not implemented")
 
 
 def validate_contract(board):
@@ -439,6 +436,8 @@ def validate_contract(board):
             raise WiringError(pointer or path, message)
 
     target, wiring = board["target"], board["wiring"]
+    resources = board.get("resources")
+    flash = resources.get("flash_bytes") if isinstance(resources, dict) else None
     caps, parts = set(board["capabilities"]), board["peripherals"]
     require(board["platform"] == "esp-idf" and target in GPIO, "unsupported platform or target")
     require(isinstance(wiring, dict) and {"buses", "devices"} <= wiring.keys()
@@ -452,7 +451,6 @@ def validate_contract(board):
         chip = json.loads(catalog.read_text(encoding="utf-8"))["chips"][target]
         straps = chip["strapping"]
         allowed = chip.get("documented_straps", {}).get(board.get("id"), {})
-        resources = board.get("resources", {})
         require(isinstance(resources, dict), "missing resources", "/resources")
         psram = resources.get("psram_bytes")
         require(type(psram) is int and psram == 0, "no PSRAM on this target", "/resources/psram_bytes")
@@ -606,13 +604,13 @@ def validate_contract(board):
                 f"esp32p4 revision_min {rev} requires {expected_cpu} MHz in ESP-IDF v6.1.1",
                 "/wiring/p4/cpu_mhz")
         if "partition_layout" in p4:
-            require(board.get("resources", {}).get("flash_bytes") == 33554432,
+            require(type(flash) is int and flash == 33554432,
                     "p4 partition_layout requires 32 MiB flash", "/resources/flash_bytes")
 
     if "s3" in wiring:
         require(target == "esp32s3", "s3 configuration requires esp32s3", "/wiring/s3")
         fields("s3", wiring["s3"], "/wiring/s3")
-        require(board.get("resources", {}).get("flash_bytes") == 16777216,
+        require(type(flash) is int and flash == 16777216,
                 "s3 partition_layout requires 16 MiB flash", "/resources/flash_bytes")
 
     display, audio = devices.get("display", {}), devices["audio"]

@@ -124,7 +124,7 @@ MAIN_COMPONENT_RE = re.compile(r"\bxiaotai_[a-z0-9_]+\b")
 ESP_IDF_PROFILES = {
     "esp32c3": "esp32c3/xmini-c3-xiaotai",
     "esp32c6": "common/chips/esp32c6",
-    "esp32p4": "esp32p4/waveshare-p4-xiaotai",
+    "esp32p4": "common/chips/esp32p4",
     "esp32s3": "common/chips/esp32s3",
     "esp32s31": "esp32s31/mosaico-s31-xiaotai",
 }
@@ -440,6 +440,26 @@ def _select_hosted_coprocessor(board: dict[str, Any]) -> tuple[str, dict[str, An
     return None
 
 
+# board.json migration.legacy_storage spelling -> the identity engine's enumerator.
+FINGERPRINTS = {"upper-colon": "XIAOTAI_FINGERPRINT_UPPER_COLON", "lower-colon": "XIAOTAI_FINGERPRINT_LOWER_COLON"}
+
+
+def legacy_storage_lines(board: dict[str, Any]) -> list[str]:
+    """CMake settings for the storage of firmware shipped before 3.0; none for a board without it."""
+    storage = board.get("migration", {}).get("legacy_storage", {})
+    lines = []
+    if "identity" in storage:
+        identity = storage["identity"]
+        lines += [
+            f'set(XIAOTAI_LEGACY_IDENTITY_SPACE {cmake_string(identity["space"])})',
+            f'set(XIAOTAI_LEGACY_IDENTITY_FINGERPRINT {cmake_string(FINGERPRINTS[identity["fingerprint"]])})',
+            f'set(XIAOTAI_LEGACY_IDENTITY_CLIENT_PREFIX {cmake_string(identity["client_prefix"])})',
+        ]
+    if "wifi" in storage:
+        lines.append(f'set(XIAOTAI_LEGACY_WIFI_SPACE {cmake_string(storage["wifi"]["space"])})')
+    return lines
+
+
 def cmake_string(value: str) -> str:
     """Safely format a single-line CMake double-quoted string value."""
     for ch in value:
@@ -559,9 +579,6 @@ def render(root: Path, board_path: Path, product_path: Path, *, tirtc=False,
            variant: str | None = None) -> dict[str, bytes]:
     physical_board, product, board, report, isolated = _validate_assembly(
         root, board_path, product_path, variant=variant, tirtc=tirtc)
-    if "legacy_storage" in physical_board.get("migration", {}):
-        # Declaration only so far. Building anyway would hide the binding of every upgraded device.
-        raise ConfigError("migration.legacy_storage 还没有接进固件：现在生成的固件认不出设备原有的绑定")
     needs = product_needs(root, board, product)
     bits = need_bits(root)
     mask = sum(bits[name] for name in needs)
@@ -722,6 +739,7 @@ def render(root: Path, board_path: Path, product_path: Path, *, tirtc=False,
     if "wiring" in board or "sdk_managed" in board:
         files["xiaotai_board_gen.c"] = board_codegen.render(board, c_string)
         cmake.insert(-1, "set(XIAOTAI_GENERATED_BOARD ON)")
+    cmake[-1:-1] = legacy_storage_lines(board)
     if "sdk_managed" in board:
         files["xiaotai_sdk_managed.h"] = board_codegen.managed_header(board, c_string)
         cmake.insert(-1, "set(XIAOTAI_SDK_MANAGED ON)")
@@ -853,6 +871,10 @@ def render(root: Path, board_path: Path, product_path: Path, *, tirtc=False,
                 p4_lines.append("CONFIG_CAM_CTLR_MIPI_CSI_ISR_CACHE_SAFE=y\n")
             files["xiaotai_p4.defaults"] = "".join(p4_lines).encode("ascii")
             cmake.insert(-1, "set(XIAOTAI_APP_P4_DEFAULTS ON)")
+        s3 = board["wiring"].get("s3")
+        if s3:
+            files["xiaotai_s3.defaults"] = b"CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y\n"
+            cmake.insert(-1, f'set(XIAOTAI_S3_PARTITION_LAYOUT "{s3["partition_layout"]}")')
         if board["wiring"].get("hooks"):
             cmake.insert(-1, "set(XIAOTAI_BOARD_HOOKS ON)")
     files[CMAKE_NAME] = "\n".join(cmake).encode("utf-8")

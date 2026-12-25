@@ -15,6 +15,7 @@ def new_board(root):
     board = json.loads((root / "boards/xmini/c3-v3/board.json").read_text(encoding="utf-8"))
     board.update(id="fixture-oled-mini", vendor="Fixture", model="OLED Mini", revision="A",
                  project_dir="firmware/esp-idf/app")
+    board["migration"].pop("legacy_storage", None)  # A new board has no earlier firmware.
     board["wiring"]["buses"]["i2c"].update(sda_pin=3, scl_pin=2)
     board["wiring"]["devices"]["display"].update(mirror_y=False)
     board["peripherals"]["display"]["height"] = 32
