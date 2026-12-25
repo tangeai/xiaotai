@@ -11,6 +11,20 @@
 # test's own xiaotai_hal_network(). It wraps the port's allocators and task
 # creation to see where the engine puts its memory and its worker.
 find_package(Python3 COMPONENTS Interpreter REQUIRED)
+# Exercise the embedded Linux provider against the same engine sources.
+# Keep the host provider and provisioning options on all other targets.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING)
+    set(managed_sources ${sources})
+    list(TRANSFORM managed_sources PREPEND "../")
+    xiaotai_host_test(net_linux_managed
+        SOURCES ../linux/tests/managed_test.c ../linux/managed.c ../linux/udp.c
+                ../linux/probe.c ${managed_sources}
+        INCLUDE ../src ../include LINK ${requires})
+    target_compile_definitions(net_linux_managed PRIVATE
+        CONFIG_XIAOTAI_NET_PROVISION_PORTAL=0 CONFIG_XIAOTAI_NET_PROVISION_SERIAL=0
+        CONFIG_XIAOTAI_NET_WORKER_STACK_BYTES=262144)
+endif()
+
 xiaotai_host_test(net_lifecycle SOURCES lifecycle_test.c LINK xiaotai_net INCLUDE ../src)
 target_link_options(net_lifecycle PRIVATE "LINKER:--wrap=xiaotai_mem_alloc" "LINKER:--wrap=xiaotai_mem_calloc"
                     "LINKER:--wrap=xiaotai_task_create")
