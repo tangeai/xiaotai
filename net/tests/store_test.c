@@ -899,6 +899,81 @@ static void forget_suppress_reimport(void)
     puts("forget suppress reimport: launcher and import_space persistently suppressed after forget");
 }
 
+static void import_v1_is(const uint8_t *record, size_t record_size)
+{
+    uint8_t blob[128];
+    size_t size = sizeof(blob);
+    assert(xiaotai_kv_get(IMPORT, "credentials_v1", blob, &size, WAIT) == XIAOTAI_OK);
+    assert(size == record_size && !memcmp(blob, record, size));
+}
+
+/* The network 2.x keeps since v1.2.0, written out byte by byte: uint32 version,
+ * ssid[33], password[65] and two bytes of padding, in place of the strings. */
+static void import_2x_record(void)
+{
+    const xiaotai_net_credentials_t old = fixture('v', 10);
+    uint8_t record[105] = {1};
+    memcpy(record + 4, old.ssid, strlen(old.ssid));
+    memcpy(record + 37, old.password, strlen(old.password));
+    launcher_as(NULL, NULL, XIAOTAI_ERR_NOT_FOUND);
+
+    /* Joined, never copied as ours, never touched: 2.x finds it after a rollback. */
+    assert(xiaotai_kv_set(IMPORT, "credentials_v1", record, 104, WAIT) == XIAOTAI_OK);
+    start_import(SPACE, IMPORT);
+    assert(xiaotai_net_has_saved_credentials() && token_for(old.ssid, 1));
+    read_credentials(XIAOTAI_ERR_NOT_FOUND, NULL);
+    assert(xiaotai_net_forget_credentials() == XIAOTAI_OK);
+    settle();
+    stop_keep();
+    import_v1_is(record, 104);
+    import_unchanged(NULL, 0, NULL, NULL);
+
+    /* An open network has an empty password. */
+    memset(record + 37, 0, 65);
+    assert(xiaotai_kv_erase_space(SPACE, WAIT) == XIAOTAI_OK);
+    assert(xiaotai_kv_set(IMPORT, "credentials_v1", record, 104, WAIT) == XIAOTAI_OK);
+    start_import(SPACE, IMPORT);
+    assert(token_for(old.ssid, 1));
+    stop_keep();
+    memcpy(record + 37, old.password, strlen(old.password));
+
+    /* 2.x writes the record before it removes the strings, so it wins over them;
+     * a record 2.x would reject never brings the older strings back. */
+    const xiaotai_net_credentials_t strings = fixture('s', 8);
+    for (unsigned bad = 0; bad < 7; ++bad) {
+        uint8_t changed[105];
+        memcpy(changed, record, sizeof(changed));
+        size_t size = 104;
+        if (bad == 1) changed[0] = 2;
+        if (bad == 2) changed[3] = 1;
+        if (bad == 3) memset(changed + 4, 'x', 33);
+        if (bad == 4) changed[4] = 0;
+        if (bad == 5) size = 103;
+        if (bad == 6) size = 105;
+        assert(xiaotai_kv_erase_space(SPACE, WAIT) == XIAOTAI_OK);
+        assert(xiaotai_kv_set_str(IMPORT, "ssid", strings.ssid, WAIT) == XIAOTAI_OK);
+        assert(xiaotai_kv_set_str(IMPORT, "password", strings.password, WAIT) == XIAOTAI_OK);
+        assert(xiaotai_kv_set(IMPORT, "credentials_v1", changed, size, WAIT) == XIAOTAI_OK);
+        start_import(SPACE, IMPORT);
+        assert(xiaotai_net_has_saved_credentials() == (bad == 0));
+        if (bad == 0) assert(token_for(old.ssid, 1));
+        else assert(!token_for("", 0));
+        stop_keep();
+        import_v1_is(changed, size);
+        import_unchanged(NULL, 0, strings.ssid, strings.password);
+    }
+
+    /* Only an import reads it: this engine's own namespace keeps its own rules. */
+    assert(xiaotai_kv_erase_space(IMPORT, WAIT) == XIAOTAI_OK);
+    assert(xiaotai_kv_erase_space(SPACE, WAIT) == XIAOTAI_OK);
+    assert(xiaotai_kv_set(SPACE, "credentials_v1", record, 104, WAIT) == XIAOTAI_OK);
+    start_import(SPACE, IMPORT);
+    assert(!xiaotai_net_has_saved_credentials() && !token_for("", 0));
+    stop_keep();
+    xiaotai_kv_host_clear();
+    puts("import namespace: the record of 2.x is joined, read only, before the strings it replaced");
+}
+
 int main(int argc, char **argv)
 {
     assert(xiaotai_kv_init() == XIAOTAI_OK);
@@ -911,6 +986,7 @@ int main(int argc, char **argv)
     else if (!strcmp(argv[1], "timeout")) timeout();
     else if (!strcmp(argv[1], "launcher")) launcher_fallback();
     else if (!strcmp(argv[1], "import")) import_read_only();
+    else if (!strcmp(argv[1], "import_2x")) import_2x_record();
     else if (!strcmp(argv[1], "forget_suppress")) forget_suppress_reimport();
     else if (!strcmp(argv[1], "history")) history_record(4);
     else if (!strcmp(argv[1], "history_492")) history_record(5);
