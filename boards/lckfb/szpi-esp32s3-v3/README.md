@@ -13,7 +13,7 @@
 | 摄像头 | DVP，GC2145/GC0308，320×240，软件编 MJPEG |
 | 级别 | T2；状态 bring-up：只编译通过，还没上板 |
 
-分区沿用 2.x 布局（nvs 0x9000、phy_init、factory 0x10000、xt_scratch），已配网、已绑定的板只换应用时数据保留；烧录只写应用槽（`tools/firmware/app_only_flash.py` 给出命令）。
+分区是单应用布局（nvs 0x9000、phy_init、factory 0x10000、xt_scratch）。板上已是这张分区表时，只换应用会保留配网和绑定；2.0.0 起的 2.x 是双 OTA 布局（0x10000 为 otadata），两者的应用不能互刷；烧录只写应用槽（`tools/firmware/app_only_flash.py` 给出命令）。
 
 板表：`board.c`（纯 C，`xiaotai/board_ops.h`），零件全部来自 `hal/drivers` 的可复用驱动：
 
@@ -22,8 +22,8 @@
 | 屏 + 触摸 | `xiaotai/drivers/display_st7789.h`（SPI 彩屏公共部分 `display_spi_lcd.h`；ESP-IDF 自带的 ST7789 驱动） | MOSI 40、SCLK 41、DC 39，无复位脚；原生 240×320，反色 + 交换 xy + x 镜像得到 320×240；背光 GPIO42 低有效固定电平驱动（与 2.x 一致，避免与摄像头 XCLK 争用 LEDC）；触摸先 x 镜像再交换 |
 | IO 扩展 | `xiaotai/drivers/i2c_bus.h` 的 `xiaotai_i2c_bus_write` | PCA9557（0x19）：IO0 屏片选（上电保持高电平未选中，待 SPI3 模式 2 建总线并完成 `panel_reset` 后拉低选中，与 2.x 一致）、IO1 功放（高开，音频驱动按需开关）、IO2 摄像头供电（低开，摄像头驱动按需开关）；板表在互斥锁保护下维护输出字节影子 `s_levels`，每次整字节写 |
 | 音频 | `xiaotai/drivers/audio_es8311.h` 的 ES7210 模式（`adc_address` 0x41，功放走 `amp` 回调） | I2S0：MCLK 38、BCLK 14、WS 13、DIN 12、DOUT 45，16 kHz，MCLK 256 倍；ES8311 放音（标准模式，槽宽 32 位与采集共用 BCLK），ES7210 TDM 4 槽采集，线上顺序 MIC1、MIC3（回采参考）、MIC2、MIC4，MIC1/MIC2 固定增益 24 dB；功放开启后等 120 ms |
-| 摄像头 | `xiaotai/drivers/camera_dvp.h` + `xiaotai/drivers/jpeg_encoder.h` | DVP：XCLK 5（20 MHz，LEDC 定时器 1 / 通道 1）、D0–D7 16/18/8/17/15/6/4/9、VSYNC 3、HREF 46、PCLK 7；GC2145 或 GC0308，QVGA YUV422，旋转 0；SCCB 借用 I2C0；供电走扩展器 IO2，上电后等 10 ms；帧缓冲 2 个放 PSRAM，DMA 单块上限 16 KB；软件 JPEG（4:2:0）出 MJPEG |
+| 摄像头 | `xiaotai/drivers/camera_dvp.h` + `xiaotai/drivers/jpeg_encoder.h` | DVP：XCLK 5（20 MHz，LEDC 定时器 1 / 通道 1）、D0–D7 16/18/8/17/15/6/4/9、VSYNC 3、HREF 46、PCLK 7；GC2145 或 GC0308，QVGA YUV422，旋转 0；SCCB 借用 I2C0；供电走扩展器 IO2，上电后等 10 ms；帧缓冲 2 个放 PSRAM，DMA 单块上限 8 KB；软件 JPEG（4:2:0）出 MJPEG |
 | 按键 | `xiaotai/drivers/button_gpio.h` | GPIO0，低有效，上拉，去抖 50 ms |
 | 网络 | `xiaotai/drivers/network_wifi.h` | 芯片自带 Wi-Fi，由网络引擎（`net/`）驱动；没有启动器，不读别家存储 |
 
-诊断（`AT+HAL`、开机 `xiaotai_hal_report()`）打印 I2C0 上应答的地址和各零件的计数。
+板表的诊断回调（`xiaotai_hal_report()`）能列出 I2C0 上应答的地址和各零件的计数，但整机启动装配（`xiaotai_esp_app_start`）目前没有把它接到控制台：开机日志和 `AT+STATUS` 里都没有这几行，`AT+HAL` 也不存在。
