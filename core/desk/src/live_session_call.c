@@ -1390,8 +1390,13 @@ void live_sess_continue_dial_with_lease_owner(uint64_t gen, uint64_t book_gen, u
         g_live.view_closing || g_live.view_waiting_drain ||
         g_live.snap.contacts_generation == 0U || book_gen != g_live.snap.contacts_generation ||
         (!wechat && index >= g_live.snap.device_count) || g_live.snap.call.state != XIAOTAI_UI_CALL_IDLE) {
+        /* The dial waited for the old link and the contacts went away meanwhile. */
+        const bool lost_contacts = !g_live.ai_io_stopping && !live_sess_system_busy_locked() &&
+                                   g_live.snap.call.state == XIAOTAI_UI_CALL_IDLE &&
+                                   book_gen != g_live.snap.contacts_generation;
         live_lock_release();
         live_sess_lease_release_owner(&g_live.call_lease);
+        if (lost_contacts) live_sess_publish_dial_failure(gen);
         return;
     }
     if (wechat) {

@@ -907,23 +907,30 @@ static void invalidate_recent_call_indices_locked(void)
     }
 }
 
+/* Contacts and the assigned room belong to one online period. Wi-Fi loss clears
+ * the online flag first, so the platform's own offline notice finds no change. */
+static void drop_online_data_locked(void)
+{
+    g_live.assignment_version = 0;
+    if (g_live.snap.room.state == XIAOTAI_UI_SESSION_IDLE) g_live.snap.room_code[0] = 0;
+    g_live.snap.contacts_generation = 0;
+    g_live.snap.wechat_contacts_revision = 0U;
+    g_live.snap.wechat_count = g_live.snap.device_count = 0;
+    g_live.wechat_entry_count = 0U;
+    memset(g_live.wechats, 0, sizeof g_live.wechats);
+    g_live.has_wechat = false;
+    g_live.guide = 0;
+    memset(&g_live.first_wechat, 0, sizeof g_live.first_wechat);
+    invalidate_recent_call_indices_locked();
+}
+
 xiaotai_err_t xiaotai_live_set_online(bool online, uint64_t online_generation)
 {
     const bool cloud_ok = online && online_generation != 0U;
     live_lock_acquire();
     const bool changed = g_live.cloud_online != cloud_ok || g_live.online_gen != (cloud_ok ? online_generation : 0U);
     if (changed) {
-        g_live.assignment_version = 0;
-        if (g_live.snap.room.state == XIAOTAI_UI_SESSION_IDLE) g_live.snap.room_code[0] = 0;
-        g_live.snap.contacts_generation = 0;
-        g_live.snap.wechat_contacts_revision = 0U;
-        g_live.snap.wechat_count = g_live.snap.device_count = 0;
-        g_live.wechat_entry_count = 0U;
-        memset(g_live.wechats, 0, sizeof g_live.wechats);
-        g_live.has_wechat = false;
-        g_live.guide = 0;
-        memset(&g_live.first_wechat, 0, sizeof g_live.first_wechat);
-        invalidate_recent_call_indices_locked();
+        drop_online_data_locked();
         g_live.view_passive_retry_count = 0U;
         g_live.view_passive_backoff_on_drain = false;
         g_live.view_passive_backoff_online_gen = 0U;
@@ -1290,6 +1297,7 @@ xiaotai_err_t xiaotai_live_refresh_net_snapshot(void)
             g_live.cloud_online = false;
             g_live.online_gen = 0U;
             cancel_ai_handoff_on_offline_locked();
+            drop_online_data_locked();
         }
         /* Local Wi-Fi/IPv4 connectivity NEVER masquerades as cloud MQTT online. */
         g_live.snap.online = (link_ready && g_live.cloud_online) ? 1U : 0U;
@@ -1322,6 +1330,7 @@ xiaotai_err_t xiaotai_live_refresh_net_snapshot(void)
         g_live.cloud_online = false;
         g_live.online_gen = 0U;
         cancel_ai_handoff_on_offline_locked();
+        drop_online_data_locked();
     }
     g_live.snap.online = (net.online && g_live.cloud_online) ? 1U : 0U;
     g_live.snap.provisioning = net.setup_state;
