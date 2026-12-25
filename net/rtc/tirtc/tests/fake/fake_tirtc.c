@@ -22,6 +22,20 @@ void fake_tirtc_reset(void)
 
 const char *TiRtcGetVersion(void) { return "2.6.3-fake"; }
 
+void TiRtcLogSetCallback(TIRTCLOGCALLBACK cb)
+{
+    log_call("log:cb");
+    fake_tirtc.log_cb = cb;
+    ++fake_tirtc.log_cb_calls;
+}
+
+void TiRtcLogSetLevel(int level)
+{
+    log_call("log:level");
+    fake_tirtc.log_level = level;
+    ++fake_tirtc.log_level_calls;
+}
+
 int TiRtcInit(void)
 {
     log_call("init");
@@ -44,7 +58,24 @@ int TiRtcSetOption(TIRTCOPTION opt, const void *data, uint32_t len)
              : opt == TIRTC_OPT_MAX_SEND_BUFFER   ? "opt:sendbuf"
              : opt == TIRTC_OPT_CLIENT_ID         ? "opt:client"
                                                   : "opt:?");
-    if (opt == TIRTC_OPT_DEVICE_SECRET_KEY) fake_tirtc.secret_length = len;
+    if (opt == TIRTC_OPT_SERVICE_ENDPOINT) {
+        fake_tirtc.endpoint_length = len;
+        size_t copy = len < sizeof fake_tirtc.endpoint_value - 1U ? len : sizeof fake_tirtc.endpoint_value - 1U;
+        if (data && copy) memcpy(fake_tirtc.endpoint_value, data, copy);
+        fake_tirtc.endpoint_value[copy] = '\0';
+    }
+    if (opt == TIRTC_OPT_DEVICE_SECRET_KEY) {
+        fake_tirtc.secret_length = len;
+        size_t copy = len < sizeof fake_tirtc.secret_value - 1U ? len : sizeof fake_tirtc.secret_value - 1U;
+        if (data && copy) memcpy(fake_tirtc.secret_value, data, copy);
+        fake_tirtc.secret_value[copy] = '\0';
+    }
+    if (opt == TIRTC_OPT_CLIENT_ID) {
+        fake_tirtc.client_id_length = len;
+        size_t copy = len < sizeof fake_tirtc.client_id_value - 1U ? len : sizeof fake_tirtc.client_id_value - 1U;
+        if (data && copy) memcpy(fake_tirtc.client_id_value, data, copy);
+        fake_tirtc.client_id_value[copy] = '\0';
+    }
     if (opt == TIRTC_OPT_MAX_CONNECTIONS && len == sizeof(int)) memcpy(&fake_tirtc.links, data, sizeof(int));
     if (opt == TIRTC_OPT_MAX_SEND_BUFFER) {
         ++fake_tirtc.max_send_buffer_calls;

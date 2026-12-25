@@ -29,9 +29,18 @@ typedef struct {
     uint8_t subscribe_stream;
     int subscribe_on;
     uint32_t secret_length; /* bytes TiRtcSetOption got for the secret */
+    uint32_t endpoint_length;
+    uint32_t client_id_length;
+    char endpoint_value[64];
+    char secret_value[64];
+    char client_id_value[64];
     uint32_t max_send_buffer;
     unsigned max_send_buffer_calls;
     int send_buffer_option_result;
+    TIRTCLOGCALLBACK log_cb;
+    int log_level;
+    unsigned log_cb_calls;
+    unsigned log_level_calls;
 } fake_tirtc_t;
 
 extern fake_tirtc_t fake_tirtc;

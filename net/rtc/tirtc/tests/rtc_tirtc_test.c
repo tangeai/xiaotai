@@ -13,6 +13,7 @@
 #include <string.h>
 
 #include "fake_tirtc.h"
+#include "xiaotai/port/log.h"
 #include "xiaotai/rtc_session.h"
 #include "xiaotai/rtc_tirtc.h"
 
@@ -160,12 +161,14 @@ static void start_order(void)
     CHECK(strcmp(fake_tirtc.device, "device") == 0 && fake_tirtc.links == 2 && s_wakes == 1);
     CHECK(st.inited && st.started && st.queued == 1 && st.delivered == 1);
 #if !TEST_EXPECT_JITTER
-    CHECK(strcmp(fake_tirtc.log, "opt:links init opt:endpoint opt:secret start") == 0);
+    CHECK(strcmp(fake_tirtc.log, "log:cb log:level opt:links init opt:endpoint opt:secret start") == 0);
     CHECK(fake_tirtc.jitter_arg == 0 && st.jitter == XIAOTAI_RTC_TIRTC_JITTER_ABSENT && st.jitter_detail == 0);
 #else
-    CHECK(strcmp(fake_tirtc.log, "opt:links init jitter:1 opt:endpoint opt:secret start") == 0);
+    CHECK(strcmp(fake_tirtc.log, "log:cb log:level opt:links init jitter:1 opt:endpoint opt:secret start") == 0);
     CHECK(fake_tirtc.jitter_arg == 1 && st.jitter == XIAOTAI_RTC_TIRTC_JITTER_ON && st.jitter_detail == 0);
 #endif
+    CHECK(fake_tirtc.log_cb != NULL && fake_tirtc.log_cb_calls == 1U && fake_tirtc.log_level_calls == 1U);
+    CHECK(fake_tirtc.log_level >= 1 && fake_tirtc.log_level <= 4);
     /* A second start while started: refused, nothing called. */
     int detail = 0;
     fake_tirtc.log[0] = 0;
@@ -343,7 +346,7 @@ static void failures_and_once_only(void)
     fake_tirtc.log[0] = 0;
     fake_tirtc.jitter_result = TIRTC_E_INTERNAL_ERROR; /* the call is there and fails: not started */
     CHECK(xiaotai_rtc_session_start(&s_session, &options) == XIAOTAI_FAIL && fake_tirtc.uninits == 2);
-    CHECK(strcmp(fake_tirtc.log, "opt:links init jitter:1 uninit") == 0);
+    CHECK(strcmp(fake_tirtc.log, "log:cb log:level opt:links init jitter:1 uninit") == 0);
     xiaotai_rtc_tirtc_stats(&st);
     CHECK(!st.inited && !st.started && st.jitter == XIAOTAI_RTC_TIRTC_JITTER_FAILED &&
           st.jitter_detail == TIRTC_E_INTERNAL_ERROR);
@@ -386,18 +389,18 @@ static void jitter_policy_and_probe(void)
     CHECK(xiaotai_rtc_tirtc_probe(NULL) == XIAOTAI_ERR_INVALID_ARG);
     CHECK(xiaotai_rtc_tirtc_probe(&probe) == XIAOTAI_OK && strcmp(probe.version, "2.6.3-fake") == 0);
 #if !TEST_EXPECT_JITTER
-    CHECK(strcmp(fake_tirtc.log, "init uninit") == 0 && probe.jitter == XIAOTAI_RTC_TIRTC_JITTER_ABSENT &&
+    CHECK(strcmp(fake_tirtc.log, "log:cb log:level init uninit") == 0 && probe.jitter == XIAOTAI_RTC_TIRTC_JITTER_ABSENT &&
           probe.jitter_detail == 0 && fake_tirtc.jitter_arg == 0);
     /* Required but absent: refused before TiRtcStart(), nothing left running. */
     const xiaotai_rtc_tirtc_config_t strict = {.require_jitter_buffer = true};
     fresh(&strict);
     CHECK(xiaotai_rtc_session_start(&s_session, &options) == XIAOTAI_ERR_NOT_SUPPORTED);
-    CHECK(strcmp(fake_tirtc.log, "opt:links init uninit") == 0);
+    CHECK(strcmp(fake_tirtc.log, "log:cb log:level opt:links init uninit") == 0);
     xiaotai_rtc_tirtc_stats_t st;
     xiaotai_rtc_tirtc_stats(&st);
     CHECK(!st.inited && !st.started && st.jitter == XIAOTAI_RTC_TIRTC_JITTER_ABSENT && st.jitter_detail == 0);
 #else
-    CHECK(strcmp(fake_tirtc.log, "init jitter:1 uninit") == 0 && probe.jitter == XIAOTAI_RTC_TIRTC_JITTER_ON &&
+    CHECK(strcmp(fake_tirtc.log, "log:cb log:level init jitter:1 uninit") == 0 && probe.jitter == XIAOTAI_RTC_TIRTC_JITTER_ON &&
           probe.jitter_detail == 0);
     const xiaotai_rtc_tirtc_config_t strict = {.require_jitter_buffer = true};
     fresh(&strict);
@@ -451,7 +454,9 @@ static void services(void)
     with_client.client_id = "client-7";
     CHECK(b.ops->start(b.self, &with_client, &up, &detail) == XIAOTAI_OK);
     CHECK(strstr(fake_tirtc.log, "opt:endpoint opt:secret opt:client start") &&
-          fake_tirtc.secret_length == sizeof "secret");
+          fake_tirtc.endpoint_length == strlen(options.endpoint) &&
+          fake_tirtc.secret_length == strlen(options.device_secret) &&
+          fake_tirtc.client_id_length == strlen(with_client.client_id));
     CHECK(b.ops->connect_service(b.self, "agent", "", 7, &detail) == XIAOTAI_ERR_INVALID_ARG);
     CHECK(b.ops->connect_service(b.self, "agent", "bearer", 7, &detail) == XIAOTAI_OK);
     CHECK(strcmp(fake_tirtc.service, "agent") == 0 && strstr(fake_tirtc.log, "whip"));
@@ -901,23 +906,33 @@ static void external_send_buffer(void)
     CHECK(xiaotai_rtc_tirtc_poll() == 1 && state() == XIAOTAI_RTC_SESSION_READY);
     stopped();
 
-    /* 2. With external RAM: MAX_SEND_BUFFER set to 2 MiB BEFORE TiRtcInit(); 120 KiB IDR succeeds,
-     *    while 1/8 (256 KiB) stays reserved for audio. */
+    /* 2. With external RAM: MAX_SEND_BUFFER is tiered by SDK profile BEFORE TiRtcInit():
+     *    - Constrained/mini profile (XIAOTAI_TIRTC_HAS_JITTER == 0): 256 KiB (224 KiB video + 32 KiB audio).
+     *    - Full external-RAM profile (otherwise): 2 MiB (1792 KiB video + 256 KiB audio). */
     fake_has_external_ram = true;
     queued_bytes = 0;
     fresh(NULL);
     started();
-    CHECK(fake_tirtc.max_send_buffer_calls == 1U && fake_tirtc.max_send_buffer == 2U * 1024U * 1024U);
-    CHECK(strstr(fake_tirtc.log, "opt:links opt:sendbuf init") != NULL);
+#if defined(XIAOTAI_TIRTC_HAS_JITTER) && (XIAOTAI_TIRTC_HAS_JITTER == 0)
+    const uint32_t expected_limit = 256U * 1024U;
+    const size_t ok_queued = 64U * 1024U;
+    const size_t full_video_budget = 224U * 1024U;
+#else
+    const uint32_t expected_limit = 2U * 1024U * 1024U;
+    const size_t ok_queued = 512U * 1024U;
+    const size_t full_video_budget = 1792U * 1024U;
+#endif
+    CHECK(fake_tirtc.max_send_buffer_calls == 1U && fake_tirtc.max_send_buffer == expected_limit);
+    CHECK(strstr(fake_tirtc.log, "log:cb log:level opt:links opt:sendbuf init") != NULL);
     CHECK(xiaotai_rtc_session_dial(&s_session, "peer", "token") == XIAOTAI_OK);
     fake_tirtc.connect_cb(0, CONN(0x2002), fake_tirtc.connect_user);
     CHECK(xiaotai_rtc_tirtc_poll() == 1 && state() == XIAOTAI_RTC_SESSION_TALKING);
     CHECK(xiaotai_rtc_session_send(&s_session, &audio, pcma, sizeof pcma) == XIAOTAI_OK);
-    /* Large 120 KiB IDR passes even with 512 KiB already queued (budget is 1792 KiB). */
-    queued_bytes = 512U * 1024U;
+    /* Large 120 KiB IDR passes within the 7/8 video budget. */
+    queued_bytes = ok_queued;
     CHECK(xiaotai_rtc_session_send(&s_session, &video, big_idr, sizeof big_idr) == XIAOTAI_OK);
-    /* Once queued reaches 1792 KiB (leaving 256 KiB for audio), video backs off while audio passes. */
-    queued_bytes = 1792U * 1024U;
+    /* Once queued reaches the 7/8 cap (leaving 1/8 for audio), video backs off while audio passes. */
+    queued_bytes = full_video_budget;
     CHECK(xiaotai_rtc_session_send(&s_session, &video, big_idr, 1024U) == XIAOTAI_ERR_BUSY);
     CHECK(xiaotai_rtc_session_send(&s_session, &audio, pcma, sizeof pcma) == XIAOTAI_OK);
     queued_bytes = 0;
@@ -1154,10 +1169,175 @@ static void audio_chunking_and_limits(void)
     (void)xiaotai_rtc_tirtc(NULL);
 }
 
+static void log_callback_and_text_options(void)
+{
+    const uint8_t saved_level = xiaotai_log_level();
+    CHECK(xiaotai_log_set_level(XIAOTAI_LOG_LEVEL_INFO) == XIAOTAI_OK);
+
+    fake_tirtc_reset();
+    const xiaotai_rtc_backend_t b = xiaotai_rtc_tirtc(NULL);
+    const xiaotai_rtc_upcalls_t up = {0};
+    int detail = 0;
+    xiaotai_rtc_start_t start_opts = {
+        .device_id = "dev-01",
+        .device_secret = "sec-exact",
+        .endpoint = "http://rtc.example.invalid",
+        .client_id = "cid-42",
+        .links = 1,
+    };
+    CHECK(b.ops->start(b.self, &start_opts, &up, &detail) == XIAOTAI_OK);
+    /* Callback and level MUST be installed before TiRtcInit(). */
+    const char *pos_cb = strstr(fake_tirtc.log, "log:cb");
+    const char *pos_lvl = strstr(fake_tirtc.log, "log:level");
+    const char *pos_init = strstr(fake_tirtc.log, "init");
+    CHECK(pos_cb && pos_lvl && pos_init && pos_cb < pos_init && pos_lvl < pos_init);
+    CHECK(fake_tirtc.log_cb != NULL && fake_tirtc.log_level == 2);
+
+    /* String options must pass exact byte length without trailing NUL. */
+    CHECK(fake_tirtc.endpoint_length == strlen(start_opts.endpoint) &&
+          strcmp(fake_tirtc.endpoint_value, start_opts.endpoint) == 0);
+    CHECK(fake_tirtc.secret_length == strlen(start_opts.device_secret) &&
+          strcmp(fake_tirtc.secret_value, start_opts.device_secret) == 0);
+    CHECK(fake_tirtc.client_id_length == strlen(start_opts.client_id) &&
+          strcmp(fake_tirtc.client_id_value, start_opts.client_id) == 0);
+
+    /* Exercise log callback with edge inputs (NULL, empty, CRLF-only, non-NUL-terminated
+     * format specifiers, and multi-slice >300B lines) under both WARN and DEBUG gates. */
+    fake_tirtc.log_cb(NULL, 10U);
+    fake_tirtc.log_cb("ignored", 0U);
+    fake_tirtc.log_cb("\r\n\n", 3U);
+    const char non_nul[8] = {'%', 's', '%', 'n', '%', 'x', '!', 'Z'};
+    fake_tirtc.log_cb(non_nul, sizeof non_nul);
+    char long_line[320];
+    memset(long_line, 'A', sizeof long_line);
+    long_line[318] = '\r';
+    long_line[319] = '\n';
+    fake_tirtc.log_cb(long_line, sizeof long_line);
+
+    CHECK(b.ops->stop(b.self, &detail) == XIAOTAI_OK);
+    fake_tirtc.cbs->on_event(TIRTC_EVENT_SYS_STOPPED, NULL, 0);
+    (void)xiaotai_rtc_tirtc_poll();
+    b.ops->uninit(b.self);
+
+    /* DEBUG log level maps to TiRTC INFO (4), never >10 transport diagnostics. */
+    CHECK(xiaotai_log_set_level(XIAOTAI_LOG_LEVEL_DEBUG) == XIAOTAI_OK);
+    fake_tirtc_reset();
+    CHECK(b.ops->start(b.self, &start_opts, &up, &detail) == XIAOTAI_OK);
+    CHECK(fake_tirtc.log_cb != NULL && fake_tirtc.log_level == 4);
+    fake_tirtc.log_cb(non_nul, sizeof non_nul);
+    fake_tirtc.log_cb(long_line, sizeof long_line);
+    CHECK(b.ops->stop(b.self, &detail) == XIAOTAI_OK);
+    fake_tirtc.cbs->on_event(TIRTC_EVENT_SYS_STOPPED, NULL, 0);
+    (void)xiaotai_rtc_tirtc_poll();
+    b.ops->uninit(b.self);
+
+    CHECK(xiaotai_log_set_level(saved_level) == XIAOTAI_OK);
+}
+
+typedef struct {
+    unsigned id;
+    unsigned iterations;
+} stress_worker_t;
+
+static void *stress_callback_worker(void *arg)
+{
+    const stress_worker_t *w = arg;
+    uint8_t audio_pkt[640];
+    memset(audio_pkt, (int)(0x40U + w->id), sizeof audio_pkt);
+    for (unsigned i = 0; i < w->iterations; ++i) {
+        if ((i & 3U) == 0U) {
+            /* Invalid audio sample flags -> exercises locked audio_rejected counter. */
+            const TIRTCFRAMEINFO bad = {.stream_id = (uint8_t)w->id,
+                                        .media = TIRTC_AUDIO_ALAW,
+                                        .flags = TIRTC_AUDIOSAMPLE_16K16B1C,
+                                        .ts = i * 20U,
+                                        .length = 160U};
+            fake_tirtc.cbs->on_audio(CONN(0x4001), &bad, audio_pkt);
+        } else {
+            const TIRTCFRAMEINFO ok = {.stream_id = (uint8_t)w->id,
+                                       .media = TIRTC_AUDIO_ALAW,
+                                       .flags = TIRTC_AUDIOSAMPLE_8K16B1C,
+                                       .ts = i * 80U,
+                                       .length = sizeof audio_pkt};
+            fake_tirtc.cbs->on_audio(CONN(0x4001), &ok, audio_pkt);
+        }
+        if ((i & 7U) == 0U) {
+            static const char cmd[] = "{\"ok\":true}";
+            fake_tirtc.cbs->on_command(CONN(0x4001), 0x2200U + w->id, cmd, (uint32_t)sizeof cmd - 1U);
+        }
+    }
+    return NULL;
+}
+
+static void noop_frame(void *ctx, xiaotai_rtc_conn_t conn, const xiaotai_rtc_frame_t *frame,
+                       const uint8_t *bytes, size_t size)
+{
+    (void)ctx;
+    (void)conn;
+    (void)frame;
+    (void)bytes;
+    (void)size;
+}
+
+static void noop_command(void *ctx, xiaotai_rtc_conn_t conn, uint32_t word, const uint8_t *data, size_t size)
+{
+    (void)ctx;
+    (void)conn;
+    (void)word;
+    (void)data;
+    (void)size;
+}
+
+static void concurrent_callbacks_and_stats(void)
+{
+    fake_tirtc_reset();
+    const xiaotai_rtc_tirtc_config_t cfg = {.accept_inbound = true};
+    const xiaotai_rtc_backend_t b = xiaotai_rtc_tirtc(&cfg);
+    const xiaotai_rtc_upcalls_t up = {.on_frame = noop_frame, .on_command = noop_command};
+    int detail = 0;
+    CHECK(b.ops->start(b.self, &options, &up, &detail) == XIAOTAI_OK);
+    fake_tirtc.cbs->on_event(TIRTC_EVENT_SYS_STARTED, NULL, 0);
+    CHECK(xiaotai_rtc_tirtc_poll() == 1U);
+
+    xiaotai_rtc_tirtc_stats_t st0, st1;
+    xiaotai_rtc_tirtc_stats(&st0);
+
+    enum { WORKERS = 3, ITERS = 80 };
+    pthread_t threads[WORKERS];
+    stress_worker_t args[WORKERS];
+    for (unsigned i = 0; i < WORKERS; ++i) {
+        args[i] = (stress_worker_t){.id = i + 1U, .iterations = ITERS};
+        CHECK(pthread_create(&threads[i], NULL, stress_callback_worker, &args[i]) == 0);
+    }
+    for (unsigned poll_round = 0; poll_round < 200U; ++poll_round) {
+        (void)xiaotai_rtc_tirtc_poll();
+        xiaotai_rtc_tirtc_stats(&st1);
+    }
+    for (unsigned i = 0; i < WORKERS; ++i) CHECK(pthread_join(threads[i], NULL) == 0);
+    while (xiaotai_rtc_tirtc_poll() > 0U) {
+    }
+
+    xiaotai_rtc_tirtc_stats(&st1);
+    const unsigned expected_rejected = WORKERS * (ITERS / 4U);
+    const unsigned expected_received = WORKERS * (ITERS - ITERS / 4U);
+    const unsigned expected_cmds = WORKERS * (ITERS / 8U);
+    CHECK(st1.audio_rejected - st0.audio_rejected == expected_rejected);
+    CHECK(st1.audio_received - st0.audio_received == expected_received);
+    CHECK((st1.commands_received - st0.commands_received) + (st1.commands_dropped - st0.commands_dropped) ==
+          expected_cmds);
+
+    CHECK(b.ops->stop(b.self, &detail) == XIAOTAI_OK);
+    fake_tirtc.cbs->on_event(TIRTC_EVENT_SYS_STOPPED, NULL, 0);
+    CHECK(xiaotai_rtc_tirtc_poll() == 1U);
+    b.ops->uninit(b.self);
+    (void)xiaotai_rtc_tirtc(NULL);
+}
+
 int main(void)
 {
     error_codes();
     start_order();
+    log_callback_and_text_options();
     one_call();
     external_send_buffer();
     inbound_and_overflow();
@@ -1167,6 +1347,7 @@ int main(void)
     inbound_accepted();
     live_view();
     audio_chunking_and_limits();
+    concurrent_callbacks_and_stats();
     stopped_when_full();
     producers_during_stop();
     late_stop_at_release();
