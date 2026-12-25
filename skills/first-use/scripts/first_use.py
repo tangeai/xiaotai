@@ -62,35 +62,6 @@ def tool_command(root: Path) -> str:
     return here.relative_to(root).as_posix() if here.is_relative_to(root) else "skills/first-use/scripts/first_use.py"
 
 
-def apply(plan: dict[str, Any], op: dict[str, Any]) -> dict[str, Any]:
-    """执行一条改法；只动这一处。"""
-    if "set" in op:
-        if op["set"] == "scheme":
-            plan["pages"]["scheme"] = op["value"]
-        elif op["set"] == "home":
-            plan["home"] = op["value"]
-        elif op["set"] == "ring":
-            plan["ring_timeout_s"] = op["value"]
-        else:
-            plan[op["set"]] = op["value"]
-        return plan
-    if "ui" in op:
-        plan["interaction"].update(op["ui"])
-        return plan
-    if "plugin" in op:
-        plan["plugins"] = [p for p in plan["plugins"] if p != op["plugin"]] + ([op["plugin"]] if op["to"] else [])
-        return plan
-    for field, table in (("feature", plan["features"]), ("part", plan["hardware"]), ("page", plan["pages"]["changes"])):
-        if field in op:
-            if "use" in op:  # 写错的标识换成对的，要不要的程度不变
-                table.setdefault(op["use"], table[op[field]])
-            if op["to"] is None:
-                table.pop(op[field], None)
-            else:
-                table[op[field]] = op["to"]
-    return plan
-
-
 # ---------------------------------------------------------------- 选择
 
 
@@ -229,7 +200,7 @@ def read_plan(catalog: dict[str, Any], path: Path) -> dict[str, Any]:
 def render_page(root: Path, catalog: dict[str, Any], plan: dict[str, Any] | None) -> str:
     """把模板、规则和目录合成一个文件；页面不请求任何外部资源。"""
     data = {"catalog": catalog, "preset": plan, "tool": tool_command(root)}
-    body = json.dumps(data, ensure_ascii=False, separators=(",", ":")).replace("</", "<\\/").replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")
+    body = json.dumps(data, ensure_ascii=False, separators=(",", ":")).replace("<", "\\u003c").replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")
     html = (SKILL / "assets/wizard.html").read_text(encoding="utf-8")
     for mark, content in (("/*RULES*/", (SKILL / "assets/rules.js").read_text(encoding="utf-8")), ("/*DATA*/", body)):
         if html.count(mark) != 1:
@@ -332,7 +303,7 @@ def check(root: Path, catalog: dict[str, Any], plan: dict[str, Any], out: Path |
     board = plans.find(catalog["boards"], plan["board"])
     safe = plan["name"] if re.fullmatch(r"[a-z0-9-]{1,60}", plan["name"]) else "plan"
     folder = out or fresh(root / ".local/first-use/out", safe)
-    if folder.exists() and any(folder.iterdir()):
+    if folder.exists() and (not folder.is_dir() or any(folder.iterdir())):
         raise plans.PlanError(f"{shown(root, folder)} 不是空目录，换一个新目录。")
     lines = describe(catalog, plan)
     write(folder / "plan.json", dump(plan))
@@ -340,9 +311,7 @@ def check(root: Path, catalog: dict[str, Any], plan: dict[str, Any], out: Path |
     lines += ["", f"方案：{shown(root, folder / 'plan.json')}", f"界面方案：{shown(root, folder / 'pages.json')}"]
     if not verdict["export"]:
         if verdict["ok"] and verdict["path"] == "fixed":
-            variant = next((v["name"] for v in board["variants"] if v["default"]), None)
-            option = f" --variant {variant}" if variant and len(board["variants"]) > 1 else ""
-            lines += [f"查看构建命令（不会编译）：python tools/build.py --board {board['id']}{option} --dry-run"]
+            lines += [f"查看构建命令（不会编译）：{board['command']}"]
             write(folder / "summary.md", "\n".join(["# 选配结果", "", *lines]) + "\n")
             return 0, lines
         write(folder / "summary.md", "\n".join(["# 选配结果", "", *lines]) + "\n")
@@ -388,8 +357,11 @@ def check(root: Path, catalog: dict[str, Any], plan: dict[str, Any], out: Path |
               f"已读回：功能 {'、'.join(names) or '无'}；{plans.words(catalog, 'profiles', ui[0])}，{plans.words(catalog, 'layouts', ui[1])}",
               "仓库生成器逐字节回读一致",
               "验证状态：主机已验证配置和生成；没有编译，待实板验证"]
-    if verdict["registered"]:
-        lines.append(f"直接用登记工程（不会编译）：python tools/build.py --board {board['id']} --dry-run")
+    if board["path"] == "host":
+        if board["command"]:
+            lines.append(plans.host_run(catalog) + board["command"])
+    elif verdict["registered"]:
+        lines.append(f"直接用登记工程（不会编译）：{board['command']}")
     elif board["shared"] and product.resolve().is_relative_to(root):
         lines.append(f"查看构建命令（不会编译）：python tools/build.py --board {board['id']} --product {shown(root, product)} --dry-run")
     write(folder / "summary.md", "\n".join(["# 选配结果", "", *lines]) + "\n")
@@ -629,6 +601,9 @@ def main(argv: list[str]) -> int:
         return 1 if result["missing"] else 0
     except (catalog_module.RepoError, plans.PlanError) as exc:
         print(f"没有完成：{exc}", file=sys.stderr)
+        return 2
+    except OSError as exc:  # 输出位置被普通文件占用、没有权限等
+        print(f"没有完成：读写 {exc.filename or '文件'} 时出错，{exc.strerror or exc}", file=sys.stderr)
         return 2
 
 

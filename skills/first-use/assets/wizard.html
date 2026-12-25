@@ -236,20 +236,7 @@ function change(edit, message) {
   render();
   if (message) toast(message, true);
 }
-function apply(op) {
-  change(p => {
-    if (op.set === "scheme") p.pages.scheme = op.value;
-    else if (op.set === "ring") p.ring_timeout_s = op.value;
-    else if (op.set) p[op.set] = op.value;
-    else if (op.ui) Object.assign(p.interaction, op.ui);
-    else if (op.plugin) p.plugins = [...p.plugins.filter(id => id !== op.plugin), ...(op.to ? [op.plugin] : [])];
-    else {
-      const [table, key] = op.feature ? [p.features, op.feature] : op.part ? [p.hardware, op.part] : [p.pages.changes, op.page];
-      if (op.use) table[op.use] = table[op.use] || table[key];
-      if (op.to === null) delete table[key]; else table[key] = op.to;
-    }
-  });
-}
+const apply = op => change(p => Rules.apply(p, op));
 let toastTimer;
 function toast(text, undo = false, bad = false) {
   clearTimeout(toastTimer);
@@ -439,7 +426,7 @@ function confirmStep(issues, verdict) {
   <label class="field" style="display:block;max-width:360px"><span>产品英文名</span><input type="text" id="name" data-act="name" value="${plan.name}" autocomplete="off" spellcheck="false"></label>
   ${errors.length ? html`<section class="verdict ${errors.every(isTodo) ? "use" : "no"}"><h2>${errors.every(isTodo) ? "还差一步" : `还有 ${errors.length} 处要处理`}</h2>${errors.map(issueBox)}</section>`
     : verdict.path === "fixed" ? html`<section class="verdict use"><h2>直接用现成固件</h2><p>${board.model} 已发布 ${board.download || "的版本见板卡说明"}。</p>${downloadLink(board) || html`<p>刷入方法看 <code>${board.guide || "docs/boards/README.md"}</code>。</p>`}${issues.filter(i => ["FIXED_BOARD", "VIDEO_ONEWAY", "FEATURE_UNLISTED", "FEATURE_DENIED"].includes(i.code)).map(issueBox)}</section>`
-    : html`<section class="verdict"><h2>可以导出产品配置</h2>${verdict.path !== "recorded" && html`<p>${T.paths[verdict.path].about}</p>`}${issues.filter(i => ["STANDALONE", "RECORDED", "NO_TRANSPORT", "TIRTC_OFF", "READY", "VIDEO_ONEWAY"].includes(i.code)).map(issueBox)}${issues.some(i => i.code === "READY") && downloadLink(board)}${verdict.registered && html`${issues.filter(i => i.code === "REGISTERED").map(i => html`<p>${i.text}</p>`)}${command(`python tools/build.py --board ${board.id} --dry-run`)}`}</section>`}
+    : html`<section class="verdict"><h2>可以导出产品配置</h2>${verdict.path !== "recorded" && html`<p>${T.paths[verdict.path].about}</p>`}${issues.filter(i => ["STANDALONE", "RECORDED", "NO_TRANSPORT", "TIRTC_OFF", "READY", "VIDEO_ONEWAY"].includes(i.code)).map(issueBox)}${issues.some(i => i.code === "READY") && downloadLink(board)}${verdict.path === "host" ? board.command && html`<p>${Rules.hostRun(C)}</p>${command(board.command)}` : verdict.registered && html`${issues.filter(i => i.code === "REGISTERED").map(i => html`<p>${i.text}</p>`)}${command(board.command)}`}</section>`}
   <section class="group"><h2>每一项会去哪里</h2><div class="where">
     <div><h3>${verdict.path === "fixed" ? "跟着现成固件走" : "写进产品配置"}</h3><ul>${verdict.path === "fixed" ? html`<li>${board.abilities || "功能见板卡说明"}</li><li>操作方式和页面都由固件决定</li>` : html`<li>功能：${kept || "没有选"}</li><li>操作方式：${Rules.words(C, "profiles", ui.profile)}</li><li>布局：${Rules.words(C, "layouts", ui.layout)}；语音控制${ui.voice_control ? "开" : "关"}</li>${ui.display_content && html`<li>屏幕显示：${Rules.words(C, "contents", ui.display_content)}${board && board.unread.includes("content") && "（只写进配置）"}</li>`}<li>首页：${Rules.words(C, "products", plan.home)}；响铃 ${plan.ring_timeout_s} 秒</li>${plan.plugins.length > 0 && html`<li>插件：${plan.plugins.map(id => Rules.words(C, "plugins", id)).join("、")}</li>`}`}</ul></div>
     <div><h3>生成时自动处理</h3><ul>${verdict.path === "fixed" ? html`<li>没有生成步骤</li>` : html`${skipped.map(i => html`<li>${i.text}</li>`)}${adjust && html`<li>${adjust.text}</li>`}${verdict.path === "tailored" && !verdict.registered && html`<li>没有功能用到的屏幕、触摸、摄像头和音频驱动会从裁剪工程里去掉</li>`}${verdict.path === "recorded" && html`<li>不会去掉没选的业务模块</li>`}${!skipped.length && !adjust && !["tailored", "recorded"].includes(verdict.path) && html`<li>没有</li>`}`}</ul></div>

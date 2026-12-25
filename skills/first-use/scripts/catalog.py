@@ -420,6 +420,7 @@ def read_boards(reader: Reader, gen, copy: dict[str, Any], registry: dict[str, A
             entry["over_budget"] = budget_failures(gen, data, list(rules.FEATURE_CAPABILITIES),
                                                    [p for p, ok in entry["plugins"].items() if ok], list(seen.values()))
         entry["schemes"] = board_schemes(reader, entry, parts)
+        entry["command"] = run_command(reader, entry)
         boards.append(entry)
     order = {"fixed": 0, "tailored": 1, "recorded": 2, "config": 3, "host": 4, "broken": 5}
     boards.sort(key=lambda b: (order[b["path"]], b["id"]))
@@ -429,6 +430,17 @@ def read_boards(reader: Reader, gen, copy: dict[str, Any], registry: dict[str, A
         entry["twins"], entry["lead"] = [i for i in same if i != entry["id"]], same[0]
         place[entry["id"]] = number
     return sorted(boards, key=lambda b: (place[b["lead"]], place[b["id"]]))
+
+
+def run_command(reader: Reader, entry: dict[str, Any]) -> str | None:
+    """这块板直接能用的命令。虚拟板不在 build.py 的登记里，要找写着它标识的样例脚本。"""
+    if entry["path"] == "host":
+        script = next((name for name in reader.glob("tools/run_*_sample.py") if f'"{entry["id"]}"' in reader.text(name)), None)
+        if not script:
+            reader.gap("缺运行入口", entry["manifest"], "没有找到运行这块虚拟板的样例脚本")
+        return script and f"python {script} --play"
+    variant = next((v["name"] for v in entry["variants"] if v["default"]), None) if len(entry["variants"]) > 1 else None
+    return f"python tools/build.py --board {entry['id']}{f' --variant {variant}' if variant else ''} --dry-run"
 
 
 def mark_unread(root: Path, tracked: list[str], boards: list[dict[str, Any]]) -> None:
@@ -750,11 +762,14 @@ def build(root: Path) -> dict[str, Any]:
         "actions": read_actions(reader, copy),
         "roles": copy["roles"], "kinds": copy["kinds"],
         "rules": {"id": rules.ID_PATTERN.pattern, "name": rules.NAME_PATTERN.pattern, "hardware_words": rules.CHIP_VALUE_RE.pattern,
+                  "hardware_flags": "i" if rules.CHIP_VALUE_RE.flags & re.IGNORECASE else "",
                   "schema": rules.SCHEMA_VERSION, "large_min_edge": rules.LARGE_MIN_EDGE},
         "copy": {key: copy[key] for key in ("issues", "fixes", "errors", "software", "page_states", "paths", "uses", "same_board", "capabilities",
                                             "standalone_screen", "standalone_more", "ready_gap", "settings", "unread_note",
                                             "software_all", "and_more", "released", "video_ways", "older_pages")},
     }
+    for layout in catalog["layouts"]:  # 字号只认 profiles.json
+        layout["about"] = layout.get("about", "").replace("{font}", str(layout["font"]))
     check_copy(reader, copy, catalog)
     known = {f["id"] for f in catalog["features"]}
     starts = []

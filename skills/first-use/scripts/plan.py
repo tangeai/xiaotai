@@ -528,7 +528,8 @@ def evaluate(catalog: dict[str, Any], plan: dict[str, Any]) -> list[dict[str, An
 
     # 名称、首页、响铃
     name, rules = plan["name"], catalog["rules"]
-    hardware_word = re.search(rules["hardware_words"], name)
+    flags = re.A | (re.I if rules["hardware_flags"] else 0)
+    hardware_word = re.search(rules["hardware_words"], name, flags)
     if not name:
         add("NAME_EMPTY", "error", "confirm", "name", [fix("name", {"set": "name", "value": "my-xiaotai"}, "my-xiaotai")])
     elif hardware_word:
@@ -538,8 +539,12 @@ def evaluate(catalog: dict[str, Any], plan: dict[str, Any]) -> list[dict[str, An
     elif find(catalog["products"], name):
         add("NAME_TAKEN", "error", "confirm", "name", [fix("name", {"set": "name", "value": "my-" + name}, "my-" + name)], id=name)
     apps = plan["applications"]
-    if plan["home"] not in apps or any(not re.search(rules["name"], a) or "\n" in a or re.search(rules["hardware_words"], a) for a in apps):
-        add("HOME", "error", "confirm", "home", [fix("home", {"set": "home", "value": APP}, words(catalog, "products", APP))], home=plan["home"])
+    good = [a for a in apps if re.search(rules["name"], a) and "\n" not in a and not re.search(rules["hardware_words"], a, flags)]
+    if plan["home"] not in good:
+        add("HOME", "error", "confirm", "home", [fix("home", {"set": "home", "value": APP, "apps": good if APP in good else [APP, *good]},
+                                                     words(catalog, "products", APP))], home=plan["home"])
+    elif good != apps:
+        add("HOME", "error", "confirm", "home", [fix("apps", {"set": "applications", "value": good})], home=plan["home"])
     if plan["ring_timeout_s"] <= 0:
         add("RING", "error", "confirm", "ring", [fix("ring", {"set": "ring", "value": RING})])
 
@@ -615,6 +620,40 @@ def ready_label(catalog: dict[str, Any], board: dict[str, Any], plan: dict[str, 
     video = catalog["copy"]["video_ways"].get(board["video"]["way"], "") if "video_call" in plan["features"] else ""
     return (catalog["copy"]["released"].replace("{model}", board["model"]).replace("{version}", board["download"].split("+")[0])
             .replace("{video}", video))
+
+
+def apply(plan: dict[str, Any], op: dict[str, Any]) -> dict[str, Any]:
+    """执行一条改法；只动这一处。"""
+    if "set" in op:
+        if op["set"] == "scheme":
+            plan["pages"]["scheme"] = op["value"]
+        elif op["set"] == "home":
+            plan["home"] = op["value"]
+            plan["applications"] = list(op.get("apps", plan["applications"]))
+        elif op["set"] == "ring":
+            plan["ring_timeout_s"] = op["value"]
+        else:
+            plan[op["set"]] = op["value"]
+        return plan
+    if "ui" in op:
+        plan["interaction"].update(op["ui"])
+        return plan
+    if "plugin" in op:
+        plan["plugins"] = [p for p in plan["plugins"] if p != op["plugin"]] + ([op["plugin"]] if op["to"] else [])
+        return plan
+    for field, table in (("feature", plan["features"]), ("part", plan["hardware"]), ("page", plan["pages"]["changes"])):
+        if field in op:
+            if "use" in op:  # 写错的标识换成对的，要不要的程度不变
+                table.setdefault(op["use"], table[op[field]])
+            if op["to"] is None:
+                table.pop(op[field], None)
+            else:
+                table[op[field]] = op["to"]
+    return plan
+
+
+def host_run(catalog: dict[str, Any]) -> str:
+    return catalog["copy"]["issues"]["HOST_RUN"].replace("{product}", words(catalog, "products", APP))
 
 
 def outcome(catalog: dict[str, Any], plan: dict[str, Any], issues: list[dict[str, Any]]) -> dict[str, Any]:

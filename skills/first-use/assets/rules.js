@@ -410,16 +410,16 @@ const Rules = (() => {
       }
     }
 
-    const name = plan.name, rules = c.rules, hardwareWord = name.match(new RegExp(rules.hardware_words));
+    const name = plan.name, rules = c.rules, hardware = new RegExp(rules.hardware_words, rules.hardware_flags), hardwareWord = name.match(hardware);
     const rename = value => [fix("name", { set: "name", value }, value)];
     if (!name) add("NAME_EMPTY", "error", "confirm", "name", rename("my-xiaotai"));
     else if (hardwareWord) add("NAME_HARDWARE", "error", "confirm", "name", rename("my-xiaotai"), { word: hardwareWord[0] });
     else if (!new RegExp(rules.id).test(name)) add("NAME_FORMAT", "error", "confirm", "name", rename("my-xiaotai"));
     else if (find(c.products, name)) add("NAME_TAKEN", "error", "confirm", "name", rename("my-" + name), { id: name });
-    const apps = plan.applications;
-    if (!apps.includes(plan.home) || apps.some(a => !new RegExp(rules.name).test(a) || new RegExp(rules.hardware_words).test(a))) {
-      add("HOME", "error", "confirm", "home", [fix("home", { set: "home", value: APP }, words(c, "products", APP))], { home: plan.home });
-    }
+    const apps = plan.applications, good = apps.filter(a => new RegExp(rules.name).test(a) && !hardware.test(a));
+    if (!good.includes(plan.home)) {
+      add("HOME", "error", "confirm", "home", [fix("home", { set: "home", value: APP, apps: good.includes(APP) ? good : [APP, ...good] }, words(c, "products", APP))], { home: plan.home });
+    } else if (good.length !== apps.length) add("HOME", "error", "confirm", "home", [fix("apps", { set: "applications", value: good })], { home: plan.home });
     if (plan.ring_timeout_s <= 0) add("RING", "error", "confirm", "ring", [fix("ring", { set: "ring", value: RING })]);
 
     if (board && board.path !== "broken") {
@@ -468,6 +468,24 @@ const Rules = (() => {
     return found;
   }
 
+  // 执行一条改法，只动这一处；空字符串也算写了，所以看有没有这个键
+  function apply(plan, op) {
+    if (op.set === "scheme") plan.pages.scheme = op.value;
+    else if (op.set === "home") { plan.home = op.value; plan.applications = [...(op.apps || plan.applications)]; }
+    else if (op.set === "ring") plan.ring_timeout_s = op.value;
+    else if (own(op, "set")) plan[op.set] = op.value;
+    else if (own(op, "ui")) Object.assign(plan.interaction, op.ui);
+    else if (own(op, "plugin")) plan.plugins = [...plan.plugins.filter(id => id !== op.plugin), ...(op.to ? [op.plugin] : [])];
+    else {
+      const [table, key] = own(op, "feature") ? [plan.features, op.feature] : own(op, "part") ? [plan.hardware, op.part] : [plan.pages.changes, op.page];
+      if (own(op, "use") && !own(table, op.use)) table[op.use] = table[key];
+      if (op.to === null) delete table[key]; else table[key] = op.to;
+    }
+    return plan;
+  }
+
+  const hostRun = c => fill(c.copy.issues.HOST_RUN, { product: words(c, "products", APP) });
+
   function outcome(c, plan, issues) {
     const board = find(c.boards, plan.board), path = board ? board.path : "none", same = registered(c, plan, board);
     const ok = !issues.some(i => i.level === "error");
@@ -475,6 +493,6 @@ const Rules = (() => {
   }
 
   return { FORMAT, PAGES_FORMAT, PARTS, APP, find, own, has, words, empty, start, load, interaction, resolved, product, registered, activeSchemes,
-    targetScheme, pageRows, pagesFile, featureState, lacks, alternatives, useOf, boardLabel, evaluate, outcome };
+    targetScheme, pageRows, pagesFile, featureState, lacks, alternatives, useOf, boardLabel, evaluate, apply, hostRun, outcome };
 })();
 if (typeof module !== "undefined") module.exports = Rules;

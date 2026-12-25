@@ -118,11 +118,11 @@
   },
   "compact": {
    "name": "小屏布局",
-   "about": "16 像素字，适合 320×240 一类的小屏。"
+   "about": "{font} 像素字，适合 320×240 一类的小屏。"
   },
   "large": {
    "name": "大屏布局",
-   "about": "24 像素字，屏幕宽和高都要够大。"
+   "about": "{font} 像素字，屏幕宽和高都要够大。"
   }
  },
  "products": {
@@ -415,7 +415,7 @@
   },
   "live-touch/build_binding_view": {
    "name": "初次设置（绑定）",
-   "about": "在小程序输入绑定码，再由本人确认。",
+   "about": "显示绑定码，在小程序里输入就完成绑定，设备自动保存并上线。",
    "kind": "system"
   },
   "live-touch/AI 对话": {
@@ -466,7 +466,7 @@
   },
   "live-oled/binding": {
    "name": "绑定状态",
-   "about": "显示绑定码，按键确认。",
+   "about": "显示绑定码和绑定进度。",
    "kind": "system"
   },
   "live-oled/call": {
@@ -731,9 +731,9 @@
   "VIEW_OPEN": "允许网页查看",
   "VIEW_CLOSE": "关闭网页查看",
   "SET_OUTPUT": "调音量或静音",
-  "BIND_CONFIRM": "确认绑定",
+  "BIND_CONFIRM": "在设备上确认绑定，默认不启用，二次开发时可以打开",
   "BIND_RETRY": "重试绑定",
-  "BIND_CANCEL": "取消绑定",
+  "BIND_CANCEL": "在设备上取消绑定，和确认绑定一起启用",
   "ROOM_JOIN_INVITE": "用房间号加入",
   "WECHAT_AUDIO_DIAL": "微信语音呼叫",
   "WECHAT_VIDEO_DIAL": "微信视频呼叫",
@@ -1054,6 +1054,7 @@
   "HOME": "首页「{home}」不在应用列表里，或名称不合格。",
   "RING": "响铃时间要填大于 0 的整数秒。",
   "FIXED_BOARD": "这块板用现成的 2.x 固件，功能跟着固件走，不接收产品配置。{extra}",
+  "HOST_RUN": "用下面的命令在电脑上运行。它固定用仓库自带的「{product}」，不读取这份方案：",
   "HOST_BOARD": "这是电脑上的虚拟板，用文字控制台体验，没有真实音视频和网络。",
   "TIRTC_OFF": "这块板的 3.0 工程能登录和绑定，但仓库里不带 TiRTC。先用 tools/tirtc_sources.py 取到本地，构建时会自动带上，AI、通话、对讲和网页查看才能连通。",
   "VIDEO_ONEWAY": "已发布固件的视频通话只把设备这边的画面传给对方，设备屏幕上看不到对方。",
@@ -1091,6 +1092,7 @@
   "drop_page": "不要这个页面",
   "name": "改成 {name}",
   "home": "首页改为 {name}",
+  "apps": "去掉不合格的应用名",
   "ring": "改为 30 秒",
   "ready": "想现在就用，换成 {name}",
   "ui_content": "不指定屏幕显示内容",

@@ -28,7 +28,7 @@ GEN = catalog_module.load_tools(ROOT)
 HARNESS = """
 const R = require(process.argv[1]);
 const { catalog, plans, files } = JSON.parse(require('fs').readFileSync(0, 'utf8'));
-const run = p => { const issues = R.evaluate(catalog, p); return { issues, product: R.product(catalog, p), pages: R.pagesFile(catalog, p), outcome: R.outcome(catalog, p, issues) }; };
+const run = p => { const issues = R.evaluate(catalog, p); return { issues, fixed: issues.flatMap(i => i.fixes.map(f => R.apply(structuredClone(p), f.op))), product: R.product(catalog, p), pages: R.pagesFile(catalog, p), outcome: R.outcome(catalog, p, issues) }; };
 const read = raw => { try { return R.load(catalog, raw); } catch (e) { return e.message; } };
 process.stdout.write(JSON.stringify({ plans: plans.map(run), files: files.map(read) }));
 """
@@ -96,8 +96,14 @@ def random_plan(rng: random.Random, c: dict = CATALOG) -> dict:
     pages = [p["key"] for s in c["schemes"] for p in s["pages"]]
     plan["pages"] = {"scheme": rng.choice([None, None, pick(c["schemes"])]),
                      "changes": {key: rng.random() < 0.5 for key in rng.sample(pages, rng.randrange(12))}}
-    plan["name"] = rng.choice(["my-toy", "my-toy", "", "Bad Name", "my-s3", "companion", "a--b"])
+    plan["name"] = rng.choice(["my-toy", "my-toy", "", "Bad Name", "my-s3", "My-ESP32", "companion", "a--b"])
     plan["home"] = odd("companion", "ghost")
+    plan["applications"] = odd(["companion"], rng.choice([["Bad App", "companion"], ["camera"], ["my-ESP32"], []]))
+    for table in (plan["features"], plan["hardware"], plan["pages"]["changes"]):  # 手改文件时可能留下空标识
+        if rng.random() < 0.05:
+            table[""] = "optional" if table is plan["features"] else True
+    if rng.random() < 0.05:
+        plan["plugins"].append("")
     plan["ring_timeout_s"] = odd(30, 0)
     if rng.random() < 0.2:
         start = pick(c["products"] + c["starts"])
@@ -139,7 +145,8 @@ class FirstUseTest(unittest.TestCase):
         result = json.loads(done.stdout)
         for case, actual in zip(cases, result["plans"], strict=True):
             issues = plans.evaluate(light, case)
-            expected = {"issues": issues, "product": plans.product(light, case), "pages": plans.pages_file(light, case),
+            expected = {"issues": issues, "fixed": [plans.apply(copy.deepcopy(case), fix["op"]) for i in issues for fix in i["fixes"]],
+                        "product": plans.product(light, case), "pages": plans.pages_file(light, case),
                         "outcome": plans.outcome(light, case, issues)}
             self.assertEqual(expected, actual, json.dumps(case, ensure_ascii=False))
         for raw, actual in zip(files, result["files"], strict=True):
@@ -184,12 +191,15 @@ class FirstUseTest(unittest.TestCase):
             plan = random_plan(rng)
             for issue in plans.evaluate(CATALOG, plan):
                 for fix in issue["fixes"]:
-                    after = first_use.apply(copy.deepcopy(plan), fix["op"])
-                    # 同一功能或操作方式可能因两种硬件各报一次，这时要连文字一起比。
-                    key = lambda i: (i["code"], i["subject"], i["text"] if i["code"] in ("HW_OFF", "HW_UI") else "")  # noqa: E731
+                    after = plans.apply(copy.deepcopy(plan), fix["op"])
+                    # 同一功能可能因两种硬件各报一次，同一个错标识也可能写在两处，这时要连文字一起比。
+                    key = lambda i: (i["code"], i["subject"], i["text"] if i["code"] in ("HW_OFF", "HW_UI", "UNKNOWN", "UNKNOWN_PAGE") else "")  # noqa: E731
                     self.assertNotIn(key(issue), [key(i) for i in plans.evaluate(CATALOG, after)], (issue, fix))
                     same = [key for key in plan if after[key] != plan[key]]
-                    self.assertLessEqual(len(same), 1, (issue, fix, same))
+                    if issue["code"] == "HOME":  # 首页必须在应用列表里，两项一起改
+                        self.assertLessEqual(set(same), {"home", "applications"}, (issue, fix, same))
+                    else:
+                        self.assertLessEqual(len(same), 1, (issue, fix, same))
 
     def judge(self, key, board=None, **changes):
         """用样例板得出每条提示的级别、去向和页面状态。"""
@@ -305,7 +315,7 @@ class FirstUseTest(unittest.TestCase):
     def test_mistakes_get_a_usable_hint(self):
         plan = plans.start(BENCH, "watch", "cut")
         plan["features"]["vidoe_call"] = "required"
-        first_use.apply(plan, self.fixes(plan, "UNKNOWN")[0]["op"])
+        plans.apply(plan, self.fixes(plan, "UNKNOWN")[0]["op"])
         self.assertEqual(plan["features"].get("video_call"), "required")
         self.assertNotIn("vidoe_call", plan["features"])
         plan["board"] = "reayd"
@@ -317,6 +327,50 @@ class FirstUseTest(unittest.TestCase):
             broken.write_text('{\n "a": 1,\n "b": [1\n}', encoding="utf-8")
             with self.assertRaisesRegex(plans.PlanError, "第 4 行"):
                 first_use.read_plan(BENCH, broken)
+
+    def test_every_fix_clears_its_problem(self):
+        """写错应用名、漏写标识时，点一次改法就该解决，两边实现结果相同。"""
+        plan = {**plans.start(BENCH, "watch", "cut"), "applications": ["Bad App", "camera"], "home": "Bad App", "plugins": [""]}
+        plan["features"][""] = "optional"
+        plan["hardware"][""] = True
+        for _ in range(4):
+            broken = [i for i in plans.evaluate(BENCH, plan) if i["code"] in ("HOME", "UNKNOWN")]
+            if broken:
+                plans.apply(plan, broken[0]["fixes"][0]["op"])
+        self.assertEqual([i["code"] for i in plans.evaluate(BENCH, plan) if i["code"] in ("HOME", "UNKNOWN")], [])
+        self.assertEqual((plan["home"], plan["applications"]), ("companion", ["companion", "camera"]))
+        for name in ("my-ESP32", "My-Xmini"):  # 大小写不影响
+            self.assertIn("NAME_HARDWARE", [i["code"] for i in plans.evaluate(BENCH, {**plan, "name": name})])
+
+    def test_text_follows_repository_facts(self):
+        registry = json.loads((ROOT / "product/interaction/profiles.json").read_text(encoding="utf-8"))
+        for layout in CATALOG["layouts"]:
+            size = registry["layouts"][layout["id"]].get("font_size_px")
+            self.assertEqual(re.findall(r"(\d+) 像素字", layout["about"]), [str(size)] if size else [], layout["id"])
+        for scheme in CATALOG["schemes"]:  # 设备端确认绑定默认关闭，见 PRODUCT_INTERACTION_PROFILES.md
+            for page in scheme["pages"]:
+                if "绑定码" in page["about"]:
+                    self.assertNotIn("确认", page["about"], page["key"])
+
+    def test_suggested_commands_exist(self):
+        known = {b.id for b in GEN.board_registry.load_boards(ROOT)}
+        for board in CATALOG["boards"]:
+            words = (board["command"] or "").split()
+            if board["path"] == "host":  # 虚拟板不在 build.py 的登记里，要用样例脚本
+                self.assertTrue(re.fullmatch(r"tools/run_\w+_sample\.py", words[1]) and (ROOT / words[1]).is_file(), board["id"])
+            else:
+                self.assertEqual(words[1:3], ["tools/build.py", "--board"])
+                self.assertIn(words[3], known)
+
+    def test_page_and_output_survive_odd_input(self):
+        plan = {**plans.start(CATALOG, "watch"), "name": "<!-- <script>"}
+        page = first_use.render_page(ROOT, CATALOG, plan)
+        self.assertNotIn("<!-- <script>", page)
+        with tempfile.TemporaryDirectory() as folder:
+            taken = Path(folder) / "taken"
+            taken.write_text("x", encoding="utf-8")
+            with self.assertRaises(plans.PlanError):
+                first_use.check(ROOT, CATALOG, plans.start(CATALOG, "watch"), taken)
 
     def test_catalog_covers_repository(self):
         self.assertEqual(first_use.coverage(ROOT, CATALOG)["missing"], [])
