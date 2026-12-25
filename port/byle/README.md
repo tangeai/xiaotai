@@ -106,33 +106,49 @@ inc="$sdk/include_lib"
 校时可以后退，不改变等待截止时间。毫秒是表示单位，实际精度取决于计数器、休眠和校时源。
 日历时钟接口供任务使用，中断计时仍用 `xiaotai_time_us()`。
 
+在 `xiaotai_clock_init` 的 `timezone` 字段或 `xiaotai_clock_set_timezone()` 指定 POSIX 规则。
+`NULL` 和空串使用 UTC，`CST-8` 表示东八区。夏令时须给出起止规则，例如
+`EST5EDT,M3.2.0/2,M11.1.0/2`。支持 `M月.周.星期`、`J1..365`（跳过闰日）
+或从零开始的年内日数，切换时间按切换前的本地时间计算，默认 02:00，小时范围为 0 到 24。
+不读取系统时区数据库。无法解析的规则返回 `XIAOTAI_FAIL`，保留原配置。
+`xiaotai_clock_local()` 要求 UTC 秒和偏移后的本地秒都在 `0..INT32_MAX` 内，
+超出此范围返回 `XIAOTAI_ERR_INVALID_ARG`。设置时区不会使时钟变为已同步。
+
 主机运行 `python3 tools/run_3_0_host_tests.py -R '^port_byle_(sync|time)$|^port_clock'`。
 `port_byle_sync` 使用共享门禁和模拟调度器验证启动、跨 tick、校时交错、回绕和饱和。
-在上述 Git Bash 窗口可单独验证原厂目标链接。
+主机还覆盖时区切换、闰日、跨年和 32 位时间边界。
+固定运行库提供 `gmtime_r`，SDK 的 `tzset` 不处理规则。仅在编译 `common/clock_gate.c`
+时重定向下列三个调用，复用共享时钟锁，不修改进程环境或其他模块的 libc 符号。
+在上述 Git Bash 窗口可验证目标文件的可重定位链接。
 
 ```bash
-for unit in byle/time byle/sync byle/mem common/clock_gate common/clock_ntp; do
+for unit in byle/time byle/sync byle/mem byle/timezone common/clock_gate common/clock_ntp; do
+  zone_flags=()
+  if [[ "$unit" == common/clock_gate ]]; then
+    zone_flags=(-Dsetenv=byle_zone_setenv -Dtzset=byle_zone_apply -Dlocaltime_r=byle_zone_localtime_r)
+  fi
   "$tc/bin/clang.exe" -target pi32v2 -mcpu=r3 -integrated-as -std=gnu11 -Oz -Wall -Wextra -Werror \
     -mllvm -pi32v2-large-program=true -DCONFIG_CPU_BR28 -DCONFIG_UCOS_ENABLE \
     -I port/include -I port/common -I port/byle/include -isystem "$tc/pi32v2-include" \
     -isystem "$inc" -isystem "$inc/system" -isystem "$inc/system/generic" \
     -isystem "$inc/driver" -isystem "$inc/driver/cpu/br28" \
     -isystem "$inc/driver/cpu/br28/asm" -isystem "$inc/system/os" \
-    -c "port/$unit.c" -o "$work/${unit##*/}.o" || exit 1
+    "${zone_flags[@]}" -c "port/$unit.c" -o "$work/${unit##*/}.o" || exit 1
 done
-"$tc/bin/pi32v2-ld.exe" -r "$work"/{time,sync,mem,clock_gate,clock_ntp}.o \
+"$tc/bin/pi32v2-ld.exe" -r "$work"/{time,sync,mem,timezone,clock_gate,clock_ntp}.o \
+  "$tc/pi32v2-lib/r3-large/libc.a" \
   "$tc/pi32v2-lib/r3-large/libcompiler-rt.a" -o "$work/clock-port.o"
-"$tc/bin/llvm-nm.exe" "$work/clock-port.o" | grep 'clock_wall_'
+"$tc/bin/llvm-nm.exe" "$work/clock-port.o" | grep -E 'clock_wall_|byle_zone_|gmtime_r'
 ```
 
-两个 `clock_wall_*` 符号均应为已定义的 `T`。这里只验证可重定位链接。
-网络探测、后台校时和 POSIX 时区支持尚未接通，不能独立运行完整时钟服务。
+两个 `clock_wall_*`、三个 `byle_zone_*` 和 `gmtime_r` 均应已定义。
+网络探测和后台校时尚未接通，不能独立运行完整时钟服务。
 双核读写、中断延迟、低功耗唤醒后的误差及重启状态待实板验证。
 
 ## 同步对象
 
 在 Linux 或 WSL 运行 `python3 tools/run_3_0_host_tests.py -R '^port_byle_'`。
-用上文相同的编译器、参数和头文件路径，将命令末行替换为
+沿用「单调时钟与等待」中的编译器、参数和头文件路径，将该节编译命令末行替换为
 `-c port/byle/sync.c -o "$work/sync.o"`。用 `"$tc/bin/llvm-nm.exe" -u "$work/sync.o"`
 核对依赖。队列通过 `xiaotai_mem_alloc` 和 `xiaotai_mem_free` 取得及归还指定类型的存储。
 最小工程链接完成前，目标文件不能单独烧录。

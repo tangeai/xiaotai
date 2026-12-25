@@ -441,17 +441,81 @@ static void correct_clock(void)
     assert(xiaotai_clock_set_unix_ms(XIAOTAI_CLOCK_VALID_AFTER_S * 1000 + 1) == XIAOTAI_OK);
 }
 
+static void check_offset(int64_t utc_s, int32_t offset)
+{
+    xiaotai_clock_fields_t local;
+    assert(xiaotai_clock_local(utc_s * 1000, &local) == XIAOTAI_OK);
+    assert(local.utc_offset_s == offset);
+}
+
+static void check_timezone(void)
+{
+    xiaotai_clock_fields_t local;
+    char rule[XIAOTAI_CLOCK_NAME_MAX];
+    const int64_t last = INT64_C(2147483647) * 1000;
+    assert(xiaotai_clock_local(INT64_C(1735660800999), &local) == XIAOTAI_OK);
+    assert(local.year == 2025 && local.month == 1 && local.day == 1 && local.weekday == 3);
+    assert(!local.hour && !local.minute && !local.second && local.utc_offset_s == 28800);
+    assert(getenv("TZ") && !strcmp(getenv("TZ"), "UTC0"));
+    assert(xiaotai_clock_local(last, &local) == XIAOTAI_ERR_INVALID_ARG);
+
+    char east[] = "EST5EDT,M3.2.0/2,M11.1.0/2";
+    assert(xiaotai_clock_set_timezone(east) == XIAOTAI_OK);
+    east[0] = 'X';
+    check_offset(1741503599, -18000); /* 2025-03-09 06:59:59 UTC */
+    check_offset(1741503600, -14400);
+    check_offset(1762063199, -14400); /* 2025-11-02 05:59:59 UTC */
+    check_offset(1762063200, -18000);
+    assert(xiaotai_clock_local(0, &local) == XIAOTAI_ERR_INVALID_ARG);
+
+    const char *bad[] = {"Asia/Shanghai", "AB0", "UTC25", "UTC0:60", "EST5EDT",
+                         "AAA0BBB,J0,J100", "AAA0BBB,M13.1.0,320", "AAA0BBB,1,2/1:xx",
+                         "AAA0BBB,1,2junk", "UTC99999999999999999999"};
+    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); ++i) {
+        assert(xiaotai_clock_set_timezone(bad[i]) == XIAOTAI_FAIL);
+        assert(xiaotai_clock_timezone(rule, sizeof(rule)) == XIAOTAI_OK);
+        assert(!strcmp(rule, "EST5EDT,M3.2.0/2,M11.1.0/2"));
+        check_offset(1741503600, -14400);
+    }
+    assert(xiaotai_clock_set_timezone("AEST-10AEDT-11,M10.1.0,M4.1.0/3") == XIAOTAI_OK);
+    check_offset(1735689600, 39600);
+    check_offset(1751328000, 36000);
+    assert(xiaotai_clock_set_timezone("AAA0BBB,J60/0,300") == XIAOTAI_OK);
+    check_offset(1709164800, 0); /* Feb 29 is skipped by J60 */
+    check_offset(1709251200, 3600);
+    assert(xiaotai_clock_set_timezone("AAA-8BBB-9,J1/0,150") == XIAOTAI_OK);
+    check_offset(1735660799, 28800); /* 2025 local rule starts in 2024 UTC */
+    check_offset(1735660800, 32400);
+    assert(xiaotai_clock_set_timezone("CET-1CEST,M3.5.0,M10.5.0/3") == XIAOTAI_OK);
+    check_offset(1761440399, 7200); /* October 2025 has only four Sundays */
+    check_offset(1761440400, 3600);
+    assert(xiaotai_clock_set_timezone("<+0545>-5:45") == XIAOTAI_OK);
+    check_offset(0, 20700);
+    assert(xiaotai_clock_set_timezone("") == XIAOTAI_OK);
+    check_offset(0, 0);
+    assert(xiaotai_clock_set_timezone(NULL) == XIAOTAI_OK);
+    assert(xiaotai_clock_timezone(rule, sizeof(rule)) == XIAOTAI_OK && !rule[0]);
+    assert(xiaotai_clock_local(last + 999, &local) == XIAOTAI_OK);
+    assert(xiaotai_clock_local(last + 1000, &local) == XIAOTAI_ERR_INVALID_ARG);
+    assert(!xiaotai_clock_synced() && !strcmp(getenv("TZ"), "UTC0"));
+}
+
 static void check_wall_clock(void)
 {
     const char *servers[] = {"time.invalid"};
     const xiaotai_clock_config_t cfg = {
-        .servers = servers, .server_count = 1, .trust_kept_time = true,
+        .servers = servers, .server_count = 1, .trust_kept_time = true, .timezone = "CST-8",
     };
     const int64_t cutoff = XIAOTAI_CLOCK_VALID_AFTER_S * 1000;
     const int64_t epoch = cutoff + 12345;
     assert(xiaotai_clock_unix_ms() == 0);
     assert(xiaotai_clock_set_unix_ms(epoch) == XIAOTAI_ERR_INVALID_STATE);
+    assert(setenv("TZ", "UTC0", 1) == 0);
+    xiaotai_clock_config_t invalid = cfg;
+    invalid.timezone = "EST5EDT";
+    assert(xiaotai_clock_init(&invalid) == XIAOTAI_FAIL);
     assert(xiaotai_clock_init(&cfg) == XIAOTAI_OK);
+    check_timezone();
     assert(!xiaotai_clock_synced());
     assert(xiaotai_clock_set_unix_ms(cutoff) == XIAOTAI_ERR_INVALID_ARG);
     assert(!xiaotai_clock_synced() && xiaotai_clock_unix_ms() == 0);
@@ -479,6 +543,7 @@ static void check_wall_clock(void)
     xiaotai_clock_stats(&stats);
     assert(stats.syncs == 2 && stats.last_step_ms == -12345 && !stats.starts);
     assert(stats.last_sync_uptime_us == start + 1000);
+    assert(!clock_wall_set(cutoff) && xiaotai_clock_unix_ms() == cutoff + 1);
     assert(!clock_wall_set(INT64_MIN) && xiaotai_clock_unix_ms() == cutoff + 1);
 
     /* Sample within the half-range used by the tick extender. */
