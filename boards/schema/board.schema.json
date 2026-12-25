@@ -751,7 +751,17 @@
           "type": "object",
           "additionalProperties": false,
           "required": ["audio", "network"],
+          "if": {
+            "anyOf": [
+              {"required": ["display"], "properties": {"display": {"required": ["cs_pin"], "properties": {"cs_pin": {"type": "object"}}}}},
+              {"required": ["camera"], "properties": {"camera": {"required": ["power_pin"]}}},
+              {"properties": {"audio": {"properties": {"amp_pin": {"type": "object"}}}}}
+            ]
+          },
+          "then": {"required": ["gpio_expander"]},
+          "else": {"not": {"required": ["gpio_expander"]}},
           "properties": {
+            "gpio_expander": {"$ref": "#/$defs/pca9557"},
             "display": {
               "type": "object",
               "required": ["driver"],
@@ -1199,13 +1209,42 @@
         "mirror_y": {"type": "boolean"}
       }
     },
+    "pca9557": {
+      "description": "One device on wiring.buses.i2c. Outputs is the mask of all owned lines, not initial levels.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["driver", "address", "outputs"],
+      "properties": {
+        "driver": {"const": "pca9557"},
+        "address": {"type": "integer", "minimum": 24, "maximum": 31},
+        "outputs": {"type": "integer", "minimum": 1, "maximum": 255}
+      }
+    },
+    "expander_output": {
+      "description": "Inactive at power-up. P0 releases high only with a confirmed external pull-up.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["expander", "line", "active_low"],
+      "properties": {
+        "expander": {"const": "pca9557"},
+        "line": {"type": "integer", "minimum": 0, "maximum": 7},
+        "active_low": {"type": "boolean"},
+        "external_pullup": {"const": true}
+      },
+      "if": {"properties": {"line": {"const": 0}}},
+      "then": {"required": ["external_pullup"]},
+      "else": {"not": {"required": ["external_pullup"]}}
+    },
     "lcd": {
       "type": "object",
       "additionalProperties": false,
       "required": ["driver", "cs_pin", "dc_pin", "reset_pin", "backlight_pin", "transfer_pixels"],
       "properties": {
         "driver": {"enum": ["st7789", "st7796"]},
-        "cs_pin": {"$ref": "#/$defs/pin"},
+        "cs_pin": {"oneOf": [
+          {"$ref": "#/$defs/pin"},
+          {"$ref": "#/$defs/expander_output", "properties": {"active_low": {"const": true}}}
+        ]},
         "dc_pin": {"$ref": "#/$defs/pin"},
         "reset_pin": {"$ref": "#/$defs/optionalPin"},
         "backlight_pin": {"$ref": "#/$defs/optionalPin"},
@@ -1217,6 +1256,7 @@
         "mirror_x": {"type": "boolean"},
         "mirror_y": {"type": "boolean"},
         "backlight_active_low": {"type": "boolean"},
+        "backlight_mode": {"const": "gpio", "description": "Digital off/on only. Omit for legacy PWM or absent backlight."},
         "backlight_hz": {"$ref": "#/$defs/hz"},
         "backlight_timer": {"type": "integer", "minimum": 0, "maximum": 3},
         "backlight_channel": {"type": "integer", "minimum": 0, "maximum": 7},
@@ -1226,8 +1266,16 @@
         "touch_mirror_y": {"type": "boolean"},
         "touch_swap_xy": {"type": "boolean"}
       },
-      "if": {"properties": {"backlight_pin": {"minimum": 0}}},
-      "then": {"required": ["backlight_hz"]},
+      "if": {"required": ["backlight_mode"]},
+      "then": {
+        "required": ["backlight_active_low"],
+        "properties": {"backlight_pin": {"minimum": 0}},
+        "not": {"anyOf": [{"required": ["backlight_hz"]}, {"required": ["backlight_timer"]}, {"required": ["backlight_channel"]}]}
+      },
+      "else": {
+        "if": {"properties": {"backlight_pin": {"minimum": 0}}},
+        "then": {"required": ["backlight_hz"]}
+      },
       "dependentRequired": {
         "touch_reset_pin": ["touch_address"],
         "touch_mirror_x": ["touch_address"],
@@ -1241,7 +1289,7 @@
       "required": ["driver", "amp_pin", "mic_gain_db"],
       "properties": {
         "driver": {"enum": ["es8311"]},
-        "amp_pin": {"$ref": "#/$defs/optionalPin"},
+        "amp_pin": {"oneOf": [{"$ref": "#/$defs/optionalPin"}, {"$ref": "#/$defs/expander_output"}]},
         "mic_gain_db": {"type": "integer", "minimum": 0, "maximum": 30},
         "address": {"$ref": "#/$defs/address"},
         "alternate_address": {"$ref": "#/$defs/address"},
@@ -1250,6 +1298,8 @@
         "amp_enable_ms": {"$ref": "#/$defs/uint16"},
         "i2c_hz": {"$ref": "#/$defs/hz"}
       },
+      "if": {"properties": {"amp_pin": {"type": "object"}}},
+      "then": {"not": {"required": ["amp_active_low"]}},
       "dependentRequired": {"alternate_address": ["address"]}
     },
     "button_gpio": {
@@ -1325,6 +1375,7 @@
       ],
       "properties": {
         "driver": {"enum": ["dvp"]},
+        "power_pin": {"$ref": "#/$defs/expander_output"},
         "xclk_pin": {"$ref": "#/$defs/pin"},
         "xclk_hz": {"$ref": "#/$defs/hz"},
         "xclk_timer": {"type": "integer", "minimum": 0, "maximum": 3},
