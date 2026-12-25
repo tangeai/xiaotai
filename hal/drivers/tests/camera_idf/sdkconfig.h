@@ -1,0 +1,6 @@
+// SPDX-License-Identifier: MIT
+#pragma once
+#define CONFIG_IDF_TARGET_ESP32P4 1
+#ifndef CONFIG_FREERTOS_NUMBER_OF_CORES
+#define CONFIG_FREERTOS_NUMBER_OF_CORES 2
+#endif

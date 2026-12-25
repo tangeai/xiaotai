@@ -7,12 +7,15 @@
 
 #include <string.h>
 #include "sdkconfig.h"
+#include "xiaotai/port/log.h"
 #include "xiaotai/port/mem.h"
 #include "xiaotai/port/os.h"
 
 #if CONFIG_IDF_TARGET_ESP32P4
 #include "esp_cache.h"
 #include "esp_h264_enc_single_hw.h"
+
+#define H264_LOG_TAG "h264_hw"
 
 enum {
     MB_SIZE = 16, MIN_DIMENSION = 80, MAX_WIDTH = 1920, MAX_HEIGHT = 2032,
@@ -78,6 +81,16 @@ xiaotai_err_t xiaotai_h264_finish(xiaotai_h264_encoder_t *encoder)
     return err;
 }
 
+static void log_open_failure(const char *step, const xiaotai_h264_config_t *c, esp_h264_err_t raw_err)
+{
+    xiaotai_mem_stats_t internal = {0};
+    xiaotai_mem_stats(XIAOTAI_MEM_INTERNAL, &internal);
+    XIAOTAI_LOGE(H264_LOG_TAG,
+                 "%s failed: res=%ux%u bitrate_bps=%lu fps=%u err=%d internal_largest_free=%lu",
+                 step, (unsigned)c->width, (unsigned)c->height, (unsigned long)c->bitrate_bps,
+                 (unsigned)c->fps, (int)raw_err, (unsigned long)internal.largest_block);
+}
+
 xiaotai_err_t xiaotai_h264_open(const xiaotai_h264_config_t *config, xiaotai_h264_encoder_t **encoder)
 {
     if (!encoder) return XIAOTAI_ERR_INVALID_ARG;
@@ -102,11 +115,31 @@ xiaotai_err_t xiaotai_h264_open(const xiaotai_h264_config_t *config, xiaotai_h26
         .res = {.width = c.width, .height = c.height},
         .rc = {.bitrate = c.bitrate_bps, .qp_min = c.min_qp, .qp_max = c.max_qp},
     };
-    xiaotai_err_t err = result(esp_h264_enc_hw_new(&cfg, &enc->handle));
-    if (err == XIAOTAI_OK && !enc->handle) err = XIAOTAI_FAIL;
-    if (err == XIAOTAI_OK) err = result(esp_h264_enc_hw_get_param_hd(enc->handle, &enc->param));
-    if (err == XIAOTAI_OK && !enc->param) err = XIAOTAI_FAIL;
-    if (err == XIAOTAI_OK) err = result(esp_h264_enc_open(enc->handle));
+    const esp_h264_err_t new_err = esp_h264_enc_hw_new(&cfg, &enc->handle);
+    xiaotai_err_t err = result(new_err);
+    if (new_err != ESP_H264_ERR_OK) {
+        log_open_failure("esp_h264_enc_hw_new", &c, new_err);
+    } else if (!enc->handle) {
+        log_open_failure("esp_h264_enc_hw_new", &c, new_err);
+        err = XIAOTAI_FAIL;
+    }
+    if (err == XIAOTAI_OK) {
+        const esp_h264_err_t param_err = esp_h264_enc_hw_get_param_hd(enc->handle, &enc->param);
+        err = result(param_err);
+        if (param_err != ESP_H264_ERR_OK) {
+            log_open_failure("esp_h264_enc_hw_get_param_hd", &c, param_err);
+        } else if (!enc->param) {
+            log_open_failure("esp_h264_enc_hw_get_param_hd", &c, param_err);
+            err = XIAOTAI_FAIL;
+        }
+    }
+    if (err == XIAOTAI_OK) {
+        const esp_h264_err_t open_err = esp_h264_enc_open(enc->handle);
+        err = result(open_err);
+        if (open_err != ESP_H264_ERR_OK) {
+            log_open_failure("esp_h264_enc_open", &c, open_err);
+        }
+    }
     if (err != XIAOTAI_OK) {
         if (xiaotai_h264_finish(enc) != XIAOTAI_OK) return XIAOTAI_ERR_INVALID_STATE;
         return err;
