@@ -64,6 +64,29 @@ class FirmwareLayoutTests(unittest.TestCase):
             self.assertIn("product.json", text)
             self.assertIn("issues/154", text)
 
+    def test_embedded_linux_shares_one_project_alongside_the_desktop_sample(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            linux = root / "firmware" / "linux"
+            for name in ("app", "xiaotai-linux-sample"):
+                (linux / name / "main").mkdir(parents=True)
+            allowlist = root / "allowlist.txt"
+            write_allowlist(allowlist, [])
+            self.assertEqual(layout.check_layout(root, allowlist_path=allowlist), [])
+
+    def test_linux_per_board_projects_outside_the_shared_tree_are_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            linux = root / "firmware" / "linux"
+            (linux / "app").mkdir(parents=True)
+            (linux / "app-board").mkdir()
+            (linux / "soc" / "custom-board").mkdir(parents=True)
+            allowlist = root / "allowlist.txt"
+            write_allowlist(allowlist, [])
+            findings = "\n".join(layout.check_layout(root, allowlist_path=allowlist))
+            self.assertIn("firmware/linux/app-board", findings)
+            self.assertIn("firmware/linux/soc", findings)
+
     def test_byle_shared_project_is_accepted_without_allowlist(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

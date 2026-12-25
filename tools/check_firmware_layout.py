@@ -20,6 +20,7 @@ DEFAULT_ALLOWLIST = ROOT / "tools" / "firmware_layout_allowlist.txt"
 SHARED_PROJECTS = (
     "firmware/esp-idf/app",
     "firmware/esp-idf/common",
+    "firmware/linux/app",
     "firmware/linux/xiaotai-linux-sample",
     "firmware/win32/xiaotai-win32-sample",
     "firmware/beken/app",
