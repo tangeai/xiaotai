@@ -37,6 +37,7 @@ RAM_LIMITS = {"esp32c6": 512 * 1024}
 
 
 ID_PATTERN = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
+PROFILE_MODEL_PATTERN = re.compile(r"[!-~](?:[ -~]*[!-~])?")
 PLATFORM_TARGETS = {
     "esp-idf": {"esp32c3", "esp32c6", "esp32s3", "esp32p4", "esp32s31"},
     "beken": {"bk7258", "bk7259"},
@@ -415,7 +416,7 @@ def validate_manifest(
     managed = version == 2 and data.get("platform") == "beken"
     if version == 2:
         required |= {"tier", "peripherals"}
-        optional.update({"keys", "coprocessors"})
+        optional |= {"keys", "coprocessors", "profile_model"}
         if managed:
             required.add("sdk_managed")
         else:
@@ -435,6 +436,8 @@ def validate_manifest(
             raise ManifestError(f"{field} must not be empty")
     if data["revision"] is not None and not isinstance(data["revision"], str):
         raise ManifestError("revision must be a string or null")
+    if "profile_model" in data and not PROFILE_MODEL_PATTERN.fullmatch(_require_type(data, "profile_model", str)):
+        raise ManifestError("profile_model must be printable ASCII without outer spaces", "/profile_model")
 
     platform = _require_type(data, "platform", str)
     target = _require_type(data, "target", str)

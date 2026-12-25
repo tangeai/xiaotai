@@ -25,6 +25,11 @@
     "vendor": {"type": "string", "pattern": "\\S"},
     "model": {"type": "string", "pattern": "\\S"},
     "revision": {"type": ["string", "null"]},
+    "profile_model": {
+      "description": "Hardware model the device profile reports, kept byte for byte once devices report it. Omitted: derived from model and revision.",
+      "type": "string",
+      "pattern": "^[!-~](?:[ -~]*[!-~])?(?![\\s\\S])"
+    },
     "platform": {"enum": ["esp-idf", "beken", "byle"]},
     "target": {"enum": ["esp32c3", "esp32c6", "esp32s3", "esp32p4", "esp32s31", "bk7258", "bk7259", "br28"]},
     "sdk": {
@@ -158,7 +163,8 @@
             {"required": ["peripherals"]},
             {"required": ["wiring"]},
             {"required": ["keys"]},
-            {"required": ["coprocessors"]}
+            {"required": ["coprocessors"]},
+            {"required": ["profile_model"]}
           ]
         },
         "properties": {
