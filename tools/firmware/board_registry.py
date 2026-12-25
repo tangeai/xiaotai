@@ -671,12 +671,17 @@ def build_command(
     *,
     out: Path | None = None,
     factory_updater: Path | None = None,
+    tirtc_dir: Path | str | None = None,
     release: bool = False,
 ) -> tuple[list[str], Path]:
     if product is not None and board.project_dir not in (BEKEN_APP, GENERIC_APP):
         raise ManifestError("--product requires a schema 2 shared-app board")
     if (out is not None or factory_updater is not None) and board.project_dir != GENERIC_APP:
         raise ManifestError("--out and --factory-updater require a schema 2 ESP-IDF shared-app board")
+    if tirtc_dir is not None and str(tirtc_dir) != "" and (
+        board.data["platform"] != "esp-idf" or board.data["schema_version"] != 2
+    ):
+        raise ManifestError("--tirtc-dir requires a schema 2 ESP-IDF board")
     if not board.has_variant(variant):
         raise ManifestError(f"{board.id}: unknown variant {variant}")
     if "legacy_storage" in board.data["migration"]:
@@ -698,14 +703,22 @@ def build_command(
             command.extend(["--out", str(out.resolve())])
         if factory_updater is not None:
             command.extend(["--factory-updater", str(factory_updater.resolve())])
+        if tirtc_dir is not None:
+            tirtc_arg = "" if str(tirtc_dir) == "" else str(Path(tirtc_dir).resolve())
+            command.extend(["--tirtc-dir", tirtc_arg])
         if release:
             command.append("--release")
         return command, root
     if board.data["platform"] == "esp-idf":
+        command = ["idf.py"]
         if len(board.data["variants"]) > 1 or variant != "default":
             # Forward named singleton variants to override stale native caches.
-            return ["idf.py", f"-DXIAOTAI_BOARD_VARIANT={variant}", "build"], project_dir
-        return ["idf.py", "build"], project_dir
+            command.append(f"-DXIAOTAI_BOARD_VARIANT={variant}")
+        if tirtc_dir is not None:
+            tirtc_arg = "" if str(tirtc_dir) == "" else Path(tirtc_dir).resolve().as_posix()
+            command.append(f"-DXIAOTAI_TIRTC_DIR={tirtc_arg}")
+        command.append("build")
+        return command, project_dir
     if board.data["platform"] == "beken":
         if board.data["schema_version"] == 2:
             product = product or Path(COMPANION)

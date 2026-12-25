@@ -31,6 +31,8 @@ enum {
     DSI_MAX_PARAMS = 64,
     DSI_DISPLAY_MAX_BYTES = 1280u * 800u * 2u,
     DSI_ROW_WAIT_MS = 1000,
+    DSI_OPEN_HELPER_STACK_BYTES = 4096,
+    DSI_OPEN_HELPER_PRIORITY = 5,
 };
 
 struct xiaotai_dsi {
@@ -317,6 +319,58 @@ static bool IRAM_ATTR on_dpi_color_done(esp_lcd_panel_handle_t panel, esp_lcd_dp
     return woken == pdTRUE;
 }
 
+typedef struct {
+    esp_lcd_dsi_bus_handle_t dsi_bus;
+    const esp_lcd_dpi_panel_config_t *dpi_cfg;
+    esp_lcd_panel_handle_t *panel;
+    esp_err_t err;
+    xiaotai_signal_t done;
+} dpi_open_ctx_t;
+
+static void dpi_open_core0_worker(void *arg)
+{
+    dpi_open_ctx_t *ctx = (dpi_open_ctx_t *)arg;
+    ctx->err = esp_lcd_new_panel_dpi(ctx->dsi_bus, ctx->dpi_cfg, ctx->panel);
+    xiaotai_signal_give(&ctx->done);
+    xiaotai_task_exit();
+}
+
+/* Guarantee esp_lcd_new_panel_dpi() binds ESP-IDF's private shared "dw_gdma0"
+ * interrupt group on Core 0 so concurrent MIPI-CSI camera_csi.c streams can
+ * deterministically attach to the same core without ESP_ERR_INVALID_STATE. */
+static esp_err_t new_panel_dpi_on_core0(esp_lcd_dsi_bus_handle_t dsi_bus,
+                                        const esp_lcd_dpi_panel_config_t *dpi_cfg,
+                                        esp_lcd_panel_handle_t *panel)
+{
+    if (xPortGetCoreID() == 0) {
+        return esp_lcd_new_panel_dpi(dsi_bus, dpi_cfg, panel);
+    }
+    dpi_open_ctx_t ctx = {
+        .dsi_bus = dsi_bus,
+        .dpi_cfg = dpi_cfg,
+        .panel = panel,
+        .err = ESP_FAIL,
+    };
+    if (xiaotai_signal_init(&ctx.done) != XIAOTAI_OK) return ESP_ERR_NO_MEM;
+    xiaotai_task_t worker = {0};
+    const xiaotai_task_config_t cfg = {
+        .name = "dsi_dpi_open",
+        .entry = dpi_open_core0_worker,
+        .arg = &ctx,
+        .stack_bytes = DSI_OPEN_HELPER_STACK_BYTES,
+        .stack = XIAOTAI_MEM_INTERNAL,
+        .priority = DSI_OPEN_HELPER_PRIORITY,
+        .core = 0,
+    };
+    if (xiaotai_task_create(&cfg, &worker) != XIAOTAI_OK) {
+        xiaotai_signal_deinit(&ctx.done);
+        return ESP_ERR_NO_MEM;
+    }
+    (void)xiaotai_signal_take(&ctx.done, XIAOTAI_WAIT_FOREVER);
+    xiaotai_signal_deinit(&ctx.done);
+    return ctx.err;
+}
+
 static xiaotai_err_t disp_open(const xiaotai_stream_config_t *cfg, xiaotai_stream_t **out,
                                uint32_t *alignment)
 {
@@ -374,7 +428,7 @@ static xiaotai_err_t disp_open(const xiaotai_stream_config_t *cfg, xiaotai_strea
     };
     esp_lcd_panel_handle_t panel = NULL;
     bool dma2d_enabled = false;
-    esp_err_t err = esp_lcd_new_panel_dpi(dsi_bus, &dpi_cfg, &panel);
+    esp_err_t err = new_panel_dpi_on_core0(dsi_bus, &dpi_cfg, &panel);
     if (err == ESP_OK) {
         const esp_lcd_dpi_panel_event_callbacks_t cbs = {
             .on_color_trans_done = on_dpi_color_done,

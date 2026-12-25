@@ -9,7 +9,11 @@
 
 ## 构建与烧录
 
+先拉取官方 ESP32-P4 TiRTC 预编译库（下载至被 `.gitignore` 忽略的 `tirtc-sdk/esp32p4-idf6.1`，
+`tools/build.py` 会自动探测并接入；也可通过 `--tirtc-dir` 或环境变量 `XIAOTAI_TIRTC_DIR` 指定路径）：
+
 ```bash
+python3 tools/tirtc_sources.py fetch esp32p4-idf6.1
 . tools/activate_esp_idf.sh
 python3 tools/build.py --board waveshare-esp32p4-touch-lcd-43c-v10 --out <构建输出目录>
 ```

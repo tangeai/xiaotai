@@ -12,7 +12,7 @@ import shlex
 import subprocess
 import sys
 
-from firmware import board_registry, board_wiring
+from firmware import board_registry, board_wiring, tirtc_policy
 from firmware.board_registry import ManifestError, build_command, find_board, load_boards
 from firmware.firmware_version import read_board_version, reserve_esp_build
 
@@ -80,6 +80,12 @@ def parse_args() -> argparse.Namespace:
         type=Path,
         help="optional C6 factory updater image for factory-dual-ota ESP-IDF shared-app builds",
     )
+    parser.add_argument(
+        "--tirtc-dir",
+        type=str,
+        default=None,
+        help="optional official TiRTC SDK directory for schema 2 ESP-IDF builds; pass empty string to disable auto-detection",
+    )
     parser.add_argument("--variant", help="build variant; defaults to the manifest default")
     parser.add_argument("--dry-run", action="store_true", help="print the selected command only")
     parser.add_argument(
@@ -102,8 +108,8 @@ def parse_args() -> argparse.Namespace:
             parser.error("--product requires --board")
         if board_registry.ID_PATTERN.fullmatch(str(args.product)):
             args.product = Path("products") / args.product / "product.json"
-    if (args.out is not None or args.factory_updater is not None) and not args.board:
-        parser.error("--out and --factory-updater require --board")
+    if (args.out is not None or args.factory_updater is not None or args.tirtc_dir is not None) and not args.board:
+        parser.error("--out, --factory-updater and --tirtc-dir require --board")
     if (args.json or args.format) and not (args.validate or args.validate_only):
         parser.error("JSON output requires --validate or --validate-only")
     if args.validate and (args.json or args.format):
@@ -119,14 +125,19 @@ def print_build(
     *,
     out: Path | None = None,
     factory_updater: Path | None = None,
+    tirtc_dir: Path | str | None = None,
     release: bool = False,
 ) -> tuple[list[str], Path]:
+    kwargs: dict[str, object] = {}
+    if out is not None:
+        kwargs["out"] = out
+    if factory_updater is not None:
+        kwargs["factory_updater"] = factory_updater
+    if tirtc_dir is not None:
+        kwargs["tirtc_dir"] = tirtc_dir
     if release:
-        command, cwd = build_command(
-            root, board, variant, product, out=out, factory_updater=factory_updater, release=True
-        )
-    else:
-        command, cwd = build_command(root, board, variant, product, out=out, factory_updater=factory_updater)
+        kwargs["release"] = True
+    command, cwd = build_command(root, board, variant, product, **kwargs)
     variant_data = next(item for item in board.data["variants"] if item["name"] == variant)
     print(f"board: {board.id}")
     print(f"variant: {variant}")
@@ -134,6 +145,8 @@ def print_build(
     print(f"interaction: {variant_data.get('interaction_profile', 'product.json')}")
     print(f"layout: {variant_data.get('layout_profile', 'product.json')}")
     print(f"project: {cwd.relative_to(root)}")
+    if tirtc_dir is not None:
+        print(f"tirtc: {'disabled' if str(tirtc_dir) == '' else Path(tirtc_dir).resolve()}")
     print(f"command: {shlex.join(command)}")
     return command, cwd
 
@@ -323,13 +336,16 @@ def main() -> int:
             override = getattr(args, "product", None)
             out_dir = getattr(args, "out", None)
             factory_updater = getattr(args, "factory_updater", None)
+            cli_tirtc = getattr(args, "tirtc_dir", None)
+            effective_release = args.release or os.environ.get("XIAOTAI_BUILD_PROFILE") == "release"
+            resolved_product = None
             if override is not None:
                 import generate_3_0_config as gen
 
-                _, resolved = gen.validate(root, board.manifest_path, root / override)
-                if resolved["id"] != override.parent.name:
+                _, resolved_product = gen.validate(root, board.manifest_path, root / override)
+                if resolved_product["id"] != override.parent.name:
                     raise ManifestError("--product directory must match the product ID")
-            if args.release and getattr(board, "project_dir", None) == board_registry.GENERIC_APP:
+            if effective_release and getattr(board, "project_dir", None) == board_registry.GENERIC_APP:
                 import build_3_0
 
                 updater_src = factory_updater
@@ -338,12 +354,48 @@ def main() -> int:
                     if adjacent.is_file():
                         updater_src = adjacent
                 build_3_0.check_factory_updater_policy(board.data, updater_src, release=True)
-            if out_dir is not None or factory_updater is not None or (
-                args.release and getattr(board, "project_dir", None) == board_registry.GENERIC_APP
+            tirtc_sdk = None
+            tirtc_entry = None
+            tirtc_source = "unsupported"
+            tirtc_warned = False
+            if board.data.get("platform") == "esp-idf" and board.data.get("schema_version") == 2:
+                profile_dir = None
+                if getattr(board, "project_dir", None) == board_registry.GENERIC_APP:
+                    import build_3_0
+
+                    target_name = board.data.get("target")
+                    if target_name in build_3_0.PROFILES:
+                        profile_dir = build_3_0.IDF / build_3_0.PROFILES[target_name]
+                else:
+                    profile_dir = board.project_path(root)
+                tirtc_sdk, tirtc_entry, tirtc_source = tirtc_policy.resolve_tirtc_dir(
+                    root, board.data, cli_tirtc_dir=cli_tirtc, env=os.environ, profile_dir=profile_dir
+                )
+                if resolved_product is None and getattr(board, "manifest_path", None) is not None:
+                    import generate_3_0_config as gen
+
+                    _, resolved_product = gen.validate(
+                        root, board.manifest_path, root / (override or Path(board_registry.COMPANION))
+                    )
+                if resolved_product is not None:
+                    warned_features = tirtc_policy.check_tirtc_policy(
+                        board.data, resolved_product, tirtc_sdk, tirtc_entry, release=effective_release
+                    )
+                    tirtc_warned = bool(warned_features)
+            elif cli_tirtc is not None and str(cli_tirtc) != "":
+                raise ManifestError(f"--tirtc-dir requires a schema 2 ESP-IDF board (got {board.id})")
+            tirtc_arg: Path | str | None = (
+                "" if tirtc_source == "disabled" else tirtc_sdk
+            )
+            if (
+                out_dir is not None
+                or factory_updater is not None
+                or tirtc_arg is not None
+                or (args.release and getattr(board, "project_dir", None) == board_registry.GENERIC_APP)
             ):
                 command, cwd = print_build(
                     root, board, variant, override, out=out_dir, factory_updater=factory_updater,
-                    release=args.release,
+                    tirtc_dir=tirtc_arg, release=args.release,
                 )
             else:
                 command, cwd = print_build(root, board, variant, override)
@@ -389,12 +441,19 @@ def main() -> int:
                 if is_esp:
                     print(f"build-version: {identity}")
                     prepare_dependency_lock(cwd)
+                    if tirtc_policy.prune_stale_tirtc_sdkconfig(cwd, tirtc_sdk):
+                        print(f"refreshed stale sdkconfig for TiRTC in {cwd.relative_to(root)}")
+                child_env = build_environment(args.release)
+                if is_esp:
+                    child_env.pop("XIAOTAI_TIRTC_DIR", None)
+                if tirtc_warned and is_generic_esp:
+                    child_env["_XIAOTAI_TIRTC_WARNED"] = "1"
                 try:
                     return_code = subprocess.run(
                         command,
                         cwd=cwd,
                         check=False,
-                        env=build_environment(args.release),
+                        env=child_env,
                     ).returncode
                 finally:
                     if is_esp and normalize_dependency_lock(cwd):

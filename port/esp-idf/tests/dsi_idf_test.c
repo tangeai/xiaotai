@@ -20,6 +20,7 @@
 #include "esp_lcd_panel_ops.h"
 #include "esp_ldo_regulator.h"
 #include "esp_log.h"
+#include "freertos/FreeRTOS.h"
 #include "xiaotai/port/display.h"
 #include "xiaotai/port/dsi.h"
 #include "xiaotai/port/os.h"
@@ -100,7 +101,14 @@ static struct {
     esp_err_t draw_err;
     esp_err_t del_dpi_err;
     unsigned log_errors;
+    int current_core;
+    pthread_t dpi_open_thread;
 } s_dsi_mock;
+
+BaseType_t xPortGetCoreID(void)
+{
+    return s_dsi_mock.current_core;
+}
 
 void dsi_test_record_log_error(const char *tag, const char *fmt, ...)
 {
@@ -187,6 +195,7 @@ esp_err_t esp_lcd_new_panel_dpi(esp_lcd_dsi_bus_handle_t bus, const esp_lcd_dpi_
                                 esp_lcd_panel_handle_t *ret_panel)
 {
     assert(bus == (esp_lcd_dsi_bus_handle_t)&s_bus_token && panel_config && ret_panel);
+    s_dsi_mock.dpi_open_thread = pthread_self();
     s_dsi_mock.last_h = panel_config->video_timing.h_size;
     s_dsi_mock.last_v = panel_config->video_timing.v_size;
     s_dsi_mock.last_fbs = panel_config->num_fbs;
@@ -652,6 +661,19 @@ static void test_dsi_and_ldo3(void)
 
     assert(disp->close(stream, 100) == XIAOTAI_OK);
     assert(!s_dsi_mock.dma2d_enabled && s_dsi_mock.dpi_live == 0);
+
+    /* Core-1 caller regression: disp_open() dispatches esp_lcd_new_panel_dpi()
+     * onto a Core-0 worker thread so "dw_gdma0" is deterministically bound to Core 0. */
+    assert(pthread_equal(s_dsi_mock.dpi_open_thread, pthread_self()));
+    s_dsi_mock.current_core = 1;
+    stream = NULL;
+    assert(disp->open(&scfg, &stream, &align) == XIAOTAI_OK && stream != NULL);
+    assert(s_dsi_mock.dpi_live == 1);
+    assert(!pthread_equal(s_dsi_mock.dpi_open_thread, pthread_self()));
+    assert(disp->close(stream, 100) == XIAOTAI_OK);
+    assert(!s_dsi_mock.dma2d_enabled && s_dsi_mock.dpi_live == 0);
+    s_dsi_mock.current_core = 0;
+
     assert(dsi->close(h) == XIAOTAI_OK);
     assert(s_dsi_mock.io_live == 0 && s_dsi_mock.bus_live == 0 && s_dsi_mock.ldo_live == 0);
     assert(s_dsi_mock.ldo_acquires == s_dsi_mock.ldo_releases);
