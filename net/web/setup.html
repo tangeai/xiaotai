@@ -227,8 +227,7 @@
           return null;
         }
         if (progress.state === 'store_failed') {
-          message('设备未能保存配置。请在设备上重试保存。');
-          return null;
+          message('小钛暂时没能保存网络，正在自动重试，请稍等。');
         }
         if (progress.state === 'storing') message('小钛正在保存网络，请稍等。');
         await sleep(1000);

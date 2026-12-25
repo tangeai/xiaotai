@@ -607,8 +607,8 @@ static void control_job(const net_message_t *message)
     else net_link_resume();
 }
 
-xiaotai_err_t xiaotai_net_retry(void) { return net_link_control_enqueue(control_job, 0, true); }
-xiaotai_err_t xiaotai_net_disconnect(void) { return net_link_control_enqueue(control_job, 1, false); }
+xiaotai_err_t xiaotai_net_retry(void) { return net_link_control_enqueue(control_job, 0, NET_CONTROL_RETRY); }
+xiaotai_err_t xiaotai_net_disconnect(void) { return net_link_control_enqueue(control_job, 1, NET_CONTROL_PLAIN); }
 
 bool net_link_attempting(void) { return net_state->link.token != 0; }
 

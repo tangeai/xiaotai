@@ -105,11 +105,15 @@ async function main() {
   assert.deepEqual(page.submissions, ['synthetic-ap', 'replacement-ap']);
   console.log('net_page_ui: verifying, timeout/refill, saving, success, no duplicate POST');
 
-  const storage = portal([[verifying, {state: 'store_failed', error: 'storage'}]]);
+  // The device stores again by itself: the page keeps waiting and ends in success.
+  const storage = portal([[verifying, {state: 'store_failed', error: 'storage'}, {state: 'store_failed', error: 'storage'},
+                           {state: 'done', restart: true}]]);
   await storage.enter('synthetic-ap');
-  checkFailure(storage, '设备未能保存配置。请在设备上重试保存。');
+  assert.deepEqual(storage.polls[2], {hidden: false, text: '小钛暂时没能保存网络，正在自动重试，请稍等。'});
+  assert.equal(storage.get('complete').hidden, false);
+  assert.equal(storage.get('form').hidden, true);
   assert.deepEqual(storage.submissions, ['synthetic-ap']);
-  console.log('net_page_ui: storage failure shown; device-side retry message, no duplicate POST');
+  console.log('net_page_ui: storage failure shown while the device retries, then success, no duplicate POST');
 }
 
 main().catch(error => { console.error(error); process.exitCode = 1; });

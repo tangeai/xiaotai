@@ -11,6 +11,8 @@
 
 #define METHOD_BITS 32U
 #define STORE_NOTICE_RETRY_US 100000
+#define STORE_RETRY_MIN_US 2000000
+#define STORE_RETRY_MAX_US 30000000
 _Static_assert(sizeof(xiaotai_net_submission_t) <= NET_CALL_DATA_MAX, "submission fits the worker slot");
 static const xiaotai_net_provision_method_t *s_methods[METHOD_BITS];
 static const net_provision_portal_io_t *s_portal;
@@ -24,6 +26,9 @@ static uint32_t s_opened;
 static bool s_ap, s_server, s_dns;
 static bool s_unverified;
 static unsigned s_retries;
+/* The accepted submission could not be stored; the wait before the next try. */
+static atomic_bool s_unsaved;
+static int64_t s_store_wait_us;
 
 static bool one_bit(uint32_t methods) { return methods && !(methods & (methods - 1)); }
 
@@ -37,12 +42,19 @@ static bool wifi(void)
     return net_state->driver && (net_state->driver->capabilities & XIAOTAI_NET_DRIVER_CREDENTIALS);
 }
 
+static void store_again(void);
+
 static void store_failed_notice(void)
 {
     if (net_state->provision.state != XIAOTAI_NET_PROVISION_STORE_FAILED) return;
     if (net_provision_publish() != XIAOTAI_OK) {
         net_deadline_set(NET_DEADLINE_PROVISION, xiaotai_time_us() + STORE_NOTICE_RETRY_US, store_failed_notice);
+        return;
     }
+    /* The device has no control for storing again, so it does so by itself. */
+    s_store_wait_us = !s_store_wait_us ? STORE_RETRY_MIN_US :
+                      s_store_wait_us < STORE_RETRY_MAX_US / 2 ? s_store_wait_us * 2 : STORE_RETRY_MAX_US;
+    net_deadline_set(NET_DEADLINE_PROVISION, xiaotai_time_us() + s_store_wait_us, store_again);
 }
 
 static void set_phase(xiaotai_net_provision_state_t state, xiaotai_err_t error, bool restart)
@@ -62,6 +74,7 @@ static void set_phase(xiaotai_net_provision_state_t state, xiaotai_err_t error, 
 static void phase(xiaotai_net_provision_state_t state, xiaotai_err_t error) { set_phase(state, error, false); }
 
 bool net_provision_submission_pending(void) { return atomic_load(&s_pending); }
+bool net_provision_submission_unsaved(void) { return atomic_load(&s_unsaved); }
 
 xiaotai_err_t xiaotai_net_provision_method_register(const xiaotai_net_provision_method_t *method)
 {
@@ -252,6 +265,8 @@ static void drop_candidate(void)
     net_deadline_clear(NET_DEADLINE_VERIFY);
     net_deadline_clear(NET_DEADLINE_PROVISION);
     net_store_wipe(&net_state->provision_candidate, sizeof(net_state->provision_candidate));
+    s_store_wait_us = 0;
+    atomic_store(&s_unsaved, false);
     atomic_store(&s_pending, false);
     net_gate_config_end();
 }
@@ -279,6 +294,7 @@ static void store_candidate(void)
         xiaotai_net_diag_t *diag = net_diag_edit();
         if (diag->store_failures != UINT32_MAX) ++diag->store_failures;
         net_diag_done();
+        atomic_store(&s_unsaved, true);
         phase(XIAOTAI_NET_PROVISION_STORE_FAILED, err);
         return;
     }
@@ -297,6 +313,23 @@ static void store_candidate(void)
     set_phase(XIAOTAI_NET_PROVISION_DONE, XIAOTAI_OK, promised);
     if (restart) net_link_try_discard();
     else net_link_try_end(true);
+}
+
+static void store_again(void)
+{
+    phase(XIAOTAI_NET_PROVISION_STORING, XIAOTAI_OK);
+    store_candidate();
+}
+
+/* Starting over replaces a submission that never reached storage. */
+static void drop_unsaved(void)
+{
+    drop_candidate();
+    xiaotai_net_provision_status_t *status = net_provision_edit();
+    status->state = status->methods ? XIAOTAI_NET_PROVISION_OPEN : XIAOTAI_NET_PROVISION_CLOSED;
+    status->error = XIAOTAI_OK;
+    memset(status->ssid, 0, sizeof(status->ssid));
+    net_provision_commit(true);
 }
 
 static void verified(void *ctx)
@@ -476,6 +509,8 @@ static void control(const net_message_t *message)
             }
         }
     } else {
+        const bool unsaved = net_provision_submission_pending();
+        if (unsaved) drop_unsaved();
         if (forget) {
             err = net_store_forget();
             if (err == XIAOTAI_OK) {
@@ -487,11 +522,16 @@ static void control(const net_message_t *message)
             net_link_control_provision(true);
             return;
         }
+        if (unsaved) net_link_try_end(false);
     }
     net_link_control_finish(err);
 }
 
-xiaotai_err_t xiaotai_net_reprovision(bool forget) { return net_link_control_enqueue(control, forget, false); }
+xiaotai_err_t xiaotai_net_reprovision(bool forget)
+{
+    return net_link_control_enqueue(control, forget, xiaotai_net_provisioning_exclusive() ? NET_CONTROL_PLAIN :
+                                                                                           NET_CONTROL_START_OVER);
+}
 
 xiaotai_err_t xiaotai_net_provision_close(void)
 {
@@ -500,7 +540,7 @@ xiaotai_err_t xiaotai_net_provision_close(void)
         if (!xiaotai_net_provisioning_boot()) return XIAOTAI_ERR_INVALID_STATE;
         if (!xiaotai_net_has_saved_credentials()) return XIAOTAI_ERR_NOT_FOUND;
     }
-    return net_link_control_enqueue(control, 2, false);
+    return net_link_control_enqueue(control, 2, NET_CONTROL_PLAIN);
 }
 
 static xiaotai_err_t init(void)
@@ -539,7 +579,9 @@ static void reset(void)
     s_opened = 0;
     s_ap = s_server = s_dns = s_unverified = false;
     s_retries = 0;
+    s_store_wait_us = 0;
     atomic_store(&s_frozen, false);
+    atomic_store(&s_unsaved, false);
     atomic_store(&s_pending, false);
 }
 
