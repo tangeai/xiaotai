@@ -45,6 +45,12 @@ extern "C" {
 #define XIAOTAI_LIVE_KEY_AUX2_PRESSED      (1U << 17)
 #define XIAOTAI_LIVE_KEY_AUX2_RELEASED     (1U << 18)
 
+/* Optional poll hint carried in xiaotai_live_input_t.keys only. A buffered
+ * producer may set this alongside any edge bits when another sample is ready.
+ * Consumers may poll again within a bounded input budget. Ignore this bit
+ * when dispatching keys. Zero is the default for unbuffered inputs. */
+#define XIAOTAI_LIVE_INPUT_MORE            (1U << 31)
+
 /* Declared software-readable user key capability bits reported from L5 to L1
  * via xiaotai_live_display_t.declared_keys.
  * - 0U preserves legacy zero-initialized callers where key presence was not
