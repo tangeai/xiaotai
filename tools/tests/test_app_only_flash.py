@@ -14,6 +14,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "firmware"))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import app_only_flash as af  # noqa: E402
+import gen_otadata as go  # noqa: E402
 from firmware import product_build  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -34,6 +35,32 @@ def board_bytes(rows, md5=True):
     if md5:
         data += b"\xeb\xeb" + b"\xff" * 14 + hashlib.md5(data).digest()
     return data + b"\xff" * (0xC00 - len(data))
+
+
+def otadata_bytes(first=None, second=None):
+    """Both otadata sectors; an entry is (sequence, state), None is an erased sector."""
+    return b"".join((go.otadata_entry(*entry) if entry else b"").ljust(af.SECTOR, b"\xff")
+                    for entry in (first, second))
+
+
+def boot(flash, at, slots):
+    """What an ESP-IDF bootloader with rollback does on one start: the offset it runs; updates otadata in flash."""
+    entries = [list(go.struct.unpack_from("<I20sII", flash, at + sector * af.SECTOR)) for sector in range(2)]
+    for sector, entry in enumerate(entries):
+        if entry[2] == go.ESP_OTA_IMG_PENDING_VERIFY:
+            entry[2] = go.ESP_OTA_IMG_ABORTED
+            go.struct.pack_into("<I20sII", flash, at + sector * af.SECTOR, *entry)
+    good = [(entry[0], -sector) for sector, entry in enumerate(entries) if entry[0] != 0xFFFFFFFF
+            and entry[2] not in (go.ESP_OTA_IMG_INVALID, go.ESP_OTA_IMG_ABORTED)
+            and entry[3] == go.zlib.crc32(go.struct.pack("<I", entry[0]), 0xFFFFFFFF)]
+    if not good:
+        return slots[0]
+    sequence, sector = max(good)
+    entry = entries[-sector]
+    if entry[2] == go.ESP_OTA_IMG_NEW:
+        entry[2] = go.ESP_OTA_IMG_PENDING_VERIFY
+        go.struct.pack_into("<I20sII", flash, at - sector * af.SECTOR, *entry)
+    return slots[(sequence - 1) % len(slots)]
 
 
 def replace(rows, label, **fields):
@@ -72,22 +99,87 @@ class AppOnlyFlash(unittest.TestCase):
             self.assertTrue(product_build.write_declared_partitions(staged / "project", board))
             table_3_0 = af.read_csv(staged / "project/partitions.csv")
             self.build(staged / "build", table_3_0, app_offset=0x20000, chip="esp32s3", files=files)
-            table = Path(tmp) / "board_pt.bin"
+            table, otadata = Path(tmp) / "board_pt.bin", Path(tmp) / "board_otadata.bin"
             guide = ROOT / "docs/boards/lckfb-szpi-esp32s3/README.md"
             command, = [line for line in guide.read_text(encoding="utf-8").splitlines()
                         if line.startswith("python3 tools/firmware/app_only_flash.py ")]
-            named = {"<串口>": "PORT", "board_pt.bin": str(table)}
+            named = {"<串口>": "PORT", "board_pt.bin": str(table), "board_otadata.bin": str(otadata)}
             args = [named.get(word, word.replace("<构建输出目录>", str(staged))) for word in command.split()[2:]]
-            for project, code, message in ((v2, 0, "write-flash 0x20000"), (one_app, 1, "board has no app slot ota_0")):
+            for project, code, message in ((v2, 0, "write-flash 0x720000"), (one_app, 1, "board has no app slot ota_0")):
                 with self.subTest(board=project.name):
                     table.write_bytes(board_bytes(rows[project]))
+                    otadata.write_bytes(otadata_bytes((1, go.ESP_OTA_IMG_VALID)))
                     out = io.StringIO()
                     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
                         self.assertEqual(af.main(args), code, out.getvalue())
                     self.assertIn(message, out.getvalue())
-                    self.assertEqual(out.getvalue().count("write-flash"), 1 - code)
-                    if not code:  # otadata, bootloader and table stay the board's own
+                    self.assertEqual(out.getvalue().count("write-flash"), 2 * (1 - code))
+                    if not code:  # bootloader, table and the build's blank otadata are never written
                         self.assertIn("not written (protected): 0x0, 0x10000, 0x8000", out.getvalue())
+
+    def two_slot_build(self, tmp):
+        project = ROOT / "firmware/esp-idf/esp32s3/lckfb-esp32s3-xiaotai"
+        rows = af.read_csv(project / "partitions.csv")
+        build = Path(tmp) / "build"
+        build.mkdir()
+        self.build(build, rows, app_offset=0x20000, chip="esp32s3")
+        (Path(tmp) / "pt.bin").write_bytes(board_bytes(rows))
+        return build, project, Path(tmp) / "pt.bin", Path(tmp) / "otadata.bin"
+
+    def test_new_firmware_goes_on_trial_and_the_old_one_comes_back(self):
+        """写没在用的槽。没确认就重启要回到旧固件，确认过才留下；两个槽轮着用都一样。"""
+        slots = (0x20000, 0x720000)
+        valid, undefined, aborted = go.ESP_OTA_IMG_VALID, go.ESP_OTA_IMG_UNDEFINED, go.ESP_OTA_IMG_ABORTED
+        for entries, old, new in (
+            (((1, valid), None), 0x20000, 0x720000),
+            (((1, valid), (2, valid)), 0x720000, 0x20000),
+            (((3, undefined), (2, valid)), 0x20000, 0x720000),
+            (((3, aborted), (2, valid)), 0x720000, 0x20000),  # after an earlier fallback
+        ):
+            for confirmed in (False, True):
+                with self.subTest(entries=entries, confirmed=confirmed), tempfile.TemporaryDirectory() as tmp:
+                    build, project, table, otadata = self.two_slot_build(tmp)
+                    otadata.write_bytes(otadata_bytes(*entries))
+                    with contextlib.redirect_stdout(io.StringIO()) as out:
+                        self.assertEqual(af.main([str(build), "--project", str(project), "--protect-below", "0x20000",
+                                                  "--after", "hard-reset", "--board-partition-table", str(table),
+                                                  "--board-otadata", str(otadata)]), 0)
+                    app, select = [line.split() for line in out.getvalue().splitlines() if "write-flash" in line]
+                    self.assertEqual(app[-2:], [hex(new), str(build / "app.bin")])
+                    self.assertEqual((app[app.index("--after") + 1], select[select.index("--after") + 1]),
+                                     ("no-reset", "hard-reset"))
+                    flash = bytearray(b"\xff" * 0x10000) + otadata.read_bytes()
+                    self.assertEqual(boot(bytearray(flash), 0x10000, slots), old)  # only the app written: no change
+                    at, image = int(select[-2], 0), Path(select[-1]).read_bytes()
+                    self.assertTrue(0x10000 <= at and at + len(image) <= 0x12000)
+                    flash[at:at + len(image)] = image
+                    self.assertEqual(boot(flash, 0x10000, slots), new)
+                    if confirmed:
+                        go.struct.pack_into("<I", flash, at + 24, valid)
+                    self.assertEqual(boot(flash, 0x10000, slots), new if confirmed else old)
+
+    def test_two_slots_are_never_written_without_a_way_back(self):
+        valid, pending, new = go.ESP_OTA_IMG_VALID, go.ESP_OTA_IMG_PENDING_VERIFY, go.ESP_OTA_IMG_NEW
+        damaged = bytearray(otadata_bytes((1, valid)))
+        damaged[28] ^= 1
+        with tempfile.TemporaryDirectory() as tmp:
+            build, project, table, otadata = self.two_slot_build(tmp)
+            for message, data in {"names no running slot": otadata_bytes(), "names no running": bytes(damaged),
+                                  "ota_1 has not confirmed": otadata_bytes((1, valid), (2, pending)),
+                                  "ota_0 has not confirmed": otadata_bytes((1, new)),
+                                  "0x1000 bytes": otadata_bytes((1, valid))[:af.SECTOR]}.items():
+                with self.subTest(message):
+                    otadata.write_bytes(data)
+                    with self.assertRaisesRegex(af.PlanError, message):
+                        af.plan(build, project, protect_below=0x20000, board_table=table, board_otadata=otadata)
+            otadata.write_bytes(otadata_bytes((1, valid)))
+            for given in ({}, {"board_table": table}, {"board_otadata": otadata}):
+                with self.subTest(given=sorted(given)), self.assertRaisesRegex(af.PlanError, "two app slots"):
+                    af.plan(build, project, protect_below=0x20000, **given)
+            # A board whose second slot is missing: its only slot is the running one.
+            table.write_bytes(board_bytes([row for row in af.read_csv(project / "partitions.csv") if row[0] != "ota_1"]))
+            with self.assertRaisesRegex(af.PlanError, "no second app slot"):
+                af.plan(build, project, protect_below=0x20000, board_table=table, board_otadata=otadata)
 
     def build(self, tmp, rows, app_offset=0x210000, app_size=0x1000, chip="esp32s31", files=None):
         build = Path(tmp)

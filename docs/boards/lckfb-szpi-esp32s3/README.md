@@ -8,20 +8,24 @@
 
 板上的 USB 口接芯片的 USB Serial/JTAG，下载和控制台走同一个口。分区表和 2.0.0 起的 [2.x 固件](../lckfb-esp32s3/README.md)相同：`nvs` 0x9000，`otadata` 0x10000，两个应用槽 `ota_0` 0x20000 和 `ota_1` 0x720000。
 
-开发烧录只写 `ota_0`，`nvs` 里的设置、配网和绑定保留。先读回板上的分区表，再由工具核对：
+开发烧录写没在用的应用槽，原来的固件留作退路，`nvs` 里的设置、配网和绑定不动。先读回板上的分区表和 `otadata`，再由工具核对：
 
 ```sh
 python3 -m esptool --chip esp32s3 -p <串口> --after no-reset read-flash 0x8000 0xc00 board_pt.bin
-python3 tools/firmware/app_only_flash.py <构建输出目录>/build --project <构建输出目录>/project --port <串口> --protect-below 0x20000 --after hard-reset --board-partition-table board_pt.bin
-# 打印：python -m esptool --chip esp32s3 -p <串口> ... write-flash 0x20000 <构建输出目录>/build/xiaotai_app.bin
+python3 -m esptool --chip esp32s3 -p <串口> --after no-reset read-flash 0x10000 0x2000 board_otadata.bin
+python3 tools/firmware/app_only_flash.py <构建输出目录>/build --project <构建输出目录>/project --port <串口> --protect-below 0x20000 --after hard-reset --board-partition-table board_pt.bin --board-otadata board_otadata.bin
+# 打印两条命令，正在用 ota_0 时是：
+#   python -m esptool --chip esp32s3 -p <串口> ... write-flash 0x720000 <构建输出目录>/build/xiaotai_app.bin
+#   python -m esptool --chip esp32s3 -p <串口> ... write-flash 0x11000 <构建输出目录>/build/otadata_trial.bin
 ```
 
-写之前看开机日志里的 `Loaded app from partition at offset`，确认板子正从哪个槽启动：
+第一条写应用，成功后再执行第二条，让板子下次开机试用新固件。只执行了第一条时，开机仍是原来的固件。
 
-- `0x20000`：正在用 `ota_0`，可以这样烧。
-- `0x720000`：设备在线升级过，正在用 `ota_1`。只写 `ota_0` 不会生效，开机仍是原来的固件。
+- **自动退回**：新固件开机满 10 秒才算确认。确认前重启、崩溃或断电，下次开机回到原来的固件（待实板验证）。
+- **不会退回的情况**：确认以后不再退回，联不上网也一样。
+- **工具报 `has not confirmed itself yet`**：板上的固件还没确认，不能当退路。让它开机满 10 秒，再重新读 `otadata`。
 
-**这样烧没有退路。** `ota_0` 里原来的固件会被覆盖，新固件起不来也不会自动退回。目前的串口工具不会选没在用的槽，也不能在失败后自动退回。
+退回靠板上原有的引导程序，2.0.0 起的 2.x 固件都打开了这个功能。
 
 早期 3.0 开发版是单应用分区，工具会报 `board has no app slot ota_0` 并拒绝，不要去掉 `--board-partition-table` 硬写。这样的板和空板要在 `<构建输出目录>/build` 里整套写一次，会改写引导程序、分区表和 `otadata`，不写 `nvs`（待实板验证）：
 
