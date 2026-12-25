@@ -10,12 +10,24 @@ typedef enum {
     IMAGE_YUV = 3,
 } image_format_t;
 
-typedef enum { FPS20 = 20 } sensor_fps_t;
+typedef enum {
+    FPS15 = (1 << 2),
+    FPS20 = (1 << 3),
+} frame_fps_t;
+
+typedef frame_fps_t sensor_fps_t;
+
+typedef struct {
+    uint16_t width;
+    uint16_t height;
+    frame_fps_t fps;
+} bk_dvp_frame_config_t;
 
 typedef struct frame_buffer_t {
     uint32_t flag;
     uint8_t *frame;
     uint32_t size;
+    uint8_t frame_crc;
     uint32_t timestamp;
     uint16_t width;
     uint16_t height;
@@ -64,4 +76,5 @@ typedef enum {
     DVP_IOCTL_CMD_H264_IDR_RESET = 0,
     DVP_IOCTL_CMD_SENSOR_WRITE_REGISTER = 1,
     DVP_IOCTL_CMD_SENSOR_READ_REGISTER = 2,
+    DVP_IOCTL_CMD_SET_FRAME_CONFIG = 3,
 } dvp_ioctl_cmd_t;

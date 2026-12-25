@@ -8,10 +8,11 @@ extern "C" {
 #endif
 
 #define XIAOTAI_DISPLAY_API_VERSION_MAJOR 1U
-#define XIAOTAI_DISPLAY_API_VERSION_MINOR 0U
+#define XIAOTAI_DISPLAY_API_VERSION_MINOR 1U
 #define XIAOTAI_DISPLAY_API_VERSION_PATCH 0U
 
-/* Select one advertised mode bit per stream. */
+/* Select one advertised mode bit per stream. From 1.1 a display endpoint
+ * may accept XIAOTAI_FORMAT_XRGB8888. Unsupported formats fail at open. */
 #define XIAOTAI_DISPLAY_FULL 1U
 #define XIAOTAI_DISPLAY_REGION 2U
 

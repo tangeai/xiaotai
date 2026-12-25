@@ -128,7 +128,7 @@ static int16_t s_pcm_last_play[320];
 static uint32_t s_pcm_play_writes;
 
 /* Camera fake FIFO queue (enforces single active loan like port/beken/camera.c) */
-#define FAKE_CAM_QUEUE_MAX 16U
+#define FAKE_CAM_QUEUE_MAX 32U
 typedef struct {
     const uint8_t *data;
     uint32_t bytes;
@@ -457,6 +457,8 @@ static const xiaotai_stream_ops_t s_fake_pcm_ops = {
 static xiaotai_err_t fake_cam_open(const xiaotai_stream_config_t *cfg, xiaotai_stream_t **out,
                                    uint32_t *align)
 {
+    s_cam_q_head = 0U;
+    s_cam_q_tail = 0U;
     s_cam_stream = (struct xiaotai_stream){
         .cap_id = XIAOTAI_CHIP_CAMERA,
         .width = cfg->width,
@@ -827,23 +829,57 @@ static void test_sdk_ops_common_audio_and_camera(void)
     assert(cam->release(cam->self, &frame) == XIAOTAI_OK);
     assert(cam->release(cam->self, &frame) == XIAOTAI_ERR_INVALID_STATE);
 
-    /* P1 #5: Queue stale frames + empty corrupt frame + newest SPS+PPS+IDR after 32-bit
-     * timestamp wraparound (0xFFFFF000 -> 0x00001000 => monotonic +0x2000 = 0x100001000). */
-    push_cam_frame(p_slice, sizeof(p_slice), 0xFFFFF800ULL);
-    push_cam_frame(sps_pps_only, 0U, 0xFFFFF900ULL); /* empty/corrupt */
-    push_cam_frame(sps_pps_only, sizeof(sps_pps_only), 0xFFFFFC00ULL);
-    push_cam_frame(sps_pps_idr, sizeof(sps_pps_idr), 0x00001000ULL);
+    /* Issue #163: H.264 mode MUST NEVER drain/drop valid encoded frames; every
+     * IDR/P frame must be delivered in strict FIFO order with skipped == 0 so
+     * the H.264 reference chain stays intact. Also verify 32-bit timestamp
+     * wraparound (0xFFFFF000 -> 0x00001000 => monotonic +0x2000 = 0x100001000). */
+    static const uint8_t p_slice_2[] = {0x00, 0x00, 0x00, 0x01, 0x41, 0x9A, 0x33, 0x44};
+    const uint32_t rel_before_h264 = s_cam_releases;
+    push_cam_frame(sps_pps_idr, sizeof(sps_pps_idr), 0xFFFFF800ULL);
+    push_cam_frame(p_slice, sizeof(p_slice), 0xFFFFFC00ULL);
+    push_cam_frame(p_slice_2, sizeof(p_slice_2), 0x00001000ULL);
+
     assert(cam->borrow(cam->self, &frame) == XIAOTAI_OK);
-    assert(frame.size == sizeof(sps_pps_idr) && frame.key);
-    assert(frame.skipped == 3U); /* 2 stale valid frames + 1 corrupt frame skipped */
-    assert(frame.captured_us == (int64_t)0x100001000ULL);
+    assert(frame.size == sizeof(sps_pps_idr) && memcmp(frame.data, sps_pps_idr, sizeof(sps_pps_idr)) == 0);
+    assert(frame.key && frame.skipped == 0U);
+    assert(frame.captured_us == (int64_t)0xFFFFF800ULL);
+    assert(s_cam_releases == rel_before_h264 + 1U);
     assert(cam->release(cam->self, &frame) == XIAOTAI_OK);
 
-    /* Minor backward 32-bit jitter (0x00001000 -> 0x00000FF0) must clamp monotonically
+    assert(cam->borrow(cam->self, &frame) == XIAOTAI_OK);
+    assert(frame.size == sizeof(p_slice) && memcmp(frame.data, p_slice, sizeof(p_slice)) == 0);
+    assert(!frame.key && frame.skipped == 0U);
+    assert(frame.captured_us == (int64_t)0xFFFFFC00ULL);
+    assert(s_cam_releases == rel_before_h264 + 2U);
+    assert(cam->release(cam->self, &frame) == XIAOTAI_OK);
+
+    assert(cam->borrow(cam->self, &frame) == XIAOTAI_OK);
+    assert(frame.size == sizeof(p_slice_2) && memcmp(frame.data, p_slice_2, sizeof(p_slice_2)) == 0);
+    assert(!frame.key && frame.skipped == 0U);
+    assert(frame.captured_us == (int64_t)0x100001000ULL);
+    assert(s_cam_releases == rel_before_h264 + 3U);
+    assert(cam->release(cam->self, &frame) == XIAOTAI_OK);
+
+    assert(cam->borrow(cam->self, &frame) == XIAOTAI_ERR_NOT_FOUND);
+
+    /* Corrupt 0-byte frame before valid H.264 frames: skip only the corrupt frame,
+     * never drain the subsequent valid P-frame. */
+    push_cam_frame(sps_pps_only, 0U, 0x00001010ULL);
+    push_cam_frame(sps_pps_idr, sizeof(sps_pps_idr), 0x00001020ULL);
+    push_cam_frame(p_slice, sizeof(p_slice), 0x00001030ULL);
+    assert(cam->borrow(cam->self, &frame) == XIAOTAI_OK);
+    assert(frame.size == sizeof(sps_pps_idr) && frame.key && frame.skipped == 1U);
+    assert(cam->release(cam->self, &frame) == XIAOTAI_OK);
+    assert(cam->borrow(cam->self, &frame) == XIAOTAI_OK);
+    assert(frame.size == sizeof(p_slice) && !frame.key && frame.skipped == 0U);
+    assert(cam->release(cam->self, &frame) == XIAOTAI_OK);
+    assert(cam->borrow(cam->self, &frame) == XIAOTAI_ERR_NOT_FOUND);
+
+    /* Minor backward 32-bit jitter (0x00001030 -> 0x00000FF0) must clamp monotonically
      * instead of falsely adding 2^32 (~71 minutes). */
     push_cam_frame(p_slice, sizeof(p_slice), 0x00000FF0ULL);
     assert(cam->borrow(cam->self, &frame) == XIAOTAI_OK);
-    assert(!frame.key && frame.captured_us == (int64_t)0x100001000ULL);
+    assert(!frame.key && frame.captured_us == (int64_t)0x100001030ULL);
     assert(cam->release(cam->self, &frame) == XIAOTAI_OK);
 
     /* 3-byte start code IDR right at end of buffer */
@@ -853,6 +889,43 @@ static void test_sdk_ops_common_audio_and_camera(void)
     assert(cam->release(cam->self, &frame) == XIAOTAI_OK);
 
     assert(cam->request_keyframe(cam->self) == XIAOTAI_OK && s_keyframe_reqs == 1U);
+    assert(cam->close(cam->self) == XIAOTAI_OK);
+
+    /* Non-H.264 modes (MJPEG & YUV422) retain latest-frame drain policy and must
+     * release every discarded intermediate loan without leaks. */
+    static const uint8_t jpeg_old_1[] = {0xFF, 0xD8, 0x11, 0xFF, 0xD9};
+    static const uint8_t jpeg_old_2[] = {0xFF, 0xD8, 0x22, 0xFF, 0xD9};
+    static const uint8_t jpeg_newest[] = {0xFF, 0xD8, 0x33, 0x44, 0xFF, 0xD9};
+    const xiaotai_camera_mode_t jpeg_mode = {.width = 640U, .height = 480U, .format = XIAOTAI_CAMERA_JPEG, .fps = 20U};
+    assert(cam->open(cam->self, &jpeg_mode) == XIAOTAI_OK);
+    const uint32_t rel_before_jpeg = s_cam_releases;
+    push_cam_frame(jpeg_old_1, sizeof(jpeg_old_1), 0x00003000ULL);
+    push_cam_frame(jpeg_old_2, 0U, 0x00003100ULL); /* corrupt/empty */
+    push_cam_frame(jpeg_old_2, sizeof(jpeg_old_2), 0x00003200ULL);
+    push_cam_frame(jpeg_newest, sizeof(jpeg_newest), 0x00003300ULL);
+    assert(cam->borrow(cam->self, &frame) == XIAOTAI_OK);
+    assert(frame.size == sizeof(jpeg_newest) && memcmp(frame.data, jpeg_newest, sizeof(jpeg_newest)) == 0);
+    assert(!frame.key && frame.skipped == 3U);
+    assert(s_cam_releases == rel_before_jpeg + 4U);
+    assert(!s_cam_loan.active);
+    assert(cam->release(cam->self, &frame) == XIAOTAI_OK);
+    assert(cam->borrow(cam->self, &frame) == XIAOTAI_ERR_NOT_FOUND);
+    assert(cam->close(cam->self) == XIAOTAI_OK);
+
+    static const uint8_t yuv_old[] = {0x10, 0x80, 0x10, 0x80};
+    static const uint8_t yuv_newest[] = {0x20, 0x80, 0x20, 0x80};
+    const xiaotai_camera_mode_t yuv_mode = {.width = 320U, .height = 240U, .format = XIAOTAI_CAMERA_YUV422, .fps = 15U};
+    assert(cam->open(cam->self, &yuv_mode) == XIAOTAI_OK);
+    const uint32_t rel_before_yuv = s_cam_releases;
+    push_cam_frame(yuv_old, sizeof(yuv_old), 0x00004000ULL);
+    push_cam_frame(yuv_old, sizeof(yuv_old), 0x00004100ULL);
+    push_cam_frame(yuv_newest, sizeof(yuv_newest), 0x00004200ULL);
+    assert(cam->borrow(cam->self, &frame) == XIAOTAI_OK);
+    assert(frame.size == sizeof(yuv_newest) && memcmp(frame.data, yuv_newest, sizeof(yuv_newest)) == 0);
+    assert(!frame.key && frame.skipped == 2U);
+    assert(s_cam_releases == rel_before_yuv + 3U);
+    assert(!s_cam_loan.active);
+    assert(cam->release(cam->self, &frame) == XIAOTAI_OK);
     assert(cam->close(cam->self) == XIAOTAI_OK);
 
     /* PR #306: After 32-bit microsecond wraparound (>71.5 min uptime), reopening the

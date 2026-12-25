@@ -1189,8 +1189,12 @@ static xiaotai_err_t camera_borrow(void *self, xiaotai_camera_frame_t *frame)
     xiaotai_buffer_t latest_info = {.struct_size = sizeof(latest_info)};
     uint32_t skipped = 0U;
 
-    /* Drain stale FIFO frames so borrow() always delivers the newest valid frame
-     * and releases the single-slot port/beken loan immediately between polls. */
+    const bool drain_to_latest = (s_camera.format != XIAOTAI_CAMERA_H264);
+
+    /* Never drain/discard valid encoded H.264 frames: P-frames reference prior
+     * encoded frames so skipping one breaks the decoder chain until the next IDR.
+     * Non-H.264 modes (MJPEG/YUV) retain newest-frame draining while releasing
+     * every discarded intermediate loan immediately. */
     for (uint32_t iter = 0U; iter < BK_CAMERA_MAX_DRAIN; ++iter) {
         xiaotai_loan_t *loan = NULL;
         const uint8_t *data = NULL;
@@ -1229,6 +1233,9 @@ static xiaotai_err_t camera_borrow(void *self, xiaotai_camera_frame_t *frame)
         latest_info = info;
         have_frame = true;
         (void)s_camera.cam->release(loan);
+        if (!drain_to_latest) {
+            break;
+        }
     }
 
     if (!have_frame) return XIAOTAI_ERR_NOT_FOUND;

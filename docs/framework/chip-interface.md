@@ -115,14 +115,24 @@ timestamp_us 是自启动起同一单调时钟的首采样或首像素时间，�
 | 族 | 格式与方向 |
 |---|---|
 | PCM | 采集及播放回采参考用 acquire，播放用 submit。S16LE 有符号交织，rate_hz 和 channels 为正，每块为 2 × channels 的整数倍，覆盖 I2S/TDM 数据路径 |
-| 显示 | submit RGB565LE，配置宽高为屏像素尺寸，x、y 从左上起算。FULL 覆盖全屏，REGION 必须在屏内。刷新传输或扫描不再访问提交内存才能完成，持续扫描须切换到端口自有帧缓冲 |
-| 摄像头 | acquire 直接借一整帧，宽高与配置一致，原点为零，YUYV 或 JPEG。由端点选择物理采集通道 |
+| 显示 | submit RGB565LE，显示族 1.1 起可选 XRGB8888，配置宽高为屏像素尺寸，x、y 从左上起算。FULL 覆盖全屏，REGION 必须在屏内。刷新传输或扫描不再访问提交内存才能完成，持续扫描须切换到端口自有帧缓冲 |
+| 摄像头 | acquire 直接借一整帧，宽高与配置一致，原点为零，YUYV 或 JPEG，摄像头族 1.1 起可选 NV12。由端点选择物理采集通道 |
 | 编解码 | submit 一进一出，format 指原始侧 YUYV，配置给出整帧尺寸，mode 决定 JPEG 或 H.264 及方向。压缩侧每块一个完整 JPEG 或 Annex B 访问单元，H.264 按解码顺序、无重排，首个独立帧须带参数集。不能一进一出的配置不支持 |
 | 加速 | codec 的 AEC、DENOISE 用 S16LE 同形同长输入输出，采样参数同 PCM。仅 AEC 需要 reference，长度、布局、时间区间与输入相同 |
 
-图像宽高为正，YUYV 宽为偶数，原始图 stride ≥ 2 × width，bytes = stride × height，
-行尾含填充，解码输出紧排。压缩帧 stride 为零，宽高仍填图像尺寸。除显示局刷外原点为零。
+图像宽高为正。RGB565LE 与 YUYV 的 stride ≥ 2 × width，YUYV 宽为偶数。
+XRGB8888 按 B、G、R、未使用字节排列，stride ≥ 4 × width。
+上述单平面格式的 bytes = stride × height，行尾含填充，解码输出紧排。
+NV12 宽高为偶数，先放 height 行 Y，再放 height / 2 行交错 UV，两个平面等行距，
+stride ≥ width，bytes = stride × (height + height / 2)。按容量检查乘加溢出后再访问。
+压缩帧 stride 为零，宽高仍填图像尺寸。除显示局刷外原点为零。
 非图像的几何字段和 stride 清零。非 PCM 类的采样参数清零。
+
+stream 1.1 只增加格式编号，保持 1.0 布局。选用新格式先查询对应族，要求 major 为 1、
+minor 至少为 1。版本表示能识别格式，具体能否打开仍由端点决定。不支持时返回
+NOT_SUPPORTED，调用方可改用原格式重试，不能用旧格式解释新缓冲。⑤ 按实际格式映射，
+仅将紧排 NV12 交给无行距字段的相机帧。界面装配处按表面契约显式选择像素格式，
+不在芯片、HAL 和 UI 之间直接转换枚举值。
 
 1. 采集类只需 open/acquire/release/close。成功借出只读数据与唯一 loan，
    在 release 成功前不得回收或覆写。池满停止交付，无法暂停的输入丢新帧。
