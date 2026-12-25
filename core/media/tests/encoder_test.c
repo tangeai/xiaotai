@@ -2,6 +2,7 @@
 #include "camera_fixture.h"
 #include "../src/encoder.h"
 #include <pthread.h>
+#include <stdatomic.h>
 
 static const uint8_t key[] = {0, 0, 0, 1, 0x67, 1, 0, 0, 1, 0x68, 1, 0, 0, 1, 0x65, 9};
 static const uint8_t delta[] = {0, 0, 1, 0x41, 7};
@@ -10,6 +11,67 @@ static int64_t stamps[2];
 static unsigned pictures;
 static bool fail_init = true, stop_in_encode;
 static xiaotai_signal_t entered, resume, delta_ready, allow_delta;
+
+static bool throttle_mode;
+static const int64_t *throttle_script;
+static size_t throttle_script_len;
+static size_t throttle_script_pos;
+static atomic_bool throttle_script_done;
+static int64_t throttle_encoded_us[64];
+static size_t throttle_encoded_count;
+static uint32_t throttle_delivered_ms[64];
+static size_t throttle_delivered_count;
+
+static xiaotai_err_t throttle_fill(xiaotai_camera_frame_t *frame)
+{
+    if (throttle_script_pos >= throttle_script_len) {
+        atomic_store(&throttle_script_done, true);
+        return XIAOTAI_ERR_NOT_FOUND;
+    }
+    frame->captured_us = throttle_script[throttle_script_pos++];
+    return XIAOTAI_OK;
+}
+
+static xiaotai_frame_result_t throttle_sink(uint64_t g, const xiaotai_media_frame_t *f)
+{
+    (void)g;
+    assert(f->format == XIAOTAI_FRAME_H264);
+    assert(throttle_delivered_count < sizeof(throttle_delivered_ms) / sizeof(throttle_delivered_ms[0]));
+    throttle_delivered_ms[throttle_delivered_count++] = f->timestamp_ms;
+    return XIAOTAI_FRAME_OK;
+}
+
+static void run_throttle_case(uint64_t gen, const int64_t *stamps_us, size_t count)
+{
+    throttle_mode = true;
+    throttle_script = stamps_us;
+    throttle_script_len = count;
+    throttle_script_pos = 0;
+    atomic_store(&throttle_script_done, false);
+    throttle_encoded_count = 0;
+    throttle_delivered_count = 0;
+    on_camera_fill = throttle_fill;
+    camera_desc = (xiaotai_camera_desc_t){
+        .formats = XIAOTAI_CAMERA_YUV422, .max_width = 320, .max_height = 240, .max_fps = 45,
+    };
+    const xiaotai_media_config_t cfg = {.video = XIAOTAI_VIDEO_H264};
+    assert(!xiaotai_media_prepare(gen, &cfg) && !xiaotai_media_start(gen));
+    const int64_t deadline = xiaotai_time_us() + 3000000LL;
+    while (!atomic_load(&throttle_script_done)) {
+        assert(xiaotai_time_us() < deadline);
+        (void)xiaotai_media_take(gen, XIAOTAI_FRAME_VIDEO, throttle_sink);
+        xiaotai_delay_ms(1);
+    }
+    while (xiaotai_media_take(gen, XIAOTAI_FRAME_VIDEO, throttle_sink) == XIAOTAI_FRAME_OK) {}
+    xiaotai_media_diagnostics_t d = {0};
+    assert(!xiaotai_media_get_diagnostics(gen, &d));
+    assert(d.raw_frames == count && d.video_drops == 0U);
+    assert(xiaotai_media_stop(gen, 0) == XIAOTAI_MEDIA_OK);
+    assert(borrowed == returned && loans == releases && opens == closes);
+    assert(throttle_encoded_count == throttle_delivered_count);
+    on_camera_fill = NULL;
+    throttle_mode = false;
+}
 struct media_encoder {
     unsigned count;
 };
@@ -29,6 +91,19 @@ static xiaotai_err_t encode(media_encoder_t *e, const xiaotai_camera_frame_t *ra
                             xiaotai_media_frame_t *f)
 {
     assert(e == &codec && raw->format == XIAOTAI_CAMERA_YUV422 && loans == releases);
+    if (throttle_mode) {
+        assert(throttle_encoded_count < sizeof(throttle_encoded_us) / sizeof(throttle_encoded_us[0]));
+        throttle_encoded_us[throttle_encoded_count++] = raw->captured_us;
+        ++loans;
+        *f = (xiaotai_media_frame_t){
+            .format = XIAOTAI_FRAME_H264,
+            .data = force ? key : delta,
+            .size = force ? sizeof key : sizeof delta,
+            .timestamp_ms = (uint32_t)(raw->captured_us / 1000LL),
+            .key = force,
+        };
+        return XIAOTAI_OK;
+    }
     if (camera_desc.formats) {
         if (pictures < 2) stamps[pictures++] = xiaotai_time_us();
         ++loans;
@@ -166,6 +241,35 @@ int main(void)
     assert(!xiaotai_media_stop(4, 0));
     assert(pictures == 2 && stamps[1] - stamps[0] >= 125000);
     assert(borrowed == returned && loans == releases);
+
+    /* Issue #160 P1-1: chip-neutral timestamp-based H.264 frame-rate throttling. */
+    /* 1. 45 fps sensor stream (45 frames over 1s, 22222 us apart) -> throttled to 15..20 fps. */
+    int64_t fps45[45];
+    for (size_t i = 0; i < 45; ++i) fps45[i] = 1000000LL + (int64_t)i * 22222LL;
+    stop_in_encode = false;
+    run_throttle_case(5, fps45, 45);
+    assert(throttle_encoded_count >= 15 && throttle_encoded_count <= 20);
+    for (size_t i = 1; i < throttle_encoded_count; ++i) {
+        assert(throttle_encoded_us[i] > throttle_encoded_us[i - 1]);
+        assert(throttle_encoded_us[i] - throttle_encoded_us[i - 1] >= 50000LL);
+        assert(throttle_delivered_ms[i] > throttle_delivered_ms[i - 1]);
+    }
+
+    /* 2. 10 fps low-rate stream (10 frames, 100000 us apart) -> 0 frames dropped by throttle. */
+    int64_t fps10[10];
+    for (size_t i = 0; i < 10; ++i) fps10[i] = 2000000LL + (int64_t)i * 100000LL;
+    run_throttle_case(6, fps10, 10);
+    assert(throttle_encoded_count == 10);
+    for (size_t i = 0; i < 10; ++i) assert(throttle_encoded_us[i] == fps10[i]);
+
+    /* 3. Monotonic clock wrap-around / backward jump -> admits immediately and resumes pacing. */
+    const int64_t wrap_seq[5] = {5000000LL, 5022222LL, 100000LL, 122222LL, 166666LL};
+    run_throttle_case(7, wrap_seq, 5);
+    assert(throttle_encoded_count == 3);
+    assert(throttle_encoded_us[0] == 5000000LL);
+    assert(throttle_encoded_us[1] == 100000LL);
+    assert(throttle_encoded_us[2] == 166666LL);
+
     xiaotai_signal_deinit(&delta_ready);
     xiaotai_signal_deinit(&allow_delta);
     xiaotai_signal_deinit(&entered);

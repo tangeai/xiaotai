@@ -21,6 +21,8 @@
 #define LIVE_AI_CONNECT_TIMEOUT_MS 20000U
 #define LIVE_AI_HANDSHAKE_TIMEOUT_MS 10000U
 #define LIVE_RTC_DRAIN_RETRY_MS 80U
+#define LIVE_PASSIVE_VIEW_RETRY_BASE_MS 1000U
+#define LIVE_PASSIVE_VIEW_RETRY_MAX_MS 30000U
 #define LIVE_LEASE_HANDOFF_TIMEOUT_US 3000000LL
 #define LIVE_SYS_DRAIN_TIMEOUT_MS 3000U
 #define LIVE_VOIP_ACCESS_RETRY_MAX 25U
@@ -199,6 +201,7 @@ typedef struct {
     int64_t answer_deadline_us;
     live_lease_t call_lease;
     live_lease_t fg_lease;
+    live_lease_t view_media_lease;
     uint64_t call_lease_draining_rtc_gen;
     uint64_t fg_lease_draining_rtc_gen;
     live_pending_fg_t pending_fg;
@@ -219,6 +222,15 @@ typedef struct {
     bool view_unsubscribing;
     bool view_closing;
     bool view_waiting_drain;
+    bool view_passive;
+    bool view_passive_backoff_on_drain;
+    bool view_passive_reconcile_needed;
+    uint64_t view_passive_online_gen;
+    uint32_t view_passive_retry_timer_id;
+    uint64_t view_passive_retry_timer_gen;
+    uint64_t view_passive_retry_timer_seq;
+    uint32_t view_passive_retry_count;
+    xiaotai_err_t view_passive_last_err;
     bool view_teardown_has_diag;
     uint64_t view_teardown_biz_gen;
     xiaotai_media_status_t view_teardown_orig_media;

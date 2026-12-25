@@ -5,6 +5,7 @@ unsigned borrowed, returned, powered, opened, closed;
 bool fail_open, terminal_open;
 void (*on_camera_borrow)(void);
 void (*on_camera_release)(void);
+xiaotai_err_t (*on_camera_fill)(xiaotai_camera_frame_t *frame);
 const uint8_t jpeg[] = {255, 216, 1, 2, 255, 217};
 static xiaotai_camera_mode_t mode;
 xiaotai_camera_desc_t camera_desc;
@@ -48,10 +49,17 @@ static xiaotai_err_t borrow(void *p, xiaotai_camera_frame_t *frame)
     if (camera_desc.formats) {
         *frame = (xiaotai_camera_frame_t){.data = raw, .size = sizeof raw, .width = mode.width,
             .height = mode.height, .rows = 240, .format = mode.format, .captured_us = 42000};
-        return XIAOTAI_OK;
+    } else {
+        *frame =
+            (xiaotai_camera_frame_t){.data = jpeg, .size = sizeof jpeg, .format = mode.format, .captured_us = 42000};
     }
-    *frame =
-        (xiaotai_camera_frame_t){.data = jpeg, .size = sizeof jpeg, .format = mode.format, .captured_us = 42000};
+    if (on_camera_fill) {
+        xiaotai_err_t fill_err = on_camera_fill(frame);
+        if (fill_err != XIAOTAI_OK) {
+            --borrowed;
+            return fill_err;
+        }
+    }
     return XIAOTAI_OK;
 }
 static xiaotai_err_t release(void *p, xiaotai_camera_frame_t *f)

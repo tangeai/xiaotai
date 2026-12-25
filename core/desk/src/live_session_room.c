@@ -322,7 +322,7 @@ static void room_join_with_lease_owner(uint64_t gen, const char *join_code, cons
     if (g_live.ai_io_stopping || live_sess_system_busy_locked() ||
         g_live.snap.room.state != XIAOTAI_UI_SESSION_IDLE ||
         g_live.snap.ai.state != XIAOTAI_UI_SESSION_IDLE ||
-        g_live.snap.view.state != XIAOTAI_UI_SESSION_IDLE ||
+        g_live.snap.view.state != XIAOTAI_UI_SESSION_IDLE || g_live.view_passive ||
         g_live.view_closing || g_live.view_waiting_drain ||
         (g_live.snap.call.state != XIAOTAI_UI_CALL_IDLE && g_live.snap.call.state != XIAOTAI_UI_CALL_RINGING)) {
         live_lock_release();

@@ -63,10 +63,13 @@ static void released_frame(void)
 bool xiaotai_h264_available(void) { return available; }
 bool xiaotai_jpeg_available(void) { return available; }
 
+static unsigned expected_h264_bitrate = 1200000U;
+static unsigned expected_h264_fps = 20U;
+
 xiaotai_err_t xiaotai_h264_open(const xiaotai_h264_config_t *c, xiaotai_h264_encoder_t **out)
 {
-    assert(c->bitrate_bps == (starts ? 2000000U : 800000U));
-    assert(c->height == 238 && c->rows == 240 && c->fps == 30);
+    assert(c->bitrate_bps == expected_h264_bitrate);
+    assert(c->height == 238 && c->rows == 240 && c->fps == expected_h264_fps);
     *out = (void *)&device;
     ++starts;
     return XIAOTAI_OK;
@@ -284,6 +287,8 @@ int main(void)
     camera_desc.formats = XIAOTAI_CAMERA_YUV420_PAIRED;
     camera_desc.max_height = 238;
     cfg.video = XIAOTAI_VIDEO_H264;
+    expected_h264_bitrate = 2000000U;
+    expected_h264_fps = 30U;
     for (unsigned g = 4; g <= 6; g++) {
         assert(!xiaotai_media_prepare_profile(g, &cfg, 0, XIAOTAI_H264_SELF_TEST));
         assert(!xiaotai_media_enable_loopback(g, false, true));
@@ -311,6 +316,24 @@ int main(void)
     assert(xiaotai_media_submit(7, &picture) == XIAOTAI_FRAME_INACTIVE);
     down_available = false;
     assert(xiaotai_media_prepare(8, &cfg) == XIAOTAI_MEDIA_UNSUPPORTED);
+
+    /* Issue #160 P1-1: verify LIVE profile bitrate (1.2 Mbps) and fps clamping (45->20, 10->10). */
+    on_camera_borrow = NULL;
+    on_camera_release = NULL;
+    camera_desc = (xiaotai_camera_desc_t){.formats = XIAOTAI_CAMERA_YUV420_PAIRED,
+        .max_width = 320, .max_height = 238, .row_align = 16, .max_fps = 45};
+    cfg = (xiaotai_media_config_t){.video = XIAOTAI_VIDEO_H264};
+    expected_h264_bitrate = 1200000U;
+    expected_h264_fps = 20U;
+    assert(!xiaotai_media_prepare(9, &cfg));
+    assert(!xiaotai_media_stop(9, 0));
+
+    camera_desc.max_fps = 10;
+    expected_h264_bitrate = 1200000U;
+    expected_h264_fps = 10U;
+    assert(!xiaotai_media_prepare(10, &cfg));
+    assert(!xiaotai_media_stop(10, 0));
+
     xiaotai_signal_deinit(&pending);
     xiaotai_signal_deinit(&proceed);
 }

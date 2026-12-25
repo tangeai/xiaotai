@@ -23,6 +23,7 @@
 #include "live_internal.h"
 #include "live_start.h"
 #include "xiaotai/app_start.h"
+#include "xiaotai/at.h"
 #include "xiaotai/board_ops.h"
 #include "xiaotai/cloud_service.h"
 #include "xiaotai/framework.h"
@@ -86,6 +87,7 @@ static unsigned g_console_init_calls;
 static atomic_uint g_http_reports;
 static atomic_uint g_http_logins;
 static atomic_uint g_http_profiles;
+static char g_last_profile_json[2048];
 static atomic_bool fail_profile_once;
 static atomic_uint g_http_contacts;
 static atomic_int g_fail_contacts_left;
@@ -195,6 +197,7 @@ static void prod_http_responder(void *ctx, const xiaotai_http_host_request_t *q,
             char json[2048] = {0};
             assert(q->body && q->body_size < sizeof json);
             memcpy(json, q->body, q->body_size);
+            memcpy(g_last_profile_json, json, sizeof g_last_profile_json);
             assert(!strstr(json, "\"up_video_mt\":[]") && !strstr(json, "\"down_video_mt\":[]"));
             assert(strstr(json, "\"stream\":{\"up_audio_mt\":[\"alaw\"]"));
             assert(strstr(json, "\"call\":{\"up_audio_mt\":[\"alaw\"]"));
@@ -2638,6 +2641,94 @@ static void test_issue_160_login_410_unbound_and_non_unbound_faults(void)
     printf("  [pass] issue_160_login_410_unbound_and_non_unbound_faults\n");
 }
 
+typedef struct {
+    const char *in;
+    size_t in_pos;
+    char out[512];
+    size_t out_len;
+} test_at_io_ctx_t;
+
+static size_t test_at_io_read(void *self, uint8_t *data, size_t cap, uint32_t timeout_ms)
+{
+    (void)timeout_ms;
+    test_at_io_ctx_t *io = (test_at_io_ctx_t *)self;
+    if (!io->in || io->in[io->in_pos] == '\0' || cap == 0U) return 0U;
+    size_t n = strlen(io->in + io->in_pos);
+    if (n > cap) n = cap;
+    memcpy(data, io->in + io->in_pos, n);
+    io->in_pos += n;
+    return n;
+}
+
+static xiaotai_err_t test_at_io_write(void *self, const char *data, size_t size)
+{
+    test_at_io_ctx_t *io = (test_at_io_ctx_t *)self;
+    if (io->out_len + size < sizeof(io->out)) {
+        memcpy(io->out + io->out_len, data, size);
+        io->out_len += size;
+        io->out[io->out_len] = '\0';
+    }
+    return XIAOTAI_OK;
+}
+
+static void test_issue_160_p1_3_board_identity_registration(void)
+{
+#ifdef XIAOTAI_BOARD_ID
+    const char *const expected_board = XIAOTAI_BOARD_ID;
+#else
+    const char *const expected_board = "xiaotai";
+#endif
+    reset_harness();
+    xiaotai_at_reset();
+    xiaotai_at_set_board(NULL);
+    memset(g_last_profile_json, 0, sizeof g_last_profile_json);
+
+    g_delegate_fw_start = true;
+    xiaotai_kv_host_clear();
+    xiaotai_http_host_set_responder(prod_http_responder, NULL, false);
+
+    xiaotai_app_start("http://ep.example.test/services", fake_boot);
+    assert(xiaotai_live_start_last_error() == XIAOTAI_OK);
+
+    /* 1. Verify AT+VERSION reports the chip-neutral compile-time board identity (not board=-). */
+    static test_at_io_ctx_t s_io_ctx;
+    s_io_ctx = (test_at_io_ctx_t){.in = "AT+VERSION\r\n"};
+    static const xiaotai_at_io_t s_io = {
+        .name = "test", .read = test_at_io_read, .write = test_at_io_write, .self = &s_io_ctx,
+    };
+    const xiaotai_at_config_t at_cfg = {
+        .task_stack_bytes = XIAOTAI_AT_NO_TASK, .no_platform_console = true, .reply_buffer_bytes = 2048,
+    };
+    assert(xiaotai_at_configure(&at_cfg) == XIAOTAI_OK);
+    assert(xiaotai_at_open() == XIAOTAI_OK);
+    assert(xiaotai_at_attach(&s_io) == XIAOTAI_OK);
+    assert(xiaotai_at_service(20U) == XIAOTAI_OK);
+    assert(xiaotai_at_service(20U) == XIAOTAI_OK);
+    char expected_at[128];
+    snprintf(expected_at, sizeof expected_at, "board=%s ", expected_board);
+    assert(strstr(s_io_ctx.out, "+VERSION: ") != NULL);
+    assert(strstr(s_io_ctx.out, expected_at) != NULL);
+    xiaotai_at_reset();
+
+    /* 2. Bring device online with bound identity and verify /profile "board" matches identically. */
+    install_bound_identity();
+    const uint8_t mac[XIAOTAI_IDENTITY_MAC_BYTES] = {0xAA, 0xBB, 0xCC, 0x11, 0x22, 0x33};
+    const xiaotai_args_t up1 = {.value = 1};
+    assert(xiaotai_event_emit("net.live.mac", &up1, mac, sizeof mac) == XIAOTAI_OK);
+    assert(xiaotai_event_emit("net.up", &up1, NULL, 0U) == XIAOTAI_OK);
+    const int64_t deadline = xiaotai_time_us() + 4000000LL;
+    while (xiaotai_time_us() < deadline && atomic_load(&g_http_profiles) == 0U) xiaotai_delay_ms(10U);
+    assert(atomic_load(&g_http_profiles) >= 1U);
+    char expected_json[128];
+    snprintf(expected_json, sizeof expected_json, "\"board_model\":\"%s\"", expected_board);
+    assert(strstr(g_last_profile_json, expected_json) != NULL);
+
+    xiaotai_live_start_reset();
+    xiaotai_at_set_board(NULL);
+    reset_harness();
+    printf("  [pass] issue_160_p1_3_board_identity_registration (%s)\n", expected_board);
+}
+
 int main(int argc, char **argv)
 {
     if (argc == 2) {
@@ -2658,6 +2749,7 @@ int main(int argc, char **argv)
         if (strcmp(argv[1], "b2_2_memo6") == 0) { test_b2_2_memo6_factory_reset_online_stop_and_queue_exhaust(); return 0; }
         if (strcmp(argv[1], "b2_2_c2_p1_3") == 0) { test_b2_2_c2_p1_3_fallback_restart_returns_exits_worker(); return 0; }
         if (strcmp(argv[1], "issue_160_410") == 0) { test_issue_160_login_410_unbound_and_non_unbound_faults(); return 0; }
+        if (strcmp(argv[1], "issue_160_p1_3") == 0) { test_issue_160_p1_3_board_identity_registration(); return 0; }
     }
     test_profile_directions();
     test_profile_shutdown();
@@ -2686,6 +2778,7 @@ int main(int argc, char **argv)
     test_b2_2_memo6_factory_reset_online_stop_and_queue_exhaust();
     test_b2_2_c2_p1_3_fallback_restart_returns_exits_worker();
     test_issue_160_login_410_unbound_and_non_unbound_faults();
+    test_issue_160_p1_3_board_identity_registration();
     assert(atomic_load(&g_live_online_task_creates) > 0U);
     assert(atomic_load(&g_live_online_noext_creates) > 0U);
     assert(atomic_load(&g_live_online_ext_creates) > 0U);
