@@ -3,6 +3,7 @@
 
 import contextlib
 import copy
+import csv
 import io
 from importlib.util import find_spec
 import json
@@ -796,7 +797,7 @@ class WiringTests(unittest.TestCase):
         def check_config(driver, **expected):
             block = re.search(rf"\bxiaotai_{driver}_config_t\s+\w+\s*=\s*\{{([^}}]*)\}};", code)
             self.assertIsNotNone(block, driver)
-            fields = dict(re.findall(r"\.(\w+)\s*=\s*(\w+)", block.group(1)))
+            fields = dict(re.findall(r"\.(\w+)\s*=\s*([^,]+?)\s*(?:,|$)", block.group(1)))
             for key, value in expected.items():
                 with self.subTest(driver=driver, field=key):
                     self.assertEqual(fields.get(key), str(value))
@@ -809,6 +810,30 @@ class WiringTests(unittest.TestCase):
         check_config("audio_es8311", bus="s_i2c", i2c_hz=100000, i2s_port=1,
                      mclk_pin=13, bclk_pin=12, ws_pin=10, din_pin=11, dout_pin=9,
                      rate_hz=16000, mclk_multiple=256, amp_pin=53)
+
+    def test_p4_shared_rev3_profile(self):
+        _, project = stage(P4_BOARD, P4_PRODUCT, self.path.parent / "p4", None)
+        generated = project / "generated"
+        defaults = (generated / "xiaotai_p4.defaults").read_text(encoding="ascii").splitlines()
+        cmake = (generated / "xiaotai_3_0.cmake").read_text(encoding="ascii")
+        self.assertIn("set(XIAOTAI_APP_P4_DEFAULTS ON)", cmake)
+        header = (generated / "xiaotai_product_config.h").read_text(encoding="ascii")
+        for field, value in (("DISPLAY_COUNT", "1"), ("FULL_UI_CAPABLE", "1"),
+                             ("KEY_COUNT", "1"), ("KEY_0_NAME", "XIAOTAI_KEY_NAME_MAIN")):
+            self.assertRegex(header, rf"(?m)^#define XIAOTAI_BOARD_{field}\s+{value}$")
+        for line in ("CONFIG_ESP32P4_REV_MIN_301=y", "CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_400=y",
+                     "CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y"):
+            self.assertIn(line, defaults)
+        # The 3.5-inch board keeps its original single factory slot, not the
+        # 32 MiB dual-OTA layout of the 4.3-inch board using the same project.
+        rows = (project / "partitions.csv").read_text(encoding="utf-8").splitlines()
+        partitions = [(row[0], row[1], row[2], int(row[3], 0), int(row[4], 0))
+                      for row in csv.reader(rows, skipinitialspace=True) if row and not row[0].startswith("#")]
+        self.assertEqual(partitions, [
+            ("nvs", "data", "nvs", 0x9000, 0x4000),
+            ("phy_init", "data", "phy", 0xF000, 0x1000),
+            ("factory", "app", "factory", 0x10000, 0xFF0000),
+        ])
 
     def test_p4_shared_pins_and_sensor_mode(self):
         self.assertFalse(P4_BOARD.with_name("board.c").exists())
