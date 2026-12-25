@@ -8,6 +8,9 @@
 #include <pthread.h>
 #include <string.h>
 
+/* Generation 8 fills the 20 s burst queue of a board with external RAM. */
+bool __wrap_xiaotai_mem_has_external(void) { return true; }
+
 static unsigned reads, writes;
 static bool fail_write, hold, timeout_only;
 static unsigned gate_open, block;
