@@ -8,7 +8,7 @@
 
 需求位按清单是 0x0000033D（麦克风、喇叭、屏、触摸、按键、摄像头、网络）：装配结果含 `ai_talk`、`call` 和 `video_call`，开语音控制。音频是 ES7210 采集 + ES8311 放音，功放在 IO 扩展器上。
 
-摄像头沿用 2.x 的两条经验：`sdkconfig.defaults` 关 `CAMERA_PSRAM_DMA`、DMA 单块封顶 8 KB（驱动里有编译期检查），帧缓冲放 PSRAM；传感器只编 GC2145 与 GC0308。打开后若首帧等待超时，断电重开一次；再次超时、其他错误或中途丢帧不重试。
+摄像头沿用 2.x 的两条经验：`sdkconfig.defaults` 关 `CAMERA_PSRAM_DMA`（驱动里有编译期检查），帧缓冲放 PSRAM；传感器只编 GC2145 与 GC0308。DMA 单块封顶 8 KB（`CAMERA_DMA_BUFFER_SIZE_MAX`）是 3.0 为给通话省内部内存加的，由主机用例锁住。打开后若首帧等待超时，断电重开一次；再次超时、其他错误或中途丢帧不重试。
 
 服务列表地址是 `menuconfig` 里的 `XIAOTAI_S3_DISCOVERY_URL`（默认产品正式地址，留空跳过 HTTP 检查）。基础版不编配网（门户和串口配网都关）。控制台走芯片的 USB Serial/JTAG。
 
