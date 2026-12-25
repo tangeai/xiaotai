@@ -26,4 +26,4 @@
 
 只支持 V3 接线。2.x 板包读 `VDD_SPI_AS_GPIO` eFuse 兼容的早期接线（I2C 3/4、功放在 flash 供电脚 GPIO11）不在这张板表里。
 
-诊断（`AT+HAL`、开机 `xiaotai_hal_report()`）打印 I2C0 上应答的地址和各零件的计数。
+板表的诊断回调（`xiaotai_hal_report()`）能列出 I2C0 上应答的地址和各零件的计数，但整机启动装配（`xiaotai_esp_app_start`）没有调用它：开机日志里没有这几行，也没有 `AT+HAL` 命令。排查步骤见[使用说明](../../../docs/boards/xmini-c3-v3/README.md#排查)。

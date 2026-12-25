@@ -2,11 +2,14 @@ import json
 from pathlib import Path
 import re
 import subprocess
+import sys
 import unittest
 from urllib.parse import unquote, urlparse
 
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tools"))
+from firmware.esp_image_identity import CHIP_IDS, validate_application  # noqa: E402
 
 
 class RepositoryLayoutTests(unittest.TestCase):
@@ -586,6 +589,54 @@ class RepositoryLayoutTests(unittest.TestCase):
                     if project.group(1).startswith("firmware/"):
                         self.assertTrue((ROOT / project.group(1) / "CMakeLists.txt").is_file(), f"{name}: {line}")
         self.assertGreater(checked, 0)
+
+    def test_documented_at_commands_exist_in_the_firmware(self):
+        """板卡文档让人敲的 AT 命令必须是固件注册过的；at_diag.c 只给桌面样例用，不算。"""
+        registered = set()
+        for folder in ("common/at/src", "app/desk_console", "net/src", "core/cloud"):
+            for source in (ROOT / folder).rglob("*.c"):
+                if "tests" not in source.parts and source.name != "at_diag.c":
+                    registered.update(re.findall(r'"(AT\+[A-Z]+)"', source.read_text(encoding="utf-8")))
+        self.assertIn("AT+NET", registered)
+        guides = [
+            *(ROOT / "docs/boards").glob("*/README.md"),
+            *(ROOT / "boards").glob("*/*/README.md"),
+            *(ROOT / "firmware/esp-idf").glob("esp32*/*/README.md"),
+        ]
+        checked = 0
+        for guide in guides:
+            # ESP32-S31 的页面由该板单独维护，这里不管。
+            if "esp32s31" in guide.as_posix() or "mosaico" in guide.as_posix():
+                continue
+            for line in guide.read_text(encoding="utf-8").splitlines():
+                # “没有 `AT+HAL`”“`AT+HAL` 也不存在”是在说明没有这条命令。
+                for command in re.findall(r"(?<!没有 )`(AT\+[A-Z]+)\b(?!` 也不存在)", line):
+                    checked += 1
+                    self.assertIn(command, registered, f"{guide.relative_to(ROOT)}: {line[:80]}")
+        self.assertGreater(checked, 0)
+
+    def test_packaging_docs_list_the_boards_the_packager_accepts(self):
+        """文档列出的可打包板，必须正好是打包脚本认得版本号和芯片的那些。"""
+        accepted = set()
+        for manifest in (ROOT / "boards").glob("*/*/board.json"):
+            board = json.loads(manifest.read_text(encoding="utf-8"))
+            if board["platform"] == "esp-idf":
+                missing = ROOT / "missing-build-output"
+                with self.assertRaises(ValueError) as caught:
+                    validate_application(
+                        ROOT / board["project_dir"], missing, missing, {"project_version": None}, board["target"],
+                    )
+                if board["target"] not in CHIP_IDS or "invalid firmware version" in str(caught.exception):
+                    continue
+            accepted.add(board["id"])
+        tools = (ROOT / "tools/README.md").read_text(encoding="utf-8")
+        listed = tools.split("打包命令目前只支持", 1)[-1].split("打包读取并保留", 1)[0]
+        self.assertEqual(accepted, set(re.findall(r"^- `([^`]+)`$", listed, re.MULTILINE)))
+        for name, marker in (("CONTRIBUTING.md", "打包脚本目前只支持"), ("CONTRIBUTING.en.md", "currently supports only")):
+            text = (ROOT / name).read_text(encoding="utf-8")
+            self.assertIn(marker, text)
+            sentence = re.split(r"。|\. ", text.split(marker, 1)[1], maxsplit=1)[0]
+            self.assertEqual(accepted, set(re.findall(r"`([^`]+)`", sentence)), name)
 
     def test_ignore_rules_do_not_hide_repository_metadata(self):
         ignore = (ROOT / ".gitignore").read_text(encoding="utf-8")

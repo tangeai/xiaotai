@@ -15,12 +15,39 @@ python3 tools/package_validation_firmware.py --board <board-id>
 bash tools/check.sh
 ```
 
+打包命令目前只支持这四块板，要用 `--board` 写明是哪一块：
+
+- `lckfb-esp32s3`
+- `m5stack-cores3-lite`
+- `lckfb-bk7258`
+- `mgkfb-bk7258`
+
 打包读取并保留板卡工程的 `build/`。打包产物默认交付到
 `output/validation/<产品版本>-candidate/<board-id>/`。
 两块 BK7258 使用 `--release` 编译时，打包需传 `--beken-build-profile release`。
-省略打包命令的 `--board` 会读取全部五块板的编译结果。
+省略打包命令的 `--board` 会依次处理全部登记的板，遇到不支持的板就报错停下。
 
 使用默认目录重打包时，旧交付归档到 `.local/firmware-history/`，同版本目录显示新包。
+
+### 打包命令不支持的板
+
+其余板的版本号取自仓库根的 `VERSION`，打包脚本还读不出来，会报错退出：
+
+```text
+ValueError: invalid firmware version '${XIAOTAI_FIRMWARE_VERSION}'; expected x.y.z
+```
+
+这些板不用打包。先按板卡指南编译，再用 `tools/firmware/app_only_flash.py` 只写应用：它核对板上的分区表，
+通过后打印要执行的烧录命令。板上的设置、Wi-Fi 和绑定都保留。下面三块板的命令可以直接照抄：
+
+| 板卡 | 编译 | 烧录 | 应用文件 |
+| --- | --- | --- | --- |
+| Xmini-C3 V3 `xmini-c3-v3` | [编译](../docs/boards/xmini-c3-v3/README.md#编译) | [烧录](../docs/boards/xmini-c3-v3/README.md#烧录) | `xmini_c3_xiaotai.bin` |
+| 立创·实战派 ESP32-S3（3.0）`lckfb-szpi-esp32s3` | [编译](../docs/boards/lckfb-szpi-esp32s3/README.md#编译) | [烧录](../docs/boards/lckfb-szpi-esp32s3/README.md#烧录) | `xiaotai_app.bin` |
+| 微雪 ESP32-P4 3.5 寸 `waveshare-esp32-p4-wifi6-touch-lcd-3-5` | [编译](../docs/boards/waveshare-esp32-p4-wifi6-touch-lcd-3-5/README.md#编译) | [烧录](../docs/boards/waveshare-esp32-p4-wifi6-touch-lcd-3-5/README.md#烧录) | `waveshare_p4_xiaotai.bin` |
+
+板上的分区表和工程不一致时，`app_only_flash.py` 会拒绝，不要绕过。例如立创·实战派 ESP32-S3
+还装着 2.x 固件时就不能这样烧。
 
 ## 环境、构建与打包
 
@@ -28,7 +55,7 @@ bash tools/check.sh
 | --- | --- |
 | [setup_esp_idf.sh](setup_esp_idf.sh) | 首次配置 ESP-IDF 6.1.1 和编译工具链。 |
 | [activate_esp_idf.sh](activate_esp_idf.sh) | 在当前终端加载项目所需的 ESP-IDF 环境，用 `. tools/activate_esp_idf.sh` 执行。 |
-| [build.py](build.py) | 五板统一编译入口。可列出、校验和预览板卡构建命令，也可以实际编译。 |
+| [build.py](build.py) | 统一编译入口。可列出、校验和预览板卡构建命令，也可以实际编译。 |
 | [package_validation_firmware.py](package_validation_firmware.py) | 读取原生构建结果，生成验证 ZIP、完整烧录 BIN 和校验值。2.0.0 起同时导出 OTA BIN。 |
 
 ## 检查与发布验证
