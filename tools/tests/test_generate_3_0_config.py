@@ -1567,7 +1567,7 @@ class P4DsiTouchAdcAndKeysTests(unittest.TestCase):
                     },
                     "sdio": {
                         "clk_pin": 18, "cmd_pin": 19, "data_pins": [14, 15, 16, 17],
-                        "reset_pin": 54, "reset_active_level": "high", "slave_version": "2.13.1",
+                        "reset_pin": 54, "reset_active_level": "high", "slave_version": "3.0.7",
                     },
                     "dsi": {"lanes": 2, "lane_mbps": 500, "ldo_channel": 3, "ldo_mv": 2500},
                 },
@@ -2244,6 +2244,205 @@ int main(void) {{
         partitions = (project / "partitions.csv").read_text(encoding="ascii")
         self.assertIn("factory,    app,  factory,  0x10000,   0x1F0000,", partitions)
         self.assertIn("ota_0,      app,  ota_0,    0x200000,  0x730000,", partitions)
+
+    def _board_with_coprocessors(self, coprocessors=None, *, network_ref="c6"):
+        board = copy.deepcopy(self.board)
+        board["wiring"]["buses"]["sdio"].pop("slave_version", None)
+        board["coprocessors"] = (
+            {
+                "c6": {
+                    "target": "esp32c6",
+                    "module": "ESP32-C6-MINI-1-N4",
+                    "flash_bytes": 4194304,
+                    "roles": ["wifi"],
+                    "transport": {
+                        "bus": "sdio",
+                        "mode": "streaming",
+                        "clock_khz": 40000,
+                        "bus_width": 4,
+                    },
+                    "firmware": {
+                        "stack": "esp-hosted",
+                        "protocol_version": "3.0.7",
+                        "app_project": "eh_cp_wifi_sta",
+                        "provisioning": "factory-updater",
+                    },
+                }
+            }
+            if coprocessors is None
+            else coprocessors
+        )
+        if network_ref is not None:
+            board["wiring"]["devices"]["network"]["coprocessor"] = network_ref
+        else:
+            board["wiring"]["devices"]["network"].pop("coprocessor", None)
+        return board
+
+    def test_coprocessor_network_ref_dangling_and_missing_rejected(self):
+        # Dangling reference to nonexistent key in top-level coprocessors.
+        dangling = self._board_with_coprocessors(network_ref="c5_missing")
+        with self.assertRaises(gen.board_wiring.WiringError) as ctx:
+            gen.board_wiring.validate_contract(dangling)
+        self.assertEqual(ctx.exception.path, "/wiring/devices/network/coprocessor")
+
+        # Reference declared without top-level coprocessors.
+        orphan = copy.deepcopy(self.board)
+        orphan["wiring"]["devices"]["network"]["coprocessor"] = "c6"
+        with self.assertRaises(gen.board_wiring.WiringError) as ctx2:
+            gen.board_wiring.validate_contract(orphan)
+        self.assertEqual(ctx2.exception.path, "/wiring/devices/network/coprocessor")
+
+        # Valid reference passes without polluting FIELDS["hosted"].
+        self.assertNotIn("coprocessor", gen.board_wiring.FIELDS["hosted"][1].split())
+        gen.board_wiring.validate_contract(self._board_with_coprocessors())
+
+    def test_coprocessor_transport_bus_existence_and_non_sdio_dual_chip(self):
+        # Missing SDIO bus when coprocessor uses SDIO is rejected.
+        no_sdio = self._board_with_coprocessors()
+        del no_sdio["wiring"]["buses"]["sdio"]
+        with self.assertRaises(gen.board_wiring.WiringError) as ctx_sdio:
+            gen.board_wiring.validate_contract(no_sdio)
+        self.assertEqual(ctx_sdio.exception.path, "/coprocessors/c6/transport/bus")
+
+        # Missing SPI bus when coprocessor uses SPI is rejected.
+        c3_spi = {
+            "c3": {
+                "target": "esp32c3",
+                "roles": ["wifi"],
+                "transport": {"bus": "spi", "clock_khz": 20000},
+                "firmware": {"stack": "esp-hosted", "protocol_version": "3.0.7", "provisioning": "manual"},
+            }
+        }
+        missing_spi = self._board_with_coprocessors(c3_spi, network_ref="c3")
+        del missing_spi["wiring"]["buses"]["sdio"]
+        with self.assertRaises(gen.board_wiring.WiringError) as ctx_spi:
+            gen.board_wiring.validate_contract(missing_spi)
+        self.assertEqual(ctx_spi.exception.path, "/coprocessors/c3/transport/bus")
+
+        # Non-SDIO dual-chip P4 + C3 over SPI passes when wiring.buses.spi exists (no hardcoded P4->sdio).
+        p4_spi = copy.deepcopy(missing_spi)
+        p4_spi["wiring"]["buses"]["spi"] = {"spi_host": 1, "sclk_pin": 18, "mosi_pin": 19, "hz": 20000000}
+        gen.board_wiring.validate_contract(p4_spi)
+
+    def test_coprocessor_app_project_rejects_unsafe_identifiers(self):
+        for bad in ("eh cp", "eh\ncp", "eh\rcp", "eh\tcp", "dir/eh_cp", "dir\\eh_cp", "../eh_cp", "eh;rm", ""):
+            with self.subTest(app_project=bad):
+                board = self._board_with_coprocessors()
+                board["coprocessors"]["c6"]["firmware"]["app_project"] = bad
+                with self.assertRaises(gen.board_wiring.WiringError) as ctx:
+                    gen.board_wiring.validate_contract(board)
+                self.assertEqual(ctx.exception.path, "/coprocessors/c6/firmware/app_project")
+
+    def test_esp_hosted_protocol_version_gate_matches_idf_component_yml(self):
+        # Mismatching protocol_version (2.13.1 vs idf_component.yml ==3.0.7) is rejected.
+        mismatch = self._board_with_coprocessors()
+        mismatch["coprocessors"]["c6"]["firmware"]["protocol_version"] = "2.13.1"
+        with self.assertRaisesRegex(gen.ConfigError, "3\\.0\\.7"):
+            gen.render(REPO, self.manifest(mismatch, "mismatch_co.json"), P4_PRODUCT)
+
+        # Legacy sdio.slave_version mismatch (2.13.1 vs ==3.0.7) is also rejected.
+        legacy_mismatch = copy.deepcopy(self.board)
+        legacy_mismatch["wiring"]["buses"]["sdio"]["slave_version"] = "2.13.1"
+        with self.assertRaisesRegex(gen.ConfigError, "3\\.0\\.7"):
+            gen.render(REPO, self.manifest(legacy_mismatch, "mismatch_legacy.json"), P4_PRODUCT)
+
+        # Same major.minor (e.g. 3.0.9 vs ==3.0.7) is accepted.
+        same_mm = self._board_with_coprocessors()
+        same_mm["coprocessors"]["c6"]["firmware"]["protocol_version"] = "3.0.9"
+        gen.render(REPO, self.manifest(same_mm, "same_mm.json"), P4_PRODUCT)
+
+        # YAML parser handles ==, ^, ~, bare version, block mapping and flow mapping.
+        for yaml_body, expected_mm in (
+            ('dependencies:\n  espressif/esp_hosted: "==3.0.7"\n', (3, 0)),
+            ("dependencies:\n  espressif/esp_hosted: '^3.0.7'\n", (3, 0)),
+            ("dependencies:\n  espressif/esp_hosted: ~3.0.7 # comment\n", (3, 0)),
+            ("dependencies:\n  espressif/esp_hosted: 3.0.7\n", (3, 0)),
+            ('dependencies:\n  espressif/esp_hosted:\n    require: private\n    version: "==3.0.7"\n', (3, 0)),
+            ('dependencies:\n  espressif/esp_hosted: {version: "^3.1.2"}\n', (3, 1)),
+        ):
+            with self.subTest(yaml_body=yaml_body):
+                yml = self.work / "test_idf_component.yml"
+                yml.write_text(yaml_body, encoding="utf-8")
+                spec = gen.parse_esp_hosted_version(yml)
+                self.assertEqual(gen.parse_major_minor(spec), expected_mm)
+
+    def test_factory_updater_provisioning_dev_warning_and_release_block(self):
+        import contextlib
+        import io
+
+        manifest = REPO / "boards/waveshare/esp32p4-touch-lcd-43c/board.json"
+        # Dev mode without --factory-updater warns prominently on stderr and succeeds.
+        stderr_buf = io.StringIO()
+        with contextlib.redirect_stderr(stderr_buf):
+            _, project = stage(manifest, P4_PRODUCT, self.work / "dev_43c_warn", None, release=False)
+        warn_text = stderr_buf.getvalue()
+        self.assertIn("WARNING", warn_text)
+        self.assertIn("3.0.7", warn_text)
+        self.assertIn("--factory-updater", warn_text)
+        self.assertFalse((project / "factory/c6-updater.img").exists())
+
+        # Release mode without --factory-updater is rejected before creating output directory.
+        rel_out = self.work / "rel_43c_blocked"
+        with self.assertRaisesRegex(gen.ConfigError, "factory-updater"):
+            stage(manifest, P4_PRODUCT, rel_out, None, release=True)
+        self.assertFalse(rel_out.exists(), "发布模式被拒不得创建输出目录")
+
+        # Release mode with --factory-updater succeeds.
+        updater = self.work / "rel_c6_updater.img"
+        updater.write_bytes(b"UPDATER" * 16)
+        _, rel_project = stage(manifest, P4_PRODUCT, self.work / "rel_43c_ok", None,
+                               factory_updater=updater, release=True)
+        self.assertEqual((rel_project / "factory/c6-updater.img").read_bytes(), updater.read_bytes())
+
+    def test_43c_migration_generates_hosted_kconfig_and_coprocessor_macros(self):
+        manifest = REPO / "boards/waveshare/esp32p4-touch-lcd-43c/board.json"
+        files = gen.render(REPO, manifest, P4_PRODUCT)
+        hosted = files["xiaotai_hosted.defaults"].decode("ascii")
+        header = files[gen.HEADER_NAME].decode("ascii")
+        cmake = files[gen.CMAKE_NAME].decode("ascii")
+        board_c = files["xiaotai_board_gen.c"].decode("ascii")
+        for line in (
+            "CONFIG_ESP_HOSTED_CP_TARGET_ESP32C6=y",
+            "CONFIG_ESP_HOSTED_HOST_TRANSPORT_BUS_SDIO=y",
+            "CONFIG_ESP_HOSTED_HOST_SDIO_BUS_WIDTH_4=y",
+            "CONFIG_ESP_HOSTED_HOST_SDIO_CLK_KHZ=40000",
+            "CONFIG_ESP_HOSTED_HOST_SDIO_RX_STREAMING_MODE=y",
+            "CONFIG_ESP_HOSTED_SDIO_RESET_ACTIVE_LOW=y",
+        ):
+            self.assertIn(line + "\n", hosted)
+        for macro, val in (
+            ("XIAOTAI_COPROCESSOR_COUNT", "1"),
+            ("XIAOTAI_COPROCESSOR_KEY", '"c6"'),
+            ("XIAOTAI_COPROCESSOR_TARGET", '"esp32c6"'),
+            ("XIAOTAI_COPROCESSOR_MODULE", '"ESP32-C6-MINI-1-N4"'),
+            ("XIAOTAI_COPROCESSOR_FLASH_BYTES", "4194304u"),
+            ("XIAOTAI_COPROCESSOR_ROLES", '"wifi"'),
+            ("XIAOTAI_COPROCESSOR_BUS", '"sdio"'),
+            ("XIAOTAI_COPROCESSOR_STACK", '"esp-hosted"'),
+            ("XIAOTAI_COPROCESSOR_PROTOCOL_VERSION", '"3.0.7"'),
+            ("XIAOTAI_COPROCESSOR_APP_PROJECT", '"eh_cp_wifi_sta"'),
+            ("XIAOTAI_COPROCESSOR_PROVISIONING", '"factory-updater"'),
+        ):
+            self.assertRegex(header, rf"(?m)^#define\s+{macro}\s+{re.escape(val)}$")
+        for cmake_line in (
+            'set(XIAOTAI_COPROCESSOR_COUNT 1)',
+            'set(XIAOTAI_COPROCESSOR_KEY "c6")',
+            'set(XIAOTAI_COPROCESSOR_TARGET "esp32c6")',
+            'set(XIAOTAI_COPROCESSOR_MODULE "ESP32-C6-MINI-1-N4")',
+            'set(XIAOTAI_COPROCESSOR_FLASH_BYTES 4194304)',
+            'set(XIAOTAI_COPROCESSOR_ROLES "wifi")',
+            'set(XIAOTAI_COPROCESSOR_BUS "sdio")',
+            'set(XIAOTAI_COPROCESSOR_STACK "esp-hosted")',
+            'set(XIAOTAI_COPROCESSOR_PROTOCOL_VERSION "3.0.7")',
+            'set(XIAOTAI_COPROCESSOR_APP_PROJECT "eh_cp_wifi_sta")',
+            'set(XIAOTAI_COPROCESSOR_PROVISIONING "factory-updater")',
+        ):
+            self.assertIn(cmake_line, cmake)
+        # Ensure wiring.devices.network.coprocessor is NOT emitted into C struct xiaotai_coprocessor_hosted_config_t.
+        self.assertNotIn(".coprocessor", board_c)
+        src = self.work / "check_43c_board_gen.c"
+        src.write_bytes(files["xiaotai_board_gen.c"])
+        board_smoke.compile_board(REPO, src, self.work)
 
 
 if __name__ == "__main__":

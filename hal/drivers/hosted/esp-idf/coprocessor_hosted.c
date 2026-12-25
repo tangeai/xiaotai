@@ -18,6 +18,12 @@
 #include "xiaotai/port/os.h"
 
 #define LINK_TIMEOUT_MS 10000U
+#define HOSTED_LOG_TAG "xiaotai_hosted"
+#ifdef XIAOTAI_COPROCESSOR_PROTOCOL_VERSION
+#define EXPECTED_PROTOCOL_VERSION XIAOTAI_COPROCESSOR_PROTOCOL_VERSION
+#else
+#define EXPECTED_PROTOCOL_VERSION "unspecified"
+#endif
 
 typedef struct {
     xiaotai_network_t part;
@@ -65,13 +71,25 @@ static xiaotai_err_t identify(hosted_t *h, xiaotai_coprocessor_info_t *info)
     memset(info, 0, sizeof(*info));
     eh_host_coprocessor_fwver_t protocol = {0};
     esp_err_t err = eh_host_sys_get_cp_fw_version(&protocol);
-    if (err != ESP_OK) return XIAOTAI_FAIL;
+    if (err != ESP_OK) {
+        ESP_LOGW(HOSTED_LOG_TAG, "failed to read coprocessor fw version (err=0x%x, expected protocol %s)",
+                 (unsigned)err, EXPECTED_PROTOCOL_VERSION);
+        return XIAOTAI_FAIL;
+    }
     snprintf(info->protocol, sizeof(info->protocol), "%u.%u.%u", (unsigned)protocol.major1,
              (unsigned)protocol.minor1, (unsigned)protocol.patch1);
     esp_hosted_app_desc_t app = {0};
     err = eh_host_sys_get_cp_app_desc(&app);
-    if (err != ESP_OK) return XIAOTAI_FAIL;
-    if (!app.project_name[0] || !app.version[0]) return XIAOTAI_ERR_NOT_FOUND;
+    if (err != ESP_OK) {
+        ESP_LOGW(HOSTED_LOG_TAG, "failed to read coprocessor app desc (err=0x%x, got protocol %s, expected protocol %s)",
+                 (unsigned)err, info->protocol, EXPECTED_PROTOCOL_VERSION);
+        return XIAOTAI_FAIL;
+    }
+    if (!app.project_name[0] || !app.version[0]) {
+        ESP_LOGW(HOSTED_LOG_TAG, "empty coprocessor app desc (got protocol %s, expected protocol %s)",
+                 info->protocol, EXPECTED_PROTOCOL_VERSION);
+        return XIAOTAI_ERR_NOT_FOUND;
+    }
     copy_text(info->project, sizeof(info->project), app.project_name, sizeof(app.project_name));
     copy_text(info->version, sizeof(info->version), app.version, sizeof(app.version));
     copy_text(info->platform, sizeof(info->platform), app.idf_ver, sizeof(app.idf_ver));
@@ -163,8 +181,9 @@ void xiaotai_coprocessor_hosted_report(const xiaotai_network_t *network, xiaotai
         snprintf(line, sizeof(line), "coprocessor via esp-hosted: no link (prepares %u, last 0x%x)",
                  (unsigned)h->prepares, (unsigned)h->last_error);
     } else if (!h->identified) {
-        snprintf(line, sizeof(line), "coprocessor via esp-hosted: link in %u ms, chip 0x%x, no identity (last 0x%x)",
-                 (unsigned)h->link_ms, (unsigned)h->chip, (unsigned)h->last_error);
+        snprintf(line, sizeof(line),
+                 "coprocessor via esp-hosted: link in %u ms, chip 0x%x, no identity (last 0x%x, expected protocol %s)",
+                 (unsigned)h->link_ms, (unsigned)h->chip, (unsigned)h->last_error, EXPECTED_PROTOCOL_VERSION);
     } else {
         snprintf(line, sizeof(line),
                  "coprocessor via esp-hosted: link in %u ms, chip 0x%x, %s %s (sdk %s, protocol %s, elf %.16s)",

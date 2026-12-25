@@ -415,7 +415,7 @@ def validate_manifest(
     managed = version == 2 and data.get("platform") == "beken"
     if version == 2:
         required |= {"tier", "peripherals"}
-        optional.add("keys")
+        optional.update({"keys", "coprocessors"})
         if managed:
             required.add("sdk_managed")
         else:
@@ -643,6 +643,7 @@ def build_command(
     *,
     out: Path | None = None,
     factory_updater: Path | None = None,
+    release: bool = False,
 ) -> tuple[list[str], Path]:
     if product is not None and board.project_dir not in (BEKEN_APP, GENERIC_APP):
         raise ManifestError("--product requires a schema 2 shared-app board")
@@ -665,6 +666,8 @@ def build_command(
             command.extend(["--out", str(out.resolve())])
         if factory_updater is not None:
             command.extend(["--factory-updater", str(factory_updater.resolve())])
+        if release:
+            command.append("--release")
         return command, root
     if board.data["platform"] == "esp-idf":
         if len(board.data["variants"]) > 1 or variant != "default":

@@ -199,6 +199,49 @@ class FirmwareVersionTests(unittest.TestCase):
             self.assertIn("--factory-updater", seen["cmd"])
             self.assertIn(str(updater.resolve()), seen["cmd"])
 
+    def test_release_build_rejects_factory_updater_coprocessor_without_updater_image(self):
+        board = next(b for b in build.load_boards(REPO_ROOT)
+                     if b.id == "waveshare-esp32p4-touch-lcd-43c-v10")
+        args = SimpleNamespace(
+            list_boards=False, validate=False, all=False,
+            board=board.id, variant=None, product=None,
+            out=None, factory_updater=None,
+            release=True, dry_run=False, keep_going=False,
+        )
+        with mock.patch.object(build, "parse_args", return_value=args), \
+             mock.patch.object(build.subprocess, "run") as run_mock, \
+             mock.patch("sys.stderr"):
+            self.assertEqual(build.main(), 2)
+        run_mock.assert_not_called()
+
+    def test_release_build_passes_release_flag_with_factory_updater_image(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            updater = Path(temporary) / "c6-updater.img"
+            updater.write_bytes(b"UPDATER")
+            board = next(b for b in build.load_boards(REPO_ROOT)
+                         if b.id == "waveshare-esp32p4-touch-lcd-43c-v10")
+            args = SimpleNamespace(
+                list_boards=False, validate=False, all=False,
+                board=board.id, variant=None, product=None,
+                out=None, factory_updater=updater,
+                release=True, dry_run=False, keep_going=False,
+            )
+            seen = {}
+
+            def fake_run(cmd, cwd=None, check=False, env=None):
+                seen["cmd"] = cmd
+                seen["env"] = env
+                return SimpleNamespace(returncode=0)
+
+            with mock.patch.dict(os.environ, {"IDF_PATH": "/opt/esp-idf"}), \
+                 mock.patch.object(build, "parse_args", return_value=args), \
+                 mock.patch.object(build.subprocess, "run", side_effect=fake_run), \
+                 mock.patch("builtins.print"):
+                self.assertEqual(build.main(), 0)
+            self.assertIn("--release", seen["cmd"])
+            self.assertIn("--factory-updater", seen["cmd"])
+            self.assertEqual(seen["env"].get("XIAOTAI_BUILD_PROFILE"), "release")
+
     def test_dispatches_generic_esp_activates_idf_venv_python_when_idf_path_unset(self):
         with tempfile.TemporaryDirectory() as temporary:
             home = Path(temporary)
