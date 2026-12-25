@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 /* Layer-1 pure C key gesture classifier, debounce filter, combo-key suppressor,
  * and anti-conflict timing engine. */
-#include "key_gesture.h"
+#include "xiaotai/key_gesture.h"
 
 #include <string.h>
 
