@@ -218,12 +218,18 @@ class FirmwareVersionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             updater = Path(temporary) / "c6-updater.img"
             updater.write_bytes(b"UPDATER")
+            tirtc_dir = Path(temporary) / "tirtc-p4"
+            (tirtc_dir / "lib").mkdir(parents=True)
+            (tirtc_dir / "include/tirtc").mkdir(parents=True)
+            (tirtc_dir / "lib/libTiRTC.a").write_bytes(b"!<arch>\n")
+            (tirtc_dir / "include/tirtc/tiRTC.h").write_text("/* stub */\n", encoding="ascii")
+            (tirtc_dir / "include/tirtc/basedef.h").write_text("/* stub */\n", encoding="ascii")
             board = next(b for b in build.load_boards(REPO_ROOT)
                          if b.id == "waveshare-esp32p4-touch-lcd-43c-v10")
             args = SimpleNamespace(
                 list_boards=False, validate=False, all=False,
                 board=board.id, variant=None, product=None,
-                out=None, factory_updater=updater,
+                out=None, factory_updater=updater, tirtc_dir=str(tirtc_dir),
                 release=True, dry_run=False, keep_going=False,
             )
             seen = {}
@@ -240,6 +246,7 @@ class FirmwareVersionTests(unittest.TestCase):
                 self.assertEqual(build.main(), 0)
             self.assertIn("--release", seen["cmd"])
             self.assertIn("--factory-updater", seen["cmd"])
+            self.assertIn("--tirtc-dir", seen["cmd"])
             self.assertEqual(seen["env"].get("XIAOTAI_BUILD_PROFILE"), "release")
 
     def test_dispatches_generic_esp_activates_idf_venv_python_when_idf_path_unset(self):

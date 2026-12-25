@@ -54,9 +54,12 @@ If setup will not open, confirm the phone remains on the device hotspot. If no b
 
 ### Build and flash from source
 
-Follow [Building from source](../../../README.en.md#build-from-source) to obtain the repository and install this board's ESP-IDF. From the root:
+Follow [Building from source](../../../README.en.md#build-from-source) to obtain the repository and install this board's ESP-IDF.
+
+From the repository root, fetch the official ESP32-P4 TiRTC archive (stored in gitignored `tirtc-sdk/esp32p4-idf6.1` and auto-detected by `tools/build.py`, or override via `--tirtc-dir <path>`), then build and flash:
 
 ```bash
+python3 tools/tirtc_sources.py fetch esp32p4-idf6.1
 . tools/activate_esp_idf.sh
 python3 tools/build.py --board waveshare-esp32p4-touch-lcd-43c-v10 --out <build-output-dir>
 idf.py -C <build-output-dir>/project -B <build-output-dir>/build -p <serial-port> flash monitor
@@ -213,6 +216,7 @@ The [Media contract (Chinese)](../../product/MEDIA_CONTRACT.md) defines user-fac
 
 ```bash
 bash tools/setup_esp_idf.sh esp32p4
+python3 tools/tirtc_sources.py fetch esp32p4-idf6.1
 . tools/activate_esp_idf.sh
 python3 tools/build.py --board waveshare-esp32p4-touch-lcd-43c-v10 --out <build-output-dir>
 ```

@@ -12,7 +12,7 @@ import sys
 import tempfile
 
 import generate_3_0_config as gen
-from firmware import product_build
+from firmware import product_build, tirtc_policy
 
 IDF = gen.ROOT / "firmware/esp-idf"
 # Chip profiles pin IDF dependencies, flash layout, memory and ABI settings.
@@ -66,8 +66,16 @@ def stage(board_path: Path, product: Path, out: Path | None, sdk: Path | None,
     if board["platform"] != "esp-idf" or target not in PROFILES:
         raise gen.ConfigError("no IDF profile for this platform/target")
     profile = IDF / PROFILES[target]
-    if sdk and (not sdk.is_dir() or not (profile / "sdkconfig.tirtc").is_file()):
-        raise gen.ConfigError("missing or unsupported TiRTC package")
+    sdk_version = board.get("sdk", {}).get("version") if isinstance(board.get("sdk"), dict) else None
+    tirtc_entry = tirtc_policy.find_tirtc_component(gen.ROOT, target, sdk_version)
+    if sdk:
+        if not (profile / "sdkconfig.tirtc").is_file() or tirtc_entry is None:
+            raise gen.ConfigError("missing or unsupported TiRTC package")
+        ok, reason = tirtc_policy.validate_tirtc_dir(sdk, tirtc_entry)
+        if not ok:
+            raise gen.ConfigError(
+                f"{reason}。请先执行：python3 tools/tirtc_sources.py fetch {tirtc_entry['id']}"
+            )
     wiring = board.get("wiring")
     if not wiring and not any(board_path.resolve() == (gen.ROOT / b).resolve() and
                               (gen.ROOT / o).parent == profile for b, _, o in gen.TARGETS):
@@ -81,6 +89,17 @@ def stage(board_path: Path, product: Path, out: Path | None, sdk: Path | None,
     if updater_src is not None and layout != "factory-dual-ota":
         raise gen.ConfigError("--factory-updater requires wiring.p4.partition_layout = factory-dual-ota")
     check_factory_updater_policy(board, updater_src, release=release)
+    try:
+        tirtc_policy.check_tirtc_policy(
+            board,
+            resolved,
+            sdk,
+            tirtc_entry,
+            release=release,
+            emit_warning=not bool(os.environ.get("_XIAOTAI_TIRTC_WARNED")),
+        )
+    except ValueError as exc:
+        raise gen.ConfigError(str(exc)) from exc
     isolated = gen.standalone(board, board_path, product, gen.ROOT)
     if out and out.exists() and (not out.is_dir() or any(out.iterdir())):
         raise gen.ConfigError("--out must be a new or empty directory (avoid stale sdkconfig)")
@@ -137,7 +156,8 @@ def main():
     parser.add_argument("--board", type=Path, required=True)
     parser.add_argument("--product", type=Path, required=True)
     parser.add_argument("--out", type=Path, help="empty directory; default: a fresh temporary directory")
-    parser.add_argument("--tirtc-dir", type=Path)
+    parser.add_argument("--tirtc-dir", type=str, default=None,
+                        help="path to official TiRTC SDK directory; pass empty string to disable auto-detection")
     parser.add_argument("--factory-updater", type=Path,
                         help="optional C6 factory updater image for factory-dual-ota boards")
     parser.add_argument("--release", action="store_true",
@@ -149,8 +169,22 @@ def main():
     out = args.out.resolve() if args.out else None  # stage() makes the default one after every check.
     if out:
         print(f"Output: {out}", flush=True)
-    sdk_dir = args.tirtc_dir or os.environ.get("XIAOTAI_TIRTC_DIR")
-    sdk = Path(sdk_dir).resolve() if sdk_dir else None
+    try:
+        board_data = gen.read_json(args.board)
+        target_name = board_data.get("target") if isinstance(board_data, dict) else None
+        profile_dir = IDF / PROFILES[target_name] if target_name in PROFILES else None
+        sdk, tirtc_entry, tirtc_source = tirtc_policy.resolve_tirtc_dir(
+            gen.ROOT,
+            board_data if isinstance(board_data, dict) else {},
+            cli_tirtc_dir=args.tirtc_dir,
+            env=os.environ,
+            profile_dir=profile_dir,
+        )
+    except (gen.ConfigError, ValueError, OSError) as exc:
+        parser.error(str(exc))
+    if sdk is not None:
+        entry_id = tirtc_entry["id"] if tirtc_entry else "custom"
+        print(f"TiRTC: {tirtc_source} ({entry_id}) -> {sdk}", flush=True)
     updater = args.factory_updater.resolve() if args.factory_updater else None
     release = args.release or os.environ.get("XIAOTAI_BUILD_PROFILE") == "release"
     try:

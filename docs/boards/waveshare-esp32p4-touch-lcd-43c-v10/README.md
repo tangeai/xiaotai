@@ -62,9 +62,10 @@ Linux 用 `sha256sum "实际BIN路径"`，macOS 用 `shasum -a 256 "实际BIN路
 ### 从源码编译后烧录
 
 按[源码获取说明](../../../README.md#从源码编译)准备仓库，并安装本板要求的 ESP-IDF。
-在仓库根目录执行：
+在仓库根目录先拉取官方 TiRTC 预编译库（写入本地被忽略的 `tirtc-sdk/esp32p4-idf6.1`，构建时自动探测并启用 `CONFIG_FREERTOS_HZ=1000`；如需指定其他目录可追加 `--tirtc-dir <路径>`），再执行构建与烧录：
 
 ```bash
+python3 tools/tirtc_sources.py fetch esp32p4-idf6.1
 . tools/activate_esp_idf.sh
 python3 tools/build.py --board waveshare-esp32p4-touch-lcd-43c-v10 --out <构建输出目录>
 idf.py -C <构建输出目录>/project -B <构建输出目录>/build -p <串口> flash monitor
@@ -236,6 +237,7 @@ xiaotai/
 
 ```bash
 bash tools/setup_esp_idf.sh esp32p4
+python3 tools/tirtc_sources.py fetch esp32p4-idf6.1
 . tools/activate_esp_idf.sh
 python3 tools/build.py --board waveshare-esp32p4-touch-lcd-43c-v10 --out <构建输出目录>
 ```

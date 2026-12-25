@@ -2,9 +2,10 @@
 /* ESP-IDF: xiaotai/drivers/camera_csi.h on esp_video (the MIPI CSI V4L2
  * device). Taken over from the 2.x CSI camera part, smaller: user-pointer
  * frame buffers in external RAM aligned to its cache line, one loan at a time,
- * the newest frame delivered and older ready ones handed back. The stream is
- * started from the caller's core: on this board no other user (a MIPI DSI
- * panel) holds the DW-GDMA interrupt group, which the 2.x part had to chase. */
+ * the newest frame delivered and older ready ones handed back. VIDIOC_STREAMON
+ * is pinned to Core 0 so esp_cam_new_csi_ctlr() binds its DW-GDMA channel to
+ * ESP-IDF's private shared "dw_gdma0" interrupt group on the same core as
+ * MIPI-DSI panels (e.g. ST7701), even when the caller task runs unpinned. */
 #include "xiaotai/drivers/camera_csi.h"
 
 #include <errno.h>
@@ -26,9 +27,12 @@
 #include "linux/videodev2.h"
 #include "../../esp-idf/i2c_bus_esp.h"
 #include "xiaotai/port/mem.h"
+#include "xiaotai/port/os.h"
 
 #define MAX_BUFFERS 4U
 #define SCCB_TIMEOUT_MS 20
+#define STREAMON_HELPER_STACK_BYTES 6144U
+#define STREAMON_HELPER_PRIORITY 5U
 
 typedef struct {
     xiaotai_camera_t part;
@@ -175,6 +179,58 @@ static xiaotai_err_t queue(csi_t *c, unsigned index)
     return ioctl(c->fd, VIDIOC_QBUF, &buf) == 0 ? XIAOTAI_OK : ioctl_error(c);
 }
 
+typedef struct {
+    csi_t *csi;
+    xiaotai_signal_t done;
+    xiaotai_err_t lock_err;
+    int rc;
+    int err;
+} csi_streamon_ctx_t;
+
+static void csi_streamon_worker(void *arg)
+{
+    csi_streamon_ctx_t *ctx = (csi_streamon_ctx_t *)arg;
+    ctx->lock_err = xiaotai_i2c_bus_esp_lock(ctx->csi->config.sccb);
+    if (ctx->lock_err == XIAOTAI_OK) {
+        int type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
+        ctx->rc = ioctl(ctx->csi->fd, VIDIOC_STREAMON, &type);
+        ctx->err = ctx->rc == 0 ? 0 : errno;
+        xiaotai_i2c_bus_esp_unlock(ctx->csi->config.sccb);
+    }
+    xiaotai_signal_give(&ctx->done);
+    xiaotai_task_exit();
+}
+
+static xiaotai_err_t streamon_on_core0(csi_t *c)
+{
+    csi_streamon_ctx_t ctx = {.csi = c, .lock_err = XIAOTAI_FAIL, .rc = -1, .err = 0};
+    xiaotai_err_t err = xiaotai_signal_init(&ctx.done);
+    if (err != XIAOTAI_OK) return err;
+    xiaotai_task_t worker = {0};
+    const xiaotai_task_config_t cfg = {
+        .name = "csi_streamon",
+        .entry = csi_streamon_worker,
+        .arg = &ctx,
+        .stack_bytes = STREAMON_HELPER_STACK_BYTES,
+        .stack = XIAOTAI_MEM_INTERNAL,
+        .priority = STREAMON_HELPER_PRIORITY,
+        .core = 0,
+    };
+    err = xiaotai_task_create(&cfg, &worker);
+    if (err != XIAOTAI_OK) {
+        xiaotai_signal_deinit(&ctx.done);
+        return err;
+    }
+    (void)xiaotai_signal_take(&ctx.done, XIAOTAI_WAIT_FOREVER);
+    xiaotai_signal_deinit(&ctx.done);
+    if (ctx.lock_err != XIAOTAI_OK) return XIAOTAI_ERR_TIMEOUT;
+    if (ctx.rc != 0) {
+        c->last_errno = ctx.err;
+        return v4l_error(ctx.err);
+    }
+    return XIAOTAI_OK;
+}
+
 static xiaotai_err_t open_stream(csi_t *c)
 {
     c->fd = open(ESP_VIDEO_MIPI_CSI_DEVICE_NAME, O_RDONLY);
@@ -242,12 +298,7 @@ static xiaotai_err_t open_stream(csi_t *c)
         if (err != XIAOTAI_OK) return err;
     }
     c->buffers = request.count;
-    int type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
-    if (xiaotai_i2c_bus_esp_lock(c->config.sccb) != XIAOTAI_OK) return XIAOTAI_ERR_TIMEOUT;
-    const int streamon_rc = ioctl(c->fd, VIDIOC_STREAMON, &type);
-    xiaotai_i2c_bus_esp_unlock(c->config.sccb);
-    if (streamon_rc != 0) return ioctl_error(c);
-    return XIAOTAI_OK;
+    return streamon_on_core0(c);
 }
 
 static xiaotai_err_t csi_open(void *self, const xiaotai_camera_mode_t *mode)

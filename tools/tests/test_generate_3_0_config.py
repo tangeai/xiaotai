@@ -1106,6 +1106,12 @@ class WiringTests(unittest.TestCase):
         root = self.path.parent
         (root / "tools").mkdir()
         (root / "tools/idf.py").touch()
+        for sdk_dir in (root, root / "tools"):
+            (sdk_dir / "lib").mkdir(parents=True, exist_ok=True)
+            (sdk_dir / "include/tirtc").mkdir(parents=True, exist_ok=True)
+            (sdk_dir / "lib/libTiRTC.a").write_bytes(b"!<arch>\n")
+            (sdk_dir / "include/tirtc/tiRTC.h").write_text("/* stub */\n", encoding="ascii")
+            (sdk_dir / "include/tirtc/basedef.h").write_text("/* stub */\n", encoding="ascii")
         env = {"IDF_PATH": str(root), "XIAOTAI_TIRTC_DIR": str(root)}
         for name, extra, selected in (("env", [], root), ("cli", ["--tirtc-dir", str(root / "tools")], root / "tools")):
             argv = ["build_3_0.py", "--board", str(P4_BOARD), "--product", str(P4_PRODUCT),
@@ -2548,10 +2554,16 @@ int main(void) {{
             stage(manifest, P4_PRODUCT, rel_out, None, release=True)
         self.assertFalse(rel_out.exists(), "发布模式被拒不得创建输出目录")
 
-        # Release mode with --factory-updater succeeds.
+        # Release mode with --factory-updater and valid TiRTC SDK succeeds.
         updater = self.work / "rel_c6_updater.img"
         updater.write_bytes(b"UPDATER" * 16)
-        _, rel_project = stage(manifest, P4_PRODUCT, self.work / "rel_43c_ok", None,
+        rel_tirtc = self.work / "rel_tirtc"
+        (rel_tirtc / "lib").mkdir(parents=True)
+        (rel_tirtc / "include/tirtc").mkdir(parents=True)
+        (rel_tirtc / "lib/libTiRTC.a").write_bytes(b"!<arch>\n")
+        (rel_tirtc / "include/tirtc/tiRTC.h").write_text("/* stub */\n", encoding="ascii")
+        (rel_tirtc / "include/tirtc/basedef.h").write_text("/* stub */\n", encoding="ascii")
+        _, rel_project = stage(manifest, P4_PRODUCT, self.work / "rel_43c_ok", rel_tirtc,
                                factory_updater=updater, release=True)
         self.assertEqual((rel_project / "factory/c6-updater.img").read_bytes(), updater.read_bytes())
 
