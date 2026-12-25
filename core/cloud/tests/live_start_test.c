@@ -200,17 +200,41 @@ static void prod_http_responder(void *ctx, const xiaotai_http_host_request_t *q,
     r->status = 200;
 }
 
+static atomic_bool g_has_external_ram;
+static atomic_uint g_live_online_ext_creates;
+static atomic_uint g_live_online_noext_creates;
+static atomic_uint g_live_bind_ext_creates;
+static atomic_uint g_live_bind_noext_creates;
+
+bool __real_xiaotai_mem_has_external(void);
+bool __wrap_xiaotai_mem_has_external(void)
+{
+    return atomic_load(&g_has_external_ram);
+}
+
 xiaotai_err_t __real_xiaotai_task_create(const xiaotai_task_config_t *cfg, xiaotai_task_t *task);
 xiaotai_err_t __wrap_xiaotai_task_create(const xiaotai_task_config_t *cfg, xiaotai_task_t *task)
 {
     if (cfg && cfg->name) {
         if (strcmp(cfg->name, "live_online") == 0) {
             assert(cfg->stack == XIAOTAI_MEM_BULK);
-            assert(cfg->stack_bytes >= 16384U);
+            if (atomic_load(&g_has_external_ram)) {
+                assert(cfg->stack_bytes >= 16384U);
+                atomic_fetch_add(&g_live_online_ext_creates, 1U);
+            } else {
+                assert(cfg->stack_bytes == 8192U);
+                atomic_fetch_add(&g_live_online_noext_creates, 1U);
+            }
             atomic_fetch_add(&g_live_online_task_creates, 1U);
         } else if (strcmp(cfg->name, "live_bind") == 0) {
             assert(cfg->stack == XIAOTAI_MEM_BULK);
-            assert(cfg->stack_bytes >= 16384U);
+            if (atomic_load(&g_has_external_ram)) {
+                assert(cfg->stack_bytes >= 16384U);
+                atomic_fetch_add(&g_live_bind_ext_creates, 1U);
+            } else {
+                assert(cfg->stack_bytes == 8192U);
+                atomic_fetch_add(&g_live_bind_noext_creates, 1U);
+            }
             atomic_fetch_add(&g_live_bind_task_creates, 1U);
         }
     }
@@ -2369,8 +2393,11 @@ int main(int argc, char **argv)
     test_exact_order_and_boot_once();
     test_step_failure_aborts_without_advancing();
     test_real_framework_mount_and_cleanup_on_failure();
+    atomic_store(&g_has_external_ram, false);
     test_production_online_binding_and_presence_chain();
+    atomic_store(&g_has_external_ram, true);
     test_production_online_binding_optin_local_confirm();
+    atomic_store(&g_has_external_ram, false);
     test_p0_1_online_window_first_packet_not_dropped();
     test_p0_2_online_stop_busy_retry_and_recovery();
     test_p0_3_not_sent_receipt_unblocks_production_online();
@@ -2387,7 +2414,11 @@ int main(int argc, char **argv)
     test_b2_2_memo6_factory_reset_online_stop_and_queue_exhaust();
     test_b2_2_c2_p1_3_fallback_restart_returns_exits_worker();
     assert(atomic_load(&g_live_online_task_creates) > 0U);
+    assert(atomic_load(&g_live_online_noext_creates) > 0U);
+    assert(atomic_load(&g_live_online_ext_creates) > 0U);
     assert(atomic_load(&g_live_bind_task_creates) > 0U);
+    assert(atomic_load(&g_live_bind_noext_creates) > 0U);
+    assert(atomic_load(&g_live_bind_ext_creates) > 0U);
     printf("cloud_live_start: PASS\n");
     return 0;
 }

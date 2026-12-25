@@ -64,7 +64,8 @@
 #define LIVE_START_RETRY_MS 2000U
 #define LIVE_START_CONTACTS_RETRY_BASE_MS 2000U
 #define LIVE_START_CONTACTS_RETRY_MAX_MS 60000U
-#define LIVE_START_WORKER_STACK_BYTES 16384U
+#define LIVE_START_WORKER_STACK_BYTES 8192U
+#define LIVE_START_WORKER_STACK_BYTES_EXTERNAL 16384U
 #define LIVE_START_WORKER_PRIORITY 4U
 #define LIVE_START_CONTACTS_CAP 64U
 #define LIVE_START_URL_MAX 256U
@@ -1551,7 +1552,8 @@ static void live_module_start(void)
         .name = "live_online",
         .entry = live_online_worker,
         .arg = s_cloud_session,
-        .stack_bytes = LIVE_START_WORKER_STACK_BYTES,
+        .stack_bytes = xiaotai_mem_has_external() ? LIVE_START_WORKER_STACK_BYTES_EXTERNAL
+                                                  : LIVE_START_WORKER_STACK_BYTES,
         .stack = XIAOTAI_MEM_BULK,
         .priority = LIVE_START_WORKER_PRIORITY,
         .core = XIAOTAI_CORE_ANY,

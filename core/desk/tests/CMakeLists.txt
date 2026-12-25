@@ -23,6 +23,6 @@ endif()
 xiaotai_host_test(desk_live_business SOURCES live_business_test.c view_devices.c
     ../../media/tests/camera_fixture.c LINK xiaotai_desk xiaotai_hal INCLUDE ../src)
 if(TEST desk_live_business)
-    target_link_options(desk_live_business PRIVATE LINKER:--wrap=xiaotai_board_selected LINKER:--wrap=xiaotai_lease_request LINKER:--wrap=xiaotai_lease_confirm_return LINKER:--wrap=xiaotai_run LINKER:--wrap=xiaotai_task_create)
+    target_link_options(desk_live_business PRIVATE LINKER:--wrap=xiaotai_board_selected LINKER:--wrap=xiaotai_lease_request LINKER:--wrap=xiaotai_lease_confirm_return LINKER:--wrap=xiaotai_run LINKER:--wrap=xiaotai_task_create LINKER:--wrap=xiaotai_mem_has_external)
     set_tests_properties(desk_live_business PROPERTIES TIMEOUT 30)
 endif()
