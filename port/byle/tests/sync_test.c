@@ -2,6 +2,7 @@
 /* Deterministic two-task scheduler. Inject another task or ISR exactly at
  * pend, including the window after registration but before sleeping. */
 #include "mock_sync.h"
+#include "clock_internal.h"
 #include "xiaotai/port/os.h"
 
 #include <assert.h>
@@ -20,14 +21,28 @@ static unsigned queue_posts;
 static int fail_create;
 static bool fail_owner_pend;
 static void (*on_wait)(void);
+static void (*after_unlock)(void);
 
 void spin_lock_init(unsigned *lock) { *lock = 0; }
 void spin_lock(unsigned *lock) { assert(!*lock); *lock = 1; ++spin_depth; }
-void spin_unlock(unsigned *lock) { assert(*lock && spin_depth); *lock = 0; --spin_depth; }
+void spin_unlock(unsigned *lock)
+{
+    assert(*lock && spin_depth);
+    *lock = 0;
+    if (!--spin_depth && after_unlock) {
+        void (*action)(void) = after_unlock;
+        after_unlock = NULL;
+        void *saved = OSTCBCur[1];
+        OSTCBCur[1] = &b;
+        action();
+        OSTCBCur[1] = saved;
+    }
+}
 void uCOS_ENTER_CRITICAL(void) { assert(!kernel); kernel = true; }
 void uCOS_EXIT_CRITICAL(void) { assert(kernel); kernel = false; }
 int is_cpu_int_nesting(void) { return isr; }
-uint32_t mock_count(void) { return 0; }
+static uint32_t timer_count;
+uint32_t mock_count(void) { return timer_count; }
 void OS_SchedRoundRobin(void *task) { (void)task; abort(); }
 int OS_Sched(void) { abort(); }
 void os_time_dly(int ticks) { (void)ticks; abort(); }
@@ -407,11 +422,86 @@ static void check_events(void)
     xiaotai_events_deinit(&events);
 }
 
+/* Link the real clock gate against the BR28 clock, mutex and events.
+ * A trusted external update must never start a network service. */
+void clock_service_poll(void) { assert(!spin_depth && !isr); }
+uint32_t clock_service_budget(size_t servers) { (void)servers; abort(); }
+bool clock_service_start(const clock_servers_t *servers, bool release)
+{
+    (void)servers; (void)release; abort();
+}
+void clock_service_wait_timed_out(void) { abort(); }
+bool clock_parallel_probe(const clock_servers_t *servers, int64_t *ms, uint32_t *invalid)
+{
+    (void)servers; (void)ms; (void)invalid; abort();
+}
+
+static void correct_clock(void)
+{
+    assert(xiaotai_clock_set_unix_ms(XIAOTAI_CLOCK_VALID_AFTER_S * 1000 + 1) == XIAOTAI_OK);
+}
+
+static void check_wall_clock(void)
+{
+    const char *servers[] = {"time.invalid"};
+    const xiaotai_clock_config_t cfg = {
+        .servers = servers, .server_count = 1, .trust_kept_time = true,
+    };
+    const int64_t cutoff = XIAOTAI_CLOCK_VALID_AFTER_S * 1000;
+    const int64_t epoch = cutoff + 12345;
+    assert(xiaotai_clock_unix_ms() == 0);
+    assert(xiaotai_clock_set_unix_ms(epoch) == XIAOTAI_ERR_INVALID_STATE);
+    assert(xiaotai_clock_init(&cfg) == XIAOTAI_OK);
+    assert(!xiaotai_clock_synced());
+    assert(xiaotai_clock_set_unix_ms(cutoff) == XIAOTAI_ERR_INVALID_ARG);
+    assert(!xiaotai_clock_synced() && xiaotai_clock_unix_ms() == 0);
+
+    /* Start 501 us before a tick. Crossing a millisecond boundary on the
+     * uptime clock is not a full elapsed millisecond since the update. */
+    timer_count = 9499;
+    const int64_t start = xiaotai_time_us();
+    assert(xiaotai_clock_set_unix_ms(epoch) == XIAOTAI_OK);
+    assert(xiaotai_clock_synced() && xiaotai_clock_sync(0) == XIAOTAI_OK);
+    assert(xiaotai_clock_unix_ms() == epoch);
+    ++mock_jiffies;
+    timer_count = 498;
+    assert(xiaotai_clock_unix_ms() == epoch);
+    timer_count = 499;
+    assert(xiaotai_clock_unix_ms() == epoch + 1);
+
+    /* Task B corrects the clock backwards just after A's snapshot. A must
+     * still return the old sample. The next read sees the new anchor. */
+    after_unlock = correct_clock;
+    assert(xiaotai_clock_unix_ms() == epoch + 1);
+    assert(!after_unlock);
+    assert(xiaotai_clock_unix_ms() == cutoff + 1 && xiaotai_time_us() == start + 1000);
+    xiaotai_clock_stats_t stats;
+    xiaotai_clock_stats(&stats);
+    assert(stats.syncs == 2 && stats.last_step_ms == -12345 && !stats.starts);
+    assert(stats.last_sync_uptime_us == start + 1000);
+    assert(!clock_wall_set(INT64_MIN) && xiaotai_clock_unix_ms() == cutoff + 1);
+
+    /* Sample within the half-range used by the tick extender. */
+    for (int i = 1; i <= 3; ++i) {
+        mock_jiffies += UINT32_C(0x60000000);
+        assert(xiaotai_clock_unix_ms() == cutoff + 1 + i * INT64_C(0x60000000) * 10);
+    }
+    assert(xiaotai_clock_set_unix_ms(INT64_MAX - 1) == XIAOTAI_OK);
+    ++mock_jiffies;
+    assert(xiaotai_clock_unix_ms() == INT64_MAX);
+    assert(xiaotai_clock_set_unix_ms(epoch) == XIAOTAI_OK);
+    assert(xiaotai_clock_unix_ms() == epoch);
+    xiaotai_clock_stats(&stats);
+    assert(stats.last_step_ms == INT32_MIN);
+    clock_fixture_reset();
+}
+
 int main(void)
 {
     check_sync();
     check_queue();
     check_events();
+    check_wall_clock();
     assert(!objects && !allocations && !spin_depth && !kernel && !on_wait);
-    puts("BR28 synchronization, queue transfers and event snapshots passed");
+    puts("BR28 synchronization, queue transfers, event snapshots and wall clock passed");
 }
