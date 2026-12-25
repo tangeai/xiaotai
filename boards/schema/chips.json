@@ -40,7 +40,7 @@
       "adc": [0, 1, 2, 3, 4, 5],
       "strapping": [2, 8, 9],
       "documented_straps": {
-        "xmini-c3-v3-v3": {"/wiring/devices/buttons/pin": 9, "/wiring/buses/i2s/mclk_pin": 8}
+        "xmini-c3-v3": {"/wiring/devices/buttons/pin": 9, "/wiring/buses/i2s/mclk_pin": 8}
       },
       "flash": [12, 13, 14, 15, 16, 17],
       "psram": [],

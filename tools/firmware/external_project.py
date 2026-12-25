@@ -13,7 +13,7 @@ import generate_3_0_config as gen
 from . import product_build
 
 ROOT = gen.ROOT
-REFERENCE = ROOT / "boards/xmini/c3-v3-v3/board.json"
+REFERENCE = ROOT / "boards/xmini/c3-v3/board.json"
 
 
 def scaffold(template):

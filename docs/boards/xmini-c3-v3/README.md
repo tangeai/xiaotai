@@ -2,7 +2,7 @@
 
 [返回开发板目录](../README.md)
 
-板卡 ID：`xmini-c3-v3-v3`。这是 Xmini-C3 V3 接线的 3.0 基础版清单，也是 3.0 的第一块 T1 板（极简小内存：ESP32-C3、没有 PSRAM、128×64 单色屏、一个按键）。**还没有发布固件，也还没有上板。**
+板卡 ID：`xmini-c3-v3`。这是 Xmini-C3 V3 接线的 3.0 基础版清单，也是 3.0 的第一块 T1 板（极简小内存：ESP32-C3、没有 PSRAM、128×64 单色屏、一个按键）。**还没有发布固件，也还没有上板。**
 
 ## 烧录
 
@@ -54,7 +54,7 @@ ESP-IDF 6.1（RISC-V 工具链 esp-15.2.0_20251204）。依赖组件由 `main/id
 
 ## 原理图与硬件资料
 
-硬件事实见 [`boards/xmini/c3-v3-v3/board.json`](../../../boards/xmini/c3-v3-v3/board.json) 与[板级说明](../../../boards/xmini/c3-v3-v3/README.md)；接线沿用 2.x 板包的 V3 接线。
+硬件事实见 [`boards/xmini/c3-v3/board.json`](../../../boards/xmini/c3-v3/board.json) 与[板级说明](../../../boards/xmini/c3-v3/README.md)；接线沿用 2.x 板包的 V3 接线。
 
 ## 开发
 
