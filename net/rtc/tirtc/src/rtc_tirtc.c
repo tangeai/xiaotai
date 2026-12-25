@@ -11,6 +11,10 @@
 
 extern size_t TiRtcGetSendBufferUsed(tirtc_conn_t conn);
 
+#ifndef XIAOTAI_RTC_EXTENDED_SDK
+#define XIAOTAI_RTC_EXTENDED_SDK 0
+#endif
+
 /* Enables TiRTC's audio jitter buffer. Not every package has it (2.6.3 does
  * not). A build may pin XIAOTAI_TIRTC_HAS_JITTER to 0 (omit any declaration
  * or symbol reference) or 1 (strong reference); otherwise ELF GCC/Clang falls
@@ -38,7 +42,7 @@ _Static_assert((XIAOTAI_RTC_TIRTC_COMMAND_QUEUE & (XIAOTAI_RTC_TIRTC_COMMAND_QUE
  * with the other callback state. Standard SDK builds reserve no extra slots. */
 enum {
     VIDEO_SLOTS = XIAOTAI_RTC_TIRTC_VIDEO_SLOTS_MAX,
-#ifdef XIAOTAI_RTC_EXTENDED_SDK
+#if XIAOTAI_RTC_EXTENDED_SDK
     AUDIO_SLOTS = XIAOTAI_RTC_TIRTC_QUEUE,
 #else
     AUDIO_SLOTS = 0,
@@ -86,7 +90,7 @@ typedef struct {
     uintptr_t conn;
     uint32_t word;
     uint16_t size;
-#ifdef XIAOTAI_RTC_EXTENDED_SDK
+#if XIAOTAI_RTC_EXTENDED_SDK
     unsigned events_before;
 #endif
 } command_cell_t;
@@ -114,7 +118,7 @@ static struct {
     xiaotai_critical_t lock;
     bool lock_ready;
     xiaotai_rtc_tirtc_config_t config;
-#ifdef XIAOTAI_RTC_EXTENDED_SDK
+#if XIAOTAI_RTC_EXTENDED_SDK
     xiaotai_rtc_caps_t terminal_caps;
 #endif
     xiaotai_rtc_upcalls_t upcalls;
@@ -122,6 +126,9 @@ static struct {
     bool polling;
     unsigned run; /* owner only: a STOPPED upcall may release and restart inline */
     bool inited, started, stopping;
+#if XIAOTAI_RTC_EXTENDED_SDK
+    bool service_ready; /* under lock, never read owner-only flags from the service task */
+#endif
     size_t send_buffer_limit;
     xiaotai_rtc_tirtc_jitter_t jitter;
     int jitter_detail;
@@ -321,7 +328,7 @@ static bool push_command(uintptr_t conn, uint32_t word, const void *data, uint32
         xiaotai_critical_exit(&s.lock);
         return false;
     }
-#ifdef XIAOTAI_RTC_EXTENDED_SDK
+#if XIAOTAI_RTC_EXTENDED_SDK
     /* Pin the packet boundary at reservation, before either queue can advance. */
     cell->events_before = s.head;
 #endif
@@ -466,7 +473,7 @@ static void on_disconnected(tirtc_conn_t hconn)
 static uint8_t *frame_bytes(unsigned index)
 {
     const xiaotai_rtc_tirtc_video_pool_t *pool = &s.config.video_pool;
-#ifdef XIAOTAI_RTC_EXTENDED_SDK
+#if XIAOTAI_RTC_EXTENDED_SDK
     if (index >= VIDEO_SLOTS) return s.command_bytes + COMMAND_BYTES + (index - VIDEO_SLOTS) * AUDIO_MAX;
 #endif
     return pool->storage + index * pool->frame_bytes;
@@ -494,7 +501,8 @@ static bool enqueue_frame(tirtc_conn_t hconn, xiaotai_rtc_media_t media, uint8_t
         .conn = (uintptr_t)hconn,
         .frame = {.media = media,
                   .stream = fi->stream_id,
-                  .key = TIRTC_IS_KEY_FRAME(fi->flags) != 0,
+                  /* Audio flags describe the sample format, including bit 0. */
+                  .key = media == XIAOTAI_RTC_MEDIA_VIDEO && TIRTC_IS_KEY_FRAME(fi->flags) != 0,
                   .timestamp_ms = fi->ts,
                   .codec = codec},
         .size = fi->length,
@@ -529,7 +537,7 @@ static void on_audio(tirtc_conn_t hconn, const TIRTCFRAMEINFO *fi, void *data)
 {
     if (!enter_callback(false)) return;
     uint8_t codec = XIAOTAI_RTC_AUDIO_PCMA_8K;
-#ifdef XIAOTAI_RTC_EXTENDED_SDK
+#if XIAOTAI_RTC_EXTENDED_SDK
     if (fi && s.config.opus_16k && fi->media == TIRTC_AUDIO_OPUS && fi->flags == TIRTC_AUDIOSAMPLE_16K16B1C)
         codec = XIAOTAI_RTC_AUDIO_OPUS_16K;
 #endif
@@ -735,7 +743,7 @@ static void deliver(const event_t *e)
     }
 }
 
-#ifdef XIAOTAI_RTC_EXTENDED_SDK
+#if XIAOTAI_RTC_EXTENDED_SDK
 /* One reservation order across both rings. Never call user code, copy
  * payloads or wait for a producer with the critical section held. */
 static unsigned poll_ordered(event_t *e)
@@ -773,7 +781,7 @@ unsigned xiaotai_rtc_tirtc_poll(void)
     unsigned n = 0;
     event_t e;
     for (;;) {
-#ifdef XIAOTAI_RTC_EXTENDED_SDK
+#if XIAOTAI_RTC_EXTENDED_SDK
         if (s.config.opus_16k) {
             n += poll_ordered(&e);
         } else
@@ -793,8 +801,11 @@ unsigned xiaotai_rtc_tirtc_poll(void)
         const unsigned cmd_head = s.command_head;
         xiaotai_critical_exit(&s.lock);
         if (!(gate & GATE_STOPPED)) {
-#ifdef XIAOTAI_RTC_EXTENDED_SDK
-            if (s.config.opus_16k && (s.tail != head || s.command_tail != cmd_head)) wake_owner();
+#if XIAOTAI_RTC_EXTENDED_SDK
+            /* A reserved but unpublished cell will wake us on publication.
+             * Re-arm here only when the consumer exhausted its budget. */
+            if (s.config.opus_16k && n == XIAOTAI_RTC_TIRTC_QUEUE + XIAOTAI_RTC_TIRTC_COMMAND_QUEUE &&
+                (s.tail != head || s.command_tail != cmd_head)) wake_owner();
 #endif
             break;
         }
@@ -824,7 +835,7 @@ unsigned xiaotai_rtc_tirtc_poll(void)
 static const xiaotai_rtc_caps_t *op_caps(void *self)
 {
     (void)self;
-#ifdef XIAOTAI_RTC_EXTENDED_SDK
+#if XIAOTAI_RTC_EXTENDED_SDK
     if (s.config.opus_16k) return &s.terminal_caps;
 #endif
     return &caps;
@@ -860,6 +871,21 @@ static int set_text(TIRTCOPTION option, const char *text)
     return TiRtcSetOption(option, text, (uint32_t)strlen(text));
 }
 
+/* The optional service task must not sample owner-only lifecycle flags.
+ * Only open admission after Start succeeds. A failed Stop reopens it. */
+static void service_admit(bool ready)
+{
+#if XIAOTAI_RTC_EXTENDED_SDK
+    if (s.config.opus_16k) {
+        xiaotai_critical_enter(&s.lock);
+        s.service_ready = ready;
+        xiaotai_critical_exit(&s.lock);
+    }
+#else
+    (void)ready;
+#endif
+}
+
 static xiaotai_err_t op_start(void *self, const xiaotai_rtc_start_t *options, const xiaotai_rtc_upcalls_t *upcalls,
                               int *detail)
 {
@@ -875,7 +901,7 @@ static xiaotai_err_t op_start(void *self, const xiaotai_rtc_start_t *options, co
         !options->device_secret[0] || options->links < 1 || options->links > XIAOTAI_RTC_LINKS_MAX)
         return XIAOTAI_ERR_INVALID_ARG;
     if (s.inited) return XIAOTAI_ERR_INVALID_STATE;
-#ifndef XIAOTAI_RTC_EXTENDED_SDK
+#if !XIAOTAI_RTC_EXTENDED_SDK
     if (s.config.opus_16k) return XIAOTAI_ERR_NOT_SUPPORTED;
 #endif
     xiaotai_critical_enter(&s.lock);
@@ -894,7 +920,7 @@ static xiaotai_err_t op_start(void *self, const xiaotai_rtc_start_t *options, co
     }
     size_t send_limit = TIRTC_DEFAULT_SEND_BUFFER_BYTES;
     uint32_t max_send = xiaotai_mem_has_external() ? TIRTC_EXTERNAL_SEND_BUFFER_BYTES : 0U;
-#ifdef XIAOTAI_RTC_EXTENDED_SDK
+#if XIAOTAI_RTC_EXTENDED_SDK
     /* A terminal with a video pool uses unified memory. Preserve its 1 MiB
      * limit and use that same value for the audio reservation below. */
     if (!max_send && s.config.opus_16k && p.slots) max_send = 1024U * 1024U;
@@ -943,6 +969,9 @@ static xiaotai_err_t op_start(void *self, const xiaotai_rtc_start_t *options, co
     }
     xiaotai_critical_enter(&s.lock);
     s.admission = GATE_OPEN;
+#if XIAOTAI_RTC_EXTENDED_SDK
+    s.service_ready = false;
+#endif
     xiaotai_critical_exit(&s.lock);
     s.inited = true;
     s.send_buffer_limit = send_limit;
@@ -963,6 +992,7 @@ static xiaotai_err_t op_start(void *self, const xiaotai_rtc_start_t *options, co
         *detail = code;
         return xiaotai_rtc_tirtc_err(code);
     }
+    service_admit(true);
     return XIAOTAI_OK;
 }
 
@@ -971,10 +1001,12 @@ static xiaotai_err_t op_stop(void *self, int *detail)
     (void)self;
     *detail = 0;
     if (!s.started || s.stopping || !(admission_get() & GATE_OPEN)) return XIAOTAI_ERR_INVALID_STATE;
+    service_admit(false);
     s.stopping = true;
     const int code = TiRtcStop();
     if (code < 0) {
         s.stopping = false;
+        service_admit(true);
         *detail = code;
         return xiaotai_rtc_tirtc_err(code);
     }
@@ -1115,9 +1147,13 @@ static xiaotai_err_t op_reject(void *self, const char *service, const char *toke
     (void)self;
     *detail = 0;
     if (!service || !*service || !token || !*token || !reason) return XIAOTAI_ERR_INVALID_ARG;
-#ifdef XIAOTAI_RTC_EXTENDED_SDK
-    if (s.config.opus_16k && !(admission_get() & GATE_OPEN))
-        return XIAOTAI_ERR_INVALID_STATE;
+#if XIAOTAI_RTC_EXTENDED_SDK
+    if (s.config.opus_16k) {
+        xiaotai_critical_enter(&s.lock);
+        const bool allowed = s.service_ready && (s.admission & GATE_OPEN);
+        xiaotai_critical_exit(&s.lock);
+        if (!allowed) return XIAOTAI_ERR_INVALID_STATE;
+    }
 #endif
     /* Device authentication is implicit. Never send the WHIP token to the service endpoint. */
     int code = TiRtcServiceRequest("/v1/wxvoip/reject", service, NULL, ignored_reply, NULL);
@@ -1155,7 +1191,7 @@ static xiaotai_err_t op_send(void *self, xiaotai_rtc_conn_t conn, const xiaotai_
         if (frame->codec == XIAOTAI_RTC_AUDIO_PCMA_8K) {
             fi.media = TIRTC_AUDIO_ALAW;
             fi.flags = TIRTC_AUDIOSAMPLE_8K16B1C;
-#ifdef XIAOTAI_RTC_EXTENDED_SDK
+#if XIAOTAI_RTC_EXTENDED_SDK
         } else if (frame->codec == XIAOTAI_RTC_AUDIO_OPUS_16K && s.config.opus_16k) {
             fi.media = TIRTC_AUDIO_OPUS;
             fi.flags = TIRTC_AUDIOSAMPLE_16K16B1C;
@@ -1246,7 +1282,7 @@ xiaotai_rtc_backend_t xiaotai_rtc_tirtc(const xiaotai_rtc_tirtc_config_t *config
     lock_ensure();
     if (!s.inited) {
         s.config = config ? *config : (xiaotai_rtc_tirtc_config_t){0};
-#ifdef XIAOTAI_RTC_EXTENDED_SDK
+#if XIAOTAI_RTC_EXTENDED_SDK
         s.terminal_caps = caps;
         s.terminal_caps.opus_16k_duplex = s.config.opus_16k;
 #endif

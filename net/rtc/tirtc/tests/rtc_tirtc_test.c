@@ -13,7 +13,11 @@
 #include <string.h>
 
 #include "fake_tirtc.h"
-#ifdef XIAOTAI_RTC_EXTENDED_SDK
+#ifndef XIAOTAI_RTC_EXTENDED_SDK
+#define XIAOTAI_RTC_EXTENDED_SDK 0
+#endif
+
+#if XIAOTAI_RTC_EXTENDED_SDK
 #include "xiaotai_mem_host.h"
 #endif
 #include "xiaotai/port/log.h"
@@ -158,7 +162,7 @@ static void opt_in_failures(void)
     const xiaotai_rtc_backend_t b = xiaotai_rtc_tirtc(&cfg);
     const xiaotai_rtc_upcalls_t up = {0};
     int detail = 0;
-#ifdef XIAOTAI_RTC_EXTENDED_SDK
+#if XIAOTAI_RTC_EXTENDED_SDK
     xiaotai_mem_host_fail_nth(1);
     CHECK(b.ops->start(b.self, &options, &up, &detail) == XIAOTAI_ERR_NO_MEM);
     CHECK(!xiaotai_mem_host_fail_pending() && fake_tirtc.uninits == 1);
@@ -1375,7 +1379,7 @@ static void concurrent_callbacks_and_stats(void)
     (void)xiaotai_rtc_tirtc(NULL);
 }
 
-#ifdef XIAOTAI_RTC_EXTENDED_SDK
+#if XIAOTAI_RTC_EXTENDED_SDK
 /* Bulk media is opt-in. Exercise actual callbacks and a JPEG over UINT16_MAX. */
 enum { BULK_SLOTS = 3 };
 static int received, closed, remote_changes, local_changes;
@@ -1386,9 +1390,11 @@ static void bulk_frame(void *ctx, xiaotai_rtc_conn_t conn, const xiaotai_rtc_fra
     CHECK(conn == 77);
     if (frame->media == XIAOTAI_RTC_MEDIA_VIDEO) {
         CHECK(frame->codec == XIAOTAI_RTC_VIDEO_MJPEG && size == 70001);
+        CHECK(frame->key == (received < BULK_SLOTS));
         CHECK(data[0] == 0xff && data[size - 1] == 0xd9);
     } else {
         CHECK(frame->media == XIAOTAI_RTC_MEDIA_AUDIO && frame->codec == XIAOTAI_RTC_AUDIO_OPUS_16K);
+        CHECK(!frame->key); /* Audio flags encode the sample format, not a key frame. */
         CHECK(size == 521 && data[520] == 0x73);
     }
     ++received;
@@ -1459,7 +1465,8 @@ static void full_duplex_media(void)
     CHECK(b.ops->subscribe_video(b.self, 77, 11, true, &detail) == XIAOTAI_OK);
     CHECK(b.ops->subscribe_video(b.self, 77, 11, false, &detail) == XIAOTAI_OK);
     CHECK(fake_tirtc.cbs->on_subscribe_video(CONN(77), 11) == 0);
-    TIRTCFRAMEINFO fi = {.stream_id = 11, .media = TIRTC_VIDEO_JPEG, .length = sizeof jpeg};
+    TIRTCFRAMEINFO fi = {.stream_id = 11, .media = TIRTC_VIDEO_JPEG, .length = sizeof jpeg,
+                         .flags = TIRTC_FRAME_FLAG_KEY_FRAME};
     xiaotai_rtc_tirtc_stats_t before, after;
     xiaotai_rtc_tirtc_stats(&before);
     for (int i = 0; i < 12; ++i) fake_tirtc.cbs->on_video(CONN(77), &fi, jpeg);
@@ -1501,7 +1508,12 @@ static void full_duplex_media(void)
     for (unsigned i = 0; i < BULK_SLOTS; ++i) fake_tirtc.cbs->on_video(CONN(77), &fi, jpeg);
     for (unsigned i = BULK_SLOTS; i < XIAOTAI_RTC_TIRTC_QUEUE; ++i)
         fake_tirtc.cbs->on_request_key_frame(CONN(77), 11);
+    fake_tirtc.stop_result = TIRTC_E_BUSY;
+    CHECK(b.ops->stop(b.self, &detail) == XIAOTAI_ERR_BUSY);
+    fake_tirtc.stop_result = fake_tirtc.service_result = 0;
+    CHECK(b.ops->reject_service(b.self, "{}", "private", 1, &detail) == XIAOTAI_OK);
     CHECK(b.ops->stop(b.self, &detail) == XIAOTAI_OK);
+    CHECK(b.ops->reject_service(b.self, "{}", "private", 1, &detail) == XIAOTAI_ERR_INVALID_STATE);
     fake_tirtc.cbs->on_event(TIRTC_EVENT_SYS_STOPPED, NULL, 0);
     CHECK(b.ops->poll(b.self) == XIAOTAI_RTC_TIRTC_QUEUE + 1U);
     CHECK(received == 2 * BULK_SLOTS + BURST);
@@ -1540,7 +1552,7 @@ int main(void)
 #ifdef TIRTC_TEST_WRAP
     stop_while_reserved();
 #endif
-#ifdef XIAOTAI_RTC_EXTENDED_SDK
+#if XIAOTAI_RTC_EXTENDED_SDK
     full_duplex_media();
 #endif
 #if defined(XIAOTAI_TIRTC_HAS_JITTER) && (XIAOTAI_TIRTC_HAS_JITTER == 0)
