@@ -1,0 +1,92 @@
+diff --git a/host/drivers/transport/sdio/sdio_drv.c b/host/drivers/transport/sdio/sdio_drv.c
+index 4b1d858..fa07c23 100644
+--- a/host/drivers/transport/sdio/sdio_drv.c
++++ b/host/drivers/transport/sdio/sdio_drv.c
+@@ -1710,11 +1710,13 @@ static esp_err_t transport_card_init(void *bus_handle, uint32_t timeout_ms)
+ static esp_err_t transport_gpio_reset(void *bus_handle, gpio_pin_t reset_pin)
+ {
+ 	g_h.funcs->_h_config_gpio(reset_pin.port, reset_pin.pin, H_GPIO_MODE_DEF_OUTPUT);
+-	g_h.funcs->_h_write_gpio(reset_pin.port, reset_pin.pin, H_RESET_VAL_ACTIVE);
+-	g_h.funcs->_h_msleep(10);
++	/* Align with esp_hosted 3.0.7 reset polarity: park INACTIVE, pulse ACTIVE, release INACTIVE.
++	 * With CONFIG_ESP_HOSTED_SDIO_RESET_ACTIVE_LOW=y this drives HIGH -> LOW -> HIGH (C6 EN=1). */
+ 	g_h.funcs->_h_write_gpio(reset_pin.port, reset_pin.pin, H_RESET_VAL_INACTIVE);
+ 	g_h.funcs->_h_msleep(10);
+ 	g_h.funcs->_h_write_gpio(reset_pin.port, reset_pin.pin, H_RESET_VAL_ACTIVE);
++	g_h.funcs->_h_msleep(10);
++	g_h.funcs->_h_write_gpio(reset_pin.port, reset_pin.pin, H_RESET_VAL_INACTIVE);
+ 	g_h.funcs->_h_msleep(H_HOST_SDIO_RESET_DELAY_MS);
+ 	return ESP_OK;
+ }
+diff --git a/host/drivers/transport/transport_drv.c b/host/drivers/transport/transport_drv.c
+index 37d2f66..b9f1760 100644
+--- a/host/drivers/transport/transport_drv.c
++++ b/host/drivers/transport/transport_drv.c
+@@ -851,8 +851,32 @@ static int transport_delayed_init(void)
+         continue;                                                       \
+     }
+ 
++static bool unversioned_c6;
++static bool init_fw_version_seen;
++static uint32_t init_fw_version;
++
++bool xt_unversioned_c6(void);
++bool xt_unversioned_c6(void)
++{
++	return __atomic_load_n(&unversioned_c6, __ATOMIC_ACQUIRE);
++}
++
++bool xt_c6_init_fw_version(uint32_t *version_out);
++bool xt_c6_init_fw_version(uint32_t *version_out)
++{
++	if (!__atomic_load_n(&init_fw_version_seen, __ATOMIC_ACQUIRE))
++		return false;
++	if (version_out)
++		*version_out = __atomic_load_n(&init_fw_version, __ATOMIC_ACQUIRE);
++	return true;
++}
++
+ static int process_init_event(uint8_t *evt_buf, uint16_t len)
+ {
++	bool seen_c6 = false, seen_version = false, seen_size = false;
++	__atomic_store_n(&unversioned_c6, false, __ATOMIC_RELEASE);
++	__atomic_store_n(&init_fw_version_seen, false, __ATOMIC_RELEASE);
++	__atomic_store_n(&init_fw_version, 0, __ATOMIC_RELEASE);
+ 	uint8_t len_left = len, tag_len;
+ 	uint8_t *pos;
+ 	uint8_t raw_tp_config = H_TEST_RAW_TP_DIR;
+@@ -918,6 +942,7 @@ static int process_init_event(uint8_t *evt_buf, uint16_t len)
+ 			CHECK_TLV_LEN(tag_len, LENGTH_1_BYTE, "ESP_PRIV_FIRMWARE_CHIP_ID");
+ 			ESP_LOGI(TAG, "EVENT: %2x", *pos);
+ 			chip_type = *(pos+2);
++			seen_c6 = (chip_type == ESP_PRIV_FIRMWARE_CHIP_ESP32C6);
+ 			verify_host_config_for_slave(chip_type);
+ 		} else if (*pos == ESP_PRIV_TEST_RAW_TP) {
+ 			CHECK_TLV_LEN(tag_len, LENGTH_1_BYTE, "ESP_PRIV_TEST_RAW_TP");
+@@ -940,6 +965,7 @@ static int process_init_event(uint8_t *evt_buf, uint16_t len)
+ 		} else if (*pos == ESP_PRIV_FIRMWARE_VERSION) {
+ 			CHECK_TLV_LEN(tag_len, LENGTH_4_BYTES, "ESP_PRIV_FIRMWARE_VERSION");
+ 			// fw_version sent as a little-endian uint32_t
++			seen_version = true;
+ 			slave_fw_version = tlv_uint8_to_uint32(pos + 2);
+ 			ESP_LOGD(TAG, "slave fw version: 0x%08" PRIx32, slave_fw_version);
+ 		} else if (*pos == ESP_PRIV_TRANS_SDIO_MODE) {
+@@ -958,6 +984,7 @@ static int process_init_event(uint8_t *evt_buf, uint16_t len)
+ 		} else if (*pos == ESP_PRIV_TRANSFER_SIZE) {
+ 			CHECK_TLV_LEN(tag_len, LENGTH_4_BYTES, "ESP_PRIV_TRANSFER_SIZE");
+ 			// transport_size sent as a little-endian uint32_t
++			seen_size = true;
+ 			transport_size = tlv_uint8_to_uint32(pos + 2);
+ 			ESP_LOGI(TAG, "got co-processor transport size: %" PRIu32, transport_size);
+ 		} else {
+@@ -1011,6 +1038,10 @@ static int process_init_event(uint8_t *evt_buf, uint16_t len)
+ 	ESP_ERROR_CHECK(bus_sdio_set_rx_buffer_size(slave_tx_queue_size, slave_sdio_mode));
+ #endif // H_TRANSPORT_IN_USE == H_TRANSPORT_SDIO
+ 
++	__atomic_store_n(&init_fw_version, slave_fw_version, __ATOMIC_RELEASE);
++	__atomic_store_n(&init_fw_version_seen, seen_version, __ATOMIC_RELEASE);
++	__atomic_store_n(&unversioned_c6, !len_left && seen_c6 && !seen_version && !seen_size,
++	                 __ATOMIC_RELEASE);
+ 	transport_driver_event_handler(TRANSPORT_TX_ACTIVE);
+ 
+ 	slave_config_t slave_config = {
