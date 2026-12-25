@@ -165,7 +165,7 @@ endif()")
 
     # 4. L5 HAL + portable cross-chip adapters + Beken pure-C11 adapters + generated board table
     _xt_prefix(_srcs "${repo_root}/hal"
-        src/hal.c src/video_encoder.c src/audio_aec.c src/live_display.c
+        src/hal.c src/video_encoder.c src/video_decoder.c src/audio_aec.c src/live_display.c
         adapters/button_gpio.c adapters/network_wifi.c
         beken/beken_sdk_ops.c beken/dual_eye_split.c
         "${gen_dir}/xiaotai_board_gen.c")

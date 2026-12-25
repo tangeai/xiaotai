@@ -3,6 +3,7 @@
  * pend, including the window after registration but before sleeping. */
 #include "mock_sync.h"
 #include "clock_internal.h"
+#include "timezone_internal.h"
 #include "xiaotai/port/os.h"
 
 #include <assert.h>
@@ -448,6 +449,46 @@ static void check_offset(int64_t utc_s, int32_t offset)
     assert(local.utc_offset_s == offset);
 }
 
+static void check_zone_transitions(void)
+{
+    const int64_t jan1 = 1767225600; /* 2026-01-01 00:00 UTC after a non-leap year */
+    const int64_t july1 = 1782864000;
+    assert(xiaotai_clock_local(jan1 * 1000, NULL) == XIAOTAI_ERR_INVALID_ARG);
+    check_offset(jan1, 28800); /* CST-8 from init */
+
+    /* Day 365 of 2025 and day 0 of 2026 overlap. Both rules switch
+     * at midnight UTC after accounting for the pre-transition offset. */
+    assert(xiaotai_clock_set_timezone("AAA0BBB-1,0/0,365/1") == XIAOTAI_OK);
+    check_offset(jan1 - 1, 3600);
+    check_offset(jan1, 3600);
+    check_offset(jan1 + 1, 3600);
+    check_offset(july1, 3600);
+    check_offset(1735603200, 0); /* day 365 of leap year 2024 is Dec 31 */
+    check_offset(1735689600, 3600);
+    assert(xiaotai_clock_set_timezone("AAA-1BBB0,0/1,365/0") == XIAOTAI_OK);
+    check_offset(jan1 - 1, 0);
+    check_offset(jan1, 0);
+    check_offset(jan1 + 1, 0);
+    check_offset(july1, 0);
+    /* With a -1 h DST offset, local midnight is 01:00 UTC. */
+    assert(xiaotai_clock_set_timezone("AAA0BBB1,0/1,365/0") == XIAOTAI_OK);
+    check_offset(jan1 + 3599, -3600);
+    check_offset(jan1 + 3600, -3600);
+    check_offset(jan1 + 3601, -3600);
+    assert(xiaotai_clock_set_timezone("AAA0BBB1,M3.5.0/2,M10.5.0/2") == XIAOTAI_OK);
+    check_offset(jan1, 0);
+    check_offset(july1, -3600);
+
+    /* Equal instants within a single rule year leave no DST interval. */
+    assert(xiaotai_clock_set_timezone("AAA0BBB-1,100/0,100/1") == XIAOTAI_OK);
+    check_offset(july1, 0);
+    assert(xiaotai_clock_set_timezone("CST-8") == XIAOTAI_OK);
+    assert(xiaotai_clock_set_timezone("AAA1BBB,M4.2.0,broken") == XIAOTAI_FAIL);
+    check_offset(jan1, 28800);
+    byle_zone_apply(); /* Single task: reapply the last successfully staged rule. */
+    check_offset(jan1, 28800);
+}
+
 static void check_timezone(void)
 {
     xiaotai_clock_fields_t local;
@@ -459,6 +500,7 @@ static void check_timezone(void)
     assert(getenv("TZ") && !strcmp(getenv("TZ"), "UTC0"));
     assert(xiaotai_clock_local(last, &local) == XIAOTAI_ERR_INVALID_ARG);
 
+    check_zone_transitions();
     char east[] = "EST5EDT,M3.2.0/2,M11.1.0/2";
     assert(xiaotai_clock_set_timezone(east) == XIAOTAI_OK);
     east[0] = 'X';

@@ -145,9 +145,11 @@ static uint32_t elapsed(int64_t start)
     return us > UINT32_MAX ? UINT32_MAX : us > 0 ? (uint32_t)us : 0;
 }
 
-/* Target 15-20 fps ceiling for live H.264 streams: smooths high-rate sensors
- * (e.g. 45 fps -> 15 fps) without dropping frames from <=20 fps cameras. */
+/* Target 15-20 fps ceiling for live H.264 streams (15 fps for VoIP): smooths
+ * high-rate sensors (e.g. 45 fps -> 15 fps) without dropping frames from
+ * cameras already running at or below the target rate. */
 #define MEDIA_H264_MIN_INTERVAL_US 50000LL
+#define MEDIA_H264_VOIP_MIN_INTERVAL_US 62000LL
 /* Throttle repeated keyframe requests while waiting for an asynchronous
  * camera IDR frame to take effect. */
 #define MEDIA_H264_KEYFRAME_RETRY_US 500000ULL
@@ -215,8 +217,10 @@ static void stream(media_session_t *s)
             }
         }
         const int64_t stamp_us = raw.captured_us > 0 ? raw.captured_us : xiaotai_time_us();
+        const int64_t h264_min_interval_us =
+            (s->profile == XIAOTAI_H264_VOIP) ? MEDIA_H264_VOIP_MIN_INTERVAL_US : MEDIA_H264_MIN_INTERVAL_US;
         const bool throttled = h264_throttle && has_last_h264_us && stamp_us > last_h264_us &&
-                               (stamp_us - last_h264_us) < MEDIA_H264_MIN_INTERVAL_US;
+                               (stamp_us - last_h264_us) < h264_min_interval_us;
         /* Consume requests only at encode admission, not on an empty poll or throttled frame. */
         media_lock();
         xiaotai_media_diagnostics_t *d = &s->diag;

@@ -373,6 +373,18 @@ static xiaotai_err_t start(void *self, const xiaotai_rtc_start_t *o, const xiaot
 }
 static atomic_bool pause_bind, frame_and_end;
 static atomic_uint bind_frames;
+static unsigned big_mjpeg_frames;
+static size_t big_mjpeg_last_size;
+static xiaotai_frame_result_t big_mjpeg_down(uint64_t gen, const xiaotai_media_frame_t *f)
+{
+    assert(gen == 53U && f && f->format == XIAOTAI_FRAME_MJPEG && f->key &&
+           f->size == 122880U && f->data[0] == 0xFFU && f->data[1] == 0xD8U &&
+           f->data[f->size - 2U] == 0xFFU && f->data[f->size - 1U] == 0xD9U);
+    big_mjpeg_last_size = f->size;
+    ++big_mjpeg_frames;
+    return XIAOTAI_FRAME_OK;
+}
+
 static void deliver_and_end(void)
 {
     frame_and_end = true;
@@ -1016,6 +1028,82 @@ static void signal_cases(Session *s, const CS(session_options) *opt, const CS(lo
         ++cursor;
     }
     assert(strstr(cursor, "\"screen_width\":65535,\"screen_height\":65535"));
+    /* PR #431 profiles.voip downlink layout fields: single-string codecs,
+     * down_video_rotation, hor_mirror/vert_mirror, video_res_mode, omission
+     * boundaries, and H.264-only (down_video_mt: "none") vs duplex H.264+MJPEG. */
+    CS(profile_fields) vp = {
+        .version = "3.0.0-dev",
+        .chip = "model",
+        .board = "board",
+        .screen_width = 640,
+        .screen_height = 480,
+        .stream = {2, 2, 2, 3, 0},
+        .call = {2, 2, 2, 4, 4},
+        .voip = {2, 2, 2, 3, 4},
+        .stream_layout = {.up_width = 1280, .up_height = 960, .camera_rotation_deg = 270,
+                          .has_video_layout = true, .has_mirror = true, .hor_mirror = false, .vert_mirror = false},
+        .call_layout = {.up_width = 1280, .up_height = 960, .camera_rotation_deg = 270,
+                        .has_video_layout = true, .has_mirror = true, .hor_mirror = false, .vert_mirror = false},
+        .voip_layout = {.up_width = 1280, .up_height = 960, .camera_rotation_deg = 180,
+                        .has_video_layout = true, .down_video_rotation_deg = 0,
+                        .has_down_video_rotation = true, .has_mirror = true,
+                        .hor_mirror = false, .vert_mirror = false,
+                        .video_res_mode = XIAOTAI_CLOUD_SERVICE_VIDEO_RES_MODE_FIT_SCREEN},
+    };
+    expected_profiles = "\"voip\":";
+    assert(!CS(profile)(s, &vp));
+    const char *voip_json = strstr(http_profile, "\"voip\":");
+    assert(voip_json != NULL);
+    assert(strstr(voip_json, "\"up_video_mt\":\"h264\"") != NULL);
+    assert(strstr(voip_json, "\"down_video_mt\":\"mjpeg\"") != NULL);
+    assert(strstr(voip_json, "\"screen_width\":640,\"screen_height\":480") != NULL);
+    assert(strstr(voip_json, "\"camera_rotation\":180,\"object_fit\":\"contain\"") != NULL);
+    assert(strstr(voip_json, "\"down_video_rotation\":0") != NULL);
+    assert(strstr(voip_json, "\"hor_mirror\":false,\"vert_mirror\":false") != NULL);
+    assert(strstr(voip_json, "\"video_res_mode\":\"fit_screen\"") != NULL);
+    /* Rotation normalization (90/180/270 preserved, arbitrary angle -> 0) and fill_screen / mirror=true. */
+    vp.voip_layout.down_video_rotation_deg = 90;
+    vp.voip_layout.hor_mirror = true;
+    vp.voip_layout.vert_mirror = true;
+    vp.voip_layout.video_res_mode = XIAOTAI_CLOUD_SERVICE_VIDEO_RES_MODE_FILL_SCREEN;
+    assert(!CS(profile)(s, &vp));
+    voip_json = strstr(http_profile, "\"voip\":");
+    assert(strstr(voip_json, "\"down_video_rotation\":90") != NULL);
+    assert(strstr(voip_json, "\"hor_mirror\":true,\"vert_mirror\":true") != NULL);
+    assert(strstr(voip_json, "\"video_res_mode\":\"fill_screen\"") != NULL);
+    vp.voip_layout.down_video_rotation_deg = 45;
+    assert(!CS(profile)(s, &vp));
+    voip_json = strstr(http_profile, "\"voip\":");
+    assert(strstr(voip_json, "\"down_video_rotation\":0") != NULL);
+    /* Invalid video_res_mode enum must return XIAOTAI_ERR_INVALID_ARG. */
+    vp.voip_layout.video_res_mode = (xiaotai_cloud_service_video_res_mode)99;
+    assert(CS(profile)(s, &vp) == XIAOTAI_ERR_INVALID_ARG);
+    vp.voip_layout.video_res_mode = XIAOTAI_CLOUD_SERVICE_VIDEO_RES_MODE_FIT_SCREEN;
+    /* Uplink H.264 without downlink decode capability -> up_video_mt="h264", down_video_mt="none",
+     * and downlink-only fields (down_video_rotation, video_res_mode) MUST be omitted even if set. */
+    CS(profile_fields) vp_sendonly = vp;
+    vp_sendonly.voip.down_video = XIAOTAI_CLOUD_SERVICE_CODEC_NONE;
+    assert(!CS(profile)(s, &vp_sendonly));
+    voip_json = strstr(http_profile, "\"voip\":");
+    assert(strstr(voip_json, "\"up_video_mt\":\"h264\"") != NULL);
+    assert(strstr(voip_json, "\"down_video_mt\":\"none\"") != NULL);
+    assert(!strstr(voip_json, "\"down_video_rotation\""));
+    assert(!strstr(voip_json, "\"video_res_mode\""));
+    assert(strstr(voip_json, "\"hor_mirror\":true,\"vert_mirror\":true") != NULL);
+    /* Audio-only voip: mirror, rotation and res_mode MUST all be omitted even when flags are set. */
+    CS(profile_fields) vp_audio = vp;
+    vp_audio.voip.up_video = XIAOTAI_CLOUD_SERVICE_CODEC_NONE;
+    vp_audio.voip.down_video = XIAOTAI_CLOUD_SERVICE_CODEC_NONE;
+    assert(!CS(profile)(s, &vp_audio));
+    voip_json = strstr(http_profile, "\"voip\":");
+    assert(strstr(voip_json, "\"up_video_mt\":\"none\"") != NULL);
+    assert(strstr(voip_json, "\"down_video_mt\":\"none\"") != NULL);
+    assert(!strstr(voip_json, "\"down_video_rotation\""));
+    assert(!strstr(voip_json, "\"video_res_mode\""));
+    assert(!strstr(voip_json, "\"hor_mirror\""));
+    assert(!strstr(voip_json, "\"vert_mirror\""));
+    assert(!strstr(voip_json, "\"aspect_ratio\""));
+    expected_profiles = "\"up_video_mt\":[\"h264\",\"mjpeg\"],\"down_video_mt\":[\"h264\",\"mjpeg\"]";
     FILE *warnings = tmpfile();
     int original = dup(STDERR_FILENO);
     assert(warnings && original >= 0 && dup2(fileno(warnings), STDERR_FILENO) >= 0);
@@ -2371,6 +2459,56 @@ void cloud_extension_test(const char *only)
     wait_count(&keys, keys_before + 2);
     assert(atomic_load(&last_key_gen) == 51U && atomic_load(&last_key_stream) == 11U);
     finish(s, 51);
+
+    /* Tiered downlink video_pool sizing by xiaotai_mem_has_external():
+     *   - internal-only (false): 2 x 65536 B
+     *   - external PSRAM (true): 2 x 131072 B, delivers 120 KiB MJPEG intact
+     *   - external PSRAM alloc failure fallback: drops back to 2 x 65536 B. */
+    extern atomic_bool mock_has_external;
+    extern atomic_bool mock_fail_large_pool_once;
+    atomic_store(&mock_has_external, false);
+    assert(!CS(ai_access)(s, &current));
+    assert(!CS(rtc_start)(s, RTC(DIAL), 52));
+    expect(52, RTC(READY));
+    assert(cfg.video_pool.storage != NULL && cfg.video_pool.slots == 2U && cfg.video_pool.frame_bytes == 65536U);
+    finish(s, 52);
+
+    atomic_store(&mock_has_external, true);
+    assert(!CS(ai_access)(s, &current));
+    assert(!CS(rtc_start)(s, RTC(DIAL), 53));
+    expect(53, RTC(READY));
+    assert(cfg.video_pool.storage != NULL && cfg.video_pool.slots == 2U && cfg.video_pool.frame_bytes == 131072U);
+    assert(!CS(rtc_connect)(s, 53, current.ref));
+    expect(53, RTC(CONNECTED));
+    static uint8_t big_mjpeg[122880U];
+    memset(big_mjpeg, 0x33, sizeof big_mjpeg);
+    big_mjpeg[0] = 0xFFU;
+    big_mjpeg[1] = 0xD8U;
+    big_mjpeg[sizeof big_mjpeg - 2U] = 0xFFU;
+    big_mjpeg[sizeof big_mjpeg - 1U] = 0xD9U;
+    xiaotai_cloud_media_bridge_options pool_opt = {
+        .audio_stream = 0U, .video_stream = 1U, .downlink = big_mjpeg_down};
+    xiaotai_frame_sink_t pool_sink = NULL;
+    big_mjpeg_frames = 0U;
+    big_mjpeg_last_size = 0U;
+    assert(xiaotai_cloud_media_bridge_bind(s, 53, &pool_opt, &pool_sink) == XIAOTAI_OK && pool_sink != NULL);
+    const xiaotai_rtc_frame_t big_wire = {.media = XIAOTAI_RTC_MEDIA_VIDEO,
+                                          .stream = pool_opt.video_stream,
+                                          .key = true,
+                                          .timestamp_ms = 456,
+                                          .codec = XIAOTAI_RTC_VIDEO_MJPEG};
+    up.on_frame(up.ctx, 7, &big_wire, big_mjpeg, sizeof big_mjpeg);
+    assert(big_mjpeg_frames == 1U && big_mjpeg_last_size == sizeof big_mjpeg);
+    finish(s, 53);
+
+    assert(!CS(ai_access)(s, &current));
+    atomic_store(&mock_fail_large_pool_once, true);
+    assert(!CS(rtc_start)(s, RTC(DIAL), 54));
+    expect(54, RTC(READY));
+    assert(!atomic_load(&mock_fail_large_pool_once));
+    assert(cfg.video_pool.storage != NULL && cfg.video_pool.slots == 2U && cfg.video_pool.frame_bytes == 65536U);
+    finish(s, 54);
+    atomic_store(&mock_has_external, false);
     expected_id = NULL;
 
     /* v3 Contract Extension: Multi-WeChat opaque routing (0 wx_* leak),

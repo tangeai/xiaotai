@@ -2,10 +2,14 @@
 /* BR28 libc supplies gmtime_r but no TZ environment. Only the BR28 build
  * of clock_gate.c redirects its three calls here. The gate serializes
  * staging, publishing and conversion under its existing state lock. */
+#ifndef _POSIX_C_SOURCE
+#define _POSIX_C_SOURCE 200809L
+#endif
+#include "timezone_internal.h"
+
 #include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
-#include <time.h>
 
 typedef struct {
     int month; /* M1..12, 0 for zero-based day, -1 for J (skip Feb 29) */
@@ -99,14 +103,19 @@ static bool change(const char **p, change_t *c)
 
 int byle_zone_setenv(const char *key, const char *p, int overwrite)
 {
-    if (strcmp(key, "TZ") || !overwrite || !name(&p) || !offset(&p, &pending.standard))
+    /* A failed setenv must leave the last valid rule available to tzset. */
+    zone_t next = {.has_dst = false};
+    if (strcmp(key, "TZ") || !overwrite || !name(&p) || !offset(&p, &next.standard))
         return -1;
-    pending.has_dst = *p != '\0';
-    if (!pending.has_dst) return 0;
-    if (!name(&p)) return -1;
-    pending.daylight = pending.standard + 3600;
-    if (*p != ',' && !offset(&p, &pending.daylight)) return -1;
-    return change(&p, &pending.start) && change(&p, &pending.end) && !*p ? 0 : -1;
+    if (*p) {
+        if (!name(&p)) return -1;
+        next.has_dst = true;
+        next.daylight = next.standard + 3600;
+        if (*p != ',' && !offset(&p, &next.daylight)) return -1;
+        if (!change(&p, &next.start) || !change(&p, &next.end) || *p) return -1;
+    }
+    pending = next;
+    return 0;
 }
 
 void byle_zone_apply(void)
@@ -143,7 +152,9 @@ static bool daylight_at(const struct tm *utc)
                     current.start.seconds - current.standard;
         int end = (jan + year_day(&current.end, weekday, leap)) * 86400 +
                   current.end.seconds - current.daylight;
-        if (start <= now && start > latest) { latest = start; dst = true; }
+        /* Visit years in order. At equal instants the later rule year
+         * wins, and within one year the end closes the interval. */
+        if (start <= now && start >= latest) { latest = start; dst = true; }
         if (end <= now && end >= latest) { latest = end; dst = false; }
         jan += 365 + leap;
     }

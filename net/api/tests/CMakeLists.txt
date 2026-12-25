@@ -28,7 +28,8 @@ target_link_options(cloud_service PRIVATE
     LINKER:--wrap=xiaotai_mqtt_subscribe LINKER:--wrap=xiaotai_mqtt_wait_stopped
     LINKER:--wrap=xiaotai_mqtt_request_stop LINKER:--wrap=xiaotai_mqtt_create
     LINKER:--wrap=xiaotai_task_create
-    LINKER:--wrap=xiaotai_mem_calloc LINKER:--wrap=xiaotai_mem_alloc)
+    LINKER:--wrap=xiaotai_mem_calloc LINKER:--wrap=xiaotai_mem_alloc
+    LINKER:--wrap=xiaotai_mem_has_external)
 target_include_directories(cloud_service PRIVATE ../../rtc/include ../../rtc/tirtc/include)
 
 set_source_files_properties(live_pump_test.c ../src/live_pump.c PROPERTIES

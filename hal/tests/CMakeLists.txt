@@ -2,14 +2,26 @@
 # The query layer over a stub board: once with a board whose bring-up
 # succeeds, once with one whose bring-up fails.
 xiaotai_host_test(hal_queries SOURCES hal_test.c audio_aec_contract.c audio_handoff_contract.c
-                  video_encoder_contract.c display_st7701_contract.c LINK xiaotai_hal
-                  INCLUDE ../drivers/include)
+                  video_encoder_contract.c video_decoder_contract.c display_st7701_contract.c
+                  LINK xiaotai_hal INCLUDE ../drivers/include)
 xiaotai_host_test(hal_init_failure SOURCES hal_test.c LINK xiaotai_hal)
 target_compile_definitions(hal_init_failure PRIVATE HAL_TEST_FAIL=1)
 
 xiaotai_host_test(hal_video_encoder SOURCES video_encoder_test.c
                   ../src/video_encoder.c LINK xiaotai_hal)
 xiaotai_enable_video_camera(hal_video_encoder)
+
+xiaotai_host_test(hal_video_decoder SOURCES video_decoder_test.c LINK xiaotai_hal)
+target_sources(hal_video_decoder PRIVATE ../src/video_decoder.c)
+target_compile_definitions(hal_video_decoder PRIVATE XIAOTAI_VIDEO_DECODER=1)
+target_include_directories(hal_video_decoder PRIVATE "${aec_dir}")
+
+xiaotai_host_test(hal_live_display_prewarm SOURCES live_display_prewarm_test.c
+                  ../src/live_display.c ../src/video_decoder.c
+                  LINK xiaotai_hal INCLUDE_ONLY xiaotai_framework)
+target_compile_definitions(hal_live_display_prewarm PRIVATE
+                           XIAOTAI_HAL_LIVE_TEST=1 XIAOTAI_VIDEO_DECODER=1)
+target_include_directories(hal_live_display_prewarm PRIVATE "${aec_dir}")
 
 xiaotai_host_test(hal_audio_aec SOURCES audio_aec_test.c LINK xiaotai_hal)
 target_sources(hal_audio_aec PRIVATE ../src/audio_aec.c)

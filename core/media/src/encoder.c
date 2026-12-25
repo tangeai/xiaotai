@@ -10,6 +10,8 @@
 enum {
     MEDIA_H264_LIVE_MAX_WIDTH = 640U,
     MEDIA_H264_LIVE_MAX_HEIGHT = 480U,
+    MEDIA_H264_VOIP_MAX_WIDTH = 320U,
+    MEDIA_H264_VOIP_MAX_HEIGHT = 240U,
     MEDIA_H264_FALLBACK_WIDTH = 320U,
     MEDIA_H264_FALLBACK_HEIGHT = 240U,
     MEDIA_H264_ALIGN_BYTES = 16U,
@@ -44,15 +46,13 @@ static bool can_scale_h264(uint16_t w, uint16_t h, uint8_t scale)
     return dw >= 80U && dh >= 80U;
 }
 
-static uint8_t select_initial_h264_scale(uint16_t w, uint16_t h)
+static uint8_t select_initial_h264_scale(uint16_t w, uint16_t h, xiaotai_h264_profile_t profile)
 {
-    if (w > MEDIA_H264_LIVE_MAX_WIDTH || h > MEDIA_H264_LIVE_MAX_HEIGHT) {
-        if (can_scale_h264(w, h, 2U) && (w / 2U) <= MEDIA_H264_LIVE_MAX_WIDTH &&
-            (h / 2U) <= MEDIA_H264_LIVE_MAX_HEIGHT)
-            return 2U;
-        if (can_scale_h264(w, h, 4U) && (w / 4U) <= MEDIA_H264_LIVE_MAX_WIDTH &&
-            (h / 4U) <= MEDIA_H264_LIVE_MAX_HEIGHT)
-            return 4U;
+    const uint16_t max_w = (profile == XIAOTAI_H264_VOIP) ? MEDIA_H264_VOIP_MAX_WIDTH : MEDIA_H264_LIVE_MAX_WIDTH;
+    const uint16_t max_h = (profile == XIAOTAI_H264_VOIP) ? MEDIA_H264_VOIP_MAX_HEIGHT : MEDIA_H264_LIVE_MAX_HEIGHT;
+    if (w > max_w || h > max_h) {
+        if (can_scale_h264(w, h, 2U) && (w / 2U) <= max_w && (h / 2U) <= max_h) return 2U;
+        if (can_scale_h264(w, h, 4U) && (w / 4U) <= max_w && (h / 4U) <= max_h) return 4U;
         if (can_scale_h264(w, h, 2U)) return 2U;
     }
     return 1U;
@@ -183,6 +183,11 @@ static void fill_h264_config(xiaotai_hal_video_encoder_config_t *cfg, const xiao
         cfg->bitrate_bps = 2000000U;
         cfg->min_qp = 20U;
         cfg->max_qp = 40U;
+    } else if (profile == XIAOTAI_H264_VOIP) {
+        if (!cfg->input.fps || cfg->input.fps > 15U) cfg->input.fps = 15U;
+        cfg->bitrate_bps = 200000U;
+        cfg->min_qp = 30U;
+        cfg->max_qp = 46U;
     } else if (fallback) {
         if (!cfg->input.fps || cfg->input.fps > 20U) cfg->input.fps = 20U;
         cfg->bitrate_bps = 200000U;
@@ -209,7 +214,7 @@ static xiaotai_err_t query_encoder(const xiaotai_camera_mode_t *mode, const xiao
         (desc->flags & XIAOTAI_CAMERA_FULL_RANGE) || rows > UINT16_MAX || (mode->height % 2U) != 0U)
         return XIAOTAI_ERR_NOT_SUPPORTED;
     if (h264) {
-        const uint8_t scale = select_initial_h264_scale(mode->width, mode->height);
+        const uint8_t scale = select_initial_h264_scale(mode->width, mode->height, XIAOTAI_H264_LIVE);
         const unsigned enc_w = mode->width / scale;
         const unsigned enc_h = mode->height / scale;
         const unsigned enc_rows = (scale == 1U) ? rows : ((enc_h + 15U) & ~15U);
@@ -239,7 +244,7 @@ static xiaotai_err_t open_encoder(const xiaotai_camera_mode_t *mode, const xiaot
      * internal reference buffers fit in constrained internal SRAM, and fall
      * back one further 2x step (down to 320x240) if open still reports NO_MEM. */
     if (h264) {
-        scale = select_initial_h264_scale(mode->width, mode->height);
+        scale = select_initial_h264_scale(mode->width, mode->height, profile);
         fill_h264_config(&cfg, mode, desc, profile, scale, false);
         err = xiaotai_hal_video_encoder_open(&cfg, &handle);
         if (err == XIAOTAI_ERR_NO_MEM &&
