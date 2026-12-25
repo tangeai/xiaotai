@@ -2699,6 +2699,11 @@ static void test_issue_160_p1_3_board_identity_registration(void)
 #else
     const char *const expected_board = "xiaotai";
 #endif
+#ifdef XIAOTAI_PROFILE_MODEL
+    const char *const expected_model = XIAOTAI_PROFILE_MODEL;
+#else
+    const char *const expected_model = expected_board;
+#endif
     reset_harness();
     xiaotai_at_reset();
     xiaotai_at_set_board(NULL);
@@ -2731,7 +2736,8 @@ static void test_issue_160_p1_3_board_identity_registration(void)
     assert(strstr(s_io_ctx.out, expected_at) != NULL);
     xiaotai_at_reset();
 
-    /* 2. Bring device online with bound identity and verify /profile "board" matches identically. */
+    /* 2. Bring device online with bound identity and verify /profile reports the board, or the
+     *    model its manifest writes for the cloud. */
     install_bound_identity();
     const uint8_t mac[XIAOTAI_IDENTITY_MAC_BYTES] = {0xAA, 0xBB, 0xCC, 0x11, 0x22, 0x33};
     const xiaotai_args_t up1 = {.value = 1};
@@ -2741,13 +2747,13 @@ static void test_issue_160_p1_3_board_identity_registration(void)
     while (xiaotai_time_us() < deadline && atomic_load(&g_http_profiles) == 0U) xiaotai_delay_ms(10U);
     assert(atomic_load(&g_http_profiles) >= 1U);
     char expected_json[128];
-    snprintf(expected_json, sizeof expected_json, "\"board_model\":\"%s\"", expected_board);
+    snprintf(expected_json, sizeof expected_json, "\"board_model\":\"%s\"", expected_model);
     assert(strstr(g_last_profile_json, expected_json) != NULL);
 
     xiaotai_live_start_reset();
     xiaotai_at_set_board(NULL);
     reset_harness();
-    printf("  [pass] issue_160_p1_3_board_identity_registration (%s)\n", expected_board);
+    printf("  [pass] issue_160_p1_3_board_identity_registration (%s, %s)\n", expected_board, expected_model);
 }
 
 static void test_issue_160_rtc_key_requests_media_keyframe(void)

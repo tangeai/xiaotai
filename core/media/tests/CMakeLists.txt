@@ -20,6 +20,10 @@ xiaotai_host_test(core_media_camera_stack SOURCES camera_stack_test.c LINK xiaot
 target_link_options(core_media_camera_stack PRIVATE "LINKER:--wrap=xiaotai_task_create"
                     "LINKER:--wrap=xiaotai_mem_has_external")
 xiaotai_host_test(core_media_diagnostics SOURCES diagnostics_test.c LINK xiaotai_media xiaotai_hal)
+target_link_options(core_media_diagnostics PRIVATE "LINKER:--wrap=xiaotai_mem_has_external")
+xiaotai_host_test(core_media_playback_queue SOURCES playback_queue_test.c LINK xiaotai_media xiaotai_hal)
+target_link_options(core_media_playback_queue PRIVATE "LINKER:--wrap=xiaotai_mem_has_external"
+                    "LINKER:--wrap=xiaotai_mem_alloc")
 xiaotai_host_test(core_media_playback_rollback SOURCES playback_rollback_test.c LINK xiaotai_media xiaotai_hal xiaotai_framework)
 xiaotai_host_test(core_media_loopback SOURCES loopback_test.c LINK xiaotai_media xiaotai_hal)
 target_link_options(core_media_loopback PRIVATE "LINKER:--wrap=xiaotai_mem_alloc" "LINKER:--wrap=xiaotai_mem_free")

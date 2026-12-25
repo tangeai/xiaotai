@@ -3,7 +3,8 @@
  * them, so a device keeps its binding across the firmware change and a
  * rollback still reads what this firmware wrote:
  *   separate entries  "device_id", "secret", "client_id" strings; 2.x since
- *                     v1.2.0 keeps the same three in one blob "identity_v1"
+ *                     v1.2.0 keeps the same three in one blob "identity_v1".
+ *                     All three strings beside that blob are a later binding
  *   record            one 322-byte blob "identity": device_id[65], device_key[257]
  * A further layout is one more classifier and one more pair of operation
  * builders here. */
@@ -85,7 +86,7 @@ xiaotai_err_t xiaotai_identity_classify_record(xiaotai_err_t result, const uint8
         return XIAOTAI_OK;
     }
     *state = XIAOTAI_IDENTITY_UNREADABLE;
-    if (result == XIAOTAI_ERR_INVALID_SIZE) return XIAOTAI_OK;
+    if (result == XIAOTAI_ERR_INVALID_SIZE || result == XIAOTAI_ERR_INVALID_ARG) return XIAOTAI_OK;
     if (result != XIAOTAI_OK) return result;
     if (size != XIAOTAI_IDENTITY_RECORD_BYTES || record == NULL) return XIAOTAI_OK;
     const uint8_t *id = record;
@@ -102,9 +103,9 @@ xiaotai_err_t xiaotai_identity_classify_record(xiaotai_err_t result, const uint8
     return XIAOTAI_OK;
 }
 
-/* The record of 2.x, by its own rule: only a missing record permits the
- * entries. A version, size, type or field it would not accept is unbound,
- * never an older identity from the entries, and binding may replace it. */
+/* The record of 2.x. A version, size, type or field 2.x would not accept is
+ * unbound, never an older identity from incomplete entries, and binding may
+ * replace it. */
 static xiaotai_err_t read_versioned(const char *space, xiaotai_identity_t *identity, xiaotai_identity_state_t *state)
 {
     enum { ID = 4, SECRET = ID + sizeof(identity->device_id), CLIENT = SECRET + sizeof(identity->device_key) };
@@ -128,10 +129,10 @@ static xiaotai_err_t read_versioned(const char *space, xiaotai_identity_t *ident
     return readable ? XIAOTAI_OK : result;
 }
 
-static xiaotai_err_t read_strings(const char *space, xiaotai_identity_t *identity, xiaotai_identity_state_t *state)
+/* The three entries; complete tells that all of them were there and in range. */
+static xiaotai_err_t read_entries(const char *space, xiaotai_identity_t *identity, xiaotai_identity_state_t *state,
+                                  bool *complete)
 {
-    const xiaotai_err_t versioned = read_versioned(space, identity, state);
-    if (versioned != XIAOTAI_ERR_NOT_FOUND) return versioned;
     const xiaotai_err_t id = xiaotai_kv_get_str(space, XIAOTAI_IDENTITY_KEY_DEVICE_ID, identity->device_id,
                                                 sizeof(identity->device_id), XIAOTAI_KV_WAIT_MAX_MS);
     /* Stop at a storage failure: another wait of up to XIAOTAI_KV_WAIT_MAX_MS
@@ -148,7 +149,28 @@ static xiaotai_err_t read_strings(const char *space, xiaotai_identity_t *identit
         client = xiaotai_kv_get_str(space, XIAOTAI_IDENTITY_KEY_CLIENT_ID, identity->client_id,
                                     sizeof(identity->client_id), XIAOTAI_KV_WAIT_MAX_MS);
     }
-    return xiaotai_identity_classify_strings(id, secret, client, identity, state);
+    const xiaotai_err_t err = xiaotai_identity_classify_strings(id, secret, client, identity, state);
+    *complete = *state == XIAOTAI_IDENTITY_VALID && client == XIAOTAI_OK;
+    return err;
+}
+
+/* 2.x stores the identity it reads in its record before it removes the
+ * entries, and writes a new one only after that. All three entries beside a
+ * record are therefore the same identity, or one that later firmware bound
+ * without removing the record (0.5.x). Fewer than three are what an
+ * interrupted save or erase left: then the record decides. */
+static xiaotai_err_t read_strings(const char *space, xiaotai_identity_t *identity, xiaotai_identity_state_t *state)
+{
+    bool complete = false;
+    const xiaotai_err_t entries = read_entries(space, identity, state, &complete);
+    if (entries != XIAOTAI_OK || complete) return entries;
+    const xiaotai_identity_state_t without_record = *state;
+    const xiaotai_err_t versioned = read_versioned(space, identity, state);
+    if (versioned != XIAOTAI_ERR_NOT_FOUND) return versioned;
+    /* Read again instead of keeping a second identity on a small stack. */
+    if (without_record == XIAOTAI_IDENTITY_VALID) return read_entries(space, identity, state, &complete);
+    *state = without_record;
+    return XIAOTAI_OK;
 }
 
 static xiaotai_err_t read_record(const char *space, xiaotai_identity_t *identity, xiaotai_identity_state_t *state)
@@ -156,7 +178,7 @@ static xiaotai_err_t read_record(const char *space, xiaotai_identity_t *identity
     uint8_t record[XIAOTAI_IDENTITY_RECORD_BYTES];
     size_t size = sizeof(record);
     const xiaotai_err_t result =
-        xiaotai_kv_get(space, XIAOTAI_IDENTITY_KEY_RECORD, record, &size, XIAOTAI_KV_WAIT_MAX_MS);
+        xiaotai_kv_get_blob_strict(space, XIAOTAI_IDENTITY_KEY_RECORD, record, &size, XIAOTAI_KV_WAIT_MAX_MS);
     const xiaotai_err_t err = xiaotai_identity_classify_record(result, record, size, identity, state);
     xiaotai_identity_wipe(record, sizeof(record));
     return err;
@@ -184,7 +206,8 @@ size_t xiaotai_identity_layout_save_ops(const xiaotai_identity_settings_t *setti
         return 1U;
     }
     /* Deployed order: a power loss after device_id leaves a set that reads
-     * as INCOMPLETE; the obsolete entries go last, their absence is no error.
+     * as INCOMPLETE, or as the record of 2.x until client_id completes the
+     * set; the obsolete entries go last, their absence is no error.
      * 2.x prefers its record, so a rollback must not find the old one. */
     ops[0] = (xiaotai_kv_op_t){.kind = XIAOTAI_KV_OP_SET_STR, .key = XIAOTAI_IDENTITY_KEY_DEVICE_ID,
                                .data = identity->device_id};
@@ -206,10 +229,12 @@ size_t xiaotai_identity_layout_erase_ops(const xiaotai_identity_settings_t *sett
         return 1U;
     }
     /* Everything deployed firmware keeps in this namespace, named one by one
-     * instead of clearing the namespace, so a later owner's entries stay. */
+     * instead of clearing the namespace, so a later owner's entries stay. The
+     * record goes first: once the entries are incomplete it would count, and
+     * may hold an older binding. */
     static const char *const keys[XIAOTAI_IDENTITY_OPS_MAX] = {
-        XIAOTAI_IDENTITY_KEY_DEVICE_ID, XIAOTAI_IDENTITY_KEY_SECRET, XIAOTAI_IDENTITY_KEY_CLIENT_ID,
-        XIAOTAI_IDENTITY_KEY_ENDPOINT, XIAOTAI_IDENTITY_KEY_VERSIONED};
+        XIAOTAI_IDENTITY_KEY_VERSIONED, XIAOTAI_IDENTITY_KEY_DEVICE_ID, XIAOTAI_IDENTITY_KEY_SECRET,
+        XIAOTAI_IDENTITY_KEY_CLIENT_ID, XIAOTAI_IDENTITY_KEY_ENDPOINT};
     for (size_t i = 0; i < XIAOTAI_IDENTITY_OPS_MAX; ++i) {
         ops[i] = (xiaotai_kv_op_t){.kind = XIAOTAI_KV_OP_ERASE, .key = keys[i]};
     }

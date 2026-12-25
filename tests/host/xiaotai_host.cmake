@@ -46,7 +46,8 @@ set(XIAOTAI_HOST_COMPONENT_DIRS
     xiaotai_theme_lcd480=app/ui_themes/lcd480
     xiaotai_theme_compact=app/ui_themes/compact
     xiaotai_theme_mono128=app/ui_themes/mono128
-    xiaotai_status_panel=app/status_panel)
+    xiaotai_status_panel=app/status_panel
+    xiaotai_companion_ui=app/companion_ui)
 set(_XIAOTAI_HOST_STACK_DIR "${CMAKE_CURRENT_LIST_DIR}/support")
 
 option(XIAOTAI_HOST_SANITIZE "Instrument all host code with ASan and UBSan" ON)

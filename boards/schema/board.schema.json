@@ -92,8 +92,8 @@
           },
           "minProperties": 1
         },
-        "ddr_bytes": {"type": ["integer", "null"], "minimum": 1},
-        "emmc_bytes": {"type": ["integer", "null"], "minimum": 1}
+        "ddr_bytes": {"description": "Installed DDR in bytes. null means unknown.", "type": ["integer", "null"], "minimum": 1},
+        "emmc_bytes": {"description": "Installed eMMC in bytes. null means unknown.", "type": ["integer", "null"], "minimum": 1}
       }
     },
     "tier": {"enum": ["T1", "T2", "T3"]},
@@ -163,12 +163,20 @@
       "if": {"properties": {"platform": {"const": "linux"}}},
       "then": {
         "required": ["status"],
+        "not": {"required": ["sdk_managed"]},
         "properties": {
           "schema_version": {"const": 2},
           "wiring": {"$ref": "#/$defs/linuxWiring"},
-          "target": {"not": {"enum": ["esp32c3", "esp32c6", "esp32s3", "esp32p4", "esp32s31", "bk7258", "bk7259", "br28"]}},
-          "project_dir": {"const": "firmware/linux"},
-          "sdk": {"properties": {"version": {"not": {"enum": ["HEAD", "latest", "main", "master"]}}}},
+          "target": {"not": {"anyOf": [{"$ref": "#/$defs/mcuTarget"}, {"const": "linux"}]}},
+          "project_dir": {"const": "firmware/linux/app"},
+          "sdk": {
+            "properties": {
+              "version": {
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._+-]*(?![\\s\\S])",
+                "not": {"enum": ["HEAD", "latest", "main", "master"]}
+              }
+            }
+          },
           "resources": {
             "required": ["ddr_bytes", "emmc_bytes"],
             "maxProperties": 4,
@@ -178,8 +186,8 @@
       },
       "else": {
         "properties": {
-          "target": {"enum": ["esp32c3", "esp32c6", "esp32s3", "esp32p4", "esp32s31", "bk7258", "bk7259", "br28"]},
-          "project_dir": {"not": {"const": "firmware/linux"}},
+          "target": {"$ref": "#/$defs/mcuTarget"},
+          "project_dir": {"not": {"const": "firmware/linux/app"}},
           "wiring": {"$ref": "#/$defs/wiring"},
           "resources": {"not": {"anyOf": [{"required": ["ddr_bytes"]}, {"required": ["emmc_bytes"]}]}}
         }
@@ -933,6 +941,7 @@
         }
       ]
     },
+    "mcuTarget": {"enum": ["esp32c3", "esp32c6", "esp32s3", "esp32p4", "esp32s31", "bk7258", "bk7259", "br28"]},
     "linuxWiring": {
       "description": "Optional logical network route. Linux owns physical pins and buses via device tree.",
       "type": "object",

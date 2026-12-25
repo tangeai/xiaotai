@@ -192,12 +192,48 @@ static void versioned_reads(void)
         CHECK(test_load(NULL) == XIAOTAI_IDENTITY_VALID);
         check_loaded("2x-id", "2x-secret", "2x-client");
     }
-    /* Until the final erase, both firmware generations see the same record. */
-    test_clear();
-    store_strings("new-id", "new-secret", "new-client");
-    store_versioned(record, make_versioned(record, 1, "2x-id", "2x-secret", "2x-client"));
-    CHECK(test_load(NULL) == XIAOTAI_IDENTITY_VALID);
-    check_loaded("2x-id", "2x-secret", "2x-client");
+    /* Bound by 2.x, then bound again by firmware that writes the strings and
+     * leaves the record (0.5.x): the complete strings are the later binding,
+     * also with the empty client id that firmware writes, and whatever the
+     * record holds. */
+    for (size_t kind = 0; kind < 4; ++kind) {
+        const char *client = kind == 1 ? "" : "new-client";
+        test_clear();
+        store_strings("new-id", "new-secret", client);
+        store_versioned(record, make_versioned(record, kind == 2 ? 2 : 1, "2x-id", "2x-secret", "2x-client"));
+        if (kind == 3) xiaotai_kv_host_fail_key("identity_v1", XIAOTAI_ERR_TIMEOUT);
+        CHECK(test_load(NULL) == XIAOTAI_IDENTITY_VALID);
+        check_loaded("new-id", "new-secret", client);
+        xiaotai_kv_host_fail_key(NULL, XIAOTAI_OK);
+    }
+    /* Strings that cannot be read may be that later binding: the record must
+     * not stand in for them. */
+    static const char *const unread[] = {"device_id", "secret", "client_id"};
+    for (size_t i = 0; i < sizeof(unread) / sizeof(unread[0]); ++i) {
+        test_clear();
+        store_strings("new-id", "new-secret", "new-client");
+        store_versioned(record, make_versioned(record, 1, "2x-id", "2x-secret", "2x-client"));
+        xiaotai_kv_host_fail_key(unread[i], XIAOTAI_ERR_TIMEOUT);
+        CHECK(test_load(NULL) == XIAOTAI_IDENTITY_UNREADABLE);
+        check_not_loaded();
+        xiaotai_kv_host_fail_key(NULL, XIAOTAI_OK);
+    }
+    /* Three strings of which one is empty or too long are no binding: the
+     * record counts. */
+    const struct { const char *id, *secret, *client; } invalid[] = {
+        {"", "new-secret", "new-client"},
+        {test_text(a, 65, 'd'), "new-secret", "new-client"},
+        {"new-id", "", "new-client"},
+        {"new-id", test_text(b, 257, 'k'), "new-client"},
+        {"new-id", "new-secret", test_text(c, 65, 'c')},
+    };
+    for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); ++i) {
+        test_clear();
+        store_strings(invalid[i].id, invalid[i].secret, invalid[i].client);
+        store_versioned(record, make_versioned(record, 1, "2x-id", "2x-secret", "2x-client"));
+        CHECK(test_load(NULL) == XIAOTAI_IDENTITY_VALID);
+        check_loaded("2x-id", "2x-secret", "2x-client");
+    }
 
     /* Unknown versions and malformed fields are unbound, as in 2.x, and cannot
      * expose older strings. */
@@ -252,40 +288,44 @@ static void versioned_operations(void)
     test_clear();
     CHECK(xiaotai_identity_configure(NULL) == XIAOTAI_OK);
 
-    /* Every prefix of a save is the identity before or the new one. */
+    /* Every prefix of a save is the identity before or the new one, which
+     * counts from its third string on. */
     const size_t saves = xiaotai_identity_layout_save_ops(xiaotai_identity_settings(), &identity, record, ops);
     for (size_t applied = 1; applied <= saves; ++applied) {
         test_clear();
         store_versioned(versioned, make_versioned(versioned, 1, "2x-id", "2x-secret", "2x-client"));
         CHECK(xiaotai_kv_commit(STRINGS, ops, applied, WAIT_MS) == XIAOTAI_OK);
         CHECK(test_load(NULL) == XIAOTAI_IDENTITY_VALID);
-        if (applied < saves) check_loaded("2x-id", "2x-secret", "2x-client");
+        if (applied < 3) check_loaded("2x-id", "2x-secret", "2x-client");
         else check_loaded("new-id", "new-secret", "new-client");
     }
     size_t size = sizeof(versioned);
     CHECK(xiaotai_kv_get(STRINGS, "identity_v1", versioned, &size, WAIT_MS) == XIAOTAI_ERR_NOT_FOUND);
 
     /* A damaged record is no dead end: binding again replaces it, and until
-     * the last step the device stays unbound. */
+     * the new strings are complete the device stays unbound. */
     for (size_t applied = 1; applied <= saves; ++applied) {
         test_clear();
         store_versioned(versioned, make_versioned(versioned, 2, "2x-id", "2x-secret", "2x-client"));
         CHECK(test_load(NULL) == XIAOTAI_IDENTITY_INCOMPLETE);
         CHECK(xiaotai_identity_layout_save_ops(xiaotai_identity_settings(), &identity, record, ops) == saves);
         CHECK(xiaotai_kv_commit(STRINGS, ops, applied, WAIT_MS) == XIAOTAI_OK);
-        CHECK(test_load(NULL) == (applied < saves ? XIAOTAI_IDENTITY_INCOMPLETE : XIAOTAI_IDENTITY_VALID));
-        if (applied == saves) check_loaded("new-id", "new-secret", "new-client");
+        CHECK(test_load(NULL) == (applied < 3 ? XIAOTAI_IDENTITY_INCOMPLETE : XIAOTAI_IDENTITY_VALID));
+        if (applied >= 3) check_loaded("new-id", "new-secret", "new-client");
     }
 
-    /* An erase cut short never exposes stale strings. */
+    /* An erase cut short never brings the older binding back: the record goes
+     * first, then the current binding falls apart. */
     const size_t erases = xiaotai_identity_layout_erase_ops(xiaotai_identity_settings(), ops);
     for (size_t applied = 1; applied <= erases; ++applied) {
         test_clear();
         store_strings("new-id", "new-secret", "new-client");
         store_versioned(versioned, make_versioned(versioned, 1, "2x-id", "2x-secret", "2x-client"));
         CHECK(xiaotai_kv_commit(STRINGS, ops, applied, WAIT_MS) == XIAOTAI_OK);
-        CHECK(test_load(NULL) == (applied < erases ? XIAOTAI_IDENTITY_VALID : XIAOTAI_IDENTITY_ABSENT));
-        if (applied < erases) check_loaded("2x-id", "2x-secret", "2x-client");
+        CHECK(test_load(NULL) == (applied == 1   ? XIAOTAI_IDENTITY_VALID
+                                  : applied == 2 ? XIAOTAI_IDENTITY_INCOMPLETE
+                                                 : XIAOTAI_IDENTITY_ABSENT));
+        if (applied == 1) check_loaded("new-id", "new-secret", "new-client");
         else check_not_loaded();
     }
     CHECK(xiaotai_identity_state() == XIAOTAI_IDENTITY_ABSENT);
@@ -377,10 +417,12 @@ static void strings_classifier(void)
     for (size_t i = 4; i < sizeof(identity.device_key); ++i) CHECK(identity.device_key[i] == '\0');
     for (size_t i = 3; i < sizeof(identity.client_id); ++i) CHECK(identity.client_id[i] == '\0');
 
-    /* Record: a storage failure is reported, a wrong size is a shape. */
+    /* Record: a storage failure is reported, a wrong size or type is a shape. */
     CHECK(xiaotai_identity_classify_record(XIAOTAI_ERR_TIMEOUT, NULL, 0, &identity, &state) == XIAOTAI_ERR_TIMEOUT);
     CHECK(state == XIAOTAI_IDENTITY_UNREADABLE);
     CHECK(xiaotai_identity_classify_record(XIAOTAI_ERR_INVALID_SIZE, NULL, 400, &identity, &state) == XIAOTAI_OK);
+    CHECK(state == XIAOTAI_IDENTITY_UNREADABLE);
+    CHECK(xiaotai_identity_classify_record(XIAOTAI_ERR_INVALID_ARG, NULL, 0, &identity, &state) == XIAOTAI_OK);
     CHECK(state == XIAOTAI_IDENTITY_UNREADABLE);
     CHECK(xiaotai_identity_classify_record(XIAOTAI_ERR_NOT_FOUND, NULL, 0, &identity, &state) == XIAOTAI_OK);
     CHECK(state == XIAOTAI_IDENTITY_ABSENT);
@@ -438,10 +480,14 @@ static void record_reads(void)
     make_record(record, "dev-1", "");
     CHECK(load_record(record, XIAOTAI_IDENTITY_RECORD_BYTES) == XIAOTAI_IDENTITY_UNREADABLE);
 
-    /* A string entry of that name is another type: not there. */
+    /* A string entry of that name is another type: a shape too, not an absent
+     * record, also where a storage failure permits binding again. */
+    xiaotai_identity_config_t rebinds = k_record;
+    rebinds.storage_error_unbound = true;
     test_clear();
     test_set_str("xmini", "identity", "dev-1");
-    CHECK(test_load(&k_record) == XIAOTAI_IDENTITY_ABSENT);
+    CHECK(test_load(&k_record) == XIAOTAI_IDENTITY_UNREADABLE);
+    CHECK(test_load(&rebinds) == XIAOTAI_IDENTITY_UNREADABLE);
 
     /* Storage failure. */
     make_record(record, "dev-1", "key-1");
@@ -511,14 +557,14 @@ static void strings_operations(void)
         }
     }
 
-    /* Erase: the three entries and the obsolete ones, by name; a later owner's
+    /* Erase: the record of 2.x, the three entries and the obsolete one, by name; a later owner's
      * entry in the namespace stays. */
     test_clear();
     store_strings("test-id", "test-secret", "test-client");
     test_set_str(STRINGS, "endpoint", "https://old.example");
     test_set_str(STRINGS, "other", "kept");
     CHECK(xiaotai_identity_layout_erase_ops(xiaotai_identity_settings(), ops) == 5U);
-    const char *erased[] = {"device_id", "secret", "client_id", "endpoint", "identity_v1"};
+    const char *erased[] = {"identity_v1", "device_id", "secret", "client_id", "endpoint"};
     for (size_t i = 0; i < 5; ++i) CHECK(ops[i].kind == XIAOTAI_KV_OP_ERASE && strcmp(ops[i].key, erased[i]) == 0);
     CHECK(xiaotai_kv_commit(STRINGS, ops, 5, WAIT_MS) == XIAOTAI_OK);
     CHECK(test_load(NULL) == XIAOTAI_IDENTITY_ABSENT);

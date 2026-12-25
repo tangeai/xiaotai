@@ -238,9 +238,29 @@ static bool contact(const xiaotai_json_doc_t *doc, int item, Contact *c)
     return true;
 }
 
-static xiaotai_err_t read_contacts(const xiaotai_json_doc_t *doc, Contact *items, size_t cap,
-                                   ContactStats *stats)
+static void fill_voip_contact(const xiaotai_json_doc_t *doc, int item, const Contact *c,
+                              xiaotai_cloud_service_voip_contact *dst)
 {
+    memset(dst, 0, sizeof *dst);
+    strcpy(dst->name, c->name);
+    const char *keys[] = {"wx_app_id", "wx_model_id", "wx_user_openid"};
+    char *values[] = {dst->wx_app_id, dst->wx_model_id, dst->wx_user_openid};
+    for (unsigned k = 0; k < 3; ++k) {
+        int index = xiaotai_json_get(doc, item, keys[k]);
+        if (k == 2 && (index < 0 || doc->tokens[index].type == XIAOTAI_JSON_NULL ||
+                       xiaotai_json_equals(doc, index, "")))
+            strcpy(values[k], c->id);
+        else if (xiaotai_json_string(doc, index, values[k], 65, NULL) || !utf8(values[k]))
+            memset(values[k], 0, 65);
+    }
+}
+
+static xiaotai_err_t read_contacts_full(const xiaotai_json_doc_t *doc, Contact *items, size_t cap,
+                                        ContactStats *stats, WechatCacheEntry *wx_cache, size_t wx_cap,
+                                        uint16_t *wx_count)
+{
+    if (wx_count)
+        *wx_count = 0;
     int64_t code;
     int list = xiaotai_json_find(doc, 0, "data.contacts");
     if (xiaotai_json_int(doc, xiaotai_json_get(doc, 0, "code"), &code) || (code != 200 && code != 0) ||
@@ -261,19 +281,23 @@ static xiaotai_err_t read_contacts(const xiaotai_json_doc_t *doc, Contact *items
         }
         if (c.source == XIAOTAI_CLOUD_SERVICE_CONTACT_DEVICE)
             ++stats->devices;
-        else if (!stats->wechat++) {
-            xiaotai_cloud_service_voip_contact *first = &stats->first_wechat;
-            stats->has_first_wechat = true;
-            strcpy(first->name, c.name);
-            const char *keys[] = {"wx_app_id", "wx_model_id", "wx_user_openid"};
-            char *values[] = {first->wx_app_id, first->wx_model_id, first->wx_user_openid};
-            for (unsigned k = 0; k < 3; ++k) {
-                int index = xiaotai_json_get(doc, item, keys[k]);
-                if (k == 2 && (index < 0 || doc->tokens[index].type == XIAOTAI_JSON_NULL ||
-                               xiaotai_json_equals(doc, index, "")))
-                    strcpy(values[k], c.id);
-                else if (xiaotai_json_string(doc, index, values[k], 65, NULL) || !utf8(values[k]))
-                    memset(values[k], 0, 65);
+        else {
+            if (!stats->wechat++) {
+                stats->has_first_wechat = true;
+                fill_voip_contact(doc, item, &c, &stats->first_wechat);
+            }
+            if (wx_cache && wx_count && *wx_count < wx_cap) {
+                WechatCacheEntry *slot = &wx_cache[*wx_count];
+                fill_voip_contact(doc, item, &c, &slot->contact);
+                bool video_cap = true;
+                int vcap_idx = xiaotai_json_get(doc, item, "video_capable");
+                if (vcap_idx >= 0) {
+                    bool parsed = true;
+                    if (!xiaotai_json_bool(doc, vcap_idx, &parsed))
+                        video_cap = parsed;
+                }
+                slot->video_capable = video_cap;
+                ++(*wx_count);
             }
         }
         if (stats->count < cap)
@@ -282,4 +306,10 @@ static xiaotai_err_t read_contacts(const xiaotai_json_doc_t *doc, Contact *items
             ++stats->dropped;
     }
     return XIAOTAI_OK;
+}
+
+static inline xiaotai_err_t read_contacts(const xiaotai_json_doc_t *doc, Contact *items, size_t cap,
+                                          ContactStats *stats)
+{
+    return read_contacts_full(doc, items, cap, stats, NULL, 0, NULL);
 }

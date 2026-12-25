@@ -50,6 +50,12 @@ if(ESP_PLATFORM)
                            PRIV_INCLUDE_DIRS "src"
                            REQUIRES ${requires}
                            PRIV_REQUIRES ${private})
+    # Set by a board whose firmware before 3.0 kept its network elsewhere
+    # (migration.legacy_storage.wifi in board.json).
+    if(XIAOTAI_LEGACY_WIFI_SPACE)
+        target_compile_definitions(${COMPONENT_LIB} PRIVATE
+                                   XIAOTAI_NET_LIVE_IMPORT_SPACE="${XIAOTAI_LEGACY_WIFI_SPACE}")
+    endif()
     if(trace_wrap)
         target_link_options(${COMPONENT_LIB} INTERFACE "LINKER:--wrap=esp_netif_receive"
             "LINKER:--wrap=lwip_recvfrom" "LINKER:--wrap=lwip_socket" "LINKER:--wrap=lwip_close")

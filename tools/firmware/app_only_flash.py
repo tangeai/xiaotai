@@ -15,7 +15,13 @@ the app alone. It never flashes.
 
     python tools/firmware/app_only_flash.py BUILD_DIR --project PROJECT_DIR [--port PORT]
         [--protect-below 0x200000] [--before default-reset|no-reset] [--after watchdog-reset|hard-reset|no-reset]
-        [--board-partition-table PT_BIN]
+        [--board-partition-table PT_BIN] [--board-otadata OTADATA_BIN]
+
+A layout with two app slots needs both files read back from the board. The app
+then goes into the slot the board is not running, and a second command marks it
+as new in otadata: if it restarts before it confirms itself, the bootloader
+starts the old firmware again. That needs a bootloader built with
+CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE on the board.
 
 --board-partition-table checks the write against the table the board really
 has, read back from it beforehand (esptool read-flash 0x8000 0xc00 PT_BIN):
@@ -37,6 +43,9 @@ import json
 from pathlib import Path
 import struct
 import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import gen_otadata  # noqa: E402
 
 PROTECT_BELOW = 0x200000
 BEFORE = ("default-reset", "no-reset")
@@ -166,8 +175,33 @@ def check_board(board, slot, app_offset, app_size):
     return same[0]
 
 
+def ota_slots(table):
+    return sorted((row for row in table if row[1] == TYPES["app"] and 0x10 <= row[2] <= 0x1f), key=lambda row: row[2])
+
+
+def trial(board, path):
+    """The slot the board is not running, and the otadata sector that starts it on trial."""
+    slots = ota_slots(board)
+    where = [row for row in board if row[1:3] == (TYPES["data"], SUBTYPES["data"]["ota"])]
+    if len(slots) < 2 or len(where) != 1:
+        raise PlanError("the board's partition table has no second app slot or no otadata")
+    data = Path(path).read_bytes()
+    if not len(data) == where[0][4] == gen_otadata.OTADATA_PARTITION_SIZE:
+        raise PlanError(f"{path}: 0x{len(data):x} bytes, the board's otadata holds 0x{where[0][4]:x}")
+    active = gen_otadata.active_entry(data)
+    if active is None:
+        raise PlanError(f"{path}: names no running slot; let the board start once, then read otadata again")
+    sector, sequence, state = active
+    running, spare = slots[(sequence - 1) % len(slots)], slots[sequence % len(slots)]
+    if state not in (gen_otadata.ESP_OTA_IMG_VALID, gen_otadata.ESP_OTA_IMG_UNDEFINED):
+        raise PlanError(f"{running[0]} has not confirmed itself yet, so it is no fallback; "
+                        "let it run until it does, then read otadata again")
+    return spare, {"running": running[0], "offset": where[0][3] + (1 - sector) * SECTOR,
+                   "data": gen_otadata.otadata_entry(sequence + 1, gen_otadata.ESP_OTA_IMG_NEW).ljust(SECTOR, b"\xff")}
+
+
 def plan(build, project, port="PORT", protect_below=PROTECT_BELOW, before=None, after="watchdog-reset",
-         board_table=None):
+         board_table=None, board_otadata=None):
     build, project = Path(build), Path(project)
     if before is not None and before not in BEFORE:
         raise PlanError(f"--before must be one of {', '.join(BEFORE)}")
@@ -189,19 +223,37 @@ def plan(build, project, port="PORT", protect_below=PROTECT_BELOW, before=None, 
     app_size = app_file.stat().st_size
     if app_size > size:
         raise PlanError(f"app is 0x{app_size:x} bytes, slot {name} holds 0x{size:x}")
-    board = None
+    two_slots = len(ota_slots(table)) > 1
+    if two_slots and (board_table is None or board_otadata is None):
+        raise PlanError("this layout has two app slots, and overwriting the running one leaves nothing to fall back "
+                        "to: read back the board's partition table and otadata, then pass --board-partition-table "
+                        "and --board-otadata")
+    if board_otadata is not None and not two_slots:
+        raise PlanError("--board-otadata is only for a layout with two app slots")
+    board = otadata = None
     if board_table is not None:
-        board = check_board(read_board_table(board_table), name, app_offset, app_size)
+        rows = read_board_table(board_table)
+        board = check_board(rows, name, app_offset, app_size)
+        if two_slots:
+            spare, otadata = trial(rows, board_otadata)
+            board = check_board(rows, spare[0], spare[3], app_size)
+            name, _, _, offset, size = board
+            app_offset = offset
     extra = args["extra_esptool_args"]
-    command = ["python", "-m", "esptool", "--chip", extra["chip"], "-p", port,
-               "--before", before or extra.get("before", "default-reset"), "--after", after]
-    if extra.get("stub") is False:
-        command.append("--no-stub")
-    command += ["write-flash", f"0x{app_offset:x}", str(app_file)]
+
+    def write(address, file, then):
+        return ["python", "-m", "esptool", "--chip", extra["chip"], "-p", port,
+                "--before", before or extra.get("before", "default-reset"), "--after", then,
+                *(["--no-stub"] if extra.get("stub") is False else []), "write-flash", f"0x{address:x}", str(file)]
+
+    if otadata:
+        # A command of its own: otadata may only change once the whole app is written.
+        otadata["file"] = build / "otadata_trial.bin"
+        otadata["command"] = write(otadata["offset"], otadata["file"], after)
     return {"slot": name, "offset": offset, "size": size, "app_size": app_size,
             "skipped": sorted(k for k in args["flash_files"] if int(k, 0) < protect_below),
             "board_size": board[4] if board else None,
-            "command": command}
+            "command": write(app_offset, app_file, "no-reset" if otadata else after), "otadata": otadata}
 
 
 def main(argv=None):
@@ -215,11 +267,16 @@ def main(argv=None):
     parser.add_argument("--after", choices=AFTER, default="watchdog-reset")
     parser.add_argument("--board-partition-table", metavar="PT_BIN",
                         help="the table read back from the board at 0x8000; the write must fit it")
+    parser.add_argument("--board-otadata", metavar="OTADATA_BIN",
+                        help="otadata read back from the board; needed for a layout with two app slots")
     args = parser.parse_args(argv)
     try:
         result = plan(args.build, args.project, args.port, args.protect_below, args.before, args.after,
-                      args.board_partition_table)
-    except (PlanError, OSError, KeyError) as error:
+                      args.board_partition_table, args.board_otadata)
+        otadata = result["otadata"]
+        if otadata:
+            otadata["file"].write_bytes(otadata["data"])
+    except (ValueError, OSError, KeyError) as error:
         print(f"FAIL: {error}", file=sys.stderr)
         return 1
     print(f"OK: partition table matches partitions.csv; app 0x{result['app_size']:x} bytes into "
@@ -229,7 +286,12 @@ def main(argv=None):
               f"(0x{result['board_size']:x}, 0x{result['board_size'] - result['app_size']:x} bytes left), "
               "no other partition touched")
     print("not written (protected): " + ", ".join(result["skipped"]))
+    if otadata:
+        print(f"OK: the board runs {otadata['running']}, which stays as it is; the second command starts "
+              f"{result['slot']} on trial. Run it only after the first one succeeded")
     print(" ".join(result["command"]))
+    if otadata:
+        print(" ".join(otadata["command"]))
     return 0
 
 

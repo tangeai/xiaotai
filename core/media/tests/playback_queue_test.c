@@ -1,0 +1,194 @@
+// SPDX-License-Identifier: MIT
+/* Issue #422: burst playback used to reserve 20 s (320000 bytes) on every
+ * board, so a board without external RAM could never start an AI conversation.
+ * The reservation follows xiaotai_mem_has_external(): 20 s with external RAM,
+ * 400 ms without. Every accepted block must still play whole and in order. */
+#include "xiaotai/board_ops.h"
+#include "xiaotai/media.h"
+#include "xiaotai/media_control.h"
+#include "xiaotai/media_frame.h"
+#include "xiaotai/port/mem.h"
+#include "xiaotai/port/os.h"
+#undef NDEBUG
+#include <assert.h>
+#include <stdatomic.h>
+#include <stdio.h>
+#include <string.h>
+
+enum {
+    PACKET = 160, /* 20 ms of PCMA, the usual downlink block */
+    BURST_EXTERNAL = XIAOTAI_PCMA_RATE_HZ * 20,
+    BURST_INTERNAL = XIAOTAI_PCMA_RATE_HZ * 400 / 1000,
+    /* Largest block an internal-only board can still offer: Xmini C3 links with
+     * 140396 bytes left, before task stacks and Wi-Fi. */
+    INTERNAL_BLOCK_MAX = 140396,
+    PLAYED_MAX = 2 * (BURST_EXTERNAL + 4 * XIAOTAI_PCMA_DOWN_MAX),
+};
+
+static atomic_bool external_ram;
+static atomic_size_t largest_bulk;
+static xiaotai_signal_t entered, resume;
+static atomic_bool hold;
+static int16_t played[PLAYED_MAX], expected[PLAYED_MAX];
+static atomic_size_t played_count;
+static size_t expected_count;
+
+bool __wrap_xiaotai_mem_has_external(void) { return atomic_load(&external_ram); }
+
+void *__real_xiaotai_mem_alloc(xiaotai_mem_kind_t kind, size_t size);
+void *__wrap_xiaotai_mem_alloc(xiaotai_mem_kind_t kind, size_t size)
+{
+    if (kind == XIAOTAI_MEM_BULK && size > atomic_load(&largest_bulk)) atomic_store(&largest_bulk, size);
+    if (!atomic_load(&external_ram) && size > INTERNAL_BLOCK_MAX) return NULL;
+    return __real_xiaotai_mem_alloc(kind, size);
+}
+
+static xiaotai_err_t ok_part(void *p) { (void)p; return XIAOTAI_OK; }
+static xiaotai_err_t set_volume(void *p, uint8_t v) { (void)p; (void)v; return XIAOTAI_OK; }
+static xiaotai_err_t play(void *p, void *data, size_t bytes)
+{
+    (void)p;
+    if (atomic_exchange(&hold, false)) {
+        xiaotai_signal_give(&entered);
+        assert(xiaotai_signal_take(&resume, 3000));
+    }
+    const size_t at = atomic_load(&played_count), n = bytes / sizeof(int16_t);
+    assert(at + n <= PLAYED_MAX);
+    memcpy(played + at, data, bytes);
+    atomic_store(&played_count, at + n);
+    return XIAOTAI_OK;
+}
+
+static const xiaotai_audio_output_t *board_out(void *p, size_t i)
+{
+    (void)p;
+    static const xiaotai_audio_output_t speaker = {
+        .desc = {.rate_hz = 16000, .channels = 1, .encoding = XIAOTAI_AUDIO_PCM16},
+        .info = {.max_write_frames = 160, .flags = XIAOTAI_AUDIO_OUTPUT_PACED},
+        .open = ok_part,
+        .close = ok_part,
+        .write = play,
+        .set_volume = set_volume,
+    };
+    return i ? NULL : &speaker;
+}
+
+const xiaotai_board_ops_t *xiaotai_board_selected(void)
+{
+    static const xiaotai_board_ops_t board = {.audio_output = board_out};
+    return &board;
+}
+
+static const xiaotai_media_config_t playback = {.decode_audio = true, .playback = true};
+
+/* Bytes the queue takes from BULK: the only other BULK block of a playback-only
+ * session is one speaker block, far smaller than any queue. */
+static size_t queue_bytes(uint64_t generation, xiaotai_playback_policy_t policy)
+{
+    atomic_store(&largest_bulk, 0);
+    assert(xiaotai_media_prepare_profile(generation, &playback, policy, XIAOTAI_H264_LIVE) == XIAOTAI_MEDIA_OK);
+    return atomic_load(&largest_bulk);
+}
+
+static xiaotai_media_bridge_t reference;
+
+/* Submits one block with its own content. An accepted block is also decoded by
+ * the reference bridge, so expected[] holds exactly what has to be heard. */
+static xiaotai_frame_result_t submit(uint64_t generation, unsigned index, size_t size)
+{
+    uint8_t data[XIAOTAI_PCMA_DOWN_MAX];
+    assert(size <= sizeof data);
+    for (size_t i = 0; i < size; i++)
+        data[i] = (uint8_t)(index * 37U + (index >> 8) * 11U + i * 5U);
+    const xiaotai_media_frame_t frame = {.data = data, .size = size, .format = XIAOTAI_FRAME_PCMA};
+    const xiaotai_frame_result_t result = xiaotai_media_submit(generation, &frame);
+    if (result == XIAOTAI_FRAME_OK) {
+        size_t n = 0;
+        assert(expected_count + 2U * size <= PLAYED_MAX);
+        assert(xiaotai_media_bridge_downlink(&reference, data, size, expected + expected_count, 2U * size, &n) ==
+               XIAOTAI_OK);
+        expected_count += n;
+    }
+    return result;
+}
+
+static void wait_played(void)
+{
+    const int64_t deadline = xiaotai_time_us() + 10000000;
+    while (atomic_load(&played_count) < expected_count) {
+        assert(xiaotai_time_us() < deadline);
+        xiaotai_delay_ms(1);
+    }
+}
+
+/* The speaker is stuck in its first write, so nothing leaves the queue while a
+ * burst arrives. That is the platform sending the start of an answer at once. */
+static void burst(uint64_t generation, bool external, size_t capacity, size_t block)
+{
+    atomic_store(&external_ram, external);
+    atomic_store(&played_count, 0);
+    expected_count = 0;
+    xiaotai_media_bridge_init(&reference);
+    assert(xiaotai_media_bridge_open(&reference) == XIAOTAI_OK);
+
+    assert(queue_bytes(generation, XIAOTAI_PLAYBACK_BURST) == capacity * sizeof(uint16_t));
+    assert(xiaotai_media_start(generation) == XIAOTAI_MEDIA_OK);
+    atomic_store(&hold, true);
+    unsigned index = 0;
+    assert(submit(generation, index++, block) == XIAOTAI_FRAME_OK);
+    assert(xiaotai_signal_take(&entered, 3000));
+
+    /* The write position starts one block in, so filling up also wraps. */
+    size_t room = capacity;
+    for (; room >= block; room -= block)
+        assert(submit(generation, index++, block) == XIAOTAI_FRAME_OK);
+    /* Refused blocks must not be heard, not even the part that would fit. A
+     * block of exactly the room left still goes in. */
+    assert(submit(generation, index++, block) == XIAOTAI_FRAME_AGAIN);
+    if (room) {
+        assert(submit(generation, index++, room + 1) == XIAOTAI_FRAME_AGAIN);
+        assert(submit(generation, index++, room) == XIAOTAI_FRAME_OK);
+    }
+    assert(submit(generation, index++, 1) == XIAOTAI_FRAME_AGAIN);
+    xiaotai_signal_give(&resume);
+    wait_played();
+
+    /* A drained queue takes blocks again. */
+    assert(submit(generation, index++, block) == XIAOTAI_FRAME_OK);
+    wait_played();
+    assert(xiaotai_media_stop(generation, 1000) == XIAOTAI_MEDIA_OK);
+    assert(atomic_load(&played_count) == expected_count);
+    assert(!memcmp(played, expected, expected_count * sizeof *played));
+    assert(xiaotai_media_bridge_close(&reference));
+}
+
+int main(void)
+{
+    assert(xiaotai_hal_init() == XIAOTAI_OK);
+    assert(!xiaotai_signal_init(&entered) && !xiaotai_signal_init(&resume));
+    uint64_t generation = 0;
+
+    /* Boards with external RAM keep 20 s, 320000 bytes. */
+    burst(++generation, true, BURST_EXTERNAL, PACKET);
+
+    /* Without external RAM a session starts and holds 400 ms, whatever the block size. */
+    burst(++generation, false, BURST_INTERNAL, PACKET);
+    burst(++generation, false, BURST_INTERNAL, XIAOTAI_PCMA_DOWN_MAX);
+    /* 300 does not divide the queue: 200 bytes stay free after ten blocks. */
+    burst(++generation, false, BURST_INTERNAL, 300);
+
+    /* The other policies are the same size on every board. */
+    for (int external = 0; external < 2; external++) {
+        atomic_store(&external_ram, external != 0);
+        assert(queue_bytes(++generation, XIAOTAI_PLAYBACK_DEFAULT) == 8U * XIAOTAI_PCMA_DOWN_MAX * sizeof(uint16_t));
+        assert(xiaotai_media_stop(generation, 0) == XIAOTAI_MEDIA_OK);
+        assert(queue_bytes(++generation, XIAOTAI_PLAYBACK_CONTINUOUS) ==
+               (XIAOTAI_PCMA_RATE_HZ * 320U / 1000U + XIAOTAI_PCMA_DOWN_MAX) * sizeof(uint16_t));
+        assert(xiaotai_media_stop(generation, 0) == XIAOTAI_MEDIA_OK);
+    }
+
+    xiaotai_signal_deinit(&entered);
+    xiaotai_signal_deinit(&resume);
+    printf("core_media_playback_queue: PASS\n");
+    return 0;
+}

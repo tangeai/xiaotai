@@ -73,4 +73,9 @@ xiaotai_host_test(app_live_call_hangup SOURCES live_call_hangup_test.c LINK xiao
                   INCLUDE ../src ../../../core/desk/src)
 if(TEST app_live_call_hangup)
     set_tests_properties(app_live_call_hangup PROPERTIES TIMEOUT 60)
+    # A hasty double press on 挂断, 拒接 or 结束: touch, keys and a talk with 小钛, each long enough for its own run.
+    foreach(part touch key ai)
+        add_test(NAME app_live_call_hangup_twice_${part} COMMAND app_live_call_hangup ${part})
+        set_tests_properties(app_live_call_hangup_twice_${part} PROPERTIES TIMEOUT 60)
+    endforeach()
 endif()

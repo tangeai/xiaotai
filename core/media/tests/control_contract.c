@@ -10,6 +10,7 @@
 CHECK(prepare, (uint64_t, const xiaotai_media_config_t *));
 CHECK(start, (uint64_t));
 CHECK(set_capture, (uint64_t, bool));
+CHECK(flush_playback, (uint64_t));
 CHECK(request_key, (uint64_t));
 CHECK(set_output, (unsigned, bool));
 CHECK(get_output, (unsigned *, bool *));

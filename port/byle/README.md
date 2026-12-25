@@ -84,7 +84,7 @@ inc="$sdk/include_lib"
   -isystem "$inc" -isystem "$inc/system" -isystem "$inc/system/generic" \
   -isystem "$inc/driver" -isystem "$inc/driver/cpu/br28" \
   -isystem "$inc/driver/cpu/br28/asm" -isystem "$inc/system/os" \
-  -c port/byle/time.c -o "$work/time.o"
+  -I port/common -c port/byle/time.c -o "$work/time.o"
 "$tc/bin/llvm-objdump.exe" -h "$work/time.o"
 "$tc/bin/llvm-nm.exe" -u "$work/time.o"
 ```
@@ -93,6 +93,41 @@ inc="$sdk/include_lib"
 - 最小工程启动时，在 SDK 定时器可用后由单个任务调用私有的 `byle_time_init()`，失败须报告并停止依赖计时的启动步骤。它注册一个允许低功耗的每小时采样回调，保证两次采样间隔小于 32 位 tick 的半周期。
 - 后续互斥锁、信号量和队列操作各用一个 `byle_wait_deadline()`。每次等待前调用 `byle_wait_next()`，轮询走非阻塞接口，永久等待单独处理，只有有限等待使用返回的正 tick 数。每段最多 65535 tick，醒来后按同一截止时间重算剩余量。
 - 这个步骤只编译目标文件。完整链接、双核与中断下的时间单调性、同优先级让出、低功耗唤醒和 UART 5 ms 边界均待实板验证。
+
+## 本次启动的 Unix 毫秒时钟
+
+固定 SDK 的 `gettimeofday()` 取自 `jiffies_msec()`，没有提供可信的日历起点。
+`time.c` 为共享 `clock_gate.c` 提供 `clock_wall_set` 和 `clock_wall_ms`。
+每次启动先返回 0，不读取或改写 RTC 和 VM。即便启用 `trust_kept_time`，本端口也没有跨重启的保留时间。
+
+在 `byle_time_init()` 成功且共享时钟初始化后，任务可用 `xiaotai_clock_set_unix_ms()` 写入可信 UTC 毫秒。
+时间必须严格晚于 `XIAOTAI_CLOCK_VALID_AFTER_S`。使用前检查 `xiaotai_clock_synced()`。
+读写在同一把计时锁内采样，按校准后经过的整毫秒推进，到 `INT64_MAX` 饱和。
+校时可以后退，不改变等待截止时间。毫秒是表示单位，实际精度取决于计数器、休眠和校时源。
+日历时钟接口供任务使用，中断计时仍用 `xiaotai_time_us()`。
+
+主机运行 `python3 tools/run_3_0_host_tests.py -R '^port_byle_(sync|time)$|^port_clock'`。
+`port_byle_sync` 使用共享门禁和模拟调度器验证启动、跨 tick、校时交错、回绕和饱和。
+在上述 Git Bash 窗口可单独验证原厂目标链接。
+
+```bash
+for unit in byle/time byle/sync byle/mem common/clock_gate common/clock_ntp; do
+  "$tc/bin/clang.exe" -target pi32v2 -mcpu=r3 -integrated-as -std=gnu11 -Oz -Wall -Wextra -Werror \
+    -mllvm -pi32v2-large-program=true -DCONFIG_CPU_BR28 -DCONFIG_UCOS_ENABLE \
+    -I port/include -I port/common -I port/byle/include -isystem "$tc/pi32v2-include" \
+    -isystem "$inc" -isystem "$inc/system" -isystem "$inc/system/generic" \
+    -isystem "$inc/driver" -isystem "$inc/driver/cpu/br28" \
+    -isystem "$inc/driver/cpu/br28/asm" -isystem "$inc/system/os" \
+    -c "port/$unit.c" -o "$work/${unit##*/}.o" || exit 1
+done
+"$tc/bin/pi32v2-ld.exe" -r "$work"/{time,sync,mem,clock_gate,clock_ntp}.o \
+  "$tc/pi32v2-lib/r3-large/libcompiler-rt.a" -o "$work/clock-port.o"
+"$tc/bin/llvm-nm.exe" "$work/clock-port.o" | grep 'clock_wall_'
+```
+
+两个 `clock_wall_*` 符号均应为已定义的 `T`。这里只验证可重定位链接。
+网络探测、后台校时和 POSIX 时区支持尚未接通，不能独立运行完整时钟服务。
+双核读写、中断延迟、低功耗唤醒后的误差及重启状态待实板验证。
 
 ## 同步对象
 
@@ -243,7 +278,7 @@ inc="$sdk/include_lib"
 在上文内存编译参数中补充 `-I port/byle/include -I port/common`，分别编译
 `port/byle/kv_vm.c`、`port/common/kv_worker.c` 和 `port/common/log_gate.c`。
 仅编译探针可用 `-DXIAOTAI_BYLE_KV_VM_ID=1` 覆盖启用路径，不能据此分配实板 ID。
-两个共享源文件需加 `-include stdint.h`，使固定工具链的原子操作头可见所需整数类型。
+两个共享源文件按下一节选择 BR28 原子操作头。
 
 ```bash
 "$tc/bin/pi32v2-ld.exe" -r "$work"/{time,sync,mem,task,kv_vm,kv_worker,log_gate}.o -o "$work/kv-port.o"
@@ -252,3 +287,33 @@ inc="$sdk/include_lib"
 
 可重定位链接应无未解析的 `xiaotai_*`。最终固件仍需解析厂商库、C 运行库及 `__sync_*` 原子操作。
 ACE86S 底板 V3 的冷启动和断电读回、删除后重启、VM 满载与回收、堆低水位及工作线程栈水位待实板验证。
+
+## BR28 C11 原子操作与目标链接
+
+在 Git Bash 中为使用 `xiaotai/port/atomic.h` 的 C 源文件添加以下参数。
+平台头先引入固定宽度整数类型，再使用 pi32 工具链自带的 `stdatomic.h`，保留调用方的 C11 内存序。
+
+```bash
+-I port/byle/include '-DXIAOTAI_PORT_ATOMIC_HEADER="xiaotai_atomic_port.h"' -mllvm -pi32v2-large-program=true
+```
+
+使用固定 SDK 的 `r3-large` 配置，在目标文件后链接同一工具链的 `libcompiler-rt.a`
+（SHA-256 `d91de93147d28e47deb9537c7b7b8d9d01ce7d1640eee955e2ae344d7107a6b0`）。
+SDK 已在最终链接时引入该库。独立检查上文的可重定位对象时可运行以下命令。
+
+```bash
+"$tc/bin/pi32v2-ld.exe" -r "$work/kv-port.o" "$tc/pi32v2-lib/r3-large/libcompiler-rt.a" -o "$work/resolved.o"
+"$tc/bin/llvm-nm.exe" -u "$work/resolved.o"
+python -B port/byle/tests/check_atomic_link.py
+```
+
+`resolved.o` 仍依赖 SDK 和 C 库，应无未解析的 `__sync_*` 或 `__atomic_*`。
+测试读取 `BYLE_PI32_DIR`，检查共享 KV 和日志代码的 LLVM 内存序及可重定位链接。
+另用日志读写入口做 LTO 链接，缺库时应报告 1、4 字节的交换与比较交换共四个缺失符号。
+补库后检查四个实际调用和定义，链接得到的 ELF 无未定义符号，仅用于检查链接，不能烧录。
+
+当前只验证了任务上下文所用代码的编译与链接。原子对象应位于自然对齐的可写 CPU 共享 RAM。
+原子加载也可能生成比较交换，不能用于只读区或外设寄存器。
+固定运行库直接保存和恢复中断配置并执行 `lockset`、`flush` 和 `lockclr`，
+不经过 SDK 的全局锁嵌套计数。不要在持有该锁时嵌套调用，也不要在不可屏蔽中断中使用。
+跨核可见性、中断状态恢复和最坏延迟仍需在硬件上验证。

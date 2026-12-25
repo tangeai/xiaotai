@@ -97,7 +97,8 @@ typedef enum {
 /* Same lifecycle and rollback as prepare. The original prepare selects
  * DEFAULT and LIVE. Choices apply only to this generation. Continuous
  * playback primes for 320 ms of audio or 320 ms from the first block,
- * whichever comes first. Burst playback accommodates 20 s of queued audio.
+ * whichever comes first. Burst playback accommodates 20 s of queued audio on
+ * boards with external RAM and at least 400 ms on boards without.
  * Unknown values, non-default policy without playback or non-default H.264
  * profile without H.264 return INVALID. Missing capability returns UNSUPPORTED
  * and buffer allocation failure returns NO_MEMORY. Never substitute another
@@ -180,6 +181,20 @@ xiaotai_media_status_t xiaotai_media_start(uint64_t generation);
  * microphone frames and waits for the active audio sink to return. Reopening
  * begins with fresh samples. Repeating the current setting succeeds. */
 xiaotai_media_status_t xiaotai_media_set_capture(uint64_t generation, bool transmit);
+
+/* Running with playback. Drop downlink audio accepted before this call and not
+ * yet handed to the output, e.g. when the platform interrupts an answer: queued
+ * frames, the rest of the block being written and decoder history. On OK none
+ * of it may enter the output. Samples the device already holds may drain.
+ * A concurrent submission falls entirely before or after the call. Audio
+ * accepted afterwards plays as it does after start, CONTINUOUS primes again.
+ *
+ * The session keeps running. Do not change capture, uplink, video, output
+ * settings or a local prompt, and do not wait for the queue to play out.
+ * These drops are requested, so audio_drops does not count them. An empty
+ * queue succeeds. A zero generation returns INVALID. Any other phase, a
+ * mismatched generation or a session without playback returns STATE. */
+xiaotai_media_status_t xiaotai_media_flush_playback(uint64_t generation);
 
 /* Running with H.264. Coalesce requests for the next encoded key frame. */
 xiaotai_media_status_t xiaotai_media_request_key(uint64_t generation);

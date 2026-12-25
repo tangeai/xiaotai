@@ -77,29 +77,45 @@ static xiaotai_err_t load_2x(const char *ns, xiaotai_net_credentials_t *credenti
     return result;
 }
 
+static xiaotai_err_t load_plain(const char *ns, xiaotai_net_credentials_t *credentials)
+{
+    size_t size = sizeof(*credentials);
+    const xiaotai_err_t result = xiaotai_kv_get_blob_strict(ns, "wifi", credentials, &size, XIAOTAI_KV_WAIT_MAX_MS);
+    return result == XIAOTAI_OK && size != sizeof(*credentials) ? XIAOTAI_ERR_INVALID_SIZE : result;
+}
+
 /* Reads only: from ns in the plain (raw) or the record layout; an import also
- * knows the record of 2.x, which like there wins over the older strings. */
+ * knows the record of 2.x, which like there wins over the older strings, and
+ * last, in a namespace with none of these, the plain record. */
 static xiaotai_err_t load_from(const char *ns, bool raw, bool import, xiaotai_net_credentials_t *credentials)
 {
     if (!credentials) return XIAOTAI_ERR_INVALID_ARG;
     memset(credentials, 0, sizeof(*credentials));
     credentials_record_t record = {0};
-    size_t expected = raw ? sizeof(record.credentials) : sizeof(record);
-    size_t size = expected;
-    xiaotai_err_t result = xiaotai_kv_get_blob_strict(ns, raw ? "wifi" : "credentials",
-        raw ? (void *)&record.credentials : (void *)&record, &size, XIAOTAI_KV_WAIT_MAX_MS);
-    if (result == XIAOTAI_OK) {
-        if (size != expected) result = XIAOTAI_ERR_INVALID_SIZE;
-        else if (!raw && record.version != 1) result = XIAOTAI_FAIL;
-    } else if (!raw && import && result == XIAOTAI_ERR_NOT_FOUND) {
-        result = load_2x(ns, &record.credentials);
+    xiaotai_err_t result;
+    if (raw) {
+        result = load_plain(ns, &record.credentials);
+    } else {
+        size_t size = sizeof(record);
+        result = xiaotai_kv_get_blob_strict(ns, "credentials", &record, &size, XIAOTAI_KV_WAIT_MAX_MS);
+        if (result == XIAOTAI_OK) {
+            if (size != sizeof(record)) result = XIAOTAI_ERR_INVALID_SIZE;
+            else if (record.version != 1) result = XIAOTAI_FAIL;
+        } else if (import && result == XIAOTAI_ERR_NOT_FOUND) {
+            result = load_2x(ns, &record.credentials);
+        }
     }
     if (!raw && result == XIAOTAI_ERR_NOT_FOUND) {
         result = xiaotai_kv_get_str(ns, "ssid", record.credentials.ssid,
                                     sizeof(record.credentials.ssid), XIAOTAI_KV_WAIT_MAX_MS);
-        if (result == XIAOTAI_OK) {
+        const bool no_ssid = result == XIAOTAI_ERR_NOT_FOUND;
+        if (result == XIAOTAI_OK || (import && no_ssid)) {
             result = xiaotai_kv_get_str(ns, "password", record.credentials.password,
                                         sizeof(record.credentials.password), XIAOTAI_KV_WAIT_MAX_MS);
+        }
+        if (import && no_ssid && result == XIAOTAI_ERR_NOT_FOUND) {
+            raw = true;
+            result = load_plain(ns, &record.credentials);
         }
     }
 
@@ -293,7 +309,7 @@ static void launcher_credentials(void)
     }
     const char *source = "the launcher's";
     if (result != XIAOTAI_OK && import) {
-        /* load_from validates by the record layout's read rule. */
+        /* load_from validates by the read rule of the layout it found. */
         result = load_from(import, false, true, &credentials);
         if (result != XIAOTAI_ERR_NOT_FOUND && result != XIAOTAI_OK) {
             XIAOTAI_LOGW("net", "imported network unusable (error=0x%x)", (unsigned)result);

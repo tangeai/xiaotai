@@ -21,6 +21,7 @@ def scaffold(template):
     board = gen.read_json(REFERENCE)
     board.update(id="example-" + template, vendor="Example", model="Prototype", revision=None,
                  target="esp32s3", tier="T2", project_dir="firmware/esp-idf/app")
+    board["migration"].pop("legacy_storage", None)  # A new board has no earlier firmware.
     board["resources"].update(psram_bytes=8 * product_build.MIB, ram_bytes=512 * 1024)
     devices, buses = board["wiring"]["devices"], board["wiring"]["buses"]
     buses["i2c"]["sda_pin"] = 2

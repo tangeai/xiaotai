@@ -6,6 +6,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "desk_config.h"
 #include "live_internal.h"
 #include "xiaotai/ai_wire.h"
 #include "xiaotai/framework.h"
@@ -14,8 +15,9 @@
 #include "xiaotai/port/os.h"
 #include "xiaotai/resource_lease.h"
 
-#define LIVE_MAX_DEVICES 64U
-#define LIVE_MAX_WECHATS 64U
+#define LIVE_MAX_DEVICES XIAOTAI_DESK_CONTACTS_MAX
+#define LIVE_MAX_WECHATS XIAOTAI_DESK_CONTACTS_MAX
+#define LIVE_MAX_RECENT_CALLS 16U
 #define LIVE_QUEUE_CAP 32U
 #define LIVE_AI_IO_CAP 6U
 #define LIVE_AI_CONNECT_TIMEOUT_MS 20000U
@@ -43,12 +45,21 @@ typedef enum {
     LIVE_PENDING_FG_ROOM,
 } live_pending_fg_kind_t;
 
+typedef enum {
+    LIVE_ROOM_START_ASSIGNED_OR_CREATE = 0,
+    LIVE_ROOM_START_ASSIGNED_ONLY,
+    LIVE_ROOM_START_INVITE,
+    LIVE_ROOM_START_CREATE_OPEN,
+    LIVE_ROOM_START_CREATE_PROTECTED,
+} live_room_start_mode_t;
+
 typedef struct {
     live_pending_fg_kind_t kind;
     live_lease_t lease;
     uint64_t biz_gen;
     bool room_has_invite;
     bool room_allow_create;
+    live_room_start_mode_t room_mode;
     xiaotai_ui_room_invite_t room_invite;
 } live_pending_fg_t;
 
@@ -98,15 +109,30 @@ typedef struct {
     uint64_t online_gen;
     uint16_t device_index;
     bool video;
+    bool has_opaque_ref;
+    xiaotai_cloud_service_wechat_ref opaque_ref;
+    char wechat_name[65];
     xiaotai_cloud_service_voip_contact wechat_contact;
     char room_code[XIAOTAI_UI_ROOM_CODE_DIGITS + 1U];
     char room_password[XIAOTAI_UI_ROOM_PASSWORD_DIGITS + 1U];
 } live_ai_handoff_t;
 
+/* Contacts beyond the capacity are not kept, only hashes of their names: a call
+ * by voice asks instead of dialling a kept contact of the same name. */
+#define LIVE_LEFT_OUT_MAX 48U
 typedef struct {
-    xiaotai_cloud_service_voip_contact contact;
+    uint16_t count; /* above LIVE_LEFT_OUT_MAX: not all of them are listed */
+    uint32_t names[LIVE_LEFT_OUT_MAX];
+} live_left_out_t;
+
+typedef struct {
+    xiaotai_cloud_service_voip_contact contact; /* legacy fallback only; zero when opaque_ref is used */
+    xiaotai_cloud_service_wechat_ref opaque_ref;
     char id[65];
+    char display_name[65];
     bool has_voip_route;
+    bool has_opaque_ref;
+    bool video_capable;
 } live_wechat_entry_t;
 
 typedef struct {
@@ -123,6 +149,8 @@ typedef struct {
         struct {
             char peer_id[65];
             char call_room[64];
+            bool has_opaque_ref;
+            xiaotai_cloud_service_wechat_ref opaque_ref;
             xiaotai_cloud_service_voip_contact wechat_contact;
             char room_code[XIAOTAI_UI_ROOM_CODE_DIGITS + 1U];
             char room_password[XIAOTAI_UI_ROOM_PASSWORD_DIGITS + 1U];
@@ -171,15 +199,26 @@ typedef struct {
 
     /* Active session tracking (owner serialized). */
     xiaotai_ui_snapshot_t snap;
+    xiaotai_ui_settings_view_t settings_view;
+    xiaotai_ui_network_view_t network_view;
+    xiaotai_ui_diag_view_t diag_view;
+    xiaotai_ui_recent_call_t recent_calls[LIVE_MAX_RECENT_CALLS];
+    int64_t bind_deadline_us;
+    uint16_t bind_total_s;
+    bool bind_expiry_known;
+    int64_t reg_boot_us;
     live_device_entry_t devices[LIVE_MAX_DEVICES];
     live_wechat_entry_t wechats[LIVE_MAX_WECHATS];
     uint16_t wechat_entry_count;
+    live_left_out_t left_out_devices, left_out_wechats;
 
     /* Call private state (owner serialized). */
     xiaotai_media_video_capabilities_t caps;
     xiaotai_cloud_service_voip_contact first_wechat;
     bool has_wechat, wechat, confirmed;
-    uint8_t guide, call_down;
+    uint8_t guide, call_down, call_orig_video_dir;
+    bool call_talked, call_contact_index_valid;
+    uint16_t call_contact_index;
     xiaotai_cloud_service_voip_ref voip_ref, last_incoming;
     uint64_t call_online, room_online;
     int64_t assignment_version;
@@ -196,6 +235,10 @@ typedef struct {
     bool join_sent, leaving, mic_pending;
     uint32_t mic_request;
     uint32_t ring_timer_id;
+    /* Wi-Fi went away while a device call was ringing. The deadline is 0 once
+     * the cloud is online again. */
+    uint32_t link_timer_id;
+    int64_t link_deadline_us;
     uint32_t answer_timer_id;
     int64_t ring_deadline_us;
     int64_t answer_deadline_us;
@@ -269,6 +312,7 @@ typedef struct {
     xiaotai_cloud_service_room active_room;
     char room_session_id[33];
     bool room_created_locally;
+    bool room_preserve_assignment;
     char room_local_password[XIAOTAI_UI_ROOM_PASSWORD_DIGITS + 1U];
     xiaotai_cloud_service_access_ref fg_access_ref;
     bool fg_has_access;
@@ -336,6 +380,11 @@ typedef struct {
     live_queued_req_t queue[LIVE_QUEUE_CAP];
     size_t q_head;
     size_t q_count;
+
+    /* Monotonic wall-clock anchor synced from assembly/cloud layer (zero port/clock.h dependency in core/desk). */
+    bool wall_clock_synced;
+    int64_t wall_clock_anchor_unix_s;
+    int64_t wall_clock_anchor_mono_us;
 } live_state_t;
 
 live_state_t *live_state_ptr(void);
@@ -347,6 +396,9 @@ bool live_lock_try_acquire(void);
 void live_lock_release(void);
 
 void live_copy_utf8(char *dst, size_t cap, const char *src);
+bool live_normalize_contact_name(const char *src, char *dst, size_t cap);
+/* Whether a contact left out carries this normalized name. */
+bool live_name_left_out(const live_left_out_t *list, const char *normalized);
 void live_recompute_actions_locked(void);
 void live_publish_locked(void);
 uint64_t live_alloc_gen_locked(void);
@@ -360,5 +412,6 @@ void live_session_on_rtc_event(const xiaotai_cloud_service_rtc_event *ev);
 void live_session_on_rtc_command(const xiaotai_cloud_service_rtc_command_event *ev);
 void live_session_on_handover_complete(uint64_t generation, xiaotai_err_t result);
 void live_session_on_lease_event(const xiaotai_event_t *event, void *ctx);
+void live_session_on_link_lost(void);
 void live_session_reset_timers_locked(void);
 void live_session_prepare_reset(void);

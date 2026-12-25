@@ -69,11 +69,30 @@ function(xiaotai_beken_prepare_components repo_root gen_dir)
                    "Require local physical key/touch confirmation during first binding" OFF)
         endif()
     endif()
-    set(_bind_confirm_block "")
+    set(_cloud_defs)
     if(XIAOTAI_BIND_REQUIRE_LOCAL_CONFIRM)
-        set(_bind_confirm_block
+        list(APPEND _cloud_defs "XIAOTAI_BIND_REQUIRE_LOCAL_CONFIRM=1")
+    endif()
+    if(DEFINED XIAOTAI_BOARD_ID AND NOT "${XIAOTAI_BOARD_ID}" STREQUAL "")
+        list(APPEND _cloud_defs "\"XIAOTAI_BOARD_ID=\\\"${XIAOTAI_BOARD_ID}\\\"\"")
+    endif()
+    if(DEFINED XIAOTAI_PROFILE_MODEL AND NOT "${XIAOTAI_PROFILE_MODEL}" STREQUAL "")
+        list(APPEND _cloud_defs "\"XIAOTAI_PROFILE_MODEL=\\\"${XIAOTAI_PROFILE_MODEL}\\\"\"")
+    endif()
+    if(DEFINED XIAOTAI_LEGACY_IDENTITY_SPACE AND NOT "${XIAOTAI_LEGACY_IDENTITY_SPACE}" STREQUAL "")
+        list(APPEND _cloud_defs
+            "\"XIAOTAI_LIVE_LEGACY_IDENTITY_SPACE=\\\"${XIAOTAI_LEGACY_IDENTITY_SPACE}\\\"\""
+            "XIAOTAI_LIVE_LEGACY_FINGERPRINT=${XIAOTAI_LEGACY_IDENTITY_FINGERPRINT}"
+            "\"XIAOTAI_LIVE_LEGACY_CLIENT_PREFIX=\\\"${XIAOTAI_LEGACY_IDENTITY_CLIENT_PREFIX}\\\"\"")
+    endif()
+    set(_cloud_defs_block "")
+    if(_cloud_defs)
+        string(JOIN "\n        " _cloud_defs_joined ${_cloud_defs})
+        set(_cloud_defs_block
 "if(NOT CMAKE_BUILD_EARLY_EXPANSION)
-    target_compile_definitions(\${COMPONENT_LIB} PRIVATE XIAOTAI_BIND_REQUIRE_LOCAL_CONFIRM=1)
+    target_compile_definitions(\${COMPONENT_LIB} PRIVATE
+        ${_cloud_defs_joined}
+    )
 endif()")
     endif()
 
@@ -89,10 +108,12 @@ endif()")
     # 2. Common layers (pure C11)
     _xt_prefix(_srcs "${repo_root}/common/json" src/json_parse.c src/json_query.c src/json_write.c)
     _xt_prefix(_incs "${repo_root}/common/json" include)
+    _xt_prefix(_priv "${repo_root}/common/json" src)
     _xt_write_component("${comp_root}" "xiaotai_json"
         "armino_component_register(
     SRCS ${_srcs}
     INCLUDE_DIRS ${_incs}
+    PRIV_INCLUDE_DIRS ${_priv}
     REQUIRES xiaotai_port
 )")
 
@@ -333,17 +354,19 @@ endif()")
     REQUIRES xiaotai_api xiaotai_contacts xiaotai_json xiaotai_port xiaotai_framework
              xiaotai_identity xiaotai_media xiaotai_desk
     PRIV_REQUIRES xiaotai_protocol xiaotai_hal xiaotai_net xiaotai_status_panel xiaotai_desk_console
+                  xiaotai_at
 )
-${_bind_confirm_block}")
+${_cloud_defs_block}")
 
     # 9. L1 UI & console front-end
     set(_panel_rel src/status_panel.c src/status_panel_font.c src/touch_ui.c
-                   src/status_panel_cjk.c src/key_gesture.c src/live_screen.c)
+                   src/status_panel_cjk.c src/live_screen.c
+                   "${repo_root}/app/ui_core/src/key_gesture.c")
     if(cjk_def)
         list(APPEND _panel_rel src/status_panel_cjk16.c)
     endif()
     _xt_prefix(_srcs "${repo_root}/app/status_panel" ${_panel_rel})
-    _xt_prefix(_incs "${repo_root}/app/status_panel" include)
+    _xt_prefix(_incs "${repo_root}/app/status_panel" include "${repo_root}/app/ui_core/include")
     _xt_write_component("${comp_root}" "xiaotai_status_panel"
         "armino_component_register(
     SRCS ${_srcs}

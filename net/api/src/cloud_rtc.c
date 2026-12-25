@@ -95,6 +95,7 @@ typedef struct CloudRtc {
     uint8_t *pool;
     /* Owner only, including inline callbacks. */
     bool delivery_failed, down_need_key, audio_sent, audio_received, video_attempted;
+    uint32_t audio_rx_dropped;
     atomic_bool down_audio_explicit, down_audio_subscribed;
     atomic_uint down_audio_stream;
     int64_t next_send_warning, next_video_warning;
@@ -854,15 +855,31 @@ static void on_frame(void *ctx, xiaotai_rtc_conn_t conn, const xiaotai_rtc_frame
         !r->bridge.downlink || atomic_load(&r->phase) != CONNECTED)
         return;
     Frame f = {.data = data, .size = size, .timestamp_ms = wire->timestamp_ms, .key = wire->key};
-    const bool audio_match = atomic_load(&r->down_audio_explicit)
-        ? (atomic_load(&r->down_audio_subscribed) && wire->stream == (uint8_t)atomic_load(&r->down_audio_stream))
-        : (wire->stream == r->bridge.audio_stream);
-    if (wire->media == XIAOTAI_RTC_MEDIA_AUDIO && audio_match) {
-        if (!data || !size || size > XIAOTAI_PCMA_DOWN_MAX || wire->codec || wire->key)
+    if (wire->media == XIAOTAI_RTC_MEDIA_AUDIO) {
+        const bool audio_explicit = atomic_load(&r->down_audio_explicit);
+        const bool audio_sub = atomic_load(&r->down_audio_subscribed);
+        const uint8_t exp_stream = audio_explicit ? (uint8_t)atomic_load(&r->down_audio_stream)
+                                                  : r->bridge.audio_stream;
+        /* In RTC_LISTEN (live_view), a Web/H5 publisher's stream_id is independent of the
+         * locally subscribed stream_id, so any audio stream passes once subscribed.
+         * In RTC_DIAL (WeChat VoIP / AI / room / device call), keep exact stream matching. */
+        const bool audio_match = audio_explicit
+            ? (audio_sub && (r->mode == RTC(LISTEN) || wire->stream == exp_stream))
+            : (wire->stream == exp_stream);
+        if (!audio_match || !data || !size || size > XIAOTAI_PCMA_DOWN_MAX || wire->codec || wire->key) {
+            const uint32_t n = ++r->audio_rx_dropped;
+            if (n <= 3U || (n % 100U) == 0U) {
+                XIAOTAI_LOGW("rtc",
+                             "audio rx drop count=%u mode=%d stream=%u explicit=%d sub=%d exp_stream=%u size=%u codec=%u key=%d",
+                             (unsigned)n, (int)r->mode, (unsigned)wire->stream, (int)audio_explicit,
+                             (int)audio_sub, (unsigned)exp_stream, (unsigned)size,
+                             (unsigned)wire->codec, (int)wire->key);
+            }
             return;
+        }
         if (!r->audio_received) {
             r->audio_received = true;
-            XIAOTAI_LOGI("rtc", "first audio rx stream_id=%u", (unsigned)wire->stream);
+            XIAOTAI_LOGI("rtc", "first audio rx stream_id=%u bytes=%u", (unsigned)wire->stream, (unsigned)size);
         }
         f.format = XIAOTAI_FRAME_PCMA;
         r->bridge.downlink(r->generation, &f);

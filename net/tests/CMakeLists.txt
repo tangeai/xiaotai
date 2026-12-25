@@ -95,13 +95,14 @@ if(TEST net_store)
     add_test(NAME net_store_launcher COMMAND net_store launcher)
     add_test(NAME net_store_import COMMAND net_store import)
     add_test(NAME net_store_import_2x COMMAND net_store import_2x)
+    add_test(NAME net_store_import_plain COMMAND net_store import_plain)
     add_test(NAME net_store_forget_suppress COMMAND net_store forget_suppress)
     add_test(NAME net_history COMMAND net_store history)
     add_test(NAME net_history_492 COMMAND net_store history_492)
     add_test(NAME net_store_legacy_failures COMMAND net_store legacy_failures)
     add_test(NAME net_history_legacy_failures COMMAND net_store legacy_history_failures)
     set_tests_properties(net_store_plain net_store_serial net_store_timeout net_store_launcher net_store_import net_store_import_2x
-        net_store_forget_suppress net_history net_history_492
+        net_store_import_plain net_store_forget_suppress net_history net_history_492
         net_store_legacy_failures net_history_legacy_failures
         PROPERTIES LABELS xiaotai_net TIMEOUT 30)
     foreach(index RANGE 0 6)
@@ -147,6 +148,9 @@ if(TEST net_serial)
 endif()
 
 xiaotai_host_test(net_live_network SOURCES live_network_test.c LINK xiaotai_net INCLUDE ../src)
+# The same module built for a board whose earlier firmware used another namespace.
+xiaotai_host_test(net_live_import_space SOURCES live_network_test.c ../src/live_network.c LINK xiaotai_net INCLUDE ../src)
+target_compile_definitions(net_live_import_space PRIVATE XIAOTAI_NET_LIVE_IMPORT_SPACE="early_fw")
 net_setup_page()
 xiaotai_host_test(net_beken_platform SOURCES beken_platform_test.c ../beken/udp.c ../beken/page.c
                   ../beken/portal_server.c ../beken/trace.c ../beken/probe.c ../src/probe.c ../src/probe_v2.c

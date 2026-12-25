@@ -5,6 +5,7 @@
 #include "xiaotai/framework.h"
 #include "xiaotai/presence.h"
 #include "xiaotai/rtc_tirtc.h"
+#include "xiaotai/port/clock.h"
 #include "xiaotai/port/os.h"
 #include "xiaotai_http_host.h"
 #include "xiaotai_mqtt_host.h"
@@ -74,6 +75,8 @@ static bool reject_login, check_login;
 static const char *expected_profiles;
 char http_profile[2304];
 static char http_voip_call[2304];
+static char http_room_body[256];
+static const char *report_response = NULL;
 static const char late_ring[] =
     "{\"channel\":\"wx\",\"type\":\"call_incoming\",\"payload\":{\"wx_from\":\"fixture\","
     "\"wx_user_openid\":\"fallback\",\"wx_room_id\":\"old\",\"peer_id\":\"agent\",\"token\":\"access\"}}";
@@ -98,6 +101,11 @@ static void http(void *ctx, const xiaotai_http_host_request_t *q, xiaotai_http_h
 {
     (void)ctx;
     const char *body = response;
+    if ((strstr(q->url, "/group/device/join") || strstr(q->url, "/group/device/create")) &&
+        q->body && q->body_size < sizeof http_room_body) {
+        memcpy(http_room_body, q->body, q->body_size);
+        http_room_body[q->body_size] = '\0';
+    }
     if (strstr(q->url, "/device/profile") || strstr(q->url, "/voip/device/call")) {
         char json[2304] = {0};
         assert(q->body_size < sizeof json);
@@ -124,6 +132,8 @@ static void http(void *ctx, const xiaotai_http_host_request_t *q, xiaotai_http_h
             assert(strstr(json, "\"wx_app_id\":\"\"") && strstr(json, "\"wx_model_id\":\"\""));
         } else if (strstr(json, "\"wx_user_openid\":\"slot-")) {
             assert(strstr(json, "\"wx_room_type\":\"voice\""));
+        } else if (strstr(json, "\"wx_user_openid\":\"openid_secret_")) {
+            /* v3 multi-WeChat opaque-ref call */
         } else if (strstr(json, "\"wx_user_openid\":\"bob\"")) {
             stale_ring(early_ring);
             body = "{\"code\":200,\"data\":{\"call_id\":\"second\"}}";
@@ -149,7 +159,9 @@ static void http(void *ctx, const xiaotai_http_host_request_t *q, xiaotai_http_h
     else if (strstr(q->url, "/device/report")) {
         const char expected[] = "{\"mac\":\"binding\"}";
         assert(q->body_size == sizeof expected - 1 && !memcmp(q->body, expected, q->body_size));
-        body = "{\"code\":200,\"data\":{\"code\":\"123456\",\"temp_client_id\":\"guest\",\"temp_token\":\"test\"}}";
+        body = report_response
+                   ? report_response
+                   : "{\"code\":200,\"data\":{\"code\":\"123456\",\"temp_client_id\":\"guest\",\"temp_token\":\"test\"}}";
     } else if (!body)
         body = "{\"code\":200,\"data\":{\"peer_id\":\"agent\",\"device_id\":\"peer\",\"token\":\"access\"}}";
     if (check_login && strstr(q->url, "/device/token")) {
@@ -2360,6 +2372,134 @@ void cloud_extension_test(const char *only)
     assert(atomic_load(&last_key_gen) == 51U && atomic_load(&last_key_stream) == 11U);
     finish(s, 51);
     expected_id = NULL;
+
+    /* v3 Contract Extension: Multi-WeChat opaque routing (0 wx_* leak),
+     * open-room create/join empty password, and server bind code exp passthrough. */
+    response = "{\"code\":200,\"data\":{\"contacts\":["
+               "{\"type\":\"voip\",\"device_id\":\"wx1\",\"name\":\"Alice\",\"video_capable\":true,"
+               "\"wx_app_id\":\"wxappA\",\"wx_model_id\":\"wxmodA\",\"wx_user_openid\":\"openid_secret_A\",\"wx_sn\":\"sn_secret_A\"},"
+               "{\"type\":\"voip\",\"device_id\":\"wx2\",\"name\":\"Bob\",\"video_capable\":false,"
+               "\"wx_app_id\":\"wxappB\",\"wx_model_id\":\"wxmodB\",\"wx_user_openid\":\"openid_secret_B\",\"wx_sn\":\"sn_secret_B\"},"
+               "{\"type\":\"device\",\"device_id\":\"dev-1\",\"name\":\"Desk\"}"
+               "]}}";
+    xiaotai_cloud_service_contact v3_items[4];
+    xiaotai_cloud_service_contact_stats v3_stats = {0};
+    assert(!CS(contacts)(s, v3_items, 4, &v3_stats) && v3_stats.count == 3 && v3_stats.wechat == 2);
+
+    xiaotai_cloud_service_wechat_entry we0 = {0}, we1 = {0}, we2 = {0};
+    assert(CS(wechat_contact_get)(NULL, 0, &we0) == XIAOTAI_ERR_INVALID_ARG);
+    assert(CS(wechat_contact_get)(s, 0, NULL) == XIAOTAI_ERR_INVALID_ARG);
+    assert(!CS(wechat_contact_get)(s, 0, &we0));
+    assert(!CS(wechat_contact_get)(s, 1, &we1));
+    assert(CS(wechat_contact_get)(s, 2, &we2) == XIAOTAI_ERR_NOT_FOUND);
+    assert(!strcmp(we0.name, "Alice") && we0.video_capable);
+    assert(!strcmp(we1.name, "Bob") && !we1.video_capable);
+    /* Verify zero wx_* credentials leaked into wechat_entry bytes. */
+    for (size_t i = 0; i + 6 <= sizeof we1; ++i) {
+        assert(memcmp((const uint8_t *)&we1 + i, "openid", 6) != 0);
+        assert(memcmp((const uint8_t *)&we1 + i, "wxappB", 6) != 0);
+        assert(memcmp((const uint8_t *)&we1 + i, "secret", 6) != 0);
+    }
+
+    /* Dial 2nd WeChat contact purely via opaque wechat_ref; verify HTTP body carries Bob's real wx_* fields. */
+    response = "{\"code\":200,\"data\":{\"call_id\":\"v3-bob\"}}";
+    http_voip_call[0] = '\0';
+    assert(!CS(voip_call_by_ref)(s, we1.ref, XIAOTAI_CLOUD_SERVICE_VOIP_AUDIO, 201));
+    assert(strstr(http_voip_call, "\"wx_user_openid\":\"openid_secret_B\"") != NULL);
+    assert(strstr(http_voip_call, "\"wx_app_id\":\"wxappB\"") != NULL);
+    assert(!CS(voip_cancel)(s, 201));
+
+    /* Reject zero ref and mutated/stale ref. */
+    const xiaotai_cloud_service_wechat_ref zero_ref = {0};
+    assert(CS(voip_call_by_ref)(s, zero_ref, XIAOTAI_CLOUD_SERVICE_VOIP_AUDIO, 202) == XIAOTAI_ERR_INVALID_ARG);
+    xiaotai_cloud_service_wechat_ref bad_ref = we1.ref;
+    bad_ref.opaque[0] ^= 1U;
+    assert(CS(voip_call_by_ref)(s, bad_ref, XIAOTAI_CLOUD_SERVICE_VOIP_AUDIO, 202) == XIAOTAI_ERR_INVALID_STATE);
+
+    /* Open room create & join accept empty password "", reject 1..3 digit passwords. */
+    response = "{\"code\":200,\"data\":{\"room_id\":\"open-room\"}}";
+    http_room_body[0] = '\0';
+    assert(!CS(room_create)(s, ""));
+    assert(strstr(http_room_body, "\"password\":\"\"") != NULL);
+    http_room_body[0] = '\0';
+    assert(!CS(room_join)(s, "654321", ""));
+    assert(strstr(http_room_body, "\"password\":\"\"") != NULL);
+    assert(CS(room_create)(s, "12") == XIAOTAI_ERR_INVALID_ARG);
+    assert(CS(room_join)(s, "654321", "123") == XIAOTAI_ERR_INVALID_ARG);
+    assert(CS(room_join)(s, "654321", "12a4") == XIAOTAI_ERR_INVALID_ARG);
+
+    /* Re-login invalidates previous opaque wechat_ref. */
+    response = NULL;
+    assert(!CS(online_stop)(s));
+    assert(!CS(session_login)(s, &login, 500));
+    assert(CS(voip_call_by_ref)(s, we1.ref, XIAOTAI_CLOUD_SERVICE_VOIP_AUDIO, 203) == XIAOTAI_ERR_INVALID_STATE);
+
+    /* Server binding code exp passthrough (expires_in + 40901 reuse without reset + expired rejection). */
+    Session *bs = NULL;
+    const CS(session_options) bopt = {.builtin_url = "http://discovery.test/services",
+                                      .http_ms = 500, .bind_budget_ms = 180000, .cleanup_margin_ms = 500};
+    assert(!CS(session_create)(&bopt, &bs));
+    const CS(report_fields) brep = {.fingerprint = "binding"};
+    report_response = "{\"code\":200,\"data\":{\"code\":\"654321\",\"temp_client_id\":\"guest\","
+                      "\"temp_token\":\"test\",\"expires_in\":120}}";
+    assert(!CS(bind_report)(bs, &brep, 500));
+    char bcode[16] = {0};
+    CS(expiry) bexp1 = {0}, bexp2 = {0};
+    assert(!CS(bind_code)(bs, bcode, sizeof bcode, &bexp1));
+    assert(!strcmp(bcode, "654321") && bexp1.known && bexp1.remaining_s <= 120U && bexp1.remaining_s >= 115U);
+    assert(bexp1.remaining_ms > 0U);
+    /* Advance 10s, trigger 40901 idempotent reuse: countdown MUST continue decreasing, never reset! */
+    xiaotai_os_host_advance_us(10000000);
+    report_response = "{\"code\":40901,\"message\":\"exists\"}";
+    assert(CS(bind_report)(bs, &brep, 500) == XIAOTAI_ERR_BUSY);
+    assert(!CS(bind_code)(bs, bcode, sizeof bcode, &bexp2));
+    assert(!strcmp(bcode, "654321") && bexp2.known && bexp2.remaining_s <= bexp1.remaining_s - 9U);
+    /* Advance past 120s server expiry: bind_code MUST return INVALID_STATE and wipe code & expiry. */
+    xiaotai_os_host_advance_us(120000000);
+    assert(CS(bind_code)(bs, bcode, sizeof bcode, &bexp2) == XIAOTAI_ERR_INVALID_STATE);
+    assert(bcode[0] == '\0' && !bexp2.known && bexp2.remaining_s == 0U && bexp2.remaining_ms == 0U);
+    assert(!CS(bind_close)(bs));
+
+    /* JWT temp_token exp claim fallback (exp = now + 600s, clamped to 180s bind_budget_ms). */
+    const int64_t jwt_exp_s = (xiaotai_clock_unix_ms() / 1000LL) + 600LL;
+    char jwt_payload[48] = {0};
+    const int jwt_plen = snprintf(jwt_payload, sizeof jwt_payload, "{\"exp\":%lld}", (long long)jwt_exp_s);
+    assert(jwt_plen > 0 && (size_t)jwt_plen < sizeof jwt_payload);
+    static const char b64url[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    char jwt_b64[80] = {0};
+    size_t jout = 0U;
+    for (size_t i = 0U; i < (size_t)jwt_plen; i += 3U) {
+        const uint32_t b0 = (uint8_t)jwt_payload[i];
+        const uint32_t b1 = (i + 1U < (size_t)jwt_plen) ? (uint8_t)jwt_payload[i + 1U] : 0U;
+        const uint32_t b2 = (i + 2U < (size_t)jwt_plen) ? (uint8_t)jwt_payload[i + 2U] : 0U;
+        const uint32_t v = (b0 << 16) | (b1 << 8) | b2;
+        jwt_b64[jout++] = b64url[(v >> 18) & 0x3FU];
+        jwt_b64[jout++] = b64url[(v >> 12) & 0x3FU];
+        if (i + 1U < (size_t)jwt_plen) jwt_b64[jout++] = b64url[(v >> 6) & 0x3FU];
+        if (i + 2U < (size_t)jwt_plen) jwt_b64[jout++] = b64url[v & 0x3FU];
+    }
+    jwt_b64[jout] = '\0';
+    char jwt_resp[256] = {0};
+    assert(snprintf(jwt_resp, sizeof jwt_resp,
+                    "{\"code\":200,\"data\":{\"code\":\"998877\",\"temp_client_id\":\"guest\","
+                    "\"temp_token\":\"eyJhbGciOiJIUzI1NiJ9.%s.sig\"}}",
+                    jwt_b64) > 0);
+    report_response = jwt_resp;
+    assert(!CS(bind_report)(bs, &brep, 500));
+    assert(!CS(bind_code)(bs, bcode, sizeof bcode, &bexp1));
+    assert(!strcmp(bcode, "998877") && bexp1.known && bexp1.expires_at_unix_s == jwt_exp_s);
+    assert(bexp1.remaining_s <= 180U && bexp1.remaining_s >= 170U); /* clamped to bind_budget_ms */
+    assert(!CS(bind_close)(bs));
+
+    /* Huge abs_exp (> INT64_MAX/1000) must not overflow or report known expiry (UBSan-safe). */
+    report_response = "{\"code\":200,\"data\":{\"code\":\"112233\",\"temp_client_id\":\"guest\","
+                      "\"temp_token\":\"test\",\"exp\":9223372036854775}}";
+    assert(!CS(bind_report)(bs, &brep, 500));
+    assert(!CS(bind_code)(bs, bcode, sizeof bcode, &bexp1));
+    assert(!strcmp(bcode, "112233") && !bexp1.known && bexp1.expires_at_unix_s == 0LL);
+    assert(!CS(bind_close)(bs));
+    report_response = NULL;
+    assert(!CS(session_destroy)(&bs));
 
     voip_lock_check_session = NULL;
     response = NULL;

@@ -72,6 +72,10 @@ void live_sess_clear_ai_protocol_locked(void)
     g_live.ai_fail_stage = NULL;
     g_live.ai_fail_err = XIAOTAI_OK;
     g_live.ai_fail_stop_rtc = false;
+    g_live.snap.ai_phase = XIAOTAI_UI_AI_IDLE;
+    g_live.snap.ai_speaker = XIAOTAI_UI_SPEAKER_NONE;
+    g_live.snap.ai_level = 0U;
+    g_live.snap.ai_caption_duration_ms = 0U;
 }
 
 static void format_ai_request_id(uint64_t rtc_gen, char out[XIAOTAI_AI_WIRE_REQUEST_ID_MAX])
@@ -648,8 +652,12 @@ void live_sess_ai_exec_io_op(live_ai_io_op_t *op)
         if (op->wechat) {
             XIAOTAI_LOGI(LIVE_TAG, "wx dial gen=%llu %s", (unsigned long long)op->biz_gen,
                          op->video ? "video" : "audio");
-            if (op->cs && op->cops.voip_call && op->cops.voip_cancel) {
-                err = op->cops.voip_call(op->cs, &op->handoff.wechat_contact, op->dir, op->biz_gen);
+            if (op->cs && op->cops.voip_cancel) {
+                if (op->handoff.has_opaque_ref && op->cops.voip_call_by_ref) {
+                    err = op->cops.voip_call_by_ref(op->cs, op->handoff.opaque_ref, op->dir, op->biz_gen);
+                } else if (op->cops.voip_call) {
+                    err = op->cops.voip_call(op->cs, &op->handoff.wechat_contact, op->dir, op->biz_gen);
+                }
                 if (err == XIAOTAI_OK) {
                     const live_sess_voip_attempt_t attempt = {op->cs, op->cops.voip_cancel, op->biz_gen};
                     live_lock_acquire();
@@ -988,6 +996,8 @@ void live_sess_continue_ai_with_lease_owner(uint64_t gen)
         if (g_live.snap.ai.generation == gen) {
             g_live.ai_handshake_acked = true;
             g_live.snap.ai.state = XIAOTAI_UI_SESSION_ACTIVE;
+            g_live.snap.ai_phase = XIAOTAI_UI_AI_LISTENING;
+            g_live.snap.ai_speaker = XIAOTAI_UI_SPEAKER_NONE;
             g_live.ai_start_us = xiaotai_time_us();
             ++g_live.snap.rounds;
             live_publish_locked();
@@ -1066,6 +1076,8 @@ void live_sess_ai_submit_action_owner(uint64_t generation)
         cs = g_live.cloud_session;
         cops = g_live.cloud_ops;
         ready = true;
+        g_live.snap.ai_phase = XIAOTAI_UI_AI_THINKING;
+        live_publish_locked();
     }
     live_lock_release();
     if (!ready) {
@@ -1226,12 +1238,15 @@ void live_sess_execute_ai_handoff_target_owner(const live_ai_handoff_t *handoff)
             g_live.snap.call.state == XIAOTAI_UI_CALL_IDLE &&
             g_live.snap.contacts_generation != 0U && g_live.snap.contacts_generation == handoff->book_gen &&
             (!wechat ? (handoff->device_index < g_live.snap.device_count && g_live.cloud_ops.call_request != NULL)
-                     : (g_live.cloud_ops.voip_call != NULL && g_live.cloud_ops.voip_cancel != NULL))) {
+                     : (g_live.cloud_ops.voip_cancel != NULL &&
+                        (handoff->has_opaque_ref ? g_live.cloud_ops.voip_call_by_ref != NULL
+                                                 : g_live.cloud_ops.voip_call != NULL)))) {
             online = g_live.online_gen;
             use_caps = live_media_ops()->get_video_capabilities != NULL;
             caps = g_live.caps;
             if (wechat) {
-                live_copy_utf8(peer_name, sizeof peer_name, handoff->wechat_contact.name);
+                live_copy_utf8(peer_name, sizeof peer_name,
+                               handoff->wechat_name[0] ? handoff->wechat_name : handoff->wechat_contact.name);
             } else {
                 memcpy(peer_id, g_live.devices[handoff->device_index].id, sizeof peer_id);
                 memcpy(peer_name, g_live.devices[handoff->device_index].name, sizeof peer_name);
@@ -1318,6 +1333,19 @@ void live_sess_execute_ai_handoff_target_owner(const live_ai_handoff_t *handoff)
             .video = video ? 1U : 0U,
             .previous_released = 1U,
         };
+        g_live.snap.call_is_wechat = wechat ? 1U : 0U;
+        g_live.snap.call_mic_muted = 0U;
+        g_live.snap.call_camera_off = 0U;
+        g_live.snap.call_video_rotation = 0U;
+        g_live.call_orig_video_dir =
+            (video && down) ? XIAOTAI_UI_CALL_VIDEO_SENDRECV
+            : video ? XIAOTAI_UI_CALL_VIDEO_SENDONLY
+            : down ? XIAOTAI_UI_CALL_VIDEO_RECVONLY
+                   : XIAOTAI_UI_CALL_VIDEO_NONE;
+        g_live.snap.call_video_dir = g_live.call_orig_video_dir;
+        g_live.call_talked = false;
+        g_live.call_contact_index_valid = !wechat;
+        g_live.call_contact_index = !wechat ? handoff->device_index : 0U;
         live_copy_utf8(g_live.snap.call.peer, sizeof g_live.snap.call.peer, peer_name[0] ? peer_name : peer_id);
         memcpy(g_live.call_peer_id, peer_id, sizeof g_live.call_peer_id);
         g_live.call_room[0] = '\0';
@@ -1357,8 +1385,13 @@ void live_sess_execute_ai_handoff_target_owner(const live_ai_handoff_t *handoff)
             .cs = cs,
             .cops = cops,
         };
-        if (wechat) op.handoff.wechat_contact = handoff->wechat_contact;
-        else memcpy(op.handoff.peer_id, peer_id, sizeof op.handoff.peer_id);
+        if (wechat) {
+            op.handoff.has_opaque_ref = handoff->has_opaque_ref;
+            op.handoff.opaque_ref = handoff->opaque_ref;
+            op.handoff.wechat_contact = handoff->wechat_contact;
+        } else {
+            memcpy(op.handoff.peer_id, peer_id, sizeof op.handoff.peer_id);
+        }
 
         const xiaotai_err_t qerr = live_sess_enqueue_ai_io(&op);
         xiaotai_live_wipe(&op, sizeof op);
@@ -1965,7 +1998,7 @@ bool live_sess_ai_on_rtc_event_locked(const xiaotai_cloud_service_rtc_event *ev)
     return true;
 }
 
-static bool normalize_contact_name(const char *src, char *dst, size_t cap)
+bool live_normalize_contact_name(const char *src, char *dst, size_t cap)
 {
     if (!src || !dst || cap == 0U) return false;
     size_t used = 0U;
@@ -2080,7 +2113,7 @@ static void handle_ai_tool_command_owner(uint64_t biz_gen, uint64_t rtc_gen, con
     } else if (msg->tool_kind == XIAOTAI_AI_WIRE_TOOL_CALL_CONTACT) {
         char wanted_name[65] = {0};
         const bool has_name = msg->target_name[0] != '\0' &&
-                              normalize_contact_name(msg->target_name, wanted_name, sizeof wanted_name);
+                              live_normalize_contact_name(msg->target_name, wanted_name, sizeof wanted_name);
         const bool has_id = msg->target_id[0] != '\0';
         if (!has_name && !has_id) {
             err_code = -32602;
@@ -2092,16 +2125,19 @@ static void handle_ai_tool_command_owner(uint64_t biz_gen, uint64_t rtc_gen, con
         } else {
             size_t matches = 0U;
             bool matched_wechat = false;
+            bool matched_by_name = false; /* not by an ID given as the name */
             uint16_t matched_idx = 0U;
 
             if (msg->channel != XIAOTAI_AI_WIRE_CHANNEL_WECHAT) {
                 for (uint16_t i = 0U; i < g_live.snap.device_count; ++i) {
                     const live_device_entry_t *d = &g_live.devices[i];
                     bool hit = false;
+                    bool by_name = false;
                     if (has_name) {
                         char norm[65] = {0};
-                        hit = (normalize_contact_name(d->name, norm, sizeof norm) && strcmp(norm, wanted_name) == 0) ||
-                              (!has_id && strcmp(d->id, msg->target_name) == 0);
+                        by_name = live_normalize_contact_name(d->name, norm, sizeof norm) &&
+                                  strcmp(norm, wanted_name) == 0;
+                        hit = by_name || (!has_id && strcmp(d->id, msg->target_name) == 0);
                         if (hit && has_id && strcmp(d->id, msg->target_id) != 0) hit = false;
                     } else {
                         hit = strcmp(d->id, msg->target_id) == 0;
@@ -2110,6 +2146,7 @@ static void handle_ai_tool_command_owner(uint64_t biz_gen, uint64_t rtc_gen, con
                         ++matches;
                         if (matches == 1U) {
                             matched_wechat = false;
+                            matched_by_name = by_name;
                             matched_idx = i;
                         }
                     }
@@ -2118,55 +2155,77 @@ static void handle_ai_tool_command_owner(uint64_t biz_gen, uint64_t rtc_gen, con
             if (msg->channel != XIAOTAI_AI_WIRE_CHANNEL_DEVICE) {
                 for (uint16_t j = 0U; j < g_live.wechat_entry_count; ++j) {
                     const live_wechat_entry_t *w = &g_live.wechats[j];
+                    const char *wname = w->display_name[0] ? w->display_name : w->contact.name;
                     bool hit = false;
+                    bool by_name = false;
                     if (has_name) {
                         char norm[65] = {0};
-                        hit = (normalize_contact_name(w->contact.name, norm, sizeof norm) &&
-                               strcmp(norm, wanted_name) == 0) ||
+                        by_name = live_normalize_contact_name(wname, norm, sizeof norm) &&
+                                  strcmp(norm, wanted_name) == 0;
+                        hit = by_name ||
                               (!has_id && (strcmp(w->id, msg->target_name) == 0 ||
-                                           strcmp(w->contact.wx_user_openid, msg->target_name) == 0));
+                                           (!w->has_opaque_ref && strcmp(w->contact.wx_user_openid, msg->target_name) == 0)));
                         if (hit && has_id && strcmp(w->id, msg->target_id) != 0 &&
-                            strcmp(w->contact.wx_user_openid, msg->target_id) != 0) {
+                            (w->has_opaque_ref || strcmp(w->contact.wx_user_openid, msg->target_id) != 0)) {
                             hit = false;
                         }
                     } else {
                         hit = strcmp(w->id, msg->target_id) == 0 ||
-                              strcmp(w->contact.wx_user_openid, msg->target_id) == 0;
+                              (!w->has_opaque_ref && strcmp(w->contact.wx_user_openid, msg->target_id) == 0);
                     }
                     if (hit) {
                         ++matches;
                         if (matches == 1U) {
                             matched_wechat = true;
+                            matched_by_name = by_name;
                             matched_idx = j;
                         }
                     }
                 }
             }
 
+            /* The book may hold more contacts than are kept here. */
+            const bool left_out =
+                matches == 1U && matched_by_name && !has_id &&
+                ((msg->channel != XIAOTAI_AI_WIRE_CHANNEL_WECHAT &&
+                  live_name_left_out(&g_live.left_out_devices, wanted_name)) ||
+                 (msg->channel != XIAOTAI_AI_WIRE_CHANNEL_DEVICE &&
+                  live_name_left_out(&g_live.left_out_wechats, wanted_name)));
+
             if (matches == 0U) {
                 err_status = "not_found";
                 err_message = "未找到这个联系人";
-            } else if (matches > 1U) {
+            } else if (matches > 1U || left_out) {
                 err_status = "ambiguous_target";
                 err_message = "找到多个同名联系人，请说明设备或微信联系人";
             } else if (matched_wechat) {
                 const live_wechat_entry_t *w = &g_live.wechats[matched_idx];
-                if (!g_live.cloud_ops.voip_call || !g_live.cloud_ops.voip_cancel) {
+                const bool can_opaque = w->has_opaque_ref && g_live.cloud_ops.voip_call_by_ref != NULL;
+                const bool can_legacy = w->has_voip_route && w->contact.wx_user_openid[0] != '\0' &&
+                                        g_live.cloud_ops.voip_call != NULL;
+                if (!g_live.cloud_ops.voip_cancel || (!g_live.cloud_ops.voip_call && !g_live.cloud_ops.voip_call_by_ref)) {
                     err_status = "unsupported";
                     err_message = "当前不支持微信通话";
-                } else if (!w->has_voip_route || !w->contact.wx_user_openid[0]) {
+                } else if (!can_opaque && !can_legacy) {
                     err_status = "route_unavailable";
                     err_message = "该微信联系人缺少完整呼叫路由信息";
                 } else {
+                    const char *wname = w->display_name[0] ? w->display_name : w->contact.name;
                     handoff.kind = LIVE_AI_HANDOFF_WECHAT_CALL;
                     handoff.biz_gen = biz_gen;
                     handoff.rtc_gen = rtc_gen;
                     handoff.book_gen = g_live.snap.contacts_generation;
                     handoff.online_gen = g_live.online_gen;
-                    handoff.wechat_contact = w->contact;
+                    handoff.has_opaque_ref = can_opaque;
+                    if (can_opaque) {
+                        handoff.opaque_ref = w->opaque_ref;
+                    } else {
+                        handoff.wechat_contact = w->contact;
+                    }
+                    live_copy_utf8(handoff.wechat_name, sizeof handoff.wechat_name, wname);
                     handoff.video = msg->media != XIAOTAI_AI_WIRE_MEDIA_AUDIO;
                     reply_contact_type = "wechat_voip";
-                    live_copy_utf8(reply_matched_name, sizeof reply_matched_name, w->contact.name);
+                    live_copy_utf8(reply_matched_name, sizeof reply_matched_name, wname);
                     snprintf(reply_message, sizeof reply_message, "正在呼叫%s",
                              reply_matched_name[0] ? reply_matched_name : "微信联系人");
                 }
@@ -2336,6 +2395,8 @@ void live_sess_ai_on_rtc_command(const xiaotai_cloud_service_rtc_command_event *
                 g_live.ai_request_id[0] = '\0';
                 g_live.ai_round_started = false;
                 g_live.snap.ai.state = XIAOTAI_UI_SESSION_ACTIVE;
+                g_live.snap.ai_phase = XIAOTAI_UI_AI_LISTENING;
+                g_live.snap.ai_speaker = XIAOTAI_UI_SPEAKER_NONE;
                 g_live.ai_start_us = xiaotai_time_us();
                 ++g_live.snap.rounds;
                 live_publish_locked();
@@ -2377,7 +2438,10 @@ void live_sess_ai_on_rtc_command(const xiaotai_cloud_service_rtc_command_event *
                     live_copy_utf8(g_live.snap.ai_text, sizeof g_live.snap.ai_text, s_wire_msg.text);
                 }
                 g_live.ai_caption_appending = s_wire_msg.pieces && !s_wire_msg.final;
+                ++g_live.snap.ai_caption_seq;
             }
+            g_live.snap.ai_phase = XIAOTAI_UI_AI_SPEAKING;
+            g_live.snap.ai_speaker = XIAOTAI_UI_SPEAKER_ASSISTANT;
             live_publish_locked();
         }
         live_lock_release();
@@ -2402,6 +2466,9 @@ void live_sess_ai_on_rtc_command(const xiaotai_cloud_service_rtc_command_event *
         live_lock_acquire();
         if (g_live.snap.ai.generation == biz_gen && g_live.fg_rtc_gen == ev->generation) {
             g_live.ai_caption_appending = false;
+            g_live.snap.ai_phase = XIAOTAI_UI_AI_LISTENING;
+            g_live.snap.ai_speaker = XIAOTAI_UI_SPEAKER_NONE;
+            live_publish_locked();
         }
         live_lock_release();
         break;

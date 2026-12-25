@@ -112,11 +112,13 @@ ALLOWED_MODULE_DEPS: dict[str, set[str]] = {
     "firmware": {"port_public"},  # 启动装配按路径模式额外许可，不整体豁免
 }
 AEC_HEADERS = frozenset({"xiaotai/hal_audio_aec.h", "hal/include/xiaotai/hal_audio_aec.h"})
+VIDEO_DECODER_HEADERS = frozenset({"xiaotai/hal_video_decoder.h", "hal/include/xiaotai/hal_video_decoder.h"})
 FORBIDDEN_CALLER_HEADERS: dict[str, frozenset[str]] = {
-    # ④a 只交换标准媒体帧，不得通过存量 HAL 白名单直接操作视频编码器或回声消除器。
-    **{module: AEC_HEADERS | {"xiaotai/hal_video_encoder.h", "hal/include/xiaotai/hal_video_encoder.h"}
+    # ④a 只交换标准媒体帧，不得通过存量 HAL 白名单直接操作视频编解码器或回声消除器。
+    **{module: AEC_HEADERS | VIDEO_DECODER_HEADERS
+       | {"xiaotai/hal_video_encoder.h", "hal/include/xiaotai/hal_video_encoder.h"}
        for module in NET_MODULES},
-    "boards": AEC_HEADERS,  # 板级装配不参与音频块处理。
+    "boards": AEC_HEADERS | VIDEO_DECODER_HEADERS,  # 板级装配不参与音频块或视频解码处理。
     "core": frozenset({
         "xiaotai/api.h", "net/api/include/xiaotai/api.h",
         "xiaotai/cloud_media_bridge.h", "net/api/include/xiaotai/cloud_media_bridge.h",

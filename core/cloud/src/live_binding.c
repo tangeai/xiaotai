@@ -69,6 +69,8 @@ static struct {
     xiaotai_live_binding_env_t env;
     char fingerprint[18];
     xiaotai_ui_binding_t state;
+    xiaotai_cloud_service_expiry expiry;
+    uint8_t bind_reason;
     uint64_t last_generation;
 } s_bind;
 
@@ -113,14 +115,40 @@ static void notify_state_owner(void *ctx)
 {
     (void)ctx;
     xiaotai_ui_binding_t copy;
+    xiaotai_cloud_service_expiry expiry;
+    uint8_t bind_reason;
     xiaotai_live_binding_state_fn cb = NULL;
+    xiaotai_live_binding_expiry_fn exp_cb = NULL;
     void *cb_ctx = NULL;
     lock();
     copy = s_bind.state;
+    expiry = s_bind.expiry;
+    bind_reason = s_bind.bind_reason;
     cb = s_bind.env.on_state;
+    exp_cb = s_bind.env.on_expiry;
     cb_ctx = s_bind.env.on_state_ctx;
     unlock();
     if (cb) cb(&copy, cb_ctx);
+    if (exp_cb) exp_cb(&expiry, bind_reason, cb_ctx);
+}
+
+static uint8_t map_bind_reason(first_reason_t r, uint8_t ui_state, xiaotai_err_t err)
+{
+    switch (r) {
+    case XIAOTAI_CLOUD_SERVICE_BIND_IDENTITY_MISMATCH:
+        return XIAOTAI_UI_BIND_REASON_IDENTITY_MISMATCH;
+    case XIAOTAI_CLOUD_SERVICE_BIND_MALFORMED_GRANT:
+        return XIAOTAI_UI_BIND_REASON_MALFORMED_GRANT;
+    case XIAOTAI_CLOUD_SERVICE_BIND_SUBSCRIPTION_REJECTED:
+        return XIAOTAI_UI_BIND_REASON_SUBSCRIPTION_REJECTED;
+    default:
+        break;
+    }
+    if (err == XIAOTAI_ERR_TIMEOUT) return XIAOTAI_UI_BIND_REASON_EXPIRED;
+    if (ui_state == XIAOTAI_UI_BIND_FAILED || ui_state == XIAOTAI_UI_BIND_SAVE_FAILED) {
+        return XIAOTAI_UI_BIND_REASON_NETWORK;
+    }
+    return XIAOTAI_UI_BIND_REASON_NONE;
 }
 
 static void publish_state_locked(uint8_t state, uint8_t delivery, const char *code)
@@ -133,18 +161,26 @@ static void publish_state_locked(uint8_t state, uint8_t delivery, const char *co
         s_bind.state.code[n] = '\0';
     } else {
         wipe_bytes(s_bind.state.code, sizeof(s_bind.state.code));
+        s_bind.expiry = (xiaotai_cloud_service_expiry){0};
     }
-    if (s_bind.env.on_state) {
+    if (s_bind.env.on_state || s_bind.env.on_expiry) {
         (void)xiaotai_run(notify_state_owner, NULL);
     }
 }
 
-static void worker_publish(bind_worker_ctx_t *w, uint8_t state, uint8_t delivery, const char *code,
-                           bool mark_idle, bool update_retryable, bool retryable)
+static void worker_publish_ex(bind_worker_ctx_t *w, uint8_t state, uint8_t delivery, const char *code,
+                              const xiaotai_cloud_service_expiry *expiry, uint8_t bind_reason,
+                              bool mark_idle, bool update_retryable, bool retryable)
 {
     lock();
     if (!w->detached && s_bind.worker == w) {
         if (update_retryable) s_bind.receipt_retryable = retryable;
+        s_bind.bind_reason = bind_reason;
+        if (expiry) {
+            s_bind.expiry = *expiry;
+        } else {
+            s_bind.expiry = (xiaotai_cloud_service_expiry){0};
+        }
         publish_state_locked(state, delivery, code);
         if (mark_idle) {
             s_bind.busy = false;
@@ -152,6 +188,13 @@ static void worker_publish(bind_worker_ctx_t *w, uint8_t state, uint8_t delivery
         }
     }
     unlock();
+}
+
+static void worker_publish(bind_worker_ctx_t *w, uint8_t state, uint8_t delivery, const char *code,
+                           bool mark_idle, bool update_retryable, bool retryable)
+{
+    worker_publish_ex(w, state, delivery, code, NULL, XIAOTAI_UI_BIND_REASON_NONE,
+                      mark_idle, update_retryable, retryable);
 }
 
 static uint8_t map_delivery(first_delivery_t d, uint8_t previous)
@@ -214,13 +257,16 @@ static void run_start_flow(bind_worker_ctx_t *w)
 
     xiaotai_err_t err = first_bind_start(&w->fb, env->session, w->fingerprint, code, sizeof code, step_ms);
     if (err != XIAOTAI_OK) {
+        const uint8_t br = map_bind_reason(w->fb.reason, XIAOTAI_UI_BIND_FAILED, err);
         close_attempt(&w->fb);
         wipe_bytes(code, sizeof code);
-        worker_publish(w, XIAOTAI_UI_BIND_FAILED, XIAOTAI_UI_DELIVERY_NOT_SENT, NULL, true, true, false);
+        worker_publish_ex(w, XIAOTAI_UI_BIND_FAILED, XIAOTAI_UI_DELIVERY_NOT_SENT, NULL, NULL, br,
+                          true, true, false);
         return;
     }
 
-    worker_publish(w, XIAOTAI_UI_BIND_WAITING, XIAOTAI_UI_DELIVERY_NOT_SENT, code, false, true, false);
+    worker_publish_ex(w, XIAOTAI_UI_BIND_WAITING, XIAOTAI_UI_DELIVERY_NOT_SENT, code, &w->fb.expiry,
+                      XIAOTAI_UI_BIND_REASON_NONE, false, true, false);
     wipe_bytes(code, sizeof code);
 
     /* Wait for valid grant or cancellation while in WAITING. */
@@ -231,14 +277,17 @@ static void run_start_flow(bind_worker_ctx_t *w)
         unlock();
         if (stop) {
             close_attempt(&w->fb);
-            worker_publish(w, XIAOTAI_UI_UNBOUND, XIAOTAI_UI_DELIVERY_NOT_SENT, NULL, true, true, false);
+            worker_publish_ex(w, XIAOTAI_UI_UNBOUND, XIAOTAI_UI_DELIVERY_NOT_SENT, NULL, NULL,
+                              XIAOTAI_UI_BIND_REASON_NONE, true, true, false);
             return;
         }
         err = first_bind_receive(&w->fb, poll_ms);
         if (err == XIAOTAI_OK) break;
         if (err == XIAOTAI_ERR_BUSY || err == XIAOTAI_ERR_TIMEOUT) continue;
+        const uint8_t br = map_bind_reason(w->fb.reason, XIAOTAI_UI_BIND_FAILED, err);
         close_attempt(&w->fb);
-        worker_publish(w, XIAOTAI_UI_BIND_FAILED, XIAOTAI_UI_DELIVERY_NOT_SENT, NULL, true, true, false);
+        worker_publish_ex(w, XIAOTAI_UI_BIND_FAILED, XIAOTAI_UI_DELIVERY_NOT_SENT, NULL, NULL, br,
+                          true, true, false);
         return;
     }
 
@@ -290,10 +339,12 @@ static void run_start_flow(bind_worker_ctx_t *w)
     err = first_bind_save(&w->fb, true);
     if (err != XIAOTAI_OK) {
         const bool storage_err = w->fb.storage_failed || err != XIAOTAI_ERR_INVALID_RESPONSE;
+        const uint8_t fail_state = storage_err ? XIAOTAI_UI_BIND_SAVE_FAILED : XIAOTAI_UI_BIND_FAILED;
+        const uint8_t br = map_bind_reason(w->fb.reason, fail_state, err);
         close_attempt(&w->fb);
         /* On SAVE_FAILED never activate cached data or acknowledge! */
-        worker_publish(w, storage_err ? XIAOTAI_UI_BIND_SAVE_FAILED : XIAOTAI_UI_BIND_FAILED,
-                       XIAOTAI_UI_DELIVERY_NOT_SENT, NULL, true, true, false);
+        worker_publish_ex(w, fail_state, XIAOTAI_UI_DELIVERY_NOT_SENT, NULL, NULL, br,
+                          true, true, false);
         return;
     }
 
@@ -556,6 +607,8 @@ void xiaotai_live_binding_reset_timeout(uint32_t wait_ms)
     memset(&s_bind.env, 0, sizeof s_bind.env);
     wipe_bytes(s_bind.fingerprint, sizeof s_bind.fingerprint);
     wipe_bytes(&s_bind.state, sizeof s_bind.state);
+    s_bind.expiry = (xiaotai_cloud_service_expiry){0};
+    s_bind.bind_reason = XIAOTAI_UI_BIND_REASON_NONE;
     s_bind.configured = false;
     s_bind.busy = false;
     s_bind.receipt_retryable = false;
@@ -658,7 +711,7 @@ xiaotai_err_t xiaotai_live_first_bind_start(uint64_t generation)
     return XIAOTAI_OK;
 }
 
-xiaotai_err_t xiaotai_live_binding_action(xiaotai_ui_action_t action, uint64_t generation, bool from_external)
+xiaotai_err_t xiaotai_live_binding_action(uint8_t action, uint64_t generation, bool from_external)
 {
     if (from_external) return XIAOTAI_ERR_NOT_ALLOWED;
     if (generation == 0U) return XIAOTAI_ERR_INVALID_ARG;
@@ -671,6 +724,20 @@ xiaotai_err_t xiaotai_live_binding_action(xiaotai_ui_action_t action, uint64_t g
     }
 
     switch (action) {
+    case XIAOTAI_UI_BIND_REPLAY_CODE: {
+        if (s_bind.state.state != XIAOTAI_UI_BIND_WAITING || s_bind.state.code[0] == '\0') {
+            unlock();
+            return XIAOTAI_ERR_INVALID_STATE;
+        }
+        char code_copy[sizeof(s_bind.state.code)] = {0};
+        memcpy(code_copy, s_bind.state.code, sizeof code_copy);
+        const xiaotai_live_binding_replay_fn replay_cb = s_bind.env.on_replay_code;
+        void *cb_ctx = s_bind.env.on_state_ctx;
+        unlock();
+        if (replay_cb) replay_cb(code_copy, cb_ctx);
+        wipe_bytes(code_copy, sizeof code_copy);
+        return XIAOTAI_OK;
+    }
     case XIAOTAI_UI_BIND_CONFIRM:
         if (!s_bind.worker ||
             s_bind.state.state != XIAOTAI_UI_BIND_PENDING_CONFIRM ||
@@ -786,6 +853,15 @@ xiaotai_err_t xiaotai_live_binding_state(xiaotai_ui_binding_t *out)
     if (!out) return XIAOTAI_ERR_INVALID_ARG;
     lock();
     *out = s_bind.state;
+    unlock();
+    return XIAOTAI_OK;
+}
+
+xiaotai_err_t xiaotai_live_binding_expiry(xiaotai_cloud_service_expiry *out)
+{
+    if (!out) return XIAOTAI_ERR_INVALID_ARG;
+    lock();
+    *out = s_bind.expiry;
     unlock();
     return XIAOTAI_OK;
 }

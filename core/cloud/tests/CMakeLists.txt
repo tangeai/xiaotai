@@ -12,7 +12,8 @@ target_link_options(cloud_onboard PRIVATE LINKER:--wrap=xiaotai_clock_synced
 # Exercise the real cloud service, replacing only the host's external peers.
 xiaotai_host_test(cloud_first_bind SOURCES first_bind_test.c LINK xiaotai_cloud identity_binding_fixture)
 target_link_options(cloud_first_bind PRIVATE
-    LINKER:--wrap=xiaotai_kv_backend_commit LINKER:--wrap=xiaotai_kv_get_str LINKER:--wrap=xiaotai_kv_get
+    LINKER:--wrap=xiaotai_kv_backend_commit LINKER:--wrap=xiaotai_kv_get_str
+    LINKER:--wrap=xiaotai_kv_get_blob_strict
     LINKER:--wrap=xiaotai_clock_synced LINKER:--wrap=xiaotai_mqtt_create_with_options
     LINKER:--wrap=xiaotai_mqtt_wait_stopped LINKER:--wrap=xiaotai_mqtt_subscribe LINKER:--wrap=xiaotai_mqtt_publish)
 
@@ -84,3 +85,30 @@ target_link_options(cloud_live_start_board_id PRIVATE
     LINKER:--wrap=xiaotai_cloud_service_session_create)
 add_test(NAME cloud_live_start_board_id COMMAND cloud_live_start_board_id issue_160_p1_3)
 set_tests_properties(cloud_live_start_board_id PROPERTIES LABELS cloud TIMEOUT 30)
+
+# Startup of a product that keeps the binding of its earlier firmware. The
+# assembly is compiled into each test because the product sets its definitions;
+# the second target builds the same sources without them.
+foreach(layout legacy default)
+    xiaotai_host_test(cloud_live_start_${layout}_identity SOURCES live_start_legacy_identity_test.c ../assembly/live_start.c
+        LINK xiaotai_cloud xiaotai_desk xiaotai_identity xiaotai_media xiaotai_framework xiaotai_at
+        INCLUDE_ONLY xiaotai_hal TIMEOUT 60)
+    target_include_directories(cloud_live_start_${layout}_identity PRIVATE ../assembly ../src ../../desk/src ../../identity/src)
+    target_link_options(cloud_live_start_${layout}_identity PRIVATE LINKER:--wrap=xiaotai_mqtt_create
+        LINKER:--wrap=xiaotai_mqtt_create_with_options LINKER:--wrap=xiaotai_mqtt_subscribe
+        LINKER:--wrap=xiaotai_cloud_service_session_login_with_client_id)
+endforeach()
+target_compile_definitions(cloud_live_start_legacy_identity PRIVATE
+    XIAOTAI_LIVE_LEGACY_IDENTITY_SPACE="oldfw"
+    XIAOTAI_LIVE_LEGACY_FINGERPRINT=XIAOTAI_FINGERPRINT_LOWER_COLON
+    XIAOTAI_LIVE_LEGACY_CLIENT_PREFIX="mini")
+
+# The same board with "profile_model" in its manifest: only the cloud model changes.
+add_executable(cloud_live_start_profile_model ../assembly/live_start.c live_start_test.c)
+foreach(property COMPILE_DEFINITIONS INCLUDE_DIRECTORIES LINK_LIBRARIES LINK_OPTIONS)
+    get_target_property(value cloud_live_start_board_id ${property})
+    set_property(TARGET cloud_live_start_profile_model PROPERTY ${property} "${value}")
+endforeach()
+target_compile_definitions(cloud_live_start_profile_model PRIVATE XIAOTAI_PROFILE_MODEL="deployed-model")
+add_test(NAME cloud_live_start_profile_model COMMAND cloud_live_start_profile_model issue_160_p1_3)
+set_tests_properties(cloud_live_start_profile_model PROPERTIES LABELS cloud TIMEOUT 30)

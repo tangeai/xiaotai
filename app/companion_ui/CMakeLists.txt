@@ -1,0 +1,30 @@
+# SPDX-License-Identifier: MIT
+# Layer-1 pure C11 stateless companion UI projector (app/companion_ui):
+# consumes only frozen ui_contract.h, view.h, framework.h, live_assembly.h,
+# app/ui_core (ui.h, key_gesture.h), and falls back cleanly to app/status_panel
+# when full_ui_capable is false. Zero L2/L4/L5/L6/L7 private includes and zero
+# raw heap allocations.
+set(companion_ui_sources
+    src/companion_ui.c
+    src/companion_pages_home.c
+    src/companion_pages_comms.c
+    src/companion_pages_sys.c)
+
+if(ESP_PLATFORM)
+    list(TRANSFORM companion_ui_sources PREPEND "${CMAKE_CURRENT_LIST_DIR}/")
+    idf_component_register(SRCS ${companion_ui_sources}
+                           INCLUDE_DIRS "${CMAKE_CURRENT_LIST_DIR}/include"
+                           PRIV_INCLUDE_DIRS "${CMAKE_CURRENT_LIST_DIR}/src"
+                           REQUIRES xiaotai_framework xiaotai_port xiaotai_ui_core xiaotai_status_panel)
+    return()
+endif()
+
+xiaotai_host_require(xiaotai_framework xiaotai_port xiaotai_ui_core xiaotai_status_panel)
+add_library(xiaotai_companion_ui STATIC ${companion_ui_sources})
+target_include_directories(xiaotai_companion_ui PUBLIC include PRIVATE src)
+target_link_libraries(xiaotai_companion_ui
+    PUBLIC xiaotai_framework xiaotai_port xiaotai_ui_core xiaotai_status_panel
+    INTERFACE $<LINK_ONLY:xiaotai_desk>)
+if(XIAOTAI_HOST_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/CMakeLists.txt")
+    add_subdirectory(tests)
+endif()

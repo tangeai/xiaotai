@@ -4,9 +4,9 @@
  * TiRTC package. Its headers and types stay in net/rtc/tirtc/src; this header
  * names none of them, so the board and the tests see the plain contract.
  *
- * Default network audio is G.711 A-law (PCMA), 8 kHz, mono, one format both ways:
+ * Network audio is G.711 A-law (PCMA), 8 kHz, mono, one format both ways:
  * every audio frame sent goes out as that, and a received audio frame in any
- * other format is dropped and counted unless Opus is explicitly enabled.
+ * other format is dropped and counted.
  *
  * Video goes out as TiRTC's H.264 or JPEG frames (key flag kept) through
  * TiRtcSendVideoStream(); the package wants the first frame of a stream to be
@@ -73,7 +73,6 @@ typedef struct {
      * otherwise they are refused and released here. */
     bool accept_inbound;
     xiaotai_rtc_tirtc_video_pool_t video_pool;
-    bool opus_16k; /* optional mono audio, independent of video_pool */
 } xiaotai_rtc_tirtc_config_t;
 
 typedef enum {

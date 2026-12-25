@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "cloud_internal.h"
+#include "xiaotai/json.h"
 #include "xiaotai/port/clock.h"
 #include "xiaotai/port/sys.h"
 #include <stdio.h>
@@ -59,9 +60,108 @@ static xiaotai_err_t discover(Session *s, char *body, uint32_t ms)
     return err;
 }
 
-xiaotai_err_t cloud_auth(Session *s, const Identity *id, const char *fingerprint, uint32_t ms,
-                         xiaotai_api_binding_t *report)
+static int b64url_val(char c)
 {
+    if (c >= 'A' && c <= 'Z') return c - 'A';
+    if (c >= 'a' && c <= 'z') return c - 'a' + 26;
+    if (c >= '0' && c <= '9') return c - '0' + 52;
+    if (c == '-' || c == '+') return 62;
+    if (c == '_' || c == '/') return 63;
+    return -1;
+}
+
+static bool parse_jwt_exp(const char *token, int64_t *out_exp)
+{
+    if (!token || !out_exp) return false;
+    const char *dot1 = strchr(token, '.');
+    if (!dot1 || dot1 == token) return false;
+    const char *p = dot1 + 1;
+    const char *dot2 = strchr(p, '.');
+    if (!dot2 || dot2 == p || !dot2[1] || strchr(dot2 + 1, '.')) return false;
+    size_t enc_len = (size_t)(dot2 - p);
+    while (enc_len > 0U && p[enc_len - 1U] == '=') --enc_len;
+    if (enc_len < 2U || (enc_len & 3U) == 1U) return false;
+    char decoded[512];
+    size_t out_len = 0U;
+    uint32_t acc = 0U;
+    int bits = 0;
+    for (size_t i = 0U; i < enc_len; ++i) {
+        int v = b64url_val(p[i]);
+        if (v < 0) return false;
+        acc = (acc << 6) | (uint32_t)v;
+        bits += 6;
+        if (bits >= 8) {
+            bits -= 8;
+            if (out_len >= sizeof decoded) return false;
+            decoded[out_len++] = (char)((acc >> bits) & 0xFFU);
+        }
+    }
+    xiaotai_json_token_t tokens[32];
+    xiaotai_json_doc_t doc;
+    size_t count = 0U;
+    int64_t exp_val = 0;
+    bool ok = xiaotai_json_parse(decoded, out_len, tokens, 32, &count, &doc) == XIAOTAI_OK &&
+              tokens[0].type == XIAOTAI_JSON_OBJECT &&
+              xiaotai_json_int(&doc, xiaotai_json_get(&doc, 0, "exp"), &exp_val) == XIAOTAI_OK &&
+              exp_val > 0;
+    erase(decoded, sizeof decoded);
+    if (ok) *out_exp = exp_val;
+    return ok;
+}
+
+static void parse_bind_expiry(const char *body, size_t body_bytes, const char *temp_token, CloudBindExpiry *out)
+{
+    if (!out) return;
+    *out = (CloudBindExpiry){0};
+    int64_t abs_exp = 0;
+    int64_t rel_s = 0;
+    if (body && body_bytes > 0U) {
+        xiaotai_json_token_t tokens[XIAOTAI_API_REPLY_TOKENS];
+        xiaotai_json_doc_t doc;
+        size_t count = 0U;
+        if (xiaotai_json_parse(body, body_bytes, tokens, XIAOTAI_API_REPLY_TOKENS, &count, &doc) == XIAOTAI_OK &&
+            tokens[0].type == XIAOTAI_JSON_OBJECT) {
+            int data = xiaotai_json_get(&doc, 0, "data");
+            if (data >= 0 && tokens[data].type == XIAOTAI_JSON_OBJECT) {
+                int64_t v = 0;
+                if (xiaotai_json_int(&doc, xiaotai_json_get(&doc, data, "expires_at"), &v) == XIAOTAI_OK && v > 0)
+                    abs_exp = v;
+                else if (xiaotai_json_int(&doc, xiaotai_json_get(&doc, data, "exp"), &v) == XIAOTAI_OK && v > 0)
+                    abs_exp = v;
+                else if (xiaotai_json_int(&doc, xiaotai_json_get(&doc, data, "expires_in"), &v) == XIAOTAI_OK &&
+                         v > 0 && v <= 86400)
+                    rel_s = v;
+                else if (xiaotai_json_int(&doc, xiaotai_json_get(&doc, data, "ttl"), &v) == XIAOTAI_OK &&
+                         v > 0 && v <= 86400)
+                    rel_s = v;
+            }
+        }
+    }
+    if (abs_exp <= 0 && rel_s <= 0 && temp_token) {
+        (void)parse_jwt_exp(temp_token, &abs_exp);
+    }
+    if (abs_exp > 0 && abs_exp <= INT64_MAX / 1000LL) {
+        if (xiaotai_clock_synced()) {
+            const int64_t now_ms = xiaotai_clock_unix_ms();
+            const int64_t exp_ms = abs_exp * 1000LL;
+            if (exp_ms > now_ms && (exp_ms - now_ms) <= 86400000LL) {
+                out->known = true;
+                out->expires_at_unix_s = abs_exp;
+                out->remaining_ms = (uint32_t)(exp_ms - now_ms);
+            }
+        }
+    } else if (rel_s > 0 && rel_s <= 86400) {
+        out->known = true;
+        out->expires_at_unix_s = 0;
+        out->remaining_ms = (uint32_t)rel_s * 1000U;
+    }
+}
+
+xiaotai_err_t cloud_auth(Session *s, const Identity *id, const char *fingerprint, uint32_t ms,
+                         xiaotai_api_binding_t *report, CloudBindExpiry *expiry_out)
+{
+    if (expiry_out)
+        *expiry_out = (CloudBindExpiry){0};
     int64_t end = after_ms(ms);
     if (!ms)
         return XIAOTAI_ERR_INVALID_ARG;
@@ -97,9 +197,12 @@ xiaotai_err_t cloud_auth(Session *s, const Identity *id, const char *fingerprint
     if (!err && !api.timeout_ms)
         err = XIAOTAI_ERR_TIMEOUT;
     if (!err) {
-        if (report)
-            err = xiaotai_api_report(&api, service(s, "device"), &auth, report, NULL);
-        else {
+        if (report) {
+            xiaotai_api_result_t rep_res = {0};
+            err = xiaotai_api_report(&api, service(s, "device"), &auth, report, &rep_res);
+            if (!err && expiry_out)
+                parse_bind_expiry(body, rep_res.body_bytes, report->temp_token, expiry_out);
+        } else {
             char token[1024] = {0};
             err = xiaotai_api_login(&api, service(s, "device"), &auth, token, sizeof token, NULL);
             if (!err) {
@@ -108,6 +211,9 @@ xiaotai_err_t cloud_auth(Session *s, const Identity *id, const char *fingerprint
                 erase(s->data->device_secret, sizeof s->data->device_secret);
                 strcpy(s->data->device_secret, id->device_key);
                 invalidate_access(s);
+                erase(s->data->wechat_cache, sizeof s->data->wechat_cache);
+                s->data->wechat_cache_count = 0;
+                s->wechat_cache_gen = 0;
                 ++s->login_generation;
                 s->heartbeat_s = 0;
                 s->next_room = 0;
@@ -140,7 +246,7 @@ xiaotai_err_t xiaotai_cloud_service_session_login_with_client_id(
     size_t length = client_id ? strnlen(client_id, sizeof s->data->rtc_client_id) : 0;
     if (length == sizeof s->data->rtc_client_id)
         return cloud_leave(s, EXCLUSIVE, XIAOTAI_ERR_INVALID_SIZE);
-    e = cloud_auth(s, &in->identity, in->fingerprint, timeout_ms, NULL);
+    e = cloud_auth(s, &in->identity, in->fingerprint, timeout_ms, NULL, NULL);
     /* Commit with the rest of the login generation before reopening admission. */
     if (!e) {
         erase(&s->data->signals, sizeof s->data->signals);

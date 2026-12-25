@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "cloud_internal.h"
+#include "xiaotai/port/clock.h"
 #include "xiaotai/port/mqtt.h"
 #include "xiaotai/port/console.h"
 #include "xiaotai/json.h"
@@ -32,8 +33,8 @@ struct Binding {
     char fingerprint[18];
     Identity supplied, baseline;
     Grant ref;
-    bool delivered, confirmed, closed, consumed;
-    int64_t expires;
+    bool delivered, confirmed, closed, consumed, expiry_known;
+    int64_t expires, expires_at_unix_s;
     Reason fault;
     Attempt *current;
 };
@@ -735,7 +736,8 @@ xiaotai_err_t xiaotai_cloud_service_bind_report(Session *s, const xiaotai_cloud_
     Binding *b = xiaotai_mem_calloc(XIAOTAI_MEM_BULK, 1, sizeof *b);
     if (!b)
         return cloud_leave(s, EXCLUSIVE, XIAOTAI_ERR_NO_MEM);
-    e = cloud_auth(s, in->identity, in->fingerprint, ms, &b->credentials);
+    CloudBindExpiry exp = {0};
+    e = cloud_auth(s, in->identity, in->fingerprint, ms, &b->credentials, &exp);
     bool keep = e == XIAOTAI_ERR_BUSY && old && !old->closed && !old->consumed && left_ms(old->expires) &&
                 !field(in->fingerprint, sizeof in->fingerprint, true) &&
                 !strcmp(in->fingerprint, old->fingerprint) &&
@@ -747,6 +749,13 @@ xiaotai_err_t xiaotai_cloud_service_bind_report(Session *s, const xiaotai_cloud_
         if (in->identity)
             b->baseline = b->supplied = *in->identity;
         b->expires = after_ms(s->data->opts.bind_budget_ms);
+        if (exp.known) {
+            b->expiry_known = true;
+            b->expires_at_unix_s = exp.expires_at_unix_s;
+            const int64_t server_end = after_ms(exp.remaining_ms);
+            if (server_end < b->expires)
+                b->expires = server_end;
+        }
         b->ref = (Grant){{s->serial, ++s->grant_generation}};
         s->binding = b;
     } else {
@@ -768,12 +777,27 @@ xiaotai_err_t xiaotai_cloud_service_bind_code(Session *s, char *code, size_t cap
     if (e)
         return e;
     Binding *b = s->binding;
-    if (!b || b->closed || !left_ms(b->expires))
+    uint32_t rem_ms = (b && !b->closed) ? left_ms(b->expires) : 0U;
+    if (b && !b->closed && b->expiry_known && b->expires_at_unix_s > 0 && xiaotai_clock_synced()) {
+        const int64_t wall_rem = b->expires_at_unix_s * 1000LL - xiaotai_clock_unix_ms();
+        if (wall_rem <= 0)
+            rem_ms = 0U;
+        else if ((uint64_t)wall_rem < (uint64_t)rem_ms)
+            rem_ms = (uint32_t)wall_rem;
+    }
+    if (!b || b->closed || !rem_ms)
         e = XIAOTAI_ERR_INVALID_STATE;
     else if (cap <= strlen(b->credentials.code))
         e = XIAOTAI_ERR_INVALID_SIZE;
-    else
+    else {
         strcpy(code, b->credentials.code);
+        if (b->expiry_known) {
+            expiry->known = true;
+            expiry->remaining_ms = rem_ms;
+            expiry->expires_at_unix_s = b->expires_at_unix_s;
+            expiry->remaining_s = (rem_ms + 999U) / 1000U;
+        }
+    }
     return cloud_leave(s, EXCLUSIVE, e);
 }
 xiaotai_err_t xiaotai_cloud_service_bind_open(Session *s, uint32_t ms, Reason *reason)

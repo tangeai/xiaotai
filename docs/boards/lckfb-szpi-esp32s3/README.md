@@ -8,22 +8,26 @@
 
 板上的 USB 口接芯片的 USB Serial/JTAG，下载和控制台走同一个口。分区表和 2.0.0 起的 [2.x 固件](../lckfb-esp32s3/README.md)相同：`nvs` 0x9000，`otadata` 0x10000，两个应用槽 `ota_0` 0x20000 和 `ota_1` 0x720000。
 
-开发烧录只写 `ota_0`，`nvs` 里的设置、配网和绑定保留。先读回板上的分区表，再由工具核对：
+开发烧录写没在用的应用槽，原来的固件留作退路，`nvs` 里的设置、配网和绑定不动。先读回板上的分区表和 `otadata`，再由工具核对：
 
 ```sh
 python3 -m esptool --chip esp32s3 -p <串口> --after no-reset read-flash 0x8000 0xc00 board_pt.bin
-python3 tools/firmware/app_only_flash.py <构建输出目录>/build --project <构建输出目录>/project --port <串口> --protect-below 0x20000 --after hard-reset --board-partition-table board_pt.bin
-# 打印：python -m esptool --chip esp32s3 -p <串口> ... write-flash 0x20000 <构建输出目录>/build/xiaotai_app.bin
+python3 -m esptool --chip esp32s3 -p <串口> --after no-reset read-flash 0x10000 0x2000 board_otadata.bin
+python3 tools/firmware/app_only_flash.py <构建输出目录>/build --project <构建输出目录>/project --port <串口> --protect-below 0x20000 --after hard-reset --board-partition-table board_pt.bin --board-otadata board_otadata.bin
+# 打印两条命令，正在用 ota_0 时是：
+#   python -m esptool --chip esp32s3 -p <串口> ... write-flash 0x720000 <构建输出目录>/build/xiaotai_app.bin
+#   python -m esptool --chip esp32s3 -p <串口> ... write-flash 0x11000 <构建输出目录>/build/otadata_trial.bin
 ```
 
-写之前看开机日志里的 `Loaded app from partition at offset`，确认板子正从哪个槽启动：
+第一条写应用，成功后再执行第二条，让板子下次开机试用新固件。只执行了第一条时，开机仍是原来的固件。
 
-- `0x20000`：正在用 `ota_0`，可以这样烧。
-- `0x720000`：设备在线升级过，正在用 `ota_1`。只写 `ota_0` 不会生效，开机仍是原来的固件。
+- **自动退回**：新固件开机满 10 秒才算确认。确认前重启、崩溃或断电，下次开机回到原来的固件（待实板验证）。
+- **不会退回的情况**：确认以后不再退回，联不上网也一样。
+- **工具报 `has not confirmed itself yet`**：板上的固件还没确认，不能当退路。让它开机满 10 秒，再重新读 `otadata`。
 
-**这样烧没有退路。** `ota_0` 里原来的固件会被覆盖，新固件起不来也不会自动退回。目前的串口工具不会选没在用的槽，也不能在失败后自动退回。
+退回靠板上原有的引导程序，2.0.0 起的 2.x 固件都打开了这个功能。
 
-早期 3.0 开发版是单应用分区，工具会报 `board has no app slot ota_0` 并拒绝，不要去掉 `--board-partition-table` 硬写。这样的板和空板要在 `<构建输出目录>/build` 里整套写一次，会改写引导程序、分区表和 `otadata`，不写 `nvs`（待实板验证）：
+早期 3.0 开发版是单应用分区，工具会报 `board has no app slot ota_0` 并拒绝，不要去掉 `--board-partition-table` 硬写。这样的板和空板要在 `<构建输出目录>/build` 里整套写一次，会改写引导程序、分区表和 `otadata`，不写 `nvs`。装着早期 3.0 开发版的板已实板验证，空板待实板验证：
 
 ```sh
 python3 -m esptool --chip esp32s3 -p <串口> write-flash @flash_args
@@ -120,7 +124,34 @@ python3 tools/run_3_0_host_tests.py
 ## 验证状态与已知限制
 
 - 板卡清单 `status` 为 `bring-up`：不进下载页和发布资产。
-- 已实板验证（板表还是手写 `board.c` 时，`3.0@231222c3` 和 `3.0@884f0778`，记录在 [#176](https://github.com/tangeai/xiaotai/issues/176)）：屏、背光、触摸、按键、网页配网、首次绑定落盘和重启免重绑、AI 语音对话、摄像头远端出图与实时查看、设备对讲、微信语音和视频通话。
-- 待实板验证：双槽分区。包括给装着 2.x 的板只换应用后绑定和 Wi-Fi 还在、整套写空板、新镜像确认前断电能退回旧槽。
-- 待实板验证：改为共享工程和生成板表之后还没有上过板。生成的引脚、总线和器件参数与手写板表相同，IO 扩展器改由 `hal/adapters/gpio_expander_pca9557.c` 驱动，上板要重点看屏、触摸、功放和摄像头供电，以及从空 Wi-Fi 开始配网和绑定。
-- TODO：上板后补串口日志摘要、固件 SHA-256 和功能矩阵。
+- 早期固件的记录：板表还是手写 `board.c` 时，`3.0@231222c3` 和 `3.0@884f0778` 已实板验证，记录在 [#176](https://github.com/tangeai/xiaotai/issues/176)。测过屏、背光、触摸、按键、网页配网、首次绑定落盘和重启免重绑、AI 语音对话、摄像头远端出图与实时查看、设备对讲、微信语音和视频通话。
+- 改为共享工程、生成板表和双槽分区以后，只重新测了下面“已实板验证”里的几项，其余要重新上板。
+- TODO：补功能矩阵。
+
+### 已实板验证
+
+测的是 `3.0@cfd4c9b6`，带 TiRTC 2.6.3，登录默认服务地址。应用 2335056 字节，SHA-256 `98e0c1dcab6f2de4d3f02f193ac78e8c8928aa86d5282ec8868668b2aef361fb`。时间都从复位算起。
+
+- **换分区**：从早期 3.0 的单应用分区整套写引导程序、分区表、`otadata` 和应用，写完正常启动，原来的 Wi-Fi 和绑定都在。四段的地址和“烧录”一节相同，用脚本逐段写入，没有直接执行 `write-flash @flash_args`。
+- **启动槽**：从 `0x20000` 启动，软复位 5 次后仍在 `ota_0`。
+- **启动和联网**：写完后第一次启动，1.3 秒出第一帧，3.8 秒连上网，6.9 秒上线。软复位 5 次都自己上线，用时 5.2 到 8.5 秒。
+- **内部内存**：联网前空闲 148991 字节。上线后两分钟空闲 116199 字节，读 7 次都一样；最大连续块 69632 字节，开机以来最低 39828 字节。
+- **串口和送屏**：出错都是 0 次。
+- **初次设置**：清掉 Wi-Fi 和绑定后，自动打开配网热点。这一项看的是日志，没有用手机连过。
+
+### 待实板验证
+
+要人在场：
+
+- 屏幕画面、颜色和方向，手指触摸，BOOT 键。
+- 和小钛说话、喇叭声音和底噪、摄像头画面、设备和微信通话。IO 扩展器已改由 `hal/adapters/gpio_expander_pca9557.c` 驱动，要重点看功放和摄像头供电。
+- 手机连热点、打开配网页、提交 Wi-Fi 密码、扫码绑定。
+- 真断电重启。
+
+要换板或另做准备：
+
+- 整套写空板。
+- 给装着 2.x 的板只换应用，绑定和 Wi-Fi 还在。
+- 新固件确认前断电，能退回旧槽。
+- 长时间运行。这次最长连续运行两分多钟。
+- `cfd4c9b6` 之后合入的改动，包括 Wi-Fi 保存失败后自动再存（[#448](https://github.com/tangeai/xiaotai/pull/448)）。

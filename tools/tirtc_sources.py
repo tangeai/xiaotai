@@ -45,7 +45,6 @@ JL701N = {"id": "jl701n-nano-mini-ci", "version": "2.7.0", "chip": "jl701n", "sy
 JL701N_MEMBERS = {"lib/libTiRTC.a", "include/tirtc/basedef.h", "include/tirtc/tiRTC.h",
                   "include/tirtc/tirtc_jl701n.h", "include/tirtc/tiRTC_stat.h", "include/tirtc/tgtrp.h"}
 PACKAGE_FIELDS = {"id", "version", "chip", "system", "toolchain", "idf_versions", "path", "sha256"}
-LINUX_FIELDS = (PACKAGE_FIELDS - {"idf_versions"}) | {"abi"}
 COMPONENT_FIELDS = {"id", "version", "chip", "system", "toolchain", "idf_versions", "commit", "contract", "package",
                     "package_sha256", "abi", "libc", "files"}
 ABI_FIELDS = {"static_semaphore", "static_task", "tick", "time", "semaphore_alignment", "freertos_hz"}
@@ -56,7 +55,7 @@ VENDORED_ABI_FIELDS = {"arch", "cpu", "abi", "float_abi", "fpu", "target_rtos", 
 VENDORED_CAP_FIELDS = {"jitter_buffer", "https", "dtls", "sctp", "p2p"}
 VENDORED_REQUIRED_FILES = {"lib/libTiRTC.a", "manifest/build-info.env",
                            "include/tirtc/tiRTC.h", "include/tirtc/basedef.h"}
-TOP_FIELDS = {"schema", "release", "component", "rule", "packages", "components", "development", "vendored", "linux_packages", "missing"}
+TOP_FIELDS = {"schema", "release", "component", "rule", "packages", "components", "development", "vendored", "missing"}
 SHA_RE = re.compile(r"[0-9a-f]{64}")
 PATH_RE = re.compile(r"[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)+")
 SINGLE_FILE_RE = re.compile(r"[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*")
@@ -228,26 +227,6 @@ def validate(data):
         if entry["id"] in ids:
             raise SourceError(f"duplicate package {entry['id']}")
         ids.add(entry["id"])
-    # The upstream package names RV1103. RV1106 is a consumer of this ABI.
-    # Linux archives have no IDF compatibility list and never enter IDF lookup.
-    linux = data.get("linux_packages", [])
-    if not isinstance(linux, list):
-        raise SourceError("linux_packages must be a list")
-    for entry in linux:
-        if not isinstance(entry, dict) or set(entry) != LINUX_FIELDS or not all(isinstance(v, str) for v in entry.values()):
-            raise SourceError(f"Linux package fields must be {sorted(LINUX_FIELDS)} with string values")
-        if entry["id"] in ids:
-            raise SourceError(f"duplicate package {entry['id']}")
-        ids.add(entry["id"])
-        if (entry["id"] != "rockchip-rv1103-linux" or entry["chip"] != "rv1103"
-                or entry["system"] != "Linux ARMv7 uClibc hard-float" or entry["abi"] != "armv7-uclibc-hard-float"
-                or entry["toolchain"] != "arm-rockchip830-linux-uclibcgnueabihf"):
-            raise SourceError(f"{entry['id']}: unsupported Linux target or toolchain")
-        if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", entry["version"]) or not SHA_RE.fullmatch(entry["sha256"]):
-            raise SourceError(f"{entry['id']}: invalid package version or sha256")
-        name = f"tirtc__rockchip-rv1103__{entry['toolchain']}__v{entry['version']}__standard"
-        if entry["path"] != f"rockchip-rv1103/{name}":
-            raise SourceError(f"{entry['id']}: path must match the official Linux release")
     for gap in data.get("missing", []):
         if set(gap) != MISSING_FIELDS:
             raise SourceError(f"missing entries need {sorted(MISSING_FIELDS)}")
@@ -257,7 +236,7 @@ def validate(data):
 
 def entries(data):
     """Release entries only. Development and vendored builds must be requested by explicit ID."""
-    return [item for group in ("packages", "components", "linux_packages") for item in data.get(group, [])]
+    return list(data.get("packages", [])) + list(data.get("components", []))
 
 
 def is_vendored(entry):
@@ -304,7 +283,7 @@ def file_url(entry, item):
 def find(data, chip, idf):
     """The official package for a chip and ESP-IDF version, or the recorded gap."""
     for entry in entries(data):
-        if entry["chip"] == chip and any(v == idf or v.startswith(idf + ".") for v in entry.get("idf_versions", ())):
+        if entry["chip"] == chip and any(v == idf or v.startswith(idf + ".") for v in entry["idf_versions"]):
             return entry, None
     for gap in data.get("missing", []):
         if gap["chip"] == chip and (gap["system"] == f"ESP-IDF {idf}" or idf.startswith(gap["system"][8:])):
@@ -535,7 +514,7 @@ def main(argv=None):
             if binaries:
                 raise SourceError("TiRTC binaries must not be in the repository: " + ", ".join(map(str, binaries)))
             check_vendored(data, root=root)
-            print(f"OK: {len(data['packages']) + len(data.get('linux_packages', []))} official TiRTC packages, {len(data.get('components', []))} from the "
+            print(f"OK: {len(data['packages'])} official TiRTC packages, {len(data.get('components', []))} from the "
                   f"official component, {len(data.get('missing', []))} missing"
                   + (f", {len(data['development'])} development only" if data.get("development") else "")
                   + (f", {len(data['vendored'])} vendored migration" if data.get("vendored") else ""))

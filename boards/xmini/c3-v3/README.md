@@ -14,7 +14,20 @@
 
 分区沿用 2.x 布局（nvs 0x9000、phy_init 0xf000、factory 0x10000 到 flash 末尾），已配网、已绑定的板只换应用时数据保留；烧录只写应用槽（`tools/firmware/app_only_flash.py` 给出命令）。
 
-板表：`board.json` 的 `wiring` 经 `tools/generate_3_0_config.py --all` 生成 `generated/xiaotai_board_gen.c`（纯 C，`xiaotai/board_ops.h`），零件全部来自 `hal/drivers` 的可复用驱动：
+## 从 0.5.5 升级
+
+3.0 之前的固件（0.5.5）把数据存在 `nvs` 的 `xmini` 命名空间，和 3.0 的默认位置不同。`board.json` 的 `migration.legacy_storage` 写明了这些位置，取自 [0.5.5 的产品清单](https://github.com/tangeai/xiaotai-esp32/blob/v0.5.5/products/xiaotai-xmini-c3-v3/product.json)：
+
+| 数据 | 老固件的存法 | 3.0 的处理 |
+|---|---|---|
+| 设备绑定 | `identity`，一整条 322 字节；绑定时用小写冒号的设备指纹，client_id 前缀是 `c3` | 沿用同一条记录和同样的指纹、前缀。记录读不懂时不会重新绑定，也不会覆盖它 |
+| Wi-Fi | `wifi`，一整条 98 字节 | 只读，不改写 |
+
+只换应用、不擦 `nvs` 时，绑定留在原处，退回 0.5.5 仍能读到。早先用过 3.0 开发版并在上面绑定的板，绑定存在 3.0 的默认位置，换到这一版后要重新绑定。升级和退回都待实板验证。
+
+## 板表
+
+`board.json` 的 `wiring` 经 `tools/generate_3_0_config.py --all` 生成 `generated/xiaotai_board_gen.c`（纯 C，`xiaotai/board_ops.h`），零件全部来自 `hal/drivers` 的可复用驱动：
 
 | 零件 | 驱动 | 板级事实 |
 |---|---|---|
@@ -22,7 +35,7 @@
 | 屏 | `xiaotai/drivers/display_ssd1306.h` | 地址 0x3C 或 0x3D（哪个应答用哪个），横纵都镜像；对上按 RGB565 收，驱动里转成 1 KB 单色页缓冲，按亮度过半点亮 |
 | 音频 | `xiaotai/drivers/audio_es8311.h` | 地址 0x18 或 0x19（哪个应答用哪个）；I2S0：MCLK 8、BCLK 7、WS 5、DIN 6、DOUT 4，16 kHz，MCLK 256 倍；功放 GPIO10 高开，开启后等 120 ms；麦克风 24 dB |
 | 按键 | `xiaotai/drivers/button_gpio.h` | GPIO9，低有效，上拉，去抖 80 ms（BOOT 触点按住时会短暂断开 30 ms 以上，不能算成两次） |
-| 网络 | `xiaotai/drivers/network_wifi.h` | 芯片自带 Wi-Fi，由网络引擎（`net/`）驱动；没有启动器，不读别家存储 |
+| 网络 | `xiaotai/drivers/network_wifi.h` | 芯片自带 Wi-Fi，由网络引擎（`net/`）驱动；没有启动器。3.0 自己还没存过网络时，读 0.5.5 存的 `wifi`，只读不改写（见「从 0.5.5 升级」） |
 
 只支持 V3 接线。2.x 板包读 `VDD_SPI_AS_GPIO` eFuse 兼容的早期接线（I2C 3/4、功放在 flash 供电脚 GPIO11）不在这张板表里。
 
