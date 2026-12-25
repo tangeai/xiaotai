@@ -6,6 +6,7 @@
 #include "xiaotai/board_ops.h"
 #include "xiaotai/hal.h"
 #include "xiaotai/hal_audio_aec.h"
+#include "xiaotai/hal_video_decoder.h"
 
 #include <assert.h>
 #include <stdio.h>
@@ -341,6 +342,19 @@ int main(void)
     const int unavailable = expected == XIAOTAI_OK ? XIAOTAI_ERR_NOT_SUPPORTED : XIAOTAI_ERR_INVALID_STATE;
     assert(xiaotai_hal_audio_aec_query(&config, &caps) == unavailable);
     assert(xiaotai_hal_audio_aec_open(&config, &stream) == unavailable && !stream);
+    xiaotai_hal_video_decoder_caps_t vdec_caps;
+    const xiaotai_hal_video_decoder_config_t vdec_cfg = {
+        .codec = XIAOTAI_CODEC_JPEG, .output_pixel = XIAOTAI_PIXEL_RGB565,
+    };
+    xiaotai_hal_video_decoder_t *vdec = (xiaotai_hal_video_decoder_t *)1;
+    assert(xiaotai_hal_video_decoder_query(XIAOTAI_CODEC_JPEG, NULL) == XIAOTAI_ERR_INVALID_ARG);
+    assert(xiaotai_hal_video_decoder_query(XIAOTAI_CODEC_JPEG, &vdec_caps) == unavailable);
+    assert(xiaotai_hal_video_decoder_prewarm(XIAOTAI_CODEC_JPEG) == unavailable);
+    assert(xiaotai_hal_video_decoder_open(&vdec_cfg, NULL) == XIAOTAI_ERR_INVALID_ARG);
+    assert(xiaotai_hal_video_decoder_open(NULL, &vdec) == XIAOTAI_ERR_INVALID_ARG && !vdec);
+    vdec = (xiaotai_hal_video_decoder_t *)1;
+    assert(xiaotai_hal_video_decoder_open(&vdec_cfg, &vdec) == unavailable && !vdec);
+    assert(xiaotai_hal_video_decoder_close(NULL) == XIAOTAI_ERR_INVALID_ARG);
     claims();
     puts("hal: ok");
     return 0;

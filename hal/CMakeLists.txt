@@ -12,12 +12,17 @@ endfunction()
 
 set(aec_dir "${CMAKE_CURRENT_LIST_DIR}/../port/esp-idf")
 if(ESP_PLATFORM)
+    set(hal_priv_requires xiaotai_framework)
+    if(IDF_TARGET STREQUAL "esp32p4")
+        list(APPEND hal_priv_requires esp_driver_jpeg)
+    endif()
     idf_component_register(SRCS "${CMAKE_CURRENT_LIST_DIR}/src/hal.c" "${CMAKE_CURRENT_LIST_DIR}/src/video_encoder.c"
+                                "${CMAKE_CURRENT_LIST_DIR}/src/video_decoder.c"
                                 "${CMAKE_CURRENT_LIST_DIR}/src/audio_aec.c"
                                 "${CMAKE_CURRENT_LIST_DIR}/src/live_display.c"
                            INCLUDE_DIRS "${CMAKE_CURRENT_LIST_DIR}/include"
                            REQUIRES xiaotai_port
-                           PRIV_REQUIRES xiaotai_framework)
+                           PRIV_REQUIRES ${hal_priv_requires})
     idf_build_get_property(parts BUILD_COMPONENTS)
     if("espressif__esp-sr" IN_LIST parts)
         target_compile_definitions(${COMPONENT_LIB} PRIVATE XIAOTAI_AUDIO_AEC=1)
@@ -26,6 +31,18 @@ if(ESP_PLATFORM)
         idf_component_get_property(sr_lib "espressif__esp-sr" COMPONENT_LIB)
         target_link_libraries(${COMPONENT_LIB} PRIVATE ${sr_lib})
     endif()
+    if(CONFIG_SOC_JPEG_DECODE_SUPPORTED)
+        target_compile_definitions(${COMPONENT_LIB} PRIVATE XIAOTAI_VIDEO_DECODER=1)
+        target_sources(${COMPONENT_LIB} PRIVATE "${aec_dir}/video_decoder_jpeg.c")
+        target_include_directories(${COMPONENT_LIB} PRIVATE "${aec_dir}")
+        target_link_options(${COMPONENT_LIB} INTERFACE
+                            "LINKER:-u,xiaotai_hal_video_decoder_query"
+                            "LINKER:-u,xiaotai_hal_video_decoder_prewarm"
+                            "LINKER:-u,xiaotai_hal_video_decoder_open"
+                            "LINKER:-u,xiaotai_hal_video_decoder_decode"
+                            "LINKER:-u,xiaotai_hal_video_decoder_release"
+                            "LINKER:-u,xiaotai_hal_video_decoder_close")
+    endif()
     if("xiaotai_hal_camera" IN_LIST parts)
         xiaotai_enable_video_camera(${COMPONENT_LIB})
     endif()
@@ -33,7 +50,7 @@ if(ESP_PLATFORM)
 endif()
 
 xiaotai_host_require(xiaotai_port xiaotai_framework)
-add_library(xiaotai_hal STATIC src/hal.c src/video_encoder.c src/audio_aec.c src/live_display.c)
+add_library(xiaotai_hal STATIC src/hal.c src/video_encoder.c src/video_decoder.c src/audio_aec.c src/live_display.c)
 target_include_directories(xiaotai_hal PUBLIC include)
 target_link_libraries(xiaotai_hal PUBLIC xiaotai_port PRIVATE xiaotai_framework)
 if(XIAOTAI_HOST_TESTS)

@@ -29,3 +29,11 @@ xiaotai_host_test(port_gpio_kvro_idf
                   INCLUDE_ONLY xiaotai_port LINK pthread
                   INCLUDE gpio_kvro_idf ../include ../../common ../../tests)
 target_link_options(port_gpio_kvro_idf PRIVATE "LINKER:--wrap=xiaotai_mem_has_external")
+
+xiaotai_host_test(port_video_decoder_jpeg_idf
+                  SOURCES video_decoder_jpeg_idf_test.c ../video_decoder_jpeg.c
+                          ../../../hal/src/video_decoder.c ../../../hal/src/hal.c
+                  LINK xiaotai_port pthread
+                  INCLUDE jpeg_dec_idf .. ../../../hal/include)
+target_compile_definitions(port_video_decoder_jpeg_idf PRIVATE
+                           XIAOTAI_VIDEO_DECODER=1 XIAOTAI_VIDEO_DECODER_TEST=1)
