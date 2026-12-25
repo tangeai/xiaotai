@@ -864,7 +864,7 @@
           "required": ["i2c", "i2s"],
           "properties": {
             "i2c": {"$ref": "#/$defs/i2c"},
-            "i2s": {"$ref": "#/$defs/i2s"},
+            "i2s": {"oneOf": [{"$ref": "#/$defs/i2s"}, {"$ref": "#/$defs/split_i2s"}]},
             "spi": {"$ref": "#/$defs/spi"},
             "qspi": {"$ref": "#/$defs/qspi"},
             "sdio": {"$ref": "#/$defs/sdio"},
@@ -879,7 +879,7 @@
             "anyOf": [
               {"required": ["display"], "properties": {"display": {"required": ["cs_pin"], "properties": {"cs_pin": {"type": "object"}}}}},
               {"required": ["camera"], "properties": {"camera": {"required": ["power_pin"]}}},
-              {"properties": {"audio": {"properties": {"amp_pin": {"type": "object"}}}}}
+              {"properties": {"audio": {"required": ["amp_pin"], "properties": {"amp_pin": {"type": "object"}}}}}
             ]
           },
           "then": {"required": ["gpio_expander"]},
@@ -909,7 +909,10 @@
                 }
               ]
             },
-            "audio": {"$ref": "#/$defs/es8311"},
+            "audio": {"oneOf": [
+              {"$ref": "#/$defs/es8311"},
+              {"$ref": "#/$defs/inmp441_max98357a"}
+            ]},
             "adc": {"$ref": "#/$defs/es7210"},
             "touch": {"$ref": "#/$defs/gt911"},
             "buttons": {
@@ -968,6 +971,12 @@
         }
       },
       "allOf": [
+        {
+          "if": {"properties": {"buses": {"properties": {"i2s": {"required": ["rx"]}}}}},
+          "then": {"properties": {"devices": {"not": {"required": ["adc"]},
+            "properties": {"audio": {"properties": {"driver": {"const": "inmp441_max98357a"}}}}}}},
+          "else": {"properties": {"devices": {"properties": {"audio": {"$ref": "#/$defs/es8311"}}}}}
+        },
         {
           "if": {"properties": {"devices": {"required": ["adc"]}}},
           "then": {"properties": {"devices": {"properties": {"audio": {"not": {"required": ["adc_address"]}}}}}}
@@ -1131,6 +1140,40 @@
         "scl_pin": {"$ref": "#/$defs/pin"},
         "hz": {"$ref": "#/$defs/hz"},
         "pullup": {"type": "boolean"}
+      }
+    },
+    "inmp441_max98357a": {
+      "description": "INMP441 microphone and MAX98357A amplifier on split_i2s. mic_slot is the slot the microphone's L/R strap selects: 0 left, 1 right.",
+      "type": "object", "additionalProperties": false, "required": ["driver", "mic_slot"],
+      "properties": {
+        "driver": {"const": "inmp441_max98357a"},
+        "mic_slot": {"type": "integer", "minimum": 0, "maximum": 1}
+      }
+    },
+    "split_i2s": {
+      "description": "Independent clocks and ports for INMP441 RX and MAX98357A TX. Declaration only; no runtime assembly yet.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["rx", "tx"],
+      "properties": {
+        "rx": {
+          "type": "object", "additionalProperties": false,
+          "required": ["i2s_port", "bclk_pin", "ws_pin", "din_pin"],
+          "properties": {
+            "i2s_port": {"type": "integer", "minimum": 0, "maximum": 1},
+            "bclk_pin": {"$ref": "#/$defs/pin"}, "ws_pin": {"$ref": "#/$defs/pin"},
+            "din_pin": {"$ref": "#/$defs/pin"}
+          }
+        },
+        "tx": {
+          "type": "object", "additionalProperties": false,
+          "required": ["i2s_port", "bclk_pin", "ws_pin", "dout_pin"],
+          "properties": {
+            "i2s_port": {"type": "integer", "minimum": 0, "maximum": 1},
+            "bclk_pin": {"$ref": "#/$defs/pin"}, "ws_pin": {"$ref": "#/$defs/pin"},
+            "dout_pin": {"$ref": "#/$defs/pin"}
+          }
+        }
       }
     },
     "i2s": {

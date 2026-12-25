@@ -460,6 +460,60 @@ class WiringTests(unittest.TestCase):
                     errors = dispatcher.contract_errors(REPO, path)
                     self.assertEqual([e["path"] for e in errors], ["/wiring/devices/buttons/1/pin"])
 
+    def split_i2s_board(self):
+        board = self.board
+        board["target"] = "esp32s3"
+        board["resources"]["psram_bytes"] = 8388608
+        board["peripherals"]["microphone"]["part"] = "INMP441"
+        board["peripherals"]["speaker"]["part"] = "MAX98357A"
+        buses = board["wiring"]["buses"]
+        buses["i2c"].update(sda_pin=41, scl_pin=42)
+        buses["i2s"] = dict(rx=dict(i2s_port=0, bclk_pin=5, ws_pin=4, din_pin=6),
+                            tx=dict(i2s_port=1, bclk_pin=15, ws_pin=16, dout_pin=7))
+        board["wiring"]["devices"]["audio"] = dict(driver="inmp441_max98357a", mic_slot=0)
+        return board
+
+    def test_split_i2s_contract_without_runtime_assembly(self):
+        from firmware import board_wiring
+
+        board = self.split_i2s_board()
+        board_wiring.validate_routes(board)
+        board_wiring.validate_contract(board)
+        path = self.manifest(board)
+        with self.assertRaisesRegex(gen.ConfigError, "split I2S assembly"):
+            gen.render(REPO, path, P4_PRODUCT)
+        if find_spec("jsonschema"):
+            errors = dispatcher.contract_errors(REPO, path)
+            self.assertEqual(len(errors), 1, errors)
+            self.assertIn("split I2S assembly", str(errors))
+        for field, value in (("i2s_port", 0), ("dout_pin", 6), ("din_pin", 8), ("ws_pin", -1)):
+            with self.subTest(field=field):
+                bad = copy.deepcopy(board)
+                bad["wiring"]["buses"]["i2s"]["tx"][field] = value
+                with self.assertRaises(board_wiring.WiringError):
+                    board_wiring.validate_routes(bad)
+                    board_wiring.validate_contract(bad)
+
+    def test_split_i2s_requires_the_microphone_slot(self):
+        """INMP441 的数据在左还是右声道由硬件接法决定，板表必须写明，只有 0 和 1。"""
+        from firmware import board_wiring
+
+        for slot in (0, 1):
+            board = self.split_i2s_board()
+            board["wiring"]["devices"]["audio"]["mic_slot"] = slot
+            board_wiring.validate_contract(board)
+        for slot in (None, 2, -1, True):
+            board = copy.deepcopy(self.split_i2s_board())
+            if slot is None:
+                del board["wiring"]["devices"]["audio"]["mic_slot"]
+            else:
+                board["wiring"]["devices"]["audio"]["mic_slot"] = slot
+            with self.subTest(slot=slot), self.assertRaises(board_wiring.WiringError) as caught:
+                board_wiring.validate_contract(board)
+            self.assertTrue(caught.exception.path.startswith("/wiring/devices/audio"), caught.exception.path)
+            if find_spec("jsonschema"):
+                self.assertTrue(dispatcher.contract_errors(REPO, self.manifest(board)))
+
     def test_legacy_output_format_does_not_skip_product_budget(self):
         board = gen.read_json(P4_BOARD)
         board["resources"]["ram_bytes"] = 512 * 1024
