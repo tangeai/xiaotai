@@ -207,6 +207,29 @@ def contract_diff(groups: dict[str, list[str]], registered: dict[str, list[str]]
     return diff
 
 
+def optional_interfaces() -> dict[str, dict[str, object]]:
+    """Opt-in headers are tracked separately from the mandatory M33 link probe."""
+    headers = {
+        "av.h": "PCM and camera stream v1 operations and integrated device controls",
+        "entry.h": "Process lifecycle and immutable registration source",
+        "inference.h": "Local person detection",
+        "kws_model.h": "Quantized tensor inference for a software wake pipeline",
+        "panel.h": "Display stream v1 operations, brightness and touch",
+        "scaler.h": "Pixel scaling for local inference",
+        "wifi.h": "Wireless scan and provisioning",
+        "wifi_types.h": "Wireless scan and provisioning types",
+        "worker.h": "Joinable tasks with owner-managed shutdown",
+    }
+    optional = {}
+    for name, purpose in headers.items():
+        header = ROOT / "port/include/xiaotai/port" / name
+        text = re.sub(r"/\*.*?\*/|//[^\n]*", "", header.read_text(encoding="utf-8"), flags=re.S)
+        text = re.sub(r"(?m)^\s*typedef\b[^;{]+;", "", text)
+        symbols = re.findall(r"\b((?:xiaotai|xt)_\w+)\s*\(", text)
+        optional[name] = {"purpose": purpose, "symbols": sorted(set(symbols))}
+    return optional
+
+
 def contract_document(groups: dict[str, list[str]]) -> dict[str, object]:
     return {
         "schema_version": 1,
@@ -216,6 +239,7 @@ def contract_document(groups: dict[str, list[str]]) -> dict[str, object]:
                 "need a function not listed here, or no longer need one that is.",
         "target": "cortex-m33 hard-float (arm-none-eabi-gcc)",
         "groups": {group: sorted(groups[group]) for group in GROUPS},
+        "optional_interfaces": optional_interfaces(),
     }
 
 
@@ -246,7 +270,8 @@ def main(argv: list[str]) -> int:
         if not args.json:
             print(f"已写 {CONTRACT.relative_to(ROOT).as_posix()}")
     try:
-        registered = json.loads(CONTRACT.read_text(encoding="utf-8"))["groups"]
+        stored = json.loads(CONTRACT.read_text(encoding="utf-8"))
+        registered = stored["groups"]
     except (OSError, ValueError, KeyError):
         registered = None
     total = sum(len(names) for names in groups.values())
@@ -258,6 +283,8 @@ def main(argv: list[str]) -> int:
     if registered is None:
         checks.append(("port/contract.json 可读", False, "缺文件或格式不对；用 --write 生成"))
     else:
+        checks.append(("可选移植接口与登记一致", stored.get("optional_interfaces") == document["optional_interfaces"],
+                       "可选头文件变更，请核实后用 --write 更新登记"))
         diff = contract_diff(groups, registered)
         checks.append((f"与 port/contract.json 一致（{total} 个）", not diff,
                        "；".join(diff) + "（有意改动就用 --write 重写并在 PR 里说明）"))
