@@ -252,6 +252,10 @@ int main(void)
     assert(xiaotai_framework_active() && xiaotai_at_active());
     assert(atomic_load(&g_present_calls) >= 8U && atomic_load(&g_poll_calls) > 0U);
     assert(wait_console_text(console_rx, sizeof console_rx, "+READY: at=1 source=platform", 1000U));
+    /* READY only proves the banner: the serial line must still answer once the small screen is up. */
+    assert(xiaotai_console_host_feed("AT+ROOM\r\n", 9U) == 9U);
+    assert(wait_console_text(console_rx, sizeof console_rx, "OK\r\n", 1000U));
+    assert(strstr(console_rx, "+ROOM: state=idle") != NULL);
     reset_all();
 
     printf("live_assembly_smoke: PASS\n");
