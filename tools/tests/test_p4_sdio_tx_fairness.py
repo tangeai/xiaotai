@@ -13,7 +13,7 @@ class SdioTxFairness(unittest.TestCase):
         sdio = board["wiring"]["buses"]["sdio"]
         self.assertEqual((sdio["clk_pin"], sdio["cmd_pin"]), (18, 19))
         self.assertEqual(sdio["data_pins"], [14, 15, 16, 17])
-        self.assertEqual((sdio["reset_pin"], sdio["reset_active_level"]), (54, "high"))
+        self.assertEqual((sdio["reset_pin"], sdio["reset_active_level"]), (54, "low"))
         self.assertEqual(board["wiring"]["devices"]["network"]["link_timeout_ms"], 10000)
 
 

@@ -131,6 +131,104 @@ static size_t strip_alignment(uint8_t buffer_align)
     return align;
 }
 
+/* Logical -> native rectangle transform, strict inverse of touch_gt911.c:
+ *   rot 0 (0°):   px = lx,              py = ly
+ *   rot 1 (90°):  px = ly,              py = lw - 1 - lx
+ *   rot 2 (180°): px = lw - 1 - lx,     py = lh - 1 - ly
+ *   rot 3 (270°): px = lh - 1 - ly,     py = lx */
+static xiaotai_rect_t rotate_rect(const xiaotai_display_desc_t *desc,
+                                  uint16_t x, uint16_t y, uint16_t w, uint16_t h)
+{
+    switch (desc->rotation) {
+    case 1U:
+        return (xiaotai_rect_t){
+            .x = y,
+            .y = (uint16_t)(desc->width - x - w),
+            .width = h,
+            .height = w,
+        };
+    case 2U:
+        return (xiaotai_rect_t){
+            .x = (uint16_t)(desc->width - x - w),
+            .y = (uint16_t)(desc->height - y - h),
+            .width = w,
+            .height = h,
+        };
+    case 3U:
+        return (xiaotai_rect_t){
+            .x = (uint16_t)(desc->height - y - h),
+            .y = x,
+            .width = h,
+            .height = w,
+        };
+    default:
+        return (xiaotai_rect_t){.x = x, .y = y, .width = w, .height = h};
+    }
+}
+
+static void rotate_rgb565(uint8_t rotation, uint16_t w, uint16_t h,
+                          const uint16_t *src, uint16_t *dst)
+{
+    switch (rotation) {
+    case 1U:
+        for (uint16_t sy = 0U; sy < h; ++sy) {
+            const uint16_t *row = src + (size_t)sy * w;
+            for (uint16_t sx = 0U; sx < w; ++sx) {
+                dst[(size_t)(w - 1U - sx) * h + sy] = row[sx];
+            }
+        }
+        break;
+    case 2U:
+        for (uint16_t sy = 0U; sy < h; ++sy) {
+            const uint16_t *row = src + (size_t)sy * w;
+            uint16_t *out_row = dst + (size_t)(h - 1U - sy) * w;
+            for (uint16_t sx = 0U; sx < w; ++sx) {
+                out_row[w - 1U - sx] = row[sx];
+            }
+        }
+        break;
+    case 3U:
+        for (uint16_t sy = 0U; sy < h; ++sy) {
+            const uint16_t *row = src + (size_t)sy * w;
+            const size_t dx = (size_t)(h - 1U - sy);
+            for (uint16_t sx = 0U; sx < w; ++sx) {
+                dst[(size_t)sx * h + dx] = row[sx];
+            }
+        }
+        break;
+    default:
+        memcpy(dst, src, (size_t)w * (size_t)h * sizeof(uint16_t));
+        break;
+    }
+}
+
+static void rotate_legacy_touch(const xiaotai_display_desc_t *desc, xiaotai_touch_point_t *point)
+{
+    if (desc->rotation == 0U) return;
+    const bool swapped = (desc->rotation == 1U || desc->rotation == 3U);
+    const uint16_t nw = swapped ? desc->height : desc->width;
+    const uint16_t nh = swapped ? desc->width : desc->height;
+    const uint16_t px = point->x;
+    const uint16_t py = point->y;
+    if (px >= nw || py >= nh) return;
+    switch (desc->rotation) {
+    case 1U:
+        point->x = (uint16_t)(nh - 1U - py);
+        point->y = px;
+        break;
+    case 2U:
+        point->x = (uint16_t)(nw - 1U - px);
+        point->y = (uint16_t)(nh - 1U - py);
+        break;
+    case 3U:
+        point->x = py;
+        point->y = (uint16_t)(nw - 1U - px);
+        break;
+    default:
+        break;
+    }
+}
+
 static void publish_touch_sample(xiaotai_err_t err, bool down, uint16_t x, uint16_t y)
 {
     const unsigned seq = atomic_load_explicit(&s_touch_seq, memory_order_relaxed);
@@ -205,6 +303,9 @@ static void legacy_touch_sampler_task(void *arg)
             const xiaotai_err_t err = display->read_touch(display->self, &point, 1U, &count);
             atomic_store_explicit(&s_display_busy, false, memory_order_release);
             if (atomic_load_explicit(&s_touch_stop, memory_order_acquire)) break;
+            if (err == XIAOTAI_OK && count > 0U) {
+                rotate_legacy_touch(&display->desc, &point);
+            }
             publish_touch_result(err, &point, count);
         }
         (void)xiaotai_task_wait_notify(LIVE_TOUCH_POLL_MS);
@@ -227,19 +328,18 @@ static xiaotai_err_t live_display_present(uint16_t x, uint16_t y, uint16_t w, ui
         (uint32_t)y + (uint32_t)h > (uint32_t)desc->height) {
         return XIAOTAI_ERR_INVALID_ARG;
     }
-    if ((desc->flags & XIAOTAI_DISPLAY_EVEN_AREAS) != 0U && ((x | w) & 1U) != 0U) {
+    const xiaotai_rect_t rect = rotate_rect(desc, x, y, w, h);
+    if ((desc->flags & XIAOTAI_DISPLAY_EVEN_AREAS) != 0U && ((rect.x | rect.width) & 1U) != 0U) {
         return XIAOTAI_ERR_INVALID_ARG;
     }
-    if ((desc->flags & XIAOTAI_DISPLAY_EVEN_ROWS) != 0U && ((y | h) & 1U) != 0U) {
+    if ((desc->flags & XIAOTAI_DISPLAY_EVEN_ROWS) != 0U && ((rect.y | rect.height) & 1U) != 0U) {
         return XIAOTAI_ERR_INVALID_ARG;
     }
     if (atomic_exchange_explicit(&s_display_busy, true, memory_order_acquire)) {
         return XIAOTAI_ERR_BUSY;
     }
 
-    const size_t bytes = (size_t)w * (size_t)h * sizeof(uint16_t);
-    memcpy(s_strip, rgb565, bytes);
-    const xiaotai_rect_t rect = {.x = x, .y = y, .width = w, .height = h};
+    rotate_rgb565(desc->rotation, w, h, rgb565, s_strip);
     const xiaotai_err_t err = s_display->present(s_display->self, &rect, s_strip);
 
     atomic_store_explicit(&s_display_busy, false, memory_order_release);
@@ -339,11 +439,12 @@ static xiaotai_err_t live_display_poll(xiaotai_live_input_t *out)
 static xiaotai_err_t clear_display_black(const xiaotai_display_t *display, const uint16_t *zero_strip,
                                          uint16_t strip_rows)
 {
-    const uint16_t width = display->desc.width;
-    const uint32_t height = display->desc.height;
+    const xiaotai_display_desc_t *desc = &display->desc;
+    const uint16_t width = desc->width;
+    const uint32_t height = desc->height;
     for (uint32_t y = 0U; y < height;) {
         const uint16_t rows = (uint16_t)(height - y < strip_rows ? height - y : strip_rows);
-        const xiaotai_rect_t area = {.x = 0U, .y = (uint16_t)y, .width = width, .height = rows};
+        const xiaotai_rect_t area = rotate_rect(desc, 0U, (uint16_t)y, width, rows);
         const xiaotai_err_t err = display->present(display->self, &area, zero_strip);
         if (err != XIAOTAI_OK) return err;
         y += rows;
@@ -416,12 +517,15 @@ xiaotai_err_t xiaotai_hal_live_prepare(uint32_t *available_needs, xiaotai_live_d
         }
         const xiaotai_display_desc_t *desc = &display->desc;
         if (desc->width == 0U || desc->height == 0U ||
-            desc->pixel != XIAOTAI_PIXEL_RGB565 || desc->rotation != 0U) {
+            desc->pixel != XIAOTAI_PIXEL_RGB565 || desc->rotation > 3U) {
             err = XIAOTAI_ERR_NOT_SUPPORTED;
             goto fail;
         }
-        if (((desc->flags & XIAOTAI_DISPLAY_EVEN_AREAS) != 0U && (desc->width & 1U) != 0U) ||
-            ((desc->flags & XIAOTAI_DISPLAY_EVEN_ROWS) != 0U && (desc->height & 1U) != 0U)) {
+        const bool swapped = (desc->rotation == 1U || desc->rotation == 3U);
+        const uint16_t native_w = swapped ? desc->height : desc->width;
+        const uint16_t native_h = swapped ? desc->width : desc->height;
+        if (((desc->flags & XIAOTAI_DISPLAY_EVEN_AREAS) != 0U && (native_w & 1U) != 0U) ||
+            ((desc->flags & XIAOTAI_DISPLAY_EVEN_ROWS) != 0U && (native_h & 1U) != 0U)) {
             err = XIAOTAI_ERR_NOT_SUPPORTED;
             goto fail;
         }
@@ -429,7 +533,8 @@ xiaotai_err_t xiaotai_hal_live_prepare(uint32_t *available_needs, xiaotai_live_d
         uint32_t rows = desc->transfer_pixels != 0U ? (desc->transfer_pixels / desc->width) : desc->height;
         if (rows > LIVE_DISPLAY_STRIP_ROWS_MAX) rows = LIVE_DISPLAY_STRIP_ROWS_MAX;
         if (rows > desc->height) rows = desc->height;
-        if ((desc->flags & XIAOTAI_DISPLAY_EVEN_ROWS) != 0U) rows &= ~1U;
+        const uint32_t strip_even_flag = swapped ? XIAOTAI_DISPLAY_EVEN_AREAS : XIAOTAI_DISPLAY_EVEN_ROWS;
+        if ((desc->flags & strip_even_flag) != 0U) rows &= ~1U;
         if (rows == 0U) {
             err = XIAOTAI_ERR_NOT_SUPPORTED;
             goto fail;
@@ -452,7 +557,9 @@ xiaotai_err_t xiaotai_hal_live_prepare(uint32_t *available_needs, xiaotai_live_d
             err = XIAOTAI_ERR_NO_MEM;
             goto fail;
         }
-        strip_raw = xiaotai_mem_alloc(XIAOTAI_MEM_DMA, strip_bytes + pad);
+        const xiaotai_mem_kind_t strip_kind =
+            (desc->flags & XIAOTAI_DISPLAY_DMA_BUFFER) != 0U ? XIAOTAI_MEM_DMA : XIAOTAI_MEM_BULK;
+        strip_raw = xiaotai_mem_alloc(strip_kind, strip_bytes + pad);
         if (!strip_raw) {
             err = XIAOTAI_ERR_NO_MEM;
             goto fail;
