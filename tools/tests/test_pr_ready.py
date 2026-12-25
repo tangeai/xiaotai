@@ -140,6 +140,47 @@ class DocsRedlinesTests(_TempGitRepoMixin, unittest.TestCase):
         res = self.run_docs_check("--base", "baseline", "--json")
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
 
+    def test_allows_runtime_wait_sync_and_user_or_hardware_confirm(self):
+        allowed_phrases = (
+            "等待网络同步",
+            "等待时间同步",
+            "等待时钟同步",
+            "等待状态同步",
+            "待用户确认",
+            "待实板确认",
+            "待设备确认",
+            "待按键确认",
+            "待串口确认",
+            "待上电确认",
+        )
+        for phrase in allowed_phrases:
+            with self.subTest(phrase=phrase):
+                self.write("docs/runtime-guide.md", f"# 运行说明\n\n当前阶段：{phrase}。\n")
+                res = self.run_docs_check("--base", "baseline", "--json")
+                self.assertEqual(res.returncode, 0, f"{phrase} 不应误报：\n{res.stdout}\n{res.stderr}")
+
+    def test_catches_internal_collab_wait_and_scheduling_phrases(self):
+        blocked_phrases = (
+            "待架构同步",
+            "待产品确认",
+            "待研发排期",
+            "待评审拍板",
+            "待团队复核",
+            "待内部确认",
+            "待后续排期",
+            "待拆单合入",
+        )
+        for phrase in blocked_phrases:
+            with self.subTest(phrase=phrase):
+                self.write("docs/internal-note.md", f"# 说明\n\n此项{phrase}后再推进。\n")
+                res = self.run_docs_check("--base", "baseline", "--json")
+                self.assertEqual(res.returncode, 1, f"{phrase} 应被拦截：\n{res.stdout}\n{res.stderr}")
+                payload = json.loads(res.stdout)
+                self.assertTrue(
+                    any(item["rule"] == "INTERNAL_TRACKING" and item["path"] == "docs/internal-note.md" for item in payload["findings"]),
+                    payload,
+                )
+
     def test_catches_chinese_paths_committed_and_untracked(self):
         self.write(
             "docs/中文开发指南.md",
