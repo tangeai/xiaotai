@@ -8,7 +8,7 @@ extern "C" {
 #endif
 
 #define XIAOTAI_CAMERA_API_VERSION_MAJOR 1U
-#define XIAOTAI_CAMERA_API_VERSION_MINOR 1U
+#define XIAOTAI_CAMERA_API_VERSION_MINOR 2U
 #define XIAOTAI_CAMERA_API_VERSION_PATCH 0U
 
 /* Select one advertised mode bit per stream. From 1.1, a capture endpoint
@@ -16,6 +16,19 @@ extern "C" {
 #define XIAOTAI_CAMERA_CAPTURE 1U
 
 typedef xiaotai_stream_ops_t xiaotai_camera_ops_t;
+
+/* Optional 1.2 feature, never an open mode. Check minor, feature,
+ * full ops_size and both callbacks first. Request the next independent
+ * access unit on an open H.264 stream. A successful request is not a
+ * promise about a particular frame. Query the actual live loan (0 or 1).
+ * Non-H.264 streams return NOT_SUPPORTED. Errors leave output unchanged. */
+#define XIAOTAI_CAMERA_KEYFRAME 2U
+
+typedef struct {
+    xiaotai_camera_ops_t stream;
+    xiaotai_err_t (*request_keyframe)(xiaotai_stream_t *);
+    xiaotai_err_t (*is_keyframe)(xiaotai_loan_t *, uint32_t *out);
+} xiaotai_camera_control_ops_t;
 
 #ifdef __cplusplus
 }
