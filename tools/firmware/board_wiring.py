@@ -16,7 +16,7 @@ GPIO = {
 DRIVERS = {
     "gpio_expander": {"pca9557"},
     "display": {"ssd1306", "st7789", "st7796", "co5300"},
-    "audio": {"es8311"},
+    "audio": {"es8311", "inmp441_max98357a"},
     "buttons": {"button_gpio"},
     "network": {"wifi", "hosted"},
     "camera": {"csi", "dvp"},
@@ -52,6 +52,9 @@ FIELDS = {
     "pca9557": ("address outputs", ""),
     "i2c": ("port sda_pin scl_pin hz pullup", ""),
     "i2s": ("i2s_port mclk_pin bclk_pin ws_pin din_pin dout_pin", "mclk_multiple dma_descriptors dma_frames"),
+    "i2s_rx": ("i2s_port bclk_pin ws_pin din_pin", ""),
+    "i2s_tx": ("i2s_port bclk_pin ws_pin dout_pin", ""),
+    "inmp441_max98357a": ("mic_slot", ""),
     "spi": ("spi_host sclk_pin mosi_pin hz", ""),
     "sdio": ("clk_pin cmd_pin data_pins reset_pin", "reset_active_level slave_version"),
     "qspi": ("spi_host sclk_pin data_pins hz", ""),
@@ -424,6 +427,8 @@ def validate_drivers(board):
         raise WiringError("/wiring/devices/gpio_expander", "expander assembly not implemented")
     if "backlight_mode" in devices.get("display", {}):
         raise WiringError("/wiring/devices/display/backlight_mode", "digital backlight assembly not implemented")
+    if devices["audio"]["driver"] == "inmp441_max98357a":
+        raise WiringError("/wiring/devices/audio/driver", "split I2S assembly not implemented")
 
 
 def validate_contract(board):
@@ -603,6 +608,11 @@ def validate_contract(board):
                     "p4 partition_layout requires 32 MiB flash", "/resources/flash_bytes")
 
     display, audio = devices.get("display", {}), devices["audio"]
+    split = audio["driver"] == "inmp441_max98357a"
+    if split:
+        require(target == "esp32s3" and "adc" not in devices,
+                "split I2S needs ESP32-S3 without an ADC", "/wiring/devices/audio")
+        require(audio["mic_slot"] <= 1, "standard I2S has two slots", "/wiring/devices/audio/mic_slot")
     panel = display.get("driver")
     expected = {"i2c", "i2s"}
     require(isinstance(buses, dict), "expected buses", "/wiring/buses")
@@ -629,6 +639,14 @@ def validate_contract(board):
     for bus in sorted(expected ^ buses.keys()):
         raise WiringError("/wiring/buses/" + bus, "bus set does not match devices")
     for name, spec in buses.items():
+        if name == "i2s" and split:
+            require(isinstance(spec, dict) and spec.keys() == {"rx", "tx"},
+                    "expected separate RX and TX", "/wiring/buses/i2s")
+            for direction in ("rx", "tx"):
+                fields("i2s_" + direction, spec[direction], "/wiring/buses/i2s/" + direction)
+            require(spec["rx"]["i2s_port"] != spec["tx"]["i2s_port"],
+                    "independent clocks require distinct ports", "/wiring/buses/i2s/tx/i2s_port")
+            continue
         fields(name, spec, "/wiring/buses/" + name)
     if "sdio" in buses:
         require(buses["sdio"]["reset_pin"] >= 0, "Hosted requires a reset pin", "/wiring/buses/sdio/reset_pin")
@@ -706,8 +724,9 @@ def validate_contract(board):
         require(cap in required | {"aec", "usb-cdc"}, "capabilities do not match devices", pointer)
         require(cap != "usb-cdc" or target == "esp32s31", "USB CDC requires the S31 profile", pointer)
     require(required <= caps, "capabilities do not match devices", "/capabilities")
-    for role, part in (("display", (panel or "").upper()), ("speaker", "ES8311"),
-                       ("microphone", "ES7210" if ("adc" in devices or "adc_address" in audio) else "ES8311")):
+    mic = "ES7210" if ("adc" in devices or "adc_address" in audio) else "ES8311"
+    for role, part in (("display", (panel or "").upper()), ("speaker", "MAX98357A" if split else "ES8311"),
+                       ("microphone", "INMP441" if split else mic)):
         if role == "display" and not panel:
             continue
         path = f"/peripherals/{role}/part"
@@ -767,7 +786,7 @@ def validate_contract(board):
                 "digital backlight conflicts with PWM fields", "/wiring/devices/display/backlight_mode")
     require("alternate_address" not in audio or "address" in audio,
             "missing primary codec address", "/wiring/devices/audio/address")
-    if "address" not in audio:
+    if not split and "address" not in audio:
         require(24 not in addresses, "default codec address already used", "/wiring/devices/audio/address")
     hooks = wiring.get("hooks", [])
     if "gpio_expander" in devices:
@@ -779,11 +798,11 @@ def validate_contract(board):
         require(lines and chip["outputs"] == sum(1 << n for n in lines),
                 "expander outputs must match owned lines", path + "/outputs")
         require(not hooks, "expander conflicts with hooks", "/wiring/hooks")
-        require(not isinstance(audio["amp_pin"], dict) or "amp_active_low" not in audio,
+        require(not isinstance(audio.get("amp_pin"), dict) or "amp_active_low" not in audio,
                 "duplicate amplifier polarity", "/wiring/devices/audio/amp_active_low")
     require(isinstance(hooks, list) and all(h in ("init", "amp", "camera_power") for h in hooks) and
             len(set(hooks)) == len(hooks), "invalid hooks", "/wiring/hooks")
-    require("amp" not in hooks or audio["amp_pin"] == -1, "amp hook conflicts with GPIO", "/wiring/devices/audio/amp_pin")
+    require("amp" not in hooks or audio.get("amp_pin") == -1, "amp hook conflicts with GPIO", "/wiring/devices/audio/amp_pin")
     if "camera_power" in hooks:
         require(devices.get("camera", {}).get("driver") == "dvp", "power needs DVP",
                 f"/wiring/hooks/{hooks.index('camera_power')}")

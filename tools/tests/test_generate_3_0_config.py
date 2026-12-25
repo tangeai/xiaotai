@@ -460,6 +460,133 @@ class WiringTests(unittest.TestCase):
                     errors = dispatcher.contract_errors(REPO, path)
                     self.assertEqual([e["path"] for e in errors], ["/wiring/devices/buttons/1/pin"])
 
+    def split_i2s_board(self):
+        board = self.board
+        board["target"] = "esp32s3"
+        board["resources"]["psram_bytes"] = 8388608
+        board["peripherals"]["microphone"]["part"] = "INMP441"
+        board["peripherals"]["speaker"]["part"] = "MAX98357A"
+        buses = board["wiring"]["buses"]
+        buses["i2c"].update(sda_pin=41, scl_pin=42)
+        buses["i2s"] = dict(rx=dict(i2s_port=0, bclk_pin=5, ws_pin=4, din_pin=6),
+                            tx=dict(i2s_port=1, bclk_pin=15, ws_pin=16, dout_pin=7))
+        board["wiring"]["devices"]["audio"] = dict(driver="inmp441_max98357a", mic_slot=0)
+        return board
+
+    def test_split_i2s_contract_without_runtime_assembly(self):
+        from firmware import board_wiring
+
+        board = self.split_i2s_board()
+        board_wiring.validate_routes(board)
+        board_wiring.validate_contract(board)
+        path = self.manifest(board)
+        with self.assertRaisesRegex(gen.ConfigError, "split I2S assembly"):
+            gen.render(REPO, path, P4_PRODUCT)
+        if find_spec("jsonschema"):
+            errors = dispatcher.contract_errors(REPO, path)
+            self.assertEqual(len(errors), 1, errors)
+            self.assertIn("split I2S assembly", str(errors))
+        for field, value in (("i2s_port", 0), ("dout_pin", 6), ("din_pin", 8), ("ws_pin", -1)):
+            with self.subTest(field=field):
+                bad = copy.deepcopy(board)
+                bad["wiring"]["buses"]["i2s"]["tx"][field] = value
+                with self.assertRaises(board_wiring.WiringError):
+                    board_wiring.validate_routes(bad)
+                    board_wiring.validate_contract(bad)
+
+    def test_split_i2s_requires_the_microphone_slot(self):
+        """INMP441 的数据在左还是右声道由硬件接法决定，板表必须写明，只有 0 和 1。"""
+        from firmware import board_wiring
+
+        for slot in (0, 1):
+            board = self.split_i2s_board()
+            board["wiring"]["devices"]["audio"]["mic_slot"] = slot
+            board_wiring.validate_contract(board)
+        for slot in (None, 2, -1, True):
+            board = copy.deepcopy(self.split_i2s_board())
+            if slot is None:
+                del board["wiring"]["devices"]["audio"]["mic_slot"]
+            else:
+                board["wiring"]["devices"]["audio"]["mic_slot"] = slot
+            with self.subTest(slot=slot), self.assertRaises(board_wiring.WiringError) as caught:
+                board_wiring.validate_contract(board)
+            self.assertTrue(caught.exception.path.startswith("/wiring/devices/audio"), caught.exception.path)
+            if find_spec("jsonschema"):
+                self.assertFalse(self.schema_accepts(board))
+
+    def schema_accepts(self, board):
+        from jsonschema import Draft202012Validator
+
+        schema = gen.read_json(REPO / "boards/schema/board.schema.json")
+        return Draft202012Validator(schema).is_valid(board)
+
+    def test_split_i2s_pins_reach_the_chip_guard(self):
+        """rx、tx 比单路多一层，保留脚、启动脚、不存在的脚和冲突仍要逐脚报出准确位置。"""
+        schema = REPO / "boards/schema"
+        chip = gen.read_json(schema / "chips.json")["chips"]["esp32s3"]
+        devices = gen.read_json(schema / "devices.json")["devices"]
+
+        def found(board):
+            errors = []
+            dispatcher.check_wiring(board, chip, devices, lambda code, path, *_: errors.append((code, path)))
+            return errors
+
+        self.assertEqual(found(self.split_i2s_board()), [])
+        for direction, field, pin, code in (
+                ("rx", "bclk_pin", 0, "STRAPPING_PIN"), ("tx", "ws_pin", 46, "STRAPPING_PIN"),
+                ("rx", "din_pin", 33, "RESERVED_PIN"), ("tx", "dout_pin", 26, "RESERVED_PIN"),
+                ("rx", "ws_pin", 22, "INVALID_PIN"), ("tx", "bclk_pin", 4, "PIN_CONFLICT"),
+                ("tx", "dout_pin", 41, "PIN_CONFLICT")):
+            with self.subTest(direction=direction, field=field, pin=pin):
+                board = copy.deepcopy(self.split_i2s_board())
+                board["wiring"]["buses"]["i2s"][direction][field] = pin
+                self.assertEqual(found(board), [(code, f"/wiring/buses/i2s/{direction}/{field}")])
+
+    def test_split_i2s_rejects_incomplete_or_mismatched_boards(self):
+        from firmware import board_wiring
+
+        good = copy.deepcopy(self.split_i2s_board())
+        single = dict(i2s_port=0, mclk_pin=-1, bclk_pin=5, ws_pin=4, din_pin=6, dout_pin=7)
+        es8311 = dict(driver="es8311", amp_pin=-1, mic_gain_db=30)
+        adc = dict(driver="es7210", addresses=[64], tdm_slots=4, mic_slot=0, reference_slot=1)
+        cases = [(f"{direction} without {field}", "/wiring/buses/i2s/" + direction,
+                  lambda w, d=direction, f=field: w["buses"]["i2s"][d].pop(f))
+                 for direction, data in (("rx", "din_pin"), ("tx", "dout_pin"))
+                 for field in ("i2s_port", "bclk_pin", "ws_pin", data)]
+        cases += [
+            ("rx only", "/wiring/buses/i2s", lambda w: w["buses"]["i2s"].pop("tx")),
+            ("same port", "/wiring/buses/i2s/tx/i2s_port", lambda w: w["buses"]["i2s"]["tx"].update(i2s_port=0)),
+            ("single bus with split parts", "/wiring/buses/i2s", lambda w: w["buses"].update(i2s=single)),
+            ("split bus with one codec", "/wiring/buses/i2s", lambda w: w["devices"].update(audio=es8311)),
+            ("external adc", "/wiring/devices/audio", lambda w: w["devices"].update(adc=adc)),
+        ]
+        for name, path, spoil in cases:
+            with self.subTest(name=name):
+                board = copy.deepcopy(good)
+                spoil(board["wiring"])
+                with self.assertRaises(board_wiring.WiringError) as caught:
+                    board_wiring.validate_contract(board)
+                self.assertTrue(caught.exception.path.startswith(path), caught.exception.path)
+                if find_spec("jsonschema"):
+                    self.assertFalse(self.schema_accepts(board))
+        good["target"] = "esp32p4"
+        with self.assertRaisesRegex(board_wiring.WiringError, "split I2S needs ESP32-S3"):
+            board_wiring.validate_contract(good)
+
+    def test_amp_hook_needs_an_amplifier_pin_to_replace(self):
+        """amp 钩子顶替的是 amp_pin，MAX98357A 没有这个字段，两层校验都要拒绝。"""
+        from firmware import board_wiring
+
+        board = copy.deepcopy(self.split_i2s_board())
+        if find_spec("jsonschema"):
+            self.assertTrue(self.schema_accepts(board))
+        board["wiring"]["hooks"] = ["amp"]
+        with self.assertRaises(board_wiring.WiringError) as caught:
+            board_wiring.validate_contract(board)
+        self.assertEqual(caught.exception.path, "/wiring/devices/audio/amp_pin")
+        if find_spec("jsonschema"):
+            self.assertFalse(self.schema_accepts(board))
+
     def test_legacy_output_format_does_not_skip_product_budget(self):
         board = gen.read_json(P4_BOARD)
         board["resources"]["ram_bytes"] = 512 * 1024

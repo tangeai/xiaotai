@@ -240,6 +240,18 @@ def check_wiring(data, chip, devices, report):
                 path == "/wiring/devices/buttons/0/pin" and allowed.get("/wiring/devices/buttons/pin") == pin):
             report("STRAPPING_PIN", path, f"GPIO {pin} controls boot configuration.", hint)
 
+    def claim_pins(prefix, spec):
+        for field, value in spec.items():
+            path = prefix + "/" + pointer_token(field)
+            if field == "pin" or field.endswith("_pin"):
+                claim(value, path)
+            elif field == "data_pins" and isinstance(value, list):
+                for index, pin in enumerate(value):
+                    claim(pin, f"{path}/{index}")
+            elif isinstance(value, dict):
+                # buses.i2s may split into rx and tx, one level deeper.
+                claim_pins(path, value)
+
     def check_entry(group, prefix, spec):
         if not isinstance(spec, dict):
             return
@@ -249,13 +261,7 @@ def check_wiring(data, chip, devices, report):
             if data["target"] not in targets:
                 report("DRIVER_TARGET", prefix + "/driver", f"{driver} requires one of {targets}.",
                        "Select a driver supporting this target in devices.json.")
-        for field, value in spec.items():
-            path = prefix + "/" + pointer_token(field)
-            if field == "pin" or field.endswith("_pin"):
-                claim(value, path)
-            elif field == "data_pins" and isinstance(value, list):
-                for index, pin in enumerate(value):
-                    claim(pin, f"{path}/{index}")
+        claim_pins(prefix, spec)
 
     for group in ("buses", "devices"):
         entries = data["wiring"].get(group)
