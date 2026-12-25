@@ -32,7 +32,7 @@ static uint32_t submit_modes(uint32_t id)
     if (id == XIAOTAI_CHIP_CODEC)
         return XIAOTAI_CODEC_JPEG_ENCODE | XIAOTAI_CODEC_JPEG_DECODE |
                XIAOTAI_CODEC_H264_ENCODE | XIAOTAI_CODEC_H264_DECODE |
-               XIAOTAI_CODEC_AEC | XIAOTAI_CODEC_DENOISE;
+               XIAOTAI_CODEC_AEC | XIAOTAI_CODEC_DENOISE | XIAOTAI_CODEC_ROTATE90_COVER;
     return 0;
 }
 
@@ -134,6 +134,8 @@ xiaotai_err_t chip_check_cap(const xiaotai_chip_cap_t *cap, uint32_t id, uint32_
         const uint32_t capture = bits & capture_modes(id);
         const uint32_t submit = bits & submit_modes(id);
         NEED(capture || submit);
+        if (id == XIAOTAI_CHIP_CODEC && (bits & XIAOTAI_CODEC_ROTATE90_COVER))
+            NEED(cap->minor >= 1U);
         LOAD(xiaotai_stream_ops_t);
         NEED(ops->open && ops->close);
         if (capture) NEED(ops->acquire && ops->release);

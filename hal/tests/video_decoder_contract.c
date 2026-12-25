@@ -15,6 +15,12 @@ typedef xiaotai_hal_video_decoder_t decoder_t;
 typedef xiaotai_hal_video_decoder_caps_t caps_t;
 typedef xiaotai_hal_video_decoder_config_t config_t;
 typedef xiaotai_hal_video_frame_t frame_t;
+typedef xiaotai_hal_video_cover_t cover_t;
+
+CHECK_TYPE(&xiaotai_hal_video_cover_open, xiaotai_err_t (*)(uint16_t, uint16_t, cover_t **));
+CHECK_TYPE(&xiaotai_hal_video_cover_rotate90,
+           xiaotai_err_t (*)(cover_t *, const frame_t *, uint8_t *, size_t));
+CHECK_TYPE(&xiaotai_hal_video_cover_close, void (*)(cover_t *));
 
 CHECK_TYPE(&xiaotai_hal_video_decoder_query, xiaotai_err_t (*)(xiaotai_codec_t, caps_t *));
 CHECK_TYPE(&xiaotai_hal_video_decoder_prewarm, xiaotai_err_t (*)(xiaotai_codec_t));
