@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: MIT
 xiaotai_host_test(ui_core SOURCES ui_core_test.c LINK xiaotai_ui_core)
+xiaotai_host_test(ui_pixels SOURCES ui_pixels_test.c LINK xiaotai_ui_core)
+target_include_directories(ui_pixels PRIVATE "../src")
 
 if(XIAOTAI_HOST_SANITIZE)
     add_test(NAME app_ui_core_headers_c11
