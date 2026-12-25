@@ -25,3 +25,6 @@ target_link_options(live_console_at PRIVATE LINKER:--wrap=xiaotai_task_create)
 if(TEST live_console_at)
     set_tests_properties(live_console_at PROPERTIES LABELS desk_console TIMEOUT 30)
 endif()
+
+# The desktop application through its public entry, one process per case.
+xiaotai_host_test(desk_app SOURCES desk_app_test.c LINK xiaotai_desk_app xiaotai_port TIMEOUT 30)

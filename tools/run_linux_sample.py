@@ -50,7 +50,8 @@ def sources() -> list[Path]:
         files += sorted((layer / "src").glob("*.c"))
     files += sample.API_SOURCES
     files.append(sample.AT_DIAG)
-    files += sorted(SAMPLE.glob("*.c"))
+    files += sample.DESK_APP
+    files.append(SAMPLE / "main" / "main.c")
     return files
 
 

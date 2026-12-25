@@ -21,3 +21,9 @@ target_link_libraries(xiaotai_desk_console PUBLIC xiaotai_framework xiaotai_at x
 if(XIAOTAI_HOST_TESTS)
     add_subdirectory(tests)
 endif()
+
+# The desktop application (xiaotai/app_start.h) of the Linux and Windows
+# samples. Its own target: only a program that has a main() links it.
+xiaotai_host_require(xiaotai_bridge)
+add_library(xiaotai_desk_app STATIC assembly/desk_app.c)
+target_link_libraries(xiaotai_desk_app PUBLIC xiaotai_framework PRIVATE xiaotai_desk_console xiaotai_desk_assembly)

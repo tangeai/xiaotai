@@ -50,6 +50,8 @@ CONSOLE = ROOT / "app" / "desk_console"
 # 只读现场诊断控制台（common/at 里自成一体的那一个源文件，不带完整 AT 引擎）
 AT_INCLUDE = ROOT / "common" / "at" / "include"
 AT_DIAG = ROOT / "common" / "at" / "src" / "at_diag.c"
+# 两个平台共用的桌面应用：①的命令行入口与②的业务装配；firmware/ 的样例只留启动入口
+DESK_APP = [CONSOLE / "assembly" / "desk_app.c", BRIDGE / "assembly" / "desk_assembly.c"]
 
 PORT_HOST = ["os", "mem", "sys", "diag", "kv_memory", "clock", "digest", "scratch"]
 PORT_COMMON = ["clock_gate", "clock_ntp", "kv_worker", "log_gate", "log_store"]
@@ -162,8 +164,8 @@ def sources() -> list[Path]:
     files += sorted((PROTOCOL / "src").glob("*.c")) + sorted((CONTACTS / "src").glob("*.c"))
     files += API_SOURCES + sorted((CLOUD / "src").glob("*.c"))
     files += sorted((DESK / "src").glob("*.c")) + sorted((BRIDGE / "src").glob("*.c"))
-    files += sorted((CONSOLE / "src").glob("*.c")) + [AT_DIAG]
-    files += sorted(SAMPLE.glob("*.c"))
+    files += sorted((CONSOLE / "src").glob("*.c")) + [AT_DIAG] + DESK_APP
+    files.append(SAMPLE / "main" / "main.c")
     return files
 
 
