@@ -92,6 +92,7 @@ xiaotai_err_t xiaotai_live_binding_action(xiaotai_ui_action_t action, uint64_t g
 xiaotai_err_t xiaotai_live_binding_close_bound(void);
 bool xiaotai_live_binding_close_pending(void);
 xiaotai_err_t xiaotai_live_binding_state(xiaotai_ui_binding_t *out);
+xiaotai_err_t xiaotai_live_binding_mark_unbound(void);
 xiaotai_err_t xiaotai_live_binding_recover_login(void);
 xiaotai_err_t xiaotai_live_binding_wait_idle(uint32_t timeout_ms);
 

@@ -188,6 +188,55 @@ static void diagnostics(void)
     }
 }
 
+static atomic_int login_http_status;
+static const char *login_http_body;
+static const char *services_document_override;
+
+static void login_unbound_classification(void)
+{
+    xiaotai_cloud_service_session *s = NULL;
+    xiaotai_cloud_service_login_fields login = {.identity = {"fixture", "test"}, .fingerprint = "fixture"};
+
+    /* Discovery document missing required "device-srv" MUST NOT return XIAOTAI_ERR_NOT_FOUND
+     * (which is reserved for explicit login HTTP 410 + code=6006 UNBOUND). */
+    assert(!xiaotai_cloud_service_session_create(&config, &s));
+    services_document_override = "{\"mqtt-srv\":\"mqtt://broker.test\"}";
+    xiaotai_err_t e = xiaotai_cloud_service_session_login(s, &login, 500);
+    services_document_override = NULL;
+    assert(e == XIAOTAI_ERR_INVALID_RESPONSE);
+
+    /* Explicit HTTP 410 + code=6006 -> XIAOTAI_ERR_NOT_FOUND. */
+    atomic_store(&login_http_status, 410);
+    login_http_body = "{\"code\":6006,\"msg\":\"unbound\"}";
+    assert(xiaotai_cloud_service_session_login(s, &login, 500) == XIAOTAI_ERR_NOT_FOUND);
+
+    /* Ordinary HTTP 404 (plain HTML or even with code=6006), HTTP 410 without code=6006,
+     * HTTP 200 with code=6006, and HTTP 500/503 MUST NOT return XIAOTAI_ERR_NOT_FOUND. */
+    const struct {
+        int status;
+        const char *body;
+    } non_unbound[] = {
+        {404, "<html>404 Not Found</html>"},
+        {404, "{\"code\":6006,\"msg\":\"route not found\"}"},
+        {410, "{\"code\":410,\"msg\":\"gone\"}"},
+        {410, "<html>410 Gone</html>"},
+        {200, "{\"code\":6006,\"msg\":\"wrong status\"}"},
+        {500, "{\"code\":500,\"msg\":\"server error\"}"},
+        {503, "{\"code\":503,\"msg\":\"unavailable\"}"},
+    };
+    for (size_t i = 0; i < sizeof non_unbound / sizeof non_unbound[0]; ++i) {
+        atomic_store(&login_http_status, non_unbound[i].status);
+        login_http_body = non_unbound[i].body;
+        e = xiaotai_cloud_service_session_login(s, &login, 500);
+        assert(e == XIAOTAI_FAIL);
+    }
+
+    atomic_store(&login_http_status, 0);
+    login_http_body = NULL;
+    assert(!xiaotai_cloud_service_session_login(s, &login, 500));
+    assert(!xiaotai_cloud_service_session_destroy(&s));
+}
+
 static void respond(void *ctx, const xiaotai_http_host_request_t *q, xiaotai_http_host_reply_t *r)
 {
     (void)ctx;
@@ -227,13 +276,17 @@ static void respond(void *ctx, const xiaotai_http_host_request_t *q, xiaotai_htt
     const char *body = "{\"code\":200,\"data\":{\"room_id\":\"abc\",\"device_id\":\"peer\",\"peer_id\":\"peer\","
                        "\"token\":\"test\",\"assignment_version\":1,\"room_code\":\"123456\"}}";
     if (strstr(q->url, "/services"))
-        body = "{\"device-srv\":\"http://dev.test\",\"call-srv\":\"http://call.test\",\"mqtt-srv\":\"mqtt://"
-               "broker.test\"}";
+        body = services_document_override
+                   ? services_document_override
+                   : "{\"device-srv\":\"http://dev.test\",\"call-srv\":\"http://call.test\",\"mqtt-srv\":\"mqtt://"
+                     "broker.test\"}";
+    int status_override = 0;
     if (strstr(q->url, "/device/token")) {
         for (size_t i = 0; i < q->header_count; i++)
             if (!strcmp(q->headers[i].name, "X-Timestamp"))
                 stamp = !strcmp(q->headers[i].value, "1800000000");
-        body = "{\"code\":200,\"data\":{\"mqtt_token\":\"test\"}}";
+        status_override = atomic_load(&login_http_status);
+        body = login_http_body ? login_http_body : "{\"code\":200,\"data\":{\"mqtt_token\":\"test\"}}";
     }
     if (strstr(q->url, "/report"))
         body = busy ? "{\"code\":40901}"
@@ -248,7 +301,7 @@ static void respond(void *ctx, const xiaotai_http_host_request_t *q, xiaotai_htt
         body = reply;
     r->body = (const uint8_t *)body;
     r->body_size = strlen(body);
-    r->status = strstr(body, "\"code\":40000") ? 400 : 200;
+    r->status = status_override ? status_override : (strstr(body, "\"code\":40000") ? 400 : 200);
 }
 static xiaotai_cloud_service_report_fields report = {.fingerprint = "fixture"};
 static void matrix(void);
@@ -279,6 +332,7 @@ int main(int argc, char **argv)
     diagnostic_ok(s, NULL);
     authenticated(s);
     diagnostics();
+    login_unbound_classification();
     assert(!xiaotai_cloud_service_session_destroy(&s) && !s);
     assert(!xiaotai_cloud_service_session_create(&config, &s));
     char code[17];
