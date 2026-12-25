@@ -158,6 +158,8 @@ void live_sess_finish_call_owner(uint64_t gen, xiaotai_ui_call_reason_t reason, 
     if (g_live.snap.call.generation == gen && g_live.snap.call.state != XIAOTAI_UI_CALL_IDLE) {
         active_match = true;
         record_recent_call_locked(reason);
+        /* Readers count a running call themselves, a finished one keeps the length just recorded. */
+        g_live.snap.call.talking_s = g_live.recent_calls[0].duration_s;
         if (g_live.wechat) {
             const bool local = reason != XIAOTAI_UI_PEER_CANCEL && reason != XIAOTAI_UI_PEER_REJECT &&
                                reason != XIAOTAI_UI_PEER_HANGUP;
@@ -181,6 +183,9 @@ void live_sess_finish_call_owner(uint64_t gen, xiaotai_ui_call_reason_t reason, 
         live_sess_cancel_call_timers_locked();
         g_live.snap.call.state = XIAOTAI_UI_CALL_IDLE;
         g_live.snap.call.ringing = 0U;
+        g_live.snap.call.previous_released = 0U;
+        g_live.snap.call.cloud_connected = 0U;
+        g_live.snap.call.media_ready = 0U;
         g_live.snap.call.end_reason = (uint8_t)reason;
         g_live.snap.call_mic_muted = 0U;
         g_live.snap.call_camera_off = 0U;
@@ -2048,8 +2053,9 @@ bool live_sess_call_on_rtc_event_locked(const xiaotai_cloud_service_rtc_event *e
         return true;
     }
     if (ev->state == XIAOTAI_CLOUD_SERVICE_RTC_ENDED || ev->state == XIAOTAI_CLOUD_SERVICE_RTC_CLOSED) {
-        const xiaotai_ui_call_reason_t reason =
-            state == XIAOTAI_UI_CALL_TALKING ? XIAOTAI_UI_PEER_HANGUP : XIAOTAI_UI_CLOUD_FAILED;
+        /* The result is OK when a side hung up and an error when the link failed. */
+        const xiaotai_ui_call_reason_t reason = state == XIAOTAI_UI_CALL_TALKING && ev->result == XIAOTAI_OK
+                                                    ? XIAOTAI_UI_PEER_HANGUP : XIAOTAI_UI_CLOUD_FAILED;
         live_sess_finish_call_owner(biz_gen, reason, true);
         return true;
     }
