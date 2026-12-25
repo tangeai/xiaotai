@@ -210,10 +210,29 @@ static void versioned_reads(void)
      * not stand in for them. */
     static const char *const unread[] = {"device_id", "secret", "client_id"};
     for (size_t i = 0; i < sizeof(unread) / sizeof(unread[0]); ++i) {
+        test_clear();
+        store_strings("new-id", "new-secret", "new-client");
+        store_versioned(record, make_versioned(record, 1, "2x-id", "2x-secret", "2x-client"));
         xiaotai_kv_host_fail_key(unread[i], XIAOTAI_ERR_TIMEOUT);
         CHECK(test_load(NULL) == XIAOTAI_IDENTITY_UNREADABLE);
         check_not_loaded();
         xiaotai_kv_host_fail_key(NULL, XIAOTAI_OK);
+    }
+    /* Three strings of which one is empty or too long are no binding: the
+     * record counts. */
+    const struct { const char *id, *secret, *client; } invalid[] = {
+        {"", "new-secret", "new-client"},
+        {test_text(a, 65, 'd'), "new-secret", "new-client"},
+        {"new-id", "", "new-client"},
+        {"new-id", test_text(b, 257, 'k'), "new-client"},
+        {"new-id", "new-secret", test_text(c, 65, 'c')},
+    };
+    for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); ++i) {
+        test_clear();
+        store_strings(invalid[i].id, invalid[i].secret, invalid[i].client);
+        store_versioned(record, make_versioned(record, 1, "2x-id", "2x-secret", "2x-client"));
+        CHECK(test_load(NULL) == XIAOTAI_IDENTITY_VALID);
+        check_loaded("2x-id", "2x-secret", "2x-client");
     }
 
     /* Unknown versions and malformed fields are unbound, as in 2.x, and cannot
