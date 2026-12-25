@@ -137,13 +137,23 @@ static xiaotai_ui_surface_rect_t native_area(const xiaotai_ui_surface_t *desc, x
     }
 }
 
+static lv_color_format_t color_format(uint8_t pixel)
+{
+    switch (pixel) {
+        case XIAOTAI_UI_SURFACE_PIXEL_RGB565: return LV_COLOR_FORMAT_RGB565;
+        case XIAOTAI_UI_SURFACE_PIXEL_RGB888: return LV_COLOR_FORMAT_RGB888;
+        case XIAOTAI_UI_SURFACE_PIXEL_XRGB8888: return LV_COLOR_FORMAT_XRGB8888;
+        default: return LV_COLOR_FORMAT_UNKNOWN;
+    }
+}
+
 static void flush_cb(lv_display_t *root, const lv_area_t *lv_area, uint8_t *data)
 {
     ui_display_t *display = lv_display_get_user_data(root);
     const xiaotai_ui_surface_t *desc = &display->surface;
     const uint16_t width = (uint16_t)lv_area_get_width(lv_area);
     const uint16_t height = (uint16_t)lv_area_get_height(lv_area);
-    const uint8_t bpp = desc->pixel_format == XIAOTAI_UI_SURFACE_PIXEL_RGB565 ? 2U : 3U;
+    const uint8_t bpp = lv_color_format_get_size(lv_display_get_color_format(root));
     if (lv_area->x1 >= 0 && lv_area->y1 >= 0 && lv_area->x2 < desc->width &&
         lv_area->y2 < desc->height && width && height) {
         preview_store(display, lv_area, data, bpp);
@@ -217,11 +227,12 @@ xiaotai_err_t ui_lvgl_port_open(ui_display_t *display, lv_display_t **out)
 {
     *out = NULL;
     const xiaotai_ui_surface_t *desc = &display->surface;
-    if (desc->rotation > 3U || (desc->pixel_format != XIAOTAI_UI_SURFACE_PIXEL_RGB565 &&
-                                desc->pixel_format != XIAOTAI_UI_SURFACE_PIXEL_RGB888)) {
+    const lv_color_format_t cf = color_format(desc->pixel_format);
+    if (desc->rotation > 3U || cf == LV_COLOR_FORMAT_UNKNOWN) return XIAOTAI_ERR_NOT_SUPPORTED;
+    const uint32_t bpp = lv_color_format_get_size(cf);
+    /* Dirty rectangles and rotation below require tightly packed source rows. */
+    if (cf == LV_COLOR_FORMAT_XRGB8888 && lv_draw_buf_width_to_stride(1, cf) != bpp)
         return XIAOTAI_ERR_NOT_SUPPORTED;
-    }
-    const uint32_t bpp = desc->pixel_format == XIAOTAI_UI_SURFACE_PIXEL_RGB565 ? 2U : 3U;
     uint32_t rows = desc->height;
     const bool partial = desc->mode == XIAOTAI_UI_SURFACE_PARTIAL;
     if (partial) {
@@ -243,7 +254,7 @@ xiaotai_err_t ui_lvgl_port_open(ui_display_t *display, lv_display_t **out)
         return XIAOTAI_ERR_NO_MEM;
     }
     lv_display_set_driver_data(root, rotated);
-    lv_display_set_color_format(root, bpp == 2U ? LV_COLOR_FORMAT_RGB565 : LV_COLOR_FORMAT_RGB888);
+    lv_display_set_color_format(root, cf);
     lv_display_set_buffers(root, pixels, NULL, (uint32_t)bytes,
                            partial ? LV_DISPLAY_RENDER_MODE_PARTIAL : LV_DISPLAY_RENDER_MODE_FULL);
     lv_display_set_user_data(root, display);

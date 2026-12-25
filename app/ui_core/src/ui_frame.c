@@ -72,6 +72,7 @@ static uint64_t bytes_for(xiaotai_ui_surface_pixel_format_t pixel, uint16_t widt
         case XIAOTAI_UI_SURFACE_PIXEL_MONO1_VLSB: return ((height + 7U) / 8U) * (uint64_t)width;
         case XIAOTAI_UI_SURFACE_PIXEL_RGB565: return 2U * (uint64_t)width * height;
         case XIAOTAI_UI_SURFACE_PIXEL_RGB888: return 3U * (uint64_t)width * height;
+        case XIAOTAI_UI_SURFACE_PIXEL_XRGB8888: return 4U * (uint64_t)width * height;
         default: return 0;
     }
 }
@@ -88,7 +89,8 @@ xiaotai_err_t ui_frame_open(ui_display_t *display)
     const uint64_t bytes = bytes_for(pf, desc->width, desc->height);
     const uint64_t native = bytes_for(pf, w, h);
     if (!bytes) return XIAOTAI_ERR_NOT_SUPPORTED;
-    if (bytes > SIZE_MAX || native > SIZE_MAX) return XIAOTAI_ERR_INVALID_SIZE;
+    /* The public present buffer carries a 32-bit byte count even on a 64-bit host. */
+    if (bytes > UINT32_MAX || native > UINT32_MAX || bytes > SIZE_MAX || native > SIZE_MAX) return XIAOTAI_ERR_INVALID_SIZE;
     display->frame.last = xiaotai_mem_alloc(XIAOTAI_MEM_BULK, (size_t)bytes);
     if (!display->frame.last) return XIAOTAI_ERR_NO_MEM;
     if (desc->rotation) {
@@ -134,7 +136,8 @@ static void rotate_frame(const xiaotai_ui_surface_t *desc, ui_frame_t *state, co
     const size_t width = desc->width, height = desc->height, native_width = state->area.width;
     const xiaotai_ui_surface_pixel_format_t pf = (xiaotai_ui_surface_pixel_format_t)desc->pixel_format;
     const size_t pixel_bytes = pf == XIAOTAI_UI_SURFACE_PIXEL_RGB565 ? 2U :
-                               pf == XIAOTAI_UI_SURFACE_PIXEL_RGB888 ? 3U : 0U;
+                               pf == XIAOTAI_UI_SURFACE_PIXEL_RGB888 ? 3U :
+                               pf == XIAOTAI_UI_SURFACE_PIXEL_XRGB8888 ? 4U : 0U;
     if (!pixel_bytes) memset(state->native, 0, state->native_bytes);
     for (size_t y = 0; y < height; ++y) {
         for (size_t x = 0; x < width; ++x) {

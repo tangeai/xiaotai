@@ -54,7 +54,7 @@ xiaotai_err_t xiaotai_ui_surface_register(const xiaotai_ui_surface_t *surface,
 {
     if (!surface || surface->version != XIAOTAI_UI_SURFACE_VERSION ||
         surface->size != sizeof(*surface) || !surface->width || !surface->height ||
-        surface->pixel_format > XIAOTAI_UI_SURFACE_PIXEL_MONO1_VLSB ||
+        surface->pixel_format > XIAOTAI_UI_SURFACE_PIXEL_XRGB8888 ||
         surface->mode > XIAOTAI_UI_SURFACE_DIRECT || surface->rotation > 3U ||
         !surface->ops.present) {
         return XIAOTAI_ERR_INVALID_ARG;
