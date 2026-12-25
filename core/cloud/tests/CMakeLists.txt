@@ -102,3 +102,13 @@ target_compile_definitions(cloud_live_start_legacy_identity PRIVATE
     XIAOTAI_LIVE_LEGACY_IDENTITY_SPACE="oldfw"
     XIAOTAI_LIVE_LEGACY_FINGERPRINT=XIAOTAI_FINGERPRINT_LOWER_COLON
     XIAOTAI_LIVE_LEGACY_CLIENT_PREFIX="mini")
+
+# The same board with "profile_model" in its manifest: only the cloud model changes.
+add_executable(cloud_live_start_profile_model ../assembly/live_start.c live_start_test.c)
+foreach(property COMPILE_DEFINITIONS INCLUDE_DIRECTORIES LINK_LIBRARIES LINK_OPTIONS)
+    get_target_property(value cloud_live_start_board_id ${property})
+    set_property(TARGET cloud_live_start_profile_model PROPERTY ${property} "${value}")
+endforeach()
+target_compile_definitions(cloud_live_start_profile_model PRIVATE XIAOTAI_PROFILE_MODEL="deployed-model")
+add_test(NAME cloud_live_start_profile_model COMMAND cloud_live_start_profile_model issue_160_p1_3)
+set_tests_properties(cloud_live_start_profile_model PROPERTIES LABELS cloud TIMEOUT 30)
