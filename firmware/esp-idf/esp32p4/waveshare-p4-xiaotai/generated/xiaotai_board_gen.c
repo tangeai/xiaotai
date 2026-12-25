@@ -89,7 +89,7 @@ static xiaotai_err_t init(void *ctx)
     if (err != XIAOTAI_OK) return err;
     const xiaotai_coprocessor_hosted_config_t network = {
         .link_timeout_ms = 10000,
-        .provisioning = 0,
+        .provisioning = XIAOTAI_PROVISION_PORTAL | XIAOTAI_PROVISION_SERIAL,
     };
     err = xiaotai_coprocessor_hosted_create(&network, &s_network);
     if (err != XIAOTAI_OK) return err;

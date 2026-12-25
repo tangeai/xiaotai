@@ -14,6 +14,7 @@
 #include "bus_idf.h"
 #include "bus_internal.h"
 #include "driver/i2c_master.h"
+#include "esp_attr.h"
 #include "esp_lcd_mipi_dsi.h"
 #include "esp_lcd_panel_io.h"
 #include "esp_lcd_panel_ops.h"
@@ -195,12 +196,28 @@ esp_err_t esp_lcd_new_panel_dpi(esp_lcd_dsi_bus_handle_t bus, const esp_lcd_dpi_
     return ESP_OK;
 }
 
+#if defined(__ELF__) && (defined(__GNUC__) || defined(__clang__))
+extern const char __start_xiaotai_test_iram[];
+extern const char __stop_xiaotai_test_iram[];
+
+/* Keeps section xiaotai_test_iram present even if a regression strips IRAM_ATTR. */
+static void IRAM_ATTR __attribute__((used)) test_iram_anchor(void) {}
+#endif
+
 esp_err_t esp_lcd_dpi_panel_register_event_callbacks(esp_lcd_panel_handle_t dpi_panel,
                                                      const esp_lcd_dpi_panel_event_callbacks_t *cbs,
                                                      void *user_ctx)
 {
     assert(dpi_panel == (esp_lcd_panel_handle_t)&s_dpi_token && cbs);
     if (s_dsi_mock.reg_cb_err != ESP_OK) return s_dsi_mock.reg_cb_err;
+#if defined(__ELF__) && (defined(__GNUC__) || defined(__clang__))
+    if (cbs->on_color_trans_done) {
+        const uintptr_t fn = (uintptr_t)cbs->on_color_trans_done;
+        const uintptr_t lo = (uintptr_t)__start_xiaotai_test_iram;
+        const uintptr_t hi = (uintptr_t)__stop_xiaotai_test_iram;
+        if (fn < lo || fn >= hi) return ESP_ERR_INVALID_STATE;
+    }
+#endif
     s_dsi_mock.done_cb = cbs->on_color_trans_done;
     s_dsi_mock.done_ctx = user_ctx;
     return ESP_OK;

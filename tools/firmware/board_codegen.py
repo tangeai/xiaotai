@@ -380,7 +380,9 @@ def render(board, quote):
             if "amp" in hooks:
                 spec.update(amp="xiaotai_board_hook_amp", amp_ctx="s_i2c")
         elif role == "network":
-            spec["provisioning"] = "XIAOTAI_PROVISION_PORTAL | XIAOTAI_PROVISION_SERIAL" if network == "wifi" else 0
+            spec["provisioning"] = (
+                "XIAOTAI_PROVISION_PORTAL | XIAOTAI_PROVISION_SERIAL" if network in ("wifi", "hosted") else 0
+            )
         elif role == "camera":
             spec.update(sccb="s_i2c", width=parts[role]["width"], height=parts[role]["height"])
             if setup:

@@ -14,6 +14,7 @@
 
 #if defined(CONFIG_SOC_MIPI_DSI_SUPPORTED) && CONFIG_SOC_MIPI_DSI_SUPPORTED
 
+#include "esp_attr.h"
 #include "esp_err.h"
 #include "esp_lcd_mipi_dsi.h"
 #include "esp_lcd_panel_io.h"
@@ -305,8 +306,8 @@ const xiaotai_dsi_ops_t bus_dsi = {
 
 /* ----------------------------------------------------- DPI display stream */
 
-static bool on_dpi_color_done(esp_lcd_panel_handle_t panel, esp_lcd_dpi_panel_event_data_t *edata,
-                              void *user_ctx)
+static bool IRAM_ATTR on_dpi_color_done(esp_lcd_panel_handle_t panel, esp_lcd_dpi_panel_event_data_t *edata,
+                                        void *user_ctx)
 {
     (void)panel;
     (void)edata;

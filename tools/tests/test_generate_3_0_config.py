@@ -1313,10 +1313,12 @@ class P4DsiTouchAdcAndKeysTests(unittest.TestCase):
             ".adc_addresses = {64, 65, 66, 67},",
             ".mic_slot = 2,",
             ".reference_slot = 1,",
+            ".provisioning = XIAOTAI_PROVISION_PORTAL | XIAOTAI_PROVISION_SERIAL,",
             '.role = "main"',
             '.role = "aux1"',
         ):
             self.assertIn(expected, code)
+        self.assertNotIn(".provisioning = 0,", code)
         self.assertNotIn("xiaotai_display_st7701_report", code)
         self.assertNotIn("xiaotai_touch_gt911_report", code)
         board_smoke.compile_board(REPO, generated / "xiaotai_board_gen.c", self.work)
@@ -1368,6 +1370,21 @@ class P4DsiTouchAdcAndKeysTests(unittest.TestCase):
         board_path = REPO / "boards/waveshare/p4-rev3-v3/board.json"
         board = copy.deepcopy(self.board)
         self.assertFalse(gen.standalone(board, board_path, P4_PRODUCT, REPO))
+
+    def test_hosted_p4_boards_emit_portal_and_serial_provisioning_mask(self):
+        for rel in (
+            "boards/waveshare/esp32p4-touch-lcd-43c/board.json",
+            "boards/waveshare/p4-rev3-v3/board.json",
+        ):
+            with self.subTest(board=rel):
+                files = gen.render(REPO, REPO / rel, P4_PRODUCT)
+                code = files["xiaotai_board_gen.c"].decode("ascii")
+                self.assertIn("xiaotai_coprocessor_hosted_create(&network, &s_network)", code)
+                self.assertIn(
+                    ".provisioning = XIAOTAI_PROVISION_PORTAL | XIAOTAI_PROVISION_SERIAL,",
+                    code,
+                )
+                self.assertNotIn(".provisioning = 0,", code)
 
     def test_pr328_p2_st7701_dimension_bounds(self):
         for w, h, rot, ok in (
