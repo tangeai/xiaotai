@@ -609,6 +609,8 @@ def run(root: Path, board: Path, product: Path, out: Path, check: bool, *, tirtc
     """生成或比对一个目标，返回不一致的说明（空表示一致或已写好）。"""
     files = render(root, board, product, tirtc=tirtc, variant=variant)
     drift = main_component_drift(root, board, variant=variant)
+    if drift and not check:
+        return drift  # 工程编不过，就一个文件也不写。
     for name, content in files.items():
         target = out / name
         if check:
