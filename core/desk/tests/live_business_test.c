@@ -2332,6 +2332,112 @@ static void test_reg_wifi_ip_does_not_forge_cloud_online(void)
     puts("  [pass] reg_wifi_ip_does_not_forge_cloud_online");
 }
 
+/* Losing Wi-Fi takes away what losing the platform takes away: the contacts, the
+ * assigned room code and the dial keys. Both network snapshot hooks are covered. */
+static void test_wifi_loss_drops_contacts(void)
+{
+    const uint64_t dial = (UINT64_C(1) << XIAOTAI_UI_DIAL) | (UINT64_C(1) << XIAOTAI_UI_WECHAT_AUDIO_DIAL);
+    const xiaotai_cloud_service_contact peer = {.source = XIAOTAI_CLOUD_SERVICE_CONTACT_DEVICE, .id = "peer"};
+    const xiaotai_cloud_service_contact_stats stats = {
+        .has_first_wechat = true, .wechat = 1, .first_wechat.name = "First"};
+    const xiaotai_live_pump_t pump = {.start = asm_pump_start_cb, .stop = asm_pump_stop_cb};
+    const xiaotai_ui_request_t sync = make_req(XIAOTAI_UI_ROOM_SYNC, 0);
+    for (unsigned installed = 0U; installed < 2U; ++installed) {
+        memset(&g_live_asm, 0, sizeof g_live_asm);
+        g_live_asm.net = (xiaotai_live_network_t){.generation = 1U, .up = true, .ipv4 = true};
+        boot_with_pump(300U, 300U, installed ? &pump : NULL);
+        g_cloud.assigned_room = (xiaotai_cloud_service_room){
+            .assigned = true, .version = 3, .id = "room-1", .code = "123456"};
+        assert(xiaotai_live_refresh_net_snapshot() == XIAOTAI_OK);
+        assert(xiaotai_live_set_book(&peer, 1U, &stats) == XIAOTAI_OK);
+        assert(xiaotai_ui_post(&sync) == XIAOTAI_OK);
+        settle();
+        /* A refresh with the link still up, such as a provisioning change, keeps them. */
+        assert(xiaotai_live_refresh_net_snapshot() == XIAOTAI_OK);
+        xiaotai_ui_snapshot_t s = snap_now();
+        assert(s.online && s.device_count == 1U && s.wechat_count == 1U && !strcmp(s.room_code, "123456"));
+        assert((s.actions & dial) == dial);
+        const uint64_t book = s.contacts_generation;
+        live_lock_acquire(); /* one past call that can be dialled back */
+        g_live.snap.recent_calls_count = 1U;
+        g_live.recent_calls[0].contact_index_valid = 1U;
+        live_lock_release();
+
+        g_asm.net.online = g_live_asm.net.up = false;
+        assert(xiaotai_live_refresh_net_snapshot() == XIAOTAI_OK);
+        assert(xiaotai_live_set_online(false, 0U) == XIAOTAI_OK); /* the platform's own notice comes later */
+        s = snap_now();
+        assert(!s.online && !s.contacts_generation && !s.device_count && !s.wechat_count && !s.room_code[0]);
+        assert(s.wechat_contacts_revision == 0U && g_live.recent_calls[0].contact_index_valid == 0U);
+        assert(!(s.actions & dial));
+        const xiaotai_ui_request_t req = make_req(XIAOTAI_UI_DIAL, book);
+        assert(xiaotai_ui_post(&req) == XIAOTAI_ERR_INVALID_STATE);
+
+        g_asm.net.online = g_live_asm.net.up = true;
+        assert(xiaotai_live_refresh_net_snapshot() == XIAOTAI_OK);
+        assert(xiaotai_live_set_online(true, 2U) == XIAOTAI_OK);
+        assert(!snap_now().contacts_generation);
+        assert(xiaotai_live_set_book(&peer, 1U, &stats) == XIAOTAI_OK);
+        s = snap_now();
+        assert(s.contacts_generation != book && (s.actions & dial) == dial);
+    }
+    puts("  [pass] wifi_loss_drops_contacts");
+}
+
+/* A dial still waits for the passive listener to let go of the link when Wi-Fi drops. */
+static void test_wifi_loss_fails_waiting_dial(void)
+{
+    const xiaotai_ui_binding_t bound = {.state = XIAOTAI_UI_BOUND, .generation = 1U};
+    const xiaotai_cloud_service_contact peer = {.source = XIAOTAI_CLOUD_SERVICE_CONTACT_DEVICE, .id = "peer"};
+    boot_env(5000U, 5000U);
+    assert(xiaotai_live_set_contacts(&peer, 1U) == XIAOTAI_OK);
+    g_cloud.auto_rtc_connect = false;
+    assert(xiaotai_live_set_binding(&bound) == XIAOTAI_OK);
+    settle();
+    const uint64_t before = snap_now().call.generation;
+    g_cloud.rtc_idle_err = XIAOTAI_ERR_BUSY; /* the listener's link is slow to close */
+    const xiaotai_ui_request_t dial = make_req(XIAOTAI_UI_DIAL, snap_now().contacts_generation);
+    assert(xiaotai_ui_post(&dial) == XIAOTAI_OK);
+    bool waiting = false;
+    for (unsigned i = 0U; !waiting && i < 100U; ++i) {
+        xiaotai_delay_ms(1U);
+        live_lock_acquire();
+        waiting = g_live.pending_dial.active;
+        live_lock_release();
+    }
+    assert(waiting);
+    g_asm.net.online = false;
+    assert(xiaotai_live_refresh_net_snapshot() == XIAOTAI_OK);
+    g_cloud.rtc_idle_err = XIAOTAI_OK;
+    for (unsigned i = 0U; i < 200U && snap_now().call.generation == before; ++i) xiaotai_delay_ms(5U);
+    const xiaotai_ui_snapshot_t s = snap_now();
+    assert(s.call.generation != before && s.call.state == XIAOTAI_UI_CALL_IDLE &&
+           s.call.end_reason == XIAOTAI_UI_CLOUD_FAILED);
+    settle();
+    puts("  [pass] wifi_loss_fails_waiting_dial");
+}
+
+/* A talk room that is already open keeps its code and its session. */
+static void test_wifi_loss_keeps_open_room(void)
+{
+    const xiaotai_cloud_service_contact peer = {.source = XIAOTAI_CLOUD_SERVICE_CONTACT_DEVICE, .id = "peer"};
+    boot_env(5000U, 5000U);
+    assert(xiaotai_live_set_contacts(&peer, 1U) == XIAOTAI_OK);
+    const xiaotai_ui_request_t join = make_req(XIAOTAI_UI_ROOM_JOIN, 0U);
+    assert(xiaotai_ui_post(&join) == XIAOTAI_OK);
+    settle();
+    join_ack("room-local-1");
+    settle();
+    const xiaotai_ui_snapshot_t open = snap_now();
+    assert(open.room.state == XIAOTAI_UI_SESSION_ACTIVE && open.room_code[0]);
+    g_asm.net.online = false;
+    assert(xiaotai_live_refresh_net_snapshot() == XIAOTAI_OK);
+    settle();
+    const xiaotai_ui_snapshot_t s = snap_now();
+    assert(!s.device_count && s.room.state == XIAOTAI_UI_SESSION_ACTIVE && !strcmp(s.room_code, open.room_code));
+    puts("  [pass] wifi_loss_keeps_open_room");
+}
+
 static void test_reg_p0_1_hangup_during_subscribe_drains_and_no_start_session(void)
 {
     boot_env(300U, 400U);
@@ -7410,6 +7516,9 @@ int main(int argc, char **argv)
         atomic_store(&s_has_external_ram, false);
     }
     if (!only || !strcmp(only, "reg_online")) test_reg_wifi_ip_does_not_forge_cloud_online();
+    if (!only || !strcmp(only, "wifi_contacts")) test_wifi_loss_drops_contacts();
+    if (!only || !strcmp(only, "wifi_dial_waiting")) test_wifi_loss_fails_waiting_dial();
+    if (!only || !strcmp(only, "wifi_in_room")) test_wifi_loss_keeps_open_room();
     if (!only || !strcmp(only, "reg_p0_1")) test_reg_p0_1_hangup_during_subscribe_drains_and_no_start_session();
     if (!only || !strcmp(only, "reg_p0_1_ready")) test_reg_p0_1_ready_business_busy_drains_without_worker();
     if (!only || !strcmp(only, "reg_p0_1_retry")) test_reg_p0_1_retry_ai_during_busy_does_not_clear_draining();
