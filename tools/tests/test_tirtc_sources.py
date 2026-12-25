@@ -31,6 +31,34 @@ class TirtcSources(unittest.TestCase):
             self.assertTrue(ts.url(self.data, entry).endswith(".tgz"))
         self.assertEqual(ts.tracked_binaries(), [])
 
+    def test_linux_package_requires_typed_unique_records(self):
+        entry = self.data["linux_packages"][0]
+        missing = dict(entry)
+        del missing["path"]
+        cases = (
+            (entry, "linux_packages must be a list"),
+            ([None], "Linux package fields"),
+            ([missing], "Linux package fields"),
+            ([dict(entry, idf_versions=["6.1"])], "Linux package fields"),
+            ([dict(entry, version=230)], "Linux package fields"),
+            ([entry, dict(entry)], "duplicate package"),
+        )
+        for bad, expected in cases:
+            with self.subTest(invalid=bad), self.assertRaisesRegex(ts.SourceError, expected):
+                ts.validate(dict(self.data, linux_packages=bad))
+
+    def test_linux_offline_package_verification(self):
+        content = b"local archive fixture"
+        entry = dict(ts.package(self.data, "rockchip-rv1103-linux"),
+                     sha256=hashlib.sha256(content).hexdigest())
+        with tempfile.TemporaryDirectory() as tmp:
+            archive = Path(tmp) / "archive.tgz"
+            archive.write_bytes(content)
+            ts.verify(entry, archive)
+            archive.write_bytes(content + b"extra")
+            with self.assertRaisesRegex(ts.SourceError, "SHA-256 .* is not the official"):
+                ts.verify(entry, archive)
+
     def test_linux_is_an_explicit_release_only(self):
         data = self.data
         entry = ts.package(data, "rockchip-rv1103-linux")
@@ -38,6 +66,10 @@ class TirtcSources(unittest.TestCase):
         self.assertIn(entry, ts.entries(data))
         self.assertTrue(ts.url(data, entry).startswith(ts.RELEASE_ROOT + "/rockchip-rv1103/"))
         self.assertTrue(ts.url(data, entry).endswith("__v2.3.0__standard.tgz"))
+        url = subprocess.check_output(
+            [sys.executable, str(ts.ROOT / "tools/tirtc_sources.py"), "url", entry["id"]],
+            text=True, cwd=ts.ROOT)
+        self.assertEqual(url.strip(), ts.url(data, entry))
         self.assertEqual(ts.find(data, "rv1103", "5.5"), (None, None))
         previous = copy.deepcopy(data)
         del previous["linux_packages"]

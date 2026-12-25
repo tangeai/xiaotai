@@ -10,7 +10,9 @@ downloads them into a folder git ignores and keeps them only when the hashes
 match. "development" registers publisher CI archives separately. "vendored"
 registers 2.1 in-repo migration artifacts (such as BK7258) with per-file
 SHA-256 and ABI metadata until a verifiable upstream release archive is
-available. Neither development nor vendored entries are selected by ESP-IDF or
+available. "linux_packages" holds official archives selected only by ID, e.g.
+    python3 tools/tirtc_sources.py url rockchip-rv1103-linux
+Neither development nor vendored entries are selected by ESP-IDF or
 fetched for a release.
 
     python3 tools/tirtc_sources.py check                  # manifest rules & vendored files
