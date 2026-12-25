@@ -18,7 +18,7 @@ TDM I2S 四槽共用 SDOUT1，SCLK 1.024 MHz，顺序为 MIC1/3/2/4。
 - [CoreS3-Lite 原理图复核](../../../boards/m5stack/cores3-lite/OFFICIAL_AUDIO_REVIEW.md)
   及同目录 board_adapter.c 采用默认地址 0x80 右移一位即 0x40，选择 MIC1/2/3，
   MIC3 为 0 dB 电气回采。板级资料与现有驱动可交叉核对，未在此探测实物。
-- [SZPI V1.0.1](../../../boards/lckfb/szpi-esp32s3-v3/README.md)
+- [SZPI V1.0.1](../../../boards/lckfb/szpi-esp32s3/README.md)
   及 hal/drivers/esp-idf/audio_es8311.c 使用 0x41、四槽、MIC1/2 为 24 dB、
   MIC3 回采。旧版 boards/lckfb/esp32s3/board_adapter.c 的地址 0x82 同样
   对应 0x41。现有板级配置不等于每块实物的装配证据。

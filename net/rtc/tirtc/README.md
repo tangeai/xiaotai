@@ -30,6 +30,6 @@ python3 tools/tirtc_sources.py fetch esp32p4-idf6.1        # 官方组件仓固�
 idf.py -C firmware/esp-idf/esp32p4/waveshare-p4-xiaotai -B <构建目录> -DXIAOTAI_TIRTC_DIR=<仓库>/tirtc-sdk/esp32p4-idf6.1 build
 ```
 
-ESP32-S31 用 `esp32s31-idf6.1`（`firmware/esp-idf/esp32s31/mosaico-s31-xiaotai` 的开关同 P4）。ESP32-S3 用 `esp32s3-idf6.1`（`firmware/esp-idf/esp32s3/szpi-s3-xiaotai`，开关同 P4；库按 picolibc、1000 Hz、PSRAM 上原子操作走软件实现编，工程的 `sdkconfig.tirtc` 对齐这三项）。
+ESP32-S31 用 `esp32s31-idf6.1`（`firmware/esp-idf/esp32s31/mosaico-s31-xiaotai` 的开关同 P4）。ESP32-S3 用 `esp32s3-idf6.1`（编译命令见[板卡使用说明](../../../docs/boards/lckfb-szpi-esp32s3/README.md)；库按 picolibc、1000 Hz、PSRAM 上原子操作走软件实现编，`firmware/esp-idf/common/chips/esp32s3/sdkconfig.tirtc` 对齐这三项）。
 
 配置阶段按清单再核一遍：每个文件的 SHA-256、芯片、ESP-IDF 版本、节拍和 C 库（newlib 或 picolibc，来自官方契约），编译期核对 ABI 尺寸；任何一项不符都停止构建。仓库里不放任何 TiRTC 库文件。

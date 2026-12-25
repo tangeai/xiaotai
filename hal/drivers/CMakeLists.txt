@@ -73,12 +73,27 @@ if(XIAOTAI_HOST_TESTS)
     xiaotai_host_test(hal_waveshare_c6_amoled_hooks SOURCES tests/waveshare_c6_amoled_hooks_test.c
                       ../../boards/waveshare/esp32-c6-touch-amoled-1-8-v2/board_hooks.c
                       INCLUDE_ONLY xiaotai_hal xiaotai_port INCLUDE include)
+    # The board table under test comes from board.json at configure time; it is not committed.
+    find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    set(szpi_board "${XIAOTAI_ROOT}/boards/lckfb/szpi-esp32s3/board.json")
+    set(szpi_gen "${CMAKE_CURRENT_BINARY_DIR}/gen/szpi-esp32s3")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${szpi_board}")
+    execute_process(COMMAND "${Python3_EXECUTABLE}" "${XIAOTAI_ROOT}/tools/generate_3_0_config.py"
+                            --board "${szpi_board}" --product "${XIAOTAI_ROOT}/products/companion/product.json"
+                            --out "${szpi_gen}"
+                    RESULT_VARIABLE rc OUTPUT_VARIABLE log ERROR_VARIABLE log)
+    if(NOT rc EQUAL 0)
+        message(FATAL_ERROR "hal/drivers: cannot generate the board table of ${szpi_board}\n${log}")
+    endif()
     xiaotai_host_test(hal_szpi_s3_board_display SOURCES tests/szpi_s3_board_display_test.c
-                      ../../boards/lckfb/szpi-esp32s3-v3/board.c esp-idf/display_st7789.c esp-idf/display_spi_lcd.c
+                      "${szpi_gen}/xiaotai_board_gen.c"
+                      ../adapters/gpio_expander_pca9557.c pca9557/pca9557.c
+                      esp-idf/display_st7789.c esp-idf/display_spi_lcd.c
                       LINK xiaotai_port INCLUDE_ONLY xiaotai_hal
                       INCLUDE include esp-idf camera/include tests/display_spi_lcd_idf)
     xiaotai_host_test(hal_i2c_bus_concurrency_idf SOURCES tests/i2c_bus_concurrency_idf_test.c
-                      ../../boards/lckfb/szpi-esp32s3-v3/board.c
+                      "${szpi_gen}/xiaotai_board_gen.c"
+                      ../adapters/gpio_expander_pca9557.c pca9557/pca9557.c
                       esp-idf/i2c_bus.c esp-idf/display_st7789.c esp-idf/display_spi_lcd.c esp-idf/audio_es8311.c
                       LINK xiaotai_port pthread INCLUDE_ONLY xiaotai_hal
                       INCLUDE include esp-idf camera/include tests/i2c_bus_idf)

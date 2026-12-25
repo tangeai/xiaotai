@@ -46,7 +46,7 @@ class P4OtaDisplay(unittest.TestCase):
         self.assertNotIn("CONFIG_SPIRAM_MALLOC_RESERVE_INTERNAL=196608", p4_defaults)
 
         s3_defaults = (
-            ROOT / "firmware/esp-idf/esp32s3/szpi-s3-xiaotai/sdkconfig.defaults"
+            ROOT / "firmware/esp-idf/common/chips/esp32s3/sdkconfig.defaults"
         ).read_text(encoding="utf-8").splitlines()
         self.assertNotIn("CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=64", s3_defaults)
         self.assertNotIn("CONFIG_ESP_HOSTED_DFLT_TASK_FROM_SPIRAM=y", s3_defaults)

@@ -1,0 +1,54 @@
+{
+  "schema_version": 2,
+  "id": "lckfb-szpi-esp32s3",
+  "vendor": "LCKFB",
+  "model": "立创·实战派 ESP32-S3",
+  "revision": "1.0.1",
+  "profile_model": "lckfb-esp32s3",
+  "platform": "esp-idf",
+  "target": "esp32s3",
+  "sdk": {"name": "ESP-IDF", "version": "6.1"},
+  "project_dir": "firmware/esp-idf/app",
+  "capabilities": ["aec", "audio", "buttons", "camera-mjpeg", "display", "touch", "wifi"],
+  "resources": {"flash_bytes": 16777216, "psram_bytes": 8388608},
+  "tier": "T2",
+  "status": "bring-up",
+  "peripherals": {
+    "display": {"presence": "required", "kind": "color-lcd", "part": "ST7789", "width": 320, "height": 240, "color_bits": 16, "count": 1, "full_ui_capable": true},
+    "touch": {"presence": "required", "part": "FT5x06"},
+    "camera": {"presence": "required", "part": "GC2145/GC0308", "codec": "mjpeg", "width": 320, "height": 240},
+    "microphone": {"presence": "required", "part": "ES7210", "sample_rate_hz": 16000, "channels": 4},
+    "speaker": {"presence": "required", "part": "ES8311", "sample_rate_hz": 16000, "channels": 2},
+    "buttons": {"presence": "required", "count": 1}
+  },
+  "keys": [
+    {"name": "boot", "role": "system", "software_readable": true, "as": "main"},
+    {"name": "reset", "role": "system", "software_readable": false}
+  ],
+  "wiring": {
+    "buses": {
+      "i2c": {"port": 0, "sda_pin": 1, "scl_pin": 2, "hz": 100000, "pullup": true},
+      "spi": {"spi_host": 2, "sclk_pin": 41, "mosi_pin": 40, "hz": 80000000},
+      "i2s": {"i2s_port": 0, "mclk_pin": 38, "bclk_pin": 14, "ws_pin": 13, "din_pin": 12, "dout_pin": 45,
+              "mclk_multiple": 256, "dma_descriptors": 6, "dma_frames": 240}
+    },
+    "devices": {
+      "gpio_expander": {"driver": "pca9557", "address": 25, "outputs": 7},
+      "buttons": {"driver": "button_gpio", "pin": 0, "active_low": true, "pullup": true, "debounce_ms": 50},
+      "display": {"driver": "st7789", "dc_pin": 39, "reset_pin": -1, "spi_mode": 2, "transfer_pixels": 3200,
+                  "cs_pin": {"expander": "pca9557", "line": 0, "active_low": true, "external_pullup": true},
+                  "invert": true, "swap_xy": true, "mirror_x": true,
+                  "backlight_pin": 42, "backlight_active_low": true, "backlight_mode": "gpio",
+                  "touch_address": 56, "touch_reset_pin": -1, "touch_mirror_x": true, "touch_swap_xy": true},
+      "audio": {"driver": "es8311", "adc_address": 65, "mic_gain_db": 24, "amp_enable_ms": 120,
+                "amp_pin": {"expander": "pca9557", "line": 1, "active_low": false}},
+      "camera": {"driver": "dvp", "xclk_pin": 5, "xclk_hz": 20000000, "xclk_timer": 1, "xclk_channel": 1,
+                 "data_pins": [16, 18, 8, 17, 15, 6, 4, 9], "vsync_pin": 3, "href_pin": 46, "pclk_pin": 7,
+                 "sensor_id": 8517, "alternate_sensor_id": 155, "rotation": 0, "buffers": 2,
+                 "power_pin": {"expander": "pca9557", "line": 2, "active_low": true}, "power_settle_ms": 10},
+      "network": {"driver": "wifi"}
+    }
+  },
+  "variants": [{"name": "default", "default": true}],
+  "migration": {"stage": "board-adapter"}
+}
