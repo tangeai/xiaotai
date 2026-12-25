@@ -16,6 +16,7 @@
 
 #define LIVE_MAX_DEVICES 64U
 #define LIVE_MAX_WECHATS 64U
+#define LIVE_MAX_RECENT_CALLS 16U
 #define LIVE_QUEUE_CAP 32U
 #define LIVE_AI_IO_CAP 6U
 #define LIVE_AI_CONNECT_TIMEOUT_MS 20000U
@@ -43,12 +44,21 @@ typedef enum {
     LIVE_PENDING_FG_ROOM,
 } live_pending_fg_kind_t;
 
+typedef enum {
+    LIVE_ROOM_START_ASSIGNED_OR_CREATE = 0,
+    LIVE_ROOM_START_ASSIGNED_ONLY,
+    LIVE_ROOM_START_INVITE,
+    LIVE_ROOM_START_CREATE_OPEN,
+    LIVE_ROOM_START_CREATE_PROTECTED,
+} live_room_start_mode_t;
+
 typedef struct {
     live_pending_fg_kind_t kind;
     live_lease_t lease;
     uint64_t biz_gen;
     bool room_has_invite;
     bool room_allow_create;
+    live_room_start_mode_t room_mode;
     xiaotai_ui_room_invite_t room_invite;
 } live_pending_fg_t;
 
@@ -98,15 +108,22 @@ typedef struct {
     uint64_t online_gen;
     uint16_t device_index;
     bool video;
+    bool has_opaque_ref;
+    xiaotai_cloud_service_wechat_ref opaque_ref;
+    char wechat_name[65];
     xiaotai_cloud_service_voip_contact wechat_contact;
     char room_code[XIAOTAI_UI_ROOM_CODE_DIGITS + 1U];
     char room_password[XIAOTAI_UI_ROOM_PASSWORD_DIGITS + 1U];
 } live_ai_handoff_t;
 
 typedef struct {
-    xiaotai_cloud_service_voip_contact contact;
+    xiaotai_cloud_service_voip_contact contact; /* legacy fallback only; zero when opaque_ref is used */
+    xiaotai_cloud_service_wechat_ref opaque_ref;
     char id[65];
+    char display_name[65];
     bool has_voip_route;
+    bool has_opaque_ref;
+    bool video_capable;
 } live_wechat_entry_t;
 
 typedef struct {
@@ -123,6 +140,8 @@ typedef struct {
         struct {
             char peer_id[65];
             char call_room[64];
+            bool has_opaque_ref;
+            xiaotai_cloud_service_wechat_ref opaque_ref;
             xiaotai_cloud_service_voip_contact wechat_contact;
             char room_code[XIAOTAI_UI_ROOM_CODE_DIGITS + 1U];
             char room_password[XIAOTAI_UI_ROOM_PASSWORD_DIGITS + 1U];
@@ -171,6 +190,14 @@ typedef struct {
 
     /* Active session tracking (owner serialized). */
     xiaotai_ui_snapshot_t snap;
+    xiaotai_ui_settings_view_t settings_view;
+    xiaotai_ui_network_view_t network_view;
+    xiaotai_ui_diag_view_t diag_view;
+    xiaotai_ui_recent_call_t recent_calls[LIVE_MAX_RECENT_CALLS];
+    int64_t bind_deadline_us;
+    uint16_t bind_total_s;
+    bool bind_expiry_known;
+    int64_t reg_boot_us;
     live_device_entry_t devices[LIVE_MAX_DEVICES];
     live_wechat_entry_t wechats[LIVE_MAX_WECHATS];
     uint16_t wechat_entry_count;
@@ -179,7 +206,9 @@ typedef struct {
     xiaotai_media_video_capabilities_t caps;
     xiaotai_cloud_service_voip_contact first_wechat;
     bool has_wechat, wechat, confirmed;
-    uint8_t guide, call_down;
+    uint8_t guide, call_down, call_orig_video_dir;
+    bool call_talked, call_contact_index_valid;
+    uint16_t call_contact_index;
     xiaotai_cloud_service_voip_ref voip_ref, last_incoming;
     uint64_t call_online, room_online;
     int64_t assignment_version;
@@ -269,6 +298,7 @@ typedef struct {
     xiaotai_cloud_service_room active_room;
     char room_session_id[33];
     bool room_created_locally;
+    bool room_preserve_assignment;
     char room_local_password[XIAOTAI_UI_ROOM_PASSWORD_DIGITS + 1U];
     xiaotai_cloud_service_access_ref fg_access_ref;
     bool fg_has_access;

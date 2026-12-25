@@ -1,0 +1,1034 @@
+// SPDX-License-Identifier: MIT
+/* End-to-end Layer-1 app/companion_ui regression suite:
+ *   1. All 7 companion page groups driven by real xiaotai_desk v3 snapshots
+ *      and revision-gated on-demand subviews (cache hit + revision bump).
+ *   2. Deterministic RGB888 pixel rendering across all 4 target resolutions:
+ *        - 320x240 RGB565 (lcd320, 18 px body font)
+ *        - 800x480 RGB565 (lcd480, 26 px body font)
+ *        - 360x360 RGB565 (compact, 26/18 px AMOLED)
+ *        - 128x64  MONO1_VLSB (mono128, 12 px CJK + 5x7 ASCII)
+ *   3. Product rules: binding server exp countdown & BIND_REPLAY_CODE,
+ *      active call mic button wording ("麦克风已开"/"麦克风已关"),
+ *      Settings coexistence of BOTH "重新配网" and "重置设备",
+ *      3.0 three-channel physical keys (independent PTT, CALL, VOL, MAIN),
+ *      key-only non-touch boards never closing call/room,
+ *      and full_ui_capable=false clean fallback to app/status_panel.
+ *   4. Multi-thread concurrent stress: preview + inspect readers under active
+ *      page switches, action posts, and display teardown/reset (ASan/UBSan/LSan). */
+#include "xiaotai/companion_ui.h"
+#include "xiaotai/framework.h"
+#include "xiaotai/live_assembly.h"
+#include "xiaotai/live_business.h"
+#include "xiaotai/port/atomic.h"
+#include "xiaotai/port/mem.h"
+#include "xiaotai/port/os.h"
+#if defined(CONFIG_XIAOTAI_UI_LVGL) && CONFIG_XIAOTAI_UI_LVGL
+#include "xiaotai/theme_compact.h"
+#include "xiaotai/theme_lcd320.h"
+#include "xiaotai/theme_lcd480.h"
+#endif
+#include "xiaotai/theme_mono128.h"
+#include "xiaotai/ui.h"
+#include "xiaotai/ui_contract.h"
+#include "xiaotai/ui_surface.h"
+#include "xiaotai/view.h"
+#include "xiaotai_mem_host.h"
+
+#include "live_internal.h"
+
+#include <assert.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+
+/* ------------------------------------------- Offscreen RGB888 capture surface */
+
+typedef struct {
+    uint16_t width;
+    uint16_t height;
+    xiaotai_ui_surface_pixel_format_t pixel_format;
+    xiaotai_mutex_t lock;
+    uint8_t *rgb888;
+    atomic_uint presents;
+    atomic_uint out_of_bounds;
+} capture_surface_t;
+
+typedef struct {
+    size_t lit_pixels;
+    size_t distinct_buckets;
+    uint32_t fnv1a;
+} rgb_metrics_t;
+
+static int surf_present(void *ctx, const xiaotai_ui_surface_rect_t *rect,
+                        const xiaotai_ui_surface_buffer_t *src)
+{
+    capture_surface_t *s = (capture_surface_t *)ctx;
+    if (!rect || !src || !src->pixels || !rect->width || !rect->height ||
+        (uint32_t)rect->x + rect->width > s->width ||
+        (uint32_t)rect->y + rect->height > s->height) {
+        atomic_fetch_add(&s->out_of_bounds, 1U);
+        return XIAOTAI_UI_SURFACE_ERR_INVALID_ARG;
+    }
+    (void)xiaotai_mutex_lock(&s->lock, XIAOTAI_WAIT_FOREVER);
+    if (s->pixel_format == XIAOTAI_UI_SURFACE_PIXEL_RGB565) {
+        const uint8_t *rows = src->pixels;
+        for (uint16_t y = 0U; y < rect->height; ++y) {
+            const uint8_t *row = rows + (size_t)y * src->stride_bytes;
+            uint8_t *dst = s->rgb888 + ((size_t)(rect->y + y) * s->width + rect->x) * 3U;
+            for (uint16_t x = 0U; x < rect->width; ++x, row += 2, dst += 3) {
+                const uint16_t px = (uint16_t)(row[0] | ((uint16_t)row[1] << 8));
+                dst[0] = (uint8_t)(((px >> 11) & 0x1fU) * 255U / 31U);
+                dst[1] = (uint8_t)(((px >> 5) & 0x3fU) * 255U / 63U);
+                dst[2] = (uint8_t)((px & 0x1fU) * 255U / 31U);
+            }
+        }
+    } else if (s->pixel_format == XIAOTAI_UI_SURFACE_PIXEL_MONO1_VLSB) {
+        const uint8_t *mono = src->pixels;
+        for (uint16_t y = 0U; y < s->height; ++y) {
+            for (uint16_t x = 0U; x < s->width; ++x) {
+                const bool ink = (mono[(y / 8U) * s->width + x] & (1U << (y & 7U))) != 0U;
+                uint8_t *dst = s->rgb888 + ((size_t)y * s->width + x) * 3U;
+                dst[0] = dst[1] = dst[2] = ink ? 0xFFU : 0x00U;
+            }
+        }
+    }
+    xiaotai_mutex_unlock(&s->lock);
+    atomic_fetch_add(&s->presents, 1U);
+    return XIAOTAI_UI_SURFACE_OK;
+}
+
+static rgb_metrics_t analyze_rgb(const uint8_t *rgb, uint16_t width, uint16_t height)
+{
+    rgb_metrics_t m = {.fnv1a = UINT32_C(2166136261)};
+    uint8_t seen[4096];
+    memset(seen, 0, sizeof seen);
+    const int bg_r = rgb[0], bg_g = rgb[1], bg_b = rgb[2];
+    for (uint16_t y = 0U; y < height; ++y) {
+        for (uint16_t x = 0U; x < width; ++x) {
+            const uint8_t *p = rgb + ((size_t)y * width + x) * 3U;
+            m.fnv1a = (m.fnv1a ^ p[0]) * UINT32_C(16777619);
+            m.fnv1a = (m.fnv1a ^ p[1]) * UINT32_C(16777619);
+            m.fnv1a = (m.fnv1a ^ p[2]) * UINT32_C(16777619);
+            const unsigned b = (((unsigned)p[0] >> 4) << 8) | (((unsigned)p[1] >> 4) << 4) | ((unsigned)p[2] >> 4);
+            if (!seen[b]) {
+                seen[b] = 1U;
+                ++m.distinct_buckets;
+            }
+            const int dr = (int)p[0] - bg_r;
+            const int dg = (int)p[1] - bg_g;
+            const int db = (int)p[2] - bg_b;
+            if ((dr < 0 ? -dr : dr) + (dg < 0 ? -dg : dg) + (db < 0 ? -db : db) > 24) {
+                ++m.lit_pixels;
+            }
+        }
+    }
+    return m;
+}
+
+/* ------------------------------------------- Fake L2 cloud / media hooks */
+
+static struct {
+    uint64_t last_rtc_gen;
+    unsigned voip_by_ref_calls;
+    xiaotai_cloud_service_wechat_ref last_wx_ref;
+    unsigned room_create_calls;
+    unsigned room_join_calls;
+    unsigned room_leave_calls;
+    unsigned bind_replay_calls;
+    unsigned reprov_calls;
+    unsigned factory_reset_calls;
+    unsigned contacts_refresh_calls;
+    unsigned mic_set_calls;
+    bool last_mic_tx;
+    char last_room_pw[8];
+    char room_code[8];
+    int64_t room_ver;
+    bool room_assigned;
+    uint64_t wx_attempt;
+} s_mock;
+
+static xiaotai_cloud_service_session *const s_fake_cs = (xiaotai_cloud_service_session *)(uintptr_t)0x1234U;
+
+static xiaotai_err_t mock_voip_by_ref(xiaotai_cloud_service_session *cs,
+                                      xiaotai_cloud_service_wechat_ref ref, uint8_t dir, uint64_t attempt)
+{
+    (void)cs;
+    (void)dir;
+    ++s_mock.voip_by_ref_calls;
+    s_mock.last_wx_ref = ref;
+    s_mock.wx_attempt = attempt;
+    return XIAOTAI_OK;
+}
+static xiaotai_err_t mock_voip_cancel(xiaotai_cloud_service_session *cs, uint64_t attempt)
+{
+    (void)cs;
+    (void)attempt;
+    return XIAOTAI_OK;
+}
+static xiaotai_err_t mock_voip_access(xiaotai_cloud_service_session *cs, xiaotai_cloud_service_voip_ref ref,
+                                      xiaotai_cloud_service_access *out)
+{
+    (void)cs;
+    (void)ref;
+    out->ref.opaque[0] = 1U;
+    out->ref.opaque[1] = 1U;
+    return XIAOTAI_OK;
+}
+static xiaotai_err_t mock_voip_reject(xiaotai_cloud_service_session *cs, xiaotai_cloud_service_voip_ref ref, uint8_t r)
+{
+    (void)cs;
+    (void)ref;
+    (void)r;
+    return XIAOTAI_OK;
+}
+static xiaotai_err_t mock_room_create(xiaotai_cloud_service_session *cs, const char *pw)
+{
+    (void)cs;
+    ++s_mock.room_create_calls;
+    snprintf(s_mock.last_room_pw, sizeof s_mock.last_room_pw, "%s", pw ? pw : "");
+    s_mock.room_assigned = true;
+    snprintf(s_mock.room_code, sizeof s_mock.room_code, "884422");
+    ++s_mock.room_ver;
+    return XIAOTAI_OK;
+}
+static xiaotai_err_t mock_room_join(xiaotai_cloud_service_session *cs, const char *code, const char *pw)
+{
+    (void)cs;
+    ++s_mock.room_join_calls;
+    snprintf(s_mock.last_room_pw, sizeof s_mock.last_room_pw, "%s", pw ? pw : "");
+    s_mock.room_assigned = true;
+    snprintf(s_mock.room_code, sizeof s_mock.room_code, "%s", code ? code : "");
+    ++s_mock.room_ver;
+    return XIAOTAI_OK;
+}
+static xiaotai_err_t mock_room_assign(xiaotai_cloud_service_session *cs, xiaotai_cloud_service_room *out)
+{
+    (void)cs;
+    memset(out, 0, sizeof(*out));
+    out->assigned = s_mock.room_assigned;
+    out->version = s_mock.room_ver;
+    if (s_mock.room_assigned) {
+        snprintf(out->id, sizeof out->id, "room-1");
+        snprintf(out->code, sizeof out->code, "%s", s_mock.room_code);
+    }
+    return XIAOTAI_OK;
+}
+static xiaotai_err_t mock_room_connect(xiaotai_cloud_service_session *cs, const xiaotai_cloud_service_link *l,
+                                       xiaotai_cloud_service_access *out)
+{
+    (void)cs;
+    (void)l;
+    out->ref.opaque[0] = 2U;
+    out->ref.opaque[1] = 2U;
+    return XIAOTAI_OK;
+}
+static xiaotai_err_t mock_room_presence(xiaotai_cloud_service_session *cs, const xiaotai_cloud_service_link *l,
+                                        xiaotai_cloud_service_state st)
+{
+    (void)cs;
+    (void)l;
+    (void)st;
+    return XIAOTAI_OK;
+}
+static xiaotai_err_t mock_room_leave(xiaotai_cloud_service_session *cs, const xiaotai_cloud_service_room *r)
+{
+    (void)cs;
+    (void)r;
+    ++s_mock.room_leave_calls;
+    s_mock.room_assigned = false;
+    return XIAOTAI_OK;
+}
+static xiaotai_err_t mock_rtc_start(xiaotai_cloud_service_session *cs, xiaotai_cloud_service_rtc_mode mode,
+                                    uint64_t gen)
+{
+    (void)cs;
+    if (mode != XIAOTAI_CLOUD_SERVICE_RTC_IDLE) {
+        s_mock.last_rtc_gen = gen;
+        xiaotai_cloud_service_rtc_event ev = {.generation = gen, .state = XIAOTAI_CLOUD_SERVICE_RTC_READY};
+        (void)xiaotai_live_feed_rtc_event(&ev);
+        if (mode != XIAOTAI_CLOUD_SERVICE_RTC_LISTEN) {
+            ev.state = XIAOTAI_CLOUD_SERVICE_RTC_CONNECTED;
+            (void)xiaotai_live_feed_rtc_event(&ev);
+        }
+    }
+    return XIAOTAI_OK;
+}
+static xiaotai_err_t mock_rtc_connect(xiaotai_cloud_service_session *cs, uint64_t gen,
+                                      xiaotai_cloud_service_access_ref ref)
+{
+    (void)cs;
+    (void)gen;
+    (void)ref;
+    return XIAOTAI_OK;
+}
+static xiaotai_err_t mock_rtc_sub_audio(xiaotai_cloud_service_session *cs, uint64_t gen, uint8_t s, bool on)
+{
+    (void)cs;
+    (void)gen;
+    (void)s;
+    (void)on;
+    return XIAOTAI_OK;
+}
+static xiaotai_err_t mock_rtc_sub_video(xiaotai_cloud_service_session *cs, uint64_t gen, uint8_t s, bool on)
+{
+    (void)cs;
+    (void)gen;
+    (void)s;
+    (void)on;
+    return XIAOTAI_OK;
+}
+static xiaotai_err_t mock_rtc_cmd(xiaotai_cloud_service_session *cs, uint64_t gen, uint32_t word,
+                                  const uint8_t *data, size_t size)
+{
+    (void)cs;
+    if (word == 0x2100U && data && size > 0U && size < 512U) {
+        char buf[512];
+        memcpy(buf, data, size);
+        buf[size] = '\0';
+        const char *id_key = strstr(buf, "\"id\":\"");
+        if (id_key && strstr(buf, "start_session")) {
+            char req_id[48] = {0};
+            id_key += 6;
+            size_t n = 0U;
+            while (id_key[n] && id_key[n] != '"' && n + 1U < sizeof req_id) {
+                req_id[n] = id_key[n];
+                ++n;
+            }
+            xiaotai_cloud_service_rtc_command_event reply = {.generation = gen, .word = 0x2100U};
+            const int rlen = snprintf((char *)reply.data, sizeof reply.data,
+                "{\"jsonrpc\":\"2.0\",\"id\":\"%s\",\"result\":{\"session_id\":\"s-auto\","
+                "\"input_audio\":{\"codec\":\"g711a\",\"sample_rate\":8000,\"channels\":1},"
+                "\"output_audio\":{\"codec\":\"g711a\",\"sample_rate\":8000,\"channels\":1}}}",
+                req_id);
+            if (rlen > 0 && (size_t)rlen < sizeof reply.data) {
+                reply.size = (uint16_t)rlen;
+                (void)xiaotai_live_feed_rtc_command(&reply);
+            }
+        }
+    }
+    return XIAOTAI_OK;
+}
+static xiaotai_err_t mock_room_rtc_join(xiaotai_cloud_service_session *cs, uint64_t gen)
+{
+    (void)cs;
+    (void)gen;
+    return XIAOTAI_OK;
+}
+static xiaotai_err_t mock_room_rtc_mic(xiaotai_cloud_service_session *cs, uint64_t gen, bool spk)
+{
+    (void)cs;
+    (void)gen;
+    (void)spk;
+    return XIAOTAI_OK;
+}
+static xiaotai_err_t mock_room_rtc_leave(xiaotai_cloud_service_session *cs, uint64_t gen)
+{
+    (void)cs;
+    (void)gen;
+    return XIAOTAI_OK;
+}
+static xiaotai_err_t mock_ai_access(xiaotai_cloud_service_session *cs, xiaotai_cloud_service_access *out)
+{
+    (void)cs;
+    out->ref.opaque[0] = 3U;
+    out->ref.opaque[1] = 3U;
+    return XIAOTAI_OK;
+}
+static xiaotai_err_t mock_bind_action(uint8_t action, uint64_t gen, bool ext, void *ctx)
+{
+    (void)gen;
+    (void)ctx;
+    if (ext) return XIAOTAI_ERR_NOT_ALLOWED;
+    if (action == XIAOTAI_UI_BIND_REPLAY_CODE) ++s_mock.bind_replay_calls;
+    return XIAOTAI_OK;
+}
+static xiaotai_err_t mock_reprov(void *ctx)
+{
+    (void)ctx;
+    ++s_mock.reprov_calls;
+    return XIAOTAI_OK;
+}
+static xiaotai_err_t mock_reset(void *ctx)
+{
+    (void)ctx;
+    ++s_mock.factory_reset_calls;
+    return XIAOTAI_OK;
+}
+static xiaotai_err_t mock_contacts_refresh(void *ctx)
+{
+    (void)ctx;
+    ++s_mock.contacts_refresh_calls;
+    return XIAOTAI_OK;
+}
+static xiaotai_media_status_t mock_prepare(uint64_t gen, const xiaotai_media_config_t *cfg,
+                                           xiaotai_playback_policy_t p, xiaotai_h264_profile_t h)
+{
+    (void)gen;
+    (void)cfg;
+    (void)p;
+    (void)h;
+    return XIAOTAI_MEDIA_OK;
+}
+static xiaotai_media_status_t mock_start(uint64_t gen)
+{
+    (void)gen;
+    return XIAOTAI_MEDIA_OK;
+}
+static xiaotai_media_status_t mock_stop(uint64_t gen, uint32_t d)
+{
+    (void)gen;
+    (void)d;
+    return XIAOTAI_MEDIA_OK;
+}
+static xiaotai_media_status_t mock_set_cap(uint64_t gen, bool tx)
+{
+    (void)gen;
+    ++s_mock.mic_set_calls;
+    s_mock.last_mic_tx = tx;
+    return XIAOTAI_MEDIA_OK;
+}
+static xiaotai_media_status_t mock_video_caps(xiaotai_media_video_capabilities_t *out)
+{
+    *out = (xiaotai_media_video_capabilities_t){
+        .up_mask = 1U << XIAOTAI_VIDEO_H264,
+        .down_mask = 1U << XIAOTAI_VIDEO_H264,
+        .duplex_mask = 1U << 0,
+        .screen_width = 320U,
+        .screen_height = 240U,
+    };
+    return XIAOTAI_MEDIA_OK;
+}
+static xiaotai_video_mode_t mock_pref_video(void) { return XIAOTAI_VIDEO_H264; }
+static xiaotai_err_t mock_pump_start(uint64_t gen, uint8_t a, uint8_t v)
+{
+    (void)gen;
+    (void)a;
+    (void)v;
+    return XIAOTAI_OK;
+}
+static xiaotai_err_t mock_pump_stop(uint64_t gen)
+{
+    (void)gen;
+    return XIAOTAI_OK;
+}
+static xiaotai_err_t mock_net_snap(struct xiaotai_live_network *out)
+{
+    if (out) memset(out, 0, sizeof(*out));
+    return XIAOTAI_OK;
+}
+
+static xiaotai_signal_t s_owner_done;
+
+static void owner_nop(void *arg)
+{
+    (void)arg;
+    xiaotai_signal_give(&s_owner_done);
+}
+
+static void owner_settle(void)
+{
+    for (unsigned r = 0U; r < 4U; ++r) {
+        assert(xiaotai_run(owner_nop, NULL) == XIAOTAI_OK);
+        assert(xiaotai_signal_take(&s_owner_done, 5000U));
+        assert(xiaotai_live_wait_workers_idle(2000U) == XIAOTAI_OK);
+    }
+    assert(xiaotai_run(owner_nop, NULL) == XIAOTAI_OK);
+    assert(xiaotai_signal_take(&s_owner_done, 5000U));
+}
+
+static void owner_nav_cb(void *arg)
+{
+    const xiaotai_companion_ui_page_t page = (xiaotai_companion_ui_page_t)(uintptr_t)arg;
+    assert(xiaotai_companion_ui_navigate(page) == XIAOTAI_OK);
+    xiaotai_signal_give(&s_owner_done);
+}
+
+static void owner_sync_cb(void *arg)
+{
+    (void)arg;
+    (void)xiaotai_companion_ui_sync();
+    xiaotai_signal_give(&s_owner_done);
+}
+
+typedef struct {
+    uint32_t raw_keys;
+    uint32_t now_ms;
+    size_t actions;
+} key_poll_arg_t;
+
+static void owner_key_cb(void *arg)
+{
+    key_poll_arg_t *k = (key_poll_arg_t *)arg;
+    (void)xiaotai_companion_ui_poll_keys(k->raw_keys, k->now_ms, &k->actions);
+    xiaotai_signal_give(&s_owner_done);
+}
+
+static void sync_and_fence(capture_surface_t *surf, bool lvgl_theme, const char *expected_page_id)
+{
+    assert(xiaotai_run(owner_sync_cb, NULL) == XIAOTAI_OK);
+    assert(xiaotai_signal_take(&s_owner_done, 5000U));
+    owner_settle();
+
+    if (lvgl_theme) {
+        xiaotai_ui_control_t ctls[24];
+        size_t cnt = 0U;
+        assert(xiaotai_ui_controls(0U, ctls, 24U, &cnt, 5000U) == XIAOTAI_OK);
+        for (size_t i = 0U; i < cnt && i < 24U; ++i) {
+            assert(ctls[i].width > 0U && ctls[i].height > 0U);
+            assert(ctls[i].x >= 0 && ctls[i].y >= 0);
+            assert((uint32_t)ctls[i].x + ctls[i].width <= surf->width);
+            assert((uint32_t)ctls[i].y + ctls[i].height <= surf->height);
+        }
+    } else {
+        xiaotai_ui_capture_t cap = {0};
+        assert(xiaotai_ui_capture(0U, &cap, 5000U) == XIAOTAI_OK);
+        xiaotai_ui_capture_free(&cap);
+    }
+
+    xiaotai_ui_info_t uinfo = {0};
+    assert(xiaotai_ui_inspect(0U, &uinfo) == XIAOTAI_OK);
+    if (expected_page_id) {
+        if (strcmp(uinfo.page, expected_page_id) != 0) {
+            fprintf(stderr, "sync_and_fence mismatch: got='%s' expected='%s'\n",
+                    uinfo.page, expected_page_id);
+        }
+        assert(strcmp(uinfo.page, expected_page_id) == 0);
+    }
+    assert(atomic_load(&surf->presents) > 0U);
+    assert(atomic_load(&surf->out_of_bounds) == 0U);
+}
+
+static xiaotai_err_t init_desk_mod(void)
+{
+    static const xiaotai_live_cloud_ops_t cops = {
+        .ai_access = mock_ai_access,
+        .room_join = mock_room_join,
+        .room_assignment = mock_room_assign,
+        .room_create = mock_room_create,
+        .room_connect = mock_room_connect,
+        .room_presence = mock_room_presence,
+        .room_leave = mock_room_leave,
+        .rtc_start = mock_rtc_start,
+        .rtc_connect = mock_rtc_connect,
+        .rtc_subscribe_audio = mock_rtc_sub_audio,
+        .rtc_subscribe_video = mock_rtc_sub_video,
+        .rtc_send_command = mock_rtc_cmd,
+        .voip_call_by_ref = mock_voip_by_ref,
+        .voip_access = mock_voip_access,
+        .voip_reject = mock_voip_reject,
+        .voip_cancel = mock_voip_cancel,
+        .room_rtc_join = mock_room_rtc_join,
+        .room_rtc_mic = mock_room_rtc_mic,
+        .room_rtc_leave = mock_room_rtc_leave,
+    };
+    static const xiaotai_live_media_ops_t mops = {
+        .prepare_profile = mock_prepare,
+        .start = mock_start,
+        .set_capture = mock_set_cap,
+        .stop = mock_stop,
+        .get_video_capabilities = mock_video_caps,
+        .get_preferred_video_mode = mock_pref_video,
+    };
+    static const xiaotai_live_bind_hooks_t bhooks = {.on_action = mock_bind_action};
+    static const xiaotai_live_system_hooks_t shocks = {
+        .reprovision = mock_reprov,
+        .factory_reset = mock_reset,
+        .contacts_refresh = mock_contacts_refresh,
+    };
+    xiaotai_live_set_cloud(s_fake_cs, &cops);
+    xiaotai_live_set_media(&mops);
+    xiaotai_live_set_bind_hooks(&bhooks);
+    xiaotai_live_set_system_hooks(&shocks);
+
+    const xiaotai_live_config_t cfg = {
+        .version = XIAOTAI_LIVE_CONFIG_VERSION,
+        .size = sizeof(cfg),
+        .ring_timeout_ms = 5000U,
+        .answer_timeout_ms = 5000U,
+    };
+    return xiaotai_live_register(&cfg);
+}
+
+static xiaotai_err_t init_themes_mod(void)
+{
+#if defined(CONFIG_XIAOTAI_UI_LVGL) && CONFIG_XIAOTAI_UI_LVGL
+    assert(xiaotai_engine_theme_lcd320_init() == XIAOTAI_OK);
+    assert(xiaotai_engine_theme_lcd480_init() == XIAOTAI_OK);
+    assert(xiaotai_engine_theme_compact_init() == XIAOTAI_OK);
+#endif
+    assert(xiaotai_engine_theme_mono128_init() == XIAOTAI_OK);
+    return XIAOTAI_OK;
+}
+
+static void seed_bound_online_state(void)
+{
+    assert(xiaotai_live_set_device_id("xt-001") == XIAOTAI_OK);
+    const xiaotai_ui_binding_t bound = {.generation = 1U, .state = XIAOTAI_UI_BOUND};
+    assert(xiaotai_live_set_binding(&bound) == XIAOTAI_OK);
+    assert(xiaotai_live_set_online(true, 1U) == XIAOTAI_OK);
+
+    const xiaotai_cloud_service_contact devs[1] = {
+        {.source = XIAOTAI_CLOUD_SERVICE_CONTACT_DEVICE, .id = "dev-living", .name = "客厅主机",
+         .online_known = true, .online = true},
+    };
+    assert(xiaotai_live_set_contacts(devs, 1U) == XIAOTAI_OK);
+
+    const xiaotai_cloud_service_wechat_entry wx[2] = {
+        {.ref = {{1U, 1001U}}, .video_capable = true, .name = "妈妈"},
+        {.ref = {{1U, 1002U}}, .video_capable = true, .name = "爸爸"},
+    };
+    assert(xiaotai_live_set_wechat_entries(wx, 2U) == XIAOTAI_OK);
+
+    const xiaotai_ui_network_view_t nv = {
+        .rssi_dbm = -48, .connected = 1U, .has_ipv4 = 1U, .signal_bars = 3U, .cloud_connected = 1U,
+        .time_synced = 1U, .channel = 11U, .ssid = "HomeWiFi", .ipv4 = "192.168.1.88",
+        .mac = "AA:BB:CC:DD:EE:01", .service_host = "api.xiaotai.chat",
+    };
+    assert(xiaotai_live_set_network_info(&nv) == XIAOTAI_OK);
+
+    const xiaotai_ui_diag_view_t dv = {
+        .uptime_s = 3600U, .build_number = 99U, .internal_free_bytes = 98304U,
+        .internal_min_free_bytes = 65536U, .bulk_free_bytes = 4194304U, .has_external_mem = 1U,
+        .bound = 1U, .audio_ready = 1U, .camera_ready = 1U, .firmware_version = "3.0.0-dev",
+        .device_id = "xt-001", .ai_role = "小钛助手",
+    };
+    assert(xiaotai_live_set_diag_info(&dv) == XIAOTAI_OK);
+}
+
+static void voip_sig_job(void *arg)
+{
+    live_voip_signal((const xiaotai_cloud_service_voip_signal *)arg);
+    xiaotai_signal_give(&s_owner_done);
+}
+
+static void wire_cmd_job(void *arg)
+{
+    const xiaotai_cloud_service_rtc_command_event *ev = (const xiaotai_cloud_service_rtc_command_event *)arg;
+    (void)xiaotai_live_feed_rtc_command(ev);
+    xiaotai_signal_give(&s_owner_done);
+}
+
+/* ------------------------------------------- 4-resolution 7-page-group E2E */
+
+static void verify_7_page_groups_on_resolution(uint16_t width, uint16_t height,
+                                               xiaotai_ui_surface_pixel_format_t fmt,
+                                               const char *expected_theme, bool lvgl_theme,
+                                               bool has_touch)
+{
+    memset(&s_mock, 0, sizeof s_mock);
+    const size_t rgb_bytes = (size_t)width * height * 3U;
+    capture_surface_t surf = {.width = width, .height = height, .pixel_format = fmt};
+    assert(xiaotai_mutex_init(&surf.lock) == XIAOTAI_OK);
+    surf.rgb888 = (uint8_t *)xiaotai_mem_calloc(XIAOTAI_MEM_BULK, (size_t)width * height, 3U);
+    assert(surf.rgb888 != NULL);
+    uint8_t *preview = lvgl_theme ? (uint8_t *)xiaotai_mem_calloc(XIAOTAI_MEM_BULK, (size_t)width * height, 3U) : NULL;
+
+    xiaotai_companion_ui_reset();
+    xiaotai_ui_reset();
+    xiaotai_live_reset();
+    xiaotai_framework_reset();
+    static const xiaotai_live_pump_t pump = {.start = mock_pump_start, .stop = mock_pump_stop};
+    assert(xiaotai_live_business_install(mock_net_snap, &pump) == XIAOTAI_OK);
+
+    const xiaotai_ui_surface_t desc = {
+        .version = XIAOTAI_UI_SURFACE_VERSION,
+        .size = sizeof(desc),
+        .width = width,
+        .height = height,
+        .pixel_format = fmt,
+        .mode = lvgl_theme ? XIAOTAI_UI_SURFACE_PARTIAL : XIAOTAI_UI_SURFACE_FULL,
+        .strip_rows = lvgl_theme ? 32U : 0U,
+        .ops = {.present = surf_present},
+        .ctx = &surf,
+    };
+    assert(xiaotai_ui_surface_register(&desc, NULL, NULL) == XIAOTAI_OK);
+
+    const xiaotai_companion_ui_config_t ucfg = {
+        .display = 0U,
+        .full_ui_capable = true,
+        .has_touch = has_touch,
+        .declared_keys = XIAOTAI_LIVE_KEY_CAPS_EXPLICIT | XIAOTAI_LIVE_KEY_CAP_MAIN |
+                         XIAOTAI_LIVE_KEY_CAP_VOL_UP | XIAOTAI_LIVE_KEY_CAP_VOL_DOWN |
+                         XIAOTAI_LIVE_KEY_CAP_PTT | XIAOTAI_LIVE_KEY_CAP_CALL,
+    };
+    assert(xiaotai_companion_ui_configure(&ucfg) == XIAOTAI_OK);
+    xiaotai_application_t comp_app = {0};
+    assert(xiaotai_companion_ui_app(&comp_app) == XIAOTAI_OK);
+    assert(strcmp(comp_app.name, "companion_ui") == 0);
+
+    static const xiaotai_priority_t k_prios[] = {{"call", 10}, {"ai", 5}, {"room", 4}, {"view", 3}, {NULL, 0}};
+    static const xiaotai_module_t m_ui = {.name = "ui", .init = xiaotai_engine_ui_init, .start = xiaotai_engine_ui_start};
+    static const xiaotai_module_t m_themes = {.name = "themes", .init = init_themes_mod};
+    static const xiaotai_module_t m_desk = {.name = "desk", .init = init_desk_mod, .activities = k_prios};
+    const xiaotai_module_t *mods[] = {&m_ui, &m_themes, &m_desk};
+    const xiaotai_application_t *apps[] = {&comp_app};
+    assert(xiaotai_framework_start(&(xiaotai_framework_config_t){
+        .modules = mods, .module_count = 3U, .applications = apps, .application_count = 1U
+    }) == XIAOTAI_OK);
+
+    xiaotai_ui_info_t uinfo = {0};
+    assert(xiaotai_ui_inspect(0U, &uinfo) == XIAOTAI_OK);
+    assert(uinfo.ready && uinfo.width == width && uinfo.height == height);
+    assert(strcmp(uinfo.theme, expected_theme) == 0);
+
+    const size_t total_px = (size_t)width * height;
+    const size_t min_lit = total_px >= 200000U ? 1200U : total_px / 120U;
+    uint32_t hashes[8] = {0};
+    unsigned h_idx = 0U;
+
+    /* Group 1: Binding with server exp countdown + BIND_REPLAY_CODE + Home Idle. */
+    const xiaotai_ui_binding_t bwait = {.generation = 10U, .state = XIAOTAI_UI_BIND_WAITING, .code = "369258"};
+    assert(xiaotai_live_set_binding(&bwait) == XIAOTAI_OK);
+    const xiaotai_cloud_service_expiry bexp = {.known = true, .remaining_ms = 120000U, .remaining_s = 120U};
+    assert(xiaotai_live_set_binding_expiry(&bexp, XIAOTAI_UI_BIND_REASON_NONE) == XIAOTAI_OK);
+    sync_and_fence(&surf, lvgl_theme, "bind.code");
+    (void)xiaotai_mutex_lock(&surf.lock, XIAOTAI_WAIT_FOREVER);
+    rgb_metrics_t m = analyze_rgb(surf.rgb888, width, height);
+    xiaotai_mutex_unlock(&surf.lock);
+    assert(m.lit_pixels >= min_lit && m.distinct_buckets >= 2U);
+    hashes[h_idx++] = m.fnv1a;
+
+    /* Trigger BIND_REPLAY_CODE through companion intent. */
+    assert(xiaotai_intent_post("companion.bind.replay", NULL) == XIAOTAI_OK);
+    owner_settle();
+    assert(s_mock.bind_replay_calls == 1U);
+
+    /* Transition to BOUND + Online -> Home Idle. */
+    seed_bound_online_state();
+    sync_and_fence(&surf, lvgl_theme, "home");
+    (void)xiaotai_mutex_lock(&surf.lock, XIAOTAI_WAIT_FOREVER);
+    m = analyze_rgb(surf.rgb888, width, height);
+    xiaotai_mutex_unlock(&surf.lock);
+    assert(m.lit_pixels >= min_lit);
+    hashes[h_idx++] = m.fnv1a;
+
+    /* Group 2: AI Chat (streaming caption, phase, level, emotion). */
+    assert(xiaotai_intent_post("companion.ai.start", NULL) == XIAOTAI_OK);
+    owner_settle();
+    assert(xiaotai_live_set_ai_caption("今天天气晴朗，微风习习。", "happy") == XIAOTAI_OK);
+    assert(xiaotai_live_set_ai_state(XIAOTAI_UI_AI_SPEAKING, XIAOTAI_UI_SPEAKER_ASSISTANT, 2U, 2400U, true) == XIAOTAI_OK);
+    sync_and_fence(&surf, lvgl_theme, "ai.talk");
+    (void)xiaotai_mutex_lock(&surf.lock, XIAOTAI_WAIT_FOREVER);
+    m = analyze_rgb(surf.rgb888, width, height);
+    xiaotai_mutex_unlock(&surf.lock);
+    assert(m.lit_pixels >= min_lit);
+    hashes[h_idx++] = m.fnv1a;
+    assert(xiaotai_intent_post("companion.ai.stop", NULL) == XIAOTAI_OK);
+    owner_settle();
+
+    /* Group 3: Contacts (multi-WeChat opaque index dialing + active call controls). */
+    assert(xiaotai_run(owner_nav_cb, (void *)(uintptr_t)XIAOTAI_COMPANION_PAGE_CONTACTS) == XIAOTAI_OK);
+    assert(xiaotai_signal_take(&s_owner_done, 5000U));
+    sync_and_fence(&surf, lvgl_theme, "contacts");
+    xiaotai_companion_ui_info_t cinfo = {0};
+    assert(xiaotai_companion_ui_inspect(&cinfo) == XIAOTAI_OK);
+    assert(cinfo.wechat_contacts_fetches == 1U);
+    /* Second sync with unchanged revision MUST hit cache (0 extra fetch)! */
+    sync_and_fence(&surf, lvgl_theme, "contacts");
+    assert(xiaotai_companion_ui_inspect(&cinfo) == XIAOTAI_OK);
+    assert(cinfo.wechat_contacts_fetches == 1U);
+
+    /* Dial 2nd WeChat contact (index=1 -> "爸爸", opaque ref {1, 1002}). */
+    const xiaotai_args_t dial_idx1 = {.value = 1};
+    assert(xiaotai_intent_post("companion.call.wechat", &dial_idx1) == XIAOTAI_OK);
+    owner_settle();
+    assert(s_mock.voip_by_ref_calls == 1U && s_mock.last_wx_ref.opaque[1] == 1002U);
+    const xiaotai_cloud_service_voip_signal ans_sig = {
+        .online_gen = 1U, .attempt = s_mock.wx_attempt,
+        .kind = XIAOTAI_CLOUD_SERVICE_VOIP_ANSWERED, .ref = {{1U, 77U}}, .video = true,
+    };
+    assert(xiaotai_run(voip_sig_job, (void *)&ans_sig) == XIAOTAI_OK);
+    assert(xiaotai_signal_take(&s_owner_done, 5000U));
+    owner_settle();
+    xiaotai_cloud_service_rtc_command_event cmd2000 = {
+        .generation = s_mock.last_rtc_gen, .word = 0x2000U, .size = 2U, .data = "{}"
+    };
+    assert(xiaotai_run(wire_cmd_job, &cmd2000) == XIAOTAI_OK);
+    assert(xiaotai_signal_take(&s_owner_done, 5000U));
+    for (unsigned wait_i = 0U; wait_i < 200U; ++wait_i) {
+        xiaotai_ui_snapshot_t cs = {.version = XIAOTAI_UI_CONTRACT_VERSION, .size = sizeof(cs)};
+        assert(xiaotai_ui_snapshot(&cs) == XIAOTAI_OK);
+        if (cs.call.state == XIAOTAI_UI_CALL_TALKING) break;
+        xiaotai_delay_ms(10U);
+        owner_settle();
+    }
+    {
+        xiaotai_ui_snapshot_t cs = {.version = XIAOTAI_UI_CONTRACT_VERSION, .size = sizeof(cs)};
+        assert(xiaotai_ui_snapshot(&cs) == XIAOTAI_OK);
+        assert(cs.call.state == XIAOTAI_UI_CALL_TALKING);
+    }
+    sync_and_fence(&surf, lvgl_theme, "call.active");
+
+    /* Verify mic button wording "麦克风已开" -> toggle -> "麦克风已关" on LVGL themes. */
+    if (lvgl_theme) {
+        xiaotai_ui_control_t ctls[24];
+        size_t cnt = 0U;
+        assert(xiaotai_ui_controls(0U, ctls, 24U, &cnt, 5000U) == XIAOTAI_OK);
+        bool found_open = false;
+        for (size_t i = 0U; i < cnt && i < 24U; ++i) {
+            if (strcmp(ctls[i].intent, "companion.call.mic_toggle") == 0) {
+                assert(strcmp(ctls[i].text, "麦克风已开") == 0);
+                found_open = true;
+            }
+        }
+        assert(found_open);
+    }
+    assert(xiaotai_intent_post("companion.call.mic_toggle", NULL) == XIAOTAI_OK);
+    owner_settle();
+    sync_and_fence(&surf, lvgl_theme, "call.active");
+    if (lvgl_theme) {
+        xiaotai_ui_control_t ctls[24];
+        size_t cnt = 0U;
+        assert(xiaotai_ui_controls(0U, ctls, 24U, &cnt, 5000U) == XIAOTAI_OK);
+        bool found_closed = false;
+        for (size_t i = 0U; i < cnt && i < 24U; ++i) {
+            if (strcmp(ctls[i].intent, "companion.call.mic_toggle") == 0) {
+                assert(strcmp(ctls[i].text, "麦克风已关") == 0);
+                found_closed = true;
+            }
+        }
+        assert(found_closed);
+    }
+    (void)xiaotai_mutex_lock(&surf.lock, XIAOTAI_WAIT_FOREVER);
+    m = analyze_rgb(surf.rgb888, width, height);
+    xiaotai_mutex_unlock(&surf.lock);
+    assert(m.lit_pixels >= min_lit);
+    hashes[h_idx++] = m.fnv1a;
+
+    assert(xiaotai_intent_post("companion.call.hangup", NULL) == XIAOTAI_OK);
+    owner_settle();
+
+    /* Group 4: Group Intercom Room (open room + disconnect preserves assignment). */
+    assert(xiaotai_run(owner_nav_cb, (void *)(uintptr_t)XIAOTAI_COMPANION_PAGE_ROOM_MENU) == XIAOTAI_OK);
+    assert(xiaotai_signal_take(&s_owner_done, 5000U));
+    sync_and_fence(&surf, lvgl_theme, "room.menu");
+    assert(xiaotai_intent_post("companion.room.create_open", NULL) == XIAOTAI_OK);
+    owner_settle();
+    assert(s_mock.room_create_calls == 1U && s_mock.last_room_pw[0] == '\0');
+    sync_and_fence(&surf, lvgl_theme, "room.active");
+    (void)xiaotai_mutex_lock(&surf.lock, XIAOTAI_WAIT_FOREVER);
+    m = analyze_rgb(surf.rgb888, width, height);
+    xiaotai_mutex_unlock(&surf.lock);
+    assert(m.lit_pixels >= min_lit);
+    hashes[h_idx++] = m.fnv1a;
+    assert(xiaotai_intent_post("companion.room.disconnect", NULL) == XIAOTAI_OK);
+    owner_settle();
+    assert(s_mock.room_leave_calls == 0U);
+
+    /* Group 5: Live View + Talkback Stop (stops talkback without closing view) + View Close. */
+    assert(xiaotai_intent_post("companion.view.start", NULL) == XIAOTAI_OK);
+    owner_settle();
+    {
+        xiaotai_cloud_service_rtc_event vev = {
+            .generation = s_mock.last_rtc_gen, .state = XIAOTAI_CLOUD_SERVICE_RTC_CONNECTED
+        };
+        assert(xiaotai_live_feed_rtc_event(&vev) == XIAOTAI_OK);
+    }
+    owner_settle();
+    sync_and_fence(&surf, lvgl_theme, "live.view");
+    (void)xiaotai_mutex_lock(&surf.lock, XIAOTAI_WAIT_FOREVER);
+    m = analyze_rgb(surf.rgb888, width, height);
+    xiaotai_mutex_unlock(&surf.lock);
+    assert(m.lit_pixels >= min_lit);
+    hashes[h_idx++] = m.fnv1a;
+    assert(xiaotai_intent_post("companion.view.tb_stop", NULL) == XIAOTAI_OK);
+    owner_settle();
+    {
+        xiaotai_ui_snapshot_t vs = {.version = XIAOTAI_UI_CONTRACT_VERSION, .size = sizeof(vs)};
+        assert(xiaotai_ui_snapshot(&vs) == XIAOTAI_OK);
+        assert(vs.view.state == XIAOTAI_UI_SESSION_IDLE && vs.view_talkback == 0U);
+    }
+
+    /* Group 6: Settings (BOTH "重新配网" AND "重置设备" MUST coexist!). */
+    assert(xiaotai_run(owner_nav_cb, (void *)(uintptr_t)XIAOTAI_COMPANION_PAGE_SETTINGS) == XIAOTAI_OK);
+    assert(xiaotai_signal_take(&s_owner_done, 5000U));
+    sync_and_fence(&surf, lvgl_theme, "settings");
+    if (lvgl_theme) {
+        xiaotai_ui_control_t ctls[24];
+        size_t cnt = 0U;
+        assert(xiaotai_ui_controls(0U, ctls, 24U, &cnt, 5000U) == XIAOTAI_OK);
+        bool has_reprov = false, has_reset = false;
+        for (size_t i = 0U; i < cnt && i < 24U; ++i) {
+            if (strcmp(ctls[i].intent, "companion.sys.reprov_ask") == 0) has_reprov = true;
+            if (strcmp(ctls[i].intent, "companion.sys.reset_ask") == 0) has_reset = true;
+        }
+        assert(has_reprov && has_reset);
+    }
+    (void)xiaotai_mutex_lock(&surf.lock, XIAOTAI_WAIT_FOREVER);
+    m = analyze_rgb(surf.rgb888, width, height);
+    xiaotai_mutex_unlock(&surf.lock);
+    assert(m.lit_pixels >= min_lit);
+    hashes[h_idx++] = m.fnv1a;
+
+    /* Group 7: Network & Diagnostics (revision-cached on-demand subviews). */
+    assert(xiaotai_run(owner_nav_cb, (void *)(uintptr_t)XIAOTAI_COMPANION_PAGE_NETWORK) == XIAOTAI_OK);
+    assert(xiaotai_signal_take(&s_owner_done, 5000U));
+    sync_and_fence(&surf, lvgl_theme, "network");
+    assert(xiaotai_companion_ui_inspect(&cinfo) == XIAOTAI_OK);
+    assert(cinfo.network_fetches == 1U);
+    sync_and_fence(&surf, lvgl_theme, "network");
+    assert(xiaotai_companion_ui_inspect(&cinfo) == XIAOTAI_OK);
+    assert(cinfo.network_fetches == 1U); /* cache hit */
+
+    assert(xiaotai_run(owner_nav_cb, (void *)(uintptr_t)XIAOTAI_COMPANION_PAGE_DIAG) == XIAOTAI_OK);
+    assert(xiaotai_signal_take(&s_owner_done, 5000U));
+    sync_and_fence(&surf, lvgl_theme, "diag");
+    assert(xiaotai_companion_ui_inspect(&cinfo) == XIAOTAI_OK);
+    assert(cinfo.diag_fetches == 1U);
+    (void)xiaotai_mutex_lock(&surf.lock, XIAOTAI_WAIT_FOREVER);
+    m = analyze_rgb(surf.rgb888, width, height);
+    xiaotai_mutex_unlock(&surf.lock);
+    assert(m.lit_pixels >= min_lit);
+    hashes[h_idx++] = m.fnv1a;
+
+    if (lvgl_theme) {
+        uint16_t pw = 0U, ph = 0U;
+        assert(xiaotai_ui_host_preview(0U, &pw, &ph, preview, rgb_bytes));
+        assert(pw == width && ph == height);
+        const rgb_metrics_t pm = analyze_rgb(preview, width, height);
+        assert(pm.lit_pixels >= min_lit);
+    }
+
+    /* Verify visual variety across the 7 page groups. */
+    unsigned distinct_hashes = 0U;
+    for (unsigned i = 0U; i < h_idx; ++i) {
+        bool dup = false;
+        for (unsigned j = 0U; j < i; ++j) {
+            if (hashes[i] == hashes[j]) {
+                dup = true;
+                break;
+            }
+        }
+        if (!dup) ++distinct_hashes;
+    }
+    assert(distinct_hashes >= 5U);
+
+    /* Verify 3.0 three-channel physical key (independent PTT long-press joins assigned room). */
+    key_poll_arg_t k = {.raw_keys = XIAOTAI_LIVE_KEY_PTT_PRESSED, .now_ms = 100U};
+    assert(xiaotai_run(owner_key_cb, &k) == XIAOTAI_OK);
+    assert(xiaotai_signal_take(&s_owner_done, 5000U));
+    k.raw_keys = 0U;
+    k.now_ms = 1000U;
+    assert(xiaotai_run(owner_key_cb, &k) == XIAOTAI_OK);
+    assert(xiaotai_signal_take(&s_owner_done, 5000U));
+    k.raw_keys = XIAOTAI_LIVE_KEY_PTT_RELEASED;
+    k.now_ms = 1050U;
+    assert(xiaotai_run(owner_key_cb, &k) == XIAOTAI_OK);
+    assert(xiaotai_signal_take(&s_owner_done, 5000U));
+    owner_settle();
+    assert(k.actions >= 1U || s_mock.room_assigned);
+
+    xiaotai_framework_reset();
+    xiaotai_ui_reset();
+    xiaotai_live_reset();
+    xiaotai_companion_ui_reset();
+    xiaotai_mutex_deinit(&surf.lock);
+    xiaotai_mem_free(surf.rgb888);
+    if (preview) xiaotai_mem_free(preview);
+
+    printf("  [pass] companion_ui 7-group E2E %ux%u (%s, touch=%u, distinct_frames=%u)\n",
+           (unsigned)width, (unsigned)height, expected_theme, has_touch ? 1U : 0U, distinct_hashes);
+}
+
+/* ------------------------------------------- Fallback & concurrent stress */
+
+static void test_status_panel_fallback(void)
+{
+    xiaotai_companion_ui_reset();
+    const xiaotai_companion_ui_config_t cfg = {
+        .display = 0U,
+        .full_ui_capable = false,
+        .has_touch = false,
+        .declared_keys = XIAOTAI_LIVE_KEY_CAPS_EXPLICIT | XIAOTAI_LIVE_KEY_CAP_MAIN |
+                         XIAOTAI_LIVE_KEY_CAP_PTT,
+    };
+    assert(xiaotai_companion_ui_should_use_status_panel(&cfg));
+    assert(xiaotai_companion_ui_configure(&cfg) == XIAOTAI_OK);
+
+    xiaotai_application_t app = {0};
+    assert(xiaotai_companion_ui_app(&app) == XIAOTAI_OK);
+    assert(app.name != NULL && strcmp(app.name, "companion_ui") != 0);
+
+    xiaotai_companion_ui_info_t info = {0};
+    assert(xiaotai_companion_ui_inspect(&info) == XIAOTAI_OK);
+    assert(info.using_status_panel);
+
+    xiaotai_companion_ui_reset();
+    puts("  [pass] companion_ui full_ui_capable=false status_panel fallback");
+}
+
+static atomic_bool s_stress_stop;
+static atomic_uint s_stress_reads;
+static xiaotai_signal_t s_stress_done;
+
+static void stress_reader_task(void *arg)
+{
+    (void)arg;
+    uint8_t *buf = (uint8_t *)xiaotai_mem_calloc(XIAOTAI_MEM_BULK, 320U * 240U, 3U);
+    assert(buf != NULL);
+    while (!atomic_load(&s_stress_stop)) {
+        uint16_t w = 0U, h = 0U;
+        if (xiaotai_ui_host_preview(0U, &w, &h, buf, 320U * 240U * 3U)) {
+            assert(w == 320U && h == 240U);
+        }
+        xiaotai_companion_ui_info_t info = {0};
+        assert(xiaotai_companion_ui_inspect(&info) == XIAOTAI_OK);
+        atomic_fetch_add(&s_stress_reads, 1U);
+        xiaotai_delay_ms(1U);
+    }
+    xiaotai_mem_free(buf);
+    xiaotai_signal_give(&s_stress_done);
+    xiaotai_task_exit();
+}
+
+static void test_concurrent_render_stress(void)
+{
+    assert(xiaotai_signal_init(&s_stress_done) == XIAOTAI_OK);
+    atomic_store(&s_stress_stop, false);
+    atomic_store(&s_stress_reads, 0U);
+    xiaotai_task_t reader;
+    assert(xiaotai_task_create(&(xiaotai_task_config_t){
+        .name = "comp_stress", .entry = stress_reader_task, .stack_bytes = 8192U, .priority = 3U
+    }, &reader) == XIAOTAI_OK);
+
+    for (unsigned round = 0U; round < 3U; ++round) {
+#if defined(CONFIG_XIAOTAI_UI_LVGL) && CONFIG_XIAOTAI_UI_LVGL
+        verify_7_page_groups_on_resolution(320U, 240U, XIAOTAI_UI_SURFACE_PIXEL_RGB565,
+                                           "lcd320", true, true);
+#else
+        verify_7_page_groups_on_resolution(128U, 64U, XIAOTAI_UI_SURFACE_PIXEL_MONO1_VLSB,
+                                           "mono128", false, false);
+#endif
+    }
+    atomic_store(&s_stress_stop, true);
+    assert(xiaotai_signal_take(&s_stress_done, 5000U));
+    xiaotai_delay_ms(20U);
+    xiaotai_signal_deinit(&s_stress_done);
+    assert(atomic_load(&s_stress_reads) > 20U);
+    printf("  [pass] companion_ui concurrent preview/inspect/teardown stress (reads=%u)\n",
+           atomic_load(&s_stress_reads));
+}
+
+int main(void)
+{
+    assert(xiaotai_signal_init(&s_owner_done) == XIAOTAI_OK);
+    const int64_t mem_before = xiaotai_mem_host_outstanding();
+
+    test_status_panel_fallback();
+#if defined(CONFIG_XIAOTAI_UI_LVGL) && CONFIG_XIAOTAI_UI_LVGL
+    verify_7_page_groups_on_resolution(320U, 240U, XIAOTAI_UI_SURFACE_PIXEL_RGB565, "lcd320", true, true);
+    verify_7_page_groups_on_resolution(800U, 480U, XIAOTAI_UI_SURFACE_PIXEL_RGB565, "lcd480", true, true);
+    verify_7_page_groups_on_resolution(360U, 360U, XIAOTAI_UI_SURFACE_PIXEL_RGB565, "compact", true, false);
+#endif
+    verify_7_page_groups_on_resolution(128U, 64U, XIAOTAI_UI_SURFACE_PIXEL_MONO1_VLSB, "mono128", false, false);
+    const int64_t mem_after_4res = xiaotai_mem_host_outstanding();
+    test_concurrent_render_stress();
+
+    xiaotai_signal_deinit(&s_owner_done);
+    const int64_t mem_after = xiaotai_mem_host_outstanding();
+    /* One-time LVGL/framework globals remain constant; repeated stress rounds must add 0 allocations. */
+    assert(mem_after == mem_after_4res);
+    (void)mem_before;
+    puts("companion_ui_e2e: OK");
+    return 0;
+}

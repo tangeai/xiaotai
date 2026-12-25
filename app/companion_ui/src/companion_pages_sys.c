@@ -1,0 +1,404 @@
+// SPDX-License-Identifier: MIT
+/* Page groups 6 (Settings with both Reprovision & Factory Reset) and
+ * 7 (Network & Diagnostics on-demand revision-gated subviews) plus confirmation
+ * overlays for Layer-1 stateless app/companion_ui. Pure C11, zero raw heap. */
+#include "companion_ui_internal.h"
+
+#include <stdio.h>
+#include <string.h>
+
+static int32_t auto_sleep_to_choice(uint16_t s)
+{
+    if (s == 0U) return 0;
+    if (s <= 60U) return 1;
+    if (s <= 300U) return 2;
+    if (s <= 600U) return 3;
+    return 4;
+}
+
+void companion_project_settings(companion_ui_state_t *st)
+{
+    companion_ensure_settings_cache(st);
+    const xiaotai_ui_settings_view_t *sv = &st->settings_cache;
+
+    static const char *const k_sleep_opts[] = {"常亮", "1分钟", "5分钟", "10分钟", "30分钟"};
+    static const char *const k_tone_opts[] = {"关闭", "女声", "男声"};
+    static xiaotai_view_field_t fields[XIAOTAI_VIEW_FIELDS_MAX];
+    static xiaotai_view_action_t actions[3];
+    memset(fields, 0, sizeof fields);
+    memset(actions, 0, sizeof actions);
+
+    size_t nf = 0U;
+    fields[nf++] = (xiaotai_view_field_t){
+        .kind = (uint8_t)XIAOTAI_FIELD_STEPPER,
+        .label = "音量",
+        .intent = COMP_INTENT_SETTING_VOLUME,
+        .value = (int32_t)sv->volume_percent,
+        .min = 0, .max = 100, .step = 10,
+        .text = "%",
+    };
+    fields[nf++] = (xiaotai_view_field_t){
+        .kind = (uint8_t)XIAOTAI_FIELD_SWITCH,
+        .label = "扬声器",
+        .intent = COMP_INTENT_SETTING_SPEAKER,
+        .value = sv->speaker_enabled ? 1 : 0,
+    };
+    fields[nf++] = (xiaotai_view_field_t){
+        .kind = (uint8_t)XIAOTAI_FIELD_SWITCH,
+        .label = "麦克风",
+        .intent = COMP_INTENT_SETTING_MIC,
+        .value = sv->mic_enabled ? 1 : 0,
+    };
+    fields[nf++] = (xiaotai_view_field_t){
+        .kind = (uint8_t)XIAOTAI_FIELD_STEPPER,
+        .label = "麦克风灵敏度",
+        .intent = COMP_INTENT_SETTING_MIC_SENS,
+        .value = (int32_t)(sv->mic_sensitivity ? sv->mic_sensitivity : 3U),
+        .min = 1, .max = 5, .step = 1,
+    };
+    fields[nf++] = (xiaotai_view_field_t){
+        .kind = (uint8_t)XIAOTAI_FIELD_SWITCH,
+        .label = "语音引导",
+        .intent = COMP_INTENT_SETTING_VOICE_GUIDE,
+        .value = sv->voice_guide ? 1 : 0,
+    };
+    fields[nf++] = (xiaotai_view_field_t){
+        .kind = (uint8_t)XIAOTAI_FIELD_SWITCH,
+        .label = "语音唤醒",
+        .intent = COMP_INTENT_SETTING_VOICE_WAKE,
+        .value = sv->voice_wake ? 1 : 0,
+    };
+    fields[nf++] = (xiaotai_view_field_t){
+        .kind = (uint8_t)XIAOTAI_FIELD_STEPPER,
+        .label = "屏幕亮度",
+        .intent = COMP_INTENT_SETTING_BRIGHTNESS,
+        .value = (int32_t)(sv->brightness_percent ? sv->brightness_percent : 80U),
+        .min = 10, .max = 100, .step = 10,
+        .text = "%",
+    };
+    fields[nf++] = (xiaotai_view_field_t){
+        .kind = (uint8_t)XIAOTAI_FIELD_CHOICE,
+        .label = "自动息屏",
+        .intent = COMP_INTENT_SETTING_AUTO_SLEEP,
+        .value = auto_sleep_to_choice(sv->auto_sleep_s),
+        .options = k_sleep_opts,
+        .option_count = sizeof(k_sleep_opts) / sizeof(k_sleep_opts[0]),
+    };
+    fields[nf++] = (xiaotai_view_field_t){
+        .kind = (uint8_t)XIAOTAI_FIELD_CHOICE,
+        .label = "提示音",
+        .intent = COMP_INTENT_SETTING_ACK_TONE,
+        .value = (sv->ack_tone <= XIAOTAI_UI_ACK_TONE_MALE) ? (int32_t)sv->ack_tone : 0,
+        .options = k_tone_opts,
+        .option_count = sizeof(k_tone_opts) / sizeof(k_tone_opts[0]),
+    };
+    fields[nf++] = (xiaotai_view_field_t){
+        .kind = (uint8_t)XIAOTAI_FIELD_SWITCH,
+        .label = "AI视觉",
+        .intent = COMP_INTENT_SETTING_AI_VISION,
+        .value = sv->ai_vision ? 1 : 0,
+    };
+
+    /* Product rule: BOTH "重新配网" (REPROVISION) and "重置设备" (FACTORY_RESET)
+     * MUST coexist on Settings page at the same time. */
+    actions[0] = (xiaotai_view_action_t){
+        .label = "重新配网",
+        .icon = XIAOTAI_ICON_WIFI,
+        .intent = COMP_INTENT_SYS_REPROVISION_ASK,
+        .style = (uint8_t)XIAOTAI_STYLE_DESTRUCTIVE,
+    };
+    actions[1] = (xiaotai_view_action_t){
+        .label = "重置设备",
+        .icon = XIAOTAI_ICON_REFRESH,
+        .intent = COMP_INTENT_SYS_RESET_ASK,
+        .style = (uint8_t)XIAOTAI_STYLE_DESTRUCTIVE,
+    };
+    actions[2] = (xiaotai_view_action_t){
+        .label = "返回",
+        .icon = XIAOTAI_ICON_BACK,
+        .intent = COMP_INTENT_NAV_BACK,
+        .role = (uint8_t)XIAOTAI_ROLE_BACK,
+    };
+
+    xiaotai_view_t view = {
+        .kind = XIAOTAI_VIEW_FORM,
+        .id = "settings",
+        .title = "系统设置",
+        .status = sv->saving_pending ? "保存中" : "已同步",
+        .fields = fields,
+        .field_count = nf,
+        .actions = actions,
+        .action_count = 3U,
+        .layer = (uint8_t)XIAOTAI_LAYER_PAGE,
+        .display = st->cfg.display,
+    };
+    companion_show_view(st, &view, XIAOTAI_COMPANION_GROUP_SETTINGS);
+}
+
+void companion_project_network(companion_ui_state_t *st)
+{
+    companion_ensure_network_cache(st);
+    const xiaotai_ui_network_view_t *nv = &st->network_cache;
+
+    static xiaotai_view_item_t items[7];
+    static xiaotai_view_action_t actions[2];
+    static char sig_buf[48];
+    memset(items, 0, sizeof items);
+    memset(actions, 0, sizeof actions);
+
+    if (nv->connected) {
+        if (nv->rssi_dbm != 0) {
+            snprintf(sig_buf, sizeof sig_buf, "%d dBm (信道 %u)", (int)nv->rssi_dbm, (unsigned)nv->channel);
+        } else {
+            snprintf(sig_buf, sizeof sig_buf, "%u 格",
+                     (unsigned)(nv->signal_bars <= 3U ? nv->signal_bars : 0U));
+        }
+    } else {
+        companion_copy(sig_buf, sizeof sig_buf, "未连接");
+    }
+
+    items[0] = (xiaotai_view_item_t){
+        .label = "Wi-Fi名称",
+        .detail = nv->ssid[0] ? nv->ssid : "未连接",
+        .icon = XIAOTAI_ICON_WIFI,
+    };
+    items[1] = (xiaotai_view_item_t){
+        .label = "信号强度",
+        .detail = sig_buf,
+    };
+    items[2] = (xiaotai_view_item_t){
+        .label = "IP地址",
+        .detail = (nv->has_ipv4 && nv->ipv4[0]) ? nv->ipv4 : "无",
+    };
+    items[3] = (xiaotai_view_item_t){
+        .label = "MAC地址",
+        .detail = nv->mac[0] ? nv->mac : "-",
+    };
+    items[4] = (xiaotai_view_item_t){
+        .label = "云端连接",
+        .detail = nv->cloud_connected ? "已在线" : "离线",
+    };
+    items[5] = (xiaotai_view_item_t){
+        .label = "服务地址",
+        .detail = nv->service_host[0] ? nv->service_host : "-",
+    };
+    items[6] = (xiaotai_view_item_t){
+        .label = "时间同步",
+        .detail = nv->time_synced ? "已同步" : "未同步",
+    };
+
+    actions[0] = (xiaotai_view_action_t){
+        .label = "重新配网",
+        .icon = XIAOTAI_ICON_WIFI,
+        .intent = COMP_INTENT_SYS_REPROVISION_ASK,
+        .style = (uint8_t)XIAOTAI_STYLE_DESTRUCTIVE,
+    };
+    actions[1] = (xiaotai_view_action_t){
+        .label = "返回",
+        .icon = XIAOTAI_ICON_BACK,
+        .intent = COMP_INTENT_NAV_BACK,
+        .role = (uint8_t)XIAOTAI_ROLE_BACK,
+    };
+
+    xiaotai_view_t view = {
+        .kind = XIAOTAI_VIEW_NOTICE,
+        .id = "network",
+        .title = "网络信息",
+        .status = nv->connected ? "已连接" : "未连接",
+        .text = nv->cloud_connected ? "设备网络与云端通信正常。" : "当前未连接到云端服务。",
+        .items = items,
+        .item_count = 7U,
+        .actions = actions,
+        .action_count = 2U,
+        .layer = (uint8_t)XIAOTAI_LAYER_PAGE,
+        .display = st->cfg.display,
+    };
+    companion_show_view(st, &view, XIAOTAI_COMPANION_GROUP_NET_DIAG);
+}
+
+void companion_project_diag(companion_ui_state_t *st)
+{
+    companion_ensure_diag_cache(st);
+    const xiaotai_ui_diag_view_t *dv = &st->diag_cache;
+
+    static xiaotai_view_item_t items[8];
+    static xiaotai_view_action_t actions[1];
+    static char uptime_buf[32];
+    static char int_mem_buf[64];
+    static char ext_mem_buf[32];
+    static char net_cnt_buf[64];
+    static char hw_buf[64];
+    memset(items, 0, sizeof items);
+    memset(actions, 0, sizeof actions);
+
+    snprintf(uptime_buf, sizeof uptime_buf, "%lu 秒", (unsigned long)dv->uptime_s);
+    snprintf(int_mem_buf, sizeof int_mem_buf, "%lu KB (最低 %lu KB)",
+             (unsigned long)(dv->internal_free_bytes / 1024U),
+             (unsigned long)(dv->internal_min_free_bytes / 1024U));
+    if (dv->has_external_mem) {
+        snprintf(ext_mem_buf, sizeof ext_mem_buf, "%lu KB",
+                 (unsigned long)(dv->bulk_free_bytes / 1024U));
+    } else {
+        companion_copy(ext_mem_buf, sizeof ext_mem_buf, "无外部扩展内存");
+    }
+    snprintf(net_cnt_buf, sizeof net_cnt_buf, "在线%lu/离线%lu/心跳%lu",
+             (unsigned long)dv->online_count,
+             (unsigned long)dv->offline_count,
+             (unsigned long)dv->heartbeat_count);
+    snprintf(hw_buf, sizeof hw_buf, "绑定:%s 音频:%s 镜头:%s",
+             dv->bound ? "是" : "否",
+             dv->audio_ready ? "就绪" : "无",
+             dv->camera_ready ? "就绪" : "无");
+
+    items[0] = (xiaotai_view_item_t){
+        .label = "固件版本",
+        .detail = dv->firmware_version[0] ? dv->firmware_version : "3.0.0",
+        .icon = XIAOTAI_ICON_INFO,
+    };
+    items[1] = (xiaotai_view_item_t){
+        .label = "设备编号",
+        .detail = dv->device_id[0] ? dv->device_id : "-",
+    };
+    items[2] = (xiaotai_view_item_t){
+        .label = "运行时长",
+        .detail = uptime_buf,
+    };
+    items[3] = (xiaotai_view_item_t){
+        .label = "内部空闲",
+        .detail = int_mem_buf,
+    };
+    items[4] = (xiaotai_view_item_t){
+        .label = "扩展内存",
+        .detail = ext_mem_buf,
+    };
+    items[5] = (xiaotai_view_item_t){
+        .label = "连接统计",
+        .detail = net_cnt_buf,
+    };
+    items[6] = (xiaotai_view_item_t){
+        .label = "硬件状态",
+        .detail = hw_buf,
+    };
+    items[7] = (xiaotai_view_item_t){
+        .label = "AI角色",
+        .detail = dv->ai_role[0] ? dv->ai_role : "默认助手",
+    };
+
+    actions[0] = (xiaotai_view_action_t){
+        .label = "返回",
+        .icon = XIAOTAI_ICON_BACK,
+        .intent = COMP_INTENT_NAV_BACK,
+        .role = (uint8_t)XIAOTAI_ROLE_BACK,
+    };
+
+    xiaotai_view_t view = {
+        .kind = XIAOTAI_VIEW_NOTICE,
+        .id = "diag",
+        .title = "运行诊断",
+        .status = dv->bound ? "已绑定" : "未绑定",
+        .text = "只读运行诊断信息，按版本按需刷新。",
+        .items = items,
+        .item_count = 8U,
+        .actions = actions,
+        .action_count = 1U,
+        .layer = (uint8_t)XIAOTAI_LAYER_PAGE,
+        .display = st->cfg.display,
+    };
+    companion_show_view(st, &view, XIAOTAI_COMPANION_GROUP_NET_DIAG);
+}
+
+void companion_project_confirm_overlay(companion_ui_state_t *st)
+{
+    static xiaotai_view_action_t actions[2];
+    memset(actions, 0, sizeof actions);
+
+    xiaotai_view_t view = {0};
+    view.layer = (uint8_t)XIAOTAI_LAYER_OVERLAY;
+    view.display = st->cfg.display;
+
+    switch (st->overlay) {
+    case COMP_OVERLAY_ROOM_LEAVE:
+        view.kind = XIAOTAI_VIEW_NOTICE;
+        view.id = "confirm.room_leave";
+        view.title = "退出房间";
+        view.text = "退出后将解除当前房间分配，确认退出？";
+        actions[0] = (xiaotai_view_action_t){
+            .label = "确认退出",
+            .intent = COMP_INTENT_ROOM_LEAVE_CONFIRM,
+            .role = (uint8_t)XIAOTAI_ROLE_PRIMARY,
+            .style = (uint8_t)XIAOTAI_STYLE_DESTRUCTIVE,
+        };
+        actions[1] = (xiaotai_view_action_t){
+            .label = "取消",
+            .intent = COMP_INTENT_OVERLAY_DISMISS,
+            .role = (uint8_t)XIAOTAI_ROLE_BACK,
+        };
+        view.actions = actions;
+        view.action_count = 2U;
+        companion_show_overlay(st, &view);
+        return;
+
+    case COMP_OVERLAY_REPROVISION:
+        view.kind = XIAOTAI_VIEW_NOTICE;
+        view.id = "confirm.reprovision";
+        view.title = "重新配网";
+        view.text = "将清除当前Wi-Fi并进入配网模式，保留设备绑定。";
+        actions[0] = (xiaotai_view_action_t){
+            .label = "确认配网",
+            .intent = COMP_INTENT_SYS_REPROVISION_GO,
+            .role = (uint8_t)XIAOTAI_ROLE_PRIMARY,
+            .style = (uint8_t)XIAOTAI_STYLE_DESTRUCTIVE,
+        };
+        actions[1] = (xiaotai_view_action_t){
+            .label = "取消",
+            .intent = COMP_INTENT_OVERLAY_DISMISS,
+            .role = (uint8_t)XIAOTAI_ROLE_BACK,
+        };
+        view.actions = actions;
+        view.action_count = 2U;
+        companion_show_overlay(st, &view);
+        return;
+
+    case COMP_OVERLAY_FACTORY_RESET:
+        view.kind = XIAOTAI_VIEW_NOTICE;
+        view.id = "confirm.factory_reset";
+        view.title = "重置设备";
+        view.text = "将清除Wi-Fi与设备绑定身份并重启设备，确认继续？";
+        actions[0] = (xiaotai_view_action_t){
+            .label = "确认重置",
+            .intent = COMP_INTENT_SYS_RESET_GO,
+            .role = (uint8_t)XIAOTAI_ROLE_PRIMARY,
+            .style = (uint8_t)XIAOTAI_STYLE_DESTRUCTIVE,
+        };
+        actions[1] = (xiaotai_view_action_t){
+            .label = "取消",
+            .intent = COMP_INTENT_OVERLAY_DISMISS,
+            .role = (uint8_t)XIAOTAI_ROLE_BACK,
+        };
+        view.actions = actions;
+        view.action_count = 2U;
+        companion_show_overlay(st, &view);
+        return;
+
+    case COMP_OVERLAY_WECHAT_GUIDE:
+        view.kind = XIAOTAI_VIEW_CODE;
+        view.id = "guide.wechat";
+        view.title = "微信通话授权";
+        view.subtitle = "微信扫码打开小程序授权联系人";
+        view.text = st->wechat_qr[0] ? st->wechat_qr : COMPANION_WECHAT_QR_DEFAULT;
+        view.flags = XIAOTAI_VIEW_QR;
+        actions[0] = (xiaotai_view_action_t){
+            .label = "关闭",
+            .intent = COMP_INTENT_OVERLAY_DISMISS,
+            .role = (uint8_t)XIAOTAI_ROLE_BACK,
+        };
+        view.actions = actions;
+        view.action_count = 1U;
+        companion_show_overlay(st, &view);
+        return;
+
+    default:
+        companion_dismiss_overlay(st);
+        return;
+    }
+}

@@ -1,0 +1,196 @@
+// SPDX-License-Identifier: MIT
+#pragma once
+/* Private internal header shared exclusively among app/companion_ui sources.
+ * Strictly Layer-1: consumes only ui_contract.h, view.h, framework.h, ui.h,
+ * key_gesture.h, live_assembly.h, and standard C11 headers. */
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#include "xiaotai/companion_ui.h"
+#include "xiaotai/framework.h"
+#include "xiaotai/key_gesture.h"
+#include "xiaotai/live_assembly.h"
+#include "xiaotai/port/err.h"
+#include "xiaotai/ui.h"
+#include "xiaotai/ui_contract.h"
+#include "xiaotai/view.h"
+
+#define COMPANION_TAG "companion_ui"
+#define COMPANION_MAX_CONTACTS 24U
+#define COMPANION_MAX_RECENT 16U
+#define COMPANION_MAX_ROOM_MEMBERS 32U
+#define COMPANION_ROOM_PAGE_SIZE 3U
+#define COMPANION_BIND_URL_DEFAULT "https://xiaotai.chat"
+#define COMPANION_WECHAT_QR_DEFAULT "https://xiaotai.chat/wechat-bind"
+
+/* Intent namespace owned by companion_ui. */
+#define COMP_INTENT_AI_START            "companion.ai.start"
+#define COMP_INTENT_AI_SUBMIT           "companion.ai.submit"
+#define COMP_INTENT_AI_STOP             "companion.ai.stop"
+#define COMP_INTENT_NAV_HOME            "companion.nav.home"
+#define COMP_INTENT_NAV_MENU            "companion.nav.menu"
+#define COMP_INTENT_NAV_CONTACTS        "companion.nav.contacts"
+#define COMP_INTENT_NAV_RECENT          "companion.nav.recent"
+#define COMP_INTENT_NAV_ROOM_MENU       "companion.nav.room_menu"
+#define COMP_INTENT_NAV_ROOM_INVITE     "companion.nav.room_invite"
+#define COMP_INTENT_NAV_SETTINGS        "companion.nav.settings"
+#define COMP_INTENT_NAV_NETWORK         "companion.nav.network"
+#define COMP_INTENT_NAV_DIAG            "companion.nav.diag"
+#define COMP_INTENT_NAV_BACK            "companion.nav.back"
+#define COMP_INTENT_CALL_WECHAT         "companion.call.wechat"
+#define COMP_INTENT_CALL_DEVICE         "companion.call.device"
+#define COMP_INTENT_CALL_REDIAL         "companion.call.redial"
+#define COMP_INTENT_CALL_MODE_TOGGLE    "companion.call.mode_toggle"
+#define COMP_INTENT_CALL_WECHAT_GUIDE   "companion.call.wx_guide"
+#define COMP_INTENT_CALL_ANSWER         "companion.call.answer"
+#define COMP_INTENT_CALL_REJECT         "companion.call.reject"
+#define COMP_INTENT_CALL_HANGUP         "companion.call.hangup"
+#define COMP_INTENT_CALL_MIC_TOGGLE     "companion.call.mic_toggle"
+#define COMP_INTENT_CALL_CAM_TOGGLE     "companion.call.cam_toggle"
+#define COMP_INTENT_CALL_ROTATE         "companion.call.rotate"
+#define COMP_INTENT_CONTACTS_REFRESH    "companion.contacts.refresh"
+#define COMP_INTENT_ROOM_CREATE_OPEN    "companion.room.create_open"
+#define COMP_INTENT_ROOM_CREATE_PROT    "companion.room.create_prot"
+#define COMP_INTENT_ROOM_JOIN_ASSIGNED  "companion.room.join_assigned"
+#define COMP_INTENT_ROOM_INVITE_CODE    "companion.room.invite_code"
+#define COMP_INTENT_ROOM_INVITE_PASS    "companion.room.invite_pass"
+#define COMP_INTENT_ROOM_INVITE_SUBMIT  "companion.room.invite_submit"
+#define COMP_INTENT_ROOM_PTT            "companion.room.ptt"
+#define COMP_INTENT_ROOM_PAGE_NEXT      "companion.room.page_next"
+#define COMP_INTENT_ROOM_DISCONNECT     "companion.room.disconnect"
+#define COMP_INTENT_ROOM_LEAVE_ASK      "companion.room.leave_ask"
+#define COMP_INTENT_ROOM_LEAVE_CONFIRM  "companion.room.leave_confirm"
+#define COMP_INTENT_VIEW_START          "companion.view.start"
+#define COMP_INTENT_VIEW_TB_STOP        "companion.view.tb_stop"
+#define COMP_INTENT_VIEW_CLOSE          "companion.view.close"
+#define COMP_INTENT_BIND_REPLAY         "companion.bind.replay"
+#define COMP_INTENT_BIND_CONFIRM        "companion.bind.confirm"
+#define COMP_INTENT_BIND_RETRY          "companion.bind.retry"
+#define COMP_INTENT_BIND_CANCEL         "companion.bind.cancel"
+#define COMP_INTENT_BIND_QR_TOGGLE      "companion.bind.qr_toggle"
+#define COMP_INTENT_SETTING_VOLUME      "companion.set.volume"
+#define COMP_INTENT_SETTING_SPEAKER     "companion.set.speaker"
+#define COMP_INTENT_SETTING_MIC         "companion.set.mic"
+#define COMP_INTENT_SETTING_MIC_SENS    "companion.set.mic_sens"
+#define COMP_INTENT_SETTING_VOICE_GUIDE "companion.set.voice_guide"
+#define COMP_INTENT_SETTING_VOICE_WAKE  "companion.set.voice_wake"
+#define COMP_INTENT_SETTING_BRIGHTNESS  "companion.set.brightness"
+#define COMP_INTENT_SETTING_AUTO_SLEEP  "companion.set.auto_sleep"
+#define COMP_INTENT_SETTING_ACK_TONE    "companion.set.ack_tone"
+#define COMP_INTENT_SETTING_AI_VISION   "companion.set.ai_vision"
+#define COMP_INTENT_SYS_REPROVISION_ASK "companion.sys.reprov_ask"
+#define COMP_INTENT_SYS_REPROVISION_GO  "companion.sys.reprov_go"
+#define COMP_INTENT_SYS_RESET_ASK       "companion.sys.reset_ask"
+#define COMP_INTENT_SYS_RESET_GO        "companion.sys.reset_go"
+#define COMP_INTENT_OVERLAY_DISMISS     "companion.overlay.dismiss"
+
+typedef enum {
+    COMP_OVERLAY_NONE = 0,
+    COMP_OVERLAY_ROOM_LEAVE,
+    COMP_OVERLAY_REPROVISION,
+    COMP_OVERLAY_FACTORY_RESET,
+    COMP_OVERLAY_WECHAT_GUIDE
+} companion_overlay_kind_t;
+
+typedef struct {
+    xiaotai_companion_ui_config_t cfg;
+    char bind_url[96];
+    char wechat_qr[96];
+    bool configured;
+    bool started;
+    bool using_status_panel;
+
+    /* Owner-only transient UI navigation state (never authoritative business state). */
+    xiaotai_companion_ui_page_t user_page;
+    companion_overlay_kind_t overlay;
+    bool dial_video_mode;
+    bool bind_show_qr;
+    uint16_t room_page_offset;
+    uint64_t room_page_gen;
+    char invite_code[XIAOTAI_UI_ROOM_CODE_DIGITS + 1U];
+    char invite_password[XIAOTAI_UI_ROOM_PASSWORD_DIGITS + 1U];
+
+    /* Latest snapshot + revision-gated on-demand subview caches (owner-only). */
+    xiaotai_ui_snapshot_t snap;
+    bool has_snap;
+
+    xiaotai_ui_settings_view_t settings_cache;
+    uint64_t settings_rev;
+    uint32_t settings_fetches;
+
+    xiaotai_ui_network_view_t network_cache;
+    uint64_t network_rev;
+    uint32_t network_fetches;
+
+    xiaotai_ui_diag_view_t diag_cache;
+    uint64_t diag_rev;
+    uint32_t diag_fetches;
+
+    xiaotai_ui_wechat_contact_t wechat_cache[COMPANION_MAX_CONTACTS];
+    uint16_t wechat_cache_count;
+    uint64_t wechat_contacts_rev;
+    uint32_t wechat_contacts_fetches;
+
+    xiaotai_ui_contact_t device_cache[COMPANION_MAX_CONTACTS];
+    uint16_t device_cache_count;
+    uint64_t device_book_gen;
+
+    xiaotai_ui_recent_call_t recent_cache[COMPANION_MAX_RECENT];
+    uint16_t recent_cache_count;
+    uint64_t recent_calls_rev;
+    uint32_t recent_calls_fetches;
+
+    xiaotai_ui_room_member_t member_cache[COMPANION_MAX_ROOM_MEMBERS];
+    uint16_t member_cache_count;
+    uint64_t member_cache_rev;
+
+    /* Shared 3.0 three-channel physical key gesture state (owner-only). */
+    xiaotai_key_gesture_state_t key_state;
+
+    /* Last projected identifiers & telemetry (mirrored under leaf lock). */
+    uint8_t active_page;
+    uint8_t active_group;
+    char page_id[32];
+    char overlay_id[32];
+    uint32_t projections;
+} companion_ui_state_t;
+
+companion_ui_state_t *companion_ui_state(void);
+
+/* Helpers in companion_ui.c */
+void companion_wipe(void *ptr, size_t len);
+void companion_copy(char *dst, size_t cap, const char *src);
+const char *companion_emotion_name(uint8_t index);
+xiaotai_err_t companion_post_action(uint8_t action, uint64_t generation, uint16_t value, uint8_t muted,
+                                    const xiaotai_ui_room_invite_t *invite);
+void companion_ensure_settings_cache(companion_ui_state_t *st);
+void companion_ensure_network_cache(companion_ui_state_t *st);
+void companion_ensure_diag_cache(companion_ui_state_t *st);
+void companion_ensure_contacts_cache(companion_ui_state_t *st);
+void companion_ensure_recent_cache(companion_ui_state_t *st);
+void companion_ensure_members_cache(companion_ui_state_t *st);
+void companion_show_view(companion_ui_state_t *st, const xiaotai_view_t *view,
+                         xiaotai_companion_ui_group_t group);
+void companion_show_overlay(companion_ui_state_t *st, const xiaotai_view_t *view);
+void companion_dismiss_overlay(companion_ui_state_t *st);
+
+/* Page-group projectors (zero heap, owner-serialized static staging). */
+void companion_project_provisioning(companion_ui_state_t *st);
+void companion_project_binding(companion_ui_state_t *st);
+void companion_project_home(companion_ui_state_t *st);
+void companion_project_menu(companion_ui_state_t *st);
+void companion_project_ai_talk(companion_ui_state_t *st);
+
+void companion_project_contacts(companion_ui_state_t *st);
+void companion_project_recent_calls(companion_ui_state_t *st);
+void companion_project_call(companion_ui_state_t *st, bool as_overlay);
+void companion_project_room_menu(companion_ui_state_t *st);
+void companion_project_room_invite(companion_ui_state_t *st);
+void companion_project_room_active(companion_ui_state_t *st);
+void companion_project_live_view(companion_ui_state_t *st);
+
+void companion_project_settings(companion_ui_state_t *st);
+void companion_project_network(companion_ui_state_t *st);
+void companion_project_diag(companion_ui_state_t *st);
+void companion_project_confirm_overlay(companion_ui_state_t *st);

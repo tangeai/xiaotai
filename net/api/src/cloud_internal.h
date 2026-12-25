@@ -47,6 +47,16 @@ typedef struct {
     int64_t until;
     char openid[65];
 } PendingCancel;
+enum { CLOUD_WECHAT_CACHE_CAP = 64 };
+typedef struct {
+    xiaotai_cloud_service_voip_contact contact;
+    bool video_capable;
+} WechatCacheEntry;
+typedef struct {
+    bool known;
+    uint32_t remaining_ms;
+    int64_t expires_at_unix_s;
+} CloudBindExpiry;
 typedef struct {
     /* Pure-data payload in XIAOTAI_MEM_BULK (no kernel sync primitives). */
     PendingCancel ambiguous[4];
@@ -58,6 +68,8 @@ typedef struct {
     char device_secret[257], rtc_client_id[65];
     xiaotai_api_ai_t access;
     xiaotai_cloud_service_link joined;
+    WechatCacheEntry wechat_cache[CLOUD_WECHAT_CACHE_CAP];
+    uint16_t wechat_cache_count;
 } SessionData;
 struct xiaotai_cloud_service_session {
     /* Control header in XIAOTAI_MEM_INTERNAL: keeps kernel sync primitives
@@ -77,6 +89,7 @@ struct xiaotai_cloud_service_session {
     atomic_bool receiving;
     struct CloudRtc *rtc;
     uint64_t login_generation, room_generation;
+    uint64_t contacts_generation, wechat_cache_gen;
     struct Renewal *renewal;
     xiaotai_presence_t *online;
     int64_t next_online, next_room;
@@ -116,7 +129,7 @@ static inline const char *service(Session *s, const char *name)
 xiaotai_err_t cloud_enter(Session *s, enum admission mode);
 xiaotai_err_t cloud_leave(Session *s, enum admission mode, xiaotai_err_t result);
 xiaotai_err_t cloud_auth(Session *s, const Identity *id, const char *fingerprint, uint32_t ms,
-                         xiaotai_api_binding_t *report);
+                         xiaotai_api_binding_t *report, CloudBindExpiry *expiry_out);
 xiaotai_err_t cloud_release_binding(Session *s);
 
 static inline void invalidate_access(Session *s)

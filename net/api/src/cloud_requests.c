@@ -90,6 +90,15 @@ static xiaotai_err_t decimal_field(const char *p, size_t digits)
         return e;
     return strspn(p, "0123456789") == digits ? 0 : XIAOTAI_ERR_INVALID_ARG;
 }
+static xiaotai_err_t optional_decimal_field(const char *p, size_t digits)
+{
+    xiaotai_err_t e = field(p, digits + 1, false);
+    if (e)
+        return e;
+    if (!*p)
+        return XIAOTAI_OK;
+    return strspn(p, "0123456789") == digits ? XIAOTAI_OK : XIAOTAI_ERR_INVALID_ARG;
+}
 static xiaotai_err_t payload(const Input *a, Request *r, size_t *len)
 {
     xiaotai_json_writer_t w;
@@ -102,7 +111,7 @@ static xiaotai_err_t payload(const Input *a, Request *r, size_t *len)
         xiaotai_json_put_string(&w, "room_code", a->code);
     }
     if (a->op == JOIN || a->op == CREATE) {
-        if ((e = decimal_field(a->password, 4)))
+        if ((e = optional_decimal_field(a->password, 4)))
             return e;
         xiaotai_json_put_string(&w, "password", a->password);
     }
@@ -619,19 +628,61 @@ xiaotai_err_t xiaotai_cloud_service_contacts(Session *s, Contact *items, size_t 
         e = XIAOTAI_ERR_INVALID_RESPONSE;
     if (!e) {
         xiaotai_json_token_t *tokens = xiaotai_mem_alloc(XIAOTAI_MEM_BULK, count * sizeof *tokens);
-        if (!tokens)
+        WechatCacheEntry *wx_staged = xiaotai_mem_calloc(XIAOTAI_MEM_BULK, CLOUD_WECHAT_CACHE_CAP, sizeof *wx_staged);
+        if (!tokens || !wx_staged)
             e = XIAOTAI_ERR_NO_MEM;
         else {
             xiaotai_json_doc_t doc;
+            uint16_t wx_count = 0;
             if (xiaotai_json_parse(body, n, tokens, count, &count, &doc))
                 e = XIAOTAI_ERR_INVALID_RESPONSE;
             else
-                e = read_contacts(&doc, items, cap, stats);
-            xiaotai_mem_free(tokens);
+                e = read_contacts_full(&doc, items, cap, stats, wx_staged, CLOUD_WECHAT_CACHE_CAP, &wx_count);
+            if (!e) {
+                erase(s->data->wechat_cache, sizeof s->data->wechat_cache);
+                if (wx_count)
+                    memcpy(s->data->wechat_cache, wx_staged, (size_t)wx_count * sizeof *wx_staged);
+                s->data->wechat_cache_count = wx_count;
+                ++s->contacts_generation;
+                if (!s->contacts_generation)
+                    s->contacts_generation = 1;
+                s->wechat_cache_gen = s->contacts_generation;
+            }
         }
+        if (wx_staged) {
+            erase(wx_staged, CLOUD_WECHAT_CACHE_CAP * sizeof *wx_staged);
+            xiaotai_mem_free(wx_staged);
+        }
+        if (tokens)
+            xiaotai_mem_free(tokens);
     }
     erase(body, book.used);
     xiaotai_mem_free(body);
+    return cloud_leave(s, BUSINESS, e);
+}
+
+xiaotai_err_t xiaotai_cloud_service_wechat_contact_get(Session *s, uint16_t index,
+                                                       xiaotai_cloud_service_wechat_entry *out)
+{
+    if (out)
+        *out = (xiaotai_cloud_service_wechat_entry){0};
+    if (!s || !out)
+        return XIAOTAI_ERR_INVALID_ARG;
+    xiaotai_err_t e = cloud_enter(s, BUSINESS);
+    if (e)
+        return e;
+    if (!s->wechat_cache_gen)
+        e = XIAOTAI_ERR_INVALID_STATE;
+    else if (index >= s->data->wechat_cache_count)
+        e = XIAOTAI_ERR_NOT_FOUND;
+    else {
+        const WechatCacheEntry *entry = &s->data->wechat_cache[index];
+        out->ref = (xiaotai_cloud_service_wechat_ref){
+            {s->wechat_cache_gen, ((uint64_t)s->serial << 32) | (uint64_t)(index + 1U)}};
+        memcpy(out->name, entry->contact.name, sizeof out->name);
+        out->name[sizeof out->name - 1U] = '\0';
+        out->video_capable = entry->video_capable;
+    }
     return cloud_leave(s, BUSINESS, e);
 }
 
@@ -789,11 +840,10 @@ static xiaotai_err_t wx_notice(Session *s, const xiaotai_json_doc_t *doc, int ob
 static xiaotai_err_t emit_wx(Session *s, const WxEvent *event);
 
 
-xiaotai_err_t xiaotai_cloud_service_voip_call(Session *s, const xiaotai_cloud_service_voip_contact *c, uint8_t dir,
-                                              uint64_t attempt)
+static xiaotai_err_t voip_call_entered(Session *s, const xiaotai_cloud_service_voip_contact *c, uint8_t dir,
+                                       uint64_t attempt)
 {
     static const char path[] = "/v1/voip/device/call";
-    if (!c || !attempt || dir > CLOUD(VOIP_SENDRECV)) return voip_result(path, NULL, XIAOTAI_ERR_INVALID_ARG);
     const char *fields[] = {c->wx_app_id, c->wx_user_openid, c->wx_model_id, c->name};
     const char *keys[] = {"wx_app_id", "wx_user_openid", "wx_model_id"};
     for (unsigned i = 0; i < 4; i++) {
@@ -801,13 +851,11 @@ xiaotai_err_t xiaotai_cloud_service_voip_call(Session *s, const xiaotai_cloud_se
         if (err) return voip_result(path, NULL, err);
         if (!utf8(fields[i])) return voip_result(path, NULL, XIAOTAI_ERR_INVALID_ARG);
     }
-    xiaotai_err_t e = cloud_enter(s, BUSINESS);
-    if (e) return voip_result(path, NULL, e);
     if (!s->online_ready || attempt == s->data->signals.last_attempt)
-        return cloud_leave(s, BUSINESS, voip_result(path, NULL, XIAOTAI_ERR_INVALID_STATE));
-    if (!service(s, "voip")) return cloud_leave(s, BUSINESS, voip_result(path, NULL, XIAOTAI_ERR_NOT_FOUND));
+        return voip_result(path, NULL, XIAOTAI_ERR_INVALID_STATE);
+    if (!service(s, "voip")) return voip_result(path, NULL, XIAOTAI_ERR_NOT_FOUND);
     Request *r = xiaotai_mem_calloc(XIAOTAI_MEM_BULK, 1, sizeof *r);
-    if (!r) return cloud_leave(s, BUSINESS, voip_result(path, NULL, XIAOTAI_ERR_NO_MEM));
+    if (!r) return voip_result(path, NULL, XIAOTAI_ERR_NO_MEM);
     xiaotai_json_writer_t w;
     xiaotai_json_writer_init(&w, r->json, sizeof r->json);
     xiaotai_json_object_begin(&w, NULL);
@@ -824,7 +872,7 @@ xiaotai_err_t xiaotai_cloud_service_voip_call(Session *s, const xiaotai_cloud_se
     xiaotai_json_put_int(&w, "wx_listener_camera_status", listener_camera_status);
     xiaotai_json_object_end(&w);
     size_t len, n, count;
-    e = xiaotai_json_writer_end(&w, &len);
+    xiaotai_err_t e = xiaotai_json_writer_end(&w, &len);
     xiaotai_api_t api = {.transport = xiaotai_api_http_transport,
                          .body = r->body,
                          .capacity = sizeof r->body,
@@ -880,6 +928,42 @@ xiaotai_err_t xiaotai_cloud_service_voip_call(Session *s, const xiaotai_cloud_se
     voip_result(path, r, e);
     erase(r, sizeof *r);
     xiaotai_mem_free(r);
+    return e;
+}
+
+xiaotai_err_t xiaotai_cloud_service_voip_call(Session *s, const xiaotai_cloud_service_voip_contact *c, uint8_t dir,
+                                              uint64_t attempt)
+{
+    static const char path[] = "/v1/voip/device/call";
+    if (!c || !attempt || dir > CLOUD(VOIP_SENDRECV)) return voip_result(path, NULL, XIAOTAI_ERR_INVALID_ARG);
+    const char *fields[] = {c->wx_app_id, c->wx_user_openid, c->wx_model_id, c->name};
+    for (unsigned i = 0; i < 4; i++) {
+        xiaotai_err_t err = field(fields[i], 65, i == 1);
+        if (err) return voip_result(path, NULL, err);
+        if (!utf8(fields[i])) return voip_result(path, NULL, XIAOTAI_ERR_INVALID_ARG);
+    }
+    xiaotai_err_t e = cloud_enter(s, BUSINESS);
+    if (e) return voip_result(path, NULL, e);
+    return cloud_leave(s, BUSINESS, voip_call_entered(s, c, dir, attempt));
+}
+
+xiaotai_err_t xiaotai_cloud_service_voip_call_by_ref(Session *s, xiaotai_cloud_service_wechat_ref ref, uint8_t dir,
+                                                     uint64_t attempt)
+{
+    static const char path[] = "/v1/voip/device/call";
+    if (!s || !attempt || dir > CLOUD(VOIP_SENDRECV) || (ref.opaque[0] == 0U && ref.opaque[1] == 0U))
+        return voip_result(path, NULL, XIAOTAI_ERR_INVALID_ARG);
+    xiaotai_err_t e = cloud_enter(s, BUSINESS);
+    if (e) return voip_result(path, NULL, e);
+    const uint32_t ref_serial = (uint32_t)(ref.opaque[1] >> 32);
+    const uint32_t slot1 = (uint32_t)(ref.opaque[1] & UINT32_MAX);
+    if (!s->online_ready || !s->wechat_cache_gen || ref.opaque[0] != s->wechat_cache_gen ||
+        ref_serial != s->serial || slot1 == 0U || (slot1 - 1U) >= s->data->wechat_cache_count) {
+        return cloud_leave(s, BUSINESS, voip_result(path, NULL, XIAOTAI_ERR_INVALID_STATE));
+    }
+    xiaotai_cloud_service_voip_contact contact = s->data->wechat_cache[slot1 - 1U].contact;
+    e = voip_call_entered(s, &contact, dir, attempt);
+    erase(&contact, sizeof contact);
     return cloud_leave(s, BUSINESS, e);
 }
 

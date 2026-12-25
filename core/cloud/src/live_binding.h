@@ -27,6 +27,9 @@ extern "C" {
 #endif
 
 typedef void (*xiaotai_live_binding_state_fn)(const xiaotai_ui_binding_t *binding, void *ctx);
+typedef void (*xiaotai_live_binding_expiry_fn)(const xiaotai_cloud_service_expiry *expiry,
+                                               uint8_t bind_reason, void *ctx);
+typedef void (*xiaotai_live_binding_replay_fn)(const char *code, void *ctx);
 
 typedef struct {
     xiaotai_cloud_service_session *session;
@@ -41,6 +44,8 @@ typedef struct {
     xiaotai_live_binding_state_fn on_state;
     void *on_state_ctx;
     bool require_local_confirm;
+    xiaotai_live_binding_expiry_fn on_expiry;
+    xiaotai_live_binding_replay_fn on_replay_code;
 } xiaotai_live_binding_env_t;
 
 /* Production environment builder wiring the real cloud_service.h operations. */
@@ -88,10 +93,11 @@ xiaotai_err_t xiaotai_live_binding_configure(const xiaotai_live_binding_env_t *e
 void xiaotai_live_binding_reset(void);
 void xiaotai_live_binding_reset_timeout(uint32_t wait_ms);
 xiaotai_err_t xiaotai_live_binding_wait_workers_idle(uint32_t timeout_ms);
-xiaotai_err_t xiaotai_live_binding_action(xiaotai_ui_action_t action, uint64_t generation, bool from_external);
+xiaotai_err_t xiaotai_live_binding_action(uint8_t action, uint64_t generation, bool from_external);
 xiaotai_err_t xiaotai_live_binding_close_bound(void);
 bool xiaotai_live_binding_close_pending(void);
 xiaotai_err_t xiaotai_live_binding_state(xiaotai_ui_binding_t *out);
+xiaotai_err_t xiaotai_live_binding_expiry(xiaotai_cloud_service_expiry *out);
 xiaotai_err_t xiaotai_live_binding_mark_unbound(void);
 xiaotai_err_t xiaotai_live_binding_recover_login(void);
 xiaotai_err_t xiaotai_live_binding_wait_idle(uint32_t timeout_ms);

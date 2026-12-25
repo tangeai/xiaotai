@@ -103,6 +103,8 @@ void live_sess_clear_room_private_locked(void)
     g_live.snap.room_down = 0U;
     g_live.snap.room_signal = 0U;
     g_live.snap.ptt = 0U;
+    g_live.snap.room_has_password = 0U;
+    g_live.snap.room_created_locally = 0U;
 }
 
 bool live_sess_room_id_closed_during_join_locked(uint64_t rtc_gen, const char *room_id)
@@ -314,10 +316,26 @@ static void activate_room(uint64_t rtc_gen)
     if (err) live_sess_fail_room_owner(rtc_gen, "presence", err);
 }
 
-static void room_join_with_lease_owner(uint64_t gen, const char *join_code, const char *join_password,
-                                       bool allow_create)
+static uint8_t map_room_error(xiaotai_err_t err, const char *stage)
 {
-    const bool explicit_join = join_code != NULL && join_code[0] != '\0';
+    if (err == XIAOTAI_OK) return XIAOTAI_UI_ROOM_ERR_NONE;
+    if (err == XIAOTAI_ERR_NOT_FOUND) return XIAOTAI_UI_ROOM_ERR_NOT_FOUND;
+    if (err == XIAOTAI_ERR_BUSY) return XIAOTAI_UI_ROOM_ERR_FULL;
+    if (err == XIAOTAI_ERR_NOT_ALLOWED) return XIAOTAI_UI_ROOM_ERR_WRONG_PASSWORD;
+    if (err == XIAOTAI_ERR_INVALID_ARG && stage && strcmp(stage, "join") == 0) {
+        return XIAOTAI_UI_ROOM_ERR_WRONG_PASSWORD;
+    }
+    if (stage && strcmp(stage, "closed") == 0) return XIAOTAI_UI_ROOM_ERR_CLOSED;
+    return XIAOTAI_UI_ROOM_ERR_NETWORK;
+}
+
+static void room_join_with_lease_owner(uint64_t gen, const char *join_code, const char *join_password,
+                                       live_room_start_mode_t mode)
+{
+    const bool explicit_join = mode == LIVE_ROOM_START_INVITE && join_code != NULL && join_code[0] != '\0';
+    const bool create_open = mode == LIVE_ROOM_START_CREATE_OPEN;
+    const bool create_protected = mode == LIVE_ROOM_START_CREATE_PROTECTED;
+    const bool allow_create = mode == LIVE_ROOM_START_ASSIGNED_OR_CREATE;
     live_lock_acquire();
     if (g_live.ai_io_stopping || live_sess_system_busy_locked() ||
         g_live.snap.room.state != XIAOTAI_UI_SESSION_IDLE ||
@@ -332,11 +350,14 @@ static void room_join_with_lease_owner(uint64_t gen, const char *join_code, cons
     xiaotai_cloud_service_session *cs = g_live.cloud_session;
     xiaotai_live_cloud_ops_t cops = g_live.cloud_ops;
     const bool has_cloud = g_live.has_cloud_ops && cs != NULL;
+    const bool need_create_op = create_open || create_protected;
     const bool cloud_ready = has_cloud && cops.room_assignment != NULL &&
                              cops.room_connect != NULL && cops.rtc_start != NULL &&
-                             (!explicit_join || cops.room_join != NULL);
+                             (!explicit_join || cops.room_join != NULL) &&
+                             (!need_create_op || cops.room_create != NULL);
     if (!cloud_ready) {
         ++g_live.snap.last_failures;
+        g_live.snap.room_error = XIAOTAI_UI_ROOM_ERR_NETWORK;
         live_publish_locked();
         live_lock_release();
         live_sess_room_log("assignment", XIAOTAI_ERR_INVALID_STATE);
@@ -350,6 +371,7 @@ static void room_join_with_lease_owner(uint64_t gen, const char *join_code, cons
     if (live_sess_flush_pending_room_drain() == XIAOTAI_ERR_BUSY) {
         live_lock_acquire();
         ++g_live.snap.last_failures;
+        g_live.snap.room_error = XIAOTAI_UI_ROOM_ERR_NETWORK;
         live_publish_locked();
         live_lock_release();
         live_sess_arm_drain_retry_owner();
@@ -360,14 +382,17 @@ static void room_join_with_lease_owner(uint64_t gen, const char *join_code, cons
 
     xiaotai_cloud_service_room room = {0};
     bool created_locally = false;
+    bool has_password = false;
     char local_pw[XIAOTAI_UI_ROOM_PASSWORD_DIGITS + 1U] = {0};
     xiaotai_err_t err = XIAOTAI_OK;
 
-    const char *stage = explicit_join ? "join" : "assignment";
+    const char *stage = explicit_join ? "join" : (need_create_op ? "create" : "assignment");
     if (explicit_join) {
-        /* Explicit code join (6+4 invite or voice join): NEVER fall back to
-         * room_create or fabricate an assignment on any failure or mismatch! */
-        err = cops.room_join(cs, join_code, join_password ? join_password : "");
+        /* Explicit code join (6+4 invite or open room with empty password):
+         * NEVER fall back to room_create or fabricate an assignment! */
+        const char *pw = join_password ? join_password : "";
+        has_password = pw[0] != '\0';
+        err = cops.room_join(cs, join_code, pw);
         live_sess_room_log(stage, err);
         if (err == XIAOTAI_OK) {
             stage = "assignment";
@@ -377,6 +402,31 @@ static void room_join_with_lease_owner(uint64_t gen, const char *join_code, cons
         if (err == XIAOTAI_OK && (!room.assigned || !room.id[0] || strcmp(room.code, join_code) != 0)) {
             err = XIAOTAI_ERR_INVALID_RESPONSE;
         }
+    } else if (create_open || create_protected) {
+        if (create_protected) {
+            if (join_password && join_password[0] != '\0') {
+                memcpy(local_pw, join_password, XIAOTAI_UI_ROOM_PASSWORD_DIGITS);
+                local_pw[XIAOTAI_UI_ROOM_PASSWORD_DIGITS] = '\0';
+            } else {
+                generate_room_password(gen, local_pw);
+            }
+            has_password = true;
+        } else {
+            local_pw[0] = '\0';
+            has_password = false;
+        }
+        stage = "create";
+        err = cops.room_create(cs, local_pw);
+        live_sess_room_log(stage, err);
+        if (err == XIAOTAI_OK) {
+            stage = "assignment";
+            err = cops.room_assignment(cs, &room);
+            live_sess_room_log(stage, err);
+        }
+        if (err == XIAOTAI_OK && (!room.assigned || !room.id[0] || !room.code[0])) {
+            err = XIAOTAI_ERR_INVALID_RESPONSE;
+        }
+        if (err == XIAOTAI_OK) created_locally = true;
     } else {
         stage = "assignment";
         err = cops.room_assignment(cs, &room);
@@ -400,6 +450,7 @@ static void room_join_with_lease_owner(uint64_t gen, const char *join_code, cons
                 err = XIAOTAI_ERR_INVALID_STATE;
             } else {
                 generate_room_password(gen, local_pw);
+                has_password = true;
                 stage = "create";
                 err = cops.room_create(cs, local_pw);
                 live_sess_room_log(stage, err);
@@ -422,6 +473,7 @@ static void room_join_with_lease_owner(uint64_t gen, const char *join_code, cons
         live_sess_room_log(stage, err);
         live_lock_acquire();
         ++g_live.snap.last_failures;
+        g_live.snap.room_error = map_room_error(err, stage);
         live_publish_locked();
         live_lock_release();
         xiaotai_live_wipe(local_pw, sizeof local_pw);
@@ -445,16 +497,20 @@ static void room_join_with_lease_owner(uint64_t gen, const char *join_code, cons
     g_live.fg_rtc_gen = rtc_gen;
     g_live.fg_rtc_started = false;
     g_live.mic_request = 1;
+    g_live.room_preserve_assignment = false;
     g_live.snap.room.generation = gen;
     g_live.snap.room.state = XIAOTAI_UI_SESSION_CONNECTING;
     g_live.snap.room.elapsed_s = 0U;
+    g_live.snap.room_error = XIAOTAI_UI_ROOM_ERR_NONE;
+    g_live.snap.room_has_password = has_password ? 1U : 0U;
+    g_live.snap.room_created_locally = created_locally ? 1U : 0U;
     g_live.active_room = room;
     g_live.room_online = g_live.online_gen;
     g_live.assignment_version = room.version;
     memcpy(g_live.room_session_id, session_id, sizeof g_live.room_session_id);
     live_copy_utf8(g_live.snap.room_code, sizeof g_live.snap.room_code, room.code);
     g_live.room_created_locally = created_locally;
-    if (created_locally) {
+    if (created_locally && has_password) {
         memcpy(g_live.room_local_password, local_pw, sizeof g_live.room_local_password);
     } else {
         xiaotai_live_wipe(g_live.room_local_password, sizeof g_live.room_local_password);
@@ -494,14 +550,17 @@ static void room_join_with_lease_owner(uint64_t gen, const char *join_code, cons
     }
 }
 
-void live_sess_continue_room_with_lease_owner(uint64_t gen, const xiaotai_ui_room_invite_t *invite, bool allow_create)
+void live_sess_continue_room_with_lease_owner(uint64_t gen, const xiaotai_ui_room_invite_t *invite,
+                                              live_room_start_mode_t mode)
 {
-    room_join_with_lease_owner(gen, invite ? invite->code : NULL, invite ? invite->password : NULL, allow_create);
+    room_join_with_lease_owner(gen, invite ? invite->code : NULL, invite ? invite->password : NULL, mode);
 }
 
-void live_sess_start_room_owner(const xiaotai_ui_room_invite_t *invite, bool allow_create)
+void live_sess_start_room_owner(const xiaotai_ui_room_invite_t *invite, live_room_start_mode_t mode)
 {
-    const bool explicit_join = invite != NULL && invite->code[0] != '\0';
+    const bool explicit_join = mode == LIVE_ROOM_START_INVITE && invite != NULL && invite->code[0] != '\0';
+    const bool need_create_op = mode == LIVE_ROOM_START_CREATE_OPEN || mode == LIVE_ROOM_START_CREATE_PROTECTED;
+    const bool has_invite = invite != NULL && (explicit_join || (mode == LIVE_ROOM_START_CREATE_PROTECTED && invite->password[0] != '\0'));
     live_lock_acquire();
     if (g_live.ai_io_stopping || live_sess_system_busy_locked() ||
         g_live.snap.room.state != XIAOTAI_UI_SESSION_IDLE ||
@@ -515,9 +574,11 @@ void live_sess_start_room_owner(const xiaotai_ui_room_invite_t *invite, bool all
     const bool has_cloud = g_live.has_cloud_ops && cs != NULL;
     const bool cloud_ready = has_cloud && g_live.cloud_ops.room_assignment != NULL &&
                              g_live.cloud_ops.room_connect != NULL && g_live.cloud_ops.rtc_start != NULL &&
-                             (!explicit_join || g_live.cloud_ops.room_join != NULL);
+                             (!explicit_join || g_live.cloud_ops.room_join != NULL) &&
+                             (!need_create_op || g_live.cloud_ops.room_create != NULL);
     if (!cloud_ready) {
         ++g_live.snap.last_failures;
+        g_live.snap.room_error = XIAOTAI_UI_ROOM_ERR_NETWORK;
         live_publish_locked();
         live_lock_release();
         live_sess_room_log("assignment", XIAOTAI_ERR_INVALID_STATE);
@@ -529,6 +590,7 @@ void live_sess_start_room_owner(const xiaotai_ui_room_invite_t *invite, bool all
     if (live_sess_flush_pending_room_drain() == XIAOTAI_ERR_BUSY) {
         live_lock_acquire();
         ++g_live.snap.last_failures;
+        g_live.snap.room_error = XIAOTAI_UI_ROOM_ERR_NETWORK;
         live_publish_locked();
         live_lock_release();
         live_sess_arm_drain_retry_owner();
@@ -554,7 +616,7 @@ void live_sess_start_room_owner(const xiaotai_ui_room_invite_t *invite, bool all
         g_live.fg_lease = (live_lease_t){.key = key, .mask = mask, .active = true, .granted = true};
         g_live.fg_lease_draining_rtc_gen = 0U;
         live_lock_release();
-        room_join_with_lease_owner(gen, invite ? invite->code : NULL, invite ? invite->password : NULL, allow_create);
+        room_join_with_lease_owner(gen, invite ? invite->code : NULL, invite ? invite->password : NULL, mode);
         return;
     }
 
@@ -563,10 +625,11 @@ void live_sess_start_room_owner(const xiaotai_ui_room_invite_t *invite, bool all
         .kind = LIVE_PENDING_FG_ROOM,
         .lease = {.key = key, .mask = mask, .active = true, .granted = false},
         .biz_gen = gen,
-        .room_has_invite = explicit_join,
-        .room_allow_create = allow_create,
+        .room_has_invite = has_invite,
+        .room_allow_create = (mode == LIVE_ROOM_START_ASSIGNED_OR_CREATE),
+        .room_mode = mode,
     };
-    if (explicit_join) g_live.pending_fg.room_invite = *invite;
+    if (has_invite) g_live.pending_fg.room_invite = *invite;
     live_publish_locked();
     live_lock_release();
 }
@@ -682,7 +745,7 @@ void live_sess_room_ptt_action_owner(uint64_t generation, bool talk)
     }
 }
 
-void live_sess_room_leave_action_owner(uint64_t generation)
+static void room_exit_action_owner(uint64_t generation, bool preserve_assignment)
 {
     live_lock_acquire();
     if (g_live.leaving || g_live.snap.room.state == XIAOTAI_UI_SESSION_IDLE ||
@@ -691,6 +754,7 @@ void live_sess_room_leave_action_owner(uint64_t generation)
         live_diag_count_stale();
         return;
     }
+    g_live.room_preserve_assignment = preserve_assignment;
     if (g_live.snap.room.state == XIAOTAI_UI_SESSION_CONNECTING) {
         live_lock_release();
         (void)live_sess_teardown_fg_activity_owner();
@@ -716,6 +780,16 @@ void live_sess_room_leave_action_owner(uint64_t generation)
     g_live.room_timer_id = tid;
     live_lock_release();
     if (live_sess_enqueue_ai_io(&op)) room_left(ctx);
+}
+
+void live_sess_room_leave_action_owner(uint64_t generation)
+{
+    room_exit_action_owner(generation, false);
+}
+
+void live_sess_room_disconnect_action_owner(uint64_t generation)
+{
+    room_exit_action_owner(generation, true);
 }
 
 bool live_sess_room_on_rtc_event_locked(const xiaotai_cloud_service_rtc_event *ev)

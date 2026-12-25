@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "xiaotai/json.h"
+#include "xiaotai/port/clock.h"
 #include "xiaotai/port/log.h"
 #include "xiaotai/port/mem.h"
 
@@ -95,6 +96,54 @@ static void resolve_peer_name_locked(const char *peer_id, char out[65])
     live_copy_utf8(out, 65U, peer_id);
 }
 
+static uint8_t compute_call_video_dir(bool up_video, uint8_t down_video)
+{
+    if (up_video && down_video != 0U) return XIAOTAI_UI_CALL_VIDEO_SENDRECV;
+    if (up_video) return XIAOTAI_UI_CALL_VIDEO_SENDONLY;
+    if (down_video != 0U) return XIAOTAI_UI_CALL_VIDEO_RECVONLY;
+    return XIAOTAI_UI_CALL_VIDEO_NONE;
+}
+
+static void record_recent_call_locked(xiaotai_ui_call_reason_t reason)
+{
+    xiaotai_ui_recent_call_t entry = {0};
+    entry.is_wechat = g_live.wechat ? 1U : 0U;
+    if (g_live.snap.call.incoming) {
+        entry.direction = g_live.call_talked ? (uint8_t)XIAOTAI_UI_CALL_DIR_INCOMING
+                                             : (uint8_t)XIAOTAI_UI_CALL_DIR_MISSED;
+    } else {
+        entry.direction = (uint8_t)XIAOTAI_UI_CALL_DIR_OUTGOING;
+    }
+    entry.video = g_live.snap.call.video;
+    entry.end_reason = (uint8_t)reason;
+    entry.contact_index_valid = g_live.call_contact_index_valid ? 1U : 0U;
+    entry.contact_index = g_live.call_contact_index_valid ? g_live.call_contact_index : 0U;
+    if (g_live.call_talked && g_live.call_talk_start_us > 0) {
+        const int64_t elapsed_us = xiaotai_time_us() - g_live.call_talk_start_us;
+        if (elapsed_us > 0) {
+            const uint64_t secs = (uint64_t)elapsed_us / 1000000ULL;
+            entry.duration_s = secs > UINT32_MAX ? UINT32_MAX : (uint32_t)secs;
+        }
+    }
+    if (xiaotai_clock_synced()) {
+        const int64_t unix_ms = xiaotai_clock_unix_ms();
+        if (unix_ms > 0) {
+            const uint64_t unix_s = (uint64_t)(unix_ms / 1000LL);
+            entry.timestamp_s = unix_s > UINT32_MAX ? UINT32_MAX : (uint32_t)unix_s;
+        }
+    }
+    live_copy_utf8(entry.peer, sizeof entry.peer, g_live.snap.call.peer);
+
+    const uint8_t prev_count = g_live.snap.recent_calls_count;
+    const size_t keep = prev_count < LIVE_MAX_RECENT_CALLS ? (size_t)prev_count : (size_t)(LIVE_MAX_RECENT_CALLS - 1U);
+    if (keep > 0U) {
+        memmove(&g_live.recent_calls[1], &g_live.recent_calls[0], keep * sizeof g_live.recent_calls[0]);
+    }
+    g_live.recent_calls[0] = entry;
+    g_live.snap.recent_calls_count = (uint8_t)(keep + 1U);
+    ++g_live.snap.recent_calls_revision;
+}
+
 void live_sess_finish_call_owner(uint64_t gen, xiaotai_ui_call_reason_t reason, bool teardown_resources)
 {
     bool active_match = false;
@@ -106,6 +155,7 @@ void live_sess_finish_call_owner(uint64_t gen, xiaotai_ui_call_reason_t reason, 
     live_lock_acquire();
     if (g_live.snap.call.generation == gen && g_live.snap.call.state != XIAOTAI_UI_CALL_IDLE) {
         active_match = true;
+        record_recent_call_locked(reason);
         if (g_live.wechat) {
             const bool local = reason != XIAOTAI_UI_PEER_CANCEL && reason != XIAOTAI_UI_PEER_REJECT &&
                                reason != XIAOTAI_UI_PEER_HANGUP;
@@ -119,6 +169,10 @@ void live_sess_finish_call_owner(uint64_t gen, xiaotai_ui_call_reason_t reason, 
         g_live.wechat = g_live.confirmed = false;
         g_live.voip_ref = (xiaotai_cloud_service_voip_ref){0};
         g_live.call_down = 0;
+        g_live.call_orig_video_dir = XIAOTAI_UI_CALL_VIDEO_NONE;
+        g_live.call_talked = false;
+        g_live.call_contact_index_valid = false;
+        g_live.call_contact_index = 0U;
         ++g_sess.view_depth;
         rtc_gen = g_live.call_rtc_gen;
         g_live.call_rtc_gen = 0U;
@@ -126,6 +180,11 @@ void live_sess_finish_call_owner(uint64_t gen, xiaotai_ui_call_reason_t reason, 
         g_live.snap.call.state = XIAOTAI_UI_CALL_IDLE;
         g_live.snap.call.ringing = 0U;
         g_live.snap.call.end_reason = (uint8_t)reason;
+        g_live.snap.call_mic_muted = 0U;
+        g_live.snap.call_camera_off = 0U;
+        g_live.snap.call_video_rotation = 0U;
+        g_live.snap.call_video_dir = XIAOTAI_UI_CALL_VIDEO_NONE;
+        g_live.snap.call_is_wechat = 0U;
         g_live.call_has_access = false;
         g_live.handover_pending = false;
         g_live.handover_gen = 0U;
@@ -321,6 +380,7 @@ static void try_commit_talking_owner(uint64_t gen)
             live_sess_cancel_call_timers_locked();
             g_live.snap.call.state = XIAOTAI_UI_CALL_TALKING;
             g_live.snap.call.ringing = 0U;
+            g_live.call_talked = true;
             g_live.call_talk_start_us = xiaotai_time_us();
             live_publish_locked();
         }
@@ -911,6 +971,11 @@ void live_sess_start_answer_owner(uint64_t gen)
     g_live.call_down = down;
     g_live.call_video_mode = mode;
     g_live.snap.call.video = mode != XIAOTAI_VIDEO_OFF;
+    g_live.call_orig_video_dir = compute_call_video_dir(mode != XIAOTAI_VIDEO_OFF, down);
+    g_live.snap.call_video_dir = g_live.call_orig_video_dir;
+    g_live.snap.call_mic_muted = 0U;
+    g_live.snap.call_camera_off = 0U;
+    g_live.snap.call_video_rotation = 0U;
     g_live.snap.call.state = XIAOTAI_UI_CALL_ANSWERING;
     /* ringing stays set through incoming setup until TALKING or terminal exit. */
     g_live.snap.call.previous_released = 0U;
@@ -1207,8 +1272,17 @@ static void voip_owner(const xiaotai_cloud_service_voip_signal *sig)
         g_live.call_room[0] = g_live.call_peer_id[0] = 0;
         g_sess.incoming = invitation;
         g_live.voip_ref = sig->ref;
+        g_live.call_talked = false;
+        g_live.call_contact_index_valid = false;
+        g_live.call_contact_index = 0U;
         g_live.snap.call = (xiaotai_ui_call_t){.state = XIAOTAI_UI_CALL_RINGING, .incoming = 1,
                                                .generation = incoming, .ringing = 1, .video = sig->video};
+        g_live.snap.call_is_wechat = 1U;
+        g_live.snap.call_mic_muted = 0U;
+        g_live.snap.call_camera_off = 0U;
+        g_live.snap.call_video_rotation = 0U;
+        g_live.snap.call_video_dir = sig->video ? XIAOTAI_UI_CALL_VIDEO_SENDRECV : XIAOTAI_UI_CALL_VIDEO_NONE;
+        g_live.call_orig_video_dir = g_live.snap.call_video_dir;
         live_copy_utf8(g_live.snap.call.peer, sizeof g_live.snap.call.peer, sig->name);
         live_publish_locked();
         live_lock_release();
@@ -1246,6 +1320,8 @@ static void voip_owner(const xiaotai_cloud_service_voip_signal *sig)
             g_live.snap.call.video = 0;
             g_live.call_video_mode = XIAOTAI_VIDEO_OFF;
             g_live.call_down = 0;
+            g_live.call_orig_video_dir = XIAOTAI_UI_CALL_VIDEO_NONE;
+            g_live.snap.call_video_dir = XIAOTAI_UI_CALL_VIDEO_NONE;
         }
         g_live.voip_ref = sig->ref;
         g_live.peer_answered = true;
@@ -1301,6 +1377,10 @@ void live_sess_continue_dial_with_lease_owner(uint64_t gen, uint64_t book_gen, u
     bool video = action != XIAOTAI_UI_DIAL && action != XIAOTAI_UI_WECHAT_AUDIO_DIAL;
     char peer_id[65] = {0};
     char peer_name[65] = {0};
+    xiaotai_cloud_service_voip_contact contact = {0};
+    xiaotai_cloud_service_wechat_ref opaque_ref = {0};
+    bool use_opaque_ref = false;
+    bool use_legacy_contact = false;
     xiaotai_cloud_service_session *cs = NULL;
     xiaotai_live_cloud_ops_t cops = {0};
     bool has_cloud = false;
@@ -1315,23 +1395,47 @@ void live_sess_continue_dial_with_lease_owner(uint64_t gen, uint64_t book_gen, u
         live_sess_lease_release_owner(&g_live.call_lease);
         return;
     }
-    if (wechat && !g_live.has_wechat) {
-        g_live.guide = g_live.caps.screen_width ? XIAOTAI_UI_WECHAT_SHOW_MINI_PROGRAM
-                                                : XIAOTAI_UI_WECHAT_PROMPT_SCAN_DEVICE;
-        live_publish_locked();
-        live_lock_release();
-        live_sess_lease_release_owner(&g_live.call_lease);
-        return;
-    }
-    const xiaotai_cloud_service_voip_contact contact = g_live.first_wechat;
-    const uint64_t online = g_live.online_gen;
-    const bool use_caps = live_media_ops()->get_video_capabilities != NULL;
-    const xiaotai_media_video_capabilities_t caps = g_live.caps;
-    if (wechat) memcpy(peer_name, contact.name, sizeof peer_name);
-    else {
+    if (wechat) {
+        const bool any_wechat = g_live.snap.wechat_count > 0U || g_live.has_wechat || g_live.wechat_entry_count > 0U;
+        if (!any_wechat && index == 0U) {
+            g_live.guide = g_live.caps.screen_width ? XIAOTAI_UI_WECHAT_SHOW_MINI_PROGRAM
+                                                    : XIAOTAI_UI_WECHAT_PROMPT_SCAN_DEVICE;
+            live_publish_locked();
+            live_lock_release();
+            live_sess_lease_release_owner(&g_live.call_lease);
+            return;
+        }
+        if (index < g_live.wechat_entry_count) {
+            const live_wechat_entry_t *w = &g_live.wechats[index];
+            if (w->has_opaque_ref) {
+                opaque_ref = w->opaque_ref;
+                use_opaque_ref = true;
+            } else if (w->has_voip_route) {
+                contact = w->contact;
+                use_legacy_contact = true;
+            } else if (index == 0U && g_live.has_wechat) {
+                contact = g_live.first_wechat;
+                use_legacy_contact = true;
+            }
+            live_copy_utf8(peer_name, sizeof peer_name,
+                           w->display_name[0] ? w->display_name : w->contact.name);
+        } else if (index == 0U && g_live.has_wechat) {
+            contact = g_live.first_wechat;
+            use_legacy_contact = true;
+            live_copy_utf8(peer_name, sizeof peer_name, contact.name);
+        } else {
+            live_lock_release();
+            live_sess_lease_release_owner(&g_live.call_lease);
+            live_sess_publish_dial_failure(gen);
+            return;
+        }
+    } else {
         memcpy(peer_id, g_live.devices[index].id, sizeof peer_id);
         memcpy(peer_name, g_live.devices[index].name, sizeof peer_name);
     }
+    const uint64_t online = g_live.online_gen;
+    const bool use_caps = live_media_ops()->get_video_capabilities != NULL;
+    const xiaotai_media_video_capabilities_t caps = g_live.caps;
     cs = g_live.cloud_session;
     cops = g_live.cloud_ops;
     has_cloud = g_live.has_cloud_ops && cs != NULL;
@@ -1354,15 +1458,24 @@ void live_sess_continue_dial_with_lease_owner(uint64_t gen, uint64_t book_gen, u
         const uint8_t dir = down ? XIAOTAI_CLOUD_SERVICE_VOIP_SENDRECV :
                             video ? XIAOTAI_CLOUD_SERVICE_VOIP_SENDONLY : XIAOTAI_CLOUD_SERVICE_VOIP_AUDIO;
         xiaotai_err_t err = XIAOTAI_ERR_NOT_SUPPORTED;
-        if (wechat) XIAOTAI_LOGI(LIVE_TAG, "wx dial gen=%llu %s", (unsigned long long)gen,
-                                 video ? "video" : "audio");
-        if (wechat && online && cops.voip_call && cops.voip_cancel) err = cops.voip_call(cs, &contact, dir, gen);
+        if (wechat) XIAOTAI_LOGI(LIVE_TAG, "wx dial gen=%llu idx=%u %s", (unsigned long long)gen,
+                                 (unsigned)index, video ? "video" : "audio");
+        if (wechat && online && cops.voip_cancel) {
+            if (use_opaque_ref && cops.voip_call_by_ref) {
+                err = cops.voip_call_by_ref(cs, opaque_ref, dir, gen);
+            } else if (use_legacy_contact && cops.voip_call) {
+                err = cops.voip_call(cs, &contact, dir, gen);
+            }
+        }
         if (!wechat && cops.call_request) err = cops.call_request(cs, peer_id, video, room, sizeof room);
+        xiaotai_live_wipe(&contact, sizeof contact);
         if (err) {
             live_sess_lease_release_owner(&g_live.call_lease);
             live_sess_publish_dial_failure(gen);
             return;
         }
+    } else {
+        xiaotai_live_wipe(&contact, sizeof contact);
     }
 
     live_lock_acquire();
@@ -1382,6 +1495,10 @@ void live_sess_continue_dial_with_lease_owner(uint64_t gen, uint64_t book_gen, u
     g_live.call_online = online;
     g_live.call_down = down;
     g_live.call_video_mode = mode;
+    g_live.call_orig_video_dir = compute_call_video_dir(video, down);
+    g_live.call_talked = false;
+    g_live.call_contact_index = index;
+    g_live.call_contact_index_valid = true;
     g_live.call_rtc_gen = rtc_gen;
     g_live.snap.call = (xiaotai_ui_call_t){
         .generation = gen,
@@ -1391,6 +1508,11 @@ void live_sess_continue_dial_with_lease_owner(uint64_t gen, uint64_t book_gen, u
         .video = video ? 1U : 0U,
         .previous_released = 1U,
     };
+    g_live.snap.call_is_wechat = wechat ? 1U : 0U;
+    g_live.snap.call_mic_muted = 0U;
+    g_live.snap.call_camera_off = 0U;
+    g_live.snap.call_video_rotation = 0U;
+    g_live.snap.call_video_dir = g_live.call_orig_video_dir;
     live_copy_utf8(g_live.snap.call.peer, sizeof g_live.snap.call.peer, peer_name[0] ? peer_name : peer_id);
     memcpy(g_live.call_peer_id, peer_id, sizeof g_live.call_peer_id);
     live_copy_utf8(g_live.call_room, sizeof g_live.call_room, room);
@@ -1434,12 +1556,20 @@ void live_sess_start_dial_owner(uint64_t book_gen, uint16_t index, uint8_t actio
         live_lock_release();
         return;
     }
-    if (wechat && !g_live.has_wechat) {
-        g_live.guide = g_live.caps.screen_width ? XIAOTAI_UI_WECHAT_SHOW_MINI_PROGRAM
-                                                : XIAOTAI_UI_WECHAT_PROMPT_SCAN_DEVICE;
-        live_publish_locked();
-        live_lock_release();
-        return;
+    if (wechat) {
+        const bool any_wechat = g_live.snap.wechat_count > 0U || g_live.has_wechat || g_live.wechat_entry_count > 0U;
+        if (!any_wechat && index == 0U) {
+            g_live.guide = g_live.caps.screen_width ? XIAOTAI_UI_WECHAT_SHOW_MINI_PROGRAM
+                                                    : XIAOTAI_UI_WECHAT_PROMPT_SCAN_DEVICE;
+            live_publish_locked();
+            live_lock_release();
+            return;
+        }
+        const bool valid_idx = (index < g_live.wechat_entry_count) || (index == 0U && g_live.has_wechat);
+        if (!valid_idx) {
+            live_lock_release();
+            return;
+        }
     }
     const bool call_lease_busy = g_live.call_lease.active;
     if (!cancel_busy && call_lease_busy) {
@@ -1554,6 +1684,81 @@ void live_sess_call_hangup_action_owner(uint64_t generation)
     live_sess_finish_call_owner(generation, XIAOTAI_UI_LOCAL_HANGUP, true);
 }
 
+void live_sess_call_mic_toggle_action_owner(uint64_t generation)
+{
+    bool match = false;
+    bool next_muted = false;
+    uint64_t rtc_gen = 0U;
+    const xiaotai_live_media_ops_t *mops = NULL;
+    live_lock_acquire();
+    if (g_live.snap.call.generation == generation &&
+        g_live.snap.call.state == XIAOTAI_UI_CALL_TALKING) {
+        match = true;
+        next_muted = g_live.snap.call_mic_muted == 0U;
+        rtc_gen = g_live.call_rtc_gen;
+        mops = live_media_ops();
+    }
+    live_lock_release();
+    if (!match) {
+        live_diag_count_stale();
+        return;
+    }
+    if (rtc_gen != 0U && mops && mops->set_capture) {
+        const xiaotai_media_status_t st = mops->set_capture(rtc_gen, !next_muted);
+        if (st != XIAOTAI_MEDIA_OK) {
+            XIAOTAI_LOGW(LIVE_TAG, "call mic toggle failed: gen=%llu st=%d",
+                         (unsigned long long)generation, (int)st);
+            return;
+        }
+    }
+    live_lock_acquire();
+    if (g_live.snap.call.generation == generation &&
+        g_live.snap.call.state == XIAOTAI_UI_CALL_TALKING) {
+        g_live.snap.call_mic_muted = next_muted ? 1U : 0U;
+        live_publish_locked();
+    }
+    live_lock_release();
+}
+
+void live_sess_call_camera_toggle_action_owner(uint64_t generation)
+{
+    live_lock_acquire();
+    if (g_live.snap.call.generation != generation ||
+        g_live.snap.call.state != XIAOTAI_UI_CALL_TALKING ||
+        g_live.snap.call.video == 0U) {
+        live_lock_release();
+        live_diag_count_stale();
+        return;
+    }
+    const bool next_off = g_live.snap.call_camera_off == 0U;
+    g_live.snap.call_camera_off = next_off ? 1U : 0U;
+    if (next_off) {
+        g_live.snap.call_video_dir =
+            (g_live.call_orig_video_dir == XIAOTAI_UI_CALL_VIDEO_SENDRECV)
+                ? XIAOTAI_UI_CALL_VIDEO_RECVONLY
+                : XIAOTAI_UI_CALL_VIDEO_NONE;
+    } else {
+        g_live.snap.call_video_dir = g_live.call_orig_video_dir;
+    }
+    live_publish_locked();
+    live_lock_release();
+}
+
+void live_sess_call_video_rotate_action_owner(uint64_t generation)
+{
+    live_lock_acquire();
+    if (g_live.snap.call.generation != generation ||
+        g_live.snap.call.state != XIAOTAI_UI_CALL_TALKING ||
+        (g_live.snap.call.video == 0U && g_live.call_down == 0U)) {
+        live_lock_release();
+        live_diag_count_stale();
+        return;
+    }
+    g_live.snap.call_video_rotation = (uint8_t)((g_live.snap.call_video_rotation + 1U) & 3U);
+    live_publish_locked();
+    live_lock_release();
+}
+
 static void live_session_on_call_signal_impl(const xiaotai_cloud_service_call_signal *sig)
 {
     live_sess_flush_pending_view_io_owner();
@@ -1626,6 +1831,9 @@ static void live_session_on_call_signal_impl(const xiaotai_cloud_service_call_si
         g_live.ring_timer_id = tid;
         g_live.ring_deadline_us = ring_deadline;
         g_live.call_rtc_gen = 0U;
+        g_live.call_talked = false;
+        g_live.call_contact_index_valid = false;
+        g_live.call_contact_index = 0U;
         g_live.snap.call = (xiaotai_ui_call_t){
             .generation = gen,
             .talking_s = 0U,
@@ -1640,6 +1848,12 @@ static void live_session_on_call_signal_impl(const xiaotai_cloud_service_call_si
             .cloud_connected = 0U,
             .media_ready = 0U,
         };
+        g_live.snap.call_is_wechat = 0U;
+        g_live.snap.call_mic_muted = 0U;
+        g_live.snap.call_camera_off = 0U;
+        g_live.snap.call_video_rotation = 0U;
+        g_live.snap.call_video_dir = sig->video ? XIAOTAI_UI_CALL_VIDEO_SENDRECV : XIAOTAI_UI_CALL_VIDEO_NONE;
+        g_live.call_orig_video_dir = g_live.snap.call_video_dir;
         live_copy_utf8(g_live.call_room, sizeof g_live.call_room, sig->room_id);
         live_copy_utf8(g_live.call_peer_id, sizeof g_live.call_peer_id, sig->caller_id);
         resolve_peer_name_locked(sig->caller_id, g_live.snap.call.peer);

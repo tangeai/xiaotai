@@ -38,7 +38,8 @@ xiaotai_err_t first_bind_start(first_bind_t *b, xiaotai_cloud_service_session *s
     xiaotai_cloud_service_report_fields report = {0};
     xiaotai_err_t err = fingerprint_copy(report.fingerprint, sizeof report.fingerprint, fingerprint);
     if (err) return err;
-    xiaotai_cloud_service_expiry expiry;
+    xiaotai_cloud_service_expiry expiry = {0};
+    b->expiry = expiry;
     err = b->service->report(session, &report, ms);
     /* BUSY can mean a reusable report or a different owner's live session.
      * Only a successful report or opening the cached grant transfers ownership. */
@@ -47,10 +48,17 @@ xiaotai_err_t first_bind_start(first_bind_t *b, xiaotai_cloud_service_session *s
     if (!err || cached) err = b->service->code(session, code, capacity, &expiry);
     if (!err) {
         err = b->service->open(session, ms, &b->reason);
-        if (!err) b->session = session;
-        else if (cached && err == XIAOTAI_ERR_INVALID_STATE) err = XIAOTAI_ERR_BUSY;
+        if (!err) {
+            b->session = session;
+            b->expiry = expiry;
+        } else if (cached && err == XIAOTAI_ERR_INVALID_STATE) {
+            err = XIAOTAI_ERR_BUSY;
+        }
     }
-    if (err) memset(code, 0, capacity);
+    if (err) {
+        memset(code, 0, capacity);
+        b->expiry = (xiaotai_cloud_service_expiry){0};
+    }
     b->phase = err ? FIRST_STOPPED : FIRST_WAITING;
     return err;
 }

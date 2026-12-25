@@ -427,6 +427,24 @@ static xiaotai_err_t sync_contacts(xiaotai_cloud_service_session *session)
                                : XIAOTAI_ERR_NO_MEM;
     if (cerr == XIAOTAI_OK) {
         cerr = xiaotai_live_set_book(items, stats.count, &stats);
+        if (cerr == XIAOTAI_OK) {
+            xiaotai_cloud_service_wechat_entry *wx =
+                (xiaotai_cloud_service_wechat_entry *)xiaotai_mem_calloc(
+                    XIAOTAI_MEM_BULK, LIVE_START_CONTACTS_CAP, sizeof(*wx));
+            if (wx) {
+                size_t wx_count = 0U;
+                while (wx_count < LIVE_START_CONTACTS_CAP) {
+                    const xiaotai_err_t werr =
+                        xiaotai_cloud_service_wechat_contact_get(session, (uint16_t)wx_count, &wx[wx_count]);
+                    if (werr != XIAOTAI_OK) break;
+                    ++wx_count;
+                }
+                if (wx_count > 0U || !stats.wechat) {
+                    (void)xiaotai_live_set_wechat_entries(wx, wx_count);
+                }
+                xiaotai_mem_free(wx);
+            }
+        }
     }
     if (items) xiaotai_mem_free(items);
 
@@ -1338,11 +1356,25 @@ static void on_presence_heartbeat_event(const xiaotai_event_t *event, void *ctx)
     if (active) wake_worker();
 }
 
-static xiaotai_err_t live_bind_action_bridge(xiaotai_ui_action_t action, uint64_t generation, bool from_external,
+static xiaotai_err_t live_bind_action_bridge(uint8_t action, uint64_t generation, bool from_external,
                                              void *ctx)
 {
     (void)ctx;
     return xiaotai_live_binding_action(action, generation, from_external);
+}
+
+static xiaotai_err_t live_contacts_refresh_bridge(void *ctx)
+{
+    (void)ctx;
+    coord_lock();
+    const bool active = s_online_active;
+    if (active) {
+        s_contacts_dirty = true;
+        s_contacts_next_retry_us = 0;
+    }
+    coord_unlock();
+    if (active) wake_worker();
+    return active ? XIAOTAI_OK : XIAOTAI_ERR_INVALID_STATE;
 }
 
 static xiaotai_err_t live_reprovision_bridge(void *ctx)
@@ -1574,6 +1606,12 @@ static xiaotai_err_t live_factory_reset_bridge(void *ctx)
     return XIAOTAI_OK;
 }
 
+static void live_bind_expiry_bridge(const xiaotai_cloud_service_expiry *expiry, uint8_t bind_reason, void *ctx)
+{
+    (void)ctx;
+    (void)xiaotai_live_set_binding_expiry(expiry, bind_reason);
+}
+
 static void live_bind_state_bridge(const xiaotai_ui_binding_t *binding, void *ctx)
 {
     (void)ctx;
@@ -1693,6 +1731,7 @@ static xiaotai_err_t live_module_init(void)
     const xiaotai_live_system_hooks_t system_hooks = {
         .reprovision = live_reprovision_bridge,
         .factory_reset = live_factory_reset_bridge,
+        .contacts_refresh = live_contacts_refresh_bridge,
         .ctx = NULL,
     };
     xiaotai_live_set_media(&media_ops);
@@ -1815,6 +1854,7 @@ xiaotai_err_t xiaotai_live_start_bind_fingerprint(const uint8_t mac[XIAOTAI_IDEN
         live_bind_state_bridge,
         NULL);
     env.require_local_confirm = require_local_confirm;
+    env.on_expiry = live_bind_expiry_bridge;
     return xiaotai_live_binding_configure(&env);
 }
 
