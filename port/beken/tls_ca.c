@@ -11,6 +11,10 @@
 #include "xiaotai/port/mem.h"
 #include "xiaotai/port/os.h"
 
+#if !defined(XIAOTAI_BK_DEFAULT_CA_PEM) && !defined(XIAOTAI_BK_DISABLE_DEFAULT_CA)
+#include "bk_default_ca_pem.h"
+#endif
+
 #include <stdatomic.h>
 #include <string.h>
 

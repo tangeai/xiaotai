@@ -9,6 +9,10 @@
 #include "xiaotai/port/mqtt.h"
 #include "xiaotai/port/pcm.h"
 
+#if !defined(XIAOTAI_BK_DEFAULT_CA_PEM) && !defined(XIAOTAI_BK_DISABLE_DEFAULT_CA)
+#include "bk_default_ca_pem.h"
+#endif
+
 #define BK_CAP_VER(f) \
     XIAOTAI_##f##_API_VERSION_MAJOR, XIAOTAI_##f##_API_VERSION_MINOR, XIAOTAI_##f##_API_VERSION_PATCH
 
