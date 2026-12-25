@@ -39,8 +39,10 @@ def verify(path, digest):
 def prepare(repo, scratch):
     # Ignore local edits, untracked SDK outputs and host newline conversion.
     archive = scratch / "sdk.tar"
+    git_env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    git_env.update(GIT_NO_REPLACE_OBJECTS="1", GIT_NO_LAZY_FETCH="1")
     subprocess.run(["git", "-C", repo, "-c", "core.autocrlf=false", "-c", "tar.umask=0002",
-                    "archive", "--format=tar", "-o", archive, PIN["commit"]], check=True)
+                    "archive", "--format=tar", "-o", archive, PIN["commit"]], env=git_env, check=True)
     verify(archive, PIN["archive_sha256"])
     files = {"Makefile", "build/Makefile.mk", "build/include_dir.mk"}
     files.update(f"{name}.c" for name in (*SDK_UNITS, "cpu/br28/sdk_used_list", "cpu/br28/sdk_ld"))
@@ -50,6 +52,7 @@ def prepare(repo, scratch):
             if member.name in files or member.name.endswith((".h", ".ld", ".inc")):
                 require(member.isfile(), f"Unexpected SDK member: {member.name}")
                 tar.extract(member, scratch, filter="data")
+    archive.unlink()
 
 
 def flags(path, name):
@@ -91,13 +94,15 @@ def link(sdk, tc, out):
     for source, target in (("sdk_ld.c", "sdk.ld"), ("sdk_used_list.c", "sdk.used")):
         subprocess.run([cc, *sdk_flags, "-D__LD__", "-E", "-P", "cpu/br28/" + source,
                         "-o", out / target], cwd=sdk, env=env, check=True)
-    require((out / "sdk.used").read_text().split() == ["sdfile_vfs_ops"], "Unexpected SDK roots")
+    require((out / "sdk.used").read_text(encoding="utf-8").split() == ["sdfile_vfs_ops"], "Unexpected SDK roots")
 
     objects = []
-    for base, units, opts in ((sdk, SDK_UNITS, sdk_flags), (ROOT / "port", PORT_UNITS, port_flags),
-                              (APP, ("main/main",), entry_flags)):
+    for group, base, units, opts in (("sdk", sdk, SDK_UNITS, sdk_flags),
+                                     ("port", ROOT / "port", PORT_UNITS, port_flags),
+                                     ("app", APP, ("main/main",), entry_flags)):
         for unit in units:
-            obj = sdk / (Path(unit).name + ".o")
+            obj = sdk / "objects" / group / (unit + ".o")
+            obj.parent.mkdir(parents=True, exist_ok=True)
             subprocess.run([cc, *opts, "-c", base / (unit + ".c"), "-o", obj],
                            cwd=sdk, env=env, check=True)
             objects.append(obj)
@@ -130,10 +135,15 @@ def inspect_elf(tools, out):
     for caller, targets in (("text_begin", ("main",)),
                             ("main", ("os_init", "sys_timer_init", "app_task_handler", "task_create", "os_start")),
                             ("app_task_handler", ("app_task_init",)), ("app_task_init", ("app_main",)),
-                            ("app_main", ("reap", "output_task", "byle_log_write"))):
+                            # LTO inlines time and log setup. First sample, then pass the
+                            # callback to the timer before creating either worker.
+                            ("app_main", ("sample_time", "sample_time", "usr_timer_add",
+                                          "reap", "output_task", "byle_log_write")),
+                            ("sample_time", ("xiaotai_time_us",))):
         _, label, rest = asm.partition("\n" + caller + ":\n")
         body = rest.split("\n\n", 1)[0]
-        require(label and caller in values and all(f"<{name} :" in body for name in targets),
+        refs = re.findall(r"<(\w+) :", body)
+        require(label and caller in values and tuple(n for n in refs if n in targets) == targets,
                 f"Unexpected startup path at {caller}")
     sizes = {k[7:-5]: v for k, v in values.items() if k.startswith("report_") and k.endswith("_size")}
     sizes["static_span"] = values["HEAP_BEGIN"] - values["RAM_LIMIT_L"]
@@ -153,7 +163,24 @@ def inspect_elf(tools, out):
                          for file in (elf, out / "boot.map", out / "sdk.ld", out / "sdk.used")}}
     result = json.dumps(report, indent=2) + "\n"
     (out / "budget.json").write_text(result, encoding="utf-8")
-    print(result)
+    return result
+
+
+def build(repo, tc, out):
+    # Publish one complete directory. A link with a bad entry can still leave an ELF.
+    require(not os.path.lexists(out), f"Output already exists: {out}")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=out.parent) as temp:
+        stage = Path(temp) / "artifacts"
+        stage.mkdir()
+        with tempfile.TemporaryDirectory(dir=temp) as scratch:
+            sdk = Path(scratch)
+            prepare(repo, sdk)
+            link(sdk, tc, stage)
+        result = inspect_elf(tc / "bin", stage)
+        require(not os.path.lexists(out), f"Output already exists: {out}")
+        stage.rename(out)
+    return result
 
 
 if __name__ == "__main__":
@@ -161,11 +188,6 @@ if __name__ == "__main__":
     parser.add_argument("--sdk", required=True, type=Path, help="local SDK Git repository")
     parser.add_argument("--out", required=True, type=Path, help="new output directory")
     args = parser.parse_args()
+    require(os.getenv("BYLE_PI32_DIR"), "Set BYLE_PI32_DIR to the installed pi32 directory")
     tc = Path(os.environ["BYLE_PI32_DIR"]).resolve(strict=True)
-    out = args.out.resolve()
-    out.mkdir(parents=True, exist_ok=False)
-    with tempfile.TemporaryDirectory(dir=out) as temp:
-        scratch = Path(temp)
-        prepare(args.sdk, scratch)
-        link(scratch, tc, out)
-    inspect_elf(tc / "bin", out)
+    print(build(args.sdk, tc, args.out.absolute()))

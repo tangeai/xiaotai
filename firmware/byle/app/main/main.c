@@ -2,6 +2,7 @@
 /* BR28 diagnostic boot. Keep the SDK's _start, main, initcalls and app_core loop. */
 #include "system/includes.h"
 #include "asm/spi.h"
+#include "byle_startup.h"
 #include "xiaotai/port/log.h"
 #include "xiaotai/port/mem.h"
 
@@ -47,6 +48,10 @@ int eSystemConfirmStopStatus(void)
 /* Keep the SDK hook visible in the final disassembly for boot verification. */
 __attribute__((noinline)) void app_main(void)
 {
+    if (!byle_time_init()) {
+        puts("BR28 boot: time sampler unavailable\n");
+        return;
+    }
     xiaotai_log_start();
     if (!byle_log_ready()) {
         puts("BR28 boot: log task unavailable\n");
