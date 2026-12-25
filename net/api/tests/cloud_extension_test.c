@@ -181,7 +181,7 @@ static void http(void *ctx, const xiaotai_http_host_request_t *q, xiaotai_http_h
 }
 
 static xiaotai_signal_t delivered, stopped, frame;
-static Event events[144 + 3 * 4 + 16 + 32], last; /* Additional video/subscription and Run-split sessions. */
+static Event events[144 + 3 * 4 + 16 + 32 + 5 * 4], last; /* Additional video/subscription and Run-split sessions. */
 static atomic_uint published;
 static unsigned consumed;
 static xiaotai_signal_t dialing, resume, tick;
@@ -627,12 +627,92 @@ static xiaotai_err_t command(void *self, xiaotai_rtc_conn_t c, uint32_t word, co
     assert(!n || (n == 2048 && data[2047] == 42));
     return XIAOTAI_OK;
 }
+typedef struct {
+    xiaotai_media_audio_pair_t pair;
+    xiaotai_frame_format_t up, down;
+    uint8_t wire_up, wire_down;
+    size_t up_size, down_size;
+} Profile;
+
+static const Profile profiles[] = {
+    {{XIAOTAI_AUDIO_UP_PCMA_8K, XIAOTAI_AUDIO_DOWN_PCMA_8K},
+     XIAOTAI_FRAME_PCMA, XIAOTAI_FRAME_PCMA, XIAOTAI_RTC_AUDIO_PCMA_8K, XIAOTAI_RTC_AUDIO_PCMA_8K, 160, 320},
+    {{XIAOTAI_AUDIO_UP_ALAW_16K, XIAOTAI_AUDIO_DOWN_OPUS_16K},
+     XIAOTAI_FRAME_ALAW_16K, XIAOTAI_FRAME_OPUS_16K, XIAOTAI_RTC_AUDIO_ALAW_16K, XIAOTAI_RTC_AUDIO_OPUS_16K, 320, 160},
+    {{XIAOTAI_AUDIO_UP_OPUS_16K, XIAOTAI_AUDIO_DOWN_OPUS_16K_PACKET},
+     XIAOTAI_FRAME_OPUS_16K, XIAOTAI_FRAME_OPUS_16K, XIAOTAI_RTC_AUDIO_OPUS_16K, XIAOTAI_RTC_AUDIO_OPUS_16K, 160, 400},
+    {{XIAOTAI_AUDIO_UP_OPUS_16K, XIAOTAI_AUDIO_DOWN_PCMA_8K},
+     XIAOTAI_FRAME_OPUS_16K, XIAOTAI_FRAME_PCMA, XIAOTAI_RTC_AUDIO_OPUS_16K, XIAOTAI_RTC_AUDIO_PCMA_8K, 7, 1},
+    {{XIAOTAI_AUDIO_UP_PCMA_8K, XIAOTAI_AUDIO_DOWN_OPUS_16K_PACKET},
+     XIAOTAI_FRAME_PCMA, XIAOTAI_FRAME_OPUS_16K, XIAOTAI_RTC_AUDIO_PCMA_8K, XIAOTAI_RTC_AUDIO_OPUS_16K, 160, 1},
+};
+static const Profile *profile;
+static atomic_uint profile_received;
+static atomic_bool hold_caps;
+static const xiaotai_rtc_caps_t *profile_caps(void *self)
+{
+    (void)self;
+    static const xiaotai_rtc_caps_t fixed = {.alaw_16k_up_opus_16k_down = true};
+    static const xiaotai_rtc_caps_t duplex = {.opus_16k_duplex = true};
+    if (!profile)
+        return NULL;
+    assert(pthread_equal(owner, pthread_self()));
+    if (atomic_exchange(&hold_caps, false)) {
+        xiaotai_signal_give(&dialing);
+        assert(xiaotai_signal_take(&resume, 3000));
+    }
+    if (profile == profiles)
+        return NULL;
+    return profile == profiles + 1 ? &fixed : &duplex;
+}
+
+static xiaotai_frame_result_t profile_down(uint64_t gen, const xiaotai_media_frame_t *f)
+{
+    assert(gen == 64U + (size_t)(profile - profiles));
+    assert(!f->key && f->timestamp_ms == 123 && f->format == profile->down);
+    assert(f->size == profile->down_size && f->data[0] == 42);
+    ++profile_received;
+    return XIAOTAI_FRAME_OK;
+}
+
+static void profile_send(const xiaotai_rtc_frame_t *f, const uint8_t *data, size_t n)
+{
+    assert(f->media == XIAOTAI_RTC_MEDIA_AUDIO && f->stream == 5 && !f->key);
+    assert(f->codec == profile->wire_up && f->timestamp_ms == 123);
+    assert(n == profile->up_size && data[0] == 42);
+    uint8_t payload[400] = {42};
+    xiaotai_rtc_frame_t packet = *f;
+    size_t bytes = profile->down_size;
+    packet.codec = profile->wire_down == XIAOTAI_RTC_AUDIO_OPUS_16K
+                       ? XIAOTAI_RTC_AUDIO_PCMA_8K : XIAOTAI_RTC_AUDIO_OPUS_16K;
+    up.on_frame(up.ctx, 7, &packet, payload, 160);
+    packet.codec = profile->wire_down;
+    packet.key = true;
+    up.on_frame(up.ctx, 7, &packet, payload, bytes);
+    packet.key = false;
+    up.on_frame(up.ctx, 7, &packet, payload, 0);
+    up.on_frame(up.ctx, 8, &packet, payload, bytes);
+    packet.stream++;
+    up.on_frame(up.ctx, 7, &packet, payload, bytes);
+    packet.stream--;
+    if (packet.codec == XIAOTAI_RTC_AUDIO_PCMA_8K)
+        up.on_frame(up.ctx, 7, &packet, payload, 321);
+    assert(profile_received == 0);
+    up.on_frame(up.ctx, 7, &packet, payload, bytes);
+    assert(profile_received == 1);
+}
+
 static xiaotai_err_t send_frame(void *self, xiaotai_rtc_conn_t c, const xiaotai_rtc_frame_t *f,
                                 const uint8_t *data, size_t n, int *d)
 {
     (void)self;
     (void)d;
     assert(pthread_equal(owner, pthread_self()) && c == 7);
+    if (profile) {
+        profile_send(f, data, n);
+        xiaotai_signal_give(&changed);
+        return XIAOTAI_OK;
+    }
     if (hold_send) {
         xiaotai_signal_give(&dialing);
         assert(xiaotai_signal_take(&resume, 3000));
@@ -702,7 +782,7 @@ static xiaotai_err_t reject_invite(void *self, const char *body, const char *tok
 }
 xiaotai_rtc_backend_t xiaotai_rtc_tirtc(const xiaotai_rtc_tirtc_config_t *config)
 {
-    static const xiaotai_rtc_backend_ops_t ops = {.start = start,
+    static const xiaotai_rtc_backend_ops_t ops = {.caps = profile_caps, .start = start,
                                                   .stop = stop,
                                                   .poll = poll_backend,
                                                   .uninit = uninit,
@@ -1417,6 +1497,65 @@ static void run_split_and_oom_cases(Session *s)
         atomic_store(&stress.stop, true);
         assert(!pthread_join(t1, NULL) && !pthread_join(t2, NULL));
         assert(xiaotai_mem_host_outstanding() == live_before);
+    }
+}
+
+static void profile_cases(Session *s)
+{
+    uint8_t data[320] = {42};
+    const xiaotai_cloud_media_bridge_options opt = {5, 9, profile_down};
+    for (size_t i = 0; i < sizeof profiles / sizeof *profiles; ++i) {
+        const uint64_t gen = 64U + i;
+        profile = profiles + i;
+        profile_received = 0;
+        hold_caps = i == 2;
+        Access acc = {0};
+        assert(!CS(ai_access)(s, &acc));
+        assert(!CS(rtc_start)(s, RTC(DIAL), gen));
+        xiaotai_frame_sink_t sink = profile_down;
+        if (i == 2) {
+            assert(xiaotai_signal_take(&dialing, 3000));
+            assert(xiaotai_cloud_media_bridge_bind_audio_profile(s, gen, &opt, profile->pair, &sink)
+                   == XIAOTAI_ERR_BUSY && !sink);
+            xiaotai_signal_give(&resume);
+        }
+        expect(gen, RTC(READY));
+        const xiaotai_media_audio_pair_t invalid[] = {
+            {XIAOTAI_AUDIO_UP_ALAW_16K, XIAOTAI_AUDIO_DOWN_PCMA_8K},
+            {XIAOTAI_AUDIO_UP_OPUS_16K, XIAOTAI_AUDIO_DOWN_OPUS_16K},
+            {XIAOTAI_AUDIO_UP_ALAW_16K, XIAOTAI_AUDIO_DOWN_OPUS_16K_PACKET},
+            {(xiaotai_audio_uplink_t)99, XIAOTAI_AUDIO_DOWN_OPUS_16K_PACKET},
+            {XIAOTAI_AUDIO_UP_PCMA_8K, (xiaotai_audio_downlink_t)99}
+        };
+        for (size_t k = 0; k < sizeof invalid / sizeof *invalid; ++k) {
+            sink = profile_down;
+            assert(xiaotai_cloud_media_bridge_bind_audio_profile(s, gen, &opt, invalid[k], &sink)
+                   == XIAOTAI_ERR_INVALID_ARG && !sink);
+        }
+        const Profile *unsupported = i < 2 ? profiles + 2 : profiles + 1;
+        sink = profile_down;
+        assert(xiaotai_cloud_media_bridge_bind_audio_profile(s, gen, &opt, unsupported->pair, &sink)
+               == XIAOTAI_ERR_NOT_SUPPORTED && !sink);
+        assert(!xiaotai_cloud_media_bridge_bind_audio_profile(s, gen, &opt, profile->pair, &sink) && sink);
+        xiaotai_frame_sink_t duplicate = sink;
+        assert(xiaotai_cloud_media_bridge_bind(s, gen, &opt, &duplicate) == XIAOTAI_ERR_INVALID_STATE && !duplicate);
+        assert(!CS(rtc_connect)(s, gen, acc.ref));
+        expect(gen, RTC(CONNECTED));
+        xiaotai_media_frame_t f = {profile->up, data, profile->up_size, 123, true};
+        assert(sink(gen, &f) == XIAOTAI_FRAME_INVALID);
+        f.key = false;
+        f.format = profile->up == XIAOTAI_FRAME_PCMA ? XIAOTAI_FRAME_OPUS_16K : XIAOTAI_FRAME_PCMA;
+        assert(sink(gen, &f) == XIAOTAI_FRAME_INVALID);
+        f.format = profile->up;
+        f.size = profile->up == XIAOTAI_FRAME_OPUS_16K ? 0 : profile->up_size - 1;
+        assert(sink(gen, &f) == XIAOTAI_FRAME_INVALID);
+        f.size = profile->up_size;
+        assert(sink(gen - 1, &f) == XIAOTAI_FRAME_INACTIVE);
+        assert(sink(gen, &f) == XIAOTAI_FRAME_OK);
+        wait_count(&profile_received, 1);
+        finish(s, gen);
+        assert(sink(gen, &f) == XIAOTAI_FRAME_INACTIVE);
+        profile = NULL;
     }
 }
 
@@ -2659,6 +2798,7 @@ void cloud_extension_test(const char *only)
     assert(!CS(session_login)(s, &login, 500));
     assert(CS(voip_call_by_ref)(s, we1.ref, XIAOTAI_CLOUD_SERVICE_VOIP_AUDIO, 203) == XIAOTAI_ERR_INVALID_STATE);
     run_split_and_oom_cases(s);
+    profile_cases(s);
 
     /* Server binding code exp passthrough (expires_in + 40901 reuse without reset + expired rejection). */
     Session *bs = NULL;
