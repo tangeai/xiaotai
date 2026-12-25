@@ -89,12 +89,12 @@ set_tests_properties(cloud_live_start_board_id PROPERTIES LABELS cloud TIMEOUT 3
 # Startup of a product that keeps the binding of its earlier firmware. The
 # assembly is compiled into each test because the product sets its definitions;
 # the second target builds the same sources without them.
-foreach(name cloud_live_start_legacy_identity cloud_live_start_default_identity)
-    xiaotai_host_test(${name} SOURCES live_start_legacy_identity_test.c ../assembly/live_start.c
+foreach(layout legacy default)
+    xiaotai_host_test(cloud_live_start_${layout}_identity SOURCES live_start_legacy_identity_test.c ../assembly/live_start.c
         LINK xiaotai_cloud xiaotai_desk xiaotai_identity xiaotai_media xiaotai_framework xiaotai_at
         INCLUDE_ONLY xiaotai_hal TIMEOUT 60)
-    target_include_directories(${name} PRIVATE ../assembly ../src ../../desk/src ../../identity/src)
-    target_link_options(${name} PRIVATE LINKER:--wrap=xiaotai_mqtt_create
+    target_include_directories(cloud_live_start_${layout}_identity PRIVATE ../assembly ../src ../../desk/src ../../identity/src)
+    target_link_options(cloud_live_start_${layout}_identity PRIVATE LINKER:--wrap=xiaotai_mqtt_create
         LINKER:--wrap=xiaotai_mqtt_create_with_options LINKER:--wrap=xiaotai_mqtt_subscribe
         LINKER:--wrap=xiaotai_cloud_service_session_login_with_client_id)
 endforeach()
