@@ -935,6 +935,225 @@ static void external_send_buffer(void)
     fake_has_external_ram = false;
 }
 
+typedef struct {
+    xiaotai_rtc_conn_t conn;
+    xiaotai_rtc_frame_t frame;
+    size_t size;
+    uint8_t bytes[XIAOTAI_RTC_TIRTC_FRAME_MAX];
+} captured_audio_t;
+
+static struct {
+    captured_audio_t items[32];
+    unsigned count;
+    unsigned video_count;
+    size_t last_video_size;
+} s_audio_cap;
+
+static void capture_audio_frame(void *ctx, xiaotai_rtc_conn_t conn, const xiaotai_rtc_frame_t *frame,
+                                const uint8_t *bytes, size_t size)
+{
+    (void)ctx;
+    if (frame->media == XIAOTAI_RTC_MEDIA_VIDEO) {
+        ++s_audio_cap.video_count;
+        s_audio_cap.last_video_size = size;
+        return;
+    }
+    if (frame->media != XIAOTAI_RTC_MEDIA_AUDIO) return;
+    CHECK(s_audio_cap.count < sizeof s_audio_cap.items / sizeof s_audio_cap.items[0]);
+    CHECK(size > 0U && size <= XIAOTAI_RTC_TIRTC_FRAME_MAX);
+    captured_audio_t *slot = &s_audio_cap.items[s_audio_cap.count++];
+    slot->conn = conn;
+    slot->frame = *frame;
+    slot->size = size;
+    memcpy(slot->bytes, bytes, size);
+}
+
+static void fill_pattern(uint8_t *buf, size_t len, uint8_t seed)
+{
+    for (size_t i = 0; i < len; ++i) buf[i] = (uint8_t)((i * 37U + seed) & 0xFFU);
+}
+
+static void verify_audio_split(uint8_t stream_id, uint32_t base_ts, size_t total_len, uint8_t seed)
+{
+    static uint8_t payload[8192];
+    CHECK(total_len <= sizeof payload);
+    fill_pattern(payload, total_len, seed);
+    memset(&s_audio_cap, 0, sizeof s_audio_cap);
+    xiaotai_rtc_tirtc_stats_t st0, st1;
+    xiaotai_rtc_tirtc_stats(&st0);
+
+    const TIRTCFRAMEINFO fi = {.stream_id = stream_id,
+                               .media = TIRTC_AUDIO_ALAW,
+                               .flags = TIRTC_AUDIOSAMPLE_8K16B1C,
+                               .ts = base_ts,
+                               .length = (uint32_t)total_len};
+    fake_tirtc.cbs->on_audio(CONN(0x3001), &fi, payload);
+
+    const unsigned expected_chunks = (unsigned)((total_len + XIAOTAI_RTC_TIRTC_FRAME_MAX - 1U) /
+                                                XIAOTAI_RTC_TIRTC_FRAME_MAX);
+    CHECK(xiaotai_rtc_tirtc_poll() == expected_chunks);
+    CHECK(s_audio_cap.count == expected_chunks);
+
+    xiaotai_rtc_tirtc_stats(&st1);
+    CHECK(st1.audio_received == st0.audio_received + 1U);
+    CHECK(st1.audio_rejected == st0.audio_rejected);
+    CHECK(st1.dropped == st0.dropped);
+
+    size_t offset = 0U;
+    for (unsigned i = 0; i < expected_chunks; ++i) {
+        const size_t expect_len = (total_len - offset > XIAOTAI_RTC_TIRTC_FRAME_MAX)
+                                      ? XIAOTAI_RTC_TIRTC_FRAME_MAX
+                                      : (total_len - offset);
+        const captured_audio_t *c = &s_audio_cap.items[i];
+        CHECK(c->conn == 0x3001U);
+        CHECK(c->frame.media == XIAOTAI_RTC_MEDIA_AUDIO);
+        CHECK(c->frame.stream == stream_id);
+        CHECK(c->frame.codec == XIAOTAI_RTC_VIDEO_NONE);
+        CHECK(!c->frame.key);
+        CHECK(c->size == expect_len);
+        CHECK(c->frame.timestamp_ms == (uint32_t)(base_ts + (uint32_t)(offset / 8U)));
+        CHECK(memcmp(c->bytes, payload + offset, expect_len) == 0);
+        offset += expect_len;
+    }
+    CHECK(offset == total_len);
+}
+
+static void audio_chunking_and_limits(void)
+{
+    fake_tirtc_reset();
+    const xiaotai_rtc_tirtc_config_t cfg = {.accept_inbound = true};
+    const xiaotai_rtc_backend_t b = xiaotai_rtc_tirtc(&cfg);
+    const xiaotai_rtc_upcalls_t up = {.on_frame = capture_audio_frame};
+    int detail = 0;
+    CHECK(b.ops->start(b.self, &options, &up, &detail) == XIAOTAI_OK);
+    fake_tirtc.cbs->on_event(TIRTC_EVENT_SYS_STARTED, NULL, 0);
+    CHECK(xiaotai_rtc_tirtc_poll() == 1U);
+
+    /* 1. Single chunk (<= 320B) and multi-chunk 8kHz A-law packets (640B, 1024B, 1500B, 5120B). */
+    verify_audio_split(14U, 1000U, 160U, 0x11U);
+    verify_audio_split(0U, 2000U, 640U, 0x22U);
+    verify_audio_split(10U, 3000U, 1024U, 0x33U);
+    verify_audio_split(14U, 4000U, 1500U, 0x44U);
+    verify_audio_split(7U, 5000U, XIAOTAI_RTC_TIRTC_QUEUE * XIAOTAI_RTC_TIRTC_FRAME_MAX, 0x55U);
+
+    /* 2. 32-bit timestamp wrap-around boundary (0xFFFFFFE0 + 40 = 0x00000008). */
+    verify_audio_split(0U, 0xFFFFFFE0U, 1024U, 0x66U);
+
+    /* 3. 8192B max accepted packet boundary: not rejected; fills ring (16 chunks = 5120B) in exact
+     *    order and aborts remaining chunks on first full-ring failure without out-of-order frames. */
+    static uint8_t max_pkt[8193];
+    fill_pattern(max_pkt, sizeof max_pkt, 0x77U);
+    memset(&s_audio_cap, 0, sizeof s_audio_cap);
+    xiaotai_rtc_tirtc_stats_t st0, st1;
+    xiaotai_rtc_tirtc_stats(&st0);
+    TIRTCFRAMEINFO fi = {.stream_id = 0U,
+                         .media = TIRTC_AUDIO_ALAW,
+                         .flags = TIRTC_AUDIOSAMPLE_8K16B1C,
+                         .ts = 6000U,
+                         .length = 8192U};
+    fake_tirtc.cbs->on_audio(CONN(0x3001), &fi, max_pkt);
+    xiaotai_rtc_tirtc_stats(&st1);
+    CHECK(st1.audio_received == st0.audio_received + 1U);
+    CHECK(st1.audio_rejected == st0.audio_rejected);
+    CHECK(st1.dropped == st0.dropped + 1U);
+    CHECK(xiaotai_rtc_tirtc_poll() == XIAOTAI_RTC_TIRTC_QUEUE);
+    CHECK(s_audio_cap.count == XIAOTAI_RTC_TIRTC_QUEUE);
+    for (unsigned i = 0; i < XIAOTAI_RTC_TIRTC_QUEUE; ++i) {
+        const size_t off = (size_t)i * XIAOTAI_RTC_TIRTC_FRAME_MAX;
+        CHECK(s_audio_cap.items[i].size == XIAOTAI_RTC_TIRTC_FRAME_MAX);
+        CHECK(s_audio_cap.items[i].frame.timestamp_ms == (uint32_t)(6000U + (uint32_t)(off / 8U)));
+        CHECK(memcmp(s_audio_cap.items[i].bytes, max_pkt + off, XIAOTAI_RTC_TIRTC_FRAME_MAX) == 0);
+    }
+
+    /* 4. Mid-packet queue-full abort: pre-fill 14 slots (2 free), send 1024B (4 chunks).
+     *    Chunks 0 & 1 enqueue; chunk 2 fails -> abort immediately (chunk 3 never attempted, dropped +1). */
+    memset(&s_audio_cap, 0, sizeof s_audio_cap);
+    xiaotai_rtc_tirtc_stats(&st0);
+    const TIRTCFRAMEINFO msg_fi = {.media = TIRTC_MEDIA_MESSAGE, .length = 1U};
+    uint8_t msg_byte = 0xAAU;
+    for (unsigned i = 0; i < XIAOTAI_RTC_TIRTC_QUEUE - 2U; ++i)
+        fake_tirtc.cbs->on_message(CONN(0x3001), &msg_fi, &msg_byte);
+    fi = (TIRTCFRAMEINFO){.stream_id = 14U,
+                          .media = TIRTC_AUDIO_ALAW,
+                          .flags = TIRTC_AUDIOSAMPLE_8K16B1C,
+                          .ts = 7000U,
+                          .length = 1024U};
+    fake_tirtc.cbs->on_audio(CONN(0x3001), &fi, max_pkt);
+    xiaotai_rtc_tirtc_stats(&st1);
+    CHECK(st1.audio_received == st0.audio_received + 1U);
+    CHECK(st1.audio_rejected == st0.audio_rejected);
+    CHECK(st1.dropped == st0.dropped + 1U);
+    CHECK(xiaotai_rtc_tirtc_poll() == XIAOTAI_RTC_TIRTC_QUEUE);
+    CHECK(s_audio_cap.count == 2U);
+    CHECK(s_audio_cap.items[0].size == 320U && s_audio_cap.items[0].frame.timestamp_ms == 7000U &&
+          memcmp(s_audio_cap.items[0].bytes, max_pkt, 320U) == 0);
+    CHECK(s_audio_cap.items[1].size == 320U && s_audio_cap.items[1].frame.timestamp_ms == 7040U &&
+          memcmp(s_audio_cap.items[1].bytes, max_pkt + 320U, 320U) == 0);
+    CHECK(xiaotai_rtc_tirtc_poll() == 0U);
+
+    /* 5. Rejected packets: 0 length, 8193B (> 8192U), NULL fi/data, non-ALAW, non-8K16B1C. */
+    xiaotai_rtc_tirtc_stats(&st0);
+    fake_tirtc.cbs->on_audio(CONN(0x3001), NULL, max_pkt);
+    fi = (TIRTCFRAMEINFO){.stream_id = 14U, .media = TIRTC_AUDIO_ALAW, .flags = TIRTC_AUDIOSAMPLE_8K16B1C,
+                          .ts = 8000U, .length = 160U};
+    fake_tirtc.cbs->on_audio(CONN(0x3001), &fi, NULL);
+    fi.length = 0U;
+    fake_tirtc.cbs->on_audio(CONN(0x3001), &fi, max_pkt);
+    fi.length = 8193U;
+    fake_tirtc.cbs->on_audio(CONN(0x3001), &fi, max_pkt);
+    fi.length = 160U;
+    fi.media = TIRTC_AUDIO_PCM;
+    fake_tirtc.cbs->on_audio(CONN(0x3001), &fi, max_pkt);
+    fi.media = TIRTC_AUDIO_ALAW;
+    fi.flags = TIRTC_AUDIOSAMPLE_16K16B1C;
+    fake_tirtc.cbs->on_audio(CONN(0x3001), &fi, max_pkt);
+    xiaotai_rtc_tirtc_stats(&st1);
+    CHECK(st1.audio_rejected == st0.audio_rejected + 6U);
+    CHECK(st1.audio_received == st0.audio_received);
+    CHECK(st1.dropped == st0.dropped);
+    CHECK(xiaotai_rtc_tirtc_poll() == 0U);
+
+    CHECK(b.ops->stop(b.self, &detail) == XIAOTAI_OK);
+    fake_tirtc.cbs->on_event(TIRTC_EVENT_SYS_STOPPED, NULL, 0);
+    (void)xiaotai_rtc_tirtc_poll();
+    b.ops->uninit(b.self);
+
+    /* 6. Pooled video mode with small pool->frame_bytes (160B and 240B):
+     *    audio stays on the inline 320B ring unaffected by video_pool, while video respects pool->frame_bytes. */
+    const uint32_t small_pools[] = {160U, 240U};
+    for (size_t p = 0; p < sizeof small_pools / sizeof small_pools[0]; ++p) {
+        uint8_t pool_buf[240];
+        fake_tirtc_reset();
+        const xiaotai_rtc_tirtc_config_t pcfg = {.accept_inbound = true,
+                                                 .video_pool = {pool_buf, 1U, small_pools[p]}};
+        const xiaotai_rtc_backend_t pb = xiaotai_rtc_tirtc(&pcfg);
+        CHECK(pb.ops->start(pb.self, &options, &up, &detail) == XIAOTAI_OK);
+        fake_tirtc.cbs->on_event(TIRTC_EVENT_SYS_STARTED, NULL, 0);
+        CHECK(xiaotai_rtc_tirtc_poll() == 1U);
+
+        verify_audio_split(0U, 9000U + (uint32_t)p * 1000U, 640U, (uint8_t)(0x80U + p));
+        verify_audio_split(14U, 11000U + (uint32_t)p * 1000U, 1024U, (uint8_t)(0x90U + p));
+
+        memset(&s_audio_cap, 0, sizeof s_audio_cap);
+        xiaotai_rtc_tirtc_stats(&st0);
+        TIRTCFRAMEINFO vfi = {.stream_id = 11U, .media = TIRTC_VIDEO_H264, .flags = TIRTC_FRAME_FLAG_KEY_FRAME,
+                              .ts = 100U, .length = small_pools[p]};
+        fake_tirtc.cbs->on_video(CONN(0x3001), &vfi, max_pkt);
+        vfi.length = small_pools[p] + 1U;
+        fake_tirtc.cbs->on_video(CONN(0x3001), &vfi, max_pkt);
+        CHECK(xiaotai_rtc_tirtc_poll() == 1U);
+        CHECK(s_audio_cap.video_count == 1U && s_audio_cap.last_video_size == small_pools[p]);
+        xiaotai_rtc_tirtc_stats(&st1);
+        CHECK(st1.dropped == st0.dropped + 1U);
+
+        CHECK(pb.ops->stop(pb.self, &detail) == XIAOTAI_OK);
+        fake_tirtc.cbs->on_event(TIRTC_EVENT_SYS_STOPPED, NULL, 0);
+        (void)xiaotai_rtc_tirtc_poll();
+        pb.ops->uninit(pb.self);
+    }
+    (void)xiaotai_rtc_tirtc(NULL);
+}
+
 int main(void)
 {
     error_codes();
@@ -947,6 +1166,7 @@ int main(void)
     services();
     inbound_accepted();
     live_view();
+    audio_chunking_and_limits();
     stopped_when_full();
     producers_during_stop();
     late_stop_at_release();
