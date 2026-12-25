@@ -667,7 +667,7 @@ class BoardContractTest(unittest.TestCase):
         catalog = json.loads((self.schema / "devices.json").read_text())["devices"]
         chip = json.loads((self.schema / "chips.json").read_text())["chips"]["esp32s3"]
         board_id = "lckfb-szpi-esp32s3"
-        self.assertEqual(set(chip["documented_straps"]), {board_id})
+        self.assertEqual(set(chip["documented_straps"]), {board_id, "custom-esp32s3-phone"})
         self.board.update(id=board_id, target="esp32s3", tier="T2", project_dir="firmware/esp-idf/app")
         self.board["resources"].update(psram_bytes=8388608)
         self.board["capabilities"].append("camera-mjpeg")
@@ -701,6 +701,48 @@ class BoardContractTest(unittest.TestCase):
         self.assertEqual(findings(), {("STRAPPING_PIN", "/wiring/devices/camera/vsync_pin"),
                                       ("STRAPPING_PIN", "/wiring/devices/camera/href_pin")})
         camera.update(vsync_pin=3, href_pin=46, xclk_pin=0)
+        self.assertIn("PIN_CONFLICT", {code for code, _ in findings()})
+
+    def test_custom_s3_phone_registers_only_its_boot_key(self):
+        from build import check_wiring
+        from firmware import board_wiring
+
+        catalog = json.loads((self.schema / "devices.json").read_text())["devices"]
+        chip = json.loads((self.schema / "chips.json").read_text())["chips"]["esp32s3"]
+        board_id = "custom-esp32s3-phone"
+        self.assertEqual(chip["documented_straps"][board_id], {"/wiring/devices/buttons/pin": 0})
+        self.board.update(id=board_id, target="esp32s3", tier="T2", project_dir="firmware/esp-idf/app")
+        self.board["resources"].update(psram_bytes=8388608)
+        self.board["peripherals"]["microphone"]["part"] = "INMP441"
+        self.board["peripherals"]["speaker"]["part"] = "MAX98357A"
+        buses, devices = self.wiring["buses"], self.wiring["devices"]
+        buses["i2c"].update(sda_pin=41, scl_pin=42)
+        rx, tx = dict(i2s_port=0, bclk_pin=5, ws_pin=4, din_pin=6), dict(i2s_port=1, bclk_pin=15, ws_pin=16, dout_pin=7)
+        buses["i2s"] = dict(rx=rx, tx=tx)
+        devices["audio"] = dict(driver="inmp441_max98357a", mic_slot=0)
+        button = devices["buttons"]
+        button["pin"] = 0
+
+        def findings():
+            errors = []
+            check_wiring(self.board, chip, catalog, lambda code, path, *_: errors.append((code, path)))
+            return set(errors)
+
+        key = ("STRAPPING_PIN", "/wiring/devices/buttons/pin")
+        self.assertEqual(findings(), set())
+        board_wiring.validate_routes(self.board)
+        for other in ("lckfb-esp32s3", "new-design"):
+            self.board["id"] = other
+            self.assertEqual(findings(), {key})
+        self.board["id"] = board_id
+        # Only GPIO0 is registered, only for the key, and it serves nothing else.
+        for pin in (3, 45, 46):
+            button["pin"] = pin
+            self.assertEqual(findings(), {key})
+        button["pin"] = 17
+        rx["bclk_pin"] = 0
+        self.assertEqual(findings(), {("STRAPPING_PIN", "/wiring/buses/i2s/rx/bclk_pin")})
+        button["pin"] = 0
         self.assertIn("PIN_CONFLICT", {code for code, _ in findings()})
 
     def test_profile_model_is_explicit_ascii(self):

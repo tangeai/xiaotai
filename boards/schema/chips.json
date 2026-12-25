@@ -86,6 +86,9 @@
           "/wiring/devices/camera/vsync_pin": 3,
           "/wiring/buses/i2s/dout_pin": 45,
           "/wiring/devices/camera/href_pin": 46
+        },
+        "custom-esp32s3-phone": {
+          "/wiring/devices/buttons/pin": 0
         }
       },
       "flash": [26, 27, 28, 29, 30, 31, 32],
