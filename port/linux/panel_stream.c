@@ -3,6 +3,7 @@
 #include <errno.h>
 #include "stream_private.h"
 
+#if defined(XIAOTAI_PORT_DISPLAY) && XIAOTAI_PORT_DISPLAY
 static xiaotai_stream_t screen;
 
 static xiaotai_err_t open_panel(const xiaotai_stream_config_t *cfg, xiaotai_stream_t **out,
@@ -29,10 +30,16 @@ static xiaotai_err_t submit_region(xiaotai_stream_t *s, const uint8_t *input,
     if (!r->width || !r->height || r->x >= s->config.width || r->y >= s->config.height ||
         r->width > s->config.width - r->x || r->height > s->config.height - r->y)
         return XIAOTAI_ERR_INVALID_ARG;
-    if (r->stride != 4 * r->width || r->bytes != r->stride * r->height)
+    if (r->stride < 4 * r->width || (uint64_t)r->stride * r->height != r->bytes)
         return XIAOTAI_ERR_INVALID_SIZE;
-    return xt_complete(s, job, xt_panel_present(r->x, r->y, r->width, r->height, input)
-                               ? XIAOTAI_FAIL : XIAOTAI_OK);
+    int err = 0;
+    if (r->stride == 4 * r->width) {
+        err = xt_panel_present(r->x, r->y, r->width, r->height, input);
+    } else {
+        for (uint32_t row = 0; row < r->height && !err; ++row)
+            err = xt_panel_present(r->x, r->y + row, r->width, 1, input + row * r->stride);
+    }
+    return xt_complete(s, job, err ? XIAOTAI_FAIL : XIAOTAI_OK);
 }
 
 static xiaotai_err_t close_panel(xiaotai_stream_t *s, uint32_t ms)
@@ -53,11 +60,26 @@ static xiaotai_err_t brightness(xiaotai_stream_t *s, uint32_t percent)
     return xt_panel_brightness((int)percent) ? XIAOTAI_FAIL : XIAOTAI_OK;
 }
 
+static xiaotai_err_t wait_panel(xiaotai_job_t *job, uint32_t ms,
+                                xiaotai_err_t *result, uint32_t *produced)
+{
+    if (job != &screen.job) return XIAOTAI_ERR_INVALID_ARG;
+    return xt_wait(job, ms, result, produced);
+}
+
+static xiaotai_err_t cancel_panel(xiaotai_job_t *job, uint32_t ms)
+{
+    if (job != &screen.job) return XIAOTAI_ERR_INVALID_ARG;
+    return xt_cancel(job, ms);
+}
+
 const xiaotai_display_control_ops_t xt_linux_display_ops = {
     .stream = {.open = open_panel, .submit = submit_region,
-               .wait = xt_wait, .cancel = xt_cancel, .close = close_panel},
+               .wait = wait_panel, .cancel = cancel_panel, .close = close_panel},
     .set_backlight = brightness
 };
+
+#endif
 
 #if defined(XIAOTAI_PORT_TOUCH) && XIAOTAI_PORT_TOUCH
 static xiaotai_err_t touch_poll(uint32_t endpoint, xiaotai_touch_sample_t *out)

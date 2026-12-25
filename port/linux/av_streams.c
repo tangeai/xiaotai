@@ -145,6 +145,24 @@ static xiaotai_err_t open_camera(const xiaotai_stream_config_t *cfg, xiaotai_str
     return xt_start(&camera, cfg, out, alignment, 1);
 }
 
+/* Keep the hardware wait bounded. Renew a slice only after an explicit
+ * not-ready result. A poll always attempts exactly once. NV12 only polls
+ * while holding the camera lock, so sleep outside it between attempts. */
+static bool retry_io(int rc, int64_t start, uint32_t ms, uint32_t *left)
+{
+    if (!ms || rc != -EAGAIN) return false;
+    int64_t elapsed = xiaotai_time_us() - start;
+    if (elapsed < 0 || (ms != UINT32_MAX && elapsed >= (int64_t)ms * 1000)) return false;
+    xiaotai_delay_ms(1);
+    elapsed = xiaotai_time_us() - start;
+    if (elapsed < 0) return false;
+    if (ms == UINT32_MAX) return true;
+    uint64_t used = ((uint64_t)elapsed + 999u) / 1000u;
+    if (used >= ms) return false;
+    *left = ms - (uint32_t)used;
+    return true;
+}
+
 static xiaotai_err_t acquire(xiaotai_stream_t *s, xiaotai_loan_t **loan, const uint8_t **data,
                              xiaotai_buffer_t *info, uint32_t ms)
 {
@@ -152,13 +170,17 @@ static xiaotai_err_t acquire(xiaotai_stream_t *s, xiaotai_loan_t **loan, const u
     if (info->struct_size < sizeof(*info)) return XIAOTAI_ERR_INVALID_SIZE;
     if (!s->config.mode || s->closing) return XIAOTAI_ERR_INVALID_STATE;
     if (s->loan.live) return XIAOTAI_ERR_BUSY;
-    /* Never turn a caller's poll into the regular device wait. */
-    int wait_ms = ms > DRIVER_READ_MS ? DRIVER_READ_MS : (int)ms;
+    int64_t start = xiaotai_time_us();
+    uint32_t left = ms;
+    int rc;
     xiaotai_buffer_t b = {.struct_size = info->struct_size, .width = s->config.width,
                            .height = s->config.height};
     if (s == &mic) {
         block = (xt_audio_meta_t){0};
-        int rc = xt_port_av()->read(samples, PCM_MAX, &block, 1, wait_ms);
+        do {
+            int wait_ms = left > DRIVER_READ_MS ? DRIVER_READ_MS : (int)left;
+            rc = xt_port_av()->read(samples, PCM_MAX, &block, 1, wait_ms);
+        } while (retry_io(rc, start, ms, &left));
         if (rc) return from_driver(rc);
         if (!block.samples || block.samples > PCM_MAX) return XIAOTAI_ERR_INVALID_SIZE;
         b.timestamp_us = block.pts_us;
@@ -166,7 +188,9 @@ static xiaotai_err_t acquire(xiaotai_stream_t *s, xiaotai_loan_t **loan, const u
         b.capacity = sizeof(samples);
         *data = (const uint8_t *)samples;
     } else if (s->config.format == XIAOTAI_FORMAT_NV12) {
-        int rc = xt_port_av()->nv12(image);
+        do {
+            rc = xt_port_av()->nv12(image);
+        } while (retry_io(rc, start, ms, &left));
         if (rc) return from_driver(rc);
         b.timestamp_us = (uint64_t)xiaotai_time_us();
         b.bytes = b.capacity = XT_NV12_BYTES;
@@ -175,8 +199,17 @@ static xiaotai_err_t acquire(xiaotai_stream_t *s, xiaotai_loan_t **loan, const u
         *data = image;
     } else {
         xt_video_meta_t frame = {0};
-        int rc = xt_port_av()->video(image, AVC_MAX, &frame, atomic_exchange(&request_key, false), wait_ms);
-        if (rc) return from_driver(rc);
+        bool key = atomic_exchange(&request_key, false);
+        do {
+            int wait_ms = left > DRIVER_READ_MS ? DRIVER_READ_MS : (int)left;
+            rc = xt_port_av()->video(image, AVC_MAX, &frame, key, wait_ms);
+        } while (retry_io(rc, start, ms, &left));
+        if (rc) {
+            /* A timeout cannot acknowledge a request. On a damaged picture
+             * restart the reference chain. Never clear a concurrent request. */
+            if (key || (rc != -EAGAIN && rc != -ETIMEDOUT)) request_key = true;
+            return from_driver(rc);
+        }
         if (!frame.size || frame.size > AVC_MAX) {
             request_key = true;
             return XIAOTAI_ERR_INVALID_SIZE;
@@ -209,7 +242,7 @@ static xiaotai_err_t play(xiaotai_stream_t *s, const uint8_t *input, const xiaot
     if (rc) return rc;
     if (info->height || info->width || info->stride || info->x || info->y)
         return XIAOTAI_ERR_INVALID_ARG;
-    if (info->capacity > XT_PCM_BYTES || info->bytes > 3840 || info->bytes % 2) return XIAOTAI_ERR_INVALID_SIZE;
+    if (info->capacity > XT_PCM_BYTES || info->bytes % sizeof(*pending_pcm)) return XIAOTAI_ERR_INVALID_SIZE;
     pending_pcm = (const int16_t *)input;
     pending_frames = info->bytes / sizeof(*pending_pcm);
     return xt_complete(s, job, XIAOTAI_OK);
@@ -220,10 +253,15 @@ static xiaotai_err_t wait_play(xiaotai_job_t *job, uint32_t ms,
 {
     if (job != &speaker.job || !result || !produced) return XIAOTAI_ERR_INVALID_ARG;
     if (!job->live) return XIAOTAI_ERR_INVALID_STATE;
-    /* Even a device timeout is a completed attempt. The driver no longer
-     * owns the input on return. Deliver that result separately from wait. */
-    job->result = from_driver(xt_port_av()->write(pending_pcm, pending_frames, 0,
-                                                  ms > 100 ? 100 : (int)ms));
+    /* Only EAGAIN guarantees that no sample was accepted. Never resubmit a
+     * partial or timed-out write. Return its final result separately. */
+    int64_t start = xiaotai_time_us();
+    uint32_t left = ms;
+    int rc;
+    do {
+        rc = xt_port_av()->write(pending_pcm, pending_frames, 0, left > 100 ? 100 : (int)left);
+    } while (retry_io(rc, start, ms, &left));
+    job->result = from_driver(rc);
     pending_pcm = NULL;
     pending_frames = 0;
     return xt_wait(job, ms, result, produced);

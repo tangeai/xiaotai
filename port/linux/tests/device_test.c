@@ -3,6 +3,9 @@
 #include "../rv1106/output_pcm.h"
 #include "../rv1106/annexb.h"
 #include "../rv1106/peripherals.h"
+#ifdef NDEBUG
+#undef NDEBUG
+#endif
 #include <assert.h>
 #include <stdio.h>
 
@@ -157,6 +160,11 @@ static void check_table(void)
 
 int main(int argc,char **argv)
 {
+    const xt_av_ops_t *idle=xt_port_av();
+    assert(idle && idle->read && idle->write && idle->video && idle->video_portrait);
+    assert(idle->read(NULL,0,NULL,0,0) == -ENODEV);
+    assert(idle->write(NULL,0,0,0) == -ENODEV);
+    assert(idle->video(NULL,0,NULL,0,0) == -ENODEV && idle->video_portrait() == -ENODEV);
     if (argc!=1) {
         if (argc!=2 || strcmp(argv[1],"--camera-restart")) return 64;
         setvbuf(stdout,NULL,_IOLBF,0);

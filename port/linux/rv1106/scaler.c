@@ -45,6 +45,10 @@ static int buffer_open(RgaBuffer *buffer,unsigned width,unsigned height)
     int result=ioctl(heap,VIDEO_HEAP_ALLOC,&allocation),error=errno;
     close(heap);
     if(result)return error?-error:-EIO;
+    if (allocation.len < (uint64_t)width * height * 4u || allocation.len > SIZE_MAX) {
+        close((int)allocation.fd);
+        return -EOVERFLOW;
+    }
     buffer->fd=(int)allocation.fd;buffer->bytes=(size_t)allocation.len;
     buffer->pixels=mmap(NULL,buffer->bytes,PROT_READ|PROT_WRITE,MAP_SHARED,buffer->fd,0);
     if(buffer->pixels==MAP_FAILED)return -errno;

@@ -13,6 +13,7 @@
 #include <string.h>
 
 static int opened, closed, recovery, last_wait, written, volume, discards;
+static int transient_read, transient_write, transient_nv12, rows, write_error;
 static int key_request, picture_error, indication_error, brightness, touch_idle;
 static int start(void) { ++opened; return 0; }
 static int stop(void) { ++closed; return recovery; }
@@ -30,9 +31,11 @@ static int capture(int16_t *pcm, size_t cap, xt_audio_meta_t *info, int detect, 
 }
 static int play(const int16_t *pcm, unsigned count, int boost, int timeout)
 {
-    assert(count == 160 && !boost && pcm[0] == 73);
+    assert((count == 160 || count == 4096) && !boost && pcm[0] == 73);
+    if (transient_write) { --transient_write; return -EAGAIN; }
     last_wait = timeout;
     ++written;
+    if (write_error) return write_error;
     return timeout ? 0 : -EAGAIN;
 }
 static int start_encoder(int ratio) { assert(ratio); return 0; }
@@ -42,12 +45,18 @@ static int picture(uint8_t *out, size_t cap, xt_video_meta_t *frame, int key, in
     key_request = key;
     last_wait = timeout;
     if (picture_error) return picture_error;
+    if (transient_read) { --transient_read; return -EAGAIN; }
     *frame = (xt_video_meta_t){.pts_us=5678, .key=key, .size=1};
     out[0] = key ? 0x65 : 0x41;
     return 0;
 }
 static void end_camera(void) { }
-static int planes(uint8_t *out) { out[0] = 19; return 0; }
+static int planes(uint8_t *out)
+{
+    if (transient_nv12) { --transient_nv12; return -EAGAIN; }
+    out[0] = 19;
+    return 0;
+}
 
 const xt_av_ops_t *xt_port_av(void)
 {
@@ -62,7 +71,11 @@ void xt_panel_close(void) { }
 int xt_panel_brightness(int percent) { brightness = percent; return 0; }
 int xt_panel_present(unsigned x, unsigned y, unsigned w, unsigned h, const void *data)
 {
-    assert(x == 31 && y == 23 && w == 1 && h == 1 && data);
+    assert(x == 31 && w == 1 && h == 1 && data);
+    if (rows) {
+        assert(y == 21u + (unsigned)rows && *(const uint32_t *)data == (unsigned)rows);
+        ++rows;
+    } else assert(y == 23);
     return 0;
 }
 int xt_panel_touch(int *x, int *y, int *pressed, int *more)
@@ -128,6 +141,18 @@ static void audio(void)
     assert(!io->wait(job,0,&result,&produced) && result == XIAOTAI_ERR_TIMEOUT && !last_wait);
     assert(!io->submit(out,(const uint8_t *)pcm,&b,NULL,NULL,0,&job));
     assert(!io->wait(job,9,&result,&produced) && !result && written == 2 && last_wait == 9);
+    int16_t full[4096] = {73};
+    b.bytes = b.capacity = sizeof(full);
+    assert(xiaotai_chip_query(XIAOTAI_CHIP_PCM)->limit == sizeof(full));
+    assert(!io->submit(out,(const uint8_t *)full,&b,NULL,NULL,0,&job));
+    transient_write = 1;
+    assert(!io->wait(job,200,&result,&produced) && !result && written == 3 && last_wait <= 100);
+    write_error = -ETIMEDOUT;
+    assert(!io->submit(out,(const uint8_t *)full,&b,NULL,NULL,0,&job));
+    assert(!io->wait(job,200,&result,&produced) && result == XIAOTAI_ERR_TIMEOUT && written == 4);
+    write_error = 0;
+    b.bytes = b.capacity = sizeof(full) + 2;
+    assert(io->submit(out,(const uint8_t *)full,&b,NULL,NULL,0,&job) == XIAOTAI_ERR_INVALID_SIZE);
     recovery = -EAGAIN;
     assert(io->close(out,UINT32_MAX) == XIAOTAI_ERR_TIMEOUT && closed == 1);
     assert(io->open(&cfg,&out,&align) == XIAOTAI_ERR_BUSY && opened == 1);
@@ -156,6 +181,16 @@ static void video(void)
     assert(!io->acquire(cam,&loan,&p,&b,13) && last_wait == 13 && !key_request);
     assert(!c->is_keyframe(loan,&key) && !key && !io->release(loan));
     assert(!c->request_keyframe(cam));
+    picture_error = -EAGAIN;
+    assert(io->acquire(cam,&loan,&p,&b,0) == XIAOTAI_ERR_TIMEOUT && key_request && !last_wait);
+    picture_error = 0;
+    assert(!io->acquire(cam,&loan,&p,&b,0) && key_request && !io->release(loan));
+    picture_error = -EPROTO;
+    assert(io->acquire(cam,&loan,&p,&b,0) == XIAOTAI_FAIL);
+    picture_error = 0;
+    transient_read = 1;
+    assert(!io->acquire(cam,&loan,&p,&b,120) && key_request && !io->release(loan));
+    assert(!c->request_keyframe(cam));
     assert(!io->acquire(cam,&loan,&p,&b,UINT32_MAX) && last_wait == 40 && key_request);
     assert(io->close(cam,0) == XIAOTAI_ERR_BUSY && !io->release(loan) && !io->close(cam,0));
     cfg.format = XIAOTAI_FORMAT_NV12;
@@ -164,6 +199,10 @@ static void video(void)
     assert(!io->open(&cfg,&cam,&align));
     assert(c->request_keyframe(cam) == XIAOTAI_ERR_NOT_SUPPORTED);
     assert(!io->acquire(cam,&loan,&p,&b,0) && b.bytes == XT_NV12_BYTES && p[0] == 19);
+    assert(!io->release(loan));
+    transient_nv12 = 2;
+    assert(io->acquire(cam,&loan,&p,&b,0) == XIAOTAI_ERR_TIMEOUT && transient_nv12 == 1);
+    assert(!io->acquire(cam,&loan,&p,&b,20) && !transient_nv12);
     key = 42;
     assert(c->is_keyframe(loan,&key) == XIAOTAI_ERR_NOT_SUPPORTED && key == 42);
     assert(!io->release(loan) && !io->close(cam,0));
@@ -191,6 +230,15 @@ static void panel(void)
     xiaotai_err_t result;
     uint32_t produced;
     assert(!io->wait(job,0,&result,&produced) && !result);
+    uint32_t padded[] = {1,0,2,0};
+    b.height=2; b.y=22; b.stride=8; b.bytes=b.capacity=sizeof(padded);
+    rows=1;
+    assert(!io->submit(s,(const uint8_t *)padded,&b,NULL,NULL,0,&job));
+    assert(!io->wait(job,0,&result,&produced) && !result && rows==3);
+    b.stride=UINT32_MAX-3;
+    assert(io->submit(s,(const uint8_t *)padded,&b,NULL,NULL,0,&job) == XIAOTAI_ERR_INVALID_SIZE);
+    assert(io->wait((xiaotai_job_t *)s,0,&result,&produced) == XIAOTAI_ERR_INVALID_ARG);
+    assert(io->cancel((xiaotai_job_t *)s,0) == XIAOTAI_ERR_INVALID_ARG);
     assert(!c->set_backlight(s,0) && !brightness && !io->close(s,0));
     assert(!touch->poll(0,&t) && t.pressed);
     touch_idle = 1;

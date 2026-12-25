@@ -15,9 +15,22 @@ static int absent(void) { return -ENODEV; }
 static int no_volume(int percent) { (void)percent; return absent(); }
 static int no_encoder(int mode) { (void)mode; return absent(); }
 static int no_planes(uint8_t *data) { (void)data; return absent(); }
+static int no_read(int16_t *pcm, size_t cap, xt_audio_meta_t *info, int detect, int ms)
+{
+    (void)pcm; (void)cap; (void)info; (void)detect; (void)ms; return absent();
+}
+static int no_write(const int16_t *pcm, unsigned count, int boost, int ms)
+{
+    (void)pcm; (void)count; (void)boost; (void)ms; return absent();
+}
+static int no_frame(uint8_t *data, size_t cap, xt_video_meta_t *info, int key, int ms)
+{
+    (void)data; (void)cap; (void)info; (void)key; (void)ms; return absent();
+}
 static void no_stop(void) { }
 static xt_device_ops_t driver={.av={.recover=absent,.open=absent,.close=absent,
-    .volume=no_volume,.get_volume=absent,.flush=absent,
+    .volume=no_volume,.get_volume=absent,.flush=absent,.read=no_read,.write=no_write,
+    .video_portrait=absent,.video=no_frame,
     .video_open=no_encoder,.video_close=no_stop,.nv12=no_planes,.nv12_close=no_stop}};
 static void *hardware;
 bool xt_linux_compatible(const char *names,size_t bytes)

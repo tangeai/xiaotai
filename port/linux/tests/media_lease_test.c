@@ -2,6 +2,9 @@
 /* The capture monitor may own the ISP before a microphone activity starts.
  * The last owner alone can return SYS and the OEM process. */
 #include "../rv1106/media_lease.h"
+#ifdef NDEBUG
+#undef NDEBUG
+#endif
 #include <assert.h>
 #include <errno.h>
 #include <stdio.h>

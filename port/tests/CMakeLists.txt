@@ -57,6 +57,10 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING)
         INCLUDE ../linux/include ../include)
     target_compile_definitions(port_linux_touch PRIVATE XT_TOUCH_WIDTH=800 XT_TOUCH_HEIGHT=480)
     target_link_options(port_linux_touch PRIVATE "LINKER:--wrap=ioctl")
+    xiaotai_host_test(port_linux_display SOURCES ../linux/tests/display_test.c ../linux/rv1106/display.c
+        INCLUDE ../linux/include ../include)
+    target_link_libraries(port_linux_display PRIVATE pthread)
+    target_link_options(port_linux_display PRIVATE "LINKER:--wrap=ioctl")
     xiaotai_host_test(port_linux_device SOURCES ../linux/tests/device_test.c ../linux/rv1106/attach.c
         INCLUDE ../linux ../linux/include ../include)
     target_link_libraries(port_linux_device PRIVATE ${CMAKE_DL_LIBS})
