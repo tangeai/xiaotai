@@ -6,18 +6,21 @@
 
 ## 烧录
 
-板上的 USB 口接芯片的 USB Serial/JTAG，下载和控制台走同一个口。开发烧录只写应用槽 `factory`（0x10000），分区表与 2.x 一致，`nvs` 里的设置、配网和绑定保留：
+板上的 USB 口接芯片的 USB Serial/JTAG，下载和控制台走同一个口。开发烧录只写应用槽 `factory`（0x10000），前提是板上已经是本工程的分区表，此时 `nvs` 里的设置、配网和绑定保留。先读回板上的分区表，再由工具核对：
 
 ```sh
-python3 tools/firmware/app_only_flash.py <构建目录> --project firmware/esp-idf/esp32s3/szpi-s3-xiaotai --port <串口>
+python3 -m esptool --chip esp32s3 -p <串口> --after no-reset read-flash 0x8000 0xc00 board_pt.bin
+python3 tools/firmware/app_only_flash.py <构建目录> --project firmware/esp-idf/esp32s3/szpi-s3-xiaotai --port <串口> --protect-below 0x10000 --after hard-reset --board-partition-table board_pt.bin
 # 打印：python -m esptool --chip esp32s3 -p <串口> ... write-flash 0x10000 <构建目录>/szpi_s3_xiaotai.bin
 ```
+
+**板上装着 2.x 时不能这样烧。** 2.0.0 起的 [2.x 固件](../lckfb-esp32s3/README.md)是双 OTA 布局：0x10000 是 `otadata`，`ota_0` 从 0x20000 开始。把 3.0 应用写到 0x10000 会同时覆盖这两处，2.x 无法再启动，板上的旧分区表也不认识 `factory`。工具会报 `board has no app slot factory` 并拒绝，不要去掉 `--board-partition-table` 硬写。从 2.x 换到本版要连引导程序和分区表一起换，步骤还没有验证。
 
 不要用 `idf.py flash` 或 `write-flash @flash_args`：它们会改写引导程序和分区表。板子跑飞时按住 BOOT 再按 RST 进下载模式。
 
 ## 首次使用
 
-开机后屏幕亮起，显示 3.0 实时状态；按 BOOT 键或点屏幕。基础版不带配网，网络取设备里已存的。开机自检依次跑屏、音频、摄像头（3 帧编 JPEG）和通话视频回环（5 帧 MJPEG）。步骤随第一次实板验证补全。
+开机后屏幕亮起，显示 3.0 实时状态；按 BOOT 键或点屏幕。基础版不带配网，网络取设备里已存的。开机时只初始化屏、背光和按键（开机瞬间不要按住 BOOT，否则启动会停在 `hal live prepare failed`），音频和摄像头到用时才打开，没有开机自检。步骤随第一次实板验证补全。
 
 ## 规格
 
@@ -39,7 +42,7 @@ python3 tools/firmware/app_only_flash.py <构建目录> --project firmware/esp-i
 |---|---|
 | 采集 | ES7210，16 kHz 16 位，I2S0 TDM 4 槽（MIC1、参考、MIC2、空），MIC1/MIC2 增益 24 dB |
 | 放音 | ES8311，16 kHz 16 位双声道，I2S0 标准模式（槽宽 32 位，与采集共用 BCLK）；音量 1–100 映射到 −49.5–0 dB，0 为静音 |
-| 摄像头 | 320×240 YUV422，XCLK 20 MHz，帧缓冲 2 个在 PSRAM，DMA 单块上限 16 KB |
+| 摄像头 | 320×240 YUV422，XCLK 20 MHz，帧缓冲 2 个在 PSRAM，DMA 单块上限 8 KB |
 | 视频编码 | 软件 JPEG（esp_new_jpeg，4:2:0，质量 60），每帧单独成 MJPEG 关键帧；发出前过核心层 MJPEG 帧检查 |
 
 ## 环境与依赖
@@ -74,9 +77,9 @@ python3 tools/run_3_0_host_tests.py
 ## 排查
 
 - 烧完看不到开机日志：控制台在 USB Serial/JTAG 口上，换口或重新插拔后再开串口。
-- 屏不亮：开机日志里 `i2c0 ... answers at:` 应有 0x19（IO 扩展器）和 0x38（触摸）；扩展器不应答时屏的片选拉不下来。
+- 屏不亮：先看开机日志有没有 `hal live prepare failed`。屏的片选在 IO 扩展器（0x19）上，扩展器不应答时板表初始化就会失败。
 - 触摸方向反了：板表里的 `touch_mirror_x` / `touch_swap_xy` 按实板再定。
-- 没有声音：I2C0 应答里应有 0x18（ES8311）和 0x41（ES7210）；功放由扩展器 IO1 控制，0x19 不应答时功放打不开。
+- 没有声音：放音走 ES8311（0x18），采集走 ES7210（0x41），功放由扩展器（0x19）IO1 控制。当前固件不打印 I2C 应答地址，要用逻辑分析仪或另写的探测固件确认。
 - 摄像头不出帧：开机日志看传感器 PID（GC2145 为 0x2145，GC0308 为 0x9b）；PID 不对多半是供电（扩展器 IO2）没打开或 XCLK 没起来。
 
 ## 验证状态与已知限制
