@@ -182,6 +182,20 @@ xiaotai_media_status_t xiaotai_media_start(uint64_t generation);
  * begins with fresh samples. Repeating the current setting succeeds. */
 xiaotai_media_status_t xiaotai_media_set_capture(uint64_t generation, bool transmit);
 
+/* Running with playback. Drop downlink audio accepted before this call and not
+ * yet handed to the output, e.g. when the platform interrupts an answer: queued
+ * frames, the rest of the block being written and decoder history. On OK none
+ * of it may enter the output. Samples the device already holds may drain.
+ * A concurrent submission falls entirely before or after the call. Audio
+ * accepted afterwards plays as it does after start, CONTINUOUS primes again.
+ *
+ * The session keeps running. Do not change capture, uplink, video, output
+ * settings or a local prompt, and do not wait for the queue to play out.
+ * These drops are requested, so audio_drops does not count them. An empty
+ * queue succeeds. A zero generation returns INVALID. Any other phase, a
+ * mismatched generation or a session without playback returns STATE. */
+xiaotai_media_status_t xiaotai_media_flush_playback(uint64_t generation);
+
 /* Running with H.264. Coalesce requests for the next encoded key frame. */
 xiaotai_media_status_t xiaotai_media_request_key(uint64_t generation);
 
