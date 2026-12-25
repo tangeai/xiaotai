@@ -1177,6 +1177,7 @@ void live_sess_view_talkback_stop_action_owner(uint64_t generation)
     bool match = false;
     live_lock_acquire();
     if (g_live.snap.view.state != XIAOTAI_UI_SESSION_IDLE &&
+        !g_live.view_closing && !g_live.view_waiting_drain &&
         g_live.snap.view.generation == generation) {
         match = true;
         g_live.snap.view_talkback = 0U;

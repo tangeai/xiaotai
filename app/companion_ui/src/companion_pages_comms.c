@@ -230,13 +230,15 @@ void companion_project_call(companion_ui_state_t *st, bool as_overlay)
                 .role = (uint8_t)XIAOTAI_ROLE_AUX,
                 .state = snap->call_mic_muted ? (uint8_t)XIAOTAI_STATE_CHECKED : 0U,
             };
-            if (snap->call.video) {
+            if ((snap->actions & (UINT64_C(1) << XIAOTAI_UI_CALL_CAMERA_TOGGLE)) != 0U) {
                 actions[n_act++] = (xiaotai_view_action_t){
                     .label = snap->call_camera_off ? "摄像头已关" : "摄像头已开",
                     .icon = snap->call_camera_off ? XIAOTAI_ICON_CAMERA_OFF : XIAOTAI_ICON_CAMERA,
                     .intent = COMP_INTENT_CALL_CAM_TOGGLE,
                     .state = snap->call_camera_off ? (uint8_t)XIAOTAI_STATE_CHECKED : 0U,
                 };
+            }
+            if ((snap->actions & (UINT64_C(1) << XIAOTAI_UI_CALL_VIDEO_ROTATE)) != 0U) {
                 actions[n_act++] = (xiaotai_view_action_t){
                     .label = "旋转画面",
                     .icon = XIAOTAI_ICON_REFRESH,

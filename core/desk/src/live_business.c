@@ -7,7 +7,6 @@
 
 #include <string.h>
 
-#include "xiaotai/port/clock.h"
 #include "xiaotai/port/log.h"
 #include "xiaotai/port/mem.h"
 #include "xiaotai/port/sys.h"
@@ -453,6 +452,14 @@ static xiaotai_err_t check_target_locked(const xiaotai_ui_request_t *req)
     case XIAOTAI_UI_BIND_REPLAY_CODE:
         if (req->generation != g_live.snap.binding.generation) return XIAOTAI_ERR_INVALID_STATE;
         break;
+    case XIAOTAI_UI_SETTING_SET:
+        if (req->muted == 0U || req->muted > XIAOTAI_UI_SETTING_HOME_EMOTION) {
+            return XIAOTAI_ERR_INVALID_ARG;
+        }
+        if ((g_live.settings_view.supported_mask & (UINT32_C(1) << req->muted)) == 0U) {
+            return XIAOTAI_ERR_NOT_SUPPORTED;
+        }
+        break;
     default:
         break;
     }
@@ -642,7 +649,7 @@ xiaotai_err_t xiaotai_ui_snapshot(xiaotai_ui_snapshot_t *out)
         copy.bind_expiry_known = 0U;
         copy.bind_remaining_s = 0U;
     }
-    copy.time_synced = xiaotai_clock_synced() ? 1U : 0U;
+    copy.time_synced = (g_live.wall_clock_synced || g_live.network_view.time_synced) ? 1U : 0U;
     live_lock_release();
     copy.version = XIAOTAI_UI_CONTRACT_VERSION;
     copy.size = sizeof(copy);
@@ -885,6 +892,21 @@ static void cancel_ai_handoff_on_offline_locked(void)
     }
 }
 
+static void invalidate_recent_call_indices_locked(void)
+{
+    bool changed = false;
+    for (uint8_t i = 0U; i < g_live.snap.recent_calls_count && i < LIVE_MAX_RECENT_CALLS; ++i) {
+        if (g_live.recent_calls[i].contact_index_valid != 0U || g_live.recent_calls[i].contact_index != 0U) {
+            g_live.recent_calls[i].contact_index_valid = 0U;
+            g_live.recent_calls[i].contact_index = 0U;
+            changed = true;
+        }
+    }
+    if (changed) {
+        if (++g_live.snap.recent_calls_revision == 0U) g_live.snap.recent_calls_revision = 1U;
+    }
+}
+
 xiaotai_err_t xiaotai_live_set_online(bool online, uint64_t online_generation)
 {
     const bool cloud_ok = online && online_generation != 0U;
@@ -901,6 +923,7 @@ xiaotai_err_t xiaotai_live_set_online(bool online, uint64_t online_generation)
         g_live.has_wechat = false;
         g_live.guide = 0;
         memset(&g_live.first_wechat, 0, sizeof g_live.first_wechat);
+        invalidate_recent_call_indices_locked();
         g_live.view_passive_retry_count = 0U;
         g_live.view_passive_backoff_on_drain = false;
         g_live.view_passive_backoff_online_gen = 0U;
@@ -1015,6 +1038,7 @@ xiaotai_err_t xiaotai_live_set_book(const xiaotai_cloud_service_contact *items, 
     const uint64_t book_gen = live_alloc_gen_locked();
     g_live.snap.contacts_generation = book_gen;
     if (++g_live.snap.wechat_contacts_revision == 0U) g_live.snap.wechat_contacts_revision = 1U;
+    invalidate_recent_call_indices_locked();
     live_publish_locked();
     live_lock_release();
     XIAOTAI_LOGI(LIVE_BIZ_TAG, "contacts updated: gen=%llu devices=%u wechat=%u skipped=%u dropped=%u",
@@ -1061,10 +1085,9 @@ xiaotai_err_t xiaotai_live_set_wechat_entries(const xiaotai_cloud_service_wechat
     g_live.snap.wechat_count = n;
     g_live.has_wechat = (n > 0U);
     g_live.guide = 0U;
-    if (g_live.snap.contacts_generation == 0U) {
-        g_live.snap.contacts_generation = live_alloc_gen_locked();
-    }
+    g_live.snap.contacts_generation = live_alloc_gen_locked();
     if (++g_live.snap.wechat_contacts_revision == 0U) g_live.snap.wechat_contacts_revision = 1U;
+    invalidate_recent_call_indices_locked();
     live_publish_locked();
     live_lock_release();
     return XIAOTAI_OK;
@@ -1152,8 +1175,26 @@ xiaotai_err_t xiaotai_live_set_network_info(const xiaotai_ui_network_view_t *net
     g_live.network_view.mac[sizeof g_live.network_view.mac - 1U] = '\0';
     g_live.network_view.service_host[sizeof g_live.network_view.service_host - 1U] = '\0';
     g_live.snap.wifi_signal_bars = net->connected ? net->signal_bars : XIAOTAI_UI_SIGNAL_DISCONNECTED;
-    g_live.snap.time_synced = net->time_synced ? 1U : 0U;
+    g_live.snap.time_synced = (net->time_synced || g_live.wall_clock_synced) ? 1U : 0U;
     if (++g_live.snap.network_revision == 0U) g_live.snap.network_revision = 1U;
+    live_publish_locked();
+    live_lock_release();
+    return XIAOTAI_OK;
+}
+
+xiaotai_err_t xiaotai_live_set_wall_clock(bool synced, int64_t unix_ms)
+{
+    live_lock_acquire();
+    const bool valid = synced && unix_ms > 0;
+    const bool prev_synced = g_live.wall_clock_synced;
+    g_live.wall_clock_synced = valid;
+    g_live.wall_clock_anchor_unix_s = valid ? (unix_ms / 1000LL) : 0LL;
+    g_live.wall_clock_anchor_mono_us = valid ? xiaotai_time_us() : 0LL;
+    g_live.network_view.time_synced = synced ? 1U : 0U;
+    g_live.snap.time_synced = synced ? 1U : 0U;
+    if (prev_synced != valid || g_live.snap.network_revision == 0U) {
+        if (++g_live.snap.network_revision == 0U) g_live.snap.network_revision = 1U;
+    }
     live_publish_locked();
     live_lock_release();
     return XIAOTAI_OK;
@@ -1367,7 +1408,7 @@ xiaotai_err_t xiaotai_ui_network_view(uint64_t revision, xiaotai_ui_network_view
     }
     xiaotai_ui_network_view_t copy = g_live.network_view;
     copy.cloud_connected = g_live.snap.online;
-    copy.time_synced = xiaotai_clock_synced() ? 1U : copy.time_synced;
+    copy.time_synced = (g_live.wall_clock_synced || copy.time_synced) ? 1U : 0U;
     live_lock_release();
     *out = copy;
     return XIAOTAI_OK;

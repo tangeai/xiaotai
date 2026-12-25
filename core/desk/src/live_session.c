@@ -1757,11 +1757,15 @@ void live_sess_dispatch_request_impl(const xiaotai_ui_request_t *req, bool exter
         const xiaotai_ui_setting_key_t key = (xiaotai_ui_setting_key_t)req->muted;
         const uint16_t val = req->value;
         xiaotai_live_system_hooks_t shooks = {0};
+        bool applied = false;
         bool apply_output = false;
         unsigned out_vol = 60U;
         bool out_muted = false;
         live_lock_acquire();
-        if (!live_sess_system_busy_locked()) {
+        const bool supported = key > 0 && key <= XIAOTAI_UI_SETTING_HOME_EMOTION &&
+                               (g_live.settings_view.supported_mask & (UINT32_C(1) << key)) != 0U;
+        if (!live_sess_system_busy_locked() && supported) {
+            applied = true;
             shooks = g_live.system_hooks;
             switch (key) {
             case XIAOTAI_UI_SETTING_VOLUME:
@@ -1815,10 +1819,10 @@ void live_sess_dispatch_request_impl(const xiaotai_ui_request_t *req, bool exter
             live_publish_locked();
         }
         live_lock_release();
-        if (apply_output && live_media_ops()->set_output) {
+        if (applied && apply_output && live_media_ops()->set_output) {
             (void)live_media_ops()->set_output(out_vol, out_muted);
         }
-        if (shooks.on_setting_changed) {
+        if (applied && shooks.on_setting_changed) {
             (void)shooks.on_setting_changed(key, val, shooks.ctx);
         }
         break;

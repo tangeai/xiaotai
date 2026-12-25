@@ -280,6 +280,7 @@ xiaotai_err_t xiaotai_live_set_binding(const xiaotai_ui_binding_t *binding);
 xiaotai_err_t xiaotai_live_set_binding_expiry(const xiaotai_cloud_service_expiry *expiry, uint8_t bind_reason);
 xiaotai_err_t xiaotai_live_set_settings(const xiaotai_ui_settings_view_t *settings);
 xiaotai_err_t xiaotai_live_set_network_info(const xiaotai_ui_network_view_t *net);
+xiaotai_err_t xiaotai_live_set_wall_clock(bool synced, int64_t unix_ms);
 xiaotai_err_t xiaotai_live_set_diag_info(const xiaotai_ui_diag_view_t *diag);
 xiaotai_err_t xiaotai_live_set_ai_caption(const char *text, const char *emotion);
 xiaotai_err_t xiaotai_live_set_ai_state(uint8_t phase, uint8_t speaker, uint8_t level,

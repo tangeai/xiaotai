@@ -133,6 +133,7 @@ static struct {
     xiaotai_cloud_service_wechat_ref last_wx_ref;
     unsigned room_create_calls;
     unsigned room_join_calls;
+    unsigned room_assign_calls;
     unsigned room_leave_calls;
     unsigned bind_replay_calls;
     unsigned reprov_calls;
@@ -204,6 +205,7 @@ static xiaotai_err_t mock_room_join(xiaotai_cloud_service_session *cs, const cha
 static xiaotai_err_t mock_room_assign(xiaotai_cloud_service_session *cs, xiaotai_cloud_service_room *out)
 {
     (void)cs;
+    ++s_mock.room_assign_calls;
     memset(out, 0, sizeof(*out));
     out->assigned = s_mock.room_assigned;
     out->version = s_mock.room_ver;
@@ -693,6 +695,21 @@ static void verify_7_page_groups_on_resolution(uint16_t width, uint16_t height,
     owner_settle();
     assert(s_mock.bind_replay_calls == 1U);
 
+    /* Unbound physical CALL key MUST NOT pop WeChat authorization guide overlay! */
+    {
+        key_poll_arg_t kcall = {.raw_keys = XIAOTAI_LIVE_KEY_CALL_PRESSED, .now_ms = 10U};
+        assert(xiaotai_run(owner_key_cb, &kcall) == XIAOTAI_OK);
+        assert(xiaotai_signal_take(&s_owner_done, 5000U));
+        kcall.raw_keys = XIAOTAI_LIVE_KEY_CALL_RELEASED;
+        kcall.now_ms = 60U;
+        assert(xiaotai_run(owner_key_cb, &kcall) == XIAOTAI_OK);
+        assert(xiaotai_signal_take(&s_owner_done, 5000U));
+        assert(kcall.actions == 0U);
+        xiaotai_ui_info_t bi = {0};
+        assert(xiaotai_ui_inspect(0U, &bi) == XIAOTAI_OK);
+        assert(bi.overlay[0] == '\0');
+    }
+
     /* Transition to BOUND + Online -> Home Idle. */
     seed_bound_online_state();
     sync_and_fence(&surf, lvgl_theme, "home");
@@ -798,9 +815,12 @@ static void verify_7_page_groups_on_resolution(uint16_t width, uint16_t height,
     assert(xiaotai_intent_post("companion.call.hangup", NULL) == XIAOTAI_OK);
     owner_settle();
 
-    /* Group 4: Group Intercom Room (open room + disconnect preserves assignment). */
+    /* Group 4: Group Intercom Room (entering ROOM_MENU triggers ROOM_SYNC; open room + disconnect). */
+    const unsigned assign_before = s_mock.room_assign_calls;
     assert(xiaotai_run(owner_nav_cb, (void *)(uintptr_t)XIAOTAI_COMPANION_PAGE_ROOM_MENU) == XIAOTAI_OK);
     assert(xiaotai_signal_take(&s_owner_done, 5000U));
+    owner_settle();
+    assert(s_mock.room_assign_calls > assign_before);
     sync_and_fence(&surf, lvgl_theme, "room.menu");
     assert(xiaotai_intent_post("companion.room.create_open", NULL) == XIAOTAI_OK);
     owner_settle();
@@ -815,7 +835,7 @@ static void verify_7_page_groups_on_resolution(uint16_t width, uint16_t height,
     owner_settle();
     assert(s_mock.room_leave_calls == 0U);
 
-    /* Group 5: Live View + Talkback Stop (stops talkback without closing view) + View Close. */
+    /* Group 5: Live View + Talkback Stop (local privacy cut-off returning view to idle). */
     assert(xiaotai_intent_post("companion.view.start", NULL) == XIAOTAI_OK);
     owner_settle();
     {

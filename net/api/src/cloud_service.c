@@ -140,7 +140,7 @@ static void parse_bind_expiry(const char *body, size_t body_bytes, const char *t
     if (abs_exp <= 0 && rel_s <= 0 && temp_token) {
         (void)parse_jwt_exp(temp_token, &abs_exp);
     }
-    if (abs_exp > 0) {
+    if (abs_exp > 0 && abs_exp <= INT64_MAX / 1000LL) {
         if (xiaotai_clock_synced()) {
             const int64_t now_ms = xiaotai_clock_unix_ms();
             const int64_t exp_ms = abs_exp * 1000LL;

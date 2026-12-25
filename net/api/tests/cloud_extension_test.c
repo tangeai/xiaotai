@@ -2490,6 +2490,14 @@ void cloud_extension_test(const char *only)
     assert(!strcmp(bcode, "998877") && bexp1.known && bexp1.expires_at_unix_s == jwt_exp_s);
     assert(bexp1.remaining_s <= 180U && bexp1.remaining_s >= 170U); /* clamped to bind_budget_ms */
     assert(!CS(bind_close)(bs));
+
+    /* Huge abs_exp (> INT64_MAX/1000) must not overflow or report known expiry (UBSan-safe). */
+    report_response = "{\"code\":200,\"data\":{\"code\":\"112233\",\"temp_client_id\":\"guest\","
+                      "\"temp_token\":\"test\",\"exp\":9223372036854775}}";
+    assert(!CS(bind_report)(bs, &brep, 500));
+    assert(!CS(bind_code)(bs, bcode, sizeof bcode, &bexp1));
+    assert(!strcmp(bcode, "112233") && !bexp1.known && bexp1.expires_at_unix_s == 0LL);
+    assert(!CS(bind_close)(bs));
     report_response = NULL;
     assert(!CS(session_destroy)(&bs));
 

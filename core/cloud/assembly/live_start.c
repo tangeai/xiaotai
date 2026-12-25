@@ -279,7 +279,10 @@ static void build_profile_fields(xiaotai_cloud_service_profile_fields *out)
 
 static bool ensure_clock_synced(void)
 {
-    if (xiaotai_clock_synced()) return true;
+    if (xiaotai_clock_synced()) {
+        (void)xiaotai_live_set_wall_clock(true, xiaotai_clock_unix_ms());
+        return true;
+    }
     static const char *const k_time_servers[] = {"ntp.aliyun.com", "pool.ntp.org"};
     static const xiaotai_clock_config_t k_clock_cfg = {
         .servers = k_time_servers,
@@ -296,7 +299,10 @@ static bool ensure_clock_synced(void)
         if (abort_wait) return false;
 
         const xiaotai_err_t cerr = xiaotai_clock_sync(0U);
-        if (cerr == XIAOTAI_OK || xiaotai_clock_synced()) return true;
+        if (cerr == XIAOTAI_OK || xiaotai_clock_synced()) {
+            (void)xiaotai_live_set_wall_clock(true, xiaotai_clock_unix_ms());
+            return true;
+        }
         if (cerr != XIAOTAI_ERR_TIMEOUT) return false;
 
         const int64_t now = xiaotai_time_us();
@@ -425,28 +431,35 @@ static xiaotai_err_t sync_contacts(xiaotai_cloud_service_session *session)
     xiaotai_cloud_service_contact_stats stats = {0};
     xiaotai_err_t cerr = items ? xiaotai_cloud_service_contacts(session, items, LIVE_START_CONTACTS_CAP, &stats)
                                : XIAOTAI_ERR_NO_MEM;
-    if (cerr == XIAOTAI_OK) {
-        cerr = xiaotai_live_set_book(items, stats.count, &stats);
-        if (cerr == XIAOTAI_OK) {
-            xiaotai_cloud_service_wechat_entry *wx =
-                (xiaotai_cloud_service_wechat_entry *)xiaotai_mem_calloc(
-                    XIAOTAI_MEM_BULK, LIVE_START_CONTACTS_CAP, sizeof(*wx));
-            if (wx) {
-                size_t wx_count = 0U;
-                while (wx_count < LIVE_START_CONTACTS_CAP) {
-                    const xiaotai_err_t werr =
-                        xiaotai_cloud_service_wechat_contact_get(session, (uint16_t)wx_count, &wx[wx_count]);
-                    if (werr != XIAOTAI_OK) break;
-                    ++wx_count;
-                }
-                if (wx_count > 0U || !stats.wechat) {
-                    (void)xiaotai_live_set_wechat_entries(wx, wx_count);
-                }
-                xiaotai_mem_free(wx);
+    /* Wipe legacy wx_* credentials immediately before crossing into L2 and on every return/OOM path. */
+    xiaotai_live_wipe(&stats.first_wechat, sizeof stats.first_wechat);
+    stats.has_first_wechat = false;
+
+    xiaotai_cloud_service_wechat_entry *wx = NULL;
+    size_t wx_count = 0U;
+    if (cerr == XIAOTAI_OK && stats.wechat > 0U) {
+        wx = (xiaotai_cloud_service_wechat_entry *)xiaotai_mem_calloc(
+            XIAOTAI_MEM_BULK, LIVE_START_CONTACTS_CAP, sizeof(*wx));
+        if (!wx) {
+            cerr = XIAOTAI_ERR_NO_MEM;
+        } else {
+            while (wx_count < LIVE_START_CONTACTS_CAP) {
+                const xiaotai_err_t werr =
+                    xiaotai_cloud_service_wechat_contact_get(session, (uint16_t)wx_count, &wx[wx_count]);
+                if (werr != XIAOTAI_OK) break;
+                ++wx_count;
             }
         }
     }
+    if (cerr == XIAOTAI_OK) {
+        cerr = xiaotai_live_set_book(items, stats.count, &stats);
+        if (cerr == XIAOTAI_OK) {
+            (void)xiaotai_live_set_wechat_entries(wx, wx_count);
+        }
+    }
+    if (wx) xiaotai_mem_free(wx);
     if (items) xiaotai_mem_free(items);
+    xiaotai_live_wipe(&stats.first_wechat, sizeof stats.first_wechat);
 
     if (cerr == XIAOTAI_OK) {
         xiaotai_ui_snapshot_t snap = {.version = XIAOTAI_UI_CONTRACT_VERSION, .size = sizeof(snap)};

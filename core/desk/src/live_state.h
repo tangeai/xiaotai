@@ -366,6 +366,11 @@ typedef struct {
     live_queued_req_t queue[LIVE_QUEUE_CAP];
     size_t q_head;
     size_t q_count;
+
+    /* Monotonic wall-clock anchor synced from assembly/cloud layer (zero port/clock.h dependency in core/desk). */
+    bool wall_clock_synced;
+    int64_t wall_clock_anchor_unix_s;
+    int64_t wall_clock_anchor_mono_us;
 } live_state_t;
 
 live_state_t *live_state_ptr(void);

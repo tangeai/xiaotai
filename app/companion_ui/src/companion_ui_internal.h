@@ -130,6 +130,7 @@ typedef struct {
     xiaotai_ui_wechat_contact_t wechat_cache[COMPANION_MAX_CONTACTS];
     uint16_t wechat_cache_count;
     uint64_t wechat_contacts_rev;
+    uint64_t wechat_book_gen;
     uint32_t wechat_contacts_fetches;
 
     xiaotai_ui_contact_t device_cache[COMPANION_MAX_CONTACTS];
@@ -139,6 +140,7 @@ typedef struct {
     xiaotai_ui_recent_call_t recent_cache[COMPANION_MAX_RECENT];
     uint16_t recent_cache_count;
     uint64_t recent_calls_rev;
+    uint64_t recent_book_gen;
     uint32_t recent_calls_fetches;
 
     xiaotai_ui_room_member_t member_cache[COMPANION_MAX_ROOM_MEMBERS];

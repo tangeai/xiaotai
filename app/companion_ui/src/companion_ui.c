@@ -156,10 +156,21 @@ void companion_ensure_diag_cache(companion_ui_state_t *st)
     }
 }
 
+/* Owner-only static staging buffers to avoid torn caches on mid-fetch BUSY/INVALID_STATE
+ * and avoid large stack frames under strict embedded stack budgets. */
+static xiaotai_ui_wechat_contact_t s_wx_stage[COMPANION_MAX_CONTACTS];
+static xiaotai_ui_contact_t s_dev_stage[COMPANION_MAX_CONTACTS];
+static xiaotai_ui_recent_call_t s_recent_stage[COMPANION_MAX_RECENT];
+static xiaotai_ui_room_member_t s_member_stage[COMPANION_MAX_ROOM_MEMBERS];
+
 void companion_ensure_contacts_cache(companion_ui_state_t *st)
 {
     const uint64_t wx_rev = st->snap.wechat_contacts_revision;
-    if (wx_rev != 0U && wx_rev != st->wechat_contacts_rev) {
+    if (wx_rev == 0U) {
+        st->wechat_cache_count = 0U;
+        st->wechat_contacts_rev = 0U;
+        st->wechat_book_gen = 0U;
+    } else if (wx_rev != st->wechat_contacts_rev) {
         uint16_t n = 0U;
         const uint16_t lim = st->snap.wechat_count < COMPANION_MAX_CONTACTS
                                  ? st->snap.wechat_count
@@ -173,17 +184,22 @@ void companion_ensure_contacts_cache(companion_ui_state_t *st)
                 ok = false;
                 break;
             }
-            st->wechat_cache[n++] = item;
+            s_wx_stage[n++] = item;
         }
         if (ok) {
+            if (n > 0U) memcpy(st->wechat_cache, s_wx_stage, (size_t)n * sizeof(st->wechat_cache[0]));
             st->wechat_cache_count = n;
             st->wechat_contacts_rev = wx_rev;
+            st->wechat_book_gen = st->snap.contacts_generation;
             ++st->wechat_contacts_fetches;
         }
     }
 
     const uint64_t book_gen = st->snap.contacts_generation;
-    if (book_gen != 0U && book_gen != st->device_book_gen) {
+    if (book_gen == 0U) {
+        st->device_cache_count = 0U;
+        st->device_book_gen = 0U;
+    } else if (book_gen != st->device_book_gen) {
         uint16_t n = 0U;
         const uint16_t lim = st->snap.device_count < COMPANION_MAX_CONTACTS
                                  ? st->snap.device_count
@@ -197,9 +213,10 @@ void companion_ensure_contacts_cache(companion_ui_state_t *st)
                 ok = false;
                 break;
             }
-            st->device_cache[n++] = item;
+            s_dev_stage[n++] = item;
         }
         if (ok) {
+            if (n > 0U) memcpy(st->device_cache, s_dev_stage, (size_t)n * sizeof(st->device_cache[0]));
             st->device_cache_count = n;
             st->device_book_gen = book_gen;
         }
@@ -209,7 +226,13 @@ void companion_ensure_contacts_cache(companion_ui_state_t *st)
 void companion_ensure_recent_cache(companion_ui_state_t *st)
 {
     const uint64_t rev = st->snap.recent_calls_revision;
-    if (rev == 0U || rev == st->recent_calls_rev) return;
+    if (rev == 0U) {
+        st->recent_cache_count = 0U;
+        st->recent_calls_rev = 0U;
+        st->recent_book_gen = 0U;
+        return;
+    }
+    if (rev == st->recent_calls_rev) return;
     uint16_t n = 0U;
     const uint16_t lim = st->snap.recent_calls_count < COMPANION_MAX_RECENT
                              ? st->snap.recent_calls_count
@@ -223,11 +246,13 @@ void companion_ensure_recent_cache(companion_ui_state_t *st)
             ok = false;
             break;
         }
-        st->recent_cache[n++] = item;
+        s_recent_stage[n++] = item;
     }
     if (ok) {
+        if (n > 0U) memcpy(st->recent_cache, s_recent_stage, (size_t)n * sizeof(st->recent_cache[0]));
         st->recent_cache_count = n;
         st->recent_calls_rev = rev;
+        st->recent_book_gen = st->snap.contacts_generation;
         ++st->recent_calls_fetches;
     }
 }
@@ -254,9 +279,10 @@ void companion_ensure_members_cache(companion_ui_state_t *st)
             ok = false;
             break;
         }
-        st->member_cache[n++] = m;
+        s_member_stage[n++] = m;
     }
     if (ok) {
+        if (n > 0U) memcpy(st->member_cache, s_member_stage, (size_t)n * sizeof(st->member_cache[0]));
         st->member_cache_count = n;
         st->member_cache_rev = rev;
     }
@@ -454,6 +480,8 @@ static void on_intent(const xiaotai_args_t *args, void *ctx)
     } else if (strcmp(n, COMP_INTENT_NAV_ROOM_MENU) == 0) {
         clear_invite_buffers(st);
         st->user_page = XIAOTAI_COMPANION_PAGE_ROOM_MENU;
+        /* Profile §6.4: explicit entry into Room page refreshes room assignment. */
+        (void)companion_post_action(XIAOTAI_UI_ROOM_SYNC, 0U, 0U, 0U, NULL);
     } else if (strcmp(n, COMP_INTENT_NAV_ROOM_INVITE) == 0) {
         clear_invite_buffers(st);
         st->user_page = XIAOTAI_COMPANION_PAGE_ROOM_INVITE;
@@ -481,22 +509,26 @@ static void on_intent(const xiaotai_args_t *args, void *ctx)
         st->overlay = COMP_OVERLAY_WECHAT_GUIDE;
     } else if (strcmp(n, COMP_INTENT_CALL_WECHAT) == 0) {
         const uint16_t idx = (a->value >= 0) ? (uint16_t)a->value : 0U;
-        const bool video_ok = st->dial_video_mode &&
-                              (idx < st->wechat_cache_count ? st->wechat_cache[idx].video_capable != 0U : true);
-        const uint8_t act = video_ok ? XIAOTAI_UI_WECHAT_VIDEO_DIAL : XIAOTAI_UI_WECHAT_AUDIO_DIAL;
-        (void)companion_post_action(act, snap->contacts_generation, idx, 0U, NULL);
+        if (st->wechat_book_gen != 0U && idx < st->wechat_cache_count) {
+            const bool video_ok = st->dial_video_mode && st->wechat_cache[idx].video_capable != 0U;
+            const uint8_t act = video_ok ? XIAOTAI_UI_WECHAT_VIDEO_DIAL : XIAOTAI_UI_WECHAT_AUDIO_DIAL;
+            (void)companion_post_action(act, st->wechat_book_gen, idx, 0U, NULL);
+        }
     } else if (strcmp(n, COMP_INTENT_CALL_DEVICE) == 0) {
         const uint16_t idx = (a->value >= 0) ? (uint16_t)a->value : 0U;
-        const uint8_t act = st->dial_video_mode ? XIAOTAI_UI_VIDEO_DIAL : XIAOTAI_UI_DIAL;
-        (void)companion_post_action(act, snap->contacts_generation, idx, 0U, NULL);
+        if (st->device_book_gen != 0U && idx < st->device_cache_count) {
+            const uint8_t act = st->dial_video_mode ? XIAOTAI_UI_VIDEO_DIAL : XIAOTAI_UI_DIAL;
+            (void)companion_post_action(act, st->device_book_gen, idx, 0U, NULL);
+        }
     } else if (strcmp(n, COMP_INTENT_CALL_REDIAL) == 0) {
         const uint16_t ridx = (a->value >= 0) ? (uint16_t)a->value : 0U;
-        if (ridx < st->recent_cache_count && st->recent_cache[ridx].contact_index_valid) {
+        if (ridx < st->recent_cache_count && st->recent_cache[ridx].contact_index_valid &&
+            st->recent_book_gen != 0U) {
             const xiaotai_ui_recent_call_t *rc = &st->recent_cache[ridx];
             const uint8_t act = rc->is_wechat
                                     ? (rc->video ? XIAOTAI_UI_WECHAT_VIDEO_DIAL : XIAOTAI_UI_WECHAT_AUDIO_DIAL)
                                     : (rc->video ? XIAOTAI_UI_VIDEO_DIAL : XIAOTAI_UI_DIAL);
-            (void)companion_post_action(act, snap->contacts_generation, rc->contact_index, 0U, NULL);
+            (void)companion_post_action(act, st->recent_book_gen, rc->contact_index, 0U, NULL);
         }
     } else if (strcmp(n, COMP_INTENT_CALL_ANSWER) == 0) {
         (void)companion_post_action(XIAOTAI_UI_ANSWER, snap->call.generation, 0U, 0U, NULL);
@@ -766,6 +798,9 @@ static bool dispatch_key_event(companion_ui_state_t *st, const xiaotai_key_gestu
         return false;
 
     case XIAOTAI_KEY_ID_CALL:
+        if (snap->provisioning != XIAOTAI_UI_SETUP_OFF || snap->binding.state != XIAOTAI_UI_BOUND) {
+            return false;
+        }
         if (snap->call.state == XIAOTAI_UI_CALL_RINGING) {
             if (ev->kind == XIAOTAI_KEY_GESTURE_SHORT) {
                 return companion_post_action(XIAOTAI_UI_ANSWER, snap->call.generation, 0U, 0U, NULL) == XIAOTAI_OK;
@@ -948,6 +983,9 @@ xiaotai_err_t xiaotai_companion_ui_navigate(xiaotai_companion_ui_page_t page)
     }
     st->overlay = COMP_OVERLAY_NONE;
     st->user_page = page;
+    if (page == XIAOTAI_COMPANION_PAGE_ROOM_MENU) {
+        (void)companion_post_action(XIAOTAI_UI_ROOM_SYNC, 0U, 0U, 0U, NULL);
+    }
     return xiaotai_companion_ui_sync();
 }
 

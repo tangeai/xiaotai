@@ -5,7 +5,6 @@
 #include <string.h>
 
 #include "xiaotai/json.h"
-#include "xiaotai/port/clock.h"
 #include "xiaotai/port/log.h"
 #include "xiaotai/port/mem.h"
 
@@ -125,10 +124,10 @@ static void record_recent_call_locked(xiaotai_ui_call_reason_t reason)
             entry.duration_s = secs > UINT32_MAX ? UINT32_MAX : (uint32_t)secs;
         }
     }
-    if (xiaotai_clock_synced()) {
-        const int64_t unix_ms = xiaotai_clock_unix_ms();
-        if (unix_ms > 0) {
-            const uint64_t unix_s = (uint64_t)(unix_ms / 1000LL);
+    if (g_live.wall_clock_synced && g_live.wall_clock_anchor_unix_s > 0) {
+        const int64_t delta_us = xiaotai_time_us() - g_live.wall_clock_anchor_mono_us;
+        const int64_t unix_s = g_live.wall_clock_anchor_unix_s + (delta_us > 0 ? (delta_us / 1000000LL) : 0LL);
+        if (unix_s > 0) {
             entry.timestamp_s = unix_s > UINT32_MAX ? UINT32_MAX : (uint32_t)unix_s;
         }
     }

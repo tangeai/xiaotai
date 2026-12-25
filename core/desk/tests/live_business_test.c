@@ -7209,6 +7209,19 @@ static void test_v3_contract_actions_and_subviews(void)
     settle();
     assert(snap_now().mic_muted == 0U);
 
+    /* Unsupported setting bit in supported_mask must be rejected with NOT_SUPPORTED. */
+    xiaotai_ui_settings_view_t restricted = sv;
+    restricted.supported_mask &= ~(UINT32_C(1) << XIAOTAI_UI_SETTING_BRIGHTNESS);
+    assert(xiaotai_live_set_settings(&restricted) == XIAOTAI_OK);
+    xiaotai_ui_request_t set_bright = {
+        .version = XIAOTAI_UI_CONTRACT_VERSION, .size = sizeof set_bright,
+        .action = XIAOTAI_UI_SETTING_SET, .muted = (uint8_t)XIAOTAI_UI_SETTING_BRIGHTNESS, .value = 50U,
+    };
+    const unsigned cb_before_unsup = s_v3_setting_cb_calls;
+    assert(xiaotai_ui_post(&set_bright) == XIAOTAI_ERR_NOT_SUPPORTED);
+    settle();
+    assert(s_v3_setting_cb_calls == cb_before_unsup);
+
     /* CONTACTS_REFRESH invokes hook. */
     view_post(XIAOTAI_UI_CONTACTS_REFRESH, 0U);
     assert(s_v3_contacts_refresh_calls == 1U);
@@ -7241,7 +7254,7 @@ static void test_v3_contract_actions_and_subviews(void)
     snap = snap_now();
     assert(snap.view.state == XIAOTAI_UI_SESSION_IDLE && snap.view_talkback == 0U && xiaotai_lease_idle());
 
-    /* 7. Binding expiry passthrough + local-only BIND_REPLAY_CODE. */
+    /* 7. Binding expiry passthrough (monotonic countdown + expiry to 0) + local-only BIND_REPLAY_CODE. */
     const xiaotai_ui_binding_t bwait = {.generation = 77U, .state = XIAOTAI_UI_BIND_WAITING, .code = "246810"};
     assert(xiaotai_live_set_binding(&bwait) == XIAOTAI_OK);
     const xiaotai_cloud_service_expiry bexp = {.known = true, .remaining_ms = 90000U, .remaining_s = 90U};
@@ -7256,6 +7269,55 @@ static void test_v3_contract_actions_and_subviews(void)
     assert(xiaotai_ui_post(&replay_req) == XIAOTAI_OK);
     settle();
     assert(s_v3_bind_replay_calls == 1U && snap_now().bind_expiry_known == 1U);
+    /* Short expiry reaches 0 purely from monotonic xiaotai_time_us(). */
+    const xiaotai_cloud_service_expiry bexp_short = {.known = true, .remaining_ms = 50U, .remaining_s = 1U};
+    assert(xiaotai_live_set_binding_expiry(&bexp_short, XIAOTAI_UI_BIND_REASON_NONE) == XIAOTAI_OK);
+    xiaotai_delay_ms(80U);
+    assert(snap_now().bind_remaining_s == 0U);
+
+    /* 8. Monotonic wall-clock anchor populates time_synced and recent_call timestamp_s without port/clock.h. */
+    assert(xiaotai_live_set_wall_clock(false, 0LL) == XIAOTAI_OK);
+    assert(snap_now().time_synced == 0U);
+    assert(xiaotai_live_set_wall_clock(true, 1770000000000LL) == XIAOTAI_OK);
+    snap = snap_now();
+    assert(snap.time_synced == 1U);
+    assert(xiaotai_ui_network_view(snap.network_revision, &nv) == XIAOTAI_OK && nv.time_synced == 1U);
+    const xiaotai_ui_binding_t bbound = {.generation = 78U, .state = XIAOTAI_UI_BOUND};
+    assert(xiaotai_live_set_binding(&bbound) == XIAOTAI_OK);
+    xiaotai_ui_request_t wx_dial = {
+        .version = XIAOTAI_UI_CONTRACT_VERSION, .size = sizeof wx_dial,
+        .action = XIAOTAI_UI_WECHAT_AUDIO_DIAL, .generation = snap.contacts_generation, .value = 0U,
+    };
+    assert(xiaotai_ui_post(&wx_dial) == XIAOTAI_OK);
+    settle();
+    snap = snap_now();
+    assert(snap.call.state == XIAOTAI_UI_CALL_DIALING);
+    view_post(XIAOTAI_UI_HANGUP, snap.call.generation);
+    snap = snap_now();
+    assert(snap.recent_calls_count >= 1U);
+    xiaotai_ui_recent_call_t rc_ts = {0};
+    assert(xiaotai_ui_recent_call(snap.recent_calls_revision, 0U, &rc_ts) == XIAOTAI_OK);
+    assert(rc_ts.timestamp_s >= 1770000000U && rc_ts.timestamp_s <= 1770000060U);
+    assert(rc_ts.contact_index_valid == 1U);
+
+    /* 9. Replacing WeChat contacts bumps contacts_generation and invalidates recent_calls indices. */
+    const uint64_t prev_book_gen = snap.contacts_generation;
+    const uint64_t rc_rev_before = snap.recent_calls_revision;
+    const xiaotai_cloud_service_wechat_entry wx_reordered[1] = {
+        {.ref = {{1U, 2002U}}, .video_capable = true, .name = "新联系人"},
+    };
+    assert(xiaotai_live_set_wechat_entries(wx_reordered, 1U) == XIAOTAI_OK);
+    snap = snap_now();
+    assert(snap.contacts_generation != prev_book_gen);
+    assert(snap.recent_calls_revision > rc_rev_before);
+    assert(xiaotai_ui_recent_call(snap.recent_calls_revision, 0U, &rc_ts) == XIAOTAI_OK);
+    assert(rc_ts.contact_index_valid == 0U && rc_ts.contact_index == 0U);
+    /* Stale book generation from before contact reorder MUST be rejected (prevents misdial). */
+    xiaotai_ui_request_t stale_wx_dial = {
+        .version = XIAOTAI_UI_CONTRACT_VERSION, .size = sizeof stale_wx_dial,
+        .action = XIAOTAI_UI_WECHAT_AUDIO_DIAL, .generation = prev_book_gen, .value = 0U,
+    };
+    assert(xiaotai_ui_post(&stale_wx_dial) == XIAOTAI_ERR_INVALID_STATE);
 
     xiaotai_live_reset();
     xiaotai_framework_reset();
