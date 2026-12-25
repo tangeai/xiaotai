@@ -102,7 +102,15 @@ static void discard_scan(void)
 
 static bool secure_mode(wifi_security_t mode)
 {
-    return mode == WIFI_SECURITY_WPA2_AES || mode == WIFI_SECURITY_WPA3_SAE;
+    switch (mode) {
+    case WIFI_SECURITY_WPA2_AES:
+    case WIFI_SECURITY_WPA2_MIXED:
+    case WIFI_SECURITY_WPA3_SAE:
+    case WIFI_SECURITY_WPA3_WPA2_MIXED:
+        return true;
+    default:
+        return false;
+    }
 }
 
 static int on_event(void *ctx, event_module_t module, int id, void *data)

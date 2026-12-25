@@ -86,8 +86,9 @@ int main(void)
     xiaotai_net_ap_config_t setup = {.ssid = "setup", .ipv4 = inet_addr("192.168.4.1")};
     assert(d->ap_start(w, &setup) == XIAOTAI_OK && d->ap_stop(w) == XIAOTAI_OK);
     strcpy(creds.password, "test-password");
-    const int weak[] = {WIFI_SECURITY_NONE, WIFI_SECURITY_WPA_AES, WIFI_SECURITY_WPA_TKIP,
-                        WIFI_SECURITY_WPA2_TKIP, WIFI_SECURITY_WPA2_MIXED, WIFI_SECURITY_AUTO};
+    const int weak[] = {WIFI_SECURITY_NONE, WIFI_SECURITY_WEP, WIFI_SECURITY_WPA_TKIP,
+                        WIFI_SECURITY_WPA_AES, WIFI_SECURITY_WPA_MIXED, WIFI_SECURITY_WPA2_TKIP,
+                        WIFI_SECURITY_EAP, WIFI_SECURITY_OWE, WIFI_SECURITY_AUTO};
     unsigned before = starts;
     for (unsigned i = 0; i < sizeof weak / sizeof weak[0]; ++i) {
         scanned = weak[i];
@@ -95,8 +96,9 @@ int main(void)
         assert(starts == before && last.kind == XIAOTAI_NET_DRIVER_LOST &&
                last.token == 40 + i && last.loss == XIAOTAI_NET_LOSS_SECURITY);
     }
-    const int allowed[] = {WIFI_SECURITY_WPA2_AES, WIFI_SECURITY_WPA3_SAE};
-    for (unsigned i = 0; i < 2; ++i) {
+    const int allowed[] = {WIFI_SECURITY_WPA2_AES, WIFI_SECURITY_WPA2_MIXED,
+                           WIFI_SECURITY_WPA3_SAE, WIFI_SECURITY_WPA3_WPA2_MIXED};
+    for (unsigned i = 0; i < sizeof allowed / sizeof allowed[0]; ++i) {
         scanned = negotiated = allowed[i];
         assert(d->join(w, 60 + i, &creds, XIAOTAI_NET_JOIN_REQUIRE_WPA2) == XIAOTAI_OK);
         callbacks[EVENT_WIFI_STA_CONNECTED](NULL, EVENT_MOD_WIFI, EVENT_WIFI_STA_CONNECTED, &ap);
@@ -106,7 +108,17 @@ int main(void)
         assert(d->leave(w) == XIAOTAI_OK && emitted == prior + 1 && last.loss == XIAOTAI_NET_LOSS_REQUESTED);
         stop_callback = false;
     }
-    scanned = WIFI_SECURITY_WPA2_AES;
+    scanned = WIFI_SECURITY_WPA3_WPA2_MIXED;
+    assert(d->scan(w, 68) == XIAOTAI_OK);
+    callbacks[EVENT_WIFI_SCAN_DONE](NULL, EVENT_MOD_WIFI, EVENT_WIFI_SCAN_DONE, NULL);
+    assert(d->scan_read(w, &record, 1, &count, &truncated) == XIAOTAI_OK);
+    assert(count == 1 && record.security == XIAOTAI_NET_SECURITY_WPA2_WPA3);
+    scanned = WIFI_SECURITY_WPA2_MIXED;
+    assert(d->scan(w, 69) == XIAOTAI_OK);
+    callbacks[EVENT_WIFI_SCAN_DONE](NULL, EVENT_MOD_WIFI, EVENT_WIFI_SCAN_DONE, NULL);
+    assert(d->scan_read(w, &record, 1, &count, &truncated) == XIAOTAI_OK);
+    assert(count == 1 && record.security == XIAOTAI_NET_SECURITY_WPA2);
+    scanned = WIFI_SECURITY_WPA3_WPA2_MIXED;
     negotiated = WIFI_SECURITY_WPA_TKIP;
     const unsigned prior = emitted, old_stops = stops;
     assert(d->join(w, 70, &creds, XIAOTAI_NET_JOIN_REQUIRE_WPA2) == XIAOTAI_OK);
@@ -148,6 +160,12 @@ int main(void)
     assert(d->join(w, 76, &creds, XIAOTAI_NET_JOIN_REQUIRE_WPA2) == XIAOTAI_OK);
     callbacks[EVENT_WIFI_STA_CONNECTED](NULL, EVENT_MOD_WIFI, EVENT_WIFI_STA_CONNECTED, &ap);
     assert(last.token == 76 && last.kind == XIAOTAI_NET_DRIVER_JOINED);
+    assert(d->leave(w) == XIAOTAI_OK);
+    scanned = WIFI_SECURITY_WPA3_WPA2_MIXED;
+    negotiated = second_security = WIFI_SECURITY_WPA2_MIXED;
+    assert(d->join(w, 78, &creds, XIAOTAI_NET_JOIN_REQUIRE_WPA2) == XIAOTAI_OK);
+    callbacks[EVENT_WIFI_STA_CONNECTED](NULL, EVENT_MOD_WIFI, EVENT_WIFI_STA_CONNECTED, &ap);
+    assert(last.token == 78 && last.kind == XIAOTAI_NET_DRIVER_JOINED);
     assert(d->leave(w) == XIAOTAI_OK);
     second_security = WIFI_SECURITY_WPA_TKIP;
     assert(d->join(w, 77, &creds, XIAOTAI_NET_JOIN_REQUIRE_WPA2) == XIAOTAI_OK);

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "net_platform.h"
 #include "trace_internal.h"
+#include "xiaotai/port/os.h"
 #include <arpa/inet.h>
 #include <assert.h>
 #include <string.h>
@@ -8,6 +9,20 @@
 #include <unistd.h>
 
 static size_t traced;
+static unsigned portal_task_creates;
+static xiaotai_mem_kind_t portal_task_stack;
+static uint32_t portal_task_stack_bytes;
+
+xiaotai_err_t __real_xiaotai_task_create(const xiaotai_task_config_t *config, xiaotai_task_t *task);
+xiaotai_err_t __wrap_xiaotai_task_create(const xiaotai_task_config_t *config, xiaotai_task_t *task)
+{
+    if (config && config->name && !strcmp(config->name, "net_portal")) {
+        ++portal_task_creates;
+        portal_task_stack = config->stack;
+        portal_task_stack_bytes = config->stack_bytes;
+    }
+    return __real_xiaotai_task_create(config, task);
+}
 
 void net_trace_socket(const uint8_t from[4], size_t received)
 {
@@ -89,6 +104,7 @@ int main(void)
     net_platform_udp_close(fd);
     assert(net_platform_udp_receive(-1, bytes, sizeof bytes, &peer) < 0);
     assert(net_platform_server_start(ip, 65536, handle, &ip) == XIAOTAI_OK);
+    assert(portal_task_creates == 1 && portal_task_stack == XIAOTAI_MEM_BULK && portal_task_stack_bytes == 65536);
     request("POST /join?a HTTP/1.1\r\noRiGin: http://localhost\r\nContent-Length: 3\r\n\r\nabc", true);
     request("POST / HTTP/1.1\r\nContent-Length: 9999999999999999999999999\r\n\r\n", false);
     request("GET / HTTP/1.1\r\nOrigin: a\r\nOrigin: b\r\n\r\n", false);

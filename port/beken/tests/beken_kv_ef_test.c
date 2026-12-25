@@ -6,12 +6,58 @@
  * partial erase_all failure retention. */
 #include "kv_backend.h"
 #include "xiaotai/port/kv.h"
+#include "xiaotai/port/log.h"
+#include "xiaotai/port/mem.h"
 #include <easyflash.h>
 
 #include <assert.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <string.h>
+
+/* ------------------------------------------- memory allocation fault hooks */
+
+static atomic_bool s_fail_internal_alloc;
+static atomic_uint s_internal_allocs;
+static atomic_uint s_bulk_allocs;
+
+void *__real_xiaotai_mem_alloc(xiaotai_mem_kind_t kind, size_t size);
+void *__wrap_xiaotai_mem_alloc(xiaotai_mem_kind_t kind, size_t size)
+{
+    if (kind == XIAOTAI_MEM_INTERNAL) {
+        if (atomic_load(&s_fail_internal_alloc)) return NULL;
+        atomic_fetch_add(&s_internal_allocs, 1U);
+    } else if (kind == XIAOTAI_MEM_BULK) {
+        atomic_fetch_add(&s_bulk_allocs, 1U);
+    }
+    return __real_xiaotai_mem_alloc(kind, size);
+}
+
+void *__real_xiaotai_mem_calloc(xiaotai_mem_kind_t kind, size_t count, size_t size);
+void *__wrap_xiaotai_mem_calloc(xiaotai_mem_kind_t kind, size_t count, size_t size)
+{
+    if (kind == XIAOTAI_MEM_INTERNAL) {
+        if (atomic_load(&s_fail_internal_alloc)) return NULL;
+        atomic_fetch_add(&s_internal_allocs, 1U);
+    } else if (kind == XIAOTAI_MEM_BULK) {
+        atomic_fetch_add(&s_bulk_allocs, 1U);
+    }
+    return __real_xiaotai_mem_calloc(kind, count, size);
+}
+
+/* Minimal system log level stub mirroring port/beken/log.c for log_store.c. */
+static atomic_uint s_sys_level = XIAOTAI_LOG_LEVEL_INFO;
+
+xiaotai_err_t xiaotai_log_set_system_level(uint8_t level)
+{
+    if (level > XIAOTAI_LOG_LEVEL_DEBUG) return XIAOTAI_ERR_INVALID_ARG;
+    atomic_store(&s_sys_level, (unsigned)level);
+    return XIAOTAI_OK;
+}
+
+uint8_t xiaotai_log_system_level(void) { return (uint8_t)atomic_load(&s_sys_level); }
+uint8_t xiaotai_log_system_level_max(void) { return XIAOTAI_LOG_LEVEL_DEBUG; }
 
 /* ----------------------------------------------------- mock EasyFlash store */
 
@@ -28,6 +74,8 @@ typedef struct {
 
 static mock_ef_entry_t s_ef[MOCK_EF_MAX_ENTRIES];
 static int s_ef_init_calls;
+static int s_ef_save_calls;
+static bool s_fail_save;
 static const char *s_fail_set_key;
 static const char *s_fail_del_key;
 
@@ -35,6 +83,12 @@ EfErrCode easyflash_init(void)
 {
     ++s_ef_init_calls;
     return EF_NO_ERR;
+}
+
+EfErrCode ef_save_env(void)
+{
+    ++s_ef_save_calls;
+    return s_fail_save ? EF_WRITE_ERR : EF_NO_ERR;
 }
 
 size_t ef_get_env_blob(const char *key, void *value_buf, size_t buf_len, size_t *saved_value_len)
@@ -186,6 +240,52 @@ int main(void)
     assert(xiaotai_kv_get_str("wifi", "__idx", str_out, sizeof(str_out), 1000U) == XIAOTAI_ERR_NOT_FOUND);
     assert(xiaotai_kv_get_str("other", "keep", str_out, sizeof(str_out), 1000U) == XIAOTAI_OK);
     assert(strcmp(str_out, "stay") == 0);
+
+    /* 10. Tight internal SRAM regression (AT+LOGLEVEL APP 2 -> SAVE -> reboot -> restore):
+     * With XIAOTAI_MEM_INTERNAL allocations failing (simulating fragmented ~14 KiB AP SRAM),
+     * kv_ef MUST use XIAOTAI_MEM_BULK / stack staging so log_save persists to EasyFlash,
+     * commits via ef_save_env(), and log_load() restores app=2 after simulated reboot. */
+    xiaotai_kv_stats_t before_stats = {0};
+    xiaotai_kv_stats(&before_stats);
+    const int saves_before = s_ef_save_calls;
+    atomic_store(&s_internal_allocs, 0U);
+    atomic_store(&s_fail_internal_alloc, true);
+
+    assert(xiaotai_log_set_level(XIAOTAI_LOG_LEVEL_WARN) == XIAOTAI_OK);
+    assert(xiaotai_log_save() == XIAOTAI_OK);
+    assert(xiaotai_kv_flush(1000U) == XIAOTAI_OK);
+
+    xiaotai_kv_stats_t after_stats = {0};
+    xiaotai_kv_stats(&after_stats);
+    assert(after_stats.failures == before_stats.failures);
+    assert(s_ef_save_calls > saves_before);
+    assert(atomic_load(&s_internal_allocs) == 0U);
+
+    /* Simulate cold reboot: reset runtime log thresholds to defaults, keep EasyFlash flash store. */
+    assert(xiaotai_log_set_level(XIAOTAI_LOG_LEVEL_INFO) == XIAOTAI_OK);
+    assert(xiaotai_log_set_system_level(XIAOTAI_LOG_LEVEL_INFO) == XIAOTAI_OK);
+    xiaotai_log_load();
+    uint8_t saved_app = 0U, saved_sys = 0U;
+    assert(xiaotai_log_level() == XIAOTAI_LOG_LEVEL_WARN);
+    assert(xiaotai_log_saved(&saved_app, &saved_sys) && saved_app == XIAOTAI_LOG_LEVEL_WARN &&
+           saved_sys == XIAOTAI_LOG_LEVEL_INFO);
+
+    /* Large blob (>64 B) round-trip + erase_space must also succeed without internal SRAM heap. */
+    uint8_t big_in[128];
+    uint8_t big_out[128] = {0};
+    for (size_t i = 0U; i < sizeof(big_in); ++i) big_in[i] = (uint8_t)(i ^ 0x5AU);
+    assert(xiaotai_kv_set("xt_big", "payload", big_in, sizeof(big_in), 1000U) == XIAOTAI_OK);
+    size_t big_sz = sizeof(big_out);
+    assert(xiaotai_kv_get_blob_strict("xt_big", "payload", big_out, &big_sz, 1000U) == XIAOTAI_OK);
+    assert(big_sz == sizeof(big_in) && memcmp(big_in, big_out, sizeof(big_in)) == 0);
+    assert(xiaotai_kv_erase_space("xt_big", 1000U) == XIAOTAI_OK);
+    assert(atomic_load(&s_internal_allocs) == 0U);
+
+    /* ef_save_env() failure must propagate on commit. */
+    s_fail_save = true;
+    assert(xiaotai_kv_set_u8("xt_big", "flag", 1U, 1000U) == XIAOTAI_FAIL);
+    s_fail_save = false;
+    atomic_store(&s_fail_internal_alloc, false);
 
     puts("port_beken_kv_ef: ok");
     return 0;

@@ -262,7 +262,7 @@ xiaotai_err_t net_platform_server_start(uint32_t ip, uint32_t stack, net_request
                                         .stack_bytes = stack,
                                         .priority = 8,
                                         .core = XIAOTAI_CORE_ANY,
-                                        .stack = XIAOTAI_MEM_INTERNAL};
+                                        .stack = XIAOTAI_MEM_BULK};
     err = xiaotai_task_create(&task, &server.task);
     if (!err)
         return err;

@@ -27,6 +27,7 @@
 #define BK_KV_EF_NAME_LIMIT 32U /* Matches real 398cab28 ef_def.h:50 EF_ENV_NAME_MAX */
 #define BK_KV_EF_KEY_MAX BK_KV_EF_NAME_LIMIT
 #define BK_KV_HDR_BYTES 4U
+#define BK_KV_SMALL_BUF_BYTES 64U
 #define BK_KV_MAGIC0 'X'
 #define BK_KV_MAGIC1 'K'
 
@@ -112,10 +113,24 @@ static xiaotai_err_t save_index(const char *space, const bk_kv_index_t *idx)
     return ef_set_env_blob(ikey, idx, bytes) == EF_NO_ERR ? XIAOTAI_OK : XIAOTAI_FAIL;
 }
 
+static void *kv_alloc(size_t size, bool zero)
+{
+    /* Prefer external BULK RAM (PSRAM on BK7258, mapped non-cacheable on AP/CP
+     * and copied into CP SRAM by flash_server before hardware flash access) so
+     * KV index/payload staging never OOMs under tight AP internal SRAM. */
+    void *ptr = zero ? xiaotai_mem_calloc(XIAOTAI_MEM_BULK, 1U, size)
+                     : xiaotai_mem_alloc(XIAOTAI_MEM_BULK, size);
+    if (!ptr) {
+        ptr = zero ? xiaotai_mem_calloc(XIAOTAI_MEM_INTERNAL, 1U, size)
+                   : xiaotai_mem_alloc(XIAOTAI_MEM_INTERNAL, size);
+    }
+    return ptr;
+}
+
 static xiaotai_err_t index_add_key(const char *space, const char *key, bool *added_new)
 {
     if (added_new) *added_new = false;
-    bk_kv_index_t *idx = (bk_kv_index_t *)xiaotai_mem_calloc(XIAOTAI_MEM_INTERNAL, 1U, sizeof(*idx));
+    bk_kv_index_t *idx = (bk_kv_index_t *)kv_alloc(sizeof(*idx), true);
     if (!idx) return XIAOTAI_ERR_NO_MEM;
     (void)load_index(space, idx);
     for (uint32_t i = 0U; i < idx->count; ++i) {
@@ -139,7 +154,7 @@ static xiaotai_err_t index_add_key(const char *space, const char *key, bool *add
 
 static void index_remove_key(const char *space, const char *key)
 {
-    bk_kv_index_t *idx = (bk_kv_index_t *)xiaotai_mem_calloc(XIAOTAI_MEM_INTERNAL, 1U, sizeof(*idx));
+    bk_kv_index_t *idx = (bk_kv_index_t *)kv_alloc(sizeof(*idx), true);
     if (!idx) return;
     if (load_index(space, idx)) {
         for (uint32_t i = 0U; i < idx->count; ++i) {
@@ -174,16 +189,16 @@ xiaotai_err_t xiaotai_kv_backend_open(const char *space, bool write, xiaotai_kv_
     if (!space || !*space || !handle) return XIAOTAI_ERR_INVALID_ARG;
     char ikey[BK_KV_EF_KEY_MAX];
     if (!format_idx_key(space, ikey)) return XIAOTAI_ERR_INVALID_ARG;
-    if (write) {
-        const xiaotai_err_t stack = xiaotai_require_internal_stack("ef_open_write");
-        if (stack != XIAOTAI_OK) return stack;
-    }
+    const xiaotai_err_t stack = xiaotai_require_internal_stack(write ? "ef_open_write" : "ef_open_read");
+    if (stack != XIAOTAI_OK) return stack;
 
-    uint32_t probe = 0U;
-    size_t saved = 0U;
-    const size_t got = ef_get_env_blob(ikey, &probe, sizeof(probe), &saved);
-    if (!write && (got == 0U || saved < sizeof(uint32_t))) {
-        return XIAOTAI_ERR_NOT_FOUND;
+    if (!write) {
+        uint32_t probe = 0U;
+        size_t saved = 0U;
+        const size_t got = ef_get_env_blob(ikey, &probe, sizeof(probe), &saved);
+        if (got == 0U || saved < sizeof(uint32_t)) {
+            return XIAOTAI_ERR_NOT_FOUND;
+        }
     }
 
     size_t free_idx = BK_KV_SPACES_MAX;
@@ -194,11 +209,6 @@ xiaotai_err_t xiaotai_kv_backend_open(const char *space, bool write, xiaotai_kv_
         }
     }
     if (free_idx == BK_KV_SPACES_MAX) return XIAOTAI_ERR_NO_MEM;
-
-    if (write && (got == 0U || saved < sizeof(uint32_t))) {
-        const uint32_t zero = 0U;
-        if (ef_set_env_blob(ikey, &zero, sizeof(zero)) != EF_NO_ERR) return XIAOTAI_FAIL;
-    }
 
     s_slots[free_idx].open = true;
     strncpy(s_slots[free_idx].space, space, XIAOTAI_KV_NAME_MAX);
@@ -244,16 +254,17 @@ static xiaotai_err_t read_tagged(xiaotai_kv_handle_t handle, const char *key, ui
         return XIAOTAI_ERR_INVALID_SIZE;
     }
 
-    uint8_t *tmp = (uint8_t *)xiaotai_mem_alloc(XIAOTAI_MEM_INTERNAL, saved);
+    uint8_t small[BK_KV_SMALL_BUF_BYTES];
+    uint8_t *tmp = saved <= sizeof(small) ? small : (uint8_t *)kv_alloc(saved, false);
     if (!tmp) return XIAOTAI_ERR_NO_MEM;
     size_t saved2 = 0U;
     const size_t got = ef_get_env_blob(ef_key, tmp, saved, &saved2);
     if (got != saved || saved2 != saved) {
-        xiaotai_mem_free(tmp);
+        if (tmp != small) xiaotai_mem_free(tmp);
         return XIAOTAI_FAIL;
     }
     if (payload_len > 0U) memcpy(data, tmp + BK_KV_HDR_BYTES, payload_len);
-    xiaotai_mem_free(tmp);
+    if (tmp != small) xiaotai_mem_free(tmp);
     *size = payload_len;
     return XIAOTAI_OK;
 }
@@ -307,7 +318,8 @@ static xiaotai_err_t write_tagged(xiaotai_kv_handle_t handle, const char *key, u
     if (ierr != XIAOTAI_OK) return ierr;
 
     const size_t total = BK_KV_HDR_BYTES + size;
-    uint8_t *buf = (uint8_t *)xiaotai_mem_alloc(XIAOTAI_MEM_INTERNAL, total);
+    uint8_t small[BK_KV_SMALL_BUF_BYTES];
+    uint8_t *buf = total <= sizeof(small) ? small : (uint8_t *)kv_alloc(total, false);
     if (!buf) {
         if (added_new) index_remove_key(slot->space, key);
         return XIAOTAI_ERR_NO_MEM;
@@ -319,7 +331,7 @@ static xiaotai_err_t write_tagged(xiaotai_kv_handle_t handle, const char *key, u
     if (size > 0U) memcpy(buf + BK_KV_HDR_BYTES, data, size);
 
     const EfErrCode rc = ef_set_env_blob(ef_key, buf, total);
-    xiaotai_mem_free(buf);
+    if (buf != small) xiaotai_mem_free(buf);
     if (rc != EF_NO_ERR) {
         if (added_new) index_remove_key(slot->space, key);
         return XIAOTAI_FAIL;
@@ -365,9 +377,9 @@ xiaotai_err_t xiaotai_kv_backend_erase_all(xiaotai_kv_handle_t handle)
     const xiaotai_err_t stack = xiaotai_require_internal_stack("ef_del_all");
     if (stack != XIAOTAI_OK) return stack;
 
-    bk_kv_index_t *idx = (bk_kv_index_t *)xiaotai_mem_calloc(XIAOTAI_MEM_INTERNAL, 1U, sizeof(*idx));
+    bk_kv_index_t *idx = (bk_kv_index_t *)kv_alloc(sizeof(*idx), true);
     if (!idx) return XIAOTAI_ERR_NO_MEM;
-    bk_kv_index_t *rem = (bk_kv_index_t *)xiaotai_mem_calloc(XIAOTAI_MEM_INTERNAL, 1U, sizeof(*rem));
+    bk_kv_index_t *rem = (bk_kv_index_t *)kv_alloc(sizeof(*rem), true);
     if (!rem) {
         xiaotai_mem_free(idx);
         return XIAOTAI_ERR_NO_MEM;
@@ -397,5 +409,8 @@ xiaotai_err_t xiaotai_kv_backend_erase_all(xiaotai_kv_handle_t handle)
 xiaotai_err_t xiaotai_kv_backend_commit(xiaotai_kv_handle_t handle)
 {
     if (!slot_from_handle(handle)) return XIAOTAI_ERR_INVALID_ARG;
-    return xiaotai_require_internal_stack("ef_commit");
+    const xiaotai_err_t stack = xiaotai_require_internal_stack("ef_commit");
+    if (stack != XIAOTAI_OK) return stack;
+    /* No-op returning EF_NO_ERR in EasyFlash 4.x NG mode; commits in legacy mode. */
+    return ef_save_env() == EF_NO_ERR ? XIAOTAI_OK : XIAOTAI_FAIL;
 }
