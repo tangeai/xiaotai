@@ -43,52 +43,6 @@ int main(void){int16_t pcm=0;
 }
 ''')
 
-    def test_bk_cancel_during_gap_is_bounded_and_frees_audio(self):
-        source = (ROOT / 'platforms/beken/runtime/src/xiaotai_audio.c').read_text()
-        run_c(r'''
-#include <assert.h>
-#include <stdbool.h>
-#include <stdint.h>
-#include <stddef.h>
-#include <stdatomic.h>
-#include <string.h>
-#define BK_OK 0
-#define BK_LOGI(...) ((void)0)
-#define BK_LOGE(...) ((void)0)
-#define AUDIO_MAX_FRAME_SAMPLES 160
-#define AUDIO_TASK_STOP_TIMEOUT_MS 2000
-typedef int beken_thread_arg_t;
-static atomic_bool s_prompt_run=true,s_prompt_active=true;
-static unsigned s_prompt_repeats=3;
-static atomic_int s_prompt_result;
-#define BK_FAIL -1
-static int s_prompt_stopped;
-static int s_prompt_device_mutex;
-static bool prompt_locked;
-static int rtos_init_mutex(int *m){return 0;}
-static int rtos_deinit_mutex(int *m){return 0;}
-static int rtos_lock_mutex(int *m){assert(!prompt_locked);prompt_locked=true;return 0;}
-static int rtos_trylock_mutex(int *m){if(prompt_locked)return -1;prompt_locked=true;return 0;}
-static int rtos_unlock_mutex(int *m){assert(prompt_locked);prompt_locked=false;return 0;}
-static unsigned aborts;
-static int xiaotai_board_prompt_audio_request_stop(void){assert(prompt_locked);aborts++;return 0;}
-
-static void *s_prompt_thread=(void*)1;
-static int16_t pcm[320], *s_prompt_pcm=pcm;
-static size_t s_prompt_samples=320;
-static unsigned writes,delays,stops,frees,signals;
-static int xiaotai_board_prompt_audio_start(void){return 0;}
-static int xiaotai_board_prompt_audio_write(const int16_t*p,size_t n){writes++;return 0;}
-static int xiaotai_board_prompt_audio_stop(void){stops++;return 0;}
-static void psram_free(void*p){assert(p==pcm);frees++;}
-static void rtos_delay_milliseconds(unsigned n){delays+=n;atomic_store(&s_prompt_run,false);}
-static void rtos_set_semaphore(int*p){signals++;}
-static void rtos_delete_thread(void*p){}
-''' + function(source,'play_prompt_pcm') + function(source,'prompt_task') + r'''
-int main(void){prompt_task(0);assert(writes==2 && delays<=20 && stops==1 && frees==1 && signals==1);
- assert(!s_prompt_run && !s_prompt_active && !s_prompt_pcm && !s_prompt_thread);}
-''')
-
     def test_only_matching_ack_cancels_and_signals_done(self):
         platform = (ROOT / 'platforms/esp-idf/components/platform_client/src/platform_client.c').read_text()
         branch = platform[platform.index('    } else if (event_id == MQTT_EVENT_PUBLISHED &&'):]

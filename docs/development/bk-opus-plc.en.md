@@ -6,7 +6,7 @@ When a piece of an AI reply goes missing, locate the gap, compare playback of th
 
 ## 1. Locate the gap and the decoder
 
-Follow `on_audio` in the [TiRTC receive callback](../../platforms/beken/runtime/src/xiaotai_tirtc.c) to `playback_task` in the [audio runtime](../../platforms/beken/runtime/src/xiaotai_audio.c). Compare media timestamps, arrival times and queue overflow counts for one stream.
+Follow the audio receive callback in the [TiRTC transport adapter](../../net/rtc/tirtc/src/rtc_tirtc.c) to the playback path in the [audio pipeline](../../core/media/src/audio.c). Compare media timestamps, arrival times and queue overflow counts for one stream.
 
 If two packets arrive 60 ms apart but their media timestamps advance by only 20 ms, inserting another frame would stretch the speech.
 
@@ -16,14 +16,14 @@ Check what the sender produces and what the decoder accepts. [Opus decoder API](
 
 ## 2. Compare playback on a computer
 
-On Ubuntu, install the dependencies and run the replay against the same C module as the firmware. On other hosts, set `OPUS_HEADERS` to the directory containing `opus.h` and `OPUS_LIBRARY` to the host libopus library file.
+On Ubuntu, install the host build dependencies and run the [media recovery and pause policy replay](../../tools/tests/test_media_queue_policy.py):
 
 ```bash
 sudo apt-get install build-essential libopus-dev python3
-python3 tools/tests/test_bk_opus_plc.py
+python3 tools/tests/test_media_queue_policy.py
 ```
 
-The [test driver](../../tools/tests/test_bk_opus_plc.py) resamples the included female and male voice prompts to 16 kHz. The [replay](../../tests/audio/bk_opus_plc_replay.c) encodes them and drops whole packets with a fixed seed.
+When evaluating a target Opus decoder, resample the bundled female and male voice prompts to 16 kHz, encode them, and drop whole packets with a fixed seed.
 
 Three independent decoders produce a lossless-delivery reference, a baseline that skips missing packets, and audio with concealment. The replay aligns them on the media timeline and compares root mean square amplitude in 5 ms windows.
 
@@ -35,7 +35,7 @@ Check sample equality before loss and confirm that late packets for concealed fr
 
 ## 3. Integrate with the playback worker and bound the cost
 
-1. Enqueue the stream ID, round, media timestamp, receive time and sample count with each packet. Call the [concealment module](../../platforms/beken/runtime/src/xiaotai_opus_plc.c) after dequeue and before speaker output. One playback worker owns the decoder and concealment state.
+1. Enqueue the stream ID, round, media timestamp, receive time and sample count with each packet. Call the packet-loss concealment step (using the [shared audio recovery helper](../../platforms/common/include/xiaotai_audio_recovery.h) along the `core/media/src/audio.c` playback path) after dequeue and before speaker output. One playback worker owns the decoder and concealment state.
 2. Observe two consecutive 20 ms media intervals in the same stream and round. A subsequent 40 ms timestamp step may indicate one missing frame, and 60 ms may indicate two. An arrival gap over 120 ms, stream or round change, or short discontinuous transmission packet breaks the cadence. Wait for the next packet when the queue is empty.
 3. For one missing frame, pass the next packet to `opus_decode` with `frame_size=320` and `decode_fec=1`. Libopus applies PLC if no redundancy is available. For two missing frames, first pass a NULL data pointer and zero bytes to conceal the earliest 320 samples, then recover the most recent missing frame. Finally decode the same real packet with `decode_fec=0`. Output the samples in media order.
 4. Each frame contains 320 samples at 16 kHz. Two concealed frames and the current frame fit the existing 960-sample output buffer. Decode ordinary packets once. Reuse the speaker and echo reference paths to avoid another worker or per-packet allocation.

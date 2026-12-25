@@ -79,25 +79,12 @@ assert s3_stream["up_video_mt"] == ["mjpeg"]
 assert (s3_stream["up_audio_streamid"], s3_stream["up_video_streamid"]) == (10, 11)
 assert s3_stream["down_audio_streamid"] == 14
 assert "down_video_streamid" not in s3_stream
-bk_source = (repo_root / "platforms/beken/runtime/src/xiaotai_platform_client.c").read_text()
-bk_manifest = json.loads((repo_root / "boards/mgkfb/bk7258/board.json").read_text(encoding="utf-8"))
-bk_cam_rot = str(bk_manifest.get("sdk_managed", {}).get("camera", {}).get("rotation", 0) * 90)
-bk_expression = re.search(r"static const char s_device_profile\[\] =\s*(.*?);", bk_source, re.S).group(1)
-bk_rotations = {"XIAOTAI_H5_CAMERA_ROTATION": bk_cam_rot, "XIAOTAI_VOIP_CAMERA_ROTATION": bk_cam_rot}
-for name, angle in bk_rotations.items():
-    bk_expression = bk_expression.replace(f"XIAOTAI_STRINGIFY({name})", json.dumps(angle))
-bk_profile = decode(bk_expression)
-bk_stream = bk_profile["profiles"]["stream"]
-assert (bk_stream["up_audio_streamid"], bk_stream["up_video_streamid"]) == (10, 11)
-assert bk_stream["down_audio_streamid"] == 14
-assert "down_video_streamid" not in bk_stream
 assert s3_stream["audio_rate"] == 8000
 assert "up_video_mt" not in s3["profiles"]["call"]
 assert "down_video_mt" not in s3["profiles"]["call"]
 s3_voip = s3["profiles"]["voip"]
 assert s3_voip["up_video_mt"] == "mjpeg"
 assert s3_voip.get("down_video_mt") == "none"
-assert bk_profile["profiles"]["voip"].get("down_video_mt") == "none"
 assert (s3_voip["screen_width"], s3_voip["screen_height"]) == (320, 240)
 profile_function = source[start:source.index("static void handle_voip_profile", start)]
 assert 'PLATFORM_SERVICE_DEVICE, "/v1/device/profile"' in profile_function

@@ -207,36 +207,6 @@ int main(void) {
             ], check=True)
             subprocess.run([str(tmp / 'check_dual_eye_dma')], check=True)
 
-    def test_runtime_ai_tags_and_provisioning_reach_eye_presentation(self):
-        source=(ROOT/'platforms/beken/src/xiaotai_headless_ui.c').read_text()
-        network=(ROOT/'platforms/beken/runtime/src/xiaotai_network.c').read_text()
-        setup_ip=re.search(r'^#define SETUP_IP "([^"]+)"',network,re.M).group(1)
-        funcs='\n'.join(function(source,n) for n in ['xiaotai_ui_show_ai','xiaotai_ui_update_ai_mouth','xiaotai_ui_show_network_setup'])
-        run_c('#define EXPECTED_SETUP_IP "'+setup_ip+'"\n'+r'''
-#include <assert.h>
-#include <stdbool.h>
-#include <stdint.h>
-#include <stdatomic.h>
-#include <stdio.h>
-#include <string.h>
-#define XIAOTAI_DUAL_EYES 1
-#define BK_LOGI(...) ((void)0)
-typedef int xiaotai_ai_ui_phase_t;
-static atomic_uint s_indicator;
-static char tag[32],left[192],right[192];static bool tagged;static int calls,phase_seen;
-static void xiaotai_eyes_ui_tag(const char *t,bool explicit_tag,int phase){snprintf(tag,sizeof tag,"%s",t);tagged=explicit_tag;phase_seen=phase;calls++;}
-static void xiaotai_eyes_ui_text(const char *l,const char *r){snprintf(left,sizeof left,"%s",l);snprintf(right,sizeof right,"%s",r);}
-'''+funcs+r'''
-int main(void){
- xiaotai_ui_show_ai(2,"neutral","caption",true,true);
- assert(tagged && strcmp(tag,"neutral")==0 && phase_seen==2);
- xiaotai_ui_update_ai_mouth(0x1234);assert(calls==1);
- xiaotai_ui_show_ai(1,"happy","caption",true,false);assert(!tagged && phase_seen==1);
- xiaotai_ui_show_network_setup("XiaoTai-1234");
- assert(strstr(left,"XiaoTai-1234") && strstr(right,EXPECTED_SETUP_IP));
-}
-''')
-
     def test_both_sdk_build_passes_preserve_selected_config(self):
         script=(ROOT/'platforms/beken/tools/build.sh').read_text().replace('\\\n',' ')
         commands=[line.strip() for line in script.splitlines() if line.strip().startswith('make -C')]

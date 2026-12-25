@@ -75,11 +75,8 @@ class BootIdentityTest(unittest.TestCase):
             self.assertIn('packaged AP payload', result.stderr)
 
     def test_bk_boot_uses_selected_version_in_ap_image(self):
-        cmake = (ROOT / 'platforms/beken/runtime/CMakeLists.txt').read_text()
         build = (ROOT / 'platforms/beken/tools/build.sh').read_text()
         shared_entry = (BK_SHARED / 'main/main.c').read_text()
-        self.assertIn('VERSION.md', cmake)
-        self.assertIn('XIAOTAI_FIRMWARE_VERSION', cmake)
         self.assertIn('xiaotai_app_start()', shared_entry)
         self.assertIn('XIAOTAI_BOARD_ID', shared_entry)
         self.assertIn('XIAOTAI_FIRMWARE_VERSION', shared_entry)
@@ -87,12 +84,10 @@ class BootIdentityTest(unittest.TestCase):
 
     def test_bk_build_identity_matches_boot_and_artifact(self):
         build = (ROOT / 'platforms/beken/tools/build.sh').read_text()
-        cmake = (ROOT / 'platforms/beken/runtime/CMakeLists.txt').read_text()
         shared_entry = (BK_SHARED / 'main/main.c').read_text()
         self.assertIn('xiaotai_product_config.h', shared_entry)
         self.assertIn('build_identity.py', build)
         self.assertIn('build_root', build)
-        self.assertIn('CMAKE_BINARY_DIR', cmake)
         packaging = (ROOT / 'tools/package_validation_firmware.py').read_text()
         self.assertIn('"build_id": identity["build_id"]', packaging)
 
@@ -151,28 +146,6 @@ class BootIdentityTest(unittest.TestCase):
                 subprocess.run([sys.executable, str(tool), 'finalize',
                                 str(identity), str(artifact), str(ap_elf)],
                                check=True, capture_output=True)
-
-    def test_bk_platform_payload_reports_the_embedded_build_version(self):
-        source = (ROOT / 'platforms/beken/runtime/src/xiaotai_platform_client.c').read_text()
-        declaration = re.search(r'#ifndef XIAOTAI_H5_CAMERA_ROTATION.*?static const char s_device_profile\[\].*?;',
-                                source, re.S).group(0)
-        with tempfile.TemporaryDirectory() as temp:
-            temp = Path(temp)
-            counter = temp / 'BUILD_NUMBER'
-            counter.write_text('39\n')
-            subprocess.run([sys.executable, str(ROOT / 'platforms/beken/tools/build_identity.py'),
-                            'prepare', str(temp), '1.2.3', 'abcdef', str(counter)],
-                           check=True)
-            harness = temp / 'profile.c'
-            harness.write_text('#include <stdio.h>\n#define XIAOTAI_FIRMWARE_FAMILY "xiaotai"\n#define XIAOTAI_BOARD_MODEL "lckfb-bk7258"\n#define XIAOTAI_FIRMWARE_VERSION "1.2.3"\n'
-                               '#include "xiaotai_build_identity.h"\n' +
-                               declaration + '\nint main(void) { puts(s_device_profile); }\n')
-            executable = temp / 'profile'
-            subprocess.run(['cc', str(harness), '-o', str(executable)], check=True)
-            body = subprocess.check_output([str(executable)], text=True)
-            self.assertEqual(json.loads(body)['firmware_version'], '1.2.3')
-
-            self.assertEqual(json.loads(body)['build_number'], 40)
 
     def test_esp_boots_use_embedded_app_descriptor(self):
         entry = S3.read_text()

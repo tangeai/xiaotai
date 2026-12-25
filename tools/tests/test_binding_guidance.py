@@ -1,62 +1,9 @@
-"""Replay the BK binding renderer and preserve its readable verification code."""
+"""Replay the binding renderer and preserve its readable verification code."""
 import unittest
 from test_s3_product_regressions import ROOT, function, run_c
 
-UI = ROOT / 'platforms/beken/runtime/src/xiaotai_ui.c'
 
 class BindingGuidance(unittest.TestCase):
-    def test_binding_steps_and_code_survive_voice_failure(self):
-        run_c(r'''
-#include <assert.h>
-#include <stdbool.h>
-#include <stdint.h>
-#include <stdio.h>
-#include <string.h>
-#include "''' + str(ROOT / 'product/include/xiaotai_ui_copy.h') + r'''"
-#include "''' + str(ROOT / 'product/include/xiaotai_binding_countdown.h') + r'''"
-#define LCD_WIDTH 320
-#define LCD_HEIGHT 240
-#define PIXEL_FMT_RGB565 1
-#define BK_OK 0
-#define BK_LOGE(...) ((void)0)
-typedef struct {int fmt,width,height,size;unsigned char *frame;} frame_buffer_t;
-static unsigned char pixels[320*240*2];
-static frame_buffer_t buffer={0,320,240,sizeof(pixels),pixels};
-static bool s_call_microphone_muted;
-static unsigned xiaotai_platform_verification_seconds_left(void){return 190;}
-static int url,account,bind,code_drawn,flushed,countdowns;
-static bool xiaotai_board_display_ready(void){return true;}
-static frame_buffer_t *frame_buffer_display_malloc(unsigned size){return &buffer;}
-static unsigned status_accent(const char *s){return 0;}
-static void rectangle(frame_buffer_t*f,int x,int y,int w,int h,int c){}
-static void rectangle_outline(frame_buffer_t*f,int x,int y,int w,int h,int t,int c){}
-static void circle(frame_buffer_t*f,int x,int y,int r,int c){}
-static void mixed_text(frame_buffer_t*f,int x,int y,const char*s,int scale,int c){}
-static void observe(int y,const char*s){
- assert(y>=0 && y+16<=240);
- if(!strcmp(s,"有效期剩余 190 秒")){assert(y==200);countdowns++;}
- if(strstr(s,"https://xiaotai.chat"))url++;
- if(!strcmp(s,"首次使用先注册，已有账号直接登录"))account++;
- if(!strcmp(s,"选择「添加设备」，输入下方验证码"))bind++;
-}
-static void centered_cjk_text(frame_buffer_t*f,int y,const char*s,int c){observe(y,s);}
-static void centered_mixed_text(frame_buffer_t*f,int y,const char*s,int scale,int c){observe(y,s);}
-static void centered_text(frame_buffer_t*f,int y,const char*s,int scale,int c){
- assert(!strcmp(s,"012345") && scale==5 && y+35<=240);code_drawn++;
-}
-static void centered_mixed_in(frame_buffer_t*f,int x,int y,const char*s,int scale,int c,int w){}
-static void status_icon(frame_buffer_t*f,const char*s,int c){}
-static const char *status_title(const char*s){return s;}
-static const char *status_hint(const char*s){return s;}
-static void release_frame(frame_buffer_t*f){}
-static int xiaotai_board_display_flush(frame_buffer_t*f,void(*release)(frame_buffer_t*)){flushed++;return 0;}
-''' + function(UI.read_text(), 'present') + r'''
-int main(void){
- present("BIND","012345");present("BIND VOICE ERR","012345");
- assert(url==2 && account==2 && bind==2 && code_drawn==2 && flushed==2 && countdowns==2);
-}
-''')
-
     def test_esp_binding_steps_and_drawn_digits_are_centered(self):
         source = (ROOT / 'platforms/esp-idf/components/starter_product/src/starter_product.c').read_text()
         run_c(r'''

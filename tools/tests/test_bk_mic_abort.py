@@ -25,7 +25,6 @@ class BkMicAbort(unittest.TestCase):
             for patch in patches:
                 subprocess.run(['patch','--batch','-p1','-i',str(ROOT/'platforms/beken'/patch)],
                                cwd=sdk,check=True,capture_output=True)
-            board=(ROOT/'platforms/beken/src/xiaotai_onboard_audio.c').read_text()
             run_c(r'''
 #include <assert.h>
 #include <stdbool.h>

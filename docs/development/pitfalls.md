@@ -15,14 +15,13 @@
 ## BK 待机重启：原子操作还受内存区域约束
 
 C11 原子操作在主机上正确，不代表它在目标芯片的任意 SRAM 区域均可安全使用。
-BK 的 `platforms/beken/runtime/src/xiaotai_tirtc.c` 将关闭交接原子状态放在固定 SDK 的
-`.sram_spinlock_section`，遵守独占监视器的内存区域限制。保留目标编译器的段归属检查。
+BK7258 独占监视器对原子状态所在内存段有要求，必要时应将原子状态放入固定 SDK 的
+`.sram_spinlock_section` 并保留目标编译器的段归属检查。
 
 心跳超时是保护动作，最后一条 HTTP、音频或 RTC 日志不能单独定位根因；
 不能靠延长超时掩盖调度停顿。芯片内存行为和长时间媒体并发仍需实板验证。
 
-回归：`test_bk_room_close_callback.py`、`test_bk_event_reentry.py`、
-`test_bk_close_reconnect.py`，均位于 `tools/tests/`。
+回归：`test_bk_event_reentry.py`、`test_bk_heartbeat_sram.py`，均位于 `tools/tests/`。
 
 ## 异步房间操作必须能超时、识别旧回复并承受重复通知
 

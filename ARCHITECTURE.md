@@ -45,10 +45,9 @@ flowchart TB
 
 `firmware/` 是组合入口。ESP-IDF 与 Beken 保持为独立 SDK 工程；根目录 `tools/build.py` 只选择一块板和一个变体，然后转调原生构建命令。
 
-Beken 的公共会话、平台协议和音视频实现位于 `platforms/beken/runtime`，公共构建及
-SDK 补丁位于 `platforms/beken/tools`。立创和觅感 BK7258 各自保留独立原生工程、
-AP（应用核）/CP（通信核）配置、入口、分区与版本计数，板级 GPIO 和供电分别由各自 `boards/` 适配器管理。
-觅感工程不从立创原生工程取源文件。
+Beken BK7258 板卡统一使用共享工程 `firmware/beken/app/`、`port/beken/` 与 `hal/beken/`，
+按各板 `boards/<vendor>/bk7258/board.json` 清单生成配置；`platforms/beken/third_party/tirtc`
+保留匹配当前 AVDK SMP 的 TiRTC 库，`platforms/beken/tools` 保留 SDK 补丁与构建诊断工具。
 
 新增板卡或平台时，目录依赖和板卡清单仍遵守本页分层，并按[参与开发](CONTRIBUTING.md)
 中的接入流程补齐资料、测试和实板证据。

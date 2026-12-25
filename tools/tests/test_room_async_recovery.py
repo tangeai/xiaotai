@@ -3,7 +3,6 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
-from test_s3_product_regressions import function
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -38,43 +37,6 @@ int main(void) {
     f.now_ms+=60000; xiaotai_room_tick(&room);
     assert(!room.request_pending && !room.leave_pending);
     assert(f.assignment_requests==1);
-}
-''')
-
-    def test_adapter_allocation_and_queue_failure_recover_on_deadline(self):
-        src=(ROOT/'platforms/beken/runtime/src/xiaotai_app.c').read_text()
-        replay(r'''
-#include <stdlib.h>
-#define BK_OK 0
-#define BK_LOGW(...) ((void)0)
-typedef enum { CONTROL_ROOM_ASSIGNMENT, CONTROL_ROOM_TOKEN, CONTROL_ROOM_PRESENCE } control_event_type_t;
-typedef struct { control_event_type_t type; uint32_t generation; char *text; } control_event_t;
-static void *s_control_queue=(void*)1;
-static bool fail_alloc;
-static unsigned live_allocations;
-static void *os_malloc(size_t size) {
-    if (fail_alloc) return NULL;
-    void *p=malloc(size); if(p) live_allocations++; return p;
-}
-static void os_free(void *p) {if(p) live_allocations--; free(p);}
-static int rtos_push_to_queue(void **queue,control_event_t *event,int timeout) {
-    (void)queue; (void)event; (void)timeout; return -1;
-}
-''' + function(src,'queue_text_event') + function(src,'room_post_response') + r'''
-int main(void) {
-    for(unsigned mode=0;mode<2;mode++) {
-        fixture_t f={0}; xiaotai_room_t room=active_room(&f);
-        room.joined=false; room.runtime_generation=0;
-        room.port.post_response=room_post_response;
-        fail_alloc=mode==0;
-        xiaotai_room_action(&room,XIAOTAI_ROOM_ACTION_SYNC,NULL);
-        xiaotai_room_tick(&room);
-        f.callback("{\"code\":-1}",f.callback_ticket,f.callback_context);
-        assert(room.request_pending && live_allocations==0);
-        f.now_ms=30000; xiaotai_room_tick(&room);
-        assert(!room.request_pending && f.assignment_requests==1);
-        assert(xiaotai_room_action(&room,XIAOTAI_ROOM_ACTION_LEAVE,NULL)==0);
-    }
 }
 ''')
 
@@ -116,36 +78,6 @@ int main(void) {
 }
 ''')
 
-    def test_closed_notification_matches_room_and_version(self):
-        src=(ROOT/'platforms/beken/runtime/src/xiaotai_app.c').read_text()
-        start=src.index('} else if (signal->type == XIAOTAI_SIGNAL_ROOM_CLOSED) {')
-        end=src.index('} else if (signal->type == XIAOTAI_SIGNAL_CALL_ENDED)',start)
-        branch=src[start+7:end]+'}'
-        replay(r'''
-#include "xiaotai_signal.h"
-#define BK_LOGI(...) ((void)0)
-static xiaotai_room_t s_room;
-static void visit(const xiaotai_signal_view_t *signal,void *context) {
-    (void)context;
-''' + branch + r'''
-}
-int main(void) {
-    fixture_t f={0}; s_room=active_room(&f); s_room.assignment_version=20;
-    const char *ignored[]={
-      "{\"type\":\"room_closed\",\"room_id\":\"other\",\"assignment_version\":21}",
-      "{\"type\":\"room_closed\",\"room_id\":\"room-1\",\"assignment_version\":19}",
-      "{\"type\":\"room_closed\",\"room_id\":\"room-1\"}",
-      "{\"type\":\"room_closed\",\"room_id\":\"room-1\",\"assignment_version\":20.5}"};
-    for(unsigned i=0;i<sizeof(ignored)/sizeof(ignored[0]);i++) {
-        xiaotai_signal_decode(ignored[i],visit,NULL);
-        assert(s_room.assigned && f.transport_disconnects==0);
-    }
-    const char *closed="{\"type\":\"room_closed\",\"room_id\":\"room-1\",\"assignment_version\":20}";
-    xiaotai_signal_decode(closed,visit,NULL);
-    xiaotai_signal_decode(closed,visit,NULL);
-    assert(!s_room.assigned && f.transport_disconnects==1);
-}
-''', signal=True)
 
 if __name__ == '__main__':
     unittest.main()

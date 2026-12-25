@@ -33,7 +33,6 @@ ESP 每槽允许 1500 B 载荷，表内已含槽内元数据和对齐；空闲�
 
 - [S3 接收池](../../platforms/esp-idf/components/starter_media_s3/starter_media.c)
 - [3.0 共享媒体管线](../../core/media/src/pipeline.c)
-- [BK 音频分配](../../platforms/beken/runtime/src/xiaotai_audio.c)
 
 ### 怎样把账本用于选型
 

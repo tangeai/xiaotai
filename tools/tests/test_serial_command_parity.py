@@ -5,25 +5,21 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 ESP = ROOT / 'platforms/esp-idf/components/starter_console/src/starter_console.c'
-BK = ROOT / 'platforms/beken/runtime/src/xiaotai_console.c'
-PORTABLE = set('ota-check ota-status help status version restart wifi-change wifi-set wifi-clear tirtc-set tirtc-clear log-level ai-start ai-stop device-call device-answer wechat-call wechat-answer call-answer call-hangup call-status room-status room-sync room-join room-leave room-talk-start room-talk-stop ep-show ep-set ep-reset ntp-show ntp-set ntp-reset'.split())
+PORTABLE = set('ota-check ota-status help status version restart wifi-change wifi-set wifi-clear wificlear tirtc-set tirtc-clear log-level task-diag ai-start ai-stop device-call device-answer wechat-call wechat-answer call-answer call-hangup call-status room-status room-sync room-join room-leave room-talk-start room-talk-stop ep-show ep-set ep-reset ntp-show ntp-set ntp-reset'.split())
 
 
 class SerialCommandParity(unittest.TestCase):
     def test_platform_registries_and_manuals(self):
         esp = set(re.findall(r'register_command\(\s*"([a-z-]+)"', ESP.read_text())) | {'help'}
-        bk = set(re.findall(r'\{"([a-z-]+)",', BK.read_text())) | {'help'}
         self.assertFalse(PORTABLE - esp, sorted(PORTABLE - esp))
-        self.assertFalse(PORTABLE - bk, sorted(PORTABLE - bk))
         esp_probes = set('video-submit media-diag audio-trace audio-capture face-animation voice-config voice-diag voice-test'.split())
         esp_experimental = {'aquarium-open', 'aquarium-status', 'aquarium-return',
                             'script-app', 'call-wideband'}
-        self.assertEqual(esp - bk, esp_probes | esp_experimental | {"audio-control"})
-        self.assertEqual(bk - esp, set())
+        self.assertEqual(esp - PORTABLE, esp_probes | esp_experimental | {"audio-control"})
         for suffix in ('md', 'en.md'):
             text = (ROOT / f'docs/development/SERIAL_COMMANDS.{suffix}').read_text()
             commands = set(re.findall(r'`([a-z][a-z-]+)(?=[ `])', text))
-            self.assertFalse((esp | bk) - commands, sorted((esp | bk) - commands))
+            self.assertFalse(esp - commands, sorted(esp - commands))
 
 
     def test_register_full_esp_console_with_packet_trace(self):
@@ -119,42 +115,6 @@ int main(void){
  assert(RUN(command_log_level,"log-level","app","5")==1 && app==4);
  assert(RUN(command_log_level,"log-level","tirtc","3x")==1 && sdk==17);
  assert(RUN(command_log_level,"log-level","tirtc","-1")==1 && sdk==17);
-}
-''')
-
-
-    def test_bk_preload_rejects_invalid_input_and_hides_secret(self):
-        from test_s3_product_regressions import run_c, function
-        source = BK.read_text()
-        run_c(r'''
-#include <assert.h>
-#include <stdio.h>
-#include <string.h>
-typedef struct {char device_id[65],device_secret[257],client_id[65];} xiaotai_device_credentials_t;
-static xiaotai_device_credentials_t stored;
-static int writes, rebooted, fail;
-static int xiaotai_storage_recover_device(const xiaotai_device_credentials_t *v){
- if(fail)return -1;
- stored=*v;writes++;return 0;
-}
-static void response(char *out,int cap,const char *msg){snprintf(out,cap,"%s",msg);}
-static void complete_configuration_change(char *out,int cap,int rc,const char *yes,const char *no){
- if(!rc)rebooted++;
- response(out,cap,rc?no:yes);
-}
-''' + function(source,'command_tirtc_set') + r'''
-int main(void){
- char out[200],long_id[66];memset(long_id,'x',65);long_id[65]=0;
- char *args[]={"tirtc-set","unit","private-test-value","client"};
- command_tirtc_set(out,sizeof out,2,args);assert(!writes && !rebooted);
- command_tirtc_set(out,sizeof out,4,args);
- assert(writes==1 && rebooted==1 && !strcmp(stored.client_id,"client"));
- assert(!strstr(out,"private-test-value"));
- command_tirtc_set(out,sizeof out,3,args);assert(writes==2 && !stored.client_id[0]);
- args[1]=long_id;command_tirtc_set(out,sizeof out,3,args);assert(writes==2);
- args[1]="";command_tirtc_set(out,sizeof out,3,args);assert(writes==2);
- args[1]="unit";fail=1;command_tirtc_set(out,sizeof out,3,args);
- assert(rebooted==2 && !strstr(out,"private-test-value"));
 }
 ''')
 

@@ -14,13 +14,13 @@ Run commands below from the repository root; use `bash tools/check.sh` for the f
 
 ## BK idle reboot: atomic operations depend on memory regions
 
-Correct C11 atomics on a host do not guarantee safe operation in every target SRAM region. BK `platforms/beken/runtime/src/xiaotai_tirtc.c` places atomic close-handover state in the pinned SDK's `.sram_spinlock_section` to meet exclusive-monitor memory restrictions.
+Correct C11 atomics on a host do not guarantee safe operation in every target SRAM region. On BK7258, place shared atomic state in the pinned SDK's `.sram_spinlock_section` when required to meet exclusive-monitor memory restrictions.
 
 Retain section-placement checks using the target compiler.
 
 Heartbeat timeout is a protective action; the last HTTP, audio, or RTC log cannot identify the root cause by itself. Do not hide scheduling stalls by extending timeouts. Chip memory behavior and prolonged concurrent media use still require hardware testing.
 
-Regressions: `test_bk_room_close_callback.py`, `test_bk_event_reentry.py`, and `test_bk_close_reconnect.py`, all in `tools/tests/`.
+Regressions: `test_bk_event_reentry.py` and `test_bk_heartbeat_sram.py`, both in `tools/tests/`.
 
 ## Asynchronous room operations need timeouts and stale-reply isolation
 

@@ -59,14 +59,6 @@ class TemperatureFontSymbols(unittest.TestCase):
                     self.assertGreater(metrics['adv_w'], 0)
                     self.assertGreater(metrics['box_w'] * metrics['box_h'], 0)
 
-    def test_beken_ai_caption_font_has_visible_symbols(self):
-        source = (ROOT / 'platforms/beken/runtime/assets/xiaotai_ui_assets.c').read_text()
-        for character in '°℃':
-            with self.subTest(character=character):
-                glyph = re.search(r'\{0x%04xU, \{(.*?)\}\}' % ord(character), source, re.S)
-                self.assertIsNotNone(glyph, f'BK caption lacks {character}')
-                self.assertTrue(any(int(value, 16) for value in re.findall(r'0x([0-9a-f]+)', glyph.group(1))))
-
 
 if __name__ == '__main__':
     unittest.main()

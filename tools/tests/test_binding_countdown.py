@@ -32,7 +32,6 @@ int main(void){
 
     def test_platform_public_remaining_time_uses_current_deadline(self):
         paths = [
-            ('platforms/beken/runtime/src/xiaotai_platform_client.c', 'xiaotai_platform'),
             ('platforms/esp-idf/components/platform_client/src/platform_client.c', 'platform_client'),
         ]
         for path, prefix in paths:
@@ -60,36 +59,5 @@ int main(void){
 }
 ''')
 
-    def test_bk_refresh_is_independent_of_binding_network_and_preserves_voice_error(self):
-        ui = ROOT / 'platforms/beken/runtime/src/xiaotai_ui.c'
-        run_c(r'''
-#include <assert.h>
-#include <stdbool.h>
-#include <stdatomic.h>
-#include <string.h>
-static bool active=true;
-static unsigned seconds=190,draws;
-static const char *code="012345";
-static atomic_bool s_verification_voice_error;
-static unsigned s_verification_displayed_seconds=~0U;
-static bool xiaotai_platform_binding_active(void){return active;}
-static const char *xiaotai_platform_verification_code(void){return code;}
-static unsigned xiaotai_platform_verification_seconds_left(void){return seconds;}
-static void present(const char *status,const char *value){
- assert(!strcmp(value,"012345"));
- assert(!strcmp(status,atomic_load(&s_verification_voice_error)?"BIND VOICE ERR":"BIND"));
- draws++;
-}
-''' + function(ui.read_text(), 'xiaotai_ui_refresh_verification_countdown') + r'''
-int main(void){
- xiaotai_ui_refresh_verification_countdown();assert(draws==1);
- xiaotai_ui_refresh_verification_countdown();assert(draws==1);
- seconds--;atomic_store(&s_verification_voice_error,true);
- xiaotai_ui_refresh_verification_countdown();assert(draws==2);
- seconds=0;xiaotai_ui_refresh_verification_countdown();assert(draws==3);
- active=false;seconds=190;xiaotai_ui_refresh_verification_countdown();assert(draws==3);
- active=true;code="";xiaotai_ui_refresh_verification_countdown();assert(draws==3);
-}
-''')
 
 if __name__ == '__main__': unittest.main()
