@@ -31,6 +31,7 @@ Skill 是写给 AI 开发工具和人照着执行的检查说明书，放在仓�
 | [port-new-chip](../../skills/port-new-chip/SKILL.md) | ⑦ 新芯片接入 | 接入新芯片或新 SDK 系列 | 芯片与 SDK 清单；可选接口清单 | 检查项 X1～X10 的结论 | 新芯片检查结论表 | 无 ADR；改 ①②③；重写可复用驱动 |
 | [new-peripheral-driver](../../skills/new-peripheral-driver/SKILL.md) | ⑥ 跨芯片外设驱动 | 新增或修改 `hal/drivers/` | 器件资料；驱动与契约测试 | 检查项 D1～D9 的结论 | 驱动检查结论表 | 引入原厂头；按芯片复制驱动；缺模拟总线测试 |
 | [product-ui](../../skills/product-ui/SKILL.md) | ① 与产品清单 | 改 `product.json`、产品界面或交互流程 | `product.json`；界面改动 | 检查项 U1～U8 的结论 | 产品界面检查结论表 | 产品清单含硬件名；界面越过契约；T1 误启用 Lua |
+| [first-use](../../skills/first-use/SKILL.md) 首次使用与选配 | ① 与产品清单 | 第一次使用；想看仓库有什么；要选硬件、功能和页面 | 用户原话；`board.json`；`product.json` 或已有方案 | 方案、界面方案、`product.json` 和逐条核对结果 | 离线选配页与导出文件 | 必须有的功能缺硬件；仓库校验或生成不过；把待接的页面说成已生效 |
 | [guide-serial-scheduling](../../skills/guide-serial-scheduling/SKILL.md) 串行调度推荐指南 | ②、③、公共基础 | 改回调、任务、队列、定时器、实时通信开关时序 | 改动 | 规则 S1～S10 的逐条结论 | 串行调度检查表 | 回调里改状态或联网；投递会阻塞；缺代次过滤 |
 | [guide-call-arbitration](../../skills/guide-call-arbitration/SKILL.md) 资源仲裁推荐指南 | ③ 仲裁、② 业务、① 提示 | 改来电、AI、通话、对讲、实时查看或仲裁参数 | 改动；`product.json` | 场景对照与租约核对 | 场景对照表 | 来电无声消失；同步忙等抢占；仍按全局单槽互斥改仲裁 |
 | [check-interaction-fallback](../../skills/check-interaction-fallback/SKILL.md) 交互降级检查 | ①、产品清单 | 改应用、页面流程、按键映射、语音控制、`product.json` | `board.json`；`product.json`；交互说明 | 设备形态与核心功能路径 | 核心功能覆盖表 | 无屏却有布局；核心功能缺路径或缺反馈 |

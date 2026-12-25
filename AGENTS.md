@@ -107,6 +107,7 @@ which existing tests cover the change instead of adding a tautological test.
 | 要做的事 | 先读 |
 |---|---|
 | 总控归层与跨层检查 | [skills/master-gate](skills/master-gate/SKILL.md) |
+| 第一次使用、选硬件功能和页面 | [first-use](skills/first-use/SKILL.md) |
 | ① 界面与交互、产品界面 | [app/AGENTS.md](app/AGENTS.md)、[layer-l1-app](skills/layer-l1-app/SKILL.md)、[product-ui](skills/product-ui/SKILL.md) |
 | ② 业务 | [core/AGENTS.md](core/AGENTS.md)、[layer-l2-core](skills/layer-l2-core/SKILL.md) |
 | ③ 仲裁与串行调度 | [guide-call-arbitration](skills/guide-call-arbitration/SKILL.md)、[guide-serial-scheduling](skills/guide-serial-scheduling/SKILL.md) |
