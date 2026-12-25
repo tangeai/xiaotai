@@ -70,7 +70,7 @@ python -B third_party/tools/verify_byle_baseline.py --sdk "$sdk" --reference "$r
 
 旧模板 `0001` 和 `0006` 仍引用旧平台和工程路径。重放只用于核对迁移前的行为。3.0 的平台实现和最小工程需单独适配这些依赖。请勿提交 SDK、安装包、目标文件或固件。
 
-## B1-1 单调时钟与等待
+## 单调时钟与等待
 
 在 Linux 或 WSL 运行 `python3 tools/run_3_0_host_tests.py -R '^port_byle_time$'`。
 测试用模拟寄存器和调度器覆盖启动偏置、跨 tick 采样、回绕、零延时、提前唤醒和长等待分段。
@@ -79,7 +79,7 @@ python -B third_party/tools/verify_byle_baseline.py --sdk "$sdk" --reference "$r
 
 ```bash
 inc="$sdk/include_lib"
-"$tc/bin/clang.exe" -target pi32v2 -mcpu=r3 -integrated-as -std=gnu11 -Oz -Werror \
+"$tc/bin/clang.exe" -target pi32v2 -mcpu=r3 -integrated-as -std=gnu11 -Oz -Wall -Wextra -Werror \
   -isystem "$tc/pi32v2-include" -I port/include -DCONFIG_CPU_BR28 -DCONFIG_UCOS_ENABLE \
   -isystem "$inc" -isystem "$inc/system" -isystem "$inc/system/generic" \
   -isystem "$inc/driver" -isystem "$inc/driver/cpu/br28" \
@@ -93,3 +93,22 @@ inc="$sdk/include_lib"
 - 最小工程启动时，在 SDK 定时器可用后由单个任务调用私有的 `byle_time_init()`，失败须报告并停止依赖计时的启动步骤。它注册一个允许低功耗的每小时采样回调，保证两次采样间隔小于 32 位 tick 的半周期。
 - 后续互斥锁、信号量和队列操作各用一个 `byle_wait_deadline()`。每次等待前调用 `byle_wait_next()`，轮询走非阻塞接口，永久等待单独处理，只有有限等待使用返回的正 tick 数。每段最多 65535 tick，醒来后按同一截止时间重算剩余量。
 - 这个步骤只编译目标文件。完整链接、双核与中断下的时间单调性、同优先级让出、低功耗唤醒和 UART 5 ms 边界均待实板验证。
+
+## 同步对象
+
+在 Linux 或 WSL 运行 `python3 tools/run_3_0_host_tests.py -R '^port_byle_'`。
+用上文相同的编译器、参数和头文件路径，将命令末行替换为
+`-c port/byle/sync.c -o "$work/sync.o"`。用 `"$tc/bin/llvm-nm.exe" -u "$work/sync.o"`
+核对依赖。队列通过 `xiaotai_mem_alloc` 和 `xiaotai_mem_free` 取得及归还指定类型的存储。
+平台内存实现和最小工程链接完成前，目标文件不能单独烧录。
+
+- 固定 SDK 的 `OSRunning` 是待启动核的掩码。同步等待应在两核启动后调用。
+  `os_mutex_pend(m, -1)` 的返回值无法区分成功和忙。轮询使用 `OSMutexAccept`，
+  仅在已取得所有权时通过同持有者的 `OSMutexPend` 路径补齐一次嵌套计数。
+  升级 SDK 时须复核这两个路径及 `OSMutexPost`，尤其要验证一次解锁即可再次获取。
+- 二值信号合并重复通知。队列按值复制，等待可读、可写及取得内部互斥锁共用一个截止时间。
+  事件组只用低 24 位，匹配的等待者共享清除前的快照。阻塞等待的临时信号量位于调用者栈上，
+  到期与置位同时发生时，已由置位方摘下的等待者须完成唤醒交接后才能返回。
+- 最小工程实板待验。用两个不同优先级任务交替抢锁、释放、超时并检查优先级继承。
+  在双核及中断下验证信号唤醒、临界区内读时和出区后的中断恢复，确认高优先级不可屏蔽中断
+  不会重入同一把自旋锁。记录多等待者并发置位、队列满载和复位时的唤醒与栈水位。
