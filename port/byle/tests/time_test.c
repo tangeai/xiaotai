@@ -6,9 +6,10 @@
 #include <assert.h>
 #include <stdio.h>
 
-uint32_t mock_jiffies = 10; /* BR28 system.a startup value. */
-uint32_t mock_period = 9999;
+volatile uint32_t mock_jiffies = 10; /* BR28 system.a startup value. */
+volatile uint32_t mock_period = 9999;
 static uint32_t count;
+static bool reload_period, wake_early;
 static bool advance_during_read, locked, scheduling, timer_available;
 static unsigned rotations, schedules, delays, first_delay;
 static uint64_t slept;
@@ -34,6 +35,11 @@ uint32_t mock_count(void)
 {
     assert(locked);
     uint32_t result = count;
+    if (reload_period) {
+        reload_period = false;
+        mock_period = 19999;
+        count = 6000;
+    }
     if (advance_during_read) {
         ++mock_jiffies;
         count = 3;
@@ -62,6 +68,10 @@ void os_time_dly(int ticks)
     assert(!locked && !scheduling && ticks > 0 && ticks <= UINT16_MAX);
     if (!delays++) first_delay = (unsigned)ticks;
     assert(delays < 10000);
+    if (wake_early) {
+        wake_early = false;
+        ticks = 1;
+    }
     slept += (unsigned)ticks;
     mock_jiffies += (unsigned)ticks;
     count = 0; /* Wake on a tick boundary, regardless of the starting phase. */
@@ -83,6 +93,19 @@ static void check_time(void)
     assert(byle_time_init() && sample);
     assert(byle_time_init());
     assert(xiaotai_time_us() == 0);
+    mock_jiffies = 9;
+    assert(xiaotai_time_us() == 0);
+    mock_jiffies = 10;
+    count = 10000;
+    assert(xiaotai_time_us() == 0); /* Count above period during reload. */
+    count = 4000;
+    reload_period = true;
+    assert(xiaotai_time_us() == 3000);
+    count = 0;
+    assert(xiaotai_time_us() == 3000); /* Counter wrapped ahead of tick ISR. */
+    mock_period = UINT32_MAX;
+    count = UINT32_C(1) << 31;
+    assert(xiaotai_time_us() == 5000);
     mock_period = 239999;
     count = 120000;
     assert(xiaotai_time_us() == 5000);
@@ -158,6 +181,9 @@ int main(void)
     check_delay(1, 0, 1, 1);
     check_delay(10, 0, 1, 1);
     check_delay(11, 0, 2, 2);
+    wake_early = true;
+    check_delay(30, 0, 3, 3);
+    assert(delays == 2);
     check_delay(19, 9500, 2, 3);
     check_delay(655351, 0, UINT16_MAX, 65536);
     check_delay(UINT32_MAX, 0, UINT16_MAX, 429496730);

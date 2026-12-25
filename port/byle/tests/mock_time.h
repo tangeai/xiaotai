@@ -7,8 +7,8 @@
 #define OS_TICKS_PER_SEC 100
 #define OS_CPU_ID 1
 #define DEFINE_SPINLOCK(name) unsigned name = 0
-extern uint32_t mock_jiffies;
-extern uint32_t mock_period;
+extern volatile uint32_t mock_jiffies;
+extern volatile uint32_t mock_period;
 #define jiffies mock_jiffies
 #define TICK_CNT mock_count()
 #define TICK_PRD mock_period
