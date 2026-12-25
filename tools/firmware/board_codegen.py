@@ -202,6 +202,15 @@ def _expander_outputs(devices):
     return found
 
 
+def expander_off_levels(devices):
+    """First level of every output: its device switched off. Needs all users, so call it before a
+    product leaves devices out; the lines stay outputs and the parts stay on the board."""
+    used = [output for output, _, _ in _expander_outputs(devices)]
+    if sum(1 << output["line"] for output in used) != devices["gpio_expander"]["outputs"]:
+        raise ValueError("expander output without a known off level")
+    return sum(1 << output["line"] for output in used if output["active_low"])
+
+
 def _expander_switches(outputs):
     lines = ["static xiaotai_gpio_expander_pca9557_t *s_expander;"]
     for output, signature, argument in outputs:
@@ -306,10 +315,11 @@ def render(board, quote):
     config("i2c_bus", "bus", i2c)
     check("xiaotai_i2c_bus_open(&bus, &s_i2c)")
     if expander:
-        # Every consumer starts switched off, before any part can use its line.
+        # Every output starts switched off, before any part can use its line. The
+        # assembled product carries the levels of the parts it left out.
         config("gpio_expander_pca9557", "expander", {
             "bus": "s_i2c", "address": expander["address"], "outputs": expander["outputs"],
-            "levels": sum(1 << output["line"] for output, _, _ in switches if output["active_low"]),
+            "levels": expander["levels"] if "levels" in expander else expander_off_levels(devices),
         })
         check("xiaotai_gpio_expander_pca9557_open(&expander, &s_expander)")
     if "init" in hooks:

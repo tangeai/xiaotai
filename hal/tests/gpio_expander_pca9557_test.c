@@ -87,8 +87,8 @@ static void test_arguments(xiaotai_gpio_expander_pca9557_config_t good)
     xiaotai_gpio_expander_pca9557_t *out = NULL;
     assert(xiaotai_gpio_expander_pca9557_open(NULL, &out) == XIAOTAI_ERR_INVALID_ARG);
     assert(xiaotai_gpio_expander_pca9557_open(&good, NULL) == XIAOTAI_ERR_INVALID_ARG);
-    xiaotai_gpio_expander_pca9557_config_t bad[6];
-    for (size_t i = 0; i < 6; ++i) bad[i] = good;
+    xiaotai_gpio_expander_pca9557_config_t bad[5];
+    for (size_t i = 0; i < 5; ++i) bad[i] = good;
     bad[0].bus = NULL;
     bad[1].address = 0x17;
     bad[2].address = 0x20;
@@ -96,8 +96,11 @@ static void test_arguments(xiaotai_gpio_expander_pca9557_config_t good)
     bad[4].levels = 0x08;
     for (size_t i = 0; i < 5; ++i)
         assert(xiaotai_gpio_expander_pca9557_open(&bad[i], &out) == XIAOTAI_ERR_INVALID_ARG);
-    s_bus.hz = 400001;
-    assert(xiaotai_gpio_expander_pca9557_open(&good, &out) == XIAOTAI_ERR_INVALID_ARG);
+    static const uint32_t bad_hz[] = {0, 400001};
+    for (size_t i = 0; i < sizeof(bad_hz) / sizeof(bad_hz[0]); ++i) {
+        s_bus.hz = bad_hz[i];
+        assert(xiaotai_gpio_expander_pca9557_open(&good, &out) == XIAOTAI_ERR_INVALID_ARG);
+    }
     s_bus.hz = 100000;
     assert(!out && !s_transfers && !s_devices);
 }

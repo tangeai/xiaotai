@@ -1,8 +1,10 @@
 # SPDX-License-Identifier: MIT
 """Expander and level-driven backlight on an invented S3, not a board registration."""
 from contextlib import contextmanager
+from itertools import product as combinations
 import json
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -12,16 +14,14 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
 import build  # noqa: E402
-from firmware import board_codegen, board_smoke, board_wiring as wiring, external_project  # noqa: E402
+import generate_3_0_config as gen  # noqa: E402
+from firmware import board_codegen, board_smoke, board_wiring as wiring, external_project, product_build  # noqa: E402
 
 # Runs the generated init() with every factory replaced by a recorder, then
-# flips each switch and prints what reaches the expander.
+# flips each switch the product keeps and prints what reaches the expander.
 RECORDER = r'''
 #include "xiaotai_board_gen.c"
 
-static const xiaotai_audio_es8311_config_t *amp;
-static xiaotai_audio_es8311_config_t audio_config;
-static xiaotai_camera_dvp_config_t camera_config;
 static int opened;
 
 xiaotai_err_t xiaotai_i2c_bus_open(const xiaotai_i2c_bus_config_t *c, xiaotai_i2c_bus_t **out)
@@ -57,6 +57,7 @@ xiaotai_err_t xiaotai_gpio_expander_pca9557_write(xiaotai_gpio_expander_pca9557_
     void xiaotai_##name##_report(const type *p, xiaotai_hal_write_fn_t w, void *x) { (void)p; (void)w; (void)x; }
 PART(button_gpio, xiaotai_input_t)
 PART(network_wifi, xiaotai_network_t)
+#ifdef HAS_DISPLAY
 xiaotai_err_t xiaotai_display_st7789_create(const xiaotai_display_st7789_config_t *c, const xiaotai_display_t **out)
 {
     static const xiaotai_display_t part;
@@ -66,6 +67,10 @@ xiaotai_err_t xiaotai_display_st7789_create(const xiaotai_display_st7789_config_
 }
 void xiaotai_display_st7789_report(const xiaotai_display_t *p, xiaotai_hal_write_fn_t w, void *x)
 { (void)p; (void)w; (void)x; }
+#endif
+#ifdef HAS_AUDIO
+static const xiaotai_audio_es8311_config_t *amp;
+static xiaotai_audio_es8311_config_t audio_config;
 xiaotai_err_t xiaotai_audio_es8311_create(const xiaotai_audio_es8311_config_t *c, const xiaotai_audio_input_t **in,
                                           const xiaotai_audio_output_t **out)
 {
@@ -79,6 +84,9 @@ xiaotai_err_t xiaotai_audio_es8311_create(const xiaotai_audio_es8311_config_t *c
 }
 void xiaotai_audio_es8311_report(const xiaotai_audio_input_t *p, xiaotai_hal_write_fn_t w, void *x)
 { (void)p; (void)w; (void)x; }
+#endif
+#ifdef HAS_CAMERA
+static xiaotai_camera_dvp_config_t camera_config;
 xiaotai_err_t xiaotai_camera_dvp_create(const xiaotai_camera_dvp_config_t *c, const xiaotai_camera_t **out)
 {
     static const xiaotai_camera_t part;
@@ -88,15 +96,22 @@ xiaotai_err_t xiaotai_camera_dvp_create(const xiaotai_camera_dvp_config_t *c, co
 }
 void xiaotai_camera_dvp_report(const xiaotai_camera_t *p, xiaotai_hal_write_fn_t w, void *x)
 { (void)p; (void)w; (void)x; }
+#endif
 
 int main(void)
 {
     if (xiaotai_board_selected()->init(NULL) != XIAOTAI_OK) return 1;
     int errors = 0;
     for (int on = 1; on >= 0; --on) {
+#ifdef HAS_DISPLAY
         errors += xiaotai_board_spi_lcd_select(on) == XIAOTAI_ERR_TIMEOUT;
+#endif
+#ifdef HAS_AUDIO
         errors += amp->amp_pin == -1 && amp->amp(amp->amp_ctx, on) == XIAOTAI_ERR_TIMEOUT;
+#endif
+#ifdef HAS_CAMERA
         errors += camera_config.power(camera_config.power_ctx, on) == XIAOTAI_ERR_TIMEOUT;
+#endif
     }
     printf("errors %d\n", errors);
     return 0;
@@ -135,6 +150,27 @@ def sample():
     return board
 
 
+# Expander users: device, wiring field, generated switch.
+SWITCHED = (("display", "cs_pin", "xiaotai_board_spi_lcd_select"),
+            ("audio", "amp_pin", "switch_amp"),
+            ("camera", "power_pin", "switch_camera"))
+
+
+def expander_config(code):
+    """The outputs and first levels in a generated board table."""
+    return tuple(int(re.search(rf"\.{name} = (\d+),", code)[1]) for name in ("outputs", "levels"))
+
+
+def without(left_out):
+    """A product that leaves these devices of the board out."""
+    features = [] if "camera" in left_out else ["live_view"]
+    if "audio" not in left_out:
+        features.append("ai_talk")
+    return dict(features=features, plugins=[], interaction=dict(
+        profile="headless-key" if "display" in left_out else "touch-full", layout="compact",
+        voice_control="audio" not in left_out))
+
+
 class ExpanderContract(unittest.TestCase):
     def setUp(self):
         self.board = sample()
@@ -144,9 +180,11 @@ class ExpanderContract(unittest.TestCase):
         self.cs = self.lcd["cs_pin"]
         self.chip = self.d["gpio_expander"]
 
-    def run_table(self, board):
+    def run_table(self, board, product=None):
         """Generate the board table, run its init() and switches, return what the parts saw."""
         wiring.validate(board)
+        if product:
+            board = product_build.select(board, product)
         with tempfile.TemporaryDirectory() as tmp:
             work = Path(tmp)
             table = work / "xiaotai_board_gen.c"
@@ -159,6 +197,7 @@ class ExpanderContract(unittest.TestCase):
             includes = ["hal/include", "hal/drivers/include", "hal/drivers/camera/include", "port/include"]
             subprocess.run([*([cc] if cc else [sys.executable, "-m", "ziglang", "cc"]), "-std=c11", "-Wall", "-Wextra",
                             "-Werror", *["-I" + str(ROOT / path) for path in includes], "-I" + str(work),
+                            *["-DHAS_" + role.upper() for role, _, _ in SWITCHED if role in board["wiring"]["devices"]],
                             "-o", str(program), str(source)], check=True)
             return subprocess.run([str(program)], check=True, capture_output=True, text=True).stdout.splitlines()
 
@@ -178,6 +217,63 @@ class ExpanderContract(unittest.TestCase):
             "open 1c a1 21 1", "display -1 42 0 1",
             "line 5 0 1", "line 0 0 1", "line 7 1 1",
             "line 5 1 1", "line 0 1 1", "line 7 0 1", "errors 6"])
+
+    def test_devices_left_out_of_the_product_stay_off(self):
+        """The board still carries them: every line keeps its off level, whoever may switch it later."""
+        roles = [role for role, _, _ in SWITCHED]
+        for flags in combinations((False, True), repeat=len(roles)):
+            left_out = {role for role, flag in zip(roles, flags) if flag}
+            for amp_low, camera_low in combinations((False, True), repeat=2):
+                self.d["audio"]["amp_pin"]["active_low"] = amp_low
+                self.d["camera"]["power_pin"]["active_low"] = camera_low
+                wiring.validate(self.board)
+                before = json.dumps(self.board)
+                kept = product_build.select(self.board, without(left_out))
+                self.assertEqual(json.dumps(self.board), before)
+                self.assertEqual({role for role in roles if role not in kept["wiring"]["devices"]}, left_out)
+                code = board_codegen.render(kept, json.dumps).decode("ascii")
+                outputs, levels = expander_config(code)
+                self.assertEqual(outputs, 7)
+                for role, field, switch in SWITCHED:
+                    line = self.d[role][field]
+                    with self.subTest(left_out=sorted(left_out), role=role, active_low=line["active_low"]):
+                        self.assertEqual(bool(levels >> line["line"] & 1), line["active_low"])
+                        self.assertEqual(switch in code, role not in left_out)
+
+    def test_left_out_devices_at_run_time(self):
+        lines = {"display": ("line 0 0 1", "line 0 1 1"), "audio": ("line 1 1 1", "line 1 0 1"),
+                 "camera": ("line 2 0 1", "line 2 1 1")}
+        for left_out in ({"camera"}, {"display"}, {"audio"}, set(lines)):
+            kept = [role for role in lines if role not in left_out]
+            with self.subTest(left_out=sorted(left_out)):
+                self.assertEqual(self.run_table(self.board, without(left_out)), [
+                    "open 19 07 05 1", *(["display -1 42 0 1"] if "display" in kept else []),
+                    *(lines[role][0] for role in kept), *(lines[role][1] for role in kept),
+                    f"errors {2 * len(kept)}"])
+
+    def test_generator_keeps_left_out_devices_off(self):
+        """The whole path of an outside board: board.json and product.json in, board table out."""
+        doorbell = json.loads((ROOT / "products/doorbell/product.json").read_text(encoding="utf-8"))
+        doorbell["optional_features"] = []
+        headless = json.loads(json.dumps(doorbell))
+        headless["interaction"]["profile"] = "headless-key"
+        with tempfile.TemporaryDirectory() as tmp:
+            board, product = Path(tmp) / "board.json", Path(tmp) / "product.json"
+            board.write_text(json.dumps(self.board), encoding="utf-8")
+            for name, data, absent in (("camera", doorbell, ["switch_camera"]),
+                                       ("display and camera", headless, ["switch_camera", "spi_lcd_select"])):
+                with self.subTest(left_out=name):
+                    product.write_text(json.dumps(data), encoding="utf-8")
+                    code = gen.render(ROOT, board, product)["xiaotai_board_gen.c"].decode("ascii")
+                    self.assertEqual(expander_config(code), (7, 5))
+                    self.assertTrue("switch_amp" in code)
+                    self.assertEqual([switch for switch in absent if switch in code], [])
+
+    def test_unknown_off_level_is_refused(self):
+        """An output without a known user must not be guessed: driving it low could switch a device on."""
+        del self.d["camera"]
+        with self.assertRaisesRegex(ValueError, "off level"):
+            board_codegen.render(self.board, json.dumps)
 
     def test_a_line_nobody_uses_leaves_no_switch(self):
         self.d["audio"]["amp_pin"] = 48
@@ -227,6 +323,7 @@ class ExpanderContract(unittest.TestCase):
         for target, field, bad, reason in (
                 (self.d, "gpio_expander", None, "missing expander"),
                 (self.chip, "bus", "spi", "unknown fields"),
+                (self.chip, "levels", 0, "unknown fields"),
                 (self.w["buses"], "i2c", None, "bus set"),
                 (self.w["buses"]["i2c"], "hz", 400001, "400000"),
                 (self.chip, "address", 24, "reused address"),
