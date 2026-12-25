@@ -16,6 +16,10 @@ extern "C" {
 #define XIAOTAI_PCMA_DOWN_MAX 320U /* 40 ms */
 #define XIAOTAI_ALAW_16K_UP_BYTES 320U     /* 20 ms, one byte per sample */
 #define XIAOTAI_OPUS_16K_DOWN_SAMPLES 320U /* decoded samples, not encoded bytes */
+/* Separately negotiated directions. All counts are decoded mono samples,
+ * never packet lengths. No change to the fixed ALAW/OPUS pair above. */
+#define XIAOTAI_OPUS_16K_DUPLEX_UP_SAMPLES 320U
+#define XIAOTAI_OPUS_16K_PACKET_MAX_SAMPLES 1920U
 
 typedef enum {
     XIAOTAI_FRAME_AUDIO,
@@ -27,7 +31,7 @@ typedef enum {
     XIAOTAI_FRAME_H264,  /* one Annex B access unit, key = IDR with SPS/PPS */
     XIAOTAI_FRAME_MJPEG, /* one complete JPEG, always key */
     XIAOTAI_FRAME_ALAW_16K = 3, /* mono A-law uplink */
-    XIAOTAI_FRAME_OPUS_16K = 4  /* mono Opus downlink */
+    XIAOTAI_FRAME_OPUS_16K = 4  /* mono Opus, downlink in the standard pair */
 } xiaotai_frame_format_t;
 
 typedef struct {
@@ -51,7 +55,13 @@ typedef enum {
  * FRAME_ALAW_16K up (exactly 320 bytes) and FRAME_OPUS_16K down (one
  * nonempty variable-size packet decoding to 20 ms). Reject wrong tags,
  * direction or invalid sizes with FRAME_INVALID before queueing. Never
- * infer a format from length. The decoder checks the decoded duration. */
+ * infer a format from length. The decoder checks the decoded duration.
+ *
+ * Only when both endpoints explicitly agree before starting a generation,
+ * take may deliver one 20 ms mono OPUS_16K packet per uplink frame and/or
+ * submit may accept a complete variable-duration OPUS_16K packet up to
+ * 120 ms on downlink. The two standard pairs above never imply this mode.
+ * No new frame tags, ownership rules or generation transitions. */
 
 /* Pass the nonzero generation bound at stream setup, never retag late work.
  * Only running streams accept frames. One task per direction per kind,

@@ -49,7 +49,7 @@ typedef enum {
 typedef enum {
     XIAOTAI_RTC_AUDIO_PCMA_8K = 0, /* both directions */
     XIAOTAI_RTC_AUDIO_ALAW_16K = 3, /* send only, 320 bytes per 20 ms */
-    XIAOTAI_RTC_AUDIO_OPUS_16K = 4, /* receive only, one variable-size packet */
+    XIAOTAI_RTC_AUDIO_OPUS_16K = 4, /* receive only unless opus_16k_duplex is selected */
 } xiaotai_rtc_audio_codec_t;
 
 /* Bit of a codec in xiaotai_rtc_caps_t.video_codecs. */
@@ -72,8 +72,13 @@ typedef struct {
      * command channel, subscribe_audio() asks the peer for an audio stream. */
     bool services;
     /* Opt in only when both directions are supported and receive metadata
-     * distinguishes Opus from PCMA. False keeps the PCMA-only audio path. */
+     * distinguishes Opus from PCMA. False disables this pair. */
     bool alaw_16k_up_opus_16k_down;
+    /* Optional mono Opus in either direction at 16 kHz. This is a
+     * transport capability, not a codec selection. A zero-initialized
+     * backend cannot send Opus or opt into variable-duration packets.
+     * Independent of the fixed-duration ALAW/OPUS capability above. */
+    bool opus_16k_duplex;
 } xiaotai_rtc_caps_t;
 
 /* Everything a start needs. Strings are valid during the call only. */
@@ -112,8 +117,11 @@ typedef enum {
 } xiaotai_rtc_media_t;
 
 /* One frame; the bytes travel beside it. AUDIO is mono, key=false.
- * Non-default audio requires caps.alaw_16k_up_opus_16k_down. Only send
- * ALAW_16K and only receive OPUS_16K in that pair. On receive, translate
+ * Non-default audio requires its capability. For alaw_16k_up_opus_16k_down send
+ * ALAW_16K and only receive OPUS_16K in that pair. With opus_16k_duplex,
+ * the owner may instead negotiate a 20 ms Opus uplink and/or a packet
+ * downlink of up to 120 ms. Keep PCMA for a direction that did not opt in.
+ * Reject an unsupported send with XIAOTAI_ERR_NOT_SUPPORTED. On receive, translate
  * verified transport metadata, dropping unknown or inconsistent audio
  * before on_frame. Never guess a codec from size or transcode here. */
 typedef struct {
