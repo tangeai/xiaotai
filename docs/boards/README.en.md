@@ -20,9 +20,17 @@ USB ports, download mode, flash addresses, and image counts are board-specific.
 | `m5stack-cores3-lite` | M5Stack CoreS3-Lite (K128-Lite / ILI9342C display) | ESP32-S3 / ESP-IDF 6.1.1 | 16 MB Flash / 8 MB PSRAM | AEC, audio, touchscreen, GC0308, Wi-Fi | Hardware validation recorded | [Firmware and release notes](../downloads.en.md#m5stack-cores3-lite) · [Guide](m5stack-cores3-lite/README.en.md) |
 | `mgkfb-bk7258` | MGKFB AI Toy Development Board BK7258 (PCB revision unconfirmed) | BK7258 / AVDK SMP | 8 MiB Flash (user-confirmed) / PSRAM capacity pending measurement | Dual eye displays, buttons, audio, H.264 camera, Wi-Fi | Dual eye displays validated on hardware | [Firmware and release notes](../downloads.en.md#mgkfb-bk7258) · [Guide](mgkfb-bk7258/README.en.md) |
 | `espressif-esp-mosaico-v3` | Espressif ESP-Mosaico (ESP32-S31, 480×480 AMOLED, core board V1.2) | ESP32-S31 / ESP-IDF 6.1 | 16 MB Flash / 16 MB PSRAM | AEC, audio, display, touch, Wi-Fi | Not validated on hardware (3.0 basic sample) | Not released · [Guide](espressif-esp-mosaico-v3/README.md) |
-| `waveshare-p4-rev3-v3` | Waveshare ESP32-P4-WIFI6-Touch-LCD-3.5 (chip rev3, 480×320 display) | ESP32-P4 / ESP-IDF 6.1 | 16 MB Flash / 32 MB PSRAM | AEC, audio, display, touch, H.264 camera, Wi-Fi (C6 coprocessor) | 3.0 basic build validated on hardware: boot self-test 10/10, display, touch, audio, camera, button and C6-coprocessor Wi-Fi integrated, networking through the 3.0 network engine, live status panel on screen | Not released · [Guide](waveshare-p4-rev3-v3/README.md) |
+| `waveshare-esp32-p4-wifi6-touch-lcd-3-5` | Waveshare ESP32-P4-WIFI6-Touch-LCD-3.5 (chip rev3, 480×320 display) | ESP32-P4 / ESP-IDF 6.1 | 16 MB Flash / 32 MB PSRAM | AEC, audio, display, touch, H.264 camera, Wi-Fi (C6 coprocessor) | 3.0 basic build validated on hardware: boot self-test 10/10, display, touch, audio, camera, button and C6-coprocessor Wi-Fi integrated, networking through the 3.0 network engine, live status panel on screen | Not released · [Guide](waveshare-esp32-p4-wifi6-touch-lcd-3-5/README.md) |
 | `lckfb-szpi-esp32s3-v3` | LCKFB ESP32-S3 (PCB V1.0.1, 320×240 display) | ESP32-S3 / ESP-IDF 6.1 | 16 MB Flash / 8 MB PSRAM | Display, touch, button, Wi-Fi, audio (ES7210 + ES8311), camera (DVP MJPEG) | Not validated on hardware (3.0 basic, build only) | Not released · [Guide](lckfb-szpi-esp32s3-v3/README.md) |
 | `xmini-c3-v3-v3` | Xmini-C3 V3 (128×64 monochrome OLED) | ESP32-C3 / ESP-IDF 6.1 | 16 MB Flash / no PSRAM | Monochrome display, button, audio (ES8311), Wi-Fi; T1, no camera, no touch | Not validated on hardware (3.0 basic, build only) | Not released · [Guide](xmini-c3-v3-v3/README.md) |
+
+## Renamed board IDs
+
+Directory names and board IDs follow the vendor's official model name. A hardware revision stays in the name only when its pinout is incompatible with other revisions of the same model; otherwise it is recorded only in `revision` in `board.json`. Use this table to translate older documents, logs or build directories.
+
+| Official model | Old ID | New ID | Old directory | New directory |
+|---|---|---|---|---|
+| ESP32-P4-WIFI6-Touch-LCD-3.5 | `waveshare-p4-rev3-v3` | `waveshare-esp32-p4-wifi6-touch-lcd-3-5` | `boards/waveshare/p4-rev3-v3` | `boards/waveshare/esp32-p4-wifi6-touch-lcd-3-5` |
 
 See release notes for downloads, feature scope, and known issues, and board guides for flashing, setup, and development. Hardware validation applies only to the recorded firmware and scope, not arbitrary source builds.
 

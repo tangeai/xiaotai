@@ -335,7 +335,7 @@ class RepositoryLayoutTests(unittest.TestCase):
         )
         # The 4.3-inch board's pages and the front page must never name the
         # 3.5-inch model; other pages may once a registered board is that model
-        # (the 3.0 bring-up board boards/waveshare/p4-rev3-v3).
+        # (the 3.0 bring-up board boards/waveshare/esp32-p4-wifi6-touch-lcd-3-5).
         model = "ESP32-P4-WIFI6-Touch-LCD-3.5"
         registered = any(
             json.loads(path.read_text(encoding="utf-8")).get("model") == model

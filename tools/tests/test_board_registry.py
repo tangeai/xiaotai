@@ -812,7 +812,7 @@ class BoardContractTest(unittest.TestCase):
             self.assertIn((code, "/wiring/buses/i2c/sda_pin"), self.validate(self.board))
 
     def test_indexed_pin_and_missing_driver_parameter(self):
-        board = json.loads((self.root / "boards/waveshare/p4-rev3-v3/board.json").read_text())
+        board = json.loads((self.root / "boards/waveshare/esp32-p4-wifi6-touch-lcd-3-5/board.json").read_text())
         board["wiring"]["buses"]["sdio"]["data_pins"][2] = 7
         del board["wiring"]["devices"]["display"]["cs_pin"]
         self.assertEqual(self.validate(board), {
