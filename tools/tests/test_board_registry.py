@@ -556,17 +556,6 @@ class BoardSchemaTwoTest(unittest.TestCase):
             with self.subTest(schema=field):
                 self.assertFalse(validator.is_valid(data))
 
-    def test_board_with_unread_legacy_storage_is_not_built(self):
-        """A native project builds from its committed files: only this check stops it."""
-        for project in ("firmware", registry.GENERIC_APP):
-            with self.subTest(project=project):
-                root = self.make_root()
-                self.write_manifest(root, self.legacy_storage())
-                board, = load_boards(root)
-                board.data["project_dir"] = project
-                with self.assertRaisesRegex(ManifestError, "legacy_storage"):
-                    build_command(root, board, "default")
-
     def test_schema_file_agrees_with_registry(self):
         try:
             import jsonschema

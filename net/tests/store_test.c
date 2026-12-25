@@ -1033,6 +1033,136 @@ static void import_2x_record(void)
     puts("import namespace: the record of 2.x is joined, read only, before the strings it replaced");
 }
 
+static void import_plain_is(const void *record, size_t record_size)
+{
+    uint8_t blob[128];
+    size_t size = sizeof(blob);
+    assert(xiaotai_kv_get(IMPORT, "wifi", blob, &size, WAIT) == XIAOTAI_OK);
+    assert(size == record_size && !memcmp(blob, record, size));
+}
+
+/* Start with nothing of our own stored, then stop: joined with exactly this
+ * network, or with none when expected is NULL. Never copied as ours. */
+static void import_gives(const xiaotai_net_credentials_t *expected)
+{
+    assert(xiaotai_kv_erase_space(SPACE, WAIT) == XIAOTAI_OK);
+    start_import(SPACE, IMPORT);
+    assert(xiaotai_net_has_saved_credentials() == (expected != NULL));
+    if (expected) assert(joined_with(expected->ssid, expected->password));
+    else assert(!token_for("", 0));
+    read_credentials(XIAOTAI_ERR_NOT_FOUND, NULL);
+    stop_keep();
+}
+
+/* The network firmware before 2.x kept: ssid[33] and password[65] in one entry
+ * "wifi", without a version, written out byte by byte. */
+static void import_plain_record(void)
+{
+    const xiaotai_net_credentials_t old = fixture('p', 10);
+    uint8_t record[99] = {0};
+    memcpy(record, old.ssid, strlen(old.ssid));
+    memcpy(record + 33, old.password, strlen(old.password));
+    launcher_as(NULL, NULL, XIAOTAI_ERR_NOT_FOUND);
+
+    /* Joined, never copied as ours, never touched: a rollback still finds it. */
+    assert(xiaotai_kv_set(IMPORT, "wifi", record, 98, WAIT) == XIAOTAI_OK);
+    import_gives(&old);
+    import_plain_is(record, 98);
+    import_unchanged(NULL, 0, NULL, NULL);
+
+    /* That firmware's read rule: every password length it could store, the
+     * short ones included, and the longest SSID. */
+    static const size_t lengths[] = {0, 1, 7, 8, 63, 64};
+    for (size_t i = 0; i < sizeof(lengths) / sizeof(lengths[0]); ++i) {
+        xiaotai_net_credentials_t any = fixture('q', lengths[i]);
+        if (i + 1U == sizeof(lengths) / sizeof(lengths[0])) memset(any.ssid, 'q', 32);
+        assert(xiaotai_kv_set(IMPORT, "wifi", &any, sizeof(any), WAIT) == XIAOTAI_OK);
+        import_gives(&any);
+        import_plain_is(&any, sizeof(any));
+    }
+
+    /* A record it could not have written gives no network, and stays as it is. */
+    for (unsigned bad = 0; bad < 5; ++bad) {
+        uint8_t changed[99];
+        memcpy(changed, record, sizeof(changed));
+        size_t size = 98;
+        if (bad == 0) changed[0] = 0;
+        if (bad == 1) memset(changed, 'x', 33);      /* no terminator */
+        if (bad == 2) memset(changed + 33, 'x', 65); /* no terminator */
+        if (bad == 3) size = 97;
+        if (bad == 4) size = 99;
+        assert(xiaotai_kv_set(IMPORT, "wifi", changed, size, WAIT) == XIAOTAI_OK);
+        import_gives(NULL);
+        import_plain_is(changed, size);
+    }
+    assert(xiaotai_kv_erase_space(IMPORT, WAIT) == XIAOTAI_OK);
+    assert(xiaotai_kv_set_str(IMPORT, "wifi", "text", WAIT) == XIAOTAI_OK);
+    import_gives(NULL);
+
+    /* Read failures: of the record itself, and of an entry that comes before it. */
+    assert(xiaotai_kv_erase_space(IMPORT, WAIT) == XIAOTAI_OK);
+    assert(xiaotai_kv_set(IMPORT, "wifi", record, 98, WAIT) == XIAOTAI_OK);
+    static const char *const failing[] = {"wifi", "credentials", "credentials_v1", "ssid", "password"};
+    for (size_t i = 0; i < sizeof(failing) / sizeof(failing[0]); ++i) {
+        assert(xiaotai_kv_erase_space(SPACE, WAIT) == XIAOTAI_OK);
+        xiaotai_kv_host_fail_key(failing[i], XIAOTAI_FAIL);
+        start_import(SPACE, IMPORT);
+        assert(!token_for("", 0));
+        xiaotai_kv_host_fail_key(NULL, XIAOTAI_OK);
+        stop_keep();
+        import_plain_is(record, 98);
+    }
+    import_gives(&old);
+
+    /* Anything a later firmware kept there wins, usable or not. */
+    const xiaotai_net_credentials_t newer = fixture('n', 9);
+    uint8_t current[99] = {1}, v1[104] = {1};
+    memcpy(current + 1, &newer, sizeof(newer));
+    memcpy(v1 + 4, &newer, sizeof(newer));
+    for (unsigned kind = 0; kind < 8; ++kind) {
+        assert(xiaotai_kv_erase_space(IMPORT, WAIT) == XIAOTAI_OK);
+        assert(xiaotai_kv_set(IMPORT, "wifi", record, 98, WAIT) == XIAOTAI_OK);
+        current[0] = v1[0] = kind & 1U ? 2 : 1;
+        const xiaotai_net_credentials_t *expected = kind & 1U ? NULL : &newer;
+        if (kind / 2U == 0) assert(xiaotai_kv_set(IMPORT, "credentials", current, 99, WAIT) == XIAOTAI_OK);
+        if (kind / 2U == 1) assert(xiaotai_kv_set(IMPORT, "credentials_v1", v1, 104, WAIT) == XIAOTAI_OK);
+        if (kind / 2U == 2) {
+            assert(xiaotai_kv_set_str(IMPORT, "ssid", newer.ssid, WAIT) == XIAOTAI_OK);
+            assert(xiaotai_kv_set_str(IMPORT, "password", kind & 1U ? "short" : newer.password, WAIT) == XIAOTAI_OK);
+        }
+        if (kind / 2U == 3) { /* half of the two strings */
+            if (kind & 1U) assert(xiaotai_kv_set_str(IMPORT, "password", newer.password, WAIT) == XIAOTAI_OK);
+            else assert(xiaotai_kv_set_str(IMPORT, "ssid", newer.ssid, WAIT) == XIAOTAI_OK);
+            expected = NULL;
+        }
+        import_gives(expected);
+        import_plain_is(record, 98);
+    }
+
+    /* Forgetting holds across restarts, and the record is still there. */
+    assert(xiaotai_kv_erase_space(IMPORT, WAIT) == XIAOTAI_OK);
+    assert(xiaotai_kv_erase_space(SPACE, WAIT) == XIAOTAI_OK);
+    assert(xiaotai_kv_set(IMPORT, "wifi", record, 98, WAIT) == XIAOTAI_OK);
+    start_import(SPACE, IMPORT);
+    assert(joined_with(old.ssid, old.password));
+    assert(xiaotai_net_forget_credentials() == XIAOTAI_OK);
+    stop_keep();
+    start_import(SPACE, IMPORT);
+    assert(!xiaotai_net_has_saved_credentials() && !token_for("", 0));
+    stop_keep();
+    import_plain_is(record, 98);
+
+    /* Only an import looks for it: our own record namespace keeps its own rules. */
+    assert(xiaotai_kv_erase_space(IMPORT, WAIT) == XIAOTAI_OK);
+    assert(xiaotai_kv_erase_space(SPACE, WAIT) == XIAOTAI_OK);
+    assert(xiaotai_kv_set(SPACE, "wifi", record, 98, WAIT) == XIAOTAI_OK);
+    start_import(SPACE, IMPORT);
+    assert(!xiaotai_net_has_saved_credentials() && !token_for("", 0));
+    stop_keep();
+    xiaotai_kv_host_clear();
+    puts("import namespace: the record of firmware before 2.x is joined last of all, read only");
+}
+
 int main(int argc, char **argv)
 {
     assert(xiaotai_kv_init() == XIAOTAI_OK);
@@ -1046,6 +1176,7 @@ int main(int argc, char **argv)
     else if (!strcmp(argv[1], "launcher")) launcher_fallback();
     else if (!strcmp(argv[1], "import")) import_read_only();
     else if (!strcmp(argv[1], "import_2x")) import_2x_record();
+    else if (!strcmp(argv[1], "import_plain")) import_plain_record();
     else if (!strcmp(argv[1], "forget_suppress")) forget_suppress_reimport();
     else if (!strcmp(argv[1], "history")) history_record(4);
     else if (!strcmp(argv[1], "history_492")) history_record(5);
