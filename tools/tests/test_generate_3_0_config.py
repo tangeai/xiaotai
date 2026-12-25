@@ -2213,6 +2213,7 @@ void xiaotai_coprocessor_hosted_report(const xiaotai_network_t *n, xiaotai_hal_w
 void *xiaotai_mem_alloc(xiaotai_mem_kind_t kind, size_t size) {{ (void)kind; return calloc(1, size ? size : 1); }}
 void xiaotai_mem_free(void *ptr) {{ free(ptr); }}
 bool xiaotai_mem_has_external(void) {{ return false; }}
+bool xiaotai_log_enabled(int level, const char *tag) {{ (void)level; (void)tag; return false; }}
 void xiaotai_delay_ms(uint32_t ms) {{ (void)ms; }}
 xiaotai_err_t xiaotai_task_create(const xiaotai_task_config_t *cfg, xiaotai_task_t *out) {{
     (void)cfg; (void)out; return XIAOTAI_ERR_NOT_SUPPORTED;
@@ -2250,7 +2251,7 @@ int main(void) {{
             "-Ihal/include", "-Ihal/drivers/include", "-Ihal/drivers/camera/include",
             "-Ihal/drivers/hosted/include", "-Iport/include", "-Iport/host/include",
             "-Icommon/framework/include",
-            str(gen_c), str(harness_c), "hal/src/hal.c", "hal/src/live_display.c",
+            str(gen_c), str(harness_c), "hal/src/hal.c", "hal/src/video_decoder.c", "hal/src/live_display.c",
             "-o", str(exe),
         ], cwd=REPO, check=True)
         subprocess.run([str(exe)], cwd=REPO, check=True)

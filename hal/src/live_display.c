@@ -12,7 +12,9 @@
 #include <string.h>
 
 #include "xiaotai/hal.h"
+#include "xiaotai/hal_video_decoder.h"
 #include "xiaotai/port/atomic.h"
+#include "xiaotai/port/log.h"
 #include "xiaotai/port/mem.h"
 #include "xiaotai/port/os.h"
 
@@ -530,6 +532,13 @@ xiaotai_err_t xiaotai_hal_live_prepare(uint32_t *available_needs, xiaotai_live_d
 
     xiaotai_err_t err = xiaotai_hal_init();
     if (err != XIAOTAI_OK) goto fail;
+
+    {
+        const xiaotai_err_t dec_err = xiaotai_hal_video_decoder_prewarm(XIAOTAI_CODEC_JPEG);
+        if (dec_err != XIAOTAI_OK && dec_err != XIAOTAI_ERR_NOT_SUPPORTED) {
+            XIAOTAI_LOGW("live_display", "hardware JPEG decoder prewarm failed: err=%d", (int)dec_err);
+        }
+    }
 
     const uint32_t needs = xiaotai_hal_needs();
     display = xiaotai_hal_display(0U);
