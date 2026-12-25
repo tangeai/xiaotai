@@ -15,19 +15,32 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+/* The unassigned target compiles kv_vm.c without any ID override. */
+#ifndef XIAOTAI_BYLE_KV_VM_ID
+#define XIAOTAI_BYLE_KV_VM_ID 0
+#endif
+
 enum { LIMIT = 4095, WAIT = 3000 };
 static struct flash {
     unsigned len;
     uint8_t bytes[LIMIT];
 } *flash;
 static const uint8_t empty[] = {'X','K','V',1,0,0,0,0,0,0};
-static unsigned writes;
+static unsigned reads, writes, allocs;
 static int read_error;
 static enum { NORMAL, SHORT, FULL, LOST, BLOCK } mode;
 static xiaotai_signal_t entered, resume, callback;
 static unsigned callbacks;
 static void *images[2];
-static atomic_uint fail_image;
+static atomic_uint fail_image, fail_guard;
+
+xiaotai_err_t __real_xiaotai_require_internal_stack(const char *operation);
+
+xiaotai_err_t __wrap_xiaotai_require_internal_stack(const char *operation)
+{
+    if (fail_guard && !--fail_guard) return XIAOTAI_ERR_INVALID_STATE;
+    return __real_xiaotai_require_internal_stack(operation);
+}
 
 void *__real_xiaotai_mem_alloc(xiaotai_mem_kind_t kind, size_t size);
 void __real_xiaotai_mem_free(void *p);
@@ -36,6 +49,7 @@ void *__wrap_xiaotai_mem_alloc(xiaotai_mem_kind_t kind, size_t size)
 {
     if (size != LIMIT) return __real_xiaotai_mem_alloc(kind, size);
     assert(kind == XIAOTAI_MEM_INTERNAL);
+    ++allocs;
     if (fail_image && !--fail_image) return NULL;
     unsigned i = images[0] != NULL;
     assert(!images[i]);
@@ -54,6 +68,7 @@ void __wrap_xiaotai_mem_free(void *p)
 int syscfg_read(uint16_t id, void *data, uint16_t len)
 {
     assert(id == XIAOTAI_BYLE_KV_VM_ID);
+    ++reads;
     if (read_error) return read_error;
     if (!flash->len) return VM_READ_DATA_ERR; /* Same as a failed VM checksum. */
     if (len > flash->len) len = flash->len;
@@ -156,6 +171,91 @@ static void errors(void)
     assert(flash->len == sizeof(empty) && !memcmp(flash->bytes, empty, sizeof(empty)));
 }
 
+static void guards(void)
+{
+    /* A valid image would make both requests succeed without the guards. */
+    xiaotai_err_t local;
+    const int64_t heap = xiaotai_mem_host_outstanding();
+    fail_guard = 1;
+    assert(xiaotai_kv_init_boot(&local) == XIAOTAI_ERR_INVALID_STATE && local == XIAOTAI_OK);
+    assert(!fail_guard && !reads && !writes && !allocs);
+    assert(xiaotai_mem_host_outstanding() == heap);
+    assert(!xiaotai_kv_init());
+    const int64_t ready = xiaotai_mem_host_outstanding();
+
+    fail_guard = 1; /* Refuse open before allocating or reading. */
+    assert(xiaotai_kv_set_u8("ns", "k", 3, WAIT) == XIAOTAI_ERR_INVALID_STATE);
+    assert(!fail_guard && reads == 1 && allocs == 1 && !writes);
+    fail_guard = 2; /* Allow open, refuse commit before reserving readback. */
+    assert(xiaotai_kv_set_u8("ns", "k", 3, WAIT) == XIAOTAI_ERR_INVALID_STATE);
+    assert(!fail_guard && reads == 2 && allocs == 2 && !writes);
+    assert(xiaotai_mem_host_outstanding() == ready);
+    assert(!xiaotai_kv_set_u8("ns", "k", 3, WAIT));
+    assert(!xiaotai_kv_erase_space("ns", WAIT));
+}
+
+/* Compute a fresh IEEE CRC for each malformed payload so that rejection
+ * actually exercises the record parser, not the checksum error path. */
+static void malformed(void)
+{
+    static const struct { unsigned len; uint8_t data[16]; } bad[] = {
+        {4, {1,1,0,0}},                          /* partial entry header */
+        {6, {1,1,0,0,0,'a'}},                    /* missing key */
+        {7, {1,1,0,1,0,'a','k'}},                /* missing value */
+        {7, {0,1,0,1,0,'k',0}},                  /* empty namespace */
+        {7, {1,0,0,1,0,'a',0}},                  /* empty key */
+        {7, {1,1,0,0,0,0,'k'}},                  /* NUL in namespace */
+        {7, {1,1,0,0,0,'a',0}},                  /* NUL in key */
+        {7, {1,1,10,0,0,'a','k'}},               /* unknown tag */
+        {7, {1,1,1,0,0,'a','k'}},                /* string without storage */
+        {8, {1,1,1,1,0,'a','k','x'}},            /* missing terminator */
+        {9, {1,1,1,2,0,'a','k',0,0}},            /* embedded NUL */
+        {9, {1,1,2,2,0,'a','k',1,2}},            /* long U8 */
+        {8, {1,1,9,1,0,'a','k',0}},              /* short I64 */
+        {14,{1,1,0,0,0,'a','k',1,1,0,0,0,'a','k'}}, /* duplicate key */
+    };
+    assert(!xiaotai_kv_init());
+    for (unsigned i = 0; i < sizeof(bad) / sizeof(bad[0]); ++i) {
+        uint32_t crc = UINT32_MAX;
+        for (unsigned j = 0; j < bad[i].len; ++j) {
+            crc ^= bad[i].data[j];
+            for (unsigned bit = 0; bit < 8; ++bit)
+                crc = (crc >> 1) ^ (0xedb88320u & (0u - (crc & 1u)));
+        }
+        flash->len = sizeof(empty) + bad[i].len;
+        flash->bytes[4] = (uint8_t)bad[i].len;
+        for (unsigned j = 0; j < 4; ++j) flash->bytes[6 + j] = (uint8_t)(~crc >> (8 * j));
+        memcpy(flash->bytes + sizeof(empty), bad[i].data, bad[i].len);
+        assert(xiaotai_kv_set_u8("a", "k", 7, WAIT) == XIAOTAI_ERR_INVALID_RESPONSE);
+        assert(!writes && !images[0] && !images[1]);
+    }
+    flash->len = sizeof(empty);
+    memcpy(flash->bytes, empty, sizeof(empty));
+}
+
+static void capacity(void)
+{
+    /* Header 10 + two entries of 5 + 1 + 1 bytes + 2048 + 2023 = 4095. */
+    uint8_t a[2048], b[2024], value[2048];
+    memset(a, 0x41, sizeof(a));
+    memset(b, 0x42, sizeof(b));
+    assert(!xiaotai_kv_init());
+    assert(!xiaotai_kv_set("a", "k", a, sizeof(a), WAIT));
+    assert(!xiaotai_kv_set("b", "k", b, sizeof(b) - 1, WAIT));
+    assert(flash->len == LIMIT && writes == 2);
+    assert(xiaotai_kv_set("b", "k", b, sizeof(b), WAIT) == XIAOTAI_ERR_NO_MEM);
+    assert(flash->len == LIMIT && writes == 2);
+    size_t n = sizeof(value);
+    assert(!xiaotai_kv_get("a", "k", value, &n, WAIT));
+    assert(n == sizeof(a) && !memcmp(value, a, n));
+    assert(!xiaotai_kv_erase_space("a", WAIT));
+    n = sizeof(value);
+    assert(!xiaotai_kv_get("b", "k", value, &n, WAIT));
+    assert(n == sizeof(b) - 1 && !memcmp(value, b, n));
+    assert(!xiaotai_kv_erase("b", "k", WAIT));
+    assert(flash->len == sizeof(empty));
+}
+
 static void populate(void)
 {
     assert(!xiaotai_kv_init());
@@ -227,7 +327,16 @@ int main(void)
 {
     flash = mmap(NULL, sizeof(*flash), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
     assert(flash != MAP_FAILED);
-    void (*boots[])(void) = {errors, populate, reload, erased};
+    if (!XIAOTAI_BYLE_KV_VM_ID) {
+        xiaotai_err_t local;
+        const int64_t heap = xiaotai_mem_host_outstanding();
+        assert(xiaotai_kv_init_boot(&local) == XIAOTAI_ERR_NOT_SUPPORTED);
+        assert(local == XIAOTAI_OK && !reads && !writes && !allocs);
+        assert(xiaotai_mem_host_outstanding() == heap);
+        assert(!munmap(flash, sizeof(*flash)));
+        return 0;
+    }
+    void (*boots[])(void) = {errors, guards, malformed, capacity, populate, reload, erased};
     for (unsigned i = 0; i < sizeof(boots) / sizeof(boots[0]); ++i) {
         pid_t pid = fork();
         assert(pid >= 0);

@@ -11,6 +11,7 @@
 
 #include "kv_backend.h"
 #include "xiaotai/port/mem.h"
+#include "xiaotai/port/os.h"
 #include <string.h>
 
 #ifndef XIAOTAI_BYLE_KV_VM_ID
@@ -109,6 +110,8 @@ static xiaotai_err_t load(void)
 {
     if (!ITEM) return XIAOTAI_ERR_NOT_SUPPORTED;
     if (job.image) return XIAOTAI_ERR_INVALID_STATE;
+    const xiaotai_err_t stack = xiaotai_require_internal_stack("syscfg_read");
+    if (stack != XIAOTAI_OK) return stack;
     job.image = xiaotai_mem_alloc(XIAOTAI_MEM_INTERNAL, LIMIT);
     if (!job.image) return XIAOTAI_ERR_NO_MEM;
     /* vm_read truncates to capacity. Ask for the entire native range.
@@ -275,6 +278,8 @@ xiaotai_err_t xiaotai_kv_backend_commit(xiaotai_kv_handle_t h)
 {
     if (h != ITEM || !job.writable) return XIAOTAI_ERR_INVALID_STATE;
     if (!job.dirty) return XIAOTAI_OK;
+    const xiaotai_err_t stack = xiaotai_require_internal_stack("syscfg_write");
+    if (stack != XIAOTAI_OK) return stack;
     /* Reserve readback before changing storage. On the pinned SDK a full
      * write count alone cannot tell whether both flash writes succeeded. */
     uint8_t *check = xiaotai_mem_alloc(XIAOTAI_MEM_INTERNAL, LIMIT);
