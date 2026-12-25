@@ -2,6 +2,7 @@
 #include "cloud_internal.h"
 #include "xiaotai/port/log.h"
 #include "cloud_rtc_internal.h"
+#include "cloud_audio.h"
 #include "xiaotai/cloud_media_bridge.h"
 #include "xiaotai/framework.h"
 #include "xiaotai/json.h"
@@ -149,6 +150,8 @@ typedef struct CloudRtc {
     Request control;
     int bridge_state;
     Options bridge;
+    xiaotai_media_audio_pair_t formats;
+    CloudAudioCaps audio_caps;
     Lane audio, video;
     uint8_t *pool;
     uint32_t pool_frame_bytes;
@@ -228,16 +231,21 @@ static void run_bridge_set(Run *r, int st)
     xiaotai_critical_exit(&r->lock);
 }
 
-static bool run_bridge_cas(Run *r, int expected, int desired)
+/* BUSINESS serializes binders. Publish options, formats and admission
+ * together, including against inbound frames during bind and owner close. */
+static xiaotai_err_t bind_bridge(Run *r, const Options *opt, xiaotai_media_audio_pair_t formats)
 {
-    bool ok = false;
     xiaotai_critical_enter(&r->lock);
-    if (r->bridge_state == expected) {
-        r->bridge_state = desired;
-        ok = true;
+    xiaotai_err_t e = cloud_audio_check(formats, r->audio_caps, r->phase != STARTING);
+    if (r->bridge_state != BRIDGE_OPEN || r->cancel || r->phase == CLOSING)
+        e = XIAOTAI_ERR_BUSY;
+    if (!e) {
+        r->bridge = *opt;
+        r->formats = formats;
+        r->bridge_state = BRIDGE_BOUND;
     }
     xiaotai_critical_exit(&r->lock);
-    return ok;
+    return e;
 }
 
 static void req_state_set(Run *r, int st)
@@ -1051,7 +1059,7 @@ static Result enqueue(Run *r, Lane *lane, const Frame *f)
         .media = audio ? XIAOTAI_RTC_MEDIA_AUDIO : XIAOTAI_RTC_MEDIA_VIDEO,
         .stream = audio ? r->bridge.audio_stream : r->bridge.video_stream,
         .key = f->key, .timestamp_ms = f->timestamp_ms,
-        .codec = audio ? XIAOTAI_RTC_VIDEO_NONE :
+        .codec = audio ? cloud_audio_codec(r->formats.up) :
                  f->format == XIAOTAI_FRAME_H264 ? XIAOTAI_RTC_VIDEO_H264 : XIAOTAI_RTC_VIDEO_MJPEG};
     lane->data = copy;
     lane->size = f->size;
@@ -1074,8 +1082,10 @@ static Result uplink(uint64_t generation, const Frame *f)
     xiaotai_critical_exit(&r->lock);
     if (generation == r->generation && ready && !session_draining(r->session) &&
         !xiaotai_task_is_current(&r->task)) {
-        Lane *lane = f->format == XIAOTAI_FRAME_PCMA ? &r->audio : &r->video;
-        if (!lane_try_produce(r, lane))
+        Lane *lane = f->format == XIAOTAI_FRAME_H264 || f->format == XIAOTAI_FRAME_MJPEG ? &r->video : &r->audio;
+        if (lane == &r->audio && !cloud_audio_up(r->formats.up, f))
+            result = XIAOTAI_FRAME_INVALID;
+        else if (!lane_try_produce(r, lane))
             result = XIAOTAI_FRAME_AGAIN;
         else {
             result = enqueue(r, lane, f);
@@ -1091,9 +1101,17 @@ static Result uplink(uint64_t generation, const Frame *f)
 xiaotai_err_t xiaotai_cloud_media_bridge_bind(Session *s, uint64_t gen, const Options *opt,
                                               xiaotai_frame_sink_t *out)
 {
+    return xiaotai_cloud_media_bridge_bind_audio_profile(s, gen, opt, (xiaotai_media_audio_pair_t){0}, out);
+}
+
+xiaotai_err_t xiaotai_cloud_media_bridge_bind_audio_profile(
+    Session *s, uint64_t gen, const Options *opt, xiaotai_media_audio_pair_t formats,
+    xiaotai_frame_sink_t *out)
+{
     if (out)
         *out = NULL;
-    if (!out || !opt || !gen)
+    if (!out || !opt || !gen ||
+        cloud_audio_check(formats, (CloudAudioCaps){0}, false) == XIAOTAI_ERR_INVALID_ARG)
         return XIAOTAI_ERR_INVALID_ARG;
     xiaotai_err_t e = cloud_enter(s, BUSINESS);
     if (e)
@@ -1106,18 +1124,13 @@ xiaotai_err_t xiaotai_cloud_media_bridge_bind(Session *s, uint64_t gen, const Op
     else if (run_bridge_get(r) != BRIDGE_OPEN)
         e = stopping(r) ? XIAOTAI_ERR_BUSY : XIAOTAI_ERR_INVALID_STATE;
     else {
-        r->bridge = *opt;
 #ifdef CLOUD_INTERLEAVING_TEST
         extern void cloud_test_bind_window(void);
         cloud_test_bind_window();
 #endif
-        /* BUSINESS serializes binders. Publish the options and commit success
-         * in one step against owner close. Never revoke an exposed binding. */
-        *out = uplink;
-        if (session_draining(s) || !run_bridge_cas(r, BRIDGE_OPEN, BRIDGE_BOUND)) {
-            *out = NULL;
-            e = XIAOTAI_ERR_BUSY;
-        }
+        e = session_draining(s) ? XIAOTAI_ERR_BUSY : bind_bridge(r, opt, formats);
+        if (!e)
+            *out = uplink;
     }
     return cloud_leave(s, BUSINESS, e);
 }
@@ -1161,7 +1174,7 @@ static void on_frame(void *ctx, xiaotai_rtc_conn_t conn, const xiaotai_rtc_frame
         const bool audio_match = audio_explicit
             ? (audio_sub && (r->mode == RTC(LISTEN) || wire->stream == exp_stream))
             : (wire->stream == exp_stream);
-        if (!audio_match || !data || !size || size > XIAOTAI_PCMA_DOWN_MAX || wire->codec || wire->key) {
+        if (!audio_match || !cloud_audio_down(r->formats.down, wire->codec, &f)) {
             const uint32_t n = ++r->audio_rx_dropped;
             if (n <= 3U || (n % 100U) == 0U) {
                 XIAOTAI_LOGW("rtc",
@@ -1176,7 +1189,6 @@ static void on_frame(void *ctx, xiaotai_rtc_conn_t conn, const xiaotai_rtc_frame
             r->audio_received = true;
             XIAOTAI_LOGI("rtc", "first audio rx stream_id=%u bytes=%u", (unsigned)wire->stream, (unsigned)size);
         }
-        f.format = XIAOTAI_FRAME_PCMA;
         r->bridge.downlink(r->generation, &f);
     } else if (wire->media == XIAOTAI_RTC_MEDIA_VIDEO && wire->stream == r->bridge.video_stream) {
         if (!data || !size || (r->down_need_key && !wire->key) ||
@@ -1372,7 +1384,13 @@ static void drive(Run *r, xiaotai_rtc_backend_t b)
             break;
         int phase = run_phase_get(r);
         if (phase == STARTING && r->started) {
-            run_phase_set(r, READY);
+            /* Backend capabilities are borrowed on the owner only. Publish
+             * a value snapshot before making this generation ready. */
+            const CloudAudioCaps caps = cloud_audio_caps(b.ops->caps ? b.ops->caps(b.self) : NULL);
+            xiaotai_critical_enter(&r->lock);
+            r->audio_caps = caps;
+            r->phase = READY;
+            xiaotai_critical_exit(&r->lock);
             if ((r->result = emit(r, RTC(READY))))
                 break;
             continue;
