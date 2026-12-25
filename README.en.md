@@ -25,12 +25,9 @@ Match the physical model, PCB (printed circuit board) revision, and display vari
 | <img src="docs/images/boards/waveshare-esp32p4-touch-lcd-43c-v10.webp" alt="Waveshare ESP32-P4-WIFI6-Touch-LCD-4.3 board" width="180"> | Waveshare ESP32-P4-WIFI6-Touch-LCD-4.3<br>PCB V1.0<br>`waveshare-esp32p4-touch-lcd-43c-v10` | 4.3" 800×480 touchscreen<br>WeChat audio/video calls, browser live view & intercom, AI chat | [Downloads](docs/downloads.en.md#waveshare-esp32p4-touch-lcd-43c-v10)<br>[Flashing guide](docs/boards/waveshare-esp32p4-touch-lcd-43c-v10/README.en.md#flashing) |
 | <img src="docs/images/boards/m5stack-cores3-lite.webp" alt="M5Stack CoreS3-Lite board" width="180"> | M5Stack CoreS3-Lite<br>K128-Lite · ILI9342C display<br>`m5stack-cores3-lite` | 320×240 touchscreen<br>WeChat voice calls, browser live view & intercom, AI chat, group intercom | [Downloads](docs/downloads.en.md#m5stack-cores3-lite)<br>[Flashing guide](docs/boards/m5stack-cores3-lite/README.en.md#flashing) |
 | <img src="docs/images/boards/mgkfb-bk7258.webp" alt="MGKFB BK7258 AI toy board with dual-eye displays" width="180"> | MGKFB BK7258 AI toy board<br>Dual-eye displays · 8 MiB Flash<br>`mgkfb-bk7258` | Dual-eye displays + physical buttons<br>WeChat voice calls, browser live view & intercom, AI chat | [Downloads](docs/downloads.en.md#mgkfb-bk7258)<br>[Flashing guide](docs/boards/mgkfb-bk7258/README.en.md#flashing) |
+| <img src="docs/images/boards/luckfox-pico-ultra-w.webp" alt="Luckfox Pico Ultra W board with touchscreen and camera" width="180"> | Luckfox Pico Ultra W<br>Rockchip RV1106 · Buildroot Linux<br>`luckfox-pico-ultra-w` | 720×720 touchscreen + MIS5001 camera<br>WeChat audio/video calls, browser live view & intercom, AI chat, group intercom | [Build from source](boards/luckfox/pico-ultra-w/download/README.md#build-from-source)<br>[Flashing guide](boards/luckfox/pico-ultra-w/flash.en.md) |
 
-| Board in development | Hardware and features | Resources |
-|---|---|---|
-| [Luckfox Pico Ultra W](boards/luckfox/pico-ultra-w/README.md)<br>Rockchip RV1106 · Buildroot Linux | 720×720 touchscreen, MIS5001 camera<br>WeChat voice and video calls, browser live view and intercom, AI chat, group intercom | [Luckfox image](https://drive.google.com/file/d/1Wo6tgt87K7lm7Wf-PU910qxi_0KgFcHN/view?usp=sharing)<br>[Build from source](boards/luckfox/pico-ultra-w/download/README.md#build-from-source)<br>[Flash and install](boards/luckfox/pico-ultra-w/flash.en.md) |
-
-See the [complete board catalog](docs/boards/README.en.md) for specifications and embedded Linux boards in development. [Firmware downloads](docs/downloads.en.md) lists current and archived releases.
+See the [complete board catalog](docs/boards/README.en.md) and [Firmware downloads](docs/downloads.en.md) for full specs and archives.
 
 Example pictures:
 

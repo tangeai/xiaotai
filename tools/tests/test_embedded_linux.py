@@ -137,20 +137,29 @@ class LinuxBoard(unittest.TestCase):
                 self.assertNotRegex(name.lower(), r"\.(?:zip|tar(?:\.gz)?|tgz|img|exe|dll|a|so(?:\.\d+)*)$")
         for suffix in ("", ".en"):
             root_doc = (ROOT / f"README{suffix}.md").read_text("utf-8")
-            self.assertNotIn("luckfox-pico-ultra-w", root_doc)
-            row = next(line for line in root_doc.splitlines()
-                       if "boards/luckfox/pico-ultra-w/README.md" in line)
-            self.assertIn("Rockchip RV1106", row)
-            self.assertIn("MIS5001", row)
+            # A place in the board table does not imply a prebuilt release.
+            table = next(block for block in root_doc.split("\n\n")
+                         if block.startswith("|") and 'src="docs/images/boards/' in block)
+            rows = [line for line in table.splitlines() if "`luckfox-pico-ultra-w`" in line]
+            self.assertEqual(len(rows), 1, suffix)
+            image, model, features, links = (cell.strip() for cell in rows[0].strip("|").split("|"))
+            self.assertRegex(image, r'^<img src="docs/images/boards/luckfox-pico-ultra-w\.webp" '
+                                    r'alt="[^"]+" width="180">$')
+            self.assertIn("Luckfox Pico Ultra W", model)
+            self.assertIn("Rockchip RV1106", model)
+            self.assertTrue(model.endswith("<br>`luckfox-pico-ultra-w`"))
+            self.assertIn("720×720", features)
+            self.assertIn("MIS5001", features)
+            self.assertEqual(len(links.split("<br>")), 2)
             for doc in [folder / "README.md", ROOT / f"docs/boards/luckfox-pico-ultra-w/README{suffix}.md"]:
                 self.assertIn("docs/images/boards/luckfox-pico-ultra-w.webp", doc.read_text("utf-8"))
             anchor = "build-from-source" if suffix else "从源码编译"
-            self.assertIn(f"boards/luckfox/pico-ultra-w/download/README.md#{anchor}", row)
+            self.assertIn(f"boards/luckfox/pico-ultra-w/download/README.md#{anchor}", links)
             instructions = (folder / "download/README.md").read_text("utf-8")
             self.assertIn(f"docs/boards/luckfox-pico-ultra-w/README{suffix}.md#", instructions)
             self.assertIn("python3 tools/build_rv1106.py", instructions)
-            self.assertIn(f"boards/luckfox/pico-ultra-w/flash{suffix}.md", row)
-            self.assertNotIn(".zip", row)
+            self.assertIn(f"boards/luckfox/pico-ultra-w/flash{suffix}.md", links)
+            self.assertNotIn(".zip", rows[0])
             guide = (folder / f"flash{suffix}.md").read_text("utf-8")
             self.assertIn("python3 tools/build_rv1106.py", guide)
             self.assertIn("install.cmd check", guide)

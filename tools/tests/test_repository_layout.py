@@ -119,13 +119,14 @@ class RepositoryLayoutTests(unittest.TestCase):
     def test_root_readme_features_released_boards_and_catalog_lists_every_board(self):
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
         catalog = (ROOT / "docs/boards/README.md").read_text(encoding="utf-8")
-        featured = {
+        released = {
             "lckfb-bk7258",
             "lckfb-esp32s3",
             "waveshare-esp32p4-touch-lcd-43c-v10",
             "m5stack-cores3-lite",
             "mgkfb-bk7258",
         }
+        featured = released | {"luckfox-pico-ultra-w"}
         for manifest in (ROOT / "boards").glob("*/*/board.json"):
             board_id = json.loads(manifest.read_text(encoding="utf-8"))["id"]
             self.assertIn(board_id, catalog, board_id)
@@ -146,8 +147,10 @@ class RepositoryLayoutTests(unittest.TestCase):
                 self.assertRegex(tag, r"^v[0-9]+\.[0-9]+\.[0-9]+(?:-beta\.[0-9]+)?$")
                 self.assertTrue(filename.startswith(tag + "_"))
                 self.assertTrue(filename.endswith("_all-app.bin" if "bk7258" in filename else "_merged.bin"))
-            for board in featured:
+            for board in released:
                 self.assertTrue(any(board in filename for _, filename in links), board)
+            for board in featured - released:
+                self.assertFalse(any(board in filename for _, filename in links), board)
             for variant in ("ili9342c",):
                 self.assertTrue(any("m5stack-cores3-lite_" + variant in filename for _, filename in links))
 
