@@ -602,6 +602,66 @@ class WiringTests(unittest.TestCase):
         with self.assertRaisesRegex(gen.ConfigError, "empty directory"):
             stage(self.path, P4_PRODUCT, self.path.parent / "out", None)
 
+    def test_default_output_appears_only_after_every_check(self):
+        """不给 --out：被拒绝时一个临时目录都不留，通过时只建一个。给了 --out：被拒绝时不新建、原样不动。"""
+        root = self.path.parent
+        temporary, given = root / "tmp", root / "given"
+        temporary.mkdir()
+        given.mkdir()
+
+        def run(board, *extra):
+            argv = ["build_3_0.py", "--board", str(self.manifest(board)), "--product", str(P4_PRODUCT),
+                    "--generate-only", *extra]
+            output = io.StringIO()
+            with mock.patch.object(sys, "argv", argv), mock.patch.object(build.tempfile, "tempdir", str(temporary)), \
+                    contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
+                try:
+                    code = build.main()
+                except SystemExit as exc:
+                    code = exc.code
+            return code, output.getvalue()
+
+        wiring, budget, flash = (copy.deepcopy(self.board) for _ in range(3))
+        # The registry accepts any positive capacity; only the partition layout knows which ones it can lay out.
+        flash["resources"]["flash_bytes"] = 24 * 1024 * 1024
+        del wiring["wiring"]["devices"]["network"]
+        budget["resources"]["flash_bytes"] = 4 * 1024 * 1024
+        budget["resources"]["reserved_bytes"] = dict(flash_bytes=4 * 1024 * 1024 - 1)
+        drift = mock.patch.object(gen, "main_component_drift", return_value=["main: xiaotai_hal_camera"])
+        for name, board, reason, patch in (("wiring", wiring, "wiring", contextlib.nullcontext()),
+                                           ("budget", budget, "BUDGET", contextlib.nullcontext()),
+                                           ("flash", flash, "flash capacity", contextlib.nullcontext()),
+                                           ("components", self.board, "xiaotai_hal_camera", drift)):
+            with self.subTest(name), patch:
+                code, text = run(board)
+                self.assertEqual(code, 2, text)
+                self.assertIn(reason, text)
+                self.assertEqual(list(temporary.iterdir()), [])
+            new, empty = root / (name + "-new"), root / (name + "-empty")
+            empty.mkdir()
+            for out in (new, empty):
+                with self.subTest(out.name), patch:
+                    code, text = run(board, "--out", str(out))
+                    self.assertEqual(code, 2, text)
+                    self.assertIn(reason, text)
+                    self.assertFalse(new.exists(), "被拒绝还新建了输出目录")
+                    self.assertEqual(list(empty.iterdir()), [], "被拒绝还往输出目录里写了东西")
+        code, text = run(wiring, "--out", str(given))
+        self.assertEqual((code, list(given.iterdir())), (2, []))
+        (given / "notes.txt").write_text("keep me", encoding="utf-8")
+        code, text = run(self.board, "--out", str(given))
+        self.assertEqual((code, [p.name for p in given.iterdir()]), (2, ["notes.txt"]))
+        self.assertEqual((given / "notes.txt").read_text(encoding="utf-8"), "keep me")
+        code, text = run(self.board)
+        made = list(temporary.iterdir())
+        self.assertEqual((code, len(made)), (0, 1), text)
+        self.assertIn(f"Output: {made[0]}", text)
+        self.assertTrue((made[0] / "project/generated/xiaotai_board_gen.c").is_file())
+        self.board["resources"]["flash_bytes"] = 128 * 1024 * 1024
+        code, text = run(self.board, "--out", str(root / "largest"))
+        self.assertEqual(code, 0, text)
+        self.assertIn("FLASHSIZE_128MB=y", (root / "largest/project/sdkconfig.defaults").read_text(encoding="utf-8"))
+
     def test_external_generation_detects_stale_board_code(self):
         out = self.path.parent / "generated"
         self.assertEqual(gen.run(REPO, self.manifest(self.board), P4_PRODUCT, out, False), [])
@@ -863,6 +923,23 @@ class RepositoryTargets(unittest.TestCase):
         code, out = quiet_main(["--all", "--check"])
         self.assertEqual(code, 0, out)
         self.assertIn(f"PASS：{len(gen.TARGETS)}/{len(gen.TARGETS)}", out)
+
+    def test_registered_boards_stage_the_whole_application(self):
+        """登记板必须生成完整应用工程，不能悄悄换成只有首页的样例，也不能丢掉本板的分区表。"""
+        staged = set()
+        for board, product, generated in gen.TARGETS:
+            data = gen.read_json(REPO / board)
+            if data["platform"] != "esp-idf":
+                continue
+            with self.subTest(board=data["id"]), tempfile.TemporaryDirectory() as tmp:
+                target, project = stage(REPO / board, REPO / product, Path(tmp) / "out", None)
+                staged.add(target)
+                main = (project / "main/main.c").read_text(encoding="utf-8")
+                self.assertIn("xiaotai_esp_app_start(", main)
+                self.assertNotIn("xiaotai_home_start(", main)
+                self.assertEqual((project / "partitions.csv").read_bytes(),
+                                 (REPO / generated).with_name("partitions.csv").read_bytes())
+        self.assertEqual(staged, set(build.PROFILES))
 
     def test_all_targets_resolve_one_product(self):
         self.assertEqual({p for _, p, _ in gen.TARGETS}, {"products/companion/product.json"})
@@ -1243,6 +1320,26 @@ class Negatives(unittest.TestCase):
         cmake = self.out / gen.CMAKE_NAME
         cmake.write_bytes(cmake.read_bytes().replace(b"\n", b"\r\n"))
         self.assertEqual(len(gen.run(self.root, self.board, self.product, self.out, check=True)), 1)
+
+    def test_main_component_mismatch_writes_nothing(self):
+        """main 要了板子给不起的组件：命令报失败，也不能新建或改写生成文件。"""
+        main = self.root / "sample/main/CMakeLists.txt"
+        main.parent.mkdir()
+        good = 'idf_component_register(SRCS "main.c")\n'
+        bad = 'idf_component_register(SRCS "main.c" PRIV_REQUIRES xiaotai_hal_camera)\n'
+        argv = ["--root", str(self.root), "--board", str(self.board), "--product", str(self.product), "--out", str(self.out)]
+        main.write_text(bad, encoding="utf-8")
+        code, out = quiet_main(argv)
+        self.assertEqual(code, 1)
+        self.assertIn("xiaotai_hal_camera", out)
+        self.assertFalse(self.out.exists(), "报了失败还新建了生成文件")
+        main.write_text(good, encoding="utf-8")
+        self.assertEqual(quiet_main(argv)[0], 0)
+        before = {p.name: p.read_bytes() for p in self.out.iterdir()}
+        main.write_text(bad, encoding="utf-8")
+        self.write(HOST_BOARD, self.changed(HOST_PRODUCT, arbitration={"policy": "phone", "ring_timeout_s": 45}))
+        self.assertEqual(quiet_main(argv)[0], 1)
+        self.assertEqual({p.name: p.read_bytes() for p in self.out.iterdir()}, before, "报了失败还改写了生成文件")
 
 
 RTOS_BOARD = dict(copy.deepcopy(HOST_BOARD), id="test-rtos-v3", vendor="Acme", model="Acme dev board",
@@ -1834,6 +1931,10 @@ int main(void) {{
         oversize.write_bytes(b"\x00" * (0x1F0000 + 1))
         with self.assertRaisesRegex(gen.ConfigError, "factory"):
             stage(path, P4_PRODUCT, self.work / "factory_oversize", None, factory_updater=oversize)
+        with self.assertRaisesRegex(gen.ConfigError, "missing factory updater"):
+            stage(path, P4_PRODUCT, self.work / "factory_missing", None, factory_updater=self.work / "none.img")
+        for name in ("factory_oversize", "factory_missing"):
+            self.assertFalse((self.work / name).exists(), "被拒绝还新建了输出目录")
 
         # Adjacent factory/c6-updater.img is staged automatically for factory-dual-ota boards.
         adj_dir = self.work / "adj_board"

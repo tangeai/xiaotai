@@ -24,7 +24,7 @@ PROFILES = {
 }
 
 
-def stage(board_path: Path, product: Path, out: Path, sdk: Path | None,
+def stage(board_path: Path, product: Path, out: Path | None, sdk: Path | None,
           factory_updater: Path | None = None):
     board, resolved = gen.validate(gen.ROOT, board_path, product)
     target = board["target"]
@@ -46,8 +46,23 @@ def stage(board_path: Path, product: Path, out: Path, sdk: Path | None,
     if updater_src is not None and layout != "factory-dual-ota":
         raise gen.ConfigError("--factory-updater requires wiring.p4.partition_layout = factory-dual-ota")
     isolated = gen.standalone(board, board_path, product, gen.ROOT)
-    if out.exists() and (not out.is_dir() or any(out.iterdir())):
+    if out and out.exists() and (not out.is_dir() or any(out.iterdir())):
         raise gen.ConfigError("--out must be a new or empty directory (avoid stale sdkconfig)")
+    # Every check comes first, so a refusal leaves no directory and no file behind.
+    gen.render(gen.ROOT, board_path, product, tirtc=bool(sdk))
+    if isolated and not product_build.flash_size(board):
+        raise gen.ConfigError("resources.flash_bytes: unsupported flash capacity, expected 4, 8, 16, 32, 64 or 128 MiB")
+    if updater_src is not None:
+        try:
+            product_build.check_factory_updater(board, updater_src)
+        except ValueError as exc:
+            raise gen.ConfigError(str(exc)) from exc
+    drift = gen.main_component_drift(gen.ROOT, board_path)
+    if drift:
+        raise gen.ConfigError("; ".join(drift))
+    if not out:
+        out = Path(tempfile.mkdtemp(prefix="xiaotai-"))
+        print(f"Output: {out}", flush=True)
     project = out / "project"
     generated = project / "generated"
     drift = gen.run(gen.ROOT, board_path, product, generated, False, tirtc=bool(sdk))
@@ -69,10 +84,7 @@ def stage(board_path: Path, product: Path, out: Path, sdk: Path | None,
         else:
             product_build.write_p4_partitions(project, board)
         if updater_src is not None:
-            try:
-                product_build.stage_factory_updater(project, board, updater_src)
-            except ValueError as exc:
-                raise gen.ConfigError(str(exc)) from exc
+            product_build.stage_factory_updater(project, board, updater_src)
         for name in ("CMakeLists.txt", "main.c"):
             shutil.copyfile(template / name, main / name)
         if board["wiring"].get("hooks"):
@@ -96,8 +108,9 @@ def main():
     args = parser.parse_args()
     if not args.generate_only:
         idf_script()  # Fail before creating an output directory.
-    out = args.out.resolve() if args.out else Path(tempfile.mkdtemp(prefix="xiaotai-"))
-    print(f"Output: {out}", flush=True)
+    out = args.out.resolve() if args.out else None  # stage() makes the default one after every check.
+    if out:
+        print(f"Output: {out}", flush=True)
     sdk_dir = args.tirtc_dir or os.environ.get("XIAOTAI_TIRTC_DIR")
     sdk = Path(sdk_dir).resolve() if sdk_dir else None
     updater = args.factory_updater.resolve() if args.factory_updater else None
@@ -107,7 +120,7 @@ def main():
         parser.error(str(exc))
     if args.generate_only:
         return 0
-    return compile_project(target, project, out, sdk)
+    return compile_project(target, project, project.parent, sdk)
 
 
 def idf_script() -> Path:
