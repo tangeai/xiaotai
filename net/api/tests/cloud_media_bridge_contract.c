@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+#include <stddef.h>
 #include "xiaotai/cloud_media_bridge.h"
 #include "xiaotai/rtc_backend.h"
 
@@ -25,6 +26,9 @@ CHECK_TYPE(&xiaotai_media_submit, xiaotai_frame_sink_t);
 CHECK_TYPE(&xiaotai_media_take, Take);
 CHECK_TYPE(((xiaotai_rtc_frame_t *)0)->codec, uint8_t);
 CHECK_TYPE(((xiaotai_rtc_caps_t *)0)->alaw_16k_up_opus_16k_down, bool);
+CHECK_TYPE(((xiaotai_rtc_caps_t *)0)->opus_16k_duplex, bool);
+CHECK(offsetof(xiaotai_rtc_caps_t, opus_16k_duplex) >
+      offsetof(xiaotai_rtc_caps_t, alaw_16k_up_opus_16k_down), "append-only capability");
 CHECK(XIAOTAI_RTC_AUDIO_PCMA_8K == 0, "legacy audio uses codec zero");
 CHECK(XIAOTAI_RTC_VIDEO_NONE == 0 && XIAOTAI_RTC_VIDEO_H264 == 1 && XIAOTAI_RTC_VIDEO_MJPEG == 2,
       "legacy video codecs");

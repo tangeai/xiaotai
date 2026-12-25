@@ -4,9 +4,9 @@
  * TiRTC package. Its headers and types stay in net/rtc/tirtc/src; this header
  * names none of them, so the board and the tests see the plain contract.
  *
- * Network audio is G.711 A-law (PCMA), 8 kHz, mono, one format both ways:
+ * Default network audio is G.711 A-law (PCMA), 8 kHz, mono, one format both ways:
  * every audio frame sent goes out as that, and a received audio frame in any
- * other format is dropped and counted.
+ * other format is dropped and counted unless Opus is explicitly enabled.
  *
  * Video goes out as TiRTC's H.264 or JPEG frames (key flag kept) through
  * TiRtcSendVideoStream(); the package wants the first frame of a stream to be
@@ -42,10 +42,15 @@
 extern "C" {
 #endif
 
-/* Largest frame the ring carries: 40 ms of PCMA at 8 kHz is 320 bytes. */
+/* Inline frame capacity: 40 ms of PCMA at 8 kHz. Negotiated Opus uses
+ * separate bounded storage, never the inline or video buffer. */
 #define XIAOTAI_RTC_TIRTC_FRAME_MAX 320U
 /* Callbacks the ring holds before the owner polls; more are dropped. */
 #define XIAOTAI_RTC_TIRTC_QUEUE 16U
+/* Optional Opus receive payload, in encoded bytes per slot. Selected only
+ * at init: QUEUE slots, valid through each on_frame call. Larger packets
+ * are rejected as a whole. Never reserve these bytes for default builds. */
+#define XIAOTAI_RTC_TIRTC_OPUS_MAX 1500U
 /* Commands (an AI agent's JSON-RPC messages) have a ring of their own: the
  * longest command carried and how many wait; the bytes come from the bulk
  * heap at start (16 KB), a longer command is dropped and counted. */
@@ -73,6 +78,10 @@ typedef struct {
      * otherwise they are refused and released here. */
     bool accept_inbound;
     xiaotai_rtc_tirtc_video_pool_t video_pool;
+    /* [owner] Opt into opus_16k_duplex before init. False by default.
+     * Requires backend support. Unsupported configurations must fail
+     * before joining a session. No effect on the video pool contract. */
+    bool opus_16k;
 } xiaotai_rtc_tirtc_config_t;
 
 typedef enum {
@@ -87,7 +96,7 @@ typedef struct {
     xiaotai_rtc_tirtc_jitter_t jitter;
     int jitter_detail;
     uint32_t queued, delivered, dropped; /* callbacks into the ring, to the core, lost when full or too big */
-    uint32_t audio_sent, audio_received, audio_rejected; /* rejected: not PCMA 8 kHz mono */
+    uint32_t audio_sent, audio_received, audio_rejected; /* unsupported codec or invalid metadata */
     uint32_t video_sent, video_received, video_rejected; /* rejected: neither H.264 nor JPEG */
     uint32_t inbound_refused; /* connections the peer opened; the contract only dials out */
     uint32_t key_requests_in, key_requests_out; /* key frames the peer asked of us, we asked of it */
