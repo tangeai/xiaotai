@@ -2906,6 +2906,83 @@ static void test_answered_call_on_small_and_eye_displays(void)
     xiaotai_live_ui_reset();
 }
 
+static void test_issue_160_p1_2_ai_failure_hint(void)
+{
+    xiaotai_live_screen_t screen;
+    const xiaotai_live_screen_config_t cfg = {
+        .width = W, .height = H, .strip = g_strip, .strip_rows = ROWS, .present = present_cb,
+    };
+    assert(xiaotai_live_screen_init(&screen, &cfg) == XIAOTAI_OK);
+    memset(&g_snap, 0, sizeof g_snap);
+    g_snap.version = XIAOTAI_UI_CONTRACT_VERSION;
+    g_snap.size = sizeof g_snap;
+    g_snap.revision = 1U;
+    g_snap.online = 1U;
+    g_snap.resident = 1U;
+    g_snap.binding.state = XIAOTAI_UI_BOUND;
+    g_snap.ai.state = XIAOTAI_UI_SESSION_IDLE;
+
+    bool painted = false;
+    assert(xiaotai_live_screen_draw_snapshot(&screen, &g_snap, &painted) == XIAOTAI_OK && painted);
+    const xiaotai_live_screen_view_t *v = xiaotai_live_screen_view(&screen);
+    assert(v->tab == 0U && v->lines[4].text[0] == '\0' && screen.missing_shown == 0U);
+
+    /* 1. Network / general AI failure -> Tab 0 shows explicit failure count hint in INK_BAD. */
+    g_snap.revision = 2U;
+    g_snap.last_failures = 1U;
+    assert(xiaotai_live_screen_draw_snapshot(&screen, &g_snap, &painted) == XIAOTAI_OK && painted);
+    v = xiaotai_live_screen_view(&screen);
+    assert(v->lines[4].ink == XIAOTAI_LIVE_INK_BAD);
+    assert(strstr(v->lines[4].text, "会话失败次数 1") != NULL);
+    assert(strstr(v->lines[4].text, "请检查网络") != NULL);
+    assert(screen.missing_shown == 0U);
+
+    /* 2. NO_MEMORY failure -> Tab 0 distinguishes memory failure clearly with zero missing CJK glyphs. */
+    g_snap.revision = 3U;
+    g_snap.last_failures = 2U;
+    g_snap.no_memory = 1U;
+    assert(xiaotai_live_screen_draw_snapshot(&screen, &g_snap, &painted) == XIAOTAI_OK && painted);
+    v = xiaotai_live_screen_view(&screen);
+    assert(v->lines[4].ink == XIAOTAI_LIVE_INK_BAD);
+    assert(strstr(v->lines[4].text, "会话失败次数 2") != NULL);
+    assert(strstr(v->lines[4].text, "内存不足") != NULL);
+    assert(screen.missing_shown == 0U);
+
+    /* 3. Subsequent successful AI session acknowledges prior failure count and clears hint on return to IDLE. */
+    g_snap.revision = 4U;
+    g_snap.no_memory = 0U;
+    g_snap.ai.state = XIAOTAI_UI_SESSION_ACTIVE;
+    g_snap.ai.generation = 9U;
+    assert(xiaotai_live_screen_draw_snapshot(&screen, &g_snap, &painted) == XIAOTAI_OK && painted);
+    v = xiaotai_live_screen_view(&screen);
+    assert(strstr(v->lines[4].text, "已对话") != NULL && screen.missing_shown == 0U);
+
+    g_snap.revision = 5U;
+    g_snap.ai.state = XIAOTAI_UI_SESSION_IDLE;
+    assert(xiaotai_live_screen_draw_snapshot(&screen, &g_snap, &painted) == XIAOTAI_OK && painted);
+    v = xiaotai_live_screen_view(&screen);
+    assert(v->lines[4].text[0] == '\0' && screen.missing_shown == 0U);
+
+    /* 4. New failure after recovery displays updated count; pure no_memory without new count also warns. */
+    g_snap.revision = 6U;
+    g_snap.last_failures = 3U;
+    assert(xiaotai_live_screen_draw_snapshot(&screen, &g_snap, &painted) == XIAOTAI_OK && painted);
+    v = xiaotai_live_screen_view(&screen);
+    assert(v->lines[4].ink == XIAOTAI_LIVE_INK_BAD && strstr(v->lines[4].text, "会话失败次数 3") != NULL);
+    assert(screen.missing_shown == 0U);
+
+    g_snap.revision = 7U;
+    g_snap.ai.state = XIAOTAI_UI_SESSION_ACTIVE;
+    assert(xiaotai_live_screen_draw_snapshot(&screen, &g_snap, &painted) == XIAOTAI_OK && painted);
+    g_snap.revision = 8U;
+    g_snap.ai.state = XIAOTAI_UI_SESSION_IDLE;
+    g_snap.no_memory = 1U;
+    assert(xiaotai_live_screen_draw_snapshot(&screen, &g_snap, &painted) == XIAOTAI_OK && painted);
+    v = xiaotai_live_screen_view(&screen);
+    assert(v->lines[4].ink == XIAOTAI_LIVE_INK_BAD && strstr(v->lines[4].text, "内存不足") != NULL);
+    assert(screen.missing_shown == 0U);
+}
+
 int main(void)
 {
     xiaotai_live_screen_t screen;
@@ -3069,6 +3146,7 @@ int main(void)
     test_answered_call_hangs_up_by_touch();
     test_answered_call_hangs_up_by_key();
     test_answered_call_on_small_and_eye_displays();
+    test_issue_160_p1_2_ai_failure_hint();
 
     puts("live_screen: OK");
     return 0;

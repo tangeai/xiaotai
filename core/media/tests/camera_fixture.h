@@ -14,3 +14,4 @@ xiaotai_frame_result_t poll_video(uint64_t g, xiaotai_frame_sink_t sink);
 extern xiaotai_camera_desc_t camera_desc;
 extern void (*on_camera_borrow)(void);
 extern void (*on_camera_release)(void);
+extern xiaotai_err_t (*on_camera_fill)(xiaotai_camera_frame_t *frame);

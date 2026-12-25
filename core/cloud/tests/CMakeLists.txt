@@ -54,3 +54,27 @@ target_link_options(cloud_live_start PRIVATE
 if(TEST cloud_live_start)
     set_tests_properties(cloud_live_start PROPERTIES LABELS cloud TIMEOUT 30)
 endif()
+
+# Issue #160 P1-3: verify compile-time XIAOTAI_BOARD_ID propagates to both AT+VERSION and /profile.
+add_executable(cloud_live_start_board_id ../assembly/live_start.c live_start_test.c)
+target_compile_definitions(cloud_live_start_board_id PRIVATE XIAOTAI_BOARD_ID="neutral-ref-board")
+if(XIAOTAI_BIND_REQUIRE_LOCAL_CONFIRM)
+    target_compile_definitions(cloud_live_start_board_id PRIVATE XIAOTAI_BIND_REQUIRE_LOCAL_CONFIRM=1)
+endif()
+target_include_directories(cloud_live_start_board_id PRIVATE ../assembly ../src ../../desk/src ../../identity/src
+    $<TARGET_PROPERTY:xiaotai_hal,INTERFACE_INCLUDE_DIRECTORIES>)
+target_link_libraries(cloud_live_start_board_id PRIVATE xiaotai_cloud xiaotai_desk xiaotai_identity xiaotai_media
+    xiaotai_framework xiaotai_at)
+target_link_options(cloud_live_start_board_id PRIVATE
+    LINKER:--wrap=xiaotai_hal_live_prepare LINKER:--wrap=xiaotai_net_live_pump_get
+    LINKER:--wrap=xiaotai_live_business_install LINKER:--wrap=xiaotai_framework_start
+    LINKER:--wrap=xiaotai_mqtt_create LINKER:--wrap=xiaotai_mqtt_create_with_options LINKER:--wrap=xiaotai_mqtt_subscribe
+    LINKER:--wrap=xiaotai_mqtt_publish LINKER:--wrap=xiaotai_presence_publish
+    LINKER:--wrap=xiaotai_cloud_service_online_start LINKER:--wrap=xiaotai_cloud_service_online_stop
+    LINKER:--wrap=xiaotai_cloud_service_session_destroy LINKER:--wrap=first_identity_install
+    LINKER:--wrap=xiaotai_mem_free LINKER:--wrap=xiaotai_live_wipe LINKER:--wrap=xiaotai_run LINKER:--wrap=xiaotai_restart
+    LINKER:--wrap=xiaotai_intent_post LINKER:--wrap=xiaotai_task_exit
+    LINKER:--wrap=xiaotai_task_create LINKER:--wrap=xiaotai_mem_has_external
+    LINKER:--wrap=xiaotai_kv_backend_commit)
+add_test(NAME cloud_live_start_board_id COMMAND cloud_live_start_board_id issue_160_p1_3)
+set_tests_properties(cloud_live_start_board_id PROPERTIES LABELS cloud TIMEOUT 30)

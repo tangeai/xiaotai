@@ -3,7 +3,7 @@
  * registration, nonblocking consistent snapshots, contact/device book lookup,
  * local-only room password projection, strict request validation with local
  * vs external origin separation, and A0 callback-slot injection. */
-#include "live_state.h"
+#include "live_session_internal.h"
 
 #include <string.h>
 
@@ -468,6 +468,7 @@ xiaotai_err_t xiaotai_live_register(const xiaotai_live_config_t *config)
     }
     live_publish_locked();
     live_lock_release();
+    live_sess_schedule_passive_view_reconcile();
     return XIAOTAI_OK;
 }
 
@@ -607,6 +608,7 @@ void xiaotai_live_set_cloud(xiaotai_cloud_service_session *session, const xiaota
         g_live.has_cloud_ops = false;
     }
     live_lock_release();
+    live_sess_schedule_passive_view_reconcile();
 }
 
 void live_set_video_caps(xiaotai_media_video_capabilities_t caps)
@@ -615,6 +617,7 @@ void live_set_video_caps(xiaotai_media_video_capabilities_t caps)
     g_live.caps = caps;
     if (g_live.registered) live_publish_locked();
     live_lock_release();
+    live_sess_schedule_passive_view_reconcile();
 }
 
 void live_set_view_playback_capable(bool capable)
@@ -639,6 +642,7 @@ void xiaotai_live_set_media(const xiaotai_live_media_ops_t *ops)
         g_live.has_custom_media = false;
     }
     live_lock_release();
+    live_sess_schedule_passive_view_reconcile();
 }
 
 void xiaotai_live_set_bind_hooks(const xiaotai_live_bind_hooks_t *hooks)
@@ -667,6 +671,7 @@ void xiaotai_live_notify_system_reset_failed(void)
         live_publish_locked();
     }
     live_lock_release();
+    live_sess_schedule_passive_view_reconcile();
 }
 
 void xiaotai_live_set_handover_defer(bool defer)
@@ -748,6 +753,9 @@ xiaotai_err_t xiaotai_live_set_online(bool online, uint64_t online_generation)
         g_live.has_wechat = false;
         g_live.guide = 0;
         memset(&g_live.first_wechat, 0, sizeof g_live.first_wechat);
+        g_live.view_passive_retry_count = 0U;
+        g_live.view_passive_backoff_on_drain = false;
+        g_live.view_passive_backoff_online_gen = 0U;
         cancel_ai_handoff_on_offline_locked();
     }
     g_live.cloud_online = cloud_ok;
@@ -759,6 +767,7 @@ xiaotai_err_t xiaotai_live_set_online(bool online, uint64_t online_generation)
         XIAOTAI_LOGI(LIVE_BIZ_TAG, "cloud online=%u gen=%llu", cloud_ok ? 1U : 0U,
                      (unsigned long long)(cloud_ok ? online_generation : 0U));
     }
+    live_sess_schedule_passive_view_reconcile();
     return XIAOTAI_OK;
 }
 
@@ -885,6 +894,7 @@ xiaotai_err_t xiaotai_live_set_binding(const xiaotai_ui_binding_t *binding)
     }
     live_publish_locked();
     live_lock_release();
+    live_sess_schedule_passive_view_reconcile();
     return XIAOTAI_OK;
 }
 
@@ -961,6 +971,7 @@ xiaotai_err_t xiaotai_live_refresh_net_snapshot(void)
         live_lock_release();
         if (link_changed) {
             XIAOTAI_LOGI(LIVE_BIZ_TAG, "local net link=%u cloud_online=%u", link_ready ? 1U : 0U, (unsigned)cloud_now);
+            live_sess_schedule_passive_view_reconcile();
         }
         return XIAOTAI_OK;
     }
@@ -988,6 +999,7 @@ xiaotai_err_t xiaotai_live_refresh_net_snapshot(void)
     }
     live_publish_locked();
     live_lock_release();
+    live_sess_schedule_passive_view_reconcile();
     return XIAOTAI_OK;
 }
 

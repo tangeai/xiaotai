@@ -37,6 +37,7 @@
 #include "first_identity.h"
 #include "live_binding.h"
 #include "live_internal.h"
+#include "xiaotai/at.h"
 #include "xiaotai/cloud_service.h"
 #include "xiaotai/framework.h"
 #include "xiaotai/identity.h"
@@ -52,6 +53,9 @@
 #include "xiaotai/ui_contract.h"
 
 #define TAG "live_start"
+#ifndef XIAOTAI_BOARD_ID
+#define XIAOTAI_BOARD_ID "xiaotai"
+#endif
 #define LIVE_START_RING_TIMEOUT_MS 30000U
 #define LIVE_START_ANSWER_TIMEOUT_MS 15000U
 #define LIVE_START_HTTP_TIMEOUT_MS 15000U
@@ -226,6 +230,26 @@ static bool version_text_valid(const char *v)
 
 static xiaotai_media_video_capabilities_t s_video;
 
+static void live_board_identity(xiaotai_at_board_identity_t *identity)
+{
+    if (!identity) return;
+    xiaotai_firmware_t fw = {0};
+    xiaotai_firmware(&fw);
+    identity->model = XIAOTAI_BOARD_ID;
+#ifdef XIAOTAI_BOARD_REVISION
+    identity->revision = XIAOTAI_BOARD_REVISION;
+#else
+    identity->revision = NULL;
+#endif
+    identity->profile_model = XIAOTAI_BOARD_ID;
+    identity->profile_chip = (fw.chip && fw.chip[0]) ? fw.chip : "generic";
+}
+
+static const xiaotai_at_board_t s_live_at_board = {
+    .identity = live_board_identity,
+    .report = NULL,
+};
+
 static void build_profile_fields(xiaotai_cloud_service_profile_fields *out)
 {
     memset(out, 0, sizeof(*out));
@@ -243,7 +267,7 @@ static void build_profile_fields(xiaotai_cloud_service_profile_fields *out)
     xiaotai_firmware(&fw);
     copy_bounded(out->version, sizeof(out->version), version_text_valid(fw.version) ? fw.version : "3.0.0-dev");
     copy_bounded(out->chip, sizeof(out->chip), (fw.chip && fw.chip[0]) ? fw.chip : "generic");
-    copy_bounded(out->board, sizeof(out->board), "xiaotai");
+    copy_bounded(out->board, sizeof(out->board), XIAOTAI_BOARD_ID);
     copy_bounded(out->family, sizeof(out->family), "xiaotai");
 }
 
@@ -1791,6 +1815,7 @@ void xiaotai_app_start(const char *url, void (*boot)(void))
     }
 
     s_last_err = XIAOTAI_OK;
+    xiaotai_at_set_board(&s_live_at_board);
 
     /* Step 1: Run optional board boot hook once before HAL initialization. */
     if (boot != NULL) {

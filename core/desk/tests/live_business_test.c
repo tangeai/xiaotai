@@ -14,6 +14,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "live_session_internal.h"
 #include "live_state.h"
 #include "xiaotai/ai_wire.h"
 #include "xiaotai/framework.h"
@@ -56,6 +57,8 @@ xiaotai_err_t __wrap_xiaotai_task_create(const xiaotai_task_config_t *cfg, xiaot
     return __real_xiaotai_task_create(cfg, task);
 }
 
+static atomic_uint s_delay_worker_run_ms;
+
 xiaotai_err_t __real_xiaotai_run(void (*fn)(void *), void *ctx);
 xiaotai_err_t __wrap_xiaotai_run(void (*fn)(void *), void *ctx)
 {
@@ -63,7 +66,13 @@ xiaotai_err_t __wrap_xiaotai_run(void (*fn)(void *), void *ctx)
         !pthread_equal(pthread_self(), s_test_main_tid) && fn != on_settled) {
         return XIAOTAI_ERR_BUSY;
     }
-    return __real_xiaotai_run(fn, ctx);
+    const xiaotai_err_t err = __real_xiaotai_run(fn, ctx);
+    const unsigned delay_ms = atomic_load(&s_delay_worker_run_ms);
+    if (err == XIAOTAI_OK && delay_ms > 0U && !xiaotai_on_owner() &&
+        !pthread_equal(pthread_self(), s_test_main_tid) && fn != on_settled) {
+        xiaotai_delay_ms(delay_ms);
+    }
+    return err;
 }
 
 typedef enum {
@@ -6417,10 +6426,498 @@ static void test_b2_2_c2_p1_2_ai_stop_holds_lease_until_end_and_idle(void)
     puts("  [pass] b2_2_c2_p1_2_ai_stop_holds_lease_until_end_and_idle");
 }
 
+static void test_issue_160_p0_2_default_volume_60(void)
+{
+    xiaotai_framework_reset();
+    xiaotai_live_reset();
+    const xiaotai_live_media_ops_t prod_media = xiaotai_live_media_ops_production();
+    xiaotai_live_set_media(&prod_media);
+
+    const xiaotai_framework_config_t fw = {0};
+    assert(xiaotai_framework_start(&fw) == XIAOTAI_OK);
+    const xiaotai_live_config_t cfg = {
+        .version = XIAOTAI_LIVE_CONFIG_VERSION,
+        .size = sizeof cfg,
+        .ring_timeout_ms = 200U,
+        .answer_timeout_ms = 200U,
+    };
+    assert(xiaotai_live_register(&cfg) == XIAOTAI_OK);
+
+    /* Cold-start snapshot MUST report 60% unmuted (never 0% from zero-init pipeline.c). */
+    xiaotai_ui_snapshot_t s = snap_now();
+    assert(s.volume_percent == 60U && s.muted == 0U);
+    unsigned pct = 0U;
+    bool muted = true;
+    assert(xiaotai_media_get_output(&pct, &muted) == XIAOTAI_MEDIA_OK && pct == 60U && !muted);
+
+    /* Explicit 0% volume via UI contract MUST still mute output to 0%. */
+    xiaotai_ui_request_t set0 = make_req(XIAOTAI_UI_SET_OUTPUT, 0U);
+    set0.value = 0U;
+    set0.muted = 0U;
+    assert(xiaotai_ui_post(&set0) == XIAOTAI_OK);
+    settle();
+    s = snap_now();
+    assert(s.volume_percent == 0U && s.muted == 0U);
+    assert(xiaotai_media_get_output(&pct, &muted) == XIAOTAI_MEDIA_OK && pct == 0U && !muted);
+
+    /* Restore default 60% so subsequent tests start cleanly. */
+    assert(xiaotai_media_set_output(60U, false) == XIAOTAI_MEDIA_OK);
+    xiaotai_live_reset();
+    xiaotai_framework_reset();
+    puts("  [pass] issue_160_p0_2_default_volume_60");
+}
+
+static void test_issue_160_p0_3_passive_view_listen(void)
+{
+    /* 0. Camera-less board: even when BOUND + online, passive RTC_LISTEN MUST NOT start. */
+    boot_env(300U, 300U);
+    g_cloud.auto_rtc_connect = false;
+    g_media.preferred = XIAOTAI_VIDEO_OFF;
+    const xiaotai_ui_binding_t bound = {.state = (uint8_t)XIAOTAI_UI_BOUND, .delivery = XIAOTAI_UI_DELIVERY_CONFIRMED};
+    assert(xiaotai_live_set_binding(&bound) == XIAOTAI_OK);
+    settle();
+    assert(g_cloud.rtc_start_calls == 0U && xiaotai_lease_idle());
+    assert(snap_now().view.state == XIAOTAI_UI_SESSION_IDLE && snap_now().view_video == 0U);
+
+    /* 1. Bound + online + camera idle -> auto passive RTC_LISTEN (LINK-only lease,
+     *    zero media/camera/mic/speaker open, UI stays IDLE with all actions enabled). */
+    boot_env(300U, 300U);
+    g_cloud.auto_rtc_connect = false;
+    view_resources = 0U;
+    assert(xiaotai_live_set_binding(&bound) == XIAOTAI_OK);
+    settle();
+    assert(g_cloud.rtc_start_calls == 1U);
+    assert(g_cloud.last_rtc_mode == XIAOTAI_CLOUD_SERVICE_RTC_LISTEN);
+    const uint64_t passive_gen1 = g_cloud.last_rtc_gen;
+    assert(passive_gen1 > 0U);
+    assert(view_resources == XIAOTAI_RESOURCE_LINK);
+    assert(g_media.prepare_calls == 0U && g_media.start_calls == 0U);
+    assert(g_asm.pump_starts == 0U && g_cloud.rtc_sub_audio_calls == 0U);
+    xiaotai_ui_snapshot_t s = snap_now();
+    assert(s.view.state == XIAOTAI_UI_SESSION_IDLE && s.view_video == 0U);
+    assert((s.actions & (UINT64_C(1) << XIAOTAI_UI_AI_START)) != 0U);
+    assert((s.actions & (UINT64_C(1) << XIAOTAI_UI_ROOM_JOIN)) != 0U);
+    assert((s.actions & (UINT64_C(1) << XIAOTAI_UI_VIEW_OPEN)) != 0U);
+    assert((s.actions & (UINT64_C(1) << XIAOTAI_UI_VIEW_CLOSE)) == 0U);
+
+    /* RTC_READY on passive listen keeps UI IDLE and zero hardware opened. */
+    const xiaotai_cloud_service_rtc_event ready_ev = {
+        .generation = passive_gen1, .state = XIAOTAI_CLOUD_SERVICE_RTC_READY, .result = XIAOTAI_OK,
+    };
+    assert(xiaotai_live_feed_rtc_event(&ready_ev) == XIAOTAI_OK);
+    settle();
+    assert(snap_now().view.state == XIAOTAI_UI_SESSION_IDLE && g_media.prepare_calls == 0U);
+
+    /* 2. Inbound App/H5 RTC_CONNECTED -> acquires media lease (AUDIO_IN|CAMERA|AUDIO_OUT),
+     *    opens camera/mic/speaker + stream-14 downlink talkback -> view ACTIVE;
+     *    RTC_ENDED -> strict 5-step teardown -> auto-restores passive RTC_LISTEN! */
+    view_resources = 0U;
+    vt_reset();
+    view_connected(passive_gen1);
+    s = snap_now();
+    assert(s.view.state == XIAOTAI_UI_SESSION_ACTIVE && s.view_video == 1U);
+    assert(view_resources == (XIAOTAI_RESOURCE_AUDIO_IN | XIAOTAI_RESOURCE_CAMERA | XIAOTAI_RESOURCE_AUDIO_OUT));
+    assert(g_media.prepare_calls == 1U && g_media.start_calls == 1U && g_asm.pump_starts == 1U);
+    assert(g_cloud.rtc_sub_audio_calls == 1U && g_cloud.last_sub_audio_stream == 14U && g_cloud.last_sub_audio_on);
+
+    vt_reset();
+    const xiaotai_cloud_service_rtc_event ended_ev = {
+        .generation = passive_gen1, .state = XIAOTAI_CLOUD_SERVICE_RTC_ENDED, .result = XIAOTAI_OK,
+    };
+    assert(xiaotai_live_feed_rtc_event(&ended_ev) == XIAOTAI_OK);
+    settle();
+    /* Strict 5-step teardown order preserved: unsub_14 < pump_stop < media_stop < rtc_idle. */
+    assert(vt_first(VT_UNSUB_14) >= 0 && vt_first(VT_PUMP_STOP) > vt_first(VT_UNSUB_14));
+    assert(vt_first(VT_MEDIA_STOP) > vt_first(VT_PUMP_STOP));
+    assert(vt_first(VT_RTC_IDLE) > vt_first(VT_MEDIA_STOP));
+    /* Automatically returned to background passive RTC_LISTEN with UI IDLE & hardware off. */
+    assert(snap_now().view.state == XIAOTAI_UI_SESSION_IDLE && snap_now().view_video == 0U);
+    assert(g_cloud.rtc_start_calls == 2U && g_cloud.last_rtc_mode == XIAOTAI_CLOUD_SERVICE_RTC_LISTEN);
+    const uint64_t passive_gen2 = g_cloud.last_rtc_gen;
+    assert(passive_gen2 > passive_gen1);
+    assert(g_media.prepare_calls == 1U && g_media.start_calls == 1U && g_media.stop_calls == 1U);
+
+    /* 3. Preemption by AI_START (with async BUSY RTC_IDLE drain!) -> waits for RTC_CLOSED ->
+     *    AI starts cleanly -> AI_STOP -> auto-restores passive RTC_LISTEN! */
+    g_cloud.rtc_idle_err = XIAOTAI_ERR_BUSY;
+    g_cloud.auto_rtc_connect = true;
+    const xiaotai_ui_request_t ai_start = make_req(XIAOTAI_UI_AI_START, 0U);
+    assert(xiaotai_ui_post(&ai_start) == XIAOTAI_OK);
+    settle();
+    /* Passive listen is draining RTC_IDLE (BUSY); AI must NOT start RTC yet! */
+    assert(g_cloud.rtc_idle_calls >= 2U);
+    assert(snap_now().ai.state == XIAOTAI_UI_SESSION_IDLE);
+    g_cloud.rtc_idle_err = XIAOTAI_OK;
+    const xiaotai_cloud_service_rtc_event closed_ev = {
+        .generation = passive_gen2, .state = XIAOTAI_CLOUD_SERVICE_RTC_CLOSED, .result = XIAOTAI_OK,
+    };
+    assert(xiaotai_live_feed_rtc_event(&closed_ev) == XIAOTAI_OK);
+    settle();
+    assert(xiaotai_live_wait_workers_idle(2000U) == XIAOTAI_OK);
+    settle();
+    assert(snap_now().ai.state == XIAOTAI_UI_SESSION_ACTIVE);
+    const uint64_t ai_gen = snap_now().ai.generation;
+    const unsigned rtc_starts_during_ai = g_cloud.rtc_start_calls;
+
+    g_cloud.auto_rtc_connect = false;
+    view_post(XIAOTAI_UI_AI_STOP, ai_gen);
+    assert(xiaotai_live_wait_workers_idle(2000U) == XIAOTAI_OK);
+    settle();
+    assert(snap_now().ai.state == XIAOTAI_UI_SESSION_IDLE);
+    assert(g_cloud.rtc_start_calls == rtc_starts_during_ai + 1U);
+    assert(g_cloud.last_rtc_mode == XIAOTAI_CLOUD_SERVICE_RTC_LISTEN);
+
+    /* 3b. Preemption by ROOM_JOIN -> room CONNECTING -> ROOM_LEAVE -> restores passive listen. */
+    g_cloud.assigned_room = (xiaotai_cloud_service_room){
+        .assigned = true, .version = 101, .id = "room-p03-passive", .code = "612345",
+    };
+    g_cloud.auto_rtc_connect = false;
+    view_post(XIAOTAI_UI_ROOM_JOIN, 0U);
+    assert(xiaotai_live_wait_workers_idle(2000U) == XIAOTAI_OK);
+    settle();
+    assert(snap_now().room.state == XIAOTAI_UI_SESSION_CONNECTING);
+    const unsigned rtc_starts_during_room = g_cloud.rtc_start_calls;
+    view_post(XIAOTAI_UI_ROOM_LEAVE, snap_now().room.generation);
+    assert(xiaotai_live_wait_workers_idle(2000U) == XIAOTAI_OK);
+    settle();
+    assert(snap_now().room.state == XIAOTAI_UI_SESSION_IDLE);
+    assert(g_cloud.rtc_start_calls == rtc_starts_during_room + 1U);
+    assert(g_cloud.last_rtc_mode == XIAOTAI_CLOUD_SERVICE_RTC_LISTEN);
+
+    /* 3c. Preemption by outgoing DIAL -> call DIALING -> HANGUP -> restores passive listen. */
+    const xiaotai_cloud_service_contact dev = {
+        .source = XIAOTAI_CLOUD_SERVICE_CONTACT_DEVICE, .id = "dev-p03-1", .name = "Dev-P03",
+        .online_known = true, .online = true,
+    };
+    assert(xiaotai_live_set_contacts(&dev, 1U) == XIAOTAI_OK);
+    settle();
+    xiaotai_ui_request_t dial_req = make_req(XIAOTAI_UI_DIAL, snap_now().contacts_generation);
+    dial_req.value = 0U;
+    assert(xiaotai_ui_post(&dial_req) == XIAOTAI_OK);
+    settle();
+    assert(snap_now().call.state == XIAOTAI_UI_CALL_DIALING);
+    const unsigned rtc_starts_during_dial = g_cloud.rtc_start_calls;
+    view_post(XIAOTAI_UI_HANGUP, snap_now().call.generation);
+    settle();
+    assert(snap_now().call.state == XIAOTAI_UI_CALL_IDLE);
+    assert(g_cloud.rtc_start_calls == rtc_starts_during_dial + 1U);
+    assert(g_cloud.last_rtc_mode == XIAOTAI_CLOUD_SERVICE_RTC_LISTEN);
+
+    /* 3d. Manual VIEW_OPEN promotes passive listen to visible CONNECTING without duplicate rtc_start,
+     *     and VIEW_CLOSE tears down and restores passive listen. */
+    const unsigned rtc_starts_before_manual_view = g_cloud.rtc_start_calls;
+    view_post(XIAOTAI_UI_VIEW_OPEN, 0U);
+    assert(snap_now().view.state == XIAOTAI_UI_SESSION_CONNECTING && snap_now().view_video == 1U);
+    assert(g_cloud.rtc_start_calls == rtc_starts_before_manual_view);
+    view_post(XIAOTAI_UI_VIEW_CLOSE, snap_now().view.generation);
+    assert(snap_now().view.state == XIAOTAI_UI_SESSION_IDLE && snap_now().view_video == 0U);
+    assert(g_cloud.rtc_start_calls == rtc_starts_before_manual_view + 1U);
+    assert(g_cloud.last_rtc_mode == XIAOTAI_CLOUD_SERVICE_RTC_LISTEN);
+
+    /* 4. Preemption by incoming call ANSWER -> call TALKING -> HANGUP -> restores passive listen. */
+    const xiaotai_cloud_service_call_signal inc = {
+        .online_generation = 1U, .kind = XIAOTAI_CLOUD_SERVICE_CALL_INCOMING,
+        .room_id = "room-passive-preempt", .caller_id = "peer-passive", .video = false,
+    };
+    assert(xiaotai_live_feed_call_signal(&inc) == XIAOTAI_OK);
+    settle();
+    assert(snap_now().call.state == XIAOTAI_UI_CALL_RINGING);
+    const uint64_t call_gen = snap_now().call.generation;
+    g_cloud.auto_rtc_connect = true;
+    view_post(XIAOTAI_UI_ANSWER, call_gen);
+    assert(xiaotai_live_wait_workers_idle(2000U) == XIAOTAI_OK);
+    settle();
+    assert(snap_now().call.state == XIAOTAI_UI_CALL_TALKING);
+    const unsigned rtc_starts_during_call = g_cloud.rtc_start_calls;
+
+    g_cloud.auto_rtc_connect = false;
+    view_post(XIAOTAI_UI_HANGUP, call_gen);
+    assert(xiaotai_live_wait_workers_idle(2000U) == XIAOTAI_OK);
+    settle();
+    assert(snap_now().call.state == XIAOTAI_UI_CALL_IDLE);
+    assert(g_cloud.rtc_start_calls == rtc_starts_during_call + 1U);
+    assert(g_cloud.last_rtc_mode == XIAOTAI_CLOUD_SERVICE_RTC_LISTEN);
+
+    /* 5. Offline -> immediately stops passive listen & frees lease; re-online -> restores! */
+    assert(xiaotai_live_set_online(false, 0U) == XIAOTAI_OK);
+    settle();
+    assert(xiaotai_lease_idle());
+    const unsigned rtc_starts_offline = g_cloud.rtc_start_calls;
+    assert(xiaotai_live_set_online(true, 2U) == XIAOTAI_OK);
+    settle();
+    assert(g_cloud.rtc_start_calls == rtc_starts_offline + 1U);
+    assert(g_cloud.last_rtc_mode == XIAOTAI_CLOUD_SERVICE_RTC_LISTEN);
+
+    /* 6. UNBOUND -> immediately stops passive listen & frees lease; re-BOUND -> restores! */
+    const xiaotai_ui_binding_t unbound = {.state = (uint8_t)XIAOTAI_UI_UNBOUND};
+    assert(xiaotai_live_set_binding(&unbound) == XIAOTAI_OK);
+    settle();
+    assert(xiaotai_lease_idle());
+    const unsigned rtc_starts_unbound = g_cloud.rtc_start_calls;
+    assert(xiaotai_live_set_binding(&bound) == XIAOTAI_OK);
+    settle();
+    assert(g_cloud.rtc_start_calls == rtc_starts_unbound + 1U);
+    assert(g_cloud.last_rtc_mode == XIAOTAI_CLOUD_SERVICE_RTC_LISTEN);
+
+    /* 7. Action 25 (REPROVISION) & Action 26 (FACTORY_RESET) stop passive listen and converge cleanly. */
+    sys_hook_fixture_t fix = {0};
+    assert(xiaotai_signal_init(&fix.entered) == XIAOTAI_OK);
+    assert(xiaotai_signal_init(&fix.release) == XIAOTAI_OK);
+    const xiaotai_live_system_hooks_t sh = {
+        .reprovision = fake_sys_reprovision, .factory_reset = fake_sys_factory_reset, .ctx = &fix,
+    };
+    xiaotai_live_set_system_hooks(&sh);
+    view_post(XIAOTAI_UI_REPROVISION, 0U);
+    assert(atomic_load(&fix.reprov_calls) == 1U && fix.observed_no_activity);
+    /* Reprovision finished & still online+bound -> passive listen restored cleanly. */
+    assert(g_cloud.last_rtc_mode == XIAOTAI_CLOUD_SERVICE_RTC_LISTEN);
+
+    view_post(XIAOTAI_UI_FACTORY_RESET, 0U);
+    assert(atomic_load(&fix.reset_calls) == 1U && fix.observed_no_activity && xiaotai_lease_idle());
+    xiaotai_signal_deinit(&fix.entered);
+    xiaotai_signal_deinit(&fix.release);
+
+    /* 8. Failure & disconnect bounded backoff (anti-storm): never tight-loops on error! */
+    boot_env(300U, 300U);
+    g_cloud.auto_rtc_connect = false;
+    g_cloud.rtc_start_err = XIAOTAI_FAIL;
+    assert(xiaotai_live_set_binding(&bound) == XIAOTAI_OK);
+    settle();
+    assert(g_cloud.rtc_start_calls == 1U && xiaotai_lease_idle());
+    xiaotai_delay_ms(40U);
+    settle();
+    /* Must NOT tight-loop while waiting for 1s backoff! */
+    assert(g_cloud.rtc_start_calls == 1U && xiaotai_lease_idle());
+    /* Advance virtual clock past 1s backoff with error cleared -> retries once and succeeds! */
+    g_cloud.rtc_start_err = XIAOTAI_OK;
+    xiaotai_os_host_advance_us(1100000LL);
+    settle();
+    assert(g_cloud.rtc_start_calls == 2U && g_cloud.last_rtc_mode == XIAOTAI_CLOUD_SERVICE_RTC_LISTEN);
+
+    /* Unexpected RTC_ENDED during passive listen -> tears down & backs off (no tight-loop). */
+    const uint64_t dropped_gen = g_cloud.last_rtc_gen;
+    const xiaotai_cloud_service_rtc_event drop_ev = {
+        .generation = dropped_gen, .state = XIAOTAI_CLOUD_SERVICE_RTC_ENDED, .result = XIAOTAI_FAIL,
+    };
+    assert(xiaotai_live_feed_rtc_event(&drop_ev) == XIAOTAI_OK);
+    settle();
+    assert(xiaotai_lease_idle());
+    assert(g_cloud.rtc_start_calls == 2U); /* backed off, not immediately re-started! */
+    /* Attempt 2 exponential backoff is 2000ms: 1.1s must NOT retry yet; 2.2s retries cleanly. */
+    xiaotai_os_host_advance_us(1100000LL);
+    settle();
+    assert(g_cloud.rtc_start_calls == 2U);
+    xiaotai_os_host_advance_us(1100000LL);
+    settle();
+    assert(g_cloud.rtc_start_calls == 3U && g_cloud.last_rtc_mode == XIAOTAI_CLOUD_SERVICE_RTC_LISTEN);
+
+    /* 9. xiaotai_live_reset() while passive listen is active (with BUSY drain) cleans up 100%. */
+    atomic_store(&g_cloud.idle_seq, 0U);
+    g_cloud.busy_once = true;
+    xiaotai_live_reset();
+    assert(xiaotai_lease_idle());
+    xiaotai_framework_reset();
+    puts("  [pass] issue_160_p0_3_passive_view_listen");
+}
+
+static void p0_1_enter_op_job(void *ctx)
+{
+    (void)ctx;
+    assert(live_sess_enter_operation());
+}
+
+static void p0_1_leave_op_job(void *ctx)
+{
+    (void)ctx;
+    live_sess_leave_operation();
+}
+
+static void p1_1_preempt_media_lease_only_job(void *ctx)
+{
+    (void)ctx;
+    /* Request AUDIO_IN|AUDIO_OUT only (disjoint from fg_lease's LINK) with room priority (4 > view 3)
+     * so framework marks view_media_lease.returning != 0 while fg_lease.returning stays 0,
+     * then immediately cancel so only view_media_lease remains in returning state. */
+    const xiaotai_lease_request_t req = {
+        .name = "room",
+        .generation = 9001U,
+        .resources = XIAOTAI_RESOURCE_AUDIO_IN | XIAOTAI_RESOURCE_AUDIO_OUT,
+        .may_preempt = true,
+        .deadline_us = xiaotai_time_us() + 2000000LL,
+    };
+    xiaotai_lease_key_t key = {0};
+    assert(xiaotai_lease_request(&req, &key) == XIAOTAI_OK);
+    assert(xiaotai_lease_cancel(key) == XIAOTAI_OK);
+}
+
+static void test_issue_160_r2_p0_1_and_p2_1_passive_reconcile(void)
+{
+    /* Part A (P0-1): High-priority owner preempting ai_io_worker between post_view_io_done()
+     * and wire_depth/view_depth decrement MUST NOT permanently drop passive RTC_LISTEN! */
+    boot_env(300U, 300U);
+    g_cloud.auto_rtc_connect = false;
+    const xiaotai_ui_binding_t bound = {.state = XIAOTAI_UI_BOUND, .generation = 1U};
+    assert(xiaotai_live_set_binding(&bound) == XIAOTAI_OK);
+    settle();
+    assert(g_cloud.rtc_start_calls == 1U && g_cloud.last_rtc_mode == XIAOTAI_CLOUD_SERVICE_RTC_LISTEN);
+
+    const uint64_t passive_gen = g_cloud.last_rtc_gen;
+    const xiaotai_cloud_service_rtc_event conn_ev = {
+        .generation = passive_gen, .state = XIAOTAI_CLOUD_SERVICE_RTC_CONNECTED, .result = XIAOTAI_OK,
+    };
+    assert(xiaotai_live_feed_rtc_event(&conn_ev) == XIAOTAI_OK);
+    assert(xiaotai_live_wait_workers_idle(2000U) == XIAOTAI_OK);
+    settle();
+    assert(snap_now().view.state == XIAOTAI_UI_SESSION_ACTIVE);
+
+    const unsigned starts_before = g_cloud.rtc_start_calls;
+    /* Hold ai_io_worker inside __wrap_xiaotai_run AFTER enqueueing view_io_done_job so
+     * owner finishes teardown + lease release + reconcile while worker still has view_depth == 1! */
+    atomic_store(&s_delay_worker_run_ms, 80U);
+    const xiaotai_cloud_service_rtc_event end_ev = {
+        .generation = passive_gen, .state = XIAOTAI_CLOUD_SERVICE_RTC_ENDED, .result = XIAOTAI_OK,
+    };
+    assert(xiaotai_live_feed_rtc_event(&end_ev) == XIAOTAI_OK);
+    assert(xiaotai_live_wait_workers_idle(2000U) == XIAOTAI_OK);
+    atomic_store(&s_delay_worker_run_ms, 0U);
+    settle();
+    assert(snap_now().view.state == XIAOTAI_UI_SESSION_IDLE);
+    assert(g_cloud.rtc_start_calls == starts_before + 1U);
+    assert(g_cloud.last_rtc_mode == XIAOTAI_CLOUD_SERVICE_RTC_LISTEN);
+
+    /* Part B (P2-1): Coalesced offline + online_gen change resets stale 30s backoff immediately. */
+    boot_env(300U, 300U);
+    assert(xiaotai_signal_init(&g_ai313_owner_entered) == XIAOTAI_OK);
+    assert(xiaotai_signal_init(&g_ai313_owner_release) == XIAOTAI_OK);
+    g_cloud.auto_rtc_connect = false;
+    g_cloud.rtc_start_err = XIAOTAI_FAIL;
+    assert(xiaotai_live_set_binding(&bound) == XIAOTAI_OK);
+    settle();
+    assert(g_cloud.rtc_start_calls == 1U);
+    /* Drive exponential backoff to 30s cap (1s, 2s, 4s, 8s, 16s -> 30s). */
+    const int64_t steps_us[5] = {1100000LL, 2100000LL, 4100000LL, 8100000LL, 16100000LL};
+    for (size_t i = 0U; i < 5U; ++i) {
+        xiaotai_os_host_advance_us(steps_us[i]);
+        settle();
+    }
+    assert(g_cloud.rtc_start_calls == 6U);
+
+    /* Hold owner while coalescing offline(0) + online(2) with error cleared. */
+    g_cloud.rtc_start_err = XIAOTAI_OK;
+    assert(xiaotai_run(ai313_hold_owner_job, NULL) == XIAOTAI_OK);
+    assert(xiaotai_signal_take(&g_ai313_owner_entered, 2000U));
+    assert(xiaotai_live_set_online(false, 0U) == XIAOTAI_OK);
+    assert(xiaotai_live_set_online(true, 2U) == XIAOTAI_OK);
+    xiaotai_signal_give(&g_ai313_owner_release);
+    settle();
+    /* Must start passive RTC_LISTEN immediately on online_gen=2 (NOT stuck for 30s)! */
+    assert(g_cloud.rtc_start_calls == 7U && g_cloud.last_rtc_mode == XIAOTAI_CLOUD_SERVICE_RTC_LISTEN);
+
+    /* Part C (P0-1 timer path): backoff timer firing while view_depth > 0 is not swallowed. */
+    g_cloud.rtc_start_err = XIAOTAI_FAIL;
+    const xiaotai_cloud_service_rtc_event drop2 = {
+        .generation = g_cloud.last_rtc_gen, .state = XIAOTAI_CLOUD_SERVICE_RTC_ENDED, .result = XIAOTAI_FAIL,
+    };
+    assert(xiaotai_live_feed_rtc_event(&drop2) == XIAOTAI_OK);
+    settle();
+    assert(g_cloud.rtc_start_calls == 7U && xiaotai_lease_idle());
+    /* Hold view_depth == 1 across owner turns so on_passive_view_retry_timeout ACTUALLY fires
+     * while view_depth == 1, then release view_depth and verify retry is NOT swallowed! */
+    g_cloud.rtc_start_err = XIAOTAI_OK;
+    assert(xiaotai_run(p0_1_enter_op_job, NULL) == XIAOTAI_OK);
+    settle();
+    xiaotai_os_host_advance_us(1100000LL);
+    settle();
+    /* Deferred while view_depth == 1 */
+    assert(g_cloud.rtc_start_calls == 7U);
+    assert(xiaotai_run(p0_1_leave_op_job, NULL) == XIAOTAI_OK);
+    settle();
+    assert(g_cloud.rtc_start_calls == 8U && g_cloud.last_rtc_mode == XIAOTAI_CLOUD_SERVICE_RTC_LISTEN);
+
+    xiaotai_signal_deinit(&g_ai313_owner_entered);
+    xiaotai_signal_deinit(&g_ai313_owner_release);
+    xiaotai_live_reset();
+    xiaotai_framework_reset();
+    puts("  [pass] issue_160_r2_p0_1_and_p2_1_passive_reconcile");
+}
+
+static void test_issue_160_r2_p1_1_answer_busy_view_media_lease(void)
+{
+    /* P1-1: Inbound passive view holds fg_lease (LINK) + view_media_lease (AUDIO_IN|CAMERA|AUDIO_OUT).
+     * When only view_media_lease is marked returning in the framework (while fg_lease.returning == 0
+     * and local view_media_lease.returning is still false before RETURN_REQUESTED dispatch),
+     * incoming ANSWER hits XIAOTAI_ERR_BUSY on xiaotai_lease_request("call").
+     * request_answer_lease_owner MUST inspect view_media_lease's authoritative snapshot, wait for
+     * view teardown + media lease return, and complete ANSWER -> TALKING (NOT HANDOVER_FAILED!). */
+    boot_env(500U, 500U);
+    assert(xiaotai_signal_init(&g_ai313_owner_entered) == XIAOTAI_OK);
+    assert(xiaotai_signal_init(&g_ai313_owner_release) == XIAOTAI_OK);
+    g_cloud.auto_rtc_connect = false;
+    const xiaotai_ui_binding_t bound = {.state = XIAOTAI_UI_BOUND, .generation = 1U};
+    assert(xiaotai_live_set_binding(&bound) == XIAOTAI_OK);
+    settle();
+    assert(g_cloud.rtc_start_calls == 1U && g_cloud.last_rtc_mode == XIAOTAI_CLOUD_SERVICE_RTC_LISTEN);
+
+    const uint64_t passive_gen = g_cloud.last_rtc_gen;
+    const xiaotai_cloud_service_rtc_event conn_ev = {
+        .generation = passive_gen, .state = XIAOTAI_CLOUD_SERVICE_RTC_CONNECTED, .result = XIAOTAI_OK,
+    };
+    assert(xiaotai_live_feed_rtc_event(&conn_ev) == XIAOTAI_OK);
+    assert(xiaotai_live_wait_workers_idle(2000U) == XIAOTAI_OK);
+    settle();
+    assert(snap_now().view.state == XIAOTAI_UI_SESSION_ACTIVE);
+
+    const xiaotai_cloud_service_call_signal inc = {
+        .online_generation = 1U,
+        .kind = XIAOTAI_CLOUD_SERVICE_CALL_INCOMING,
+        .room_id = "room-r2-p1-1",
+        .caller_id = "peer-r2-p1-1",
+        .video = false,
+    };
+    assert(xiaotai_live_feed_call_signal(&inc) == XIAOTAI_OK);
+    settle();
+    assert(snap_now().view.state == XIAOTAI_UI_SESSION_ACTIVE);
+    assert(snap_now().call.state == XIAOTAI_UI_CALL_RINGING);
+    const uint64_t call_gen = snap_now().call.generation;
+
+    g_cloud.auto_rtc_connect = true;
+    assert(xiaotai_run(ai313_hold_owner_job, NULL) == XIAOTAI_OK);
+    assert(xiaotai_signal_take(&g_ai313_owner_entered, 2000U));
+
+    /* Same owner turn: preempt view_media_lease ONLY (fg_lease stays non-returning), then ANSWER! */
+    assert(xiaotai_run(p1_1_preempt_media_lease_only_job, NULL) == XIAOTAI_OK);
+    const xiaotai_ui_request_t req_ans = make_req(XIAOTAI_UI_ANSWER, call_gen);
+    assert(xiaotai_ui_post(&req_ans) == XIAOTAI_OK);
+
+    xiaotai_signal_give(&g_ai313_owner_release);
+    assert(xiaotai_live_wait_workers_idle(2000U) == XIAOTAI_OK);
+    settle();
+
+    const xiaotai_ui_snapshot_t s = snap_now();
+    assert(s.view.state == XIAOTAI_UI_SESSION_IDLE);
+    assert(s.call.state == XIAOTAI_UI_CALL_TALKING);
+
+    g_cloud.auto_rtc_connect = false;
+    view_post(XIAOTAI_UI_HANGUP, call_gen);
+    assert(snap_now().call.state == XIAOTAI_UI_CALL_IDLE);
+    /* Passive listen also automatically restored after hangup! */
+    assert(g_cloud.last_rtc_mode == XIAOTAI_CLOUD_SERVICE_RTC_LISTEN);
+
+    xiaotai_signal_deinit(&g_ai313_owner_entered);
+    xiaotai_signal_deinit(&g_ai313_owner_release);
+    xiaotai_live_reset();
+    xiaotai_framework_reset();
+    puts("  [pass] issue_160_r2_p1_1_answer_busy_view_media_lease");
+}
+
 int main(int argc, char **argv)
 {
     const char *only = argc > 1 ? argv[1] : NULL;
     assert(xiaotai_signal_init(&s_settled) == XIAOTAI_OK);
+    if (!only || !strcmp(only, "p0_2_vol")) test_issue_160_p0_2_default_volume_60();
+    if (!only || !strcmp(only, "p0_3_passive")) test_issue_160_p0_3_passive_view_listen();
+    if (!only || !strcmp(only, "r2_p0_1")) test_issue_160_r2_p0_1_and_p2_1_passive_reconcile();
+    if (!only || !strcmp(only, "r2_p1_1")) test_issue_160_r2_p1_1_answer_busy_view_media_lease();
     if (!only || !strcmp(only, "revoke_wx")) test_revoked_confirmation();
     if (!only || !strcmp(only, "duplex_in")) test_incoming_duplex();
     if (!only || !strcmp(only, "ai_wx_reset")) test_reset_ringing_with_ai_before_ready();

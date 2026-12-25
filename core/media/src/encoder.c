@@ -52,10 +52,18 @@ static xiaotai_err_t open_encoder(const xiaotai_camera_mode_t *mode, const xiaot
         .full_range = (desc->flags & XIAOTAI_CAMERA_FULL_RANGE) != 0,
     };
     /* HAL open queries capability and validates
-     * the exact raw layout before reserving any device buffers. */
+     * the exact raw layout before reserving any device buffers.
+     * Live H.264 caps RC fps at 20 (matching video.c throttle ceiling) and uses
+     * 1.2 Mbps with 30-frame GOP so HD IDR frames stay within the transport
+     * single-frame budget while preserving clarity. */
     if (h264) {
-        if (!cfg.input.fps) cfg.input.fps = 30;
-        cfg.bitrate_bps = profile == XIAOTAI_H264_SELF_TEST ? 2000000 : 800000;
+        if (profile == XIAOTAI_H264_SELF_TEST) {
+            if (!cfg.input.fps) cfg.input.fps = 30;
+            cfg.bitrate_bps = 2000000;
+        } else {
+            if (!cfg.input.fps || cfg.input.fps > 20) cfg.input.fps = 20;
+            cfg.bitrate_bps = 1200000;
+        }
         cfg.key_interval = 30;
         cfg.min_qp = 20;
         cfg.max_qp = 40;

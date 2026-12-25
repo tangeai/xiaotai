@@ -10,7 +10,7 @@ static xiaotai_mutex_t lock;
 static atomic_bool initialized;
 static media_session_t *active;
 static uint64_t attempted, stopped;
-static unsigned level;
+static unsigned level = 60U;
 static bool mute;
 
 void media_lock(void) { (void)xiaotai_mutex_lock(&lock, XIAOTAI_WAIT_FOREVER); }

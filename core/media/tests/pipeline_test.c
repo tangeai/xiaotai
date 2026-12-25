@@ -283,12 +283,30 @@ int main(int argc, char **argv)
         privacy();
         goto done;
     }
+    unsigned v = 999U;
+    bool mute = true;
+    /* P0-2: Cold start MUST default to 60% unmuted and apply 60% to speaker HAL. */
+    assert(!xiaotai_media_get_output(&v, &mute) && v == 60U && !mute);
+    volume = 999U;
+    assert(!xiaotai_media_prepare(1, &cfg) && !xiaotai_media_start(1));
+    assert(volume == 60U);
+    /* Explicit set_output(0, false) MUST still silence output to 0%. */
+    assert(!xiaotai_media_set_output(0, false));
+    assert(!xiaotai_media_get_output(&v, &mute) && v == 0U && !mute);
+    memset(bytes, 0x80, sizeof bytes);
+    hold = true;
+    assert(!xiaotai_media_submit(1, &packet));
+    assert(xiaotai_signal_take(&entered, 3000));
+    assert(volume == 0U);
+    xiaotai_signal_give(&resume);
+    assert(!xiaotai_media_stop(1, 2000) && opens == closes);
+    hold = false;
+    writes = 0;
+
     assert(xiaotai_media_prepare(0, &cfg) == XIAOTAI_MEDIA_INVALID);
-    assert(xiaotai_media_prepare(1, NULL) == XIAOTAI_MEDIA_INVALID);
+    assert(xiaotai_media_prepare(1, NULL) == XIAOTAI_MEDIA_STATE);
     assert(xiaotai_media_play_prompt(0) == XIAOTAI_MEDIA_INVALID);
     assert(xiaotai_media_play_prompt(1) == XIAOTAI_MEDIA_UNSUPPORTED);
-    unsigned v;
-    bool mute;
     assert(!xiaotai_media_set_output(110, true));
     assert(!xiaotai_media_get_output(&v, &mute) && v == 100 && mute);
     assert(!xiaotai_media_prepare(2, &cfg));
@@ -352,6 +370,7 @@ int main(int argc, char **argv)
     assert(!xiaotai_media_prepare(8, &cfg) && !xiaotai_media_stop(8, 0));
     privacy();
     terminal();
+    assert(xiaotai_media_prepare(15, NULL) == XIAOTAI_MEDIA_INVALID);
 done:
     xiaotai_signal_deinit(&entered);
     xiaotai_signal_deinit(&resume);

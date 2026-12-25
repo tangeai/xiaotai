@@ -85,6 +85,7 @@ typedef struct {
     bool room_mic_latched;
     bool room_mic_saw_ptt;
     uint64_t room_mic_latched_gen;
+    uint32_t ai_ack_failures;
     bool drawn;
     bool dirty;
     bool in_progress;

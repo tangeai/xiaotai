@@ -724,6 +724,17 @@ static void build_view(const xiaotai_live_screen_t *s, const xiaotai_ui_snapshot
                      (unsigned)(snap->ai.elapsed_s % 60U));
             set_line(v, 4U, XIAOTAI_LIVE_INK_QUIET, text);
             set_line(v, 5U, XIAOTAI_LIVE_INK_QUIET, "说完后点「说完」，AI 马上回答");
+        } else if (!ai_busy) {
+            const bool ai_failed = snap->last_failures > s->ai_ack_failures;
+            if (snap->no_memory && ai_failed) {
+                snprintf(text, sizeof text, "会话失败次数 %u，内存不足", (unsigned)snap->last_failures);
+                set_line(v, 4U, XIAOTAI_LIVE_INK_BAD, text);
+            } else if (snap->no_memory) {
+                set_line(v, 4U, XIAOTAI_LIVE_INK_BAD, "内存不足，请重试");
+            } else if (ai_failed) {
+                snprintf(text, sizeof text, "会话失败次数 %u，请检查网络", (unsigned)snap->last_failures);
+                set_line(v, 4U, XIAOTAI_LIVE_INK_BAD, text);
+            }
         }
         if (!busy) {
             set_button(v, 0U, "开始对话", BTN_AI_START, true, false);
@@ -1038,6 +1049,10 @@ xiaotai_err_t xiaotai_live_screen_draw_snapshot(xiaotai_live_screen_t *screen, c
         (snap->provisioning != XIAOTAI_UI_SETUP_OFF || binding_is_foreground(snap->binding.state) ||
          (snap->call.state != XIAOTAI_UI_CALL_IDLE && snap->call.state != XIAOTAI_UI_CALL_RINGING))) {
         (void)release_room_mic_for_leave(screen, snap);
+    }
+
+    if (snap->ai.state == XIAOTAI_UI_SESSION_ACTIVE || snap->last_failures < screen->ai_ack_failures) {
+        screen->ai_ack_failures = snap->last_failures;
     }
 
     xiaotai_live_screen_view_t view;

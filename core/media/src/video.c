@@ -141,12 +141,19 @@ static uint32_t elapsed(int64_t start)
     return us > UINT32_MAX ? UINT32_MAX : us > 0 ? (uint32_t)us : 0;
 }
 
+/* Target 15-20 fps ceiling for live H.264 streams: smooths high-rate sensors
+ * (e.g. 45 fps -> 15 fps) without dropping frames from <=20 fps cameras. */
+#define MEDIA_H264_MIN_INTERVAL_US 50000LL
+
 static void stream(media_session_t *s)
 {
     const xiaotai_camera_t *c = s->camera;
     media_lane_t *lane = &s->lanes[XIAOTAI_FRAME_VIDEO];
     const bool pace = s->ops && s->cfg.video == XIAOTAI_VIDEO_MJPEG && s->cfg.decode_audio;
+    const bool h264_throttle = s->ops && s->cfg.video == XIAOTAI_VIDEO_H264;
     int64_t next_us = 0;
+    bool has_last_h264_us = false;
+    int64_t last_h264_us = 0;
     s->key = true;
     while (s->phase == RUNNING) {
         /* Wait without a camera loan. Recheck stop at least every 20 ms. */
@@ -178,7 +185,10 @@ static void stream(media_session_t *s)
                 break;
             }
         }
-        /* Consume requests only at encode admission, not on an empty poll. */
+        const int64_t stamp_us = raw.captured_us > 0 ? raw.captured_us : xiaotai_time_us();
+        const bool throttled = h264_throttle && has_last_h264_us && stamp_us > last_h264_us &&
+                               (stamp_us - last_h264_us) < MEDIA_H264_MIN_INTERVAL_US;
+        /* Consume requests only at encode admission, not on an empty poll or throttled frame. */
         media_lock();
         xiaotai_media_diagnostics_t *d = &s->diag;
         media_add(&d->raw_frames, 1);
@@ -188,14 +198,18 @@ static void stream(media_session_t *s)
         d->raw_height = raw.height;
         d->raw_bytes = raw.size > UINT32_MAX ? UINT32_MAX : (uint32_t)raw.size;
         d->raw_wait_us = wait;
-        bool force = s->key;
-        s->key = false;
         bool running = s->phase == RUNNING;
+        bool force = false;
+        if (running && !throttled) {
+            force = s->key;
+            s->key = false;
+        }
         media_unlock();
-        if (!running) {
+        if (!running || throttled) {
             if (c->release(c->self, &raw)) media_fault(s);
             media_lock();
-            break;
+            if (!running) break;
+            continue;
         }
         xiaotai_media_frame_t packet = {
             .data = raw.data, .size = raw.size, .format = XIAOTAI_FRAME_MJPEG, .key = true};
@@ -211,8 +225,12 @@ static void stream(media_session_t *s)
             loan = !err;
         }
         else
-            packet.timestamp_ms = (uint32_t)((raw.captured_us > 0 ? raw.captured_us : xiaotai_time_us()) / 1000);
+            packet.timestamp_ms = (uint32_t)(stamp_us / 1000);
         bool good = !err && valid(s->cfg.video, &packet) && (!force || packet.key);
+        if (good && h264_throttle) {
+            last_h264_us = stamp_us;
+            has_last_h264_us = true;
+        }
         media_lock();
         if (loan) d->encode_us = duration;
         if (!good) media_add(&d->video_drops, 1);

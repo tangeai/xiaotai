@@ -97,6 +97,7 @@ void live_sess_cancel_pending_fg_owner(bool count_failure);
 void live_sess_cancel_pending_dial_owner(bool publish_failure);
 void live_sess_try_complete_pending_system_action_owner(void);
 bool live_sess_foreground_open_locked(void);
+bool live_sess_session_open_locked(void);
 live_sess_fg_cleanup_t live_sess_teardown_fg_activity_owner(void);
 void live_sess_cancel_rtc_drain_timer_if_idle_locked(void);
 void live_sess_arm_drain_retry_owner(void);
@@ -115,6 +116,9 @@ void live_sess_dispatch_request_impl(const xiaotai_ui_request_t *req, bool exter
 
 /* live_view & H5 stream-14 downlink talkback domain (live_session_view.c). */
 bool live_sess_has_pending_view_io_locked(void);
+void live_sess_cancel_passive_view_timer_locked(void);
+void live_sess_schedule_passive_view_reconcile(void);
+void live_sess_reconcile_passive_view_owner(void);
 void live_sess_complete_view_drain_owner(uint64_t rtc_gen, xiaotai_err_t drain_err);
 void live_sess_begin_view_teardown_owner(void);
 void live_sess_flush_pending_view_io_owner(void);
