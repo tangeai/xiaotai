@@ -7,6 +7,14 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#if defined(XIAOTAI_DISPLAY_SWAP_BYTES) || defined(XIAOTAI_PIXEL_RGB565)
+#error "live_assembly.h must not include hal.h"
+#endif
+
+#if defined(XIAOTAI_PCMA_RATE_HZ) || defined(XIAOTAI_VIDEO_AREA_MAX)
+#error "live_assembly.h must not include media headers"
+#endif
+
 #ifdef __cplusplus
 #define CHECK static_assert
 #define ALIGNOF alignof
@@ -58,10 +66,16 @@ typedef xiaotai_err_t (*xiaotai_expected_pump_get_fn)(xiaotai_live_pump_t *);
 typedef xiaotai_err_t (*xiaotai_expected_net_live_module_fn)(const char *, xiaotai_module_t *);
 typedef xiaotai_err_t (*xiaotai_expected_live_ui_app_fn)(xiaotai_application_t *);
 typedef xiaotai_err_t (*xiaotai_expected_live_console_app_fn)(xiaotai_application_t *);
+typedef bool (*xiaotai_expected_video_acquire_fn)(void *, uint32_t, xiaotai_live_video_frame_t *);
+typedef void (*xiaotai_expected_video_release_fn)(void *, const xiaotai_live_video_frame_t *);
+typedef xiaotai_err_t (*xiaotai_expected_video_ui_install_fn)(const xiaotai_live_video_source_t *);
+typedef xiaotai_err_t (*xiaotai_expected_media_video_source_get_fn)(xiaotai_live_video_source_t *);
 
 /* Conflicting types or missing C linkage must fail in a standalone unit. */
 xiaotai_err_t xiaotai_live_ui_install(const xiaotai_live_display_t *);
 xiaotai_err_t xiaotai_live_business_install(xiaotai_live_snapshot_fn, const xiaotai_live_pump_t *);
+xiaotai_err_t xiaotai_live_video_ui_install(const xiaotai_live_video_source_t *);
+xiaotai_err_t xiaotai_media_live_video_source_get(xiaotai_live_video_source_t *);
 #ifdef __cplusplus
 }
 #endif
@@ -268,6 +282,22 @@ CHECK(xiaotai_live_display_explicit_keyless.width == 0U &&
       xiaotai_live_display_explicit_keyless.declared_keys == XIAOTAI_LIVE_KEY_CAPS_EXPLICIT &&
       (xiaotai_live_display_explicit_keyless.declared_keys & LIVE_KEY_CAP_KEYS_MASK) == 0U,
       "explicit keyless display fields");
+constexpr xiaotai_live_video_frame_t xiaotai_live_video_frame_zero{};
+constexpr xiaotai_live_video_source_t xiaotai_live_video_source_zero{};
+CHECK(xiaotai_live_video_frame_zero.pixels == nullptr &&
+      xiaotai_live_video_frame_zero.size == 0U &&
+      xiaotai_live_video_frame_zero.width == 0U &&
+      xiaotai_live_video_frame_zero.height == 0U &&
+      xiaotai_live_video_frame_zero.stride_bytes == 0U &&
+      xiaotai_live_video_frame_zero.rotation_deg == 0U &&
+      !xiaotai_live_video_frame_zero.swap_bytes &&
+      xiaotai_live_video_frame_zero.sequence == 0U &&
+      xiaotai_live_video_frame_zero.token == nullptr,
+      "zero-init video frame fields");
+CHECK(xiaotai_live_video_source_zero.ctx == nullptr &&
+      xiaotai_live_video_source_zero.acquire == nullptr &&
+      xiaotai_live_video_source_zero.release == nullptr,
+      "zero-init video source fields");
 #endif
 
 /* Exported runtime verifier: inspects actual field values in both C11 and C++17
@@ -287,12 +317,16 @@ bool xiaotai_live_assembly_contract_check_init(void)
     const xiaotai_live_display_t explicit_keyless{
         0U, 0U, 0U, false, nullptr, nullptr, XIAOTAI_LIVE_KEY_CAPS_EXPLICIT,
     };
+    const xiaotai_live_video_frame_t video_frame_zero{};
+    const xiaotai_live_video_source_t video_source_zero{};
 #else
     const xiaotai_live_display_t legacy_zero = {0};
     const xiaotai_live_display_t legacy_designated = {.width = 320U, .height = 240U};
     const xiaotai_live_display_t explicit_keyless = {
         .declared_keys = XIAOTAI_LIVE_KEY_CAPS_EXPLICIT,
     };
+    const xiaotai_live_video_frame_t video_frame_zero = {0};
+    const xiaotai_live_video_source_t video_source_zero = {0};
     if (legacy_designated.width != 320U || legacy_designated.height != 240U ||
         legacy_designated.strip_rows != 0U || legacy_designated.swap_bytes ||
         legacy_designated.present != NULL || legacy_designated.poll != NULL ||
@@ -312,6 +346,17 @@ bool xiaotai_live_assembly_contract_check_init(void)
         explicit_keyless.present != NULL || explicit_keyless.poll != NULL ||
         explicit_keyless.declared_keys != XIAOTAI_LIVE_KEY_CAPS_EXPLICIT ||
         (explicit_keyless.declared_keys & LIVE_KEY_CAP_KEYS_MASK) != 0U) {
+        return false;
+    }
+    if (video_frame_zero.pixels != NULL || video_frame_zero.size != 0U ||
+        video_frame_zero.width != 0U || video_frame_zero.height != 0U ||
+        video_frame_zero.stride_bytes != 0U || video_frame_zero.rotation_deg != 0U ||
+        video_frame_zero.swap_bytes || video_frame_zero.sequence != 0U ||
+        video_frame_zero.token != NULL) {
+        return false;
+    }
+    if (video_source_zero.ctx != NULL || video_source_zero.acquire != NULL ||
+        video_source_zero.release != NULL) {
         return false;
     }
     return true;
@@ -435,6 +480,54 @@ CHECK_EXPR_TYPE(&xiaotai_live_console_app, xiaotai_expected_live_console_app_fn)
 CHECK(sizeof(&xiaotai_net_live_module) > 0, "net live module symbol");
 CHECK(sizeof(&xiaotai_live_ui_app) > 0, "live ui app symbol");
 CHECK(sizeof(&xiaotai_live_console_app) > 0, "live console app symbol");
+
+/* Borrowed live video frame contract: fields, layout, source callbacks and wiring prototypes. */
+CHECK_FIELD_TYPE(xiaotai_live_video_frame_t, pixels, const uint8_t *);
+CHECK_FIELD_TYPE(xiaotai_live_video_frame_t, size, size_t);
+CHECK_FIELD_TYPE(xiaotai_live_video_frame_t, width, uint16_t);
+CHECK_FIELD_TYPE(xiaotai_live_video_frame_t, height, uint16_t);
+CHECK_FIELD_TYPE(xiaotai_live_video_frame_t, stride_bytes, uint32_t);
+CHECK_FIELD_TYPE(xiaotai_live_video_frame_t, rotation_deg, uint16_t);
+CHECK_FIELD_TYPE(xiaotai_live_video_frame_t, swap_bytes, bool);
+CHECK_FIELD_TYPE(xiaotai_live_video_frame_t, sequence, uint32_t);
+CHECK_FIELD_TYPE(xiaotai_live_video_frame_t, token, void *);
+CHECK(offsetof(xiaotai_live_video_frame_t, pixels) == 0 &&
+      offsetof(xiaotai_live_video_frame_t, size) == sizeof(const uint8_t *) &&
+      offsetof(xiaotai_live_video_frame_t, width) == sizeof(const uint8_t *) + sizeof(size_t) &&
+      offsetof(xiaotai_live_video_frame_t, height) ==
+          offsetof(xiaotai_live_video_frame_t, width) + 2U &&
+      offsetof(xiaotai_live_video_frame_t, stride_bytes) ==
+          offsetof(xiaotai_live_video_frame_t, width) + 4U &&
+      offsetof(xiaotai_live_video_frame_t, rotation_deg) ==
+          offsetof(xiaotai_live_video_frame_t, width) + 8U &&
+      offsetof(xiaotai_live_video_frame_t, swap_bytes) ==
+          offsetof(xiaotai_live_video_frame_t, width) + 10U &&
+      offsetof(xiaotai_live_video_frame_t, sequence) ==
+          offsetof(xiaotai_live_video_frame_t, width) + 12U &&
+      offsetof(xiaotai_live_video_frame_t, token) ==
+          offsetof(xiaotai_live_video_frame_t, width) + 16U &&
+      sizeof(xiaotai_live_video_frame_t) ==
+          offsetof(xiaotai_live_video_frame_t, token) + sizeof(void *) &&
+      sizeof(struct xiaotai_live_video_frame) == sizeof(xiaotai_live_video_frame_t),
+      "video frame layout");
+
+CHECK_FIELD_TYPE(xiaotai_live_video_source_t, ctx, void *);
+CHECK_FIELD_TYPE(xiaotai_live_video_source_t, acquire, xiaotai_expected_video_acquire_fn);
+CHECK_FIELD_TYPE(xiaotai_live_video_source_t, release, xiaotai_expected_video_release_fn);
+CHECK(offsetof(xiaotai_live_video_source_t, ctx) == 0 &&
+      offsetof(xiaotai_live_video_source_t, acquire) == sizeof(void *) &&
+      offsetof(xiaotai_live_video_source_t, release) ==
+          sizeof(void *) + sizeof(xiaotai_expected_video_acquire_fn) &&
+      sizeof(xiaotai_live_video_source_t) ==
+          sizeof(void *) + sizeof(xiaotai_expected_video_acquire_fn) +
+          sizeof(xiaotai_expected_video_release_fn) &&
+      sizeof(struct xiaotai_live_video_source) == sizeof(xiaotai_live_video_source_t),
+      "video source layout");
+
+CHECK_EXPR_TYPE(&xiaotai_live_video_ui_install, xiaotai_expected_video_ui_install_fn);
+CHECK_EXPR_TYPE(&xiaotai_media_live_video_source_get, xiaotai_expected_media_video_source_get_fn);
+CHECK(sizeof(&xiaotai_live_video_ui_install) > 0, "live video ui install symbol");
+CHECK(sizeof(&xiaotai_media_live_video_source_get) > 0, "media live video source get symbol");
 
 #ifdef __cplusplus
 extern "C" {

@@ -2,10 +2,11 @@
 #pragma once
 /* Minimal neutral boot-assembly contract for live products.
  *
- * Pure value declarations only: no opaque pointers, no peripheral/SDK/RTC
- * handles and no raw media frame pointers. Follows the static startup assembly
- * pattern of xiaotai/framework.h (modules, applications, available_needs and
- * xiaotai_framework_start) without adding a separate service registry.
+ * Pure value declarations and borrowed read-only video frame leases only:
+ * no peripheral, vendor SDK, HAL, or RTC handles cross this boundary.
+ * Follows the static startup assembly pattern of xiaotai/framework.h
+ * (modules, applications, available_needs and xiaotai_framework_start)
+ * without adding a separate service registry.
  *
  * Task tags follow xiaotai/framework.h ([glue], [owner], [any]). */
 
@@ -232,6 +233,81 @@ xiaotai_err_t xiaotai_live_ui_app(xiaotai_application_t *out);
  * xiaotai_framework_start(). Returns XIAOTAI_ERR_INVALID_ARG on NULL out;
  * errors leave *out untouched. */
 xiaotai_err_t xiaotai_live_console_app(xiaotai_application_t *out);
+
+/* ------------------------------------------------ borrowed live video frame */
+
+/* Pure-value descriptor for one read-only borrowed RGB565 video frame passed
+ * from the media pipeline to L1 UI renderers (app/status_panel and
+ * app/companion_ui / app/ui_core) without exposing HAL, decoder, or media
+ * handles.
+ *
+ * Ownership and geometry invariants:
+ *   - pixels points to a read-only RGB565 buffer valid strictly until the
+ *     matching xiaotai_live_video_source_t.release(ctx, frame) call returns.
+ *     Callers must never modify pixels or retain the pointer past release().
+ *   - size is the valid byte capacity of pixels and is at least
+ *     (size_t)height * (size_t)stride_bytes.
+ *   - width and height are the visible picture dimensions in pixels (> 0 for
+ *     every frame returned by acquire()); stride_bytes is the row step in
+ *     bytes (>= (uint32_t)width * 2U) to allow MCU-aligned decode buffers.
+ *   - rotation_deg specifies the desired clockwise display rotation in degrees
+ *     (0, 90, 180, or 270).
+ *   - swap_bytes selects byte order: false for RGB565LE, true for RGB565BE.
+ *   - sequence is a strictly monotonic nonzero frame sequence number; callers
+ *     pass the previously consumed sequence as last_sequence to deduplicate.
+ *   - token is an opaque provider return token passed back unchanged to
+ *     release(). */
+typedef struct xiaotai_live_video_frame {
+    const uint8_t *pixels;
+    size_t size;
+    uint16_t width;
+    uint16_t height;
+    uint32_t stride_bytes;
+    uint16_t rotation_deg;
+    bool swap_bytes;
+    uint32_t sequence;
+    void *token;
+} xiaotai_live_video_frame_t;
+
+/* Nonblocking borrowed video frame source injected during startup assembly.
+ *
+ * Callback invariants:
+ *   - acquire(ctx, last_sequence, out): nonblocking; never waits or blocks on
+ *     the caller thread. When a decoded frame newer than last_sequence is
+ *     available, fills *out by value and returns true. When no newer frame is
+ *     ready, out is NULL, or no stream is active, returns false and leaves
+ *     *out untouched. Every true return must be paired with exactly one
+ *     release(ctx, out) call.
+ *   - release(ctx, frame): nonblocking return of a previously borrowed frame
+ *     lease (frame->token unchanged). Before closing or destroying backing
+ *     buffers, the provider must wait until all borrowed frames are returned
+ *     so zero use-after-free can occur. */
+typedef struct xiaotai_live_video_source {
+    void *ctx;
+    bool (*acquire)(void *ctx, uint32_t last_sequence, xiaotai_live_video_frame_t *out);
+    void (*release)(void *ctx, const xiaotai_live_video_frame_t *frame);
+} xiaotai_live_video_source_t;
+
+/* [glue] Install or clear the borrowed live video frame source consumed by L1
+ * UI renderers (app/status_panel and app/companion_ui / app/ui_core) before
+ * xiaotai_framework_start(). Copies *source by value without retaining the
+ * caller pointer.
+ *
+ * Optional for products without live video display: when never called, L1 runs
+ * with no video source. Passing NULL, or a cleared source where both acquire
+ * and release are NULL, unbinds any previously installed source and restores
+ * the default no-source state. Returns XIAOTAI_ERR_INVALID_ARG when only one
+ * of acquire/release is non-NULL (leaving the installed source unchanged), and
+ * XIAOTAI_ERR_INVALID_STATE while the framework is active. */
+xiaotai_err_t xiaotai_live_video_ui_install(const xiaotai_live_video_source_t *source);
+
+/* [glue] Export the media pipeline's nonblocking borrowed live video frame
+ * source into *out by value before xiaotai_framework_start(), without exposing
+ * media or decoder handles. Targets without downlink video decoding may return
+ * XIAOTAI_ERR_NOT_SUPPORTED (leaving *out untouched) or provide a source whose
+ * acquire() returns false when no video is active. Returns
+ * XIAOTAI_ERR_INVALID_ARG on NULL out; errors leave *out untouched. */
+xiaotai_err_t xiaotai_media_live_video_source_get(xiaotai_live_video_source_t *out);
 
 #ifdef __cplusplus
 }
