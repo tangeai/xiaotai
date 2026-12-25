@@ -32,7 +32,7 @@ HAL = "hal/src/audio.c"
 DRIVER = "hal/drivers/esp-idf/button_gpio.c"
 PORT = "port/esp-idf/src/system.c"
 BASE = "common/eventlog/src/eventlog.c"
-BOOT = "firmware/esp-idf/esp32p4/waveshare-p4-xiaotai/main/main.c"
+BOOT = "firmware/esp-idf/app/main/main.c"
 GLUE = "firmware/esp-idf/common/xiaotai_esp_app/src/"
 ADAPTER = "net/rtc/tirtc/src/rtc_tirtc.c"
 

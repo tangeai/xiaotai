@@ -19,8 +19,6 @@ COMPANION = "products/companion/product.json"
 # Original board ID -> (schema, manifest, project). An entry only grants
 # access while the project remains on the migration allowlist.
 LEGACY_BOARDS = {
-    "waveshare-esp32-p4-wifi6-touch-lcd-3-5": (2, "boards/waveshare/esp32-p4-wifi6-touch-lcd-3-5/board.json",
-                            "firmware/esp-idf/esp32p4/waveshare-p4-xiaotai"),
     "espressif-esp-mosaico-v3": (2, "boards/espressif/esp-mosaico-v3/board.json",
                                 "firmware/esp-idf/esp32s31/mosaico-s31-xiaotai"),
     "xmini-c3-v3": (2, "boards/xmini/c3-v3/board.json",

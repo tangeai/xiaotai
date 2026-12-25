@@ -124,7 +124,7 @@ MAIN_COMPONENT_RE = re.compile(r"\bxiaotai_[a-z0-9_]+\b")
 ESP_IDF_PROFILES = {
     "esp32c3": "esp32c3/xmini-c3-xiaotai",
     "esp32c6": "common/chips/esp32c6",
-    "esp32p4": "esp32p4/waveshare-p4-xiaotai",
+    "esp32p4": "common/chips/esp32p4",
     "esp32s3": "common/chips/esp32s3",
     "esp32s31": "esp32s31/mosaico-s31-xiaotai",
 }

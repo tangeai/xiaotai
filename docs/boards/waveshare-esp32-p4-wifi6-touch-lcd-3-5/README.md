@@ -10,9 +10,9 @@
 
 ```sh
 python3 -m esptool --chip esp32p4 -p <串口> --after no-reset read-flash 0x8000 0xc00 board_pt.bin
-python3 tools/firmware/app_only_flash.py <构建目录> --project firmware/esp-idf/esp32p4/waveshare-p4-xiaotai \
+python3 tools/firmware/app_only_flash.py <构建输出目录>/build --project <构建输出目录>/project \
     --port <串口> --protect-below 0x10000 --after hard-reset --board-partition-table board_pt.bin
-# 打印：python -m esptool --chip esp32p4 -p <串口> --before default-reset --after hard-reset write-flash 0x10000 <构建目录>/waveshare_p4_xiaotai.bin
+# 打印：python -m esptool --chip esp32p4 -p <串口> --before default-reset --after hard-reset write-flash 0x10000 <构建输出目录>/build/xiaotai_app.bin
 ```
 
 不要整片擦除，也不要用 `idf.py flash` 或 `write-flash @flash_args`：前者清掉 `nvs`，后两者还会写入这次编出的引导程序和分区表。
@@ -93,13 +93,27 @@ Wi-Fi 走板上 ESP32-C6 协处理器：ESP-Hosted 3.0.7 经 SDIO（4 线，40 M
 
 ## 开发
 
-产品选择在 [`products/companion/product.json`](../../../products/companion/product.json)；工程在 [`firmware/esp-idf/esp32p4/waveshare-p4-xiaotai/`](../../../firmware/esp-idf/esp32p4/waveshare-p4-xiaotai/README.md)。
+产品选择在 [`products/companion/product.json`](../../../products/companion/product.json)；工程是各板共用的 [`firmware/esp-idf/app`](../../../firmware/esp-idf/app/CMakeLists.txt)，P4 的依赖版本、分区表和 `sdkconfig` 默认值在 [`firmware/esp-idf/common/chips/esp32p4`](../../../firmware/esp-idf/common/chips/README.md)。
+
+启动入口是各板共用的 `xiaotai_esp_app_start()`，这块板没有自己的板级钩子。日志和串口命令都走 UART0（板上 USB 转串口，115200）。日志出现 `interactive console started (active=1)` 之后，发 `AT+HELP` 能列出这版固件的命令。
+
+改了 `board.json` 不用手工重新生成：每次构建都从清单生成板表和引脚，放在构建输出目录的 `project/generated/`。
 
 ## 编译
 
 ```sh
-idf.py -C firmware/esp-idf/esp32p4/waveshare-p4-xiaotai -B <构建目录> set-target esp32p4
-idf.py -C firmware/esp-idf/esp32p4/waveshare-p4-xiaotai -B <构建目录> build
+. tools/activate_esp_idf.sh
+python3 tools/build.py --board waveshare-esp32-p4-wifi6-touch-lcd-3-5 --out <构建输出目录>
+```
+
+`<构建输出目录>` 须为空或不存在。工程生成在它的 `project/`，编译产物在 `build/`，应用文件是 `build/xiaotai_app.bin`。
+
+默认不含 TiRTC。要带 TiRTC，先取官方库，再把目录交给构建（会叠加 `sdkconfig.tirtc`，换成官方库要求的 newlib 和 1000 Hz 节拍）：
+
+```sh
+python3 tools/tirtc_sources.py fetch esp32p4-idf6.1
+XIAOTAI_TIRTC_DIR="$PWD/tirtc-sdk/esp32p4-idf6.1" \
+    python3 tools/build.py --board waveshare-esp32-p4-wifi6-touch-lcd-3-5 --out <构建输出目录>
 ```
 
 ## 测试
@@ -112,8 +126,23 @@ python3 tools/run_win_sample.py
 
 ## 排查
 
+- 开机出现 `hal live prepare failed: <错误码>`：板表没起来，网络、界面和串口命令都不会启动。
+- 全新板一直没有网：可能是 ESP32-C6 还是出厂固件，见下面“协处理器固件”。
+- 新固件起不来：这块板只有一个应用槽，不会自动退回上一版，要接电脑重烧应用。
 - 开机停在 `Store access fault` 或 `Load access fault`、地址看着正常：检查 `cache_arbiter.c` 是否编进去了（`l1_dcache_round_robin` 在不在符号表里）。
 - 编译报引导程序太大：`sdkconfig.defaults` 里的引导程序日志级别要保持 warning。
+
+### 协处理器固件
+
+ESP32-C6 还是出厂固件时，3.0 读不到它的版本，就不联网，也没有升级它的入口。日志里会有下面三行之一：
+
+- `failed to read coprocessor fw version`
+- `failed to read coprocessor app desc`
+- `empty coprocessor app desc`
+
+处理办法：先装一次上一代小钛固件（0.5.x）并开机，它会把 C6 升到 ESP-Hosted 3.0.7，再装 3.0。这一步由源码核对得出，待实板验证。
+
+不要用 `firmware/esp-idf/common/c6-factory-updater` 给这块板升级 C6。它要求有 `ota_0` 分区，这块板只有 `factory`。`nvs` 没有空闲页时，它还会整片擦掉 `nvs`，Wi-Fi 和绑定都会丢。
 
 ## 验证状态与已知限制
 

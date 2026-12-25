@@ -18,7 +18,7 @@ import irisfw_package as iris  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 MOSAICO = ROOT / "firmware/esp-idf/esp32s31/mosaico-s31-xiaotai"
-P4 = ROOT / "firmware/esp-idf/esp32p4/waveshare-p4-xiaotai"
+P4 = ROOT / "firmware/esp-idf/common/chips/esp32p4"
 
 
 def image(version=b"3.0.0-dev", size=0x3000, chip=32):
