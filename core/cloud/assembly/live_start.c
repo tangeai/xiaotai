@@ -68,6 +68,8 @@
 #define LIVE_START_WORKER_STACK_BYTES_EXTERNAL 16384U
 #define LIVE_START_WORKER_PRIORITY 4U
 #define LIVE_START_CONTACTS_CAP 64U
+/* Speaker level of a device that was just switched on. */
+#define LIVE_START_VOLUME_PERCENT 60U
 #define LIVE_START_URL_MAX 256U
 #define LIVE_START_PENDING_SIG_CAP 8U
 #define LIVE_START_FACTORY_RESET_NET_TIMEOUT_MS 5000U
@@ -1603,6 +1605,13 @@ static xiaotai_err_t live_module_init(void)
         .ctx = NULL,
     };
     xiaotai_live_set_media(&media_ops);
+    /* The media part starts at zero and leaves the initial level and mute to
+     * the assembly (xiaotai/media_control.h). Set once, before anything can
+     * post a request, so a level the user picks later is never undone. */
+    const xiaotai_media_status_t output_status = media_ops.set_output(LIVE_START_VOLUME_PERCENT, false);
+    if (output_status != XIAOTAI_MEDIA_OK) {
+        XIAOTAI_LOGW(TAG, "initial speaker level not set: %d", (int)output_status);
+    }
     if (s_has_available_needs) {
         live_set_view_playback_capable((s_available_needs & XIAOTAI_NEED_AUDIO_OUT) != 0U);
     }

@@ -29,6 +29,7 @@
 #include "xiaotai/identity.h"
 #include "xiaotai/live_assembly.h"
 #include "xiaotai/live_business.h"
+#include "xiaotai/media_control.h"
 #include "xiaotai/needs.h"
 #include "xiaotai/port/clock.h"
 #include "xiaotai/port/os.h"
@@ -1982,6 +1983,56 @@ static void wait_owner_settled(void)
     assert(xiaotai_signal_take(&g_sync_sig, 3000U));
 }
 
+static bool snap_any(const xiaotai_ui_snapshot_t *s)
+{
+    (void)s;
+    return true;
+}
+
+/* The speaker level the screen shows and the level the media part plays at. */
+static void check_output(unsigned percent, bool muted)
+{
+    wait_owner_settled();
+    xiaotai_ui_snapshot_t snap;
+    assert(wait_snap(snap_any, &snap, 1000U)); /* a read may answer BUSY */
+    unsigned level = 101U;
+    bool mute = !muted;
+    assert(xiaotai_media_get_output(&level, &mute) == XIAOTAI_MEDIA_OK);
+    assert(level == percent && mute == muted);
+    assert(snap.volume_percent == percent && snap.muted == (muted ? 1U : 0U));
+}
+
+static void set_output(unsigned percent, bool muted)
+{
+    const xiaotai_ui_request_t request = {
+        .version = XIAOTAI_UI_CONTRACT_VERSION,
+        .size = sizeof(request),
+        .action = XIAOTAI_UI_SET_OUTPUT,
+        .value = percent,
+        .muted = muted ? 1U : 0U,
+    };
+    assert(xiaotai_ui_post(&request) == XIAOTAI_OK);
+}
+
+/* A device that was just switched on is audible, and what the user chooses
+ * afterwards stays, zero and mute included. */
+static void test_boot_volume_default_and_user_choice(void)
+{
+    reset_harness();
+    /* The level the media part has at power-on; earlier cases share this process. */
+    assert(xiaotai_media_set_output(0U, false) == XIAOTAI_MEDIA_OK);
+    g_delegate_fw_start = true;
+    xiaotai_app_start("http://ep.example.test/services", fake_boot);
+    assert(xiaotai_live_start_last_error() == XIAOTAI_OK);
+    check_output(60U, false);
+
+    set_output(0U, false);
+    check_output(0U, false);
+    set_output(35U, true);
+    check_output(35U, true);
+    reset_harness();
+}
+
 typedef struct {
     bool found;
     unsigned long holds;
@@ -2657,6 +2708,7 @@ int main(int argc, char **argv)
         if (strcmp(argv[1], "b2_2_memo4") == 0) { test_b2_2_memo4_rtc_command_wipe(); return 0; }
         if (strcmp(argv[1], "b2_2_memo6") == 0) { test_b2_2_memo6_factory_reset_online_stop_and_queue_exhaust(); return 0; }
         if (strcmp(argv[1], "b2_2_c2_p1_3") == 0) { test_b2_2_c2_p1_3_fallback_restart_returns_exits_worker(); return 0; }
+        if (strcmp(argv[1], "boot_volume") == 0) { test_boot_volume_default_and_user_choice(); return 0; }
         if (strcmp(argv[1], "issue_160_410") == 0) { test_issue_160_login_410_unbound_and_non_unbound_faults(); return 0; }
     }
     test_profile_directions();
@@ -2665,6 +2717,7 @@ int main(int argc, char **argv)
     test_exact_order_and_boot_once();
     test_step_failure_aborts_without_advancing();
     test_real_framework_mount_and_cleanup_on_failure();
+    test_boot_volume_default_and_user_choice();
     atomic_store(&g_has_external_ram, false);
     test_production_online_binding_and_presence_chain();
     atomic_store(&g_has_external_ram, true);
