@@ -8,6 +8,7 @@ import re
 
 GPIO = {
     "esp32c3": set(range(22)) - set(range(12, 18)),
+    "esp32c6": set(range(24)),
     "esp32s3": set(range(49)) - set(range(22, 26)),
     "esp32s31": set(range(62)) - {29, 41},
     "esp32p4": set(range(55)),
@@ -54,13 +55,14 @@ FIELDS = {
             "backlight_timer backlight_channel touch_address touch_reset_pin touch_mirror_x touch_mirror_y touch_swap_xy"),
     "st7701": ("pixel_clock_hz format buffers hbp hsync hfp vbp vsync vfp rotation reset_pin backlight_pin",
                "backlight_hz backlight_active_low"),
-    "co5300": ("cs_pin reset_pin transfer_pixels", "touch_address touch_hz touch_mirror_x touch_mirror_y touch_swap_xy"),
+    "co5300": ("cs_pin reset_pin transfer_pixels",
+               "touch_address touch_hz touch_mirror_x touch_mirror_y touch_swap_xy gap_x switch_only init_commands"),
     "csi": ("sccb_hz sensor_address sensor_id_reg sensor_id fps", "rotation buffers setup"),
     "dvp": ("xclk_pin xclk_hz xclk_timer xclk_channel data_pins vsync_pin href_pin pclk_pin",
             "sensor_id alternate_sensor_id rotation buffers power_settle_ms"),
 }
 FLAGS = set("pullup active_low mirror_x mirror_y bgr invert swap_xy touch_mirror_x touch_mirror_y "
-            "touch_swap_xy amp_active_low backlight_active_low tx_buffers_on_demand polling".split())
+            "touch_swap_xy amp_active_low backlight_active_low tx_buffers_on_demand polling switch_only".split())
 LIMITS = {
     "port": (0, 1), "i2s_port": (0, 1), "spi_host": (1, 2), "spi_mode": (0, 3),
     "mic_gain_db": (0, 30), "rotation": (0, 3), "fps": (1, 255), "buffers": (1, 255),
@@ -147,6 +149,10 @@ def _validate_gpio_ownership(board):
             previous = owners.setdefault(pin, path)
             if aliases.get(previous, previous) != aliases.get(path, path):
                 raise WiringError(path, f"{path}: GPIO {pin} already in use by {previous}")
+    # C6 SiP-flash packages expose GPIO14 but not GPIO10/11; external-flash
+    # packages expose GPIO10/11 but not GPIO14.
+    if board.get("target") == "esp32c6" and 14 in owners and (10 in owners or 11 in owners):
+        raise WiringError(owners[14], "GPIO14 cannot share an ESP32-C6 package with GPIO10 or GPIO11")
 
 
 def _validate_bk7258(board):
@@ -289,6 +295,25 @@ def validate_drivers(board):
     require(board["platform"] == "esp-idf" and target in GPIO, "unsupported platform or target")
     require(isinstance(wiring, dict) and {"buses", "devices"} <= wiring.keys() <= {"buses", "devices", "hooks", "p4"},
             "expected buses, devices and optional hooks/p4")
+    straps, allowed = (), {}
+    if target == "esp32c6":
+        # Direct generation need not have jsonschema installed. Enforce the
+        # same exact (board id, pointer, GPIO) match as the strict validator.
+        catalog = Path(__file__).resolve().parents[2] / "boards/schema/chips.json"
+        chip = json.loads(catalog.read_text(encoding="utf-8"))["chips"][target]
+        straps = chip["strapping"]
+        allowed = chip.get("documented_straps", {}).get(board.get("id"), {})
+        resources = board.get("resources", {})
+        require(isinstance(resources, dict), "missing resources", "/resources")
+        psram = resources.get("psram_bytes")
+        require(type(psram) is int and psram == 0, "no PSRAM on this target", "/resources/psram_bytes")
+        require(resources.get("octal_memory", False) is False, "no octal bus", "/resources/octal_memory")
+        ram = resources.get("ram_bytes")
+        require(type(ram) is int and 0 < ram <= 524288, "invalid internal RAM", "/resources/ram_bytes")
+        require(board.get("tier") == "T1", "no external memory: T1 only", "/tier")
+        # AEC is a usable pipeline, not just an ES8311 reference channel.
+        # This profile has no esp-sr provider; other profiles keep their own.
+        require("aec" not in caps, "no AEC provider in this profile", "/capabilities")
     buses, devices = wiring["buses"], wiring["devices"]
     require(isinstance(devices, dict) and {"audio", "network"} <= devices.keys() <= ALL_DEVICE_ROLES,
             "expected audio, network and optional display/touch/adc/buttons/camera")
@@ -299,6 +324,7 @@ def validate_drivers(board):
         if value == -1 and field in ("amp_pin", "reset_pin", "touch_reset_pin", "backlight_pin", "int_pin"):
             return
         require(value in GPIO[target], f"invalid GPIO {value}: {field}")
+        require(value not in straps or allowed.get(path) == value, "undocumented strapping pin")
 
     def fields(kind, values, prefix):
         nonlocal path
@@ -319,6 +345,14 @@ def validate_drivers(board):
                 for index, item in enumerate(value):
                     path = f"{prefix}/{key}/{index}"
                     pin(item, key)
+            elif key == "init_commands":
+                require(isinstance(value, list) and 1 <= len(value) <= 256, "expected a panel sequence")
+                for index, row in enumerate(value):
+                    path = f"{prefix}/{key}/{index}"
+                    require(isinstance(row, list) and len(row) == 3 and type(row[0]) is int and 0 <= row[0] <= 255
+                            and isinstance(row[1], list) and len(row[1]) <= 255
+                            and all(type(b) is int and 0 <= b <= 255 for b in row[1])
+                            and type(row[2]) is int and 0 <= row[2] <= 65535, "invalid panel command")
             elif key == "setup":
                 require(isinstance(value, list) and value and all(
                     isinstance(row, list) and len(row) == 3 and
@@ -362,7 +396,7 @@ def validate_drivers(board):
             else:
                 lo, hi = LIMITS.get(key, (1, 80000000) if key.endswith("hz") else (0, 65535))
                 require(type(value) is int and lo <= value <= hi, f"invalid {kind}.{key}")
-                if target == "esp32c3" and key in ("port", "i2s_port", "spi_host"):
+                if target in ("esp32c3", "esp32c6") and key in ("port", "i2s_port", "spi_host"):
                     require(value == int(key == "spi_host"), "invalid controller index")
 
     for role, spec in devices.items():
@@ -422,8 +456,9 @@ def validate_drivers(board):
         dsi = buses["dsi"]
         require(("ldo_channel" in dsi) == ("ldo_mv" in dsi),
                 "dsi ldo_channel and ldo_mv must be paired", "/wiring/buses/dsi")
-    require(panel not in ("co5300", "st7796", "st7701")
-            or target == {"co5300": "esp32s31", "st7796": "esp32p4", "st7701": "esp32p4"}[panel],
+    supported = {"co5300": ("esp32s31", "esp32c6"), "st7796": ("esp32p4",), "st7701": ("esp32p4",)}
+    require((panel not in supported or target in supported[panel]) and
+            (target != "esp32c6" or panel in (None, "co5300")),
             "panel not supported by chip profile", "/wiring/devices/display/driver")
     hosted = target == "esp32p4"
     required = {"audio", "wifi-hosted" if hosted else "wifi"}
@@ -526,6 +561,19 @@ def validate_drivers(board):
         require(disp_h >= 2, "gt911 touch requires display height >= 2", "/peripherals/display/height")
     require(not panel or parts["display"].get("kind") == ("text-oled" if panel == "ssd1306" else "color-lcd"),
             "display kind mismatch", "/peripherals/display/kind")
+    if panel == "co5300":
+        width, height = parts["display"]["width"], parts["display"]["height"]
+        gap = display.get("gap_x", 0)
+        for axis in ("width", "height"):
+            require(parts["display"][axis] % 2 == 0, "expected even panel extent", "/peripherals/display/" + axis)
+        # Do not activate new controls before the driver can honor them.
+        require(gap == 0, "column offset not implemented", "/wiring/devices/display/gap_x")
+        require(not display.get("switch_only"), "power-only control not implemented",
+                "/wiring/devices/display/switch_only")
+        require(2 <= display["transfer_pixels"] // width <= 65535,
+                "invalid row budget", "/wiring/devices/display/transfer_pixels")
+        require(not display.get("touch_swap_xy") or width == height,
+                "cannot transpose rectangular touch", "/wiring/devices/display/touch_swap_xy")
     if display.get("backlight_pin", -1) >= 0:
         require("backlight_hz" in display, "backlight needs PWM frequency", "/wiring/devices/display/backlight_hz")
     elif panel == "st7701":

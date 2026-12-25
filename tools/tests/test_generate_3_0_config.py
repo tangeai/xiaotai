@@ -611,6 +611,128 @@ class WiringTests(unittest.TestCase):
         self.assertEqual(len(errors), 1)
         self.assertIn("xiaotai_board_gen.c", errors[0])
 
+    def c6_board(self):
+        board = self.board
+        board.update(target="esp32c6", tier="T1")
+        board["resources"].update(psram_bytes=0, ram_bytes=524288)
+        board["peripherals"]["display"].update(kind="color-lcd", part="CO5300", width=368, height=448,
+                                               color_bits=16)
+        wiring = board["wiring"]
+        wiring["buses"]["i2c"].update(sda_pin=11, scl_pin=7)
+        wiring["buses"]["i2s"].update(mclk_pin=19, bclk_pin=20, ws_pin=22, din_pin=21, dout_pin=23)
+        wiring["buses"]["qspi"] = dict(spi_host=1, sclk_pin=0, data_pins=[1, 2, 3, 16], hz=40000000)
+        wiring["devices"]["display"] = dict(driver="co5300", cs_pin=6, reset_pin=-1, transfer_pixels=5888)
+        board["capabilities"].append("buttons")
+        board["peripherals"]["buttons"] = dict(presence="required", count=1)
+        wiring["devices"]["buttons"] = dict(driver="button_gpio", pin=17, active_low=True, pullup=True)
+        return board
+
+    def test_registered_c6_cannot_borrow_a_legacy_project_to_skip_budget(self):
+        board = self.c6_board()
+        board["wiring"]["devices"]["display"]["transfer_pixels"] = 368 * 448
+        # A real registered location supplies the README and existing IDF project.
+        path = REPO / "boards/xmini/c3-v3-v3/board.json"
+        product = gen.read_json(P4_PRODUCT)
+        with mock.patch.object(gen, "read_json", side_effect=[board, product]):
+            with self.assertRaisesRegex(gen.ConfigError, "OVER_BUDGET.*524288"):
+                gen.render(REPO, path, P4_PRODUCT)
+        board["project_dir"] = "firmware/esp-idf/esp32c3/xmini-c3-xiaotai"
+        for entry in (gen.validate, gen.render):
+            with self.subTest(entry=entry.__name__), mock.patch.object(gen, "read_json", side_effect=[board, product]):
+                with self.assertRaisesRegex(gen.ConfigError, "project_dir.*firmware/esp-idf/app"):
+                    entry(REPO, path, P4_PRODUCT)
+        if find_spec("jsonschema"):
+            root = self.path.parent
+            shutil.copytree(REPO / "boards/schema", root / "boards/schema")
+            manifest = root / path.relative_to(REPO)
+            manifest.parent.mkdir(parents=True)
+            manifest.write_text(json.dumps(board))
+            self.assertEqual([e["path"] for e in dispatcher.contract_errors(root, manifest)], ["/project_dir"])
+
+    def test_c6_package_excludes_gpio14_with_either_gpio10_or_gpio11(self):
+        board = self.c6_board()
+        wiring = board["wiring"]
+        gen.validate(REPO, self.manifest(board), P4_PRODUCT)
+        wiring["devices"]["buttons"]["pin"] = 14
+        for amp, sda in ((10, 18), (17, 11), (10, 11), (17, 18)):
+            with self.subTest(amp=amp, sda=sda):
+                wiring["devices"]["audio"]["amp_pin"] = amp
+                wiring["buses"]["i2c"]["sda_pin"] = sda
+                path = self.manifest(board)
+                if amp == 17 and sda == 18:
+                    gen.validate(REPO, path, P4_PRODUCT)
+                    continue
+                with self.assertRaisesRegex(gen.ConfigError, "GPIO14"):
+                    gen.validate(REPO, path, P4_PRODUCT)
+                if find_spec("jsonschema"):
+                    errors = dispatcher.contract_errors(REPO, path)
+                    self.assertEqual([e["code"] for e in errors], ["HARDWARE"])
+
+    def test_co5300_command_table_and_payload_consume_flash(self):
+        board = self.c6_board()
+        panel = board["wiring"]["devices"]["display"]
+
+        def total():
+            files = gen.render(REPO, self.manifest(board), P4_PRODUCT)
+            return json.loads(files["budget.json"])["total"]
+
+        base = total()
+        panel["init_commands"] = [[17, [], 120]]
+        self.assertEqual(total()["flash_bytes"], base["flash_bytes"] + 12)
+        panel["init_commands"] = [[42, list(range(255)), 0]] * 256
+        full = total()
+        self.assertEqual(full, dict(base, flash_bytes=base["flash_bytes"] + 256 * 12 + 65280))
+        resources = board["resources"]
+        resources["reserved_bytes"] = {"flash_bytes": resources["flash_bytes"] - base["flash_bytes"] - 4096}
+        with self.assertRaises(gen.BudgetError) as failure:
+            total()
+        self.assertEqual([(e["code"], e["path"]) for e in failure.exception.errors],
+                         [("OVER_BUDGET", "/resources/flash_bytes")])
+        del panel["init_commands"]
+        self.assertLessEqual(total()["flash_bytes"], resources["flash_bytes"])
+
+    def test_internal_only_target_cannot_buy_lua_with_fictitious_ram(self):
+        board = self.c6_board()
+        wiring = board["wiring"]
+        product = self.path.with_name("product.json")
+        product.write_text(json.dumps(dict(gen.read_json(P4_PRODUCT), plugins=["lua"])), encoding="utf-8")
+        _, resolved = gen.validate(REPO, self.manifest(board), product)
+        self.assertEqual(resolved["plugins"], [])
+        files = gen.render(REPO, self.path, product)
+        budget = json.loads(files["budget.json"])
+        self.assertEqual(budget["capacity"]["psram_bytes"], 0)
+        self.assertEqual(budget["capacity"]["ram_bytes"], 524288)
+        self.assertLess(budget["total"]["ram_bytes"], 524288)
+        self.assertNotIn("lua", budget["components"])
+        source = self.path.with_name("generated.c")
+        source.write_bytes(files["xiaotai_board_gen.c"])
+        board_smoke.compile_board(REPO, source, self.path.parent)
+        # A whole-frame buffer exceeds internal memory; deleting capacity
+        # must not turn this into a legacy board with an unchecked budget.
+        wiring["devices"]["display"]["transfer_pixels"] = 368 * 448
+        with self.assertRaisesRegex(gen.ConfigError, "OVER_BUDGET"):
+            gen.render(REPO, self.manifest(board), product)
+        del board["resources"]["ram_bytes"]
+        with self.assertRaisesRegex(gen.ConfigError, "RAM"):
+            gen.render(REPO, self.manifest(board), product)
+        for invalid in (None, 0, False, True, 1.5, 524289):
+            board["resources"]["ram_bytes"] = invalid
+            with self.subTest(invalid=invalid), self.assertRaises(gen.ConfigError):
+                gen.validate(REPO, self.manifest(board), product)
+        board["resources"]["ram_bytes"] = 524288
+        wiring["devices"]["display"]["transfer_pixels"] = 5888
+        self.manifest(board)
+        with self.assertRaisesRegex(gen.ConfigError, "no IDF profile"):
+            stage(self.path, product, self.path.parent / "no-profile", None)
+        wiring["buses"]["qspi"]["data_pins"][3] = 4
+        with self.assertRaisesRegex(gen.ConfigError, "strapping"):
+            gen.validate(REPO, self.manifest(board), product)
+        wiring["buses"]["qspi"]["data_pins"][3] = 16
+        board.update(tier="T2")
+        board["resources"].update(psram_bytes=8388608, octal_memory=True)
+        with self.assertRaisesRegex(gen.ConfigError, "no PSRAM"):
+            gen.render(REPO, self.manifest(board), product)
+
     def test_color_drivers_compile_with_real_factory_signatures(self):
         for family, path in (("p4", P4_BOARD), ("s3", REPO / "boards/lckfb/szpi-esp32s3-v3/board.json"),
                              ("s31", REPO / "boards/espressif/esp-mosaico-v3/board.json")):
@@ -639,6 +761,27 @@ class WiringTests(unittest.TestCase):
                                              data_pins=[19, 20, 21, 35, 36, 37, 38, 39])
                 _, project = stage(self.manifest(board), P4_PRODUCT, self.path.parent / family, None)
                 board_smoke.compile_board(REPO, project / "generated/xiaotai_board_gen.c", project)
+                if family == "s31":
+                    panel = devices["display"]
+                    panel["init_commands"] = [[58, [85], 0], [17, [], 120]]
+                    _, custom = stage(self.manifest(board), P4_PRODUCT, self.path.parent / "commands", None)
+                    source = custom / "generated/xiaotai_board_gen.c"
+                    board_smoke.compile_board(REPO, source, custom)
+                    code = source.read_text(encoding="ascii")
+                    self.assertIn(".init = s_init,", code)
+                    self.assertIn(".init_count = 2,", code)
+                    self.assertIn("{0x3a, (const uint8_t[]){85}, 1, 0}", code)
+                    self.assertIn("{0x11, NULL, 0, 120}", code)
+                    self.assertNotIn("touch_cst820", code)
+                    for key, value in (("gap_x", 16), ("switch_only", True), ("init_commands", [[17, [256], 0]])):
+                        invalid = copy.deepcopy(board)
+                        invalid["wiring"]["devices"]["display"][key] = value
+                        with self.assertRaises(gen.ConfigError):
+                            gen.validate(REPO, self.manifest(invalid), P4_PRODUCT)
+                    board["peripherals"]["touch"]["part"] = "CST820"
+                    panel["touch_address"] = 0x15
+                    with self.assertRaises(gen.ConfigError):
+                        gen.validate(REPO, self.manifest(board), P4_PRODUCT)
                 if family == "p4":
                     defaults = (project / "generated/xiaotai_hosted.defaults").read_text(encoding="utf-8")
                     self.assertIn("CONFIG_ESP_HOSTED_HOST_SDIO_PIN_CLK=15\n", defaults)

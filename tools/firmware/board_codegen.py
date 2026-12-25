@@ -246,6 +246,13 @@ def render(board, quote):
     setup = devices.get("camera", {}).get("setup")
     if setup:
         lines.append("static const xiaotai_camera_csi_reg_t s_setup[] = " + literal(setup) + ";")
+    commands = devices.get("display", {}).get("init_commands")
+    if commands:
+        lines.append("static const xiaotai_display_co5300_command_t s_init[] = {")
+        for cmd, data, delay in commands:
+            payload = "(const uint8_t[])" + literal(data) if data else "NULL"
+            lines.append(f"    {{0x{cmd:02x}, {payload}, {len(data)}, {delay}}},")
+        lines.append("};")
 
     def config(name, var, fields):
         lines.append(f"    const xiaotai_{name}_config_t {var} = {{")
@@ -291,6 +298,8 @@ def render(board, quote):
                 spec.update(bus="s_i2c", width=w, height=h)
             elif panel == "co5300":
                 spec.update(buses["qspi"], width=w, height=h)
+                if spec.pop("init_commands", None):
+                    spec.update(init="s_init", init_count=len(commands))
             elif panel == "st7701":
                 rot = spec["rotation"]
                 native_w, native_h = (h, w) if rot in (90, 270) else (w, h)

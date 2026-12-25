@@ -102,6 +102,11 @@ def budget(board, product, tirtc=False):
     if "display" in devices:
         panel = devices["display"]
         costs["display"]["ram_bytes"] += panel.get("transfer_pixels", 0) * 2
+        if panel.get("driver") == "co5300":
+            # The generated const table uses 12-byte descriptors on 32-bit
+            # targets (including pointer and padding), plus parameter arrays.
+            costs["display"]["flash_bytes"] += sum(
+                12 + len(data) for _, data, _ in panel.get("init_commands", ()))
         if panel.get("driver") == "st7701":
             disp = board["peripherals"]["display"]
             costs["display"]["psram_bytes"] += disp["width"] * disp["height"] * 2 * panel["buffers"]

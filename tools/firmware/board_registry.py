@@ -38,7 +38,7 @@ RAM_LIMITS = {"esp32c6": 512 * 1024}
 
 ID_PATTERN = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 PLATFORM_TARGETS = {
-    "esp-idf": {"esp32c3", "esp32s3", "esp32p4", "esp32s31"},
+    "esp-idf": {"esp32c3", "esp32c6", "esp32s3", "esp32p4", "esp32s31"},
     "beken": {"bk7258", "bk7259"},
 }
 MIGRATION_STAGES = {"legacy-project", "platform-project", "board-adapter"}
@@ -479,6 +479,8 @@ def validate_manifest(
         raise ManifestError(f"target {target} does not belong to platform {platform}")
     if managed != (data["project_dir"] == BEKEN_APP):
         raise ManifestError(f"{BEKEN_APP} requires a schema 2 Beken board and vice versa")
+    if target == "esp32c6" and (version != 2 or "wiring" not in data):
+        raise ManifestError("esp32c6 requires schema 2 wiring", "/wiring")
     if version == 2 and (managed or "wiring" in data):
         try:
             board_wiring.validate_drivers(data)
