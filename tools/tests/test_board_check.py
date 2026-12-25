@@ -149,6 +149,16 @@ class Permission(unittest.TestCase):
             self.assertIn("没有「" if acts else "不在清单", str(caught.exception))
         self.assertEqual(board.sent, [])
 
+    def test_companion_identity_is_read_from_the_cache_and_nothing_else_reaches_it(self):
+        clock = F.VirtualClock()
+        board = F.FakeBoard(clock, booted=True)
+        link = B.Link(board, clock, grants=ALL)
+        self.assertEqual(link.ask("AT+COMPANION").row("COMPANION")["version"], "3.0.7")
+        for word in ("LIVE", "RETRY", "SEND INFO", "ROLLBACK", "UPDATE a b", "live", ""):
+            with self.subTest(word), self.assertRaises(B.Refused):
+                link.ask("AT+COMPANION " + word)
+        self.assertEqual(board.sent, ["AT+COMPANION"])
+
     def test_case_limit_and_total_budget_hold(self):
         clock = F.VirtualClock()
         link = B.Link(F.FakeBoard(clock, booted=True), clock)

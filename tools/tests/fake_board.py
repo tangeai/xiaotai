@@ -198,6 +198,8 @@ class FakeBoard:
             return ["+NET: state=%s kind=wifi connected=%d provisioning=0 held=0 gen=1 ssid_hex=6c6162 ip=%s "
                     "gateway=10.0.0.1 rssi=-50 channel=6 mac=02:00:00:00:00:01 error=0"
                     % ("up" if up else "waiting", up, "10.0.0.2" if up else "-")], "OK"
+        if command == "AT+COMPANION":
+            return ["+COMPANION: project=eh_cp_wifi_sta version=3.0.7 platform=esp32c6 protocol=- elf_sha256=" + "c6" * 32], "OK"
         if command.startswith("AT+STATUS"):
             return ["+STATE: started=1 app=live_ui activity=none id=0 uptime_ms=%d" % self.uptime()], "OK"
         if command == "AT+BIND":

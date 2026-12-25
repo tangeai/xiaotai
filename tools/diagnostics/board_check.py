@@ -38,7 +38,7 @@ FIELD = re.compile(r"(\w+)=(\S*)")
 READ_ONLY = (
     r"AT", r"AT\+HELP", r"AT\+VERSION", r"AT\+STATE", r"AT\+STATUS(?: [a-z0-9_.-]+)?", r"AT\+MEM(?: RTC)?",
     r"AT\+HAL", r"AT\+CONSOLE", r"AT\+LOG(?: \d+| TOPICS| STATS)?", r"AT\+LOGLEVEL", r"AT\+NET", r"AT\+BIND",
-    r"AT\+CALL", r"AT\+ROOM", r"AT\+AI", r"AT\+VIEW", r"AT\+SET(?: [a-z0-9_.]+)?")
+    r"AT\+COMPANION", r"AT\+CALL", r"AT\+ROOM", r"AT\+AI", r"AT\+VIEW", r"AT\+SET(?: [a-z0-9_.]+)?")
 GRANTS = {
     r"AT\+RESTART": "restart",
     r"AT\+AI (?:START|SUBMIT|STOP)": "mic",
