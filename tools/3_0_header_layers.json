@@ -126,6 +126,7 @@
   "xiaotai/ui.h": "app",
   "xiaotai/ui_config.h": "app",
   "xiaotai/ui_owner_frame.h": "app",
+  "xiaotai/ui_surface.h": "common",
   "xiaotai/ui_theme.h": "app",
   "xiaotai/video.h": "net",
   "xiaotai/video_backend.h": "net",

@@ -17,8 +17,14 @@ endforeach()
 file(READ "${XIAOTAI_REPO_ROOT}/product/interaction/profiles.json" product_profiles)
 string(JSON XIAOTAI_STARTER_PRODUCT_FONT_SIZE ERROR_VARIABLE font_error
     GET "${product_profiles}" layouts "${XIAOTAI_STARTER_PRODUCT_LAYOUT_PROFILE}" font_size_px)
-if(font_error OR NOT XIAOTAI_STARTER_PRODUCT_FONT_SIZE MATCHES "^(0|16|24)$")
-    message(FATAL_ERROR "Select product font size 0 (none), 16 (compact) or 24 (large)")
+if(font_error OR NOT XIAOTAI_STARTER_PRODUCT_FONT_SIZE MATCHES "^(0|16|18|24|26)$")
+    message(FATAL_ERROR "Select product font size 0 (none), 18/16 (compact) or 26/24 (large)")
+endif()
+# Legacy 2.x LVGL 8.3 starter_product retains 16/24 px font tables; map 3.0 18/26 px sizes back.
+if(XIAOTAI_STARTER_PRODUCT_FONT_SIZE EQUAL 18)
+    set(XIAOTAI_STARTER_PRODUCT_FONT_SIZE 16)
+elseif(XIAOTAI_STARTER_PRODUCT_FONT_SIZE EQUAL 26)
+    set(XIAOTAI_STARTER_PRODUCT_FONT_SIZE 24)
 endif()
 
 if(XIAOTAI_STARTER_PRODUCT_FONT_SIZE GREATER 0)

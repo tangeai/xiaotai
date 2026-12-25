@@ -83,7 +83,12 @@ typedef enum {
 } xiaotai_cloud_service_bind_reason;
 typedef enum { XIAOTAI_CLOUD_SERVICE_SAVE_PENDING,
     XIAOTAI_CLOUD_SERVICE_SAVED } xiaotai_cloud_service_save_state;
-typedef struct { bool known; uint32_t remaining_ms; } xiaotai_cloud_service_expiry;
+typedef struct {
+    bool known;
+    uint32_t remaining_ms;
+    int64_t expires_at_unix_s; /* 服务端下发的绑定码 exp 到期 Unix 时间戳（秒）；0 表示未知 */
+    uint32_t remaining_s;      /* 绑定码剩余整秒数（服务端 exp 与本地预算取较小值）；known=false 时为 0 */
+} xiaotai_cloud_service_expiry;
 
 /* 会话操作由可阻塞工作线程按意图串行调用，禁止在回调或 ISR 调用。
  * 仅 call_reject 可与稳定登录代的普通业务并行。调用方在外层串行化指针借用与最终释放。
@@ -151,9 +156,12 @@ xiaotai_err_t xiaotai_cloud_service_bind_report(
     const xiaotai_cloud_service_report_fields *in,
     uint32_t timeout_ms);
 
-/* 成功给出真实验证码，当前 expiry = {false, 0} 表示未知。将来有可信期限才置 known，
- * 剩余毫秒取服务和本地预算较小值。未报告、过期、关闭返回 INVALID_STATE，容量不足
- * INVALID_SIZE，失败清空可写码和 expiry。验证码和凭据不进日志。 */
+/* 成功给出真实验证码与有效期限。若服务端 Report 响应下发了可信绑定码 exp，
+ * 置 known=true，expires_at_unix_s 为服务端到期 Unix 时间戳（秒，仅相对时长时为 0），
+ * remaining_ms 与 remaining_s 取服务端剩余期限和本地预算较小值；未下发或不可信时
+ * expiry 全零（known=false）。同码复用（含 40901 幂等返回）不得重置倒计时。
+ * 未报告、过期、关闭返回 INVALID_STATE，容量不足 INVALID_SIZE，失败清空可写码
+ * 和 expiry。验证码和凭据不进日志。 */
 xiaotai_err_t xiaotai_cloud_service_bind_code(
     xiaotai_cloud_service_session *s,
     char *code,
@@ -344,6 +352,15 @@ typedef struct {
 typedef struct {
     char wx_app_id[65], wx_model_id[65], wx_user_openid[65], name[65];
 } xiaotai_cloud_service_voip_contact;
+/* 微信联系人不透明路由引用：绑定会话、登录代与当前通讯录刷新代次，不含任何 wx_*
+ * 私有凭据，不可序列化、持久化或跨会话复用。仅 ④a 内部据此解析路由凭据。 */
+typedef struct { uint64_t opaque[2]; } xiaotai_cloud_service_wechat_ref;
+/* 只读微信联系人展示条目：供 ② 投影多微信联系人列表与选人拨号，严禁包含 wx_* 凭据。 */
+typedef struct {
+    xiaotai_cloud_service_wechat_ref ref;
+    char name[65];
+    bool video_capable;
+} xiaotai_cloud_service_wechat_entry;
 typedef struct {
     size_t count, skipped, dropped;
     size_t devices, wechat;
@@ -503,6 +520,28 @@ typedef struct {
  * 唯一非零 attempt，dir 为主叫视频方向，reason 为拒接原因。取消只匹配
  * 本次呼出。引用绑定会话、在线代和呼叫，结束即失效，禁止持久化。
  * access 沿用单访问槽，仅交付不透明引用和零心跳，供 rtc_connect 连接服务。 */
+/* 读取本会话最近一次成功 contacts 刷新缓存的第 index 位微信联系人（按平台顺序，
+ * 从 0 开始，不发起网络 I/O）。④a 在内部私有缓存中保管对应 wx_* 路由凭据，
+ * 本接口仅返回展示名、视频能力与不透明 ref。
+ * 空指针 INVALID_ARG，未登录或尚未成功刷新通讯录 INVALID_STATE，index 越界
+ * NOT_FOUND，竞争或排空中 BUSY；失败时清零 *out。 */
+xiaotai_err_t xiaotai_cloud_service_wechat_contact_get(
+    xiaotai_cloud_service_session *s,
+    uint16_t index,
+    xiaotai_cloud_service_wechat_entry *out);
+
+/* 按不透明微信联系人引用发起微信呼叫，沿用 voip_call 的线程模型、准入、attempt
+ * 唯一性与错误码。④a 按 ref 校验会话、登录代与通讯录代次并在内部取用私有 wx_*
+ * 凭据，绝不向 ①② 外泄任何 wx_* 字段。
+ * 空会话、零 attempt、非法 dir 或全零 ref 返回 INVALID_ARG；未在线、attempt 重复、
+ * 跨会话或通讯录已刷新的过期 ref 返回 INVALID_STATE；无 voip 服务 NOT_FOUND；
+ * 竞争或排空中 BUSY。 */
+xiaotai_err_t xiaotai_cloud_service_voip_call_by_ref(
+    xiaotai_cloud_service_session *s,
+    xiaotai_cloud_service_wechat_ref ref,
+    uint8_t dir,
+    uint64_t attempt);
+
 xiaotai_err_t xiaotai_cloud_service_voip_call(
     xiaotai_cloud_service_session *s, const xiaotai_cloud_service_voip_contact *contact,
     uint8_t dir, uint64_t attempt);

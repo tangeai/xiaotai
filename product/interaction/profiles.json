@@ -31,13 +31,13 @@
       "required_capabilities": [
         "display"
       ],
-      "font_size_px": 16
+      "font_size_px": 18
     },
     "large": {
       "required_capabilities": [
         "display"
       ],
-      "font_size_px": 24
+      "font_size_px": 26
     }
   }
 }

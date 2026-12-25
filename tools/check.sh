@@ -222,6 +222,23 @@ lease_contract=(-I"$repo_dir/common/framework/include" -I"$repo_dir/port/include
                 "$repo_dir/common/framework/tests/resource_lease_contract.c")
 cc -std=c11 "${lease_contract[@]}"
 c++ -std=c++17 -x c++ "${lease_contract[@]}"
+# Check ui_surface.h strictly standalone (no port/, hal/, net/ or SDK include paths),
+# plus ui_contract.h v3 and cloud_service.h multi-WeChat / binding exp contracts.
+ui_surface_contract=(-I"$repo_dir/common/framework/include"
+                     -Wall -Wextra -Werror -pedantic-errors -fsyntax-only
+                     "$repo_dir/common/framework/src/ui_surface_contract_test.c")
+cc -std=c11 "${ui_surface_contract[@]}"
+c++ -std=c++17 -x c++ "${ui_surface_contract[@]}"
+ui_v3_contract=(-I"$repo_dir/common/framework/include" -I"$repo_dir/port/include"
+                -Wall -Wextra -Werror -pedantic-errors -fsyntax-only
+                "$repo_dir/core/desk/src/ui_contract_test.c")
+cc -std=c11 "${ui_v3_contract[@]}"
+c++ -std=c++17 -x c++ "${ui_v3_contract[@]}"
+cloud_service_contract=(-I"$repo_dir/net/api/include" -I"$repo_dir/port/include"
+                        -Wall -Wextra -Werror -pedantic-errors -fsyntax-only
+                        "$repo_dir/net/api/tests/cloud_service_contract_test.c")
+cc -std=c11 "${cloud_service_contract[@]}"
+c++ -std=c++17 -x c++ "${cloud_service_contract[@]}"
 # 3.0 layer boundaries: layout, dependency matrix, iron rules, ledger, manifests, skills and public docs.
 python3 "$repo_dir/tools/check_3_0_boundaries.py"
 python3 "$repo_dir/tools/tests/test_check_3_0_boundaries.py"

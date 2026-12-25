@@ -93,7 +93,7 @@ class BoardRegistryTest(unittest.TestCase):
         self.assertEqual(set(profiles["layouts"]), set(variant["layout_profile"]["enum"]))
 
     def test_layout_requires_matching_font_size(self):
-        for size in (None, 24, True, '16'):
+        for size in (None, 16, 24, 26, True, '18'):
             with self.subTest(size=size):
                 root = self.make_root()
                 self.write_manifest(root, self.manifest())
@@ -123,7 +123,8 @@ class BoardRegistryTest(unittest.TestCase):
                     },
                     "layouts": {
                         "none": {"required_capabilities": [], "font_size_px": 0},
-                        "compact": {"required_capabilities": ["display"], "font_size_px": 16},
+                        "compact": {"required_capabilities": ["display"], "font_size_px": 18},
+                        "large": {"required_capabilities": ["display"], "font_size_px": 26},
                     },
                 }
             ),

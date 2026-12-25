@@ -157,6 +157,28 @@ class BoundaryMatrix(Fixture):
                     file.unlink()
                     self.assertEqual(hits, [("CR-01", 1, full)])
 
+    def test_ui_surface_contract_visibility(self):
+        header = "xiaotai/ui_surface.h"
+        full = f"common/framework/include/{header}"
+        write(self.root, full)
+        for path, allowed in (
+            (APP, True),
+            (HAL, True),
+            (CORE, True),
+            (NET, True),
+            (PORT, False),
+            (DRIVER, False),
+        ):
+            for include in (header, full, f"./{header}"):
+                with self.subTest(path=path, include=include):
+                    file = write(self.root, path, f'#include "{include}"\n')
+                    hits = [f for f in boundaries.check_sources(self.root) if f.path == path]
+                    file.unlink()
+                    expected = [] if allowed else [("CR-01", 1)]
+                    self.assertEqual([(f.rule, f.line) for f in hits], expected)
+        table = json.loads((REPO / boundaries.HEADER_TABLE).read_text(encoding="utf-8"))
+        self.assertEqual(table["headers"].get(header), "common")
+
     def test_media_contract_visibility(self):
         for name in ("media_frame", "media_control"):
             header = f"xiaotai/{name}.h"
