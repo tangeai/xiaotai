@@ -575,6 +575,8 @@ def render(root: Path, board_path: Path, product_path: Path, *, tirtc=False,
             if has_dsi:
                 p4_lines.append("CONFIG_LCD_DSI_ISR_CACHE_SAFE=y\n")
                 cmake.insert(-1, "set(XIAOTAI_APP_DSI ON)")
+            if board["wiring"]["devices"].get("camera", {}).get("driver") == "csi":
+                p4_lines.append("CONFIG_CAM_CTLR_MIPI_CSI_ISR_CACHE_SAFE=y\n")
             files["xiaotai_p4.defaults"] = "".join(p4_lines).encode("ascii")
             cmake.insert(-1, "set(XIAOTAI_APP_P4_DEFAULTS ON)")
         if board["wiring"].get("hooks"):
