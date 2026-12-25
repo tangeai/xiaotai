@@ -123,6 +123,7 @@ void live_sess_complete_view_drain_owner(uint64_t rtc_gen, xiaotai_err_t drain_e
 void live_sess_begin_view_teardown_owner(void);
 void live_sess_flush_pending_view_io_owner(void);
 void live_sess_start_view_owner(void);
+void live_sess_view_talkback_stop_action_owner(uint64_t generation);
 void live_sess_view_exec_io_op(live_ai_io_op_t *op);
 /* Called with live_lock held: if matched, releases live_lock and returns true;
  * otherwise leaves live_lock held and returns false. */
@@ -146,6 +147,9 @@ void live_sess_continue_dial_with_lease_owner(uint64_t gen, uint64_t book_gen, u
 void live_sess_start_dial_owner(uint64_t book_gen, uint16_t index, uint8_t action);
 void live_sess_call_reject_action_owner(uint64_t generation);
 void live_sess_call_hangup_action_owner(uint64_t generation);
+void live_sess_call_mic_toggle_action_owner(uint64_t generation);
+void live_sess_call_camera_toggle_action_owner(uint64_t generation);
+void live_sess_call_video_rotate_action_owner(uint64_t generation);
 void live_sess_call_exec_io_op(live_ai_io_op_t *op);
 /* Called with live_lock held: if matched, releases live_lock and returns true;
  * otherwise leaves live_lock held and returns false. */
@@ -163,11 +167,13 @@ void live_sess_format_session_id(uint64_t gen, char out[33]);
 void live_sess_room_log(const char *stage, int err);
 void live_sess_fail_room_owner(uint64_t rtc, const char *stage, int err);
 void live_sess_room_timeout(void *ctx);
-void live_sess_continue_room_with_lease_owner(uint64_t gen, const xiaotai_ui_room_invite_t *invite, bool allow_create);
-void live_sess_start_room_owner(const xiaotai_ui_room_invite_t *invite, bool allow_create);
+void live_sess_continue_room_with_lease_owner(uint64_t gen, const xiaotai_ui_room_invite_t *invite,
+                                              live_room_start_mode_t mode);
+void live_sess_start_room_owner(const xiaotai_ui_room_invite_t *invite, live_room_start_mode_t mode);
 void live_sess_sync_assignment(int64_t version);
 void live_sess_room_ptt_action_owner(uint64_t generation, bool talk);
 void live_sess_room_leave_action_owner(uint64_t generation);
+void live_sess_room_disconnect_action_owner(uint64_t generation);
 void live_sess_room_exec_io_op(live_ai_io_op_t *op);
 /* Called with live_lock held: if matched, releases live_lock and returns true;
  * otherwise leaves live_lock held and returns false. */

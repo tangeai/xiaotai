@@ -70,6 +70,12 @@ typedef struct {
     xiaotai_err_t (*voip_call)(
         xiaotai_cloud_service_session *s, const xiaotai_cloud_service_voip_contact *contact,
         uint8_t dir, uint64_t attempt);
+    xiaotai_err_t (*wechat_contact_get)(
+        xiaotai_cloud_service_session *s, uint16_t index,
+        xiaotai_cloud_service_wechat_entry *out);
+    xiaotai_err_t (*voip_call_by_ref)(
+        xiaotai_cloud_service_session *s, xiaotai_cloud_service_wechat_ref ref,
+        uint8_t dir, uint64_t attempt);
     xiaotai_err_t (*voip_access)(
         xiaotai_cloud_service_session *s, xiaotai_cloud_service_voip_ref ref,
         xiaotai_cloud_service_access *out);
@@ -114,6 +120,8 @@ static inline xiaotai_live_cloud_ops_t xiaotai_live_cloud_ops_production(void)
         .rtc_subscribe_audio = xiaotai_cloud_service_rtc_subscribe_audio,
         .rtc_send_command = xiaotai_cloud_service_rtc_send_command,
         .voip_call = xiaotai_cloud_service_voip_call,
+        .wechat_contact_get = xiaotai_cloud_service_wechat_contact_get,
+        .voip_call_by_ref = xiaotai_cloud_service_voip_call_by_ref,
         .voip_access = xiaotai_cloud_service_voip_access,
         .voip_reject = xiaotai_cloud_service_voip_reject,
         .voip_cancel = xiaotai_cloud_service_voip_cancel,
@@ -158,18 +166,22 @@ static inline xiaotai_live_media_ops_t xiaotai_live_media_ops_production(void)
     };
 }
 
-/* Bridge slot connecting local BIND_* actions to core/cloud live_binding. */
+/* Bridge slot connecting local BIND_* actions (including BIND_REPLAY_CODE)
+ * to core/cloud live_binding. */
 typedef struct {
-    xiaotai_err_t (*on_action)(xiaotai_ui_action_t action, uint64_t generation, bool from_external, void *ctx);
+    xiaotai_err_t (*on_action)(uint8_t action, uint64_t generation, bool from_external, void *ctx);
     void *ctx;
 } xiaotai_live_bind_hooks_t;
 
-/* Bridge slot connecting local REPROVISION / FACTORY_RESET actions from L2
- * core/desk to upper-layer assembly (core/cloud/assembly/live_start.c), so
- * core/desk never includes xiaotai/net.h or xiaotai/identity.h directly. */
+/* Bridge slot connecting local REPROVISION / FACTORY_RESET / CONTACTS_REFRESH /
+ * SETTING_SET actions from L2 core/desk to upper-layer assembly
+ * (core/cloud/assembly/live_start.c), so core/desk never includes xiaotai/net.h
+ * or xiaotai/identity.h directly. */
 typedef struct {
     xiaotai_err_t (*reprovision)(void *ctx);
     xiaotai_err_t (*factory_reset)(void *ctx);
+    xiaotai_err_t (*contacts_refresh)(void *ctx);
+    xiaotai_err_t (*on_setting_changed)(xiaotai_ui_setting_key_t key, uint16_t value, void *ctx);
     void *ctx;
 } xiaotai_live_system_hooks_t;
 
@@ -262,9 +274,17 @@ xiaotai_err_t xiaotai_live_set_online(bool online, uint64_t online_generation);
 xiaotai_err_t xiaotai_live_set_resident(bool resident);
 xiaotai_err_t xiaotai_live_set_device_id(const char *device_id);
 xiaotai_err_t xiaotai_live_set_contacts(const xiaotai_cloud_service_contact *items, size_t count);
+xiaotai_err_t xiaotai_live_set_wechat_entries(const xiaotai_cloud_service_wechat_entry *entries, size_t count);
 xiaotai_err_t xiaotai_live_set_setup(uint8_t state, const char *ap_name, const char *address);
 xiaotai_err_t xiaotai_live_set_binding(const xiaotai_ui_binding_t *binding);
+xiaotai_err_t xiaotai_live_set_binding_expiry(const xiaotai_cloud_service_expiry *expiry, uint8_t bind_reason);
+xiaotai_err_t xiaotai_live_set_settings(const xiaotai_ui_settings_view_t *settings);
+xiaotai_err_t xiaotai_live_set_network_info(const xiaotai_ui_network_view_t *net);
+xiaotai_err_t xiaotai_live_set_wall_clock(bool synced, int64_t unix_ms);
+xiaotai_err_t xiaotai_live_set_diag_info(const xiaotai_ui_diag_view_t *diag);
 xiaotai_err_t xiaotai_live_set_ai_caption(const char *text, const char *emotion);
+xiaotai_err_t xiaotai_live_set_ai_state(uint8_t phase, uint8_t speaker, uint8_t level,
+                                        uint32_t duration_ms, bool bump_caption_seq);
 xiaotai_err_t xiaotai_live_set_room_metrics(uint64_t room_generation, uint16_t members, const char *talker,
                                             uint32_t up, uint32_t down, uint32_t signal);
 xiaotai_err_t xiaotai_live_refresh_net_snapshot(void);

@@ -1,0 +1,497 @@
+// SPDX-License-Identifier: MIT
+/* Page groups 1 (Startup / Idle / Provisioning / Binding & QR) and 2 (AI Chat)
+ * for Layer-1 stateless app/companion_ui. Pure C11, zero raw heap, owner-only. */
+#include "companion_ui_internal.h"
+
+#include <stdio.h>
+#include <string.h>
+
+static uint8_t map_talk_phase(uint8_t p)
+{
+    switch (p) {
+    case XIAOTAI_UI_AI_LISTENING: return (uint8_t)XIAOTAI_TALK_LISTENING;
+    case XIAOTAI_UI_AI_THINKING:  return (uint8_t)XIAOTAI_TALK_THINKING;
+    case XIAOTAI_UI_AI_SPEAKING:  return (uint8_t)XIAOTAI_TALK_SPEAKING;
+    default:                      return (uint8_t)XIAOTAI_TALK_IDLE;
+    }
+}
+
+static uint8_t map_speaker(uint8_t s)
+{
+    switch (s) {
+    case XIAOTAI_UI_SPEAKER_ASSISTANT: return (uint8_t)XIAOTAI_SPEAKER_ASSISTANT;
+    case XIAOTAI_UI_SPEAKER_USER:      return (uint8_t)XIAOTAI_SPEAKER_USER;
+    default:                           return (uint8_t)XIAOTAI_SPEAKER_NONE;
+    }
+}
+
+static const char *bind_reason_text(uint8_t reason)
+{
+    switch (reason) {
+    case XIAOTAI_UI_BIND_REASON_IDENTITY_MISMATCH:
+        return "设备身份校验不一致，请重试";
+    case XIAOTAI_UI_BIND_REASON_MALFORMED_GRANT:
+        return "授权数据异常，请重新绑定";
+    case XIAOTAI_UI_BIND_REASON_SUBSCRIPTION_REJECTED:
+        return "云端绑定通道被拒绝，请重试";
+    case XIAOTAI_UI_BIND_REASON_EXPIRED:
+        return "验证码已过期，请刷新重试";
+    case XIAOTAI_UI_BIND_REASON_NETWORK:
+        return "网络连接异常，请检查网络后重试";
+    default:
+        return "设备绑定未完成，请点击重试";
+    }
+}
+
+void companion_project_provisioning(companion_ui_state_t *st)
+{
+    const xiaotai_ui_snapshot_t *snap = &st->snap;
+    static xiaotai_view_item_t items[3];
+    static xiaotai_view_action_t actions[2];
+    static char ap_detail[64];
+    static char addr_detail[80];
+    memset(items, 0, sizeof items);
+    memset(actions, 0, sizeof actions);
+
+    xiaotai_view_t view = {0};
+    view.display = st->cfg.display;
+    view.layer = (uint8_t)XIAOTAI_LAYER_PAGE;
+
+    if (snap->provisioning == XIAOTAI_UI_SETUP_WAITING) {
+        companion_copy(ap_detail, sizeof ap_detail,
+                       snap->setup_name[0] ? snap->setup_name : "Xiaotai-Setup");
+        companion_copy(addr_detail, sizeof addr_detail,
+                       snap->setup_address[0] ? snap->setup_address : "http://192.168.4.1");
+        items[0] = (xiaotai_view_item_t){.label = "配网热点", .detail = ap_detail};
+        items[1] = (xiaotai_view_item_t){.label = "访问地址", .detail = addr_detail};
+        view.kind = XIAOTAI_VIEW_CODE;
+        view.id = "setup.ap";
+        view.title = "设备配网";
+        view.subtitle = "手机连接热点或扫码配网";
+        view.text = addr_detail;
+        view.flags = XIAOTAI_VIEW_QR;
+        view.items = items;
+        view.item_count = 2U;
+        companion_show_view(st, &view, XIAOTAI_COMPANION_GROUP_STARTUP_BIND);
+        return;
+    }
+
+    if (snap->provisioning == XIAOTAI_UI_SETUP_CONNECTING ||
+        snap->provisioning == XIAOTAI_UI_SETUP_SAVING) {
+        view.kind = XIAOTAI_VIEW_PROGRESS;
+        view.id = "setup.progress";
+        view.title = "设备配网";
+        view.text = (snap->provisioning == XIAOTAI_UI_SETUP_SAVING)
+                        ? "正在保存网络配置…"
+                        : "正在连接无线网络…";
+        companion_show_view(st, &view, XIAOTAI_COMPANION_GROUP_STARTUP_BIND);
+        return;
+    }
+
+    view.kind = XIAOTAI_VIEW_NOTICE;
+    view.id = "setup.notice";
+    view.title = "设备配网";
+    if (snap->provisioning == XIAOTAI_UI_SETUP_DONE) {
+        view.text = "网络配置已保存，设备即将重启。";
+    } else if (snap->provisioning == XIAOTAI_UI_SETUP_SAVE_FAILED) {
+        view.text = "网络配置保存失败，正在等待重试。";
+    } else {
+        view.text = "无线网络连接被拒绝，请重新配网。";
+    }
+    actions[0] = (xiaotai_view_action_t){
+        .label = "重新配网",
+        .intent = COMP_INTENT_SYS_REPROVISION_GO,
+        .icon = XIAOTAI_ICON_REFRESH,
+        .role = (uint8_t)XIAOTAI_ROLE_PRIMARY,
+    };
+    view.actions = actions;
+    view.action_count = 1U;
+    companion_show_view(st, &view, XIAOTAI_COMPANION_GROUP_STARTUP_BIND);
+}
+
+void companion_project_binding(companion_ui_state_t *st)
+{
+    const xiaotai_ui_snapshot_t *snap = &st->snap;
+    static xiaotai_view_item_t items[3];
+    static xiaotai_view_action_t actions[4];
+    static char subtitle[96];
+    static char open_line[128];
+    static char qr_payload[144];
+    memset(items, 0, sizeof items);
+    memset(actions, 0, sizeof actions);
+
+    xiaotai_view_t view = {0};
+    view.display = st->cfg.display;
+    view.layer = (uint8_t)XIAOTAI_LAYER_PAGE;
+
+    switch (snap->binding.state) {
+    case XIAOTAI_UI_BIND_WAITING: {
+        const char *base_url = st->bind_url[0] ? st->bind_url : COMPANION_BIND_URL_DEFAULT;
+        snprintf(open_line, sizeof open_line, "打开 %s", base_url);
+        items[0] = (xiaotai_view_item_t){.label = open_line};
+        items[1] = (xiaotai_view_item_t){.label = "首次使用先注册，已有账号直接登录"};
+        items[2] = (xiaotai_view_item_t){.label = "选择「添加设备」，输入下方验证码"};
+
+        if (snap->bind_expiry_known) {
+            if (snap->bind_remaining_s > 0U) {
+                snprintf(subtitle, sizeof subtitle, "有效期剩余 %lu 秒",
+                         (unsigned long)snap->bind_remaining_s);
+                view.timer_mode = (uint8_t)XIAOTAI_TIMER_REMAINING;
+                view.timer_s = (int32_t)snap->bind_remaining_s;
+            } else {
+                companion_copy(subtitle, sizeof subtitle, "正在刷新验证码…");
+            }
+        } else {
+            companion_copy(subtitle, sizeof subtitle, "请在页面输入下方验证码");
+        }
+
+        view.kind = XIAOTAI_VIEW_CODE;
+        view.id = "bind.code";
+        view.title = "设备绑定";
+        view.subtitle = subtitle;
+        if (st->bind_show_qr && snap->binding.code[0]) {
+            snprintf(qr_payload, sizeof qr_payload, "%s/bind/%s", base_url, snap->binding.code);
+            view.text = qr_payload;
+            view.flags = XIAOTAI_VIEW_QR;
+        } else {
+            view.text = snap->binding.code[0] ? snap->binding.code : "------";
+        }
+        view.items = items;
+        view.item_count = 3U;
+
+        size_t n_act = 0U;
+        if ((snap->actions & (UINT64_C(1) << XIAOTAI_UI_BIND_REPLAY_CODE)) != 0U) {
+            actions[n_act++] = (xiaotai_view_action_t){
+                .label = "重播验证码",
+                .intent = COMP_INTENT_BIND_REPLAY,
+                .icon = XIAOTAI_ICON_PLAY,
+                .role = (uint8_t)XIAOTAI_ROLE_PRIMARY,
+            };
+        }
+        actions[n_act++] = (xiaotai_view_action_t){
+            .label = st->bind_show_qr ? "查看验证码" : "显示二维码",
+            .intent = COMP_INTENT_BIND_QR_TOGGLE,
+            .role = (uint8_t)XIAOTAI_ROLE_AUX,
+        };
+        if ((snap->actions & (UINT64_C(1) << XIAOTAI_UI_REPROVISION)) != 0U) {
+            actions[n_act++] = (xiaotai_view_action_t){
+                .label = "重新配网",
+                .intent = COMP_INTENT_SYS_REPROVISION_ASK,
+                .icon = XIAOTAI_ICON_WIFI,
+                .style = (uint8_t)XIAOTAI_STYLE_QUIET,
+            };
+        }
+        if ((snap->actions & (UINT64_C(1) << XIAOTAI_UI_BIND_CANCEL)) != 0U) {
+            actions[n_act++] = (xiaotai_view_action_t){
+                .label = "取消",
+                .intent = COMP_INTENT_BIND_CANCEL,
+                .role = (uint8_t)XIAOTAI_ROLE_BACK,
+                .style = (uint8_t)XIAOTAI_STYLE_QUIET,
+            };
+        }
+        view.actions = actions;
+        view.action_count = n_act;
+        companion_show_view(st, &view, XIAOTAI_COMPANION_GROUP_STARTUP_BIND);
+        companion_wipe(qr_payload, sizeof qr_payload);
+        return;
+    }
+
+    case XIAOTAI_UI_BIND_PENDING_CONFIRM:
+        /* Only reached when product explicitly opted into device-side bind confirm. */
+        view.kind = XIAOTAI_VIEW_NOTICE;
+        view.id = "bind.confirm";
+        view.title = "确认绑定";
+        view.text = "收到账号绑定请求，请按确认键完成绑定。";
+        actions[0] = (xiaotai_view_action_t){
+            .label = "确认绑定",
+            .intent = COMP_INTENT_BIND_CONFIRM,
+            .icon = XIAOTAI_ICON_ACCEPT,
+            .role = (uint8_t)XIAOTAI_ROLE_PRIMARY,
+            .style = (uint8_t)XIAOTAI_STYLE_POSITIVE,
+        };
+        actions[1] = (xiaotai_view_action_t){
+            .label = "取消",
+            .intent = COMP_INTENT_BIND_CANCEL,
+            .icon = XIAOTAI_ICON_BACK,
+            .role = (uint8_t)XIAOTAI_ROLE_BACK,
+            .style = (uint8_t)XIAOTAI_STYLE_DESTRUCTIVE,
+        };
+        view.actions = actions;
+        view.action_count = 2U;
+        companion_show_view(st, &view, XIAOTAI_COMPANION_GROUP_STARTUP_BIND);
+        return;
+
+    case XIAOTAI_UI_BIND_SAVING:
+        view.kind = XIAOTAI_VIEW_PROGRESS;
+        view.id = "bind.saving";
+        view.title = "设备绑定";
+        view.text = "正在保存设备身份…";
+        companion_show_view(st, &view, XIAOTAI_COMPANION_GROUP_STARTUP_BIND);
+        return;
+
+    case XIAOTAI_UI_BIND_FAILED:
+    case XIAOTAI_UI_BIND_SAVE_FAILED:
+        view.kind = XIAOTAI_VIEW_NOTICE;
+        view.id = "bind.failed";
+        view.title = (snap->binding.state == XIAOTAI_UI_BIND_SAVE_FAILED) ? "保存失败" : "绑定失败";
+        view.text = (snap->binding.state == XIAOTAI_UI_BIND_SAVE_FAILED)
+                        ? "设备身份保存失败，请点击重试。"
+                        : bind_reason_text(snap->bind_reason);
+        actions[0] = (xiaotai_view_action_t){
+            .label = "重试绑定",
+            .intent = COMP_INTENT_BIND_RETRY,
+            .icon = XIAOTAI_ICON_REFRESH,
+            .role = (uint8_t)XIAOTAI_ROLE_PRIMARY,
+            .style = (uint8_t)XIAOTAI_STYLE_POSITIVE,
+        };
+        actions[1] = (xiaotai_view_action_t){
+            .label = "重新配网",
+            .intent = COMP_INTENT_SYS_REPROVISION_ASK,
+            .icon = XIAOTAI_ICON_WIFI,
+            .role = (uint8_t)XIAOTAI_ROLE_BACK,
+        };
+        view.actions = actions;
+        view.action_count = 2U;
+        companion_show_view(st, &view, XIAOTAI_COMPANION_GROUP_STARTUP_BIND);
+        return;
+
+    case XIAOTAI_UI_UNBOUND:
+    default:
+        view.kind = XIAOTAI_VIEW_PROGRESS;
+        view.id = "startup";
+        view.title = "小钛伴侣";
+        view.text = snap->online ? "正在获取绑定码…" : "正在启动并连接网络…";
+        companion_show_view(st, &view, XIAOTAI_COMPANION_GROUP_STARTUP_BIND);
+        return;
+    }
+}
+
+void companion_project_home(companion_ui_state_t *st)
+{
+    const xiaotai_ui_snapshot_t *snap = &st->snap;
+    static xiaotai_view_indicator_t inds[3];
+    static xiaotai_view_item_t items[7];
+    static xiaotai_view_action_t actions[3];
+    memset(inds, 0, sizeof inds);
+    memset(items, 0, sizeof items);
+    memset(actions, 0, sizeof actions);
+
+    size_t n_ind = 0U;
+    inds[n_ind++] = (xiaotai_view_indicator_t){
+        .icon = XIAOTAI_ICON_WIFI,
+        .level = (snap->wifi_signal_bars == XIAOTAI_UI_SIGNAL_DISCONNECTED)
+                     ? -1
+                     : (int32_t)snap->wifi_signal_bars,
+    };
+    inds[n_ind++] = (xiaotai_view_indicator_t){
+        .icon = snap->muted ? XIAOTAI_ICON_SPEAKER_OFF : XIAOTAI_ICON_VOLUME,
+        .level = snap->muted ? 0 : (int32_t)snap->volume_percent,
+    };
+    if (snap->mic_muted) {
+        inds[n_ind++] = (xiaotai_view_indicator_t){.icon = XIAOTAI_ICON_MIC_OFF, .level = 0};
+    }
+
+    /* Key-only non-touch boards keep call and room entries enabled (never closed). */
+    items[0] = (xiaotai_view_item_t){
+        .label = "AI对话", .detail = snap->mic_muted ? "麦已关" : "语音助手",
+        .intent = COMP_INTENT_AI_START, .icon = XIAOTAI_ICON_FACE,
+    };
+    items[1] = (xiaotai_view_item_t){
+        .label = "联系人通话", .detail = "微信/设备",
+        .intent = COMP_INTENT_NAV_CONTACTS, .icon = XIAOTAI_ICON_CONTACTS,
+    };
+    items[2] = (xiaotai_view_item_t){
+        .label = "群组对讲", .detail = snap->room_code[0] ? snap->room_code : "对讲房",
+        .intent = COMP_INTENT_NAV_ROOM_MENU, .icon = XIAOTAI_ICON_GROUP,
+    };
+    items[3] = (xiaotai_view_item_t){
+        .label = "实时查看", .detail = "双向对讲",
+        .intent = COMP_INTENT_VIEW_START, .icon = XIAOTAI_ICON_VIDEO,
+    };
+    items[4] = (xiaotai_view_item_t){
+        .label = "系统设置", .detail = "音量/配网/重置",
+        .intent = COMP_INTENT_NAV_SETTINGS, .icon = XIAOTAI_ICON_SETTINGS,
+    };
+    items[5] = (xiaotai_view_item_t){
+        .label = "网络信息", .detail = snap->online ? "已在线" : "离线",
+        .intent = COMP_INTENT_NAV_NETWORK, .icon = XIAOTAI_ICON_WIFI,
+    };
+    items[6] = (xiaotai_view_item_t){
+        .label = "运行诊断", .detail = "设备状态",
+        .intent = COMP_INTENT_NAV_DIAG, .icon = XIAOTAI_ICON_PULSE,
+    };
+
+    actions[0] = (xiaotai_view_action_t){
+        .intent = COMP_INTENT_AI_START,
+        .role = (uint8_t)XIAOTAI_ROLE_PRIMARY,
+    };
+    actions[1] = (xiaotai_view_action_t){
+        .label = "通话",
+        .icon = XIAOTAI_ICON_PHONE,
+        .intent = COMP_INTENT_NAV_CONTACTS,
+        .role = (uint8_t)XIAOTAI_ROLE_AUX,
+    };
+    actions[2] = (xiaotai_view_action_t){
+        .label = "菜单",
+        .icon = XIAOTAI_ICON_MENU,
+        .intent = COMP_INTENT_NAV_MENU,
+    };
+
+    const char *emotion = snap->online ? companion_emotion_name(snap->home_emotion_index)
+                                       : XIAOTAI_EMOTION_OFFLINE;
+    const char *hint = snap->mic_muted ? "麦克风已关闭，请在设置中开启"
+                                       : (snap->online ? "点击开始对话" : "网络离线");
+
+    xiaotai_view_t view = {
+        .kind = XIAOTAI_VIEW_HOME,
+        .id = "home",
+        .title = "小钛伴侣",
+        .status = snap->online ? "已在线" : "离线",
+        .text = hint,
+        .emotion = emotion,
+        .items = items,
+        .item_count = 7U,
+        .actions = actions,
+        .action_count = 3U,
+        .indicators = inds,
+        .indicator_count = n_ind,
+        .flags = XIAOTAI_VIEW_MAY_SLEEP | XIAOTAI_VIEW_TIME,
+        .layer = (uint8_t)XIAOTAI_LAYER_PAGE,
+        .display = st->cfg.display,
+    };
+    companion_show_view(st, &view, XIAOTAI_COMPANION_GROUP_STARTUP_BIND);
+}
+
+void companion_project_menu(companion_ui_state_t *st)
+{
+    const xiaotai_ui_snapshot_t *snap = &st->snap;
+    static xiaotai_view_item_t items[7];
+    static xiaotai_view_action_t actions[1];
+    memset(items, 0, sizeof items);
+    memset(actions, 0, sizeof actions);
+
+    items[0] = (xiaotai_view_item_t){
+        .label = "联系人通话", .detail = "微信与设备",
+        .intent = COMP_INTENT_NAV_CONTACTS, .icon = XIAOTAI_ICON_CONTACTS,
+    };
+    items[1] = (xiaotai_view_item_t){
+        .label = "最近通话", .detail = "通话记录",
+        .intent = COMP_INTENT_NAV_RECENT, .icon = XIAOTAI_ICON_PHONE,
+    };
+    items[2] = (xiaotai_view_item_t){
+        .label = "群组对讲", .detail = snap->room_code[0] ? snap->room_code : "创建或加入",
+        .intent = COMP_INTENT_NAV_ROOM_MENU, .icon = XIAOTAI_ICON_GROUP,
+    };
+    items[3] = (xiaotai_view_item_t){
+        .label = "实时查看", .detail = "查看与对讲",
+        .intent = COMP_INTENT_VIEW_START, .icon = XIAOTAI_ICON_VIDEO,
+    };
+    items[4] = (xiaotai_view_item_t){
+        .label = "系统设置", .detail = "音视频/配网/重置",
+        .intent = COMP_INTENT_NAV_SETTINGS, .icon = XIAOTAI_ICON_SETTINGS,
+    };
+    items[5] = (xiaotai_view_item_t){
+        .label = "网络信息", .detail = snap->online ? "已在线" : "离线",
+        .intent = COMP_INTENT_NAV_NETWORK, .icon = XIAOTAI_ICON_WIFI,
+    };
+    items[6] = (xiaotai_view_item_t){
+        .label = "运行诊断", .detail = "状态与内存",
+        .intent = COMP_INTENT_NAV_DIAG, .icon = XIAOTAI_ICON_PULSE,
+    };
+
+    actions[0] = (xiaotai_view_action_t){
+        .label = "返回",
+        .icon = XIAOTAI_ICON_BACK,
+        .intent = COMP_INTENT_NAV_HOME,
+        .role = (uint8_t)XIAOTAI_ROLE_BACK,
+    };
+
+    xiaotai_view_t view = {
+        .kind = XIAOTAI_VIEW_LIST,
+        .id = "menu",
+        .title = "功能菜单",
+        .status = snap->online ? "已在线" : "离线",
+        .items = items,
+        .item_count = 7U,
+        .actions = actions,
+        .action_count = 1U,
+        .layer = (uint8_t)XIAOTAI_LAYER_PAGE,
+        .display = st->cfg.display,
+    };
+    companion_show_view(st, &view, XIAOTAI_COMPANION_GROUP_STARTUP_BIND);
+}
+
+void companion_project_ai_talk(companion_ui_state_t *st)
+{
+    const xiaotai_ui_snapshot_t *snap = &st->snap;
+    static xiaotai_view_action_t actions[2];
+    memset(actions, 0, sizeof actions);
+
+    const char *status = "对话中";
+    if (snap->ai.state == XIAOTAI_UI_SESSION_CONNECTING) {
+        status = "连接中…";
+    } else if (snap->ai.state == XIAOTAI_UI_SESSION_ENDING) {
+        status = "正在切换…";
+    } else if (snap->ai_phase == XIAOTAI_UI_AI_LISTENING) {
+        status = "正在聆听";
+    } else if (snap->ai_phase == XIAOTAI_UI_AI_THINKING) {
+        status = "思考中…";
+    } else if (snap->ai_phase == XIAOTAI_UI_AI_SPEAKING) {
+        status = "正在回答";
+    }
+
+    const char *caption = snap->ai_text;
+    if (snap->mic_muted) {
+        caption = "麦克风已关闭，请在设置中开启";
+    } else if (!caption[0]) {
+        caption = (snap->ai.state == XIAOTAI_UI_SESSION_CONNECTING)
+                      ? "正在连接语音助手…"
+                      : "请说话，轻触可打断";
+    }
+
+    const char *emotion = snap->ai_emotion[0]
+                              ? snap->ai_emotion
+                              : ((snap->ai_phase == XIAOTAI_UI_AI_THINKING)
+                                     ? XIAOTAI_EMOTION_THINKING
+                                     : XIAOTAI_EMOTION_LISTENING);
+
+    /* Manual local actions only; voice hangup and voice leave_room are forbidden. */
+    size_t n_act = 0U;
+    if ((snap->actions & (UINT64_C(1) << XIAOTAI_UI_AI_SUBMIT)) != 0U) {
+        actions[n_act++] = (xiaotai_view_action_t){
+            .label = "说完",
+            .icon = XIAOTAI_ICON_MIC,
+            .intent = COMP_INTENT_AI_SUBMIT,
+            .role = (uint8_t)XIAOTAI_ROLE_PRIMARY,
+        };
+    }
+    actions[n_act++] = (xiaotai_view_action_t){
+        .label = "结束对话",
+        .icon = XIAOTAI_ICON_STOP,
+        .intent = COMP_INTENT_AI_STOP,
+        .role = (uint8_t)XIAOTAI_ROLE_BACK,
+        .style = (uint8_t)XIAOTAI_STYLE_DESTRUCTIVE,
+    };
+
+    xiaotai_view_t view = {
+        .kind = XIAOTAI_VIEW_TALK,
+        .id = "ai.talk",
+        .title = "AI对话",
+        .status = status,
+        .text = caption,
+        .emotion = emotion,
+        .phase = map_talk_phase(snap->ai_phase),
+        .speaker = map_speaker(snap->ai_speaker),
+        .level = snap->ai_level > 3U ? 3U : snap->ai_level,
+        .duration_ms = snap->ai_caption_duration_ms,
+        .timer_mode = (snap->ai.state == XIAOTAI_UI_SESSION_ACTIVE)
+                          ? (uint8_t)XIAOTAI_TIMER_ELAPSED
+                          : (uint8_t)XIAOTAI_TIMER_NONE,
+        .timer_s = (int32_t)snap->ai.elapsed_s,
+        .actions = actions,
+        .action_count = n_act,
+        .layer = (uint8_t)XIAOTAI_LAYER_PAGE,
+        .display = st->cfg.display,
+    };
+    companion_show_view(st, &view, XIAOTAI_COMPANION_GROUP_AI_CHAT);
+}

@@ -1,0 +1,26 @@
+# SPDX-License-Identifier: MIT
+# Layer-1 companion_ui contract and end-to-end 4-resolution pixel & concurrency tests.
+if(XIAOTAI_HOST_SANITIZE)
+    set(companion_contract_flags -pedantic-errors -Wall -Wextra -Werror -fsyntax-only
+        "-I${XIAOTAI_ROOT}/app/companion_ui/include"
+        "-I${XIAOTAI_ROOT}/common/framework/include"
+        "-I${XIAOTAI_ROOT}/port/include"
+        "-I${XIAOTAI_ROOT}/port/host/include"
+        "${CMAKE_CURRENT_SOURCE_DIR}/companion_ui_contract_test.c")
+    add_test(NAME app_companion_ui_headers_c11
+             COMMAND ${CMAKE_C_COMPILER} -std=c11 ${companion_contract_flags})
+    set_tests_properties(app_companion_ui_headers_c11 PROPERTIES LABELS "companion_ui" TIMEOUT 30)
+endif()
+
+set(companion_e2e_links
+    xiaotai_companion_ui xiaotai_desk xiaotai_ui_core
+    xiaotai_theme_mono128 xiaotai_status_panel xiaotai_framework xiaotai_port)
+if(TARGET lvgl::lvgl)
+    list(APPEND companion_e2e_links
+         xiaotai_theme_lcd_kit xiaotai_theme_lcd320 xiaotai_theme_lcd480 xiaotai_theme_compact lvgl::lvgl m)
+endif()
+
+xiaotai_host_test(companion_ui_e2e
+    SOURCES companion_ui_e2e_test.c
+    LINK ${companion_e2e_links}
+    INCLUDE "${XIAOTAI_ROOT}/core/desk/src")
