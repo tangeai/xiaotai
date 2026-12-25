@@ -19,6 +19,7 @@ def new_board(root):
     board["wiring"]["devices"]["display"].update(mirror_y=False)
     board["peripherals"]["display"]["height"] = 32
     board["capabilities"].remove("buttons")
+    board["keys"] = []
     del board["wiring"]["devices"]["buttons"]
     board["peripherals"]["buttons"] = {"presence": "absent"}
     return board
