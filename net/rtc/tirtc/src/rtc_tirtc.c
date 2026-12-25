@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include "tirtc/tiRTC.h"
+#include "xiaotai/port/log.h"
 #include "xiaotai/port/mem.h"
 #include "xiaotai/port/os.h"
 
@@ -77,7 +78,11 @@ typedef struct {
 enum {
     TIRTC_DEFAULT_SEND_BUFFER_BYTES = 100U * 1024U,
     TIRTC_EXTERNAL_SEND_BUFFER_BYTES = 2U * 1024U * 1024U,
+    TIRTC_AUDIO_ALAW_MAX_PACKET = 8192U,
 };
+_Static_assert(XIAOTAI_RTC_TIRTC_FRAME_MAX > 0U &&
+               XIAOTAI_RTC_TIRTC_FRAME_MAX <= TIRTC_AUDIO_ALAW_MAX_PACKET,
+               "audio chunk limit must be in 1..TIRTC_AUDIO_ALAW_MAX_PACKET");
 
 static struct {
     xiaotai_rtc_tirtc_config_t config;
@@ -379,13 +384,43 @@ static bool enqueue_frame(tirtc_conn_t hconn, xiaotai_rtc_media_t media, uint8_t
 static void on_audio(tirtc_conn_t hconn, const TIRTCFRAMEINFO *fi, void *data)
 {
     if (!enter_callback(false)) return;
-    if (!fi || fi->media != TIRTC_AUDIO_ALAW || fi->flags != TIRTC_AUDIOSAMPLE_8K16B1C) {
-        atomic_fetch_add(&s.audio_rejected, 1U);
+    if (!fi || !data || fi->media != TIRTC_AUDIO_ALAW || fi->flags != TIRTC_AUDIOSAMPLE_8K16B1C ||
+        fi->length == 0U || fi->length > (uint32_t)TIRTC_AUDIO_ALAW_MAX_PACKET) {
+        const unsigned rej = atomic_fetch_add(&s.audio_rejected, 1U) + 1U;
+        if (rej <= 3U || (rej % 100U) == 0U) {
+            XIAOTAI_LOGW("tirtc", "audio rx reject count=%u stream=%u media=%u flags=%u len=%u",
+                         rej, fi ? (unsigned)fi->stream_id : 0U, fi ? (unsigned)fi->media : 0U,
+                         fi ? (unsigned)fi->flags : 0U, fi ? (unsigned)fi->length : 0U);
+        }
         leave_callback(false);
         return;
     }
     atomic_fetch_add(&s.audio_received, 1U);
-    leave_callback(enqueue_frame(hconn, XIAOTAI_RTC_MEDIA_AUDIO, XIAOTAI_RTC_VIDEO_NONE, fi, data));
+    /* enqueue_frame() only uses video_pool for XIAOTAI_RTC_MEDIA_VIDEO; audio always rides
+     * the inline ring slot bounded by XIAOTAI_RTC_TIRTC_FRAME_MAX (320 B = 40 ms). */
+    const uint32_t max_chunk = XIAOTAI_RTC_TIRTC_FRAME_MAX;
+    if (fi->length <= max_chunk) {
+        leave_callback(enqueue_frame(hconn, XIAOTAI_RTC_MEDIA_AUDIO, XIAOTAI_RTC_VIDEO_NONE, fi, data));
+        return;
+    }
+    /* 8 kHz mono G.711 A-law is stateless (1 byte = 1 sample = 0.125 ms); split oversize
+     * browser/H5 packets into bounded chunks and abort on the first enqueue failure so
+     * trailing chunks are never delivered out of order. */
+    const uint8_t *bytes = (const uint8_t *)data;
+    bool any_queued = false;
+    for (uint32_t offset = 0U; offset < fi->length;) {
+        const uint32_t remain = fi->length - offset;
+        const uint32_t chunk = remain > max_chunk ? max_chunk : remain;
+        TIRTCFRAMEINFO sub = *fi;
+        sub.length = chunk;
+        sub.ts = fi->ts + (offset / 8U);
+        if (!enqueue_frame(hconn, XIAOTAI_RTC_MEDIA_AUDIO, XIAOTAI_RTC_VIDEO_NONE, &sub, bytes + offset)) {
+            break;
+        }
+        any_queued = true;
+        offset += chunk;
+    }
+    leave_callback(any_queued);
 }
 
 /* H.264 and JPEG pictures; what does not fit the ring is dropped (counted). */
