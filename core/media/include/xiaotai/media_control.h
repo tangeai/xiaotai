@@ -90,16 +90,18 @@ typedef enum {
 
 typedef enum {
     XIAOTAI_H264_LIVE = 0,  /* 800000 bits/s */
-    XIAOTAI_H264_SELF_TEST  /* 2000000 bits/s */
+    XIAOTAI_H264_SELF_TEST, /* 2000000 bits/s */
+    XIAOTAI_H264_VOIP       /* VoIP 320x240@15fps, 200000 bits/s */
 } xiaotai_h264_profile_t;
 
 /* Same lifecycle and rollback as prepare. The original prepare selects
  * DEFAULT and LIVE. Choices apply only to this generation. Continuous
  * playback primes for 320 ms of audio or 320 ms from the first block,
  * whichever comes first. Burst playback accommodates 20 s of queued audio.
- * Unknown values, non-default policy without playback or SELF_TEST without
- * H.264 return INVALID. Missing capability returns UNSUPPORTED and buffer
- * allocation failure returns NO_MEMORY. Never substitute another profile. */
+ * Unknown values, non-default policy without playback or non-default H.264
+ * profile without H.264 return INVALID. Missing capability returns UNSUPPORTED
+ * and buffer allocation failure returns NO_MEMORY. Never substitute another
+ * profile. */
 xiaotai_media_status_t xiaotai_media_prepare_profile(uint64_t generation, const xiaotai_media_config_t *config,
                                                      xiaotai_playback_policy_t policy, xiaotai_h264_profile_t profile);
 

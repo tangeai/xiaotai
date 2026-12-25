@@ -926,7 +926,16 @@ static void signal_cases(Session *s, const CS(session_options) *opt, const CS(lo
     };
     expected_profiles = "\"build_number\":2026,";
     for (unsigned i = 0; i < sizeof cases / sizeof *cases; ++i) {
-        layout.stream_layout = (CS(video_layout)){cases[i].width, cases[i].height, cases[i].rotation, true};
+        layout.stream_layout = (CS(video_layout)){
+            .up_width = cases[i].width,
+            .up_height = cases[i].height,
+            .camera_rotation_deg = cases[i].rotation,
+            .has_video_layout = true,
+        };
+        assert(!layout.stream_layout.down_video_rotation_deg && !layout.stream_layout.has_down_video_rotation &&
+               !layout.stream_layout.has_mirror && !layout.stream_layout.hor_mirror &&
+               !layout.stream_layout.vert_mirror &&
+               layout.stream_layout.video_res_mode == XIAOTAI_CLOUD_SERVICE_VIDEO_RES_MODE_NONE);
         assert(!CS(profile)(s, &layout));
         char fields[128];
         snprintf(fields, sizeof fields, "\"aspect_ratio\":%s,\"camera_rotation\":%u,\"object_fit\":\"contain\"",
@@ -956,7 +965,8 @@ static void signal_cases(Session *s, const CS(session_options) *opt, const CS(lo
     expected_profiles = "\"up_video_mt\":[\"h264\",\"mjpeg\"],\"down_video_mt\":[\"h264\",\"mjpeg\"]";
     assert(!CS(profile)(s, &large) && profile_bytes > 1024);
     large.voip.up_video = large.voip.down_video = 3;
-    large.stream_layout = large.call_layout = large.voip_layout = (CS(video_layout)){65535, 7, 180, true};
+    large.stream_layout = large.call_layout = large.voip_layout = (CS(video_layout)){
+        .up_width = 65535, .up_height = 7, .camera_rotation_deg = 180, .has_video_layout = true};
     large.screen_width = large.screen_height = UINT16_MAX;
     large.build_number = UINT32_MAX;
     strcpy(large.version, "99999.99999.99999");

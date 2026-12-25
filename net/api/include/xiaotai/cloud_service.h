@@ -47,15 +47,36 @@ typedef struct {
     uint8_t op, up_audio, down_audio, up_video, down_video;
 } xiaotai_cloud_service_profile_scene;
 
+typedef enum {
+    XIAOTAI_CLOUD_SERVICE_VIDEO_RES_MODE_NONE = 0,   /* 省略 video_res_mode */
+    XIAOTAI_CLOUD_SERVICE_VIDEO_RES_MODE_FIT_SCREEN, /* "fit_screen" */
+    XIAOTAI_CLOUD_SERVICE_VIDEO_RES_MODE_FILL_SCREEN /* "fill_screen" */
+} xiaotai_cloud_service_video_res_mode;
+
 /* 仅当场景为 REPLACE、up_video 指定有效上行视频编码且 has_video_layout
- * 为真时上报数值型 aspect_ratio 和默认值为 "contain" 的 object_fit，
- * 否则省略这两个字段。宽高为旋转前的实际采集像素数。
+ * 为真时上报数值型 aspect_ratio、camera_rotation 与默认值为 "contain" 的
+ * object_fit，否则省略这些字段。宽高为旋转前的实际采集像素数。
  * camera_rotation_deg 为 90 或 270 时按 up_height / up_width 计算，
  * 为 0 或 180 时按 up_width / up_height 计算，其他值或未声明按 0 度处理。
- * 任一维度为 0 时按 4:3 回退，90/270 度取 0.75，0/180 度取 1.3333333333。 */
+ * 任一维度为 0 时按 4:3 回退，90/270 度取 0.75，0/180 度取 1.3333333333。
+ *
+ * 以下面向微信 VoIP / 通话下行视频的可选扩展字段全部零值默认省略，
+ * 保持既有零初始化调用方向后兼容（JSON 键名与 profiles.voip 约定一致）：
+ * - has_down_video_rotation 为真（且场景为 REPLACE、down_video 为有效编码）
+ *   时上报整数 down_video_rotation（0/90/180/270 度，其他值按 0 度处理）；
+ * - has_mirror 为真（且场景为 REPLACE、任一视频方向有效）时同时上报布尔
+ *   hor_mirror 与 vert_mirror；
+ * - video_res_mode 非 NONE（且场景为 REPLACE、down_video 为有效编码）时上报
+ *   video_res_mode（"fit_screen" / "fill_screen"），非法枚举返回 INVALID_ARG。 */
 typedef struct {
     uint16_t up_width, up_height, camera_rotation_deg;
     bool has_video_layout;
+    uint16_t down_video_rotation_deg;
+    bool has_down_video_rotation;
+    bool has_mirror;
+    bool hor_mirror;
+    bool vert_mirror;
+    xiaotai_cloud_service_video_res_mode video_res_mode;
 } xiaotai_cloud_service_video_layout;
 
 typedef struct {
