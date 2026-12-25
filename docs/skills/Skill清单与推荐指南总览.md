@@ -20,13 +20,13 @@ Skill 是写给 AI 开发工具和人照着执行的检查说明书，放在仓�
 
 | Skill | 负责层级 | 触发时机 | 输入 | 输出 | 产出物 | 拦截规则（打回条件摘要） |
 |---|---|---|---|---|---|---|
-| [pre-pr-check](../../skills/pre-pr-check/SKILL.md) | 全链路 | 提 PR 前 | 基线差异与预检结果 | 六项自审结论 | PR 正文草案 | 门禁失败、越界或验证失实 |
+| [pre-pr-check](../../skills/pre-pr-check/SKILL.md) | 全链路 | 提 PR 及追加返修提交前 | 基线差异与 `check_pr_ready.py` 自查结果 | 六条高频自查与差异审查结论 | PR 正文草案 | 门禁失败、文档红线、内存/板卡规范违约或验证失实 |
 | [master-gate](../../skills/master-gate/SKILL.md) 总控把关 | 全链路 | 每个向 `3.0` 提的 PR；现场说不清是哪一层的问题 | 改动清单与内容；定位故障时加日志 | 改动归层、各 Skill 结论汇总、跨层断口 | PR 描述里的总控结论表 | 规则与实现混提；依赖矩阵违规；把编译写成实板通过；任一下级 Skill 打回 |
 | [layer-l1-app](../../skills/layer-l1-app/SKILL.md) | ① 界面与交互 | 改 `app/`、交互与脚本插件 | 改动；`product.json`、能力表 | 检查项 A1～A12 的结论 | ① 检查结论表 | 越权依赖；直连网络或硬件；自持业务状态；出现芯片或器件型号 |
 | [layer-l2-core](../../skills/layer-l2-core/SKILL.md) | ② 业务 | 改 `core/` 业务或 2.x 业务代码 | 改动；`product.json` | 检查项 C1～C12 的结论 | ② 检查结论表 | 出现 C++；自拼 HTTP/MQTT；回调里改状态；缺测试 |
 | [layer-l3-net](../../skills/layer-l3-net/SKILL.md) | ④a 云服务与传输 | 改 `net/` 或 2.x 网络与 TiRTC 接入 | 改动；`board.json`；TiRTC 来源清单 | 检查项 N1～N12 的结论 | ④a 检查结论表 | TiRTC 离开 `net/rtc/tirtc/`；本层做媒体处理；替业务做决定 |
-| [layer-l4-hal](../../skills/layer-l4-hal/SKILL.md) | ⑤ 外设抽象、⑥ 驱动、板级清单 | 改 `hal/`、`boards/`；新增开发板 | 改动；`board.json`；硬件证据 | 检查项 H1～H11 的结论 | ⑤⑥ 检查结论表 | 清单写产品字段；公开头含原厂类型；⑥ 层引入原厂 SDK 头 |
-| [layer-l5-port](../../skills/layer-l5-port/SKILL.md) | ⑦ 统一芯片接口与移植 | 改 `port/`；移植新系统 | 改动；原厂系统文档 | 检查项 P1～P9 的结论 | ⑦ 移植检查结论表 | 公开接口含原厂类型；反向依赖上层；一致性测试失败 |
+| [layer-l4-hal](../../skills/layer-l4-hal/SKILL.md) | ⑤ 外设抽象、⑥ 驱动、板级清单 | 改 `hal/`、`boards/`；新增开发板 | 改动；`board.json`；硬件证据 | 检查项 H1～H12 的结论 | ⑤⑥ 检查结论表 | 清单写产品字段；公开头含原厂类型；⑥ 层引入原厂 SDK 头；命名或裁剪矩阵不合格 |
+| [layer-l5-port](../../skills/layer-l5-port/SKILL.md) | ⑦ 统一芯片接口与移植 | 改 `port/`；移植新系统 | 改动；原厂系统文档 | 检查项 P1～P10 的结论 | ⑦ 移植检查结论表 | 公开接口含原厂类型；反向依赖上层；违反内存域与栈契约；一致性测试失败 |
 | [layer-l6-chip](../../skills/layer-l6-chip/SKILL.md) | ⑦ 原厂工程 | 改 `firmware/`、SDK 版本或补丁、分区 | 改动；`board.json`；板卡指南 | 检查项 F1～F12 的结论 | ⑦ 工程检查结论表 | 改原厂源码副本；混入 UI 或业务；把编译写成实板通过 |
 | [port-new-chip](../../skills/port-new-chip/SKILL.md) | ⑦ 新芯片接入 | 接入新芯片或新 SDK 系列 | 芯片与 SDK 清单；可选接口清单 | 检查项 X1～X10 的结论 | 新芯片检查结论表 | 无 ADR；改 ①②③；重写可复用驱动 |
 | [new-peripheral-driver](../../skills/new-peripheral-driver/SKILL.md) | ⑥ 跨芯片外设驱动 | 新增或修改 `hal/drivers/` | 器件资料；驱动与契约测试 | 检查项 D1～D9 的结论 | 驱动检查结论表 | 引入原厂头；按芯片复制驱动；缺模拟总线测试 |

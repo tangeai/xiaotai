@@ -29,12 +29,13 @@ description: 小钛 3.0 ⑦ 统一芯片接口与移植检查。改动 port/、�
 | P5 | 失败明确返回 | 创建失败、超时是否返回明确错误码 | 打回 |
 | P6 | 按能力声明 | 未实现的可选接口是否在能力表中如实缺省，而不是假装可用 | 打回 |
 | P7 | 统一总线 | ⑥ 层所需的 I2C/SPI/GPIO/PWM 是否经公开总线契约提供 | 缺失即打回 |
-| P8 | 一致性测试 | 主机和改动涉及的系统是否都跑了一致性测试或 `python3 tools/check_port_contract.py` | 失败即打回；未跑记「待验证」 |
-| P9 | 验证状态 | 是否把编译通过写成实板通过 | 打回 |
+| P8 | 内存域与栈契约 | 含 `xiaotai_mutex_t` / `xiaotai_signal_t` / `xiaotai_queue_t` / `xiaotai_events_t` 的结构体是否严禁落入 `XIAOTAI_MEM_BULK`（满足 ESP-IDF `StaticSemaphore_t` 内部 RAM 契约）；大任务栈是否按 `xiaotai_mem_has_external()` 为无 PSRAM 板卡分档；ARMv8-M 是否避免在 PSRAM 做独占原子操作；Flash/NVS 相关任务是否保持内部 RAM 栈 | 违约即打回 |
+| P9 | 一致性测试 | 主机和改动涉及的系统是否都跑了一致性测试或 `python3 tools/check_port_contract.py` | 失败即打回；未跑记「待验证」 |
+| P10 | 验证状态 | 是否把编译通过写成实板通过 | 打回 |
 
 ## 打回条件汇总
 
-P1～P7、P9 任一不合格，或 P8 测试失败。
+P1～P8、P10 任一不合格，或 P9 测试失败。
 
 ## 输出
 

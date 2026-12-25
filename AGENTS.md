@@ -54,6 +54,15 @@
 
 ### 提交前必须运行
 
+提 PR 与每次追加评审修改前，第一道必跑命令：
+
+```bash
+git fetch origin 3.0
+python3 tools/check_pr_ready.py --base origin/3.0
+```
+
+全量回归与必过门禁：
+
 ```bash
 bash tools/check.sh
 python3 tools/check_3_0_boundaries.py

@@ -176,18 +176,17 @@ PR 必填：所属模块、是否改接口或受保护路径、验证状态、�
 
 ### 提 PR 前本地预检与 AI 自审
 
-在仓库根目录更新基线，运行快速预检。需要全量回归和结构化结果时运行第三行。
+在仓库根目录先更新基线，运行第一道统一自查命令。快速自查可加 `--quick`，需要全量回归与结构化结果时加 `--full --json`：
 
 ```bash
-git fetch origin
-python3 tools/pre_pr_check.py
-python3 tools/pre_pr_check.py --full --json
+git fetch origin 3.0
+python3 tools/check_pr_ready.py --base origin/3.0
+python3 tools/check_pr_ready.py --base origin/3.0 --full --json
 ```
 
-默认按 `origin/3.0...HEAD` 选择定向测试，可用 `--base` 改基线、`--list` 查看命令。
-修复所有 FAIL。SKIP 仍待验证，可用 `--docker` 查看容器复跑命令。
-用 `--install-hook` 安装推送前核心检查，`--uninstall-hook` 卸载，已有自定义钩子会保留。
-让编码助手按 [提交前预审指南](../skills/pre-pr-check/SKILL.md) 复核差异并起草 PR 正文。
+`tools/check_pr_ready.py` 串联基线与冲突预检、逐提交历史卫生与 DCO/Refs 核查、受保护路径与混改预警、公开文档红线静态扫描、跨平台内存与任务栈护栏、板卡命名与清单一致性以及核心 3.0 门禁。
+
+修复所有 FAIL，逐项确认 WARN，对 SKIP 在对应 Linux 容器中补验。如需在本地安装 `pre-push` 钩子，可使用 `python3 tools/pre_pr_check.py --install-hook`（`--uninstall-hook` 卸载，已有自定义钩子会保留）。让编码助手按 [提交前预审指南](../skills/pre-pr-check/SKILL.md) 逐项核对六条高频自查清单并起草 PR 正文。
 
 ## 11. 验证与发布
 
