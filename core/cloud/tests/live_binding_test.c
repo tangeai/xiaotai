@@ -30,6 +30,7 @@ typedef xiaotai_cloud_service_session Session;
 typedef xiaotai_mqtt_t Client;
 
 static atomic_uint g_opens, g_publishes, g_logins, g_reports;
+static atomic_uint g_live_bind_task_creates;
 static atomic_bool g_drop_puback, g_reject_commit, g_bad_readback, g_send_grant, g_block_report;
 static atomic_bool g_hold_bind_close_busy;
 static atomic_uint g_bind_close_calls;
@@ -127,6 +128,16 @@ xiaotai_err_t __wrap_xiaotai_cloud_service_bind_close(Session *s)
     atomic_fetch_add(&g_bind_close_calls, 1U);
     if (atomic_load(&g_hold_bind_close_busy)) return XIAOTAI_ERR_BUSY;
     return __real_xiaotai_cloud_service_bind_close(s);
+}
+
+xiaotai_err_t __real_xiaotai_task_create(const xiaotai_task_config_t *cfg, xiaotai_task_t *task);
+xiaotai_err_t __wrap_xiaotai_task_create(const xiaotai_task_config_t *cfg, xiaotai_task_t *task)
+{
+    if (cfg && cfg->name && strcmp(cfg->name, "live_bind") == 0) {
+        assert(cfg->stack == XIAOTAI_MEM_BULK);
+        atomic_fetch_add(&g_live_bind_task_creates, 1U);
+    }
+    return __real_xiaotai_task_create(cfg, task);
 }
 
 xiaotai_err_t __real_xiaotai_kv_get_str(const char *, const char *, char *, size_t, uint32_t);
@@ -820,6 +831,7 @@ int main(void)
     test_p0_5_reset_timeout_while_worker_blocked_in_slow_call();
     test_p0_3_not_sent_receipt_retry_and_close();
     test_c5_2_close_bound_busy_over_1s_never_abandons();
+    assert(atomic_load(&g_live_bind_task_creates) > 0U);
     xiaotai_live_binding_reset();
     xiaotai_framework_reset();
     xiaotai_signal_deinit(&g_report_release);

@@ -25,9 +25,20 @@
 
 static xiaotai_signal_t s_settled;
 static atomic_bool s_fail_worker_run;
+static atomic_uint s_live_ai_io_task_creates;
 static pthread_t s_test_main_tid;
 
 static void on_settled(void *ctx);
+
+xiaotai_err_t __real_xiaotai_task_create(const xiaotai_task_config_t *cfg, xiaotai_task_t *task);
+xiaotai_err_t __wrap_xiaotai_task_create(const xiaotai_task_config_t *cfg, xiaotai_task_t *task)
+{
+    if (cfg && cfg->name && strcmp(cfg->name, "live_ai_io") == 0) {
+        assert(cfg->stack == XIAOTAI_MEM_BULK);
+        atomic_fetch_add(&s_live_ai_io_task_creates, 1U);
+    }
+    return __real_xiaotai_task_create(cfg, task);
+}
 
 xiaotai_err_t __real_xiaotai_run(void (*fn)(void *), void *ctx);
 xiaotai_err_t __wrap_xiaotai_run(void (*fn)(void *), void *ctx)
@@ -6483,6 +6494,7 @@ int main(int argc, char **argv)
     if (!only || !strcmp(only, "b2_2_c2_p0")) test_b2_2_c2_p0_worker_drain_keeps_fg_lease_and_gates_call_lease();
     if (!only || !strcmp(only, "b2_2_c2_p1_1")) test_b2_2_c2_p1_1_answer_reads_authoritative_returning_snapshot();
     if (!only || !strcmp(only, "b2_2_c2_p1_2")) test_b2_2_c2_p1_2_ai_stop_holds_lease_until_end_and_idle();
+    if (!only) assert(atomic_load(&s_live_ai_io_task_creates) > 0U);
     xiaotai_live_reset();
     xiaotai_framework_reset();
     xiaotai_signal_deinit(&s_settled);

@@ -1252,6 +1252,7 @@ static xiaotai_err_t launch(Session *s, Mode mode, uint64_t generation)
                                      .entry = owner,
                                      .arg = r,
                                      .stack_bytes = 12288,
+                                     .stack = XIAOTAI_MEM_BULK,
                                      .priority = 4,
                                      .core = XIAOTAI_CORE_ANY};
         uint64_t previous = highest;
