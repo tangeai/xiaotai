@@ -34,6 +34,8 @@ typedef struct {
     int (*volume)(int percent);
     int (*get_volume)(void);
     int (*read)(int16_t *pcm, size_t capacity, xt_audio_meta_t *info, int detect, int timeout_ms);
+    /* -EAGAIN guarantees zero samples accepted. A timeout may have written
+     * samples and must not be retried. A zero budget performs one poll. */
     int (*write)(const int16_t *pcm, unsigned count, int boost, int timeout_ms);
     int (*flush)(void);
     /* Whether the optional 4:3 mode produces 3:4 encoded frames. */

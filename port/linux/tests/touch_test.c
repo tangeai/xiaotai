@@ -2,6 +2,9 @@
 #define _POSIX_C_SOURCE 200809L
 #include "panel_driver.h"
 
+#ifdef NDEBUG
+#undef NDEBUG
+#endif
 #include <assert.h>
 #include <errno.h>
 #include <linux/input.h>

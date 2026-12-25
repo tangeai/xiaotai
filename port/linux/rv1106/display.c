@@ -14,7 +14,6 @@
 #include <unistd.h>
 #include "panel_driver.h"
 #include <glob.h>
-#include <pthread.h>
 #include <stdarg.h>
 #include <strings.h>
 #include <sys/stat.h>
@@ -86,8 +85,7 @@ static int native_xrgb32_layout(const struct fb_var_screeninfo *var)
 }
 
 typedef struct {
-    int opened, fb, owner_valid;
-    pthread_t owner;
+    int opened, fb;
     unsigned width, height;
     struct fb_fix_screeninfo fix;
     struct fb_var_screeninfo var;
@@ -107,17 +105,14 @@ static int fail(const char *format, ...)
     return -1;
 }
 
-static int owned(void)
-{
-    return !platform.owner_valid || pthread_equal(platform.owner, pthread_self());
-}
-
+/* The public stream is serialized. Open, presentation and teardown may be
+ * executed by different tasks after the caller transfers ownership. */
 const char *xt_panel_error(void) { return platform.error; }
 
 int xt_panel_present(unsigned x0, unsigned y0, unsigned width, unsigned height,
                      const void *colors)
 {
-    if (!owned() || !platform.opened || !colors || !width || !height ||
+    if (!platform.opened || !colors || !width || !height ||
         x0 >= platform.width || y0 >= platform.height ||
         width > platform.width - x0 || height > platform.height - y0) return -1;
     const int left = (int)x0, top = (int)y0;
@@ -164,7 +159,6 @@ static void find_backlight(void)
 
 void xt_panel_close(void)
 {
-    if (!owned()) return;
     if (platform.mapped) munmap(platform.mapped, platform.fix.smem_len);
     if (platform.fb >= 0) close(platform.fb);
     char error[sizeof(platform.error)];
@@ -176,10 +170,8 @@ void xt_panel_close(void)
 
 int xt_panel_open(unsigned width, unsigned height)
 {
-    if (!owned()) return -1;
     if (platform.opened) return (platform.width == width && platform.height == height) ? 0 : -1;
     platform.error[0] = 0;
-    platform.owner = pthread_self(); platform.owner_valid = 1;
     {
         const char *path = getenv("LUCKFOX_UI_FBDEV");
         if (!path || !*path) path = "/dev/fb0";
@@ -231,7 +223,7 @@ static int write_backlight_attribute(const char *attribute, int value)
 
 int xt_panel_brightness(int percent)
 {
-    if (!owned() || !platform.opened) return -1;
+    if (!platform.opened) return -1;
     if (percent < 0 || percent > 100) return fail("brightness must be 0..100");
     if (!platform.backlight[0]) find_backlight();
     int wrote_backlight = 0;

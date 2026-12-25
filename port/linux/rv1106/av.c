@@ -551,23 +551,35 @@ static int write_pcm_locked(const int16_t *mono, unsigned count, int boost, int 
     /* SendFrame retains a reference while AO consumes the asynchronous frame. */
     if (RK_MPI_MB_ReleaseMB(block)) return -EIO;
     if ((result == RK_ERR_AO_BUF_FULL || result == RK_ERR_AO_BUSY ||
-                 result == -EAGAIN || result == -ETIMEDOUT)) return -EAGAIN;
+                 result == -EAGAIN)) return -EAGAIN;
+    if (result == -ETIMEDOUT) return -ETIMEDOUT;
     return result ? -EIO : 0;
 }
 
 static int flush_pcm(void)
 {
     if (pthread_rwlock_tryrdlock(&g.pcm)) return -EAGAIN;
-    int result = g.pcm_ready && g.ao_chn && RK_MPI_AO_ClearChnBuf(0, 0) ? -EIO : 0;
+    int result = !g.pcm_ready || !g.ao_chn ? -EAGAIN :
+                 (RK_MPI_AO_ClearChnBuf(0, 0) ? -EIO : 0);
     pthread_rwlock_unlock(&g.pcm);
     return result;
+}
+
+/* Only an empty or momentarily busy queue can be retried. Fatal hardware
+ * failures must reach the owner instead of spinning until its deadline. */
+static int capture_error(RK_S32 result, RK_S32 empty, RK_S32 busy)
+{
+    if (result == empty || result == busy || result == -EAGAIN || result == -ETIMEDOUT)
+        return -EAGAIN;
+    return -EIO;
 }
 
 static int read_pcm_locked(int16_t *pcm, size_t capacity, xt_audio_meta_t *info, int detect, int timeout_ms)
 {
     if (!pcm || !info || !g.ai_chn) return -EINVAL;
     AUDIO_FRAME_S frame = {0};
-    if (RK_MPI_AI_GetFrame(0, 0, &frame, NULL, timeout_ms)) return -EAGAIN;
+    RK_S32 status = RK_MPI_AI_GetFrame(0, 0, &frame, NULL, timeout_ms);
+    if (status) return capture_error(status, RK_ERR_AI_BUF_EMPTY, RK_ERR_AI_BUSY);
     const void *data = map_payload(frame.pMbBlk, frame.u32Len);
     size_t n = frame.u32Len / sizeof(int16_t);
     int rc = -EPROTO;
@@ -636,7 +648,9 @@ static int start_audio(void)
     const char *vqe_file = setting("LUCKFOX_VQE_CONFIG", "/oem/usr/share/vqefiles/config_aivqe.json");
     if (access(vqe_file, R_OK)) { fprintf(stderr, "media: VQE config unavailable: %s\n", vqe_file); return -ENOENT; }
     if (route_mode && output_route_snapshot()) return -EIO;
-    if (!RK_MPI_AMIX_GetControl(0, "I2STDM Digital Loopback Mode", g.old_loopback)) g.loopback_saved = 1;
+    memset(g.old_loopback, 0, sizeof(g.old_loopback));
+    g.loopback_saved = !RK_MPI_AMIX_GetControl(0, "I2STDM Digital Loopback Mode", g.old_loopback)
+        && g.old_loopback[0] && memchr(g.old_loopback, 0, sizeof(g.old_loopback));
     CHECK_RK(RK_MPI_AMIX_SetControl(0, "I2STDM Digital Loopback Mode", "Mode2"));
     AIO_ATTR_S attr = {0};
     snprintf((char *)attr.u8CardName, sizeof(attr.u8CardName), "%s", "hw:0,0");
@@ -850,7 +864,11 @@ static int camera_frame(uint8_t buffer[XT_NV12_BYTES]) {
     VIDEO_FRAME_INFO_S info = {0};
     /* Keep the lease lock across acquire/copy/release. A call never sees a
      * borrowed VI buffer. Poll rather than delaying a high-priority lease. */
-    if (RK_MPI_VI_GetChnFrame(0, 0, &info, 0)) { rc = -EAGAIN; goto done; }
+    RK_S32 status = RK_MPI_VI_GetChnFrame(0, 0, &info, 0);
+    if (status) {
+        rc = capture_error(status, RK_ERR_VI_BUF_EMPTY, RK_ERR_VI_BUSY);
+        goto done;
+    }
     VIDEO_FRAME_S *frame = &info.stVFrame;
     size_t stride = frame->u32VirWidth;
     size_t rows = frame->u32VirHeight;
@@ -1018,7 +1036,8 @@ static int read_video_locked(uint8_t *dst, size_t cap, xt_video_meta_t *out, int
     if (key && RK_MPI_VENC_RequestIDR(0, RK_FALSE)) return -EIO;
     VENC_PACK_S packs[16] = {0};
     VENC_STREAM_S stream = {.pstPack = packs, .u32PackCount = 16};
-    if (RK_MPI_VENC_GetStream(0, &stream, timeout_ms)) return -EAGAIN;
+    RK_S32 status = RK_MPI_VENC_GetStream(0, &stream, timeout_ms);
+    if (status) return capture_error(status, RK_ERR_VENC_BUF_EMPTY, RK_ERR_VENC_BUSY);
     int rc = -EOVERFLOW;
     size_t n = 0;
     if (stream.pstPack != packs || !stream.u32PackCount || stream.u32PackCount > 16) goto done;
