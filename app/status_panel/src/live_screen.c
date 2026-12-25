@@ -894,9 +894,11 @@ static void build_view(const xiaotai_live_screen_t *s, const xiaotai_ui_snapshot
     }
 }
 
-static uint16_t shown_action(const xiaotai_live_screen_t *s, uint16_t x, uint16_t y)
+/* area is the place of 挂断, 拒接 or a button in the row, when one of them was hit. */
+static uint16_t shown_action(const xiaotai_live_screen_t *s, uint16_t x, uint16_t y, xiaotai_live_screen_area_t *area)
 {
     const xiaotai_live_screen_view_t *v = &s->shown;
+    *area = s->row_rect;
     if (v->overlay) {
         const bool answerable = v->overlay_yes[0] != '\0';
         if (!point_in(&s->overlay_rect, x, y)) {
@@ -913,6 +915,7 @@ static uint16_t shown_action(const xiaotai_live_screen_t *s, uint16_t x, uint16_
         };
         const xiaotai_live_screen_area_t yes_r = split_rect(&btn_band, 0U, 2U, 8U);
         const xiaotai_live_screen_area_t no_r = split_rect(&btn_band, 1U, 2U, 8U);
+        *area = no_r;
         /* The place of 接听 stays empty, so a second tap there cannot end the call it just answered. */
         if (point_in(&yes_r, x, y)) return answerable ? BTN_OVERLAY_YES : BTN_NONE;
         if (point_in(&no_r, x, y)) return answerable ? BTN_OVERLAY_NO : BTN_HANGUP;
@@ -931,8 +934,8 @@ static uint16_t shown_action(const xiaotai_live_screen_t *s, uint16_t x, uint16_
         unsigned slot = 0U;
         for (unsigned i = 0U; i < XIAOTAI_LIVE_SCREEN_BUTTONS; ++i) {
             if (v->buttons[i].action == BTN_NONE) continue;
-            const xiaotai_live_screen_area_t r = split_rect(&s->row_rect, slot++, nb, 4U);
-            if (point_in(&r, x, y)) return v->buttons[i].disabled ? BTN_NONE : v->buttons[i].action;
+            *area = split_rect(&s->row_rect, slot++, nb, 4U);
+            if (point_in(area, x, y)) return v->buttons[i].disabled ? BTN_NONE : v->buttons[i].action;
         }
     }
     if (point_in(&s->tabbar_rect, x, y)) {
@@ -956,6 +959,56 @@ static xiaotai_err_t post_action(uint8_t action, uint64_t generation, uint16_t v
         .generation = generation,
     };
     return xiaotai_ui_post(&req);
+}
+
+static uint32_t monotonic_now_ms(void);
+
+/* When a call or a talk with 小钛 ends, other buttons come out where 挂断 or 结束 was, and the key that ended it means
+ * something else. The rest of a hasty double press must not dial or start 小钛: until a double-click window after the
+ * old page is gone, the same button or key does nothing in standby. Everything else acts at once, and a new call takes
+ * every press. */
+#define ENDED_PAGE_WAIT_MS 2000U
+static struct {
+    uint64_t generation;             /* what the user ended; 0: nothing to watch */
+    bool ai;                         /* a talk with 小钛, not a call */
+    uint32_t key;                    /* the pressed edge of the key that ended it, */
+    xiaotai_live_screen_area_t area; /* or the button that was touched */
+    bool gone;                       /* since gone_ms */
+    uint32_t over_ms, gone_ms;
+} s_ui_ended;
+
+static xiaotai_err_t end_by_user(uint8_t action, uint64_t generation, uint32_t key,
+                                 const xiaotai_live_screen_area_t *area)
+{
+    const xiaotai_err_t err = post_action(action, generation, 0U, 0U);
+    if (err == XIAOTAI_OK) {
+        memset(&s_ui_ended, 0, sizeof s_ui_ended);
+        s_ui_ended.generation = generation;
+        s_ui_ended.ai = action == XIAOTAI_UI_AI_STOP;
+        s_ui_ended.key = key;
+        if (area) s_ui_ended.area = *area;
+        s_ui_ended.over_ms = monotonic_now_ms();
+    }
+    return err;
+}
+
+/* A dropped press starts the window again, for a user who keeps pressing. */
+static bool drop_second_press(const xiaotai_ui_snapshot_t *snap)
+{
+    if (s_ui_ended.generation == 0U || snap->call.state != XIAOTAI_UI_CALL_IDLE ||
+        (s_ui_ended.ai && snap->ai.state != XIAOTAI_UI_SESSION_IDLE)) {
+        return false;
+    }
+    s_ui_ended.gone = false;
+    return true;
+}
+
+/* The key edges that count. In a room the key is the microphone and keeps working. */
+static uint32_t drop_second_key(const xiaotai_ui_snapshot_t *snap, uint32_t keys)
+{
+    const uint32_t second = keys & s_ui_ended.key;
+    if (second == 0U || snap->room.state != XIAOTAI_UI_SESSION_IDLE || !drop_second_press(snap)) return keys;
+    return keys & ~second;
 }
 
 static xiaotai_err_t release_room_mic_for_leave(xiaotai_live_screen_t *screen, const xiaotai_ui_snapshot_t *snap);
@@ -1162,11 +1215,13 @@ xiaotai_err_t xiaotai_live_screen_touch(xiaotai_live_screen_t *screen, uint16_t 
     if (hit) *hit = false;
     if (!screen) return XIAOTAI_ERR_INVALID_ARG;
     if (!screen->drawn || screen->in_progress || screen->dirty) return XIAOTAI_OK;
-    const uint16_t action = shown_action(screen, x, y);
+    xiaotai_live_screen_area_t area;
+    const uint16_t action = shown_action(screen, x, y, &area);
     if (action == BTN_NONE) return XIAOTAI_OK;
+    const xiaotai_ui_snapshot_t *snap = &screen->last_snapshot;
+    if (point_in(&s_ui_ended.area, x, y) && drop_second_press(snap)) return XIAOTAI_OK;
     if (hit) *hit = true;
 
-    const xiaotai_ui_snapshot_t *snap = &screen->last_snapshot;
     if (action >= BTN_TAB0 && action < BTN_TAB0 + XIAOTAI_LIVE_SCREEN_TABS) {
         if (snap->provisioning == XIAOTAI_UI_SETUP_OFF && !binding_is_foreground(snap->binding.state)) {
             const uint8_t prev_page = screen->page;
@@ -1197,7 +1252,7 @@ xiaotai_err_t xiaotai_live_screen_touch(xiaotai_live_screen_t *screen, uint16_t 
         return post_action(XIAOTAI_UI_ANSWER, snap->call.generation, 0U, 0U);
     }
     case BTN_OVERLAY_NO:
-        return post_action(XIAOTAI_UI_REJECT, snap->call.generation, 0U, 0U);
+        return end_by_user(XIAOTAI_UI_REJECT, snap->call.generation, 0U, &area);
     case BTN_WECHAT_AUDIO:
     case BTN_WECHAT_VIDEO: {
         const uint8_t dial = action == BTN_WECHAT_AUDIO ? XIAOTAI_UI_WECHAT_AUDIO_DIAL : XIAOTAI_UI_WECHAT_VIDEO_DIAL;
@@ -1210,9 +1265,9 @@ xiaotai_err_t xiaotai_live_screen_touch(xiaotai_live_screen_t *screen, uint16_t 
     case BTN_AI_SUBMIT:
         return post_action(XIAOTAI_UI_AI_SUBMIT, snap->ai.generation, 0U, 0U);
     case BTN_AI_STOP:
-        return post_action(XIAOTAI_UI_AI_STOP, snap->ai.generation, 0U, 0U);
+        return end_by_user(XIAOTAI_UI_AI_STOP, snap->ai.generation, 0U, &area);
     case BTN_HANGUP:
-        return post_action(XIAOTAI_UI_HANGUP, snap->call.generation, 0U, 0U);
+        return end_by_user(XIAOTAI_UI_HANGUP, snap->call.generation, 0U, &area);
     case BTN_ROOM_JOIN:
         return post_action(XIAOTAI_UI_ROOM_JOIN, 0U, 0U, 0U);
     case BTN_ROOM_TALK: {
@@ -1532,6 +1587,7 @@ static void reset_ui_input_state(void)
     s_ui_room_hold_gen = 0U;
     s_ui_room_press_gen = 0U;
     s_ui_answered_gen = 0U;
+    memset(&s_ui_ended, 0, sizeof s_ui_ended);
     s_ui_app_foreground = true;
     s_ui_poll_err_count = 0U;
     s_ui_poll_last_err = XIAOTAI_OK;
@@ -1562,6 +1618,36 @@ static uint32_t monotonic_now_ms(void)
     return us > 0 ? (uint32_t)((uint64_t)us / 1000U) : 0U;
 }
 
+static bool ended_page_shown(const xiaotai_live_screen_t *screen)
+{
+    if (!screen || !screen->drawn) return false;
+    const xiaotai_live_screen_view_t *v = &screen->shown;
+    return s_ui_ended.ai ? v->buttons[1].action == BTN_AI_STOP : v->overlay || v->buttons[0].action == BTN_HANGUP;
+}
+
+/* Runs on every input poll. The window counts from the poll that finds the old page gone, not from the request: the
+ * platform and the panel may be slow. A panel that stays busy does not hold the key back for longer than the wait. */
+static void watch_ended(const xiaotai_live_screen_t *screen)
+{
+    if (s_ui_ended.generation == 0U) return;
+    xiaotai_ui_snapshot_t snap = {.version = XIAOTAI_UI_CONTRACT_VERSION, .size = sizeof snap};
+    if (xiaotai_ui_snapshot(&snap) != XIAOTAI_OK) return;
+    const uint32_t now_ms = monotonic_now_ms();
+    const bool live = s_ui_ended.ai ? snap.ai.state != XIAOTAI_UI_SESSION_IDLE &&
+                                          snap.ai.generation == s_ui_ended.generation
+                                    : snap.call.state != XIAOTAI_UI_CALL_IDLE &&
+                                          snap.call.generation == s_ui_ended.generation;
+    if (live) s_ui_ended.over_ms = now_ms;
+    if (live || (ended_page_shown(screen) && (uint32_t)(now_ms - s_ui_ended.over_ms) < ENDED_PAGE_WAIT_MS)) {
+        s_ui_ended.gone = false;
+    } else if (!s_ui_ended.gone) {
+        s_ui_ended.gone = true;
+        s_ui_ended.gone_ms = now_ms;
+    } else if ((uint32_t)(now_ms - s_ui_ended.gone_ms) >= XIAOTAI_KEY_DOUBLE_WINDOW_MS) {
+        s_ui_ended.generation = 0U;
+    }
+}
+
 /* Undeclared keys act on the press itself. The rest of a double click must not hang up the call it just answered. */
 static xiaotai_err_t press_incoming_call(const xiaotai_ui_call_t *call, bool *acted)
 {
@@ -1573,7 +1659,8 @@ static xiaotai_err_t press_incoming_call(const xiaotai_ui_call_t *call, bool *ac
         return XIAOTAI_OK;
     }
     if (acted) *acted = true;
-    const xiaotai_err_t err = post_action(answer ? XIAOTAI_UI_ANSWER : XIAOTAI_UI_HANGUP, call->generation, 0U, 0U);
+    const xiaotai_err_t err = answer ? post_action(XIAOTAI_UI_ANSWER, call->generation, 0U, 0U)
+                                     : end_by_user(XIAOTAI_UI_HANGUP, call->generation, XIAOTAI_LIVE_KEY_PRESSED, NULL);
     if (answer && err == XIAOTAI_OK) {
         s_ui_answered_gen = call->generation;
         s_ui_answered_ms = now_ms;
@@ -1638,6 +1725,7 @@ static xiaotai_err_t dispatch_main_key(const xiaotai_live_screen_t *screen, uint
         return perr;
     }
 
+    if (pressed && drop_second_key(&snap, XIAOTAI_LIVE_KEY_PRESSED) == 0U) return XIAOTAI_OK;
     if (snap.room.state == XIAOTAI_UI_SESSION_ACTIVE && pressed) {
         const xiaotai_err_t perr = post_action(XIAOTAI_UI_ROOM_TALK, snap.room.generation, 0U, 0U);
         if (perr == XIAOTAI_OK && acted) *acted = true;
@@ -1652,7 +1740,7 @@ static xiaotai_err_t dispatch_main_key(const xiaotai_live_screen_t *screen, uint
     if (snap.call.ringing != 0U) return press_incoming_call(&snap.call, acted);
     if (screen && screen->config.dual_eyes && snap.call.state != XIAOTAI_UI_CALL_IDLE) {
         if (acted) *acted = true;
-        return post_action(XIAOTAI_UI_HANGUP, snap.call.generation, 0U, 0U);
+        return end_by_user(XIAOTAI_UI_HANGUP, snap.call.generation, XIAOTAI_LIVE_KEY_PRESSED, NULL);
     }
     if (!snap.resident) return XIAOTAI_ERR_NOT_SUPPORTED;
     if (acted) *acted = true;
@@ -1660,7 +1748,7 @@ static xiaotai_err_t dispatch_main_key(const xiaotai_live_screen_t *screen, uint
         return post_action(XIAOTAI_UI_AI_SUBMIT, snap.ai.generation, 0U, 0U);
     }
     if (snap.ai.state != XIAOTAI_UI_SESSION_IDLE) {
-        return post_action(XIAOTAI_UI_AI_STOP, snap.ai.generation, 0U, 0U);
+        return end_by_user(XIAOTAI_UI_AI_STOP, snap.ai.generation, XIAOTAI_LIVE_KEY_PRESSED, NULL);
     }
     return post_action(XIAOTAI_UI_AI_START, 0U, 0U, 0U);
 }
@@ -1691,6 +1779,14 @@ static xiaotai_key_ctx_t snapshot_key_ctx(const xiaotai_ui_snapshot_t *snap)
 static xiaotai_err_t post_with_acted(uint8_t action, uint64_t generation, uint16_t value, uint8_t muted, bool *acted)
 {
     const xiaotai_err_t err = post_action(action, generation, value, muted);
+    if (err == XIAOTAI_OK && acted) *acted = true;
+    return err;
+}
+
+static xiaotai_err_t end_by_key(uint8_t action, uint64_t generation, xiaotai_key_id_t key, bool *acted)
+{
+    const uint32_t edge = key == XIAOTAI_KEY_ID_CALL ? XIAOTAI_LIVE_KEY_CALL_PRESSED : XIAOTAI_LIVE_KEY_PRESSED;
+    const xiaotai_err_t err = end_by_user(action, generation, edge, NULL);
     if (err == XIAOTAI_OK && acted) *acted = true;
     return err;
 }
@@ -1758,11 +1854,11 @@ static xiaotai_err_t dispatch_gesture_event(const xiaotai_ui_snapshot_t *snap, x
                 return post_with_acted(XIAOTAI_UI_ANSWER, snap->call.generation, 0U, 0U, acted);
             }
             if (ev->kind == XIAOTAI_KEY_GESTURE_DOUBLE || ev->kind == XIAOTAI_KEY_GESTURE_LONG_700) {
-                return post_with_acted(XIAOTAI_UI_REJECT, snap->call.generation, 0U, 0U, acted);
+                return end_by_key(XIAOTAI_UI_REJECT, snap->call.generation, ev->key, acted);
             }
         } else if (ctx == XIAOTAI_KEY_CTX_IN_CALL) {
             if (ev->kind == XIAOTAI_KEY_GESTURE_SHORT) {
-                return post_with_acted(XIAOTAI_UI_HANGUP, snap->call.generation, 0U, 0U, acted);
+                return end_by_key(XIAOTAI_UI_HANGUP, snap->call.generation, ev->key, acted);
             }
         } else if (ctx == XIAOTAI_KEY_CTX_IDLE && ev->kind == XIAOTAI_KEY_GESTURE_SHORT &&
                    snap->contacts_generation != 0U) {
@@ -1783,12 +1879,12 @@ static xiaotai_err_t dispatch_gesture_event(const xiaotai_ui_snapshot_t *snap, x
                 return post_with_acted(XIAOTAI_UI_ANSWER, snap->call.generation, 0U, 0U, acted);
             }
             if (ev->kind == XIAOTAI_KEY_GESTURE_DOUBLE || ev->kind == XIAOTAI_KEY_GESTURE_LONG_700) {
-                return post_with_acted(XIAOTAI_UI_REJECT, snap->call.generation, 0U, 0U, acted);
+                return end_by_key(XIAOTAI_UI_REJECT, snap->call.generation, ev->key, acted);
             }
             break;
         case XIAOTAI_KEY_CTX_IN_CALL:
             if (ev->kind == XIAOTAI_KEY_GESTURE_SHORT) {
-                return post_with_acted(XIAOTAI_UI_HANGUP, snap->call.generation, 0U, 0U, acted);
+                return end_by_key(XIAOTAI_UI_HANGUP, snap->call.generation, ev->key, acted);
             }
             break;
         case XIAOTAI_KEY_CTX_ROOM_ACTIVE:
@@ -1799,12 +1895,13 @@ static xiaotai_err_t dispatch_gesture_event(const xiaotai_ui_snapshot_t *snap, x
             break;
         case XIAOTAI_KEY_CTX_AI:
             if (ev->kind == XIAOTAI_KEY_GESTURE_DOUBLE || ev->kind == XIAOTAI_KEY_GESTURE_LONG_700) {
-                return post_with_acted(XIAOTAI_UI_AI_STOP, snap->ai.generation, 0U, 0U, acted);
+                return end_by_key(XIAOTAI_UI_AI_STOP, snap->ai.generation, ev->key, acted);
             }
             if (ev->kind == XIAOTAI_KEY_GESTURE_SHORT) {
-                const uint8_t act =
-                    snap->ai.state == XIAOTAI_UI_SESSION_ACTIVE ? XIAOTAI_UI_AI_SUBMIT : XIAOTAI_UI_AI_STOP;
-                return post_with_acted(act, snap->ai.generation, 0U, 0U, acted);
+                if (snap->ai.state != XIAOTAI_UI_SESSION_ACTIVE) {
+                    return end_by_key(XIAOTAI_UI_AI_STOP, snap->ai.generation, ev->key, acted);
+                }
+                return post_with_acted(XIAOTAI_UI_AI_SUBMIT, snap->ai.generation, 0U, 0U, acted);
             }
             break;
         case XIAOTAI_KEY_CTX_IDLE:
@@ -1889,7 +1986,7 @@ static xiaotai_err_t dispatch_explicit_keys(const xiaotai_live_screen_t *screen,
 
     const xiaotai_key_ctx_t ctx = snapshot_key_ctx(&snap);
     xiaotai_key_gesture_event_t events[XIAOTAI_KEY_EVENTS_MAX];
-    const size_t n = xiaotai_key_gesture_step(&s_ui_gesture, filtered, now_ms, ctx, events,
+    const size_t n = xiaotai_key_gesture_step(&s_ui_gesture, drop_second_key(&snap, filtered), now_ms, ctx, events,
                                               XIAOTAI_KEY_EVENTS_MAX);
     if (!s_ui_gesture.slots[XIAOTAI_KEY_ID_MAIN].down &&
         !s_ui_gesture.slots[XIAOTAI_KEY_ID_PTT].down) {
@@ -2008,6 +2105,7 @@ xiaotai_err_t xiaotai_live_ui_poll_input(xiaotai_live_screen_t *screen, xiaotai_
     xiaotai_live_display_t disp = {0};
     if (!xiaotai_live_ui_installed(&disp)) return XIAOTAI_ERR_INVALID_STATE;
     if (!disp.poll) return XIAOTAI_OK;
+    watch_ended(screen);
 
     xiaotai_live_input_t sample = {0};
     const xiaotai_err_t err = disp.poll(&sample);
@@ -2027,7 +2125,8 @@ xiaotai_err_t xiaotai_live_ui_poll_input(xiaotai_live_screen_t *screen, xiaotai_
     /* While painting, only remember a held home dial. Never translate it
      * into another action when a different page or overlay becomes visible. */
     if (screen && screen->drawn) {
-        const uint16_t action = shown_action(screen, sample.x, sample.y);
+        xiaotai_live_screen_area_t area;
+        const uint16_t action = shown_action(screen, sample.x, sample.y, &area);
         if (!sample.down || action != screen->held_dial) screen->held_dial = BTN_NONE;
         if (landing && screen->in_progress && (action == BTN_WECHAT_VIDEO || action == BTN_WECHAT_AUDIO) &&
             !screen->pending_view.overlay && !memcmp(screen->shown.buttons, screen->pending_view.buttons,
