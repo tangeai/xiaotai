@@ -73,6 +73,6 @@ BK7258 版本 2 草案统一指向共享工程 `firmware/beken/app`，沿用 `sd
 
 [器件目录](devices.json) 按 [接线工厂](../../tools/firmware/board_wiring.py) 的驱动名索引。先按 `targets` 和 `role` 筛选，再按 `buses` 查询板级 Schema 中对应的总线引脚。器件自有引脚与参数分开列出。`sdk_components` 记录直接相关的 SDK 组件，来源见 [驱动](../../hal/drivers/CMakeLists.txt)、[摄像头](../../hal/drivers/camera/CMakeLists.txt) 和 [协处理器](../../hal/drivers/hosted/CMakeLists.txt) 的构建配置。
 
-[芯片目录](chips.json) 覆盖当前接线工厂支持的四款 ESP 芯片。每项的 `sources` 指向厂商 GPIO 和原理图指南。`matrix` 列出物理 GPIO 可路由的数字功能，`adc` 单列模拟输入。选脚时排除 `flash`、`psram`、`strapping`。若 Flash 或 PSRAM 使用八线模式，还需排除 `octal_memory`。仅在确认两者均不用八线时写 `resources.octal_memory: false` 释放这些脚。
+[芯片目录](chips.json) 覆盖当前接线工厂支持的五款 ESP 芯片。每项的 `sources` 指向厂商 GPIO 和原理图指南。`matrix` 列出物理 GPIO 可路由的数字功能，`adc` 单列模拟输入。选脚时排除 `flash`、`psram`、`strapping`。若 Flash 或 PSRAM 使用八线模式，还需排除 `octal_memory`。仅在确认两者均不用八线时写 `resources.octal_memory: false` 释放这些脚。
 
-`documented_straps` 只保留 [Xmini-C3](../xmini/c3-v3-v3/README.md) 和 [微雪 P4](../waveshare/p4-rev3-v3/README.md) 已有的启动脚用途。芯片、板 ID、字段路径和脚号须同时匹配，仍检查重复占用。选脚还需核对实际模组引出和板级电路。
+`documented_straps` 只保留 [Xmini-C3](../xmini/c3-v3-v3/README.md)、[微雪 P4](../waveshare/p4-rev3-v3/README.md) 和微雪 ESP32-C6-Touch-AMOLED-1.8 V2（[原理图](https://files.waveshare.com/wiki/ESP32-C6-Touch-AMOLED-1.8/ESP32-C6-Touch-AMOLED-1.8-Schematic.pdf)）已有的启动脚用途。硬件 V3 的引脚不同，不适用 V2 的登记。芯片、板 ID、字段路径和脚号须同时匹配，仍检查重复占用。选脚还需核对实际模组引出和板级电路。
