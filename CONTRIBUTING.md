@@ -426,6 +426,9 @@ python3 tools/package_validation_firmware.py --board <board-id>
 python3 tools/release_firmware.py --package <实际生成的验证包路径>
 ```
 
+打包脚本目前只支持 `lckfb-esp32s3`、`m5stack-cores3-lite`、`lckfb-bk7258`、`mgkfb-bk7258`。
+其他板用[编译后只写应用的做法](tools/README.md#打包命令不支持的板)。
+
 BK7258 打包命令必须再加 `--beken-build-profile release`，否则工具默认校验开发
 配置。ESP-IDF 使用原生 `build/`；BK 固定使用 `build/bk7258/<project>/`，
 烧录文件位于其中的 `package/`。开发、发布及功能配置共用同一个工程输出目录，

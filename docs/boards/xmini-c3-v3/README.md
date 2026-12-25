@@ -95,9 +95,11 @@ ESP-IDF 6.1.0 干净树、默认构建（无 TiRTC，按体积优化）的 `idf.
 ## 排查
 
 - 烧完看不到开机日志：控制台在 USB Serial/JTAG 口上，换口或重新插拔后再开串口。
-- 开机报 `hal init` 失败：开机日志里 `i2c0 ... answers at:` 应有 0x18 或 0x19（ES8311）和 0x3c 或 0x3d（OLED），任一个不应答板表就不启动。
+- 日志出现 `hal live prepare failed: <错误码>`：板表没起来，网络、界面和串口命令都不会启动，这时发 AT 命令没有回应。先查 I2C0（SDA GPIO0、SCL GPIO1）的接线和供电：音频芯片 ES8311（地址 0x18 或 0x19）、OLED（0x3c 或 0x3d）任一个不应答都会这样。日志不会列出哪个地址有应答，要用仪器在这两根线上量。
+- 串口能看日志、发命令没反应：等日志出现 `interactive console started (active=1)` 再发 `AT+HELP`，它会列出这版固件真有的命令。出现 `interactive console init failed` 时，屏和网络照常，只是没有串口命令。
+- 没联网：发 `AT+NET`，`connected=1` 表示已连上，`state=unconfigured` 表示设备里没有存过 Wi-Fi。基础版不带配网，串口也没有 `wifi-set` 命令。
 - 屏上下或左右颠倒：板表里的 `mirror_x` / `mirror_y` 按实板再定。
-- 运行中内存不足：没有 PSRAM，`AT+MEM` 看内部 RAM 的最低水位。
+- 运行中内存不足：没有 PSRAM，发 `AT+MEM`，看 `kind=internal` 那行的 `min_free`，它是开机以来内部 RAM 的最低水位。
 
 ## 验证状态与已知限制
 
