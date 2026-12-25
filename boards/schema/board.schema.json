@@ -26,7 +26,7 @@
     "model": {"type": "string", "pattern": "\\S"},
     "revision": {"type": ["string", "null"]},
     "platform": {"enum": ["esp-idf", "beken", "byle"]},
-    "target": {"enum": ["esp32c3", "esp32s3", "esp32p4", "esp32s31", "bk7258", "bk7259", "br28"]},
+    "target": {"enum": ["esp32c3", "esp32c6", "esp32s3", "esp32p4", "esp32s31", "bk7258", "bk7259", "br28"]},
     "sdk": {
       "type": "object",
       "additionalProperties": false,
@@ -188,7 +188,26 @@
     },
     {
       "if": {"properties": {"platform": {"const": "esp-idf"}}},
-      "then": {"properties": {"target": {"enum": ["esp32c3", "esp32p4", "esp32s3", "esp32s31"]}}}
+      "then": {"properties": {"target": {"enum": ["esp32c3", "esp32c6", "esp32p4", "esp32s3", "esp32s31"]}}}
+    },
+    {
+      "if": {"required": ["target"], "properties": {"target": {"const": "esp32c6"}}},
+      "then": {
+        "required": ["wiring", "tier"],
+        "properties": {
+          "schema_version": {"const": 2},
+          "tier": {"const": "T1"},
+          "capabilities": {"not": {"contains": {"const": "aec"}}},
+          "resources": {
+            "required": ["ram_bytes"],
+            "properties": {
+              "psram_bytes": {"const": 0},
+              "ram_bytes": {"maximum": 524288},
+              "octal_memory": {"const": false}
+            }
+          }
+        }
+      }
     },
     {
       "if": {"properties": {"platform": {"const": "beken"}}},
@@ -1138,6 +1157,20 @@
       "required": ["driver", "cs_pin", "reset_pin", "transfer_pixels"],
       "properties": {
         "driver": {"enum": ["co5300"]},
+        "gap_x": {"type": "integer", "minimum": 0, "maximum": 65534, "multipleOf": 2},
+        "switch_only": {"type": "boolean"},
+        "init_commands": {
+          "type": "array", "minItems": 1, "maxItems": 256,
+          "items": {
+            "description": "[command, parameter bytes, delay in ms]",
+            "type": "array", "minItems": 3, "maxItems": 3,
+            "prefixItems": [
+              {"type": "integer", "minimum": 0, "maximum": 255},
+              {"type": "array", "maxItems": 255, "items": {"type": "integer", "minimum": 0, "maximum": 255}},
+              {"type": "integer", "minimum": 0, "maximum": 65535}
+            ]
+          }
+        },
         "cs_pin": {"$ref": "#/$defs/pin"},
         "reset_pin": {"$ref": "#/$defs/optionalPin"},
         "transfer_pixels": {"type": "integer", "minimum": 1, "maximum": 16777216},

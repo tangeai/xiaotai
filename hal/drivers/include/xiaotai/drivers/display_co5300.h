@@ -42,11 +42,19 @@ typedef struct {
      * the controller driver's own. */
     const xiaotai_display_co5300_command_t *init;
     size_t init_count;
-    /* Touch (CST92xx report at register 0xD000); touch_bus NULL: no touch */
+    /* Touch (default CST92xx report at register 0xD000); touch_bus NULL: no touch */
     xiaotai_i2c_bus_t *touch_bus;
-    uint8_t touch_address;             /* 0: 0x5a */
+    uint8_t touch_address;             /* 0 defaults to 0x5a for CST92xx only */
     uint32_t touch_hz;                 /* 0: the bus speed */
     bool touch_mirror_x, touch_mirror_y, touch_swap_xy;
+    /* Future contract only. The current driver neither checks nor applies
+     * these fields; direct C callers must leave all three zero.
+     * Once supported, an odd gap, gap + width > 65536 or CST820 without
+     * its bus and explicit address shall return XIAOTAI_ERR_INVALID_ARG.
+     * switch_only shall suppress both brightness writes and DIMMABLE. */
+    uint16_t gap_x;                    /* even column offset of visible glass */
+    bool touch_cst820;                 /* requires touch_bus and explicit 0x15; report at 0x02 */
+    bool switch_only;                  /* no brightness writes; zero off, nonzero on */
 } xiaotai_display_co5300_config_t;
 
 /* [board] Creates the part without touching the hardware; open() powers it.

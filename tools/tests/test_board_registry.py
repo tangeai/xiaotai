@@ -544,6 +544,86 @@ class BoardContractTest(unittest.TestCase):
             next(iter(data[name].values()))["typo"] = 42
             self.assertFalse(validator.is_valid(data))
 
+    def test_indexed_straps_are_exact(self):
+        validator = self.validator("chips")
+        data = json.loads((self.schema / "chips.json").read_text())
+        chip = data["chips"]["esp32c6"]
+        board_id = "fixture-c6"
+        key = "/wiring/buses/qspi/data_pins/"
+        straps = chip.setdefault("documented_straps", {})
+        straps[board_id] = {key + "3": 4}
+        for suffix in ("4", "03", "-1", "3/0", ""):
+            straps[board_id][key + suffix] = 4
+            self.assertFalse(validator.is_valid(data))
+            del straps[board_id][key + suffix]
+        validator.validate(data)
+        self.board.update(id=board_id, target="esp32c6", project_dir="firmware/esp-idf/app")
+        self.board["resources"].update(psram_bytes=0, ram_bytes=524288)
+        self.board["peripherals"]["display"].update(kind="color-lcd", part="CO5300", width=368, height=448,
+                                                    color_bits=16)
+        self.wiring["devices"]["buttons"]["pin"] = 17
+        self.wiring["devices"]["display"] = dict(driver="co5300", cs_pin=6, reset_pin=-1, transfer_pixels=5888)
+        self.wiring["buses"]["i2c"].update(sda_pin=11, scl_pin=7)
+        self.wiring["buses"]["i2s"].update(mclk_pin=19, bclk_pin=20, ws_pin=22, din_pin=21, dout_pin=23)
+        bus = self.wiring["buses"]["qspi"] = dict(spi_host=1, sclk_pin=0, data_pins=[1, 2, 3, 16], hz=40000000)
+        self.assertEqual(self.validate(self.board, 0), set())
+        from build import check_wiring
+        catalog = json.loads((self.schema / "devices.json").read_text())["devices"]
+        def findings():
+            errors = []
+            check_wiring(self.board, chip, catalog, lambda code, path, *_: errors.append((code, path)))
+            return errors
+
+        bus["data_pins"] = [1, 2, 3, 4]
+        self.assertEqual(findings(), [])
+        self.assertIn(("STRAPPING_PIN", key + "3"), self.validate(self.board))
+        bus["data_pins"] = [1, 2, 4, 3]
+        self.assertIn(("STRAPPING_PIN", key + "2"), findings())
+        bus["data_pins"] = [1, 2, 3, 15]
+        self.assertIn(("STRAPPING_PIN", key + "3"), findings())
+        bus["data_pins"] = [1, 2, 3, 4]
+        self.board["id"] = "other-board"
+        self.assertIn(("STRAPPING_PIN", key + "3"), findings())
+
+    def test_c6_requires_real_internal_memory_budget(self):
+        from firmware import board_wiring
+        self.board.update(id="fixture-c6", target="esp32c6", tier="T1", project_dir="firmware/esp-idf/app")
+        self.board["resources"].update(psram_bytes=0, ram_bytes=524288)
+        self.board["capabilities"].remove("display")
+        self.board["peripherals"]["display"] = {"presence": "absent"}
+        del self.wiring["devices"]["display"]
+        self.wiring["devices"]["buttons"]["pin"] = 17
+        self.wiring["buses"]["i2s"].update(mclk_pin=19, bclk_pin=20, ws_pin=22, din_pin=21, dout_pin=23)
+        self.assertEqual(self.validate(self.board, 0), set())
+        board_wiring.validate(self.board)
+        resources = self.board["resources"]
+        del resources["ram_bytes"]
+        self.assertIn(("REQUIRED", "/resources/ram_bytes"), self.validate(self.board))
+        with self.assertRaises(board_wiring.WiringError):
+            board_wiring.validate(self.board)
+        resources["ram_bytes"] = 524288
+        for obj, key, value in ((self.board, "tier", "T2"),
+                                (self.board, "capabilities", self.board["capabilities"] + ["aec"]),
+                                (self.board["resources"], "psram_bytes", 8388608),
+                                (self.board["resources"], "octal_memory", True),
+                                (self.board["resources"], "ram_bytes", None),
+                                (self.board["resources"], "ram_bytes", False),
+                                (self.board["resources"], "ram_bytes", True),
+                                (self.board["resources"], "ram_bytes", 0),
+                                (self.board["resources"], "ram_bytes", -1),
+                                (self.board["resources"], "ram_bytes", 1.5),
+                                (self.board["resources"], "ram_bytes", 524289)):
+            with self.subTest(key=key):
+                original = obj.get(key)
+                obj[key] = value
+                self.assertTrue(self.validate(self.board))
+                with self.assertRaises(board_wiring.WiringError):
+                    board_wiring.validate(self.board)
+                if original is None:
+                    del obj[key]
+                else:
+                    obj[key] = original
+
     def test_headless_and_flash_sizes(self):
         validator = self.validator("board")
         self.board["peripherals"]["display"] = {"presence": "absent"}

@@ -96,7 +96,7 @@
             "type": "array",
             "uniqueItems": true,
             "minItems": 1,
-            "items": {"enum": ["esp32c3", "esp32s3", "esp32s31", "esp32p4"]}
+            "items": {"enum": ["esp32c3", "esp32c6", "esp32s3", "esp32s31", "esp32p4"]}
           }
         }
       }

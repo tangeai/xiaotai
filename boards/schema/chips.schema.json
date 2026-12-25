@@ -108,7 +108,7 @@
             "propertyNames": {"pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"},
             "additionalProperties": {
               "type": "object",
-              "propertyNames": {"pattern": "^/wiring/(buses|devices)/[a-z0-9_]+/[a-z_]*pin$"},
+              "propertyNames": {"pattern": "^/wiring/((buses|devices)/[a-z0-9_]+/[a-z_]*pin|buses/qspi/data_pins/[0-3])$"},
               "additionalProperties": {"type": "integer", "minimum": 0}
             }
           },
