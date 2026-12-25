@@ -26,6 +26,7 @@ if(XIAOTAI_HOST_SANITIZE)
 endif()
 xiaotai_host_test(framework_stack_measure STACK SOURCES stack_measure_test.c LINK xiaotai_framework)
 xiaotai_host_test(framework_command_completion SOURCES command_completion_test.c LINK xiaotai_framework)
+xiaotai_host_test(framework_task_scope SOURCES task_scope_test.c LINK xiaotai_framework INCLUDE ../internal)
 target_link_options(framework_command_completion PRIVATE "LINKER:--wrap=xiaotai_signal_give")
 xiaotai_host_test(framework_subscription_lifecycle SOURCES subscription_lifecycle_test.c
                   LINK xiaotai_framework INCLUDE ../src)
