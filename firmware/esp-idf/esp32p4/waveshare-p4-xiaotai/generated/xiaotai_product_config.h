@@ -19,7 +19,7 @@
 #define XIAOTAI_PRODUCT_TIER_NAME            "T3"
 #define XIAOTAI_BOARD_TIER_NAME              "T3"
 #define XIAOTAI_PRODUCT_HOME                 "companion"
-#define XIAOTAI_PRODUCT_FEATURES             "ai_talk,call,video_call"
+#define XIAOTAI_PRODUCT_FEATURES             "ai_talk,call,wechat,room,live_view,video_call"
 #define XIAOTAI_PRODUCT_PLUGINS              ""
 #define XIAOTAI_PRODUCT_INTERACTION          "touch-full"
 #define XIAOTAI_PRODUCT_LAYOUT               "compact"

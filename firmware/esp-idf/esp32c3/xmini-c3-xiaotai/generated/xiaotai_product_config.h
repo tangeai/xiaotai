@@ -19,7 +19,7 @@
 #define XIAOTAI_PRODUCT_TIER_NAME      "T1"
 #define XIAOTAI_BOARD_TIER_NAME        "T1"
 #define XIAOTAI_PRODUCT_HOME           "companion"
-#define XIAOTAI_PRODUCT_FEATURES       "ai_talk,call"
+#define XIAOTAI_PRODUCT_FEATURES       "ai_talk,call,wechat,room"
 #define XIAOTAI_PRODUCT_PLUGINS        ""
 #define XIAOTAI_PRODUCT_INTERACTION    "display-key"
 #define XIAOTAI_PRODUCT_LAYOUT         "compact"
