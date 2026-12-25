@@ -317,6 +317,9 @@ static void test_default_auto_bind_without_local_confirm(void)
     assert(run_on_owner(action_cb, &ret) == XIAOTAI_ERR_INVALID_STATE);
     uint64_t g2 = 2U;
     assert(run_on_owner(start_cb, &g2) == XIAOTAI_ERR_INVALID_STATE);
+    /* Cannot mark unbound while stored identity is still VALID. */
+    assert(xiaotai_live_binding_mark_unbound() == XIAOTAI_ERR_INVALID_STATE);
+    assert(xiaotai_live_binding_state(&b) == XIAOTAI_OK && b.state == XIAOTAI_UI_BOUND);
 
     xiaotai_live_binding_reset();
     assert(xiaotai_cloud_service_session_destroy(&s) == XIAOTAI_OK);
