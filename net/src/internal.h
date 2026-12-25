@@ -444,7 +444,12 @@ bool net_gate_bringup(void);
 void net_link_queue_recover(void);
 void net_units_link_address(const xiaotai_net_credentials_t *credentials);
 void net_units_link_provision(bool open, xiaotai_net_provision_reason_t reason);
-xiaotai_err_t net_link_control_enqueue(net_job_fn_t fn, uint32_t arg, bool retry);
+typedef enum {
+    NET_CONTROL_PLAIN = 0,
+    NET_CONTROL_RETRY,       /* refused while a retry is blocked (prepare.retry_blocked) */
+    NET_CONTROL_START_OVER,  /* taken even if a submission could not be stored; fn drops it */
+} net_control_kind_t;
+xiaotai_err_t net_link_control_enqueue(net_job_fn_t fn, uint32_t arg, net_control_kind_t kind);
 void net_link_control_finish(xiaotai_err_t result);
 
 /* [worker] Attempt with net_state->credentials now (UNCONFIGURED without). */
@@ -529,6 +534,8 @@ void net_provision_open(xiaotai_net_provision_reason_t reason);
 /* [worker] Close every open method (an address arrived, or on request). */
 void net_provision_close_all(void);
 bool net_provision_submission_pending(void);
+/* Pending, and the last attempt to store it failed. */
+bool net_provision_submission_unsaved(void);
 
 /* Portal's server and DNS lifetime hooks: provided by NW7/NW8 before bind.
  * The provisioning worker owns AP -> server -> DNS ordering. */

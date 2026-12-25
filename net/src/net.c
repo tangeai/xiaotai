@@ -185,15 +185,18 @@ xiaotai_err_t net_post(net_job_fn_t fn, uint32_t arg, const void *data, size_t s
 
 bool net_on_worker(void) { return atomic_load(&s_worker_running) && xiaotai_task_is_current(&s_worker); }
 
-xiaotai_err_t net_link_control_enqueue(net_job_fn_t fn, uint32_t arg, bool retry)
+xiaotai_err_t net_link_control_enqueue(net_job_fn_t fn, uint32_t arg, net_control_kind_t kind)
 {
     if (!atomic_load(&s_link_controls_ready)) return XIAOTAI_ERR_INVALID_STATE;
     if (!xiaotai_net_driver_bound()) return XIAOTAI_ERR_NOT_SUPPORTED;
     xiaotai_err_t result = net_gate_config_begin();
     if (result != XIAOTAI_OK) return result;
     xiaotai_net_status_t *status = net_status_edit();
-    if (!status->control_pending && !net_provision_submission_pending() &&
-        !(retry && status->prepare.retry_blocked)) {
+    /* Under the status lock: submit() checks control_pending and claims the submission under the same lock. */
+    const bool submission_blocks = net_provision_submission_pending() &&
+                                   !(kind == NET_CONTROL_START_OVER && net_provision_submission_unsaved());
+    if (!status->control_pending && !submission_blocks &&
+        !(kind == NET_CONTROL_RETRY && status->prepare.retry_blocked)) {
         result = net_post(fn, arg, NULL, 0);
         if (result == XIAOTAI_OK) {
             status->control_pending = true;
