@@ -46,6 +46,24 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING)
         SOURCES ../linux/tests/process_test.c ../linux/process.c)
 endif()
 
+# Exercise the Linux stream tables without a vendor SDK, framebuffer or devices.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING)
+    xiaotai_host_test(port_linux_streams
+        SOURCES ../linux/tests/streams_test.c ../linux/chip.c ../linux/av_streams.c
+                ../linux/panel_stream.c chip_suite.c
+        INCLUDE . ../linux/include LINK xiaotai_port)
+    target_compile_definitions(port_linux_streams PRIVATE XIAOTAI_PORT_DISPLAY=1 XIAOTAI_PORT_TOUCH=1)
+    xiaotai_host_test(port_linux_touch SOURCES ../linux/tests/touch_test.c ../linux/rv1106/touch.c
+        INCLUDE ../linux/include ../include)
+    target_compile_definitions(port_linux_touch PRIVATE XT_TOUCH_WIDTH=800 XT_TOUCH_HEIGHT=480)
+    target_link_options(port_linux_touch PRIVATE "LINKER:--wrap=ioctl")
+    xiaotai_host_test(port_linux_device SOURCES ../linux/tests/device_test.c ../linux/rv1106/attach.c
+        INCLUDE ../linux ../linux/include ../include)
+    target_link_libraries(port_linux_device PRIVATE ${CMAKE_DL_LIBS})
+    xiaotai_host_test(port_linux_media_lease
+        SOURCES ../linux/tests/media_lease_test.c ../linux/rv1106/media_lease.c)
+endif()
+
 xiaotai_host_test(port_chip_contract SOURCES chip_contract.c chip_suite.c INCLUDE_ONLY xiaotai_port)
 xiaotai_host_test(port_bus SOURCES bus_test.c chip_suite.c LINK xiaotai_port)
 target_link_options(port_bus PRIVATE "LINKER:--wrap=pthread_mutex_lock" "LINKER:--wrap=pthread_mutex_unlock")
