@@ -210,6 +210,7 @@ int TiRtcServiceRequest(const char *path, const char *body, const char *token, v
                         void *ctx)
 {
     if (strcmp(path, "/v1/wxvoip/reject") || !body || token) return TIRTC_E_INVALID_PARAMETER;
+    if (fake_tirtc.service_result) return fake_tirtc.service_result;
     cb(NULL, ctx);
     return 0;
 }
