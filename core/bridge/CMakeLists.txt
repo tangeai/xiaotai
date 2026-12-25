@@ -16,6 +16,13 @@ xiaotai_host_require(xiaotai_framework xiaotai_desk xiaotai_protocol)
 add_library(xiaotai_bridge STATIC ${bridge_sources})
 target_include_directories(xiaotai_bridge PUBLIC include)
 target_link_libraries(xiaotai_bridge PUBLIC xiaotai_framework xiaotai_desk xiaotai_protocol)
+
+# The desk business as one unit for a desktop front end (xiaotai/desk_assembly.h).
+# Its own target, so a board that links the bridge does not carry it.
+xiaotai_host_require(xiaotai_call xiaotai_ai_chat xiaotai_intercom)
+add_library(xiaotai_desk_assembly STATIC assembly/desk_assembly.c)
+target_link_libraries(xiaotai_desk_assembly PUBLIC xiaotai_framework PRIVATE xiaotai_bridge xiaotai_desk xiaotai_call
+                      xiaotai_ai_chat xiaotai_intercom)
 if(XIAOTAI_HOST_TESTS)
     add_subdirectory(tests)
 endif()

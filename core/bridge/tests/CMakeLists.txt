@@ -5,3 +5,5 @@ xiaotai_host_test(core_bridge SOURCES bridge_test.c LINK xiaotai_bridge xiaotai_
 if(TEST core_bridge)
     set_tests_properties(core_bridge PROPERTIES TIMEOUT 60)
 endif()
+
+xiaotai_host_test(desk_assembly SOURCES desk_assembly_test.c LINK xiaotai_desk_assembly xiaotai_framework xiaotai_port)

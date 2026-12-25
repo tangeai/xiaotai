@@ -8,5 +8,5 @@
 
 | 路径 | 内容 |
 |---|---|
-| `desk_console/` | 桌面样例的文本前端与开机自测 |
+| `desk_console/` | 桌面样例的文本前端与开机自测；`assembly/desk_app.c` 是 Linux 与 Windows 样例共用的命令行应用 |
 | `status_panel/` | 桌面样例实时状态的屏上文字条 |
