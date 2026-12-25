@@ -8,17 +8,18 @@
 | `src/rtc_tirtc.c` | 唯一调用 TiRTC 的文件 |
 | `esp/tirtc_abi.c` | ESP-IDF 构建时核对 FreeRTOS、C 库的结构尺寸与官方库一致，不一致编译失败 |
 | `tests/fake/` | 主机用的薄假 TiRTC：只有后端用到的名字，取官方数值；记录调用顺序和参数，按测试脚本返回，替 SDK 线程触发回调 |
-| `tests/rtc_tirtc_test.c` | 假包上跑真会话核心，编两份：假包带 JitterBuffer 调用的一份，不带的一份（官方 2.6.3 就不带） |
+| `tests/rtc_tirtc_test.c` | 使用模拟 SDK 运行真实会话核心，覆盖抖动缓冲的不同组合与双向 Opus 可选路径 |
 
 ## 行为
 
-- 启动顺序：设服务入口、设备密钥、最大连接数 → `TiRtcInit()` → `TiRtcEnableAudioJitterBuffer(1)` → `TiRtcStart()`。任何一步失败都退回未启动，已初始化的会 `TiRtcUninit()`。
+- 启动时先安装日志回调，设置最大连接数和发送缓存上限，再调用 `TiRtcInit()`。随后配置抖动缓冲、服务入口、设备密钥和客户端 ID，字符串长度不计末尾空字符。初始化后任一启动步骤失败都会反初始化。
 - JitterBuffer：官方 2.6.3 的头文件和库都没有 `TiRtcEnableAudioJitterBuffer`，所以按弱引用调用：链接的包有就在启动前调用，没有就记为“包里没有”照常启动；配置 `require_jitter_buffer` 时没有就拒绝启动（`XIAOTAI_ERR_NOT_SUPPORTED`）。调用存在但返回错误一律不启动。
-- 网络音频：收发统一 G.711 A-law（PCMA）、8 kHz、单声道。发出的音频帧都按这个格式标注；收到其他格式的音频帧丢弃并计数。
-- 线程：TiRTC 在自己的线程回调。后端把回调复制进固定大小的无锁环（多生产者、单消费者，不分配、不加锁、生产者不等待），只在 `xiaotai_rtc_tirtc_poll()` 里、会话拥有者任务上交给会话核心。环满或帧超过 320 字节就丢弃计数。可选的 `wake` 回调在 TiRTC 线程上通知拥有者来取。
-- 连接：只能主动呼出。对方主动建立的连接在拥有者任务上释放并计数，它后续的错误和关闭不交给核心。TiRTC 没有撤回进行中呼叫的接口，`cancel_pending` 为假，挂断中的呼叫等结果到了再释放。
-- 停止与释放：`stop`、`uninit` 都只做一次，重复调用不会再调 TiRTC；`uninit` 之后迟到的回调不会交给任何人。后端不分配内存，没有要释放两次的东西。
-- 视频：能力表 `video` 为真，`video_codecs` 是 H.264 与 MJPEG。发出的视频帧按编码标成 `TIRTC_VIDEO_H264` 或 `TIRTC_VIDEO_JPEG`、保留关键帧标志，经 `TiRtcSendVideoStream()` 发出（包要求每路视频第一帧是关键帧，`core/call` 保证）；没有编码或不认识的编码返回 `XIAOTAI_ERR_NOT_SUPPORTED`。收到的 H.264、JPEG 画面在 320 字节以内才进环交给核心，更大的丢弃计数（环按音频定尺寸）；其他视频类型丢弃计数。统计多了视频发、收、拒。主机假包测试覆盖两种编码的发送、关键帧标志、收小帧、丢大帧与未知类型。
+- 默认收发 G.711 A-law（PCMA）、8 kHz 单声道。启用 `XIAOTAI_RTC_EXTENDED_SDK` 的构建可在初始化前显式选择 `opus_16k`，按方向协商 16 kHz 单声道 Opus。上行每帧 20 ms，下行每包最长 120 ms。时长由媒体管线检查，后端只处理编码字节和元数据。
+- 未编入可选能力时，显式请求会在启动前返回 `XIAOTAI_ERR_NOT_SUPPORTED`。启用后接收池增加 16 个 1500 字节的槽，随命令缓冲一起分配，失败时返回 `XIAOTAI_ERR_NO_MEM`，反初始化时释放。超长或元数据不符计入 `audio_rejected`，槽或队列已满计入 `dropped`。命令和语音按照入队顺序交付，回调返回后释放槽位。
+- 多个 SDK 回调通过短临界区预留和发布固定队列槽位。拷贝帧数据、通知和消费回调都在临界区外执行。可选的 `wake` 通知会话拥有者调用 `xiaotai_rtc_tirtc_poll()`。PCMA 可按样本边界拆成 320 字节的块，Opus 保持整包。
+- 默认只主动呼出。接收入站连接需要显式启用 `accept_inbound` 并提供对应回调。TiRTC 无法撤回进行中的呼叫，`cancel_pending` 为假，挂断时等结果到达后释放。
+- 停止后等待 `STOPPED` 并排空已接收的回调，再调用 `uninit`。迟到回调不再投递。反初始化完成后释放接收缓存，调用方可回收借给后端的视频池。
+- H.264 和 MJPEG 沿用流号与关键帧标志。发送端为音频预留发送缓存的八分之一。接收端默认使用 320 字节的内联槽，配置独立视频池后按池内单槽上限接收。超限、无可用槽或入队失败时丢整帧并计数。
 - 关键帧请求：能力表 `key_requests` 为真。本机请求经 `TiRtcRequestKeyFrame()` 发给对端；对端的请求（`on_request_key_frame` 回调，TiRTC 线程）进环，在 `poll` 时交给核心成 `KEY_REQUEST` 事件，被拒的入站连接的请求不交。统计多了关键帧请求收、发。假包测试覆盖请求发出与失败映射、对端请求只在 poll 时到、非本通话的请求不算。
 
 ## 构建
