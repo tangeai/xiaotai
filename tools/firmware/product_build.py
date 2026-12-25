@@ -170,8 +170,8 @@ def write_p4_partitions(project, board):
     return True
 
 
-def stage_factory_updater(project, board, updater_path):
-    """Copy a validated C6 factory updater image into project/factory/c6-updater.img."""
+def check_factory_updater(board, updater_path):
+    """Refuse an image the board cannot take. Check it before creating any output."""
     layout = board.get("wiring", {}).get("p4", {}).get("partition_layout")
     if layout != "factory-dual-ota":
         raise ValueError("factory updater requires wiring.p4.partition_layout = factory-dual-ota")
@@ -182,19 +182,30 @@ def stage_factory_updater(project, board, updater_path):
         raise ValueError(
             f"factory updater image {updater_path} ({size} bytes) must be 1..{FACTORY_SLOT_BYTES} bytes"
         )
+
+
+def stage_factory_updater(project, board, updater_path):
+    """Copy a validated C6 factory updater image into project/factory/c6-updater.img."""
+    check_factory_updater(board, updater_path)
     dest = project / "factory" / "c6-updater.img"
     dest.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(updater_path, dest)
     return dest
 
 
+def flash_size(board):
+    """The FLASHSIZE name configure() can lay out, or None. Check it before creating any output."""
+    flash = board["resources"]["flash_bytes"]
+    return f"{flash // MIB}MB" if flash in {n * MIB for n in (4, 8, 16, 32, 64, 128)} else None
+
+
 def configure(project, board):
     """Use a factory-only layout for new projects. Never replace registered layouts."""
     resources = board["resources"]
     flash = resources["flash_bytes"]
-    if flash not in {n * MIB for n in (4, 8, 16, 32, 64, 128)}:
+    size = flash_size(board)
+    if not size:
         raise ValueError("Unsupported flash capacity")
-    size = f"{flash // MIB}MB"
     defaults = project / "sdkconfig.defaults"
     text = defaults.read_text().replace("FLASHSIZE_16MB", "FLASHSIZE_" + size)
     text = text.replace('FLASHSIZE="16MB"', f'FLASHSIZE="{size}"')

@@ -294,8 +294,8 @@ static bool replay_addresses(Replay *w, const Session *s, const xiaotai_cloud_se
             /* Discovery already normalized and validated each HTTP base.
              * READY publishes the immutable table, including NULL for a
              * rejected optional entry. Preserve paths on discovered bases. */
-            for (size_t i = 0; i < s->services.count; ++i) {
-                const xiaotai_service_t *entry = &s->services.services[i];
+            for (size_t i = 0; i < s->data->services.count; ++i) {
+                const xiaotai_service_t *entry = &s->data->services.services[i];
                 if (!entry->url || strlen(entry->url) >= sizeof w->device)
                     continue;
                 if (!strcmp(entry->name, "device"))
@@ -305,7 +305,7 @@ static bool replay_addresses(Replay *w, const Session *s, const xiaotai_cloud_se
             }
             return *w->device != 0;
         }
-        opts = &s->opts;
+        opts = &s->data->opts;
     }
     if (!opts) {
         strcpy(w->device, "http://device.example.test");

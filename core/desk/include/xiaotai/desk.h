@@ -35,6 +35,7 @@
 
 #include "xiaotai/call.h"
 #include "xiaotai/contacts.h"
+#include "xiaotai/desk_ui_contract.h" /* xiaotai_desk_frame() */
 #include "xiaotai/framework.h"
 
 #ifdef __cplusplus
@@ -89,18 +90,15 @@ xiaotai_err_t xiaotai_desk_use_loopback(void);
  * data is the parsed xiaotai_protocol_frame_t. */
 #define XIAOTAI_DESK_EVENT_FRAME "desk.frame"
 
-/* [any] One protocol frame for the desk, as it came (JSON, length bytes):
- * parsed here and applied on the business task. Call frames drive the call
- * module: call.incoming announces a call from its peer, call.accept and
- * call.reject answer the ringing or waiting call, call.hangup ends the call
- * (before it was accepted: the caller gave up); their session is the call
- * module's, 0 for the current call. AI captions drive the AI chat: a complete
- * sentence of the AI (is_final) becomes a subtitle with its emotion, the
- * first one of a turn ends the user's turn; a part of a sentence and the
- * user's own words are only said. A device profile is said. The parse result
- * of xiaotai_protocol_parse() comes back (the frame is dropped then), or
- * the framework's when the queue is full. */
-xiaotai_err_t xiaotai_desk_frame(const char *text, size_t length);
+/* What xiaotai_desk_frame() (xiaotai/desk_ui_contract.h) does with a frame.
+ * Call frames drive the call module: call.incoming announces a call from its
+ * peer, call.accept and call.reject answer the ringing or waiting call,
+ * call.hangup ends the call (before it was accepted: the caller gave up);
+ * their session is the call module's, 0 for the current call. AI captions
+ * drive the AI chat: a complete sentence of the AI (is_final) becomes a
+ * subtitle with its emotion, the first one of a turn ends the user's turn; a
+ * part of a sentence and the user's own words are only said. A device profile
+ * is said. */
 
 /* A frame the desk sends back for what it did to a call (call.accept,
  * call.reject with reason "user", call.hangup): args.value is its

@@ -71,12 +71,45 @@ static void respond(void *ctx, const xiaotai_http_host_request_t *q, xiaotai_htt
     r->status = 200;
 }
 
+static _Thread_local unsigned g_in_port_mqtt_create;
+static atomic_uint g_bulk_large_callocs;
+static atomic_uint g_internal_header_callocs;
+static atomic_bool g_has_external_ram;
+static atomic_uint g_live_bind_ext_creates;
+static atomic_uint g_live_bind_noext_creates;
+
+bool __real_xiaotai_mem_has_external(void);
+bool __wrap_xiaotai_mem_has_external(void)
+{
+    return atomic_load(&g_has_external_ram);
+}
+
+void *__real_xiaotai_mem_calloc(xiaotai_mem_kind_t kind, size_t count, size_t size);
+void *__wrap_xiaotai_mem_calloc(xiaotai_mem_kind_t kind, size_t count, size_t size)
+{
+    if (count != 0U && size > SIZE_MAX / count) {
+        return NULL;
+    }
+    const size_t total = count * size;
+    if (g_in_port_mqtt_create == 0U) {
+        if (total >= 1024U) {
+            assert(kind == XIAOTAI_MEM_BULK);
+            atomic_fetch_add(&g_bulk_large_callocs, 1U);
+        } else if (kind == XIAOTAI_MEM_INTERNAL) {
+            atomic_fetch_add(&g_internal_header_callocs, 1U);
+        }
+    }
+    return __real_xiaotai_mem_calloc(kind, count, size);
+}
+
 xiaotai_err_t __real_xiaotai_mqtt_create_with_options(const xiaotai_mqtt_config_t *,
                                                       const xiaotai_mqtt_create_options_t *, Client **);
 xiaotai_err_t __wrap_xiaotai_mqtt_create_with_options(const xiaotai_mqtt_config_t *c,
                                                       const xiaotai_mqtt_create_options_t *o, Client **out)
 {
+    ++g_in_port_mqtt_create;
     xiaotai_err_t e = __real_xiaotai_mqtt_create_with_options(c, o, out);
+    --g_in_port_mqtt_create;
     if (!e) {
         atomic_fetch_add(&g_opens, 1U);
         uint8_t qos = 1U;
@@ -135,6 +168,13 @@ xiaotai_err_t __wrap_xiaotai_task_create(const xiaotai_task_config_t *cfg, xiaot
 {
     if (cfg && cfg->name && strcmp(cfg->name, "live_bind") == 0) {
         assert(cfg->stack == XIAOTAI_MEM_BULK);
+        if (atomic_load(&g_has_external_ram)) {
+            assert(cfg->stack_bytes >= 16384U);
+            atomic_fetch_add(&g_live_bind_ext_creates, 1U);
+        } else {
+            assert(cfg->stack_bytes == 8192U);
+            atomic_fetch_add(&g_live_bind_noext_creates, 1U);
+        }
         atomic_fetch_add(&g_live_bind_task_creates, 1U);
     }
     return __real_xiaotai_task_create(cfg, task);
@@ -317,6 +357,9 @@ static void test_default_auto_bind_without_local_confirm(void)
     assert(run_on_owner(action_cb, &ret) == XIAOTAI_ERR_INVALID_STATE);
     uint64_t g2 = 2U;
     assert(run_on_owner(start_cb, &g2) == XIAOTAI_ERR_INVALID_STATE);
+    /* Cannot mark unbound while stored identity is still VALID. */
+    assert(xiaotai_live_binding_mark_unbound() == XIAOTAI_ERR_INVALID_STATE);
+    assert(xiaotai_live_binding_state(&b) == XIAOTAI_OK && b.state == XIAOTAI_UI_BOUND);
 
     xiaotai_live_binding_reset();
     assert(xiaotai_cloud_service_session_destroy(&s) == XIAOTAI_OK);
@@ -822,16 +865,23 @@ int main(void)
     assert(xiaotai_signal_init(&g_settled) == XIAOTAI_OK);
     assert(xiaotai_signal_init(&g_report_entered) == XIAOTAI_OK);
     assert(xiaotai_signal_init(&g_report_release) == XIAOTAI_OK);
+    atomic_store(&g_has_external_ram, false);
     test_default_auto_bind_without_local_confirm();
     test_default_auto_bind_save_failed_retry_and_waiting_cancel();
     test_default_auto_bind_unknown_delivery_not_sent_and_reboot_login();
+    atomic_store(&g_has_external_ram, true);
     test_optin_local_confirm_happy_path_and_external_rejection();
+    atomic_store(&g_has_external_ram, false);
     test_optin_local_confirm_save_failed_and_cancel_and_retry();
     test_optin_local_confirm_unknown_delivery_retry_and_power_loss_reboot_login();
     test_p0_5_reset_timeout_while_worker_blocked_in_slow_call();
     test_p0_3_not_sent_receipt_retry_and_close();
     test_c5_2_close_bound_busy_over_1s_never_abandons();
     assert(atomic_load(&g_live_bind_task_creates) > 0U);
+    assert(atomic_load(&g_live_bind_noext_creates) > 0U);
+    assert(atomic_load(&g_live_bind_ext_creates) > 0U);
+    assert(atomic_load(&g_bulk_large_callocs) > 0U);
+    assert(atomic_load(&g_internal_header_callocs) > 0U);
     xiaotai_live_binding_reset();
     xiaotai_framework_reset();
     xiaotai_signal_deinit(&g_report_release);

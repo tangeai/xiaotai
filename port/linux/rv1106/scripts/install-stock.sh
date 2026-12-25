@@ -10,7 +10,10 @@ export PATH
 fail() { echo "$*" >&2; exit 1; }
 absent() { [ ! -e "$1" ] && [ ! -L "$1" ]; }
 [ "$(id -u)" = 0 ] || fail 'Root ADB required'
-[ "$(cat /proc/device-tree/model)" = 'Luckfox Pico Ultra W' ] || fail 'Unexpected board'
+# Both model strings ship with the Ultra W. Also check SoC and eMMC.
+tr -d '\000' < /proc/device-tree/model | grep -qxE 'Luckfox Pico Ultra( W)?' &&
+tr '\000' '\n' < /proc/device-tree/compatible | grep -qxE 'rockchip,rv1106(g3)?' &&
+grep -qx MMC /sys/block/mmcblk0/device/type || fail 'Unexpected board or boot medium'
 grep -q ' /userdata ext4 ' /proc/mounts && grep -q ' /oem ext4 ' /proc/mounts ||
     fail 'Wait for the eMMC partitions to mount'
 cd "$(dirname "$0")"

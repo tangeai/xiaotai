@@ -29,6 +29,7 @@ def charsets():
 def build(data, folder):
     from PIL import Image, ImageDraw, ImageFont
     full, extra = charsets()
+    counts = {}
     for size in (24, 28, 36, 112):
         points = sorted(map(ord, " -0123456789:")) if size == 112 else sorted(full)
         font = ImageFont.truetype(io.BytesIO(data), size)
@@ -40,6 +41,9 @@ def build(data, folder):
             x0, y0, x1, y1 = font.getbbox(char, anchor="ls")
             w, h = x1-x0, y1-y0
             advance = round(font.getlength(char) * 16)
+            if not (0 <= w <= 65535 and 0 <= h <= 65535 and 0 <= advance <= 65535
+                    and -32768 <= x0 <= 32767 and -32768 <= -y1 <= 32767):
+                raise ValueError(f"glyph outside LVGL limits: U+{cp:04X}")
             index = len(bitmap)
             if w and h:
                 im = Image.new("L", (w, h), 0)
@@ -48,6 +52,7 @@ def build(data, folder):
                 for i in range(0, len(pixels), 2):
                     bitmap.append((pixels[i] << 4) | (pixels[i+1] if i+1 < len(pixels) else 0))
             glyphs.append(f"    {{.bitmap_index={index}, .adv_w={advance}, .box_w={w}, .box_h={h}, .ofs_x={x0}, .ofs_y={-y1}}}")
+        counts[size] = len(glyphs) - 1
         name = "ui_font_clock_112" if size == 112 else f"ui_font_{size}"
         target = folder / f"{name}.c"
         start = min(points)
@@ -74,6 +79,7 @@ def build(data, folder):
     if set(codes) != extra or not set(map(ord, "欸诶啰囧")) <= full.union(codes):
         raise ValueError("incomplete caption coverage")
     (folder / NAME).write_bytes(source)
+    return {**counts, "caption": len(codes)}
 
 
 def generate(font, points):
@@ -92,6 +98,9 @@ def generate(font, points):
             continue
         pixels += bytes(-len(pixels) % 4)
         advance = round(font.getlength(char) * 16)
+        if not (0 < w <= 65535 and 0 < h <= 65535 and 0 <= advance <= 65535
+                and -32768 <= x <= 32767 and -32768 <= -y-h <= 32767):
+            raise ValueError(f"caption outside LVGL limits: U+{cp:04X}")
         codes.append(cp)
         glyphs.append(f"    {{{len(bitmap)},{advance},{w},{h},{x},{-y-h}}},")
         bitmap.extend((a << 6) | (b << 4) | (c << 2) | d

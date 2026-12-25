@@ -17,6 +17,10 @@ if(ESP_PLATFORM)
         INCLUDE_DIRS "${dir}/include"
         REQUIRES xiaotai_hal xiaotai_port
         PRIV_REQUIRES espressif__esp_hosted esp_event esp_wifi)
+    if(DEFINED XIAOTAI_COPROCESSOR_PROTOCOL_VERSION AND NOT XIAOTAI_COPROCESSOR_PROTOCOL_VERSION STREQUAL "")
+        target_compile_definitions(${COMPONENT_LIB} PRIVATE
+            "XIAOTAI_COPROCESSOR_PROTOCOL_VERSION=\"${XIAOTAI_COPROCESSOR_PROTOCOL_VERSION}\"")
+    endif()
     include("${dir}/esp-idf/hosted_overlay.cmake")
     # Target properties can be edited only after all ESP-Hosted targets exist.
     if(CONFIG_ESP_HOSTED_HOST_TRANSPORT_BUS_SDIO)

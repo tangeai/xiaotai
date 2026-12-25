@@ -220,5 +220,8 @@ int intents_register(void);
 void intents_poll(void);
 int intents_quick(const AppUiRequest *q);
 void intents_release(void);
+int model_quick_wechat(uint64_t owner_epoch);
+int monitor_read(const AppUiRead *read);
+int provisioning_read(AppNetworkSnapshot *out);
 void provisioning_dispatch(const AppUiRequest *q);
 void provisioning_reset(void);

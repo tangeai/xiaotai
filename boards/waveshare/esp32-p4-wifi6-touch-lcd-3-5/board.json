@@ -1,0 +1,61 @@
+{
+  "schema_version": 2,
+  "id": "waveshare-esp32-p4-wifi6-touch-lcd-3-5",
+  "vendor": "Waveshare",
+  "model": "ESP32-P4-WIFI6-Touch-LCD-3.5",
+  "revision": "rev3",
+  "platform": "esp-idf",
+  "target": "esp32p4",
+  "sdk": {"name": "ESP-IDF", "version": "6.1"},
+  "project_dir": "firmware/esp-idf/esp32p4/waveshare-p4-xiaotai",
+  "capabilities": ["aec", "audio", "buttons", "camera-h264", "display", "touch", "wifi-hosted"],
+  "resources": {"flash_bytes": 16777216, "psram_bytes": 33554432},
+  "tier": "T3",
+  "status": "bring-up",
+  "peripherals": {
+    "display": {"presence": "required", "kind": "color-lcd", "part": "ST7796", "width": 480, "height": 320,
+                "color_bits": 16, "count": 1, "full_ui_capable": true},
+    "touch": {"presence": "required", "part": "FT5x06"},
+    "camera": {"presence": "required", "part": "OV5647", "codec": "h264", "width": 1280, "height": 960},
+    "microphone": {"presence": "required", "part": "ES8311", "sample_rate_hz": 16000, "channels": 2},
+    "speaker": {"presence": "required", "part": "ES8311", "sample_rate_hz": 16000, "channels": 2},
+    "buttons": {"presence": "required", "count": 1}
+  },
+  "keys": [{"name": "main", "role": "user", "software_readable": true}],
+  "coprocessors": {
+    "c6": {
+      "target": "esp32c6",
+      "roles": ["wifi"],
+      "transport": {"bus": "sdio", "mode": "streaming", "clock_khz": 40000, "bus_width": 4},
+      "firmware": {"stack": "esp-hosted", "protocol_version": "3.0.7", "app_project": "eh_cp_wifi_sta",
+                   "provisioning": "manual"}
+    }
+  },
+  "wiring": {
+    "p4": {"revision_min": 301, "cpu_mhz": 400},
+    "buses": {
+      "i2c": {"port": 1, "sda_pin": 7, "scl_pin": 8, "hz": 400000, "pullup": true},
+      "i2s": {"i2s_port": 1, "mclk_pin": 13, "bclk_pin": 12, "ws_pin": 10, "din_pin": 11, "dout_pin": 9,
+              "mclk_multiple": 256, "dma_descriptors": 6, "dma_frames": 240},
+      "spi": {"spi_host": 1, "sclk_pin": 21, "mosi_pin": 20, "hz": 80000000},
+      "sdio": {"clk_pin": 18, "cmd_pin": 19, "data_pins": [14, 15, 16, 17], "reset_pin": 54}
+    },
+    "devices": {
+      "display": {
+        "driver": "st7796", "cs_pin": 23, "dc_pin": 26, "reset_pin": 27, "transfer_pixels": 19200,
+        "bgr": true, "invert": true, "swap_xy": true, "mirror_x": true, "mirror_y": true,
+        "backlight_pin": 28, "backlight_hz": 5000, "backlight_timer": 1, "backlight_channel": 1,
+        "touch_address": 56, "touch_reset_pin": 29, "touch_mirror_y": true, "touch_swap_xy": true
+      },
+      "audio": {"driver": "es8311", "i2c_hz": 100000, "amp_pin": 53, "amp_enable_ms": 120, "mic_gain_db": 30},
+      "network": {"driver": "hosted", "coprocessor": "c6", "link_timeout_ms": 10000},
+      "buttons": {"driver": "button_gpio", "pin": 35, "active_low": true, "pullup": true},
+      "camera": {
+        "driver": "csi", "sccb_hz": 100000, "sensor_address": 54, "sensor_id_reg": 12298, "sensor_id": 22087,
+        "fps": 45, "rotation": 3, "buffers": 3, "setup": [[14848, 32, 32], [15360, 4, 4], [15361, 128, 128]]
+      }
+    }
+  },
+  "variants": [{"name": "default", "default": true}],
+  "migration": {"stage": "platform-project"}
+}

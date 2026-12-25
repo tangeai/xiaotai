@@ -97,6 +97,9 @@ def main():
     import fcntl
 
     env = os.environ.copy()
+    # Keep existing offline builds working. The renderer only knows the UI setting.
+    if env.get("XIAOTAI_RV1106_FONT"):
+        env.setdefault("XIAOTAI_UI_FONT", env["XIAOTAI_RV1106_FONT"])
     env["SDK_ROOT"] = str(sdk_root)
     include = env.pop("RKNN_INCLUDE", "")
     rknn = args.rknn_include or (Path(include) if include and not args.basic else None)

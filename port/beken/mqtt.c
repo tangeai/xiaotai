@@ -23,9 +23,9 @@
 #include "xiaotai/port/os.h"
 
 #include <errno.h>
-#include <fcntl.h>
 #include <lwip/netdb.h>
 #include <lwip/sockets.h>
+_Static_assert(O_NONBLOCK == 1, "lwIP O_NONBLOCK must be 1; do not include <fcntl.h>");
 #include <mbedtls/ctr_drbg.h>
 #include <mbedtls/entropy.h>
 #include <mbedtls/ssl.h>
@@ -548,7 +548,7 @@ static bool dial_broker(xiaotai_mqtt_t *c, xiaotai_mqtt_error_t *err_kind, int32
     uint8_t hdr[5];
     hdr[0] = 0x10U;
     const size_t hdr_len = 1U + encode_varint(hdr + 1U, rem);
-    uint8_t *pkt = (uint8_t *)xiaotai_mem_alloc(XIAOTAI_MEM_INTERNAL, hdr_len + rem);
+    uint8_t *pkt = (uint8_t *)xiaotai_mem_alloc(XIAOTAI_MEM_BULK, hdr_len + rem);
     if (!pkt) {
         bk_mqtt_io_unlock(c);
         close_socket(c);
@@ -1079,13 +1079,13 @@ xiaotai_err_t xiaotai_mqtt_create_with_options(const xiaotai_mqtt_config_t *conf
         mqtt_port_config_with_options(config, options, tls_supported, true, &copy, &disabled);
     if (err != XIAOTAI_OK) return err;
 
-    xiaotai_mqtt_t *c = (xiaotai_mqtt_t *)xiaotai_mem_calloc(XIAOTAI_MEM_INTERNAL, 1U, sizeof(*c));
+    xiaotai_mqtt_t *c = (xiaotai_mqtt_t *)xiaotai_mem_calloc(XIAOTAI_MEM_BULK, 1U, sizeof(*c));
     if (!c) {
         mqtt_port_config_clear(&copy);
         return XIAOTAI_ERR_NO_MEM;
     }
     const size_t rx_cap = copy.value.rx_buffer_bytes ? (size_t)copy.value.rx_buffer_bytes : BK_MQTT_DEFAULT_RX;
-    c->rx_buf = (uint8_t *)xiaotai_mem_alloc(XIAOTAI_MEM_INTERNAL, rx_cap);
+    c->rx_buf = (uint8_t *)xiaotai_mem_alloc(XIAOTAI_MEM_BULK, rx_cap);
     if (!c->rx_buf) {
         mqtt_port_config_clear(&copy);
         xiaotai_mem_free(c);
@@ -1160,7 +1160,7 @@ xiaotai_err_t xiaotai_mqtt_start(xiaotai_mqtt_t *client)
         .entry = mqtt_owner_task,
         .arg = client,
         .stack_bytes = stack,
-        .stack = XIAOTAI_MEM_INTERNAL,
+        .stack = XIAOTAI_MEM_BULK,
         .priority = 4U,
         .core = XIAOTAI_CORE_ANY,
     };
@@ -1225,7 +1225,7 @@ xiaotai_err_t xiaotai_mqtt_subscribe(xiaotai_mqtt_t *client, const xiaotai_mqtt_
     uint8_t hdr[5];
     hdr[0] = 0x82U;
     const size_t hlen = 1U + encode_varint(hdr + 1U, rem);
-    uint8_t *pkt = (uint8_t *)xiaotai_mem_alloc(XIAOTAI_MEM_INTERNAL, hlen + rem);
+    uint8_t *pkt = (uint8_t *)xiaotai_mem_alloc(XIAOTAI_MEM_BULK, hlen + rem);
     if (!pkt) return XIAOTAI_ERR_NO_MEM;
 
     size_t pos = 0U;
@@ -1314,7 +1314,7 @@ xiaotai_err_t xiaotai_mqtt_publish(xiaotai_mqtt_t *client, const char *topic, co
             return XIAOTAI_ERR_NO_MEM;
         }
         mqtt_outbox_item_t *it =
-            (mqtt_outbox_item_t *)xiaotai_mem_alloc(XIAOTAI_MEM_INTERNAL, sizeof(*it) + total_len);
+            (mqtt_outbox_item_t *)xiaotai_mem_alloc(XIAOTAI_MEM_BULK, sizeof(*it) + total_len);
         if (!it) {
             ++client->stats.outbox_full;
             bk_mqtt_unlock(client);
@@ -1348,7 +1348,7 @@ xiaotai_err_t xiaotai_mqtt_publish(xiaotai_mqtt_t *client, const char *topic, co
      * beat registration and concurrent writers cannot exhaust outbox after a
      * wire send; roll back the slot if the write fails. */
     mqtt_outbox_item_t *retained =
-        (mqtt_outbox_item_t *)xiaotai_mem_alloc(XIAOTAI_MEM_INTERNAL, sizeof(*retained) + total_len);
+        (mqtt_outbox_item_t *)xiaotai_mem_alloc(XIAOTAI_MEM_BULK, sizeof(*retained) + total_len);
     if (!retained) {
         bk_mqtt_lock(client);
         ++client->stats.outbox_full;

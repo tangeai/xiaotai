@@ -6,15 +6,20 @@
 #include "xiaotai/port/mem.h"
 #include "xiaotai/port/os.h"
 #include <errno.h>
+#include <stdatomic.h>
+#include <pthread.h>
 
 enum { PCM_MAX = 4096, AVC_MAX = 2 * 1024 * 1024, DRIVER_READ_MS = 40 };
 static xiaotai_stream_t mic, speaker, camera;
 static int16_t samples[PCM_MAX];
 static xt_audio_meta_t block;
-static int detect, gain;
-static unsigned write_ms;
+static atomic_int detect;
+static atomic_uint output_mode;
+/* Each part has one worker. Only first-open and last-close are shared. */
+static pthread_mutex_t pcm_control = PTHREAD_MUTEX_INITIALIZER;
 static uint8_t *image;
-static bool frame_key, request_key;
+static bool frame_key;
+static atomic_bool request_key;
 
 static xiaotai_err_t from_driver(int rc)
 {
@@ -33,7 +38,10 @@ xiaotai_err_t xt_av_set_volume(unsigned percent)
     return percent > 100 ? XIAOTAI_ERR_INVALID_ARG : from_driver(xt_port_av()->volume(percent));
 }
 void xt_av_flush(void) { (void)xt_port_av()->flush(); }
-void xt_pcm_output_mode(int boost, unsigned ms) { gain = boost; write_ms = ms > 100 ? 100 : ms; }
+void xt_pcm_output_mode(int boost, unsigned ms)
+{
+    atomic_store(&output_mode, (boost ? 256u : 0u) | (ms > 100 ? 100u : ms));
+}
 void xt_pcm_detect(int enabled) { detect = enabled; }
 void xt_pcm_capture_info(xt_audio_meta_t *meta) { if (meta) *meta = block; }
 int xt_camera_portrait(void)
@@ -44,7 +52,7 @@ int xt_camera_portrait(void)
 void xt_camera_request_key(void) { request_key = true; }
 int xt_camera_frame_key(void) { return frame_key; }
 
-static xiaotai_err_t open_pcm(const xiaotai_stream_config_t *cfg, xiaotai_stream_t **out,
+static xiaotai_err_t open_pcm_locked(const xiaotai_stream_config_t *cfg, xiaotai_stream_t **out,
                                uint32_t *alignment)
 {
     if (!cfg || !out || !alignment) return XIAOTAI_ERR_INVALID_ARG;
@@ -62,6 +70,15 @@ static xiaotai_err_t open_pcm(const xiaotai_stream_config_t *cfg, xiaotai_stream
         detect = 0;
     }
     return xt_start(s, cfg, out, alignment, 2);
+}
+
+static xiaotai_err_t open_pcm(const xiaotai_stream_config_t *cfg, xiaotai_stream_t **out,
+                              uint32_t *alignment)
+{
+    pthread_mutex_lock(&pcm_control);
+    xiaotai_err_t rc = open_pcm_locked(cfg, out, alignment);
+    pthread_mutex_unlock(&pcm_control);
+    return rc;
 }
 
 static xiaotai_err_t open_camera(const xiaotai_stream_config_t *cfg, xiaotai_stream_t **out,
@@ -122,8 +139,7 @@ static xiaotai_err_t acquire(xiaotai_stream_t *s, xiaotai_loan_t **loan, const u
         *data = image;
     } else {
         xt_video_meta_t frame = {0};
-        int rc = xt_port_av()->video(image, AVC_MAX, &frame, request_key);
-        request_key = false;
+        int rc = xt_port_av()->video(image, AVC_MAX, &frame, atomic_exchange(&request_key, false));
         if (rc) return from_driver(rc);
         if (!frame.size || frame.size > AVC_MAX) {
             request_key = true;
@@ -158,7 +174,8 @@ static xiaotai_err_t play(xiaotai_stream_t *s, const uint8_t *input, const xiaot
     if (info->height || info->width || info->stride || info->x || info->y)
         return XIAOTAI_ERR_INVALID_ARG;
     if (info->bytes > 3840 || info->bytes % 2) return XIAOTAI_ERR_INVALID_SIZE;
-    int result = xt_port_av()->write((const int16_t *)input, info->bytes / 2, gain, write_ms);
+    unsigned mode = atomic_load(&output_mode);
+    int result = xt_port_av()->write((const int16_t *)input, info->bytes / 2, mode >> 8, mode & 255u);
     return xt_complete(s, job, from_driver(result));
 }
 
@@ -173,12 +190,20 @@ static xiaotai_err_t close_stream(xiaotai_stream_t *s, uint32_t ms)
         else xt_port_av()->video_close();
         xiaotai_mem_free(image);
         image = NULL;
-    } else if (!(s == &mic ? speaker.config.mode : mic.config.mode)) {
+        *s = (xiaotai_stream_t){0};
+        return XIAOTAI_OK;
+    }
+    /* BUSY above means the caller must return a loan/job and retry. Below
+     * the driver has detached PCM even if the OEM service failed to resume.
+     * A restore error must neither retain the slot nor look like a live loan. */
+    pthread_mutex_lock(&pcm_control);
+    if (!(s == &mic ? speaker.config.mode : mic.config.mode)) {
         rc = from_driver(xt_port_av()->close());
-        if (rc) return rc;
+        if (rc == XIAOTAI_ERR_BUSY) rc = XIAOTAI_FAIL;
     }
     *s = (xiaotai_stream_t){0};
-    return XIAOTAI_OK;
+    pthread_mutex_unlock(&pcm_control);
+    return rc;
 }
 
 const xiaotai_pcm_ops_t *xiaotai_port_pcm(void)

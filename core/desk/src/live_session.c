@@ -1501,7 +1501,7 @@ xiaotai_err_t live_sess_enqueue_ai_io(const live_ai_io_op_t *op)
         .name = "live_ai_io",
         .entry = ai_io_worker,
         .arg = NULL,
-        .stack_bytes = LIVE_AI_IO_STACK_BYTES,
+        .stack_bytes = xiaotai_mem_has_external() ? LIVE_AI_IO_STACK_BYTES_EXTERNAL : LIVE_AI_IO_STACK_BYTES,
         .stack = XIAOTAI_MEM_BULK,
         .priority = LIVE_AI_IO_PRIORITY,
         .core = XIAOTAI_CORE_ANY,

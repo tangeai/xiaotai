@@ -1,0 +1,5 @@
+dependencies:
+  espressif/esp_hosted:
+    version: "==2.13.1"
+  idf:
+    version: ">=5.3"

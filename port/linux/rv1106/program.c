@@ -17,8 +17,7 @@ static int read_registration(const void *source, char *id, size_t capacity)
     return xt_linux_mac(source,id);
 }
 
-static int launch(const xt_boot_t *o, xiaotai_entry_fn *run,
-                  const xiaotai_entry_module_t *const *modules, size_t count)
+static int launch(const xt_boot_t *o, xiaotai_entry_fn *run)
 {
     if (!o->offline && xt_linux_attach()) {
         fputs("hardware adapter unavailable on this system\n", stderr);
@@ -45,14 +44,14 @@ static int launch(const xt_boot_t *o, xiaotai_entry_fn *run,
         .registration = {.context=o->interface,
             .read=o->offline || o->recover || o->check ? NULL : read_registration}
     };
-    int status = run(&options, modules, count);
+    int status = run(&options);
     if (!status && options.probe) puts("framework, storage and offline workers ready");
     return status;
 }
 
-int xiaotai_port_launch(int argc, char **argv, xiaotai_entry_fn *run,
-                        const xiaotai_entry_module_t *const *modules, size_t count)
+int xiaotai_port_launch(int argc, char **argv, xiaotai_entry_fn *run)
 {
+    if (!run) return 78;
     xt_boot_t options = {0};
     int status = xt_boot_options(argc, argv, &options);
     if (status < 0) {
@@ -63,7 +62,7 @@ int xiaotai_port_launch(int argc, char **argv, xiaotai_entry_fn *run,
             fputs("another instance or invalid control directory\n", stderr);
             status = 75;
         } else {
-            status = launch(&options, run, modules, count);
+            status = launch(&options, run);
             if (exclusive) xt_local_close();
         }
     }

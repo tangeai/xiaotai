@@ -334,59 +334,17 @@ static bool lock_snapshot(void)
 {
     return atomic_load(&watch.ready) && xiaotai_mutex_lock(&watch.lock,XIAOTAI_WAIT_FOREVER);
 }
-void vision_monitor_snapshot(VisionMonitorSnapshot *out)
+int monitor_read(const AppUiRead *read)
 {
-    if (!out) return;
-    if (!lock_snapshot()) { *out=(VisionMonitorSnapshot){0}; return; }
-    *out=watch.image;
-    xiaotai_mutex_unlock(&watch.lock);
-}
-void app_wakeword_snapshot(AppWakewordSnapshot *out)
-{
-    if (!out) return;
-    if (!lock_snapshot()) { *out=(AppWakewordSnapshot){0}; return; }
-    *out=watch.voice;
-    xiaotai_mutex_unlock(&watch.lock);
-}
-int app_recognition_snapshot(AppRecognitionSnapshot *out)
-{
-    if (!out || !lock_snapshot()) return -EAGAIN;
-    *out=watch.sound;
+    if (!lock_snapshot()) {
+        if (read->vision) *read->vision=(VisionMonitorSnapshot){0};
+        if (read->wake) *read->wake=(AppWakewordSnapshot){0};
+        if (read->recognition) *read->recognition=(AppRecognitionSnapshot){0};
+        return -EAGAIN;
+    }
+    if (read->vision) *read->vision=watch.image;
+    if (read->wake) *read->wake=watch.voice;
+    if (read->recognition) *read->recognition=watch.sound;
     xiaotai_mutex_unlock(&watch.lock);
     return 0;
 }
-static int post(AppUiAction action,int value)
-{
-    return app_ui_submit(&(AppUiRequest){.action=action,.value=value});
-}
-int app_model_set_monitor_enabled(int value)
-{
-    if (value && !terminal.config.sound_monitor) return -ENOTSUP;
-    return post(APP_UI_ACT_SOUND,!!value);
-}
-int app_recognition_set_cooldown(unsigned s)
-{
-    if (s!=30 && s!=60 && s!=120) return -EINVAL;
-    return post(APP_UI_ACT_COOLDOWN,(int)s);
-}
-int app_recognition_set_speech_enabled(int value) { return post(APP_UI_ACT_SPEECH,!!value); }
-int app_recognition_replay(void) { return post(APP_UI_ACT_REPLAY,1); }
-void app_recognition_stop_speech(void) { (void)post(APP_UI_ACT_STOP_SPEECH,0); }
-void app_recognition_set_page_visible(int value) { (void)post(APP_UI_ACT_RECOGNITION_PAGE,!!value); }
-void app_recognition_refresh(void) { (void)post(APP_UI_ACT_RECOGNITION_REFRESH,1); }
-int app_wakeword_set_sensitivity(int level)
-{
-    if ((unsigned)level>3) return -EINVAL;
-    if (level && !terminal.config.wakeword) return -ENOTSUP;
-    return post(APP_UI_ACT_WAKEWORD,level);
-}
-void app_model_vision_enable(int enabled) { (void)post(APP_UI_ACT_VISION,!!enabled); }
-void app_model_vision_leave(void) { (void)post(APP_UI_ACT_VISION_LEAVE,0); }
-int app_model_vision_alarm_arm(const char *id,uint64_t owner_epoch)
-{
-    AppUiRequest q={.action=APP_UI_ACT_ALARM_ARM,.contact_owner_epoch=owner_epoch};
-    if (!id || !*id || strlen(id)>=sizeof(q.text)) return -EINVAL;
-    COPY(q.text,id);
-    return app_ui_submit(&q);
-}
-void app_model_vision_alarm_disarm(void) { (void)post(APP_UI_ACT_ALARM_DISARM,1); }

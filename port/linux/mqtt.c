@@ -12,6 +12,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <poll.h>
+#include <time.h>
 
 #define MAX_PUB 96
 #define MAX_SUB 16
@@ -25,7 +26,7 @@ typedef struct {
     int id, parts[XIAOTAI_MQTT_SUBSCRIBE_MAX];
     uint8_t codes[XIAOTAI_MQTT_SUBSCRIBE_MAX];
     unsigned count, pending;
-    bool same;
+    bool same, abandoned;
 } Batch;
 struct xiaotai_mqtt {
     mqtt_stop_t stop; /* first, shared executor ABI */
@@ -150,6 +151,7 @@ static void subscribed(struct mosquitto *m, void *arg, int mid, int count, const
             if (!--b->pending) {
                 Batch ready = *b;
                 *b = (Batch){0};
+                if (ready.abandoned) return;
                 emit(c,(xiaotai_mqtt_event_t){.kind=XIAOTAI_MQTT_SUBSCRIBED,.message_id=ready.id,
                      .granted=ready.codes,.granted_count=ready.count});
             }
@@ -259,6 +261,10 @@ static void *owner(void *arg)
             xiaotai_delay_ms(left > 20000 ? 20 : (uint32_t)((left+999)/1000));
         }
     }
+    lock(c);
+    c->ready = false;
+    pthread_cond_broadcast(&c->changed);
+    unlock(c);
     on_owner = false;
     return NULL;
 }
@@ -267,7 +273,23 @@ static void *owner(void *arg)
  * failed join leaves the complete client isolated. Never free a live owner. */
 static xiaotai_err_t cleanup(xiaotai_mqtt_t *c)
 {
-    while (c->operations) pthread_cond_wait(&c->changed, &c->life);
+    /* The manual loop API dials synchronously, including DNS and TLS.
+     * Cancelling libmosquitto or closing a guessed fd from another task
+     * could strand its locks or close a reused socket. Bound our drain
+     * instead, before any teardown, so the shared executor stays live. */
+    struct timespec until;
+    if (clock_gettime(CLOCK_MONOTONIC, &until)) {
+        c->stop.retry_safe = true;
+        return XIAOTAI_FAIL;
+    }
+    ++until.tv_sec;
+    while (c->ready || c->operations) {
+        int wait = pthread_cond_timedwait(&c->changed, &c->life, &until);
+        if (wait && (c->ready || c->operations)) {
+            c->stop.retry_safe = true;
+            return XIAOTAI_FAIL;
+        }
+    }
     unlock(c);
     int rc = pthread_join(c->thread, NULL);
     if (!rc) {
@@ -316,6 +338,9 @@ xiaotai_err_t xiaotai_mqtt_create_with_options(const xiaotai_mqtt_config_t *cfg,
     bool v6 = *start=='[';
     if (v6) ++start;
     const char *end = strchr(start,v6 ? ']' : ':');
+    /* mqtt_port_config_with_options already validates the entire authority.
+     * Keep the bracket check local too, before stepping past the delimiter. */
+    if (v6 && !end) { rc = XIAOTAI_ERR_INVALID_ARG; goto failed; }
     if (!end) end=start+strlen(start);
     size_t len = (size_t)(end-start);
     if (len>=sizeof(c->host) || c->cfg.value.keepalive_s<5) {
@@ -333,7 +358,12 @@ xiaotai_err_t xiaotai_mqtt_create_with_options(const xiaotai_mqtt_config_t *cfg,
     pthread_mutexattr_destroy(&attr);
     if (e) goto failed;
     if (pthread_mutex_init(&c->life, NULL)) goto free_gate;
-    if (pthread_cond_init(&c->changed, NULL)) goto free_life;
+    pthread_condattr_t clock;
+    if (pthread_condattr_init(&clock)) goto free_life;
+    e = pthread_condattr_setclock(&clock, CLOCK_MONOTONIC);
+    if (!e) e = pthread_cond_init(&c->changed, &clock);
+    pthread_condattr_destroy(&clock);
+    if (e) goto free_life;
     rc = mqtt_stop_init(&c->stop, &stop_ops);
     if (rc) goto free_condition;
     *out = c;
@@ -430,6 +460,7 @@ xiaotai_err_t xiaotai_mqtt_wake(xiaotai_mqtt_t *c)
 
 xiaotai_err_t xiaotai_mqtt_subscribe(xiaotai_mqtt_t *c,const xiaotai_mqtt_topic_t *t,size_t n,int32_t *mid)
 {
+    if (mid) *mid = 0;
     if (!c || !mid || !mqtt_port_topics_valid(t,n)) return XIAOTAI_ERR_INVALID_ARG;
     if (!acquire_io(c)) return XIAOTAI_ERR_INVALID_STATE;
     int rc = XIAOTAI_ERR_INVALID_STATE;
@@ -451,7 +482,16 @@ xiaotai_err_t xiaotai_mqtt_subscribe(xiaotai_mqtt_t *c,const xiaotai_mqtt_topic_
     for (unsigned i=0; i<b->pending; ++i) {
         if (mosquitto_subscribe_multiple(c->native,&b->parts[i],same?(int)n:1,
                                           topics+i,t[i].qos,0,NULL)) {
-            *b = (Batch){0};
+            /* Earlier requests have already left our control. Drain their
+             * SUBACKs without a success callback for this rejected batch.
+             * A disconnect retires any outstanding identifiers. */
+            if (i) {
+                b->id = b->parts[0];
+                b->count = b->pending = i;
+                b->abandoned = true;
+            } else {
+                *b = (Batch){0};
+            }
             rc = XIAOTAI_FAIL;
             goto done;
         }

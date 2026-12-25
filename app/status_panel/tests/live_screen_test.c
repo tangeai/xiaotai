@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "key_gesture.h"
 #include "live_screen.h"
 #include "status_panel_font.h"
 #include "xiaotai/live_assembly.h"
@@ -17,9 +18,15 @@
 #include "xiaotai/port/os.h"
 #include "xiaotai/ui_contract.h"
 
+#ifdef TEST_PORTRAIT
+#define W 368U
+#define H 448U
+#define ROWS 16U
+#else
 #define W 480U
 #define H 320U
 #define ROWS 24U
+#endif
 
 /* Test stub state implementing ui_contract.h and framework timer/active queries
  * for pure Layer-1 verification. */
@@ -479,6 +486,89 @@ static void test_pending_key_release_on_busy_and_guards(void)
     /* Next keys==0 poll MUST NOT fire the canceled old pending release! */
     g_next_input = (xiaotai_live_input_t){.keys = 0U};
     assert(xiaotai_live_ui_poll_input(NULL, NULL, &acted) == XIAOTAI_OK && !acted && g_post_count == 9U);
+
+    xiaotai_live_ui_reset();
+}
+
+/* A release that found the UI busy waits for the next poll. When the panel fails from then on, that wait must
+ * still end: nothing else closes the microphone. One release stays one ROOM_LISTEN, also after the panel is back. */
+static void test_pending_release_retries_while_poll_fails(void)
+{
+    static const xiaotai_live_input_t none = {0}, press = {.keys = XIAOTAI_LIVE_KEY_PRESSED},
+                                      release = {.keys = XIAOTAI_LIVE_KEY_RELEASED};
+    const xiaotai_live_display_t keyed = {.poll = asm_poll_cb};
+    bool acted = false;
+    xiaotai_live_ui_reset();
+    g_fw_active = false;
+    g_poll_err = g_snap_err = XIAOTAI_OK;
+    g_post_busy_left = 0U;
+    assert(xiaotai_live_ui_install(&keyed) == XIAOTAI_OK);
+    memset(&g_snap, 0, sizeof g_snap);
+    g_snap.revision = 30U;
+    g_snap.resident = 1U;
+    g_snap.room.state = XIAOTAI_UI_SESSION_ACTIVE;
+    g_snap.room.generation = 301U;
+
+    /* Case 1: the snapshot (0) or the queue (1) is busy at the release and once more after the panel fails. */
+    for (unsigned queue = 0U; queue < 2U; ++queue) {
+        g_post_count = 0U;
+        g_next_input = press;
+        assert(xiaotai_live_ui_poll_input(NULL, NULL, &acted) == XIAOTAI_OK && acted);
+        assert(g_post_count == 1U && g_last_post.action == XIAOTAI_UI_ROOM_TALK);
+        if (queue) g_post_busy_left = 2U;
+        else g_snap_err = XIAOTAI_ERR_BUSY;
+        g_next_input = release;
+        assert(xiaotai_live_ui_poll_input(NULL, NULL, &acted) == XIAOTAI_ERR_BUSY && !acted && g_post_count == 1U);
+
+        g_next_input = none;
+        g_poll_err = XIAOTAI_ERR_TIMEOUT;
+        assert(xiaotai_live_ui_poll_input(NULL, NULL, &acted) == XIAOTAI_ERR_TIMEOUT && !acted && g_post_count == 1U);
+        g_snap_err = XIAOTAI_OK;
+        /* The UI is free, the panel still fails: the release goes out, the caller still gets the touch error. */
+        assert(xiaotai_live_ui_poll_input(NULL, NULL, &acted) == XIAOTAI_ERR_TIMEOUT && acted);
+        assert(g_post_count == 2U && g_last_post.action == XIAOTAI_UI_ROOM_LISTEN && g_last_post.generation == 301U);
+
+        for (unsigned i = 0U; i < 100U; ++i) { /* 50 more failing polls, then 50 good ones */
+            if (i == 50U) g_poll_err = XIAOTAI_OK;
+            assert(xiaotai_live_ui_poll_input(NULL, NULL, &acted) == g_poll_err && !acted && g_post_count == 2U);
+        }
+    }
+
+    /* Case 2: nothing waits. Failing polls post nothing, and the release read between two of them goes out once. */
+    g_post_count = 0U;
+    g_next_input = press;
+    assert(xiaotai_live_ui_poll_input(NULL, NULL, &acted) == XIAOTAI_OK && acted && g_post_count == 1U);
+    g_poll_err = XIAOTAI_ERR_TIMEOUT;
+    assert(xiaotai_live_ui_poll_input(NULL, NULL, &acted) == XIAOTAI_ERR_TIMEOUT && !acted && g_post_count == 1U);
+    g_poll_err = XIAOTAI_OK;
+    g_next_input = release;
+    assert(xiaotai_live_ui_poll_input(NULL, NULL, &acted) == XIAOTAI_OK && acted);
+    assert(g_post_count == 2U && g_last_post.action == XIAOTAI_UI_ROOM_LISTEN);
+    g_poll_err = XIAOTAI_ERR_TIMEOUT;
+    assert(xiaotai_live_ui_poll_input(NULL, NULL, &acted) == XIAOTAI_ERR_TIMEOUT && !acted && g_post_count == 2U);
+
+    /* Case 3: a new press takes over from the waiting release. The key is down, so failing polls must not close
+     * the microphone under it. */
+    g_poll_err = XIAOTAI_OK;
+    g_post_busy_left = 1U;
+    assert(xiaotai_live_ui_poll_input(NULL, NULL, &acted) == XIAOTAI_ERR_BUSY && g_post_count == 2U);
+    g_next_input = press;
+    assert(xiaotai_live_ui_poll_input(NULL, NULL, &acted) == XIAOTAI_OK && acted);
+    assert(g_post_count == 3U && g_last_post.action == XIAOTAI_UI_ROOM_TALK);
+    g_poll_err = XIAOTAI_ERR_TIMEOUT;
+    assert(xiaotai_live_ui_poll_input(NULL, NULL, &acted) == XIAOTAI_ERR_TIMEOUT && !acted && g_post_count == 3U);
+
+    /* Case 4: the room changed while the release waited. It is dropped, not sent to the new room. */
+    g_poll_err = XIAOTAI_OK;
+    g_post_busy_left = 1U;
+    g_next_input = release;
+    assert(xiaotai_live_ui_poll_input(NULL, NULL, &acted) == XIAOTAI_ERR_BUSY && g_post_count == 3U);
+    g_snap.room.generation = 302U;
+    g_poll_err = XIAOTAI_ERR_TIMEOUT;
+    assert(xiaotai_live_ui_poll_input(NULL, NULL, &acted) == XIAOTAI_ERR_TIMEOUT && !acted && g_post_count == 3U);
+    g_poll_err = XIAOTAI_OK;
+    g_next_input = none;
+    assert(xiaotai_live_ui_poll_input(NULL, NULL, &acted) == XIAOTAI_OK && !acted && g_post_count == 3U);
 
     xiaotai_live_ui_reset();
 }
@@ -2569,6 +2659,253 @@ static void test_pr330_memo_fresh_snapshot_and_sub250ms_press_binding(void)
     xiaotai_live_ui_reset();
 }
 
+/* An answered call keeps ringing set until it talks (ui_contract.h). Until then the answer is no longer open and
+ * the only call action left is HANGUP, on every panel and key set. */
+static xiaotai_err_t call_present(const xiaotai_live_screen_area_t *area, const uint16_t *pixels, void *ctx)
+{
+    (void)ctx;
+    for (unsigned r = 0U; r < area->height; ++r)
+        memcpy(g_screen[area->y + r], pixels + (size_t)r * area->width, area->width * sizeof *pixels);
+    return XIAOTAI_OK;
+}
+
+static void call_install(xiaotai_live_screen_t *screen, uint16_t width, uint16_t height, uint32_t declared_keys)
+{
+    xiaotai_live_ui_reset();
+    g_fw_active = false;
+    g_snap_err = g_poll_err = XIAOTAI_OK;
+    g_post_busy_left = g_post_count = 0U;
+    const xiaotai_live_display_t disp = {.width = width, .height = height, .strip_rows = 8U,
+                                         .present = asm_present_cb, .poll = asm_poll_cb,
+                                         .declared_keys = declared_keys};
+    assert(xiaotai_live_ui_install(&disp) == XIAOTAI_OK);
+    const xiaotai_live_screen_config_t cfg = {.width = width, .height = height, .strip = g_strip, .strip_rows = 8U,
+                                              .present = call_present};
+    assert(xiaotai_live_screen_init(screen, &cfg) == XIAOTAI_OK);
+}
+
+static void call_show(xiaotai_live_screen_t *screen, uint8_t state, uint8_t ringing, uint64_t generation)
+{
+    const uint64_t revision = g_snap.revision + 1U;
+    g_snap = (xiaotai_ui_snapshot_t){.revision = revision, .resident = 1U, .online = 1U, .volume_percent = 50U,
+        .call = {.state = state, .ringing = ringing, .incoming = ringing, .generation = generation,
+                 .peer = "Kitchen"}};
+    if (!screen) return;
+    bool painted;
+    assert(xiaotai_live_screen_draw(screen, &painted) == XIAOTAI_OK);
+    assert(!screen->missing_shown);
+}
+
+/* Actions sent by one poll. */
+static unsigned call_poll(xiaotai_live_screen_t *screen, xiaotai_live_input_t input)
+{
+    const unsigned before = g_post_count;
+    bool acted = false;
+    g_next_input = input;
+    assert(xiaotai_live_ui_poll_input(screen, NULL, &acted) == XIAOTAI_OK);
+    assert(acted == (g_post_count != before));
+    return g_post_count - before;
+}
+
+/* Actions sent by one tap that stays down for three polls. */
+static unsigned call_tap(xiaotai_live_screen_t *screen, unsigned x, unsigned y)
+{
+    const xiaotai_live_input_t down = {.x = (uint16_t)x, .y = (uint16_t)y, .down = true};
+    unsigned sent = 0U;
+    for (unsigned i = 0U; i < 3U; ++i) sent += call_poll(screen, down);
+    return sent + call_poll(screen, (xiaotai_live_input_t){0});
+}
+
+/* Actions sent by one short click, up to the end of the double-click window. */
+static unsigned call_click(uint32_t pressed, uint32_t released)
+{
+    advance_ms(400U);
+    unsigned sent = call_poll(NULL, (xiaotai_live_input_t){.keys = pressed});
+    advance_ms(60U);
+    sent += call_poll(NULL, (xiaotai_live_input_t){.keys = released});
+    advance_ms(XIAOTAI_KEY_DOUBLE_WINDOW_MS);
+    return sent + call_poll(NULL, (xiaotai_live_input_t){0});
+}
+
+static bool call_sent(uint8_t action, uint64_t generation)
+{
+    return g_last_post.action == action && g_last_post.generation == generation && !g_last_post.value;
+}
+
+static void test_answered_call_hangs_up_by_touch(void)
+{
+    static const uint16_t sizes[][2] = {{480U, 320U}, {320U, 240U}, {240U, 160U}};
+    static const uint8_t setup[] = {XIAOTAI_UI_CALL_ANSWERING, XIAOTAI_UI_CALL_CONNECTING};
+    static xiaotai_live_screen_t screen;
+    for (unsigned size = 0U; size < 3U; ++size) {
+        call_install(&screen, sizes[size][0], sizes[size][1], XIAOTAI_LIVE_KEY_CAPS_EXPLICIT);
+        const xiaotai_live_screen_area_t *box = &screen.overlay_rect;
+        const unsigned left = box->x + box->width / 4U, right = box->x + 3U * box->width / 4U;
+        const unsigned buttons = box->y + 3U * box->height / 4U;
+        /* The part of the action row that the panel leaves visible. */
+        const unsigned row_x = sizes[size][0] / 2U, row_y = screen.row_rect.y + screen.row_rect.height - 1U;
+        assert(row_y >= (unsigned)box->y + box->height);
+        for (unsigned i = 0U; i < sizeof setup; ++i) {
+            /* Ringing: answer left, reject right, nothing behind the panel. */
+            xiaotai_live_screen_set_page(&screen, 0U);
+            call_show(&screen, XIAOTAI_UI_CALL_RINGING, 1U, 61U);
+            const uint16_t panel = g_screen[box->y][box->x];
+            assert(screen.shown.overlay && strstr(screen.shown.overlay_text, "来电"));
+            assert(!strcmp(screen.shown.overlay_yes, "接听") && !strcmp(screen.shown.overlay_no, "拒接"));
+            assert(g_screen[buttons + 10U][box->x + 12U] != panel);
+            assert(!call_tap(&screen, row_x, row_y));
+            assert(call_tap(&screen, right, buttons) == 1U && call_sent(XIAOTAI_UI_REJECT, 61U));
+            assert(call_tap(&screen, left, buttons) == 1U && call_sent(XIAOTAI_UI_ANSWER, 61U));
+
+            /* Answered: says so, offers only 挂断. A second tap on the old answer button does nothing. */
+            for (uint8_t page = 0U; page < XIAOTAI_LIVE_SCREEN_TABS; ++page) {
+                xiaotai_live_screen_set_page(&screen, page);
+                call_show(&screen, setup[i], 1U, 61U);
+                assert(screen.shown.overlay && strstr(screen.shown.overlay_text, "正在接通"));
+                assert(strstr(screen.shown.overlay_text, "Kitchen"));
+                assert(!screen.shown.overlay_yes[0] && !strcmp(screen.shown.overlay_no, "挂断"));
+                assert(g_screen[buttons + 10U][box->x + 12U] == panel);
+                assert(!call_tap(&screen, left, buttons));
+                assert(call_tap(&screen, right, buttons) == 1U && call_sent(XIAOTAI_UI_HANGUP, 61U));
+                /* The call page's own button works where it shows; other pages stay blocked as while ringing. */
+                const bool call_page = screen.shown.tab == 1U;
+                assert(call_tap(&screen, row_x, row_y) == (call_page ? 1U : 0U));
+                assert(call_sent(XIAOTAI_UI_HANGUP, 61U));
+                assert(!call_tap(&screen, 7U * sizes[size][0] / 8U, sizes[size][1] - 2U) && screen.page == page);
+            }
+
+            /* The peer gave up and somebody else rings before the redraw: the tap still means the old call. */
+            g_snap.call = (xiaotai_ui_call_t){.state = XIAOTAI_UI_CALL_RINGING, .ringing = 1U, .generation = 62U};
+            assert(call_tap(&screen, right, buttons) == 1U && call_sent(XIAOTAI_UI_HANGUP, 61U));
+            /* A finger that was already down when the new call appears neither answers nor ends it. */
+            const xiaotai_live_input_t held = {.x = (uint16_t)right, .y = (uint16_t)buttons, .down = true};
+            assert(call_poll(&screen, held) == 1U);
+            call_show(&screen, XIAOTAI_UI_CALL_RINGING, 1U, 62U);
+            assert(!call_poll(&screen, held) && !call_poll(&screen, (xiaotai_live_input_t){0}));
+        }
+
+        /* Connected, and an outgoing call from the first ring on: no panel, the call page's button. */
+        static const uint8_t plain[] = {XIAOTAI_UI_CALL_DIALING, XIAOTAI_UI_CALL_ANSWERING,
+                                        XIAOTAI_UI_CALL_CONNECTING, XIAOTAI_UI_CALL_TALKING};
+        static const char *const words[] = {"呼叫中", "接听中", "连接中", "通话中"};
+        xiaotai_live_screen_set_page(&screen, 1U);
+        for (unsigned i = 0U; i < sizeof plain; ++i) {
+            call_show(&screen, plain[i], 0U, 63U);
+            assert(!screen.shown.overlay && strstr(screen.shown.lines[1].text, words[i]));
+            assert(call_tap(&screen, row_x, row_y) == 1U && call_sent(XIAOTAI_UI_HANGUP, 63U));
+        }
+    }
+    xiaotai_live_ui_reset();
+}
+
+static void test_answered_call_hangs_up_by_key(void)
+{
+    static const uint32_t keys[][2] = {{XIAOTAI_LIVE_KEY_PRESSED, XIAOTAI_LIVE_KEY_RELEASED},
+                                       {XIAOTAI_LIVE_KEY_CALL_PRESSED, XIAOTAI_LIVE_KEY_CALL_RELEASED}};
+    static const uint8_t setup[] = {XIAOTAI_UI_CALL_ANSWERING, XIAOTAI_UI_CALL_CONNECTING};
+    xiaotai_live_ui_reset();
+    g_fw_active = false;
+    g_snap_err = g_poll_err = XIAOTAI_OK;
+    g_post_busy_left = g_post_count = 0U;
+    const xiaotai_live_display_t disp = {.poll = asm_poll_cb, .declared_keys = XIAOTAI_LIVE_KEY_CAPS_EXPLICIT |
+                                         XIAOTAI_LIVE_KEY_CAP_MAIN | XIAOTAI_LIVE_KEY_CAP_CALL};
+    assert(xiaotai_live_ui_install(&disp) == XIAOTAI_OK);
+    const xiaotai_live_input_t none = {0};
+    for (unsigned k = 0U; k < 2U; ++k) {
+        const uint32_t press = keys[k][0], release = keys[k][1];
+        for (unsigned i = 0U; i < sizeof setup; ++i) {
+            call_show(NULL, XIAOTAI_UI_CALL_RINGING, 1U, 71U);
+            assert(call_click(press, release) == 1U && call_sent(XIAOTAI_UI_ANSWER, 71U));
+            call_show(NULL, setup[i], 1U, 71U);
+            assert(!call_poll(NULL, none));
+            assert(call_click(press, release) == 1U && call_sent(XIAOTAI_UI_HANGUP, 71U));
+
+            /* The key went down before the answer took effect: letting go must not end the call. */
+            call_show(NULL, XIAOTAI_UI_CALL_RINGING, 1U, 72U);
+            advance_ms(400U);
+            assert(!call_poll(NULL, (xiaotai_live_input_t){.keys = press}));
+            call_show(NULL, setup[i], 1U, 72U);
+            advance_ms(60U);
+            assert(!call_poll(NULL, (xiaotai_live_input_t){.keys = release}));
+
+            /* The call ends under the finger (peer, failure or timeout), then another one rings: untouched. */
+            for (unsigned idle = 0U; idle < 2U; ++idle) {
+                call_show(NULL, setup[i], 1U, 73U);
+                advance_ms(400U);
+                assert(!call_poll(NULL, none) && !call_poll(NULL, (xiaotai_live_input_t){.keys = press}));
+                advance_ms(40U);
+                if (idle) {
+                    call_show(NULL, XIAOTAI_UI_CALL_IDLE, 0U, 73U);
+                    assert(!call_poll(NULL, none));
+                }
+                call_show(NULL, XIAOTAI_UI_CALL_RINGING, 1U, 74U);
+                advance_ms(20U);
+                assert(!call_poll(NULL, (xiaotai_live_input_t){.keys = release}));
+                advance_ms(XIAOTAI_KEY_DOUBLE_WINDOW_MS);
+                assert(!call_poll(NULL, none));
+            }
+        }
+    }
+
+    /* Callers without declared keys act on the press itself. The rest of a double click stays harmless. */
+    xiaotai_live_ui_reset();
+    const xiaotai_live_display_t legacy = {.poll = asm_poll_cb};
+    assert(xiaotai_live_ui_install(&legacy) == XIAOTAI_OK);
+    const xiaotai_live_input_t press = {.keys = XIAOTAI_LIVE_KEY_PRESSED}, release = {.keys = XIAOTAI_LIVE_KEY_RELEASED};
+    for (unsigned i = 0U; i < sizeof setup; ++i) {
+        const uint64_t generation = 81U + i;
+        call_show(NULL, XIAOTAI_UI_CALL_RINGING, 1U, generation);
+        assert(call_poll(NULL, press) == 1U && call_sent(XIAOTAI_UI_ANSWER, generation));
+        assert(!call_poll(NULL, release));
+        call_show(NULL, setup[i], 1U, generation);
+        for (unsigned again = 0U; again < 4U; ++again) {
+            advance_ms(150U);
+            assert(!call_poll(NULL, press) && !call_poll(NULL, release));
+        }
+        advance_ms(XIAOTAI_KEY_DOUBLE_WINDOW_MS);
+        assert(call_poll(NULL, press) == 1U && call_sent(XIAOTAI_UI_HANGUP, generation));
+        assert(!call_poll(NULL, release));
+        /* Answered elsewhere: the first press here already hangs up. */
+        call_show(NULL, setup[i], 1U, generation + 10U);
+        assert(call_poll(NULL, press) == 1U && call_sent(XIAOTAI_UI_HANGUP, generation + 10U));
+        assert(!call_poll(NULL, release));
+    }
+    xiaotai_live_ui_reset();
+}
+
+static void test_answered_call_on_small_and_eye_displays(void)
+{
+    static xiaotai_live_screen_t screen;
+    call_install(&screen, 128U, 64U, XIAOTAI_LIVE_KEY_CAPS_EXPLICIT | XIAOTAI_LIVE_KEY_CAP_MAIN);
+    call_show(&screen, XIAOTAI_UI_CALL_RINGING, 1U, 91U);
+    assert(!strcmp(screen.shown.lines[0].text, "INCOMING CALL"));
+    assert(call_click(XIAOTAI_LIVE_KEY_PRESSED, XIAOTAI_LIVE_KEY_RELEASED) == 1U && call_sent(XIAOTAI_UI_ANSWER, 91U));
+    for (uint8_t state = XIAOTAI_UI_CALL_ANSWERING; state <= XIAOTAI_UI_CALL_CONNECTING; ++state) {
+        call_show(&screen, state, 1U, 91U);
+        assert(!strcmp(screen.shown.lines[0].text, "CALL CONNECTING") && !strcmp(screen.shown.lines[1].text, "Kitchen"));
+        assert(!screen.shown.overlay && !screen.cjk_shown);
+        assert(!call_poll(NULL, (xiaotai_live_input_t){0}));
+        assert(call_click(XIAOTAI_LIVE_KEY_PRESSED, XIAOTAI_LIVE_KEY_RELEASED) == 1U);
+        assert(call_sent(XIAOTAI_UI_HANGUP, 91U));
+    }
+
+    call_install(&screen, 320U, 160U, 0U);
+    screen.config.dual_eyes = true;
+    call_show(&screen, XIAOTAI_UI_CALL_RINGING, 1U, 92U);
+    assert(!strcmp(screen.shown.lines[0].text, "来电") && !strcmp(screen.shown.lines[3].text, "按键接听"));
+    for (uint8_t state = XIAOTAI_UI_CALL_ANSWERING; state <= XIAOTAI_UI_CALL_CONNECTING; ++state) {
+        call_show(&screen, state, 1U, 92U);
+        assert(!strcmp(screen.shown.lines[0].text, "正在接通") && !strcmp(screen.shown.lines[3].text, "按键挂断"));
+        assert(call_poll(&screen, (xiaotai_live_input_t){.keys = XIAOTAI_LIVE_KEY_PRESSED}) == 1U);
+        assert(call_sent(XIAOTAI_UI_HANGUP, 92U));
+    }
+    for (uint8_t state = XIAOTAI_UI_CALL_DIALING; state <= XIAOTAI_UI_CALL_TALKING; ++state) {
+        call_show(&screen, state, 0U, 93U);
+        assert(!strcmp(screen.shown.lines[0].text, "通话中") && !strcmp(screen.shown.lines[3].text, "按键挂断"));
+    }
+    xiaotai_live_ui_reset();
+}
+
 int main(void)
 {
     xiaotai_live_screen_t screen;
@@ -2710,6 +3047,7 @@ int main(void)
 
     test_live_ui_install_and_modes();
     test_pending_key_release_on_busy_and_guards();
+    test_pending_release_retries_while_poll_fails();
     test_live_ui_app_provider();
     test_poll_failure_does_not_block_first_frame();
     test_strip10_swap_bytes_busy_retry_first_frame();
@@ -2728,6 +3066,9 @@ int main(void)
     test_touch_room_page_auto_release_mic();
     test_busy_release_preemption_cross_room_and_bg_retry();
     test_pr330_memo_fresh_snapshot_and_sub250ms_press_binding();
+    test_answered_call_hangs_up_by_touch();
+    test_answered_call_hangs_up_by_key();
+    test_answered_call_on_small_and_eye_displays();
 
     puts("live_screen: OK");
     return 0;

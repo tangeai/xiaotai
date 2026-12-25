@@ -119,6 +119,22 @@ COMPONENTS = (
 OPTIONAL_MAIN_COMPONENTS = {"xiaotai_rtc_tirtc"}
 MAIN_REGISTER_RE = re.compile(r"idf_component_register\((.*?)\)", re.S)
 MAIN_COMPONENT_RE = re.compile(r"\bxiaotai_[a-z0-9_]+\b")
+# Chip profiles used when project_dir is the shared ESP-IDF app (matches tools/build_3_0.py).
+ESP_IDF_PROFILES = {
+    "esp32c3": "xmini-c3-xiaotai",
+    "esp32p4": "waveshare-p4-xiaotai",
+    "esp32s3": "szpi-s3-xiaotai",
+    "esp32s31": "mosaico-s31-xiaotai",
+}
+HOSTED_BUS_KCONFIG = {
+    "sdio": "CONFIG_ESP_HOSTED_HOST_TRANSPORT_BUS_SDIO=y\n",
+    "spi": "CONFIG_ESP_HOSTED_HOST_TRANSPORT_BUS_SPI=y\n",
+    "spi-hd": "CONFIG_ESP_HOSTED_HOST_TRANSPORT_BUS_SPI_HD=y\n",
+    "uart": "CONFIG_ESP_HOSTED_HOST_TRANSPORT_BUS_UART=y\n",
+}
+_VERSION_SPEC_RE = re.compile(
+    r"^(?:==|~=|>=|\^|~)?\s*([0-9]+)\.([0-9]+)(?:\.[0-9]+)?(?:[~+-][A-Za-z0-9._-]+)?\Z"
+)
 
 
 class ConfigError(ValueError):
@@ -208,6 +224,11 @@ def validate_host_board(root: Path, path: Path, data: dict[str, Any]) -> None:
         raise ConfigError(str(exc)) from None
 
 
+def _pin_wiring(board: dict[str, Any]) -> bool:
+    """A kernel-managed network selection has no MCU GPIO or memory budget."""
+    return "wiring" in board and board.get("platform") != "linux"
+
+
 def validate(root: Path, board_path: Path, product_path: Path, *,
              variant: str | None = None) -> tuple[dict[str, Any], dict[str, Any]]:
     board, product, _, _, _ = _validate_assembly(root, board_path, product_path, variant=variant)
@@ -230,7 +251,7 @@ def _resolve_pair(root: Path, board_path: Path, product_path: Path, *, variant: 
         if board.get("schema_version") != 2:
             raise ConfigError("3.0 生成器只收 schema_version 2 的板清单")
         try:
-            if "wiring" in board and not board_path.resolve().is_relative_to((root / "boards").resolve()):
+            if _pin_wiring(board) and not board_path.resolve().is_relative_to((root / "boards").resolve()):
                 board = {**board, "project_dir": board_registry.GENERIC_APP}
             board = board_registry.validate_manifest(
                 root, board_path, board, board_registry.load_interaction_profiles(root),
@@ -252,13 +273,194 @@ def _resolve_pair(root: Path, board_path: Path, product_path: Path, *, variant: 
         raise ConfigError(f"产品与板不兼容：{exc}") from None
 
 
+def _strip_yaml_comment(text: str) -> str:
+    """Strip an unquoted trailing # comment from a single YAML value line."""
+    in_single = False
+    in_double = False
+    for idx, ch in enumerate(text):
+        if ch == "'" and not in_double:
+            in_single = not in_single
+        elif ch == '"' and not in_single:
+            in_double = not in_double
+        elif ch == "#" and not in_single and not in_double:
+            if idx == 0 or text[idx - 1].isspace():
+                return text[:idx].strip()
+    return text.strip()
+
+
+def _unquote_yaml_scalar(value: str) -> str:
+    text = _strip_yaml_comment(value)
+    if len(text) >= 2 and text[0] == text[-1] and text[0] in ("'", '"'):
+        return text[1:-1].strip()
+    return text
+
+
+def parse_esp_hosted_version(yml_path: Path) -> str:
+    """Extract the espressif/esp_hosted version constraint from an idf_component.yml."""
+    try:
+        lines = yml_path.read_text(encoding="utf-8").splitlines()
+    except OSError as exc:
+        raise ConfigError(f"{yml_path}: 读不到 idf_component.yml：{exc.strerror}") from None
+    in_deps = False
+    deps_indent = -1
+    in_hosted = False
+    hosted_indent = -1
+    for raw in lines:
+        stripped = raw.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        indent = len(raw) - len(raw.lstrip(" "))
+        if in_hosted:
+            if indent <= hosted_indent:
+                in_hosted = False
+            else:
+                match = re.match(r"^(?:version|'version'|\"version\")\s*:\s*(.*)$", stripped)
+                if match:
+                    val = _unquote_yaml_scalar(match.group(1))
+                    if val:
+                        return val
+                    raise ConfigError(f"{yml_path}: espressif/esp_hosted 的 version 为空")
+                continue
+        if in_deps and indent <= deps_indent:
+            in_deps = False
+        if not in_deps:
+            if re.match(r"^(?:dependencies|'dependencies'|\"dependencies\")\s*:\s*(?:#.*)?$", stripped):
+                in_deps = True
+                deps_indent = indent
+            continue
+        match = re.match(
+            r"^(?:espressif/esp_hosted|'espressif/esp_hosted'|\"espressif/esp_hosted\")\s*:\s*(.*)$",
+            stripped,
+        )
+        if not match:
+            continue
+        rest = _strip_yaml_comment(match.group(1))
+        if not rest:
+            in_hosted = True
+            hosted_indent = indent
+            continue
+        if rest.startswith("{") and rest.endswith("}"):
+            flow = re.search(
+                r"""(?:^|[{,\s])(?:version|'version'|"version")\s*:\s*([^,}]+)""",
+                rest,
+            )
+            if flow:
+                val = _unquote_yaml_scalar(flow.group(1))
+                if val:
+                    return val
+            raise ConfigError(f"{yml_path}: espressif/esp_hosted 映射缺少 version 字段")
+        val = _unquote_yaml_scalar(rest)
+        if val:
+            return val
+        raise ConfigError(f"{yml_path}: espressif/esp_hosted 版本约束为空")
+    raise ConfigError(f"{yml_path}: 未找到 espressif/esp_hosted 依赖声明")
+
+
+def parse_major_minor(spec: str) -> tuple[int, int]:
+    """Parse major.minor from an ESP-IDF component version constraint (==, ^, ~, >=, bare)."""
+    clauses = [item.strip() for item in spec.split(",") if item.strip()]
+    for clause in clauses:
+        if clause.startswith("<"):
+            continue
+        match = _VERSION_SPEC_RE.fullmatch(clause)
+        if match:
+            return int(match.group(1)), int(match.group(2))
+    raise ConfigError(f"无法从 espressif/esp_hosted 版本约束 {spec!r} 解析主/次版本（major.minor）")
+
+
+def _resolve_idf_component_yml(root: Path, board: dict[str, Any]) -> Path:
+    project_dir = board["project_dir"]
+    candidate = root / project_dir / "main" / "idf_component.yml"
+    if candidate.is_file():
+        return candidate
+    if project_dir == board_registry.GENERIC_APP:
+        profile = ESP_IDF_PROFILES.get(board["target"])
+        if profile:
+            fallback = root / "firmware/esp-idf" / board["target"] / profile / "main" / "idf_component.yml"
+            if fallback.is_file():
+                return fallback
+    raise ConfigError(f"找不到工程 {project_dir} 对应的 main/idf_component.yml，无法校验 esp_hosted 协议版本")
+
+
+def _validate_hosted_protocol_versions(root: Path, board: dict[str, Any]) -> None:
+    """Enforce build-time major.minor parity between board manifest and idf_component.yml."""
+    if board.get("platform") != "esp-idf":
+        return
+    declared: list[tuple[str, str]] = []
+    coprocessors = board.get("coprocessors")
+    if isinstance(coprocessors, dict):
+        for key in sorted(coprocessors):
+            fw = coprocessors[key].get("firmware", {})
+            if fw.get("stack") == "esp-hosted":
+                declared.append((f"coprocessors.{key}.firmware.protocol_version", fw["protocol_version"]))
+    if "wiring" in board:
+        sdio = board["wiring"].get("buses", {}).get("sdio")
+        if isinstance(sdio, dict) and "slave_version" in sdio:
+            declared.append(("wiring.buses.sdio.slave_version", sdio["slave_version"]))
+    if not declared:
+        return
+    yml_path = _resolve_idf_component_yml(root, board)
+    idf_spec = parse_esp_hosted_version(yml_path)
+    idf_mm = parse_major_minor(idf_spec)
+    rel_yml = relative(root, yml_path) if yml_path.resolve().is_relative_to(root.resolve()) else str(yml_path)
+    for source_label, version in declared:
+        board_mm = parse_major_minor(version)
+        if board_mm != idf_mm:
+            raise ConfigError(
+                f"ESP-Hosted 协议版本不一致：{source_label}={version} "
+                f"(major.minor={board_mm[0]}.{board_mm[1]})，但 {rel_yml} 声明 "
+                f"espressif/esp_hosted={idf_spec} (major.minor={idf_mm[0]}.{idf_mm[1]})"
+            )
+
+
+def _select_primary_coprocessor(board: dict[str, Any]) -> tuple[str, dict[str, Any]] | None:
+    coprocessors = board.get("coprocessors")
+    if not isinstance(coprocessors, dict) or not coprocessors:
+        return None
+    if "wiring" in board:
+        ref = board["wiring"].get("devices", {}).get("network", {}).get("coprocessor")
+        if isinstance(ref, str) and ref in coprocessors:
+            return ref, coprocessors[ref]
+    for key in sorted(coprocessors):
+        if coprocessors[key].get("firmware", {}).get("stack") == "esp-hosted":
+            return key, coprocessors[key]
+    first = sorted(coprocessors)[0]
+    return first, coprocessors[first]
+
+
+def _select_hosted_coprocessor(board: dict[str, Any]) -> tuple[str, dict[str, Any]] | None:
+    coprocessors = board.get("coprocessors")
+    if not isinstance(coprocessors, dict) or not coprocessors:
+        return None
+    if "wiring" in board:
+        ref = board["wiring"].get("devices", {}).get("network", {}).get("coprocessor")
+        if isinstance(ref, str) and ref in coprocessors:
+            if coprocessors[ref].get("firmware", {}).get("stack") == "esp-hosted":
+                return ref, coprocessors[ref]
+    for key in sorted(coprocessors):
+        if coprocessors[key].get("firmware", {}).get("stack") == "esp-hosted":
+            return key, coprocessors[key]
+    return None
+
+
+def cmake_string(value: str) -> str:
+    """Safely format a single-line CMake double-quoted string value."""
+    for ch in value:
+        code = ord(ch)
+        if code < 32 or code == 127:
+            raise ConfigError(f"CMake 字符串不能包含控制字符：{value!r}")
+    escaped = value.replace("\\", "\\\\").replace('"', '\\"').replace("$", "\\$").replace(";", "\\;")
+    return f'"{escaped}"'
+
+
 def _validate_assembly(root, board_path, product_path, *, variant, tirtc=False):
     """Budget exactly the wiring passed to the C generator, including retained legacy drivers."""
     physical, product = _resolve_pair(root, board_path, product_path, variant=variant)
+    _validate_hosted_protocol_versions(root, physical)
     isolated = standalone(physical, board_path, product_path, root)
     board = product_build.select(physical, product) if isolated else physical
     report = None
-    if "wiring" in board:
+    if _pin_wiring(board):
         report = product_build.budget(board, product, tirtc)
         failures = list(product_build.errors(report))
         if failures:
@@ -350,7 +552,7 @@ def board_title(board: dict[str, Any]) -> str:
 
 
 def standalone(board, board_path, product_path, root):
-    return "wiring" in board and (
+    return _pin_wiring(board) and (
         not board_path.resolve().is_relative_to((root / "boards").resolve())
         or "display" not in board["capabilities"]
         or product_path.resolve() != (root / COMPANION).resolve())
@@ -403,7 +605,30 @@ def render(root: Path, board_path: Path, product_path: Path, *, tirtc=False,
     )
     if "sdk_managed" in board:
         values += tuple(product_build.managed_values(board, c_string))
-    if "wiring" in board:
+    primary_co = _select_primary_coprocessor(board)
+    if primary_co is not None:
+        co_key, co = primary_co
+        fw = co["firmware"]
+        values += (
+            ("COPROCESSOR_COUNT", str(len(board["coprocessors"]))),
+            ("COPROCESSOR_KEY", c_string(co_key)),
+            ("COPROCESSOR_TARGET", c_string(co["target"])),
+        )
+        if "module" in co:
+            values += (("COPROCESSOR_MODULE", c_string(co["module"])),)
+        if "flash_bytes" in co:
+            values += (("COPROCESSOR_FLASH_BYTES", f'{co["flash_bytes"]}u'),)
+        values += (
+            ("COPROCESSOR_ROLES", c_string(",".join(co["roles"]))),
+            ("COPROCESSOR_BUS", c_string(co["transport"]["bus"])),
+            ("COPROCESSOR_STACK", c_string(fw["stack"])),
+        )
+        if "protocol_version" in fw:
+            values += (("COPROCESSOR_PROTOCOL_VERSION", c_string(fw["protocol_version"])),)
+        if "app_project" in fw:
+            values += (("COPROCESSOR_APP_PROJECT", c_string(fw["app_project"])),)
+        values += (("COPROCESSOR_PROVISIONING", c_string(fw["provisioning"])),)
+    if _pin_wiring(board):
         sdio_bus = board["wiring"]["buses"].get("sdio")
         if sdio_bus and "slave_version" in sdio_bus:
             values += (("HOSTED_SLAVE_VERSION", c_string(sdio_bus["slave_version"])),)
@@ -494,28 +719,77 @@ def render(root: Path, board_path: Path, product_path: Path, *, tirtc=False,
                           ("wifi-hosted", "HOSTED"), ("usb-cdc", "USB_CDC")):
             if cap in facts.caps:
                 cmake.insert(-1, f"set(XIAOTAI_APP_{name} ON)")
-    if "wiring" in board or "sdk_managed" in board:
+    if _pin_wiring(board) or "sdk_managed" in board:
         files["xiaotai_board_gen.c"] = board_codegen.render(board, c_string)
         cmake.insert(-1, "set(XIAOTAI_GENERATED_BOARD ON)")
     if "sdk_managed" in board:
         files["xiaotai_sdk_managed.h"] = board_codegen.managed_header(board, c_string)
         cmake.insert(-1, "set(XIAOTAI_SDK_MANAGED ON)")
-    if "wiring" in board:
+    if primary_co is not None:
+        co_key, co = primary_co
+        fw = co["firmware"]
+        cmake.insert(-1, f'set(XIAOTAI_COPROCESSOR_COUNT {len(board["coprocessors"])})')
+        cmake.insert(-1, f'set(XIAOTAI_COPROCESSOR_KEY {cmake_string(co_key)})')
+        cmake.insert(-1, f'set(XIAOTAI_COPROCESSOR_TARGET {cmake_string(co["target"])})')
+        if "module" in co:
+            cmake.insert(-1, f'set(XIAOTAI_COPROCESSOR_MODULE {cmake_string(co["module"])})')
+        if "flash_bytes" in co:
+            cmake.insert(-1, f'set(XIAOTAI_COPROCESSOR_FLASH_BYTES {co["flash_bytes"]})')
+        cmake.insert(-1, f'set(XIAOTAI_COPROCESSOR_ROLES {cmake_string(",".join(co["roles"]))})')
+        cmake.insert(-1, f'set(XIAOTAI_COPROCESSOR_BUS {cmake_string(co["transport"]["bus"])})')
+        cmake.insert(-1, f'set(XIAOTAI_COPROCESSOR_STACK {cmake_string(fw["stack"])})')
+        if "protocol_version" in fw:
+            cmake.insert(-1, f'set(XIAOTAI_COPROCESSOR_PROTOCOL_VERSION {cmake_string(fw["protocol_version"])})')
+        if "app_project" in fw:
+            cmake.insert(-1, f'set(XIAOTAI_COPROCESSOR_APP_PROJECT {cmake_string(fw["app_project"])})')
+        cmake.insert(-1, f'set(XIAOTAI_COPROCESSOR_PROVISIONING {cmake_string(fw["provisioning"])})')
+    if _pin_wiring(board):
         bus = board["wiring"]["buses"].get("sdio")
-        if bus:
-            # Hosted consumes its pins and reset polarity via Kconfig, not the network factory.
-            pins = {"RESET_GPIO": bus["reset_pin"], "SDIO_PIN_CLK": bus["clk_pin"], "SDIO_PIN_CMD": bus["cmd_pin"]}
-            pins.update({f"SDIO_PIN_D{i}": pin for i, pin in enumerate(bus["data_pins"])})
-            hosted_lines = [f"CONFIG_ESP_HOSTED_HOST_{key}={value}\n" for key, value in pins.items()]
-            polarity = bus.get("reset_active_level")
-            if polarity == "high":
-                hosted_lines.append("# CONFIG_ESP_HOSTED_SDIO_RESET_ACTIVE_LOW is not set\n")
-                hosted_lines.append("CONFIG_ESP_HOSTED_SDIO_RESET_ACTIVE_HIGH=y\n")
-            elif polarity == "low":
-                hosted_lines.append("CONFIG_ESP_HOSTED_SDIO_RESET_ACTIVE_LOW=y\n")
-                hosted_lines.append("# CONFIG_ESP_HOSTED_SDIO_RESET_ACTIVE_HIGH is not set\n")
+        hosted_co = _select_hosted_coprocessor(board)
+        if bus or hosted_co is not None:
+            hosted_lines: list[str] = []
+            if bus:
+                # Hosted consumes its pins and reset polarity via Kconfig, not the network factory.
+                pins = {"RESET_GPIO": bus["reset_pin"], "SDIO_PIN_CLK": bus["clk_pin"], "SDIO_PIN_CMD": bus["cmd_pin"]}
+                pins.update({f"SDIO_PIN_D{i}": pin for i, pin in enumerate(bus["data_pins"])})
+                hosted_lines.extend(f"CONFIG_ESP_HOSTED_HOST_{key}={value}\n" for key, value in pins.items())
+                polarity = bus.get("reset_active_level")
+                if polarity == "high":
+                    hosted_lines.append("# CONFIG_ESP_HOSTED_SDIO_RESET_ACTIVE_LOW is not set\n")
+                    hosted_lines.append("CONFIG_ESP_HOSTED_SDIO_RESET_ACTIVE_HIGH=y\n")
+                elif polarity == "low":
+                    hosted_lines.append("CONFIG_ESP_HOSTED_SDIO_RESET_ACTIVE_LOW=y\n")
+                    hosted_lines.append("# CONFIG_ESP_HOSTED_SDIO_RESET_ACTIVE_HIGH is not set\n")
+            if hosted_co is not None:
+                _, hco = hosted_co
+                target_upper = hco["target"].upper()
+                hosted_lines.append(f"CONFIG_SLAVE_IDF_TARGET_{target_upper}=y\n")
+                hosted_lines.append(f"CONFIG_ESP_HOSTED_CP_TARGET_{target_upper}=y\n")
+                transport = hco["transport"]
+                bus_line = HOSTED_BUS_KCONFIG.get(transport["bus"])
+                if bus_line:
+                    hosted_lines.append(bus_line)
+                if transport["bus"] == "sdio":
+                    if "bus_width" in transport:
+                        if transport["bus_width"] == 4:
+                            hosted_lines.append("# CONFIG_ESP_HOSTED_HOST_SDIO_BUS_WIDTH_1 is not set\n")
+                            hosted_lines.append("CONFIG_ESP_HOSTED_HOST_SDIO_BUS_WIDTH_4=y\n")
+                        else:
+                            hosted_lines.append("CONFIG_ESP_HOSTED_HOST_SDIO_BUS_WIDTH_1=y\n")
+                            hosted_lines.append("# CONFIG_ESP_HOSTED_HOST_SDIO_BUS_WIDTH_4 is not set\n")
+                    if "clock_khz" in transport:
+                        hosted_lines.append(f'CONFIG_ESP_HOSTED_HOST_SDIO_CLK_KHZ={transport["clock_khz"]}\n')
+                    if "mode" in transport:
+                        if transport["mode"] == "streaming":
+                            hosted_lines.append("# CONFIG_ESP_HOSTED_HOST_SDIO_RX_NONE is not set\n")
+                            hosted_lines.append("# CONFIG_ESP_HOSTED_HOST_SDIO_RX_MAX_SIZE is not set\n")
+                            hosted_lines.append("CONFIG_ESP_HOSTED_HOST_SDIO_RX_STREAMING_MODE=y\n")
+                        else:
+                            hosted_lines.append("# CONFIG_ESP_HOSTED_HOST_SDIO_RX_NONE is not set\n")
+                            hosted_lines.append("CONFIG_ESP_HOSTED_HOST_SDIO_RX_MAX_SIZE=y\n")
+                            hosted_lines.append("# CONFIG_ESP_HOSTED_HOST_SDIO_RX_STREAMING_MODE is not set\n")
             files["xiaotai_hosted.defaults"] = "".join(hosted_lines).encode("ascii")
-            if "slave_version" in bus:
+            if bus and "slave_version" in bus:
                 cmake.insert(-1, f'set(XIAOTAI_HOSTED_SLAVE_VERSION "{bus["slave_version"]}")')
         p4 = board["wiring"].get("p4")
         has_dsi = "dsi" in board["wiring"]["buses"]
@@ -593,7 +867,7 @@ def main_component_drift(root: Path, board_path: Path, *, variant: str | None = 
     main 也不该去要（否则换板或改清单后只在编译期才炸）。没有 main/CMakeLists.txt
     的工程（主机样例）不查。"""
     board = board_registry.select_variant(read_json(board_path), variant)
-    if "wiring" in board and not board_path.resolve().is_relative_to((root / "boards").resolve()):
+    if _pin_wiring(board) and not board_path.resolve().is_relative_to((root / "boards").resolve()):
         return []
     main = root / board["project_dir"] / "main" / "CMakeLists.txt"
     if not main.is_file():
@@ -612,6 +886,8 @@ def run(root: Path, board: Path, product: Path, out: Path, check: bool, *, tirtc
     """生成或比对一个目标，返回不一致的说明（空表示一致或已写好）。"""
     files = render(root, board, product, tirtc=tirtc, variant=variant)
     drift = main_component_drift(root, board, variant=variant)
+    if drift and not check:
+        return drift  # 工程编不过，就一个文件也不写。
     for name, content in files.items():
         target = out / name
         if check:

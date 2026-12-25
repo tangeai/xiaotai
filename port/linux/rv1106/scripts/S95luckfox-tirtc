@@ -71,8 +71,10 @@ bounded_status() (
     "$APP/bin/tirtcctl" status &
     probe=$!
     trap 'kill -KILL "$probe" 2>/dev/null; wait "$probe" 2>/dev/null; exit 1' HUP INT TERM
-    sleep 1
-    if kill -0 "$probe" 2>/dev/null; then sleep 1; fi
+    # BusyBox ash's builtin sleep returns early on SIGCHLD from a fast
+    # failing client. Keep the readiness window even before the socket opens.
+    /bin/sleep 1
+    if kill -0 "$probe" 2>/dev/null; then /bin/sleep 1; fi
     if kill -0 "$probe" 2>/dev/null; then kill -KILL "$probe" 2>/dev/null; fi
     wait "$probe"
 )

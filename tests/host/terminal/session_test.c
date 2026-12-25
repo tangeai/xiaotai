@@ -34,17 +34,17 @@ static atomic_uint assignment_version=7;
 static atomic_bool device_fixture;
 static atomic_uint direct_calls;
 static atomic_bool fail_assignment;
-static int snapshot_wifi(XtNetworkSnapshot *net) { *net=(XtNetworkSnapshot){0};return 0; }
-static int connect_wifi(const XtWifiConnectRequest *r)
+static int snapshot_wifi(AppNetworkSnapshot *net) { *net=(AppNetworkSnapshot){0};return 0; }
+static int connect_wifi(const char *ssid,AppWifiSecurity security,int hidden,const char *password)
 {
-    assert(xiaotai_on_owner() && !strcmp(r->ssid,"setup") && r->hidden && r->security==XT_WIFI_WPA2_PSK);
-    assert(!strcmp(r->password,"test-fixture"));
+    assert(xiaotai_on_owner() && !strcmp(ssid,"setup") && hidden && security==APP_WIFI_WPA2_PSK);
+    assert(!strcmp(password,"test-fixture"));
     ++wifi_calls;
     return 0;
 }
-static int forget_wifi(const char *ssid,XtWifiSecurity security,int allow)
+static int forget_wifi(const char *ssid,AppWifiSecurity security,int allow)
 {
-    assert(xiaotai_on_owner() && !strcmp(ssid,"setup") && security==XT_WIFI_WPA2_PSK && !allow);
+    assert(xiaotai_on_owner() && !strcmp(ssid,"setup") && security==APP_WIFI_WPA2_PSK && !allow);
     return -ESTALE;
 }
 static const XtConnectivity wireless={.snapshot=snapshot_wifi,.connect=connect_wifi,.forget=forget_wifi};
@@ -347,7 +347,7 @@ static uint32_t held_resources(void)
 }
 
 #define WAIT(condition) do { int64_t until=xiaotai_time_us()+5000000; \
-    for (;;) { app_ui_snapshot(&v); if (condition) break; \
+    for (;;) { xiaotai_ui_companion_read(&(AppUiRead){.state=&v}); if (condition) break; \
       if (xiaotai_time_us()>=until) { fprintf(stderr,"wait %s: phase %d session %d %s %s\n", \
             #condition,v.phase,v.session,v.status,v.error); assert(0); } xiaotai_delay_ms(5); } } while (0)
 static xiaotai_ui_snapshot_t shared_view(void)
@@ -442,7 +442,7 @@ static void contract_inputs(void)
 }
 static void action(AppUiAction a)
 {
-    assert(!app_ui_submit(&(AppUiRequest){.action=a,.action_scope=v.action_scope,
+    assert(!xiaotai_ui_companion_post(&(AppUiRequest){.action=a,.action_scope=v.action_scope,
         .media_generation=v.media_generation,.room_generation=v.room.action_generation}));
 }
 static void ring(const char *id,bool wx)
@@ -456,7 +456,8 @@ static int quick(uint64_t owner)
 {
     int rc;
     int64_t until=xiaotai_time_us()+1000000;
-    while ((rc=app_model_quick_wechat(owner))==-EAGAIN && xiaotai_time_us()<until)
+    while ((rc=xiaotai_ui_companion_post(&(AppUiRequest){.action=APP_UI_ACT_QUICK_WECHAT,
+        .contact_owner_epoch=owner}))==-EAGAIN && xiaotai_time_us()<until)
         xiaotai_delay_ms(1);
     return rc;
 }
@@ -472,9 +473,9 @@ static void test_call_handover(void)
     assert(starts==before+1 && view && last_mode==XT_W_VIEW);
     assert(shared_view().view.generation==view && shared_view().view_video);
     assert(held_resources() & XIAOTAI_RESOURCE_CAMERA);
-    assert(!app_ui_submit(&(AppUiRequest){.action=APP_UI_ACT_CAMERA_MUTE,.value=1,.media_generation=view}));
+    assert(!xiaotai_ui_companion_post(&(AppUiRequest){.action=APP_UI_ACT_CAMERA_MUTE,.value=1,.media_generation=view}));
     WAIT(v.camera_muted && !shared_view().view_video);
-    assert(!app_ui_submit(&(AppUiRequest){.action=APP_UI_ACT_CAMERA_MUTE,.value=0,.media_generation=view}));
+    assert(!xiaotai_ui_companion_post(&(AppUiRequest){.action=APP_UI_ACT_CAMERA_MUTE,.value=0,.media_generation=view}));
     WAIT(!v.camera_muted && shared_view().view_video);
     ring("view-reject",false);
     WAIT(v.incoming);
@@ -539,14 +540,16 @@ int main(void)
     assert(xiaotai_intent_post_external("terminal.accept",NULL)==XIAOTAI_ERR_NOT_ALLOWED);
     assert(xiaotai_intent_post("terminal.accept",NULL)==XIAOTAI_ERR_INVALID_ARG);
     contract_inputs();
-    XtWifiConnectRequest wifi={.ssid="setup",.password="test-fixture",.hidden=1,.security=XT_WIFI_WPA2_PSK};
-    assert(!app_network_request_connect(&wifi));
+    AppUiRequest wifi={.action=APP_UI_ACT_WIFI_CONNECT,.text="setup",.secret="test-fixture",
+                       .value=1,.index=APP_WIFI_WPA2_PSK};
+    assert(!xiaotai_ui_companion_post(&wifi));
     memset(&wifi,0,sizeof(wifi));
     WAIT(wifi_calls==1);
-    assert(!app_network_request_forget("setup",XT_WIFI_WPA2_PSK,0));
-    XtNetworkSnapshot net;
-    WAIT(!app_network_snapshot(&net) && net.forget_generation==1 && net.forget_result==-ESTALE);
-    assert(app_network_request_saved("",XT_WIFI_OPEN)==-EINVAL);
+    assert(!xiaotai_ui_companion_post(&(AppUiRequest){.action=APP_UI_ACT_WIFI_FORGET,
+        .text="setup",.index=APP_WIFI_WPA2_PSK}));
+    AppNetworkSnapshot net;
+    WAIT(!xiaotai_ui_companion_read(&(AppUiRead){.network=&net}) && net.forget_generation==1 && net.forget_result==-ESTALE);
+    assert(xiaotai_ui_companion_post(&(AppUiRequest){.action=APP_UI_ACT_WIFI_SAVED,.index=APP_WIFI_OPEN})==-EINVAL);
     xt_terminal_network(1,"02:00:00:00:00:01");
     WAIT(v.phase==APP_UI_BINDING && !strcmp(v.binding_code,"123456"));
     XtCloudEvent grant={.type=XT_C_GRANT,.grant={.opaque={5,9}}};
@@ -583,7 +586,7 @@ int main(void)
     command(decision,false);
     cloud(grant);
     xiaotai_delay_ms(80);
-    app_ui_snapshot(&v);
+    xiaotai_ui_companion_read(&(AppUiRead){.state=&v});
     assert(!acknowledged && !v.bound && v.binding_ticket==ticket);
     assert(xiaotai_identity_state()==XIAOTAI_IDENTITY_ABSENT);
     snprintf(decision,sizeof(decision),"bind-decline %u",ticket);
@@ -593,7 +596,7 @@ int main(void)
     WAIT(v.binding_ticket && v.binding_ticket!=ticket);
     assert(post(confirm)==XIAOTAI_ERR_INVALID_STATE);
     assert(!acknowledged && !v.bound);
-    assert(!app_ui_submit(&(AppUiRequest){.action=APP_UI_ACT_BIND_CONFIRM,
+    assert(!xiaotai_ui_companion_post(&(AppUiRequest){.action=APP_UI_ACT_BIND_CONFIRM,
                            .action_scope={.ticket_generation=ticket}}));
     xiaotai_delay_ms(35);
     assert(!acknowledged);
@@ -703,19 +706,19 @@ int main(void)
     assert(quick(v.contact_owner_epoch)==-EBUSY && quick_dials==2);
     puts("shortcut: offline, epoch, first WeChat video, rapid repeat, retry and busy passed");
     VisionMonitorSnapshot picture;
-    app_model_vision_enable(1);
-    WAIT((vision_monitor_snapshot(&picture),picture.state==VISION_ACTIVE));
+    xiaotai_ui_companion_post(&(AppUiRequest){.action=APP_UI_ACT_VISION,.value=1});
+    WAIT((xiaotai_ui_companion_read(&(AppUiRead){.vision=&picture}),picture.state==VISION_ACTIVE));
     command("ai vision on",true);
-    WAIT(v.ai_vision_enabled && (vision_monitor_snapshot(&picture),picture.state==VISION_PAUSED));
+    WAIT(v.ai_vision_enabled && (xiaotai_ui_companion_read(&(AppUiRead){.vision=&picture}),picture.state==VISION_PAUSED));
     hold_sensor=true;
     command("ai vision off",true);
     WAIT(!v.ai_vision_enabled);
     xiaotai_delay_ms(80);
     assert((held_resources()&XIAOTAI_RESOURCE_CAMERA) &&
-           (vision_monitor_snapshot(&picture),picture.state==VISION_PAUSED));
+           (xiaotai_ui_companion_read(&(AppUiRead){.vision=&picture}),picture.state==VISION_PAUSED));
     hold_sensor=false;
-    WAIT((vision_monitor_snapshot(&picture),picture.state==VISION_ACTIVE));
-    app_model_vision_enable(0);
+    WAIT((xiaotai_ui_companion_read(&(AppUiRead){.vision=&picture}),picture.state==VISION_ACTIVE));
+    xiaotai_ui_companion_post(&(AppUiRequest){.action=APP_UI_ACT_VISION,.value=0});
     WAIT(!(held_resources()&XIAOTAI_RESOURCE_CAMERA));
     link_event((XtLinkEvent){.type=XT_LE_MESSAGE,.generation=ai,.wire={
         .type=XT_W_CAPTION,.speaker=1,.utterance="u1",.sequence=1,.text="hello"}});
@@ -798,19 +801,22 @@ int main(void)
     WAIT(v.incoming_count==2);
     assert(shared_view().call.ringing && shared_view().ai.state==XIAOTAI_UI_SESSION_ACTIVE &&
            shared_view().call.generation==v.ringing[0].scope.ticket_generation);
+    assert(v.call_generation==v.ringing[0].scope.ticket_generation);
+    assert(post(request(XIAOTAI_UI_ANSWER,old.ticket_generation))==XIAOTAI_ERR_INVALID_STATE);
+    assert(post(request(XIAOTAI_UI_REJECT,old.ticket_generation))==XIAOTAI_ERR_INVALID_STATE);
     uint32_t answered=v.ringing[1].scope.ticket_generation;
     command("accept",false);
     command("reject 0",false);
-    (void)app_ui_submit(&(AppUiRequest){.action=APP_UI_ACT_ACCEPT,.action_scope=old});
+    (void)xiaotai_ui_companion_post(&(AppUiRequest){.action=APP_UI_ACT_ACCEPT,.action_scope=old});
     xiaotai_delay_ms(70);
     assert(!close_generation);
-    assert(!app_ui_submit(&(AppUiRequest){.action=APP_UI_ACT_ACCEPT,.action_scope=v.ringing[1].scope}));
+    assert(!xiaotai_ui_companion_post(&(AppUiRequest){.action=APP_UI_ACT_ACCEPT,.action_scope=v.ringing[1].scope}));
     WAIT(close_generation==ai && rejected==2);
     assert(last_mode==XT_W_AI && starts==1 && !ends && !xiaotai_lease_idle());
     /* Owner approval starts a new setup deadline. The ringing budget can
      * expire while we are still waiting for the old media to return. */
     xiaotai_delay_ms(1300);
-    app_ui_snapshot(&v);
+    xiaotai_ui_companion_read(&(AppUiRead){.state=&v});
     assert(rejected==2 && v.session==APP_UI_WECHAT && v.action_scope.pending==2);
     xiaotai_ui_call_t call=shared_view().call;
     assert(call.generation==answered && call.ringing && !call.previous_released &&
@@ -827,7 +833,7 @@ int main(void)
     xiaotai_delay_ms(60);
     assert(close_generation==ai);
     uint32_t wx=v.media_generation;
-    assert(!app_ui_submit(&(AppUiRequest){.action=APP_UI_ACT_MICROPHONE_MUTE,.value=1,.media_generation=wx}));
+    assert(!xiaotai_ui_companion_post(&(AppUiRequest){.action=APP_UI_ACT_MICROPHONE_MUTE,.value=1,.media_generation=wx}));
     WAIT(v.microphone_muted);
     automatic_close=true;
     action(APP_UI_ACT_HANGUP);
@@ -852,7 +858,7 @@ int main(void)
     hold_media=false;
     link_event((XtLinkEvent){.type=XT_LE_READY,.generation=timed_out,.audio=true});
     xiaotai_delay_ms(60);
-    app_ui_snapshot(&v);
+    xiaotai_ui_companion_read(&(AppUiRead){.state=&v});
     assert(!v.connected && v.session==APP_UI_IDLE && starts==3);
     deny_ai=true;
     uint32_t previous_open=open_generation;
@@ -871,7 +877,7 @@ int main(void)
     WAIT(v.session==APP_UI_AI && deferred==v.media_generation && starts==6);
     /* Reproduce the cold media handoff, longer than the packet lifetime. */
     xiaotai_delay_ms(3600);
-    app_ui_snapshot(&v);
+    xiaotai_ui_companion_read(&(AppUiRead){.state=&v});
     assert(v.session==APP_UI_AI && !v.connected && !unmute && !ai_starts);
     hold_media=false;
     media_phase=XT_STREAM_READY;
@@ -937,7 +943,7 @@ int main(void)
      * An explicit refresh can recover, and presence is still required. */
     assert(!assignment_reads);
     fail_assignment=true;
-    app_model_set_room_page_visible(1);
+    xiaotai_ui_companion_post(&(AppUiRequest){.action=APP_UI_ACT_ROOM_PAGE,.value=1});
     WAIT(assignment_reads==1 && !v.room.known && v.room.error_code==-ETIMEDOUT);
     xiaotai_delay_ms(5250);
     assert(assignment_reads==1 && !presence_joins);
@@ -954,7 +960,7 @@ int main(void)
     action(APP_UI_ACT_PTT_START);
     action(APP_UI_ACT_PTT_STOP);
     xiaotai_delay_ms(180);
-    app_ui_snapshot(&v);
+    xiaotai_ui_companion_read(&(AppUiRead){.state=&v});
     assert(!v.room.talking && !unmute);
     action(APP_UI_ACT_PTT_START);
     WAIT(v.room.talking && unmute);
@@ -965,15 +971,15 @@ int main(void)
     assert(rejected==3);
     cloud((XtCloudEvent){.type=XT_C_ROOM_CLOSED,.room="r7",.version=6});
     xiaotai_delay_ms(100);
-    app_ui_snapshot(&v);
+    xiaotai_ui_companion_read(&(AppUiRead){.state=&v});
     assert(v.room.assigned && v.connected);
     cloud((XtCloudEvent){.type=XT_C_ROOM_CLOSED,.room="other",.version=8});
     xiaotai_delay_ms(100);
-    app_ui_snapshot(&v);
+    xiaotai_ui_companion_read(&(AppUiRead){.state=&v});
     assert(v.room.known && v.room.assigned && v.connected && assignment_reads==2);
     cloud((XtCloudEvent){.type=XT_C_ROOM_CLOSED,.room="r7",.version=8});
     WAIT(!v.room.assigned && v.session==APP_UI_IDLE);
-    app_model_set_room_page_visible(0);
+    xiaotai_ui_companion_post(&(AppUiRequest){.action=APP_UI_ACT_ROOM_PAGE,.value=0});
     WAIT(!v.room.foreground);
     assert(assignment_reads==2);
     uint32_t last_assignment=v.room.action_generation;
@@ -984,23 +990,23 @@ int main(void)
     xiaotai_delay_ms(80);
     assert(assignment_reads==3 && !v.room.assigned && !v.room.foreground);
     /* A new page visit must recheck even a previously known assignment. */
-    app_model_set_room_page_visible(1);
+    xiaotai_ui_companion_post(&(AppUiRequest){.action=APP_UI_ACT_ROOM_PAGE,.value=1});
     WAIT(v.room.foreground && assignment_reads==4 && v.room.known);
-    assert(!app_ui_submit(&(AppUiRequest){.action=APP_UI_ACT_ROOM_CREATE,
+    assert(!xiaotai_ui_companion_post(&(AppUiRequest){.action=APP_UI_ACT_ROOM_CREATE,
         .room_generation=v.room.action_generation,.secret="012"}));
     WAIT(v.room.error_code==-EINVAL);
     assert(!open_requests);
     action(APP_UI_ACT_ROOM_CREATE);
     WAIT(open_requests==1 && v.room.error_code==-EACCES && !v.room.pending);
     uint64_t previous_error=v.room.revision;
-    assert(!app_ui_submit(&(AppUiRequest){.action=APP_UI_ACT_ROOM_JOIN,
+    assert(!xiaotai_ui_companion_post(&(AppUiRequest){.action=APP_UI_ACT_ROOM_JOIN,
         .room_generation=v.room.action_generation,.text="000123"}));
     /* The second refusal has the same code. Don't use the asynchronous
      * fixture's request count together with a previous screen's error. */
     WAIT(open_requests==2 && v.room.revision>previous_error && v.room.error_code==-EACCES && !v.room.pending);
     /* A successful response for another room must not get a microphone,
      * a connection or a create fallback. Keep the leading zeros. */
-    assert(!app_ui_submit(&(AppUiRequest){.action=APP_UI_ACT_ROOM_JOIN,
+    assert(!xiaotai_ui_companion_post(&(AppUiRequest){.action=APP_UI_ACT_ROOM_JOIN,
         .room_generation=v.room.action_generation,.text="000123"}));
     WAIT(open_requests==3 && !v.room.pending && (v.room.assigned || !v.room.known));
     assert(!v.room.known && v.room.error_code==-ESTALE && v.session==APP_UI_IDLE);
@@ -1023,7 +1029,7 @@ int main(void)
     WAIT(!v.room.talking);
     assert(!post(request(XIAOTAI_UI_ROOM_LEAVE,invited)));
     WAIT(!v.room.assigned && !v.room.pending && v.session==APP_UI_IDLE);
-    assert(!app_ui_submit(&(AppUiRequest){.action=APP_UI_ACT_ROOM_CREATE,
+    assert(!xiaotai_ui_companion_post(&(AppUiRequest){.action=APP_UI_ACT_ROOM_CREATE,
         .room_generation=v.room.action_generation,.secret="0123"}));
     WAIT(v.room.connected && !strcmp(v.room.code,"007123"));
     uint64_t created=shared_view().room.generation;
@@ -1056,42 +1062,43 @@ int main(void)
     WAIT(!v.room.assigned && v.session==APP_UI_IDLE);
     assert(xiaotai_ui_room_password_local(created,&password)==XIAOTAI_ERR_INVALID_STATE);
     puts("UI v2: matched invite, PTT, leave, local-only creator password and stale room passed");
-    app_model_set_room_page_visible(0);
+    xiaotai_ui_companion_post(&(AppUiRequest){.action=APP_UI_ACT_ROOM_PAGE,.value=0});
     WAIT(!v.room.foreground);
     static AppRecognitionSnapshot sense;
     VisionMonitorSnapshot image;
     AppVisionAlarmSnapshot alarm;
-    app_model_vision_enable(1);
-    WAIT((vision_monitor_snapshot(&image),image.state==VISION_ACTIVE));
-    assert(!app_model_set_monitor_enabled(1));
-    WAIT(!app_recognition_snapshot(&sense) && sense.enabled && sense.state==APP_RECOGNITION_LISTENING);
+    xiaotai_ui_companion_post(&(AppUiRequest){.action=APP_UI_ACT_VISION,.value=1});
+    WAIT((xiaotai_ui_companion_read(&(AppUiRead){.vision=&image}),image.state==VISION_ACTIVE));
+    assert(!xiaotai_ui_companion_post(&(AppUiRequest){.action=APP_UI_ACT_SOUND,.value=1}));
+    WAIT(!xiaotai_ui_companion_read(&(AppUiRead){.recognition=&sense}) && sense.enabled && sense.state==APP_RECOGNITION_LISTENING);
     assert(analysis_calls);
     /* Temporary contention while publishing status does not revoke the
      * microphone lease. A stale listener must still suspend after the bound. */
     hold_snapshot=true;
     WAIT(skipped_snapshot>=3);
-    WAIT(!app_recognition_snapshot(&sense));
+    WAIT(!xiaotai_ui_companion_read(&(AppUiRead){.recognition=&sense}));
     assert(sense.state==APP_RECOGNITION_LISTENING);
-    WAIT(!app_recognition_snapshot(&sense) && sense.state==APP_RECOGNITION_SUSPENDED);
+    WAIT(!xiaotai_ui_companion_read(&(AppUiRead){.recognition=&sense}) && sense.state==APP_RECOGNITION_SUSPENDED);
     hold_snapshot=false;
-    WAIT(!app_recognition_snapshot(&sense) && sense.state==APP_RECOGNITION_LISTENING);
+    WAIT(!xiaotai_ui_companion_read(&(AppUiRead){.recognition=&sense}) && sense.state==APP_RECOGNITION_LISTENING);
     assert((held_resources()&(XIAOTAI_RESOURCE_CAMERA|XIAOTAI_RESOURCE_AUDIO_IN))==
         (XIAOTAI_RESOURCE_CAMERA|XIAOTAI_RESOURCE_AUDIO_IN));
-    assert(!app_model_vision_alarm_arm("wx-friend",v.contact_owner_epoch));
-    WAIT((app_model_vision_alarm_snapshot(&alarm),alarm.armed));
-    app_model_vision_leave();
+    assert(!xiaotai_ui_companion_post(&(AppUiRequest){.action=APP_UI_ACT_ALARM_ARM,
+        .text="wx-friend",.contact_owner_epoch=v.contact_owner_epoch}));
+    WAIT((xiaotai_ui_companion_read(&(AppUiRead){.alarm=&alarm}),alarm.armed));
+    xiaotai_ui_companion_post(&(AppUiRequest){.action=APP_UI_ACT_VISION_LEAVE});
     ring("overlay",true);
     WAIT(v.incoming);
     fake_incident=true;
-    WAIT((app_model_vision_alarm_snapshot(&alarm),alarm.status==VISION_ALARM_BUSY));
+    WAIT((xiaotai_ui_companion_read(&(AppUiRead){.alarm=&alarm}),alarm.status==VISION_ALARM_BUSY));
     action(APP_UI_ACT_ACCEPT);
     WAIT(v.session==APP_UI_WECHAT && v.connected);
-    assert(!app_recognition_snapshot(&sense) && sense.state==APP_RECOGNITION_SUSPENDED);
+    assert(!xiaotai_ui_companion_read(&(AppUiRead){.recognition=&sense}) && sense.state==APP_RECOGNITION_SUSPENDED);
     action(APP_UI_ACT_HANGUP);
     WAIT(v.session==APP_UI_IDLE);
-    app_model_vision_alarm_disarm();
-    app_model_vision_enable(0);
-    assert(!app_model_set_monitor_enabled(0));
+    xiaotai_ui_companion_post(&(AppUiRequest){.action=APP_UI_ACT_ALARM_DISARM});
+    xiaotai_ui_companion_post(&(AppUiRequest){.action=APP_UI_ACT_VISION,.value=0});
+    assert(!xiaotai_ui_companion_post(&(AppUiRequest){.action=APP_UI_ACT_SOUND,.value=0}));
     WAIT(xiaotai_lease_idle());
     test_call_handover();
     /* A DHCP change can follow a short disconnect within a single owner tick.
@@ -1099,13 +1106,13 @@ int main(void)
     uint32_t old_epoch=atomic_load(&epoch);
     xt_terminal_network(2,"02:00:00:00:00:01");
     WAIT(v.online && v.bound && atomic_load(&epoch)!=old_epoch && v.contact_count==1);
-    assert(!app_model_set_monitor_enabled(1));
-    assert(!app_recognition_set_speech_enabled(1));
-    WAIT(!app_recognition_snapshot(&sense) && sense.requested_enabled && sense.speech_enabled);
+    assert(!xiaotai_ui_companion_post(&(AppUiRequest){.action=APP_UI_ACT_SOUND,.value=1}));
+    assert(!xiaotai_ui_companion_post(&(AppUiRequest){.action=APP_UI_ACT_SPEECH,.value=1}));
+    WAIT(!xiaotai_ui_companion_read(&(AppUiRead){.recognition=&sense}) && sense.requested_enabled && sense.speech_enabled);
     cloud((XtCloudEvent){.type=XT_C_UNBIND,.epoch=old_epoch});
     xt_terminal_network(2,"02:00:00:00:00:01");
     xiaotai_delay_ms(100);
-    app_ui_snapshot(&v);
+    xiaotai_ui_companion_read(&(AppUiRead){.state=&v});
     assert(v.bound && v.online && xiaotai_identity_matches("id","key"));
     assert(assignment_reads==5);
     device_fixture=true;
@@ -1128,22 +1135,22 @@ int main(void)
     WAIT(shared_view().contacts_generation!=book && !v.contacts_loading);
     assert(xiaotai_ui_contact(book,found,&row)==XIAOTAI_ERR_INVALID_STATE && !strcmp(row.name,"Kitchen"));
     assert(post(request(XIAOTAI_UI_VIDEO_DIAL,book))==XIAOTAI_ERR_INVALID_STATE && !direct_calls);
-    assert(!app_model_set_monitor_enabled(0));
+    assert(!xiaotai_ui_companion_post(&(AppUiRequest){.action=APP_UI_ACT_SOUND,.value=0}));
     WAIT(xiaotai_lease_idle());
     command("call 0 video",true);
     WAIT(direct_calls==1 && v.session==APP_UI_IDLE && xiaotai_lease_idle());
     /* This media profile runs the microphone and reference/playout path
      * together. Verify a new lease rather than hiding a call resource leak. */
-    assert(!app_model_set_monitor_enabled(1));
-    assert(!app_recognition_set_speech_enabled(1));
+    assert(!xiaotai_ui_companion_post(&(AppUiRequest){.action=APP_UI_ACT_SOUND,.value=1}));
+    assert(!xiaotai_ui_companion_post(&(AppUiRequest){.action=APP_UI_ACT_SPEECH,.value=1}));
     WAIT(held_resources()==(XIAOTAI_RESOURCE_AUDIO_IN|XIAOTAI_RESOURCE_AUDIO_OUT) &&
-         !app_recognition_snapshot(&sense) && sense.state==APP_RECOGNITION_LISTENING && sense.speech_enabled);
+         !xiaotai_ui_companion_read(&(AppUiRead){.recognition=&sense}) && sense.state==APP_RECOGNITION_LISTENING && sense.speech_enabled);
     device_fixture=false;
     puts("UI v2: device-only exact ID, generation replacement and current video dial passed");
-    assert(!app_recognition_snapshot(&sense) && sense.requested_enabled && sense.speech_enabled);
+    assert(!xiaotai_ui_companion_read(&(AppUiRead){.recognition=&sense}) && sense.requested_enabled && sense.speech_enabled);
     cloud((XtCloudEvent){.type=XT_C_UNBIND});
     WAIT(!v.bound && !v.online && v.phase==APP_UI_BINDING);
-    WAIT(!app_recognition_snapshot(&sense) && !sense.requested_enabled && !sense.speech_enabled);
+    WAIT(!xiaotai_ui_companion_read(&(AppUiRead){.recognition=&sense}) && !sense.requested_enabled && !sense.speech_enabled);
     assert(!sense.enabled && xiaotai_lease_idle());
     assert(!xiaotai_identity_matches("id","key"));
     xt_terminal_request_stop();

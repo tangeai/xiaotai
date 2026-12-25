@@ -19,13 +19,13 @@ COMPANION = "products/companion/product.json"
 # Original board ID -> (schema, manifest, project). An entry only grants
 # access while the project remains on the migration allowlist.
 LEGACY_BOARDS = {
-    "waveshare-p4-rev3-v3": (2, "boards/waveshare/p4-rev3-v3/board.json",
+    "waveshare-esp32-p4-wifi6-touch-lcd-3-5": (2, "boards/waveshare/esp32-p4-wifi6-touch-lcd-3-5/board.json",
                             "firmware/esp-idf/esp32p4/waveshare-p4-xiaotai"),
     "espressif-esp-mosaico-v3": (2, "boards/espressif/esp-mosaico-v3/board.json",
                                 "firmware/esp-idf/esp32s31/mosaico-s31-xiaotai"),
-    "lckfb-szpi-esp32s3-v3": (2, "boards/lckfb/szpi-esp32s3-v3/board.json",
+    "lckfb-szpi-esp32s3": (2, "boards/lckfb/szpi-esp32s3-v3/board.json",
                              "firmware/esp-idf/esp32s3/szpi-s3-xiaotai"),
-    "xmini-c3-v3-v3": (2, "boards/xmini/c3-v3-v3/board.json",
+    "xmini-c3-v3": (2, "boards/xmini/c3-v3/board.json",
                       "firmware/esp-idf/esp32c3/xmini-c3-xiaotai"),
     "lckfb-esp32s3": (1, "boards/lckfb/esp32s3/board.json",
                      "firmware/esp-idf/esp32s3/lckfb-esp32s3-xiaotai"),
@@ -37,6 +37,7 @@ RAM_LIMITS = {"esp32c6": 512 * 1024}
 
 
 ID_PATTERN = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
+PROFILE_MODEL_PATTERN = re.compile(r"[!-~](?:[ -~]*[!-~])?")
 LINUX_APP = "firmware/linux"
 LINUX_SDK_BY_TARGET = {
     "rv1106": {"name": "luckfox-pico-buildroot", "version": "824b817f889c2cbff1d48fcdb18ab494a68f69d1"},
@@ -422,7 +423,7 @@ def validate_manifest(
     managed = version == 2 and data.get("platform") == "beken"
     if version == 2:
         required |= {"tier", "peripherals"}
-        optional.add("keys")
+        optional |= {"keys", "coprocessors", "profile_model"}
         if managed:
             required.add("sdk_managed")
         else:
@@ -442,6 +443,8 @@ def validate_manifest(
             raise ManifestError(f"{field} must not be empty")
     if data["revision"] is not None and not isinstance(data["revision"], str):
         raise ManifestError("revision must be a string or null")
+    if "profile_model" in data and not PROFILE_MODEL_PATTERN.fullmatch(_require_type(data, "profile_model", str)):
+        raise ManifestError("profile_model must be printable ASCII without outer spaces", "/profile_model")
 
     platform = _require_type(data, "platform", str)
     target = _require_type(data, "target", str)
@@ -463,8 +466,8 @@ def validate_manifest(
     if platform == "linux":
         if version != 2 or data["project_dir"] != LINUX_APP or sdk != LINUX_SDK_BY_TARGET.get(target):
             raise ManifestError("embedded Linux requires the shared project, schema 2 and the pinned SDK")
-        if data.get("status") != "bring-up" or "wiring" in data:
-            raise ManifestError("embedded Linux requires bring-up status and kernel-managed peripherals")
+        if data.get("status") not in STATUSES:
+            raise ManifestError("embedded Linux requires an explicit release status")
         if set(resources) != {"flash_bytes", "psram_bytes", "ddr_bytes", "emmc_bytes"}:
             raise ManifestError("embedded Linux requires separate DDR and eMMC resource facts")
         if resources["flash_bytes"] is not None or resources["psram_bytes"] is not None:
@@ -674,6 +677,7 @@ def build_command(
     *,
     out: Path | None = None,
     factory_updater: Path | None = None,
+    release: bool = False,
 ) -> tuple[list[str], Path]:
     if product is not None and board.project_dir not in (BEKEN_APP, GENERIC_APP):
         raise ManifestError("--product requires a schema 2 shared-app board")
@@ -700,6 +704,8 @@ def build_command(
             command.extend(["--out", str(out.resolve())])
         if factory_updater is not None:
             command.extend(["--factory-updater", str(factory_updater.resolve())])
+        if release:
+            command.append("--release")
         return command, root
     if board.data["platform"] == "esp-idf":
         if len(board.data["variants"]) > 1 or variant != "default":

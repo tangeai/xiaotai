@@ -17,10 +17,10 @@ void provisioning_reset(void)
     atomic_store(&forget.reason,0);
 }
 
-int app_network_snapshot(XtNetworkSnapshot *out)
+int provisioning_read(AppNetworkSnapshot *out)
 {
     if (!out) return -EINVAL;
-    *out=(XtNetworkSnapshot){.state=XT_NETWORK_STOPPED};
+    *out=(AppNetworkSnapshot){.state=APP_NETWORK_STOPPED};
     const XtConnectivity *wifi=terminal.config.wifi;
     if (!wifi || !wifi->snapshot) return -ENODEV;
     int rc=wifi->snapshot(out);
@@ -31,58 +31,24 @@ int app_network_snapshot(XtNetworkSnapshot *out)
     out->forget_generation+=dropped;
     return 0;
 }
-int app_network_is_saved(const char *ssid,XtWifiSecurity security)
+int xiaotai_ui_network_known(const char *ssid,AppWifiSecurity security)
 {
     const XtConnectivity *wifi=terminal.config.wifi;
+    if (!ssid || !*ssid || (unsigned)security>=APP_WIFI_UNSUPPORTED ||
+        strnlen(ssid,APP_WIFI_SSID_BYTES+1)>APP_WIFI_SSID_BYTES) return 0;
     return wifi && wifi->is_saved?wifi->is_saved(ssid,security):0;
-}
-int app_network_request_scan(void)
-{
-    if (!terminal.config.wifi) return -ENODEV;
-    return app_ui_submit(&(AppUiRequest){.action=APP_UI_ACT_WIFI_SCAN});
-}
-
-static int network_request(AppUiAction action,const char *ssid,XtWifiSecurity security,
-                           int option,const char *password)
-{
-    if (!terminal.config.wifi) return -ENODEV;
-    if (!ssid || !*ssid || strlen(ssid)>XT_WIFI_SSID_BYTES ||
-        (unsigned)security>=XT_WIFI_UNSUPPORTED || (password && strlen(password)>64)) return -EINVAL;
-    AppUiRequest q={.action=action,.index=(int)security,.value=!!option};
-    COPY(q.text,ssid);
-    if (password) COPY(q.secret,password);
-    int rc=app_ui_submit(&q);
-    xiaotai_identity_wipe(&q,sizeof(q));
-    return rc;
-}
-int app_network_request_connect(const XtWifiConnectRequest *r)
-{
-    if (!r || !memchr(r->ssid,0,sizeof(r->ssid)) || !memchr(r->password,0,sizeof(r->password))) return -EINVAL;
-    return network_request(APP_UI_ACT_WIFI_CONNECT,r->ssid,r->security,r->hidden,r->password);
-}
-int app_network_request_saved(const char *ssid,XtWifiSecurity security)
-{
-    return network_request(APP_UI_ACT_WIFI_SAVED,ssid,security,0,NULL);
-}
-int app_network_request_forget(const char *ssid,XtWifiSecurity security,int allow_current)
-{
-    return network_request(APP_UI_ACT_WIFI_FORGET,ssid,security,allow_current,NULL);
 }
 void provisioning_dispatch(const AppUiRequest *q)
 {
     const XtConnectivity *wifi=terminal.config.wifi;
     if (!wifi) return;
-    XtWifiSecurity security=(XtWifiSecurity)q->index;
+    AppWifiSecurity security=(AppWifiSecurity)q->index;
     int rc=-EINVAL;
     if (q->action==APP_UI_ACT_WIFI_SCAN) {
         if (wifi->scan) rc=wifi->scan();
-    } else if (q->text[0] && strlen(q->text)<=XT_WIFI_SSID_BYTES && (unsigned)security<XT_WIFI_UNSUPPORTED) {
+    } else if (q->text[0] && strlen(q->text)<=APP_WIFI_SSID_BYTES && (unsigned)security<APP_WIFI_UNSUPPORTED) {
         if (q->action==APP_UI_ACT_WIFI_CONNECT && wifi->connect) {
-            XtWifiConnectRequest req={.security=security,.hidden=!!q->value};
-            memcpy(req.ssid,q->text,strlen(q->text)+1);
-            COPY(req.password,q->secret);
-            rc=wifi->connect(&req);
-            xiaotai_identity_wipe(&req,sizeof(req));
+            rc=wifi->connect(q->text,security,!!q->value,q->secret);
         } else if (q->action==APP_UI_ACT_WIFI_SAVED && wifi->saved) rc=wifi->saved(q->text,security);
         else if (q->action==APP_UI_ACT_WIFI_FORGET && wifi->forget)
             rc=wifi->forget(q->text,security,!!q->value);
@@ -91,7 +57,7 @@ void provisioning_dispatch(const AppUiRequest *q)
     if (q->action==APP_UI_ACT_WIFI_FORGET) {
         /* Admission failed before the worker could advance its completion
          * counter. Close this request too, so the confirmation sheet can retry. */
-        XtNetworkSnapshot snap={0};
+        AppNetworkSnapshot snap={0};
         if (wifi->snapshot) (void)wifi->snapshot(&snap);
         atomic_store(&forget.observed,snap.forget_generation);
         atomic_store(&forget.reason,rc);

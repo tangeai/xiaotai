@@ -16,9 +16,11 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 #include "bk_internal.h"
+#include "clock_internal.h"
 #include "wifi_bk.h"
 #include "xiaotai/port/clock.h"
 #include "xiaotai/port/http.h"
+#include "xiaotai/port/mem.h"
 #include "xiaotai/port/mqtt.h"
 #include "xiaotai/port/os.h"
 #include "xiaotai/port/sys.h"
@@ -42,15 +44,84 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <sys/time.h>
 
 void clock_bk_test_shutdown(void);
 void mqtt_bk_test_set_next_msg_id(xiaotai_mqtt_t *client, uint16_t next_id);
 
+/* ------------------------------------------- memory & task placement hooks */
+
+static atomic_uint s_mem_internal_allocs;
+static atomic_uint s_mem_internal_callocs;
+static atomic_uint s_mem_bulk_allocs;
+static atomic_uint s_mem_bulk_callocs;
+static atomic_uint s_mqtt_task_bulk;
+static atomic_uint s_mqtt_task_internal;
+static atomic_uint s_ntp_task_bulk;
+static atomic_uint s_ntp_task_internal;
+
+void *__real_xiaotai_mem_alloc(xiaotai_mem_kind_t kind, size_t size);
+void *__wrap_xiaotai_mem_alloc(xiaotai_mem_kind_t kind, size_t size)
+{
+    if (kind == XIAOTAI_MEM_INTERNAL) atomic_fetch_add(&s_mem_internal_allocs, 1U);
+    else if (kind == XIAOTAI_MEM_BULK) atomic_fetch_add(&s_mem_bulk_allocs, 1U);
+    return __real_xiaotai_mem_alloc(kind, size);
+}
+
+void *__real_xiaotai_mem_calloc(xiaotai_mem_kind_t kind, size_t count, size_t size);
+void *__wrap_xiaotai_mem_calloc(xiaotai_mem_kind_t kind, size_t count, size_t size)
+{
+    if (kind == XIAOTAI_MEM_INTERNAL) atomic_fetch_add(&s_mem_internal_callocs, 1U);
+    else if (kind == XIAOTAI_MEM_BULK) atomic_fetch_add(&s_mem_bulk_callocs, 1U);
+    return __real_xiaotai_mem_calloc(kind, count, size);
+}
+
+xiaotai_err_t __real_xiaotai_task_create(const xiaotai_task_config_t *config, xiaotai_task_t *task);
+xiaotai_err_t __wrap_xiaotai_task_create(const xiaotai_task_config_t *config, xiaotai_task_t *task)
+{
+    if (config && config->name) {
+        if (strcmp(config->name, "bk_mqtt") == 0) {
+            if (config->stack == XIAOTAI_MEM_BULK) atomic_fetch_add(&s_mqtt_task_bulk, 1U);
+            else atomic_fetch_add(&s_mqtt_task_internal, 1U);
+        } else if (strcmp(config->name, "bk_ntp_svc") == 0) {
+            if (config->stack == XIAOTAI_MEM_BULK) atomic_fetch_add(&s_ntp_task_bulk, 1U);
+            else atomic_fetch_add(&s_ntp_task_internal, 1U);
+        }
+    }
+    return __real_xiaotai_task_create(config, task);
+}
+
 /* ------------------------------------------- mock fcntl + mbedTLS + AON RTC */
 
-static atomic_bool s_fail_next_setfl;
+#define BK_MOCK_FD_CAP 1024
 
+static atomic_bool s_fail_next_setfl;
+static atomic_bool s_fd_nonblock[BK_MOCK_FD_CAP];
+static atomic_int s_setfl_ok_calls;
+static atomic_int s_setfl_enosys_calls;
+
+int bk_mock_socket(int domain, int type, int protocol)
+{
+    int fd = socket(domain, type, protocol);
+    if (fd >= 0 && fd < BK_MOCK_FD_CAP) {
+        atomic_store(&s_fd_nonblock[fd], false);
+    }
+    return fd;
+}
+
+int bk_mock_close(int fd)
+{
+    if (fd >= 0 && fd < BK_MOCK_FD_CAP) {
+        atomic_store(&s_fd_nonblock[fd], false);
+    }
+    return close(fd);
+}
+
+/* Replicate Armino lwIP 2.1.2 lwip_fcntl() semantics:
+ * - F_GETFL returns O_NONBLOCK (1) when nonblocking, 0 otherwise.
+ * - F_SETFL accepts ONLY bit 0 (O_NONBLOCK == 1); any other bit (such as
+ *   newlib 0x4000, Linux 0x0800, or macOS 0x0004) returns -1 with ENOSYS. */
 int bk_mock_fcntl(int fd, int cmd, ...)
 {
     va_list ap;
@@ -58,11 +129,36 @@ int bk_mock_fcntl(int fd, int cmd, ...)
     int arg = 0;
     if (cmd == F_SETFL) arg = va_arg(ap, int);
     va_end(ap);
-    if (cmd == F_SETFL && atomic_exchange(&s_fail_next_setfl, false)) {
-        errno = EIO;
-        return -1;
+
+    if (cmd == F_GETFL) {
+        if (fd < 0) {
+            errno = EBADF;
+            return -1;
+        }
+        return (fd < BK_MOCK_FD_CAP && atomic_load(&s_fd_nonblock[fd])) ? O_NONBLOCK : 0;
     }
-    return cmd == F_SETFL ? fcntl(fd, cmd, arg) : fcntl(fd, cmd);
+    if (cmd == F_SETFL) {
+        if (atomic_exchange(&s_fail_next_setfl, false)) {
+            errno = EIO;
+            return -1;
+        }
+        if ((arg & ~1) != 0) {
+            atomic_fetch_add(&s_setfl_enosys_calls, 1);
+            errno = ENOSYS;
+            return -1;
+        }
+        int nb = (arg & 1) ? 1 : 0;
+        if (ioctl(fd, FIONBIO, &nb) != 0) {
+            return -1;
+        }
+        if (fd >= 0 && fd < BK_MOCK_FD_CAP) {
+            atomic_store(&s_fd_nonblock[fd], nb != 0);
+        }
+        atomic_fetch_add(&s_setfl_ok_calls, 1);
+        return 0;
+    }
+    errno = ENOSYS;
+    return -1;
 }
 
 #define MOCK_TLS_LIVE_MAGIC 0x544C534DU
@@ -373,11 +469,32 @@ static void *http_server_thread(void *arg)
     return NULL;
 }
 
+typedef struct {
+    xiaotai_http_t *cli;
+    xiaotai_signal_t *accepted;
+} http_cancel_arg_t;
+
+static void *http_cancel_thread(void *arg)
+{
+    http_cancel_arg_t *c = (http_cancel_arg_t *)arg;
+    (void)xiaotai_signal_take(c->accepted, 2000U);
+    xiaotai_delay_ms(10U);
+    xiaotai_http_cancel(c->cli);
+    return NULL;
+}
+
 static void test_http(void)
 {
     static const char kTestCa[] = "-----BEGIN CERTIFICATE-----\nMOCKCA\n-----END CERTIFICATE-----\n";
     xiaotai_http_t *cli = NULL;
+    const unsigned int_a_before = atomic_load(&s_mem_internal_allocs);
+    const unsigned int_c_before = atomic_load(&s_mem_internal_callocs);
+    const unsigned bulk_c_before = atomic_load(&s_mem_bulk_callocs);
     assert(xiaotai_http_create(NULL, &cli) == XIAOTAI_OK && cli != NULL);
+    /* xiaotai_http_t MUST reside in XIAOTAI_MEM_BULK (0 internal SRAM allocs). */
+    assert(atomic_load(&s_mem_internal_allocs) == int_a_before);
+    assert(atomic_load(&s_mem_internal_callocs) == int_c_before);
+    assert(atomic_load(&s_mem_bulk_callocs) == bulk_c_before + 1U);
 
     /* 1. https:// without CA configured -> XIAOTAI_ERR_NOT_SUPPORTED. */
     assert(xiaotai_bk_tls_set_ca_pem(NULL, 0U) == XIAOTAI_OK);
@@ -467,7 +584,11 @@ static void test_http(void)
     assert(resp.platform_error == EIO);
 
     /* 9. HTTPS with CA installed: verifies CA parse + authmode REQUIRED + handshake timeout. */
+    const unsigned ca_int_before = atomic_load(&s_mem_internal_allocs);
+    const unsigned ca_bulk_before = atomic_load(&s_mem_bulk_allocs);
     assert(xiaotai_bk_tls_set_ca_pem(kTestCa, sizeof(kTestCa)) == XIAOTAI_OK);
+    assert(atomic_load(&s_mem_internal_allocs) == ca_int_before);
+    assert(atomic_load(&s_mem_bulk_allocs) == ca_bulk_before + 1U);
     assert(xiaotai_bk_tls_has_ca());
     snprintf(url, sizeof(url), "https://127.0.0.1:%u/tls", (unsigned)port);
     srv.mode = 0;
@@ -491,6 +612,25 @@ static void test_http(void)
     assert(xiaotai_http_perform(cli, &req, &resp) == XIAOTAI_ERR_TIMEOUT);
     atomic_store(&s_tls.stall_handshake, false);
     xiaotai_signal_give(&srv.release_stall);
+    pthread_join(tid, NULL);
+
+    /* 11. xiaotai_http_cancel() aborts an active request cleanly (PSRAM-safe state guard). */
+    while (xiaotai_signal_take(&srv.accepted, 0U)) {}
+    while (xiaotai_signal_take(&srv.release_stall, 0U)) {}
+    xiaotai_http_cancel(cli); /* No-op when idle: next perform starts normally. */
+    srv.mode = 4;
+    snprintf(url, sizeof(url), "http://127.0.0.1:%u/cancel", (unsigned)port);
+    req.url = url;
+    req.timeout_ms = 2000U;
+    req.io_timeout_ms = 2000U;
+    assert(pthread_create(&tid, NULL, http_server_thread, &srv) == 0);
+    http_cancel_arg_t carg = {.cli = cli, .accepted = &srv.accepted};
+    pthread_t ctid;
+    assert(pthread_create(&ctid, NULL, http_cancel_thread, &carg) == 0);
+    resp = (xiaotai_http_response_t){.body = body, .capacity = sizeof(body)};
+    assert(xiaotai_http_perform(cli, &req, &resp) == XIAOTAI_ERR_INVALID_STATE);
+    xiaotai_signal_give(&srv.release_stall);
+    pthread_join(ctid, NULL);
     pthread_join(tid, NULL);
 
     xiaotai_signal_deinit(&srv.release_stall);
@@ -786,9 +926,24 @@ static void test_mqtt(void)
         .struct_size = sizeof(opts_no_reconn),
         .reconnect = XIAOTAI_MQTT_RECONNECT_DISABLED,
     };
+    const unsigned mqtt_int_c_before = atomic_load(&s_mem_internal_callocs);
+    const unsigned mqtt_bulk_c_before = atomic_load(&s_mem_bulk_callocs);
+    const unsigned mqtt_bulk_a_before = atomic_load(&s_mem_bulk_allocs);
     assert(xiaotai_mqtt_create_with_options(&cfg, &opts_no_reconn, &cli) == XIAOTAI_OK && cli != NULL);
+    /* xiaotai_mqtt_t (calloc) and rx_buf (alloc) MUST use XIAOTAI_MEM_BULK. */
+    assert(atomic_load(&s_mem_internal_callocs) == mqtt_int_c_before);
+    assert(atomic_load(&s_mem_bulk_callocs) == mqtt_bulk_c_before + 1U);
+    assert(atomic_load(&s_mem_bulk_allocs) == mqtt_bulk_a_before + 1U);
+
+    const unsigned mqtt_connect_int_before = atomic_load(&s_mem_internal_allocs);
+    const unsigned mqtt_connect_bulk_before = atomic_load(&s_mem_bulk_allocs);
     assert(xiaotai_mqtt_start(cli) == XIAOTAI_OK);
     assert(xiaotai_signal_take(&obs.connected, 2000U));
+    /* bk_mqtt task stack and CONNECT packet buffer MUST use XIAOTAI_MEM_BULK. */
+    assert(atomic_load(&s_mqtt_task_bulk) >= 1U);
+    assert(atomic_load(&s_mqtt_task_internal) == 0U);
+    assert(atomic_load(&s_mem_internal_allocs) == mqtt_connect_int_before);
+    assert(atomic_load(&s_mem_bulk_allocs) >= mqtt_connect_bulk_before + 1U);
 
     /* Outbound QoS 2 MUST be explicitly rejected (subscribe: NOT_SUPPORTED, publish: INVALID_ARG per mqtt_config.c). */
     const xiaotai_mqtt_topic_t qos2_top = {.topic = "q2/t", .qos = 2U};
@@ -799,7 +954,11 @@ static void test_mqtt(void)
     /* Subscribe + SUBACK + fragmented inbound QoS 1 PUBLISH + PUBACK. */
     const xiaotai_mqtt_topic_t top = {.topic = "cmd/test", .qos = 1U};
     int32_t sub_mid = 0;
+    const unsigned sub_int_before = atomic_load(&s_mem_internal_allocs);
+    const unsigned sub_bulk_before = atomic_load(&s_mem_bulk_allocs);
     assert(xiaotai_mqtt_subscribe(cli, &top, 1U, &sub_mid) == XIAOTAI_OK && sub_mid > 0);
+    assert(atomic_load(&s_mem_internal_allocs) == sub_int_before);
+    assert(atomic_load(&s_mem_bulk_allocs) >= sub_bulk_before + 1U);
     assert(xiaotai_signal_take(&obs.subscribed, 2000U));
     assert(obs.sub_mid == sub_mid && obs.sub_granted == 1U);
     assert(xiaotai_signal_take(&obs.data_done, 2000U));
@@ -812,8 +971,12 @@ static void test_mqtt(void)
                                 XIAOTAI_MQTT_SEND_QUEUED, &dummy_mid) == XIAOTAI_ERR_NO_MEM);
     assert(dummy_mid == 0);
     int32_t pub_mid = 0;
+    const unsigned pubq_int_before = atomic_load(&s_mem_internal_allocs);
+    const unsigned pubq_bulk_before = atomic_load(&s_mem_bulk_allocs);
     assert(xiaotai_mqtt_publish(cli, "t/q", "hello", 5U, 1U,
                                 XIAOTAI_MQTT_SEND_QUEUED, &pub_mid) == XIAOTAI_OK && pub_mid > 0);
+    assert(atomic_load(&s_mem_internal_allocs) == pubq_int_before);
+    assert(atomic_load(&s_mem_bulk_allocs) >= pubq_bulk_before + 1U);
     assert(xiaotai_signal_take(&obs.published, 2000U));
     assert(obs.pub_mid == pub_mid && atomic_load(&broker.saw_puback));
 
@@ -909,8 +1072,12 @@ static void test_mqtt(void)
 
     /* Next QoS 1 SEND_NOW fits in the 16-byte budget (proving rollback freed it),
      * receives fast PUBACK, and frees the inflight slot for a 2nd SEND_NOW! */
+    const unsigned sn_int_before = atomic_load(&s_mem_internal_allocs);
+    const unsigned sn_bulk_before = atomic_load(&s_mem_bulk_allocs);
     assert(xiaotai_mqtt_publish(cli, "t/1", "ok", 2U, 1U,
                                 XIAOTAI_MQTT_SEND_NOW, &sn_mid) == XIAOTAI_OK && sn_mid > 0);
+    assert(atomic_load(&s_mem_internal_allocs) == sn_int_before);
+    assert(atomic_load(&s_mem_bulk_allocs) >= sn_bulk_before + 1U);
     assert(xiaotai_signal_take(&obs.published, 2000U));
     assert(obs.pub_mid == sn_mid);
 
@@ -994,9 +1161,42 @@ static void test_mqtt(void)
 
 /* --------------------------------------------------------------- Clock test */
 
+static void test_lwip_fcntl_nonblock_flags(void)
+{
+    int fd = lwip_socket(AF_INET, SOCK_DGRAM, 0);
+    assert(fd >= 0);
+
+    assert(lwip_fcntl(fd, F_GETFL, 0) == 0);
+
+    /* Reject newlib ARM (0x4000), Linux (0x0800), macOS (0x0004), and arbitrary bits. */
+    const int illegal_flags[] = {0x4000, 0x0800, 0x0004, 0x0002, 0x4001};
+    for (size_t i = 0U; i < sizeof(illegal_flags) / sizeof(illegal_flags[0]); ++i) {
+        errno = 0;
+        assert(lwip_fcntl(fd, F_SETFL, illegal_flags[i]) == -1);
+        assert(errno == ENOSYS);
+    }
+    /* Unknown fcntl command must also return -1 / ENOSYS. */
+    errno = 0;
+    assert(lwip_fcntl(fd, 99, 0) == -1);
+    assert(errno == ENOSYS);
+    assert(lwip_fcntl(fd, F_GETFL, 0) == 0);
+
+    /* Valid Armino lwIP O_NONBLOCK (1) succeeds and toggles cleanly. */
+    assert(O_NONBLOCK == 1);
+    assert(lwip_fcntl(fd, F_SETFL, O_NONBLOCK) == 0);
+    assert(lwip_fcntl(fd, F_GETFL, 0) == O_NONBLOCK);
+    assert(lwip_fcntl(fd, F_SETFL, 0) == 0);
+    assert(lwip_fcntl(fd, F_GETFL, 0) == 0);
+
+    lwip_close(fd);
+    atomic_store(&s_setfl_enosys_calls, 0);
+    atomic_store(&s_setfl_ok_calls, 0);
+}
+
 static void test_clock_service(void)
 {
     s_tls.rtc_unix_ms = 0;
+    const int setfl_ok_before = atomic_load(&s_setfl_ok_calls);
     const char *servers[] = {"127.0.0.1"};
     const xiaotai_clock_config_t ccfg = {
         .servers = servers,
@@ -1011,6 +1211,24 @@ static void test_clock_service(void)
     xiaotai_clock_stats_t cst = {0};
     xiaotai_clock_stats(&cst);
     assert(cst.starts >= 1U);
+    /* Wait briefly for background NTP worker to attempt open_ntp_peer() nonblocking setup. */
+    for (int i = 0; i < 50 && atomic_load(&s_setfl_ok_calls) == setfl_ok_before; ++i) {
+        xiaotai_delay_ms(5U);
+    }
+    assert(atomic_load(&s_setfl_ok_calls) > setfl_ok_before);
+    assert(atomic_load(&s_setfl_enosys_calls) == 0);
+    /* bk_ntp_svc task stack MUST use XIAOTAI_MEM_BULK (zero Flash/EasyFlash ops). */
+    assert(atomic_load(&s_ntp_task_bulk) >= 1U);
+    assert(atomic_load(&s_ntp_task_internal) == 0U);
+
+    /* Direct clock_parallel_probe() with injected F_SETFL failure must fail cleanly. */
+    atomic_store(&s_fail_next_setfl, true);
+    int64_t sample_ms = 0;
+    uint32_t invalid = 0U;
+    clock_servers_t probe_svrs = {.count = 1U};
+    strncpy(probe_svrs.servers[0], "127.0.0.1", sizeof(probe_svrs.servers[0]) - 1U);
+    assert(!clock_parallel_probe(&probe_svrs, &sample_ms, &invalid));
+    assert(!atomic_load(&s_fail_next_setfl));
 
     const int64_t t_2026 = 1767225600000LL;
     assert(xiaotai_clock_set_unix_ms(t_2026) == XIAOTAI_OK);
@@ -1022,10 +1240,20 @@ static void test_clock_service(void)
 int main(void)
 {
     signal(SIGPIPE, SIG_IGN);
+    test_lwip_fcntl_nonblock_flags();
     test_tls_ca_concurrent_swap();
+    const int http_setfl_before = atomic_load(&s_setfl_ok_calls);
     test_http();
+    assert(atomic_load(&s_setfl_ok_calls) > http_setfl_before);
+    assert(atomic_load(&s_setfl_enosys_calls) == 0);
+    const int mqtt_setfl_before = atomic_load(&s_setfl_ok_calls);
     test_mqtt();
+    assert(atomic_load(&s_setfl_ok_calls) > mqtt_setfl_before);
+    assert(atomic_load(&s_setfl_enosys_calls) == 0);
     test_clock_service();
+    assert(atomic_load(&s_setfl_enosys_calls) == 0);
+    assert(atomic_load(&s_mqtt_task_bulk) >= 1U && atomic_load(&s_mqtt_task_internal) == 0U);
+    assert(atomic_load(&s_ntp_task_bulk) >= 1U && atomic_load(&s_ntp_task_internal) == 0U);
     assert(xiaotai_bk_tls_set_ca_pem(NULL, 0U) == XIAOTAI_OK);
     puts("port_beken_net: ok");
     return 0;

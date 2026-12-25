@@ -8,8 +8,7 @@ extern "C" {
 #endif
 
 /* Optional process entry contract. The port owns arguments, exclusive access,
- * the shutdown signal and local I/O. It cannot inspect or select the modules. */
-typedef struct xiaotai_entry_module xiaotai_entry_module_t;
+ * the shutdown signal and local I/O. Application assembly is opaque to it. */
 typedef int (*xiaotai_entry_command_t)(const char *,long,char *,size_t);
 /* Optional identifier registered by this board for duplicate detection.
  * The source lives until run returns. read returns zero with a NUL-terminated
@@ -27,11 +26,9 @@ typedef struct {
     void (*disconnect)(void);
     xiaotai_registration_source_t registration;
 } xiaotai_entry_options_t;
-typedef int xiaotai_entry_fn(const xiaotai_entry_options_t *options,
-                             const xiaotai_entry_module_t *const *modules, size_t count);
-/* Options and the immutable module array are borrowed until run returns. */
-int xiaotai_port_launch(int argc, char **argv, xiaotai_entry_fn *run,
-                        const xiaotai_entry_module_t *const *modules, size_t count);
+/* The port lends the options to one synchronous application invocation. */
+typedef int xiaotai_entry_fn(const xiaotai_entry_options_t *options);
+int xiaotai_port_launch(int argc, char **argv, xiaotai_entry_fn *run);
 
 #ifdef __cplusplus
 }

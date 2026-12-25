@@ -12,7 +12,15 @@ class HostedTx(unittest.TestCase):
         board = json.loads((ROOT / "boards/waveshare/esp32p4-touch-lcd-43c/board.json").read_text())
         self.assertIn("wifi-hosted", board["capabilities"])
         self.assertEqual(board["wiring"]["devices"]["network"]["driver"], "hosted")
-        self.assertEqual(board["wiring"]["buses"]["sdio"]["slave_version"], "2.13.1")
+        self.assertEqual(board["wiring"]["devices"]["network"]["coprocessor"], "c6")
+        self.assertNotIn("slave_version", board["wiring"]["buses"]["sdio"])
+        c6 = board["coprocessors"]["c6"]
+        self.assertEqual(c6["target"], "esp32c6")
+        self.assertEqual(c6["transport"]["bus"], "sdio")
+        self.assertEqual(c6["firmware"]["stack"], "esp-hosted")
+        self.assertEqual(c6["firmware"]["protocol_version"], "3.0.7")
+        self.assertEqual(c6["firmware"]["app_project"], "eh_cp_wifi_sta")
+        self.assertEqual(c6["firmware"]["provisioning"], "factory-updater")
         self.assertTrue((ROOT / "hal/drivers/hosted/include/xiaotai/drivers/coprocessor_hosted.h").is_file())
 
 

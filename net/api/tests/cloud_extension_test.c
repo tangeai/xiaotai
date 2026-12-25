@@ -2192,7 +2192,7 @@ void cloud_extension_test(const char *only)
     replay_concurrent = &race;
     assert(!CS(voip_call)(s, &retry, 0, 99));
     assert(replay_seen && replay_thread_started && !pthread_join(replay_thread, NULL));
-    assert(!race.err && !s->signals.outgoing.attempt);
+    assert(!race.err && !s->data->signals.outgoing.attempt);
     arrivals += 2;
     wait_count(&wx_count, arrivals);
     assert(wx.kind == XIAOTAI_CLOUD_SERVICE_VOIP_CANCELLED && wx.attempt == 99);
@@ -2240,9 +2240,9 @@ void cloud_extension_test(const char *only)
     assert(!CS(voip_call)(s, &retry, 0, 108));
     wait_count(&wx_count, ++arrivals);
     assert(wx.kind == XIAOTAI_CLOUD_SERVICE_VOIP_CANCELLED && wx.attempt == 108);
-    assert(!s->signals.outgoing.attempt && wx_emitted == arrivals);
-    for (size_t i = 0; i < sizeof s->signals.early; ++i)
-        assert(!((const unsigned char *)s->signals.early)[i]);
+    assert(!s->data->signals.outgoing.attempt && wx_emitted == arrivals);
+    for (size_t i = 0; i < sizeof s->data->signals.early; ++i)
+        assert(!((const unsigned char *)s->data->signals.early)[i]);
     early_ring = NULL;
     cross_deadline = second_ring = NULL;
 

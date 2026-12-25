@@ -21,6 +21,9 @@
 #include "xiaotai/port/mem.h"
 #include "xiaotai/port/os.h"
 
+#define LIVE_BIND_STACK_BYTES 8192U
+#define LIVE_BIND_STACK_BYTES_EXTERNAL 16384U
+
 typedef enum {
     WORK_NONE = 0,
     WORK_START,
@@ -489,7 +492,7 @@ static xiaotai_err_t ensure_worker_locked(void)
         .name = "live_bind",
         .entry = bind_worker,
         .arg = w,
-        .stack_bytes = 8192U,
+        .stack_bytes = xiaotai_mem_has_external() ? LIVE_BIND_STACK_BYTES_EXTERNAL : LIVE_BIND_STACK_BYTES,
         .stack = XIAOTAI_MEM_BULK,
         .priority = 4U,
         .core = XIAOTAI_CORE_ANY,
@@ -783,6 +786,42 @@ xiaotai_err_t xiaotai_live_binding_state(xiaotai_ui_binding_t *out)
     if (!out) return XIAOTAI_ERR_INVALID_ARG;
     lock();
     *out = s_bind.state;
+    unlock();
+    return XIAOTAI_OK;
+}
+
+xiaotai_err_t xiaotai_live_binding_mark_unbound(void)
+{
+    ensure_sync();
+    lock();
+    if (!s_bind.configured) {
+        unlock();
+        return XIAOTAI_OK;
+    }
+    if (s_bind.busy || s_bind.close_pending) {
+        unlock();
+        return XIAOTAI_ERR_BUSY;
+    }
+    const xiaotai_live_binding_env_t env = s_bind.env;
+    unlock();
+
+    const xiaotai_err_t id_state = check_absent_identity(&env);
+    if (id_state == XIAOTAI_OK) return XIAOTAI_ERR_INVALID_STATE;
+    if (id_state != XIAOTAI_ERR_NOT_FOUND) return id_state;
+
+    lock();
+    if (!s_bind.configured) {
+        unlock();
+        return XIAOTAI_OK;
+    }
+    if (s_bind.busy || s_bind.close_pending) {
+        unlock();
+        return XIAOTAI_ERR_BUSY;
+    }
+    s_bind.receipt_retryable = false;
+    s_bind.state.state = XIAOTAI_UI_UNBOUND;
+    s_bind.state.delivery = XIAOTAI_UI_DELIVERY_NOT_SENT;
+    wipe_bytes(s_bind.state.code, sizeof(s_bind.state.code));
     unlock();
     return XIAOTAI_OK;
 }

@@ -12,9 +12,9 @@
 
 #include <driver/aon_rtc.h>
 #include <errno.h>
-#include <fcntl.h>
 #include <lwip/netdb.h>
 #include <lwip/sockets.h>
+_Static_assert(O_NONBLOCK == 1, "lwIP O_NONBLOCK must be 1; do not include <fcntl.h>");
 #include <stdatomic.h>
 #include <string.h>
 #include <sys/time.h>
@@ -116,7 +116,7 @@ bool clock_service_start(const clock_servers_t *servers, bool release_after_star
         .entry = clock_service_worker,
         .arg = NULL,
         .stack_bytes = BK_CLOCK_SVC_STACK,
-        .stack = XIAOTAI_MEM_INTERNAL,
+        .stack = XIAOTAI_MEM_BULK,
         .priority = BK_CLOCK_SVC_PRIO,
         .core = XIAOTAI_CORE_ANY,
     };

@@ -101,7 +101,10 @@ static int reap(XtBinding *b)
         }
         int rc=xiaotai_mqtt_wait_stopped(c->client,c->stop,0);
         if (rc) {
-            if (rc!=XIAOTAI_ERR_TIMEOUT) c->failed=true;
+            /* Keep the client and its callback context alive. Only the
+             * backend may authorize retry after an isolated cleanup. */
+            if (rc==XIAOTAI_FAIL) c->stop=0;
+            else if (rc!=XIAOTAI_ERR_TIMEOUT) c->failed=true;
             return XIAOTAI_ERR_BUSY;
         }
         c->started=false;

@@ -299,10 +299,10 @@ static void versions(void)
 static void filled(void)
 {
     xiaotai_protocol_frame_t frame;
-    CHECK(xiaotai_protocol_profile_fill(&frame, "3.0.0-dev", "esp32p4", "waveshare-p4-rev3-v3", "rev3", "xiaotai") ==
+    CHECK(xiaotai_protocol_profile_fill(&frame, "3.0.0-dev", "esp32p4", "waveshare-esp32-p4-wifi6-touch-lcd-3-5", "rev3", "xiaotai") ==
           XIAOTAI_OK);
     round_trip(&frame, "{\"type\":\"device.profile\",\"hardware\":{\"chip_model\":\"esp32p4\","
-                       "\"board_model\":\"waveshare-p4-rev3-v3\",\"hw_rev\":\"rev3\"},\"firmware_family\":"
+                       "\"board_model\":\"waveshare-esp32-p4-wifi6-touch-lcd-3-5\",\"hw_rev\":\"rev3\"},\"firmware_family\":"
                        "\"xiaotai\",\"firmware_version\":\"3.0.0\",\"build_number\":0}");
     CHECK(xiaotai_protocol_profile_fill(&frame, "3.0.0-rc.2", "esp32s31", "b", NULL, NULL) == XIAOTAI_OK);
     round_trip(&frame, "{\"type\":\"device.profile\",\"hardware\":{\"chip_model\":\"esp32s31\","

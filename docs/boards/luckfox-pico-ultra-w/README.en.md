@@ -6,7 +6,7 @@ Connect a 720×720 touchscreen and an MIS5001 camera to the eMMC version of the 
 
 Tap the face to talk to the AI assistant. Use Contacts to call another device or make a WeChat voice or video call. The terminal also supports push-to-talk rooms, live video and two-way audio from a linked browser.
 
-<img src="../../../docs/images/boards/rv1106.webp" alt="Luckfox Pico Ultra W connected to the MIS5001 camera, antenna and square touchscreen showing the home screen" width="300">
+<img src="../../../docs/images/boards/luckfox-pico-ultra-w.webp" alt="Luckfox Pico Ultra W connected to the MIS5001 camera, antenna and square touchscreen showing the home screen" width="300">
 
 The board ID is [`luckfox-pico-ultra-w`](../../../boards/luckfox/pico-ultra-w/board.json) and the product is [`smart-terminal`](../../../products/smart-terminal/product.json). The 3.0 port is under development. Review the [hardware checks](#verification-and-known-limitations) before deployment.
 
@@ -14,7 +14,7 @@ The board ID is [`luckfox-pico-ultra-w`](../../../boards/luckfox/pico-ultra-w/bo
 
 [Prepare the Luckfox SDK](#prepare-the-luckfox-sdk) once on Linux. If you have a matching build at `~/luckfox-pico`, use it directly. For a different location, set `export SDK_ROOT=/path/to/sdk`. The first build needs internet access.
 
-Use **Code → Download ZIP** on the GitHub branch containing this guide, or use your existing checkout. In the repository root, set up the font renderer once. This uses the pinned Pillow wheel for Ubuntu x86_64 with Python 3.10 or 3.12.
+Select **Code → Download ZIP** on GitHub and extract the source, or use your existing checkout. In the repository root, set up the font renderer once. This uses the pinned Pillow wheel for Ubuntu x86_64 with Python 3.10 or 3.12.
 
 ```bash
 python3 -m venv --system-site-packages build/rv1106-venv
@@ -23,7 +23,9 @@ python3 -m pip install --only-binary=:all: --require-hashes -r app/status_panel/
 python3 tools/build_rv1106.py
 ```
 
-For later builds, activate the same environment and run the last line. The builder verifies the [Noto Sans SC source](../../../app/status_panel/companion/assets/fonts/manifest.json) before opening it and checks all five generated fonts. Set `XIAOTAI_RV1106_FONT` to reuse a matching local TTF.
+For later builds, activate the same environment and run the last command. The builder checks the [Noto Sans SC source](../../../app/status_panel/companion/assets/fonts/manifest.json) and glyph coverage. Set `XIAOTAI_UI_FONT` to use a matching local TTF.
+
+With the pinned renderer, the builder verifies all five generated files against their SHA-256 hashes. Other versions can render different pixels. The build reports any differences and records the actual hashes in `fonts/rendered.json`.
 
 Transfer **`port/linux/rv1106/dist/xiaotai-ultra-w.zip`** to Windows, compare its SHA-256 with the build output, then [flash and install](../../../boards/luckfox/pico-ultra-w/flash.en.md).
 

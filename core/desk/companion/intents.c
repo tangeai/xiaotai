@@ -123,8 +123,35 @@ static int submit(const AppUiRequest *q,bool quick,UiStamp ui)
     }
     return coalesce?0:-EAGAIN;
 }
-int app_ui_submit(const AppUiRequest *q)
+int xiaotai_ui_companion_post(const AppUiRequest *q)
 {
+    if (!q) return -EINVAL;
+    switch (q->action) {
+    case APP_UI_ACT_QUICK_WECHAT: return model_quick_wechat(q->contact_owner_epoch);
+    case APP_UI_ACT_EXIT: xt_terminal_request_stop(); return 0;
+    case APP_UI_ACT_SOUND:
+        if (q->value && !terminal.config.sound_monitor) return -ENOTSUP;
+        break;
+    case APP_UI_ACT_WAKEWORD:
+        if ((unsigned)q->value>3) return -EINVAL;
+        if (q->value && !terminal.config.wakeword) return -ENOTSUP;
+        break;
+    case APP_UI_ACT_COOLDOWN:
+        if (q->value!=30 && q->value!=60 && q->value!=120) return -EINVAL;
+        break;
+    case APP_UI_ACT_ALARM_ARM:
+        if (!q->text[0]) return -EINVAL;
+        break;
+    case APP_UI_ACT_WIFI_SCAN:
+        if (!terminal.config.wifi) return -ENODEV;
+        break;
+    case APP_UI_ACT_WIFI_CONNECT: case APP_UI_ACT_WIFI_SAVED: case APP_UI_ACT_WIFI_FORGET:
+        if (!terminal.config.wifi) return -ENODEV;
+        if (!q->text[0] || strnlen(q->text,sizeof(q->text))>APP_WIFI_SSID_BYTES ||
+            (unsigned)q->index>=APP_WIFI_UNSUPPORTED) return -EINVAL;
+        break;
+    default: break;
+    }
     return submit(q,false,(UiStamp){0});
 }
 int intents_versioned(const AppUiRequest *q,UiStamp stamp)
@@ -134,10 +161,6 @@ int intents_versioned(const AppUiRequest *q,UiStamp stamp)
 int intents_quick(const AppUiRequest *q)
 {
     return submit(q,true,(UiStamp){0});
-}
-void app_model_set_room_page_visible(int enabled)
-{
-    (void)app_ui_submit(&(AppUiRequest){.action=APP_UI_ACT_ROOM_PAGE,.value=enabled});
 }
 void intents_release(void)
 {

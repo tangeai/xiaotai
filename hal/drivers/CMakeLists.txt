@@ -68,6 +68,11 @@ if(XIAOTAI_HOST_TESTS)
                       INCLUDE_ONLY xiaotai_hal xiaotai_port INCLUDE include esp-idf tests/audio_es8311_idf)
     xiaotai_host_test(hal_display_spi_lcd_idf SOURCES tests/display_spi_lcd_idf_test.c esp-idf/display_spi_lcd.c
                       INCLUDE_ONLY xiaotai_hal xiaotai_port INCLUDE include esp-idf tests/display_spi_lcd_idf)
+    xiaotai_host_test(hal_display_co5300_idf SOURCES tests/display_co5300_idf_test.c esp-idf/display_co5300.c
+                      INCLUDE_ONLY xiaotai_hal xiaotai_port INCLUDE include esp-idf tests/i2c_bus_idf)
+    xiaotai_host_test(hal_waveshare_c6_amoled_hooks SOURCES tests/waveshare_c6_amoled_hooks_test.c
+                      ../../boards/waveshare/esp32-c6-touch-amoled-1-8-v2/board_hooks.c
+                      INCLUDE_ONLY xiaotai_hal xiaotai_port INCLUDE include)
     xiaotai_host_test(hal_szpi_s3_board_display SOURCES tests/szpi_s3_board_display_test.c
                       ../../boards/lckfb/szpi-esp32s3-v3/board.c esp-idf/display_st7789.c esp-idf/display_spi_lcd.c
                       LINK xiaotai_port INCLUDE_ONLY xiaotai_hal

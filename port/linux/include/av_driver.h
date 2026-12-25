@@ -12,6 +12,7 @@ typedef struct {
 typedef struct {
     int (*recover)(void);
     int (*open)(void);
+    /* Detaches both PCM directions. Failure reports OEM restore, not a live handle. */
     int (*close)(void);
     int (*volume)(int percent);
     int (*get_volume)(void);

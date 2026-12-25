@@ -99,7 +99,16 @@ typedef enum {
  * of this header changes. */
 typedef enum {
     /* Three string entries: "device_id", "secret", "client_id" (optional when
-     * read, always written). Saving also removes the obsolete entry "endpoint". */
+     * read, always written). The blob "identity_v1" 2.x keeps in their place
+     * is read first and never rewritten; the strings count only without one.
+     * A record 2.x would reject is INCOMPLETE, as it is unbound there: the
+     * strings beside it stay unused and binding may replace it.
+     *
+     * 2.x "identity_v1": exactly 392 bytes, little-endian uint32 version 1,
+     * device_id[65], secret[257], client_id[65], one padding byte. All three
+     * strings must be terminated; only client_id may be empty.
+     * Save the strings in the order above, then erase "endpoint" and finally
+     * "identity_v1" so a rollback cannot select stale data after success. */
     XIAOTAI_IDENTITY_LAYOUT_STRINGS = 0,
     /* One blob entry "identity" of exactly 322 bytes:
      * char device_id[65]; char device_key[257]; both terminated and non-empty.
@@ -243,8 +252,9 @@ xiaotai_err_t xiaotai_identity_reload(xiaotai_identity_done_fn_t done, void *ctx
 
 /* [any] Remove the stored identity (a local reset; never done on a server-side
  * unbind, which keeps the identity for the signed re-binding). Strings layout:
- * its three entries and the obsolete one, which is everything deployed
- * firmware keeps in that namespace. Record layout: only the "identity" entry,
+ * erase the three strings and "endpoint" before "identity_v1", so a reset
+ * interrupted before the last erase cannot expose stale fallback strings.
+ * Record layout: only the "identity" entry,
  * because the namespace also holds other owners' data. Afterwards the state
  * is ABSENT and the generation has advanced. */
 xiaotai_err_t xiaotai_identity_erase(xiaotai_identity_done_fn_t done, void *ctx);

@@ -42,13 +42,13 @@ typedef enum { HOME, CONTACTS, CONTACT, WIFI, WIFI_EDIT, BIND, CALL,
                SOUND_MONITOR, VIDEO_MONITOR, VIDEO_ALARM, WECHAT_GUIDE, PAGE_COUNT } Page;
 typedef struct {
     AppUiSnapshot app;
-    XtNetworkSnapshot net;
+    AppNetworkSnapshot net;
     AppRecognitionSnapshot recognition;
     AppWakewordSnapshot wakeword;
     AppUiContact selected;
-    XtWifiAccessPoint wifi_ap, shown_current_ap;
+    AppWifiAccessPoint wifi_ap, shown_current_ap;
     AppUiContact shown_contacts[APP_UI_CONTACTS_MAX];
-    XtWifiAccessPoint shown_aps[XT_WIFI_MAX_APS];
+    AppWifiAccessPoint shown_aps[APP_WIFI_MAX_APS];
     int shown_contact_count;
     uint64_t shown_contact_epoch, shown_book;
     size_t shown_ap_count;
@@ -106,8 +106,8 @@ typedef struct {
     lv_obj_t *wifi_status, *wifi_scan, *wifi_current_icon, *wifi_empty;
     lv_obj_t *wifi_forget_sheet, *wifi_forget_note, *wifi_confirm, *wifi_cancel;
     bool wifi_disconnect_warned, wifi_forget_pending;
-    char wifi_requested_ssid[XT_WIFI_SSID_BYTES+1];
-    XtWifiSecurity wifi_requested_security;
+    char wifi_requested_ssid[APP_WIFI_SSID_BYTES+1];
+    AppWifiSecurity wifi_requested_security;
     uint64_t wifi_forget_generation;
     int wifi_current_icon_key;
     char notice[160], subtitle_text[640], expression_shown_key[32];
@@ -233,6 +233,27 @@ static void notify(const char *message)
     u.notice_until = ui_platform_millis() + 3500;
     if (u.toast) { text_if_changed(u.toast, u.notice); visible(u.toast, true); }
 }
+static int post_value(AppUiAction action,int value)
+{
+    return xiaotai_ui_companion_post(&(AppUiRequest){.action=action,.value=value});
+}
+static int network_post(AppUiAction action,const char *ssid,AppWifiSecurity mode,int option,const char *key)
+{
+    if (!ssid || strlen(ssid)>APP_WIFI_SSID_BYTES || (key && strlen(key)>64)) return -EINVAL;
+    AppUiRequest request={.action=action,.index=(int)mode,.value=!!option};
+    copy_text(request.text,sizeof(request.text),ssid);
+    if (key) copy_text(request.secret,sizeof(request.secret),key);
+    int rc=xiaotai_ui_companion_post(&request);
+    erase_secret(request.secret,sizeof(request.secret));
+    return rc;
+}
+static int arm_alarm(const char *id,uint64_t epoch)
+{
+    AppUiRequest request={.action=APP_UI_ACT_ALARM_ARM,.contact_owner_epoch=epoch};
+    if (!id || strlen(id)>=sizeof(request.text)) return -EINVAL;
+    copy_text(request.text,sizeof(request.text),id);
+    return xiaotai_ui_companion_post(&request);
+}
 static int submit_action(const AppUiRequest *r)
 {
     /* Standard gestures use the same request builder and generation checks
@@ -258,12 +279,21 @@ static int submit_action(const AppUiRequest *r)
         value=(uint16_t)r->index;
         break;
     case APP_UI_ACT_HANGUP:
-        if (u.app.session!=APP_UI_AI && u.app.session!=APP_UI_STREAM) return app_ui_submit(r);
+        if (u.app.session==APP_UI_CALL || u.app.session==APP_UI_WECHAT) {
+            action=XIAOTAI_UI_HANGUP;
+            generation=u.app.call_generation;
+            break;
+        }
+        if (u.app.session!=APP_UI_AI && u.app.session!=APP_UI_STREAM) return xiaotai_ui_companion_post(r);
         action=u.app.session==APP_UI_AI?XIAOTAI_UI_AI_STOP:XIAOTAI_UI_VIEW_CLOSE;
         generation=r->action_scope.generation;
         break;
+    case APP_UI_ACT_PTT_START:
+        action=XIAOTAI_UI_ROOM_TALK;
+        generation=r->action_scope.generation;
+        break;
     case APP_UI_ACT_ROOM_REFRESH: action=XIAOTAI_UI_ROOM_SYNC; break;
-    default: return app_ui_submit(r);
+    default: return xiaotai_ui_companion_post(r);
     }
     int rc=live_post_action(action,generation,value,0);
     return !rc?0:rc==XIAOTAI_ERR_BUSY?-EAGAIN:-EINVAL;
@@ -320,7 +350,7 @@ static void navigate_cb(lv_event_t *e)
     if(u.page==CALL)return;
     if(page==SOUND_MONITOR && u.page!=SOUND_MONITOR)
         u.recognition_return=(u.page==HOME || u.page==CLOCK)?u.page:MENU;
-    if(page==WIFI)app_network_request_scan();
+    if(page==WIFI)post_value(APP_UI_ACT_WIFI_SCAN,0);
     render(page);
 }
 static void back_cb(lv_event_t *e)
@@ -480,8 +510,8 @@ static const char *network_message(bool show_error)
     if(show_error)return u.net.has_ip?"网络已连接，部分操作未成功":"网络连接失败，请检查后重试";
     if(u.net.connecting)return "正在连接网络";
     if(u.net.scanning)return "正在扫描附近网络";
-    if(u.net.state==XT_NETWORK_STARTING)return "正在准备 Wi-Fi 服务";
-    if(u.net.state==XT_NETWORK_STOPPED)return "Wi-Fi 服务已停止";
+    if(u.net.state==APP_NETWORK_STARTING)return "正在准备 Wi-Fi 服务";
+    if(u.net.state==APP_NETWORK_STOPPED)return "Wi-Fi 服务已停止";
     return "请选择下方 Wi-Fi 网络";
 }
 static void ai_cb(lv_event_t *e)
@@ -500,7 +530,8 @@ static void home_contacts_cb(lv_event_t *e)
 static void quick_wechat_cb(lv_event_t *e)
 {
     (void)e;
-    int result=app_model_quick_wechat(u.app.contact_owner_epoch);
+    int result=xiaotai_ui_companion_post(&(AppUiRequest){.action=APP_UI_ACT_QUICK_WECHAT,
+        .contact_owner_epoch=u.app.contact_owner_epoch});
     if(result==-ENOENT){
         u.shown_contact_epoch=u.app.contact_owner_epoch;
         u.contacts_dirty=false;
@@ -762,20 +793,20 @@ static unsigned wifi_signal_level(int dbm)
     return dbm>=-60?3u:dbm>=-75?2u:1u;
 }
 enum { WIFI_ICON_LOCK=4 };
-static int wifi_accesspoint_icon_key(const XtWifiAccessPoint *ap)
+static int wifi_accesspoint_icon_key(const AppWifiAccessPoint *ap)
 {
     return (int)wifi_signal_level(ap->signal_dbm) |
-           (ap->security==XT_WIFI_OPEN?0:WIFI_ICON_LOCK);
+           (ap->security==APP_WIFI_OPEN?0:WIFI_ICON_LOCK);
 }
-static bool wifi_is_current_row(const XtWifiAccessPoint *ap)
+static bool wifi_is_current_row(const AppWifiAccessPoint *ap)
 {
-    return u.net.has_ip && u.net.current_security!=XT_WIFI_UNSUPPORTED &&
+    return u.net.has_ip && u.net.current_security!=APP_WIFI_UNSUPPORTED &&
         ap->security==u.net.current_security && !strcmp(ap->ssid,u.net.current_ssid);
 }
 static int current_wifi_icon_key(void)
 {
-    for(size_t i=0;i<u.net.ap_count && i<XT_WIFI_MAX_APS;++i){
-        const XtWifiAccessPoint *ap=&u.net.aps[i];
+    for(size_t i=0;i<u.net.ap_count && i<APP_WIFI_MAX_APS;++i){
+        const AppWifiAccessPoint *ap=&u.net.aps[i];
         if(wifi_is_current_row(ap) && wifi_signal_level(ap->signal_dbm))return wifi_accesspoint_icon_key(ap);
     }
     return -1;
@@ -827,12 +858,12 @@ static lv_obj_t *wifi_icon(lv_obj_t *parent,int x,int y,intptr_t key)
 static void wifi_scan_cb(lv_event_t *e)
 {
     (void)e;
-    int r=app_network_request_scan();notify(r?"扫描未受理，请稍后重试":"正在扫描附近网络");
+    int r=post_value(APP_UI_ACT_WIFI_SCAN,0);notify(r?"扫描未受理，请稍后重试":"正在扫描附近网络");
 }
-static bool wifi_forget_could_disconnect(const XtNetworkSnapshot *net, const XtWifiAccessPoint *ap)
+static bool wifi_forget_could_disconnect(const AppNetworkSnapshot *net, const AppWifiAccessPoint *ap)
 {
     return net->current_ssid[0] && !strcmp(net->current_ssid,ap->ssid) &&
-        (net->current_security==ap->security || net->current_security==XT_WIFI_UNSUPPORTED);
+        (net->current_security==ap->security || net->current_security==APP_WIFI_UNSUPPORTED);
 }
 static const char wifi_disconnect_warning[]="将断开此网络并删除连接记录。";
 static void wifi_close_forget(void)
@@ -861,19 +892,19 @@ static void wifi_forget_choice_cb(lv_event_t *event)
 {
     if(u.page!=WIFI || !u.wifi_forget_sheet || u.wifi_forget_pending)return;
     if(!(intptr_t)lv_event_get_user_data(event)){wifi_close_forget();return;}
-    XtNetworkSnapshot latest;
-    if(app_network_snapshot(&latest)<0){text_if_changed(u.wifi_forget_note,"无法确认当前网络，请稍后重试");return;}
+    AppNetworkSnapshot latest;
+    if(xiaotai_ui_companion_read(&(AppUiRead){.network=&latest})<0){text_if_changed(u.wifi_forget_note,"无法确认当前网络，请稍后重试");return;}
     if(wifi_forget_could_disconnect(&latest,&u.wifi_ap) && !u.wifi_disconnect_warned){
         /* A switch while the dialog was open requires a second, warned tap. */
         release_held_pointer();wifi_forget_response(-ESTALE);return;
     }
-    int rc=app_network_request_forget(u.wifi_ap.ssid,u.wifi_ap.security,u.wifi_disconnect_warned);
+    int rc=network_post(APP_UI_ACT_WIFI_FORGET,u.wifi_ap.ssid,u.wifi_ap.security,u.wifi_disconnect_warned,NULL);
     if(rc){wifi_forget_response(rc);return;}
     u.wifi_forget_pending=true;u.wifi_forget_generation=latest.forget_generation;
     enabled(u.wifi_confirm,false);enabled(u.wifi_cancel,false);
     text_if_changed(u.wifi_forget_note,"正在忘记此网络…");
 }
-static void wifi_open_forget(const XtWifiAccessPoint *target, const XtNetworkSnapshot *net)
+static void wifi_open_forget(const AppWifiAccessPoint *target, const AppNetworkSnapshot *net)
 {
     if(u.wifi_forget_sheet)return;
     if(u.wifi_forget_pending){notify("正在忘记网络，请稍候");return;}
@@ -896,8 +927,8 @@ static void wifi_current_hold_cb(lv_event_t *e)
 {
     (void)e;
     if(u.drag_consumed || u.wifi_forget_sheet || !wifi_is_current_row(&u.shown_current_ap))return;
-    XtNetworkSnapshot latest;
-    if(app_network_snapshot(&latest)<0)return;
+    AppNetworkSnapshot latest;
+    if(xiaotai_ui_companion_read(&(AppUiRead){.network=&latest})<0)return;
     if(latest.connecting || !latest.saved || !latest.has_ip ||
        latest.current_security!=u.shown_current_ap.security || strcmp(latest.current_ssid,u.shown_current_ap.ssid))return;
     wifi_open_forget(&u.shown_current_ap,&latest);
@@ -906,13 +937,13 @@ static void wifi_join_text(char *text,size_t size,const char *ssid,bool restorin
 {
     snprintf(text,size,"%s%s%s",restoring?"正在恢复":"正在连接",ssid[0]?" ":"",ssid[0]?ssid:"网络");
 }
-static bool wifi_restoring(const XtNetworkSnapshot *net)
+static bool wifi_restoring(const AppNetworkSnapshot *net)
 {
     return !strcmp(net->status,"Restoring previous network") ||
         !strcmp(net->status,"Retrying previous network recovery") ||
         !strcmp(net->status,"Previous Wi-Fi associated; waiting for a fresh IP lease");
 }
-static void wifi_join_requested(const char *ssid,XtWifiSecurity security)
+static void wifi_join_requested(const char *ssid,AppWifiSecurity security)
 {
     char text[96];wifi_join_text(text,sizeof(text),ssid,false);
     copy_text(u.wifi_requested_ssid,sizeof(u.wifi_requested_ssid),ssid);
@@ -923,9 +954,9 @@ static void wifi_select_cb(lv_event_t *e)
 {
     if(u.wifi_forget_sheet || (lv_event_get_code(e)==LV_EVENT_LONG_PRESSED && u.drag_consumed))return;
     int i=(int)(intptr_t)lv_event_get_user_data(e);
-    if(i<0){memset(&u.wifi_ap,0,sizeof(u.wifi_ap));u.wifi_ap.security=XT_WIFI_WPA2_PSK;u.manual_ssid=true;}
+    if(i<0){memset(&u.wifi_ap,0,sizeof(u.wifi_ap));u.wifi_ap.security=APP_WIFI_WPA2_PSK;u.manual_ssid=true;}
     else {if((size_t)i>=u.shown_ap_count)return;u.wifi_ap=u.shown_aps[i];u.manual_ssid=false;}
-    if(u.wifi_ap.security==XT_WIFI_UNSUPPORTED){notify("此网络安全类型暂不支持");return;}
+    if(u.wifi_ap.security==APP_WIFI_UNSUPPORTED){notify("此网络安全类型暂不支持");return;}
     if(lv_event_get_code(e)==LV_EVENT_LONG_PRESSED){
         if(i>=0 && u.wifi_ap.saved)wifi_open_forget(&u.wifi_ap,&u.net);
         return;
@@ -933,7 +964,7 @@ static void wifi_select_cb(lv_event_t *e)
     if(i>=0 && lv_event_get_code(e)==LV_EVENT_CLICKED){
         if(wifi_is_current_row(&u.wifi_ap))return;
         if(u.wifi_ap.saved){
-            int rc=app_network_request_saved(u.wifi_ap.ssid,u.wifi_ap.security);
+            int rc=network_post(APP_UI_ACT_WIFI_SAVED,u.wifi_ap.ssid,u.wifi_ap.security,0,NULL);
             if(rc==-EKEYREJECTED){notify(wifi_wrong_key_text);return;}
             if(rc==-ENOENT){u.aps_dirty=true;notify("网络列表已更新，请重新选择");}
             else if(!rc)wifi_join_requested(u.wifi_ap.ssid,u.wifi_ap.security);
@@ -946,7 +977,7 @@ static void wifi_select_cb(lv_event_t *e)
 static void render_wifi(void)
 {
     memcpy(u.shown_aps,u.net.aps,sizeof(u.shown_aps));
-    u.shown_ap_count=u.net.ap_count<XT_WIFI_MAX_APS?u.net.ap_count:XT_WIFI_MAX_APS;u.aps_dirty=false;
+    u.shown_ap_count=u.net.ap_count<APP_WIFI_MAX_APS?u.net.ap_count:APP_WIFI_MAX_APS;u.aps_dirty=false;
     copy_text(u.shown_current_ap.ssid,sizeof(u.shown_current_ap.ssid),u.net.current_ssid);
     u.shown_current_ap.security=u.net.current_security;
     header("Wi-Fi 网络",true);
@@ -966,7 +997,7 @@ static void render_wifi(void)
     for(int saved=1;saved>=0;--saved){
         bool heading=false;
         for(size_t i=0;i<u.shown_ap_count;++i){
-            const XtWifiAccessPoint *ap=&u.shown_aps[i];
+            const AppWifiAccessPoint *ap=&u.shown_aps[i];
             if(!!ap->saved!=saved)continue;
             if(wifi_is_current_row(ap))continue;
             if(!heading){
@@ -1018,13 +1049,13 @@ static lv_obj_t *input(lv_obj_t *parent,int x,int y,int w,int h,const char *plac
 static void wifi_connect_cb(lv_event_t *e)
 {
     (void)e;
-    XtWifiConnectRequest r={.security=u.wifi_ap.security,.hidden=u.manual_ssid};
+    AppWifiSecurity security=u.wifi_ap.security;
     const char *ssid=u.ssid?lv_textarea_get_text(u.ssid):u.wifi_ap.ssid;
     const char *password=u.password?lv_textarea_get_text(u.password):"";
-    if(!ssid[0] || strlen(ssid)>XT_WIFI_SSID_BYTES){notify("网络名称需要 1～32 字节");return;}
-    if(u.manual_ssid && u.security)r.security=lv_dropdown_get_selected(u.security)==1?XT_WIFI_OPEN:XT_WIFI_WPA2_PSK;
-    if(app_network_is_saved(ssid,r.security)){
-        XtWifiAccessPoint known={.security=r.security,.saved=1};
+    if(!ssid[0] || strlen(ssid)>APP_WIFI_SSID_BYTES){notify("网络名称需要 1～32 字节");return;}
+    if(u.manual_ssid && u.security)security=lv_dropdown_get_selected(u.security)==1?APP_WIFI_OPEN:APP_WIFI_WPA2_PSK;
+    if(xiaotai_ui_network_known(ssid,security)){
+        AppWifiAccessPoint known={.security=security,.saved=1};
         copy_text(known.ssid,sizeof(known.ssid),ssid);
         render(WIFI); /* clears the entered secret; the saved credential stays in the service */
         wifi_open_forget(&known,&u.net);
@@ -1033,14 +1064,17 @@ static void wifi_connect_cb(lv_event_t *e)
         return;
     }
     size_t pn=strlen(password);
-    if(r.security!=XT_WIFI_OPEN && (pn<8 || pn>64 || (pn==64 && strspn(password,"0123456789abcdefABCDEF")!=64))){
+    if(security!=APP_WIFI_OPEN && (pn<8 || pn>64 || (pn==64 && strspn(password,"0123456789abcdefABCDEF")!=64))){
         notify("密码需要 8～63 字节，或 64 位十六进制");return;
     }
-    copy_text(r.ssid,sizeof(r.ssid),ssid);if(r.security!=XT_WIFI_OPEN)copy_text(r.password,sizeof(r.password),password);
-    int rc=app_network_request_connect(&r);erase_secret(r.password,sizeof(r.password));
+    /* Rendering invalidates the keyboard text, preserve only the SSID. */
+    char name[APP_WIFI_SSID_BYTES+1];
+    copy_text(name,sizeof(name),ssid);
+    int rc=network_post(APP_UI_ACT_WIFI_CONNECT,name,security,u.manual_ssid,
+                        security==APP_WIFI_OPEN?NULL:password);
     if(rc){notify(rc==-EBUSY?"网络正忙，请稍后重试":"连接请求未受理，请检查输入后重试");return;}
     clear_password();
-    render(WIFI);wifi_join_requested(r.ssid,r.security);
+    render(WIFI);wifi_join_requested(name,security);
 }
 static void keyboard_cb(lv_event_t *e)
 {
@@ -1085,12 +1119,12 @@ static void render_wifi_edit(void)
     }else label(u.screen,u.wifi_ap.ssid,24,112,672,64,&ui_font_28,TEXT);
     u.password=input(u.screen,24,192,520,62,"输入 Wi-Fi 密码",true,64);
     u.show_password=button(u.screen,"显 / 隐",564,192,132,62,BUTTON,password_visible_cb,0);
-    if(u.wifi_ap.security==XT_WIFI_OPEN && !u.manual_ssid){
+    if(u.wifi_ap.security==APP_WIFI_OPEN && !u.manual_ssid){
         lv_textarea_set_placeholder_text(u.password,"开放网络，无需密码");enabled(u.password,false);enabled(u.show_password,false);
     }
     button(u.screen,"连接网络",24,279,672,68,ACCEPT,wifi_connect_cb,0);
     label(u.screen,"密码仅用于连接此网络，不会显示在日志中",24,357,672,36,&ui_font_24,MUTED);
-    if(!u.manual_ssid && u.wifi_ap.security==XT_WIFI_OPEN)return;
+    if(!u.manual_ssid && u.wifi_ap.security==APP_WIFI_OPEN)return;
     u.keyboard=lv_keyboard_create(u.screen);geometry(u.keyboard,8,406,704,292);
     lv_keyboard_set_map(u.keyboard,LV_KEYBOARD_MODE_SPECIAL,wifi_special_keys,wifi_special_control);
     lv_obj_set_style_bg_color(u.keyboard,color(BG),0);
@@ -1114,7 +1148,7 @@ static void bind_decision_cb(lv_event_t *e)
     /* The view refresh interval may exceed one whole tap. A fresh snapshot
      * may invalidate a tap, never retarget it to a new grant. */
     AppUiSnapshot latest;
-    app_ui_snapshot(&latest);
+    xiaotai_ui_companion_read(&(AppUiRead){.state=&latest});
     if(latest.phase!=APP_UI_BINDING || latest.binding_ticket!=u.app.binding_ticket)return;
     bool accept=(uintptr_t)lv_event_get_user_data(e)!=0;
     submit(accept?APP_UI_ACT_BIND_CONFIRM:APP_UI_ACT_BIND_DECLINE,0,0,0,NULL,NULL);
@@ -1145,7 +1179,12 @@ static void decision(lv_event_t *e,AppUiAction action)
     unsigned index=(unsigned)(uintptr_t)lv_event_get_user_data(e);
     if(index>=u.ring_count)return;
     AppUiRequest request={.action=action,.action_scope=u.ring_shown[index]};
-    if(app_ui_submit(&request)<0)notify("设备忙，请稍后重试");
+    /* Only the primary ring is represented by the shared call contract.
+     * Use the ticket captured when the actual buttons were drawn. */
+    int rc=index==0?live_post_action(action==APP_UI_ACT_ACCEPT?XIAOTAI_UI_ANSWER:XIAOTAI_UI_REJECT,
+                                    request.action_scope.ticket_generation,0,0)
+                   :xiaotai_ui_companion_post(&request);
+    if(rc)notify("设备忙，请稍后重试");
 }
 static void accept_cb(lv_event_t *e){decision(e,APP_UI_ACT_ACCEPT);}
 static void reject_cb(lv_event_t *e){decision(e,APP_UI_ACT_REJECT);}
@@ -1583,8 +1622,8 @@ static void wakeword_level_cb(lv_event_t *event)
 {
     if(u.page!=SETTINGS)return;
     int level=(int)(intptr_t)lv_event_get_user_data(event);
-    int rc=app_wakeword_set_sensitivity(level);
-    app_wakeword_snapshot(&u.wakeword);
+    int rc=post_value(APP_UI_ACT_WAKEWORD,level);
+    xiaotai_ui_companion_read(&(AppUiRead){.wake=&u.wakeword});
     if(rc)notify(level?"唤醒设置未保存，请重试":"唤醒已停止，设置未保存，请重试");
     refresh_wakeword();
 }
@@ -1738,7 +1777,7 @@ static void monitor_switch_cb(lv_event_t *event)
     if(u.page!=SOUND_MONITOR)return;
     bool speech=(intptr_t)lv_event_get_user_data(event)!=0;
     lv_obj_t *obj=lv_event_get_target(event);int value=lv_obj_has_state(obj,LV_STATE_CHECKED);
-    int rc=speech?app_recognition_set_speech_enabled(value):app_model_set_monitor_enabled(value);
+    int rc=speech?post_value(APP_UI_ACT_SPEECH,value):post_value(APP_UI_ACT_SOUND,value);
     if(rc<0){
         if(!speech && !value && rc==-EIO)u.recognition.requested_enabled=0;
         notify(speech?"播报设置未保存，请重试":rc==-EIO?
@@ -1773,20 +1812,20 @@ static void monitor_ack_cb(lv_event_t *event)
 {
     (void)event;if(u.page!=SOUND_MONITOR)return;
     u.monitor_ack_hash=u.monitor_result_hash;
-    app_recognition_stop_speech();
+    post_value(APP_UI_ACT_STOP_SPEECH,0);
     refresh_recognition(true);
 }
 static void monitor_replay_cb(lv_event_t *event)
 {
     (void)event;if(u.page!=SOUND_MONITOR)return;
-    if(u.recognition.speech_playing)app_recognition_stop_speech();
-    else if(app_recognition_replay()<0)notify("本次语音暂不可用");
+    if(u.recognition.speech_playing)post_value(APP_UI_ACT_STOP_SPEECH,0);
+    else if(post_value(APP_UI_ACT_REPLAY,1)<0)notify("本次语音暂不可用");
 }
 static void monitor_close_sheet(bool save)
 {
     if(!u.recognition_sheet)return;
     if(save){
-        if(app_recognition_set_cooldown(u.recognition_cooldown_draft)<0){notify("冷却设置未保存，请重试");return;}
+        if(post_value(APP_UI_ACT_COOLDOWN,u.recognition_cooldown_draft)<0){notify("冷却设置未保存，请重试");return;}
         u.recognition.cooldown_seconds=u.recognition_cooldown_draft;
     }
     lv_obj_del(u.recognition_sheet);u.recognition_sheet=NULL;
@@ -1810,7 +1849,7 @@ static void monitor_sheet_cb(lv_event_t *event)
 static void monitor_cooldown_cb(lv_event_t *event)
 {
     (void)event;if(u.page!=SOUND_MONITOR || u.recognition_sheet)return;
-    app_recognition_stop_speech();
+    post_value(APP_UI_ACT_STOP_SPEECH,0);
     u.recognition_cooldown_draft=u.recognition.cooldown_seconds;
     if(u.recognition_cooldown_draft!=30 && u.recognition_cooldown_draft!=120)u.recognition_cooldown_draft=60;
     u.recognition_sheet=panel(u.screen,0,82,PAGE_W,PAGE_H-82,BG);
@@ -2024,7 +2063,7 @@ static void refresh_vision_monitor(void)
 {
     if (u.page != VIDEO_MONITOR || !u.vision_toggle) return;
     VisionMonitorSnapshot snapshot = {0};
-    vision_monitor_snapshot(&snapshot);
+    xiaotai_ui_companion_read(&(AppUiRead){.vision=&snapshot});
     char error_text[100];
     const char *status = "监测已关闭";
 
@@ -2046,7 +2085,7 @@ static void refresh_vision_monitor(void)
     vision_result(u.vision_fall, &snapshot, false);
 
     AppVisionAlarmSnapshot alarm = {0};
-    app_model_vision_alarm_snapshot(&alarm);
+    xiaotai_ui_companion_read(&(AppUiRead){.alarm=&alarm});
     char text[160];
     if (alarm.name[0]) snprintf(text, sizeof(text), "联系人  %s", alarm.name);
     else copy_text(text, sizeof(text), "尚未选择联系人");
@@ -2063,7 +2102,7 @@ static void vision_switch_cb(lv_event_t *event)
 {
     if (u.page != VIDEO_MONITOR) return;
     bool enable = lv_obj_has_state(lv_event_get_target(event), LV_STATE_CHECKED);
-    app_model_vision_enable(enable);
+    post_value(APP_UI_ACT_VISION,enable);
     refresh_vision_monitor();
 }
 
@@ -2071,7 +2110,7 @@ static void vision_alarm_disarm_cb(lv_event_t *event)
 {
     (void)event;
     if (u.page != VIDEO_MONITOR) return;
-    app_model_vision_alarm_disarm();
+    post_value(APP_UI_ACT_ALARM_DISARM,1);
     refresh_vision_monitor();
 }
 
@@ -2138,7 +2177,7 @@ static void vision_alarm_arm_cb(lv_event_t *event)
     (void)event;
     if (u.page != VIDEO_ALARM) return;
     const AppUiContact *contact = vision_alarm_selected_contact();
-    if (!contact || app_model_vision_alarm_arm(contact->id, u.vision_alarm_selection_epoch) < 0) {
+    if (!contact || arm_alarm(contact->id, u.vision_alarm_selection_epoch) < 0) {
         notify("自动呼叫未开启，请刷新联系人后重试");
         return;
     }
@@ -2198,7 +2237,7 @@ static void render(Page page)
     bool overlay=page==CALL && u.app.incoming;
     Page leaving=u.page==CALL?u.return_page:u.page;
     if(!overlay && (leaving==VIDEO_MONITOR || leaving==VIDEO_ALARM) &&
-        page!=VIDEO_MONITOR && page!=VIDEO_ALARM)app_model_vision_leave();
+        page!=VIDEO_MONITOR && page!=VIDEO_ALARM)post_value(APP_UI_ACT_VISION_LEAVE,0);
     if(page!=VIDEO_ALARM || u.page!=VIDEO_ALARM) {
         memset(&u.vision_alarm_selected,0,sizeof(u.vision_alarm_selected));
         u.vision_alarm_selection_epoch=0;
@@ -2215,8 +2254,8 @@ static void render(Page page)
     u.status=u.clock=u.toast=u.body=u.message=u.detail=NULL;
     u.clock_large=u.clock_date=u.header_wifi=u.expression=u.expression_title=u.expression_variant_button=NULL;
     if(!overlay){
-        app_recognition_set_page_visible(page==SOUND_MONITOR);
-        app_model_set_room_page_visible(page==ROOM || page==ROOM_FORM);
+        post_value(APP_UI_ACT_RECOGNITION_PAGE,page==SOUND_MONITOR);
+        post_value(APP_UI_ACT_ROOM_PAGE,page==ROOM || page==ROOM_FORM);
     }
     u.header_ai=u.home_monitor=u.recognition_view=u.recognition_text=NULL;
     u.recognition_toggle=u.recognition_speech=u.recognition_state=u.recognition_tags=NULL;
@@ -2423,13 +2462,13 @@ static void refresh(bool force)
 }
 static void update_snapshot(void)
 {
-    AppUiSnapshot app;XtNetworkSnapshot net;app_ui_snapshot(&app);
+    AppUiSnapshot app;AppNetworkSnapshot net;xiaotai_ui_companion_read(&(AppUiRead){.state=&app});
     int old_recognition_error=u.recognition_error;
-    app_wakeword_snapshot(&u.wakeword);
-    u.recognition_error=app_recognition_snapshot(&u.recognition)<0;
+    u.recognition_error=xiaotai_ui_companion_read(
+        &(AppUiRead){.wake=&u.wakeword,.recognition=&u.recognition})<0;
     if(u.recognition_error)memset(&u.recognition,0,sizeof(u.recognition));
     if(u.recognition_error!=old_recognition_error)u.recognition_shown_revision=UINT64_MAX;
-    if(app_network_snapshot(&net)<0)memset(&net,0,sizeof(net));
+    if(xiaotai_ui_companion_read(&(AppUiRead){.network=&net})<0)memset(&net,0,sizeof(net));
     bool contacts_changed=app.contact_count!=u.app.contact_count || app.contacts_loading!=u.app.contacts_loading ||
         memcmp(app.contacts,u.app.contacts,sizeof(app.contacts));
     bool owner_changed=app.contact_owner_epoch!=u.app.contact_owner_epoch || (u.app.bound&&!app.bound);
@@ -2510,7 +2549,7 @@ static void update_snapshot(void)
             if(bottom>0)lv_obj_scroll_to_y(u.body,y<bottom?y:bottom,LV_ANIM_OFF);
         }
     }else if(((u.page==CONTACTS || u.page==VIDEO_ALARM) && u.contacts_dirty)||(u.page==ROOM && u.room_dirty))render(u.page);
-    if(u.wifi_forget_pending && (net.forget_generation!=u.wifi_forget_generation || net.state==XT_NETWORK_STOPPED)){
+    if(u.wifi_forget_pending && (net.forget_generation!=u.wifi_forget_generation || net.state==APP_NETWORK_STOPPED)){
         u.wifi_forget_pending=false;
         wifi_forget_response(net.forget_generation!=u.wifi_forget_generation?net.forget_result:-ESHUTDOWN);
     }
@@ -2522,7 +2561,12 @@ int app_ui_start(void)
     memset(&u, 0, sizeof(u));
     if(!lv_is_initialized())lv_init();
     int rc=ui_platform_open();
-    if(!rc){app_ui_snapshot(&u.app);app_network_snapshot(&u.net);app_wakeword_snapshot(&u.wakeword);u.recognition_error=app_recognition_snapshot(&u.recognition)<0;render(u.app.phase==APP_UI_BINDING?BIND:HOME);}
+    if(!rc){
+        xiaotai_ui_companion_read(&(AppUiRead){.state=&u.app,.network=&u.net});
+        u.recognition_error=xiaotai_ui_companion_read(
+            &(AppUiRead){.wake=&u.wakeword,.recognition=&u.recognition})<0;
+        render(u.app.phase==APP_UI_BINDING?BIND:HOME);
+    }
 
     if (rc) fprintf(stderr, "UI unavailable: %s\n", ui_platform_error());
     previous = ui_platform_millis();
@@ -2561,9 +2605,9 @@ unsigned app_ui_tick(void)
 
 void app_ui_stop(void)
 {
-    app_recognition_set_page_visible(0);
-    if(u.page==VIDEO_MONITOR || u.page==VIDEO_ALARM)app_model_vision_leave();
-    app_model_set_room_page_visible(0);
+    post_value(APP_UI_ACT_RECOGNITION_PAGE,0);
+    if(u.page==VIDEO_MONITOR || u.page==VIDEO_ALARM)post_value(APP_UI_ACT_VISION_LEAVE,0);
+    post_value(APP_UI_ACT_ROOM_PAGE,0);
     stop_ptt();clear_password();release_call_video();ui_expression_destroy();
     ui_platform_close();u.screen=NULL;
 }

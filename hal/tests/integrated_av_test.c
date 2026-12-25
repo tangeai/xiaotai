@@ -6,7 +6,7 @@
 #include "av_driver.h"
 #include "xiaotai/panel.h"
 #include "panel_driver.h"
-#include "xiaotai/runtime.h"
+#include "xiaotai/companion_assembly.h"
 #include "xiaotai/surface.h"
 #ifdef NDEBUG
 #undef NDEBUG
@@ -21,7 +21,8 @@ static int flushes, volume, frames, inject, video_closed, video_started, power_l
 static int frame_ready, last_sample, gain_seen, delay_seen, write_fail;
 
 static int open_av(void) { ++opens; return opens_failed ? -EBUSY : 0; }
-static int close_av(void) { ++closes; return 0; }
+static int restore_error;
+static int close_av(void) { ++closes; return restore_error; }
 static int level(int v) { volume = v; return 0; }
 static int flush(void) { ++flushes; return 0; }
 static int pcm(int16_t *p, size_t cap, xt_audio_meta_t *info, int detect)
@@ -124,14 +125,12 @@ int main(void)
     assert(!io->close(channel,0));
     opens=closes=read_index=next_pts=0;
     assert(!xiaotai_hal_audio_input(0));
-    extern const xiaotai_entry_module_t xt_hardware_entry;
-    const xiaotai_entry_options_t options = {.probe = true};
-    xiaotai_runtime_t runtime = {.options = &options};
-    assert(!xt_hardware_entry.start(&runtime));
+    uint32_t available = 0;
+    assert(xt_device_prepare(NULL) == 78 && !xt_device_prepare(&available));
     const uint32_t needs = XIAOTAI_NEED_AUDIO_IN | XIAOTAI_NEED_PCM_IN | XIAOTAI_NEED_AUDIO_OUT |
         XIAOTAI_NEED_NETWORK | XIAOTAI_NEED_CAMERA | XIAOTAI_NEED_TOUCH | XIAOTAI_NEED_DISPLAY;
     assert((xiaotai_hal_needs() & needs) == needs);
-    assert((runtime.available_needs & needs) == needs);
+    assert((available & needs) == needs);
     assert(!xiaotai_hal_audio_input(1) && !xiaotai_hal_camera(1) && !xiaotai_hal_display(1));
     const xiaotai_audio_input_t *mic = xiaotai_hal_audio_input(0);
     const xiaotai_audio_output_t *spk = xiaotai_hal_audio_output(0);
@@ -195,6 +194,26 @@ int main(void)
     assert(!cam->borrow(cam->self, &f) && f.size == XT_NV12_BYTES && !f.key);
     assert(!cam->release(cam->self, &f) && !cam->close(cam->self) && video_closed == 2);
     assert(!cam->set_power(cam->self, false));
+    /* A completed close can still report failure to restore the previous
+     * owner. This is distinct from a BUSY close with an outstanding loan. */
+    const int failures[] = {-EAGAIN, -EIO, -EBUSY};
+    for (unsigned i = 0; i < 3; ++i) {
+        assert(!mic->open(mic->self) && !spk->open(spk->self));
+        restore_error = failures[i];
+        if (i % 2) {
+            assert(!mic->close(mic->self));
+            assert(spk->close(spk->self) == XIAOTAI_FAIL);
+        } else {
+            assert(!spk->close(spk->self));
+            assert(mic->close(mic->self) == (i ? XIAOTAI_FAIL : XIAOTAI_ERR_TIMEOUT));
+        }
+        restore_error = 0;
+        int released = closes;
+        assert(!spk->close(spk->self) && !mic->close(mic->self) && closes == released);
+        assert(!spk->open(spk->self) && !mic->open(mic->self));
+        assert(!spk->close(spk->self) && !mic->close(mic->self) && closes == released + 1);
+    }
+    puts("integrated audio: busy loans retained, detached channels reopen after failed OEM restore");
     const xiaotai_display_t *d = xiaotai_hal_display(0);
     xiaotai_touch_point_t pt;
     xiaotai_rect_t area = {.width=1, .height=1};
@@ -214,11 +233,12 @@ int main(void)
     assert(!xt_surface_present(0, 0, 1, 1, p));
     fail_touch = 0;
     assert(!xt_surface_pointer(&px, &py, &down, &more) && down);
-    assert(xt_hardware_entry.poll() == 25 && attempts == 0);
-    runtime.backlight.valid = true;
-    runtime.backlight.percent = 70;
-    assert(xt_hardware_entry.poll() == 25 && attempts == 1 && backlight == 70);
-    assert(xt_hardware_entry.poll() == 25 && attempts == 1);
+    xt_device_brightness(0);
+    assert(!attempts);
+    xt_device_brightness(70);
+    assert(attempts == 1 && backlight == 70);
+    xt_device_brightness(70);
+    assert(attempts == 1);
     reject = 1;
     xt_hal_panel_sync(40, 1000);
     reject = 0;
@@ -227,7 +247,8 @@ int main(void)
     xt_hal_panel_sync(40, 6000);
     assert(attempts == 3 && backlight == 40);
     xt_surface_close();
-    assert(xt_hardware_entry.poll() == 25 && attempts == 3);
+    xt_device_brightness(90);
+    assert(attempts == 3);
     assert(xt_hal_touch(0) && !xt_hal_touch(1));
     assert(xt_hal_surface_open(&(xt_hal_touch_t){0}, &width, &height) < 0);
     fail_touch = 1;
@@ -244,7 +265,6 @@ int main(void)
     xt_surface_close();
     assert(xt_surface_pointer(&px, &py, &down, &more) < 0 && !down && !more && samples == 1);
     puts("integrated HAL: independent touch, read failure, display-only and replacement passed");
-    assert(!xt_hardware_entry.stop());
     puts("integrated HAL: backlight snapshot, retry and display close passed");
     puts("integrated HAL: grouped PCM, discontinuity, AVC/NV12 loans and display passed");
     return 0;

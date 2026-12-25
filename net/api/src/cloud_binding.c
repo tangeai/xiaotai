@@ -38,13 +38,22 @@ struct Binding {
     Attempt *current;
 };
 
+typedef struct {
+    /* Pure-data payload in XIAOTAI_MEM_BULK (no kernel sync primitives). */
+    char cmd[96], ack[96];
+    Event ring[DEPTH];
+    char message[FRAME];
+} AttemptData;
+
 // One context per immutable connection generation. Only the worker touches
 // the client. Only the port owner produces entries, in callback entry order.
+// Control header stays in XIAOTAI_MEM_INTERNAL so kernel sync primitives
+// (worker, lock, changed, work) never reside in PSRAM.
 struct Attempt {
+    AttemptData *data;
     Binding *binding;
     const char *uri;
     uint32_t interval;
-    char cmd[96], ack[96];
     xiaotai_mqtt_t *client;
     xiaotai_task_t worker;
     xiaotai_mutex_t lock;
@@ -54,8 +63,6 @@ struct Attempt {
     atomic_uint ingress, head, tail;
     atomic_int phase;
     atomic_bool lost, discard, finished;
-    Event ring[DEPTH];
-    char message[FRAME];
     size_t used, total;
     int32_t sub_id, pub_id;
     bool started, sub_id_known, ready, received, requested, submitted, accepted, terminal;
@@ -112,7 +119,7 @@ static void owner(void *ctx, const xiaotai_mqtt_event_t *in)
     if (head - atomic_load(&a->tail) >= DEPTH) {
         atomic_store(&a->lost, true);
     } else {
-        Event *e = &a->ring[head % DEPTH];
+        Event *e = &a->data->ring[head % DEPTH];
         e->at = now;
         e->operation = (ticket & 1u) ? SEND : atomic_load(&a->phase);
         e->kind = in->kind;
@@ -122,7 +129,8 @@ static void owner(void *ctx, const xiaotai_mqtt_event_t *in)
         if (in->kind == XIAOTAI_MQTT_ERROR)
             e->invalid = in->error == XIAOTAI_MQTT_ERROR_PROTOCOL;
         if (in->kind == XIAOTAI_MQTT_DATA) {
-            if (!in->topic || in->topic_size != strlen(a->cmd) || memcmp(in->topic, a->cmd, in->topic_size)) {
+            if (!in->topic || in->topic_size != strlen(a->data->cmd) ||
+                memcmp(in->topic, a->data->cmd, in->topic_size)) {
                 // Preserve the reservation even for an unrelated topic.
                 e->kind = XIAOTAI_MQTT_WAKE;
                 goto ready;
@@ -170,8 +178,8 @@ static void grant(Attempt *a)
     xiaotai_json_doc_t doc;
     size_t n;
     Identity id = {0};
-    if (memchr(a->message, 0, a->used) ||
-        xiaotai_json_parse(a->message, a->used, tokens, XIAOTAI_API_REPLY_TOKENS, &n, &doc) ||
+    if (memchr(a->data->message, 0, a->used) ||
+        xiaotai_json_parse(a->data->message, a->used, tokens, XIAOTAI_API_REPLY_TOKENS, &n, &doc) ||
         tokens[0].type != XIAOTAI_JSON_OBJECT || duplicate(&doc, n, 0, "type"))
         goto malformed;
     int type = xiaotai_json_get(&doc, 0, "type");
@@ -182,7 +190,7 @@ static void grant(Attempt *a)
     int payload = xiaotai_json_get(&doc, 0, "payload");
     if (payload < 0 || duplicate(&doc, n, 0, "payload") || duplicate(&doc, n, payload, "device_id") ||
         duplicate(&doc, n, payload, "device_key") ||
-        xiaotai_api_grant_parse("auth_grant", a->message, a->used, id.device_id, sizeof id.device_id,
+        xiaotai_api_grant_parse("auth_grant", a->data->message, a->used, id.device_id, sizeof id.device_id,
                                 id.device_key, sizeof id.device_key) != XIAOTAI_API_GRANT_IDENTITY)
         goto malformed;
     if (b->baseline.device_id[0] && !equal(&b->baseline, &id)) {
@@ -208,11 +216,11 @@ static void fragment(Attempt *a, const Event *e)
         return;
     }
     a->total = e->total;
-    memcpy(a->message + a->used, e->bytes, e->size);
+    memcpy(a->data->message + a->used, e->bytes, e->size);
     a->used += e->size;
     if (a->used == a->total) {
         grant(a);
-        erase(a->message, a->used);
+        erase(a->data->message, a->used);
         a->used = a->total = 0;
     }
 }
@@ -250,7 +258,7 @@ static void subscribe(Attempt *a)
         return;
     }
     atomic_store(&a->phase, SUBSCRIBE);
-    xiaotai_mqtt_topic_t topic = {.topic = a->cmd, .qos = 1};
+    xiaotai_mqtt_topic_t topic = {.topic = a->data->cmd, .qos = 1};
     unlock(a);
     xiaotai_err_t e = xiaotai_mqtt_subscribe(a->client, &topic, 1, &a->sub_id);
     lock(a);
@@ -319,7 +327,7 @@ static void publish(Attempt *a)
     atomic_store(&a->phase, SEND);
     unlock(a);
     xiaotai_err_t e =
-        xiaotai_mqtt_publish(a->client, a->ack, body, sizeof body - 1, 1, XIAOTAI_MQTT_SEND_NOW, &a->pub_id);
+        xiaotai_mqtt_publish(a->client, a->data->ack, body, sizeof body - 1, 1, XIAOTAI_MQTT_SEND_NOW, &a->pub_id);
     lock(a);
     if (a->terminal)
         return;
@@ -367,8 +375,8 @@ static void cleanup(Attempt *a)
     }
     // Successful destruction fences callbacks. No reader borrows a ring
     // entry beyond consume(), even if the logical grant survives for retry.
-    erase(a->ring, sizeof a->ring);
-    erase(a->message, sizeof a->message);
+    erase(a->data->ring, sizeof a->data->ring);
+    erase(a->data->message, sizeof a->data->message);
     atomic_fetch_sub(&occupied, 1);
     atomic_store(&a->finished, true);
     xiaotai_task_exit();
@@ -380,7 +388,7 @@ static void cleanup(Attempt *a)
 // occurs during either transport call or before advancing the ring tail.
 static void consume_next(Attempt *a, unsigned tail)
 {
-    Event *event = &a->ring[tail % DEPTH];
+    Event *event = &a->data->ring[tail % DEPTH];
     consume(a, event);
     erase(event, sizeof *event);
     atomic_store(&a->tail, tail + 1);
@@ -472,6 +480,11 @@ static void worker(void *ctx)
 
 static void dispose(Attempt *a)
 {
+    if (a->data) {
+        erase(a->data, sizeof *a->data);
+        xiaotai_mem_free(a->data);
+        a->data = NULL;
+    }
     xiaotai_signal_deinit(&a->changed);
     xiaotai_signal_deinit(&a->work);
     xiaotai_mutex_deinit(&a->lock);
@@ -503,13 +516,16 @@ static xiaotai_err_t launch(Session *s, int64_t end)
     xiaotai_err_t e = XIAOTAI_ERR_NO_MEM;
     if (!a)
         goto fail;
+    a->data = xiaotai_mem_calloc(XIAOTAI_MEM_BULK, 1, sizeof *a->data);
+    if (!a->data)
+        goto fail;
     a->binding = b;
     a->deadline = end;
     a->uri = service(s, "mqtt");
-    uint64_t interval = (uint64_t)s->opts.bind_budget_ms + s->opts.cleanup_margin_ms;
+    uint64_t interval = (uint64_t)s->data->opts.bind_budget_ms + s->data->opts.cleanup_margin_ms;
     a->interval = interval > INT_MAX ? UINT_MAX : (uint32_t)interval;
-    snprintf(a->cmd, sizeof a->cmd, "device/%s/cmd", b->credentials.temp_client_id);
-    snprintf(a->ack, sizeof a->ack, "device/%s/ack", b->credentials.temp_client_id);
+    snprintf(a->data->cmd, sizeof a->data->cmd, "device/%s/cmd", b->credentials.temp_client_id);
+    snprintf(a->data->ack, sizeof a->data->ack, "device/%s/ack", b->credentials.temp_client_id);
     if ((e = xiaotai_mutex_init(&a->lock)))
         goto fail;
     if ((e = xiaotai_signal_init(&a->work)))
@@ -535,7 +551,14 @@ work:
 mutex:
     xiaotai_mutex_deinit(&a->lock);
 fail:
-    xiaotai_mem_free(a);
+    if (a) {
+        if (a->data) {
+            erase(a->data, sizeof *a->data);
+            xiaotai_mem_free(a->data);
+        }
+        erase(a, sizeof *a);
+        xiaotai_mem_free(a);
+    }
     atomic_fetch_sub(&occupied, 1);
     return e;
 }
@@ -709,7 +732,7 @@ xiaotai_err_t xiaotai_cloud_service_bind_report(Session *s, const xiaotai_cloud_
             old->fault == XIAOTAI_CLOUD_SERVICE_BIND_IDENTITY_MISMATCH || !reap(old))
             return cloud_leave(s, EXCLUSIVE, XIAOTAI_ERR_BUSY);
     }
-    Binding *b = xiaotai_mem_calloc(XIAOTAI_MEM_INTERNAL, 1, sizeof *b);
+    Binding *b = xiaotai_mem_calloc(XIAOTAI_MEM_BULK, 1, sizeof *b);
     if (!b)
         return cloud_leave(s, EXCLUSIVE, XIAOTAI_ERR_NO_MEM);
     e = cloud_auth(s, in->identity, in->fingerprint, ms, &b->credentials);
@@ -723,7 +746,7 @@ xiaotai_err_t xiaotai_cloud_service_bind_report(Session *s, const xiaotai_cloud_
         strcpy(b->fingerprint, in->fingerprint);
         if (in->identity)
             b->baseline = b->supplied = *in->identity;
-        b->expires = after_ms(s->opts.bind_budget_ms);
+        b->expires = after_ms(s->data->opts.bind_budget_ms);
         b->ref = (Grant){{s->serial, ++s->grant_generation}};
         s->binding = b;
     } else {

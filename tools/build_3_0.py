@@ -16,21 +16,63 @@ from firmware import product_build
 
 IDF = gen.ROOT / "firmware/esp-idf"
 # Chip profiles pin IDF dependencies, flash layout, memory and ABI settings.
+# common/chips/<target> is their shared home; the others still borrow a board project.
 PROFILES = {
-    "esp32c3": "xmini-c3-xiaotai",
-    "esp32p4": "waveshare-p4-xiaotai",
-    "esp32s3": "szpi-s3-xiaotai",
-    "esp32s31": "mosaico-s31-xiaotai",
+    "esp32c3": "esp32c3/xmini-c3-xiaotai",
+    "esp32c6": "common/chips/esp32c6",
+    "esp32p4": "esp32p4/waveshare-p4-xiaotai",
+    "esp32s3": "esp32s3/szpi-s3-xiaotai",
+    "esp32s31": "esp32s31/mosaico-s31-xiaotai",
 }
 
 
-def stage(board_path: Path, product: Path, out: Path, sdk: Path | None,
-          factory_updater: Path | None = None):
+def factory_updater_coprocessors(board: dict) -> list[tuple[str, dict]]:
+    """Return sorted (key, entry) pairs for coprocessors provisioned via factory-updater."""
+    coprocessors = board.get("coprocessors")
+    if not isinstance(coprocessors, dict):
+        return []
+    return [
+        (key, entry)
+        for key, entry in sorted(coprocessors.items())
+        if isinstance(entry, dict) and entry.get("firmware", {}).get("provisioning") == "factory-updater"
+    ]
+
+
+def check_factory_updater_policy(board: dict, updater_src: Path | None, *, release: bool) -> None:
+    """Block release builds missing --factory-updater; warn prominently on dev builds."""
+    required = factory_updater_coprocessors(board)
+    if not required or updater_src is not None:
+        return
+    details = ", ".join(
+        f"{key} ({co['target']}, {co['firmware']['stack']} {co['firmware'].get('protocol_version', 'n/a')})"
+        for key, co in required
+    )
+    protos = ", ".join(
+        co["firmware"]["protocol_version"]
+        for _, co in required
+        if "protocol_version" in co.get("firmware", {})
+    ) or "目标协议版本"
+    if release:
+        raise gen.ConfigError(
+            f"发布构建被拦截：板卡 {board['id']} 声明了 provisioning=factory-updater 的协处理器 "
+            f"[{details}]，必须通过 --factory-updater 提供升级器镜像（或在板目录提供 factory/c6-updater.img）"
+        )
+    print(
+        f"WARNING: 板卡 {board['id']} 声明了 provisioning=factory-updater 协处理器 [{details}]，"
+        f"本次开发构建未提供 --factory-updater，已跳过 C6 离线升级器（0xd000 保持指向 ota_0）；"
+        f"仅适用于协处理器已升级至对应协议版本 ({protos}) 的开发板。",
+        file=sys.stderr,
+        flush=True,
+    )
+
+
+def stage(board_path: Path, product: Path, out: Path | None, sdk: Path | None,
+          factory_updater: Path | None = None, *, release: bool = False):
     board, resolved = gen.validate(gen.ROOT, board_path, product)
     target = board["target"]
     if board["platform"] != "esp-idf" or target not in PROFILES:
         raise gen.ConfigError("no IDF profile for this platform/target")
-    profile = IDF / target / PROFILES[target]
+    profile = IDF / PROFILES[target]
     if sdk and (not sdk.is_dir() or not (profile / "sdkconfig.tirtc").is_file()):
         raise gen.ConfigError("missing or unsupported TiRTC package")
     wiring = board.get("wiring")
@@ -45,9 +87,25 @@ def stage(board_path: Path, product: Path, out: Path, sdk: Path | None,
             updater_src = adjacent
     if updater_src is not None and layout != "factory-dual-ota":
         raise gen.ConfigError("--factory-updater requires wiring.p4.partition_layout = factory-dual-ota")
+    check_factory_updater_policy(board, updater_src, release=release)
     isolated = gen.standalone(board, board_path, product, gen.ROOT)
-    if out.exists() and (not out.is_dir() or any(out.iterdir())):
+    if out and out.exists() and (not out.is_dir() or any(out.iterdir())):
         raise gen.ConfigError("--out must be a new or empty directory (avoid stale sdkconfig)")
+    # Every check comes first, so a refusal leaves no directory and no file behind.
+    gen.render(gen.ROOT, board_path, product, tirtc=bool(sdk))
+    if isolated and not product_build.flash_size(board):
+        raise gen.ConfigError("resources.flash_bytes: unsupported flash capacity, expected 4, 8, 16, 32, 64 or 128 MiB")
+    if updater_src is not None:
+        try:
+            product_build.check_factory_updater(board, updater_src)
+        except ValueError as exc:
+            raise gen.ConfigError(str(exc)) from exc
+    drift = gen.main_component_drift(gen.ROOT, board_path)
+    if drift:
+        raise gen.ConfigError("; ".join(drift))
+    if not out:
+        out = Path(tempfile.mkdtemp(prefix="xiaotai-"))
+        print(f"Output: {out}", flush=True)
     project = out / "project"
     generated = project / "generated"
     drift = gen.run(gen.ROOT, board_path, product, generated, False, tirtc=bool(sdk))
@@ -69,10 +127,7 @@ def stage(board_path: Path, product: Path, out: Path, sdk: Path | None,
         else:
             product_build.write_p4_partitions(project, board)
         if updater_src is not None:
-            try:
-                product_build.stage_factory_updater(project, board, updater_src)
-            except ValueError as exc:
-                raise gen.ConfigError(str(exc)) from exc
+            product_build.stage_factory_updater(project, board, updater_src)
         for name in ("CMakeLists.txt", "main.c"):
             shutil.copyfile(template / name, main / name)
         if board["wiring"].get("hooks"):
@@ -92,22 +147,26 @@ def main():
     parser.add_argument("--tirtc-dir", type=Path)
     parser.add_argument("--factory-updater", type=Path,
                         help="optional C6 factory updater image for factory-dual-ota boards")
+    parser.add_argument("--release", action="store_true",
+                        help="release build; require --factory-updater for factory-updater coprocessors")
     parser.add_argument("--generate-only", action="store_true")
     args = parser.parse_args()
     if not args.generate_only:
         idf_script()  # Fail before creating an output directory.
-    out = args.out.resolve() if args.out else Path(tempfile.mkdtemp(prefix="xiaotai-"))
-    print(f"Output: {out}", flush=True)
+    out = args.out.resolve() if args.out else None  # stage() makes the default one after every check.
+    if out:
+        print(f"Output: {out}", flush=True)
     sdk_dir = args.tirtc_dir or os.environ.get("XIAOTAI_TIRTC_DIR")
     sdk = Path(sdk_dir).resolve() if sdk_dir else None
     updater = args.factory_updater.resolve() if args.factory_updater else None
+    release = args.release or os.environ.get("XIAOTAI_BUILD_PROFILE") == "release"
     try:
-        target, project = stage(args.board, args.product, out, sdk, factory_updater=updater)
+        target, project = stage(args.board, args.product, out, sdk, factory_updater=updater, release=release)
     except (gen.ConfigError, OSError) as exc:
         parser.error(str(exc))
     if args.generate_only:
         return 0
-    return compile_project(target, project, out, sdk)
+    return compile_project(target, project, project.parent, sdk)
 
 
 def idf_script() -> Path:

@@ -40,7 +40,7 @@ git clone https://github.com/LuckfoxTECH/luckfox-pico.git "$SDK_ROOT"
 )
 ```
 
-在小钛仓库根目录准备字体生成环境。首次构建会校验[官方字体与许可证](../../app/status_panel/companion/assets/fonts/manifest.json)，已有对应 TTF 可设置 `XIAOTAI_RV1106_FONT`。
+在小钛仓库根目录准备字体生成环境。首次构建会校验[官方字体与许可证](../../app/status_panel/companion/assets/fonts/manifest.json)，已有对应 TTF 可设置 `XIAOTAI_UI_FONT`。
 
 ```bash
 python3 -m venv --system-site-packages build/rv1106-venv
@@ -64,8 +64,8 @@ SDK 路径由 `SDK_ROOT` 和 `TIRTC` 提供。`python3 tools/build.py --board lu
 
 ## 启动与退出
 
-1. `main.c` 仅把硬件、终端和交互三个提供方交给启动接口。`port/linux/rv1106/program.c` 在访问板端状态前处理参数与运行目录锁。只有设备路径才加载外设共享库。
-2. [生命周期管理](../../common/framework/src/runtime.c)按表依次启动。⑤ 使用配置工具生成的板表。② 通过服务和媒体接口接线，③ 在所有者线程仲裁资源。主循环只负责轮询和退出信号。
+1. `main.c` 把应用入口传给进程端口。`port/linux/rv1106/program.c` 在访问板端状态前处理参数与运行目录锁。只有设备路径才加载外设共享库。
+2. [实机装配](../../core/desk/companion/assembly.c)使用 [3.0 应用启动接口](../../common/framework/include/xiaotai/app_start.h)。⑤ 初始化生成的板表，② 通过服务和媒体接口连接真实设备，③ 在所有者线程仲裁资源。主循环向显示服务传递亮度值并处理退出。桌面样例继续使用自己的回环装配。
 3. 可执行文件通过 `tirtcctl` 软链接进入本地控制模式。套接字默认仅允许同一有效用户，应用启动锁拒绝第二个实例。
 4. 停止时先撤销输入源并等媒体、连接和异步写入收尾。若超时，进程退出并由守护程序重试，避免释放仍在使用的缓冲区。
 

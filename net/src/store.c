@@ -9,6 +9,16 @@ typedef struct {
     xiaotai_net_credentials_t credentials;
 } credentials_record_t;
 
+/* The record 2.x keeps since v1.2.0 in "wifi_cfg" instead of the two strings:
+ * uint32 version = 1 (little endian), the same credentials, two bytes of
+ * padding. Only ever imported, never written. */
+typedef struct {
+    uint8_t version[4];
+    xiaotai_net_credentials_t credentials;
+    uint8_t padding[2];
+} credentials_2x_t;
+
+_Static_assert(sizeof(credentials_2x_t) == 104, "2.x credential layout");
 _Static_assert(sizeof(xiaotai_net_credentials_t) == 98, "plain credential layout");
 _Static_assert(sizeof(credentials_record_t) == 99, "versioned credential layout");
 
@@ -52,8 +62,24 @@ static void copy_canonical(xiaotai_net_credentials_t *to, const xiaotai_net_cred
     memcpy(to->password, from->password, strlen(from->password));
 }
 
-/* Reads only: from ns in the plain (raw) or the record layout. */
-static xiaotai_err_t load_from(const char *ns, bool raw, xiaotai_net_credentials_t *credentials)
+static xiaotai_err_t load_2x(const char *ns, xiaotai_net_credentials_t *credentials)
+{
+    static const uint8_t version[4] = {1};
+    credentials_2x_t record = {0};
+    size_t size = sizeof(record);
+    xiaotai_err_t result = xiaotai_kv_get_blob_strict(ns, "credentials_v1", &record, &size, XIAOTAI_KV_WAIT_MAX_MS);
+    if (result == XIAOTAI_OK) {
+        if (size != sizeof(record)) result = XIAOTAI_ERR_INVALID_SIZE;
+        else if (memcmp(record.version, version, sizeof(version))) result = XIAOTAI_FAIL;
+        else *credentials = record.credentials;
+    }
+    net_store_wipe(&record, sizeof(record));
+    return result;
+}
+
+/* Reads only: from ns in the plain (raw) or the record layout; an import also
+ * knows the record of 2.x, which like there wins over the older strings. */
+static xiaotai_err_t load_from(const char *ns, bool raw, bool import, xiaotai_net_credentials_t *credentials)
 {
     if (!credentials) return XIAOTAI_ERR_INVALID_ARG;
     memset(credentials, 0, sizeof(*credentials));
@@ -65,7 +91,10 @@ static xiaotai_err_t load_from(const char *ns, bool raw, xiaotai_net_credentials
     if (result == XIAOTAI_OK) {
         if (size != expected) result = XIAOTAI_ERR_INVALID_SIZE;
         else if (!raw && record.version != 1) result = XIAOTAI_FAIL;
-    } else if (!raw && result == XIAOTAI_ERR_NOT_FOUND) {
+    } else if (!raw && import && result == XIAOTAI_ERR_NOT_FOUND) {
+        result = load_2x(ns, &record.credentials);
+    }
+    if (!raw && result == XIAOTAI_ERR_NOT_FOUND) {
         result = xiaotai_kv_get_str(ns, "ssid", record.credentials.ssid,
                                     sizeof(record.credentials.ssid), XIAOTAI_KV_WAIT_MAX_MS);
         if (result == XIAOTAI_OK) {
@@ -84,7 +113,7 @@ static xiaotai_err_t load_from(const char *ns, bool raw, xiaotai_net_credentials
 
 xiaotai_err_t net_store_load(xiaotai_net_credentials_t *credentials)
 {
-    return load_from(space(), plain(), credentials);
+    return load_from(space(), plain(), false, credentials);
 }
 
 xiaotai_err_t net_store_save(const xiaotai_net_credentials_t *credentials)
@@ -265,7 +294,7 @@ static void launcher_credentials(void)
     const char *source = "the launcher's";
     if (result != XIAOTAI_OK && import) {
         /* load_from validates by the record layout's read rule. */
-        result = load_from(import, false, &credentials);
+        result = load_from(import, false, true, &credentials);
         if (result != XIAOTAI_ERR_NOT_FOUND && result != XIAOTAI_OK) {
             XIAOTAI_LOGW("net", "imported network unusable (error=0x%x)", (unsigned)result);
         }

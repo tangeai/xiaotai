@@ -65,6 +65,7 @@
 #define LIVE_START_CONTACTS_RETRY_BASE_MS 2000U
 #define LIVE_START_CONTACTS_RETRY_MAX_MS 60000U
 #define LIVE_START_WORKER_STACK_BYTES 8192U
+#define LIVE_START_WORKER_STACK_BYTES_EXTERNAL 16384U
 #define LIVE_START_WORKER_PRIORITY 4U
 #define LIVE_START_CONTACTS_CAP 64U
 #define LIVE_START_URL_MAX 256U
@@ -140,6 +141,10 @@ static uint32_t s_factory_reset_timeout_ms;
 static uint32_t s_factory_reset_finish_retries;
 static uint32_t s_factory_reset_stop_retries;
 static xiaotai_err_t s_factory_reset_erase_err;
+static bool s_unbound_erase_pending;
+static bool s_unbound_erase_done;
+static xiaotai_err_t s_unbound_erase_err;
+static uint32_t s_unbound_erase_gen;
 
 static void owner_finish_factory_reset(void *ctx);
 typedef struct {
@@ -504,9 +509,26 @@ static void handle_bound_receipt_busy(void)
     }
 }
 
-static xiaotai_err_t bring_cloud_online(xiaotai_cloud_service_session *session,
-                                        const uint8_t mac[XIAOTAI_IDENTITY_MAC_BYTES], uint32_t net_gen)
+static void on_login_unbound_erased(xiaotai_err_t result, void *ctx)
 {
+    const uint32_t gen = (uint32_t)(uintptr_t)ctx;
+    bool wake = false;
+    coord_lock();
+    if (s_unbound_erase_pending && s_unbound_erase_gen == gen) {
+        s_unbound_erase_done = true;
+        s_unbound_erase_err = result;
+        wake = true;
+    }
+    coord_unlock();
+    if (wake) wake_worker();
+}
+
+static xiaotai_err_t bring_cloud_online(xiaotai_cloud_service_session *session,
+                                        const uint8_t mac[XIAOTAI_IDENTITY_MAC_BYTES], uint32_t net_gen,
+                                        bool *login_unbound, uint32_t *login_id_gen)
+{
+    if (login_unbound) *login_unbound = false;
+    if (login_id_gen) *login_id_gen = 0U;
     (void)xiaotai_live_start_bind_fingerprint(mac);
     if (!ensure_clock_synced()) {
         coord_lock();
@@ -518,13 +540,16 @@ static xiaotai_err_t bring_cloud_online(xiaotai_cloud_service_session *session,
     }
     XIAOTAI_LOGI(TAG, "cloud online stage=clock_sync ok");
 
+    const uint32_t id_gen_before = xiaotai_identity_generation();
     xiaotai_identity_t id = {0};
     xiaotai_err_t err = xiaotai_identity_get(&id);
+    const uint32_t id_gen_after = xiaotai_identity_generation();
     if (err != XIAOTAI_OK) {
         xiaotai_identity_wipe(&id, sizeof(id));
         XIAOTAI_LOGW(TAG, "cloud online stage=identity failed: err=%d", (int)err);
         return err;
     }
+    const uint32_t id_gen = (id_gen_before == id_gen_after) ? id_gen_before : 0U;
     (void)xiaotai_live_set_device_id(id.device_id);
     XIAOTAI_LOGI(TAG, "cloud online stage=identity ok");
 
@@ -539,7 +564,9 @@ static xiaotai_err_t bring_cloud_online(xiaotai_cloud_service_session *session,
     }
     xiaotai_identity_wipe(&id, sizeof(id));
 
+    bool login_called = false;
     if (err == XIAOTAI_OK) {
+        login_called = true;
         err = xiaotai_cloud_service_session_login_with_client_id(
             session, &login, client_id[0] ? client_id : NULL, LIVE_START_HTTP_TIMEOUT_MS);
     }
@@ -549,6 +576,11 @@ static xiaotai_err_t bring_cloud_online(xiaotai_cloud_service_session *session,
     if (err != XIAOTAI_OK) {
         if (err == XIAOTAI_ERR_BUSY) {
             handle_bound_receipt_busy();
+        } else if (login_called && err == XIAOTAI_ERR_NOT_FOUND) {
+            if (login_unbound) *login_unbound = true;
+            if (login_id_gen) *login_id_gen = id_gen;
+            XIAOTAI_LOGW(TAG, "cloud online stage=login unbound (410/6006); scheduling stale credential erase");
+            return err;
         }
         XIAOTAI_LOGW(TAG, "cloud online stage=login failed: err=%d", (int)err);
         return err;
@@ -670,6 +702,9 @@ static void live_online_worker(void *arg)
         const bool factory_reset_pending = s_factory_reset_pending;
         const bool factory_reset_finish_pending = s_factory_reset_finish_pending;
         const uint32_t factory_reset_gen = s_factory_reset_gen;
+        const bool unbound_erase_pending = s_unbound_erase_pending;
+        const bool unbound_erase_done = s_unbound_erase_done;
+        const xiaotai_err_t unbound_erase_err = s_unbound_erase_err;
         coord_unlock();
 
         if (stopping) {
@@ -765,6 +800,52 @@ static void live_online_worker(void *arg)
             continue;
         }
 
+        if (unbound_erase_pending) {
+            if (!unbound_erase_done) {
+                if (online_active || online_stop_pending) {
+                    if (stop_cloud_online_session(session) != XIAOTAI_OK) {
+                        (void)xiaotai_signal_take(&s_worker_sig, LIVE_START_BUSY_RETRY_MS);
+                        continue;
+                    }
+                }
+                (void)xiaotai_signal_take(&s_worker_sig, XIAOTAI_WAIT_FOREVER);
+                continue;
+            }
+            coord_lock();
+            s_unbound_erase_pending = false;
+            s_unbound_erase_done = false;
+            s_unbound_erase_err = XIAOTAI_OK;
+            coord_unlock();
+            if (unbound_erase_err != XIAOTAI_OK) {
+                XIAOTAI_LOGE(TAG, "stale credential erase failed after 410/6006: err=%d; retrying in %lu ms",
+                             (int)unbound_erase_err, (unsigned long)LIVE_START_RETRY_MS);
+                coord_lock();
+                if (!s_worker_stop && s_net_up && s_net_gen == net_gen) {
+                    s_online_next_retry_us = xiaotai_time_us() + (int64_t)LIVE_START_RETRY_MS * 1000LL;
+                    s_online_retry_net_gen = net_gen;
+                }
+                coord_unlock();
+                continue;
+            }
+            XIAOTAI_LOGI(TAG, "stale credentials erased after 410/6006; transitioning to unbound/first_bind");
+            (void)xiaotai_live_set_online(false, 0U);
+            (void)xiaotai_live_set_resident(false);
+            (void)xiaotai_live_set_device_id("");
+            const xiaotai_ui_binding_t unbound = {.state = (uint8_t)XIAOTAI_UI_UNBOUND};
+            (void)xiaotai_live_set_binding(&unbound);
+            if (xiaotai_live_binding_mark_unbound() == XIAOTAI_ERR_BUSY) {
+                (void)xiaotai_live_binding_wait_idle(500U);
+                (void)xiaotai_live_binding_mark_unbound();
+            }
+            coord_lock();
+            s_bind_started = false;
+            s_bind_auto_retried = false;
+            s_online_next_retry_us = 0;
+            s_online_retry_net_gen = 0U;
+            coord_unlock();
+            continue;
+        }
+
         if (online_stop_pending) {
             if (stop_cloud_online_session(session) != XIAOTAI_OK) {
                 (void)xiaotai_signal_take(&s_worker_sig, LIVE_START_BUSY_RETRY_MS);
@@ -807,7 +888,11 @@ static void live_online_worker(void *arg)
             if (!bind_started) {
                 const xiaotai_err_t cfg_err = xiaotai_live_start_bind_fingerprint(mac);
                 if (cfg_err == XIAOTAI_OK) {
+                    xiaotai_ui_binding_t cur_bind = {0};
+                    const uint64_t cur_gen =
+                        (xiaotai_live_binding_state(&cur_bind) == XIAOTAI_OK) ? cur_bind.generation : 0U;
                     coord_lock();
+                    if (cur_gen > s_bind_gen) s_bind_gen = cur_gen;
                     ++s_bind_gen;
                     if (s_bind_gen == 0U) s_bind_gen = 1U;
                     s_bind_started = true;
@@ -850,8 +935,46 @@ static void live_online_worker(void *arg)
             s_online_retry_net_gen = 0U;
             coord_unlock();
 
-            const xiaotai_err_t oerr = bring_cloud_online(session, mac, net_gen);
+            bool login_unbound = false;
+            uint32_t login_id_gen = 0U;
+            const xiaotai_err_t oerr = bring_cloud_online(session, mac, net_gen, &login_unbound, &login_id_gen);
             if (oerr != XIAOTAI_OK) {
+                if (login_unbound) {
+                    const bool same_valid_id = (xiaotai_identity_state() == XIAOTAI_IDENTITY_VALID &&
+                                                xiaotai_identity_generation() == login_id_gen);
+                    bool start_erase = false;
+                    uint32_t erase_gen = 0U;
+                    coord_lock();
+                    if (same_valid_id && !s_worker_stop && !s_factory_reset_pending && !s_unbound_erase_pending) {
+                        ++s_unbound_erase_gen;
+                        if (s_unbound_erase_gen == 0U || s_unbound_erase_gen > 0x7FFFFFFFU) {
+                            s_unbound_erase_gen = 1U;
+                        }
+                        erase_gen = s_unbound_erase_gen;
+                        s_unbound_erase_pending = true;
+                        s_unbound_erase_done = false;
+                        s_unbound_erase_err = XIAOTAI_OK;
+                        start_erase = true;
+                    }
+                    coord_unlock();
+                    if (start_erase) {
+                        const xiaotai_err_t eerr =
+                            xiaotai_identity_erase(on_login_unbound_erased, (void *)(uintptr_t)erase_gen);
+                        if (eerr == XIAOTAI_OK) {
+                            continue;
+                        }
+                        coord_lock();
+                        if (s_unbound_erase_gen == erase_gen) {
+                            s_unbound_erase_pending = false;
+                            s_unbound_erase_done = false;
+                        }
+                        coord_unlock();
+                        XIAOTAI_LOGW(TAG, "stale credential erase enqueue failed: err=%d; retrying in %lu ms",
+                                     (int)eerr, (unsigned long)LIVE_START_RETRY_MS);
+                    } else {
+                        continue;
+                    }
+                }
                 const uint32_t wait_ms = (oerr == XIAOTAI_ERR_BUSY) ? LIVE_START_BUSY_RETRY_MS : LIVE_START_RETRY_MS;
                 XIAOTAI_LOGW(TAG, "cloud online retry scheduled: err=%d retry_ms=%lu", (int)oerr,
                              (unsigned long)wait_ms);
@@ -973,6 +1096,11 @@ static void stop_online_worker(void)
     const bool release_reset_hold = s_factory_reset_hold;
     s_factory_reset_hold = false;
     s_factory_reset_erase_err = XIAOTAI_OK;
+    ++s_unbound_erase_gen;
+    if (s_unbound_erase_gen == 0U || s_unbound_erase_gen > 0x7FFFFFFFU) s_unbound_erase_gen = 1U;
+    s_unbound_erase_pending = false;
+    s_unbound_erase_done = false;
+    s_unbound_erase_err = XIAOTAI_OK;
     coord_unlock();
     if (cancel_tid != 0U && xiaotai_on_owner()) xiaotai_timer_cancel(cancel_tid);
     if (release_reset_hold) xiaotai_restart_release();
@@ -1551,7 +1679,8 @@ static void live_module_start(void)
         .name = "live_online",
         .entry = live_online_worker,
         .arg = s_cloud_session,
-        .stack_bytes = LIVE_START_WORKER_STACK_BYTES,
+        .stack_bytes = xiaotai_mem_has_external() ? LIVE_START_WORKER_STACK_BYTES_EXTERNAL
+                                                  : LIVE_START_WORKER_STACK_BYTES,
         .stack = XIAOTAI_MEM_BULK,
         .priority = LIVE_START_WORKER_PRIORITY,
         .core = XIAOTAI_CORE_ANY,

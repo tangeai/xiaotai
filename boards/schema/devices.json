@@ -22,6 +22,28 @@
     }
   },
   "devices": {
+    "pca9557": {
+      "role": "gpio_expander",
+      "models": ["PCA9557"],
+      "buses": ["i2c"],
+      "required_pins": [],
+      "required_parameters": ["address", "outputs"],
+      "optional_parameters": [],
+      "capabilities": ["virtual_gpio"],
+      "sdk_components": [],
+      "targets": ["esp32s3"]
+    },
+    "inmp441_max98357a": {
+      "role": "audio",
+      "models": ["INMP441", "MAX98357A"],
+      "buses": ["i2s"],
+      "required_pins": [],
+      "required_parameters": ["mic_slot"],
+      "optional_parameters": [],
+      "capabilities": ["audio"],
+      "sdk_components": ["esp_driver_i2s"],
+      "targets": ["esp32s3"]
+    },
     "es8311": {
       "role": "audio",
       "models": ["ES8311"],
@@ -58,6 +80,7 @@
         "mirror_x",
         "mirror_y",
         "backlight_active_low",
+        "backlight_mode",
         "backlight_hz",
         "backlight_timer",
         "backlight_channel",
@@ -85,6 +108,7 @@
         "mirror_x",
         "mirror_y",
         "backlight_active_low",
+        "backlight_mode",
         "backlight_hz",
         "backlight_timer",
         "backlight_channel",
@@ -159,7 +183,7 @@
       "buses": ["i2c"],
       "required_pins": ["xclk_pin", "data_pins", "vsync_pin", "href_pin", "pclk_pin"],
       "required_parameters": ["xclk_hz", "xclk_timer", "xclk_channel"],
-      "optional_parameters": ["sensor_id", "alternate_sensor_id", "rotation", "buffers", "power_settle_ms"],
+      "optional_parameters": ["sensor_id", "alternate_sensor_id", "rotation", "buffers", "power_settle_ms", "power_pin"],
       "capabilities": ["camera-mjpeg"],
       "sdk_components": ["espressif__esp32-camera", "espressif__esp_new_jpeg"],
       "targets": ["esp32s3"]

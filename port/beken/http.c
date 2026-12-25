@@ -16,10 +16,10 @@
 
 #include <ctype.h>
 #include <errno.h>
-#include <fcntl.h>
 #include <limits.h>
 #include <lwip/netdb.h>
 #include <lwip/sockets.h>
+_Static_assert(O_NONBLOCK == 1, "lwIP O_NONBLOCK must be 1; do not include <fcntl.h>");
 #include <mbedtls/ctr_drbg.h>
 #include <mbedtls/entropy.h>
 #include <mbedtls/ssl.h>
@@ -44,11 +44,69 @@ struct xiaotai_http {
     mbedtls_x509_crt cacert;
     mbedtls_ctr_drbg_context drbg;
     mbedtls_entropy_context entropy;
-    atomic_bool busy;
-    atomic_bool cancel;
+    /* Guarded by s_state_guard rather than C11 exclusive atomics so
+     * xiaotai_http_t can safely reside in PSRAM (XIAOTAI_MEM_BULK) on BK7258. */
+    bool busy;
+    bool cancel;
 };
 
+enum {
+    HTTP_GUARD_EMPTY = 0U,
+    HTTP_GUARD_INIT = 1U,
+    HTTP_GUARD_READY = 2U,
+};
+
+static atomic_uint s_state_guard_state XIAOTAI_BK_SPINLOCK_ATTR;
+static xiaotai_critical_t s_state_guard;
 static xiaotai_http_stats_t s_stats;
+
+static bool ensure_state_guard(void)
+{
+    unsigned state = atomic_load_explicit(&s_state_guard_state, memory_order_acquire);
+    if (state == HTTP_GUARD_READY) return true;
+
+    unsigned expected = HTTP_GUARD_EMPTY;
+    if (atomic_compare_exchange_strong_explicit(&s_state_guard_state, &expected, HTTP_GUARD_INIT,
+                                                memory_order_acq_rel, memory_order_acquire)) {
+        xiaotai_critical_init(&s_state_guard);
+        atomic_store_explicit(&s_state_guard_state, HTTP_GUARD_READY, memory_order_release);
+        return true;
+    }
+    for (unsigned spin = 0U; spin < 100U; ++spin) {
+        state = atomic_load_explicit(&s_state_guard_state, memory_order_acquire);
+        if (state == HTTP_GUARD_READY) return true;
+        if (state == HTTP_GUARD_EMPTY) return false;
+        xiaotai_delay_ms(1U);
+    }
+    return false;
+}
+
+static bool http_is_cancelled(const xiaotai_http_t *c)
+{
+    xiaotai_critical_enter(&s_state_guard);
+    const bool cancelled = c->cancel;
+    xiaotai_critical_exit(&s_state_guard);
+    return cancelled;
+}
+
+static bool http_try_acquire(xiaotai_http_t *c)
+{
+    xiaotai_critical_enter(&s_state_guard);
+    const bool was_busy = c->busy;
+    if (!was_busy) {
+        c->busy = true;
+        c->cancel = false;
+    }
+    xiaotai_critical_exit(&s_state_guard);
+    return !was_busy;
+}
+
+static void http_release(xiaotai_http_t *c)
+{
+    xiaotai_critical_enter(&s_state_guard);
+    c->busy = false;
+    xiaotai_critical_exit(&s_state_guard);
+}
 
 static uint32_t elapsed_ms(int64_t start_us)
 {
@@ -147,7 +205,7 @@ static xiaotai_err_t wait_socket_io(xiaotai_http_t *c, bool for_write,
                                     int64_t req_start_us, int64_t op_start_us)
 {
     for (;;) {
-        if (atomic_load_explicit(&c->cancel, memory_order_acquire)) {
+        if (http_is_cancelled(c)) {
             return XIAOTAI_ERR_INVALID_STATE;
         }
         const uint32_t total_left = http_rules_io_budget(request, elapsed_ms(req_start_us));
@@ -181,13 +239,13 @@ static xiaotai_err_t transport_send_all(xiaotai_http_t *c, const uint8_t *data, 
 {
     size_t sent = 0U;
     while (sent < len) {
-        if (atomic_load_explicit(&c->cancel, memory_order_acquire)) return XIAOTAI_ERR_INVALID_STATE;
+        if (http_is_cancelled(c)) return XIAOTAI_ERR_INVALID_STATE;
         if (http_rules_io_budget(request, elapsed_ms(req_start_us)) == 0U) {
             return XIAOTAI_ERR_TIMEOUT;
         }
         const int64_t op_start = xiaotai_time_us();
         for (;;) {
-            if (atomic_load_explicit(&c->cancel, memory_order_acquire)) {
+            if (http_is_cancelled(c)) {
                 return XIAOTAI_ERR_INVALID_STATE;
             }
             int n;
@@ -227,7 +285,7 @@ static xiaotai_err_t transport_recv_some(xiaotai_http_t *c, uint8_t *buf, size_t
     *got = 0U;
     const int64_t op_start = xiaotai_time_us();
     for (;;) {
-        if (atomic_load_explicit(&c->cancel, memory_order_acquire)) {
+        if (http_is_cancelled(c)) {
             return XIAOTAI_ERR_INVALID_STATE;
         }
         /* Enforce total request deadline BEFORE reading, so a continuously
@@ -394,7 +452,8 @@ xiaotai_err_t xiaotai_http_create(const xiaotai_http_options_t *options, xiaotai
 {
     if (!client) return XIAOTAI_ERR_INVALID_ARG;
     *client = NULL;
-    xiaotai_http_t *c = (xiaotai_http_t *)xiaotai_mem_calloc(XIAOTAI_MEM_INTERNAL, 1U, sizeof(*c));
+    if (!ensure_state_guard()) return XIAOTAI_ERR_BUSY;
+    xiaotai_http_t *c = (xiaotai_http_t *)xiaotai_mem_calloc(XIAOTAI_MEM_BULK, 1U, sizeof(*c));
     if (!c) return XIAOTAI_ERR_NO_MEM;
     if (options) {
         c->opts = *options;
@@ -430,7 +489,10 @@ void xiaotai_http_close(xiaotai_http_t *client)
 
 void xiaotai_http_cancel(xiaotai_http_t *client)
 {
-    if (client) atomic_store_explicit(&client->cancel, true, memory_order_release);
+    if (!client) return;
+    xiaotai_critical_enter(&s_state_guard);
+    client->cancel = true;
+    xiaotai_critical_exit(&s_state_guard);
 }
 
 void xiaotai_http_stats(xiaotai_http_stats_t *stats)
@@ -553,7 +615,7 @@ static xiaotai_err_t open_connection(xiaotai_http_t *c, const http_origin_t *ori
             mbedtls_ssl_set_bio(&c->ssl, c, tls_bio_send, tls_bio_recv, NULL);
             const int64_t hs_start = xiaotai_time_us();
             for (;;) {
-                if (atomic_load_explicit(&c->cancel, memory_order_acquire)) {
+                if (http_is_cancelled(c)) {
                     drop_connection(c);
                     return XIAOTAI_ERR_INVALID_STATE;
                 }
@@ -605,14 +667,13 @@ xiaotai_err_t xiaotai_http_perform(xiaotai_http_t *client, const xiaotai_http_re
         return XIAOTAI_ERR_NOT_SUPPORTED;
     }
 
-    if (atomic_exchange_explicit(&client->busy, true, memory_order_acq_rel)) {
+    if (!http_try_acquire(client)) {
         return XIAOTAI_ERR_INVALID_STATE;
     }
-    atomic_store_explicit(&client->cancel, false, memory_order_release);
 
     if (request->cancelled && request->cancelled(request->cancel_ctx)) {
         ++s_stats.cancelled;
-        atomic_store_explicit(&client->busy, false, memory_order_release);
+        http_release(client);
         return XIAOTAI_ERR_INVALID_STATE;
     }
 
@@ -861,6 +922,6 @@ done:
     else if (err == XIAOTAI_ERR_INVALID_STATE) ++s_stats.cancelled;
     else ++s_stats.failed;
 
-    atomic_store_explicit(&client->busy, false, memory_order_release);
+    http_release(client);
     return err;
 }

@@ -41,7 +41,7 @@ include("${CMAKE_CURRENT_LIST_DIR}/../../port/linux/${XIAOTAI_BOARD_TARGET}/targ
 
 file(GLOB_RECURSE lv_src CONFIGURE_DEPENDS "${LVGL}/src/*.c")
 add_library(xt_lvgl STATIC ${lv_src})
-target_include_directories(xt_lvgl PUBLIC "${LVGL}" "${UI}/config")
+target_include_directories(xt_lvgl PUBLIC "${LVGL}" "${UI}/config" "${XT_ROOT}/common/framework/include")
 target_compile_definitions(xt_lvgl PUBLIC LV_CONF_INCLUDE_SIMPLE)
 set(font_dir "${CMAKE_CURRENT_BINARY_DIR}/fonts")
 set(font_sources)
@@ -72,7 +72,7 @@ xt_module(xt_common
     common/at/src/at_reply.c common/at/src/at_stream.c common/at/src/at_text.c common/at/src/at_verbs.c
     common/eventlog/src/engine.c common/eventlog/src/events.c common/eventlog/src/reader.c
     common/eventlog/src/topics.c
-    common/framework/src/surface_buffer.c common/framework/src/runtime.c common/framework/src/framework.c common/framework/src/settings.c common/framework/src/commands.c
+    common/framework/src/surface_buffer.c common/framework/src/framework.c common/framework/src/settings.c common/framework/src/commands.c
     common/json/src/json_parse.c common/json/src/json_query.c common/json/src/json_write.c)
 target_include_directories(xt_common PUBLIC "${XT_ROOT}/common/at/include" "${XT_ROOT}/common/eventlog/include"
     "${XT_ROOT}/common/framework/include" "${XT_ROOT}/common/json/include"
@@ -110,7 +110,7 @@ xt_module(xt_net
     net/src/serial_forget.c net/src/state.c net/src/store.c net/src/trace.c net/src/trace_at.c
     net/src/wifi_policy.c
     net/api/src/api.c net/api/src/api_call.c net/api/src/api_http.c net/discovery/src/discovery.c
-    net/discovery/src/endpoint_url.c net/api/async/runtime.c net/api/async/cloud.c net/api/async/channel.c
+    net/discovery/src/endpoint_url.c net/api/async/runtime.c net/api/async/connectivity.c net/api/async/cloud.c net/api/async/channel.c
     net/api/async/service_actions.c net/api/async/service_profile.c
     net/api/async/access_store.c net/api/async/binding.c net/api/async/service_session.c
     net/api/async/analysis.c net/api/async/analysis_parse.c
@@ -122,7 +122,7 @@ target_include_directories(xt_net PUBLIC "${XT_ROOT}/net/api/include"
     "${XT_ROOT}/net/src" "${XT_ROOT}/net/discovery/include" "${DEPS}/include")
 target_link_libraries(xt_net PRIVATE xt_rtc xt_common xt_hal)
 
-xt_module(xt_core core/desk/companion/entry.c core/identity/src/identity.c core/identity/src/identity_jobs.c
+xt_module(xt_core core/desk/companion/assembly.c core/desk/companion/entry.c core/identity/src/identity.c core/identity/src/identity_jobs.c
     core/identity/src/identity_layout.c core/identity/src/fingerprint.c core/identity/src/preferences.c
     core/identity/src/preferences_record.c core/identity/src/setting_store.c core/desk/companion/model.c
     core/desk/companion/intents.c core/desk/companion/ui_state.c core/desk/companion/ui_contract.c core/desk/companion/provisioning.c
@@ -205,7 +205,8 @@ target_include_directories(xt_test_link PRIVATE "${XT_ROOT}/net/rtc/include")
 xt_arm_test(protocol net/api/tests/async/protocol_test.c)
 xt_arm_test(transport port/linux/tests/transport_test.c)
 xt_arm_test(mqtt_cycles port/linux/tests/mqtt_lifecycle_test.c)
-target_link_options(xt_test_mqtt_cycles PRIVATE -Wl,--wrap=mosquitto_loop_write)
+target_link_options(xt_test_mqtt_cycles PRIVATE -Wl,--wrap=mosquitto_loop_write -Wl,--wrap=mosquitto_connect -Wl,--wrap=mosquitto_subscribe_multiple)
+target_link_options(xt_test_transport PRIVATE -Wl,--wrap=curl_slist_append -Wl,--wrap=curl_slist_free_all -Wl,--wrap=free)
 xt_arm_test(binding net/api/tests/async/binding_test.c)
 xt_arm_test(cloud net/api/tests/async/cloud_test.c)
 xt_arm_test(integrated_av hal/tests/integrated_av_test.c)

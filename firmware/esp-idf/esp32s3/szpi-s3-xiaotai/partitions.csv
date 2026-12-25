@@ -1,7 +1,8 @@
 # Name,     Type, SubType,  Offset,    Size,      Flags
-# The 2.x layout of this board, byte for byte: settings, Wi-Fi and binding live
-# in nvs and stay; the 3.0 basic build replaces only the application in
-# factory (0x10000). Write the app alone (tools/firmware/app_only_flash.py).
+# Single-app layout. Settings, Wi-Fi and binding live in nvs and stay when only
+# the application in factory (0x10000) is replaced. 2.x since 2.0.0 keeps
+# otadata at 0x10000 and ota_0 at 0x20000: never write this app to such a board.
+# tools/firmware/app_only_flash.py --board-partition-table refuses it.
 nvs,        data, nvs,      0x9000,    0x6000,
 phy_init,   data, phy,      0xf000,    0x1000,
 factory,    app,  factory,  0x10000,   0xd00000,

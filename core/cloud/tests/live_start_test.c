@@ -120,6 +120,13 @@ static atomic_bool g_fail_restart_intent;
 static atomic_uint g_fallback_restart_calls;
 static atomic_uint g_live_online_task_creates;
 static atomic_uint g_live_bind_task_creates;
+static atomic_int g_login_http_status_override;
+static atomic_int g_login_http_fail_stage;
+static atomic_int g_login_http_fail_err;
+static atomic_int g_login_http_override_left;
+static atomic_bool g_discovery_missing_device;
+static const char *g_login_http_body_override;
+static atomic_int g_fail_kv_commit_left;
 static xiaotai_signal_t g_owner_pause_entered;
 static xiaotai_signal_t g_owner_pause_release;
 static xiaotai_signal_t g_install_entered;
@@ -132,19 +139,52 @@ static bool g_test_sigs_ready;
 static xiaotai_cloud_service_session *g_last_online_session;
 static _Atomic uint64_t g_last_online_gen;
 static atomic_bool g_send_bind_grant;
+static xiaotai_mqtt_t *g_guest_mqtt;
+static char g_guest_topic[96];
 static const char k_bind_grant[] =
     "{\"type\":\"auth_grant\",\"payload\":{\"device_id\":\"prod-dev-01\",\"device_key\":\"prod-secret-01\"}}";
 
 static void prod_http_responder(void *ctx, const xiaotai_http_host_request_t *q, xiaotai_http_host_reply_t *r)
 {
     (void)ctx;
-    const char *body = "{\"device-srv\":\"http://dev.test\",\"call-srv\":\"http://call.test\","
-                       "\"mqtt-srv\":\"mqtt://broker.test\"}";
+    const char *body = atomic_load(&g_discovery_missing_device)
+                           ? "{\"mqtt-srv\":\"mqtt://broker.test\"}"
+                           : "{\"device-srv\":\"http://dev.test\",\"call-srv\":\"http://call.test\","
+                             "\"mqtt-srv\":\"mqtt://broker.test\"}";
     if (strstr(q->url, "/report")) {
         atomic_fetch_add(&g_http_reports, 1U);
         body = "{\"code\":200,\"data\":{\"code\":\"246810\",\"temp_client_id\":\"guest\",\"temp_token\":\"tok\"}}";
     } else if (strstr(q->url, "/token")) {
         atomic_fetch_add(&g_http_logins, 1U);
+        int left = atomic_load(&g_login_http_override_left);
+        bool apply_override = false;
+        if (left < 0) {
+            apply_override = true;
+        } else {
+            while (left > 0) {
+                if (atomic_compare_exchange_weak(&g_login_http_override_left, &left, left - 1)) {
+                    apply_override = true;
+                    break;
+                }
+            }
+        }
+        if (apply_override) {
+            const int stage = atomic_load(&g_login_http_fail_stage);
+            if (stage != (int)XIAOTAI_HTTP_STAGE_NONE) {
+                r->fail_stage = (xiaotai_http_stage_t)stage;
+                r->error = (xiaotai_err_t)atomic_load(&g_login_http_fail_err);
+                r->body = (const uint8_t *)"";
+                r->body_size = 0U;
+                r->status = 0;
+                return;
+            }
+            const int status = atomic_load(&g_login_http_status_override);
+            const char *ov_body = g_login_http_body_override ? g_login_http_body_override : "";
+            r->body = (const uint8_t *)ov_body;
+            r->body_size = strlen(ov_body);
+            r->status = status ? status : 200;
+            return;
+        }
         body = "{\"code\":200,\"data\":{\"mqtt_token\":\"live-mqtt-token\"}}";
     } else if (strstr(q->url, "/profile")) {
         if (atomic_load(&g_hold_business_profile)) {
@@ -200,19 +240,57 @@ static void prod_http_responder(void *ctx, const xiaotai_http_host_request_t *q,
     r->status = 200;
 }
 
+static atomic_bool g_has_external_ram;
+static atomic_uint g_live_online_ext_creates;
+static atomic_uint g_live_online_noext_creates;
+static atomic_uint g_live_bind_ext_creates;
+static atomic_uint g_live_bind_noext_creates;
+
+bool __real_xiaotai_mem_has_external(void);
+bool __wrap_xiaotai_mem_has_external(void)
+{
+    return atomic_load(&g_has_external_ram);
+}
+
 xiaotai_err_t __real_xiaotai_task_create(const xiaotai_task_config_t *cfg, xiaotai_task_t *task);
 xiaotai_err_t __wrap_xiaotai_task_create(const xiaotai_task_config_t *cfg, xiaotai_task_t *task)
 {
     if (cfg && cfg->name) {
         if (strcmp(cfg->name, "live_online") == 0) {
             assert(cfg->stack == XIAOTAI_MEM_BULK);
+            if (atomic_load(&g_has_external_ram)) {
+                assert(cfg->stack_bytes >= 16384U);
+                atomic_fetch_add(&g_live_online_ext_creates, 1U);
+            } else {
+                assert(cfg->stack_bytes == 8192U);
+                atomic_fetch_add(&g_live_online_noext_creates, 1U);
+            }
             atomic_fetch_add(&g_live_online_task_creates, 1U);
         } else if (strcmp(cfg->name, "live_bind") == 0) {
             assert(cfg->stack == XIAOTAI_MEM_BULK);
+            if (atomic_load(&g_has_external_ram)) {
+                assert(cfg->stack_bytes >= 16384U);
+                atomic_fetch_add(&g_live_bind_ext_creates, 1U);
+            } else {
+                assert(cfg->stack_bytes == 8192U);
+                atomic_fetch_add(&g_live_bind_noext_creates, 1U);
+            }
             atomic_fetch_add(&g_live_bind_task_creates, 1U);
         }
     }
     return __real_xiaotai_task_create(cfg, task);
+}
+
+xiaotai_err_t __real_xiaotai_kv_backend_commit(uint32_t handle);
+xiaotai_err_t __wrap_xiaotai_kv_backend_commit(uint32_t handle)
+{
+    int left = atomic_load(&g_fail_kv_commit_left);
+    while (left > 0) {
+        if (atomic_compare_exchange_weak(&g_fail_kv_commit_left, &left, left - 1)) {
+            return XIAOTAI_FAIL;
+        }
+    }
+    return __real_xiaotai_kv_backend_commit(handle);
 }
 
 xiaotai_err_t __real_xiaotai_mqtt_create(const xiaotai_mqtt_config_t *, xiaotai_mqtt_t **);
@@ -247,10 +325,14 @@ xiaotai_err_t __real_xiaotai_mqtt_subscribe(xiaotai_mqtt_t *, const xiaotai_mqtt
 xiaotai_err_t __wrap_xiaotai_mqtt_subscribe(xiaotai_mqtt_t *c, const xiaotai_mqtt_topic_t *t, size_t n, int32_t *id)
 {
     xiaotai_err_t e = __real_xiaotai_mqtt_subscribe(c, t, n, id);
-    if (e == XIAOTAI_OK && atomic_load(&g_send_bind_grant) && n == 1U && t && strstr(t->topic, "guest")) {
-        size_t len = strlen(k_bind_grant);
-        (void)xiaotai_mqtt_host_message(c, t->topic, k_bind_grant, len, 1, 5, false, false, &len, 1);
-        (void)xiaotai_mqtt_host_flush(c, 500U);
+    if (e == XIAOTAI_OK && n == 1U && t && strstr(t->topic, "guest")) {
+        g_guest_mqtt = c;
+        snprintf(g_guest_topic, sizeof(g_guest_topic), "%s", t->topic);
+        if (atomic_load(&g_send_bind_grant)) {
+            size_t len = strlen(k_bind_grant);
+            (void)xiaotai_mqtt_host_message(c, t->topic, k_bind_grant, len, 1, 5, false, false, &len, 1);
+            (void)xiaotai_mqtt_host_flush(c, 500U);
+        }
     }
     return e;
 }
@@ -590,6 +672,13 @@ static void reset_harness(void)
     atomic_store(&g_fail_guest_publish_err, 0);
     atomic_store(&g_drop_guest_puback, false);
     atomic_store(&g_block_identity_install, false);
+    atomic_store(&g_login_http_status_override, 0);
+    atomic_store(&g_login_http_fail_stage, (int)XIAOTAI_HTTP_STAGE_NONE);
+    atomic_store(&g_login_http_fail_err, (int)XIAOTAI_OK);
+    atomic_store(&g_login_http_override_left, 0);
+    atomic_store(&g_discovery_missing_device, false);
+    g_login_http_body_override = NULL;
+    atomic_store(&g_fail_kv_commit_left, 0);
     if (!g_test_sigs_ready) {
         assert(xiaotai_signal_init(&g_owner_pause_entered) == XIAOTAI_OK);
         assert(xiaotai_signal_init(&g_owner_pause_release) == XIAOTAI_OK);
@@ -612,6 +701,8 @@ static void reset_harness(void)
     g_last_online_session = NULL;
     atomic_store(&g_last_online_gen, 0U);
     atomic_store(&g_send_bind_grant, false);
+    g_guest_mqtt = NULL;
+    memset(g_guest_topic, 0, sizeof(g_guest_topic));
     xiaotai_http_host_set_responder(NULL, NULL, false);
     xiaotai_clock_host_reset();
 }
@@ -2341,6 +2432,212 @@ static void test_b2_2_c2_p1_3_fallback_restart_returns_exits_worker(void)
     printf("  [pass] b2_2_c2_p1_3_fallback_restart_returns_exits_worker\n");
 }
 
+static bool snap_waiting_with_code(const xiaotai_ui_snapshot_t *s)
+{
+    return s->binding.state == XIAOTAI_UI_BIND_WAITING && strcmp(s->binding.code, "246810") == 0;
+}
+
+static void test_issue_160_login_410_unbound_and_non_unbound_faults(void)
+{
+    const uint8_t mac[6] = {0xAAU, 0xBBU, 0xCCU, 0xDDU, 0xEEU, 0xFFU};
+    xiaotai_ui_snapshot_t snap = {.version = XIAOTAI_UI_CONTRACT_VERSION, .size = sizeof snap};
+
+    /* Part A: Non-unbound login faults (HTTP 404, HTTP 404+6006, HTTP 410+410,
+     * HTTP 200+6006, HTTP 500, HTTP 503, network timeout, and discovery missing
+     * "device-srv") MUST NEVER erase stored credentials, MUST keep BOUND state,
+     * and MUST recover online once the server returns 200. */
+    const struct {
+        const char *label;
+        bool missing_device;
+        int status;
+        const char *body;
+        xiaotai_http_stage_t fail_stage;
+        xiaotai_err_t fail_err;
+    } non_unbound_cases[] = {
+        {"http_404_html", false, 404, "<html>404</html>", XIAOTAI_HTTP_STAGE_NONE, XIAOTAI_OK},
+        {"http_404_code_6006", false, 404, "{\"code\":6006,\"msg\":\"route 404\"}", XIAOTAI_HTTP_STAGE_NONE, XIAOTAI_OK},
+        {"http_410_other_code", false, 410, "{\"code\":410,\"msg\":\"gone\"}", XIAOTAI_HTTP_STAGE_NONE, XIAOTAI_OK},
+        {"http_200_code_6006", false, 200, "{\"code\":6006,\"msg\":\"wrong status\"}", XIAOTAI_HTTP_STAGE_NONE, XIAOTAI_OK},
+        {"http_500", false, 500, "{\"code\":500}", XIAOTAI_HTTP_STAGE_NONE, XIAOTAI_OK},
+        {"http_503", false, 503, "{\"code\":503}", XIAOTAI_HTTP_STAGE_NONE, XIAOTAI_OK},
+        {"timeout", false, 0, "", XIAOTAI_HTTP_STAGE_RECEIVE, XIAOTAI_ERR_TIMEOUT},
+        {"discovery_missing_device", true, 0, "", XIAOTAI_HTTP_STAGE_NONE, XIAOTAI_OK},
+    };
+    for (size_t i = 0; i < sizeof non_unbound_cases / sizeof non_unbound_cases[0]; ++i) {
+        reset_harness();
+        xiaotai_kv_host_clear();
+        xiaotai_http_host_set_responder(prod_http_responder, NULL, false);
+        g_delegate_fw_start = true;
+        xiaotai_app_start("http://ep.example.test/services", fake_boot);
+        assert(xiaotai_live_start_last_error() == XIAOTAI_OK);
+        install_bound_identity();
+
+        atomic_store(&g_discovery_missing_device, non_unbound_cases[i].missing_device);
+        atomic_store(&g_login_http_status_override, non_unbound_cases[i].status);
+        g_login_http_body_override = non_unbound_cases[i].body;
+        atomic_store(&g_login_http_fail_stage, (int)non_unbound_cases[i].fail_stage);
+        atomic_store(&g_login_http_fail_err, (int)non_unbound_cases[i].fail_err);
+        atomic_store(&g_login_http_override_left, non_unbound_cases[i].missing_device ? 0 : -1);
+
+        const xiaotai_args_t up1 = {.value = 1};
+        assert(xiaotai_event_emit("net.live.mac", &up1, mac, sizeof mac) == XIAOTAI_OK);
+        assert(xiaotai_event_emit("net.up", &up1, NULL, 0U) == XIAOTAI_OK);
+
+        if (!non_unbound_cases[i].missing_device) {
+            const int64_t dl = xiaotai_time_us() + 2000000LL;
+            while (xiaotai_time_us() < dl && atomic_load(&g_http_logins) == 0U) xiaotai_delay_ms(5U);
+            assert(atomic_load(&g_http_logins) >= 1U);
+        }
+        xiaotai_delay_ms(80U);
+        wait_owner_settled();
+
+        assert(xiaotai_identity_state() == XIAOTAI_IDENTITY_VALID);
+        assert(xiaotai_identity_matches("prod-dev-01", "prod-secret-01"));
+        assert(xiaotai_ui_snapshot(&snap) == XIAOTAI_OK);
+        assert(snap.binding.state == XIAOTAI_UI_BOUND);
+        assert(snap.online == 0U);
+        assert(atomic_load(&g_http_reports) == 0U);
+
+        /* Recover when server becomes healthy again (new net generation clears backoff immediately). */
+        atomic_store(&g_discovery_missing_device, false);
+        atomic_store(&g_login_http_override_left, 0);
+        const xiaotai_args_t up2 = {.value = 2};
+        assert(xiaotai_event_emit("net.up", &up2, NULL, 0U) == XIAOTAI_OK);
+        assert(wait_snap(snap_resident_with_contacts, &snap, 4000U));
+        assert(xiaotai_identity_matches("prod-dev-01", "prod-secret-01"));
+        assert(atomic_load(&g_http_reports) == 0U);
+
+        xiaotai_live_start_reset();
+        reset_harness();
+    }
+
+    /* Part B: Explicit HTTP 410 + code=6006 UNBOUND with pre-existing NVS credentials
+     * MUST erase stale credentials asynchronously (XIAOTAI_MEM_BULK stack safe), stop
+     * the 2s login retry loop, transition binding out of BOUND into BIND_WAITING with
+     * a real bind code, persist erasure in KV, and cleanly complete rebind + online! */
+    reset_harness();
+    xiaotai_kv_host_clear();
+    xiaotai_http_host_set_responder(prod_http_responder, NULL, false);
+    g_delegate_fw_start = true;
+    xiaotai_app_start("http://ep.example.test/services", fake_boot);
+    assert(xiaotai_live_start_last_error() == XIAOTAI_OK);
+    install_bound_identity();
+
+    assert(xiaotai_ui_snapshot(&snap) == XIAOTAI_OK && snap.binding.state == XIAOTAI_UI_BOUND);
+    atomic_store(&g_send_bind_grant, false);
+    atomic_store(&g_login_http_status_override, 410);
+    g_login_http_body_override = "{\"code\":6006,\"msg\":\"unbound\"}";
+    atomic_store(&g_login_http_override_left, 1);
+
+    const xiaotai_args_t up1 = {.value = 1};
+    assert(xiaotai_event_emit("net.live.mac", &up1, mac, sizeof mac) == XIAOTAI_OK);
+    assert(xiaotai_event_emit("net.up", &up1, NULL, 0U) == XIAOTAI_OK);
+
+    assert(wait_snap(snap_waiting_with_code, &snap, 4000U));
+    assert(xiaotai_identity_state() == XIAOTAI_IDENTITY_ABSENT);
+    assert(!xiaotai_identity_matches("prod-dev-01", "prod-secret-01"));
+    assert(atomic_load(&g_http_logins) == 1U);
+    assert(atomic_load(&g_http_reports) >= 1U);
+    assert(read_framework_restart_holds() == 0UL);
+
+    /* Confirm 2s login retry loop is completely stopped while waiting for rebind,
+     * AND stale credentials are durably erased from KV! */
+    xiaotai_delay_ms(120U);
+    assert(atomic_load(&g_http_logins) == 1U);
+    assert(xiaotai_ui_snapshot(&snap) == XIAOTAI_OK && snap.binding.state == XIAOTAI_UI_BIND_WAITING);
+    char kv_buf[128] = {0};
+    assert(xiaotai_kv_get_str("tirtc_cfg", "device_id", kv_buf, sizeof kv_buf, 1000U) == XIAOTAI_ERR_NOT_FOUND);
+    assert(xiaotai_kv_get_str("tirtc_cfg", "secret", kv_buf, sizeof kv_buf, 1000U) == XIAOTAI_ERR_NOT_FOUND);
+
+    /* Deliver auth_grant (user completes rebinding in App) -> saves new credentials,
+     * logs in with HTTP 200, and goes online & resident cleanly! */
+    assert(g_guest_mqtt != NULL && g_guest_topic[0] != '\0');
+    size_t grant_len = strlen(k_bind_grant);
+    assert(xiaotai_mqtt_host_message(g_guest_mqtt, g_guest_topic, k_bind_grant, grant_len, 1, 5, false, false,
+                                     &grant_len, 1) == XIAOTAI_OK);
+    assert(xiaotai_mqtt_host_flush(g_guest_mqtt, 500U) == XIAOTAI_OK);
+    assert(wait_snap(snap_resident_with_contacts_confirmed, &snap, 5000U));
+    assert(xiaotai_live_binding_wait_idle(4000U) == XIAOTAI_OK);
+    assert(atomic_load(&g_http_logins) == 2U);
+    assert(xiaotai_identity_state() == XIAOTAI_IDENTITY_VALID);
+    assert(read_framework_restart_holds() == 0UL);
+
+    xiaotai_live_start_reset();
+    reset_harness();
+
+    /* Part C: Same-boot first_bind -> BOUND -> login returns 410+6006 once ->
+     * clears stale credentials AND transitions live_binding out of BOUND -> enters
+     * fresh first_bind -> rebinds automatically -> logs in and goes online! */
+    xiaotai_kv_host_clear();
+    xiaotai_http_host_set_responder(prod_http_responder, NULL, false);
+    g_delegate_fw_start = true;
+    xiaotai_app_start("http://ep.example.test/services", fake_boot);
+    assert(xiaotai_live_start_last_error() == XIAOTAI_OK);
+    assert(xiaotai_identity_state() == XIAOTAI_IDENTITY_ABSENT);
+
+    atomic_store(&g_send_bind_grant, true);
+    atomic_store(&g_login_http_status_override, 410);
+    g_login_http_body_override = "{\"code\":6006,\"msg\":\"unbound\"}";
+    atomic_store(&g_login_http_override_left, 1);
+
+    assert(xiaotai_event_emit("net.live.mac", &up1, mac, sizeof mac) == XIAOTAI_OK);
+    assert(xiaotai_event_emit("net.up", &up1, NULL, 0U) == XIAOTAI_OK);
+    assert(wait_snap(snap_resident_with_contacts_confirmed, &snap, 6000U));
+    assert(xiaotai_live_binding_wait_idle(4000U) == XIAOTAI_OK);
+    assert(atomic_load(&g_http_logins) == 2U);
+    assert(atomic_load(&g_http_reports) >= 2U);
+    assert(xiaotai_identity_state() == XIAOTAI_IDENTITY_VALID);
+    assert(read_framework_restart_holds() == 0UL);
+
+    xiaotai_live_start_reset();
+    reset_harness();
+
+    /* Part D: Extreme KV I/O failure during 410/6006 erase MUST NOT falsely mark
+     * UNBOUND or deadlock; subsequent retry erases cleanly and enters first_bind. */
+    xiaotai_kv_host_clear();
+    xiaotai_http_host_set_responder(prod_http_responder, NULL, false);
+    g_delegate_fw_start = true;
+    xiaotai_app_start("http://ep.example.test/services", fake_boot);
+    assert(xiaotai_live_start_last_error() == XIAOTAI_OK);
+    install_bound_identity();
+
+    atomic_store(&g_send_bind_grant, false);
+    atomic_store(&g_login_http_status_override, 410);
+    g_login_http_body_override = "{\"code\":6006,\"msg\":\"unbound\"}";
+    atomic_store(&g_login_http_override_left, 2);
+    atomic_store(&g_fail_kv_commit_left, 1);
+
+    assert(xiaotai_event_emit("net.live.mac", &up1, mac, sizeof mac) == XIAOTAI_OK);
+    assert(xiaotai_event_emit("net.up", &up1, NULL, 0U) == XIAOTAI_OK);
+
+    /* Wait until the failed KV commit has been consumed: identity stays VALID, not falsely UNBOUND. */
+    const int64_t kv_dl = xiaotai_time_us() + 2000000LL;
+    while (xiaotai_time_us() < kv_dl && atomic_load(&g_fail_kv_commit_left) > 0) xiaotai_delay_ms(5U);
+    assert(atomic_load(&g_fail_kv_commit_left) == 0);
+    xiaotai_delay_ms(60U);
+    assert(xiaotai_identity_state() == XIAOTAI_IDENTITY_VALID);
+    assert(xiaotai_ui_snapshot(&snap) == XIAOTAI_OK && snap.binding.state == XIAOTAI_UI_BOUND);
+    assert(atomic_load(&g_http_reports) == 0U);
+
+    /* Trigger immediate retry via net generation bump -> second 410/6006 erases cleanly -> BIND_WAITING! */
+    const xiaotai_args_t up2 = {.value = 2};
+    assert(xiaotai_event_emit("net.up", &up2, NULL, 0U) == XIAOTAI_OK);
+    assert(wait_snap(snap_waiting_with_code, &snap, 4000U));
+    assert(xiaotai_identity_state() == XIAOTAI_IDENTITY_ABSENT);
+    assert(atomic_load(&g_http_logins) == 2U);
+    assert(atomic_load(&g_http_reports) >= 1U);
+    assert(read_framework_restart_holds() == 0UL);
+
+    /* Disconnect guest MQTT cleanly so bind_worker exits wait before reset (0 leaks/0 UAF). */
+    assert(g_guest_mqtt != NULL);
+    (void)xiaotai_mqtt_host_disconnect(g_guest_mqtt);
+    assert(xiaotai_live_binding_wait_idle(3000U) == XIAOTAI_OK);
+
+    xiaotai_live_start_reset();
+    reset_harness();
+    printf("  [pass] issue_160_login_410_unbound_and_non_unbound_faults\n");
+}
+
 int main(int argc, char **argv)
 {
     if (argc == 2) {
@@ -2360,6 +2657,7 @@ int main(int argc, char **argv)
         if (strcmp(argv[1], "b2_2_memo4") == 0) { test_b2_2_memo4_rtc_command_wipe(); return 0; }
         if (strcmp(argv[1], "b2_2_memo6") == 0) { test_b2_2_memo6_factory_reset_online_stop_and_queue_exhaust(); return 0; }
         if (strcmp(argv[1], "b2_2_c2_p1_3") == 0) { test_b2_2_c2_p1_3_fallback_restart_returns_exits_worker(); return 0; }
+        if (strcmp(argv[1], "issue_160_410") == 0) { test_issue_160_login_410_unbound_and_non_unbound_faults(); return 0; }
     }
     test_profile_directions();
     test_profile_shutdown();
@@ -2367,8 +2665,11 @@ int main(int argc, char **argv)
     test_exact_order_and_boot_once();
     test_step_failure_aborts_without_advancing();
     test_real_framework_mount_and_cleanup_on_failure();
+    atomic_store(&g_has_external_ram, false);
     test_production_online_binding_and_presence_chain();
+    atomic_store(&g_has_external_ram, true);
     test_production_online_binding_optin_local_confirm();
+    atomic_store(&g_has_external_ram, false);
     test_p0_1_online_window_first_packet_not_dropped();
     test_p0_2_online_stop_busy_retry_and_recovery();
     test_p0_3_not_sent_receipt_unblocks_production_online();
@@ -2384,8 +2685,13 @@ int main(int argc, char **argv)
     test_b2_2_memo4_rtc_command_wipe();
     test_b2_2_memo6_factory_reset_online_stop_and_queue_exhaust();
     test_b2_2_c2_p1_3_fallback_restart_returns_exits_worker();
+    test_issue_160_login_410_unbound_and_non_unbound_faults();
     assert(atomic_load(&g_live_online_task_creates) > 0U);
+    assert(atomic_load(&g_live_online_noext_creates) > 0U);
+    assert(atomic_load(&g_live_online_ext_creates) > 0U);
     assert(atomic_load(&g_live_bind_task_creates) > 0U);
+    assert(atomic_load(&g_live_bind_noext_creates) > 0U);
+    assert(atomic_load(&g_live_bind_ext_creates) > 0U);
     printf("cloud_live_start: PASS\n");
     return 0;
 }

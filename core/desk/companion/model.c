@@ -91,6 +91,7 @@ void model_publish(void)
         COPY(v->status,"正在接听");
     }
     ui_publish(&model.shared);
+    v->call_generation=model.shared.state.call.generation;
     model.wx_loaded=t->auth.loaded[1];
     if (model.quick_owner!=v->contact_owner_epoch) {
         model.quick_owner=v->contact_owner_epoch;
@@ -110,30 +111,36 @@ void model_end_read(void)
 {
     xiaotai_mutex_unlock(&model.lock);
 }
-void app_ui_snapshot(AppUiSnapshot *out)
+int xiaotai_ui_companion_read(const AppUiRead *read)
 {
-    if (!out) return;
-    if (!atomic_load(&model.started) || !xiaotai_mutex_lock(&model.lock,XIAOTAI_WAIT_FOREVER)) {
-        memset(out,0,sizeof(*out));
-        return;
+    if (!read) return -EINVAL;
+    int rc=0;
+    if (read->state || read->alarm) {
+        if (atomic_load(&model.started) && xiaotai_mutex_lock(&model.lock,XIAOTAI_WAIT_FOREVER)) {
+            if (read->state) *read->state=model.published;
+            if (read->alarm) *read->alarm=model.alarm;
+            xiaotai_mutex_unlock(&model.lock);
+        } else {
+            if (read->state) memset(read->state,0,sizeof(*read->state));
+            if (read->alarm) memset(read->alarm,0,sizeof(*read->alarm));
+            rc=-EAGAIN;
+        }
     }
-    *out=model.published;
-    xiaotai_mutex_unlock(&model.lock);
-}
-void app_model_vision_alarm_snapshot(AppVisionAlarmSnapshot *out)
-{
-    if (!out) return;
-    *out=(AppVisionAlarmSnapshot){0};
-    if (atomic_load(&model.started) && xiaotai_mutex_lock(&model.lock,XIAOTAI_WAIT_FOREVER)) {
-        *out=model.alarm;
-        xiaotai_mutex_unlock(&model.lock);
+    if (read->vision || read->wake || read->recognition) {
+        int result=monitor_read(read);
+        if (!rc) rc=result;
     }
+    if (read->network) {
+        int result=provisioning_read(read->network);
+        if (!rc) rc=result;
+    }
+    return rc;
 }
 bool model_accepting(void)
 {
     return atomic_load(&model.started) && !atomic_load(&model.stopping);
 }
-int app_model_quick_wechat(uint64_t owner_epoch)
+int model_quick_wechat(uint64_t owner_epoch)
 {
     if (!model_accepting() || !xiaotai_mutex_lock(&model.lock,0)) return -EAGAIN;
     const AppUiSnapshot *v=&model.published;
@@ -331,7 +338,6 @@ int xt_terminal_prepare(const XtTerminalConfig *config)
     xiaotai_mutex_deinit(&model.lock);
     return rc;
 }
-void app_model_request_exit(void) { xt_terminal_request_stop(); }
 void xt_terminal_request_stop(void) { atomic_store(&model.stopping,true); }
 bool xt_terminal_idle(void) { return atomic_load(&model.idle); }
 void xt_terminal_release(void)

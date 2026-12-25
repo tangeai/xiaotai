@@ -13,10 +13,14 @@ typedef xiaotai_json_writer_t Writer;
 #define NUM(key,n) xiaotai_json_put_int(w,key,(int64_t)(n))
 #define BOOL(key,n) xiaotai_json_put_bool(w,key,!!(n))
 #define STR(key,s) xiaotai_json_put_string(w,key,s)
+static int post_value(AppUiAction action,int value)
+{
+    return xiaotai_ui_companion_post(&(AppUiRequest){.action=action,.value=value});
+}
 static void wake_status(Writer *w)
 {
     AppWakewordSnapshot v;
-    app_wakeword_snapshot(&v);
+    xiaotai_ui_companion_read(&(AppUiRead){.wake=&v});
     xiaotai_json_object_begin(w,"wakeword");
     BOOL("requested",v.requested);
     BOOL("ready",v.ready);
@@ -42,7 +46,7 @@ static void wake_status(Writer *w)
 static void sound_status(Writer *w)
 {
     AppRecognitionSnapshot v;
-    if (app_recognition_snapshot(&v)) return;
+    if (xiaotai_ui_companion_read(&(AppUiRead){.recognition=&v})) return;
     xiaotai_json_object_begin(w,"recognition");
     BOOL("requested_enabled",v.requested_enabled);
     BOOL("enabled",v.enabled);
@@ -151,14 +155,14 @@ static void status(Writer *w,const AppUiSnapshot *s,long pid)
     }
     xiaotai_json_array_end(w);
     xiaotai_json_object_end(w);
-    XtNetworkSnapshot net={0};
-    if (!app_network_snapshot(&net)) {
+    AppNetworkSnapshot net={0};
+    if (!xiaotai_ui_companion_read(&(AppUiRead){.network=&net})) {
         BOOL("network_ready",net.has_ip);
         STR("ipv4",net.ipv4);
         BOOL("connecting",net.connecting);
     }
     VisionMonitorSnapshot eye;
-    vision_monitor_snapshot(&eye);
+    xiaotai_ui_companion_read(&(AppUiRead){.vision=&eye});
     xiaotai_json_object_begin(w,"vision");
     BOOL("enabled",eye.enabled);
     NUM("state",eye.state);
@@ -205,7 +209,7 @@ static int decision(const char *line,const AppUiSnapshot *s,AppUiRequest *q)
     for (unsigned i=0;i<s->incoming_count;++i) if (!ticket || s->ringing[i].scope.ticket_generation==ticket) {
         q->action=accept?APP_UI_ACT_ACCEPT:APP_UI_ACT_REJECT;
         q->action_scope=s->ringing[i].scope;
-        return app_ui_submit(q);
+        return xiaotai_ui_companion_post(q);
     }
     return -ESTALE;
 }
@@ -227,7 +231,7 @@ static int dial(const char *line,const AppUiSnapshot *s,AppUiRequest *q)
         q->video=!strcmp(type,"video");
         q->contact_owner_epoch=s->contact_owner_epoch;
         memcpy(q->text,p->id,sizeof(q->text));
-        return app_ui_submit(q);
+        return xiaotai_ui_companion_post(q);
     }
     return -ENOENT;
 }
@@ -236,7 +240,7 @@ static int perform(const char *line,const AppUiSnapshot *s,Writer *w)
     AppUiRequest q={.action_scope=s->action_scope,.media_generation=s->media_generation,
         .room_generation=s->room.action_generation};
     memcpy(q.expected_room_code,s->room.code,sizeof(q.expected_room_code));
-    if (!strcmp(line,"exit")) { app_model_request_exit(); return 0; }
+    if (!strcmp(line,"exit")) return post_value(APP_UI_ACT_EXIT,0);
     if (!strcmp(line,"wakeword status")) { wake_status(w); return 0; }
     if (!strcmp(line,"recognition status")) { sound_status(w); return 0; }
     if (!strncmp(line,"bind-confirm ",13) || !strncmp(line,"bind-decline ",13)) {
@@ -268,27 +272,27 @@ static int perform(const char *line,const AppUiSnapshot *s,Writer *w)
         }
         xiaotai_json_array_end(w);
         q.action=APP_UI_ACT_CONTACTS_REFRESH;
-        return s->online?app_ui_submit(&q):-ENETDOWN;
+        return s->online?xiaotai_ui_companion_post(&q):-ENETDOWN;
     }
     if (!strncmp(line,"wakeword ",9)) {
         const char *value=line+9;
         int level=!strcmp(value,"off")?0:!strcmp(value,"high")?1:
             (!strcmp(value,"on") || !strcmp(value,"medium"))?2:!strcmp(value,"low")?3:-1;
-        return app_wakeword_set_sensitivity(level);
+        return post_value(APP_UI_ACT_WAKEWORD,level);
     }
     if (!strncmp(line,"recognition ",12)) {
         const char *value=line+12;
-        if (!strcmp(value,"on") || !strcmp(value,"off")) return app_model_set_monitor_enabled(!strcmp(value,"on"));
+        if (!strcmp(value,"on") || !strcmp(value,"off")) return post_value(APP_UI_ACT_SOUND,!strcmp(value,"on"));
         if (!strcmp(value,"speech on") || !strcmp(value,"speech off"))
-            return app_recognition_set_speech_enabled(!strcmp(value,"speech on"));
+            return post_value(APP_UI_ACT_SPEECH,!strcmp(value,"speech on"));
         if (!strcmp(value,"refresh")) q.action=APP_UI_ACT_RECOGNITION_REFRESH;
-        else if (!strcmp(value,"replay")) return app_recognition_replay();
+        else if (!strcmp(value,"replay")) return post_value(APP_UI_ACT_REPLAY,1);
         else if (!strcmp(value,"stop")) q.action=APP_UI_ACT_STOP_SPEECH;
         else if (!strncmp(value,"cooldown ",9)) {
             uint32_t seconds;
-            return decimal(value+9,&seconds)?-EINVAL:app_recognition_set_cooldown(seconds);
+            return decimal(value+9,&seconds)?-EINVAL:post_value(APP_UI_ACT_COOLDOWN,seconds);
         } else return -EINVAL;
-        return app_ui_submit(&q);
+        return xiaotai_ui_companion_post(&q);
     }
     if (!strncmp(line,"volume ",7) || !strncmp(line,"brightness ",11)) {
         uint32_t value;
@@ -297,19 +301,19 @@ static int perform(const char *line,const AppUiSnapshot *s,Writer *w)
         if (!light) return post(XIAOTAI_UI_SET_OUTPUT,0,(uint16_t)value);
         q.action=APP_UI_ACT_BRIGHTNESS;
         q.value=(int)value;
-        return app_ui_submit(&q);
+        return xiaotai_ui_companion_post(&q);
     }
-    if (!strcmp(line,"reconnect")) { q.action=APP_UI_ACT_RECONNECT; return app_ui_submit(&q); }
-    if (!strcmp(line,"room ptt up")) { q.action=APP_UI_ACT_PTT_STOP;return app_ui_submit(&q); }
+    if (!strcmp(line,"reconnect")) { q.action=APP_UI_ACT_RECONNECT; return xiaotai_ui_companion_post(&q); }
+    if (!strcmp(line,"room ptt up")) { q.action=APP_UI_ACT_PTT_STOP;return xiaotai_ui_companion_post(&q); }
     if (!strcmp(line,"room view on") || !strcmp(line,"room view off")) {
-        app_model_set_room_page_visible(!strcmp(line,"room view on"));
+        post_value(APP_UI_ACT_ROOM_PAGE,!strcmp(line,"room view on"));
         return 0;
     }
     if (!strncmp(line,"accept",6) || !strncmp(line,"reject",6)) return decision(line,s,&q);
     if (!strcmp(line,"hangup") || !strcmp(line,"cancel")) {
         if (s->incoming || s->session==APP_UI_IDLE) return -ESTALE;
         q.action=APP_UI_ACT_HANGUP;
-        return app_ui_submit(&q);
+        return xiaotai_ui_companion_post(&q);
     }
     if (!s->online) return -ENETDOWN;
     if (!strncmp(line,"call ",5) || !strncmp(line,"wxcall ",7)) return dial(line,s,&q);
@@ -328,13 +332,13 @@ static int perform(const char *line,const AppUiSnapshot *s,Writer *w)
     else if (!strcmp(line,"room ptt down") && s->room.connected) q.action=APP_UI_ACT_PTT_START;
     else if (!strcmp(line,"room refresh")) q.action=APP_UI_ACT_ROOM_REFRESH;
     else return -EINVAL;
-    return app_ui_submit(&q);
+    return xiaotai_ui_companion_post(&q);
 }
 int xt_console_request(const char *command,long pid,char *reply,size_t size)
 {
     if (!command || !reply || !size) return -EINVAL;
     AppUiSnapshot snapshot;
-    app_ui_snapshot(&snapshot);
+    xiaotai_ui_companion_read(&(AppUiRead){.state=&snapshot});
     Writer writer;
     xiaotai_json_writer_init(&writer,reply,size);
     xiaotai_json_object_begin(&writer,NULL);

@@ -15,24 +15,17 @@ static bool configured, running;
 enum { DOWNLINK_SLOTS=3 };
 static uint8_t pictures[DOWNLINK_SLOTS * XIAOTAI_RTC_TIRTC_VIDEO_FRAME_MAX];
 _Static_assert(DOWNLINK_SLOTS <= XIAOTAI_RTC_TIRTC_VIDEO_SLOTS_MAX,"transport pool is too small");
-static const XtConnectivity wireless={
-    .snapshot=xt_wifi_snapshot,.is_saved=xt_wifi_is_saved,.scan=xt_wifi_request_scan,
-    .connect=xt_wifi_request_connect,.saved=xt_wifi_request_saved,.forget=xt_wifi_request_forget
-};
-
-const XtConnectivity *xt_service_wifi(void) { return &wireless; }
-
 const xiaotai_module_t *xt_service_module(void)
 {
     static const xiaotai_module_t network={.name="net",.needs=XIAOTAI_NEED_NETWORK,
         .init=xiaotai_engine_net_init,.start=xiaotai_engine_net_start};
     return &network;
 }
-int xt_service_start(const xiaotai_entry_options_t *options, size_t max_video_bytes)
+int xt_service_start(const xiaotai_entry_options_t *options, const char *url, size_t max_video_bytes)
 {
     if (max_video_bytes>XIAOTAI_RTC_TIRTC_VIDEO_FRAME_MAX) return XIAOTAI_ERR_INVALID_SIZE;
     const XtCloudConfig cloud={
-        .discovery_url="https://ep-open.tangeopen.com/services",
+        .discovery_url=url && *url ? url : "https://ep-open.tangeopen.com/services",
         .chip=XIAOTAI_BOARD_TARGET,.board=XIAOTAI_BOARD_MODEL,
         .version=XIAOTAI_FIRMWARE_VERSION,
         .camera_rotation=0,.screen_width=320,.screen_height=240

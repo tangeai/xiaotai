@@ -67,6 +67,14 @@ static xiaotai_err_t init(void *ctx)
     };
     err = xiaotai_display_st7796_create(&display, &s_display);
     if (err != XIAOTAI_OK) return err;
+    const xiaotai_display_t *panel = s_display;
+    if (panel) {
+        static xiaotai_display_t view;
+        view = *panel;
+        view.desc.flags &= ~(XIAOTAI_DISPLAY_SCREENS(65536) | XIAOTAI_DISPLAY_FULL_UI_MASK);
+        view.desc.flags |= (XIAOTAI_DISPLAY_SCREENS(1) | XIAOTAI_DISPLAY_FULL_UI_CAPABLE);
+        s_display = &view;
+    }
     const xiaotai_audio_es8311_config_t audio = {
         .amp_enable_ms = 120,
         .amp_pin = 53,
@@ -151,7 +159,7 @@ static const xiaotai_camera_t *get_camera(void *ctx, size_t index)
 static void report(void *ctx, xiaotai_hal_write_fn_t write, void *write_ctx)
 {
     (void)ctx;
-    write(write_ctx, "board waveshare-p4-rev3-v3 (ESP32-P4, T3)");
+    write(write_ctx, "board waveshare-esp32-p4-wifi6-touch-lcd-3-5 (ESP32-P4, T3)");
     char line[160] = "i2c1 (sda 7, scl 8, 400 kHz) answers at:";
     size_t at = 40;
     for (unsigned a = 8; a < 120 && at < sizeof(line) - 6; ++a) {
@@ -167,7 +175,7 @@ static void report(void *ctx, xiaotai_hal_write_fn_t write, void *write_ctx)
 }
 
 static const xiaotai_board_ops_t s_board = {
-    .identity = {.model = "waveshare-p4-rev3-v3", .revision = "rev3",
+    .identity = {.model = "waveshare-esp32-p4-wifi6-touch-lcd-3-5", .revision = "rev3",
                  .profile_model = "ESP32-P4-WIFI6-Touch-LCD-3.5", .profile_chip = "ESP32-P4"},
     .init = init,
     .input = get_input,

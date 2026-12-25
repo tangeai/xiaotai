@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 #include <stdint.h>
-#include "xiaotai/port/wifi_types.h"
+#include "xiaotai/terminal_network.h"
 #include "xiaotai/video_view.h"
 #include "xiaotai/monitor_view.h"
 #include "xiaotai/terminal_actions.h"
@@ -50,6 +50,7 @@ typedef struct {
 } AppRinging;
 typedef struct {
     uint64_t revision;
+    uint64_t call_generation; /* Same ticket as the standard live UI. */
     unsigned incoming_count;
     AppRinging ringing[APP_UI_INCOMING_MAX];
     AppUiPhase phase;
@@ -82,7 +83,9 @@ typedef enum {
 #define XT_ACTION(tag, name, urgent) APP_UI_ACT_##tag,
     XT_FOR_EACH_ACTION(XT_ACTION)
 #undef XT_ACTION
-    APP_UI_ACTION_COUNT
+    APP_UI_ACTION_COUNT,
+    /* Local admission operations. These never name new framework intents. */
+    APP_UI_ACT_QUICK_WECHAT, APP_UI_ACT_EXIT
 } AppUiAction;
 typedef struct {
     AppUiAction action;

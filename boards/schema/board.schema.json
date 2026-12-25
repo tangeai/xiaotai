@@ -25,6 +25,11 @@
     "vendor": {"type": "string", "pattern": "\\S"},
     "model": {"type": "string", "pattern": "\\S"},
     "revision": {"type": ["string", "null"]},
+    "profile_model": {
+      "description": "Hardware model the device profile reports, kept byte for byte once devices report it. Omitted: derived from model and revision.",
+      "type": "string",
+      "pattern": "^[!-~](?:[ -~]*[!-~])?(?![\\s\\S])"
+    },
     "platform": {"enum": ["esp-idf", "beken", "byle", "linux"]},
     "target": {"type": "string", "pattern": "^[a-z0-9][a-z0-9_-]*$"},
     "sdk": {
@@ -107,7 +112,16 @@
         {"contains": {"properties": {"name": {"const": "power"}}}, "minContains": 0, "maxContains": 1}
       ]
     },
-    "wiring": {"$ref": "#/$defs/wiring"},
+    "wiring": {"type": "object"},
+    "coprocessors": {
+      "description": "External wireless or auxiliary coprocessors/modems keyed by logical board name (e.g. c6, lte).",
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": false,
+      "patternProperties": {
+        "^[a-z][a-z0-9_-]*(?![\\s\\S])": {"$ref": "#/$defs/coprocessor"}
+      }
+    },
     "sdk_managed": {"type": "object"},
     "status": {"enum": ["released", "bring-up"]},
     "evidence": {
@@ -146,10 +160,9 @@
       "if": {"properties": {"platform": {"const": "linux"}}},
       "then": {
         "required": ["status"],
-        "not": {"required": ["wiring"]},
         "properties": {
           "schema_version": {"const": 2},
-          "status": {"const": "bring-up"},
+          "wiring": {"$ref": "#/$defs/linuxWiring"},
           "target": {"not": {"enum": ["esp32c3", "esp32c6", "esp32s3", "esp32p4", "esp32s31", "bk7258", "bk7259", "br28"]}},
           "project_dir": {"const": "firmware/linux"},
           "sdk": {"properties": {"version": {"not": {"enum": ["HEAD", "latest", "main", "master"]}}}},
@@ -164,6 +177,7 @@
         "properties": {
           "target": {"enum": ["esp32c3", "esp32c6", "esp32s3", "esp32p4", "esp32s31", "bk7258", "bk7259", "br28"]},
           "project_dir": {"not": {"const": "firmware/linux"}},
+          "wiring": {"$ref": "#/$defs/wiring"},
           "resources": {"not": {"anyOf": [{"required": ["ddr_bytes"]}, {"required": ["emmc_bytes"]}]}}
         }
       }
@@ -171,7 +185,16 @@
     {
       "if": {"properties": {"schema_version": {"const": 1}}},
       "then": {
-        "not": {"anyOf": [{"required": ["tier"]}, {"required": ["peripherals"]}, {"required": ["wiring"]}, {"required": ["keys"]}]},
+        "not": {
+          "anyOf": [
+            {"required": ["tier"]},
+            {"required": ["peripherals"]},
+            {"required": ["wiring"]},
+            {"required": ["keys"]},
+            {"required": ["coprocessors"]},
+            {"required": ["profile_model"]}
+          ]
+        },
         "properties": {
           "variants": {"items": {"required": ["interaction_profile", "layout_profile"]}},
           "resources": {"maxProperties": 2}
@@ -404,7 +427,7 @@
     {
       "if": {
         "required": ["wiring"],
-        "properties": {"wiring": {"properties": {"buses": {"required": ["dsi"]}}}}
+        "properties": {"wiring": {"required": ["buses"], "properties": {"buses": {"required": ["dsi"]}}}}
       },
       "then": {"properties": {"target": {"const": "esp32p4"}}}
     },
@@ -424,9 +447,116 @@
       }
     },
     {
+      "if": {"required": ["coprocessors"]},
+      "then": {
+        "properties": {
+          "wiring": {
+            "properties": {
+              "buses": {
+                "properties": {
+                  "sdio": {"not": {"required": ["slave_version"]}}
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": ["coprocessors", "wiring"],
+        "properties": {
+          "wiring": {"required": ["p4"]},
+          "coprocessors": {
+            "type": "object",
+            "not": {
+              "additionalProperties": {
+                "not": {
+                  "type": "object",
+                  "required": ["firmware"],
+                  "properties": {
+                    "firmware": {
+                      "type": "object",
+                      "required": ["provisioning"],
+                      "properties": {"provisioning": {"const": "factory-updater"}}
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "wiring": {
+            "properties": {
+              "p4": {
+                "required": ["partition_layout"],
+                "properties": {"partition_layout": {"const": "factory-dual-ota"}}
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": ["coprocessors", "wiring"],
+        "properties": {
+          "coprocessors": {
+            "type": "object",
+            "not": {
+              "additionalProperties": {
+                "not": {
+                  "type": "object",
+                  "required": ["transport"],
+                  "properties": {
+                    "transport": {
+                      "type": "object",
+                      "required": ["bus"],
+                      "properties": {"bus": {"const": "sdio"}}
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "wiring": {
+            "properties": {
+              "buses": {"required": ["sdio"]}
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": ["wiring"],
+        "properties": {
+          "wiring": {
+            "required": ["devices"],
+            "properties": {
+              "devices": {
+                "required": ["network"],
+                "properties": {
+                  "network": {"required": ["coprocessor"]}
+                }
+              }
+            }
+          }
+        }
+      },
+      "then": {"required": ["coprocessors"]}
+    },
+    {
       "if": {"required": ["wiring"]},
       "then": {
-        "properties": {"platform": {"const": "esp-idf"}, "variants": {"const": [{"name": "default", "default": true}]}}
+        "properties": {"platform": {"enum": ["esp-idf", "linux"]}, "variants": {"const": [{"name": "default", "default": true}]}}
       }
     },
     {
@@ -438,9 +568,10 @@
             "peripherals": {
               "required": ["display"],
               "properties": {"display": {"properties": {"presence": {"enum": ["optional", "required"]}}}}
-            },
-            "wiring": {"properties": {"devices": {"required": ["display"]}}}
-          }
+            }
+          },
+          "if": {"properties": {"platform": {"const": "esp-idf"}}},
+          "then": {"properties": {"wiring": {"properties": {"devices": {"required": ["display"]}}}}}
         },
         "else": {
           "properties": {
@@ -755,6 +886,30 @@
         }
       ]
     },
+    "linuxWiring": {
+      "description": "Optional logical network route. Linux owns physical pins and buses via device tree.",
+      "type": "object",
+      "required": ["devices"],
+      "additionalProperties": false,
+      "properties": {
+        "devices": {
+          "type": "object",
+          "required": ["network"],
+          "additionalProperties": false,
+          "properties": {
+            "network": {
+              "type": "object",
+              "required": ["driver", "coprocessor"],
+              "additionalProperties": false,
+              "properties": {
+                "driver": {"const": "hosted"},
+                "coprocessor": {"$ref": "#/$defs/coprocessorKey"}
+              }
+            }
+          }
+        }
+      }
+    },
     "wiring": {
       "description": "ESP-IDF wiring. Omit display on headless boards. Pin -1 denotes a disconnected optional output.",
       "type": "object",
@@ -768,7 +923,7 @@
           "required": ["i2c", "i2s"],
           "properties": {
             "i2c": {"$ref": "#/$defs/i2c"},
-            "i2s": {"$ref": "#/$defs/i2s"},
+            "i2s": {"oneOf": [{"$ref": "#/$defs/i2s"}, {"$ref": "#/$defs/split_i2s"}]},
             "spi": {"$ref": "#/$defs/spi"},
             "qspi": {"$ref": "#/$defs/qspi"},
             "sdio": {"$ref": "#/$defs/sdio"},
@@ -779,7 +934,17 @@
           "type": "object",
           "additionalProperties": false,
           "required": ["audio", "network"],
+          "if": {
+            "anyOf": [
+              {"required": ["display"], "properties": {"display": {"required": ["cs_pin"], "properties": {"cs_pin": {"type": "object"}}}}},
+              {"required": ["camera"], "properties": {"camera": {"required": ["power_pin"]}}},
+              {"properties": {"audio": {"required": ["amp_pin"], "properties": {"amp_pin": {"type": "object"}}}}}
+            ]
+          },
+          "then": {"required": ["gpio_expander"]},
+          "else": {"not": {"required": ["gpio_expander"]}},
           "properties": {
+            "gpio_expander": {"$ref": "#/$defs/pca9557"},
             "display": {
               "type": "object",
               "required": ["driver"],
@@ -803,7 +968,10 @@
                 }
               ]
             },
-            "audio": {"$ref": "#/$defs/es8311"},
+            "audio": {"oneOf": [
+              {"$ref": "#/$defs/es8311"},
+              {"$ref": "#/$defs/inmp441_max98357a"}
+            ]},
             "adc": {"$ref": "#/$defs/es7210"},
             "touch": {"$ref": "#/$defs/gt911"},
             "buttons": {
@@ -823,7 +991,13 @@
               "allOf": [
                 {
                   "if": {"required": ["driver"], "properties": {"driver": {"enum": ["hosted"]}}},
-                  "then": {"$ref": "#/$defs/hosted"}
+                  "then": {
+                    "$ref": "#/$defs/hosted",
+                    "properties": {
+                      "coprocessor": {"$ref": "#/$defs/coprocessorKey"}
+                    },
+                    "unevaluatedProperties": false
+                  }
                 },
                 {
                   "if": {"required": ["driver"], "properties": {"driver": {"enum": ["wifi"]}}},
@@ -857,6 +1031,12 @@
       },
       "allOf": [
         {
+          "if": {"properties": {"buses": {"properties": {"i2s": {"required": ["rx"]}}}}},
+          "then": {"properties": {"devices": {"not": {"required": ["adc"]},
+            "properties": {"audio": {"properties": {"driver": {"const": "inmp441_max98357a"}}}}}}},
+          "else": {"properties": {"devices": {"properties": {"audio": {"$ref": "#/$defs/es8311"}}}}}
+        },
+        {
           "if": {"properties": {"devices": {"required": ["adc"]}}},
           "then": {"properties": {"devices": {"properties": {"audio": {"not": {"required": ["adc_address"]}}}}}}
         },
@@ -878,7 +1058,7 @@
         },
         {
           "if": {"required": ["hooks"], "properties": {"hooks": {"contains": {"const": "amp"}}}},
-          "then": {"properties": {"devices": {"properties": {"audio": {"properties": {"amp_pin": {"const": -1}}}}}}}
+          "then": {"properties": {"devices": {"properties": {"audio": {"required": ["amp_pin"], "properties": {"amp_pin": {"const": -1}}}}}}}
         },
         {
           "if": {"required": ["hooks"], "properties": {"hooks": {"contains": {"const": "camera_power"}}}},
@@ -1019,6 +1199,46 @@
         "scl_pin": {"$ref": "#/$defs/pin"},
         "hz": {"$ref": "#/$defs/hz"},
         "pullup": {"type": "boolean"}
+      }
+    },
+    "inmp441_max98357a": {
+      "description": "INMP441 microphone and MAX98357A amplifier on split_i2s. mic_slot is the slot the microphone's L/R strap selects: 0 left, 1 right.",
+      "type": "object", "additionalProperties": false, "required": ["driver", "mic_slot"],
+      "properties": {
+        "driver": {"const": "inmp441_max98357a"},
+        "mic_slot": {"type": "integer", "minimum": 0, "maximum": 1}
+      }
+    },
+    "split_i2s": {
+      "description": "Independent clocks and ports for INMP441 RX and MAX98357A TX. Declaration only; no runtime assembly yet.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["rx", "tx"],
+      "properties": {
+        "rx": {
+          "type": "object", "additionalProperties": false,
+          "required": ["i2s_port", "bclk_pin", "ws_pin", "din_pin"],
+          "properties": {
+            "i2s_port": {"type": "integer", "minimum": 0, "maximum": 1},
+            "bclk_pin": {"$ref": "#/$defs/pin"}, "ws_pin": {"$ref": "#/$defs/pin"},
+            "din_pin": {"$ref": "#/$defs/pin"}
+          }
+        },
+        "tx": {
+          "type": "object", "additionalProperties": false,
+          "required": ["i2s_port", "bclk_pin", "ws_pin", "dout_pin"],
+          "properties": {
+            "i2s_port": {"type": "integer", "minimum": 0, "maximum": 1},
+            "bclk_pin": {"$ref": "#/$defs/pin"}, "ws_pin": {"$ref": "#/$defs/pin"},
+            "dout_pin": {"$ref": "#/$defs/pin"}
+          }
+        }
+      },
+      "not": {
+        "anyOf": [
+          {"properties": {"rx": {"properties": {"i2s_port": {"const": 0}}}, "tx": {"properties": {"i2s_port": {"const": 0}}}}},
+          {"properties": {"rx": {"properties": {"i2s_port": {"const": 1}}}, "tx": {"properties": {"i2s_port": {"const": 1}}}}}
+        ]
       }
     },
     "i2s": {
@@ -1227,13 +1447,42 @@
         "mirror_y": {"type": "boolean"}
       }
     },
+    "pca9557": {
+      "description": "One device on wiring.buses.i2c. Outputs is the mask of all owned lines, not initial levels.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["driver", "address", "outputs"],
+      "properties": {
+        "driver": {"const": "pca9557"},
+        "address": {"type": "integer", "minimum": 24, "maximum": 31},
+        "outputs": {"type": "integer", "minimum": 1, "maximum": 255}
+      }
+    },
+    "expander_output": {
+      "description": "Inactive at power-up. P0 releases high only with a confirmed external pull-up.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["expander", "line", "active_low"],
+      "properties": {
+        "expander": {"const": "pca9557"},
+        "line": {"type": "integer", "minimum": 0, "maximum": 7},
+        "active_low": {"type": "boolean"},
+        "external_pullup": {"const": true}
+      },
+      "if": {"properties": {"line": {"const": 0}}},
+      "then": {"required": ["external_pullup"]},
+      "else": {"not": {"required": ["external_pullup"]}}
+    },
     "lcd": {
       "type": "object",
       "additionalProperties": false,
       "required": ["driver", "cs_pin", "dc_pin", "reset_pin", "backlight_pin", "transfer_pixels"],
       "properties": {
         "driver": {"enum": ["st7789", "st7796"]},
-        "cs_pin": {"$ref": "#/$defs/pin"},
+        "cs_pin": {"oneOf": [
+          {"$ref": "#/$defs/pin"},
+          {"$ref": "#/$defs/expander_output", "properties": {"active_low": {"const": true}}}
+        ]},
         "dc_pin": {"$ref": "#/$defs/pin"},
         "reset_pin": {"$ref": "#/$defs/optionalPin"},
         "backlight_pin": {"$ref": "#/$defs/optionalPin"},
@@ -1245,6 +1494,7 @@
         "mirror_x": {"type": "boolean"},
         "mirror_y": {"type": "boolean"},
         "backlight_active_low": {"type": "boolean"},
+        "backlight_mode": {"const": "gpio", "description": "Digital off/on only. Omit for legacy PWM or absent backlight."},
         "backlight_hz": {"$ref": "#/$defs/hz"},
         "backlight_timer": {"type": "integer", "minimum": 0, "maximum": 3},
         "backlight_channel": {"type": "integer", "minimum": 0, "maximum": 7},
@@ -1254,8 +1504,16 @@
         "touch_mirror_y": {"type": "boolean"},
         "touch_swap_xy": {"type": "boolean"}
       },
-      "if": {"properties": {"backlight_pin": {"minimum": 0}}},
-      "then": {"required": ["backlight_hz"]},
+      "if": {"required": ["backlight_mode"]},
+      "then": {
+        "required": ["backlight_active_low"],
+        "properties": {"backlight_pin": {"minimum": 0}},
+        "not": {"anyOf": [{"required": ["backlight_hz"]}, {"required": ["backlight_timer"]}, {"required": ["backlight_channel"]}]}
+      },
+      "else": {
+        "if": {"properties": {"backlight_pin": {"minimum": 0}}},
+        "then": {"required": ["backlight_hz"]}
+      },
       "dependentRequired": {
         "touch_reset_pin": ["touch_address"],
         "touch_mirror_x": ["touch_address"],
@@ -1269,7 +1527,7 @@
       "required": ["driver", "amp_pin", "mic_gain_db"],
       "properties": {
         "driver": {"enum": ["es8311"]},
-        "amp_pin": {"$ref": "#/$defs/optionalPin"},
+        "amp_pin": {"oneOf": [{"$ref": "#/$defs/optionalPin"}, {"$ref": "#/$defs/expander_output"}]},
         "mic_gain_db": {"type": "integer", "minimum": 0, "maximum": 30},
         "address": {"$ref": "#/$defs/address"},
         "alternate_address": {"$ref": "#/$defs/address"},
@@ -1278,6 +1536,8 @@
         "amp_enable_ms": {"$ref": "#/$defs/uint16"},
         "i2c_hz": {"$ref": "#/$defs/hz"}
       },
+      "if": {"properties": {"amp_pin": {"type": "object"}}},
+      "then": {"not": {"required": ["amp_active_low"]}},
       "dependentRequired": {"alternate_address": ["address"]}
     },
     "button_gpio": {
@@ -1292,9 +1552,100 @@
         "debounce_ms": {"$ref": "#/$defs/uint16"}
       }
     },
-    "hosted": {
+    "coprocessorKey": {
+      "description": "Logical key referencing an entry in top-level coprocessors.",
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_-]*(?![\\s\\S])"
+    },
+    "coprocessor": {
+      "description": "External wireless or auxiliary coprocessor/modem contract.",
       "type": "object",
       "additionalProperties": false,
+      "required": ["target", "roles", "transport", "firmware"],
+      "properties": {
+        "target": {
+          "description": "Normalized lowercase coprocessor or modem chip/family slug (e.g. esp32c6, esp32c3, esp32c5, esp32c61, esp32c2, esp32s3, esp32, wifi190, ec800m). Restricted to official ESP-Hosted targets when firmware.stack is esp-hosted.",
+          "examples": ["esp32c6", "esp32c3", "esp32c5", "esp32c61", "esp32c2", "esp32s3", "esp32", "wifi190", "ec800m"],
+          "type": "string",
+          "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*(?![\\s\\S])"
+        },
+        "module": {
+          "description": "Installed module part number (e.g. ESP32-C6-MINI-1-N4, EC800M-CN).",
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "flash_bytes": {
+          "description": "Installed coprocessor flash in bytes.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "roles": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {"enum": ["wifi", "ble", "thread", "cellular", "gpio"]}
+        },
+        "transport": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["bus"],
+          "properties": {
+            "bus": {"enum": ["sdio", "spi", "spi-hd", "uart", "usb"]},
+            "mode": {"enum": ["streaming", "packet"]},
+            "clock_khz": {"type": "integer", "minimum": 1},
+            "bus_width": {"type": "integer", "enum": [1, 4]}
+          }
+        },
+        "firmware": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["stack", "provisioning"],
+          "properties": {
+            "stack": {"enum": ["esp-hosted", "esp-at", "at-modem", "custom-rpc"]},
+            "protocol_version": {
+              "description": "Coprocessor protocol/firmware version (major.minor.patch). Required when stack is esp-hosted.",
+              "type": "string",
+              "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+(?![\\s\\S])"
+            },
+            "app_project": {
+              "description": "Coprocessor firmware project identifier (e.g. eh_cp_wifi_sta).",
+              "type": "string",
+              "minLength": 1,
+              "pattern": "\\S"
+            },
+            "provisioning": {"enum": ["factory-updater", "partition-ota", "http-ota", "manual"]}
+          },
+          "if": {
+            "required": ["stack"],
+            "properties": {"stack": {"const": "esp-hosted"}}
+          },
+          "then": {"required": ["protocol_version"]}
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "required": ["firmware"],
+            "properties": {
+              "firmware": {
+                "required": ["stack"],
+                "properties": {"stack": {"const": "esp-hosted"}}
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "target": {
+                "enum": ["esp32", "esp32s2", "esp32s3", "esp32c2", "esp32c3", "esp32c5", "esp32c6", "esp32c61"]
+              }
+            }
+          }
+        }
+      ]
+    },
+    "hosted": {
+      "type": "object",
       "required": ["driver"],
       "properties": {
         "driver": {"enum": ["hosted"]},
@@ -1353,7 +1704,11 @@
       ],
       "properties": {
         "driver": {"enum": ["dvp"]},
-        "xclk_pin": {"$ref": "#/$defs/pin"},
+        "power_pin": {"$ref": "#/$defs/expander_output"},
+        "xclk_pin": {
+          "$ref": "#/$defs/optionalPin",
+          "description": "Use -1 for a board-supplied clock and set xclk_hz to its actual frequency."
+        },
         "xclk_hz": {"$ref": "#/$defs/hz"},
         "xclk_timer": {"type": "integer", "minimum": 0, "maximum": 3},
         "xclk_channel": {"type": "integer", "minimum": 0, "maximum": 7},

@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
 include("${CMAKE_CURRENT_LIST_DIR}/../generated/xiaotai_3_0.cmake")
-set(deps xiaotai_esp_app xiaotai_port xiaotai_hal xiaotai_hal_drivers)
+set(deps xiaotai_esp_app xiaotai_port xiaotai_hal xiaotai_hal_drivers app_update esp_partition log)
 set(sources main.c ../generated/xiaotai_board_gen.c)
 if(XIAOTAI_BOARD_HOOKS)
     list(APPEND sources board_hooks.c)

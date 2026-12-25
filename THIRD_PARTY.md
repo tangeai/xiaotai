@@ -53,7 +53,7 @@ Voicute 本地参考源码提交：`61e76c5a12ac33da0def7bceba2e07228ad03e63`。
 
 ## RV1106 用户态应用
 
-来源基线为 [Linux 参考分支的固定快照](https://github.com/tangeai/xiaotai/tree/42a5a17dd530a006abae517dabee5986099d7389/firmware/rk/rv1106/luckfox-pico-ultra-w)。本次将业务、界面、网络、媒体和系统适配按 3.0 分离，保留 [原声明和来源说明](port/linux/rv1106/THIRD_PARTY_NOTICES.md)。下表的 SHA-256 是下载归档或指定文件的摘要，构建时对每个外部输入按相应清单核验。第三方权利仍由各自权利人保留。
+来源基线为 本仓库 Linux 参考实现（提交 `42a5a17dd530a006abae517dabee5986099d7389`）。本次将业务、界面、网络、媒体和系统适配按 3.0 分离，保留 [原声明和来源说明](port/linux/rv1106/THIRD_PARTY_NOTICES.md)。下表的 SHA-256 是下载归档或指定文件的摘要，构建时对每个外部输入按相应清单核验。第三方权利仍由各自权利人保留。
 
 | 输入与版本 | 许可和来源 | SHA-256 或逐项校验表 |
 | --- | --- | --- |

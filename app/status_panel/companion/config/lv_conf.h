@@ -4,10 +4,10 @@
 #define LV_COLOR_DEPTH 32
 #define LV_COLOR_SCREEN_TRANSP 0
 #define LV_MEM_CUSTOM 1
-#define LV_MEM_CUSTOM_INCLUDE <stdlib.h>
-#define LV_MEM_CUSTOM_ALLOC malloc
-#define LV_MEM_CUSTOM_FREE free
-#define LV_MEM_CUSTOM_REALLOC realloc
+#define LV_MEM_CUSTOM_INCLUDE "xiaotai/surface.h"
+#define LV_MEM_CUSTOM_ALLOC xt_ui_alloc
+#define LV_MEM_CUSTOM_FREE xt_ui_free
+#define LV_MEM_CUSTOM_REALLOC xt_ui_resize
 #define LV_DISP_DEF_REFR_PERIOD 33
 #define LV_INDEV_DEF_READ_PERIOD 20
 #define LV_DPI_DEF 160

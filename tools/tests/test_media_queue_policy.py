@@ -98,9 +98,15 @@ class MediaQueuePolicy(unittest.TestCase):
 
  def test_terminal_audio_queue_replay(self):
   from test_s3_product_regressions import run_c
-  run_c('', sources=[ROOT/'core/media/tests/terminal_queue_test.c', ROOT/'port/host/os.c', ROOT/'port/host/mem.c'],
+  # Keep the native host replay and also link without the optional POSIX clock API.
+  import sys
+  variants=[[]]
+  if sys.platform.startswith('linux'):
+   variants.append(['-D__APPLE__','-Dpthread_condattr_setclock=unavailable_on_darwin'])
+  for flags in variants:
+   run_c('', sources=[ROOT/'core/media/tests/terminal_queue_test.c', ROOT/'port/host/os.c', ROOT/'port/host/mem.c'],
         include_dirs=[ROOT/p for p in ('platforms/common/include','port/include','port/host/include','port/common')],
-        libraries=['pthread'], cflags=['-std=gnu11'])
+        libraries=['pthread'], cflags=['-std=gnu11',*flags])
 
  def test_recovery_capability_replays_for_every_audio_board(self):
   from test_s3_product_regressions import run_c

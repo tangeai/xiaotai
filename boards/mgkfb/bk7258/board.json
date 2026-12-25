@@ -10,7 +10,7 @@
   "project_dir": "firmware/beken/app",
   "tier": "T3",
   "capabilities": ["audio", "buttons", "camera-h264", "display", "wifi"],
-  "resources": {"flash_bytes": 8388608, "psram_bytes": null},
+  "resources": {"flash_bytes": 8388608, "psram_bytes": 16777216},
   "evidence": {
     "hardware_ir": "docs/boards/mgkfb-bk7258/hardware-ir.json"
   },

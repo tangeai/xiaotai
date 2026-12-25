@@ -182,7 +182,7 @@ class Bk7258Schema(unittest.TestCase):
             self.assertFalse(self.validator.is_valid(dict(self.mgkfb, keys=keys)))
 
     def test_readable_keys_require_buttons_capability_and_peripheral(self):
-        board = read(ROOT / "boards/xmini/c3-v3-v3/board.json")
+        board = read(ROOT / "boards/xmini/c3-v3/board.json")
         del board["wiring"]["devices"]["buttons"]
         main = {"name": "main", "role": "user", "software_readable": True}
         power = {"name": "power", "role": "system", "software_readable": False}
@@ -354,14 +354,14 @@ class Bk7258Schema(unittest.TestCase):
             [k["name"] for k in mgkfb_live["keys"]],
             ["main", "vol_up", "vol_down", "reset"],
         )
-        self.assertIsNone(mgkfb_live["resources"]["psram_bytes"])
+        self.assertEqual(mgkfb_live["resources"]["psram_bytes"], 16777216)
         self.validator.validate(mgkfb_live)
         bad_mgkfb = copy.deepcopy(mgkfb_live)
         del bad_mgkfb["sdk_managed"]
         self.assertFalse(self.validator.is_valid(bad_mgkfb))
 
         # ESP-IDF rejects sdk_managed; BK7258 v2 rejects ESP wiring.
-        esp = read(ROOT / "boards/xmini/c3-v3-v3/board.json")
+        esp = read(ROOT / "boards/xmini/c3-v3/board.json")
         self.validator.validate(esp)
         esp["sdk_managed"] = self.lckfb["sdk_managed"]
         self.assertFalse(self.validator.is_valid(esp))

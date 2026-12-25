@@ -11,8 +11,8 @@
 
 enum { INPUT = 1, OUTPUT = 2 };
 static struct {
-    unsigned active;
-    bool enabled, muted;
+    atomic_uint active;
+    atomic_bool enabled, muted;
     xiaotai_stream_t *input, *output;
     xiaotai_loan_t *loan;
     const int16_t *pcm;
@@ -60,7 +60,6 @@ static xiaotai_err_t audio_open(void *self)
 {
     unsigned part = (unsigned)(uintptr_t)self;
     if (audio.active & part) return XIAOTAI_ERR_INVALID_STATE;
-    if (!audio.active) memset(&audio, 0, sizeof(audio));
     xiaotai_stream_config_t cfg = {.struct_size = sizeof(cfg), .format = XIAOTAI_FORMAT_S16LE,
         .rate_hz = XT_PCM_RATE, .channels = 1,
         .mode = part == INPUT ? XIAOTAI_PCM_CAPTURE : XIAOTAI_PCM_PLAYBACK};
@@ -68,7 +67,11 @@ static xiaotai_err_t audio_open(void *self)
     xiaotai_err_t rc = xiaotai_port_pcm()->open(&cfg,
         part == INPUT ? &audio.input : &audio.output, &alignment);
     if (rc) return rc == XIAOTAI_ERR_BUSY ? XIAOTAI_ERR_INVALID_STATE : rc;
-    audio.active |= part;
+    if (part == OUTPUT) {
+        audio.enabled = false;
+        audio.muted = false;
+    }
+    atomic_fetch_or(&audio.active, part);
     return XIAOTAI_OK;
 }
 
@@ -96,10 +99,12 @@ static xiaotai_err_t audio_close(void *self)
     }
     xiaotai_stream_t **channel = part == INPUT ? &audio.input : &audio.output;
     xiaotai_err_t rc = xiaotai_port_pcm()->close(*channel, UINT32_MAX);
-    if (rc) return rc;
+    /* Only an outstanding loan/job keeps the port handle live. Preserve
+     * the restore result for the controller after detaching this part. */
+    if (rc == XIAOTAI_ERR_BUSY) return rc;
     *channel = NULL;
-    audio.active &= ~part;
-    return XIAOTAI_OK;
+    atomic_fetch_and(&audio.active, ~part);
+    return rc;
 }
 
 static xiaotai_err_t capture(void *self, void *data, size_t capacity, size_t *size)
@@ -171,16 +176,14 @@ static xiaotai_err_t volume(void *self, uint8_t percent)
 static xiaotai_err_t mute(void *self, bool on)
 {
     (void)self;
-    if (on && !audio.muted) xt_hal_av_flush();
-    audio.muted = on;
+    if (!atomic_exchange(&audio.muted, on) && on) xt_hal_av_flush();
     return XIAOTAI_OK;
 }
 
 static xiaotai_err_t enable(void *self, bool on)
 {
     (void)self;
-    if (!on && audio.enabled) xt_hal_av_flush();
-    audio.enabled = on;
+    if (atomic_exchange(&audio.enabled, on) && !on) xt_hal_av_flush();
     return XIAOTAI_OK;
 }
 

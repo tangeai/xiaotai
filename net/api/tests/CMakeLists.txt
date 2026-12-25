@@ -8,15 +8,16 @@ xiaotai_host_test(cloud_service SOURCES cloud_service_test.c cloud_extension_tes
     ../src/cloud_binding.c ../src/cloud_requests.c ../src/cloud_rtc.c LINK xiaotai_api)
 target_compile_definitions(cloud_service PRIVATE CLOUD_INTERLEAVING_TEST XIAOTAI_CLOUD_TIRTC=1)
 target_link_options(cloud_service PRIVATE
-    -Wl,--wrap=xiaotai_json_parse
-    -Wl,--wrap=xiaotai_delay_ms -Wl,--wrap=xiaotai_time_us
-    -Wl,--wrap=xiaotai_event_emit -Wl,--wrap=xiaotai_presence_stats
-    -Wl,--wrap=xiaotai_presence_stop -Wl,--wrap=xiaotai_presence_destroy
-    -Wl,--wrap=xiaotai_random -Wl,--wrap=xiaotai_clock_synced -Wl,--wrap=xiaotai_clock_unix_ms
-    -Wl,--wrap=xiaotai_mqtt_create_with_options -Wl,--wrap=xiaotai_mqtt_publish
-    -Wl,--wrap=xiaotai_mqtt_subscribe -Wl,--wrap=xiaotai_mqtt_wait_stopped
-    -Wl,--wrap=xiaotai_mqtt_request_stop -Wl,--wrap=xiaotai_mqtt_create
-    -Wl,--wrap=xiaotai_task_create)
+    LINKER:--wrap=xiaotai_json_parse
+    LINKER:--wrap=xiaotai_delay_ms LINKER:--wrap=xiaotai_time_us
+    LINKER:--wrap=xiaotai_event_emit LINKER:--wrap=xiaotai_presence_stats
+    LINKER:--wrap=xiaotai_presence_stop LINKER:--wrap=xiaotai_presence_destroy
+    LINKER:--wrap=xiaotai_random LINKER:--wrap=xiaotai_clock_synced LINKER:--wrap=xiaotai_clock_unix_ms
+    LINKER:--wrap=xiaotai_mqtt_create_with_options LINKER:--wrap=xiaotai_mqtt_publish
+    LINKER:--wrap=xiaotai_mqtt_subscribe LINKER:--wrap=xiaotai_mqtt_wait_stopped
+    LINKER:--wrap=xiaotai_mqtt_request_stop LINKER:--wrap=xiaotai_mqtt_create
+    LINKER:--wrap=xiaotai_task_create
+    LINKER:--wrap=xiaotai_mem_calloc LINKER:--wrap=xiaotai_mem_alloc)
 target_include_directories(cloud_service PRIVATE ../../rtc/include ../../rtc/tirtc/include)
 
 set_source_files_properties(live_pump_test.c ../src/live_pump.c PROPERTIES
@@ -25,8 +26,8 @@ xiaotai_host_test(net_live_pump SOURCES live_pump_test.c
     ../src/cloud_rtc.c ../src/live_pump.c LINK xiaotai_api INCLUDE_ONLY xiaotai_hal)
 target_compile_definitions(net_live_pump PRIVATE LIVE_PUMP_INTERLEAVING_TEST XIAOTAI_CLOUD_TIRTC=1)
 target_link_options(net_live_pump PRIVATE
-    -Wl,--wrap=xiaotai_media_take -Wl,--wrap=xiaotai_media_submit
-    -Wl,--wrap=xiaotai_task_create
-    -Wl,--wrap=xiaotai_clock_synced -Wl,--wrap=xiaotai_clock_unix_ms
-    -Wl,--wrap=xiaotai_random)
+    LINKER:--wrap=xiaotai_media_take LINKER:--wrap=xiaotai_media_submit
+    LINKER:--wrap=xiaotai_task_create
+    LINKER:--wrap=xiaotai_clock_synced LINKER:--wrap=xiaotai_clock_unix_ms
+    LINKER:--wrap=xiaotai_random)
 target_include_directories(net_live_pump PRIVATE ../src ../../rtc/include ../../rtc/tirtc/include)

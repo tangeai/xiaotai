@@ -8,7 +8,7 @@
     "board_model": "Luckfox Pico Ultra W",
     "pcb_revision": null,
     "board_evidence": "User identified the Ultra W. Exact PCB revision is not exposed by the kernel and cannot be read reliably in the reference photograph.",
-    "photo": "https://github.com/tangeai/xiaotai/blob/42a5a17dd530a006abae517dabee5986099d7389/firmware/rk/rv1106/luckfox-pico-ultra-w/docs/assets/luckfox-pico-ultra-w.png",
+    "photo": "docs/images/boards/luckfox-pico-ultra-w.webp",
     "kernel": "5.10.160 armv7l",
     "device_tree": {
       "model": "Luckfox Pico Ultra",

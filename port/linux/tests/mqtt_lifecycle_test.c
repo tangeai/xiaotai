@@ -24,6 +24,28 @@ int __wrap_mosquitto_loop_write(struct mosquitto *m, int n)
     return MOSQ_ERR_ERRNO;
 }
 
+/* Hold the native dial across a stop, without relying on a public server
+ * or on the DNS and TCP timeouts of this machine. */
+static atomic_int stall_dial, dialing, released, refused_batch, grants, protocol_errors;
+int __real_mosquitto_connect(struct mosquitto *, const char *, int, int);
+int __wrap_mosquitto_connect(struct mosquitto *m, const char *host, int port, int keep)
+{
+    if (!stall_dial) return __real_mosquitto_connect(m, host, port, keep);
+    dialing = 1;
+    for (int i = 0; i < 2400 && stall_dial; ++i) xiaotai_delay_ms(1);
+    released = 1;
+    return MOSQ_ERR_CONN_LOST;
+}
+
+int __real_mosquitto_subscribe_multiple(struct mosquitto *, int *, int, char *const *const,
+                                        int, int, const mosquitto_property *);
+int __wrap_mosquitto_subscribe_multiple(struct mosquitto *m, int *mid, int n, char *const *const sub,
+                                        int qos, int options, const mosquitto_property *props)
+{
+    if (refused_batch && qos == 1) return MOSQ_ERR_NOMEM;
+    return __real_mosquitto_subscribe_multiple(m, mid, n, sub, qos, options, props);
+}
+
 static xiaotai_mqtt_t *client;
 static atomic_int connected, disconnected, wakes, entered, hold;
 static void on_event(void *ctx, const xiaotai_mqtt_event_t *event)
@@ -36,6 +58,11 @@ static void on_event(void *ctx, const xiaotai_mqtt_event_t *event)
         assert(xiaotai_mqtt_request_stop(client, &ticket) == XIAOTAI_ERR_INVALID_STATE && !ticket);
         assert(xiaotai_mqtt_destroy(client) == XIAOTAI_ERR_INVALID_STATE);
         ++connected;
+    } else if (event->kind == XIAOTAI_MQTT_SUBSCRIBED) {
+        assert(event->granted_count == 1 && event->granted[0] == 1);
+        ++grants;
+    } else if (event->kind == XIAOTAI_MQTT_ERROR && event->error == XIAOTAI_MQTT_ERROR_PROTOCOL) {
+        ++protocol_errors;
     } else if (event->kind == XIAOTAI_MQTT_DISCONNECTED) {
         ++disconnected;
     } else if (event->kind == XIAOTAI_MQTT_WAKE) {
@@ -71,6 +98,33 @@ static int accept_client(int server)
     assert(write(peer, "\x20\x02\x00\x00", 4) == 4);
     return peer;
 }
+static int suback(int peer, unsigned qos)
+{
+    unsigned char data[96];
+    assert(pending(peer, 1500));
+    assert(recv(peer, data, 2, MSG_WAITALL) == 2 && data[0] == 0x82);
+    unsigned n = data[1];
+    assert(n >= 6 && n < sizeof(data));
+    assert(recv(peer, data, n, MSG_WAITALL) == (int)n && data[n-1] == qos);
+    unsigned char reply[] = {0x90, 3, data[0], data[1], (unsigned char)qos};
+    assert(write(peer, reply, sizeof(reply)) == (ssize_t)sizeof(reply));
+    return data[0]*256 + data[1];
+}
+static void partial_batch(int peer)
+{
+    xiaotai_mqtt_topic_t topics[] = {{"first", 0}, {"second", 1}};
+    int32_t id = 0;
+    refused_batch = 1;
+    assert(xiaotai_mqtt_subscribe(client, topics, 2, &id) == XIAOTAI_FAIL);
+    refused_batch = 0;
+    /* A late SUBACK for the accepted part may neither complete the rejected
+     * batch nor turn into a spurious protocol error on this connection. */
+    assert(!xiaotai_mqtt_subscribe(client, &topics[1], 1, &id));
+    assert(suback(peer, 0) != id);
+    assert(suback(peer, 1) == id);
+    await(&grants, 1);
+    assert(!protocol_errors);
+}
 static void *waiter(void *arg)
 {
     xiaotai_mqtt_stop_ticket_t ticket = *(xiaotai_mqtt_stop_ticket_t *)arg;
@@ -90,6 +144,12 @@ int main(void)
     snprintf(url, sizeof(url), "mqtt://127.0.0.1:%u", ntohs(addr.sin_port));
     xiaotai_mqtt_config_t cfg = {.uri=url, .client_id="cycles", .reconnect_ms=30,
                                   .handler=on_event, .outbox_limit_bytes=30};
+    xiaotai_mqtt_config_t malformed = cfg;
+    malformed.uri = "mqtt://[::1";
+    assert(xiaotai_mqtt_create(&malformed, &client) == XIAOTAI_ERR_INVALID_ARG && !client);
+    malformed.uri = "mqtt://[::1]:1883";
+    assert(!xiaotai_mqtt_create(&malformed, &client));
+    assert(!xiaotai_mqtt_destroy(client));
     xiaotai_mqtt_create_options_t opt = {.struct_size=1, .reconnect=XIAOTAI_MQTT_RECONNECT_DISABLED};
     client = (void *)1;
     assert(xiaotai_mqtt_create_with_options(&cfg, &opt, &client) == XIAOTAI_ERR_INVALID_ARG && !client);
@@ -155,9 +215,23 @@ int main(void)
     close(peer);
     peer = accept_client(server);
     await(&connected, 22);
+    partial_batch(peer);
     assert(!xiaotai_mqtt_stop(client));
     assert(!xiaotai_mqtt_destroy(client));
     close(peer);
+    stall_dial = 1;
+    assert(!xiaotai_mqtt_create(&cfg, &client));
+    assert(!xiaotai_mqtt_start(client));
+    await(&dialing, 1);
+    xiaotai_mqtt_stop_ticket_t slow = 0;
+    assert(!xiaotai_mqtt_request_stop(client, &slow));
+    assert(xiaotai_mqtt_wait_stopped(client, slow, 1800) == XIAOTAI_FAIL);
+    assert(!released && xiaotai_mqtt_destroy(client) == XIAOTAI_ERR_INVALID_STATE);
+    assert(xiaotai_mqtt_start(client) == XIAOTAI_ERR_INVALID_STATE);
+    stall_dial = 0;
+    await(&released, 1);
+    assert(!xiaotai_mqtt_stop(client) && !xiaotai_mqtt_destroy(client));
+    puts("MQTT: IPv6, partial mixed subscriptions and stop during blocked connect passed");
     close(server);
     puts("MQTT: 10 sync and 10 async stops, callback drain, no replay, ticket waits and auto reconnect passed");
 }

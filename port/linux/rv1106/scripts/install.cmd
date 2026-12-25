@@ -25,7 +25,7 @@ choice /C YN /N /M "Install now? [Y/N] "
 if errorlevel 2 exit /b 1
 if not errorlevel 1 exit /b 1
 set "stage=/userdata/xt-usb.%RANDOM%%RANDOM%"
-"%adb%" -d shell "grep -q 'Luckfox Pico Ultra W' /proc/device-tree/model && grep -q ' /userdata ext4 ' /proc/mounts && test ! -e /userdata/luckfox-tirtc && mkdir -m 700 %stage% && echo XT_READY" | findstr.exe /b "XT_READY" >nul || goto mismatch
+"%adb%" -d shell "tr -d '\000' < /proc/device-tree/model | grep -qxE 'Luckfox Pico Ultra( W)?' && tr '\000' '\n' < /proc/device-tree/compatible | grep -qxE 'rockchip,rv1106(g3)?' && grep -qx MMC /sys/block/mmcblk0/device/type && grep -q ' /userdata ext4 ' /proc/mounts && test ! -e /userdata/luckfox-tirtc && mkdir -m 700 %stage% && echo XT_READY" | findstr.exe /b "XT_READY" >nul || goto mismatch
 "%adb%" -d push app.tar stock.sha256 install-stock.sh config_aivqe.json cacert.pem MPL-2.0.txt SHA256SUMS.txt %stage%/ || goto cleanup
 "%adb%" -d shell sh %stage%/install-stock.sh > install.log 2>&1
 type install.log

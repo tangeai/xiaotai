@@ -7,6 +7,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from firmware import board_registry as registry  # noqa: E402
 from firmware.board_registry import ManifestError, build_command, load_boards  # noqa: E402
 
 
@@ -44,7 +45,7 @@ class BoardRegistryTest(unittest.TestCase):
                 self.assertEqual(board.project_dir, "firmware/beken/app")
                 v2_shared_seen.add(board.id)
                 continue
-            if board.id == "waveshare-esp32p4-touch-lcd-43c-v10":
+            if board.id in ("waveshare-esp32p4-touch-lcd-43c-v10", "waveshare-esp32-c6-touch-amoled-1-8-v2"):
                 self.assertEqual(board.data["schema_version"], 2)
                 self.assertEqual(board.project_dir, "firmware/esp-idf/app")
                 v2_shared_seen.add(board.id)
@@ -56,7 +57,8 @@ class BoardRegistryTest(unittest.TestCase):
                 self.assertIn(f'set(XIAOTAI_BOARD_MODEL "{catalog.pop(board.id)}")',
                               cmake.read_text(encoding="utf-8"))
         self.assertEqual(v2_shared_seen,
-                         {"lckfb-bk7258", "mgkfb-bk7258", "waveshare-esp32p4-touch-lcd-43c-v10"})
+                         {"lckfb-bk7258", "mgkfb-bk7258", "waveshare-esp32p4-touch-lcd-43c-v10",
+                          "waveshare-esp32-c6-touch-amoled-1-8-v2"})
         self.assertFalse(catalog)
 
     def test_stock_s3_spec_matches_board_driver_configuration(self):
@@ -495,7 +497,7 @@ class BoardContractTest(unittest.TestCase):
     schema = root / "boards/schema"
 
     def setUp(self):
-        self.board = json.loads((self.root / "boards/xmini/c3-v3-v3/board.json").read_text())
+        self.board = json.loads((self.root / "boards/xmini/c3-v3/board.json").read_text())
         self.wiring = self.board["wiring"]
 
     def validator(self, name):
@@ -584,6 +586,143 @@ class BoardContractTest(unittest.TestCase):
         bus["data_pins"] = [1, 2, 3, 4]
         self.board["id"] = "other-board"
         self.assertIn(("STRAPPING_PIN", key + "3"), findings())
+
+    def test_waveshare_c6_amoled_straps_are_registered_exactly(self):
+        from build import check_wiring
+        from firmware import board_wiring
+
+        catalog = json.loads((self.schema / "devices.json").read_text())["devices"]
+        chip = json.loads((self.schema / "chips.json").read_text())["chips"]["esp32c6"]
+        board_id = "waveshare-esp32-c6-touch-amoled-1-8-v2"
+        self.assertEqual(set(chip["documented_straps"]), {board_id})
+        self.board.update(id=board_id, target="esp32c6", project_dir="firmware/esp-idf/app")
+        self.board["resources"].update(psram_bytes=0, ram_bytes=524288)
+        self.board["peripherals"]["display"].update(kind="color-lcd", part="CO5300", width=368, height=448,
+                                                    color_bits=16)
+        buses, devices = self.wiring["buses"], self.wiring["devices"]
+        devices["buttons"]["pin"] = 9
+        devices["display"] = dict(driver="co5300", cs_pin=5, reset_pin=-1, transfer_pixels=5888)
+        devices["audio"]["amp_pin"] = -1
+        buses["i2c"].update(sda_pin=8, scl_pin=7)
+        buses["i2s"].update(mclk_pin=19, bclk_pin=20, ws_pin=22, din_pin=21, dout_pin=23)
+        buses["qspi"] = dict(spi_host=1, sclk_pin=0, data_pins=[1, 2, 3, 4], hz=40000000)
+
+        def straps():
+            errors = []
+            check_wiring(self.board, chip, catalog, lambda code, path, *_: errors.append((code, path)))
+            self.assertEqual({code for code, _ in errors} - {"STRAPPING_PIN"}, set())
+            return {path for _, path in errors}
+
+        self.assertEqual(self.validate(self.board, 0), set())
+        board_wiring.validate(self.board)
+        registered = {"/wiring/buses/qspi/data_pins/3", "/wiring/devices/display/cs_pin",
+                      "/wiring/buses/i2c/sda_pin", "/wiring/devices/buttons/pin"}
+        # Another board, including the vendor's rewired V3, inherits nothing.
+        for other in ("waveshare-esp32-c6-touch-amoled-1-8-v3", "waveshare-esp32-c6-touch-amoled-1-8"):
+            self.board["id"] = other
+            self.assertEqual(straps(), registered)
+            with self.assertRaisesRegex(board_wiring.WiringError, "strapping"):
+                board_wiring.validate(self.board)
+        self.board["id"] = board_id
+        # A registered pin on another field, or another strap on a registered field, stays rejected.
+        for bus, field, value, expected in (
+                (buses["i2c"], "sda_pin", 9, "/wiring/buses/i2c/sda_pin"),
+                (buses["i2c"], "scl_pin", 8, "/wiring/buses/i2c/scl_pin"),
+                (devices["display"], "cs_pin", 15, "/wiring/devices/display/cs_pin"),
+                (devices["buttons"], "pin", 15, "/wiring/devices/buttons/pin"),
+                (buses["i2s"], "mclk_pin", 15, "/wiring/buses/i2s/mclk_pin"),
+                (buses["qspi"], "data_pins", [4, 2, 3, 1], "/wiring/buses/qspi/data_pins/0")):
+            with self.subTest(field=field, value=value):
+                original = dict(bus)
+                spare = dict(buses["i2c"]), dict(devices["buttons"])
+                bus[field] = value
+                if (field, value) == ("sda_pin", 9):
+                    devices["buttons"]["pin"] = 17
+                elif (field, value) == ("scl_pin", 8):
+                    buses["i2c"]["sda_pin"] = 17
+                self.assertEqual(straps(), {expected})
+                with self.assertRaisesRegex(board_wiring.WiringError, "strapping"):
+                    board_wiring.validate(self.board)
+                bus.clear()
+                bus.update(original)
+                buses["i2c"].update(spare[0])
+                devices["buttons"].update(spare[1])
+        # Registration permits one use of the pin; it never permits sharing it.
+        mclk = buses["i2s"]["mclk_pin"]
+        for pin in sorted(chip["documented_straps"][board_id].values()):
+            with self.subTest(shared=pin):
+                buses["i2s"]["mclk_pin"] = pin
+                errors = []
+                check_wiring(self.board, chip, catalog, lambda code, path, *_: errors.append(code))
+                self.assertIn("PIN_CONFLICT", errors)
+                with self.assertRaises(board_wiring.WiringError):
+                    board_wiring.validate(self.board)
+        buses["i2s"]["mclk_pin"] = mclk
+        self.assertEqual(self.validate(self.board, 0), set())
+
+    def test_szpi_s3_straps_are_registered_exactly(self):
+        from build import check_wiring
+        from firmware import board_wiring
+
+        catalog = json.loads((self.schema / "devices.json").read_text())["devices"]
+        chip = json.loads((self.schema / "chips.json").read_text())["chips"]["esp32s3"]
+        board_id = "lckfb-szpi-esp32s3"
+        self.assertEqual(set(chip["documented_straps"]), {board_id})
+        self.board.update(id=board_id, target="esp32s3", tier="T2", project_dir="firmware/esp-idf/app")
+        self.board["resources"].update(psram_bytes=8388608)
+        self.board["capabilities"].append("camera-mjpeg")
+        self.board["peripherals"]["camera"] = dict(presence="required", part="GC2145", codec="mjpeg",
+                                                   width=320, height=240)
+        buses, devices = self.wiring["buses"], self.wiring["devices"]
+        buses["i2c"].update(sda_pin=1, scl_pin=2)
+        buses["i2s"].update(mclk_pin=38, bclk_pin=14, ws_pin=13, din_pin=12, dout_pin=45)
+        devices["buttons"]["pin"] = 0
+        devices["audio"]["amp_pin"] = -1
+        camera = devices["camera"] = dict(driver="dvp", xclk_pin=5, xclk_hz=20000000, xclk_timer=1, xclk_channel=1,
+                                          data_pins=[16, 18, 8, 17, 15, 6, 4, 9], vsync_pin=3, href_pin=46, pclk_pin=7)
+
+        def findings():
+            errors = []
+            check_wiring(self.board, chip, catalog, lambda code, path, *_: errors.append((code, path)))
+            return set(errors)
+
+        registered = {("STRAPPING_PIN", path) for path in (
+            "/wiring/devices/buttons/pin", "/wiring/devices/camera/vsync_pin",
+            "/wiring/devices/camera/href_pin", "/wiring/buses/i2s/dout_pin")}
+        self.assertEqual(findings(), set())
+        board_wiring.validate(self.board)
+        # The 2.x entry of the same board and any other design inherit nothing.
+        for other in ("lckfb-esp32s3", "new-design"):
+            self.board["id"] = other
+            self.assertEqual(findings(), registered)
+        self.board["id"] = board_id
+        # The two camera pins are not interchangeable, and one registered pin serves one signal.
+        camera.update(vsync_pin=46, href_pin=3)
+        self.assertEqual(findings(), {("STRAPPING_PIN", "/wiring/devices/camera/vsync_pin"),
+                                      ("STRAPPING_PIN", "/wiring/devices/camera/href_pin")})
+        camera.update(vsync_pin=3, href_pin=46, xclk_pin=0)
+        self.assertIn("PIN_CONFLICT", {code for code, _ in findings()})
+
+    def test_profile_model_is_explicit_ascii(self):
+        from firmware import board_codegen
+
+        def reported():
+            code = board_codegen.render(self.board, json.dumps).decode("ascii")
+            return re.search(r'\.profile_model = "([^"]*)"', code).group(1)
+
+        self.board.update(id="new-design", model="Fixture", revision="V2", project_dir="firmware/esp-idf/app")
+        self.wiring["buses"]["i2s"]["mclk_pin"] = 3
+        self.assertEqual(reported(), "Fixture-V2")
+        self.board["profile_model"] = "ALREADY-REPORTED V1.0"
+        self.assertEqual(reported(), "ALREADY-REPORTED V1.0")
+        validator = self.validator("board")
+        self.assertTrue(validator.is_valid(self.board))
+        for bad in ("", " LEADING", "TRAILING ", "\u5b9e\u6218\u6d3e", "A\nB", "A\n", None, 7):
+            with self.subTest(value=bad):
+                self.board["profile_model"] = bad
+                self.assertFalse(validator.is_valid(self.board))
+                with self.assertRaises(ManifestError):
+                    registry.validate_manifest(self.root, Path("board.json"), self.board, {}, {}, check_project=False)
 
     def test_c6_requires_real_internal_memory_budget(self):
         from firmware import board_wiring
@@ -739,7 +878,7 @@ class BoardContractTest(unittest.TestCase):
             self.assertIn((code, "/wiring/buses/i2c/sda_pin"), self.validate(self.board))
 
     def test_indexed_pin_and_missing_driver_parameter(self):
-        board = json.loads((self.root / "boards/waveshare/p4-rev3-v3/board.json").read_text())
+        board = json.loads((self.root / "boards/waveshare/esp32-p4-wifi6-touch-lcd-3-5/board.json").read_text())
         board["wiring"]["buses"]["sdio"]["data_pins"][2] = 7
         del board["wiring"]["devices"]["display"]["cs_pin"]
         self.assertEqual(self.validate(board), {

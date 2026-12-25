@@ -212,6 +212,14 @@ static void record(Exchange *x, CURL *easy, uint32_t start)
     if (r->reused) ++stats.reused;
 }
 
+/* Both the assembled line and curl_slist_append's independent copy may
+ * carry credentials. Clear them even on setup failure or cancellation. */
+static void clear_header(char *s)
+{
+    volatile unsigned char *p = (volatile unsigned char *)s;
+    while (*p) *p++ = 0;
+}
+
 #define SET(opt, val) do { if (curl_easy_setopt(easy, opt, val) != CURLE_OK) { \
         err = XIAOTAI_FAIL; goto finish; } } while (0)
 xiaotai_err_t xiaotai_http_perform(xiaotai_http_t *h, const xiaotai_http_request_t *r,
@@ -263,6 +271,7 @@ xiaotai_err_t xiaotai_http_perform(xiaotai_http_t *h, const xiaotai_http_request
         if (!line) { err=XIAOTAI_ERR_NO_MEM; goto finish; }
         snprintf(line,len,"%s: %s",k,v);
         struct curl_slist *updated=curl_slist_append(headers,line);
+        clear_header(line);
         free(line);
         if (!updated) { err=XIAOTAI_ERR_NO_MEM; goto finish; }
         headers=updated;
@@ -285,6 +294,7 @@ xiaotai_err_t xiaotai_http_perform(xiaotai_http_t *h, const xiaotai_http_request
     record(&x,easy,start);
 finish:
     if (easy) curl_easy_cleanup(easy);
+    for (struct curl_slist *it = headers; it; it = it->next) clear_header(it->data);
     curl_slist_free_all(headers);
     if (atomic_load(&h->state)==CANCELLED) err=XIAOTAI_ERR_INVALID_STATE;
     if (err) {

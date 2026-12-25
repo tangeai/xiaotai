@@ -7,6 +7,43 @@
 #include <stdio.h>
 #include <string.h>
 
+#include <curl/curl.h>
+
+/* Check both copies before the allocator receives them. */
+static _Thread_local const char *line;
+static _Thread_local size_t bytes;
+static _Thread_local unsigned temporaries, lists;
+static _Thread_local int reject_append;
+void __real_free(void *);
+struct curl_slist *__real_curl_slist_append(struct curl_slist *, const char *);
+void __real_curl_slist_free_all(struct curl_slist *);
+struct curl_slist *__wrap_curl_slist_append(struct curl_slist *p, const char *v)
+{
+    assert(!line);
+    line = v;
+    bytes = strlen(v);
+    if (reject_append) return NULL;
+    return __real_curl_slist_append(p, v);
+}
+void __wrap_free(void *p)
+{
+    if (p && p == line) {
+        for (size_t i = 0; i < bytes; ++i) assert(!line[i]);
+        ++temporaries;
+        line = NULL;
+    }
+    __real_free(p);
+}
+void __wrap_curl_slist_free_all(struct curl_slist *p)
+{
+    if (p) {
+        assert(!line && !p->next);
+        for (size_t i = 0; i < bytes; ++i) assert(!p->data[i]);
+        ++lists;
+    }
+    __real_curl_slist_free_all(p);
+}
+
 static xiaotai_mqtt_t *mq;
 static int32_t sub, pub;
 static size_t fragments;
@@ -55,10 +92,18 @@ int main(int argc, char **argv)
     xiaotai_http_request_t req = {.method=XIAOTAI_HTTP_POST, .url=url, .body="p", .body_size=1,
                                  .timeout_ms=5000, .keep_alive=true};
     xiaotai_http_response_t res = {.body=bytes,.capacity=sizeof(bytes),.captures=&h,.capture_count=1};
+    const xiaotai_http_header_t auth = {.name="Authorization", .value="Bearer test-only"};
+    req.headers = &auth;
+    req.header_count = 1;
+    reject_append = 1;
+    assert(xiaotai_http_perform(http, &req, &res) == XIAOTAI_ERR_NO_MEM);
+    assert(temporaries == 1 && lists == 0);
+    reject_append = 0;
     assert(!xiaotai_http_perform(http, &req, &res));
     assert(res.status==200 && res.size==4 && !memcmp(bytes,"ping",4) && !strcmp(type,"text/plain"));
     res.capacity = 2;
     assert(xiaotai_http_perform(http,&req,&res)==XIAOTAI_ERR_INVALID_SIZE);
+    assert(temporaries == 3 && lists == 2 && !line);
     xiaotai_http_destroy(http);
     snprintf(url, sizeof(url), "mqtt://127.0.0.1:%s", argv[1]);
     xiaotai_mqtt_config_t config = {.client_id="test",.uri=url,.handler=callback,

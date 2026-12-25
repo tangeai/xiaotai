@@ -1,6 +1,6 @@
 {
   "schema_version": 2,
-  "id": "lckfb-szpi-esp32s3-v3",
+  "id": "lckfb-szpi-esp32s3",
   "vendor": "LCKFB",
   "model": "立创·实战派 ESP32-S3",
   "revision": "1.0.1",
@@ -13,13 +13,17 @@
   "tier": "T2",
   "status": "bring-up",
   "peripherals": {
-    "display": {"presence": "required", "kind": "color-lcd", "part": "ST7789", "width": 320, "height": 240, "color_bits": 16},
+    "display": {"presence": "required", "kind": "color-lcd", "part": "ST7789", "width": 320, "height": 240, "color_bits": 16, "count": 1, "full_ui_capable": true},
     "touch": {"presence": "required", "part": "FT5x06"},
     "camera": {"presence": "required", "part": "GC2145/GC0308", "codec": "mjpeg", "width": 320, "height": 240},
     "microphone": {"presence": "required", "part": "ES7210", "sample_rate_hz": 16000, "channels": 4},
     "speaker": {"presence": "required", "part": "ES8311", "sample_rate_hz": 16000, "channels": 2},
     "buttons": {"presence": "required", "count": 1}
   },
+  "keys": [
+    {"name": "boot", "role": "system", "software_readable": true, "as": "main"},
+    {"name": "reset", "role": "system", "software_readable": false}
+  ],
   "variants": [{"name": "default", "default": true}],
   "migration": {"stage": "platform-project"}
 }

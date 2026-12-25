@@ -61,6 +61,18 @@ static int open_stream(void)
     return 0;
 }
 
+/* Preserve the first failure through IDLE. The integrated driver releases
+ * PCM before returning an OEM restore error. A borrowed buffer is different:
+ * keep ownership and retry after the outstanding return, off the owner task. */
+static bool close_channel(xiaotai_err_t result)
+{
+    if (!result) return false;
+    int expected = 0;
+    atomic_compare_exchange_strong(&s.error, &expected,
+        result == XIAOTAI_ERR_TIMEOUT ? -ETIMEDOUT : -EIO);
+    return result == XIAOTAI_ERR_BUSY;
+}
+
 static void release_stream(void)
 {
     atomic_store(&s.stopped, true);
@@ -70,9 +82,8 @@ static void release_stream(void)
     xt_worker_join(&s.video);
     xt_worker_join(&s.capture);
     xt_worker_join(&s.playback);
-    if (s.speaker_open) s.speaker->close(s.speaker->self);
-    if (s.mic_open) s.mic->close(s.mic->self);
-    s.speaker_open = s.mic_open = false;
+    if (s.speaker_open) s.speaker_open = close_channel(s.speaker->close(s.speaker->self));
+    if (s.mic_open) s.mic_open = close_channel(s.mic->close(s.mic->self));
     if (s.decoder) opus_decoder_destroy(s.decoder);
     if (s.encoder) opus_encoder_destroy(s.encoder);
     s.encoder = NULL;
@@ -89,7 +100,9 @@ static void controller(void *unused)
             if (atomic_load(&s.quit)) break;
             continue;
         }
-        if (state == XT_STREAM_STARTING) {
+        /* A failed open may still be waiting for a borrowed slot to
+         * return. Only retry close during that window, never reopen. */
+        if (state == XT_STREAM_STARTING && !atomic_load(&s.stopped)) {
             int rc = open_stream();
             if (rc) stream_fail(&s, rc);
             unsigned expected = XT_STREAM_STARTING;
@@ -99,6 +112,10 @@ static void controller(void *unused)
         if (atomic_load(&s.stopped) || atomic_load(&s.quit) ||
             atomic_load(&s.phase) == XT_STREAM_STOPPING) {
             release_stream();
+            if (s.speaker_open || s.mic_open) {
+                if (atomic_load(&s.quit)) break;
+                continue;
+            }
             unsigned expected = atomic_load(&s.phase);
             /* STOPPING acknowledges errors during an intentional stop. */
             for (;;) {

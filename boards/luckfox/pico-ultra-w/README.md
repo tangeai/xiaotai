@@ -1,5 +1,7 @@
 # Luckfox Pico Ultra W · RV1106
 
+<img src="../../../docs/images/boards/luckfox-pico-ultra-w.webp" alt="幸狐 Pico Ultra W 与触摸屏、摄像头和天线" width="240">
+
 [官方系统底包](https://drive.google.com/file/d/1Wo6tgt87K7lm7Wf-PU910qxi_0KgFcHN/view?usp=sharing) · [从源码编译](../../../docs/boards/luckfox-pico-ultra-w/README.md#从源码生成安装包) · [烧录与安装](flash.md) · [Flashing guide](flash.en.md)
 
 [制作整机固件](../../../docs/boards/luckfox-pico-ultra-w/README.md#制作整机固件) · [实物与使用指南](../../../docs/boards/luckfox-pico-ultra-w/README.md) · [文件校验](download/README.md) · [更新应用](../../../docs/boards/luckfox-pico-ultra-w/README.md#烧录与应用安装) · [English guide](../../../docs/boards/luckfox-pico-ultra-w/README.en.md)

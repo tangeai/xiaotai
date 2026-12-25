@@ -56,8 +56,11 @@ TESTS = {
     "access": ("net/api/tests/async/access_store_test.c net/api/async/access_store.c", []),
     "binding": (f"net/api/tests/async/binding_test.c {API} {BINDING} port/host/http.c port/common/http_rules.c port/host/sys.c port/host/digest.c "
                 "port/common/clock_gate.c port/linux/clock.c", ["libcjson"]),
-    "mqtt_cycles": ("port/linux/tests/mqtt_lifecycle_test.c -Wl,--wrap=mosquitto_loop_write port/linux/mqtt.c port/common/mqtt_config.c port/common/mqtt_stop.c", ["libmosquitto"]),
-    "runtime": ("common/framework/tests/runtime_test.c common/framework/src/runtime.c", []),
+    "mqtt_cycles": ("port/linux/tests/mqtt_lifecycle_test.c -Wl,--wrap=mosquitto_loop_write -Wl,--wrap=mosquitto_connect -Wl,--wrap=mosquitto_subscribe_multiple port/linux/mqtt.c port/common/mqtt_config.c port/common/mqtt_stop.c", ["libmosquitto"]),
+    "surface": ("common/framework/tests/surface_alloc_test.c common/framework/src/surface_buffer.c "
+                "-Wl,--wrap=xiaotai_mem_alloc", []),
+    "runtime": ("tests/host/terminal/assembly_test.c core/desk/companion/assembly.c -Icore/desk/companion", []),
+    "connectivity": ("net/api/tests/async/connectivity_test.c net/api/async/connectivity.c", []),
     "station": (STATION, []),
     "console": ("port/linux/tests/console_test.c port/common/console_text.c port/linux/console.c", []),
     "media_lease": ("port/linux/tests/media_lease_test.c port/linux/rv1106/media_lease.c", []),
@@ -70,7 +73,7 @@ TESTS = {
     "link": ("net/api/tests/async/link_test.c net/api/async/access_store.c net/api/async/link.c net/api/async/wire.c", ["libcjson"]),
     "cloud": (f"net/api/tests/async/cloud_test.c {CLOUD}", ["libcurl", "libcjson", "libmosquitto"]),
     "protocol": (f"net/api/tests/async/protocol_test.c {API} port/host/sys.c port/host/digest.c port/linux/http.c port/common/http_rules.c", ["libcurl", "libcjson"]),
-    "transport": ("port/linux/tests/transport_test.c port/linux/http.c port/common/http_rules.c port/linux/mqtt.c port/common/mqtt_config.c port/common/mqtt_stop.c", ["libcurl", "libmosquitto"]),
+    "transport": ("port/linux/tests/transport_test.c -Wl,--wrap=curl_slist_append -Wl,--wrap=curl_slist_free_all -Wl,--wrap=free port/linux/http.c port/common/http_rules.c port/linux/mqtt.c port/common/mqtt_config.c port/common/mqtt_stop.c", ["libcurl", "libmosquitto"]),
     "kv": ("port/linux/tests/kv_file_test.c port/linux/kv_file.c", ["libcjson"]),
     "integrated_av": (f"hal/tests/integrated_av_test.c {HAL} port/linux/panel_stream.c hal/src/panel.c hal/src/surface.c "
                       "hal/src/integrated_entry.c -DXIAOTAI_HAL_PANEL=1", []),

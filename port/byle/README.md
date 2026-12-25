@@ -69,3 +69,120 @@ python -B third_party/tools/verify_byle_baseline.py --sdk "$sdk" --reference "$r
 `reference_sha256` 覆盖原清单、三个脚本、`series` 及九个模板。文件按相对 `third_party/` 的路径排序，CRLF 归一为 LF 后各取 SHA-256。每行由小写十六进制摘要、两个空格、路径和 LF 组成，对全部行再取 SHA-256。脚本仅运行核对过的临时副本。
 
 旧模板 `0001` 和 `0006` 仍引用旧平台和工程路径。重放只用于核对迁移前的行为。3.0 的平台实现和最小工程需单独适配这些依赖。请勿提交 SDK、安装包、目标文件或固件。
+
+## 单调时钟与等待
+
+在 Linux 或 WSL 运行 `python3 tools/run_3_0_host_tests.py -R '^port_byle_time$'`。
+测试用模拟寄存器和调度器覆盖启动偏置、跨 tick 采样、回绕、零延时、提前唤醒和长等待分段。
+
+继续使用上文 Git Bash 窗口中已核验的干净 SDK。厂商头使用内联汇编，目标文件按 GNU C11 编译。
+
+```bash
+inc="$sdk/include_lib"
+"$tc/bin/clang.exe" -target pi32v2 -mcpu=r3 -integrated-as -std=gnu11 -Oz -Wall -Wextra -Werror \
+  -isystem "$tc/pi32v2-include" -I port/include -DCONFIG_CPU_BR28 -DCONFIG_UCOS_ENABLE \
+  -isystem "$inc" -isystem "$inc/system" -isystem "$inc/system/generic" \
+  -isystem "$inc/driver" -isystem "$inc/driver/cpu/br28" \
+  -isystem "$inc/driver/cpu/br28/asm" -isystem "$inc/system/os" \
+  -c port/byle/time.c -o "$work/time.o"
+"$tc/bin/llvm-objdump.exe" -h "$work/time.o"
+"$tc/bin/llvm-nm.exe" -u "$work/time.o"
+```
+
+- 固定版本的 `system.a` 将 `jiffies` 初值设为 10，频率为 100 Hz。使用核 0 的计数器在 tick 内插值。升级 SDK 时复核初值、频率和定时器重装行为。
+- 最小工程启动时，在 SDK 定时器可用后由单个任务调用私有的 `byle_time_init()`，失败须报告并停止依赖计时的启动步骤。它注册一个允许低功耗的每小时采样回调，保证两次采样间隔小于 32 位 tick 的半周期。
+- 后续互斥锁、信号量和队列操作各用一个 `byle_wait_deadline()`。每次等待前调用 `byle_wait_next()`，轮询走非阻塞接口，永久等待单独处理，只有有限等待使用返回的正 tick 数。每段最多 65535 tick，醒来后按同一截止时间重算剩余量。
+- 这个步骤只编译目标文件。完整链接、双核与中断下的时间单调性、同优先级让出、低功耗唤醒和 UART 5 ms 边界均待实板验证。
+
+## 同步对象
+
+在 Linux 或 WSL 运行 `python3 tools/run_3_0_host_tests.py -R '^port_byle_'`。
+用上文相同的编译器、参数和头文件路径，将命令末行替换为
+`-c port/byle/sync.c -o "$work/sync.o"`。用 `"$tc/bin/llvm-nm.exe" -u "$work/sync.o"`
+核对依赖。队列通过 `xiaotai_mem_alloc` 和 `xiaotai_mem_free` 取得及归还指定类型的存储。
+最小工程链接完成前，目标文件不能单独烧录。
+
+- 固定 SDK 的 `OSRunning` 是待启动核的掩码。同步等待应在两核启动后调用。
+  `os_mutex_pend(m, -1)` 的返回值无法区分成功和忙。轮询使用 `OSMutexAccept`，
+  仅在已取得所有权时通过同持有者的 `OSMutexPend` 路径补齐一次嵌套计数。
+  若补计数失败，持有者在内核临界区确认所有权并校正仍为零的计数，再通过 `OSMutexPost` 撤销获取。
+  该行为依赖固定 SDK，升级时须复核上述路径、原优先级保存及一次解锁后能否再次获取。
+- 队列按值复制。零超时只等待正在执行的短暂内部操作结束，随后在锁内判断满或空，不等空位或消息。
+  有限等待共用一个截止时间。持锁时更新状态并预留唤醒次数，解锁后才通知等待任务。
+- 二值信号合并重复通知。
+  事件组只用低 24 位，匹配的等待者共享清除前的快照。阻塞等待的临时信号量位于调用者栈上，
+  到期与置位同时发生时，已由置位方摘下的等待者须完成唤醒交接后才能返回。
+- 最小工程实板待验。用两个不同优先级任务交替抢锁、释放、超时并检查优先级继承。
+  在双核及中断下验证信号唤醒、临界区内读时和出区后的中断恢复，确认高优先级不可屏蔽中断
+  不会重入同一把自旋锁。记录多等待者并发置位、队列满载和复位时的唤醒与栈水位。
+
+## 内存分配与诊断
+
+本实现面向锁定 SDK 的 `src/board_bylestudio_cfg.h`，其中关闭了 PSRAM。
+`BULK` 和 `INTERNAL` 共用片内普通堆，`DMA` 只申请原厂连续物理页。
+分配失败返回空指针。对齐后的指针只能交给 `xiaotai_mem_free`，由端口按原始基址和来源释放。
+预算还要计入记录、对齐填充和原厂分配粒度。启用 PSRAM 前需另行适配外部堆及地址判断。
+
+- 普通堆的 `free` 和 `minimum_free` 分别取当前余量与自启动以来的低水位。
+- `DMA` 的 `free` 取 `xPortGetPhysiceMemorySize()`，即与 Build 31 相同的空闲物理字节数。
+  原厂已将页数换算为字节。物理页与普通堆共享，两个读数不能相加，空闲页也不保证连续。
+  后续做内存准入时须在分配失败路径处理碎片和竞争。
+- 两类区域的总容量、最大连续块及其低水位、物理页历史低水位均无对应查询，相关字段返回 0。
+  `samples` 仅记录采样次数。RTC 快速堆、全局分配失败钩子及堆跟踪均报告不支持。
+
+在 Linux 或 WSL 运行 `python3 tools/run_3_0_host_tests.py -R '^port_byle_'`。
+在上文 Git Bash 窗口用相同参数编译 `mem.c`，然后检查三个目标之间的引用。
+
+```bash
+"$tc/bin/clang.exe" -target pi32v2 -mcpu=r3 -integrated-as -std=gnu11 -Oz -Wall -Wextra -Werror \
+  -isystem "$tc/pi32v2-include" -I port/include -DCONFIG_CPU_BR28 -DCONFIG_UCOS_ENABLE \
+  -isystem "$inc" -isystem "$inc/system" -isystem "$inc/system/generic" \
+  -isystem "$inc/driver" -isystem "$inc/driver/cpu/br28" \
+  -isystem "$inc/driver/cpu/br28/asm" -isystem "$inc/system/os" \
+  -c port/byle/mem.c -o "$work/mem.o"
+"$tc/bin/pi32v2-ld.exe" -r "$work/time.o" "$work/sync.o" "$work/mem.o" -o "$work/byle-os-mem.o"
+"$tc/bin/llvm-nm.exe" -u "$work/byle-os-mem.o"
+```
+
+未解析项中应无 `xiaotai_*`。可重定位链接仍保留原厂与运行库引用。
+最小工程实板待验。对照分配前、持有时、释放后的堆和物理页读数，验证实际外设 DMA 收发、
+分配失败恢复、关缓存期间的片内访问与任务栈水位。
+
+## 任务生命周期与栈复用
+
+本步只实现任务创建、退出、身份、优先级和栈检查。任务通知、最小工程与实板验收留待后续。
+固定版 BR28 的 `OSRunning` 是启动位图，两核都就绪时为 0。普通任务使用原厂优先级 1 至 31，
+数值越大优先级越高。指定核可选 0 或 1，未指定时沿用 SDK 默认的核 0。
+
+### 内存归属
+
+- 固定 SDK 的 `os_task_create_affinity_core` 先申请 TCB，`os_task_create_static` 仍调用
+  `pvPortVMallocStack`。包装函数没有提供内核创建失败后完整撤销两次分配所需的信息。
+- 端口直接调用原厂 `OSTaskCreate`。含 TCB 的记录用 `INTERNAL`，栈按调用方指定的
+  `INTERNAL` 或 `BULK` 分配。两者当前都来自片内 SDK 普通堆。按 Build 31 保留至少 1024 字节，
+  基址与总长度均按 128 字节对齐，向上取整后转成 32 位字数。栈顶传最后一字的地址。
+- 固定版 `system.a` 的 `OS_TASK_DEL_HOOK` 在 `fork_thread == 0` 时会调用
+  `vPortVFreeStack` 和 `free`。本端口将该字段设为 1，保留调用方所有权。创建失败由创建方回滚。
+  成功后只允许端口回收任务删除工作线程。升级 SDK 必须重新核对 TCB 布局、创建和删除钩子、
+  调度器双核退出条件与栈边界。不能把普通堆的栈交给 VM 栈释放函数。
+
+### 退出与复查
+
+- 独立回收任务 `xt_reap` 在首次创建时启动，驻留一个静态 TCB、2048 字节静态栈和一个二值信号。
+  不依赖业务循环。工作线程记录自带链表节点，退出时不另申请内存。
+- 入口返回和显式退出走同一路径。创建返回和退出均完成后，回收方核对唯一名称及 TCB，
+  调用原厂 `os_task_del`。内核等待两个 CPU 的当前与待运行引用都解除。删除成功才依次归还栈和记录，
+  由 SDK 堆复用。删除失败保留内存并延后重试。禁止其他代码按名字外删端口任务。
+- 借用原厂任务只取得身份，原生所有者仍负责其生命周期。原厂栈深度查询提供容量，
+  无法据此确定历史最少空闲量，`xiaotai_task_current_stack_free()` 暂按契约返回 0。
+
+在 Linux 或 WSL 运行 `python3 tools/run_3_0_host_tests.py -R '^port_byle_'`。
+用上文内存编译命令的参数，将末行改成 `-c port/byle/task.c -o "$work/task.o"`，再执行
+
+```bash
+"$tc/bin/pi32v2-ld.exe" -r "$work/time.o" "$work/sync.o" "$work/mem.o" "$work/task.o" -o "$work/byle-tasks.o"
+"$tc/bin/llvm-nm.exe" -u "$work/byle-tasks.o"
+```
+
+未解析项中应无 `xiaotai_*`。最小工程实板待验。两核交替执行短任务，分别验证立即退出、正常返回、
+同名并发和低内存失败。记录回收前后的堆、物理页、原厂任务数，以及实际栈保护边界和回收任务水位。

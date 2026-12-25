@@ -48,7 +48,16 @@ int xt_surface_pointer(int *a,int *b,int *down,int *more)
 const char *xt_surface_error(void) { return "test surface"; }
 uint64_t xt_surface_millis(void) { return now; }
 
-void app_ui_snapshot(AppUiSnapshot *out) { *out=view; }
+int xiaotai_ui_companion_read(const AppUiRead *q)
+{
+    if (q->state) *q->state=view;
+    if (q->alarm) *q->alarm=(AppVisionAlarmSnapshot){0};
+    if (q->wake) *q->wake=voice;
+    if (q->vision) *q->vision=(VisionMonitorSnapshot){0};
+    if (q->recognition) *q->recognition=(AppRecognitionSnapshot){0};
+    if (q->network) *q->network=(AppNetworkSnapshot){.has_ip=1,.current_ssid="Lab"};
+    return 0;
+}
 xiaotai_err_t xiaotai_ui_post(const xiaotai_ui_request_t *q)
 {
     assert(q && q->version==XIAOTAI_UI_CONTRACT_VERSION && q->size==sizeof(*q));
@@ -63,6 +72,12 @@ xiaotai_err_t xiaotai_ui_post(const xiaotai_ui_request_t *q)
         last.action=q->action==XIAOTAI_UI_BIND_CONFIRM?APP_UI_ACT_BIND_CONFIRM:APP_UI_ACT_BIND_DECLINE;
         last.action_scope.ticket_generation=view.binding_ticket;
         break;
+    case XIAOTAI_UI_ANSWER: case XIAOTAI_UI_REJECT: case XIAOTAI_UI_HANGUP:
+        assert(q->generation==view.call_generation);
+        last.action=q->action==XIAOTAI_UI_ANSWER?APP_UI_ACT_ACCEPT:
+                    q->action==XIAOTAI_UI_REJECT?APP_UI_ACT_REJECT:APP_UI_ACT_HANGUP;
+        last.action_scope.ticket_generation=q->generation;
+        break;
     case XIAOTAI_UI_DIAL:
         assert(q->generation==601 && q->value==2);
         last.action=APP_UI_ACT_CALL;
@@ -75,41 +90,20 @@ xiaotai_err_t xiaotai_ui_post(const xiaotai_ui_request_t *q)
     ++actions;
     return XIAOTAI_OK;
 }
-int app_ui_submit(const AppUiRequest *r) { last=*r; ++actions; return 0; }
-int app_network_snapshot(XtNetworkSnapshot *out)
+int xiaotai_ui_network_known(const char *s,AppWifiSecurity w) { (void)s; (void)w; return 0; }
+int xiaotai_ui_companion_post(const AppUiRequest *r)
 {
-    *out=(XtNetworkSnapshot){.has_ip=1,.current_ssid="Lab"};
+    if (r->action==APP_UI_ACT_WAKEWORD) {
+        assert(voice.error != -ENOTSUP && (unsigned)r->value < 4);
+        ++voice_actions;
+        voice.requested = r->value != 0;
+        voice.sensitivity = r->value;
+    } else if (r->action!=APP_UI_ACT_RECOGNITION_PAGE && r->action!=APP_UI_ACT_ROOM_PAGE) {
+        last=*r;
+        ++actions;
+    }
     return 0;
 }
-int app_network_request_scan(void) { return 0; }
-int app_network_request_connect(const XtWifiConnectRequest *r) { (void)r; return 0; }
-int app_network_request_saved(const char *s,XtWifiSecurity w) { (void)s; (void)w; return 0; }
-int app_network_is_saved(const char *s,XtWifiSecurity w) { (void)s; (void)w; return 0; }
-int app_network_request_forget(const char *s,XtWifiSecurity w,int a) { (void)s; (void)w; (void)a; return 0; }
-int app_model_quick_wechat(uint64_t n) { (void)n; return 0; }
-void app_model_set_room_page_visible(int b) { (void)b; }
-int app_model_set_monitor_enabled(int b) { (void)b; return 0; }
-void app_model_vision_enable(int b) { (void)b; }
-void app_model_vision_leave(void) {}
-int app_model_vision_alarm_arm(const char *s,uint64_t n) { (void)s; (void)n; return 0; }
-void app_model_vision_alarm_disarm(void) {}
-void app_model_vision_alarm_snapshot(AppVisionAlarmSnapshot *p) { memset(p,0,sizeof(*p)); }
-int app_recognition_set_cooldown(unsigned n) { (void)n; return 0; }
-int app_recognition_set_speech_enabled(int b) { (void)b; return 0; }
-int app_recognition_replay(void) { return 0; }
-void app_recognition_stop_speech(void) {}
-void app_recognition_set_page_visible(int b) { (void)b; }
-int app_recognition_snapshot(AppRecognitionSnapshot *p) { memset(p,0,sizeof(*p)); return 0; }
-int app_wakeword_set_sensitivity(int n)
-{
-    assert(voice.error != -ENOTSUP && (unsigned)n < 4);
-    ++voice_actions;
-    voice.requested = n != 0;
-    voice.sensitivity = n;
-    return 0;
-}
-void app_wakeword_snapshot(AppWakewordSnapshot *p) { *p=voice; }
-void vision_monitor_snapshot(VisionMonitorSnapshot *p) { memset(p,0,sizeof(*p)); }
 int app_video_copy_latest(void *data,size_t n,uint64_t after,AppVideoFrameInfo *out)
 {
     (void)data; (void)n; (void)after; (void)out;
@@ -332,6 +326,7 @@ int main(void)
         r->scope=(XtActionScope){.runtime_epoch=5,.ticket_generation=11u+(unsigned)i,.pending=1};
     }
     view.action_scope=view.ringing[0].scope;
+    view.call_generation=view.action_scope.ticket_generation;
     ++view.revision;
     capture("incoming.bgra");
     tap(610,318,APP_UI_ACT_ACCEPT,12);

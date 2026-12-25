@@ -200,7 +200,7 @@
   },
   "memory": {
     "program_flash_physical_bytes": 8388608,
-    "psram_physical_bytes": null,
+    "psram_physical_bytes": 16777216,
     "program_flash_jedec_id": null,
     "sd_nand": {
       "value": {
@@ -228,6 +228,12 @@
       "date": "2026-10-22",
       "value": "8M flash",
       "note": "User-confirmed 8 MiB capacity; JEDEC ID and original image have not been read by the agent."
+    },
+    "psram_evidence": {
+      "state": "detected",
+      "source": "hardware-serial-log",
+      "value": "16 MiB PSRAM (AP runtime heap 0x60550000-0x60fe0000, 11075584 bytes)",
+      "note": "Observed across repeated on-board boot logs with BK7258 16 MiB PSRAM mapping."
     }
   },
   "runtime_evidence": {
@@ -260,7 +266,7 @@
   },
   "open_items": [
     "Exact PCB revision and fitted panels/camera",
-    "Flash JEDEC ID, physical PSRAM and original bootloader/partition identity",
+    "Flash JEDEC ID and original bootloader/partition identity",
     "U8 amplifier model, polarity, gain and timing",
     "MIC2 reference resistor population and duplex/AEC measurement",
     "Display orientation and left/right connector mapping",

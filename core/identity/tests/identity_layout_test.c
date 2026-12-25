@@ -139,6 +139,162 @@ static void strings_reads(void)
     CHECK(test_load(&unbound) == XIAOTAI_IDENTITY_ABSENT);
 }
 
+/* The record 2.x keeps since v1.2.0 in place of the three entries, written out
+ * byte by byte: uint32 version, device_id[65], secret[257], client_id[65] and
+ * one byte of padding. */
+static size_t make_versioned(uint8_t record[400], uint8_t version, const char *id, const char *secret,
+                             const char *client)
+{
+    memset(record, 0, 400);
+    record[0] = version;
+    memcpy(record + 4, id, strlen(id));
+    memcpy(record + 69, secret, strlen(secret));
+    memcpy(record + 326, client, strlen(client));
+    return 392U;
+}
+
+static void store_versioned(const void *record, size_t size)
+{
+    CHECK(xiaotai_kv_set(STRINGS, "identity_v1", record, size, WAIT_MS) == XIAOTAI_OK);
+}
+
+static void versioned_reads(void)
+{
+    char a[300], b[300], c[300];
+    uint8_t record[400];
+
+    /* A device bound by 2.x: only the record is there. */
+    test_clear();
+    store_versioned(record, make_versioned(record, 1, "2x-id", "2x-secret", "2x-client"));
+    CHECK(test_load(NULL) == XIAOTAI_IDENTITY_VALID);
+    check_loaded("2x-id", "2x-secret", "2x-client");
+    /* Reading leaves it as it was, so 2.x still finds it after a rollback. */
+    uint8_t kept[400];
+    size_t size = sizeof(kept);
+    CHECK(xiaotai_kv_get(STRINGS, "identity_v1", kept, &size, WAIT_MS) == XIAOTAI_OK);
+    CHECK(size == 392U && memcmp(kept, record, size) == 0);
+
+    test_clear();
+    store_versioned(record, make_versioned(record, 1, test_text(a, 64, 'd'), test_text(b, 256, 'k'),
+                                           test_text(c, 64, 'c')));
+    CHECK(test_load(NULL) == XIAOTAI_IDENTITY_VALID);
+    check_loaded(a, b, c);
+    test_clear();
+    store_versioned(record, make_versioned(record, 1, "2x-id", "2x-secret", ""));
+    CHECK(test_load(NULL) == XIAOTAI_IDENTITY_VALID);
+    check_loaded("2x-id", "2x-secret", "");
+
+    /* 2.x lost power while it retired the entries: the record holds the set. */
+    for (size_t left = 0; left < 2; ++left) {
+        test_clear();
+        store_strings(NULL, left == 0 ? "2x-secret" : NULL, "2x-client");
+        store_versioned(record, make_versioned(record, 1, "2x-id", "2x-secret", "2x-client"));
+        CHECK(test_load(NULL) == XIAOTAI_IDENTITY_VALID);
+        check_loaded("2x-id", "2x-secret", "2x-client");
+    }
+    /* Until the final erase, both firmware generations see the same record. */
+    test_clear();
+    store_strings("new-id", "new-secret", "new-client");
+    store_versioned(record, make_versioned(record, 1, "2x-id", "2x-secret", "2x-client"));
+    CHECK(test_load(NULL) == XIAOTAI_IDENTITY_VALID);
+    check_loaded("2x-id", "2x-secret", "2x-client");
+
+    /* Unknown versions and malformed fields are unbound, as in 2.x, and cannot
+     * expose older strings. */
+    for (size_t bad = 0; bad < 7; ++bad) {
+        size = make_versioned(record, 1, "2x-id", "2x-secret", "2x-client");
+        if (bad == 0) record[0] = 2;
+        if (bad == 1) record[3] = 1;
+        if (bad == 2) memset(record + 4, 'd', 65);
+        if (bad == 3) memset(record + 69, 'k', 257);
+        if (bad == 4) memset(record + 326, 'c', 65);
+        if (bad == 5) record[4] = 0;
+        if (bad == 6) record[69] = 0;
+        test_clear();
+        store_strings("stale", "stale-secret", NULL);
+        store_versioned(record, size);
+        CHECK(test_load(NULL) == XIAOTAI_IDENTITY_INCOMPLETE);
+        check_not_loaded();
+    }
+    (void)make_versioned(record, 1, "2x-id", "2x-secret", "2x-client");
+    const size_t sizes[] = {391U, 393U, 322U};
+    for (size_t i = 0; i < 3; ++i) {
+        test_clear();
+        store_versioned(record, sizes[i]);
+        CHECK(test_load(NULL) == XIAOTAI_IDENTITY_INCOMPLETE);
+        check_not_loaded();
+    }
+
+    test_clear();
+    store_strings("stale", "stale-secret", NULL);
+    test_set_str(STRINGS, "identity_v1", "wrong-type");
+    CHECK(test_load(NULL) == XIAOTAI_IDENTITY_INCOMPLETE);
+    check_not_loaded();
+
+    /* A storage failure is not "unbound": nothing may overwrite the binding. */
+    test_clear();
+    store_versioned(record, make_versioned(record, 1, "2x-id", "2x-secret", "2x-client"));
+    xiaotai_kv_host_fail_key("identity_v1", XIAOTAI_ERR_TIMEOUT);
+    CHECK(test_load(NULL) == XIAOTAI_IDENTITY_UNREADABLE);
+    check_not_loaded();
+    xiaotai_kv_host_fail_key(NULL, XIAOTAI_OK);
+    CHECK(test_load(NULL) == XIAOTAI_IDENTITY_VALID);
+    check_loaded("2x-id", "2x-secret", "2x-client");
+}
+
+/* Binding again or unbinding here must not leave the 2.x record behind: it
+ * would bring the old binding back, here or after a rollback to 2.x. */
+static void versioned_operations(void)
+{
+    xiaotai_identity_t identity = {.device_id = "new-id", .device_key = "new-secret", .client_id = "new-client"};
+    uint8_t record[XIAOTAI_IDENTITY_RECORD_BYTES], versioned[400];
+    xiaotai_kv_op_t ops[XIAOTAI_IDENTITY_OPS_MAX];
+    test_clear();
+    CHECK(xiaotai_identity_configure(NULL) == XIAOTAI_OK);
+
+    /* Every prefix of a save is the identity before or the new one. */
+    const size_t saves = xiaotai_identity_layout_save_ops(xiaotai_identity_settings(), &identity, record, ops);
+    for (size_t applied = 1; applied <= saves; ++applied) {
+        test_clear();
+        store_versioned(versioned, make_versioned(versioned, 1, "2x-id", "2x-secret", "2x-client"));
+        CHECK(xiaotai_kv_commit(STRINGS, ops, applied, WAIT_MS) == XIAOTAI_OK);
+        CHECK(test_load(NULL) == XIAOTAI_IDENTITY_VALID);
+        if (applied < saves) check_loaded("2x-id", "2x-secret", "2x-client");
+        else check_loaded("new-id", "new-secret", "new-client");
+    }
+    size_t size = sizeof(versioned);
+    CHECK(xiaotai_kv_get(STRINGS, "identity_v1", versioned, &size, WAIT_MS) == XIAOTAI_ERR_NOT_FOUND);
+
+    /* A damaged record is no dead end: binding again replaces it, and until
+     * the last step the device stays unbound. */
+    for (size_t applied = 1; applied <= saves; ++applied) {
+        test_clear();
+        store_versioned(versioned, make_versioned(versioned, 2, "2x-id", "2x-secret", "2x-client"));
+        CHECK(test_load(NULL) == XIAOTAI_IDENTITY_INCOMPLETE);
+        CHECK(xiaotai_identity_layout_save_ops(xiaotai_identity_settings(), &identity, record, ops) == saves);
+        CHECK(xiaotai_kv_commit(STRINGS, ops, applied, WAIT_MS) == XIAOTAI_OK);
+        CHECK(test_load(NULL) == (applied < saves ? XIAOTAI_IDENTITY_INCOMPLETE : XIAOTAI_IDENTITY_VALID));
+        if (applied == saves) check_loaded("new-id", "new-secret", "new-client");
+    }
+
+    /* An erase cut short never exposes stale strings. */
+    const size_t erases = xiaotai_identity_layout_erase_ops(xiaotai_identity_settings(), ops);
+    for (size_t applied = 1; applied <= erases; ++applied) {
+        test_clear();
+        store_strings("new-id", "new-secret", "new-client");
+        store_versioned(versioned, make_versioned(versioned, 1, "2x-id", "2x-secret", "2x-client"));
+        CHECK(xiaotai_kv_commit(STRINGS, ops, applied, WAIT_MS) == XIAOTAI_OK);
+        CHECK(test_load(NULL) == (applied < erases ? XIAOTAI_IDENTITY_VALID : XIAOTAI_IDENTITY_ABSENT));
+        if (applied < erases) check_loaded("2x-id", "2x-secret", "2x-client");
+        else check_not_loaded();
+    }
+    CHECK(xiaotai_identity_state() == XIAOTAI_IDENTITY_ABSENT);
+    test_clear();
+    store_versioned(versioned, make_versioned(versioned, 1, "2x-id", "2x-secret", "2x-client"));
+    CHECK(xiaotai_kv_commit(STRINGS, ops, erases, WAIT_MS) == XIAOTAI_OK);
+    CHECK(test_load(NULL) == XIAOTAI_IDENTITY_ABSENT);
+}
+
 static void strings_read_failures(void)
 {
     static const char *const failed_keys[] = {NULL, "device_id", "secret", "client_id"};
@@ -316,8 +472,8 @@ static void strings_operations(void)
     const xiaotai_identity_settings_t *settings = xiaotai_identity_settings();
     CHECK(strcmp(settings->space, "tirtc_cfg") == 0);
 
-    /* Deployed order: device_id, secret, client_id, then the obsolete entry. */
-    CHECK(xiaotai_identity_layout_save_ops(settings, &identity, record, ops) == 4U);
+    /* Deployed order: device_id, secret, client_id, then the obsolete entries. */
+    CHECK(xiaotai_identity_layout_save_ops(settings, &identity, record, ops) == 5U);
     CHECK(ops[0].kind == XIAOTAI_KV_OP_SET_STR && strcmp(ops[0].key, "device_id") == 0 &&
           strcmp(ops[0].data, "test-id") == 0);
     CHECK(ops[1].kind == XIAOTAI_KV_OP_SET_STR && strcmp(ops[1].key, "secret") == 0 &&
@@ -325,10 +481,11 @@ static void strings_operations(void)
     CHECK(ops[2].kind == XIAOTAI_KV_OP_SET_STR && strcmp(ops[2].key, "client_id") == 0 &&
           strcmp(ops[2].data, "test-client") == 0);
     CHECK(ops[3].kind == XIAOTAI_KV_OP_ERASE && strcmp(ops[3].key, "endpoint") == 0);
+    CHECK(ops[4].kind == XIAOTAI_KV_OP_ERASE && strcmp(ops[4].key, "identity_v1") == 0);
 
     /* Applied: read back complete; the obsolete entry is gone. */
     test_set_str(STRINGS, "endpoint", "https://old.example");
-    CHECK(xiaotai_kv_commit(STRINGS, ops, 4, WAIT_MS) == XIAOTAI_OK);
+    CHECK(xiaotai_kv_commit(STRINGS, ops, 5, WAIT_MS) == XIAOTAI_OK);
     char text[64];
     CHECK(xiaotai_kv_get_str(STRINGS, "endpoint", text, sizeof(text), WAIT_MS) == XIAOTAI_ERR_NOT_FOUND);
     CHECK(test_load(NULL) == XIAOTAI_IDENTITY_VALID);
@@ -336,14 +493,14 @@ static void strings_operations(void)
 
     /* An empty client id is still written (deployed firmware always wrote it). */
     strcpy(identity.client_id, "");
-    CHECK(xiaotai_identity_layout_save_ops(settings, &identity, record, ops) == 4U);
+    CHECK(xiaotai_identity_layout_save_ops(settings, &identity, record, ops) == 5U);
     CHECK(ops[2].kind == XIAOTAI_KV_OP_SET_STR && strcmp(ops[2].data, "") == 0);
     strcpy(identity.client_id, "test-client");
 
     /* Every prefix a power loss can leave reads as unbound or as the new identity. */
-    for (size_t applied = 1; applied <= 4; ++applied) {
+    for (size_t applied = 1; applied <= 5; ++applied) {
         test_clear();
-        CHECK(xiaotai_identity_layout_save_ops(xiaotai_identity_settings(), &identity, record, ops) == 4U);
+        CHECK(xiaotai_identity_layout_save_ops(xiaotai_identity_settings(), &identity, record, ops) == 5U);
         CHECK(xiaotai_kv_commit(STRINGS, ops, applied, WAIT_MS) == XIAOTAI_OK);
         const xiaotai_identity_state_t state = test_load(NULL);
         if (applied == 1) {
@@ -354,18 +511,18 @@ static void strings_operations(void)
         }
     }
 
-    /* Erase: the three entries and the obsolete one, by name; a later owner's
+    /* Erase: the three entries and the obsolete ones, by name; a later owner's
      * entry in the namespace stays. */
     test_clear();
     store_strings("test-id", "test-secret", "test-client");
     test_set_str(STRINGS, "endpoint", "https://old.example");
     test_set_str(STRINGS, "other", "kept");
-    CHECK(xiaotai_identity_layout_erase_ops(xiaotai_identity_settings(), ops) == 4U);
-    const char *erased[] = {"device_id", "secret", "client_id", "endpoint"};
-    for (size_t i = 0; i < 4; ++i) CHECK(ops[i].kind == XIAOTAI_KV_OP_ERASE && strcmp(ops[i].key, erased[i]) == 0);
-    CHECK(xiaotai_kv_commit(STRINGS, ops, 4, WAIT_MS) == XIAOTAI_OK);
+    CHECK(xiaotai_identity_layout_erase_ops(xiaotai_identity_settings(), ops) == 5U);
+    const char *erased[] = {"device_id", "secret", "client_id", "endpoint", "identity_v1"};
+    for (size_t i = 0; i < 5; ++i) CHECK(ops[i].kind == XIAOTAI_KV_OP_ERASE && strcmp(ops[i].key, erased[i]) == 0);
+    CHECK(xiaotai_kv_commit(STRINGS, ops, 5, WAIT_MS) == XIAOTAI_OK);
     CHECK(test_load(NULL) == XIAOTAI_IDENTITY_ABSENT);
-    for (size_t i = 0; i < 4; ++i) {
+    for (size_t i = 0; i < 5; ++i) {
         CHECK(xiaotai_kv_get_str(STRINGS, erased[i], text, sizeof(text), WAIT_MS) == XIAOTAI_ERR_NOT_FOUND);
     }
     CHECK(xiaotai_kv_get_str(STRINGS, "other", text, sizeof(text), WAIT_MS) == XIAOTAI_OK && strcmp(text, "kept") == 0);
@@ -405,6 +562,8 @@ static void record_operations(void)
 int main(void)
 {
     strings_reads();
+    versioned_reads();
+    versioned_operations();
     strings_read_failures();
     strings_classifier();
     record_reads();

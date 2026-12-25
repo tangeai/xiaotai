@@ -54,6 +54,31 @@ class AppOnlyFlash(unittest.TestCase):
             with self.assertRaises(af.PlanError):
                 af.read_csv(csv)
 
+    def test_szpi_documented_command_refuses_the_2x_layout(self):
+        """同一块实战派的两套固件不能互刷：照文档原命令执行，不只检查文档文字。"""
+        v3 = ROOT / "firmware/esp-idf/esp32s3/szpi-s3-xiaotai"
+        v2 = ROOT / "firmware/esp-idf/esp32s3/lckfb-esp32s3-xiaotai"
+        rows = {project: af.read_csv(project / "partitions.csv") for project in (v3, v2)}
+        self.assertEqual([row[3] for row in rows[v2] if row[0] in ("otadata", "ota_0")], [0x10000, 0x20000])
+        files = {"0x0": "bootloader/bootloader.bin", "0x8000": "partition_table/partition-table.bin"}
+        with tempfile.TemporaryDirectory() as tmp:
+            build = self.build(tmp, rows[v3], app_offset=0x10000, chip="esp32s3", files=files)
+            table = Path(tmp) / "board_pt.bin"
+            for guide in (ROOT / "docs/boards/lckfb-szpi-esp32s3/README.md", v3 / "README.md"):
+                command, = [line for line in guide.read_text(encoding="utf-8").splitlines()
+                            if line.startswith("python3 tools/firmware/app_only_flash.py ")]
+                named = {"<构建目录>": str(build), "<串口>": "PORT", "board_pt.bin": str(table),
+                         v3.relative_to(ROOT).as_posix(): str(v3)}
+                args = [named.get(word, word) for word in command.split()[2:]]
+                for project, code, message in ((v3, 0, "write-flash 0x10000"), (v2, 1, "board has no app slot factory")):
+                    with self.subTest(guide=guide.parent.name, board=project.name):
+                        table.write_bytes(board_bytes(rows[project]))
+                        out = io.StringIO()
+                        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+                            self.assertEqual(af.main(args), code, out.getvalue())
+                        self.assertIn(message, out.getvalue())
+                        self.assertEqual(out.getvalue().count("write-flash"), 1 - code)
+
     def build(self, tmp, rows, app_offset=0x210000, app_size=0x1000, chip="esp32s31", files=None):
         build = Path(tmp)
         (build / "partition_table").mkdir()
@@ -107,6 +132,28 @@ class AppOnlyFlash(unittest.TestCase):
         self.assertNotIn("--no-stub", command)
         nvs = next(row for row in rows if row[0] == "nvs")
         self.assertLessEqual(nvs[3] + nvs[4], 0x10000)  # settings sit below the only written offset
+
+    def test_xmini_documented_command_runs(self):
+        """应用槽在 0x10000，低于工具默认的 2 MB 保护线，文档命令必须自带参数才跑得通。"""
+        project = ROOT / "firmware/esp-idf/esp32c3/xmini-c3-xiaotai"
+        rows = af.read_csv(project / "partitions.csv")
+        with tempfile.TemporaryDirectory() as tmp:
+            build = self.build(tmp, rows, app_offset=0x10000, chip="esp32c3",
+                               files={"0x0": "bootloader/bootloader.bin", "0x8000": "partition_table/partition-table.bin"})
+            table = Path(tmp) / "board_pt.bin"
+            for guide in (ROOT / "docs/boards/xmini-c3-v3/README.md", project / "README.md"):
+                command, = [line for line in guide.read_text(encoding="utf-8").splitlines()
+                            if line.startswith("python3 tools/firmware/app_only_flash.py ")]
+                named = {"<构建目录>": str(build), "<串口>": "PORT", "board_pt.bin": str(table),
+                         project.relative_to(ROOT).as_posix(): str(project)}
+                args = [named.get(word, word) for word in command.split()[2:]]
+                for board, code in ((rows, 0), (replace(rows, "factory", offset=0x20000, size=0xfe0000), 1)):
+                    with self.subTest(guide=guide.parent.name, code=code):
+                        table.write_bytes(board_bytes(board))
+                        out = io.StringIO()
+                        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+                            self.assertEqual(af.main(args), code, out.getvalue())
+                        self.assertEqual(out.getvalue().count("write-flash 0x10000"), 1 - code)
 
     def test_main_accepts_the_new_options(self):
         rows = af.read_csv(MOSAICO / "partitions.csv")

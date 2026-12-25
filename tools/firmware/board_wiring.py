@@ -14,8 +14,9 @@ GPIO = {
     "esp32p4": set(range(55)),
 }
 DRIVERS = {
+    "gpio_expander": {"pca9557"},
     "display": {"ssd1306", "st7789", "st7796", "co5300"},
-    "audio": {"es8311"},
+    "audio": {"es8311", "inmp441_max98357a"},
     "buttons": {"button_gpio"},
     "network": {"wifi", "hosted"},
     "camera": {"csi", "dvp"},
@@ -34,10 +35,26 @@ ESP_MAX_BUTTONS = 4
 # (Kconfig.hw_support ESP32P4_REV_MIN_{100,300,301} + Kconfig.cpu).
 P4_REVISION_CPU_MHZ = {100: 360, 300: 400, 301: 400}
 SLAVE_VERSION_RE = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+\Z")
+COPROCESSOR_KEY_RE = re.compile(r"^[a-z][a-z0-9_-]*\Z")
+COPROCESSOR_TARGET_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*\Z")
+# Single-line safe identifier for C/CMake/path-safe coprocessor app_project values.
+APP_PROJECT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*\Z")
+ESP_HOSTED_TARGETS = frozenset({
+    "esp32", "esp32s2", "esp32s3", "esp32c2", "esp32c3", "esp32c5", "esp32c6", "esp32c61",
+})
+COPROCESSOR_ROLES = frozenset({"wifi", "ble", "thread", "cellular", "gpio"})
+COPROCESSOR_BUSES = frozenset({"sdio", "spi", "spi-hd", "uart", "usb"})
+COPROCESSOR_MODES = frozenset({"streaming", "packet"})
+COPROCESSOR_STACKS = frozenset({"esp-hosted", "esp-at", "at-modem", "custom-rpc"})
+COPROCESSOR_PROVISIONINGS = frozenset({"factory-updater", "partition-ota", "http-ota", "manual"})
 # Required and optional members. Names map to HAL fields, never free-form C.
 FIELDS = {
+    "pca9557": ("address outputs", ""),
     "i2c": ("port sda_pin scl_pin hz pullup", ""),
     "i2s": ("i2s_port mclk_pin bclk_pin ws_pin din_pin dout_pin", "mclk_multiple dma_descriptors dma_frames"),
+    "i2s_rx": ("i2s_port bclk_pin ws_pin din_pin", ""),
+    "i2s_tx": ("i2s_port bclk_pin ws_pin dout_pin", ""),
+    "inmp441_max98357a": ("mic_slot", ""),
     "spi": ("spi_host sclk_pin mosi_pin hz", ""),
     "sdio": ("clk_pin cmd_pin data_pins reset_pin", "reset_active_level slave_version"),
     "qspi": ("spi_host sclk_pin data_pins hz", ""),
@@ -51,7 +68,7 @@ FIELDS = {
     "hosted": ("", "link_timeout_ms tx_buffers_on_demand"),
     "ssd1306": ("address", "alternate_address mirror_x mirror_y"),
     "lcd": ("cs_pin dc_pin reset_pin backlight_pin transfer_pixels",
-            "spi_mode bgr invert swap_xy mirror_x mirror_y backlight_active_low backlight_hz "
+            "spi_mode bgr invert swap_xy mirror_x mirror_y backlight_active_low backlight_hz backlight_mode "
             "backlight_timer backlight_channel touch_address touch_reset_pin touch_mirror_x touch_mirror_y touch_swap_xy"),
     "st7701": ("pixel_clock_hz format buffers hbp hsync hfp vbp vsync vfp rotation reset_pin backlight_pin",
                "backlight_hz backlight_active_low"),
@@ -59,7 +76,7 @@ FIELDS = {
                "touch_address touch_hz touch_mirror_x touch_mirror_y touch_swap_xy gap_x switch_only init_commands"),
     "csi": ("sccb_hz sensor_address sensor_id_reg sensor_id fps", "rotation buffers setup"),
     "dvp": ("xclk_pin xclk_hz xclk_timer xclk_channel data_pins vsync_pin href_pin pclk_pin",
-            "sensor_id alternate_sensor_id rotation buffers power_settle_ms"),
+            "sensor_id alternate_sensor_id rotation buffers power_settle_ms power_pin"),
 }
 FLAGS = set("pullup active_low mirror_x mirror_y bgr invert swap_xy touch_mirror_x touch_mirror_y "
             "touch_swap_xy amp_active_low backlight_active_low tx_buffers_on_demand polling switch_only".split())
@@ -125,7 +142,125 @@ def validate_routes(board):
         expected = 2 if panel.get("driver") == "gc9d01_dual_sdk" else 1
         if board["peripherals"].get("display", {}).get("count", 1) != expected:
             raise WiringError("/peripherals/display/count", "peripherals.display.count does not match panel driver")
+    _validate_coprocessors(board)
     _validate_gpio_ownership(board)
+
+
+def _validate_coprocessors(board):
+    """Validate optional top-level coprocessors and wiring-level coprocessor references."""
+    def require(condition, pointer, message):
+        if not condition:
+            raise WiringError(pointer, message)
+
+    coprocessors = board.get("coprocessors")
+    wiring = board.get("wiring") if isinstance(board.get("wiring"), dict) else None
+    buses = wiring.get("buses") if isinstance(wiring, dict) and isinstance(wiring.get("buses"), dict) else None
+    devices = wiring.get("devices") if isinstance(wiring, dict) and isinstance(wiring.get("devices"), dict) else None
+
+    if coprocessors is not None:
+        require(board.get("schema_version") == 2, "/coprocessors", "coprocessors requires schema_version 2")
+        require(isinstance(coprocessors, dict) and bool(coprocessors),
+                "/coprocessors", "coprocessors must be a non-empty object")
+        has_factory_updater = False
+        for key, entry in coprocessors.items():
+            prefix = f"/coprocessors/{key}"
+            require(isinstance(key, str) and bool(COPROCESSOR_KEY_RE.fullmatch(key)),
+                    prefix, f"invalid coprocessor key {key!r}")
+            require(isinstance(entry, dict)
+                    and {"target", "roles", "transport", "firmware"} <= entry.keys()
+                    <= {"target", "module", "flash_bytes", "roles", "transport", "firmware"},
+                    prefix, "missing or unknown coprocessor fields")
+
+            target = entry["target"]
+            require(isinstance(target, str) and bool(COPROCESSOR_TARGET_RE.fullmatch(target)),
+                    prefix + "/target", f"invalid coprocessor target {target!r}")
+            if "module" in entry:
+                mod = entry["module"]
+                require(isinstance(mod, str) and bool(mod.strip()) and "\n" not in mod and "\r" not in mod,
+                        prefix + "/module", "coprocessor module must be a non-empty single-line string")
+            if "flash_bytes" in entry:
+                fb = entry["flash_bytes"]
+                require(type(fb) is int and fb >= 1, prefix + "/flash_bytes",
+                        "coprocessor flash_bytes must be a positive integer")
+
+            roles = entry["roles"]
+            require(isinstance(roles, list) and bool(roles)
+                    and all(isinstance(r, str) and r in COPROCESSOR_ROLES for r in roles)
+                    and len(set(roles)) == len(roles),
+                    prefix + "/roles", "coprocessor roles must be a non-empty list of unique valid roles")
+
+            transport = entry["transport"]
+            require(isinstance(transport, dict)
+                    and {"bus"} <= transport.keys() <= {"bus", "mode", "clock_khz", "bus_width"},
+                    prefix + "/transport", "missing or unknown coprocessor transport fields")
+            bus = transport["bus"]
+            require(isinstance(bus, str) and bus in COPROCESSOR_BUSES,
+                    prefix + "/transport/bus", f"invalid coprocessor transport bus {bus!r}")
+            if "mode" in transport:
+                require(isinstance(transport["mode"], str) and transport["mode"] in COPROCESSOR_MODES,
+                        prefix + "/transport/mode", "invalid coprocessor transport mode")
+            if "clock_khz" in transport:
+                require(type(transport["clock_khz"]) is int and transport["clock_khz"] >= 1,
+                        prefix + "/transport/clock_khz", "invalid coprocessor transport clock_khz")
+            if "bus_width" in transport:
+                require(type(transport["bus_width"]) is int and transport["bus_width"] in (1, 4),
+                        prefix + "/transport/bus_width", "coprocessor bus_width must be 1 or 4")
+
+            firmware = entry["firmware"]
+            require(isinstance(firmware, dict)
+                    and {"stack", "provisioning"} <= firmware.keys()
+                    <= {"stack", "protocol_version", "app_project", "provisioning"},
+                    prefix + "/firmware", "missing or unknown coprocessor firmware fields")
+            stack = firmware["stack"]
+            require(isinstance(stack, str) and stack in COPROCESSOR_STACKS,
+                    prefix + "/firmware/stack", f"invalid coprocessor stack {stack!r}")
+            provisioning = firmware["provisioning"]
+            require(isinstance(provisioning, str) and provisioning in COPROCESSOR_PROVISIONINGS,
+                    prefix + "/firmware/provisioning", f"invalid coprocessor provisioning {provisioning!r}")
+            if provisioning == "factory-updater":
+                has_factory_updater = True
+            if stack == "esp-hosted":
+                require(target in ESP_HOSTED_TARGETS,
+                        prefix + "/target", f"esp-hosted target {target!r} is not an official Espressif target")
+                require("protocol_version" in firmware,
+                        prefix + "/firmware/protocol_version", "esp-hosted requires firmware.protocol_version")
+            if "protocol_version" in firmware:
+                ver = firmware["protocol_version"]
+                require(isinstance(ver, str) and "\n" not in ver and bool(SLAVE_VERSION_RE.fullmatch(ver)),
+                        prefix + "/firmware/protocol_version", "invalid coprocessor protocol_version")
+            if "app_project" in firmware:
+                proj = firmware["app_project"]
+                require(isinstance(proj, str) and bool(APP_PROJECT_RE.fullmatch(proj)) and ".." not in proj,
+                        prefix + "/firmware/app_project",
+                        "coprocessor app_project must be a safe single-line identifier")
+
+            if buses is not None:
+                if bus in ("sdio", "spi"):
+                    require(bus in buses, prefix + "/transport/bus",
+                            f"coprocessor {key} requires wiring.buses.{bus}")
+                elif bus == "spi-hd":
+                    require("spi" in buses or "qspi" in buses, prefix + "/transport/bus",
+                            f"coprocessor {key} requires wiring.buses.spi or wiring.buses.qspi")
+
+        if buses is not None and isinstance(buses.get("sdio"), dict):
+            require("slave_version" not in buses["sdio"], "/wiring/buses/sdio/slave_version",
+                    "cannot mix top-level coprocessors with deprecated wiring.buses.sdio.slave_version")
+        if wiring is not None and "p4" in wiring and has_factory_updater:
+            p4 = wiring.get("p4")
+            require(isinstance(p4, dict) and p4.get("partition_layout") == "factory-dual-ota",
+                    "/wiring/p4/partition_layout",
+                    "factory-updater coprocessor requires wiring.p4.partition_layout = factory-dual-ota")
+
+    if devices is not None and isinstance(devices.get("network"), dict) and "coprocessor" in devices["network"]:
+        network = devices["network"]
+        ref = network["coprocessor"]
+        require(network.get("driver") == "hosted", "/wiring/devices/network/coprocessor",
+                "wiring.devices.network.coprocessor requires driver = hosted")
+        require(isinstance(ref, str) and bool(COPROCESSOR_KEY_RE.fullmatch(ref)),
+                "/wiring/devices/network/coprocessor", f"invalid coprocessor reference {ref!r}")
+        require(isinstance(coprocessors, dict) and ref in coprocessors,
+                "/wiring/devices/network/coprocessor",
+                f"dangling coprocessor reference {ref!r}: not found in top-level coprocessors")
 
 
 def _validate_gpio_ownership(board):
@@ -281,9 +416,36 @@ def validate(board):
     validate_drivers(board)
 
 
+def _validate_linux_route(board):
+    # The device tree owns all physical routes. Only the shared logical
+    # network reference can be selected here. validate_routes checks its key.
+    wiring = board["wiring"]
+    devices = wiring.get("devices") if isinstance(wiring, dict) else None
+    network = devices.get("network") if isinstance(devices, dict) else None
+    if (not isinstance(network, dict) or set(wiring) != {"devices"} or set(devices) != {"network"}
+            or set(network) != {"driver", "coprocessor"} or network["driver"] != "hosted"):
+        raise WiringError("/wiring", "Linux wiring selects a hosted network coprocessor only")
+
+
 def validate_drivers(board):
+    if board["platform"] == "linux":
+        return _validate_linux_route(board)
     if board["platform"] == "beken" and board.get("schema_version") == 2:
         return _validate_bk7258(board)
+    validate_contract(board)
+    # The current generator emits literal HAL members. Never emit a virtual
+    # output as a GPIO, silently leave CS floating or prune a consumer.
+    devices = board["wiring"]["devices"]
+    if "gpio_expander" in devices:
+        raise WiringError("/wiring/devices/gpio_expander", "expander assembly not implemented")
+    if "backlight_mode" in devices.get("display", {}):
+        raise WiringError("/wiring/devices/display/backlight_mode", "digital backlight assembly not implemented")
+    if devices["audio"]["driver"] == "inmp441_max98357a":
+        raise WiringError("/wiring/devices/audio/driver", "split I2S assembly not implemented")
+
+
+def validate_contract(board):
+    """Check electrical declarations only. Production callers must use validate()."""
     path = "/wiring"
 
     def require(condition, message, pointer=None):
@@ -316,12 +478,25 @@ def validate_drivers(board):
         require("aec" not in caps, "no AEC provider in this profile", "/capabilities")
     buses, devices = wiring["buses"], wiring["devices"]
     require(isinstance(devices, dict) and {"audio", "network"} <= devices.keys() <= ALL_DEVICE_ROLES,
-            "expected audio, network and optional display/touch/adc/buttons/camera")
-    addresses = set()
+            "expected audio, network and optional display/touch/adc/buttons/camera/gpio_expander")
+    addresses, lines = set(), set()
+
+    def virtual_output(value, field):
+        require(isinstance(value, dict) and value.get("expander") == "pca9557" and
+                value.keys() <= {"expander", "line", "active_low", "external_pullup"} and
+                type(value.get("active_low")) is bool, "invalid expander reference")
+        require("gpio_expander" in devices, "missing expander")
+        line = value.get("line")
+        require(type(line) is int and 0 <= line < 8, "invalid expander line")
+        require(line not in lines, "duplicate expander line")
+        require(field != "cs_pin" or value["active_low"], "external CS must be active low")
+        require(value.get("external_pullup") is True if line == 0 else "external_pullup" not in value,
+                "external_pullup required only for open-drain P0")
+        lines.add(line)
 
     def pin(value, field):
         require(type(value) is int, field + " must be a GPIO number")
-        if value == -1 and field in ("amp_pin", "reset_pin", "touch_reset_pin", "backlight_pin", "int_pin"):
+        if value == -1 and field in ("amp_pin", "reset_pin", "touch_reset_pin", "backlight_pin", "int_pin", "xclk_pin"):
             return
         require(value in GPIO[target], f"invalid GPIO {value}: {field}")
         require(value not in straps or allowed.get(path) == value, "undocumented strapping pin")
@@ -338,6 +513,11 @@ def validate_drivers(board):
             path = prefix + "/" + key
             if key in FLAGS:
                 require(type(value) is bool, key + " must be boolean")
+            elif key == "power_pin" or (isinstance(value, dict) and
+                                        (kind, key) in (("lcd", "cs_pin"), ("es8311", "amp_pin"))):
+                virtual_output(value, key)
+            elif key == "backlight_mode":
+                require(value == "gpio", "invalid backlight mode")
             elif key == "pin" or key.endswith("_pin"):
                 pin(value, key)
             elif key == "data_pins":
@@ -415,8 +595,13 @@ def validate_drivers(board):
         require(isinstance(spec, dict) and isinstance(spec.get("driver"), str) and
                 spec["driver"] in _drivers_for(role), f"unsupported {role} driver")
         driver = spec["driver"]
+        # Keep wiring-layer network.coprocessor separate from HAL factory FIELDS["hosted"]
+        # so boards/schema/devices.json catalog parity stays intact.
+        ignored = {"driver", "coprocessor"} if (role == "network" and driver == "hosted") else {"driver"}
         fields("lcd" if driver in ("st7789", "st7796") else driver,
-               {k: v for k, v in spec.items() if k != "driver"}, f"/wiring/devices/{role}")
+               {k: v for k, v in spec.items() if k not in ignored}, f"/wiring/devices/{role}")
+
+    _validate_coprocessors(board)
 
     if "p4" in wiring:
         require(target == "esp32p4", "p4 configuration requires esp32p4", "/wiring/p4")
@@ -436,18 +621,45 @@ def validate_drivers(board):
                     "p4 partition_layout requires 32 MiB flash", "/resources/flash_bytes")
 
     display, audio = devices.get("display", {}), devices["audio"]
+    split = audio["driver"] == "inmp441_max98357a"
+    if split:
+        require(target == "esp32s3" and "adc" not in devices,
+                "split I2S needs ESP32-S3 without an ADC", "/wiring/devices/audio")
+        require(audio["mic_slot"] <= 1, "standard I2S has two slots", "/wiring/devices/audio/mic_slot")
     panel = display.get("driver")
     expected = {"i2c", "i2s"}
-    if target == "esp32p4":
-        expected.add("sdio")
+    require(isinstance(buses, dict), "expected buses", "/wiring/buses")
+    coprocessors = board.get("coprocessors")
+    if isinstance(coprocessors, dict):
+        for co in coprocessors.values():
+            co_bus = co["transport"]["bus"]
+            if co_bus in ("sdio", "spi"):
+                expected.add(co_bus)
+            elif co_bus == "spi-hd":
+                expected.add("qspi" if "qspi" in buses else "spi")
+    if devices["network"]["driver"] == "hosted":
+        has_hosted_co = (
+            "coprocessor" in devices["network"]
+            or (isinstance(coprocessors, dict)
+                and any(co["firmware"]["stack"] == "esp-hosted" for co in coprocessors.values()))
+        )
+        if not has_hosted_co:
+            expected.add("sdio")
     if panel == "st7701":
         expected.add("dsi")
     elif panel and panel != "ssd1306":
         expected.add("qspi" if panel == "co5300" else "spi")
-    require(isinstance(buses, dict), "expected buses", "/wiring/buses")
     for bus in sorted(expected ^ buses.keys()):
         raise WiringError("/wiring/buses/" + bus, "bus set does not match devices")
     for name, spec in buses.items():
+        if name == "i2s" and split:
+            require(isinstance(spec, dict) and spec.keys() == {"rx", "tx"},
+                    "expected separate RX and TX", "/wiring/buses/i2s")
+            for direction in ("rx", "tx"):
+                fields("i2s_" + direction, spec[direction], "/wiring/buses/i2s/" + direction)
+            require(spec["rx"]["i2s_port"] != spec["tx"]["i2s_port"],
+                    "independent clocks require distinct ports", "/wiring/buses/i2s/tx/i2s_port")
+            continue
         fields(name, spec, "/wiring/buses/" + name)
     if "sdio" in buses:
         require(buses["sdio"]["reset_pin"] >= 0, "Hosted requires a reset pin", "/wiring/buses/sdio/reset_pin")
@@ -505,8 +717,10 @@ def validate_drivers(board):
     elif "touch_address" in display:
         required.add("touch")
         touch = parts.get("touch", {}).get("part")
-        require(touch in (("CST9217", "CST9220", "CST9217/CST9220") if panel == "co5300" else ("FT5x06",)),
+        require(touch in (("CST9217", "CST9220", "CST9217/CST9220", "CST820") if panel == "co5300" else ("FT5x06",)),
                 "touch controller mismatch", "/peripherals/touch/part")
+        require(touch != "CST820" or display["touch_address"] == 0x15,
+                "CST820 answers at 0x15 only", "/wiring/devices/display/touch_address")
     else:
         require(not any(k.startswith("touch_") for k in display),
                 "touch_address required", "/wiring/devices/display/touch_address")
@@ -523,8 +737,9 @@ def validate_drivers(board):
         require(cap in required | {"aec", "usb-cdc"}, "capabilities do not match devices", pointer)
         require(cap != "usb-cdc" or target == "esp32s31", "USB CDC requires the S31 profile", pointer)
     require(required <= caps, "capabilities do not match devices", "/capabilities")
-    for role, part in (("display", (panel or "").upper()), ("speaker", "ES8311"),
-                       ("microphone", "ES7210" if ("adc" in devices or "adc_address" in audio) else "ES8311")):
+    mic = "ES7210" if ("adc" in devices or "adc_address" in audio) else "ES8311"
+    for role, part in (("display", (panel or "").upper()), ("speaker", "MAX98357A" if split else "ES8311"),
+                       ("microphone", "INMP441" if split else mic)):
         if role == "display" and not panel:
             continue
         path = f"/peripherals/{role}/part"
@@ -566,27 +781,41 @@ def validate_drivers(board):
         gap = display.get("gap_x", 0)
         for axis in ("width", "height"):
             require(parts["display"][axis] % 2 == 0, "expected even panel extent", "/peripherals/display/" + axis)
-        # Do not activate new controls before the driver can honor them.
-        require(gap == 0, "column offset not implemented", "/wiring/devices/display/gap_x")
-        require(not display.get("switch_only"), "power-only control not implemented",
-                "/wiring/devices/display/switch_only")
+        require(gap % 2 == 0 and gap + width <= 65536, "invalid column offset", "/wiring/devices/display/gap_x")
         require(2 <= display["transfer_pixels"] // width <= 65535,
                 "invalid row budget", "/wiring/devices/display/transfer_pixels")
         require(not display.get("touch_swap_xy") or width == height,
                 "cannot transpose rectangular touch", "/wiring/devices/display/touch_swap_xy")
     if display.get("backlight_pin", -1) >= 0:
-        require("backlight_hz" in display, "backlight needs PWM frequency", "/wiring/devices/display/backlight_hz")
+        require("backlight_mode" in display or "backlight_hz" in display,
+                "backlight needs PWM frequency", "/wiring/devices/display/backlight_hz")
     elif panel == "st7701":
         require("backlight_hz" not in display,
                 "st7701 backlight_hz requires connected backlight_pin", "/wiring/devices/display/backlight_hz")
+    if "backlight_mode" in display:
+        require(display["backlight_pin"] >= 0 and "backlight_active_low" in display,
+                "digital backlight needs GPIO and polarity", "/wiring/devices/display/backlight_pin")
+        require(not {"backlight_hz", "backlight_timer", "backlight_channel"} & display.keys(),
+                "digital backlight conflicts with PWM fields", "/wiring/devices/display/backlight_mode")
     require("alternate_address" not in audio or "address" in audio,
             "missing primary codec address", "/wiring/devices/audio/address")
-    if "address" not in audio:
+    if not split and "address" not in audio:
         require(24 not in addresses, "default codec address already used", "/wiring/devices/audio/address")
     hooks = wiring.get("hooks", [])
+    if "gpio_expander" in devices:
+        chip = devices["gpio_expander"]
+        path = "/wiring/devices/gpio_expander"
+        require(target == "esp32s3", "no expander profile on target", path + "/driver")
+        require(0x18 <= chip["address"] <= 0x1f, "invalid PCA9557 address", path + "/address")
+        require(buses["i2c"]["hz"] <= 400000, "PCA9557 requires at most 400000 Hz", "/wiring/buses/i2c/hz")
+        require(lines and chip["outputs"] == sum(1 << n for n in lines),
+                "expander outputs must match owned lines", path + "/outputs")
+        require(not hooks, "expander conflicts with hooks", "/wiring/hooks")
+        require(not isinstance(audio.get("amp_pin"), dict) or "amp_active_low" not in audio,
+                "duplicate amplifier polarity", "/wiring/devices/audio/amp_active_low")
     require(isinstance(hooks, list) and all(h in ("init", "amp", "camera_power") for h in hooks) and
             len(set(hooks)) == len(hooks), "invalid hooks", "/wiring/hooks")
-    require("amp" not in hooks or audio["amp_pin"] == -1, "amp hook conflicts with GPIO", "/wiring/devices/audio/amp_pin")
+    require("amp" not in hooks or audio.get("amp_pin") == -1, "amp hook conflicts with GPIO", "/wiring/devices/audio/amp_pin")
     if "camera_power" in hooks:
         require(devices.get("camera", {}).get("driver") == "dvp", "power needs DVP",
                 f"/wiring/hooks/{hooks.index('camera_power')}")

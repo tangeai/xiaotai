@@ -17,6 +17,30 @@ class TerminalLayers(unittest.TestCase):
         self.assertTrue(files, prefix)
         return [(p.relative_to(ROOT), p.read_text(encoding="utf-8")) for p in files]
 
+    def test_live_startup_has_no_parallel_module_registry(self):
+        for name in ("common/framework/include/xiaotai/runtime.h",
+                     "common/framework/src/runtime.c"):
+            self.assertFalse((ROOT / name).exists(), name)
+        boot = (ROOT / "core/desk/companion/assembly.c").read_text("utf-8")
+        self.assertIn('#include "xiaotai/app_start.h"', boot)
+        self.assertIn("xiaotai_app_start(", boot)
+        for name in ("hal/src/integrated_entry.c", "firmware/linux/main.c",
+                     "port/include/xiaotai/port/entry.h"):
+            body = (ROOT / name).read_text("utf-8")
+            self.assertNotRegex(body, r"xiaotai/runtime\.h|xiaotai_runtime_t|xiaotai_entry_module", name)
+
+    def test_ui_contract_is_independent_of_the_wifi_driver(self):
+        root = ROOT / "common/framework/include/xiaotai"
+        self.assertFalse((root / "terminal_endpoints.h").exists())
+        for path in (*root.glob("terminal_*.h"), *self.ui_sources()):
+            body = path.read_text("utf-8")
+            self.assertNotRegex(body, r"port/wifi|XtWifi|XtNetworkSnapshot|XT_WIFI_", str(path))
+            self.assertNotRegex(body, r"\b(?:app_model_|app_network_|app_wakeword_|app_recognition_|"
+                                      r"app_ui_submit\(|app_ui_snapshot\(|vision_monitor_snapshot\()", str(path))
+
+    def ui_sources(self):
+        return (ROOT / "app/status_panel/companion/src").glob("*.c")
+
     def test_shared_impl_and_private_driver_boundary(self):
         for path in ("core/desk/src/live_business.c", "core/desk/companion/ui_contract.c"):
             self.assertIn('#include "live_ui.inc"', (ROOT / path).read_text("utf-8"))

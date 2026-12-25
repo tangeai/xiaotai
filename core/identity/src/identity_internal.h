@@ -18,6 +18,12 @@
 #define XIAOTAI_IDENTITY_KEY_SECRET "secret"
 #define XIAOTAI_IDENTITY_KEY_CLIENT_ID "client_id"
 #define XIAOTAI_IDENTITY_KEY_ENDPOINT "endpoint"
+/* The record 2.x keeps in the same namespace since v1.2.0 instead of the
+ * separate entries, which it removes; read before the separate entries:
+ * uint32 version = 1 (little endian), char device_id[65], secret[257],
+ * client_id[65], one byte of padding. */
+#define XIAOTAI_IDENTITY_KEY_VERSIONED "identity_v1"
+#define XIAOTAI_IDENTITY_VERSIONED_BYTES 392U
 /* The one entry of the record layout and its exact size:
  * char device_id[65]; char device_key[257]. */
 #define XIAOTAI_IDENTITY_KEY_RECORD "identity"
@@ -27,7 +33,7 @@
 /* "<prefix>-" plus 12 hex digits must fit the client id. */
 #define XIAOTAI_IDENTITY_PREFIX_MAX (XIAOTAI_IDENTITY_CLIENT_ID_MAX - 13U)
 /* Most storage operations of one save or erase (separate-entry layout). */
-#define XIAOTAI_IDENTITY_OPS_MAX 4U
+#define XIAOTAI_IDENTITY_OPS_MAX 5U
 
 xiaotai_err_t identity_install_setting_store(void);
 
@@ -70,16 +76,19 @@ xiaotai_err_t xiaotai_identity_classify_record(xiaotai_err_t result, const uint8
 
 /* Reads the identity in the configured layout with the storage port's
  * synchronous calls, each waiting at most XIAOTAI_KV_WAIT_MAX_MS, and
- * classifies it as above. The separate-entry layout reads device_id, then
- * secret, then client_id only when both are in range, and stops at the first
- * storage failure. [any task that may wait for storage] */
+ * classifies it as above. The separate-entry layout reads the record of 2.x
+ * first (VALID, or INCOMPLETE when 2.x would reject it). Only without one it
+ * reads device_id, then secret, then client_id only when both are in range.
+ * It stops at the first storage failure.
+ * [any task that may wait for storage] */
 xiaotai_err_t xiaotai_identity_layout_read(const xiaotai_identity_settings_t *settings, xiaotai_identity_t *identity,
                                            xiaotai_identity_state_t *state);
 
 /* Operations of a save in the configured layout; returns their count.
  * Separate entries: SET_STR device_id, SET_STR secret, SET_STR client_id,
- * ERASE endpoint, in this order, so that every prefix a power loss can leave
- * reads as INCOMPLETE or as the new identity. Record: one SET of the 322-byte
+ * ERASE endpoint, ERASE the record of 2.x, in this order, so that every prefix
+ * a power loss can leave reads as INCOMPLETE, as the identity 2.x stored or as
+ * the new identity. Record: one SET of the 322-byte
  * record built in record (zero after each terminator). The operations point
  * into identity and record, which the caller keeps until the storage port
  * copied them. identity must be valid (xiaotai_identity_valid). */
@@ -88,7 +97,8 @@ size_t xiaotai_identity_layout_save_ops(const xiaotai_identity_settings_t *setti
                                         xiaotai_kv_op_t ops[XIAOTAI_IDENTITY_OPS_MAX]);
 
 /* Operations of an erase; returns their count. Separate entries: ERASE of the
- * three entries and of "endpoint". Record: ERASE of the record entry only (its
+ * three entries, "endpoint", then the record of 2.x so a partial erase never
+ * falls back to stale strings. Record: ERASE of the record entry only (its
  * namespace holds other owners' data). */
 size_t xiaotai_identity_layout_erase_ops(const xiaotai_identity_settings_t *settings,
                                          xiaotai_kv_op_t ops[XIAOTAI_IDENTITY_OPS_MAX]);

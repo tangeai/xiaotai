@@ -1,16 +1,27 @@
 """Drive the real download and confirmation workers with offline SDK boundaries."""
 from pathlib import Path
+import re
 import unittest
 from test_s3_product_regressions import function, run_c
 
 ROOT = Path(__file__).resolve().parents[2]
 OTA = ROOT / 'platforms/esp-idf/components/starter_ota/starter_ota.c'
+IDF = ROOT / 'firmware/esp-idf'
+
+
+def project_name(directory):
+    """The name ESP-IDF writes into the image: project(<name>) of that build."""
+    return re.search(r'^project\((\w+)\)', (IDF / directory / 'CMakeLists.txt').read_text(encoding='utf-8'), re.M)[1]
 
 
 class Worker(unittest.TestCase):
     def test_bad_digest_interruption_and_confirm(self):
         worker = OTA.read_text().split('#define OTA_READ_BYTES', 1)[1]
-        run_c(r'''
+        installed = project_name('esp32s3/lckfb-esp32s3-xiaotai')
+        shared = project_name('app')
+        self.assertNotEqual(installed, shared)
+        self.assertLess(max(len(installed), len(shared)), 32)
+        run_c(f'#define INSTALLED "{installed}"\n#define SHARED "{shared}"\n' + r'''
 #include <assert.h>
 #include <stdlib.h>
 #include <stdio.h>
@@ -26,7 +37,7 @@ typedef struct {const char *label; unsigned size;} esp_partition_t;
 typedef struct {char version[32], project_name[32];} esp_app_desc_t;
 typedef struct {const char *url; void *crt_bundle_attach; int timeout_ms; bool disable_auto_redirect;} esp_http_client_config_t;
 static esp_partition_t fake_slot={"ota_1",4096};
-static esp_app_desc_t app={"2.0.0+build.2","demo"};
+static esp_app_desc_t app={"2.0.0+build.2",INSTALLED},image={"2.0.0+build.2",INSTALLED};
 static int scenario, reads, aborts, switches, confirms, restarts, closes;
 static int64_t clock_us=1;
 static void (*task)(void*);
@@ -64,7 +75,7 @@ static int esp_http_client_read(void *http,char *p,int n){
 #define esp_ota_write(h,b,n) 0
 #define esp_ota_end(h) 0
 #define esp_ota_abort(h) (++aborts)
-#define esp_ota_get_partition_description(slot,d) (*(d)=app,0)
+#define esp_ota_get_partition_description(slot,d) (*(d)=image,0)
 #define esp_app_get_description() (&app)
 #define esp_ota_get_next_update_partition(p) (&fake_slot)
 #define esp_ota_set_boot_partition(p) (++switches,0)
@@ -90,6 +101,17 @@ int main(void){
         assert(switches==(scenario==3) && restarts==switches);
     }
     assert(aborts==2);
+    /* The 3.0 application is another project with another partition table: even
+     * with the right size, digest and version it is never made bootable. */
+    strcpy(image.project_name,SHARED);
+    reads=0;starter_ota_service(true,false);starter_ota_offer("","2.0.0",1);
+    assert(!strcmp(starter_ota_status(),"downloading"));
+    task(task_arg);assert(closes==4 && !strcmp(starter_ota_status(),"failed"));
+    assert(switches==1 && restarts==1 && confirms==0);
+    /* The refusal is not sticky: this device's own build still installs. */
+    strcpy(image.project_name,INSTALLED);
+    reads=0;starter_ota_service(true,false);starter_ota_offer("","2.0.0",1);
+    task(task_arg);assert(closes==5 && switches==2 && restarts==2);
     starter_ota_profile_accepted();task(task_arg);
     assert(confirms==1);
 }

@@ -86,9 +86,22 @@ if [ "$check_only" = 1 ]; then
     check_space "$location" "$@"
     exit 0
 fi
-if [ ! -e "$base" ] && [ ! -L "$base" ]; then mkdir "$base"; fi
+# The stock installer deliberately refuses an existing installation. Allow
+# a retry after rollback, without touching existing or nonempty directories.
+base_created=0 releases_created=0
+remove_empty_dirs() {
+    if [ "$releases_created" = 1 ] && [ ! -L "$base" ]; then
+        rmdir "$base/releases" 2>/dev/null || :
+    fi
+    if [ "$base_created" = 1 ]; then rmdir "$base" 2>/dev/null || :; fi
+}
+trap remove_empty_dirs 0
+if [ ! -e "$base" ] && [ ! -L "$base" ]; then mkdir "$base"; base_created=1; fi
 safe_directory "$base" || fail 'Unsafe installation directory'
-if [ ! -e "$base/releases" ] && [ ! -L "$base/releases" ]; then mkdir "$base/releases"; fi
+if [ ! -e "$base/releases" ] && [ ! -L "$base/releases" ]; then
+    mkdir "$base/releases"
+    releases_created=1
+fi
 safe_directory "$base/releases" || fail 'Unsafe release directory'
 # Serialize the release-name check and PID-lock acquisition, including recovery
 # of a dead installer. The directory inode already exists on every version.
@@ -134,7 +147,12 @@ finish() {
     rollback_ok=1
     if [ "$committed" = 0 ]; then
         [ "$code" != 0 ] || code=1
-        printf 'phase=%s\nexit=%s\nrelease=%s\n' "$phase" "$code" "$release" > "$base/install-failed-$release.$$.txt"
+        if [ "$base_created" = 1 ]; then
+            # The USB installer captures stderr in the computer's install.log.
+            printf 'phase=%s exit=%s release=%s\n' "$phase" "$code" "$release" >&2
+        else
+            printf 'phase=%s\nexit=%s\nrelease=%s\n' "$phase" "$code" "$release" > "$base/install-failed-$release.$$.txt"
+        fi
         if [ "$switched" = 1 ] && [ "$was_running" = 1 ] && [ "$init_changed" = 1 ]; then
             "$init" stop || rollback_ok=0
         fi
@@ -173,6 +191,7 @@ finish() {
     if [ "$stage_created" = 1 ] && [ "$rollback_ok" = 1 ]; then rm -rf "$stage"; fi
     rm "$lock/pid"
     rmdir "$lock"
+    if [ "$committed" = 0 ] && [ "$rollback_ok" = 1 ]; then remove_empty_dirs; fi
     exit "$code"
 }
 trap finish 0

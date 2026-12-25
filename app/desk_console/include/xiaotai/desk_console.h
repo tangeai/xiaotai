@@ -6,7 +6,7 @@
  * one is said as "协议帧被拒（...）"), and a fixed self-test script driven by
  * real frames. Shared by
  * the Windows sample (stdin) and the boards (the script at boot). The live
- * status (xiaotai/desk_status.h): key and touch <x> <y> report an input and
+ * status (xiaotai/desk_ui_contract.h): key and touch <x> <y> report an input and
  * print its status line, status prints all lines, each as "  [状态] <line>".
  *
  * Signalling (core/bridge, in process): mqtt <json> hands one frame to the
@@ -77,7 +77,7 @@ xiaotai_err_t xiaotai_desk_console_publish(const char *json, size_t length, void
  * from the desk as the first script leaves it. */
 unsigned xiaotai_desk_console_signal_selftest(void);
 
-/* The business API's loopback self-test (core/cloud, xiaotai_cloud_selftest):
+/* The business API's loopback self-test (xiaotai_desk_ui_api_selftest):
  * the whole flow (binding code, grant, login, profile, contacts into a book,
  * every fault refused) against a local server, with request URLs built from
  * the given bases and nothing sent anywhere. The strings are static; NULL

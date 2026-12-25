@@ -1,8 +1,8 @@
 # Xmini-C3 V3 · 3.0 基础版工程（T1）
 
-板：[`boards/xmini/c3-v3-v3`](../../../../boards/xmini/c3-v3-v3/README.md) · 产品：[`products/companion`](../../../../products/companion/product.json) · 使用说明与内存账本：[`docs/boards/xmini-c3-v3-v3`](../../../../docs/boards/xmini-c3-v3-v3/README.md)
+板：[`boards/xmini/c3-v3`](../../../../boards/xmini/c3-v3/README.md) · 产品：[`products/companion`](../../../../products/companion/product.json) · 使用说明与内存账本：[`docs/boards/xmini-c3-v3`](../../../../docs/boards/xmini-c3-v3/README.md)
 
-3.0 的第一个 T1 工程：ESP32-C3、没有 PSRAM。3.0 各层作为 ESP-IDF 组件接入（[`../../xiaotai_components.cmake`](../../xiaotai_components.cmake) 按 `xiaotai_*` 名登记），板包是 `boards/xmini/c3-v3-v3`。组件列表、板包目录、产品需求位和板名由 `tools/generate_3_0_config.py` 从板清单和产品清单生成到 `generated/`，不手写。开机流程、各项检查、状态屏和 AT 现场控制台是 ESP-IDF 各板共用的 L6 应用 [`../../common/xiaotai_esp_app`](../../common/xiaotai_esp_app/README.md)（和 P4、S31、S3 工程同一份），本工程的 `main/` 不带板级钩子。
+3.0 的第一个 T1 工程：ESP32-C3、没有 PSRAM。3.0 各层作为 ESP-IDF 组件接入（[`../../xiaotai_components.cmake`](../../xiaotai_components.cmake) 按 `xiaotai_*` 名登记），板包是 `boards/xmini/c3-v3`。组件列表、板包目录、产品需求位和板名由 `tools/generate_3_0_config.py` 从板清单和产品清单生成到 `generated/`，不手写。开机流程、各项检查、状态屏和 AT 现场控制台是 ESP-IDF 各板共用的 L6 应用 [`../../common/xiaotai_esp_app`](../../common/xiaotai_esp_app/README.md)（和 P4、S31、S3 工程同一份），本工程的 `main/` 不带板级钩子。
 
 需求位按清单是 0x0000022D（麦克风、喇叭、屏、按键、网络）：产品选 `call` 和 `ai_talk`，交互配置档 `display-key`、布局 `compact`、开语音控制。T1 的裁剪靠清单生成，不靠条件编译：
 
@@ -18,7 +18,8 @@
 ```sh
 idf.py -C firmware/esp-idf/esp32c3/xmini-c3-xiaotai -B <构建目录> set-target esp32c3
 idf.py -C firmware/esp-idf/esp32c3/xmini-c3-xiaotai -B <构建目录> build
-python3 tools/firmware/app_only_flash.py <构建目录> --project firmware/esp-idf/esp32c3/xmini-c3-xiaotai --port <串口>
+python3 -m esptool --chip esp32c3 -p <串口> --after no-reset read-flash 0x8000 0xc00 board_pt.bin
+python3 tools/firmware/app_only_flash.py <构建目录> --project firmware/esp-idf/esp32c3/xmini-c3-xiaotai --port <串口> --protect-below 0x10000 --after hard-reset --board-partition-table board_pt.bin
 ```
 
 分区表与 2.x 一字不差（`nvs` 0x9000、`phy_init` 0xf000、`factory` 0x10000 到 flash 末尾）；`app_only_flash.py` 只检查、不烧录，核对后打印只写 `factory`（0x10000）的 esptool 命令，`nvs` 里的配网和绑定保留。**不要用 `idf.py flash`**：它会改写引导程序和分区表。

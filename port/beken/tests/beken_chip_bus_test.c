@@ -10,6 +10,8 @@
 #include "xiaotai/port/camera.h"
 #include "xiaotai/port/codec.h"
 #include "xiaotai/port/display.h"
+#include "xiaotai/port/mem.h"
+#include "xiaotai_mem_host.h"
 #include "xiaotai/port/gpio.h"
 #include "xiaotai/port/i2c.h"
 #include "xiaotai/port/os.h"
@@ -1008,7 +1010,10 @@ static void test_gpio_dual_edge_pwm_display_pcm_codec(void)
     assert(pwm->close(ch) == XIAOTAI_OK);
     assert(m.gpio_levels[25] == 0U); /* bus_wave_stop drives LOW per chip-interface.md:105 */
 
-    /* Display: overflow rejection, stride rejection, and strided REGION packing. */
+    /* Display: overflow rejection, stride rejection, and strided REGION packing
+     * with reusable per-stream XIAOTAI_MEM_DMA buffer (grow + OOM rollback + close free). */
+    xiaotai_mem_host_ledger_start();
+    const int64_t disp_outstanding_before = xiaotai_mem_host_outstanding();
     const xiaotai_stream_ops_t *disp = (const xiaotai_stream_ops_t *)xiaotai_chip_query(XIAOTAI_CHIP_DISPLAY)->ops;
     xiaotai_stream_t *d0 = NULL, *d1 = NULL;
     uint32_t align = 0U;
@@ -1054,12 +1059,76 @@ static void test_gpio_dual_edge_pwm_display_pcm_codec(void)
     };
     xiaotai_err_t res = XIAOTAI_FAIL;
     uint32_t produced = 99U;
+    const uint32_t allocs_before_first = xiaotai_mem_host_allocations();
     assert(disp->submit(d0, strided, &d0_info, NULL, NULL, 0U, &job) == XIAOTAI_OK);
-    assert(disp->close(d0, 0U) == XIAOTAI_ERR_BUSY);
     assert(disp->wait(job, 100U, &res, &produced) == XIAOTAI_OK && res == XIAOTAI_OK && produced == 0U);
     assert(m.lcd_partial_calls == 1 && m.lcd_last_bus == 1U && m.lcd_last_pixel_bytes == 16U);
     for (int i = 0; i < 8; ++i) assert(m.lcd_last_pixels[i] == 0xAA);
     for (int i = 8; i < 16; ++i) assert(m.lcd_last_pixels[i] == 0xBB);
+    /* First strided submit allocates one XIAOTAI_MEM_DMA packing buffer (16 B). */
+    assert(xiaotai_mem_host_allocations() == allocs_before_first + 1U);
+
+    /* Second same-size strided submit and smaller strided submit MUST reuse the same DMA buffer (0 allocs). */
+    memset(strided + 0, 0xCC, 8U);
+    memset(strided + 16, 0xDD, 8U);
+    assert(disp->submit(d0, strided, &d0_info, NULL, NULL, 0U, &job) == XIAOTAI_OK);
+    assert(disp->wait(job, 100U, &res, &produced) == XIAOTAI_OK && res == XIAOTAI_OK);
+    assert(xiaotai_mem_host_allocations() == allocs_before_first + 1U);
+    for (int i = 0; i < 8; ++i) assert(m.lcd_last_pixels[i] == 0xCC);
+    for (int i = 8; i < 16; ++i) assert(m.lcd_last_pixels[i] == 0xDD);
+
+    const xiaotai_buffer_t d0_small = {
+        .struct_size = sizeof(d0_small), .capacity = sizeof(strided), .bytes = sizeof(strided),
+        .stride = 16U, .x = 0U, .y = 0U, .width = 2U, .height = 2U,
+    };
+    assert(disp->submit(d0, strided, &d0_small, NULL, NULL, 0U, &job) == XIAOTAI_OK);
+    assert(disp->wait(job, 100U, &res, &produced) == XIAOTAI_OK && res == XIAOTAI_OK);
+    assert(xiaotai_mem_host_allocations() == allocs_before_first + 1U);
+
+    /* Growth OOM MUST fail cleanly without losing the existing 16 B DMA buffer. */
+    uint8_t strided_big[128];
+    memset(strided_big, 0x00, sizeof(strided_big));
+    for (uint32_t r = 0U; r < 4U; ++r) memset(strided_big + r * 32U, (int)(0x30U + r), 16U);
+    const xiaotai_buffer_t d0_big = {
+        .struct_size = sizeof(d0_big), .capacity = sizeof(strided_big), .bytes = sizeof(strided_big),
+        .stride = 32U, .x = 0U, .y = 0U, .width = 8U, .height = 4U,
+    };
+    const int64_t outstanding_with_16b = xiaotai_mem_host_outstanding();
+    xiaotai_mem_host_fail_nth(1U);
+    assert(disp->submit(d0, strided_big, &d0_big, NULL, NULL, 0U, &job) == XIAOTAI_ERR_NO_MEM);
+    assert(xiaotai_mem_host_outstanding() == outstanding_with_16b);
+    const uint32_t allocs_after_oom = xiaotai_mem_host_allocations();
+    assert(disp->submit(d0, strided, &d0_info, NULL, NULL, 0U, &job) == XIAOTAI_OK);
+    assert(disp->wait(job, 100U, &res, &produced) == XIAOTAI_OK && res == XIAOTAI_OK);
+    assert(xiaotai_mem_host_allocations() == allocs_after_oom);
+
+    /* Larger strided submit grows DMA buffer once, frees old 16 B, and reuses 64 B on repeat. */
+    assert(disp->submit(d0, strided_big, &d0_big, NULL, NULL, 0U, &job) == XIAOTAI_OK);
+    assert(disp->wait(job, 100U, &res, &produced) == XIAOTAI_OK && res == XIAOTAI_OK);
+    assert(xiaotai_mem_host_allocations() == allocs_after_oom + 1U);
+    assert(xiaotai_mem_host_outstanding() == outstanding_with_16b);
+    assert(m.lcd_last_pixel_bytes == 64U);
+    for (uint32_t r = 0U; r < 4U; ++r) {
+        for (uint32_t c = 0U; c < 16U; ++c) {
+            assert(m.lcd_last_pixels[r * 16U + c] == (uint8_t)(0x30U + r));
+        }
+    }
+    /* Confirm ledger records the cached 64 B buffer as XIAOTAI_MEM_DMA. */
+    xiaotai_mem_host_ledger_entry_t entries[128];
+    size_t entry_count = 0U;
+    assert(xiaotai_mem_host_ledger_snapshot(entries, 128U, &entry_count));
+    bool saw_dma_64 = false;
+    for (size_t i = 0U; i < entry_count; ++i) {
+        if (!entries[i].task && entries[i].kind == XIAOTAI_MEM_DMA && entries[i].bytes == 64U) {
+            saw_dma_64 = true;
+            break;
+        }
+    }
+    assert(saw_dma_64);
+    assert(disp->submit(d0, strided_big, &d0_big, NULL, NULL, 0U, &job) == XIAOTAI_OK);
+    assert(disp->close(d0, 0U) == XIAOTAI_ERR_BUSY);
+    assert(disp->wait(job, 100U, &res, &produced) == XIAOTAI_OK && res == XIAOTAI_OK);
+    assert(xiaotai_mem_host_allocations() == allocs_after_oom + 1U);
     assert(disp->close(d0, 100U) == XIAOTAI_OK);
 
     uint8_t *eye = (uint8_t *)calloc(1U, 160U * 160U * 2U);
@@ -1072,6 +1141,8 @@ static void test_gpio_dual_edge_pwm_display_pcm_codec(void)
     assert(disp->wait(job, 100U, &res, &produced) == XIAOTAI_OK && res == XIAOTAI_OK);
     assert(m.lcd_frame_calls == 1 && m.lcd_last_bus == 0U);
     assert(disp->close(d1, 100U) == XIAOTAI_OK);
+    /* Zero leaks after closing both display streams (cached DMA pack_buf freed). */
+    assert(xiaotai_mem_host_outstanding() == disp_outstanding_before);
     free(eye);
 
     /* PCM capture (16 kHz): MUST honor timeout_ms when mic has no data yet! */

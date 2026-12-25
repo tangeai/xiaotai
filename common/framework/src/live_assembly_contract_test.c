@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 /* Compile only. Both M33 audits discover this unit via common/framework/src. */
 #include "xiaotai/app_start.h"
+#include "xiaotai/desk_assembly.h"
 #include "xiaotai/live_assembly.h"
 #include <stdbool.h>
 #include <stddef.h>
@@ -371,6 +372,42 @@ CHECK(offsetof(xiaotai_live_providers_t, version) == 0 &&
 typedef void (*xiaotai_expected_app_start_fn)(const char *, void (*)(void));
 CHECK_EXPR_TYPE(&xiaotai_app_start, xiaotai_expected_app_start_fn);
 
+/* Desktop console entry: build facts are values only, in one fixed layout. */
+CHECK_FIELD_TYPE(xiaotai_app_info_t, heading, const char *);
+CHECK_FIELD_TYPE(xiaotai_app_info_t, product, const char *);
+CHECK_FIELD_TYPE(xiaotai_app_info_t, tier, const char *);
+CHECK_FIELD_TYPE(xiaotai_app_info_t, interaction, const char *);
+CHECK_FIELD_TYPE(xiaotai_app_info_t, board, const char *);
+CHECK_FIELD_TYPE(xiaotai_app_info_t, board_title, const char *);
+CHECK_FIELD_TYPE(xiaotai_app_info_t, board_revision, const char *);
+CHECK_FIELD_TYPE(xiaotai_app_info_t, chip, const char *);
+CHECK_FIELD_TYPE(xiaotai_app_info_t, version, const char *);
+CHECK_FIELD_TYPE(xiaotai_app_info_t, build, uint32_t);
+CHECK_FIELD_TYPE(xiaotai_app_info_t, needs, uint32_t);
+CHECK(offsetof(xiaotai_app_info_t, heading) == 0 &&
+      offsetof(xiaotai_app_info_t, build) == 9U * sizeof(const char *) &&
+      sizeof(xiaotai_app_info_t) == 9U * sizeof(const char *) + 2U * sizeof(uint32_t), "app info layout");
+CHECK(sizeof(struct xiaotai_app_info) == sizeof(xiaotai_app_info_t), "app info tag");
+typedef int (*xiaotai_expected_app_run_console_fn)(const xiaotai_app_info_t *);
+CHECK_EXPR_TYPE(&xiaotai_app_run_console, xiaotai_expected_app_run_console_fn);
+
+/* Desk business boot assembly: two callbacks in, one chat entry out. */
+typedef void (*xiaotai_expected_desk_say_fn)(const char *, void *);
+typedef xiaotai_err_t (*xiaotai_expected_desk_publish_fn)(const char *, size_t, void *);
+CHECK_FIELD_TYPE(xiaotai_desk_front_t, say, xiaotai_expected_desk_say_fn);
+CHECK_FIELD_TYPE(xiaotai_desk_front_t, publish, xiaotai_expected_desk_publish_fn);
+CHECK_FIELD_TYPE(xiaotai_desk_front_t, ctx, void *);
+CHECK(sizeof(struct xiaotai_desk_front) == sizeof(xiaotai_expected_desk_say_fn) +
+                                           sizeof(xiaotai_expected_desk_publish_fn) + sizeof(void *),
+      "desk front layout");
+CHECK_FIELD_TYPE(xiaotai_desk_chat_entry_t, name, const char *);
+CHECK_FIELD_TYPE(xiaotai_desk_chat_entry_t, profile, const char *);
+CHECK_FIELD_TYPE(xiaotai_desk_chat_entry_t, start, const char *);
+CHECK(sizeof(struct xiaotai_desk_chat_entry) == 3U * sizeof(const char *), "desk chat entry layout");
+typedef xiaotai_err_t (*xiaotai_expected_desk_start_fn)(const xiaotai_app_info_t *, const xiaotai_desk_front_t *,
+                                                        xiaotai_desk_chat_entry_t *);
+CHECK_EXPR_TYPE(&xiaotai_desk_assembly_start, xiaotai_expected_desk_start_fn);
+
 /* Struct tag presence and single-shot install symbols. */
 CHECK(sizeof(struct xiaotai_live_input) == sizeof(xiaotai_live_input_t), "input tag");
 CHECK(sizeof(struct xiaotai_live_display) == sizeof(xiaotai_live_display_t), "display tag");
@@ -404,6 +441,9 @@ extern "C" {
 #endif
 /* Conflicting linkage or signatures must fail in a standalone unit. */
 void xiaotai_app_start(const char *, void (*)(void));
+int xiaotai_app_run_console(const xiaotai_app_info_t *);
+xiaotai_err_t xiaotai_desk_assembly_start(const xiaotai_app_info_t *, const xiaotai_desk_front_t *,
+                                          xiaotai_desk_chat_entry_t *);
 xiaotai_err_t xiaotai_hal_live_prepare(uint32_t *, xiaotai_live_display_t *);
 xiaotai_err_t xiaotai_net_live_snapshot(xiaotai_live_network_t *);
 xiaotai_err_t xiaotai_net_live_pump_get(xiaotai_live_pump_t *);

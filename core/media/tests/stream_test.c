@@ -35,7 +35,8 @@ static int start(void)
     ++opens;
     return 0;
 }
-static int stop(void) { ++closes; return 0; }
+static atomic_int restore_error;
+static int stop(void) { ++closes; return atomic_exchange(&restore_error, 0); }
 static int flush(void) { ++flushes; return 0; }
 static atomic_int sink_level, sink_peak;
 static int set_volume(int v)
@@ -437,6 +438,19 @@ int main(void)
     realtime_pressure();
     camera_ownership();
     camera_loss();
+    /* The last PCM close failed after hardware teardown. Its diagnostic
+     * lasts through IDLE, and the next generation must still reach READY. */
+    for (unsigned i = 0; i < 2; ++i) {
+        cfg = (xt_stream_config_t){.generation = 400 + i, .volume = 40, .send_audio = true};
+        assert(!xt_stream_begin(&cfg));
+        wait_phase(XT_STREAM_READY);
+        assert(!xt_stream_error());
+        if (!i) atomic_store(&restore_error, -EAGAIN);
+        xt_stream_end(cfg.generation);
+        wait_phase(XT_STREAM_IDLE);
+        assert(xt_stream_error() == (i ? 0 : -ETIMEDOUT));
+    }
+    puts("stream: failed OEM restore reported and next generation opened");
     sender_pauses();
     xt_stream_shutdown();
     assert(opens==closes);

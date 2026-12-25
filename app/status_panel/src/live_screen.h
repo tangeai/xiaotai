@@ -68,7 +68,7 @@ typedef struct {
     uint8_t eye;
     bool overlay;
     char overlay_text[XIAOTAI_LIVE_SCREEN_TEXT_MAX];
-    char overlay_yes[XIAOTAI_LIVE_SCREEN_LABEL_MAX];
+    char overlay_yes[XIAOTAI_LIVE_SCREEN_LABEL_MAX]; /* empty once answered: overlay_no then hangs up */
     char overlay_no[XIAOTAI_LIVE_SCREEN_LABEL_MAX];
 } xiaotai_live_screen_view_t;
 

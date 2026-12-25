@@ -50,6 +50,9 @@ typedef struct {
 typedef struct {
 
     pthread_mutex_t lock;
+    /* AI and AO run concurrently. Only device lifecycle takes the write
+     * side, under lock. Never hold the video/ISP mutex in a PCM worker. */
+    pthread_rwlock_t pcm;
     int lock_fd, sys, ai_dev, ai_chn, vqe, ao_dev, ao_chn;
     atomic_int aed_enabled;
     int vi_dev, vi_pipe, vi_chn, vision_chn, venc, receiving, bound;
@@ -60,7 +63,7 @@ typedef struct {
     rk_aiq_sys_ctx_t *isp;
     int isp_started;
 } Device;
-static Device g = {.lock = PTHREAD_MUTEX_INITIALIZER, .lock_fd = -1};
+static Device g = {.lock = PTHREAD_MUTEX_INITIALIZER, .pcm = PTHREAD_RWLOCK_INITIALIZER, .lock_fd = -1};
 
 static int64_t now_ms(void) {
     struct timespec ts;
@@ -399,7 +402,8 @@ static int stop_rkipc_with_wait(unsigned attempts) {
     if (pid < 0) return pid;
     if (!pid) {
         /* Adopt an interrupted handoff if a caller did not run recover first. */
-        if (result == 1) { g.rkipc_stopped = 1; g.rkipc_pid = old_lease.pid; }
+        g.rkipc_stopped = result == 1;
+        if (g.rkipc_stopped) g.rkipc_pid = old_lease.pid;
         return 0;
     }
     if ((result = validate_rkipc(pid))) return result;
@@ -412,6 +416,15 @@ static int stop_rkipc_with_wait(unsigned attempts) {
     return wait_for_stop(attempts);
 }
 
+/* A fork is not a handoff. Forget the in-memory intent only after the
+ * replacement passed validation and its durable marker is gone. */
+static int finish_restore(void)
+{
+    int rc = lease_clear();
+    if (!rc) g.rkipc_stopped = 0;
+    return rc;
+}
+
 static int restore_rkipc(void) {
     if (!g.rkipc_stopped) return 0;
     int existing = find_rkipc();
@@ -419,8 +432,7 @@ static int restore_rkipc(void) {
     if (existing > 0 && existing != g.rkipc_pid) {
         int result = validate_rkipc(existing);
         if (result) return result;
-        g.rkipc_stopped = 0;
-        return lease_clear();
+        return finish_restore();
     }
     /* Never run libc polling in a child forked from a multithreaded app.
      * A still-terminating OEM is left to the next explicit recovery attempt. */
@@ -450,14 +462,13 @@ static int restore_rkipc(void) {
         _exit(127);
     }
     if (pid < 0) return -errno;
-    g.rkipc_stopped = 0;
     /* Confirm exec to the fixed executable before clearing persistent intent.
      * Reap failed children even though their comm never became 'rkipc'. */
     for (unsigned i = 0; i < 40; ++i) {
         int current = find_rkipc();
         if (current == pid && validate_rkipc(current) == 0) {
             fprintf(stderr, "media: restored rkipc pid %ld\n", (long)pid);
-            return lease_clear();
+            return finish_restore();
         }
         int live = process_is_live(pid);
         if (live <= 0) return live ? live : -ECHILD;
@@ -487,7 +498,7 @@ static int recover(void) {
         if ((result = validate_rkipc(pid))) goto done;
         unsigned long long ticks;
         if ((result = process_start_ticks(pid, &ticks))) goto done;
-        if (pid != lease.pid || ticks != lease.start_ticks) { result = lease_clear(); goto done; }
+        if (pid != lease.pid || ticks != lease.start_ticks) { result = finish_restore(); goto done; }
         /* Complete the recorded handoff if the owner died before TERM, or
          * wait for the already-terminating same instance. Never signal a reused PID. */
         if (kill(pid, SIGTERM) && errno != ESRCH) { result = -errno; goto done; }
@@ -516,7 +527,7 @@ static void *map_payload(MB_BLK block, size_t bytes)
     return RK_MPI_MB_Handle2VirAddr(block);
 }
 
-static int write_pcm(const int16_t *mono, unsigned count, int boost, int wait_ms)
+static int write_pcm_locked(const int16_t *mono, unsigned count, int boost, int wait_ms)
 {
     if (!mono || !count || count > 4096 || !g.ao_chn || wait_ms < 0 || wait_ms > 100) return -EINVAL;
     AUDIO_FRAME_S frame = {0};
@@ -546,10 +557,13 @@ static int write_pcm(const int16_t *mono, unsigned count, int boost, int wait_ms
 
 static int flush_pcm(void)
 {
-    return g.ao_chn && RK_MPI_AO_ClearChnBuf(0, 0) ? -EIO : 0;
+    if (pthread_rwlock_tryrdlock(&g.pcm)) return -EAGAIN;
+    int result = g.ao_chn && RK_MPI_AO_ClearChnBuf(0, 0) ? -EIO : 0;
+    pthread_rwlock_unlock(&g.pcm);
+    return result;
 }
 
-static int read_pcm(int16_t *pcm, size_t capacity, xt_audio_meta_t *info, int detect)
+static int read_pcm_locked(int16_t *pcm, size_t capacity, xt_audio_meta_t *info, int detect)
 {
     if (!pcm || !info || !g.ai_chn) return -EINVAL;
     AUDIO_FRAME_S frame = {0};
@@ -576,6 +590,22 @@ static int read_pcm(int16_t *pcm, size_t capacity, xt_audio_meta_t *info, int de
     }
     if (RK_MPI_AI_ReleaseFrame(0, 0, &frame, NULL)) return -EIO;
     return rc;
+}
+
+static int read_pcm(int16_t *pcm, size_t capacity, xt_audio_meta_t *info, int detect)
+{
+    if (pthread_rwlock_tryrdlock(&g.pcm)) return -EAGAIN;
+    int result = read_pcm_locked(pcm, capacity, info, detect);
+    pthread_rwlock_unlock(&g.pcm);
+    return result;
+}
+
+static int write_pcm(const int16_t *mono, unsigned count, int boost, int wait_ms)
+{
+    if (pthread_rwlock_tryrdlock(&g.pcm)) return -EAGAIN;
+    int result = write_pcm_locked(mono, count, boost, wait_ms);
+    pthread_rwlock_unlock(&g.pcm);
+    return result;
 }
 
 static int enable_aed(void) {
@@ -658,9 +688,10 @@ static int start_audio(void)
     CHECK_RK(RK_MPI_AI_SetVolume(0, 50));
     CHECK_RK(RK_MPI_AI_SetTrackMode(0, AUDIO_TRACK_FRONT_LEFT));
 
-    /* Prime the physical output before publishing the opened device. */
+    /* open_device already owns the exclusive PCM lock. The public write
+     * path would try to take a read lock and reject this first sample. */
     const int16_t silence[SAMPLES] = {0};
-    return write_pcm(silence, SAMPLES, 0, 100);
+    return write_pcm_locked(silence, SAMPLES, 0, 100);
 }
 
 static int start_isp(void) {
@@ -938,7 +969,9 @@ static xt_media_lease_t lease = {
 static int close_device(void)
 {
     pthread_mutex_lock(&g.lock);
+    pthread_rwlock_wrlock(&g.pcm);
     int rc = xt_media_leave(&lease, XT_PCM);
+    pthread_rwlock_unlock(&g.pcm);
     pthread_mutex_unlock(&g.lock);
     return rc;
 }
@@ -946,7 +979,9 @@ static int close_device(void)
 static int open_device(void)
 {
     pthread_mutex_lock(&g.lock);
+    pthread_rwlock_wrlock(&g.pcm);
     int rc = xt_media_enter(&lease, XT_PCM);
+    pthread_rwlock_unlock(&g.pcm);
     pthread_mutex_unlock(&g.lock);
     return rc;
 }

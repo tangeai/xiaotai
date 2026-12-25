@@ -1,23 +1,14 @@
 // SPDX-License-Identifier: MIT
-#include "xiaotai/runtime.h"
-#include "companion_console.h"
-#include "companion_ui.h"
+#include "xiaotai/live_assembly.h"
+#include "xiaotai_product_config.h"
 
-static bool visible;
-
-static int start(xiaotai_runtime_t *ctx)
+/* The same application descriptor contract as the other live front ends.
+ * Rendering stays on the display task, separate from the business owner. */
+xiaotai_err_t xiaotai_live_ui_app(xiaotai_application_t *out)
 {
-    /* The local interface remains usable without a functioning touch panel. */
-    visible = !ctx->options->probe && !ctx->options->offline && !app_ui_start();
-    return 0;
+    if (!out) return XIAOTAI_ERR_INVALID_ARG;
+    static const char *const required[] = {"terminal", NULL};
+    *out = (xiaotai_application_t){.name = XIAOTAI_PRODUCT_HOME, .modules = required,
+                                   .needs = XIAOTAI_PRODUCT_NEEDS_MASK};
+    return XIAOTAI_OK;
 }
-static unsigned poll_ui(void) { return visible ? app_ui_tick() : 25; }
-static int stop(void)
-{
-    if (visible) app_ui_stop();
-    visible = false;
-    return 0;
-}
-const xiaotai_entry_module_t xt_interface_entry = {
-    .start = start, .poll = poll_ui, .stop = stop, .command = xt_console_request
-};

@@ -28,6 +28,7 @@ typedef xiaotai_cloud_service_delivery Delivery;
 struct xiaotai_mqtt { xiaotai_mqtt_handler_t handler; void *ctx; };
 static xiaotai_mqtt_t fake;
 static unsigned creates, destroys, publishes;
+static bool retry_stop;
 static bool already, delayed, no_ack, drop, bad_sub, wrong, no_memory;
 static const char *next_grant;
 static const char *valid="{\"type\":\"auth_grant\",\"payload\":{\"device_id\":\"abc\",\"device_key\":\"secret\"}}";
@@ -126,6 +127,7 @@ xiaotai_err_t xiaotai_mqtt_wait_stopped(xiaotai_mqtt_t *c,xiaotai_mqtt_stop_tick
 {
     (void)ms;
     assert(c==&fake && id==creates);
+    if (retry_stop) { retry_stop = false; return XIAOTAI_FAIL; }
     return delayed?XIAOTAI_ERR_TIMEOUT:OK;
 }
 xiaotai_err_t xiaotai_mqtt_destroy(xiaotai_mqtt_t *c)
@@ -250,6 +252,9 @@ int main(void)
     assert(xt_service_session_destroy(&s)==XIAOTAI_ERR_BUSY && s);
     data(conflict);
     delayed=false;
+    retry_stop=true;
+    assert(xt_service_session_destroy(&s)==XIAOTAI_ERR_BUSY && s);
+    assert(!retry_stop);
     assert(!xt_service_session_destroy(&s) && !s && creates==destroys);
     puts("binding: strict SUBACK, fragments, identity conflict, silent cleanup, ACK ordering and retry passed");
     return 0;

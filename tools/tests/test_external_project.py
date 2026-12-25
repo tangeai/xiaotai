@@ -6,10 +6,12 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from firmware import board_smoke
@@ -76,7 +78,7 @@ class ExternalProject(unittest.TestCase):
                 self.assertNotRegex(adapter.read_text(), r"xiaotai_app_|xiaotai_ui_|XIAOTAI_PRODUCT_FEATURES")
 
     def test_headless_hardware_pointers(self):
-        data = json.loads((ROOT / "boards/xmini/c3-v3-v3/board.json").read_text())
+        data = json.loads((ROOT / "boards/xmini/c3-v3/board.json").read_text())
         data["capabilities"].remove("display")
         del data["wiring"]["devices"]["display"], data["peripherals"]["display"]
         self.directory.mkdir()
@@ -137,11 +139,11 @@ class ExternalProject(unittest.TestCase):
             self.cli("build", path, "--generate-only", "--out", path / "out")
             header = (path / "out/project/generated/xiaotai_product_config.h").read_text()
             self.assertIn('"companion"', header)
-            self.assertIn('"example-touch"' if kind == "board" else '"xmini-c3-v3-v3"', header)
+            self.assertIn('"example-touch"' if kind == "board" else '"xmini-c3-v3"', header)
 
     def test_camera_cost_and_source_follow_feature_selection(self):
         self.cli("init", self.directory, "--only", "product")
-        self.board.write_bytes((ROOT / "boards/waveshare/p4-rev3-v3/board.json").read_bytes())
+        self.board.write_bytes((ROOT / "boards/waveshare/esp32-p4-wifi6-touch-lcd-3-5/board.json").read_bytes())
         for camera in (True, False):
             if not camera:
                 product = json.loads(self.product.read_text())
@@ -181,6 +183,24 @@ class ExternalProject(unittest.TestCase):
         self.assertEqual({e["path"] for e in errors if e["code"] == "OVER_BUDGET"},
                          {"/resources/" + k for k in resources["reserved_bytes"]})
         self.assertFalse((self.directory / "out").exists())
+
+    def test_refused_build_leaves_no_temporary_directory(self):
+        """Without --out, the default directory appears only after every check."""
+        temporary, updater = self.directory.parent / "tmp", self.directory / "factory/c6-updater.img"
+        temporary.mkdir()
+        updater.parent.mkdir(parents=True)
+        # Only staging looks at the adjacent factory image, so the manifests themselves stay valid.
+        shutil.copyfile(ROOT / "boards/waveshare/esp32p4-touch-lcd-43c/board.json", self.board)
+        updater.touch()
+        with mock.patch.dict(os.environ, TMPDIR=str(temporary)):
+            error, = json.loads(self.cli("build", self.directory, "--generate-only", code=2))
+            self.assertIn("factory updater", error["message"])
+            self.assertEqual(list(temporary.iterdir()), [])
+            updater.write_bytes(b"\xe9")
+            output = self.cli("build", self.directory, "--generate-only")
+        made, = temporary.iterdir()
+        self.assertEqual(output.count(f"Output: {made}"), 1, output)
+        self.assertEqual((made / "project/factory/c6-updater.img").read_bytes(), b"\xe9")
 
     def test_linked_simulator_prunes_modules_and_ui(self):
         self.check_pruning("sim")

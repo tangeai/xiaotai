@@ -102,6 +102,7 @@ class LinuxBoard(unittest.TestCase):
         self.assertEqual(Path(overrides["KWS_RUNTIME"]), ROOT / "build/local-runtime")
 
     def test_ultra_w_source_only_board_and_install_guide(self):
+        self.assertLess((ROOT / "docs/images/boards/luckfox-pico-ultra-w.webp").stat().st_size, 50 * 1024)
         folder = MANIFEST.parent
         if (ROOT / ".git").exists():
             paths = subprocess.check_output(["git", "ls-files", "--", folder.relative_to(ROOT).as_posix()],
@@ -110,8 +111,14 @@ class LinuxBoard(unittest.TestCase):
             for name in paths:
                 self.assertNotRegex(name.lower(), r"\.(?:zip|tar(?:\.gz)?|tgz|img|exe|dll|a|so(?:\.\d+)*)$")
         for suffix in ("", ".en"):
-            row = next(line for line in (ROOT / f"README{suffix}.md").read_text("utf-8").splitlines()
-                       if "docs/images/boards/rv1106.webp" in line)
+            root_doc = (ROOT / f"README{suffix}.md").read_text("utf-8")
+            self.assertNotIn("luckfox-pico-ultra-w", root_doc)
+            row = next(line for line in root_doc.splitlines()
+                       if "boards/luckfox/pico-ultra-w/README.md" in line)
+            self.assertIn("Rockchip RV1106", row)
+            self.assertIn("MIS5001", row)
+            for doc in [folder / "README.md", ROOT / f"docs/boards/luckfox-pico-ultra-w/README{suffix}.md"]:
+                self.assertIn("docs/images/boards/luckfox-pico-ultra-w.webp", doc.read_text("utf-8"))
             anchor = "build-from-source" if suffix else "从源码编译"
             self.assertIn(f"boards/luckfox/pico-ultra-w/download/README.md#{anchor}", row)
             instructions = (folder / "download/README.md").read_text("utf-8")
@@ -239,6 +246,28 @@ class LinuxBoard(unittest.TestCase):
             self.assertIn("already exists", result.stderr)
             self.assertEqual(marker.read_bytes(), b"existing")
 
+    def test_renderer_verification_preserves_source_and_coverage_checks(self):
+        folder = ROOT / "app/status_panel/companion/tools"
+        self.assertNotIn("RV1106", (folder / "assets.py").read_text("utf-8"))
+        spec = importlib.util.spec_from_file_location("panel_assets", folder / "assets.py")
+        module = importlib.util.module_from_spec(spec)
+        with patch.object(sys, "path", [str(folder), *sys.path]):
+            spec.loader.exec_module(module)
+        manifest = {"fonts": [{"size": 28, "glyphs": 3}], "caption_supplement": {"glyphs": 1}}
+        counts = {28: 3, "caption": 1}
+        expected = {"sample.c": hashlib.sha256(b"reference").hexdigest()}
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            (path / "sample.c").write_bytes(b"other raster")
+            with self.assertRaisesRegex(ValueError, "SHA-256"):
+                module.verify_render(path, expected, manifest, counts, ("10.2.0", "2.13.2", "0.10.1"))
+            with self.assertRaisesRegex(ValueError, "coverage"):
+                module.verify_render(path, expected, manifest, {}, ("other", None, None))
+            with patch("sys.stderr") as warning:
+                actual = module.verify_render(path, expected, manifest, counts, ("other", None, None))
+                warning.write.assert_called()
+            self.assertEqual(actual["sample.c"], hashlib.sha256(b"other raster").hexdigest())
+
     def test_caption_font_and_original_glyphs(self):
         fonts = ROOT / "app/status_panel/companion/assets/fonts"
         manifest = json.loads((fonts / "manifest.json").read_bytes())
@@ -249,7 +278,7 @@ class LinuxBoard(unittest.TestCase):
                                                    if name != "ui_font_caption_28.c"})
         self.assertFalse(list(fonts.glob("*.gz")))
         # Offline host replay of the same charset and LVGL cmap writer.
-        # The board build checks the TTF and all five rendered files by SHA-256.
+        # The locked renderer checks all five rendered files as well as the TTF.
         spec = importlib.util.spec_from_file_location("caption_font", ROOT / "app/status_panel/companion/tools/caption_font.py")
         generator = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(generator)
@@ -294,7 +323,7 @@ class LinuxBoard(unittest.TestCase):
             font.write_bytes(b"unverified")
             result = subprocess.run([sys.executable, "app/status_panel/companion/tools/assets.py", tmp],
                                     cwd=ROOT, capture_output=True, text=True,
-                                    env=dict(os.environ, XIAOTAI_RV1106_FONT=str(font)))
+                                    env=dict(os.environ, XIAOTAI_UI_FONT=str(font)))
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("unexpected Noto Sans SC SHA-256", result.stderr)
             self.assertFalse(list(Path(tmp).glob("*.c")))
@@ -404,7 +433,8 @@ class LinuxBoard(unittest.TestCase):
         with self.assertRaises(boards.ManifestError):
             boards.validate_manifest(ROOT, MANIFEST, alternate, boards.load_interaction_profiles(ROOT),
                                      boards.load_layout_profiles(ROOT))
-        for delta in ({"target": "esp32p4"}, {"platform": "esp-idf"}, {"status": "released"},
+        validator.validate({**base, "status": "released"})
+        for delta in ({"target": "esp32p4"}, {"platform": "esp-idf"}, {"status": "invalid"},
                       {"wiring": {}}, {"sdk": {**base["sdk"], "version": "latest"}},
                       {"resources": {**base["resources"], "flash_bytes": 32}},
                       {"resources": {"flash_bytes": None, "psram_bytes": None}}):
@@ -416,11 +446,131 @@ class LinuxBoard(unittest.TestCase):
                 with self.subTest(path=path), self.assertRaises(jsonschema.ValidationError):
                     validator.validate({**original, "resources": base["resources"]})
 
+    def test_linux_lifecycle_and_kernel_network_route(self):
+        base = json.loads(MANIFEST.read_bytes())
+        self.assertEqual(base["status"], "bring-up")
+        board = {**base, "status": "released", "coprocessors": {
+            name: {"target": "example", "roles": ["wifi"], "transport": {"bus": "sdio"},
+                   "firmware": {"stack": "custom-rpc", "provisioning": "manual"}}
+            for name in ("aux", "radio")},
+            "wiring": {"devices": {"network": {"driver": "hosted", "coprocessor": "radio"}}}}
+        profiles = boards.load_interaction_profiles(ROOT), boards.load_layout_profiles(ROOT)
+        try:
+            import jsonschema
+        except ImportError:
+            pass  # Registry and generation checks below do not require jsonschema.
+        else:
+            validator = jsonschema.Draft202012Validator(json.loads((ROOT / "boards/schema/board.schema.json").read_bytes()))
+            validator.validate(board)
+            validator.validate({**base, "coprocessors": board["coprocessors"]})
+            with self.assertRaises(jsonschema.ValidationError):
+                validator.validate({**board, "wiring": {"p4": {}}})
+        self.assertTrue(boards.validate_manifest(ROOT, MANIFEST, board, *profiles).released)
+        # Logical routing must not send Linux through the GPIO generator.
+        real_read = gen.read_json
+        with patch.object(gen, "read_json", side_effect=lambda p: board if p == MANIFEST else real_read(p)):
+            outputs = gen.render(ROOT, MANIFEST, PRODUCT)
+        self.assertIn(b'set(XIAOTAI_COPROCESSOR_KEY "radio")', outputs[gen.CMAKE_NAME])
+        self.assertIn("xiaotai_board_gen.c", outputs)
+        broken = copy.deepcopy(board)
+        broken["wiring"]["devices"]["network"]["coprocessor"] = "missing"
+        for invalid in (broken, {**board, "wiring": {}}, {**board, "wiring": {"p4": {}}},
+                        {**board, "status": "draft"}):
+            with self.assertRaises(boards.ManifestError):
+                boards.validate_manifest(ROOT, MANIFEST, invalid, *profiles)
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "POSIX device checks")
+    def test_stock_installer_board_checks(self):
+        scripts = ROOT / "port/linux/rv1106/scripts"
+        stock = (scripts / "install-stock.sh").read_text(encoding="utf-8")
+        cmd = (scripts / "install.cmd").read_text(encoding="utf-8")
+        # Exercise only the read-only admission prefix, never the staging or install commands.
+        preflight = cmd.split('-d shell "', 1)[1].split(" && test ! -e", 1)[0]
+        checks = stock.split("Root ADB required'\n", 1)[1].split('cd "$(dirname', 1)[0]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for model, chip, storage, valid in (
+                ("Luckfox Pico Ultra", "rv1106g3", "MMC", True),
+                ("Luckfox Pico Ultra W", "rv1106g3", "MMC", True),
+                ("Luckfox Pico Ultra W extra", "rv1106g3", "MMC", False),
+                ("Luckfox Pico", "rv1106g3", "MMC", False),
+                ("Luckfox Pico Ultra", "rv1103", "MMC", False),
+                ("Luckfox Pico Ultra W", "rv1106g3", "SD", False)
+            ):
+                (root / "model").write_bytes(model.encode() + b"\0")
+                (root / "compatible").write_bytes(b"vendor,board\0rockchip," + chip.encode() + b"\0")
+                (root / "type").write_text(storage + "\n", encoding="ascii")
+                (root / "mounts").write_text("x /userdata ext4 rw\ny /oem ext4 rw\n", encoding="ascii")
+                for script in (preflight, checks):
+                    self.assertNotRegex(script, r"\b(mkdir|rm|mv|cp|install)\b")
+                    script = script.replace("/proc/device-tree/", "./").replace("/proc/mounts", "./mounts")
+                    script = script.replace("/sys/block/mmcblk0/device/type", "./type")
+                    with self.subTest(model=model, chip=chip, storage=storage, check=script[:20]):
+                        result = subprocess.run(["sh", "-ec", "fail() { exit 1; }\n" + script], cwd=root)
+                        self.assertEqual(result.returncode == 0, valid)
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "POSIX restore")
+    def test_device_handoff_retains_recovery_until_confirmed(self):
+        from test_s3_product_regressions import run_c
+        text = (ROOT / "port/linux/rv1106/av.c").read_text("utf-8")
+        # Replay the actual OEM confirmation loop. No SDK, process or hardware I/O.
+        restore = text[text.index("static int finish_restore("):text.index("static int recover(void) {")]
+        run_c(r"""
+#include <assert.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <signal.h>
+#include <stdio.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#define RKIPC_EXECUTABLE "/unused"
+#define RKIPC_IQ "/unused"
+static struct { int rkipc_stopped, rkipc_pid; } g = {1, 9};
+static int marker = 1, clear_error, started, seen, killed, confirmed;
+static int lease_clear(void)
+{
+    if (clear_error) return -EIO;
+    marker = 0;
+    return 0;
+}
+static int find_rkipc(void) { return seen; }
+static int validate_rkipc(int pid) { return pid == 99 && confirmed ? 0 : -EPERM; }
+static int process_is_live(int pid) { assert(pid == 99); return 1; }
+static int fake_fork(void) { started++; return 99; }
+static int fake_kill(int pid, int sig) { assert(pid == 99 && sig == SIGKILL); killed++; return 0; }
+#define fork fake_fork
+#define kill fake_kill
+#define waitpid(pid,status,flags) (pid)
+#define usleep(duration) ((void)0)
+""" + restore + r"""
+int main(void)
+{
+    assert(restore_rkipc() == -EAGAIN && started == 1 && killed == 1);
+    assert(g.rkipc_stopped && marker);
+    assert(restore_rkipc() == -EAGAIN && started == 2 && killed == 2);
+    seen = 99;
+    assert(restore_rkipc() == -EPERM && g.rkipc_stopped && marker);
+    confirmed = clear_error = 1;
+    assert(restore_rkipc() == -EIO && g.rkipc_stopped && marker);
+    clear_error = 0;
+    assert(!restore_rkipc() && !g.rkipc_stopped && !marker);
+    seen = 0;
+    assert(!restore_rkipc() && started == 2);
+    return 0;
+}
+""", cflags=["-std=gnu11"])
+        # open_device already owns g.pcm exclusively. Re-entering the public
+        # write wrapper here returns EAGAIN before the first physical sample.
+        start = text[text.index("static int start_audio(void)"):text.index("static int start_isp(void)")]
+        self.assertIn("write_pcm_locked(silence,", start)
+        self.assertNotIn("write_pcm(silence,", start)
+
     def test_invalid_combinations(self):
         base = json.loads(MANIFEST.read_text(encoding="utf-8"))
         for delta in ({"sdk": {**base["sdk"], "version": "0" * 40}}, {"target": "linux"}, {"target": "esp32p4"}, {"schema_version": 1},
                       {"project_dir": "firmware/linux/xiaotai-linux-sample"},
-                      {"status": "released"}, {"sdk": {"name": "anything", "version": "latest"}},
+                      {"status": "invalid"}, {"sdk": {"name": "anything", "version": "latest"}},
                       {"resources": {**base["resources"], "ddr_bytes": -1}},
                       {"peripherals": {k: v for k, v in base["peripherals"].items() if k != "microphone"}}):
             with self.subTest(delta=delta):
@@ -429,6 +579,61 @@ class LinuxBoard(unittest.TestCase):
                 with self.assertRaises(boards.ManifestError):
                     boards.validate_manifest(ROOT, MANIFEST, test, boards.load_interaction_profiles(ROOT),
                                              boards.load_layout_profiles(ROOT))
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "BusyBox init script")
+    def test_readiness_wait_survives_early_client_exit(self):
+        script = (ROOT / "port/linux/rv1106/scripts/S95luckfox-tirtc").read_text()
+        probe = script[script.index("bounded_status() ("):script.index("wait_local_ready() {")]
+        # The board shell's builtin sleep can return early on the client's
+        # SIGCHLD. Fail if polling falls back to that interruptible builtin.
+        with tempfile.TemporaryDirectory() as home:
+            bindir = Path(home) / "bin"
+            bindir.mkdir()
+            client = bindir / "tirtcctl"
+            client.write_text("#!/bin/sh\necho ready\n")
+            client.chmod(0o755)
+            command = 'APP=$PWD\nsleep() { exit 63; }\n' + probe + '\nbounded_status\n'
+            result = subprocess.run(["sh", "-c", command], cwd=home, capture_output=True,
+                                    text=True, timeout=6)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout, "ready\n")
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "POSIX installer")
+    def test_first_install_retry_after_failure(self):
+        script = (ROOT / "port/linux/rv1106/scripts/install-on-board.sh").read_text()
+        # Exercise the actual directory/lock setup and error trap only.
+        # No mounts, devices, service commands or root privileges are used.
+        setup = script[script.index('if [ "$check_only" = 1 ]; then'):
+                       script.index("for name in current previous; do")]
+        env = """
+set -eu
+base=$PWD/application
+check_only=0 release=demo init=/init dhcp_hook=/hook
+safe_directory() { [ -d "$1" ]; }
+check_space() { return "$space"; }
+flock() { :; }
+sync() { :; }
+"""
+        for mode in ("space", "validate", "existing", "concurrent"):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as home:
+                base = Path(home) / "application"
+                if mode == "existing":
+                    (base / "releases").mkdir(parents=True)
+                    (base / "saved").write_text("preserve")
+                extra = 'echo keep > "$base/releases/other"' if mode == "concurrent" else ":"
+                rc = 12 if mode == "space" else 0
+                trial = subprocess.run(["sh", "-c", f"space={rc}\n" + env + setup +
+                                        f"\n{extra}\nphase=validate\nexit 78"], cwd=home,
+                                       text=True, capture_output=True, timeout=5)
+                self.assertEqual(trial.returncode, rc or 78, trial.stderr)
+                if mode == "existing":
+                    self.assertEqual((base / "saved").read_text(), "preserve")
+                    self.assertTrue((base / "releases").is_dir())
+                    self.assertTrue(list(base.glob("install-failed-demo.*.txt")))
+                elif mode == "concurrent":
+                    self.assertEqual((base / "releases/other").read_text(), "keep\n")
+                else:
+                    self.assertFalse(base.exists(), "leftovers would block first-install retry")
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "POSIX installer")
     def test_install_space_before_staging(self):

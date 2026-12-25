@@ -4,7 +4,7 @@
 
 把 eMMC 版 Pico Ultra W 接上 720×720 触摸屏和 MIS5001 摄像头，就可以搭建一台 Linux 音视频终端。点一下屏幕上的表情开始 AI 语音对话，打开通讯录可以呼叫其他设备或发起微信音视频通话。多人对讲支持按住说话，绑定后的用户也可以从网页实时查看画面和对讲。
 
-<img src="../../../docs/images/boards/rv1106.webp" alt="幸狐 Pico Ultra W 实物，连接 MIS5001 摄像头、天线和显示表情首页的方形触摸屏" width="300">
+<img src="../../../docs/images/boards/luckfox-pico-ultra-w.webp" alt="幸狐 Pico Ultra W 实物，连接 MIS5001 摄像头、天线和显示表情首页的方形触摸屏" width="300">
 
 板卡 ID 为 [`luckfox-pico-ultra-w`](../../../boards/luckfox/pico-ultra-w/board.json)，产品为 [`smart-terminal`](../../../products/smart-terminal/product.json)。本板处于 3.0 适配阶段。部署前请核对[验证状态与已知限制](#验证状态与已知限制)。
 
@@ -12,7 +12,7 @@
 
 **首次准备**　在 Linux 上按[环境与依赖](#环境与依赖)编好幸狐 SDK。已有匹配的 SDK 可直接用，默认目录为 `~/luckfox-pico`，其他位置请设置 `export SDK_ROOT=/实际路径`。首次编译需要联网。
 
-在包含本页的 GitHub 分支点 **Code → Download ZIP**，解压后进入仓库根目录。已有源码可直接进入根目录。首次运行以下命令准备字体工具，适用于 Ubuntu x86_64 的 Python 3.10 或 3.12。
+从 GitHub 选择 **Code → Download ZIP** 并解压，或使用已有的检出目录。进入仓库根目录。首次运行以下命令准备字体工具，适用于 Ubuntu x86_64 的 Python 3.10 或 3.12。
 
 ```bash
 python3 -m venv --system-site-packages build/rv1106-venv
@@ -21,7 +21,7 @@ python3 -m pip install --only-binary=:all: --require-hashes -r app/status_panel/
 python3 tools/build_rv1106.py
 ```
 
-后续编译只需激活该环境并运行最后一行。脚本先校验 [Noto Sans SC 原文件](../../../app/status_panel/companion/assets/fonts/manifest.json)，再核对 5 个生成文件的 SHA-256。已有匹配的 TTF 时，可设置 `XIAOTAI_RV1106_FONT` 指向它。
+后续编译只需激活该环境并运行最后一行。脚本先校验 [Noto Sans SC 原文件](../../../app/status_panel/companion/assets/fonts/manifest.json)和字形覆盖。使用上述固定版本时，脚本还会核对 5 个生成文件的 SHA-256。其他渲染库生成的像素如有差异，构建会提示并在输出目录的 `fonts/rendered.json` 中记录实际摘要。已有匹配的 TTF 时，可设置 `XIAOTAI_UI_FONT` 指向它。
 
 成功后将 **`port/linux/rv1106/dist/xiaotai-ultra-w.zip`** 复制到 Windows，按[烧录与安装指南](../../../boards/luckfox/pico-ultra-w/flash.md)操作。重复构建成功后替换本地 ZIP，失败时保留上一次的文件。请核对本次输出的 SHA-256。
 

@@ -47,17 +47,26 @@ typedef struct {
     int64_t until;
     char openid[65];
 } PendingCancel;
-struct xiaotai_cloud_service_session {
-    /* Protected by signal_busy. Preserve through a presence reconnect. */
+typedef struct {
+    /* Pure-data payload in XIAOTAI_MEM_BULK (no kernel sync primitives). */
     PendingCancel ambiguous[4];
-    int64_t overflow_until;
-    atomic_bool signal_busy;
     Signals signals;
-    uint64_t voip_access_id;
     char access_room[64];
     xiaotai_cloud_service_session_options opts;
     char url[256], device[65], token[1024];
     xiaotai_discovery_t services;
+    char device_secret[257], rtc_client_id[65];
+    xiaotai_api_ai_t access;
+    xiaotai_cloud_service_link joined;
+} SessionData;
+struct xiaotai_cloud_service_session {
+    /* Control header in XIAOTAI_MEM_INTERNAL: keeps kernel sync primitives
+     * (timer, tick) and hot atomics in internal RAM while pure-data buffers
+     * live in *data (XIAOTAI_MEM_BULK). */
+    SessionData *data;
+    int64_t overflow_until;
+    atomic_bool signal_busy;
+    uint64_t voip_access_id;
     // Only READY publishes services. Once published the table is immutable.
     atomic_uint discovery;
     atomic_uint gate;
@@ -66,15 +75,12 @@ struct xiaotai_cloud_service_session {
     bool device_access, ai_access, online_ready, online_stopped;
     uint32_t online_epoch;
     atomic_bool receiving;
-    char device_secret[257], rtc_client_id[65];
     struct CloudRtc *rtc;
     uint64_t login_generation, room_generation;
     struct Renewal *renewal;
-    xiaotai_api_ai_t access;
     xiaotai_presence_t *online;
     int64_t next_online, next_room;
     uint32_t heartbeat_s, joined_interval_s, online_count;
-    xiaotai_cloud_service_link joined;
     xiaotai_task_t timer;
     xiaotai_signal_t tick;
     atomic_bool quit, finished;
@@ -105,7 +111,7 @@ static inline uint32_t left_ms(int64_t end)
 }
 static inline const char *service(Session *s, const char *name)
 {
-    return xiaotai_discovery_find(&s->services, name);
+    return xiaotai_discovery_find(&s->data->services, name);
 }
 xiaotai_err_t cloud_enter(Session *s, enum admission mode);
 xiaotai_err_t cloud_leave(Session *s, enum admission mode, xiaotai_err_t result);
@@ -116,9 +122,9 @@ xiaotai_err_t cloud_release_binding(Session *s);
 static inline void invalidate_access(Session *s)
 {
     s->voip_access_id = 0;
-    s->access_room[0] = 0;
+    s->data->access_room[0] = 0;
     s->ai_access = false;
-    erase(&s->access, sizeof s->access);
+    erase(&s->data->access, sizeof s->data->access);
     ++s->access_generation;
 }
 static inline void signal_lock(Session *s)

@@ -53,7 +53,7 @@ Run `python3 tools/tirtc_sources.py locate bk7258-avdk3.1.1.10-mini --json` or `
 
 ## RV1106 application
 
-The embedded Linux application reorganizes the [RV1106 reference snapshot](https://github.com/tangeai/xiaotai/tree/42a5a17dd530a006abae517dabee5986099d7389/firmware/rk/rv1106/luckfox-pico-ultra-w) for the 3.0 layers.
+The embedded Linux application reorganizes the [RV1106 reference implementation](port/linux/rv1106/THIRD_PARTY_NOTICES.md) (source commit `42a5a17dd530a006abae517dabee5986099d7389`) for the 3.0 layers.
 
 See the [version, source and checksum table](THIRD_PARTY.md#rv1106-用户态应用) and [retained component notices](port/linux/rv1106/THIRD_PARTY_NOTICES.md). Font data, pretrained models, manufacturer libraries and the CA bundle keep their own terms.
 

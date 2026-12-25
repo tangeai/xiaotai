@@ -12,6 +12,11 @@ extern "C" {
  * display/canvas reference has been dropped. NULL is safe on release. */
 void *xt_surface_pixels(size_t count, size_t pixel_bytes);
 void xt_surface_free(void *pixels);
+/* Renderer heap. Keep distinct from pixel arrays. The resize operation
+ * preserves the old allocation on failure. Zero bytes releases it. */
+void *xt_ui_alloc(size_t bytes);
+void *xt_ui_resize(void *block, size_t bytes);
+void xt_ui_free(void *block);
 int xt_surface_owner(void);
 int xt_surface_open(unsigned *width, unsigned *height);
 void xt_surface_close(void);

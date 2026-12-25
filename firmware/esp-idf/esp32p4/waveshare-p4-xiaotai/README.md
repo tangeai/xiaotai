@@ -1,8 +1,8 @@
 # 微雪 ESP32-P4 3.5 寸屏 · 3.0 基础版工程
 
-板：[`boards/waveshare/p4-rev3-v3`](../../../../boards/waveshare/p4-rev3-v3/README.md) · 产品：[`products/companion`](../../../../products/companion/product.json)
+板：[`boards/waveshare/esp32-p4-wifi6-touch-lcd-3-5`](../../../../boards/waveshare/esp32-p4-wifi6-touch-lcd-3-5/README.md) · 产品：[`products/companion`](../../../../products/companion/product.json)
 
-3.0 各层作为 ESP-IDF 组件接入（[`../../xiaotai_components.cmake`](../../xiaotai_components.cmake) 按 `xiaotai_*` 名登记；这个工程编哪些组件、板包目录在哪，读 `generated/xiaotai_3_0.cmake`，由 `tools/generate_3_0_config.py` 从板清单和产品清单生成，不手写。登记的有 `port/`、`common/framework`、`common/eventlog`、`common/at`、`hal/`、`hal/drivers`、`hal/drivers/hosted`、`hal/drivers/camera`、`net`、`net/discovery`、`net/signaling`、`net/rtc`、`core/identity`、`core/call`、`core/desk`、`app/desk_console`、`app/status_panel`），板包是 `boards/waveshare/p4-rev3-v3`。和 Windows 样例、ESP32-S31 工程用同一份 L1～L5 源码；开机流程、各项检查、状态屏和 AT 现场控制台是 ESP-IDF 各板共用的 L6 应用 [`../../common/xiaotai_esp_app`](../../common/xiaotai_esp_app/README.md)（`xiaotai_esp_app`），本工程的 `main/main.c` 只留板级钩子：摄像头与 H.264 检查、联网后读协处理器身份、通话视频与按需强制关键帧。开机依次做下面几件事，全部打到 UART0（板上 USB 转串口，115200）：
+3.0 各层作为 ESP-IDF 组件接入（[`../../xiaotai_components.cmake`](../../xiaotai_components.cmake) 按 `xiaotai_*` 名登记；这个工程编哪些组件、板包目录在哪，读 `generated/xiaotai_3_0.cmake`，由 `tools/generate_3_0_config.py` 从板清单和产品清单生成，不手写。登记的有 `port/`、`common/framework`、`common/eventlog`、`common/at`、`hal/`、`hal/drivers`、`hal/drivers/hosted`、`hal/drivers/camera`、`net`、`net/discovery`、`net/signaling`、`net/rtc`、`core/identity`、`core/call`、`core/desk`、`app/desk_console`、`app/status_panel`），板包是 `boards/waveshare/esp32-p4-wifi6-touch-lcd-3-5`。和 Windows 样例、ESP32-S31 工程用同一份 L1～L5 源码；开机流程、各项检查、状态屏和 AT 现场控制台是 ESP-IDF 各板共用的 L6 应用 [`../../common/xiaotai_esp_app`](../../common/xiaotai_esp_app/README.md)（`xiaotai_esp_app`），本工程的 `main/main.c` 只留板级钩子：摄像头与 H.264 检查、联网后读协处理器身份、通话视频与按需强制关键帧。开机依次做下面几件事，全部打到 UART0（板上 USB 转串口，115200）：
 
 1. `xiaotai_hal_init()` 启动板表，打印板子身份和板级诊断；
 2. 打印清单行（产品、板、级别、需求位，来自生成的 `generated/xiaotai_product_config.h`），再用 `xiaotai_hal_require()` 对照产品需要的能力，打印缺什么（屏、触摸、音频、按键、摄像头和网络都已接入，现在报 `met, missing 0x0`）；
@@ -33,4 +33,4 @@ python3 tools/firmware/app_only_flash.py <构建目录> --project firmware/esp-i
 
 `app_only_flash.py` 只检查、不烧录：核对编出的分区表与 `partitions.csv` 一致、应用落在 0x10000 起的 `factory` 槽且装得下，然后打印只写应用槽的 esptool 命令。板上 USB 转串口接着 EN 和 BOOT，esptool 自己能进下载模式，不用按键。
 
-首次全量烧录（擦掉 `nvs`、绑定要用新验证码重来）和保留 `nvs` 的开发烧录（只写应用槽）的区别，以及设备指纹为什么擦除前后不变，见[板卡说明](../../../../docs/boards/waveshare-p4-rev3-v3/README.md#首次全量烧录与保留-nvs-的开发烧录)。
+首次全量烧录（擦掉 `nvs`、绑定要用新验证码重来）和保留 `nvs` 的开发烧录（只写应用槽）的区别，以及设备指纹为什么擦除前后不变，见[板卡说明](../../../../docs/boards/waveshare-esp32-p4-wifi6-touch-lcd-3-5/README.md#首次全量烧录与保留-nvs-的开发烧录)。

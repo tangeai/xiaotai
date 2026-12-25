@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 /* This module supplies the selected product to the framework. The framework
  * owner makes decisions. Service workers exchange compressed media only. */
+#include "assembly.h"
+#include "xiaotai/live_assembly.h"
 #include "internal.h"
 #include "xiaotai/listener.h"
 #include "xiaotai/vision.h"
@@ -8,48 +10,45 @@
 #include "xiaotai_product_config.h"
 
 static struct {
-    xiaotai_runtime_t *runtime;
+    const xiaotai_entry_options_t *options;
     bool sound, vision;
     uint32_t reported;
     int64_t next;
 } run;
 
-static int start_framework(const xiaotai_runtime_t *ctx)
+static int start_framework(uint32_t needs)
 {
-    static const char *const required[]={"terminal",NULL};
-    static const xiaotai_application_t companion={.name=XIAOTAI_PRODUCT_HOME,.modules=required,
-        .needs=XIAOTAI_PRODUCT_NEEDS_MASK};
+    static xiaotai_application_t companion;
+    if (xiaotai_live_ui_app(&companion)) return 78;
     static const xiaotai_application_t *const apps[]={&companion};
     static const xiaotai_module_t *modules[2];
     size_t count=0;
-    if (!ctx->options->offline) modules[count++]=xt_service_module();
+    if (!run.options->offline) modules[count++]=xt_service_module();
     modules[count++]=xt_terminal_module();
     const xiaotai_framework_config_t cfg={.modules=modules,.module_count=count,
         .applications=apps,.application_count=1,.home=XIAOTAI_PRODUCT_HOME,
-        .owner_stack_bytes=768*1024,.queue_depth=32,.available_needs=ctx->available_needs};
+        .owner_stack_bytes=768*1024,.queue_depth=32,.available_needs=needs};
     return xiaotai_framework_start(&cfg);
 }
 
-static unsigned poll_terminal(void)
+bool companion_poll(uint8_t *brightness)
 {
-    if (xt_terminal_idle()) return XIAOTAI_RUNTIME_DONE;
+    if (xt_terminal_idle()) return false;
     int64_t now=xiaotai_time_us();
-    if (!run.runtime->options->offline && now>=run.next) {
+    if (!run.options->offline && now>=run.next) {
         AppUiSnapshot state;
-        app_ui_snapshot(&state);
-        if (state.brightness>=5 && state.brightness<=100) {
-            run.runtime->backlight.percent=(uint8_t)state.brightness;
-            run.runtime->backlight.valid=true;
-        }
+        xiaotai_ui_companion_read(&(AppUiRead){.state=&state});
+        if (state.brightness>=5 && state.brightness<=100)
+            *brightness=(uint8_t)state.brightness;
         /* Published from grant until link and media teardown complete. */
         uint32_t generation=xt_service_poll(state.online,state.media_generation!=0);
         if (generation!=run.reported) {
             run.reported=generation;
-            xt_terminal_network(generation,run.runtime->options->fingerprint);
+            xt_terminal_network(generation,run.options->fingerprint);
         }
         run.next=now+200000;
     }
-    return 25;
+    return true;
 }
 
 static void release_media(void)
@@ -60,7 +59,7 @@ static void release_media(void)
     xt_stream_shutdown();
 }
 
-static int stop(void)
+int companion_stop(void)
 {
     xt_terminal_request_stop();
     int64_t until=xiaotai_time_us()+10000000;
@@ -82,11 +81,10 @@ static int stop(void)
     return 0;
 }
 
-static int start(xiaotai_runtime_t *ctx)
+int companion_start(const xiaotai_entry_options_t *o, const char *url, uint32_t needs)
 {
-    const xiaotai_entry_options_t *o=ctx->options;
     memset(&run,0,sizeof(run));
-    run.runtime=ctx;
+    run.options=o;
     if (xt_stream_init()) return 75;
     if (app_video_init(15)) {
         xt_stream_shutdown();
@@ -101,8 +99,8 @@ static int start(xiaotai_runtime_t *ctx)
     product.wakeword=run.sound && XIAOTAI_PRODUCT_VOICE_CONTROL;
 #endif
     if (xt_terminal_prepare(&product)) goto monitors;
-    if (xt_service_start(o, APP_VIDEO_MAX_JPEG)) goto release;
-    if (start_framework(ctx)) {
+    if (xt_service_start(o, url, APP_VIDEO_MAX_JPEG)) goto release;
+    if (start_framework(needs)) {
         xt_service_quiesce();
         xt_service_reset();
         if (xt_service_stop()) return 75;
@@ -110,12 +108,12 @@ static int start(xiaotai_runtime_t *ctx)
     }
     if (o->probe) {
         AppUiSnapshot state;
-        app_ui_snapshot(&state);
+        xiaotai_ui_companion_read(&(AppUiRead){.state=&state});
         if (state.revision && !state.online) return 0;
-        return stop()?75:78;
+        return companion_stop()?75:78;
     }
     if (!xt_service_enable_station(o)) return 0;
-    (void)stop();
+    (void)companion_stop();
     return 75;
 release:
     xt_terminal_release();
@@ -123,7 +121,3 @@ monitors:
     release_media();
     return 75;
 }
-
-const xiaotai_entry_module_t xt_terminal_entry={
-    .start=start,.poll=poll_terminal,.stop=stop
-};
