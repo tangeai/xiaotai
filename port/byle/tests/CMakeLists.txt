@@ -18,3 +18,9 @@ xiaotai_host_test(port_byle_mem
     INCLUDE_ONLY xiaotai_port
     INCLUDE .. .)
 target_compile_definitions(port_byle_mem PRIVATE XIAOTAI_BYLE_MEM_SDK_HEADER="mock_mem.h")
+
+xiaotai_host_test(port_byle_task
+    SOURCES task_test.c ../task.c
+    INCLUDE_ONLY xiaotai_port
+    INCLUDE .. .)
+target_compile_definitions(port_byle_task PRIVATE XIAOTAI_BYLE_TASK_SDK_HEADER="mock_task.h")
