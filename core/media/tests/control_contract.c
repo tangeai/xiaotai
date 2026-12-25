@@ -33,3 +33,13 @@ CHECK(finalize_loopback, (uint64_t));
 CHECK_COUNTER(audio_read_errors);
 CHECK_COUNTER(capture_overruns);
 CHECK_COUNTER(playback_write_errors);
+
+#ifdef __cplusplus
+#define CHECK_CONST(expr, msg) static_assert((expr), msg)
+#else
+#define CHECK_CONST(expr, msg) _Static_assert((expr), msg)
+#endif
+CHECK_CONST(XIAOTAI_H264_LIVE == 0, "XIAOTAI_H264_LIVE must remain 0");
+CHECK_CONST(XIAOTAI_H264_SELF_TEST == 1, "XIAOTAI_H264_SELF_TEST must remain 1");
+CHECK_CONST(XIAOTAI_H264_VOIP == 2, "XIAOTAI_H264_VOIP appended at tail");
+CHECK_CONST((xiaotai_h264_profile_t)0 == XIAOTAI_H264_LIVE, "zero-init h264 profile must be LIVE");

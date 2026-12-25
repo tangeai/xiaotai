@@ -81,3 +81,30 @@ CHECK(sizeof(&xiaotai_cloud_service_bind_code) > 0, "bind_code declared");
 CHECK_EXPR_TYPE(&xiaotai_cloud_service_wechat_contact_get, xiaotai_expected_wechat_contact_get_fn);
 CHECK_EXPR_TYPE(&xiaotai_cloud_service_voip_call_by_ref, xiaotai_expected_voip_call_by_ref_fn);
 CHECK_EXPR_TYPE(&xiaotai_cloud_service_bind_code, xiaotai_expected_bind_code_fn);
+
+/* VoIP / call downlink video profile layout extensions: zero-init backward compatible. */
+CHECK(XIAOTAI_CLOUD_SERVICE_VIDEO_RES_MODE_NONE == 0, "VIDEO_RES_MODE_NONE must be 0");
+CHECK(XIAOTAI_CLOUD_SERVICE_VIDEO_RES_MODE_FIT_SCREEN == 1, "VIDEO_RES_MODE_FIT_SCREEN must be 1");
+CHECK(XIAOTAI_CLOUD_SERVICE_VIDEO_RES_MODE_FILL_SCREEN == 2, "VIDEO_RES_MODE_FILL_SCREEN must be 2");
+CHECK((xiaotai_cloud_service_video_res_mode)0 == XIAOTAI_CLOUD_SERVICE_VIDEO_RES_MODE_NONE,
+      "zero-init video_res_mode must be NONE");
+CHECK_FIELD_TYPE(xiaotai_cloud_service_video_layout, up_width, uint16_t);
+CHECK_FIELD_TYPE(xiaotai_cloud_service_video_layout, up_height, uint16_t);
+CHECK_FIELD_TYPE(xiaotai_cloud_service_video_layout, camera_rotation_deg, uint16_t);
+CHECK_FIELD_TYPE(xiaotai_cloud_service_video_layout, has_video_layout, bool);
+CHECK_FIELD_TYPE(xiaotai_cloud_service_video_layout, down_video_rotation_deg, uint16_t);
+CHECK_FIELD_TYPE(xiaotai_cloud_service_video_layout, has_down_video_rotation, bool);
+CHECK_FIELD_TYPE(xiaotai_cloud_service_video_layout, has_mirror, bool);
+CHECK_FIELD_TYPE(xiaotai_cloud_service_video_layout, hor_mirror, bool);
+CHECK_FIELD_TYPE(xiaotai_cloud_service_video_layout, vert_mirror, bool);
+CHECK_FIELD_TYPE(xiaotai_cloud_service_video_layout, video_res_mode, xiaotai_cloud_service_video_res_mode);
+CHECK_FIELD_TYPE(xiaotai_cloud_service_profile_fields, stream_layout, xiaotai_cloud_service_video_layout);
+CHECK_FIELD_TYPE(xiaotai_cloud_service_profile_fields, call_layout, xiaotai_cloud_service_video_layout);
+CHECK_FIELD_TYPE(xiaotai_cloud_service_profile_fields, voip_layout, xiaotai_cloud_service_video_layout);
+CHECK_FIELD_TYPE(xiaotai_cloud_service_profile_fields, screen_width, uint16_t);
+CHECK_FIELD_TYPE(xiaotai_cloud_service_profile_fields, screen_height, uint16_t);
+CHECK_FIELD_TYPE(xiaotai_cloud_service_profile_fields, build_number, uint32_t);
+CHECK(offsetof(xiaotai_cloud_service_video_layout, up_width) == 0U, "existing prefix preserved");
+CHECK(offsetof(xiaotai_cloud_service_video_layout, down_video_rotation_deg) >
+      offsetof(xiaotai_cloud_service_video_layout, has_video_layout),
+      "new layout fields appended after existing prefix");
