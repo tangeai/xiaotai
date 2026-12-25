@@ -1,20 +1,20 @@
 # SPDX-License-Identifier: MIT
 xiaotai_host_test(status_panel SOURCES status_panel_test.c LINK xiaotai_status_panel)
 xiaotai_host_test(touch_ui SOURCES touch_ui_test.c LINK xiaotai_status_panel)
-xiaotai_host_test(key_gesture SOURCES key_gesture_test.c ../src/key_gesture.c
-                  INCLUDE_ONLY xiaotai_framework xiaotai_port INCLUDE ../src)
+xiaotai_host_test(key_gesture SOURCES key_gesture_test.c ../../ui_core/src/key_gesture.c
+                  INCLUDE_ONLY xiaotai_framework xiaotai_port INCLUDE ../src ../../ui_core/include)
 
-set(live_screen_sources live_screen_test.c ../src/key_gesture.c ../src/live_screen.c ../src/status_panel_font.c ../src/status_panel_cjk.c)
+set(live_screen_sources live_screen_test.c ../../ui_core/src/key_gesture.c ../src/live_screen.c ../src/status_panel_font.c ../src/status_panel_cjk.c)
 if(XIAOTAI_STATUS_PANEL_CJK)
     list(APPEND live_screen_sources ../src/status_panel_cjk16.c)
     set(live_screen_cjk 1)
 else()
     set(live_screen_cjk 0)
 endif()
-xiaotai_host_test(live_screen SOURCES ${live_screen_sources} INCLUDE_ONLY xiaotai_framework xiaotai_port INCLUDE ../src)
+xiaotai_host_test(live_screen SOURCES ${live_screen_sources} INCLUDE_ONLY xiaotai_framework xiaotai_port INCLUDE ../src ../../ui_core/include)
 target_compile_definitions(live_screen PRIVATE XIAOTAI_STATUS_PANEL_CJK=${live_screen_cjk})
 # The same behavior on an upright panel: 368x448, as on the ESP32-C6 AMOLED board.
-xiaotai_host_test(live_screen_portrait SOURCES ${live_screen_sources} INCLUDE_ONLY xiaotai_framework xiaotai_port INCLUDE ../src)
+xiaotai_host_test(live_screen_portrait SOURCES ${live_screen_sources} INCLUDE_ONLY xiaotai_framework xiaotai_port INCLUDE ../src ../../ui_core/include)
 target_compile_definitions(live_screen_portrait PRIVATE XIAOTAI_STATUS_PANEL_CJK=${live_screen_cjk} TEST_PORTRAIT=1)
 
 # The real button adapter, live_display.c and live_screen.c with a failing touch panel, once per touch entry.
@@ -26,7 +26,7 @@ foreach(entry "app_live_key_under_touch_failure:0" "app_live_key_under_touch_fai
     list(GET pair 1 standalone)
     xiaotai_host_test(${target} SOURCES ${live_key_sources} ../../../hal/adapters/button_gpio.c
                       LINK xiaotai_hal INCLUDE_ONLY xiaotai_framework
-                      INCLUDE ../src ../../../hal/drivers/include)
+                      INCLUDE ../src ../../ui_core/include ../../../hal/drivers/include)
     target_compile_definitions(${target} PRIVATE XIAOTAI_STATUS_PANEL_CJK=${live_screen_cjk}
                                XIAOTAI_BUTTON_GPIO_TEST=1 STANDALONE_TOUCH=${standalone})
 endforeach()
@@ -35,13 +35,14 @@ if(XIAOTAI_HOST_SANITIZE)
              COMMAND ${CMAKE_C_COMPILER} -std=c11 -pedantic-errors -Wall -Wextra -Werror -fsyntax-only
              "-I${XIAOTAI_ROOT}/common/framework/include" "-I${XIAOTAI_ROOT}/port/include"
              "-I${XIAOTAI_ROOT}/port/host/include"
-             "-I${CMAKE_CURRENT_SOURCE_DIR}/../src"
-             "${CMAKE_CURRENT_SOURCE_DIR}/../src/key_gesture.c")
+             "-I${CMAKE_CURRENT_SOURCE_DIR}/../../ui_core/include"
+             "${CMAKE_CURRENT_SOURCE_DIR}/../../ui_core/src/key_gesture.c")
     add_test(NAME app_live_screen_headers_c11
              COMMAND ${CMAKE_C_COMPILER} -std=c11 -pedantic-errors -Wall -Wextra -Werror -fsyntax-only
              "-I${XIAOTAI_ROOT}/common/framework/include" "-I${XIAOTAI_ROOT}/port/include"
              "-I${XIAOTAI_ROOT}/port/host/include"
              "-I${CMAKE_CURRENT_SOURCE_DIR}/../src"
+             "-I${CMAKE_CURRENT_SOURCE_DIR}/../../ui_core/include"
              "${CMAKE_CURRENT_SOURCE_DIR}/../src/live_screen.c")
 endif()
 

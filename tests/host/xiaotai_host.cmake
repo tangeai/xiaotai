@@ -40,6 +40,12 @@ set(XIAOTAI_HOST_COMPONENT_DIRS
     xiaotai_bridge=core/bridge
     xiaotai_desk=core/desk
     xiaotai_desk_console=app/desk_console
+    xiaotai_ui_core=app/ui_core
+    xiaotai_theme_lcd_kit=app/ui_themes/lcd_kit
+    xiaotai_theme_lcd320=app/ui_themes/lcd320
+    xiaotai_theme_lcd480=app/ui_themes/lcd480
+    xiaotai_theme_compact=app/ui_themes/compact
+    xiaotai_theme_mono128=app/ui_themes/mono128
     xiaotai_status_panel=app/status_panel)
 set(_XIAOTAI_HOST_STACK_DIR "${CMAKE_CURRENT_LIST_DIR}/support")
 
