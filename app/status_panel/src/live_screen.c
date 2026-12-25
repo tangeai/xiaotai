@@ -1942,7 +1942,12 @@ xiaotai_err_t xiaotai_live_ui_poll_input(xiaotai_live_screen_t *screen, xiaotai_
 
     xiaotai_live_input_t sample = {0};
     const xiaotai_err_t err = disp.poll(&sample);
-    if (err != XIAOTAI_OK) return err;
+    if (err != XIAOTAI_OK) {
+        /* A panel that keeps failing must not stop the keys: without a new edge this retries a release that found
+         * the UI busy and lets held keys and clicks reach their time. The caller still gets the poll error. */
+        (void)dispatch_key_edges(screen, 0U, acted);
+        return err;
+    }
     if (out_sample) *out_sample = sample;
 
     bool key_acted = false;

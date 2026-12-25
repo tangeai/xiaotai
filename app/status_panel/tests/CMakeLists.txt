@@ -13,6 +13,20 @@ else()
 endif()
 xiaotai_host_test(live_screen SOURCES ${live_screen_sources} INCLUDE_ONLY xiaotai_framework xiaotai_port INCLUDE ../src)
 target_compile_definitions(live_screen PRIVATE XIAOTAI_STATUS_PANEL_CJK=${live_screen_cjk})
+
+# The real button adapter, live_display.c and live_screen.c with a failing touch panel, once per touch entry.
+list(TRANSFORM live_screen_sources REPLACE "^live_screen_test\\.c$" live_key_under_touch_failure_test.c
+     OUTPUT_VARIABLE live_key_sources)
+foreach(entry "app_live_key_under_touch_failure:0" "app_live_key_under_touch_failure_standalone:1")
+    string(REPLACE ":" ";" pair "${entry}")
+    list(GET pair 0 target)
+    list(GET pair 1 standalone)
+    xiaotai_host_test(${target} SOURCES ${live_key_sources} ../../../hal/adapters/button_gpio.c
+                      LINK xiaotai_hal INCLUDE_ONLY xiaotai_framework
+                      INCLUDE ../src ../../../hal/drivers/include)
+    target_compile_definitions(${target} PRIVATE XIAOTAI_STATUS_PANEL_CJK=${live_screen_cjk}
+                               XIAOTAI_BUTTON_GPIO_TEST=1 STANDALONE_TOUCH=${standalone})
+endforeach()
 if(XIAOTAI_HOST_SANITIZE)
     add_test(NAME app_key_gesture_headers_c11
              COMMAND ${CMAKE_C_COMPILER} -std=c11 -pedantic-errors -Wall -Wextra -Werror -fsyntax-only
