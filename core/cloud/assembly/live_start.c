@@ -1981,6 +1981,29 @@ void xiaotai_app_start(const char *url, void (*boot)(void))
         return;
     }
 
+    /* Step 4b: Wire borrowed live video frame source from L4b into L1 UI before framework start. */
+    xiaotai_live_video_source_t video_source = {0};
+    err = xiaotai_media_live_video_source_get(&video_source);
+    if (err == XIAOTAI_OK) {
+        err = xiaotai_live_video_ui_install(&video_source);
+        if (err != XIAOTAI_OK) {
+            s_last_err = err;
+            XIAOTAI_LOGE(TAG, "live video ui install failed: %d", (int)err);
+            return;
+        }
+    } else if (err == XIAOTAI_ERR_NOT_SUPPORTED) {
+        err = xiaotai_live_video_ui_install(NULL);
+        if (err != XIAOTAI_OK) {
+            s_last_err = err;
+            XIAOTAI_LOGE(TAG, "live video ui clear failed: %d", (int)err);
+            return;
+        }
+    } else {
+        s_last_err = err;
+        XIAOTAI_LOGE(TAG, "media live video source get failed: %d", (int)err);
+        return;
+    }
+
     /* Step 5: Install L4a network snapshot and media pump callbacks into L2 business. */
     err = xiaotai_live_business_install(xiaotai_net_live_snapshot, &pump);
     if (err != XIAOTAI_OK) {

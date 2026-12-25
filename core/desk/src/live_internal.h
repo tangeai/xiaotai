@@ -211,15 +211,17 @@ xiaotai_err_t xiaotai_live_set_book(const xiaotai_cloud_service_contact *items, 
 void live_voip_signal(const xiaotai_cloud_service_voip_signal *sig);
 void live_room_signal(const xiaotai_cloud_service_room_signal *sig);
 
-/* Never infer concurrent support from two independent directions. */
+/* Never infer concurrent support from two independent directions, and never
+ * select downlink video on a headless board without a display screen. */
 static inline void live_video_pair(xiaotai_media_video_capabilities_t caps, bool duplex,
                                    uint8_t *up, uint8_t *down)
 {
     *up = *down = 0;
+    const bool has_screen = caps.screen_width != 0U && caps.screen_height != 0U;
     for (unsigned u = 1; u <= 2; ++u) {
         if (!(caps.up_mask & (1U << u))) continue;
         if (!*up) *up = u;
-        if (!duplex) return;
+        if (!duplex || !has_screen) return;
         for (unsigned v = 1; v <= 2; ++v) {
             if ((caps.down_mask & (1U << v)) &&
                 (caps.duplex_mask & (1U << (2 * (u - 1) + v - 1)))) {

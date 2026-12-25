@@ -1016,6 +1016,159 @@ static xiaotai_err_t release_room_mic_for_leave(xiaotai_live_screen_t *screen, c
 static xiaotai_err_t release_room_mic_for_leave_fresh(xiaotai_live_screen_t *screen);
 static void suppress_combo_rescue_on_page_switch(void);
 
+/* ------------------------------------------- borrowed live video rendering */
+
+typedef struct {
+    uint16_t src_w, src_h;
+    uint16_t rot_w, rot_h;
+    uint16_t dst_x, dst_y, dst_w, dst_h;
+    uint8_t rot_steps;
+    bool need_swap;
+} video_layout_t;
+
+static bool call_video_display_eligible(const xiaotai_live_screen_t *s, const xiaotai_ui_snapshot_t *snap)
+{
+    if (!s || !snap) return false;
+    if (s->config.dual_eyes || compact_panel(&s->config)) return false;
+    if (snap->provisioning != XIAOTAI_UI_SETUP_OFF || binding_is_foreground(snap->binding.state)) return false;
+    if (snap->call.ringing != 0U || snap->call.state != XIAOTAI_UI_CALL_TALKING) return false;
+    if (snap->call_video_dir == XIAOTAI_UI_CALL_VIDEO_SENDRECV ||
+        snap->call_video_dir == XIAOTAI_UI_CALL_VIDEO_RECVONLY) {
+        return true;
+    }
+    return snap->call_video_dir == XIAOTAI_UI_CALL_VIDEO_NONE && snap->call.video != 0U;
+}
+
+static bool video_frame_valid(const xiaotai_live_video_frame_t *frame)
+{
+    if (!frame || !frame->pixels || frame->width == 0U || frame->height == 0U) return false;
+    if (frame->sequence == 0U) return false;
+    if ((frame->stride_bytes & 1U) != 0U) return false;
+    const uint64_t min_stride = (uint64_t)frame->width * 2ULL;
+    if ((uint64_t)frame->stride_bytes < min_stride) return false;
+    const uint64_t required = (uint64_t)frame->height * (uint64_t)frame->stride_bytes;
+    return required > 0ULL && required <= (uint64_t)frame->size;
+}
+
+static video_layout_t compute_video_layout(const xiaotai_live_screen_t *s,
+                                           const xiaotai_live_video_frame_t *frame,
+                                           uint8_t rot_steps)
+{
+    const uint16_t sw = s->config.width;
+    const uint16_t sh = s->config.height;
+    const uint16_t src_w = frame->width;
+    const uint16_t src_h = frame->height;
+    const bool swapped = (rot_steps == 1U || rot_steps == 3U);
+    const uint16_t rot_w = swapped ? src_h : src_w;
+    const uint16_t rot_h = swapped ? src_w : src_h;
+
+    uint16_t dst_w = rot_w;
+    uint16_t dst_h = rot_h;
+    if (rot_w > sw || rot_h > sh) {
+        if ((uint64_t)rot_w * (uint64_t)sh >= (uint64_t)rot_h * (uint64_t)sw) {
+            dst_w = sw;
+            dst_h = (uint16_t)(((uint64_t)rot_h * (uint64_t)sw) / (uint64_t)rot_w);
+        } else {
+            dst_h = sh;
+            dst_w = (uint16_t)(((uint64_t)rot_w * (uint64_t)sh) / (uint64_t)rot_h);
+        }
+        if (dst_w == 0U) dst_w = 1U;
+        if (dst_h == 0U) dst_h = 1U;
+    }
+
+    return (video_layout_t){
+        .src_w = src_w,
+        .src_h = src_h,
+        .rot_w = rot_w,
+        .rot_h = rot_h,
+        .dst_x = (uint16_t)((sw - dst_w) / 2U),
+        .dst_y = (uint16_t)((sh - dst_h) / 2U),
+        .dst_w = dst_w,
+        .dst_h = dst_h,
+        .rot_steps = rot_steps,
+        .need_swap = (frame->swap_bytes != s->config.swap_bytes),
+    };
+}
+
+static void render_video_row(const xiaotai_live_screen_t *s, const xiaotai_live_video_frame_t *frame,
+                             const video_layout_t *L, uint16_t y, uint16_t *row)
+{
+    const uint16_t sw = s->config.width;
+    memset(row, 0, (size_t)sw * sizeof(uint16_t));
+    if (y < L->dst_y || y >= (uint16_t)(L->dst_y + L->dst_h)) return;
+
+    const uint32_t local_y = (uint32_t)(y - L->dst_y);
+    const uint32_t ry = (L->dst_h == L->rot_h)
+                            ? local_y
+                            : (uint32_t)(((uint64_t)local_y * (uint64_t)L->rot_h) / (uint64_t)L->dst_h);
+
+    if (L->rot_steps == 0U && L->dst_w == L->rot_w && !L->need_swap) {
+        const uint8_t *src_row = frame->pixels + (size_t)ry * (size_t)frame->stride_bytes;
+        memcpy(row + L->dst_x, src_row, (size_t)L->dst_w * sizeof(uint16_t));
+        return;
+    }
+
+    for (uint16_t lx = 0U; lx < L->dst_w; ++lx) {
+        const uint32_t rx = (L->dst_w == L->rot_w)
+                                ? (uint32_t)lx
+                                : (uint32_t)(((uint64_t)lx * (uint64_t)L->rot_w) / (uint64_t)L->dst_w);
+        uint32_t sx = 0U;
+        uint32_t sy = 0U;
+        switch (L->rot_steps) {
+        case 1U:
+            sx = ry;
+            sy = (uint32_t)(L->src_h - 1U) - rx;
+            break;
+        case 2U:
+            sx = (uint32_t)(L->src_w - 1U) - rx;
+            sy = (uint32_t)(L->src_h - 1U) - ry;
+            break;
+        case 3U:
+            sx = (uint32_t)(L->src_w - 1U) - ry;
+            sy = rx;
+            break;
+        default:
+            sx = rx;
+            sy = ry;
+            break;
+        }
+        const uint8_t *p = frame->pixels + (size_t)sy * (size_t)frame->stride_bytes + (size_t)sx * 2U;
+        uint16_t px = 0U;
+        memcpy(&px, p, sizeof(px));
+        if (L->need_swap) {
+            px = (uint16_t)((px >> 8) | (px << 8));
+        }
+        row[L->dst_x + lx] = px;
+    }
+}
+
+static xiaotai_err_t present_video_frame(xiaotai_live_screen_t *screen,
+                                         const xiaotai_live_video_frame_t *frame,
+                                         uint8_t rot_steps)
+{
+    const video_layout_t layout = compute_video_layout(screen, frame, rot_steps);
+    uint16_t y = 0U;
+    while (y < screen->config.height) {
+        uint16_t rows = screen->config.strip_rows;
+        if ((uint32_t)y + (uint32_t)rows > (uint32_t)screen->config.height) {
+            rows = (uint16_t)(screen->config.height - y);
+        }
+        for (uint16_t r = 0U; r < rows; ++r) {
+            render_video_row(screen, frame, &layout, (uint16_t)(y + r),
+                             screen->config.strip + (size_t)r * screen->config.width);
+        }
+        const xiaotai_live_screen_area_t area = {0U, y, screen->config.width, rows};
+        const xiaotai_err_t err = screen->config.present(&area, screen->config.strip, screen->config.ctx);
+        ++screen->presents;
+        if (err != XIAOTAI_OK) {
+            ++screen->failures;
+            return err;
+        }
+        y = (uint16_t)(y + rows);
+    }
+    return XIAOTAI_OK;
+}
+
 /* ------------------------------------------------------------- public API */
 
 xiaotai_err_t xiaotai_live_screen_init(xiaotai_live_screen_t *screen, const xiaotai_live_screen_config_t *config)
@@ -1112,6 +1265,70 @@ xiaotai_err_t xiaotai_live_screen_draw_snapshot(xiaotai_live_screen_t *screen, c
     xiaotai_live_screen_view_t view;
     build_view(screen, snap, &view);
     screen->last_snapshot = *snap;
+
+    xiaotai_live_video_source_t vsrc = {0};
+    const bool video_eligible = call_video_display_eligible(screen, snap) &&
+                                xiaotai_live_video_ui_installed(&vsrc) &&
+                                vsrc.acquire != NULL && vsrc.release != NULL;
+    if (video_eligible) {
+        /* Single source of truth for call video rotation: snap->call_video_rotation
+         * (0..3 clockwise 90-degree steps); frame.rotation_deg is never summed. */
+        const uint8_t rot_steps = (uint8_t)(snap->call_video_rotation & 3U);
+        const uint32_t query_seq =
+            (screen->video_active && rot_steps == screen->video_last_rotation) ? screen->video_last_seq : 0U;
+        xiaotai_live_video_frame_t frame = {0};
+        if (vsrc.acquire(vsrc.ctx, query_seq, &frame)) {
+            if (!video_frame_valid(&frame)) {
+                vsrc.release(vsrc.ctx, &frame);
+                if (screen->video_active) {
+                    wipe_bytes(&view, sizeof view);
+                    return XIAOTAI_OK;
+                }
+            } else {
+                const xiaotai_err_t verr = present_video_frame(screen, &frame, rot_steps);
+                vsrc.release(vsrc.ctx, &frame);
+                if (verr != XIAOTAI_OK) {
+                    wipe_bytes(&view, sizeof view);
+                    return verr;
+                }
+                screen->video_active = true;
+                screen->video_last_seq = frame.sequence;
+                screen->video_last_rotation = rot_steps;
+                screen->shown = view;
+                wipe_bytes(&view, sizeof view);
+                wipe_bytes(&screen->pending_view, sizeof screen->pending_view);
+                screen->in_progress = false;
+                screen->resume_y = 0U;
+                screen->pending_cjk = 0U;
+                screen->pending_missing = 0U;
+                screen->dirty = false;
+                screen->drawn = true;
+                ++screen->draws;
+                if (painted) *painted = true;
+                return XIAOTAI_OK;
+            }
+        } else if (screen->video_active) {
+            if (rot_steps == screen->video_last_rotation) {
+                screen->shown = view;
+                wipe_bytes(&view, sizeof view);
+                return XIAOTAI_OK;
+            }
+            screen->video_active = false;
+            screen->video_last_seq = 0U;
+            screen->video_last_rotation = 0U;
+            screen->dirty = true;
+            screen->in_progress = false;
+            screen->resume_y = 0U;
+        }
+    } else if (screen->video_active) {
+        /* Leaving active video call: immediately reset sequence and force UI redraw. */
+        screen->video_active = false;
+        screen->video_last_seq = 0U;
+        screen->video_last_rotation = 0U;
+        screen->dirty = true;
+        screen->in_progress = false;
+        screen->resume_y = 0U;
+    }
 
     if (screen->drawn && !screen->dirty && !screen->in_progress && memcmp(&view, &screen->shown, sizeof view) == 0) {
         wipe_bytes(&view, sizeof view);
@@ -1359,6 +1576,9 @@ void xiaotai_live_screen_invalidate(xiaotai_live_screen_t *screen)
     screen->resume_y = 0U;
     screen->pending_cjk = 0U;
     screen->pending_missing = 0U;
+    screen->video_active = false;
+    screen->video_last_seq = 0U;
+    screen->video_last_rotation = 0U;
 }
 
 void xiaotai_live_screen_set_page(xiaotai_live_screen_t *screen, uint8_t page)
@@ -1396,6 +1616,8 @@ enum {
 
 static atomic_uint s_ui_install_state;
 static xiaotai_live_display_t s_ui_display;
+static atomic_uint s_ui_video_state;
+static xiaotai_live_video_source_t s_ui_video_source;
 static bool s_ui_touch_down;
 static uint64_t s_ui_last_room_gen;
 static uint64_t s_ui_room_hold_gen;
@@ -2065,6 +2287,9 @@ void xiaotai_live_ui_reset(void)
 {
     (void)atomic_exchange_explicit(&s_ui_install_state, LIVE_UI_INSTALL_BUSY, memory_order_acq_rel);
     wipe_bytes(&s_ui_display, sizeof s_ui_display);
+    (void)atomic_exchange_explicit(&s_ui_video_state, LIVE_UI_INSTALL_BUSY, memory_order_acq_rel);
+    wipe_bytes(&s_ui_video_source, sizeof s_ui_video_source);
+    atomic_store_explicit(&s_ui_video_state, LIVE_UI_INSTALL_EMPTY, memory_order_release);
     reset_ui_input_state();
     atomic_store_explicit(&s_ui_install_state, LIVE_UI_INSTALL_EMPTY, memory_order_release);
 }
@@ -2075,6 +2300,47 @@ bool xiaotai_live_ui_installed(xiaotai_live_display_t *out)
         return false;
     }
     if (out) *out = s_ui_display;
+    return true;
+}
+
+xiaotai_err_t xiaotai_live_video_ui_install(const xiaotai_live_video_source_t *source)
+{
+    const bool clear = (source == NULL) || (source->acquire == NULL && source->release == NULL);
+    if (!clear && (source->acquire == NULL || source->release == NULL)) {
+        return XIAOTAI_ERR_INVALID_ARG;
+    }
+    if (xiaotai_framework_active()) return XIAOTAI_ERR_INVALID_STATE;
+
+    unsigned prev = atomic_load_explicit(&s_ui_video_state, memory_order_acquire);
+    for (;;) {
+        if (prev == LIVE_UI_INSTALL_BUSY) return XIAOTAI_ERR_INVALID_STATE;
+        if (atomic_compare_exchange_weak_explicit(&s_ui_video_state, &prev, LIVE_UI_INSTALL_BUSY,
+                                                  memory_order_acq_rel, memory_order_acquire)) {
+            break;
+        }
+    }
+
+    if (xiaotai_framework_active()) {
+        atomic_store_explicit(&s_ui_video_state, prev, memory_order_release);
+        return XIAOTAI_ERR_INVALID_STATE;
+    }
+
+    if (clear) {
+        wipe_bytes(&s_ui_video_source, sizeof s_ui_video_source);
+        atomic_store_explicit(&s_ui_video_state, LIVE_UI_INSTALL_EMPTY, memory_order_release);
+    } else {
+        s_ui_video_source = *source;
+        atomic_store_explicit(&s_ui_video_state, LIVE_UI_INSTALL_DONE, memory_order_release);
+    }
+    return XIAOTAI_OK;
+}
+
+bool xiaotai_live_video_ui_installed(xiaotai_live_video_source_t *out)
+{
+    if (atomic_load_explicit(&s_ui_video_state, memory_order_acquire) != LIVE_UI_INSTALL_DONE) {
+        return false;
+    }
+    if (out) *out = s_ui_video_source;
     return true;
 }
 

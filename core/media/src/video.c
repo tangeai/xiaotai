@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: MIT
 #include "pipeline.h"
+#include "xiaotai/live_assembly.h"
 #include "xiaotai/mjpeg.h"
+#include "xiaotai/port/atomic.h"
+#if MEDIA_HAS_DEVICES
+#include "xiaotai/hal_video_decoder.h"
+#endif
 #include <string.h>
 
 /* Check Annex B boundaries, not slice contents. Parameter sets must precede
@@ -77,7 +82,329 @@ static xiaotai_media_status_t select_video(const xiaotai_camera_t *c, xiaotai_vi
     return *ops ? media_error((*ops)->query(mode, &c->desc)) : XIAOTAI_MEDIA_OK;
 }
 
-__attribute__((weak)) const media_decoder_ops_t *media_decoder(void) { return NULL; }
+#if MEDIA_HAS_DEVICES
+enum {
+    DEC_SYNC_UNINIT = 0U,
+    DEC_SYNC_INITING = 1U,
+    DEC_SYNC_READY = 2U,
+};
+
+/* Static internal-RAM state for the single downlink MJPEG hardware decoder.
+ * hal_frame lives at a fixed address because hal_video_decoder_release()
+ * verifies pointer identity against the active HAL loan. Lock is a pure leaf
+ * lock and is never held across HAL calls or waits. */
+typedef struct {
+    atomic_uchar sync_state;
+    xiaotai_mutex_t lock;
+    xiaotai_signal_t released;
+    xiaotai_hal_video_decoder_t *handle;
+    xiaotai_hal_video_frame_t hal_frame;
+    bool active;
+    bool decoding;
+    bool has_frame;
+    bool borrowed;
+    uint32_t sequence;
+    uint32_t borrowed_sequence;
+    uintptr_t loan_token;
+    uintptr_t borrowed_token;
+} media_hw_decoder_t;
+
+static media_hw_decoder_t s_hw_dec;
+
+static bool hw_dec_ensure_sync(void)
+{
+    for (;;) {
+        const unsigned char st = atomic_load_explicit(&s_hw_dec.sync_state, memory_order_acquire);
+        if (st == DEC_SYNC_READY) return true;
+        if (st == DEC_SYNC_UNINIT) {
+            unsigned char expected = DEC_SYNC_UNINIT;
+            if (atomic_compare_exchange_strong_explicit(&s_hw_dec.sync_state, &expected, DEC_SYNC_INITING,
+                                                        memory_order_acq_rel, memory_order_acquire)) {
+                if (xiaotai_mutex_init(&s_hw_dec.lock) != XIAOTAI_OK) {
+                    atomic_store_explicit(&s_hw_dec.sync_state, DEC_SYNC_UNINIT, memory_order_release);
+                    return false;
+                }
+                if (xiaotai_signal_init(&s_hw_dec.released) != XIAOTAI_OK) {
+                    xiaotai_mutex_deinit(&s_hw_dec.lock);
+                    atomic_store_explicit(&s_hw_dec.sync_state, DEC_SYNC_UNINIT, memory_order_release);
+                    return false;
+                }
+                atomic_store_explicit(&s_hw_dec.sync_state, DEC_SYNC_READY, memory_order_release);
+                return true;
+            }
+        }
+        xiaotai_delay_ms(1U);
+    }
+}
+
+static bool hw_dec_frame_valid(const xiaotai_hal_video_frame_t *hf)
+{
+    if (!hf || !hf->data || hf->width == 0U || hf->height == 0U) return false;
+    if (hf->pixel != XIAOTAI_PIXEL_RGB565) return false;
+    if ((hf->stride_bytes & 1U) != 0U) return false;
+    const uint64_t min_stride = (uint64_t)hf->width * 2ULL;
+    if ((uint64_t)hf->stride_bytes < min_stride) return false;
+    const uint64_t required = (uint64_t)hf->height * (uint64_t)hf->stride_bytes;
+    return required > 0ULL && required <= (uint64_t)hf->size;
+}
+
+static bool hw_dec_query(xiaotai_video_mode_t up, xiaotai_video_mode_t down)
+{
+    if (down != XIAOTAI_VIDEO_MJPEG) return false;
+    if ((unsigned)up > (unsigned)XIAOTAI_VIDEO_MJPEG) return false;
+    xiaotai_hal_video_decoder_caps_t caps = {0};
+    if (xiaotai_hal_video_decoder_query(XIAOTAI_CODEC_JPEG, &caps) != XIAOTAI_OK) return false;
+    if ((caps.output_pixels & (1U << (unsigned)XIAOTAI_PIXEL_RGB565)) == 0U) return false;
+    return caps.max_width > 0U && caps.max_height > 0U && caps.max_pixels > 0U;
+}
+
+static xiaotai_media_status_t hw_dec_open(xiaotai_video_mode_t down)
+{
+    if (down != XIAOTAI_VIDEO_MJPEG) return XIAOTAI_MEDIA_UNSUPPORTED;
+    if (!hw_dec_ensure_sync()) return XIAOTAI_MEDIA_NO_MEMORY;
+
+    xiaotai_hal_video_decoder_caps_t caps = {0};
+    xiaotai_err_t err = xiaotai_hal_video_decoder_query(XIAOTAI_CODEC_JPEG, &caps);
+    if (err != XIAOTAI_OK) return media_error(err);
+    if ((caps.output_pixels & (1U << (unsigned)XIAOTAI_PIXEL_RGB565)) == 0U ||
+        caps.max_width == 0U || caps.max_height == 0U || caps.max_pixels == 0U) {
+        return XIAOTAI_MEDIA_UNSUPPORTED;
+    }
+
+    const xiaotai_display_t *display = xiaotai_hal_display(0U);
+    const bool display_swap = display != NULL && (display->desc.flags & XIAOTAI_DISPLAY_SWAP_BYTES) != 0U;
+    const xiaotai_hal_video_decoder_config_t cfg = {
+        .codec = XIAOTAI_CODEC_JPEG,
+        .output_pixel = XIAOTAI_PIXEL_RGB565,
+        .swap_bytes = display_swap && caps.supports_swap_bytes,
+        .max_width = 0U,
+        .max_height = 0U,
+        .timeout_ms = 0U,
+    };
+
+    if (!xiaotai_mutex_lock(&s_hw_dec.lock, XIAOTAI_WAIT_FOREVER)) return XIAOTAI_MEDIA_BUSY;
+    if (s_hw_dec.active || s_hw_dec.handle != NULL || s_hw_dec.borrowed || s_hw_dec.decoding) {
+        xiaotai_mutex_unlock(&s_hw_dec.lock);
+        return XIAOTAI_MEDIA_BUSY;
+    }
+    s_hw_dec.decoding = true;
+    xiaotai_mutex_unlock(&s_hw_dec.lock);
+
+    xiaotai_hal_video_decoder_t *handle = NULL;
+    err = xiaotai_hal_video_decoder_open(&cfg, &handle);
+
+    (void)xiaotai_mutex_lock(&s_hw_dec.lock, XIAOTAI_WAIT_FOREVER);
+    s_hw_dec.decoding = false;
+    if (err != XIAOTAI_OK || !handle) {
+        xiaotai_mutex_unlock(&s_hw_dec.lock);
+        if (handle) (void)xiaotai_hal_video_decoder_close(handle);
+        return err != XIAOTAI_OK ? media_error(err) : XIAOTAI_MEDIA_IO;
+    }
+    s_hw_dec.handle = handle;
+    s_hw_dec.hal_frame = (xiaotai_hal_video_frame_t){0};
+    s_hw_dec.has_frame = false;
+    s_hw_dec.borrowed = false;
+    s_hw_dec.borrowed_sequence = 0U;
+    s_hw_dec.borrowed_token = 0U;
+    s_hw_dec.active = true;
+    while (xiaotai_signal_take(&s_hw_dec.released, 0U)) {}
+    xiaotai_mutex_unlock(&s_hw_dec.lock);
+    return XIAOTAI_MEDIA_OK;
+}
+
+static xiaotai_frame_result_t hw_dec_submit(const xiaotai_media_frame_t *f)
+{
+    if (!f || !f->data || f->size == 0U) return XIAOTAI_FRAME_INVALID;
+    if (atomic_load_explicit(&s_hw_dec.sync_state, memory_order_acquire) != DEC_SYNC_READY) {
+        return XIAOTAI_FRAME_INACTIVE;
+    }
+
+    (void)xiaotai_mutex_lock(&s_hw_dec.lock, XIAOTAI_WAIT_FOREVER);
+    if (!s_hw_dec.active || !s_hw_dec.handle) {
+        xiaotai_mutex_unlock(&s_hw_dec.lock);
+        return XIAOTAI_FRAME_INACTIVE;
+    }
+    if (s_hw_dec.decoding || s_hw_dec.borrowed) {
+        xiaotai_mutex_unlock(&s_hw_dec.lock);
+        return XIAOTAI_FRAME_AGAIN;
+    }
+    s_hw_dec.decoding = true;
+    /* Drop-oldest, keep-newest: fence acquire() before releasing an unconsumed frame. */
+    const bool had_old = s_hw_dec.has_frame;
+    s_hw_dec.has_frame = false;
+    xiaotai_hal_video_decoder_t *handle = s_hw_dec.handle;
+    xiaotai_mutex_unlock(&s_hw_dec.lock);
+
+    if (had_old) {
+        (void)xiaotai_hal_video_decoder_release(handle, &s_hw_dec.hal_frame);
+    }
+
+    const xiaotai_err_t err = xiaotai_hal_video_decoder_decode(handle, f->data, f->size, &s_hw_dec.hal_frame);
+    bool valid_frame = false;
+    if (err == XIAOTAI_OK) {
+        if (hw_dec_frame_valid(&s_hw_dec.hal_frame)) {
+            valid_frame = true;
+        } else {
+            /* Invalid shape/stride: immediately return the HAL loan so L1 never sees it. */
+            (void)xiaotai_hal_video_decoder_release(handle, &s_hw_dec.hal_frame);
+        }
+    }
+
+    (void)xiaotai_mutex_lock(&s_hw_dec.lock, XIAOTAI_WAIT_FOREVER);
+    if (valid_frame && s_hw_dec.active) {
+        if (++s_hw_dec.sequence == 0U) s_hw_dec.sequence = 1U;
+        s_hw_dec.has_frame = true;
+        s_hw_dec.decoding = false;
+        xiaotai_mutex_unlock(&s_hw_dec.lock);
+        return XIAOTAI_FRAME_OK;
+    }
+    const bool inactive = !s_hw_dec.active;
+    s_hw_dec.has_frame = false;
+    s_hw_dec.decoding = false;
+    xiaotai_mutex_unlock(&s_hw_dec.lock);
+
+    if (valid_frame) {
+        (void)xiaotai_hal_video_decoder_release(handle, &s_hw_dec.hal_frame);
+    }
+    if (inactive) {
+        xiaotai_signal_give(&s_hw_dec.released);
+        return XIAOTAI_FRAME_INACTIVE;
+    }
+    if (err == XIAOTAI_ERR_BUSY) return XIAOTAI_FRAME_AGAIN;
+    if (err == XIAOTAI_ERR_INVALID_ARG) return XIAOTAI_FRAME_INVALID;
+    return XIAOTAI_FRAME_FAILED;
+}
+
+static xiaotai_err_t hw_dec_close(void)
+{
+    if (atomic_load_explicit(&s_hw_dec.sync_state, memory_order_acquire) != DEC_SYNC_READY) {
+        return XIAOTAI_OK;
+    }
+
+    (void)xiaotai_mutex_lock(&s_hw_dec.lock, XIAOTAI_WAIT_FOREVER);
+    /* Block new acquire() and submit() immediately, then wait unlocked until any
+     * borrowed UI frame or in-flight decode completes. */
+    s_hw_dec.active = false;
+    while (s_hw_dec.borrowed || s_hw_dec.decoding) {
+        xiaotai_mutex_unlock(&s_hw_dec.lock);
+        (void)xiaotai_signal_take(&s_hw_dec.released, 5U);
+        (void)xiaotai_mutex_lock(&s_hw_dec.lock, XIAOTAI_WAIT_FOREVER);
+    }
+    xiaotai_hal_video_decoder_t *handle = s_hw_dec.handle;
+    const bool had_frame = s_hw_dec.has_frame;
+    s_hw_dec.handle = NULL;
+    s_hw_dec.has_frame = false;
+    s_hw_dec.borrowed_sequence = 0U;
+    s_hw_dec.borrowed_token = 0U;
+    xiaotai_mutex_unlock(&s_hw_dec.lock);
+
+    xiaotai_err_t err = XIAOTAI_OK;
+    if (handle != NULL) {
+        if (had_frame) {
+            const xiaotai_err_t rerr = xiaotai_hal_video_decoder_release(handle, &s_hw_dec.hal_frame);
+            if (rerr != XIAOTAI_OK) err = rerr;
+        }
+        const xiaotai_err_t cerr = xiaotai_hal_video_decoder_close(handle);
+        if (cerr != XIAOTAI_OK && err == XIAOTAI_OK) err = cerr;
+    }
+    return err;
+}
+
+static bool hw_dec_acquire(void *ctx, uint32_t last_sequence, xiaotai_live_video_frame_t *out)
+{
+    (void)ctx;
+    if (!out) return false;
+    if (atomic_load_explicit(&s_hw_dec.sync_state, memory_order_acquire) != DEC_SYNC_READY) return false;
+    if (!xiaotai_mutex_lock(&s_hw_dec.lock, 0U)) return false;
+
+    if (!s_hw_dec.active || s_hw_dec.decoding || !s_hw_dec.has_frame || s_hw_dec.borrowed ||
+        s_hw_dec.sequence == 0U || s_hw_dec.sequence == last_sequence) {
+        xiaotai_mutex_unlock(&s_hw_dec.lock);
+        return false;
+    }
+
+    if (++s_hw_dec.loan_token == 0U) s_hw_dec.loan_token = 1U;
+    s_hw_dec.borrowed = true;
+    s_hw_dec.borrowed_sequence = s_hw_dec.sequence;
+    s_hw_dec.borrowed_token = s_hw_dec.loan_token;
+    /* Single source of truth for display rotation: L4b decodes unrotated
+     * (rotation_deg = 0) and L1 applies snap->call_video_rotation exclusively. */
+    *out = (xiaotai_live_video_frame_t){
+        .pixels = s_hw_dec.hal_frame.data,
+        .size = s_hw_dec.hal_frame.size,
+        .width = s_hw_dec.hal_frame.width,
+        .height = s_hw_dec.hal_frame.height,
+        .stride_bytes = s_hw_dec.hal_frame.stride_bytes,
+        .rotation_deg = 0U,
+        .swap_bytes = s_hw_dec.hal_frame.swap_bytes,
+        .sequence = s_hw_dec.sequence,
+        .token = (void *)s_hw_dec.borrowed_token,
+    };
+    xiaotai_mutex_unlock(&s_hw_dec.lock);
+    return true;
+}
+
+static void hw_dec_release(void *ctx, const xiaotai_live_video_frame_t *frame)
+{
+    (void)ctx;
+    if (!frame || !frame->token) return;
+    if (atomic_load_explicit(&s_hw_dec.sync_state, memory_order_acquire) != DEC_SYNC_READY) return;
+
+    bool notify = false;
+    (void)xiaotai_mutex_lock(&s_hw_dec.lock, XIAOTAI_WAIT_FOREVER);
+    if (s_hw_dec.borrowed && frame->token == (void *)s_hw_dec.borrowed_token &&
+        frame->sequence == s_hw_dec.borrowed_sequence) {
+        s_hw_dec.borrowed = false;
+        s_hw_dec.borrowed_sequence = 0U;
+        s_hw_dec.borrowed_token = 0U;
+        notify = !s_hw_dec.active;
+    }
+    xiaotai_mutex_unlock(&s_hw_dec.lock);
+
+    if (notify) xiaotai_signal_give(&s_hw_dec.released);
+}
+
+#ifdef XIAOTAI_MEDIA_VIDEO_TEST
+void media_hw_decoder_test_set_sequence(uint32_t seq);
+void media_hw_decoder_test_set_sequence(uint32_t seq)
+{
+    if (!hw_dec_ensure_sync()) return;
+    (void)xiaotai_mutex_lock(&s_hw_dec.lock, XIAOTAI_WAIT_FOREVER);
+    s_hw_dec.sequence = seq;
+    xiaotai_mutex_unlock(&s_hw_dec.lock);
+}
+#endif
+#endif
+
+xiaotai_err_t xiaotai_media_live_video_source_get(xiaotai_live_video_source_t *out)
+{
+    if (!out) return XIAOTAI_ERR_INVALID_ARG;
+#if MEDIA_HAS_DEVICES
+    *out = (xiaotai_live_video_source_t){
+        .ctx = NULL,
+        .acquire = hw_dec_acquire,
+        .release = hw_dec_release,
+    };
+    return XIAOTAI_OK;
+#else
+    return XIAOTAI_ERR_NOT_SUPPORTED;
+#endif
+}
+
+__attribute__((weak)) const media_decoder_ops_t *media_decoder(void)
+{
+#if MEDIA_HAS_DEVICES
+    static const media_decoder_ops_t ops = {
+        .query = hw_dec_query,
+        .open = hw_dec_open,
+        .submit = hw_dec_submit,
+        .close = hw_dec_close,
+    };
+    return &ops;
+#else
+    return NULL;
+#endif
+}
 
 xiaotai_media_status_t xiaotai_media_get_video_capabilities(xiaotai_media_video_capabilities_t *out)
 {

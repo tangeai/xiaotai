@@ -184,8 +184,16 @@ xiaotai_media_status_t xiaotai_media_prepare_profile(uint64_t g, const xiaotai_m
         bool supported = cfg->video ? (caps.duplex_mask & (1u << (2 * (cfg->video - 1) + down - 1)))
                                     : (caps.down_mask & (1u << down));
         const media_decoder_ops_t *d = media_decoder();
-        result = supported && d ? d->open(down) : XIAOTAI_MEDIA_UNSUPPORTED;
-        if (!result) s->decoder = d;
+        xiaotai_media_status_t dec_res = supported && d ? d->open(down) : XIAOTAI_MEDIA_UNSUPPORTED;
+        if (!dec_res) {
+            s->decoder = d;
+        } else if (cfg->video && dec_res == XIAOTAI_MEDIA_UNSUPPORTED) {
+            /* Graceful degradation to uplink-only video when no hardware decoder
+             * is available: preserve the call without tearing down the session. */
+            s->cfg.down_video = XIAOTAI_VIDEO_OFF;
+        } else {
+            result = dec_res;
+        }
     }
     if (!result && cfg->video) result = media_video_prepare(s);
     if (result) {

@@ -178,6 +178,9 @@ int main(void)
     assert(atomic_load(&g_prepare_calls) == 1U);
     assert(xiaotai_framework_active());
     assert(xiaotai_at_active());
+    xiaotai_live_video_source_t wired_video = {0};
+    assert(xiaotai_live_video_ui_installed(&wired_video));
+    assert(wired_video.acquire != NULL && wired_video.release != NULL);
 
     /* UI snapshot from real L2 business works */
     xiaotai_ui_snapshot_t snap = {.version = XIAOTAI_UI_CONTRACT_VERSION, .size = sizeof(snap)};
