@@ -35,3 +35,4 @@
 | 编号 | 标题 | 状态 |
 |---|---|---|
 | [0003](0003-beken-bk7258-platform.md) | Beken BK7258 双板迁入共享工程 | 提议 |
+| [0004](0004-rv1106-linux.md) | 幸狐 Pico Ultra W 接入嵌入式 Linux 平台 | 提议 |
