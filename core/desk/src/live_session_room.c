@@ -91,6 +91,10 @@ void live_sess_clear_room_private_locked(void)
     xiaotai_live_wipe(g_live.room_local_password, sizeof g_live.room_local_password);
     memset(&g_live.active_room, 0, sizeof g_live.active_room);
     memset(g_live.room_session_id, 0, sizeof g_live.room_session_id);
+    g_live.ai_handoff_target_pending_room_id[0] = '\0';
+    g_live.room_closed_during_join_count = 0U;
+    g_live.room_closed_during_join_gen = 0U;
+    memset(g_live.room_closed_during_join, 0, sizeof g_live.room_closed_during_join);
     g_live.snap.room_code[0] = '\0';
     g_live.snap.talker[0] = '\0';
     g_live.member_count = 0;
@@ -99,6 +103,44 @@ void live_sess_clear_room_private_locked(void)
     g_live.snap.room_down = 0U;
     g_live.snap.room_signal = 0U;
     g_live.snap.ptt = 0U;
+}
+
+bool live_sess_room_id_closed_during_join_locked(uint64_t rtc_gen, const char *room_id)
+{
+    if (!room_id || !room_id[0] || rtc_gen == 0U || g_live.room_closed_during_join_gen != rtc_gen) return false;
+    for (uint8_t i = 0U; i < g_live.room_closed_during_join_count && i < LIVE_ROOM_CLOSED_TRACK_CAP; ++i) {
+        if (strcmp(g_live.room_closed_during_join[i], room_id) == 0) return true;
+    }
+    return false;
+}
+
+bool live_sess_record_room_closed_if_inflight_locked(const char *room_id, bool *out_teardown_now)
+{
+    if (out_teardown_now) *out_teardown_now = false;
+    if (!room_id || !room_id[0]) return false;
+    if (g_live.snap.room.state != XIAOTAI_UI_SESSION_CONNECTING || g_live.active_room.id[0] != '\0' ||
+        g_live.fg_rtc_gen == 0U || (!g_live.ai_handoff_target_inflight && !g_live.ai_handoff_target_done_pending)) {
+        return false;
+    }
+    if (g_live.ai_handoff_target_pending_room_id[0] != '\0') {
+        if (strcmp(g_live.ai_handoff_target_pending_room_id, room_id) == 0) {
+            if (out_teardown_now) *out_teardown_now = true;
+            return true;
+        }
+        return false;
+    }
+    if (g_live.room_closed_during_join_gen != g_live.fg_rtc_gen) {
+        g_live.room_closed_during_join_gen = g_live.fg_rtc_gen;
+        g_live.room_closed_during_join_count = 0U;
+        memset(g_live.room_closed_during_join, 0, sizeof g_live.room_closed_during_join);
+    }
+    if (!live_sess_room_id_closed_during_join_locked(g_live.fg_rtc_gen, room_id) &&
+        g_live.room_closed_during_join_count < LIVE_ROOM_CLOSED_TRACK_CAP) {
+        live_copy_utf8(g_live.room_closed_during_join[g_live.room_closed_during_join_count],
+                       sizeof g_live.room_closed_during_join[0], room_id);
+        ++g_live.room_closed_during_join_count;
+    }
+    return true;
 }
 
 static void generate_room_password(uint64_t gen, char out[XIAOTAI_UI_ROOM_PASSWORD_DIGITS + 1U])
@@ -138,12 +180,11 @@ void live_sess_fail_room_owner(uint64_t rtc, const char *stage, int err)
     bool match = rtc && g_live.fg_rtc_gen == rtc && g_live.snap.room.state != XIAOTAI_UI_SESSION_IDLE;
     if (match) {
         ++g_live.snap.last_failures;
-        live_sess_end_fg_activity_locked();
     }
     live_lock_release();
     if (match) {
         live_sess_room_log(stage, err);
-        live_sess_teardown_fg_activity_owner();
+        (void)live_sess_teardown_fg_activity_owner();
     }
 }
 
@@ -161,9 +202,8 @@ static void room_left(void *ctx)
 {
     live_lock_acquire();
     bool match = g_live.leaving && (uintptr_t)g_live.fg_rtc_gen == (uintptr_t)ctx;
-    if (match) live_sess_end_fg_activity_locked();
     live_lock_release();
-    if (match) live_sess_teardown_fg_activity_owner();
+    if (match) (void)live_sess_teardown_fg_activity_owner();
 }
 
 static void room_wire_failed(void *ctx)
@@ -274,16 +314,19 @@ static void activate_room(uint64_t rtc_gen)
     if (err) live_sess_fail_room_owner(rtc_gen, "presence", err);
 }
 
-static void start_room_join_owner(const char *join_code, const char *join_password, bool allow_create)
+static void room_join_with_lease_owner(uint64_t gen, const char *join_code, const char *join_password,
+                                       bool allow_create)
 {
     const bool explicit_join = join_code != NULL && join_code[0] != '\0';
     live_lock_acquire();
-    if (g_live.system_resetting ||
+    if (g_live.ai_io_stopping || live_sess_system_busy_locked() ||
         g_live.snap.room.state != XIAOTAI_UI_SESSION_IDLE ||
         g_live.snap.ai.state != XIAOTAI_UI_SESSION_IDLE ||
         g_live.snap.view.state != XIAOTAI_UI_SESSION_IDLE ||
+        g_live.view_closing || g_live.view_waiting_drain ||
         (g_live.snap.call.state != XIAOTAI_UI_CALL_IDLE && g_live.snap.call.state != XIAOTAI_UI_CALL_RINGING)) {
         live_lock_release();
+        live_sess_lease_release_owner(&g_live.fg_lease);
         return;
     }
     xiaotai_cloud_service_session *cs = g_live.cloud_session;
@@ -297,10 +340,10 @@ static void start_room_join_owner(const char *join_code, const char *join_passwo
         live_publish_locked();
         live_lock_release();
         live_sess_room_log("assignment", XIAOTAI_ERR_INVALID_STATE);
+        live_sess_lease_release_owner(&g_live.fg_lease);
         return;
     }
     const uint64_t online = g_live.online_gen;
-    const uint64_t gen = live_alloc_gen_locked();
     const uint32_t timeout = g_live.config.answer_timeout_ms < 10000U ? g_live.config.answer_timeout_ms : 10000U;
     live_lock_release();
 
@@ -311,18 +354,9 @@ static void start_room_join_owner(const char *join_code, const char *join_passwo
         live_lock_release();
         live_sess_arm_drain_retry_owner();
         live_sess_room_log("drain", XIAOTAI_ERR_BUSY);
+        live_sess_lease_release_owner(&g_live.fg_lease);
         return;
     }
-
-    const xiaotai_activity_t room_act = {
-        .name = "room",
-        .resources = XIAOTAI_RESOURCE_AUDIO_IN | XIAOTAI_RESOURCE_AUDIO_OUT | XIAOTAI_RESOURCE_LINK,
-        .revoked = live_sess_on_fg_activity_revoked,
-        .ctx = NULL,
-        .generation = (uint32_t)gen,
-    };
-    uint32_t act_id = 0U;
-    if (xiaotai_activity_begin(&room_act, &act_id) != XIAOTAI_OK) return;
 
     xiaotai_cloud_service_room room = {0};
     bool created_locally = false;
@@ -391,7 +425,7 @@ static void start_room_join_owner(const char *join_code, const char *join_passwo
         live_publish_locked();
         live_lock_release();
         xiaotai_live_wipe(local_pw, sizeof local_pw);
-        xiaotai_activity_end(act_id);
+        live_sess_lease_release_owner(&g_live.fg_lease);
         return;
     }
 
@@ -404,11 +438,10 @@ static void start_room_join_owner(const char *join_code, const char *join_passwo
     if (online != g_live.online_gen || room.version < g_live.assignment_version || g_live.ai_io_stopping) {
         live_lock_release();
         xiaotai_live_wipe(local_pw, sizeof local_pw);
-        xiaotai_activity_end(act_id);
+        live_sess_lease_release_owner(&g_live.fg_lease);
         return;
     }
     const uint64_t rtc_gen = live_alloc_rtc_gen_locked(gen);
-    g_live.fg_activity_id = act_id;
     g_live.fg_rtc_gen = rtc_gen;
     g_live.fg_rtc_started = false;
     g_live.mic_request = 1;
@@ -461,9 +494,81 @@ static void start_room_join_owner(const char *join_code, const char *join_passwo
     }
 }
 
+void live_sess_continue_room_with_lease_owner(uint64_t gen, const xiaotai_ui_room_invite_t *invite, bool allow_create)
+{
+    room_join_with_lease_owner(gen, invite ? invite->code : NULL, invite ? invite->password : NULL, allow_create);
+}
+
 void live_sess_start_room_owner(const xiaotai_ui_room_invite_t *invite, bool allow_create)
 {
-    start_room_join_owner(invite ? invite->code : NULL, invite ? invite->password : NULL, allow_create);
+    const bool explicit_join = invite != NULL && invite->code[0] != '\0';
+    live_lock_acquire();
+    if (g_live.ai_io_stopping || live_sess_system_busy_locked() ||
+        g_live.snap.room.state != XIAOTAI_UI_SESSION_IDLE ||
+        g_live.snap.ai.state != XIAOTAI_UI_SESSION_IDLE ||
+        g_live.pending_fg.lease.active || g_live.pending_dial.active ||
+        (g_live.snap.call.state != XIAOTAI_UI_CALL_IDLE && g_live.snap.call.state != XIAOTAI_UI_CALL_RINGING)) {
+        live_lock_release();
+        return;
+    }
+    xiaotai_cloud_service_session *cs = g_live.cloud_session;
+    const bool has_cloud = g_live.has_cloud_ops && cs != NULL;
+    const bool cloud_ready = has_cloud && g_live.cloud_ops.room_assignment != NULL &&
+                             g_live.cloud_ops.room_connect != NULL && g_live.cloud_ops.rtc_start != NULL &&
+                             (!explicit_join || g_live.cloud_ops.room_join != NULL);
+    if (!cloud_ready) {
+        ++g_live.snap.last_failures;
+        live_publish_locked();
+        live_lock_release();
+        live_sess_room_log("assignment", XIAOTAI_ERR_INVALID_STATE);
+        return;
+    }
+    const uint64_t gen = live_alloc_gen_locked();
+    live_lock_release();
+
+    if (live_sess_flush_pending_room_drain() == XIAOTAI_ERR_BUSY) {
+        live_lock_acquire();
+        ++g_live.snap.last_failures;
+        live_publish_locked();
+        live_lock_release();
+        live_sess_arm_drain_retry_owner();
+        live_sess_room_log("drain", XIAOTAI_ERR_BUSY);
+        return;
+    }
+
+    const uint32_t mask = XIAOTAI_RESOURCE_AUDIO_IN | XIAOTAI_RESOURCE_AUDIO_OUT | XIAOTAI_RESOURCE_LINK;
+    const xiaotai_lease_request_t req = {
+        .name = "room",
+        .generation = gen,
+        .resources = mask,
+        .may_preempt = true,
+        .deadline_us = xiaotai_time_us() + LIVE_LEASE_HANDOFF_TIMEOUT_US,
+    };
+    xiaotai_lease_key_t key = {0};
+    if (xiaotai_lease_request(&req, &key) != XIAOTAI_OK) return;
+    xiaotai_lease_snapshot_t lsnap = {0};
+    if (xiaotai_lease_snapshot(key, &lsnap) != XIAOTAI_OK) return;
+
+    if (lsnap.held == mask && lsnap.pending == 0U) {
+        live_lock_acquire();
+        g_live.fg_lease = (live_lease_t){.key = key, .mask = mask, .active = true, .granted = true};
+        g_live.fg_lease_draining_rtc_gen = 0U;
+        live_lock_release();
+        room_join_with_lease_owner(gen, invite ? invite->code : NULL, invite ? invite->password : NULL, allow_create);
+        return;
+    }
+
+    live_lock_acquire();
+    g_live.pending_fg = (live_pending_fg_t){
+        .kind = LIVE_PENDING_FG_ROOM,
+        .lease = {.key = key, .mask = mask, .active = true, .granted = false},
+        .biz_gen = gen,
+        .room_has_invite = explicit_join,
+        .room_allow_create = allow_create,
+    };
+    if (explicit_join) g_live.pending_fg.room_invite = *invite;
+    live_publish_locked();
+    live_lock_release();
 }
 
 void live_sess_sync_assignment(int64_t version)
@@ -493,19 +598,27 @@ void live_room_signal(const xiaotai_cloud_service_room_signal *sig)
 {
     if (!sig || !sig->online_generation || !live_sess_enter_operation()) return;
     live_lock_acquire();
-    const bool current = sig->online_generation == g_live.online_gen &&
-                         sig->assignment_version >= g_live.assignment_version;
-    const bool close = current && g_live.room_online == sig->online_generation &&
-                       sig->kind == XIAOTAI_CLOUD_SERVICE_ROOM_CLOSED &&
-                       sig->room_id[0] && !strcmp(sig->room_id, g_live.active_room.id);
+    const bool online_match = sig->online_generation == g_live.online_gen;
+    const bool current = online_match && sig->assignment_version >= g_live.assignment_version;
+    bool close = current && g_live.room_online == sig->online_generation &&
+                 sig->kind == XIAOTAI_CLOUD_SERVICE_ROOM_CLOSED &&
+                 sig->room_id[0] && g_live.active_room.id[0] &&
+                 !strcmp(sig->room_id, g_live.active_room.id);
+    if (!close && online_match && g_live.room_online == sig->online_generation &&
+        sig->kind == XIAOTAI_CLOUD_SERVICE_ROOM_CLOSED && sig->room_id[0] &&
+        (!sig->assignment_version || sig->assignment_version >= g_live.assignment_version)) {
+        bool teardown_now = false;
+        if (live_sess_record_room_closed_if_inflight_locked(sig->room_id, &teardown_now) && teardown_now) {
+            close = true;
+        }
+    }
     const bool refresh = current && sig->kind == XIAOTAI_CLOUD_SERVICE_ROOM_ASSIGNMENT_CHANGED &&
                          (!sig->assignment_version || sig->assignment_version > g_live.assignment_version);
-    if (close) {
+    if (close && sig->assignment_version > g_live.assignment_version) {
         g_live.assignment_version = sig->assignment_version;
-        live_sess_end_fg_activity_locked();
     }
     live_lock_release();
-    if (close) live_sess_teardown_fg_activity_owner();
+    if (close) (void)live_sess_teardown_fg_activity_owner();
     else if (refresh) live_sess_sync_assignment(sig->assignment_version);
     live_sess_leave_operation();
 }
@@ -579,9 +692,8 @@ void live_sess_room_leave_action_owner(uint64_t generation)
         return;
     }
     if (g_live.snap.room.state == XIAOTAI_UI_SESSION_CONNECTING) {
-        live_sess_end_fg_activity_locked();
         live_lock_release();
-        live_sess_teardown_fg_activity_owner();
+        (void)live_sess_teardown_fg_activity_owner();
         return;
     }
     /* Close the uplink now. Send the notification on the same worker

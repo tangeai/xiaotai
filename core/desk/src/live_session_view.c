@@ -15,7 +15,8 @@ static bool view_connecting_locked(uint64_t biz_gen, uint64_t rtc_gen)
     return g_live.snap.view.state == XIAOTAI_UI_SESSION_CONNECTING &&
            g_live.snap.view.generation == biz_gen && g_live.fg_rtc_gen == rtc_gen &&
            !g_live.view_closing && !g_live.view_waiting_drain &&
-           g_live.fg_activity_id != 0U;
+           g_live.fg_lease.active && g_live.fg_lease.granted &&
+           !g_live.fg_lease.returning && !g_live.fg_lease.reclaimed;
 }
 
 static void record_view_diag_locked(uint64_t biz_gen, xiaotai_media_status_t orig_media,
@@ -139,15 +140,14 @@ void live_sess_view_exec_io_op(live_ai_io_op_t *op)
     }
 }
 
-/* Step ⑤ of strict live_view teardown: release activity lease LAST after
- * unsub_14 -> pump_stop -> media_stop -> rtc_idle have all completed, then
- * hand off to any waiting higher-priority preemptor. */
+/* Step ⑤ of strict live_view teardown: confirm resource lease return LAST after
+ * unsub_14 -> pump_stop -> media_stop -> rtc_idle have all completed. The
+ * framework atomically grants any waiting higher-priority requester upon return. */
 void live_sess_complete_view_drain_owner(uint64_t rtc_gen, xiaotai_err_t drain_err)
 {
-    uint64_t answer_gen = 0U;
-    bool has_preempt = false;
-    xiaotai_ui_request_t preempt_req = {0};
-    bool preempt_ext = false;
+    (void)drain_err;
+    bool retry_answer = false;
+    bool check_sys = false;
 
     live_lock_acquire();
     if (rtc_gen != 0U && g_live.draining_rtc_gen == rtc_gen) {
@@ -174,28 +174,19 @@ void live_sess_complete_view_drain_owner(uint64_t rtc_gen, xiaotai_err_t drain_e
     g_live.snap.view.elapsed_s = 0U;
     g_live.snap.view_video = 0U;
     g_live.view_start_us = 0;
-    live_sess_end_fg_activity_locked();
     live_publish_locked();
-
-    if (!g_live.ai_io_stopping) {
-        answer_gen = g_live.view_answer_handover_gen;
-        g_live.view_answer_handover_gen = 0U;
-        if (answer_gen == 0U && g_live.view_preempt_pending) {
-            has_preempt = true;
-            preempt_req = g_live.view_preempt_req;
-            preempt_ext = g_live.view_preempt_external;
-        }
-        g_live.view_preempt_pending = false;
-    } else {
-        g_live.view_answer_handover_gen = 0U;
-        g_live.view_preempt_pending = false;
-    }
+    retry_answer = !g_live.ai_io_stopping && g_live.answer_wait_lease_retry;
+    check_sys = !g_live.ai_io_stopping && g_live.sys_pending != LIVE_SYS_PENDING_NONE;
     live_lock_release();
 
-    if (answer_gen != 0U) {
-        live_sess_continue_answer_after_view_owner(answer_gen, drain_err);
-    } else if (has_preempt) {
-        live_sess_dispatch_request_impl(&preempt_req, preempt_ext);
+    /* Step ⑤: explicitly confirm return (or recovery if reclaimed) LAST. */
+    live_sess_lease_release_owner(&g_live.fg_lease);
+
+    if (retry_answer) {
+        live_sess_retry_answer_lease_owner();
+    }
+    if (check_sys) {
+        live_sess_try_complete_pending_system_action_owner();
     }
 }
 
@@ -317,6 +308,23 @@ void live_sess_begin_view_teardown_owner(void)
     if (g_live.view_waiting_drain && !g_live.ai_io_stopping) {
         live_lock_release();
         return;
+    }
+    /* Reconcile completed async subscribe/unsubscribe before owner flush ran
+     * (e.g. async lease RETURN_REQUESTED delivered ahead of view_io_done_job). */
+    if (g_live.view_sub_done_pending && g_live.fg_rtc_gen != 0U &&
+        g_live.view_sub_done_rtc_gen == g_live.fg_rtc_gen) {
+        if (g_live.view_sub_done_err == XIAOTAI_OK && !g_live.view_sub_done_unsubscribed) {
+            g_live.view_audio_subscribed = true;
+        }
+        g_live.view_sub_done_pending = false;
+        g_live.view_sub_done_rtc_gen = 0U;
+        g_live.view_sub_done_err = XIAOTAI_OK;
+        g_live.view_sub_done_unsubscribed = false;
+    }
+    if (g_live.view_unsub_done_pending && g_live.fg_rtc_gen != 0U &&
+        g_live.view_unsub_done_rtc_gen == g_live.fg_rtc_gen) {
+        g_live.view_unsub_done_pending = false;
+        g_live.view_unsub_done_rtc_gen = 0U;
     }
 
     /* Step ①: Unsubscribe stream 14 off-owner (never block owner thread). */
@@ -454,10 +462,11 @@ void live_sess_flush_pending_view_io_owner(void)
 
         const xiaotai_err_t pump_err =
             live_sess_start_pump_for_gen(rtc_gen, LIVE_AUDIO_STREAM_CALL, LIVE_VIDEO_STREAM_CAMERA);
+        const bool lease_ok = live_sess_fg_lease_usable_owner();
 
         live_lock_acquire();
         g_sess.view_starting = 0U;
-        if (pump_err == XIAOTAI_OK && !g_live.ai_io_stopping && view_connecting_locked(biz_gen, rtc_gen)) {
+        if (pump_err == XIAOTAI_OK && lease_ok && !g_live.ai_io_stopping && view_connecting_locked(biz_gen, rtc_gen)) {
             g_live.snap.view.state = XIAOTAI_UI_SESSION_ACTIVE;
             g_live.view_start_us = xiaotai_time_us();
             live_publish_locked();
@@ -510,6 +519,7 @@ static void connect_view_locked(uint64_t biz_gen, uint64_t rtc_gen)
     }
 
     const bool prepared = status == XIAOTAI_MEDIA_OK;
+    bool lease_ok = true;
     live_lock_acquire();
     if (prepared && g_live.fg_rtc_gen == rtc_gen) {
         g_live.media_started = true;
@@ -517,11 +527,12 @@ static void connect_view_locked(uint64_t biz_gen, uint64_t rtc_gen)
         if (!g_live.ai_io_stopping && view_connecting_locked(biz_gen, rtc_gen)) {
             live_lock_release();
             status = media.start(rtc_gen);
+            lease_ok = live_sess_fg_lease_usable_owner();
             live_lock_acquire();
         }
     }
 
-    if (status == XIAOTAI_MEDIA_OK && !g_live.ai_io_stopping && view_connecting_locked(biz_gen, rtc_gen)) {
+    if (status == XIAOTAI_MEDIA_OK && lease_ok && !g_live.ai_io_stopping && view_connecting_locked(biz_gen, rtc_gen)) {
         if (want_playback && has_cloud) {
             /* Never block owner thread on rtc_subscribe_audio(14, true), and
              * never start the pump before stream 14 subscription succeeds. */
@@ -558,7 +569,7 @@ static void connect_view_locked(uint64_t biz_gen, uint64_t rtc_gen)
     }
 
     g_sess.view_starting = 0U;
-    if (status == XIAOTAI_MEDIA_OK && !g_live.ai_io_stopping && view_connecting_locked(biz_gen, rtc_gen)) {
+    if (status == XIAOTAI_MEDIA_OK && lease_ok && !g_live.ai_io_stopping && view_connecting_locked(biz_gen, rtc_gen)) {
         g_live.snap.view.state = XIAOTAI_UI_SESSION_ACTIVE;
         g_live.view_start_us = xiaotai_time_us();
         live_publish_locked();
@@ -576,11 +587,12 @@ static void connect_view_locked(uint64_t biz_gen, uint64_t rtc_gen)
 void live_sess_start_view_owner(void)
 {
     live_lock_acquire();
-    if (!g_live.registered || g_live.ai_io_stopping || g_live.system_resetting || g_sess.view_depth ||
+    if (!g_live.registered || g_live.ai_io_stopping || live_sess_system_busy_locked() || g_sess.view_depth ||
         g_live.snap.view.state != XIAOTAI_UI_SESSION_IDLE ||
         g_live.view_closing || g_live.view_waiting_drain ||
         g_live.snap.ai.state != XIAOTAI_UI_SESSION_IDLE ||
         g_live.snap.room.state != XIAOTAI_UI_SESSION_IDLE ||
+        g_live.pending_fg.lease.active || g_live.pending_dial.active || g_live.fg_lease.active ||
         (g_live.snap.call.state != XIAOTAI_UI_CALL_IDLE && g_live.snap.call.state != XIAOTAI_UI_CALL_RINGING)) {
         live_lock_release();
         return;
@@ -603,20 +615,28 @@ void live_sess_start_view_owner(void)
         live_diag_record_media_failure(gen, XIAOTAI_MEDIA_UNSUPPORTED, XIAOTAI_MEDIA_OK, XIAOTAI_OK, XIAOTAI_OK);
         goto done;
     }
-    const xiaotai_activity_t act = {
+    const uint32_t mask = XIAOTAI_RESOURCE_AUDIO_IN | XIAOTAI_RESOURCE_CAMERA | XIAOTAI_RESOURCE_LINK |
+                          (want_playback ? XIAOTAI_RESOURCE_AUDIO_OUT : 0U);
+    const xiaotai_lease_request_t req = {
         .name = "view",
-        .resources = XIAOTAI_RESOURCE_AUDIO_IN | XIAOTAI_RESOURCE_CAMERA | XIAOTAI_RESOURCE_LINK |
-                     (want_playback ? XIAOTAI_RESOURCE_AUDIO_OUT : 0U),
-        .revoked = live_sess_on_fg_activity_revoked,
-        .ctx = NULL,
-        .generation = (uint32_t)gen,
+        .generation = gen,
+        .resources = mask,
+        .may_preempt = true,
+        .deadline_us = xiaotai_time_us() + LIVE_LEASE_HANDOFF_TIMEOUT_US,
     };
-    uint32_t act_id = 0U;
-    if (xiaotai_activity_begin(&act, &act_id) != XIAOTAI_OK) goto done;
+    xiaotai_lease_key_t key = {0};
+    if (xiaotai_lease_request(&req, &key) != XIAOTAI_OK) goto done;
+    xiaotai_lease_snapshot_t lsnap = {0};
+    if (xiaotai_lease_snapshot(key, &lsnap) != XIAOTAI_OK || lsnap.held != mask || lsnap.pending != 0U) {
+        if (lsnap.pending != 0U) (void)xiaotai_lease_cancel(key);
+        else if (lsnap.held != 0U) (void)xiaotai_lease_confirm_return(key, lsnap.held);
+        goto done;
+    }
 
     live_lock_acquire();
     const uint64_t rtc_gen = live_alloc_rtc_gen_locked(gen);
-    g_live.fg_activity_id = act_id;
+    g_live.fg_lease = (live_lease_t){.key = key, .mask = mask, .active = true, .granted = true};
+    g_live.fg_lease_draining_rtc_gen = 0U;
     g_live.fg_rtc_gen = rtc_gen;
     g_live.fg_rtc_started = true;
     g_live.view_video_mode = mode;
@@ -629,7 +649,6 @@ void live_sess_start_view_owner(void)
     g_live.view_teardown_has_diag = false;
     g_live.view_sub_done_pending = false;
     g_live.view_unsub_done_pending = false;
-    g_live.view_preempt_pending = false;
     g_live.snap.view.generation = gen;
     g_live.snap.view.state = XIAOTAI_UI_SESSION_CONNECTING;
     g_live.snap.view_video = 1U;
@@ -650,84 +669,15 @@ void live_sess_start_view_owner(void)
             g_live.view_audio_subscribed = false;
             g_live.snap.view.state = XIAOTAI_UI_SESSION_IDLE;
             g_live.snap.view_video = 0U;
-            live_sess_end_fg_activity_locked();
             live_publish_locked();
             live_lock_release();
+            live_sess_lease_release_owner(&g_live.fg_lease);
         }
     }
 done:
     live_lock_acquire();
     live_sess_leave_view_locked();
     live_lock_release();
-}
-
-/* Priority table aligned with ③ arbitration: call=10 > ai=5 > room=4 > view=3. */
-static uint8_t view_preempt_priority(uint8_t action)
-{
-    switch (action) {
-    case XIAOTAI_UI_DIAL:
-    case XIAOTAI_UI_VIDEO_DIAL:
-    case XIAOTAI_UI_DEVICE_VIDEO_SENDONLY:
-    case XIAOTAI_UI_DEVICE_VIDEO_SENDRECV:
-    case XIAOTAI_UI_WECHAT_AUDIO_DIAL:
-    case XIAOTAI_UI_WECHAT_VIDEO_DIAL:
-        return 10U;
-    case XIAOTAI_UI_AI_START:
-        return 5U;
-    case XIAOTAI_UI_ROOM_JOIN:
-    case XIAOTAI_UI_ROOM_JOIN_INVITE:
-    case XIAOTAI_UI_ROOM_JOIN_ASSIGNED:
-        return 4U;
-    default:
-        return 0U;
-    }
-}
-
-bool live_sess_try_preempt_view_owner(const xiaotai_ui_request_t *req, bool external)
-{
-    const uint8_t prio = req ? view_preempt_priority(req->action) : 0U;
-    if (prio == 0U) return false;
-
-    const bool is_dial = prio == 10U;
-    const bool wechat = req->action == XIAOTAI_UI_WECHAT_AUDIO_DIAL || req->action == XIAOTAI_UI_WECHAT_VIDEO_DIAL;
-
-    live_lock_acquire();
-    const bool view_open = g_live.snap.view.state != XIAOTAI_UI_SESSION_IDLE ||
-                           g_live.view_closing || g_live.view_waiting_drain;
-    const bool non_view_busy = g_live.snap.ai.state != XIAOTAI_UI_SESSION_IDLE ||
-                               g_live.snap.room.state != XIAOTAI_UI_SESSION_IDLE ||
-                               (g_live.snap.call.state != XIAOTAI_UI_CALL_IDLE &&
-                                g_live.snap.call.state != XIAOTAI_UI_CALL_RINGING);
-    if (!view_open || non_view_busy || g_live.ai_io_stopping || g_live.system_resetting) {
-        live_lock_release();
-        return false;
-    }
-    if (is_dial) {
-        if (g_live.snap.call.state != XIAOTAI_UI_CALL_IDLE ||
-            g_live.snap.contacts_generation == 0U ||
-            req->generation != g_live.snap.contacts_generation ||
-            (!wechat && req->value >= g_live.snap.device_count)) {
-            live_lock_release();
-            return false;
-        }
-        if (wechat && !g_live.has_wechat) {
-            g_live.guide = g_live.caps.screen_width ? XIAOTAI_UI_WECHAT_SHOW_MINI_PROGRAM
-                                                    : XIAOTAI_UI_WECHAT_PROMPT_SCAN_DEVICE;
-            live_publish_locked();
-            live_lock_release();
-            return true;
-        }
-    }
-    if (g_live.view_answer_handover_gen == 0U) {
-        if (!g_live.view_preempt_pending || prio >= view_preempt_priority(g_live.view_preempt_req.action)) {
-            g_live.view_preempt_pending = true;
-            g_live.view_preempt_req = *req;
-            g_live.view_preempt_external = external;
-        }
-    }
-    live_lock_release();
-    live_sess_begin_view_teardown_owner();
-    return true;
 }
 
 bool live_sess_view_on_rtc_event_locked(const xiaotai_cloud_service_rtc_event *ev)

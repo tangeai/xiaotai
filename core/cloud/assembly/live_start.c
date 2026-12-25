@@ -72,6 +72,7 @@
 #define LIVE_START_FACTORY_RESET_NET_TIMEOUT_MS 5000U
 #define LIVE_START_FACTORY_RESET_OWNER_RETRY_MS 20U
 #define LIVE_START_FACTORY_RESET_OWNER_RETRY_MAX 50U
+#define LIVE_START_FACTORY_RESET_STOP_RETRY_MAX 10U
 
 static xiaotai_err_t s_last_err = XIAOTAI_OK;
 static char s_url[LIVE_START_URL_MAX];
@@ -137,6 +138,7 @@ static uint32_t s_factory_reset_gen;
 static uint32_t s_factory_reset_timer;
 static uint32_t s_factory_reset_timeout_ms;
 static uint32_t s_factory_reset_finish_retries;
+static uint32_t s_factory_reset_stop_retries;
 static xiaotai_err_t s_factory_reset_erase_err;
 
 static void owner_finish_factory_reset(void *ctx);
@@ -678,12 +680,9 @@ static void live_online_worker(void *arg)
         }
 
         if (factory_reset_pending) {
-            if (online_active || online_stop_pending) {
-                if (stop_cloud_online_session(session) != XIAOTAI_OK) {
-                    (void)xiaotai_signal_take(&s_worker_sig, LIVE_START_BUSY_RETRY_MS);
-                    continue;
-                }
-            }
+            /* Always prioritize delivering owner_finish_factory_reset ahead of
+             * online_stop retries so a persistently failing online_stop can
+             * never starve UNBOUND publication, restart, or restart_hold release. */
             if (factory_reset_finish_pending) {
                 const xiaotai_err_t qerr =
                     xiaotai_run(owner_finish_factory_reset, (void *)(uintptr_t)factory_reset_gen);
@@ -718,14 +717,49 @@ static void live_online_worker(void *arg)
                 }
                 coord_unlock();
                 if (exhaust) {
-                    XIAOTAI_LOGE(TAG, "factory reset owner finish delivery exhausted: qerr=%d", (int)qerr);
-                    if (erase_err == XIAOTAI_OK) xiaotai_identity_publish_restart_erase();
-                    xiaotai_live_notify_system_reset_failed();
-                    if (release_hold) xiaotai_restart_release();
+                    XIAOTAI_LOGE(TAG, "factory reset owner finish delivery exhausted: qerr=%d erase_err=%d",
+                                 (int)qerr, (int)erase_err);
+                    if (erase_err == XIAOTAI_OK) {
+                        const xiaotai_ui_binding_t unbound = {.state = (uint8_t)XIAOTAI_UI_UNBOUND};
+                        (void)xiaotai_live_set_binding(&unbound);
+                        xiaotai_identity_publish_restart_erase();
+                        if (release_hold) xiaotai_restart_release();
+                        xiaotai_args_t rargs = {0};
+                        copy_bounded(rargs.text, sizeof(rargs.text), XIAOTAI_QUIESCE_BINDING);
+                        if (xiaotai_intent_post(XIAOTAI_INTENT_SYSTEM_RESTART, &rargs) != XIAOTAI_OK) {
+                            void (*volatile restart_fn)(void) = xiaotai_restart;
+                            coord_lock();
+                            s_worker_running = false;
+                            coord_unlock();
+                            xiaotai_signal_give(&s_worker_done);
+                            restart_fn();
+                            xiaotai_task_exit();
+                        }
+                    } else {
+                        xiaotai_live_notify_system_reset_failed();
+                        if (release_hold) xiaotai_restart_release();
+                    }
                     continue;
                 }
                 (void)xiaotai_signal_take(&s_worker_sig, LIVE_START_FACTORY_RESET_OWNER_RETRY_MS);
                 continue;
+            }
+            if (online_active || online_stop_pending) {
+                coord_lock();
+                const bool can_retry_stop = s_factory_reset_stop_retries < LIVE_START_FACTORY_RESET_STOP_RETRY_MAX;
+                if (can_retry_stop) ++s_factory_reset_stop_retries;
+                coord_unlock();
+                if (can_retry_stop && stop_cloud_online_session(session) != XIAOTAI_OK) {
+                    (void)xiaotai_signal_take(&s_worker_sig, LIVE_START_BUSY_RETRY_MS);
+                    continue;
+                }
+                if (!can_retry_stop) {
+                    XIAOTAI_LOGW(TAG, "factory reset: online_stop retries exhausted; proceeding without waiting");
+                    coord_lock();
+                    s_online_active = false;
+                    s_online_stop_pending = false;
+                    coord_unlock();
+                }
             }
             (void)xiaotai_signal_take(&s_worker_sig, XIAOTAI_WAIT_FOREVER);
             continue;
@@ -933,6 +967,7 @@ static void stop_online_worker(void)
     s_factory_reset_finish_pending = false;
     s_factory_reset_phase = FR_PHASE_IDLE;
     s_factory_reset_finish_retries = 0U;
+    s_factory_reset_stop_retries = 0U;
     const uint32_t cancel_tid = s_factory_reset_timer;
     s_factory_reset_timer = 0U;
     const bool release_reset_hold = s_factory_reset_hold;
@@ -1053,6 +1088,7 @@ static void on_rtc_command_event(const xiaotai_event_t *event, void *ctx)
     if (!ev) return;
     memcpy(ev, event->data, sizeof(*ev));
     (void)xiaotai_live_feed_rtc_command(ev);
+    xiaotai_live_wipe(ev, sizeof(*ev));
     xiaotai_mem_free(ev);
 }
 
@@ -1126,6 +1162,7 @@ static void abort_factory_reset_owner(uint32_t gen, const char *stage, xiaotai_e
         s_factory_reset_finish_pending = false;
         s_factory_reset_phase = FR_PHASE_IDLE;
         s_factory_reset_finish_retries = 0U;
+        s_factory_reset_stop_retries = 0U;
         tid = s_factory_reset_timer;
         s_factory_reset_timer = 0U;
         release_hold = s_factory_reset_hold;
@@ -1163,7 +1200,10 @@ static void owner_finish_factory_reset(void *ctx)
     if (erase_err == XIAOTAI_OK) {
         const xiaotai_ui_binding_t unbound = {.state = (uint8_t)XIAOTAI_UI_UNBOUND};
         (void)xiaotai_live_set_binding(&unbound);
-        const xiaotai_err_t rerr = xiaotai_restart_request(XIAOTAI_QUIESCE_BINDING, 0U);
+        xiaotai_err_t rerr = xiaotai_restart_request(XIAOTAI_QUIESCE_BINDING, 0U);
+        if (rerr != XIAOTAI_OK) {
+            rerr = xiaotai_restart_request_direct(XIAOTAI_QUIESCE_BINDING);
+        }
         if (rerr != XIAOTAI_OK) {
             XIAOTAI_LOGE(TAG, "factory reset restart request failed: err=%d", (int)rerr);
             xiaotai_identity_publish_restart_erase();
@@ -1289,6 +1329,7 @@ static xiaotai_err_t live_factory_reset_bridge(void *ctx)
     s_factory_reset_hold = true;
     s_factory_reset_finish_pending = false;
     s_factory_reset_finish_retries = 0U;
+    s_factory_reset_stop_retries = 0U;
     s_factory_reset_phase = FR_PHASE_WAIT_NET;
     s_factory_reset_timer = 0U;
     s_factory_reset_erase_err = XIAOTAI_OK;
