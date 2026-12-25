@@ -61,6 +61,7 @@ class ProbeIdentity(unittest.TestCase):
             self.assertIn('.profile_chip = "BK7258"', code)
             self.assertRegex(header, r'XIAOTAI_MIGRATION_VERSION\s+"2\.1\.6"')
             self.assertRegex(header, r'XIAOTAI_MIGRATION_BUILD\s+71u')
+            self.assertRegex(header, r'XIAOTAI_BOARD_PSRAM_BYTES\s+16777216\b')
             self.assertRegex(header, r'XIAOTAI_BOARD_DISPLAY_COUNT\s+2\b')
             self.assertRegex(header, r'XIAOTAI_BOARD_KEY_COUNT\s+4\b')
 

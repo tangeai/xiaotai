@@ -100,7 +100,7 @@ S2 single-click waits briefly to distinguish it from a double-click. Each S1/S3 
 | Board | MGKFB AI Toy Development Board BK7258 |
 | Chip | Beken BK7258 |
 | Program Flash | 8 MiB |
-| PSRAM | Physical capacity unconfirmed |
+| PSRAM | 16 MiB (hardware-confirmed; ~10.6 MiB dynamic AP heap) |
 | Displays | Two GC9D01 SPI displays, each 160×160 |
 | Input | S1 GPIO13, S2 GPIO12, S3 GPIO8, active low; no touch |
 | Audio | Analog microphone; amplifier GPIO50; shared peripheral power GPIO52 |
@@ -221,7 +221,7 @@ Hardware records cover outgoing/incoming calls and AI-to-WeChat handover, with w
 
 Touch, device-to-device calls, and group intercom are unsupported. OTA, long-duration operation, weak networks, double-talk AEC, volume boundaries and persistence, and dual-display DMA fault recovery need dedicated checks. Complete voice prompts for incoming calls and errors remain unfinished.
 
-Task-exit warnings may appear after calls, periodic status may remain `BOOT`, and SRAM recovery after repeated calls needs longer testing. Physical PCB revision, Flash device ID, PSRAM capacity, reference-path resistor, and amplifier timing remain unconfirmed.
+Task-exit warnings may appear after calls, periodic status may remain `BOOT`, and SRAM recovery after repeated calls needs longer testing. Physical PCB revision, Flash device ID, reference-path resistor, and amplifier timing remain unconfirmed.
 
 ## Serial time-server configuration
 
