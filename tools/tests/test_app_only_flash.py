@@ -41,7 +41,7 @@ def replace(rows, label, **fields):
 
 class AppOnlyFlash(unittest.TestCase):
     def test_s3_numeric_scratch_subtype(self):
-        project = ROOT / "firmware/esp-idf/esp32s3/szpi-s3-xiaotai"
+        project = ROOT / "firmware/esp-idf/common/chips/esp32s3"
         rows = af.read_csv(project / "partitions.csv")
         self.assertIn(("xt_scratch", 1, 0x40, 0xd10000, 0x2f0000), rows)
         with tempfile.TemporaryDirectory() as tmp:
@@ -56,28 +56,32 @@ class AppOnlyFlash(unittest.TestCase):
 
     def test_szpi_documented_command_refuses_the_2x_layout(self):
         """同一块实战派的两套固件不能互刷：照文档原命令执行，不只检查文档文字。"""
-        v3 = ROOT / "firmware/esp-idf/esp32s3/szpi-s3-xiaotai"
+        v3 = ROOT / "firmware/esp-idf/common/chips/esp32s3"
         v2 = ROOT / "firmware/esp-idf/esp32s3/lckfb-esp32s3-xiaotai"
         rows = {project: af.read_csv(project / "partitions.csv") for project in (v3, v2)}
         self.assertEqual([row[3] for row in rows[v2] if row[0] in ("otadata", "ota_0")], [0x10000, 0x20000])
         files = {"0x0": "bootloader/bootloader.bin", "0x8000": "partition_table/partition-table.bin"}
         with tempfile.TemporaryDirectory() as tmp:
-            build = self.build(tmp, rows[v3], app_offset=0x10000, chip="esp32s3", files=files)
+            # The guide names the output directory of tools/build.py: project/ and build/ inside it.
+            staged = Path(tmp) / "out"
+            (staged / "project").mkdir(parents=True)
+            (staged / "build").mkdir()
+            (staged / "project/partitions.csv").write_bytes((v3 / "partitions.csv").read_bytes())
+            self.build(staged / "build", rows[v3], app_offset=0x10000, chip="esp32s3", files=files)
             table = Path(tmp) / "board_pt.bin"
-            for guide in (ROOT / "docs/boards/lckfb-szpi-esp32s3/README.md", v3 / "README.md"):
-                command, = [line for line in guide.read_text(encoding="utf-8").splitlines()
-                            if line.startswith("python3 tools/firmware/app_only_flash.py ")]
-                named = {"<构建目录>": str(build), "<串口>": "PORT", "board_pt.bin": str(table),
-                         v3.relative_to(ROOT).as_posix(): str(v3)}
-                args = [named.get(word, word) for word in command.split()[2:]]
-                for project, code, message in ((v3, 0, "write-flash 0x10000"), (v2, 1, "board has no app slot factory")):
-                    with self.subTest(guide=guide.parent.name, board=project.name):
-                        table.write_bytes(board_bytes(rows[project]))
-                        out = io.StringIO()
-                        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
-                            self.assertEqual(af.main(args), code, out.getvalue())
-                        self.assertIn(message, out.getvalue())
-                        self.assertEqual(out.getvalue().count("write-flash"), 1 - code)
+            guide = ROOT / "docs/boards/lckfb-szpi-esp32s3/README.md"
+            command, = [line for line in guide.read_text(encoding="utf-8").splitlines()
+                        if line.startswith("python3 tools/firmware/app_only_flash.py ")]
+            named = {"<串口>": "PORT", "board_pt.bin": str(table)}
+            args = [named.get(word, word.replace("<构建输出目录>", str(staged))) for word in command.split()[2:]]
+            for project, code, message in ((v3, 0, "write-flash 0x10000"), (v2, 1, "board has no app slot factory")):
+                with self.subTest(board=project.name):
+                    table.write_bytes(board_bytes(rows[project]))
+                    out = io.StringIO()
+                    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+                        self.assertEqual(af.main(args), code, out.getvalue())
+                    self.assertIn(message, out.getvalue())
+                    self.assertEqual(out.getvalue().count("write-flash"), 1 - code)
 
     def build(self, tmp, rows, app_offset=0x210000, app_size=0x1000, chip="esp32s31", files=None):
         build = Path(tmp)

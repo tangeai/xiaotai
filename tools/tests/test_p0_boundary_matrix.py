@@ -420,7 +420,7 @@ class ReviewEvidence(Fixture):
             self.probe(path.as_posix(), f'#include "{header}"')
 
     def test_review_boards(self):
-        for board in ("lckfb/szpi-esp32s3-v3", "espressif/esp-mosaico-v3"):
+        for board in ("lckfb/szpi-esp32s3", "espressif/esp-mosaico-v3"):
             base = f"boards/{board}/"
             manifest = base + "board.json"
             write(self.root, manifest, json.dumps(dict(BOARD, id=board.split("/")[-1])))
@@ -631,7 +631,7 @@ class ExceptionPolicy(Fixture):
 
     def test_board_files(self):
         entries = []
-        for board, issue in (("lckfb/szpi-esp32s3-v3", 157), ("espressif/esp-mosaico-v3", 155)):
+        for board, issue in (("lckfb/szpi-esp32s3", 157), ("espressif/esp-mosaico-v3", 155)):
             path = f"boards/{board}/board.c"
             write(self.root, path, "void board_init(void) {}\n")
             write(self.root, f"boards/{board}/board.json", json.dumps(dict(BOARD, id=board.split("/")[-1])))

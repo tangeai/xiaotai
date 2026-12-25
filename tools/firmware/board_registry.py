@@ -23,8 +23,6 @@ LEGACY_BOARDS = {
                             "firmware/esp-idf/esp32p4/waveshare-p4-xiaotai"),
     "espressif-esp-mosaico-v3": (2, "boards/espressif/esp-mosaico-v3/board.json",
                                 "firmware/esp-idf/esp32s31/mosaico-s31-xiaotai"),
-    "lckfb-szpi-esp32s3": (2, "boards/lckfb/szpi-esp32s3-v3/board.json",
-                             "firmware/esp-idf/esp32s3/szpi-s3-xiaotai"),
     "xmini-c3-v3": (2, "boards/xmini/c3-v3/board.json",
                       "firmware/esp-idf/esp32c3/xmini-c3-xiaotai"),
     "lckfb-esp32s3": (1, "boards/lckfb/esp32s3/board.json",
