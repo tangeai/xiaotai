@@ -100,7 +100,7 @@ inc="$sdk/include_lib"
 用上文相同的编译器、参数和头文件路径，将命令末行替换为
 `-c port/byle/sync.c -o "$work/sync.o"`。用 `"$tc/bin/llvm-nm.exe" -u "$work/sync.o"`
 核对依赖。队列通过 `xiaotai_mem_alloc` 和 `xiaotai_mem_free` 取得及归还指定类型的存储。
-平台内存实现和最小工程链接完成前，目标文件不能单独烧录。
+最小工程链接完成前，目标文件不能单独烧录。
 
 - 固定 SDK 的 `OSRunning` 是待启动核的掩码。同步等待应在两核启动后调用。
   `os_mutex_pend(m, -1)` 的返回值无法区分成功和忙。轮询使用 `OSMutexAccept`，
@@ -115,3 +115,35 @@ inc="$sdk/include_lib"
 - 最小工程实板待验。用两个不同优先级任务交替抢锁、释放、超时并检查优先级继承。
   在双核及中断下验证信号唤醒、临界区内读时和出区后的中断恢复，确认高优先级不可屏蔽中断
   不会重入同一把自旋锁。记录多等待者并发置位、队列满载和复位时的唤醒与栈水位。
+
+## 内存分配与诊断
+
+本实现面向锁定 SDK 的 `src/board_bylestudio_cfg.h`，其中关闭了 PSRAM。
+`BULK` 和 `INTERNAL` 共用片内普通堆，`DMA` 只申请原厂连续物理页。
+分配失败返回空指针。对齐后的指针只能交给 `xiaotai_mem_free`，由端口按原始基址和来源释放。
+预算还要计入记录、对齐填充和原厂分配粒度。启用 PSRAM 前需另行适配外部堆及地址判断。
+
+- 普通堆的 `free` 和 `minimum_free` 分别取当前余量与自启动以来的低水位。
+- `DMA` 的 `free` 取 `xPortGetPhysiceMemorySize()`，即与 Build 31 相同的空闲物理字节数。
+  原厂已将页数换算为字节。物理页与普通堆共享，两个读数不能相加，空闲页也不保证连续。
+  后续做内存准入时须在分配失败路径处理碎片和竞争。
+- 两类区域的总容量、最大连续块及其低水位、物理页历史低水位均无对应查询，相关字段返回 0。
+  `samples` 仅记录采样次数。RTC 快速堆、全局分配失败钩子及堆跟踪均报告不支持。
+
+在 Linux 或 WSL 运行 `python3 tools/run_3_0_host_tests.py -R '^port_byle_'`。
+在上文 Git Bash 窗口用相同参数编译 `mem.c`，然后检查三个目标之间的引用。
+
+```bash
+"$tc/bin/clang.exe" -target pi32v2 -mcpu=r3 -integrated-as -std=gnu11 -Oz -Wall -Wextra -Werror \
+  -isystem "$tc/pi32v2-include" -I port/include -DCONFIG_CPU_BR28 -DCONFIG_UCOS_ENABLE \
+  -isystem "$inc" -isystem "$inc/system" -isystem "$inc/system/generic" \
+  -isystem "$inc/driver" -isystem "$inc/driver/cpu/br28" \
+  -isystem "$inc/driver/cpu/br28/asm" -isystem "$inc/system/os" \
+  -c port/byle/mem.c -o "$work/mem.o"
+"$tc/bin/pi32v2-ld.exe" -r "$work/time.o" "$work/sync.o" "$work/mem.o" -o "$work/byle-os-mem.o"
+"$tc/bin/llvm-nm.exe" -u "$work/byle-os-mem.o"
+```
+
+未解析项中应无 `xiaotai_*`。可重定位链接仍保留原厂与运行库引用。
+最小工程实板待验。对照分配前、持有时、释放后的堆和物理页读数，验证实际外设 DMA 收发、
+分配失败恢复、关缓存期间的片内访问与任务栈水位。
