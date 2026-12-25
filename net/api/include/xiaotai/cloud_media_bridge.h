@@ -48,9 +48,12 @@ xiaotai_err_t xiaotai_cloud_media_bridge_bind(
  * 按值固定本代格式，装配方须与同代媒体管线选择一致。零值等同 bind。
  * 格式不改变流号、订阅、设备能力上报或会话模式，不开启已禁用的方向。
  *
- * 非默认组合仅允许单声道 16 kHz A-law 上行 / Opus 下行，每帧 20 ms。
+ * 仅接受 media_audio_format.h 定义的组合。16 kHz A-law 上行与固定
+ * 20 ms Opus 下行仍要求 alaw_16k_up_opus_16k_down。若显式协商了
+ * UP_OPUS_16K（每包 20 ms）或 DOWN_OPUS_16K_PACKET（每包至多
+ * 120 ms），须具备 opus_16k_duplex，未选用的方向保留 PCMA。
  * 在 READY 后绑定。后端能力快照尚未就绪返回 BUSY，未明确支持该组合
- * 返回 NOT_SUPPORTED，不得降级。未知值或混搭返回 INVALID_ARG。
+ * 返回 NOT_SUPPORTED，不得降级。未知值或非法组合返回 INVALID_ARG。
  * 失败清空可写的 out_uplink，不占用绑定机会，不改变已存在的绑定。
  *
  * 音频 key 必须为 false。上行只接收本代上行标记，FRAME_ALAW_16K
