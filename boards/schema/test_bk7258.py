@@ -354,7 +354,7 @@ class Bk7258Schema(unittest.TestCase):
             [k["name"] for k in mgkfb_live["keys"]],
             ["main", "vol_up", "vol_down", "reset"],
         )
-        self.assertIsNone(mgkfb_live["resources"]["psram_bytes"])
+        self.assertEqual(mgkfb_live["resources"]["psram_bytes"], 16777216)
         self.validator.validate(mgkfb_live)
         bad_mgkfb = copy.deepcopy(mgkfb_live)
         del bad_mgkfb["sdk_managed"]
