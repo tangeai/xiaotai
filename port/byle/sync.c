@@ -35,19 +35,37 @@ void xiaotai_critical_exit(xiaotai_critical_t *lock)
     spin_unlock((spinlock_t *)lock);
 }
 
-static bool mutex_owned(OS_EVENT *m)
+typedef enum { BYLE_NO_TASK, BYLE_MUTEX_OWNER, BYLE_OTHER_TASK } mutex_caller_t;
+
+static mutex_caller_t mutex_caller(OS_EVENT *m)
 {
     uCOS_ENTER_CRITICAL();
-    bool mine = m->OSEventPtr == OSTCBCur[OS_CPU_ID];
+    void *task = OSTCBCur[OS_CPU_ID];
+    mutex_caller_t caller = BYLE_NO_TASK;
+    if (task) caller = m->OSEventPtr == task ? BYLE_MUTEX_OWNER : BYLE_OTHER_TASK;
     uCOS_EXIT_CRITICAL();
-    return mine;
+    return caller;
+}
+
+/* Accept has already assigned the owner and saved its priority. If the
+ * same-owner Pend fails, undo the acquisition through the SDK's normal
+ * release path. BR28 Post decrements before checking for zero, so it
+ * cannot release an accepted mutex with a still-zero nesting count. */
+static void undo_accept(OS_EVENT *m)
+{
+    uCOS_ENTER_CRITICAL();
+    void *task = OSTCBCur[OS_CPU_ID];
+    bool mine = task && m->OSEventPtr == task;
+    if (mine && !m->OSMutex.OwnerNestingCtr) m->OSMutex.OwnerNestingCtr = 1;
+    uCOS_EXIT_CRITICAL();
+    if (mine) (void)OSMutexPost(m);
 }
 
 static bool mutex_until(OS_EVENT *m, int64_t deadline)
 {
     /* OSInit sets one bit per core. Until OSStart clears both, the
      * pinned Pend/Post paths return success without touching the object. */
-    if (OSRunning || xiaotai_in_isr() || mutex_owned(m)) return false;
+    if (OSRunning || xiaotai_in_isr() || mutex_caller(m) != BYLE_OTHER_TASK) return false;
     for (;;) {
         byle_wait_t wait = byle_wait_next(deadline);
         if (wait.kind == BYLE_EXPIRED) return false;
@@ -57,7 +75,9 @@ static bool mutex_until(OS_EVENT *m, int64_t deadline)
              * but leaves nesting at zero. The same-owner Pend path increments
              * it without sleeping, so exactly one Post will release it. */
             if (OSMutexAccept(m) != 1) return false;
-            return OSMutexPend(m, 1) == OS_NO_ERR;
+            if (OSMutexPend(m, 1) == OS_NO_ERR) return true;
+            undo_accept(m);
+            return false;
         }
         int rc = OSMutexPend(m, wait.ticks); /* 0 only for forever */
         if (rc != OS_TIMEOUT || wait.kind != BYLE_TIMED) return rc == OS_NO_ERR;
@@ -85,7 +105,7 @@ bool xiaotai_mutex_lock(xiaotai_mutex_t *mutex, uint32_t timeout_ms)
 void xiaotai_mutex_unlock(xiaotai_mutex_t *mutex)
 {
     OS_EVENT *m = (OS_EVENT *)mutex;
-    if (m && !xiaotai_in_isr() && mutex_owned(m)) (void)OSMutexPost(m);
+    if (m && !OSRunning && !xiaotai_in_isr() && mutex_caller(m) == BYLE_MUTEX_OWNER) (void)OSMutexPost(m);
 }
 
 void xiaotai_mutex_deinit(xiaotai_mutex_t *mutex)
@@ -109,10 +129,11 @@ static bool condition_init(condition_t *c, bool ready)
     spin_lock_init(&c->lock);
     c->ready = ready;
     c->sleepers = c->posts = 0;
+    memset(&c->sem, 0, sizeof(c->sem));
     return OSSemCreate(&c->sem, 0) == OS_NO_ERR;
 }
 
-static void condition_set(condition_t *c, bool ready, bool broadcast)
+static unsigned condition_update(condition_t *c, bool ready, bool broadcast)
 {
     unsigned n = 0;
     spin_lock(&c->lock);
@@ -122,7 +143,13 @@ static void condition_set(condition_t *c, bool ready, bool broadcast)
     }
     c->ready = ready;
     spin_unlock(&c->lock);
-    /* OSSemPost may schedule. Never call it inside a spin lock. */
+    return n;
+}
+
+/* Posting can preempt this task. Drop both the condition spin lock and
+ * any enclosing queue mutex before publishing the reserved wakeups. */
+static void condition_post(condition_t *c, unsigned n)
+{
     while (n) {
         (void)OSSemPost(&c->sem);
         --n;
@@ -158,17 +185,19 @@ xiaotai_err_t xiaotai_signal_init(xiaotai_signal_t *signal)
 
 void xiaotai_signal_give(xiaotai_signal_t *signal)
 {
-    condition_set((condition_t *)signal, true, false);
+    if (!signal) return;
+    condition_t *c = (condition_t *)signal;
+    condition_post(c, condition_update(c, true, false));
 }
 
 void xiaotai_signal_give_from_isr(xiaotai_signal_t *signal)
 {
-    condition_set((condition_t *)signal, true, false);
+    xiaotai_signal_give(signal);
 }
 
 bool xiaotai_signal_take(xiaotai_signal_t *signal, uint32_t timeout_ms)
 {
-    return condition_wait((condition_t *)signal, byle_wait_deadline(timeout_ms), true);
+    return signal && condition_wait((condition_t *)signal, byle_wait_deadline(timeout_ms), true);
 }
 
 void xiaotai_signal_deinit(xiaotai_signal_t *signal)
@@ -214,17 +243,22 @@ release_buffer:
 
 static void queue_publish(queue_t *q)
 {
-    condition_set(&q->readable, q->count != 0, true);
-    condition_set(&q->writable, q->count < q->depth, true);
+    unsigned readers = condition_update(&q->readable, q->count != 0, true);
+    unsigned writers = condition_update(&q->writable, q->count < q->depth, true);
     (void)OSMutexPost(&q->mutex);
+    condition_post(&q->readable, readers);
+    condition_post(&q->writable, writers);
 }
 
 static bool transfer(queue_t *q, const void *src, void *dst, uint32_t timeout_ms)
 {
     int64_t deadline = byle_wait_deadline(timeout_ms);
     condition_t *changed = src ? &q->writable : &q->readable;
-    while (condition_wait(changed, deadline, false)) {
-        if (!mutex_until(&q->mutex, deadline)) return false;
+    /* A zero timeout polls for an item or slot. Serialize the short
+     * copy/count operation just like count/reset, then decide under the
+     * mutex. Contention alone must never look like an empty/full queue. */
+    while (!timeout_ms || condition_wait(changed, deadline, false)) {
+        if (!mutex_until(&q->mutex, timeout_ms ? deadline : INT64_MAX)) return false;
         if (src && q->count < q->depth) {
             memcpy(q->items + q->tail * q->size, src, q->size);
             if (++q->tail == q->depth) q->tail = 0;
@@ -327,6 +361,7 @@ xiaotai_err_t xiaotai_events_init(xiaotai_events_t *events)
 
 void xiaotai_events_set(xiaotai_events_t *events, uint32_t bits)
 {
+    if (!events) return;
     events_t *e = (events_t *)events;
     event_waiter_t *ready = NULL;
     uint32_t consumed = 0;
@@ -356,6 +391,7 @@ void xiaotai_events_set(xiaotai_events_t *events, uint32_t bits)
 
 void xiaotai_events_clear(xiaotai_events_t *events, uint32_t bits)
 {
+    if (!events) return;
     events_t *e = (events_t *)events;
     spin_lock(&e->lock);
     e->bits &= ~bits;
@@ -364,6 +400,7 @@ void xiaotai_events_clear(xiaotai_events_t *events, uint32_t bits)
 
 uint32_t xiaotai_events_get(xiaotai_events_t *events)
 {
+    if (!events) return 0;
     events_t *e = (events_t *)events;
     spin_lock(&e->lock);
     uint32_t snapshot = e->bits;
@@ -374,6 +411,7 @@ uint32_t xiaotai_events_get(xiaotai_events_t *events)
 uint32_t xiaotai_events_wait(xiaotai_events_t *events, uint32_t bits, bool all, bool clear,
                              uint32_t timeout_ms)
 {
+    if (!events) return 0;
     events_t *e = (events_t *)events;
     int64_t deadline = byle_wait_deadline(timeout_ms);
     bits &= EVENT_MASK;

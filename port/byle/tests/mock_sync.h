@@ -10,7 +10,10 @@ extern volatile unsigned char OSRunning;
 enum { OS_NO_ERR = 0, OS_TIMEOUT = 11, OS_DEL_NO_PEND = 0 };
 typedef struct {
     void *OSEventPtr;
-    unsigned count;
+    union {
+        unsigned count;
+        struct { unsigned OwnerNestingCtr; } OSMutex;
+    };
     bool live;
 } OS_EVENT;
 

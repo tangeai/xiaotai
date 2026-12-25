@@ -15,8 +15,10 @@ static int a, b;
 void *OSTCBCur[2] = {NULL, &a};
 static unsigned spin_depth, objects, waits, first_ticks, allocations;
 static bool isr, kernel, fail_alloc, fail_pend, expire_during_post;
-static void (*on_owned)(void);
+static OS_EVENT *guard;
+static unsigned queue_posts;
 static int fail_create;
+static bool fail_owner_pend;
 static void (*on_wait)(void);
 
 void spin_lock_init(unsigned *lock) { *lock = 0; }
@@ -55,7 +57,7 @@ static void suspend_task(uint16_t ticks)
 
 int OSSemCreate(OS_EVENT *s, uint16_t count)
 {
-    assert(!spin_depth);
+    assert(!spin_depth && !s->count);
     if (fail_create && !--fail_create) return 5;
     *s = (OS_EVENT){.live = true, .count = count};
     ++objects;
@@ -73,6 +75,10 @@ int OSSemDel(OS_EVENT *s, int opt)
 int OSSemPost(OS_EVENT *s)
 {
     assert(!spin_depth && !kernel && s->live);
+    if (guard) {
+        assert(!guard->OSEventPtr); /* A higher-priority task may run here. */
+        ++queue_posts;
+    }
     ++s->count;
     return OS_NO_ERR;
 }
@@ -95,7 +101,9 @@ int OSMutexCreate(OS_EVENT *m)
 {
     /* The pinned create and accept paths leave the nesting word untouched. */
     assert(!m->count);
-    return OSSemCreate(m, 0);
+    int rc = OSSemCreate(m, 0);
+    if (rc == OS_NO_ERR && allocations) guard = m;
+    return rc;
 }
 
 int OSMutexAccept(OS_EVENT *m)
@@ -109,18 +117,11 @@ int OSMutexAccept(OS_EVENT *m)
 int OSMutexPend(OS_EVENT *m, uint16_t ticks)
 {
     assert(!isr && !spin_depth && !kernel && m->live);
+    if (fail_owner_pend && m->OSEventPtr == OSTCBCur[1]) return 2;
     if (m->OSEventPtr && m->OSEventPtr != OSTCBCur[1]) suspend_task(ticks);
     if (m->OSEventPtr && m->OSEventPtr != OSTCBCur[1]) return OS_TIMEOUT;
     m->OSEventPtr = OSTCBCur[1];
     ++m->count;
-    if (on_owned) {
-        void (*action)(void) = on_owned;
-        on_owned = NULL;
-        void *saved = OSTCBCur[1];
-        OSTCBCur[1] = &b;
-        action();
-        OSTCBCur[1] = saved;
-    }
     return OS_NO_ERR;
 }
 
@@ -134,6 +135,7 @@ int OSMutexPost(OS_EVENT *m)
 int OSMutexDel(OS_EVENT *m, int opt)
 {
     assert(!m->OSEventPtr);
+    if (m == guard) guard = NULL;
     return OSSemDel(m, opt);
 }
 
@@ -152,7 +154,7 @@ void xiaotai_mem_free(void *ptr)
 }
 
 static xiaotai_mutex_t mutex;
-static xiaotai_signal_t signal;
+static xiaotai_signal_t s_signal;
 static xiaotai_queue_t queue;
 static xiaotai_events_t events;
 
@@ -162,14 +164,14 @@ static void give_irq(void)
 {
     isr = true;
     assert(xiaotai_in_isr());
-    xiaotai_signal_give_from_isr(&signal);
+    xiaotai_signal_give_from_isr(&s_signal);
     isr = false;
 }
 
 static void take_before_wake(void)
 {
     give_irq();
-    assert(xiaotai_signal_take(&signal, 0));
+    assert(xiaotai_signal_take(&s_signal, 0));
     ++mock_jiffies;
 }
 
@@ -189,10 +191,26 @@ static void check_sync(void)
     assert(xiaotai_mutex_init(&mutex) == XIAOTAI_OK);
     OSRunning = 1;
     assert(!xiaotai_mutex_lock(&mutex, 0));
+    release_mutex();
     OSRunning = 0;
+    OSTCBCur[1] = NULL;
+    release_mutex();
+    assert(!xiaotai_mutex_lock(&mutex, 0));
+    OSTCBCur[1] = &a;
     isr = true;
     assert(!xiaotai_mutex_lock(&mutex, 0));
     isr = false;
+    fail_owner_pend = true;
+    assert(!xiaotai_mutex_lock(&mutex, 0));
+    fail_owner_pend = false;
+    OSTCBCur[1] = &b;
+    assert(xiaotai_mutex_lock(&mutex, 0)); /* Recovery must not strand A's lock. */
+    OSRunning = 1;
+    release_mutex();
+    OSRunning = 0;
+    assert(!xiaotai_mutex_lock(&mutex, 0));
+    release_mutex();
+    OSTCBCur[1] = &a;
     assert(xiaotai_mutex_lock(&mutex, 0));
     assert(!xiaotai_mutex_lock(&mutex, 0));
     OSTCBCur[1] = &b;
@@ -211,27 +229,33 @@ static void check_sync(void)
     release_mutex();
     xiaotai_mutex_deinit(&mutex);
 
-    assert(xiaotai_signal_init(&signal) == XIAOTAI_OK);
+    assert(xiaotai_signal_init(NULL) == XIAOTAI_ERR_INVALID_ARG);
+    xiaotai_signal_give(NULL);
+    xiaotai_signal_give_from_isr(NULL);
+    assert(!xiaotai_signal_take(NULL, 0));
+    xiaotai_signal_deinit(NULL);
+    memset(&s_signal, 0xa5, sizeof(s_signal));
+    assert(xiaotai_signal_init(&s_signal) == XIAOTAI_OK);
     waits = 0;
-    assert(!xiaotai_signal_take(&signal, 0));
-    xiaotai_signal_give(&signal);
+    assert(!xiaotai_signal_take(&s_signal, 0));
+    xiaotai_signal_give(&s_signal);
     give_irq();
-    assert(xiaotai_signal_take(&signal, 0));
-    assert(!xiaotai_signal_take(&signal, 0) && !waits);
+    assert(xiaotai_signal_take(&s_signal, 0));
+    assert(!xiaotai_signal_take(&s_signal, 0) && !waits);
     on_wait = give_irq;
-    assert(xiaotai_signal_take(&signal, XIAOTAI_WAIT_FOREVER));
+    assert(xiaotai_signal_take(&s_signal, XIAOTAI_WAIT_FOREVER));
     assert(waits == 1 && !first_ticks);
     waits = 0;
-    assert(!xiaotai_signal_take(&signal, 655351));
+    assert(!xiaotai_signal_take(&s_signal, 655351));
     assert(waits == 2 && first_ticks == UINT16_MAX);
     waits = 0;
     on_wait = take_before_wake;
-    assert(!xiaotai_signal_take(&signal, 20));
+    assert(!xiaotai_signal_take(&s_signal, 20));
     assert(waits == 2 && first_ticks == 2);
     fail_pend = true;
-    assert(!xiaotai_signal_take(&signal, XIAOTAI_WAIT_FOREVER));
+    assert(!xiaotai_signal_take(&s_signal, XIAOTAI_WAIT_FOREVER));
     fail_pend = false;
-    xiaotai_signal_deinit(&signal);
+    xiaotai_signal_deinit(&s_signal);
 }
 
 static void put_item(void)
@@ -242,11 +266,62 @@ static void put_item(void)
 
 static void reset_queue(void) { xiaotai_queue_reset(&queue); }
 
-static void poll_busy_queue(void)
+/* Task B is in a short queue operation (e.g. count). Finish it when
+ * task A reaches the mutex. Neither operation waits for a slot or item. */
+static void finish_count(void)
 {
-    int n = 0;
+    assert(OSMutexPost(guard) == OS_NO_ERR);
+}
+
+static void hold_queue(void (*finish)(void))
+{
+    assert(guard && !on_wait);
+    OSTCBCur[1] = &b;
+    assert(OSMutexPend(guard, 0) == OS_NO_ERR);
+    OSTCBCur[1] = &a;
+    on_wait = finish;
+    waits = 0;
+}
+
+static void finish_and_fill(void)
+{
+    finish_count();
+    put_item();
+}
+
+static void finish_and_empty(void)
+{
+    finish_count();
+    reset_queue();
+}
+
+static void check_contended_poll(void)
+{
+    int n = 42, out = 0;
+    hold_queue(finish_count);
+    assert(xiaotai_queue_send(&queue, &n, 0));
+    assert(!on_wait && waits == 1 && !first_ticks);
+    hold_queue(finish_count);
+    assert(xiaotai_queue_receive(&queue, &out, 0) && out == n);
+    assert(!on_wait && waits == 1 && !first_ticks);
+
+    /* Recheck the actual queue after the competing operation completes. */
+    put_item();
+    hold_queue(finish_and_fill);
     assert(!xiaotai_queue_send(&queue, &n, 0));
-    assert(!xiaotai_queue_receive(&queue, &n, 0));
+    assert(!on_wait && waits == 1 && xiaotai_queue_count(&queue) == 2);
+    hold_queue(finish_and_empty);
+    assert(!xiaotai_queue_receive(&queue, &out, 0));
+    assert(!on_wait && waits == 1 && xiaotai_queue_count(&queue) == 0);
+
+    /* Only zero-time polls may wait unconditionally for the internal
+     * mutex. A finite transfer still spends its original time budget. */
+    hold_queue(NULL);
+    assert(!xiaotai_queue_send(&queue, &n, 11));
+    assert(waits == 1 && first_ticks == 2);
+    OSTCBCur[1] = &b;
+    finish_count();
+    OSTCBCur[1] = &a;
 }
 
 static void check_queue(void)
@@ -263,12 +338,11 @@ static void check_queue(void)
         assert(!allocations && !objects);
     }
     assert(xiaotai_queue_init(&queue, 2, sizeof(n), XIAOTAI_MEM_BULK) == XIAOTAI_OK);
+    check_contended_poll();
     waits = 0;
     assert(xiaotai_queue_send(&queue, &n, 0));
     n = 23;
-    on_owned = poll_busy_queue;
     put_item();
-    assert(!on_owned);
     assert(xiaotai_queue_count(&queue) == 2 && !xiaotai_queue_send(&queue, &n, 0));
     assert(xiaotai_queue_receive(&queue, &out, 0) && out == 19);
     assert(xiaotai_queue_send(&queue, &n, 0));
@@ -281,7 +355,7 @@ static void check_queue(void)
     put_item();
     on_wait = reset_queue;
     assert(xiaotai_queue_send(&queue, &n, 20));
-    assert(xiaotai_queue_count(&queue) == 1);
+    assert(xiaotai_queue_count(&queue) == 1 && queue_posts == 2);
     xiaotai_queue_deinit(&queue);
     assert(xiaotai_queue_init(&queue, 1, sizeof(n), XIAOTAI_MEM_BULK) == XIAOTAI_OK);
     put_item();
@@ -308,6 +382,12 @@ static void at_deadline(void)
 
 static void check_events(void)
 {
+    assert(xiaotai_events_init(NULL) == XIAOTAI_ERR_INVALID_ARG);
+    xiaotai_events_set(NULL, 1);
+    xiaotai_events_clear(NULL, 1);
+    assert(!xiaotai_events_get(NULL));
+    assert(!xiaotai_events_wait(NULL, 1, false, false, 0));
+    xiaotai_events_deinit(NULL);
     assert(xiaotai_events_init(&events) == XIAOTAI_OK);
     xiaotai_events_set(&events, 0xff800001u);
     assert(xiaotai_events_get(&events) == 0x800001);
