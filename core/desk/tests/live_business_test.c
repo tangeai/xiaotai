@@ -7430,6 +7430,100 @@ static void test_v3_contract_actions_and_subviews(void)
     puts("  [pass] v3_contract_actions_and_subviews");
 }
 
+/* The family can open the live view only while the passive listener is up. */
+static uint64_t listen_ring(const char *room)
+{
+    xiaotai_cloud_service_call_signal sig = {
+        .online_generation = 1U, .kind = XIAOTAI_CLOUD_SERVICE_CALL_INCOMING, .caller_id = "peer"};
+    live_copy_utf8(sig.room_id, sizeof sig.room_id, room);
+    assert(xiaotai_live_feed_call_signal(&sig) == XIAOTAI_OK);
+    settle();
+    assert(snap_now().call.state == XIAOTAI_UI_CALL_RINGING);
+    return snap_now().call.generation;
+}
+
+/* A bound device talks and hangs up. Returns the RTC starts counted before the hang-up. */
+static unsigned listen_talk_and_hang_up(xiaotai_err_t close_result)
+{
+    const xiaotai_ui_binding_t bound = {.state = XIAOTAI_UI_BOUND, .generation = 1U};
+    boot_env(800U, 5000U);
+    g_cloud.auto_rtc_connect = false; /* nobody is watching */
+    assert(xiaotai_live_set_binding(&bound) == XIAOTAI_OK);
+    settle();
+    assert(g_cloud.rtc_start_calls == 1U && g_cloud.last_rtc_mode == XIAOTAI_CLOUD_SERVICE_RTC_LISTEN);
+
+    const uint64_t gen = listen_ring("listen-1");
+    g_cloud.auto_rtc_connect = true;
+    view_post(XIAOTAI_UI_ANSWER, gen);
+    assert(wait_for_call_state(gen, XIAOTAI_UI_CALL_TALKING, 1000U).call.state == XIAOTAI_UI_CALL_TALKING);
+    g_cloud.auto_rtc_connect = false;
+    const unsigned starts = g_cloud.rtc_start_calls;
+    g_cloud.rtc_idle_err = close_result;
+    view_post(XIAOTAI_UI_HANGUP, gen);
+    assert(snap_now().call.state == XIAOTAI_UI_CALL_IDLE);
+    return starts;
+}
+
+static void listen_close_old_call(void)
+{
+    g_cloud.rtc_idle_err = XIAOTAI_OK;
+    bool closing = true;
+    for (unsigned i = 0U; closing && i < 100U; ++i) {
+        xiaotai_delay_ms(5U);
+        live_lock_acquire();
+        closing = g_live.draining_rtc_gen != 0U;
+        live_lock_release();
+    }
+    assert(!closing);
+    settle();
+}
+
+static void listen_expect_one_restart(unsigned starts)
+{
+    for (unsigned i = 0U; i < 200U && g_cloud.rtc_start_calls == starts; ++i) xiaotai_delay_ms(5U);
+    /* Leave time for a second restart, or for a close of the new listener. */
+    xiaotai_delay_ms(3U * LIVE_RTC_DRAIN_RETRY_MS);
+    settle();
+    assert(g_cloud.rtc_start_calls == starts + 1U);
+    assert(g_cloud.last_rtc_mode == XIAOTAI_CLOUD_SERVICE_RTC_LISTEN);
+    xiaotai_live_reset();
+    xiaotai_framework_reset();
+}
+
+/* The next call rings before the old connection has closed, and is never answered. */
+static void listen_after_second_call(bool reject)
+{
+    const unsigned starts = listen_talk_and_hang_up(XIAOTAI_ERR_BUSY);
+    const uint64_t gen = listen_ring("listen-2");
+    listen_close_old_call();
+    assert(snap_now().call.state == XIAOTAI_UI_CALL_RINGING && g_cloud.rtc_start_calls == starts);
+    if (reject) view_post(XIAOTAI_UI_REJECT, gen);
+    assert(wait_for_call_state(gen, XIAOTAI_UI_CALL_IDLE, 2000U).call.end_reason ==
+           (reject ? XIAOTAI_UI_LOCAL_REJECT : XIAOTAI_UI_RING_TIMEOUT));
+    listen_expect_one_restart(starts);
+}
+
+static void test_listen_after_rejected_call(void)
+{
+    listen_after_second_call(true);
+    puts("  [pass] listen_after_rejected_call");
+}
+
+static void test_listen_after_missed_call(void)
+{
+    listen_after_second_call(false);
+    puts("  [pass] listen_after_missed_call");
+}
+
+static void test_listen_restarts_once_after_answered_call(void)
+{
+    listen_expect_one_restart(listen_talk_and_hang_up(XIAOTAI_OK));
+    const unsigned starts = listen_talk_and_hang_up(XIAOTAI_ERR_BUSY);
+    listen_close_old_call();
+    listen_expect_one_restart(starts);
+    puts("  [pass] listen_restarts_once_after_answered_call");
+}
+
 int main(int argc, char **argv)
 {
     const char *only = argc > 1 ? argv[1] : NULL;
@@ -7438,6 +7532,9 @@ int main(int argc, char **argv)
     if (!only || !strcmp(only, "p0_3_passive")) test_issue_160_p0_3_passive_view_listen();
     if (!only || !strcmp(only, "r2_p0_1")) test_issue_160_r2_p0_1_and_p2_1_passive_reconcile();
     if (!only || !strcmp(only, "r2_p1_1")) test_issue_160_r2_p1_1_answer_busy_view_media_lease();
+    if (!only || !strcmp(only, "listen_rejected")) test_listen_after_rejected_call();
+    if (!only || !strcmp(only, "listen_missed")) test_listen_after_missed_call();
+    if (!only || !strcmp(only, "listen_answered")) test_listen_restarts_once_after_answered_call();
     if (!only || !strcmp(only, "revoke_wx")) test_revoked_confirmation();
     if (!only || !strcmp(only, "duplex_in")) test_incoming_duplex();
     if (!only || !strcmp(only, "ai_wx_reset")) test_reset_ringing_with_ai_before_ready();
