@@ -79,7 +79,7 @@ void os_time_dly(int ticks)
 
 uint16_t usr_timer_add(void *priv, void (*callback)(void *), uint32_t ms, uint8_t priority)
 {
-    assert(!priv && callback && ms > 0 && priority == 0 && !locked);
+    assert(!priv && callback && ms == 3600000U && priority == 0 && !locked);
     if (!timer_available) return 0;
     assert(!sample);
     sample = callback;
@@ -140,6 +140,15 @@ static void check_time(void)
     assert(xiaotai_time_us() == before + 40000);
     mock_jiffies = 12;
     assert(xiaotai_time_us() == before + 140000);
+
+    /* No application reads for 500 days. Only the registered callback
+     * extends the clock across a full cycle of the 100 Hz counter. */
+    before = xiaotai_time_us();
+    for (unsigned hour = 0; hour < 12000; ++hour) {
+        mock_jiffies += 3600U * OS_TICKS_PER_SEC;
+        sample(NULL);
+    }
+    assert(xiaotai_time_us() == before + 12000 * INT64_C(3600000000));
     assert(!locked);
 }
 

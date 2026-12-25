@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
-#include <stdbool.h>
+#include "include/byle_startup.h"
 #include <stdint.h>
-
-/* Call once during platform startup after SDK timers are available. */
-bool byle_time_init(void);
 
 typedef enum {
     BYLE_POLL,
