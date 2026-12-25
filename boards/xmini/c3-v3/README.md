@@ -35,7 +35,7 @@
 | 屏 | `xiaotai/drivers/display_ssd1306.h` | 地址 0x3C 或 0x3D（哪个应答用哪个），横纵都镜像；对上按 RGB565 收，驱动里转成 1 KB 单色页缓冲，按亮度过半点亮 |
 | 音频 | `xiaotai/drivers/audio_es8311.h` | 地址 0x18 或 0x19（哪个应答用哪个）；I2S0：MCLK 8、BCLK 7、WS 5、DIN 6、DOUT 4，16 kHz，MCLK 256 倍；功放 GPIO10 高开，开启后等 120 ms；麦克风 24 dB |
 | 按键 | `xiaotai/drivers/button_gpio.h` | GPIO9，低有效，上拉，去抖 80 ms（BOOT 触点按住时会短暂断开 30 ms 以上，不能算成两次） |
-| 网络 | `xiaotai/drivers/network_wifi.h` | 芯片自带 Wi-Fi，由网络引擎（`net/`）驱动；没有启动器，不读别家存储 |
+| 网络 | `xiaotai/drivers/network_wifi.h` | 芯片自带 Wi-Fi，由网络引擎（`net/`）驱动；没有启动器。3.0 自己还没存过网络时，读 0.5.5 存的 `wifi`，只读不改写（见「从 0.5.5 升级」） |
 
 只支持 V3 接线。2.x 板包读 `VDD_SPI_AS_GPIO` eFuse 兼容的早期接线（I2C 3/4、功放在 flash 供电脚 GPIO11）不在这张板表里。
 
