@@ -83,6 +83,15 @@ class BoardCapabilityTests(unittest.TestCase):
                     with self.assertRaisesRegex(gen.ConfigError, "project_dir.*firmware/esp-idf/app"):
                         gen.render(REPO, location, P4_PRODUCT)
 
+    def test_declared_legacy_storage_is_not_silently_ignored(self):
+        path = REPO / "boards/xmini/c3-v3/board.json"
+        board = gen.read_json(path)
+        board["migration"]["legacy_storage"] = {"wifi": {"layout": "plain", "space": "oldfw"}}
+        gen.board_registry.validate_manifest(REPO, path, board, {}, {})
+        with mock.patch.object(gen, "read_json", side_effect=[board, gen.read_json(P4_PRODUCT)]):
+            with self.assertRaisesRegex(gen.ConfigError, "legacy_storage"):
+                gen.render(REPO, path, P4_PRODUCT)
+
     @unittest.skipUnless(find_spec("jsonschema"), "strict contract tests require jsonschema >= 4.10")
     def test_single_file_validation_checks_registered_project_owner(self):
         with tempfile.TemporaryDirectory() as tmp:

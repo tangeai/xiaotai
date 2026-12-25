@@ -150,7 +150,10 @@
       "type": "object",
       "additionalProperties": false,
       "required": ["stage"],
-      "properties": {"stage": {"enum": ["legacy-project", "platform-project", "board-adapter"]}}
+      "properties": {
+        "stage": {"enum": ["legacy-project", "platform-project", "board-adapter"]},
+        "legacy_storage": {"$ref": "#/$defs/legacyStorage"}
+      }
     }
   },
   "allOf": [
@@ -208,6 +211,10 @@
     {
       "if": {"required": ["tier"], "properties": {"tier": {"const": "T3"}}},
       "then": {"properties": {"capabilities": {"contains": {"const": "camera-h264"}}}}
+    },
+    {
+      "if": {"required": ["migration"], "properties": {"migration": {"required": ["legacy_storage"]}}},
+      "then": {"properties": {"schema_version": {"const": 2}, "platform": {"const": "esp-idf"}}}
     },
     {
       "if": {"properties": {"platform": {"const": "esp-idf"}}},
@@ -554,6 +561,37 @@
     }
   ],
   "$defs": {
+    "storageSpace": {"type": "string", "pattern": "^[A-Za-z0-9_]{1,15}$"},
+    "legacyStorage": {
+      "description": "Where firmware shipped on this board before 3.0 keeps its binding and network, copied from that firmware. Omit it when 3.0 reads that storage by default.",
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "properties": {
+        "identity": {
+          "description": "record is one 322-byte entry named identity. 3.0 reads and writes it in place, so a rollback still finds the binding. fingerprint and client_prefix repeat what the devices were bound with.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["layout", "space", "fingerprint", "client_prefix"],
+          "properties": {
+            "layout": {"const": "record"},
+            "space": {"$ref": "#/$defs/storageSpace"},
+            "fingerprint": {"enum": ["upper-colon", "lower-colon"]},
+            "client_prefix": {"type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,50}$"}
+          }
+        },
+        "wifi": {
+          "description": "plain is one 98-byte entry named wifi. 3.0 only reads it.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["layout", "space"],
+          "properties": {
+            "layout": {"const": "plain"},
+            "space": {"$ref": "#/$defs/storageSpace"}
+          }
+        }
+      }
+    },
     "br28_managed": {
       "description": "ACE86S V3 hardware managed by the BR28 SDK. No ESP wiring factories or numeric GPIO mapping.",
       "type": "object",

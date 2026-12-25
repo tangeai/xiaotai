@@ -43,6 +43,13 @@ PLATFORM_TARGETS = {
     "beken": {"bk7258", "bk7259"},
 }
 MIGRATION_STAGES = {"legacy-project", "platform-project", "board-adapter"}
+# Deployed storage a board may declare (boards/schema/README.md): every field is required.
+STORAGE_SPACE = r"[A-Za-z0-9_]{1,15}"
+LEGACY_STORAGE = {
+    "identity": {"layout": "record", "space": STORAGE_SPACE, "fingerprint": "(?:upper|lower)-colon",
+                 "client_prefix": r"[a-z0-9][a-z0-9-]{0,50}"},
+    "wifi": {"layout": "plain", "space": STORAGE_SPACE},
+}
 SCHEMA_VERSIONS = (1, 2)
 TIERS = ("T1", "T2", "T3")
 # "bring-up": registered for builds and products, never part of a release
@@ -395,6 +402,20 @@ def validate_board_facts(root: Path, path: Path, data: dict[str, Any]) -> dict[s
     return data
 
 
+def _validate_legacy_storage(storage: Any) -> None:
+    """Storage of firmware shipped before 3.0: a wrong value here hides a device's binding."""
+    base = "/migration/legacy_storage"
+    if not isinstance(storage, dict) or not storage or not storage.keys() <= LEGACY_STORAGE.keys():
+        raise ManifestError("migration.legacy_storage supports only identity and wifi", base)
+    for part, entry in storage.items():
+        rules = LEGACY_STORAGE[part]
+        if not isinstance(entry, dict) or entry.keys() != rules.keys():
+            raise ManifestError(f"legacy_storage.{part} requires exactly: {', '.join(rules)}", f"{base}/{part}")
+        for field, pattern in rules.items():
+            if not isinstance(entry[field], str) or not re.fullmatch(pattern, entry[field]):
+                raise ManifestError(f"legacy_storage.{part}.{field} is invalid", f"{base}/{part}/{field}")
+
+
 def validate_manifest(
     root: Path,
     path: Path,
@@ -557,8 +578,12 @@ def validate_manifest(
         raise ManifestError("exactly one variant must be default")
 
     migration = _require_type(data, "migration", dict)
-    if set(migration) != {"stage"} or migration["stage"] not in MIGRATION_STAGES:
+    if not {"stage"} <= migration.keys() <= {"stage", "legacy_storage"} or migration["stage"] not in MIGRATION_STAGES:
         raise ManifestError("migration.stage is invalid")
+    if "legacy_storage" in migration:
+        if version != 2 or platform != "esp-idf":
+            raise ManifestError("migration.legacy_storage requires a schema 2 ESP-IDF board", "/migration/legacy_storage")
+        _validate_legacy_storage(migration["legacy_storage"])
 
     if check_project:
         project_dir = root / data["project_dir"]

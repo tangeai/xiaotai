@@ -32,6 +32,9 @@ python3 tools/build.py --validate --json
 - `resources.reserved_bytes` 可分别声明板级预留的 `flash_bytes`、`psram_bytes`、`ram_bytes`。每类预留不得超过对应容量，未知容量无法保证非零预留。产品启用组件的用量估算、自动分区选择和新字段接入固件生成属于后续工作。
 - 无屏时移除 `display` 能力，省略 `peripherals.display` 或只填 `{"presence":"absent"}`。有接线表时同时省略 `wiring.devices.display` 和显示专用总线。当前生成器只装配带屏接线表。
 - `wiring.hooks` 声明相邻 `board_hooks.c` 提供的钩子。可选 `init`、`amp`、`camera_power`，分别用于 I2C 就绪后的初始化、功放控制和 DVP 摄像头供电。使用 `amp` 时 `amp_pin` 须为 -1。
+- `migration.legacy_storage` 写明 3.0 之前的固件把绑定和 Wi-Fi 存在哪里，照那一版固件的源码填写，升级后设备才认得原有绑定和网络。仅限 ESP-IDF 板。3.0 默认就能读的存法不用写。
+  - `identity`：`layout` 只有 `record`，即 `space` 命名空间里名为 `identity` 的一整条 322 字节记录。3.0 直接沿用这条记录，退回旧固件仍能读到绑定。读不懂时设备不会重新绑定，也不会覆盖它。`fingerprint`（`upper-colon` 或 `lower-colon`）和 `client_prefix` 必须与设备绑定时一致，否则登录可能被拒绝。
+  - `wifi`：`layout` 只有 `plain`，即名为 `wifi` 的一整条 98 字节记录。3.0 只读不写。
 
 ## 百里 BR28 草稿
 
