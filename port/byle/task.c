@@ -21,18 +21,33 @@ _Static_assert(sizeof(OS_STK) == 4, "BR28 stack word");
 
 typedef struct {
     uintptr_t address;
-    uint32_t serial; /* Zero is reserved for identities borrowed outside the port. */
+    uint32_t serial; /* Never issue zero or recycle a serial. */
 } identity_t;
 _Static_assert(sizeof(identity_t) <= sizeof(xiaotai_task_t), "task storage");
 _Static_assert(_Alignof(identity_t) <= _Alignof(xiaotai_task_t), "task alignment");
 
+typedef struct {
+    xiaotai_signal_t signal;
+    uint32_t serial;
+    unsigned senders;
+} notice_t;
+
+/* Long-lived SDK callers can borrow their identity without a worker or
+ * stack allocation. Only the owner borrows and retires its own slot. */
+enum { NATIVE_CALLERS = 4 };
+typedef struct {
+    OS_TCB *owner;
+    notice_t notice;
+} native_caller_t;
+static native_caller_t s_native[NATIVE_CALLERS];
+
 typedef struct worker {
     OS_TCB tcb;
+    notice_t notice;
     struct worker *next;
     xiaotai_task_fn_t entry;
     void *arg;
-    uint32_t serial;
-    bool created, exited;
+    bool entered, created, exited;
     char name[32];
 } worker_t;
 
@@ -56,6 +71,21 @@ static worker_t *find_worker(OS_TCB *tcb)
     return NULL;
 }
 
+static native_caller_t *find_native(OS_TCB *tcb)
+{
+    for (unsigned i = 0; i < NATIVE_CALLERS; ++i)
+        if (s_native[i].owner == tcb) return &s_native[i];
+    return NULL;
+}
+
+static notice_t *notice_for(OS_TCB *tcb, worker_t **worker)
+{
+    *worker = find_worker(tcb);
+    if (*worker) return (*worker)->exited ? NULL : &(*worker)->notice;
+    native_caller_t *slot = find_native(tcb);
+    return slot ? &slot->notice : NULL;
+}
+
 static void publish(xiaotai_task_t *out, OS_TCB *tcb, uint32_t serial)
 {
     const identity_t id = {(uintptr_t)tcb, serial};
@@ -69,10 +99,29 @@ xiaotai_err_t xiaotai_task_borrow_current(xiaotai_task_t *task)
     OS_TCB *self = current();
     if (!self) return XIAOTAI_ERR_INVALID_STATE;
     spin_lock(&s_lock);
-    worker_t *w = find_worker(self);
-    publish(task, self, w ? w->serial : 0);
+    worker_t *w;
+    notice_t *n = notice_for(self, &w);
+    if (n) {
+        publish(task, self, n->serial);
+        spin_unlock(&s_lock);
+        return XIAOTAI_OK;
+    }
+    native_caller_t *slot = find_native(NULL);
+    if (w || !slot || s_serial == UINT32_MAX) {
+        spin_unlock(&s_lock);
+        return !slot ? XIAOTAI_ERR_NO_MEM : XIAOTAI_ERR_INVALID_STATE;
+    }
+    slot->owner = self;
+    uint32_t serial = ++s_serial;
     spin_unlock(&s_lock);
-    return XIAOTAI_OK;
+    xiaotai_err_t err = xiaotai_signal_init(&slot->notice.signal);
+    spin_lock(&s_lock);
+    if (err == XIAOTAI_OK) {
+        slot->notice.serial = serial;
+        publish(task, self, serial);
+    } else slot->owner = NULL;
+    spin_unlock(&s_lock);
+    return err;
 }
 
 bool xiaotai_task_is_current(const xiaotai_task_t *task)
@@ -83,10 +132,61 @@ bool xiaotai_task_is_current(const xiaotai_task_t *task)
     memcpy(&id, task, sizeof(id));
     if (id.address != (uintptr_t)self) return false;
     spin_lock(&s_lock);
-    worker_t *w = find_worker(self);
-    bool same = w ? id.serial == w->serial : id.serial == 0;
+    worker_t *w;
+    notice_t *n = notice_for(self, &w);
+    bool same = n && id.serial && n->serial == id.serial;
     spin_unlock(&s_lock);
     return same;
+}
+
+static bool reclaimable(const worker_t *w)
+{
+    return w->created && w->exited && !w->notice.senders;
+}
+
+void xiaotai_task_notify(xiaotai_task_t *task)
+{
+    if (!task || !current()) return;
+    identity_t id;
+    memcpy(&id, task, sizeof(id));
+    if (!id.address || !id.serial) return;
+
+    /* Compare addresses only. Never follow a pointer from the handle.
+     * OSSemPost may schedule the recipient through exit before returning. */
+    spin_lock(&s_lock);
+    worker_t *w;
+    notice_t *n = notice_for((OS_TCB *)id.address, &w);
+    /* Until entry or successful creation the creator may still roll back. */
+    if (!n || n->serial != id.serial || (w && !w->created && !w->entered)) {
+        spin_unlock(&s_lock);
+        return;
+    }
+    ++n->senders;
+    spin_unlock(&s_lock);
+    xiaotai_signal_give(&n->signal);
+    spin_lock(&s_lock);
+    --n->senders;
+    bool wake = w && reclaimable(w);
+    spin_unlock(&s_lock);
+    if (wake) xiaotai_signal_give(&s_wake);
+}
+
+bool xiaotai_task_wait_notify(uint32_t timeout_ms)
+{
+    OS_TCB *self = current();
+    if (!self) return false;
+    spin_lock(&s_lock);
+    worker_t *w;
+    notice_t *n = notice_for(self, &w);
+    spin_unlock(&s_lock);
+    /* Only the running owner can retire this object. */
+    if (n) return xiaotai_signal_take(&n->signal, timeout_ms);
+    /* An SDK caller that never borrowed has no published identity. */
+    if (timeout_ms) {
+        do xiaotai_delay_ms(timeout_ms);
+        while (timeout_ms == XIAOTAI_WAIT_FOREVER);
+    }
+    return false;
 }
 
 static int start(OS_TCB *tcb, OS_STK *base, uint32_t bytes, unsigned priority,
@@ -105,6 +205,7 @@ static int start(OS_TCB *tcb, OS_STK *base, uint32_t bytes, unsigned priority,
 
 static void release(worker_t *w)
 {
+    xiaotai_signal_deinit(&w->notice.signal);
     xiaotai_mem_free(w->tcb.p_stk_base);
     xiaotai_mem_free(w);
 }
@@ -121,7 +222,7 @@ static void reap(void *unused)
         worker_t **link = &s_workers;
         while (*link) {
             worker_t *w = *link;
-            if (w->created && w->exited) {
+            if (reclaimable(w)) {
                 *link = w->next;
                 w->next = batch;
                 batch = w;
@@ -195,7 +296,20 @@ void xiaotai_task_exit(void)
     worker_t *w = find_worker(self);
     bool managed = w != NULL;
     if (managed) w->exited = true;
-    bool wake = managed && w->created;
+    bool wake = managed && reclaimable(w);
+    native_caller_t *slot = !managed && self ? find_native(self) : NULL;
+    if (slot) {
+        slot->notice.serial = 0;
+        while (slot->notice.senders) {
+            spin_unlock(&s_lock);
+            os_time_dly(1);
+            spin_lock(&s_lock);
+        }
+        spin_unlock(&s_lock);
+        xiaotai_signal_deinit(&slot->notice.signal);
+        spin_lock(&s_lock);
+        slot->owner = NULL;
+    }
     spin_unlock(&s_lock);
     /* No access to the record after publication. Only a different task can
      * run OSTaskDel. A borrowed SDK task retains its native lifetime. */
@@ -207,6 +321,9 @@ void xiaotai_task_exit(void)
 static void run(void *arg)
 {
     worker_t *w = arg;
+    spin_lock(&s_lock);
+    w->entered = true;
+    spin_unlock(&s_lock);
     w->entry(w->arg);
     xiaotai_task_exit();
 }
@@ -226,23 +343,32 @@ xiaotai_err_t xiaotai_task_create(const xiaotai_task_config_t *c, xiaotai_task_t
 
     xiaotai_err_t err = ensure_reaper();
     if (err != XIAOTAI_OK) return err;
-    worker_t *w = xiaotai_mem_calloc(XIAOTAI_MEM_INTERNAL, 1, sizeof(*w));
+    /* BR28 max_align_t is less aligned than the embedded signal. */
+    worker_t *w = xiaotai_mem_aligned(XIAOTAI_MEM_INTERNAL, _Alignof(worker_t), sizeof(*w));
     if (!w) return XIAOTAI_ERR_NO_MEM;
+    memset(w, 0, sizeof(*w));
     OS_STK *stack = xiaotai_mem_aligned(c->stack, PAGE_BYTES, bytes);
     if (!stack) {
         xiaotai_mem_free(w);
         return XIAOTAI_ERR_NO_MEM;
+    }
+    err = xiaotai_signal_init(&w->notice.signal);
+    if (err != XIAOTAI_OK) {
+        xiaotai_mem_free(stack);
+        xiaotai_mem_free(w);
+        return err;
     }
     w->entry = c->entry;
     w->arg = c->arg;
     spin_lock(&s_lock);
     if (s_serial == UINT32_MAX) {
         spin_unlock(&s_lock);
+        xiaotai_signal_deinit(&w->notice.signal);
         xiaotai_mem_free(stack);
         xiaotai_mem_free(w);
         return XIAOTAI_ERR_INVALID_STATE;
     }
-    w->serial = ++s_serial;
+    w->notice.serial = ++s_serial;
     w->next = s_workers;
     s_workers = w;
     spin_unlock(&s_lock);
@@ -256,8 +382,8 @@ xiaotai_err_t xiaotai_task_create(const xiaotai_task_config_t *c, xiaotai_task_t
     }
     w->name[i++] = '.';
     for (int shift = 28; shift >= 0; shift -= 4)
-        w->name[i++] = "0123456789abcdef"[(w->serial >> shift) & 15U];
-    publish(task, &w->tcb, w->serial);
+        w->name[i++] = "0123456789abcdef"[(w->notice.serial >> shift) & 15U];
+    publish(task, &w->tcb, w->notice.serial);
     int rc = start(&w->tcb, stack, bytes, c->priority, c->core, w->name, run, w);
     spin_lock(&s_lock);
     if (rc != OS_NO_ERR) {
@@ -270,7 +396,7 @@ xiaotai_err_t xiaotai_task_create(const xiaotai_task_config_t *c, xiaotai_task_t
         return XIAOTAI_FAIL;
     }
     w->created = true;
-    bool wake = w->exited;
+    bool wake = reclaimable(w);
     spin_unlock(&s_lock);
     if (wake) xiaotai_signal_give(&s_wake);
     return XIAOTAI_OK;
