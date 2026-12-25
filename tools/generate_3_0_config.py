@@ -119,12 +119,14 @@ COMPONENTS = (
 OPTIONAL_MAIN_COMPONENTS = {"xiaotai_rtc_tirtc"}
 MAIN_REGISTER_RE = re.compile(r"idf_component_register\((.*?)\)", re.S)
 MAIN_COMPONENT_RE = re.compile(r"\bxiaotai_[a-z0-9_]+\b")
-# Chip profiles used when project_dir is the shared ESP-IDF app (matches tools/build_3_0.py).
+# Chip profiles of the shared ESP-IDF app, relative to firmware/esp-idf; tools/build_3_0.py stages them.
+# common/chips/<target> is their shared home; the other chips still borrow a board project.
 ESP_IDF_PROFILES = {
-    "esp32c3": "xmini-c3-xiaotai",
-    "esp32p4": "waveshare-p4-xiaotai",
-    "esp32s3": "szpi-s3-xiaotai",
-    "esp32s31": "mosaico-s31-xiaotai",
+    "esp32c3": "esp32c3/xmini-c3-xiaotai",
+    "esp32c6": "common/chips/esp32c6",
+    "esp32p4": "esp32p4/waveshare-p4-xiaotai",
+    "esp32s3": "common/chips/esp32s3",
+    "esp32s31": "esp32s31/mosaico-s31-xiaotai",
 }
 HOSTED_BUS_KCONFIG = {
     "sdio": "CONFIG_ESP_HOSTED_HOST_TRANSPORT_BUS_SDIO=y\n",
@@ -371,7 +373,7 @@ def _resolve_idf_component_yml(root: Path, board: dict[str, Any]) -> Path:
     if project_dir == board_registry.GENERIC_APP:
         profile = ESP_IDF_PROFILES.get(board["target"])
         if profile:
-            fallback = root / "firmware/esp-idf" / board["target"] / profile / "main" / "idf_component.yml"
+            fallback = root / "firmware/esp-idf" / profile / "main" / "idf_component.yml"
             if fallback.is_file():
                 return fallback
     raise ConfigError(f"找不到工程 {project_dir} 对应的 main/idf_component.yml，无法校验 esp_hosted 协议版本")
@@ -557,6 +559,9 @@ def render(root: Path, board_path: Path, product_path: Path, *, tirtc=False,
            variant: str | None = None) -> dict[str, bytes]:
     physical_board, product, board, report, isolated = _validate_assembly(
         root, board_path, product_path, variant=variant, tirtc=tirtc)
+    if "legacy_storage" in physical_board.get("migration", {}):
+        # Declaration only so far. Building anyway would hide the binding of every upgraded device.
+        raise ConfigError("migration.legacy_storage 还没有接进固件：现在生成的固件认不出设备原有的绑定")
     needs = product_needs(root, board, product)
     bits = need_bits(root)
     mask = sum(bits[name] for name in needs)

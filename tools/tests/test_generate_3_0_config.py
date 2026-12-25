@@ -27,6 +27,7 @@ from build_3_0 import stage  # noqa: E402
 REPO = Path(__file__).resolve().parents[2]
 P4_BOARD = REPO / "boards/waveshare/esp32-p4-wifi6-touch-lcd-3-5/board.json"
 P4_PRODUCT = REPO / "products/companion/product.json"
+SZPI_BOARD = REPO / "boards/lckfb/szpi-esp32s3/board.json"
 
 HOST_BOARD = {
     "schema_version": 2, "id": "test-host-v3", "vendor": "Test", "model": "Host desk",
@@ -57,7 +58,7 @@ def quiet_main(argv):
 
 class BoardCapabilityTests(unittest.TestCase):
     def setUp(self):
-        self.path = REPO / "boards/lckfb/szpi-esp32s3-v3/board.json"
+        self.path = REPO / "boards/espressif/esp-mosaico-v3/board.json"  # still on its own project, without wiring
         self.board = gen.read_json(self.path)
 
     def validate(self, data):
@@ -82,6 +83,15 @@ class BoardCapabilityTests(unittest.TestCase):
                 with mock.patch.object(gen, "read_json", side_effect=[board, gen.read_json(P4_PRODUCT)]):
                     with self.assertRaisesRegex(gen.ConfigError, "project_dir.*firmware/esp-idf/app"):
                         gen.render(REPO, location, P4_PRODUCT)
+
+    def test_declared_legacy_storage_is_not_silently_ignored(self):
+        path = REPO / "boards/xmini/c3-v3/board.json"
+        board = gen.read_json(path)
+        board["migration"]["legacy_storage"] = {"wifi": {"layout": "plain", "space": "oldfw"}}
+        gen.board_registry.validate_manifest(REPO, path, board, {}, {})
+        with mock.patch.object(gen, "read_json", side_effect=[board, gen.read_json(P4_PRODUCT)]):
+            with self.assertRaisesRegex(gen.ConfigError, "legacy_storage"):
+                gen.render(REPO, path, P4_PRODUCT)
 
     @unittest.skipUnless(find_spec("jsonschema"), "strict contract tests require jsonschema >= 4.10")
     def test_single_file_validation_checks_registered_project_owner(self):
@@ -126,7 +136,7 @@ class BoardCapabilityTests(unittest.TestCase):
 
         for project in ("firmware/esp-idf/esp32c3/xmini-c3-xiaotai/.",
                         "firmware/esp-idf/esp32s3/../esp32s3/m5stack-cores3-lite",
-                        "firmware//esp-idf/esp32s3/szpi-s3-xiaotai/"):
+                        "firmware//esp-idf/esp32s31/mosaico-s31-xiaotai/"):
             with self.subTest(project=project), self.assertRaisesRegex(gen.board_registry.ManifestError, "project_dir"):
                 validate(project)
         self.assertEqual(validate(original["project_dir"] + "/.").project_dir, original["project_dir"])
@@ -957,7 +967,7 @@ class WiringTests(unittest.TestCase):
                     self.assertTrue(dispatcher.contract_errors(REPO, path))
 
     def test_color_drivers_compile_with_real_factory_signatures(self):
-        for family, path in (("p4", P4_BOARD), ("s3", REPO / "boards/lckfb/szpi-esp32s3-v3/board.json"),
+        for family, path in (("p4", P4_BOARD), ("s3", SZPI_BOARD),
                              ("s31", REPO / "boards/espressif/esp-mosaico-v3/board.json")):
             with self.subTest(family=family):
                 board = gen.read_json(path)
@@ -1086,8 +1096,9 @@ class WiringTests(unittest.TestCase):
             self.assertIn(f"CONFIG_ESP_HOSTED_HOST_SDIO_PIN_D{i}={14 + i}", settings)
 
     def test_szpi_s3_camera_rotation_is_zero(self):
-        board_c = (REPO / "boards/lckfb/szpi-esp32s3-v3/board.c").read_text(encoding="utf-8")
-        dvp = re.search(r"xiaotai_camera_dvp_config_t\s+dvp\s*=\s*\{(?P<body>.*?)\};", board_c, re.S)
+        files = gen.render(REPO, SZPI_BOARD, P4_PRODUCT)
+        dvp = re.search(r"xiaotai_camera_dvp_config_t\s+camera\s*=\s*\{(?P<body>.*?)\n    \};",
+                        files["xiaotai_board_gen.c"].decode("ascii"), re.S)
         self.assertIsNotNone(dvp)
         self.assertRegex(dvp.group("body"), r"\.rotation\s*=\s*0\b")
 
@@ -1129,21 +1140,22 @@ class RepositoryTargets(unittest.TestCase):
     def test_registered_boards_stage_the_whole_application(self):
         """登记板必须生成完整应用工程，不能悄悄换成只有首页的样例，也不能丢掉本板的分区表。"""
         staged = set()
-        # ESP32-C6 has no project of its own: its board uses the shared one with the chip profile.
-        shared = ("boards/waveshare/esp32-c6-touch-amoled-1-8-v2/board.json", "products/companion/product.json",
-                  "firmware/esp-idf/common/chips/esp32c6/generated")
-        for board, product, generated in (*gen.TARGETS, shared):
-            data = gen.read_json(REPO / board)
+        boards = [(REPO / board, REPO / product, (REPO / generated).parent) for board, product, generated in gen.TARGETS]
+        # Boards on the shared project commit no generated files; their partition table is the chip's.
+        boards.extend((board, P4_PRODUCT, build.IDF / build.PROFILES[target]) for target, board in (
+            ("esp32c6", REPO / "boards/waveshare/esp32-c6-touch-amoled-1-8-v2/board.json"), ("esp32s3", SZPI_BOARD)))
+        for board, product, source in boards:
+            data = gen.read_json(board)
             if data["platform"] != "esp-idf":
                 continue
             with self.subTest(board=data["id"]), tempfile.TemporaryDirectory() as tmp:
-                target, project = stage(REPO / board, REPO / product, Path(tmp) / "out", None)
+                target, project = stage(board, product, Path(tmp) / "out", None)
                 staged.add(target)
                 main = (project / "main/main.c").read_text(encoding="utf-8")
                 self.assertIn("xiaotai_esp_app_start(", main)
                 self.assertNotIn("xiaotai_home_start(", main)
                 self.assertEqual((project / "partitions.csv").read_bytes(),
-                                 (REPO / generated).with_name("partitions.csv").read_bytes())
+                                 (source / "partitions.csv").read_bytes())
         self.assertEqual(staged, set(build.PROFILES))
 
     def test_all_targets_resolve_one_product(self):
@@ -1301,7 +1313,7 @@ class RepositoryTargets(unittest.TestCase):
                 )
 
     def test_szpi_s3_display_and_system_keys(self):
-        board = REPO / "boards/lckfb/szpi-esp32s3-v3/board.json"
+        board = SZPI_BOARD
         header = gen.render(REPO, board, P4_PRODUCT)[gen.HEADER_NAME].decode()
         for field, value in (
             ("DISPLAY_COUNT", "1"), ("FULL_UI_CAPABLE", "1"),
@@ -1316,7 +1328,7 @@ class RepositoryTargets(unittest.TestCase):
     def test_szpi_s3_sdkconfig_tightens_camera_and_wifi_dma_buffers(self):
         """实战派 S3 须保持关闭 CAMERA_PSRAM_DMA、将相机 DMA 单块上限收紧到 8192 字节，
         并收紧 PSRAM 模式下 Wi-Fi 静态 RX/TX DMA 缓冲与 RX BA 窗口，避免通话开相机 DMA 分配失败。"""
-        defaults = REPO / "firmware/esp-idf/esp32s3/szpi-s3-xiaotai/sdkconfig.defaults"
+        defaults = REPO / "firmware/esp-idf/common/chips/esp32s3/sdkconfig.defaults"
         text = defaults.read_text(encoding="utf-8")
         expected_lines = (
             "CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y",
@@ -2224,7 +2236,7 @@ int main(void) {{
         self.assertIn(("STRAPPING_PIN", "/wiring/devices/buttons/0/pin"),
                       {(e["code"], e["path"]) for e in errors})
 
-        s3_board = gen.read_json(REPO / "boards/lckfb/szpi-esp32s3-v3/board.json")
+        s3_board = gen.read_json(SZPI_BOARD)
         s3_board.update(id="fixture-s3-multikey", project_dir="firmware/esp-idf/app")
         s3_board["capabilities"] = ["audio", "buttons", "wifi"]
         s3_board["peripherals"] = {

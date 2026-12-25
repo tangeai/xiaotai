@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MIT
-/* End-to-end host regression test for boards/lckfb/szpi-esp32s3-v3/board.c +
- * hal/drivers/esp-idf/display_st7789.c + hal/drivers/esp-idf/display_spi_lcd.c:
- * verifies 2.x-matched PCA9557 IO0 (LCD_CS) power-on/SPI Mode 2 timing,
- * s_levels synchronization across audio/camera/rollback, and active-low GPIO42
+/* End-to-end host regression test for the board table generated from
+ * boards/lckfb/szpi-esp32s3/board.json, with the real PCA9557 adapter and
+ * hal/drivers/esp-idf/display_st7789.c + display_spi_lcd.c: verifies
+ * 2.x-matched PCA9557 IO0 (LCD_CS) power-on/SPI Mode 2 timing, that audio,
+ * camera and rollback leave each other's outputs alone, and active-low GPIO42
  * fixed-level backlight drive. */
 #include <assert.h>
 #include <stdbool.h>
@@ -33,6 +34,8 @@ struct xiaotai_i2c_bus {
     uint32_t hz;
 };
 
+#define EXPANDER_DEV ((uintptr_t)0x4019u)
+
 typedef xiaotai_err_t (*board_switch_fn_t)(void *ctx, bool on);
 
 static struct xiaotai_i2c_bus s_i2c_stub;
@@ -44,6 +47,7 @@ static xiaotai_camera_dvp_config_t s_cam_config;
 
 static struct {
     uint8_t pca_output;
+    uint8_t pca_invert;
     uint8_t pca_config;
     unsigned pca_output_writes;
     unsigned pca_config_writes;
@@ -86,20 +90,32 @@ xiaotai_err_t xiaotai_i2c_bus_probe(xiaotai_i2c_bus_t *bus, uint8_t address)
     return XIAOTAI_ERR_NOT_FOUND;
 }
 
-xiaotai_err_t xiaotai_i2c_bus_write(xiaotai_i2c_bus_t *bus, uint8_t address, const uint8_t *data, size_t size)
+/* The expander, a register at a time. An output may start to drive only with
+ * its level already there: LCD_CS and the camera supply high, the amplifier low. */
+static xiaotai_err_t pca9557_register_write(const uint8_t *data, size_t size)
 {
-    assert(bus == &s_i2c_stub && address == 0x19 && data && size == 2);
+    assert(data && size == 2);
     if (data[0] == 0x01) {
         s_hw.pca_output = data[1];
         ++s_hw.pca_output_writes;
         assert(s_hw.pca_history_len < sizeof(s_hw.pca_history));
         s_hw.pca_history[s_hw.pca_history_len++] = data[1];
+    } else if (data[0] == 0x02) {
+        s_hw.pca_invert = data[1];
     } else if (data[0] == 0x03) {
+        assert(data[1] == 0xffu || s_hw.pca_output == 0x05u);
         s_hw.pca_config = data[1];
         ++s_hw.pca_config_writes;
     } else {
         assert(!"unexpected PCA9557 register");
     }
+    return XIAOTAI_OK;
+}
+
+static xiaotai_err_t pca9557_register_read(const uint8_t *tx, size_t tx_size, uint8_t *rx, size_t rx_size)
+{
+    assert(tx && tx_size == 1 && rx && rx_size == 1 && (tx[0] == 0x01 || tx[0] == 0x03));
+    *rx = tx[0] == 0x01 ? s_hw.pca_output : s_hw.pca_config;
     return XIAOTAI_OK;
 }
 
@@ -281,8 +297,8 @@ esp_err_t i2c_master_bus_add_device(i2c_master_bus_handle_t bus, const i2c_devic
                                     i2c_master_dev_handle_t *out)
 {
     (void)bus;
-    assert(config && config->device_address == 0x38);
-    *out = (i2c_master_dev_handle_t)(uintptr_t)0x4001u;
+    assert(config && (config->device_address == 0x38 || config->device_address == 0x19));
+    *out = (i2c_master_dev_handle_t)(config->device_address == 0x19 ? EXPANDER_DEV : (uintptr_t)0x4001u);
     return ESP_OK;
 }
 
@@ -318,8 +334,17 @@ xiaotai_err_t xiaotai_i2c_bus_esp_transmit_receive(xiaotai_i2c_bus_t *bus, void 
                                                    size_t tx_size, uint8_t *rx, size_t rx_size, int timeout_ms)
 {
     (void)bus;
+    if ((uintptr_t)dev == EXPANDER_DEV) return pca9557_register_read(tx, tx_size, rx, rx_size);
     return i2c_master_transmit_receive((i2c_master_dev_handle_t)dev, tx, tx_size, rx, rx_size, timeout_ms) == ESP_OK
                ? XIAOTAI_OK : XIAOTAI_FAIL;
+}
+
+xiaotai_err_t xiaotai_i2c_bus_esp_transmit(xiaotai_i2c_bus_t *bus, void *dev, const uint8_t *tx, size_t tx_size,
+                                           int timeout_ms)
+{
+    (void)timeout_ms;
+    assert(bus == &s_i2c_stub && (uintptr_t)dev == EXPANDER_DEV);
+    return pca9557_register_write(tx, tx_size);
 }
 
 int main(void)
@@ -331,9 +356,12 @@ int main(void)
     memset(&s_hw, 0, sizeof(s_hw));
     memset(&s_cam_config, 0xff, sizeof(s_cam_config));
     s_hw.gpio42_level = -1;
+    s_hw.pca_config = 0xffu; /* as the chip powers up: all inputs, polarity inverted on IO4..7 */
+    s_hw.pca_invert = 0xf0u;
     assert(board->init(NULL) == XIAOTAI_OK);
-    assert(s_hw.pca_output == 0x05u && s_hw.pca_config == 0xf8u);
-    assert(s_hw.pca_output_writes == 1u && s_hw.pca_config_writes == 1u);
+    assert(s_hw.pca_output == 0x05u && s_hw.pca_config == 0xf8u && s_hw.pca_invert == 0u);
+    /* The configuration goes to all inputs first, for a restart without a power cycle. */
+    assert(s_hw.pca_output_writes == 1u && s_hw.pca_config_writes == 2u);
     /* Camera reports 0° upright rotation (320x240 landscape), independent of display rotation. */
     assert(s_cam_config.width == 320 && s_cam_config.height == 240 && s_cam_config.rotation == 0);
 
@@ -364,7 +392,7 @@ int main(void)
     assert(disp->set_backlight(disp->self, 100u) == XIAOTAI_OK);
     assert(s_hw.gpio42_level == 0);
 
-    /* Phase 4: Audio amplifier and camera supply toggles preserve s_levels bit 0 (LCD_CS LOW = 0). */
+    /* Phase 4: Audio amplifier and camera supply toggles leave LCD_CS (bit 0, LOW = 0) alone. */
     assert(s_amp_fn && s_cam_fn);
     assert(s_amp_fn(s_amp_ctx, true) == XIAOTAI_OK && s_hw.pca_output == 0x06u);
     assert(s_cam_fn(s_cam_ctx, true) == XIAOTAI_OK && s_hw.pca_output == 0x02u);

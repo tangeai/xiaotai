@@ -474,6 +474,99 @@ class BoardSchemaTwoTest(unittest.TestCase):
         self.assertRejected(self.manifest(tier="T2"), "unknown fields: tier")
         self.assertRejected(self.manifest(schema_version=3), "schema_version must be 1 or 2")
 
+    def legacy_storage(self, **parts):
+        storage = {
+            "identity": {"layout": "record", "space": "oldfw", "fingerprint": "lower-colon", "client_prefix": "mini"},
+            "wifi": {"layout": "plain", "space": "oldfw"},
+        }
+        for part, changes in parts.items():
+            storage[part] = {k: v for k, v in {**storage.get(part, {}), **changes}.items() if v is not None}
+        return self.manifest2(migration={"stage": "board-adapter", "legacy_storage": storage})
+
+    def test_legacy_storage_is_exact_in_registry_and_schema(self):
+        """A wrong value here would hide the binding of every upgraded device."""
+        good = [self.legacy_storage(), self.legacy_storage(identity={"fingerprint": "upper-colon"})]
+        for part in ("identity", "wifi"):
+            alone = self.legacy_storage()
+            del alone["migration"]["legacy_storage"][part]
+            good.append(alone)
+        bad = {
+            "layout is invalid": self.legacy_storage(identity={"layout": "strings"}),
+            "space is invalid": self.legacy_storage(identity={"space": "sixteen_letters_"}),
+            "fingerprint is invalid": self.legacy_storage(identity={"fingerprint": "lower"}),
+            "client_prefix is invalid": self.legacy_storage(identity={"client_prefix": "C3 "}),
+            "identity requires exactly": self.legacy_storage(identity={"client_prefix": None}),
+            "wifi.space is invalid": self.legacy_storage(wifi={"space": "old-fw"}),
+            "wifi requires exactly": self.legacy_storage(wifi={"password": "x"}),
+            "supports only identity and wifi": self.legacy_storage(volume={"space": "oldfw"}),
+            # A pattern ending in $ would let these through: Python's $ also matches before a final newline.
+            "identity.space is invalid": self.legacy_storage(identity={"space": "oldfw\n"}),
+            "identity.client_prefix is invalid": self.legacy_storage(identity={"client_prefix": "c3\n"}),
+        }
+        empty = self.manifest2(migration={"stage": "board-adapter", "legacy_storage": {}})
+        for message, data in bad.items():
+            with self.subTest(message=message):
+                self.assertRejected(data, message)
+        self.assertRejected(empty, "supports only identity and wifi")
+        self.assertRejected(self.manifest(migration=good[0]["migration"]), "requires a schema 2 ESP-IDF board")
+        for data in good:
+            root = self.make_root()
+            self.write_manifest(root, data)
+            self.assertEqual(load_boards(root)[0].data["migration"], data["migration"])
+        root = Path(__file__).resolve().parents[2]
+        beken = next(b for b in load_boards(root) if b.data["platform"] == "beken" and b.data["schema_version"] == 2)
+        managed = {**beken.data, "migration": good[0]["migration"]}
+        with self.assertRaisesRegex(ManifestError, "requires a schema 2 ESP-IDF board"):
+            registry.validate_manifest(root, beken.manifest_path, managed, registry.load_interaction_profiles(root),
+                                       registry.load_layout_profiles(root))
+        try:
+            import jsonschema
+        except ImportError:
+            self.skipTest("jsonschema is not installed")
+        schema = json.loads((root / "boards/schema/board.schema.json").read_text(encoding="utf-8"))
+        validator = jsonschema.Draft202012Validator(schema)
+        for data in good:
+            validator.validate(data)
+        validator.validate(beken.data)
+        for message, data in {**bad, "empty": empty, "beken": managed,
+                              "schema 1": self.manifest(migration=good[0]["migration"])}.items():
+            with self.subTest(schema=message):
+                self.assertFalse(validator.is_valid(data))
+
+    def test_names_ending_in_a_newline_are_rejected_by_registry_and_schema(self):
+        variant = self.manifest()["variants"][0]
+        cases = {
+            "id": self.manifest(id=self.manifest()["id"] + "\n"),
+            "name": self.manifest(variants=[{**variant, "name": variant["name"] + "\n"}]),
+            "interaction_profile": self.manifest(
+                variants=[{**variant, "interaction_profile": variant["interaction_profile"] + "\n"}]),
+        }
+        for field, data in cases.items():
+            with self.subTest(registry=field):
+                self.assertRejected(data, "")
+        try:
+            import jsonschema
+        except ImportError:
+            self.skipTest("jsonschema is not installed")
+        root = Path(__file__).resolve().parents[2]
+        schema = json.loads((root / "boards/schema/board.schema.json").read_text(encoding="utf-8"))
+        validator = jsonschema.Draft202012Validator(schema)
+        validator.validate(self.manifest())
+        for field, data in cases.items():
+            with self.subTest(schema=field):
+                self.assertFalse(validator.is_valid(data))
+
+    def test_board_with_unread_legacy_storage_is_not_built(self):
+        """A native project builds from its committed files: only this check stops it."""
+        for project in ("firmware", registry.GENERIC_APP):
+            with self.subTest(project=project):
+                root = self.make_root()
+                self.write_manifest(root, self.legacy_storage())
+                board, = load_boards(root)
+                board.data["project_dir"] = project
+                with self.assertRaisesRegex(ManifestError, "legacy_storage"):
+                    build_command(root, board, "default")
+
     def test_schema_file_agrees_with_registry(self):
         try:
             import jsonschema

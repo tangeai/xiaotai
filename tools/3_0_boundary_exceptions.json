@@ -168,15 +168,6 @@
   },
   {
     "rule": "CR-05",
-    "path": "boards/lckfb/szpi-esp32s3-v3/board.c",
-    "target": "board.c",
-    "count": 1,
-    "issue": 157,
-    "reason": "手写整板 board.c（含 PCA9557 扩展器），待 PCA9557 驱动化与板级钩子",
-    "remove_when": "完成 #157 与 PCA9557 驱动化并移除 board.c"
-  },
-  {
-    "rule": "CR-05",
     "path": "hal/drivers/camera/esp-idf/camera_csi.c",
     "target": "driver/i2c_master.h",
     "count": 1,

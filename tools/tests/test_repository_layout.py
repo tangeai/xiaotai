@@ -38,7 +38,7 @@ class RepositoryLayoutTests(unittest.TestCase):
             )
 
         for obsolete_path in (
-            "boards/lckfb/szpi-esp32s3",
+            "boards/lckfb/szpi-esp32s3-v3",
             "boards/lckfb/bk7258-touch",
             "docs/boards/lckfb-szpi-esp32s3-v101",
             "docs/boards/lckfb-bk7258-touch",

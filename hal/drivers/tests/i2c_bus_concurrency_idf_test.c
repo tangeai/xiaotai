@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: MIT
 /* Host concurrency and serialization regression test for shared ESP-IDF I2C
- * buses (boards/lckfb/szpi-esp32s3-v3/board.c + hal/drivers/esp-idf/i2c_bus.c +
+ * buses (the board table generated for boards/lckfb/szpi-esp32s3 +
+ * hal/adapters/gpio_expander_pca9557.c + hal/drivers/esp-idf/i2c_bus.c +
  * display_spi_lcd.c + audio_es8311.c).
  *
  * Models ESP-IDF v6.1.1 i2c_master.c:1216 where i2c_master_bus_rm_device()
  * rejects deletion with ESP_ERR_INVALID_STATE ("Wrong I2C status") whenever
  * any transfer is in flight on the same bus. Verifies:
- * 1. PCA9557 writes via xiaotai_i2c_bus_write() reuse a persistent device
- *    handle (add_device == 1, rm_device == 0 across repeated writes).
+ * 1. PCA9557 switches reuse the device handle taken when the expander opened
+ *    (add_device == 1, rm_device == 0 across repeated switches).
  * 2. Concurrent FT6X36 touch polling, PCA9557 expander toggling, ES8311/ES7210
  *    codec open/control/close (rm_device), and bus probing on I2C0 never
  *    overlap and produce zero Wrong I2C status errors and zero deadlocks.
@@ -768,9 +769,10 @@ int main(void)
     }
     assert(total_add == total_rm);
 
-    /* Clean up cached PCA9557 handle on bus0 and test allocations so LeakSanitizer stays clean. */
+    /* The expander holds its handle for good, so releasing the cached ones leaves it on the bus. */
     assert(xiaotai_i2c_bus_esp_release_cached(s_board_i2c) == XIAOTAI_OK);
-    assert(atomic_load(&bus0->rm_count[0x19]) == 1u);
+    assert(atomic_load(&bus0->rm_count[0x19]) == 0u);
+    assert(s_cam_power_fn(s_cam_power_ctx, false) == XIAOTAI_OK);
     xiaotai_mem_free(mic1->self);
     xiaotai_mem_free(bus1_obj);
     free(s_buses[1]);

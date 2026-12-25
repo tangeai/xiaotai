@@ -2,16 +2,16 @@
 
 [返回开发板目录](../README.md)
 
-板卡 ID：`lckfb-szpi-esp32s3`。这是同一块实战派 ESP32-S3（PCB V1.0.1）的 3.0 基础版清单，**还没有发布固件，也还没有上板**。已发布、已实板验证的 2.x 固件见 [`lckfb-esp32s3`](../lckfb-esp32s3/README.md)，两者各编各的。
+板卡 ID：`lckfb-szpi-esp32s3`。这是同一块实战派 ESP32-S3（PCB V1.0.1）的 3.0 基础版清单，**还没有发布固件**。已发布的 2.x 固件见 [`lckfb-esp32s3`](../lckfb-esp32s3/README.md)，两者各编各的。
 
 ## 烧录
 
-板上的 USB 口接芯片的 USB Serial/JTAG，下载和控制台走同一个口。开发烧录只写应用槽 `factory`（0x10000），前提是板上已经是本工程的分区表，此时 `nvs` 里的设置、配网和绑定保留。先读回板上的分区表，再由工具核对：
+板上的 USB 口接芯片的 USB Serial/JTAG，下载和控制台走同一个口。开发烧录只写应用槽 `factory`（0x10000），前提是板上已经是同一张分区表，此时 `nvs` 里的设置、配网和绑定保留。先读回板上的分区表，再由工具核对：
 
 ```sh
 python3 -m esptool --chip esp32s3 -p <串口> --after no-reset read-flash 0x8000 0xc00 board_pt.bin
-python3 tools/firmware/app_only_flash.py <构建目录> --project firmware/esp-idf/esp32s3/szpi-s3-xiaotai --port <串口> --protect-below 0x10000 --after hard-reset --board-partition-table board_pt.bin
-# 打印：python -m esptool --chip esp32s3 -p <串口> ... write-flash 0x10000 <构建目录>/szpi_s3_xiaotai.bin
+python3 tools/firmware/app_only_flash.py <构建输出目录>/build --project <构建输出目录>/project --port <串口> --protect-below 0x10000 --after hard-reset --board-partition-table board_pt.bin
+# 打印：python -m esptool --chip esp32s3 -p <串口> ... write-flash 0x10000 <构建输出目录>/build/xiaotai_app.bin
 ```
 
 **板上装着 2.x 时不能这样烧。** 2.0.0 起的 [2.x 固件](../lckfb-esp32s3/README.md)是双 OTA 布局：0x10000 是 `otadata`，`ota_0` 从 0x20000 开始。把 3.0 应用写到 0x10000 会同时覆盖这两处，2.x 无法再启动，板上的旧分区表也不认识 `factory`。工具会报 `board has no app slot factory` 并拒绝，不要去掉 `--board-partition-table` 硬写。从 2.x 换到本版要连引导程序和分区表一起换，步骤还没有验证。
@@ -47,24 +47,40 @@ python3 tools/firmware/app_only_flash.py <构建目录> --project firmware/esp-i
 
 ## 环境与依赖
 
-ESP-IDF 6.1（Xtensa 工具链 esp-15.2.0_20251204）。依赖组件由 `main/idf_component.yml` 钉版本（`esp_codec_dev` 1.6.2、`esp32-camera` 2.1.7、`esp_new_jpeg` 1.0.2、`mqtt` 1.1.0）。TiRTC SDK 只从官方组件仓取包并核对哈希，不进仓库。
+ESP-IDF 6.1（Xtensa 工具链 esp-15.2.0_20251204）。依赖组件由 [`idf_component.yml`](../../../firmware/esp-idf/common/chips/esp32s3/main/idf_component.yml) 钉版本（`esp_codec_dev` 1.6.2、`esp32-camera` 2.1.7、`esp_new_jpeg` 1.0.2、`mqtt` 1.1.0）。TiRTC SDK 只从官方组件仓取包并核对哈希，不进仓库。
 
 ## 原理图与硬件资料
 
-硬件事实见 [`boards/lckfb/szpi-esp32s3-v3/board.json`](../../../boards/lckfb/szpi-esp32s3-v3/board.json) 与[板级说明](../../../boards/lckfb/szpi-esp32s3-v3/README.md)；原理图以立创开发板官方资料为准。
+硬件事实见 [`boards/lckfb/szpi-esp32s3/board.json`](../../../boards/lckfb/szpi-esp32s3/board.json) 与[板级说明](../../../boards/lckfb/szpi-esp32s3/README.md)；原理图以立创开发板官方资料为准。
 
 ## 开发
 
-产品选择在 [`products/companion/product.json`](../../../products/companion/product.json)；工程在 [`firmware/esp-idf/esp32s3/szpi-s3-xiaotai/`](../../../firmware/esp-idf/esp32s3/szpi-s3-xiaotai/README.md)，`main/` 只调用 ESP-IDF 各板共用的 L6 应用。
+产品选择在 [`products/companion/product.json`](../../../products/companion/product.json)。
+
+工程是各板共用的 [`firmware/esp-idf/app`](../../../firmware/esp-idf/app/CMakeLists.txt)，S3 的依赖版本、分区表和 `sdkconfig` 默认值在 [`firmware/esp-idf/common/chips/esp32s3`](../../../firmware/esp-idf/common/chips/esp32s3)。
+
+开机流程、检查项和诊断控制台命令见[共用应用说明](../../../firmware/esp-idf/common/xiaotai_esp_app/README.md)。
+
+改了 `board.json` 不用手工重新生成：每次构建都从清单生成板表和引脚，放在构建输出目录的 `project/generated/`。
+
+`sdkconfig.defaults` 里有两条和摄像头有关的设置不要放开：`CAMERA_PSRAM_DMA` 保持关闭（驱动里有编译期检查），DMA 单块上限保持 8 KB（通话时内部内存不够分更大的块，由主机用例锁住）。
 
 ## 编译
 
 ```sh
-idf.py -C firmware/esp-idf/esp32s3/szpi-s3-xiaotai -B <构建目录> set-target esp32s3
-idf.py -C firmware/esp-idf/esp32s3/szpi-s3-xiaotai -B <构建目录> build
+. tools/activate_esp_idf.sh
+python3 tools/build.py --board lckfb-szpi-esp32s3 --out <构建输出目录>
 ```
 
-可选 TiRTC 构建见工程说明。
+`<构建输出目录>` 须为空或不存在。工程生成在它的 `project/`，编译产物在 `build/`，应用文件是 `build/xiaotai_app.bin`。
+
+默认不含 TiRTC。要带 TiRTC，先取官方库，再把目录交给构建（会叠加 `sdkconfig.tirtc`，换成官方库要求的 picolibc 和 1000 Hz 节拍）：
+
+```sh
+python3 tools/tirtc_sources.py fetch esp32s3-idf6.1
+XIAOTAI_TIRTC_DIR="$PWD/tirtc-sdk/esp32s3-idf6.1" \
+    python3 tools/build.py --board lckfb-szpi-esp32s3 --out <构建输出目录>
+```
 
 ## 测试
 
@@ -85,9 +101,6 @@ python3 tools/run_3_0_host_tests.py
 ## 验证状态与已知限制
 
 - 板卡清单 `status` 为 `bring-up`：不进下载页和发布资产。
-- 只编译、未上板（2026-12-18）：
-  - 默认构建：ESP-IDF 6.1.0 干净树，0 编译告警，应用 1390944 字节（0x153960），0 个 TiRTC 符号；ES7210、ES8311、I2S TDM、`esp_camera_init`、`jpeg_enc_process`、MJPEG 帧检查和通话视频发送都链接进来，传感器驱动只编入 GC2145 与 GC0308。
-  - TiRTC 构建（2.6.3，3 个官方文件哈希核对通过）：0 编译告警，应用 1693152 字节（0x19d5e0），`TiRtcInit` 链接进来，`tirtc_abi.c` 的结构尺寸断言编过。
-  - ESP-IDF 配置阶段另有 5 条它自己的组件校验提示（`esp_wifi` 与 `wpa_supplicant` 互用私有头文件），用芯片自带 Wi-Fi 的工程都有，不是编译告警。
-  - 没有烧到板上，屏、触摸、按键、Wi-Fi、音频、摄像头都还没有实板证据。
-- TODO：首次上板后补串口日志摘要、固件 SHA-256 和功能矩阵。
+- 已实板验证（板表还是手写 `board.c` 时，`3.0@231222c3` 和 `3.0@884f0778`，记录在 [#176](https://github.com/tangeai/xiaotai/issues/176)）：屏、背光、触摸、按键、网页配网、首次绑定落盘和重启免重绑、AI 语音对话、摄像头远端出图与实时查看、设备对讲、微信语音和视频通话。
+- 待实板验证：改为共享工程和生成板表之后还没有上过板。生成的引脚、总线和器件参数与手写板表相同，IO 扩展器改由 `hal/adapters/gpio_expander_pca9557.c` 驱动，上板要重点看屏、触摸、功放和摄像头供电。
+- TODO：上板后补串口日志摘要、固件 SHA-256 和功能矩阵。
