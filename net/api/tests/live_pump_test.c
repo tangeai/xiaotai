@@ -219,6 +219,13 @@ xiaotai_frame_result_t __wrap_xiaotai_media_submit(uint64_t generation, const xi
         xiaotai_signal_give(&s_hold_entered);
         assert(xiaotai_signal_take(&s_hold_release, 3000));
     }
+    /* Before the counters below: the main thread checks these results as soon
+     * as it sees the count move. */
+    if (atomic_exchange(&s_run_on_frame_guard_check, false)) {
+        const uint64_t g = atomic_load(&s_owner_guard_gen);
+        atomic_store(&s_on_frame_start_err, (int)s_pump.start(g, 3, 9));
+        atomic_store(&s_on_frame_stop_err, (int)s_pump.stop(g));
+    }
     atomic_fetch_add(&s_submit_calls, 1U);
     atomic_store(&s_last_submit_gen, generation);
     atomic_store(&s_last_submit_ts, frame->timestamp_ms);
@@ -229,11 +236,6 @@ xiaotai_frame_result_t __wrap_xiaotai_media_submit(uint64_t generation, const xi
     } else {
         assert(frame->format == XIAOTAI_FRAME_H264 && frame->size == sizeof(k_h264_idr) && frame->key);
         atomic_fetch_add(&s_submit_video, 1U);
-    }
-    if (atomic_exchange(&s_run_on_frame_guard_check, false)) {
-        const uint64_t g = atomic_load(&s_owner_guard_gen);
-        atomic_store(&s_on_frame_start_err, (int)s_pump.start(g, 3, 9));
-        atomic_store(&s_on_frame_stop_err, (int)s_pump.stop(g));
     }
     /* Verify real symbol is linked (returns INACTIVE when media pipeline isn't started). */
     (void)__real_xiaotai_media_submit(generation, frame);
