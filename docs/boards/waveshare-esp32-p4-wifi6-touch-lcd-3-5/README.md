@@ -85,7 +85,7 @@ ESP-IDF 6.1。端口的 ESP-IDF 实现必须带上 `cache_arbiter.c`：6.1 把 P
 
 Wi-Fi 走板上 ESP32-C6 协处理器：ESP-Hosted 3.0.7 经 SDIO（4 线，40 MHz；CLK 18、CMD 19、D0～D3 14～17，协处理器复位 GPIO54 低有效），主机侧用 `esp_wifi_remote` 1.6.5 调 Wi-Fi。ESP-Hosted 在编译时打两个补丁（读协处理器真实应用描述；P4 SDIO 流式接收的缓冲），补丁打在构建目录里的副本上，组件库原样不动。协处理器上要跑与 ESP-Hosted 3.0.7 协议一致的固件；这一版只读它的身份，不写它。
 
-摄像头用组件库的 `esp_video` 2.5.0（连带 `esp_cam_sensor` 2.6.0、`esp_ipa` 2.4.0、`esp_sccb_intf` 1.1.0），传感器型号和输出格式在 `sdkconfig.defaults`。
+摄像头用组件库的 `esp_video` 2.6.0（连带 `esp_cam_sensor` 2.7.0、`esp_ipa` 2.5.0、`esp_sccb_intf` 1.0.0），传感器型号和输出格式在 `sdkconfig.defaults`。
 
 ## 原理图与硬件资料
 
