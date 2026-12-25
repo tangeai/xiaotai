@@ -18,9 +18,13 @@ static size_t throttle_script_len;
 static size_t throttle_script_pos;
 static atomic_bool throttle_script_done;
 static int64_t throttle_encoded_us[64];
+static bool throttle_encoded_key[64];
 static size_t throttle_encoded_count;
 static uint32_t throttle_delivered_ms[64];
+static bool throttle_delivered_key[64];
 static size_t throttle_delivered_count;
+static uint64_t throttle_req_key_gen;
+static size_t throttle_req_key_at;
 
 static xiaotai_err_t throttle_fill(xiaotai_camera_frame_t *frame)
 {
@@ -28,7 +32,11 @@ static xiaotai_err_t throttle_fill(xiaotai_camera_frame_t *frame)
         atomic_store(&throttle_script_done, true);
         return XIAOTAI_ERR_NOT_FOUND;
     }
-    frame->captured_us = throttle_script[throttle_script_pos++];
+    const size_t idx = throttle_script_pos++;
+    if (throttle_req_key_gen != 0U && idx == throttle_req_key_at) {
+        assert(xiaotai_media_request_key(throttle_req_key_gen) == XIAOTAI_MEDIA_OK);
+    }
+    frame->captured_us = throttle_script[idx];
     return XIAOTAI_OK;
 }
 
@@ -37,7 +45,9 @@ static xiaotai_frame_result_t throttle_sink(uint64_t g, const xiaotai_media_fram
     (void)g;
     assert(f->format == XIAOTAI_FRAME_H264);
     assert(throttle_delivered_count < sizeof(throttle_delivered_ms) / sizeof(throttle_delivered_ms[0]));
-    throttle_delivered_ms[throttle_delivered_count++] = f->timestamp_ms;
+    throttle_delivered_ms[throttle_delivered_count] = f->timestamp_ms;
+    throttle_delivered_key[throttle_delivered_count] = f->key;
+    ++throttle_delivered_count;
     return XIAOTAI_FRAME_OK;
 }
 
@@ -93,7 +103,9 @@ static xiaotai_err_t encode(media_encoder_t *e, const xiaotai_camera_frame_t *ra
     assert(e == &codec && raw->format == XIAOTAI_CAMERA_YUV422 && loans == releases);
     if (throttle_mode) {
         assert(throttle_encoded_count < sizeof(throttle_encoded_us) / sizeof(throttle_encoded_us[0]));
-        throttle_encoded_us[throttle_encoded_count++] = raw->captured_us;
+        throttle_encoded_us[throttle_encoded_count] = raw->captured_us;
+        throttle_encoded_key[throttle_encoded_count] = force;
+        ++throttle_encoded_count;
         ++loans;
         *f = (xiaotai_media_frame_t){
             .format = XIAOTAI_FRAME_H264,
@@ -269,6 +281,20 @@ int main(void)
     assert(throttle_encoded_us[0] == 5000000LL);
     assert(throttle_encoded_us[1] == 100000LL);
     assert(throttle_encoded_us[2] == 166666LL);
+
+    /* 4. P2-3: xiaotai_media_request_key() during throttled frames MUST NOT be consumed by
+     *    dropped frames; the very next admitted frame MUST be forced IDR, then resume P-frame. */
+    const int64_t key_seq[7] = {
+        3000000LL, 3022222LL, 3044444LL, 3066666LL, 3088888LL, 3111110LL, 3133332LL,
+    };
+    throttle_req_key_gen = 8U;
+    throttle_req_key_at = 1U; /* Throttled frame #1 (delta 22.2ms < 50ms) */
+    run_throttle_case(8, key_seq, 7);
+    throttle_req_key_gen = 0U;
+    assert(throttle_encoded_count == 3);
+    assert(throttle_encoded_us[0] == 3000000LL && throttle_encoded_key[0] && throttle_delivered_key[0]);
+    assert(throttle_encoded_us[1] == 3066666LL && throttle_encoded_key[1] && throttle_delivered_key[1]);
+    assert(throttle_encoded_us[2] == 3133332LL && !throttle_encoded_key[2] && !throttle_delivered_key[2]);
 
     xiaotai_signal_deinit(&delta_ready);
     xiaotai_signal_deinit(&allow_delta);

@@ -119,6 +119,14 @@ void live_sess_leave_view_locked(void)
         live_lock_release();
         xiaotai_live_reset();
         live_lock_acquire();
+        return;
+    }
+    if (g_sess.view_depth == 0U && g_sess.wire_depth == 0U &&
+        g_live.view_passive_reconcile_needed && g_live.registered && !g_live.ai_io_stopping &&
+        xiaotai_framework_active()) {
+        live_lock_release();
+        live_sess_schedule_passive_view_reconcile();
+        live_lock_acquire();
     }
 }
 
@@ -149,6 +157,7 @@ void live_session_prepare_reset(void)
     g_live.sys_pending = LIVE_SYS_PENDING_NONE;
     g_live.view_passive_reconcile_needed = false;
     g_live.view_passive_backoff_on_drain = false;
+    g_live.view_passive_backoff_online_gen = 0U;
     g_live.view_passive_retry_count = 0U;
     g_live.ai_fail_pending = false;
     live_sess_clear_ai_handoff_locked();

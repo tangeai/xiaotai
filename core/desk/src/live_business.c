@@ -753,6 +753,9 @@ xiaotai_err_t xiaotai_live_set_online(bool online, uint64_t online_generation)
         g_live.has_wechat = false;
         g_live.guide = 0;
         memset(&g_live.first_wechat, 0, sizeof g_live.first_wechat);
+        g_live.view_passive_retry_count = 0U;
+        g_live.view_passive_backoff_on_drain = false;
+        g_live.view_passive_backoff_online_gen = 0U;
         cancel_ai_handoff_on_offline_locked();
     }
     g_live.cloud_online = cloud_ok;

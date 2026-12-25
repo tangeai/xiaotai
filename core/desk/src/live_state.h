@@ -226,6 +226,7 @@ typedef struct {
     bool view_passive_backoff_on_drain;
     bool view_passive_reconcile_needed;
     uint64_t view_passive_online_gen;
+    uint64_t view_passive_backoff_online_gen;
     uint32_t view_passive_retry_timer_id;
     uint64_t view_passive_retry_timer_gen;
     uint64_t view_passive_retry_timer_seq;

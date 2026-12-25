@@ -29,6 +29,7 @@ void live_sess_cancel_passive_view_timer_locked(void)
         g_live.view_passive_retry_timer_id = 0U;
     }
     g_live.view_passive_retry_timer_gen = 0U;
+    g_live.view_passive_backoff_online_gen = 0U;
 }
 
 static uint32_t passive_view_backoff_ms(uint32_t attempt)
@@ -58,7 +59,11 @@ static void on_passive_view_retry_timeout(void *ctx)
         (uint32_t)g_live.view_passive_retry_timer_gen == expected_lo) {
         g_live.view_passive_retry_timer_id = 0U;
         g_live.view_passive_retry_timer_gen = 0U;
+        g_live.view_passive_backoff_online_gen = 0U;
         matched = !g_live.ai_io_stopping;
+        if (matched) {
+            g_live.view_passive_reconcile_needed = true;
+        }
     }
     live_lock_release();
     if (matched) {
@@ -72,6 +77,7 @@ static void arm_passive_view_backoff_owner(const char *reason, xiaotai_err_t err
 
     uint32_t attempt = 0U;
     uint64_t seq = 0U;
+    uint64_t armed_online_gen = 0U;
     bool arm = false;
     live_lock_acquire();
     if (passive_view_env_eligible_locked() && g_live.view_passive_retry_timer_id == 0U) {
@@ -79,6 +85,7 @@ static void arm_passive_view_backoff_owner(const char *reason, xiaotai_err_t err
         if (g_live.view_passive_retry_count < UINT32_MAX) ++g_live.view_passive_retry_count;
         seq = ++g_live.view_passive_retry_timer_seq;
         if (seq == 0U) seq = ++g_live.view_passive_retry_timer_seq;
+        armed_online_gen = g_live.online_gen;
         arm = true;
     }
     live_lock_release();
@@ -98,9 +105,11 @@ static void arm_passive_view_backoff_owner(const char *reason, xiaotai_err_t err
 
     bool kept = false;
     live_lock_acquire();
-    if (passive_view_env_eligible_locked() && g_live.view_passive_retry_timer_id == 0U) {
+    if (passive_view_env_eligible_locked() && g_live.online_gen == armed_online_gen &&
+        g_live.view_passive_retry_timer_id == 0U) {
         g_live.view_passive_retry_timer_id = tid;
         g_live.view_passive_retry_timer_gen = seq;
+        g_live.view_passive_backoff_online_gen = armed_online_gen;
         kept = true;
     }
     live_lock_release();
@@ -570,15 +579,21 @@ void live_sess_flush_pending_view_io_owner(void)
             if (g_live.fg_rtc_gen == rtc_gen) {
                 g_live.view_audio_subscribed = false;
                 record_view_diag_locked(biz_gen, XIAOTAI_MEDIA_IO, sub_err, XIAOTAI_OK);
+                if (g_live.view_media_lease.active) {
+                    g_live.view_passive_backoff_on_drain = true;
+                    g_live.view_passive_last_err = sub_err;
+                }
             }
             live_lock_release();
             live_sess_begin_view_teardown_owner();
             continue;
         }
 
-        /* Stream 14 is now subscribed; start pump ONLY now (zero stream-10 misplay window). */
+        /* Stream 14 is now subscribed; verify authoritative lease usability BEFORE
+         * starting the pump (zero stream-10 misplay or post-revocation pump window). */
+        const bool lease_usable = live_sess_fg_lease_usable_owner();
         live_lock_acquire();
-        if (g_live.fg_rtc_gen != rtc_gen || g_live.view_closing || g_live.ai_io_stopping) {
+        if (!lease_usable || g_live.fg_rtc_gen != rtc_gen || g_live.view_closing || g_live.ai_io_stopping) {
             if (g_live.fg_rtc_gen == rtc_gen) g_live.view_audio_subscribed = true;
             live_lock_release();
             live_sess_begin_view_teardown_owner();
@@ -603,6 +618,10 @@ void live_sess_flush_pending_view_io_owner(void)
         }
         if (pump_err != XIAOTAI_OK) {
             record_view_diag_locked(biz_gen, XIAOTAI_MEDIA_IO, XIAOTAI_OK, pump_err);
+            if (g_live.view_media_lease.active) {
+                g_live.view_passive_backoff_on_drain = true;
+                g_live.view_passive_last_err = pump_err;
+            }
         }
         live_lock_release();
         live_sess_begin_view_teardown_owner();
@@ -682,6 +701,10 @@ static void connect_view_locked(uint64_t biz_gen, uint64_t rtc_gen)
             if (qerr != XIAOTAI_OK) {
                 g_live.view_subscribing = false;
                 record_view_diag_locked(biz_gen, XIAOTAI_MEDIA_IO, qerr, XIAOTAI_OK);
+                if (g_live.view_media_lease.active) {
+                    g_live.view_passive_backoff_on_drain = true;
+                    g_live.view_passive_last_err = qerr;
+                }
                 live_lock_release();
                 live_sess_begin_view_teardown_owner();
                 live_lock_acquire();
@@ -721,18 +744,22 @@ void live_sess_reconcile_passive_view_owner(void)
     if (!xiaotai_framework_active() || !xiaotai_on_owner()) return;
 
     live_lock_acquire();
-    g_live.view_passive_reconcile_needed = false;
     const bool eligible_env = passive_view_env_eligible_locked();
+    if (!eligible_env ||
+        (g_live.view_passive_retry_timer_id != 0U &&
+         g_live.view_passive_backoff_online_gen != g_live.online_gen)) {
+        live_sess_cancel_passive_view_timer_locked();
+        g_live.view_passive_retry_count = 0U;
+        g_live.view_passive_backoff_on_drain = false;
+        g_live.view_passive_backoff_online_gen = 0U;
+    }
 
     if (g_live.view_passive) {
+        g_live.view_passive_reconcile_needed = false;
+        live_sess_cancel_rtc_drain_timer_if_idle_locked();
         const bool keep = eligible_env && g_live.view_passive_online_gen == g_live.online_gen &&
                           !g_live.view_closing && !g_live.view_waiting_drain;
         if (!keep) {
-            if (!eligible_env) {
-                live_sess_cancel_passive_view_timer_locked();
-                g_live.view_passive_retry_count = 0U;
-                g_live.view_passive_backoff_on_drain = false;
-            }
             live_lock_release();
             live_sess_begin_view_teardown_owner();
             return;
@@ -742,14 +769,24 @@ void live_sess_reconcile_passive_view_owner(void)
     }
 
     if (!eligible_env) {
-        live_sess_cancel_passive_view_timer_locked();
-        g_live.view_passive_retry_count = 0U;
-        g_live.view_passive_backoff_on_drain = false;
+        g_live.view_passive_reconcile_needed = false;
+        live_sess_cancel_rtc_drain_timer_if_idle_locked();
         live_lock_release();
         return;
     }
 
-    if (g_sess.view_depth != 0U || live_sess_session_open_locked() ||
+    if (g_sess.view_depth != 0U || g_sess.wire_depth != 0U) {
+        /* Preserve pending flag so live_sess_leave_view_locked() reschedules
+         * immediately once the in-flight owner/worker wire operation exits. */
+        g_live.view_passive_reconcile_needed = true;
+        live_lock_release();
+        return;
+    }
+
+    g_live.view_passive_reconcile_needed = false;
+    live_sess_cancel_rtc_drain_timer_if_idle_locked();
+
+    if (live_sess_session_open_locked() ||
         g_live.draining_rtc_gen != 0U || live_sess_has_pending_view_io_locked() ||
         g_live.ai_handoff_pending || g_live.ai_handoff_wait_drain || g_live.ai_handoff_target_inflight ||
         g_live.view_passive_retry_timer_id != 0U || g_live.view_passive_backoff_on_drain ||
@@ -829,7 +866,8 @@ void live_sess_reconcile_passive_view_owner(void)
     } else {
         bool still_ours = false;
         live_lock_acquire();
-        if (g_live.fg_rtc_gen == rtc_gen && g_live.view_passive) {
+        if (g_live.fg_rtc_gen == rtc_gen && g_live.view_passive &&
+            !g_live.view_closing && !g_live.view_waiting_drain) {
             still_ours = true;
             g_live.fg_rtc_gen = 0U;
             g_live.fg_rtc_started = false;
