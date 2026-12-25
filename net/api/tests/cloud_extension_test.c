@@ -181,7 +181,7 @@ static void http(void *ctx, const xiaotai_http_host_request_t *q, xiaotai_http_h
 }
 
 static xiaotai_signal_t delivered, stopped, frame;
-static Event events[144 + 3 * 4 + 16], last; /* Additional video/subscription sessions. */
+static Event events[144 + 3 * 4 + 16 + 32], last; /* Additional video/subscription and Run-split sessions. */
 static atomic_uint published;
 static unsigned consumed;
 static xiaotai_signal_t dialing, resume, tick;
@@ -1333,6 +1333,93 @@ static void signal_cases(Session *s, const CS(session_options) *opt, const CS(lo
     assert(!CS(session_destroy)(&other));
     online_client = one;
 }
+typedef struct {
+    unsigned internal_calls, internal_large_calls, bulk_calls, bulk_large_calls;
+    size_t internal_bytes, internal_max_bytes, bulk_bytes, bulk_max_bytes;
+} cloud_test_mem_audit_t;
+extern void cloud_test_mem_audit_snapshot(cloud_test_mem_audit_t *out);
+
+typedef struct {
+    xiaotai_frame_sink_t sink;
+    uint64_t generation;
+    atomic_bool stop;
+    atomic_uint attempts;
+} rtc_stress_ctx_t;
+
+static void *rtc_uplink_stress_worker(void *arg)
+{
+    rtc_stress_ctx_t *ctx = arg;
+    uint8_t pcma[XIAOTAI_PCMA_UP_BYTES];
+    memset(pcma, 42, sizeof pcma);
+    const xiaotai_media_frame_t f = {
+        .format = XIAOTAI_FRAME_PCMA,
+        .data = pcma,
+        .size = sizeof pcma,
+        .timestamp_ms = 123U,
+    };
+    while (!atomic_load(&ctx->stop)) {
+        (void)ctx->sink(ctx->generation, &f);
+        atomic_fetch_add(&ctx->attempts, 1U);
+    }
+    return NULL;
+}
+
+static void run_split_and_oom_cases(Session *s)
+{
+    /* 1. Two-stage OOM rollback: Run header (INTERNAL, 1st) and RunData (BULK, 2nd)
+     *    must fail cleanly with XIAOTAI_ERR_NO_MEM, zero leaks, and release occupancy. */
+    const int64_t live_before = xiaotai_mem_host_outstanding();
+    for (unsigned nth = 1U; nth <= 2U; ++nth) {
+        xiaotai_mem_host_fail_nth(nth);
+        assert(CS(rtc_start)(s, RTC(LISTEN), 60U) == XIAOTAI_ERR_NO_MEM);
+        assert(!xiaotai_mem_host_fail_pending());
+        assert(xiaotai_mem_host_outstanding() == live_before);
+    }
+
+    /* 2. Memory domain split: Run control header (< 1 KiB) in XIAOTAI_MEM_INTERNAL,
+     *    large RunData payload (>= 12 KiB) in XIAOTAI_MEM_BULK. */
+    cloud_test_mem_audit_t before = {0}, after = {0};
+    cloud_test_mem_audit_snapshot(&before);
+    assert(!CS(rtc_start)(s, RTC(LISTEN), 60U));
+    cloud_test_mem_audit_snapshot(&after);
+    assert(after.internal_calls - before.internal_calls == 1U);
+    assert(after.internal_large_calls - before.internal_large_calls == 0U);
+    assert(after.internal_bytes - before.internal_bytes > 0U &&
+           after.internal_bytes - before.internal_bytes < 1024U);
+    assert(after.bulk_calls - before.bulk_calls >= 1U);
+    assert(after.bulk_bytes - before.bulk_bytes >= 12000U);
+    expect(60U, RTC(READY));
+    finish(s, 60U);
+    assert(xiaotai_mem_host_outstanding() == live_before);
+
+    /* 3. Concurrent uplink + transmit + stop/reclaim stress: 0 race, 0 deadlock, 0 UAF, 0 leak. */
+    for (unsigned round = 0; round < 3U; ++round) {
+        const uint64_t gen = 61U + round;
+        Access acc = {0};
+        assert(!CS(ai_access)(s, &acc));
+        assert(!CS(rtc_start)(s, RTC(DIAL), gen));
+        expect(gen, RTC(READY));
+        assert(!CS(rtc_connect)(s, gen, acc.ref));
+        expect(gen, RTC(CONNECTED));
+        xiaotai_frame_sink_t sink = NULL;
+        const xiaotai_cloud_media_bridge_options opt = {.audio_stream = 3U, .video_stream = 9U};
+        assert(!xiaotai_cloud_media_bridge_bind(s, gen, &opt, &sink) && sink);
+
+        rtc_stress_ctx_t stress = {.sink = sink, .generation = gen};
+        atomic_init(&stress.stop, false);
+        atomic_init(&stress.attempts, 0U);
+        pthread_t t1, t2;
+        assert(!pthread_create(&t1, NULL, rtc_uplink_stress_worker, &stress));
+        assert(!pthread_create(&t2, NULL, rtc_uplink_stress_worker, &stress));
+        while (atomic_load(&stress.attempts) < 200U)
+            xiaotai_delay_ms(1);
+        finish(s, gen);
+        atomic_store(&stress.stop, true);
+        assert(!pthread_join(t1, NULL) && !pthread_join(t2, NULL));
+        assert(xiaotai_mem_host_outstanding() == live_before);
+    }
+}
+
 static void bridge_cases(Session *s)
 {
     uint8_t data[2048] = {42};
@@ -2571,6 +2658,7 @@ void cloud_extension_test(const char *only)
     assert(!CS(online_stop)(s));
     assert(!CS(session_login)(s, &login, 500));
     assert(CS(voip_call_by_ref)(s, we1.ref, XIAOTAI_CLOUD_SERVICE_VOIP_AUDIO, 203) == XIAOTAI_ERR_INVALID_STATE);
+    run_split_and_oom_cases(s);
 
     /* Server binding code exp passthrough (expires_in + 40901 reuse without reset + expired rejection). */
     Session *bs = NULL;

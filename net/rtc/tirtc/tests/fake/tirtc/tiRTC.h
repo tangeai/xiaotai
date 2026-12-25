@@ -92,8 +92,11 @@ typedef struct TIRTCCALLBACKS {
 } TIRTCCALLBACKS;
 
 typedef void (*TIRTCCONNECTCALLBACK)(int error, tirtc_conn_t hconn, void *user_data);
+typedef void (*TIRTCLOGCALLBACK)(const char *log, uint32_t length);
 
 const char *TiRtcGetVersion(void);
+void TiRtcLogSetLevel(int level);
+void TiRtcLogSetCallback(TIRTCLOGCALLBACK cb);
 int TiRtcInit(void);
 void TiRtcUninit(void);
 int TiRtcSetOption(TIRTCOPTION opt, const void *data, uint32_t len);

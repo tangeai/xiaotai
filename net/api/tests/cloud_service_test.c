@@ -54,6 +54,23 @@ static atomic_uint mem_internal_calls, mem_internal_large_calls, mem_bulk_calls,
 static atomic_size_t mem_internal_bytes, mem_internal_max_bytes, mem_bulk_bytes, mem_bulk_max_bytes;
 static _Thread_local unsigned in_port_alloc;
 
+typedef struct {
+    unsigned internal_calls, internal_large_calls, bulk_calls, bulk_large_calls;
+    size_t internal_bytes, internal_max_bytes, bulk_bytes, bulk_max_bytes;
+} cloud_test_mem_audit_t;
+
+void cloud_test_mem_audit_snapshot(cloud_test_mem_audit_t *out)
+{
+    out->internal_calls = atomic_load(&mem_internal_calls);
+    out->internal_large_calls = atomic_load(&mem_internal_large_calls);
+    out->internal_bytes = atomic_load(&mem_internal_bytes);
+    out->internal_max_bytes = atomic_load(&mem_internal_max_bytes);
+    out->bulk_calls = atomic_load(&mem_bulk_calls);
+    out->bulk_large_calls = atomic_load(&mem_bulk_large_calls);
+    out->bulk_bytes = atomic_load(&mem_bulk_bytes);
+    out->bulk_max_bytes = atomic_load(&mem_bulk_max_bytes);
+}
+
 static void mem_audit_reset(bool active)
 {
     atomic_store(&mem_audit_active, false);
