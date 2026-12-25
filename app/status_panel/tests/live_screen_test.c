@@ -3116,6 +3116,16 @@ int main(void)
     for (unsigned y = 0; y < H; ++y) assert(g_covered[y] == 1U);
     assert(strstr(xiaotai_live_screen_view(&screen)->lines[0].text, "开心") != NULL);
 
+    /* Every tag the platform's ten words map to is shown in Chinese. */
+    static const char *const k_tags[] = {"neutral", "laughing", "relaxed", "loving", "thinking",
+                                         "surprised", "confident", "sleepy", "confused", "happy"};
+    for (size_t i = 0U; i < sizeof k_tags / sizeof k_tags[0]; ++i) {
+        snprintf(g_snap.ai_emotion, sizeof g_snap.ai_emotion, "%s", k_tags[i]);
+        assert(xiaotai_live_screen_draw(&screen, &painted) == XIAOTAI_OK && painted);
+        assert(strstr(xiaotai_live_screen_view(&screen)->lines[0].text, "情绪：") != NULL);
+        assert(strstr(xiaotai_live_screen_view(&screen)->lines[0].text, k_tags[i]) == NULL);
+    }
+
     /* Unchanged draw paints nothing. */
     assert(xiaotai_live_screen_draw(&screen, &painted) == XIAOTAI_OK && !painted);
 
