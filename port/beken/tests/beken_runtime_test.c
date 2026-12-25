@@ -174,6 +174,17 @@ int main(void)
     xiaotai_mem_free(aligned);
     assert(s_psram_frees == 1 && s_sram_frees == 2);
 
+    /* Without external PSRAM, XIAOTAI_MEM_BULK MUST fall back to internal SRAM. */
+    s_psram_total = 0U;
+    assert(!xiaotai_mem_has_external());
+    void *fallback = xiaotai_mem_calloc(XIAOTAI_MEM_BULK, 1U, 128U);
+    assert(fallback != NULL && !xiaotai_mem_is_external(fallback));
+    assert(s_psram_allocs == 1 && s_sram_allocs == 3);
+    xiaotai_mem_free(fallback);
+    assert(s_psram_frees == 1 && s_sram_frees == 3);
+    s_psram_total = 16U * 1024U * 1024U;
+    assert(xiaotai_mem_has_external());
+
     xiaotai_mem_rtc_stats_t rtc = {0};
     assert(xiaotai_mem_rtc_stats(&rtc) == XIAOTAI_ERR_NOT_SUPPORTED);
 

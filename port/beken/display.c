@@ -36,6 +36,8 @@ struct xiaotai_stream {
     uint32_t mode;
     uint32_t width;
     uint32_t height;
+    uint8_t *pack_buf;
+    size_t pack_cap;
     bool closing;
     struct xiaotai_job job_slot;
 };
@@ -138,17 +140,21 @@ static xiaotai_err_t disp_submit(xiaotai_stream_t *stream, const uint8_t *input,
         return XIAOTAI_ERR_INVALID_SIZE;
     }
 
-    uint8_t *packed = NULL;
     uint8_t *tx_pixels = (uint8_t *)input;
     if (stride > row_bytes) {
-        packed = (uint8_t *)xiaotai_mem_alloc(XIAOTAI_MEM_DMA, (size_t)packed_bytes);
-        if (!packed) return XIAOTAI_ERR_NO_MEM;
+        if (stream->pack_cap < (size_t)packed_bytes) {
+            uint8_t *next = (uint8_t *)xiaotai_mem_alloc(XIAOTAI_MEM_DMA, (size_t)packed_bytes);
+            if (!next) return XIAOTAI_ERR_NO_MEM;
+            xiaotai_mem_free(stream->pack_buf);
+            stream->pack_buf = next;
+            stream->pack_cap = (size_t)packed_bytes;
+        }
         for (uint32_t row = 0U; row < info->height; ++row) {
-            memcpy(packed + (size_t)row * (size_t)row_bytes,
+            memcpy(stream->pack_buf + (size_t)row * (size_t)row_bytes,
                    input + (size_t)row * (size_t)stride,
                    (size_t)row_bytes);
         }
-        tx_pixels = packed;
+        tx_pixels = stream->pack_buf;
     }
 
     bk_err_t rc;
@@ -168,7 +174,6 @@ static xiaotai_err_t disp_submit(xiaotai_stream_t *stream, const uint8_t *input,
         rc = bk_lcd_spi_wait_display_complete((qspi_id_t)stream->bus_id);
     }
 #endif
-    xiaotai_mem_free(packed);
 
     stream->job_slot = (struct xiaotai_job){
         .stream = stream,
@@ -207,6 +212,9 @@ static xiaotai_err_t disp_close(xiaotai_stream_t *stream, uint32_t timeout_ms)
     stream->closing = true;
     if (stream->job_slot.active) return XIAOTAI_ERR_BUSY;
     s_eps[stream->endpoint].open = false;
+    xiaotai_mem_free(stream->pack_buf);
+    stream->pack_buf = NULL;
+    stream->pack_cap = 0U;
     xiaotai_mem_free(stream);
     return XIAOTAI_OK;
 }

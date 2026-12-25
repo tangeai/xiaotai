@@ -25,7 +25,8 @@ enum {
 };
 
 struct bk_tls_ca {
-    atomic_uint refs;
+    /* Protected by s_ca_lock (no exclusive atomics inside XIAOTAI_MEM_BULK). */
+    unsigned refs;
     size_t len;
     char pem[];
 };
@@ -66,7 +67,15 @@ static bool ensure_ca_lock(void)
 void bk_tls_ca_release(bk_tls_ca_t *ref)
 {
     if (!ref) return;
-    if (atomic_fetch_sub_explicit(&ref->refs, 1U, memory_order_acq_rel) == 1U) {
+    bool should_free = false;
+    if (ensure_ca_lock()) {
+        (void)xiaotai_mutex_lock(&s_ca_lock, XIAOTAI_WAIT_FOREVER);
+        if (ref->refs > 0U && --ref->refs == 0U) {
+            should_free = true;
+        }
+        xiaotai_mutex_unlock(&s_ca_lock);
+    }
+    if (should_free) {
         xiaotai_mem_free(ref);
     }
 }
@@ -82,9 +91,9 @@ xiaotai_err_t xiaotai_bk_tls_set_ca_pem(const char *pem, size_t pem_len)
         const bool has_nul = pem[pem_len - 1U] == '\0';
         const size_t total = has_nul ? pem_len : (pem_len + 1U);
         if (total <= 1U) return XIAOTAI_ERR_INVALID_ARG;
-        next = (bk_tls_ca_t *)xiaotai_mem_alloc(XIAOTAI_MEM_INTERNAL, sizeof(*next) + total);
+        next = (bk_tls_ca_t *)xiaotai_mem_alloc(XIAOTAI_MEM_BULK, sizeof(*next) + total);
         if (!next) return XIAOTAI_ERR_NO_MEM;
-        atomic_init(&next->refs, 1U);
+        next->refs = 1U;
         next->len = total;
         memcpy(next->pem, pem, pem_len);
         if (!has_nul) next->pem[pem_len] = '\0';
@@ -112,7 +121,7 @@ bk_tls_ca_t *bk_tls_ca_acquire(const char **out_pem, size_t *out_len)
         (void)xiaotai_mutex_lock(&s_ca_lock, XIAOTAI_WAIT_FOREVER);
         bk_tls_ca_t *ref = s_runtime_ca;
         if (ref) {
-            atomic_fetch_add_explicit(&ref->refs, 1U, memory_order_relaxed);
+            ++ref->refs;
             if (out_pem) *out_pem = ref->pem;
             if (out_len) *out_len = ref->len;
             xiaotai_mutex_unlock(&s_ca_lock);
