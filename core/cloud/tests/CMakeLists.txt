@@ -12,7 +12,8 @@ target_link_options(cloud_onboard PRIVATE LINKER:--wrap=xiaotai_clock_synced
 # Exercise the real cloud service, replacing only the host's external peers.
 xiaotai_host_test(cloud_first_bind SOURCES first_bind_test.c LINK xiaotai_cloud identity_binding_fixture)
 target_link_options(cloud_first_bind PRIVATE
-    LINKER:--wrap=xiaotai_kv_backend_commit LINKER:--wrap=xiaotai_kv_get_str LINKER:--wrap=xiaotai_kv_get
+    LINKER:--wrap=xiaotai_kv_backend_commit LINKER:--wrap=xiaotai_kv_get_str
+    LINKER:--wrap=xiaotai_kv_get_blob_strict
     LINKER:--wrap=xiaotai_clock_synced LINKER:--wrap=xiaotai_mqtt_create_with_options
     LINKER:--wrap=xiaotai_mqtt_wait_stopped LINKER:--wrap=xiaotai_mqtt_subscribe LINKER:--wrap=xiaotai_mqtt_publish)
 

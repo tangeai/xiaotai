@@ -130,10 +130,11 @@ xiaotai_err_t __wrap_xiaotai_kv_get_str(const char *space, const char *key, char
     return err;
 }
 
-xiaotai_err_t __real_xiaotai_kv_get(const char *, const char *, void *, size_t *, uint32_t);
-xiaotai_err_t __wrap_xiaotai_kv_get(const char *space, const char *key, void *out, size_t *size, uint32_t ms)
+xiaotai_err_t __real_xiaotai_kv_get_blob_strict(const char *, const char *, void *, size_t *, uint32_t);
+xiaotai_err_t __wrap_xiaotai_kv_get_blob_strict(const char *space, const char *key, void *out, size_t *size,
+                                                uint32_t ms)
 {
-    xiaotai_err_t err = __real_xiaotai_kv_get(space, key, out, size, ms);
+    xiaotai_err_t err = __real_xiaotai_kv_get_blob_strict(space, key, out, size, ms);
     if (!err && !strcmp(key, "identity")) {
         assert(*size == 322);
         if (bad_readback) ((unsigned char *)out)[65] ^= 1;
