@@ -397,6 +397,15 @@
       }
     },
     {
+      "if": {"required": ["wiring"], "properties": {"wiring": {"required": ["s3"]}}},
+      "then": {
+        "properties": {
+          "target": {"const": "esp32s3"},
+          "resources": {"properties": {"flash_bytes": {"const": 16777216}}}
+        }
+      }
+    },
+    {
       "if": {
         "required": ["wiring"],
         "properties": {"wiring": {"properties": {"buses": {"required": ["dsi"]}}}}
@@ -864,6 +873,7 @@
       "required": ["buses", "devices"],
       "properties": {
         "p4": {"$ref": "#/$defs/p4"},
+        "s3": {"$ref": "#/$defs/s3"},
         "buses": {
           "type": "object",
           "additionalProperties": false,
@@ -1259,6 +1269,17 @@
       },
       "if": {"properties": {"revision_min": {"maximum": 299}}},
       "then": {"properties": {"cpu_mhz": {"const": 360}}}
+    },
+    "s3": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["partition_layout"],
+      "properties": {
+        "partition_layout": {
+          "description": "16 MiB flash. legacy-dual-ota keeps the 2.x table: otadata at 0x10000 and two 0x700000-byte OTA slots at 0x20000 and 0x720000.",
+          "enum": ["legacy-dual-ota"]
+        }
+      }
     },
     "dsi": {
       "type": "object",

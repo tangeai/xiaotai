@@ -60,6 +60,7 @@ FIELDS = {
     "qspi": ("spi_host sclk_pin data_pins hz", ""),
     "dsi": ("lanes lane_mbps", "ldo_channel ldo_mv"),
     "p4": ("revision_min cpu_mhz", "partition_layout"),
+    "s3": ("partition_layout", ""),
     "es8311": ("amp_pin mic_gain_db", "address alternate_address adc_address amp_active_low amp_enable_ms i2c_hz"),
     "es7210": ("addresses tdm_slots mic_slot reference_slot", ""),
     "gt911": ("address", "alternate_address polling reset_pin int_pin"),
@@ -429,6 +430,9 @@ def validate_drivers(board):
         raise WiringError("/wiring/devices/display/backlight_mode", "digital backlight assembly not implemented")
     if devices["audio"]["driver"] == "inmp441_max98357a":
         raise WiringError("/wiring/devices/audio/driver", "split I2S assembly not implemented")
+    if "s3" in board["wiring"]:
+        # Without this the project would silently keep the single-app table.
+        raise WiringError("/wiring/s3/partition_layout", "S3 partition assembly not implemented")
 
 
 def validate_contract(board):
@@ -442,8 +446,9 @@ def validate_contract(board):
     target, wiring = board["target"], board["wiring"]
     caps, parts = set(board["capabilities"]), board["peripherals"]
     require(board["platform"] == "esp-idf" and target in GPIO, "unsupported platform or target")
-    require(isinstance(wiring, dict) and {"buses", "devices"} <= wiring.keys() <= {"buses", "devices", "hooks", "p4"},
-            "expected buses, devices and optional hooks/p4")
+    require(isinstance(wiring, dict) and {"buses", "devices"} <= wiring.keys()
+            <= {"buses", "devices", "hooks", "p4", "s3"},
+            "expected buses, devices and optional hooks/p4/s3")
     straps, allowed = (), {}
     if target == "esp32c6":
         # Direct generation need not have jsonschema installed. Enforce the
@@ -541,6 +546,8 @@ def validate_contract(board):
             elif key == "partition_layout" and kind == "p4":
                 require(isinstance(value, str) and value in ("legacy-dual-ota", "factory-dual-ota"),
                         "invalid p4.partition_layout")
+            elif key == "partition_layout" and kind == "s3":
+                require(isinstance(value, str) and value == "legacy-dual-ota", "invalid s3.partition_layout")
             elif key == "tdm_slots" and kind == "es7210":
                 require(type(value) is int and value == 4, "es7210 requires 4 tdm_slots")
             elif key == "addresses" and kind == "es7210":
@@ -606,6 +613,12 @@ def validate_contract(board):
         if "partition_layout" in p4:
             require(board.get("resources", {}).get("flash_bytes") == 33554432,
                     "p4 partition_layout requires 32 MiB flash", "/resources/flash_bytes")
+
+    if "s3" in wiring:
+        require(target == "esp32s3", "s3 configuration requires esp32s3", "/wiring/s3")
+        fields("s3", wiring["s3"], "/wiring/s3")
+        require(board.get("resources", {}).get("flash_bytes") == 16777216,
+                "s3 partition_layout requires 16 MiB flash", "/resources/flash_bytes")
 
     display, audio = devices.get("display", {}), devices["audio"]
     split = audio["driver"] == "inmp441_max98357a"

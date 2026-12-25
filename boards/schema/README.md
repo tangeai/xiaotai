@@ -31,6 +31,7 @@ python3 tools/build.py --validate --json
 - `resources` 中各容量按字节填写。Flash 可选 4、8、16、32、64、128 MiB。容量未知时 Flash 和 PSRAM 用 `null`，内部 RAM 省略 `ram_bytes`。确认没有 PSRAM 时可写 0。
 - `resources.reserved_bytes` 可分别声明板级预留的 `flash_bytes`、`psram_bytes`、`ram_bytes`。每类预留不得超过对应容量，未知容量无法保证非零预留。产品启用组件的用量估算、自动分区选择和新字段接入固件生成属于后续工作。
 - 无屏时移除 `display` 能力，省略 `peripherals.display` 或只填 `{"presence":"absent"}`。有接线表时同时省略 `wiring.devices.display` 和显示专用总线。当前生成器只装配带屏接线表。
+- `wiring.s3.partition_layout` 声明 ESP32-S3 的 Flash 分区，省略时仍是单应用分区。`legacy-dual-ota` 与 2.x 固件的分区表相同：`otadata` 在 0x10000，两个 0x700000 字节的应用槽在 0x20000 和 0x720000，已装 2.x 的板升级时分区表和 `nvs` 位置都不变。只用于 `esp32s3` 且 `resources.flash_bytes` 为 16777216 的板。目前只登记契约，声明后生成入口会拒绝，不会退回单应用分区。
 - `wiring.hooks` 声明相邻 `board_hooks.c` 提供的钩子。可选 `init`、`amp`、`camera_power`，分别用于 I2C 就绪后的初始化、功放控制和 DVP 摄像头供电。使用 `amp` 时 `amp_pin` 须为 -1。
 
 ## 百里 BR28 草稿

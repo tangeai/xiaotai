@@ -930,7 +930,7 @@ class BoardContractTest(unittest.TestCase):
                 fields = definitions[driver]
                 self.assertEqual(set(fields["required"]), {"driver", *required.split()})
                 self.assertEqual(set(fields["properties"]) - set(fields["required"]), set(optional.split()))
-        for section in ("dsi", "p4", "sdio"):
+        for section in ("dsi", "p4", "s3", "sdio"):
             with self.subTest(section=section):
                 required, optional = board_wiring.FIELDS[section]
                 fields = definitions[section]
