@@ -16,7 +16,7 @@ TiRTC 默认不带。可选的 TiRTC 构建取官方组件仓固定提交里的 
 
 ```bash
 python3 tools/tirtc_sources.py fetch esp32s3-idf6.1
-idf.py -DXIAOTAI_TIRTC_DIR=<仓库>/tirtc-sdk/esp32s3-idf6.1 build
+idf.py -C firmware/esp-idf/esp32s3/szpi-s3-xiaotai -B <构建目录> -DXIAOTAI_TIRTC_DIR=<仓库>/tirtc-sdk/esp32s3-idf6.1 build
 ```
 
 打开后叠加 `sdkconfig.tirtc`，配置阶段核对文件哈希、芯片、ESP-IDF 版本、节拍和 C 库，编译期核对 FreeRTOS 结构尺寸。已有网络和绑定时，共享应用还会读取设备环境，登录、保持在线并加载联系人。不带配网入口的诊断构建不会把借用的网络自动复制到连接历史。

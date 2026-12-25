@@ -27,7 +27,7 @@ ESP-IDF 构建默认不带 TiRTC。产品要带时，先把 `../sources.json` �
 
 ```bash
 python3 tools/tirtc_sources.py fetch esp32p4-idf6.1        # 官方组件仓固定提交里的库和头文件，逐个核对 SHA-256
-idf.py -DXIAOTAI_TIRTC_DIR=<仓库>/tirtc-sdk/esp32p4-idf6.1 build
+idf.py -C firmware/esp-idf/esp32p4/waveshare-p4-xiaotai -B <构建目录> -DXIAOTAI_TIRTC_DIR=<仓库>/tirtc-sdk/esp32p4-idf6.1 build
 ```
 
 ESP32-S31 用 `esp32s31-idf6.1`（`firmware/esp-idf/esp32s31/mosaico-s31-xiaotai` 的开关同 P4）。ESP32-S3 用 `esp32s3-idf6.1`（`firmware/esp-idf/esp32s3/szpi-s3-xiaotai`，开关同 P4；库按 picolibc、1000 Hz、PSRAM 上原子操作走软件实现编，工程的 `sdkconfig.tirtc` 对齐这三项）。

@@ -554,6 +554,39 @@ class RepositoryLayoutTests(unittest.TestCase):
                     f"{document}: missing local link target {raw_target}",
                 )
 
+    def test_documented_idf_commands_name_their_project(self):
+        """仓库根没有 CMakeLists.txt：同一段里先跑了仓库根的脚本、又没有 cd，idf.py 就必须带 -C。"""
+        tracked = subprocess.run(
+            ["git", "ls-files", "-z", "*.md"], cwd=ROOT, capture_output=True, check=True,
+        ).stdout.decode("utf-8").split("\0")
+        checked = 0
+        for name in filter(None, tracked):
+            # ESP32-S31 的工程页由该板单独维护，这里不管。
+            if "third_party" in name or "esp32s31" in name:
+                continue
+            in_code = at_root = False
+            text = (ROOT / name).read_text(encoding="utf-8").replace("\\\n", " ")
+            for line in map(str.strip, text.splitlines()):
+                if line.startswith("```"):
+                    in_code, at_root = not in_code, False
+                elif not in_code:
+                    # 正文里连着写的两条命令同样要能照抄。
+                    self.assertFalse(
+                        "`python3 tools/" in line and re.search(r"`idf\.py (?!-C )[^`]*\bbuild`", line),
+                        f"{name}: idf.py needs -C <project>: {line[:80]}",
+                    )
+                elif line.startswith("cd "):
+                    at_root = False
+                elif re.match(r"(?:python3|bash|\.) tools/", line):
+                    at_root = True
+                elif at_root and line.startswith("idf.py ") and "--version" not in line:
+                    checked += 1
+                    project = re.search(r"\s-C (\S+)", line)
+                    self.assertIsNotNone(project, f"{name}: idf.py needs -C <project>: {line}")
+                    if project.group(1).startswith("firmware/"):
+                        self.assertTrue((ROOT / project.group(1) / "CMakeLists.txt").is_file(), f"{name}: {line}")
+        self.assertGreater(checked, 0)
+
     def test_ignore_rules_do_not_hide_repository_metadata(self):
         ignore = (ROOT / ".gitignore").read_text(encoding="utf-8")
         self.assertNotIn("\n*.json\n", f"\n{ignore}\n")
