@@ -46,6 +46,7 @@ enum {
     STEP_HAL_PREPARE,
     STEP_PUMP_GET,
     STEP_UI_INSTALL,
+    STEP_VIDEO_UI_INSTALL,
     STEP_BIZ_INSTALL,
     STEP_NET_MODULE,
     STEP_UI_APP,
@@ -60,6 +61,7 @@ static unsigned g_boot_calls;
 static xiaotai_err_t g_prepare_err;
 static xiaotai_err_t g_pump_err;
 static xiaotai_err_t g_ui_install_err;
+static xiaotai_err_t g_video_ui_install_err;
 static xiaotai_err_t g_biz_install_err;
 static xiaotai_err_t g_net_mod_err;
 static xiaotai_err_t g_ui_app_err;
@@ -70,6 +72,7 @@ static bool g_fail_ui_app_init;
 
 static uint32_t g_prepare_needs = XIAOTAI_NEED_NETWORK | XIAOTAI_NEED_DISPLAY | XIAOTAI_NEED_KEY;
 static xiaotai_live_display_t g_installed_display;
+static xiaotai_live_video_source_t g_installed_video_source;
 static xiaotai_live_snapshot_fn g_installed_snapshot;
 static xiaotai_live_pump_t g_installed_pump;
 static char g_captured_url[300];
@@ -645,6 +648,7 @@ static void reset_harness(void)
     g_prepare_err = XIAOTAI_OK;
     g_pump_err = XIAOTAI_OK;
     g_ui_install_err = XIAOTAI_OK;
+    g_video_ui_install_err = XIAOTAI_OK;
     g_biz_install_err = XIAOTAI_OK;
     g_net_mod_err = XIAOTAI_OK;
     g_ui_app_err = XIAOTAI_OK;
@@ -655,6 +659,7 @@ static void reset_harness(void)
 
     g_prepare_needs = XIAOTAI_NEED_NETWORK | XIAOTAI_NEED_DISPLAY | XIAOTAI_NEED_KEY;
     memset(&g_installed_display, 0, sizeof g_installed_display);
+    memset(&g_installed_video_source, 0, sizeof g_installed_video_source);
     g_installed_snapshot = NULL;
     memset(&g_installed_pump, 0, sizeof g_installed_pump);
     memset(g_captured_url, 0, sizeof g_captured_url);
@@ -909,6 +914,18 @@ xiaotai_err_t xiaotai_live_ui_install(const xiaotai_live_display_t *display)
     return XIAOTAI_OK;
 }
 
+xiaotai_err_t xiaotai_live_video_ui_install(const xiaotai_live_video_source_t *source)
+{
+    record_step(STEP_VIDEO_UI_INSTALL);
+    if (g_video_ui_install_err != XIAOTAI_OK) return g_video_ui_install_err;
+    if (!source) {
+        memset(&g_installed_video_source, 0, sizeof g_installed_video_source);
+    } else {
+        g_installed_video_source = *source;
+    }
+    return XIAOTAI_OK;
+}
+
 xiaotai_err_t xiaotai_live_ui_app(xiaotai_application_t *out)
 {
     record_step(STEP_UI_APP);
@@ -939,18 +956,20 @@ static void test_exact_order_and_boot_once(void)
     xiaotai_app_start("http://ep.example.test/services", fake_boot);
     assert(xiaotai_live_start_last_error() == XIAOTAI_OK);
     assert(g_boot_calls == 1U);
-    assert(g_step_count == 9U);
+    assert(g_step_count == 10U);
     assert(g_steps[0] == STEP_BOOT);
     assert(g_steps[1] == STEP_HAL_PREPARE);
     assert(g_steps[2] == STEP_PUMP_GET);
     assert(g_steps[3] == STEP_UI_INSTALL);
-    assert(g_steps[4] == STEP_BIZ_INSTALL);
-    assert(g_steps[5] == STEP_NET_MODULE);
-    assert(g_steps[6] == STEP_UI_APP);
-    assert(g_steps[7] == STEP_CONSOLE_APP);
-    assert(g_steps[8] == STEP_FW_START);
+    assert(g_steps[4] == STEP_VIDEO_UI_INSTALL);
+    assert(g_steps[5] == STEP_BIZ_INSTALL);
+    assert(g_steps[6] == STEP_NET_MODULE);
+    assert(g_steps[7] == STEP_UI_APP);
+    assert(g_steps[8] == STEP_CONSOLE_APP);
+    assert(g_steps[9] == STEP_FW_START);
 
     assert(g_installed_display.present == fake_present && g_installed_display.poll == fake_poll);
+    assert(g_installed_video_source.acquire != NULL && g_installed_video_source.release != NULL);
     assert(g_installed_snapshot == xiaotai_net_live_snapshot);
     assert(g_installed_pump.start == fake_pump_start && g_installed_pump.stop == fake_pump_stop);
     assert(strcmp(g_captured_url, "http://ep.example.test/services") == 0);
@@ -969,9 +988,9 @@ static void test_exact_order_and_boot_once(void)
     xiaotai_app_start(NULL, NULL);
     assert(xiaotai_live_start_last_error() == XIAOTAI_OK);
     assert(g_boot_calls == 0U);
-    assert(g_step_count == 8U);
+    assert(g_step_count == 9U);
     assert(g_steps[0] == STEP_HAL_PREPARE);
-    assert(g_steps[7] == STEP_FW_START);
+    assert(g_steps[8] == STEP_FW_START);
 }
 
 static void test_step_failure_aborts_without_advancing(void)
@@ -997,40 +1016,47 @@ static void test_step_failure_aborts_without_advancing(void)
     assert(xiaotai_live_start_last_error() == XIAOTAI_ERR_INVALID_ARG);
     assert(g_step_count == 4U && g_steps[3] == STEP_UI_INSTALL);
 
+    /* Fail at step 4b: live_video_ui_install */
+    reset_harness();
+    g_video_ui_install_err = XIAOTAI_ERR_INVALID_STATE;
+    xiaotai_app_start("http://ep.example.test/services", fake_boot);
+    assert(xiaotai_live_start_last_error() == XIAOTAI_ERR_INVALID_STATE);
+    assert(g_step_count == 5U && g_steps[4] == STEP_VIDEO_UI_INSTALL);
+
     /* Fail at step 5: live_business_install */
     reset_harness();
     g_biz_install_err = XIAOTAI_ERR_INVALID_STATE;
     xiaotai_app_start("http://ep.example.test/services", fake_boot);
     assert(xiaotai_live_start_last_error() == XIAOTAI_ERR_INVALID_STATE);
-    assert(g_step_count == 5U && g_steps[4] == STEP_BIZ_INSTALL);
+    assert(g_step_count == 6U && g_steps[5] == STEP_BIZ_INSTALL);
 
     /* Fail at step 6a: net_live_module */
     reset_harness();
     g_net_mod_err = XIAOTAI_ERR_INVALID_ARG;
     xiaotai_app_start("http://ep.example.test/services", fake_boot);
     assert(xiaotai_live_start_last_error() == XIAOTAI_ERR_INVALID_ARG);
-    assert(g_step_count == 6U && g_steps[5] == STEP_NET_MODULE);
+    assert(g_step_count == 7U && g_steps[6] == STEP_NET_MODULE);
 
     /* Fail at step 6b: live_ui_app */
     reset_harness();
     g_ui_app_err = XIAOTAI_ERR_INVALID_STATE;
     xiaotai_app_start("http://ep.example.test/services", fake_boot);
     assert(xiaotai_live_start_last_error() == XIAOTAI_ERR_INVALID_STATE);
-    assert(g_step_count == 7U && g_steps[6] == STEP_UI_APP);
+    assert(g_step_count == 8U && g_steps[7] == STEP_UI_APP);
 
     /* Fail at step 6c: live_console_app */
     reset_harness();
     g_console_app_err = XIAOTAI_ERR_INVALID_STATE;
     xiaotai_app_start("http://ep.example.test/services", fake_boot);
     assert(xiaotai_live_start_last_error() == XIAOTAI_ERR_INVALID_STATE);
-    assert(g_step_count == 8U && g_steps[7] == STEP_CONSOLE_APP);
+    assert(g_step_count == 9U && g_steps[8] == STEP_CONSOLE_APP);
 
     /* Fail at step 6d: framework_start */
     reset_harness();
     g_fw_start_err = XIAOTAI_ERR_NO_MEM;
     xiaotai_app_start("http://ep.example.test/services", fake_boot);
     assert(xiaotai_live_start_last_error() == XIAOTAI_ERR_NO_MEM);
-    assert(g_step_count == 9U && g_steps[8] == STEP_FW_START);
+    assert(g_step_count == 10U && g_steps[9] == STEP_FW_START);
 }
 
 static void test_real_framework_mount_and_cleanup_on_failure(void)

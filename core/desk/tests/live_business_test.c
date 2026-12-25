@@ -3442,7 +3442,8 @@ static void test_incoming_duplex(void)
 {
     const xiaotai_live_pump_t pump = {.start = asm_pump_start_cb, .stop = asm_pump_stop_cb};
     boot_with_pump(500, 500, &pump);
-    test_caps = (xiaotai_media_video_capabilities_t){.up_mask = 4, .down_mask = 2, .duplex_mask = 4};
+    test_caps = (xiaotai_media_video_capabilities_t){
+        .up_mask = 4, .down_mask = 2, .duplex_mask = 4, .screen_width = 320, .screen_height = 240};
     install_extensions(&g_cloud);
     const xiaotai_cloud_service_call_signal sig = {.online_generation = 1,
         .kind = XIAOTAI_CLOUD_SERVICE_CALL_INCOMING, .room_id = "video", .caller_id = "peer", .video = true};
@@ -3532,7 +3533,8 @@ static void post_while_subscribing(uint8_t action, uint64_t gen)
 static void test_wechat_redial_during_cancel(void)
 {
     boot_env(1000, 1000);
-    test_caps = (xiaotai_media_video_capabilities_t){.up_mask = 4, .down_mask = 2, .duplex_mask = 4};
+    test_caps = (xiaotai_media_video_capabilities_t){
+        .up_mask = 4, .down_mask = 2, .duplex_mask = 4, .screen_width = 320, .screen_height = 240};
     install_extensions(&g_cloud);
     assert(!xiaotai_signal_init(&g_cloud.sub_audio_entered));
     assert(!xiaotai_signal_init(&g_cloud.sub_audio_release));
@@ -3642,7 +3644,8 @@ static void test_extensions(void)
         boot_with_pump(600, 600, &pump);
         bool wx = i < 3, duplex = i == 2 || i == 4;
         test_caps = (xiaotai_media_video_capabilities_t){.up_mask = i == 5 ? 0 : 4, .down_mask = 2,
-                                                         .duplex_mask = duplex || i == 3 ? 4 : 0};
+                                                         .duplex_mask = duplex || i == 3 ? 4 : 0,
+                                                         .screen_width = 320, .screen_height = 240};
         install_extensions(&g_cloud);
         const uint8_t actions[] = {20, 21, 21, 23, 24, 24};
         view_post(actions[i], snap_now().contacts_generation);
@@ -3680,7 +3683,8 @@ static void test_extensions(void)
         assert(xiaotai_ui_video_view(snap.revision, &v) == XIAOTAI_ERR_INVALID_STATE);
     }
     boot_env(500, 500);
-    test_caps = (xiaotai_media_video_capabilities_t){.up_mask = 4, .down_mask = 2, .duplex_mask = 4};
+    test_caps = (xiaotai_media_video_capabilities_t){
+        .up_mask = 4, .down_mask = 2, .duplex_mask = 4, .screen_width = 320, .screen_height = 240};
     install_extensions(&g_cloud);
     view_post(XIAOTAI_UI_WECHAT_VIDEO_DIAL, snap_now().contacts_generation);
     assert(snap_now().call.video);
@@ -8127,6 +8131,79 @@ static void test_wechat_video_0x1105_and_voip_profile(void)
     assert(g_media.last_profile == XIAOTAI_H264_LIVE);
     assert(g_live_asm.last_audio_stream == 0U && g_live_asm.last_video_stream == 1U);
     closed_event(g_cloud.last_rtc_gen);
+
+    /* 9. Headless board WITH hardware decoder (screen_width=0 or screen_height=0):
+     * live_video_pair() MUST gate down_mask consistently with live_profile_scenes(),
+     * preventing profile="none" vs call sending 0x1105 split-brain across all call paths. */
+    for (unsigned mode = 0U; mode < 2U; ++mode) {
+        const xiaotai_media_video_capabilities_t headless_caps = {
+            .up_mask = 1U << XIAOTAI_VIDEO_H264,
+            .down_mask = 1U << XIAOTAI_VIDEO_MJPEG,
+            .duplex_mask = 1U << (2U * (XIAOTAI_VIDEO_H264 - 1U) + XIAOTAI_VIDEO_MJPEG - 1U),
+            .screen_width = mode == 0U ? 0U : 800U,
+            .screen_height = 0U,
+        };
+        xiaotai_cloud_service_profile_fields pf = {0};
+        live_profile_scenes(&pf, headless_caps);
+        assert(pf.voip.up_video == XIAOTAI_CLOUD_SERVICE_CODEC_H264);
+        assert(pf.voip.down_video == XIAOTAI_CLOUD_SERVICE_CODEC_NONE);
+
+        /* 9a. Outgoing WeChat video call on headless+decoder board -> SENDONLY, no 0x1105. */
+        memset(&g_live_asm, 0, sizeof g_live_asm);
+        boot_with_pump(600, 600, &pump);
+        test_caps = headless_caps;
+        install_extensions(&g_cloud);
+        view_post(XIAOTAI_UI_WECHAT_VIDEO_DIAL, snap_now().contacts_generation);
+        assert(wx_dir == XIAOTAI_CLOUD_SERVICE_VOIP_SENDONLY);
+        wx_reply(XIAOTAI_CLOUD_SERVICE_VOIP_ANSWERED, wx_attempt, 60U + mode, true);
+        feed_wire(g_cloud.last_rtc_gen, 0x2000, "{}");
+        assert(snap_now().call.state == XIAOTAI_UI_CALL_TALKING);
+        assert(snap_now().call_video_dir == XIAOTAI_UI_CALL_VIDEO_SENDONLY);
+        assert(sub_video == 0U && g_cloud.rtc_cmd_calls == 0U);
+        assert(g_media.prepared == XIAOTAI_VIDEO_H264 && g_media.down == 0U);
+        closed_event(g_cloud.last_rtc_gen);
+
+        /* 9b. Incoming WeChat video call on headless+decoder board -> down=0, no 0x1105. */
+        memset(&g_live_asm, 0, sizeof g_live_asm);
+        boot_with_pump(600, 600, &pump);
+        test_caps = headless_caps;
+        install_extensions(&g_cloud);
+        wx_reply(XIAOTAI_CLOUD_SERVICE_VOIP_INCOMING, 0U, 62U + mode, true);
+        view_post(XIAOTAI_UI_ANSWER, snap_now().call.generation);
+        feed_wire(g_cloud.last_rtc_gen, 0x2000, "{}");
+        assert(snap_now().call.state == XIAOTAI_UI_CALL_TALKING);
+        assert(snap_now().call_video_dir == XIAOTAI_UI_CALL_VIDEO_SENDONLY);
+        assert(sub_video == 0U && g_cloud.rtc_cmd_calls == 0U);
+        assert(g_media.prepared == XIAOTAI_VIDEO_H264 && g_media.down == 0U);
+        closed_event(g_cloud.last_rtc_gen);
+
+        /* 9c. Device SENDRECV dial on headless+decoder board -> down=0, no video subscribe. */
+        memset(&g_live_asm, 0, sizeof g_live_asm);
+        boot_with_pump(600, 600, &pump);
+        test_caps = headless_caps;
+        install_extensions(&g_cloud);
+        view_post(XIAOTAI_UI_DEVICE_VIDEO_SENDRECV, snap_now().contacts_generation);
+        const xiaotai_cloud_service_call_signal ans2 = {
+            .online_generation = 1U, .kind = XIAOTAI_CLOUD_SERVICE_CALLEE_ANSWERED, .room_id = "out-room-1"};
+        assert(xiaotai_live_feed_call_signal(&ans2) == XIAOTAI_OK);
+        feed_wire(g_cloud.last_rtc_gen, 0x2000, "{\"room_id\":\"out-room-1\"}");
+        assert(snap_now().call.state == XIAOTAI_UI_CALL_TALKING);
+        assert(snap_now().call_video_dir == XIAOTAI_UI_CALL_VIDEO_SENDONLY);
+        assert(sub_video == 0U && g_cloud.rtc_cmd_calls == 0U && g_media.down == 0U);
+        closed_event(g_cloud.last_rtc_gen);
+    }
+
+    /* 9d. AI voice handoff to WeChat video on headless+decoder board -> VOIP_SENDONLY, down=0. */
+    uint8_t pair_up = 0U, pair_down = 0U;
+    const xiaotai_media_video_capabilities_t headless_pair = {
+        .up_mask = 1U << XIAOTAI_VIDEO_H264,
+        .down_mask = 1U << XIAOTAI_VIDEO_MJPEG,
+        .duplex_mask = 1U << (2U * (XIAOTAI_VIDEO_H264 - 1U) + XIAOTAI_VIDEO_MJPEG - 1U),
+        .screen_width = 0U,
+        .screen_height = 0U,
+    };
+    live_video_pair(headless_pair, true, &pair_up, &pair_down);
+    assert(pair_up == XIAOTAI_VIDEO_H264 && pair_down == 0U);
 }
 
 int main(int argc, char **argv)

@@ -17,6 +17,12 @@ target_compile_definitions(live_screen PRIVATE XIAOTAI_STATUS_PANEL_CJK=${live_s
 xiaotai_host_test(live_screen_portrait SOURCES ${live_screen_sources} INCLUDE_ONLY xiaotai_framework xiaotai_port INCLUDE ../src ../../ui_core/include)
 target_compile_definitions(live_screen_portrait PRIVATE XIAOTAI_STATUS_PANEL_CJK=${live_screen_cjk} TEST_PORTRAIT=1)
 
+list(TRANSFORM live_screen_sources REPLACE "^live_screen_test\\.c$" live_video_display_test.c
+     OUTPUT_VARIABLE live_video_display_sources)
+xiaotai_host_test(app_live_video_display SOURCES ${live_video_display_sources}
+                  INCLUDE_ONLY xiaotai_framework xiaotai_port INCLUDE ../src ../../ui_core/include)
+target_compile_definitions(app_live_video_display PRIVATE XIAOTAI_STATUS_PANEL_CJK=${live_screen_cjk})
+
 # The real button adapter, live_display.c and live_screen.c with a failing touch panel, once per touch entry.
 list(TRANSFORM live_screen_sources REPLACE "^live_screen_test\\.c$" live_key_under_touch_failure_test.c
      OUTPUT_VARIABLE live_key_sources)

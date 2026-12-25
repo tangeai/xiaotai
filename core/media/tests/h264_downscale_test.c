@@ -18,6 +18,7 @@
 #include <string.h>
 
 static const uint8_t k_key_au[] = {0, 0, 0, 1, 0x67, 66, 0, 30, 0x80, 0, 0, 1, 0x68, 1, 0x80, 0, 0, 1, 0x65, 0x80};
+static const uint8_t k_delta_au[] = {0, 0, 1, 0x41, 0x80};
 
 /* ---- Allocation wrapper to verify rollback on BULK alloc failure ---- */
 void *__real_xiaotai_mem_alloc(xiaotai_mem_kind_t kind, size_t size);
@@ -44,6 +45,10 @@ static _Alignas(16) uint8_t g_src_frame[1280U * 960U * 3U / 2U];
 static size_t g_src_frame_bytes;
 static uint16_t g_src_w, g_src_h, g_src_rows;
 static unsigned g_borrowed, g_returned, g_cam_opens, g_cam_closes;
+static const int64_t *g_custom_stamps_us;
+static size_t g_custom_stamps_count;
+static size_t g_custom_stamps_idx;
+static uint32_t g_last_taken_ts_ms;
 
 static void fill_ouyy_evyy_pattern(uint8_t *buf, uint16_t w, uint16_t h, uint16_t rows)
 {
@@ -103,6 +108,11 @@ static xiaotai_err_t cam_borrow(void *p, xiaotai_camera_frame_t *frame)
 {
     (void)p;
     assert(g_borrowed == g_returned);
+    if (g_custom_stamps_us && g_custom_stamps_idx >= g_custom_stamps_count) {
+        return XIAOTAI_ERR_NOT_FOUND;
+    }
+    const int64_t ts = g_custom_stamps_us ? g_custom_stamps_us[g_custom_stamps_idx++]
+                                          : (100000LL + (int64_t)(g_borrowed + 1U) * 66667LL);
     ++g_borrowed;
     *frame = (xiaotai_camera_frame_t){
         .data = g_src_frame,
@@ -111,7 +121,7 @@ static xiaotai_err_t cam_borrow(void *p, xiaotai_camera_frame_t *frame)
         .height = g_src_h,
         .rows = g_src_rows,
         .format = XIAOTAI_CAMERA_YUV420_PAIRED,
-        .captured_us = 100000LL + (int64_t)g_borrowed * 66667LL,
+        .captured_us = ts,
     };
     return XIAOTAI_OK;
 }
@@ -189,8 +199,8 @@ xiaotai_err_t xiaotai_h264_encode(xiaotai_h264_encoder_t *e, const xiaotai_camer
         memcpy(g_captured_frame, f->data, f->size);
     }
     ++g_encode_count;
-    p->data = k_key_au;
-    p->size = sizeof k_key_au;
+    p->data = force ? k_key_au : k_delta_au;
+    p->size = force ? sizeof k_key_au : sizeof k_delta_au;
     p->encode_us = 100;
     return XIAOTAI_OK;
 }
@@ -224,8 +234,9 @@ xiaotai_err_t xiaotai_jpeg_finish(xiaotai_jpeg_encoder_t *e)
 
 static xiaotai_frame_result_t accept_sink(uint64_t g, const xiaotai_media_frame_t *f)
 {
-    (void)g;
-    assert(f && f->format == XIAOTAI_FRAME_H264 && f->key);
+    assert(f && f->format == XIAOTAI_FRAME_H264);
+    if (g < 13U) assert(f->key);
+    g_last_taken_ts_ms = f->timestamp_ms;
     return XIAOTAI_FRAME_OK;
 }
 
@@ -517,6 +528,48 @@ int main(void)
     const xiaotai_media_config_t audio_only = {.decode_audio = true};
     assert(xiaotai_media_prepare_profile(12, &audio_only, XIAOTAI_PLAYBACK_DEFAULT, XIAOTAI_H264_VOIP) ==
            XIAOTAI_MEDIA_INVALID);
+
+    /* 12. XIAOTAI_H264_VOIP 62000 us throttle boundary: 61999 us dropped, 62000 us admitted. */
+    reset_counters();
+    g_src_w = 320;
+    g_src_h = 240;
+    g_src_rows = 240;
+    g_src_frame_bytes = (size_t)g_src_w * g_src_rows * 3U / 2U;
+    fill_ouyy_evyy_pattern(g_src_frame, g_src_w, g_src_h, g_src_rows);
+    g_cam_desc.max_width = 320;
+    g_cam_desc.max_height = 240;
+    g_cam_desc.max_fps = 30;
+    static const int64_t k_voip_stamps[] = {100000LL, 161999LL, 162000LL};
+    g_custom_stamps_us = k_voip_stamps;
+    g_custom_stamps_count = sizeof(k_voip_stamps) / sizeof(k_voip_stamps[0]);
+    g_custom_stamps_idx = 0U;
+    assert(xiaotai_media_prepare_profile(13, &cfg, XIAOTAI_PLAYBACK_DEFAULT, XIAOTAI_H264_VOIP) == XIAOTAI_MEDIA_OK);
+    assert(xiaotai_media_start(13) == XIAOTAI_MEDIA_OK);
+    poll_one(13);
+    assert(g_last_taken_ts_ms == 100U);
+    poll_one(13);
+    assert(g_last_taken_ts_ms == 162U);
+    assert(xiaotai_media_stop(13, 0) == XIAOTAI_MEDIA_OK);
+    g_custom_stamps_us = NULL;
+    g_custom_stamps_count = 0U;
+    assert(g_custom_stamps_idx == 3U && g_borrowed == g_returned && g_encode_count == 2U);
+
+    /* Compare with XIAOTAI_H264_LIVE 50000 us throttle boundary: 49999 us dropped, 50000 us admitted. */
+    reset_counters();
+    static const int64_t k_live_stamps[] = {100000LL, 149999LL, 150000LL};
+    g_custom_stamps_us = k_live_stamps;
+    g_custom_stamps_count = sizeof(k_live_stamps) / sizeof(k_live_stamps[0]);
+    g_custom_stamps_idx = 0U;
+    assert(xiaotai_media_prepare_profile(14, &cfg, XIAOTAI_PLAYBACK_DEFAULT, XIAOTAI_H264_LIVE) == XIAOTAI_MEDIA_OK);
+    assert(xiaotai_media_start(14) == XIAOTAI_MEDIA_OK);
+    poll_one(14);
+    assert(g_last_taken_ts_ms == 100U);
+    poll_one(14);
+    assert(g_last_taken_ts_ms == 150U);
+    assert(xiaotai_media_stop(14, 0) == XIAOTAI_MEDIA_OK);
+    g_custom_stamps_us = NULL;
+    g_custom_stamps_count = 0U;
+    assert(g_custom_stamps_idx == 3U && g_borrowed == g_returned && g_encode_count == 2U);
 
     printf("core_media_h264_downscale: PASS\n");
     return 0;

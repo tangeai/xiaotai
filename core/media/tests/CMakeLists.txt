@@ -17,6 +17,11 @@ xiaotai_host_test(core_media_h264_downscale SOURCES h264_downscale_test.c
                   ../../../hal/src/video_encoder.c LINK xiaotai_media xiaotai_hal)
 xiaotai_enable_video_camera(core_media_h264_downscale)
 target_link_options(core_media_h264_downscale PRIVATE "LINKER:--wrap=xiaotai_mem_alloc")
+xiaotai_host_test(core_media_video_decoder SOURCES video_decoder_pipeline_test.c
+                  ../src/video.c ../../../hal/src/video_decoder.c
+                  LINK xiaotai_media xiaotai_hal xiaotai_framework INCLUDE ../src ../../../port/esp-idf)
+target_compile_definitions(core_media_video_decoder PRIVATE
+                           XIAOTAI_MEDIA_REQUIRE_HAL=1 XIAOTAI_MEDIA_VIDEO_TEST=1 XIAOTAI_VIDEO_DECODER=1)
 xiaotai_host_test(core_media_camera_stack SOURCES camera_stack_test.c LINK xiaotai_media xiaotai_hal)
 target_link_options(core_media_camera_stack PRIVATE "LINKER:--wrap=xiaotai_task_create"
                     "LINKER:--wrap=xiaotai_mem_has_external")

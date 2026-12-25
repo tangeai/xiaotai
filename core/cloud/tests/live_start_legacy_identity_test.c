@@ -228,6 +228,12 @@ xiaotai_err_t xiaotai_live_ui_install(const xiaotai_live_display_t *display)
     return XIAOTAI_OK;
 }
 
+xiaotai_err_t xiaotai_live_video_ui_install(const xiaotai_live_video_source_t *source)
+{
+    (void)source;
+    return XIAOTAI_OK;
+}
+
 xiaotai_err_t xiaotai_live_ui_app(xiaotai_application_t *out)
 {
     *out = (xiaotai_application_t){.name = "live_ui", .init = app_init};
