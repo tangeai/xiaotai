@@ -91,7 +91,7 @@ static xiaotai_err_t load_from(const char *ns, bool raw, bool import, xiaotai_ne
     if (result == XIAOTAI_OK) {
         if (size != expected) result = XIAOTAI_ERR_INVALID_SIZE;
         else if (!raw && record.version != 1) result = XIAOTAI_FAIL;
-    } else if (import && result == XIAOTAI_ERR_NOT_FOUND) {
+    } else if (!raw && import && result == XIAOTAI_ERR_NOT_FOUND) {
         result = load_2x(ns, &record.credentials);
     }
     if (!raw && result == XIAOTAI_ERR_NOT_FOUND) {
