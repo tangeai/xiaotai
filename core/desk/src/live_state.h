@@ -225,6 +225,10 @@ typedef struct {
     bool join_sent, leaving, mic_pending;
     uint32_t mic_request;
     uint32_t ring_timer_id;
+    /* Wi-Fi went away while a device call was ringing. The deadline is 0 once
+     * the cloud is online again. */
+    uint32_t link_timer_id;
+    int64_t link_deadline_us;
     uint32_t answer_timer_id;
     int64_t ring_deadline_us;
     int64_t answer_deadline_us;
@@ -395,5 +399,6 @@ void live_session_on_rtc_event(const xiaotai_cloud_service_rtc_event *ev);
 void live_session_on_rtc_command(const xiaotai_cloud_service_rtc_command_event *ev);
 void live_session_on_handover_complete(uint64_t generation, xiaotai_err_t result);
 void live_session_on_lease_event(const xiaotai_event_t *event, void *ctx);
+void live_session_on_link_lost(void);
 void live_session_reset_timers_locked(void);
 void live_session_prepare_reset(void);
