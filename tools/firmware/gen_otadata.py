@@ -36,6 +36,29 @@ def otadata_crc32(ota_seq: int) -> int:
     return zlib.crc32(struct.pack("<I", ota_seq), 0xFFFFFFFF) & 0xFFFFFFFF
 
 
+def otadata_entry(ota_seq: int, ota_state: int) -> bytes:
+    """One esp_ota_select_entry_t: sequence number, unused label, state, CRC of the sequence number."""
+    return struct.pack("<I20sII", ota_seq, b"\xff" * 20, ota_state, otadata_crc32(ota_seq))
+
+
+def active_entry(otadata: bytes) -> tuple[int, int, int] | None:
+    """(sector, ota_seq, ota_state) of the entry the bootloader follows, None if neither is valid.
+
+    Same rule as bootloader_common_get_active_otadata(): the highest sequence number
+    among the entries with a matching CRC that are not INVALID or ABORTED.
+    """
+    best = None
+    for sector in range(2):
+        ota_seq, _, ota_state, crc = struct.unpack_from("<I20sII", otadata, sector * OTADATA_SECTOR_SIZE)
+        if not 1 <= ota_seq < 0xFFFFFFFF or crc != otadata_crc32(ota_seq):
+            continue
+        if ota_state in (ESP_OTA_IMG_INVALID, ESP_OTA_IMG_ABORTED):
+            continue
+        if best is None or ota_seq > best[1]:
+            best = (sector, ota_seq, ota_state)
+    return best
+
+
 def build_otadata_image(
     slot: int = 0,
     partition_size: int = OTADATA_PARTITION_SIZE,
@@ -55,11 +78,7 @@ def build_otadata_image(
             f"otadata partition size must be {OTADATA_PARTITION_SIZE} (0x{OTADATA_PARTITION_SIZE:x}), "
             f"got {partition_size}"
         )
-    ota_seq = slot + 1
-    crc = otadata_crc32(ota_seq)
-    buf = bytearray(b"\xff" * partition_size)
-    struct.pack_into("<I20sII", buf, 0, ota_seq, b"\xff" * 20, ota_state, crc)
-    return bytes(buf)
+    return otadata_entry(slot + 1, ota_state).ljust(partition_size, b"\xff")
 
 
 def main(argv: list[str] | None = None) -> int:

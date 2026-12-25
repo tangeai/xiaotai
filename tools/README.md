@@ -47,7 +47,8 @@ ValueError: invalid firmware version '${XIAOTAI_FIRMWARE_VERSION}'; expected x.y
 | 微雪 ESP32-P4 3.5 寸 `waveshare-esp32-p4-wifi6-touch-lcd-3-5` | [编译](../docs/boards/waveshare-esp32-p4-wifi6-touch-lcd-3-5/README.md#编译) | [烧录](../docs/boards/waveshare-esp32-p4-wifi6-touch-lcd-3-5/README.md#烧录) | `xiaotai_app.bin` |
 
 板上的分区表和工程不一致时，`app_only_flash.py` 会拒绝，不要绕过。例如立创·实战派 ESP32-S3
-还装着 2.x 固件时就不能这样烧。
+装着早期 3.0 的单应用固件时就不能这样烧。这块板有两个应用槽，还要读回 `otadata`：工具写没在用的槽，
+新固件没确认就重启时退回原来的固件。
 
 ## 环境、构建与打包
 
@@ -99,7 +100,7 @@ ValueError: invalid firmware version '${XIAOTAI_FIRMWARE_VERSION}'; expected x.y
 
 | 目录 | 内容 |
 | --- | --- |
-| [firmware/](firmware/) | 板卡注册、构建号及镜像校验模块，由编译和打包入口调用。`firmware/app_only_flash.py` 核对后只打印写应用槽的命令；`--board-partition-table` 再对照从板上 0x8000 读回的分区表（魔数、MD5、目标槽偏移与容量、相邻分区），不合就拒绝并写明差多少字节。 |
+| [firmware/](firmware/) | 板卡注册、构建号及镜像校验模块，由编译和打包入口调用。`firmware/app_only_flash.py` 核对后只打印写应用槽的命令；`--board-partition-table` 再对照从板上 0x8000 读回的分区表（魔数、MD5、目标槽偏移与容量、相邻分区），不合就拒绝并写明差多少字节。有两个应用槽的板还必须给 `--board-otadata`，工具据此写没在用的槽，并生成可退回的 `otadata`。 |
 | [diagnostics/](diagnostics/) | 可复用的音频追踪、通话链路分析、采集导出和 CoreS3 缓存配置诊断。`diagnostics/board_check.py` 是 3.0 固件的实板验收：只发固件已有的 AT 命令，逐项给通过条件和时限，默认只读，重启、联网、麦克风、摄像头、通话要用 `--grant` 分别放行；不带 `--port` 只列出验收项。不烧录，记录里的网络、地址和设备号已打码。 |
 | [tests/](tests/) | 受版本控制的仓库检查和主机回归测试。 |
 | `.local/diagnostics/` | 位于仓库根目录的一次性脚本、串口日志和抓包，Git 已忽略。 |
