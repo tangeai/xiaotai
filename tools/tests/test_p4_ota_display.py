@@ -1,4 +1,4 @@
-"""Check that the P4 4.3C schema v2 config enables cache-safe DSI ISR and OTA rollback."""
+"""Check that the P4 4.3C schema v2 config enables cache-safe DSI/CSI ISR, OTA rollback, and SPIRAM defaults."""
 from pathlib import Path
 import sys
 import unittest
@@ -16,7 +16,36 @@ class P4OtaDisplay(unittest.TestCase):
         files = gen.render(ROOT, board, product)
         defaults = files["xiaotai_p4.defaults"].decode("ascii").splitlines()
         self.assertIn("CONFIG_LCD_DSI_ISR_CACHE_SAFE=y", defaults)
+        self.assertIn("CONFIG_CAM_CTLR_MIPI_CSI_ISR_CACHE_SAFE=y", defaults)
         self.assertIn("CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y", defaults)
+
+    def test_p4_profile_enables_spiram_hosted_csi_and_lwip_defaults(self):
+        p4_defaults = (
+            ROOT / "firmware/esp-idf/esp32p4/waveshare-p4-xiaotai/sdkconfig.defaults"
+        ).read_text(encoding="utf-8").splitlines()
+        for line in (
+            "CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=64",
+            "CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY=y",
+            "CONFIG_NVS_ALLOCATE_CACHE_IN_SPIRAM=y",
+            "CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y",
+            "CONFIG_MBEDTLS_DYNAMIC_BUFFER=y",
+            "CONFIG_ESP_HOSTED_DFLT_TASK_FROM_SPIRAM=y",
+            "CONFIG_CAM_CTLR_MIPI_CSI_ISR_CACHE_SAFE=y",
+            "CONFIG_LWIP_TCP_SND_BUF_DEFAULT=65534",
+            "CONFIG_LWIP_TCP_WND_DEFAULT=65534",
+            "CONFIG_LWIP_TCP_RECVMBOX_SIZE=64",
+            "CONFIG_LWIP_UDP_RECVMBOX_SIZE=64",
+            "CONFIG_LWIP_TCPIP_RECVMBOX_SIZE=64",
+            "CONFIG_LWIP_TCP_SACK_OUT=y",
+            "CONFIG_LWIP_TCP_OOSEQ_MAX_PBUFS=4",
+        ):
+            self.assertIn(line, p4_defaults)
+
+        s3_defaults = (
+            ROOT / "firmware/esp-idf/esp32s3/szpi-s3-xiaotai/sdkconfig.defaults"
+        ).read_text(encoding="utf-8").splitlines()
+        self.assertNotIn("CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=64", s3_defaults)
+        self.assertNotIn("CONFIG_ESP_HOSTED_DFLT_TASK_FROM_SPIRAM=y", s3_defaults)
 
 
 if __name__ == "__main__":
