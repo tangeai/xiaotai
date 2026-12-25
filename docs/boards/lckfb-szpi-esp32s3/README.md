@@ -2,7 +2,7 @@
 
 [返回开发板目录](../README.md)
 
-板卡 ID：`lckfb-szpi-esp32s3-v3`。这是同一块实战派 ESP32-S3（PCB V1.0.1）的 3.0 基础版清单，**还没有发布固件，也还没有上板**。已发布、已实板验证的 2.x 固件见 [`lckfb-esp32s3`](../lckfb-esp32s3/README.md)，两者各编各的。
+板卡 ID：`lckfb-szpi-esp32s3`。这是同一块实战派 ESP32-S3（PCB V1.0.1）的 3.0 基础版清单，**还没有发布固件，也还没有上板**。已发布、已实板验证的 2.x 固件见 [`lckfb-esp32s3`](../lckfb-esp32s3/README.md)，两者各编各的。
 
 ## 烧录
 
