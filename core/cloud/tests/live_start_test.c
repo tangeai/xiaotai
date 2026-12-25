@@ -243,6 +243,17 @@ static void prod_http_responder(void *ctx, const xiaotai_http_host_request_t *q,
     r->status = 200;
 }
 
+static atomic_uint g_media_req_key_calls;
+static _Atomic uint64_t g_media_req_key_last_gen;
+
+xiaotai_media_status_t __real_xiaotai_media_request_key(uint64_t generation);
+xiaotai_media_status_t __wrap_xiaotai_media_request_key(uint64_t generation)
+{
+    atomic_fetch_add(&g_media_req_key_calls, 1U);
+    atomic_store(&g_media_req_key_last_gen, generation);
+    return __real_xiaotai_media_request_key(generation);
+}
+
 static atomic_bool g_has_external_ram;
 static atomic_uint g_live_online_ext_creates;
 static atomic_uint g_live_online_noext_creates;
@@ -2729,6 +2740,41 @@ static void test_issue_160_p1_3_board_identity_registration(void)
     printf("  [pass] issue_160_p1_3_board_identity_registration (%s)\n", expected_board);
 }
 
+static void test_issue_160_rtc_key_requests_media_keyframe(void)
+{
+    reset_harness();
+    atomic_store(&g_media_req_key_calls, 0U);
+    atomic_store(&g_media_req_key_last_gen, 0U);
+    g_delegate_fw_start = true;
+    xiaotai_kv_host_clear();
+    xiaotai_http_host_set_responder(prod_http_responder, NULL, false);
+
+    xiaotai_app_start("http://ep.example.test/services", fake_boot);
+    assert(xiaotai_live_start_last_error() == XIAOTAI_OK);
+
+    /* Malformed payload size and zero generation MUST be ignored safely. */
+    const uint32_t bad_payload = 99U;
+    assert(xiaotai_event_emit(XIAOTAI_EVENT_CLOUD_SERVICE_RTC_KEY, NULL, &bad_payload, sizeof bad_payload) ==
+           XIAOTAI_OK);
+    const xiaotai_cloud_service_rtc_key_event zero_gen = {.generation = 0U, .stream = 11U};
+    assert(xiaotai_event_emit(XIAOTAI_EVENT_CLOUD_SERVICE_RTC_KEY, NULL, &zero_gen, sizeof zero_gen) == XIAOTAI_OK);
+
+    /* Valid RTC_KEY event MUST invoke xiaotai_media_request_key(ev.generation). */
+    const xiaotai_cloud_service_rtc_key_event valid_ev = {.generation = 77U, .stream = 11U};
+    assert(xiaotai_event_emit(XIAOTAI_EVENT_CLOUD_SERVICE_RTC_KEY, NULL, &valid_ev, sizeof valid_ev) == XIAOTAI_OK);
+
+    const int64_t deadline = xiaotai_time_us() + 3000000LL;
+    while (xiaotai_time_us() < deadline && atomic_load(&g_media_req_key_calls) == 0U) {
+        xiaotai_delay_ms(5U);
+    }
+    assert(atomic_load(&g_media_req_key_calls) == 1U);
+    assert(atomic_load(&g_media_req_key_last_gen) == 77U);
+
+    xiaotai_live_start_reset();
+    reset_harness();
+    printf("  [pass] issue_160_rtc_key_requests_media_keyframe\n");
+}
+
 int main(int argc, char **argv)
 {
     if (argc == 2) {
@@ -2750,6 +2796,7 @@ int main(int argc, char **argv)
         if (strcmp(argv[1], "b2_2_c2_p1_3") == 0) { test_b2_2_c2_p1_3_fallback_restart_returns_exits_worker(); return 0; }
         if (strcmp(argv[1], "issue_160_410") == 0) { test_issue_160_login_410_unbound_and_non_unbound_faults(); return 0; }
         if (strcmp(argv[1], "issue_160_p1_3") == 0) { test_issue_160_p1_3_board_identity_registration(); return 0; }
+        if (strcmp(argv[1], "issue_160_rtc_key") == 0) { test_issue_160_rtc_key_requests_media_keyframe(); return 0; }
     }
     test_profile_directions();
     test_profile_shutdown();
@@ -2779,6 +2826,7 @@ int main(int argc, char **argv)
     test_b2_2_c2_p1_3_fallback_restart_returns_exits_worker();
     test_issue_160_login_410_unbound_and_non_unbound_faults();
     test_issue_160_p1_3_board_identity_registration();
+    test_issue_160_rtc_key_requests_media_keyframe();
     assert(atomic_load(&g_live_online_task_creates) > 0U);
     assert(atomic_load(&g_live_online_noext_creates) > 0U);
     assert(atomic_load(&g_live_online_ext_creates) > 0U);

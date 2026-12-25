@@ -814,8 +814,14 @@ xiaotai_err_t xiaotai_cloud_service_voip_call(Session *s, const xiaotai_cloud_se
     xiaotai_json_put_string(&w, "device_id", s->data->device);
     for (unsigned i = 0; i < 3; i++)
         xiaotai_json_put_string(&w, keys[i], fields[i]);
+    /* Platform camera status uses 0 for enabled and 1 for disabled. */
+    const int caller_camera_status = (dir == CLOUD(VOIP_AUDIO)) ? 1 : 0;
+    const int listener_camera_status = (dir == CLOUD(VOIP_SENDRECV)) ? 0 : 1;
     xiaotai_json_put_string(&w, "wx_room_type", dir ? "video" : "voice");
     xiaotai_json_put_int(&w, "wx_version_type", 0);
+    xiaotai_json_put_int(&w, "calling_timeout_sec", 30);
+    xiaotai_json_put_int(&w, "wx_caller_camera_status", caller_camera_status);
+    xiaotai_json_put_int(&w, "wx_listener_camera_status", listener_camera_status);
     xiaotai_json_object_end(&w);
     size_t len, n, count;
     e = xiaotai_json_writer_end(&w, &len);

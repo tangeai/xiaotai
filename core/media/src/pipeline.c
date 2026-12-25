@@ -88,11 +88,15 @@ void media_fault(media_session_t *s)
 xiaotai_media_status_t media_spawn(media_session_t *s, const char *name, xiaotai_task_fn_t fn)
 {
     xiaotai_task_t task;
+    /* media_camera_task never touches Flash/NVS/Wi-Fi write paths; on boards
+     * with external RAM place its stack in BULK to preserve internal SRAM.
+     * Keep media_input and media_output real-time audio loops in internal RAM. */
+    const bool camera_bulk = (fn == media_camera_task) && xiaotai_mem_has_external();
     const xiaotai_task_config_t cfg = {.name = name,
                                        .entry = fn,
                                        .arg = s,
-                                       .stack_bytes = 6144,
-                                       .stack = XIAOTAI_MEM_INTERNAL,
+                                       .stack_bytes = camera_bulk ? 9216U : 6144U,
+                                       .stack = camera_bulk ? XIAOTAI_MEM_BULK : XIAOTAI_MEM_INTERNAL,
                                        .priority = 5,
                                        .core = XIAOTAI_CORE_ANY};
     media_lock();

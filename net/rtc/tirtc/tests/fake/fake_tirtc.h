@@ -29,6 +29,9 @@ typedef struct {
     uint8_t subscribe_stream;
     int subscribe_on;
     uint32_t secret_length; /* bytes TiRtcSetOption got for the secret */
+    uint32_t max_send_buffer;
+    unsigned max_send_buffer_calls;
+    int send_buffer_option_result;
 } fake_tirtc_t;
 
 extern fake_tirtc_t fake_tirtc;

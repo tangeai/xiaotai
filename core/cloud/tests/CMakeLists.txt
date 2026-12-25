@@ -50,7 +50,7 @@ target_link_options(cloud_live_start PRIVATE
     LINKER:--wrap=xiaotai_mem_free LINKER:--wrap=xiaotai_live_wipe LINKER:--wrap=xiaotai_run LINKER:--wrap=xiaotai_restart
     LINKER:--wrap=xiaotai_intent_post LINKER:--wrap=xiaotai_task_exit
     LINKER:--wrap=xiaotai_task_create LINKER:--wrap=xiaotai_mem_has_external
-    LINKER:--wrap=xiaotai_kv_backend_commit)
+    LINKER:--wrap=xiaotai_kv_backend_commit LINKER:--wrap=xiaotai_media_request_key)
 if(TEST cloud_live_start)
     set_tests_properties(cloud_live_start PROPERTIES LABELS cloud TIMEOUT 30)
 endif()
@@ -75,6 +75,6 @@ target_link_options(cloud_live_start_board_id PRIVATE
     LINKER:--wrap=xiaotai_mem_free LINKER:--wrap=xiaotai_live_wipe LINKER:--wrap=xiaotai_run LINKER:--wrap=xiaotai_restart
     LINKER:--wrap=xiaotai_intent_post LINKER:--wrap=xiaotai_task_exit
     LINKER:--wrap=xiaotai_task_create LINKER:--wrap=xiaotai_mem_has_external
-    LINKER:--wrap=xiaotai_kv_backend_commit)
+    LINKER:--wrap=xiaotai_kv_backend_commit LINKER:--wrap=xiaotai_media_request_key)
 add_test(NAME cloud_live_start_board_id COMMAND cloud_live_start_board_id issue_160_p1_3)
 set_tests_properties(cloud_live_start_board_id PROPERTIES LABELS cloud TIMEOUT 30)

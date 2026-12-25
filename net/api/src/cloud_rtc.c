@@ -833,8 +833,17 @@ xiaotai_err_t xiaotai_cloud_media_bridge_bind(Session *s, uint64_t gen, const Op
 static void on_subscription(void *ctx, xiaotai_rtc_conn_t conn, xiaotai_rtc_media_t media,
                             uint8_t stream, bool remote, bool on)
 {
-    if (current(ctx, conn) && media == XIAOTAI_RTC_MEDIA_AUDIO)
+    if (!current(ctx, conn))
+        return;
+    if (media == XIAOTAI_RTC_MEDIA_AUDIO) {
         XIAOTAI_LOGI("rtc", "audio subscription stream_id=%u remote=%d on=%d", (unsigned)stream, remote, on);
+        return;
+    }
+    if (media == XIAOTAI_RTC_MEDIA_VIDEO) {
+        XIAOTAI_LOGI("rtc", "video subscription stream_id=%u remote=%d on=%d", (unsigned)stream, remote, on);
+        if (remote && on)
+            notify(ctx, conn, true, stream, 0, NULL, 0);
+    }
 }
 
 static void on_frame(void *ctx, xiaotai_rtc_conn_t conn, const xiaotai_rtc_frame_t *wire,

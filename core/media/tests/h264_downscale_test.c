@@ -1,0 +1,460 @@
+// SPDX-License-Identifier: MIT
+/* Issue #160 regression tests for portable O_UYY_E_VYY H.264 downscaling,
+ * NO_MEM fallback (1280x960 -> 640x480 -> 320x240, 640x480 -> 320x240),
+ * 16-byte BULK alignment, rollback on allocation/open failure, and 2.1 live
+ * rate-control parameters while preserving SELF_TEST behavior. */
+#include "encoder_internal.h"
+#include "xiaotai/board_ops.h"
+#include "xiaotai/media_control.h"
+#include "xiaotai/media_frame.h"
+#include "xiaotai/port/mem.h"
+#include "xiaotai/port/os.h"
+#undef NDEBUG
+#include <assert.h>
+#include <stdatomic.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static const uint8_t k_key_au[] = {0, 0, 0, 1, 0x67, 66, 0, 30, 0x80, 0, 0, 1, 0x68, 1, 0x80, 0, 0, 1, 0x65, 0x80};
+
+/* ---- Allocation wrapper to verify rollback on BULK alloc failure ---- */
+void *__real_xiaotai_mem_alloc(xiaotai_mem_kind_t kind, size_t size);
+static atomic_int g_fail_bulk_alloc_once;
+static atomic_uint g_bulk_alloc_calls;
+
+void *__wrap_xiaotai_mem_alloc(xiaotai_mem_kind_t kind, size_t size)
+{
+    if (kind == XIAOTAI_MEM_BULK) {
+        atomic_fetch_add(&g_bulk_alloc_calls, 1U);
+        int left = atomic_load(&g_fail_bulk_alloc_once);
+        while (left > 0) {
+            if (atomic_compare_exchange_weak(&g_fail_bulk_alloc_once, &left, left - 1)) {
+                return NULL;
+            }
+        }
+    }
+    return __real_xiaotai_mem_alloc(kind, size);
+}
+
+/* ---- Fake camera delivering patterned O_UYY_E_VYY frames ---- */
+static xiaotai_camera_desc_t g_cam_desc;
+static _Alignas(16) uint8_t g_src_frame[1280U * 960U * 3U / 2U];
+static size_t g_src_frame_bytes;
+static uint16_t g_src_w, g_src_h, g_src_rows;
+static unsigned g_borrowed, g_returned, g_cam_opens, g_cam_closes;
+
+static void fill_ouyy_evyy_pattern(uint8_t *buf, uint16_t w, uint16_t h, uint16_t rows)
+{
+    const size_t stride = ((size_t)w * 3U) / 2U;
+    memset(buf, 0x55, stride * rows);
+    for (uint16_t y = 0; y < h; ++y) {
+        uint8_t *row = buf + (size_t)y * stride;
+        const bool is_u = (y & 1U) == 0U;
+        for (uint16_t p = 0; p < w / 2U; ++p) {
+            const uint16_t x0 = (uint16_t)(p * 2U);
+            const uint16_t x1 = (uint16_t)(x0 + 1U);
+            /* Deterministic, spatially varying U/V/Y patterns in valid byte range. */
+            const uint8_t chroma = is_u ? (uint8_t)((32U + (p * 7U) + ((y / 2U) * 11U)) & 0xFFU)
+                                        : (uint8_t)((128U + (p * 5U) + ((y / 2U) * 13U)) & 0xFFU);
+            const uint8_t y0 = (uint8_t)((16U + x0 * 3U + y * 5U) & 0xFFU);
+            const uint8_t y1 = (uint8_t)((16U + x1 * 3U + y * 5U) & 0xFFU);
+            row[(size_t)p * 3U + 0U] = chroma;
+            row[(size_t)p * 3U + 1U] = y0;
+            row[(size_t)p * 3U + 2U] = y1;
+        }
+    }
+}
+
+static uint8_t ref_src_y(const uint8_t *src, uint16_t src_w, uint16_t x, uint16_t y)
+{
+    const size_t stride = ((size_t)src_w * 3U) / 2U;
+    return src[(size_t)y * stride + ((size_t)(x / 2U) * 3U) + 1U + (x & 1U)];
+}
+
+static uint8_t ref_src_chroma(const uint8_t *src, uint16_t src_w, uint16_t pair_x, uint16_t row_y)
+{
+    const size_t stride = ((size_t)src_w * 3U) / 2U;
+    return src[(size_t)row_y * stride + (size_t)pair_x * 3U];
+}
+
+static xiaotai_err_t cam_power(void *p, bool on)
+{
+    (void)p;
+    (void)on;
+    return XIAOTAI_OK;
+}
+static xiaotai_err_t cam_open(void *p, const xiaotai_camera_mode_t *m)
+{
+    (void)p;
+    assert(m->width == g_src_w && m->height == g_src_h && m->format == XIAOTAI_CAMERA_YUV420_PAIRED);
+    ++g_cam_opens;
+    return XIAOTAI_OK;
+}
+static xiaotai_err_t cam_close(void *p)
+{
+    (void)p;
+    assert(g_borrowed == g_returned);
+    ++g_cam_closes;
+    return XIAOTAI_OK;
+}
+static xiaotai_err_t cam_borrow(void *p, xiaotai_camera_frame_t *frame)
+{
+    (void)p;
+    assert(g_borrowed == g_returned);
+    ++g_borrowed;
+    *frame = (xiaotai_camera_frame_t){
+        .data = g_src_frame,
+        .size = g_src_frame_bytes,
+        .width = g_src_w,
+        .height = g_src_h,
+        .rows = g_src_rows,
+        .format = XIAOTAI_CAMERA_YUV420_PAIRED,
+        .captured_us = 100000LL + (int64_t)g_borrowed * 66667LL,
+    };
+    return XIAOTAI_OK;
+}
+static xiaotai_err_t cam_release(void *p, xiaotai_camera_frame_t *frame)
+{
+    (void)p;
+    assert(frame->data == g_src_frame && g_borrowed == g_returned + 1U);
+    ++g_returned;
+    return XIAOTAI_OK;
+}
+
+static const xiaotai_camera_t *board_camera(void *p, size_t i)
+{
+    (void)p;
+    static xiaotai_camera_t cam = {
+        .set_power = cam_power,
+        .open = cam_open,
+        .close = cam_close,
+        .borrow = cam_borrow,
+        .release = cam_release,
+    };
+    cam.desc = g_cam_desc;
+    return i ? NULL : &cam;
+}
+
+const xiaotai_board_ops_t *xiaotai_board_selected(void)
+{
+    static const xiaotai_board_ops_t ops = {.camera = board_camera};
+    return &ops;
+}
+
+/* ---- Fake H.264 encoder capturing open configs and encoded frames ---- */
+static xiaotai_h264_config_t g_open_cfgs[4];
+static unsigned g_open_attempts;
+static unsigned g_open_succeeds;
+static unsigned g_finishes;
+static int g_fail_open_nomem_count;
+static int g_device_token;
+
+static uint8_t g_captured_frame[640U * 480U * 3U / 2U];
+static uint16_t g_cap_w, g_cap_h, g_cap_rows;
+static size_t g_cap_size;
+static bool g_cap_aligned_16;
+static unsigned g_encode_count;
+
+bool xiaotai_h264_available(void) { return true; }
+bool xiaotai_jpeg_available(void) { return false; }
+
+xiaotai_err_t xiaotai_h264_open(const xiaotai_h264_config_t *c, xiaotai_h264_encoder_t **out)
+{
+    assert(c && out);
+    if (g_open_attempts < 4U) g_open_cfgs[g_open_attempts] = *c;
+    ++g_open_attempts;
+    if (g_fail_open_nomem_count > 0) {
+        --g_fail_open_nomem_count;
+        return XIAOTAI_ERR_NO_MEM;
+    }
+    ++g_open_succeeds;
+    *out = (xiaotai_h264_encoder_t *)&g_device_token;
+    return XIAOTAI_OK;
+}
+
+xiaotai_err_t xiaotai_h264_encode(xiaotai_h264_encoder_t *e, const xiaotai_camera_frame_t *f, bool force,
+                                  xiaotai_h264_packet_t *p)
+{
+    (void)force;
+    assert((void *)e == &g_device_token);
+    assert(f && f->data && f->format == XIAOTAI_CAMERA_YUV420_PAIRED);
+    g_cap_w = f->width;
+    g_cap_h = f->height;
+    g_cap_rows = f->rows;
+    g_cap_size = f->size;
+    g_cap_aligned_16 = (((uintptr_t)f->data & 15U) == 0U);
+    if (f->size <= sizeof g_captured_frame) {
+        memcpy(g_captured_frame, f->data, f->size);
+    }
+    ++g_encode_count;
+    p->data = k_key_au;
+    p->size = sizeof k_key_au;
+    p->encode_us = 100;
+    return XIAOTAI_OK;
+}
+
+xiaotai_err_t xiaotai_h264_finish(xiaotai_h264_encoder_t *e)
+{
+    assert((void *)e == &g_device_token);
+    ++g_finishes;
+    return XIAOTAI_OK;
+}
+
+xiaotai_err_t xiaotai_jpeg_open_reserved(const xiaotai_jpeg_config_t *c, size_t cap, xiaotai_jpeg_encoder_t **out)
+{
+    (void)c;
+    (void)cap;
+    (void)out;
+    return XIAOTAI_ERR_NOT_SUPPORTED;
+}
+xiaotai_err_t xiaotai_jpeg_encode(xiaotai_jpeg_encoder_t *e, const xiaotai_camera_frame_t *f, xiaotai_jpeg_packet_t *p)
+{
+    (void)e;
+    (void)f;
+    (void)p;
+    return XIAOTAI_ERR_NOT_SUPPORTED;
+}
+xiaotai_err_t xiaotai_jpeg_finish(xiaotai_jpeg_encoder_t *e)
+{
+    (void)e;
+    return XIAOTAI_OK;
+}
+
+static xiaotai_frame_result_t accept_sink(uint64_t g, const xiaotai_media_frame_t *f)
+{
+    (void)g;
+    assert(f && f->format == XIAOTAI_FRAME_H264 && f->key);
+    return XIAOTAI_FRAME_OK;
+}
+
+static void poll_one(uint64_t g)
+{
+    const int64_t end = xiaotai_time_us() + 3000000LL;
+    xiaotai_frame_result_t r;
+    do {
+        assert(xiaotai_time_us() < end);
+        r = xiaotai_media_take(g, XIAOTAI_FRAME_VIDEO, accept_sink);
+        if (r == XIAOTAI_FRAME_AGAIN) xiaotai_delay_ms(1);
+    } while (r == XIAOTAI_FRAME_AGAIN);
+    assert(r == XIAOTAI_FRAME_OK);
+}
+
+static void reset_counters(void)
+{
+    memset(g_open_cfgs, 0, sizeof g_open_cfgs);
+    g_open_attempts = 0;
+    g_open_succeeds = 0;
+    g_finishes = 0;
+    g_fail_open_nomem_count = 0;
+    g_encode_count = 0;
+    g_cap_w = g_cap_h = g_cap_rows = 0;
+    g_cap_size = 0;
+    g_cap_aligned_16 = false;
+    atomic_store(&g_fail_bulk_alloc_once, 0);
+}
+
+/* Exact 2x box average verification on O_UYY_E_VYY. */
+static void verify_downscale_2x(uint16_t src_w, uint16_t src_h)
+{
+    const uint16_t dst_w = (uint16_t)(src_w / 2U);
+    const uint16_t dst_h = (uint16_t)(src_h / 2U);
+    const size_t dst_stride = ((size_t)dst_w * 3U) / 2U;
+    assert(g_cap_w == dst_w && g_cap_h == dst_h && g_cap_rows == ((dst_h + 15U) & ~15U));
+    assert(g_cap_aligned_16 && g_cap_size == dst_stride * g_cap_rows);
+
+    for (uint16_t dy = 0; dy < dst_h; ++dy) {
+        const uint8_t *drow = g_captured_frame + (size_t)dy * dst_stride;
+        const bool is_u = (dy & 1U) == 0U;
+        const uint16_t br = (uint16_t)(dy / 2U);
+        for (uint16_t dp = 0; dp < dst_w / 2U; ++dp) {
+            /* Chroma: 2x2 source chroma pairs in the 4x4 pixel block */
+            const uint16_t sr0 = (uint16_t)(br * 4U + (is_u ? 0U : 1U));
+            const uint16_t sr1 = (uint16_t)(sr0 + 2U);
+            const uint16_t sp0 = (uint16_t)(dp * 2U);
+            const uint16_t sp1 = (uint16_t)(sp0 + 1U);
+            const unsigned exp_c =
+                ((unsigned)ref_src_chroma(g_src_frame, src_w, sp0, sr0) +
+                 (unsigned)ref_src_chroma(g_src_frame, src_w, sp1, sr0) +
+                 (unsigned)ref_src_chroma(g_src_frame, src_w, sp0, sr1) +
+                 (unsigned)ref_src_chroma(g_src_frame, src_w, sp1, sr1) + 2U) >> 2U;
+            assert(drow[(size_t)dp * 3U + 0U] == (uint8_t)exp_c);
+
+            /* Two luma pixels in this output triplet */
+            for (uint16_t k = 0; k < 2U; ++k) {
+                const uint16_t sx = (uint16_t)((dp * 2U + k) * 2U);
+                const uint16_t sy = (uint16_t)(dy * 2U);
+                const unsigned exp_y =
+                    ((unsigned)ref_src_y(g_src_frame, src_w, sx, sy) +
+                     (unsigned)ref_src_y(g_src_frame, src_w, (uint16_t)(sx + 1U), sy) +
+                     (unsigned)ref_src_y(g_src_frame, src_w, sx, (uint16_t)(sy + 1U)) +
+                     (unsigned)ref_src_y(g_src_frame, src_w, (uint16_t)(sx + 1U), (uint16_t)(sy + 1U)) + 2U) >> 2U;
+                assert(drow[(size_t)dp * 3U + 1U + k] == (uint8_t)exp_y);
+            }
+        }
+    }
+}
+
+/* Exact 4x box average verification on O_UYY_E_VYY. */
+static void verify_downscale_4x(uint16_t src_w, uint16_t src_h)
+{
+    const uint16_t dst_w = (uint16_t)(src_w / 4U);
+    const uint16_t dst_h = (uint16_t)(src_h / 4U);
+    const size_t dst_stride = ((size_t)dst_w * 3U) / 2U;
+    assert(g_cap_w == dst_w && g_cap_h == dst_h && g_cap_rows == ((dst_h + 15U) & ~15U));
+    assert(g_cap_aligned_16 && g_cap_size == dst_stride * g_cap_rows);
+
+    for (uint16_t dy = 0; dy < dst_h; ++dy) {
+        const uint8_t *drow = g_captured_frame + (size_t)dy * dst_stride;
+        const bool is_u = (dy & 1U) == 0U;
+        const uint16_t br = (uint16_t)(dy / 2U);
+        for (uint16_t dp = 0; dp < dst_w / 2U; ++dp) {
+            unsigned sum_c = 0U;
+            for (uint16_t ry = 0; ry < 4U; ++ry) {
+                const uint16_t sr = (uint16_t)(br * 8U + ry * 2U + (is_u ? 0U : 1U));
+                for (uint16_t rx = 0; rx < 4U; ++rx) {
+                    sum_c += ref_src_chroma(g_src_frame, src_w, (uint16_t)(dp * 4U + rx), sr);
+                }
+            }
+            assert(drow[(size_t)dp * 3U + 0U] == (uint8_t)((sum_c + 8U) >> 4U));
+
+            for (uint16_t k = 0; k < 2U; ++k) {
+                unsigned sum_y = 0U;
+                const uint16_t sx0 = (uint16_t)((dp * 2U + k) * 4U);
+                const uint16_t sy0 = (uint16_t)(dy * 4U);
+                for (uint16_t ry = 0; ry < 4U; ++ry) {
+                    for (uint16_t rx = 0; rx < 4U; ++rx) {
+                        sum_y += ref_src_y(g_src_frame, src_w, (uint16_t)(sx0 + rx), (uint16_t)(sy0 + ry));
+                    }
+                }
+                assert(drow[(size_t)dp * 3U + 1U + k] == (uint8_t)((sum_y + 8U) >> 4U));
+            }
+        }
+    }
+}
+
+int main(void)
+{
+    assert(xiaotai_hal_init() == XIAOTAI_OK);
+    const xiaotai_media_config_t cfg = {.video = XIAOTAI_VIDEO_H264};
+
+    /* 1. 1280x960 O_UYY_E_VYY LIVE -> automatic 2x downscale to 640x480 with 2.1 RC params. */
+    reset_counters();
+    g_src_w = 1280;
+    g_src_h = 960;
+    g_src_rows = 960;
+    g_src_frame_bytes = (size_t)g_src_w * g_src_rows * 3U / 2U;
+    fill_ouyy_evyy_pattern(g_src_frame, g_src_w, g_src_h, g_src_rows);
+    g_cam_desc = (xiaotai_camera_desc_t){
+        .formats = XIAOTAI_CAMERA_YUV420_PAIRED,
+        .max_width = 1280,
+        .max_height = 960,
+        .row_align = 16,
+        .max_fps = 45,
+    };
+    assert(xiaotai_media_prepare(1, &cfg) == XIAOTAI_MEDIA_OK);
+    assert(g_open_attempts == 1U && g_open_succeeds == 1U);
+    assert(g_open_cfgs[0].width == 640U && g_open_cfgs[0].height == 480U && g_open_cfgs[0].rows == 480U);
+    assert(g_open_cfgs[0].fps == 20U && g_open_cfgs[0].bitrate_bps == 800000U);
+    assert(g_open_cfgs[0].min_qp == 30U && g_open_cfgs[0].max_qp == 45U && g_open_cfgs[0].key_interval == 30U);
+    assert(xiaotai_media_start(1) == XIAOTAI_MEDIA_OK);
+    poll_one(1);
+    assert(xiaotai_media_stop(1, 0) == XIAOTAI_MEDIA_OK);
+    assert(g_encode_count >= 1U && g_finishes == 1U && g_cam_opens == g_cam_closes);
+    verify_downscale_2x(1280, 960);
+
+    /* 2. 1280x960 LIVE when 640x480 hits NO_MEM -> automatic 4x downscale fallback to 320x240. */
+    reset_counters();
+    g_fail_open_nomem_count = 1;
+    assert(xiaotai_media_prepare(2, &cfg) == XIAOTAI_MEDIA_OK);
+    assert(g_open_attempts == 2U && g_open_succeeds == 1U);
+    assert(g_open_cfgs[0].width == 640U && g_open_cfgs[0].height == 480U);
+    assert(g_open_cfgs[1].width == 320U && g_open_cfgs[1].height == 240U && g_open_cfgs[1].rows == 240U);
+    assert(g_open_cfgs[1].bitrate_bps == 200000U && g_open_cfgs[1].min_qp == 30U && g_open_cfgs[1].max_qp == 46U &&
+           g_open_cfgs[1].key_interval == 30U);
+    assert(xiaotai_media_start(2) == XIAOTAI_MEDIA_OK);
+    poll_one(2);
+    assert(xiaotai_media_stop(2, 0) == XIAOTAI_MEDIA_OK);
+    assert(g_encode_count >= 1U && g_finishes == 1U);
+    verify_downscale_4x(1280, 960);
+
+    /* 3. 640x480 LIVE when 640x480 hits NO_MEM -> automatic 2x downscale fallback to 320x240. */
+    reset_counters();
+    g_src_w = 640;
+    g_src_h = 480;
+    g_src_rows = 480;
+    g_src_frame_bytes = (size_t)g_src_w * g_src_rows * 3U / 2U;
+    fill_ouyy_evyy_pattern(g_src_frame, g_src_w, g_src_h, g_src_rows);
+    g_cam_desc.max_width = 640;
+    g_cam_desc.max_height = 480;
+    g_cam_desc.max_fps = 15;
+    g_fail_open_nomem_count = 1;
+    assert(xiaotai_media_prepare(3, &cfg) == XIAOTAI_MEDIA_OK);
+    assert(g_open_attempts == 2U && g_open_succeeds == 1U);
+    assert(g_open_cfgs[0].width == 640U && g_open_cfgs[0].height == 480U && g_open_cfgs[0].fps == 15U);
+    assert(g_open_cfgs[1].width == 320U && g_open_cfgs[1].height == 240U && g_open_cfgs[1].rows == 240U);
+    assert(g_open_cfgs[1].bitrate_bps == 200000U && g_open_cfgs[1].min_qp == 30U && g_open_cfgs[1].max_qp == 46U &&
+           g_open_cfgs[1].key_interval == 30U);
+    assert(xiaotai_media_start(3) == XIAOTAI_MEDIA_OK);
+    poll_one(3);
+    assert(xiaotai_media_stop(3, 0) == XIAOTAI_MEDIA_OK);
+    assert(g_encode_count >= 1U && g_finishes == 1U);
+    verify_downscale_2x(640, 480);
+
+    /* 4. Rollback on double NO_MEM (both 640x480 and 320x240 fail) -> clean NO_MEMORY, 0 leaks. */
+    reset_counters();
+    g_src_w = 1280;
+    g_src_h = 960;
+    g_src_rows = 960;
+    g_src_frame_bytes = (size_t)g_src_w * g_src_rows * 3U / 2U;
+    g_cam_desc.max_width = 1280;
+    g_cam_desc.max_height = 960;
+    g_fail_open_nomem_count = 2;
+    assert(xiaotai_media_prepare(4, &cfg) == XIAOTAI_MEDIA_NO_MEMORY);
+    assert(g_open_attempts == 2U && g_open_succeeds == 0U && g_finishes == 0U);
+
+    /* 5. Rollback when BULK downscale buffer allocation fails after encoder open succeeds. */
+    reset_counters();
+    atomic_store(&g_fail_bulk_alloc_once, 1);
+    /* xiaotai_media_prepare uses xiaotai_mem_calloc for media_session_t (not alloc),
+     * so the very first xiaotai_mem_alloc(BULK) is the encoder downscale buffer. */
+    assert(xiaotai_media_prepare(5, &cfg) == XIAOTAI_MEDIA_NO_MEMORY);
+    assert(g_open_succeeds == 1U && g_finishes == 1U);
+
+    /* 6. Native 640x480 LIVE (no NO_MEM) -> zero downscale, 800 kbps / qp 30..45 / gop 30. */
+    reset_counters();
+    g_src_w = 640;
+    g_src_h = 480;
+    g_src_rows = 480;
+    g_src_frame_bytes = (size_t)g_src_w * g_src_rows * 3U / 2U;
+    g_cam_desc.max_width = 640;
+    g_cam_desc.max_height = 480;
+    assert(xiaotai_media_prepare(6, &cfg) == XIAOTAI_MEDIA_OK);
+    assert(g_open_attempts == 1U && g_open_cfgs[0].width == 640U && g_open_cfgs[0].height == 480U);
+    assert(g_open_cfgs[0].bitrate_bps == 800000U && g_open_cfgs[0].min_qp == 30U && g_open_cfgs[0].max_qp == 45U &&
+           g_open_cfgs[0].key_interval == 30U);
+    assert(xiaotai_media_stop(6, 0) == XIAOTAI_MEDIA_OK);
+    assert(g_finishes == 1U);
+
+    /* 7. XIAOTAI_H264_SELF_TEST on 320x238 retains 2 Mbps / 30 fps / qp 20..40 without regression. */
+    reset_counters();
+    g_src_w = 320;
+    g_src_h = 238;
+    g_src_rows = 240;
+    g_src_frame_bytes = (size_t)g_src_w * g_src_rows * 3U / 2U;
+    g_cam_desc.max_width = 320;
+    g_cam_desc.max_height = 238;
+    g_cam_desc.max_fps = 0;
+    assert(xiaotai_media_prepare_profile(7, &cfg, XIAOTAI_PLAYBACK_DEFAULT, XIAOTAI_H264_SELF_TEST) ==
+           XIAOTAI_MEDIA_OK);
+    assert(g_open_attempts == 1U && g_open_cfgs[0].width == 320U && g_open_cfgs[0].height == 238U &&
+           g_open_cfgs[0].rows == 240U);
+    assert(g_open_cfgs[0].fps == 30U && g_open_cfgs[0].bitrate_bps == 2000000U && g_open_cfgs[0].min_qp == 20U &&
+           g_open_cfgs[0].max_qp == 40U && g_open_cfgs[0].key_interval == 30U);
+    assert(xiaotai_media_stop(7, 0) == XIAOTAI_MEDIA_OK);
+    assert(g_finishes == 1U);
+
+    printf("core_media_h264_downscale: PASS\n");
+    return 0;
+}

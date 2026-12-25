@@ -31,6 +31,8 @@
 #endif
 
 static size_t queued_bytes;
+static bool fake_has_external_ram;
+bool __wrap_xiaotai_mem_has_external(void) { return fake_has_external_ram; }
 size_t TiRtcGetSendBufferUsed(tirtc_conn_t conn)
 {
     (void)conn;
@@ -874,11 +876,71 @@ static void late_stop_at_release(void)
     CHECK(fake_tirtc.uninits == 3);
 }
 
+static void external_send_buffer(void)
+{
+    static uint8_t big_idr[120U * 1024U];
+    uint8_t pcma[160];
+    memset(pcma, 0xd5, sizeof pcma);
+    const xiaotai_rtc_frame_t audio = {.media = XIAOTAI_RTC_MEDIA_AUDIO, .stream = 10, .timestamp_ms = 20};
+    const xiaotai_rtc_frame_t video = {.media = XIAOTAI_RTC_MEDIA_VIDEO, .stream = 11, .key = true,
+                                       .timestamp_ms = 40, .codec = XIAOTAI_RTC_VIDEO_H264};
+
+    /* 1. Without external RAM: MAX_SEND_BUFFER is not overridden; 87.5 KiB budget rejects 120 KiB IDR. */
+    fake_has_external_ram = false;
+    queued_bytes = 0;
+    fresh(NULL);
+    started();
+    CHECK(fake_tirtc.max_send_buffer_calls == 0U);
+    CHECK(xiaotai_rtc_session_dial(&s_session, "peer", "token") == XIAOTAI_OK);
+    fake_tirtc.connect_cb(0, CONN(0x2001), fake_tirtc.connect_user);
+    CHECK(xiaotai_rtc_tirtc_poll() == 1 && state() == XIAOTAI_RTC_SESSION_TALKING);
+    CHECK(xiaotai_rtc_session_send(&s_session, &audio, pcma, sizeof pcma) == XIAOTAI_OK);
+    CHECK(xiaotai_rtc_session_send(&s_session, &video, big_idr, sizeof big_idr) == XIAOTAI_ERR_BUSY);
+    CHECK(xiaotai_rtc_session_hangup(&s_session) == XIAOTAI_OK);
+    fake_tirtc.cbs->on_disconnected(CONN(0x2001));
+    CHECK(xiaotai_rtc_tirtc_poll() == 1 && state() == XIAOTAI_RTC_SESSION_READY);
+    stopped();
+
+    /* 2. With external RAM: MAX_SEND_BUFFER set to 2 MiB BEFORE TiRtcInit(); 120 KiB IDR succeeds,
+     *    while 1/8 (256 KiB) stays reserved for audio. */
+    fake_has_external_ram = true;
+    queued_bytes = 0;
+    fresh(NULL);
+    started();
+    CHECK(fake_tirtc.max_send_buffer_calls == 1U && fake_tirtc.max_send_buffer == 2U * 1024U * 1024U);
+    CHECK(strstr(fake_tirtc.log, "opt:links opt:sendbuf init") != NULL);
+    CHECK(xiaotai_rtc_session_dial(&s_session, "peer", "token") == XIAOTAI_OK);
+    fake_tirtc.connect_cb(0, CONN(0x2002), fake_tirtc.connect_user);
+    CHECK(xiaotai_rtc_tirtc_poll() == 1 && state() == XIAOTAI_RTC_SESSION_TALKING);
+    CHECK(xiaotai_rtc_session_send(&s_session, &audio, pcma, sizeof pcma) == XIAOTAI_OK);
+    /* Large 120 KiB IDR passes even with 512 KiB already queued (budget is 1792 KiB). */
+    queued_bytes = 512U * 1024U;
+    CHECK(xiaotai_rtc_session_send(&s_session, &video, big_idr, sizeof big_idr) == XIAOTAI_OK);
+    /* Once queued reaches 1792 KiB (leaving 256 KiB for audio), video backs off while audio passes. */
+    queued_bytes = 1792U * 1024U;
+    CHECK(xiaotai_rtc_session_send(&s_session, &video, big_idr, 1024U) == XIAOTAI_ERR_BUSY);
+    CHECK(xiaotai_rtc_session_send(&s_session, &audio, pcma, sizeof pcma) == XIAOTAI_OK);
+    queued_bytes = 0;
+    CHECK(xiaotai_rtc_session_hangup(&s_session) == XIAOTAI_OK);
+    fake_tirtc.cbs->on_disconnected(CONN(0x2002));
+    CHECK(xiaotai_rtc_tirtc_poll() == 1 && state() == XIAOTAI_RTC_SESSION_READY);
+    stopped();
+
+    /* 3. Option failure before TiRtcInit() aborts cleanly without calling TiRtcInit(). */
+    fresh(NULL);
+    fake_tirtc.send_buffer_option_result = TIRTC_E_INVALID_PARAMETER;
+    CHECK(xiaotai_rtc_session_start(&s_session, &options) == XIAOTAI_ERR_INVALID_ARG);
+    CHECK(fake_tirtc.inits == 0U && fake_tirtc.uninits == 0U);
+    fake_tirtc.send_buffer_option_result = 0;
+    fake_has_external_ram = false;
+}
+
 int main(void)
 {
     error_codes();
     start_order();
     one_call();
+    external_send_buffer();
     inbound_and_overflow();
     failures_and_once_only();
     jitter_policy_and_probe();
