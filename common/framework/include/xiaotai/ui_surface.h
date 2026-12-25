@@ -35,7 +35,8 @@ typedef enum {
     XIAOTAI_UI_SURFACE_PIXEL_RGB565 = 0, /* 16 bpp, row-major, little-endian (SWAP_BYTES if big-endian wire) */
     XIAOTAI_UI_SURFACE_PIXEL_MONO1,      /* 1 bpp, row-major, MSB-left */
     XIAOTAI_UI_SURFACE_PIXEL_RGB888,     /* 24 bpp, row-major, B-G-R byte order */
-    XIAOTAI_UI_SURFACE_PIXEL_MONO1_VLSB  /* 1 bpp, vertical 8-row pages, LSB-top */
+    XIAOTAI_UI_SURFACE_PIXEL_MONO1_VLSB, /* 1 bpp, vertical 8-row pages, LSB-top */
+    XIAOTAI_UI_SURFACE_PIXEL_XRGB8888   /* 32 bpp, B-G-R-X byte order, X ignored */
 } xiaotai_ui_surface_pixel_format_t;
 
 /* Presentation / framebuffer ownership model. Append only. */

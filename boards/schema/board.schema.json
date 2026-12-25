@@ -30,8 +30,8 @@
       "type": "string",
       "pattern": "^[!-~](?:[ -~]*[!-~])?(?![\\s\\S])"
     },
-    "platform": {"enum": ["esp-idf", "beken", "byle"]},
-    "target": {"enum": ["esp32c3", "esp32c6", "esp32s3", "esp32p4", "esp32s31", "bk7258", "bk7259", "br28"]},
+    "platform": {"enum": ["esp-idf", "beken", "byle", "linux"]},
+    "target": {"type": "string", "pattern": "^[a-z0-9][a-z0-9_-]*(?![\\s\\S])"},
     "sdk": {
       "type": "object",
       "additionalProperties": false,
@@ -91,7 +91,9 @@
             "ram_bytes": {"type": "integer", "minimum": 0}
           },
           "minProperties": 1
-        }
+        },
+        "ddr_bytes": {"type": ["integer", "null"], "minimum": 1},
+        "emmc_bytes": {"type": ["integer", "null"], "minimum": 1}
       }
     },
     "tier": {"enum": ["T1", "T2", "T3"]},
@@ -110,7 +112,7 @@
         {"contains": {"properties": {"name": {"const": "power"}}}, "minContains": 0, "maxContains": 1}
       ]
     },
-    "wiring": {"$ref": "#/$defs/wiring"},
+    "wiring": {"type": "object"},
     "coprocessors": {
       "description": "External wireless or auxiliary coprocessors/modems keyed by logical board name (e.g. c6, lte).",
       "type": "object",
@@ -157,6 +159,32 @@
     }
   },
   "allOf": [
+    {
+      "if": {"properties": {"platform": {"const": "linux"}}},
+      "then": {
+        "required": ["status"],
+        "properties": {
+          "schema_version": {"const": 2},
+          "wiring": {"$ref": "#/$defs/linuxWiring"},
+          "target": {"not": {"enum": ["esp32c3", "esp32c6", "esp32s3", "esp32p4", "esp32s31", "bk7258", "bk7259", "br28"]}},
+          "project_dir": {"const": "firmware/linux"},
+          "sdk": {"properties": {"version": {"not": {"enum": ["HEAD", "latest", "main", "master"]}}}},
+          "resources": {
+            "required": ["ddr_bytes", "emmc_bytes"],
+            "maxProperties": 4,
+            "properties": {"flash_bytes": {"type": "null"}, "psram_bytes": {"type": "null"}}
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "target": {"enum": ["esp32c3", "esp32c6", "esp32s3", "esp32p4", "esp32s31", "bk7258", "bk7259", "br28"]},
+          "project_dir": {"not": {"const": "firmware/linux"}},
+          "wiring": {"$ref": "#/$defs/wiring"},
+          "resources": {"not": {"anyOf": [{"required": ["ddr_bytes"]}, {"required": ["emmc_bytes"]}]}}
+        }
+      }
+    },
     {
       "if": {"properties": {"schema_version": {"const": 1}}},
       "then": {
@@ -415,7 +443,7 @@
     {
       "if": {
         "required": ["wiring"],
-        "properties": {"wiring": {"properties": {"buses": {"required": ["dsi"]}}}}
+        "properties": {"wiring": {"required": ["buses"], "properties": {"buses": {"required": ["dsi"]}}}}
       },
       "then": {"properties": {"target": {"const": "esp32p4"}}}
     },
@@ -544,7 +572,7 @@
     {
       "if": {"required": ["wiring"]},
       "then": {
-        "properties": {"platform": {"const": "esp-idf"}, "variants": {"const": [{"name": "default", "default": true}]}}
+        "properties": {"platform": {"enum": ["esp-idf", "linux"]}, "variants": {"const": [{"name": "default", "default": true}]}}
       }
     },
     {
@@ -556,9 +584,10 @@
             "peripherals": {
               "required": ["display"],
               "properties": {"display": {"properties": {"presence": {"enum": ["optional", "required"]}}}}
-            },
-            "wiring": {"properties": {"devices": {"required": ["display"]}}}
-          }
+            }
+          },
+          "if": {"properties": {"platform": {"const": "esp-idf"}}},
+          "then": {"properties": {"wiring": {"properties": {"devices": {"required": ["display"]}}}}}
         },
         "else": {
           "properties": {
@@ -903,6 +932,30 @@
           }
         }
       ]
+    },
+    "linuxWiring": {
+      "description": "Optional logical network route. Linux owns physical pins and buses via device tree.",
+      "type": "object",
+      "required": ["devices"],
+      "additionalProperties": false,
+      "properties": {
+        "devices": {
+          "type": "object",
+          "required": ["network"],
+          "additionalProperties": false,
+          "properties": {
+            "network": {
+              "type": "object",
+              "required": ["driver", "coprocessor"],
+              "additionalProperties": false,
+              "properties": {
+                "driver": {"const": "hosted"},
+                "coprocessor": {"$ref": "#/$defs/coprocessorKey"}
+              }
+            }
+          }
+        }
+      }
     },
     "wiring": {
       "description": "ESP-IDF wiring. Omit display on headless boards. Pin -1 denotes a disconnected optional output.",

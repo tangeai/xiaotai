@@ -895,6 +895,10 @@ bool xiaotai_framework_active(void);
 /* [any] Original storage error during a local read-only boot, or XIAOTAI_OK.
  * Published before any module initializes and immutable for the boot. */
 xiaotai_err_t xiaotai_storage_boot_error(void);
+/* [non-RT] At shutdown, after all writers stop, wait up to timeout_ms for
+ * accepted persistent writes across namespaces. Returns the store result.
+ * Independent of the framework instance and its optional settings backend. */
+xiaotai_err_t xiaotai_storage_flush(uint32_t timeout_ms);
 /* [any] Host tests only, never on the owner task and not during bootstrap.
  * Stop the owner loop and forget every registration. A borrowed caller can
  * be reset after startup has succeeded, even though its call has not returned. */

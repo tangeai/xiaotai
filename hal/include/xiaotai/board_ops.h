@@ -54,6 +54,13 @@ typedef struct {
     const xiaotai_touch_t *(*touch)(void *ctx, size_t index);
 } xiaotai_board_ops_t;
 
+/* Optional getters used by generated tables for system-managed devices.
+ * The HAL supplies only those selected by the board capabilities. */
+const xiaotai_audio_input_t *xt_integrated_mic(void *ctx, size_t index);
+const xiaotai_audio_output_t *xt_integrated_speaker(void *ctx, size_t index);
+const xiaotai_camera_t *xt_integrated_camera(void *ctx, size_t index);
+const xiaotai_display_t *xt_hal_panel(void *ctx, size_t index);
+
 /* The selected board. Defined by exactly one board package of the build. */
 const xiaotai_board_ops_t *xiaotai_board_selected(void);
 
