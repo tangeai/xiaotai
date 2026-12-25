@@ -848,6 +848,57 @@ static void import_read_only(void)
     puts("import namespace: read only, used while nothing is stored, after the launcher, never written");
 }
 
+static void forget_suppress_reimport(void)
+{
+    /* Memo #5 (PR #337): forgetting Wi-Fi credentials (factory reset / reprovision)
+     * MUST persistently suppress auto-reimport of BOTH launcher_network and
+     * read-only import_space (wifi_cfg) across reboot, without mutating import_space. */
+    const xiaotai_net_credentials_t old = fixture('f', 10);
+    uint8_t record[99] = {1};
+    memcpy(record + 1, &old, sizeof(old));
+    assert(xiaotai_kv_set(IMPORT, "credentials", record, sizeof(record), WAIT) == XIAOTAI_OK);
+
+    static const xiaotai_net_credentials_t vibe = {.ssid = "vibe-ap", .password = "vibe-password"};
+    launcher_as(vibe.ssid, vibe.password, XIAOTAI_OK);
+    start_import(SPACE, IMPORT);
+    assert(xiaotai_net_has_saved_credentials() && atomic_load(&launcher.calls) == 1);
+    assert(token_for(vibe.ssid, 1));
+
+    /* Forget credentials, simulate reboot (keep KV), and verify launcher + import_space
+     * are BOTH persistently suppressed! */
+    assert(xiaotai_net_forget_credentials() == XIAOTAI_OK);
+    settle();
+    assert(!xiaotai_net_has_saved_credentials());
+    stop_keep();
+    import_unchanged(record, sizeof(record), NULL, NULL);
+
+    launcher_as(vibe.ssid, vibe.password, XIAOTAI_OK);
+    start_import(SPACE, IMPORT);
+    assert(!xiaotai_net_has_saved_credentials());
+    assert(atomic_load(&launcher.calls) == 0);
+    assert(!token_for("", 0));
+    stop_keep();
+    import_unchanged(record, sizeof(record), NULL, NULL);
+
+    /* Same check with launcher absent and only import_space populated: STILL suppressed! */
+    launcher_as(NULL, NULL, XIAOTAI_ERR_NOT_FOUND);
+    start_import(SPACE, IMPORT);
+    assert(!xiaotai_net_has_saved_credentials());
+    assert(!token_for("", 0));
+
+    /* Provisioning fresh credentials clears the suppression and persists normally. */
+    const xiaotai_net_credentials_t own = fixture('n', 12);
+    assert(xiaotai_net_set_credentials(&own) == XIAOTAI_OK);
+    read_credentials(XIAOTAI_OK, &own);
+    stop_keep();
+    start_import(SPACE, IMPORT);
+    assert(xiaotai_net_has_saved_credentials());
+    assert(token_for(own.ssid, 1));
+    stop();
+    import_unchanged(NULL, 0, NULL, NULL);
+    puts("forget suppress reimport: launcher and import_space persistently suppressed after forget");
+}
+
 int main(int argc, char **argv)
 {
     assert(xiaotai_kv_init() == XIAOTAI_OK);
@@ -860,6 +911,7 @@ int main(int argc, char **argv)
     else if (!strcmp(argv[1], "timeout")) timeout();
     else if (!strcmp(argv[1], "launcher")) launcher_fallback();
     else if (!strcmp(argv[1], "import")) import_read_only();
+    else if (!strcmp(argv[1], "forget_suppress")) forget_suppress_reimport();
     else if (!strcmp(argv[1], "history")) history_record(4);
     else if (!strcmp(argv[1], "history_492")) history_record(5);
     else if (!strcmp(argv[1], "legacy_failures")) record_failures();

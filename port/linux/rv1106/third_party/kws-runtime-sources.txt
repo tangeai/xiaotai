@@ -24,4 +24,4 @@ https://github.com/eyalroz/printf
 commit f8ed5a9bd9fa8384430973465e94aa14c925872d
 
 The optional model and classification head are separately licensed inputs.
-See docs/boards/rv1106/README.md and port/linux/rv1106/tools/wake_profiles.json.
+See docs/boards/luckfox-pico-ultra-w/README.md and port/linux/rv1106/tools/wake_profiles.json.

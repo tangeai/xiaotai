@@ -9,7 +9,6 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 SOURCE = ROOT / "platforms/esp-idf/waveshare_p4/video_frame_converter.c"
 HEADER = ROOT / "platforms/esp-idf/waveshare_p4/video_frame_converter.h"
-CAMERA = ROOT / "firmware/esp-idf/esp32p4/waveshare-touch-lcd-43c/main/media/camera_pipeline.c"
 
 
 class PackedMjpegUyvy(unittest.TestCase):
@@ -81,19 +80,6 @@ int main(void) {
                             str(path / "test.c"), "-o", str(path / "test")], check=True)
             subprocess.run([str(path / "test")], check=True,
                            env=dict(os.environ, ASAN_OPTIONS="detect_leaks=0"))
-
-    def test_call_uses_jpeg_yuv422_and_voip_stays_h264(self):
-        source = CAMERA.read_text()
-        start = source.index("static void camera_pipeline_run_call_mjpeg(void)")
-        worker = source[start:source.index("\n}\n", start) + 2]
-        self.assertIn("JPEG_ENCODE_IN_FORMAT_YUV422", worker)
-        # IDF 5.5.5 has a nonzero DMA2D hb entry only for YUV422 -> YUV422.
-        # YUV422 -> YUV420 passes its API validator but times out on P4.
-        self.assertIn(".sub_sample = JPEG_DOWN_SAMPLING_YUV422", worker)
-        self.assertIn("video_frame_converter_ouyy_evyy_half_to_uyvy(", worker)
-        self.assertNotIn("JPEG_ENCODE_IN_FORMAT_RGB565", worker)
-        self.assertIn("TIRTC_VIDEO_JPEG", worker)
-        self.assertIn("camera_pipeline_run_call_mjpeg();", source)
 
 
 if __name__ == "__main__":

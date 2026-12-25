@@ -38,7 +38,7 @@ set_target_properties(xt_peripherals PROPERTIES OUTPUT_NAME xt-peripherals
     C_VISIBILITY_PRESET hidden INSTALL_RPATH "$ORIGIN")
 target_compile_definitions(xt_peripherals PRIVATE _GNU_SOURCE)
 target_compile_options(xt_peripherals PRIVATE -Wall -Wextra -Werror=implicit-function-declaration)
-target_include_directories(xt_peripherals PRIVATE "${XT_ROOT}/port/include")
+target_include_directories(xt_peripherals PRIVATE "${XT_ROOT}/port/include" "${XT_ROOT}/port/linux/include")
 target_include_directories(xt_peripherals SYSTEM PRIVATE "${MEDIA}/include" "${DEPS}/include")
 target_link_directories(xt_peripherals PRIVATE "${DEPS}/lib" "${MEDIA}/lib")
 target_link_options(xt_peripherals PRIVATE -Wl,-z,defs "-Wl,-rpath-link,${DEPS}/lib" "-Wl,-rpath-link,${MEDIA}/lib")
@@ -56,7 +56,8 @@ if(XT_RGA)
     target_compile_definitions(xt_peripherals PRIVATE APP_VIDEO_RGA=1)
 endif()
 
-xt_module(xt_platform port/linux/console.c port/common/console_text.c
+xt_module(xt_platform port/linux/av_streams.c port/linux/panel_stream.c
+    port/linux/console.c port/common/console_text.c
     port/linux/process.c port/linux/local.c port/linux/os.c port/linux/sys.c port/linux/clock.c port/common/clock_gate.c port/linux/worker.c port/linux/mem.c
     port/linux/kv_file.c port/linux/http.c port/linux/mqtt.c port/common/http_rules.c port/common/mqtt_config.c port/common/mqtt_stop.c
     port/common/kv_worker.c port/common/log_gate.c port/common/log_store.c)

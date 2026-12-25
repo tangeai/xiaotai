@@ -484,7 +484,10 @@ xiaotai_err_t xiaotai_mqtt_publish(xiaotai_mqtt_t *c,const char *topic,const voi
     if (mosquitto_publish(c->native,&id,topic,(int)len,data,qos,false)) goto done;
     *item = (Charge){.id=id,.bytes=charge,.qos=qos};
     c->used += charge;
-    if (mode==XIAOTAI_MQTT_SEND_NOW && mosquitto_loop_write(c->native,1)) goto done;
+    /* Publish accepted ownership. NOW asks for an immediate write, but a
+     * failed drain cannot revoke that ID. The owner pump handles disconnect
+     * and retries. Charge QoS 1 exactly once until PUBACK or teardown. */
+    if (mode==XIAOTAI_MQTT_SEND_NOW) (void)mosquitto_loop_write(c->native,1);
     if (mid) *mid=qos ? id : 0;
     rc=XIAOTAI_OK;
 done:

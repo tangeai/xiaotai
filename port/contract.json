@@ -119,5 +119,91 @@
     "Board": [
       "xiaotai_board_selected"
     ]
+  },
+  "optional_interfaces": {
+    "av.h": {
+      "purpose": "PCM and camera stream v1 operations and integrated device controls",
+      "symbols": [
+        "xiaotai_port_camera",
+        "xiaotai_port_pcm",
+        "xt_av_flush",
+        "xt_av_recover",
+        "xt_av_set_volume",
+        "xt_av_volume",
+        "xt_camera_frame_key",
+        "xt_camera_portrait",
+        "xt_camera_request_key",
+        "xt_pcm_capture_info",
+        "xt_pcm_detect",
+        "xt_pcm_output_mode"
+      ]
+    },
+    "entry.h": {
+      "purpose": "Process lifecycle and immutable registration source",
+      "symbols": [
+        "xiaotai_port_launch"
+      ]
+    },
+    "inference.h": {
+      "purpose": "Local person detection",
+      "symbols": [
+        "xt_port_person_close",
+        "xt_port_person_open",
+        "xt_port_person_run"
+      ]
+    },
+    "kws_model.h": {
+      "purpose": "Quantized tensor inference for a software wake pipeline",
+      "symbols": [
+        "app_kws_model_arena_capacity",
+        "app_kws_model_arena_used",
+        "app_kws_model_deinit",
+        "app_kws_model_infer",
+        "app_kws_model_init"
+      ]
+    },
+    "panel.h": {
+      "purpose": "Display stream v1 operations, brightness and touch",
+      "symbols": [
+        "xiaotai_port_display",
+        "xt_panel_brightness",
+        "xt_panel_error",
+        "xt_panel_touch"
+      ]
+    },
+    "scaler.h": {
+      "purpose": "Pixel scaling for local inference",
+      "symbols": [
+        "xt_port_scaler_close",
+        "xt_port_scaler_fit",
+        "xt_port_scaler_open"
+      ]
+    },
+    "wifi.h": {
+      "purpose": "Wireless scan and provisioning",
+      "symbols": [
+        "xt_wifi_is_saved",
+        "xt_wifi_report_runtime",
+        "xt_wifi_request_connect",
+        "xt_wifi_request_disconnect",
+        "xt_wifi_request_forget",
+        "xt_wifi_request_saved",
+        "xt_wifi_request_scan",
+        "xt_wifi_snapshot",
+        "xt_wifi_start",
+        "xt_wifi_stop"
+      ]
+    },
+    "wifi_types.h": {
+      "purpose": "Wireless scan and provisioning types",
+      "symbols": []
+    },
+    "worker.h": {
+      "purpose": "Joinable tasks with bounded shutdown",
+      "symbols": [
+        "xt_worker_join",
+        "xt_worker_start"
+      ]
+    }
   }
 }

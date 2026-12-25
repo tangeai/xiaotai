@@ -12,7 +12,7 @@ endif()
 # Keep terminal assembly here. The selected platform provides only the
 # toolchain settings, dependencies, supervisor and peripheral targets.
 get_filename_component(XT_ROOT "${CMAKE_CURRENT_LIST_DIR}/../.." ABSOLUTE)
-set(UI "${XT_ROOT}/app/terminal")
+set(UI "${XT_ROOT}/app/status_panel/companion")
 find_package(Python3 COMPONENTS Interpreter REQUIRED)
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -48,19 +48,19 @@ set(font_sources)
 foreach(size 24 28 36 clock_112 caption_28)
     list(APPEND font_sources "${font_dir}/ui_font_${size}.c")
 endforeach()
-file(GLOB font_archives CONFIGURE_DEPENDS "${UI}/assets/fonts/*.c.gz")
 add_custom_command(OUTPUT ${font_sources} "${font_dir}/wechat_qr.h"
     COMMAND "${Python3_EXECUTABLE}" "${UI}/tools/assets.py" "${font_dir}"
-    DEPENDS "${UI}/tools/assets.py" ${font_archives} "${UI}/assets/fonts/generated.json" "${UI}/assets/wx_xiaotai.png"
+    DEPENDS "${UI}/tools/assets.py" "${UI}/tools/caption_font.py" "${UI}/assets/characters.txt"
+            "${UI}/assets/fonts/manifest.json" "${UI}/assets/fonts/generated.json" "${UI}/assets/wx_xiaotai.png"
     VERBATIM)
 add_library(xt_fonts STATIC ${font_sources} "${font_dir}/wechat_qr.h")
 target_include_directories(xt_fonts PRIVATE "${UI}/src")
 target_link_libraries(xt_fonts PUBLIC xt_lvgl)
 set_target_properties(xt_fonts PROPERTIES JOB_POOL_COMPILE large_source)
-xt_module(xt_ui app/terminal/src/entry.c app/terminal/src/console.c app/terminal/src/app_ui.c
-    app/terminal/src/ui_caption.c app/terminal/src/ui_expression.c app/terminal/src/ui_platform.c)
-target_include_directories(xt_ui PRIVATE "${font_dir}" "${XT_ROOT}/common/json/include" "${UI}/src" "${UI}/include"
-    "${XT_ROOT}/common/framework/include" "${XT_ROOT}/app/contract/include" "${XT_ROOT}/common/contract/include")
+xt_module(xt_ui app/status_panel/companion/src/entry.c app/status_panel/companion/src/console.c app/status_panel/companion/src/app_ui.c
+    app/status_panel/companion/src/ui_caption.c app/status_panel/companion/src/ui_expression.c app/status_panel/companion/src/ui_platform.c)
+target_include_directories(xt_ui PRIVATE "${XT_ROOT}/app/status_panel/src" "${font_dir}" "${XT_ROOT}/common/json/include" "${UI}/src"
+    "${XT_ROOT}/common/framework/include")
 add_dependencies(xt_ui xt_fonts)
 target_link_libraries(xt_ui PUBLIC xt_fonts)
 
@@ -72,9 +72,8 @@ xt_module(xt_common
     common/at/src/at_reply.c common/at/src/at_stream.c common/at/src/at_text.c common/at/src/at_verbs.c
     common/eventlog/src/engine.c common/eventlog/src/events.c common/eventlog/src/reader.c
     common/eventlog/src/topics.c
-    common/framework/src/runtime.c common/framework/src/framework.c common/framework/src/settings.c common/framework/src/commands.c
+    common/framework/src/surface_buffer.c common/framework/src/runtime.c common/framework/src/framework.c common/framework/src/settings.c common/framework/src/commands.c
     common/json/src/json_parse.c common/json/src/json_query.c common/json/src/json_write.c)
-target_compile_definitions(xt_common PUBLIC XIAOTAI_FRAMEWORK_RESOURCE_LEASES=1)
 target_include_directories(xt_common PUBLIC "${XT_ROOT}/common/at/include" "${XT_ROOT}/common/eventlog/include"
     "${XT_ROOT}/common/framework/include" "${XT_ROOT}/common/json/include"
     PRIVATE "${XT_ROOT}/common/framework/internal")
@@ -97,7 +96,7 @@ xt_module(xt_media core/media/sense/listener.c core/media/sense/speech.c core/me
     core/media/sense/wake.c core/media/vision/worker.c core/media/vision/vision_flame.c core/media/vision/vision_rules.c
     core/media/src/g711.c core/media/src/resample.c core/media/src/mjpeg.c
     core/media/stream/ingress.c core/media/stream/canvas.c core/media/stream/stream.c core/media/stream/pcm.c core/media/stream/h264.c)
-target_include_directories(xt_media PUBLIC "${XT_ROOT}/common/contract/include" "${XT_ROOT}/core/media/include" PRIVATE "${DEPS}/include")
+target_include_directories(xt_media PUBLIC "${XT_ROOT}/common/framework/include" "${XT_ROOT}/core/media/include" PRIVATE "${DEPS}/include")
 target_include_directories(xt_media PRIVATE "${XT_ROOT}/platforms/common/include")
 target_link_libraries(xt_media PRIVATE xt_hal)
 
@@ -111,28 +110,31 @@ xt_module(xt_net
     net/src/serial_forget.c net/src/state.c net/src/store.c net/src/trace.c net/src/trace_at.c
     net/src/wifi_policy.c
     net/api/src/api.c net/api/src/api_call.c net/api/src/api_http.c net/discovery/src/discovery.c
-    net/discovery/src/endpoint_url.c net/terminal/src/runtime.c net/terminal/src/cloud.c net/terminal/src/channel.c
-    net/terminal/src/service_actions.c net/terminal/src/service_profile.c
-    net/terminal/src/access_store.c net/terminal/src/binding.c net/terminal/src/service_session.c
-    net/terminal/src/analysis.c net/terminal/src/analysis_parse.c
-    net/terminal/src/protocol.c net/terminal/src/wire.c net/terminal/src/link.c)
+    net/discovery/src/endpoint_url.c net/api/async/runtime.c net/api/async/cloud.c net/api/async/channel.c
+    net/api/async/service_actions.c net/api/async/service_profile.c
+    net/api/async/access_store.c net/api/async/binding.c net/api/async/service_session.c
+    net/api/async/analysis.c net/api/async/analysis_parse.c
+    net/api/async/protocol.c net/api/async/wire.c net/api/async/link.c)
 target_compile_definitions(xt_net PUBLIC CONFIG_XIAOTAI_NET_PROVISION_PORTAL=0
     CONFIG_XIAOTAI_NET_PROVISION_SERIAL=0 CONFIG_XIAOTAI_NET_WORKER_STACK_BYTES=262144)
 target_include_directories(xt_net PUBLIC "${XT_ROOT}/net/api/include"
-    PRIVATE "${XT_ROOT}/core/media/include" "${XT_ROOT}/net/include" "${XT_ROOT}/net/terminal/include"
+    PRIVATE "${XT_ROOT}/core/media/include" "${XT_ROOT}/net/include" "${XT_ROOT}/net/api/async"
     "${XT_ROOT}/net/src" "${XT_ROOT}/net/discovery/include" "${DEPS}/include")
 target_link_libraries(xt_net PRIVATE xt_rtc xt_common xt_hal)
 
-xt_module(xt_core core/terminal/src/entry.c core/identity/src/identity.c core/identity/src/identity_jobs.c
+xt_module(xt_core core/desk/companion/entry.c core/identity/src/identity.c core/identity/src/identity_jobs.c
     core/identity/src/identity_layout.c core/identity/src/fingerprint.c core/identity/src/preferences.c
-    core/identity/src/preferences_record.c core/identity/src/setting_store.c core/terminal/src/model.c
-    core/terminal/src/intents.c core/terminal/src/ui_state.c core/terminal/src/ui_contract.c core/terminal/src/provisioning.c
-    core/cloud/src/first_bind.c core/terminal/src/approval.c
-    core/terminal/src/access.c core/terminal/src/session.c core/terminal/src/invitations.c
-    core/terminal/src/monitor.c core/terminal/src/recognition.c
-    core/terminal/src/vision_alarm.c core/terminal/src/room.c core/terminal/src/conversation.c core/terminal/src/preferences.c)
-target_include_directories(xt_core PUBLIC "${XT_ROOT}/core/terminal/include"
-    PRIVATE "${XT_ROOT}/core/identity/include" "${XT_ROOT}/core/identity/src" "${XT_ROOT}/core/cloud/src")
+    core/identity/src/preferences_record.c core/identity/src/setting_store.c core/desk/companion/model.c
+    core/desk/companion/intents.c core/desk/companion/ui_state.c core/desk/companion/ui_contract.c core/desk/companion/provisioning.c
+    core/cloud/src/first_bind.c core/desk/companion/approval.c
+    core/desk/companion/access.c core/desk/companion/leases.c core/desk/companion/session.c core/desk/companion/invitations.c
+    core/desk/companion/monitor.c core/desk/companion/recognition.c
+    core/desk/companion/vision_alarm.c core/desk/companion/room.c core/desk/companion/conversation.c core/desk/companion/preferences.c)
+option(XIAOTAI_BIND_REQUIRE_LOCAL_CONFIRM "Require device-side approval of a valid cloud grant" OFF)
+if(XIAOTAI_BIND_REQUIRE_LOCAL_CONFIRM)
+    target_compile_definitions(xt_core PRIVATE XIAOTAI_BIND_REQUIRE_LOCAL_CONFIRM=1)
+endif()
+target_include_directories(xt_core PRIVATE "${XT_ROOT}/core/desk/src" "${XT_ROOT}/core/desk/include" "${XT_ROOT}/core/identity/include" "${XT_ROOT}/core/identity/src" "${XT_ROOT}/core/cloud/src")
 target_link_libraries(xt_core PUBLIC xt_common xt_media PRIVATE xt_net)
 
 add_executable(${XT_LINUX_PROGRAM} "${XT_ROOT}/firmware/linux/main.c")
@@ -168,10 +170,10 @@ add_custom_target(xt_receipt ALL
 
 # Public surface/pointer replay using the same LVGL and fonts as the device.
 add_executable(xt_panel_replay EXCLUDE_FROM_ALL "${XT_ROOT}/tests/host/terminal/panel_replay.c")
-target_include_directories(xt_panel_replay PRIVATE "${UI}/include" "${UI}/src" "${XT_ROOT}/common/framework/include"
-    "${XT_ROOT}/port/include" "${XT_ROOT}/app/contract/include" "${XT_ROOT}/common/contract/include")
+target_include_directories(xt_panel_replay PRIVATE "${UI}/src" "${XT_ROOT}/common/framework/include"
+    "${XT_ROOT}/port/include")
 target_compile_options(xt_panel_replay PRIVATE -Wall -Wextra -Werror -UNDEBUG)
-target_link_libraries(xt_panel_replay PRIVATE xt_ui m)
+target_link_libraries(xt_panel_replay PRIVATE xt_ui xt_common xt_platform m pthread atomic)
 
 # Standalone integration tests. They reuse the exact release archives and ABI.
 # None is a dependency of the program, the default build or the package.
@@ -182,7 +184,7 @@ function(xt_arm_test name source)
     target_compile_options(${target} PRIVATE -Wall -Wextra -Werror -UNDEBUG)
     target_include_directories(${target} PRIVATE
         "${XT_ROOT}/port/include" "${XT_ROOT}/port/linux/include"
-        "${XT_ROOT}/net/terminal/include" "${XT_ROOT}/net/terminal/src"
+        "${XT_ROOT}/net/api/async"
         "${XT_ROOT}/net/discovery/include" "${XT_GENERATED}" "${DEPS}/include")
     target_link_directories(${target} PRIVATE "${DEPS}/lib")
     target_link_libraries(${target} PRIVATE -Wl,--start-group xt_common xt_hal xt_net xt_media xt_platform
@@ -197,14 +199,15 @@ endfunction()
 xt_arm_test(device port/linux/tests/device_test.c)
 target_include_directories(xt_test_device PRIVATE "${XT_ROOT}/port/linux")
 xt_arm_test(tasks port/linux/tests/task_lifetime_test.c)
-xt_arm_test(access net/terminal/tests/access_store_test.c)
-xt_arm_test(link net/terminal/tests/link_test.c)
+xt_arm_test(access net/api/tests/async/access_store_test.c)
+xt_arm_test(link net/api/tests/async/link_test.c)
 target_include_directories(xt_test_link PRIVATE "${XT_ROOT}/net/rtc/include")
-xt_arm_test(protocol net/terminal/tests/protocol_test.c)
+xt_arm_test(protocol net/api/tests/async/protocol_test.c)
 xt_arm_test(transport port/linux/tests/transport_test.c)
 xt_arm_test(mqtt_cycles port/linux/tests/mqtt_lifecycle_test.c)
-xt_arm_test(binding net/terminal/tests/binding_test.c)
-xt_arm_test(cloud net/terminal/tests/cloud_test.c)
+target_link_options(xt_test_mqtt_cycles PRIVATE -Wl,--wrap=mosquitto_loop_write)
+xt_arm_test(binding net/api/tests/async/binding_test.c)
+xt_arm_test(cloud net/api/tests/async/cloud_test.c)
 xt_arm_test(integrated_av hal/tests/integrated_av_test.c)
 xt_arm_test(stream core/media/tests/stream_test.c)
 xt_arm_test(canvas core/media/tests/canvas_test.c)

@@ -5,7 +5,7 @@
 
 ## 从源码编译
 
-在 Linux 上[准备幸狐 SDK 和小钛源码](../../../../docs/boards/rv1106/README.md#从源码生成安装包)，然后在小钛仓库根目录运行以下命令。
+在 Linux 上[准备幸狐 SDK 和小钛源码](../../../../docs/boards/luckfox-pico-ultra-w/README.md#从源码生成安装包)，然后在小钛仓库根目录运行以下命令。
 
 ```bash
 python3 tools/build_rv1106.py
@@ -29,7 +29,7 @@ python3 tools/build_rv1106.py
 
 ## Build from source
 
-[Prepare the Luckfox SDK and XiaoTai sources](../../../../docs/boards/rv1106/README.en.md#build-the-usb-kit) on Linux. Run `python3 tools/build_rv1106.py` at the repository root. Copy `port/linux/rv1106/dist/xiaotai-ultra-w.zip` to Windows and follow the [installation guide](../flash.en.md).
+[Prepare the Luckfox SDK and XiaoTai sources](../../../../docs/boards/luckfox-pico-ultra-w/README.en.md#build-the-usb-kit) on Linux. Run `python3 tools/build_rv1106.py` at the repository root. Copy `port/linux/rv1106/dist/xiaotai-ultra-w.zip` to Windows and follow the [installation guide](../flash.en.md).
 
 ## Checksums
 

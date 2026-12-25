@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
+#include "xiaotai/port/pcm.h"
+#include "xiaotai/port/camera.h"
 #include <stddef.h>
 #include <stdint.h>
 
@@ -17,35 +19,27 @@ typedef struct {
     float db;
 } xt_audio_meta_t;
 
-typedef struct {
-    size_t size;
-    uint64_t pts_us;
-    int key;
-} xt_video_meta_t;
-
 #define XT_NV12_WIDTH 640u
 #define XT_NV12_HEIGHT 480u
 #define XT_NV12_BYTES (XT_NV12_WIDTH * XT_NV12_HEIGHT * 3u / 2u)
 
-typedef struct {
-    int (*recover)(void);
-    int (*open)(void);
-    int (*close)(void);
-    int (*volume)(int percent);
-    int (*get_volume)(void);
-    int (*read)(int16_t *pcm, size_t capacity, xt_audio_meta_t *info, int detect);
-    int (*write)(const int16_t *pcm, unsigned count, int boost, int timeout_ms);
-    int (*flush)(void);
-    /* Whether the optional 4:3 mode produces 3:4 encoded frames. */
-    int (*video_portrait)(void);
-    int (*video_open)(int four_three);
-    int (*video)(uint8_t *dst, size_t cap, xt_video_meta_t *out, int request_key);
-    void (*video_close)(void);
-    int (*nv12)(uint8_t buffer[XT_NV12_BYTES]);
-    void (*nv12_close)(void);
-} xt_av_ops_t;
+/* The camera combines the sensor and encoder. NV12 is an optional
+ * two-plane, tightly packed extension, not a YUYV frame. Endpoint 0.
+ * Only the channel owner may use its controls, loans or jobs. */
+#define XT_FORMAT_NV12 0x80000001u
+const xiaotai_pcm_ops_t *xiaotai_port_pcm(void);
+const xiaotai_camera_ops_t *xiaotai_port_camera(void);
 
-const xt_av_ops_t *xt_port_av(void);
+int xt_av_recover(void);
+int xt_av_volume(void);
+xiaotai_err_t xt_av_set_volume(unsigned percent);
+void xt_av_flush(void);
+void xt_pcm_output_mode(int boost, unsigned timeout_ms);
+void xt_pcm_detect(int enabled);
+void xt_pcm_capture_info(xt_audio_meta_t *meta);
+int xt_camera_portrait(void);
+void xt_camera_request_key(void);
+int xt_camera_frame_key(void);
 
 #ifdef __cplusplus
 }

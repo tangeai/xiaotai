@@ -1005,7 +1005,7 @@ eyes 变体）、觅感 headless 和觅感 eyes。检查完整编译源列表（
 
 ## 2026-10-22 觅感双眼与短文案
 
-无屏基线提交 e445b46，双屏采用独立 eyes 变体（eyes-key/compact）；headless 保留。
+无屏基线提交 e445b46，双屏采用独立 eyes 变体（display-key/compact，双屏眼睛）；headless 保留。
 `test_mgkfb_eyes.py` 登记到 tools/check.sh。开发前先运行 Tag 栅格和构建变体测试，因渲染器
 缺失和无 eyes 变体失败；实现后回放 21 个标准 Tag，确认各表情有界且不同、无嘴部区域、
 左右眨眼、未知 Tag 回退和自然眨眼。生产文字接口验证 48 汉字/6 行边界、IP 地址单行、

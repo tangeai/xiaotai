@@ -2,7 +2,7 @@
   "schema": 1,
   "release": "https://repo-sdk.tange-ai.com/repository/tirtc-sdks/releases",
   "component": "https://github.com/tangeai/tirtc-esp-component",
-  "rule": "Only official TiRTC files: packages published on the TiRTC release site, and archives published in the official ESP-IDF component repository at a fixed commit. Files are downloaded at build time into a folder git ignores and checked against sha256; the repository never carries a TiRTC library and never a modified or repacked one.",
+  "rule": "Use unmodified files from the TiRTC publisher. Release packages and pinned ESP-IDF components are separate from development-only CI archives and vendored 2.1 migration records. Verify SHA-256 before use. Never commit or redistribute repacked SDK files.",
   "packages": [
     {
       "id": "esp32s3-idf6.0",
@@ -178,6 +178,74 @@
           "path": "tirtc/include/tirtc/basedef.h",
           "sha256": "23883b8040838fcda10927523536def667cfe7be7fcd8b6f4a1c9410d3e03c04"
         }
+      }
+    }
+  ],
+  "development": [
+    {
+      "id": "jl701n-nano-mini-ci",
+      "version": "2.7.0",
+      "chip": "jl701n",
+      "system": "ucos2",
+      "toolchain": "Clang 4.0.1",
+      "abi": "pi32v2-r3",
+      "variant": "mini",
+      "sdk_commit": "e7d78bb0431444f1da1151e53ecac5590b4d6460",
+      "commit": "26243aaa76152b0b8596ba9641c62ba4f905e9b6",
+      "build": "26243aa__20261223-161313",
+      "url": "https://repo-sdk.tange-ai.com/repository/tirtc-sdks/ci/byle-jl701n-ace86s/tirtc__byle-jl701n-ace86s__byle-pi32v2-r3__26243aa__20261223-161313__mini/tirtc__byle-jl701n-ace86s__byle-pi32v2-r3__26243aa__20261223-161313__mini.tgz",
+      "sha256": "2465ff4b288db9873c3be23517839a2c5ea095bbe65a4aacb2e6c6fb92af7c91",
+      "members": {
+        "lib/libTiRTC.a": "350258006ed0912d2e0fa9698cd0175cf8a76f756561d2619f95e6ae5c4843ed",
+        "include/tirtc/tirtc_jl701n.h": "f6f5f5f446fed46ea2c8c3485b2789e6a1a8fdda8f3c51777db8b94179918737",
+        "include/tirtc/basedef.h": "cd975b62ab89bc6b560ab8dc3936e31536c2beecffe979dbf41911c997a34ab0",
+        "include/tirtc/tiRTC.h": "9ed194d81dbc798728e5aa9af85e10df5cea76590b1581073e9d0accf7ac1670",
+        "include/tirtc/tiRTC_stat.h": "2932246a6a09aad0cc3d8252410b34c349e45ffe052682a6dfc0ac10ee1d6541",
+        "include/tirtc/tgtrp.h": "df69e10b4d2e8780d727df5c612d34078154e5faf44cdda4d80f47d44f38a38e"
+      }
+    }
+  ],
+  "vendored": [
+    {
+      "id": "bk7258-avdk3.1.1.10-mini",
+      "status": "vendored-migration",
+      "version": "2.6.3",
+      "chip": "bk7258",
+      "platform": "beken",
+      "system": "BK-AVDK 3.1.1.10",
+      "sdk_version": "release/v3.1.1.10",
+      "sdk_commit": "398cab28b938e69ba2071a597daf00845dd080b6",
+      "toolchain": "gcc-arm-none-eabi-10.3-2021.10",
+      "variant": "mini",
+      "source_package": "tirtc__beken-bk7258__gcc-arm-none-eabi-10.3-2021.10__v2.6.3__mini",
+      "upstream_archive_url": null,
+      "upstream_archive_sha256": null,
+      "origin_path": "platforms/beken/third_party/tirtc",
+      "abi": {
+        "arch": "arm",
+        "cpu": "cortex-m33",
+        "abi": "eabi-hard-float",
+        "float_abi": "hard",
+        "fpu": "fpv5-sp-d16",
+        "target_rtos": "vendor-rtos",
+        "libc": "vendor-libc"
+      },
+      "capabilities": {
+        "jitter_buffer": false,
+        "https": false,
+        "dtls": false,
+        "sctp": false,
+        "p2p": true
+      },
+      "files": {
+        "lib/libTiRTC.a": "77b2b91c1d98cfd3035b61d3f453541deff0eacc3b7df34fada1d55abcc55478",
+        "manifest/build-info.env": "ecbba81b0789c616e32f733f1e059932658f181f298edd74fc522ec495ca7ff3",
+        "include/tirtc/basedef.h": "23883b8040838fcda10927523536def667cfe7be7fcd8b6f4a1c9410d3e03c04",
+        "include/tirtc/tgtrp.h": "70a20cf235547a92de5ba081066dd0e2e562c036371cf5da5229b3a468350d3f",
+        "include/tirtc/tiRTC.h": "98a2102a40ebff4bd03128b4e6c44c30bc59f0f22071e989cc9ddecf8f47bc84",
+        "include/tirtc/tiRTC_stat.h": "2932246a6a09aad0cc3d8252410b34c349e45ffe052682a6dfc0ac10ee1d6541",
+        "include/tirtc/ticloudstorage.h": "7b4963d656bc2987b3ff04beca6371e695884b564f6b61bcc37a4b5bd761489d",
+        "README.md": "b00c55e2f38ad6889b4244bdb7d4e63fde6c44ae80aa25ffc410577dc3da9054"
       }
     }
   ],

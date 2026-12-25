@@ -7,7 +7,6 @@ from pathlib import Path
 from test_s3_product_regressions import ROOT, function, run_c
 
 ASSETS = ROOT / 'product/assets/icons/wechat_call'
-BK = ROOT / 'firmware/beken/bk7258/lckfb-bk7258-xiaotai'
 ESP = ROOT / 'platforms/esp-idf/components/starter_product/src/starter_product.c'
 
 class SharedUiIcons(unittest.TestCase):
@@ -77,45 +76,6 @@ int main(void){
 }
 ''')
 
-    def test_bk_draws_shared_artwork_without_rgb_bitmap_or_extra_heap(self):
-        source=(ROOT / 'platforms/beken/runtime/src/xiaotai_ui.c').read_text()
-        draw=function(source,'phone_shortcut')
-        self.assertNotIn('xiaotai_phone_shortcut_rgb565',draw)
-        self.assertNotIn('malloc',draw)
-        run_c('#include "'+str(ASSETS / 'icon_small.h')+'"\n'+r'''
-#include <assert.h>
-#include <string.h>
-#define XIAOTAI_UI_HOME_QUICK_CALL_ICON_X 276U
-#define XIAOTAI_UI_HOME_QUICK_CALL_ICON_Y 150U
-typedef struct {uint16_t pixels[320*240];} frame_buffer_t;
-static void pixel(frame_buffer_t *f,int x,int y,uint16_t c){
-    assert(x>=0 && x<320 && y>=0 && y<240);f->pixels[y*320+x]=c;
-}
-static uint16_t frame_pixel(frame_buffer_t *f,int x,int y){return f->pixels[y*320+x];}
-static void circle(frame_buffer_t *f,int cx,int cy,int radius,uint16_t color){
-    for(int y=-radius;y<=radius;y++)for(int x=-radius;x<=radius;x++)
-        if(x*x+y*y<=radius*radius)pixel(f,cx+x,cy+y,color);
-}
-''' + function(source,'blend_rgb565') + draw + r'''
-int main(void){
-    frame_buffer_t frame;memset(&frame,0,sizeof(frame));phone_shortcut(&frame);
-    const uint16_t green=xiaotai_icon_rgb565(XIAOTAI_WECHAT_CALL_BACKGROUND);
-    const uint16_t white=xiaotai_icon_rgb565(XIAOTAI_WECHAT_CALL_FOREGROUND);
-    /* BK preserves the44px hit/layout region; its40px drawn button uses
-     * the same28px glyph as the compact ESP32 UI, centred with8px inset. */
-    for(unsigned y=0;y<28;y++)for(unsigned x=0;x<28;x++){
-        unsigned alpha=xiaotai_icon_alpha4(xiaotai_wechat_call_small,28,28,x,y);
-        int dx=(int)x-14,dy=(int)y-14;
-        int distance=dx*dx+dy*dy;
-        uint16_t base=distance<=19*19 ? green : distance<=20*20 ?
-            xiaotai_icon_rgb565(XIAOTAI_WECHAT_CALL_BORDER) : 0;
-        uint16_t expected=blend_rgb565(white,base,alpha);
-        assert(frame.pixels[(158+y)*320+284+x]==expected);
-    }
-    assert(frame.pixels[149*320+275]==0); /* outside button remains untouched */
-    return 0;
-}
-''')
 
 if __name__=='__main__':
     unittest.main()

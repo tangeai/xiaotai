@@ -3,7 +3,7 @@
 #include "xt_linux.h"
 #include "xiaotai/port/clock.h"
 #include "xiaotai/port/entry.h"
-#include "xiaotai/port/local.h"
+#include "../local.h"
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>

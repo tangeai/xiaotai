@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 #define _GNU_SOURCE
-#include "xiaotai/port/local.h"
+#include "../local.h"
 #include <assert.h>
 #include <errno.h>
 #include <stdio.h>

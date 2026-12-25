@@ -164,6 +164,15 @@ typedef struct {
     void *ctx;
 } xiaotai_live_bind_hooks_t;
 
+/* Bridge slot connecting local REPROVISION / FACTORY_RESET actions from L2
+ * core/desk to upper-layer assembly (core/cloud/assembly/live_start.c), so
+ * core/desk never includes xiaotai/net.h or xiaotai/identity.h directly. */
+typedef struct {
+    xiaotai_err_t (*reprovision)(void *ctx);
+    xiaotai_err_t (*factory_reset)(void *ctx);
+    void *ctx;
+} xiaotai_live_system_hooks_t;
+
 /* Diagnostics for #144 rollback error retention and arbitration counters. */
 typedef struct {
     uint64_t last_media_failed_generation;
@@ -242,8 +251,11 @@ static inline void live_profile_scenes(xiaotai_cloud_service_profile_fields *out
 }
 
 void live_set_video_caps(xiaotai_media_video_capabilities_t caps);
+void live_set_view_playback_capable(bool capable);
 void xiaotai_live_set_media(const xiaotai_live_media_ops_t *ops);
 void xiaotai_live_set_bind_hooks(const xiaotai_live_bind_hooks_t *hooks);
+void xiaotai_live_set_system_hooks(const xiaotai_live_system_hooks_t *hooks);
+void xiaotai_live_notify_system_reset_failed(void);
 
 /* Owner-serialized state projection and event injection entry points. */
 xiaotai_err_t xiaotai_live_set_online(bool online, uint64_t online_generation);

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #pragma once
+#include <stddef.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -7,6 +8,10 @@ extern "C" {
 #endif
 
 /* Opaque display service. Only the rendering task may call it. */
+/* Zeroed CPU-side pixels, never a DMA buffer. Release once after the last
+ * display/canvas reference has been dropped. NULL is safe on release. */
+void *xt_surface_pixels(size_t count, size_t pixel_bytes);
+void xt_surface_free(void *pixels);
 int xt_surface_owner(void);
 int xt_surface_open(unsigned *width, unsigned *height);
 void xt_surface_close(void);

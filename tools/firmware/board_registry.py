@@ -13,14 +13,37 @@ from typing import Any, Iterable
 from . import board_wiring
 
 GENERIC_APP = "firmware/esp-idf/app"
+BEKEN_APP = "firmware/beken/app"
+COMPANION = "products/companion/product.json"
+
+# Original board ID -> (schema, manifest, project). An entry only grants
+# access while the project remains on the migration allowlist.
+LEGACY_BOARDS = {
+    "waveshare-p4-rev3-v3": (2, "boards/waveshare/p4-rev3-v3/board.json",
+                            "firmware/esp-idf/esp32p4/waveshare-p4-xiaotai"),
+    "espressif-esp-mosaico-v3": (2, "boards/espressif/esp-mosaico-v3/board.json",
+                                "firmware/esp-idf/esp32s31/mosaico-s31-xiaotai"),
+    "lckfb-szpi-esp32s3-v3": (2, "boards/lckfb/szpi-esp32s3-v3/board.json",
+                             "firmware/esp-idf/esp32s3/szpi-s3-xiaotai"),
+    "xmini-c3-v3-v3": (2, "boards/xmini/c3-v3-v3/board.json",
+                      "firmware/esp-idf/esp32c3/xmini-c3-xiaotai"),
+    "lckfb-esp32s3": (1, "boards/lckfb/esp32s3/board.json",
+                     "firmware/esp-idf/esp32s3/lckfb-esp32s3-xiaotai"),
+    "m5stack-cores3-lite": (1, "boards/m5stack/cores3-lite/board.json",
+                           "firmware/esp-idf/esp32s3/m5stack-cores3-lite"),
+}
+LEGACY_PROJECTS = {path: project for version, path, project in LEGACY_BOARDS.values() if version == 2}
+RAM_LIMITS = {"esp32c6": 512 * 1024}
 
 
 ID_PATTERN = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 LINUX_APP = "firmware/linux"
-LINUX_SDK = {"name": "luckfox-pico-buildroot", "version": "824b817f889c2cbff1d48fcdb18ab494a68f69d1"}
+LINUX_SDK_BY_TARGET = {
+    "rv1106": {"name": "luckfox-pico-buildroot", "version": "824b817f889c2cbff1d48fcdb18ab494a68f69d1"},
+}
 PLATFORM_TARGETS = {
-    "linux": {"rv1106"},
-    "esp-idf": {"esp32c3", "esp32s3", "esp32p4", "esp32s31"},
+    "linux": set(LINUX_SDK_BY_TARGET),
+    "esp-idf": {"esp32c3", "esp32c6", "esp32s3", "esp32p4", "esp32s31"},
     "beken": {"bk7258", "bk7259"},
 }
 MIGRATION_STAGES = {"legacy-project", "platform-project", "board-adapter"}
@@ -143,13 +166,23 @@ def load_layout_profiles(root: Path) -> dict[str, dict[str, Any]]:
 
 
 PERIPHERAL_FIELDS = {
-    "display": {"kind", "width", "height", "color_bits", "count", "part"},
+    "display": {"kind", "width", "height", "color_bits", "count", "full_ui_capable", "part"},
     "touch": {"part"},
     "camera": {"width", "height", "codec", "part"},
     "microphone": {"sample_rate_hz", "channels", "part"},
     "speaker": {"sample_rate_hz", "channels", "part"},
     "buttons": {"count", "part"},
 }
+
+
+def validate_display(device: dict[str, Any]) -> None:
+    count = device.get("count", 1)
+    if type(count) is not int or not 1 <= count <= 65536:
+        raise ManifestError("peripherals.display.count must be an integer in 1..65536",
+                            "/peripherals/display/count")
+    if "full_ui_capable" in device and type(device["full_ui_capable"]) is not bool:
+        raise ManifestError("peripherals.display.full_ui_capable must be boolean",
+                            "/peripherals/display/full_ui_capable")
 
 
 def _validate_peripherals(spec: Any, capabilities: set[str], layout: str | None) -> None:
@@ -167,6 +200,8 @@ def _validate_peripherals(spec: Any, capabilities: set[str], layout: str | None)
         if ("width" in device) != ("height" in device):
             raise ManifestError(f"peripherals.{name} requires both width and height",
                                 f"/peripherals/{name}/" + ("height" if "width" in device else "width"))
+        if name == "display":
+            validate_display(device)
         for key in {"width", "height", "color_bits", "count", "sample_rate_hz", "channels"} & device.keys():
             if type(device[key]) is not int or device[key] <= 0:
                 raise ManifestError(f"peripherals.{name}.{key} must be a positive integer")
@@ -183,7 +218,137 @@ def _validate_peripherals(spec: Any, capabilities: set[str], layout: str | None)
                 raise ManifestError("peripherals.camera.codec disagrees with board capabilities", "/peripherals/camera/codec")
 
 
+SYSTEM_KEYS = ("boot", "power", "reset")
+USER_KEYS = ("main", "vol_up", "vol_down", "ptt", "call", "aux1", "aux2")
+
+
+def _validate_keys(data: dict[str, Any], capabilities: set[str]) -> None:
+    """The direct registry and generator also run without a JSON Schema validator."""
+    keys = data["keys"]
+    if not isinstance(keys, list):
+        raise ManifestError("/keys expected an array", "/keys")
+    required = {"name", "role", "software_readable"}
+    names = set()
+    has_main = False
+    readable = 0
+    for index, key in enumerate(keys):
+        path = f"/keys/{index}"
+        if not isinstance(key, dict) or not required <= key.keys() <= required | {"as"}:
+            raise ManifestError(f"{path} requires name, role, software_readable and optional as", path)
+        name = key["name"]
+        if name not in SYSTEM_KEYS + USER_KEYS or name in names:
+            raise ManifestError(f"{path}/name unknown or duplicate key {name!r}", path + "/name")
+        names.add(name)
+        if key["role"] != ("system" if name in SYSTEM_KEYS else "user"):
+            raise ManifestError(f"{path}/role disagrees with {name}", path + "/role")
+        value = key["software_readable"]
+        if type(value) is not bool or (name == "reset" and value) or (name in USER_KEYS and not value):
+            raise ManifestError(f"{path}/software_readable invalid for {name}", path + "/software_readable")
+        if "as" in key and (key["as"] != "main" or name not in ("boot", "power") or not value):
+            raise ManifestError(f"{path}/as only readable boot or power may supply main", path + "/as")
+        if name == "main" or "as" in key:
+            if has_main:
+                raise ManifestError(f"{path} duplicate source of main", path)
+            has_main = True
+        readable += value
+    if not readable:
+        return
+    buttons = data["peripherals"].get("buttons", {})
+    if "buttons" not in capabilities or buttons.get("presence") not in ("required", "optional"):
+        raise ManifestError("readable keys require buttons capability and present peripherals.buttons", "/keys")
+    count = buttons.get("count")
+    if count is None:
+        raise ManifestError("readable keys require peripherals.buttons.count", "/peripherals/buttons/count")
+    if readable > count:
+        raise ManifestError(f"{readable} readable keys exceed peripherals.buttons.count ({count})", "/keys")
+    wired = board_wiring.button_capacity(data)
+    if wired is not None and readable > wired:
+        raise ManifestError(f"{readable} readable keys exceed wired buttons ({wired})", "/keys")
+
+
+def _variant_board(data: dict[str, Any], item: dict[str, Any], index: int) -> dict[str, Any]:
+    """A variant replaces whole peripheral descriptors, leaving other devices intact."""
+    overrides = item.get("peripherals", {})
+    _validate_peripherals(overrides, set(data["capabilities"]), None)
+    absent = {name for name, spec in overrides.items() if spec["presence"] == "absent"}
+    caps = [cap for cap in data["capabilities"] if absent.isdisjoint(CAPABILITY_PERIPHERALS.get(cap, ()))]
+    board = {**data, "capabilities": caps, "peripherals": {**data["peripherals"], **overrides},
+             "variants": [{"name": item["name"], "default": True}]}
+    try:
+        if "buttons" in overrides and "keys" in board:
+            _validate_keys(board, set(caps))
+        _validate_capabilities(overrides, set(caps), partial=True)
+    except ManifestError as exc:
+        pointer = "/peripherals/buttons" if exc.path == "/keys" else exc.path
+        raise ManifestError(f"variant {item['name']}: {exc}", f"/variants/{index}{pointer}") from None
+    return board
+
+
+def select_variant(data: dict[str, Any], variant: str | None = None) -> dict[str, Any]:
+    """Resolve one validated board before checking the product or generating config."""
+    variants = data.get("variants", [])
+    if not variants and variant is None:
+        return data
+    for index, item in enumerate(variants):
+        selected = item["default"] if variant is None else item["name"] == variant
+        if selected:
+            if len(variants) == 1 and "peripherals" not in item:
+                return data
+            return _variant_board(data, item, index)
+    raise ManifestError(f"unknown variant {variant!r}", "/variants")
+
+
+def _validate_project(root: Path, path: Path, data: dict[str, Any]) -> None:
+    """Bind native projects to their owners even when validating a single manifest."""
+    project = data["project_dir"]
+    # Embedded Linux has one shared CMake project at the platform root.
+    # Its existing desktop sample is never a physical board target.
+    expected = LINUX_APP if data["platform"] == "linux" else f"firmware/{data['platform']}/app"
+    if data["schema_version"] == 2 and project == expected:
+        return
+    manifest = path.resolve()
+    registered = manifest.is_relative_to((root / "boards").resolve())
+    owner = LEGACY_BOARDS.get(data["id"])
+    # External drafts have no repository layout. A copy claiming a known ID
+    # and a native project must still match the ID's registered project.
+    if not registered and (owner is None or not project.startswith("firmware/")):
+        return
+    if not (root / "firmware").is_dir() and not project.startswith("firmware/"):
+        return
+    if (owner and owner[0] == data["schema_version"] and owner[2] == project
+            and (not registered or manifest == root.resolve() / owner[1])
+            and Path(project).parts[1:3] == (data["platform"], data["target"])):
+        allowlist = root / "tools/firmware_layout_allowlist.txt"
+        if allowlist.is_file() and any(line.partition("#")[0].strip() == project
+                                       for line in allowlist.read_text(encoding="utf-8").splitlines()):
+            return
+    if data["schema_version"] == 1:
+        raise ManifestError(f"project_dir {project} is not an allowlisted project for {data['id']}", "/project_dir")
+    raise ManifestError(f"project_dir must use the shared project {expected}", "/project_dir")
+
+
+def _validate_memory(data: dict[str, Any]) -> None:
+    """A draft has no product yet. Even the smallest shared build must fit."""
+    limit = RAM_LIMITS.get(data["target"])
+    if limit is None:
+        return
+    resources = data.get("resources", {})
+    ram = resources.get("ram_bytes")
+    if type(ram) is not int or not 0 < ram <= limit:
+        raise ManifestError(f"resources.ram_bytes must declare internal RAM in 1..{limit}", "/resources/ram_bytes")
+
+    from . import product_build
+
+    reserved = resources.get("reserved_bytes", {}).get("ram_bytes", 0)
+    minimum = reserved + sum(product_build.ALLOWANCES[name][1] * 1024 for name in ("runtime", "wifi"))
+    if minimum > ram:
+        raise ManifestError(f"OVER_BUDGET: shared runtime and reservations need {minimum} bytes, capacity {ram}",
+                            "/resources/ram_bytes")
+
+
 def _validate_schema2_hardware(data: dict[str, Any], capabilities: set[str]) -> None:
+    """Common gate for strict single-file validation, registry and generation."""
+    _validate_memory(data)
     tier = data["tier"]
     if not isinstance(tier, str) or tier not in TIERS:
         raise ManifestError("tier must be T1, T2, or T3")
@@ -191,10 +356,28 @@ def _validate_schema2_hardware(data: dict[str, Any], capabilities: set[str]) -> 
         raise ManifestError("tier T3 requires the camera-h264 capability", "/tier")
     peripherals = data["peripherals"]
     _validate_peripherals(peripherals, capabilities, None)
+    if "keys" in data:
+        _validate_keys(data, capabilities)
+    # Top-level keys are common to all variants. Check even the non-default
+    # variants here so strict single-file validation and generation agree.
+    variants = _require_type(data, "variants", list)
+    for index, item in enumerate(variants):
+        if not isinstance(item, dict) or not {"name", "default"} <= item.keys():
+            raise ManifestError("each variant requires default, name", f"/variants/{index}")
+        if "peripherals" in item:
+            _variant_board(data, item, index)
+    _validate_capabilities(peripherals, capabilities)
+    try:
+        board_wiring.validate_routes(data)
+    except board_wiring.WiringError as exc:
+        raise ManifestError(str(exc), exc.path) from None
+
+
+def _validate_capabilities(peripherals, capabilities, *, partial=False):
     present = {name for name, device in peripherals.items() if device["presence"] != "absent"}
     for capability, names in CAPABILITY_PERIPHERALS.items():
         missing = [name for name in names if name not in present]
-        if capability in capabilities and missing:
+        if not partial and capability in capabilities and missing:
             raise ManifestError(
                 f"capability {capability} requires peripherals: {', '.join(missing)}", f"/peripherals/{missing[0]}"
             )
@@ -205,12 +388,27 @@ def _validate_schema2_hardware(data: dict[str, Any], capabilities: set[str]) -> 
             raise ManifestError(f"peripherals.{name} is declared without a matching capability", f"/peripherals/{name}/presence")
 
 
+def validate_board_facts(root: Path, path: Path, data: dict[str, Any]) -> dict[str, Any]:
+    """Use the same project identity for ownership, uniqueness, dispatch and generation."""
+    try:
+        project = _resolve_inside(root, data["project_dir"].replace("\\", "/"), "project_dir")
+    except ManifestError as exc:
+        raise ManifestError(str(exc), "/project_dir") from None
+    data = {**data, "project_dir": project.relative_to(root.resolve()).as_posix()}
+    _validate_project(root, path, data)
+    if data["schema_version"] == 2:
+        _validate_schema2_hardware(data, set(data["capabilities"]))
+    return data
+
+
 def validate_manifest(
     root: Path,
     path: Path,
     data: dict[str, Any],
     interaction_profiles: dict[str, dict[str, Any]],
     layout_profiles: dict[str, dict[str, Any]],
+    *,
+    check_project: bool = True,
 ) -> Board:
     required = {
         "schema_version", "id", "vendor", "model", "revision", "platform",
@@ -221,9 +419,14 @@ def validate_manifest(
     version = data.get("schema_version")
     if type(version) is not int or version not in SCHEMA_VERSIONS:
         raise ManifestError("schema_version must be 1 or 2")
+    managed = version == 2 and data.get("platform") == "beken"
     if version == 2:
         required |= {"tier", "peripherals"}
-        optional.add("wiring")
+        optional.add("keys")
+        if managed:
+            required.add("sdk_managed")
+        else:
+            optional.add("wiring")
     missing = sorted(required - data.keys())
     unknown = sorted(data.keys() - required - optional)
     if missing:
@@ -242,11 +445,6 @@ def validate_manifest(
 
     platform = _require_type(data, "platform", str)
     target = _require_type(data, "target", str)
-    if platform not in PLATFORM_TARGETS:
-        raise ManifestError(f"unsupported platform: {platform}")
-    if target not in PLATFORM_TARGETS[platform]:
-        raise ManifestError(f"target {target} does not belong to platform {platform}")
-
     sdk = _require_type(data, "sdk", dict)
     if set(sdk) != {"name", "version"} or not all(
         isinstance(sdk[key], str) and sdk[key].strip() for key in ("name", "version")
@@ -263,7 +461,7 @@ def validate_manifest(
     base = {"flash_bytes", "psram_bytes"}
     optional = {"ram_bytes", "reserved_bytes", "octal_memory"} if version == 2 else set()
     if platform == "linux":
-        if version != 2 or data["project_dir"] != LINUX_APP or sdk != LINUX_SDK:
+        if version != 2 or data["project_dir"] != LINUX_APP or sdk != LINUX_SDK_BY_TARGET.get(target):
             raise ManifestError("embedded Linux requires the shared project, schema 2 and the pinned SDK")
         if data.get("status") != "bring-up" or "wiring" in data:
             raise ManifestError("embedded Linux requires bring-up status and kernel-managed peripherals")
@@ -295,14 +493,23 @@ def validate_manifest(
         for key, amount in reserved.items():
             if key not in base | {"ram_bytes"} or type(amount) is not int or not 0 <= amount <= (resources.get(key) or 0):
                 raise ManifestError(f"invalid resources.reserved_bytes.{key}")
-        _validate_schema2_hardware(data, set(capabilities))
-        if "wiring" in data:
-            try:
-                board_wiring.validate(data)
-            except ValueError as exc:
-                raise ManifestError(str(exc)) from None
-            if data["wiring"].get("hooks") and not path.with_name("board_hooks.c").is_file():
-                raise ManifestError("wiring.hooks requires board_hooks.c")
+    data = validate_board_facts(root, path, data)
+
+    if platform not in PLATFORM_TARGETS:
+        raise ManifestError(f"unsupported platform: {platform}")
+    if target not in PLATFORM_TARGETS[platform]:
+        raise ManifestError(f"target {target} does not belong to platform {platform}")
+    if managed != (data["project_dir"] == BEKEN_APP):
+        raise ManifestError(f"{BEKEN_APP} requires a schema 2 Beken board and vice versa")
+    if target == "esp32c6" and (version != 2 or "wiring" not in data):
+        raise ManifestError("esp32c6 requires schema 2 wiring", "/wiring")
+    if version == 2 and (managed or "wiring" in data):
+        try:
+            board_wiring.validate_drivers(data)
+        except board_wiring.WiringError as exc:
+            raise ManifestError(str(exc), exc.path) from None
+        if data.get("wiring", {}).get("hooks") and not path.with_name("board_hooks.c").is_file():
+            raise ManifestError("wiring.hooks requires board_hooks.c")
 
     variants = _require_type(data, "variants", list)
     if not variants:
@@ -328,8 +535,6 @@ def validate_manifest(
         if not isinstance(variant["default"], bool):
             raise ManifestError("variant default must be boolean")
         if version == 2:
-            if "peripherals" in variant:
-                _validate_peripherals(variant["peripherals"], set(capabilities), None)
             variant_names.append(name)
             default_count += int(variant["default"])
             continue
@@ -363,7 +568,7 @@ def validate_manifest(
             _validate_peripherals(variant["peripherals"], set(capabilities), layout_profile)
         variant_names.append(name)
         default_count += int(variant["default"])
-    if "wiring" in data and variants != [{"name": "default", "default": True}]:
+    if (managed or "wiring" in data) and variants != [{"name": "default", "default": True}]:
         raise ManifestError("wiring requires a single default variant")
     if platform == "linux":
         _require_linux_variant(data)
@@ -376,18 +581,18 @@ def validate_manifest(
     if set(migration) != {"stage"} or migration["stage"] not in MIGRATION_STAGES:
         raise ManifestError("migration.stage is invalid")
 
-    project_dir = _resolve_inside(root, data["project_dir"], "project_dir")
-    if not project_dir.is_dir():
-        raise ManifestError(f"project_dir does not exist: {data['project_dir']}")
-    required_marker = "CMakeLists.txt"
-    if not (project_dir / required_marker).is_file():
-        raise ManifestError(f"project_dir is missing {required_marker}")
-    if platform == "beken" and not (project_dir / "tools" / "build.sh").is_file():
-        raise ManifestError("Beken project is missing tools/build.sh")
+    if check_project:
+        project_dir = root / data["project_dir"]
+        if not project_dir.is_dir():
+            raise ManifestError(f"project_dir does not exist: {data['project_dir']}")
+        if not (project_dir / "CMakeLists.txt").is_file():
+            raise ManifestError("project_dir is missing CMakeLists.txt")
+        if platform == "beken" and not (project_dir / "tools" / "build.sh").is_file():
+            raise ManifestError("Beken project is missing tools/build.sh")
     if data["project_dir"] == GENERIC_APP:
         if "wiring" not in data:
             raise ManifestError("generic app requires wiring")
-    elif not (path.parent / "README.md").is_file():
+    elif not managed and not (path.parent / "README.md").is_file():
         raise ManifestError("board directory is missing README.md")
 
     if data.get("status", "released") not in STATUSES:
@@ -429,7 +634,7 @@ def load_boards(root: Path) -> list[Board]:
                 f"{board.manifest_path.relative_to(root)}"
             )
         seen[board.id] = board.manifest_path
-        if board.project_dir not in (GENERIC_APP, LINUX_APP) and board.project_dir in projects:
+        if board.project_dir not in (GENERIC_APP, BEKEN_APP, LINUX_APP) and board.project_dir in projects:
             errors.append(
                 f"project_dir {board.project_dir} is registered by multiple boards; "
                 "use a platform-project manifest only after it selects one board adapter"
@@ -454,7 +659,26 @@ def _require_linux_variant(data: dict[str, Any]) -> None:
         raise ManifestError("embedded Linux currently supports only the default hardware variant")
 
 
-def build_command(root: Path, board: Board, variant: str) -> tuple[list[str], Path]:
+def beken_build_dir(root: Path, board: Board, variant: str, product: Path = Path(COMPANION)) -> Path:
+    product_id = product.parent.name
+    if product.name != "product.json" or not ID_PATTERN.fullmatch(product_id):
+        raise ManifestError("--product must select <product-id>/product.json")
+    return board.project_path(root) / "build" / board.id / product_id / variant
+
+
+def build_command(
+    root: Path,
+    board: Board,
+    variant: str,
+    product: Path | None = None,
+    *,
+    out: Path | None = None,
+    factory_updater: Path | None = None,
+) -> tuple[list[str], Path]:
+    if product is not None and board.project_dir not in (BEKEN_APP, GENERIC_APP):
+        raise ManifestError("--product requires a schema 2 shared-app board")
+    if (out is not None or factory_updater is not None) and board.project_dir != GENERIC_APP:
+        raise ManifestError("--out and --factory-updater require a schema 2 ESP-IDF shared-app board")
     if not board.has_variant(variant):
         raise ManifestError(f"{board.id}: unknown variant {variant}")
     project_dir = board.project_path(root)
@@ -463,13 +687,31 @@ def build_command(root: Path, board: Board, variant: str) -> tuple[list[str], Pa
         return [sys.executable, "tools/build_linux.py", "--board", str(board.manifest_path.resolve()),
                 "--product", "products/smart-terminal/product.json"], root
     if board.project_dir == GENERIC_APP:
-        return [sys.executable, "tools/build_3_0.py", "--board", str(board.manifest_path.resolve()),
-                "--product", "products/companion/product.json"], root
+        selected_product = product or Path(COMPANION)
+        command = [
+            sys.executable,
+            "tools/build_3_0.py",
+            "--board",
+            str(board.manifest_path.resolve()),
+            "--product",
+            selected_product.as_posix(),
+        ]
+        if out is not None:
+            command.extend(["--out", str(out.resolve())])
+        if factory_updater is not None:
+            command.extend(["--factory-updater", str(factory_updater.resolve())])
+        return command, root
     if board.data["platform"] == "esp-idf":
         if len(board.data["variants"]) > 1 or variant != "default":
             # Forward named singleton variants to override stale native caches.
             return ["idf.py", f"-DXIAOTAI_BOARD_VARIANT={variant}", "build"], project_dir
         return ["idf.py", "build"], project_dir
     if board.data["platform"] == "beken":
+        if board.data["schema_version"] == 2:
+            product = product or Path(COMPANION)
+            work = beken_build_dir(root, board, variant, product)
+            return ["bash", "tools/build.sh", "--board", str(board.manifest_path.resolve()),
+                    "--product", str((root / product).resolve()), "--variant", variant,
+                    "--out", str(work / "out"), "--generated-dir", str(work / "generated")], project_dir
         return ["bash", "tools/build.sh", *([variant] if len(board.data["variants"]) > 1 else [])], project_dir
     raise ManifestError(f"unsupported platform: {board.data['platform']}")

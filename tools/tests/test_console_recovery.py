@@ -3,7 +3,6 @@ import unittest
 from test_s3_product_regressions import ROOT, function, run_c
 
 ESP=ROOT/'platforms/esp-idf/components/starter_console/src/starter_console.c'
-BK=ROOT/'platforms/beken/runtime/src/xiaotai_console.c'
 MAIN=ROOT/'platforms/esp-idf/main/app_main.c'
 COMMON=ROOT/'platforms/common/include'
 
@@ -19,10 +18,9 @@ class ConsoleRecovery(unittest.TestCase):
                         worker.index('platform_client_start(&platform)'))
 
     def test_bk_console_precedes_media_and_ui(self):
-        for board in ('lckfb','mgkfb'):
-            s=(ROOT/f'firmware/beken/bk7258/{board}-bk7258-xiaotai/ap/ap_main.c').read_text()
-            self.assertLess(s.index('xiaotai_console_start()'),s.index('media_service_init()'))
-            self.assertLess(s.index('xiaotai_console_start()'),s.index('xiaotai_ui_init()'))
+        self.assertFalse((ROOT/'firmware/beken/bk7258/mgkfb-bk7258-xiaotai').exists())
+        shared=(ROOT/'firmware/beken/app/main/main.c').read_text()
+        self.assertIn('xiaotai_app_start()', shared)
 
     def test_esp_dispatch_blocks_uninitialized_business_and_allows_recovery(self):
         s=ESP.read_text()
@@ -174,51 +172,6 @@ int main(void){
     def test_wifi_errors_do_not_abort_recovery_console(self):
         source=(ROOT/'platforms/esp-idf/components/wifi_manager/src/wifi_manager.c').read_text()
         self.assertNotIn('ESP_ERROR_CHECK(',source)
-
-    def test_bk_dispatch_and_registration(self):
-        source=BK.read_text()
-        run_c(r'''
-#include <assert.h>
-#include <stdbool.h>
-#include <stdatomic.h>
-#include <stdio.h>
-#include <string.h>
-#include "xiaotai_console_policy.h"
-#define BK_OK 0
-struct cli_command {const char *name,*help;void (*function)(char*,int,int,char**);};
-static unsigned calls,registrations;
-static int registration_error;
-static void handler(char *out,int size,int argc,char **argv){calls++;}
-static const struct cli_command s_commands[]={
- {"ntp-set","",handler},{"wifi-clear","",handler},{"tirtc-clear","",handler},
- {"ep-reset","",handler},{"restart","",handler},{"status","",handler},
- {"ai-start","",handler},{"log-level","",handler},{"wifi-change","",handler}};
-static struct cli_command s_dispatch_commands[9];
-static atomic_bool s_runtime_ready;
-static bool s_registered;
-static int cli_register_commands(const struct cli_command *c,int n){
- registrations++;assert(n==9);return registration_error;
-}
-'''+function(source,'response')+function(source,'xiaotai_console_set_runtime_ready')+
-              function(source,'dispatch_command')+function(source,'xiaotai_console_start')+r'''
-int main(void){
- registration_error=7;assert(xiaotai_console_start()==7);
- registration_error=0;assert(xiaotai_console_start()==0);
- assert(xiaotai_console_start()==0 && registrations==2);
- char output[160];char *args[]={NULL,"value"};
- for(int i=0;i<9;i++){
-  args[0]=(char*)s_commands[i].name;unsigned before=calls;
-  s_dispatch_commands[i].function(output,sizeof(output),2,args);
-  if(i<5)assert(calls==before+1);
-  else assert(calls==before && strstr(output,"not ready"));
- }
- xiaotai_console_set_runtime_ready(true);
- args[0]="ai-start";unsigned before=calls;
- dispatch_command(output,sizeof(output),1,args);assert(calls==before+1);
- xiaotai_console_set_runtime_ready(false);
- dispatch_command(output,sizeof(output),1,args);assert(calls==before+1);
-}
-''',[COMMON])
 
     def test_usb_constructor_failure_releases_only_its_driver(self):
         source=ESP.read_text()

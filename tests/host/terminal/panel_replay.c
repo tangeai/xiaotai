@@ -2,7 +2,8 @@
 /* Exercise real LVGL input, render, page switching and the public intent API.
  * No framebuffer, identity store, network access or cloud credentials. */
 #include "xiaotai/surface.h"
-#include "xiaotai/terminal_ui.h"
+#include "companion_ui.h"
+#include "xiaotai/ui_contract.h"
 #include "xiaotai/terminal_view.h"
 #include "ui_fonts.h"
 #include "ui_caption.h"
@@ -48,6 +49,32 @@ const char *xt_surface_error(void) { return "test surface"; }
 uint64_t xt_surface_millis(void) { return now; }
 
 void app_ui_snapshot(AppUiSnapshot *out) { *out=view; }
+xiaotai_err_t xiaotai_ui_post(const xiaotai_ui_request_t *q)
+{
+    assert(q && q->version==XIAOTAI_UI_CONTRACT_VERSION && q->size==sizeof(*q));
+    last=(AppUiRequest){0};
+    switch (q->action) {
+    case XIAOTAI_UI_AI_START:
+        assert(!q->generation);
+        last.action=APP_UI_ACT_AI_START;
+        break;
+    case XIAOTAI_UI_BIND_CONFIRM: case XIAOTAI_UI_BIND_CANCEL:
+        assert(q->generation==421);
+        last.action=q->action==XIAOTAI_UI_BIND_CONFIRM?APP_UI_ACT_BIND_CONFIRM:APP_UI_ACT_BIND_DECLINE;
+        last.action_scope.ticket_generation=view.binding_ticket;
+        break;
+    case XIAOTAI_UI_DIAL:
+        assert(q->generation==601 && q->value==2);
+        last.action=APP_UI_ACT_CALL;
+        last.index=q->value;
+        last.contact_owner_epoch=view.contact_owner_epoch;
+        strcpy(last.text,view.contacts[0].id);
+        break;
+    default: assert(0);
+    }
+    ++actions;
+    return XIAOTAI_OK;
+}
 int app_ui_submit(const AppUiRequest *r) { last=*r; ++actions; return 0; }
 int app_network_snapshot(XtNetworkSnapshot *out)
 {
@@ -176,6 +203,7 @@ static void swipe_and_dial(void)
     drag(380,315,-32,0,2);
     assert(actions==before && screen[680][340]==active);
     tap(350,310,APP_UI_ACT_AI_START,0);
+    view.book_generation=601;
     view.contact_owner_epoch=81;
     view.contact_count=2;
     view.contacts[0]=(AppUiContact){.id="device",.name="客厅",.index=2,.online=true};
@@ -259,6 +287,7 @@ int main(void)
     tap(160,630,APP_UI_ACT_RECONNECT,0);
     view.binding_code[0]=0;
     view.binding_expires=0;
+    view.binding_generation=421;
     view.binding_ticket=27;
     ++view.revision;
     capture("confirm.bgra");

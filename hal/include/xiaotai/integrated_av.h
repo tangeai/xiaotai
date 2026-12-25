@@ -21,8 +21,6 @@ void xt_hal_av_detect(bool enabled);
 void xt_hal_av_capture_info(xt_capture_info_t *out);
 void xt_hal_av_flush(void);
 bool xt_hal_camera_portrait(void);
-void xt_hal_camera_key(void);
-bool xt_hal_camera_is_key(void);
 
 #ifdef __cplusplus
 }

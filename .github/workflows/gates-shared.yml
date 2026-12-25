@@ -4,15 +4,15 @@ on:
   pull_request:
     branches: [3.0, 2.1]
   push:
-    branches: [3.0, 2.1]
+    branches: ['3.0']
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: gates-shared-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   secrets:
@@ -21,15 +21,24 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
 
       - name: Install Python
         run: |
           sudo apt-get update
           sudo apt-get install --yes python3
 
-      - name: Scan tracked files for secrets and unlisted binaries
+      - name: Scan tracked files and every commit for unlisted artifacts
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
-          python3 tools/check_commit_hygiene.py
+          if [ -n "$BASE_SHA" ]; then
+            python3 tools/check_commit_hygiene.py --base "$BASE_SHA"
+          else
+            python3 tools/check_commit_hygiene.py
+          fi
           python3 tools/tests/test_github_guardrails.py
 
   firmware-layout:

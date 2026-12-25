@@ -4,7 +4,7 @@ from test_s3_product_regressions import ROOT, function, run_c
 
 class BoardAudioRetry(unittest.TestCase):
     def test_partial_hardware_start_rolls_back_and_success_is_idempotent(self):
-        for path in ['boards/lckfb/esp32s3/board_adapter.c', 'boards/m5stack/cores3-lite/board_adapter.c', 'firmware/esp-idf/esp32p4/waveshare-touch-lcd-43c/components/starter_media/src/starter_media.c']:
+        for path in ['boards/lckfb/esp32s3/board_adapter.c', 'boards/m5stack/cores3-lite/board_adapter.c']:
             with self.subTest(path=path):
                 source=(ROOT/path).read_text();p4='esp32p4' in path
                 fn='p4_audio_start' if p4 else 'szpi_board_audio_init'

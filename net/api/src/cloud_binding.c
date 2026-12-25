@@ -520,6 +520,7 @@ static xiaotai_err_t launch(Session *s, int64_t end)
                                  .entry = worker,
                                  .arg = a,
                                  .stack_bytes = 12288,
+                                 .stack = XIAOTAI_MEM_BULK,
                                  .priority = 4,
                                  .core = XIAOTAI_CORE_ANY};
     e = xiaotai_task_create(&cfg, &a->worker);

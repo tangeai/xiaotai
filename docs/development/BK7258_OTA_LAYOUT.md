@@ -36,7 +36,7 @@
 
 - `tools/build_tools/build_process/bk_sdk/bk_ota_pack.py` 的非 A/B 分支将 CP、AP 按配置的地址合并并打成 RBL。`bk_ota_partition.py::gen_ota_json` 将分区名 ota 映射为 bootloader 使用的 download。`handle_bootloader_bin` 将分区描述附加到引导镜像；启用新布局时需通过 USB 首刷包含新引导表的整包。
 - 两块板的 AP 均启用 `CONFIG_OTA_FUNCTION`，关闭 `CONFIG_HTTP_AB_PARTITION`、`CONFIG_SECURE_OTA_XIP` 和 SDK 的 `CONFIG_OTA_HTTPS`。小钛 OTA 通过 WebClient 下载，并由普通 bootloader 安装。引导器解码工作区占用仍需实测。
-- [BK7258 OTA 下载器](../../platforms/beken/runtime/src/xiaotai_bk_ota.c)将 RBL 写入 `BK_PARTITION_OTA`，逐扇区读回并校验长度和 SHA-256。校验通过后，控制线程等待设备空闲并提示重启，下载线程最后提交有效头部，再触发重启。旧暂存内容的失效顺序、断电和引导器验包仍需专项实测。
+- BK7258 OTA 下载流程将 RBL 写入 `BK_PARTITION_OTA`，逐扇区读回并校验长度和 SHA-256。校验通过后，控制线程等待设备空闲并提示重启，下载线程最后提交有效头部，再触发重启。旧暂存内容的失效顺序、断电和引导器验包仍需专项实测。
 - 安装阶段会覆盖原有 CP/AP。SDK 随附普通 BK7258 引导程序为预编译文件，SHA-256 为 `53120001cb5b87307567ca0cedd4a94823e7dd726f841b1f4f6abb520c462919`。二进制含头部、包体 CRC 和哈希检查信息。随包 7231 手册说明搬运覆盖流程；这些资料不足以证明 **7258 搬运中断电可以自动续装**。需要厂商实现依据或两块板在 CP、AP 擦写中分别断电的实测。
 - 安装后只有一份可执行 CP/AP。新应用启动失败时无法选择旧应用自动回滚。可行的补救是安装前核对板型、完整摘要、大小，先小范围试装，并保留 USB 整包恢复。若产品必须支持现场无人值守自动回滚，需要另行设计双应用槽或外置存储。
 

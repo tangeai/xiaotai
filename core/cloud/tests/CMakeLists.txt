@@ -30,7 +30,7 @@ target_link_options(cloud_live_binding PRIVATE
     LINKER:--wrap=xiaotai_kv_backend_commit LINKER:--wrap=xiaotai_kv_get_str
     LINKER:--wrap=xiaotai_clock_synced LINKER:--wrap=xiaotai_mqtt_create_with_options
     LINKER:--wrap=xiaotai_mqtt_subscribe LINKER:--wrap=xiaotai_mqtt_publish
-    LINKER:--wrap=xiaotai_cloud_service_bind_close)
+    LINKER:--wrap=xiaotai_cloud_service_bind_close LINKER:--wrap=xiaotai_task_create)
 target_include_directories(cloud_live_binding PRIVATE ../src)
 if(TEST cloud_live_binding)
     set_tests_properties(cloud_live_binding PROPERTIES LABELS cloud TIMEOUT 30)
@@ -44,7 +44,10 @@ target_link_options(cloud_live_start PRIVATE
     LINKER:--wrap=xiaotai_mqtt_create LINKER:--wrap=xiaotai_mqtt_create_with_options LINKER:--wrap=xiaotai_mqtt_subscribe
     LINKER:--wrap=xiaotai_mqtt_publish LINKER:--wrap=xiaotai_presence_publish
     LINKER:--wrap=xiaotai_cloud_service_online_start LINKER:--wrap=xiaotai_cloud_service_online_stop
-    LINKER:--wrap=xiaotai_cloud_service_session_destroy LINKER:--wrap=first_identity_install)
+    LINKER:--wrap=xiaotai_cloud_service_session_destroy LINKER:--wrap=first_identity_install
+    LINKER:--wrap=xiaotai_mem_free LINKER:--wrap=xiaotai_live_wipe LINKER:--wrap=xiaotai_run LINKER:--wrap=xiaotai_restart
+    LINKER:--wrap=xiaotai_intent_post LINKER:--wrap=xiaotai_task_exit
+    LINKER:--wrap=xiaotai_task_create)
 if(TEST cloud_live_start)
     set_tests_properties(cloud_live_start PROPERTIES LABELS cloud TIMEOUT 30)
 endif()

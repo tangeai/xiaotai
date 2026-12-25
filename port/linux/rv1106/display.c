@@ -13,7 +13,7 @@
 #include <sys/mman.h>
 #include <time.h>
 #include <unistd.h>
-#include "xiaotai/port/panel.h"
+#include "panel_driver.h"
 #include <glob.h>
 #include <pthread.h>
 #include <stdarg.h>

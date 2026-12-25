@@ -91,7 +91,6 @@ typedef struct TIRTCCALLBACKS {
     void (*on_command)(tirtc_conn_t hconn, uint32_t cmdw, const void *data, uint32_t len);
     void (*on_request_key_frame)(tirtc_conn_t hconn, uint8_t stream_id);
 } TIRTCCALLBACKS;
-#define XIAOTAI_RTC_EXTENDED_SDK 1
 
 typedef void (*TIRTCCONNECTCALLBACK)(int error, tirtc_conn_t hconn, void *user_data);
 

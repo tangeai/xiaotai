@@ -24,7 +24,8 @@ PROFILES = {
 }
 
 
-def stage(board_path: Path, product: Path, out: Path, sdk: Path | None):
+def stage(board_path: Path, product: Path, out: Path, sdk: Path | None,
+          factory_updater: Path | None = None):
     board, resolved = gen.validate(gen.ROOT, board_path, product)
     target = board["target"]
     if board["platform"] != "esp-idf" or target not in PROFILES:
@@ -36,6 +37,14 @@ def stage(board_path: Path, product: Path, out: Path, sdk: Path | None):
     if not wiring and not any(board_path.resolve() == (gen.ROOT / b).resolve() and
                               (gen.ROOT / o).parent == profile for b, _, o in gen.TARGETS):
         raise gen.ConfigError("new boards require wiring")
+    layout = (wiring or {}).get("p4", {}).get("partition_layout")
+    updater_src = factory_updater
+    if updater_src is None and layout == "factory-dual-ota":
+        adjacent = board_path.with_name("factory") / "c6-updater.img"
+        if adjacent.is_file():
+            updater_src = adjacent
+    if updater_src is not None and layout != "factory-dual-ota":
+        raise gen.ConfigError("--factory-updater requires wiring.p4.partition_layout = factory-dual-ota")
     isolated = gen.standalone(board, board_path, product, gen.ROOT)
     if out.exists() and (not out.is_dir() or any(out.iterdir())):
         raise gen.ConfigError("--out must be a new or empty directory (avoid stale sdkconfig)")
@@ -57,6 +66,13 @@ def stage(board_path: Path, product: Path, out: Path, sdk: Path | None):
         if isolated:
             board = product_build.select(board, resolved)
             product_build.configure(project, board)
+        else:
+            product_build.write_p4_partitions(project, board)
+        if updater_src is not None:
+            try:
+                product_build.stage_factory_updater(project, board, updater_src)
+            except ValueError as exc:
+                raise gen.ConfigError(str(exc)) from exc
         for name in ("CMakeLists.txt", "main.c"):
             shutil.copyfile(template / name, main / name)
         if board["wiring"].get("hooks"):
@@ -74,6 +90,8 @@ def main():
     parser.add_argument("--product", type=Path, required=True)
     parser.add_argument("--out", type=Path, help="empty directory; default: a fresh temporary directory")
     parser.add_argument("--tirtc-dir", type=Path)
+    parser.add_argument("--factory-updater", type=Path,
+                        help="optional C6 factory updater image for factory-dual-ota boards")
     parser.add_argument("--generate-only", action="store_true")
     args = parser.parse_args()
     if not args.generate_only:
@@ -82,8 +100,9 @@ def main():
     print(f"Output: {out}", flush=True)
     sdk_dir = args.tirtc_dir or os.environ.get("XIAOTAI_TIRTC_DIR")
     sdk = Path(sdk_dir).resolve() if sdk_dir else None
+    updater = args.factory_updater.resolve() if args.factory_updater else None
     try:
-        target, project = stage(args.board, args.product, out, sdk)
+        target, project = stage(args.board, args.product, out, sdk, factory_updater=updater)
     except (gen.ConfigError, OSError) as exc:
         parser.error(str(exc))
     if args.generate_only:

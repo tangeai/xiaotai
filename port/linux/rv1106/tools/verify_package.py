@@ -167,7 +167,7 @@ def verify(path, readelf="readelf"):
     features = json.loads(raw["provenance/features.json"])
     closure = json.loads(raw["provenance/runtime-files.json"])
     if (raw["RELEASE"] != label + "\n" or features["app_version"] != label
-            or features["board"] != "rv1106" or features["status"] != "bring-up"
+            or features["board"] != "luckfox-pico-ultra-w" or features["status"] != "bring-up"
             or closure["release"] != label):
         raise ValueError("release label or target does not match its receipts")
     check_wake(features, files)

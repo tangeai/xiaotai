@@ -5,11 +5,16 @@
 #include "xiaotai_board_gen.h"
 #include <string.h>
 
+static xiaotai_stream_t *panel;
+
 static xiaotai_err_t open_display(void *self, xiaotai_display_handles_t *out)
 {
     (void)self;
     if (out) memset(out, 0, sizeof(*out));
-    return xt_panel_open(XT_DISPLAY_WIDTH, XT_DISPLAY_HEIGHT);
+    xiaotai_stream_config_t cfg = {.struct_size = sizeof(cfg), .mode = XIAOTAI_DISPLAY_REGION,
+        .format = XT_FORMAT_XRGB8888, .width = XT_DISPLAY_WIDTH, .height = XT_DISPLAY_HEIGHT};
+    uint32_t alignment;
+    return xiaotai_port_display()->open(&cfg, &panel, &alignment);
 }
 
 static xiaotai_err_t backlight(void *self, uint8_t percent)
@@ -23,7 +28,20 @@ static xiaotai_err_t present(void *self, const xiaotai_rect_t *r, const void *pi
 {
     (void)self;
     if (!r || !pixels) return XIAOTAI_ERR_INVALID_ARG;
-    return xt_panel_present(r->x, r->y, r->width, r->height, pixels);
+    if (!panel) return XIAOTAI_ERR_INVALID_STATE;
+    if (r->width > XT_DISPLAY_WIDTH || r->height > XT_DISPLAY_HEIGHT)
+        return XIAOTAI_ERR_INVALID_ARG;
+    uint32_t bytes = 4u * r->width * r->height;
+    xiaotai_buffer_t info = {.struct_size = sizeof(info), .bytes = bytes, .capacity = bytes,
+        .stride = 4u * r->width, .width = r->width, .height = r->height, .x = r->x, .y = r->y};
+    const xiaotai_display_ops_t *io = xiaotai_port_display();
+    xiaotai_job_t *job;
+    xiaotai_err_t rc = io->submit(panel, pixels, &info, NULL, NULL, 0, &job);
+    if (rc) return rc;
+    xiaotai_err_t result;
+    uint32_t produced;
+    rc = io->wait(job, UINT32_MAX, &result, &produced);
+    return rc ? rc : result;
 }
 
 static int sample(void *self, int *x, int *y, int *down, int *more)
@@ -70,5 +88,8 @@ const xiaotai_display_t *xt_hal_panel(void *ctx, size_t index)
 }
 
 const char *xt_hal_panel_error(void) { return xt_panel_error(); }
-void xt_hal_panel_close(void) { xt_panel_close(); }
+void xt_hal_panel_close(void)
+{
+    if (panel && !xiaotai_port_display()->close(panel, UINT32_MAX)) panel = NULL;
+}
 #endif /* XIAOTAI_HAL_PANEL */

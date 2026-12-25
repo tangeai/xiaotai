@@ -220,14 +220,14 @@ Room-assignment triggers follow the [Room refresh rules (Chinese)](docs/product/
 
 ## Shared implementations and cross-board regression
 
-Before changing shared drivers or SDK patches in `platforms/beken/runtime` or `platforms/beken/src`, identify the boards that link them and affected features. This includes MGKFB and LCKFB BK7258. Patches added for one board also reach the other through shared build scripts.
+Before changing shared drivers or SDK patches in `firmware/beken/app`, `port/beken`, `hal/beken`, or `platforms/beken/tools/patches`, identify the boards that link them and affected features. This includes MGKFB and LCKFB BK7258. Patches added for one board also reach the other through shared build scripts.
 
 - Keep pins, polarity, power sequencing, and component differences in board adapters. Select feature differences explicitly through variants; do not infer them from board names in shared media code or make one board's limits global defaults.
 - Commit directory moves, interface extraction, and behavior fixes separately. Preserve parameters, formats, and lifecycles during migration; demonstrate this with existing tests and builds before changing functionality.
 - Shared audio, session handover, storage compatibility, and network patches require native builds on all affected boards. Record each new firmware identity and hardware result; one board's pass does not validate another.
 - On hardware, test directly affected features first, then other features sharing their resources. A ringtone handover change also requires audio start/stop checks for AI, H5, device calls, and room PTT. Keep untested boards pending and do not replace their stable release assets.
 
-Full LCKFB BK7258 hardware acceptance steps are in [Hardware acceptance (Chinese)](firmware/beken/bk7258/lckfb-bk7258-xiaotai/HARDWARE_ACCEPTANCE.md#一次完整验收).
+Full LCKFB BK7258 hardware acceptance steps are in [Hardware acceptance (Chinese)](docs/boards/lckfb-bk7258/HARDWARE_ACCEPTANCE.md#一次完整验收).
 
 ### Firmware log levels
 

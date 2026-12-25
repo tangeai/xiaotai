@@ -14,19 +14,21 @@
 if(ESP_PLATFORM)
     set(dir "${CMAKE_CURRENT_LIST_DIR}")
     idf_component_register(
-        SRCS "${dir}/esp-idf/i2c_bus.c" "${dir}/esp-idf/audio_es8311.c" "${dir}/esp-idf/button_gpio.c"
+        SRCS "${dir}/esp-idf/i2c_bus.c" "${dir}/esp-idf/audio_es8311.c" "${dir}/../adapters/button_gpio.c"
              "${dir}/gt911/gt911.c"
              "${dir}/es7210/es7210.c"
              "${dir}/pca9557/pca9557.c" "${dir}/es8311/es8311.c" "${dir}/st7789/st7789.c"
+             "${dir}/st7701/st7701.c" "${dir}/../adapters/display_st7701.c"
              "${dir}/ft6336/ft6336.c"
              "${dir}/axp2101/axp2101.c"
              "${dir}/ili9342c/ili9342c.c"
-             "${dir}/esp-idf/power_gpio.c" "${dir}/esp-idf/network_wifi.c" "${dir}/esp-idf/display_spi_lcd.c"
+             "${dir}/esp-idf/power_gpio.c" "${dir}/../adapters/network_wifi.c" "${dir}/esp-idf/display_spi_lcd.c"
              "${dir}/esp-idf/display_st7789.c" "${dir}/esp-idf/display_ssd1306.c"
+             "${dir}/../adapters/touch_gt911.c"
         INCLUDE_DIRS "${dir}/include"
         REQUIRES xiaotai_hal xiaotai_port
         PRIV_REQUIRES esp_lcd esp_driver_i2c esp_driver_spi esp_driver_gpio esp_driver_ledc esp_driver_i2s freertos
-                      nvs_flash espressif__esp_codec_dev)
+                      espressif__esp_codec_dev)
     idf_build_get_property(build_components BUILD_COMPONENTS)
     # The echo canceller is esp-sr's when the project pins espressif/esp-sr.
     if("espressif__esp-sr" IN_LIST build_components)
@@ -55,6 +57,7 @@ if(XIAOTAI_HOST_TESTS)
                       pca9557/pca9557.c LINK xiaotai_port)
     xiaotai_host_test(hal_st7789 SOURCES st7789/tests/contract.c st7789/st7789.c
                       pca9557/pca9557.c LINK xiaotai_port)
+    xiaotai_host_test(hal_st7701 SOURCES st7701/tests/contract.c st7701/st7701.c LINK xiaotai_port)
     foreach(model pca9557 es8311)
         xiaotai_host_test(hal_${model} SOURCES ${model}/tests/contract.c ${model}/${model}.c
                           LINK xiaotai_port)

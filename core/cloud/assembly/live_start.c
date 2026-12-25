@@ -69,6 +69,10 @@
 #define LIVE_START_CONTACTS_CAP 64U
 #define LIVE_START_URL_MAX 256U
 #define LIVE_START_PENDING_SIG_CAP 8U
+#define LIVE_START_FACTORY_RESET_NET_TIMEOUT_MS 5000U
+#define LIVE_START_FACTORY_RESET_OWNER_RETRY_MS 20U
+#define LIVE_START_FACTORY_RESET_OWNER_RETRY_MAX 50U
+#define LIVE_START_FACTORY_RESET_STOP_RETRY_MAX 10U
 
 static xiaotai_err_t s_last_err = XIAOTAI_OK;
 static char s_url[LIVE_START_URL_MAX];
@@ -112,9 +116,32 @@ static uint32_t s_contacts_retry_base_ms;
 static bool s_stats_log_dirty;
 static bool s_bind_started;
 static bool s_bind_auto_retried;
+static bool s_bind_require_local_confirm = (XIAOTAI_BIND_REQUIRE_LOCAL_CONFIRM != 0);
+static uint32_t s_available_needs;
+static bool s_has_available_needs;
+typedef enum {
+    FR_PHASE_IDLE = 0,
+    FR_PHASE_WAIT_NET,
+    FR_PHASE_WAIT_IDENTITY,
+    FR_PHASE_WAIT_OWNER_FINISH,
+    FR_PHASE_DONE
+} factory_reset_phase_t;
+
 static uint64_t s_bind_gen;
 static uint64_t s_pending_bind_gen;
 static uint64_t s_pending_retry_gen;
+static bool s_factory_reset_pending;
+static bool s_factory_reset_hold;
+static bool s_factory_reset_finish_pending;
+static factory_reset_phase_t s_factory_reset_phase;
+static uint32_t s_factory_reset_gen;
+static uint32_t s_factory_reset_timer;
+static uint32_t s_factory_reset_timeout_ms;
+static uint32_t s_factory_reset_finish_retries;
+static uint32_t s_factory_reset_stop_retries;
+static xiaotai_err_t s_factory_reset_erase_err;
+
+static void owner_finish_factory_reset(void *ctx);
 typedef struct {
     enum { DEVICE_SIGNAL, VOIP_SIGNAL, ROOM_SIGNAL } kind;
     union {
@@ -640,6 +667,9 @@ static void live_online_worker(void *arg)
         const int64_t contacts_next_us = s_contacts_next_retry_us;
         const bool stats_log_dirty = s_stats_log_dirty;
         const bool bind_started = s_bind_started;
+        const bool factory_reset_pending = s_factory_reset_pending;
+        const bool factory_reset_finish_pending = s_factory_reset_finish_pending;
+        const uint32_t factory_reset_gen = s_factory_reset_gen;
         coord_unlock();
 
         if (stopping) {
@@ -647,6 +677,92 @@ static void live_online_worker(void *arg)
                 (void)stop_cloud_online_session(session);
             }
             break;
+        }
+
+        if (factory_reset_pending) {
+            /* Always prioritize delivering owner_finish_factory_reset ahead of
+             * online_stop retries so a persistently failing online_stop can
+             * never starve UNBOUND publication, restart, or restart_hold release. */
+            if (factory_reset_finish_pending) {
+                const xiaotai_err_t qerr =
+                    xiaotai_run(owner_finish_factory_reset, (void *)(uintptr_t)factory_reset_gen);
+                if (qerr == XIAOTAI_OK) {
+                    coord_lock();
+                    if (s_factory_reset_gen == factory_reset_gen) {
+                        s_factory_reset_finish_pending = false;
+                    }
+                    coord_unlock();
+                    (void)xiaotai_signal_take(&s_worker_sig, XIAOTAI_WAIT_FOREVER);
+                    continue;
+                }
+                bool exhaust = (qerr != XIAOTAI_ERR_NO_MEM);
+                bool release_hold = false;
+                xiaotai_err_t erase_err = XIAOTAI_FAIL;
+                coord_lock();
+                if (s_factory_reset_gen == factory_reset_gen && s_factory_reset_finish_pending) {
+                    ++s_factory_reset_finish_retries;
+                    if (s_factory_reset_finish_retries >= LIVE_START_FACTORY_RESET_OWNER_RETRY_MAX) {
+                        exhaust = true;
+                    }
+                    if (exhaust) {
+                        erase_err = s_factory_reset_erase_err;
+                        s_factory_reset_finish_pending = false;
+                        s_factory_reset_pending = false;
+                        s_factory_reset_phase = FR_PHASE_IDLE;
+                        release_hold = s_factory_reset_hold;
+                        s_factory_reset_hold = false;
+                    }
+                } else {
+                    exhaust = false;
+                }
+                coord_unlock();
+                if (exhaust) {
+                    XIAOTAI_LOGE(TAG, "factory reset owner finish delivery exhausted: qerr=%d erase_err=%d",
+                                 (int)qerr, (int)erase_err);
+                    if (erase_err == XIAOTAI_OK) {
+                        const xiaotai_ui_binding_t unbound = {.state = (uint8_t)XIAOTAI_UI_UNBOUND};
+                        (void)xiaotai_live_set_binding(&unbound);
+                        xiaotai_identity_publish_restart_erase();
+                        if (release_hold) xiaotai_restart_release();
+                        xiaotai_args_t rargs = {0};
+                        copy_bounded(rargs.text, sizeof(rargs.text), XIAOTAI_QUIESCE_BINDING);
+                        if (xiaotai_intent_post(XIAOTAI_INTENT_SYSTEM_RESTART, &rargs) != XIAOTAI_OK) {
+                            void (*volatile restart_fn)(void) = xiaotai_restart;
+                            coord_lock();
+                            s_worker_running = false;
+                            coord_unlock();
+                            xiaotai_signal_give(&s_worker_done);
+                            restart_fn();
+                            xiaotai_task_exit();
+                        }
+                    } else {
+                        xiaotai_live_notify_system_reset_failed();
+                        if (release_hold) xiaotai_restart_release();
+                    }
+                    continue;
+                }
+                (void)xiaotai_signal_take(&s_worker_sig, LIVE_START_FACTORY_RESET_OWNER_RETRY_MS);
+                continue;
+            }
+            if (online_active || online_stop_pending) {
+                coord_lock();
+                const bool can_retry_stop = s_factory_reset_stop_retries < LIVE_START_FACTORY_RESET_STOP_RETRY_MAX;
+                if (can_retry_stop) ++s_factory_reset_stop_retries;
+                coord_unlock();
+                if (can_retry_stop && stop_cloud_online_session(session) != XIAOTAI_OK) {
+                    (void)xiaotai_signal_take(&s_worker_sig, LIVE_START_BUSY_RETRY_MS);
+                    continue;
+                }
+                if (!can_retry_stop) {
+                    XIAOTAI_LOGW(TAG, "factory reset: online_stop retries exhausted; proceeding without waiting");
+                    coord_lock();
+                    s_online_active = false;
+                    s_online_stop_pending = false;
+                    coord_unlock();
+                }
+            }
+            (void)xiaotai_signal_take(&s_worker_sig, XIAOTAI_WAIT_FOREVER);
+            continue;
         }
 
         if (online_stop_pending) {
@@ -845,7 +961,21 @@ static void stop_online_worker(void)
     s_bind_auto_retried = false;
     s_pending_bind_gen = 0U;
     s_pending_retry_gen = 0U;
+    ++s_factory_reset_gen;
+    if (s_factory_reset_gen == 0U || s_factory_reset_gen > 0x7FFFFFFFU) s_factory_reset_gen = 1U;
+    s_factory_reset_pending = false;
+    s_factory_reset_finish_pending = false;
+    s_factory_reset_phase = FR_PHASE_IDLE;
+    s_factory_reset_finish_retries = 0U;
+    s_factory_reset_stop_retries = 0U;
+    const uint32_t cancel_tid = s_factory_reset_timer;
+    s_factory_reset_timer = 0U;
+    const bool release_reset_hold = s_factory_reset_hold;
+    s_factory_reset_hold = false;
+    s_factory_reset_erase_err = XIAOTAI_OK;
     coord_unlock();
+    if (cancel_tid != 0U && xiaotai_on_owner()) xiaotai_timer_cancel(cancel_tid);
+    if (release_reset_hold) xiaotai_restart_release();
 }
 
 static void on_net_up_event(const xiaotai_event_t *event, void *ctx)
@@ -958,6 +1088,7 @@ static void on_rtc_command_event(const xiaotai_event_t *event, void *ctx)
     if (!ev) return;
     memcpy(ev, event->data, sizeof(*ev));
     (void)xiaotai_live_feed_rtc_command(ev);
+    xiaotai_live_wipe(ev, sizeof(*ev));
     xiaotai_mem_free(ev);
 }
 
@@ -1009,6 +1140,234 @@ static xiaotai_err_t live_bind_action_bridge(xiaotai_ui_action_t action, uint64_
     return xiaotai_live_binding_action(action, generation, from_external);
 }
 
+static xiaotai_err_t live_reprovision_bridge(void *ctx)
+{
+    (void)ctx;
+    /* Route through the L4a local-only framework intent registered by
+     * net/src/live_network.c (forgets stored Wi-Fi credentials and enters
+     * provisioning without erasing bound device identity). */
+    const xiaotai_args_t args = {.value = 0};
+    return xiaotai_intent_post("net.live.reprovision", &args);
+}
+
+static void abort_factory_reset_owner(uint32_t gen, const char *stage, xiaotai_err_t err)
+{
+    uint32_t tid = 0U;
+    bool release_hold = false;
+    bool matched = false;
+    coord_lock();
+    if (s_factory_reset_pending && s_factory_reset_gen == gen) {
+        matched = true;
+        s_factory_reset_pending = false;
+        s_factory_reset_finish_pending = false;
+        s_factory_reset_phase = FR_PHASE_IDLE;
+        s_factory_reset_finish_retries = 0U;
+        s_factory_reset_stop_retries = 0U;
+        tid = s_factory_reset_timer;
+        s_factory_reset_timer = 0U;
+        release_hold = s_factory_reset_hold;
+        s_factory_reset_hold = false;
+    }
+    coord_unlock();
+    if (!matched) return;
+    if (tid != 0U && xiaotai_on_owner()) xiaotai_timer_cancel(tid);
+    XIAOTAI_LOGE(TAG, "factory reset aborted at stage=%s: err=%d", stage ? stage : "?", (int)err);
+    xiaotai_live_notify_system_reset_failed();
+    if (release_hold) xiaotai_restart_release();
+    wake_worker();
+}
+
+static void owner_finish_factory_reset(void *ctx)
+{
+    const uint32_t gen = (uint32_t)(uintptr_t)ctx;
+    coord_lock();
+    if (!s_factory_reset_pending || s_factory_reset_gen != gen ||
+        s_factory_reset_phase != FR_PHASE_WAIT_OWNER_FINISH) {
+        coord_unlock();
+        return;
+    }
+    s_factory_reset_finish_pending = false;
+    s_factory_reset_phase = FR_PHASE_DONE;
+    const xiaotai_err_t erase_err = s_factory_reset_erase_err;
+    const bool release_hold = s_factory_reset_hold;
+    s_factory_reset_hold = false;
+    if (erase_err != XIAOTAI_OK) {
+        s_factory_reset_pending = false;
+        s_factory_reset_phase = FR_PHASE_IDLE;
+    }
+    coord_unlock();
+
+    if (erase_err == XIAOTAI_OK) {
+        const xiaotai_ui_binding_t unbound = {.state = (uint8_t)XIAOTAI_UI_UNBOUND};
+        (void)xiaotai_live_set_binding(&unbound);
+        xiaotai_err_t rerr = xiaotai_restart_request(XIAOTAI_QUIESCE_BINDING, 0U);
+        if (rerr != XIAOTAI_OK) {
+            rerr = xiaotai_restart_request_direct(XIAOTAI_QUIESCE_BINDING);
+        }
+        if (rerr != XIAOTAI_OK) {
+            XIAOTAI_LOGE(TAG, "factory reset restart request failed: err=%d", (int)rerr);
+            xiaotai_identity_publish_restart_erase();
+            coord_lock();
+            if (s_factory_reset_gen == gen) {
+                s_factory_reset_pending = false;
+                s_factory_reset_phase = FR_PHASE_IDLE;
+            }
+            coord_unlock();
+            xiaotai_live_notify_system_reset_failed();
+            wake_worker();
+        } else {
+            XIAOTAI_LOGI(TAG, "factory reset committed: wifi & identity erased, orderly restart scheduled");
+        }
+    } else {
+        XIAOTAI_LOGE(TAG, "factory reset identity erase failed: err=%d", (int)erase_err);
+        xiaotai_live_notify_system_reset_failed();
+        wake_worker();
+    }
+
+    if (release_hold) xiaotai_restart_release();
+}
+
+static void on_factory_reset_erased(xiaotai_err_t result, void *ctx)
+{
+    const uint32_t gen = (uint32_t)(uintptr_t)ctx;
+    coord_lock();
+    if (!s_factory_reset_pending || s_factory_reset_gen != gen ||
+        s_factory_reset_phase != FR_PHASE_WAIT_IDENTITY) {
+        coord_unlock();
+        return;
+    }
+    s_factory_reset_erase_err = result;
+    s_factory_reset_phase = FR_PHASE_WAIT_OWNER_FINISH;
+    s_factory_reset_finish_pending = true;
+    s_factory_reset_finish_retries = 0U;
+    coord_unlock();
+
+    if (xiaotai_run(owner_finish_factory_reset, ctx) == XIAOTAI_OK) {
+        coord_lock();
+        if (s_factory_reset_gen == gen) s_factory_reset_finish_pending = false;
+        coord_unlock();
+        return;
+    }
+
+    /* Owner queue momentarily full: let live_online_worker retry boundedly rather
+     * than silently dropping UNBOUND publication or orderly restart. */
+    wake_worker();
+}
+
+static void on_factory_reset_net_timeout(void *ctx)
+{
+    const uint32_t gen = (uint32_t)(uintptr_t)ctx;
+    bool timed_out = false;
+    coord_lock();
+    if (s_factory_reset_pending && s_factory_reset_gen == gen && s_factory_reset_phase == FR_PHASE_WAIT_NET) {
+        s_factory_reset_timer = 0U;
+        timed_out = true;
+    }
+    coord_unlock();
+    if (timed_out) {
+        abort_factory_reset_owner(gen, "net_reprovision_timeout", XIAOTAI_ERR_TIMEOUT);
+    }
+}
+
+static void on_net_reprovision_done_event(const xiaotai_event_t *event, void *ctx)
+{
+    (void)ctx;
+    if (!event || event->args.value <= 0) return;
+    const uint32_t req_gen = (uint32_t)event->args.value;
+    xiaotai_err_t net_err = XIAOTAI_FAIL;
+    if (event->data && event->size == sizeof(int32_t)) {
+        int32_t code = (int32_t)XIAOTAI_FAIL;
+        memcpy(&code, event->data, sizeof(code));
+        net_err = (xiaotai_err_t)code;
+    }
+
+    uint32_t tid = 0U;
+    bool matched = false;
+    coord_lock();
+    if (s_factory_reset_pending && s_factory_reset_gen == req_gen &&
+        s_factory_reset_phase == FR_PHASE_WAIT_NET) {
+        matched = true;
+        tid = s_factory_reset_timer;
+        s_factory_reset_timer = 0U;
+        if (net_err == XIAOTAI_OK) {
+            s_factory_reset_phase = FR_PHASE_WAIT_IDENTITY;
+        }
+    }
+    coord_unlock();
+    if (!matched) return;
+    if (tid != 0U) xiaotai_timer_cancel(tid);
+
+    if (net_err != XIAOTAI_OK) {
+        /* Wi-Fi credential forget failed: NEVER proceed to erase identity! */
+        abort_factory_reset_owner(req_gen, "net_reprovision", net_err);
+        return;
+    }
+
+    const xiaotai_err_t ierr =
+        xiaotai_identity_erase_for_restart(on_factory_reset_erased, (void *)(uintptr_t)req_gen);
+    if (ierr != XIAOTAI_OK) {
+        abort_factory_reset_owner(req_gen, "identity_erase_enqueue", ierr);
+    }
+}
+
+static xiaotai_err_t live_factory_reset_bridge(void *ctx)
+{
+    (void)ctx;
+    uint32_t timeout_ms = LIVE_START_FACTORY_RESET_NET_TIMEOUT_MS;
+    coord_lock();
+    if (s_factory_reset_pending) {
+        coord_unlock();
+        return XIAOTAI_ERR_INVALID_STATE;
+    }
+    /* Acquire restart hold atomically before exposing s_factory_reset_hold so no
+     * concurrent teardown can release before hold or leak a hold on abort. */
+    xiaotai_restart_hold();
+    ++s_factory_reset_gen;
+    if (s_factory_reset_gen == 0U || s_factory_reset_gen > 0x7FFFFFFFU) s_factory_reset_gen = 1U;
+    const uint32_t gen = s_factory_reset_gen;
+    s_factory_reset_pending = true;
+    s_factory_reset_hold = true;
+    s_factory_reset_finish_pending = false;
+    s_factory_reset_finish_retries = 0U;
+    s_factory_reset_stop_retries = 0U;
+    s_factory_reset_phase = FR_PHASE_WAIT_NET;
+    s_factory_reset_timer = 0U;
+    s_factory_reset_erase_err = XIAOTAI_OK;
+    if (s_factory_reset_timeout_ms != 0U) timeout_ms = s_factory_reset_timeout_ms;
+    coord_unlock();
+
+    wake_worker();
+
+    xiaotai_ui_binding_t b = {0};
+    if (xiaotai_live_binding_state(&b) == XIAOTAI_OK && b.generation != 0U &&
+        (b.state == XIAOTAI_UI_BIND_WAITING || b.state == XIAOTAI_UI_BIND_PENDING_CONFIRM)) {
+        (void)xiaotai_live_binding_action(XIAOTAI_UI_BIND_CANCEL, b.generation, false);
+    }
+
+    uint32_t tid = 0U;
+    const xiaotai_err_t terr =
+        xiaotai_timer_start(timeout_ms, on_factory_reset_net_timeout, (void *)(uintptr_t)gen, &tid);
+    if (terr != XIAOTAI_OK) {
+        abort_factory_reset_owner(gen, "net_timer", terr);
+        return terr;
+    }
+    coord_lock();
+    if (s_factory_reset_pending && s_factory_reset_gen == gen && s_factory_reset_phase == FR_PHASE_WAIT_NET) {
+        s_factory_reset_timer = tid;
+    } else {
+        tid = 0U;
+    }
+    coord_unlock();
+
+    const xiaotai_args_t args = {.value = (int32_t)gen};
+    const xiaotai_err_t nerr = xiaotai_intent_post("net.live.reprovision", &args);
+    if (nerr != XIAOTAI_OK) {
+        abort_factory_reset_owner(gen, "net_reprovision_post", nerr);
+        return nerr;
+    }
+    return XIAOTAI_OK;
+}
+
 static void live_bind_state_bridge(const xiaotai_ui_binding_t *binding, void *ctx)
 {
     (void)ctx;
@@ -1037,6 +1396,7 @@ static xiaotai_err_t live_start_cleanup_session(void)
     }
     while (xiaotai_live_wait_workers_idle(200U) != XIAOTAI_OK) {
     }
+    xiaotai_live_set_system_hooks(NULL);
     xiaotai_live_set_bind_hooks(NULL);
     xiaotai_live_set_cloud(NULL, NULL);
     xiaotai_live_set_media(NULL);
@@ -1109,9 +1469,18 @@ static xiaotai_err_t live_module_init(void)
         .on_action = live_bind_action_bridge,
         .ctx = NULL,
     };
+    const xiaotai_live_system_hooks_t system_hooks = {
+        .reprovision = live_reprovision_bridge,
+        .factory_reset = live_factory_reset_bridge,
+        .ctx = NULL,
+    };
     xiaotai_live_set_media(&media_ops);
+    if (s_has_available_needs) {
+        live_set_view_playback_capable((s_available_needs & XIAOTAI_NEED_AUDIO_OUT) != 0U);
+    }
     xiaotai_live_set_cloud(s_cloud_session, &cloud_ops);
     xiaotai_live_set_bind_hooks(&bind_hooks);
+    xiaotai_live_set_system_hooks(&system_hooks);
 
     const xiaotai_live_config_t cfg = {
         .version = XIAOTAI_LIVE_CONFIG_VERSION,
@@ -1124,6 +1493,9 @@ static xiaotai_err_t live_module_init(void)
     if (err == XIAOTAI_OK) err = xiaotai_event_subscribe("net.live.mac", on_net_mac_event, NULL);
     if (err == XIAOTAI_OK) err = xiaotai_event_subscribe("net.down", on_net_down_event, NULL);
     if (err == XIAOTAI_OK) err = xiaotai_event_subscribe("net.provision", on_net_provision_event, NULL);
+    if (err == XIAOTAI_OK) {
+        err = xiaotai_event_subscribe("net.live.reprovision.done", on_net_reprovision_done_event, NULL);
+    }
     if (err == XIAOTAI_OK) err = xiaotai_event_subscribe("presence.changed", on_presence_changed_event, NULL);
     if (err == XIAOTAI_OK) err = xiaotai_event_subscribe("presence.heartbeat", on_presence_heartbeat_event, NULL);
     if (err == XIAOTAI_OK) {
@@ -1180,7 +1552,7 @@ static void live_module_start(void)
         .entry = live_online_worker,
         .arg = s_cloud_session,
         .stack_bytes = LIVE_START_WORKER_STACK_BYTES,
-        .stack = XIAOTAI_MEM_INTERNAL,
+        .stack = XIAOTAI_MEM_BULK,
         .priority = LIVE_START_WORKER_PRIORITY,
         .core = XIAOTAI_CORE_ANY,
     };
@@ -1202,7 +1574,11 @@ xiaotai_err_t xiaotai_live_start_bind_fingerprint(const uint8_t mac[XIAOTAI_IDEN
     const xiaotai_err_t fperr = xiaotai_identity_fingerprint(mac, fingerprint, sizeof(fingerprint));
     if (fperr != XIAOTAI_OK) return fperr;
 
-    const xiaotai_live_binding_env_t env = xiaotai_live_binding_env_production(
+    coord_lock();
+    const bool require_local_confirm = s_bind_require_local_confirm;
+    coord_unlock();
+
+    xiaotai_live_binding_env_t env = xiaotai_live_binding_env_production(
         s_cloud_session,
         fingerprint,
         LIVE_START_HTTP_TIMEOUT_MS,
@@ -1213,7 +1589,15 @@ xiaotai_err_t xiaotai_live_start_bind_fingerprint(const uint8_t mac[XIAOTAI_IDEN
         first_identity_release,
         live_bind_state_bridge,
         NULL);
+    env.require_local_confirm = require_local_confirm;
     return xiaotai_live_binding_configure(&env);
+}
+
+void xiaotai_live_start_set_bind_local_confirm(bool require_local_confirm)
+{
+    coord_lock();
+    s_bind_require_local_confirm = require_local_confirm;
+    coord_unlock();
 }
 
 xiaotai_err_t xiaotai_live_start_last_error(void) { return s_last_err; }
@@ -1237,6 +1621,13 @@ void xiaotai_live_start_set_contacts_retry_base_ms(uint32_t base_ms)
     coord_unlock();
 }
 
+void xiaotai_live_start_set_factory_reset_timeout_ms(uint32_t timeout_ms)
+{
+    coord_lock();
+    s_factory_reset_timeout_ms = timeout_ms;
+    coord_unlock();
+}
+
 void xiaotai_live_start_reset(void)
 {
     stop_online_worker();
@@ -1244,6 +1635,8 @@ void xiaotai_live_start_reset(void)
     (void)live_start_cleanup_session();
     coord_lock();
     s_contacts_retry_base_ms = 0U;
+    s_factory_reset_timeout_ms = 0U;
+    s_bind_require_local_confirm = (XIAOTAI_BIND_REQUIRE_LOCAL_CONFIRM != 0);
     coord_unlock();
     memset(s_url, 0, sizeof(s_url));
     if (!xiaotai_framework_active()) {
@@ -1256,9 +1649,11 @@ void xiaotai_live_start_reset(void)
         memset(s_applications, 0, sizeof(s_applications));
     }
     s_last_err = XIAOTAI_OK;
+    s_available_needs = 0U;
+    s_has_available_needs = false;
 }
 
-void xiaotai_esp_app_start(const char *url, void (*boot)(void))
+void xiaotai_app_start(const char *url, void (*boot)(void))
 {
     if (xiaotai_framework_active()) {
         s_last_err = XIAOTAI_ERR_INVALID_STATE;
@@ -1282,6 +1677,8 @@ void xiaotai_esp_app_start(const char *url, void (*boot)(void))
         XIAOTAI_LOGE(TAG, "hal live prepare failed: %d", (int)err);
         return;
     }
+    s_available_needs = available_needs;
+    s_has_available_needs = true;
 
     /* Step 3: Acquire generation-scoped L4a media frame pump callbacks. */
     xiaotai_live_pump_t pump = {0};
@@ -1349,10 +1746,14 @@ void xiaotai_esp_app_start(const char *url, void (*boot)(void))
         .init = xiaotai_engine_identity_init,
     };
     s_net_mod = net_mod;
+    static const xiaotai_priority_t k_live_priorities[] = {
+        {"call", 10}, {"ai", 5}, {"room", 4}, {"view", 3}, {NULL, 0},
+    };
     s_live_mod = (xiaotai_module_t){
         .name = "live",
         .init = live_module_init,
         .start = live_module_start,
+        .activities = k_live_priorities,
     };
     s_modules[0] = &s_identity_mod;
     s_modules[1] = &s_net_mod;
@@ -1379,4 +1780,8 @@ void xiaotai_esp_app_start(const char *url, void (*boot)(void))
         memset(s_url, 0, sizeof(s_url));
         return;
     }
+}
+
+void xiaotai_esp_app_start(const char *url, void (*boot)(void)) {
+    xiaotai_app_start(url, boot);
 }

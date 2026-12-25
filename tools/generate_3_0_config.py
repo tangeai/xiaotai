@@ -4,7 +4,8 @@ P1–P7 规则查兼容，再生成构建输入：
 
   xiaotai_product_config.h  纯 C11 头文件：产品、板、级别、需求位、首页、语音、响铃超时
   xiaotai_3_0.cmake         CMake 片段：同样的值，加上要编进来的 3.0 组件列表和板目录
-  xiaotai_board_gen.c       wiring 板和系统集成板：C11 板表与驱动工厂接线
+  xiaotai_board_gen.c       wiring、sdk_managed 或系统集成板的 C11 板表与驱动工厂接线
+  xiaotai_sdk_managed.h     BK7258 共享工程的 SDK 外设配置
 
 固件版本只有一个来源：仓库根的 VERSION（x.y.z、x.y.z-rc.N 或 x.y.z-dev）。头文件和 CMake 片段都带上它和
 由它定的构建号（-dev 为 0，-rc.N 为 N，正式版为 1000，与 core/protocol 的设备档案同一规则）；
@@ -15,7 +16,7 @@ ESP-IDF 工程把它设成 PROJECT_VER，主机样例直接用头文件里的宏
 和清单改了忘记重新生成。两种模式都核对固件工程的 main 组件：它要的 3.0 组件必须都在生成的
 组件表里（可选的 TiRTC 后端除外），板子给不起的层 main 不能去要。
 
-  python tools/generate_3_0_config.py --board B --product P --out DIR [--check]
+  python tools/generate_3_0_config.py --board B [--variant NAME] --product P --out DIR [--check]
   python tools/generate_3_0_config.py --all [--check]    # 仓库里登记的全部目标
 
 只用 Python 标准库，Windows PowerShell 和 Linux/WSL 都能直接跑。"""
@@ -31,7 +32,7 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from firmware import board_codegen, board_registry, product_registry, product_build  # noqa: E402
+from firmware import board_codegen, board_registry, board_wiring, product_registry, product_build  # noqa: E402
 
 HEADER_NAME = "xiaotai_product_config.h"
 CMAKE_NAME = "xiaotai_3_0.cmake"
@@ -44,20 +45,9 @@ BUILD_DEV = 0
 BUILD_RELEASE = 1000
 
 # 仓库里由生成器管的目标：(板清单, 产品清单, 生成目录)。
-COMPANION = "products/companion/product.json"
-TARGETS = (
-    ("boards/waveshare/p4-rev3-v3/board.json",
-     COMPANION,
-     "firmware/esp-idf/esp32p4/waveshare-p4-xiaotai/generated"),
-    ("boards/espressif/esp-mosaico-v3/board.json",
-     COMPANION,
-     "firmware/esp-idf/esp32s31/mosaico-s31-xiaotai/generated"),
-    ("boards/lckfb/szpi-esp32s3-v3/board.json",
-     COMPANION,
-     "firmware/esp-idf/esp32s3/szpi-s3-xiaotai/generated"),
-    ("boards/xmini/c3-v3-v3/board.json",
-     COMPANION,
-     "firmware/esp-idf/esp32c3/xmini-c3-xiaotai/generated"),
+COMPANION = board_registry.COMPANION
+LEGACY_TARGETS = (
+    *((board, COMPANION, project + "/generated") for board, project in board_registry.LEGACY_PROJECTS.items()),
     ("firmware/win32/xiaotai-win32-sample/manifest/win32-virtual-v3/board.json",
      COMPANION,
      "firmware/win32/xiaotai-win32-sample/generated"),
@@ -65,6 +55,9 @@ TARGETS = (
      COMPANION,
      "firmware/linux/xiaotai-linux-sample/generated"),
 )
+
+# Preserve the checked-in C/CMake format only for these original manifest pairs.
+TARGETS = LEGACY_TARGETS
 
 # 不进 boards/ 登记表的主机虚拟板：只在电脑上跑，不出固件包，2.x 构建与发布工具看不到它。
 HOST_TARGETS = {"win32", "linux"}
@@ -74,7 +67,7 @@ PORT_PLATFORMS = {"rtos"}
 HOST_REQUIRED = {"schema_version", "id", "vendor", "model", "platform", "target",
                  "project_dir", "tier", "capabilities", "peripherals", "variants"}
 # 主机虚拟板和接入期新芯片板可写的字段：revision 是设备档案的 hw_rev。
-HOST_OPTIONAL = {"status", "revision"}
+HOST_OPTIONAL = {"status", "revision", "keys"}
 
 # 板上声明为 required 的外设 → 构建要求 hal 必须给出的需求位。
 PERIPHERAL_NEEDS = {
@@ -132,6 +125,13 @@ class ConfigError(ValueError):
     pass
 
 
+class BudgetError(ConfigError):
+    """Keep machine-readable diagnostics for callers as well as CLI text."""
+    def __init__(self, errors: list[dict[str, str]]) -> None:
+        super().__init__(json.dumps(errors))
+        self.errors = errors
+
+
 class BoardFacts:
     def __init__(self, data: dict[str, Any]) -> None:
         self.caps = set(data["capabilities"])
@@ -158,7 +158,7 @@ def relative(root: Path, path: Path) -> str:
 
 
 def registered_platform(target: Any) -> str | None:
-    """芯片已属哪个登记平台（boards/ 的 esp-idf、beken）；不属任何一个时为 None。"""
+    """芯片已属哪个登记平台（boards/ 的 esp-idf、beken、linux）；不属任何一个时为 None。"""
     for platform, targets in board_registry.PLATFORM_TARGETS.items():
         if target in targets:
             return platform
@@ -203,12 +203,18 @@ def validate_host_board(root: Path, path: Path, data: dict[str, Any]) -> None:
     if not isinstance(variants, list) or sum(1 for v in variants if isinstance(v, dict) and v.get("default") is True) != 1:
         raise ConfigError("variants 里必须恰好一个 default")
     try:
-        board_registry._validate_schema2_hardware(data, set(data["capabilities"]))
+        board_registry.validate_board_facts(root, path, data)
     except board_registry.ManifestError as exc:
         raise ConfigError(str(exc)) from None
 
 
-def validate(root: Path, board_path: Path, product_path: Path) -> tuple[dict[str, Any], dict[str, Any]]:
+def validate(root: Path, board_path: Path, product_path: Path, *,
+             variant: str | None = None) -> tuple[dict[str, Any], dict[str, Any]]:
+    board, product, _, _, _ = _validate_assembly(root, board_path, product_path, variant=variant)
+    return board, product
+
+
+def _resolve_pair(root: Path, board_path: Path, product_path: Path, *, variant: str | None):
     board = read_json(board_path)
     product = read_json(product_path)
     if not isinstance(board, dict) or not isinstance(product, dict):
@@ -226,22 +232,40 @@ def validate(root: Path, board_path: Path, product_path: Path) -> tuple[dict[str
         try:
             if "wiring" in board and not board_path.resolve().is_relative_to((root / "boards").resolve()):
                 board = {**board, "project_dir": board_registry.GENERIC_APP}
-            board_registry.validate_manifest(root, board_path, board,
-                                             board_registry.load_interaction_profiles(root),
-                                             board_registry.load_layout_profiles(root))
+            board = board_registry.validate_manifest(
+                root, board_path, board, board_registry.load_interaction_profiles(root),
+                board_registry.load_layout_profiles(root), check_project=platform != "beken").data
         except board_registry.ManifestError as exc:
             raise ConfigError(f"板清单不合格：{exc}") from None
     registry = product_registry.load_interaction_registry(root)
     directory = product_path.parent.name
-    if "wiring" in board and not product_path.resolve().is_relative_to((root / "products").resolve()):
+    if (("wiring" in board or "sdk_managed" in board)
+            and not product_path.resolve().is_relative_to((root / "products").resolve())):
         directory = product.get("id")
     errors = product_registry.validate_product(product, directory, registry)
     if errors:
         raise ConfigError("产品清单不合格：\n  " + "\n  ".join(errors))
     try:
+        board = board_registry.select_variant(board, variant)
         return board, product_registry.resolve_product(product, board, registry)
     except ValueError as exc:
         raise ConfigError(f"产品与板不兼容：{exc}") from None
+
+
+def _validate_assembly(root, board_path, product_path, *, variant, tirtc=False):
+    """Budget exactly the wiring passed to the C generator, including retained legacy drivers."""
+    physical, product = _resolve_pair(root, board_path, product_path, variant=variant)
+    isolated = standalone(physical, board_path, product_path, root)
+    board = product_build.select(physical, product) if isolated else physical
+    report = None
+    if "wiring" in board:
+        report = product_build.budget(board, product, tirtc)
+        failures = list(product_build.errors(report))
+        if failures:
+            raise BudgetError(failures)
+    elif board["target"] in board_registry.RAM_LIMITS:
+        raise ConfigError("shared memory budget requires wiring")
+    return physical, product, board, report, isolated
 
 
 def need_bits(root: Path) -> dict[str, int]:
@@ -257,6 +281,12 @@ def product_needs(root: Path, board: dict[str, Any], product: dict[str, Any]) ->
     caps = set(board["capabilities"])
     names: set[str] = set()
     for name, device in board["peripherals"].items():
+        if name == "touch" and product["interaction"]["profile"] != "touch-full":
+            continue
+        if name == "display" and product["interaction"]["profile"] == "headless-key":
+            continue
+        if name == "buttons" and "keys" in board and not any(k["software_readable"] for k in board["keys"]):
+            continue
         if device.get("presence") == "required":
             names.update(PERIPHERAL_NEEDS.get(name, ()))
     if BoardFacts(board).network:
@@ -323,19 +353,13 @@ def standalone(board, board_path, product_path, root):
     return "wiring" in board and (
         not board_path.resolve().is_relative_to((root / "boards").resolve())
         or "display" not in board["capabilities"]
-        or board["project_dir"] == board_registry.GENERIC_APP
         or product_path.resolve() != (root / COMPANION).resolve())
 
 
-def render(root: Path, board_path: Path, product_path: Path, *, tirtc=False) -> dict[str, bytes]:
-    board, product = validate(root, board_path, product_path)
-    isolated = standalone(board, board_path, product_path, root)
-    if isolated:
-        board = product_build.select(board, product)
-        report = product_build.budget(board, product, tirtc)
-        failures = list(product_build.errors(report))
-        if failures:
-            raise ConfigError(json.dumps(failures))
+def render(root: Path, board_path: Path, product_path: Path, *, tirtc=False,
+           variant: str | None = None) -> dict[str, bytes]:
+    physical_board, product, board, report, isolated = _validate_assembly(
+        root, board_path, product_path, variant=variant, tirtc=tirtc)
     needs = product_needs(root, board, product)
     bits = need_bits(root)
     mask = sum(bits[name] for name in needs)
@@ -347,7 +371,8 @@ def render(root: Path, board_path: Path, product_path: Path, *, tirtc=False) -> 
     tier = product_registry.TIER_ORDER[product["tier"]]
     version, build = firmware_version(root)
     revision = board.get("revision") or ""
-    if "wiring" in board and not board_path.resolve().is_relative_to((root / "boards").resolve()):
+    if (("wiring" in board or "sdk_managed" in board)
+            and not board_path.resolve().is_relative_to((root / "boards").resolve())):
         board_rel = f'external/{board["id"]}/board.json'
     else:
         board_rel = relative(root, board_path)
@@ -376,6 +401,22 @@ def render(root: Path, board_path: Path, product_path: Path, *, tirtc=False) -> 
         ("PRODUCT_VOICE_CONTROL", "1" if voice else "0"),
         ("PRODUCT_RING_TIMEOUT_S", f"{timeout}"),
     )
+    if "sdk_managed" in board:
+        values += tuple(product_build.managed_values(board, c_string))
+    if "wiring" in board:
+        sdio_bus = board["wiring"]["buses"].get("sdio")
+        if sdio_bus and "slave_version" in sdio_bus:
+            values += (("HOSTED_SLAVE_VERSION", c_string(sdio_bus["slave_version"])),)
+    flags = {}
+    legacy = (board_rel, product_rel) in {(b, p) for b, p, _ in LEGACY_TARGETS}
+    display = physical_board["peripherals"].get("display", {})
+    if (not legacy or "keys" in physical_board or "display_content" in interaction
+            or {"count", "full_ui_capable"} & display.keys()):
+        values += tuple(board_codegen.capability_values(physical_board))
+    if "display_content" in interaction:
+        values += (("PRODUCT_DISPLAY_CONTENT", c_string(interaction["display_content"])),)
+    if not legacy:
+        flags = {name: name in product["features"] for name in product_registry.FEATURE_CAPABILITIES}
     if isolated:
         shared = product_build.components(product)
         selected = {"xiaotai_port", "xiaotai_hal", "xiaotai_hal_drivers", "xiaotai_hal_hosted",
@@ -386,10 +427,10 @@ def render(root: Path, board_path: Path, product_path: Path, *, tirtc=False) -> 
             selected.add("xiaotai_json")
         components = [c for c, wanted in COMPONENTS if c in selected and
                       (wanted(facts) or c == "xiaotai_hal_drivers")]
-        flags = {name: name in product["features"] for name in product_registry.FEATURE_CAPABILITIES}
         flags["display"] = "display" in facts.caps
         flags["color"] = board["peripherals"].get("display", {}).get("kind") == "color-lcd"
-        values += tuple(("ENABLE_" + k.upper(), str(int(v))) for k, v in flags.items())
+    values += tuple(("ENABLE_" + k.upper(), str(int(v))) for k, v in flags.items())
+    if isolated:
         values += tuple(("BOARD_" + k.upper(), str(v if v is not None else -1))
                         for k, v in report["capacity"].items())
         values += tuple(("ESTIMATED_" + k.upper(), str(v)) for k, v in report["total"].items())
@@ -446,23 +487,98 @@ def render(root: Path, board_path: Path, product_path: Path, *, tirtc=False) -> 
             files["xiaotai_display_adapter.c"] = board_codegen.DISPLAY_ADAPTER
         files["budget.json"] = (json.dumps(report, indent=2) + "\n").encode()
         cmake.insert(-1, f'set(XIAOTAI_SHARED_COMPONENTS {" ".join(shared)})')
-        for key, enabled in flags.items():
-            cmake.insert(-1, f'set(XIAOTAI_ENABLE_{key.upper()} {int(enabled)})')
+    for key, enabled in flags.items():
+        cmake.insert(-1, f'set(XIAOTAI_ENABLE_{key.upper()} {int(enabled)})')
     if facts.esp:
         for cap, name in (("camera-h264", "H264"), ("camera-mjpeg", "MJPEG"),
                           ("wifi-hosted", "HOSTED"), ("usb-cdc", "USB_CDC")):
             if cap in facts.caps:
                 cmake.insert(-1, f"set(XIAOTAI_APP_{name} ON)")
-    if "wiring" in board:
+    if "wiring" in board or "sdk_managed" in board:
         files["xiaotai_board_gen.c"] = board_codegen.render(board, c_string)
         cmake.insert(-1, "set(XIAOTAI_GENERATED_BOARD ON)")
+    if "sdk_managed" in board:
+        files["xiaotai_sdk_managed.h"] = board_codegen.managed_header(board, c_string)
+        cmake.insert(-1, "set(XIAOTAI_SDK_MANAGED ON)")
+    if "wiring" in board:
         bus = board["wiring"]["buses"].get("sdio")
         if bus:
-            # Hosted consumes its pins via Kconfig, not the network factory.
+            # Hosted consumes its pins and reset polarity via Kconfig, not the network factory.
             pins = {"RESET_GPIO": bus["reset_pin"], "SDIO_PIN_CLK": bus["clk_pin"], "SDIO_PIN_CMD": bus["cmd_pin"]}
             pins.update({f"SDIO_PIN_D{i}": pin for i, pin in enumerate(bus["data_pins"])})
-            files["xiaotai_hosted.defaults"] = "".join(
-                f"CONFIG_ESP_HOSTED_HOST_{key}={value}\n" for key, value in pins.items()).encode("ascii")
+            hosted_lines = [f"CONFIG_ESP_HOSTED_HOST_{key}={value}\n" for key, value in pins.items()]
+            polarity = bus.get("reset_active_level")
+            if polarity == "high":
+                hosted_lines.append("# CONFIG_ESP_HOSTED_SDIO_RESET_ACTIVE_LOW is not set\n")
+                hosted_lines.append("CONFIG_ESP_HOSTED_SDIO_RESET_ACTIVE_HIGH=y\n")
+            elif polarity == "low":
+                hosted_lines.append("CONFIG_ESP_HOSTED_SDIO_RESET_ACTIVE_LOW=y\n")
+                hosted_lines.append("# CONFIG_ESP_HOSTED_SDIO_RESET_ACTIVE_HIGH is not set\n")
+            files["xiaotai_hosted.defaults"] = "".join(hosted_lines).encode("ascii")
+            if "slave_version" in bus:
+                cmake.insert(-1, f'set(XIAOTAI_HOSTED_SLAVE_VERSION "{bus["slave_version"]}")')
+        p4 = board["wiring"].get("p4")
+        has_dsi = "dsi" in board["wiring"]["buses"]
+        if p4 or has_dsi:
+            p4_lines: list[str] = []
+            if p4:
+                rev = p4["revision_min"]
+                if rev not in board_wiring.P4_REVISION_CPU_MHZ:
+                    raise ConfigError(f"unsupported esp32p4 revision_min: {rev}")
+                cpu = p4["cpu_mhz"]
+                expected_cpu = board_wiring.P4_REVISION_CPU_MHZ[rev]
+                if cpu != expected_cpu:
+                    raise ConfigError(f"esp32p4 revision_min {rev} requires {expected_cpu} MHz")
+                if rev == 100:
+                    p4_lines.extend([
+                        "CONFIG_ESP32P4_SELECTS_REV_LESS_V3=y\n",
+                        "# CONFIG_ESP32P4_REV_MIN_300 is not set\n",
+                        "# CONFIG_ESP32P4_REV_MIN_301 is not set\n",
+                        "CONFIG_ESP32P4_REV_MIN_100=y\n",
+                    ])
+                elif rev == 300:
+                    p4_lines.extend([
+                        "# CONFIG_ESP32P4_SELECTS_REV_LESS_V3 is not set\n",
+                        "# CONFIG_ESP32P4_REV_MIN_100 is not set\n",
+                        "CONFIG_ESP32P4_REV_MIN_300=y\n",
+                        "# CONFIG_ESP32P4_REV_MIN_301 is not set\n",
+                    ])
+                elif rev == 301:
+                    p4_lines.extend([
+                        "# CONFIG_ESP32P4_SELECTS_REV_LESS_V3 is not set\n",
+                        "# CONFIG_ESP32P4_REV_MIN_100 is not set\n",
+                        "# CONFIG_ESP32P4_REV_MIN_300 is not set\n",
+                        "CONFIG_ESP32P4_REV_MIN_301=y\n",
+                    ])
+                if cpu == 360:
+                    p4_lines.extend([
+                        "CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_360=y\n",
+                        "# CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_400 is not set\n",
+                    ])
+                elif cpu == 400:
+                    p4_lines.extend([
+                        "# CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_360 is not set\n",
+                        "CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_400=y\n",
+                    ])
+                flash = board.get("resources", {}).get("flash_bytes")
+                if flash in {n * (1 << 20) for n in (4, 8, 16, 32, 64, 128)}:
+                    size = f"{flash // (1 << 20)}MB"
+                    if size != "16MB":
+                        p4_lines.append("# CONFIG_ESPTOOLPY_FLASHSIZE_16MB is not set\n")
+                    p4_lines.append(f"CONFIG_ESPTOOLPY_FLASHSIZE_{size}=y\n")
+                    p4_lines.append(f'CONFIG_ESPTOOLPY_FLASHSIZE="{size}"\n')
+                if "partition_layout" in p4:
+                    p4_lines.append("CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y\n")
+                    cmake.insert(-1, f'set(XIAOTAI_P4_PARTITION_LAYOUT "{p4["partition_layout"]}")')
+                cmake.insert(-1, f"set(XIAOTAI_P4_REVISION_MIN {rev})")
+                cmake.insert(-1, f"set(XIAOTAI_P4_CPU_MHZ {cpu})")
+            if has_dsi:
+                p4_lines.append("CONFIG_LCD_DSI_ISR_CACHE_SAFE=y\n")
+                cmake.insert(-1, "set(XIAOTAI_APP_DSI ON)")
+            if board["wiring"]["devices"].get("camera", {}).get("driver") == "csi":
+                p4_lines.append("CONFIG_CAM_CTLR_MIPI_CSI_ISR_CACHE_SAFE=y\n")
+            files["xiaotai_p4.defaults"] = "".join(p4_lines).encode("ascii")
+            cmake.insert(-1, "set(XIAOTAI_APP_P4_DEFAULTS ON)")
         if board["wiring"].get("hooks"):
             cmake.insert(-1, "set(XIAOTAI_BOARD_HOOKS ON)")
     elif board["platform"] == "linux":
@@ -472,11 +588,11 @@ def render(root: Path, board_path: Path, product_path: Path, *, tirtc=False) -> 
     return files
 
 
-def main_component_drift(root: Path, board_path: Path) -> list[str]:
+def main_component_drift(root: Path, board_path: Path, *, variant: str | None = None) -> list[str]:
     """工程 main 组件要求的 3.0 组件必须都在清单生成的组件表里：板子给不起的层，
     main 也不该去要（否则换板或改清单后只在编译期才炸）。没有 main/CMakeLists.txt
     的工程（主机样例）不查。"""
-    board = read_json(board_path)
+    board = board_registry.select_variant(read_json(board_path), variant)
     if "wiring" in board and not board_path.resolve().is_relative_to((root / "boards").resolve()):
         return []
     main = root / board["project_dir"] / "main" / "CMakeLists.txt"
@@ -491,10 +607,11 @@ def main_component_drift(root: Path, board_path: Path) -> list[str]:
             for name in sorted(required - allowed)]
 
 
-def run(root: Path, board: Path, product: Path, out: Path, check: bool, *, tirtc=False) -> list[str]:
+def run(root: Path, board: Path, product: Path, out: Path, check: bool, *, tirtc=False,
+        variant: str | None = None) -> list[str]:
     """生成或比对一个目标，返回不一致的说明（空表示一致或已写好）。"""
-    files = render(root, board, product, tirtc=tirtc)
-    drift = main_component_drift(root, board)
+    files = render(root, board, product, tirtc=tirtc, variant=variant)
+    drift = main_component_drift(root, board, variant=variant)
     for name, content in files.items():
         target = out / name
         if check:
@@ -519,6 +636,7 @@ def main(argv: list[str]) -> int:
                 stream.reconfigure(encoding="utf-8", errors="replace")
     parser = argparse.ArgumentParser(description="小钛 3.0 清单驱动生成器")
     parser.add_argument("--board", type=Path)
+    parser.add_argument("--variant", help="选择板卡变体，省略时使用默认变体")
     parser.add_argument("--product", type=Path)
     parser.add_argument("--out", type=Path)
     parser.add_argument("--all", action="store_true", help="处理仓库里登记的全部目标")
@@ -527,6 +645,8 @@ def main(argv: list[str]) -> int:
     args = parser.parse_args(argv)
     root = args.root.resolve()
     if args.all:
+        if args.variant is not None:
+            parser.error("--variant 只能用于单板生成")
         jobs = [(root / b, root / p, root / o) for b, p, o in TARGETS]
     elif args.board and args.product and args.out:
         jobs = [(args.board, args.product, args.out)]
@@ -536,7 +656,7 @@ def main(argv: list[str]) -> int:
     for board, product, out in jobs:
         label = f"{board.parent.name} + {product.parent.name}"
         try:
-            drift = run(root, board, product, out, args.check)
+            drift = run(root, board, product, out, args.check, variant=args.variant)
         except ConfigError as exc:
             print(f"FAIL {label}: {exc}")
             failed += 1

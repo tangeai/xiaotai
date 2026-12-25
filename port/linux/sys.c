@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 /* Real board and firmware identity from the validated manifest. */
-#include "xiaotai_product_config.h"
+#include "xiaotai_platform_config.h"
 #include "xiaotai/port/sys.h"
 #include "digest_limits.h"
 #include <openssl/sha.h>

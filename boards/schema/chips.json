@@ -11,6 +11,26 @@
         "https://github.com/tangeai/xiaotai/blob/1b5d8cefb90e9c3064be84edc9a9bdaea62d8fb5/platforms/byle/src/xiaotai_onboard_audio.c",
         "https://github.com/tangeai/xiaotai/blob/1b5d8cefb90e9c3064be84edc9a9bdaea62d8fb5/firmware/byle/br28/ace86s-xiaotai/tools/wifi190_link.py"
       ]
+    },
+    "bk7258": {
+      "platform": "beken",
+      "model": "BK7258",
+      "arch": "cortex-m33-smp",
+      "sdk": "bk_avdk_smp",
+      "observed_gpio_range": {"min": 0, "max": 55},
+      "uart0_pins": {"rx": 10, "tx": 11},
+      "fixed_dvp_pins": {"mclk": 27, "pclk": 29, "hsync": 30, "vsync": 31, "data": [32, 33, 34, 35, 36, 37, 38, 39]},
+      "sim_i2c_buses": {
+        "sim_i2c0": {"scl": 0, "sda": 1},
+        "sim_i2c1": {"scl": 42, "sda": 43}
+      },
+      "sources": [
+        "https://github.com/tangeai/xiaotai/blob/9eea632f627ce218902eb31794e3d4dbe7ae211e/firmware/beken/bk7258/lckfb-bk7258-xiaotai/ap/config/bk7258_ap/usr_gpio_cfg.h",
+        "https://github.com/tangeai/xiaotai/blob/9eea632f627ce218902eb31794e3d4dbe7ae211e/firmware/beken/bk7258/lckfb-bk7258-xiaotai/ap/config/bk7258_ap/config",
+        "https://github.com/tangeai/xiaotai/blob/9eea632f627ce218902eb31794e3d4dbe7ae211e/firmware/beken/bk7258/lckfb-bk7258-xiaotai/docs/BK7258_SCHEMATIC_REFERENCE.md",
+        "https://github.com/tangeai/xiaotai/blob/9eea632f627ce218902eb31794e3d4dbe7ae211e/docs/boards/mgkfb-bk7258/hardware-ir.json",
+        "https://github.com/tangeai/xiaotai/blob/9eea632f627ce218902eb31794e3d4dbe7ae211e/docs/boards/mgkfb-bk7258/README.md"
+      ]
     }
   },
   "chips": {
@@ -28,6 +48,19 @@
       "sources": [
         "https://docs.espressif.com/projects/esp-idf/en/latest/esp32c3/api-reference/peripherals/gpio.html",
         "https://docs.espressif.com/projects/esp-hardware-design-guidelines/en/latest/esp32c3/schematic-checklist.html"
+      ]
+    },
+    "esp32c6": {
+      "gpio": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30],
+      "matrix": ["i2c", "spi", "i2s", "pwm"],
+      "adc": [0, 1, 2, 3, 4, 5, 6],
+      "strapping": [4, 5, 8, 9, 15],
+      "flash": [24, 25, 26, 27, 28, 29, 30],
+      "psram": [],
+      "octal_memory": [],
+      "sources": [
+        "https://docs.espressif.com/projects/esp-idf/en/latest/esp32c6/api-reference/peripherals/gpio.html",
+        "https://docs.espressif.com/projects/esp-hardware-design-guidelines/en/latest/esp32c6/schematic-checklist.html"
       ]
     },
     "esp32s3": {

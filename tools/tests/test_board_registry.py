@@ -34,18 +34,29 @@ class BoardRegistryTest(unittest.TestCase):
                     self.assertNotIn("CONFIG_STARTER_AQUARIUM_LUA_ONLY=y", defaults)
 
     def test_registered_models_match_catalog(self):
-        catalog = {"lckfb-bk7258": "lckfb-bk7258", "mgkfb-bk7258": "mgkfb-bk7258",
-                   "lckfb-esp32s3": "lckfb-esp32s3",
-                   "m5stack-cores3-lite": "m5stack-esp32s3-cores3-lite",
-                   "waveshare-esp32p4-touch-lcd-43c-v10": "waveshare-p4-4.3"}
+        catalog = {"lckfb-esp32s3": "lckfb-esp32s3",
+                   "m5stack-cores3-lite": "m5stack-esp32s3-cores3-lite"}
         root = Path(__file__).resolve().parents[2]
+        v2_shared_seen = set()
         for board in load_boards(root):
+            if board.id in ("lckfb-bk7258", "mgkfb-bk7258"):
+                self.assertEqual(board.data["schema_version"], 2)
+                self.assertEqual(board.project_dir, "firmware/beken/app")
+                v2_shared_seen.add(board.id)
+                continue
+            if board.id == "waveshare-esp32p4-touch-lcd-43c-v10":
+                self.assertEqual(board.data["schema_version"], 2)
+                self.assertEqual(board.project_dir, "firmware/esp-idf/app")
+                v2_shared_seen.add(board.id)
+                continue
             project = root / board.project_dir
             cmake = project / ("ap/CMakeLists.txt" if board.data["platform"] == "beken"
                                else "components/starter_runtime/CMakeLists.txt")
             if board.id in catalog:
                 self.assertIn(f'set(XIAOTAI_BOARD_MODEL "{catalog.pop(board.id)}")',
                               cmake.read_text(encoding="utf-8"))
+        self.assertEqual(v2_shared_seen,
+                         {"lckfb-bk7258", "mgkfb-bk7258", "waveshare-esp32p4-touch-lcd-43c-v10"})
         self.assertFalse(catalog)
 
     def test_stock_s3_spec_matches_board_driver_configuration(self):
@@ -287,6 +298,86 @@ class BoardRegistryTest(unittest.TestCase):
             build_command(root, board, "missing")
 
 
+class Bk7258SharedBuildTest(unittest.TestCase):
+    make_root = BoardRegistryTest.make_root
+
+    def test_legacy_beken_projects_keep_their_native_commands(self):
+        from firmware.firmware_version import read_board_version, read_build_number
+
+        root = Path(__file__).resolve().parents[2]
+        for board in load_boards(root):
+            if board.data["platform"] != "beken" or board.data["schema_version"] != 1:
+                continue
+            with self.subTest(board=board.id):
+                project = root / "firmware/beken/bk7258" / (board.id + "-xiaotai")
+                self.assertEqual(build_command(root, board, board.default_variant()),
+                                 (["bash", "tools/build.sh"], project))
+                self.assertEqual(str(read_board_version(root, board.id)), "2.1.6")
+                self.assertGreaterEqual(read_build_number(project), {"lckfb-bk7258": 127, "mgkfb-bk7258": 71}[board.id])
+
+    def test_shared_build_selects_one_manifest_and_stages_before_native_dispatch(self):
+        import build
+        import shutil
+        from unittest import mock
+
+        repo = Path(__file__).resolve().parents[2]
+        root = self.make_root()
+        project = root / "firmware/beken/app"
+        project.parent.mkdir(parents=True)
+        (root / "project").rename(project)
+        for relative in ("VERSION", "port/include/xiaotai/needs.h", "products/companion/product.json",
+                         "products/doorbell/product.json",
+                         "product/interaction/profiles.json"):
+            (root / relative).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(repo / relative, root / relative)
+        for vendor in ("lckfb", "mgkfb"):
+            data = json.loads((repo / f"boards/schema/fixtures/{vendor}-bk7258-v3.json").read_text())
+            del data["evidence"]
+            path = root / f"boards/{vendor}/bk7258/board.json"
+            path.parent.mkdir(parents=True)
+            path.write_text(json.dumps(data))
+
+        boards = load_boards(root)
+        self.assertEqual(len(boards), 2)
+        outputs = set()
+        for board in boards:
+            command, cwd = build_command(root, board, "default")
+            self.assertEqual(cwd, project)
+            self.assertEqual(command[:2], ["bash", "tools/build.sh"])
+            args = dict(zip(command[2::2], command[3::2]))
+            self.assertEqual(Path(args["--board"]), board.manifest_path)
+            self.assertEqual(Path(args["--product"]), root / "products/companion/product.json")
+            self.assertEqual(args["--variant"], "default")
+            generated = Path(args["--generated-dir"])
+            outputs.update((generated, Path(args["--out"])))
+            with mock.patch.object(build, "__file__", str(root / "tools/build.py")), \
+                    mock.patch.object(sys, "argv", ["build.py", "--board", board.id, "--dry-run"]), \
+                    mock.patch.object(build.subprocess, "run") as native, mock.patch("builtins.print"):
+                self.assertEqual(build.main(), 0)
+                native.assert_not_called()
+                self.assertFalse(generated.exists())
+                sys.argv.pop()
+                native.return_value.returncode = 0
+                self.assertEqual(build.main(), 0)
+                self.assertEqual(native.call_args.args[0], command)
+                self.assertIn(board.id, (generated / "xiaotai_board_gen.c").read_text())
+                sys.argv.extend(["--product", "products/doorbell/product.json"])
+                self.assertEqual(build.main(), 0)
+                override = native.call_args.args[0]
+                args = dict(zip(override[2::2], override[3::2]))
+                self.assertEqual(Path(args["--product"]), root / "products/doorbell/product.json")
+                other = Path(args["--generated-dir"])
+                self.assertEqual(other, project / "build" / board.id / "doorbell/default/generated")
+                self.assertEqual(Path(args["--out"]), other.parent / "out")
+                for directory, name in ((generated, "companion"), (other, "doorbell")):
+                    header = (directory / "xiaotai_product_config.h").read_text()
+                    self.assertRegex(header, rf'XIAOTAI_PRODUCT_ID\s+"{name}"')
+        self.assertEqual(len(outputs), 4)
+        (project / "tools/build.sh").unlink()
+        with self.assertRaisesRegex(ManifestError, "tools/build.sh"):
+            load_boards(root)
+
+
 class BoardSchemaTwoTest(unittest.TestCase):
     """Schema 2 adds tier and board-level peripherals; interaction and layout move to product.json."""
 
@@ -453,6 +544,86 @@ class BoardContractTest(unittest.TestCase):
             next(iter(data[name].values()))["typo"] = 42
             self.assertFalse(validator.is_valid(data))
 
+    def test_indexed_straps_are_exact(self):
+        validator = self.validator("chips")
+        data = json.loads((self.schema / "chips.json").read_text())
+        chip = data["chips"]["esp32c6"]
+        board_id = "fixture-c6"
+        key = "/wiring/buses/qspi/data_pins/"
+        straps = chip.setdefault("documented_straps", {})
+        straps[board_id] = {key + "3": 4}
+        for suffix in ("4", "03", "-1", "3/0", ""):
+            straps[board_id][key + suffix] = 4
+            self.assertFalse(validator.is_valid(data))
+            del straps[board_id][key + suffix]
+        validator.validate(data)
+        self.board.update(id=board_id, target="esp32c6", project_dir="firmware/esp-idf/app")
+        self.board["resources"].update(psram_bytes=0, ram_bytes=524288)
+        self.board["peripherals"]["display"].update(kind="color-lcd", part="CO5300", width=368, height=448,
+                                                    color_bits=16)
+        self.wiring["devices"]["buttons"]["pin"] = 17
+        self.wiring["devices"]["display"] = dict(driver="co5300", cs_pin=6, reset_pin=-1, transfer_pixels=5888)
+        self.wiring["buses"]["i2c"].update(sda_pin=11, scl_pin=7)
+        self.wiring["buses"]["i2s"].update(mclk_pin=19, bclk_pin=20, ws_pin=22, din_pin=21, dout_pin=23)
+        bus = self.wiring["buses"]["qspi"] = dict(spi_host=1, sclk_pin=0, data_pins=[1, 2, 3, 16], hz=40000000)
+        self.assertEqual(self.validate(self.board, 0), set())
+        from build import check_wiring
+        catalog = json.loads((self.schema / "devices.json").read_text())["devices"]
+        def findings():
+            errors = []
+            check_wiring(self.board, chip, catalog, lambda code, path, *_: errors.append((code, path)))
+            return errors
+
+        bus["data_pins"] = [1, 2, 3, 4]
+        self.assertEqual(findings(), [])
+        self.assertIn(("STRAPPING_PIN", key + "3"), self.validate(self.board))
+        bus["data_pins"] = [1, 2, 4, 3]
+        self.assertIn(("STRAPPING_PIN", key + "2"), findings())
+        bus["data_pins"] = [1, 2, 3, 15]
+        self.assertIn(("STRAPPING_PIN", key + "3"), findings())
+        bus["data_pins"] = [1, 2, 3, 4]
+        self.board["id"] = "other-board"
+        self.assertIn(("STRAPPING_PIN", key + "3"), findings())
+
+    def test_c6_requires_real_internal_memory_budget(self):
+        from firmware import board_wiring
+        self.board.update(id="fixture-c6", target="esp32c6", tier="T1", project_dir="firmware/esp-idf/app")
+        self.board["resources"].update(psram_bytes=0, ram_bytes=524288)
+        self.board["capabilities"].remove("display")
+        self.board["peripherals"]["display"] = {"presence": "absent"}
+        del self.wiring["devices"]["display"]
+        self.wiring["devices"]["buttons"]["pin"] = 17
+        self.wiring["buses"]["i2s"].update(mclk_pin=19, bclk_pin=20, ws_pin=22, din_pin=21, dout_pin=23)
+        self.assertEqual(self.validate(self.board, 0), set())
+        board_wiring.validate(self.board)
+        resources = self.board["resources"]
+        del resources["ram_bytes"]
+        self.assertIn(("REQUIRED", "/resources/ram_bytes"), self.validate(self.board))
+        with self.assertRaises(board_wiring.WiringError):
+            board_wiring.validate(self.board)
+        resources["ram_bytes"] = 524288
+        for obj, key, value in ((self.board, "tier", "T2"),
+                                (self.board, "capabilities", self.board["capabilities"] + ["aec"]),
+                                (self.board["resources"], "psram_bytes", 8388608),
+                                (self.board["resources"], "octal_memory", True),
+                                (self.board["resources"], "ram_bytes", None),
+                                (self.board["resources"], "ram_bytes", False),
+                                (self.board["resources"], "ram_bytes", True),
+                                (self.board["resources"], "ram_bytes", 0),
+                                (self.board["resources"], "ram_bytes", -1),
+                                (self.board["resources"], "ram_bytes", 1.5),
+                                (self.board["resources"], "ram_bytes", 524289)):
+            with self.subTest(key=key):
+                original = obj.get(key)
+                obj[key] = value
+                self.assertTrue(self.validate(self.board))
+                with self.assertRaises(board_wiring.WiringError):
+                    board_wiring.validate(self.board)
+                if original is None:
+                    del obj[key]
+                else:
+                    obj[key] = original
+
     def test_headless_and_flash_sizes(self):
         validator = self.validator("board")
         self.board["peripherals"]["display"] = {"presence": "absent"}
@@ -512,6 +683,40 @@ class BoardContractTest(unittest.TestCase):
     def test_registered_boards(self):
         self.assertGreaterEqual(len(load_boards(self.root)), 9)
         self.assertEqual(self.validate(code=0), set())
+
+    def test_bk7258_managed_wiring_diagnostics(self):
+        from firmware import board_wiring
+
+        def fixture(vendor):
+            return json.loads((self.schema / f"fixtures/{vendor}-bk7258-v3.json").read_text())
+
+        for vendor in ("lckfb", "mgkfb"):
+            self.assertEqual(self.validate(fixture(vendor), 0), set())
+        separate = fixture("lckfb")
+        separate["sdk_managed"]["touch"].update(i2c_bus="sim_i2c0", scl_pin=0, sda_pin=1,
+                                                 shared_with_camera_sccb=False)
+        self.assertEqual(self.validate(separate, 0), set())
+        for vendor, pointer, value, error in (
+            ("mgkfb", "sdk_managed/display/left/bus", 0, "/sdk_managed/display/right/bus"),
+            ("mgkfb", "sdk_managed/display/right/bus", 1, "/sdk_managed/display/right/bus"),
+            ("lckfb", "sdk_managed/touch/i2c_bus", "sim_i2c0", "/sdk_managed/touch/i2c_bus"),
+            ("lckfb", "sdk_managed/camera/mclk_pin", 10, "/sdk_managed/camera/mclk_pin"),
+            ("mgkfb", "sdk_managed/buttons/2/role", "volume_up", "/sdk_managed/buttons/2/role"),
+            ("mgkfb", "peripherals/buttons/count", 2, "/peripherals/buttons/count"),
+            ("lckfb", "peripherals/display/count", 2, "/peripherals/display/count"),
+            ("mgkfb", "sdk_managed/buttons/1/pin", 12, "/sdk_managed/buttons/1/pin"),
+        ):
+            with self.subTest(pointer=pointer):
+                board = fixture(vendor)
+                node = board
+                *keys, field = pointer.split("/")
+                for key in keys:
+                    node = node[int(key) if key.isdigit() else key]
+                node[field] = value
+                self.assertIn(("HARDWARE", error), self.validate(board))
+                with self.assertRaises(board_wiring.WiringError) as raised:
+                    board_wiring.validate(board)
+                self.assertEqual(raised.exception.path, error)
 
     def test_ac07_correct_and_recheck(self):
         bus = self.wiring["buses"]["i2c"]
@@ -574,6 +779,37 @@ class BoardContractTest(unittest.TestCase):
         })
         resources["reserved_bytes"].update(ram_bytes=1024, psram_bytes=0)
         self.assertEqual(self.validate(self.board, 0), set())
+
+    def test_p4_extended_wiring_fields_match_board_schema(self):
+        from firmware import board_wiring
+
+        definitions = json.loads((self.schema / "board.schema.json").read_text())["$defs"]
+        for role, driver in (("display", "st7701"), ("touch", "gt911"), ("adc", "es7210")):
+            with self.subTest(role=role, driver=driver):
+                self.assertIn(driver, board_wiring.EXTRA_DRIVERS[role])
+                required, optional = board_wiring.FIELDS[driver]
+                fields = definitions[driver]
+                self.assertEqual(set(fields["required"]), {"driver", *required.split()})
+                self.assertEqual(set(fields["properties"]) - set(fields["required"]), set(optional.split()))
+        for section in ("dsi", "p4", "sdio"):
+            with self.subTest(section=section):
+                required, optional = board_wiring.FIELDS[section]
+                fields = definitions[section]
+                self.assertEqual(set(fields["required"]), set(required.split()))
+                self.assertEqual(set(fields["properties"]) - set(fields["required"]), set(optional.split()))
+
+
+def load_tests(loader, tests, pattern):
+    import importlib.util
+
+    suite = unittest.TestSuite(tests)
+    schema_test = Path(__file__).resolve().parents[2] / "boards/schema/test_esp32p4.py"
+    spec = importlib.util.spec_from_file_location("_boards_schema_test_esp32p4", schema_test)
+    module = importlib.util.module_from_spec(spec)
+    assert spec is not None and spec.loader is not None
+    spec.loader.exec_module(module)
+    suite.addTests(unittest.TestLoader().loadTestsFromModule(module))
+    return suite
 
 
 if __name__ == "__main__":

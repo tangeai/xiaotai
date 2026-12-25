@@ -14,7 +14,6 @@
 | `platforms/esp-idf/components/starter_voice/vendor/` | 随仓库分发 | 待确认 | Voicute onnx-wakeword 的 ESP32 前处理/后处理子集，提交见下文 |
 | `product/assets/models/nihaoxiaotai/` 及固件工程中的目标模型副本 | 自有，允许再分发 | 待确认 | 项目唤醒模型及配套 head 数据 |
 | ESP32 共用 `ui_font_cn_16.c`、`ui_font_cn_24.c`、P4 `main/ui/font/lv_font_cn_14.c` 及 3.0 状态屏 `app/status_panel/src/status_panel_cjk16.c`（由 `ui_font_cn_16.c` 转成 16×16 单色 GB2312 字形，`tools/generate_status_panel_cjk.py`） | SIL OFL 1.1 | OFL-1.1 | Noto Sans CJK SC Regular 2.004，固定源码与哈希见[字体来源](product/assets/fonts/noto-sans-sc/README.md)。分发时保留该目录的 OFL 与版权声明 |
-| BK7258 的 `platforms/beken/runtime/assets/xiaotai_ui_assets.c` 内生成字体 | SIL OFL 1.1 | OFL-1.1 | Noto Sans CJK 字体子集，见[生成说明](platforms/beken/runtime/assets/README.md)。分发时保留[许可原文与版权声明](platforms/beken/runtime/assets/OFL-1.1.txt) |
 | `product/assets/audio/` 及固件工程中保留的提示音、铃声副本 | 自有，允许再分发 | 待确认 | 工程内嵌提示音和铃声 |
 | ESP32-P4 工程中的预编译 H.264 库及配套组件 | 按组件许可证分发 | Apache-2.0 | 板卡工程携带的二进制和头文件，组件目录含 Apache-2.0 LICENSE |
 | `product/third_party/lua/` | MIT | MIT | Lua 5.4.9 解释器和辅助 API。固定来源、SHA-256 和许可见 [Lua 随包说明](product/third_party/lua/README.md) |
@@ -23,13 +22,42 @@
 
 Voicute 本地参考源码提交：`61e76c5a12ac33da0def7bceba2e07228ad03e63`。
 
+## JL701N 外部开发环境
+
+百里 AI Audio UI SDK 与 ByleStudio 工具链由开发者按厂商许可自行取得。仓库只保存[固定版本与摘要](third_party/byle-sdk.pin)、验证工具和[环境步骤](port/byle/README.md)。
+补丁重放使用 [Build 31](https://github.com/tangeai/xiaotai/tree/1b5d8cefb90e9c3064be84edc9a9bdaea62d8fb5/third_party) 的九份模板，在本地临时副本中验证。仓库不分发厂商 SDK、工具链或打过补丁的源码。
+
+## JL701N 开发测试包
+
+[来源清单](net/rtc/sources.json) 的 `development` 单独登记 TiRTC Nano 2.7.0 mini 的发布方 CI 构建。
+`commit` 是 TiRTC 源码提交，`sdk_commit` 是厂商 SDK 提交，`build` 是原包构建号。
+下载地址和摘要须经代码所有者审核。摘要用于校验文件完整性，来源仍限发布方渠道。
+仓库只登记来源，不随仓库分发此包。正式发布前须换用发布方正式包并重新验证。
+
+用 `python3 tools/tirtc_sources.py url jl701n-nano-mini-ci` 查询地址，下载原包到仓库外。
+用 `python3 tools/tirtc_sources.py verify jl701n-nano-mini-ci <原包路径>` 核对整包、库、头文件及构建信息。
+`check` 仅检查清单和仓库中的二进制文件。ESP-IDF 选包和正式下载流程不会选中此测试包。
+
+## BK7258 迁移登记包
+
+[来源清单](net/rtc/sources.json) 的 `vendored` 单独登记 BK7258 的 TiRTC-Nano 2.6.3 mini（条目 `bk7258-avdk3.1.1.10-mini`，原包名 `tirtc__beken-bk7258__gcc-arm-none-eabi-10.3-2021.10__v2.6.3__mini`）。
+该条目为 2.1 仓库内 `platforms/beken/third_party/tirtc` 的合规迁移登记；`net/rtc/` 下不存放任何二进制库文件。
+
+- 目标芯片与 ABI：BK7258，ARM Cortex-M33（ARMv8-M Mainline），`eabi-hard-float`（`-mfpu=fpv5-sp-d16 -mfloat-abi=hard`），基于官方 `bk_avdk_smp` `release/v3.1.1.10`（`398cab28b938e69ba2071a597daf00845dd080b6`）与 `gcc-arm-none-eabi-10.3-2021.10`（GCC 10.3.1）构建。
+- 校验摘要口径：清单固定了 `lib/libTiRTC.a`（SHA-256 `77b2b91c1d98cfd3035b61d3f453541deff0eacc3b7df34fada1d55abcc55478`）、`manifest/build-info.env`、`README.md` 及 `include/tirtc/` 下全部 5 个头文件的真实 SHA-256。上游原包下载地址与外层归档摘要尚未取得，清单中显式记为 `null`，不伪造 URL，也不用静态库哈希冒充原包哈希。
+- 能力与限制：mini 库不包含 `TiRtcEnableAudioJitterBuffer`（3.0 构建通过私有宏 `XIAOTAI_TIRTC_HAS_JITTER=0` 省略符号引用），不启用 HTTPS/DTLS/SCTP，链接依赖官方 AVDK 的 `psa_mbedtls`（Mbed TLS 3.5.2）。
+- 许可与替换说明：维护者已确认 TiRTC SDK 为项目自有且允许再分发（上表 SPDX 标识仍记「待确认」）；取得发布方可追溯正式原包后应切换登记并重新核验原包摘要。
+
+用 `python3 tools/tirtc_sources.py check` 在离线环境下核对清单规则、仓库二进制策略与 BK7258 迁移目录的全部文件 SHA-256 及 `build-info.env`。
+用 `python3 tools/tirtc_sources.py locate bk7258-avdk3.1.1.10-mini --json` 或 `python3 tools/tirtc_sources.py verify bk7258-avdk3.1.1.10-mini platforms/beken/third_party/tirtc` 单独查询或核验该条目。ESP-IDF 选包与 `fetch` 下载流程不会选中此条目。
+
 ## RV1106 用户态应用
 
 来源基线为 [Linux 参考分支的固定快照](https://github.com/tangeai/xiaotai/tree/42a5a17dd530a006abae517dabee5986099d7389/firmware/rk/rv1106/luckfox-pico-ultra-w)。本次将业务、界面、网络、媒体和系统适配按 3.0 分离，保留 [原声明和来源说明](port/linux/rv1106/THIRD_PARTY_NOTICES.md)。下表的 SHA-256 是下载归档或指定文件的摘要，构建时对每个外部输入按相应清单核验。第三方权利仍由各自权利人保留。
 
 | 输入与版本 | 许可和来源 | SHA-256 或逐项校验表 |
 | --- | --- | --- |
-| 面板、表情、生成字体 | [参考 UI 与字体声明](app/terminal/third_party/ui-notices.md)，MIT、OFL-1.1 | [表情及原始资源](app/terminal/third_party/xiaotai-face-source.json)，[字体目录](app/terminal/assets/) |
+| 面板、表情、生成字体 | [参考 UI 与字体声明](app/status_panel/companion/third_party/ui-notices.md)，MIT、OFL-1.1 | [表情及原始资源](app/status_panel/companion/third_party/xiaotai-face-source.json)，[字体目录](app/status_panel/companion/assets/) |
 | LVGL v8.3.11 | [上游 74d0a816](https://github.com/lvgl/lvgl/tree/74d0a816a440eea53e030c4f1af842a94f7ce3d3)，MIT，内嵌字体另计 | [构建源清单](port/linux/rv1106/third_party/lvgl-sources.json) 的 SHA-256 为 `7a7557ba9aa2d2b4b5c9e707e09f3f279e3c0af7306209e01cb951bb500417de` |
 | Voicute 滤波器 | [上游 8002ba9a](https://github.com/voicute/onnx-wakeword/tree/8002ba9a14d80c0f71447920d3f1c8ee986b1432)，MIT | [来源与逐文件摘要](core/media/sense/third_party/voicute-kws/provenance.json) |
 | 可选唤醒模型 | 项目自有 v9.3 Voice R2 或另行授权的外部 v9.3 资源 | [模型与分类头逐对摘要和输出量化](port/linux/rv1106/tools/wake_profiles.json) |

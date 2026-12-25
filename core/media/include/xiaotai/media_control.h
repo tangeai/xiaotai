@@ -3,6 +3,7 @@
 
 #include <stdbool.h>
 #include <stdint.h>
+#include "xiaotai/media_audio_format.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -102,6 +103,16 @@ typedef enum {
 xiaotai_media_status_t xiaotai_media_prepare_profile(uint64_t generation, const xiaotai_media_config_t *config,
                                                      xiaotai_playback_policy_t policy, xiaotai_h264_profile_t profile);
 
+/* Same generation, policy, rollback and video rules as prepare_profile.
+ * Both older prepare calls select PCMA/PCMA. Copy formats for this attempt.
+ * Unknown values, mixed pairs or a non-default pair without an audio path
+ * return INVALID. Only enabled directions need codecs. A missing codec
+ * returns UNSUPPORTED. Never fall back or reinterpret a frame by its size. */
+xiaotai_media_status_t xiaotai_media_prepare_audio_profile(
+    uint64_t generation, const xiaotai_media_config_t *config,
+    xiaotai_playback_policy_t policy, xiaotai_h264_profile_t profile,
+    xiaotai_media_audio_pair_t formats);
+
 typedef enum {
     XIAOTAI_LOOPBACK_UNTESTED = 0,
     XIAOTAI_LOOPBACK_PASS,
@@ -182,7 +193,32 @@ xiaotai_media_status_t xiaotai_media_get_output(unsigned *percent, bool *muted);
  * output settings, releasing the output before return. No mixing. */
 xiaotai_media_status_t xiaotai_media_play_prompt(uint32_t asset_id);
 
-/* Prepared/running -> stopping -> idle. Fence new exchanges, stop sources,
+/* Running with playback. Schedule one repeating local prompt without waiting
+ * for it to finish. gap_ms is the silence between repetitions (zero: none).
+ * Mix even during downlink gaps. While rendering a prompt, add half of each
+ * source before volume and mute. Use actual speaker output for echo reference.
+ * Do not acquire capture, change output settings or replace queued downlink.
+ *
+ * Use a nonzero prompt generation increasing within the session. Zero IDs
+ * return INVALID. A stale session, retired prompt or wrong phase returns
+ * STATE. Repeating the live request is a successful no-op, changing its
+ * parameters returns INVALID. A newer prompt while one is live returns BUSY.
+ * Missing asset or mixing capability returns UNSUPPORTED. Failure leaves
+ * the current mix unchanged and does not advance the prompt generation. */
+xiaotai_media_status_t xiaotai_media_mix_start(uint64_t generation, uint64_t prompt_generation,
+                                               uint32_t asset_id, uint32_t gap_ms);
+
+/* Cancel only this session/prompt pair. Zero IDs or a future prompt ID
+ * return INVALID (before the first start all prompt IDs are future IDs).
+ * Wrong session or phase returns STATE. Older or already canceled IDs
+ * succeed without affecting a newer prompt.
+ * On OK no more samples or repetitions of the canceled prompt may enter
+ * the output. Already submitted device samples may drain. Keep unrelated
+ * playback running, including any audio queued during the prompt. */
+xiaotai_media_status_t xiaotai_media_mix_cancel(uint64_t generation, uint64_t prompt_generation);
+
+/* Prepared/running -> stopping -> idle. Retire any prompt and its repeats
+ * before draining playback. Fence new exchanges, stop sources,
  * join in-flight exchanges, discard uplink, then drain accepted playback for
  * at most drain_ms (zero means immediate discard without timeout). This budget
  * excludes joins and device teardown. Drop any remainder, release resources
@@ -194,6 +230,7 @@ xiaotai_media_status_t xiaotai_media_stop(uint64_t generation, uint32_t drain_ms
  * 返回 INVALID。阶段不符（包括已启动）或代次不匹配时返回 STATE。
  * 音频要求 capture、transmit 和 decode_audio 均为 true，视频要求 video
  * 为 H.264 或 MJPEG。所选通道不满足条件时返回 INVALID。
+ * 上下行编码不对称时音频回环返回 UNSUPPORTED，不得将上行帧改标为下行帧。
  * 音视频可单独或同时启用。未启用的通道在普通直播中无回环开销，结果
  * 保持 UNTESTED。stop 清除本代次的回环设置和结果。 */
 xiaotai_media_status_t xiaotai_media_enable_loopback(uint64_t generation, bool audio, bool video);

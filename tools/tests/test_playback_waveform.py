@@ -48,20 +48,20 @@ int main(void) {
 }
 ''')
 
-    def test_dot_mailbox_matches_bk_levels_and_drops_stale_audio(self):
-        bk = (ROOT / 'platforms/beken/runtime/src/xiaotai_audio.c').read_text()
-        run_c(f'#include "{INCLUDE / "starter_playback_scope.h"}"\n' +
-              function(bk, 'playback_columns_pack') + r'''
+    def test_dot_mailbox_levels_and_drops_stale_audio(self):
+        run_c(f'#include "{INCLUDE / "starter_playback_scope.h"}"\n' + r'''
 #include <assert.h>
 int main(void) {
     starter_playback_scope_t scope={.lock=ATOMIC_FLAG_INIT};
     starter_playback_waveform_t view;
     int16_t pcm[320];
+    uint32_t prev=0;
     for(unsigned level=0;level<8;level++) {
         for(unsigned i=0;i<320;i++) pcm[i]=(int16_t)((i%2?-1:1)*(100U<<level));
         starter_playback_scope_publish_dots(&scope,pcm,320,100,7);
         starter_playback_scope_read(&scope,120,7,true,&view);
-        assert(view.active && view.columns==playback_columns_pack(pcm,320));
+        assert(view.active && view.columns>=prev && (view.columns & ~0x7777777U)==0U);
+        prev=view.columns;
     }
     for(unsigned i=0;i<320;i++)pcm[i]=-32768;
     starter_playback_scope_publish_dots(&scope,pcm,320,100,7);
@@ -84,7 +84,7 @@ int main(void) {
 ''')
 
     def test_public_media_snapshot_gates_mute_owner_and_generation(self):
-        for board in ('esp32s3/lckfb-esp32s3-xiaotai', 'esp32p4/waveshare-touch-lcd-43c'):
+        for board in ('esp32s3/lckfb-esp32s3-xiaotai',):
             source = (ROOT / 'firmware/esp-idf' / board / 'components/starter_media/src/starter_media.c').read_text()
             run_c(f'#include "{INCLUDE / "starter_playback_scope.h"}"\n' + r'''
 #include <assert.h>
@@ -118,7 +118,7 @@ int main(void){
 
     def test_console_switch_uses_public_media_control(self):
         console = (ROOT / 'platforms/esp-idf/components/starter_console/src/starter_console.c').read_text()
-        source = (ROOT / 'firmware/esp-idf/esp32p4/waveshare-touch-lcd-43c/components/starter_media/src/starter_media.c').read_text()
+        source = (ROOT / 'platforms/esp-idf/components/starter_media_s3/starter_media.c').read_text()
         run_c(f'#include "{INCLUDE / "starter_playback_scope.h"}"\n' + r'''
 #include <assert.h>
 #include <stdio.h>

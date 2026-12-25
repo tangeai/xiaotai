@@ -258,7 +258,20 @@ enum {
      * as seldom as possible. Themes match on it; nothing else changes. */
     XIAOTAI_DISPLAY_SLOW_REFRESH = 1u << 4,
     XIAOTAI_DISPLAY_EVEN_ROWS = 1u << 5,    /* presented areas start on an even row and end on an odd one */
+    /* Hardware capacity only, independent of touch and selected content.
+     * Set exactly one for an explicit full_ui_capable declaration. Neither
+     * means unspecified (legacy zero initialization), not an explicit false. */
+    XIAOTAI_DISPLAY_FULL_UI_CAPABLE = 1u << 6,
+    XIAOTAI_DISPLAY_FULL_UI_LIMITED = 1u << 7,
+    XIAOTAI_DISPLAY_FULL_UI_MASK = XIAOTAI_DISPLAY_FULL_UI_CAPABLE | XIAOTAI_DISPLAY_FULL_UI_LIMITED,
 };
+
+/* flags[31:16] stores physical screen count minus one for this logical
+ * display (1..65536). Zero-initialized flags mean one screen. With no
+ * display, xiaotai_hal_display(0) returns NULL and there are zero screens.
+ * width and height still describe the whole logical frame. */
+#define XIAOTAI_DISPLAY_SCREENS(n) (((uint32_t)(n) - 1u) << 16)
+#define XIAOTAI_DISPLAY_SCREEN_COUNT(flags) (((uint32_t)(flags) >> 16) + 1u)
 
 typedef struct {
     uint16_t width, height;        /* logical, after rotation */
@@ -362,9 +375,53 @@ typedef struct xiaotai_display {
     xiaotai_err_t (*open_bound)(void *self, xiaotai_display_bind_fn bind, void *ctx);
 } xiaotai_display_t;
 
+/* ------------------------------------------------------------------- touch */
+
+/* Independent pointer input, decoupled from xiaotai_display_t (FR-HAL-02).
+ * Boards without touch return NULL from xiaotai_hal_touch(0) and leave
+ * display->desc.touch false. Existing boards that still report touch through
+ * xiaotai_display_t.read_touch remain supported for compatibility. */
+typedef struct {
+    uint16_t width, height;        /* logical coordinate span, after transform */
+    uint8_t max_points;            /* maximum simultaneous points reported; 0: unknown */
+} xiaotai_touch_desc_t;
+
+typedef struct xiaotai_touch {
+    xiaotai_touch_desc_t desc;
+    /* [engine] Required. Brings up the touch controller; idempotent or paired
+     * with close(). A failed open() rolls back completely. */
+    xiaotai_err_t (*open)(void *self);
+    /* [engine] Required. Polls current touch state. *count: touched points
+     * written, at most capacity; 0 when released. Bounded bus wait. */
+    xiaotai_err_t (*read)(void *self, xiaotai_touch_point_t *points, size_t capacity, size_t *count);
+    /* [engine] Optional; NULL: no shutdown work. Stops and releases the touch
+     * controller; open() restarts it. */
+    xiaotai_err_t (*close)(void *self);
+    void *self;
+} xiaotai_touch_t;
+
 /* ------------------------------------------------------------------- input */
 
-/* Pointer input belongs to its display (read_touch); touch keys are buttons. */
+/* Standard board key names are the lowercase suffixes. An undeclared key
+ * has no response. Only a software-readable power or boot key explicitly
+ * declared as main can stand in for main. Reset is hardware-only.
+ * These names do not renumber input kinds or replace legacy role strings
+ * (e.g. "volume_up" and "volume_down") in xiaotai_input_desc_t. */
+typedef enum {
+    XIAOTAI_KEY_NAME_NONE = 0,
+    XIAOTAI_KEY_NAME_POWER,
+    XIAOTAI_KEY_NAME_RESET,
+    XIAOTAI_KEY_NAME_BOOT,
+    XIAOTAI_KEY_NAME_MAIN,
+    XIAOTAI_KEY_NAME_VOL_UP,
+    XIAOTAI_KEY_NAME_VOL_DOWN,
+    XIAOTAI_KEY_NAME_PTT,
+    XIAOTAI_KEY_NAME_CALL,
+    XIAOTAI_KEY_NAME_AUX1,
+    XIAOTAI_KEY_NAME_AUX2,
+} xiaotai_key_name_t;
+
+/* Pointer input uses xiaotai_touch_t (or legacy display->read_touch); touch keys are buttons. */
 typedef enum {
     XIAOTAI_INPUT_BUTTON = 0,
     XIAOTAI_INPUT_ENCODER,
@@ -496,8 +553,10 @@ enum {
     /* 12 bits per pixel packed by row pairs: the first row of each pair is
      * U Y Y, the second V Y Y (not planar I420). */
     XIAOTAI_CAMERA_YUV420_PAIRED = 1u << 3,
-    XIAOTAI_CAMERA_NV12 = 1u << 4,         /* full Y plane followed by interleaved UV */
-    XIAOTAI_CAMERA_H264 = 1u << 5,         /* one Annex-B access unit per borrow */
+    /* Hardware-encoded Annex B H.264 access unit delivered directly by the
+     * camera pipeline. */
+    XIAOTAI_CAMERA_H264 = 1u << 4,
+    XIAOTAI_CAMERA_NV12 = 1u << 5,         /* full Y plane followed by interleaved UV */
 };
 
 enum {
@@ -538,6 +597,7 @@ typedef struct {
     int64_t captured_us;           /* xiaotai_time_us() clock; 0: unavailable */
     uint32_t sequence;             /* 0: unavailable */
     uint32_t skipped;              /* older frames the part dropped to deliver this one */
+    bool key;                      /* encoded formats (e.g. H264): true for a keyframe (IDR); otherwise false */
 } xiaotai_camera_frame_t;
 
 /* One worker task owns all calls, in this order: prepare() once, when the part
@@ -574,6 +634,10 @@ typedef struct xiaotai_camera {
     xiaotai_err_t (*borrow)(void *self, xiaotai_camera_frame_t *frame);
     xiaotai_err_t (*release)(void *self, xiaotai_camera_frame_t *frame);
     void *self;
+    /* [engine] Optional; NULL when the camera does not produce inter-coded
+     * frames or cannot force a keyframe. Requests the next encoded frame
+     * (e.g. XIAOTAI_CAMERA_H264) to be an IDR keyframe. */
+    xiaotai_err_t (*request_keyframe)(void *self);
 } xiaotai_camera_t;
 
 /* ----------------------------------------------------------------- network */
@@ -783,6 +847,7 @@ void xiaotai_hal_identity(xiaotai_board_identity_t *identity);
 const xiaotai_audio_input_t *xiaotai_hal_audio_input(size_t index);
 const xiaotai_audio_output_t *xiaotai_hal_audio_output(size_t index);
 const xiaotai_display_t *xiaotai_hal_display(size_t index);
+const xiaotai_touch_t *xiaotai_hal_touch(size_t index);
 const xiaotai_input_t *xiaotai_hal_input(size_t index);
 const xiaotai_output_t *xiaotai_hal_output(size_t index);
 const xiaotai_camera_t *xiaotai_hal_camera(size_t index);

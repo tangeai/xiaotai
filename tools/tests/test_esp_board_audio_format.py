@@ -46,33 +46,17 @@ class BoardAudioFormatTest(unittest.TestCase):
         self.assertIn("XIAOTAI_CAPTURE_MIC_PLAYBACK_REFERENCE", media)
 
     def test_waveshare_p4_projects_use_common_audio_operations(self) -> None:
-        for project in P4_PROJECTS:
-            cmake = (project / "components/starter_media/CMakeLists.txt").read_text()
-            media = (
-                project / "components/starter_media/src/starter_media.c"
-            ).read_text()
-            self.assertIn("platforms/common/include", cmake)
-            self.assertIn("xiaotai_board_audio_adapter_t", media)
-            self.assertIn("XIAOTAI_CAPTURE_MIC_PLAYBACK_REFERENCE", media)
-            self.assertIn("s_audio_adapter->read_pcm", media)
-            self.assertIn("s_audio_adapter->write_pcm", media)
-
-    def test_bk7258_uses_common_two_phase_audio_lifecycle(self) -> None:
-        board = (
-            ROOT / "platforms/beken/src/xiaotai_onboard_audio.c"
-        ).read_text()
-        pipeline = (ROOT / "platforms/beken/runtime/src/xiaotai_audio.c").read_text()
-        cmake = (ROOT / "platforms/beken/runtime/CMakeLists.txt").read_text()
-        self.assertIn("xiaotai_board_audio_adapter_t", board)
-        self.assertIn(".capture_layout = XIAOTAI_CAPTURE_MONO_MIC", board)
-        self.assertIn(".request_stop = audio_adapter_request_stop", board)
-        self.assertIn(".stop = audio_adapter_stop", board)
-        self.assertIn("s_board_audio->read_pcm", pipeline)
-        self.assertIn("s_board_audio->write_pcm", pipeline)
-        self.assertIn("s_board_audio->request_stop", pipeline)
-        self.assertNotIn("audio_record_create(", pipeline)
-        self.assertNotIn("audio_play_create(", pipeline)
-        self.assertIn("platforms/common", cmake)
+        board = find_board(BOARDS, "waveshare-esp32p4-touch-lcd-43c-v10")
+        self.assertEqual(board.data["schema_version"], 2)
+        self.assertEqual(board.project_dir, "firmware/esp-idf/app")
+        adc = board.data["wiring"]["devices"]["adc"]
+        audio = board.data["wiring"]["devices"]["audio"]
+        self.assertEqual(adc["driver"], "es7210")
+        self.assertEqual((adc["tdm_slots"], adc["mic_slot"], adc["reference_slot"]), (4, 2, 1))
+        self.assertEqual(audio["driver"], "es8311")
+        driver = (ROOT / "hal/drivers/esp-idf/audio_es8311.c").read_text()
+        self.assertIn("xiaotai_audio_es8311_create", driver)
+        self.assertIn("ES7210_SEL_MIC3", driver)
 
     def test_s3_camera_contract_hides_esp_camera_frame_type(self) -> None:
         contract = (

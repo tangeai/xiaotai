@@ -37,12 +37,13 @@ typedef xiaotai_err_t (*xiaotai_live_screen_present_fn)(const xiaotai_live_scree
                                                         const uint16_t *pixels, void *ctx);
 
 typedef struct {
-    uint16_t width, height; /* >= 240 x 160 */
+    uint16_t width, height; /* 128 x 64 text panel, or >= 240 x 160 */
     uint16_t *strip;        /* width * strip_rows RGB565 pixels, caller-owned */
     uint16_t strip_rows;    /* >= 1 */
     bool swap_bytes;
     xiaotai_live_screen_present_fn present;
     void *ctx;
+    bool dual_eyes;
 } xiaotai_live_screen_config_t;
 
 typedef struct {
@@ -64,6 +65,7 @@ typedef struct {
     xiaotai_live_screen_button_t buttons[XIAOTAI_LIVE_SCREEN_BUTTONS];
     char tabs[XIAOTAI_LIVE_SCREEN_TABS][XIAOTAI_LIVE_SCREEN_LABEL_MAX];
     uint8_t tab;
+    uint8_t eye;
     bool overlay;
     char overlay_text[XIAOTAI_LIVE_SCREEN_TEXT_MAX];
     char overlay_yes[XIAOTAI_LIVE_SCREEN_LABEL_MAX];
@@ -80,6 +82,9 @@ typedef struct {
     bool video_mode;
     bool dial_failed;
     uint16_t held_dial;
+    bool room_mic_latched;
+    bool room_mic_saw_ptt;
+    uint64_t room_mic_latched_gen;
     bool drawn;
     bool dirty;
     bool in_progress;

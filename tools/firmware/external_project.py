@@ -113,9 +113,10 @@ def main(argv, contract_errors):
         if not errors:
             gen.board_title(data)
             file = "product.json"
-            data, resolved = gen.validate(ROOT, board, product)
-            report = product_build.budget(product_build.select(data, resolved), resolved)
-            errors.extend(product_build.errors(report))
+            try:
+                gen.validate(ROOT, board, product)
+            except gen.BudgetError as exc:
+                errors.extend(exc.errors)
         if errors or args.action == "validate":
             print(json.dumps(errors, ensure_ascii=False))
             return 2 if errors else 0

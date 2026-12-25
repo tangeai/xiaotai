@@ -205,7 +205,7 @@ flowchart TB
 
 ## 共享实现与跨板回归
 
-修改 `platforms/beken/runtime`、`platforms/beken/src` 的共用驱动或 SDK 补丁时，先列出
+修改 `firmware/beken/app`、`port/beken`、`hal/beken` 或 `platforms/beken/tools/patches` 的共用驱动与 SDK 补丁时，先列出
 实际链接这些代码的板卡和受影响业务。当前包括觅感与立创 BK7258；SDK 补丁即使为某块板
 排查问题而加入，也会随公共构建脚本应用到另一块板。
 
@@ -219,7 +219,7 @@ flowchart TB
   AI、H5、设备呼叫和房间 PTT 的音频启停。未验证的板保持待测，不替换其稳定发布附件。
 
 立创 BK7258 的完整实板验收步骤见
-[上板验收](firmware/beken/bk7258/lckfb-bk7258-xiaotai/HARDWARE_ACCEPTANCE.md#一次完整验收)。
+[上板验收](docs/boards/lckfb-bk7258/HARDWARE_ACCEPTANCE.md#一次完整验收)。
 
 ### 固件日志分级
 

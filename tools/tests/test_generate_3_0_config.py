@@ -4,10 +4,12 @@
 import contextlib
 import copy
 import io
+from importlib.util import find_spec
 import json
 from pathlib import Path
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -15,6 +17,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+import build as dispatcher  # noqa: E402
 import generate_3_0_config as gen  # noqa: E402
 from firmware import board_smoke  # noqa: E402
 import build_3_0 as build  # noqa: E402
@@ -51,6 +54,384 @@ def quiet_main(argv):
     return code, out.getvalue()
 
 
+class BoardCapabilityTests(unittest.TestCase):
+    def setUp(self):
+        self.path = REPO / "boards/lckfb/szpi-esp32s3-v3/board.json"
+        self.board = gen.read_json(self.path)
+
+    def validate(self, data):
+        gen.board_registry.validate_manifest(REPO, self.path, data, {}, {})
+
+    def assertRejected(self, data, message):
+        with self.assertRaisesRegex(gen.board_registry.ManifestError, message):
+            self.validate(data)
+
+    def test_repository_project_is_bound_to_the_original_board_and_chip(self):
+        path = REPO / "boards/xmini/c3-v3-v3/board.json"
+        legacy = gen.read_json(path)
+        new = REPO / "boards/new/design/board.json"
+        for location, board in (
+            (new, legacy), (path, dict(legacy, id="copy")),
+            (path, dict(legacy, target="esp32c6")),
+            (self.path, dict(self.board, project_dir=legacy["project_dir"])),
+        ):
+            with self.subTest(path=location, target=board["target"], id=board["id"]):
+                with self.assertRaisesRegex(gen.board_registry.ManifestError, "project_dir.*firmware/esp-idf/app"):
+                    gen.board_registry.validate_manifest(REPO, location, board, {}, {}, check_project=False)
+                with mock.patch.object(gen, "read_json", side_effect=[board, gen.read_json(P4_PRODUCT)]):
+                    with self.assertRaisesRegex(gen.ConfigError, "project_dir.*firmware/esp-idf/app"):
+                        gen.render(REPO, location, P4_PRODUCT)
+
+    @unittest.skipUnless(find_spec("jsonschema"), "strict contract tests require jsonschema >= 4.10")
+    def test_single_file_validation_checks_registered_project_owner(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            shutil.copytree(REPO / "boards/schema", root / "boards/schema")
+            (root / "tools").mkdir()
+            shutil.copy(REPO / "tools/firmware_layout_allowlist.txt", root / "tools")
+            c3 = gen.read_json(REPO / "boards/xmini/c3-v3-v3/board.json")
+            for source in (P4_BOARD, REPO / "boards/lckfb/esp32s3/board.json"):
+                with self.subTest(manifest=source):
+                    path = root / source.relative_to(REPO)
+                    path.parent.mkdir(parents=True)
+                    data = gen.read_json(source)
+                    path.write_text(json.dumps(data))
+                    self.assertEqual(dispatcher.contract_errors(root, path), [])
+                    data["project_dir"] = c3["project_dir"] + "/."
+                    path.write_text(json.dumps(data))
+                    errors = dispatcher.contract_errors(root, path)
+                    self.assertEqual([e["path"] for e in errors], ["/project_dir"])
+
+    @unittest.skipUnless(find_spec("jsonschema"), "strict contract tests require jsonschema >= 4.10")
+    def test_single_file_copy_of_registered_board_cannot_claim_another_project(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "board.json"
+            board = gen.read_json(P4_BOARD)
+            path.write_text(json.dumps(board))
+            self.assertEqual(dispatcher.contract_errors(REPO, path), [])
+            board["project_dir"] = "firmware/esp-idf/esp32c3/xmini-c3-xiaotai"
+            path.write_text(json.dumps(board))
+            self.assertEqual([e["path"] for e in dispatcher.contract_errors(REPO, path)], ["/project_dir"])
+
+    def test_native_project_aliases_cannot_borrow_another_board(self):
+        path = REPO / "boards/lckfb/esp32s3/board.json"
+        original = gen.read_json(path)
+        profiles = gen.board_registry.load_interaction_profiles(REPO)
+        layouts = gen.board_registry.load_layout_profiles(REPO)
+
+        def validate(project):
+            return gen.board_registry.validate_manifest(REPO, path, dict(original, project_dir=project),
+                                                        profiles, layouts)
+
+        for project in ("firmware/esp-idf/esp32c3/xmini-c3-xiaotai/.",
+                        "firmware/esp-idf/esp32s3/../esp32s3/m5stack-cores3-lite",
+                        "firmware//esp-idf/esp32s3/szpi-s3-xiaotai/"):
+            with self.subTest(project=project), self.assertRaisesRegex(gen.board_registry.ManifestError, "project_dir"):
+                validate(project)
+        self.assertEqual(validate(original["project_dir"] + "/.").project_dir, original["project_dir"])
+
+    def test_catalog_uniqueness_compares_normalized_project_paths(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "product/interaction").mkdir(parents=True)
+            shutil.copy(REPO / "product/interaction/profiles.json", root / "product/interaction")
+            (root / "native").mkdir()
+            (root / "native/CMakeLists.txt").touch()
+            for name, project in (("first", "native"), ("second", "./native/.")):
+                directory = root / "boards/vendor" / name
+                directory.mkdir(parents=True)
+                (directory / "README.md").touch()
+                data = gen.read_json(REPO / "boards/lckfb/esp32s3/board.json")
+                data.pop("evidence", None)
+                data.update(id=name, project_dir=project)
+                (directory / "board.json").write_text(json.dumps(data))
+            with self.assertRaisesRegex(gen.board_registry.ManifestError, "registered by multiple boards"):
+                gen.board_registry.load_boards(root)
+
+    def test_removed_legacy_project_cannot_be_reused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = root / self.path.relative_to(REPO)
+            path.parent.mkdir(parents=True)
+            (root / self.board["project_dir"]).mkdir(parents=True)
+            (root / "tools").mkdir()
+            (root / "tools/firmware_layout_allowlist.txt").write_text("")
+            with self.assertRaisesRegex(gen.board_registry.ManifestError, "project_dir.*firmware/esp-idf/app"):
+                gen.board_registry.validate_manifest(root, path, self.board, {}, {}, check_project=False)
+
+    @unittest.skipUnless(find_spec("jsonschema"), "strict contract tests require jsonschema >= 4.10")
+    def test_strict_validation_uses_declared_target_ram_limit(self):
+        # Exercise a target policy through the strict entry without extending the chip schema.
+        board = gen.read_json(REPO / "boards/xmini/c3-v3-v3/board.json")
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(gen.board_registry.RAM_LIMITS, esp32c3=524288):
+            path = Path(tmp) / "board.json"
+            for ram, reserved in ((524289, 0), (524288, 524287), (524288, 0)):
+                with self.subTest(ram=ram, reserved=reserved):
+                    board["resources"].update(ram_bytes=ram, reserved_bytes={"ram_bytes": reserved})
+                    path.write_text(json.dumps(board))
+                    errors = dispatcher.contract_errors(REPO, path)
+                    if ram == 524288 and not reserved:
+                        self.assertEqual(errors, [])
+                    else:
+                        self.assertEqual([(e["code"], e["path"]) for e in errors],
+                                         [("HARDWARE", "/resources/ram_bytes")])
+                        if reserved:
+                            self.assertIn("OVER_BUDGET", errors[0]["message"])
+
+    def test_constrained_target_precedes_platform_dispatch(self):
+        board = dict(self.board, target="esp32c6", project_dir="firmware/esp-idf/app")
+        for ram in (None, 524289):
+            with self.subTest(ram=ram):
+                if ram is not None:
+                    board["resources"]["ram_bytes"] = ram
+                with self.assertRaisesRegex(gen.board_registry.ManifestError, "ram_bytes.*524288"):
+                    self.validate(board)
+
+    def test_readable_keys_require_physical_inputs(self):
+        boot = {"name": "boot", "role": "system", "software_readable": True, "as": "main"}
+        power = {"name": "power", "role": "system", "software_readable": True}
+        reset = {"name": "reset", "role": "system", "software_readable": False}
+        user = {"name": "ptt", "role": "user", "software_readable": True}
+        data = dict(self.board, keys=[boot, reset, power])
+        buttons = data["peripherals"]["buttons"]
+        buttons["count"] = 2
+        self.validate(data)
+        data["keys"].append(user)
+        self.assertRejected(data, "3.*peripherals.buttons.count.*2")
+        del buttons["count"]
+        self.assertRejected(data, "buttons.count")
+        buttons["count"] = 3
+        data["capabilities"].remove("buttons")
+        self.assertRejected(data, "keys.*buttons")
+        data["capabilities"].append("buttons")
+        data["peripherals"]["buttons"] = {"presence": "absent"}
+        self.assertRejected(data, "keys.*buttons")
+        data["capabilities"].remove("buttons")
+        data["keys"] = [reset, dict(power, software_readable=False)]
+        self.validate(data)
+
+    def test_direct_registry_enforces_key_schema(self):
+        user = {"name": "main", "role": "user", "software_readable": True}
+        boot = {"name": "boot", "role": "system", "software_readable": True}
+        for keys in (None, {}, [None], [{}], [dict(user, name=[])], [dict(user, name="volume_up")],
+                     [dict(user, role="system")], [dict(user, extra=0)], [dict(user, software_readable=1)],
+                     [dict(user, software_readable=False)], [dict(boot, name="reset")],
+                     [dict(boot, software_readable=False, **{"as": "main"})], [dict(user, **{"as": "main"})],
+                     [boot, dict(boot, software_readable=False)], [user, dict(boot, **{"as": "main"})]):
+            with self.subTest(keys=keys):
+                self.assertRejected(dict(self.board, keys=keys), "/keys")
+        self.assertRejected(dict(self.board, schema_version=1, keys=[]), "unknown fields: .*keys")
+
+    def test_display_capacity_bounds_without_schema_dependency(self):
+        data = self.board
+        display = data["peripherals"]["display"]
+        for field, value in (("count", 0), ("count", True), ("count", 65537),
+                             ("full_ui_capable", 1), ("full_ui_capable", None)):
+            with self.subTest(field=field, value=value):
+                display[field] = value
+                self.assertRejected(data, "peripherals.display." + field)
+                del display[field]
+        display.update(count=65536, full_ui_capable=True)
+        self.validate(data)
+
+    def test_readable_keys_must_fit_every_unwired_variant(self):
+        self.board["keys"] = [{"name": name, "role": "user", "software_readable": True}
+                              for name in ("main", "ptt")]
+        self.board["peripherals"]["buttons"]["count"] = 2
+        variant = {"name": "small", "default": False, "peripherals": {}}
+        self.board["variants"].append(variant)
+        for buttons in ({"presence": "absent"}, {"presence": "optional", "count": 1}):
+            with self.subTest(buttons=buttons):
+                variant["peripherals"]["buttons"] = buttons
+                with self.assertRaisesRegex(gen.board_registry.ManifestError, "small.*keys") as caught:
+                    self.validate(self.board)
+                self.assertEqual(caught.exception.path, "/variants/1/peripherals/buttons")
+        variant["peripherals"]["buttons"] = {"presence": "required", "count": 2}
+        self.validate(self.board)
+
+    def test_readable_key_overflow_has_json_pointer(self):
+        if find_spec("jsonschema") is None:
+            self.skipTest("strict contract tests require jsonschema >= 4.10")
+
+        def diagnostics(data):
+            with tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / "board.json"
+                path.write_text(json.dumps(data))
+                return {(e["code"], e["path"]) for e in dispatcher.contract_errors(REPO, path)}
+
+        board = gen.read_json(REPO / "boards/schema/fixtures/mgkfb-bk7258-v3.json")
+        board["keys"] = [{"name": name, "role": "user", "software_readable": True}
+                         for name in ("main", "vol_up", "vol_down")]
+        board["keys"].append({"name": "reset", "role": "system", "software_readable": False})
+        self.assertEqual(diagnostics(board), set())
+        board["keys"].append({"name": "power", "role": "system", "software_readable": True})
+        self.assertIn(("HARDWARE", "/keys"), diagnostics(board))
+        board["peripherals"]["buttons"]["count"] = 4
+        self.assertIn(("HARDWARE", "/keys"), diagnostics(board))
+        self.board = gen.read_json(REPO / "boards/xmini/c3-v3-v3/board.json")
+        self.board["keys"] = board["keys"][:2]
+        self.board["peripherals"]["buttons"]["count"] = 2
+        self.assertIn(("HARDWARE", "/keys"), diagnostics(self.board))
+
+
+class GuideExamplesTest(unittest.TestCase):
+    def test_board_product_pairs(self):
+        guide = REPO / "docs/framework/board-capability-and-display-guide.md"
+        blocks = re.findall(r"```json\n(.*?)\n```", guide.read_text(encoding="utf-8"), re.S)
+        cases = [(1, "full"), (1, "custom"), (2, "eyes"), (1, "status"), (0, "none"), (0, "none")]
+        self.assertEqual(len(blocks), 2 * len(cases))
+        for index, (count, content) in enumerate(cases):
+            with self.subTest(example=index + 1), tempfile.TemporaryDirectory() as tmp:
+                board = Path(tmp) / "board.json"
+                product = Path(tmp) / "product.json"
+                board.write_text(blocks[2 * index], encoding="utf-8")
+                product.write_text(blocks[2 * index + 1], encoding="utf-8")
+                if find_spec("jsonschema") is not None:
+                    self.assertEqual(dispatcher.contract_errors(REPO, board), [])
+                files = gen.render(REPO, board, product)
+                header = files[gen.HEADER_NAME].decode()
+                self.assertRegex(header, rf"XIAOTAI_BOARD_DISPLAY_COUNT\s+{count}\b")
+                self.assertRegex(header, rf'XIAOTAI_PRODUCT_DISPLAY_CONTENT\s+"{content}"')
+                source = board.with_suffix(".c")
+                source.write_bytes(files["xiaotai_board_gen.c"])
+                board_smoke.compile_board(REPO, source, board.parent)
+
+
+class Bk7258GenerationTests(unittest.TestCase):
+    def test_dual_display_and_key_macros_compile_with_hal(self):
+        board = gen.read_json(REPO / "boards/schema/fixtures/mgkfb-bk7258-v3.json")
+        board["peripherals"]["display"]["full_ui_capable"] = False
+        board["keys"] = [
+            {"name": "boot", "role": "system", "software_readable": True, "as": "main"},
+            {"name": "reset", "role": "system", "software_readable": False},
+            {"name": "vol_up", "role": "user", "software_readable": True},
+            {"name": "vol_down", "role": "user", "software_readable": True},
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            path = out / "board.json"
+            path.write_text(json.dumps(board))
+            product = out / "product.json"
+            ui = {"profile": "display-key", "layout": "compact", "display_content": "eyes"}
+            product.write_text(json.dumps(dict(HOST_PRODUCT, interaction=ui)))
+            self.assertEqual(gen.run(REPO, path, product, out, False), [])
+            code = (out / "xiaotai_board_gen.c").read_text()
+            self.assertIn('.role = "volume_up"', code)
+            self.assertIn("XIAOTAI_DISPLAY_FULL_UI_LIMITED", code)
+            board_smoke.compile_board(REPO, out / "xiaotai_board_gen.c", out)
+            header = (out / gen.HEADER_NAME).read_text()
+            self.assertRegex(header, r'XIAOTAI_PRODUCT_DISPLAY_CONTENT\s+"eyes"')
+            probe = out / "probe.c"
+            probe.write_text("""
+#include "xiaotai/hal.h"
+#include "xiaotai_product_config.h"
+_Static_assert(XIAOTAI_BOARD_DISPLAY_COUNT == 2, "screens");
+_Static_assert(XIAOTAI_BOARD_FULL_UI_CAPABLE == 0, "limited");
+_Static_assert(XIAOTAI_DISPLAY_SCREEN_COUNT(XIAOTAI_BOARD_DISPLAY_FLAGS) == 2, "flags");
+_Static_assert((XIAOTAI_BOARD_DISPLAY_FLAGS & XIAOTAI_DISPLAY_FULL_UI_MASK)
+               == XIAOTAI_DISPLAY_FULL_UI_LIMITED, "capacity");
+_Static_assert(XIAOTAI_BOARD_KEY_COUNT == 4, "physical keys");
+_Static_assert(XIAOTAI_BOARD_KEY_0_NAME == XIAOTAI_KEY_NAME_BOOT, "physical");
+_Static_assert(XIAOTAI_BOARD_KEY_0_LOGICAL == XIAOTAI_KEY_NAME_MAIN, "alias");
+_Static_assert(XIAOTAI_BOARD_KEY_1_LOGICAL == XIAOTAI_KEY_NAME_NONE, "hardware reset");
+_Static_assert(XIAOTAI_BOARD_KEY_2_LOGICAL == XIAOTAI_KEY_NAME_VOL_UP, "up");
+_Static_assert(XIAOTAI_BOARD_KEY_3_LOGICAL == XIAOTAI_KEY_NAME_VOL_DOWN, "down");
+""")
+            board_smoke.compile_board(REPO, probe, out)
+            ui["display_content"] = "full"
+            product.write_text(json.dumps(dict(HOST_PRODUCT, interaction=ui)))
+            with self.assertRaisesRegex(gen.ConfigError, "P5.*full_ui_capable"):
+                gen.render(REPO, path, product)
+
+    def test_managed_product_flags_follow_resolved_features(self):
+        board = REPO / "boards/schema/fixtures/mgkfb-bk7258-v3.json"
+        with tempfile.TemporaryDirectory() as tmp:
+            product = Path(tmp) / "product.json"
+            product.write_text(json.dumps(dict(HOST_PRODUCT, id="companion")))
+            files = gen.render(REPO, board, product)
+            header = files[gen.HEADER_NAME].decode()
+            self.assertRegex(header, r'XIAOTAI_PRODUCT_FEATURES\s+"ai_talk"')
+            for feature in ("CALL", "WECHAT", "AI_TALK", "ROOM", "LIVE_VIEW", "VIDEO_CALL"):
+                flag = f"XIAOTAI_ENABLE_{feature}"
+                value = int(feature == "AI_TALK")
+                self.assertRegex(header, rf"#define {flag}\s+{value}\b")
+                self.assertIn(f"set({flag} {value})", files[gen.CMAKE_NAME].decode())
+
+    def test_direct_codegen_checks_managed_schema_constraints(self):
+        for field in ("native_height", "wifi-hosted"):
+            with self.subTest(field=field), tempfile.TemporaryDirectory() as tmp:
+                board = json.loads((REPO / "boards/schema/fixtures/lckfb-bk7258-v3.json").read_text())
+                if field == "native_height":
+                    del board["sdk_managed"]["touch"][field]
+                else:
+                    board["capabilities"].append(field)
+                path = Path(tmp) / "board.json"
+                path.write_text(json.dumps(board))
+                with self.assertRaisesRegex(gen.ConfigError, field):
+                    gen.render(REPO, path, P4_PRODUCT)
+
+    def test_managed_board_compiles_and_keeps_migration_identity_separate(self):
+        for vendor, baseline in (("lckfb", 127), ("mgkfb", 71)):
+            path = REPO / f"boards/schema/fixtures/{vendor}-bk7258-v3.json"
+            board = json.loads(path.read_text())
+            with self.subTest(vendor=vendor), tempfile.TemporaryDirectory() as tmp:
+                out = Path(tmp) / "generated"
+                self.assertEqual(gen.run(REPO, path, P4_PRODUCT, out, False), [])
+                self.assertEqual(gen.run(REPO, path, P4_PRODUCT, out, True), [])
+                source = out / "xiaotai_board_gen.c"
+                code = source.read_text(encoding="ascii")
+                self.assertIn("/* Generated by tools/generate_3_0_config.py. Edit board.json, not this file. */",
+                              code.splitlines()[:4])
+                for line in code.splitlines():
+                    if line.startswith("#include"):
+                        self.assertRegex(line, r'^#include "xiaotai/(board_ops|drivers/\w+)\.h"$')
+                self.assertIn("xiaotai_board_selected", code)
+                self.assertNotRegex(code.lower(), "es8311|i2s|esp_platform")
+                for button in board["sdk_managed"]["buttons"]:
+                    self.assertIn(f'.role = "{button["role"]}"', code)
+                board_smoke.compile_board(REPO, source, out)
+                header = (out / gen.HEADER_NAME).read_text(encoding="ascii")
+                self.assertRegex(header, r'XIAOTAI_MIGRATION_VERSION\s+"2\.1\.6"')
+                self.assertRegex(header, rf'XIAOTAI_MIGRATION_BUILD\s+{baseline}u')
+                self.assertIn(f'"{gen.firmware_version(REPO)[0]}"', header)
+                cmake = (out / gen.CMAKE_NAME).read_text()
+                self.assertIn("set(XIAOTAI_GENERATED_BOARD ON)", cmake)
+                self.assertNotIn("xiaotai_esp_app", cmake)
+                sdk = (out / "xiaotai_sdk_managed.h").read_text(encoding="ascii")
+                if vendor == "mgkfb":
+                    self.assertRegex(header, r"XIAOTAI_BOARD_PSRAM_BYTES\s+-1")
+                    self.assertNotIn("16777216", header)
+                    self.assertNotIn("XIAOTAI_NEED_TOUCH", header)
+                    self.assertNotIn(".touch =", code)
+                    self.assertIn(".output = get_output,", code)
+                    self.assertIn("return sdk->output ? sdk->output(sdk->ctx, index) : NULL;", code)
+                    self.assertIn("XIAOTAI_SDK_DISPLAY_LEFT_BUS 1", sdk)
+                    self.assertIn("XIAOTAI_SDK_DISPLAY_RIGHT_BUS 0", sdk)
+                    self.assertIn("XIAOTAI_SDK_DISPLAY_LOGICAL_WIDTH 320", sdk)
+                else:
+                    self.assertRegex(header, r"XIAOTAI_BOARD_PSRAM_BYTES\s+16777216")
+                    self.assertIn("XIAOTAI_NEED_TOUCH", header)
+                    self.assertIn(".touch =", code)
+                    self.assertNotIn(".output =", code)
+                    self.assertIn("XIAOTAI_SDK_TOUCH_SCL_PIN 42", sdk)
+
+    def test_invalid_managed_wiring_cannot_reach_codegen(self):
+        for field, change in (
+            ("mclk_pin", lambda sdk: sdk["camera"].update(mclk_pin=10)),
+            ("camera", lambda sdk: sdk["camera"].pop("sensors")),
+            ("display", lambda sdk: sdk["display"]["left"].update(extra_pin=46)),
+            ("buttons", lambda sdk: sdk["buttons"][1].update(pin="pin()")),
+            ("audio", lambda sdk: sdk["audio"]["amp"].pop("enable_pin")),
+        ):
+            with self.subTest(field=field), tempfile.TemporaryDirectory() as tmp:
+                bad = json.loads((REPO / "boards/schema/fixtures/mgkfb-bk7258-v3.json").read_text())
+                change(bad["sdk_managed"])
+                path = Path(tmp) / "board.json"
+                path.write_text(json.dumps(bad))
+                with self.assertRaisesRegex(gen.ConfigError, field):
+                    gen.render(REPO, path, P4_PRODUCT)
+
+
 class WiringTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -61,6 +442,109 @@ class WiringTests(unittest.TestCase):
     def manifest(self, board):
         self.path.write_text(json.dumps(board), encoding="utf-8")
         return self.path
+
+    def test_button_gpio_conflict_precedes_driver_selection(self):
+        board = gen.read_json(P4_BOARD)
+        devices = board["wiring"]["devices"]
+        first = devices["buttons"]
+        board["peripherals"]["buttons"]["count"] = 2
+        board["keys"] = [dict(name=name, role="user", software_readable=True) for name in ("main", "ptt")]
+        for pin, low in ((35, False), (35, True), (7, False), (16, True)):
+            with self.subTest(pin=pin, low=low):
+                devices["buttons"] = [first, dict(first, pin=pin, active_low=low, pullup=False)]
+                path = self.manifest(board)
+                with self.assertRaisesRegex(gen.ConfigError, f"GPIO {pin}.*already"):
+                    gen.render(REPO, path, P4_PRODUCT)
+                if find_spec("jsonschema") is not None:
+                    errors = dispatcher.contract_errors(REPO, path)
+                    self.assertEqual([e["path"] for e in errors], ["/wiring/devices/buttons/1/pin"])
+
+    def test_legacy_output_format_does_not_skip_product_budget(self):
+        board = gen.read_json(P4_BOARD)
+        board["resources"]["ram_bytes"] = 512 * 1024
+        board["wiring"]["devices"]["display"]["transfer_pixels"] = 368 * 448
+        with mock.patch.object(gen, "read_json", side_effect=[board, gen.read_json(P4_PRODUCT)]):
+            with self.assertRaisesRegex(gen.ConfigError, "OVER_BUDGET.*524288"):
+                gen.render(REPO, P4_BOARD, P4_PRODUCT)
+
+    def test_budget_uses_exact_wiring_emitted_for_headless_product(self):
+        board = gen.read_json(P4_BOARD)
+        board["wiring"]["devices"]["display"]["transfer_pixels"] = 368 * 448
+        board["resources"]["ram_bytes"] = 524288
+        product = gen.read_json(P4_PRODUCT)
+        product["interaction"].update(profile="headless-key", layout="none")
+        for entry in (gen.validate, gen.render):
+            with self.subTest(entry=entry.__name__), mock.patch.object(gen, "read_json", side_effect=[board, product]):
+                with self.assertRaisesRegex(gen.ConfigError, "OVER_BUDGET.*576768.*524288"):
+                    entry(REPO, P4_BOARD, P4_PRODUCT)
+
+        # External builds really prune the panel. They must keep the smaller estimate.
+        external = self.manifest(board)
+        custom = self.path.with_name("product.json")
+        custom.write_text(json.dumps(product))
+        gen.validate(REPO, external, custom)
+        files = gen.render(REPO, external, custom)
+        self.assertEqual(json.loads(files["budget.json"])["total"]["ram_bytes"], 236800)
+        self.assertNotIn(b"xiaotai_display_st7796_create", files["xiaotai_board_gen.c"])
+
+    def test_custom_ram_limit_applies_to_validation_and_render(self):
+        self.board["resources"]["ram_bytes"] = 131072
+        path = self.manifest(self.board)
+        for entry in (gen.validate, gen.render):
+            with self.subTest(entry=entry.__name__), self.assertRaisesRegex(gen.ConfigError, "OVER_BUDGET.*131072"):
+                entry(REPO, path, P4_PRODUCT)
+
+    def test_validation_checks_selected_product_against_declared_budget(self):
+        self.board["resources"].update(ram_bytes=524288, reserved_bytes={"ram_bytes": 340000})
+        with mock.patch.dict(gen.board_registry.RAM_LIMITS, esp32c3=524288):
+            with self.assertRaisesRegex(gen.ConfigError, "OVER_BUDGET.*524288"):
+                gen.validate(REPO, self.manifest(self.board), P4_PRODUCT)
+
+    def test_pruned_touch_requires_voice_when_no_keys_remain(self):
+        board = dict(gen.read_json(P4_BOARD), keys=[])
+        path = self.manifest(board)
+        product = self.path.with_name("product.json")
+        for profile, layout in (("display-key", "compact"), ("headless-key", "none")):
+            with self.subTest(profile=profile):
+                ui = {"profile": profile, "layout": layout}
+                product.write_text(json.dumps(dict(HOST_PRODUCT, interaction=ui)))
+                files = gen.render(REPO, path, product)
+                header = files[gen.HEADER_NAME].decode()
+                self.assertNotIn("XIAOTAI_NEED_TOUCH", header)
+                self.assertRegex(header, r"XIAOTAI_PRODUCT_VOICE_CONTROL\s+1\b")
+                ui["voice_control"] = False
+                product.write_text(json.dumps(dict(HOST_PRODUCT, interaction=ui)))
+                with self.assertRaisesRegex(gen.ConfigError, "P5.*voice_control"):
+                    gen.render(REPO, path, product)
+
+    def test_single_panel_wiring_rejects_two_physical_displays(self):
+        self.board["peripherals"]["display"]["count"] = 2
+        with self.assertRaisesRegex(gen.ConfigError, "display.count"):
+            gen.render(REPO, self.manifest(self.board), P4_PRODUCT)
+
+    def test_screen_defaults_and_explicit_capacity(self):
+        self.board["keys"] = []
+        display = self.board["peripherals"]["display"]
+        for capable, count, value in ((None, 1, -1), (True, 1, 1), (None, 0, -1)):
+            with self.subTest(count=count, capable=capable):
+                if capable is not None:
+                    display["full_ui_capable"] = capable
+                if not count:
+                    del self.board["wiring"]["devices"]["display"]
+                    self.board["capabilities"].remove("display")
+                    self.board["peripherals"]["display"] = {"presence": "absent"}
+                files = gen.render(REPO, self.manifest(self.board), P4_PRODUCT)
+                header = files[gen.HEADER_NAME].decode()
+                self.assertRegex(header, rf"XIAOTAI_BOARD_DISPLAY_COUNT\s+{count}\b")
+                self.assertRegex(header, rf"XIAOTAI_BOARD_FULL_UI_CAPABLE\s+{value}\b")
+                self.assertRegex(header, r"XIAOTAI_BOARD_KEY_COUNT\s+0\b")
+                if capable:
+                    source = self.path.with_suffix(".c")
+                    source.write_bytes(files["xiaotai_board_gen.c"])
+                    self.assertIn("XIAOTAI_DISPLAY_FULL_UI_CAPABLE", source.read_text())
+                    board_smoke.compile_board(REPO, source, self.path.parent)
+                if not count:
+                    self.assertNotIn("XIAOTAI_DISPLAY_SCREENS(", header)
 
     def test_one_external_manifest_compiles_against_hal(self):
         board_smoke.smoke(REPO)
@@ -127,6 +611,128 @@ class WiringTests(unittest.TestCase):
         self.assertEqual(len(errors), 1)
         self.assertIn("xiaotai_board_gen.c", errors[0])
 
+    def c6_board(self):
+        board = self.board
+        board.update(target="esp32c6", tier="T1")
+        board["resources"].update(psram_bytes=0, ram_bytes=524288)
+        board["peripherals"]["display"].update(kind="color-lcd", part="CO5300", width=368, height=448,
+                                               color_bits=16)
+        wiring = board["wiring"]
+        wiring["buses"]["i2c"].update(sda_pin=11, scl_pin=7)
+        wiring["buses"]["i2s"].update(mclk_pin=19, bclk_pin=20, ws_pin=22, din_pin=21, dout_pin=23)
+        wiring["buses"]["qspi"] = dict(spi_host=1, sclk_pin=0, data_pins=[1, 2, 3, 16], hz=40000000)
+        wiring["devices"]["display"] = dict(driver="co5300", cs_pin=6, reset_pin=-1, transfer_pixels=5888)
+        board["capabilities"].append("buttons")
+        board["peripherals"]["buttons"] = dict(presence="required", count=1)
+        wiring["devices"]["buttons"] = dict(driver="button_gpio", pin=17, active_low=True, pullup=True)
+        return board
+
+    def test_registered_c6_cannot_borrow_a_legacy_project_to_skip_budget(self):
+        board = self.c6_board()
+        board["wiring"]["devices"]["display"]["transfer_pixels"] = 368 * 448
+        # A real registered location supplies the README and existing IDF project.
+        path = REPO / "boards/xmini/c3-v3-v3/board.json"
+        product = gen.read_json(P4_PRODUCT)
+        with mock.patch.object(gen, "read_json", side_effect=[board, product]):
+            with self.assertRaisesRegex(gen.ConfigError, "OVER_BUDGET.*524288"):
+                gen.render(REPO, path, P4_PRODUCT)
+        board["project_dir"] = "firmware/esp-idf/esp32c3/xmini-c3-xiaotai"
+        for entry in (gen.validate, gen.render):
+            with self.subTest(entry=entry.__name__), mock.patch.object(gen, "read_json", side_effect=[board, product]):
+                with self.assertRaisesRegex(gen.ConfigError, "project_dir.*firmware/esp-idf/app"):
+                    entry(REPO, path, P4_PRODUCT)
+        if find_spec("jsonschema"):
+            root = self.path.parent
+            shutil.copytree(REPO / "boards/schema", root / "boards/schema")
+            manifest = root / path.relative_to(REPO)
+            manifest.parent.mkdir(parents=True)
+            manifest.write_text(json.dumps(board))
+            self.assertEqual([e["path"] for e in dispatcher.contract_errors(root, manifest)], ["/project_dir"])
+
+    def test_c6_package_excludes_gpio14_with_either_gpio10_or_gpio11(self):
+        board = self.c6_board()
+        wiring = board["wiring"]
+        gen.validate(REPO, self.manifest(board), P4_PRODUCT)
+        wiring["devices"]["buttons"]["pin"] = 14
+        for amp, sda in ((10, 18), (17, 11), (10, 11), (17, 18)):
+            with self.subTest(amp=amp, sda=sda):
+                wiring["devices"]["audio"]["amp_pin"] = amp
+                wiring["buses"]["i2c"]["sda_pin"] = sda
+                path = self.manifest(board)
+                if amp == 17 and sda == 18:
+                    gen.validate(REPO, path, P4_PRODUCT)
+                    continue
+                with self.assertRaisesRegex(gen.ConfigError, "GPIO14"):
+                    gen.validate(REPO, path, P4_PRODUCT)
+                if find_spec("jsonschema"):
+                    errors = dispatcher.contract_errors(REPO, path)
+                    self.assertEqual([e["code"] for e in errors], ["HARDWARE"])
+
+    def test_co5300_command_table_and_payload_consume_flash(self):
+        board = self.c6_board()
+        panel = board["wiring"]["devices"]["display"]
+
+        def total():
+            files = gen.render(REPO, self.manifest(board), P4_PRODUCT)
+            return json.loads(files["budget.json"])["total"]
+
+        base = total()
+        panel["init_commands"] = [[17, [], 120]]
+        self.assertEqual(total()["flash_bytes"], base["flash_bytes"] + 12)
+        panel["init_commands"] = [[42, list(range(255)), 0]] * 256
+        full = total()
+        self.assertEqual(full, dict(base, flash_bytes=base["flash_bytes"] + 256 * 12 + 65280))
+        resources = board["resources"]
+        resources["reserved_bytes"] = {"flash_bytes": resources["flash_bytes"] - base["flash_bytes"] - 4096}
+        with self.assertRaises(gen.BudgetError) as failure:
+            total()
+        self.assertEqual([(e["code"], e["path"]) for e in failure.exception.errors],
+                         [("OVER_BUDGET", "/resources/flash_bytes")])
+        del panel["init_commands"]
+        self.assertLessEqual(total()["flash_bytes"], resources["flash_bytes"])
+
+    def test_internal_only_target_cannot_buy_lua_with_fictitious_ram(self):
+        board = self.c6_board()
+        wiring = board["wiring"]
+        product = self.path.with_name("product.json")
+        product.write_text(json.dumps(dict(gen.read_json(P4_PRODUCT), plugins=["lua"])), encoding="utf-8")
+        _, resolved = gen.validate(REPO, self.manifest(board), product)
+        self.assertEqual(resolved["plugins"], [])
+        files = gen.render(REPO, self.path, product)
+        budget = json.loads(files["budget.json"])
+        self.assertEqual(budget["capacity"]["psram_bytes"], 0)
+        self.assertEqual(budget["capacity"]["ram_bytes"], 524288)
+        self.assertLess(budget["total"]["ram_bytes"], 524288)
+        self.assertNotIn("lua", budget["components"])
+        source = self.path.with_name("generated.c")
+        source.write_bytes(files["xiaotai_board_gen.c"])
+        board_smoke.compile_board(REPO, source, self.path.parent)
+        # A whole-frame buffer exceeds internal memory; deleting capacity
+        # must not turn this into a legacy board with an unchecked budget.
+        wiring["devices"]["display"]["transfer_pixels"] = 368 * 448
+        with self.assertRaisesRegex(gen.ConfigError, "OVER_BUDGET"):
+            gen.render(REPO, self.manifest(board), product)
+        del board["resources"]["ram_bytes"]
+        with self.assertRaisesRegex(gen.ConfigError, "RAM"):
+            gen.render(REPO, self.manifest(board), product)
+        for invalid in (None, 0, False, True, 1.5, 524289):
+            board["resources"]["ram_bytes"] = invalid
+            with self.subTest(invalid=invalid), self.assertRaises(gen.ConfigError):
+                gen.validate(REPO, self.manifest(board), product)
+        board["resources"]["ram_bytes"] = 524288
+        wiring["devices"]["display"]["transfer_pixels"] = 5888
+        self.manifest(board)
+        with self.assertRaisesRegex(gen.ConfigError, "no IDF profile"):
+            stage(self.path, product, self.path.parent / "no-profile", None)
+        wiring["buses"]["qspi"]["data_pins"][3] = 4
+        with self.assertRaisesRegex(gen.ConfigError, "strapping"):
+            gen.validate(REPO, self.manifest(board), product)
+        wiring["buses"]["qspi"]["data_pins"][3] = 16
+        board.update(tier="T2")
+        board["resources"].update(psram_bytes=8388608, octal_memory=True)
+        with self.assertRaisesRegex(gen.ConfigError, "no PSRAM"):
+            gen.render(REPO, self.manifest(board), product)
+
     def test_color_drivers_compile_with_real_factory_signatures(self):
         for family, path in (("p4", P4_BOARD), ("s3", REPO / "boards/lckfb/szpi-esp32s3-v3/board.json"),
                              ("s31", REPO / "boards/espressif/esp-mosaico-v3/board.json")):
@@ -155,10 +761,54 @@ class WiringTests(unittest.TestCase):
                                              data_pins=[19, 20, 21, 35, 36, 37, 38, 39])
                 _, project = stage(self.manifest(board), P4_PRODUCT, self.path.parent / family, None)
                 board_smoke.compile_board(REPO, project / "generated/xiaotai_board_gen.c", project)
+                if family == "s31":
+                    panel = devices["display"]
+                    panel["init_commands"] = [[58, [85], 0], [17, [], 120]]
+                    _, custom = stage(self.manifest(board), P4_PRODUCT, self.path.parent / "commands", None)
+                    source = custom / "generated/xiaotai_board_gen.c"
+                    board_smoke.compile_board(REPO, source, custom)
+                    code = source.read_text(encoding="ascii")
+                    self.assertIn(".init = s_init,", code)
+                    self.assertIn(".init_count = 2,", code)
+                    self.assertIn("{0x3a, (const uint8_t[]){85}, 1, 0}", code)
+                    self.assertIn("{0x11, NULL, 0, 120}", code)
+                    self.assertNotIn("touch_cst820", code)
+                    for key, value in (("gap_x", 16), ("switch_only", True), ("init_commands", [[17, [256], 0]])):
+                        invalid = copy.deepcopy(board)
+                        invalid["wiring"]["devices"]["display"][key] = value
+                        with self.assertRaises(gen.ConfigError):
+                            gen.validate(REPO, self.manifest(invalid), P4_PRODUCT)
+                    board["peripherals"]["touch"]["part"] = "CST820"
+                    panel["touch_address"] = 0x15
+                    with self.assertRaises(gen.ConfigError):
+                        gen.validate(REPO, self.manifest(board), P4_PRODUCT)
                 if family == "p4":
                     defaults = (project / "generated/xiaotai_hosted.defaults").read_text(encoding="utf-8")
                     self.assertIn("CONFIG_ESP_HOSTED_HOST_SDIO_PIN_CLK=15\n", defaults)
                     self.assertEqual(defaults.count("CONFIG_ESP_HOSTED_HOST_SDIO_PIN_CLK="), 1)
+
+    def test_p4_shared_touch_and_audio_wiring(self):
+        _, project = stage(P4_BOARD, P4_PRODUCT, self.path.parent / "p4", None)
+        code = (project / "generated/xiaotai_board_gen.c").read_text(encoding="ascii")
+
+        # Pin the rev3 wiring independently of the legacy table: regenerating
+        # both from a swapped DIN/DOUT pair would still give identical files.
+        def check_config(driver, **expected):
+            block = re.search(rf"\bxiaotai_{driver}_config_t\s+\w+\s*=\s*\{{([^}}]*)\}};", code)
+            self.assertIsNotNone(block, driver)
+            fields = dict(re.findall(r"\.(\w+)\s*=\s*(\w+)", block.group(1)))
+            for key, value in expected.items():
+                with self.subTest(driver=driver, field=key):
+                    self.assertEqual(fields.get(key), str(value))
+            return fields
+
+        check_config("i2c_bus", port=1, sda_pin=7, scl_pin=8, hz=400000)
+        display = check_config("display_st7796", touch_bus="s_i2c", touch_address=0x38,
+                               touch_reset_pin=29, touch_mirror_y="true", touch_swap_xy="true")
+        self.assertEqual(display.get("touch_mirror_x", "false"), "false")
+        check_config("audio_es8311", bus="s_i2c", i2c_hz=100000, i2s_port=1,
+                     mclk_pin=13, bclk_pin=12, ws_pin=10, din_pin=11, dout_pin=9,
+                     rate_hz=16000, mclk_multiple=256, amp_pin=53)
 
     def test_p4_shared_pins_and_sensor_mode(self):
         self.assertFalse(P4_BOARD.with_name("board.c").exists())
@@ -291,7 +941,10 @@ class RepositoryTargets(unittest.TestCase):
             if board.get("schema_version") != 2 or board.get("platform") != "esp-idf":
                 continue
             checked += 1
-            manifest = REPO / board["project_dir"] / "main" / "idf_component.yml"
+            if board["project_dir"] == "firmware/esp-idf/app":
+                manifest = REPO / "firmware/esp-idf" / board["target"] / build.PROFILES[board["target"]] / "main/idf_component.yml"
+            else:
+                manifest = REPO / board["project_dir"] / "main" / "idf_component.yml"
             self.assertTrue(manifest.is_file(), f"{board['id']}: 缺少 {manifest.relative_to(REPO)}")
             lines = [line.split("#", 1)[0] for line in manifest.read_text(encoding="utf-8").splitlines()]
             in_deps = False
@@ -430,6 +1083,71 @@ class Negatives(unittest.TestCase):
         self.assertIn("XIAOTAI_PRODUCT_RING_TIMEOUT_S 20", header)
         cmake = (self.out / gen.CMAKE_NAME).read_text(encoding="utf-8")
         self.assertNotIn("xiaotai_hal\n", cmake)
+
+    def test_variant_display_drives_validation_and_generated_flags(self):
+        board = copy.deepcopy(HOST_BOARD)
+        display = board["peripherals"]["display"]
+        display["full_ui_capable"] = True
+        board["variants"] = [
+            {"name": "standard", "default": False},
+            {"name": "small", "default": True, "peripherals": {
+                "display": dict(display, count=2, full_ui_capable=False)}},
+        ]
+        ui = dict(HOST_PRODUCT["interaction"], display_content="full")
+        product = dict(HOST_PRODUCT, interaction=ui)
+        self.assertIn("full_ui_capable", self.rejected(board, product))
+        args = ["--root", str(self.root), "--board", str(self.board),
+                "--product", str(self.product), "--out", str(self.out)]
+        self.assertEqual(quiet_main(args + ["--variant", "standard"])[0], 0)
+        header = (self.out / gen.HEADER_NAME).read_text()
+        self.assertRegex(header, r"XIAOTAI_BOARD_DISPLAY_COUNT\s+1\b")
+        self.assertRegex(header, r"XIAOTAI_BOARD_FULL_UI_CAPABLE\s+1\b")
+        self.assertIn("full_ui_capable", quiet_main(args + ["--variant", "small"])[1])
+        self.assertIn("unknown variant", quiet_main(args + ["--variant", "missing"])[1])
+        ui["display_content"] = "eyes"
+        self.write(board, product)
+        header = gen.render(self.root, self.board, self.product)[gen.HEADER_NAME].decode()
+        self.assertRegex(header, r"XIAOTAI_BOARD_DISPLAY_COUNT\s+2\b")
+        self.assertRegex(header, r"XIAOTAI_BOARD_FULL_UI_CAPABLE\s+0\b")
+
+    def test_unwired_variant_cannot_invent_touch_without_capability(self):
+        board = copy.deepcopy(HOST_BOARD)
+        board["capabilities"].remove("touch")
+        board["peripherals"]["touch"] = {"presence": "absent"}
+        board["variants"].append({"name": "extra", "default": False,
+                                  "peripherals": {"touch": {"presence": "required"}}})
+        self.assertIn("extra", self.rejected(board))
+
+    def test_headless_profile_cannot_restore_pruned_panel_through_layout(self):
+        product = dict(HOST_PRODUCT, interaction={"profile": "headless-key", "layout": "large"})
+        self.write(HOST_BOARD, product)
+        header = gen.render(self.root, self.board, self.product)[gen.HEADER_NAME].decode()
+        self.assertNotRegex(header, "XIAOTAI_NEED_(DISPLAY|TOUCH)")
+        self.assertRegex(header, r'XIAOTAI_PRODUCT_LAYOUT\s+"none"')
+
+    def test_unwired_pruned_inputs_require_voice_and_drop_touch_need(self):
+        board = dict(HOST_BOARD, keys=[])
+        product = dict(HOST_PRODUCT, interaction={"profile": "display-key", "layout": "compact"})
+        self.write(board, product)
+        header = gen.render(self.root, self.board, self.product)[gen.HEADER_NAME].decode()
+        self.assertRegex(header, r"XIAOTAI_PRODUCT_VOICE_CONTROL\s+1\b")
+        self.assertNotIn("XIAOTAI_NEED_TOUCH", header)
+        product["interaction"]["voice_control"] = False
+        self.assertIn("voice_control", self.rejected(board, product))
+
+    def test_absent_variant_inputs_do_not_leak_into_config(self):
+        board = copy.deepcopy(HOST_BOARD)
+        board["variants"][0]["peripherals"] = {
+            name: {"presence": "absent"} for name in ("buttons", "touch", "display")
+        }
+        board["keys"] = [{"name": "main", "role": "user", "software_readable": True}]
+        self.assertIn("keys", self.rejected(board=board))
+        del board["keys"]
+        self.write(board, HOST_PRODUCT)
+        header = gen.render(self.root, self.board, self.product)[gen.HEADER_NAME].decode()
+        self.assertRegex(header, r"XIAOTAI_BOARD_DISPLAY_COUNT\s+0\b")
+        self.assertRegex(header, r'XIAOTAI_PRODUCT_INTERACTION\s+"headless-key"')
+        self.assertNotRegex(header, "XIAOTAI_NEED_(KEY|DISPLAY|TOUCH)")
 
     def test_version_and_build_number(self):
         for text, build in (("3.0.0-dev", 0), ("3.0.0-rc.2", 2), ("3.0.0", 1000), ("12.34.5-rc.100", 100)):
@@ -617,6 +1335,730 @@ class Platforms(unittest.TestCase):
             self.assertNotIn(platform, gen.board_registry.PLATFORM_TARGETS)
         self.assertEqual(gen.registered_platform("esp32p4"), "esp-idf")
         self.assertIsNone(gen.registered_platform("acme-m33"))
+
+
+class P4DsiTouchAdcAndKeysTests(unittest.TestCase):
+    """#160 W3: MIPI-DSI/ST7701, GT911, ES7210 TDM4, multi-key, C6 Hosted polarity,
+    P4 chip revision/32MB flash/partitions, PR #328 P2 checks, and PR #336 board_codegen->HAL E2E."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix="xiaotai-p4-w3-")
+        self.addCleanup(tmp.cleanup)
+        self.work = Path(tmp.name).resolve()
+        self.board = {
+            "schema_version": 2,
+            "id": "fixture-p4-dsi-43c",
+            "vendor": "Waveshare",
+            "model": "ESP32-P4-WIFI6-Touch-LCD-4.3",
+            "revision": "V1.0",
+            "platform": "esp-idf",
+            "target": "esp32p4",
+            "sdk": {"name": "ESP-IDF", "version": "6.1.1"},
+            "project_dir": "firmware/esp-idf/app",
+            "capabilities": ["aec", "audio", "buttons", "camera-h264", "display", "touch", "wifi-hosted"],
+            "resources": {"flash_bytes": 32 << 20, "psram_bytes": 32 << 20},
+            "tier": "T3",
+            "status": "bring-up",
+            "peripherals": {
+                "display": {
+                    "presence": "required", "kind": "color-lcd", "part": "ST7701",
+                    "width": 800, "height": 480, "color_bits": 16, "count": 1, "full_ui_capable": True,
+                },
+                "touch": {"presence": "required", "part": "GT911"},
+                "camera": {"presence": "required", "part": "OV5647", "codec": "h264", "width": 1280, "height": 960},
+                "microphone": {"presence": "required", "part": "ES7210", "sample_rate_hz": 16000, "channels": 4},
+                "speaker": {"presence": "required", "part": "ES8311", "sample_rate_hz": 16000, "channels": 2},
+                "buttons": {"presence": "required", "count": 2},
+            },
+            "keys": [
+                {"name": "boot", "role": "system", "software_readable": True, "as": "main"},
+                {"name": "reset", "role": "system", "software_readable": False},
+                {"name": "aux1", "role": "user", "software_readable": True},
+            ],
+            "wiring": {
+                "p4": {"revision_min": 100, "cpu_mhz": 360, "partition_layout": "factory-dual-ota"},
+                "buses": {
+                    "i2c": {"port": 1, "sda_pin": 7, "scl_pin": 8, "hz": 400000, "pullup": True},
+                    "i2s": {
+                        "i2s_port": 1, "mclk_pin": 13, "bclk_pin": 12, "ws_pin": 10,
+                        "din_pin": 11, "dout_pin": 9, "mclk_multiple": 256,
+                        "dma_descriptors": 6, "dma_frames": 240,
+                    },
+                    "sdio": {
+                        "clk_pin": 18, "cmd_pin": 19, "data_pins": [14, 15, 16, 17],
+                        "reset_pin": 54, "reset_active_level": "high", "slave_version": "2.13.1",
+                    },
+                    "dsi": {"lanes": 2, "lane_mbps": 500, "ldo_channel": 3, "ldo_mv": 2500},
+                },
+                "devices": {
+                    "display": {
+                        "driver": "st7701", "pixel_clock_hz": 30000000, "format": "rgb565",
+                        "buffers": 2, "hbp": 42, "hsync": 12, "hfp": 42,
+                        "vbp": 2, "vsync": 8, "vfp": 60, "rotation": 90,
+                        "reset_pin": 27, "backlight_pin": 26, "backlight_hz": 5000,
+                        "backlight_active_low": True,
+                    },
+                    "touch": {"driver": "gt911", "address": 0x5D, "alternate_address": 0x14, "polling": True},
+                    "audio": {"driver": "es8311", "i2c_hz": 100000, "amp_pin": 53, "amp_enable_ms": 120,
+                              "mic_gain_db": 30, "address": 0x18},
+                    "adc": {
+                        "driver": "es7210", "addresses": [0x40, 0x41, 0x42, 0x43],
+                        "tdm_slots": 4, "mic_slot": 2, "reference_slot": 1,
+                    },
+                    "network": {"driver": "hosted", "link_timeout_ms": 10000},
+                    "buttons": [
+                        {"driver": "button_gpio", "pin": 21, "active_low": True, "pullup": True},
+                        {"driver": "button_gpio", "pin": 23, "active_low": True, "pullup": True},
+                    ],
+                    "camera": {
+                        "driver": "csi", "sccb_hz": 100000, "sensor_address": 54,
+                        "sensor_id_reg": 12298, "sensor_id": 22087, "fps": 45,
+                        "rotation": 3, "buffers": 3, "setup": [[14848, 32, 32], [15360, 4, 4], [15361, 128, 128]],
+                    },
+                },
+            },
+            "variants": [{"name": "default", "default": True}],
+            "migration": {"stage": "board-adapter"},
+        }
+
+    def manifest(self, board=None, name="board.json"):
+        path = self.work / name
+        path.write_text(json.dumps(board if board is not None else self.board), encoding="utf-8")
+        return path
+
+    def test_p4_dsi_st7701_gt911_es7210_multikey_codegen_and_staging(self):
+        path = self.manifest()
+        if find_spec("jsonschema") is not None:
+            self.assertEqual(dispatcher.contract_errors(REPO, path), [])
+        out = self.work / "staged"
+        target, project = stage(path, P4_PRODUCT, out, None)
+        self.assertEqual(target, "esp32p4")
+        generated = project / "generated"
+        code = (generated / "xiaotai_board_gen.c").read_text(encoding="ascii")
+        for expected in (
+            '#include "bus_idf.h"',
+            '#include "xiaotai/drivers/display_st7701.h"',
+            '#include "xiaotai/drivers/touch_gt911.h"',
+            '#include "xiaotai/drivers/audio_es8311.h"',
+            "bus_route_dsi(0u, &dsi_route)",
+            ".ldo_channel = 3,",
+            ".ldo_mv = 2500,",
+            ".h_size = 480,",
+            ".v_size = 800,",
+            ".query = xiaotai_chip_query,",
+            ".native_width = 480,",
+            ".native_height = 800,",
+            ".rotation = 90,",
+            "xiaotai_display_st7701_create(&display, &s_display)",
+            ".address = 93,",
+            ".alternate_address = 20,",
+            "xiaotai_touch_gt911_create(&touch, &s_touch)",
+            ".touch = get_touch,",
+            ".adc_address_count = 4,",
+            ".adc_addresses = {64, 65, 66, 67},",
+            ".mic_slot = 2,",
+            ".reference_slot = 1,",
+            ".provisioning = XIAOTAI_PROVISION_PORTAL | XIAOTAI_PROVISION_SERIAL,",
+            '.role = "main"',
+            '.role = "aux1"',
+        ):
+            self.assertIn(expected, code)
+        self.assertNotIn(".provisioning = 0,", code)
+        self.assertNotIn("xiaotai_display_st7701_report", code)
+        self.assertNotIn("xiaotai_touch_gt911_report", code)
+        board_smoke.compile_board(REPO, generated / "xiaotai_board_gen.c", self.work)
+
+        hosted = (generated / "xiaotai_hosted.defaults").read_text(encoding="ascii")
+        self.assertIn("CONFIG_ESP_HOSTED_HOST_RESET_GPIO=54\n", hosted)
+        self.assertIn("# CONFIG_ESP_HOSTED_SDIO_RESET_ACTIVE_LOW is not set\n", hosted)
+        self.assertIn("CONFIG_ESP_HOSTED_SDIO_RESET_ACTIVE_HIGH=y\n", hosted)
+
+        p4_defaults = (generated / "xiaotai_p4.defaults").read_text(encoding="ascii")
+        for line in (
+            "CONFIG_ESP32P4_SELECTS_REV_LESS_V3=y",
+            "CONFIG_ESP32P4_REV_MIN_100=y",
+            "CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_360=y",
+            "# CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_400 is not set",
+            "CONFIG_ESPTOOLPY_FLASHSIZE_32MB=y",
+            'CONFIG_ESPTOOLPY_FLASHSIZE="32MB"',
+            "CONFIG_LCD_DSI_ISR_CACHE_SAFE=y",
+            "CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y",
+        ):
+            self.assertIn(line + "\n", p4_defaults)
+
+        partitions = (project / "partitions.csv").read_text(encoding="ascii")
+        self.assertIn("factory,    app,  factory,  0x10000,   0x1F0000,", partitions)
+        self.assertIn("ota_0,      app,  ota_0,    0x200000,  0x730000,", partitions)
+        self.assertIn("ota_1,      app,  ota_1,    0x930000,  0x730000,", partitions)
+        self.assertIn("set(XIAOTAI_APP_P4_DEFAULTS ON)", (generated / gen.CMAKE_NAME).read_text(encoding="ascii"))
+        self.assertIn('XIAOTAI_HOSTED_SLAVE_VERSION', (generated / gen.HEADER_NAME).read_text(encoding="ascii"))
+
+    def test_p4_legacy_dual_ota_and_low_reset_polarity(self):
+        board = copy.deepcopy(self.board)
+        board["wiring"]["p4"] = {"revision_min": 301, "cpu_mhz": 400, "partition_layout": "legacy-dual-ota"}
+        board["wiring"]["buses"]["sdio"]["reset_active_level"] = "low"
+        out = self.work / "legacy_ota"
+        _, project = stage(self.manifest(board, "legacy.json"), P4_PRODUCT, out, None)
+        hosted = (project / "generated/xiaotai_hosted.defaults").read_text(encoding="ascii")
+        self.assertIn("CONFIG_ESP_HOSTED_SDIO_RESET_ACTIVE_LOW=y\n", hosted)
+        self.assertIn("# CONFIG_ESP_HOSTED_SDIO_RESET_ACTIVE_HIGH is not set\n", hosted)
+        p4_defaults = (project / "generated/xiaotai_p4.defaults").read_text(encoding="ascii")
+        self.assertIn("# CONFIG_ESP32P4_SELECTS_REV_LESS_V3 is not set\n", p4_defaults)
+        self.assertIn("CONFIG_ESP32P4_REV_MIN_301=y\n", p4_defaults)
+        self.assertIn("CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_400=y\n", p4_defaults)
+        partitions = (project / "partitions.csv").read_text(encoding="ascii")
+        self.assertNotIn("factory,", partitions)
+        self.assertIn("ota_0,      app,  ota_0,    0x10000,   0x730000,", partitions)
+        self.assertIn("ota_1,      app,  ota_1,    0x740000,  0x730000,", partitions)
+
+    def test_registered_generic_app_board_uses_shared_live_app_not_standalone_stub(self):
+        board_path = REPO / "boards/waveshare/p4-rev3-v3/board.json"
+        board = copy.deepcopy(self.board)
+        self.assertFalse(gen.standalone(board, board_path, P4_PRODUCT, REPO))
+
+    def test_hosted_p4_boards_emit_portal_and_serial_provisioning_mask(self):
+        for rel in (
+            "boards/waveshare/esp32p4-touch-lcd-43c/board.json",
+            "boards/waveshare/p4-rev3-v3/board.json",
+        ):
+            with self.subTest(board=rel):
+                files = gen.render(REPO, REPO / rel, P4_PRODUCT)
+                code = files["xiaotai_board_gen.c"].decode("ascii")
+                self.assertIn("xiaotai_coprocessor_hosted_create(&network, &s_network)", code)
+                self.assertIn(
+                    ".provisioning = XIAOTAI_PROVISION_PORTAL | XIAOTAI_PROVISION_SERIAL,",
+                    code,
+                )
+                self.assertNotIn(".provisioning = 0,", code)
+
+    def test_pr328_p2_st7701_dimension_bounds(self):
+        for w, h, rot, ok in (
+            (800, 480, 90, True),
+            (1280, 800, 0, True),
+            (1281, 480, 0, False),
+            (480, 1281, 90, False),
+            (1280, 801, 0, False),
+            (1024, 1024, 0, False),
+            (1, 480, 0, False),
+        ):
+            with self.subTest(w=w, h=h, rot=rot):
+                board = copy.deepcopy(self.board)
+                board["peripherals"]["display"]["width"] = w
+                board["peripherals"]["display"]["height"] = h
+                board["wiring"]["devices"]["display"]["rotation"] = rot
+                path = self.manifest(board, f"dim_{w}_{h}_{rot}.json")
+                if ok:
+                    gen.validate(REPO, path, P4_PRODUCT)
+                else:
+                    with self.assertRaises(gen.ConfigError):
+                        gen.validate(REPO, path, P4_PRODUCT)
+
+    def test_pr328_p2_same_gpio_cross_polarity_conflict(self):
+        cases = (
+            ("buttons_opposite_polarity", lambda b: b["wiring"]["devices"]["buttons"][1].update(pin=21, active_low=False)),
+            ("backlight_vs_button", lambda b: b["wiring"]["devices"]["buttons"][1].update(pin=26, active_low=False)),
+            ("sdio_reset_vs_amp", lambda b: b["wiring"]["devices"]["audio"].update(amp_pin=54, amp_active_low=True)),
+            ("gt911_int_vs_reset", lambda b: b["wiring"]["devices"]["touch"].update(reset_pin=5, int_pin=5)),
+            ("st7701_reset_vs_backlight", lambda b: b["wiring"]["devices"]["display"].update(reset_pin=26)),
+        )
+        for label, mutate in cases:
+            with self.subTest(case=label):
+                board = copy.deepcopy(self.board)
+                mutate(board)
+                with self.assertRaisesRegex(gen.ConfigError, "GPIO.*already"):
+                    gen.render(REPO, self.manifest(board, f"{label}.json"), P4_PRODUCT)
+
+    def test_pr328_p2_multikey_count_limit(self):
+        # 4 wired buttons match hal/drivers/esp-idf/button_gpio.c MAX_BUTTONS=4; 5 must be rejected.
+        for count, ok in ((4, True), (5, False)):
+            with self.subTest(count=count):
+                board = copy.deepcopy(self.board)
+                names = ["main", "vol_up", "vol_down", "ptt", "call"][:count]
+                pins = [35, 21, 23, 28, 4][:count]
+                board["peripherals"]["buttons"]["count"] = count
+                board["keys"] = [{"name": n, "role": "user", "software_readable": True} for n in names]
+                board["wiring"]["devices"]["buttons"] = [
+                    {"driver": "button_gpio", "pin": pin, "active_low": True, "pullup": True} for pin in pins
+                ]
+                path = self.manifest(board, f"keys_{count}.json")
+                if ok:
+                    files = gen.render(REPO, path, P4_PRODUCT)
+                    code = files["xiaotai_board_gen.c"].decode("ascii")
+                    for name in names:
+                        self.assertIn(f'.role = "{name}"', code)
+                    src = self.work / f"keys_{count}.c"
+                    src.write_bytes(files["xiaotai_board_gen.c"])
+                    board_smoke.compile_board(REPO, src, self.work)
+                else:
+                    with self.assertRaisesRegex(gen.ConfigError, "buttons"):
+                        gen.render(REPO, path, P4_PRODUCT)
+
+    def test_pr328_invalid_p4_dsi_gt911_es7210_rejected(self):
+        cases = (
+            ("rev_lt3_400mhz", lambda b: b["wiring"]["p4"].update(revision_min=100, cpu_mhz=400)),
+            ("p4_layout_16mb", lambda b: b["resources"].update(flash_bytes=16 << 20)),
+            ("dsi_missing_ldo_mv", lambda b: b["wiring"]["buses"]["dsi"].pop("ldo_mv")),
+            ("dsi_without_st7701", lambda b: (b["wiring"]["devices"].pop("display"), b["capabilities"].remove("display"),
+                                              b["peripherals"].__setitem__("display", {"presence": "absent"}))),
+            ("gt911_same_alt", lambda b: b["wiring"]["devices"]["touch"].update(alternate_address=0x5D)),
+            ("gt911_irq_no_int", lambda b: b["wiring"]["devices"]["touch"].update(polling=False)),
+            ("es7210_same_slot", lambda b: b["wiring"]["devices"]["adc"].update(reference_slot=2)),
+            ("es7210_mix_legacy", lambda b: b["wiring"]["devices"]["audio"].update(adc_address=0x40)),
+            ("es7210_bad_addr", lambda b: b["wiring"]["devices"]["adc"].update(addresses=[0x44])),
+            ("st7701_bl_hz_no_pin", lambda b: b["wiring"]["devices"]["display"].update(backlight_pin=-1)),
+            ("sdio_bad_polarity", lambda b: b["wiring"]["buses"]["sdio"].update(reset_active_level="up")),
+            ("sdio_bad_slave_ver", lambda b: b["wiring"]["buses"]["sdio"].update(slave_version="2.13")),
+        )
+        for label, mutate in cases:
+            with self.subTest(case=label):
+                board = copy.deepcopy(self.board)
+                mutate(board)
+                with self.assertRaises(gen.ConfigError):
+                    gen.render(REPO, self.manifest(board, f"bad_{label}.json"), P4_PRODUCT)
+
+    def _run_generated_board_live_display_e2e(self, board, expected_declared_expr, expected_input_count,
+                                              press_index=-1, expected_pressed_bit="0U", label="case"):
+        """Compile generated xiaotai_board_gen.c + real hal/src/hal.c + hal/src/live_display.c and execute."""
+        product = copy.deepcopy(HOST_PRODUCT)
+        product["interaction"] = {"profile": "headless-key", "layout": "none", "voice_control": True}
+        prod_path = self.work / f"{label}_product.json"
+        prod_path.write_text(json.dumps(product), encoding="utf-8")
+        files = gen.render(REPO, self.manifest(board, f"{label}_board.json"), prod_path)
+        gen_c = self.work / f"{label}_board_gen.c"
+        gen_c.write_bytes(files["xiaotai_board_gen.c"])
+
+        harness_c = self.work / f"{label}_harness.c"
+        harness_c.write_text(f"""
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include "xiaotai/board_ops.h"
+#include "xiaotai/hal.h"
+#include "xiaotai/live_assembly.h"
+#include "xiaotai/drivers/i2c_bus.h"
+#include "xiaotai/drivers/button_gpio.h"
+#include "xiaotai/drivers/audio_es8311.h"
+#include "xiaotai/drivers/network_wifi.h"
+#include "xiaotai/drivers/coprocessor_hosted.h"
+#include "xiaotai/port/mem.h"
+#include "xiaotai/port/os.h"
+
+extern void xiaotai_hal_live_test_stop(void);
+
+typedef struct {{
+    xiaotai_input_t part;
+    uint32_t next_bits;
+}} stub_btn_t;
+
+static stub_btn_t s_btns[8];
+static size_t s_btn_count;
+static xiaotai_audio_input_t s_ain;
+static xiaotai_audio_output_t s_aout;
+static xiaotai_network_t s_net;
+static int s_i2c_dummy;
+
+const xiaotai_board_ops_t xiaotai_beken_sdk_ops = {{0}};
+
+static xiaotai_err_t btn_open(void *self) {{ (void)self; return XIAOTAI_OK; }}
+static uint32_t btn_poll(void *self) {{
+    stub_btn_t *b = (stub_btn_t *)self;
+    uint32_t v = b->next_bits;
+    b->next_bits = 0U;
+    return v;
+}}
+
+xiaotai_err_t xiaotai_i2c_bus_open(const xiaotai_i2c_bus_config_t *c, xiaotai_i2c_bus_t **out) {{
+    (void)c; *out = (xiaotai_i2c_bus_t *)&s_i2c_dummy; return XIAOTAI_OK;
+}}
+xiaotai_err_t xiaotai_i2c_bus_probe(xiaotai_i2c_bus_t *bus, uint8_t addr) {{
+    (void)bus; (void)addr; return XIAOTAI_OK;
+}}
+xiaotai_err_t xiaotai_button_gpio_create(const xiaotai_button_gpio_config_t *cfg, const xiaotai_input_t **out) {{
+    assert(s_btn_count < 8);
+    stub_btn_t *b = &s_btns[s_btn_count++];
+    memset(b, 0, sizeof(*b));
+    b->part.desc.kind = XIAOTAI_INPUT_BUTTON;
+    b->part.desc.role = cfg->role;
+    b->part.desc.events = XIAOTAI_INPUT_PRESSED | XIAOTAI_INPUT_RELEASED;
+    b->part.open = btn_open;
+    b->part.poll = btn_poll;
+    b->part.self = b;
+    *out = &b->part;
+    return XIAOTAI_OK;
+}}
+void xiaotai_button_gpio_report(const xiaotai_input_t *in, xiaotai_hal_write_fn_t w, void *c) {{
+    (void)in; (void)w; (void)c;
+}}
+xiaotai_err_t xiaotai_audio_es8311_create(const xiaotai_audio_es8311_config_t *c,
+                                          const xiaotai_audio_input_t **i,
+                                          const xiaotai_audio_output_t **o) {{
+    (void)c; *i = &s_ain; *o = &s_aout; return XIAOTAI_OK;
+}}
+void xiaotai_audio_es8311_report(const xiaotai_audio_input_t *i, xiaotai_hal_write_fn_t w, void *c) {{
+    (void)i; (void)w; (void)c;
+}}
+xiaotai_err_t xiaotai_network_wifi_create(const xiaotai_network_wifi_config_t *c, const xiaotai_network_t **o) {{
+    (void)c; *o = &s_net; return XIAOTAI_OK;
+}}
+void xiaotai_network_wifi_report(const xiaotai_network_t *n, xiaotai_hal_write_fn_t w, void *c) {{
+    (void)n; (void)w; (void)c;
+}}
+xiaotai_err_t xiaotai_coprocessor_hosted_create(const xiaotai_coprocessor_hosted_config_t *c,
+                                                const xiaotai_network_t **o) {{
+    (void)c; *o = &s_net; return XIAOTAI_OK;
+}}
+void xiaotai_coprocessor_hosted_report(const xiaotai_network_t *n, xiaotai_hal_write_fn_t w, void *c) {{
+    (void)n; (void)w; (void)c;
+}}
+
+void *xiaotai_mem_alloc(xiaotai_mem_kind_t kind, size_t size) {{ (void)kind; return calloc(1, size ? size : 1); }}
+void xiaotai_mem_free(void *ptr) {{ free(ptr); }}
+bool xiaotai_mem_has_external(void) {{ return false; }}
+void xiaotai_delay_ms(uint32_t ms) {{ (void)ms; }}
+xiaotai_err_t xiaotai_task_create(const xiaotai_task_config_t *cfg, xiaotai_task_t *out) {{
+    (void)cfg; (void)out; return XIAOTAI_ERR_NOT_SUPPORTED;
+}}
+void xiaotai_task_notify(xiaotai_task_t *task) {{ (void)task; }}
+void xiaotai_task_exit(void) {{ abort(); }}
+bool xiaotai_task_wait_notify(uint32_t ms) {{ (void)ms; return false; }}
+
+int main(void) {{
+    uint32_t needs = 0U;
+    xiaotai_live_display_t live = {{0}};
+    assert(xiaotai_hal_live_prepare(&needs, &live) == XIAOTAI_OK);
+    size_t count = 0U;
+    while (xiaotai_hal_input(count) != NULL) ++count;
+    assert(count == (size_t){expected_input_count});
+    assert(live.declared_keys == ({expected_declared_expr}));
+    {f'''
+    assert(live.poll != NULL);
+    s_btns[{press_index}].next_bits = XIAOTAI_INPUT_PRESSED;
+    xiaotai_live_input_t sample = {{0}};
+    assert(live.poll(&sample) == XIAOTAI_OK);
+    assert(sample.keys == ({expected_pressed_bit}));
+    ''' if press_index >= 0 else ''}
+    xiaotai_hal_live_test_stop();
+    return 0;
+}}
+""", encoding="ascii")
+
+        cc = shutil.which("cc") or shutil.which("gcc") or shutil.which("clang")
+        compiler = [cc] if cc else [sys.executable, "-m", "ziglang", "cc"]
+        exe = self.work / f"{label}_e2e"
+        subprocess.run([
+            *compiler, "-std=c11", "-Wall", "-Wextra", "-Werror",
+            "-DXIAOTAI_HAL_LIVE_TEST=1",
+            "-Ihal/include", "-Ihal/drivers/include", "-Ihal/drivers/camera/include",
+            "-Ihal/drivers/hosted/include", "-Iport/include", "-Iport/host/include",
+            "-Icommon/framework/include",
+            str(gen_c), str(harness_c), "hal/src/hal.c", "hal/src/live_display.c",
+            "-o", str(exe),
+        ], cwd=REPO, check=True)
+        subprocess.run([str(exe)], cwd=REPO, check=True)
+
+    def test_pr336_board_codegen_to_live_display_e2e_explicit_keys(self):
+        """显式 keys: []、单 ptt、未设 as 的 boot 均不得按旧 wiring.devices.buttons 回退导出 main。"""
+        base = gen.read_json(P4_BOARD)
+        base["project_dir"] = "firmware/esp-idf/app"
+
+        # 1. Explicit keys: [] with legacy wiring.devices.buttons still present -> 0 inputs, EXPLICIT only, no main.
+        keyless = copy.deepcopy(base)
+        keyless["keys"] = []
+        self._run_generated_board_live_display_e2e(
+            keyless, "XIAOTAI_LIVE_KEY_CAPS_EXPLICIT", 0, label="esp_keys_empty")
+
+        # 2. Single ptt key -> 1 input role "ptt", EXPLICIT | CAP_PTT, never CAP_MAIN.
+        ptt_only = copy.deepcopy(base)
+        ptt_only["keys"] = [{"name": "ptt", "role": "user", "software_readable": True}]
+        self._run_generated_board_live_display_e2e(
+            ptt_only, "XIAOTAI_LIVE_KEY_CAPS_EXPLICIT | XIAOTAI_LIVE_KEY_CAP_PTT", 1,
+            press_index=0, expected_pressed_bit="XIAOTAI_LIVE_KEY_PTT_PRESSED", label="esp_ptt_only")
+
+        # 3. Readable boot without "as" -> 1 input role "boot", EXPLICIT only, never CAP_MAIN.
+        boot_no_as = copy.deepcopy(base)
+        boot_no_as["keys"] = [{"name": "boot", "role": "system", "software_readable": True}]
+        self._run_generated_board_live_display_e2e(
+            boot_no_as, "XIAOTAI_LIVE_KEY_CAPS_EXPLICIT", 1, label="esp_boot_no_as")
+
+        # 4. Multi-key: boot(as=main) + hardware reset + aux1 -> 2 inputs ("main", "aux1").
+        multi = copy.deepcopy(self.board)
+        self._run_generated_board_live_display_e2e(
+            multi,
+            "XIAOTAI_LIVE_KEY_CAPS_EXPLICIT | XIAOTAI_LIVE_KEY_CAP_MAIN | XIAOTAI_LIVE_KEY_CAP_AUX1",
+            2, press_index=1, expected_pressed_bit="XIAOTAI_LIVE_KEY_AUX1_PRESSED", label="esp_multikey")
+
+        # 5. Beken sdk_managed with explicit keys: [] / single ptt / boot without as -> never forge main.
+        bk = gen.read_json(REPO / "boards/schema/fixtures/mgkfb-bk7258-v3.json")
+        del bk["sdk_managed"]["display"], bk["peripherals"]["display"]
+        bk["capabilities"].remove("display")
+        for label, keys, decl, count, idx, bit in (
+            ("bk_keys_empty", [], "XIAOTAI_LIVE_KEY_CAPS_EXPLICIT", 0, -1, "0U"),
+            ("bk_ptt_only", [{"name": "ptt", "role": "user", "software_readable": True}],
+             "XIAOTAI_LIVE_KEY_CAPS_EXPLICIT | XIAOTAI_LIVE_KEY_CAP_PTT", 1, 0, "XIAOTAI_LIVE_KEY_PTT_PRESSED"),
+            ("bk_boot_no_as", [{"name": "boot", "role": "system", "software_readable": True}],
+             "XIAOTAI_LIVE_KEY_CAPS_EXPLICIT", 1, -1, "0U"),
+        ):
+            with self.subTest(beken_case=label):
+                case = copy.deepcopy(bk)
+                case["keys"] = keys
+                self._run_generated_board_live_display_e2e(case, decl, count, idx, bit, label=label)
+
+    def test_p0_factory_dual_ota_flash_redirect_and_updater_staging(self):
+        """P0: factory-dual-ota 必须重定向 app 至 ota_0(0x200000)、保护 0x10000 并支持更新器装配与超限拒绝。"""
+        app_cmake = (REPO / "firmware/esp-idf/app/CMakeLists.txt").read_text(encoding="utf-8")
+        self.assertIn('XIAOTAI_P4_PARTITION_LAYOUT STREQUAL "factory-dual-ota"', app_cmake)
+        flash_cmake_path = REPO / "firmware/esp-idf/app/flash_factory.cmake"
+        self.assertTrue(flash_cmake_path.is_file())
+        flash_cmake = flash_cmake_path.read_text(encoding="utf-8")
+        for token in (
+            "CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE",
+            "--partition-name ota_0",
+            "--partition-name factory",
+            "0x200000",
+            "0x10000",
+            "esptool_py_flash_target_image",
+            "esptool_py_flash_to_partition",
+        ):
+            self.assertIn(token, flash_cmake)
+
+        # Stage with an explicit factory updater binary and verify copy + oversize rejection.
+        updater = self.work / "c6-updater.img"
+        updater.write_bytes(b"UPDATER" * 16)
+        path = self.manifest(self.board, "factory_ok.json")
+        _, project = stage(path, P4_PRODUCT, self.work / "factory_with_updater", None, factory_updater=updater)
+        staged_updater = project / "factory/c6-updater.img"
+        self.assertTrue(staged_updater.is_file())
+        self.assertEqual(staged_updater.read_bytes(), updater.read_bytes())
+
+        oversize = self.work / "oversize.img"
+        oversize.write_bytes(b"\x00" * (0x1F0000 + 1))
+        with self.assertRaisesRegex(gen.ConfigError, "factory"):
+            stage(path, P4_PRODUCT, self.work / "factory_oversize", None, factory_updater=oversize)
+
+        # Adjacent factory/c6-updater.img is staged automatically for factory-dual-ota boards.
+        adj_dir = self.work / "adj_board"
+        (adj_dir / "factory").mkdir(parents=True)
+        (adj_dir / "factory" / "c6-updater.img").write_bytes(updater.read_bytes())
+        adj_manifest = adj_dir / "board.json"
+        adj_manifest.write_text(json.dumps(self.board), encoding="utf-8")
+        _, adj_project = stage(adj_manifest, P4_PRODUCT, self.work / "factory_adjacent", None)
+        self.assertEqual((adj_project / "factory/c6-updater.img").read_bytes(), updater.read_bytes())
+
+        # Reject --factory-updater on legacy-dual-ota boards.
+        legacy = copy.deepcopy(self.board)
+        legacy["wiring"]["p4"]["partition_layout"] = "legacy-dual-ota"
+        with self.assertRaisesRegex(gen.ConfigError, "factory-dual-ota"):
+            stage(self.manifest(legacy, "legacy_with_updater.json"), P4_PRODUCT,
+                  self.work / "legacy_reject", None, factory_updater=updater)
+
+    def test_p1_audio_pruned_live_view_only_product_generates_without_crash(self):
+        """P1-1: 外部 P4 仅启用 live_view 且关闭语音裁剪 audio 后，不得 KeyError('audio')。"""
+        product = {
+            "schema_version": 2,
+            "id": "live-viewer",
+            "applications": ["companion"],
+            "home": "companion",
+            "required_features": ["live_view"],
+            "optional_features": [],
+            "interaction": {"profile": "touch-full", "layout": "large", "voice_control": False},
+            "arbitration": {"policy": "phone", "ring_timeout_s": 30},
+            "plugins": [],
+        }
+        prod_path = self.work / "live_only_product.json"
+        prod_path.write_text(json.dumps(product), encoding="utf-8")
+        board_path = self.manifest(self.board, "p4_live_only.json")
+        files = gen.render(REPO, board_path, prod_path)
+        code = files["xiaotai_board_gen.c"].decode("ascii")
+        self.assertNotIn("audio_es8311", code)
+        self.assertIn("xiaotai_display_st7701_create", code)
+        self.assertIn("xiaotai_camera_csi_create", code)
+        src = self.work / "p4_live_only.c"
+        src.write_bytes(files["xiaotai_board_gen.c"])
+        board_smoke.compile_board(REPO, src, self.work)
+        _, staged_project = stage(board_path, prod_path, self.work / "p4_live_only_stage", None)
+        self.assertNotIn("audio_es8311", (staged_project / "generated/xiaotai_board_gen.c").read_text(encoding="ascii"))
+
+    def test_p1_multikey_array_enforces_strapping_and_reserved_pins(self):
+        """P1-2: 多键数组不得跳过 tools/build.py 的绑带脚与保留脚校验。"""
+        if find_spec("jsonschema") is None:
+            self.skipTest("strict contract tests require jsonschema >= 4.10")
+        p4_strap = copy.deepcopy(self.board)
+        p4_strap["wiring"]["devices"]["buttons"][0]["pin"] = 35
+        errors = dispatcher.contract_errors(REPO, self.manifest(p4_strap, "p4_multikey_strap.json"))
+        self.assertIn(("STRAPPING_PIN", "/wiring/devices/buttons/0/pin"),
+                      {(e["code"], e["path"]) for e in errors})
+
+        s3_board = gen.read_json(REPO / "boards/lckfb/szpi-esp32s3-v3/board.json")
+        s3_board.update(id="fixture-s3-multikey", project_dir="firmware/esp-idf/app")
+        s3_board["capabilities"] = ["audio", "buttons", "wifi"]
+        s3_board["peripherals"] = {
+            "display": {"presence": "absent"},
+            "microphone": {"presence": "required", "part": "ES8311", "sample_rate_hz": 16000, "channels": 2},
+            "speaker": {"presence": "required", "part": "ES8311", "sample_rate_hz": 16000, "channels": 2},
+            "buttons": {"presence": "required", "count": 2},
+        }
+        s3_board["keys"] = [
+            {"name": "main", "role": "user", "software_readable": True},
+            {"name": "ptt", "role": "user", "software_readable": True},
+        ]
+        s3_board["wiring"] = {
+            "buses": {
+                "i2c": {"port": 0, "sda_pin": 1, "scl_pin": 2, "hz": 400000, "pullup": True},
+                "i2s": {"i2s_port": 0, "mclk_pin": 4, "bclk_pin": 5, "ws_pin": 6, "din_pin": 7, "dout_pin": 8},
+            },
+            "devices": {
+                "audio": {"driver": "es8311", "amp_pin": 9, "mic_gain_db": 24},
+                "network": {"driver": "wifi"},
+                "buttons": [
+                    {"driver": "button_gpio", "pin": 10, "active_low": True, "pullup": True},
+                    {"driver": "button_gpio", "pin": 26, "active_low": True, "pullup": True},
+                ],
+            },
+        }
+        errors = dispatcher.contract_errors(REPO, self.manifest(s3_board, "s3_multikey_reserved.json"))
+        self.assertIn(("RESERVED_PIN", "/wiring/devices/buttons/1/pin"),
+                      {(e["code"], e["path"]) for e in errors})
+
+    def test_p1_gt911_unsupported_pins_and_interrupt_rejected(self):
+        """P1-3: GT911 接入 reset_pin>=0、int_pin>=0 或 polling=False 时前置拒绝（对齐 touch_gt911.c NOT_SUPPORTED）。"""
+        for label, updates, pointer in (
+            ("reset_pin", {"reset_pin": 5}, "/wiring/devices/touch/reset_pin"),
+            ("int_pin", {"int_pin": 5}, "/wiring/devices/touch/int_pin"),
+            ("polling_false", {"polling": False, "int_pin": 5}, "/wiring/devices/touch/polling"),
+        ):
+            with self.subTest(case=label):
+                board = copy.deepcopy(self.board)
+                board["wiring"]["devices"]["touch"].update(updates)
+                with self.assertRaises(gen.board_registry.ManifestError) as caught:
+                    gen.board_registry.validate_manifest(REPO, self.manifest(board, f"gt911_{label}.json"),
+                                                         board, {}, {}, check_project=False)
+                self.assertEqual(caught.exception.path, pointer)
+                self.assertIn("NOT_SUPPORTED", str(caught.exception))
+
+        # Disconnected explicit pins (-1) with polling=True remain accepted.
+        ok_board = copy.deepcopy(self.board)
+        ok_board["wiring"]["devices"]["touch"].update(reset_pin=-1, int_pin=-1, polling=True)
+        gen.validate(REPO, self.manifest(ok_board, "gt911_disconnected.json"), P4_PRODUCT)
+
+    def test_p1_gt911_forwards_display_swap_xy_for_st7796(self):
+        """P1-4: ST7796 480x320 swap_xy=True 配独立 GT911 必须透传 .swap_xy = true。"""
+        board = copy.deepcopy(gen.read_json(P4_BOARD))
+        board.update(id="fixture-p4-st7796-gt911", project_dir="firmware/esp-idf/app")
+        board["peripherals"]["touch"]["part"] = "GT911"
+        disp = board["wiring"]["devices"]["display"]
+        for key in list(disp):
+            if key.startswith("touch_"):
+                del disp[key]
+        board["wiring"]["devices"]["touch"] = {
+            "driver": "gt911", "address": 0x5D, "alternate_address": 0x14, "polling": True,
+        }
+        files = gen.render(REPO, self.manifest(board, "st7796_gt911.json"), P4_PRODUCT)
+        code = files["xiaotai_board_gen.c"].decode("ascii")
+        gt_block = re.search(r"xiaotai_touch_gt911_config_t\s+touch\s*=\s*\{([^}]*)\};", code)
+        self.assertIsNotNone(gt_block)
+        self.assertIn(".native_width = 320,", gt_block.group(1))
+        self.assertIn(".native_height = 480,", gt_block.group(1))
+        self.assertIn(".swap_xy = true,", gt_block.group(1))
+        src = self.work / "st7796_gt911.c"
+        src.write_bytes(files["xiaotai_board_gen.c"])
+        board_smoke.compile_board(REPO, src, self.work)
+
+    def test_p1_p4_revision_and_cpu_freq_exact_idf_constraints(self):
+        """P1-5: P4 修订与主频精确对齐 ESP-IDF v6.1.1 Kconfig.hw_support + Kconfig.cpu，禁止静默降级或非法组合。"""
+        for rev, cpu, ok, pointer in (
+            (100, 360, True, None),
+            (300, 400, True, None),
+            (301, 400, True, None),
+            (103, 360, False, "/wiring/p4/revision_min"),
+            (302, 400, False, "/wiring/p4/revision_min"),
+            (100, 400, False, "/wiring/p4/cpu_mhz"),
+            (300, 360, False, "/wiring/p4/cpu_mhz"),
+            (301, 360, False, "/wiring/p4/cpu_mhz"),
+        ):
+            with self.subTest(rev=rev, cpu=cpu):
+                board = copy.deepcopy(self.board)
+                board["wiring"]["p4"].update(revision_min=rev, cpu_mhz=cpu)
+                path = self.manifest(board, f"p4_rev_{rev}_{cpu}.json")
+                if ok:
+                    files = gen.render(REPO, path, P4_PRODUCT)
+                    p4_def = files["xiaotai_p4.defaults"].decode("ascii")
+                    self.assertIn(f"CONFIG_ESP32P4_REV_MIN_{rev}=y\n", p4_def)
+                    self.assertIn(f"CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_{cpu}=y\n", p4_def)
+                else:
+                    with self.assertRaises(gen.board_registry.ManifestError) as caught:
+                        gen.board_registry.validate_manifest(REPO, path, board, {}, {}, check_project=False)
+                    self.assertEqual(caught.exception.path, pointer)
+
+    def test_p2_st7701_rotated_size_error_points_to_offending_axis(self):
+        """P2: ST7701 旋转 90/270 时原生宽高超限错误指针须对应实际超限的逻辑字段。"""
+        for w, h, rot, expected_ptr in (
+            (480, 1281, 90, "/peripherals/display/height"),
+            (1281, 480, 90, "/peripherals/display/width"),
+            (480, 1281, 270, "/peripherals/display/height"),
+            (1281, 480, 0, "/peripherals/display/width"),
+            (480, 1281, 180, "/peripherals/display/height"),
+        ):
+            with self.subTest(w=w, h=h, rot=rot):
+                board = copy.deepcopy(self.board)
+                board["peripherals"]["display"]["width"] = w
+                board["peripherals"]["display"]["height"] = h
+                board["wiring"]["devices"]["display"]["rotation"] = rot
+                path = self.manifest(board, f"rot_ptr_{w}_{h}_{rot}.json")
+                with self.assertRaises(gen.board_registry.ManifestError) as caught:
+                    gen.board_registry.validate_manifest(REPO, path, board, {}, {}, check_project=False)
+                self.assertEqual(caught.exception.path, expected_ptr)
+
+    def test_flash_factory_cmake_rejects_flash_encryption(self):
+        """flash_factory.cmake 必须在开启 CONFIG_SECURE_FLASH_ENC_ENABLED 时直接拒绝未适配的加密烧录组合。"""
+        flash_cmake = REPO / "firmware/esp-idf/app/flash_factory.cmake"
+        text = flash_cmake.read_text(encoding="utf-8")
+        self.assertIn("CONFIG_SECURE_FLASH_ENC_ENABLED", text)
+        self.assertIn("FATAL_ERROR", text)
+        script = self.work / "check_enc_guard.cmake"
+        script.write_text(
+            'set(CONFIG_SECURE_FLASH_ENC_ENABLED ON)\n'
+            'set(CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE ON)\n'
+            f'include("{flash_cmake.as_posix()}")\n',
+            encoding="ascii",
+        )
+        result = subprocess.run(["cmake", "-P", str(script)], capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("CONFIG_SECURE_FLASH_ENC_ENABLED", result.stderr)
+
+    def test_registered_waveshare_p4_43c_manifest_stages_and_compiles_board_table(self):
+        """已切板的微雪 4.3C 正式清单必须通过代码生成、冒烟编译与 factory-dual-ota 装配。"""
+        manifest = REPO / "boards/waveshare/esp32p4-touch-lcd-43c/board.json"
+        board = gen.read_json(manifest)
+        self.assertEqual(board["schema_version"], 2)
+        self.assertEqual(board["id"], "waveshare-esp32p4-touch-lcd-43c-v10")
+        self.assertEqual(board["project_dir"], "firmware/esp-idf/app")
+        self.assertNotIn("status", board)
+        self.assertEqual(board["wiring"]["p4"]["partition_layout"], "factory-dual-ota")
+        if find_spec("jsonschema") is not None:
+            self.assertEqual(dispatcher.contract_errors(REPO, manifest), [])
+        out = self.work / "waveshare_43c_staged"
+        target, project = stage(manifest, P4_PRODUCT, out, None)
+        self.assertEqual(target, "esp32p4")
+        generated = project / "generated"
+        code = (generated / "xiaotai_board_gen.c").read_text(encoding="ascii")
+        for token in (
+            '.model = "waveshare-esp32p4-touch-lcd-43c-v10"',
+            "xiaotai_display_st7701_create",
+            "xiaotai_touch_gt911_create",
+            ".adc_address_count = 4,",
+            ".mic_slot = 2,",
+            ".reference_slot = 1,",
+            '.role = "main"',
+            '.role = "power"',
+            '.role = "aux1"',
+        ):
+            self.assertIn(token, code)
+        board_smoke.compile_board(REPO, generated / "xiaotai_board_gen.c", self.work)
+        partitions = (project / "partitions.csv").read_text(encoding="ascii")
+        self.assertIn("factory,    app,  factory,  0x10000,   0x1F0000,", partitions)
+        self.assertIn("ota_0,      app,  ota_0,    0x200000,  0x730000,", partitions)
 
 
 if __name__ == "__main__":

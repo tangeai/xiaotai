@@ -3,13 +3,18 @@
 #include "xiaotai/port/i2c.h"
 #include "xiaotai/port/spi.h"
 #include "xiaotai/port/gpio.h"
+#include "xiaotai/port/kv_ro.h"
 #include "xiaotai/port/pwm.h"
+#include "xiaotai/port/dsi.h"
 #include "xiaotai/port/pcm.h"
 #include "xiaotai/port/display.h"
 #include "xiaotai/port/camera.h"
 #include "xiaotai/port/codec.h"
 #include "xiaotai/port/ota.h"
 #include "xiaotai/port/sleep.h"
+#include "xiaotai/port/ble_provision.h"
+#include "xiaotai/port/kws.h"
+#include "xiaotai/port/audio_ready.h"
 #include <stddef.h>
 
 static uint32_t capture_modes(uint32_t id)
@@ -54,6 +59,11 @@ xiaotai_err_t chip_check_cap(const xiaotai_chip_cap_t *cap, uint32_t id, uint32_
     NEED(cap->ops);
     if (id != XIAOTAI_CHIP_GPIO && id != XIAOTAI_CHIP_SLEEP) NEED(cap->limit);
     switch (id) {
+    case XIAOTAI_CHIP_KV_RO: {
+        LOAD(xiaotai_kv_ro_ops_t);
+        NEED(ops->get_str);
+        break;
+    }
     case XIAOTAI_CHIP_I2C: {
         LOAD(xiaotai_i2c_ops_t);
         NEED(ops->open && ops->transfer && ops->close);
@@ -64,6 +74,11 @@ xiaotai_err_t chip_check_cap(const xiaotai_chip_cap_t *cap, uint32_t id, uint32_
         NEED(ops->open && ops->transfer && ops->close);
         break;
     }
+    case XIAOTAI_CHIP_DSI: {
+        LOAD(xiaotai_dsi_ops_t);
+        NEED(ops->open && ops->write_dcs && ops->close);
+        break;
+    }
     case XIAOTAI_CHIP_PWM: {
         LOAD(xiaotai_pwm_ops_t);
         NEED(ops->open && ops->set && ops->close);
@@ -72,11 +87,29 @@ xiaotai_err_t chip_check_cap(const xiaotai_chip_cap_t *cap, uint32_t id, uint32_
     case XIAOTAI_CHIP_GPIO: {
         LOAD(xiaotai_gpio_ops_t);
         NEED(ops->open && ops->read && ops->write && ops->close);
+        if (bits & XIAOTAI_GPIO_PULL) NEED(cap->minor >= 1U);
         if (bits & (XIAOTAI_GPIO_ISR | XIAOTAI_GPIO_TASK))
             NEED(ops->subscribe && ops->unsubscribe);
         if (bits & XIAOTAI_GPIO_VIRTUAL)
             NEED(cap->limit && ops->bind && ops->unbind);
         else NEED(!cap->limit);
+        break;
+    }
+    case XIAOTAI_CHIP_BLE_PROVISION: {
+        LOAD(xiaotai_ble_provision_ops_t);
+        NEED(ops->open && ops->receive && ops->reply && ops->close);
+        break;
+    }
+    case XIAOTAI_CHIP_KWS: {
+        LOAD(xiaotai_kws_ops_t);
+        NEED(ops->start && ops->stop);
+        break;
+    }
+    case XIAOTAI_CHIP_AUDIO_READY: {
+        LOAD(xiaotai_audio_ready_ops_t);
+        NEED(bits & (XIAOTAI_AUDIO_READY_CAPTURE | XIAOTAI_AUDIO_READY_PLAYBACK |
+                     XIAOTAI_AUDIO_READY_WORKERS | XIAOTAI_AUDIO_READY_MEMORY));
+        NEED(ops->snapshot && ops->watch && ops->unwatch);
         break;
     }
     case XIAOTAI_CHIP_OTA: {

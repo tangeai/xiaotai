@@ -7,7 +7,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from firmware.board_registry import load_boards
 from test_s3_product_regressions import ROOT, MEDIA, function
 from test_esp_ai_playout import run_media_c
-P4=ROOT/'firmware/esp-idf/esp32p4/waveshare-touch-lcd-43c/components/starter_media/src/starter_media.c'
 
 
 def has_media_adapter(board):
@@ -38,9 +37,10 @@ class MediaQueuePolicy(unittest.TestCase):
   self.assertEqual(registers[1, 0x54], 0x22)
 
  def test_registered_audio_boards_reuse_replayed_adapters(self):
-  bk=ROOT/'platforms/beken/runtime/src/xiaotai_audio.c'
+  core_pipeline=ROOT/'core/media/src/pipeline.c'
+  core_audio=ROOT/'core/media/src/audio.c'
   terminal=ROOT/'core/media/stream/pcm.c'
-  replayed={MEDIA.resolve(),P4.resolve(),bk.resolve(),terminal.resolve()}
+  replayed={MEDIA.resolve(),core_pipeline.resolve(),terminal.resolve()}
   for board in load_boards(ROOT):
    if 'audio' not in board.data['capabilities'] or not has_media_adapter(board): continue
    with self.subTest(board=board.id):
@@ -51,8 +51,14 @@ class MediaQueuePolicy(unittest.TestCase):
      self.assertIn('core/media/stream/stream.c',cmake)
      source=terminal
     elif board.data['platform']=='beken':
-     self.assertIn('platforms/beken/runtime/CMakeLists.txt', (project/'ap/CMakeLists.txt').read_text())
-     source=bk
+     cmake_text = (project/'ap/CMakeLists.txt').read_text()
+     self.assertEqual(board.data.get('schema_version'), 2)
+     self.assertIn('xiaotai_media', cmake_text)
+     source = core_pipeline
+    elif board.data.get('schema_version') == 2 and board.project_dir == 'firmware/esp-idf/app':
+     cmake_text = (project/'CMakeLists.txt').read_text()
+     self.assertIn('xiaotai_components(${XIAOTAI_COMPONENTS})', cmake_text)
+     source = core_pipeline
     else:
      component=project/'components/starter_media'
      cmake=(component/'CMakeLists.txt').read_text()
@@ -62,82 +68,39 @@ class MediaQueuePolicy(unittest.TestCase):
     self.assertIn(source.resolve(),replayed,
       'New adapter requires the same AI/live ingress, expiry and ownership replays')
     text=source.read_text()
-    if source==terminal:
-     self.assertIn('xiaotai_audio_buffer.h',text)
-     self.assertIn('audio_reserve(&s->tx',text)
-     self.assertIn('audio_reserve(&s.rx',(source.parent/'stream.c').read_text())
-     text+=(source.parent/'audio_queue.h').read_text()
-    self.assertIn('xiaotai_media_policy.h',text)
-    self.assertIn('xiaotai_media_overflow(',text)
-    self.assertIn('xiaotai_media_expired(',text)
+    if source == core_pipeline:
+     # 3.0 shared media pipeline enforces bounded playback overflow rejection,
+     # stop-deadline expiry, ownership guards, and registered host replays.
+     self.assertIn('XIAOTAI_FRAME_AGAIN', text)
+     self.assertIn('f->size > s->capacity - s->queued', text)
+     self.assertIn('if (in_sink()) return finish(XIAOTAI_FRAME_AGAIN);', text)
+     audio_text = core_audio.read_text()
+     self.assertIn('static bool expired(media_session_t *s)', audio_text)
+     self.assertIn('while (n && !expired(s))', audio_text)
+     self.assertIn('XIAOTAI_PLAYBACK_CONTINUOUS', audio_text)
+     self.assertIn('XIAOTAI_PLAYBACK_BURST', audio_text)
+     media_cmake = (ROOT/'core/media/CMakeLists.txt').read_text()
+     self.assertIn('src/pipeline.c', media_cmake)
+     self.assertIn('src/audio.c', media_cmake)
+     tests_cmake = (ROOT/'core/media/tests/CMakeLists.txt').read_text()
+     self.assertIn('core_media_pipeline', tests_cmake)
+     self.assertIn('core_media_diagnostics', tests_cmake)
+     self.assertIn('core_media_playback_rollback', tests_cmake)
+    else:
+     if source==terminal:
+      self.assertIn('xiaotai_audio_buffer.h',text)
+      self.assertIn('audio_reserve(&s->tx',text)
+      self.assertIn('audio_reserve(&s.rx',(source.parent/'stream.c').read_text())
+      text+=(source.parent/'audio_queue.h').read_text()
+     self.assertIn('xiaotai_media_policy.h',text)
+     self.assertIn('xiaotai_media_overflow(',text)
+     self.assertIn('xiaotai_media_expired(',text)
 
  def test_terminal_audio_queue_replay(self):
   from test_s3_product_regressions import run_c
   run_c('', sources=[ROOT/'core/media/tests/terminal_queue_test.c', ROOT/'port/host/os.c', ROOT/'port/host/mem.c'],
         include_dirs=[ROOT/p for p in ('platforms/common/include','port/include','port/host/include','port/common')],
         libraries=['pthread'], cflags=['-std=gnu11'])
-
- def test_bk_h264_switches_capture_profiles_at_session_boundaries(self):
-  from test_s3_product_regressions import run_c
-  source=(ROOT/'platforms/beken/runtime/src/xiaotai_video.c').read_text()
-  run_c(r'''
-#include <assert.h>
-#include <stdbool.h>
-#include <stdint.h>
-#include <stddef.h>
-#include <stdatomic.h>
-#include "xiaotai_video.h"
-#define BK_OK 0
-#define BK_ERR_PARAM -1
-#define BK_ERR_BUSY -2
-#define BK_FAIL -3
-#define FPS20 8
-#define FPS15 4
-#define BK_LOGI(...) ((void)0)
-#define BK_LOGW(...) ((void)0)
-#define BK_LOGE(...) ((void)0)
-typedef int frame_buffer_t;
-typedef struct {unsigned width,height,fps;} bk_dvp_frame_config_t;
-static void *s_frame_queue,*s_sender_stopped,*s_sender_thread;
-static atomic_bool s_running,s_sender_run;
-static xiaotai_video_uplink_fn s_uplink;
-static void *s_uplink_context;
-static unsigned s_sent_frames,s_dropped_frames,sensor_fps;
-static bk_dvp_frame_config_t camera;
-static bool fail_camera,s_voip;
-static int reserve_camera_controller(void){return BK_OK;}
-static int rtos_init_queue(void **q,const char *name,size_t size,unsigned depth){
- assert(!*q && depth>0);*q=(void*)1;return BK_OK;
-}
-static void rtos_deinit_queue(void **q){assert(*q);*q=NULL;}
-static int rtos_init_semaphore(void **s,int n){assert(!*s);*s=(void*)1;return BK_OK;}
-static void rtos_deinit_semaphore(void **s){assert(*s);*s=NULL;}
-static int rtos_get_semaphore(void **s,unsigned timeout){assert(*s && !s_sender_run);return BK_OK;}
-static void sender_task(void *arg){}
-static int rtos_create_psram_thread(void **p,int priority,const char *name,
-    void (*fn)(void *),unsigned stack,void *arg){return BK_OK;}
-static int xiaotai_board_camera_start(bk_dvp_frame_config_t *cfg){camera=*cfg;return fail_camera ? BK_FAIL : BK_OK;}
-static void xiaotai_board_camera_stop(void){camera=(bk_dvp_frame_config_t){0};}
-static int bk_h264_updata_encode_fps(unsigned fps){sensor_fps=fps;return BK_OK;}
-static int send(const uint8_t *p,size_t n,uint32_t ts,bool key,void *ctx){return 0;}
-''' + '\n'.join(line for line in source.splitlines() if line.startswith((
-    '#define VIDEO_', '#define STREAM_VIDEO_FPS', '#define VOIP_VIDEO_FPS'))) + '\n' +
-    function(source,'xiaotai_video_start') + function(source,'xiaotai_video_stop') + r'''
-int main(void){
- for(unsigned cycle=0;cycle<2;cycle++){
-  assert(xiaotai_video_start(false,send,NULL)==BK_OK);
-  assert(camera.width==640 && camera.height==480 && camera.fps==FPS20 && sensor_fps==20);
-  assert(xiaotai_video_start(true,send,NULL)==BK_ERR_BUSY);
-  assert(xiaotai_video_stop()==BK_OK);
-  assert(xiaotai_video_start(true,send,NULL)==BK_OK);
-  assert(camera.width==320 && camera.height==240 && camera.fps==FPS15 && sensor_fps==15);
-  assert(xiaotai_video_stop()==BK_OK);
- }
- fail_camera=true;
- assert(xiaotai_video_start(true,send,NULL)==BK_FAIL);
- assert(!s_running && !s_frame_queue && !s_sender_stopped);
-}
-''',[ROOT/'platforms/beken/runtime/include'])
 
  def test_recovery_capability_replays_for_every_audio_board(self):
   from test_s3_product_regressions import run_c
@@ -170,15 +133,14 @@ int main(void){
  assert(p.reset && !p.discard && !p.missing_frames);
 }
 ''', [ROOT/'platforms/common/include'])
-    # Only adapters with a verified native capability may enable PLC.
-    if not capable:
-     if board.data['platform']=='linux':
-      adapter=ROOT/'core/media/stream/pcm.c'
-      self.assertIn('opus_decode(',adapter.read_text())
-     else:
-      project=ROOT/board.project_dir
-      cmake=(project/'components/starter_media/CMakeLists.txt').read_text()
-      adapter=MEDIA if 'starter_media_s3/starter_media.c' in cmake else P4
+    if board.data['platform']=='linux':
+     adapter=(ROOT/'core/media/stream/pcm.c').read_text()
+     self.assertIn('opus_decode(',adapter)
+     self.assertNotIn('xiaotai_opus_plc_decode(',adapter)
+    elif not capable and board.data.get('schema_version') != 2:
+     project=ROOT/board.project_dir
+     cmake=(project/'components/starter_media/CMakeLists.txt').read_text()
+     adapter=MEDIA if 'starter_media_s3/starter_media.c' in cmake else project/'components/starter_media/src/starter_media.c'
      self.assertNotIn('xiaotai_opus_plc_decode(',adapter.read_text())
 
  def test_sender_pauses_replay_for_every_audio_board(self):
@@ -225,18 +187,14 @@ int main(void){
  assert(xiaotai_audio_pause_plan(&state,200000,15,320,CONCEALED_MS)==0);
 }
 ''',[ROOT/'platforms/common/include'])
-   # The adapter must use the shared planner with its decoder capability.
-   if capable:
-    source=(ROOT/'platforms/beken/runtime/src/xiaotai_audio.c').read_text()
-    self.assertIn('XIAOTAI_AUDIO_PAUSE_DECODER_SPAN_MS',source)
-   elif board.data['platform']=='linux':
+   if board.data['platform']=='linux':
     source=(ROOT/'core/media/stream/pcm.c').read_text()
     self.assertIn('xiaotai_audio_pause_plan(&pause, b->media_ms, 1, b->samples, 0)',source)
     self.assertIn('xiaotai_audio_pause_reset(&pause)',source)
-   else:
+   elif not capable and board.data.get('schema_version') != 2:
     source=(ROOT/'platforms/esp-idf/components/starter_media_common/src/starter_ai_playout.c').read_text()
     self.assertIn('xiaotai_audio_pause_plan(&s_pause, media_ms, stream, samples, 0U)',source)
-   self.assertIn('xiaotai_audio_pause_plan(',source)
+    self.assertIn('xiaotai_audio_pause_plan(',source)
 
  def test_short_gap_after_successful_write_keeps_playout_running(self):
   from test_esp_ai_playout import run_playout
@@ -296,7 +254,7 @@ int main(void){
   self.replay(True)
 
  def replay(self, threaded):
-  for path in (MEDIA,P4):
+  for path in (MEDIA,):
    source=path.read_text()
    helpers=function(source,'update_max_counter')
    if 'static void audio_rx_record_arrival(' in source:

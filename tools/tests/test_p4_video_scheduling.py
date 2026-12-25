@@ -8,12 +8,15 @@ import unittest
 from test_s3_product_regressions import ROOT, run_c, function
 
 SOURCE = ROOT / 'platforms/esp-idf/waveshare_p4/call_video_renderer.c'
-CONFIG = ROOT / 'firmware/esp-idf/esp32p4/waveshare-touch-lcd-43c/main/services/call_video_renderer_config.h'
 
 class VideoScheduling(unittest.TestCase):
     def test_busy_workers_block_even_with_input_backlog(self):
         source = SOURCE.read_text()
-        config = '\n'.join(re.findall(r'^#define CALL_VIDEO_DECODE_(?:IDLE_WINDOW\w*|SCHEDULING_WINDOW_MS)\s+[^\n]+', CONFIG.read_text(), re.M))
+        config = (
+            '#define CALL_VIDEO_DECODE_SCHEDULING_WINDOW_MS 1U\n'
+            '#define CALL_VIDEO_DECODE_IDLE_WINDOW_MS 5U\n'
+            '#define CALL_VIDEO_DECODE_IDLE_WINDOW_INTERVAL_US 500000LL\n'
+        )
         helper = function(source, 'call_video_worker_scheduling_window') if 'static void call_video_worker_scheduling_window(' in source else ''
         decoder = function(source, 'call_video_renderer_task')
         start = decoder.index('        call_video_return_slot(index);', decoder.index('bool slow_decode'))

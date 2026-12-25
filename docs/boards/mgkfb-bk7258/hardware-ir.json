@@ -56,7 +56,7 @@
     ],
     "presentation": "dual-eyes-with-setup-text",
     "input": "physical-buttons",
-    "interaction_profile": "eyes-key",
+    "interaction_profile": "display-key",
     "layout_profile": "compact",
     "note": "One firmware configuration includes both eye displays. Screen support was implemented in stages, not separate hardware products. Historical build evidence below retains its original artifact identity and evidence grade.",
     "deferred": [],

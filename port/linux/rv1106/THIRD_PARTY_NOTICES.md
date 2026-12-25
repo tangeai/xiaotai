@@ -5,7 +5,7 @@
 | 内容 | 来源、版本及适用条款 |
 |---|---|
 | Linux 设备参考实现与本项目的集成修改 | [探鸽参考项目](https://github.com/tangeai/tirtc-server-example/tree/546c6d7e5045af1840859fc9bdf385166ab2fe53/thing-connect/device-sim/device-sim-c)，保留 [MIT](third_party/device-core-MIT.txt) 与[上游声明](third_party/device-core-NOTICES.md) |
-| UI 表情、参考界面、中文和图标字体 | [来源及许可证](../../../app/terminal/third_party/ui-notices.md)。Noto Sans SC、用到的 Montserrat 和 Font Awesome 字体遵守 SIL OFL。生成字体也保留相应条款 |
+| UI 表情、参考界面、中文和图标字体 | [来源及许可证](../../../app/status_panel/companion/third_party/ui-notices.md)。Noto Sans SC、用到的 Montserrat 和 Font Awesome 字体遵守 SIL OFL。生成字体也保留相应条款 |
 | LVGL | v8.3.11，准备脚本按[固定源文件清单](third_party/lvgl-sources.json)获取依赖，上游保留各组件及内嵌字体的许可 |
 | 公共 CA 证书集 | 使用 curl 提供的信任库，附[来源](config/trust/provenance.json)及 [MPL 2.0 全文](https://www.mozilla.org/media/MPL/2.0/index.815ca599c9df.txt)，二者在打包时从上游获取并按固定摘要核验 |
 | Opus、Mosquitto、libjpeg-turbo | 依赖脚本从上游下载指定版本并校验，分别保留上游版权和许可证。分发打包后的动态库需核对实际启用的组件 |

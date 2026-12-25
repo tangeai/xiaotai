@@ -14,7 +14,6 @@ The maintainer confirms that the TiRTC SDK, the `nihaoxiaotai` wake model, and t
 | `platforms/esp-idf/components/starter_voice/vendor/` | Distributed with the repository | 待确认 | ESP32 preprocessing and postprocessing subset of Voicute onnx-wakeword. Commit below |
 | `product/assets/models/nihaoxiaotai/` and target-model copies in firmware projects | Project-owned; redistribution allowed | 待确认 | Project wake model and associated head data |
 | Shared ESP32 `ui_font_cn_16.c`, `ui_font_cn_24.c`, P4 `main/ui/font/lv_font_cn_14.c`, and the 3.0 status screen's `app/status_panel/src/status_panel_cjk16.c` (16x16 one-bit GB2312 glyphs converted from `ui_font_cn_16.c` by `tools/generate_status_panel_cjk.py`) | SIL OFL 1.1 | OFL-1.1 | Noto Sans CJK SC Regular 2.004. Pinned source and hash: [font provenance](product/assets/fonts/noto-sans-sc/README.en.md). Keep that directory's OFL and copyright notice with distributions |
-| BK7258 font generated in `platforms/beken/runtime/assets/xiaotai_ui_assets.c` | SIL OFL 1.1 | OFL-1.1 | Noto Sans CJK subset. See the [generation notes](platforms/beken/runtime/assets/README.md). Keep the [license and copyright notice](platforms/beken/runtime/assets/OFL-1.1.txt) with distributions |
 | `product/assets/audio/` and retained prompt and ringtone copies in firmware projects | Project-owned; redistribution allowed | 待确认 | Prompts and ringtones embedded in the project |
 | Precompiled H.264 libraries and associated components in the ESP32-P4 project | Distributed under the component license | Apache-2.0 | Binaries and headers carried by the board project. The component directory includes an Apache-2.0 LICENSE |
 | `product/third_party/lua/` | MIT | MIT | Lua 5.4.9 interpreter and auxiliary API. See [vendored Lua notes](product/third_party/lua/README.md) for the hash and license. |
@@ -22,6 +21,35 @@ The maintainer confirms that the TiRTC SDK, the `nihaoxiaotai` wake model, and t
 | IDF managed components | Subject to each component license | 待确认 | Vendor components pinned by `dependencies.lock`. Keep each component's LICENSE and NOTICE |
 
 The locally referenced Voicute source is commit `61e76c5a12ac33da0def7bceba2e07228ad03e63`.
+
+## External JL701N development environment
+
+Developers obtain the Byle AI Audio UI SDK and ByleStudio toolchain under the vendor's terms. This repository records the [versions and digests](third_party/byle-sdk.pin), verification tools and [setup instructions](port/byle/README.md).
+The replay test uses nine templates from [Build 31](https://github.com/tangeai/xiaotai/tree/1b5d8cefb90e9c3064be84edc9a9bdaea62d8fb5/third_party) in a temporary local clone. This repository does not distribute the vendor SDK, toolchain or patched sources.
+
+## JL701N development package
+
+The `development` section of the [source manifest](net/rtc/sources.json) records a TiRTC Nano 2.7.0 mini CI build from the publisher.
+`commit` identifies the TiRTC source, `sdk_commit` identifies the vendor SDK, and `build` names the original build.
+The code owner reviews the URL and digests. Hashes verify integrity. Only the publisher's channel is accepted.
+The repository contains the record only. Switch to the publisher's release and revalidate before shipping.
+
+Run `python3 tools/tirtc_sources.py url jl701n-nano-mini-ci` and download the original archive outside the repository.
+Run `python3 tools/tirtc_sources.py verify jl701n-nano-mini-ci <archive>` to verify the archive, library, headers and build metadata.
+`check` only checks manifest rules and the repository binary policy. ESP-IDF selection and release downloads exclude this build.
+
+## BK7258 vendored migration package
+
+The `vendored` section of the [source manifest](net/rtc/sources.json) records the BK7258 TiRTC-Nano 2.6.3 mini build (entry `bk7258-avdk3.1.1.10-mini`, source package `tirtc__beken-bk7258__gcc-arm-none-eabi-10.3-2021.10__v2.6.3__mini`).
+This entry tracks the 2.1 in-repository artifact at `platforms/beken/third_party/tirtc` during 3.0 migration; `net/rtc/` carries no binary library files.
+
+- Target chip and ABI: BK7258, ARM Cortex-M33 (ARMv8-M Mainline), `eabi-hard-float` (`-mfpu=fpv5-sp-d16 -mfloat-abi=hard`), built against official `bk_avdk_smp` `release/v3.1.1.10` (`398cab28b938e69ba2071a597daf00845dd080b6`) with `gcc-arm-none-eabi-10.3-2021.10` (GCC 10.3.1).
+- Digest scope: the manifest pins exact SHA-256 digests for `lib/libTiRTC.a` (`77b2b91c1d98cfd3035b61d3f453541deff0eacc3b7df34fada1d55abcc55478`), `manifest/build-info.env`, `README.md`, and all five headers under `include/tirtc/`. Because no verified publisher archive URL or outer archive digest is available yet, `upstream_archive_url` and `upstream_archive_sha256` are explicitly `null` (never fabricated and never substituted with the static library digest).
+- Capabilities and constraints: this mini archive omits `TiRtcEnableAudioJitterBuffer` (3.0 builds pass private `XIAOTAI_TIRTC_HAS_JITTER=0` to omit the symbol reference), disables HTTPS/DTLS/SCTP, and links against the official AVDK `psa_mbedtls` component (Mbed TLS 3.5.2).
+- License and replacement note: the maintainer confirms the TiRTC SDK is project-owned and may be redistributed (SPDX identifier remains `待确认` as in the table above). Replace this migration record with a verifiable publisher release archive and re-verify its outer archive digest when available.
+
+Run `python3 tools/tirtc_sources.py check` offline to validate manifest rules, the `net/rtc/` no-binary policy, and every pinned SHA-256 and `build-info.env` field in the BK7258 vendored directory.
+Run `python3 tools/tirtc_sources.py locate bk7258-avdk3.1.1.10-mini --json` or `python3 tools/tirtc_sources.py verify bk7258-avdk3.1.1.10-mini platforms/beken/third_party/tirtc` to inspect or verify this entry directly. ESP-IDF selection and `fetch` exclude this entry.
 
 ## RV1106 application
 

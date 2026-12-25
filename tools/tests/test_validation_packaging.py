@@ -284,6 +284,192 @@ class ValidationPackagingTests(unittest.TestCase):
         self.assertNotIn("ESP_PROJECTS", source)
         self.assertNotIn("BEKEN_PROJECT", source)
 
+    def _seed_beken_v2_workspace(self, root: Path, *, board_id: str = "lckfb-bk7258",
+                                 version: str = "3.0.0-dev", build_number: int = 0) -> tuple[Board, Path, Path]:
+        (root / "VERSION").write_text(f"{version}\n", encoding="utf-8")
+        board_path = root / "boards/lckfb/bk7258/board.json"
+        board_path.parent.mkdir(parents=True, exist_ok=True)
+        board_data = {
+            "schema_version": 2,
+            "id": board_id,
+            "project_dir": "firmware/beken/app",
+            "platform": "beken",
+            "target": "bk7258",
+            "vendor": "LCKFB",
+            "model": "立创·实战派 BK7258",
+            "sdk": {"name": "bk_avdk_smp", "version": "release/v3.1.1.10"},
+            "variants": [{"name": "default", "default": True}],
+        }
+        board_path.write_text(json.dumps(board_data), encoding="utf-8")
+        board = Board(board_path, board_data)
+        work = root / "firmware/beken/app/build" / board_id / "companion/default"
+        out = work / "out"
+        gen = work / "generated"
+        pkg = out / ".build/bk7258/app/package"
+        ap_build = out / ".build/bk7258/app/bk7258_ap"
+        cp_build = out / ".build/bk7258/app/bk7258"
+        for directory in (out, gen, pkg, ap_build, cp_build):
+            directory.mkdir(parents=True, exist_ok=True)
+        flash_bytes = b"bk7258-v2-all-app"
+        ota_bytes = b"bk7258-v2-ota"
+        ap_bytes = f"ELF {board_id} companion {version}\0".encode()
+        cp_bytes = b"ELF cp\0"
+        sig = "a" * 64
+        (out / "all-app.bin").write_bytes(flash_bytes)
+        (pkg / "all-app.bin").write_bytes(flash_bytes)
+        (out / "app_pack.rbl").write_bytes(ota_bytes)
+        (pkg / "app_pack.rbl").write_bytes(ota_bytes)
+        (out / "ap.elf").write_bytes(ap_bytes)
+        (ap_build / "app.elf").write_bytes(ap_bytes)
+        (out / "cp.elf").write_bytes(cp_bytes)
+        (cp_build / "app.elf").write_bytes(cp_bytes)
+        (out / ".xiaotai_build_sig").write_text(sig + "\n", encoding="utf-8")
+        (gen / ".xiaotai_build_sig").write_text(sig + "\n", encoding="utf-8")
+        (gen / "xiaotai_product_config.h").write_text(
+            f'#define XIAOTAI_PRODUCT_ID             "companion"\n'
+            f'#define XIAOTAI_BOARD_ID               "{board_id}"\n'
+            f'#define XIAOTAI_FIRMWARE_VERSION       "{version}"\n'
+            f'#define XIAOTAI_FIRMWARE_BUILD         {build_number}u\n',
+            encoding="utf-8",
+        )
+        (gen / "xiaotai_sdk_managed.h").write_text(
+            "#define XIAOTAI_SDK_CAMERA_ROTATION 1\n", encoding="utf-8"
+        )
+        return board, out, gen
+
+    def test_beken_v2_shared_project_packages_from_out_dir_and_root_version(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            board, out, _gen = self._seed_beken_v2_workspace(root)
+            flash_bytes = (out / "all-app.bin").read_bytes()
+            ota_bytes = (out / "app_pack.rbl").read_bytes()
+            with mock.patch.object(sys, "argv", ["package_validation_firmware.py", "--board", "lckfb-bk7258"]), \
+                 mock.patch.object(packaging, "__file__", str(root / "tools/package_validation_firmware.py")), \
+                 mock.patch.object(packaging, "load_boards", return_value=[board]), \
+                 mock.patch("package_validation_firmware.git_output", return_value=""):
+                self.assertEqual(packaging.main(), 0)
+            delivery = root / "output/validation/3.0.0-dev-candidate/lckfb-bk7258"
+            archive = delivery / "lckfb-bk7258-3.0.0-dev-validation.zip"
+            self.assertTrue(archive.is_file())
+            self.assertEqual((delivery / "lckfb-bk7258-3.0.0-dev-all-app.bin").read_bytes(), flash_bytes)
+            self.assertEqual((delivery / "lckfb-bk7258-3.0.0-dev-ota.bin").read_bytes(), ota_bytes)
+            with zipfile.ZipFile(archive) as zipped:
+                manifest = json.loads(zipped.read("MANIFEST.json"))
+                self.assertEqual(manifest["board_schema_version"], 2)
+                self.assertEqual(manifest["project_version"], "3.0.0-dev")
+                self.assertEqual(manifest["firmware_version"], "3.0.0-dev")
+                self.assertEqual(manifest["build_sig"], "a" * 64)
+                self.assertEqual(manifest["migration_baseline"], {"version": "2.1.6", "build_number": 127})
+                self.assertEqual(manifest["ota"]["firmware_version"], "3.0.0-dev")
+                self.assertEqual(manifest["ota"]["board_model"], "lckfb-bk7258")
+                self.assertIn("symbols/bk7258_ap.elf", zipped.namelist())
+                self.assertIn("symbols/bk7258_cp.elf", zipped.namelist())
+                self.assertIn("generated/xiaotai_sdk_managed.h", zipped.namelist())
+
+    def test_beken_v2_rejects_mismatched_board_ota_signature_or_profile(self) -> None:
+        # 1) Mismatched board ID in generated product config header.
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            board, _out, gen = self._seed_beken_v2_workspace(root)
+            (gen / "xiaotai_product_config.h").write_text(
+                '#define XIAOTAI_PRODUCT_ID "companion"\n'
+                '#define XIAOTAI_BOARD_ID "mgkfb-bk7258"\n'
+                '#define XIAOTAI_FIRMWARE_VERSION "3.0.0-dev"\n'
+                '#define XIAOTAI_FIRMWARE_BUILD 0u\n',
+                encoding="utf-8",
+            )
+            with mock.patch("package_validation_firmware.git_output", return_value=""):
+                with self.assertRaisesRegex(ValueError, "board|configuration"):
+                    package_beken(root, board, root / "out")
+
+        # 2) Swapped/mixed OTA artifact from another build or board.
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            board, out, _gen = self._seed_beken_v2_workspace(root)
+            (out / "app_pack.rbl").write_bytes(b"other-board-ota-bytes")
+            with mock.patch("package_validation_firmware.git_output", return_value=""):
+                with self.assertRaisesRegex(ValueError, "OTA|app_pack.rbl"):
+                    package_beken(root, board, root / "out")
+
+        # 3) Missing build signature file.
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            board, out, _gen = self._seed_beken_v2_workspace(root)
+            (out / ".xiaotai_build_sig").unlink()
+            with mock.patch("package_validation_firmware.git_output", return_value=""):
+                with self.assertRaisesRegex(FileNotFoundError, "xiaotai_build_sig"):
+                    package_beken(root, board, root / "out")
+
+        # 4) Mismatched build signature between out/ and generated/.
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            board, out, _gen = self._seed_beken_v2_workspace(root)
+            (out / ".xiaotai_build_sig").write_text("b" * 64 + "\n", encoding="utf-8")
+            with mock.patch("package_validation_firmware.git_output", return_value=""):
+                with self.assertRaisesRegex(ValueError, "signature"):
+                    package_beken(root, board, root / "out")
+
+        # 5) Missing staged package provenance (.build/.../package) and no build_identity.json.
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            board, out, _gen = self._seed_beken_v2_workspace(root)
+            import shutil
+            shutil.rmtree(out / ".build")
+            with mock.patch("package_validation_firmware.git_output", return_value=""):
+                with self.assertRaisesRegex(ValueError, "provenance|package"):
+                    package_beken(root, board, root / "out")
+
+        # 6) Mismatched AP ELF version.
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            board, out, _gen = self._seed_beken_v2_workspace(root)
+            bad_ap = b"ELF lckfb-bk7258 companion 2.1.6\0"
+            (out / "ap.elf").write_bytes(bad_ap)
+            (out / ".build/bk7258/app/bk7258_ap/app.elf").write_bytes(bad_ap)
+            with mock.patch("package_validation_firmware.git_output", return_value=""):
+                with self.assertRaisesRegex(ValueError, "3.0 firmware version"):
+                    package_beken(root, board, root / "out")
+
+        # 7) Refusing to tag a -dev build as release profile.
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            board, _out, _gen = self._seed_beken_v2_workspace(root)
+            with mock.patch("package_validation_firmware.git_output", return_value=""):
+                with self.assertRaisesRegex(ValueError, "release"):
+                    package_beken(root, board, root / "out", build_profile="release")
+
+        # 8) Recomputed render_kconfig signature mismatch (other board/config build).
+        with tempfile.TemporaryDirectory() as temp:
+            import shutil
+            root = Path(temp)
+            board, out, gen = self._seed_beken_v2_workspace(root)
+            for rel in (
+                "boards/lckfb/bk7258/board.json",
+                "products/companion/product.json",
+                "firmware/beken/app/tools/render_kconfig.py",
+                "firmware/beken/app/ap/config/bk7258_ap/config",
+                "firmware/beken/app/cp/config/bk7258/config",
+            ):
+                dst = root / rel
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(ROOT / rel, dst)
+            board = Board(root / "boards/lckfb/bk7258/board.json",
+                          json.loads((ROOT / "boards/lckfb/bk7258/board.json").read_text(encoding="utf-8")))
+            with mock.patch("package_validation_firmware.git_output", return_value=""):
+                with self.assertRaisesRegex(ValueError, "signature does not match"):
+                    package_beken(root, board, root / "out")
+                expected = packaging._expected_beken_v2_sig(
+                    root / "firmware/beken/app",
+                    board.manifest_path,
+                    root / "products/companion/product.json",
+                    "default",
+                )
+                self.assertIsNotNone(expected)
+                (out / ".xiaotai_build_sig").write_text(expected + "\n", encoding="utf-8")
+                (gen / ".xiaotai_build_sig").write_text(expected + "\n", encoding="utf-8")
+                archive = package_beken(root, board, root / "out")
+                self.assertTrue(archive.is_file())
+
     def test_beken_delivery_keeps_full_flash_ota_and_symbols_distinct(self) -> None:
         source = (ROOT / "tools" / "package_validation_firmware.py").read_text()
         self.assertIn('application = package_dir / "all-app.bin"', source)
@@ -293,6 +479,119 @@ class ValidationPackagingTests(unittest.TestCase):
         self.assertIn('"BUILD_VERIFIED_HIL_PENDING"', source)
         self.assertIn('project_dir / "VERSION.md"', source)
         self.assertNotIn('version = "V1.0.0"', source)
+
+    def test_beken_v2_rejects_missing_product_manifest(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            board, _out, _gen = self._seed_beken_v2_workspace(root)
+            missing_rel = Path("products/nonexistent/product.json")
+            with mock.patch("package_validation_firmware.git_output", return_value=""):
+                with self.assertRaisesRegex(FileNotFoundError, "product"):
+                    package_beken(root, board, root / "out", product=missing_rel)
+            with mock.patch.object(
+                sys,
+                "argv",
+                ["package_validation_firmware.py", "--board", "lckfb-bk7258", "--product", str(missing_rel)],
+            ), mock.patch.object(packaging, "__file__", str(root / "tools/package_validation_firmware.py")), \
+               mock.patch.object(packaging, "load_boards", return_value=[board]):
+                with self.assertRaises(SystemExit) as exited:
+                    packaging.main()
+                self.assertNotEqual(exited.exception.code, 0)
+
+    def test_beken_v2_packages_mgkfb_shared_project_with_signature_and_baseline(self) -> None:
+        import shutil
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "VERSION").write_text("3.0.0-dev\n", encoding="utf-8")
+            for rel in (
+                "boards/mgkfb/bk7258/board.json",
+                "products/companion/product.json",
+                "firmware/beken/app/tools/render_kconfig.py",
+                "firmware/beken/app/ap/config/bk7258_ap/config",
+                "firmware/beken/app/cp/config/bk7258/config",
+            ):
+                dst = root / rel
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(ROOT / rel, dst)
+
+            board_path = root / "boards/mgkfb/bk7258/board.json"
+            board_data = json.loads(board_path.read_text(encoding="utf-8"))
+            board = Board(board_path, board_data)
+            expected_sig = packaging._expected_beken_v2_sig(
+                root / "firmware/beken/app",
+                board_path,
+                root / "products/companion/product.json",
+                "default",
+            )
+            self.assertIsNotNone(expected_sig)
+
+            work = root / "firmware/beken/app/build/mgkfb-bk7258/companion/default"
+            out = work / "out"
+            gen = work / "generated"
+            pkg = out / ".build/bk7258/app/package"
+            ap_build = out / ".build/bk7258/app/bk7258_ap"
+            cp_build = out / ".build/bk7258/app/bk7258"
+            for directory in (out, gen, pkg, ap_build, cp_build):
+                directory.mkdir(parents=True, exist_ok=True)
+            flash_bytes = b"mgkfb-v2-all-app"
+            ota_bytes = b"mgkfb-v2-ota"
+            ap_bytes = b"ELF mgkfb-bk7258 companion 3.0.0-dev\0"
+            cp_bytes = b"ELF cp\0"
+            (out / "all-app.bin").write_bytes(flash_bytes)
+            (pkg / "all-app.bin").write_bytes(flash_bytes)
+            (out / "app_pack.rbl").write_bytes(ota_bytes)
+            (pkg / "app_pack.rbl").write_bytes(ota_bytes)
+            (out / "ap.elf").write_bytes(ap_bytes)
+            (ap_build / "app.elf").write_bytes(ap_bytes)
+            (out / "cp.elf").write_bytes(cp_bytes)
+            (cp_build / "app.elf").write_bytes(cp_bytes)
+            (out / ".xiaotai_build_sig").write_text(expected_sig + "\n", encoding="utf-8")
+            (gen / ".xiaotai_build_sig").write_text(expected_sig + "\n", encoding="utf-8")
+            (gen / "xiaotai_product_config.h").write_text(
+                '#define XIAOTAI_PRODUCT_ID             "companion"\n'
+                '#define XIAOTAI_BOARD_ID               "mgkfb-bk7258"\n'
+                '#define XIAOTAI_FIRMWARE_VERSION       "3.0.0-dev"\n'
+                '#define XIAOTAI_FIRMWARE_BUILD         0u\n',
+                encoding="utf-8",
+            )
+            (gen / "xiaotai_sdk_managed.h").write_text(
+                "#define XIAOTAI_SDK_DISPLAY_LEFT_BUS 1\n"
+                "#define XIAOTAI_SDK_DISPLAY_RIGHT_BUS 0\n",
+                encoding="utf-8",
+            )
+
+            with mock.patch.object(
+                sys,
+                "argv",
+                [
+                    "package_validation_firmware.py",
+                    "--board",
+                    "mgkfb-bk7258",
+                    "--product",
+                    "products/companion/product.json",
+                ],
+            ), mock.patch.object(packaging, "__file__", str(root / "tools/package_validation_firmware.py")), \
+               mock.patch.object(packaging, "load_boards", return_value=[board]), \
+               mock.patch("package_validation_firmware.git_output", return_value=""):
+                self.assertEqual(packaging.main(), 0)
+
+            delivery = root / "output/validation/3.0.0-dev-candidate/mgkfb-bk7258"
+            archive = delivery / "mgkfb-bk7258-3.0.0-dev-validation.zip"
+            self.assertTrue(archive.is_file())
+            self.assertEqual((delivery / "mgkfb-bk7258-3.0.0-dev-all-app.bin").read_bytes(), flash_bytes)
+            self.assertEqual((delivery / "mgkfb-bk7258-3.0.0-dev-ota.bin").read_bytes(), ota_bytes)
+            with zipfile.ZipFile(archive) as zipped:
+                manifest = json.loads(zipped.read("MANIFEST.json"))
+                self.assertEqual(manifest["board_schema_version"], 2)
+                self.assertEqual(manifest["board_id"], "mgkfb-bk7258")
+                self.assertEqual(manifest["project_version"], "3.0.0-dev")
+                self.assertEqual(manifest["build_sig"], expected_sig)
+                self.assertEqual(manifest["migration_baseline"], {"version": "2.1.6", "build_number": 71})
+                self.assertEqual(manifest["ota"]["board_model"], "mgkfb-bk7258")
+                self.assertIn("generated/xiaotai_sdk_managed.h", zipped.namelist())
+                self.assertIn("symbols/bk7258_ap.elf", zipped.namelist())
+                self.assertIn("symbols/bk7258_cp.elf", zipped.namelist())
 
 
 if __name__ == "__main__":

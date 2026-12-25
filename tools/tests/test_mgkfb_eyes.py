@@ -14,52 +14,28 @@ ROOT=Path(__file__).resolve().parents[2]
 
 class DualEyes(unittest.TestCase):
     def test_native_source_selection_keeps_other_boards_isolated(self):
-        # Execute each native CMake entry, including target_sources added after
-        # component registration; a manifest alone cannot prove isolation.
-        for board, variant in (('lckfb-bk7258', ''), ('mgkfb-bk7258', '')):
-            with self.subTest(board=board, variant=variant), tempfile.TemporaryDirectory() as temp:
-                temp = Path(temp)
-                (temp/'xiaotai_build_identity.h').write_text('/* test identity */')
-                script = temp/'selection.cmake'
-                script.write_text('''
-function(set_property)
-endfunction()
-function(armino_component_register)
-  cmake_parse_arguments(A "" "" "SRCS;INCLUDE_DIRS;PRIV_REQUIRES" ${ARGN})
-  file(WRITE "${CMAKE_BINARY_DIR}/../sources.txt" "${A_SRCS}")
-  set(COMPONENT_LIB test_component PARENT_SCOPE)
-endfunction()
-function(target_sources target scope)
-  file(APPEND "${CMAKE_BINARY_DIR}/../sources.txt" ";${ARGN}")
-endfunction()
-function(target_compile_definitions)
-endfunction()
-function(target_include_directories)
-endfunction()
-function(target_link_libraries)
-endfunction()
-function(add_prebuilt_library)
-endfunction()
-''' + f'set(CMAKE_BINARY_DIR "{temp}/build")\n' +
-                    f'include("{ROOT}/firmware/beken/bk7258/{board}-xiaotai/ap/CMakeLists.txt")\n')
-                subprocess.run(['cmake', '-P', str(script)], check=True,
-                               capture_output=True, env={**os.environ,
-                               'XIAOTAI_BOARD_VARIANT': variant})
-                sources = (temp/'sources.txt').read_text().split(';')
-                names = [Path(s).name for s in sources]
-                self.assertTrue(all(Path(s).is_file() for s in sources))
-                self.assertEqual(len(sources), len(set(sources)))
-                eyes = board == 'mgkfb-bk7258'
-                for name in ('board_eyes.c', 'xiaotai_eyes_ui.c',
-                             'xiaotai_eyes.c', 'xiaotai_eye_text.c'):
-                    self.assertEqual(name in names, eyes, name)
-                legacy = board == 'lckfb-bk7258'
-                for name in ('xiaotai_ui.c', 'xiaotai_button.c', 'board_touch.c'):
-                    self.assertEqual(name in names, legacy, name)
-                self.assertEqual('xiaotai_key_input.c' in names, not legacy)
-                self.assertEqual('xiaotai_ui_assets.c' in names, legacy or eyes)
-                other = 'mgkfb' if legacy else 'lckfb'
-                self.assertFalse(any(f'/boards/{other}/' in s for s in sources))
+        # Both BK7258 boards migrated to the shared 3.0 project; legacy per-board
+        # directories are retired and generated board tables stay isolated.
+        import generate_3_0_config as gen
+        for board_id in ('lckfb-bk7258', 'mgkfb-bk7258'):
+            board = next(b for b in load_boards(ROOT) if b.id == board_id)
+            self.assertEqual(board.data['schema_version'], 2)
+            self.assertEqual(board.project_dir, 'firmware/beken/app')
+            self.assertFalse((ROOT / f'firmware/beken/bk7258/{board_id}-xiaotai').exists())
+
+        mgkfb_files = gen.render(
+            ROOT,
+            ROOT / 'boards/mgkfb/bk7258/board.json',
+            ROOT / 'products/companion/product.json',
+        )
+        mgkfb_sdk = mgkfb_files['xiaotai_sdk_managed.h'].decode('ascii')
+        mgkfb_gen = mgkfb_files['xiaotai_board_gen.c'].decode('ascii')
+        self.assertIn('XIAOTAI_SDK_DISPLAY_LEFT_BUS 1', mgkfb_sdk)
+        self.assertIn('XIAOTAI_SDK_DISPLAY_RIGHT_BUS 0', mgkfb_sdk)
+        self.assertNotIn('XIAOTAI_SDK_DISPLAY_SPI_ID', mgkfb_sdk)
+        self.assertNotIn('XIAOTAI_SDK_TOUCH_ADDRESS', mgkfb_sdk)
+        self.assertNotIn('.touch =', mgkfb_gen)
+        self.assertIn('.output = get_output,', mgkfb_gen)
 
     def test_tag_raster_is_bounded_distinct_and_has_no_mouth(self):
         source=(ROOT/'product/src/xiaotai_eyes.c').read_text()
@@ -113,82 +89,123 @@ int main(void){
 ''',include_dirs=[ROOT/'product/include'])
 
     def test_dma_waits_for_both_panels_even_when_one_fails(self):
-        source=(ROOT/'boards/mgkfb/bk7258/board_eyes.c').read_text()
-        source=re.sub(r'^#include.*$','',source,flags=re.M)
-        run_c(r'''
+        import generate_3_0_config as gen
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            files = gen.render(
+                ROOT,
+                ROOT / 'boards/mgkfb/bk7258/board.json',
+                ROOT / 'products/companion/product.json',
+            )
+            for name, content in files.items():
+                (tmp / name).write_bytes(content)
+            driver = tmp / 'check_dual_eye_dma.c'
+            driver.write_text(r'''
 #include <assert.h>
 #include <stdbool.h>
 #include <stdint.h>
-#define BK_OK 0
-#define BK_ERR_NOT_INIT -2
-#define PERIPHERAL_POWER_GPIO 52
-#define EYES_BACKLIGHT_GPIO 25
-#define EYES_LEFT_BUS 1
-#define EYES_RIGHT_BUS 0
-#define EYES_LEFT_RESET_GPIO 45
-#define EYES_LEFT_DC_GPIO 5
-#define EYES_RIGHT_RESET_GPIO 6
-#define EYES_RIGHT_DC_GPIO 7
-#define LCD_QSPI_40M 40
-typedef int gpio_id_t;
-typedef struct {int clk;} lcd_spi_t;
-typedef struct {const lcd_spi_t *spi;int width,height;} lcd_device_t;
-static lcd_spi_t sdk_spi={60};
-static lcd_device_t device={&sdk_spi,160,160};
-static unsigned initialized,waits[2],submits[2];static int fail_submit=-1,fail_wait=-1;
-static int gpio_dev_unmap(int p){assert(p==52 || p==25);return 0;}
-static int bk_gpio_disable_input(int p){(void)p;return 0;}
-static int bk_gpio_set_output_value(int p,bool v){assert(p!=52 || v);return 0;}
-static void rtos_delay_milliseconds(unsigned n){assert(n==20);}
-static int bk_qspi_driver_init(void){return 0;}
-static const lcd_device_t *get_lcd_device_by_name(char *n){(void)n;return &device;}
-static void bk_lcd_spi_init(int id,const lcd_device_t *d,int reset,int dc){
- assert(d->width==160 && d->height==160 && d->spi->clk==40);
- assert((id==1 && reset==45 && dc==5)||(id==0 && reset==6 && dc==7));initialized++;
+#include <stdlib.h>
+#include "xiaotai/board_ops.h"
+#include "xiaotai/hal.h"
+#include "xiaotai/port/chip.h"
+#include "xiaotai/port/display.h"
+#include "xiaotai/port/gpio.h"
+#include "xiaotai/port/mem.h"
+#include "xiaotai/port/os.h"
+#include "beken_hooks.h"
+extern const xiaotai_board_ops_t xiaotai_beken_sdk_ops;
+struct xiaotai_gpio { uint32_t pin; bool open; };
+struct xiaotai_stream { uint32_t ep; bool open; };
+struct xiaotai_job { uint32_t ep; bool active; };
+static struct xiaotai_gpio s_gpio[64];
+static struct xiaotai_stream s_st[2];
+static struct xiaotai_job s_job[2];
+static unsigned s_inits, s_submits[2], s_waits[2];
+static int s_fail_submit = -1, s_fail_wait = -1;
+static xiaotai_err_t g_open(uint32_t pin, uint32_t dir, uint32_t init, uint32_t ms, xiaotai_gpio_t **out) {
+    (void)dir; (void)init; (void)ms;
+    s_gpio[pin] = (struct xiaotai_gpio){.pin = pin, .open = true};
+    *out = &s_gpio[pin];
+    return XIAOTAI_OK;
 }
-static int bk_lcd_spi_frame_display(int id,uint8_t *p,unsigned n){assert(p && n==51200);submits[id]++;return id==fail_submit?-3:0;}
-static int bk_lcd_spi_wait_display_complete(int id){waits[id]++;return id==fail_wait?-4:0;}
-'''+source+r'''
-int main(void){uint16_t a[25600],b[25600];
- assert(xiaotai_board_eyes_present(a,b)==-2);
- assert(xiaotai_board_eyes_init()==0 && initialized==2);
- assert(xiaotai_board_eyes_present(a,b)==0 && waits[0]==1 && waits[1]==1);
- fail_wait=1;assert(xiaotai_board_eyes_present(a,b)==-4 && waits[0]==2 && waits[1]==2);
- assert(xiaotai_board_eyes_present(a,b)==-2);
- assert(xiaotai_board_eyes_init()==0);fail_wait=-1;fail_submit=0;
- assert(xiaotai_board_eyes_present(a,b)==-3 && waits[1]==3 && waits[0]==2);
+static xiaotai_err_t g_write(xiaotai_gpio_t *h, uint32_t lv, uint32_t ms) {
+    (void)ms;
+    assert(h && (h->pin != 52U || lv == 1U));
+    return XIAOTAI_OK;
 }
-''')
-
-    def test_runtime_ai_tags_and_provisioning_reach_eye_presentation(self):
-        source=(ROOT/'platforms/beken/src/xiaotai_headless_ui.c').read_text()
-        network=(ROOT/'platforms/beken/runtime/src/xiaotai_network.c').read_text()
-        setup_ip=re.search(r'^#define SETUP_IP "([^"]+)"',network,re.M).group(1)
-        funcs='\n'.join(function(source,n) for n in ['xiaotai_ui_show_ai','xiaotai_ui_update_ai_mouth','xiaotai_ui_show_network_setup'])
-        run_c('#define EXPECTED_SETUP_IP "'+setup_ip+'"\n'+r'''
-#include <assert.h>
-#include <stdbool.h>
-#include <stdint.h>
-#include <stdatomic.h>
-#include <stdio.h>
-#include <string.h>
-#define XIAOTAI_DUAL_EYES 1
-#define BK_LOGI(...) ((void)0)
-typedef int xiaotai_ai_ui_phase_t;
-static atomic_uint s_indicator;
-static char tag[32],left[192],right[192];static bool tagged;static int calls,phase_seen;
-static void xiaotai_eyes_ui_tag(const char *t,bool explicit_tag,int phase){snprintf(tag,sizeof tag,"%s",t);tagged=explicit_tag;phase_seen=phase;calls++;}
-static void xiaotai_eyes_ui_text(const char *l,const char *r){snprintf(left,sizeof left,"%s",l);snprintf(right,sizeof right,"%s",r);}
-'''+funcs+r'''
-int main(void){
- xiaotai_ui_show_ai(2,"neutral","caption",true,true);
- assert(tagged && strcmp(tag,"neutral")==0 && phase_seen==2);
- xiaotai_ui_update_ai_mouth(0x1234);assert(calls==1);
- xiaotai_ui_show_ai(1,"happy","caption",true,false);assert(!tagged && phase_seen==1);
- xiaotai_ui_show_network_setup("XiaoTai-1234");
- assert(strstr(left,"XiaoTai-1234") && strstr(right,EXPECTED_SETUP_IP));
+static xiaotai_err_t g_close(xiaotai_gpio_t *h) { if (h) h->open = false; return XIAOTAI_OK; }
+static const xiaotai_gpio_ops_t s_gpio_ops = {.open = g_open, .write = g_write, .close = g_close};
+static xiaotai_err_t d_open(const xiaotai_stream_config_t *c, xiaotai_stream_t **o, uint32_t *a) {
+    assert(c->endpoint < 2U);
+    s_st[c->endpoint] = (struct xiaotai_stream){.ep = c->endpoint, .open = true};
+    *a = 4U; *o = &s_st[c->endpoint]; return XIAOTAI_OK;
 }
-''')
+static xiaotai_err_t d_submit(xiaotai_stream_t *s, const uint8_t *in, const xiaotai_buffer_t *info,
+                              const uint8_t *ref, uint8_t *out, uint32_t cap, xiaotai_job_t **job) {
+    (void)in; (void)info; (void)ref; (void)out; (void)cap;
+    s_submits[s->ep]++;
+    if ((int)s->ep == s_fail_submit) return XIAOTAI_FAIL;
+    s_job[s->ep] = (struct xiaotai_job){.ep = s->ep, .active = true};
+    *job = &s_job[s->ep];
+    return XIAOTAI_OK;
+}
+static xiaotai_err_t d_wait(xiaotai_job_t *j, uint32_t ms, xiaotai_err_t *res, uint32_t *prod) {
+    (void)ms;
+    assert(j && j->active);
+    s_waits[j->ep]++;
+    j->active = false;
+    *prod = 0U;
+    *res = ((int)j->ep == s_fail_wait) ? XIAOTAI_FAIL : XIAOTAI_OK;
+    return XIAOTAI_OK;
+}
+static xiaotai_err_t d_close(xiaotai_stream_t *s, uint32_t ms) { (void)ms; s->open = false; return XIAOTAI_OK; }
+static const xiaotai_stream_ops_t s_disp_ops = {.open = d_open, .submit = d_submit, .wait = d_wait, .close = d_close};
+const xiaotai_chip_cap_t *xiaotai_beken_chip_query(uint32_t id) {
+    static const xiaotai_chip_cap_t caps[] = {
+        {sizeof(xiaotai_chip_cap_t), XIAOTAI_CHIP_GPIO, 1, 0, 0, 0, 0, sizeof(s_gpio_ops), &s_gpio_ops},
+        {sizeof(xiaotai_chip_cap_t), XIAOTAI_CHIP_DISPLAY, 1, 0, 0, XIAOTAI_DISPLAY_REGION, 0, sizeof(s_disp_ops), &s_disp_ops},
+    };
+    for (size_t i = 0; i < 2; ++i) if (caps[i].id == id) return &caps[i];
+    return NULL;
+}
+xiaotai_err_t xiaotai_beken_dual_eye_panel_init(uint32_t lb, int lr, int ld, uint32_t rb, int rr, int rd) {
+    assert(lb == 1U && lr == 45 && ld == 5 && rb == 0U && rr == 6 && rd == 7);
+    s_inits++;
+    return XIAOTAI_OK;
+}
+xiaotai_err_t xiaotai_beken_camera_request_keyframe(xiaotai_stream_t *s) { (void)s; return XIAOTAI_OK; }
+void *xiaotai_mem_alloc(xiaotai_mem_kind_t k, size_t n) { (void)k; return malloc(n); }
+void xiaotai_mem_free(void *p) { free(p); }
+void xiaotai_delay_ms(uint32_t ms) { (void)ms; }
+int64_t xiaotai_time_us(void) { return 0; }
+int main(void) {
+    const xiaotai_display_t *disp = xiaotai_beken_sdk_ops.display(xiaotai_beken_sdk_ops.ctx, 0U);
+    assert(disp != NULL && disp->desc.width == 320U && disp->desc.height == 160U);
+    uint16_t buf[120 * 4] = {0};
+    const xiaotai_rect_t cross = {.x = 100U, .y = 10U, .width = 120U, .height = 4U};
+    assert(disp->present(disp->self, &cross, buf) == XIAOTAI_ERR_INVALID_STATE);
+    assert(disp->open(disp->self, NULL) == XIAOTAI_OK && s_inits == 1U);
+    assert(disp->present(disp->self, &cross, buf) == XIAOTAI_OK && s_waits[0] == 1U && s_waits[1] == 1U);
+    s_fail_wait = 0;
+    assert(disp->present(disp->self, &cross, buf) == XIAOTAI_FAIL && s_waits[0] == 2U && s_waits[1] == 2U);
+    s_fail_wait = -1;
+    s_fail_submit = 1;
+    assert(disp->present(disp->self, &cross, buf) == XIAOTAI_FAIL && s_waits[0] == 3U && s_waits[1] == 2U);
+    return 0;
+}
+''', encoding='utf-8')
+            subprocess.run([
+                'cc', '-std=c11', '-Wall', '-Wextra', '-Werror',
+                str(driver),
+                str(ROOT / 'hal/beken/beken_sdk_ops.c'),
+                str(ROOT / 'hal/beken/dual_eye_split.c'),
+                '-I', str(tmp),
+                '-I', str(ROOT / 'hal/beken'),
+                '-I', str(ROOT / 'hal/include'),
+                '-I', str(ROOT / 'port/include'),
+                '-o', str(tmp / 'check_dual_eye_dma'),
+            ], check=True)
+            subprocess.run([str(tmp / 'check_dual_eye_dma')], check=True)
 
     def test_both_sdk_build_passes_preserve_selected_config(self):
         script=(ROOT/'platforms/beken/tools/build.sh').read_text().replace('\\\n',' ')
@@ -236,20 +253,33 @@ cp_release_config="$project_dir/cp/config/bk7258/release.config"
         board=next(b for b in load_boards(ROOT) if b.id=='mgkfb-bk7258')
         self.assertEqual(len(board.data["variants"]), 1)
         self.assertEqual(board.default_variant(), "default")
-        command,_=build_command(ROOT,board,board.default_variant())
-        self.assertEqual(command,['bash','tools/build.sh'])
+        command,cwd=build_command(ROOT,board,board.default_variant())
+        self.assertEqual(cwd, ROOT / 'firmware/beken/app')
+        self.assertEqual(command[:2],['bash','tools/build.sh'])
+        self.assertIn(str((ROOT/'boards/mgkfb/bk7258/board.json').resolve()), command)
         for obsolete in ('eyes','headless'):
             result=subprocess.run([sys.executable,str(ROOT/'tools/build.py'),
                 '--board',board.id,'--variant',obsolete,'--dry-run'],capture_output=True,text=True)
             self.assertNotEqual(result.returncode,0)
-        project=ROOT/board.data['project_dir']
-        for core,soc in (('ap','bk7258_ap'),('cp','bk7258')):
-            config=(project/core/'config'/soc/'config').read_text()
-            self.assertIn('CONFIG_QSPI_LINE_MODE=1\n',config)
-            self.assertFalse((project/core/'config'/soc/'eyes.config').exists())
-        config=(project/'ap/config/bk7258_ap/config').read_text()
-        for option in ('LCD_SPI','LCD_SPI_GC9D01','LCD_SPI_REFRESH_WITH_QSPI_MAPPING_MODE'):
-            self.assertIn('CONFIG_'+option+'=y\n',config)
+        project=ROOT/'firmware/beken/app'
+        sys.path.insert(0, str(project/'tools'))
+        import render_kconfig
+        with tempfile.TemporaryDirectory() as tmp:
+            out_ap=Path(tmp)/'ap.config'
+            out_cp=Path(tmp)/'cp.config'
+            render_kconfig.render(
+                ROOT/'boards/mgkfb/bk7258/board.json',
+                project/'ap/config/bk7258_ap/config',
+                project/'cp/config/bk7258/config',
+                out_ap,
+                out_cp,
+            )
+            ap_cfg=out_ap.read_text(encoding='utf-8')
+            cp_cfg=out_cp.read_text(encoding='utf-8')
+            self.assertIn('CONFIG_QSPI_LINE_MODE=1\n', ap_cfg)
+            self.assertIn('CONFIG_QSPI_LINE_MODE=1\n', cp_cfg)
+            for option in ('LCD_SPI','LCD_SPI_GC9D01','LCD_SPI_REFRESH_WITH_QSPI_MAPPING_MODE'):
+                self.assertIn('CONFIG_'+option+'=y\n', ap_cfg)
 
 
 if __name__=='__main__':unittest.main()

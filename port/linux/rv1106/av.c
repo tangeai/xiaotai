@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 /* Integrated PCM, VI, VENC, ISP and ownership of the OEM camera service.
  * The upper media engine owns compression, timestamps and scheduling. */
-#include "xiaotai/port/av.h"
+#include "av_driver.h"
 #include <stdbool.h>
 #include "media_lease.h"
 #include "annexb.h"
@@ -665,7 +665,6 @@ static int start_audio(void)
 
 static int start_isp(void) {
     if (g.isp_started) return 0;
-    setenv("HDR_MODE", "0", 1);
     rk_aiq_static_info_t info = {0};
     if (rk_aiq_uapi2_sysctl_enumStaticMetasByPhyId(0, &info) != XCAM_RETURN_NO_ERROR) return -ENODEV;
     const char *iq = setting("LUCKFOX_IQ_DIR", "/oem/usr/share/iqfiles");
@@ -972,7 +971,7 @@ static void close_video(void)
     pthread_mutex_unlock(&g.lock);
 }
 
-static int read_video(uint8_t *dst, size_t cap, xt_video_meta_t *out, int key)
+static int read_video_locked(uint8_t *dst, size_t cap, xt_video_meta_t *out, int key)
 {
     if (!dst || !out || !g.bound) return -EINVAL;
     if (key && RK_MPI_VENC_RequestIDR(0, RK_FALSE)) return -EIO;
@@ -997,6 +996,16 @@ static int read_video(uint8_t *dst, size_t cap, xt_video_meta_t *out, int key)
     rc = 0;
 done:
     if (RK_MPI_VENC_ReleaseStream(0, &stream)) return -EIO;
+    return rc;
+}
+
+static int read_video(uint8_t *dst, size_t cap, xt_video_meta_t *out, int key)
+{
+    /* Hold the channel through ReleaseStream. Never queue a reader behind
+     * the potentially slow ISP start or shutdown. */
+    if (pthread_mutex_trylock(&g.lock)) return -EAGAIN;
+    int rc = read_video_locked(dst, cap, out, key);
+    pthread_mutex_unlock(&g.lock);
     return rc;
 }
 

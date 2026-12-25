@@ -85,6 +85,7 @@ void xiaotai_hal_identity(xiaotai_board_identity_t *identity)
 HAL_QUERY(xiaotai_audio_input_t, audio_input)
 HAL_QUERY(xiaotai_audio_output_t, audio_output)
 HAL_QUERY(xiaotai_display_t, display)
+HAL_QUERY(xiaotai_touch_t, touch)
 HAL_QUERY(xiaotai_input_t, input)
 HAL_QUERY(xiaotai_output_t, output)
 HAL_QUERY(xiaotai_camera_t, camera)
@@ -250,6 +251,7 @@ uint32_t xiaotai_hal_needs(void)
         needs |= XIAOTAI_NEED_DISPLAY;
         if (display->desc.touch) needs |= XIAOTAI_NEED_TOUCH;
     }
+    if (xiaotai_hal_touch(0)) needs |= XIAOTAI_NEED_TOUCH;
     const xiaotai_input_t *input;
     for (size_t i = 0; (input = xiaotai_hal_input(i)) != NULL; ++i) {
         needs |= need_of(s_input_needs, COUNT(s_input_needs), input->desc.kind);

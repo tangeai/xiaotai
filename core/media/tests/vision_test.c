@@ -3,7 +3,7 @@
 #include "xiaotai/hal.h"
 #include "xiaotai/inference.h"
 #include "xiaotai/port/os.h"
-#include "../../terminal/src/vision_alarm.h"
+#include "../../desk/companion/vision_alarm.h"
 #include <assert.h>
 #include <stdatomic.h>
 #include <stdio.h>

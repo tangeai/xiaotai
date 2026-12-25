@@ -5,7 +5,10 @@
 # (core/protocol), naming callers from the contacts book (core/contacts), with
 # the loopback RTC backend of net/rtc and the PCMA
 # bridge of core/media.
-set(desk_sources src/desk.c src/desk_status.c src/live_business.c src/live_session.c src/live_diagnostics.c)
+set(desk_sources
+    src/desk.c src/desk_status.c src/live_business.c src/live_diagnostics.c
+    src/live_session.c src/live_session_view.c src/live_session_call.c
+    src/live_session_room.c src/live_session_ai.c)
 if(ESP_PLATFORM)
     list(TRANSFORM desk_sources PREPEND "${CMAKE_CURRENT_LIST_DIR}/")
     idf_component_register(SRCS ${desk_sources}

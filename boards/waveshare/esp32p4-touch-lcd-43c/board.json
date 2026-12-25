@@ -1,5 +1,5 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "id": "waveshare-esp32p4-touch-lcd-43c-v10",
   "vendor": "Waveshare",
   "model": "ESP32-P4-WIFI6-Touch-LCD-4.3",
@@ -7,22 +7,129 @@
   "platform": "esp-idf",
   "target": "esp32p4",
   "sdk": {"name": "ESP-IDF", "version": "6.1.1"},
-  "project_dir": "firmware/esp-idf/esp32p4/waveshare-touch-lcd-43c",
+  "project_dir": "firmware/esp-idf/app",
+  "tier": "T3",
   "capabilities": ["aec", "audio", "buttons", "camera-h264", "display", "touch", "wifi-hosted"],
   "resources": {"flash_bytes": 33554432, "psram_bytes": 33554432},
   "evidence": {
-    "hardware_ir": "firmware/esp-idf/esp32p4/waveshare-touch-lcd-43c/hardware-ir.json"
+    "hardware_ir": "docs/boards/waveshare-esp32p4-touch-lcd-43c-v10/hardware-ir.json"
   },
-  "variants": [
-    {"name": "default", "default": true, "interaction_profile": "touch-full", "layout_profile": "large",
-      "peripherals": {
-        "display": {"presence": "required", "kind": "color-lcd", "part": "ST7701", "width": 800, "height": 480},
-        "camera": {"presence": "required", "codec": "h264", "width": 1280, "height": 960},
-        "microphone": {"presence": "required", "part": "ES7210"},
-        "speaker": {"presence": "required", "part": "ES8311"},
-        "touch": {"presence": "required"}
+  "peripherals": {
+    "display": {
+      "presence": "required",
+      "kind": "color-lcd",
+      "part": "ST7701",
+      "width": 800,
+      "height": 480,
+      "color_bits": 16,
+      "count": 1,
+      "full_ui_capable": true
+    },
+    "touch": {"presence": "required", "part": "GT911"},
+    "camera": {"presence": "required", "part": "OV5647", "codec": "h264", "width": 1280, "height": 960},
+    "microphone": {"presence": "required", "part": "ES7210", "sample_rate_hz": 16000, "channels": 4},
+    "speaker": {"presence": "required", "part": "ES8311", "sample_rate_hz": 16000, "channels": 2},
+    "buttons": {"presence": "required", "count": 3}
+  },
+  "keys": [
+    {"name": "main", "role": "user", "software_readable": true},
+    {"name": "power", "role": "system", "software_readable": true},
+    {"name": "aux1", "role": "user", "software_readable": true},
+    {"name": "boot", "role": "system", "software_readable": false},
+    {"name": "reset", "role": "system", "software_readable": false}
+  ],
+  "wiring": {
+    "p4": {
+      "revision_min": 100,
+      "cpu_mhz": 360,
+      "partition_layout": "factory-dual-ota"
+    },
+    "buses": {
+      "i2c": {"port": 1, "sda_pin": 7, "scl_pin": 8, "hz": 400000, "pullup": true},
+      "i2s": {
+        "i2s_port": 1,
+        "mclk_pin": 13,
+        "bclk_pin": 12,
+        "ws_pin": 10,
+        "din_pin": 11,
+        "dout_pin": 9,
+        "mclk_multiple": 256,
+        "dma_descriptors": 6,
+        "dma_frames": 240
+      },
+      "sdio": {
+        "clk_pin": 18,
+        "cmd_pin": 19,
+        "data_pins": [14, 15, 16, 17],
+        "reset_pin": 54,
+        "reset_active_level": "low",
+        "slave_version": "2.13.1"
+      },
+      "dsi": {
+        "lanes": 2,
+        "lane_mbps": 500,
+        "ldo_channel": 3,
+        "ldo_mv": 2500
+      }
+    },
+    "devices": {
+      "display": {
+        "driver": "st7701",
+        "pixel_clock_hz": 30000000,
+        "format": "rgb565",
+        "buffers": 2,
+        "hbp": 42,
+        "hsync": 12,
+        "hfp": 42,
+        "vbp": 2,
+        "vsync": 8,
+        "vfp": 60,
+        "rotation": 90,
+        "reset_pin": 27,
+        "backlight_pin": 26,
+        "backlight_hz": 5000,
+        "backlight_active_low": true
+      },
+      "touch": {
+        "driver": "gt911",
+        "address": 93,
+        "alternate_address": 20,
+        "polling": true
+      },
+      "audio": {
+        "driver": "es8311",
+        "i2c_hz": 100000,
+        "amp_pin": 53,
+        "amp_enable_ms": 120,
+        "mic_gain_db": 30,
+        "address": 24
+      },
+      "adc": {
+        "driver": "es7210",
+        "addresses": [64, 65, 66, 67],
+        "tdm_slots": 4,
+        "mic_slot": 2,
+        "reference_slot": 1
+      },
+      "network": {"driver": "hosted", "link_timeout_ms": 10000},
+      "buttons": [
+        {"driver": "button_gpio", "pin": 23, "active_low": true, "pullup": true},
+        {"driver": "button_gpio", "pin": 21, "active_low": true, "pullup": true},
+        {"driver": "button_gpio", "pin": 28, "active_low": true, "pullup": true}
+      ],
+      "camera": {
+        "driver": "csi",
+        "sccb_hz": 100000,
+        "sensor_address": 54,
+        "sensor_id_reg": 12298,
+        "sensor_id": 22087,
+        "fps": 45,
+        "rotation": 3,
+        "buffers": 3,
+        "setup": [[14848, 32, 32], [15360, 4, 4], [15361, 128, 128]]
       }
     }
-  ],
-  "migration": {"stage": "platform-project"}
+  },
+  "variants": [{"name": "default", "default": true}],
+  "migration": {"stage": "board-adapter"}
 }

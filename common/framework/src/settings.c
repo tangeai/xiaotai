@@ -78,6 +78,11 @@ static xiaotai_err_t kv_store_text(void *self, const char *key, const char *valu
     return xiaotai_kv_set_async(SETTINGS_SPACE, key, value, strlen(value) + 1);
 }
 
+xiaotai_err_t xiaotai_storage_flush(uint32_t timeout_ms)
+{
+    return xiaotai_kv_flush(timeout_ms);
+}
+
 /* Waits for every write queued before it, the asynchronous ones included. */
 static xiaotai_err_t kv_flush(void *self, uint32_t timeout_ms)
 {

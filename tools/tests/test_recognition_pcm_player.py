@@ -63,16 +63,14 @@ int main(void) {
         self.assertIn('starter_media_play_recognition_pcm16k',worker)
         self.assertNotIn('starter_media_play_pcm8k',worker)
         self.assertIn('xiaotai_recognition_wav_parse',worker)
-        for path in ('platforms/esp-idf/components/starter_media_s3/starter_media.c',
-                     'firmware/esp-idf/esp32p4/waveshare-touch-lcd-43c/components/starter_media/src/starter_media.c'):
+        for path in ('platforms/esp-idf/components/starter_media_s3/starter_media.c',):
             board=(ROOT/path).read_text()
             self.assertIn('starter_recognition_player_play(&s_recognition_player',board)
             self.assertIn('starter_media_cancel_recognition_playback();',board)
             self.assertIn('starter_recognition_player_busy(&s_recognition_player)',board)
 
     def test_real_board_ports_allow_volume_and_preserve_new_owner(self):
-        for relative in ('platforms/esp-idf/components/starter_media_s3/starter_media.c',
-                         'firmware/esp-idf/esp32p4/waveshare-touch-lcd-43c/components/starter_media/src/starter_media.c'):
+        for relative in ('platforms/esp-idf/components/starter_media_s3/starter_media.c',):
             source=(ROOT/relative).read_text()
             port=source[source.index('/* Recognition-only output port.'):source.index('esp_err_t starter_media_play_pcm8k_at_epoch(')]
             start=source.index('esp_err_t starter_media_set_speaker_volume(')

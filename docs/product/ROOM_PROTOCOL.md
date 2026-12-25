@@ -171,7 +171,7 @@ user-server/static/js/rooms.js
 
 - 无房间：显示“新建房间”和“加入房间”。
 - 等待设备：显示房间号和“等待上线”。
-- 设备忙：显示“设备忙，请稍后打开房间页或长按 PTT”。
+- 设备忙：显示“设备忙，请稍后打开房间页或通过物理按键入房”（物理按键入房手势以[交互规范](PRODUCT_INTERACTION_PROFILES.md#32-表三按功能直查的默认按键映射表)为准：待机 `main` 双击或独立 `ptt` 短按，触摸叠加物理按键时页外一致生效）。
 - 正在连接：显示连接进度。
 - 已加入：显示房间号、密码状态、在线人数和“退出房间”。
 - 房间关闭：显示已解散并回到新建/加入入口。
@@ -326,7 +326,7 @@ Topic：`device/sn_{device_id}/notify`，QoS 1。
 }
 ```
 
-设备不通过启动、MQTT 重连、Token 刷新、音频焦点释放或周期定时器兜底查询 assignment。查询入口限于：收到 `room_assignment_changed`；`touch-full` 用户打开“多人对讲”页；`display-key` 或 `headless-key` 在未连接时长按 PTT。离线期间错过通知由下一次用户显式入口恢复，不要求平台在订阅后重投状态。已连接房间后的 presence 租约心跳继续按 `heartbeat_seconds` 执行。
+设备不通过启动、MQTT 重连、Token 刷新、音频焦点释放或周期定时器兜底查询 assignment。查询入口限于：收到 `room_assignment_changed`；`touch-full` 用户打开“多人对讲”页；任意具备已声明物理按键的设备（含叠加按键的触摸设备页外操作及 `display-key` / `headless-key` 形态）在未连接时通过待机 `main` 双击或独立 `ptt` 短按触发入房。离线期间错过通知由下一次用户显式入口恢复，不要求平台在订阅后重投状态。已连接房间后的 presence 租约心跳继续按 `heartbeat_seconds` 执行。
 
 ## 9. Room 信令
 
@@ -362,8 +362,9 @@ IDLE
 
 房间分配与媒体连接分别管理。其他业务结束不能触发 assignment 查询。
 `touch-full` 接听一对一来电后结束本地房间媒体，通话结束回首页，不在后台恢复；
-用户再次打开多人对讲页时才刷新并连接。`display-key` 和 `headless-key` 按本地收听意图
-和会话仲裁规则处理恢复，未连接时可长按 PTT 刷新分配。Web 取消分配后不得恢复原房间。
+用户再次打开多人对讲页时才刷新并连接。任意具备已声明物理按键的设备（含叠加按键的
+触摸设备页外操作及 `display-key` / `headless-key` 形态）在未连接时，均按[交互规范](PRODUCT_INTERACTION_PROFILES.md#64-房间分配刷新)
+通过待机 `main` 双击或独立 `ptt` 短按触发一次显式分配刷新并入房（触摸叠加物理按键在页外一致生效）。Web 取消分配后不得恢复原房间。
 
 每次连接生成新的 `session_id` 和 `SessionArbiter generation`。SDK 回调、HTTP 结果、MQTT 和定时器事件都必须核对当前代次，避免旧连接关闭新房间。
 

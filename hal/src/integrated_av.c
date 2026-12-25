@@ -4,56 +4,39 @@
 #include "xiaotai/integrated_av.h"
 #if defined(XIAOTAI_HAL_INTEGRATED_AV) && XIAOTAI_HAL_INTEGRATED_AV
 #include "xiaotai/port/av.h"
-#include "xiaotai/port/mem.h"
 #include "xiaotai/port/os.h"
 #include "xiaotai_board_gen.h"
-#include <errno.h>
 #include <string.h>
 #include <stdatomic.h>
 
-enum { INPUT = 1, OUTPUT = 2, PCM_MAX = 4096, AVC_MAX = 2 * 1024 * 1024 };
+enum { INPUT = 1, OUTPUT = 2 };
 static struct {
-    unsigned active, timeout_ms;
-    bool enabled, muted, gain, detect;
-    int16_t pcm[PCM_MAX];
+    unsigned active;
+    bool enabled, muted;
+    xiaotai_stream_t *input, *output;
+    xiaotai_loan_t *loan;
+    const int16_t *pcm;
     size_t pos, end;
     xt_audio_meta_t block;
     xt_capture_info_t meta;
 } audio;
 static struct {
     xiaotai_camera_mode_t mode;
-    uint8_t *bytes;
-    size_t capacity;
+    xiaotai_stream_t *stream;
+    xiaotai_loan_t *buffer;
+    const uint8_t *bytes;
     uint32_t sequence;
-    bool key, request_key;
     xiaotai_camera_frame_t *loan;
 } camera;
 
-static xiaotai_err_t map_error(int rc)
-{
-    if (!rc) return XIAOTAI_OK;
-    if (rc == -EAGAIN || rc == -ETIMEDOUT) return XIAOTAI_ERR_TIMEOUT;
-    if (rc == -ENOMEM) return XIAOTAI_ERR_NO_MEM;
-    if (rc == -EINVAL) return XIAOTAI_ERR_INVALID_ARG;
-    if (rc == -EBUSY) return XIAOTAI_ERR_INVALID_STATE;
-    return XIAOTAI_FAIL;
-}
-
-int xt_hal_av_recover(void) { return xt_port_av()->recover(); }
-int xt_hal_av_volume(void) { return xt_port_av()->get_volume(); }
-void xt_hal_av_output_mode(bool gain, unsigned ms)
-{
-    audio.gain = gain;
-    audio.timeout_ms = ms > 100 ? 100 : ms;
-}
-void xt_hal_av_detect(bool enabled) { audio.detect = enabled; }
+int xt_hal_av_recover(void) { return xt_av_recover(); }
+int xt_hal_av_volume(void) { return xt_av_volume(); }
+void xt_hal_av_output_mode(bool gain, unsigned ms) { xt_pcm_output_mode(gain, ms); }
+void xt_hal_av_detect(bool enabled) { xt_pcm_detect(enabled); }
 void xt_hal_av_capture_info(xt_capture_info_t *out) { if (out) *out = audio.meta; }
-void xt_hal_av_flush(void) { (void)xt_port_av()->flush(); }
-bool xt_hal_camera_portrait(void)
-{
-    const xt_av_ops_t *driver=xt_port_av();
-    return driver->video_portrait && driver->video_portrait()>0;
-}
+void xt_hal_av_flush(void) { xt_av_flush(); }
+bool xt_hal_camera_portrait(void) { return xt_camera_portrait(); }
+
 /* hal.h assigns one worker to the complete power-to-power cycle. Claim
  * it before accessing any shared fields. The token stays set throughout a
  * slow close, including time spent in the vendor driver without its lock. */
@@ -63,20 +46,40 @@ static bool camera_owned(void)
 {
     return camera_token && atomic_load(&camera_owner) == camera_token;
 }
-void xt_hal_camera_key(void) { if (camera_owned()) camera.request_key = true; }
-bool xt_hal_camera_is_key(void) { return camera_owned() && camera.key; }
+
+static xiaotai_err_t request_keyframe(void *self)
+{
+    (void)self;
+    if (!camera_owned() || !camera.mode.format) return XIAOTAI_ERR_INVALID_STATE;
+    if (camera.mode.format != XIAOTAI_CAMERA_H264) return XIAOTAI_ERR_NOT_SUPPORTED;
+    xt_camera_request_key();
+    return XIAOTAI_OK;
+}
 
 static xiaotai_err_t audio_open(void *self)
 {
     unsigned part = (unsigned)(uintptr_t)self;
     if (audio.active & part) return XIAOTAI_ERR_INVALID_STATE;
-    if (!audio.active) {
-        int rc = xt_port_av()->open();
-        if (rc) return map_error(rc);
-        memset(&audio, 0, sizeof(audio));
-        audio.timeout_ms = 100;
-    }
+    if (!audio.active) memset(&audio, 0, sizeof(audio));
+    xiaotai_stream_config_t cfg = {.struct_size = sizeof(cfg), .format = XIAOTAI_FORMAT_S16LE,
+        .rate_hz = XT_PCM_RATE, .channels = 1,
+        .mode = part == INPUT ? XIAOTAI_PCM_CAPTURE : XIAOTAI_PCM_PLAYBACK};
+    uint32_t alignment;
+    xiaotai_err_t rc = xiaotai_port_pcm()->open(&cfg,
+        part == INPUT ? &audio.input : &audio.output, &alignment);
+    if (rc) return rc == XIAOTAI_ERR_BUSY ? XIAOTAI_ERR_INVALID_STATE : rc;
     audio.active |= part;
+    return XIAOTAI_OK;
+}
+
+static xiaotai_err_t return_samples(void)
+{
+    if (!audio.loan) return XIAOTAI_OK;
+    xiaotai_err_t rc = xiaotai_port_pcm()->release(audio.loan);
+    if (rc) return rc;
+    audio.loan = NULL;
+    audio.pcm = NULL;
+    audio.pos = audio.end = 0;
     return XIAOTAI_OK;
 }
 
@@ -88,10 +91,15 @@ static xiaotai_err_t audio_close(void *self)
         audio.enabled = false;
         xt_hal_av_flush();
     } else {
-        audio.pos = audio.end = 0;
+        xiaotai_err_t rc = return_samples();
+        if (rc) return rc;
     }
+    xiaotai_stream_t **channel = part == INPUT ? &audio.input : &audio.output;
+    xiaotai_err_t rc = xiaotai_port_pcm()->close(*channel, UINT32_MAX);
+    if (rc) return rc;
+    *channel = NULL;
     audio.active &= ~part;
-    return audio.active ? XIAOTAI_OK : map_error(xt_port_av()->close());
+    return XIAOTAI_OK;
 }
 
 static xiaotai_err_t capture(void *self, void *data, size_t capacity, size_t *size)
@@ -107,11 +115,15 @@ static xiaotai_err_t capture(void *self, void *data, size_t capacity, size_t *si
     while (done < capacity / 2) {
         if (audio.pos == audio.end) {
             if (xiaotai_time_us() >= deadline) return XIAOTAI_ERR_TIMEOUT;
-            int rc = xt_port_av()->read(audio.pcm, PCM_MAX, &audio.block, audio.detect);
-            if (rc) return map_error(rc);
-            if (!audio.block.samples || audio.block.samples > PCM_MAX) return XIAOTAI_FAIL;
-            audio.pos = 0;
-            audio.end = audio.block.samples;
+            xiaotai_err_t rc = return_samples();
+            if (rc) return rc;
+            xiaotai_buffer_t info = {.struct_size = sizeof(info)};
+            const uint8_t *data_block;
+            rc = xiaotai_port_pcm()->acquire(audio.input, &audio.loan, &data_block, &info, 40);
+            if (rc) return rc;
+            xt_pcm_capture_info(&audio.block);
+            audio.pcm = (const int16_t *)data_block;
+            audio.end = info.bytes / sizeof(*audio.pcm);
         }
         uint64_t pts = audio.block.pts_us + (uint64_t)audio.pos * 1000000u / XT_PCM_RATE;
         if (!done) audio.meta.pts_us = pts;
@@ -138,14 +150,22 @@ static xiaotai_err_t play(void *self, void *data, size_t size)
     if (!data || !size || size > 3840 || size % 2) return XIAOTAI_ERR_INVALID_SIZE;
     static const int16_t silence[1920] = {0};
     const int16_t *pcm = audio.enabled && !audio.muted ? data : silence;
-    return map_error(xt_port_av()->write(pcm, size / 2, audio.gain, audio.timeout_ms));
+    const xiaotai_pcm_ops_t *io = xiaotai_port_pcm();
+    xiaotai_buffer_t block = {.struct_size = sizeof(block), .bytes = size, .capacity = size};
+    xiaotai_job_t *job;
+    xiaotai_err_t rc = io->submit(audio.output, (const uint8_t *)pcm, &block, NULL, NULL, 0, &job);
+    if (rc) return rc;
+    xiaotai_err_t result;
+    uint32_t produced;
+    rc = io->wait(job, UINT32_MAX, &result, &produced);
+    return rc ? rc : result;
 }
 
 static xiaotai_err_t volume(void *self, uint8_t percent)
 {
     (void)self;
     if (percent > 100) return XIAOTAI_ERR_INVALID_ARG;
-    return map_error(xt_port_av()->volume(percent));
+    return xt_av_set_volume(percent);
 }
 
 static xiaotai_err_t mute(void *self, bool on)
@@ -220,20 +240,12 @@ static xiaotai_err_t camera_open(void *self, const xiaotai_camera_mode_t *mode)
     } else if (mode->format != XIAOTAI_CAMERA_H264 ||
                (mode->width != XT_CAMERA_WIDTH && mode->width != 960) ||
                mode->height != XT_CAMERA_HEIGHT) return XIAOTAI_ERR_NOT_SUPPORTED;
-    camera.capacity = raw ? XT_NV12_BYTES : AVC_MAX;
-    camera.bytes = xiaotai_mem_alloc(XIAOTAI_MEM_BULK, camera.capacity);
-    if (!camera.bytes) return XIAOTAI_ERR_NO_MEM;
-    if (!raw) {
-        int rc = xt_port_av()->video_open(mode->width == 960);
-        if (rc) {
-            xiaotai_mem_free(camera.bytes);
-            camera.bytes = NULL;
-            return map_error(rc);
-        }
-    }
+    xiaotai_stream_config_t cfg = {.struct_size = sizeof(cfg), .mode = XIAOTAI_CAMERA_CAPTURE,
+        .format = raw ? XT_FORMAT_NV12 : XIAOTAI_FORMAT_H264, .width = mode->width, .height = mode->height};
+    uint32_t alignment;
+    xiaotai_err_t rc = xiaotai_port_camera()->open(&cfg, &camera.stream, &alignment);
+    if (rc) return rc;
     camera.mode = *mode;
-    camera.key = false;
-    camera.request_key = true;
     return XIAOTAI_OK;
 }
 
@@ -242,23 +254,15 @@ static xiaotai_err_t borrow(void *self, xiaotai_camera_frame_t *out)
     (void)self;
     if (!out) return XIAOTAI_ERR_INVALID_ARG;
     if (!camera_owned() || !camera.mode.format || camera.loan) return XIAOTAI_ERR_INVALID_STATE;
-    xt_video_meta_t info = {0};
-    int rc;
-    if (camera.mode.format == XIAOTAI_CAMERA_NV12) {
-        rc = xt_port_av()->nv12(camera.bytes);
-        info.pts_us = (uint64_t)xiaotai_time_us();
-        info.size = XT_NV12_BYTES;
-    } else {
-        rc = xt_port_av()->video(camera.bytes, camera.capacity, &info, camera.request_key);
-        camera.request_key = false;
-    }
-    if (rc == -EAGAIN || rc == -ETIMEDOUT) return XIAOTAI_ERR_NOT_FOUND;
-    if (rc) return map_error(rc);
-    if (!info.size || info.size > camera.capacity) return XIAOTAI_ERR_INVALID_SIZE;
-    *out = (xiaotai_camera_frame_t){.data = camera.bytes, .size = info.size,
-        .width = camera.mode.width, .height = camera.mode.height, .rows = camera.mode.height,
-        .format = camera.mode.format, .captured_us = (int64_t)info.pts_us, .sequence = ++camera.sequence};
-    camera.key = info.key;
+    xiaotai_buffer_t info = {.struct_size = sizeof(info)};
+    xiaotai_err_t rc = xiaotai_port_camera()->acquire(camera.stream, &camera.buffer,
+                                                     &camera.bytes, &info, 40);
+    if (rc == XIAOTAI_ERR_TIMEOUT) return XIAOTAI_ERR_NOT_FOUND;
+    if (rc) return rc;
+    *out = (xiaotai_camera_frame_t){.data = camera.bytes, .size = info.bytes,
+        .width = info.width, .height = info.height, .rows = info.height,
+        .format = camera.mode.format, .captured_us = (int64_t)info.timestamp_us,
+        .sequence = ++camera.sequence, .key = xt_camera_frame_key()};
     camera.loan = out;
     return XIAOTAI_OK;
 }
@@ -267,6 +271,10 @@ static xiaotai_err_t release(void *self, xiaotai_camera_frame_t *frame)
 {
     (void)self;
     if (!camera_owned() || !frame || camera.loan != frame || frame->data != camera.bytes) return XIAOTAI_ERR_INVALID_ARG;
+    xiaotai_err_t rc = xiaotai_port_camera()->release(camera.buffer);
+    if (rc) return rc;
+    camera.buffer = NULL;
+    camera.bytes = NULL;
     camera.loan = NULL;
     *frame = (xiaotai_camera_frame_t){0};
     return XIAOTAI_OK;
@@ -276,10 +284,10 @@ static xiaotai_err_t camera_close(void *self)
 {
     (void)self;
     if (!camera_owned() || camera.loan) return XIAOTAI_ERR_INVALID_STATE;
-    if (camera.mode.format == XIAOTAI_CAMERA_NV12) xt_port_av()->nv12_close();
-    else if (camera.mode.format) xt_port_av()->video_close();
-    xiaotai_mem_free(camera.bytes);
-    camera.bytes = NULL;
+    if (!camera.stream) return XIAOTAI_OK;
+    xiaotai_err_t rc = xiaotai_port_camera()->close(camera.stream, UINT32_MAX);
+    if (rc) return rc;
+    camera.stream = NULL;
     camera.mode = (xiaotai_camera_mode_t){0};
     return XIAOTAI_OK;
 }
@@ -292,7 +300,7 @@ const xiaotai_camera_t *xt_integrated_camera(void *ctx, size_t index)
                  .max_width = XT_CAMERA_WIDTH, .max_height = XT_CAMERA_HEIGHT,
                  .min_width = XT_NV12_WIDTH, .min_height = XT_NV12_HEIGHT, .max_fps = 15},
         .set_power = power, .open = camera_open, .close = camera_close,
-        .borrow = borrow, .release = release
+        .borrow = borrow, .release = release, .request_keyframe = request_keyframe
     };
     return index ? NULL : &part;
 }

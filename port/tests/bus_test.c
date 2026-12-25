@@ -3,6 +3,8 @@
 #include "xiaotai/port/i2c.h"
 #include "xiaotai/port/spi.h"
 #include "xiaotai/port/gpio.h"
+#include "xiaotai/port/kv.h"
+#include "xiaotai/port/kv_ro.h"
 #include "xiaotai/port/pwm.h"
 #ifdef NDEBUG
 #undef NDEBUG
@@ -11,7 +13,9 @@
 #include <pthread.h>
 #include <stdatomic.h>
 #include "bus_host.h"
+#include "xiaotai_kv_host.h"
 #include "xiaotai/port/os.h"
+#include <string.h>
 
 #include <errno.h>
 #include "../common/bus_internal.h"
@@ -157,6 +161,54 @@ static void test_gpio(void)
     hold = 0;
     assert(!gpio->unsubscribe(d, 1000) && calls == 1);
     assert(!gpio->close(d));
+
+    /* GPIO 1.1 input bias: NO_PULL / PULL_UP / PULL_DOWN, invalid args, rollback, IRQ. */
+    xiaotai_gpio_t *sent = (xiaotai_gpio_t *)(uintptr_t)0x1234U;
+    assert(gpio->open(2, XIAOTAI_GPIO_INPUT_NO_PULL, 1, 100, &sent) == XIAOTAI_ERR_INVALID_ARG &&
+           sent == (xiaotai_gpio_t *)(uintptr_t)0x1234U);
+    assert(gpio->open(2, XIAOTAI_GPIO_INPUT_PULL_UP, 1, 100, &sent) == XIAOTAI_ERR_INVALID_ARG &&
+           sent == (xiaotai_gpio_t *)(uintptr_t)0x1234U);
+    assert(gpio->open(2, XIAOTAI_GPIO_INPUT_PULL_DOWN, 1, 100, &sent) == XIAOTAI_ERR_INVALID_ARG &&
+           sent == (xiaotai_gpio_t *)(uintptr_t)0x1234U);
+    assert(gpio->open(2, 5, 0, 100, &sent) == XIAOTAI_ERR_INVALID_ARG &&
+           sent == (xiaotai_gpio_t *)(uintptr_t)0x1234U);
+    assert(gpio->open(BUS_PINS, XIAOTAI_GPIO_INPUT_PULL_UP, 0, 100, &sent) == XIAOTAI_ERR_NOT_SUPPORTED &&
+           sent == (xiaotai_gpio_t *)(uintptr_t)0x1234U);
+
+    /* Backend setup failure (NOT_SUPPORTED / hardware fail) rolls back pin reservation. */
+    bus_host_pin_fail(2, XIAOTAI_ERR_NOT_SUPPORTED);
+    assert(gpio->open(2, XIAOTAI_GPIO_INPUT_PULL_UP, 0, 100, &sent) == XIAOTAI_ERR_NOT_SUPPORTED &&
+           sent == (xiaotai_gpio_t *)(uintptr_t)0x1234U);
+    bus_host_pin_fail(2, XIAOTAI_FAIL);
+    assert(gpio->open(2, XIAOTAI_GPIO_INPUT_PULL_DOWN, 0, 100, &sent) == XIAOTAI_FAIL &&
+           sent == (xiaotai_gpio_t *)(uintptr_t)0x1234U);
+
+    uint32_t lvl = 2;
+    assert(gpio->open(2, XIAOTAI_GPIO_INPUT_NO_PULL, 0, 100, &d) == XIAOTAI_OK && d);
+    assert(bus_host_pin_dir(2) == XIAOTAI_GPIO_INPUT_NO_PULL);
+    assert(gpio->write(d, 1, 0) == XIAOTAI_ERR_INVALID_STATE);
+    assert(gpio->read(d, &lvl, 0) == XIAOTAI_OK && lvl == 0);
+    assert(gpio->close(d) == XIAOTAI_OK);
+
+    assert(gpio->open(2, XIAOTAI_GPIO_INPUT_PULL_UP, 0, 100, &d) == XIAOTAI_OK && d);
+    assert(bus_host_pin_dir(2) == XIAOTAI_GPIO_INPUT_PULL_UP);
+    assert(gpio->read(d, &lvl, 0) == XIAOTAI_OK && lvl == 1);
+    assert(gpio->write(d, 0, 0) == XIAOTAI_ERR_INVALID_STATE);
+    /* Pull-up input supports TASK edge subscription. */
+    assert(gpio->subscribe(d, XIAOTAI_GPIO_RISING, XIAOTAI_GPIO_TASK, irq, &calls) == XIAOTAI_OK);
+    calls = 0;
+    bus_host_edge(2, 0);
+    bus_host_edge(2, 1);
+    while (!calls)
+        xiaotai_delay_ms(1);
+    assert(gpio->unsubscribe(d, 1000) == XIAOTAI_OK && calls == 1);
+    assert(gpio->close(d) == XIAOTAI_OK);
+
+    assert(gpio->open(2, XIAOTAI_GPIO_INPUT_PULL_DOWN, 0, 100, &d) == XIAOTAI_OK && d);
+    assert(bus_host_pin_dir(2) == XIAOTAI_GPIO_INPUT_PULL_DOWN);
+    assert(gpio->read(d, &lvl, 0) == XIAOTAI_OK && lvl == 0);
+    assert(gpio->write(d, 1, 0) == XIAOTAI_ERR_INVALID_STATE);
+    assert(gpio->close(d) == XIAOTAI_OK);
 }
 static int write_pin(void *ctx, unsigned offset, unsigned value, unsigned ms)
 {
@@ -197,6 +249,14 @@ static void test_bridge(void)
     assert(gpio->bind(UINT32_MAX, 2, &p, &v) == XIAOTAI_ERR_INVALID_SIZE);
     assert(!gpio->bind(base, 2, &p, &v));
     assert(gpio->bind(base + 1, 1, &p, &other) == XIAOTAI_ERR_BUSY && !other);
+    /* Bound virtual pins reject GPIO 1.1 pull directions with NOT_SUPPORTED, no handle acquired. */
+    xiaotai_gpio_t *vsent = (xiaotai_gpio_t *)(uintptr_t)0x5678U;
+    assert(gpio->open(base + 1, XIAOTAI_GPIO_INPUT_NO_PULL, 0, 100, &vsent) == XIAOTAI_ERR_NOT_SUPPORTED &&
+           vsent == (xiaotai_gpio_t *)(uintptr_t)0x5678U);
+    assert(gpio->open(base + 1, XIAOTAI_GPIO_INPUT_PULL_UP, 0, 100, &vsent) == XIAOTAI_ERR_NOT_SUPPORTED &&
+           vsent == (xiaotai_gpio_t *)(uintptr_t)0x5678U);
+    assert(gpio->open(base + 1, XIAOTAI_GPIO_INPUT_PULL_DOWN, 0, 100, &vsent) == XIAOTAI_ERR_NOT_SUPPORTED &&
+           vsent == (xiaotai_gpio_t *)(uintptr_t)0x5678U);
     xiaotai_gpio_t *d, *x = NULL;
     // Hold configure inside the I2C responder. The binding must remain
     // pinned, yet the registry must be available to the draining caller.
@@ -232,16 +292,139 @@ static void test_pwm(void)
     assert(!p->close(d) && !bus_host_level(0));
     assert(!gpio->open(0, 1, 0, 0, &g) && !gpio->write(g, 1, 0) && !gpio->close(g));
 }
+typedef struct {
+    const xiaotai_kv_ro_ops_t *ops;
+    xiaotai_err_t result;
+    char out[32];
+} kvro_holder_t;
+
+static void *kvro_holder_thread(void *arg)
+{
+    kvro_holder_t *h = (kvro_holder_t *)arg;
+    h->result = h->ops->get_str("launcher", "wifi", "ssid", h->out, sizeof(h->out), UINT32_MAX);
+    return NULL;
+}
+
+static void test_kv_ro(void)
+{
+    const xiaotai_chip_cap_t *cap = xiaotai_chip_query(XIAOTAI_CHIP_KV_RO);
+    assert(cap != NULL && chip_check_cap(cap, XIAOTAI_CHIP_KV_RO, 0U) == XIAOTAI_OK);
+    assert(cap->features == 0U && cap->limit == BUS_KV_RO_LIMIT);
+    const xiaotai_kv_ro_ops_t *kv = (const xiaotai_kv_ro_ops_t *)cap->ops;
+
+    xiaotai_kv_ro_host_clear();
+    assert(xiaotai_kv_init() == XIAOTAI_OK);
+    assert(xiaotai_kv_set_str("wifi", "ssid", "DefaultKvShouldNotLeak", 1000U) == XIAOTAI_OK);
+
+    assert(xiaotai_kv_ro_host_set_str("launcher", "wifi", "ssid", "LauncherHost") == XIAOTAI_OK);
+    assert(xiaotai_kv_ro_host_set_str("launcher", "wifi", "empty", "") == XIAOTAI_OK);
+    assert(xiaotai_kv_ro_host_set_str("factory", "wifi", "ssid", "FactoryHost") == XIAOTAI_OK);
+
+    char max_str[BUS_KV_RO_LIMIT];
+    memset(max_str, 'A', BUS_KV_RO_LIMIT - 1U);
+    max_str[BUS_KV_RO_LIMIT - 1U] = '\0';
+    assert(xiaotai_kv_ro_host_set_str("factory", "prov", "maxstr", max_str) == XIAOTAI_OK);
+
+    char over_str[BUS_KV_RO_LIMIT + 1U];
+    memset(over_str, 'B', BUS_KV_RO_LIMIT);
+    over_str[BUS_KV_RO_LIMIT] = '\0';
+    assert(xiaotai_kv_ro_host_set_str("factory", "prov", "over", over_str) == XIAOTAI_OK);
+
+    char buf[64], untouched[64];
+    memset(buf, 0x5A, sizeof(buf));
+    memset(untouched, 0x5A, sizeof(untouched));
+
+    /* Argument validation leaves out unchanged. */
+    assert(kv->get_str(NULL, "wifi", "ssid", buf, sizeof(buf), 100U) == XIAOTAI_ERR_INVALID_ARG);
+    assert(kv->get_str("launcher", NULL, "ssid", buf, sizeof(buf), 100U) == XIAOTAI_ERR_INVALID_ARG);
+    assert(kv->get_str("launcher", "wifi", NULL, buf, sizeof(buf), 100U) == XIAOTAI_ERR_INVALID_ARG);
+    assert(kv->get_str("launcher", "wifi", "ssid", NULL, sizeof(buf), 100U) == XIAOTAI_ERR_INVALID_ARG);
+    assert(kv->get_str("launcher", "wifi", "ssid", buf, 0U, 100U) == XIAOTAI_ERR_INVALID_ARG);
+    assert(kv->get_str("", "wifi", "ssid", buf, sizeof(buf), 100U) == XIAOTAI_ERR_INVALID_ARG);
+    assert(kv->get_str("launcher", "", "ssid", buf, sizeof(buf), 100U) == XIAOTAI_ERR_INVALID_ARG);
+    assert(kv->get_str("launcher", "wifi", "", buf, sizeof(buf), 100U) == XIAOTAI_ERR_INVALID_ARG);
+    assert(memcmp(buf, untouched, sizeof(buf)) == 0);
+
+    /* Never falls back to default KV even when partition == "nvs". */
+    assert(kv->get_str("nvs", "wifi", "ssid", buf, sizeof(buf), 100U) == XIAOTAI_ERR_NOT_FOUND);
+    assert(kv->get_str("missing", "wifi", "ssid", buf, sizeof(buf), 100U) == XIAOTAI_ERR_NOT_FOUND);
+    assert(kv->get_str("launcher", "other", "ssid", buf, sizeof(buf), 100U) == XIAOTAI_ERR_NOT_FOUND);
+    assert(kv->get_str("launcher", "wifi", "other", buf, sizeof(buf), 100U) == XIAOTAI_ERR_NOT_FOUND);
+    assert(memcmp(buf, untouched, sizeof(buf)) == 0);
+
+    /* Exact capacity boundary & empty string boundary. */
+    assert(kv->get_str("launcher", "wifi", "ssid", buf, 12U, 100U) == XIAOTAI_ERR_INVALID_SIZE);
+    assert(memcmp(buf, untouched, sizeof(buf)) == 0);
+    assert(kv->get_str("launcher", "wifi", "ssid", buf, 13U, 100U) == XIAOTAI_OK);
+    assert(strcmp(buf, "LauncherHost") == 0);
+
+    memset(buf, 0x5A, sizeof(buf));
+    assert(kv->get_str("launcher", "wifi", "empty", buf, 1U, 100U) == XIAOTAI_OK);
+    assert(buf[0] == '\0' && (unsigned char)buf[1] == 0x5AU);
+
+    assert(kv->get_str("factory", "wifi", "ssid", buf, sizeof(buf), 100U) == XIAOTAI_OK);
+    assert(strcmp(buf, "FactoryHost") == 0);
+
+    /* Limit boundary: == limit OK, > limit INVALID_SIZE preserving out. */
+    char big[BUS_KV_RO_LIMIT + 16U];
+    memset(big, 0x42, sizeof(big));
+    assert(kv->get_str("factory", "prov", "over", big, sizeof(big), 100U) == XIAOTAI_ERR_INVALID_SIZE);
+    for (size_t i = 0U; i < sizeof(big); ++i) assert((unsigned char)big[i] == 0x42U);
+    assert(kv->get_str("factory", "prov", "maxstr", big, BUS_KV_RO_LIMIT, 100U) == XIAOTAI_OK);
+    assert(memcmp(big, max_str, BUS_KV_RO_LIMIT) == 0);
+
+    /* Backend failure preserves out. */
+    memset(buf, 0x5A, sizeof(buf));
+    xiaotai_kv_ro_host_fail(XIAOTAI_FAIL);
+    assert(kv->get_str("launcher", "wifi", "ssid", buf, sizeof(buf), 100U) == XIAOTAI_FAIL);
+    assert(memcmp(buf, untouched, sizeof(buf)) == 0);
+    xiaotai_kv_ro_host_fail(XIAOTAI_OK);
+
+    /* P1-1: Concurrent lock contention honors timeout_ms (0 poll & finite ms) and preserves out. */
+    kvro_holder_t holder = {.ops = kv, .result = XIAOTAI_FAIL};
+    xiaotai_kv_ro_host_gate(false);
+    pthread_t th;
+    assert(pthread_create(&th, NULL, kvro_holder_thread, &holder) == 0);
+    assert(xiaotai_kv_ro_host_wait_held(1000U));
+
+    memset(buf, 0x5A, sizeof(buf));
+    const int64_t t0 = xiaotai_time_us();
+    assert(kv->get_str("factory", "wifi", "ssid", buf, sizeof(buf), 0U) == XIAOTAI_ERR_TIMEOUT);
+    assert((xiaotai_time_us() - t0) / 1000 < 200);
+    assert(memcmp(buf, untouched, sizeof(buf)) == 0);
+
+    const int64_t t1 = xiaotai_time_us();
+    assert(kv->get_str("factory", "wifi", "ssid", buf, sizeof(buf), 25U) == XIAOTAI_ERR_TIMEOUT);
+    const int64_t dt_ms = (xiaotai_time_us() - t1) / 1000;
+    assert(dt_ms >= 15 && dt_ms < 500);
+    assert(memcmp(buf, untouched, sizeof(buf)) == 0);
+
+    xiaotai_kv_ro_host_gate(true);
+    assert(pthread_join(th, NULL) == 0);
+    assert(holder.result == XIAOTAI_OK && strcmp(holder.out, "LauncherHost") == 0);
+    assert(kv->get_str("factory", "wifi", "ssid", buf, sizeof(buf), 100U) == XIAOTAI_OK);
+    assert(strcmp(buf, "FactoryHost") == 0);
+
+    xiaotai_kv_ro_host_clear();
+    xiaotai_kv_host_clear();
+}
 int main(void)
 {
     unsigned ids[] = {XIAOTAI_CHIP_DISCOVERY, XIAOTAI_CHIP_SYSTEM, XIAOTAI_CHIP_NETWORK,
                       XIAOTAI_CHIP_STORAGE,   XIAOTAI_CHIP_HTTP,   XIAOTAI_CHIP_MQTT,
-                      XIAOTAI_CHIP_I2C,       XIAOTAI_CHIP_SPI,    XIAOTAI_CHIP_GPIO,
-                      XIAOTAI_CHIP_PWM};
+                      XIAOTAI_CHIP_KV_RO,     XIAOTAI_CHIP_I2C,    XIAOTAI_CHIP_SPI,
+                      XIAOTAI_CHIP_GPIO,      XIAOTAI_CHIP_PWM};
     for (unsigned i = 0; i < sizeof(ids) / sizeof(*ids); i++) {
         unsigned id = ids[i];
         assert(chip_check_cap(xiaotai_chip_query(id), id, 0) == 0);
     }
+    assert(xiaotai_chip_query(XIAOTAI_CHIP_DISCOVERY)->minor >= 3U);
+    const xiaotai_chip_cap_t *gcap = xiaotai_chip_query(XIAOTAI_CHIP_GPIO);
+    assert(chip_check_cap(gcap, XIAOTAI_CHIP_GPIO, 1U) == XIAOTAI_OK);
+    assert((gcap->features & XIAOTAI_GPIO_PULL) != 0U);
+    assert(!xiaotai_chip_query(XIAOTAI_CHIP_BLE_PROVISION));
+    assert(!xiaotai_chip_query(XIAOTAI_CHIP_KWS));
+    assert(!xiaotai_chip_query(XIAOTAI_CHIP_AUDIO_READY));
     assert(!xiaotai_chip_query(XIAOTAI_CHIP_PCM) && !xiaotai_chip_query(UINT32_MAX));
     gpio = xiaotai_chip_query(XIAOTAI_CHIP_GPIO)->ops;
     test_admission();
@@ -250,4 +433,5 @@ int main(void)
     test_spi();
     test_gpio();
     test_bridge();
+    test_kv_ro();
 }

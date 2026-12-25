@@ -21,7 +21,11 @@ typedef struct {
 typedef struct {
     uint32_t generation;
     int volume;
+    /* Fixed for this generation. opus selects mono Opus for AI (20 ms
+     * up, one packet up to 120 ms down). Otherwise send PCMA. Enable
+     * optional Opus reception only for a compatible service profile. */
     bool send_audio, camera, four_three, opus, buffered, boost;
+    bool opus_downlink;
     void (*observe)(const xt_pcm_observation_t *observation);
 } xt_stream_config_t;
 

@@ -39,6 +39,15 @@ void xiaotai_kv_host_counts(xiaotai_kv_host_counts_t *counts);
  * gate open. Call it while no job runs. */
 void xiaotai_kv_host_clear(void);
 
+/* Read-only named partition test store for XIAOTAI_CHIP_KV_RO, completely
+ * isolated from default KV (never falls back to default KV). */
+xiaotai_err_t xiaotai_kv_ro_host_set_str(const char *partition, const char *space,
+                                         const char *key, const char *value);
+void xiaotai_kv_ro_host_fail(xiaotai_err_t error);
+void xiaotai_kv_ro_host_gate(bool open);
+bool xiaotai_kv_ro_host_wait_held(uint32_t timeout_ms);
+void xiaotai_kv_ro_host_clear(void);
+
 #ifdef __cplusplus
 }
 #endif

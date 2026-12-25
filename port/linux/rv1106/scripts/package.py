@@ -15,7 +15,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 PROJECT = ROOT.parents[2]
-UI = PROJECT / "app/terminal"
+UI = PROJECT / "app/status_panel/companion"
 LVGL = Path(os.environ.get("XT_LVGL_DIR", ROOT / ".deps/lvgl"))
 SDK = Path(os.environ.get("SDK_ROOT", ROOT.parent / "luckfox-pico")).resolve()
 DEPS_ROOT = Path(os.environ.get("DEPS_ROOT", ROOT / ".deps/media"))
@@ -154,7 +154,7 @@ def build_package(args, work):
     features = json.loads(feature_data)
     if features.get("app_version") != args.release:
         raise ValueError(f"Rebuild with --package {args.release} in the selected build directory")
-    if features.get("board") != "rv1106" or features.get("status") != "bring-up":
+    if features.get("board") != "luckfox-pico-ultra-w" or features.get("status") != "bring-up":
         raise ValueError("Expected an RV1106 bring-up build")
     for filename in ("luckfox-tirtc", "tirtc-supervisor", "libxt-peripherals.so"):
         if sha(args.build_dir / filename) != features["inputs"].get(filename):

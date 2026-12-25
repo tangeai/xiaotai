@@ -15,6 +15,7 @@ _Static_assert(sizeof(credentials_record_t) == 99, "versioned credential layout"
 static bool plain(void) { return net_state->config.layout == XIAOTAI_NET_STORE_PLAIN; }
 static const char *space(void) { return net_state->config.space; }
 static const char *boot_key(void) { return plain() ? "wifi_provision" : "provision"; }
+static const char *suppress_import_key(void) { return "no_import"; }
 
 static void report_store_failure(const char *operation, xiaotai_err_t result)
 {
@@ -97,8 +98,9 @@ xiaotai_err_t net_store_save(const xiaotai_net_credentials_t *credentials)
          .data = raw ? (const void *)&record.credentials : (const void *)&record,
          .size = raw ? sizeof(record.credentials) : sizeof(record)},
         {.kind = XIAOTAI_KV_OP_ERASE, .key = boot_key()},
+        {.kind = XIAOTAI_KV_OP_ERASE, .key = suppress_import_key()},
     };
-    const xiaotai_err_t result = xiaotai_kv_commit(space(), ops, 2, XIAOTAI_KV_WAIT_MAX_MS);
+    const xiaotai_err_t result = xiaotai_kv_commit(space(), ops, 3, XIAOTAI_KV_WAIT_MAX_MS);
     net_store_wipe(&record, sizeof(record));
     net_saved_credentials_update(result == XIAOTAI_OK);
     return result;
@@ -109,10 +111,26 @@ xiaotai_err_t net_store_forget(void)
     /* Even an error can occur after erasing. Do not race it with a history write. */
     const bool raw = plain();
     if (!raw) net_history_suspend();
-    const xiaotai_err_t result = raw ? xiaotai_kv_erase(space(), "wifi", XIAOTAI_KV_WAIT_MAX_MS) :
-                                     xiaotai_kv_erase_space(space(), XIAOTAI_KV_WAIT_MAX_MS);
+    xiaotai_err_t result = raw ? xiaotai_kv_erase(space(), "wifi", XIAOTAI_KV_WAIT_MAX_MS) :
+                                 xiaotai_kv_erase_space(space(), XIAOTAI_KV_WAIT_MAX_MS);
+    if (result == XIAOTAI_OK) {
+        /* Persistently suppress auto-reimport of launcher/wifi_cfg across reboot
+         * until a new network is explicitly saved via net_store_save(). */
+        const uint8_t yes = 1;
+        const xiaotai_kv_op_t op = {.kind = XIAOTAI_KV_OP_SET_U8, .key = suppress_import_key(), .data = &yes};
+        result = xiaotai_kv_commit(space(), &op, 1, XIAOTAI_KV_WAIT_MAX_MS);
+    }
     net_saved_credentials_update(false);
     return result;
+}
+
+static xiaotai_err_t import_suppressed(bool *suppressed)
+{
+    *suppressed = false;
+    uint8_t marker = 0;
+    const xiaotai_err_t result = xiaotai_kv_get_u8(space(), suppress_import_key(), &marker, XIAOTAI_KV_WAIT_MAX_MS);
+    if (result == XIAOTAI_OK) *suppressed = marker == 1;
+    return result == XIAOTAI_ERR_NOT_FOUND ? XIAOTAI_OK : result;
 }
 
 xiaotai_err_t net_store_boot_flag(bool *set)
@@ -128,10 +146,11 @@ xiaotai_err_t net_store_boot_flag(bool *set)
 xiaotai_err_t net_store_request_boot(bool forget)
 {
     const uint8_t yes = 1;
-    xiaotai_kv_op_t ops[4] = {{.kind = XIAOTAI_KV_OP_SET_U8, .key = boot_key(), .data = &yes}};
+    xiaotai_kv_op_t ops[5] = {{.kind = XIAOTAI_KV_OP_SET_U8, .key = boot_key(), .data = &yes}};
     size_t count = 1;
     if (forget) {
         const bool raw = plain();
+        ops[count++] = (xiaotai_kv_op_t){.kind = XIAOTAI_KV_OP_SET_U8, .key = suppress_import_key(), .data = &yes};
         ops[count++] = (xiaotai_kv_op_t){.kind = XIAOTAI_KV_OP_ERASE, .key = raw ? "wifi" : "credentials"};
         if (!raw) {
             ops[count++] = (xiaotai_kv_op_t){.kind = XIAOTAI_KV_OP_ERASE, .key = "ssid"};
@@ -231,6 +250,8 @@ static void launcher_credentials(void)
     if (!part || (!part->launcher_network && !import) || net_state->has_credentials) return;
     bool provisioning_requested = false;
     if (net_store_boot_flag(&provisioning_requested) != XIAOTAI_OK || provisioning_requested) return;
+    bool suppressed = false;
+    if (import_suppressed(&suppressed) != XIAOTAI_OK || suppressed) return;
     xiaotai_net_credentials_t credentials = {0};
     xiaotai_err_t result = XIAOTAI_ERR_NOT_FOUND;
     if (part->launcher_network) {

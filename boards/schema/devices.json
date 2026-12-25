@@ -5,6 +5,20 @@
       "audio": {"input": "adc", "output": "dac", "aec_reference": "dac"},
       "network": {"module": "BK7238", "bus": "uart"},
       "buttons": {"pin": "PB1", "active_low": true, "pullup": true}
+    },
+    "bk7258": {
+      "audio": {
+        "input": "adc",
+        "output": "dac",
+        "aec_references": ["dac", "none"],
+        "amp_kinds": ["dual_gpio", "enable_gpio"]
+      },
+      "network": {"type": "wifi"},
+      "displays": ["st7789_spi", "gc9d01_dual_sdk"],
+      "touch": ["ft6336"],
+      "cameras": {"driver": "dvp_h264_sdk", "sensors": ["GC0308", "GC2145"]},
+      "button_roles": ["main", "volume_up", "volume_down", "provision"],
+      "indicators": ["red_green_gpio"]
     }
   },
   "devices": {
@@ -17,7 +31,7 @@
       "optional_parameters": ["address", "alternate_address", "adc_address", "amp_active_low", "amp_enable_ms", "i2c_hz"],
       "capabilities": ["audio"],
       "sdk_components": ["esp_driver_i2c", "esp_driver_i2s", "espressif__esp_codec_dev"],
-      "targets": ["esp32c3", "esp32p4", "esp32s3", "esp32s31"]
+      "targets": ["esp32c3", "esp32c6", "esp32p4", "esp32s3", "esp32s31"]
     },
     "ssd1306": {
       "role": "display",
@@ -90,10 +104,10 @@
       "buses": ["qspi"],
       "required_pins": ["cs_pin", "reset_pin"],
       "required_parameters": ["transfer_pixels"],
-      "optional_parameters": ["touch_address", "touch_hz", "touch_mirror_x", "touch_mirror_y", "touch_swap_xy"],
+      "optional_parameters": ["gap_x", "switch_only", "init_commands", "touch_address", "touch_hz", "touch_mirror_x", "touch_mirror_y", "touch_swap_xy"],
       "capabilities": ["display"],
       "sdk_components": ["esp_lcd", "esp_driver_spi", "espressif__esp_lcd_co5300"],
-      "targets": ["esp32s31"]
+      "targets": ["esp32c6", "esp32s31"]
     },
     "button_gpio": {
       "role": "buttons",
@@ -104,7 +118,7 @@
       "optional_parameters": ["debounce_ms"],
       "capabilities": ["buttons"],
       "sdk_components": ["esp_driver_gpio"],
-      "targets": ["esp32c3", "esp32p4", "esp32s3", "esp32s31"]
+      "targets": ["esp32c3", "esp32c6", "esp32p4", "esp32s3", "esp32s31"]
     },
     "wifi": {
       "role": "network",
@@ -115,7 +129,7 @@
       "optional_parameters": [],
       "capabilities": ["wifi"],
       "sdk_components": ["esp_wifi"],
-      "targets": ["esp32c3", "esp32s3", "esp32s31"]
+      "targets": ["esp32c3", "esp32c6", "esp32s3", "esp32s31"]
     },
     "hosted": {
       "role": "network",

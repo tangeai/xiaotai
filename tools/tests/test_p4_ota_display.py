@@ -1,28 +1,62 @@
-"""Check that the P4 board build keeps display and camera DMA available during OTA."""
+"""Check that the P4 4.3C schema v2 config enables cache-safe DSI/CSI ISR, OTA rollback, and SPIRAM defaults."""
 from pathlib import Path
-import re
+import sys
 import unittest
 
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tools"))
 
-PROJECT = (Path(__file__).resolve().parents[2] /
-           "firmware/esp-idf/esp32p4/waveshare-touch-lcd-43c")
+import generate_3_0_config as gen  # noqa: E402
 
 
 class P4OtaDisplay(unittest.TestCase):
-    def test_board_enables_cache_safe_display_and_camera_interrupts(self):
-        defaults = (PROJECT / "sdkconfig.defaults").read_text().splitlines()
-        for option in ("LCD_DSI_ISR_CACHE_SAFE", "CAM_CTLR_MIPI_CSI_ISR_CACHE_SAFE"):
-            with self.subTest(option=option):
-                self.assertIn(f"CONFIG_{option}=y", defaults)
+    def test_board_enables_cache_safe_display_and_rollback_defaults(self):
+        board = ROOT / "boards/waveshare/esp32p4-touch-lcd-43c/board.json"
+        product = ROOT / "products/companion/product.json"
+        files = gen.render(ROOT, board, product)
+        defaults = files["xiaotai_p4.defaults"].decode("ascii").splitlines()
+        self.assertIn("CONFIG_LCD_DSI_ISR_CACHE_SAFE=y", defaults)
+        self.assertIn("CONFIG_CAM_CTLR_MIPI_CSI_ISR_CACHE_SAFE=y", defaults)
+        self.assertIn("CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y", defaults)
 
-    def test_board_links_camera_dma_transfer_setup_in_internal_memory(self):
-        hardware = PROJECT / "components/p4_hardware"
-        cmake = (hardware / "CMakeLists.txt").read_text()
-        fragments = re.findall(r'LDFRAGMENTS\s+"([^"]+)"', cmake)
-        mappings = "\n".join((hardware / name).read_text() for name in fragments)
-        self.assertRegex(mappings, r"archive:\s*libesp_driver_dma\.a\s+entries:\s+"
-                         r"(?:if CAM_CTLR_MIPI_CSI_ISR_CACHE_SAFE = y:\s+)?"
-                         r"dw_gdma:\s+dw_gdma_channel_config_transfer\s+\(noflash\)")
+    def test_p4_profile_enables_spiram_hosted_csi_and_lwip_defaults(self):
+        p4_defaults = (
+            ROOT / "firmware/esp-idf/esp32p4/waveshare-p4-xiaotai/sdkconfig.defaults"
+        ).read_text(encoding="utf-8").splitlines()
+        for line in (
+            "CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=64",
+            "CONFIG_SPIRAM_MALLOC_RESERVE_INTERNAL=131072",
+            "CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY=y",
+            "CONFIG_NVS_ALLOCATE_CACHE_IN_SPIRAM=y",
+            "CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y",
+            "CONFIG_MBEDTLS_DYNAMIC_BUFFER=y",
+            "CONFIG_ESP_HOSTED_DFLT_TASK_FROM_SPIRAM=y",
+            "CONFIG_CAM_CTLR_MIPI_CSI_ISR_CACHE_SAFE=y",
+            "CONFIG_LWIP_TCP_SND_BUF_DEFAULT=65534",
+            "CONFIG_LWIP_TCP_WND_DEFAULT=65534",
+            "CONFIG_LWIP_TCP_RECVMBOX_SIZE=64",
+            "CONFIG_LWIP_UDP_RECVMBOX_SIZE=64",
+            "CONFIG_LWIP_TCPIP_RECVMBOX_SIZE=64",
+            "CONFIG_LWIP_TCP_SACK_OUT=y",
+            "CONFIG_LWIP_TCP_OOSEQ_MAX_PBUFS=4",
+            "CONFIG_XIAOTAI_NET_PROVISION_PORTAL=y",
+            "CONFIG_XIAOTAI_NET_PROVISION_SERIAL=y",
+        ):
+            self.assertIn(line, p4_defaults)
+        self.assertNotIn("CONFIG_SPIRAM_MALLOC_RESERVE_INTERNAL=196608", p4_defaults)
+
+        s3_defaults = (
+            ROOT / "firmware/esp-idf/esp32s3/szpi-s3-xiaotai/sdkconfig.defaults"
+        ).read_text(encoding="utf-8").splitlines()
+        self.assertNotIn("CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=64", s3_defaults)
+        self.assertNotIn("CONFIG_ESP_HOSTED_DFLT_TASK_FROM_SPIRAM=y", s3_defaults)
+        self.assertNotIn("CONFIG_XIAOTAI_NET_PROVISION_PORTAL=y", s3_defaults)
+        self.assertNotIn("CONFIG_XIAOTAI_NET_PROVISION_SERIAL=y", s3_defaults)
+
+    def test_dsi_dpi_color_done_isr_callback_is_iram_safe(self):
+        src = (ROOT / "port/esp-idf/dsi_idf.c").read_text(encoding="utf-8")
+        self.assertIn('#include "esp_attr.h"', src)
+        self.assertIn("static bool IRAM_ATTR on_dpi_color_done(", src)
 
 
 if __name__ == "__main__":

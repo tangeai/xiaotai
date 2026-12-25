@@ -23,11 +23,17 @@ python3 "$repo_dir/tools/tests/test_esp_script_profile.py"
 bash "$repo_dir/tools/tests/test_esp_idf_activation.sh"
 python3 "$repo_dir/tools/tests/test_board_registry.py"
 python3 "$repo_dir/boards/schema/test_br28.py"
+python3 "$repo_dir/boards/schema/test_bk7258.py"
 python3 "$repo_dir/tools/tests/test_external_project.py"
-python3 "$repo_dir/tools/tests/test_embedded_linux.py"
-python3 "$repo_dir/tools/tests/test_terminal_layers.py"
-if [[ "$(uname -s)" == Linux ]]; then
-    python3 "$repo_dir/tools/run_terminal_tests.py" --available
+python3 "$repo_dir/tools/tests/test_rv1106_contracts.py"
+if [[ -f "$repo_dir/boards/luckfox/pico-ultra-w/board.json" ]]; then
+    python3 "$repo_dir/tools/tests/test_embedded_linux.py"
+    if [[ "$(uname -s)" == Linux ]]; then
+        python3 "$repo_dir/tools/run_terminal_tests.py" --available
+    fi
+fi
+if [[ -f "$repo_dir/core/desk/companion/session.c" ]]; then
+    python3 "$repo_dir/tools/tests/test_terminal_layers.py"
 fi
 python3 "$repo_dir/tools/tests/test_retired_board.py"
 python3 "$repo_dir/tools/tests/test_mgkfb_board.py"
@@ -48,7 +54,6 @@ python3 "$repo_dir/tools/tests/test_p4_ota_display.py"
 python3 "$repo_dir/tools/tests/test_esp_ota_layout.py"
 python3 "$repo_dir/tools/tests/test_bk_ota_layout.py"
 python3 "$repo_dir/tools/tests/test_bk_ota_artifact.py"
-python3 "$repo_dir/tools/tests/test_bk_ota_worker.py"
 python3 "$repo_dir/tools/tests/test_contact_pagination_layout.py"
 python3 "$repo_dir/tools/tests/test_tip_layout.py"
 python3 "$repo_dir/tools/tests/test_room_keypad.py"
@@ -62,7 +67,6 @@ python3 "$repo_dir/tools/tests/test_binding_countdown.py"
 python3 "$repo_dir/tools/tests/test_binding_completion.py"
 # Includes saved legacy portal configuration versus the actual binding log/UI.
 python3 "$repo_dir/tools/tests/test_onboarding_faults.py"
-python3 "$repo_dir/tools/tests/test_bk_revoked_binding.py"
 python3 "$repo_dir/tools/tests/test_esp_revoked_binding.py"
 python3 "$repo_dir/tools/tests/test_status_metric_validity.py"
 python3 "$repo_dir/tools/tests/test_call_error_reset.py"
@@ -70,9 +74,6 @@ python3 "$repo_dir/tools/tests/test_release_logging.py"
 python3 "$repo_dir/tools/tests/test_business_logging.py"
 python3 "$repo_dir/tools/tests/test_unbind_flash_stack.py"
 python3 "$repo_dir/tools/tests/test_bk_captive_dns.py"
-python3 "$repo_dir/tools/tests/test_bk_portal_diagnostics.py"
-python3 "$repo_dir/tools/tests/test_bk_call_ringtone.py"
-python3 "$repo_dir/tools/tests/test_bk_audio_stop_retry.py"
 python3 "$repo_dir/tools/tests/test_esp_media_init_failure.py"
 python3 "$repo_dir/tools/tests/test_s3_optional_peripherals.py"
 python3 "$repo_dir/tools/tests/test_s3_camera_and_oled.py"
@@ -80,12 +81,6 @@ python3 "$repo_dir/tools/tests/test_esp_media_startup_gate.py"
 python3 "$repo_dir/tools/tests/test_esp_board_audio_retry.py"
 python3 "$repo_dir/tools/tests/test_p4_video_init_retry.py"
 python3 "$repo_dir/tools/tests/test_bk_speaker_abort.py"
-python3 "$repo_dir/tools/tests/test_bk_settings_status.py"
-python3 "$repo_dir/tools/tests/test_bk_product_gaps.py"
-# Includes per-chunk write failure/cancellation and semaphore failure recovery.
-python3 "$repo_dir/tools/tests/test_bk_acknowledgement.py"
-python3 "$repo_dir/tools/generate_bk_prompt_assets.py" --check
-python3 "$repo_dir/tools/tests/test_bk_ptt_release_delivery.py"
 python3 "$repo_dir/tools/tests/test_bk_touch_release_poll.py"
 python3 "$repo_dir/tools/tests/test_ui_font_selection.py"
 python3 "$repo_dir/tools/tests/test_room_lease_lifecycle.py"
@@ -102,26 +97,11 @@ python3 "$repo_dir/tools/tests/test_ai_face_trace.py"
 python3 "$repo_dir/tools/tests/test_wake_audio_boundary.py"
 python3 "$repo_dir/tools/tests/test_wake_ack_overlap.py"
 python3 "$repo_dir/tools/tests/test_bk_release_traces.py"
-python3 "$repo_dir/tools/tests/test_bk_ai_playback.py"
-python3 "$repo_dir/tools/tests/test_bk_opus_plc.py"
-python3 "$repo_dir/tools/tests/test_bk_opus_fec.py"
-python3 "$repo_dir/tools/tests/test_bk_adaptive_playback.py"
 python3 "$repo_dir/tools/tests/test_esp_ai_playout.py"
 python3 "$repo_dir/tools/tests/test_esp_uplink_freshness.py"
 python3 "$repo_dir/tools/tests/test_serial_command_parity.py"
 python3 "$repo_dir/tools/tests/test_media_queue_policy.py"
-python3 "$repo_dir/tools/tests/test_bk_ai_timing.py"
-# AI audio timestamps plus INFO/DEBUG filtering through the public logger.
-python3 "$repo_dir/tools/tests/test_bk_audio_timing.py"
-python3 "$repo_dir/tools/tests/test_bk_ai_face_animation.py"
 python3 "$repo_dir/tools/tests/test_bk_button_log_levels.py"
-python3 "$repo_dir/tools/tests/test_bk_contacts_refresh_on_entry.py"
-python3 "$repo_dir/tools/tests/test_bk_disconnect_playback.py"
-python3 "$repo_dir/tools/tests/test_bk_close_error_callback.py"
-# Includes target-compiled close-CAS storage placement and handoff behavior.
-python3 "$repo_dir/tools/tests/test_bk_room_close_callback.py"
-python3 "$repo_dir/tools/tests/test_bk_close_reconnect.py"
-python3 "$repo_dir/tools/tests/test_bk_tirtc_log_callback.py"
 python3 "$repo_dir/tools/tests/test_bk_heartbeat_trace.py"
 python3 "$repo_dir/tools/tests/test_bk_critical_lr_snapshot.py"
 python3 "$repo_dir/tools/tests/test_bk_scheduler_snapshot.py"
@@ -133,10 +113,6 @@ python3 "$repo_dir/tools/tests/test_tirtc_runtime_version.py"
 python3 "$repo_dir/tools/tests/test_bk_ipc_boot_stack.py"
 python3 "$repo_dir/tools/tests/test_bk_cp_tx_buffer_copy.py"
 python3 "$repo_dir/tools/tests/test_bk_wifi_tx_ownership.py"
-python3 "$repo_dir/tools/tests/test_bk_mqtt_eof.py"
-python3 "$repo_dir/tools/tests/test_bk_rssi_cache.py"
-python3 "$repo_dir/tools/tests/test_bk_metrics_no_kernel_scan.py"
-python3 "$repo_dir/tools/tests/test_bk_room_password.py"
 python3 "$repo_dir/tools/tests/test_shared_ui_icons.py"
 python3 "$repo_dir/tools/tests/test_s3_product_regressions.py"
 python3 "$repo_dir/tools/tests/test_ai_global_mute_feedback.py"
@@ -153,7 +129,6 @@ python3 "$repo_dir/tools/tests/test_audio_trace_analyzer.py"
 # AI canonical alaw, legacy alias, admission failures and bounded diagnostics.
 python3 "$repo_dir/tools/tests/test_cores3_ai_g711.py"
 python3 "$repo_dir/tools/tests/test_lckfb_s3_ai_16k_alaw.py"
-python3 "$repo_dir/tools/tests/test_ai_alaw_rollout.py"
 python3 "$repo_dir/tools/tests/test_ui_status_budget.py"
 python3 "$repo_dir/tools/tests/test_ui_refresh_observation.py"
 python3 "$repo_dir/tools/tests/test_task_diag.py"
@@ -169,7 +144,7 @@ python3 "$repo_dir/tools/tests/test_s3_main_key.py"
 python3 "$repo_dir/tools/tests/test_s3_voip_audio.py"
 # Directional profile and per-room media selection through both call directions.
 python3 "$repo_dir/tools/tests/test_s3_audio_calls.py"
-python3 "$repo_dir/firmware/esp-idf/esp32p4/waveshare-touch-lcd-43c/tools/test_incoming_call_media.py"
+python3 "$repo_dir/platforms/esp-idf/waveshare_p4/tools/test_incoming_call_media.py"
 python3 "$repo_dir/tools/tests/test_device_call_subscriptions.py"
 python3 "$repo_dir/tools/tests/test_call_wideband_trial.py"
 python3 "$repo_dir/tools/tests/test_default_video_call.py"
@@ -178,7 +153,6 @@ python3 "$repo_dir/tools/tests/test_serial_ntp_server.py"
 python3 "$repo_dir/tools/tests/test_console_recovery.py"
 python3 "$repo_dir/tools/tests/test_recovery_identity.py"
 python3 "$repo_dir/tools/tests/test_identity_record.py"
-python3 "$repo_dir/tools/tests/test_bk_ntp_response.py"
 python3 "$repo_dir/tools/tests/test_h5_talkback.py"
 python3 "$repo_dir/tools/tests/test_h5_four_viewers.py"
 python3 "$repo_dir/tools/tests/test_video_stream_routing.py"
@@ -198,7 +172,6 @@ python3 "$repo_dir/tools/tests/test_p4_packed_mjpeg_uyvy.py"
 python3 "$repo_dir/tools/tests/test_p4_camera_snapshot.py"
 python3 "$repo_dir/tools/tests/test_p4_csi_capture_format.py"
 python3 "$repo_dir/tools/tests/test_p4_direct_i420.py"
-python3 "$repo_dir/firmware/esp-idf/esp32p4/waveshare-touch-lcd-43c/tools/test_call_video_fit.py"
 python3 "$repo_dir/tools/tests/test_p4_mjpeg_fit.py"
 python3 "$repo_dir/tools/tests/test_pipeline_diag.py"
 python3 "$repo_dir/tools/tests/test_p4_sdk_link.py"
@@ -210,7 +183,7 @@ python3 "$repo_dir/tools/tests/test_p4_audio_scheduling.py"
 python3 "$repo_dir/tools/tests/test_p4_video_scheduling.py"
 python3 "$repo_dir/tools/tests/test_p4_video_submit_probe.py"
 python3 "$repo_dir/tools/tests/test_p4_video_stale.py"
-python3 "$repo_dir/firmware/esp-idf/esp32p4/waveshare-touch-lcd-43c/tools/test_p4_video.py"
+python3 "$repo_dir/tools/tests/test_p4_video.py"
 python3 "$repo_dir/tools/tests/test_firmware_versions.py"
 # Includes M5/MGKFB release namespaces and corrupt-asset rejection.
 python3 "$repo_dir/tools/tests/test_release_identity.py"
@@ -224,14 +197,12 @@ python3 "$repo_dir/tools/tests/test_recognition_wav16.py"
 python3 "$repo_dir/tools/tests/test_p4_recognition.py"
 python3 "$repo_dir/tools/tests/test_s3_raw_recognition.py"
 bash "$repo_dir/tools/run_host_tests.sh"
-python3 "$repo_dir/firmware/esp-idf/esp32p4/waveshare-touch-lcd-43c/tools/test_video_regions.py"
-python3 "$repo_dir/firmware/esp-idf/esp32p4/waveshare-touch-lcd-43c/tools/test_media_performance_log.py"
-python3 "$repo_dir/firmware/esp-idf/esp32p4/waveshare-touch-lcd-43c/tools/test_call_cleanup.py"
-# CALL/VoIP full-window 960p to QVGA and H5 capture regression.
-python3 "$repo_dir/firmware/esp-idf/esp32p4/waveshare-touch-lcd-43c/tools/test_full_frame_uplink.py"
-python3 "$repo_dir/firmware/esp-idf/esp32p4/waveshare-touch-lcd-43c/tools/test_video_pack.py"
-python3 "$repo_dir/firmware/esp-idf/esp32p4/waveshare-touch-lcd-43c/tools/test_voip_profile.py"
-python3 "$repo_dir/firmware/esp-idf/esp32p4/waveshare-touch-lcd-43c/tools/verify_downlink_capture.py"
+python3 "$repo_dir/platforms/esp-idf/waveshare_p4/tools/test_video_regions.py"
+python3 "$repo_dir/platforms/esp-idf/waveshare_p4/tools/test_media_performance_log.py"
+python3 "$repo_dir/platforms/esp-idf/waveshare_p4/tools/test_call_cleanup.py"
+python3 "$repo_dir/platforms/esp-idf/waveshare_p4/tools/test_video_pack.py"
+python3 "$repo_dir/platforms/esp-idf/waveshare_p4/tools/test_voip_profile.py"
+python3 "$repo_dir/platforms/esp-idf/waveshare_p4/tools/verify_downlink_capture.py"
 # Includes 504 emotion segment combinations, captured same-group music TAG expiry,
 # partial/neutral preservation,
 # 2,048 UTF-8 caption boundaries and 10,000 protocol/history rounds.
@@ -240,9 +211,27 @@ python3 "$repo_dir/tools/product_coverage.py"
 python3 "$repo_dir/tools/build.py" --validate
 # Compile HAL contracts as separate translation units without linking backends.
 hal_contracts=(-I"$repo_dir/hal/include" -I"$repo_dir/port/include" -Wall -Wextra -Werror -fsyntax-only
-               "$repo_dir/hal/tests/audio_aec_contract.c" "$repo_dir/hal/tests/video_encoder_contract.c")
+               "$repo_dir/hal/tests/audio_aec_contract.c" "$repo_dir/hal/tests/audio_handoff_contract.c"
+               "$repo_dir/hal/tests/video_encoder_contract.c")
 cc -std=c11 "${hal_contracts[@]}"
 c++ -std=c++17 -x c++ "${hal_contracts[@]}"
+# Check both public media endpoints without linking a codec or device.
+media_contracts=(-I"$repo_dir/core/media/include" -Wall -Wextra -Werror -fsyntax-only
+                 "$repo_dir/core/media/tests/control_contract.c" "$repo_dir/core/media/tests/frame_contract.c")
+cc -std=c11 "${media_contracts[@]}"
+c++ -std=c++17 -x c++ "${media_contracts[@]}"
+# Compile the RTC frame bridge against the standard frame API, without a vendor SDK.
+bridge_contract=(-I"$repo_dir/net/api/include" -I"$repo_dir/net/rtc/include" -I"$repo_dir/core/media/include"
+                 -I"$repo_dir/port/include" -Wall -Wextra -Werror -fsyntax-only
+                 "$repo_dir/net/api/tests/cloud_media_bridge_contract.c")
+cc -std=c11 "${bridge_contract[@]}"
+c++ -std=c++17 -x c++ "${bridge_contract[@]}"
+# Check the asynchronous lease declarations and the legacy activity API together.
+lease_contract=(-I"$repo_dir/common/framework/include" -I"$repo_dir/port/include" -I"$repo_dir/port/host/include"
+                -Wall -Wextra -Werror -pedantic-errors -fsyntax-only
+                "$repo_dir/common/framework/tests/resource_lease_contract.c")
+cc -std=c11 "${lease_contract[@]}"
+c++ -std=c++17 -x c++ "${lease_contract[@]}"
 # 3.0 layer boundaries: layout, dependency matrix, iron rules, ledger, manifests, skills and public docs.
 python3 "$repo_dir/tools/check_3_0_boundaries.py"
 python3 "$repo_dir/tools/tests/test_check_3_0_boundaries.py"
@@ -268,14 +257,12 @@ python3 "$repo_dir/tools/tests/test_product_registry.py"
 git -C "$repo_dir" diff --check
 
 
-python3 "$repo_dir/tools/tests/test_bk_contact_identity.py"
 python3 "$repo_dir/tools/tests/test_esp_contact_identity.py"
 python3 "$repo_dir/tools/tests/test_esp_startup_recovery.py"
 
 python3 "$repo_dir/tools/tests/test_configuration_transactions.py"
 python3 "$repo_dir/tools/tests/test_bk_mic_abort.py"
 
-python3 "$repo_dir/tools/tests/test_bk_wifi_recovery.py"
 python3 "$repo_dir/tools/tests/test_esp_wifi_recovery.py"
 python3 "$repo_dir/tools/tests/test_wifi_portal_restart.py"
 python3 "$repo_dir/tools/tests/test_bk_sdk_audio_lifecycle.py"

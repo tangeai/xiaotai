@@ -16,6 +16,20 @@
 #include "xiaotai/rtc_session.h"
 #include "xiaotai/rtc_tirtc.h"
 
+#if defined(XIAOTAI_TIRTC_HAS_JITTER)
+#if (XIAOTAI_TIRTC_HAS_JITTER == 0)
+#define TEST_EXPECT_JITTER 0
+#elif (XIAOTAI_TIRTC_HAS_JITTER == 1)
+#define TEST_EXPECT_JITTER 1
+#else
+#error "XIAOTAI_TIRTC_HAS_JITTER must be 0 or 1"
+#endif
+#elif defined(FAKE_TIRTC_NO_JITTER)
+#define TEST_EXPECT_JITTER 0
+#else
+#define TEST_EXPECT_JITTER 1
+#endif
+
 static size_t queued_bytes;
 size_t TiRtcGetSendBufferUsed(tirtc_conn_t conn)
 {
@@ -130,6 +144,7 @@ static void start_order(void)
     const xiaotai_rtc_backend_t backend = s_session.config.backend;
     CHECK(xiaotai_rtc_backend_valid(&backend) && backend.ops->cancel == NULL);
     const xiaotai_rtc_caps_t *caps = backend.ops->caps(backend.self);
+    CHECK(!caps->terminal_opus_16k);
     CHECK(strcmp(caps->name, "tirtc 2.6.3") == 0 && caps->video && !caps->cancel_pending && caps->key_requests &&
           caps->video_codecs == (XIAOTAI_RTC_VIDEO_BIT(XIAOTAI_RTC_VIDEO_H264) | XIAOTAI_RTC_VIDEO_BIT(XIAOTAI_RTC_VIDEO_MJPEG)));
 
@@ -143,12 +158,12 @@ static void start_order(void)
     xiaotai_rtc_tirtc_stats(&st);
     CHECK(strcmp(fake_tirtc.device, "device") == 0 && fake_tirtc.links == 2 && s_wakes == 1);
     CHECK(st.inited && st.started && st.queued == 1 && st.delivered == 1);
-#ifdef FAKE_TIRTC_NO_JITTER
+#if !TEST_EXPECT_JITTER
     CHECK(strcmp(fake_tirtc.log, "opt:links init opt:endpoint opt:secret start") == 0);
-    CHECK(st.jitter == XIAOTAI_RTC_TIRTC_JITTER_ABSENT);
+    CHECK(fake_tirtc.jitter_arg == 0 && st.jitter == XIAOTAI_RTC_TIRTC_JITTER_ABSENT && st.jitter_detail == 0);
 #else
     CHECK(strcmp(fake_tirtc.log, "opt:links init jitter:1 opt:endpoint opt:secret start") == 0);
-    CHECK(fake_tirtc.jitter_arg == 1 && st.jitter == XIAOTAI_RTC_TIRTC_JITTER_ON);
+    CHECK(fake_tirtc.jitter_arg == 1 && st.jitter == XIAOTAI_RTC_TIRTC_JITTER_ON && st.jitter_detail == 0);
 #endif
     /* A second start while started: refused, nothing called. */
     int detail = 0;
@@ -323,11 +338,14 @@ static void failures_and_once_only(void)
     fake_tirtc.init_result = TIRTC_E_LACK_OF_RESOURCE;
     CHECK(xiaotai_rtc_session_start(&s_session, &options) == XIAOTAI_ERR_NO_MEM && fake_tirtc.uninits == 1);
     fake_tirtc.init_result = 0;
-#ifndef FAKE_TIRTC_NO_JITTER
+#if TEST_EXPECT_JITTER
     fake_tirtc.log[0] = 0;
     fake_tirtc.jitter_result = TIRTC_E_INTERNAL_ERROR; /* the call is there and fails: not started */
     CHECK(xiaotai_rtc_session_start(&s_session, &options) == XIAOTAI_FAIL && fake_tirtc.uninits == 2);
     CHECK(strcmp(fake_tirtc.log, "opt:links init jitter:1 uninit") == 0);
+    xiaotai_rtc_tirtc_stats(&st);
+    CHECK(!st.inited && !st.started && st.jitter == XIAOTAI_RTC_TIRTC_JITTER_FAILED &&
+          st.jitter_detail == TIRTC_E_INTERNAL_ERROR);
     fake_tirtc.jitter_result = 0;
 #endif
     started();
@@ -366,8 +384,9 @@ static void jitter_policy_and_probe(void)
     xiaotai_rtc_tirtc_probe_t probe;
     CHECK(xiaotai_rtc_tirtc_probe(NULL) == XIAOTAI_ERR_INVALID_ARG);
     CHECK(xiaotai_rtc_tirtc_probe(&probe) == XIAOTAI_OK && strcmp(probe.version, "2.6.3-fake") == 0);
-#ifdef FAKE_TIRTC_NO_JITTER
-    CHECK(strcmp(fake_tirtc.log, "init uninit") == 0 && probe.jitter == XIAOTAI_RTC_TIRTC_JITTER_ABSENT);
+#if !TEST_EXPECT_JITTER
+    CHECK(strcmp(fake_tirtc.log, "init uninit") == 0 && probe.jitter == XIAOTAI_RTC_TIRTC_JITTER_ABSENT &&
+          probe.jitter_detail == 0 && fake_tirtc.jitter_arg == 0);
     /* Required but absent: refused before TiRtcStart(), nothing left running. */
     const xiaotai_rtc_tirtc_config_t strict = {.require_jitter_buffer = true};
     fresh(&strict);
@@ -375,14 +394,13 @@ static void jitter_policy_and_probe(void)
     CHECK(strcmp(fake_tirtc.log, "opt:links init uninit") == 0);
     xiaotai_rtc_tirtc_stats_t st;
     xiaotai_rtc_tirtc_stats(&st);
-    CHECK(!st.inited && st.jitter == XIAOTAI_RTC_TIRTC_JITTER_ABSENT);
+    CHECK(!st.inited && !st.started && st.jitter == XIAOTAI_RTC_TIRTC_JITTER_ABSENT && st.jitter_detail == 0);
 #else
-    CHECK(strcmp(fake_tirtc.log, "init jitter:1 uninit") == 0 && probe.jitter == XIAOTAI_RTC_TIRTC_JITTER_ON);
+    CHECK(strcmp(fake_tirtc.log, "init jitter:1 uninit") == 0 && probe.jitter == XIAOTAI_RTC_TIRTC_JITTER_ON &&
+          probe.jitter_detail == 0);
     const xiaotai_rtc_tirtc_config_t strict = {.require_jitter_buffer = true};
     fresh(&strict);
     started();
-#endif
-#ifndef FAKE_TIRTC_NO_JITTER
     CHECK(xiaotai_rtc_tirtc_probe(&probe) == XIAOTAI_ERR_INVALID_STATE); /* not while started */
     stopped();
 #endif
@@ -857,6 +875,7 @@ static void late_stop_at_release(void)
     CHECK(fake_tirtc.uninits == 3);
 }
 
+#ifdef XIAOTAI_RTC_EXTENDED_SDK
 /* Bulk media is opt-in. Exercise actual callbacks and a JPEG over UINT16_MAX. */
 enum { BULK_SLOTS = 3 };
 static int received, closed, remote_changes, local_changes;
@@ -912,6 +931,7 @@ static void full_duplex_media(void)
     static uint8_t pool[BULK_SLOTS * sizeof jpeg];
     const xiaotai_rtc_tirtc_config_t cfg = {.opus_16k = true, .video_pool = {pool, BULK_SLOTS, sizeof jpeg}};
     const xiaotai_rtc_backend_t b = xiaotai_rtc_tirtc(&cfg);
+    CHECK(b.ops->caps(b.self)->terminal_opus_16k && !b.ops->caps(b.self)->alaw_16k_up_opus_16k_down);
     const xiaotai_rtc_upcalls_t up = {.on_frame = bulk_frame, .on_closed = bulk_closed,
                                         .on_subscription = bulk_subscription, .on_command = bulk_command};
     int detail = 0;
@@ -977,6 +997,7 @@ static void full_duplex_media(void)
     started();
     stopped();
 }
+#endif
 
 int main(void)
 {
@@ -995,8 +1016,14 @@ int main(void)
 #ifdef TIRTC_TEST_WRAP
     stop_while_reserved();
 #endif
+#ifdef XIAOTAI_RTC_EXTENDED_SDK
     full_duplex_media();
-#ifdef FAKE_TIRTC_NO_JITTER
+#endif
+#if defined(XIAOTAI_TIRTC_HAS_JITTER) && (XIAOTAI_TIRTC_HAS_JITTER == 0)
+    printf("net_rtc_tirtc (XIAOTAI_TIRTC_HAS_JITTER=0): all checks passed\n");
+#elif defined(XIAOTAI_TIRTC_HAS_JITTER) && (XIAOTAI_TIRTC_HAS_JITTER == 1)
+    printf("net_rtc_tirtc (XIAOTAI_TIRTC_HAS_JITTER=1): all checks passed\n");
+#elif defined(FAKE_TIRTC_NO_JITTER)
     printf("net_rtc_tirtc (package without the jitter-buffer call): all checks passed\n");
 #else
     printf("net_rtc_tirtc: all checks passed\n");

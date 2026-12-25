@@ -8,9 +8,17 @@ on:
       - 'products/smart-terminal/**'
       - 'firmware/linux/CMakeLists.txt'
       - 'firmware/linux/main.c'
-      - 'app/terminal/**'
-      - 'app/contract/include/xiaotai/terminal*'
-      - 'core/terminal/**'
+      - 'app/status_panel/src/live_actions.h'
+      - 'core/desk/src/live_ui.inc'
+      - 'core/cloud/src/live_binding.h'
+      - 'net/api/tests/async/**'
+      - 'port/include/xiaotai/port/**'
+      - 'port/contract.json'
+      - 'tools/check_port_contract.py'
+      - 'tools/build_rv1106.py'
+      - 'app/status_panel/companion/**'
+      - 'common/framework/include/xiaotai/terminal*'
+      - 'core/desk/companion/**'
       - 'core/media/stream/**'
       - 'core/media/vision/**'
       - 'core/media/sense/**'
@@ -19,7 +27,7 @@ on:
       - 'core/media/tests/vision_test.c'
       - 'core/media/tests/canvas_test.c'
       - 'core/media/tests/terminal_queue_test.c'
-      - 'net/terminal/**'
+      - 'net/api/async/**'
       - 'net/api/include/xiaotai/terminal*'
       - 'net/linux/**'
       - 'hal/src/integrated*.c'
@@ -27,7 +35,12 @@ on:
       - 'hal/src/surface.c'
       - 'hal/tests/integrated_av_test.c'
       - 'port/linux/**'
-      - 'common/framework/src/resource_leases.inc'
+      - 'common/framework/src/framework.c'
+      - 'common/framework/src/settings.c'
+      - 'common/framework/include/xiaotai/resource_lease.h'
+      - 'net/rtc/include/xiaotai/rtc_backend.h'
+      - 'net/rtc/tirtc/**'
+      - 'tools/tests/test_rv1106_contracts.py'
       - 'tests/host/terminal/**'
       - 'tools/build_linux.py'
       - 'tools/run_terminal_tests.py'
@@ -54,17 +67,24 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      - name: Check interfaces and source registrations
+        run: python3 tools/tests/test_rv1106_contracts.py
       - name: Install Linux terminal test dependencies
+        if: hashFiles('boards/luckfox/pico-ultra-w/board.json') != ''
         run: |
           sudo apt-get update
           sudo apt-get install --yes build-essential pkg-config python3 python3-jsonschema \
-            libcjson-dev libcurl4-openssl-dev libjpeg-dev libmosquitto-dev libopus-dev
-      - name: Check board selection and ownership
+            libcjson-dev libcurl4-openssl-dev libjpeg-dev libmosquitto-dev libopus-dev python3-pil
+      - name: Check board selection
+        if: hashFiles('boards/luckfox/pico-ultra-w/board.json') != ''
+        run: python3 tools/tests/test_embedded_linux.py
+      - name: Check terminal ownership
+        if: hashFiles('core/desk/companion/session.c') != ''
         run: |
-          python3 tools/tests/test_embedded_linux.py
           python3 tools/tests/test_terminal_layers.py
           python3 tools/tests/test_media_queue_policy.py
-      - name: Run every terminal test on both OS implementations
+      - name: Run every registered Linux test on both OS implementations
+        if: hashFiles('boards/luckfox/pico-ultra-w/board.json') != ''
         env:
           ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
           UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1

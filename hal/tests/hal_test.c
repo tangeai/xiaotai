@@ -11,16 +11,69 @@
 #include <stdio.h>
 #include <string.h>
 
+/* Host ABI before the optional screen and key declarations. */
+_Static_assert(sizeof(xiaotai_display_desc_t) == 28 && offsetof(xiaotai_display_desc_t, flags) == 24,
+               "display descriptor layout changed");
+_Static_assert(offsetof(xiaotai_input_desc_t, role) == sizeof(void *) &&
+               offsetof(xiaotai_input_desc_t, events) == 2 * sizeof(void *), "input layout changed");
+_Static_assert(XIAOTAI_KEY_NAME_NONE == 0, "zero must not bind a key");
+_Static_assert(XIAOTAI_DISPLAY_SCREEN_COUNT(0) == 1, "legacy display has one screen");
+_Static_assert(XIAOTAI_DISPLAY_SCREEN_COUNT(XIAOTAI_DISPLAY_SCREENS(65536)) == 65536, "screen count range");
+_Static_assert((XIAOTAI_DISPLAY_FULL_UI_MASK & 0x3fu) == 0 &&
+               (XIAOTAI_DISPLAY_FULL_UI_LIMITED & XIAOTAI_DISPLAY_FULL_UI_CAPABLE) == 0,
+               "full UI flags must leave existing render flags alone");
+_Static_assert(XIAOTAI_DISPLAY_SCREEN_COUNT(XIAOTAI_DISPLAY_SCREENS(2) | XIAOTAI_DISPLAY_FULL_UI_CAPABLE |
+                                            XIAOTAI_DISPLAY_EVEN_ROWS) == 2, "independent display flags");
+
 static int s_init_calls;
 static int s_nested_result = -2;
 static const xiaotai_display_t *s_display_during_init = (const xiaotai_display_t *)1;
+static const xiaotai_touch_t *s_touch_during_init = (const xiaotai_touch_t *)1;
+static bool s_display_legacy_touch = true;
+static bool s_standalone_touch_present;
+static int s_touch_open_calls;
+static int s_touch_close_calls;
+
+static xiaotai_err_t stub_touch_open(void *self)
+{
+    assert(self == &s_touch_open_calls);
+    ++s_touch_open_calls;
+    return XIAOTAI_OK;
+}
+
+static xiaotai_err_t stub_touch_read(void *self, xiaotai_touch_point_t *points, size_t capacity, size_t *count)
+{
+    assert(self == &s_touch_open_calls);
+    if (!points || !count || capacity == 0) return XIAOTAI_ERR_INVALID_ARG;
+    points[0].x = 120;
+    points[0].y = 80;
+    *count = 1;
+    return XIAOTAI_OK;
+}
+
+static xiaotai_err_t stub_touch_close(void *self)
+{
+    assert(self == &s_touch_open_calls);
+    ++s_touch_close_calls;
+    return XIAOTAI_OK;
+}
 
 static const xiaotai_audio_input_t s_mic = {.desc = {.encoding = XIAOTAI_CODEC_PCM16, .rate_hz = 16000, .channels = 1}};
 static const xiaotai_audio_output_t s_speaker = {.desc = {.encoding = XIAOTAI_CODEC_PCM16, .rate_hz = 16000}};
-static const xiaotai_display_t s_screen = {.desc = {.width = 480, .height = 480, .touch = true}};
+static const xiaotai_display_t s_screen_legacy_touch = {.desc = {.width = 480, .height = 480, .touch = true}};
+static const xiaotai_display_t s_screen_no_touch = {.desc = {.width = 320, .height = 160, .touch = false}};
+static const xiaotai_touch_t s_touch = {
+    .desc = {.width = 320, .height = 240, .max_points = 1},
+    .open = stub_touch_open,
+    .read = stub_touch_read,
+    .close = stub_touch_close,
+    .self = &s_touch_open_calls,
+};
 static const xiaotai_input_t s_inputs[] = {
     {.desc = {.kind = XIAOTAI_INPUT_BUTTON, .role = "main"}},
     {.desc = {.kind = XIAOTAI_INPUT_SLIDER, .role = "volume"}},
+    {.desc = {.kind = XIAOTAI_INPUT_BUTTON, .role = "volume_up"}},
+    {.desc = {.kind = XIAOTAI_INPUT_BUTTON, .role = "volume_down"}},
 };
 static const xiaotai_output_t s_outputs[] = {
     {.desc = {.kind = XIAOTAI_OUTPUT_LIGHT, .role = "status"}},
@@ -35,6 +88,7 @@ static xiaotai_err_t board_init(void *ctx)
     /* Re-entry and queries while the bring-up runs. */
     s_nested_result = xiaotai_hal_init();
     s_display_during_init = xiaotai_hal_display(0);
+    s_touch_during_init = xiaotai_hal_touch(0);
 #ifdef HAL_TEST_FAIL
     return XIAOTAI_FAIL;
 #else
@@ -57,7 +111,14 @@ static const xiaotai_audio_output_t *board_speaker(void *ctx, size_t index)
 static const xiaotai_display_t *board_display(void *ctx, size_t index)
 {
     (void)ctx;
-    return index == 0 ? &s_screen : NULL;
+    if (index != 0) return NULL;
+    return s_display_legacy_touch ? &s_screen_legacy_touch : &s_screen_no_touch;
+}
+
+static const xiaotai_touch_t *board_touch(void *ctx, size_t index)
+{
+    (void)ctx;
+    return (index == 0 && s_standalone_touch_present) ? &s_touch : NULL;
 }
 
 static const xiaotai_input_t *board_input(void *ctx, size_t index)
@@ -97,6 +158,7 @@ static const xiaotai_board_ops_t s_board = {
     .measurement = board_measurement,
     .report = board_report,
     .ctx = &s_init_calls,
+    .touch = board_touch,
 };
 
 const xiaotai_board_ops_t *xiaotai_board_selected(void) { return &s_board; }
@@ -114,7 +176,8 @@ static void before_init(void)
     xiaotai_hal_identity(&identity);
     assert(identity.model && strcmp(identity.model, "test-board") == 0);
     xiaotai_hal_identity(NULL);
-    assert(!xiaotai_hal_audio_input(0) && !xiaotai_hal_display(0) && !xiaotai_hal_input_by_role("main"));
+    assert(!xiaotai_hal_audio_input(0) && !xiaotai_hal_display(0) && !xiaotai_hal_touch(0) &&
+           !xiaotai_hal_input_by_role("main"));
     xiaotai_hal_report(count_line, &s_lines);
     assert(s_lines == 0);
     assert(xiaotai_hal_needs() == 0);
@@ -143,22 +206,87 @@ static void claims(void)
 }
 
 #ifndef HAL_TEST_FAIL
+static int s_keyframe_requests;
+
+static xiaotai_err_t stub_cam_request_keyframe(void *self)
+{
+    assert(self == &s_keyframe_requests);
+    ++s_keyframe_requests;
+    return XIAOTAI_OK;
+}
+
+static void camera_h264_contract(void)
+{
+    const uint32_t raw_formats =
+        XIAOTAI_CAMERA_YUV422 | XIAOTAI_CAMERA_JPEG | XIAOTAI_CAMERA_RGB565 | XIAOTAI_CAMERA_YUV420_PAIRED;
+    assert(XIAOTAI_CAMERA_H264 == (1u << 4));
+    assert((XIAOTAI_CAMERA_H264 & raw_formats) == 0u);
+
+    /* Existing cameras zero-initialize optional request_keyframe to NULL and frame.key to false. */
+    const xiaotai_camera_t legacy_cam = {.desc = {.formats = XIAOTAI_CAMERA_YUV422}};
+    assert(legacy_cam.request_keyframe == NULL);
+    const xiaotai_camera_frame_t raw_frame = {.format = XIAOTAI_CAMERA_YUV422};
+    assert(!raw_frame.key);
+
+    /* Direct H.264 camera advertises XIAOTAI_CAMERA_H264, keyframe flag and optional request_keyframe. */
+    const xiaotai_camera_t h264_cam = {
+        .desc = {.formats = XIAOTAI_CAMERA_H264, .max_width = 640, .max_height = 480},
+        .self = &s_keyframe_requests,
+        .request_keyframe = stub_cam_request_keyframe,
+    };
+    const xiaotai_camera_frame_t idr_frame = {
+        .width = 640, .height = 480, .format = XIAOTAI_CAMERA_H264, .key = true,
+    };
+    assert((h264_cam.desc.formats & XIAOTAI_CAMERA_H264) != 0u);
+    assert(h264_cam.request_keyframe != NULL);
+    assert(h264_cam.request_keyframe(h264_cam.self) == XIAOTAI_OK && s_keyframe_requests == 1);
+    assert(idr_frame.key);
+}
+
 static void ready(void)
 {
     assert(xiaotai_hal_audio_input(0) == &s_mic && !xiaotai_hal_audio_input(1));
     assert(xiaotai_hal_audio_output(0) == &s_speaker);
-    assert(xiaotai_hal_display(0) == &s_screen);
+    assert(xiaotai_hal_display(0) == &s_screen_legacy_touch);
+    assert((xiaotai_hal_display(0)->desc.flags & XIAOTAI_DISPLAY_FULL_UI_MASK) == 0);
+    assert(!xiaotai_hal_touch(0));
     assert(!xiaotai_hal_camera(0) && !xiaotai_hal_network(0));
     assert(xiaotai_hal_input_by_role("main") == &s_inputs[0]);
     assert(xiaotai_hal_input_by_role("volume") == &s_inputs[1]);
+    assert(xiaotai_hal_input_by_role("volume_up") == &s_inputs[2]);
+    assert(xiaotai_hal_input_by_role("volume_down") == &s_inputs[3]);
+    assert(!xiaotai_hal_input_by_role("vol_down")); /* no implicit alias */
     assert(xiaotai_hal_input_by_role("absent") == NULL && xiaotai_hal_input_by_role(NULL) == NULL);
     assert(xiaotai_hal_output_by_role("door.front") == &s_outputs[1]);
     assert(xiaotai_hal_measurement_by_role("room") == &s_room);
 
-    const uint32_t expected = XIAOTAI_NEED_AUDIO_IN | XIAOTAI_NEED_PCM_IN | XIAOTAI_NEED_AUDIO_OUT |
-                              XIAOTAI_NEED_DISPLAY | XIAOTAI_NEED_TOUCH | XIAOTAI_NEED_KEY | XIAOTAI_NEED_LIGHT |
-                              XIAOTAI_NEED_RELAY | XIAOTAI_NEED_DOOR_LOCK;
-    assert(xiaotai_hal_needs() == expected);
+    const uint32_t expected_base = XIAOTAI_NEED_AUDIO_IN | XIAOTAI_NEED_PCM_IN | XIAOTAI_NEED_AUDIO_OUT |
+                                   XIAOTAI_NEED_DISPLAY | XIAOTAI_NEED_KEY | XIAOTAI_NEED_LIGHT |
+                                   XIAOTAI_NEED_RELAY | XIAOTAI_NEED_DOOR_LOCK;
+    /* Legacy display->desc.touch keeps satisfying XIAOTAI_NEED_TOUCH. */
+    assert(xiaotai_hal_needs() == (expected_base | XIAOTAI_NEED_TOUCH));
+
+    /* Independent touch part satisfies XIAOTAI_NEED_TOUCH even when display->desc.touch is false. */
+    s_display_legacy_touch = false;
+    s_standalone_touch_present = true;
+    const xiaotai_touch_t *touch = xiaotai_hal_touch(0);
+    assert(touch == &s_touch && !xiaotai_hal_touch(1));
+    assert(xiaotai_hal_display(0) == &s_screen_no_touch && !xiaotai_hal_display(0)->desc.touch);
+    assert(xiaotai_hal_needs() == (expected_base | XIAOTAI_NEED_TOUCH));
+    xiaotai_touch_point_t pt = {0};
+    size_t count = 0;
+    assert(touch->open(touch->self) == XIAOTAI_OK && s_touch_open_calls == 1);
+    assert(touch->read(touch->self, &pt, 1, &count) == XIAOTAI_OK && count == 1 && pt.x == 120 && pt.y == 80);
+    assert(touch->close(touch->self) == XIAOTAI_OK && s_touch_close_calls == 1);
+
+    /* Touchless board: neither display->desc.touch nor xiaotai_hal_touch(0) is present. */
+    s_standalone_touch_present = false;
+    assert(!xiaotai_hal_touch(0));
+    assert(xiaotai_hal_needs() == expected_base);
+
+    /* Restore legacy display touch for remaining assertions. */
+    s_display_legacy_touch = true;
+    assert(xiaotai_hal_needs() == (expected_base | XIAOTAI_NEED_TOUCH));
 
     uint32_t missing = 1;
     assert(xiaotai_hal_require(XIAOTAI_NEED_DISPLAY | XIAOTAI_NEED_AUDIO_IN, &missing) == XIAOTAI_OK && missing == 0);
@@ -171,11 +299,13 @@ static void ready(void)
     xiaotai_hal_report(count_line, &s_lines);
     assert(s_lines == 2);
     xiaotai_hal_report(NULL, NULL);
+    camera_h264_contract();
 }
 #else
 static void failed(void)
 {
-    assert(!xiaotai_hal_audio_input(0) && !xiaotai_hal_display(0) && !xiaotai_hal_output_by_role("door.front"));
+    assert(!xiaotai_hal_audio_input(0) && !xiaotai_hal_display(0) && !xiaotai_hal_touch(0) &&
+           !xiaotai_hal_output_by_role("door.front"));
     assert(xiaotai_hal_needs() == 0);
     xiaotai_hal_report(count_line, &s_lines);
     assert(s_lines == 0);
@@ -197,6 +327,7 @@ int main(void)
     assert(s_init_calls == 1);
     assert(s_nested_result == XIAOTAI_ERR_INVALID_STATE);
     assert(s_display_during_init == NULL);
+    assert(s_touch_during_init == NULL);
     assert(xiaotai_hal_init() == expected && s_init_calls == 1);
 #ifdef HAL_TEST_FAIL
     failed();

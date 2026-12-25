@@ -3,9 +3,9 @@
 #include "xiaotai/board_ops.h"
 #include "xiaotai/hal.h"
 #include "xiaotai/integrated_av.h"
-#include "xiaotai/port/av.h"
+#include "av_driver.h"
 #include "xiaotai/panel.h"
-#include "xiaotai/port/panel.h"
+#include "panel_driver.h"
 #include "xiaotai/runtime.h"
 #include "xiaotai/surface.h"
 #ifdef NDEBUG
@@ -96,6 +96,33 @@ static int alternate_touch(void *self, int *x, int *y, int *pressed, int *more)
 
 int main(void)
 {
+    /* Reject unsupported profiles and oversized display regions before
+     * touching the private device. Unreturned inputs and output jobs fence close. */
+    xiaotai_stream_config_t cfg = {.struct_size=sizeof(cfg), .mode=XIAOTAI_PCM_CAPTURE,
+        .format=XIAOTAI_FORMAT_S16LE, .rate_hz=8000, .channels=1};
+    xiaotai_stream_t *channel=NULL;
+    uint32_t alignment=0;
+    const xiaotai_pcm_ops_t *io=xiaotai_port_pcm();
+    assert(io->open(&cfg,&channel,&alignment)==XIAOTAI_ERR_NOT_SUPPORTED && !channel && !opens);
+    cfg.rate_hz=16000;
+    assert(!io->open(&cfg,&channel,&alignment) && channel && alignment==2);
+    xiaotai_loan_t *loan=NULL;
+    const uint8_t *payload=NULL;
+    xiaotai_buffer_t packet={.struct_size=sizeof(packet)};
+    assert(!io->acquire(channel,&loan,&payload,&packet,40) && loan && payload && packet.bytes==320);
+    assert(io->close(channel,0)==XIAOTAI_ERR_BUSY);
+    assert(!io->release(loan) && io->release(loan));
+    assert(!io->close(channel,0));
+    cfg.mode=XIAOTAI_PCM_PLAYBACK;
+    assert(!io->open(&cfg,&channel,&alignment));
+    int16_t silence[320]={0};
+    packet=(xiaotai_buffer_t){.struct_size=sizeof(packet),.bytes=sizeof(silence),.capacity=sizeof(silence)};
+    xiaotai_job_t *job=NULL;
+    assert(!io->submit(channel,(const uint8_t *)silence,&packet,NULL,NULL,0,&job) && job);
+    assert(io->close(channel,0)==XIAOTAI_ERR_BUSY);
+    assert(!io->cancel(job,0) && io->cancel(job,0));
+    assert(!io->close(channel,0));
+    opens=closes=read_index=next_pts=0;
     assert(!xiaotai_hal_audio_input(0));
     extern const xiaotai_entry_module_t xt_hardware_entry;
     const xiaotai_entry_options_t options = {.probe = true};
@@ -141,6 +168,7 @@ int main(void)
 
     const xiaotai_camera_t *cam = xiaotai_hal_camera(0);
     xiaotai_camera_mode_t mode = {.width=960, .height=720, .format=XIAOTAI_CAMERA_H264, .fps=15};
+    assert(cam->request_keyframe && cam->request_keyframe(cam->self) == XIAOTAI_ERR_INVALID_STATE);
     assert(cam->open(cam->self, &mode));
     assert(!cam->set_power(cam->self, true));
     inject = 1;
@@ -151,8 +179,8 @@ int main(void)
     xiaotai_camera_frame_t f, other;
     assert(cam->borrow(cam->self, &f) == XIAOTAI_ERR_NOT_FOUND);
     frame_ready = 1;
-    xt_hal_camera_key();
-    assert(!cam->borrow(cam->self, &f) && f.size == 16 && f.data[0] == 1 && xt_hal_camera_is_key());
+    assert(cam->request_keyframe && !cam->request_keyframe(cam->self));
+    assert(!cam->borrow(cam->self, &f) && f.size == 16 && f.data[0] == 1 && f.key);
     other = f;
     assert(cam->borrow(cam->self, &other) && cam->release(cam->self, &other));
     assert(cam->close(cam->self) && !video_closed);
@@ -163,13 +191,17 @@ int main(void)
     assert(!spk->close(spk->self) && closes == 1);
     mode = (xiaotai_camera_mode_t){.width=640, .height=480, .format=XIAOTAI_CAMERA_NV12};
     assert(!cam->set_power(cam->self, true) && !cam->open(cam->self, &mode));
-    assert(!cam->borrow(cam->self, &f) && f.size == XT_NV12_BYTES);
+    assert(cam->request_keyframe(cam->self) == XIAOTAI_ERR_NOT_SUPPORTED);
+    assert(!cam->borrow(cam->self, &f) && f.size == XT_NV12_BYTES && !f.key);
     assert(!cam->release(cam->self, &f) && !cam->close(cam->self) && video_closed == 2);
     assert(!cam->set_power(cam->self, false));
     const xiaotai_display_t *d = xiaotai_hal_display(0);
     xiaotai_touch_point_t pt;
     xiaotai_rect_t area = {.width=1, .height=1};
-    assert(!d->open(d->self, NULL) && !d->present(d->self, &area, p));
+    assert(!d->open(d->self, NULL));
+    xiaotai_rect_t invalid={.x=719,.y=0,.width=2,.height=1};
+    assert(d->present(d->self,&invalid,p)==XIAOTAI_ERR_INVALID_ARG);
+    assert(!d->present(d->self, &area, p));
     assert(!d->read_touch(d->self, &pt, 1, &size) && size == 1 && pt.x == 19 && pt.y == 53);
     assert(d->set_backlight(d->self, 101) == XIAOTAI_ERR_INVALID_ARG);
     xt_hal_panel_close();

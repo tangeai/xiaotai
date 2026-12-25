@@ -15,6 +15,7 @@ from test_check_3_0_boundaries import BOARD, PRODUCT, PROFILES, REPO, boundaries
 # 用真实目录和公开头路径建最小工程。仅构造空头，避免引入传递依赖或改写归属表。
 HEADERS = {
     "esp_app": "firmware/esp-idf/common/xiaotai_esp_app",
+    "app_start": "common/framework", "live_assembly": "common/framework",
     "view": "common/framework", "framework": "common/framework",
     "eventlog": "common/eventlog", "json": "common/json",
     "touch_ui": "app/status_panel", "call": "core/call", "media": "core/media",
@@ -74,6 +75,19 @@ class Fixture(unittest.TestCase):
 
 
 class BoundaryMatrix(Fixture):
+    def test_resource_lease_is_arbitration_not_shared_common(self):
+        header = "xiaotai/resource_lease.h"
+        full = f"common/framework/include/{header}"
+        write(self.root, full, '#include "xiaotai/framework.h"\n')
+        for path in (CORE, ARB, "common/framework/tests/resource_lease_contract.c",
+                     APP, MEDIA, NET, "net/src/net.c", ADAPTER, HAL, DRIVER, PORT, BASE):
+            allowed = path == CORE or path.startswith("common/framework/")
+            relative = Path(os.path.relpath(full, Path(path).parent)).as_posix()
+            for include in (header, full, relative, "./xiaotai/./resource_lease.h"):
+                self.probe(path, f'#include "{include}"', allowed)
+        self.probe(APP, '#include "xiaotai/framework.h"', True)
+        self.assertEqual(boundaries.header_index(self.root)[header].module, "arb")
+
     def test_cloud_media_bridge_visibility(self):
         header = "xiaotai/cloud_media_bridge.h"
         full = f"net/api/include/{header}"
@@ -292,6 +306,12 @@ class BoundaryMatrix(Fixture):
         self.probe(NET, '#include "xiaotai/media.h"')
         self.probe(CORE, '#include "xiaotai/api.h"\nxiaotai_api_result_t result;')
         self.probe(NET, '#include "xiaotai/media.h"\nunsigned frame = XIAOTAI_MEDIA_NET_FRAME;')
+
+    def test_cr01_app_start(self):
+        self.probe(BOOT, '#include "xiaotai/app_start.h"', True)
+        self.probe(GLUE + "live_ai.c", '#include "xiaotai/app_start.h"')
+        self.probe("firmware/demo/main.c", '#include "xiaotai/app_start.h"')
+        self.probe(BOOT, '#include "xiaotai/live_assembly.h"')
 
     def test_cr01_assembly(self):
         self.probe(BOOT, '#include "xiaotai/board_ops.h"')

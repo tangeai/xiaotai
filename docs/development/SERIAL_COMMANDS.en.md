@@ -172,7 +172,9 @@ Firmware with the aquarium enabled provides `aquarium-open`, `aquarium-status`, 
 
 ## Implementation and validation entry points
 
-Command registration, argument validation, and return text are in [`xiaotai_console.c`](../../platforms/beken/runtime/src/xiaotai_console.c); request handling is in [`xiaotai_app.c`](../../platforms/beken/runtime/src/xiaotai_app.c). Both BK boards link the same implementation.
+Command registration, argument validation, and return text live in [`desk_console.c`](../../app/desk_console/src/desk_console.c); live session coordination lives in [`live_session.c`](../../core/desk/src/live_session.c).
+
+Both BK boards link the same implementation through [`firmware/beken/app/`](../../firmware/beken/app/README.md).
 
 Refer to each guide for GPIO, serial wiring, and supported features.
 

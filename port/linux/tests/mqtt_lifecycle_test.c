@@ -5,12 +5,24 @@
 #include "xiaotai/port/os.h"
 #include <arpa/inet.h>
 #include <assert.h>
+#include <mosquitto.h>
 #include <poll.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
+
+/* Fail the synchronous drain after the real library has accepted a packet.
+ * The normal owner pump remains active and must deliver that same ID once. */
+static _Thread_local int fail_drain;
+int __real_mosquitto_loop_write(struct mosquitto *, int);
+int __wrap_mosquitto_loop_write(struct mosquitto *m, int n)
+{
+    if (!fail_drain) return __real_mosquitto_loop_write(m, n);
+    fail_drain = 0;
+    return MOSQ_ERR_ERRNO;
+}
 
 static xiaotai_mqtt_t *client;
 static atomic_int connected, disconnected, wakes, entered, hold;
@@ -96,15 +108,17 @@ int main(void)
         await(&connected, n);
         /* A clean start must never replay the preceding cycle's pending item. */
         assert(!pending(peer, 25));
+        fail_drain = n == 1;
         assert(!xiaotai_mqtt_publish(client, "p", "value", 5, 1,
                                       n%2 ? XIAOTAI_MQTT_SEND_NOW : XIAOTAI_MQTT_SEND_QUEUED, &mid));
-        assert(mid > 0 && pending(peer, 1000) == 1);
+        assert(!fail_drain && mid > 0 && pending(peer, 1000) == 1);
         unsigned char packet[12];
         assert(recv(peer, packet, sizeof(packet), MSG_WAITALL) == (ssize_t)sizeof(packet));
         assert(packet[0] == 0x32 && packet[5]*256+packet[6] == mid);
         mid = 99;
         assert(xiaotai_mqtt_publish(client, "p", "too long for one more", 21, 1,
                                     XIAOTAI_MQTT_SEND_NOW, &mid) == XIAOTAI_ERR_NO_MEM && !mid);
+        if (n == 1) assert(!pending(peer, 50));
         close(peer);
         await(&disconnected, n);
         hold = !(n%2);

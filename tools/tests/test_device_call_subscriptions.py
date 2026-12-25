@@ -8,7 +8,6 @@ from test_s3_voip_audio import COMMON
 
 RUNTIME = ROOT / "platforms/esp-idf/components/starter_runtime/src/starter_runtime.c"
 ESP = ROOT / "platforms/esp-idf/components/starter_tirtc/src/starter_tirtc.c"
-BK = ROOT / "platforms/beken/runtime/src/xiaotai_tirtc.c"
 
 
 class DeviceCallSubscriptions(unittest.TestCase):
@@ -144,99 +143,6 @@ int main(void)
     assert(suspend_mqtt_for_external_connect() && allocations==2 && releases==1);
 }
 ''')
-
-    def test_bk_device_call_audio_requires_both_subscription_directions(self):
-        source = BK.read_text()
-        subscribe = function(source, "subscribe_device_call_audio")
-        run_c(r'''
-#include <assert.h>
-#include <stddef.h>
-#include <stdatomic.h>
-#include "xiaotai_call_media.h"
-#define CONNECTION_STREAM 1
-#define CONNECTION_CALL 2
-#define CONNECTION_VOIP 3
-#define CONNECTION_ROOM 4
-#define CONNECTION_AI 5
-#define STREAM_UP_AUDIO_ID 10
-#define STREAM_UP_VIDEO_ID 11
-#define VOIP_AUDIO_ID 0
-#define VOIP_VIDEO_ID 1
-#define ROOM_AUDIO_ID 1
-#define AI_AUDIO_ID 1
-#define TIRTC_AUDIO_ALAW 1
-#define TIRTC_AUDIO_OPUS 4
-#define TIRTC_AUDIOSAMPLE_8K16B1C 0
-#define TIRTC_AUDIOSAMPLE_16K16B1C 1
-#define TIRTC_E_BUSY -1
-#define TIRTC_E_INVALID_HANDLE -2
-#define BK_OK 0
-#define MEDIA_EVENT_VIDEO_START 1
-#define BK_LOGW(...) ((void)0)
-#define BK_LOGI(...) ((void)0)
-typedef void *tirtc_conn_t;
-typedef int connection_mode_t;
-typedef struct { unsigned stream_id,media,flags,ts,length; } TIRTCFRAMEINFO;
-static atomic_uintptr_t s_connection = 1;
-static atomic_int s_connection_mode = CONNECTION_CALL;
-static atomic_bool s_active_disconnect_queued, s_audio_subscribed, s_video_subscribed;
-static atomic_uint s_received_audio_frames, s_rejected_audio_frames;
-static atomic_uint s_call_audio_rx_generation;
-static uint32_t generation = 7;
-static int receives, sends, subscribe_result, video_starts;
-static bool connection_matches(tirtc_conn_t c) { return atomic_load(&s_connection) == (uintptr_t)c; }
-static uint32_t xiaotai_tirtc_generation(void) { return generation; }
-static bool voip_video_selected(uint32_t gen) { assert(false); return false; }
-static int normalize_tirtc_result(int rc) { return rc < 0 ? rc : 0; }
-static int TiRtcSubscribeAudio(tirtc_conn_t c, uint8_t id) {
-    assert(c == (void *)1 && id == 10); return subscribe_result;
-}
-static int TiRtcSendAudioStream(tirtc_conn_t c, const TIRTCFRAMEINFO *f, const void *data) {
-    assert(c == (void *)1 && f->stream_id == 10 && data);
-    sends++; return 0;
-}
-static bool queue_media_event(int event, tirtc_conn_t c, uint32_t gen, int rc) {
-    video_starts++; return true;
-}
-static void xiaotai_audio_set_uplink_enabled(bool value) {}
-static void echo_diag_audio_rx(connection_mode_t mode, const TIRTCFRAMEINFO *f) {}
-static int xiaotai_audio_play_opus_stream(void *data, unsigned length, unsigned ts, unsigned id) {
-    assert(false); return -1;
-}
-static int xiaotai_audio_play_alaw(const uint8_t *data, size_t length) { receives++; return 0; }
-''' + subscribe + "".join(function(source, name) for name in (
-            "send_encoded_audio", "on_audio", "on_subscribe_audio", "on_unsubscribe_audio",
-            "on_subscribe_video",
-        )) + r'''
-int main(void) {
-    uint8_t audio[160] = {0};
-    TIRTCFRAMEINFO frame = {.stream_id = 10, .media = TIRTC_AUDIO_ALAW, .length = sizeof(audio)};
-    assert(send_encoded_audio(audio, sizeof(audio), 20, NULL) < 0 && !sends);
-    assert(on_subscribe_audio((void *)1, 0) < 0);
-    assert(on_subscribe_audio((void *)1, 10) == 0);
-    assert(send_encoded_audio(audio, sizeof(audio), 20, NULL) == 0 && sends == 1);
-    on_unsubscribe_audio((void *)1, 10);
-    assert(send_encoded_audio(audio, sizeof(audio), 20, NULL) < 0 && sends == 1);
-    assert(on_subscribe_video((void *)1, 11) < 0 && !video_starts);
-    on_audio((void *)1, &frame, audio);
-    assert(!receives);
-    subscribe_result = -9;
-    assert(subscribe_device_call_audio((void *)1, generation) == -9);
-    on_audio((void *)1, &frame, audio);
-    assert(!receives);
-    subscribe_result = 0;
-    assert(subscribe_device_call_audio((void *)1, generation) == 0);
-    on_audio((void *)1, &frame, audio);
-    assert(receives == 1);
-    frame.stream_id = 14;
-    on_audio((void *)1, &frame, audio);
-    frame.stream_id = 10;
-    on_audio((void *)2, &frame, audio);
-    generation++;
-    on_audio((void *)1, &frame, audio);
-    assert(receives == 1);
-}
-''', include_dirs=(ROOT / "platforms/common/include",))
 
     def test_esp_only_delivers_subscribed_streams_for_the_current_call(self):
         source = ESP.read_text()

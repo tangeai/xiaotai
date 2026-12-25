@@ -1,22 +1,31 @@
 # Waveshare ESP32-P4-WIFI6-Touch-LCD-4.3
 
-> 板卡照片待补。请以完整型号和 PCB（印刷电路板）V1.0 丝印核对硬件。
+> 请以完整型号（商品编号 33875）和 PCB（印刷电路板）V1.0 丝印核对硬件。
 
 完整的环境、构建、烧录和验证步骤见
-[板卡使用说明](../../../docs/boards/waveshare-esp32p4-touch-lcd-43c-v10/README.md)。本页只记录板级代码职责。
+[板卡使用说明](../../../docs/boards/waveshare-esp32p4-touch-lcd-43c-v10/README.md)。本页只记录板级清单职责。
 
-当前工程使用 **ESP-IDF v6.1.1**；先在仓库根目录执行
-`. tools/activate_esp_idf.sh`，用 `idf.py --version` 核对后再构建。
+当前工程使用 **ESP-IDF v6.1.1**；先在仓库根目录激活工具链，用 `idf.py --version` 核对后再构建。
 
 ## 构建与烧录
 
-    python3 tools/build.py --board waveshare-esp32p4-touch-lcd-43c-v10
-    cd firmware/esp-idf/esp32p4/waveshare-touch-lcd-43c
-    idf.py -p <串口> flash monitor
+```bash
+. tools/activate_esp_idf.sh
+python3 tools/build.py --board waveshare-esp32p4-touch-lcd-43c-v10 --out <构建输出目录>
+```
 
-首次操作和已知限制见[工程说明](../../../firmware/esp-idf/esp32p4/waveshare-touch-lcd-43c/README.md)。
+本板采用 `factory-dual-ota` 分区布局（`factory` 位于 `0x10000`，`ota_0` 位于 `0x200000`，`ota_1` 位于 `0x930000`）。
+`idf.py flash` / `app-flash` 会自动将主应用 `xiaotai_app.bin` 写入 `ota_0 (0x200000)`，保留出厂 `factory` 分区不被覆盖。
+如需随首刷一并烧录外部准备好的 ESP32-C6 更新器镜像，可在构建时追加 `--factory-updater <c6-updater.img 路径>`。
 
-构建入口是 `firmware/esp-idf/esp32p4/waveshare-touch-lcd-43c`。
-准确的屏幕、触摸、音频、摄像头和无线连接事实记录在 `hardware-ir.json` 中。
+构建完成后，在生成的 `<构建输出目录>/project` 中烧录并查看日志：
 
-`board_config.h` 保存本板独有的屏幕方向、音频通道和 BSP（板级支持包）选择。
+```bash
+idf.py -C <构建输出目录>/project -B <构建输出目录>/build -p <串口> flash monitor
+```
+
+本板使用声明式板级清单 `board.json`（schema v2），构建入口为共享工程 `firmware/esp-idf/app`。
+ST7701 MIPI-DSI 显示、GT911 触摸、ES7210 TDM4 + ES8311 音频、OV5647 MIPI-CSI 摄像头、
+多按键（K2/K1/K3）与 ESP32-C6 Hosted SDIO 接线均由 `board.json` 声明并在构建时自动生成。
+准确的硬件事实和证据等级记录在
+[Hardware IR](../../../docs/boards/waveshare-esp32p4-touch-lcd-43c-v10/hardware-ir.json) 中。

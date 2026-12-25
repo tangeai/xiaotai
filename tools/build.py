@@ -73,6 +73,13 @@ def parse_args() -> argparse.Namespace:
     action.add_argument("--validate", action="store_true", help="validate manifests")
     action.add_argument("--board", metavar="ID", help="build one registered board")
     action.add_argument("--all", action="store_true", help="build every registered board")
+    parser.add_argument("--product", type=Path, help="schema 2 shared-app product ID or products/<id>/product.json")
+    parser.add_argument("--out", type=Path, help="output directory for schema 2 ESP-IDF shared-app builds")
+    parser.add_argument(
+        "--factory-updater",
+        type=Path,
+        help="optional C6 factory updater image for factory-dual-ota ESP-IDF shared-app builds",
+    )
     parser.add_argument("--variant", help="build variant; defaults to the manifest default")
     parser.add_argument("--dry-run", action="store_true", help="print the selected command only")
     parser.add_argument(
@@ -90,6 +97,13 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--json", action="store_true", help="return validation errors as JSON")
     parser.add_argument("--format", choices=["json"], help="alias for --json")
     args = parser.parse_args()
+    if args.product is not None:
+        if not args.board:
+            parser.error("--product requires --board")
+        if board_registry.ID_PATTERN.fullmatch(str(args.product)):
+            args.product = Path("products") / args.product / "product.json"
+    if (args.out is not None or args.factory_updater is not None) and not args.board:
+        parser.error("--out and --factory-updater require --board")
     if (args.json or args.format) and not (args.validate or args.validate_only):
         parser.error("JSON output requires --validate or --validate-only")
     if args.validate and (args.json or args.format):
@@ -97,8 +111,16 @@ def parse_args() -> argparse.Namespace:
     return args
 
 
-def print_build(root: Path, board, variant: str) -> tuple[list[str], Path]:
-    command, cwd = build_command(root, board, variant)
+def print_build(
+    root: Path,
+    board,
+    variant: str,
+    product: Path | None = None,
+    *,
+    out: Path | None = None,
+    factory_updater: Path | None = None,
+) -> tuple[list[str], Path]:
+    command, cwd = build_command(root, board, variant, product, out=out, factory_updater=factory_updater)
     variant_data = next(item for item in board.data["variants"] if item["name"] == variant)
     print(f"board: {board.id}")
     print(f"variant: {variant}")
@@ -171,11 +193,11 @@ def contract_errors(root: Path, manifest: Path | None) -> list[dict[str, str]]:
         target = data.get("target")
         if isinstance(target, str) and target in chips and isinstance(data.get("wiring"), dict):
             check_wiring(data, chips[target], devices, report)
-        if data.get("schema_version") == 2 and len(errors) == before:
+        if len(errors) == before:
             try:
-                board_registry._validate_schema2_hardware(data, set(data["capabilities"]))
-                if "wiring" in data:
-                    board_wiring.validate(data)
+                data = board_registry.validate_board_facts(root, path, data)
+                if data["schema_version"] == 2 and ("wiring" in data or data["platform"] == "beken"):
+                    board_wiring.validate_drivers(data)
             except (ManifestError, board_wiring.WiringError) as exc:
                 report("HARDWARE", exc.path,
                        str(exc), "Align capabilities, parts and buses with the selected drivers.")
@@ -200,38 +222,46 @@ def check_wiring(data, chip, devices, report):
         if type(pin) is not int or pin == -1:
             return
         hint = "Choose an unused non-strapping GPIO outside the memory bus in chips.json."
+        if pin in owners:
+            report("PIN_CONFLICT", path, f"GPIO {pin} is also used by {owners[pin]}.", hint)
+            return
+        owners[pin] = path
         if pin not in chip["gpio"]:
             report("INVALID_PIN", path, f"GPIO {pin} does not exist on this target.", hint)
         elif pin in reserved:
             report("RESERVED_PIN", path, f"GPIO {pin} is reserved for flash or PSRAM.", hint)
-        elif pin in chip["strapping"] and allowed.get(path) != pin:
+        elif pin in chip["strapping"] and allowed.get(path) != pin and not (
+                path == "/wiring/devices/buttons/0/pin" and allowed.get("/wiring/devices/buttons/pin") == pin):
             report("STRAPPING_PIN", path, f"GPIO {pin} controls boot configuration.", hint)
-        if pin in owners:
-            report("PIN_CONFLICT", path, f"GPIO {pin} is also used by {owners[pin]}.", hint)
-        else:
-            owners[pin] = path
+
+    def check_entry(group, prefix, spec):
+        if not isinstance(spec, dict):
+            return
+        driver = spec.get("driver")
+        if group == "devices" and isinstance(driver, str) and driver in devices:
+            targets = devices[driver]["targets"]
+            if data["target"] not in targets:
+                report("DRIVER_TARGET", prefix + "/driver", f"{driver} requires one of {targets}.",
+                       "Select a driver supporting this target in devices.json.")
+        for field, value in spec.items():
+            path = prefix + "/" + pointer_token(field)
+            if field == "pin" or field.endswith("_pin"):
+                claim(value, path)
+            elif field == "data_pins" and isinstance(value, list):
+                for index, pin in enumerate(value):
+                    claim(pin, f"{path}/{index}")
 
     for group in ("buses", "devices"):
         entries = data["wiring"].get(group)
         if not isinstance(entries, dict):
             continue
         for name, spec in entries.items():
-            if not isinstance(spec, dict):
-                continue
             prefix = f"/wiring/{group}/{pointer_token(name)}"
-            driver = spec.get("driver")
-            if group == "devices" and isinstance(driver, str) and driver in devices:
-                targets = devices[driver]["targets"]
-                if data["target"] not in targets:
-                    report("DRIVER_TARGET", prefix + "/driver", f"{driver} requires one of {targets}.",
-                           "Select a driver supporting this target in devices.json.")
-            for field, value in spec.items():
-                path = prefix + "/" + pointer_token(field)
-                if field == "pin" or field.endswith("_pin"):
-                    claim(value, path)
-                elif field == "data_pins" and isinstance(value, list):
-                    for index, pin in enumerate(value):
-                        claim(pin, f"{path}/{index}")
+            if isinstance(spec, list):
+                for index, item in enumerate(spec):
+                    check_entry(group, f"{prefix}/{index}", item)
+            else:
+                check_entry(group, prefix, spec)
 
 
 def main() -> int:
@@ -278,10 +308,34 @@ def main() -> int:
             if index:
                 print()
             variant = args.variant or board.default_variant()
-            command, cwd = print_build(root, board, variant)
+            override = getattr(args, "product", None)
+            out_dir = getattr(args, "out", None)
+            factory_updater = getattr(args, "factory_updater", None)
+            if override is not None:
+                import generate_3_0_config as gen
+
+                _, resolved = gen.validate(root, board.manifest_path, root / override)
+                if resolved["id"] != override.parent.name:
+                    raise ManifestError("--product directory must match the product ID")
+            if out_dir is not None or factory_updater is not None:
+                command, cwd = print_build(
+                    root, board, variant, override, out=out_dir, factory_updater=factory_updater
+                )
+            else:
+                command, cwd = print_build(root, board, variant, override)
             if args.dry_run:
                 continue
-            if board.data["platform"] == "linux":
+            if board.data["platform"] == "beken" and board.data["schema_version"] == 2:
+                import generate_3_0_config as gen
+
+                product = override or Path(board_registry.COMPANION)
+                work = board_registry.beken_build_dir(root, board, variant, product)
+                drift = gen.run(root, board.manifest_path, root / product,
+                                work / "generated", False)
+                if drift:
+                    raise ManifestError("; ".join(drift))
+                version, _ = gen.firmware_version(root)
+            elif board.data["platform"] == "linux":
                 if args.release:
                     raise ManifestError("Linux bring-up builds cannot be released")
                 version = (root / "VERSION").read_text(encoding="ascii").strip()
@@ -289,8 +343,25 @@ def main() -> int:
                 version = read_board_version(root, board.id)
             label = "product-version" if board.data["platform"] == "beken" else "firmware-version"
             print(f"{label}: {version}")
-            is_esp = board.data["platform"] == "esp-idf"
-            if is_esp:
+            is_generic_esp = (
+                board.data["platform"] == "esp-idf"
+                and getattr(board, "project_dir", None) == board_registry.GENERIC_APP
+            )
+            is_esp = board.data["platform"] == "esp-idf" and not is_generic_esp
+            if is_generic_esp and not os.environ.get("IDF_PATH"):
+                if command and command[0] == sys.executable:
+                    command = [
+                        "bash", "-c",
+                        'XIAOTAI_PRODUCT_VERSION="$2" source "$1" && shift 2 && exec python3 "$@"',
+                        "xiaotai-build", str(root / "tools/activate_esp_idf.sh"), str(version), *command[1:],
+                    ]
+                else:
+                    command = [
+                        "bash", "-c",
+                        'XIAOTAI_PRODUCT_VERSION="$2" source "$1" && shift 2 && exec "$@"',
+                        "xiaotai-build", str(root / "tools/activate_esp_idf.sh"), str(version), *command,
+                    ]
+            elif is_esp:
                 command = ["bash", "-c", 'XIAOTAI_PRODUCT_VERSION="$2" source "$1" && shift 2 && exec "$IDF_PATH/tools/idf.py" "$@"',
                            "xiaotai-build", str(root / "tools/activate_esp_idf.sh"), str(version), *command[1:]]
             reservation = reserve_esp_build(cwd, str(version)) if is_esp else nullcontext()

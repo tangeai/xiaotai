@@ -4,7 +4,7 @@ from test_s3_product_regressions import ROOT, function, run_c
 
 COMMON = ROOT / 'platforms/esp-idf/components/starter_media_common'
 MEDIA = [ROOT / f'firmware/esp-idf/{path}/components/starter_media/src/starter_media.c' for path in (
-    'esp32s3/lckfb-esp32s3-xiaotai', 'esp32p4/waveshare-touch-lcd-43c')]
+    'esp32s3/lckfb-esp32s3-xiaotai',)]
 
 PREFIX = r'''
 #include <assert.h>

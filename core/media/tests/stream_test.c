@@ -12,7 +12,7 @@
 #include "xiaotai/media_frame.h"
 #include "../stream/frame_input.h"
 #include "../stream/black_h264.h"
-#include "xiaotai/port/av.h"
+#include "av_driver.h"
 #include "xiaotai/port/os.h"
 #include "xiaotai/board_ops.h"
 #include "xiaotai/integrated_av.h"
@@ -275,6 +275,9 @@ int main(void)
     assert(!received);
     xiaotai_media_frame_t a = take(false);
     assert(a.size==160 && a.format==XIAOTAI_FRAME_PCMA);
+    const uint8_t dtx[]={0xf8,0xff,0xfe};
+    assert(xiaotai_media_submit(41,&(xiaotai_media_frame_t){.format=XIAOTAI_FRAME_OPUS_16K,
+        .data=dtx,.size=sizeof dtx})==XIAOTAI_FRAME_INVALID);
     assert(xiaotai_media_submit(40,&a)==XIAOTAI_FRAME_INACTIVE);
     assert(xiaotai_media_submit(41,&a)==XIAOTAI_FRAME_OK);
     assert(xiaotai_media_submit(41,NULL)==XIAOTAI_FRAME_INVALID);
@@ -349,6 +352,8 @@ int main(void)
     hold_open=false;
     wait_phase(XT_STREAM_READY);
     xiaotai_delay_ms(60);
+    assert(xiaotai_media_submit(42,&(xiaotai_media_frame_t){.format=XIAOTAI_FRAME_PCMA,
+        .data=dtx,.size=sizeof dtx})==XIAOTAI_FRAME_INVALID);
     expected_generation=42;
     assert(xiaotai_media_take(42,XIAOTAI_FRAME_AUDIO,consume)==XIAOTAI_FRAME_AGAIN);
     xt_stream_publish(42,true,false);
@@ -396,6 +401,20 @@ int main(void)
     xt_stream_round_end(42);
     for (int i=0;i<500 && writes<before+4;i++) xiaotai_delay_ms(4);
     assert(writes==before+4);
+    /* Six 20 ms DTX frames are one legal 120 ms downlink packet. */
+    const uint8_t six[]={0xfb,6,0xff,0xfe,0xff,0xfe,0xff,0xfe,0xff,0xfe,0xff,0xfe,0xff,0xfe};
+    first.data=six;
+    first.size=sizeof six;
+    before=writes;
+    xt_stream_round_begin(42);
+    assert(xiaotai_media_submit(42,&first)==XIAOTAI_FRAME_OK);
+    xt_stream_round_end(42);
+    for (int i=0;i<500 && writes<before+6;i++) xiaotai_delay_ms(4);
+    assert(writes==before+6);
+    const uint8_t seven[]={0xfb,7,0xff,0xfe,0xff,0xfe,0xff,0xfe,0xff,0xfe,0xff,0xfe,0xff,0xfe,0xff,0xfe};
+    first.data=seven;
+    first.size=sizeof seven;
+    assert(xiaotai_media_submit(42,&first)==XIAOTAI_FRAME_INVALID);
     xt_stream_end(42);
     wait_phase(XT_STREAM_IDLE);
     assert(xiaotai_media_submit(42,&a)==XIAOTAI_FRAME_INACTIVE);

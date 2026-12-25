@@ -12,33 +12,121 @@
 #include "xiaotai/live_assembly.h"
 #include "xiaotai/port/atomic.h"
 #include "xiaotai/port/os.h"
+#include "xiaotai/resource_lease.h"
 
 #define LIVE_MAX_DEVICES 64U
+#define LIVE_MAX_WECHATS 64U
 #define LIVE_QUEUE_CAP 32U
-#define LIVE_AI_IO_CAP 4U
+#define LIVE_AI_IO_CAP 6U
 #define LIVE_AI_CONNECT_TIMEOUT_MS 20000U
 #define LIVE_AI_HANDSHAKE_TIMEOUT_MS 10000U
 #define LIVE_RTC_DRAIN_RETRY_MS 80U
+#define LIVE_LEASE_HANDOFF_TIMEOUT_US 3000000LL
+#define LIVE_SYS_DRAIN_TIMEOUT_MS 3000U
+#define LIVE_VOIP_ACCESS_RETRY_MAX 25U
+#define LIVE_ROOM_CLOSED_TRACK_CAP 4U
+
+typedef struct {
+    xiaotai_lease_key_t key;
+    uint32_t mask;
+    bool active;
+    bool granted;
+    bool returning;
+    bool reclaimed;
+} live_lease_t;
+
+typedef enum {
+    LIVE_PENDING_FG_NONE = 0,
+    LIVE_PENDING_FG_AI,
+    LIVE_PENDING_FG_ROOM,
+} live_pending_fg_kind_t;
+
+typedef struct {
+    live_pending_fg_kind_t kind;
+    live_lease_t lease;
+    uint64_t biz_gen;
+    bool room_has_invite;
+    bool room_allow_create;
+    xiaotai_ui_room_invite_t room_invite;
+} live_pending_fg_t;
+
+typedef struct {
+    bool active;
+    uint64_t biz_gen;
+    uint64_t book_gen;
+    uint16_t index;
+    uint8_t action;
+} live_pending_dial_t;
+
+typedef enum {
+    LIVE_SYS_PENDING_NONE = 0,
+    LIVE_SYS_PENDING_REPROVISION,
+    LIVE_SYS_PENDING_FACTORY_RESET,
+} live_sys_pending_t;
 
 typedef enum {
     LIVE_AI_IO_NONE = 0,
     LIVE_CALL_SUBSCRIBE,
     LIVE_ROOM_COMMAND,
     LIVE_ROOM_LEAVE,
+    LIVE_VIEW_SUBSCRIBE,
+    LIVE_VIEW_UNSUBSCRIBE,
     LIVE_AI_IO_CONNECT,
     LIVE_AI_IO_HANDSHAKE,
     LIVE_AI_IO_SEND_CMD,
     LIVE_AI_IO_END_AND_STOP,
+    LIVE_AI_IO_TOOL_HANDOFF,
+    LIVE_AI_IO_HANDOFF_DIAL,
+    LIVE_AI_IO_HANDOFF_ROOM,
+    LIVE_AI_IO_CALL_CANCEL,
 } live_ai_io_kind_t;
+
+typedef enum {
+    LIVE_AI_HANDOFF_NONE = 0,
+    LIVE_AI_HANDOFF_DEVICE_CALL,
+    LIVE_AI_HANDOFF_WECHAT_CALL,
+    LIVE_AI_HANDOFF_ROOM_JOIN,
+} live_ai_handoff_kind_t;
+
+typedef struct {
+    live_ai_handoff_kind_t kind;
+    uint64_t biz_gen;
+    uint64_t rtc_gen;
+    uint64_t book_gen;
+    uint64_t online_gen;
+    uint16_t device_index;
+    bool video;
+    xiaotai_cloud_service_voip_contact wechat_contact;
+    char room_code[XIAOTAI_UI_ROOM_CODE_DIGITS + 1U];
+    char room_password[XIAOTAI_UI_ROOM_PASSWORD_DIGITS + 1U];
+} live_ai_handoff_t;
+
+typedef struct {
+    xiaotai_cloud_service_voip_contact contact;
+    char id[65];
+    bool has_voip_route;
+} live_wechat_entry_t;
 
 typedef struct {
     live_ai_io_kind_t kind;
     uint64_t biz_gen;
     uint64_t rtc_gen;
-    bool wechat, subscribe_video, join, talk;
+    uint64_t online_gen;
+    bool wechat, subscribe_video, join, talk, video;
+    uint8_t dir;
     uint32_t word;
     size_t payload_len;
-    uint8_t payload[XIAOTAI_AI_WIRE_REQUEST_MAX];
+    union {
+        uint8_t payload[XIAOTAI_AI_WIRE_REQUEST_MAX];
+        struct {
+            char peer_id[65];
+            char call_room[64];
+            xiaotai_cloud_service_voip_contact wechat_contact;
+            char room_code[XIAOTAI_UI_ROOM_CODE_DIGITS + 1U];
+            char room_password[XIAOTAI_UI_ROOM_PASSWORD_DIGITS + 1U];
+            char room_session_id[33];
+        } handoff;
+    };
     xiaotai_cloud_service_session *cs;
     xiaotai_live_cloud_ops_t cops;
 } live_ai_io_op_t;
@@ -68,6 +156,9 @@ typedef struct {
     xiaotai_live_media_ops_t media_ops;
     bool has_custom_media;
     xiaotai_live_bind_hooks_t bind_hooks;
+    xiaotai_live_system_hooks_t system_hooks;
+    bool reprovision_in_progress;
+    bool system_resetting;
 
     uint64_t next_gen;
     uint64_t next_rtc_gen;
@@ -79,6 +170,8 @@ typedef struct {
     /* Active session tracking (owner serialized). */
     xiaotai_ui_snapshot_t snap;
     live_device_entry_t devices[LIVE_MAX_DEVICES];
+    live_wechat_entry_t wechats[LIVE_MAX_WECHATS];
+    uint16_t wechat_entry_count;
 
     /* Call private state (owner serialized). */
     xiaotai_media_video_capabilities_t caps;
@@ -104,10 +197,39 @@ typedef struct {
     uint32_t answer_timer_id;
     int64_t ring_deadline_us;
     int64_t answer_deadline_us;
-    uint32_t call_activity_id;
-    uint32_t fg_activity_id;
+    live_lease_t call_lease;
+    live_lease_t fg_lease;
+    uint64_t call_lease_draining_rtc_gen;
+    uint64_t fg_lease_draining_rtc_gen;
+    live_pending_fg_t pending_fg;
+    live_pending_dial_t pending_dial;
+    bool answer_wait_lease_retry;
+    bool voip_access_retry_pending;
+    uint64_t voip_access_retry_gen;
+    uint8_t voip_access_retry_count;
+    live_sys_pending_t sys_pending;
+    int64_t sys_pending_deadline_us;
+    uint32_t sys_pending_timer_id;
     xiaotai_video_mode_t call_video_mode;
     xiaotai_video_mode_t view_video_mode;
+    bool view_playback_disabled;
+    bool view_audio_playback;
+    bool view_audio_subscribed;
+    bool view_subscribing;
+    bool view_unsubscribing;
+    bool view_closing;
+    bool view_waiting_drain;
+    bool view_teardown_has_diag;
+    uint64_t view_teardown_biz_gen;
+    xiaotai_media_status_t view_teardown_orig_media;
+    xiaotai_err_t view_teardown_sub_err;
+    xiaotai_err_t view_teardown_pump_err;
+    bool view_sub_done_pending;
+    uint64_t view_sub_done_rtc_gen;
+    xiaotai_err_t view_sub_done_err;
+    bool view_sub_done_unsubscribed;
+    bool view_unsub_done_pending;
+    uint64_t view_unsub_done_rtc_gen;
     uint64_t call_rtc_gen;
     uint64_t fg_rtc_gen;
     uint64_t draining_rtc_gen;
@@ -160,12 +282,42 @@ typedef struct {
     bool ai_io_running;
     bool ai_io_stopping;
     uint64_t ai_cancel_drain_rtc_gen;
+    uint64_t ai_end_stop_rtc_gen;
     bool ai_fail_pending;
     uint64_t ai_fail_biz_gen;
     uint64_t ai_fail_rtc_gen;
     const char *ai_fail_stage;
     xiaotai_err_t ai_fail_err;
     bool ai_fail_stop_rtc;
+
+    /* Private AI voice tool handoff state (guarded by live_lock). */
+    live_ai_handoff_t ai_handoff;
+    bool ai_handoff_pending;
+    bool ai_handoff_done_pending;
+    bool ai_handoff_done_queued;
+    bool ai_handoff_reply_failed;
+    bool ai_handoff_wait_drain;
+    bool ai_handoff_remote_ended;
+    uint64_t ai_handoff_cancel_biz_gen;
+    uint64_t ai_handoff_remote_end_rtc_gen;
+
+    /* Off-owner async target dial/room HTTP completion slot (guarded by live_lock). */
+    bool ai_handoff_target_inflight;
+    bool ai_handoff_target_done_pending;
+    bool ai_handoff_target_done_queued;
+    live_ai_handoff_kind_t ai_handoff_target_kind;
+    uint64_t ai_handoff_target_biz_gen;
+    uint64_t ai_handoff_target_rtc_gen;
+    uint64_t ai_handoff_target_online_gen;
+    xiaotai_err_t ai_handoff_target_err;
+    const char *ai_handoff_target_stage;
+    char ai_handoff_target_call_room[64];
+    char ai_handoff_target_pending_room_id[65];
+    char room_closed_during_join[LIVE_ROOM_CLOSED_TRACK_CAP][65];
+    uint8_t room_closed_during_join_count;
+    uint64_t room_closed_during_join_gen;
+    xiaotai_cloud_service_room ai_handoff_target_room;
+    xiaotai_cloud_service_access_ref ai_handoff_target_access_ref;
 
     /* Bounded nonblocking UI action queue (guarded by s_lock). */
     live_queued_req_t queue[LIVE_QUEUE_CAP];
@@ -194,5 +346,6 @@ void live_session_on_call_signal(const xiaotai_cloud_service_call_signal *sig);
 void live_session_on_rtc_event(const xiaotai_cloud_service_rtc_event *ev);
 void live_session_on_rtc_command(const xiaotai_cloud_service_rtc_command_event *ev);
 void live_session_on_handover_complete(uint64_t generation, xiaotai_err_t result);
+void live_session_on_lease_event(const xiaotai_event_t *event, void *ctx);
 void live_session_reset_timers_locked(void);
 void live_session_prepare_reset(void);

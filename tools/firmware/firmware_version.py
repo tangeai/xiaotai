@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from contextlib import contextmanager
+import json
 from pathlib import Path
 import re
 
@@ -19,6 +20,38 @@ VERSION_PATTERN = re.compile(
     r"(?P<minor>0|[1-9][0-9]*)\."
     r"(?P<patch>0|[1-9][0-9]*)"
 )
+
+REPO_VERSION_PATTERN = re.compile(
+    r"(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})"
+    r"(-dev|-rc\.([1-9][0-9]{0,2}))?"
+)
+REPO_VERSION_MAX = 23
+REPO_BUILD_DEV = 0
+REPO_BUILD_RELEASE = 1000
+
+# Frozen regression references from ADR 0003. These survive removal of the
+# legacy projects and must never allocate, or replace, a 3.0 firmware identity.
+BK7258_BASELINES = {
+    "lckfb-bk7258": ("2.1.6", 127),
+    "mgkfb-bk7258": ("2.1.6", 71),
+}
+
+
+def read_repo_version(root: Path) -> tuple[str, int]:
+    """Read the single 3.0 firmware version source at repository root VERSION."""
+    path = root / "VERSION"
+    text = path.read_bytes().decode("utf-8", errors="replace")
+    version = text.strip()
+    match = REPO_VERSION_PATTERN.fullmatch(version)
+    if text != version + "\n" or not match or len(version) > REPO_VERSION_MAX:
+        raise ValueError(
+            f"invalid 3.0 firmware version in {path}: expected x.y.z, x.y.z-rc.N, or x.y.z-dev"
+        )
+    if match.group(4) == "-dev":
+        return version, REPO_BUILD_DEV
+    if match.group(5):
+        return version, int(match.group(5))
+    return version, REPO_BUILD_RELEASE
 
 
 def require_build_identity(identity: str) -> None:
@@ -102,25 +135,47 @@ class FirmwareVersion:
         return f"{self.major}.{self.minor}.{self.patch}"
 
 
-def read_board_version(root: Path, board_id: str) -> FirmwareVersion:
-    """Return the selected board's version; builds never allocate versions."""
+def _has_v2_board_manifest(root: Path, board_id: str) -> bool:
+    boards_dir = root / "boards"
+    if not boards_dir.is_dir():
+        return False
+    for manifest in sorted(boards_dir.glob("*/*/board.json")):
+        try:
+            data = json.loads(manifest.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(data, dict) and data.get("id") == board_id:
+            return data.get("schema_version") == 2
+    return False
+
+
+def read_board_version(root: Path, board_id: str) -> FirmwareVersion | str:
+    """Return the selected board's current firmware version without modifying files.
+
+    Schema 2 (3.0) boards always resolve their current version from repository
+    root VERSION, keeping BK7258_BASELINES strictly as the frozen 2.x migration
+    reference. Legacy schema 1 boards continue reading their per-project files.
+    """
     projects = {
         "m5stack-cores3-lite":
             "firmware/esp-idf/esp32s3/m5stack-cores3-lite",
         "lckfb-esp32s3":
             "firmware/esp-idf/esp32s3/lckfb-esp32s3-xiaotai",
-        "waveshare-esp32p4-touch-lcd-43c-v10":
-            "firmware/esp-idf/esp32p4/waveshare-touch-lcd-43c",
     }
+    if _has_v2_board_manifest(root, board_id):
+        return read_repo_version(root)[0]
     if board_id in ("lckfb-bk7258", "mgkfb-bk7258"):
         path = root / f"firmware/beken/bk7258/{board_id}-xiaotai/VERSION.md"
-        match = re.search(r"`([^`]+)`", path.read_text(encoding="utf-8"))
-    elif board_id in projects:
+        if path.is_file():
+            match = re.search(r"`([^`]+)`", path.read_text(encoding="utf-8"))
+            if match is None:
+                raise ValueError(f"cannot locate firmware version in {path}")
+            return FirmwareVersion.parse(match.group(1))
+    if board_id in projects:
         path = root / projects[board_id] / "CMakeLists.txt"
         match = re.search(r'set\(PROJECT_VER\s+"([^"]+)"\)',
                           path.read_text(encoding="utf-8"))
-    else:
-        raise ValueError(f"no firmware version source registered for {board_id}")
-    if match is None:
-        raise ValueError(f"cannot locate firmware version in {path}")
-    return FirmwareVersion.parse(match.group(1))
+        if match is None:
+            raise ValueError(f"cannot locate firmware version in {path}")
+        return FirmwareVersion.parse(match.group(1))
+    raise ValueError(f"no firmware version source registered for {board_id}")

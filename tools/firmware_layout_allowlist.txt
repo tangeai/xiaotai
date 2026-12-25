@@ -6,7 +6,4 @@ firmware/esp-idf/esp32s3/lckfb-esp32s3-xiaotai  #156
 firmware/esp-idf/esp32s3/szpi-s3-xiaotai  #157
 firmware/esp-idf/esp32s3/m5stack-cores3-lite  #158
 firmware/esp-idf/esp32p4/waveshare-p4-xiaotai  #159
-firmware/esp-idf/esp32p4/waveshare-touch-lcd-43c  #160
 firmware/esp-idf/esp32c3/xmini-c3-xiaotai  #161
-firmware/beken/bk7258/lckfb-bk7258-xiaotai  #162
-firmware/beken/bk7258/mgkfb-bk7258-xiaotai  #163

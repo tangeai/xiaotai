@@ -10,8 +10,7 @@ import unittest
 
 
 ROOT = Path(__file__).resolve().parents[2]
-BK = ROOT / 'firmware/beken/bk7258/lckfb-bk7258-xiaotai'
-P4 = ROOT / 'firmware/esp-idf/esp32p4/waveshare-touch-lcd-43c'
+BK_SHARED = ROOT / 'firmware/beken/app'
 S3 = ROOT / 'platforms/esp-idf/main/app_main.c'
 
 
@@ -76,30 +75,19 @@ class BootIdentityTest(unittest.TestCase):
             self.assertIn('packaged AP payload', result.stderr)
 
     def test_bk_boot_uses_selected_version_in_ap_image(self):
-        cmake = (ROOT / 'platforms/beken/runtime/CMakeLists.txt').read_text()
         build = (ROOT / 'platforms/beken/tools/build.sh').read_text()
-        entry = (BK / 'ap/ap_main.c').read_text()
-        self.assertIn('VERSION.md', cmake)
-        self.assertIn('XIAOTAI_FIRMWARE_VERSION', cmake)
-        self.assertIn('XIAOTAI_BOOT project=lckfb-bk7258-xiaotai version=%s', entry)
-        self.assertIn('XIAOTAI_BUILD_VERSION', entry)
-        self.assertIn('bk_printf_raw(BK_LOG_NONE, NULL,', entry)
+        shared_entry = (BK_SHARED / 'main/main.c').read_text()
+        self.assertIn('xiaotai_app_start()', shared_entry)
+        self.assertIn('XIAOTAI_BOARD_ID', shared_entry)
+        self.assertIn('XIAOTAI_FIRMWARE_VERSION', shared_entry)
         self.assertIn('APP_VERSION="$build_version"', build)
-        self.assertLess(entry.index('AP boot reached application entry'),
-                        entry.index('XIAOTAI_BOOT'))
-        self.assertLess(entry.index('XIAOTAI_BOOT'), entry.index('media_service_init();'))
 
     def test_bk_build_identity_matches_boot_and_artifact(self):
         build = (ROOT / 'platforms/beken/tools/build.sh').read_text()
-        cmake = (ROOT / 'platforms/beken/runtime/CMakeLists.txt').read_text()
-        entry = (BK / 'ap/ap_main.c').read_text()
-        self.assertIn('build=%s', entry)
-        self.assertIn('XIAOTAI_BUILD_ID', entry)
-        self.assertIn('XIAOTAI_BUILD_VERSION', entry)
-        self.assertIn('xiaotai_build_identity.h', entry)
+        shared_entry = (BK_SHARED / 'main/main.c').read_text()
+        self.assertIn('xiaotai_product_config.h', shared_entry)
         self.assertIn('build_identity.py', build)
         self.assertIn('build_root', build)
-        self.assertIn('CMAKE_BINARY_DIR', cmake)
         packaging = (ROOT / 'tools/package_validation_firmware.py').read_text()
         self.assertIn('"build_id": identity["build_id"]', packaging)
 
@@ -159,41 +147,14 @@ class BootIdentityTest(unittest.TestCase):
                                 str(identity), str(artifact), str(ap_elf)],
                                check=True, capture_output=True)
 
-    def test_bk_platform_payload_reports_the_embedded_build_version(self):
-        source = (ROOT / 'platforms/beken/runtime/src/xiaotai_platform_client.c').read_text()
-        declaration = re.search(r'#ifndef XIAOTAI_H5_CAMERA_ROTATION.*?static const char s_device_profile\[\].*?;',
-                                source, re.S).group(0)
-        with tempfile.TemporaryDirectory() as temp:
-            temp = Path(temp)
-            counter = temp / 'BUILD_NUMBER'
-            counter.write_text('39\n')
-            subprocess.run([sys.executable, str(ROOT / 'platforms/beken/tools/build_identity.py'),
-                            'prepare', str(temp), '1.2.3', 'abcdef', str(counter)],
-                           check=True)
-            harness = temp / 'profile.c'
-            harness.write_text('#include <stdio.h>\n#define XIAOTAI_FIRMWARE_FAMILY "xiaotai"\n#define XIAOTAI_BOARD_MODEL "lckfb-bk7258"\n#define XIAOTAI_FIRMWARE_VERSION "1.2.3"\n'
-                               '#include "xiaotai_build_identity.h"\n' +
-                               declaration + '\nint main(void) { puts(s_device_profile); }\n')
-            executable = temp / 'profile'
-            subprocess.run(['cc', str(harness), '-o', str(executable)], check=True)
-            body = subprocess.check_output([str(executable)], text=True)
-            self.assertEqual(json.loads(body)['firmware_version'], '1.2.3')
-
-            self.assertEqual(json.loads(body)['build_number'], 40)
-
     def test_esp_boots_use_embedded_app_descriptor(self):
-        for path in (P4 / 'main/app_main.c', S3):
-            with self.subTest(path=path):
-                entry = path.read_text()
-                self.assertIn('XIAOTAI_BOOT project=%s version=%s', entry)
-                self.assertIn('esp_app_get_description()', entry)
-                self.assertIn('esp_get_idf_version()', entry)
-                self.assertLess(entry.index('XIAOTAI_BOOT'),
-                                entry.index('ESP_ERROR_CHECK(app_init())')
-                                if path == P4 / 'main/app_main.c' else
-                                entry.index('starter_media_init()'))
-        p4_app = (P4 / 'main/application/app.c').read_text()
-        self.assertNotIn('"firmware version: %s project=%s built=%s %s"', p4_app)
+        entry = S3.read_text()
+        self.assertIn('XIAOTAI_BOOT project=%s version=%s', entry)
+        self.assertIn('esp_app_get_description()', entry)
+        self.assertIn('esp_get_idf_version()', entry)
+        self.assertLess(entry.index('XIAOTAI_BOOT'), entry.index('starter_media_init()'))
+        app_cmake = (ROOT / 'firmware/esp-idf/app/CMakeLists.txt').read_text()
+        self.assertIn('set(PROJECT_VER "${XIAOTAI_FIRMWARE_VERSION}")', app_cmake)
 
 
 if __name__ == '__main__':

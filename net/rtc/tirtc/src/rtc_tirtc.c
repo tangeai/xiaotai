@@ -12,8 +12,18 @@
 extern size_t TiRtcGetSendBufferUsed(tirtc_conn_t conn);
 
 /* Enables TiRTC's audio jitter buffer. Not every package has it (2.6.3 does
- * not), so it is a weak reference: NULL when the linked archive lacks it. */
-#if defined(__GNUC__) || defined(__clang__)
+ * not). A build may pin XIAOTAI_TIRTC_HAS_JITTER to 0 (omit any declaration
+ * or symbol reference) or 1 (strong reference); otherwise ELF GCC/Clang falls
+ * back to a weak reference that resolves to NULL when the archive lacks it. */
+#if defined(XIAOTAI_TIRTC_HAS_JITTER)
+#if (XIAOTAI_TIRTC_HAS_JITTER == 0)
+/* Explicitly absent: declare no symbol and emit no undefined reference. */
+#elif (XIAOTAI_TIRTC_HAS_JITTER == 1)
+extern int TiRtcEnableAudioJitterBuffer(int enable);
+#else
+#error "XIAOTAI_TIRTC_HAS_JITTER must be 0 or 1"
+#endif
+#elif defined(__GNUC__) || defined(__clang__)
 extern int TiRtcEnableAudioJitterBuffer(int enable) __attribute__((weak));
 #define JITTER_CALL TiRtcEnableAudioJitterBuffer
 #else
@@ -76,6 +86,9 @@ typedef struct {
 
 static struct {
     xiaotai_rtc_tirtc_config_t config;
+#ifdef XIAOTAI_RTC_EXTENDED_SDK
+    xiaotai_rtc_caps_t terminal_caps;
+#endif
     xiaotai_rtc_upcalls_t upcalls;
     atomic_uint admission; /* GATE_OPEN or GATE_STOPPED, plus producer pins for both rings */
     bool polling;
@@ -642,11 +655,23 @@ unsigned xiaotai_rtc_tirtc_poll(void)
 static const xiaotai_rtc_caps_t *op_caps(void *self)
 {
     (void)self;
+#ifdef XIAOTAI_RTC_EXTENDED_SDK
+    if (s.config.opus_16k) return &s.terminal_caps;
+#endif
     return &caps;
 }
 
 static void enable_jitter(void)
 {
+#if defined(XIAOTAI_TIRTC_HAS_JITTER)
+#if (XIAOTAI_TIRTC_HAS_JITTER == 0)
+    s.jitter = XIAOTAI_RTC_TIRTC_JITTER_ABSENT;
+    s.jitter_detail = 0;
+#elif (XIAOTAI_TIRTC_HAS_JITTER == 1)
+    s.jitter_detail = TiRtcEnableAudioJitterBuffer(1);
+    s.jitter = s.jitter_detail == 0 ? XIAOTAI_RTC_TIRTC_JITTER_ON : XIAOTAI_RTC_TIRTC_JITTER_FAILED;
+#endif
+#else
     int (*const call)(int) = JITTER_CALL;
     if (!call) {
         s.jitter = XIAOTAI_RTC_TIRTC_JITTER_ABSENT;
@@ -655,6 +680,7 @@ static void enable_jitter(void)
     }
     s.jitter_detail = call(1);
     s.jitter = s.jitter_detail == 0 ? XIAOTAI_RTC_TIRTC_JITTER_ON : XIAOTAI_RTC_TIRTC_JITTER_FAILED;
+#endif
 }
 
 /* The older package takes the string length without its terminator. */
@@ -1028,7 +1054,13 @@ static const xiaotai_rtc_backend_ops_t ops = {
 
 xiaotai_rtc_backend_t xiaotai_rtc_tirtc(const xiaotai_rtc_tirtc_config_t *config)
 {
-    if (!s.inited) s.config = config ? *config : (xiaotai_rtc_tirtc_config_t){0};
+    if (!s.inited) {
+        s.config = config ? *config : (xiaotai_rtc_tirtc_config_t){0};
+#ifdef XIAOTAI_RTC_EXTENDED_SDK
+        s.terminal_caps = caps;
+        s.terminal_caps.terminal_opus_16k = s.config.opus_16k;
+#endif
+    }
     return (xiaotai_rtc_backend_t){.ops = &ops, .self = &s};
 }
 

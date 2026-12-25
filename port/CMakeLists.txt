@@ -18,10 +18,14 @@ if(ESP_PLATFORM)
                             "${dir}/common/mqtt_stop.c")
         endif()
     endif()
+    set(dsi_priv_requires)
+    if(IDF_TARGET STREQUAL "esp32p4")
+        set(dsi_priv_requires esp_lcd)
+    endif()
     idf_component_register(
         SRCS "${dir}/common/bus.c" "${dir}/common/chip.c" "${dir}/esp-idf/bus_idf.c" "${dir}/esp-idf/pins_idf.c"
              "${dir}/esp-idf/os.c" "${dir}/esp-idf/mem.c" "${dir}/esp-idf/sys.c" "${dir}/esp-idf/diag.c"
-             "${dir}/esp-idf/kv_nvs.c" "${dir}/esp-idf/digest.c" "${dir}/esp-idf/clock.c"
+             "${dir}/esp-idf/kv_nvs.c" "${dir}/esp-idf/kv_ro_idf.c" "${dir}/esp-idf/digest.c" "${dir}/esp-idf/clock.c"
              "${dir}/esp-idf/mem_diag.c" "${dir}/esp-idf/console.c" "${dir}/esp-idf/log.c"
              "${dir}/esp-idf/scratch.c" "${dir}/esp-idf/cache_arbiter.c" "${dir}/esp-idf/http.c"
              "${dir}/common/clock_gate.c" "${dir}/common/clock_ntp.c" "${dir}/common/console_text.c"
@@ -32,7 +36,12 @@ if(ESP_PLATFORM)
         REQUIRES freertos heap log
         PRIV_REQUIRES esp_driver_i2c esp_driver_spi esp_driver_gpio esp_driver_ledc pthread
                       esp_timer esp_hw_support esp_system esp_app_format nvs_flash mbedtls lwip spi_flash
-                      http_parser esp_partition esp_driver_uart esp_driver_usb_serial_jtag esp_http_client)
+                      http_parser esp_partition esp_driver_uart esp_driver_usb_serial_jtag esp_http_client
+                      ${dsi_priv_requires})
+    if(CONFIG_SOC_MIPI_DSI_SUPPORTED)
+        target_sources(${COMPONENT_LIB} PRIVATE "${dir}/esp-idf/dsi_idf.c")
+        target_compile_definitions(${COMPONENT_LIB} PRIVATE BUS_MIPI_DSI=1)
+    endif()
     # The project opts in explicitly and pins esp_tinyusb in its own manifest.
     # An application may already own CDC, even with CONFIG_TINYUSB_CDC_ENABLED.
     if(XIAOTAI_PORT_USB_CDC)
@@ -80,9 +89,14 @@ if(ESP_PLATFORM)
     return()
 endif()
 
+if(XIAOTAI_PLATFORM_BEKEN OR ARMINO_SOC OR CONFIG_SOC_BK7258)
+    include("${CMAKE_CURRENT_LIST_DIR}/beken/CMakeLists.txt")
+    return()
+endif()
+
 set(port_common common/clock_gate.c common/clock_ntp.c common/console_text.c common/http_rules.c
     common/kv_worker.c common/mqtt_stop.c common/mqtt_config.c common/log_gate.c common/log_store.c)
-set(port_host common/bus.c common/chip.c host/bus_host.c host/os.c host/mem.c host/sys.c host/diag.c host/kv_memory.c host/digest.c
+set(port_host common/bus.c common/chip.c host/bus_host.c host/os.c host/mem.c host/sys.c host/diag.c host/kv_memory.c host/kv_ro_host.c host/digest.c
     host/clock.c host/console.c host/http.c host/mqtt.c host/scratch.c)
 find_package(Threads REQUIRED)
 function(xiaotai_port_host_library name)
@@ -101,4 +115,5 @@ target_compile_definitions(xiaotai_port_events_fallback PRIVATE XIAOTAI_PORT_EVE
 if(XIAOTAI_HOST_TESTS)
     add_subdirectory(tests)
     add_subdirectory(esp-idf/tests)
+    add_subdirectory(beken/tests)
 endif()

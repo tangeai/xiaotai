@@ -239,26 +239,48 @@ static void run_start_flow(bind_worker_ctx_t *w)
         return;
     }
 
-    /* Valid grant arrived -> PENDING_CONFIRM (clear code from display). */
-    worker_publish(w, XIAOTAI_UI_BIND_PENDING_CONFIRM, XIAOTAI_UI_DELIVERY_NOT_SENT, NULL, false, false, false);
+    if (env->require_local_confirm) {
+        /* Opt-in secondary-development mode (#311): valid grant arrived ->
+         * PENDING_CONFIRM (clear code from display) and block waiting for
+         * local physical BIND_CONFIRM or BIND_CANCEL (never external). */
+        worker_publish(w, XIAOTAI_UI_BIND_PENDING_CONFIRM, XIAOTAI_UI_DELIVERY_NOT_SENT, NULL, false, false, false);
 
-    /* Block waiting for local BIND_CONFIRM or BIND_CANCEL (never external). */
-    for (;;) {
+        for (;;) {
+            lock();
+            const bool stop = w->stopping;
+            const bool cancel = w->cancel_requested;
+            const bool confirm = w->confirm_requested;
+            if (cancel) w->cancel_requested = false;
+            if (confirm) w->confirm_requested = false;
+            unlock();
+
+            if (stop || cancel) {
+                close_attempt(&w->fb);
+                worker_publish(w, XIAOTAI_UI_UNBOUND, XIAOTAI_UI_DELIVERY_NOT_SENT, NULL, true, true, false);
+                return;
+            }
+            if (confirm) break;
+            (void)xiaotai_signal_take(&w->wake, 50U);
+        }
+    } else {
+        /* Default mode (#311): do NOT publish PENDING_CONFIRM and do NOT wait
+         * for local key/touch confirmation. Atomically check stop/cancel with
+         * entering SAVING (clearing code from display) so a concurrent cancel
+         * during WAITING is never raced. */
+        bool abort_before_save = false;
         lock();
-        const bool stop = w->stopping;
-        const bool cancel = w->cancel_requested;
-        const bool confirm = w->confirm_requested;
-        if (cancel) w->cancel_requested = false;
-        if (confirm) w->confirm_requested = false;
+        if (w->stopping || w->cancel_requested) {
+            w->cancel_requested = false;
+            abort_before_save = true;
+        } else if (!w->detached && s_bind.worker == w) {
+            publish_state_locked(XIAOTAI_UI_BIND_SAVING, XIAOTAI_UI_DELIVERY_NOT_SENT, NULL);
+        }
         unlock();
-
-        if (stop || cancel) {
+        if (abort_before_save) {
             close_attempt(&w->fb);
             worker_publish(w, XIAOTAI_UI_UNBOUND, XIAOTAI_UI_DELIVERY_NOT_SENT, NULL, true, true, false);
             return;
         }
-        if (confirm) break;
-        (void)xiaotai_signal_take(&w->wake, 50U);
     }
 
     /* Revalidate grant and perform durable save + matching readback. */
@@ -468,7 +490,7 @@ static xiaotai_err_t ensure_worker_locked(void)
         .entry = bind_worker,
         .arg = w,
         .stack_bytes = 8192U,
-        .stack = XIAOTAI_MEM_INTERNAL,
+        .stack = XIAOTAI_MEM_BULK,
         .priority = 4U,
         .core = XIAOTAI_CORE_ANY,
     };

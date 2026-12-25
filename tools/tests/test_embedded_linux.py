@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: MIT
 """Exercise the public builder. Native host tests must not need the board SDK."""
 import copy
-import gzip
 import importlib.util
 import re
 import tarfile
@@ -112,11 +111,11 @@ class LinuxBoard(unittest.TestCase):
                 self.assertNotRegex(name.lower(), r"\.(?:zip|tar(?:\.gz)?|tgz|img|exe|dll|a|so(?:\.\d+)*)$")
         for suffix in ("", ".en"):
             row = next(line for line in (ROOT / f"README{suffix}.md").read_text("utf-8").splitlines()
-                       if "luckfox-pico-ultra-w.png" in line)
+                       if "docs/images/boards/rv1106.webp" in line)
             anchor = "build-from-source" if suffix else "从源码编译"
             self.assertIn(f"boards/luckfox/pico-ultra-w/download/README.md#{anchor}", row)
             instructions = (folder / "download/README.md").read_text("utf-8")
-            self.assertIn(f"docs/boards/rv1106/README{suffix}.md#", instructions)
+            self.assertIn(f"docs/boards/luckfox-pico-ultra-w/README{suffix}.md#", instructions)
             self.assertIn("python3 tools/build_rv1106.py", instructions)
             self.assertIn(f"boards/luckfox/pico-ultra-w/flash{suffix}.md", row)
             self.assertNotIn(".zip", row)
@@ -241,18 +240,39 @@ class LinuxBoard(unittest.TestCase):
             self.assertEqual(marker.read_bytes(), b"existing")
 
     def test_caption_font_and_original_glyphs(self):
-        fonts = ROOT / "app/terminal/assets/fonts"
+        fonts = ROOT / "app/status_panel/companion/assets/fonts"
         manifest = json.loads((fonts / "manifest.json").read_bytes())
         generated = json.loads((fonts / "generated.json").read_bytes())
         self.assertEqual(generated["ui_font_caption_28.c"], manifest["caption_supplement"]["sha256"])
-        for name, digest in generated.items():
-            data = gzip.decompress((fonts / (name + ".gz")).read_bytes())
-            self.assertEqual(hashlib.sha256(data).hexdigest(), digest, name)
-            if name == "ui_font_28.c":
-                table = data.split(b"unicode[] = {", 1)[1].split(b"};", 1)[0]
-                original = {32 + int(v) for v in table.split(b",") if v.strip()}
-            elif name == "ui_font_caption_28.c":
-                supplement = data.decode("ascii")
+        self.assertEqual({name.rsplit("/", 1)[-1]: digest for name, digest in manifest["sha256"].items()
+                          if name.endswith(".c")}, {name: digest for name, digest in generated.items()
+                                                   if name != "ui_font_caption_28.c"})
+        self.assertFalse(list(fonts.glob("*.gz")))
+        # Offline host replay of the same charset and LVGL cmap writer.
+        # The board build checks the TTF and all five rendered files by SHA-256.
+        spec = importlib.util.spec_from_file_location("caption_font", ROOT / "app/status_panel/companion/tools/caption_font.py")
+        generator = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(generator)
+        original, extra = generator.charsets()
+        self.assertEqual(len(original), manifest["fonts"][0]["glyphs"])
+        self.assertFalse(original & extra)
+        self.assertNotIn(ord("诶"), extra)
+
+        class Glyph:
+            size = (1, 1)
+
+            def __bytes__(self):
+                return bytes([255])
+
+            def getmask2(self, *args, **kwargs):
+                return self, (0, 0)
+
+            def getlength(self, char):
+                return 1
+
+        table, codes, _ = generator.generate(Glyph(), sorted(extra))
+        self.assertEqual(set(codes), extra)
+        supplement = table.decode("ascii")
         self.assertIn(".fallback=&ui_font_28", supplement)
         extra = set()
         for start, index in re.findall(r"\.range_start=(\d+), .*?\.unicode_list=codes_(\d+)", supplement):
@@ -266,6 +286,18 @@ class LinuxBoard(unittest.TestCase):
         self.assertIn(ord("欸"), extra)
         self.assertIn(ord("诶"), original)
         self.assertFalse(set(map(ord, "欸咦嗯诶嘿哦噢啰囧喵，。！？……“”")) - (original | extra))
+
+    def test_terminal_rejects_unknown_font_before_rendering(self):
+        import os
+        with tempfile.TemporaryDirectory() as tmp:
+            font = Path(tmp) / "other.ttf"
+            font.write_bytes(b"unverified")
+            result = subprocess.run([sys.executable, "app/status_panel/companion/tools/assets.py", tmp],
+                                    cwd=ROOT, capture_output=True, text=True,
+                                    env=dict(os.environ, XIAOTAI_RV1106_FONT=str(font)))
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("unexpected Noto Sans SC SHA-256", result.stderr)
+            self.assertFalse(list(Path(tmp).glob("*.c")))
 
     def test_rtc_uses_the_official_linux_artifact(self):
         catalog = sdk.load()
@@ -293,7 +325,7 @@ class LinuxBoard(unittest.TestCase):
                 sdk.validate(sample)
 
     def test_public_build(self):
-        found = boards.find_board(boards.load_boards(ROOT), "rv1106")
+        found = boards.find_board(boards.load_boards(ROOT), "luckfox-pico-ultra-w")
         self.assertFalse(found.released)
         cmd, cwd = boards.build_command(ROOT, found, "default")
         self.assertEqual(cwd, ROOT)
@@ -315,7 +347,7 @@ class LinuxBoard(unittest.TestCase):
         self.assertEqual(gen.registered_platform("rv1106"), "linux")
 
     def test_unsupported_hardware_is_rejected_before_generation(self):
-        found = boards.find_board(boards.load_boards(ROOT), "rv1106")
+        found = boards.find_board(boards.load_boards(ROOT), "luckfox-pico-ultra-w")
         read = gen.read_json
         with tempfile.TemporaryDirectory() as folder:
             build = Path(folder) / "unused"
@@ -340,7 +372,7 @@ class LinuxBoard(unittest.TestCase):
 
     def test_validation_images_do_not_include_application_bundles(self):
         registry = boards.load_boards(ROOT)
-        found = boards.find_board(registry, "rv1106")
+        found = boards.find_board(registry, "luckfox-pico-ultra-w")
         with patch.object(sys, "argv", ["package_validation_firmware.py"]), \
                 patch.object(packages, "package_candidates", return_value=[]) as collect:
             self.assertEqual(packages.main(), 0)
@@ -365,6 +397,13 @@ class LinuxBoard(unittest.TestCase):
         validator = jsonschema.Draft202012Validator(schema)
         base = json.loads(MANIFEST.read_text(encoding="utf-8"))
         validator.validate(base)
+        # A platform schema describes shape. The board registry, independently,
+        # owns the supported targets and pins their production SDKs.
+        alternate = {**base, "target": "other-soc", "sdk": {"name": "buildroot", "version": "2024.02.1"}}
+        validator.validate(alternate)
+        with self.assertRaises(boards.ManifestError):
+            boards.validate_manifest(ROOT, MANIFEST, alternate, boards.load_interaction_profiles(ROOT),
+                                     boards.load_layout_profiles(ROOT))
         for delta in ({"target": "esp32p4"}, {"platform": "esp-idf"}, {"status": "released"},
                       {"wiring": {}}, {"sdk": {**base["sdk"], "version": "latest"}},
                       {"resources": {**base["resources"], "flash_bytes": 32}},
@@ -379,7 +418,7 @@ class LinuxBoard(unittest.TestCase):
 
     def test_invalid_combinations(self):
         base = json.loads(MANIFEST.read_text(encoding="utf-8"))
-        for delta in ({"target": "linux"}, {"target": "esp32p4"}, {"schema_version": 1},
+        for delta in ({"sdk": {**base["sdk"], "version": "0" * 40}}, {"target": "linux"}, {"target": "esp32p4"}, {"schema_version": 1},
                       {"project_dir": "firmware/linux/xiaotai-linux-sample"},
                       {"status": "released"}, {"sdk": {"name": "anything", "version": "latest"}},
                       {"resources": {**base["resources"], "ddr_bytes": -1}},
@@ -439,7 +478,7 @@ df() { printf 'Filesys 1024-blocks Used Available Capacity Mounted on\\n%s\\n' "
                    str(out / "generated"), "xt-local", "0", "0", "1"]
             subprocess.run(cmd, cwd=ROOT, check=True)
             receipt = json.loads((out / "features.json").read_text(encoding="utf-8"))
-            self.assertEqual(receipt["board"], "rv1106")
+            self.assertEqual(receipt["board"], "luckfox-pico-ultra-w")
             self.assertEqual(receipt["product"], "smart-terminal")
             self.assertFalse(receipt["wakeword"] or receipt["vision_rknn"])
             self.assertTrue(receipt["rga"])
@@ -587,6 +626,11 @@ df() { printf 'Filesys 1024-blocks Used Available Capacity Mounted on\\n%s\\n' "
             for _ in range(2):
                 subprocess.run(cmd, cwd=ROOT, check=True, capture_output=True)
             config = (out / "generated/xiaotai_product_config.h").read_text(encoding="utf-8")
+            platform = (out / "generated/xiaotai_platform_config.h").read_text(encoding="utf-8")
+            self.assertIn('XIAOTAI_BOARD_TARGET "rv1106"', platform)
+            self.assertIn('XIAOTAI_BOARD_PLATFORM "linux"', platform)
+            self.assertNotIn("PRODUCT", platform)
+            self.assertNotIn("smart-terminal", platform)
             self.assertIn('"smart-terminal"', config)
             self.assertIn('"rv1106"', config)
             self.assertNotIn(str(ROOT.resolve()), config)

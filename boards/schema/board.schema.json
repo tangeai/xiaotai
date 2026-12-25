@@ -26,7 +26,7 @@
     "model": {"type": "string", "pattern": "\\S"},
     "revision": {"type": ["string", "null"]},
     "platform": {"enum": ["esp-idf", "beken", "byle", "linux"]},
-    "target": {"enum": ["esp32c3", "esp32s3", "esp32p4", "esp32s31", "bk7258", "bk7259", "br28", "rv1106"]},
+    "target": {"type": "string", "pattern": "^[a-z0-9][a-z0-9_-]*$"},
     "sdk": {
       "type": "object",
       "additionalProperties": false,
@@ -93,8 +93,22 @@
     },
     "tier": {"enum": ["T1", "T2", "T3"]},
     "peripherals": {"$ref": "#/$defs/peripherals"},
+    "keys": {
+      "description": "Physical keys, independent of wiring roles. Undeclared keys produce no standard key events. At most one key supplies main.",
+      "type": "array",
+      "items": {"$ref": "#/$defs/key"},
+      "uniqueItems": true,
+      "allOf": [
+        {
+          "contains": {"anyOf": [{"properties": {"name": {"const": "main"}}}, {"required": ["as"]}]},
+          "minContains": 0, "maxContains": 1
+        },
+        {"contains": {"properties": {"name": {"const": "boot"}}}, "minContains": 0, "maxContains": 1},
+        {"contains": {"properties": {"name": {"const": "power"}}}, "minContains": 0, "maxContains": 1}
+      ]
+    },
     "wiring": {"$ref": "#/$defs/wiring"},
-    "sdk_managed": {"$ref": "#/$defs/br28_managed"},
+    "sdk_managed": {"type": "object"},
     "status": {"enum": ["released", "bring-up"]},
     "evidence": {
       "type": "object",
@@ -136,12 +150,9 @@
         "properties": {
           "schema_version": {"const": 2},
           "status": {"const": "bring-up"},
-          "target": {"const": "rv1106"},
+          "target": {"not": {"enum": ["esp32c3", "esp32c6", "esp32s3", "esp32p4", "esp32s31", "bk7258", "bk7259", "br28"]}},
           "project_dir": {"const": "firmware/linux"},
-          "sdk": {"const": {
-            "name": "luckfox-pico-buildroot",
-            "version": "824b817f889c2cbff1d48fcdb18ab494a68f69d1"
-          }},
+          "sdk": {"properties": {"version": {"not": {"enum": ["HEAD", "latest", "main", "master"]}}}},
           "resources": {
             "required": ["ddr_bytes", "emmc_bytes"],
             "maxProperties": 4,
@@ -151,7 +162,7 @@
       },
       "else": {
         "properties": {
-          "target": {"not": {"const": "rv1106"}},
+          "target": {"enum": ["esp32c3", "esp32c6", "esp32s3", "esp32p4", "esp32s31", "bk7258", "bk7259", "br28"]},
           "project_dir": {"not": {"const": "firmware/linux"}},
           "resources": {"not": {"anyOf": [{"required": ["ddr_bytes"]}, {"required": ["emmc_bytes"]}]}}
         }
@@ -160,7 +171,7 @@
     {
       "if": {"properties": {"schema_version": {"const": 1}}},
       "then": {
-        "not": {"anyOf": [{"required": ["tier"]}, {"required": ["peripherals"]}, {"required": ["wiring"]}]},
+        "not": {"anyOf": [{"required": ["tier"]}, {"required": ["peripherals"]}, {"required": ["wiring"]}, {"required": ["keys"]}]},
         "properties": {
           "variants": {"items": {"required": ["interaction_profile", "layout_profile"]}},
           "resources": {"maxProperties": 2}
@@ -179,12 +190,52 @@
       }
     },
     {
+      "if": {
+        "required": ["keys"],
+        "properties": {"keys": {"contains": {"$ref": "#/$defs/readableKey"}}}
+      },
+      "then": {
+        "properties": {
+          "capabilities": {"contains": {"const": "buttons"}},
+          "peripherals": {
+            "required": ["buttons"],
+            "properties": {"buttons": {"properties": {"presence": {"enum": ["optional", "required"]}}}}
+          }
+        },
+        "if": {
+          "properties": {
+            "peripherals": {"properties": {"buttons": {"required": ["count"], "properties": {"count": {"const": 1}}}}}
+          }
+        },
+        "then": {"properties": {"keys": {"contains": {"$ref": "#/$defs/readableKey"}, "maxContains": 1}}}
+      }
+    },
+    {
       "if": {"required": ["tier"], "properties": {"tier": {"const": "T3"}}},
       "then": {"properties": {"capabilities": {"contains": {"const": "camera-h264"}}}}
     },
     {
       "if": {"properties": {"platform": {"const": "esp-idf"}}},
-      "then": {"properties": {"target": {"enum": ["esp32c3", "esp32p4", "esp32s3", "esp32s31"]}}}
+      "then": {"properties": {"target": {"enum": ["esp32c3", "esp32c6", "esp32p4", "esp32s3", "esp32s31"]}}}
+    },
+    {
+      "if": {"required": ["target"], "properties": {"target": {"const": "esp32c6"}}},
+      "then": {
+        "required": ["wiring", "tier"],
+        "properties": {
+          "schema_version": {"const": 2},
+          "tier": {"const": "T1"},
+          "capabilities": {"not": {"contains": {"const": "aec"}}},
+          "resources": {
+            "required": ["ram_bytes"],
+            "properties": {
+              "psram_bytes": {"const": 0},
+              "ram_bytes": {"maximum": 524288},
+              "octal_memory": {"const": false}
+            }
+          }
+        }
+      }
     },
     {
       "if": {"properties": {"platform": {"const": "beken"}}},
@@ -215,10 +266,162 @@
               "touch": {"properties": {"presence": {"const": "absent"}}},
               "camera": {"properties": {"presence": {"const": "absent"}}}
             }
-          }
+          },
+          "sdk_managed": {"$ref": "#/$defs/br28_managed"}
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "platform": {"const": "beken"},
+          "schema_version": {"const": 2}
         }
       },
-      "else": {"not": {"required": ["sdk_managed"]}}
+      "then": {
+        "required": ["sdk_managed"],
+        "not": {"required": ["wiring"]},
+        "properties": {
+          "target": {"const": "bk7258"},
+          "project_dir": {"const": "firmware/beken/app"},
+          "variants": {"const": [{"name": "default", "default": true}]},
+          "capabilities": {
+            "contains": {"const": "audio"},
+            "items": {"enum": ["aec", "audio", "buttons", "camera-h264", "display", "touch", "wifi"]}
+          },
+          "peripherals": {
+            "required": ["microphone", "speaker", "buttons"],
+            "properties": {
+              "microphone": {
+                "required": ["channels"],
+                "properties": {"presence": {"const": "required"}, "channels": {"const": 1}}
+              },
+              "speaker": {"properties": {"presence": {"const": "required"}}},
+              "buttons": {
+                "required": ["count"],
+                "properties": {"presence": {"const": "required"}, "count": {"type": "integer", "minimum": 1}}
+              }
+            }
+          },
+          "sdk_managed": {"$ref": "#/$defs/bk7258_managed"}
+        },
+        "allOf": [
+          {
+            "if": {"properties": {"capabilities": {"contains": {"const": "display"}}}},
+            "then": {"properties": {"sdk_managed": {"required": ["display"]}}},
+            "else": {"properties": {"sdk_managed": {"not": {"required": ["display"]}}}}
+          },
+          {
+            "if": {"properties": {"capabilities": {"contains": {"const": "touch"}}}},
+            "then": {
+              "properties": {
+                "peripherals": {
+                  "required": ["touch"],
+                  "properties": {"touch": {"properties": {"presence": {"enum": ["optional", "required"]}}}}
+                },
+                "sdk_managed": {"required": ["touch"]}
+              }
+            },
+            "else": {
+              "properties": {
+                "peripherals": {"properties": {"touch": {"properties": {"presence": {"const": "absent"}}}}},
+                "sdk_managed": {"not": {"required": ["touch"]}}
+              }
+            }
+          },
+          {
+            "if": {"properties": {"capabilities": {"contains": {"const": "camera-h264"}}}},
+            "then": {
+              "properties": {
+                "peripherals": {
+                  "required": ["camera"],
+                  "properties": {
+                    "camera": {
+                      "required": ["codec"],
+                      "properties": {"presence": {"enum": ["optional", "required"]}, "codec": {"const": "h264"}}
+                    }
+                  }
+                },
+                "sdk_managed": {"required": ["camera"]}
+              }
+            },
+            "else": {
+              "properties": {
+                "peripherals": {"properties": {"camera": {"properties": {"presence": {"const": "absent"}}}}},
+                "sdk_managed": {"not": {"required": ["camera"]}}
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "sdk_managed": {
+                  "required": ["display"],
+                  "properties": {"display": {"properties": {"driver": {"const": "gc9d01_dual_sdk"}}}}
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "peripherals": {
+                  "required": ["display"],
+                  "properties": {
+                    "display": {
+                      "required": ["width", "height", "count"],
+                      "properties": {
+                        "width": {"const": 320},
+                        "height": {"const": 160},
+                        "count": {"const": 2}
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "if": {
+        "not": {
+          "anyOf": [
+            {"properties": {"platform": {"const": "byle"}}},
+            {"properties": {"platform": {"const": "beken"}, "schema_version": {"const": 2}}}
+          ]
+        }
+      },
+      "then": {"not": {"required": ["sdk_managed"]}}
+    },
+    {
+      "if": {"required": ["wiring"], "properties": {"wiring": {"required": ["p4"]}}},
+      "then": {
+        "properties": {"target": {"const": "esp32p4"}},
+        "if": {"properties": {"wiring": {"properties": {"p4": {"required": ["partition_layout"]}}}}},
+        "then": {"properties": {"resources": {"properties": {"flash_bytes": {"const": 33554432}}}}}
+      }
+    },
+    {
+      "if": {
+        "required": ["wiring"],
+        "properties": {"wiring": {"properties": {"buses": {"required": ["dsi"]}}}}
+      },
+      "then": {"properties": {"target": {"const": "esp32p4"}}}
+    },
+    {
+      "if": {
+        "required": ["wiring"],
+        "properties": {"wiring": {"properties": {"devices": {"required": ["touch"]}}}}
+      },
+      "then": {
+        "properties": {
+          "capabilities": {"contains": {"const": "touch"}},
+          "peripherals": {
+            "required": ["touch"],
+            "properties": {"touch": {"properties": {"presence": {"enum": ["optional", "required"]}}}}
+          }
+        }
+      }
     },
     {
       "if": {"required": ["wiring"]},
@@ -275,12 +478,290 @@
         }
       }
     },
+    "bk7258Pin": {"type": "integer", "minimum": 0, "maximum": 55},
+    "bk7258OptionalPin": {"type": "integer", "minimum": -1, "maximum": 55},
+    "bk7258_amp_dual_gpio": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "power_pin", "play_pin", "play_active_low"],
+      "properties": {
+        "kind": {"const": "dual_gpio"},
+        "power_pin": {"$ref": "#/$defs/bk7258Pin"},
+        "play_pin": {"$ref": "#/$defs/bk7258Pin"},
+        "play_active_low": {"type": "boolean"}
+      }
+    },
+    "bk7258_amp_enable_gpio": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "enable_pin", "enable_active_low", "shared_power_pin"],
+      "properties": {
+        "kind": {"const": "enable_gpio"},
+        "enable_pin": {"$ref": "#/$defs/bk7258Pin"},
+        "enable_active_low": {"type": "boolean"},
+        "shared_power_pin": {"$ref": "#/$defs/bk7258OptionalPin"}
+      }
+    },
+    "bk7258_st7789_spi": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "driver",
+        "spi_id",
+        "sclk_pin",
+        "cs_pin",
+        "mosi_pin",
+        "dc_pin",
+        "reset_pin",
+        "backlight_pin",
+        "backlight_active_low",
+        "width",
+        "height"
+      ],
+      "properties": {
+        "driver": {"const": "st7789_spi"},
+        "spi_id": {"type": "integer", "minimum": 0, "maximum": 1},
+        "sclk_pin": {"$ref": "#/$defs/bk7258Pin"},
+        "cs_pin": {"$ref": "#/$defs/bk7258Pin"},
+        "mosi_pin": {"$ref": "#/$defs/bk7258Pin"},
+        "dc_pin": {"$ref": "#/$defs/bk7258Pin"},
+        "reset_pin": {"$ref": "#/$defs/bk7258OptionalPin"},
+        "backlight_pin": {"$ref": "#/$defs/bk7258OptionalPin"},
+        "backlight_active_low": {"type": "boolean"},
+        "master_power_pin": {"$ref": "#/$defs/bk7258OptionalPin"},
+        "power_pin": {"$ref": "#/$defs/bk7258OptionalPin"},
+        "width": {"type": "integer", "minimum": 1},
+        "height": {"type": "integer", "minimum": 1},
+        "invert": {"type": "boolean"},
+        "swap_xy": {"type": "boolean"},
+        "mirror_x": {"type": "boolean"},
+        "mirror_y": {"type": "boolean"},
+        "qspi_mapping_mode": {"type": "boolean"}
+      }
+    },
+    "bk7258_qspi_eye": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["bus", "sclk_pin", "cs_pin", "data_pin", "dc_pin", "reset_pin"],
+      "properties": {
+        "bus": {"type": "integer", "minimum": 0, "maximum": 1},
+        "sclk_pin": {"$ref": "#/$defs/bk7258Pin"},
+        "cs_pin": {"$ref": "#/$defs/bk7258Pin"},
+        "data_pin": {"$ref": "#/$defs/bk7258Pin"},
+        "dc_pin": {"$ref": "#/$defs/bk7258Pin"},
+        "reset_pin": {"$ref": "#/$defs/bk7258OptionalPin"}
+      }
+    },
+    "bk7258_gc9d01_dual_sdk": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "driver",
+        "logical_width",
+        "logical_height",
+        "panel_width",
+        "panel_height",
+        "left",
+        "right",
+        "backlight_pin",
+        "backlight_active_low",
+        "shared_power_pin"
+      ],
+      "properties": {
+        "driver": {"const": "gc9d01_dual_sdk"},
+        "logical_width": {"const": 320},
+        "logical_height": {"const": 160},
+        "panel_width": {"const": 160},
+        "panel_height": {"const": 160},
+        "left": {"$ref": "#/$defs/bk7258_qspi_eye"},
+        "right": {"$ref": "#/$defs/bk7258_qspi_eye"},
+        "backlight_pin": {"$ref": "#/$defs/bk7258OptionalPin"},
+        "backlight_active_low": {"type": "boolean"},
+        "shared_power_pin": {"$ref": "#/$defs/bk7258OptionalPin"}
+      }
+    },
+    "bk7258_managed": {
+      "description": "BK7258 hardware managed by bk_avdk_smp and board adapters. Independent optional touch and multi-button roles.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["audio", "network", "buttons"],
+      "properties": {
+        "audio": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["input", "output", "aec_reference", "amp"],
+          "properties": {
+            "input": {"const": "adc"},
+            "output": {"const": "dac"},
+            "aec_reference": {"enum": ["dac", "none", null]},
+            "amp": {
+              "type": "object",
+              "required": ["kind"],
+              "properties": {"kind": {"enum": ["dual_gpio", "enable_gpio"]}},
+              "allOf": [
+                {
+                  "if": {"required": ["kind"], "properties": {"kind": {"const": "dual_gpio"}}},
+                  "then": {"$ref": "#/$defs/bk7258_amp_dual_gpio"}
+                },
+                {
+                  "if": {"required": ["kind"], "properties": {"kind": {"const": "enable_gpio"}}},
+                  "then": {"$ref": "#/$defs/bk7258_amp_enable_gpio"}
+                }
+              ]
+            }
+          }
+        },
+        "network": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type"],
+          "properties": {"type": {"const": "wifi"}}
+        },
+        "display": {
+          "type": "object",
+          "required": ["driver"],
+          "properties": {"driver": {"enum": ["st7789_spi", "gc9d01_dual_sdk"]}},
+          "allOf": [
+            {
+              "if": {"required": ["driver"], "properties": {"driver": {"const": "st7789_spi"}}},
+              "then": {"$ref": "#/$defs/bk7258_st7789_spi"}
+            },
+            {
+              "if": {"required": ["driver"], "properties": {"driver": {"const": "gc9d01_dual_sdk"}}},
+              "then": {"$ref": "#/$defs/bk7258_gc9d01_dual_sdk"}
+            }
+          ]
+        },
+        "touch": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "driver",
+            "i2c_bus",
+            "scl_pin",
+            "sda_pin",
+            "address",
+            "int_pin",
+            "reset_pin",
+            "shared_with_camera_sccb"
+          ],
+          "properties": {
+            "driver": {"enum": ["ft6336"]},
+            "i2c_bus": {"enum": ["sim_i2c0", "sim_i2c1", "i2c0", "i2c1"]},
+            "scl_pin": {"$ref": "#/$defs/bk7258Pin"},
+            "sda_pin": {"$ref": "#/$defs/bk7258Pin"},
+            "address": {"$ref": "#/$defs/address"},
+            "int_pin": {"$ref": "#/$defs/bk7258OptionalPin"},
+            "reset_pin": {"$ref": "#/$defs/bk7258OptionalPin"},
+            "shared_with_camera_sccb": {"type": "boolean"},
+            "mirror_x": {"type": "boolean"},
+            "mirror_y": {"type": "boolean"},
+            "swap_xy": {"type": "boolean"},
+            "native_width": {"type": "integer", "minimum": 1},
+            "native_height": {"type": "integer", "minimum": 1}
+          },
+          "dependentRequired": {"native_width": ["native_height"], "native_height": ["native_width"]}
+        },
+        "camera": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "driver",
+            "sensors",
+            "power_pin",
+            "pwdn_pin",
+            "reset_pin",
+            "sccb_scl_pin",
+            "sccb_sda_pin",
+            "mclk_pin",
+            "pclk_pin",
+            "hsync_pin",
+            "vsync_pin",
+            "data_pins"
+          ],
+          "properties": {
+            "driver": {"const": "dvp_h264_sdk"},
+            "rotation": {"type": "integer", "minimum": 0, "maximum": 3},
+            "sensors": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": {"enum": ["GC0308", "GC2145"]}
+            },
+            "power_pin": {"$ref": "#/$defs/bk7258OptionalPin"},
+            "shared_power_pin": {"$ref": "#/$defs/bk7258OptionalPin"},
+            "pwdn_pin": {"$ref": "#/$defs/bk7258OptionalPin"},
+            "reset_pin": {"$ref": "#/$defs/bk7258OptionalPin"},
+            "sccb_scl_pin": {"$ref": "#/$defs/bk7258Pin"},
+            "sccb_sda_pin": {"$ref": "#/$defs/bk7258Pin"},
+            "mclk_pin": {"$ref": "#/$defs/bk7258Pin"},
+            "pclk_pin": {"$ref": "#/$defs/bk7258Pin"},
+            "hsync_pin": {"$ref": "#/$defs/bk7258Pin"},
+            "vsync_pin": {"$ref": "#/$defs/bk7258Pin"},
+            "data_pins": {
+              "type": "array",
+              "minItems": 8,
+              "maxItems": 8,
+              "uniqueItems": true,
+              "items": {"$ref": "#/$defs/bk7258Pin"}
+            }
+          }
+        },
+        "buttons": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["role", "pin", "active_low", "pullup"],
+            "properties": {
+              "role": {"enum": ["main", "volume_up", "volume_down", "provision"]},
+              "pin": {"$ref": "#/$defs/bk7258Pin"},
+              "active_low": {"type": "boolean"},
+              "pullup": {"type": "boolean"},
+              "debounce_ms": {"$ref": "#/$defs/uint16"}
+            }
+          },
+          "contains": {"properties": {"role": {"const": "main"}}},
+          "minContains": 1,
+          "maxContains": 1
+        },
+        "indicators": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["active_low"],
+          "minProperties": 2,
+          "properties": {
+            "red_pin": {"$ref": "#/$defs/bk7258Pin"},
+            "green_pin": {"$ref": "#/$defs/bk7258Pin"},
+            "active_low": {"type": "boolean"}
+          }
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "required": ["touch", "camera"],
+            "properties": {
+              "touch": {"properties": {"scl_pin": {"const": 42}, "sda_pin": {"const": 43}}},
+              "camera": {"properties": {"sccb_scl_pin": {"const": 42}, "sccb_sda_pin": {"const": 43}}}
+            }
+          },
+          "then": {
+            "properties": {
+              "touch": {"properties": {"shared_with_camera_sccb": {"const": true}}}
+            }
+          }
+        }
+      ]
+    },
     "wiring": {
       "description": "ESP-IDF wiring. Omit display on headless boards. Pin -1 denotes a disconnected optional output.",
       "type": "object",
       "additionalProperties": false,
       "required": ["buses", "devices"],
       "properties": {
+        "p4": {"$ref": "#/$defs/p4"},
         "buses": {
           "type": "object",
           "additionalProperties": false,
@@ -290,7 +771,8 @@
             "i2s": {"$ref": "#/$defs/i2s"},
             "spi": {"$ref": "#/$defs/spi"},
             "qspi": {"$ref": "#/$defs/qspi"},
-            "sdio": {"$ref": "#/$defs/sdio"}
+            "sdio": {"$ref": "#/$defs/sdio"},
+            "dsi": {"$ref": "#/$defs/dsi"}
           }
         },
         "devices": {
@@ -301,7 +783,7 @@
             "display": {
               "type": "object",
               "required": ["driver"],
-              "properties": {"driver": {"enum": ["co5300", "ssd1306", "st7789", "st7796"]}},
+              "properties": {"driver": {"enum": ["co5300", "ssd1306", "st7701", "st7789", "st7796"]}},
               "allOf": [
                 {
                   "if": {"required": ["driver"], "properties": {"driver": {"enum": ["co5300"]}}},
@@ -314,11 +796,26 @@
                 {
                   "if": {"required": ["driver"], "properties": {"driver": {"enum": ["st7789", "st7796"]}}},
                   "then": {"$ref": "#/$defs/lcd"}
+                },
+                {
+                  "if": {"properties": {"driver": {"const": "st7701"}}},
+                  "then": {"$ref": "#/$defs/st7701"}
                 }
               ]
             },
             "audio": {"$ref": "#/$defs/es8311"},
-            "buttons": {"$ref": "#/$defs/button_gpio"},
+            "adc": {"$ref": "#/$defs/es7210"},
+            "touch": {"$ref": "#/$defs/gt911"},
+            "buttons": {
+              "description": "Legacy single input or GPIO inputs in readable keys order, skipping hardware-only keys.",
+              "oneOf": [
+                {"$ref": "#/$defs/button_gpio"},
+                {
+                  "type": "array", "minItems": 2, "maxItems": 9, "uniqueItems": true,
+                  "items": {"$ref": "#/$defs/button_gpio"}
+                }
+              ]
+            },
             "network": {
               "type": "object",
               "required": ["driver"],
@@ -359,6 +856,26 @@
         }
       },
       "allOf": [
+        {
+          "if": {"properties": {"devices": {"required": ["adc"]}}},
+          "then": {"properties": {"devices": {"properties": {"audio": {"not": {"required": ["adc_address"]}}}}}}
+        },
+        {
+          "if": {"properties": {"devices": {"required": ["touch"]}}},
+          "then": {"properties": {"devices": {"properties": {"display": {"not": {"required": ["touch_address"]}}}}}}
+        },
+        {
+          "if": {
+            "properties": {
+              "devices": {
+                "required": ["display"],
+                "properties": {"display": {"properties": {"driver": {"const": "st7701"}}}}
+              }
+            }
+          },
+          "then": {"properties": {"buses": {"required": ["dsi"]}}},
+          "else": {"properties": {"buses": {"not": {"required": ["dsi"]}}}}
+        },
         {
           "if": {"required": ["hooks"], "properties": {"hooks": {"contains": {"const": "amp"}}}},
           "then": {"properties": {"devices": {"properties": {"audio": {"properties": {"amp_pin": {"const": -1}}}}}}}
@@ -429,12 +946,45 @@
         "width": {"type": "integer", "minimum": 1},
         "height": {"type": "integer", "minimum": 1},
         "color_bits": {"type": "integer", "minimum": 1},
-        "count": {"type": "integer", "minimum": 1}
+        "count": {
+          "description": "Physical screens in this logical display. Omit the display or mark it absent for zero screens.",
+          "type": "integer", "minimum": 1, "maximum": 65536, "default": 1
+        },
+        "full_ui_capable": {
+          "description": "Can accommodate a full interactive UI. Omission means unspecified. Touch is declared separately in capabilities and peripherals.touch. Content belongs to the product.",
+          "type": "boolean"
+        }
       },
       "if": {"properties": {"presence": {"enum": ["required", "optional"]}}},
       "then": {"required": ["kind"]}
     },
     "touch": {"$ref": "#/$defs/device", "unevaluatedProperties": false},
+    "readableKey": {
+      "description": "Only software-readable keys consume a button input. Hardware-only keys do not.",
+      "required": ["software_readable"],
+      "properties": {"software_readable": {"const": true}}
+    },
+    "key": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "role", "software_readable"],
+      "properties": {
+        "name": {"enum": ["power", "reset", "boot", "main", "vol_up", "vol_down", "ptt", "call", "aux1", "aux2"]},
+        "role": {"enum": ["system", "user"]},
+        "software_readable": {"type": "boolean"},
+        "as": {"const": "main"}
+      },
+      "if": {"properties": {"name": {"enum": ["power", "reset", "boot"]}}},
+      "then": {
+        "properties": {"role": {"const": "system"}},
+        "if": {"properties": {"name": {"const": "reset"}}},
+        "then": {"properties": {"software_readable": {"const": false}}}
+      },
+      "else": {"properties": {"role": {"const": "user"}, "software_readable": {"const": true}}},
+      "dependentSchemas": {
+        "as": {"properties": {"name": {"enum": ["power", "boot"]}, "software_readable": {"const": true}}}
+      }
+    },
     "buttons": {
       "$ref": "#/$defs/device",
       "unevaluatedProperties": false,
@@ -517,7 +1067,116 @@
         "clk_pin": {"$ref": "#/$defs/pin"},
         "cmd_pin": {"$ref": "#/$defs/pin"},
         "data_pins": {"type": "array", "minItems": 4, "maxItems": 4, "items": {"$ref": "#/$defs/pin"}, "uniqueItems": true},
-        "reset_pin": {"$ref": "#/$defs/pin"}
+        "reset_pin": {"$ref": "#/$defs/pin"},
+        "reset_active_level": {"enum": ["high", "low"]},
+        "slave_version": {
+          "description": "Hosted coprocessor firmware version (major.minor.patch).",
+          "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+(?![\\s\\S])"
+        }
+      }
+    },
+    "p4": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["revision_min", "cpu_mhz"],
+      "properties": {
+        "revision_min": {
+          "description": "Minimum silicon revision as major * 100 + minor. Revisions below 3.00 use the pre-3 ABI.",
+          "type": "integer", "minimum": 100, "maximum": 399
+        },
+        "cpu_mhz": {"enum": [360, 400]},
+        "partition_layout": {
+          "description": "32 MiB flash, two 0x730000-byte OTA slots. Legacy starts at 0x10000. Factory reserves the updater there and starts OTA at 0x200000.",
+          "enum": ["legacy-dual-ota", "factory-dual-ota"]
+        }
+      },
+      "if": {"properties": {"revision_min": {"maximum": 299}}},
+      "then": {"properties": {"cpu_mhz": {"const": 360}}}
+    },
+    "dsi": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["lanes", "lane_mbps"],
+      "properties": {
+        "lanes": {"enum": [1, 2]},
+        "lane_mbps": {"type": "integer", "minimum": 1, "maximum": 1500},
+        "ldo_channel": {"type": "integer", "minimum": 1, "maximum": 4},
+        "ldo_mv": {"type": "integer", "minimum": 500, "maximum": 3300}
+      },
+      "dependentRequired": {"ldo_channel": ["ldo_mv"], "ldo_mv": ["ldo_channel"]}
+    },
+    "syncTicks": {"type": "integer", "minimum": 1, "maximum": 65535},
+    "st7701": {
+      "description": "MIPI DSI video timing in native pixels (H) and lines (V). Rotation clockwise in degrees from native to logical display.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["driver", "pixel_clock_hz", "format", "buffers", "hbp", "hsync", "hfp", "vbp", "vsync", "vfp",
+                   "rotation", "reset_pin", "backlight_pin"],
+      "properties": {
+        "driver": {"const": "st7701"},
+        "pixel_clock_hz": {"$ref": "#/$defs/hz"},
+        "format": {"const": "rgb565"},
+        "buffers": {"enum": [1, 2]},
+        "hbp": {"$ref": "#/$defs/syncTicks"},
+        "hsync": {"$ref": "#/$defs/syncTicks"},
+        "hfp": {"$ref": "#/$defs/syncTicks"},
+        "vbp": {"$ref": "#/$defs/syncTicks"},
+        "vsync": {"$ref": "#/$defs/syncTicks"},
+        "vfp": {"$ref": "#/$defs/syncTicks"},
+        "rotation": {"enum": [0, 90, 180, 270]},
+        "reset_pin": {"type": "integer", "minimum": -1, "maximum": 54},
+        "backlight_pin": {"type": "integer", "minimum": -1, "maximum": 54},
+        "backlight_hz": {"$ref": "#/$defs/hz"},
+        "backlight_active_low": {"type": "boolean"}
+      },
+      "if": {"properties": {"backlight_pin": {"minimum": 0}}},
+      "then": {"required": ["backlight_hz"]}
+    },
+    "gt911": {
+      "description": "Shared I2C bus, primary then optional alternate 7-bit address. Omitted reset and interrupt pins are disconnected.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["driver", "address"],
+      "properties": {
+        "driver": {"const": "gt911"},
+        "address": {"enum": [93, 20]},
+        "alternate_address": {"enum": [93, 20]},
+        "polling": {"type": "boolean", "default": true},
+        "reset_pin": {"$ref": "#/$defs/optionalPin"},
+        "int_pin": {"$ref": "#/$defs/optionalPin"}
+      },
+      "if": {"properties": {"address": {"const": 93}}},
+      "then": {"properties": {"alternate_address": {"const": 20}}},
+      "else": {"properties": {"alternate_address": {"const": 93}}},
+      "dependentSchemas": {
+        "polling": {
+          "if": {"properties": {"polling": {"const": false}}},
+          "then": {"required": ["int_pin"], "properties": {"int_pin": {"minimum": 0}}}
+        }
+      }
+    },
+    "es7210": {
+      "description": "External capture ADC on the shared I2C and I2S buses. Probe 7-bit addresses in order. Slots are zero-based physical TDM positions before DMA compaction.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["driver", "addresses", "tdm_slots", "mic_slot", "reference_slot"],
+      "properties": {
+        "driver": {"const": "es7210"},
+        "addresses": {
+          "type": "array", "minItems": 1, "maxItems": 4, "uniqueItems": true,
+          "items": {"enum": [64, 65, 66, 67]}
+        },
+        "tdm_slots": {"const": 4},
+        "mic_slot": {"type": "integer", "minimum": 0, "maximum": 3},
+        "reference_slot": {"type": "integer", "minimum": 0, "maximum": 3}
+      },
+      "not": {
+        "anyOf": [
+          {"properties": {"mic_slot": {"const": 0}, "reference_slot": {"const": 0}}},
+          {"properties": {"mic_slot": {"const": 1}, "reference_slot": {"const": 1}}},
+          {"properties": {"mic_slot": {"const": 2}, "reference_slot": {"const": 2}}},
+          {"properties": {"mic_slot": {"const": 3}, "reference_slot": {"const": 3}}}
+        ]
       }
     },
     "co5300": {
@@ -526,6 +1185,20 @@
       "required": ["driver", "cs_pin", "reset_pin", "transfer_pixels"],
       "properties": {
         "driver": {"enum": ["co5300"]},
+        "gap_x": {"type": "integer", "minimum": 0, "maximum": 65534, "multipleOf": 2},
+        "switch_only": {"type": "boolean"},
+        "init_commands": {
+          "type": "array", "minItems": 1, "maxItems": 256,
+          "items": {
+            "description": "[command, parameter bytes, delay in ms]",
+            "type": "array", "minItems": 3, "maxItems": 3,
+            "prefixItems": [
+              {"type": "integer", "minimum": 0, "maximum": 255},
+              {"type": "array", "maxItems": 255, "items": {"type": "integer", "minimum": 0, "maximum": 255}},
+              {"type": "integer", "minimum": 0, "maximum": 65535}
+            ]
+          }
+        },
         "cs_pin": {"$ref": "#/$defs/pin"},
         "reset_pin": {"$ref": "#/$defs/optionalPin"},
         "transfer_pixels": {"type": "integer", "minimum": 1, "maximum": 16777216},

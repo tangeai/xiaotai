@@ -46,8 +46,12 @@ typedef struct {
      * diagnostics. */
     void (*report)(void *ctx, xiaotai_hal_write_fn_t write, void *write_ctx);
 
-    /* Passed back unchanged as the first argument of every function above. */
+    /* Passed back unchanged as the first argument of every function in this table. */
     void *ctx;
+
+    /* [any] Optional independent touch part by index (FR-HAL-02); NULL when
+     * the board has no standalone touch part or uses legacy display->read_touch. */
+    const xiaotai_touch_t *(*touch)(void *ctx, size_t index);
 } xiaotai_board_ops_t;
 
 /* Optional getters used by generated tables for system-managed devices.

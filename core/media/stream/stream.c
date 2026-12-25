@@ -326,6 +326,8 @@ static int accept(uint32_t generation, unsigned format, uint32_t media_ms, const
      * A racing submission can only publish a retired ticket. */
     const unsigned round = atomic_load(&s.round);
     const unsigned turn = atomic_load(&s.turn);
+    if ((format == OPUS && !(s.cfg.opus || s.cfg.opus_downlink)) ||
+        (format == PCMA && s.cfg.opus)) return -EINVAL;
     if (format == OPUS && s.cfg.buffered && round != atomic_load(&s.admitted)) return -EAGAIN;
     if (!data || !len || len > AUDIO_MAX || (format == PCMA && len > XIAOTAI_PCMA_DOWN_MAX)) return -EINVAL;
     int samples = format == OPUS ? opus_packet_get_nb_samples(data, (opus_int32)len, 16000) :

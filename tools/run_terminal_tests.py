@@ -14,27 +14,27 @@ import build_linux
 
 ROOT = Path(__file__).resolve().parents[1]
 BASE = "port/host/os.c port/host/mem.c port/linux/worker.c"
-HAL = "hal/src/hal.c hal/src/integrated_av.c -DXIAOTAI_HAL_INTEGRATED_AV=1"
+HAL = "port/linux/av_streams.c hal/src/hal.c hal/src/integrated_av.c -DXIAOTAI_HAL_INTEGRATED_AV=1"
 MEDIA = "core/media/src/g711.c core/media/src/resample.c"
 SCALE = "hal/src/scaler.c -DXIAOTAI_HAL_SCALER=1 port/linux/rv1106/scaler.c"
 JSON = "common/json/src/json_parse.c common/json/src/json_query.c common/json/src/json_write.c"
 API = (f"net/api/src/api.c net/api/src/api_call.c net/discovery/src/discovery.c net/discovery/src/endpoint_url.c {JSON} "
-       "net/terminal/src/protocol.c net/terminal/src/wire.c")
-BINDING = "net/terminal/src/access_store.c net/terminal/src/binding.c net/terminal/src/service_session.c"
-CLOUD = (f"{API} {BINDING} net/api/src/api_http.c net/terminal/src/cloud.c net/terminal/src/channel.c "
-         "net/terminal/src/service_actions.c net/terminal/src/service_profile.c "
-         "net/terminal/src/analysis.c net/terminal/src/analysis_parse.c "
+       "net/api/async/protocol.c net/api/async/wire.c")
+BINDING = "net/api/async/access_store.c net/api/async/binding.c net/api/async/service_session.c"
+CLOUD = (f"{API} {BINDING} net/api/src/api_http.c net/api/async/cloud.c net/api/async/channel.c "
+         "net/api/async/service_actions.c net/api/async/service_profile.c "
+         "net/api/async/analysis.c net/api/async/analysis_parse.c "
          "port/linux/http.c port/common/http_rules.c port/linux/mqtt.c port/common/mqtt_config.c port/common/mqtt_stop.c "
          "port/host/sys.c port/host/digest.c port/common/clock_gate.c port/linux/clock.c")
 FRAMEWORK = ("common/framework/src/framework.c common/framework/src/settings.c common/framework/src/commands.c "
              "port/common/kv_worker.c port/host/kv_memory.c port/common/log_gate.c port/common/log_store.c "
-             "port/host/sys.c port/host/diag.c port/host/scratch.c -DXIAOTAI_FRAMEWORK_RESOURCE_LEASES=1")
+             "port/host/sys.c port/host/diag.c port/host/scratch.c")
 IDENTITY = " ".join(str(p.relative_to(ROOT)) for p in sorted((ROOT / "core/identity/src").glob("*.c")))
-SESSION = (f"app/terminal/src/console.c {JSON} tests/host/terminal/session_test.c core/cloud/src/first_bind.c core/terminal/src/approval.c core/terminal/src/model.c core/terminal/src/access.c "
-           "core/terminal/src/intents.c core/terminal/src/ui_state.c core/terminal/src/ui_contract.c core/terminal/src/provisioning.c "
-           f"core/terminal/src/session.c core/terminal/src/invitations.c core/terminal/src/conversation.c core/terminal/src/room.c "
-           f"core/terminal/src/monitor.c core/terminal/src/recognition.c core/terminal/src/vision_alarm.c "
-           f"tests/host/terminal/monitor_fake.c core/terminal/src/preferences.c port/host/digest.c {FRAMEWORK} {IDENTITY} port/linux/clock.c port/common/clock_gate.c "
+SESSION = (f"app/status_panel/companion/src/console.c {JSON} tests/host/terminal/session_test.c core/cloud/src/first_bind.c core/desk/companion/approval.c core/desk/companion/model.c core/desk/companion/access.c "
+           "core/desk/companion/intents.c core/desk/companion/ui_state.c core/desk/companion/ui_contract.c core/desk/companion/provisioning.c "
+           f"core/desk/companion/leases.c core/desk/companion/session.c core/desk/companion/invitations.c core/desk/companion/conversation.c core/desk/companion/room.c "
+           f"core/desk/companion/monitor.c core/desk/companion/recognition.c core/desk/companion/vision_alarm.c "
+           f"tests/host/terminal/monitor_fake.c core/desk/companion/preferences.c port/host/digest.c {FRAMEWORK} {IDENTITY} port/linux/clock.c port/common/clock_gate.c "
            "-ffunction-sections -Wl,--gc-sections")
 VISION = ("core/media/vision/worker.c core/media/vision/vision_rules.c core/media/vision/vision_flame.c "
           "hal/src/inference.c -DXIAOTAI_HAL_INFERENCE=1 port/linux/rv1106/vision_person.c")
@@ -53,25 +53,26 @@ STATION = (f"net/linux/tests/managed_test.c net/linux/managed.c net/linux/udp.c 
 TESTS = {
     "device": ("port/linux/tests/device_test.c port/linux/rv1106/attach.c -Iport/linux -Wl,-ldl", []),
     "tasks": ("port/linux/tests/task_lifetime_test.c", []),
-    "access": ("net/terminal/tests/access_store_test.c net/terminal/src/access_store.c", []),
-    "binding": (f"net/terminal/tests/binding_test.c {API} {BINDING} port/host/http.c port/common/http_rules.c port/host/sys.c port/host/digest.c "
+    "access": ("net/api/tests/async/access_store_test.c net/api/async/access_store.c", []),
+    "binding": (f"net/api/tests/async/binding_test.c {API} {BINDING} port/host/http.c port/common/http_rules.c port/host/sys.c port/host/digest.c "
                 "port/common/clock_gate.c port/linux/clock.c", ["libcjson"]),
-    "mqtt_cycles": ("port/linux/tests/mqtt_lifecycle_test.c port/linux/mqtt.c port/common/mqtt_config.c port/common/mqtt_stop.c", ["libmosquitto"]),
+    "mqtt_cycles": ("port/linux/tests/mqtt_lifecycle_test.c -Wl,--wrap=mosquitto_loop_write port/linux/mqtt.c port/common/mqtt_config.c port/common/mqtt_stop.c", ["libmosquitto"]),
     "runtime": ("common/framework/tests/runtime_test.c common/framework/src/runtime.c", []),
     "station": (STATION, []),
     "console": ("port/linux/tests/console_test.c port/common/console_text.c port/linux/console.c", []),
     "media_lease": ("port/linux/tests/media_lease_test.c port/linux/rv1106/media_lease.c", []),
     "local": ("port/linux/tests/local_test.c port/linux/local.c", []),
     "sound": (f"core/media/tests/sound_test.c {SOUND} -Wl,--wrap=xiaotai_mem_calloc", []),
-    "vision": (f"core/media/tests/vision_test.c core/terminal/src/vision_alarm.c {VISION} -Wl,--wrap=xt_detector_open", []),
-    "session": (f"{SESSION} -Wl,--wrap=xiaotai_kv_get", []),
-    "leases": (f"common/framework/tests/resource_leases_test.c {FRAMEWORK} -DXIAOTAI_LEASE_REVOKE_MS=100", []),
-    "link": ("net/terminal/tests/link_test.c net/terminal/src/access_store.c net/terminal/src/link.c net/terminal/src/wire.c", ["libcjson"]),
-    "cloud": (f"net/terminal/tests/cloud_test.c {CLOUD}", ["libcurl", "libcjson", "libmosquitto"]),
-    "protocol": (f"net/terminal/tests/protocol_test.c {API} port/host/sys.c port/host/digest.c port/linux/http.c port/common/http_rules.c", ["libcurl", "libcjson"]),
+    "vision": (f"core/media/tests/vision_test.c core/desk/companion/vision_alarm.c {VISION} -Wl,--wrap=xt_detector_open", []),
+    "auto_bind": (f"{SESSION} -Wl,--wrap=xiaotai_kv_get -Wl,--wrap=xiaotai_lease_request -Wl,--wrap=xiaotai_kv_flush", []),
+    "session": (f"{SESSION} -DXIAOTAI_BIND_REQUIRE_LOCAL_CONFIRM=1 -Wl,--wrap=xiaotai_kv_get -Wl,--wrap=xiaotai_lease_request -Wl,--wrap=xiaotai_kv_flush", []),
+    "leases": (f"tests/host/terminal/lease_test.c core/desk/companion/leases.c {FRAMEWORK} -Wl,--wrap=xiaotai_time_us", []),
+    "link": ("net/api/tests/async/link_test.c net/api/async/access_store.c net/api/async/link.c net/api/async/wire.c", ["libcjson"]),
+    "cloud": (f"net/api/tests/async/cloud_test.c {CLOUD}", ["libcurl", "libcjson", "libmosquitto"]),
+    "protocol": (f"net/api/tests/async/protocol_test.c {API} port/host/sys.c port/host/digest.c port/linux/http.c port/common/http_rules.c", ["libcurl", "libcjson"]),
     "transport": ("port/linux/tests/transport_test.c port/linux/http.c port/common/http_rules.c port/linux/mqtt.c port/common/mqtt_config.c port/common/mqtt_stop.c", ["libcurl", "libmosquitto"]),
     "kv": ("port/linux/tests/kv_file_test.c port/linux/kv_file.c", ["libcjson"]),
-    "integrated_av": (f"hal/tests/integrated_av_test.c {HAL} hal/src/panel.c hal/src/surface.c "
+    "integrated_av": (f"hal/tests/integrated_av_test.c {HAL} port/linux/panel_stream.c hal/src/panel.c hal/src/surface.c "
                       "hal/src/integrated_entry.c -DXIAOTAI_HAL_PANEL=1", []),
     "stream": (f"core/media/tests/stream_test.c core/media/stream/ingress.c core/media/stream/stream.c core/media/stream/pcm.c core/media/stream/h264.c {HAL} {MEDIA}", ["opus"]),
     "canvas": (f"core/media/tests/canvas_test.c core/media/stream/ingress.c core/media/stream/canvas.c {SCALE}", ["libjpeg"]),
@@ -92,9 +93,9 @@ def main():
         build = Path(folder)
         build_linux.stage(ROOT / "boards/luckfox/pico-ultra-w/board.json",
                           ROOT / "products/smart-terminal/product.json", build)
-        include = ["common/contract/include", "app/contract/include", "net/include", "net/src", "common/at/include", "common/eventlog/include", "app/terminal/include", "port/include", "port/common", "port/host/include", "hal/include",
+        include = ["net/include", "net/src", "common/at/include", "common/eventlog/include", "app/status_panel/companion/src", "port/include", "port/common", "port/host/include", "hal/include",
                    "net/api/include", "net/discovery/include", "common/json/include", "common/framework/include", "common/framework/internal", "core/media/include",
-                   "core/terminal/include", "core/identity/include", "net/terminal/include", "net/terminal/src", "net/rtc/include",
+                   "core/desk/include", "core/desk/companion", "core/identity/include", "net/api/async", "net/rtc/include",
                    "net/rtc/tirtc/include", "platforms/common/include"]
         flags = ["-std=gnu11", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-UNDEBUG", "-pthread"]
         if args.sanitize:
@@ -119,12 +120,12 @@ def main():
             native = args.native or name in {"tasks", "mqtt_cycles"}
             base = "port/linux/os.c port/linux/mem.c port/linux/worker.c" if native else BASE
             units = (files + " " + base).split()
-            if name == "session":
-                compile_deps.extend(["-Icore/cloud/src", "-Icore/identity/src"])
+            if name in {"session", "auto_bind"}:
+                compile_deps.extend(["-Icore/desk/src", "-Icore/cloud/src", "-Icore/identity/src"])
             options = [f for f in units if f.startswith("-") and not f.startswith("-Wl,")]
             includes = ["-I" + p for p in include]
             if name in {"integrated_av", "stream", "device"}:
-                includes.append("-I" + str(build / "generated"))
+                includes.extend(["-I" + str(build / "generated"), "-Iport/linux/include"])
             sources = [f for f in units if not f.startswith("-")]
 
             if name == "integrated_av":

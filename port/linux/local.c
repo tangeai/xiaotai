@@ -2,7 +2,7 @@
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
-#include "xiaotai/port/local.h"
+#include "local.h"
 #include "xiaotai/port/worker.h"
 #include "xiaotai/port/os.h"
 #include <errno.h>

@@ -90,7 +90,7 @@ void xt_h264_capture(void *ctx)
         }
         if (atomic_exchange(&s->key, false) || (wait_key && now - requested >= 250000)) {
             wait_key = true;
-            xt_hal_camera_key();
+            if (cam->request_keyframe) (void)cam->request_keyframe(cam->self);
             requested = now;
         }
         xiaotai_camera_frame_t f;
@@ -98,7 +98,7 @@ void xt_h264_capture(void *ctx)
         now = xiaotai_time_us();
         if (!rc) {
             last_frame = now;
-            bool key = xt_hal_camera_is_key();
+            bool key = f.key;
             if (f.captured_us < floor || f.captured_us > now + 50000 || now - f.captured_us > 500000 ||
                 atomic_load(&s->video_ready)) {
                 wait_key = true;

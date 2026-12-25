@@ -417,6 +417,7 @@ void cloud_repeat_room(Session *s)
                                  .entry = renew,
                                  .arg = job,
                                  .stack_bytes = 12288,
+                                 .stack = XIAOTAI_MEM_BULK,
                                  .priority = 4,
                                  .core = XIAOTAI_CORE_ANY};
     if (payload(&input, &job->request, &job->len) || xiaotai_task_create(&cfg, &job->task)) {

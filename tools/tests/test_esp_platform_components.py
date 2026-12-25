@@ -29,14 +29,12 @@ PROJECTS = tuple(
     project_dir(board_id)
     for board_id in (
         "lckfb-esp32s3",
-        "waveshare-esp32p4-touch-lcd-43c-v10",
     )
 )
 RICH_PLATFORM_CLIENT_PROJECTS = tuple(
     project_dir(board_id)
     for board_id in (
         "lckfb-esp32s3",
-        "waveshare-esp32p4-touch-lcd-43c-v10",
     )
 )
 
@@ -119,13 +117,7 @@ class EspPlatformComponentsTest(unittest.TestCase):
 
         szpi = (ROOT / "boards/lckfb/esp32s3/board_button.c").read_text()
         self.assertIn("BOARD_AI_BUTTON_GPIO", szpi)
-        for board_name in (
-            "esp32p4-touch-lcd-43c",
-        ):
-            config = (
-                ROOT / f"boards/waveshare/{board_name}/board_config.h"
-            ).read_text()
-            self.assertIn("HARDWARE_BOARD_AI_BUTTON_GPIO", config)
+        self.assertFalse((ROOT / "boards/waveshare/esp32p4-touch-lcd-43c/board_config.h").exists())
 
         for project_name in RICH_PLATFORM_CLIENT_PROJECTS:
             cmake = (

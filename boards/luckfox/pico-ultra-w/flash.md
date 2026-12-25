@@ -1,7 +1,9 @@
 <!-- SPDX-License-Identifier: MIT -->
 # 幸狐 Pico Ultra W 烧录与安装
 
-[中文](flash.md) · [English](flash.en.md) · [从源码编译](https://github.com/tangeai/xiaotai/blob/feat/rv1106-smart-terminal/docs/boards/rv1106/README.md#从源码生成安装包) · [已有小钛，更新应用](https://github.com/tangeai/xiaotai/blob/feat/rv1106-smart-terminal/docs/boards/rv1106/README.md#烧录与应用安装)
+[中文](flash.md) · [English](flash.en.md)
+
+源码编译和已有设备的更新步骤见同版本源码中的 `docs/boards/luckfox-pico-ultra-w/README.md`。
 
 适用 **RV1106 · Ultra W · eMMC · 720×720 屏 · GT911 · MIS5001**。新板分两次操作，先在 Windows 烧录幸狐系统，再用 USB 安装小钛。**整机烧录会清空板上数据，请先备份。已有小钛的设备不要重刷或使用首次安装器。**
 
@@ -18,7 +20,14 @@
 .\install.cmd check
 ```
 
-看到 **Package verified.** 再接板。这一步只在电脑上获取并校验音频配置、CA 证书集和许可。保留整个目录。[文件校验](https://github.com/tangeai/xiaotai/blob/feat/rv1106-smart-terminal/boards/luckfox/pico-ultra-w/download/README.md)
+看到 **Package verified.** 再接板。这一步只在电脑上获取并校验音频配置、CA 证书集和许可。保留整个目录。
+
+烧录前用 `Get-FileHash` 核对以下 SHA-256。应用 ZIP 以本次编译输出的摘要为准。
+
+| 文件 | SHA-256 |
+|---|---|
+| `Luckfox_Pico_Ultra_W_EMMC_250607.zip` | `224c1b461e1e4d5cf683308952d191ad81fc207f6349cb0ccaeecc10eed2f992` |
+| `update.img` | `62a0c5f1d4d60e39ff74bf9f0050cfadc74fbe337c74bff892467026b2abddce` |
 
 ## 2. 烧录幸狐系统
 

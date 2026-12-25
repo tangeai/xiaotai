@@ -40,9 +40,15 @@ def stage(board: Path, product: Path, build: Path) -> tuple[dict, dict]:
     values = {"DISPLAY_WIDTH": screen["width"], "DISPLAY_HEIGHT": screen["height"],
               "DISPLAY_BPP": screen["color_bits"], "CAMERA_WIDTH": cam["width"],
               "CAMERA_HEIGHT": cam["height"], "PCM_RATE": expected[-1]}
-    for feature in gen.product_registry.FEATURE_CAPABILITIES:
-        values["HAS_" + feature.upper()] = int(feature in selection["features"])
-    text = "/* Generated from the validated board and product. */\n#pragma once\n"
+    # The port sees only platform identity and physical facts. Product
+    # features remain in the generated product configuration for upper layers.
+    version, _ = gen.firmware_version(gen.ROOT)
+    identity = {"FIRMWARE_VERSION": version, "BOARD_PLATFORM": facts["platform"],
+                "BOARD_TARGET": facts["target"]}
+    text = "/* Generated from VERSION and board identity. */\n#pragma once\n"
+    text += "".join(f"#define XIAOTAI_{name} {gen.c_string(value)}\n" for name, value in identity.items())
+    (out / "xiaotai_platform_config.h").write_bytes(text.encode("ascii"))
+    text = "/* Generated from board peripherals. */\n#pragma once\n"
     text += "".join(f"#define XT_{name} {value}u\n" for name, value in values.items())
     (out / "xiaotai_board_gen.h").write_bytes(text.encode("ascii"))
     return facts, selection
@@ -118,6 +124,7 @@ def main(argv=None):
         if wake_kind and not (Path(env["KWS_RUNTIME"]) / "build-manifest.txt").exists():
             subprocess.run(["bash", "scripts/build-kws-runtime.sh", "arm"], cwd=profile, check=True, env=env)
         configure = ["cmake", "-S", str(gen.ROOT / facts["project_dir"]), "-B", str(build),
+                     "-DXIAOTAI_BIND_REQUIRE_LOCAL_CONFIRM=" + env.get("XIAOTAI_BIND_REQUIRE_LOCAL_CONFIRM", "OFF"),
                      "-DXT_GENERATED=" + str(build / "generated"),
                      "-DCMAKE_TOOLCHAIN_FILE=" + str(profile / "toolchain.cmake"),
                      "-DLVGL=" + env["XT_LVGL_DIR"], "-DDEPS=" + env["DEPS"],

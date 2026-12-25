@@ -13,7 +13,7 @@ license. provenance.json records URLs and SHA-256 hashes.
 
 Model and head.h have separate terms. The optional profiles select either
 the repository's Voice R2 pair or the licensed external v9.3 pair.
-See docs/boards/rv1106/README.md and port/linux/rv1106/tools/wake_profiles.json.
+See docs/boards/luckfox-pico-ultra-w/README.md and port/linux/rv1106/tools/wake_profiles.json.
 
 Contract
 ========

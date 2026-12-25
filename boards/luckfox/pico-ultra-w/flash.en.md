@@ -1,7 +1,9 @@
 <!-- SPDX-License-Identifier: MIT -->
 # Flash and install on Luckfox Pico Ultra W
 
-[中文](flash.md) · [English](flash.en.md) · [Build from source](https://github.com/tangeai/xiaotai/blob/feat/rv1106-smart-terminal/docs/boards/rv1106/README.en.md#build-the-usb-kit) · [Update an existing installation](https://github.com/tangeai/xiaotai/blob/feat/rv1106-smart-terminal/docs/boards/rv1106/README.en.md#install-the-application)
+[中文](flash.md) · [English](flash.en.md)
+
+For build instructions or an existing device, see `docs/boards/luckfox-pico-ultra-w/README.en.md` in the matching source checkout.
 
 For **RV1106 · Ultra W · eMMC · 720×720 screen · GT911 · MIS5001**. Flash the Luckfox system on Windows, then install Xiaotai over USB. **Flashing erases the board. Back up first. If Xiaotai is already installed, use the application update procedure.**
 
@@ -18,7 +20,14 @@ Install the [Rockchip USB driver](https://github.com/LuckfoxTECH/luckfox-aura-do
 .\install.cmd check
 ```
 
-Wait for **Package verified.** This downloads and verifies the audio configuration, CA bundle and license on the PC. Keep all files together. [Checksums](https://github.com/tangeai/xiaotai/blob/feat/rv1106-smart-terminal/boards/luckfox/pico-ultra-w/download/README.md)
+Wait for **Package verified.** This downloads and verifies the audio configuration, CA bundle and license on the PC. Keep all files together.
+
+Verify the following SHA-256 values with `Get-FileHash` before flashing. For the application ZIP, use the digest printed by your own build.
+
+| File | SHA-256 |
+|---|---|
+| `Luckfox_Pico_Ultra_W_EMMC_250607.zip` | `224c1b461e1e4d5cf683308952d191ad81fc207f6349cb0ccaeecc10eed2f992` |
+| `update.img` | `62a0c5f1d4d60e39ff74bf9f0050cfadc74fbe337c74bff892467026b2abddce` |
 
 ## 2. Flash the Luckfox system
 

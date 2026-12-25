@@ -18,7 +18,11 @@ class RepositoryLayoutTests(unittest.TestCase):
             ),
             "lckfb-bk7258": (
                 "boards/lckfb/bk7258/board.json",
-                "firmware/beken/bk7258/lckfb-bk7258-xiaotai",
+                "firmware/beken/app",
+            ),
+            "mgkfb-bk7258": (
+                "boards/mgkfb/bk7258/board.json",
+                "firmware/beken/app",
             ),
         }
         for board_id, (manifest_path, project_dir) in expected.items():
@@ -39,6 +43,8 @@ class RepositoryLayoutTests(unittest.TestCase):
             "docs/boards/lckfb-szpi-esp32s3-v101",
             "docs/boards/lckfb-bk7258-touch",
             "firmware/esp-idf/esp32s3/lckfb-szpi",
+            "firmware/beken/bk7258/lckfb-bk7258-xiaotai",
+            "firmware/beken/bk7258/mgkfb-bk7258-xiaotai",
         ):
             self.assertFalse((ROOT / obsolete_path).exists(), obsolete_path)
 

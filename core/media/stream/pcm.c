@@ -12,6 +12,7 @@ static void reset_input(Stream *s, xiaotai_media_down2_t *down)
 void xt_pcm_capture(void *ctx)
 {
     Stream *s = ctx;
+    _Static_assert(PCM_COUNT == 16000 / 50, "One 20 ms mono Opus packet per capture period");
     int16_t pcm[PCM_COUNT], reduced[PCM_COUNT / 2];
     xiaotai_media_down2_t down = {0};
     unsigned previous = UINT32_MAX, sequence = 0;

@@ -86,6 +86,12 @@ typedef struct {
 /* args.text: activity name, "" when none; args.value: the activity ID's
  * 32 bits at the transition (0 when none), not the current activity at delivery. */
 #define XIAOTAI_EVENT_ACTIVITY "activity.changed"
+/* Resource arbitration, published by the framework (v1.0.0).
+ * lease.changed carries xiaotai_lease_event_t from xiaotai/resource_lease.h.
+ * lease.idle has no payload. args.value is 1 on entering idle, 0 on leaving.
+ * Read xiaotai_lease_idle() again before acting on a queued observation. */
+#define XIAOTAI_EVENT_LEASE_CHANGED "lease.changed"
+#define XIAOTAI_EVENT_LEASE_IDLE "lease.idle"
 #define XIAOTAI_EVENT_FOREGROUND "app.foreground"   /* args.text: application name */
 /* The system was quiesced (args.value 1) or released (0); args.text: the reason
  * given to xiaotai_quiesce_begin (or to xiaotai_restart_request). */
@@ -375,23 +381,7 @@ void xiaotai_timer_cancel(uint32_t id);
 
 /* --------------------------------------------------------------- activities */
 
-#ifndef XIAOTAI_FRAMEWORK_RESOURCE_LEASES
-#define XIAOTAI_FRAMEWORK_RESOURCE_LEASES 0
-#endif
-
-#if XIAOTAI_FRAMEWORK_RESOURCE_LEASES
-/* Opt-in per-resource arbitration. Nonempty disjoint masks can coexist.
- * A higher priority conflicting request notifies all eligible owners and
- * returns BUSY until they call end. Retry asynchronously after cleanup.
- * The highest priority owner is projected as the foreground activity.
- * Resize is all-or-nothing and never preempts. The mask is an atomic snapshot.
- * The forced release count is read on the owner. */
-uint32_t xiaotai_activity_resources(void);
-uint32_t xiaotai_activity_forced_releases(void);
-xiaotai_err_t xiaotai_activity_resize(uint32_t id, uint32_t resources);
-#endif
-
-/* In the default compatibility profile the foreground activity owns the shared device: audio, the link, the camera
+/* The foreground activity owns the shared device: audio, the link, the camera
  * and the screen's focus. Modules begin one when a session starts (AI talk,
  * call, room, stream, recognition); an application may begin its own (an
  * alarm ringing). Whether a new activity preempts the current one is decided
@@ -423,9 +413,8 @@ typedef enum {
 typedef struct {
     const char *name;          /* priority table key: "call", "ai", "room", "stream", "recognition" */
     uint32_t resources;        /* XIAOTAI_RESOURCE_* */
-    /* [owner] With independent leases, begin cleanup and call activity_end
-     * after the resources are released. In the compatibility profile the
-     * activity is already gone and attachments have ended. */
+    /* [owner] The activity is gone; release its session. Not called for
+     * xiaotai_activity_end. Runs after the attachments' end(). */
     void (*revoked)(uint32_t id, xiaotai_revoke_t reason, void *ctx);
     void *ctx;
     /* The session's generation (the link's where the session has one); 0
@@ -906,6 +895,10 @@ bool xiaotai_framework_active(void);
 /* [any] Original storage error during a local read-only boot, or XIAOTAI_OK.
  * Published before any module initializes and immutable for the boot. */
 xiaotai_err_t xiaotai_storage_boot_error(void);
+/* [non-RT] At shutdown, after all writers stop, wait up to timeout_ms for
+ * accepted persistent writes across namespaces. Returns the store result.
+ * Independent of the framework instance and its optional settings backend. */
+xiaotai_err_t xiaotai_storage_flush(uint32_t timeout_ms);
 /* [any] Host tests only, never on the owner task and not during bootstrap.
  * Stop the owner loop and forget every registration. A borrowed caller can
  * be reset after startup has succeeded, even though its call has not returned. */

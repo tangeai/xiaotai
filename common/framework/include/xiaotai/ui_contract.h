@@ -46,7 +46,10 @@ enum {
     XIAOTAI_UI_WECHAT_VIDEO_DIAL = 21,
     XIAOTAI_UI_ROOM_SYNC = 22, /* read assignment only, never JOIN or START */
     XIAOTAI_UI_DEVICE_VIDEO_SENDONLY = 23,
-    XIAOTAI_UI_DEVICE_VIDEO_SENDRECV = 24
+    XIAOTAI_UI_DEVICE_VIDEO_SENDRECV = 24,
+    XIAOTAI_UI_REPROVISION = 25,       /* [local-only] enter Wi-Fi reprovisioning; external post returns NOT_ALLOWED */
+    XIAOTAI_UI_FACTORY_RESET = 26,     /* [local-only] local factory reset / rescue; external post returns NOT_ALLOWED */
+    XIAOTAI_UI_ROOM_JOIN_ASSIGNED = 27 /* refresh and join pre-assigned/recent room only; never creates a room */
 };
 
 /* ROOM_JOIN_INVITE only, including external console input. Both fields
@@ -68,10 +71,13 @@ typedef struct {
  * index and generation as DIAL. WeChat uses the first WeChat contact in
  * platform order for contacts_generation, or shows authorization guidance
  * if absent. ROOM_SYNC uses generation zero on explicit user entry only.
- * ROOM_JOIN uses the assigned room
- * or creates one if absent. ROOM_JOIN_INVITE requires a matching assignment
- * after joining, never falls back to creation. AI_START, either room join,
- * VIEW_OPEN and SET_OUTPUT use generation 0.
+ * ROOM_JOIN uses the assigned room or creates one if absent (touch UI).
+ * ROOM_JOIN_ASSIGNED refreshes and joins only a pre-assigned/recent room and
+ * never creates one. ROOM_JOIN_INVITE requires a matching assignment after
+ * joining, never falls back to creation. AI_START, room join variants,
+ * VIEW_OPEN, SET_OUTPUT, REPROVISION and FACTORY_RESET use generation 0.
+ * REPROVISION and FACTORY_RESET are local-only; external post returns
+ * NOT_ALLOWED.
  * For an existing call, binding or other session, echo its nonzero
  * generation, never "whichever is current". Zero every unused field. */
 typedef struct {
@@ -256,9 +262,10 @@ xiaotai_err_t xiaotai_ui_room_password_local(uint64_t room_generation, xiaotai_u
 /* [any task] One nonblocking copy per user action. OK means queued only.
  * BUSY on contention/full queue, NOT_FOUND if unregistered, INVALID_STATE
  * for disabled or stale targets. Recheck on owner dispatch. Only the local
- * input path may confirm personal approval. Open channels must use the
- * external entry, which returns NOT_ALLOWED for local-only actions
- * (including all binding actions). Never infer origin from payload. */
+ * input path may confirm personal approval or trigger local reprovisioning /
+ * factory reset. Open channels must use the external entry, which returns
+ * NOT_ALLOWED for local-only actions (including all binding actions,
+ * REPROVISION and FACTORY_RESET). Never infer origin from payload. */
 xiaotai_err_t xiaotai_ui_post(const xiaotai_ui_request_t *request);
 xiaotai_err_t xiaotai_ui_post_external(const xiaotai_ui_request_t *request);
 

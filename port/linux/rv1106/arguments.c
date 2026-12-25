@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
 #include "boot.h"
 #include "xt_linux.h"
-#include "xiaotai/port/local.h"
+#include "../local.h"
 #include "xiaotai/port/log.h"
-#include "xiaotai_product_config.h"
+#include "xiaotai_platform_config.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -98,7 +98,7 @@ int xt_boot_options(int argc,char **argv,xt_boot_t *o)
     const char *clear[]={"DEVICE_ID","DEVICE_KEY","DEVICE_MAC","TIRTC_INSECURE",
         "TIRTC_ENDPOINT","UP_AUDIO_FILE","UP_VIDEO_FILE","AI_AUDIO_FILE",NULL};
     for (int i=0;clear[i];++i) unsetenv(clear[i]);
-    if (setenv("XIAOTAI_STATE_DIR",o->state,1) || setenv("XIAOTAI_CA_FILE",o->ca,1) ||
+    if (setenv("HDR_MODE","0",1) || setenv("XIAOTAI_STATE_DIR",o->state,1) || setenv("XIAOTAI_CA_FILE",o->ca,1) ||
         setenv("TIRTC_CA_FILE",o->ca,1) || setenv("LUCKFOX_VQE_CONFIG",
         "/userdata/luckfox-tirtc/current/config/config_aivqe.json",0)) return 78;
     uint8_t selected=!strcmp(level,"info")?XIAOTAI_LOG_LEVEL_INFO:

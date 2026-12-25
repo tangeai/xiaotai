@@ -15,7 +15,8 @@ target_link_options(cloud_service PRIVATE
     -Wl,--wrap=xiaotai_random -Wl,--wrap=xiaotai_clock_synced -Wl,--wrap=xiaotai_clock_unix_ms
     -Wl,--wrap=xiaotai_mqtt_create_with_options -Wl,--wrap=xiaotai_mqtt_publish
     -Wl,--wrap=xiaotai_mqtt_subscribe -Wl,--wrap=xiaotai_mqtt_wait_stopped
-    -Wl,--wrap=xiaotai_mqtt_request_stop -Wl,--wrap=xiaotai_mqtt_create)
+    -Wl,--wrap=xiaotai_mqtt_request_stop -Wl,--wrap=xiaotai_mqtt_create
+    -Wl,--wrap=xiaotai_task_create)
 target_include_directories(cloud_service PRIVATE ../../rtc/include ../../rtc/tirtc/include)
 
 set_source_files_properties(live_pump_test.c ../src/live_pump.c PROPERTIES

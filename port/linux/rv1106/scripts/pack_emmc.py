@@ -290,7 +290,7 @@ def build(sdk, package, output):
         (image / "update.img").rename(kit / "update.img")
         for guide in ("flash.md", "flash.en.md"):
             shutil.copyfile(REPO / "boards/luckfox/pico-ultra-w" / guide, kit / guide)
-        info.update(board="rv1106", status="BUILD_VERIFIED_HIL_PENDING",
+        info.update(board="luckfox-pico-ultra-w", status="BUILD_VERIFIED_HIL_PENDING",
                     application_sha256=sha(archive), boot_sha256=sha(image / "boot.img"))
         (kit / "build-info.json").write_text(json.dumps(info, indent=2) + "\n", encoding="utf-8")
         sums = "".join(f"{sha(p)}  {p.name}\n" for p in sorted(kit.iterdir()))
