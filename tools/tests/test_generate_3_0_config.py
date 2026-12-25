@@ -621,7 +621,8 @@ class WiringTests(unittest.TestCase):
                     code = exc.code
             return code, output.getvalue()
 
-        wiring, budget, flash = (copy.deepcopy(self.board) for _ in range(3))
+        wiring, budget, flash, title = (copy.deepcopy(self.board) for _ in range(4))
+        title["vendor"] = "V" * 24  # Only rendering checks the on-screen name.
         # The registry accepts any positive capacity; only the partition layout knows which ones it can lay out.
         flash["resources"]["flash_bytes"] = 24 * 1024 * 1024
         del wiring["wiring"]["devices"]["network"]
@@ -631,6 +632,7 @@ class WiringTests(unittest.TestCase):
         for name, board, reason, patch in (("wiring", wiring, "wiring", contextlib.nullcontext()),
                                            ("budget", budget, "BUDGET", contextlib.nullcontext()),
                                            ("flash", flash, "flash capacity", contextlib.nullcontext()),
+                                           ("title", title, "XIAOTAI_DESK_BOARD_MAX", contextlib.nullcontext()),
                                            ("components", self.board, "xiaotai_hal_camera", drift)):
             with self.subTest(name), patch:
                 code, text = run(board)
@@ -1349,6 +1351,10 @@ class Negatives(unittest.TestCase):
         self.write(HOST_BOARD, self.changed(HOST_PRODUCT, arbitration={"policy": "phone", "ring_timeout_s": 45}))
         self.assertEqual(quiet_main(argv)[0], 1)
         self.assertEqual({p.name: p.read_bytes() for p in self.out.iterdir()}, before, "报了失败还改写了生成文件")
+        code, out = quiet_main([*argv, "--check"])  # 只比对时照旧把不一致的都列出来。
+        self.assertEqual(code, 1)
+        self.assertIn("xiaotai_hal_camera", out)
+        self.assertIn("内容和清单生成的不一致", out)
 
 
 RTOS_BOARD = dict(copy.deepcopy(HOST_BOARD), id="test-rtos-v3", vendor="Acme", model="Acme dev board",

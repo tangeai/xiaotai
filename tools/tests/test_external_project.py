@@ -6,10 +6,12 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from firmware import board_smoke
@@ -181,6 +183,24 @@ class ExternalProject(unittest.TestCase):
         self.assertEqual({e["path"] for e in errors if e["code"] == "OVER_BUDGET"},
                          {"/resources/" + k for k in resources["reserved_bytes"]})
         self.assertFalse((self.directory / "out").exists())
+
+    def test_refused_build_leaves_no_temporary_directory(self):
+        """Without --out, the default directory appears only after every check."""
+        temporary, updater = self.directory.parent / "tmp", self.directory / "factory/c6-updater.img"
+        temporary.mkdir()
+        updater.parent.mkdir(parents=True)
+        # Only staging looks at the adjacent factory image, so the manifests themselves stay valid.
+        shutil.copyfile(ROOT / "boards/waveshare/esp32p4-touch-lcd-43c/board.json", self.board)
+        updater.touch()
+        with mock.patch.dict(os.environ, TMPDIR=str(temporary)):
+            error, = json.loads(self.cli("build", self.directory, "--generate-only", code=2))
+            self.assertIn("factory updater", error["message"])
+            self.assertEqual(list(temporary.iterdir()), [])
+            updater.write_bytes(b"\xe9")
+            output = self.cli("build", self.directory, "--generate-only")
+        made, = temporary.iterdir()
+        self.assertEqual(output.count(f"Output: {made}"), 1, output)
+        self.assertEqual((made / "project/factory/c6-updater.img").read_bytes(), b"\xe9")
 
     def test_linked_simulator_prunes_modules_and_ui(self):
         self.check_pruning("sim")
