@@ -11,7 +11,7 @@
 #define FAULT XIAOTAI_ERR_TIMEOUT
 /* The entries in the order each operation touches them. */
 static const char *const save_keys[] = {"device_id", "secret", "client_id", "endpoint", "identity_v1"};
-static const char *const erase_keys[] = {"device_id", "secret", "client_id", "endpoint", "identity_v1"};
+static const char *const erase_keys[] = {"identity_v1", "device_id", "secret", "client_id", "endpoint"};
 enum { KEY_COUNT = sizeof(save_keys) / sizeof(save_keys[0]), FAIL_COMMIT = KEY_COUNT + 1 };
 static const xiaotai_identity_t before = {
     .device_id = "fixture-prior-id", .device_key = "fixture-prior-key", .client_id = "fixture-prior-client",
