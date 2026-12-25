@@ -19,7 +19,7 @@ Connect the board’s Type-C port to the computer with a USB data cable. Close a
 The full image overwrites saved Wi-Fi credentials, device binding and service-discovery settings in NVS. After flashing, configure Wi-Fi and bind the device again.
 
 1. Open the [XiaoTai Web Flasher](https://xiaotai.chat/web-flasher/) in desktop Chrome or Edge. Under **芯片平台** (chip platform), select **乐鑫 Espressif（ESP32 系列）**. Click **连接设备** (connect device) and select the board’s serial port in the browser prompt. If the connection fails, hold BOOT while cycling power, release BOOT and select the port again. Check that the tool detects ESP32-S3.
-2. Under **小钛固件** (published firmware), choose **立创实战派开发板 · ESP32-S3** under **开发板** (board), then choose the **固件版本** (version) entry labeled `xiaotai` that matches the release on the downloads page.
+2. Under **小钛固件** (published firmware), choose **立创实战派开发板 · ESP32-S3** under **开发板型号** (board model), then choose the **固件版本** (version) entry labeled `xiaotai` that matches the release on the downloads page.
    If you already have the BIN, choose **本地 BIN** (local BIN) and open the [release file](../../downloads.en.md#lckfb-esp32s3) named `v<release-version>_lckfb-esp32s3_merged.bin`.
 3. Confirm the complete image starts at `0x0` and click **开始烧录** (start flashing). Keep the board connected until **烧录过程** (flash log) reports completion.
 4. After reboot, open **串口日志** (serial log) at 115200 baud. Look for project name `lckfb_esp32s3_xiaotai` and compare the reported firmware version with the embedded version in the release notes.
@@ -139,7 +139,7 @@ See [Interaction profiles §1.3 (Chinese)](../../product/PRODUCT_INTERACTION_PRO
 | ESP-IDF | `v6.1.1`, commit `051e4c4eb20346e043cdd47bc388fde75ff8af63` | [Official repository](https://github.com/espressif/esp-idf/tree/051e4c4eb20346e043cdd47bc388fde75ff8af63) | — |
 | C/C++ compiler | `xtensa-esp-elf-gcc 15.2.0`, build `esp-15.2.0_20251204` | [ESP-IDF tools manifest](https://github.com/espressif/esp-idf/blob/051e4c4eb20346e043cdd47bc388fde75ff8af63/tools/tools.json) | Installer verifies downloads against the manifest |
 | TiRTC | 2.6.3, `libTiRTC.a` | — | `d6c6176aa845df1153e02ff043d4f640e8e73e823e15b267631e14e639d35fe9` |
-| ESP-IDF components | ESP-SR 2.4.7, LVGL 8.3.11, `esp_codec_dev` 1.6.2, `esp32-camera` 2.1.7, `esp_jpeg` 1.3.1 | [Dependency lockfile](../../../firmware/esp-idf/esp32s3/lckfb-esp32s3-xiaotai/dependencies.lock) | — |
+| ESP-IDF components | ESP-SR 2.4.7, LVGL 8.3.11, `esp_codec_dev` 1.6.2, `esp32-camera` 2.1.7, `esp_jpeg` 1.3.2 | [Dependency lockfile](../../../firmware/esp-idf/esp32s3/lckfb-esp32s3-xiaotai/dependencies.lock) | — |
 | Board components | ES7210, ES8311, touch and display components | — | — |
 
 The dependency lockfile and TiRTC component manifest define the complete resolved versions.
@@ -177,7 +177,7 @@ xiaotai/
     ├── components/starter_voice/           # Wake model and board voice settings
     ├── components/starter_product/         # UI and product resources
     ├── tools/                               # Project host-test entry points
-    └── *-contract.json                      # Hardware, interaction, media contracts
+    └── hardware-ir.json                    # Hardware facts and evidence grades
 ```
 
 `build/` is generated output, not a source entry point. Update dependencies through `idf_component.yml` and the lockfile; do not edit downloaded `managed_components/` copies directly.
@@ -200,7 +200,7 @@ xiaotai/
 
 1. Read root [`AGENTS.md` (Chinese)](../../../AGENTS.md), [`ARCHITECTURE.md`](../../../ARCHITECTURE.en.md), and [Testing](../../../tests/README.en.md) to identify the correct layer.
 2. Before UI, button, or voice-interaction changes, read [Interaction profiles (Chinese)](../../product/PRODUCT_INTERACTION_PROFILES.md).
-3. For hardware changes, check `hardware-ir.json` and contracts; do not infer exact parts or pins from similar boards.
+3. For hardware changes, check `hardware-ir.json` and the [Media contract (Chinese)](../../product/MEDIA_CONTRACT.md); do not infer exact parts or pins from similar boards.
 4. Complete public interfaces and host tests, integrate board code, then validate on hardware as described below.
 
 ## Building

@@ -20,7 +20,7 @@
 完整镜像会覆盖 NVS 中的 Wi-Fi 凭证、设备绑定和服务发现地址。烧录后需要重新配网、绑定。
 
 1. 用电脑上的 Chrome 或 Edge 打开[小钛网页烧录工具](https://xiaotai.chat/web-flasher/)。在 **芯片平台** 选择 **乐鑫 Espressif（ESP32 系列）**，点击 **连接设备**，在浏览器弹窗中选择本板串口。若连接失败，按住 BOOT 重新上电，松开 BOOT 后重选串口。确认识别到 ESP32-S3。
-2. 在 **小钛固件** 下选择 **立创实战派开发板 · ESP32-S3**。在 **固件版本** 中选择标有 `xiaotai`、版本号与下载页一致的条目。
+2. 在 **小钛固件** 下的 **开发板型号** 中选择 **立创实战派开发板 · ESP32-S3**。在 **固件版本** 中选择标有 `xiaotai`、版本号与下载页一致的条目。
    已下载[发布镜像](../../downloads.md#lckfb-esp32s3)时，切换到 **本地 BIN**，打开 `v<发行版本>_lckfb-esp32s3_merged.bin`。
 3. 确认完整镜像起始地址为 `0x0`，点击 **开始烧录**。写入期间保持 USB 连接，在 **烧录过程** 中查看结果。
 4. 设备重启后，打开 **串口日志**，波特率设为 115200。确认项目名为 `lckfb_esp32s3_xiaotai`，再将日志中的固件版本与发布说明里的内嵌版本对照。
@@ -148,7 +148,7 @@ AEC 输出的 16 kHz PCM；H5 和语音呼叫仍降采样到 8 kHz，AI 下行�
 | ESP-IDF | `v6.1.1`，提交 `051e4c4eb20346e043cdd47bc388fde75ff8af63` | [Espressif 官方仓库](https://github.com/espressif/esp-idf/tree/051e4c4eb20346e043cdd47bc388fde75ff8af63) | 无 |
 | C/C++ 编译器 | `xtensa-esp-elf-gcc 15.2.0`，构建标识 `esp-15.2.0_20251204` | [ESP-IDF 工具清单](https://github.com/espressif/esp-idf/blob/051e4c4eb20346e043cdd47bc388fde75ff8af63/tools/tools.json) | 无，安装器按工具清单校验下载文件 |
 | TiRTC | 2.6.3，`libTiRTC.a` | 无 | `d6c6176aa845df1153e02ff043d4f640e8e73e823e15b267631e14e639d35fe9` |
-| ESP-IDF 组件 | ESP-SR 2.4.7、LVGL 8.3.11、`esp_codec_dev` 1.6.2、`esp32-camera` 2.1.7、`esp_jpeg` 1.3.1 | [工程依赖锁定文件](../../../firmware/esp-idf/esp32s3/lckfb-esp32s3-xiaotai/dependencies.lock) | 无 |
+| ESP-IDF 组件 | ESP-SR 2.4.7、LVGL 8.3.11、`esp_codec_dev` 1.6.2、`esp32-camera` 2.1.7、`esp_jpeg` 1.3.2 | [工程依赖锁定文件](../../../firmware/esp-idf/esp32s3/lckfb-esp32s3-xiaotai/dependencies.lock) | 无 |
 | 板级组件 | ES7210、ES8311、触摸与屏幕组件 | 无 | 无 |
 
 组件的完整解析版本以工程依赖锁定文件和 TiRTC 组件 manifest（依赖清单）为准。
@@ -186,7 +186,7 @@ xiaotai/
     ├── components/starter_voice/           # 唤醒模型和板级语音配置
     ├── components/starter_product/         # 本板使用的页面资源和产品资源
     ├── tools/                               # 本工程主机测试入口
-    └── *-contract.json                      # 硬件、交互和媒体契约
+    └── hardware-ir.json                    # 硬件事实和证据等级
 ```
 
 `build/` 是构建生成目录，不是源码入口。依赖组件通过 `idf_component.yml` 和锁定文件
@@ -211,7 +211,7 @@ xiaotai/
 1. 先读根目录 [`AGENTS.md`](../../../AGENTS.md)、[`ARCHITECTURE.md`](../../../ARCHITECTURE.md)
    和[测试说明](../../../tests/README.md)，确认改动属于产品、平台还是板级代码。
 2. 修改页面、按键或语音交互前，再读[产品交互规范](../../product/PRODUCT_INTERACTION_PROFILES.md)。
-3. 涉及硬件时核对 `hardware-ir.json` 和对应契约；准确器件与引脚不能从相似板卡推断。
+3. 涉及硬件时核对 `hardware-ir.json` 和[媒体合同](../../product/MEDIA_CONTRACT.md)；准确器件与引脚不能从相似板卡推断。
 4. 先完成公共接口和主机测试，再接入板级实现，最后按本页“测试”章节做实板验证。
 
 ## 编译
