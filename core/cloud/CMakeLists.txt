@@ -2,7 +2,7 @@
 # First binding uses the cloud service and verified identity storage.
 option(XIAOTAI_BIND_REQUIRE_LOCAL_CONFIRM
        "Require local physical key/touch confirmation during first binding" OFF)
-set(cloud_sources src/cloud.c src/first_bind.c src/live_binding.c)
+set(cloud_sources src/cloud.c src/desk_ui_selftest.c src/first_bind.c src/live_binding.c)
 if(ESP_PLATFORM)
     list(TRANSFORM cloud_sources PREPEND "${CMAKE_CURRENT_LIST_DIR}/")
     idf_component_register(SRCS ${cloud_sources} INCLUDE_DIRS "${CMAKE_CURRENT_LIST_DIR}/include"

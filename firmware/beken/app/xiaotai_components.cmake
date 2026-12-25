@@ -301,7 +301,7 @@ endif()")
     _xt_prefix(_srcs "${repo_root}/core/desk"
         src/desk.c src/desk_status.c src/live_business.c src/live_diagnostics.c
         src/live_session.c src/live_session_view.c src/live_session_call.c
-        src/live_session_room.c src/live_session_ai.c)
+        src/live_session_room.c src/live_session_ai.c src/desk_ui.c)
     _xt_prefix(_incs "${repo_root}/core/desk" include)
     _xt_write_component("${comp_root}" "xiaotai_desk"
         "armino_component_register(
@@ -322,7 +322,7 @@ endif()")
 )")
 
     _xt_prefix(_srcs "${repo_root}/core/cloud"
-        src/cloud.c src/first_bind.c src/live_binding.c assembly/live_start.c)
+        src/cloud.c src/desk_ui_selftest.c src/first_bind.c src/live_binding.c assembly/live_start.c)
     _xt_prefix(_incs "${repo_root}/core/cloud" include assembly)
     _xt_prefix(_priv "${repo_root}/core/cloud" src "${repo_root}/core/desk/src" "${repo_root}/core/identity/src")
     _xt_write_component("${comp_root}" "xiaotai_cloud"

@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: MIT
 xiaotai_host_test(cloud SOURCES cloud_test.c LINK xiaotai_cloud)
+xiaotai_host_test(cloud_desk_ui SOURCES desk_ui_selftest_test.c LINK xiaotai_cloud TIMEOUT 30)
 # A blank board's binding end to end: code, grant, the identity stored and
 # loaded again after a restart, the signed login.
 xiaotai_host_require(xiaotai_identity xiaotai_framework)

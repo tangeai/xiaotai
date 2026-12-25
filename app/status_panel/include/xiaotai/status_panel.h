@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 #pragma once
-/* Status panel: draws the desk's live status (xiaotai/desk_status.h) as text
+/* Status panel: draws the desk's live status (xiaotai/desk_ui_contract.h) as text
  * lines on an RGB565 screen, a title band and one band per line, with a 5x7
  * bitmap font scaled to the screen. A screen too small for that (a 128x64
  * monochrome OLED, through a part that takes RGB565) gets the compact layout:
@@ -17,7 +17,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#include "xiaotai/desk_status.h"
+#include "xiaotai/desk_ui_contract.h"
 #include "xiaotai/port/err.h"
 
 #ifdef __cplusplus
