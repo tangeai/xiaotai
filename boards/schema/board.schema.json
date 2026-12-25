@@ -1376,7 +1376,10 @@
       "properties": {
         "driver": {"enum": ["dvp"]},
         "power_pin": {"$ref": "#/$defs/expander_output"},
-        "xclk_pin": {"$ref": "#/$defs/pin"},
+        "xclk_pin": {
+          "$ref": "#/$defs/optionalPin",
+          "description": "Use -1 for a board-supplied clock and set xclk_hz to its actual frequency."
+        },
         "xclk_hz": {"$ref": "#/$defs/hz"},
         "xclk_timer": {"type": "integer", "minimum": 0, "maximum": 3},
         "xclk_channel": {"type": "integer", "minimum": 0, "maximum": 7},
