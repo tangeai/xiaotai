@@ -204,7 +204,8 @@ python3 "$repo_dir/tools/build.py" --validate
 # Compile HAL contracts as separate translation units without linking backends.
 hal_contracts=(-I"$repo_dir/hal/include" -I"$repo_dir/port/include" -Wall -Wextra -Werror -fsyntax-only
                "$repo_dir/hal/tests/audio_aec_contract.c" "$repo_dir/hal/tests/audio_handoff_contract.c"
-               "$repo_dir/hal/tests/video_encoder_contract.c")
+               "$repo_dir/hal/tests/video_encoder_contract.c"
+               "$repo_dir/hal/tests/video_decoder_contract.c")
 cc -std=c11 "${hal_contracts[@]}"
 c++ -std=c++17 -x c++ "${hal_contracts[@]}"
 # Check both public media endpoints without linking a codec or device.
