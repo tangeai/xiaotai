@@ -1898,6 +1898,109 @@ static void test_idle_3s_reprovision_and_10s_rescue_disambiguation(void)
     xiaotai_live_ui_reset();
 }
 
+static void hold_main(uint32_t ms, bool *acted)
+{
+    bool now = false;
+    *acted = false;
+    poll_keys_at(NULL, XIAOTAI_LIVE_KEY_PRESSED, &now);
+    *acted |= now;
+    for (uint32_t t = 0U; t < ms; t += 20U) {
+        advance_ms(20U);
+        poll_keys_at(NULL, 0U, &now);
+        *acted |= now;
+    }
+    poll_keys_at(NULL, XIAOTAI_LIVE_KEY_RELEASED, &now);
+    *acted |= now;
+    advance_ms(400U); /* past the double-click window */
+    poll_keys_at(NULL, 0U, &now);
+    *acted |= now;
+}
+
+/* A board with one key and no touch: every binding page has a way out by key. */
+static void test_binding_page_keys(void)
+{
+    static const xiaotai_live_display_t single_key = {
+        .poll = asm_poll_cb,
+        .declared_keys = XIAOTAI_LIVE_KEY_CAPS_EXPLICIT | XIAOTAI_LIVE_KEY_CAP_MAIN,
+    };
+    static const struct {
+        uint8_t state, provisioning;
+        unsigned click, hold_3s, hold_10s; /* expected action, 0 for none */
+    } cases[] = {
+        {XIAOTAI_UI_BIND_FAILED, XIAOTAI_UI_SETUP_OFF, XIAOTAI_UI_BIND_RETRY, XIAOTAI_UI_REPROVISION,
+         XIAOTAI_UI_FACTORY_RESET},
+        {XIAOTAI_UI_BIND_SAVE_FAILED, XIAOTAI_UI_SETUP_OFF, XIAOTAI_UI_BIND_RETRY, XIAOTAI_UI_REPROVISION,
+         XIAOTAI_UI_FACTORY_RESET},
+        /* A click does not cancel a valid code. */
+        {XIAOTAI_UI_BIND_WAITING, XIAOTAI_UI_SETUP_OFF, 0U, XIAOTAI_UI_REPROVISION, XIAOTAI_UI_FACTORY_RESET},
+        /* Not while the identity is written, nor while Wi-Fi is being set up. */
+        {XIAOTAI_UI_BIND_SAVING, XIAOTAI_UI_SETUP_OFF, 0U, 0U, 0U},
+        {XIAOTAI_UI_BIND_FAILED, XIAOTAI_UI_SETUP_WAITING, 0U, 0U, 0U},
+    };
+    for (size_t i = 0U; i < sizeof cases / sizeof cases[0]; ++i) {
+        const unsigned want[] = {cases[i].click, cases[i].hold_3s, cases[i].hold_10s};
+        const uint32_t held[] = {100U, 3500U, 10200U};
+        for (size_t k = 0U; k < 3U; ++k) {
+            xiaotai_live_ui_reset();
+            g_fw_active = false;
+            g_snap_err = g_poll_err = XIAOTAI_OK;
+            g_post_busy_left = g_post_count = 0U;
+            g_now_us = 4000000;
+            memset(&g_snap, 0, sizeof g_snap);
+            g_snap.binding.generation = 9U;
+            g_snap.binding.state = cases[i].state;
+            g_snap.provisioning = cases[i].provisioning;
+            assert(xiaotai_live_ui_install(&single_key) == XIAOTAI_OK);
+            bool acted = false;
+            hold_main(held[k], &acted);
+            assert(acted == (want[k] != 0U) && g_post_count == (want[k] ? 1U : 0U));
+            if (want[k]) {
+                assert(g_last_post.action == want[k]);
+                assert(g_last_post.generation == (want[k] == XIAOTAI_UI_BIND_RETRY ? 9U : 0U));
+            }
+        }
+    }
+    xiaotai_live_ui_reset();
+
+    /* The other keys keep to the standby holds and start nothing here. */
+    static const xiaotai_live_display_t keys = {
+        .poll = asm_poll_cb,
+        .declared_keys = XIAOTAI_LIVE_KEY_CAPS_EXPLICIT | XIAOTAI_LIVE_KEY_CAP_MAIN | XIAOTAI_LIVE_KEY_CAP_PTT |
+                         XIAOTAI_LIVE_KEY_CAP_CALL | XIAOTAI_LIVE_KEY_CAP_VOL_UP | XIAOTAI_LIVE_KEY_CAP_VOL_DOWN,
+    };
+    g_post_count = 0U;
+    g_snap.provisioning = XIAOTAI_UI_SETUP_OFF;
+    g_snap.contacts_generation = 5U;
+    assert(xiaotai_live_ui_install(&keys) == XIAOTAI_OK);
+    bool acted = false;
+    poll_keys_at(NULL, XIAOTAI_LIVE_KEY_PTT_PRESSED, &acted);
+    advance_ms(100U);
+    poll_keys_at(NULL, XIAOTAI_LIVE_KEY_PTT_RELEASED, &acted);
+    advance_ms(400U);
+    poll_keys_at(NULL, XIAOTAI_LIVE_KEY_CALL_PRESSED, &acted);
+    advance_ms(100U);
+    poll_keys_at(NULL, XIAOTAI_LIVE_KEY_CALL_RELEASED, &acted);
+    advance_ms(400U);
+    poll_keys_at(NULL, 0U, &acted);
+    assert(g_post_count == 0U);
+
+    poll_keys_at(NULL, XIAOTAI_LIVE_KEY_VOL_UP_PRESSED, &acted);
+    advance_ms(3000U);
+    poll_keys_at(NULL, 0U, &acted);
+    assert(acted && g_post_count == 1U && g_last_post.action == XIAOTAI_UI_REPROVISION);
+    poll_keys_at(NULL, XIAOTAI_LIVE_KEY_VOL_UP_RELEASED, &acted);
+    advance_ms(400U);
+    poll_keys_at(NULL, 0U, &acted);
+
+    g_post_count = 0U;
+    poll_keys_at(NULL, XIAOTAI_LIVE_KEY_VOL_UP_PRESSED | XIAOTAI_LIVE_KEY_VOL_DOWN_PRESSED, &acted);
+    advance_ms(5000U);
+    poll_keys_at(NULL, 0U, &acted);
+    assert(acted && g_post_count == 1U && g_last_post.action == XIAOTAI_UI_FACTORY_RESET);
+    poll_keys_at(NULL, XIAOTAI_LIVE_KEY_VOL_UP_RELEASED | XIAOTAI_LIVE_KEY_VOL_DOWN_RELEASED, &acted);
+    xiaotai_live_ui_reset();
+}
+
 static void test_combo_vol_up_down_suppresses_single_keys_and_rescues(void)
 {
     xiaotai_live_ui_reset();
@@ -3138,6 +3241,7 @@ int main(void)
     test_gesture_short_double_long_and_debounce();
     test_room_main_ptt_250ms_and_double_leave();
     test_idle_3s_reprovision_and_10s_rescue_disambiguation();
+    test_binding_page_keys();
     test_combo_vol_up_down_suppresses_single_keys_and_rescues();
     test_independent_ptt_and_call_keys();
     test_touch_room_page_auto_release_mic();

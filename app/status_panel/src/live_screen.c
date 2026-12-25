@@ -1665,9 +1665,19 @@ static xiaotai_err_t dispatch_main_key(const xiaotai_live_screen_t *screen, uint
     return post_action(XIAOTAI_UI_AI_START, 0U, 0U, 0U);
 }
 
+/* The binding page holds nothing a key could interrupt, except while saving.
+ * A board with keys only has no other way out of it than retry, a new network or a reset. */
+static bool binding_takes_keys(const xiaotai_ui_snapshot_t *snap)
+{
+    return snap->provisioning == XIAOTAI_UI_SETUP_OFF &&
+           (snap->binding.state == XIAOTAI_UI_BIND_WAITING || snap->binding.state == XIAOTAI_UI_BIND_FAILED ||
+            snap->binding.state == XIAOTAI_UI_BIND_SAVE_FAILED);
+}
+
 static xiaotai_key_ctx_t snapshot_key_ctx(const xiaotai_ui_snapshot_t *snap)
 {
     if (snap->provisioning != XIAOTAI_UI_SETUP_OFF) return XIAOTAI_KEY_CTX_PROVISIONING;
+    if (binding_takes_keys(snap)) return XIAOTAI_KEY_CTX_IDLE; /* the standby holds; see dispatch for clicks */
     if (snap->binding.state == XIAOTAI_UI_BIND_PENDING_CONFIRM) return XIAOTAI_KEY_CTX_BIND_CONFIRM;
     if (binding_is_foreground(snap->binding.state)) return XIAOTAI_KEY_CTX_PROVISIONING;
     if (call_answerable(&snap->call)) return XIAOTAI_KEY_CTX_RINGING;
@@ -1723,6 +1733,14 @@ static xiaotai_err_t dispatch_gesture_event(const xiaotai_ui_snapshot_t *snap, x
     if (ev->key == XIAOTAI_KEY_ID_VOL_UP || ev->key == XIAOTAI_KEY_ID_VOL_DOWN) {
         if (ev->kind == XIAOTAI_KEY_GESTURE_SHORT) {
             return adjust_volume(snap, ev->key == XIAOTAI_KEY_ID_VOL_UP, acted);
+        }
+        return XIAOTAI_OK;
+    }
+
+    if (binding_takes_keys(snap)) {
+        if (ev->key == XIAOTAI_KEY_ID_MAIN && ev->kind == XIAOTAI_KEY_GESTURE_SHORT &&
+            snap->binding.state != XIAOTAI_UI_BIND_WAITING) {
+            return post_with_acted(XIAOTAI_UI_BIND_RETRY, snap->binding.generation, 0U, 0U, acted);
         }
         return XIAOTAI_OK;
     }
