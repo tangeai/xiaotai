@@ -118,7 +118,8 @@ typedef struct {
 
 /* Fills XIAOTAI_DESK_STATUS_LINES lines, upper-case ASCII, the first one the
  * title. A line's text and tone depend on the snapshot only, so two snapshots
- * whose line i is equal draw line i the same. */
+ * whose line i is equal draw line i the same. A NULL status reads as a desk
+ * that has not started; lines is required, with room for all of them. */
 void xiaotai_desk_status_lines(const xiaotai_desk_status_t *status,
                                xiaotai_desk_status_line_t lines[XIAOTAI_DESK_STATUS_LINES]);
 
@@ -140,7 +141,8 @@ xiaotai_err_t xiaotai_desk_frame(const char *text, size_t length);
 
 /* Events the signalling bridge follows, emitted as the presence connection
  * does: FRAME with the frame's text as data, CHANGED with args.value 1 for
- * online and 0 for offline. */
+ * online and 0 for offline. ① emits them only in the desk sample, to inject
+ * loopback frames inside the process; a live product leaves them to ④a. */
 #define XIAOTAI_BRIDGE_EVENT_FRAME "presence.frame"
 #define XIAOTAI_BRIDGE_EVENT_CHANGED "presence.changed"
 
@@ -152,7 +154,7 @@ typedef struct {
     uint32_t send_failures;
 } xiaotai_bridge_stats_t;
 
-/* [any] Counters since the last configuration. */
+/* [any] Counters since the last configuration. NULL is ignored. */
 void xiaotai_bridge_stats(xiaotai_bridge_stats_t *stats);
 
 /* ------------------------------------------------------- sample and checks */
@@ -167,8 +169,10 @@ typedef struct {
  * errors propagate unchanged and leave out untouched. */
 xiaotai_err_t xiaotai_desk_ui_sample_contacts(xiaotai_desk_ui_contacts_t *out);
 
-/* The strings are read during the call only; a NULL device_base selects
- * the sample default. Missing or oversized profile fields fail their stage. */
+/* The strings are read during the call only and never cut: one too long for
+ * the service counts as empty. A NULL device_base selects the sample default;
+ * an empty one fails the binding stage, an empty call_base the contacts stage,
+ * and a NULL or empty version, chip or board the profile stage. */
 typedef struct {
     const char *device_base; /* discovery "device" */
     const char *call_base;   /* discovery "call"; NULL: the device's */
@@ -188,9 +192,12 @@ typedef struct {
 
 /* [worker, one at a time] The business API's loopback self-test: binding,
  * grant, login, profile, contacts and injected faults against a local server.
- * Blocks until done; no network, no live identity or session.
- * XIAOTAI_OK: every stage passed. XIAOTAI_FAIL: out holds the stages reached.
- * XIAOTAI_ERR_NO_MEM: not run. XIAOTAI_ERR_INVALID_ARG on NULL. */
+ * Blocks until done; no network, no live identity or session. One at a time is
+ * the caller's duty: a second concurrent call is not detected, no
+ * XIAOTAI_ERR_BUSY comes back.
+ * XIAOTAI_OK: every stage passed. XIAOTAI_FAIL: out holds the stages reached,
+ * the others are zero. XIAOTAI_ERR_NO_MEM: no workspace, out is all zero.
+ * XIAOTAI_ERR_INVALID_ARG: config or out is NULL, out is left untouched. */
 xiaotai_err_t xiaotai_desk_ui_api_selftest(const xiaotai_desk_ui_api_config_t *config,
                                            xiaotai_desk_ui_api_report_t *out);
 
