@@ -20,6 +20,8 @@
 #include <components/bk_camera_ctlr_types.h>
 #include <components/log.h>
 #include <driver/gpio.h>
+#include <driver/h264.h>
+#include <frame_buffer.h>
 #include <gpio_driver.h>
 #include <stdatomic.h>
 #include <string.h>
@@ -27,7 +29,7 @@
 #include "xiaotai/port/os.h"
 
 #define BK_CAMERA_MAX_ENDPOINTS 2U
-#define BK_CAMERA_QUEUE_DEPTH 2U
+#define BK_CAMERA_QUEUE_DEPTH 4U
 #define BK_CAMERA_SCCB_LOCK_TIMEOUT_MS 2000U
 #define BK_CAMERA_POWER_SETTLE_MS 100U
 #define BK_GPIO_INVALID 0xFFU
@@ -51,6 +53,7 @@ struct xiaotai_stream {
     uint32_t height;
     uint32_t sccb_controller;
     int power_pin;
+    int shared_power_pin;
     bk_camera_ctlr_handle_t ctlr;
     xiaotai_mutex_t lock;
     xiaotai_queue_t frames;
@@ -72,6 +75,7 @@ static bk_camera_endpoint_t s_endpoints[BK_CAMERA_MAX_ENDPOINTS] = {
             .pwdn_pin = 40,
             .reset_pin = 41,
             .power_pin = -1,
+            .shared_power_pin = -1,
         },
     },
 };
@@ -87,9 +91,28 @@ xiaotai_err_t xiaotai_bk_camera_set_pins(uint32_t endpoint, const xiaotai_bk_cam
     return XIAOTAI_OK;
 }
 
+static bool pin_is_valid(int pin)
+{
+    return pin >= 0 && (uint32_t)pin < BK_GPIO_INVALID;
+}
+
+/* Shared peripheral power rail (e.g. mgkfb-bk7258 GPIO52 powering dual-eye LCD,
+ * audio amp, and DVP camera): asserted HIGH on cam_open() so camera startup does
+ * not depend on display initialization side effects, and NEVER driven LOW on
+ * cam_close() or open rollback to avoid cutting power to active siblings. */
+static xiaotai_err_t camera_shared_power_enable(int pin)
+{
+    if (!pin_is_valid(pin)) return XIAOTAI_OK;
+    const gpio_id_t id = (gpio_id_t)pin;
+    bk_err_t rc = gpio_dev_unmap(id);
+    if (rc == BK_OK) rc = bk_gpio_enable_output(id);
+    if (rc == BK_OK) rc = bk_gpio_set_output_high(id);
+    return bk_err_to_xiaotai(rc);
+}
+
 static xiaotai_err_t camera_power(int pin, bool enabled)
 {
-    if (pin < 0 || (uint32_t)pin >= BK_GPIO_INVALID) return XIAOTAI_OK;
+    if (!pin_is_valid(pin)) return XIAOTAI_OK;
     const gpio_id_t id = (gpio_id_t)pin;
     bk_err_t rc = gpio_dev_unmap(id);
     if (rc == BK_OK) rc = bk_gpio_enable_output(id);
@@ -100,27 +123,26 @@ static xiaotai_err_t camera_power(int pin, bool enabled)
     return bk_err_to_xiaotai(rc);
 }
 
+/* Allocate DVP frame buffers from the dedicated 1.37 MiB PSRAM_MEM_SLAB_ENCODE
+ * slab (initialized at boot by media_service_init() -> bk_psram_frame_buffer_init()).
+ * Every frame allocated here is released via paired frame_buffer_encode_free(). */
 static frame_buffer_t *dvp_frame_malloc(image_format_t format, uint32_t size)
 {
     (void)format;
     if (size == 0U || size > BK_CAMERA_LIMIT_BYTES) return NULL;
-    frame_buffer_t *fb = (frame_buffer_t *)xiaotai_mem_calloc(XIAOTAI_MEM_INTERNAL, 1U, sizeof(*fb));
+    frame_buffer_t *fb = frame_buffer_encode_malloc(size);
     if (!fb) return NULL;
-    fb->frame = (uint8_t *)xiaotai_mem_alloc(XIAOTAI_MEM_BULK, size);
-    if (!fb->frame) {
-        xiaotai_mem_free(fb);
-        return NULL;
-    }
     fb->size = size;
     fb->length = 0U;
+    fb->sequence = 0U;
+    fb->timestamp = 0U;
     return fb;
 }
 
 static void dvp_frame_free(frame_buffer_t *fb)
 {
     if (!fb) return;
-    xiaotai_mem_free(fb->frame);
-    xiaotai_mem_free(fb);
+    frame_buffer_encode_free(fb);
 }
 
 /* Matches bk_avdk_smp 398cab28 ap/include/components/dvp_camera_types.h:137.
@@ -199,6 +221,12 @@ static xiaotai_err_t cam_open(const xiaotai_stream_config_t *cfg, xiaotai_stream
     s->height = cfg->height;
     s->sccb_controller = pins->sccb_controller;
     s->power_pin = pins->power_pin;
+    s->shared_power_pin = pins->shared_power_pin;
+
+    const bool is_h264 = (img_fmt == IMAGE_H264);
+    const bool is_qvga = (cfg->width == 320U && cfg->height == 240U);
+    const frame_fps_t frame_fps = (is_h264 && is_qvga) ? FPS15 : FPS20;
+    const uint32_t encode_fps = (is_h264 && is_qvga) ? 15U : 20U;
 
     bk_dvp_ctlr_config_t dvp_cfg = {
         .config = BK_DVP_864X480_30FPS_MJPEG_CONFIG(),
@@ -207,7 +235,7 @@ static xiaotai_err_t cam_open(const xiaotai_stream_config_t *cfg, xiaotai_stream
     dvp_cfg.config.img_format = (uint16_t)img_fmt;
     dvp_cfg.config.width = (uint16_t)cfg->width;
     dvp_cfg.config.height = (uint16_t)cfg->height;
-    dvp_cfg.config.fps = FPS20;
+    dvp_cfg.config.fps = (uint32_t)frame_fps;
     dvp_cfg.config.pwdn_pin = pins->pwdn_pin >= 0 ? (uint8_t)pins->pwdn_pin : (uint8_t)BK_GPIO_INVALID;
     dvp_cfg.config.reset_pin = pins->reset_pin >= 0 ? (uint8_t)pins->reset_pin : (uint8_t)BK_GPIO_INVALID;
     dvp_cfg.config.i2c_config.id = (uint8_t)pins->sccb_controller;
@@ -219,8 +247,26 @@ static xiaotai_err_t cam_open(const xiaotai_stream_config_t *cfg, xiaotai_stream
         goto fail;
     }
 
+    if (is_h264) {
+        bk_dvp_frame_config_t frame_cfg = {
+            .width = (uint16_t)cfg->width,
+            .height = (uint16_t)cfg->height,
+            .fps = frame_fps,
+        };
+        if (bk_camera_ioctl(s->ctlr, (uint32_t)DVP_IOCTL_CMD_SET_FRAME_CONFIG, &frame_cfg) != AVDK_ERR_OK) {
+            err = XIAOTAI_ERR_INVALID_ARG;
+            goto fail_ctlr;
+        }
+    }
+
+    err = camera_shared_power_enable(s->shared_power_pin);
+    if (err != XIAOTAI_OK) goto fail_ctlr;
+
     err = camera_power(s->power_pin, true);
     if (err != XIAOTAI_OK) goto fail_ctlr;
+    if (pin_is_valid(s->shared_power_pin) && !pin_is_valid(s->power_pin)) {
+        xiaotai_delay_ms(BK_CAMERA_POWER_SETTLE_MS);
+    }
 
     /* Serialize SCCB probe/open with FT6336 touch on the same physical I2C
      * controller (default id=2 / SIM_I2C1, GPIO42/43). Armino's bk_dvp.c calls
@@ -245,13 +291,23 @@ static xiaotai_err_t cam_open(const xiaotai_stream_config_t *cfg, xiaotai_stream
     s->hw_ref_held = true;
     bk_i2c_shared_unlock(s->sccb_controller);
 
+    if (is_h264) {
+        const bk_err_t fps_rc = bk_h264_updata_encode_fps(encode_fps);
+        if (fps_rc != BK_OK) {
+            BK_LOGW("bk_cam", "H264 timing update to %u fps failed rc=%d\n",
+                    (unsigned)encode_fps, (int)fps_rc);
+        }
+    }
+
     s->opened = true;
     *alignment = 4U;
     *out = s;
     return XIAOTAI_OK;
 
 fail_power:
-    (void)camera_power(s->power_pin, false);
+    if (s->power_pin != s->shared_power_pin) {
+        (void)camera_power(s->power_pin, false);
+    }
 fail_ctlr:
     (void)bk_camera_delete(s->ctlr);
     s->ctlr = NULL;
@@ -388,7 +444,9 @@ static xiaotai_err_t cam_close(xiaotai_stream_t *stream, uint32_t timeout_ms)
 
     stream->opened = false;
     if (s_active_stream == stream) s_active_stream = NULL;
-    (void)camera_power(stream->power_pin, false);
+    if (stream->power_pin != stream->shared_power_pin) {
+        (void)camera_power(stream->power_pin, false);
+    }
     if (stream->ctlr) {
         (void)bk_camera_delete(stream->ctlr);
         stream->ctlr = NULL;
