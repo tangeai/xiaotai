@@ -1147,7 +1147,8 @@ class RepositoryTargets(unittest.TestCase):
         """登记板必须生成完整应用工程，不能悄悄换成只有首页的样例，也不能丢掉本板的分区表。"""
         staged = set()
         boards = [(REPO / board, REPO / product, (REPO / generated).parent) for board, product, generated in gen.TARGETS]
-        # Boards on the shared project commit no generated files; their partition table is the chip's.
+        # Boards on the shared project commit no generated files; their partition table is the chip's
+        # unless the board declares its own.
         boards.extend((board, P4_PRODUCT, build.IDF / build.PROFILES[target]) for target, board in (
             ("esp32c6", REPO / "boards/waveshare/esp32-c6-touch-amoled-1-8-v2/board.json"), ("esp32s3", SZPI_BOARD)))
         for board, product, source in boards:
@@ -1160,8 +1161,10 @@ class RepositoryTargets(unittest.TestCase):
                 main = (project / "main/main.c").read_text(encoding="utf-8")
                 self.assertIn("xiaotai_esp_app_start(", main)
                 self.assertNotIn("xiaotai_home_start(", main)
-                self.assertEqual((project / "partitions.csv").read_bytes(),
-                                 (source / "partitions.csv").read_bytes())
+                layout = data.get("wiring", {}).get("s3", {}).get("partition_layout")
+                expected = (build.product_build.S3_PARTITIONS[layout].encode("ascii") if layout
+                            else (source / "partitions.csv").read_bytes())
+                self.assertEqual((project / "partitions.csv").read_bytes(), expected)
         self.assertEqual(staged, set(build.PROFILES))
 
     def test_all_targets_resolve_one_product(self):

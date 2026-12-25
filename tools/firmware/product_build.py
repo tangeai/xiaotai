@@ -160,16 +160,31 @@ P4_PARTITIONS = {
 }
 
 
+S3_PARTITIONS = {
+    # The table 2.x (2.0.0 and later) installed. An app-only upgrade keeps the
+    # board's own table, so these rows must not drift from it.
+    "legacy-dual-ota": (
+        "# Name,     Type, SubType,  Offset,    Size,      Flags\n"
+        "nvs,        data, nvs,      0x9000,    0x6000,\n"
+        "phy_init,   data, phy,      0xF000,    0x1000,\n"
+        "otadata,    data, ota,      0x10000,   0x2000,\n"
+        "ota_0,      app,  ota_0,    0x20000,   0x700000,\n"
+        "ota_1,      app,  ota_1,    0x720000,  0x700000,\n"
+    ),
+}
+
+
 FACTORY_SLOT_BYTES = 0x1F0000
 
 
-def write_p4_partitions(project, board):
-    """Write the declared 32 MiB P4 dual-OTA partition table when specified."""
-    layout = board.get("wiring", {}).get("p4", {}).get("partition_layout")
-    if not layout:
-        return False
-    (project / "partitions.csv").write_text(P4_PARTITIONS[layout], encoding="ascii", newline="\n")
-    return True
+def write_declared_partitions(project, board):
+    """Write the dual-slot table declared under wiring.p4 or wiring.s3, if any."""
+    for section, tables in (("p4", P4_PARTITIONS), ("s3", S3_PARTITIONS)):
+        layout = board.get("wiring", {}).get(section, {}).get("partition_layout")
+        if layout:
+            (project / "partitions.csv").write_text(tables[layout], encoding="ascii", newline="\n")
+            return True
+    return False
 
 
 def check_factory_updater(board, updater_path):
@@ -216,7 +231,7 @@ def configure(project, board):
     elif resources.get("octal_memory") is False:
         text = text.replace("CONFIG_SPIRAM_MODE_OCT=y", "CONFIG_SPIRAM_MODE_QUAD=y")
     defaults.write_text(text)
-    if not write_p4_partitions(project, board):
+    if not write_declared_partitions(project, board):
         # Keep any reserved tail outside the factory image, aligned to an erase sector.
         factory = (flash - 65536 - resources.get("reserved_bytes", {}).get("flash_bytes", 0)) & ~4095
         (project / "partitions.csv").write_text(

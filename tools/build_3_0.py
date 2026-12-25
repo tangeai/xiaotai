@@ -137,7 +137,7 @@ def stage(board_path: Path, product: Path, out: Path | None, sdk: Path | None,
             board = product_build.select(board, resolved)
             product_build.configure(project, board)
         else:
-            product_build.write_p4_partitions(project, board)
+            product_build.write_declared_partitions(project, board)
         if updater_src is not None:
             product_build.stage_factory_updater(project, board, updater_src)
         for name in ("CMakeLists.txt", "main.c"):

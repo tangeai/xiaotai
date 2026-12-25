@@ -1036,12 +1036,13 @@ def load_tests(loader, tests, pattern):
     import importlib.util
 
     suite = unittest.TestSuite(tests)
-    schema_test = Path(__file__).resolve().parents[2] / "boards/schema/test_esp32p4.py"
-    spec = importlib.util.spec_from_file_location("_boards_schema_test_esp32p4", schema_test)
-    module = importlib.util.module_from_spec(spec)
-    assert spec is not None and spec.loader is not None
-    spec.loader.exec_module(module)
-    suite.addTests(unittest.TestLoader().loadTestsFromModule(module))
+    root = Path(__file__).resolve().parents[2]
+    for path in ("boards/schema/test_esp32p4.py", "tools/tests/test_s3_dual_ota.py"):
+        spec = importlib.util.spec_from_file_location(f"_{Path(path).stem}", root / path)
+        module = importlib.util.module_from_spec(spec)
+        assert spec is not None and spec.loader is not None
+        spec.loader.exec_module(module)
+        suite.addTests(unittest.TestLoader().loadTestsFromModule(module))
     return suite
 
 

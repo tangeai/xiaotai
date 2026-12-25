@@ -853,6 +853,10 @@ def render(root: Path, board_path: Path, product_path: Path, *, tirtc=False,
                 p4_lines.append("CONFIG_CAM_CTLR_MIPI_CSI_ISR_CACHE_SAFE=y\n")
             files["xiaotai_p4.defaults"] = "".join(p4_lines).encode("ascii")
             cmake.insert(-1, "set(XIAOTAI_APP_P4_DEFAULTS ON)")
+        s3 = board["wiring"].get("s3")
+        if s3:
+            files["xiaotai_s3.defaults"] = b"CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y\n"
+            cmake.insert(-1, f'set(XIAOTAI_S3_PARTITION_LAYOUT "{s3["partition_layout"]}")')
         if board["wiring"].get("hooks"):
             cmake.insert(-1, "set(XIAOTAI_BOARD_HOOKS ON)")
     files[CMAKE_NAME] = "\n".join(cmake).encode("utf-8")

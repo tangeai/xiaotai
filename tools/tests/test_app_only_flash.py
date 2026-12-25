@@ -12,7 +12,9 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "firmware"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import app_only_flash as af  # noqa: E402
+from firmware import product_build  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 MOSAICO = ROOT / "firmware/esp-idf/esp32s31/mosaico-s31-xiaotai"
@@ -54,27 +56,29 @@ class AppOnlyFlash(unittest.TestCase):
             with self.assertRaises(af.PlanError):
                 af.read_csv(csv)
 
-    def test_szpi_documented_command_refuses_the_2x_layout(self):
-        """同一块实战派的两套固件不能互刷：照文档原命令执行，不只检查文档文字。"""
-        v3 = ROOT / "firmware/esp-idf/common/chips/esp32s3"
+    def test_szpi_documented_command_takes_the_2x_layout_only(self):
+        """实战派的 3.0 和 2.x 用同一张双槽表，早期 3.0 的单应用表要拒绝：照文档原命令执行。"""
+        one_app = ROOT / "firmware/esp-idf/common/chips/esp32s3"
         v2 = ROOT / "firmware/esp-idf/esp32s3/lckfb-esp32s3-xiaotai"
-        rows = {project: af.read_csv(project / "partitions.csv") for project in (v3, v2)}
-        self.assertEqual([row[3] for row in rows[v2] if row[0] in ("otadata", "ota_0")], [0x10000, 0x20000])
-        files = {"0x0": "bootloader/bootloader.bin", "0x8000": "partition_table/partition-table.bin"}
+        rows = {project: af.read_csv(project / "partitions.csv") for project in (one_app, v2)}
+        files = {"0x0": "bootloader/bootloader.bin", "0x8000": "partition_table/partition-table.bin",
+                 "0x10000": "ota_data_initial.bin"}
         with tempfile.TemporaryDirectory() as tmp:
             # The guide names the output directory of tools/build.py: project/ and build/ inside it.
             staged = Path(tmp) / "out"
             (staged / "project").mkdir(parents=True)
             (staged / "build").mkdir()
-            (staged / "project/partitions.csv").write_bytes((v3 / "partitions.csv").read_bytes())
-            self.build(staged / "build", rows[v3], app_offset=0x10000, chip="esp32s3", files=files)
+            board = json.loads((ROOT / "boards/lckfb/szpi-esp32s3/board.json").read_text(encoding="utf-8"))
+            self.assertTrue(product_build.write_declared_partitions(staged / "project", board))
+            table_3_0 = af.read_csv(staged / "project/partitions.csv")
+            self.build(staged / "build", table_3_0, app_offset=0x20000, chip="esp32s3", files=files)
             table = Path(tmp) / "board_pt.bin"
             guide = ROOT / "docs/boards/lckfb-szpi-esp32s3/README.md"
             command, = [line for line in guide.read_text(encoding="utf-8").splitlines()
                         if line.startswith("python3 tools/firmware/app_only_flash.py ")]
             named = {"<串口>": "PORT", "board_pt.bin": str(table)}
             args = [named.get(word, word.replace("<构建输出目录>", str(staged))) for word in command.split()[2:]]
-            for project, code, message in ((v3, 0, "write-flash 0x10000"), (v2, 1, "board has no app slot factory")):
+            for project, code, message in ((v2, 0, "write-flash 0x20000"), (one_app, 1, "board has no app slot ota_0")):
                 with self.subTest(board=project.name):
                     table.write_bytes(board_bytes(rows[project]))
                     out = io.StringIO()
@@ -82,6 +86,8 @@ class AppOnlyFlash(unittest.TestCase):
                         self.assertEqual(af.main(args), code, out.getvalue())
                     self.assertIn(message, out.getvalue())
                     self.assertEqual(out.getvalue().count("write-flash"), 1 - code)
+                    if not code:  # otadata, bootloader and table stay the board's own
+                        self.assertIn("not written (protected): 0x0, 0x10000, 0x8000", out.getvalue())
 
     def build(self, tmp, rows, app_offset=0x210000, app_size=0x1000, chip="esp32s31", files=None):
         build = Path(tmp)
