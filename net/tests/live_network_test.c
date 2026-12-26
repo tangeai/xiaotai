@@ -27,6 +27,27 @@
 #include <stdio.h>
 #include <string.h>
 
+/* Optional individual profile selection must not add a required host
+ * provider. Only inspect the declarations, never link or take a live handle. */
+_Static_assert(XIAOTAI_NET_PROFILE_SCAN == 1 && XIAOTAI_NET_PROFILE_CONNECT == 2 &&
+               XIAOTAI_NET_PROFILE_REUSE == 3 && XIAOTAI_NET_PROFILE_FORGET == 4,
+               "profile operations");
+_Static_assert(sizeof(((xiaotai_net_profiles_t *)0)->revision) == 8 &&
+               sizeof(((xiaotai_net_profiles_t *)0)->forget_sequence) == 8 &&
+               sizeof(((xiaotai_net_profiles_t *)0)->rejected_sequence) == 8 &&
+               sizeof(((xiaotai_net_profile_request_t *)0)->revision) == 8, "profile generations");
+_Static_assert(sizeof(((xiaotai_net_profiles_t *)0)->current) == XIAOTAI_NET_SSID_MAX + 1 &&
+               sizeof(((xiaotai_net_profiles_t *)0)->candidate) == XIAOTAI_NET_SSID_MAX + 1,
+               "profile names");
+_Static_assert(sizeof(xiaotai_net_profiles_t) <= 112 &&
+               sizeof(xiaotai_net_profile_request_t) <= 128, "bounded profiles");
+_Static_assert(_Generic(&xiaotai_net_profiles, xiaotai_err_t (*)(xiaotai_net_profiles_t *): 1,
+                        default: 0), "profile summary signature");
+_Static_assert(_Generic(&xiaotai_net_profile_row, xiaotai_err_t (*)(uint64_t, uint16_t,
+                        xiaotai_net_network_t *, bool *): 1, default: 0), "profile row signature");
+_Static_assert(_Generic(&xiaotai_net_profile_submit, xiaotai_err_t (*)(const xiaotai_net_profile_request_t *): 1,
+                        default: 0), "profile submission signature");
+
 /* Compile-time signature check against frozen live_assembly.h */
 _Static_assert(_Generic(&xiaotai_net_live_snapshot, xiaotai_live_snapshot_fn: 1, default: 0),
                "snapshot signature");

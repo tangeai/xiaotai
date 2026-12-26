@@ -433,6 +433,74 @@ xiaotai_err_t xiaotai_net_scan(void);
 size_t xiaotai_net_networks(xiaotai_net_network_t *networks, size_t capacity,
                             xiaotai_net_scan_status_t *status);
 
+/* -------------------------- optional management of individual saved networks */
+
+/* Some stations already manage profiles, selection and rollback outside the
+ * engine's single saved credential. Keep that store authoritative. These
+ * optional calls operate on that same station; they never export a saved key
+ * or change the meaning of scan, provision_submit or forget_credentials.
+ * Only an assembly selecting such a provider may link these symbols.
+ * Link state, addresses and token changes still come from net_status. */
+typedef struct {
+    uint64_t revision;           /* nonzero, no reuse on list, selection or result changes */
+    uint64_t forget_sequence;    /* zero until first completion, advances even on failure */
+    uint64_t rejected_sequence;  /* increments only on a manual key rejection */
+    xiaotai_err_t forget_error;  /* valid when forget_sequence != 0 */
+    uint16_t count;              /* rows available, not the number of stored keys */
+    bool scanning, connecting, automatic;
+    xiaotai_net_security_t current_security; /* OTHER when not associated */
+    char current[XIAOTAI_NET_SSID_MAX + 1], candidate[XIAOTAI_NET_SSID_MAX + 1];
+} xiaotai_net_profiles_t;
+
+typedef enum {
+    XIAOTAI_NET_PROFILE_SCAN = 1,
+    XIAOTAI_NET_PROFILE_CONNECT,
+    XIAOTAI_NET_PROFILE_REUSE,
+    XIAOTAI_NET_PROFILE_FORGET
+} xiaotai_net_profile_op_t;
+
+typedef struct {
+    xiaotai_net_profile_op_t op;
+    uint64_t revision;
+    xiaotai_net_security_t security;
+    bool hidden, allow_current;
+    xiaotai_net_credentials_t credentials;
+} xiaotai_net_profile_request_t;
+
+/* [any] Nonblocking cached copies, e.g. on status change or page entry.
+ * Use one revision for all rows. A row describes an exact (SSID, security)
+ * pair, including the difference between an open and a secured namesake.
+ * rejected means this saved pair needs a new key. Null output or zero row
+ * revision: INVALID_ARG; stale revision or stopped service: INVALID_STATE;
+ * index >= count: NOT_FOUND; contention: BUSY. No output changed on error. */
+xiaotai_err_t xiaotai_net_profiles(xiaotai_net_profiles_t *out);
+xiaotai_err_t xiaotai_net_profile_row(uint64_t revision, uint16_t index,
+                                      xiaotai_net_network_t *out, bool *rejected);
+
+/* [owner] Admit one request without waiting for radio, DHCP or storage.
+ * OK means copied, not connected. SCAN requires zero other fields.
+ * Other operations select an exact name and security from a current revision.
+ * Only hidden CONNECT may use revision zero and a name absent from the list.
+ * CONNECT accepts a new key for WPA/WPA2 (8..63 bytes or 64 hex digits),
+ * or an empty key for OPEN. REUSE and FORGET require an empty password
+ * and a saved identity. FORGET may address the current saved association
+ * absent from scan, but may disconnect it only with allow_current. Recheck
+ * current identity at execution. Each accepted FORGET advances forget_sequence
+ * exactly once on completion while running. No retry of a rejected key.
+ * Only CONNECT accepts hidden, only FORGET accepts allow_current. Inspect
+ * these caches on changes or at most five times per second. A single
+ * snapshot or row is copied per call, not a full list. Providers which
+ * use the existing scan store keep net_scan and net_networks authoritative;
+ * the optional operations below cover native, multi-profile managers only.
+ *
+ * Null, malformed input or nonzero unused fields: INVALID_ARG; unsupported
+ * security: NOT_SUPPORTED; missing saved identity: NOT_FOUND; rejected key
+ * or unconfirmed disconnect: NOT_ALLOWED; stale revision or stopped service:
+ * INVALID_STATE; contention or full queue: BUSY. No side effects on error.
+ * Caller wipes its copy on return. Erase all internal copies after use, on
+ * failed admission, cancellation and shutdown. Never log the key. */
+xiaotai_err_t xiaotai_net_profile_submit(const xiaotai_net_profile_request_t *request);
+
 /* ------------------------------------------------------- stored credentials */
 
 /* [any] Whether the engine has confirmed a usable saved station record.
