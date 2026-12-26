@@ -24,3 +24,17 @@ xiaotai_host_test(companion_ui_e2e
     SOURCES companion_ui_e2e_test.c
     LINK ${companion_e2e_links}
     INCLUDE "${XIAOTAI_ROOT}/core/desk/src")
+
+xiaotai_host_test(companion_live
+    SOURCES companion_live_test.c
+    LINK ${companion_e2e_links})
+
+# Observe the actual tables handed to the engine and drive owner ticks
+# deterministically without a background pointer reader draining the ring.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    target_compile_definitions(companion_live PRIVATE COMPANION_WRAP_INPUT=1)
+    foreach(fn xiaotai_ui_surface_register xiaotai_timer_start xiaotai_framework_active
+               xiaotai_companion_ui_poll_keys xiaotai_ui_video_set xiaotai_ui_video_clear)
+        target_link_options(companion_live PRIVATE "LINKER:--wrap=${fn}")
+    endforeach()
+endif()

@@ -97,6 +97,66 @@ static int surf_present(void *ctx, const xiaotai_ui_surface_rect_t *rect,
     return XIAOTAI_UI_SURFACE_OK;
 }
 
+static capture_surface_t *panel;
+static bool use_panel;
+static atomic_uint polls, borrows, releases;
+
+static xiaotai_err_t panel_poll(xiaotai_live_input_t *input)
+{
+    atomic_fetch_add(&polls, 1);
+    *input = (xiaotai_live_input_t){0};
+    return XIAOTAI_OK;
+}
+
+static xiaotai_err_t panel_present(uint16_t x, uint16_t y, uint16_t w, uint16_t h, const uint16_t *data)
+{
+    assert(h && h <= 12 && data && atomic_load(&borrows) == atomic_load(&releases));
+    const xiaotai_ui_surface_rect_t area = {x, y, w, h};
+    const xiaotai_ui_surface_buffer_t src = {.pixels = (void *)data, .stride_bytes = 2U * w};
+    assert(surf_present(panel, &area, &src) == XIAOTAI_UI_SURFACE_OK);
+    return XIAOTAI_OK;
+}
+
+static bool panel_acquire(void *ctx, uint32_t last, xiaotai_live_video_frame_t *out)
+{
+    static uint8_t rgb[8];
+    if (last) return false;
+    assert(ctx == panel && atomic_load(&borrows) == atomic_load(&releases));
+    /* Red top half, blue bottom half. Metadata conflicts deliberately with
+     * the call snapshot, which alone controls the displayed orientation. */
+    memcpy(rgb, (const uint8_t[]){0,248,0,248,31,0,31,0}, sizeof rgb);
+    *out = (xiaotai_live_video_frame_t){.pixels = rgb, .size = sizeof rgb, .width = 2, .height = 2,
+        .stride_bytes = 4, .rotation_deg = 180, .sequence = last + 1, .token = rgb};
+    atomic_fetch_add(&borrows, 1);
+    return true;
+}
+
+static void panel_release(void *ctx, const xiaotai_live_video_frame_t *frame)
+{
+    assert(ctx == panel && frame->token == frame->pixels);
+    memset(frame->token, 0, frame->size);
+    atomic_fetch_add(&releases, 1);
+}
+
+static void check_video_quadrant(bool blue)
+{
+    /* Wait through multiple empty polls and fence a redraw of the same scene. */
+    xiaotai_delay_ms(120);
+    xiaotai_ui_control_t controls[24];
+    size_t count = 0;
+    assert(xiaotai_ui_controls(0, controls, 24, &count, 5000) == XIAOTAI_OK);
+    unsigned matching = 0;
+    (void)xiaotai_mutex_lock(&panel->lock, XIAOTAI_WAIT_FOREVER);
+    for (unsigned y = 80; y < 230; ++y) {
+        for (unsigned x = 170; x < 390; ++x) {
+            const uint8_t *p = panel->rgb888 + ((size_t)y * panel->width + x) * 3;
+            if (p[blue ? 2 : 0] == 255 && !p[1] && !p[blue ? 0 : 2]) ++matching;
+        }
+    }
+    xiaotai_mutex_unlock(&panel->lock);
+    assert(matching > 10000);
+}
+
 static rgb_metrics_t analyze_rgb(const uint8_t *rgb, uint16_t width, uint16_t height)
 {
     rgb_metrics_t m = {.fnv1a = UINT32_C(2166136261)};
@@ -465,8 +525,19 @@ static void owner_key_cb(void *arg)
     xiaotai_signal_give(&s_owner_done);
 }
 
+static atomic_uint s_stress_reads;
+static bool stress_running;
+
 static void sync_and_fence(capture_surface_t *surf, bool lvgl_theme, const char *expected_page_id)
 {
+    /* A fast frame backend can finish a whole replay before the reader
+     * gets scheduled. Require progress while each scene is still live. */
+    if (stress_running) {
+        const unsigned before = atomic_load(&s_stress_reads);
+        for (unsigned i = 0; i < 1000 && atomic_load(&s_stress_reads) == before; ++i)
+            xiaotai_delay_ms(1);
+        assert(atomic_load(&s_stress_reads) != before);
+    }
     assert(xiaotai_run(owner_sync_cb, NULL) == XIAOTAI_OK);
     assert(xiaotai_signal_take(&s_owner_done, 5000U));
     owner_settle();
@@ -643,7 +714,7 @@ static void verify_7_page_groups_on_resolution(uint16_t width, uint16_t height,
         .ops = {.present = surf_present},
         .ctx = &surf,
     };
-    assert(xiaotai_ui_surface_register(&desc, NULL, NULL) == XIAOTAI_OK);
+    if (!use_panel) assert(xiaotai_ui_surface_register(&desc, NULL, NULL) == XIAOTAI_OK);
 
     const xiaotai_companion_ui_config_t ucfg = {
         .display = 0U,
@@ -654,6 +725,16 @@ static void verify_7_page_groups_on_resolution(uint16_t width, uint16_t height,
                          XIAOTAI_LIVE_KEY_CAP_PTT | XIAOTAI_LIVE_KEY_CAP_CALL,
     };
     assert(xiaotai_companion_ui_configure(&ucfg) == XIAOTAI_OK);
+    if (use_panel) {
+        panel = &surf;
+        atomic_store(&polls, 0);
+        atomic_store(&borrows, 0);
+        atomic_store(&releases, 0);
+        const xiaotai_live_display_t display = {.width = width, .height = height, .strip_rows = 12,
+            .present = panel_present, .poll = panel_poll, .declared_keys = ucfg.declared_keys};
+        const xiaotai_live_video_source_t video = {.ctx = panel, .acquire = panel_acquire, .release = panel_release};
+        assert(xiaotai_companion_ui_install(&display, &video) == XIAOTAI_OK);
+    }
     xiaotai_application_t comp_app = {0};
     assert(xiaotai_companion_ui_app(&comp_app) == XIAOTAI_OK);
     assert(strcmp(comp_app.name, "companion_ui") == 0);
@@ -746,6 +827,10 @@ static void verify_7_page_groups_on_resolution(uint16_t width, uint16_t height,
     assert(cinfo.wechat_contacts_fetches == 1U);
 
     /* Dial 2nd WeChat contact (index=1 -> "爸爸", opaque ref {1, 1002}). */
+    if (use_panel) {
+        assert(xiaotai_intent_post("companion.call.mode_toggle", NULL) == XIAOTAI_OK);
+        owner_settle();
+    }
     const xiaotai_args_t dial_idx1 = {.value = 1};
     assert(xiaotai_intent_post("companion.call.wechat", &dial_idx1) == XIAOTAI_OK);
     owner_settle();
@@ -776,6 +861,18 @@ static void verify_7_page_groups_on_resolution(uint16_t width, uint16_t height,
     }
     sync_and_fence(&surf, lvgl_theme, "call.active");
 
+    if (use_panel) {
+        for (unsigned i = 0; i < 100 && !atomic_load(&releases); ++i) xiaotai_delay_ms(10);
+        assert(atomic_load(&releases) == 1);
+        xiaotai_companion_ui_uninstall(); /* active framework retains ownership */
+        check_video_quadrant(false);
+        assert(xiaotai_intent_post("companion.call.rotate", NULL) == XIAOTAI_OK);
+        owner_settle();
+        sync_and_fence(&surf, lvgl_theme, "call.active");
+        for (unsigned i = 0; i < 100 && atomic_load(&releases) < 2; ++i) xiaotai_delay_ms(10);
+        assert(atomic_load(&releases) == 2);
+        check_video_quadrant(true);
+    }
     /* Verify mic button wording "麦克风已开" -> toggle -> "麦克风已关" on LVGL themes. */
     if (lvgl_theme) {
         xiaotai_ui_control_t ctls[24];
@@ -939,6 +1036,11 @@ static void verify_7_page_groups_on_resolution(uint16_t width, uint16_t height,
     assert(k.actions >= 1U || s_mock.room_assigned);
 
     xiaotai_framework_reset();
+    if (use_panel) {
+        xiaotai_companion_ui_uninstall();
+        assert(atomic_load(&polls) && atomic_load(&borrows) == atomic_load(&releases));
+        panel = NULL;
+    }
     xiaotai_ui_reset();
     xiaotai_live_reset();
     xiaotai_companion_ui_reset();
@@ -978,7 +1080,6 @@ static void test_status_panel_fallback(void)
 }
 
 static atomic_bool s_stress_stop;
-static atomic_uint s_stress_reads;
 static xiaotai_signal_t s_stress_done;
 
 static void stress_reader_task(void *arg)
@@ -1011,6 +1112,7 @@ static void test_concurrent_render_stress(void)
         .name = "comp_stress", .entry = stress_reader_task, .stack_bytes = 8192U, .priority = 3U
     }, &reader) == XIAOTAI_OK);
 
+    stress_running = true;
     for (unsigned round = 0U; round < 3U; ++round) {
 #if defined(CONFIG_XIAOTAI_UI_LVGL) && CONFIG_XIAOTAI_UI_LVGL
         verify_7_page_groups_on_resolution(320U, 240U, XIAOTAI_UI_SURFACE_PIXEL_RGB565,
@@ -1020,6 +1122,7 @@ static void test_concurrent_render_stress(void)
                                            "mono128", false, false);
 #endif
     }
+    stress_running = false;
     atomic_store(&s_stress_stop, true);
     assert(xiaotai_signal_take(&s_stress_done, 5000U));
     xiaotai_delay_ms(20U);
@@ -1038,6 +1141,10 @@ int main(void)
 #if defined(CONFIG_XIAOTAI_UI_LVGL) && CONFIG_XIAOTAI_UI_LVGL
     verify_7_page_groups_on_resolution(320U, 240U, XIAOTAI_UI_SURFACE_PIXEL_RGB565, "lcd320", true, true);
     verify_7_page_groups_on_resolution(800U, 480U, XIAOTAI_UI_SURFACE_PIXEL_RGB565, "lcd480", true, true);
+    use_panel = true;
+    for (unsigned i = 0; i < 2; ++i)
+        verify_7_page_groups_on_resolution(800U, 480U, XIAOTAI_UI_SURFACE_PIXEL_RGB565, "lcd480", true, true);
+    use_panel = false;
     verify_7_page_groups_on_resolution(360U, 360U, XIAOTAI_UI_SURFACE_PIXEL_RGB565, "compact", true, false);
 #endif
     verify_7_page_groups_on_resolution(128U, 64U, XIAOTAI_UI_SURFACE_PIXEL_MONO1_VLSB, "mono128", false, false);

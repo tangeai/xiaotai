@@ -727,6 +727,7 @@ static xiaotai_err_t companion_app_init(void)
 
 static void companion_app_foreground(bool foreground)
 {
+    companion_live_foreground(foreground);
     if (foreground) {
         (void)xiaotai_companion_ui_sync();
     } else {
@@ -911,7 +912,7 @@ bool xiaotai_companion_ui_should_use_status_panel(const xiaotai_companion_ui_con
 xiaotai_err_t xiaotai_companion_ui_configure(const xiaotai_companion_ui_config_t *config)
 {
     companion_ui_state_t *st = &s_state;
-    if (st->started) return XIAOTAI_ERR_INVALID_STATE;
+    if (st->started || companion_live_installed()) return XIAOTAI_ERR_INVALID_STATE;
     if (!config) {
         st->cfg = (xiaotai_companion_ui_config_t){
             .display = 0U,
@@ -934,9 +935,21 @@ xiaotai_err_t xiaotai_companion_ui_configure(const xiaotai_companion_ui_config_t
     return XIAOTAI_OK;
 }
 
+xiaotai_err_t xiaotai_companion_ui_install(const xiaotai_live_display_t *display,
+                                          const xiaotai_live_video_source_t *video)
+{
+    if (xiaotai_framework_active() || s_state.started) return XIAOTAI_ERR_INVALID_STATE;
+    if (!s_state.configured) (void)xiaotai_companion_ui_configure(NULL);
+    if (s_state.using_status_panel || s_state.cfg.display) return XIAOTAI_ERR_NOT_SUPPORTED;
+    const xiaotai_err_t err = companion_live_install(display, video, s_state.cfg.has_touch);
+    if (err == XIAOTAI_OK && display->declared_keys) s_state.cfg.declared_keys = display->declared_keys;
+    return err;
+}
+
 xiaotai_err_t xiaotai_companion_ui_app(xiaotai_application_t *out)
 {
     if (!out) return XIAOTAI_ERR_INVALID_ARG;
+    if (xiaotai_framework_active()) return XIAOTAI_ERR_INVALID_STATE;
     companion_ui_state_t *st = &s_state;
     if (st->configured && xiaotai_companion_ui_should_use_status_panel(&st->cfg)) {
         /* Preserve full app/status_panel fallback when full_ui_capable is false. */
@@ -948,6 +961,7 @@ xiaotai_err_t xiaotai_companion_ui_app(xiaotai_application_t *out)
     *out = (xiaotai_application_t){
         .name = "companion_ui",
         .init = companion_app_init,
+        .start = companion_live_start,
         .foreground = companion_app_foreground,
     };
     return XIAOTAI_OK;
@@ -966,6 +980,7 @@ xiaotai_err_t xiaotai_companion_ui_sync(void)
     const xiaotai_err_t err = xiaotai_ui_snapshot(&snap);
     if (err != XIAOTAI_OK) return err;
 
+    companion_live_sync(&snap);
     st->snap = snap;
     st->has_snap = true;
     project_current_state(st);

@@ -1,0 +1,223 @@
+// SPDX-License-Identifier: MIT
+#include <string.h>
+#include "companion_ui_internal.h"
+#include "companion_video.h"
+#include "xiaotai/port/atomic.h"
+#include "xiaotai/port/mem.h"
+#include "xiaotai/port/log.h"
+#include "xiaotai/port/os.h"
+
+/* One owner polls the combined input. Only the renderer consumes pointer
+ * samples and paints. Video clear fences the renderer before reuse. */
+enum { SAMPLES = 8, POLL_MS = 20 };
+static struct {
+    xiaotai_live_display_t display;
+    companion_video_t video;
+    bool foreground, touch;
+    uint8_t display_index;
+    uint64_t session, revision;
+    uint32_t epoch;
+    xiaotai_ui_pointer_sample_t samples[SAMPLES], last_sent, current;
+} live;
+static atomic_uint head, tail;
+static atomic_bool cancel_touch;
+
+bool companion_live_installed(void)
+{
+    return live.display.present != NULL;
+}
+
+static xiaotai_err_t pointer_read(void *ctx, xiaotai_ui_pointer_sample_t *out)
+{
+    (void)ctx;
+    /* Only the consumer advances tail. The owner stops publishing until
+     * the cancelled contact and all its buffered moves have been dropped. */
+    if (atomic_load(&cancel_touch)) {
+        atomic_store(&tail, atomic_load(&head));
+        live.current.pressed = false;
+        atomic_store(&cancel_touch, false);
+        return XIAOTAI_ERR_BUSY;
+    }
+    const unsigned at = atomic_load(&tail);
+    if (at != atomic_load(&head)) {
+        live.current = live.samples[at % SAMPLES];
+        atomic_store(&tail, at + 1);
+    }
+    *out = live.current;
+    return XIAOTAI_OK;
+}
+
+static int present(void *ctx, const xiaotai_ui_surface_rect_t *r, const xiaotai_ui_surface_buffer_t *src)
+{
+    (void)ctx;
+    const xiaotai_live_display_t *d = &live.display;
+    if (!r || !src || !src->pixels || !r->width || !r->height ||
+        r->x + r->width > d->width || r->y + r->height > d->height ||
+        src->pixel_format != XIAOTAI_UI_SURFACE_PIXEL_RGB565 ||
+        src->width != r->width || src->height != r->height ||
+        (src->stride_bytes && src->stride_bytes != 2U * r->width) ||
+        src->size_bytes < 2ULL * r->width * r->height ||
+        (uintptr_t)src->pixels % _Alignof(uint16_t)) return XIAOTAI_UI_SURFACE_ERR_INVALID_ARG;
+
+    if (r->height > d->strip_rows) return XIAOTAI_UI_SURFACE_ERR_INVALID_ARG;
+    const xiaotai_err_t err = d->present(r->x, r->y, r->width, r->height, src->pixels);
+    if (err == XIAOTAI_ERR_BUSY) return XIAOTAI_UI_SURFACE_ERR_BUSY;
+    return err == XIAOTAI_OK ? XIAOTAI_UI_SURFACE_OK : XIAOTAI_UI_SURFACE_ERR_FAIL;
+}
+
+xiaotai_err_t companion_live_install(const xiaotai_live_display_t *d,
+                                     const xiaotai_live_video_source_t *video, bool touch)
+{
+    if (live.display.present) return XIAOTAI_ERR_INVALID_STATE;
+    if (!d || !d->present || !d->width || !d->height || !d->strip_rows || d->strip_rows > d->height ||
+        (d->declared_keys && !(d->declared_keys & XIAOTAI_LIVE_KEY_CAPS_EXPLICIT)) ||
+        (d->declared_keys & ~(2U * XIAOTAI_LIVE_KEY_CAP_AUX2 - 1U)) ||
+        (!d->poll && (d->declared_keys & ~XIAOTAI_LIVE_KEY_CAPS_EXPLICIT)) ||
+        (video && !!video->acquire != !!video->release)) return XIAOTAI_ERR_INVALID_ARG;
+    if (2ULL * d->width * d->height > UINT32_MAX) return XIAOTAI_ERR_INVALID_SIZE;
+    touch = touch && d->poll;
+    const xiaotai_ui_pointer_ops_t pointer = {.read = pointer_read};
+    const xiaotai_ui_surface_t surface = {
+        .version = XIAOTAI_UI_SURFACE_VERSION, .size = sizeof(surface),
+        .width = d->width, .height = d->height, .strip_rows = d->strip_rows,
+        .pixel_format = XIAOTAI_UI_SURFACE_PIXEL_RGB565, .mode = XIAOTAI_UI_SURFACE_PARTIAL,
+        .flags = XIAOTAI_UI_SURFACE_FULL_UI_CAPABLE |
+                 (touch ? XIAOTAI_UI_SURFACE_HAS_TOUCH : 0U) |
+                 (d->swap_bytes ? XIAOTAI_UI_SURFACE_SWAP_BYTES : 0U) |
+                 (d->width % 2 ? 0U : XIAOTAI_UI_SURFACE_EVEN_COLS) |
+                 ((d->height | d->strip_rows) % 2 ? 0U : XIAOTAI_UI_SURFACE_EVEN_ROWS),
+        .ops = {.present = present},
+    };
+    companion_video_t canvas = {.width = d->width, .height = d->height};
+    if (video && video->acquire) {
+        canvas.source = *video;
+        canvas.pixels = xiaotai_mem_calloc(XIAOTAI_MEM_BULK, (size_t)d->width * d->height, 2U);
+        if (!canvas.pixels) return XIAOTAI_ERR_NO_MEM;
+    }
+    const xiaotai_err_t err = xiaotai_ui_surface_register(&surface, touch ? &pointer : NULL, &live.display_index);
+    if (err != XIAOTAI_OK) {
+        xiaotai_mem_free(canvas.pixels);
+        return err;
+    }
+    live.display = *d;
+    live.touch = touch;
+    live.video = canvas;
+    live.foreground = true;
+    return XIAOTAI_OK;
+}
+
+static void clear_video(void)
+{
+    if (!live.session) return;
+    xiaotai_ui_video_clear(live.display_index, live.epoch);
+    live.session = 0;
+    live.video.valid = false;
+    live.video.sequence = 0;
+}
+
+void companion_live_sync(const xiaotai_ui_snapshot_t *s)
+{
+    if (!live.display.present || !live.foreground) return;
+    live.revision = s->revision;
+    if (!live.video.pixels) return;
+    const bool view = s->call.state == XIAOTAI_UI_CALL_IDLE && s->view_video &&
+                      s->view.state == XIAOTAI_UI_SESSION_ACTIVE;
+    const bool call = s->call.state == XIAOTAI_UI_CALL_TALKING && !s->call.ringing &&
+                      (s->call_video_dir == XIAOTAI_UI_CALL_VIDEO_RECVONLY ||
+                       s->call_video_dir == XIAOTAI_UI_CALL_VIDEO_SENDRECV ||
+                       (s->call_video_dir == XIAOTAI_UI_CALL_VIDEO_NONE && s->call.video));
+    const uint64_t session = view ? s->view.generation : s->call.generation;
+    if ((!view && !call) || !session || s->binding.state != XIAOTAI_UI_BOUND ||
+        s->provisioning != XIAOTAI_UI_SETUP_OFF) {
+        clear_video();
+        return;
+    }
+    const uint8_t rotation = call ? s->call_video_rotation & 3U : 0U;
+    if (session == live.session && call == live.video.call && rotation == live.video.rotation_steps) return;
+    /* Reacquire even a stationary frame on rotation. Update renderer state
+     * only after clear has joined any in-flight pending/paint callbacks. */
+    clear_video();
+    live.video.call = call;
+    live.video.rotation_steps = rotation;
+    if (!++live.epoch) ++live.epoch;
+    const xiaotai_ui_video_source_t source = {
+        .pending = companion_video_pending, .paint = companion_video_paint, .ctx = &live.video,
+    };
+    if (xiaotai_ui_video_set(live.display_index, &source, live.epoch) == XIAOTAI_OK) {
+        live.session = session;
+    }
+}
+
+void companion_live_foreground(bool active)
+{
+    live.foreground = active;
+    if (!active) {
+        clear_video();
+        if (live.touch) {
+            live.last_sent.pressed = false;
+            atomic_store(&cancel_touch, true);
+        }
+    }
+}
+
+static void publish_touch(const xiaotai_live_input_t *input, bool failed)
+{
+    if (!live.touch || atomic_load(&cancel_touch)) return;
+    const unsigned at = atomic_load(&head);
+    if (failed || at - atomic_load(&tail) >= SAMPLES - 1) {
+        live.last_sent.pressed = false;
+        atomic_store(&cancel_touch, true);
+        return;
+    }
+    if (live.last_sent.pressed == input->down &&
+        (!input->down || (live.last_sent.x == input->x && live.last_sent.y == input->y))) return;
+    live.last_sent = (xiaotai_ui_pointer_sample_t){
+        .pressed = input->down, .x = input->x, .y = input->y,
+    };
+    live.samples[at % SAMPLES] = live.last_sent;
+    atomic_store(&head, at + 1);
+}
+
+static void tick(void *ctx)
+{
+    (void)ctx;
+    if (!live.display.present || !xiaotai_framework_active()) return;
+    uint32_t id;
+    const xiaotai_err_t err = xiaotai_timer_start(POLL_MS, tick, NULL, &id);
+    if (err != XIAOTAI_OK) XIAOTAI_LOGW(COMPANION_TAG, "input timer failed: err=%d", (int)err);
+    if (!live.foreground) return;
+    xiaotai_ui_snapshot_t s = {.version = XIAOTAI_UI_CONTRACT_VERSION, .size = sizeof(s)};
+    if (xiaotai_ui_snapshot(&s) == XIAOTAI_OK && s.revision != live.revision)
+        (void)xiaotai_companion_ui_sync();
+    if (!live.display.poll) return;
+    for (unsigned i = 0; i < SAMPLES; ++i) {
+        xiaotai_live_input_t input = {0};
+        const bool failed = live.display.poll(&input) != XIAOTAI_OK;
+        publish_touch(&input, failed);
+        /* An empty edge set still advances holds and double-click deadlines. */
+        if (failed) input.keys = 0;
+        size_t actions;
+        (void)xiaotai_companion_ui_poll_keys(input.keys & ~XIAOTAI_LIVE_INPUT_MORE,
+                                             (uint32_t)(xiaotai_time_us() / 1000), &actions);
+        if (!(input.keys & XIAOTAI_LIVE_INPUT_MORE)) break;
+    }
+}
+
+void companion_live_start(void)
+{
+    if (!live.display.present) return;
+    (void)xiaotai_companion_ui_sync();
+    tick(NULL);
+}
+
+void xiaotai_companion_ui_uninstall(void)
+{
+    if (!live.display.present || xiaotai_framework_active()) return;
+    xiaotai_ui_reset();
+    xiaotai_mem_free(live.video.pixels);
+    memset(&live, 0, sizeof live);
+    atomic_store(&cancel_touch, false);
+    atomic_store(&head, 0);
+    atomic_store(&tail, 0);
+    xiaotai_companion_ui_reset();
+}

@@ -6,6 +6,8 @@
 # raw heap allocations.
 set(companion_ui_sources
     src/companion_ui.c
+    src/companion_live.c
+    src/companion_video.c
     src/companion_pages_home.c
     src/companion_pages_comms.c
     src/companion_pages_sys.c)

@@ -147,6 +147,26 @@ static lv_color_format_t color_format(uint8_t pixel)
     }
 }
 
+/* LVGL sizes partial refreshes by bytes. A narrow dirty area (or a
+ * rotated one) can span more native rows than the display accepts. */
+static xiaotai_err_t present_buffer(const xiaotai_ui_surface_t *desc, xiaotai_ui_surface_rect_t area,
+                                    xiaotai_ui_surface_buffer_t src)
+{
+    uint16_t remaining = area.height;
+    const uint16_t limit = desc->mode == XIAOTAI_UI_SURFACE_PARTIAL && desc->strip_rows
+                               ? desc->strip_rows : remaining;
+    while (remaining) {
+        area.height = src.height = remaining > limit ? limit : remaining;
+        src.size_bytes = src.stride_bytes * src.height;
+        const int status = desc->ops.present(desc->ctx, &area, &src);
+        if (status != XIAOTAI_UI_SURFACE_OK) return ui_surface_status_to_err(status);
+        remaining -= area.height;
+        area.y += area.height;
+        src.pixels = (uint8_t *)src.pixels + src.size_bytes;
+    }
+    return XIAOTAI_OK;
+}
+
 static void flush_cb(lv_display_t *root, const lv_area_t *lv_area, uint8_t *data)
 {
     ui_display_t *display = lv_display_get_user_data(root);
@@ -154,6 +174,14 @@ static void flush_cb(lv_display_t *root, const lv_area_t *lv_area, uint8_t *data
     const uint16_t width = (uint16_t)lv_area_get_width(lv_area);
     const uint16_t height = (uint16_t)lv_area_get_height(lv_area);
     const uint8_t bpp = lv_color_format_get_size(lv_display_get_color_format(root));
+    /* Keep preview, capture, swap and transport on the same packed rows
+     * even with a larger LV_DRAW_BUF_STRIDE_ALIGN on the target. */
+    const uint32_t row = (uint32_t)width * bpp;
+    const uint32_t stride = lv_display_get_buf_active(root)->header.stride;
+    if (stride > row) {
+        for (uint16_t y = 1; y < height; ++y)
+            memmove(data + (size_t)y * row, data + (size_t)y * stride, row);
+    }
     if (lv_area->x1 >= 0 && lv_area->y1 >= 0 && lv_area->x2 < desc->width &&
         lv_area->y2 < desc->height && width && height) {
         preview_store(display, lv_area, data, bpp);
@@ -187,7 +215,7 @@ static void flush_cb(lv_display_t *root, const lv_area_t *lv_area, uint8_t *data
             .pixel_format = desc->pixel_format,
         };
         const int64_t start_us = xiaotai_time_us();
-        const xiaotai_err_t err = ui_surface_status_to_err(desc->ops.present(desc->ctx, &area, &src));
+        const xiaotai_err_t err = present_buffer(desc, area, src);
         const int64_t elapsed_us = xiaotai_time_us() - start_us;
         if (swap) lv_draw_sw_rgb565_swap(out, pixels);
         ui_count_flush(display, pixels, (size_t)pixels * bpp, elapsed_us > 0 ? (uint64_t)elapsed_us : 0U);
@@ -218,7 +246,7 @@ bool ui_lvgl_port_push(ui_display_t *display, const lv_area_t *area, uint8_t *pi
         .height = rect.height,
         .pixel_format = desc->pixel_format,
     };
-    const xiaotai_err_t err = ui_surface_status_to_err(desc->ops.present(desc->ctx, &rect, &src));
+    const xiaotai_err_t err = present_buffer(desc, rect, src);
     ui_count_flush(display, count, (size_t)count * 2U, 0U);
     return err == XIAOTAI_OK;
 }
@@ -246,7 +274,7 @@ xiaotai_err_t ui_lvgl_port_open(ui_display_t *display, lv_display_t **out)
         const uint32_t limit = desc->strip_rows ? desc->strip_rows : PORT_STRIP_ROWS;
         if (rows > limit) rows = limit;
     }
-    const uint64_t bytes = (uint64_t)desc->width * rows * bpp;
+    const uint64_t bytes = (uint64_t)lv_draw_buf_width_to_stride(desc->width, cf) * rows;
     if (!bytes || bytes > UINT32_MAX || bytes > SIZE_MAX) return XIAOTAI_ERR_INVALID_SIZE;
     const size_t alignment = LV_DRAW_BUF_ALIGN > sizeof(void *) ? LV_DRAW_BUF_ALIGN : sizeof(void *);
     const xiaotai_mem_kind_t kind = (desc->flags & XIAOTAI_UI_SURFACE_DMA_BUFFER) != 0U
