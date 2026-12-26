@@ -1,6 +1,6 @@
 # 乐鑫 ESP-Mosaico（ESP32-S31，480×480 方屏）· 3.0 板卡清单
 
-3.0 的 schema 2 板卡清单：只写硬件事实。共享产品清单（应用、交互偏好、可选功能）在 [`products/companion`](../../../products/companion/product.json)。工程目录：[`firmware/esp-idf/esp32s31/mosaico-s31-xiaotai`](../../../firmware/esp-idf/esp32s31/mosaico-s31-xiaotai/README.md)。
+3.0 的 schema 2 板卡清单只写硬件事实。使用 [companion 产品清单](../../../products/companion/product.json)、[ESP-IDF 共享工程](../../../firmware/esp-idf/app) 和 [S31 芯片配置](../../../firmware/esp-idf/common/chips/esp32s31)。构建与分区核对见[板卡指南](../../../docs/boards/espressif-esp-mosaico-v3/README.md)。
 
 | 项 | 内容 |
 |---|---|
@@ -14,7 +14,7 @@
 
 分区：出厂系统占前 2 MB，小钛只装进 `main_app`（`ota_0`）；烧录只写应用槽（`tools/firmware/app_only_flash.py` 给出命令），用 `--after watchdog-reset`。
 
-板表：`board.c`（纯 C，`xiaotai/board_ops.h`），零件全部来自 `hal/drivers` 的可复用驱动：
+板表由 [board.json](board.json) 生成，电源时序由 [board_hooks.c](board_hooks.c) 执行。使用以下可复用驱动：
 
 | 零件 | 驱动 | 板级事实 |
 |---|---|---|
@@ -24,4 +24,6 @@
 | 电源 | `xiaotai/drivers/power_gpio.h` | VCC_3V3（GPIO60，低有效）50 ms PWM 软启动；V1.0 的编解码器供电 GPIO56（高有效） |
 | 网络 | `xiaotai/drivers/network_wifi.h` | 芯片自带 Wi-Fi，由网络引擎（`net/`）驱动；板子自带系统（Vibe Mode）存在 `sysmeta` 分区的网络作后备，只读 |
 
-核心板 V1.0 和 V1.2 的差异（I2C 引脚、屏时钟与复位脚互换、编解码器供电）由板表在开机时识别，不分 variant：V1.0 的 IMU（0x69）和电量计（0x55）在 GPIO0/GPIO1 上不上电也应答，探到就按 V1.0 走（全板一条 I2C0），否则 V1.2（板载芯片在 I2C1：SDA 56、SCL 3）。诊断（`AT+HAL`、开机 `xiaotai_hal_report()`）打印识别出的核心板版本、两条总线上应答的地址和各零件的计数。
+V1.0 和 V1.2 使用同一份固件。供电前在 I2C0（GPIO0/1）依次探测 IMU（0x69）和电量计（0x55），每个地址最多一次。任一应答即停止，按 V1.0 复用 I2C0 并拉高 GPIO56。仅两个地址都明确无应答才按 V1.2 打开 I2C1（SDA 56、SCL 3），此时 GPIO56 不能再驱动供电。超时或总线异常会中止初始化。诊断列出实际打开的总线：仅 I2C0 对应 V1.0，I2C0 和 I2C1 对应 V1.2。
+
+本机没有网络配置且未禁止导入时，可从启动器只读回退。两个键名按网络名、密码顺序声明；清单不保存凭据。

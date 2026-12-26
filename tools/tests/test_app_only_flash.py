@@ -18,7 +18,7 @@ import gen_otadata as go  # noqa: E402
 from firmware import product_build  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
-MOSAICO = ROOT / "firmware/esp-idf/esp32s31/mosaico-s31-xiaotai"
+MOSAICO = ROOT / "firmware/esp-idf/common/chips/esp32s31"
 P4 = ROOT / "firmware/esp-idf/common/chips/esp32p4"
 
 

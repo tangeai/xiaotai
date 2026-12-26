@@ -19,5 +19,6 @@
 | `esp32c6` | [微雪 C6 1.8 寸 AMOLED V2](../../../../boards/waveshare/esp32-c6-touch-amoled-1-8-v2/README.md)（用这里的分区表） |
 | `esp32p4` | [微雪 P4 3.5 寸](../../../../boards/waveshare/esp32-p4-wifi6-touch-lcd-3-5/README.md)（用这里的分区表）、[微雪 P4 4.3 寸](../../../../boards/waveshare/esp32p4-touch-lcd-43c/README.md)（分区表由 `factory-dual-ota` 生成） |
 | `esp32s3` | [立创实战派 ESP32-S3](../../../../boards/lckfb/szpi-esp32s3/README.md)（用这里的分区表） |
+| `esp32s31` | [乐鑫 ESP-Mosaico](../../../../boards/espressif/esp-mosaico-v3/README.md)（保留出厂系统，仅使用 `main_app` 槽） |
 
 改 `esp32p4` 会同时影响这两块板，两块都要重新编译。

@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: MIT
-"""The shared chip profile must not replace a registered native application."""
+"""S31 stages a complete shared application for the registered board only."""
+import csv
 import json
 from pathlib import Path
 import subprocess
@@ -32,17 +33,44 @@ class S31ProfileTest(unittest.TestCase):
 
     def test_registered_native_project_preserves_boot_and_layout(self):
         data = build.gen.read_json(BOARD)
-        native = ROOT / data["project_dir"]
+        self.assertEqual(data["project_dir"], "firmware/esp-idf/app")
         project = self.generate(BOARD, "registered")
-        for name in ("main/main.c", "main/boot_contract.c", "main/boot_contract.h", "dependencies.lock",
-                     "partitions.csv", "sdkconfig.defaults", "sdkconfig.tirtc", "main/idf_component.yml",
-                     "main/Kconfig.projbuild"):
-            self.assertEqual((project / name).read_bytes(), (native / name).read_bytes(), name)
-        self.assertFalse((project / "generated/xiaotai_board_gen.c").exists())
+        for name in ("main.c", "CMakeLists.txt"):
+            self.assertEqual((project / "main" / name).read_bytes(), (build.IDF / "app/main" / name).read_bytes())
+        self.assertEqual((project / "main/board_hooks.c").read_bytes(), BOARD.with_name("board_hooks.c").read_bytes())
+        self.assertFalse((project / "main/boot_contract.c").exists())
+        for name in ("dependencies.lock", "partitions.csv", "sdkconfig.defaults", "sdkconfig.tirtc",
+                     "main/idf_component.yml", "main/Kconfig.projbuild"):
+            self.assertEqual((project / name).read_bytes(), (PROFILE / name).read_bytes(), name)
+        defaults = (project / "sdkconfig.defaults").read_text(encoding="utf-8").splitlines()
+        self.assertIn("CONFIG_MBEDTLS_HARDWARE_GCM=n", defaults)
+        self.assertIn("CONFIG_TINYUSB_CDC_ENABLED=y", defaults)
+        with (project / "partitions.csv").open(encoding="utf-8") as stream:
+            rows = [row[:5] for row in csv.reader(stream, skipinitialspace=True)
+                    if row and not row[0].startswith("#")]
+        self.assertEqual(rows, [
+            ["otadata", "data", "ota", "0x9000", "0x2000"],
+            ["phy_init", "data", "phy", "0xb000", "0x1000"],
+            ["sysmeta", "data", "nvs", "0xc000", "0x14000"],
+            ["vibe_mode", "app", "test", "0x20000", "0x1c0000"],
+            ["coredump", "data", "coredump", "0x1e0000", "0x20000"],
+            ["nvs", "data", "nvs", "0x200000", "0x10000"],
+            ["main_app", "app", "ota_0", "0x210000", "0xdf0000"],
+        ])
+        code = (project / "generated/xiaotai_board_gen.c").read_text(encoding="ascii")
+        for fact in ('.profile_model = "ESP-MOSAICO"', ".bclk_pin = 37", ".init_count = 12",
+                     ".touch_address = 90", "xiaotai_board_hook_init(s_i2c)", '.store = "sysmeta"',
+                     '.space = "shared"', '.ssid_key = "wifi_ssid"', '.password_key = "wifi_password"',
+                     "addresses[] = {105, 85}", ".sclk_pin = s_i2c == s_probe_bus ? 44 : 42",
+                     ".reset_pin = s_i2c == s_probe_bus ? 42 : 44"):
+            self.assertIn(fact, code)
 
     def test_external_copy_does_not_inherit_native_boot(self):
         manifest = self.work / "board.json"
-        manifest.write_bytes(BOARD.read_bytes())
+        data = build.gen.read_json(BOARD)
+        del data["wiring"]
+        data["project_dir"] = "tools/firmware/project"
+        manifest.write_text(json.dumps(data), encoding="ascii")
         manifest.with_name("README.md").write_bytes(BOARD.with_name("README.md").read_bytes())
         out = self.work / "copy"
         with self.assertRaisesRegex(build.gen.ConfigError, "new boards require wiring"):
@@ -64,11 +92,8 @@ class S31ProfileTest(unittest.TestCase):
         self.assertNotIn("main_app", (project / "partitions.csv").read_text(encoding="utf-8"))
         self.assertIn("CONFIG_FREERTOS_HZ=1000", (project / "sdkconfig.tirtc").read_text(encoding="utf-8"))
         self.assertIn("CONFIG_LIBC_PICOLIBC=y", (project / "sdkconfig.tirtc").read_text(encoding="utf-8"))
-        native = ROOT / build.gen.read_json(BOARD)["project_dir"]
-        for name in ("partitions.csv", "dependencies.lock", "sdkconfig.tirtc",
-                     "main/idf_component.yml", "main/Kconfig.projbuild"):
-            self.assertEqual((PROFILE / name).read_text(encoding="utf-8"),
-                             (native / name).read_text(encoding="utf-8"), name)
+        self.assertEqual((project / "sdkconfig.tirtc").read_bytes(), (PROFILE / "sdkconfig.tirtc").read_bytes())
+        self.assertFalse((project / "dependencies.lock").exists())
 
 
 if __name__ == "__main__":
