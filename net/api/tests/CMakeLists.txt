@@ -11,6 +11,15 @@ if(XIAOTAI_HOST_SANITIZE)
                          PROPERTIES LABELS "xiaotai_api" TIMEOUT 30)
 endif()
 xiaotai_host_test(api SOURCES api_test.c LINK xiaotai_api)
+xiaotai_host_test(net_recognition SOURCES recognition_test.c ../src/cloud_recognition.c
+    ../src/recognition_json.c LINK xiaotai_api)
+target_compile_definitions(net_recognition PRIVATE XIAOTAI_CLOUD_RECOGNITION=1)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    # Exercise concurrent cancellation at the parse/return boundary without
+    # a hook or timing dependency in any production source.
+    target_compile_definitions(net_recognition PRIVATE REC_LINK_WRAP=1)
+    target_link_options(net_recognition PRIVATE -Wl,--wrap=rec_parse_response)
+endif()
 # Only the bridge and its tests need the frame declarations.
 set_source_files_properties(cloud_media_bridge_contract.c cloud_extension_test.c ../src/cloud_rtc.c PROPERTIES
     INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}/../../../core/media/include")
