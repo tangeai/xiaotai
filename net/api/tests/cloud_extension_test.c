@@ -48,6 +48,7 @@ static void *concurrent_worker(void *arg)
 static _Thread_local Session *replay_session;
 static _Thread_local size_t replay_trigger_size;
 static _Thread_local bool replay_seen;
+static _Thread_local bool fail_replay_payload;
 static _Thread_local ConcurrentSignal *replay_concurrent;
 static _Thread_local pthread_t replay_thread;
 static _Thread_local bool replay_thread_started;
@@ -59,6 +60,7 @@ xiaotai_err_t __wrap_xiaotai_json_parse(const char *data, size_t size, xiaotai_j
 {
     if (replay_session && size == replay_trigger_size && !replay_seen) {
         replay_seen = true;
+        if (fail_replay_payload) xiaotai_mem_host_fail_nth(1);
         if (replay_concurrent) {
             assert(atomic_load(&replay_session->signal_busy));
             assert(!pthread_create(&replay_thread, NULL, concurrent_worker, replay_concurrent));
@@ -83,10 +85,17 @@ static const char late_ring[] =
 static xiaotai_mqtt_t *early_ring;
 static _Thread_local Session *watch_early;
 static _Thread_local EarlySignal *early_to_free;
+static _Thread_local InvitationData *invite_to_free;
+const size_t cloud_test_invite_bytes = sizeof(InvitationData);
 
 void __real_xiaotai_mem_free(void *ptr);
 void __wrap_xiaotai_mem_free(void *ptr)
 {
+    if (ptr && ptr == invite_to_free) {
+        for (size_t i = 0; i < sizeof *invite_to_free; ++i)
+            assert(!((const unsigned char *)ptr)[i]);
+        invite_to_free = NULL;
+    }
     if (ptr && ptr == early_to_free) {
         assert(!watch_early->data->signals.early);
         for (size_t i = 0; i < EARLY_SIGNAL_SLOTS * sizeof *early_to_free; ++i)
@@ -2279,12 +2288,22 @@ void cloud_extension_test(const char *only)
     CS(voip_ref) b_ref = wx.ref;
     Access incoming_access;
     assert(!CS(voip_access)(s, b_ref, &incoming_access));
-    message(online_client, false,
-            "{\"channel\":\"wx\",\"type\":\"call_incoming\",\"payload\":{\"wx_room_id\":\"busy-room-C\","
-            "\"peer_id\":\"agent\",\"token\":\"secret\"}}");
+    const char second[] = "{\"channel\":\"wx\",\"type\":\"call_incoming\",\"payload\":{\"wx_room_id\":\"busy-room-C\","
+                          "\"peer_id\":\"agent\",\"token\":\"secret\"}}";
+    const int64_t primary_only = outstanding_after_events();
+    xiaotai_mem_host_fail_nth(1);
+    assert(cloud_signal(s, PRESENCE_CMD, second, strlen(second)) == XIAOTAI_ERR_NO_MEM);
+    assert(!xiaotai_mem_host_fail_pending() && outstanding_after_events() == primary_only);
+    assert(!CS(voip_access)(s, b_ref, &incoming_access));
+    message(online_client, false, second);
     wait_count(&wx_count, ++arrivals);
+    assert(outstanding_after_events() == primary_only + 1);
+    invite_to_free = s->data->signals.secondary.data;
+    assert(invite_to_free && s->data->signals.incoming.data != invite_to_free);
     assert(CS(voip_reject)(s, wx.ref, XIAOTAI_CLOUD_SERVICE_VOIP_BUSY) == XIAOTAI_ERR_BUSY);
+    assert(invite_to_free && outstanding_after_events() == primary_only + 1);
     assert(CS(voip_reject)(s, wx.ref, XIAOTAI_CLOUD_SERVICE_VOIP_BUSY) == XIAOTAI_FAIL);
+    assert(!invite_to_free && outstanding_after_events() == primary_only);
     assert(CS(voip_reject)(s, wx.ref, XIAOTAI_CLOUD_SERVICE_VOIP_BUSY) == XIAOTAI_ERR_INVALID_STATE);
     assert(!CS(voip_access)(s, b_ref, &incoming_access));
     assert(!CS(voip_reject)(s, b_ref, XIAOTAI_CLOUD_SERVICE_VOIP_DECLINED));
@@ -2760,6 +2779,20 @@ void cloud_extension_test(const char *only)
     assert(wx.kind == XIAOTAI_CLOUD_SERVICE_VOIP_CANCELLED && wx.attempt == 108);
     assert(!s->data->signals.outgoing.attempt && wx_emitted == arrivals);
     assert(!watch_early && !s->data->signals.early);
+    /* An answer cached before HTTP completes must not pin the outgoing slot on OOM. */
+    second_ring = NULL;
+    cross_deadline = "{\"channel\":\"wx\",\"type\":\"call_incoming\",\"payload\":{\"wx_from\":\"fixture\","
+                     "\"wx_call_id\":\"oom\",\"wx_room_id\":\"oom-room\",\"peer_id\":\"agent\",\"token\":\"access\"}}";
+    response = "{\"code\":200,\"data\":{\"call_id\":\"oom\"}}";
+    replay_session = s;
+    replay_trigger_size = strlen(cross_deadline);
+    replay_seen = false;
+    fail_replay_payload = true;
+    assert(CS(voip_call)(s, &retry, 0, 1000) == XIAOTAI_ERR_NO_MEM);
+    assert(replay_seen && !xiaotai_mem_host_fail_pending());
+    assert(!s->data->signals.outgoing.attempt && !s->data->signals.early && wx_emitted == arrivals);
+    fail_replay_payload = false;
+    replay_session = NULL;
     early_ring = NULL;
     cross_deadline = second_ring = NULL;
 
