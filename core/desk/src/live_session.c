@@ -25,9 +25,12 @@ static atomic_bool s_ai_io_sig_ready;
 
 static void ensure_ai_io_sig(void)
 {
-    if (!atomic_load(&s_ai_io_sig_ready)) {
+    static atomic_flag initializing = ATOMIC_FLAG_INIT;
+    if (!atomic_load(&s_ai_io_sig_ready) && !atomic_flag_test_and_set(&initializing)) {
         if (xiaotai_signal_init(&s_ai_io_idle_sig) == XIAOTAI_OK) {
             atomic_store(&s_ai_io_sig_ready, true);
+        } else {
+            atomic_flag_clear(&initializing);
         }
     }
 }
@@ -73,7 +76,8 @@ xiaotai_err_t xiaotai_live_wait_workers_idle(uint32_t timeout_ms)
     const int64_t deadline = xiaotai_time_us() + (int64_t)timeout_ms * 1000LL;
     for (;;) {
         live_lock_acquire();
-        const bool running = g_live.ai_io_running || live_sess_call_notice_thread_locked();
+        const bool running = g_live.ai_io_reserving || g_live.ai_io_starting ||
+                             g_live.ai_io_running || live_sess_call_notice_thread_locked();
         live_lock_release();
         if (!running) return XIAOTAI_OK;
         const int64_t now = xiaotai_time_us();
@@ -147,6 +151,13 @@ void live_sess_leave_operation(void)
     live_lock_release();
 }
 
+static void free_ai_io(live_ai_io_op_t *op)
+{
+    if (!op) return;
+    xiaotai_live_wipe(op, sizeof *op);
+    xiaotai_mem_free(op);
+}
+
 void live_session_prepare_reset(void)
 {
     live_sess_drop_call_notices();
@@ -170,20 +181,22 @@ void live_session_prepare_reset(void)
     g_live.voip_access_retry_pending = false;
     g_live.voip_access_retry_gen = 0U;
     memset(g_live.busy, 0, sizeof g_live.busy);
-    for (size_t i = 0U; i < g_live.ai_io_count; ++i) {
+    live_ai_io_op_t *pending[LIVE_AI_IO_CAP];
+    const size_t count = g_live.ai_io_count;
+    for (size_t i = 0U; i < count; ++i) {
         const size_t idx = (g_live.ai_io_head + i) % LIVE_AI_IO_CAP;
-        if (g_live.ai_io_queue[idx].kind == LIVE_VIEW_SUBSCRIBE) {
+        pending[i] = g_live.ai_io_queue[idx];
+        g_live.ai_io_queue[idx] = NULL;
+        if (pending[i]->kind == LIVE_VIEW_SUBSCRIBE) {
             g_live.view_subscribing = false;
-        } else if (g_live.ai_io_queue[idx].kind == LIVE_VIEW_UNSUBSCRIBE) {
+        } else if (pending[i]->kind == LIVE_VIEW_UNSUBSCRIBE) {
             g_live.view_unsubscribing = false;
         }
-    }
-    for (size_t i = 0U; i < LIVE_AI_IO_CAP; ++i) {
-        xiaotai_live_wipe(&g_live.ai_io_queue[i], sizeof g_live.ai_io_queue[i]);
     }
     g_live.ai_io_head = 0U;
     g_live.ai_io_count = 0U;
     live_lock_release();
+    for (size_t i = 0U; i < count; ++i) free_ai_io(pending[i]);
     drain_view_for_reset();
     /* Never wipe g_live or drain cloud while an in-flight async worker holds
      * BUSINESS or references g_live/cloud_session. */
@@ -1536,19 +1549,23 @@ static void ai_io_worker(void *arg)
             live_lock_release();
             break;
         }
-        op = g_live.ai_io_queue[g_live.ai_io_head];
-        xiaotai_live_wipe(&g_live.ai_io_queue[g_live.ai_io_head], sizeof g_live.ai_io_queue[g_live.ai_io_head]);
+        live_ai_io_op_t *queued = g_live.ai_io_queue[g_live.ai_io_head];
+        g_live.ai_io_queue[g_live.ai_io_head] = NULL;
         g_live.ai_io_head = (g_live.ai_io_head + 1U) % LIVE_AI_IO_CAP;
         --g_live.ai_io_count;
-        const bool wire = op.kind == LIVE_CALL_SUBSCRIBE || op.kind == LIVE_ROOM_COMMAND ||
-                          op.kind == LIVE_ROOM_LEAVE || op.kind == LIVE_VIEW_SUBSCRIBE ||
-                          op.kind == LIVE_VIEW_UNSUBSCRIBE || op.kind == LIVE_AI_IO_TOOL_HANDOFF ||
-                          op.kind == LIVE_AI_IO_HANDOFF_DIAL || op.kind == LIVE_AI_IO_HANDOFF_ROOM;
+        const live_ai_io_kind_t kind = queued->kind;
+        const bool wire = kind == LIVE_CALL_SUBSCRIBE || kind == LIVE_ROOM_COMMAND ||
+                          kind == LIVE_ROOM_LEAVE || kind == LIVE_VIEW_SUBSCRIBE ||
+                          kind == LIVE_VIEW_UNSUBSCRIBE || kind == LIVE_AI_IO_TOOL_HANDOFF ||
+                          kind == LIVE_AI_IO_HANDOFF_DIAL || kind == LIVE_AI_IO_HANDOFF_ROOM;
         if (wire) {
             ++g_sess.wire_depth;
             ++g_sess.view_depth;
         }
         live_lock_release();
+        /* Keep the existing worker stack copy, not a seventh block during slow I/O. */
+        op = *queued;
+        free_ai_io(queued);
         execute_ai_io_op(&op);
         if (wire) {
             live_lock_acquire();
@@ -1569,26 +1586,44 @@ xiaotai_err_t live_sess_enqueue_ai_io(const live_ai_io_op_t *op)
     if (!op) return XIAOTAI_ERR_INVALID_ARG;
     ensure_ai_io_sig();
 
-    bool spawn = false;
     live_lock_acquire();
     if (g_live.ai_io_stopping) {
         live_lock_release();
         return XIAOTAI_ERR_INVALID_STATE;
     }
-    if (g_live.ai_io_count >= LIVE_AI_IO_CAP) {
+    if (g_live.ai_io_starting || g_live.ai_io_count + g_live.ai_io_reserving >= LIVE_AI_IO_CAP) {
         live_lock_release();
         return XIAOTAI_ERR_BUSY;
     }
-    const size_t tail = (g_live.ai_io_head + g_live.ai_io_count) % LIVE_AI_IO_CAP;
-    g_live.ai_io_queue[tail] = *op;
-    ++g_live.ai_io_count;
-    if (!g_live.ai_io_running) {
-        g_live.ai_io_running = true;
-        spawn = true;
-    }
+    /* Reserve capacity and keep reset from crossing this unlocked allocation. */
+    ++g_live.ai_io_reserving;
     live_lock_release();
+    live_ai_io_op_t *queued = xiaotai_mem_alloc(XIAOTAI_MEM_BULK, sizeof *queued);
+    if (queued) *queued = *op;
 
-    if (!spawn) return XIAOTAI_OK;
+    live_lock_acquire();
+    if (g_live.ai_io_stopping || g_live.ai_io_starting || !queued) {
+        const xiaotai_err_t err = g_live.ai_io_stopping ? XIAOTAI_ERR_INVALID_STATE :
+                                  g_live.ai_io_starting ? XIAOTAI_ERR_BUSY : XIAOTAI_ERR_NO_MEM;
+        live_lock_release();
+        free_ai_io(queued);
+        live_lock_acquire();
+        --g_live.ai_io_reserving;
+        live_lock_release();
+        return err;
+    }
+    --g_live.ai_io_reserving;
+    const size_t tail = (g_live.ai_io_head + g_live.ai_io_count) % LIVE_AI_IO_CAP;
+    g_live.ai_io_queue[tail] = queued;
+    ++g_live.ai_io_count;
+    if (g_live.ai_io_running) {
+        live_lock_release();
+        return XIAOTAI_OK;
+    }
+    /* No other producer may rely on this worker until creation succeeds. */
+    g_live.ai_io_starting = true;
+    g_live.ai_io_running = true;
+    live_lock_release();
 
     xiaotai_task_t task;
     const xiaotai_task_config_t cfg = {
@@ -1604,15 +1639,18 @@ xiaotai_err_t live_sess_enqueue_ai_io(const live_ai_io_op_t *op)
     if (err != XIAOTAI_OK) {
         live_lock_acquire();
         g_live.ai_io_running = false;
-        if (g_live.ai_io_count > 0U) {
-            const size_t last = (g_live.ai_io_head + g_live.ai_io_count - 1U) % LIVE_AI_IO_CAP;
-            xiaotai_live_wipe(&g_live.ai_io_queue[last], sizeof g_live.ai_io_queue[last]);
-            --g_live.ai_io_count;
-        }
+        /* The only entry is ours, unless reset already detached it. */
+        queued = g_live.ai_io_queue[tail];
+        g_live.ai_io_queue[tail] = NULL;
+        g_live.ai_io_count = 0U;
         live_lock_release();
-        if (atomic_load(&s_ai_io_sig_ready)) {
-            xiaotai_signal_give(&s_ai_io_idle_sig);
-        }
+        free_ai_io(queued);
+    }
+    live_lock_acquire();
+    g_live.ai_io_starting = false;
+    live_lock_release();
+    if (err != XIAOTAI_OK && atomic_load(&s_ai_io_sig_ready)) {
+        xiaotai_signal_give(&s_ai_io_idle_sig);
     }
     return err;
 }
