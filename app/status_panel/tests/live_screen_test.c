@@ -83,6 +83,8 @@ void *xiaotai_mem_calloc(xiaotai_mem_kind_t kind, size_t count, size_t size)
 }
 void xiaotai_mem_free(void *ptr) { free(ptr); }
 static xiaotai_ui_snapshot_t g_snap;
+#define ALLOW(action) (UINT64_C(1) << XIAOTAI_UI_##action)
+static bool duplex;
 static xiaotai_err_t g_snap_err;
 static xiaotai_ui_contact_t g_contacts[4];
 static char g_local_pw[5];
@@ -133,7 +135,7 @@ xiaotai_err_t xiaotai_ui_wechat_view(uint64_t revision, xiaotai_ui_wechat_view_t
 xiaotai_err_t xiaotai_ui_video_view(uint64_t revision, xiaotai_ui_video_view_t *out)
 {
     if (revision != g_snap.revision) return XIAOTAI_ERR_INVALID_STATE;
-    *out = (xiaotai_ui_video_view_t){.up_mask = 4};
+    *out = (xiaotai_ui_video_view_t){.up_mask = 4, .duplex_mask = duplex ? 4 : 0};
     return XIAOTAI_OK;
 }
 
@@ -937,6 +939,7 @@ static void test_mid_frame_busy_blocks_stale_touch(void)
      * Tapping (280, 184) during mid-frame BUSY MUST NOT misfire Settings VIEW_OPEN! */
     memset(&g_snap, 0, sizeof g_snap);
     g_snap.revision = 501U;
+    g_snap.actions = ALLOW(DIAL) | ALLOW(WECHAT_VIDEO_DIAL) | ALLOW(VIEW_OPEN);
     g_snap.call.end_reason = XIAOTAI_UI_CLOUD_FAILED;
     g_snap.online = 1U;
     g_snap.resident = 1U;
@@ -1082,6 +1085,7 @@ static void check_contacts_redraw(xiaotai_live_screen_t *screen, bool *pause)
     g_snap_err = XIAOTAI_OK;
     assert(!xiaotai_live_screen_touch(screen, W / 2U, row, &hit) && !hit && !g_post_count);
     assert(!xiaotai_live_screen_touch(screen, W / 8U, button, &hit) && !hit && !g_post_count);
+    assert(!xiaotai_live_screen_touch(screen, 7U * W / 8U, button, &hit) && !hit && !g_post_count);
     *pause = true;
     assert(xiaotai_live_screen_draw(screen, &painted) == XIAOTAI_ERR_BUSY && !painted);
     assert(screen->in_progress && screen->resume_y > 0U);
@@ -1145,6 +1149,7 @@ static void test_reg_contacts_pagination_reset_and_status_copy(void)
 
     /* 4. Pagination reset on contacts_generation change: page to offset 3 then shrink to 2 devices. */
     g_snap.revision = 603U;
+    g_snap.actions = ALLOW(DIAL) | ALLOW(DEVICE_VIDEO_SENDONLY);
     g_snap.contacts_generation = 51U;
     g_snap.device_count = 4U;
     g_snap.wechat_count = 0U;
@@ -2283,6 +2288,119 @@ static void test_independent_ptt_and_call_keys(void)
     xiaotai_live_ui_reset();
 }
 
+static void test_panel_authorization(void)
+{
+    xiaotai_live_ui_reset();
+    g_snap_err = XIAOTAI_OK;
+    g_post_busy_left = 0;
+    xiaotai_live_screen_t s;
+    const xiaotai_live_screen_config_t cfg = {
+        .width = W, .height = H, .strip_rows = ROWS, .strip = g_strip, .present = present_cb
+    };
+    assert(!xiaotai_live_screen_init(&s, &cfg));
+    const uint16_t y = s.row_rect.y + s.row_rect.height / 2U;
+    const uint16_t row = s.lines_rect.y + 3U * s.line_height / 2U;
+    bool hit;
+    static const struct {
+        uint8_t page, slot, action;
+        uint16_t x;
+    } cases[] = {
+        {0, 0, XIAOTAI_UI_AI_START, W / 6},
+        {0, 1, XIAOTAI_UI_WECHAT_VIDEO_DIAL, W / 2},
+        {0, 2, XIAOTAI_UI_WECHAT_AUDIO_DIAL, 5 * W / 6},
+        {1, 0, XIAOTAI_UI_DIAL, W / 8},
+        {1, 0, XIAOTAI_UI_DEVICE_VIDEO_SENDONLY, W / 8},
+        {1, 0, XIAOTAI_UI_DEVICE_VIDEO_SENDRECV, W / 8},
+        {2, 0, XIAOTAI_UI_ROOM_JOIN, W / 2},
+        {3, 0, XIAOTAI_UI_SET_OUTPUT, W / 8},
+        {3, 1, XIAOTAI_UI_SET_OUTPUT, 3 * W / 8},
+        {3, 2, XIAOTAI_UI_SET_OUTPUT, 5 * W / 8},
+        {3, 3, XIAOTAI_UI_VIEW_OPEN, 7 * W / 8},
+        {3, 3, XIAOTAI_UI_VIEW_CLOSE, 7 * W / 8},
+    };
+    for (unsigned i = 0; i < sizeof cases / sizeof *cases; ++i) {
+        const uint8_t action = cases[i].action;
+        const uint16_t x = cases[i].x;
+        g_post_count = 0;
+        g_snap = (xiaotai_ui_snapshot_t){.revision = 1, .contacts_generation = 9, .device_count = 1,
+                                         .volume_percent = 50, .online = 1, .resident = 1};
+        if (action == XIAOTAI_UI_VIEW_CLOSE) {
+            g_snap.view.state = XIAOTAI_UI_SESSION_ACTIVE;
+            g_snap.view.generation = 17;
+        }
+        xiaotai_live_screen_set_page(&s, cases[i].page);
+        s.video_mode = cases[i].page == 1 && action != XIAOTAI_UI_DIAL;
+        duplex = action == XIAOTAI_UI_DEVICE_VIDEO_SENDRECV;
+        assert(!xiaotai_live_screen_draw(&s, NULL) && s.shown.buttons[cases[i].slot].disabled);
+        assert(!xiaotai_live_screen_touch(&s, x, y, &hit) && !hit);
+        if (cases[i].page == 1) {
+            assert(s.shown.lines[1].ink == XIAOTAI_LIVE_INK_QUIET);
+            assert(!xiaotai_live_screen_touch(&s, x, row, &hit) && !hit);
+        }
+        g_snap.actions = UINT64_C(1) << action;
+        assert(!xiaotai_live_screen_draw(&s, NULL) && !s.shown.buttons[cases[i].slot].disabled);
+        g_snap_err = XIAOTAI_ERR_BUSY;
+        assert(xiaotai_live_screen_touch(&s, x, y, &hit) == XIAOTAI_ERR_BUSY && !hit);
+        g_snap_err = XIAOTAI_OK;
+        /* Same frame, only an unrelated action remains available. */
+        g_snap.actions = action == XIAOTAI_UI_WECHAT_AUDIO_DIAL ? ALLOW(WECHAT_VIDEO_DIAL) :
+                         action == XIAOTAI_UI_DEVICE_VIDEO_SENDONLY ? ALLOW(DEVICE_VIDEO_SENDRECV) :
+                         action == XIAOTAI_UI_DEVICE_VIDEO_SENDRECV ? ALLOW(DEVICE_VIDEO_SENDONLY) :
+                         ALLOW(WECHAT_AUDIO_DIAL);
+        assert(xiaotai_live_screen_touch(&s, x, y, &hit) == XIAOTAI_ERR_INVALID_STATE);
+        if (cases[i].page == 1)
+            assert(xiaotai_live_screen_touch(&s, x, row, &hit) == XIAOTAI_ERR_INVALID_STATE);
+        assert(!xiaotai_live_screen_draw(&s, NULL) && s.shown.buttons[cases[i].slot].disabled);
+        g_snap.actions = UINT64_C(1) << action;
+        assert(!xiaotai_live_screen_touch(&s, x, y, &hit) && !hit && !g_post_count);
+        assert(!xiaotai_live_screen_draw(&s, NULL));
+        if (cases[i].page == 1 || (cases[i].page == 0 && cases[i].slot)) {
+            ++g_snap.contacts_generation;
+            assert(xiaotai_live_screen_touch(&s, x, y, &hit) == XIAOTAI_ERR_INVALID_STATE);
+            --g_snap.contacts_generation;
+        }
+        if (s.video_mode) {
+            duplex = !duplex;
+            g_snap.actions |= ALLOW(DEVICE_VIDEO_SENDONLY) | ALLOW(DEVICE_VIDEO_SENDRECV);
+            assert(xiaotai_live_screen_touch(&s, x, row, &hit) == XIAOTAI_ERR_INVALID_STATE);
+            duplex = !duplex;
+        }
+        if (action == XIAOTAI_UI_VIEW_CLOSE) {
+            ++g_snap.view.generation;
+            assert(xiaotai_live_screen_touch(&s, x, y, &hit) == XIAOTAI_ERR_INVALID_STATE);
+            --g_snap.view.generation;
+        }
+        if (action == XIAOTAI_UI_SET_OUTPUT) {
+            g_snap.muted = 1;
+            assert(xiaotai_live_screen_touch(&s, x, y, &hit) == XIAOTAI_ERR_INVALID_STATE);
+            g_snap.muted = 0;
+        }
+        if (action == XIAOTAI_UI_AI_START || action == XIAOTAI_UI_ROOM_JOIN || action == XIAOTAI_UI_VIEW_OPEN) {
+            g_snap.view.state = XIAOTAI_UI_SESSION_ACTIVE;
+            g_snap.actions |= ALLOW(VIEW_CLOSE);
+            assert(xiaotai_live_screen_touch(&s, x, y, &hit) == XIAOTAI_ERR_INVALID_STATE);
+            g_snap.view.state = XIAOTAI_UI_SESSION_IDLE;
+        }
+        assert(!xiaotai_live_screen_touch(&s, x, y, &hit) && hit);
+        assert(g_post_count == 1 && g_last_post.action == action);
+        if (action == XIAOTAI_UI_VIEW_CLOSE) assert(g_last_post.generation == 17);
+        if (cases[i].page == 1) {
+            assert(!xiaotai_live_screen_touch(&s, x, row, &hit) && hit);
+            assert(g_post_count == 2 && g_last_post.action == action && g_last_post.generation == 9);
+        }
+    }
+    duplex = false;
+    g_snap.view.state = XIAOTAI_UI_SESSION_IDLE;
+    g_snap.actions = ALLOW(SET_OUTPUT);
+    g_snap.volume_percent = 0;
+    assert(!xiaotai_live_screen_draw(&s, NULL) && s.shown.buttons[0].disabled && !s.shown.buttons[1].disabled);
+    g_snap.volume_percent = 100;
+    assert(!xiaotai_live_screen_draw(&s, NULL) && !s.shown.buttons[0].disabled && s.shown.buttons[1].disabled);
+    g_snap.muted = 1;
+    assert(!xiaotai_live_screen_draw(&s, NULL) && s.shown.buttons[0].disabled && s.shown.buttons[1].disabled);
+    assert(!s.shown.buttons[2].disabled && s.shown.buttons[3].disabled);
+}
+
 static void test_room_touch_actions(void)
 {
     const uint64_t talk = UINT64_C(1) << XIAOTAI_UI_ROOM_TALK;
@@ -3380,6 +3498,9 @@ static void test_ota_touch(void)
     }
     assert(!xiaotai_live_screen_touch(&s, W / 2, row, &hit) && hit);
     assert(!xiaotai_live_screen_draw(&s, NULL) && s.shown.lines[3].text[0]);
+    assert(!xiaotai_live_screen_touch(&s, W - 20, row, &hit) && !hit && s.shown.buttons[3].disabled);
+    g_snap.actions = ALLOW(VIEW_OPEN);
+    assert(!xiaotai_live_screen_draw(&s, NULL));
     assert(!xiaotai_live_screen_touch(&s, W - 20, row, &hit) && g_last_post.action == XIAOTAI_UI_VIEW_OPEN);
     test_ota_err = XIAOTAI_ERR_NOT_SUPPORTED;
     assert(!xiaotai_live_screen_draw(&s, NULL) && !s.shown.lines[3].text[0]);
@@ -3476,6 +3597,7 @@ int main(void)
     g_snap.revision = 5U;
     g_snap.room.state = XIAOTAI_UI_SESSION_IDLE;
     g_snap.contacts_generation = 33U;
+    g_snap.actions = ALLOW(DIAL) | ALLOW(WECHAT_VIDEO_DIAL) | ALLOW(WECHAT_AUDIO_DIAL);
     g_snap.device_count = 1U;
     g_contacts[0] = (xiaotai_ui_contact_t){.online_known = true, .online = true, .name = "LivingRoom"};
     xiaotai_live_screen_set_page(&screen, 1U);
@@ -3557,6 +3679,7 @@ int main(void)
     test_binding_page_keys();
     test_combo_vol_up_down_suppresses_single_keys_and_rescues();
     test_independent_ptt_and_call_keys();
+    test_panel_authorization();
     test_room_touch_actions();
     test_touch_room_page_auto_release_mic();
     test_busy_release_preemption_cross_room_and_bg_retry();

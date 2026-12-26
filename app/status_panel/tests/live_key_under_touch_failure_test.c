@@ -221,6 +221,7 @@ static void home(void)
     for (int i = 0; i < KEYS; ++i) s_held[i] = false;
     contact(false);
     s_snap.room.state = 0;
+    s_snap.actions = UINT64_C(1) << XIAOTAI_UI_WECHAT_VIDEO_DIAL;
     s_snap.call.end_reason = 0;
     ++s_snap.call.generation;
     ++s_snap.revision;
@@ -231,6 +232,7 @@ static void home(void)
 static void room(void)
 {
     s_snap.room.state = XIAOTAI_UI_SESSION_ACTIVE;
+    s_snap.actions = 0;
     ++s_snap.room.generation;
     ++s_snap.revision;
     steps(30);

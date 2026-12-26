@@ -65,6 +65,7 @@ typedef struct {
     xiaotai_live_screen_button_t buttons[XIAOTAI_LIVE_SCREEN_BUTTONS];
     char tabs[XIAOTAI_LIVE_SCREEN_TABS][XIAOTAI_LIVE_SCREEN_LABEL_MAX];
     uint8_t tab;
+    uint8_t device_dial; /* Exact audio/video intent of the displayed contact rows. */
     bool ota_entry;
     uint8_t ota_action;
     uint64_t ota_generation; /* travels with the strips, not the latest business snapshot */
