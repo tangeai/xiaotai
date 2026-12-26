@@ -106,6 +106,7 @@ static bool boot_saved;
 static xiaotai_err_t boot_store_error;
 static atomic_uint fallback_source;
 static atomic_uint g_http_contacts;
+static atomic_bool g_link_down;
 static atomic_int g_fail_contacts_left;
 static atomic_uint g_mqtt_creates_plain;
 static atomic_uint g_mqtt_creates_opts;
@@ -1125,8 +1126,8 @@ xiaotai_err_t xiaotai_net_live_snapshot(xiaotai_live_network_t *out)
     if (!out) return XIAOTAI_ERR_INVALID_ARG;
     *out = (xiaotai_live_network_t){
         .generation = 1U,
-        .up = true,
-        .ipv4 = true,
+        .up = !g_link_down,
+        .ipv4 = !g_link_down,
         .provisioning = XIAOTAI_UI_SETUP_OFF,
     };
     return XIAOTAI_OK;
@@ -2009,6 +2010,120 @@ static void test_c6_online_gen_busy_retry_and_error_rollback(void)
 
     reset_harness();
 }
+
+#ifdef LIVE_CONTACT_TEST
+enum { BOOK_NORMAL, BOOK_BEFORE, BOOK_AFTER, BOOK_REPLACED, BOOK_NETWORK, BOOK_COMPLETE };
+static atomic_int book_case;
+
+static void pause_book(void)
+{
+    xiaotai_signal_give(&g_bus_entered);
+    assert(xiaotai_signal_take(&g_bus_release, 5000U));
+}
+
+xiaotai_err_t __real_live_contacts_commit(uint64_t, const xiaotai_cloud_service_contact *, size_t,
+                                          const xiaotai_cloud_service_wechat_entry *, size_t);
+xiaotai_err_t __wrap_live_contacts_commit(uint64_t refresh, const xiaotai_cloud_service_contact *items, size_t count,
+                                          const xiaotai_cloud_service_wechat_entry *entries, size_t wx_count)
+{
+    if (book_case == BOOK_BEFORE || book_case == BOOK_REPLACED || book_case == BOOK_NETWORK) pause_book();
+    const xiaotai_err_t result = __real_live_contacts_commit(refresh, items, count, entries, wx_count);
+    if (book_case == BOOK_AFTER) pause_book();
+    return result;
+}
+
+/* Hold the worker immediately after sync, before another presence event
+ * or session teardown can hide an incorrectly published book. */
+xiaotai_err_t __real_xiaotai_live_set_resident(bool resident);
+xiaotai_err_t __wrap_xiaotai_live_set_resident(bool resident)
+{
+    if (resident && book_case) pause_book();
+    return __real_xiaotai_live_set_resident(resident);
+}
+
+static void book_responder(void *ctx, const xiaotai_http_host_request_t *q, xiaotai_http_host_reply_t *r)
+{
+    prod_http_responder(ctx, q, r);
+    if (!strstr(q->url, "/contacts")) return;
+    static const char body[] = "{\"code\":200,\"data\":{\"contacts\":["
+        "{\"type\":\"device\",\"device_id\":\"peer-test\",\"remark\":\"Kitchen\"},"
+        "{\"type\":\"voip\",\"device_id\":\"wx-test\",\"remark\":\"First\"}]}}";
+    r->body = (const uint8_t *)body;
+    r->body_size = sizeof body - 1U;
+}
+
+static xiaotai_ui_snapshot_t book_snapshot(void)
+{
+    xiaotai_ui_snapshot_t snap = {.version = XIAOTAI_UI_CONTRACT_VERSION, .size = sizeof snap};
+    const int64_t until = xiaotai_time_us() + 1000000;
+    xiaotai_err_t err;
+    while ((err = xiaotai_ui_snapshot(&snap)) == XIAOTAI_ERR_BUSY && xiaotai_time_us() < until)
+        xiaotai_delay_ms(1);
+    assert(!err);
+    return snap;
+}
+
+static void test_contact_window(int window)
+{
+    reset_harness();
+    xiaotai_kv_host_clear();
+    xiaotai_http_host_set_responder(book_responder, NULL, false);
+    g_delegate_fw_start = true;
+    xiaotai_app_start("http://ep.example.test/services", fake_boot);
+    assert(!xiaotai_live_start_last_error());
+    install_bound_identity();
+    book_case = window;
+    const uint8_t mac[] = {2, 3, 4, 5, 6, 7};
+    const xiaotai_args_t up = {.value = 1};
+    assert(!xiaotai_event_emit("net.live.mac", &up, mac, sizeof mac));
+    assert(!xiaotai_event_emit("net.up", &up, NULL, 0U));
+    assert(xiaotai_signal_take(&g_bus_entered, 5000U));
+    uint64_t replacement = 0;
+    if (window != BOOK_COMPLETE) {
+        if (window == BOOK_REPLACED) {
+            /* A brief MQTT outage can re-arm the SAME cloud generation. */
+            assert(g_last_online_gen);
+            assert(!xiaotai_live_set_online(false, 0));
+            assert(!xiaotai_live_set_online(true, g_last_online_gen));
+            const xiaotai_cloud_service_contact fresh = {
+                .source = XIAOTAI_CLOUD_SERVICE_CONTACT_DEVICE, .id = "new", .name = "New"};
+            assert(!xiaotai_live_set_contacts(&fresh, 1));
+            replacement = book_snapshot().contacts_generation;
+            assert(replacement);
+        } else {
+            if (window == BOOK_NETWORK) {
+                const xiaotai_args_t next = {.value = 2};
+                assert(!xiaotai_event_emit("net.live.mac", &next, mac, sizeof mac));
+                assert(!xiaotai_event_emit("net.up", &next, NULL, 0U));
+            } else {
+                g_link_down = true;
+                assert(!xiaotai_event_emit("net.down", NULL, NULL, 0U));
+            }
+            assert(!xiaotai_run(owner_sync_barrier_cb, NULL));
+            assert(xiaotai_signal_take(&g_sync_sig, 3000U));
+            assert(!book_snapshot().contacts_generation);
+        }
+        xiaotai_signal_give(&g_bus_release);
+        assert(xiaotai_signal_take(&g_bus_entered, 5000U));
+    }
+    const xiaotai_ui_snapshot_t snap = book_snapshot();
+    const uint64_t dials = (UINT64_C(1) << XIAOTAI_UI_DIAL) | (UINT64_C(1) << XIAOTAI_UI_WECHAT_AUDIO_DIAL);
+    if (window == BOOK_COMPLETE) {
+        assert(snap.online && snap.device_count == 1 && snap.wechat_count == 1);
+        assert(snap.contacts_generation && snap.wechat_contacts_revision == 1 && (snap.actions & dials) == dials);
+    } else if (window == BOOK_REPLACED) {
+        assert(snap.contacts_generation == replacement && snap.device_count == 1 && !snap.wechat_count);
+    } else {
+        if (window != BOOK_NETWORK) assert(!snap.online);
+        assert(!snap.contacts_generation && !snap.wechat_contacts_revision);
+        assert(!snap.device_count && !snap.wechat_count && !(snap.actions & dials));
+    }
+    book_case = BOOK_NORMAL;
+    xiaotai_signal_give(&g_bus_release);
+    reset_harness();
+    g_link_down = false;
+}
+#endif
 
 static void test_reg_contacts_retry_and_presence_reconnect_refetch(void)
 {
@@ -3762,6 +3877,13 @@ static void test_ota_health(void)
 
 int main(int argc, char **argv)
 {
+#ifdef LIVE_CONTACT_TEST
+    if (argc == 2 && !strcmp(argv[1], "contacts_before")) { test_contact_window(BOOK_BEFORE); return 0; }
+    if (argc == 2 && !strcmp(argv[1], "contacts_after")) { test_contact_window(BOOK_AFTER); return 0; }
+    if (argc == 2 && !strcmp(argv[1], "contacts_replaced")) { test_contact_window(BOOK_REPLACED); return 0; }
+    if (argc == 2 && !strcmp(argv[1], "contacts_network")) { test_contact_window(BOOK_NETWORK); return 0; }
+    if (argc == 2 && !strcmp(argv[1], "contacts_complete")) { test_contact_window(BOOK_COMPLETE); return 0; }
+#endif
 #ifdef XIAOTAI_LIVE_OTA_BUILD
     if (argc == 2 && !strcmp(argv[1], "panel_caps")) {
         test_panel_caps(0);
