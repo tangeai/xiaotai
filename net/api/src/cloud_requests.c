@@ -1390,7 +1390,9 @@ xiaotai_err_t cloud_signal(void *ctx, presence_source_t source, const char *data
         return XIAOTAI_ERR_NOT_FOUND;
     if (!strcmp(type, "room_assignment_changed") || !strcmp(type, "room_closed"))
         return room_notice(s, &doc, !strcmp(type, "room_closed"));
-    if (!wx && source == PRESENCE_NOTIFY) return XIAOTAI_OK;
+    if (!wx && source == PRESENCE_NOTIFY && strcmp(type, "call_reject") &&
+        strcmp(type, "call_cancel") && strcmp(type, "room_cancel"))
+        return XIAOTAI_OK;
     /* Preserve the independent protocol envelope, never forward a call signal as raw JSON. */
     if (wx && (!*type || !strcmp(type, "device.profile") || !strcmp(type, "ai.caption") || !strncmp(type, "call.", 5)))
         return XIAOTAI_OK;

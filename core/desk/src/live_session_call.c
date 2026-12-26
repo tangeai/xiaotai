@@ -2105,25 +2105,21 @@ static void live_session_on_call_signal_impl(const xiaotai_cloud_service_call_si
         return;
     }
 
-    if (sig->kind == XIAOTAI_CLOUD_SERVICE_CALL_CANCEL) {
-        const bool match = g_live.snap.call.state != XIAOTAI_UI_CALL_IDLE &&
-                           g_live.snap.call.incoming == 1U &&
-                           strcmp(g_live.call_room, sig->room_id) == 0;
-        const uint64_t gen = g_live.snap.call.generation;
-        const bool needs_teardown = g_live.snap.call.state != XIAOTAI_UI_CALL_RINGING;
-        live_lock_release();
-        if (match) live_sess_finish_call_owner(gen, XIAOTAI_UI_PEER_CANCEL, needs_teardown);
-        else live_diag_count_stale();
-        return;
-    }
-
-    if (sig->kind == XIAOTAI_CLOUD_SERVICE_CALL_REJECT) {
-        const bool match = g_live.snap.call.state == XIAOTAI_UI_CALL_DIALING &&
-                           strcmp(g_live.call_room, sig->room_id) == 0;
+    const uint8_t state = g_live.snap.call.state;
+    const bool same_call = state != XIAOTAI_UI_CALL_IDLE && g_live.call_room[0] && sig->room_id[0] &&
+                           !strcmp(g_live.call_room, sig->room_id);
+    const bool reject = sig->kind == XIAOTAI_CLOUD_SERVICE_CALL_REJECT;
+    const bool cancel = sig->kind == XIAOTAI_CLOUD_SERVICE_CALL_CANCEL;
+    if (reject || cancel || (sig->kind == XIAOTAI_CLOUD_SERVICE_ROOM_CANCEL && same_call)) {
         const uint64_t gen = g_live.snap.call.generation;
         live_lock_release();
-        if (match) live_sess_finish_call_owner(gen, XIAOTAI_UI_PEER_REJECT, true);
-        else live_diag_count_stale();
+        if (!same_call || (reject && state != XIAOTAI_UI_CALL_DIALING)) {
+            live_diag_count_stale();
+            return;
+        }
+        const xiaotai_ui_call_reason_t reason = reject ? XIAOTAI_UI_PEER_REJECT :
+                                                cancel ? XIAOTAI_UI_PEER_CANCEL : XIAOTAI_UI_PEER_HANGUP;
+        live_sess_finish_call_owner(gen, reason, state != XIAOTAI_UI_CALL_RINGING);
         return;
     }
 
