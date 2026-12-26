@@ -28,6 +28,9 @@ COMPANIONS = ("byletools/cfg_tool.bin", "byletools/p11_code.bin",
               "apps/bylesdk/byle_kws_app/kwsA_source/kwstone.cfg", "byletools/otafiles/nor_ota.bin")
 SYSTEM_KEYS = {"UTTX", "UTBD", "UPDATA_CHECK_TIME_OUT", "UPDATA_CHECK_LEVEL",
                "UPDATA_CHECKPIN", "UPDATATX", "UPDATARX", "UPDATABD"}
+# Optional as a group: the stock download script writes a partial SYS_CFG_PARAM.
+PROFILE = {"CHIP_NAME": "JL701N", "PID": "byleF3", "ENTRY": 0x06000120,
+           "FORCE_4K_ALIGN": "YES", "FLASH_WRITE_PROTECT": "YES"}
 
 
 def number(value):
@@ -54,14 +57,45 @@ def reservations(text):
             raise ValueError("invalid or duplicate configuration field")
         if section == "[SYS_CFG_PARAM]" and key in SYSTEM_KEYS:
             fields[key] = value.strip()
+        elif section == "[SYS_CFG_PARAM]" and key in PROFILE:
+            fields[key] = number(value.strip()) if key == "ENTRY" else value.strip()
+            if fields[key] != PROFILE[key]:
+                raise ValueError(f"unexpected system parameter: {key}")
         elif section == "[RESERVED_CONFIG]" and key in expected:
             fields[key] = number(value.strip())
         else:
             raise ValueError("unknown section or field in flash configuration")
+    if PROFILE.keys() & fields.keys() and not PROFILE.keys() <= fields.keys():
+        raise ValueError("incomplete system profile")
     if not expected <= fields.keys():
         raise ValueError("incomplete reserved layout")
     return {name: tuple(fields[f"{name}_{key}"] for key in ("ADR", "LEN", "OPT"))
             for name in RESERVED}
+
+
+def inspect_history(text):
+    # A redacted, single-run excerpt only. Never interpret command lines or
+    # infer a non-destructive mode from a missing/unknown tool option.
+    fields = {}
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        key, sep, value = line.partition("=")
+        key = key.strip()
+        if not sep or key in fields or key not in {"FLASH_BIN_SIZE", "FLASH_NEED_SIZE", "ERASE MODE"}:
+            raise ValueError("expected one set of size and erase fields")
+        fields[key] = value.strip()
+    if len(fields) != 3:
+        raise ValueError("incomplete log excerpt")
+    end = number(fields["FLASH_BIN_SIZE"])
+    need = number(fields["FLASH_NEED_SIZE"])
+    btif, length, _ = RESERVED["BTIF"]
+    if not 0 < end <= VM or end % SECTOR or need != btif + length:
+        raise ValueError("reported sizes conflict with the single-bank reference")
+    mode = fields["ERASE MODE"]
+    if mode not in ("vm", "all"):
+        raise ValueError("unverified erase policy")
+    return end, need, mode
 
 
 def payload_size(root, image):
@@ -139,13 +173,25 @@ def inspect(folder):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--build", type=Path, required=True, help="verified link.py output directory")
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--build", type=Path, help="verified link.py output directory")
+    source.add_argument("--history", type=Path, help="audit a redacted legacy erase log (never authorizes flashing)")
     parser.add_argument("--config", type=Path, help="existing native flash_config.ini")
     parser.add_argument("--flash-bytes", type=number)
     parser.add_argument("--erase-bytes", type=number)
     parser.add_argument("--assets", type=Path, help="root with single-bank reference resources")
     args = parser.parse_args()
+    if args.history is not None:
+        if any(v is not None for v in (args.config, args.flash_bytes, args.erase_bytes, args.assets)):
+            parser.error("history cannot be combined with build inputs")
+        try:
+            end, need, mode = inspect_history(args.history.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError) as exc:
+            parser.error(f"history unverified: {exc}")
+        print(f"Historical FLASH_BIN_SIZE=0x{end:X}, FLASH_NEED_SIZE=0x{need:X}. "
+              f"Gap to reference VM: {VM - end} bytes (not verified free space).", flush=True)
+        parser.exit(1, f"Blocked: ERASE MODE={mode} risks data loss. Do not flash.\n")
     try:
         size = inspect(args.build)
         print(f"Linked sections: {size} bytes. Protect [0x{VM:X}, 0x{FLASH:X}).")

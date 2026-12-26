@@ -53,4 +53,23 @@ python -B firmware/byle/app/check_flash.py --build ../br28-boot --config $env:BY
 | `[0x3FE000, 0x3FF000)` | BTIF 保留区 |
 | `[0x3FD000, 0x3FE000)` 和 `[0x3FF000, 0x400000)` | 用途未确认，整页保护 |
 
-检查返回 0 仅说明上述数字一致。原厂 `cpu/download_byle.c` 在当前最小配置下仍选择双 Bank、动态 VM 地址及 `-format vm`，不能直接执行。即使未配置小钛 KV，原厂初始化也可能因 VM 标记异常或恢复需要改写闪存。确认实际布局、启动写入行为和可恢复备份前，禁止打包下载或擦写。
+构建检查返回 0 仅说明上述数字一致。原厂 `cpu/download_byle.c` 在当前最小配置下仍选择双 Bank、动态 VM 地址及 `-format vm`，不能直接执行。即使未配置小钛 KV，原厂初始化也可能因 VM 标记异常或恢复需要改写闪存。确认实际布局、启动写入行为和可恢复备份前，禁止打包下载或擦写。
+
+### 核对历史擦除记录
+
+将同一次运行中以下三行单独保存为 UTF-8 文本，用 `python -B firmware/byle/app/check_flash.py --history history.txt` 核对。不要复制整份日志、命令行或设备信息。示例为单 Bank 的历史数值。
+
+```text
+FLASH_BIN_SIZE=0x26C000
+FLASH_NEED_SIZE=0x3FF000
+ERASE MODE=vm
+```
+
+此入口不读取 ELF、SDK 或设备，也不接受构建参数。它对照参考布局检查镜像末端、4 KiB 对齐和 BTIF 末端，报告镜像到 VM 的间隔。示例间隔为 372 KiB，用途未经确认。两项大小都不能确定下载器的实际擦写范围。
+
+- 退出码 1 表示识别到 `vm` 或 `all` 擦除风险。关闭全片擦除仍可能擦除 VM。
+- 退出码 2 表示记录缺失、重复、有额外字段、大小不符或擦除策略未知。此入口没有可批准写入的模式，也无法证明历史设备实际执行了擦除。
+
+### 核对构建配置
+
+`--build` 模式仍接受原厂脚本仅含串口等参数的系统段。若 `[SYS_CFG_PARAM]` 含下列五项中的任一项，须完整匹配 `CHIP_NAME=JL701N`、`PID=byleF3`、`ENTRY=0x6000120`、`FORCE_4K_ALIGN=YES` 和 `FLASH_WRITE_PROTECT=YES`。保留区的 `ADR`、`LEN`、`OPT` 均需显式提供。对齐与写保护配置不能替代实物擦除粒度和数据保留证据。
