@@ -2956,11 +2956,88 @@ unsigned view_speaker_opens(void);
 unsigned view_speaker_closes(void);
 int view_inject_downlink_pcma(uint64_t generation, uint8_t alaw_byte);
 
+typedef xiaotai_err_t (*view_post_fn)(const xiaotai_ui_request_t *);
+
+static void view_post_error(const char *phase, const xiaotai_ui_request_t *req, xiaotai_err_t err, unsigned attempts)
+{
+    fprintf(stderr, "view_post %s action=%u generation=%llu err=%d attempts=%u\n",
+            phase, (unsigned)req->action, (unsigned long long)req->generation, (int)err, attempts);
+    fflush(stderr);
+}
+
+static xiaotai_err_t view_enqueue(const xiaotai_ui_request_t *req, view_post_fn post)
+{
+    const int64_t deadline = xiaotai_time_us() + 100000;
+    unsigned attempts = 1;
+    xiaotai_err_t err = post(req);
+    if (err == XIAOTAI_OK) return err;
+    const bool injected = post != xiaotai_ui_post;
+    view_post_error(injected ? "selftest first" : "first", req, err, attempts);
+    /* BUSY never enqueued the request. Do not retarget it to a newer generation. */
+    while (err == XIAOTAI_ERR_BUSY && xiaotai_time_us() < deadline) {
+        xiaotai_delay_ms(1U);
+        if (xiaotai_time_us() >= deadline) break;
+        ++attempts;
+        err = post(req);
+    }
+    if (err != XIAOTAI_OK) view_post_error(injected ? "selftest failed" : "failed", req, err, attempts);
+    return err;
+}
+
 static void view_post(uint8_t action, uint64_t gen)
 {
-    xiaotai_ui_request_t req = make_req(action, gen);
-    assert(xiaotai_ui_post(&req) == XIAOTAI_OK);
+    const xiaotai_ui_request_t req = make_req(action, gen);
+    assert(view_enqueue(&req, xiaotai_ui_post) == XIAOTAI_OK);
     settle();
+}
+
+static struct {
+    const xiaotai_ui_request_t *original;
+    xiaotai_err_t first, next;
+    unsigned attempts, queued;
+} view_probe;
+
+static xiaotai_err_t view_probe_post(const xiaotai_ui_request_t *req)
+{
+    assert(req == view_probe.original && req->action == XIAOTAI_UI_VIEW_CLOSE);
+    assert(req->generation == UINT64_C(0x100000009));
+    const xiaotai_err_t err = view_probe.attempts++ ? view_probe.next : view_probe.first;
+    if (err == XIAOTAI_OK) ++view_probe.queued;
+    return err;
+}
+
+static void test_view_enqueue(void)
+{
+    const xiaotai_ui_request_t req = make_req(XIAOTAI_UI_VIEW_CLOSE, UINT64_C(0x100000009));
+    view_probe.original = &req;
+    view_probe.first = XIAOTAI_ERR_BUSY;
+    view_probe.next = XIAOTAI_OK;
+    view_probe.attempts = view_probe.queued = 0;
+    assert(view_enqueue(&req, view_probe_post) == XIAOTAI_OK);
+    assert(view_probe.attempts == 2 && view_probe.queued == 1);
+
+    view_probe.attempts = view_probe.queued = 0;
+    view_probe.next = XIAOTAI_ERR_BUSY;
+    const int64_t start = xiaotai_time_us();
+    assert(view_enqueue(&req, view_probe_post) == XIAOTAI_ERR_BUSY);
+    assert(xiaotai_time_us() - start >= 100000 && view_probe.attempts > 1 && !view_probe.queued);
+
+    view_probe.attempts = 0;
+    view_probe.next = XIAOTAI_ERR_INVALID_STATE;
+    assert(view_enqueue(&req, view_probe_post) == XIAOTAI_ERR_INVALID_STATE);
+    assert(view_probe.attempts == 2 && !view_probe.queued);
+
+    view_probe.attempts = 0;
+    view_probe.first = XIAOTAI_ERR_INVALID_STATE;
+    view_probe.next = XIAOTAI_OK;
+    assert(view_enqueue(&req, view_probe_post) == XIAOTAI_ERR_INVALID_STATE);
+    assert(view_probe.attempts == 1 && !view_probe.queued);
+
+    view_probe.attempts = 0;
+    view_probe.first = XIAOTAI_OK;
+    assert(view_enqueue(&req, view_probe_post) == XIAOTAI_OK);
+    assert(view_probe.attempts == 1 && view_probe.queued == 1);
+    view_probe.original = NULL;
 }
 
 static void view_connected(uint64_t rtc)
@@ -10204,6 +10281,7 @@ int main(int argc, char **argv)
     const char *only = argc > 1 ? argv[1] : NULL;
 #endif
     assert(xiaotai_signal_init(&s_settled) == XIAOTAI_OK);
+    if (!only || !strcmp(only, "view_enqueue")) test_view_enqueue();
     if (!only || !strcmp(only, "p0_2_vol")) test_issue_160_p0_2_default_volume_60();
     if (!only || !strcmp(only, "p0_3_passive")) test_issue_160_p0_3_passive_view_listen();
     if (!only || !strcmp(only, "r2_p0_1")) test_issue_160_r2_p0_1_and_p2_1_passive_reconcile();
