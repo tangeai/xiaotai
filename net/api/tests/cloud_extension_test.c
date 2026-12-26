@@ -1499,6 +1499,42 @@ static void signal_cases(Session *s, const CS(session_options) *opt, const CS(lo
         assert(calls[i].online_generation == (i % 2 ? second : first) && calls[i].kind == i);
         assert(!strcmp(calls[i].room_id, "abc") && !strcmp(calls[i].caller_id, "me"));
     }
+    for (unsigned i = 0; i < sizeof invalid / sizeof *invalid; ++i)
+        message(one, true, invalid[i]);
+    const char *ignored[] = {
+        "{\"type\":\"call_incoming\",\"payload\":{\"room_id\":\"abc\",\"caller_id\":\"me\"}}",
+        "{\"type\":\"callee_answered\",\"payload\":{\"room_id\":\"abc\"}}",
+        "{\"type\":\"call_reject_extra\",\"payload\":{\"room_id\":\"abc\"}}",
+        "{\"type\":\"call_reject\",\"type\":\"call_cancel\",\"payload\":{\"room_id\":\"abc\"}}",
+        "{\"type\":\"room_cancel\",\"payload\":[]}",
+        "{\"type\":\"room_cancel\",\"room_id\":\"abc\",\"payload\":{}}",
+        "{\"type\":\"call_cancel\",\"payload\":{\"room_id\":\"\"}}",
+        "{\"type\":\"call_reject\",\"payload\":{\"room_id\":\"abc\",\"room_id\":\"abc\"}}"};
+    for (unsigned i = 0; i < sizeof ignored / sizeof *ignored; ++i)
+        message(one, true, ignored[i]);
+    assert(signals == 5);
+
+    /* Both envelopes expose the same signal; only the call owner can deduplicate it. */
+    const struct {
+        bool notify;
+        CS(signal_kind) kind;
+    } frames[] = {
+        {true, XIAOTAI_CLOUD_SERVICE_CALL_REJECT},
+        {true, XIAOTAI_CLOUD_SERVICE_CALL_REJECT},
+        {false, XIAOTAI_CLOUD_SERVICE_CALL_REJECT},
+        {false, XIAOTAI_CLOUD_SERVICE_CALL_CANCEL},
+        {true, XIAOTAI_CLOUD_SERVICE_CALL_CANCEL},
+        {true, XIAOTAI_CLOUD_SERVICE_ROOM_CANCEL},
+    };
+    for (unsigned i = 0; i < sizeof frames / sizeof *frames; ++i) {
+        char json[96];
+        snprintf(json, sizeof json, "{\"type\":\"%s\",\"payload\":{\"room_id\":\"out\"}}", types[frames[i].kind]);
+        message(one, frames[i].notify, json);
+        wait_count(&signals, 6 + i);
+        const CS(call_signal) *sig = &calls[5 + i];
+        assert(sig->online_generation == first && sig->kind == frames[i].kind);
+        assert(!strcmp(sig->room_id, "out") && !sig->caller_id[0]);
+    }
     assert(!CS(session_destroy)(&other));
     online_client = one;
 }

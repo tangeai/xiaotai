@@ -4274,6 +4274,77 @@ static void finish_call_end(void)
     xiaotai_signal_deinit(&view_resume);
 }
 
+static void test_device_terminals(void)
+{
+    static const struct {
+        uint8_t state;
+        xiaotai_cloud_service_signal_kind kind;
+        uint8_t reason;
+    } cases[] = {
+        {XIAOTAI_UI_CALL_DIALING, XIAOTAI_CLOUD_SERVICE_CALL_CANCEL, XIAOTAI_UI_PEER_CANCEL},
+        {XIAOTAI_UI_CALL_DIALING, XIAOTAI_CLOUD_SERVICE_CALL_REJECT, XIAOTAI_UI_PEER_REJECT},
+        {XIAOTAI_UI_CALL_DIALING, XIAOTAI_CLOUD_SERVICE_ROOM_CANCEL, XIAOTAI_UI_PEER_HANGUP},
+        {XIAOTAI_UI_CALL_RINGING, XIAOTAI_CLOUD_SERVICE_CALL_CANCEL, XIAOTAI_UI_PEER_CANCEL},
+        {XIAOTAI_UI_CALL_RINGING, XIAOTAI_CLOUD_SERVICE_ROOM_CANCEL, XIAOTAI_UI_PEER_HANGUP},
+        {XIAOTAI_UI_CALL_CONNECTING, XIAOTAI_CLOUD_SERVICE_CALL_CANCEL, XIAOTAI_UI_PEER_CANCEL},
+        {XIAOTAI_UI_CALL_CONNECTING, XIAOTAI_CLOUD_SERVICE_ROOM_CANCEL, XIAOTAI_UI_PEER_HANGUP},
+        {XIAOTAI_UI_CALL_TALKING, XIAOTAI_CLOUD_SERVICE_CALL_CANCEL, XIAOTAI_UI_PEER_CANCEL},
+        {XIAOTAI_UI_CALL_TALKING, XIAOTAI_CLOUD_SERVICE_ROOM_CANCEL, XIAOTAI_UI_PEER_HANGUP},
+    };
+    for (unsigned i = 0; i < sizeof cases / sizeof *cases; ++i) {
+        boot_call_end(5000U);
+        const uint8_t state = cases[i].state;
+        g_cloud.auto_rtc_connect = state != XIAOTAI_UI_CALL_CONNECTING;
+        xiaotai_cloud_service_call_signal sig = {.online_generation = 1U, .kind = cases[i].kind,
+                                                .room_id = "out-room-1"};
+        if (state == XIAOTAI_UI_CALL_DIALING || state == XIAOTAI_UI_CALL_TALKING) {
+            const xiaotai_cloud_service_contact peer = {.source = XIAOTAI_CLOUD_SERVICE_CONTACT_DEVICE, .id = "peer"};
+            assert(!xiaotai_live_set_online(true, 2U));
+            assert(!xiaotai_live_set_contacts(&peer, 1U));
+            settle();
+            view_post(XIAOTAI_UI_DIAL, snap_now().contacts_generation);
+            assert(!xiaotai_live_feed_call_signal(&sig)); /* previous online generation */
+            sig.online_generation = 2U;
+            if (state == XIAOTAI_UI_CALL_TALKING || sig.kind == XIAOTAI_CLOUD_SERVICE_ROOM_CANCEL) {
+                xiaotai_cloud_service_call_signal answer = sig;
+                answer.kind = XIAOTAI_CLOUD_SERVICE_CALLEE_ANSWERED;
+                assert(!xiaotai_live_feed_call_signal(&answer));
+                if (state == XIAOTAI_UI_CALL_TALKING)
+                    feed_wire(g_cloud.last_rtc_gen, 0x2000, "{\"room_id\":\"out-room-1\"}");
+            }
+        } else {
+            const uint64_t gen = ring_from(sig.room_id);
+            if (state != XIAOTAI_UI_CALL_RINGING) view_post(XIAOTAI_UI_ANSWER, gen);
+        }
+        if (state != XIAOTAI_UI_CALL_DIALING) {
+            xiaotai_cloud_service_call_signal reject = sig;
+            reject.kind = XIAOTAI_CLOUD_SERVICE_CALL_REJECT;
+            assert(!xiaotai_live_feed_call_signal(&reject));
+        }
+        xiaotai_cloud_service_call_signal wrong = sig;
+        live_copy_utf8(wrong.room_id, sizeof wrong.room_id, "out-room-");
+        assert(!xiaotai_live_feed_call_signal(&wrong));
+        wrong.room_id[0] = '\0';
+        assert(!xiaotai_live_feed_call_signal(&wrong));
+        settle();
+        assert(snap_now().call.state == state && !snap_now().recent_calls_count);
+
+        assert(!xiaotai_live_feed_call_signal(&sig));
+        assert(!xiaotai_live_feed_call_signal(&sig));
+        sig.kind = XIAOTAI_CLOUD_SERVICE_CALLEE_ANSWERED;
+        assert(!xiaotai_live_feed_call_signal(&sig));
+        settle();
+        const xiaotai_ui_snapshot_t end = snap_now();
+        assert(end.call.state == XIAOTAI_UI_CALL_IDLE && end.call.end_reason == cases[i].reason);
+        assert(end.recent_calls_count == 1U && xiaotai_lease_idle());
+        assert(g_cloud.rtc_idle_calls == (state == XIAOTAI_UI_CALL_RINGING ? 0U : 1U));
+        assert(g_media.stop_calls == g_media.start_calls && g_media.stop_calls <= 1U);
+        assert(g_asm.pump_stops == g_asm.pump_starts && g_asm.pump_stops <= 1U);
+        assert(!g_cloud.call_cancel_calls && !g_cloud.call_hangup_calls && !g_cloud.call_reject_calls);
+        finish_call_end();
+    }
+}
+
 /* Keep HTTP blocked until the owner has ended the old call and accepted a new ring. */
 static void test_call_http_races(void)
 {
@@ -4291,6 +4362,18 @@ static void test_call_http_races(void)
         else post_owner(XIAOTAI_UI_DIAL, snap_now().contacts_generation);
         assert(xiaotai_signal_take(&view_entered, 1000U));
         const uint64_t old = snap_now().call.generation;
+        if (i == 3U) {
+            /* The outgoing room is still unknown: two empty IDs must not match. */
+            xiaotai_cloud_service_call_signal empty = {.online_generation = 1U};
+            empty.kind = XIAOTAI_CLOUD_SERVICE_CALL_REJECT;
+            assert(!xiaotai_live_feed_call_signal(&empty));
+            empty.kind = XIAOTAI_CLOUD_SERVICE_CALL_CANCEL;
+            assert(!xiaotai_live_feed_call_signal(&empty));
+            empty.kind = XIAOTAI_CLOUD_SERVICE_ROOM_CANCEL;
+            assert(!xiaotai_live_feed_call_signal(&empty));
+            assert(!xiaotai_run(on_settled, NULL) && xiaotai_signal_take(&s_settled, 1000U));
+            assert(call_dialing() && !snap_now().recent_calls_count);
+        }
         if (i == 1U) {
             const xiaotai_cloud_service_call_signal cancel = {
                 .online_generation = 1U, .kind = XIAOTAI_CLOUD_SERVICE_CALL_CANCEL,
@@ -10392,6 +10475,7 @@ int main(int argc, char **argv)
     if (!only || !strcmp(only, "reset_rollback")) test_view_reset(VIEW_ROLLBACK);
     if (!only || !strcmp(only, "reset_drain")) test_drain_reset(VIEW_DRAIN);
     if (only && !strcmp(only, "call_http")) {
+        test_device_terminals();
         test_call_http_races();
         test_drain_reset(CALL_INFO);
         test_drain_reset(CALL_REQUEST);
