@@ -168,7 +168,7 @@ void live_session_prepare_reset(void)
     g_live.answer_wait_lease_retry = false;
     g_live.voip_access_retry_pending = false;
     g_live.voip_access_retry_gen = 0U;
-    g_live.voip_access_retry_count = 0U;
+    memset(g_live.busy, 0, sizeof g_live.busy);
     for (size_t i = 0U; i < g_live.ai_io_count; ++i) {
         const size_t idx = (g_live.ai_io_head + i) % LIVE_AI_IO_CAP;
         if (g_live.ai_io_queue[idx].kind == LIVE_VIEW_SUBSCRIBE) {
@@ -276,7 +276,7 @@ xiaotai_media_status_t live_sess_stop_media_for_gen(uint64_t generation)
 
 static bool has_pending_drain_locked(void)
 {
-    return g_live.draining_rtc_gen != 0U || live_sess_has_waiting_locked() || live_sess_has_pending_room_drain_locked() ||
+    return g_live.draining_rtc_gen != 0U || live_sess_has_waiting_locked() || live_sess_has_pending_room_drain_locked() || live_sess_has_busy_step_locked() ||
            live_sess_has_pending_view_io_locked() ||
            g_live.ai_handoff_pending || g_live.ai_handoff_done_pending ||
            g_live.ai_handoff_target_inflight || g_live.ai_handoff_target_done_pending ||
@@ -375,7 +375,7 @@ static void run_pending_drain_owner(void)
 {
     uint64_t drain_gen = 0U;
     bool has_room = false, has_cancel = false, has_reject = false, has_view_io = false, has_ai_handoff = false;
-    bool has_voip_retry = false, has_answer_retry = false, has_sys = false;
+    bool has_voip_retry = false, has_answer_retry = false, has_sys = false, has_busy = false;
 
     live_lock_acquire();
     /* Never clear draining_rtc_gen merely because a newer fg_rtc_gen/call_rtc_gen
@@ -393,15 +393,16 @@ static void run_pending_drain_owner(void)
         has_voip_retry = g_live.voip_access_retry_pending;
         has_answer_retry = g_live.answer_wait_lease_retry;
         has_sys = g_live.sys_pending != LIVE_SYS_PENDING_NONE;
+        has_busy = live_sess_has_busy_step_locked();
         if (drain_gen || has_room || has_cancel || has_reject || has_view_io ||
-            has_voip_retry || has_answer_retry || has_sys) {
+            has_voip_retry || has_answer_retry || has_sys || has_busy) {
             ++g_sess.view_depth;
         }
     }
     live_lock_release();
 
     if (!drain_gen && !has_room && !has_cancel && !has_reject && !has_view_io &&
-        !has_voip_retry && !has_answer_retry && !has_sys) {
+        !has_voip_retry && !has_answer_retry && !has_sys && !has_busy) {
         if (has_ai_handoff) {
             live_sess_arm_drain_retry_owner();
         }
@@ -519,6 +520,9 @@ static void run_pending_drain_owner(void)
     }
     if (has_voip_retry) {
         live_sess_retry_voip_access_owner();
+    }
+    if (has_busy) {
+        live_sess_run_busy_steps_owner();
     }
     /* Execute AI handoff target while STILL holding g_sess.view_depth so concurrent
      * xiaotai_live_reset() cannot tear down cs before async handoff starts! */
