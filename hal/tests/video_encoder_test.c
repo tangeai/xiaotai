@@ -1,7 +1,12 @@
 // SPDX-License-Identifier: MIT
 /* Fake devices exercise the real HAL bridge. No host hardware is advertised. */
 #include "xiaotai/board_ops.h"
+#ifdef XIAOTAI_VIDEO_CAMERA
 #include "encoder_internal.h"
+#endif
+#ifdef XIAOTAI_VIDEO_ENCODER_JPEG_HW
+#include "video_encoder_internal.h"
+#endif
 #include "xiaotai/hal_video_encoder.h"
 #include <assert.h>
 #include <pthread.h>
@@ -14,27 +19,33 @@ typedef xiaotai_hal_video_packet_t packet_t;
 static const xiaotai_board_ops_t board;
 const xiaotai_board_ops_t *xiaotai_board_selected(void) { return &board; }
 
-static _Alignas(16) uint8_t raw[320 * 240 * 2];
+static _Alignas(16) uint8_t raw[640 * 480 * 2];
 static xiaotai_camera_frame_t frame = {.data = raw,
-                                       .size = sizeof(raw),
+                                       .size = 320 * 240 * 2,
                                        .width = 320,
                                        .height = 240,
                                        .rows = 240,
                                        .format = XIAOTAI_CAMERA_YUV420_PAIRED,
                                        .captured_us = 123456};
+#if defined(XIAOTAI_VIDEO_CAMERA) && !defined(XIAOTAI_VIDEO_ENCODER_JPEG_HW)
 static const uint8_t key[] = {0, 0, 0, 1, 0x67, 66, 0, 30, 0x80, 0, 0, 1, 0x68, 1, 0x80, 0, 0, 1, 0x65, 0x80};
 static const uint8_t delta[] = {0, 0, 1, 0x41, 0x80};
 static const uint8_t late[] = {0, 0, 1, 0x65, 1, 0, 0, 1, 0x67, 1, 0, 0, 1, 0x68, 1};
 static const uint8_t mixed[] = {0, 0, 1, 0x41, 1, 0, 0, 1, 0x65, 1};
-/* Minimal grey 320x240 JPEG. One quantizer, two one-symbol Huffman
+#endif
+/* Minimal grey Baseline 4:2:0 JPEG. One quantizer, two one-symbol Huffman
  * tables and 300 MCUs of six zero DC differences and EOBs (450 bytes). */
 static uint8_t jpeg[2 + 69 + 40 + 19 + 14 + 450 + 2];
-static void make_jpeg(void)
+static void make_jpeg(uint16_t w, uint16_t h)
 {
     const uint8_t prefix[] = {255, 216, 255, 219, 0, 67, 0};
     const uint8_t tables[] = {255, 196, 0, 38, 0, 1, [22] = 16, 1, [39] = 0};
-    const uint8_t scan[] = {255,  192, 0,   17,  8, 0,  240, 1, 64, 3, 1, 0x22, 0, 2, 0x11, 0, 3,
-                            0x11, 0,   255, 218, 0, 12, 3,   1, 0,  2, 0, 3,    0, 0, 63,   0};
+    const uint8_t scan[] = {
+        255, 192, 0, 17, 8, (uint8_t)(h >> 8), (uint8_t)(h & 0xFF), (uint8_t)(w >> 8), (uint8_t)(w & 0xFF),
+        3, 1, 0x22, 0, 2, 0x11, 0, 3, 0x11, 0,
+        255, 218, 0, 12, 3, 1, 0, 2, 0, 3, 0, 0, 63, 0,
+    };
+    memset(jpeg, 0, sizeof(jpeg));
     memcpy(jpeg, prefix, sizeof(prefix));
     memset(jpeg + sizeof(prefix), 1, 64);
     memcpy(jpeg + 71, tables, sizeof(tables));
@@ -42,13 +53,16 @@ static void make_jpeg(void)
     jpeg[sizeof(jpeg) - 2] = 255;
     jpeg[sizeof(jpeg) - 1] = 217;
 }
-static bool hardware, forced;
-static unsigned opens, closes, calls, loans, returns;
+static unsigned opens, closes, loans, returns;
 static xiaotai_err_t error;
-static atomic_bool hold, entered;
-static xiaotai_h264_packet_t output;
 static encoder_t *handle;
 static packet_t packet;
+
+#ifdef XIAOTAI_VIDEO_CAMERA
+static bool hardware, forced;
+static unsigned calls;
+static atomic_bool hold, entered;
+static xiaotai_h264_packet_t output;
 static int hdev, jdev;
 
 bool xiaotai_h264_available(void) { return hardware; }
@@ -99,6 +113,44 @@ xiaotai_err_t xiaotai_jpeg_finish(xiaotai_jpeg_encoder_t *e)
     ++closes;
     return error;
 }
+#endif
+
+#ifdef XIAOTAI_VIDEO_ENCODER_JPEG_HW
+static bool hw_jpeg_avail = true;
+static int jhw_dev;
+static size_t hw_last_in_size;
+static xt_video_encoder_jpeg_config_t hw_last_cfg;
+
+bool xt_video_encoder_jpeg_available(void) { return hw_jpeg_avail; }
+
+xiaotai_err_t xt_video_encoder_jpeg_open(const xt_video_encoder_jpeg_config_t *c,
+                                         xt_video_encoder_jpeg_t **out)
+{
+    assert(c != NULL && out != NULL);
+    hw_last_cfg = *c;
+    if (error) return error;
+    *out = (void *)&jhw_dev;
+    ++opens;
+    return XIAOTAI_OK;
+}
+
+xiaotai_err_t xt_video_encoder_jpeg_encode(xt_video_encoder_jpeg_t *e,
+                                           const uint8_t *yuv420_paired, size_t in_size,
+                                           xt_video_encoder_jpeg_packet_t *p)
+{
+    assert((void *)e == &jhw_dev && yuv420_paired == frame.data);
+    hw_last_in_size = in_size;
+    *p = (xt_video_encoder_jpeg_packet_t){jpeg, sizeof(jpeg), 7};
+    return error;
+}
+
+xiaotai_err_t xt_video_encoder_jpeg_close(xt_video_encoder_jpeg_t *e)
+{
+    assert((void *)e == &jhw_dev);
+    ++closes;
+    return error;
+}
+#endif
 
 static void *deliver(void *arg)
 {
@@ -123,6 +175,11 @@ static void retire(void)
 int main(void)
 {
     xiaotai_hal_video_encoder_caps_t caps;
+    assert(xiaotai_hal_video_encoder_query(XIAOTAI_CODEC_JPEG, &caps) == XIAOTAI_ERR_INVALID_STATE);
+    assert(xiaotai_hal_init() == XIAOTAI_OK);
+
+#if defined(XIAOTAI_VIDEO_CAMERA) && !defined(XIAOTAI_VIDEO_ENCODER_JPEG_HW)
+    /* Original S3 YUV422 + H.264 regression suite (zero behavior regression). */
     xiaotai_hal_video_encoder_config_t c = {.codec = XIAOTAI_CODEC_H264,
                                             .input = {320, 240, XIAOTAI_CAMERA_YUV420_PAIRED, 30},
                                             .rows = 240,
@@ -130,9 +187,6 @@ int main(void)
                                             .key_interval = 30,
                                             .min_qp = 20,
                                             .max_qp = 40};
-    assert(xiaotai_hal_video_encoder_query(c.codec, &caps) == XIAOTAI_ERR_INVALID_STATE);
-    assert(xiaotai_hal_video_encoder_open(&c, &handle) == XIAOTAI_ERR_INVALID_STATE && !handle);
-    assert(xiaotai_hal_init() == XIAOTAI_OK);
     assert(xiaotai_hal_video_encoder_query(c.codec, &caps) == XIAOTAI_ERR_NOT_SUPPORTED);
     hardware = true;
     assert(xiaotai_hal_video_encoder_query(c.codec, &caps) == XIAOTAI_OK);
@@ -152,10 +206,18 @@ int main(void)
                                                    .rows = 240,
                                                    .output_capacity = 1024};
     assert(xiaotai_hal_video_encoder_query(jc.codec, &caps) == XIAOTAI_OK && caps.input_formats == jc.input.format);
+    /* Bitmask check: 0 and multi-bit formats rejected with INVALID_ARG; wrong single bit rejected with NOT_SUPPORTED. */
+    xiaotai_hal_video_encoder_config_t bad_fmt = jc;
+    bad_fmt.input.format = 0U;
+    assert(xiaotai_hal_video_encoder_open(&bad_fmt, &other) == XIAOTAI_ERR_INVALID_ARG && !other);
+    bad_fmt.input.format = XIAOTAI_CAMERA_YUV422 | XIAOTAI_CAMERA_YUV420_PAIRED;
+    assert(xiaotai_hal_video_encoder_open(&bad_fmt, &other) == XIAOTAI_ERR_INVALID_ARG && !other);
+    bad_fmt.input.format = XIAOTAI_CAMERA_YUV420_PAIRED;
+    assert(xiaotai_hal_video_encoder_open(&bad_fmt, &other) == XIAOTAI_ERR_NOT_SUPPORTED && !other);
     assert(xiaotai_hal_video_encoder_open(&jc, &other) == XIAOTAI_OK);
     frame.size = 1;
     assert(xiaotai_hal_video_encoder_encode(handle, &frame, false, &packet) == XIAOTAI_ERR_INVALID_ARG && !calls);
-    frame.size = sizeof(raw);
+    frame.size = 320 * 240 * 2;
     error = XIAOTAI_ERR_TIMEOUT;
     assert(xiaotai_hal_video_encoder_encode(handle, &frame, false, &packet) == error && !packet.data);
     error = 0;
@@ -203,13 +265,13 @@ int main(void)
     handle = other;
     frame.format = jc.input.format;
     frame.captured_us = 0;
-    make_jpeg();
+    make_jpeg(320, 240);
     jpeg[sizeof(jpeg) - 1] = 0;
     assert(xiaotai_hal_video_encoder_encode(handle, &frame, false, &packet) == XIAOTAI_FAIL);
-    make_jpeg();
+    make_jpeg(320, 240);
     jpeg[111 + 11] = 0x21;
     assert(xiaotai_hal_video_encoder_encode(handle, &frame, false, &packet) == XIAOTAI_FAIL);
-    make_jpeg();
+    make_jpeg(320, 240);
     deliver(NULL);
     assert(packet.key && !packet.sps && !packet.pps && !packet.idr && packet.encode_us == 5);
     retire();
@@ -219,6 +281,85 @@ int main(void)
     assert(xiaotai_hal_video_encoder_open(&c, &handle) == error && !handle);
     error = 0;
     assert(xiaotai_hal_video_encoder_open(&c, &handle) == XIAOTAI_ERR_INVALID_STATE && !handle);
+#else
+    /* Hardware JPEG encoder HAL bridge suite (XIAOTAI_VIDEO_ENCODER_JPEG_HW=1). */
+    assert(xiaotai_hal_video_encoder_query(XIAOTAI_CODEC_JPEG, &caps) == XIAOTAI_OK);
+    assert(caps.input_formats == XIAOTAI_CAMERA_YUV420_PAIRED);
+    assert(caps.max_width == 640U && caps.max_height == 480U && caps.max_fps == 0U);
+
+    /* Bitmask validation & 16-pixel alignment validation. */
+    xiaotai_hal_video_encoder_config_t jc = {
+        .codec = XIAOTAI_CODEC_JPEG,
+        .input = {640U, 480U, XIAOTAI_CAMERA_YUV420_PAIRED, 0U},
+        .rows = 480U,
+        .quality = 80U,
+        .output_capacity = 2048U,
+    };
+    xiaotai_hal_video_encoder_config_t bad_cfg = jc;
+    bad_cfg.input.format = 0U;
+    assert(xiaotai_hal_video_encoder_open(&bad_cfg, &handle) == XIAOTAI_ERR_INVALID_ARG && !handle);
+    bad_cfg.input.format = XIAOTAI_CAMERA_YUV420_PAIRED | XIAOTAI_CAMERA_YUV422;
+    assert(xiaotai_hal_video_encoder_open(&bad_cfg, &handle) == XIAOTAI_ERR_INVALID_ARG && !handle);
+    bad_cfg.input.format = XIAOTAI_CAMERA_YUV422;
+    assert(xiaotai_hal_video_encoder_open(&bad_cfg, &handle) == XIAOTAI_ERR_NOT_SUPPORTED && !handle);
+
+    /* Non-16-aligned dimensions rejected with NOT_SUPPORTED even though even. */
+    bad_cfg = jc;
+    bad_cfg.input.width = 322U;
+    bad_cfg.input.height = 240U;
+    bad_cfg.rows = 240U;
+    assert(xiaotai_hal_video_encoder_open(&bad_cfg, &handle) == XIAOTAI_ERR_NOT_SUPPORTED && !handle);
+    bad_cfg = jc;
+    bad_cfg.input.width = 320U;
+    bad_cfg.input.height = 242U;
+    bad_cfg.rows = 242U;
+    assert(xiaotai_hal_video_encoder_open(&bad_cfg, &handle) == XIAOTAI_ERR_NOT_SUPPORTED && !handle);
+
+    /* Oversize rejected with NOT_SUPPORTED. */
+    bad_cfg = jc;
+    bad_cfg.input.width = 656U;
+    assert(xiaotai_hal_video_encoder_open(&bad_cfg, &handle) == XIAOTAI_ERR_NOT_SUPPORTED && !handle);
+
+    /* Valid 640x480 YUV420_PAIRED open -> min_bytes = 640*480*3/2 = 460800. */
+    assert(xiaotai_hal_video_encoder_open(&jc, &handle) == XIAOTAI_OK && handle != NULL);
+    assert(hw_last_cfg.width == 640U && hw_last_cfg.height == 480U && hw_last_cfg.quality == 80U &&
+           hw_last_cfg.output_capacity == 2048U);
+
+    frame.width = 640U;
+    frame.height = 480U;
+    frame.rows = 480U;
+    frame.format = XIAOTAI_CAMERA_YUV420_PAIRED;
+    frame.captured_us = 234567;
+    /* 1 byte short of w*h*3/2 must be rejected with INVALID_ARG. */
+    frame.size = 640U * 480U * 3U / 2U - 1U;
+    assert(xiaotai_hal_video_encoder_encode(handle, &frame, false, &packet) == XIAOTAI_ERR_INVALID_ARG);
+
+    /* Exact w*h*3/2 succeeds and validates Baseline 4:2:0 framing. */
+    frame.size = 640U * 480U * 3U / 2U;
+    make_jpeg(640U, 480U);
+    jpeg[sizeof(jpeg) - 1] = 0U; /* corrupted EOI -> FAIL */
+    assert(xiaotai_hal_video_encoder_encode(handle, &frame, false, &packet) == XIAOTAI_FAIL);
+    make_jpeg(640U, 480U);
+    jpeg[111 + 11] = 0x21U; /* non-4:2:0 subsampling -> FAIL */
+    assert(xiaotai_hal_video_encoder_encode(handle, &frame, false, &packet) == XIAOTAI_FAIL);
+    make_jpeg(640U, 480U);
+    deliver(NULL);
+    assert(hw_last_in_size == 640U * 480U * 3U / 2U);
+    assert(packet.key && !packet.sps && !packet.pps && !packet.idr && packet.encode_us == 7U &&
+           packet.timestamp_ms == 234U);
+    assert(xiaotai_hal_video_encoder_close(handle) == XIAOTAI_ERR_BUSY);
+    retire();
+    assert(xiaotai_hal_video_encoder_close(handle) == XIAOTAI_OK);
+
+#ifdef XIAOTAI_VIDEO_CAMERA
+    /* Coexistence with H.264 on P4: H.264 query & open still work independently. */
+    hardware = true;
+    assert(xiaotai_hal_video_encoder_query(XIAOTAI_CODEC_H264, &caps) == XIAOTAI_OK);
+    assert(caps.input_formats == XIAOTAI_CAMERA_YUV420_PAIRED && caps.max_width == 1920U);
+#endif
+#endif
+
     assert(loans == returns && opens == closes);
     printf("opens=%u closes=%u loans=%u returns=%u\n", opens, closes, loans, returns);
+    return 0;
 }

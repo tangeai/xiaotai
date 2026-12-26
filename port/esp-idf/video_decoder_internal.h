@@ -54,3 +54,16 @@ xiaotai_err_t xt_video_decoder_decode(xt_video_decoder_t *device,
                                       const uint8_t *bitstream, size_t size,
                                       xt_video_decoder_frame_t *frame);
 xiaotai_err_t xt_video_decoder_close(xt_video_decoder_t *device);
+
+/* Shared static internal-RAM priority-inheritance mutex protecting the single
+ * on-chip JPEG codec engine across decoder and encoder backends (also guards
+ * engine creation/destruction against ESP-IDF's lock-free ISR handler list). */
+xiaotai_err_t xt_jpeg_hw_lock(uint32_t timeout_ms);
+void xt_jpeg_hw_unlock(void);
+
+/* Prewarm and test-reset hooks implemented by video_encoder_jpeg.c when
+ * hardware JPEG encoding is compiled in. Caller MUST hold xt_jpeg_hw_lock(). */
+xiaotai_err_t xt_video_encoder_jpeg_prewarm_locked(void);
+#ifdef XIAOTAI_VIDEO_DECODER_TEST
+void xt_video_encoder_jpeg_test_reset_locked(void);
+#endif
