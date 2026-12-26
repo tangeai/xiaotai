@@ -81,6 +81,22 @@ static const char late_ring[] =
     "{\"channel\":\"wx\",\"type\":\"call_incoming\",\"payload\":{\"wx_from\":\"fixture\","
     "\"wx_user_openid\":\"fallback\",\"wx_room_id\":\"old\",\"peer_id\":\"agent\",\"token\":\"access\"}}";
 static xiaotai_mqtt_t *early_ring;
+static _Thread_local Session *watch_early;
+static _Thread_local EarlySignal *early_to_free;
+
+void __real_xiaotai_mem_free(void *ptr);
+void __wrap_xiaotai_mem_free(void *ptr)
+{
+    if (ptr && ptr == early_to_free) {
+        assert(!watch_early->data->signals.early);
+        for (size_t i = 0; i < EARLY_SIGNAL_SLOTS * sizeof *early_to_free; ++i)
+            assert(!((const unsigned char *)ptr)[i]);
+        early_to_free = NULL;
+        watch_early = NULL;
+    }
+    __real_xiaotai_mem_free(ptr);
+}
+
 static bool early_notify;
 static const char *cross_deadline, *second_ring, *overflow_ring;
 static void message(xiaotai_mqtt_t *client, bool notify, const char *json);
@@ -111,6 +127,10 @@ static void http(void *ctx, const xiaotai_http_host_request_t *q, xiaotai_http_h
         assert(q->body_size < sizeof json);
         memcpy(json, q->body, q->body_size);
         if (strstr(q->url, "/voip/device/call")) {
+            if (watch_early) {
+                early_to_free = watch_early->data->signals.early;
+                assert(early_to_free);
+            }
             strcpy(http_voip_call, json);
             assert(strstr(json, "\"calling_timeout_sec\":30"));
         }
@@ -2606,12 +2626,12 @@ void cloud_extension_test(const char *only)
                      "\"wx_call_id\":\"stop\",\"wx_room_id\":\"stop-room\",\"peer_id\":\"agent\",\"token\":\"access\"}}";
     second_ring = "{\"channel\":\"wx\",\"type\":\"call_cancel\",\"payload\":{\"wx_call_id\":\"stop\"}}";
     response = "{\"code\":200,\"data\":{\"call_id\":\"stop\"}}";
+    watch_early = s;
     assert(!CS(voip_call)(s, &retry, 0, 108));
     wait_count(&wx_count, ++arrivals);
     assert(wx.kind == XIAOTAI_CLOUD_SERVICE_VOIP_CANCELLED && wx.attempt == 108);
     assert(!s->data->signals.outgoing.attempt && wx_emitted == arrivals);
-    for (size_t i = 0; i < sizeof s->data->signals.early; ++i)
-        assert(!((const unsigned char *)s->data->signals.early)[i]);
+    assert(!watch_early && !s->data->signals.early);
     early_ring = NULL;
     cross_deadline = second_ring = NULL;
 

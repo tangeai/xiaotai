@@ -28,7 +28,9 @@ typedef struct {
     uint8_t kind;
     char data[PRESENCE_SIGNAL_MAX];
 } EarlySignal;
-_Static_assert(2 * sizeof(EarlySignal) <= 2 * (PRESENCE_SIGNAL_MAX + 1U) + sizeof(size_t), "early signal budget");
+enum { EARLY_SIGNAL_SLOTS = 2 };
+_Static_assert(EARLY_SIGNAL_SLOTS * sizeof(EarlySignal) <= 2 * (PRESENCE_SIGNAL_MAX + 1U) + sizeof(size_t),
+               "early signal budget");
 typedef struct {
     Invitation incoming, secondary, outgoing;
     uint64_t next, last_attempt;
@@ -38,7 +40,7 @@ typedef struct {
         bool bound;
     } cancelled[8];
     unsigned cancel_next;
-    EarlySignal early[2];
+    EarlySignal *early; /* Borrowed under signal_lock while an outgoing call awaits its HTTP reply. */
     xiaotai_cloud_service_room room;
     int64_t version;
     bool version_known;

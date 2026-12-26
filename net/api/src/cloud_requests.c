@@ -875,6 +875,11 @@ static xiaotai_err_t voip_call_entered(Session *s, const xiaotai_cloud_service_v
     if (!service(s, "voip")) return voip_result(path, NULL, XIAOTAI_ERR_NOT_FOUND);
     Request *r = xiaotai_mem_calloc(XIAOTAI_MEM_BULK, 1, sizeof *r);
     if (!r) return voip_result(path, NULL, XIAOTAI_ERR_NO_MEM);
+    EarlySignal *early = xiaotai_mem_calloc(XIAOTAI_MEM_BULK, EARLY_SIGNAL_SLOTS, sizeof *early);
+    if (!early) {
+        xiaotai_mem_free(r);
+        return voip_result(path, NULL, XIAOTAI_ERR_NO_MEM);
+    }
     xiaotai_json_writer_t w;
     xiaotai_json_writer_init(&w, r->json, sizeof r->json);
     xiaotai_json_object_begin(&w, NULL);
@@ -900,6 +905,7 @@ static xiaotai_err_t voip_call_entered(Session *s, const xiaotai_cloud_service_v
     Invitation *v = &s->data->signals.outgoing;
     if (v->attempt) e = XIAOTAI_ERR_BUSY;
     if (!e) {
+        s->data->signals.early = early;
         v->attempt = attempt;
         v->strict_call_id_only = ambiguous_target(s, c->wx_user_openid);
         strcpy(v->openid, c->wx_user_openid);
@@ -931,12 +937,12 @@ static xiaotai_err_t voip_call_entered(Session *s, const xiaotai_cloud_service_v
          * before a concurrent cancel can inspect the HTTP result. A terminal
          * event supersedes an answer that has not been published yet. */
         WxReplay pending = {0};
-        for (unsigned i = 0; i < 2; ++i) {
-            EarlySignal *slot = &s->data->signals.early[i];
+        s->data->signals.early = NULL;
+        for (unsigned i = 0; i < EARLY_SIGNAL_SLOTS; ++i) {
+            EarlySignal *slot = &early[i];
             if (!slot->size) break;
             if (!e && v->attempt && !xiaotai_json_parse(slot->data, slot->size, r->tokens, 128, &count, &r->doc))
                 wx_notice(s, &r->doc, member(&r->doc, 0, "payload"), slot->kind, slot->data, slot->size, &pending);
-            erase(slot, sizeof *slot);
         }
         signal_unlock(s);
         if (pending.event.attempt) e = emit_wx(s, &pending.event);
@@ -945,6 +951,8 @@ static xiaotai_err_t voip_call_entered(Session *s, const xiaotai_cloud_service_v
             log_ring(pending.rings[i], pending.rings[i].bound && answered ? "bound" : "drop");
     }
     voip_result(path, r, e);
+    erase(early, EARLY_SIGNAL_SLOTS * sizeof *early);
+    xiaotai_mem_free(early);
     erase(r, sizeof *r);
     xiaotai_mem_free(r);
     return e;
@@ -1250,7 +1258,7 @@ static xiaotai_err_t wx_notice(Session *s, const xiaotai_json_doc_t *doc, int ob
         }
     }
     if (early) {
-        for (unsigned i = 0; i < 2 && size <= PRESENCE_SIGNAL_MAX; ++i) {
+        for (unsigned i = 0; state->early && i < EARLY_SIGNAL_SLOTS && size <= PRESENCE_SIGNAL_MAX; ++i) {
             EarlySignal *slot = &state->early[i];
             if (slot->size == size && !memcmp(slot->data, data, size)) break;
             if (slot->size) continue;

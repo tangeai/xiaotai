@@ -1460,7 +1460,9 @@ static void bulk_heap_allocations(void)
     assert(atomic_load(&mem_internal_max_bytes) > 0U && atomic_load(&mem_internal_max_bytes) < 1024U);
     assert(atomic_load(&mem_internal_large_calls) == 0U);
     assert(atomic_load(&mem_bulk_calls) == 1U);
-    assert(atomic_load(&mem_bulk_max_bytes) >= 24576U);
+    /* The two early WeChat signals must not be resident for idle sessions. */
+    const size_t session_bytes = atomic_load(&mem_bulk_max_bytes);
+    assert(session_bytes < 20U * 1024U);
     total_internal_headers += atomic_load(&mem_internal_bytes);
     total_bulk_freed += atomic_load(&mem_bulk_bytes);
 
@@ -1494,17 +1496,41 @@ static void bulk_heap_allocations(void)
     total_internal_headers += atomic_load(&mem_internal_bytes);
     total_bulk_freed += atomic_load(&mem_bulk_bytes);
 
-    /* Combined SRAM savings check (>47 KiB in BULK, <1.5 KiB sync headers in INTERNAL) */
-    assert(total_bulk_freed >= 47000U);
     assert(total_internal_headers < 1536U);
 
     release(&s);
     assert(xiaotai_mem_host_outstanding() == live_before_session_oom);
 
-    /* 4. Login + contacts + room_assignment + room_connect -> all large blocks in BULK */
+    /* 4. Outgoing WeChat call: reserve both early slots before sending, then release on HTTP failure. */
     assert(!xiaotai_cloud_service_session_create(&config, &s) && s);
     xiaotai_cloud_service_login_fields login = {.identity = {"fixture", "test"}, .fingerprint = "fixture"};
+    services_document_override = "{\"device-srv\":\"http://dev.test\",\"call-srv\":\"http://call.test\","
+                                 "\"mqtt-srv\":\"mqtt://broker.test\",\"voip-srv\":\"http://voip.test\"}";
     assert(!xiaotai_cloud_service_session_login(s, &login, 500));
+    services_document_override = NULL;
+    assert(!xiaotai_cloud_service_online_start(s, 500));
+    const xiaotai_cloud_service_voip_contact target = {.wx_user_openid = "target"};
+    const int64_t online = xiaotai_mem_host_outstanding();
+    const unsigned calls = http_calls;
+    xiaotai_mem_host_fail_nth(2);
+    assert(xiaotai_cloud_service_voip_call(s, &target, 0, 1) == XIAOTAI_ERR_NO_MEM);
+    assert(!xiaotai_mem_host_fail_pending() && http_calls == calls);
+    assert(xiaotai_mem_host_outstanding() == online);
+    reply = "{";
+    mem_audit_reset(true);
+    assert(xiaotai_cloud_service_voip_call(s, &target, 0, 1) == XIAOTAI_ERR_INVALID_RESPONSE);
+    atomic_store(&mem_audit_active, false);
+    reply = NULL;
+    assert(http_calls == calls + 1U && xiaotai_mem_host_outstanding() == online);
+    assert(atomic_load(&mem_internal_large_calls) == 0U && atomic_load(&mem_bulk_calls) == 2U);
+    const size_t early_bytes = atomic_load(&mem_bulk_bytes) - atomic_load(&mem_bulk_max_bytes);
+    assert(early_bytes >= 8192U && early_bytes < 8208U);
+    /* Count the deferred slots with the session, not the unrelated HTTP request. */
+    assert(session_bytes + early_bytes >= 24576U);
+    assert(total_bulk_freed + early_bytes >= 47000U);
+    assert(!xiaotai_cloud_service_online_stop(s));
+
+    /* 5. Contacts + room_assignment + room_connect -> all large blocks in BULK */
     xiaotai_cloud_service_contact list[4];
     xiaotai_cloud_service_contact_stats stats;
     xiaotai_cloud_service_link link = {.session_id = "0123456789abcdef0123456789abcdef"};
