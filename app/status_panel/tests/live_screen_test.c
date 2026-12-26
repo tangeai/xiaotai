@@ -1374,7 +1374,30 @@ static void test_default_bind_transition_no_confirm_residue(void)
     assert(xiaotai_live_screen_view(&full)->lines[2].text[0] == '\0');
     assert(xiaotai_live_screen_view(&full)->buttons[0].action == 0U);
 
+    /* Cancelled: the page stays and offers a new attempt. */
     g_snap.revision = 303U;
+    g_snap.binding.state = XIAOTAI_UI_UNBOUND;
+    g_snap.actions = UINT64_C(1) << XIAOTAI_UI_BIND_RETRY;
+    assert(xiaotai_live_screen_draw(&full, &painted) == XIAOTAI_OK && painted);
+    assert(strcmp(xiaotai_live_screen_view(&full)->lines[1].text, "已取消绑定") == 0);
+    assert(strcmp(xiaotai_live_screen_view(&full)->buttons[0].label, "重试") == 0);
+    assert(xiaotai_live_screen_view(&full)->buttons[0].action != 0U);
+    bool hit = false;
+    const uint16_t row_y = (uint16_t)(full.row_rect.y + full.row_rect.height / 2U);
+    assert(xiaotai_live_screen_touch(&full, W / 4U, row_y, &hit) == XIAOTAI_OK && hit);
+    assert(g_last_post.action == XIAOTAI_UI_BIND_RETRY && g_last_post.generation == 1U);
+
+    g_snap.actions = 0U;
+    ++g_snap.revision;
+    assert(xiaotai_live_screen_draw(&full, &painted) == XIAOTAI_OK && painted);
+    assert(xiaotai_live_screen_view(&full)->buttons[0].action == 0U);
+
+    g_snap.binding.generation = 0U;
+    ++g_snap.revision;
+    assert(xiaotai_live_screen_draw(&full, &painted) == XIAOTAI_OK && painted);
+    assert(strcmp(xiaotai_live_screen_view(&full)->lines[1].text, "已取消绑定") != 0);
+    g_snap.binding.generation = 1U;
+    ++g_snap.revision;
     g_snap.binding.state = XIAOTAI_UI_BOUND;
     g_snap.online = 1U;
     g_snap.resident = 1U;
@@ -1414,6 +1437,11 @@ static void test_default_bind_transition_no_confirm_residue(void)
     assert(strcmp(xiaotai_live_screen_view(&compact)->lines[0].text, "SAVING IDENTITY") == 0);
     assert(xiaotai_live_screen_view(&compact)->lines[1].text[0] == '\0');
 
+    g_snap.revision = 311U;
+    g_snap.binding.state = XIAOTAI_UI_UNBOUND;
+    assert(xiaotai_live_screen_draw(&compact, &painted) == XIAOTAI_OK && painted);
+    assert(strcmp(xiaotai_live_screen_view(&compact)->lines[0].text, "BIND CANCELLED") == 0);
+
     g_snap.revision = 306U;
     g_snap.binding.state = XIAOTAI_UI_BOUND;
     g_snap.online = 1U;
@@ -1451,6 +1479,11 @@ static void test_default_bind_transition_no_confirm_residue(void)
     eye_frame(&eyes);
     assert(strstr(eyes.shown.lines[3].text, "正在保存") != NULL);
     assert(eyes.shown.lines[1].text[0] == '\0');
+
+    g_snap.revision = 312U;
+    g_snap.binding.state = XIAOTAI_UI_UNBOUND;
+    eye_frame(&eyes);
+    assert(strstr(eyes.shown.lines[3].text, "已取消绑定") != NULL);
 
     g_snap.revision = 309U;
     g_snap.binding.state = XIAOTAI_UI_BOUND;
@@ -1927,6 +1960,8 @@ static void test_binding_page_keys(void)
         uint8_t state, provisioning;
         unsigned click, hold_3s, hold_10s; /* expected action, 0 for none */
     } cases[] = {
+        {XIAOTAI_UI_UNBOUND, XIAOTAI_UI_SETUP_OFF, XIAOTAI_UI_BIND_RETRY, XIAOTAI_UI_REPROVISION,
+         XIAOTAI_UI_FACTORY_RESET}, /* cancelled */
         {XIAOTAI_UI_BIND_FAILED, XIAOTAI_UI_SETUP_OFF, XIAOTAI_UI_BIND_RETRY, XIAOTAI_UI_REPROVISION,
          XIAOTAI_UI_FACTORY_RESET},
         {XIAOTAI_UI_BIND_SAVE_FAILED, XIAOTAI_UI_SETUP_OFF, XIAOTAI_UI_BIND_RETRY, XIAOTAI_UI_REPROVISION,
@@ -1949,6 +1984,7 @@ static void test_binding_page_keys(void)
             memset(&g_snap, 0, sizeof g_snap);
             g_snap.binding.generation = 9U;
             g_snap.binding.state = cases[i].state;
+            if (cases[i].click == XIAOTAI_UI_BIND_RETRY) g_snap.actions = UINT64_C(1) << XIAOTAI_UI_BIND_RETRY;
             g_snap.provisioning = cases[i].provisioning;
             assert(xiaotai_live_ui_install(&single_key) == XIAOTAI_OK);
             bool acted = false;

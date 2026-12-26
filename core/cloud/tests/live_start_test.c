@@ -3282,6 +3282,22 @@ static void test_bind_cancel_takes_effect_at_once(void)
     xiaotai_delay_ms(4000U);
     assert(xiaotai_ui_snapshot(&snap) == XIAOTAI_OK);
     assert(snap.binding.state == XIAOTAI_UI_UNBOUND && atomic_load(&g_http_reports) == 1U);
+    const xiaotai_ui_request_t retry = {.version = XIAOTAI_UI_CONTRACT_VERSION, .size = sizeof retry,
+        .action = XIAOTAI_UI_BIND_RETRY, .generation = snap.binding.generation};
+    assert(snap.actions & (UINT64_C(1) << XIAOTAI_UI_BIND_RETRY));
+    atomic_store(&g_defer_net_reprovision_done, true);
+    const xiaotai_ui_request_t reset = {.version = XIAOTAI_UI_CONTRACT_VERSION, .size = sizeof reset,
+        .action = XIAOTAI_UI_FACTORY_RESET};
+    assert(xiaotai_ui_post(&reset) == XIAOTAI_OK);
+    const int64_t reset_deadline = xiaotai_time_us() + 2000000LL;
+    while (!atomic_load(&g_net_reprovision_calls) && xiaotai_time_us() < reset_deadline) xiaotai_delay_ms(5U);
+    assert(atomic_load(&g_net_reprovision_calls));
+    assert(xiaotai_ui_snapshot(&snap) == XIAOTAI_OK && snap.binding.generation == retry.generation);
+    assert(!(snap.actions & (UINT64_C(1) << XIAOTAI_UI_BIND_RETRY)));
+    assert(xiaotai_ui_post(&retry) == XIAOTAI_ERR_INVALID_STATE);
+    const xiaotai_args_t done = {.value = atomic_load(&g_net_reprovision_last_req_id)};
+    const int32_t failed = XIAOTAI_ERR_TIMEOUT;
+    assert(xiaotai_event_emit("net.live.reprovision.done", &done, &failed, sizeof failed) == XIAOTAI_OK);
 }
 
 /* An expired code is replaced; the user's cancel is not. */
@@ -3306,7 +3322,8 @@ static void test_bind_code_expiry_refreshes_until_cancel(void)
     assert(snap.binding.state == XIAOTAI_UI_UNBOUND && atomic_load(&g_http_reports) == 2U);
 }
 
-/* The user retries by hand and then cancels: the retry scheduled before that does not come back. */
+/* The user retries by hand and then cancels: the retry scheduled before that does not come
+ * back. Only the user's own retry gives a new code, and that one is replaced when it expires. */
 static void test_bind_cancel_drops_scheduled_retry(void)
 {
     reset_harness();
@@ -3338,6 +3355,16 @@ static void test_bind_cancel_drops_scheduled_retry(void)
     assert(xiaotai_event_emit("net.down", &down, NULL, 0U) == XIAOTAI_OK);
     assert(xiaotai_event_emit("net.up", &up, NULL, 0U) == XIAOTAI_OK);
     assert(wait_snap(snap_waiting_with_code, &snap, 1500U));
+
+    request.generation = snap.binding.generation;
+    assert(xiaotai_ui_post(&request) == XIAOTAI_OK);
+    assert(wait_snap(snap_unbound, &snap, 2500U));
+    request.action = XIAOTAI_UI_BIND_RETRY;
+    assert(xiaotai_ui_post(&request) == XIAOTAI_OK);
+    assert(wait_snap(snap_waiting_with_code, &snap, 2000U));
+    assert(snap.binding.generation > request.generation && atomic_load(&g_http_reports) == 5U);
+    assert(wait_snap(snap_bind_failed, &snap, 3000U));
+    assert(wait_snap(snap_waiting_with_code, &snap, 4000U) && atomic_load(&g_http_reports) == 6U);
 }
 
 /* A new connection does not sit out the wait left from the old one. */

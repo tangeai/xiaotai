@@ -1649,6 +1649,9 @@ static void live_bind_state_bridge(const xiaotai_ui_binding_t *binding, void *ct
     } else if (binding->state == XIAOTAI_UI_BIND_WAITING) {
         coord_lock();
         if (binding->code[0] != '\0' && s_bind_code_us == 0) s_bind_code_us = xiaotai_time_us();
+        /* The user may have started this one by hand after a cancel. */
+        s_bind_started = true;
+        s_bind_cancelled = false;
         coord_unlock();
     } else if (binding->state == XIAOTAI_UI_BIND_FAILED) {
         coord_lock();
