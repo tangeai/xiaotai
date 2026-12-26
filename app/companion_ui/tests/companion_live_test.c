@@ -28,7 +28,7 @@ xiaotai_err_t __wrap_xiaotai_ui_surface_register(const xiaotai_ui_surface_t *s,
 
 xiaotai_err_t __wrap_xiaotai_ui_video_set(uint8_t display, const xiaotai_ui_video_source_t *src, uint32_t gen)
 {
-    assert(display == 1 && src && gen);
+    assert(display == 1 && src && src->pending && src->paint && src->placement && gen);
     ++video_sets;
     return XIAOTAI_OK;
 }
@@ -221,6 +221,163 @@ void xiaotai_app_start(const char *url, void (*boot)(void))
 }
 #endif
 
+static unsigned mock_fill_calls, mock_blit_calls;
+static uint8_t mock_last_rot;
+static xiaotai_ui_surface_rect_t mock_last_dst_rect;
+static bool mock_blit_fail;
+static bool mock_fill_fail;
+static uint16_t s_hd_w = 360U, s_hd_h = 640U;
+
+static int mock_accel_fill(void *ctx, const xiaotai_ui_surface_buffer_t *dst,
+                           const xiaotai_ui_surface_rect_t *dst_rect, uint32_t color)
+{
+    (void)ctx;
+    (void)color;
+    ++mock_fill_calls;
+    if (mock_fill_fail) return XIAOTAI_UI_SURFACE_ERR_FAIL;
+    memset(dst->pixels, 0, (size_t)dst->width * dst->height * 2U);
+    (void)dst_rect;
+    return XIAOTAI_UI_SURFACE_OK;
+}
+
+static int mock_accel_blit(void *ctx, const xiaotai_ui_surface_buffer_t *src,
+                           const xiaotai_ui_surface_rect_t *src_rect,
+                           const xiaotai_ui_surface_buffer_t *dst,
+                           const xiaotai_ui_surface_rect_t *dst_rect,
+                           uint8_t rotation_qturns)
+{
+    (void)ctx;
+    (void)src;
+    (void)src_rect;
+    ++mock_blit_calls;
+    mock_last_rot = rotation_qturns;
+    mock_last_dst_rect = *dst_rect;
+    if (mock_blit_fail) return XIAOTAI_UI_SURFACE_ERR_NOT_SUPPORTED;
+    uint16_t *out = dst->pixels;
+    for (uint16_t y = 0U; y < dst_rect->height; ++y) {
+        for (uint16_t x = 0U; x < dst_rect->width; ++x) {
+            out[(size_t)(dst_rect->y + y) * dst->width + (dst_rect->x + x)] = 0x1234U;
+        }
+    }
+    return XIAOTAI_UI_SURFACE_OK;
+}
+
+static uint16_t s_hd_src[800U * 640U];
+static uint32_t s_hd_seq;
+static bool acquire_hd(void *ctx, uint32_t last, xiaotai_live_video_frame_t *out)
+{
+    (void)ctx;
+    if (s_hd_seq == last) return false;
+    *out = (xiaotai_live_video_frame_t){
+        .pixels = (const uint8_t *)s_hd_src,
+        .size = (size_t)s_hd_w * (size_t)s_hd_h * 2U,
+        .width = s_hd_w,
+        .height = s_hd_h,
+        .stride_bytes = (uint32_t)s_hd_w * 2U,
+        .rotation_deg = 0U,
+        .swap_bytes = false,
+        .sequence = s_hd_seq,
+        .token = s_hd_src,
+    };
+    return true;
+}
+static void release_hd(void *ctx, const xiaotai_live_video_frame_t *frame)
+{
+    (void)ctx;
+    (void)frame;
+}
+
+static void test_video_accel_and_placement(void)
+{
+    static uint16_t canvas_800x480[800U * 480U];
+    const xiaotai_ui_surface_accel_t accel = {.fill = mock_accel_fill, .blit = mock_accel_blit};
+    assert(xiaotai_live_accel_register(&accel, NULL) == XIAOTAI_OK);
+    xiaotai_ui_surface_accel_t got = {0};
+    void *got_ctx = (void *)1;
+    assert(xiaotai_live_accel_get(&got, &got_ctx) && got.blit == mock_accel_blit && got_ctx == NULL);
+
+    companion_video_t v = {
+        .source = {.acquire = acquire_hd, .release = release_hd},
+        .accel = got,
+        .pixels = canvas_800x480,
+        .pixels_capacity = sizeof(canvas_800x480),
+        .width = 800U,
+        .height = 480U,
+        .call = true,
+        .rotation_steps = 0U,
+    };
+    xiaotai_ui_surface_rect_t pic = {0};
+    assert(!companion_video_placement(&v, 0U, 0U, 800U, 480U, &pic));
+
+    /* Frame 1: portrait 360x640 into 800x480 -> 270x480 centered at even x=264, y=0. */
+    mock_fill_calls = mock_blit_calls = 0U;
+    mock_blit_fail = false;
+    s_hd_seq = 1U;
+    assert(companion_video_pending(&v));
+    assert(mock_fill_calls == 1U && mock_blit_calls == 1U && mock_last_rot == 0U);
+    assert(mock_last_dst_rect.x == 264U && mock_last_dst_rect.y == 0U &&
+           mock_last_dst_rect.width == 270U && mock_last_dst_rect.height == 480U);
+    assert(companion_video_placement(&v, 0U, 0U, 800U, 480U, &pic));
+    assert(pic.x == 264U && pic.y == 0U && pic.width == 270U && pic.height == 480U);
+    assert((pic.x & 1U) == 0U && (pic.width & 1U) == 0U);
+
+    /* Frame 2 with same geometry: border fill is NOT repeated! */
+    s_hd_seq = 2U;
+    assert(companion_video_pending(&v));
+    assert(mock_fill_calls == 1U && mock_blit_calls == 2U);
+
+    /* Frame 3 with blit returning NOT_SUPPORTED: clean SW fallback succeeds. */
+    mock_blit_fail = true;
+    s_hd_src[0] = 0x5678U;
+    s_hd_seq = 3U;
+    assert(companion_video_pending(&v));
+    assert(mock_blit_calls == 3U && v.last_used_sw);
+    assert(canvas_800x480[264U] == 0x5678U);
+    assert(canvas_800x480[0] == 0U);
+
+    /* P0-1: Full-canvas frame (no borders, 480x288 -> 800x480) on fresh canvas MUST
+     * still invoke initial clear_canvas via accel.fill once (never rely on CPU calloc). */
+    companion_video_t full_v = {
+        .source = {.acquire = acquire_hd, .release = release_hd},
+        .accel = got,
+        .pixels = canvas_800x480,
+        .pixels_capacity = sizeof(canvas_800x480),
+        .width = 800U,
+        .height = 480U,
+        .call = true,
+        .rotation_steps = 0U,
+    };
+    s_hd_w = 480U;
+    s_hd_h = 288U;
+    mock_fill_calls = mock_blit_calls = 0U;
+    mock_blit_fail = false;
+    mock_fill_fail = false;
+    s_hd_seq = 10U;
+    assert(companion_video_pending(&full_v));
+    assert(mock_fill_calls == 1U && mock_blit_calls == 1U && !full_v.last_used_sw);
+    /* Second full-canvas frame with same geometry does NOT repeat fill. */
+    s_hd_seq = 11U;
+    assert(companion_video_pending(&full_v));
+    assert(mock_fill_calls == 1U && mock_blit_calls == 2U);
+
+    /* P0-1: clear_canvas() return value is NEVER ignored; if accel.fill fails and falls back
+     * to CPU memset, borders are still zeroed and blit runs safely with last_used_sw tracked. */
+    full_v.borders_cleared = false;
+    memset(canvas_800x480, 0xAA, sizeof(canvas_800x480));
+    s_hd_w = 360U;
+    s_hd_h = 640U;
+    mock_fill_fail = true;
+    mock_blit_fail = true;
+    s_hd_seq = 12U;
+    assert(companion_video_pending(&full_v));
+    assert(full_v.last_used_sw && canvas_800x480[0] == 0U && canvas_800x480[264U] == 0x5678U);
+    mock_fill_fail = false;
+    mock_blit_fail = false;
+
+    assert(xiaotai_live_accel_register(NULL, NULL) == XIAOTAI_OK);
+    assert(!xiaotai_live_accel_get(&got, &got_ctx));
+}
+
 int main(void)
 {
     const xiaotai_live_display_t d = {.width=6, .height=4, .strip_rows=2, .present=present};
@@ -308,5 +465,6 @@ int main(void)
     assert(xiaotai_companion_ui_install(&d, NULL) == XIAOTAI_OK);
     assert(xiaotai_companion_ui_configure(NULL) == XIAOTAI_ERR_INVALID_STATE);
     xiaotai_companion_ui_uninstall();
+    test_video_accel_and_placement();
     return 0;
 }

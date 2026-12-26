@@ -58,3 +58,5 @@ target_link_options(framework_resource_lease PRIVATE "LINKER:--wrap=xiaotai_time
 
 xiaotai_host_test(framework_live_options_c11 SOURCES live_options_test.c INCLUDE_ONLY xiaotai_framework)
 xiaotai_host_test(framework_live_options_cpp20 SOURCES live_options_test.cpp INCLUDE_ONLY xiaotai_framework)
+xiaotai_host_test(framework_live_accel SOURCES live_accel_test.c LINK xiaotai_framework pthread)
+target_link_options(framework_live_accel PRIVATE "LINKER:--wrap=xiaotai_framework_active")

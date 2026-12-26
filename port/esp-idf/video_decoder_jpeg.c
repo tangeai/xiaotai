@@ -40,6 +40,7 @@ enum {
     XT_JPEG_MIN_INPUT_BYTES = 262144U, /* 256 KiB aligned PSRAM staging */
     XT_JPEG_MAX_INPUT_BYTES = 524288U, /* 512 KiB staging ceiling */
     XT_JPEG_BPP = 2U,                  /* RGB565 */
+    XT_JPEG_MAX_OUTPUT_BUFFERS = 2U,   /* ping-pong double output slots */
 };
 
 enum {
@@ -62,8 +63,9 @@ struct xt_video_decoder {
     bool swap_bytes;
     uint8_t *in_buf;
     size_t in_capacity;
-    uint8_t *out_buf;
-    size_t out_capacity;
+    uint8_t *out_bufs[XT_JPEG_MAX_OUTPUT_BUFFERS];
+    size_t out_capacities[XT_JPEG_MAX_OUTPUT_BUFFERS];
+    uint8_t out_count;
 };
 
 static xiaotai_err_t map_esp_err(esp_err_t err)
@@ -199,6 +201,7 @@ xiaotai_err_t xt_video_decoder_query(xiaotai_codec_t codec, xt_video_decoder_cap
         .max_pixels = XT_JPEG_CAP_MAX_PIXELS,
         .dim_align = XT_JPEG_DIM_ALIGN,
         .supports_swap_bytes = true,
+        .max_output_buffers = XT_JPEG_MAX_OUTPUT_BUFFERS,
     };
     return XIAOTAI_OK;
 }
@@ -226,6 +229,8 @@ xiaotai_err_t xt_video_decoder_open(const xt_video_decoder_config_t *config,
     if (config->codec != XIAOTAI_CODEC_JPEG || config->output_pixel != XT_VIDEO_PIXEL_RGB565)
         return XIAOTAI_ERR_NOT_SUPPORTED;
     if (config->timeout_ms > XT_JPEG_MAX_TIMEOUT_MS) return XIAOTAI_ERR_INVALID_ARG;
+    const uint8_t slots = config->output_buffers ? config->output_buffers : 1U;
+    if (slots > XT_JPEG_MAX_OUTPUT_BUFFERS) return XIAOTAI_ERR_NOT_SUPPORTED;
 
     const uint16_t max_w = config->max_width ? config->max_width : XT_JPEG_DEFAULT_MAX_WIDTH;
     const uint16_t max_h = config->max_height ? config->max_height : XT_JPEG_DEFAULT_MAX_HEIGHT;
@@ -257,19 +262,24 @@ xiaotai_err_t xt_video_decoder_open(const xt_video_decoder_config_t *config,
     const jpeg_decode_memory_alloc_cfg_t in_cfg = {.buffer_direction = JPEG_DEC_ALLOC_INPUT_BUFFER};
     const jpeg_decode_memory_alloc_cfg_t out_cfg = {.buffer_direction = JPEG_DEC_ALLOC_OUTPUT_BUFFER};
     size_t in_alloc = 0U;
-    size_t out_alloc = 0U;
     dec->in_buf = (uint8_t *)jpeg_alloc_decoder_mem(in_req, &in_cfg, &in_alloc);
     if (!dec->in_buf || in_alloc < in_req) {
         if (dec->in_buf) heap_caps_free(dec->in_buf);
         xiaotai_mem_free(dec);
         return XIAOTAI_ERR_NO_MEM;
     }
-    dec->out_buf = (uint8_t *)jpeg_alloc_decoder_mem((size_t)out_req, &out_cfg, &out_alloc);
-    if (!dec->out_buf || out_alloc < (size_t)out_req || out_alloc > (size_t)UINT32_MAX) {
-        if (dec->out_buf) heap_caps_free(dec->out_buf);
-        heap_caps_free(dec->in_buf);
-        xiaotai_mem_free(dec);
-        return XIAOTAI_ERR_NO_MEM;
+    for (uint8_t i = 0U; i < slots; ++i) {
+        size_t out_alloc = 0U;
+        dec->out_bufs[i] = (uint8_t *)jpeg_alloc_decoder_mem((size_t)out_req, &out_cfg, &out_alloc);
+        if (!dec->out_bufs[i] || out_alloc < (size_t)out_req || out_alloc > (size_t)UINT32_MAX) {
+            for (uint8_t j = 0U; j <= i; ++j) {
+                if (dec->out_bufs[j]) heap_caps_free(dec->out_bufs[j]);
+            }
+            heap_caps_free(dec->in_buf);
+            xiaotai_mem_free(dec);
+            return XIAOTAI_ERR_NO_MEM;
+        }
+        dec->out_capacities[i] = out_alloc;
     }
 
     dec->max_width = max_w;
@@ -277,7 +287,7 @@ xiaotai_err_t xt_video_decoder_open(const xt_video_decoder_config_t *config,
     dec->timeout_ms = timeout_ms;
     dec->swap_bytes = config->swap_bytes;
     dec->in_capacity = in_alloc;
-    dec->out_capacity = out_alloc;
+    dec->out_count = slots;
     *out = dec;
     return XIAOTAI_OK;
 }
@@ -287,6 +297,10 @@ xiaotai_err_t xt_video_decoder_decode(xt_video_decoder_t *dec,
                                       xt_video_decoder_frame_t *frame)
 {
     if (!dec || !bitstream || size == 0U || !frame) return XIAOTAI_ERR_INVALID_ARG;
+    const uint8_t slot = frame->slot_index;
+    if (slot >= dec->out_count || !dec->out_bufs[slot]) return XIAOTAI_ERR_INVALID_ARG;
+    uint8_t *out_buf = dec->out_bufs[slot];
+    const size_t out_capacity = dec->out_capacities[slot];
     if (size > dec->in_capacity || size > (size_t)UINT32_MAX) return XIAOTAI_ERR_INVALID_SIZE;
 
     xiaotai_err_t err = precheck_jpeg_markers(bitstream, size);
@@ -319,7 +333,7 @@ xiaotai_err_t xt_video_decoder_decode(xt_video_decoder_t *dec,
     if (padded_w > UINT16_MAX || padded_h > UINT16_MAX) return XIAOTAI_ERR_INVALID_SIZE;
     const uint32_t stride_bytes = padded_w * XT_JPEG_BPP;
     const uint64_t expected_bytes = (uint64_t)padded_h * (uint64_t)stride_bytes;
-    if (expected_bytes == 0ULL || expected_bytes > (uint64_t)dec->out_capacity) return XIAOTAI_ERR_INVALID_SIZE;
+    if (expected_bytes == 0ULL || expected_bytes > (uint64_t)out_capacity) return XIAOTAI_ERR_INVALID_SIZE;
 
     /* Copy into 128 B cache-line & DMA2D-aligned PSRAM staging buffer. */
     memcpy(dec->in_buf, bitstream, size);
@@ -339,7 +353,7 @@ xiaotai_err_t xt_video_decoder_decode(xt_video_decoder_t *dec,
     if (err == XIAOTAI_OK) {
         const int64_t began_us = xiaotai_time_us();
         const esp_err_t hw_err = jpeg_decoder_process(s_engine, &decode_cfg, dec->in_buf, (uint32_t)size,
-                                                      dec->out_buf, (uint32_t)dec->out_capacity, &out_size);
+                                                      out_buf, (uint32_t)out_capacity, &out_size);
         elapsed_us = xiaotai_time_us() - began_us;
         if (hw_err != ESP_OK) {
             err = map_esp_err(hw_err);
@@ -351,7 +365,7 @@ xiaotai_err_t xt_video_decoder_decode(xt_video_decoder_t *dec,
     if (err != XIAOTAI_OK) return err;
 
     *frame = (xt_video_decoder_frame_t){
-        .data = dec->out_buf,
+        .data = out_buf,
         .size = (size_t)out_size,
         .width = (uint16_t)picture.width,
         .height = (uint16_t)picture.height,
@@ -361,6 +375,7 @@ xiaotai_err_t xt_video_decoder_decode(xt_video_decoder_t *dec,
         .pixel = XT_VIDEO_PIXEL_RGB565,
         .swap_bytes = dec->swap_bytes,
         .decode_us = elapsed_us > 0 ? (elapsed_us > UINT32_MAX ? UINT32_MAX : (uint32_t)elapsed_us) : 0U,
+        .slot_index = slot,
     };
     return XIAOTAI_OK;
 }
@@ -368,7 +383,9 @@ xiaotai_err_t xt_video_decoder_decode(xt_video_decoder_t *dec,
 xiaotai_err_t xt_video_decoder_close(xt_video_decoder_t *dec)
 {
     if (!dec) return XIAOTAI_OK;
-    if (dec->out_buf) heap_caps_free(dec->out_buf);
+    for (uint8_t i = 0U; i < dec->out_count; ++i) {
+        if (dec->out_bufs[i]) heap_caps_free(dec->out_bufs[i]);
+    }
     if (dec->in_buf) heap_caps_free(dec->in_buf);
     xiaotai_mem_free(dec);
     /* Retain s_engine persistently across sessions so fragmented internal DMA

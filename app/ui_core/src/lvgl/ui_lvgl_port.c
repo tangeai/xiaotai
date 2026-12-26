@@ -8,7 +8,29 @@
 #include <stdatomic.h>
 #include <string.h>
 
-enum { PORT_STRIP_ROWS = 16, HOST_PREVIEW_DISPLAYS = 2 };
+enum { PORT_STRIP_ROWS = 16, HOST_PREVIEW_DISPLAYS = 2, PRESENT_TASK_STACK_BYTES = 4096 };
+
+typedef struct {
+    void *buf1;
+    void *buf2;
+    void *rotated;
+#if XIAOTAI_UI_PRESENT_TASK
+    bool async_active;
+    bool in_flight;
+    atomic_bool stop;
+    xiaotai_task_t task;
+    xiaotai_signal_t kick;
+    xiaotai_signal_t done;
+    xiaotai_signal_t exited;
+    ui_display_t *job_display;
+    lv_area_t job_lv_area;
+    xiaotai_ui_surface_rect_t job_area;
+    xiaotai_ui_surface_buffer_t job_src;
+    uint32_t job_pixels;
+    bool job_swap;
+    xiaotai_err_t job_err;
+#endif
+} port_display_state_t;
 
 #ifndef XIAOTAI_UI_HOST_PREVIEW
 #define XIAOTAI_UI_HOST_PREVIEW 1
@@ -167,9 +189,57 @@ static xiaotai_err_t present_buffer(const xiaotai_ui_surface_t *desc, xiaotai_ui
     return XIAOTAI_OK;
 }
 
+#if XIAOTAI_UI_PRESENT_TASK
+static void present_worker(void *arg)
+{
+    port_display_state_t *st = arg;
+    for (;;) {
+        (void)xiaotai_signal_take(&st->kick, XIAOTAI_WAIT_FOREVER);
+        if (atomic_load_explicit(&st->stop, memory_order_acquire)) break;
+        ui_display_t *display = st->job_display;
+        const xiaotai_ui_surface_t *desc = &display->surface;
+        uint8_t *out = st->job_src.pixels;
+        if (st->job_swap) lv_draw_sw_rgb565_swap(out, st->job_pixels);
+        const int64_t start_us = xiaotai_time_us();
+        const xiaotai_err_t err = present_buffer(desc, st->job_area, st->job_src);
+        const int64_t elapsed_us = xiaotai_time_us() - start_us;
+        if (st->job_swap) lv_draw_sw_rgb565_swap(out, st->job_pixels);
+        ui_count_flush(display, st->job_pixels, (size_t)st->job_pixels * 2U,
+                       elapsed_us > 0 ? (uint64_t)elapsed_us : 0U);
+        st->job_err = err;
+        if (err != XIAOTAI_OK && err != XIAOTAI_ERR_BUSY) {
+            (void)xiaotai_mutex_lock(&g_ui.lock, XIAOTAI_WAIT_FOREVER);
+            ++display->frame.errors;
+            xiaotai_mutex_unlock(&g_ui.lock);
+        }
+        xiaotai_signal_give(&st->done);
+    }
+    xiaotai_signal_give(&st->exited);
+    xiaotai_task_exit();
+}
+
+static void wait_inflight(lv_display_t *root, port_display_state_t *st)
+{
+    if (!st || !st->async_active || !st->in_flight) return;
+    (void)xiaotai_signal_take(&st->done, XIAOTAI_WAIT_FOREVER);
+    st->in_flight = false;
+    if (st->job_err == XIAOTAI_ERR_BUSY) {
+        (void)ui_lvgl_defer_if_busy(st->job_display, &st->job_lv_area, true);
+    }
+    lv_display_flush_ready(root);
+}
+
+static void flush_wait_cb(lv_display_t *root)
+{
+    port_display_state_t *st = lv_display_get_driver_data(root);
+    wait_inflight(root, st);
+}
+#endif
+
 static void flush_cb(lv_display_t *root, const lv_area_t *lv_area, uint8_t *data)
 {
     ui_display_t *display = lv_display_get_user_data(root);
+    port_display_state_t *st = lv_display_get_driver_data(root);
     const xiaotai_ui_surface_t *desc = &display->surface;
     const uint16_t width = (uint16_t)lv_area_get_width(lv_area);
     const uint16_t height = (uint16_t)lv_area_get_height(lv_area);
@@ -195,7 +265,7 @@ static void flush_cb(lv_display_t *root, const lv_area_t *lv_area, uint8_t *data
         const uint32_t pixels = (uint32_t)width * height;
         uint8_t *out = data;
         if (desc->rotation) {
-            out = lv_display_get_driver_data(root);
+            out = st->rotated;
             area = native_area(desc, area);
             for (size_t y = 0; y < height; ++y) {
                 for (size_t x = 0; x < width; ++x) {
@@ -206,7 +276,6 @@ static void flush_cb(lv_display_t *root, const lv_area_t *lv_area, uint8_t *data
             }
         }
         const bool swap = bpp == 2U && (desc->flags & XIAOTAI_UI_SURFACE_SWAP_BYTES) != 0U;
-        if (swap) lv_draw_sw_rgb565_swap(out, pixels);
         const xiaotai_ui_surface_buffer_t src = {
             .pixels = out,
             .stride_bytes = (uint32_t)area.width * bpp,
@@ -215,6 +284,26 @@ static void flush_cb(lv_display_t *root, const lv_area_t *lv_area, uint8_t *data
             .height = area.height,
             .pixel_format = desc->pixel_format,
         };
+#if XIAOTAI_UI_PRESENT_TASK
+        if (st && st->async_active) {
+            wait_inflight(root, st);
+            if (ui_lvgl_defer_if_busy(display, lv_area, false)) {
+                lv_display_flush_ready(root);
+                return;
+            }
+            st->job_display = display;
+            st->job_lv_area = *lv_area;
+            st->job_area = area;
+            st->job_src = src;
+            st->job_pixels = pixels;
+            st->job_swap = swap;
+            st->job_err = XIAOTAI_OK;
+            st->in_flight = true;
+            xiaotai_signal_give(&st->kick);
+            return;
+        }
+#endif
+        if (swap) lv_draw_sw_rgb565_swap(out, pixels);
         const int64_t start_us = xiaotai_time_us();
         const xiaotai_err_t err = present_buffer(desc, area, src);
         const int64_t elapsed_us = xiaotai_time_us() - start_us;
@@ -234,6 +323,12 @@ static void flush_cb(lv_display_t *root, const lv_area_t *lv_area, uint8_t *data
 bool ui_lvgl_port_push(ui_display_t *display, const lv_area_t *area, uint8_t *pixels)
 {
     const xiaotai_ui_surface_t *desc = &display->surface;
+#if XIAOTAI_UI_PRESENT_TASK
+    lv_display_t *root = display->host.root;
+    if (root) {
+        wait_inflight(root, lv_display_get_driver_data(root));
+    }
+#endif
     if (ui_lvgl_defer_if_busy(display, area, false)) return false;
     const xiaotai_ui_surface_rect_t rect = {.x = (uint16_t)area->x1, .y = (uint16_t)area->y1,
         .width = (uint16_t)lv_area_get_width(area), .height = (uint16_t)lv_area_get_height(area)};
@@ -284,21 +379,78 @@ xiaotai_err_t ui_lvgl_port_open(ui_display_t *display, lv_display_t **out)
     const size_t alignment = LV_DRAW_BUF_ALIGN > sizeof(void *) ? LV_DRAW_BUF_ALIGN : sizeof(void *);
     const xiaotai_mem_kind_t kind = (desc->flags & XIAOTAI_UI_SURFACE_DMA_BUFFER) != 0U
         ? XIAOTAI_MEM_DMA : XIAOTAI_MEM_BULK;
-    void *pixels = ui_alloc_aligned(kind, alignment, (size_t)bytes);
-    if (!pixels) return XIAOTAI_ERR_NO_MEM;
-    void *rotated = desc->rotation ? ui_alloc_aligned(kind, alignment, (size_t)bytes) : NULL;
-    lv_display_t *root = desc->rotation && !rotated ? NULL : lv_display_create(desc->width, desc->height);
-    if (!root) {
-        ui_free_aligned(rotated);
-        ui_free_aligned(pixels);
+    port_display_state_t *st = xiaotai_mem_calloc(XIAOTAI_MEM_INTERNAL, 1U, sizeof(*st));
+    if (!st) return XIAOTAI_ERR_NO_MEM;
+    st->buf1 = ui_alloc_aligned(kind, alignment, (size_t)bytes);
+    if (!st->buf1) {
+        xiaotai_mem_free(st);
         return XIAOTAI_ERR_NO_MEM;
     }
-    lv_display_set_driver_data(root, rotated);
+    st->rotated = desc->rotation ? ui_alloc_aligned(kind, alignment, (size_t)bytes) : NULL;
+    if (desc->rotation && !st->rotated) {
+        ui_free_aligned(st->buf1);
+        xiaotai_mem_free(st);
+        return XIAOTAI_ERR_NO_MEM;
+    }
+#if XIAOTAI_UI_PRESENT_TASK
+    if (partial && !desc->rotation && cf == LV_COLOR_FORMAT_RGB565) {
+        st->buf2 = ui_alloc_aligned(kind, alignment, (size_t)bytes);
+        if (st->buf2) {
+            const bool kick_ok = xiaotai_signal_init(&st->kick) == XIAOTAI_OK;
+            const bool done_ok = kick_ok && xiaotai_signal_init(&st->done) == XIAOTAI_OK;
+            const bool exited_ok = done_ok && xiaotai_signal_init(&st->exited) == XIAOTAI_OK;
+            if (exited_ok) {
+                atomic_store_explicit(&st->stop, false, memory_order_relaxed);
+                const xiaotai_task_config_t cfg = {
+                    .name = "xt_ui_flush",
+                    .entry = present_worker,
+                    .arg = st,
+                    .stack_bytes = PRESENT_TASK_STACK_BYTES,
+                    .stack = XIAOTAI_MEM_INTERNAL,
+                    .priority = XIAOTAI_UI_TASK_PRIORITY,
+                    .core = XIAOTAI_CORE_ANY,
+                };
+                if (xiaotai_task_create(&cfg, &st->task) == XIAOTAI_OK) {
+                    st->async_active = true;
+                }
+            }
+            if (!st->async_active) {
+                if (exited_ok) xiaotai_signal_deinit(&st->exited);
+                if (done_ok) xiaotai_signal_deinit(&st->done);
+                if (kick_ok) xiaotai_signal_deinit(&st->kick);
+                ui_free_aligned(st->buf2);
+                st->buf2 = NULL;
+            }
+        }
+    }
+#endif
+    lv_display_t *root = lv_display_create(desc->width, desc->height);
+    if (!root) {
+#if XIAOTAI_UI_PRESENT_TASK
+        if (st->async_active) {
+            atomic_store_explicit(&st->stop, true, memory_order_release);
+            xiaotai_signal_give(&st->kick);
+            (void)xiaotai_signal_take(&st->exited, XIAOTAI_WAIT_FOREVER);
+            xiaotai_signal_deinit(&st->exited);
+            xiaotai_signal_deinit(&st->done);
+            xiaotai_signal_deinit(&st->kick);
+        }
+#endif
+        ui_free_aligned(st->rotated);
+        ui_free_aligned(st->buf2);
+        ui_free_aligned(st->buf1);
+        xiaotai_mem_free(st);
+        return XIAOTAI_ERR_NO_MEM;
+    }
+    lv_display_set_driver_data(root, st);
     lv_display_set_color_format(root, cf);
-    lv_display_set_buffers(root, pixels, NULL, (uint32_t)bytes,
+    lv_display_set_buffers(root, st->buf1, st->buf2, (uint32_t)bytes,
                            partial ? LV_DISPLAY_RENDER_MODE_PARTIAL : LV_DISPLAY_RENDER_MODE_FULL);
     lv_display_set_user_data(root, display);
     lv_display_set_flush_cb(root, flush_cb);
+#if XIAOTAI_UI_PRESENT_TASK
+    if (st->async_active) lv_display_set_flush_wait_cb(root, flush_wait_cb);
+#endif
     lv_timer_t *timer = lv_display_get_refr_timer(root);
     lv_timer_pause(timer);
     /* LVGL 9.5's display callback registration returns void. */
@@ -314,11 +466,26 @@ xiaotai_err_t ui_lvgl_port_open(ui_display_t *display, lv_display_t **out)
 
 void ui_lvgl_port_close(ui_display_t *display, lv_display_t *root)
 {
-    void *pixels = lv_display_get_buf_active(root)->data;
-    void *rotated = lv_display_get_driver_data(root);
+    port_display_state_t *st = lv_display_get_driver_data(root);
+#if XIAOTAI_UI_PRESENT_TASK
+    if (st && st->async_active) {
+        wait_inflight(root, st);
+        atomic_store_explicit(&st->stop, true, memory_order_release);
+        xiaotai_signal_give(&st->kick);
+        (void)xiaotai_signal_take(&st->exited, XIAOTAI_WAIT_FOREVER);
+        xiaotai_signal_deinit(&st->exited);
+        xiaotai_signal_deinit(&st->done);
+        xiaotai_signal_deinit(&st->kick);
+        st->async_active = false;
+    }
+#endif
     lv_display_delete(root);
-    ui_free_aligned(rotated);
-    ui_free_aligned(pixels);
+    if (st) {
+        ui_free_aligned(st->rotated);
+        ui_free_aligned(st->buf2);
+        ui_free_aligned(st->buf1);
+        xiaotai_mem_free(st);
+    }
 #if XIAOTAI_UI_HOST_PREVIEW
     const uint8_t index = display->host.index;
     if (index < HOST_PREVIEW_DISPLAYS &&
@@ -344,6 +511,10 @@ bool ui_lvgl_port_ready(lv_display_t *root)
 
 void ui_lvgl_port_settle(lv_display_t *root)
 {
+#if XIAOTAI_UI_PRESENT_TASK
+    port_display_state_t *st = root ? lv_display_get_driver_data(root) : NULL;
+    wait_inflight(root, st);
+#endif
     ui_display_t *display = lv_display_get_user_data(root);
     if (display && display->surface.ops.flush) {
         (void)display->surface.ops.flush(display->surface.ctx, 1000U);

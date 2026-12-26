@@ -63,3 +63,9 @@ foreach(case "port_video_encoder_jpeg_idf_rev1:100" "port_video_encoder_jpeg_idf
                                CONFIG_SOC_JPEG_ENCODE_SUPPORTED=1
                                CONFIG_ESP_REV_MIN_FULL=${rev_min})
 endforeach()
+
+xiaotai_host_test(port_ppa_idf
+                  SOURCES ppa_idf_test.c ../ppa_idf.c
+                  LINK xiaotai_port pthread
+                  INCLUDE ppa_idf ..)
+target_compile_definitions(port_ppa_idf PRIVATE XIAOTAI_PPA_TEST=1)

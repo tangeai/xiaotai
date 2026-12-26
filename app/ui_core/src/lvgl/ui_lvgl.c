@@ -504,14 +504,15 @@ void ui_lvgl_step(ui_display_t *display, uint32_t now)
     display->lvgl_delay = lv_timer_get_time_until_next();
     if (display->power.awake && !display->refresh_holder && ui_lvgl_port_ready(backend->root))
         lv_display_refr_timer(lv_display_get_refr_timer(backend->root));
+    /* What runs between steps (a direct painter, power, a capture) finds the panel idle,
+     * and any async present task reports BUSY before deferred strips are re-invalidated. */
+    ui_lvgl_port_settle(backend->root);
     /* LVGL clears invalidations during refresh. Requeue only afterwards,
      * coalescing all skipped strips into one redraw of the latest scene. */
     if (backend->present_busy) {
         backend->present_busy = false;
         lv_obj_invalidate_area(lv_display_get_screen_active(backend->root), &backend->retry);
     }
-    /* What runs between steps (a direct painter, power, a capture) finds the panel idle. */
-    ui_lvgl_port_settle(backend->root);
 }
 
 bool ui_lvgl_busy(const ui_display_t *display)

@@ -22,6 +22,7 @@ typedef struct {
     uint32_t max_pixels;
     uint8_t dim_align;
     bool supports_swap_bytes;
+    uint8_t max_output_buffers;
 } xt_video_decoder_caps_t;
 
 typedef struct {
@@ -31,6 +32,7 @@ typedef struct {
     uint16_t max_width;
     uint16_t max_height;
     uint32_t timeout_ms;
+    uint8_t output_buffers;
 } xt_video_decoder_config_t;
 
 typedef struct {
@@ -44,6 +46,7 @@ typedef struct {
     uint32_t pixel;
     bool swap_bytes;
     uint32_t decode_us;
+    uint8_t slot_index;
 } xt_video_decoder_frame_t;
 
 xiaotai_err_t xt_video_decoder_query(xiaotai_codec_t codec, xt_video_decoder_caps_t *caps);

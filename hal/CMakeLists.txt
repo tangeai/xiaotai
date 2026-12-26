@@ -14,7 +14,7 @@ set(aec_dir "${CMAKE_CURRENT_LIST_DIR}/../port/esp-idf")
 if(ESP_PLATFORM)
     set(hal_priv_requires xiaotai_framework)
     if(IDF_TARGET STREQUAL "esp32p4" OR IDF_TARGET STREQUAL "esp32s31")
-        list(APPEND hal_priv_requires esp_driver_jpeg)
+        list(APPEND hal_priv_requires esp_driver_jpeg esp_driver_ppa esp_mm)
     endif()
     idf_component_register(SRCS "${CMAKE_CURRENT_LIST_DIR}/src/hal.c" "${CMAKE_CURRENT_LIST_DIR}/src/video_encoder.c"
                                 "${CMAKE_CURRENT_LIST_DIR}/src/video_decoder.c"
@@ -56,6 +56,11 @@ if(ESP_PLATFORM)
                             "LINKER:-u,xiaotai_hal_video_encoder_encode"
                             "LINKER:-u,xiaotai_hal_video_encoder_release"
                             "LINKER:-u,xiaotai_hal_video_encoder_close")
+    endif()
+    if(CONFIG_SOC_PPA_SUPPORTED)
+        target_compile_definitions(${COMPONENT_LIB} PRIVATE XIAOTAI_VIDEO_PPA=1)
+        target_sources(${COMPONENT_LIB} PRIVATE "${aec_dir}/ppa_idf.c")
+        target_include_directories(${COMPONENT_LIB} PRIVATE "${aec_dir}")
     endif()
     if("xiaotai_hal_camera" IN_LIST parts)
         xiaotai_enable_video_camera(${COMPONENT_LIB})

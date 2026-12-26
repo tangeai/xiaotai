@@ -17,8 +17,17 @@
 #include "xiaotai/port/log.h"
 #include "xiaotai/port/mem.h"
 #include "xiaotai/port/os.h"
+#ifdef XIAOTAI_VIDEO_PPA
+#include "ppa_internal.h"
+#endif
 
+#ifndef LIVE_DISPLAY_STRIP_ROWS_MAX
+#ifdef XIAOTAI_VIDEO_PPA
+#define LIVE_DISPLAY_STRIP_ROWS_MAX 120U
+#else
 #define LIVE_DISPLAY_STRIP_ROWS_MAX 24U
+#endif
+#endif
 #define LIVE_KEY_SELFTEST_POLLS 20U
 #define LIVE_TOUCH_POLL_MS 30U
 #define LIVE_TOUCH_STACK_BYTES 3072U
@@ -110,7 +119,13 @@ static const xiaotai_touch_t *s_touch;
 static const xiaotai_input_t *s_keys[LIVE_KEY_SLOT_COUNT];
 static void *s_strip_raw;
 static uint16_t *s_strip;
+static size_t s_strip_capacity;
 static uint16_t s_strip_rows;
+static bool s_strip_in_flight;
+static xiaotai_rect_t s_strip_rect;
+#ifdef XIAOTAI_VIDEO_PPA
+static bool s_ppa_ready;
+#endif
 static uint32_t s_available_needs;
 static xiaotai_live_display_t s_display_out;
 
@@ -176,12 +191,19 @@ static xiaotai_rect_t rotate_rect(const xiaotai_display_desc_t *desc,
 static void rotate_rgb565(uint8_t rotation, uint16_t w, uint16_t h,
                           const uint16_t *src, uint16_t *dst)
 {
+    enum { TILE = 16U };
     switch (rotation) {
     case 1U:
-        for (uint16_t sy = 0U; sy < h; ++sy) {
-            const uint16_t *row = src + (size_t)sy * w;
-            for (uint16_t sx = 0U; sx < w; ++sx) {
-                dst[(size_t)(w - 1U - sx) * h + sy] = row[sx];
+        for (uint16_t by = 0U; by < h; by = (uint16_t)(by + TILE)) {
+            const uint16_t y_end = (uint16_t)(by + TILE < h ? by + TILE : h);
+            for (uint16_t bx = 0U; bx < w; bx = (uint16_t)(bx + TILE)) {
+                const uint16_t x_end = (uint16_t)(bx + TILE < w ? bx + TILE : w);
+                for (uint16_t sy = by; sy < y_end; ++sy) {
+                    const uint16_t *row = src + (size_t)sy * w;
+                    for (uint16_t sx = bx; sx < x_end; ++sx) {
+                        dst[(size_t)(w - 1U - sx) * h + sy] = row[sx];
+                    }
+                }
             }
         }
         break;
@@ -195,11 +217,17 @@ static void rotate_rgb565(uint8_t rotation, uint16_t w, uint16_t h,
         }
         break;
     case 3U:
-        for (uint16_t sy = 0U; sy < h; ++sy) {
-            const uint16_t *row = src + (size_t)sy * w;
-            const size_t dx = (size_t)(h - 1U - sy);
-            for (uint16_t sx = 0U; sx < w; ++sx) {
-                dst[(size_t)sx * h + dx] = row[sx];
+        for (uint16_t by = 0U; by < h; by = (uint16_t)(by + TILE)) {
+            const uint16_t y_end = (uint16_t)(by + TILE < h ? by + TILE : h);
+            for (uint16_t bx = 0U; bx < w; bx = (uint16_t)(bx + TILE)) {
+                const uint16_t x_end = (uint16_t)(bx + TILE < w ? bx + TILE : w);
+                for (uint16_t sy = by; sy < y_end; ++sy) {
+                    const uint16_t *row = src + (size_t)sy * w;
+                    const size_t dx = (size_t)(h - 1U - sy);
+                    for (uint16_t sx = bx; sx < x_end; ++sx) {
+                        dst[(size_t)sx * h + dx] = row[sx];
+                    }
+                }
             }
         }
         break;
@@ -208,6 +236,120 @@ static void rotate_rgb565(uint8_t rotation, uint16_t w, uint16_t h,
         break;
     }
 }
+
+#ifdef XIAOTAI_VIDEO_PPA
+static int map_ppa_surface_err(xiaotai_err_t err)
+{
+    switch (err) {
+    case XIAOTAI_OK: return XIAOTAI_UI_SURFACE_OK;
+    case XIAOTAI_ERR_INVALID_ARG:
+    case XIAOTAI_ERR_INVALID_SIZE: return XIAOTAI_UI_SURFACE_ERR_INVALID_ARG;
+    case XIAOTAI_ERR_INVALID_STATE: return XIAOTAI_UI_SURFACE_ERR_INVALID_STATE;
+    case XIAOTAI_ERR_NOT_SUPPORTED: return XIAOTAI_UI_SURFACE_ERR_NOT_SUPPORTED;
+    case XIAOTAI_ERR_BUSY: return XIAOTAI_UI_SURFACE_ERR_BUSY;
+    case XIAOTAI_ERR_TIMEOUT: return XIAOTAI_UI_SURFACE_ERR_TIMEOUT;
+    default: return XIAOTAI_UI_SURFACE_ERR_FAIL;
+    }
+}
+
+static int live_ppa_fill(void *ctx, const xiaotai_ui_surface_buffer_t *dst,
+                         const xiaotai_ui_surface_rect_t *dst_rect, uint32_t color)
+{
+    (void)ctx;
+    if (!dst || !dst->pixels || !dst_rect) return XIAOTAI_UI_SURFACE_ERR_INVALID_ARG;
+    if (dst->pixel_format != XIAOTAI_UI_SURFACE_PIXEL_RGB565) return XIAOTAI_UI_SURFACE_ERR_NOT_SUPPORTED;
+    if (dst->width == 0U || dst->height == 0U || dst_rect->width == 0U || dst_rect->height == 0U) {
+        return XIAOTAI_UI_SURFACE_ERR_INVALID_ARG;
+    }
+    if ((uint32_t)dst_rect->x + dst_rect->width > dst->width ||
+        (uint32_t)dst_rect->y + dst_rect->height > dst->height) {
+        return XIAOTAI_UI_SURFACE_ERR_INVALID_ARG;
+    }
+    if (dst->stride_bytes != 0U && dst->stride_bytes != (uint32_t)dst->width * 2U) {
+        return XIAOTAI_UI_SURFACE_ERR_NOT_SUPPORTED;
+    }
+    if ((uint64_t)dst->width * (uint64_t)dst->height * 2ULL > (uint64_t)dst->size_bytes) {
+        return XIAOTAI_UI_SURFACE_ERR_INVALID_ARG;
+    }
+    const xiaotai_err_t err = xt_ppa_fill_rgb565((uint8_t *)dst->pixels, dst->size_bytes,
+                                                 dst->width, dst->height,
+                                                 dst_rect->x, dst_rect->y,
+                                                 dst_rect->width, dst_rect->height,
+                                                 (uint16_t)(color & 0xFFFFU));
+    return map_ppa_surface_err(err);
+}
+
+static int live_ppa_blit(void *ctx, const xiaotai_ui_surface_buffer_t *src,
+                         const xiaotai_ui_surface_rect_t *src_rect,
+                         const xiaotai_ui_surface_buffer_t *dst,
+                         const xiaotai_ui_surface_rect_t *dst_rect,
+                         uint8_t rotation_qturns)
+{
+    (void)ctx;
+    if (!src || !src->pixels || !src_rect || !dst || !dst->pixels || !dst_rect) {
+        return XIAOTAI_UI_SURFACE_ERR_INVALID_ARG;
+    }
+    if (src->pixel_format != XIAOTAI_UI_SURFACE_PIXEL_RGB565 ||
+        dst->pixel_format != XIAOTAI_UI_SURFACE_PIXEL_RGB565 || rotation_qturns > 3U) {
+        return XIAOTAI_UI_SURFACE_ERR_NOT_SUPPORTED;
+    }
+    if (src->width == 0U || src->height == 0U || dst->width == 0U || dst->height == 0U ||
+        src_rect->width == 0U || src_rect->height == 0U || dst_rect->width == 0U || dst_rect->height == 0U) {
+        return XIAOTAI_UI_SURFACE_ERR_INVALID_ARG;
+    }
+    if ((uint32_t)src_rect->x + src_rect->width > src->width ||
+        (uint32_t)src_rect->y + src_rect->height > src->height ||
+        (uint32_t)dst_rect->x + dst_rect->width > dst->width ||
+        (uint32_t)dst_rect->y + dst_rect->height > dst->height) {
+        return XIAOTAI_UI_SURFACE_ERR_INVALID_ARG;
+    }
+    const uint32_t src_stride = src->stride_bytes ? src->stride_bytes : (uint32_t)src->width * 2U;
+    if (src_stride < (uint32_t)src->width * 2U ||
+        (uint64_t)src->height * (uint64_t)src_stride > (uint64_t)src->size_bytes) {
+        return XIAOTAI_UI_SURFACE_ERR_INVALID_ARG;
+    }
+    if ((src_stride & 1U) != 0U || src_stride / 2U > UINT16_MAX) {
+        return XIAOTAI_UI_SURFACE_ERR_NOT_SUPPORTED;
+    }
+    if (dst->stride_bytes != 0U && dst->stride_bytes != (uint32_t)dst->width * 2U) {
+        return XIAOTAI_UI_SURFACE_ERR_NOT_SUPPORTED;
+    }
+    if ((uint64_t)dst->width * (uint64_t)dst->height * 2ULL > (uint64_t)dst->size_bytes) {
+        return XIAOTAI_UI_SURFACE_ERR_INVALID_ARG;
+    }
+    /* ui_surface_accel.blit specifies clockwise quarter turns; PPA SRM uses CCW. */
+    const uint8_t ccw = (uint8_t)((4U - (rotation_qturns & 3U)) & 3U);
+    const xt_ppa_srm_rgb565_t op = {
+        .src = (const uint8_t *)src->pixels,
+        .src_stride_bytes = src_stride,
+        .src_pic_w = (uint16_t)(src_stride / 2U),
+        .src_pic_h = src->height,
+        .src_x = src_rect->x,
+        .src_y = src_rect->y,
+        .src_w = src_rect->width,
+        .src_h = src_rect->height,
+        .src_swap_bytes = false,
+        .dst = (uint8_t *)dst->pixels,
+        .dst_capacity = dst->size_bytes,
+        .dst_pic_w = dst->width,
+        .dst_pic_h = dst->height,
+        .dst_x = dst_rect->x,
+        .dst_y = dst_rect->y,
+        .dst_w = dst_rect->width,
+        .dst_h = dst_rect->height,
+        .ccw_qturns = ccw,
+        .flush_dst_before = true,
+        .require_exact_dst = false,
+        .clear_uncovered_dst = true,
+    };
+    return map_ppa_surface_err(xt_ppa_srm_rgb565(&op));
+}
+
+static const xiaotai_ui_surface_accel_t s_ppa_accel = {
+    .fill = live_ppa_fill,
+    .blit = live_ppa_blit,
+};
+#endif
 
 static void rotate_legacy_touch(const xiaotai_display_desc_t *desc, xiaotai_touch_point_t *point)
 {
@@ -346,8 +488,57 @@ static xiaotai_err_t live_display_present(uint16_t x, uint16_t y, uint16_t w, ui
         return XIAOTAI_ERR_BUSY;
     }
 
-    rotate_rgb565(desc->rotation, w, h, rgb565, s_strip);
+    /* Strip occupancy fence: if a prior present() timed out or failed while DMA
+     * may still be reading s_strip, never overwrite s_strip (via PPA DMA2D or
+     * CPU rotation) until the display adapter confirms the old job drained by
+     * succeeding on the unmodified s_strip. */
+    if (s_strip_in_flight) {
+        const xiaotai_err_t probe = s_display->present(s_display->self, &s_strip_rect, s_strip);
+        if (probe != XIAOTAI_OK) {
+            atomic_store_explicit(&s_display_busy, false, memory_order_release);
+            return probe;
+        }
+        s_strip_in_flight = false;
+    }
+
+    bool rotated_hw = false;
+#ifdef XIAOTAI_VIDEO_PPA
+    if (s_ppa_ready && desc->rotation != 0U && s_strip_capacity <= UINT32_MAX) {
+        const xt_ppa_srm_rgb565_t op = {
+            .src = (const uint8_t *)rgb565,
+            .src_stride_bytes = (uint32_t)w * 2U,
+            .src_pic_w = w,
+            .src_pic_h = h,
+            .src_x = 0U,
+            .src_y = 0U,
+            .src_w = w,
+            .src_h = h,
+            .src_swap_bytes = false,
+            .dst = (uint8_t *)s_strip,
+            .dst_capacity = (uint32_t)s_strip_capacity,
+            .dst_pic_w = rect.width,
+            .dst_pic_h = rect.height,
+            .dst_x = 0U,
+            .dst_y = 0U,
+            .dst_w = rect.width,
+            .dst_h = rect.height,
+            .ccw_qturns = desc->rotation,
+            .flush_dst_before = false,
+            .require_exact_dst = true,
+            .clear_uncovered_dst = false,
+        };
+        rotated_hw = (xt_ppa_srm_rgb565(&op) == XIAOTAI_OK);
+    }
+#endif
+    if (!rotated_hw) {
+        rotate_rgb565(desc->rotation, w, h, rgb565, s_strip);
+    }
     const xiaotai_err_t err = s_display->present(s_display->self, &rect, s_strip);
+    if (err != XIAOTAI_OK && err != XIAOTAI_ERR_BUSY &&
+        err != XIAOTAI_ERR_INVALID_ARG && err != XIAOTAI_ERR_INVALID_STATE) {
+        s_strip_in_flight = true;
+        s_strip_rect = rect;
+    }
 
     atomic_store_explicit(&s_display_busy, false, memory_order_release);
     return err;
@@ -552,7 +743,11 @@ xiaotai_err_t xiaotai_hal_live_prepare(uint32_t *available_needs, xiaotai_live_d
 
     void *strip_raw = NULL;
     uint16_t *strip = NULL;
+    size_t strip_capacity = 0U;
     uint16_t strip_rows = 0U;
+#ifdef XIAOTAI_VIDEO_PPA
+    bool ppa_ready = false;
+#endif
     bool backlight_on = false;
     bool touch_opened = false;
     const xiaotai_display_t *display = NULL;
@@ -570,6 +765,17 @@ xiaotai_err_t xiaotai_hal_live_prepare(uint32_t *available_needs, xiaotai_live_d
             XIAOTAI_LOGW("live_display", "hardware JPEG decoder prewarm failed: err=%d", (int)dec_err);
         }
     }
+#ifdef XIAOTAI_VIDEO_PPA
+    {
+        const xiaotai_err_t ppa_err = xt_ppa_prewarm();
+        if (ppa_err == XIAOTAI_OK) {
+            ppa_ready = true;
+            (void)xiaotai_live_accel_register(&s_ppa_accel, NULL);
+        } else {
+            XIAOTAI_LOGW("live_display", "hardware PPA prewarm failed: err=%d (using SW)", (int)ppa_err);
+        }
+    }
+#endif
 
     uint32_t needs = xiaotai_hal_needs();
     display = xiaotai_hal_display(0U);
@@ -607,18 +813,28 @@ xiaotai_err_t xiaotai_hal_live_prepare(uint32_t *available_needs, xiaotai_live_d
             goto fail;
         }
 
-        const size_t align = strip_alignment(desc->buffer_align);
+        size_t align = strip_alignment(desc->buffer_align);
         if (align == 0U) {
             err = XIAOTAI_ERR_NOT_SUPPORTED;
             goto fail;
         }
+#ifdef XIAOTAI_VIDEO_PPA
+        if (align < 128U) align = 128U;
+#endif
 
         const size_t strip_pixels = (size_t)desc->width * (size_t)rows;
         if (strip_pixels == 0U || strip_pixels > SIZE_MAX / sizeof(uint16_t)) {
             err = XIAOTAI_ERR_NO_MEM;
             goto fail;
         }
-        const size_t strip_bytes = strip_pixels * sizeof(uint16_t);
+        size_t strip_bytes = strip_pixels * sizeof(uint16_t);
+#ifdef XIAOTAI_VIDEO_PPA
+        if (strip_bytes > SIZE_MAX - (align - 1U)) {
+            err = XIAOTAI_ERR_NO_MEM;
+            goto fail;
+        }
+        strip_bytes = (strip_bytes + (align - 1U)) & ~(align - 1U);
+#endif
         const size_t pad = align - 1U;
         if (strip_bytes > SIZE_MAX - pad) {
             err = XIAOTAI_ERR_NO_MEM;
@@ -633,6 +849,7 @@ xiaotai_err_t xiaotai_hal_live_prepare(uint32_t *available_needs, xiaotai_live_d
         }
         strip = (uint16_t *)(((uintptr_t)strip_raw + (uintptr_t)pad) & ~(uintptr_t)pad);
         memset(strip, 0, strip_bytes);
+        strip_capacity = strip_bytes;
         strip_rows = (uint16_t)rows;
 
         if (display->open_bound) {
@@ -738,7 +955,13 @@ xiaotai_err_t xiaotai_hal_live_prepare(uint32_t *available_needs, xiaotai_live_d
     memcpy(s_keys, keys, sizeof(s_keys));
     s_strip_raw = strip_raw;
     s_strip = strip;
+    s_strip_capacity = strip_capacity;
     s_strip_rows = strip_rows;
+    s_strip_in_flight = false;
+    s_strip_rect = (xiaotai_rect_t){0};
+#ifdef XIAOTAI_VIDEO_PPA
+    s_ppa_ready = ppa_ready;
+#endif
     s_available_needs = needs;
     s_display_out = local_out;
     atomic_store_explicit(&s_state, LIVE_STATE_READY, memory_order_release);
@@ -760,7 +983,14 @@ fail:
     memset(s_keys, 0, sizeof(s_keys));
     s_strip_raw = NULL;
     s_strip = NULL;
+    s_strip_capacity = 0U;
     s_strip_rows = 0U;
+    s_strip_in_flight = false;
+    s_strip_rect = (xiaotai_rect_t){0};
+#ifdef XIAOTAI_VIDEO_PPA
+    s_ppa_ready = false;
+    (void)xiaotai_live_accel_register(NULL, NULL);
+#endif
     s_available_needs = 0U;
     memset(&s_display_out, 0, sizeof(s_display_out));
     atomic_store_explicit(&s_display_busy, false, memory_order_relaxed);
@@ -787,7 +1017,14 @@ void xiaotai_hal_live_test_stop(void)
     memset(s_keys, 0, sizeof(s_keys));
     s_strip_raw = NULL;
     s_strip = NULL;
+    s_strip_capacity = 0U;
     s_strip_rows = 0U;
+    s_strip_in_flight = false;
+    s_strip_rect = (xiaotai_rect_t){0};
+#ifdef XIAOTAI_VIDEO_PPA
+    s_ppa_ready = false;
+    (void)xiaotai_live_accel_register(NULL, NULL);
+#endif
     s_available_needs = 0U;
     memset(&s_display_out, 0, sizeof(s_display_out));
     atomic_store_explicit(&s_display_busy, false, memory_order_relaxed);
