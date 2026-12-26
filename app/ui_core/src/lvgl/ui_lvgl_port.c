@@ -268,7 +268,13 @@ xiaotai_err_t ui_lvgl_port_open(ui_display_t *display, lv_display_t **out)
     lv_display_set_flush_cb(root, flush_cb);
     lv_timer_t *timer = lv_display_get_refr_timer(root);
     lv_timer_pause(timer);
+    /* LVGL 9.5's display callback registration returns void. */
+    const uint32_t before = lv_display_get_event_count(root);
     lv_display_add_event_cb(root, keep_manual, LV_EVENT_REFR_REQUEST, timer);
+    if (lv_display_get_event_count(root) == before) {
+        ui_lvgl_port_close(display, root);
+        return XIAOTAI_ERR_NO_MEM;
+    }
     *out = root;
     return XIAOTAI_OK;
 }

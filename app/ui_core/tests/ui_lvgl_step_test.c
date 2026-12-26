@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: MIT
 #include "ui_internal.h"
 #include "lvgl.h"
+#include "xiaotai/framework.h"
 
 #include <assert.h>
+#include <stdatomic.h>
 #include <string.h>
 
 typedef struct {
@@ -16,6 +18,18 @@ static panel_t panels[2];
 static uint32_t now;
 static unsigned calls;
 static int32_t position;
+static bool threaded, partial;
+static lv_obj_t *held;
+static atomic_bool armed, released, shown;
+
+static void release_other(lv_timer_t *timer)
+{
+    if (!atomic_load(&armed) || !ui_driver_context(ui_display_at(1))) return;
+    assert(!ui_driver_context(ui_display_at(0)));
+    assert(xiaotai_ui_host_defer_refresh(panels[0].host, held, false) == XIAOTAI_OK);
+    atomic_store(&released, true);
+    lv_timer_delete(timer);
+}
 
 static uint32_t clock_ms(void) { return now; }
 static void count(lv_timer_t *timer) { (void)timer; ++calls; }
@@ -24,7 +38,12 @@ static void move(void *obj, int32_t value) { (void)obj; position = value; }
 static int present(void *ctx, const xiaotai_ui_surface_rect_t *area, const xiaotai_ui_surface_buffer_t *src)
 {
     panel_t *p = ctx;
-    assert(area->width == 64 && area->height == 64);
+    assert(area->width == 64 && area->height == (partial ? 32 : 64));
+    if (partial) assert(area->x == 0 && area->y == (p->frames % 2U) * 32U);
+    if (threaded && p == panels) {
+        assert(atomic_load(&released));
+        atomic_store(&shown, true);
+    }
     memcpy(&p->pixel, src->pixels, sizeof(p->pixel));
     ++p->frames;
     return XIAOTAI_UI_SURFACE_OK;
@@ -43,6 +62,12 @@ static xiaotai_err_t start(const xiaotai_ui_host_t *host, void **state)
     panel_t *p = &panels[xiaotai_ui_host_index(host)];
     p->host = host;
     p->screen = lv_display_get_screen_active(xiaotai_ui_host_root(host));
+    if (threaded && p == panels) {
+        held = lv_obj_create(p->screen);
+        assert(xiaotai_ui_host_defer_refresh(host, held, true) == XIAOTAI_OK);
+    } else if (threaded) {
+        assert(lv_timer_create(release_other, 1, NULL));
+    }
     lv_display_add_event_cb(xiaotai_ui_host_root(host), refresh, LV_EVENT_REFR_START, p);
     *state = p;
     return XIAOTAI_OK;
@@ -118,23 +143,113 @@ static void replay_hold(void)
     assert(a->frames == 5 && a->pixel == 0xffff && b->frames == 2);
 }
 
-int main(void)
+static void register_panels(unsigned count_panels)
 {
-    for (unsigned i = 0; i < 2; ++i) {
+    memset(panels, 0, sizeof(panels));
+    for (unsigned i = 0; i < count_panels; ++i) {
         xiaotai_ui_surface_t desc = {
             .version = XIAOTAI_UI_SURFACE_VERSION, .size = sizeof(desc),
             .width = 64, .height = 64, .phys_width = 64, .phys_height = 64,
-            .pixel_format = XIAOTAI_UI_SURFACE_PIXEL_RGB565, .mode = XIAOTAI_UI_SURFACE_FULL,
+            .pixel_format = XIAOTAI_UI_SURFACE_PIXEL_RGB565, .strip_rows = partial ? 32 : 0,
+            .mode = partial ? XIAOTAI_UI_SURFACE_PARTIAL : XIAOTAI_UI_SURFACE_FULL,
             .ops.present = present, .ctx = &panels[i],
         };
         uint8_t index;
         assert(xiaotai_ui_surface_register(&desc, NULL, &index) == XIAOTAI_OK && index == i);
     }
+}
+
+static xiaotai_err_t register_theme(void) { return xiaotai_ui_theme_register(&theme); }
+
+static void framework_replay(void)
+{
+    threaded = true;
+    register_panels(2);
+    static const xiaotai_module_t ui = {.name = "ui", .init = xiaotai_engine_ui_init, .start = xiaotai_engine_ui_start};
+    static const xiaotai_application_t app = {.name = "fixture", .init = register_theme};
+    static const xiaotai_module_t *const mods[] = {&ui};
+    static const xiaotai_application_t *const apps[] = {&app};
+    assert(xiaotai_framework_start(&(xiaotai_framework_config_t){
+        .modules = mods, .module_count = 1, .applications = apps, .application_count = 1
+    }) == XIAOTAI_OK);
+    assert(ui_display_at(0)->driver.driven && ui_display_at(1)->driver.driven);
+    assert(xiaotai_ui_host_defer_refresh(panels[0].host, held, false) == XIAOTAI_ERR_INVALID_STATE);
+    atomic_store(&armed, true);
+    for (unsigned i = 0; i < 200 && !atomic_load(&shown); ++i) {
+        if (!atomic_load(&released)) (void)ui_driver_kick(ui_display_at(1));
+        xiaotai_delay_ms(5);
+    }
+    assert(atomic_load(&shown));
+    xiaotai_ui_reset();
+    xiaotai_framework_reset();
+    threaded = false;
+}
+
+static bool fill(void *ctx, const xiaotai_ui_draw_target_t *target, int16_t x, int16_t y)
+{
+    (void)ctx;
+    (void)x;
+    (void)y;
+    for (unsigned row = 0; row < target->height; ++row)
+        memset((uint8_t *)target->pixels + row * target->stride, 0xff, target->width * 2U);
+    return true;
+}
+
+static void partial_replay(void)
+{
+    partial = true;
+    register_panels(1);
+    assert(xiaotai_engine_ui_init() == XIAOTAI_OK);
+    assert(register_theme() == XIAOTAI_OK);
+    xiaotai_engine_ui_start();
+    panel_t *a = panels;
+    lv_obj_t *image = lv_image_create(a->screen);
+    lv_obj_set_size(image, 64, 64);
+    lv_obj_update_layout(image);
+    assert(xiaotai_ui_host_painter(a->host, image, fill, NULL) == XIAOTAI_OK);
+    const xiaotai_ui_surface_rect_t area = {.width = 64, .height = 64};
+    assert(xiaotai_ui_host_defer_refresh(a->host, image, true) == XIAOTAI_OK);
+    assert(xiaotai_ui_host_paint(a->host, image, &area, 1) == 0);
+    ui_driver_step(ui_display_at(0), ui_now_ms());
+    assert(!a->frames);
+    assert(xiaotai_ui_host_defer_refresh(a->host, image, false) == XIAOTAI_OK);
+    ui_driver_step(ui_display_at(0), ui_now_ms());
+    assert(a->frames == 2);
+    assert(xiaotai_ui_host_paint(a->host, image, &area, 1) == 1);
+    assert(a->frames == 4 && a->pixel == 0xffff);
+    xiaotai_ui_reset();
+    partial = false;
+}
+
+static void arguments(void)
+{
+    const xiaotai_ui_host_t *host = panels[0].host;
+    lv_obj_t *root = panels[0].screen, *one = lv_obj_create(root), *two = lv_obj_create(root);
+    assert(xiaotai_ui_host_defer_refresh(NULL, one, true) == XIAOTAI_ERR_INVALID_ARG);
+    assert(xiaotai_ui_host_defer_refresh(host, NULL, true) == XIAOTAI_ERR_INVALID_ARG);
+    assert(xiaotai_ui_host_defer_refresh(host, root, true) == XIAOTAI_ERR_INVALID_ARG);
+    assert(xiaotai_ui_host_defer_refresh(host, &now, true) == XIAOTAI_ERR_INVALID_ARG);
+    assert(xiaotai_ui_host_defer_refresh(host, one, true) == XIAOTAI_OK);
+    assert(xiaotai_ui_host_defer_refresh(host, one, true) == XIAOTAI_OK);
+    assert(xiaotai_ui_host_defer_refresh(host, two, true) == XIAOTAI_ERR_BUSY);
+    assert(xiaotai_ui_host_defer_refresh(host, two, false) == XIAOTAI_ERR_BUSY);
+    assert(xiaotai_ui_host_defer_refresh(host, one, false) == XIAOTAI_OK);
+    assert(xiaotai_ui_host_defer_refresh(host, one, false) == XIAOTAI_OK);
+    lv_obj_delete(one);
+    assert(xiaotai_ui_host_defer_refresh(host, one, true) == XIAOTAI_ERR_INVALID_ARG);
+    lv_obj_delete(two);
+}
+
+int main(void)
+{
+    framework_replay();
+    partial_replay();
+    register_panels(2);
     assert(xiaotai_engine_ui_init() == XIAOTAI_OK);
     assert(xiaotai_ui_theme_register(&theme) == XIAOTAI_OK);
     xiaotai_engine_ui_start();
     assert(panels[0].screen && panels[1].screen);
-    now = ui_now_ms();
+    now = UINT32_MAX - 125U; /* Cross the tick wrap during the animation. */
     lv_tick_set_cb(clock_ms);
     step();
     assert(panels[0].frames == 1 && panels[1].frames == 1);
@@ -156,6 +271,15 @@ int main(void)
     lv_timer_delete(timer);
     assert(panels[0].frames == 1 && panels[1].frames == 1);
     replay_hold();
+    arguments();
+    timer = lv_timer_create(count, 0, NULL);
+    ui_driver_step(ui_display_at(1), now - 1);
+    ui_driver_step(ui_display_at(0), now);
+    assert(calls == 5);
+    assert(ui_display_at(0)->lvgl_delay == 0); /* New timer, no second handler call. */
+    step();
+    assert(calls == 6);
+    lv_timer_delete(timer);
     xiaotai_ui_reset();
     return 0;
 }
