@@ -2,6 +2,7 @@
 /* Compile only: standalone C11 and C++17 verification of cloud_service.h
  * multi-WeChat routing (opaque refs, no wx_* leakage) and binding code exp. */
 #include "xiaotai/cloud_service.h"
+#include "xiaotai/cloud_recognition.h"
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -108,3 +109,47 @@ CHECK(offsetof(xiaotai_cloud_service_video_layout, up_width) == 0U, "existing pr
 CHECK(offsetof(xiaotai_cloud_service_video_layout, down_video_rotation_deg) >
       offsetof(xiaotai_cloud_service_video_layout, has_video_layout),
       "new layout fields appended after existing prefix");
+
+/* Keep the optional recognition boundary off the handler stack. Require
+ * each declaration to exist before checking its C linkage and exact type. */
+#define RECOGNITION(name, args) \
+    typedef xiaotai_err_t recognition_##name##_fn args; \
+    CHECK_EXPR_TYPE(&xiaotai_cloud_recognition_##name, recognition_##name##_fn *); \
+    extern recognition_##name##_fn xiaotai_cloud_recognition_##name
+
+CHECK(sizeof(xiaotai_cloud_recognition_id) == 8U, "fixed request key");
+CHECK(sizeof(xiaotai_cloud_recognition_query) <= 192U, "bounded query");
+CHECK(sizeof(xiaotai_cloud_recognition_info) <= 128U, "summary only");
+CHECK(sizeof(xiaotai_cloud_recognition_scheme) <= 224U, "one scheme");
+CHECK(sizeof(xiaotai_cloud_recognition_result) <= 320U, "one result");
+CHECK(XIAOTAI_RECOGNITION_WAV_BYTES_MAX == 2097152u, "complete WAV response limit");
+CHECK_FIELD_TYPE(xiaotai_cloud_recognition_result, speech_sample_rate, uint32_t);
+CHECK_FIELD_TYPE(xiaotai_cloud_recognition_result, speech_channels, uint32_t);
+CHECK_FIELD_TYPE(xiaotai_cloud_recognition_result, speech_bytes, uint32_t);
+CHECK_FIELD_TYPE(xiaotai_cloud_recognition_info, uploaded, size_t);
+CHECK_FIELD_TYPE(xiaotai_cloud_recognition_query, id, xiaotai_cloud_recognition_id);
+CHECK_FIELD_TYPE(xiaotai_cloud_recognition_info, id, xiaotai_cloud_recognition_id);
+CHECK_FIELD_TYPE(xiaotai_cloud_recognition_scheme, mode, xiaotai_cloud_recognition_mode);
+CHECK_FIELD_TYPE(xiaotai_cloud_recognition_info, state, xiaotai_cloud_recognition_state);
+CHECK_FIELD_TYPE(xiaotai_cloud_recognition_result, state, xiaotai_cloud_recognition_state);
+CHECK_FIELD_TYPE(xiaotai_cloud_recognition_result, speech, xiaotai_cloud_recognition_speech);
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+RECOGNITION(open, (xiaotai_cloud_service_session *, const xiaotai_cloud_recognition_query *,
+                   xiaotai_cloud_recognition_request **));
+RECOGNITION(execute, (xiaotai_cloud_recognition_request *, const void *, size_t, uint32_t));
+RECOGNITION(cancel, (xiaotai_cloud_recognition_request *, xiaotai_cloud_recognition_id));
+RECOGNITION(progress, (const xiaotai_cloud_recognition_request *, xiaotai_cloud_recognition_id, size_t *));
+RECOGNITION(read, (const xiaotai_cloud_recognition_request *, xiaotai_cloud_recognition_info *));
+RECOGNITION(scheme_at, (const xiaotai_cloud_recognition_request *, uint32_t, xiaotai_cloud_recognition_scheme *));
+RECOGNITION(result_at, (const xiaotai_cloud_recognition_request *, uint32_t, xiaotai_cloud_recognition_result *));
+RECOGNITION(read_text, (const xiaotai_cloud_recognition_request *, xiaotai_cloud_recognition_text,
+                        uint32_t, uint32_t, char *, size_t, size_t *));
+RECOGNITION(take_audio, (xiaotai_cloud_recognition_request *, uint8_t **, size_t *));
+RECOGNITION(close, (xiaotai_cloud_recognition_request **));
+#ifdef __cplusplus
+}
+#endif
+#undef RECOGNITION
