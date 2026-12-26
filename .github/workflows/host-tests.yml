@@ -15,7 +15,30 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  test:
+  scope:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      docs: ${{ steps.changes.outputs.docs }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          filter: blob:none
+      - name: Identify documentation-only pull requests
+        id: changes
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: python3 .github/scripts/host_ci.py scope >> "$GITHUB_OUTPUT"
+
+  checks:
+    needs: scope
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.scope.outputs.docs == 'true' && '["docs","discovery"]' || '["repository","discovery","replays","native"]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -43,16 +66,32 @@ jobs:
           path: .tools/lvgl-9.5.0
           persist-credentials: false
 
-      - name: Run full repository checks
+      - name: Run repository check shard
         env:
           XIAOTAI_HOST_LVGL: .tools/lvgl-host-test
           XIAOTAI_HOST_LVGL9: ${{ github.workspace }}/.tools/lvgl-9.5.0
-        run: bash tools/check.sh
+          SHARD: ${{ matrix.shard }}
+        run: bash tools/check.sh "$SHARD"
+
+  # Keep the required check stable and fail closed on skipped or cancelled work.
+  test:
+    if: always()
+    needs: [scope, checks]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require every shard
+        env:
+          SCOPE_RESULT: ${{ needs.scope.result }}
+          CHECKS_RESULT: ${{ needs.checks.result }}
+        run: test "$SCOPE_RESULT" = success && test "$CHECKS_RESULT" = success
 
   # 3.0 port/ and common/: host tests under the sanitizers, plus the Cortex-M33
   # bare-metal symbol audit. Separate from the full checks so neither job's
   # time limit has to cover both.
   port-common-3-0:
+    needs: scope
+    if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -80,6 +119,7 @@ jobs:
           persist-credentials: false
 
       - name: Run port and common host tests
+        if: needs.scope.outputs.docs != 'true'
         env:
           XIAOTAI_HOST_LVGL9: ${{ github.workspace }}/.tools/lvgl-9.5.0
         run: python3 tools/run_3_0_host_tests.py

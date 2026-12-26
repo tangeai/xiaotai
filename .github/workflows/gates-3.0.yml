@@ -84,6 +84,15 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          filter: blob:none
+      - name: Identify documentation-only pull requests
+        id: changes
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: python3 .github/scripts/host_ci.py scope >> "$GITHUB_OUTPUT"
 
       - name: Install build tools and the Arm bare-metal compiler
         run: |
@@ -100,6 +109,7 @@ jobs:
           persist-credentials: false
 
       - name: Run 3.0 host contract tests
+        if: steps.changes.outputs.docs != 'true'
         env:
           XIAOTAI_HOST_LVGL9: ${{ github.workspace }}/.tools/lvgl-9.5.0
         run: python3 tools/run_3_0_host_tests.py

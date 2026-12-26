@@ -6,7 +6,11 @@ szpi_tools="$repo_dir/firmware/esp-idf/esp32s3/lckfb-esp32s3-xiaotai/tools"
 bk7258_tools="$repo_dir/platforms/beken/tools"
 p4_43_tools="$repo_dir/platforms/esp-idf/waveshare_p4/tools"
 
-python3 -m unittest discover -s "$repo_dir/tools/tests" -p 'test_*.py'
+if [[ "${1:-all}" == remaining ]]; then
+    python3 "$repo_dir/.github/scripts/host_ci.py" remaining
+else
+    python3 -m unittest discover -s "$repo_dir/tools/tests" -p 'test_*.py'
+fi
 
 # Board suites are intentionally invoked from here instead of relying on the
 # repository-level discovery.  Board directories contain standalone contract
