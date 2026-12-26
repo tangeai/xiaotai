@@ -72,6 +72,12 @@ if(XIAOTAI_HOST_TESTS)
                       INCLUDE_ONLY xiaotai_hal xiaotai_port INCLUDE include esp-idf tests/display_spi_lcd_idf)
     xiaotai_host_test(hal_display_co5300_idf SOURCES tests/display_co5300_idf_test.c esp-idf/display_co5300.c
                       INCLUDE_ONLY xiaotai_hal xiaotai_port INCLUDE include esp-idf tests/i2c_bus_idf)
+    xiaotai_host_test(hal_display_ssd1306_idf SOURCES tests/display_ssd1306_idf_test.c esp-idf/display_ssd1306.c
+                      LINK xiaotai_port INCLUDE_ONLY xiaotai_hal INCLUDE include)
+    if(TEST hal_display_ssd1306_idf)
+        add_test(NAME hal_display_ssd1306_retained COMMAND hal_display_ssd1306_idf retain)
+        set_tests_properties(hal_display_ssd1306_retained PROPERTIES TIMEOUT 10 LABELS drivers)
+    endif()
     foreach(target hal_camera_csi_idf hal_camera_csi_idf_unicore)
         xiaotai_host_test(${target} SOURCES tests/camera_csi_idf_test.c camera/esp-idf/camera_csi.c
                           LINK pthread INCLUDE_ONLY xiaotai_hal xiaotai_port
