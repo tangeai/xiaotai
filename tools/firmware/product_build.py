@@ -226,6 +226,15 @@ def flash_size(board):
     return f"{flash // MIB}MB" if flash in {n * MIB for n in (4, 8, 16, 32, 64, 128)} else None
 
 
+def psram_defaults(text, resources):
+    """Apply board memory wiring without changing the chip profile's flash layout."""
+    if not resources["psram_bytes"]:
+        return re.sub(r"(?m)^CONFIG_SPIRAM.*\n", "", text) + "\n# CONFIG_SPIRAM is not set\n"
+    if resources.get("octal_memory") is False:
+        return text.replace("CONFIG_SPIRAM_MODE_OCT=y", "CONFIG_SPIRAM_MODE_QUAD=y")
+    return text
+
+
 def configure(project, board):
     """Use a factory-only layout for new projects. Never replace registered layouts."""
     resources = board["resources"]
@@ -236,11 +245,7 @@ def configure(project, board):
     defaults = project / "sdkconfig.defaults"
     text = defaults.read_text().replace("FLASHSIZE_16MB", "FLASHSIZE_" + size)
     text = text.replace('FLASHSIZE="16MB"', f'FLASHSIZE="{size}"')
-    if not resources["psram_bytes"]:
-        text = re.sub(r"(?m)^CONFIG_SPIRAM.*\n", "", text) + "\n# CONFIG_SPIRAM is not set\n"
-    elif resources.get("octal_memory") is False:
-        text = text.replace("CONFIG_SPIRAM_MODE_OCT=y", "CONFIG_SPIRAM_MODE_QUAD=y")
-    defaults.write_text(text)
+    defaults.write_text(psram_defaults(text, resources))
     if not write_declared_partitions(project, board):
         # Keep any reserved tail outside the factory image, aligned to an erase sector.
         factory = (flash - 65536 - resources.get("reserved_bytes", {}).get("flash_bytes", 0)) & ~4095
