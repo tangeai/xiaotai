@@ -41,6 +41,7 @@ static xiaotai_signal_t s_worker_exited;
 static atomic_bool s_worker_running;
 static atomic_bool s_queue_ready;
 static atomic_bool s_initialized;
+static _Atomic xiaotai_live_boot_network_t s_boot_network;
 static atomic_bool s_started;
 static atomic_bool s_link_controls_ready;
 static atomic_bool s_events_lost;
@@ -832,6 +833,15 @@ xiaotai_err_t xiaotai_engine_net_init(void)
         goto fail;
     }
     net_config_close();
+    const xiaotai_err_t primary = net_store_boot_result();
+    xiaotai_live_boot_network_t source = XIAOTAI_LIVE_BOOT_NET_ERROR;
+    if (xiaotai_storage_boot_error() == XIAOTAI_OK) {
+        if (primary == XIAOTAI_OK) source = XIAOTAI_LIVE_BOOT_NET_SAVED;
+        else if (primary == XIAOTAI_ERR_NOT_FOUND)
+            source = (part && part->launcher_network) || state->config.import_space ?
+                     XIAOTAI_LIVE_BOOT_NET_PENDING : XIAOTAI_LIVE_BOOT_NET_NONE;
+    }
+    atomic_store(&s_boot_network, source);
     atomic_store(&s_initialized, true);
     return XIAOTAI_OK;
 
@@ -840,6 +850,17 @@ fail:
     net_gate_set_bringup(false);
     release_objects();
     return result;
+}
+
+xiaotai_live_boot_network_t xiaotai_net_live_boot_network(void)
+{
+    return atomic_load(&s_initialized) ? atomic_load(&s_boot_network) : XIAOTAI_LIVE_BOOT_NET_PENDING;
+}
+
+void net_boot_network_resolve(xiaotai_live_boot_network_t source)
+{
+    xiaotai_live_boot_network_t pending = XIAOTAI_LIVE_BOOT_NET_PENDING;
+    atomic_compare_exchange_strong(&s_boot_network, &pending, source);
 }
 
 xiaotai_err_t xiaotai_net_live_boot_wifi_saved(bool *out)
@@ -909,6 +930,7 @@ void xiaotai_net_reset(void)
     net_config_reset();
     net_drivers_reset();
     atomic_store(&s_initialized, false);
+    atomic_store(&s_boot_network, XIAOTAI_LIVE_BOOT_NET_PENDING);
     atomic_store(&s_started, false);
     atomic_store(&s_events_lost, false);
     atomic_store(&s_radio_pending, 0);

@@ -88,7 +88,8 @@ static xiaotai_err_t load_plain(const char *ns, xiaotai_net_credentials_t *crede
  * blob probe distinguishes true absence without interpreting the value.
  * For present strings, a read bounded by the first terminator rejects any
  * trailing bytes not visible to the legacy join path. */
-static xiaotai_err_t boot_text(const char *ns, const char *key, char *out, size_t capacity)
+static xiaotai_err_t boot_text(const char *ns, const char *key, char *out, size_t capacity,
+                               xiaotai_err_t *import_error)
 {
     xiaotai_kv_read_stage_t stage;
     xiaotai_err_t err = xiaotai_kv_get_str_with_stage(ns, key, out, capacity, &stage, XIAOTAI_KV_WAIT_MAX_MS);
@@ -96,12 +97,23 @@ static xiaotai_err_t boot_text(const char *ns, const char *key, char *out, size_
         size_t size = 1;
         err = xiaotai_kv_get_blob_strict(ns, key, out, &size, XIAOTAI_KV_WAIT_MAX_MS);
         out[0] = 0;
-        return err == XIAOTAI_OK || err == XIAOTAI_ERR_INVALID_SIZE ? XIAOTAI_ERR_INVALID_ARG : err;
+        if (err == XIAOTAI_OK || err == XIAOTAI_ERR_INVALID_SIZE) err = XIAOTAI_ERR_INVALID_ARG;
+        if (!import_error) return err;
+        if (err != XIAOTAI_ERR_NOT_FOUND) *import_error = err;
+        return XIAOTAI_ERR_NOT_FOUND;
     }
     if (err) return err;
     const size_t span = strlen(out) + 1U;
     if (span == capacity) return XIAOTAI_OK;
-    err = xiaotai_kv_get_str(ns, key, out, span, XIAOTAI_KV_WAIT_MAX_MS);
+    /* Strict checks must not change the original import or its join policy. */
+    _Static_assert(XIAOTAI_NET_PASSWORD_MAX >= XIAOTAI_NET_SSID_MAX, "boot text capacity");
+    char check[XIAOTAI_NET_PASSWORD_MAX + 1] = {0};
+    err = xiaotai_kv_get_str(ns, key, import_error ? check : out, span, XIAOTAI_KV_WAIT_MAX_MS);
+    if (import_error) {
+        if (err || strlen(check) + 1U != span || memcmp(check, out, span)) *import_error = XIAOTAI_FAIL;
+        net_store_wipe(check, sizeof(check));
+        return XIAOTAI_OK;
+    }
     if (err == XIAOTAI_ERR_INVALID_SIZE || err == XIAOTAI_ERR_NOT_FOUND) return XIAOTAI_FAIL;
     if (err) return err;
     return strlen(out) + 1U == span ? XIAOTAI_OK : XIAOTAI_FAIL;
@@ -111,13 +123,13 @@ static xiaotai_err_t boot_text(const char *ns, const char *key, char *out, size_
  * fallback policy, but do not report a damaged pair as an empty store. */
 static xiaotai_err_t boot_pair(const char *ns, xiaotai_net_credentials_t *c, xiaotai_err_t *error)
 {
-    const xiaotai_err_t ssid = boot_text(ns, "ssid", c->ssid, sizeof c->ssid);
+    const xiaotai_err_t ssid = boot_text(ns, "ssid", c->ssid, sizeof c->ssid, NULL);
     if (ssid == XIAOTAI_ERR_INVALID_ARG) {
         *error = ssid;
         return XIAOTAI_ERR_NOT_FOUND;
     }
     if (ssid != XIAOTAI_OK && ssid != XIAOTAI_ERR_NOT_FOUND) return ssid;
-    const xiaotai_err_t password = boot_text(ns, "password", c->password, sizeof c->password);
+    const xiaotai_err_t password = boot_text(ns, "password", c->password, sizeof c->password, NULL);
     if (ssid == XIAOTAI_ERR_NOT_FOUND) {
         if (password != XIAOTAI_ERR_NOT_FOUND) *error = password == XIAOTAI_OK ? XIAOTAI_FAIL : password;
         return ssid;
@@ -152,19 +164,27 @@ static xiaotai_err_t load_from(const char *ns, bool raw, bool import, xiaotai_ne
             result = load_2x(ns, &record.credentials);
         }
     }
-    if (!raw && result == XIAOTAI_ERR_NOT_FOUND && boot_error) {
+    if (import && result == XIAOTAI_ERR_NOT_FOUND) {
+        xiaotai_net_credentials_t *c = &record.credentials;
+        result = boot_text(ns, "ssid", c->ssid, sizeof c->ssid, boot_error);
+        if (result == XIAOTAI_OK || result == XIAOTAI_ERR_NOT_FOUND) {
+            const bool no_ssid = result == XIAOTAI_ERR_NOT_FOUND;
+            result = boot_text(ns, "password", c->password, sizeof c->password, boot_error);
+            if (no_ssid && result == XIAOTAI_ERR_NOT_FOUND) {
+                raw = true;
+                result = load_plain(ns, c);
+            } else if (no_ssid || result == XIAOTAI_ERR_NOT_FOUND) {
+                *boot_error = XIAOTAI_FAIL;
+            }
+        }
+    } else if (!raw && result == XIAOTAI_ERR_NOT_FOUND && boot_error) {
         result = boot_pair(ns, &record.credentials, boot_error);
     } else if (!raw && result == XIAOTAI_ERR_NOT_FOUND) {
         result = xiaotai_kv_get_str(ns, "ssid", record.credentials.ssid,
                                     sizeof(record.credentials.ssid), XIAOTAI_KV_WAIT_MAX_MS);
-        const bool no_ssid = result == XIAOTAI_ERR_NOT_FOUND;
-        if (result == XIAOTAI_OK || (import && no_ssid)) {
+        if (result == XIAOTAI_OK) {
             result = xiaotai_kv_get_str(ns, "password", record.credentials.password,
                                         sizeof(record.credentials.password), XIAOTAI_KV_WAIT_MAX_MS);
-        }
-        if (import && no_ssid && result == XIAOTAI_ERR_NOT_FOUND) {
-            raw = true;
-            result = load_plain(ns, &record.credentials);
         }
     }
 
@@ -341,12 +361,28 @@ static void launcher_credentials(void)
     s_launcher_pending = false;
     const xiaotai_network_t *part = net_state->part;
     const char *import = net_state->config.import_space;
-    if (!part || (!part->launcher_network && !import) || net_state->has_credentials) return;
+    /* A runtime replacement cannot prove absence of a boot fallback. */
+    if (!part || net_state->has_credentials) {
+        net_boot_network_resolve(XIAOTAI_LIVE_BOOT_NET_ERROR);
+        return;
+    }
+    if (!part->launcher_network && !import) {
+        net_boot_network_resolve(XIAOTAI_LIVE_BOOT_NET_NONE);
+        return;
+    }
     bool provisioning_requested = false;
-    if (net_store_boot_flag(&provisioning_requested) != XIAOTAI_OK || provisioning_requested) return;
     bool suppressed = false;
-    if (import_suppressed(&suppressed) != XIAOTAI_OK || suppressed) return;
+    if (net_store_boot_flag(&provisioning_requested) != XIAOTAI_OK ||
+        (!provisioning_requested && import_suppressed(&suppressed) != XIAOTAI_OK)) {
+        net_boot_network_resolve(XIAOTAI_LIVE_BOOT_NET_ERROR);
+        return;
+    }
+    if (provisioning_requested || suppressed) {
+        net_boot_network_resolve(XIAOTAI_LIVE_BOOT_NET_NONE);
+        return;
+    }
     xiaotai_net_credentials_t credentials = {0};
+    xiaotai_err_t boot_error = XIAOTAI_OK;
     xiaotai_err_t result = XIAOTAI_ERR_NOT_FOUND;
     if (part->launcher_network) {
         result = part->launcher_network(part->self, credentials.ssid, sizeof(credentials.ssid),
@@ -354,24 +390,30 @@ static void launcher_credentials(void)
         if (result == XIAOTAI_OK && !valid(&credentials, false)) result = XIAOTAI_FAIL;
         if (result != XIAOTAI_ERR_NOT_FOUND && result != XIAOTAI_OK) {
             XIAOTAI_LOGW("net", "launcher network unusable (error=0x%x)", (unsigned)result);
+            boot_error = result;
         }
     }
-    const char *source = "the launcher's";
+    xiaotai_live_boot_network_t source = XIAOTAI_LIVE_BOOT_NET_LAUNCHER;
     if (result != XIAOTAI_OK && import) {
         /* load_from validates by the read rule of the layout it found. */
-        result = load_from(import, false, true, &credentials, NULL);
+        result = load_from(import, false, true, &credentials, &boot_error);
         if (result != XIAOTAI_ERR_NOT_FOUND && result != XIAOTAI_OK) {
             XIAOTAI_LOGW("net", "imported network unusable (error=0x%x)", (unsigned)result);
+            boot_error = result;
         }
-        source = "the imported one (read only)";
+        source = XIAOTAI_LIVE_BOOT_NET_IMPORTED;
     }
     if (result == XIAOTAI_OK) {
         copy_canonical(&net_state->credentials, &credentials);
         net_state->has_credentials = true;
         net_saved_credentials_update(true);
-        XIAOTAI_LOGI("net", "no network stored: using %s", source);
+        XIAOTAI_LOGI("net", "no network stored: using %s",
+                     source == XIAOTAI_LIVE_BOOT_NET_LAUNCHER ? "the launcher's" : "the imported one (read only)");
     }
     net_store_wipe(&credentials, sizeof(credentials));
+    if (boot_error != XIAOTAI_OK) source = XIAOTAI_LIVE_BOOT_NET_ERROR;
+    else if (result == XIAOTAI_ERR_NOT_FOUND) source = XIAOTAI_LIVE_BOOT_NET_NONE;
+    net_boot_network_resolve(source);
 }
 
 static xiaotai_err_t s_boot_result;

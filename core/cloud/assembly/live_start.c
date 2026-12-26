@@ -91,8 +91,8 @@ static xiaotai_err_t s_last_err = XIAOTAI_OK;
 enum {
     BOOT_STARTED = 1U,
     BOOT_FAILED = 2U,
-    BOOT_WAIT_UPTIME = 4U,
-    BOOT_WAIT_PROFILE = 8U,
+    BOOT_UNBOUND = 4U,
+    BOOT_BOUND = 8U,
     BOOT_PROFILE_ACCEPTED = 16U,
 };
 static atomic_uint s_boot_health;
@@ -102,9 +102,23 @@ xiaotai_app_ota_health_t xiaotai_app_ota_health(void)
     const unsigned flags = atomic_load(&s_boot_health);
     if (flags & BOOT_FAILED) return XIAOTAI_APP_OTA_START_FAILED;
     if (!(flags & BOOT_STARTED)) return XIAOTAI_APP_OTA_PENDING;
-    if ((flags & BOOT_WAIT_UPTIME) && xiaotai_time_us() >= 10000000LL) return XIAOTAI_APP_OTA_READY;
-    if ((flags & BOOT_WAIT_PROFILE) && (flags & BOOT_PROFILE_ACCEPTED)) return XIAOTAI_APP_OTA_READY;
-    return XIAOTAI_APP_OTA_PENDING;
+    if (!(flags & (BOOT_UNBOUND | BOOT_BOUND))) return XIAOTAI_APP_OTA_PENDING;
+
+    /* A missing primary record is not a final answer. The network worker
+     * can still select an automatic fallback after the module init phase. */
+    switch (xiaotai_net_live_boot_network()) {
+    case XIAOTAI_LIVE_BOOT_NET_SAVED:
+    case XIAOTAI_LIVE_BOOT_NET_LAUNCHER:
+    case XIAOTAI_LIVE_BOOT_NET_IMPORTED:
+        if (flags & BOOT_BOUND)
+            return (flags & BOOT_PROFILE_ACCEPTED) ? XIAOTAI_APP_OTA_READY : XIAOTAI_APP_OTA_PENDING;
+        break;
+    case XIAOTAI_LIVE_BOOT_NET_NONE:
+        break;
+    default:
+        return XIAOTAI_APP_OTA_PENDING;
+    }
+    return xiaotai_time_us() >= 10000000LL ? XIAOTAI_APP_OTA_READY : XIAOTAI_APP_OTA_PENDING;
 }
 
 static char s_url[LIVE_START_URL_MAX];
@@ -456,7 +470,7 @@ static bool publish_profile(xiaotai_cloud_service_session *session)
     /* Profile failure does not stop contact sync, but cannot confirm a trial.
      * A delayed reply must still belong to the current login and network. */
     uint64_t actual = 0U;
-    const bool accepted = perr == XIAOTAI_OK && (atomic_load(&s_boot_health) & BOOT_WAIT_PROFILE) &&
+    const bool accepted = perr == XIAOTAI_OK && (atomic_load(&s_boot_health) & BOOT_BOUND) &&
                           login_identity != 0U && online != 0U &&
                           xiaotai_cloud_service_online_generation(session, &actual) == XIAOTAI_OK &&
                           actual == online && xiaotai_identity_state() == XIAOTAI_IDENTITY_VALID &&
@@ -1835,11 +1849,9 @@ static xiaotai_err_t live_module_init(void)
 
     xiaotai_ui_binding_t initial_bind = {0};
     const xiaotai_identity_state_t identity = xiaotai_identity_state();
-    bool saved = false;
-    if (identity != XIAOTAI_IDENTITY_UNREADABLE && xiaotai_net_live_boot_wifi_saved(&saved) == XIAOTAI_OK) {
-        atomic_store(&s_boot_health, identity == XIAOTAI_IDENTITY_VALID && saved
-                                      ? BOOT_WAIT_PROFILE : BOOT_WAIT_UPTIME);
-    }
+    if (identity == XIAOTAI_IDENTITY_VALID) atomic_store(&s_boot_health, BOOT_BOUND);
+    else if (identity == XIAOTAI_IDENTITY_ABSENT || identity == XIAOTAI_IDENTITY_INCOMPLETE)
+        atomic_store(&s_boot_health, BOOT_UNBOUND);
     if (identity == XIAOTAI_IDENTITY_VALID) {
         initial_bind.state = (uint8_t)XIAOTAI_UI_BOUND;
         char dev_id[XIAOTAI_IDENTITY_DEVICE_ID_MAX + 1U] = {0};

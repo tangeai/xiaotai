@@ -593,9 +593,10 @@ static void launcher_as(const char *ssid, const char *password, xiaotai_err_t re
 }
 
 /* Nothing joined, nothing reported saved, and the launcher was asked once. */
-static void launcher_unused(void)
+static void launcher_unused(xiaotai_live_boot_network_t expected)
 {
     start(XIAOTAI_NET_STORE_RECORD, 4, false);
+    assert(xiaotai_net_live_boot_network() == expected);
     assert(!xiaotai_net_has_saved_credentials() && atomic_load(&launcher.calls) == 1);
     assert(!token_for("", 0));
     stop();
@@ -661,11 +662,13 @@ static void launcher_waits_for_started_event(const xiaotai_net_credentials_t *vi
     /* The net worker is already idle, but XIAOTAI_EVENT_STARTED has not reached it yet. */
     assert(xiaotai_net_host_sync(WAIT) == XIAOTAI_OK);
     assert(!xiaotai_signal_take(&started_gate.settle_done, 20));
+    assert(xiaotai_net_live_boot_network() == XIAOTAI_LIVE_BOOT_NET_PENDING);
 
     xiaotai_signal_give(&started_gate.started_release);
     assert(xiaotai_signal_take(&started_gate.settle_done, WAIT));
     assert(!pthread_join(settler, NULL));
     assert(started_gate.observed_saved && started_gate.observed_calls == 1);
+    assert(xiaotai_net_live_boot_network() == XIAOTAI_LIVE_BOOT_NET_LAUNCHER);
     assert(token_for(vibe->ssid, 1));
 
     stop();
@@ -701,16 +704,17 @@ static void launcher_fallback(void)
     launcher_as(vibe.ssid, vibe.password, XIAOTAI_OK);
     start(XIAOTAI_NET_STORE_RECORD, 4, false);
     assert(xiaotai_net_has_saved_credentials() && atomic_load(&launcher.calls) == 0);
+    assert(xiaotai_net_live_boot_network() == XIAOTAI_LIVE_BOOT_NET_SAVED);
     assert(token_for(a.ssid, 1));
     stop();
 
     /* None kept, a read error, a password too short to join: provisioning as before. */
     launcher_as(NULL, NULL, XIAOTAI_ERR_NOT_FOUND);
-    launcher_unused();
+    launcher_unused(XIAOTAI_LIVE_BOOT_NET_NONE);
     launcher_as(vibe.ssid, vibe.password, XIAOTAI_FAIL);
-    launcher_unused();
+    launcher_unused(XIAOTAI_LIVE_BOOT_NET_ERROR);
     launcher_as(vibe.ssid, "short", XIAOTAI_OK);
-    launcher_unused();
+    launcher_unused(XIAOTAI_LIVE_BOOT_NET_ERROR);
 
     /* A requested provisioning boot does not fall back to it. */
     assert(xiaotai_kv_set_u8(SPACE, "provision", 1, WAIT) == XIAOTAI_OK);
@@ -814,8 +818,10 @@ static void import_read_only(void)
 
     /* A network provisioned here is ours from then on; the import is not read again. */
     start_import(SPACE, IMPORT);
+    assert(xiaotai_net_live_boot_network() == XIAOTAI_LIVE_BOOT_NET_NONE);
     const xiaotai_net_credentials_t own = fixture('o', 12);
     assert(xiaotai_net_set_credentials(&own) == XIAOTAI_OK);
+    assert(xiaotai_net_live_boot_network() == XIAOTAI_LIVE_BOOT_NET_NONE);
     read_credentials(XIAOTAI_OK, &own);
     stop_keep();
     start_import(SPACE, IMPORT);
@@ -836,6 +842,7 @@ static void import_read_only(void)
     /* A requested provisioning boot does not fall back to it. */
     assert(xiaotai_kv_set_u8(SPACE, "provision", 1, WAIT) == XIAOTAI_OK);
     start_import(SPACE, IMPORT);
+    assert(xiaotai_net_live_boot_network() == XIAOTAI_LIVE_BOOT_NET_NONE);
     assert(!xiaotai_net_has_saved_credentials() && !token_for("", 0));
     stop_keep();
     assert(xiaotai_kv_erase_space(SPACE, WAIT) == XIAOTAI_OK);
@@ -934,9 +941,11 @@ static void import_2x_record(void)
     assert(xiaotai_kv_set(IMPORT, "credentials_v1", record, 104, WAIT) == XIAOTAI_OK);
     start_import(SPACE, IMPORT);
     assert(xiaotai_net_has_saved_credentials() && joined_with(old.ssid, old.password));
+    assert(xiaotai_net_live_boot_network() == XIAOTAI_LIVE_BOOT_NET_IMPORTED);
     read_credentials(XIAOTAI_ERR_NOT_FOUND, NULL);
     assert(xiaotai_net_forget_credentials() == XIAOTAI_OK);
     settle();
+    assert(xiaotai_net_live_boot_network() == XIAOTAI_LIVE_BOOT_NET_IMPORTED);
     stop_keep();
     import_v1_is(record, 104);
     import_unchanged(NULL, 0, NULL, NULL);
@@ -1049,6 +1058,8 @@ static void import_gives(const xiaotai_net_credentials_t *expected)
     assert(xiaotai_kv_erase_space(SPACE, WAIT) == XIAOTAI_OK);
     start_import(SPACE, IMPORT);
     assert(xiaotai_net_has_saved_credentials() == (expected != NULL));
+    assert(xiaotai_net_live_boot_network() ==
+           (expected ? XIAOTAI_LIVE_BOOT_NET_IMPORTED : XIAOTAI_LIVE_BOOT_NET_ERROR));
     if (expected) assert(joined_with(expected->ssid, expected->password));
     else assert(!token_for("", 0));
     read_credentials(XIAOTAI_ERR_NOT_FOUND, NULL);
@@ -1108,12 +1119,20 @@ static void import_plain_record(void)
         assert(xiaotai_kv_erase_space(SPACE, WAIT) == XIAOTAI_OK);
         xiaotai_kv_host_fail_key(failing[i], XIAOTAI_FAIL);
         start_import(SPACE, IMPORT);
+        assert(xiaotai_net_live_boot_network() == XIAOTAI_LIVE_BOOT_NET_ERROR);
         assert(!token_for("", 0));
         xiaotai_kv_host_fail_key(NULL, XIAOTAI_OK);
         stop_keep();
         import_plain_is(record, 98);
     }
     import_gives(&old);
+
+    /* A mistyped string still permits the legacy raw join, not an absence verdict. */
+    assert(xiaotai_kv_set(IMPORT, "ssid", "x", 1, WAIT) == XIAOTAI_OK);
+    start_import(SPACE, IMPORT);
+    assert(joined_with(old.ssid, old.password));
+    assert(xiaotai_net_live_boot_network() == XIAOTAI_LIVE_BOOT_NET_ERROR);
+    stop_keep();
 
     /* Anything a later firmware kept there wins, usable or not. */
     const xiaotai_net_credentials_t newer = fixture('n', 9);
@@ -1182,9 +1201,13 @@ static void check_boot(xiaotai_err_t expected)
 
 static xiaotai_err_t boot_init(void)
 {
+    assert(xiaotai_net_live_boot_network() == XIAOTAI_LIVE_BOOT_NET_PENDING);
     check_boot(XIAOTAI_ERR_INVALID_STATE);
     assert(xiaotai_engine_net_init() == XIAOTAI_OK);
     check_boot(boot_expected);
+    assert(xiaotai_net_live_boot_network() ==
+           (boot_expected == XIAOTAI_OK ? XIAOTAI_LIVE_BOOT_NET_SAVED :
+            boot_expected == XIAOTAI_ERR_NOT_FOUND ? XIAOTAI_LIVE_BOOT_NET_PENDING : XIAOTAI_LIVE_BOOT_NET_ERROR));
     /* Change storage availability: the query must not repeat the read. */
     xiaotai_kv_host_fail_open_space(SPACE, XIAOTAI_ERR_BUSY);
     check_boot(boot_expected);
@@ -1209,7 +1232,10 @@ static void boot_case(xiaotai_err_t expected, const char *fallback)
     assert(xiaotai_framework_start(&config) == XIAOTAI_OK);
     settle();
     if (fallback) assert(token_for(fallback, 1));
+    if (expected != XIAOTAI_OK && expected != XIAOTAI_ERR_NOT_FOUND)
+        assert(xiaotai_net_live_boot_network() == XIAOTAI_LIVE_BOOT_NET_ERROR);
     stop();
+    assert(xiaotai_net_live_boot_network() == XIAOTAI_LIVE_BOOT_NET_PENDING);
     check_boot(XIAOTAI_ERR_INVALID_STATE);
 }
 
@@ -1217,6 +1243,25 @@ static void boot_wifi(void)
 {
     launcher_as("launcher", "password", XIAOTAI_OK);
     boot_case(XIAOTAI_ERR_NOT_FOUND, "launcher");
+    static const char *const flags[] = {"provision", "no_import"};
+    for (size_t i = 0; i < sizeof(flags) / sizeof(flags[0]); ++i) {
+        assert(xiaotai_kv_set_u8(SPACE, flags[i], 0, WAIT) == XIAOTAI_OK);
+        xiaotai_kv_host_fail_key(flags[i], XIAOTAI_ERR_TIMEOUT);
+        start_import(SPACE, IMPORT);
+        assert(!token_for("", 0));
+        assert(xiaotai_net_live_boot_network() == XIAOTAI_LIVE_BOOT_NET_ERROR);
+        xiaotai_kv_host_fail_key(NULL, XIAOTAI_OK);
+        stop();
+    }
+    assert(xiaotai_kv_set_str(SPACE, "ssid", "incomplete", WAIT) == XIAOTAI_OK);
+    boot_case(XIAOTAI_FAIL, "launcher");
+    launcher_as(NULL, NULL, XIAOTAI_FAIL);
+    assert(xiaotai_kv_set_str(IMPORT, "ssid", "import", WAIT) == XIAOTAI_OK);
+    assert(xiaotai_kv_set_str(IMPORT, "password", "password", WAIT) == XIAOTAI_OK);
+    start_import(SPACE, IMPORT);
+    assert(token_for("import", 1));
+    assert(xiaotai_net_live_boot_network() == XIAOTAI_LIVE_BOOT_NET_ERROR);
+    stop();
     launcher_as(NULL, NULL, XIAOTAI_ERR_NOT_FOUND);
     assert(xiaotai_kv_set_str("wifi_cfg", "ssid", "import", WAIT) == XIAOTAI_OK);
     assert(xiaotai_kv_set_str("wifi_cfg", "password", "password", WAIT) == XIAOTAI_OK);

@@ -102,6 +102,7 @@ static atomic_bool fail_profile_once;
 static atomic_bool reject_profile;
 static bool boot_saved;
 static xiaotai_err_t boot_store_error;
+static atomic_uint fallback_source;
 static atomic_uint g_http_contacts;
 static atomic_int g_fail_contacts_left;
 static atomic_uint g_mqtt_creates_plain;
@@ -686,6 +687,7 @@ static void reset_harness(void)
     g_delegate_fw_start = false;
     boot_saved = false;
     boot_store_error = XIAOTAI_OK;
+    atomic_store(&fallback_source, XIAOTAI_LIVE_BOOT_NET_NONE);
     atomic_store(&reject_profile, false);
     g_fail_ui_app_init = false;
 
@@ -1100,6 +1102,13 @@ xiaotai_err_t xiaotai_net_live_boot_wifi_saved(bool *out)
     if (boot_store_error) return boot_store_error;
     *out = boot_saved;
     return XIAOTAI_OK;
+}
+
+xiaotai_live_boot_network_t xiaotai_net_live_boot_network(void)
+{
+    if (boot_store_error) return XIAOTAI_LIVE_BOOT_NET_ERROR;
+    return boot_saved ? XIAOTAI_LIVE_BOOT_NET_SAVED :
+                        (xiaotai_live_boot_network_t)atomic_load(&fallback_source);
 }
 
 xiaotai_err_t xiaotai_net_live_snapshot(xiaotai_live_network_t *out)
@@ -3553,6 +3562,34 @@ static void test_bind_task_creation_failure_retries(void)
     assert(atomic_load(&g_live_bind_create_fail_left) == 0 && atomic_load(&g_http_reports) == 1U);
 }
 
+static void check_fallback_health(const char *url, xiaotai_live_boot_network_t source)
+{
+    reset_harness();
+    g_delegate_fw_start = true;
+    atomic_store(&fallback_source, XIAOTAI_LIVE_BOOT_NET_PENDING);
+    xiaotai_http_host_set_responder(prod_http_responder, NULL, false);
+    xiaotai_app_start(url, fake_boot);
+    assert(!xiaotai_live_start_last_error() && xiaotai_identity_state() == XIAOTAI_IDENTITY_VALID);
+    /* The primary store was empty at init. The network worker may still
+     * be selecting a read-only fallback past the old offline deadline. */
+    xiaotai_os_host_advance_us(11419000);
+    assert(xiaotai_app_ota_health() == XIAOTAI_APP_OTA_PENDING);
+    atomic_store(&fallback_source, source);
+    if (source == XIAOTAI_LIVE_BOOT_NET_NONE) {
+        assert(xiaotai_app_ota_health() == XIAOTAI_APP_OTA_READY);
+        return;
+    }
+    assert(xiaotai_app_ota_health() == XIAOTAI_APP_OTA_PENDING);
+    const uint8_t mac[6] = {2, 3, 4, 5, 6, 7};
+    const xiaotai_args_t up = {.value = 1};
+    assert(!xiaotai_event_emit("net.live.mac", &up, mac, sizeof mac));
+    assert(!xiaotai_event_emit("net.up", &up, NULL, 0U));
+    assert(wait_snap(snap_resident_with_contacts, NULL, 5000U));
+    const bool usable = source == XIAOTAI_LIVE_BOOT_NET_LAUNCHER ||
+                        source == XIAOTAI_LIVE_BOOT_NET_IMPORTED;
+    assert(xiaotai_app_ota_health() == (usable ? XIAOTAI_APP_OTA_READY : XIAOTAI_APP_OTA_PENDING));
+}
+
 static void test_ota_health(void)
 {
     const char *url = "http://ep.example.test/services";
@@ -3576,6 +3613,10 @@ static void test_ota_health(void)
     install_bound_identity();
 
     /* The same persisted identity, but different initial network facts. */
+    check_fallback_health(url, XIAOTAI_LIVE_BOOT_NET_IMPORTED);
+    check_fallback_health(url, XIAOTAI_LIVE_BOOT_NET_LAUNCHER);
+    check_fallback_health(url, XIAOTAI_LIVE_BOOT_NET_ERROR);
+    check_fallback_health(url, XIAOTAI_LIVE_BOOT_NET_NONE);
     for (unsigned i = 0; i < 4; ++i) {
         reset_harness();
         g_delegate_fw_start = true;
