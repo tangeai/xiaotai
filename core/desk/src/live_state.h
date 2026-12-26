@@ -21,6 +21,7 @@
 #define LIVE_QUEUE_CAP 32U
 #define LIVE_AI_IO_CAP 6U
 #define LIVE_CALL_NOTICE_CAP 4U
+#define LIVE_DIAL_END_CAP 4U
 #define LIVE_AI_CONNECT_TIMEOUT_MS 20000U
 #define LIVE_AI_HANDSHAKE_TIMEOUT_MS 10000U
 #define LIVE_RTC_DRAIN_RETRY_MS 80U
@@ -204,6 +205,13 @@ typedef struct {
     uint8_t lane;
 } live_call_notice_t;
 
+/* A device terminal is only a candidate until call_request identifies the room. */
+typedef struct {
+    uint64_t generation, online_gen;
+    char room[64];
+    xiaotai_ui_call_reason_t reason;
+} live_dial_end_t;
+
 /* A starting action that waits until the last call is out of the way. */
 typedef struct {
     live_queued_req_t item;
@@ -268,6 +276,8 @@ typedef struct {
     uint16_t member_count;
     char call_room[64];
     char call_peer_id[65];
+    live_dial_end_t dial_ends[LIVE_DIAL_END_CAP];
+    uint8_t next_dial_end;
     xiaotai_cloud_service_access_ref call_access_ref;
     bool call_has_access;
     bool peer_answered, peer_confirmed, subscribing, subscribed;

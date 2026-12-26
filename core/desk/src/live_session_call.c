@@ -170,6 +170,8 @@ void live_sess_finish_call_owner(uint64_t gen, xiaotai_ui_call_reason_t reason, 
         if (cancel) g_sess.cancel_pending = g_sess.outgoing;
         g_sess.outgoing = (live_sess_voip_attempt_t){0};
         g_live.call_online = 0;
+        memset(g_live.dial_ends, 0, sizeof g_live.dial_ends);
+        g_live.next_dial_end = 0U;
         g_live.wechat = g_live.confirmed = false;
         g_live.voip_ref = (xiaotai_cloud_service_voip_ref){0};
         g_live.call_down = 0;
@@ -1990,6 +1992,20 @@ void live_sess_call_video_rotate_action_owner(uint64_t generation)
     live_lock_release();
 }
 
+static void record_dial_end_locked(const xiaotai_cloud_service_call_signal *sig, xiaotai_ui_call_reason_t reason)
+{
+    /* Keep the first reason per room. Duplicate deliveries must not evict another candidate. */
+    for (unsigned i = 0; i < LIVE_DIAL_END_CAP; ++i) {
+        if (!strcmp(g_live.dial_ends[i].room, sig->room_id)) return;
+    }
+    live_dial_end_t *end = &g_live.dial_ends[g_live.next_dial_end];
+    end->generation = g_live.snap.call.generation;
+    end->online_gen = sig->online_generation;
+    end->reason = reason;
+    live_copy_utf8(end->room, sizeof end->room, sig->room_id);
+    g_live.next_dial_end = (g_live.next_dial_end + 1U) % LIVE_DIAL_END_CAP;
+}
+
 static void live_session_on_call_signal_impl(const xiaotai_cloud_service_call_signal *sig)
 {
     live_sess_flush_pending_view_io_owner();
@@ -2110,20 +2126,28 @@ static void live_session_on_call_signal_impl(const xiaotai_cloud_service_call_si
                            !strcmp(g_live.call_room, sig->room_id);
     const bool reject = sig->kind == XIAOTAI_CLOUD_SERVICE_CALL_REJECT;
     const bool cancel = sig->kind == XIAOTAI_CLOUD_SERVICE_CALL_CANCEL;
-    if (reject || cancel || (sig->kind == XIAOTAI_CLOUD_SERVICE_ROOM_CANCEL && same_call)) {
+    const bool room_cancel = sig->kind == XIAOTAI_CLOUD_SERVICE_ROOM_CANCEL;
+    const xiaotai_ui_call_reason_t reason = reject ? XIAOTAI_UI_PEER_REJECT :
+                                            cancel ? XIAOTAI_UI_PEER_CANCEL : XIAOTAI_UI_PEER_HANGUP;
+    if ((reject || cancel || room_cancel) && state == XIAOTAI_UI_CALL_DIALING && !g_live.snap.call.incoming &&
+        !g_live.call_room[0] && sig->room_id[0] && g_live.call_online == sig->online_generation &&
+        (g_live.ai_handoff_target_inflight || g_live.ai_handoff_target_done_pending)) {
+        record_dial_end_locked(sig, reason);
+        live_lock_release();
+        return;
+    }
+    if (reject || cancel || (room_cancel && same_call)) {
         const uint64_t gen = g_live.snap.call.generation;
         live_lock_release();
         if (!same_call || (reject && state != XIAOTAI_UI_CALL_DIALING)) {
             live_diag_count_stale();
             return;
         }
-        const xiaotai_ui_call_reason_t reason = reject ? XIAOTAI_UI_PEER_REJECT :
-                                                cancel ? XIAOTAI_UI_PEER_CANCEL : XIAOTAI_UI_PEER_HANGUP;
         live_sess_finish_call_owner(gen, reason, state != XIAOTAI_UI_CALL_RINGING);
         return;
     }
 
-    if (sig->kind == XIAOTAI_CLOUD_SERVICE_ROOM_CANCEL) {
+    if (room_cancel) {
         bool match = g_live.snap.room.state != XIAOTAI_UI_SESSION_IDLE &&
                      g_live.active_room.id[0] != '\0' &&
                      strcmp(g_live.active_room.id, sig->room_id) == 0;
