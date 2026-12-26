@@ -356,11 +356,8 @@ static bool action_is_local_only(uint8_t action)
            action == XIAOTAI_UI_FACTORY_RESET;
 }
 
-static xiaotai_err_t validate_request(const xiaotai_ui_request_t *req)
+static xiaotai_err_t validate_payload(const xiaotai_ui_request_t *req)
 {
-    if (!req) return XIAOTAI_ERR_INVALID_ARG;
-    if (req->version != XIAOTAI_UI_CONTRACT_VERSION) return XIAOTAI_ERR_NOT_SUPPORTED;
-    if (req->size != sizeof(*req)) return XIAOTAI_ERR_INVALID_SIZE;
     for (size_t i = 0U; i < sizeof(req->reserved); ++i) {
         if (req->reserved[i] != 0U) return XIAOTAI_ERR_INVALID_ARG;
     }
@@ -539,10 +536,13 @@ static void owner_drain_queue(void *ctx)
 
 static xiaotai_err_t post_impl(const xiaotai_ui_request_t *request, bool external)
 {
-    const bool ota = request && request->action >= XIAOTAI_UI_OTA_CHECK &&
+    if (!request) return XIAOTAI_ERR_INVALID_ARG;
+    if (request->version != XIAOTAI_UI_CONTRACT_VERSION) return XIAOTAI_ERR_NOT_SUPPORTED;
+    if (request->size != sizeof(*request)) return XIAOTAI_ERR_INVALID_SIZE;
+    const bool ota = request->action >= XIAOTAI_UI_OTA_CHECK &&
                      request->action <= XIAOTAI_UI_OTA_RECHECK;
     if (ota && external) return XIAOTAI_ERR_NOT_ALLOWED;
-    const xiaotai_err_t v = validate_request(request);
+    const xiaotai_err_t v = validate_payload(request);
     if (v != XIAOTAI_OK) return v;
     if (external && action_is_local_only(request->action)) {
         return XIAOTAI_ERR_NOT_ALLOWED;

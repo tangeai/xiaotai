@@ -32,7 +32,8 @@ static struct {
     uint32_t ticket, timer;
     int64_t drain_until;
     uint8_t pending, pending_stage;
-    bool stopping;
+    unsigned owner_busy;
+    bool stopping, stop_queued;
     job_t job;
     mailbox_t io;
 } s;
@@ -43,6 +44,48 @@ static uintptr_t s_epoch;
 
 static void poll_owner(void *ctx);
 static void request_owner(void *ctx);
+static void stop_owner(void *ctx);
+
+static bool current_locked(uintptr_t epoch)
+{
+    return !s.stopping && s.epoch == epoch;
+}
+
+/* A gate may call stop synchronously, and an external stop may race any
+ * unlocked owner call. Only the last borrower can retire this epoch. */
+static void close_owner_locked(void)
+{
+    if (!s.stopping || s.owner_busy || s.io.running || s.io.cancelling) return;
+    if (s.timer) {
+        xiaotai_timer_cancel(s.timer);
+        s.timer = 0;
+    }
+    if (s.ticket && !xiaotai_restart_pending()) {
+        const uint32_t ticket = s.ticket;
+        const uintptr_t epoch = s.epoch;
+        const bool staged = s.job == INSTALL && s.io.transfer_result == LIVE_OTA_STAGED;
+        ++s.owner_busy;
+        live_lock_release();
+        xiaotai_err_t err = XIAOTAI_OK;
+        if (staged) err = xiaotai_restart_request("ota", ticket);
+        else xiaotai_quiesce_end(ticket);
+        live_lock_acquire();
+        --s.owner_busy;
+        if (err) {
+            /* The stage is irreversible. Retry only the restart handoff. */
+            s.stop_queued = !xiaotai_timer_start(RESTART_RETRY_MS, stop_owner, (void *)epoch, &s.timer);
+            return;
+        }
+    }
+    xiaotai_live_wipe(&s, sizeof s);
+    if (g_live.registered && !g_live.ai_io_stopping) live_publish_locked();
+}
+
+static void owner_leave_locked(void)
+{
+    --s.owner_busy;
+    if (s.stopping) close_owner_locked();
+}
 
 static void publish_locked(uint8_t stage, uint8_t failure, uint8_t action)
 {
@@ -180,7 +223,7 @@ static bool launch_locked(bool cancel)
 static bool schedule_locked(job_t job)
 {
     s.job = job;
-    s.io = (mailbox_t){0};
+    s.io = (mailbox_t){.transfer_result = LIVE_OTA_TRANSFER_ERROR};
     if (xiaotai_timer_start(POLL_MS, poll_owner, (void *)s.epoch, &s.timer)) return false;
     if (job == PREPARE || launch_locked(false)) return true;
     xiaotai_timer_cancel(s.timer);
@@ -249,11 +292,14 @@ static uint8_t failure(live_ota_result_t result)
 /* Quiesce callbacks can use the live lock. Drop it around framework calls. */
 static void release_locked(uint8_t why)
 {
+    const uintptr_t epoch = s.epoch;
     const uint32_t ticket = s.ticket;
     live_lock_release();
     xiaotai_quiesce_end(ticket);
     live_lock_acquire();
+    if (s.epoch != epoch) return;
     s.ticket = 0;
+    if (s.stopping) return;
     live_publish_locked();
     if (why) fail_locked(why);
     else {
@@ -265,20 +311,26 @@ static void release_locked(uint8_t why)
 static void prepare_locked(void)
 {
     bool ready = false;
+    const uintptr_t epoch = s.epoch;
     const uint32_t ticket = s.ticket;
     live_lock_release();
     const xiaotai_err_t err = xiaotai_quiesce_check(ticket, &ready);
     live_lock_acquire();
+    if (!current_locked(epoch)) return;
     if (err == XIAOTAI_ERR_TIMEOUT) release_locked(XIAOTAI_UI_OTA_FAILURE_TIMEOUT);
     else if (err || occupied_locked()) release_locked(XIAOTAI_UI_OTA_FAILURE_BUSY);
     else if (!online_locked()) release_locked(XIAOTAI_UI_OTA_FAILURE_OFFLINE);
     else if (xiaotai_time_us() >= s.drain_until) release_locked(XIAOTAI_UI_OTA_FAILURE_TIMEOUT);
-    else if (ready && !g_live.ai_io_running && !g_live.call_notice_count &&
+    else if (ready && !g_live.ai_io_reserving && !g_live.ai_io_starting && !g_live.ai_io_running &&
+             !g_live.call_notice_count && !g_live.call_notice_running[LIVE_NOTICE_END] &&
+             !g_live.call_notice_running[LIVE_NOTICE_REJECT] && !g_live.pump_running &&
              !g_live.draining_rtc_gen && !g_live.view_closing && !g_live.view_waiting_drain &&
              !g_live.media_started && !g_live.held_start.active) {
         s.job = INSTALL;
-        publish_locked(XIAOTAI_UI_OTA_DOWNLOADING, 0, XIAOTAI_UI_OTA_CANCEL);
-        if (!launch_locked(false)) release_locked(XIAOTAI_UI_OTA_FAILURE_BUSY);
+        const bool started = launch_locked(false);
+        if (!current_locked(epoch)) return;
+        if (!started) release_locked(XIAOTAI_UI_OTA_FAILURE_BUSY);
+        else publish_locked(XIAOTAI_UI_OTA_DOWNLOADING, 0, XIAOTAI_UI_OTA_CANCEL);
     }
 }
 
@@ -309,11 +361,13 @@ static void finish_install_locked(void)
     }
     /* The selected image cannot be aborted or installed twice. Hand over
      * the original ticket without opening an admission window. */
+    const uintptr_t epoch = s.epoch;
     const uint32_t ticket = s.ticket;
     (void)xiaotai_timer_start(RESTART_RETRY_MS, poll_owner, (void *)s.epoch, &s.timer);
     live_lock_release();
     const xiaotai_err_t err = xiaotai_restart_request("ota", ticket);
     live_lock_acquire();
+    if (!current_locked(epoch)) return;
     if (!err) {
         xiaotai_timer_cancel(s.timer);
         s.timer = 0;
@@ -326,18 +380,22 @@ static void finish_install_locked(void)
 static void poll_owner(void *ctx)
 {
     live_lock_acquire();
-    if (s.stopping || s.epoch != (uintptr_t)ctx) {
+    if (!current_locked((uintptr_t)ctx)) {
         live_lock_release();
         return;
     }
     /* Reuse the just-fired timer slot before anything else can consume it.
      * A saturated action queue cannot lose a terminal worker result. */
+    ++s.owner_busy;
     s.timer = 0;
     if (s.pending || s.io.running || s.io.cancelling || s.job == PREPARE) {
         (void)xiaotai_timer_start(POLL_MS, poll_owner, ctx, &s.timer);
         if (!s.pending && s.job == PREPARE) {
             prepare_locked();
-            if (!s.ticket) xiaotai_timer_cancel(s.timer);
+            if (!s.ticket) {
+                xiaotai_timer_cancel(s.timer);
+                s.timer = 0;
+            }
         } else if (!s.pending && s.job == INSTALL) {
             progress_locked();
         }
@@ -346,19 +404,25 @@ static void poll_owner(void *ctx)
             publish_locked(XIAOTAI_UI_OTA_IDLE, 0, XIAOTAI_UI_OTA_CHECK);
     } else if (s.job == QUERY) finish_query_locked();
     else finish_install_locked();
+    owner_leave_locked();
     live_lock_release();
 }
 
 static void request_owner(void *ctx)
 {
     live_lock_acquire();
-    if (s.stopping || s.epoch != (uintptr_t)ctx || !s.pending ||
-        s.pending_gen != s.view.generation || s.pending_stage != s.view.stage) {
+    const uintptr_t epoch = (uintptr_t)ctx;
+    if (s.epoch != epoch) {
         live_lock_release();
         return;
     }
     const uint8_t action = s.pending;
     s.pending = 0;
+    if (s.stopping || !action || s.pending_gen != s.view.generation || s.pending_stage != s.view.stage) {
+        live_lock_release();
+        return;
+    }
+    ++s.owner_busy;
     if (action == XIAOTAI_UI_OTA_CANCEL) {
         s.io.cancelled = true;
         /* Even without a control stack the sink stays closed. Wait for the
@@ -375,7 +439,13 @@ static void request_owner(void *ctx)
             live_lock_release();
             const xiaotai_err_t err = xiaotai_quiesce_begin("ota", &ticket);
             live_lock_acquire();
-            if (err) fail_locked(XIAOTAI_UI_OTA_FAILURE_BUSY);
+            if (!current_locked(epoch)) {
+                if (!err) {
+                    live_lock_release();
+                    xiaotai_quiesce_end(ticket);
+                    live_lock_acquire();
+                }
+            } else if (err) fail_locked(XIAOTAI_UI_OTA_FAILURE_BUSY);
             else {
                 s.ticket = ticket;
                 live_publish_locked();
@@ -391,9 +461,10 @@ static void request_owner(void *ctx)
         if (!online_locked()) fail_locked(XIAOTAI_UI_OTA_FAILURE_OFFLINE);
         else {
             publish_locked(XIAOTAI_UI_OTA_CHECKING, 0, 0);
-            if (!schedule_locked(QUERY)) fail_locked(XIAOTAI_UI_OTA_FAILURE_BUSY);
+            if (!schedule_locked(QUERY) && current_locked(epoch)) fail_locked(XIAOTAI_UI_OTA_FAILURE_BUSY);
         }
     }
+    owner_leave_locked();
     live_lock_release();
 }
 
@@ -413,26 +484,64 @@ void live_ota_start(xiaotai_cloud_service_session *session, const xiaotai_ota_wr
         s.view.size = sizeof s.view;
         s.view.current_build_number = local->build_number;
         live_copy_utf8(s.view.current_version, sizeof s.view.current_version, local->firmware_version);
+        ++s.owner_busy;
         (void)schedule_locked(PROBE);
+        owner_leave_locked();
+    }
+    live_lock_release();
+}
+
+static void stop_owner(void *ctx)
+{
+    live_lock_acquire();
+    if (s.stopping && s.epoch == (uintptr_t)ctx) {
+        s.stop_queued = false;
+        close_owner_locked();
     }
     live_lock_release();
 }
 
 void live_ota_stop(void)
 {
+    const bool owner = xiaotai_on_owner();
     live_lock_acquire();
-    s.stopping = true;
-    if (s.io.running && !s.io.cancelling && s.query_gen && !xiaotai_on_owner()) {
+    const uintptr_t epoch = s.epoch;
+    if (!epoch) {
         live_lock_release();
-        (void)xiaotai_cloud_ota_cancel(s.session, s.query_gen);
-        live_lock_acquire();
+        return;
     }
-    while (s.io.running || s.io.cancelling) {
+    const bool first = !s.stopping;
+    s.stopping = true;
+    if (owner && s.owner_busy) {
+        /* Reentrant guard/release: the enclosing frame runs cleanup. */
+        live_lock_release();
+        return;
+    }
+    if (first && s.io.running && !s.io.cancelling && s.query_gen && !owner) {
+        xiaotai_cloud_service_session *session = s.session;
+        const uint64_t generation = s.query_gen;
+        s.io.cancelling = true;
+        live_lock_release();
+        (void)xiaotai_cloud_ota_cancel(session, generation);
+        live_lock_acquire();
+        s.io.cancelling = false;
+    }
+    while (s.epoch == epoch) {
+        if (!s.owner_busy && !s.io.running && !s.io.cancelling) {
+            if (!xiaotai_framework_active() || (!s.ticket && !s.timer)) {
+                xiaotai_live_wipe(&s, sizeof s);
+                break;
+            }
+            if (owner) {
+                close_owner_locked();
+                break;
+            }
+            if (!s.stop_queued) s.stop_queued = !xiaotai_run(stop_owner, (void *)epoch);
+        }
         live_lock_release();
         xiaotai_delay_ms(5);
         live_lock_acquire();
     }
-    xiaotai_live_wipe(&s, sizeof s);
     live_lock_release();
 }
 

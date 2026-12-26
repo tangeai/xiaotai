@@ -40,6 +40,8 @@ foreach(case actions maintenance)
 endforeach()
 if(TEST desk_ota_actions)
     target_link_options(desk_ota_actions PRIVATE LINKER:--wrap=xiaotai_run LINKER:--wrap=xiaotai_task_create)
+endif()
+if(TEST desk_ota_maintenance)
     target_link_options(desk_ota_maintenance PRIVATE LINKER:--wrap=xiaotai_restart_request)
 endif()
 

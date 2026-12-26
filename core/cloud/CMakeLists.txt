@@ -26,7 +26,7 @@ if(ESP_PLATFORM)
             target_compile_definitions(xiaotai_live_start PRIVATE "XIAOTAI_PROFILE_MODEL=\"${XIAOTAI_PROFILE_MODEL}\"")
         endif()
         if(XIAOTAI_CLOUD_OTA AND XIAOTAI_OTA_DEVICE_ORIGIN AND XIAOTAI_BOARD_ID
-           AND DEFINED XIAOTAI_FIRMWARE_BUILD AND TARGET idf::xiaotai_hal)
+           AND XIAOTAI_FIRMWARE_BUILD MATCHES "^[1-9][0-9]*$" AND TARGET idf::xiaotai_hal)
             target_compile_definitions(xiaotai_live_start PRIVATE XIAOTAI_LIVE_OTA_BUILD=${XIAOTAI_FIRMWARE_BUILD})
             target_link_libraries(xiaotai_live_start PRIVATE idf::xiaotai_hal)
         endif()

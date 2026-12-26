@@ -35,10 +35,42 @@ static uint32_t old_ticket, handed;
 static unsigned fault;
 static atomic_uint checks, releases, begins, aborts, stages, refusals, restarts;
 static atomic_bool allow, approved;
+static enum stop_point { NORMAL, IN_GUARD, IN_CHECK, IN_RELEASE, IN_RESTART } stop_at;
+
+static xiaotai_err_t post_retry(const xiaotai_ui_request_t *request)
+{
+    for (int i = 0; i < 3000; ++i) {
+        const xiaotai_err_t err = xiaotai_ui_post(request);
+        if (err != XIAOTAI_ERR_BUSY) return err;
+        xiaotai_delay_ms(1);
+    }
+    return XIAOTAI_ERR_BUSY;
+}
+
+static void expect_closed(void)
+{
+    for (int i = 0; i < 3000; ++i) {
+        xiaotai_ui_ota_snapshot_t v = {.version = XIAOTAI_UI_OTA_SNAPSHOT_VERSION, .size = sizeof v};
+        const xiaotai_err_t err = xiaotai_ui_ota_snapshot(&v);
+        if (err == XIAOTAI_ERR_NOT_SUPPORTED) return;
+        assert(err == XIAOTAI_ERR_BUSY || (xiaotai_on_owner() && err == XIAOTAI_OK));
+        xiaotai_delay_ms(1);
+    }
+    assert(0);
+}
+
+static void stop_window(void)
+{
+    assert(xiaotai_on_owner());
+    xiaotai_signal_give(&done);
+    /* The caller may wait for this owner frame. Only wait for admission to close. */
+    expect_closed();
+}
 
 static xiaotai_err_t guard(const char *reason, void *ctx)
 {
     assert(reason && *reason);
+    if (stop_at == IN_GUARD && ctx == locks[0]) stop_window();
     if (blocked != ctx) return XIAOTAI_OK;
     ++refusals;
     return XIAOTAI_ERR_BUSY;
@@ -49,6 +81,10 @@ static void release(const char *reason, void *ctx)
     (void)reason;
     (void)ctx;
     ++releases;
+    if (stop_at == IN_RELEASE) {
+        live_ota_stop();
+        xiaotai_signal_give(&done);
+    }
 }
 
 static xiaotai_err_t check(const char *reason, void *ctx, bool *ready)
@@ -56,6 +92,7 @@ static xiaotai_err_t check(const char *reason, void *ctx, bool *ready)
     (void)reason;
     (void)ctx;
     *ready = allow;
+    if (stop_at == IN_CHECK) stop_window();
     if (*ready && xiaotai_lease_idle()) approved = true;
     ++checks;
     if (fault == XIAOTAI_UI_OTA_FAILURE_TIMEOUT) return XIAOTAI_ERR_TIMEOUT;
@@ -119,16 +156,17 @@ static void no_cancel(uint8_t stage_id)
 {
     xiaotai_ui_ota_snapshot_t v = {.version = XIAOTAI_UI_OTA_SNAPSHOT_VERSION, .size = sizeof v};
     xiaotai_err_t err;
-    do {
+    for (int i = 0; i < 3000; ++i) {
         err = xiaotai_ui_ota_snapshot(&v);
-        if (err == XIAOTAI_ERR_BUSY) xiaotai_delay_ms(1);
-    } while (err == XIAOTAI_ERR_BUSY);
+        if (err != XIAOTAI_ERR_BUSY) break;
+        xiaotai_delay_ms(1);
+    }
     assert(!err && v.stage == stage_id && !v.actions && !v.progress_percent);
     const xiaotai_ui_request_t request = {
         .version = XIAOTAI_UI_CONTRACT_VERSION, .size = sizeof request,
         .action = XIAOTAI_UI_OTA_CANCEL, .generation = v.generation
     };
-    assert(xiaotai_ui_post(&request) == XIAOTAI_ERR_INVALID_STATE);
+    assert(post_retry(&request) == XIAOTAI_ERR_INVALID_STATE);
 }
 
 static xiaotai_err_t verify(xiaotai_ota_txn_t *t, uint32_t ms)
@@ -159,7 +197,13 @@ xiaotai_err_t __wrap_xiaotai_restart_request(const char *reason, uint32_t ticket
     assert(xiaotai_quiesce_check(ticket, &ready) == XIAOTAI_OK && ready);
     handed = ticket;
     if (++restarts == 1 && fault == XIAOTAI_UI_OTA_FAILURE_REBOOT) return XIAOTAI_FAIL;
-    return __real_xiaotai_restart_request(reason, ticket);
+    const xiaotai_err_t err = __real_xiaotai_restart_request(reason, ticket);
+    if (stop_at == IN_RESTART) {
+        assert(!err && xiaotai_restart_pending());
+        live_ota_stop();
+        xiaotai_signal_give(&done);
+    }
+    return err;
 }
 
 static xiaotai_err_t init(void)
@@ -174,9 +218,15 @@ static xiaotai_err_t init(void)
     });
 }
 
+static void start_ota(void *ctx)
+{
+    (void)ctx;
+    static const xiaotai_ota_writer_t writer = {query, begin, write_block, verify, stage, discard};
+    live_ota_start(&session, &writer, &local);
+}
+
 static void start(void)
 {
-    static const xiaotai_ota_writer_t writer = {query, begin, write_block, verify, stage, discard};
     assert(xiaotai_live_set_online(true, 1) == XIAOTAI_OK);
     assert(xiaotai_live_set_binding(&(xiaotai_ui_binding_t){
         .state = XIAOTAI_UI_BOUND, .delivery = XIAOTAI_UI_DELIVERY_CONFIRMED}) == XIAOTAI_OK);
@@ -186,7 +236,7 @@ static void start(void)
         releases = 0;
         assert(xiaotai_lease_request(activity, &key) == XIAOTAI_OK);
     }
-    live_ota_start(&session, &writer, &local);
+    start_ota(NULL);
 }
 
 static void admission(void *ctx)
@@ -233,7 +283,7 @@ static void post(unsigned stage_id, uint8_t action)
 {
     const xiaotai_ui_ota_snapshot_t s = wait_stage(stage_id);
     assert(s.actions & (UINT64_C(1) << action));
-    assert(xiaotai_ui_post(&(xiaotai_ui_request_t){
+    assert(post_retry(&(xiaotai_ui_request_t){
         .version = XIAOTAI_UI_CONTRACT_VERSION, .size = sizeof(xiaotai_ui_request_t),
         .action = action, .generation = s.generation}) == XIAOTAI_OK);
 }
@@ -244,7 +294,7 @@ static void wait_pending(void)
     assert(checks >= 2 && !begins && !releases && xiaotai_quiesced());
 }
 
-static void replay(const xiaotai_lease_request_t *holder, const char *lock, unsigned failure)
+static void install(const xiaotai_lease_request_t *holder, const char *lock, unsigned failure)
 {
     static const xiaotai_module_t module = {.name = "fixture", .init = init, .start = start};
     static const xiaotai_module_t *const modules[] = {&module};
@@ -258,6 +308,42 @@ static void replay(const xiaotai_lease_request_t *holder, const char *lock, unsi
         .modules = modules, .module_count = 1, .restart_delay_ms = 60000}) == XIAOTAI_OK);
     post(XIAOTAI_UI_OTA_IDLE, XIAOTAI_UI_OTA_CHECK);
     post(XIAOTAI_UI_OTA_AVAILABLE, XIAOTAI_UI_OTA_CONFIRM_INSTALL);
+}
+
+static void barrier(void *ctx)
+{
+    (void)ctx;
+    xiaotai_signal_give(&done);
+}
+
+static void replay_stop(enum stop_point point)
+{
+    stop_at = point;
+    install(NULL, NULL, point == IN_RELEASE ? XIAOTAI_UI_OTA_FAILURE_TIMEOUT : 0);
+    assert(xiaotai_signal_take(&done, 3000));
+    if (point == IN_GUARD || point == IN_CHECK) live_ota_stop();
+    assert(xiaotai_run(barrier, NULL) == XIAOTAI_OK && xiaotai_signal_take(&done, 3000));
+    expect_closed();
+    assert(!aborts);
+    if (point == IN_RESTART) {
+        assert(begins == 1 && stages == 1 && restarts == 1 && !releases);
+        assert(xiaotai_quiesced() && xiaotai_restart_pending());
+    } else {
+        assert(!begins && !stages && !restarts && releases == 1);
+        assert(!xiaotai_quiesced() && !xiaotai_restart_pending());
+        assert(!xiaotai_run(start_ota, NULL));
+        post(XIAOTAI_UI_OTA_IDLE, XIAOTAI_UI_OTA_CHECK);
+        wait_stage(XIAOTAI_UI_OTA_AVAILABLE);
+    }
+    xiaotai_framework_reset();
+    live_ota_stop();
+    xiaotai_live_reset();
+    stop_at = NORMAL;
+}
+
+static void replay(const xiaotai_lease_request_t *holder, const char *lock, unsigned failure)
+{
+    install(holder, lock, failure);
     if (holder) {
         wait_stage(XIAOTAI_UI_OTA_PREPARING);
         wait_pending();
@@ -295,6 +381,10 @@ int main(void)
     replay(&activities[1], NULL, XIAOTAI_UI_OTA_FAILURE_VERIFY);
     replay(&activities[2], NULL, XIAOTAI_UI_OTA_FAILURE_REBOOT);
     replay(&activities[3], NULL, XIAOTAI_UI_OTA_FAILURE_NONE);
+    replay_stop(IN_GUARD);
+    replay_stop(IN_CHECK);
+    replay_stop(IN_RELEASE);
+    replay_stop(IN_RESTART);
     xiaotai_signal_deinit(&done);
     return 0;
 }

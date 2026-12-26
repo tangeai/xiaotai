@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "live_internal.h"
 #include "live_ota.h"
+#include "live_state.h"
 #include "xiaotai/framework.h"
 #include "xiaotai/port/os.h"
 
@@ -13,6 +14,7 @@ static const xiaotai_cloud_ota_query_fields local = {"board", "host", "xiaotai",
 static xiaotai_cloud_service_session *const session = (void *)(uintptr_t)1;
 static xiaotai_ota_txn_t *const transaction = (void *)(uintptr_t)2;
 static atomic_bool reject_post, reject_task, no_slot, hold_query, hold_download, cancel_seen;
+static atomic_bool fail_install;
 static atomic_uint queries, downloads, aborts, writes;
 static xiaotai_cloud_ota_result answer;
 static uint64_t last_generation;
@@ -31,6 +33,11 @@ xiaotai_err_t __wrap_xiaotai_task_create(const xiaotai_task_config_t *cfg, xiaot
     if (!strncmp(cfg->name, "live_ota", 8)) {
         assert(cfg->stack == XIAOTAI_MEM_INTERNAL);
         if (atomic_exchange(&reject_task, false)) return XIAOTAI_ERR_NO_MEM;
+        if (atomic_exchange(&fail_install, false)) {
+            xiaotai_ui_ota_snapshot_t v = {.version = XIAOTAI_UI_OTA_SNAPSHOT_VERSION, .size = sizeof v};
+            assert(!xiaotai_ui_ota_snapshot(&v) && !v.actions && v.stage == XIAOTAI_UI_OTA_PREPARING);
+            return XIAOTAI_ERR_NO_MEM;
+        }
     }
     return __real_xiaotai_task_create(cfg, task);
 }
@@ -169,6 +176,12 @@ int main(void)
     prefix.size = sizeof prefix;
     assert(xiaotai_ui_ota_snapshot(&prefix) == XIAOTAI_ERR_NOT_SUPPORTED && prefix.generation == 88);
     xiaotai_ui_request_t r = req(XIAOTAI_UI_OTA_CHECK, 0);
+    r.version++;
+    assert(xiaotai_ui_post_external(&r) == XIAOTAI_ERR_NOT_SUPPORTED);
+    r.version--;
+    r.size = 4;
+    assert(xiaotai_ui_post_external(&r) == XIAOTAI_ERR_INVALID_SIZE);
+    r.size = sizeof r;
     assert(xiaotai_ui_post_external(&r) == XIAOTAI_ERR_NOT_ALLOWED);
     assert(xiaotai_ui_post(&r) == XIAOTAI_ERR_NOT_SUPPORTED);
     assert(!xiaotai_signal_init(&wake) && !xiaotai_signal_init(&paused));
@@ -236,6 +249,21 @@ int main(void)
     v = wait_stage(XIAOTAI_UI_OTA_AVAILABLE);
     r = req(XIAOTAI_UI_OTA_CONFIRM_INSTALL, refused);
     assert(v.generation != refused && xiaotai_ui_post(&r) == XIAOTAI_ERR_INVALID_STATE);
+    live_lock_acquire();
+    g_live.ai_io_reserving = 1;
+    live_lock_release();
+    fail_install = true;
+    submit(v, XIAOTAI_UI_OTA_CONFIRM_INSTALL);
+    assert(!wait_stage(XIAOTAI_UI_OTA_PREPARING).actions);
+    xiaotai_delay_ms(100);
+    assert(fail_install && !downloads);
+    live_lock_acquire();
+    g_live.ai_io_reserving = 0;
+    live_lock_release();
+    v = wait_stage(XIAOTAI_UI_OTA_FAILED);
+    assert(!fail_install && v.failure == XIAOTAI_UI_OTA_FAILURE_BUSY && !xiaotai_quiesced());
+    submit(v, XIAOTAI_UI_OTA_RECHECK);
+    v = wait_stage(XIAOTAI_UI_OTA_AVAILABLE);
     hold_download = true;
     submit(v, XIAOTAI_UI_OTA_CONFIRM_INSTALL);
     v = wait_stage(XIAOTAI_UI_OTA_DOWNLOADING);
