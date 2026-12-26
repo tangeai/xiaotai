@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""Exercise the generated board entry with a simulated pair of I2C controllers."""
+"""Exercise generated I2C bus selection and device address fallback."""
 import json
 from pathlib import Path
 import shutil
@@ -33,6 +33,18 @@ def sample():
     buses["i2c_probe"] = dict(bus=dict(port=0, sda_pin=0, scl_pin=1, hz=400000, pullup=True),
                                addresses=[0x69, 0x55], swap_qspi_clock_reset=True)
     return board
+
+
+def compile_recorder(work, generated, recorder):
+    (work / "xiaotai_board_gen.c").write_bytes(generated)
+    src = work / "recorder.c"
+    src.write_text(recorder, encoding="ascii")
+    exe = work / "probe"
+    cc = shutil.which("cc") or shutil.which("gcc") or shutil.which("clang")
+    compiler = [cc] if cc else [sys.executable, "-m", "ziglang", "cc"]
+    subprocess.run([*compiler, "-std=c11", "-Wall", "-Wextra", "-Werror", "-Ihal/include",
+                    "-Ihal/drivers/include", "-Iport/include", src, "-o", exe], check=True, cwd=ROOT)
+    return exe
 
 
 class ProbeTest(unittest.TestCase):
@@ -110,12 +122,6 @@ class ProbeTest(unittest.TestCase):
             work = Path(tmp)
             manifest = work / "board.json"
             (work / "board_hooks.c").write_text("/* supplied by the recorder */", encoding="ascii")
-            src = work / "xiaotai_board_gen.c"
-            recorder = work / "recorder.c"
-            recorder.write_text(RECORDER, encoding="ascii")
-            exe = work / "probe"
-            cc = shutil.which("cc") or shutil.which("gcc") or shutil.which("clang")
-            compiler = [cc] if cc else [sys.executable, "-m", "ziglang", "cc"]
             for mode in ("swap", "fixed", "headless"):
                 board = sample()
                 if mode == "fixed":
@@ -127,13 +133,92 @@ class ProbeTest(unittest.TestCase):
                     product["interaction"].update(profile="headless-key", layout="none")
                 selection = work / "product.json"
                 selection.write_text(json.dumps(product), encoding="ascii")
-                src.write_bytes(gen.render(ROOT, manifest, selection)["xiaotai_board_gen.c"])
-                subprocess.run([*compiler, "-std=c11", "-Wall", "-Wextra", "-Werror", "-Ihal/include",
-                                "-Ihal/drivers/include", "-Iport/include", recorder, "-o", exe],
-                               check=True, cwd=ROOT)
+                exe = compile_recorder(work, gen.render(ROOT, manifest, selection)["xiaotai_board_gen.c"], RECORDER)
                 for case in ("first", "second", "none", "open-probe", "open-default", "timeout", "fault"):
                     with self.subTest(mode=mode, case=case):
                         subprocess.run([exe, mode, case], check=True)
+
+    def test_c3_alternate_addresses_only_after_nack(self):
+        files = gen.render(ROOT, ROOT / "boards/xmini/c3-v3/board.json", ROOT / "products/companion/product.json")
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = compile_recorder(Path(tmp), files["xiaotai_board_gen.c"], ADDRESS_RECORDER)
+            for answers, expected in (
+                ("ok ok", "3c display=3c 18 audio=18 ok"),
+                ("timeout ok", "3c timeout"),
+                ("nack timeout", "3c 3d timeout"),
+                ("nack nack", "3c 3d not-found"),
+                ("nack ok ok", "3c 3d display=3d 18 audio=18 ok"),
+                ("ok timeout ok", "3c display=3c 18 timeout"),
+                ("ok nack timeout", "3c display=3c 18 19 timeout"),
+                ("ok nack nack", "3c display=3c 18 19 not-found"),
+                ("ok nack ok", "3c display=3c 18 19 audio=19 ok"),
+                ("fault ok", "3c fault"),
+                ("ok nack fault", "3c display=3c 18 19 fault"),
+            ):
+                with self.subTest(answers=answers):
+                    run = subprocess.run([exe, *answers.split()], check=True, capture_output=True, text=True)
+                    self.assertEqual(run.stdout.strip(), expected)
+
+
+ADDRESS_RECORDER = r'''
+#include <stdio.h>
+#include <string.h>
+#include "xiaotai_board_gen.c"
+
+static char **answers;
+struct xiaotai_i2c_bus { int port; };
+xiaotai_err_t xiaotai_i2c_bus_open(const xiaotai_i2c_bus_config_t *c, xiaotai_i2c_bus_t **out)
+{
+    static xiaotai_i2c_bus_t bus;
+    bus.port = c->port;
+    *out = &bus;
+    return XIAOTAI_OK;
+}
+xiaotai_err_t xiaotai_i2c_bus_probe(xiaotai_i2c_bus_t *bus, uint8_t address)
+{
+    printf("%02x ", (unsigned)address);
+    if (!bus || !*answers) return XIAOTAI_ERR_INVALID_STATE;
+    const char *answer = *answers++;
+    if (!strcmp(answer, "ok")) return XIAOTAI_OK;
+    if (!strcmp(answer, "nack")) return XIAOTAI_ERR_NOT_FOUND;
+    if (!strcmp(answer, "timeout")) return XIAOTAI_ERR_TIMEOUT;
+    return !strcmp(answer, "fault") ? XIAOTAI_FAIL : XIAOTAI_ERR_INVALID_ARG;
+}
+xiaotai_err_t xiaotai_display_ssd1306_create(const xiaotai_display_ssd1306_config_t *c, const xiaotai_display_t **out)
+{
+    static const xiaotai_display_t panel;
+    printf("display=%02x ", (unsigned)c->address);
+    *out = &panel;
+    return XIAOTAI_OK;
+}
+xiaotai_err_t xiaotai_audio_es8311_create(const xiaotai_audio_es8311_config_t *c,
+                                         const xiaotai_audio_input_t **in, const xiaotai_audio_output_t **out)
+{
+    (void)in; (void)out;
+    printf("audio=%02x ", (unsigned)c->address);
+    return XIAOTAI_OK;
+}
+xiaotai_err_t xiaotai_button_gpio_create(const xiaotai_button_gpio_config_t *c, const xiaotai_input_t **out)
+{ (void)c; (void)out; return XIAOTAI_OK; }
+xiaotai_err_t xiaotai_network_wifi_create(const xiaotai_network_wifi_config_t *c, const xiaotai_network_t **out)
+{ (void)c; (void)out; return XIAOTAI_OK; }
+#define REPORT(name, type) \
+    void xiaotai_##name##_report(const type *p, xiaotai_hal_write_fn_t w, void *x) \
+    { (void)p; (void)w; (void)x; }
+REPORT(button_gpio, xiaotai_input_t)
+REPORT(display_ssd1306, xiaotai_display_t)
+REPORT(audio_es8311, xiaotai_audio_input_t)
+REPORT(network_wifi, xiaotai_network_t)
+int main(int argc, char **argv)
+{
+    (void)argc;
+    answers = argv + 1;
+    xiaotai_err_t result = xiaotai_board_selected()->init(NULL);
+    puts(result == XIAOTAI_OK ? "ok" : result == XIAOTAI_ERR_NOT_FOUND ? "not-found" :
+         result == XIAOTAI_ERR_TIMEOUT ? "timeout" : result == XIAOTAI_FAIL ? "fault" : "unexpected");
+    return 0;
+}
+'''
 
 
 RECORDER = r'''
