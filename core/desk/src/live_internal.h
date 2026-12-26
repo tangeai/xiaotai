@@ -251,6 +251,8 @@ static inline uint8_t live_video_stream_up(xiaotai_media_video_capabilities_t ca
     return XIAOTAI_VIDEO_OFF;
 }
 
+/* Backwards-compatible H.264-first wrapper over live_video_pair_ordered();
+ * prefer live_video_call_pair() for scene-aware WeChat vs device-call selection. */
 static inline void live_video_pair(xiaotai_media_video_capabilities_t caps, bool duplex,
                                    uint8_t *up, uint8_t *down)
 {

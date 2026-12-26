@@ -374,9 +374,8 @@ static void test_yuv420_paired_mjpeg_reuse_and_duplex(void)
     assert(g_enc_open_cfgs[0].input.format == XIAOTAI_CAMERA_YUV420_PAIRED);
     assert(g_enc_open_cfgs[0].input.width == 640U && g_enc_open_cfgs[0].input.height == 480U);
     assert(g_enc_open_cfgs[0].rows == 480U);
-    assert(g_enc_open_cfgs[0].quality >= 65U && g_enc_open_cfgs[0].quality <= 70U);
-    assert(g_enc_open_cfgs[0].output_capacity > 0U && g_enc_open_cfgs[0].output_capacity <= 98304U &&
-           (g_enc_open_cfgs[0].output_capacity % 128U) == 0U);
+    assert(g_enc_open_cfgs[0].quality == 68U);
+    assert(g_enc_open_cfgs[0].output_capacity == 98304U && (g_enc_open_cfgs[0].output_capacity % 128U) == 0U);
     assert(g_enc_open_cfgs[0].bitrate_bps == 0U && g_enc_open_cfgs[0].key_interval == 0U &&
            g_enc_open_cfgs[0].min_qp == 0U && g_enc_open_cfgs[0].max_qp == 0U);
     assert(xiaotai_media_stop(7, 0) == XIAOTAI_MEDIA_OK);
@@ -390,7 +389,8 @@ static void test_yuv420_paired_mjpeg_reuse_and_duplex(void)
     assert(g_enc_open_cfgs[0].input.width == 640U && g_enc_open_cfgs[0].input.height == 480U);
     assert(g_enc_open_cfgs[1].input.width == 320U && g_enc_open_cfgs[1].input.height == 240U);
     assert(g_enc_open_cfgs[1].rows == 240U);
-    assert(g_enc_open_cfgs[1].output_capacity > 0U && g_enc_open_cfgs[1].output_capacity <= 98304U &&
+    assert(g_enc_open_cfgs[1].quality == 68U);
+    assert(g_enc_open_cfgs[1].output_capacity == 76800U && g_enc_open_cfgs[1].output_capacity <= 98304U &&
            (g_enc_open_cfgs[1].output_capacity % 128U) == 0U);
     assert(xiaotai_media_stop(8, 0) == XIAOTAI_MEDIA_OK);
     assert(g_enc_closes == 1U && g_dec_closes == 1U);

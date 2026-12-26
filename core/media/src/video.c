@@ -83,7 +83,10 @@ static xiaotai_media_status_t select_video(const xiaotai_camera_t *c, xiaotai_vi
     *ops = media_encoder_for(video);
     if (!*ops) return XIAOTAI_MEDIA_UNSUPPORTED;
     uint32_t candidates = c->desc.formats & (*ops)->input_format;
-    if (!candidates) return XIAOTAI_MEDIA_UNSUPPORTED;
+    if (!candidates) {
+        *ops = NULL;
+        return XIAOTAI_MEDIA_UNSUPPORTED;
+    }
     xiaotai_err_t last_err = XIAOTAI_ERR_NOT_SUPPORTED;
     while (candidates != 0U) {
         const uint32_t format = candidates & (~candidates + 1U);
@@ -96,6 +99,7 @@ static xiaotai_media_status_t select_video(const xiaotai_camera_t *c, xiaotai_vi
         }
         last_err = err;
     }
+    *ops = NULL;
     return media_error(last_err);
 }
 

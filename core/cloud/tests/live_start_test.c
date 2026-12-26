@@ -27,6 +27,8 @@
 #include "xiaotai/board_ops.h"
 #include "xiaotai/cloud_service.h"
 #include "xiaotai/framework.h"
+#include "xiaotai/hal_video_decoder.h"
+#include "xiaotai/hal_video_encoder.h"
 #include "xiaotai/identity.h"
 #include "xiaotai/live_assembly.h"
 #include "xiaotai/live_business.h"
@@ -809,7 +811,196 @@ static xiaotai_err_t fake_console_init(void)
     return XIAOTAI_OK;
 }
 
-const xiaotai_board_ops_t *xiaotai_board_selected(void) { return NULL; }
+enum {
+    TEST_PROFILE_BOARD_NONE = 0,
+    TEST_PROFILE_BOARD_FULL = 1,
+    TEST_PROFILE_BOARD_RECVONLY = 2,
+};
+static atomic_int g_test_profile_board_mode;
+
+static xiaotai_err_t test_cam_power(void *self, bool on)
+{
+    (void)self;
+    (void)on;
+    return XIAOTAI_OK;
+}
+static xiaotai_err_t test_cam_open(void *self, const xiaotai_camera_mode_t *m)
+{
+    (void)self;
+    (void)m;
+    return XIAOTAI_OK;
+}
+static xiaotai_err_t test_cam_close(void *self)
+{
+    (void)self;
+    return XIAOTAI_OK;
+}
+static xiaotai_err_t test_cam_borrow(void *self, xiaotai_camera_frame_t *f)
+{
+    (void)self;
+    (void)f;
+    return XIAOTAI_ERR_NOT_FOUND;
+}
+static xiaotai_err_t test_cam_release(void *self, xiaotai_camera_frame_t *f)
+{
+    (void)self;
+    (void)f;
+    return XIAOTAI_OK;
+}
+static const xiaotai_camera_t *test_board_camera(void *self, size_t index)
+{
+    (void)self;
+    static const xiaotai_camera_t cam = {
+        .desc =
+            {
+                .formats = XIAOTAI_CAMERA_YUV420_PAIRED,
+                .max_width = 1280U,
+                .max_height = 960U,
+                .row_align = 16U,
+                .max_fps = 30U,
+                .rotation = 3U,
+            },
+        .set_power = test_cam_power,
+        .open = test_cam_open,
+        .close = test_cam_close,
+        .borrow = test_cam_borrow,
+        .release = test_cam_release,
+    };
+    if (index != 0U) return NULL;
+    return atomic_load(&g_test_profile_board_mode) == TEST_PROFILE_BOARD_FULL ? &cam : NULL;
+}
+static xiaotai_err_t test_disp_open(void *self, xiaotai_display_handles_t *h)
+{
+    (void)self;
+    (void)h;
+    return XIAOTAI_OK;
+}
+static xiaotai_err_t test_disp_present(void *self, const xiaotai_rect_t *r, const void *px)
+{
+    (void)self;
+    (void)r;
+    (void)px;
+    return XIAOTAI_OK;
+}
+static const xiaotai_display_t *test_board_display(void *self, size_t index)
+{
+    (void)self;
+    static const xiaotai_display_t disp = {
+        .desc = {.width = 800U, .height = 480U, .pixel = XIAOTAI_PIXEL_RGB565},
+        .open = test_disp_open,
+        .present = test_disp_present,
+    };
+    if (index != 0U) return NULL;
+    const int mode = atomic_load(&g_test_profile_board_mode);
+    return (mode == TEST_PROFILE_BOARD_FULL || mode == TEST_PROFILE_BOARD_RECVONLY) ? &disp : NULL;
+}
+
+const xiaotai_board_ops_t *xiaotai_board_selected(void)
+{
+    static const xiaotai_board_ops_t board = {
+        .camera = test_board_camera,
+        .display = test_board_display,
+    };
+    return &board;
+}
+
+xiaotai_err_t xiaotai_hal_video_encoder_query(xiaotai_codec_t codec, xiaotai_hal_video_encoder_caps_t *caps)
+{
+    if (!caps) return XIAOTAI_ERR_INVALID_ARG;
+    *caps = (xiaotai_hal_video_encoder_caps_t){0};
+    if (atomic_load(&g_test_profile_board_mode) != TEST_PROFILE_BOARD_FULL) return XIAOTAI_ERR_NOT_SUPPORTED;
+    if (codec == XIAOTAI_CODEC_H264) {
+        *caps = (xiaotai_hal_video_encoder_caps_t){XIAOTAI_CAMERA_YUV420_PAIRED, 1920U, 2032U, 255U};
+        return XIAOTAI_OK;
+    }
+    if (codec == XIAOTAI_CODEC_JPEG) {
+        *caps = (xiaotai_hal_video_encoder_caps_t){XIAOTAI_CAMERA_YUV422 | XIAOTAI_CAMERA_YUV420_PAIRED, 1920U, 1080U,
+                                                   0U};
+        return XIAOTAI_OK;
+    }
+    return XIAOTAI_ERR_NOT_SUPPORTED;
+}
+xiaotai_err_t xiaotai_hal_video_encoder_open(const xiaotai_hal_video_encoder_config_t *config,
+                                             xiaotai_hal_video_encoder_t **out)
+{
+    (void)config;
+    if (out) *out = NULL;
+    return XIAOTAI_ERR_NOT_SUPPORTED;
+}
+xiaotai_err_t xiaotai_hal_video_encoder_encode(xiaotai_hal_video_encoder_t *encoder,
+                                               const xiaotai_camera_frame_t *frame, bool force_key,
+                                               xiaotai_hal_video_packet_t *packet)
+{
+    (void)encoder;
+    (void)frame;
+    (void)force_key;
+    (void)packet;
+    return XIAOTAI_ERR_INVALID_STATE;
+}
+xiaotai_err_t xiaotai_hal_video_encoder_release(xiaotai_hal_video_encoder_t *encoder,
+                                                xiaotai_hal_video_packet_t *packet)
+{
+    (void)encoder;
+    (void)packet;
+    return XIAOTAI_ERR_INVALID_STATE;
+}
+xiaotai_err_t xiaotai_hal_video_encoder_close(xiaotai_hal_video_encoder_t *encoder)
+{
+    (void)encoder;
+    return XIAOTAI_ERR_INVALID_STATE;
+}
+
+xiaotai_err_t xiaotai_hal_video_decoder_query(xiaotai_codec_t codec, xiaotai_hal_video_decoder_caps_t *caps)
+{
+    if (!caps) return XIAOTAI_ERR_INVALID_ARG;
+    *caps = (xiaotai_hal_video_decoder_caps_t){0};
+    const int mode = atomic_load(&g_test_profile_board_mode);
+    if (codec != XIAOTAI_CODEC_JPEG || (mode != TEST_PROFILE_BOARD_FULL && mode != TEST_PROFILE_BOARD_RECVONLY)) {
+        return XIAOTAI_ERR_NOT_SUPPORTED;
+    }
+    *caps = (xiaotai_hal_video_decoder_caps_t){
+        .output_pixels = 1U << (unsigned)XIAOTAI_PIXEL_RGB565,
+        .max_width = 800U,
+        .max_height = 480U,
+        .max_pixels = 800U * 480U,
+        .dim_align = 16U,
+        .supports_swap_bytes = true,
+    };
+    return XIAOTAI_OK;
+}
+xiaotai_err_t xiaotai_hal_video_decoder_prewarm(xiaotai_codec_t codec)
+{
+    (void)codec;
+    return XIAOTAI_ERR_NOT_SUPPORTED;
+}
+xiaotai_err_t xiaotai_hal_video_decoder_open(const xiaotai_hal_video_decoder_config_t *config,
+                                             xiaotai_hal_video_decoder_t **out)
+{
+    (void)config;
+    if (out) *out = NULL;
+    return XIAOTAI_ERR_NOT_SUPPORTED;
+}
+xiaotai_err_t xiaotai_hal_video_decoder_decode(xiaotai_hal_video_decoder_t *decoder, const uint8_t *bitstream,
+                                               size_t size, xiaotai_hal_video_frame_t *frame)
+{
+    (void)decoder;
+    (void)bitstream;
+    (void)size;
+    (void)frame;
+    return XIAOTAI_ERR_INVALID_STATE;
+}
+xiaotai_err_t xiaotai_hal_video_decoder_release(xiaotai_hal_video_decoder_t *decoder,
+                                                xiaotai_hal_video_frame_t *frame)
+{
+    (void)decoder;
+    (void)frame;
+    return XIAOTAI_ERR_INVALID_STATE;
+}
+xiaotai_err_t xiaotai_hal_video_decoder_close(xiaotai_hal_video_decoder_t *decoder)
+{
+    (void)decoder;
+    return XIAOTAI_ERR_INVALID_STATE;
+}
 
 /* Linker-wrapped real symbols */
 xiaotai_err_t __real_xiaotai_hal_live_prepare(uint32_t *available_needs, xiaotai_live_display_t *out);
@@ -2067,6 +2258,96 @@ static void test_profile_directions(void)
            audio_only.voip_layout.video_res_mode == XIAOTAI_CLOUD_SERVICE_VIDEO_RES_MODE_NONE);
 }
 
+static bool extract_json_object(const char *json, const char *key, char *out, size_t cap)
+{
+    const char *p = strstr(json, key);
+    if (!p) return false;
+    p = strchr(p, '{');
+    if (!p) return false;
+    int depth = 0;
+    size_t len = 0U;
+    for (; p[len] != '\0'; ++len) {
+        if (p[len] == '{') ++depth;
+        else if (p[len] == '}') {
+            if (--depth == 0) {
+                ++len;
+                break;
+            }
+        }
+    }
+    if (depth != 0 || len == 0U || len >= cap) return false;
+    memcpy(out, p, len);
+    out[len] = '\0';
+    return true;
+}
+
+static void run_profile_json_case(int board_mode, char *out_json, size_t cap)
+{
+    reset_harness();
+    xiaotai_kv_host_clear();
+    xiaotai_http_host_set_responder(prod_http_responder, NULL, false);
+    memset(g_last_profile_json, 0, sizeof g_last_profile_json);
+    atomic_store(&g_test_profile_board_mode, board_mode);
+    assert(xiaotai_hal_init() == XIAOTAI_OK);
+
+    g_delegate_fw_start = true;
+    xiaotai_app_start("http://ep.example.test/services", fake_boot);
+    assert(xiaotai_live_start_last_error() == XIAOTAI_OK);
+    install_bound_identity();
+
+    const uint8_t mac[XIAOTAI_IDENTITY_MAC_BYTES] = {0xAA, 0xBB, 0xCC, 0x22, 0x33, 0x44};
+    const xiaotai_args_t up = {.value = 1};
+    assert(xiaotai_event_emit("net.live.mac", &up, mac, sizeof mac) == XIAOTAI_OK);
+    assert(xiaotai_event_emit("net.up", &up, NULL, 0U) == XIAOTAI_OK);
+
+    const int64_t deadline = xiaotai_time_us() + 4000000LL;
+    while (xiaotai_time_us() < deadline && atomic_load(&g_http_profiles) == 0U) xiaotai_delay_ms(10U);
+    assert(atomic_load(&g_http_profiles) >= 1U);
+    assert(strlen(g_last_profile_json) < cap);
+    strcpy(out_json, g_last_profile_json);
+
+    xiaotai_live_start_reset();
+    atomic_store(&g_test_profile_board_mode, TEST_PROFILE_BOARD_NONE);
+    reset_harness();
+}
+
+static void test_issue_160_build_profile_fields_end_to_end_json(void)
+{
+    char full_json[2048] = {0};
+    char stream_obj[512] = {0};
+    char call_obj[512] = {0};
+    char voip_obj[512] = {0};
+
+    /* 1. Full capability screen device (up=H264|MJPEG, down=MJPEG, duplex=0x0A, screen=800x480):
+     *    build_profile_fields() MUST NOT let stream.down_video == NONE zero out call.down_video! */
+    run_profile_json_case(TEST_PROFILE_BOARD_FULL, full_json, sizeof full_json);
+    assert(extract_json_object(full_json, "\"stream\":", stream_obj, sizeof stream_obj));
+    assert(extract_json_object(full_json, "\"call\":", call_obj, sizeof call_obj));
+    assert(extract_json_object(full_json, "\"voip\":", voip_obj, sizeof voip_obj));
+
+    assert(strstr(stream_obj, "\"up_video_mt\":[\"h264\"]") != NULL);
+    assert(strstr(stream_obj, "\"down_video_mt\"") == NULL);
+    assert(strstr(call_obj, "\"up_video_mt\":[\"mjpeg\"]") != NULL);
+    assert(strstr(call_obj, "\"down_video_mt\":[\"mjpeg\"]") != NULL);
+    assert(strstr(voip_obj, "\"up_video_mt\":\"h264\"") != NULL);
+    assert(strstr(voip_obj, "\"down_video_mt\":\"mjpeg\"") != NULL);
+
+    /* 2. Camera-less recv-only screen device (up=0, down=MJPEG, screen=800x480):
+     *    call MUST retain down_video_mt:["mjpeg"] while stream omits down_video_mt. */
+    char recv_json[2048] = {0};
+    run_profile_json_case(TEST_PROFILE_BOARD_RECVONLY, recv_json, sizeof recv_json);
+    assert(extract_json_object(recv_json, "\"stream\":", stream_obj, sizeof stream_obj));
+    assert(extract_json_object(recv_json, "\"call\":", call_obj, sizeof call_obj));
+    assert(extract_json_object(recv_json, "\"voip\":", voip_obj, sizeof voip_obj));
+
+    assert(strstr(stream_obj, "\"up_video_mt\"") == NULL);
+    assert(strstr(stream_obj, "\"down_video_mt\"") == NULL);
+    assert(strstr(call_obj, "\"up_video_mt\"") == NULL);
+    assert(strstr(call_obj, "\"down_video_mt\":[\"mjpeg\"]") != NULL);
+    assert(strstr(voip_obj, "\"up_video_mt\":\"none\"") != NULL);
+    assert(strstr(voip_obj, "\"down_video_mt\":\"mjpeg\"") != NULL);
+}
+
 static void test_profile_shutdown(void)
 {
     reset_harness();
@@ -3094,6 +3375,7 @@ int main(int argc, char **argv)
         if (strcmp(argv[1], "bind_task_retry") == 0) { test_bind_task_creation_failure_retries(); return 0; }
     }
     test_profile_directions();
+    test_issue_160_build_profile_fields_end_to_end_json();
     test_profile_shutdown();
     test_view_playback_needs_and_priorities();
     test_exact_order_and_boot_once();
