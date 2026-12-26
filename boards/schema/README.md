@@ -81,4 +81,6 @@ BK7258 版本 2 草案统一指向共享工程 `firmware/beken/app`，沿用 `sd
 
 `documented_straps` 登记 [Xmini-C3](../xmini/c3-v3/README.md)、[微雪 P4](../waveshare/esp32-p4-wifi6-touch-lcd-3-5/README.md)、微雪 ESP32-C6-Touch-AMOLED-1.8 V2（[原理图](https://files.waveshare.com/wiki/ESP32-C6-Touch-AMOLED-1.8/ESP32-C6-Touch-AMOLED-1.8-Schematic.pdf)）和立创·实战派 ESP32-S3 V1.0.1（[原理图](https://wiki.lckfb.com/zh-hans/szpi-esp32s3/open-source-hardware/)）已有的启动脚用途。微雪硬件 V3 的引脚不同，不适用 V2 的登记。芯片、板 ID、字段路径和脚号须同时匹配，仍检查重复占用。选脚还需核对实际模组引出和板级电路。
 
+CoreS3-Lite（`m5stack-cores3-lite`）仅登记 GPIO0 接 I2S MCLK、GPIO3 接屏幕 CS、GPIO45 接相机 PCLK、GPIO46 接相机 VSYNC。接线见[硬件记录](../m5stack/cores3-lite/hardware-ir.json)和[原理图与资料来源](../m5stack/cores3-lite/SOURCES.md)。GPIO0 不作按键使用。登记不代表已验证复位时的采样电平或冷启动。
+
 ESP-Mosaico 的登记仅限 GPIO37 作为 I2S BCLK。[核心板 V1.2 原理图](https://dl.espressif.com/AE/Mosaico/SCH_SCH_ESP-Mosaico_CoreBoard_V1_2_1_2026-09-24.pdf) 第 2、4 页与 [V1.0 原理图](https://dl.espressif.com/AE/SCH_SCH_ESP-Mosaico_CoreBoard_V1_0_2026-08-18.pdf) 均将该脚接到 ES8311 的 SCLK。按 [ESP32-S31 数据手册 §3.4](https://documentation.espressif.com/esp32-s31_datasheet_en.pdf#page=36)，该脚在特定 eFuse 配置下选择 JTAG 路由。登记只确认接线，不能证明复位采样电平；需按板版、底板及扩展件核对，板载音频与同组扩展脚不可同时使用。
