@@ -2,6 +2,8 @@
 
 from dataclasses import dataclass
 from datetime import datetime
+import json
+from pathlib import Path
 from re import DOTALL, escape, finditer, fullmatch, search, sub
 
 from firmware.firmware_version import FirmwareVersion, require_build_identity
@@ -152,6 +154,20 @@ def verify_downloads(release, read_asset):
             raise ValueError(f"public download does not match metadata for {image.name}")
 
 
+def _legacy_row_key(tag, board_id, name, boards):
+    """Read 2.x singleton variants from the index, never from a new upload."""
+    board = next((b for b in boards if b.id == board_id), None)
+    if (not board or not board.released or board.data["schema_version"] != 2
+            or board.data["variants"] != [{"name": "default", "default": True}]
+            or board.data["platform"] != "esp-idf" or version_key(tag)[0] != 2):
+        return None
+    catalog = Path(__file__).with_name("legacy_download_variants.json")
+    variant = json.loads(catalog.read_text(encoding="utf-8")).get(board_id)
+    if variant and name == f"{tag}_{board_id}_{variant}_merged.bin":
+        return board_id, "default"
+    return None
+
+
 def read_page(page, boards):
     rows = {}
     for section in page.split(HISTORY_START, 1)[0].split('<a id="')[1:]:
@@ -171,6 +187,8 @@ def read_page(page, boards):
             version_key(tag)
             require_build_identity(identity)
             key = filenames(tag, boards).get(name)
+            if key is None:
+                key = _legacy_row_key(tag, board_id, name, boards)
             if (not key or key[0] != board_id or key in rows or identity.split("+")[0] != tag[1:]
                     or url != f"{RELEASE_ROOT}/download/{tag}/{name}"
                     or release_url != f"{RELEASE_ROOT}/tag/{tag}"):
