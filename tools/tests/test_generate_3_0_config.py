@@ -2007,7 +2007,9 @@ class Platforms(unittest.TestCase):
 
     def test_registry_never_takes_host_or_rtos_boards(self):
         """注册表只纳入实板平台。host/linux 虚拟板和 rtos 接入期板仍须隔离。"""
-        self.assertEqual(set(gen.board_registry.PLATFORM_TARGETS), {"esp-idf", "beken", "linux"})
+        self.assertEqual(set(gen.board_registry.PLATFORM_TARGETS), {"esp-idf", "beken", "linux", "openkit"})
+        self.assertEqual(gen.registered_platform("ec718pm"), "openkit")
+        self.assertEqual(gen.registered_platform("ec718hm"), "openkit")
         self.assertEqual(gen.board_registry.PLATFORM_TARGETS["linux"], {"rv1106"})
         self.assertIsNone(gen.registered_platform("linux"))
         for platform in ("host", "rtos"):

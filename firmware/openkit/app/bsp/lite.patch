@@ -1,0 +1,315 @@
+--- a/src/app/app_entry.c
++++ b/src/app/app_entry.c
+@@ -66,5 +66,7 @@
+ #endif
+
+-void user_main(void)
++#include "xiaotai/terminal/terminal_assembly.h"
++
++void xiaotai_terminal_run_services(void)
+ {
+ #ifdef HWDEMO_BINDING_EN
+--- a/src/media/audio_device.c
++++ b/src/media/audio_device.c
+@@ -241,4 +241,8 @@
+ }
+
++#include "xt_audio.h"
++
++static uint32_t xt_audio_ticket;
++
+ int demo_ai_audio_acquire(demo_ai_audio_owner_e owner,
+                           demo_ai_audio_lease_t *lease)
+@@ -253,4 +257,6 @@
+     }
+
++    uint32_t ticket = xiaotai_terminal_open(XT_AUDIO, xt_audio_actor(owner));
++    if (!ticket) return DEMO_AI_AUDIO_ERR_BUSY;
+     liot_rtos_enter_critical();
+     if (s_audio_owner != DEMO_AI_AUDIO_OWNER_NONE)
+@@ -267,4 +273,5 @@
+         }
+         s_audio_owner = owner;
++        xt_audio_ticket = ticket;
+         /* An unchanged UI level can still require another owner's gain map. */
+         s_levels_dirty = true;
+@@ -273,4 +280,5 @@
+     }
+     liot_rtos_exit_critical();
++    if (ret) (void)xiaotai_terminal_close(XT_AUDIO, ticket);
+
+     if (ret != 0)
+@@ -290,4 +298,5 @@
+ int demo_ai_audio_release(demo_ai_audio_lease_t *lease)
+ {
++    uint32_t ticket = 0;
+     demo_ai_audio_owner_e owner;
+     uint32_t generation;
+@@ -321,4 +330,6 @@
+     owner = lease->owner;
+     generation = lease->generation;
++    ticket = xt_audio_ticket;
++    xt_audio_ticket = 0;
+     s_audio_owner = DEMO_AI_AUDIO_OWNER_NONE;
+     lease->owner = DEMO_AI_AUDIO_OWNER_NONE;
+@@ -328,4 +339,5 @@
+ #endif
+     liot_rtos_exit_critical();
++    if (ticket) (void)xiaotai_terminal_close(XT_AUDIO, ticket);
+
+     AUDIO_DEBUG_LOG("[AI-AUDIO] released owner=%u generation=%u\r\n",
+--- a/src/ui/ui_controller.c
++++ b/src/ui/ui_controller.c
+@@ -102,18 +102,4 @@
+     UI_STARTUP_READY,
+ } ui_startup_state_e;
+-
+-static const char *const s_main_items[UI_MAIN_ITEM_COUNT] = {
+-    "AI",
+-    "WX",
+-    "DEV",
+-    "SET",
+-};
+-
+-static const char *const s_settings_items[UI_SETTINGS_ITEM_COUNT] = {
+-    "V+",
+-    "V-",
+-    "M+",
+-    "M-",
+-};
+
+ static const char *const s_feature_titles[3] = {
+@@ -192,13 +178,13 @@
+ #endif
+
+-static void ui_draw_grid_item(uint8_t index, const char *label,
+-                              uint8_t selected)
+-{
+-    char text[8];
+-    uint32_t x = (index & 1U) ? 68U : 0U;
+-    uint32_t y = (index < 2U) ? 12U : 40U;
+-
+-    snprintf(text, sizeof(text), "%c%s", selected ? '>' : ' ', label);
+-    demo_oled_draw_text(x, y, text, 2);
++#include "xiaotai/terminal/keys_view.h"
++
++static void ui_draw_menu(const xt_keys_view_t *menu)
++{
++    for (unsigned i = 0; i < menu->count; ++i)
++    {
++        const xt_keys_line_t *row = &menu->lines[i];
++        demo_oled_draw_text(row->x, row->y, row->text, row->scale);
++    }
+ }
+
+@@ -1555,5 +1541,6 @@
+     }
+ #endif
+-    uint8_t i;
++    xt_keys_view_t menu;
++    char clock_text[6] = {0};
+
+ #ifdef HWDEMO_NET_TIME_EN
+@@ -1576,46 +1563,20 @@
+ #endif
+
+-    /* Network status stays at the top-left; time, when valid, is top-right. */
+-    demo_oled_draw_text(0, 0, network_text, 1);
+-    demo_oled_draw_text(42, 0, wx_text, 1);
+ #ifdef HWDEMO_NET_TIME_EN
+     if (has_time)
+     {
+-        char clock_text[6];
+         snprintf(clock_text, sizeof(clock_text), "%02d:%02d",
+                  now.tm_hour, now.tm_min);
+-        demo_oled_draw_text(96, 0, clock_text, 1);
+-    }
+-#endif
+-    for (i = 0; i < UI_MAIN_ITEM_COUNT; i++)
+-    {
+-        ui_draw_grid_item(i, s_main_items[i], i == s_main_selected);
+-    }
++    }
++#endif
++    xt_keys_home(&menu, s_main_selected, network_text, wx_text, clock_text);
++    ui_draw_menu(&menu);
+ }
+
+ static void ui_draw_settings(void)
+ {
+-    char text[8];
+-    char level[4];
+-    uint8_t i;
+-    uint32_t x;
+-    uint32_t y;
+-
+-    demo_oled_draw_text_centered(0, "SETTINGS", 1);
+-    for (i = 0; i < UI_SETTINGS_ITEM_COUNT; i++)
+-    {
+-        x = (i & 1U) ? 48U : 0U;
+-        y = (i < 2U) ? 12U : 40U;
+-        snprintf(text, sizeof(text), "%c%s",
+-                 (i == s_settings_selected) ? '>' : ' ',
+-                 s_settings_items[i]);
+-        demo_oled_draw_text(x, y, text, 2);
+-    }
+-
+-    snprintf(level, sizeof(level), "%u",
+-             (unsigned int)s_speaker_level);
+-    demo_oled_draw_text(104, 12, level, 2);
+-    snprintf(level, sizeof(level), "%u", (unsigned int)s_mic_level);
+-    demo_oled_draw_text(104, 40, level, 2);
++    xt_keys_view_t menu;
++    xt_keys_settings(&menu, s_settings_selected, s_speaker_level, s_mic_level);
++    ui_draw_menu(&menu);
+ }
+
+--- a/src/ui/key_input.c
++++ b/src/ui/key_input.c
+@@ -43,21 +43,10 @@
+ #endif
+
++#include "xiaotai/terminal/button_filter.h"
++
+ static bool key_debounce_accept(uint8_t key_index)
+ {
+-    uint32_t now;
+-
+-    if (key_index >= KEY_COUNT)
+-    {
+-        return false;
+-    }
+-
+-    now = liot_rtos_get_system_tick();
+-    if ((now - s_key_last_tick[key_index]) < KEY_DEBOUNCE_MS)
+-    {
+-        return false;
+-    }
+-
+-    s_key_last_tick[key_index] = now;
+-    return true;
++    return key_index < KEY_COUNT && xiaotai_button_edge(&s_key_last_tick[key_index],
++            liot_rtos_get_system_tick(), KEY_DEBOUNCE_MS);
+ }
+
+--- a/src/core/tirtc_runtime.c
++++ b/src/core/tirtc_runtime.c
+@@ -2687,79 +2687,14 @@
+ }
+
+-int demo_tirtc_send_command(demo_tirtc_owner_e owner,
+-                            uint32_t session_generation,
+-                            uint32_t command,
+-                            const void *data,
+-                            uint32_t length)
+-{
+-    tirtc_conn_t hconn = runtime_active_acquire(owner, session_generation);
+-    int ret;
+-
+-    if (hconn == NULL)
+-    {
+-        return TIRTC_E_INVALID_HANDLE;
+-    }
+-    ret = TiRtcSendCommand(hconn, command, data, length);
+-    runtime_active_release(hconn);
+-    return ret;
+-}
+-
+-int demo_tirtc_send_audio(demo_tirtc_owner_e owner,
+-                          uint32_t session_generation,
+-                          const TIRTCFRAMEINFO *frame,
+-                          const void *data)
+-{
+-    tirtc_conn_t hconn;
+-    int ret;
+-
+-    if (frame == NULL || data == NULL)
+-    {
+-        return TIRTC_E_INVALID_PARAMETER;
+-    }
+-    hconn = runtime_active_acquire(owner, session_generation);
+-    if (hconn == NULL)
+-    {
+-        return TIRTC_E_INVALID_HANDLE;
+-    }
+-    ret = TiRtcSendAudioStream(hconn, frame, data);
+-    runtime_active_release(hconn);
+-    return ret;
+-}
+-
+-int demo_tirtc_subscribe_audio(demo_tirtc_owner_e owner,
+-                               uint32_t session_generation,
+-                               uint8_t stream_id)
+-{
+-    tirtc_conn_t hconn = runtime_active_acquire(owner, session_generation);
+-    int ret;
+-
+-    if (hconn == NULL)
+-    {
+-        return TIRTC_E_INVALID_HANDLE;
+-    }
+-    ret = TiRtcSubscribeAudio(hconn, stream_id);
+-    runtime_active_release(hconn);
+-    return ret;
+-}
+-
+-int demo_tirtc_get_send_buffer_used(demo_tirtc_owner_e owner,
+-                                    uint32_t session_generation,
+-                                    size_t *used_bytes)
+-{
+-    tirtc_conn_t hconn;
+-
+-    if (used_bytes == NULL)
+-    {
+-        return TIRTC_E_INVALID_PARAMETER;
+-    }
+-    *used_bytes = 0U;
+-    hconn = runtime_active_acquire(owner, session_generation);
+-    if (hconn == NULL)
+-    {
+-        return TIRTC_E_INVALID_HANDLE;
+-    }
+-    *used_bytes = TiRtcGetSendBufferUsed(hconn);
+-    runtime_active_release(hconn);
+-    return 0;
++#include "terminal_conn.h"
++
++tirtc_conn_t xt_conn_acquire(demo_tirtc_owner_e owner, uint32_t generation)
++{
++    return runtime_active_acquire(owner, generation);
++}
++
++void xt_conn_release(tirtc_conn_t handle)
++{
++    runtime_active_release(handle);
+ }
+
+--- a/src/features/wechat_call.c
++++ b/src/features/wechat_call.c
+@@ -95,5 +95,6 @@
+ #define WX_OUTGOING_START_TIMEOUT_MS   30000U
+ #define WX_OUTGOING_TIMEOUT_MS         30000U
+-#define WX_INCOMING_TIMEOUT_MS         45000U
++#include "xiaotai/terminal/call_state.h"
++#define WX_INCOMING_TIMEOUT_MS XT_RING_MS
+ #define WX_ERROR_VISIBLE_MS             3000U
+ #define WX_SYNC_RETRY_MS               10000U
+--- a/src/features/device_call.c
++++ b/src/features/device_call.c
+@@ -101,5 +101,6 @@
+ #define DEV_HTTP_TIMEOUT_MS              10000U
+ #define DEV_OUTGOING_TIMEOUT_MS          30000U
+-#define DEV_INCOMING_TIMEOUT_MS          45000U
++#include "xiaotai/terminal/call_state.h"
++#define DEV_INCOMING_TIMEOUT_MS XT_RING_MS
+ /* libTiRTC's internal P2P attempt also expires at about 10 seconds.  Keep
+  * the application deadline later so its callback wins the boundary race. */
+--- a/tirtc_app.mk
++++ b/tirtc_app.mk
+@@ -256,4 +256,6 @@
+ endif
+
++XT_ROOT := $(TIRTC_APP_ROOT)/xt3
++include $(TOP)/$(XT_ROOT)/openkit.mk
+ CUSTOM_COBJS := $(addprefix $(BUILDDIR)/,$(CUSTOM_COBJSTEMP))
+ libusr-y += lib_tirtc_lite.a

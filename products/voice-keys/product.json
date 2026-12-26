@@ -1,0 +1,11 @@
+{
+  "schema_version": 2,
+  "id": "voice-keys",
+  "applications": ["companion", "voice_intercom"],
+  "home": "companion",
+  "required_features": ["ai_talk", "call", "wechat", "room"],
+  "optional_features": [],
+  "interaction": {"profile": "display-key", "layout": "compact", "voice_control": true},
+  "arbitration": {"policy": "phone", "ring_timeout_s": 45},
+  "plugins": []
+}

@@ -1,0 +1,402 @@
+--- a/user_main.c
++++ b/user_main.c
+@@ -162,5 +162,7 @@
+     return tirtc_platform_action(action);
+ }
+-void user_main(void)
++#include "xiaotai/terminal/terminal_assembly.h"
++
++void xiaotai_terminal_run_services(void)
+ {
+     bool ui_ready;
+--- a/media/audio_device.c
++++ b/media/audio_device.c
+@@ -232,4 +232,8 @@
+ }
+
++#include "xt_audio.h"
++
++static uint32_t xt_audio_ticket;
++
+ int demo_ai_audio_acquire(demo_ai_audio_owner_e owner, demo_ai_audio_lease_t *lease)
+ {
+@@ -237,4 +241,6 @@
+     if (!lease || owner <= DEMO_AI_AUDIO_OWNER_NONE || owner >= DEMO_AI_AUDIO_OWNER_COUNT)
+         return DEMO_AI_AUDIO_ERR_INVALID_LEASE;
++    uint32_t ticket = xiaotai_terminal_open(XT_AUDIO, xt_audio_actor(owner));
++    if (!ticket) return DEMO_AI_AUDIO_ERR_BUSY;
+     liot_rtos_enter_critical();
+     if (s_audio_owner != DEMO_AI_AUDIO_OWNER_NONE) result = DEMO_AI_AUDIO_ERR_BUSY;
+@@ -242,4 +248,5 @@
+         if (++s_audio_generation == 0) ++s_audio_generation;
+         s_audio_owner = owner;
++        xt_audio_ticket = ticket;
+         discard_capture_buffer();
+         s_discarded_capture_ms = 0;
+@@ -248,4 +255,5 @@
+     }
+     liot_rtos_exit_critical();
++    if (result) (void)xiaotai_terminal_close(XT_AUDIO, ticket);
+     if (!result) TIRTC_LOG_DEBUG("[AI-AUDIO] acquired owner=%u generation=%lu\r\n",
+                            (unsigned)owner, (unsigned long)lease->generation);
+@@ -255,4 +263,5 @@
+ int demo_ai_audio_release(demo_ai_audio_lease_t *lease)
+ {
++    uint32_t ticket = 0;
+     int result = 0;
+     liot_rtos_enter_critical();
+@@ -260,4 +269,6 @@
+     else if (s_active || (s_audio_ready && !s_stopped)) result = DEMO_AI_AUDIO_ERR_BUSY;
+     else {
++        ticket = xt_audio_ticket;
++        xt_audio_ticket = 0;
+         s_audio_owner = DEMO_AI_AUDIO_OWNER_NONE;
+         discard_capture_buffer();
+@@ -267,4 +278,5 @@
+     }
+     liot_rtos_exit_critical();
++    if (ticket) (void)xiaotai_terminal_close(XT_AUDIO, ticket);
+     if (!result) TIRTC_LOG_DEBUG("[AI-AUDIO] lease released\r\n");
+     return result;
+--- a/keys/tirtc_keys.c
++++ b/keys/tirtc_keys.c
+@@ -10,16 +10,11 @@
+ #include "liot_log.h"
+
+-#define KEY_DEBOUNCE_MS 80U
+-#define KEY_REPEAT_START_MS 600U
+-#define KEY_REPEAT_MS 200U
+-#define KEY_INVALID 255U
+-#define AI_KEY_DEBOUNCE_MS 40U
++#include "xiaotai/terminal/button_filter.h"
++#include "xiaotai/terminal/terminal_input.h"
+
+-static bool s_initialized, s_armed;
+-static uint8_t s_candidate = KEY_INVALID, s_stable = KEY_INVALID, s_active;
+-static uint32_t s_candidate_since, s_repeat_due;
+-static bool s_ai_initialized;
+-static uint8_t s_ai_candidate = KEY_INVALID, s_ai_stable = KEY_INVALID;
+-static uint32_t s_ai_candidate_since;
++static bool s_initialized, s_ai_initialized;
++static xiaotai_button_filter_t s_volume_keys, s_main_key;
++static xt_volume_gesture_t s_volume_gesture;
++static xt_main_gesture_t s_main_gesture;
+
+ static void ai_key_wakeup(void *arg) { (void)arg; }
+@@ -40,27 +35,7 @@
+     if (!s_ai_initialized) return false;
+     liot_gpiolvl_e level = Liot_WakeupPadGetLevel(L_WAKEUPAD_0);
+-    if (level != L_IO_LOW && level != L_IO_HIGH) {
+-        s_ai_candidate = s_ai_stable = KEY_INVALID;
+-        return false;
+-    }
+-    if (s_ai_candidate != (uint8_t)level) {
+-        s_ai_candidate = (uint8_t)level;
+-        s_ai_candidate_since = now_ms;
+-        return false;
+-    }
+-    if (s_ai_stable == s_ai_candidate ||
+-        (uint32_t)(now_ms - s_ai_candidate_since) < AI_KEY_DEBOUNCE_MS)
+-        return false;
+-    bool pressed = s_ai_stable == L_IO_HIGH && level == L_IO_LOW;
+-    s_ai_stable = s_ai_candidate;
+-    return pressed;
+-}
+-
+-static void reset_input(void)
+-{
+-    s_armed = false;
+-    s_candidate = s_stable = KEY_INVALID;
+-    s_active = 0;
+-    s_candidate_since = s_repeat_due = 0;
++    int down = level == L_IO_LOW ? 1 : level == L_IO_HIGH ? 0 : -1;
++    bool settled = xiaotai_button_settled(&s_main_key, down, now_ms, 40);
++    return xt_main_press(&s_main_gesture, down, settled, now_ms);
+ }
+
+@@ -70,5 +45,4 @@
+     int stage = 1;
+     if (s_initialized) return 0;
+-    reset_input();
+     result = Liot_SetPinFunc(5, L_PIN_FUNC_0);
+     if (result) goto fail;
+@@ -93,45 +67,13 @@
+ {
+     liot_gpiolvl_e key0, key1;
+-    uint8_t raw;
+     if (!s_initialized) return 0;
+     key0 = Liot_GpioGetLevel(L_GPIO_20);
+     key1 = Liot_GpioGetLevel(L_GPIO_22);
+-    if ((key0 != L_IO_LOW && key0 != L_IO_HIGH) ||
+-        (key1 != L_IO_LOW && key1 != L_IO_HIGH)) {
+-        reset_input();
+-        return 0;
++    int mask = -1;
++    if ((key0 == L_IO_LOW || key0 == L_IO_HIGH) &&
++        (key1 == L_IO_LOW || key1 == L_IO_HIGH)) {
++        mask = (key0 == L_IO_LOW ? 1 : 0) | (key1 == L_IO_LOW ? 2 : 0);
+     }
+-    raw = (uint8_t)((key0 == L_IO_LOW ? 1U : 0U) |
+-                    (key1 == L_IO_LOW ? 2U : 0U));
+-    /* Immediately stop repeat on a chord/rollover. Rearm only after both
+-     * keys have been released for a complete debounce interval. */
+-    if (raw == 3U || (s_active && raw && raw != s_active)) {
+-        s_armed = false;
+-        s_active = 0;
+-    }
+-    if (raw != s_candidate) {
+-        s_candidate = raw;
+-        s_candidate_since = now_ms;
+-        return 0;
+-    }
+-    if ((uint32_t)(now_ms - s_candidate_since) < KEY_DEBOUNCE_MS) return 0;
+-    if (s_stable != raw) {
+-        s_stable = raw;
+-        if (!raw) {
+-            s_armed = true;
+-            s_active = 0;
+-        } else if (s_armed && raw != 3U) {
+-            s_active = raw;
+-            s_repeat_due = now_ms + KEY_REPEAT_START_MS;
+-            return raw == 1U ? -1 : 1;
+-        }
+-        return 0;
+-    }
+-    if (s_armed && s_active && raw == s_active &&
+-        (int32_t)(now_ms - s_repeat_due) >= 0) {
+-        /* A late caller never gets a burst of missed repeats. */
+-        s_repeat_due = now_ms + KEY_REPEAT_MS;
+-        return raw == 1U ? -1 : 1;
+-    }
+-    return 0;
++    bool settled = xiaotai_button_settled(&s_volume_keys, mask, now_ms, 80);
++    return xt_volume_step(&s_volume_gesture, mask, settled, now_ms);
+ }
+--- a/ai/ai_call_protocol.h
++++ b/ai/ai_call_protocol.h
+@@ -4,15 +4,8 @@
+ #include "../platform/json_guard.h"
+ #include "../contacts/tirtc_contacts.h"
+-typedef struct {
+-    char rpc_id[97], target[257], expected_id[129];
+-    tirtc_contact_scope_t scope;
+-    bool rpc_id_numeric;
+-} ai_call_request_t;
+-/* NULL = valid; otherwise a static protocol error status. Missing/invalid id
+- * leaves rpc_id empty, so the caller must neither execute nor reply. */
+-const char *ai_call_parse(const cJSON *root, ai_call_request_t *out);
+-bool ai_call_json_complete(const char *data, size_t length);
+-char *ai_call_reply_json(const char *id, bool ok, const char *status,
+-                         const char *message, bool wechat,
+-                         bool numeric_id);
++#include "call_compat.h"
++
++_Static_assert((int)XT_CONTACT_ANY == (int)TIRTC_CONTACT_ANY &&
++               (int)XT_CONTACT_WECHAT == (int)TIRTC_CONTACT_WECHAT &&
++               (int)XT_CONTACT_DEVICE == (int)TIRTC_CONTACT_DEVICE, "contact routing");
+ #endif
+--- a/runtime/tirtc_runtime.c
++++ b/runtime/tirtc_runtime.c
+@@ -2916,79 +2916,14 @@
+ }
+
+-int demo_tirtc_send_command(demo_tirtc_owner_e owner,
+-                            uint32_t session_generation,
+-                            uint32_t command,
+-                            const void *data,
+-                            uint32_t length)
+-{
+-    tirtc_conn_t hconn = runtime_active_acquire(owner, session_generation);
+-    int ret;
+-
+-    if (hconn == NULL)
+-    {
+-        return TIRTC_E_INVALID_HANDLE;
+-    }
+-    ret = TiRtcSendCommand(hconn, command, data, length);
+-    runtime_active_release(hconn);
+-    return ret;
+-}
+-
+-int demo_tirtc_send_audio(demo_tirtc_owner_e owner,
+-                          uint32_t session_generation,
+-                          const TIRTCFRAMEINFO *frame,
+-                          const void *data)
+-{
+-    tirtc_conn_t hconn;
+-    int ret;
+-
+-    if (frame == NULL || data == NULL)
+-    {
+-        return TIRTC_E_INVALID_PARAMETER;
+-    }
+-    hconn = runtime_active_acquire(owner, session_generation);
+-    if (hconn == NULL)
+-    {
+-        return TIRTC_E_INVALID_HANDLE;
+-    }
+-    ret = TiRtcSendAudioStream(hconn, frame, data);
+-    runtime_active_release(hconn);
+-    return ret;
+-}
+-
+-int demo_tirtc_subscribe_audio(demo_tirtc_owner_e owner,
+-                               uint32_t session_generation,
+-                               uint8_t stream_id)
+-{
+-    tirtc_conn_t hconn = runtime_active_acquire(owner, session_generation);
+-    int ret;
+-
+-    if (hconn == NULL)
+-    {
+-        return TIRTC_E_INVALID_HANDLE;
+-    }
+-    ret = TiRtcSubscribeAudio(hconn, stream_id);
+-    runtime_active_release(hconn);
+-    return ret;
+-}
+-
+-int demo_tirtc_get_send_buffer_used(demo_tirtc_owner_e owner,
+-                                    uint32_t session_generation,
+-                                    size_t *used_bytes)
+-{
+-    tirtc_conn_t hconn;
+-
+-    if (used_bytes == NULL)
+-    {
+-        return TIRTC_E_INVALID_PARAMETER;
+-    }
+-    *used_bytes = 0U;
+-    hconn = runtime_active_acquire(owner, session_generation);
+-    if (hconn == NULL)
+-    {
+-        return TIRTC_E_INVALID_HANDLE;
+-    }
+-    *used_bytes = TiRtcGetSendBufferUsed(hconn);
+-    runtime_active_release(hconn);
+-    return 0;
++#include "terminal_conn.h"
++
++tirtc_conn_t xt_conn_acquire(demo_tirtc_owner_e owner, uint32_t generation)
++{
++    return runtime_active_acquire(owner, generation);
++}
++
++void xt_conn_release(tirtc_conn_t handle)
++{
++    runtime_active_release(handle);
+ }
+
+--- a/calls/tirtc_calls.c
++++ b/calls/tirtc_calls.c
+@@ -4,4 +4,5 @@
+ #include "tirtc_calls.h"
+ #include "calls_audio.h"
++#include "xiaotai/terminal/call_state.h"
+ #include "calls_protocol.h"
+ #include "../ai/tirtc_ai.h"
+@@ -25,5 +26,4 @@
+ #define CLEANUP_LIMIT 15000U
+ #define DEV_REVERSE_CONNECT_MS 30000U
+-#define DEV_ROOM_CONFIRM_MS 10000U
+ /* Only the control task changes phases. Callback fields are latched under the
+  * same critical section used by control when closing/adopting an attempt. */
+@@ -568,43 +568,45 @@
+   if(!result){s_owned=true;s_callbacks=true;if(s_ui.incoming)set_phase(C_RING);else request_dial();}
+   else if((uint32_t)(tick()-s_phase_at)>=12000U)begin_close(result,false);
+- }else if(s_phase==C_RING){
+-  if(accept){s_accept_requested=false;if(s_ui.wechat)(void)start_connection(s_invite.peer,s_invite.token);
+-   else if(queue_job(0,J_INFO)){set_phase(C_DIAL);publish(TIRTC_CALL_CONNECTING,"正在接听",0);}}
+-  else if((uint32_t)(tick()-s_phase_at)>=45000U)begin_close(CALL_TIMEOUT,false);
+- }else if(s_phase==C_WX_NOTIFY){
+-  if(s_invite.peer[0]&&s_invite.token[0])(void)start_connection(s_invite.peer,s_invite.token);
+-  else if((uint32_t)(tick()-s_phase_at)>=30000U)begin_close(CALL_TIMEOUT,false);
+- }else if(s_phase==C_CONNECT){
+-  const uint32_t timeout=s_ui.wechat?10000U:15000U;
+-  if(s_connect_done){
+-   if(s_connect_error){begin_close(s_connect_error,false);return;}
++ }else if(s_phase==C_RING || s_phase==C_WX_NOTIFY || s_phase==C_CONNECT || s_phase==C_CONFIRM){
++  /* Decide from a coherent snapshot. No effect runs under the lock. */
++  xt_call_setup_t setup = {0};
++  liot_rtos_enter_critical();
++  setup.stage = s_phase == C_RING ? XT_RING : s_phase == C_WX_NOTIFY ? XT_WAIT_ACCESS :
++                s_phase == C_CONNECT ? XT_CONNECT : XT_WAIT_CONFIRM;
++  setup.now = tick();
++  setup.since = s_phase_at;
++  setup.wechat = s_ui.wechat;
++  setup.incoming = s_ui.incoming;
++  setup.accept = accept;
++  setup.stopping = s_stop_requested;
++  setup.have_access = s_invite.peer[0] && s_invite.token[0];
++  setup.connect_done = s_connect_done;
++  setup.error = s_connect_error;
++  setup.have_peer = s_connection != NULL;
++  setup.answered = s_peer_answered;
++  setup.same_peer = s_ui.wechat ? s_wx_confirmed == s_connection : s_dev_confirmed == s_connection;
++  setup.peer_since = s_dev_peer_at;
++  const xt_call_action_t action = xt_call_next(&setup);
++  if (s_phase == C_RING && (action == XT_QUERY_ACCESS || action == XT_JOIN))
++   s_accept_requested = false;
++  liot_rtos_exit_critical();
++  switch (action) {
++  case XT_QUERY_ACCESS:
++   if (queue_job(0,J_INFO)) {set_phase(C_DIAL);publish(TIRTC_CALL_CONNECTING,"正在接听",0);}
++   break;
++  case XT_JOIN:
++   (void)start_connection(s_invite.peer,s_invite.token);
++   break;
++  case XT_CONFIRM_PEER:
+    if(!s_ui.wechat){char json[160];int length=snprintf(json,sizeof(json),"{\"room_id\":\"%s\"}",s_room);
+     if(length<0||(size_t)length>=sizeof(json)){begin_close(CALL_ERROR,false);return;}
+     result=demo_tirtc_send_command(s_owner,s_generation,0x2000,json,(uint32_t)length);if(result<0){begin_close(result,false);return;}s_peer_answered=true;}
+    set_phase(C_CONFIRM);
+-  }else if((uint32_t)(tick()-s_phase_at)>=timeout)begin_close(CALL_TIMEOUT,false);
+- }else if(s_phase==C_CONFIRM){
+-  uint32_t timeout=s_ui.wechat&&s_ui.incoming?15000U:30000U;
+-  uint32_t stamp,elapsed;
+-  /* MQTT answer informs platform cleanup, not ownership of the P2P handle. */
+-  bool media_confirmed,ready;
+-  liot_rtos_enter_critical();
+-  stamp=tick();elapsed=stamp-s_phase_at;
+-  if(!s_ui.wechat&&!s_ui.incoming){
+-   timeout=DEV_REVERSE_CONNECT_MS;
+-   if(s_connection){
+-    /* Matching confirmation has a full window once both HTTP room and P2P
+-     * are ready. Elapsed time from the later event is the smaller interval. */
+-    uint32_t since_peer=stamp-s_dev_peer_at;
+-    if(since_peer<elapsed)elapsed=since_peer;
+-    timeout=DEV_ROOM_CONFIRM_MS;
+-   }
+-  }
+-  media_confirmed=s_ui.wechat?s_wx_confirmed==s_connection:
+-                  s_ui.incoming?s_peer_answered:s_dev_confirmed==s_connection;
+-  ready=s_connection&&media_confirmed&&!s_stop_requested;
+-  liot_rtos_exit_critical();
+-  if(ready)activate();
+-  else if(elapsed>=timeout)begin_close(CALL_TIMEOUT,false);
++   break;
++  case XT_ACTIVATE: activate(); break;
++  case XT_EXPIRE: begin_close(CALL_TIMEOUT,false); break;
++  case XT_FAIL: begin_close(setup.error,false); break;
++  case XT_WAIT: break;
++  }
+  }else if(s_phase==C_ACTIVE){
+   result=calls_audio_step(s_owner,s_generation);if(result){begin_close(result,false);return;}
+--- a/ui/tirtc_ui.c
++++ b/ui/tirtc_ui.c
+@@ -7,5 +7,6 @@
+ #include "../port/tirtc_port.h"
+ #ifdef TIRTC_EXTERNAL_UI_ASSETS
++#include "font/tirtc_font_14.h"
+ #include "../resource_store/assets.h"
+ #include "../resource_store/asset_manifest.h"
+ #include "assets/ui_face_background.h"
+--- a/tirtc_app.mk
++++ b/tirtc_app.mk
+@@ -142,4 +142,6 @@
+ TIRTC_CFILES += $(TIRTC_BASE_SOCKET_SOURCE)
+ CUSTOM_COBJSTEMP := $(patsubst $(TOP)/%.c,%.o,$(TIRTC_CFILES))
++XT_ROOT := $(TIRTC_DIR)/xt3
++include $(TOP)/$(XT_ROOT)/openkit.mk
+ CUSTOM_COBJS := $(addprefix $(BUILDDIR)/,$(CUSTOM_COBJSTEMP))
+ PP_FILES += $(CUSTOM_COBJS:.o=.pp)

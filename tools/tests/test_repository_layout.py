@@ -623,6 +623,7 @@ class RepositoryLayoutTests(unittest.TestCase):
     def test_packaging_docs_list_the_boards_the_packager_accepts(self):
         """文档列出的可打包板，必须正好是打包脚本认得版本号和芯片的那些。"""
         accepted = set()
+        openkit = set()
         boards = packages.load_boards(ROOT)
         for manifest in (ROOT / "boards").glob("*/*/board.json"):
             board = json.loads(manifest.read_text(encoding="utf-8"))
@@ -644,7 +645,15 @@ class RepositoryLayoutTests(unittest.TestCase):
                     )
                 if board["target"] not in CHIP_IDS or "invalid firmware version" in str(caught.exception):
                     continue
+            elif board["platform"] == "openkit":
+                from firmware.openkit import PORTS
+                self.assertNotIn(board["target"], CHIP_IDS)
+                self.assertEqual(PORTS[board["id"]].target, board["target"])
+                self.assertTrue((ROOT / board["project_dir"] / "openkit.mk").is_file())
+                openkit.add(board["id"])
+                continue
             accepted.add(board["id"])
+        self.assertEqual(openkit, {"nt26f6d0-lite", "nt26f6d0-pro", "nt26f9d0-pro"})
         tools = (ROOT / "tools/README.md").read_text(encoding="utf-8")
         listed = tools.split("打包命令目前只支持", 1)[-1].split("打包读取并保留", 1)[0]
         self.assertEqual(accepted, set(re.findall(r"^- `([^`]+)`$", listed, re.MULTILINE)))

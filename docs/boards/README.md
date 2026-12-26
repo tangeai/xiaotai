@@ -2,6 +2,18 @@
 
 [中文](README.md) · [English](README.en.md)
 
+## 利尔达 OpenKit
+
+[编译和验证指南](../openkit.md) · 三款均使用蜂窝网络，当前分支已编译，待实板验证。
+
+| 开发板 | 板卡 ID | 屏幕 | 网络 |
+|---|---|---|---|
+| [EC718PM Lite](nt26f6d0-lite/README.md) | `nt26f6d0-lite` | 128 × 64 OLED | 4G |
+| [EC718PM Pro](nt26f6d0-pro/README.md) | `nt26f6d0-pro` | 320 × 240 LCD | 4G |
+| [EC718HM Pro](nt26f9d0-pro/README.md) | `nt26f9d0-pro` | 320 × 240 LCD | 4G |
+
+## 其他开发板
+
 先核对实物型号，再从[固件下载](../downloads.md)选择对应固件，按本板指南烧录。
 
 接入新板或定制屏幕与按键时，请参阅[开发板能力声明与显示/交互对接指南](../framework/board-capability-and-display-guide.md)。

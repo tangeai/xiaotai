@@ -29,8 +29,10 @@ RAM_LIMITS = {"esp32c3": 384 * 1024, "esp32c6": 512 * 1024}
 
 ID_PATTERN = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 PROFILE_MODEL_PATTERN = re.compile(r"[!-~](?:[ -~]*[!-~])?")
+OPENKIT_APP = "firmware/openkit/app"
 LINUX_APP = "firmware/linux/app"
 PLATFORM_TARGETS = {
+    "openkit": {"ec718pm", "ec718hm"},
     "linux": {"rv1106"},
     "esp-idf": {"esp32c3", "esp32c6", "esp32s3", "esp32p4", "esp32s31"},
     "beken": {"bk7258", "bk7259"},
@@ -539,6 +541,13 @@ def validate_manifest(
         raise ManifestError(f"unsupported platform: {platform}")
     if target not in PLATFORM_TARGETS[platform]:
         raise ManifestError(f"target {target} does not belong to platform {platform}")
+    if (platform == "openkit") != (data["project_dir"] == OPENKIT_APP):
+        raise ManifestError(f"{OPENKIT_APP} requires an OpenKit board and vice versa")
+    if platform == "openkit":
+        from . import openkit
+        openkit.validate_board(data)
+    elif "cellular" in capabilities:
+        raise ManifestError("cellular requires a registered modem platform")
     if managed != (data["project_dir"] == BEKEN_APP):
         raise ManifestError(f"{BEKEN_APP} requires a schema 2 Beken board and vice versa")
     if target == "esp32c6" and (version != 2 or "wiring" not in data):
@@ -629,8 +638,9 @@ def validate_manifest(
         project_dir = root / data["project_dir"]
         if not project_dir.is_dir():
             raise ManifestError(f"project_dir does not exist: {data['project_dir']}")
-        if not (project_dir / "CMakeLists.txt").is_file():
-            raise ManifestError("project_dir is missing CMakeLists.txt")
+        entry = "openkit.mk" if platform == "openkit" else "CMakeLists.txt"
+        if not (project_dir / entry).is_file():
+            raise ManifestError(f"project_dir is missing {entry}")
         if platform == "beken" and not (project_dir / "tools" / "build.sh").is_file():
             raise ManifestError("Beken project is missing tools/build.sh")
     if data["project_dir"] == GENERIC_APP:
@@ -678,7 +688,7 @@ def load_boards(root: Path) -> list[Board]:
                 f"{board.manifest_path.relative_to(root)}"
             )
         seen[board.id] = board.manifest_path
-        if board.project_dir not in (GENERIC_APP, BEKEN_APP, LINUX_APP) and board.project_dir in projects:
+        if board.project_dir not in (GENERIC_APP, BEKEN_APP, LINUX_APP, OPENKIT_APP) and board.project_dir in projects:
             errors.append(
                 f"project_dir {board.project_dir} is registered by multiple boards; "
                 "use a platform-project manifest only after it selects one board adapter"
@@ -722,6 +732,13 @@ def build_command(
     tirtc_dir: Path | str | None = None,
     release: bool = False,
 ) -> tuple[list[str], Path]:
+    if board.project_dir == OPENKIT_APP:
+        from . import openkit
+        if not board.has_variant(variant):
+            raise ManifestError(f"{board.id}: unknown variant {variant}")
+        if release or factory_updater is not None:
+            raise ManifestError("OpenKit bring-up builds do not support --release or --factory-updater")
+        return openkit.command(root, board, product, out, tirtc_dir), root
     if product is not None and board.project_dir == LINUX_APP:
         raise ManifestError("embedded Linux currently supports only the default product (omit --product)")
     if product is not None and board.project_dir not in (BEKEN_APP, GENERIC_APP):

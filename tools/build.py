@@ -74,7 +74,7 @@ def parse_args() -> argparse.Namespace:
     action.add_argument("--board", metavar="ID", help="build one registered board")
     action.add_argument("--all", action="store_true", help="build every registered board")
     parser.add_argument("--product", type=Path, help="schema 2 shared-app product ID or products/<id>/product.json")
-    parser.add_argument("--out", type=Path, help="output directory for schema 2 ESP-IDF shared-app builds")
+    parser.add_argument("--out", type=Path, help="output directory for ESP-IDF or OpenKit shared-app builds")
     parser.add_argument(
         "--factory-updater",
         type=Path,
@@ -84,7 +84,7 @@ def parse_args() -> argparse.Namespace:
         "--tirtc-dir",
         type=str,
         default=None,
-        help="optional official TiRTC SDK directory for schema 2 ESP-IDF builds; pass empty string to disable auto-detection",
+        help="optional official TiRTC SDK directory for schema 2 ESP-IDF or OpenKit video builds; an empty string disables ESP-IDF auto-detection",
     )
     parser.add_argument("--variant", help="build variant; defaults to the manifest default")
     parser.add_argument("--dry-run", action="store_true", help="print the selected command only")
@@ -325,8 +325,9 @@ def main() -> int:
             print(f"validated {len(boards)} board manifests")
             return 0
 
-        # An optional Linux SDK must not prevent existing firmware builds.
-        selected = (sorted(boards, key=lambda b: b.data["platform"] == "linux")
+        # Optional SDKs follow all existing targets in their original order.
+        batch_order = {"linux": 1, "openkit": 2}
+        selected = (sorted(boards, key=lambda b: batch_order.get(b.data["platform"], 0))
                     if args.all else [find_board(boards, args.board)])
         if args.all and args.variant:
             raise ManifestError("--variant can only be used with --board")
@@ -337,6 +338,10 @@ def main() -> int:
         effective_release = args.release or os.environ.get("XIAOTAI_BUILD_PROFILE") == "release"
         for index, board in enumerate(selected):
             linux = board.data["platform"] == "linux"
+            if board.data["platform"] == "openkit" and args.all:
+                if effective_release or (not args.dry_run and sys.platform != "win32"):
+                    print(f"Skipping {board.id}: OpenKit requires a Windows development build.")
+                    continue
             if linux and effective_release and args.all:
                 print(f"Skipping {board.id}: Linux application builds are local only.")
                 continue
@@ -391,6 +396,10 @@ def main() -> int:
                         board.data, resolved_product, tirtc_sdk, tirtc_entry, release=effective_release
                     )
                     tirtc_warned = bool(warned_features)
+            elif board.data.get("platform") == "openkit":
+                if effective_release:
+                    raise ManifestError("OpenKit boards are in bring-up, release builds are disabled")
+                tirtc_sdk = cli_tirtc
             elif cli_tirtc is not None and str(cli_tirtc) != "":
                 raise ManifestError(f"--tirtc-dir requires a schema 2 ESP-IDF board (got {board.id})")
             tirtc_arg: Path | str | None = (
@@ -411,7 +420,11 @@ def main() -> int:
                 command, cwd = print_build(root, board, variant, override)
             if args.dry_run:
                 continue
-            if board.data["platform"] == "beken" and board.data["schema_version"] == 2:
+            if board.data["platform"] == "openkit":
+                import generate_3_0_config as gen
+
+                version, _ = gen.firmware_version(root)
+            elif board.data["platform"] == "beken" and board.data["schema_version"] == 2:
                 import generate_3_0_config as gen
 
                 product = override or Path(board_registry.COMPANION)

@@ -155,7 +155,7 @@ class BoardFacts:
         self.device = data["platform"] != "host"
         self.esp = data["platform"] == "esp-idf"
         self.camera = any(item.startswith("camera-") for item in self.caps)
-        self.network = any(item.startswith("wifi") or item.startswith("ethernet") for item in self.caps)
+        self.network = any(item == "cellular" or item.startswith(("wifi", "ethernet")) for item in self.caps)
 
 
 def read_json(path: Path) -> Any:
@@ -175,7 +175,7 @@ def relative(root: Path, path: Path) -> str:
 
 
 def registered_platform(target: Any) -> str | None:
-    """芯片已属哪个登记平台（boards/ 的 esp-idf、beken、linux）；不属任何一个时为 None。"""
+    """芯片已属哪个登记平台（boards/ 的 esp-idf、beken、linux、openkit）；不属任何一个时为 None。"""
     for platform, targets in board_registry.PLATFORM_TARGETS.items():
         if target in targets:
             return platform

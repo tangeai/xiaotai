@@ -1,0 +1,28 @@
+{
+  "schema_version": 2,
+  "id": "nt26f6d0-lite",
+  "vendor": "Lierda",
+  "model": "NT26F6D0 Lite",
+  "revision": null,
+  "platform": "openkit",
+  "target": "ec718pm",
+  "sdk": {"name": "OpenKit", "version": "1.7.0"},
+  "project_dir": "firmware/openkit/app",
+  "tier": "T1",
+  "capabilities": ["aec", "audio", "buttons", "cellular", "display"],
+  "resources": {"flash_bytes": 4194304, "psram_bytes": null},
+  "peripherals": {
+    "display": {"presence": "required", "kind": "text-oled", "part": "SSD1306", "width": 128, "height": 64, "color_bits": 1},
+    "microphone": {"presence": "required", "channels": 1},
+    "speaker": {"presence": "required", "channels": 1},
+    "buttons": {"presence": "required", "count": 3}
+  },
+  "keys": [
+    {"name": "aux1", "role": "user", "software_readable": true},
+    {"name": "main", "role": "user", "software_readable": true},
+    {"name": "aux2", "role": "user", "software_readable": true}
+  ],
+  "status": "bring-up",
+  "variants": [{"name": "default", "default": true}],
+  "migration": {"stage": "platform-project"}
+}

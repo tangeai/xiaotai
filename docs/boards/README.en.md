@@ -2,6 +2,18 @@
 
 [中文](README.md) · [English](README.en.md)
 
+## Lierda OpenKit
+
+[Build and verification guide (Chinese)](../openkit.md). These cellular targets are under development. Images built from this branch are pending hardware validation.
+
+| Board | Board ID | Display | Connectivity |
+|---|---|---|---|
+| [EC718PM Lite](nt26f6d0-lite/README.md) | `nt26f6d0-lite` | 128 × 64 OLED | 4G |
+| [EC718PM Pro](nt26f6d0-pro/README.md) | `nt26f6d0-pro` | 320 × 240 LCD | 4G |
+| [EC718HM Pro](nt26f9d0-pro/README.md) | `nt26f9d0-pro` | 320 × 240 LCD | 4G |
+
+## Other boards
+
 Check the physical model, choose matching firmware from [Downloads](../downloads.en.md), and follow that board's flashing guide.
 
 This page follows `boards/*/*/board.json`. Board IDs are permanent identities in builds, packages, and logs. Check the full model and PCB revision; firmware for the same chip is not necessarily interchangeable.

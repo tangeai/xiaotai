@@ -1,0 +1,767 @@
+--- a/user_main.c
++++ b/user_main.c
+@@ -174,5 +174,7 @@
+     return tirtc_platform_action(action);
+ }
+-void user_main(void)
++#include "xiaotai/terminal/terminal_assembly.h"
++
++void xiaotai_terminal_run_services(void)
+ {
+     bool ui_ready;
+--- a/media/audio_device.c
++++ b/media/audio_device.c
+@@ -244,4 +244,8 @@
+ #endif
+
++#include "xt_audio.h"
++
++static uint32_t xt_audio_ticket;
++
+ int demo_ai_audio_acquire(demo_ai_audio_owner_e owner, demo_ai_audio_lease_t *lease)
+ {
+@@ -252,4 +256,6 @@
+     demo_ai_audio_retry_recorder();
+ #endif
++    uint32_t ticket = xiaotai_terminal_open(XT_AUDIO, xt_audio_actor(owner));
++    if (!ticket) return DEMO_AI_AUDIO_ERR_BUSY;
+     liot_rtos_enter_critical();
+     if (s_audio_owner != DEMO_AI_AUDIO_OWNER_NONE) result = DEMO_AI_AUDIO_ERR_BUSY;
+@@ -257,4 +263,5 @@
+         if (++s_audio_generation == 0) ++s_audio_generation;
+         s_audio_owner = owner;
++        xt_audio_ticket = ticket;
+ #if TIRTC_RECORDER
+         if (owner==DEMO_AI_AUDIO_OWNER_RECORDER) {
+@@ -273,4 +280,5 @@
+     }
+     liot_rtos_exit_critical();
++    if (result) (void)xiaotai_terminal_close(XT_AUDIO, ticket);
+     if (!result) TIRTC_LOG_DEBUG("[AI-AUDIO] acquired owner=%u generation=%lu\r\n",
+                            (unsigned)owner, (unsigned long)lease->generation);
+@@ -280,4 +288,5 @@
+ int demo_ai_audio_release(demo_ai_audio_lease_t *lease)
+ {
++    uint32_t ticket = 0;
+     int result = 0;
+     liot_rtos_enter_critical();
+@@ -288,4 +297,6 @@
+     else if (s_active || (s_audio_ready && !s_stopped)) result = DEMO_AI_AUDIO_ERR_BUSY;
+     else {
++        ticket = xt_audio_ticket;
++        xt_audio_ticket = 0;
+         s_audio_owner = DEMO_AI_AUDIO_OWNER_NONE;
+         discard_capture_buffer();
+@@ -295,4 +306,5 @@
+     }
+     liot_rtos_exit_critical();
++    if (ticket) (void)xiaotai_terminal_close(XT_AUDIO, ticket);
+     if (!result) TIRTC_LOG_DEBUG("[AI-AUDIO] lease released\r\n");
+     return result;
+--- a/keys/tirtc_keys.c
++++ b/keys/tirtc_keys.c
+@@ -10,27 +10,11 @@
+ #include "liot_log.h"
+
+-#define KEY_DEBOUNCE_MS 80U
+-#define KEY_REPEAT_START_MS 600U
+-#define KEY_REPEAT_MS 200U
+-#define KEY_INVALID 255U
+-#define AI_KEY_DEBOUNCE_MS 40U
++#include "xiaotai/terminal/button_filter.h"
++#include "xiaotai/terminal/terminal_input.h"
+
+-static bool s_initialized, s_armed;
+-static uint8_t s_candidate = KEY_INVALID, s_stable = KEY_INVALID, s_active;
+-static uint32_t s_candidate_since, s_repeat_due;
+-static bool s_ai_initialized;
+-static uint8_t s_ai_candidate = KEY_INVALID, s_ai_stable = KEY_INVALID;
+-static uint32_t s_ai_candidate_since;
+-#if TIRTC_RECORDER
+-static uint32_t s_key2_start;
+-static bool s_key2_armed;
+-bool tirtc_keys_ai_held(uint32_t now_ms)
+-{
+-    if (!s_key2_armed || s_ai_stable != L_IO_LOW || s_ai_candidate != L_IO_LOW ||
+-        now_ms - s_key2_start < 1500U) return false;
+-    s_key2_armed = false;
+-    return true;
+-}
+-#endif
++static bool s_initialized, s_ai_initialized;
++static xiaotai_button_filter_t s_volume_keys, s_main_key;
++static xt_volume_gesture_t s_volume_gesture;
++static xt_main_gesture_t s_main_gesture;
+
+ static void ai_key_wakeup(void *arg) { (void)arg; }
+@@ -51,35 +35,15 @@
+     if (!s_ai_initialized) return false;
+     liot_gpiolvl_e level = Liot_WakeupPadGetLevel(L_WAKEUPAD_0);
+-    if (level != L_IO_LOW && level != L_IO_HIGH) {
+-        s_ai_candidate = s_ai_stable = KEY_INVALID;
+-#if TIRTC_RECORDER
+-        s_key2_armed = false;
+-#endif
+-        return false;
+-    }
+-    if (s_ai_candidate != (uint8_t)level) {
+-        s_ai_candidate = (uint8_t)level;
+-        s_ai_candidate_since = now_ms;
+-        return false;
+-    }
+-    if (s_ai_stable == s_ai_candidate ||
+-        (uint32_t)(now_ms - s_ai_candidate_since) < AI_KEY_DEBOUNCE_MS)
+-        return false;
+-    bool pressed = s_ai_stable == L_IO_HIGH && level == L_IO_LOW;
+-    s_ai_stable = s_ai_candidate;
+-#if TIRTC_RECORDER
+-    s_key2_armed = pressed;
+-    s_key2_start = now_ms;
+-#endif
+-    return pressed;
++    int down = level == L_IO_LOW ? 1 : level == L_IO_HIGH ? 0 : -1;
++    bool settled = xiaotai_button_settled(&s_main_key, down, now_ms, 40);
++    return xt_main_press(&s_main_gesture, down, settled, now_ms);
+ }
+
+-static void reset_input(void)
++#if TIRTC_RECORDER
++bool tirtc_keys_ai_held(uint32_t now_ms)
+ {
+-    s_armed = false;
+-    s_candidate = s_stable = KEY_INVALID;
+-    s_active = 0;
+-    s_candidate_since = s_repeat_due = 0;
++    return xt_main_held(&s_main_gesture, now_ms);
+ }
++#endif
+
+ int tirtc_keys_init(void)
+@@ -88,5 +52,4 @@
+     int stage = 1;
+     if (s_initialized) return 0;
+-    reset_input();
+     result = Liot_SetPinFunc(5, L_PIN_FUNC_0);
+     if (result) goto fail;
+@@ -111,49 +74,13 @@
+ {
+     liot_gpiolvl_e key0, key1;
+-    uint8_t raw;
+     if (!s_initialized) return 0;
+     key0 = Liot_GpioGetLevel(L_GPIO_20);
+     key1 = Liot_GpioGetLevel(L_GPIO_22);
+-    if ((key0 != L_IO_LOW && key0 != L_IO_HIGH) ||
+-        (key1 != L_IO_LOW && key1 != L_IO_HIGH)) {
+-        reset_input();
+-        return 0;
++    int mask = -1;
++    if ((key0 == L_IO_LOW || key0 == L_IO_HIGH) &&
++        (key1 == L_IO_LOW || key1 == L_IO_HIGH)) {
++        mask = (key0 == L_IO_LOW ? 1 : 0) | (key1 == L_IO_LOW ? 2 : 0);
+     }
+-    raw = (uint8_t)((key0 == L_IO_LOW ? 1U : 0U) |
+-                    (key1 == L_IO_LOW ? 2U : 0U));
+-    /* Immediately stop repeat on a chord/rollover. Rearm only after both
+-     * keys have been released for a complete debounce interval. */
+-    if (raw == 3U || (s_active && raw && raw != s_active)) {
+-        s_armed = false;
+-        s_active = 0;
+-    }
+-    if (raw != s_candidate) {
+-        s_candidate = raw;
+-        s_candidate_since = now_ms;
+-        return 0;
+-    }
+-    if ((uint32_t)(now_ms - s_candidate_since) < KEY_DEBOUNCE_MS) return 0;
+-    if (!raw) {
+-        /* A brief chord can disarm the keys without changing s_stable. */
+-        s_stable = 0;
+-        s_armed = true;
+-        s_active = 0;
+-        return 0;
+-    }
+-    if (s_stable != raw) {
+-        s_stable = raw;
+-        if (s_armed && raw != 3U) {
+-            s_active = raw;
+-            s_repeat_due = now_ms + KEY_REPEAT_START_MS;
+-            return raw == 1U ? -1 : 1;
+-        }
+-        return 0;
+-    }
+-    if (s_armed && s_active && raw == s_active &&
+-        (int32_t)(now_ms - s_repeat_due) >= 0) {
+-        /* A late caller never gets a burst of missed repeats. */
+-        s_repeat_due = now_ms + KEY_REPEAT_MS;
+-        return raw == 1U ? -1 : 1;
+-    }
+-    return 0;
++    bool settled = xiaotai_button_settled(&s_volume_keys, mask, now_ms, 80);
++    return xt_volume_step(&s_volume_gesture, mask, settled, now_ms);
+ }
+--- a/ai/ai_call_protocol.h
++++ b/ai/ai_call_protocol.h
+@@ -4,15 +4,8 @@
+ #include "../platform/json_guard.h"
+ #include "../contacts/tirtc_contacts.h"
+-typedef struct {
+-    char rpc_id[97], target[257], expected_id[129];
+-    tirtc_contact_scope_t scope;
+-    bool video, rpc_id_numeric;
+-} ai_call_request_t;
+-/* NULL = valid; otherwise a static protocol error status. Missing/invalid id
+- * leaves rpc_id empty, so the caller must neither execute nor reply. */
+-const char *ai_call_parse(const cJSON *root, ai_call_request_t *out);
+-bool ai_call_json_complete(const char *data, size_t length);
+-char *ai_call_reply_json(const char *id, bool ok, const char *status,
+-                         const char *message, bool wechat, bool video,
+-                         bool numeric_id);
++#include "call_compat.h"
++
++_Static_assert((int)XT_CONTACT_ANY == (int)TIRTC_CONTACT_ANY &&
++               (int)XT_CONTACT_WECHAT == (int)TIRTC_CONTACT_WECHAT &&
++               (int)XT_CONTACT_DEVICE == (int)TIRTC_CONTACT_DEVICE, "contact routing");
+ #endif
+--- a/recorder/recorder.h
++++ b/recorder/recorder.h
+@@ -5,28 +5,9 @@
+ #include <stdint.h>
+
+-#define REC_VISIBLE_BARS 44U
+-#define REC_BARS (REC_VISIBLE_BARS + 4U) /* brief LCD playout history */
+-typedef enum {
+-    REC_IDLE, REC_PREPARE, REC_CAPTURING, REC_SAVING, REC_CONNECT,
+-    REC_SENDING, REC_ACCEPTED, REC_PENDING, REC_FAILED, REC_REMOVING, REC_PAUSED,
+-    REC_SAVE_FAILED, REC_DAMAGED
+-} rec_state_t;
+-
+-typedef struct {
+-    rec_state_t state;
+-    uint32_t seconds, kept_seconds, wave_tick; /* seconds are playable audio */
+-    uint32_t elapsed_ms; /* time with microphone open, excluding pauses */
+-    uint8_t percent, wave[REC_BARS];
+-    bool retry, rolled, confirm, lagging;
+-    const char *detail; /* constant UI string, never server content */
+-} rec_view_t;
++#include "xiaotai/terminal/record_view.h"
+
+ /* All actions return promptly. Only the recorder workers own audio and files. */
+ const char *rec_open(void);
+ void rec_hold(void);
+-typedef enum {
+-    REC_SEND, REC_BACK, REC_DISCARD, REC_DISCARD_YES, REC_DISCARD_NO,
+-    REC_PAUSE, REC_RESUME, REC_FINISH
+-} rec_action_t;
+ void rec_choose(rec_action_t action);
+ void rec_leave(void);
+--- a/recorder/internal.h
++++ b/recorder/internal.h
+@@ -7,12 +7,6 @@
+
+ /* The device owns pending takes. Only audio leaves the local journal. */
+-#define REC_RATE 16000U
+-#define REC_FRAME 320U
+-#define REC_FPS 50U
+-#define REC_BYTES 40U
++#include "record_ogg.h"
+ #define REC_MINUTE (60U * REC_FPS)
+-#include "ogg.h"
+-#define REC_SLOTS 64U
+-#define REC_MAX_FRAMES (REC_SLOTS * REC_CLIP)
+ #define REC_BATCH 100U /* legacy two-second storage records */
+ #define REC_OWNER 16U
+@@ -75,6 +69,9 @@
+ } rec_reader_t;
+ /* Older files each contain their own OpusHead and OpusTags. */
+-#define REC_OGG_HEADERS 93U
+-bool rec_join_legacy(rec_reader_t *r, size_t length, uint32_t serial, bool last);
++static inline bool rec_join_legacy(rec_reader_t *r, size_t length, uint32_t serial, bool last)
++{
++    return rec_ogg_join(r->page, length, serial, last, !r->store->file[0].legacy,
++                        !r->start, r->offset, r->slot, &r->legacy_page);
++}
+ size_t rec_recording_bytes(const rec_store_t *s);
+ bool rec_reader_open(rec_reader_t *r, const rec_store_t *s);
+--- a/recorder/recorder.c
++++ b/recorder/recorder.c
+@@ -3,4 +3,6 @@
+  * Uploads require an explicit long press or a tap on the upload button. */
+ #include "internal.h"
++#include "xiaotai/terminal/record_actions.h"
++#include "record_level.h"
+ #include "transport.h"
+ #include "audio_device.h"
+@@ -77,25 +79,21 @@
+
+ /* Accept the first choice only. The key never confirms a deletion. */
+-static void choose_locked(rec_action_t action)
+-{
+-    if (view.state == REC_CAPTURING || view.state == REC_PAUSED) {
+-        if (stop) return;
+-        if (action == REC_FINISH) end_input_locked(true);
+-        else if (action == REC_PAUSE && view.state==REC_CAPTURING) {
+-            view.elapsed_ms = elapsed_locked();
+-            (void)demo_ai_audio_recorder_seal_locked();
+-            pause_requested=true;
+-        } else if (action == REC_RESUME && view.state==REC_PAUSED) pause_requested=false;
+-        return;
+-    }
+-    if ((view.state != REC_FAILED && view.state != REC_PENDING &&
+-         view.state != REC_SAVE_FAILED && view.state != REC_DAMAGED) ||
+-        leave || retry || discard || cancelled) return;
+-    if (view.confirm) {
+-        if (action == REC_DISCARD_YES) discard = true;
+-        if (action == REC_DISCARD_NO) view.confirm = false;
+-    } else if (action == REC_BACK) leave = true;
+-    else if (view.retry && action == REC_SEND) retry = true;
+-    else if ((view.retry || view.state == REC_DAMAGED) && action == REC_DISCARD) view.confirm = true;
++static void choose_locked(rec_action_t action, bool held)
++{
++    switch (xt_record_action(&view, action, held, stop, leave || retry || discard || cancelled)) {
++    case XT_RECORD_PAUSE:
++        view.elapsed_ms = elapsed_locked();
++        (void)demo_ai_audio_recorder_seal_locked();
++        pause_requested = true;
++        break;
++    case XT_RECORD_RESUME:  pause_requested = false; break;
++    case XT_RECORD_UPLOAD:  end_input_locked(true); break;
++    case XT_RECORD_RETRY:   retry = true; break;
++    case XT_RECORD_CLOSE:   leave = true; break;
++    case XT_RECORD_CONFIRM: view.confirm = true; break;
++    case XT_RECORD_KEEP:    view.confirm = false; break;
++    case XT_RECORD_DELETE:  discard = true; break;
++    default: break;
++    }
+ }
+
+@@ -103,5 +101,5 @@
+ {
+     liot_rtos_enter_critical();
+-    choose_locked(action);
++    choose_locked(action, false);
+     liot_rtos_exit_critical();
+ }
+@@ -110,8 +108,5 @@
+ {
+     liot_rtos_enter_critical();
+-    if (view.state == REC_CAPTURING || view.state == REC_PAUSED || view.state == REC_PREPARE) {
+-        if (!stop) end_input_locked(true);
+-    }
+-    else choose_locked(view.retry ? REC_SEND : REC_BACK);
++    choose_locked(REC_FINISH, true);
+     liot_rtos_exit_critical();
+ }
+@@ -154,28 +149,4 @@
+     }
+     liot_rtos_exit_critical();
+-}
+-
+-/* Meter only. Subtract the ADC offset and use mean absolute deviation
+- * so a single spike cannot light up an entire column. Never alter PCM. */
+-static unsigned wave_energy(const int16_t *pcm)
+-{
+-    int sum=0;
+-    for (unsigned i=0; i<REC_FRAME; ++i) sum+=pcm[i];
+-    int center=sum/(int)REC_FRAME;
+-    unsigned total=0;
+-    for (unsigned i=0; i<REC_FRAME; ++i) {
+-        int d=pcm[i]-center;
+-        total+=(unsigned)(d<0 ? -d : d);
+-    }
+-    return total/REC_FRAME;
+-}
+-
+-static uint8_t level(unsigned energy)
+-{
+-    /* Leave low-level room noise on the baseline. Keep headroom for
+-     * louder syllables without applying a gate to the recording. */
+-    if (energy<=160U) return 0;
+-    energy-=160U;
+-    return (uint8_t)(100U*energy/(energy+1150U));
+ }
+
+@@ -329,5 +300,5 @@
+         /* Two neighbouring 20 ms frames must support a peak. Reject
+          * isolated ADC startup clicks without filtering the recording. */
+-        unsigned energy=wave_energy(pcm);
++        unsigned energy=xt_wave_energy(pcm);
+         unsigned sustained=energy<last_energy ? energy : last_energy;
+         last_energy=energy;
+@@ -340,5 +311,5 @@
+         if (!(q->produced%5U)) {
+             memmove(view.wave,view.wave+1,REC_BARS-1U);
+-            view.wave[REC_BARS-1U]=level(peak);
++            view.wave[REC_BARS-1U]=xt_wave_level(peak);
+             ++view.wave_tick;
+             peak=0;
+--- a/video/tirtc_video_format.h
++++ b/video/tirtc_video_format.h
+@@ -111,67 +111,17 @@
+ }
+
+-/* Pack the centre crop inside an exclusive DMA lease. The source is either
+- * the verified 240-square or the generic 320x240 capture. The hardware
+- * encoder takes packed YUYV, so keep each crop row's chroma pairs together. */
++#include "xt_mjpeg.h"
++
+ static inline void tirtc_video_prepare_wx_square_yuyv(uint8_t *raw,
+                                                     unsigned capture_w,
+                                                     unsigned capture_h)
+ {
+-    if (capture_w == TIRTC_F9_WX_SQUARE_SIZE && capture_h == TIRTC_F9_WX_SQUARE_SIZE)
+-        return;
+-    const uint32_t source_stride = capture_w * 2U;
+-    const uint32_t output_stride = TIRTC_F9_WX_SQUARE_SIZE * 2U;
+-    const uint32_t top = (capture_h - TIRTC_F9_WX_SQUARE_SIZE) / 2U;
+-    const uint32_t left_bytes = capture_w - TIRTC_F9_WX_SQUARE_SIZE;
+-
+-    for (uint32_t row = 0; row < TIRTC_F9_WX_SQUARE_SIZE; ++row)
+-        memmove(raw + row * output_stride,
+-                raw + (top + row) * source_stride + left_bytes,
+-                output_stride);
++    (void)xt_yuyv_square(raw, capture_w, capture_h, TIRTC_F9_WX_SQUARE_SIZE);
+ }
+
+-typedef struct {
+-    uint32_t next;
+-    unsigned remainder;
+-} tirtc_video_rate_t;
+-
+-/* All comparisons use monotonic milliseconds; intervals must be <2^31 ms. */
+-static inline void tirtc_video_rate_reset(tirtc_video_rate_t *rate, uint32_t now)
+-{
+-    rate->next = now;
+-    rate->remainder = 0U;
+-}
+-
+-static inline bool tirtc_video_rate_due(const tirtc_video_rate_t *rate,
+-                                      uint32_t now)
+-{
+-    return (int32_t)(now - rate->next) >= 0;
+-}
+-
+-/* Advance once per admitted frame. Fractional milliseconds produce the
+- * exact frames-per-second cadence (83/83/84 for 12 FPS). A late worker never queues
+- * catch-up frames: once a whole interval elapsed, restart its cadence at now.
+- * Advancing before the deadline is harmless and does not consume a slot. */
+-static inline void tirtc_video_rate_advance_at(tirtc_video_rate_t *rate,
+-                                             uint32_t now, unsigned fps)
+-{
+-    unsigned fraction;
+-    uint32_t period;
+-    if (!tirtc_video_rate_due(rate, now)) return;
+-
+-    fraction = rate->remainder + 1000U % fps;
+-    period = 1000U / fps;
+-    if (fraction >= fps) {
+-        fraction -= fps;
+-        ++period;
+-    }
+-    if ((uint32_t)(now - rate->next) >= period) {
+-        rate->next = now;
+-        fraction = 1000U % fps;
+-        period = 1000U / fps;
+-    }
+-    rate->remainder = fraction;
+-    rate->next += period;
+-}
++typedef xt_frame_rate_t tirtc_video_rate_t;
++#define tirtc_video_rate_reset xt_frame_rate_reset
++#define tirtc_video_rate_due xt_frame_rate_due
++#define tirtc_video_rate_advance_at xt_frame_rate_advance_at
+
+ /* Advance from the deadline for an early start. This absorbs source jitter
+@@ -192,13 +142,5 @@
+ }
+
+-/* Keep the 12 fps phase through short RX or audio holds. Do not use a long
+- * stall as credit: successive admissions stay at least 3/4 period apart. */
+-static inline void tirtc_video_wx_tx_advance(tirtc_video_rate_t *rate,
+-                                            uint32_t now, unsigned fps)
+-{
+-    tirtc_video_rate_advance_at(rate, now, fps);
+-    const uint32_t earliest = now + 750U / fps;
+-    if ((int32_t)(earliest - rate->next) > 0) rate->next = earliest;
+-}
++#define tirtc_video_wx_tx_advance xt_frame_tx_advance
+
+ static inline void tirtc_video_rate_advance(tirtc_video_rate_t *rate, uint32_t now)
+--- a/video/tirtc_video.c
++++ b/video/tirtc_video.c
+@@ -1360,4 +1360,6 @@
+ }
+
++#include "xiaotai/terminal/terminal.h"
++
+ static void task(void *context)
+ {
+@@ -1387,5 +1389,9 @@
+ #endif
+         s_memory_paused=false;
+-        int error=hardware_open();
++        xiaotai_terminal_actor_t actor = owner == DEMO_TIRTC_OWNER_LIVE ? XT_LIVE :
++                                          owner == DEMO_TIRTC_OWNER_WECHAT ? XT_WECHAT :
++                                          owner == DEMO_TIRTC_OWNER_DEV_CHAT ? XT_CALL : XT_IDLE;
++        uint32_t ticket = xiaotai_terminal_open(XT_VIDEO, actor);
++        int error = ticket ? hardware_open() : VIDEO_ERROR_CLOSE;
+ #if TIRTC_F9_AV_FOCUS
+         uint8_t saved_priority=0;
+@@ -1633,5 +1639,8 @@
+         }
+ #endif
+-        while (!hardware_close()) liot_rtos_task_sleep_ms(25);
++        if (ticket) {
++            while (!hardware_close()) liot_rtos_task_sleep_ms(25);
++            (void)xiaotai_terminal_close(XT_VIDEO, ticket);
++        }
+ #if TIRTC_CALL_MEDIA_DIAGNOSTICS
+         media_video_report(owner,generation,true);
+--- a/runtime/tirtc_runtime.c
++++ b/runtime/tirtc_runtime.c
+@@ -2703,10 +2703,20 @@
+
+ #if TIRTC_RECORDER
++#include "xiaotai/terminal/terminal.h"
++
++static uint32_t xt_capture_ticket;
++
+ bool demo_tirtc_recorder_reserve(void)
+ {
++    uint32_t ticket = xiaotai_terminal_open(XT_CAPTURE, XT_RECORDER);
++    if (!ticket) return false;
+     liot_rtos_enter_critical();
+     bool idle = runtime_session_idle_locked();
+-    if (idle) s_recording = true;
+-    liot_rtos_exit_critical();
++    if (idle) {
++        xt_capture_ticket = ticket;
++        s_recording = true;
++    }
++    liot_rtos_exit_critical();
++    if (!idle) (void)xiaotai_terminal_close(XT_CAPTURE, ticket);
+     return idle;
+ }
+@@ -2715,6 +2725,9 @@
+ {
+     liot_rtos_enter_critical();
++    uint32_t ticket = xt_capture_ticket;
++    xt_capture_ticket = 0;
+     s_recording = false;
+     liot_rtos_exit_critical();
++    if (ticket) (void)xiaotai_terminal_close(XT_CAPTURE, ticket);
+ }
+ #endif
+@@ -3187,58 +3200,14 @@
+ }
+
+-int demo_tirtc_send_command(demo_tirtc_owner_e owner,
+-                            uint32_t session_generation,
+-                            uint32_t command,
+-                            const void *data,
+-                            uint32_t length)
+-{
+-    tirtc_conn_t hconn = runtime_active_acquire(owner, session_generation);
+-    int ret;
+-
+-    if (hconn == NULL)
+-    {
+-        return TIRTC_E_INVALID_HANDLE;
+-    }
+-    ret = TiRtcSendCommand(hconn, command, data, length);
+-    runtime_active_release(hconn);
+-    return ret;
+-}
+-
+-int demo_tirtc_send_audio(demo_tirtc_owner_e owner,
+-                          uint32_t session_generation,
+-                          const TIRTCFRAMEINFO *frame,
+-                          const void *data)
+-{
+-    tirtc_conn_t hconn;
+-    int ret;
+-
+-    if (frame == NULL || data == NULL)
+-    {
+-        return TIRTC_E_INVALID_PARAMETER;
+-    }
+-    hconn = runtime_active_acquire(owner, session_generation);
+-    if (hconn == NULL)
+-    {
+-        return TIRTC_E_INVALID_HANDLE;
+-    }
+-    ret = TiRtcSendAudioStream(hconn, frame, data);
+-    runtime_active_release(hconn);
+-    return ret;
+-}
+-
+-int demo_tirtc_subscribe_audio(demo_tirtc_owner_e owner,
+-                               uint32_t session_generation,
+-                               uint8_t stream_id)
+-{
+-    tirtc_conn_t hconn = runtime_active_acquire(owner, session_generation);
+-    int ret;
+-
+-    if (hconn == NULL)
+-    {
+-        return TIRTC_E_INVALID_HANDLE;
+-    }
+-    ret = TiRtcSubscribeAudio(hconn, stream_id);
+-    runtime_active_release(hconn);
+-    return ret;
++#include "terminal_conn.h"
++
++tirtc_conn_t xt_conn_acquire(demo_tirtc_owner_e owner, uint32_t generation)
++{
++    return runtime_active_acquire(owner, generation);
++}
++
++void xt_conn_release(tirtc_conn_t handle)
++{
++    runtime_active_release(handle);
+ }
+
+@@ -3255,60 +3224,7 @@
+ }
+
+-int demo_tirtc_send_video(demo_tirtc_owner_e owner,
+-                         uint32_t session_generation,
+-                         const TIRTCFRAMEINFO *frame, const void *data)
+-{
+-    tirtc_conn_t hconn;
+-    int ret;
+-    if (frame == NULL || data == NULL || frame->length == 0U)
+-        return TIRTC_E_INVALID_PARAMETER;
+-    hconn = runtime_video_acquire(owner, session_generation);
+-    if (hconn == NULL) return TIRTC_E_INVALID_HANDLE;
+-    ret = TiRtcSendVideoStream(hconn, frame, data);
+-    runtime_active_release(hconn);
+-    return ret;
+-}
+-
+-int demo_tirtc_subscribe_video(demo_tirtc_owner_e owner,
+-                              uint32_t session_generation, uint8_t stream_id)
+-{
+-    tirtc_conn_t hconn = runtime_video_acquire(owner, session_generation);
+-    int ret;
+-    if (hconn == NULL) return TIRTC_E_INVALID_HANDLE;
+-    ret = TiRtcSubscribeVideo(hconn, stream_id);
+-    runtime_active_release(hconn);
+-    return ret;
+-}
+-
+-int demo_tirtc_unsubscribe_video(demo_tirtc_owner_e owner,
+-                                uint32_t session_generation, uint8_t stream_id)
+-{
+-    tirtc_conn_t hconn = runtime_video_acquire(owner, session_generation);
+-    int ret;
+-    if (hconn == NULL) return TIRTC_E_INVALID_HANDLE;
+-    ret = TiRtcUnsubscribeVideo(hconn, stream_id);
+-    runtime_active_release(hconn);
+-    return ret;
+-}
+-
+-int demo_tirtc_get_send_buffer_used(demo_tirtc_owner_e owner,
+-                                    uint32_t session_generation,
+-                                    size_t *used_bytes)
+-{
+-    tirtc_conn_t hconn;
+-
+-    if (used_bytes == NULL)
+-    {
+-        return TIRTC_E_INVALID_PARAMETER;
+-    }
+-    *used_bytes = 0U;
+-    hconn = runtime_active_acquire(owner, session_generation);
+-    if (hconn == NULL)
+-    {
+-        return TIRTC_E_INVALID_HANDLE;
+-    }
+-    *used_bytes = TiRtcGetSendBufferUsed(hconn);
+-    runtime_active_release(hconn);
+-    return 0;
++tirtc_conn_t xt_conn_acquire_video(demo_tirtc_owner_e owner, uint32_t generation)
++{
++    return runtime_video_acquire(owner, generation);
+ }
+
+--- a/calls/tirtc_calls.c
++++ b/calls/tirtc_calls.c
+@@ -4,4 +4,5 @@
+ #include "tirtc_calls.h"
+ #include "calls_audio.h"
++#include "xiaotai/terminal/call_state.h"
+ #include "calls_protocol.h"
+ #include "../ai/tirtc_ai.h"
+@@ -833,14 +834,34 @@
+   if(!result){s_owned=true;s_callbacks=true;if(s_ui.incoming)set_phase(C_RING);else request_dial();}
+   else if((uint32_t)(tick()-s_phase_at)>=12000U)begin_close(result,false);
+- }else if(s_phase==C_RING){
+-  if(accept){s_accept_requested=false;if(s_ui.wechat)(void)start_connection(s_invite.peer,s_invite.token);
+-   else if(queue_job(0,J_INFO)){set_phase(C_DIAL);publish(TIRTC_CALL_CONNECTING,"正在接听",0);}}
+-  else if((uint32_t)(tick()-s_phase_at)>=45000U)begin_close(CALL_TIMEOUT,false);
+- }else if(s_phase==C_WX_NOTIFY){
+-  if(s_invite.peer[0]&&s_invite.token[0])(void)start_connection(s_invite.peer,s_invite.token);
+-  else if((uint32_t)(tick()-s_phase_at)>=30000U)begin_close(CALL_TIMEOUT,false);
+- }else if(s_phase==C_CONNECT){
+-  if(s_connect_done){
+-   if(s_connect_error){begin_close(s_connect_error,false);return;}
++ }else if(s_phase==C_RING || s_phase==C_WX_NOTIFY || s_phase==C_CONNECT || s_phase==C_CONFIRM){
++  /* Decide from a coherent snapshot. No effect runs under the lock. */
++  xt_call_setup_t setup = {0};
++  liot_rtos_enter_critical();
++  setup.stage = s_phase == C_RING ? XT_RING : s_phase == C_WX_NOTIFY ? XT_WAIT_ACCESS :
++                s_phase == C_CONNECT ? XT_CONNECT : XT_WAIT_CONFIRM;
++  setup.now = tick();
++  setup.since = s_phase_at;
++  setup.wechat = s_ui.wechat;
++  setup.incoming = s_ui.incoming;
++  setup.accept = accept;
++  setup.stopping = s_stop_requested;
++  setup.have_access = s_invite.peer[0] && s_invite.token[0];
++  setup.connect_done = s_connect_done;
++  setup.error = s_connect_error;
++  setup.have_peer = s_connection != NULL;
++  setup.answered = s_peer_answered;
++  setup.same_peer = s_dev_confirmed == s_connection;
++  const xt_call_action_t action = xt_call_next(&setup);
++  if (s_phase == C_RING && (action == XT_QUERY_ACCESS || action == XT_JOIN))
++   s_accept_requested = false;
++  liot_rtos_exit_critical();
++  switch (action) {
++  case XT_QUERY_ACCESS:
++   if (queue_job(0,J_INFO)) {set_phase(C_DIAL);publish(TIRTC_CALL_CONNECTING,"正在接听",0);}
++   break;
++  case XT_JOIN:
++   (void)start_connection(s_invite.peer,s_invite.token);
++   break;
++  case XT_CONFIRM_PEER:
+    if(!s_ui.wechat){
+     begin_device_confirmation();
+@@ -850,12 +871,10 @@
+    }
+    set_phase(C_CONFIRM);
+-  }else if((uint32_t)(tick()-s_phase_at)>=15000U)begin_close(CALL_TIMEOUT,false);
+- }else if(s_phase==C_CONFIRM){
+-  bool ready;
+-  liot_rtos_enter_critical();
+-  ready=s_connection&&!s_stop_requested&&((s_ui.wechat||s_ui.incoming)?s_peer_answered:s_dev_confirmed==s_connection);
+-  liot_rtos_exit_critical();
+-  if(ready)activate();
+-  else if((uint32_t)(tick()-s_phase_at)>=30000U)begin_close(CALL_TIMEOUT,false);
++   break;
++  case XT_ACTIVATE: activate(); break;
++  case XT_EXPIRE: begin_close(CALL_TIMEOUT,false); break;
++  case XT_FAIL: begin_close(setup.error,false); break;
++  case XT_WAIT: break;
++  }
+  }else if(s_phase==C_ACTIVE){
+   retry_device_confirmation();
+--- a/tirtc_app.mk
++++ b/tirtc_app.mk
+@@ -233,4 +233,6 @@
+ endif
+ CUSTOM_COBJSTEMP := $(patsubst $(TOP)/%.c,%.o,$(TIRTC_CFILES))
++XT_ROOT := $(TIRTC_DIR)/xt3
++include $(TOP)/$(XT_ROOT)/openkit.mk
+ CUSTOM_COBJS := $(addprefix $(BUILDDIR)/,$(CUSTOM_COBJSTEMP))
+ PP_FILES += $(CUSTOM_COBJS:.o=.pp)
