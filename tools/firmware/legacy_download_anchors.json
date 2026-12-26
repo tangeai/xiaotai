@@ -1,0 +1,6 @@
+{
+  "lckfb-esp32s3": {
+    "board_id": "lckfb-szpi-esp32s3",
+    "identity": "2.1.6+build.180"
+  }
+}
