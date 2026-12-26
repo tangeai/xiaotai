@@ -2,6 +2,9 @@
 #pragma once
 #include "internal.h"
 
+/* [init] Primary read only, before any driver fallback. */
+xiaotai_err_t net_store_boot_result(void);
+
 static inline void net_store_wipe(void *data, size_t size)
 {
     volatile unsigned char *bytes = data;

@@ -55,6 +55,8 @@ target_link_options(cloud_live_start PRIVATE
     LINKER:--wrap=xiaotai_cloud_service_session_create)
 if(TEST cloud_live_start)
     set_tests_properties(cloud_live_start PROPERTIES LABELS cloud TIMEOUT 30)
+    add_test(NAME cloud_live_start_ota_health COMMAND cloud_live_start ota_health)
+    set_tests_properties(cloud_live_start_ota_health PROPERTIES LABELS cloud TIMEOUT 30)
     foreach(case bind_fetch_retry bind_cancel_now bind_expiry bind_cancel bind_reconnect bind_task_retry)
         add_test(NAME cloud_live_start_${case} COMMAND cloud_live_start ${case})
         set_tests_properties(cloud_live_start_${case} PROPERTIES LABELS cloud TIMEOUT 40)

@@ -42,6 +42,7 @@
 #include "xiaotai_http_host.h"
 #include "xiaotai_kv_host.h"
 #include "xiaotai_mqtt_host.h"
+#include "xiaotai_os_host.h"
 
 enum {
     STEP_BOOT = 1,
@@ -97,6 +98,9 @@ static atomic_uint g_http_logins;
 static atomic_uint g_http_profiles;
 static char g_last_profile_json[2048];
 static atomic_bool fail_profile_once;
+static atomic_bool reject_profile;
+static bool boot_saved;
+static xiaotai_err_t boot_store_error;
 static atomic_uint g_http_contacts;
 static atomic_int g_fail_contacts_left;
 static atomic_uint g_mqtt_creates_plain;
@@ -211,7 +215,7 @@ static void prod_http_responder(void *ctx, const xiaotai_http_host_request_t *q,
             assert(strstr(json, "\"call\":{\"up_audio_mt\":[\"alaw\"]"));
             assert(strstr(json, "\"voip\":{\"up_audio_mt\":\"alaw\""));
             atomic_fetch_add(&g_http_profiles, 1U);
-            if (atomic_exchange(&fail_profile_once, false)) {
+            if (atomic_exchange(&fail_profile_once, false) || atomic_load(&reject_profile)) {
                 r->body = (const uint8_t *)"{\"code\":500}";
                 r->body_size = strlen((const char *)r->body);
                 return;
@@ -657,6 +661,9 @@ static void reset_harness(void)
     g_console_app_err = XIAOTAI_OK;
     g_fw_start_err = XIAOTAI_OK;
     g_delegate_fw_start = false;
+    boot_saved = false;
+    boot_store_error = XIAOTAI_OK;
+    atomic_store(&reject_profile, false);
     g_fail_ui_app_init = false;
 
     g_prepare_needs = XIAOTAI_NEED_NETWORK | XIAOTAI_NEED_DISPLAY | XIAOTAI_NEED_KEY;
@@ -1064,6 +1071,13 @@ xiaotai_err_t __wrap_xiaotai_framework_start(const xiaotai_framework_config_t *c
 }
 
 /* Direct test doubles for symbols outside xiaotai_live_start's link closure */
+xiaotai_err_t xiaotai_net_live_boot_wifi_saved(bool *out)
+{
+    if (boot_store_error) return boot_store_error;
+    *out = boot_saved;
+    return XIAOTAI_OK;
+}
+
 xiaotai_err_t xiaotai_net_live_snapshot(xiaotai_live_network_t *out)
 {
     if (!out) return XIAOTAI_ERR_INVALID_ARG;
@@ -3411,8 +3425,58 @@ static void test_bind_task_creation_failure_retries(void)
     assert(atomic_load(&g_live_bind_create_fail_left) == 0 && atomic_load(&g_http_reports) == 1U);
 }
 
+static void test_ota_health(void)
+{
+    const char *url = "http://ep.example.test/services";
+    assert(xiaotai_app_ota_health() == XIAOTAI_APP_OTA_PENDING);
+    reset_harness();
+    xiaotai_kv_host_clear();
+    g_delegate_fw_start = true;
+    g_fail_ui_app_init = true;
+    xiaotai_app_start(url, fake_boot);
+    assert(xiaotai_app_ota_health() == XIAOTAI_APP_OTA_START_FAILED);
+
+    reset_harness();
+    g_delegate_fw_start = true;
+    xiaotai_app_start(url, fake_boot);
+    assert(xiaotai_live_start_last_error() == XIAOTAI_OK);
+    xiaotai_os_host_advance_us(10000000);
+    assert(xiaotai_app_ota_health() == XIAOTAI_APP_OTA_READY);
+    xiaotai_app_start(url, fake_boot);
+    assert(xiaotai_live_start_last_error() == XIAOTAI_ERR_INVALID_STATE);
+    assert(xiaotai_app_ota_health() == XIAOTAI_APP_OTA_READY);
+    install_bound_identity();
+
+    /* The same persisted identity, but different initial network facts. */
+    for (unsigned i = 0; i < 4; ++i) {
+        reset_harness();
+        g_delegate_fw_start = true;
+        boot_saved = i >= 2;
+        if (i == 1) boot_store_error = XIAOTAI_FAIL;
+        xiaotai_http_host_set_responder(prod_http_responder, NULL, false);
+        xiaotai_app_start(url, fake_boot);
+        assert(xiaotai_live_start_last_error() == XIAOTAI_OK);
+        assert(xiaotai_identity_state() == XIAOTAI_IDENTITY_VALID);
+        assert(xiaotai_app_ota_health() == (i ? XIAOTAI_APP_OTA_PENDING : XIAOTAI_APP_OTA_READY));
+        if (i < 2) continue;
+        atomic_store(&reject_profile, i == 2);
+        const uint8_t mac[6] = {2, 3, 4, 5, 6, 7};
+        const xiaotai_args_t up = {.value = 1};
+        assert(!xiaotai_event_emit("net.live.mac", &up, mac, sizeof mac));
+        assert(!xiaotai_event_emit("net.up", &up, NULL, 0U));
+        assert(wait_snap(snap_resident_with_contacts, NULL, 5000U));
+        assert(xiaotai_app_ota_health() == (i == 2 ? XIAOTAI_APP_OTA_PENDING : XIAOTAI_APP_OTA_READY));
+    }
+    reset_harness();
+    xiaotai_kv_host_clear();
+}
+
 int main(int argc, char **argv)
 {
+    if (argc == 2 && !strcmp(argv[1], "ota_health")) {
+        test_ota_health();
+        return 0;
+    }
     if (argc == 2) {
         if (strcmp(argv[1], "p0_1") == 0) { test_p0_1_online_window_first_packet_not_dropped(); return 0; }
         if (strcmp(argv[1], "p0_2") == 0) { test_p0_2_online_stop_busy_retry_and_recovery(); return 0; }
