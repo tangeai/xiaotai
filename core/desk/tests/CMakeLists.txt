@@ -22,6 +22,27 @@ endif()
 
 xiaotai_host_test(desk_ui SOURCES desk_ui_test.c LINK xiaotai_desk TIMEOUT 30)
 
+xiaotai_host_test(desk_ota_transfer SOURCES live_ota_transfer_test.c ../src/live_ota_transfer.c
+    INCLUDE ../src INCLUDE_ONLY xiaotai_framework xiaotai_api xiaotai_port TIMEOUT 30)
+if(TEST desk_ota_transfer)
+    target_compile_definitions(desk_ota_transfer PRIVATE XIAOTAI_DESK_OTA=1)
+    target_link_options(desk_ota_transfer PRIVATE LINKER:--wrap=xiaotai_cloud_ota_download
+        LINKER:--wrap=xiaotai_delay_ms LINKER:--wrap=xiaotai_time_us)
+endif()
+
+foreach(case actions maintenance)
+    xiaotai_host_test(desk_ota_${case} SOURCES live_ota_${case}_test.c INCLUDE ../src
+        LINK xiaotai_desk xiaotai_hal TIMEOUT 30)
+    if(TEST desk_ota_${case})
+        target_link_options(desk_ota_${case} PRIVATE LINKER:--wrap=xiaotai_cloud_ota_query
+            LINKER:--wrap=xiaotai_cloud_ota_download LINKER:--wrap=xiaotai_cloud_ota_cancel)
+    endif()
+endforeach()
+if(TEST desk_ota_actions)
+    target_link_options(desk_ota_actions PRIVATE LINKER:--wrap=xiaotai_run LINKER:--wrap=xiaotai_task_create)
+    target_link_options(desk_ota_maintenance PRIVATE LINKER:--wrap=xiaotai_restart_request)
+endif()
+
 set(live_business_sources live_business_test.c view_devices.c ../../media/tests/camera_fixture.c)
 set(live_business_wraps LINKER:--wrap=xiaotai_board_selected LINKER:--wrap=xiaotai_lease_request LINKER:--wrap=xiaotai_lease_confirm_return LINKER:--wrap=xiaotai_run LINKER:--wrap=xiaotai_task_create LINKER:--wrap=xiaotai_mem_has_external)
 xiaotai_host_test(desk_live_business SOURCES ${live_business_sources} LINK xiaotai_desk xiaotai_hal INCLUDE ../src)

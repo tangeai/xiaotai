@@ -4,6 +4,7 @@
  * local-only room password projection, strict request validation with local
  * vs external origin separation, and A0 callback-slot injection. */
 #include "live_session_internal.h"
+#include "live_ota.h"
 
 #include <string.h>
 
@@ -120,7 +121,7 @@ static bool view_open_locked(void)
 void live_recompute_actions_locked(void)
 {
     uint64_t mask = 0U;
-    if (!g_live.registered) {
+    if (!g_live.registered || live_ota_held_locked()) {
         g_live.snap.actions = 0U;
         return;
     }
@@ -363,10 +364,16 @@ static xiaotai_err_t validate_request(const xiaotai_ui_request_t *req)
     for (size_t i = 0U; i < sizeof(req->reserved); ++i) {
         if (req->reserved[i] != 0U) return XIAOTAI_ERR_INVALID_ARG;
     }
-    if (req->action < XIAOTAI_UI_AI_START || req->action > XIAOTAI_UI_VIEW_TALKBACK_STOP) {
+    if (req->action < XIAOTAI_UI_AI_START || req->action > XIAOTAI_UI_OTA_RECHECK) {
         return XIAOTAI_ERR_INVALID_ARG;
     }
     switch (req->action) {
+    case XIAOTAI_UI_OTA_CHECK:
+    case XIAOTAI_UI_OTA_RECHECK:
+    case XIAOTAI_UI_OTA_CONFIRM_INSTALL:
+    case XIAOTAI_UI_OTA_CANCEL:
+        if (req->value || req->muted || !invite_is_zero(&req->invite)) return XIAOTAI_ERR_INVALID_ARG;
+        break;
     case XIAOTAI_UI_AI_START:
     case XIAOTAI_UI_ROOM_SYNC:
     case XIAOTAI_UI_ROOM_JOIN:
@@ -521,21 +528,31 @@ static void owner_drain_queue(void *ctx)
             --g_live.q_count;
             has = true;
         }
+        const bool held = live_ota_held_locked();
         live_lock_release();
         if (!has) break;
-        live_session_dispatch_request(&item.req, item.external);
+        if (!held) live_session_dispatch_request(&item.req, item.external);
+        else live_diag_count_stale();
         xiaotai_live_wipe(&item, sizeof item);
     }
 }
 
 static xiaotai_err_t post_impl(const xiaotai_ui_request_t *request, bool external)
 {
+    const bool ota = request && request->action >= XIAOTAI_UI_OTA_CHECK &&
+                     request->action <= XIAOTAI_UI_OTA_RECHECK;
+    if (ota && external) return XIAOTAI_ERR_NOT_ALLOWED;
     const xiaotai_err_t v = validate_request(request);
     if (v != XIAOTAI_OK) return v;
     if (external && action_is_local_only(request->action)) {
         return XIAOTAI_ERR_NOT_ALLOWED;
     }
     if (!live_lock_try_acquire()) return XIAOTAI_ERR_BUSY;
+    if (ota) {
+        const xiaotai_err_t result = live_ota_post_locked(request);
+        live_lock_release();
+        return result;
+    }
     xiaotai_err_t err = check_target_locked(request);
     if (err == XIAOTAI_OK) {
         if (g_live.q_count >= LIVE_QUEUE_CAP) {

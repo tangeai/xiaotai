@@ -6,6 +6,7 @@
  * - top-level owner request, RTC event, and RTC command routing
  * Domain state machines live in live_session_{view,call,room,ai}.c. */
 #include "live_session_internal.h"
+#include "live_ota.h"
 
 #include <string.h>
 
@@ -55,7 +56,7 @@ static void cancel_sys_pending_timer_locked(void)
 
 bool live_sess_system_busy_locked(void)
 {
-    return g_live.system_resetting || g_live.reprovision_in_progress ||
+    return live_ota_held_locked() || g_live.system_resetting || g_live.reprovision_in_progress ||
            g_live.sys_pending != LIVE_SYS_PENDING_NONE;
 }
 

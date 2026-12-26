@@ -323,7 +323,7 @@ endif()")
 )")
 
     _xt_prefix(_srcs "${repo_root}/core/desk"
-        src/desk.c src/desk_status.c src/live_business.c src/live_diagnostics.c
+        src/desk.c src/desk_status.c src/live_business.c src/live_diagnostics.c src/live_ota.c
         src/live_session.c src/live_session_view.c src/live_session_call.c src/live_session_busy.c
         src/live_session_room.c src/live_session_ai.c src/live_session_pending.c src/desk_ui.c)
     _xt_prefix(_incs "${repo_root}/core/desk" include)
