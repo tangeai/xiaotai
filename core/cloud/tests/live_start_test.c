@@ -98,6 +98,7 @@ static atomic_int g_live_bind_create_fail_left;
 static atomic_uint g_bind_budget_ms;
 static atomic_uint g_http_logins;
 static atomic_uint g_http_profiles;
+static atomic_uint g_ota_probes;
 static char g_last_profile_json[2048];
 static atomic_bool fail_profile_once;
 static atomic_bool reject_profile;
@@ -298,7 +299,9 @@ xiaotai_err_t __real_xiaotai_task_create(const xiaotai_task_config_t *cfg, xiaot
 xiaotai_err_t __wrap_xiaotai_task_create(const xiaotai_task_config_t *cfg, xiaotai_task_t *task)
 {
     if (cfg && cfg->name) {
-        if (strcmp(cfg->name, "live_online") == 0) {
+        if (strcmp(cfg->name, "live_ota") == 0) {
+            atomic_fetch_add(&g_ota_probes, 1U);
+        } else if (strcmp(cfg->name, "live_online") == 0) {
             assert(cfg->stack == XIAOTAI_MEM_BULK);
             if (atomic_load(&g_has_external_ram)) {
                 assert(cfg->stack_bytes >= 16384U);
@@ -714,6 +717,7 @@ static void reset_harness(void)
     atomic_store(&g_bind_budget_ms, 0U);
     atomic_store(&g_http_logins, 0U);
     atomic_store(&g_http_profiles, 0U);
+    atomic_store(&g_ota_probes, 0U);
     atomic_store(&g_http_contacts, 0U);
     atomic_store(&g_fail_contacts_left, 0);
     atomic_store(&g_mqtt_creates_plain, 0U);
@@ -1044,6 +1048,10 @@ xiaotai_err_t __wrap_xiaotai_hal_live_prepare(uint32_t *available_needs, xiaotai
     record_step(STEP_HAL_PREPARE);
     if (g_prepare_err != XIAOTAI_OK) return g_prepare_err;
     *available_needs = g_prepare_needs;
+    if (!(g_prepare_needs & XIAOTAI_NEED_DISPLAY)) {
+        *out = (xiaotai_live_display_t){.poll = fake_poll};
+        return XIAOTAI_OK;
+    }
     *out = (xiaotai_live_display_t){
         .width = 320U,
         .height = 240U,
@@ -2396,6 +2404,100 @@ static void test_issue_160_build_profile_fields_end_to_end_json(void)
     assert(strstr(voip_obj, "\"down_video_mt\":\"mjpeg\"") != NULL);
 }
 
+#ifdef XIAOTAI_LIVE_OTA_BUILD
+static bool video_view_ready(const xiaotai_ui_snapshot_t *snap)
+{
+    xiaotai_ui_video_view_t video;
+    if (xiaotai_ui_video_view(snap->revision, &video)) return false;
+    assert(video.up_mask);
+    if (g_prepare_needs & XIAOTAI_NEED_DISPLAY) {
+        assert(video.down_mask && video.duplex_mask);
+    } else {
+        assert(!video.down_mask && !video.duplex_mask);
+    }
+    return true;
+}
+
+static uint64_t guide_requested;
+
+static bool guide_ready(const xiaotai_ui_snapshot_t *snap)
+{
+    if (!snap_resident_with_contacts(snap)) return false;
+    assert(!snap->wechat_count && snap->contacts_generation);
+    /* Presence may publish another book while the previous intent is queued.
+     * Issue at most one accepted intent per book, never reuse a stale target. */
+    if (guide_requested != snap->contacts_generation) {
+        const xiaotai_ui_request_t dial = {.version = XIAOTAI_UI_CONTRACT_VERSION, .size = sizeof dial,
+            .action = XIAOTAI_UI_WECHAT_AUDIO_DIAL, .generation = snap->contacts_generation};
+        const xiaotai_err_t err = xiaotai_ui_post(&dial);
+        if (err == XIAOTAI_ERR_BUSY) return false;
+        assert(err == XIAOTAI_OK || err == XIAOTAI_ERR_INVALID_STATE);
+        guide_requested = dial.generation;
+        return false;
+    }
+    xiaotai_ui_wechat_view_t wx;
+    if (xiaotai_ui_wechat_view(snap->revision, &wx) || !wx.guide) return false;
+    assert(wx.guide == ((g_prepare_needs & XIAOTAI_NEED_DISPLAY)
+                            ? XIAOTAI_UI_WECHAT_SHOW_MINI_PROGRAM : XIAOTAI_UI_WECHAT_PROMPT_SCAN_DEVICE));
+    return true;
+}
+
+static void panel_http_responder(void *ctx, const xiaotai_http_host_request_t *q, xiaotai_http_host_reply_t *r)
+{
+    prod_http_responder(ctx, q, r);
+    if (!strstr(q->url, "/profile")) return;
+    char voip[512], call[512];
+    assert(extract_json_object(g_last_profile_json, "\"voip\":", voip, sizeof voip));
+    assert(extract_json_object(g_last_profile_json, "\"call\":", call, sizeof call));
+    assert(strstr(voip, "\"up_video_mt\":\"h264\""));
+    if (g_prepare_needs & XIAOTAI_NEED_DISPLAY) {
+        assert(strstr(call, "\"down_video_mt\":[\"mjpeg\"]"));
+        assert(strstr(voip, "\"screen_width\":640"));
+    } else {
+        assert(!strstr(call, "\"down_video_mt\""));
+        assert(strstr(voip, "\"down_video_mt\":\"none\""));
+        assert(strstr(voip, "\"screen_width\":1,") && strstr(voip, "\"screen_height\":1"));
+    }
+}
+
+/* The static board still advertises a camera, decoder and screen. The HAL
+ * returns success with just the peripherals that actually started. */
+static void test_panel_caps(uint32_t panel)
+{
+    reset_harness();
+    xiaotai_kv_host_clear();
+    xiaotai_http_host_set_responder(panel_http_responder, NULL, false);
+    atomic_store(&g_test_profile_board_mode, TEST_PROFILE_BOARD_FULL);
+    assert(!xiaotai_hal_init());
+    g_prepare_needs = XIAOTAI_NEED_NETWORK | XIAOTAI_NEED_KEY | XIAOTAI_NEED_CAMERA | panel;
+    g_delegate_fw_start = true;
+    xiaotai_app_start("http://ep.example.test/services", fake_boot);
+    assert(!xiaotai_live_start_last_error());
+    assert(g_net_init_calls == 1 && g_console_init_calls == 1 && g_installed_display.poll == fake_poll);
+    assert(!!g_installed_display.present == !!(panel & XIAOTAI_NEED_DISPLAY));
+    assert(atomic_load(&g_ota_probes) == (panel == (XIAOTAI_NEED_DISPLAY | XIAOTAI_NEED_TOUCH)));
+    assert(wait_snap(video_view_ready, NULL, 1000U));
+    install_bound_identity();
+    const uint8_t mac[] = {2, 3, 4, 5, 6, 7};
+    for (int gen = 1; gen <= 2; ++gen) {
+        if (gen == 2) {
+            assert(!xiaotai_event_emit("net.down", NULL, NULL, 0U));
+            assert(wait_snap(snap_offline, NULL, 3000U));
+        }
+        const unsigned profiles = atomic_load(&g_http_profiles);
+        const xiaotai_args_t up = {.value = gen};
+        assert(!xiaotai_event_emit("net.live.mac", &up, mac, sizeof mac));
+        assert(!xiaotai_event_emit("net.up", &up, NULL, 0U));
+        guide_requested = 0U;
+        assert(wait_snap(guide_ready, NULL, 5000U));
+        assert(wait_snap(video_view_ready, NULL, 1000U));
+        assert(atomic_load(&g_http_profiles) > profiles);
+    }
+    reset_harness();
+    atomic_store(&g_test_profile_board_mode, TEST_PROFILE_BOARD_NONE);
+}
+#endif
+
 static void test_profile_shutdown(void)
 {
     reset_harness();
@@ -3660,6 +3762,15 @@ static void test_ota_health(void)
 
 int main(int argc, char **argv)
 {
+#ifdef XIAOTAI_LIVE_OTA_BUILD
+    if (argc == 2 && !strcmp(argv[1], "panel_caps")) {
+        test_panel_caps(0);
+        test_panel_caps(XIAOTAI_NEED_TOUCH);
+        test_panel_caps(XIAOTAI_NEED_DISPLAY);
+        test_panel_caps(XIAOTAI_NEED_DISPLAY | XIAOTAI_NEED_TOUCH);
+        return 0;
+    }
+#endif
     if (argc == 2 && !strcmp(argv[1], "ota_health")) {
         test_ota_health();
         return 0;
