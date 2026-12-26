@@ -371,10 +371,12 @@ def render(board, quote):
             alt = spec.pop("alternate_address")
             lines.extend([
                 f'    uint8_t {role}_addr = {spec["address"]};',
-                f"    if (xiaotai_i2c_bus_probe(s_i2c, {role}_addr) != XIAOTAI_OK) {{",
+                f"    err = xiaotai_i2c_bus_probe(s_i2c, {role}_addr);",
+                "    if (err == XIAOTAI_ERR_NOT_FOUND) {",
                 f"        {role}_addr = {alt};",
-                f"        if (xiaotai_i2c_bus_probe(s_i2c, {role}_addr) != XIAOTAI_OK) return XIAOTAI_ERR_NOT_FOUND;",
+                f"        err = xiaotai_i2c_bus_probe(s_i2c, {role}_addr);",
                 "    }",
+                "    if (err != XIAOTAI_OK) return err;",
             ])
             spec["address"] = role + "_addr"
         if role == "buttons":
