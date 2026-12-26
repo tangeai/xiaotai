@@ -2550,6 +2550,7 @@ static void test_wifi_loss_fails_waiting_dial(void)
     const xiaotai_ui_snapshot_t s = snap_now();
     assert(s.call.generation != before && s.call.state == XIAOTAI_UI_CALL_IDLE &&
            s.call.end_reason == XIAOTAI_UI_CLOUD_FAILED);
+    assert(!strcmp(s.call.peer, "peer"));
     settle();
     puts("  [pass] wifi_loss_fails_waiting_dial");
 }
@@ -3700,6 +3701,7 @@ static void test_wechat_redial_during_cancel(void)
     const xiaotai_ui_call_t failed = snap_now().call;
     assert(failed.state == XIAOTAI_UI_CALL_IDLE && failed.generation > first);
     assert(failed.end_reason == XIAOTAI_UI_CLOUD_FAILED && wx_calls == 1 && !wx_cancel_count);
+    assert(!strcmp(failed.peer, "First") && failed.video && !snap_now().call_is_wechat);
 
     xiaotai_signal_give(&g_cloud.sub_audio_release);
     settle();
@@ -4928,6 +4930,62 @@ static void test_view_frames(void)
     live_set_view_playback_capable(true);
 }
 
+static void test_failed_dial_target(void)
+{
+    boot_env(5000, 5000);
+    xiaotai_cloud_service_contact contact = {
+        .source = XIAOTAI_CLOUD_SERVICE_CONTACT_DEVICE, .id = "dev-a", .name = "Kitchen",
+    };
+    g_cloud.call_request_err = XIAOTAI_FAIL;
+    assert(!xiaotai_live_set_contacts(&contact, 1U));
+    view_post(XIAOTAI_UI_VIDEO_DIAL, snap_now().contacts_generation);
+    const xiaotai_ui_snapshot_t first = snap_now();
+    assert(first.call.end_reason == XIAOTAI_UI_CLOUD_FAILED);
+    assert(!strcmp(first.call.peer, "Kitchen") && first.call.video && !first.call_is_wechat);
+    contact.name[0] = 0;
+    strcpy(contact.id, "dev-b");
+    assert(!xiaotai_live_set_contacts(&contact, 1U));
+    view_post(XIAOTAI_UI_DIAL, snap_now().contacts_generation);
+    const xiaotai_ui_snapshot_t second = snap_now();
+    assert(first.call.generation != second.call.generation && !second.call.video);
+    assert(!strcmp(second.call.peer, "dev-b"));
+    g_media.preferred = XIAOTAI_VIDEO_OFF;
+    view_post(XIAOTAI_UI_VIDEO_DIAL, snap_now().contacts_generation);
+    assert(!snap_now().call.video);
+}
+
+static void test_call_memory_flag(void)
+{
+    boot_env(5000, 5000);
+    for (unsigned i = 0; i < 4; ++i) {
+        g_media.prepare_status = i == 0U ? XIAOTAI_MEDIA_NO_MEMORY :
+                                 i == 3U ? XIAOTAI_MEDIA_IO : XIAOTAI_MEDIA_OK;
+        g_asm.pump_start_err = i == 1U ? XIAOTAI_ERR_NO_MEM : XIAOTAI_OK;
+        g_cloud.call_info_err = i == 2U ? XIAOTAI_FAIL : XIAOTAI_OK;
+        xiaotai_cloud_service_call_signal ring = {
+            .online_generation = 1U, .kind = XIAOTAI_CLOUD_SERVICE_CALL_INCOMING,
+            .room_id = "memory-0", .caller_id = "peer",
+        };
+        ring.room_id[7] += i;
+        assert(!xiaotai_live_feed_call_signal(&ring));
+        settle();
+        const uint64_t gen = snap_now().call.generation;
+        view_post(XIAOTAI_UI_ANSWER, gen);
+        const xiaotai_ui_snapshot_t s = wait_for_call_state(gen, XIAOTAI_UI_CALL_IDLE, 2000U);
+        assert(s.call.end_reason == (i == 2U ? XIAOTAI_UI_CLOUD_FAILED : XIAOTAI_UI_MEDIA_FAILED));
+        assert(s.no_memory == (i < 2U));
+        if (i == 0U) {
+            const xiaotai_cloud_service_contact peer = {.source = XIAOTAI_CLOUD_SERVICE_CONTACT_DEVICE, .id = "peer"};
+            assert(!xiaotai_live_set_contacts(&peer, 1U));
+            view_post(XIAOTAI_UI_DIAL, snap_now().contacts_generation);
+            const xiaotai_ui_snapshot_t dial = snap_now();
+            assert(dial.call.state == XIAOTAI_UI_CALL_DIALING && !dial.no_memory);
+            view_post(XIAOTAI_UI_HANGUP, dial.call.generation);
+            assert(snap_now().call.end_reason == XIAOTAI_UI_LOCAL_HANGUP && !snap_now().no_memory);
+        }
+    }
+}
+
 static void test_view_start(void)
 {
     boot_env(300, 300);
@@ -6118,6 +6176,15 @@ static void test_issue_313_ai_voice_control(void)
     assert(s.ai.state == XIAOTAI_UI_SESSION_IDLE && s.call.state == XIAOTAI_UI_CALL_DIALING);
     assert(strcmp(g_cloud.last_dial_peer, "dev-living") == 0);
     assert(g_cloud.cmd_history_count == 1U && strcmp(g_cloud.cmd_history[0], XIAOTAI_AI_WIRE_END_SESSION) == 0);
+
+    ai313_setup(false);
+    ai_rtc = ai313_start_active_ai();
+    g_cloud.call_request_err = XIAOTAI_FAIL;
+    feed_ai_cmd(ai_rtc, XIAOTAI_AI_WIRE_COMMAND,
+                "{\"jsonrpc\":\"2.0\",\"method\":\"call_intent\",\"params\":{\"contact_name\":\"客厅\"}}");
+    settle();
+    s = snap_now();
+    assert(s.call.end_reason == XIAOTAI_UI_CLOUD_FAILED && !s.no_memory && !strcmp(s.call.peer, "客厅"));
 
     /* 3. AI voice join room by 6-digit code (ai=5 > room=4: AI releases lease first!). */
     ai313_setup(false);
@@ -9963,6 +10030,8 @@ int main(int argc, char **argv)
     if (!only || !strcmp(only, "rel_a")) test_rel_a_closed_preempt_replay_busy();
     if (!only || !strcmp(only, "rel_b")) test_rel_b_view_io_done_queue_full_delivery();
     if (!only || !strcmp(only, "call_length")) test_call_length_after_hangup();
+    if (!only || !strcmp(only, "failed_dial")) test_failed_dial_target();
+    if (!only || !strcmp(only, "call_memory")) test_call_memory_flag();
     if (!only || !strcmp(only, "p0_watchdog_reset")) test_p0_watchdog_reentrant_reset();
     if (!only || !strcmp(only, "frames")) test_view_frames();
     if (!only) {

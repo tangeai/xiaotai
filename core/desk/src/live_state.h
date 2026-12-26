@@ -290,6 +290,11 @@ typedef struct {
     uint64_t fg_lease_draining_rtc_gen;
     live_pending_fg_t pending_fg;
     live_pending_dial_t pending_dial;
+    struct {
+        uint64_t generation;
+        char peer[65];
+        bool video;
+    } dial_target;
     bool answer_wait_lease_retry;
     bool voip_access_retry_pending;
     uint64_t voip_access_retry_gen;
