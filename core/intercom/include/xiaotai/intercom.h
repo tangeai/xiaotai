@@ -94,6 +94,25 @@ typedef struct {
  * device_id or with one too long; XIAOTAI_ERR_INVALID_STATE while running. */
 xiaotai_err_t xiaotai_intercom_configure(const xiaotai_intercom_config_t *config);
 
+struct xiaotai_cloud_service_session;
+struct xiaotai_cloud_service_access_ref;
+
+/* [glue] Configure once before framework start, in place of intercom_configure.
+ * Borrow the session until module shutdown. A null config or session returns
+ * XIAOTAI_ERR_INVALID_ARG. Mixing configurations or configuring while running
+ * returns XIAOTAI_ERR_INVALID_STATE. */
+typedef struct {
+    struct xiaotai_cloud_service_session *session;
+} xiaotai_intercom_cloud_config_t;
+xiaotai_err_t xiaotai_intercom_configure_cloud(const xiaotai_intercom_cloud_config_t *config);
+
+/* [owner] Same admission and errors as join. Require cloud configuration
+ * (XIAOTAI_ERR_INVALID_STATE) and a non-null room_connect reference
+ * (XIAOTAI_ERR_INVALID_ARG). Copy the reference before returning without
+ * extending its validity. The serial worker connects once after READY and
+ * submits room_rtc_join once after CONNECTED. OK means admission only. */
+xiaotai_err_t xiaotai_intercom_join_ref(const char *room, const struct xiaotai_cloud_service_access_ref *ref);
+
 typedef enum {
     XIAOTAI_INTERCOM_IDLE = 0,
     XIAOTAI_INTERCOM_LISTENING,  /* in the room, the floor is free */

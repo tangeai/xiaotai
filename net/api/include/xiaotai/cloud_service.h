@@ -21,7 +21,9 @@ typedef struct {
 typedef struct { xiaotai_cloud_service_identity identity; char fingerprint[18]; } xiaotai_cloud_service_login_fields;
 typedef struct { char fingerprint[18]; const xiaotai_cloud_service_identity *identity; } xiaotai_cloud_service_report_fields;
 typedef struct { uint64_t opaque[2]; } xiaotai_cloud_service_grant_ref;
-typedef struct { uint64_t opaque[2]; } xiaotai_cloud_service_access_ref;
+typedef struct xiaotai_cloud_service_access_ref {
+    uint64_t opaque[2];
+} xiaotai_cloud_service_access_ref;
 typedef struct { xiaotai_cloud_service_access_ref ref; uint32_t heartbeat_s; } xiaotai_cloud_service_access;
 typedef enum {
     XIAOTAI_CLOUD_SERVICE_PROFILE_OMIT = 0,
@@ -470,6 +472,24 @@ typedef struct {
     xiaotai_cloud_service_rtc_state state;
     xiaotai_err_t result;
 } xiaotai_cloud_service_rtc_event;
+
+/* ENDED 的可选详情，原 RTC 事件的长度与投递规则保持不变。
+ * ④a 在同代 ENDED 前最多投递一次详情，event 是对应 ENDED 的副本。
+ * 订阅方只缓存当前代原因，仍按原 ENDED 收尾，不等待详情，也不重复收尾。
+ * 缺失详情、未知值均按 UNKNOWN 处理。详情投递失败不得阻止原事件。 */
+#define XIAOTAI_EVENT_CLOUD_SERVICE_RTC_ENDED_DETAIL "cloud.service.rtc.ended_detail"
+typedef enum {
+    XIAOTAI_CLOUD_SERVICE_RTC_END_UNKNOWN = 0,
+    XIAOTAI_CLOUD_SERVICE_RTC_END_LOCAL,
+    XIAOTAI_CLOUD_SERVICE_RTC_END_REMOTE,
+    XIAOTAI_CLOUD_SERVICE_RTC_END_REFUSED,
+    XIAOTAI_CLOUD_SERVICE_RTC_END_TIMEOUT,
+    XIAOTAI_CLOUD_SERVICE_RTC_END_FAILED
+} xiaotai_cloud_service_rtc_end_reason;
+typedef struct {
+    xiaotai_cloud_service_rtc_event event;
+    xiaotai_cloud_service_rtc_end_reason reason;
+} xiaotai_cloud_service_rtc_ended_event;
 
 /* ②仲裁后每轮选择一个模式，generation 由调用方为本进程所有会话分配，
  * 非零、递增且不复用。④a独占后端、登录身份副本和单路连接，负责轮询和释放。
