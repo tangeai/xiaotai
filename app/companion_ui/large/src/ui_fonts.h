@@ -2,6 +2,9 @@
 #ifndef APP_UI_FONTS_H
 #define APP_UI_FONTS_H
 #include "lvgl.h"
+#if !LV_FONT_MONTSERRAT_24
+#error "The companion text font requires LV_FONT_MONTSERRAT_24=1"
+#endif
 #ifdef __cplusplus
 extern "C" {
 #endif

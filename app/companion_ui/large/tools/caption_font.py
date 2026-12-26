@@ -26,12 +26,19 @@ def charsets():
     return full & points, points - full
 
 
+def check_single_cmap(points):
+    # SPARSE_TINY has 16-bit list and range lengths. Glyph id 0 is reserved.
+    if not points or len(points) >= 65535 or points[-1] - points[0] + 1 > 65535:
+        raise ValueError("empty or oversized LVGL character map")
+
+
 def build(data, folder):
     from PIL import Image, ImageDraw, ImageFont
     full, extra = charsets()
     counts = {}
     for size in (24, 28, 36, 112):
         points = sorted(map(ord, " -0123456789:")) if size == 112 else sorted(full)
+        check_single_cmap(points)
         font = ImageFont.truetype(io.BytesIO(data), size)
         font.set_variation_by_axes([600 if size == 112 else 400])
         bitmap = bytearray()
@@ -105,6 +112,8 @@ def generate(font, points):
         glyphs.append(f"    {{{len(bitmap)},{advance},{w},{h},{x},{-y-h}}},")
         bitmap.extend((a << 6) | (b << 4) | (c << 2) | d
                       for a, b, c, d in zip(*[iter(pixels)] * 4))
+    if not codes:
+        raise ValueError("empty caption supplement")
     if len(codes) >= 65535:
         raise ValueError("LVGL glyph ID overflow")
     out = io.StringIO()
