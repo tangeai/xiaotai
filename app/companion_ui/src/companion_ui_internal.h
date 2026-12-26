@@ -7,6 +7,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "companion_actions.h"
 #include "xiaotai/companion_ui.h"
 #include "xiaotai/framework.h"
 #include "xiaotai/key_gesture.h"
@@ -161,11 +162,8 @@ typedef struct {
 companion_ui_state_t *companion_ui_state(void);
 
 /* Helpers in companion_ui.c */
-void companion_wipe(void *ptr, size_t len);
 void companion_copy(char *dst, size_t cap, const char *src);
 const char *companion_emotion_name(uint8_t index);
-xiaotai_err_t companion_post_action(uint8_t action, uint64_t generation, uint16_t value, uint8_t muted,
-                                    const xiaotai_ui_room_invite_t *invite);
 void companion_ensure_settings_cache(companion_ui_state_t *st);
 void companion_ensure_network_cache(companion_ui_state_t *st);
 void companion_ensure_diag_cache(companion_ui_state_t *st);

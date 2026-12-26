@@ -40,6 +40,20 @@ typedef struct {
     uint8_t reason;
 } live_sess_voip_rejection_t;
 
+#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
+/* Only the primary ring may acquire media. Pending offers carry a separate
+ * generation and timer, never an RTC handle or a resource lease. */
+#define LIVE_WAITING_CALLS 3U
+typedef struct {
+    xiaotai_ui_call_t call;
+    uint32_t timer;
+    int64_t deadline;
+    char room[64], peer[65];
+    live_sess_voip_rejection_t voip;
+    bool wechat;
+} live_waiting_call_t;
+#endif
+
 typedef struct {
     xiaotai_media_status_t media;
     xiaotai_err_t cloud;
@@ -67,10 +81,26 @@ typedef struct {
     live_sess_voip_attempt_t cancel_pending;
     live_sess_voip_rejection_t incoming;
     live_sess_voip_rejection_t reject_pending[2];
+#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
+    live_waiting_call_t waiting[LIVE_WAITING_CALLS];
+    unsigned waiting_count;
+#endif
 } live_sess_rt_t;
 
 live_sess_rt_t *live_sess_rt(void);
 #define g_sess (*live_sess_rt())
+
+#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
+static inline unsigned live_waiting_index_locked(uint64_t gen)
+{
+    for (unsigned i = 0; i < g_sess.waiting_count; ++i)
+        if (g_sess.waiting[i].call.generation == gen) return i;
+    return LIVE_WAITING_CALLS;
+}
+
+void live_sess_cancel_waiting_locked(void);
+void live_sess_drop_online_rings_locked(void);
+#endif
 
 static inline bool live_sess_deadline_expired(int64_t deadline_us)
 {
@@ -158,6 +188,11 @@ void live_sess_cancel_call_timers_locked(void);
 xiaotai_err_t live_sess_flush_voip_cancel(void);
 bool live_sess_has_voip_rejection_locked(void);
 bool live_sess_flush_voip_rejections(void);
+#if defined(XIAOTAI_LIVE_PACKET_AUDIO) && XIAOTAI_LIVE_PACKET_AUDIO
+void live_sess_inputs_worker(const live_ai_io_op_t *op);
+void live_sess_toggle_inputs_owner(uint64_t call, bool camera);
+void live_sess_inputs_done_owner(void *unused);
+#endif
 void live_sess_finish_call_owner(uint64_t gen, xiaotai_ui_call_reason_t reason, bool teardown_resources);
 void live_sess_on_answer_timeout(void *ctx);
 void live_sess_handover_complete_job(void *ctx);

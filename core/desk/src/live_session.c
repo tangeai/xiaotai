@@ -7,6 +7,10 @@
  * Domain state machines live in live_session_{view,call,room,ai}.c. */
 #include "live_session_internal.h"
 #include "live_ota.h"
+#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
+#include "live_watch.h"
+#include "local.h"
+#endif
 
 #include <string.h>
 
@@ -62,6 +66,9 @@ bool live_sess_system_busy_locked(void)
 
 void live_session_reset_timers_locked(void)
 {
+#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
+    live_sess_cancel_waiting_locked();
+#endif
     live_sess_cancel_call_timers_locked();
     live_sess_cancel_room_timer_locked();
     live_sess_cancel_ai_connect_timer_locked();
@@ -203,6 +210,9 @@ void live_session_prepare_reset(void)
      * BUSINESS or references g_live/cloud_session. */
     while (xiaotai_live_wait_workers_idle(200U) != XIAOTAI_OK) {
     }
+#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
+    live_watch_quiesced();
+#endif
     drain_pending_cloud_for_reset();
 }
 
@@ -279,6 +289,9 @@ xiaotai_media_status_t live_sess_stop_media_for_gen(uint64_t generation)
     if (g_live.media_started && g_live.media_gen == generation) {
         g_live.media_started = false;
         g_live.media_gen = 0U;
+#if defined(XIAOTAI_LIVE_SURFACE_IO) && XIAOTAI_LIVE_SURFACE_IO
+        live_publish_locked(); /* The displayed generation changed, even on a same-call rebind. */
+#endif
         started = true;
     }
     stop = live_media_ops()->stop;
@@ -1167,6 +1180,9 @@ void live_session_on_lease_event(const xiaotai_event_t *event, void *ctx)
     if (!live_sess_enter_operation()) return;
 
     const xiaotai_lease_event_t ev = *(const xiaotai_lease_event_t *)event->data;
+#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
+    live_watch_lease_owner(&ev);
+#endif
 
     switch (ev.change) {
     case XIAOTAI_LEASE_GRANTED: {
@@ -1518,6 +1534,16 @@ static void execute_ai_io_op(live_ai_io_op_t *op)
     case LIVE_VIEW_UNSUBSCRIBE:
         live_sess_view_exec_io_op(op);
         break;
+#if defined(XIAOTAI_LIVE_PACKET_AUDIO) && XIAOTAI_LIVE_PACKET_AUDIO
+    case LIVE_CALL_INPUTS:
+        live_sess_inputs_worker(op);
+        break;
+#endif
+#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
+    case LIVE_LOCAL_MEDIA:
+        live_watch_worker();
+        break;
+#endif
     case LIVE_CALL_INFO:
     case LIVE_CALL_SUBSCRIBE:
         live_sess_call_exec_io_op(op);
@@ -1556,7 +1582,11 @@ static void ai_io_worker(void *arg)
         g_live.ai_io_head = (g_live.ai_io_head + 1U) % LIVE_AI_IO_CAP;
         --g_live.ai_io_count;
         const live_ai_io_kind_t kind = queued->kind;
-        const bool wire = kind == LIVE_CALL_INFO || kind == LIVE_CALL_SUBSCRIBE || kind == LIVE_ROOM_COMMAND ||
+        const bool wire =
+#if defined(XIAOTAI_LIVE_PACKET_AUDIO) && XIAOTAI_LIVE_PACKET_AUDIO
+                          kind == LIVE_CALL_INPUTS ||
+#endif
+                          kind == LIVE_CALL_INFO || kind == LIVE_CALL_SUBSCRIBE || kind == LIVE_ROOM_COMMAND ||
                           kind == LIVE_ROOM_LEAVE || kind == LIVE_VIEW_SUBSCRIBE ||
                           kind == LIVE_VIEW_UNSUBSCRIBE || kind == LIVE_AI_IO_TOOL_HANDOFF ||
                           kind == LIVE_CALL_DIAL || kind == LIVE_AI_IO_HANDOFF_ROOM;
@@ -1801,7 +1831,7 @@ void live_sess_dispatch_request_impl(const xiaotai_ui_request_t *req, bool exter
         unsigned out_vol = 60U;
         bool out_muted = false;
         live_lock_acquire();
-        const bool supported = key > 0 && key <= XIAOTAI_UI_SETTING_HOME_EMOTION &&
+        const bool supported = key > 0 && key <= XIAOTAI_UI_SETTING_WAKE_SENSITIVITY &&
                                (g_live.settings_view.supported_mask & (UINT32_C(1) << key)) != 0U;
         if (!live_sess_system_busy_locked() && supported) {
             applied = true;
@@ -1843,6 +1873,14 @@ void live_sess_dispatch_request_impl(const xiaotai_ui_request_t *req, bool exter
                 g_live.settings_view.ai_vision = (uint8_t)val;
                 g_live.snap.ai_vision_active = (uint8_t)val;
                 break;
+#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
+            case XIAOTAI_UI_SETTING_WAKE_SENSITIVITY:
+                if (g_live.wake.sensitivity != val) {
+                    g_live.wake.sensitivity = (uint8_t)val;
+                    if (!++g_live.local_revisions.wake) ++g_live.local_revisions.wake;
+                }
+                break;
+#endif
             case XIAOTAI_UI_SETTING_HOME_EMOTION:
                 g_live.settings_view.home_emotion = (uint8_t)val;
                 g_live.snap.home_emotion_index = (uint8_t)val;

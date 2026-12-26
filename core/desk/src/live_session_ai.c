@@ -6,6 +6,10 @@
 #include <string.h>
 
 #include "xiaotai/ai_wire.h"
+#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
+#include "ai_interrupt.h"
+#include "local.h"
+#endif
 #include "xiaotai/port/log.h"
 
 void live_sess_cancel_ai_connect_timer_locked(void)
@@ -128,6 +132,12 @@ void live_sess_clear_ai_protocol_locked(void)
     g_live.ai_handshake_acked = false;
     clear_caption_locked();
     g_live.ai_round_started = false;
+#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
+    g_live.ai_drain_deadline = 0;
+    g_live.ai_await_begin = false;
+    g_live.ai_interrupt_size = 0;
+    xiaotai_live_wipe(g_live.ai_interrupt_packet, sizeof g_live.ai_interrupt_packet);
+#endif
     g_live.ai_fail_pending = false;
     g_live.ai_fail_biz_gen = 0U;
     g_live.ai_fail_rtc_gen = 0U;
@@ -654,6 +664,9 @@ void live_sess_ai_exec_io_op(live_ai_io_op_t *op)
             const xiaotai_err_t cerr =
                 op->cops.rtc_send_command(op->cs, op->rtc_gen, op->word, op->payload, op->payload_len);
             if (cerr != XIAOTAI_OK) {
+#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
+                if (op->interrupt) post_ai_io_fail(op->biz_gen, op->rtc_gen, "interrupt_send", cerr, true);
+#endif
                 XIAOTAI_LOGW(LIVE_TAG, "ai command send failed: gen=%llu rtc_gen=%llu word=0x%lx err=%d",
                              (unsigned long long)op->biz_gen, (unsigned long long)op->rtc_gen,
                              (unsigned long)op->word, (int)cerr);
@@ -1017,7 +1030,13 @@ void live_sess_continue_ai_with_lease_owner(uint64_t gen)
         .video = XIAOTAI_VIDEO_OFF,
     };
     xiaotai_media_status_t mst = XIAOTAI_MEDIA_OK;
+#if defined(XIAOTAI_LIVE_PACKET_AUDIO) && XIAOTAI_LIVE_PACKET_AUDIO
+    const xiaotai_media_audio_pair_t formats = {XIAOTAI_AUDIO_UP_OPUS_16K, XIAOTAI_AUDIO_DOWN_OPUS_16K_PACKET};
+    mst = mops->prepare_audio ? mops->prepare_audio(rtc_gen, &mcfg, XIAOTAI_PLAYBACK_BURST,
+                                                    XIAOTAI_H264_LIVE, formats) : XIAOTAI_MEDIA_UNSUPPORTED;
+#else
     if (mops->prepare_profile) mst = mops->prepare_profile(rtc_gen, &mcfg, XIAOTAI_PLAYBACK_BURST, XIAOTAI_H264_LIVE);
+#endif
     if (mst == XIAOTAI_MEDIA_OK) {
         live_lock_acquire();
         g_live.media_started = true;
@@ -1149,6 +1168,73 @@ void live_sess_start_ai_owner(void)
     live_publish_locked();
     live_lock_release();
 }
+
+#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
+/* The desk owner is the only thread allowed to cancel a turn or retire
+ * the foreground session. In particular, never send a new command after
+ * end_session. At that point a local cut completes the pending close. */
+void live_local_interrupt_owner(uint64_t generation)
+{
+    if (!live_sess_enter_operation()) return;
+    live_ai_io_op_t op = {.kind = LIVE_AI_IO_SEND_CMD, .biz_gen = generation,
+                           .word = XIAOTAI_AI_WIRE_COMMAND, .interrupt = true};
+    live_lock_acquire();
+    bool valid = generation && g_live.snap.ai.generation == generation &&
+                 g_live.snap.ai.state == XIAOTAI_UI_SESSION_ACTIVE && g_live.ai_handshake_acked &&
+                 !g_live.ai_handoff_pending && g_live.fg_rtc_gen && !g_live.ai_io_stopping;
+    const bool ending = valid && g_live.ai_drain_deadline;
+    if (valid) {
+        op.rtc_gen = g_live.fg_rtc_gen;
+        op.cs = g_live.cloud_session;
+        op.cops = g_live.cloud_ops;
+        op.payload_len = g_live.ai_interrupt_size;
+        memcpy(op.payload, g_live.ai_interrupt_packet, op.payload_len);
+        clear_caption_locked();
+        g_live.ai_await_begin = !ending;
+        g_live.snap.ai_phase = XIAOTAI_UI_AI_LISTENING;
+        g_live.snap.ai_speaker = XIAOTAI_UI_SPEAKER_NONE;
+        live_publish_locked();
+    }
+    live_lock_release();
+    if (valid) {
+        const xiaotai_live_media_ops_t *media = live_media_ops();
+        if (media->flush_playback) (void)media->flush_playback(op.rtc_gen);
+        if (ending) {
+            (void)live_sess_teardown_fg_activity_owner();
+        } else {
+            xiaotai_err_t err = op.cs && op.cops.rtc_send_command && op.payload_len
+                ? live_sess_enqueue_ai_io(&op) : XIAOTAI_ERR_INVALID_STATE;
+            if (err) fail_ai_session_owner(generation, op.rtc_gen, "interrupt", err, true);
+        }
+    }
+    xiaotai_live_wipe(&op, sizeof op);
+    live_sess_leave_operation();
+}
+
+void live_local_finish_ai_owner(void)
+{
+    live_lock_acquire();
+    const int64_t deadline = g_live.ai_drain_deadline;
+    const uint64_t rtc = g_live.fg_rtc_gen;
+    const bool active = deadline && rtc && g_live.snap.ai.state == XIAOTAI_UI_SESSION_ACTIVE &&
+                        !g_live.ai_handoff_pending && !g_live.ai_io_stopping;
+    live_lock_release();
+    if (!active || !live_sess_enter_operation()) return;
+    const xiaotai_live_media_ops_t *media = live_media_ops();
+    bool drained = false;
+    uint64_t completed = 0;
+    xiaotai_media_status_t rc = media->progress ? media->progress(rtc, true, &drained, &completed)
+                                               : XIAOTAI_MEDIA_UNSUPPORTED;
+    if (drained || (rc != XIAOTAI_MEDIA_OK && rc != XIAOTAI_MEDIA_BUSY) || xiaotai_time_us() >= deadline) {
+        live_lock_acquire();
+        bool same = g_live.fg_rtc_gen == rtc && g_live.ai_drain_deadline == deadline &&
+                    g_live.snap.ai.state == XIAOTAI_UI_SESSION_ACTIVE && !g_live.ai_handoff_pending;
+        live_lock_release();
+        if (same) (void)live_sess_teardown_fg_activity_owner();
+    }
+    live_sess_leave_operation();
+}
+#endif
 
 void live_sess_ai_submit_action_owner(uint64_t generation)
 {
@@ -2472,11 +2558,22 @@ void live_sess_ai_on_rtc_command(const xiaotai_cloud_service_rtc_command_event *
             live_sess_leave_operation();
             return;
         }
+#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
+        uint8_t cut[XIAOTAI_AI_WIRE_REQUEST_MAX];
+        const size_t cut_len = ai_wire_interrupt_for_reply(ev->data, size, cut, sizeof cut);
+#endif
         live_lock_acquire();
         if (g_live.snap.ai.generation == biz_gen && g_live.fg_rtc_gen == ev->generation) {
             live_sess_cancel_ai_handshake_timer_locked();
+#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
+            g_live.ai_interrupt_size = cut_len;
+            if (cut_len) memcpy(g_live.ai_interrupt_packet, cut, cut_len);
+#endif
         }
         live_lock_release();
+#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
+        xiaotai_live_wipe(cut, sizeof cut);
+#endif
 
         live_sess_ai_start_pump_owner(ev->generation);
         break;
@@ -2492,6 +2589,12 @@ void live_sess_ai_on_rtc_command(const xiaotai_cloud_service_rtc_command_event *
         if (!handshake_acked || !s_wire_msg.from_ai) break;
         live_lock_acquire();
         if (g_live.snap.ai.generation == biz_gen && g_live.fg_rtc_gen == ev->generation) {
+#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
+            if (g_live.ai_await_begin || g_live.ai_drain_deadline) {
+                live_lock_release();
+                break;
+            }
+#endif
             caption_locked(&s_wire_msg);
             g_live.snap.ai_phase = XIAOTAI_UI_AI_SPEAKING;
             g_live.snap.ai_speaker = XIAOTAI_UI_SPEAKER_ASSISTANT;
@@ -2501,8 +2604,24 @@ void live_sess_ai_on_rtc_command(const xiaotai_cloud_service_rtc_command_event *
         break;
     case XIAOTAI_AI_WIRE_ROUND_START:
         if (!handshake_acked) break;
+#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
+        /* A local tap and the worker sending it are separated by a
+         * queue. Flush any tail admitted in between before BEGIN is
+         * acknowledged to the transport. No device I/O under live_lock. */
+        live_lock_acquire();
+        bool cut = g_live.ai_await_begin && g_live.fg_rtc_gen == ev->generation;
+        live_lock_release();
+        if (cut && live_media_ops()->flush_playback)
+            (void)live_media_ops()->flush_playback(ev->generation);
+#endif
         live_lock_acquire();
         if (g_live.snap.ai.generation == biz_gen && g_live.fg_rtc_gen == ev->generation) {
+#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
+            if (g_live.ai_await_begin) {
+                g_live.ai_await_begin = false;
+                live_publish_locked();
+            }
+#endif
             finish_caption_locked();
             if (g_live.ai_round_started) {
                 ++g_live.snap.rounds;
@@ -2527,6 +2646,9 @@ void live_sess_ai_on_rtc_command(const xiaotai_cloud_service_rtc_command_event *
         }
         live_lock_acquire();
         if (g_live.snap.ai.generation == biz_gen && g_live.fg_rtc_gen == ev->generation) {
+#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
+            if (s_wire_msg.kind == XIAOTAI_AI_WIRE_INTERRUPT) g_live.ai_await_begin = true;
+#endif
             if (s_wire_msg.kind == XIAOTAI_AI_WIRE_INTERRUPT) clear_caption_locked();
             else finish_caption_locked();
             g_live.snap.ai_phase = XIAOTAI_UI_AI_LISTENING;
@@ -2538,6 +2660,22 @@ void live_sess_ai_on_rtc_command(const xiaotai_cloud_service_rtc_command_event *
     case XIAOTAI_AI_WIRE_END:
         XIAOTAI_LOGI(LIVE_TAG, "ai remote end_session: gen=%llu rtc_gen=%llu", (unsigned long long)biz_gen,
                      (unsigned long long)ev->generation);
+#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
+        if (handshake_acked) {
+            live_lock_acquire();
+            bool can_drain = g_live.fg_rtc_gen == ev->generation &&
+                g_live.snap.ai.state == XIAOTAI_UI_SESSION_ACTIVE && !g_live.ai_handoff_pending;
+            if (can_drain && !g_live.ai_drain_deadline) {
+                g_live.ai_drain_deadline = xiaotai_time_us() + 15000000;
+                live_publish_locked();
+            }
+            live_lock_release();
+            if (can_drain) {
+                live_local_finish_ai_owner();
+                break;
+            }
+        }
+#endif
         (void)live_sess_teardown_fg_activity_owner();
         break;
     case XIAOTAI_AI_WIRE_INVALID:

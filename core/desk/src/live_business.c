@@ -5,6 +5,9 @@
  * vs external origin separation, and A0 callback-slot injection. */
 #include "live_session_internal.h"
 #include "live_ota.h"
+#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
+#include "local.h"
+#endif
 
 #include <string.h>
 
@@ -254,6 +257,9 @@ void live_recompute_actions_locked(void)
         break;
     }
 
+#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
+    if (!sys_busy && !g_live.local_stopping) mask |= live_local_actions_locked(busy || view_open);
+#endif
     g_live.snap.actions = mask;
 }
 
@@ -341,13 +347,27 @@ static bool setting_value_valid(uint8_t key, uint16_t value)
         return value <= XIAOTAI_UI_ACK_TONE_MALE;
     case XIAOTAI_UI_SETTING_HOME_EMOTION:
         return value <= 22U;
+#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
+    case XIAOTAI_UI_SETTING_WAKE_SENSITIVITY:
+        return value >= 1U && value <= 100U;
+#endif
     default:
         return false;
     }
 }
 
+#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
+static bool is_local_ui_action(uint8_t action)
+{
+    return action >= XIAOTAI_UI_AI_INTERRUPT && action <= XIAOTAI_UI_ALERT_DISARM;
+}
+#endif
+
 static bool action_is_local_only(uint8_t action)
 {
+#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
+    if (is_local_ui_action(action)) return action != XIAOTAI_UI_AI_INTERRUPT;
+#endif
     return action == XIAOTAI_UI_BIND_CONFIRM ||
            action == XIAOTAI_UI_BIND_RETRY ||
            action == XIAOTAI_UI_BIND_CANCEL ||
@@ -361,6 +381,13 @@ static xiaotai_err_t validate_payload(const xiaotai_ui_request_t *req)
     for (size_t i = 0U; i < sizeof(req->reserved); ++i) {
         if (req->reserved[i] != 0U) return XIAOTAI_ERR_INVALID_ARG;
     }
+#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
+    if (is_local_ui_action(req->action)) {
+        if ((req->muted && req->action != XIAOTAI_UI_SOUND_CONTROL) || !invite_is_zero(&req->invite))
+            return XIAOTAI_ERR_INVALID_ARG;
+        return live_local_validate(req);
+    }
+#endif
     if (req->action < XIAOTAI_UI_AI_START || req->action > XIAOTAI_UI_OTA_RECHECK) {
         return XIAOTAI_ERR_INVALID_ARG;
     }
@@ -485,6 +512,12 @@ static xiaotai_err_t check_target_locked(const xiaotai_ui_request_t *req)
         break;
     case XIAOTAI_UI_ANSWER:
     case XIAOTAI_UI_REJECT:
+#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
+        if (g_live.snap.call.state == XIAOTAI_UI_CALL_RINGING &&
+            live_waiting_index_locked(req->generation) != LIVE_WAITING_CALLS) break;
+#endif
+        if (req->generation != g_live.snap.call.generation) return XIAOTAI_ERR_INVALID_STATE;
+        break;
     case XIAOTAI_UI_HANGUP:
     case XIAOTAI_UI_CALL_MIC_TOGGLE:
     case XIAOTAI_UI_CALL_CAMERA_TOGGLE:
@@ -498,7 +531,11 @@ static xiaotai_err_t check_target_locked(const xiaotai_ui_request_t *req)
         if (req->generation != g_live.snap.binding.generation) return XIAOTAI_ERR_INVALID_STATE;
         break;
     case XIAOTAI_UI_SETTING_SET:
+#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
+        if (req->muted == 0U || req->muted > XIAOTAI_UI_SETTING_WAKE_SENSITIVITY) {
+#else
         if (req->muted == 0U || req->muted > XIAOTAI_UI_SETTING_HOME_EMOTION) {
+#endif
             return XIAOTAI_ERR_INVALID_ARG;
         }
         if ((g_live.settings_view.supported_mask & (UINT32_C(1) << req->muted)) == 0U) {
@@ -516,10 +553,20 @@ static void owner_drain_queue(void *ctx)
     (void)ctx;
     for (;;) {
         live_queued_req_t item;
+#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
+        xiaotai_ui_wifi_profile_t profile = {0};
+#endif
         bool has = false;
         live_lock_acquire();
         if (g_live.q_count > 0U) {
             item = g_live.queue[g_live.q_head];
+#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
+            if (item.req.action == XIAOTAI_UI_WIFI_PROFILE) {
+                profile = g_live.station_profile;
+                xiaotai_live_wipe(&g_live.station_profile, sizeof g_live.station_profile);
+                g_live.profile_pending = false;
+            }
+#endif
             xiaotai_live_wipe(&g_live.queue[g_live.q_head], sizeof(g_live.queue[g_live.q_head]));
             g_live.q_head = (g_live.q_head + 1U) % LIVE_QUEUE_CAP;
             --g_live.q_count;
@@ -528,13 +575,31 @@ static void owner_drain_queue(void *ctx)
         const bool held = live_ota_held_locked();
         live_lock_release();
         if (!has) break;
-        if (!held) live_session_dispatch_request(&item.req, item.external);
-        else live_diag_count_stale();
+        if (held) {
+            live_diag_count_stale();
+        } else
+#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
+        if (is_local_ui_action(item.req.action)) {
+            live_lock_acquire();
+            const bool current = (!item.external || !action_is_local_only(item.req.action)) &&
+                                 check_target_locked(&item.req) == XIAOTAI_OK &&
+                                 live_local_target_locked(&item.req, &profile) == XIAOTAI_OK;
+            live_lock_release();
+            if (current) live_local_dispatch_owner(&item.req, &profile);
+        } else
+#endif
+        {
+            live_session_dispatch_request(&item.req, item.external);
+        }
+#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
+        xiaotai_live_wipe(&profile, sizeof profile);
+#endif
         xiaotai_live_wipe(&item, sizeof item);
     }
 }
 
-static xiaotai_err_t post_impl(const xiaotai_ui_request_t *request, bool external)
+static xiaotai_err_t post_impl(const xiaotai_ui_request_t *request, bool external,
+                                const xiaotai_ui_wifi_profile_t *profile)
 {
     if (!request) return XIAOTAI_ERR_INVALID_ARG;
     if (request->version != XIAOTAI_UI_CONTRACT_VERSION) return XIAOTAI_ERR_NOT_SUPPORTED;
@@ -544,9 +609,19 @@ static xiaotai_err_t post_impl(const xiaotai_ui_request_t *request, bool externa
     if (ota && external) return XIAOTAI_ERR_NOT_ALLOWED;
     const xiaotai_err_t v = validate_payload(request);
     if (v != XIAOTAI_OK) return v;
-    if (external && action_is_local_only(request->action)) {
+    if (external && action_is_local_only(request->action))
         return XIAOTAI_ERR_NOT_ALLOWED;
+#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
+    if (request->action == XIAOTAI_UI_WIFI_PROFILE) {
+        if (!profile || !live_local_profile_valid(request, profile)) return XIAOTAI_ERR_INVALID_ARG;
+        if (profile->security == XIAOTAI_UI_WIFI_WEP || profile->security >= XIAOTAI_UI_WIFI_ENTERPRISE)
+            return XIAOTAI_ERR_NOT_SUPPORTED;
+    } else if (profile) {
+        return XIAOTAI_ERR_INVALID_ARG;
     }
+#else
+    (void)profile;
+#endif
     if (!live_lock_try_acquire()) return XIAOTAI_ERR_BUSY;
     if (ota) {
         const xiaotai_err_t result = live_ota_post_locked(request);
@@ -554,6 +629,13 @@ static xiaotai_err_t post_impl(const xiaotai_ui_request_t *request, bool externa
         return result;
     }
     xiaotai_err_t err = check_target_locked(request);
+#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
+    if (err == XIAOTAI_OK && is_local_ui_action(request->action)) {
+        /* A local action must not queue credentials after OTA takes the desk. */
+        err = live_ota_held_locked() ? XIAOTAI_ERR_BUSY : live_local_target_locked(request, profile);
+        if (err == XIAOTAI_OK && profile && g_live.profile_pending) err = XIAOTAI_ERR_BUSY;
+    }
+#endif
     if (err == XIAOTAI_OK) {
         if (g_live.q_count >= LIVE_QUEUE_CAP) {
             err = XIAOTAI_ERR_BUSY;
@@ -561,10 +643,22 @@ static xiaotai_err_t post_impl(const xiaotai_ui_request_t *request, bool externa
             const size_t tail = (g_live.q_head + g_live.q_count) % LIVE_QUEUE_CAP;
             g_live.queue[tail].req = *request;
             g_live.queue[tail].external = external;
+#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
+            if (profile) {
+                g_live.station_profile = *profile;
+                g_live.profile_pending = true;
+            }
+#endif
             ++g_live.q_count;
             const xiaotai_err_t run_err = xiaotai_run(owner_drain_queue, NULL);
             if (run_err != XIAOTAI_OK) {
                 --g_live.q_count;
+#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
+                if (profile) {
+                    xiaotai_live_wipe(&g_live.station_profile, sizeof g_live.station_profile);
+                    g_live.profile_pending = false;
+                }
+#endif
                 xiaotai_live_wipe(&g_live.queue[tail], sizeof(g_live.queue[tail]));
                 err = run_err == XIAOTAI_ERR_NO_MEM ? XIAOTAI_ERR_BUSY : run_err;
             } else if (request->action == XIAOTAI_UI_AI_STOP &&
@@ -582,8 +676,16 @@ static xiaotai_err_t post_impl(const xiaotai_ui_request_t *request, bool externa
     return err;
 }
 
-xiaotai_err_t xiaotai_ui_post(const xiaotai_ui_request_t *request) { return post_impl(request, false); }
-xiaotai_err_t xiaotai_ui_post_external(const xiaotai_ui_request_t *request) { return post_impl(request, true); }
+xiaotai_err_t xiaotai_ui_post(const xiaotai_ui_request_t *request) { return post_impl(request, false, NULL); }
+xiaotai_err_t xiaotai_ui_post_external(const xiaotai_ui_request_t *request) { return post_impl(request, true, NULL); }
+
+#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
+xiaotai_err_t xiaotai_ui_post_wifi_local(const xiaotai_ui_request_t *request,
+                                          const xiaotai_ui_wifi_profile_t *profile)
+{
+    return profile ? post_impl(request, false, profile) : XIAOTAI_ERR_INVALID_ARG;
+}
+#endif
 
 xiaotai_err_t xiaotai_live_register(const xiaotai_live_config_t *config)
 {
@@ -632,6 +734,9 @@ xiaotai_err_t xiaotai_live_register(const xiaotai_live_config_t *config)
                 (1U << XIAOTAI_UI_SETTING_VOICE_GUIDE) | (1U << XIAOTAI_UI_SETTING_VOICE_WAKE) |
                 (1U << XIAOTAI_UI_SETTING_BRIGHTNESS) | (1U << XIAOTAI_UI_SETTING_AUTO_SLEEP_S) |
                 (1U << XIAOTAI_UI_SETTING_ACK_TONE) | (1U << XIAOTAI_UI_SETTING_AI_VISION) |
+#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
+                (1U << XIAOTAI_UI_SETTING_WAKE_SENSITIVITY) |
+#endif
                 (1U << XIAOTAI_UI_SETTING_HOME_EMOTION),
             .auto_sleep_s = 300U,
             .volume_percent = g_live.snap.volume_percent,
@@ -990,6 +1095,9 @@ static void wipe_wechat_routes_locked(void)
  * the online flag first, so the platform's own offline notice finds no change. */
 static void drop_online_data_locked(void)
 {
+#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
+    live_sess_drop_online_rings_locked();
+#endif
     g_live.contacts_refresh = 0U;
     g_live.assignment_version = 0;
     if (g_live.snap.room.state == XIAOTAI_UI_SESSION_IDLE) g_live.snap.room_code[0] = 0;
@@ -1522,6 +1630,46 @@ static xiaotai_err_t lock_revision(uint64_t revision, const void *out)
     live_lock_release();
     return XIAOTAI_ERR_INVALID_STATE;
 }
+
+#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
+xiaotai_err_t xiaotai_ui_ringing_call(uint64_t revision, uint16_t index,
+                                      xiaotai_ui_call_t *out, uint8_t *is_wechat)
+{
+    if (!revision || !out || !is_wechat) return XIAOTAI_ERR_INVALID_ARG;
+    xiaotai_err_t err = lock_revision(revision, out);
+    if (err) return err;
+    if (g_live.snap.call.state != XIAOTAI_UI_CALL_RINGING || index > g_sess.waiting_count) {
+        live_lock_release();
+        return XIAOTAI_ERR_NOT_FOUND;
+    }
+    const live_waiting_call_t *other = index ? &g_sess.waiting[index - 1U] : NULL;
+    const xiaotai_ui_call_t call = other ? other->call : g_live.snap.call;
+    const uint8_t wechat = other ? other->wechat : g_live.wechat;
+    live_lock_release();
+    *out = call;
+    *is_wechat = wechat;
+    return XIAOTAI_OK;
+}
+#endif
+
+#if defined(XIAOTAI_LIVE_SURFACE_IO) && XIAOTAI_LIVE_SURFACE_IO
+xiaotai_err_t xiaotai_live_business_video_generation(uint64_t revision, bool view,
+                                                       uint64_t business_generation, uint64_t *out)
+{
+    if (!business_generation) return XIAOTAI_ERR_INVALID_ARG;
+    xiaotai_err_t err = lock_revision(revision, out);
+    if (err) return err;
+    /* A view currently publishes the local camera only. Only a negotiated
+     * receive direction of the primary call owns a remote picture. */
+    bool active = !view && !g_live.ai_io_stopping && g_live.media_started && g_live.media_gen &&
+                  g_live.call_rtc_gen == g_live.media_gen && g_live.call_down &&
+                  g_live.snap.call.generation == business_generation &&
+                  g_live.snap.call.state == XIAOTAI_UI_CALL_TALKING && g_live.snap.call.media_ready;
+    if (active) *out = g_live.media_gen;
+    live_lock_release();
+    return active ? XIAOTAI_OK : XIAOTAI_ERR_INVALID_STATE;
+}
+#endif
 
 xiaotai_err_t xiaotai_ui_wechat_view(uint64_t revision, xiaotai_ui_wechat_view_t *out)
 {

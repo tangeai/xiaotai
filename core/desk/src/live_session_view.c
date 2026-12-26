@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: MIT
 /* live_view and H5 stream-14 downlink talkback domain for core/desk live session. */
 #include "live_session_internal.h"
+#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
+#include "live_watch.h"
+#include "local.h"
+#endif
 
 #include "xiaotai/port/log.h"
 
@@ -664,7 +668,14 @@ static void connect_view_locked(uint64_t biz_gen, uint64_t rtc_gen)
         status = XIAOTAI_MEDIA_IO;
         pump_err = XIAOTAI_ERR_INVALID_STATE;
     } else {
+#if defined(XIAOTAI_LIVE_PACKET_AUDIO) && XIAOTAI_LIVE_PACKET_AUDIO
+        const xiaotai_media_audio_pair_t formats = {XIAOTAI_AUDIO_UP_PCMA_8K, XIAOTAI_AUDIO_DOWN_TAGGED_PCMA_OR_OPUS};
+        xiaotai_h264_profile_t profile = config.video == XIAOTAI_VIDEO_H264 ? XIAOTAI_H264_HD_WIDE : XIAOTAI_H264_LIVE;
+        status = media.prepare_audio ? media.prepare_audio(rtc_gen, &config, XIAOTAI_PLAYBACK_DEFAULT,
+                                                           profile, formats) : XIAOTAI_MEDIA_UNSUPPORTED;
+#else
         status = media.prepare_profile(rtc_gen, &config, XIAOTAI_PLAYBACK_DEFAULT, XIAOTAI_H264_LIVE);
+#endif
     }
 
     const bool prepared = status == XIAOTAI_MEDIA_OK;
@@ -801,7 +812,11 @@ void live_sess_reconcile_passive_view_owner(void)
         g_live.draining_rtc_gen != 0U || live_sess_has_pending_view_io_locked() ||
         g_live.ai_handoff_pending || g_live.ai_handoff_wait_drain || g_live.ai_handoff_target_inflight ||
         g_live.view_passive_retry_timer_id != 0U || g_live.view_passive_backoff_on_drain ||
+#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
+        (!xiaotai_lease_idle() && !live_watch_owned_locked())) {
+#else
         !xiaotai_lease_idle()) {
+#endif
         live_lock_release();
         return;
     }
@@ -845,7 +860,15 @@ void live_sess_reconcile_passive_view_owner(void)
         (void)xiaotai_lease_confirm_return(key, XIAOTAI_RESOURCE_LINK);
         goto done;
     }
+#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
+    /* A passive listener has not prepared its media yet. Reserve earlier
+     * media IDs for any intervening sensor restarts. On promotion, the RTC
+     * generation must still be strictly newer than every attempted path. */
+    g_live.local_media_next = live_alloc_rtc_gen_locked(gen);
+    const uint64_t rtc_gen = live_alloc_rtc_gen_locked(g_live.local_media_next + UINT32_MAX);
+#else
     const uint64_t rtc_gen = live_alloc_rtc_gen_locked(gen);
+#endif
     g_live.fg_lease = (live_lease_t){
         .key = key, .mask = XIAOTAI_RESOURCE_LINK, .active = true, .granted = true,
     };
@@ -922,6 +945,13 @@ void live_sess_start_view_owner(void)
         if (offered) live_start_rejected_owner("view drain", XIAOTAI_ERR_BUSY);
         return;
     }
+#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
+    if (live_watch_defer_locked(can_promote_passive ? g_live.fg_rtc_gen : 0, false)) {
+        live_lock_release();
+        live_local_tick();
+        return;
+    }
+#endif
     ++g_sess.view_depth;
     live_sess_cancel_passive_view_timer_locked();
     const uint64_t gen = live_alloc_gen_locked();
@@ -1068,6 +1098,13 @@ static void promote_passive_inbound_locked(uint64_t rtc_gen)
         return;
     }
 
+#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
+    if (live_watch_defer_locked(rtc_gen, true)) {
+        live_lock_release();
+        live_local_tick();
+        return;
+    }
+#endif
     ++g_sess.view_depth;
     const uint64_t biz_gen = live_alloc_gen_locked();
     const bool want_playback = !g_live.view_playback_disabled;
@@ -1151,6 +1188,24 @@ static void promote_passive_inbound_locked(uint64_t rtc_gen)
     live_lock_release();
 }
 
+#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
+void live_watch_resume_owner(uint64_t passive, bool incoming)
+{
+    live_lock_acquire();
+    if (g_live.local_stopping || !g_live.registered ||
+        (passive && (!g_live.view_passive || g_live.fg_rtc_gen != passive))) {
+        live_lock_release();
+        return;
+    }
+    if (incoming) {
+        promote_passive_inbound_locked(passive);
+        return; /* promotion releases the lock */
+    }
+    live_lock_release();
+    live_sess_start_view_owner();
+}
+
+#endif
 bool live_sess_view_on_rtc_event_locked(const xiaotai_cloud_service_rtc_event *ev)
 {
     if (!((g_live.snap.view.state != XIAOTAI_UI_SESSION_IDLE || g_live.view_passive || g_live.view_closing) &&

@@ -136,6 +136,13 @@ static inline xiaotai_live_cloud_ops_t xiaotai_live_cloud_ops_production(void)
 
 /* Media control table (all types from frozen media_control.h). */
 typedef struct {
+#if defined(XIAOTAI_LIVE_PACKET_AUDIO) && XIAOTAI_LIVE_PACKET_AUDIO
+    xiaotai_media_status_t (*prepare_audio)(uint64_t, const xiaotai_media_config_t *,
+                                             xiaotai_playback_policy_t, xiaotai_h264_profile_t,
+                                             xiaotai_media_audio_pair_t);
+    xiaotai_media_status_t (*set_inputs)(uint64_t, bool, xiaotai_media_camera_gate_t);
+    xiaotai_media_status_t (*progress)(uint64_t, bool, bool *, uint64_t *);
+#endif
     xiaotai_media_status_t (*prepare_profile)(uint64_t generation, const xiaotai_media_config_t *config,
                                               xiaotai_playback_policy_t policy, xiaotai_h264_profile_t profile);
     xiaotai_media_status_t (*start)(uint64_t generation);
@@ -155,6 +162,11 @@ typedef struct {
 static inline xiaotai_live_media_ops_t xiaotai_live_media_ops_production(void)
 {
     return (xiaotai_live_media_ops_t){
+#if defined(XIAOTAI_LIVE_PACKET_AUDIO) && XIAOTAI_LIVE_PACKET_AUDIO
+        .prepare_audio = xiaotai_media_prepare_audio_profile,
+        .set_inputs = xiaotai_media_set_inputs,
+        .progress = xiaotai_media_playback_progress,
+#endif
         .prepare_profile = xiaotai_media_prepare_profile,
         .start = xiaotai_media_start,
         .set_capture = xiaotai_media_set_capture,
@@ -179,7 +191,18 @@ typedef struct {
  * SETTING_SET actions from L2 core/desk to upper-layer assembly
  * (core/cloud/assembly/live_start.c), so core/desk never includes xiaotai/net.h
  * or xiaotai/identity.h directly. */
+#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
 typedef struct {
+    xiaotai_ui_wifi_view_t wifi;
+    xiaotai_ui_network_view_t link;
+} live_station_t;
+#endif
+typedef struct {
+#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
+    xiaotai_err_t (*station_read)(live_station_t *);
+    xiaotai_err_t (*station_row)(uint64_t, uint16_t, xiaotai_ui_wifi_row_t *);
+    xiaotai_err_t (*station_submit)(const xiaotai_ui_request_t *, const xiaotai_ui_wifi_profile_t *);
+#endif
     xiaotai_err_t (*reprovision)(void *ctx);
     xiaotai_err_t (*factory_reset)(void *ctx);
     xiaotai_err_t (*contacts_refresh)(void *ctx);
@@ -205,6 +228,10 @@ typedef struct {
 } xiaotai_live_diagnostics_t;
 
 void xiaotai_live_wipe(void *data, size_t size);
+#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
+void live_copy_utf8(char *dst, size_t cap, const char *src);
+void live_local_station_changed(void);
+#endif
 void xiaotai_live_reset(void);
 void xiaotai_live_set_assembly(const xiaotai_live_assembly_hooks_t *hooks);
 void xiaotai_live_set_cloud(xiaotai_cloud_service_session *session, const xiaotai_live_cloud_ops_t *ops);
