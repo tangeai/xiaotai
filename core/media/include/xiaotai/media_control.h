@@ -409,6 +409,44 @@ typedef enum {
     XIAOTAI_MEDIA_CAMERA_OBSERVE
 } xiaotai_media_camera_gate_t;
 
+/* Optional result of an assembly-selected local image analyzer, delivered
+ * as a copied framework event during OBSERVE. No raw image, pointer, model
+ * identity or action crosses this boundary. The camera worker has returned
+ * the camera loan before analysis. At most one result per sampled frame.
+ * No subscriber is required. A failed enqueue drops the result, never waits.
+ *
+ * [owner] Exact event size, version and bytes required. Copy before reading
+ * an unaligned payload. Match the active nonzero generation, discard stale
+ * or duplicate sequences and reset continuity after gaps, time regression
+ * or a generation change. sequence starts at 1 and never wraps, including
+ * across camera retries. sampled_ms uses the device monotonic clock.
+ *
+ * Scores and all coordinates are finite in [0,1]. Regions use the source
+ * analysis image, top-left origin, x0 <= x1 and y0 <= y1. Count is zero
+ * without REGIONS_READY. Unused rows, reserved and unknown flags are zero.
+ * The selected analyzer defines the feature of interest. The owner decides
+ * thresholds, interpretation, consent and notifications. */
+#define XIAOTAI_EVENT_MEDIA_OBSERVATION "media.observation.v1"
+#define XIAOTAI_MEDIA_OBSERVATION_VERSION 1U
+#define XIAOTAI_MEDIA_REGION_MAX 12U
+#define XIAOTAI_MEDIA_OBSERVATION_CONTINUOUS    1U
+#define XIAOTAI_MEDIA_OBSERVATION_CHANGED       2U
+#define XIAOTAI_MEDIA_OBSERVATION_PERIODIC      4U
+#define XIAOTAI_MEDIA_OBSERVATION_REGIONS_READY 8U
+
+typedef struct {
+    float x0, y0, x1, y1, score;
+} xiaotai_media_region_t;
+
+typedef struct {
+    uint64_t generation, sequence, sampled_ms;
+    uint16_t version, bytes;
+    uint32_t flags;
+    float spatial, temporal;
+    uint32_t count, reserved;
+    xiaotai_media_region_t regions[XIAOTAI_MEDIA_REGION_MAX];
+} xiaotai_media_observation_t;
+
 /* Prepared or running. Never call on a frame task. Idempotent, including
  * changing just silence with the current camera setting. Zero generation
  * or unknown enum: INVALID. Stale generation, wrong phase or incompatible

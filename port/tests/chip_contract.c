@@ -95,6 +95,10 @@ CHECK_LAYOUT(XIAOTAI_PCM_API_VERSION_MINOR >= 1U && sizeof(xiaotai_pcm_observati
              "optional stream controls");
 TABLE(pcm, 7);
 TABLE(camera, 7);
+CHECK_LAYOUT(XIAOTAI_CAMERA_API_VERSION_MINOR >= 3U && XIAOTAI_CAMERA_CAPTURE == 1U &&
+             XIAOTAI_CAMERA_KEYFRAME == 2U && XIAOTAI_CAMERA_ENC_1280X720 == 4U &&
+             XIAOTAI_CAMERA_ENC_960X720 == 8U && XIAOTAI_CAMERA_ENC_720X960 == 16U,
+             "optional encoded geometry without changing stream operations");
 TABLE(display, 7);
 TABLE(codec, 7);
 CHECK_LAYOUT(XIAOTAI_CODEC_API_VERSION_MAJOR == 1U && XIAOTAI_CODEC_API_VERSION_MINOR >= 1U &&

@@ -97,6 +97,16 @@ FIELD(xiaotai_media_local_status_t, scores, uint64_t);
 FIELD(xiaotai_media_local_status_t, detections, uint64_t);
 FIELD(xiaotai_media_local_clip_t, version, uint16_t);
 FIELD(xiaotai_media_local_clip_t, bytes, uint16_t);
+FIELD(xiaotai_media_observation_t, generation, uint64_t);
+FIELD(xiaotai_media_observation_t, sequence, uint64_t);
+FIELD(xiaotai_media_observation_t, sampled_ms, uint64_t);
+FIELD(xiaotai_media_observation_t, version, uint16_t);
+FIELD(xiaotai_media_observation_t, bytes, uint16_t);
+FIELD(xiaotai_media_observation_t, flags, uint32_t);
+FIELD(xiaotai_media_observation_t, count, uint32_t);
+CHECK_CONST(XIAOTAI_MEDIA_OBSERVATION_VERSION == 1U && sizeof(xiaotai_media_region_t) == 20U &&
+            offsetof(xiaotai_media_observation_t, regions) == 48U &&
+            sizeof(xiaotai_media_observation_t) == 288U, "copied observation v1");
 #undef FIELD
 CHECK_CONST(XIAOTAI_MEDIA_LOCAL_VERSION == 1U, "local capture version");
 CHECK_CONST(XIAOTAI_MEDIA_LOCAL_CLIPS == 1U, "clip bit");
