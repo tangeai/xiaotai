@@ -319,6 +319,10 @@ static void build_profile_fields(xiaotai_cloud_service_profile_fields *out)
     xiaotai_firmware_t fw = {0};
     xiaotai_firmware(&fw);
     copy_bounded(out->version, sizeof(out->version), version_text_valid(fw.version) ? fw.version : "3.0.0-dev");
+#ifdef XIAOTAI_LIVE_OTA_BUILD
+    /* Use the same build as the OTA query, not the three-part version default. */
+    if (version_text_valid(fw.version)) out->build_number = XIAOTAI_LIVE_OTA_BUILD;
+#endif
     copy_bounded(out->chip, sizeof(out->chip), (fw.chip && fw.chip[0]) ? fw.chip : "generic");
     copy_bounded(out->board, sizeof(out->board), XIAOTAI_PROFILE_MODEL);
     copy_bounded(out->family, sizeof(out->family), "xiaotai");

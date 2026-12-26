@@ -35,6 +35,7 @@
 #include "xiaotai/needs.h"
 #include "xiaotai/port/clock.h"
 #include "xiaotai/port/os.h"
+#include "xiaotai/port/sys.h"
 #include "xiaotai/preferences.h"
 #include "xiaotai/presence.h"
 #include "xiaotai/ui_contract.h"
@@ -3275,6 +3276,15 @@ static xiaotai_err_t test_at_io_write(void *self, const char *data, size_t size)
     return XIAOTAI_OK;
 }
 
+#ifdef TEST_STABLE_VERSION
+void __real_xiaotai_firmware(xiaotai_firmware_t *info);
+void __wrap_xiaotai_firmware(xiaotai_firmware_t *info)
+{
+    __real_xiaotai_firmware(info);
+    info->version = "3.0.12";
+}
+#endif
+
 static void test_issue_160_p1_3_board_identity_registration(void)
 {
 #ifdef XIAOTAI_BOARD_ID
@@ -3332,6 +3342,14 @@ static void test_issue_160_p1_3_board_identity_registration(void)
     char expected_json[128];
     snprintf(expected_json, sizeof expected_json, "\"board_model\":\"%s\"", expected_model);
     assert(strstr(g_last_profile_json, expected_json) != NULL);
+#ifdef TEST_STABLE_VERSION
+    assert(strstr(g_last_profile_json, "\"firmware_version\":\"3.0.12\""));
+#ifdef XIAOTAI_LIVE_OTA_BUILD
+    assert(strstr(g_last_profile_json, "\"build_number\":42,"));
+#else
+    assert(strstr(g_last_profile_json, "\"build_number\":1000,"));
+#endif
+#endif
 
     xiaotai_live_start_reset();
     xiaotai_at_set_board(NULL);
