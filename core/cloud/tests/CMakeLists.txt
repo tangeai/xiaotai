@@ -108,12 +108,18 @@ target_compile_definitions(cloud_live_start_legacy_identity PRIVATE
     XIAOTAI_LIVE_LEGACY_FINGERPRINT=XIAOTAI_FINGERPRINT_LOWER_COLON
     XIAOTAI_LIVE_LEGACY_CLIENT_PREFIX="mini")
 
-# The same board with "profile_model" in its manifest: only the cloud model changes.
-add_executable(cloud_live_start_profile_model ../assembly/live_start.c live_start_test.c)
-foreach(property COMPILE_DEFINITIONS INCLUDE_DIRECTORIES LINK_LIBRARIES LINK_OPTIONS)
-    get_target_property(value cloud_live_start_board_id ${property})
-    set_property(TARGET cloud_live_start_profile_model PROPERTY ${property} "${value}")
+# Same deployed model and three-part firmware version, with and without OTA.
+foreach(variant profile_model ota_profile)
+    set(profile_target cloud_live_start_${variant})
+    add_executable(${profile_target} ../assembly/live_start.c live_start_test.c)
+    foreach(property COMPILE_DEFINITIONS INCLUDE_DIRECTORIES LINK_LIBRARIES LINK_OPTIONS)
+        get_target_property(value cloud_live_start_board_id ${property})
+        set_property(TARGET ${profile_target} PROPERTY ${property} "${value}")
+    endforeach()
+    target_compile_definitions(${profile_target} PRIVATE XIAOTAI_PROFILE_MODEL="deployed-model" TEST_STABLE_VERSION=1)
+    target_link_options(${profile_target} PRIVATE LINKER:--wrap=xiaotai_firmware)
+    add_test(NAME cloud_live_start_${variant} COMMAND ${profile_target} issue_160_p1_3)
+    set_tests_properties(${profile_target} PROPERTIES LABELS cloud TIMEOUT 30)
 endforeach()
-target_compile_definitions(cloud_live_start_profile_model PRIVATE XIAOTAI_PROFILE_MODEL="deployed-model")
-add_test(NAME cloud_live_start_profile_model COMMAND cloud_live_start_profile_model issue_160_p1_3)
-set_tests_properties(cloud_live_start_profile_model PROPERTIES LABELS cloud TIMEOUT 30)
+target_compile_definitions(cloud_live_start_ota_profile PRIVATE XIAOTAI_LIVE_OTA_BUILD=42)
+target_link_libraries(cloud_live_start_ota_profile PRIVATE xiaotai_hal)
