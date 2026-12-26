@@ -606,6 +606,13 @@ enum {
 
 enum {
     XIAOTAI_CAMERA_FULL_RANGE = 1u << 0,  /* YUV uses the full 0..255 range (BT.601) */
+    /* Optional exact H.264 outputs. Valid with XIAOTAI_CAMERA_H264 only.
+     * Mode, returned frame and visible encoded dimensions agree after
+     * rotation. Zero bits give no guarantee. Never infer output orientation
+     * from mounting rotation or the sensor bounds. */
+    XIAOTAI_CAMERA_OUTPUT_1280X720 = 1u << 1,
+    XIAOTAI_CAMERA_OUTPUT_960X720  = 1u << 2,
+    XIAOTAI_CAMERA_OUTPUT_720X960  = 1u << 3,
 };
 
 typedef struct {
@@ -621,7 +628,7 @@ typedef struct {
     /* Frames carry rows up to the next multiple of this (encoders that need
      * whole macroblocks); 0 or 1: no padding. */
     uint8_t row_align;
-    uint8_t flags;                 /* XIAOTAI_CAMERA_FULL_RANGE */
+    uint8_t flags;                 /* FULL_RANGE and optional OUTPUT_* bits */
 } xiaotai_camera_desc_t;
 
 typedef struct {

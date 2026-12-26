@@ -13,6 +13,10 @@
 #include <stdio.h>
 #include <string.h>
 
+_Static_assert(XIAOTAI_CAMERA_FULL_RANGE == 1U && XIAOTAI_CAMERA_OUTPUT_1280X720 == 2U &&
+               XIAOTAI_CAMERA_OUTPUT_960X720 == 4U && XIAOTAI_CAMERA_OUTPUT_720X960 == 8U,
+               "exact encoded dimensions leave legacy flags intact");
+
 /* Host ABI before the optional screen and key declarations. */
 _Static_assert(sizeof(xiaotai_display_desc_t) == 28 && offsetof(xiaotai_display_desc_t, flags) == 24,
                "display descriptor layout changed");
