@@ -4378,6 +4378,8 @@ static void test_call_end_slow_platform(void)
     assert(snap_now().call.state == XIAOTAI_UI_CALL_IDLE && !g_cloud.last_dial_peer[0]);
     platform_answers();
     assert(wait_until(call_dialing, 1000U) && g_cloud.call_cancel_calls == 1U);
+    settle(); /* DIALING now precedes the room id needed by the notice worker. */
+    assert(!strcmp(g_cloud.last_dial_peer, "peer"));
 
     /* No room for another stack: the drain timer retries, never the shared worker. */
     atomic_store(&s_fail_notice_create, true);
@@ -4386,6 +4388,8 @@ static void test_call_end_slow_platform(void)
     atomic_store(&s_fail_notice_create, false);
     view_post(XIAOTAI_UI_DIAL, snap_now().contacts_generation);
     assert(wait_until(call_dialing, 1000U));
+    settle();
+    assert(g_cloud.call_cancel_calls == 2U);
 
     /* Not even for that one: everything on this device goes on, and the platform
      * hears about both calls when memory is back. */
@@ -10387,7 +10391,7 @@ int main(int argc, char **argv)
     if (!only || !strcmp(only, "reset_pump")) test_view_reset(VIEW_PUMP);
     if (!only || !strcmp(only, "reset_rollback")) test_view_reset(VIEW_ROLLBACK);
     if (!only || !strcmp(only, "reset_drain")) test_drain_reset(VIEW_DRAIN);
-    if (!only || !strcmp(only, "call_http")) {
+    if (only && !strcmp(only, "call_http")) {
         test_call_http_races();
         test_drain_reset(CALL_INFO);
         test_drain_reset(CALL_REQUEST);
