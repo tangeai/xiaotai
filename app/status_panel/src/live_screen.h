@@ -65,6 +65,9 @@ typedef struct {
     xiaotai_live_screen_button_t buttons[XIAOTAI_LIVE_SCREEN_BUTTONS];
     char tabs[XIAOTAI_LIVE_SCREEN_TABS][XIAOTAI_LIVE_SCREEN_LABEL_MAX];
     uint8_t tab;
+    bool ota_entry;
+    uint8_t ota_action;
+    uint64_t ota_generation; /* travels with the strips, not the latest business snapshot */
     uint8_t eye;
     bool overlay;
     char overlay_text[XIAOTAI_LIVE_SCREEN_TEXT_MAX];
@@ -78,6 +81,9 @@ typedef struct {
     uint16_t line_height;
     xiaotai_live_screen_area_t title_rect, lines_rect, row_rect, tabbar_rect, overlay_rect;
     uint8_t page;
+    bool settings_touched, about;
+    uint64_t ota_sent, ota_error_generation;
+    xiaotai_err_t ota_error;
     uint16_t contacts_from;
     bool video_mode;
     bool dial_failed;

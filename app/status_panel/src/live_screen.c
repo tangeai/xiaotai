@@ -47,7 +47,11 @@ enum {
     BTN_BIND_CANCEL,
     BTN_BIND_RETRY,
     BTN_WECHAT_VIDEO,
-    BTN_WECHAT_AUDIO
+    BTN_WECHAT_AUDIO,
+    BTN_ABOUT,
+    BTN_BACK_SETTINGS,
+    BTN_OTA,
+    BTN_SPACER
 };
 
 static void wipe_bytes(void *p, size_t n)
@@ -333,6 +337,7 @@ static void render_row(const xiaotai_live_screen_t *s, const xiaotai_live_screen
             for (unsigned i = 0U; i < XIAOTAI_LIVE_SCREEN_BUTTONS; ++i) {
                 if (v->buttons[i].action == BTN_NONE) continue;
                 const xiaotai_live_screen_area_t r = split_rect(&s->row_rect, slot++, nb, 4U);
+                if (v->buttons[i].action == BTN_SPACER) continue;
                 const uint16_t fill = v->buttons[i].disabled ? btn_dim
                                       : v->buttons[i].primary ? btn_primary
                                                               : btn_bg;
@@ -687,6 +692,113 @@ static void build_eye_view(const xiaotai_live_screen_t *s, const xiaotai_ui_snap
     }
 }
 
+static xiaotai_err_t read_ota(xiaotai_ui_ota_snapshot_t *ota)
+{
+    ota->version = XIAOTAI_UI_OTA_SNAPSHOT_VERSION;
+    ota->size = sizeof *ota;
+    return xiaotai_ui_ota_snapshot(ota);
+}
+
+static uint8_t ota_action(const xiaotai_ui_ota_snapshot_t *ota)
+{
+    uint8_t action;
+    switch (ota->stage) {
+    case XIAOTAI_UI_OTA_IDLE:
+    case XIAOTAI_UI_OTA_NO_UPDATE:
+    case XIAOTAI_UI_OTA_CANCELLED:
+    case XIAOTAI_UI_OTA_CONFIRMED: action = XIAOTAI_UI_OTA_CHECK; break;
+    case XIAOTAI_UI_OTA_AVAILABLE:
+        if (!ota->candidate_version[0]) return 0;
+        action = XIAOTAI_UI_OTA_CONFIRM_INSTALL;
+        break;
+    case XIAOTAI_UI_OTA_DOWNLOADING: action = XIAOTAI_UI_OTA_CANCEL; break;
+    case XIAOTAI_UI_OTA_FAILED: action = XIAOTAI_UI_OTA_RECHECK; break;
+    default: return 0;
+    }
+    return ota->generation && ota->revision && (ota->actions & (UINT64_C(1) << action)) ? action : 0;
+}
+
+static const char *ota_status(const xiaotai_ui_ota_snapshot_t *ota, bool cn)
+{
+    static const char *const stages[][2] = {
+        {"Ready", "待检查"}, {"Checking", "检查中"}, {"Up to date", "已是最新版本"},
+        {"Update available", "发现新版本"}, {"Preparing", "准备中"}, {"Downloading", "下载中"},
+        {"Verifying", "校验中"}, {"Installing", "安装中"}, {"Awaiting restart", "等待重启"},
+        {"Trial boot", "试运行中"}, {"Success", "升级成功"}, {"Cancelled", "已取消"},
+    };
+    static const char *const failures[][2] = {
+        {"Failed", "升级失败"}, {"Busy", "设备暂忙"}, {"Offline", "网络断开"},
+        {"Data mismatch", "数据不符"}, {"Timeout", "请求超时"}, {"Transfer failed", "传输失败"},
+        {"Write failed", "写入失败"}, {"Verify failed", "校验失败"}, {"Install failed", "安装失败"},
+        {"Restart failed", "重启失败"}, {"Rolled back", "已回退"},
+    };
+    if (ota->stage < sizeof stages / sizeof stages[0]) return stages[ota->stage][cn];
+    if (ota->stage == XIAOTAI_UI_OTA_FAILED && ota->failure < sizeof failures / sizeof failures[0])
+        return failures[ota->failure][cn];
+    return failures[0][cn];
+}
+
+static bool build_about(const xiaotai_live_screen_t *s, xiaotai_live_screen_view_t *v)
+{
+    /* poll is shared with keys. Only an actual touch on the Settings tab proves touch input. */
+    if (!s->settings_touched || s->line_height < text_height(s)) return false;
+    xiaotai_ui_ota_snapshot_t ota = {0};
+    const xiaotai_err_t err = read_ota(&ota);
+    if (err == XIAOTAI_ERR_NOT_SUPPORTED) return false;
+    const bool cn = status_panel_cjk_present();
+    if (!s->about) {
+        v->ota_entry = !err;
+        if (!err) set_line(v, 3, XIAOTAI_LIVE_INK_GOOD, cn ? "关于 / 升级 >" : "About / Update >");
+        return false;
+    }
+    snprintf(v->title, sizeof v->title, "%s", cn ? "关于 / 升级" : "About / Update");
+    if (!cn) {
+        const char *tabs[] = {"AI", "Calls", "Room", "Settings"};
+        for (unsigned i = 0; i < XIAOTAI_LIVE_SCREEN_TABS; ++i)
+            snprintf(v->tabs[i], sizeof v->tabs[i], "%s", tabs[i]);
+    }
+    /* Fixed hit regions even when a request is pending or a snapshot is busy. */
+    set_button(v, 0, "", BTN_SPACER, false, true);
+    set_button(v, 1, cn ? "返回" : "Back", BTN_BACK_SETTINGS, false, false);
+    set_button(v, 2, "", BTN_SPACER, false, true);
+    const char *busy = cn ? "暂忙，请重试" : "Busy, retry";
+    if (err) {
+        set_line(v, 4, XIAOTAI_LIVE_INK_BAD, err == XIAOTAI_ERR_BUSY ? busy : (cn ? "读取失败" : "Read failed"));
+        return true;
+    }
+    char text[64];
+    snprintf(text, sizeof text, "%s %" PRIu32, cn ? "当前构建" : "Current build", ota.current_build_number);
+    set_line(v, 0, XIAOTAI_LIVE_INK_QUIET, text);
+    set_line(v, 1, XIAOTAI_LIVE_INK_PLAIN, ota.current_version);
+    if (ota.candidate_version[0]) {
+        snprintf(text, sizeof text, "%s %" PRIu32, cn ? "候选构建" : "New build", ota.candidate_build_number);
+        set_line(v, 2, XIAOTAI_LIVE_INK_QUIET, text);
+        set_line(v, 3, XIAOTAI_LIVE_INK_PLAIN, ota.candidate_version);
+    }
+    const char *status = ota_status(&ota, cn);
+    if (ota.stage == XIAOTAI_UI_OTA_DOWNLOADING) {
+        snprintf(text, sizeof text, "%s %u%%", status, (unsigned)ota.progress_percent);
+        status = text;
+    }
+    set_line(v, 4, ota.stage == XIAOTAI_UI_OTA_FAILED ? XIAOTAI_LIVE_INK_BAD : XIAOTAI_LIVE_INK_PLAIN, status);
+    if (s->ota_error && s->ota_error_generation == ota.generation)
+        set_line(v, 5, XIAOTAI_LIVE_INK_BAD, s->ota_error == XIAOTAI_ERR_BUSY ? busy :
+                 (cn ? "操作失败，请重试" : "Request failed, retry"));
+
+    /* A second tap on Check must never install, nor a second Install tap cancel. */
+    v->ota_action = ota.generation == s->ota_sent ? 0 : ota_action(&ota);
+    const bool install = v->ota_action == XIAOTAI_UI_OTA_CONFIRM_INSTALL;
+    if (v->ota_action) {
+        v->ota_generation = ota.generation;
+        const char *label = cn ? "检查更新" : "Check";
+        if (install) label = cn ? "确认安装" : "Install";
+        else if (v->ota_action == XIAOTAI_UI_OTA_CANCEL) label = cn ? "取消下载" : "Cancel";
+        else if (v->ota_action == XIAOTAI_UI_OTA_RECHECK) label = cn ? "重新检查" : "Recheck";
+        set_button(v, install ? 2 : 0, label, BTN_OTA, true, false);
+    }
+    return true;
+}
+
 static void build_view(const xiaotai_live_screen_t *s, const xiaotai_ui_snapshot_t *snap,
                        xiaotai_live_screen_view_t *v)
 {
@@ -878,7 +990,7 @@ static void build_view(const xiaotai_live_screen_t *s, const xiaotai_ui_snapshot
             }
             set_button(v, 0U, "加入房间", BTN_ROOM_JOIN, true, busy);
         }
-    } else {
+    } else if (!build_about(s, v)) {
         snprintf(text, sizeof text, "音量 %u%%%s", (unsigned)snap->volume_percent,
                  snap->muted ? "（已静音）" : "");
         set_line(v, 0U, snap->muted ? XIAOTAI_LIVE_INK_QUIET : XIAOTAI_LIVE_INK_PLAIN, text);
@@ -935,6 +1047,19 @@ static uint16_t shown_action(const xiaotai_live_screen_t *s, uint16_t x, uint16_
         if (point_in(&yes_r, x, y)) return answerable ? BTN_OVERLAY_YES : BTN_NONE;
         if (point_in(&no_r, x, y)) return answerable ? BTN_OVERLAY_NO : BTN_HANGUP;
         return BTN_NONE;
+    }
+    if (v->ota_entry && point_in(&s->lines_rect, x, y)) {
+        /* The next settings line is empty. Keep the touch target at least
+         * as tall as the button row even on a short landscape display. */
+        const uint16_t height = s->line_height < s->row_rect.height ? s->row_rect.height : s->line_height;
+        const xiaotai_live_screen_area_t entry = {
+            .x = s->lines_rect.x, .y = (uint16_t)(s->lines_rect.y + 3U * s->line_height),
+            .width = s->lines_rect.width, .height = height,
+        };
+        if (point_in(&entry, x, y)) {
+            *area = entry;
+            return BTN_ABOUT;
+        }
     }
     if (v->tab == 1U && point_in(&s->lines_rect, x, y)) {
         unsigned band = (y - s->lines_rect.y) / s->line_height;
@@ -1278,6 +1403,13 @@ xiaotai_err_t xiaotai_live_screen_draw_snapshot(xiaotai_live_screen_t *screen, c
 
     xiaotai_live_screen_view_t view;
     build_view(screen, snap, &view);
+    if (screen->about && view.buttons[1].action != BTN_BACK_SETTINGS) screen->about = false;
+    /* Progress may advance faster than a strip display can finish a frame.
+     * Coalesce only percentage changes for the same cancellation opportunity. */
+    if (screen->in_progress && view.ota_action == XIAOTAI_UI_OTA_CANCEL &&
+        screen->pending_view.ota_generation == view.ota_generation &&
+        screen->pending_view.ota_action == view.ota_action)
+        view.lines[4] = screen->pending_view.lines[4];
     screen->last_snapshot = *snap;
 
     xiaotai_live_video_source_t vsrc = {0};
@@ -1458,6 +1590,10 @@ xiaotai_err_t xiaotai_live_screen_touch(xiaotai_live_screen_t *screen, uint16_t 
         if (snap->provisioning == XIAOTAI_UI_SETUP_OFF && !binding_is_foreground(&snap->binding)) {
             const uint8_t prev_page = screen->page;
             const uint8_t next_page = (uint8_t)(action - BTN_TAB0);
+            if (screen->about) screen->dirty = true;
+            screen->settings_touched = next_page == 3U;
+            screen->about = false;
+            screen->ota_error = XIAOTAI_OK;
             screen->page = next_page;
             if (prev_page != next_page) {
                 suppress_combo_rescue_on_page_switch();
@@ -1472,7 +1608,28 @@ xiaotai_err_t xiaotai_live_screen_touch(xiaotai_live_screen_t *screen, uint16_t 
     }
 
     switch (action) {
+    case BTN_ABOUT:
+    case BTN_BACK_SETTINGS:
+        screen->about = action == BTN_ABOUT;
+        screen->ota_error = XIAOTAI_OK;
+        screen->dirty = true;
+        return XIAOTAI_OK;
+    case BTN_OTA: {
+        const uint64_t generation = screen->shown.ota_generation;
+        const uint8_t requested = screen->shown.ota_action;
+        screen->dirty = true;
+        xiaotai_ui_ota_snapshot_t ota = {0};
+        xiaotai_err_t err = read_ota(&ota);
+        if (!err && (ota.generation != generation || ota_action(&ota) != requested || screen->ota_sent == generation))
+            err = XIAOTAI_ERR_INVALID_STATE;
+        if (!err) err = post_action(requested, generation, 0, 0);
+        if (!err) screen->ota_sent = generation;
+        screen->ota_error = err;
+        screen->ota_error_generation = generation;
+        return err;
+    }
     case BTN_OVERLAY_YES: {
+        screen->about = screen->settings_touched = false;
         const uint8_t prev_page = screen->page;
         screen->page = 1U;
         if (prev_page != 1U) {
@@ -1599,6 +1756,8 @@ void xiaotai_live_screen_set_page(xiaotai_live_screen_t *screen, uint8_t page)
 {
     if (!screen || page >= XIAOTAI_LIVE_SCREEN_TABS) return;
     const uint8_t prev_page = screen->page;
+    if (screen->about || screen->settings_touched) screen->dirty = true;
+    screen->about = screen->settings_touched = false;
     screen->page = page;
     if (prev_page != page) {
         suppress_combo_rescue_on_page_switch();

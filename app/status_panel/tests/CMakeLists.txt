@@ -4,7 +4,7 @@ xiaotai_host_test(touch_ui SOURCES touch_ui_test.c LINK xiaotai_status_panel)
 xiaotai_host_test(key_gesture SOURCES key_gesture_test.c ../../ui_core/src/key_gesture.c
                   INCLUDE_ONLY xiaotai_framework xiaotai_port INCLUDE ../src ../../ui_core/include)
 
-set(live_screen_sources live_screen_test.c ../../ui_core/src/key_gesture.c ../src/live_screen.c ../src/status_panel_font.c ../src/status_panel_cjk.c)
+set(live_screen_sources live_screen_test.c ota_snapshot_stub.c ../../ui_core/src/key_gesture.c ../src/live_screen.c ../src/status_panel_font.c ../src/status_panel_cjk.c)
 if(XIAOTAI_STATUS_PANEL_CJK)
     list(APPEND live_screen_sources ../src/status_panel_cjk16.c)
     set(live_screen_cjk 1)
@@ -16,6 +16,14 @@ target_compile_definitions(live_screen PRIVATE XIAOTAI_STATUS_PANEL_CJK=${live_s
 # The same behavior on an upright panel: 368x448, as on the ESP32-C6 AMOLED board.
 xiaotai_host_test(live_screen_portrait SOURCES ${live_screen_sources} INCLUDE_ONLY xiaotai_framework xiaotai_port INCLUDE ../src ../../ui_core/include)
 target_compile_definitions(live_screen_portrait PRIVATE XIAOTAI_STATUS_PANEL_CJK=${live_screen_cjk} TEST_PORTRAIT=1)
+set(ota_ascii_sources ${live_screen_sources})
+list(REMOVE_ITEM ota_ascii_sources ../src/status_panel_cjk16.c)
+xiaotai_host_test(live_screen_ota_ascii SOURCES ${ota_ascii_sources} INCLUDE_ONLY xiaotai_framework xiaotai_port
+                  INCLUDE ../src ../../ui_core/include)
+target_compile_definitions(live_screen_ota_ascii PRIVATE XIAOTAI_STATUS_PANEL_CJK=0 TEST_OTA_ASCII=1)
+xiaotai_host_test(live_screen_ota_small SOURCES ${live_screen_sources} INCLUDE_ONLY xiaotai_framework xiaotai_port
+                  INCLUDE ../src ../../ui_core/include)
+target_compile_definitions(live_screen_ota_small PRIVATE XIAOTAI_STATUS_PANEL_CJK=${live_screen_cjk} TEST_OTA_SMALL=1)
 
 list(TRANSFORM live_screen_sources REPLACE "^live_screen_test\\.c$" live_video_display_test.c
      OUTPUT_VARIABLE live_video_display_sources)

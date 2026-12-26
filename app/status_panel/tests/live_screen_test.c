@@ -18,7 +18,15 @@
 #include "xiaotai/port/os.h"
 #include "xiaotai/ui_contract.h"
 
-#ifdef TEST_PORTRAIT
+#if defined(TEST_OTA_SMALL)
+#define W 320U
+#define H 240U
+#define ROWS 16U
+#elif defined(TEST_OTA_ASCII)
+#define W 800U
+#define H 480U
+#define ROWS 10U
+#elif defined(TEST_PORTRAIT)
 #define W 368U
 #define H 448U
 #define ROWS 16U
@@ -3124,8 +3132,137 @@ static void test_issue_160_p1_2_ai_failure_hint(void)
     assert(screen.missing_shown == 0U);
 }
 
+extern xiaotai_ui_ota_snapshot_t test_ota;
+extern xiaotai_err_t test_ota_err;
+
+static xiaotai_err_t ota_present(const xiaotai_live_screen_area_t *a, const uint16_t *pixels, void *ctx)
+{
+    unsigned *stalls = ctx;
+    if (*stalls && a->y >= H / 2U) {
+        --*stalls;
+        return XIAOTAI_ERR_BUSY;
+    }
+    return present_cb(a, pixels, NULL);
+}
+
+static void test_ota_touch(void)
+{
+    unsigned stalls = 0;
+    xiaotai_live_screen_t s;
+    const xiaotai_live_screen_config_t cfg = {
+        .width = W, .height = H, .strip = g_strip, .strip_rows = ROWS, .present = ota_present, .ctx = &stalls,
+    };
+    assert(!xiaotai_live_screen_init(&s, &cfg));
+    const uint16_t entry = s.lines_rect.y + 3 * s.line_height + (H == 240 ? 32 : 2);
+    const uint16_t row = s.row_rect.y + 10;
+    bool hit, painted;
+    g_snap = (xiaotai_ui_snapshot_t){.revision = 1};
+    g_post_count = g_post_busy_left = 0;
+    g_snap_err = XIAOTAI_OK;
+    xiaotai_live_screen_set_page(&s, 3);
+    assert(!xiaotai_live_screen_draw(&s, NULL));
+    assert(!xiaotai_live_screen_touch(&s, 20, entry, &hit) && !hit);
+    test_ota = (xiaotai_ui_ota_snapshot_t){
+        .version = XIAOTAI_UI_OTA_SNAPSHOT_VERSION, .size = sizeof test_ota, .revision = 1, .generation = 42,
+        .current_version = "3.0.1", .current_build_number = 123, .actions = UINT64_C(1) << XIAOTAI_UI_OTA_CHECK,
+    };
+    test_ota_err = XIAOTAI_OK;
+    assert(!xiaotai_live_screen_draw(&s, NULL) && !s.shown.lines[3].text[0]); /* no touch yet */
+    assert(!xiaotai_live_screen_touch(&s, W - 20, H - 10, &hit) && hit);
+    assert(!xiaotai_live_screen_draw(&s, NULL) && s.shown.lines[3].text[0]);
+    assert(!xiaotai_live_screen_touch(&s, 20, entry, &hit) && hit);
+    assert(!xiaotai_live_screen_draw(&s, NULL) && strstr(s.shown.lines[1].text, "3.0.1"));
+    assert(!s.missing_shown && strstr(s.shown.lines[0].text, "123"));
+    test_ota_err = XIAOTAI_ERR_BUSY;
+    assert(xiaotai_live_screen_touch(&s, 20, row, &hit) == XIAOTAI_ERR_BUSY && hit);
+    assert(!xiaotai_live_screen_draw(&s, NULL));
+    assert(!xiaotai_live_screen_touch(&s, 20, row, &hit) && !hit);
+    test_ota_err = XIAOTAI_OK;
+    assert(!xiaotai_live_screen_draw(&s, NULL));
+    g_post_busy_left = 1;
+    assert(xiaotai_live_screen_touch(&s, 20, row, &hit) == XIAOTAI_ERR_BUSY && hit);
+    assert(!xiaotai_live_screen_draw(&s, NULL) && s.shown.lines[5].text[0]);
+    assert(!xiaotai_live_screen_touch(&s, 20, row, &hit) && hit);
+    assert(g_last_post.action == XIAOTAI_UI_OTA_CHECK && g_last_post.generation == 42);
+    assert(!xiaotai_live_screen_draw(&s, NULL));
+    assert(!xiaotai_live_screen_touch(&s, 20, row, &hit) && !hit);
+    test_ota.stage = XIAOTAI_UI_OTA_AVAILABLE;
+    test_ota.actions = UINT64_C(1) << XIAOTAI_UI_OTA_CONFIRM_INSTALL;
+    test_ota.candidate_build_number = UINT32_MAX;
+    strcpy(test_ota.candidate_version, "3.0.2");
+    ++test_ota.generation;
+    ++test_ota.revision;
+    stalls = 2;
+    for (int i = 0; i < 2; ++i) {
+        assert(xiaotai_live_screen_draw(&s, NULL) == XIAOTAI_ERR_BUSY);
+        assert(!xiaotai_live_screen_touch(&s, W - 20, row, &hit) && !hit);
+    }
+    assert(!xiaotai_live_screen_draw(&s, &painted) && painted && strstr(s.shown.lines[3].text, "3.0.2"));
+    assert(!s.missing_shown);
+    assert(strstr(s.shown.lines[2].text, "4294967295"));
+    assert(!xiaotai_live_screen_touch(&s, 20, row, &hit) && g_post_count == 1);
+    ++test_ota.generation;
+    ++test_ota.revision;
+    assert(xiaotai_live_screen_touch(&s, W - 20, row, &hit) == XIAOTAI_ERR_INVALID_STATE && g_post_count == 1);
+    assert(!xiaotai_live_screen_draw(&s, &painted) && painted);
+    assert(!xiaotai_live_screen_touch(&s, W - 20, row, &hit) && hit);
+    assert(g_post_count == 2 && g_last_post.action == XIAOTAI_UI_OTA_CONFIRM_INSTALL && g_last_post.generation == 44);
+    test_ota.stage = XIAOTAI_UI_OTA_DOWNLOADING;
+    test_ota.progress_percent = 85;
+    test_ota.actions = UINT64_C(1) << XIAOTAI_UI_OTA_CANCEL;
+    ++test_ota.generation;
+    ++test_ota.revision;
+    stalls = 1;
+    assert(xiaotai_live_screen_draw(&s, NULL) == XIAOTAI_ERR_BUSY);
+    test_ota.progress_percent = 100;
+    ++test_ota.revision;
+    assert(!xiaotai_live_screen_draw(&s, NULL) && strstr(s.shown.lines[4].text, "85%"));
+    assert(!xiaotai_live_screen_draw(&s, NULL) && strstr(s.shown.lines[4].text, "100%"));
+    assert(!xiaotai_live_screen_touch(&s, 20, row, &hit) && g_last_post.action == XIAOTAI_UI_OTA_CANCEL);
+    test_ota.progress_percent = 0;
+    for (unsigned stage = XIAOTAI_UI_OTA_VERIFYING; stage <= XIAOTAI_UI_OTA_TRIAL; ++stage) {
+        test_ota.stage = stage;
+        ++test_ota.generation;
+        ++test_ota.revision;
+        assert(!xiaotai_live_screen_draw(&s, NULL));
+        assert(!xiaotai_live_screen_touch(&s, 20, row, &hit) && g_post_count == 3);
+        assert(!strstr(s.shown.lines[4].text, "成功") && !strstr(s.shown.lines[4].text, "SUCCESS"));
+    }
+    test_ota.stage = XIAOTAI_UI_OTA_FAILED;
+    test_ota.actions = UINT64_C(1) << XIAOTAI_UI_OTA_RECHECK;
+    char previous[XIAOTAI_LIVE_SCREEN_TEXT_MAX] = "";
+    for (unsigned i = 1; i <= XIAOTAI_UI_OTA_FAILURE_ROLLBACK; ++i) {
+        test_ota.failure = i;
+        ++test_ota.generation;
+        ++test_ota.revision;
+        assert(!xiaotai_live_screen_draw(&s, NULL) && strcmp(previous, s.shown.lines[4].text));
+        strcpy(previous, s.shown.lines[4].text);
+        assert(!s.missing_shown);
+    }
+    assert(!xiaotai_live_screen_touch(&s, 20, row, &hit) && g_last_post.action == XIAOTAI_UI_OTA_RECHECK);
+    test_ota.actions = 0;
+    test_ota.failure = 0;
+    for (unsigned stage = 0; stage <= XIAOTAI_UI_OTA_CANCELLED; ++stage) {
+        ++test_ota.generation;
+        ++test_ota.revision;
+        test_ota.stage = stage;
+        assert(!xiaotai_live_screen_draw(&s, NULL) && !s.missing_shown && s.shown.lines[4].text[0]);
+        assert(!xiaotai_live_screen_touch(&s, 20, row, &hit) && !hit);
+        assert(!xiaotai_live_screen_touch(&s, W - 20, row, &hit) && !hit);
+    }
+    assert(!xiaotai_live_screen_touch(&s, W / 2, row, &hit) && hit);
+    assert(!xiaotai_live_screen_draw(&s, NULL) && s.shown.lines[3].text[0]);
+    assert(!xiaotai_live_screen_touch(&s, W - 20, row, &hit) && g_last_post.action == XIAOTAI_UI_VIEW_OPEN);
+    test_ota_err = XIAOTAI_ERR_NOT_SUPPORTED;
+    assert(!xiaotai_live_screen_draw(&s, NULL) && !s.shown.lines[3].text[0]);
+}
+
 int main(void)
 {
+#if defined(TEST_OTA_ASCII) || defined(TEST_OTA_SMALL)
+    test_ota_touch();
+    return 0;
+#endif
     xiaotai_live_screen_t screen;
     const xiaotai_live_screen_config_t cfg = {
         .width = W,
@@ -3299,6 +3436,7 @@ int main(void)
     test_answered_call_hangs_up_by_key();
     test_answered_call_on_small_and_eye_displays();
     test_issue_160_p1_2_ai_failure_hint();
+    test_ota_touch();
 
     puts("live_screen: OK");
     return 0;
