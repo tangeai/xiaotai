@@ -39,6 +39,10 @@ struct xiaotai_http {
     bool tls_active;
     bool connected;
     http_origin_t origin;
+    /* Exclusive from http_try_acquire through http_release. Head, upload
+     * and receive run sequentially and share one PSRAM buffer. */
+    http_origin_t req_origin;
+    uint8_t io_buf[1024];
     mbedtls_ssl_context ssl;
     mbedtls_ssl_config conf;
     mbedtls_x509_crt cacert;
@@ -49,6 +53,8 @@ struct xiaotai_http {
     bool busy;
     bool cancel;
 };
+
+_Static_assert(HTTP_CHUNK_MAX <= sizeof(((xiaotai_http_t *)0)->io_buf), "HTTP upload must fit");
 
 enum {
     HTTP_GUARD_EMPTY = 0U,
@@ -103,6 +109,8 @@ static bool http_try_acquire(xiaotai_http_t *c)
 
 static void http_release(xiaotai_http_t *c)
 {
+    memset(c->io_buf, 0, sizeof(c->io_buf));
+    memset(&c->req_origin, 0, sizeof(c->req_origin));
     xiaotai_critical_enter(&s_state_guard);
     c->busy = false;
     xiaotai_critical_exit(&s_state_guard);
@@ -500,9 +508,10 @@ void xiaotai_http_stats(xiaotai_http_stats_t *stats)
     if (stats) *stats = s_stats;
 }
 
-static xiaotai_err_t open_connection(xiaotai_http_t *c, const http_origin_t *origin,
-                                     const xiaotai_http_request_t *request, int64_t req_start_us,
-                                     xiaotai_http_response_t *resp)
+/* Keep DNS and TLS setup locals out of the reusable connection path. */
+static __attribute__((noinline)) xiaotai_err_t open_connection(
+    xiaotai_http_t *c, const http_origin_t *origin, const xiaotai_http_request_t *request,
+    int64_t req_start_us, xiaotai_http_response_t *resp)
 {
     const char *ca_pem = NULL;
     size_t ca_len = 0U;
@@ -653,22 +662,39 @@ static xiaotai_err_t open_connection(xiaotai_http_t *c, const http_origin_t *ori
     return XIAOTAI_OK;
 }
 
+static xiaotai_err_t validate_request(const xiaotai_http_request_t *request,
+                                       const xiaotai_http_response_t *response,
+                                       http_origin_t *origin)
+{
+    xiaotai_err_t err = http_rules_validate(request, response, origin);
+    if (err != XIAOTAI_OK) return err;
+    if (origin->tls && !xiaotai_bk_tls_has_ca()) return XIAOTAI_ERR_NOT_SUPPORTED;
+    return XIAOTAI_OK;
+}
+
+/* Preserve validation error precedence on contention without borrowing the
+ * active request's scratch space or growing the normal perform frame. */
+static __attribute__((noinline)) xiaotai_err_t busy_request_error(
+    const xiaotai_http_request_t *request, const xiaotai_http_response_t *response)
+{
+    http_origin_t scratch;
+    xiaotai_err_t err = validate_request(request, response, &scratch);
+    return err == XIAOTAI_OK ? XIAOTAI_ERR_INVALID_STATE : err;
+}
+
 xiaotai_err_t xiaotai_http_perform(xiaotai_http_t *client, const xiaotai_http_request_t *request,
                                    xiaotai_http_response_t *response)
 {
     if (!client || !request || !response) return XIAOTAI_ERR_INVALID_ARG;
     http_rules_reset(response);
 
-    http_origin_t origin = {0};
-    xiaotai_err_t err = http_rules_validate(request, response, &origin);
-    if (err != XIAOTAI_OK) return err;
+    if (!http_try_acquire(client)) return busy_request_error(request, response);
 
-    if (origin.tls && !xiaotai_bk_tls_has_ca()) {
-        return XIAOTAI_ERR_NOT_SUPPORTED;
-    }
-
-    if (!http_try_acquire(client)) {
-        return XIAOTAI_ERR_INVALID_STATE;
+    http_origin_t *origin = &client->req_origin;
+    xiaotai_err_t err = validate_request(request, response, origin);
+    if (err != XIAOTAI_OK) {
+        http_release(client);
+        return err;
     }
 
     if (request->cancelled && request->cancelled(request->cancel_ctx)) {
@@ -680,46 +706,47 @@ xiaotai_err_t xiaotai_http_perform(xiaotai_http_t *client, const xiaotai_http_re
     const int64_t t_total = xiaotai_time_us();
     ++s_stats.requests;
 
-    if (client->connected && http_rules_same_origin(&client->origin, &origin) &&
+    if (client->connected && http_rules_same_origin(&client->origin, origin) &&
         xiaotai_http_idle_connection(client)) {
         response->reused = true;
         ++s_stats.reused;
     } else {
         drop_connection(client);
-        err = open_connection(client, &origin, request, t_total, response);
+        err = open_connection(client, origin, request, t_total, response);
         if (err != XIAOTAI_OK) goto done;
     }
 
     /* Send HTTP/1.1 request head + optional body. */
     const int64_t t_send = xiaotai_time_us();
     response->stage = XIAOTAI_HTTP_STAGE_SEND;
-    char head[1024];
+    char *head = (char *)client->io_buf;
+    const size_t capacity = sizeof(client->io_buf);
     const size_t body_len = request->source ? request->source_size : request->body_size;
-    int off = snprintf(head, sizeof(head), "%s %s HTTP/1.1\r\nHost: %s\r\nConnection: %s\r\n",
-                       method_name(request->method), url_path(request->url), origin.host,
+    int off = snprintf(head, capacity, "%s %s HTTP/1.1\r\nHost: %s\r\nConnection: %s\r\n",
+                       method_name(request->method), url_path(request->url), origin->host,
                        request->keep_alive ? "keep-alive" : "close");
-    if (off < 0 || (size_t)off >= sizeof(head)) {
+    if (off < 0 || (size_t)off >= capacity) {
         err = XIAOTAI_ERR_INVALID_SIZE;
         goto done;
     }
     for (size_t i = 0U; i < request->header_count; ++i) {
-        int added = snprintf(head + off, sizeof(head) - (size_t)off, "%s: %s\r\n",
+        int added = snprintf(head + off, capacity - (size_t)off, "%s: %s\r\n",
                              request->headers[i].name, request->headers[i].value);
-        if (added < 0 || (size_t)(off + added) >= sizeof(head)) {
+        if (added < 0 || (size_t)(off + added) >= capacity) {
             err = XIAOTAI_ERR_INVALID_SIZE;
             goto done;
         }
         off += added;
     }
     if (body_len > 0U || request->method == XIAOTAI_HTTP_POST || request->method == XIAOTAI_HTTP_PUT) {
-        int added = snprintf(head + off, sizeof(head) - (size_t)off, "Content-Length: %zu\r\n", body_len);
-        if (added < 0 || (size_t)(off + added) >= sizeof(head)) {
+        int added = snprintf(head + off, capacity - (size_t)off, "Content-Length: %zu\r\n", body_len);
+        if (added < 0 || (size_t)(off + added) >= capacity) {
             err = XIAOTAI_ERR_INVALID_SIZE;
             goto done;
         }
         off += added;
     }
-    if ((size_t)off + 2U >= sizeof(head)) {
+    if ((size_t)off + 2U >= capacity) {
         err = XIAOTAI_ERR_INVALID_SIZE;
         goto done;
     }
@@ -731,7 +758,8 @@ xiaotai_err_t xiaotai_http_perform(xiaotai_http_t *client, const xiaotai_http_re
     if (err != XIAOTAI_OK) goto done;
 
     if (request->source) {
-        uint8_t chunk[HTTP_CHUNK_MAX];
+        uint8_t *chunk = client->io_buf;
+        memset(chunk, 0, capacity);
         size_t rem = request->source_size;
         while (rem > 0U) {
             size_t produced = 0U;
@@ -752,7 +780,7 @@ xiaotai_err_t xiaotai_http_perform(xiaotai_http_t *client, const xiaotai_http_re
     /* Receive HTTP/1.1 status line, headers, and body. */
     const int64_t t_wait = xiaotai_time_us();
     response->stage = XIAOTAI_HTTP_STAGE_RECEIVE;
-    uint8_t rx[1024];
+    uint8_t *rx = client->io_buf;
     size_t rx_len = 0U;
     bool head_done = false;
     bool peer_closes = false;
@@ -763,7 +791,7 @@ xiaotai_err_t xiaotai_http_perform(xiaotai_http_t *client, const xiaotai_http_re
 
     while (!head_done) {
         size_t got = 0U;
-        err = transport_recv_some(client, rx + rx_len, sizeof(rx) - 1U - rx_len,
+        err = transport_recv_some(client, rx + rx_len, capacity - 1U - rx_len,
                                   request, t_total, &got, &response->platform_error);
         if (err != XIAOTAI_OK) {
             if (err == XIAOTAI_FAIL) response->receive_fault = XIAOTAI_HTTP_RECEIVE_FAULT_HEAD;
@@ -851,7 +879,7 @@ xiaotai_err_t xiaotai_http_perform(xiaotai_http_t *client, const xiaotai_http_re
                 }
             }
             head_done = true;
-        } else if (rx_len >= sizeof(rx) - 1U) {
+        } else if (rx_len >= capacity - 1U) {
             response->receive_fault = XIAOTAI_HTTP_RECEIVE_FAULT_HEAD;
             err = XIAOTAI_ERR_INVALID_SIZE;
             goto done;
@@ -866,7 +894,7 @@ xiaotai_err_t xiaotai_http_perform(xiaotai_http_t *client, const xiaotai_http_re
         }
 
         size_t got = 0U;
-        err = transport_recv_some(client, rx, sizeof(rx), request, t_total,
+        err = transport_recv_some(client, rx, capacity, request, t_total,
                                   &got, &response->platform_error);
         if (err != XIAOTAI_OK) {
             if (err == XIAOTAI_FAIL) response->receive_fault = XIAOTAI_HTTP_RECEIVE_FAULT_BODY;

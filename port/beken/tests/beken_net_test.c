@@ -489,6 +489,12 @@ static void *http_cancel_thread(void *arg)
     http_cancel_arg_t *c = (http_cancel_arg_t *)arg;
     (void)xiaotai_signal_take(c->accepted, 2000U);
     xiaotai_delay_ms(10U);
+    /* Busy calls must preserve validation precedence and leave the active request intact. */
+    xiaotai_http_request_t req = {.method = XIAOTAI_HTTP_GET, .timeout_ms = 500U};
+    xiaotai_http_response_t resp = {0};
+    assert(xiaotai_http_perform(c->cli, &req, &resp) == XIAOTAI_ERR_INVALID_ARG);
+    req.url = "http://127.0.0.1/busy";
+    assert(xiaotai_http_perform(c->cli, &req, &resp) == XIAOTAI_ERR_INVALID_STATE);
     xiaotai_http_cancel(c->cli);
     return NULL;
 }

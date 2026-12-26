@@ -72,6 +72,12 @@ def _prepare_beken_components(
 
 
 class Bk7258ComponentsCmakeTests(unittest.TestCase):
+    def test_http_perform_stack_budget(self) -> None:
+        source = (ROOT / "port/beken/http.c").read_text(encoding="utf-8")
+        perform = source.split("xiaotai_http_perform(", 1)[1].split("\n}", 1)[0]
+        self.assertNotRegex(perform, r"\b(?:char|uint8_t)\s+\w+\s*\[")
+        self.assertNotRegex(perform, r"\bhttp_origin_t\s+\w+\s*[;=]")
+
     def test_all_referenced_sources_and_include_dirs_exist(self) -> None:
         for board_manifest in BK7258_BOARDS:
             board_label = f"{board_manifest.parents[1].name}-{board_manifest.parent.name}"
@@ -87,6 +93,12 @@ class Bk7258ComponentsCmakeTests(unittest.TestCase):
 
                         extra = f'set(XIAOTAI_PRODUCT_TIER "{tier_override}")' if tier_override else ""
                         comp_root = _prepare_beken_components(tmp_path, gen_dir, extra_cmake=extra)
+                        framework = comp_root / "xiaotai_framework" / "CMakeLists.txt"
+                        self.assertRegex(
+                            framework.read_text(encoding="utf-8"),
+                            r"target_compile_definitions\(\$\{COMPONENT_LIB\}\s+PRIVATE\s+"
+                            r"CONFIG_XIAOTAI_FRAMEWORK_OWNER_STACK_BYTES=16384\s*\)",
+                        )
                         entries = sorted(comp_root.iterdir())
                         self.assertGreater(len(entries), 10)
 
