@@ -31,5 +31,7 @@ xiaotai_err_t ui_lvgl_port_accelerate(bool on);
 /* Sends a block of finished pixels (RGB565, packed, in the panel's byte order)
  * straight to the panel and waits until the memory is free again. */
 bool ui_lvgl_port_push(ui_display_t *display, const lv_area_t *area, uint8_t *pixels);
+/* A busy writer defers this and subsequent logical areas until the next step. */
+bool ui_lvgl_defer_if_busy(ui_display_t *display, const lv_area_t *area, bool busy);
 bool ui_lvgl_capture_flush(ui_display_t *display, const lv_area_t *area,
                           const uint8_t *pixels, size_t stride);

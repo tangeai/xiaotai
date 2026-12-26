@@ -2,7 +2,15 @@
 #include "xiaotai/app_start.h"
 #include "companion_ui_internal.h"
 #include "xiaotai/port/log.h"
+#ifdef COMPANION_LCD320
+#include "xiaotai/theme_lcd320.h"
+#define COMPANION_THEME XIAOTAI_THEME_LCD320_NAME
+#define COMPANION_THEME_INIT xiaotai_engine_theme_lcd320_init
+#else
 #include "xiaotai/theme_lcd480.h"
+#define COMPANION_THEME XIAOTAI_THEME_LCD480_NAME
+#define COMPANION_THEME_INIT xiaotai_engine_theme_lcd480_init
+#endif
 #include "xiaotai/ui.h"
 #include "../../status_panel/src/live_screen.h"
 
@@ -38,7 +46,7 @@ static void engine_start(void)
 
 static xiaotai_err_t theme_init(void)
 {
-    return companion_live_installed() ? xiaotai_engine_theme_lcd480_init() : XIAOTAI_OK;
+    return companion_live_installed() ? COMPANION_THEME_INIT() : XIAOTAI_OK;
 }
 
 void xiaotai_esp_app_start(const char *url, void (*boot)(void))
@@ -46,7 +54,7 @@ void xiaotai_esp_app_start(const char *url, void (*boot)(void))
     static const xiaotai_module_t engine = {
         .name = "ui", .init = engine_init, .start = engine_start,
     };
-    static const xiaotai_module_t theme = {.name = "lcd480", .init = theme_init};
+    static const xiaotai_module_t theme = {.name = COMPANION_THEME, .init = theme_init};
     static const xiaotai_module_t *const modules[] = {&engine, &theme};
     const xiaotai_live_options_t options = {
         .version = XIAOTAI_LIVE_OPTIONS_VERSION, .size = sizeof(options),

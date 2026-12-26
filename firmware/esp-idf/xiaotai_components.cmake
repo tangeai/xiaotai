@@ -39,6 +39,7 @@ set(XIAOTAI_COMPONENT_LAYERS
     xiaotai_desk_console=app/desk_console
     xiaotai_ui_core=app/ui_core
     xiaotai_theme_lcd_kit=app/ui_themes/lcd_kit
+    xiaotai_theme_lcd320=app/ui_themes/lcd320
     xiaotai_theme_lcd480=app/ui_themes/lcd480
     xiaotai_companion_ui=app/companion_ui
     xiaotai_status_panel=app/status_panel
