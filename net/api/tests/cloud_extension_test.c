@@ -366,6 +366,24 @@ static void expect(uint64_t run, xiaotai_cloud_service_rtc_state state)
     last = events[consumed++];
     assert(last.generation == run && last.state == state);
 }
+
+static void owner_fence(void *ctx)
+{
+    xiaotai_signal_give(ctx);
+}
+
+/* Event callbacks wake the test before the framework frees the payload.
+ * A FIFO job on the same owner runs after that cleanup. */
+static int64_t outstanding_after_events(void)
+{
+    xiaotai_signal_t done;
+    assert(!xiaotai_signal_init(&done));
+    assert(!xiaotai_run(owner_fence, &done));
+    assert(xiaotai_signal_take(&done, 3000));
+    xiaotai_signal_deinit(&done);
+    return xiaotai_mem_host_outstanding();
+}
+
 static xiaotai_err_t start(void *self, const xiaotai_rtc_start_t *o, const xiaotai_rtc_upcalls_t *u,
                            int *detail)
 {
@@ -1527,12 +1545,12 @@ static void run_split_and_oom_cases(Session *s)
 {
     /* 1. Two-stage OOM rollback: Run header (INTERNAL, 1st) and RunData (BULK, 2nd)
      *    must fail cleanly with XIAOTAI_ERR_NO_MEM, zero leaks, and release occupancy. */
-    const int64_t live_before = xiaotai_mem_host_outstanding();
+    const int64_t live_before = outstanding_after_events();
     for (unsigned nth = 1U; nth <= 2U; ++nth) {
         xiaotai_mem_host_fail_nth(nth);
         assert(CS(rtc_start)(s, RTC(LISTEN), 60U) == XIAOTAI_ERR_NO_MEM);
         assert(!xiaotai_mem_host_fail_pending());
-        assert(xiaotai_mem_host_outstanding() == live_before);
+        assert(outstanding_after_events() == live_before);
     }
 
     /* 2. Memory domain split: Run control header (< 1 KiB) in XIAOTAI_MEM_INTERNAL,
@@ -1549,7 +1567,7 @@ static void run_split_and_oom_cases(Session *s)
     assert(after.bulk_bytes - before.bulk_bytes >= 12000U);
     expect(60U, RTC(READY));
     finish(s, 60U);
-    assert(xiaotai_mem_host_outstanding() == live_before);
+    assert(outstanding_after_events() == live_before);
 
     /* 3. Concurrent uplink + transmit + stop/reclaim stress: 0 race, 0 deadlock, 0 UAF, 0 leak. */
     for (unsigned round = 0; round < 3U; ++round) {
@@ -1575,7 +1593,7 @@ static void run_split_and_oom_cases(Session *s)
         finish(s, gen);
         atomic_store(&stress.stop, true);
         assert(!pthread_join(t1, NULL) && !pthread_join(t2, NULL));
-        assert(xiaotai_mem_host_outstanding() == live_before);
+        assert(outstanding_after_events() == live_before);
     }
 }
 
@@ -1949,7 +1967,7 @@ void cloud_extension_test(const char *only)
          .session_id = "0123456789abcdef0123456789abcdef"};
     assert(!CS(room_connect)(s, &l, &current));
     assert(CS(ai_role_id)(s, current.ref, role, sizeof role) == XIAOTAI_ERR_INVALID_STATE);
-    const int64_t before_room = xiaotai_mem_host_outstanding();
+    const int64_t before_room = outstanding_after_events();
     assert(!CS(rtc_start)(s, RTC(DIAL), 3));
     expect(3, RTC(READY));
     cloud_test_mem_audit_t pre_connect, connected, joined;
@@ -1958,7 +1976,7 @@ void cloud_extension_test(const char *only)
     cloud_test_mem_audit_snapshot(&connected);
     assert(connected.bulk_bytes - pre_connect.bulk_bytes <= 8192U);
     expect(3, RTC(CONNECTED));
-    const int64_t empty_room = xiaotai_mem_host_outstanding();
+    const int64_t empty_room = outstanding_after_events();
     assert(!CS(room_rtc_join)(s, 3));
     cloud_test_mem_audit_snapshot(&joined);
     assert(joined.bulk_bytes - connected.bulk_bytes <= 8192U);
@@ -1972,13 +1990,13 @@ void cloud_extension_test(const char *only)
     assert(CS(room_member_read)(s, 3, one.revision, 2, &two) == XIAOTAI_ERR_NOT_FOUND);
     assert(CS(room_member_read)(s, 2, 0, 0, &two) == XIAOTAI_ERR_INVALID_STATE);
     room_roster_cases(s, one.revision);
-    assert(xiaotai_mem_host_outstanding() == empty_room);
+    assert(outstanding_after_events() == empty_room);
     room_push("{\"method\":\"participant_joined\",\"params\":{\"participant_id\":\"last\"}}");
     assert(!CS(room_member_read)(s, 3, 0, 0, &one) && one.count == 1 && !strcmp(one.name, "last"));
     assert(!CS(room_rtc_leave)(s, 3));
     assert(CS(room_member_read)(s, 3, 0, 0, &two) == XIAOTAI_ERR_INVALID_STATE);
     finish(s, 3);
-    assert(xiaotai_mem_host_outstanding() == before_room);
+    assert(outstanding_after_events() == before_room);
     assert(services == 2 && devices == 1);
     assert(!CS(rtc_start)(other, RTC(LISTEN), 4));
     expect(4, RTC(READY));
