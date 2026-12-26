@@ -170,10 +170,79 @@ CHECK(sizeof(&xiaotai_ui_diag_view) > 0, "diag subview");
 CHECK(sizeof(&xiaotai_ui_wechat_contact) > 0, "wechat contact subview");
 CHECK(sizeof(&xiaotai_ui_recent_call) > 0, "recent call subview");
 
+CHECK(XIAOTAI_UI_AI_INTERRUPT == 42 && XIAOTAI_UI_NETWORK_RETRY == 43 &&
+      XIAOTAI_UI_WIFI_SCAN == 44 && XIAOTAI_UI_WIFI_PROFILE == 45 &&
+      XIAOTAI_UI_SOUND_CONTROL == 46 && XIAOTAI_UI_OBSERVE == 47 &&
+      XIAOTAI_UI_ALERT_ARM == 48 && XIAOTAI_UI_ALERT_DISARM == 49 &&
+      XIAOTAI_UI_ALERT_DISARM < 64, "optional controls 42..49");
+CHECK(XIAOTAI_UI_SETTING_WAKE_SENSITIVITY == 12 &&
+      XIAOTAI_UI_SETTING_WAKE_SENSITIVITY < 32, "wake sensitivity uses the settings mask");
+CHECK(XIAOTAI_UI_SOUND_ENABLE == 1 && XIAOTAI_UI_SOUND_COOLDOWN == 2 &&
+      XIAOTAI_UI_SOUND_SPEECH == 3 && XIAOTAI_UI_SOUND_REPLAY == 4 &&
+      XIAOTAI_UI_SOUND_STOP == 5 && XIAOTAI_UI_SOUND_REFRESH == 6 &&
+      XIAOTAI_UI_SOUND_REFRESH < 16, "sound controls fit the subcommand mask");
+CHECK(XIAOTAI_UI_WIFI_JOIN == 1 && XIAOTAI_UI_WIFI_FORGET == 3 &&
+      XIAOTAI_UI_WIFI_OPEN == 0 && XIAOTAI_UI_WIFI_WEP == 1 &&
+      XIAOTAI_UI_WIFI_WPA_PSK == 2 && XIAOTAI_UI_WIFI_WPA2_PSK == 3 &&
+      XIAOTAI_UI_WIFI_WPA_WPA2 == 4 && XIAOTAI_UI_WIFI_WPA3 == 5 &&
+      XIAOTAI_UI_WIFI_WPA2_WPA3 == 6 && XIAOTAI_UI_WIFI_ENTERPRISE == 7 &&
+      XIAOTAI_UI_WIFI_OTHER == 8, "network selection codes");
+CHECK(XIAOTAI_UI_OBSERVATION_SLOTS <= 8 && XIAOTAI_UI_SOUND_TEXT_MAX == UINT16_MAX &&
+      XIAOTAI_UI_OBSERVE_ERROR == 4 && XIAOTAI_UI_ALERT_AUTH_LOST == 8 &&
+      XIAOTAI_UI_SOUND_COOLING == 8 && XIAOTAI_UI_WAKE_STOPPED == 6, "local status codes");
+#define CHECK_UI_FIELD(type, field, bytes) CHECK(sizeof(((type *)0)->field) == (bytes), #type "." #field)
+CHECK_UI_FIELD(xiaotai_ui_wifi_profile_t, ssid, 33);
+CHECK_UI_FIELD(xiaotai_ui_wifi_profile_t, password, 65);
+CHECK_UI_FIELD(xiaotai_ui_wifi_view_t, list_revision, 8);
+CHECK_UI_FIELD(xiaotai_ui_wifi_view_t, rejected_sequence, 8);
+CHECK_UI_FIELD(xiaotai_ui_wifi_view_t, forget_sequence, 8);
+CHECK_UI_FIELD(xiaotai_ui_wifi_row_t, ssid, 33);
+CHECK_UI_FIELD(xiaotai_ui_wake_view_t, triggered, 8);
+CHECK_UI_FIELD(xiaotai_ui_observation_view_t, name, 65);
+CHECK_UI_FIELD(xiaotai_ui_sound_view_t, results_revision, 8);
+CHECK_UI_FIELD(xiaotai_ui_sound_view_t, remaining, 8);
+CHECK_UI_FIELD(xiaotai_ui_sound_result_t, name, 128);
+CHECK_UI_FIELD(xiaotai_ui_sound_text_t, next, 2);
+CHECK_UI_FIELD(xiaotai_ui_sound_text_t, text, 193);
+CHECK_UI_FIELD(xiaotai_ui_wifi_view_t, candidate_security, 1);
+CHECK_UI_FIELD(xiaotai_ui_wifi_view_t, scan_sequence, 8);
+CHECK_UI_FIELD(xiaotai_ui_wifi_view_t, connect_sequence, 8);
+CHECK_UI_FIELD(xiaotai_ui_wifi_row_t, supported, 1);
+CHECK_UI_FIELD(xiaotai_ui_observation_slot_t, event_id, 2);
+CHECK_UI_FIELD(xiaotai_ui_observation_slot_t, score_milli, 2);
+CHECK_UI_FIELD(xiaotai_ui_wake_view_t, sensitivity, 1);
+CHECK_UI_FIELD(xiaotai_ui_sound_view_t, controls, 2);
+CHECK_UI_FIELD(xiaotai_ui_sound_view_t, options_s, 2 * XIAOTAI_UI_COOLDOWN_OPTIONS);
+CHECK_UI_FIELD(xiaotai_ui_sound_result_t, status, 1);
+CHECK_UI_FIELD(xiaotai_ui_sound_result_t, speech_status, 1);
+CHECK_UI_FIELD(xiaotai_ui_local_revisions_t, wake, 8);
+CHECK_UI_FIELD(xiaotai_ui_local_revisions_t, observation, 8);
+CHECK_UI_FIELD(xiaotai_ui_local_revisions_t, sound, 8);
+#undef CHECK_UI_FIELD
+
+CHECK(sizeof(&xiaotai_ui_post_wifi_local) > 0, "xiaotai_ui_post_wifi_local declared");
+CHECK(sizeof(&xiaotai_ui_wifi_view) > 0, "xiaotai_ui_wifi_view declared");
+CHECK(sizeof(&xiaotai_ui_wifi_row) > 0, "xiaotai_ui_wifi_row declared");
+CHECK(sizeof(&xiaotai_ui_wake_view) > 0, "xiaotai_ui_wake_view declared");
+CHECK(sizeof(&xiaotai_ui_observation_view) > 0, "xiaotai_ui_observation_view declared");
+CHECK(sizeof(&xiaotai_ui_sound_view) > 0, "xiaotai_ui_sound_view declared");
+CHECK(sizeof(&xiaotai_ui_sound_result) > 0, "xiaotai_ui_sound_result declared");
+CHECK(sizeof(&xiaotai_ui_sound_text) > 0, "xiaotai_ui_sound_text declared");
+
 /* Conflicting types or missing C linkage must fail in a standalone unit. */
 #ifdef __cplusplus
 extern "C" {
 #endif
+xiaotai_err_t xiaotai_ui_local_revisions(xiaotai_ui_local_revisions_t *);
+xiaotai_err_t xiaotai_ui_post_wifi_local(const xiaotai_ui_request_t *, const xiaotai_ui_wifi_profile_t *);
+xiaotai_err_t xiaotai_ui_wifi_view(uint64_t, xiaotai_ui_wifi_view_t *);
+xiaotai_err_t xiaotai_ui_wifi_row(uint64_t, uint16_t, xiaotai_ui_wifi_row_t *);
+xiaotai_err_t xiaotai_ui_wake_view(uint64_t, xiaotai_ui_wake_view_t *);
+xiaotai_err_t xiaotai_ui_observation_view(uint64_t, xiaotai_ui_observation_view_t *);
+xiaotai_err_t xiaotai_ui_sound_view(uint64_t, xiaotai_ui_sound_view_t *);
+xiaotai_err_t xiaotai_ui_sound_result(uint64_t, uint16_t, xiaotai_ui_sound_result_t *);
+xiaotai_err_t xiaotai_ui_sound_text(uint64_t, uint16_t, uint8_t, uint8_t, uint16_t,
+                                    xiaotai_ui_sound_text_t *);
 xiaotai_err_t xiaotai_ui_post(const xiaotai_ui_request_t *);
 xiaotai_err_t xiaotai_ui_post_external(const xiaotai_ui_request_t *);
 xiaotai_err_t xiaotai_ui_snapshot(xiaotai_ui_snapshot_t *);
