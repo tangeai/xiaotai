@@ -12,6 +12,8 @@ CONFIG_COMPILER_OPTIMIZATION_SIZE=y
 CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=6
 CONFIG_ESP_WIFI_IRAM_OPT=n
 CONFIG_ESP_WIFI_RX_IRAM_OPT=n
+# Keep the mailbox depth without reserving eight receive buffers in internal RAM.
+CONFIG_XIAOTAI_PORT_MQTT_PAYLOAD_ON_DEMAND=y
 # The board's USB port goes to the chip's USB Serial/JTAG: the console runs on it.
 CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
 CONFIG_ESP_CONSOLE_SECONDARY_NONE=y
