@@ -12,7 +12,8 @@ extern "C" {
 /* ② -> ④b. One device pipeline owned by the assembly for its lifetime.
  * One control task serializes synchronous calls outside interrupts and frame
  * callbacks. No business callbacks. Runtime faults and levels use events
- * tagged with the generation. No pointer survives a control call. */
+ * tagged with the generation. Only an explicitly borrowed local clip may
+ * outlive a control call. No input pointer is retained. */
 typedef enum {
     XIAOTAI_MEDIA_OK = 0,
     XIAOTAI_MEDIA_INVALID,     /* null, out of range or inconsistent configuration */
@@ -265,6 +266,100 @@ xiaotai_media_status_t xiaotai_media_enable_loopback(uint64_t generation, bool a
  * 为 UNTESTED。结算后至 stop，任何多余的 submit 都立即将对应已启用
  * 通道的结果锁存为 FAIL。 */
 xiaotai_media_status_t xiaotai_media_finalize_loopback(uint64_t generation);
+
+/* Optional local capture on the same prepared pipeline. No additional
+ * pipeline, device owner, transport or callback. Only assemblies providing
+ * this capability link these four calls; existing assemblies need no stubs.
+ * As for prepare/start/stop, one control task serializes all calls. Never
+ * call from an ISR or frame callback. No active polling on the audio task.
+ *
+ * Set options.version to LOCAL_VERSION and options.bytes to sizeof(*options).
+ * Zero unused fields. Outputs include the version and size of each value. Fields are native C values, not a wire
+ * representation. No field may be appended without a new size/version. */
+#define XIAOTAI_MEDIA_LOCAL_VERSION 1U
+#define XIAOTAI_MEDIA_LOCAL_CLIPS 1U
+#define XIAOTAI_MEDIA_LOCAL_SCORES 2U
+
+typedef struct {
+    uint16_t version;
+    uint16_t bytes;
+    uint32_t flags;            /* one or both LOCAL_CLIPS and LOCAL_SCORES */
+    uint32_t max_samples;      /* upper bound for one clip, mono samples */
+    uint32_t holdoff_ms;       /* minimum quiet interval after a recording */
+    uint32_t threshold_ppm;    /* score threshold in millionths */
+} xiaotai_media_local_options_t;
+
+typedef struct {
+    uint16_t version;
+    uint16_t bytes;
+    uint32_t flags;            /* active options */
+    uint64_t generation;
+    uint64_t samples;          /* accepted capture samples since start */
+    uint64_t gaps;             /* discontinuities in the capture clock */
+    uint64_t dropped_samples;  /* capacity drops, never deliberate gating */
+    uint64_t scores;           /* completed evaluations */
+    uint64_t detections;       /* threshold crossings */
+    uint64_t sequence;         /* latest activity, zero before the first */
+    uint32_t score_ppm;        /* last score, zero when scores == 0 */
+    uint32_t ready_clips;      /* excludes borrowed clips */
+    uint32_t remaining_ms;     /* current holdoff, zero if none */
+    uint32_t recording;        /* 1 during active capture, 0 otherwise */
+} xiaotai_media_local_status_t;
+
+typedef struct {
+    uint16_t version;
+    uint16_t bytes;
+    uint32_t samples;          /* positive, <= max_samples */
+    uint64_t generation;
+    uint64_t ticket;           /* nonzero, never reused in this generation */
+    uint64_t sequence;         /* nonzero, common to fragments of one activity */
+    uint64_t first_sample;     /* zero-based offset in the capture clock */
+    const int16_t *pcm;        /* immutable mono PCM16, 16000 Hz, native endian */
+} xiaotai_media_local_clip_t;
+
+/* Once, after prepare and before start, opt a capture-only generation into
+ * local processing. Require capture, transmit=false, no network audio decode
+ * or playback and both video directions OFF. Copy options before returning.
+ * For CLIPS use max_samples in [32000,960000] and holdoff_ms in [0,86400000].
+ * For SCORES use threshold_ppm in [1,1000000]. Zero the fields of disabled
+ * options. The provider may support a smaller range (UNSUPPORTED). NULL,
+ * zero generation, wrong version/size, unknown or empty flags
+ * or out-of-range options: INVALID. Stale generation, wrong phase, unsuitable
+ * configuration or repeat: STATE. Missing capability: UNSUPPORTED. Allocation
+ * failure: NO_MEMORY. On failure remain prepared without the extension.
+ * Enabling transmission or loopback while local capture is selected returns
+ * STATE. The existing stop(generation, drain_ms) releases the devices. */
+xiaotai_media_status_t xiaotai_media_enable_local(
+    uint64_t generation, const xiaotai_media_local_options_t *options);
+
+/* Running local generation only. Nonblocking, bounded to one snapshot or
+ * one complete clip per call. Only OK writes out, including version/bytes.
+ * NULL or zero generation: INVALID. Inactive/stale generation, or taking
+ * a clip without CLIPS: STATE. Fault: IO. Counters saturate; a discontinuity
+ * ends the current segment. Never overwrite a loan or block capture when
+ * capacity runs out. Count dropped samples instead. */
+xiaotai_media_status_t xiaotai_media_get_local_status(
+    uint64_t generation, xiaotai_media_local_status_t *out);
+
+/* Take the oldest ready clip into a zero-initialized descriptor. A nonempty
+ * descriptor returns INVALID. Empty queue returns BUSY, without waiting.
+ * The control owner may lend the bytes to a worker. It must synchronize
+ * with all readers before returning the loan exactly once. */
+xiaotai_media_status_t xiaotai_media_take_local_clip(
+    uint64_t generation, xiaotai_media_local_clip_t *out);
+
+/* Applies even after stop, timeout or preemption. Stop fences new takes,
+ * discards unborrowed data and retires the generation as usual. It must
+ * not wait for a borrower, free/overwrite lent samples or retain hardware
+ * for a loan. Keep retired storage isolated until return. A new generation
+ * may use fresh storage or report BUSY; it never inherits an old loan.
+ * NULL, zero generation, malformed or cleared descriptor: INVALID. A stale
+ * ticket, generation mismatch or already returned copy: STATE. Only the
+ * original, unmodified values identify a loan. On OK clear the descriptor
+ * and schedule erasure before reuse. Errors change nothing. The assembly
+ * returns every loan after joining readers before destroying the pipeline. */
+xiaotai_media_status_t xiaotai_media_return_local_clip(
+    uint64_t generation, xiaotai_media_local_clip_t *clip);
 
 #ifdef __cplusplus
 }
