@@ -3,6 +3,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import tempfile
 import unittest
 from urllib.parse import unquote, urlparse
 
@@ -10,6 +11,7 @@ from urllib.parse import unquote, urlparse
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
 from firmware.esp_image_identity import CHIP_IDS, validate_application  # noqa: E402
+import package_validation_firmware as packages  # noqa: E402
 
 
 class RepositoryLayoutTests(unittest.TestCase):
@@ -122,13 +124,14 @@ class RepositoryLayoutTests(unittest.TestCase):
     def test_root_readme_features_released_boards_and_catalog_lists_every_board(self):
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
         catalog = (ROOT / "docs/boards/README.md").read_text(encoding="utf-8")
-        featured = {
+        released = {
             "lckfb-bk7258",
             "lckfb-esp32s3",
             "waveshare-esp32p4-touch-lcd-43c-v10",
             "m5stack-cores3-lite",
             "mgkfb-bk7258",
         }
+        featured = released | {"luckfox-pico-ultra-w"}
         for manifest in (ROOT / "boards").glob("*/*/board.json"):
             board_id = json.loads(manifest.read_text(encoding="utf-8"))["id"]
             self.assertIn(board_id, catalog, board_id)
@@ -149,8 +152,10 @@ class RepositoryLayoutTests(unittest.TestCase):
                 self.assertRegex(tag, r"^v[0-9]+\.[0-9]+\.[0-9]+(?:-beta\.[0-9]+)?$")
                 self.assertTrue(filename.startswith(tag + "_"))
                 self.assertTrue(filename.endswith("_all-app.bin" if "bk7258" in filename else "_merged.bin"))
-            for board in featured:
+            for board in released:
                 self.assertTrue(any(board in filename for _, filename in links), board)
+            for board in featured - released:
+                self.assertFalse(any(board in filename for _, filename in links), board)
             for variant in ("ili9342c",):
                 self.assertTrue(any("m5stack-cores3-lite_" + variant in filename for _, filename in links))
 
@@ -618,8 +623,19 @@ class RepositoryLayoutTests(unittest.TestCase):
     def test_packaging_docs_list_the_boards_the_packager_accepts(self):
         """文档列出的可打包板，必须正好是打包脚本认得版本号和芯片的那些。"""
         accepted = set()
+        boards = packages.load_boards(ROOT)
         for manifest in (ROOT / "boards").glob("*/*/board.json"):
             board = json.loads(manifest.read_text(encoding="utf-8"))
+            if board["platform"] == "linux":
+                # A Linux application bundle has a separate command. Require
+                # the image packager to reject it before creating any output.
+                target = packages.find_board(boards, board["id"])
+                with tempfile.TemporaryDirectory() as tmp:
+                    out = Path(tmp) / "image"
+                    with self.assertRaisesRegex(ValueError, r"tools/build_linux\.py --package"):
+                        packages.package_boards(ROOT, [(target, out)], None)
+                    self.assertFalse(out.exists())
+                continue
             if board["platform"] == "esp-idf":
                 missing = ROOT / "missing-build-output"
                 with self.assertRaises(ValueError) as caught:

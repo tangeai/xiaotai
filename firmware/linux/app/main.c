@@ -1,0 +1,31 @@
+// SPDX-License-Identifier: MIT
+#include "launch.h"
+#include "live_process.h"
+#include "foreground.h"
+#include "station_gate.h"
+
+static int start(const xiaotai_entry_options_t *o)
+{
+    if (o->recover) return o->restore ? o->restore() : 75;
+    if (!o->offline && !o->probe) {
+        if (!o->restore || o->restore()) return 75;
+        if (xt_station_open(o->fingerprint, o->station, o->state_dir, o->run_dir)) return 75;
+    } else if (xt_station_offline()) {
+        return 75;
+    }
+    const xt_foreground_t ui = {
+        .interactive = !o->probe && !o->offline, .quit = o->quit,
+        .listen = o->listen, .disconnect = o->disconnect, .station_tick = xt_station_tick,
+    };
+    const xt_process_t hooks = {
+        .url = "https://ep-open.tangeopen.com/services",
+        .offline = o->offline, .probe = o->probe, .portrait = o->portrait,
+        .foreground = xt_live_foreground, .context = &ui, .station_close = xt_station_close,
+    };
+    return xt_live_process(&hooks);
+}
+
+int main(int argc, char **argv)
+{
+    return xiaotai_port_launch(argc, argv, start);
+}

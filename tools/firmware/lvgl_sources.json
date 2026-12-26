@@ -1,0 +1,9 @@
+{
+  "version": "9.5.0",
+  "commit": "85aa60d18b3d5e5588d7b247abf90198f07c8a63",
+  "url": "https://codeload.github.com/lvgl/lvgl/tar.gz/85aa60d18b3d5e5588d7b247abf90198f07c8a63",
+  "archive_sha256": "b32747cf6568d86a5cb9d30f53970bec1c7a322cb624c4158d4b0e348324146b",
+  "files": 1041,
+  "source_sha256": "de30111440c90b4a21621ba8fb27ecb92f1c56386832a5b029e1fe59bc5e593a",
+  "license": "MIT"
+}

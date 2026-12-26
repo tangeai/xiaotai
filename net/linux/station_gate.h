@@ -5,6 +5,8 @@
 
 /* Startup, tick and shutdown run serially on the assembly thread. */
 xiaotai_err_t xt_station_open(const char *mac, const char *interface, const char *state, const char *run);
+/* No station worker, Wi-Fi credentials or physical network access. */
+xiaotai_err_t xt_station_offline(void);
 void xt_station_tick(bool online, bool active);
 void xt_station_close(void);
 
