@@ -276,7 +276,7 @@ CoreS3-Lite 和立创·实战派 ESP32-S3 共用产品鱼缸核心、ESP UI 与�
 
 源码来自 `aquarium-stale-popup-fix/snapshot`（历史父提交 `b7ded74902cba660f9178838ffcee358a974cce2`），在最新上游 `main` `6889b72` 上恢复。CoreS3-Lite 工程保留历史 `PROJECT_VER=2.1.2` 和 `BUILD_NUMBER=221`。干净配置以默认值显式开启原生鱼缸、AI 16 kHz A-law、CALL 宽带试验并关闭 XAP1。CALL 宽带仍需运行时主动开启及对端协商。复建的 `sdkconfig.h` 和 `sdkconfig.json` 与原构建逐字节相同。
 
-封存版本的复建使用 ESP-IDF 6.1.1、`release` 配置、唯一的 `ili9342c` 变体。在干净检出中启用本机 IDF 环境并从仓库根目录运行下列命令。固定编号仅用于离线比对。日常候选用 `tools/build.py` 分配新编号，先核对已使用的 build.222。
+封存版本的复建使用 ESP-IDF 6.1.1、`release` 配置、唯一的 `ili9342c` 变体。以下命令只适用于封存版本的干净检出，3.0 已移除该按板工程。在仓库根目录启用本机 IDF 环境。固定编号仅用于离线比对。日常候选用 `tools/build.py` 分配新编号，先核对已使用的 build.222。
 
 ```bash
 idf.py --version

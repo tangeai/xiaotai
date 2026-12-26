@@ -118,21 +118,15 @@ int main(void) {
                      "starter_aec_process_capture(capture_bytes, &clean)",
                      "starter_voice_feed_pcm16k(clean.pcm_16k"):
             self.assertTrue(call in source, call)
-        m5 = (ROOT / "firmware/esp-idf/esp32s3/m5stack-cores3-lite/components/starter_media/CMakeLists.txt").read_text()
-        self.assertNotIn("starter_raw_recognition.c", m5)
-        self.assertIn("XIAOTAI_S3_RAW_RECOGNITION=1", m5)
         lckfb = (MEDIA / "CMakeLists.txt").read_text()
         self.assertIn("XIAOTAI_S3_RAW_RECOGNITION=1", lckfb)
 
-    def test_m5_runtime_and_home_enable_recognition(self):
-        project=ROOT/'firmware/esp-idf/esp32s3/m5stack-cores3-lite'
-        ui=(project/'components/starter_product/CMakeLists.txt').read_text()
+    def test_runtime_enables_recognition_only_for_declared_boards(self):
         runtime=(ROOT/'platforms/esp-idf/components/starter_runtime/src/starter_runtime.c').read_text()
-        self.assertTrue('XIAOTAI_RECOGNITION_HOME_SWITCH=1' in ui)
         start = runtime.index("    product_snapshot_reset();", runtime.index("esp_err_t starter_runtime_start("))
         wiring = runtime[start:runtime.index("    /* 必须", start)]
-        for name in ("lckfb-esp32s3-xiaotai", "m5stack-cores3-lite", "unknown"):
-            directory = project.parent / name
+        for name in ("lckfb-esp32s3-xiaotai", "unknown"):
+            directory = ROOT / "firmware/esp-idf/esp32s3" / name
             config = (directory / 'components/starter_runtime/CMakeLists.txt').read_text() if directory.exists() else ''
             enabled = 'XIAOTAI_BOARD_HAS_RECOGNITION=1' in config
             with self.subTest(board=name), tempfile.TemporaryDirectory() as tmp:

@@ -59,12 +59,6 @@ class CacheExperiment(unittest.TestCase):
             with self.subTest(bad=bad):
                 self.assertNotEqual(self.run_gate(bad).returncode, 0)
 
-    def test_current_board_defaults_select_candidate_without_ram_capacity_cost(self):
-        sys.path.insert(0, str(ROOT/'tools'))
-        from diagnostics.check_cores3_cache_experiment import read_config, require_cache
-        values = read_config(ROOT/'firmware/esp-idf/esp32s3/m5stack-cores3-lite/sdkconfig.defaults')
-        require_cache(values, 64, 'candidate defaults', resolved=False)
-
 
 if __name__ == '__main__':
     unittest.main()

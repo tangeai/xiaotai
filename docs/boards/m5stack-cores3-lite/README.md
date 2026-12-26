@@ -55,6 +55,12 @@ Wi-Fi 和绑定凭证保存在 NVS，源码不带账号或密码。
 
 ### 从源码编译后烧录
 
+3.0 通过[板表](../../../boards/m5stack/cores3-lite/board.json)和板级钩子使用共享工程 `firmware/esp-idf/app`。
+在已准备好依赖的仓库根目录运行 `python3 tools/build.py --board m5stack-cores3-lite --out output/cores3`，
+输出目录必须为空或不存在。核对 `output/cores3/build/flasher_args.json` 和目标板分区布局，不要沿用旧工程的烧录地址。
+
+**以下命令和截图仅用于对应的 2.x 源码，3.0 已移除该按板目录。**
+
 按[源码获取说明](../../../README.md#从源码编译)准备仓库，并安装本板要求的 ESP-IDF。
 在仓库根目录执行：
 
@@ -85,7 +91,7 @@ idf.py -p <串口> flash monitor
 
 ## 音视频参数
 
-以下为当前源码的媒体参数，两种屏幕变体共用。可下载的固件及其功能范围见
+以下为旧工程的媒体参数，不代表 3.0 已实现相同行为。可下载的固件及其功能范围见
 [固件下载](../../downloads.md#m5stack-cores3-lite)。音频均为单声道，每包 20 毫秒。
 
 | 场景 | 方向与流编号 | 编码与采样率 | 包大小或画面参数 |
@@ -139,7 +145,7 @@ H5 和通话仍使用原有 8 kHz 路径。
 `bash tools/setup_esp_idf.sh esp32s3` 安装仓库指定版本。
 应用组件锁定相同版本。
 
-TiRTC SDK 2.6.3 使用公共目录 `platforms/esp-idf/third_party/tirtc/esp32s3`，受其 ABI 构建合同约束。
+旧工程的 TiRTC SDK 2.6.3 使用公共目录 `platforms/esp-idf/third_party/tirtc/esp32s3`，受其 ABI 构建合同约束。
 LVGL 8.3.11、esp_lvgl_port 2.7.2、esp32-camera 2.1.7、esp-sr 2.4.7、
 esp_audio_codec 2.4.0、esp_lcd_ili9341 2.1.0；全部实际解析版本及哈希见 `dependencies.lock`。
 编译不读取 `.references` 或用户提供的旧工程。
@@ -154,6 +160,8 @@ esp_audio_codec 2.4.0、esp_lcd_ili9341 2.1.0；全部实际解析版本及哈�
 RX14/TX13。同系列存在 C、E 两种屏幕，不能只凭产品名确定面板；选固件前须核对实物。
 
 ## 开发
+
+本节与下节记录旧工程的实现和构建方法。3.0 的入口见[从源码编译后烧录](#从源码编译后烧录)。
 
 板级代码在 `boards/m5stack/cores3-lite/`：`board_power.c` 管电源和复位，
 `board_adapter.c` 管音频与摄像头，`board_display.c` 管屏幕和触摸。
@@ -213,8 +221,8 @@ bash tools/check.sh
 ```
 
 主机测试覆盖构建变体与版本、真实电源接口的位保护及失败传播、MIC/回采槽位整理、
-两版面板命令和 GPIO0 排他性。PSRAM 回归检查新建工程默认值，并执行真实 CMake
-检查入口，确认旧 Octal 配置、关闭 PSRAM 和冲突配置均被拒绝。
+两版面板命令和 GPIO0 排他性。3.0 的 PSRAM 回归检查生成的四线默认值和拒用非空输出目录，
+不等同于旧 CMake 对最终生效配置的检查。
 公共 S3 回归覆盖既有会话、音频、尾音和 UI 行为；
 源码复用不等于本板的网络或声学测试已通过。
 

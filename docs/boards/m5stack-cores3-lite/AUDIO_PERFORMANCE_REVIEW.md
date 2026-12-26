@@ -162,6 +162,8 @@ LCKFB S3 也使用相同的 32 KB / 32 B 默认配置，但其硬件与负载不
 3. 修改 M5 的 defaults 和本地保留 sdkconfig。defaults 不覆盖已保存的配置，因此
    必须在 IDF 配置完成后对最终文件再执行：
 
+   下列路径和 build.24 产物均属历史按板工程，3.0 共享工程不使用该目录。
+
    ```bash
    python3 tools/diagnostics/check_cores3_cache_experiment.py \
      --baseline tests/.local/cache-line-20261021/baseline-sdkconfig \

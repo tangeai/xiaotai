@@ -12,7 +12,6 @@ from test_s3_product_regressions import ROOT, function
 
 SOURCE = ROOT / "platforms/esp-idf/components/starter_product/src/starter_product.c"
 PROJECTS = {
-    "m5": "esp32s3/m5stack-cores3-lite",
     "lckfb": "esp32s3/lckfb-esp32s3-xiaotai",
 }
 
@@ -82,8 +81,8 @@ int main(void) {
             "-o", str(directory / "caption")], capture_output=True, text=True)
         return result
 
-    def test_selected_boards_place_only_m5_text_in_external_bss(self):
-        for board, variant in (("m5", "ili9342c"), ("lckfb", "default")):
+    def test_lckfb_text_stays_in_internal_bss(self):
+        for board, variant in (("lckfb", "default"),):
             with self.subTest(board=board, variant=variant), tempfile.TemporaryDirectory() as tmp:
                 path = Path(tmp)
                 result = self.compile_case(path, board, variant)
@@ -93,16 +92,10 @@ int main(void) {
                 for name, size in (("s_ai_history", 2048), ("s_ai_display", 2304)):
                     row = next(line.split() for line in symbols.splitlines() if line.endswith(" " + name))
                     self.assertEqual(int(row[-2], 16), size)
-                    self.assertEqual(row[-3], ".ext_ram.bss" if board == "m5" else ".bss")
+                    self.assertEqual(row[-3], ".bss")
                 row = next(line.split() for line in symbols.splitlines()
                            if line.endswith(" s_last_history_subtitle"))
                 self.assertEqual(row[-3], ".bss")
-
-    def test_m5_rejects_disabled_external_bss_instead_of_silent_internal_fallback(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            result = self.compile_case(Path(tmp), "m5", external_bss=False)
-            self.assertNotEqual(result.returncode, 0)
-            self.assertIn("requires external BSS", result.stderr)
 
     def test_other_boards_do_not_require_external_bss_for_text(self):
         for board in ("lckfb",):
