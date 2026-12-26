@@ -6,10 +6,12 @@ from __future__ import annotations
 import argparse
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
+from urllib.parse import urlsplit
 
 import generate_3_0_config as gen
 from firmware import product_build, tirtc_policy
@@ -17,6 +19,54 @@ from firmware import product_build, tirtc_policy
 IDF = gen.ROOT / "firmware/esp-idf"
 # Chip profiles pin IDF dependencies, flash layout, memory and ABI settings.
 PROFILES = gen.ESP_IDF_PROFILES
+
+OTA_PANELS = {
+    "lckfb-szpi-esp32s3": ("lckfb/szpi-esp32s3", "esp32s3", "s3", "legacy-dual-ota"),
+    "waveshare-esp32p4-touch-lcd-43c-v10": ("waveshare/esp32p4-touch-lcd-43c", "esp32p4", "p4", "factory-dual-ota"),
+}
+
+
+def _ota_origin() -> str:
+    """Match the device service's DNS-only HTTPS origin, without a path or credentials."""
+    value = os.environ.get("XIAOTAI_OTA_DEVICE_ORIGIN", "")
+    try:
+        parsed = urlsplit(value)
+        host, port = parsed.hostname or "", parsed.port
+    except ValueError:
+        host, port = "", None
+    authority = host if port is None else f"{host}:{port}"
+    label = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+    # Discovery reads the original device service into XIAOTAI_ENDPOINT_URL_MAX bytes.
+    if (not value.isascii() or len(value) >= 256 or not value.startswith("https://") or port == 0 or
+            value[8:].lower() != authority or
+            not all(re.fullmatch(label, part) for part in host.split("."))):
+        raise gen.ConfigError("XIAOTAI_OTA_DEVICE_ORIGIN must be an HTTPS origin without a path")
+    return value
+
+
+def _ota_options(board_path: Path, board: dict, product: Path, out: Path | None,
+                 release: bool, validation: list[str] | None) -> tuple[str, tuple[str, int]]:
+    if validation and (release or os.environ.get("XIAOTAI_BUILD_PROFILE") == "release"):
+        raise gen.ConfigError("--ota-validation cannot be used with --release")
+    if not out or out.resolve().is_relative_to(gen.ROOT.resolve()):
+        raise gen.ConfigError("--cloud-ota requires an isolated --out outside the repository")
+    panel = OTA_PANELS.get(board["id"])
+    if not panel or product.resolve() != (gen.ROOT / gen.COMPANION).resolve():
+        raise gen.ConfigError("--cloud-ota requires an approved companion panel")
+    path, target, wiring, layout = panel
+    if (board_path.resolve() != (gen.ROOT / "boards" / path / "board.json").resolve()
+            or board["target"] != target
+            or board.get("wiring", {}).get(wiring, {}).get("partition_layout") != layout
+            or not {"display", "touch"}.issubset(board["capabilities"])
+            or any(board["peripherals"][name]["presence"] != "required" for name in ("display", "touch"))):
+        raise gen.ConfigError("--cloud-ota requires the approved dual-slot layout and touch display")
+    origin = _ota_origin()
+    if validation:
+        version, number = validation
+        build = int(number) if re.fullmatch(r"[1-9][0-9]{0,9}", number) else 0
+    else:
+        version, build = gen.firmware_version(gen.ROOT)
+    return origin, (version, build)
 
 
 def _profile_dir(board_path: Path, board: dict) -> Path | None:
@@ -80,8 +130,14 @@ def check_factory_updater_policy(board: dict, updater_src: Path | None, *, relea
 
 
 def stage(board_path: Path, product: Path, out: Path | None, sdk: Path | None,
-          factory_updater: Path | None = None, *, release: bool = False):
+          factory_updater: Path | None = None, *, release: bool = False,
+          cloud_ota: bool = False, ota_validation: list[str] | None = None):
     board, resolved = gen.validate(gen.ROOT, board_path, product)
+    if ota_validation and not cloud_ota:
+        raise gen.ConfigError("--ota-validation requires --cloud-ota")
+    identity = None
+    if cloud_ota:
+        origin, identity = _ota_options(board_path, board, product, out, release, ota_validation)
     target = board["target"]
     if board["platform"] != "esp-idf" or target not in PROFILES:
         raise gen.ConfigError("no IDF profile for this platform/target")
@@ -123,7 +179,12 @@ def stage(board_path: Path, product: Path, out: Path | None, sdk: Path | None,
     if out and out.exists() and (not out.is_dir() or any(out.iterdir())):
         raise gen.ConfigError("--out must be a new or empty directory (avoid stale sdkconfig)")
     # Every check comes first, so a refusal leaves no directory and no file behind.
-    gen.render(gen.ROOT, board_path, product, tirtc=bool(sdk))
+    files = gen.render(gen.ROOT, board_path, product, tirtc=bool(sdk), ota_identity=identity)
+    if cloud_ota:
+        # Keep the origin in the isolated project only, off the idf.py command line.
+        files[gen.CMAKE_NAME] += (
+            f"set(XIAOTAI_CLOUD_OTA ON)\nset(XIAOTAI_OTA_DEVICE_ORIGIN {gen.cmake_string(origin)})\n"
+        ).encode("ascii")
     if isolated and not product_build.flash_size(board):
         raise gen.ConfigError("resources.flash_bytes: unsupported flash capacity, expected 4, 8, 16, 32, 64 or 128 MiB")
     if updater_src is not None:
@@ -139,9 +200,9 @@ def stage(board_path: Path, product: Path, out: Path | None, sdk: Path | None,
         print(f"Output: {out}", flush=True)
     project = out / "project"
     generated = project / "generated"
-    drift = gen.run(gen.ROOT, board_path, product, generated, False, tirtc=bool(sdk))
-    if drift:
-        raise gen.ConfigError("; ".join(drift))
+    generated.mkdir(parents=True)
+    for name, data in files.items():
+        (generated / name).write_bytes(data)
     shutil.copyfile(IDF / "app/CMakeLists.txt", project / "CMakeLists.txt")
     for name in ("partitions.csv", "dependencies.lock", "sdkconfig.defaults", "sdkconfig.tirtc"):
         if (profile / name).is_file():
@@ -185,6 +246,10 @@ def main():
                         help="optional C6 factory updater image for factory-dual-ota boards")
     parser.add_argument("--release", action="store_true",
                         help="release build; require --factory-updater for factory-updater coprocessors")
+    parser.add_argument("--cloud-ota", action="store_true",
+                        help="enable OTA for approved panels; set XIAOTAI_OTA_DEVICE_ORIGIN and an external --out")
+    parser.add_argument("--ota-validation", nargs=2, metavar=("VERSION", "BUILD"),
+                        help="isolated non-release OTA validation only: 3.0.x and a positive build number")
     parser.add_argument("--generate-only", action="store_true")
     args = parser.parse_args()
     if not args.generate_only:
@@ -210,7 +275,8 @@ def main():
     updater = args.factory_updater.resolve() if args.factory_updater else None
     release = args.release or os.environ.get("XIAOTAI_BUILD_PROFILE") == "release"
     try:
-        target, project = stage(args.board, args.product, out, sdk, factory_updater=updater, release=release)
+        target, project = stage(args.board, args.product, out, sdk, factory_updater=updater, release=release,
+                                cloud_ota=args.cloud_ota, ota_validation=args.ota_validation)
     except (gen.ConfigError, OSError) as exc:
         parser.error(str(exc))
     if args.generate_only:
@@ -233,6 +299,7 @@ def compile_project(target, project, out, sdk):
     idf = idf_script()
     env = os.environ.copy()
     env.pop("XIAOTAI_TIRTC_DIR", None)
+    env.pop("XIAOTAI_OTA_DEVICE_ORIGIN", None)
     return subprocess.call([sys.executable, str(idf), "--preview", "-C", str(project), "-B", str(out / "build"),
                             f"-DIDF_TARGET={target}", f"-DXIAOTAI_ROOT={gen.ROOT.as_posix()}",
                             f"-DXIAOTAI_TIRTC_DIR={sdk.as_posix() if sdk else ''}", "build"], env=env)

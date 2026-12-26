@@ -1,3 +1,5 @@
+from contextlib import redirect_stderr, redirect_stdout
+import io
 import re
 import os
 import subprocess
@@ -14,6 +16,7 @@ sys.path.insert(0, str(REPO_ROOT / "tools"))
 
 from build import build_environment
 import build
+import build_3_0 as shared
 from firmware.firmware_version import FirmwareVersion, read_board_version, reserve_esp_build
 
 
@@ -379,6 +382,104 @@ class FirmwareVersionTests(unittest.TestCase):
             self.assertEqual(seen, ["1", "2"])
             self.assertEqual(counter.read_text(), "2\n")
             self.assertIn('"1.0.1"', (project / "CMakeLists.txt").read_text())
+
+
+class OtaStagingTests(unittest.TestCase):
+    S3 = REPO_ROOT / "boards/lckfb/szpi-esp32s3/board.json"
+    P4 = REPO_ROOT / "boards/waveshare/esp32p4-touch-lcd-43c/board.json"
+    ORIGIN = "https://device.example.test:8443"
+    OPTIONS = ("--cloud-ota", "--ota-validation", "3.0.12", "42")
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.work = Path(tmp.name)
+
+    def generate(self, *flags, board=S3, origin=ORIGIN, profile="dev", out=None, reject=None):
+        out = out or self.work / "out"
+        args = ["build_3_0.py", "--board", str(board), "--product", str(REPO_ROOT / shared.gen.COMPANION),
+                "--out", str(out), "--generate-only", "--tirtc-dir", "", *flags]
+        env = {"XIAOTAI_OTA_DEVICE_ORIGIN": origin, "XIAOTAI_BUILD_PROFILE": profile}
+        log = io.StringIO()
+        with mock.patch.object(sys, "argv", args), mock.patch.dict(os.environ, env), \
+             redirect_stderr(log), redirect_stdout(log):
+            if reject:
+                with self.assertRaises(SystemExit) as caught:
+                    shared.main()
+                self.assertEqual(caught.exception.code, 2)
+                self.assertIn(reject, log.getvalue())
+                self.assertFalse(out.exists())
+            else:
+                self.assertEqual(shared.main(), 0)
+        if origin:
+            self.assertNotIn(origin, log.getvalue())
+        return out / "project/generated"
+
+    def test_default_off_and_isolated_identity_on_both_panels(self):
+        version = (REPO_ROOT / "VERSION").read_bytes()
+        default = self.generate()
+        original = shared.gen.render(REPO_ROOT, self.S3, REPO_ROOT / shared.gen.COMPANION)
+        for name, data in original.items():
+            self.assertEqual((default / name).read_bytes(), data)
+        for board, model in ((self.S3, "lckfb-esp32s3"), (self.P4, "waveshare-esp32p4-touch-lcd-43c-v10")):
+            staged = self.generate(*self.OPTIONS, board=board, out=self.work / board.parent.name)
+            cmake = (staged / shared.gen.CMAKE_NAME).read_text(encoding="utf-8")
+            header = (staged / shared.gen.HEADER_NAME).read_text(encoding="utf-8")
+            self.assertIn("set(XIAOTAI_CLOUD_OTA ON)", cmake)
+            self.assertIn(f'set(XIAOTAI_OTA_DEVICE_ORIGIN "{self.ORIGIN}")', cmake)
+            self.assertIn('set(XIAOTAI_FIRMWARE_VERSION "3.0.12")', cmake)
+            self.assertIn("set(XIAOTAI_FIRMWARE_BUILD 42)", cmake)
+            self.assertIn(f'"{model}"', cmake)
+            self.assertRegex(header, r'XIAOTAI_FIRMWARE_VERSION\s+"3\.0\.12"')
+            self.assertRegex(header, r'XIAOTAI_FIRMWARE_BUILD\s+42u\b')
+        self.assertEqual(version, (REPO_ROOT / "VERSION").read_bytes())
+
+    def test_reject_invalid_origins_before_staging(self):
+        for value in ("", "http://device.test", "https://", "https://host:0", "https://host:65536",
+                      "https://host:0443", "https://user@host", "https://host/", "https://host?x",
+                      "https://host#x", "https://host..test", "https://host\n", "https://-host",
+                      "https://host;extra", "https://" + "a" * 64, "https://" + ("a" * 62 + ".") * 3 + "b" * 61):
+            with self.subTest(origin=value):
+                self.generate(*self.OPTIONS, origin=value, reject="XIAOTAI_OTA_DEVICE_ORIGIN")
+
+    def test_validation_requires_external_output_and_preserves_uint32_build(self):
+        for out in (None, REPO_ROOT):
+            with self.subTest(out=out), self.assertRaisesRegex(shared.gen.ConfigError, "--out"):
+                shared.stage(self.S3, REPO_ROOT / shared.gen.COMPANION, out, None, cloud_ota=True)
+        staged = self.generate("--cloud-ota", "--ota-validation", "3.0.99999", "4294967295")
+        self.assertIn("set(XIAOTAI_FIRMWARE_BUILD 4294967295)",
+                      (staged / shared.gen.CMAKE_NAME).read_text(encoding="utf-8"))
+
+    def test_validation_identity_is_explicit_and_never_a_release(self):
+        self.generate(*self.OPTIONS, "--release", reject="--release")
+        self.generate(*self.OPTIONS, profile="release", reject="--release")
+        self.generate(*self.OPTIONS[1:], reject="--cloud-ota")
+        with mock.patch.object(shared.gen, "firmware_version", return_value=("3.0.0-dev", 0)):
+            self.generate("--cloud-ota", reject="3.0.x")
+        for version, number in (("3.0.01", "1"), ("3.0.1-rc.2", "2"), ("3.0.100000", "1"),
+                                ("3.1.0", "1"), ("3.0.1", "0"), ("3.0.1", "01"),
+                                ("3.0.1", "4294967296"), ("3.0.1", "+1")):
+            with self.subTest(version=version, number=number):
+                self.generate("--cloud-ota", "--ota-validation", version, number, reject="3.0.x")
+        with mock.patch.object(shared.gen, "firmware_version", return_value=("3.0.2", 1000)):
+            staged = self.generate("--cloud-ota")
+            text = (staged / shared.gen.CMAKE_NAME).read_text(encoding="utf-8")
+            self.assertIn('set(XIAOTAI_FIRMWARE_VERSION "3.0.2")', text)
+            self.assertIn("set(XIAOTAI_FIRMWARE_BUILD 1000)", text)
+
+    def test_only_approved_dual_slot_touch_boards(self):
+        other = REPO_ROOT / "boards/waveshare/esp32-p4-wifi6-touch-lcd-3-5/board.json"
+        self.generate(*self.OPTIONS, board=other, reject="--cloud-ota")
+        for field in ("touch", "layout", "id"):
+            board, product = shared.gen.validate(REPO_ROOT, self.S3, REPO_ROOT / shared.gen.COMPANION)
+            if field == "touch":
+                board["capabilities"].remove("touch")
+            elif field == "layout":
+                del board["wiring"]["s3"]["partition_layout"]
+            else:
+                board["id"] += "-other"
+            with self.subTest(field=field), mock.patch.object(shared.gen, "validate", return_value=(board, product)):
+                self.generate(*self.OPTIONS, reject="--cloud-ota")
 
 
 if __name__ == "__main__":
