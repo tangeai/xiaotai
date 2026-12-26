@@ -49,11 +49,14 @@ int net_platform_udp_receive(int fd, uint8_t *data, size_t capacity, net_peer_t 
 
 xiaotai_err_t net_platform_udp_send(int fd, const net_peer_t *peer, const uint8_t *data, size_t size)
 {
-    if (fd < 0 || !peer || !peer->port || (!data && size) || size > INT_MAX) return XIAOTAI_ERR_INVALID_ARG;
+    if (fd < 0 || !peer || !peer->ipv4 || !peer->port || (!data && size) || size > INT_MAX) return XIAOTAI_ERR_INVALID_ARG;
     const struct sockaddr_in remote = {
         .sin_family = AF_INET, .sin_port = htons(peer->port), .sin_addr.s_addr = peer->ipv4,
     };
-    const ssize_t sent = sendto(fd, data, size, 0, (const struct sockaddr *)&remote, sizeof(remote));
+    ssize_t sent;
+    do {
+        sent = sendto(fd, data, size, 0, (const struct sockaddr *)&remote, sizeof(remote));
+    } while (sent < 0 && errno == EINTR);
     if (sent == (ssize_t)size) return XIAOTAI_OK;
     if (sent < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return XIAOTAI_ERR_TIMEOUT;
     return XIAOTAI_FAIL;
