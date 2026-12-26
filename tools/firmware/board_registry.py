@@ -29,7 +29,9 @@ RAM_LIMITS = {"esp32c3": 384 * 1024, "esp32c6": 512 * 1024}
 
 ID_PATTERN = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 PROFILE_MODEL_PATTERN = re.compile(r"[!-~](?:[ -~]*[!-~])?")
+LINUX_APP = "firmware/linux/app"
 PLATFORM_TARGETS = {
+    "linux": {"rv1106"},
     "esp-idf": {"esp32c3", "esp32c6", "esp32s3", "esp32p4", "esp32s31"},
     "beken": {"bk7258", "bk7259"},
 }
@@ -380,6 +382,46 @@ def _validate_capabilities(peripherals, capabilities, *, partial=False):
             raise ManifestError(f"peripherals.{name} is declared without a matching capability", f"/peripherals/{name}/presence")
 
 
+def _validate_linux_facts(data: dict[str, Any]) -> None:
+    """Accept only facts represented by the integrated table and local builder."""
+    if data["schema_version"] != 2:
+        raise ManifestError("embedded Linux requires schema 2", "/schema_version")
+    if data["project_dir"] != LINUX_APP:
+        raise ManifestError(f"embedded Linux requires {LINUX_APP}", "/project_dir")
+    if data["target"] not in PLATFORM_TARGETS["linux"]:
+        raise ManifestError("unregistered embedded Linux target", "/target")
+    # No public artifact layout until the download index supports this platform.
+    if data.get("status") != "bring-up":
+        raise ManifestError("embedded Linux currently supports only bring-up boards", "/status")
+    _require_linux_variant(data)
+    sdk = data["sdk"]
+    if not isinstance(sdk.get("name"), str) or not sdk["name"].strip():
+        raise ManifestError("embedded Linux requires an SDK name", "/sdk/name")
+    version = sdk.get("version")
+    if (not isinstance(version, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._+-]*", version)
+            or version.casefold() in {"head", "main", "master", "latest"} or version == "0" * 40):
+        raise ManifestError("specify a fixed SDK version", "/sdk/version")
+
+    resources = data["resources"]
+    if set(resources) != {"flash_bytes", "psram_bytes", "ddr_bytes", "emmc_bytes"}:
+        raise ManifestError("embedded Linux requires separate DDR and eMMC resource facts", "/resources")
+    for key in ("flash_bytes", "psram_bytes"):
+        if resources[key] is not None:
+            raise ManifestError("do not substitute eMMC/DDR for flash/PSRAM", f"/resources/{key}")
+    for key in ("ddr_bytes", "emmc_bytes"):
+        value = resources[key]
+        if value is not None and (type(value) is not int or value <= 0):
+            raise ManifestError(f"resources.{key} must be a positive integer or null", f"/resources/{key}")
+
+    supported = {"audio", "aec", "camera-h264", "camera-mjpeg", "display", "touch",
+                 "wifi", "wifi-hosted", "ethernet"}
+    for index, capability in enumerate(data["capabilities"]):
+        if capability not in supported:
+            raise ManifestError(f"no system-managed provider for {capability}", f"/capabilities/{index}")
+    if "wiring" in data and not {"wifi", "wifi-hosted"}.intersection(data["capabilities"]):
+        raise ManifestError("hosted network route requires Wi-Fi", "/wiring/devices/network")
+
+
 def validate_board_facts(root: Path, path: Path, data: dict[str, Any]) -> dict[str, Any]:
     """Use the same project identity for ownership, uniqueness, dispatch and generation."""
     try:
@@ -387,6 +429,10 @@ def validate_board_facts(root: Path, path: Path, data: dict[str, Any]) -> dict[s
     except ManifestError as exc:
         raise ManifestError(str(exc), "/project_dir") from None
     data = {**data, "project_dir": project.relative_to(root.resolve()).as_posix()}
+    if data["platform"] == "linux":
+        _validate_linux_facts(data)
+    elif data["project_dir"] == LINUX_APP:
+        raise ManifestError("the shared Linux project requires a registered Linux platform", "/platform")
     _validate_project(root, path, data)
     if data["schema_version"] == 2:
         _validate_schema2_hardware(data, set(data["capabilities"]))
@@ -466,26 +512,27 @@ def validate_manifest(
         raise ManifestError("capabilities must be unique lowercase kebab-case strings")
 
     resources = _require_type(data, "resources", dict)
-    base = {"flash_bytes", "psram_bytes"}
-    optional = {"ram_bytes", "reserved_bytes", "octal_memory"} if version == 2 else set()
-    if not base <= resources.keys() <= base | optional:
-        raise ManifestError("resources requires flash_bytes and psram_bytes")
-    if type(resources.get("octal_memory", False)) is not bool:
-        raise ManifestError("resources.octal_memory must be boolean")
-    for key in base | ({"ram_bytes"} & resources.keys()):
-        value = resources[key]
-        if value is None and key in base:
-            continue
-        minimum = 0 if key == "psram_bytes" and version == 2 else 1
-        if type(value) is not int or value < minimum:
-            raise ManifestError(f"resources.{key} must be an integer >= {minimum}")
-    if version == 2:
-        reserved = resources.get("reserved_bytes", {})
-        if not isinstance(reserved, dict) or ("reserved_bytes" in resources and not reserved):
-            raise ManifestError("invalid resources.reserved_bytes")
-        for key, amount in reserved.items():
-            if key not in base | {"ram_bytes"} or type(amount) is not int or not 0 <= amount <= (resources.get(key) or 0):
-                raise ManifestError(f"invalid resources.reserved_bytes.{key}")
+    if platform != "linux":
+        base = {"flash_bytes", "psram_bytes"}
+        optional = {"ram_bytes", "reserved_bytes", "octal_memory"} if version == 2 else set()
+        if not base <= resources.keys() <= base | optional:
+            raise ManifestError("resources requires flash_bytes and psram_bytes")
+        if type(resources.get("octal_memory", False)) is not bool:
+            raise ManifestError("resources.octal_memory must be boolean")
+        for key in base | ({"ram_bytes"} & resources.keys()):
+            value = resources[key]
+            if value is None and key in base:
+                continue
+            minimum = 0 if key == "psram_bytes" and version == 2 else 1
+            if type(value) is not int or value < minimum:
+                raise ManifestError(f"resources.{key} must be an integer >= {minimum}")
+        if version == 2:
+            reserved = resources.get("reserved_bytes", {})
+            if not isinstance(reserved, dict) or ("reserved_bytes" in resources and not reserved):
+                raise ManifestError("invalid resources.reserved_bytes")
+            for key, amount in reserved.items():
+                if key not in base | {"ram_bytes"} or type(amount) is not int or not 0 <= amount <= (resources.get(key) or 0):
+                    raise ManifestError(f"invalid resources.reserved_bytes.{key}")
     data = validate_board_facts(root, path, data)
 
     if platform not in PLATFORM_TARGETS:
@@ -631,7 +678,7 @@ def load_boards(root: Path) -> list[Board]:
                 f"{board.manifest_path.relative_to(root)}"
             )
         seen[board.id] = board.manifest_path
-        if board.project_dir not in (GENERIC_APP, BEKEN_APP) and board.project_dir in projects:
+        if board.project_dir not in (GENERIC_APP, BEKEN_APP, LINUX_APP) and board.project_dir in projects:
             errors.append(
                 f"project_dir {board.project_dir} is registered by multiple boards; "
                 "use a platform-project manifest only after it selects one board adapter"
@@ -647,6 +694,14 @@ def find_board(boards: Iterable[Board], board_id: str) -> Board:
     if not matches:
         raise ManifestError(f"unknown board id: {board_id}")
     return matches[0]
+
+
+def _require_linux_variant(data: dict[str, Any]) -> None:
+    # The integrated builder consumes top-level peripherals. Never silently
+    # ignore an alternate hardware description or an override in a variant.
+    variants = data["variants"]
+    if variants != [{"name": "default", "default": True}] or variants[0]["default"] is not True:
+        raise ManifestError("embedded Linux currently supports only the default hardware variant", "/variants")
 
 
 def beken_build_dir(root: Path, board: Board, variant: str, product: Path = Path(COMPANION)) -> Path:
@@ -667,6 +722,8 @@ def build_command(
     tirtc_dir: Path | str | None = None,
     release: bool = False,
 ) -> tuple[list[str], Path]:
+    if product is not None and board.project_dir == LINUX_APP:
+        raise ManifestError("embedded Linux currently supports only the default product (omit --product)")
     if product is not None and board.project_dir not in (BEKEN_APP, GENERIC_APP):
         raise ManifestError("--product requires a schema 2 shared-app board")
     if (out is not None or factory_updater is not None) and board.project_dir != GENERIC_APP:
@@ -678,6 +735,12 @@ def build_command(
     if not board.has_variant(variant):
         raise ManifestError(f"{board.id}: unknown variant {variant}")
     project_dir = board.project_path(root)
+    if board.data["platform"] == "linux":
+        _require_linux_variant(board.data)
+        if release or not (root / "tools/build_linux.py").is_file():
+            raise ManifestError("embedded Linux requires the local application builder and a non-release build")
+        return [sys.executable, "tools/build_linux.py", "--board", str(board.manifest_path.resolve()),
+                "--product", COMPANION], root
     if board.project_dir == GENERIC_APP:
         selected_product = product or Path(COMPANION)
         command = [

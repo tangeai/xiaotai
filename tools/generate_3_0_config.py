@@ -4,7 +4,7 @@ P1–P7 规则查兼容，再生成构建输入：
 
   xiaotai_product_config.h  纯 C11 头文件：产品、板、级别、需求位、首页、语音、响铃超时
   xiaotai_3_0.cmake         CMake 片段：同样的值，加上要编进来的 3.0 组件列表和板目录
-  xiaotai_board_gen.c       wiring 或 sdk_managed 板的 C11 板表与驱动工厂接线
+  xiaotai_board_gen.c       wiring、sdk_managed 或系统集成板的 C11 板表与驱动工厂接线
   xiaotai_sdk_managed.h     BK7258 共享工程的 SDK 外设配置
 
 固件版本只有一个来源：仓库根的 VERSION（x.y.z、x.y.z-rc.N 或 x.y.z-dev）。头文件和 CMake 片段都带上它和
@@ -175,7 +175,7 @@ def relative(root: Path, path: Path) -> str:
 
 
 def registered_platform(target: Any) -> str | None:
-    """芯片已属哪个登记平台（boards/ 的 esp-idf、beken）；不属任何一个时为 None。"""
+    """芯片已属哪个登记平台（boards/ 的 esp-idf、beken、linux）；不属任何一个时为 None。"""
     for platform, targets in board_registry.PLATFORM_TARGETS.items():
         if target in targets:
             return platform
@@ -225,6 +225,11 @@ def validate_host_board(root: Path, path: Path, data: dict[str, Any]) -> None:
         raise ConfigError(str(exc)) from None
 
 
+def _pin_wiring(board: dict[str, Any]) -> bool:
+    """A kernel-managed network selection has no MCU GPIO or memory budget."""
+    return "wiring" in board and board.get("platform") != "linux"
+
+
 def validate(root: Path, board_path: Path, product_path: Path, *,
              variant: str | None = None) -> tuple[dict[str, Any], dict[str, Any]]:
     board, product, _, _, _ = _validate_assembly(root, board_path, product_path, variant=variant)
@@ -247,7 +252,7 @@ def _resolve_pair(root: Path, board_path: Path, product_path: Path, *, variant: 
         if board.get("schema_version") != 2:
             raise ConfigError("3.0 生成器只收 schema_version 2 的板清单")
         try:
-            if "wiring" in board and not board_path.resolve().is_relative_to((root / "boards").resolve()):
+            if _pin_wiring(board) and not board_path.resolve().is_relative_to((root / "boards").resolve()):
                 board = {**board, "project_dir": board_registry.GENERIC_APP}
             board = board_registry.validate_manifest(
                 root, board_path, board, board_registry.load_interaction_profiles(root),
@@ -256,7 +261,7 @@ def _resolve_pair(root: Path, board_path: Path, product_path: Path, *, variant: 
             raise ConfigError(f"板清单不合格：{exc}") from None
     registry = product_registry.load_interaction_registry(root)
     directory = product_path.parent.name
-    if (("wiring" in board or "sdk_managed" in board)
+    if ((_pin_wiring(board) or "sdk_managed" in board or board.get("platform") == "linux")
             and not product_path.resolve().is_relative_to((root / "products").resolve())):
         directory = product.get("id")
     errors = product_registry.validate_product(product, directory, registry)
@@ -476,7 +481,7 @@ def _validate_assembly(root, board_path, product_path, *, variant, tirtc=False):
     isolated = standalone(physical, board_path, product_path, root)
     board = product_build.select(physical, product) if isolated else physical
     report = None
-    if "wiring" in board:
+    if _pin_wiring(board):
         report = product_build.budget(board, product, tirtc)
         failures = list(product_build.errors(report))
         if failures:
@@ -568,7 +573,7 @@ def board_title(board: dict[str, Any]) -> str:
 
 
 def standalone(board, board_path, product_path, root):
-    return "wiring" in board and (
+    return _pin_wiring(board) and (
         not board_path.resolve().is_relative_to((root / "boards").resolve())
         or "display" not in board["capabilities"]
         or product_path.resolve() != (root / COMPANION).resolve())
@@ -596,7 +601,7 @@ def render(root: Path, board_path: Path, product_path: Path, *, tirtc=False,
                 or type(build) is not int or not 0 < build <= 0xFFFFFFFF):
             raise ConfigError("--cloud-ota requires 3.0.x and a positive uint32 build number")
     revision = board.get("revision") or ""
-    if (("wiring" in board or "sdk_managed" in board)
+    if ((_pin_wiring(board) or "sdk_managed" in board or board.get("platform") == "linux")
             and not board_path.resolve().is_relative_to((root / "boards").resolve())):
         board_rel = f'external/{board["id"]}/board.json'
     else:
@@ -651,7 +656,7 @@ def render(root: Path, board_path: Path, product_path: Path, *, tirtc=False,
         if "app_project" in fw:
             values += (("COPROCESSOR_APP_PROJECT", c_string(fw["app_project"])),)
         values += (("COPROCESSOR_PROVISIONING", c_string(fw["provisioning"])),)
-    if "wiring" in board:
+    if _pin_wiring(board):
         sdio_bus = board["wiring"]["buses"].get("sdio")
         if sdio_bus and "slave_version" in sdio_bus:
             values += (("HOSTED_SLAVE_VERSION", c_string(sdio_bus["slave_version"])),)
@@ -748,7 +753,7 @@ def render(root: Path, board_path: Path, product_path: Path, *, tirtc=False,
                           ("wifi-hosted", "HOSTED"), ("usb-cdc", "USB_CDC")):
             if cap in facts.caps:
                 cmake.insert(-1, f"set(XIAOTAI_APP_{name} ON)")
-    if "wiring" in board or "sdk_managed" in board:
+    if _pin_wiring(board) or "sdk_managed" in board:
         files["xiaotai_board_gen.c"] = board_codegen.render(board, c_string)
         cmake.insert(-1, "set(XIAOTAI_GENERATED_BOARD ON)")
     cmake[-1:-1] = legacy_storage_lines(board)
@@ -773,7 +778,7 @@ def render(root: Path, board_path: Path, product_path: Path, *, tirtc=False,
         if "app_project" in fw:
             cmake.insert(-1, f'set(XIAOTAI_COPROCESSOR_APP_PROJECT {cmake_string(fw["app_project"])})')
         cmake.insert(-1, f'set(XIAOTAI_COPROCESSOR_PROVISIONING {cmake_string(fw["provisioning"])})')
-    if "wiring" in board:
+    if _pin_wiring(board):
         bus = board["wiring"]["buses"].get("sdio")
         hosted_co = _select_hosted_coprocessor(board)
         if bus or hosted_co is not None:
@@ -889,6 +894,9 @@ def render(root: Path, board_path: Path, product_path: Path, *, tirtc=False,
             cmake.insert(-1, f'set(XIAOTAI_S3_PARTITION_LAYOUT "{s3["partition_layout"]}")')
         if board["wiring"].get("hooks"):
             cmake.insert(-1, "set(XIAOTAI_BOARD_HOOKS ON)")
+    elif board["platform"] == "linux":
+        files["xiaotai_board_gen.c"] = board_codegen.render_integrated(board, c_string)
+        cmake.insert(-1, "set(XIAOTAI_GENERATED_BOARD ON)")
     files[CMAKE_NAME] = "\n".join(cmake).encode("utf-8")
     return files
 
@@ -898,7 +906,7 @@ def main_component_drift(root: Path, board_path: Path, *, variant: str | None = 
     main 也不该去要（否则换板或改清单后只在编译期才炸）。没有 main/CMakeLists.txt
     的工程（主机样例）不查。"""
     board = board_registry.select_variant(read_json(board_path), variant)
-    if "wiring" in board and not board_path.resolve().is_relative_to((root / "boards").resolve()):
+    if _pin_wiring(board) and not board_path.resolve().is_relative_to((root / "boards").resolve()):
         return []
     main = root / board["project_dir"] / "main" / "CMakeLists.txt"
     if not main.is_file():
