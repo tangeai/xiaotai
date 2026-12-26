@@ -4345,6 +4345,82 @@ static void test_device_terminals(void)
     }
 }
 
+static bool dial_completed(void) { return call_idle() || g_cloud.rtc_start_calls != 0U; }
+
+static void test_early_device_terminal(void)
+{
+    static const struct {
+        xiaotai_cloud_service_signal_kind kind;
+        uint8_t reason;
+    } cases[] = {
+        {XIAOTAI_CLOUD_SERVICE_CALL_REJECT, XIAOTAI_UI_PEER_REJECT},
+        {XIAOTAI_CLOUD_SERVICE_CALL_CANCEL, XIAOTAI_UI_PEER_CANCEL},
+        {XIAOTAI_CLOUD_SERVICE_ROOM_CANCEL, XIAOTAI_UI_PEER_HANGUP},
+        {XIAOTAI_CLOUD_SERVICE_CALL_REJECT, XIAOTAI_UI_REASON_NONE},
+        {XIAOTAI_CLOUD_SERVICE_CALL_CANCEL, XIAOTAI_UI_LOCAL_HANGUP},
+        {XIAOTAI_CLOUD_SERVICE_CALL_REJECT, XIAOTAI_UI_CLOUD_FAILED},
+    };
+    for (unsigned i = 0; i < sizeof cases / sizeof *cases; ++i) {
+        boot_call_end(5000U);
+        const uint8_t reason = cases[i].reason;
+        const bool local = reason == XIAOTAI_UI_LOCAL_HANGUP;
+        if (reason == XIAOTAI_UI_CLOUD_FAILED) g_cloud.call_request_err = XIAOTAI_FAIL;
+        pause_at = CALL_REQUEST;
+        post_owner(XIAOTAI_UI_DIAL, snap_now().contacts_generation);
+        assert(xiaotai_signal_take(&view_entered, 1000U));
+        const uint64_t gen = snap_now().call.generation;
+        xiaotai_cloud_service_call_signal sig = {
+            .online_generation = 2U, .kind = cases[i].kind, .room_id = "out-room-1"};
+        assert(!xiaotai_live_feed_call_signal(&sig)); /* different online generation */
+        sig.online_generation = 1U;
+        xiaotai_cloud_service_call_signal other = sig;
+        live_copy_utf8(other.room_id, sizeof other.room_id, "out-room-10");
+        assert(!xiaotai_live_feed_call_signal(&other));
+        if (reason != XIAOTAI_UI_REASON_NONE) {
+            /* notify and cmd have already converged to the same public signal. */
+            assert(!xiaotai_live_feed_call_signal(&sig));
+            assert(!xiaotai_live_feed_call_signal(&sig));
+            sig.kind = XIAOTAI_CLOUD_SERVICE_ROOM_CANCEL;
+            assert(!xiaotai_live_feed_call_signal(&sig)); /* first reason wins */
+            for (unsigned n = 0; n < LIVE_DIAL_END_CAP; ++n)
+                assert(!xiaotai_live_feed_call_signal(&other));
+        }
+        /* Fence the owner while the platform is still blocked, not after it replies. */
+        assert(!xiaotai_run(on_settled, NULL) && xiaotai_signal_take(&s_settled, 1000U));
+        assert(call_dialing() && !snap_now().recent_calls_count && !g_cloud.rtc_start_calls);
+        if (local) {
+            post_owner(XIAOTAI_UI_HANGUP, gen);
+            assert(call_idle() && snap_now().call.end_reason == XIAOTAI_UI_LOCAL_HANGUP);
+        }
+        platform_answers();
+        assert(wait_until(dial_completed, 1000U));
+        assert(!xiaotai_live_wait_workers_idle(1000U));
+        assert(!xiaotai_run(on_settled, NULL) && xiaotai_signal_take(&s_settled, 1000U));
+        if (reason == XIAOTAI_UI_REASON_NONE) {
+            assert(call_dialing() && g_cloud.rtc_start_calls == 1U && !g_cloud.call_cancel_calls);
+            assert(!xiaotai_live_feed_call_signal(&sig));
+            assert(wait_until(call_idle, 1000U));
+        } else {
+            const xiaotai_ui_snapshot_t end = snap_now();
+            assert(end.call.state == XIAOTAI_UI_CALL_IDLE && end.call.end_reason == reason);
+            assert(end.recent_calls_count == 1U && xiaotai_lease_idle());
+            assert(!g_cloud.rtc_start_calls && !g_cloud.rtc_idle_calls && !g_media.prepare_calls);
+            assert(!g_cloud.call_hangup_calls && !g_cloud.call_reject_calls);
+            assert(g_cloud.call_cancel_calls == (local ? 1U : 0U));
+            assert(!xiaotai_live_feed_call_signal(&sig));
+            assert(!xiaotai_run(on_settled, NULL) && xiaotai_signal_take(&s_settled, 1000U));
+            assert(snap_now().recent_calls_revision == end.recent_calls_revision);
+            if (local) {
+                /* The fixture reuses the same room. An old pending end cannot kill this dial. */
+                post_owner(XIAOTAI_UI_DIAL, snap_now().contacts_generation);
+                assert(wait_until(dial_completed, 1000U));
+                assert(call_dialing() && snap_now().call.generation != gen && g_cloud.rtc_start_calls == 1U);
+            }
+        }
+        finish_call_end();
+    }
+}
+
 /* Keep HTTP blocked until the owner has ended the old call and accepted a new ring. */
 static void test_call_http_races(void)
 {
@@ -10476,6 +10552,7 @@ int main(int argc, char **argv)
     if (!only || !strcmp(only, "reset_drain")) test_drain_reset(VIEW_DRAIN);
     if (only && !strcmp(only, "call_http")) {
         test_device_terminals();
+        test_early_device_terminal();
         test_call_http_races();
         test_drain_reset(CALL_INFO);
         test_drain_reset(CALL_REQUEST);

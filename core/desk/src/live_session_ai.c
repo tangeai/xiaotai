@@ -1702,6 +1702,17 @@ void live_sess_flush_pending_ai_handoff_target_owner(void)
             if (wechat) {
                 g_sess.outgoing = (live_sess_voip_attempt_t){cs, cops.voip_cancel, biz_gen};
             } else if (call_room[0] && cops.rtc_start) {
+                /* Resolve early peer signals before allocating or starting a call RTC. */
+                for (unsigned i = 0; i < LIVE_DIAL_END_CAP; ++i) {
+                    const live_dial_end_t *end = &g_live.dial_ends[i];
+                    if (end->generation != biz_gen || end->online_gen != online_gen ||
+                        strcmp(end->room, call_room)) continue;
+                    const xiaotai_ui_call_reason_t reason = end->reason;
+                    live_lock_release();
+                    live_sess_finish_call_owner(biz_gen, reason, false);
+                    live_sess_leave_operation();
+                    return;
+                }
                 call_rtc = live_alloc_rtc_gen_locked(biz_gen);
                 g_live.call_rtc_gen = call_rtc;
                 live_copy_utf8(g_live.call_room, sizeof g_live.call_room, call_room);
