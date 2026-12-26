@@ -85,6 +85,8 @@ typedef xiaotai_err_t (*xiaotai_expected_video_copy_fn)(
     uint64_t, const xiaotai_ui_surface_buffer_t *, uint8_t, bool, uint64_t *, bool *);
 typedef xiaotai_err_t (*xiaotai_expected_surface_install_fn)(
     const xiaotai_ui_surface_t *, xiaotai_expected_video_generation_fn, xiaotai_expected_video_copy_fn);
+typedef xiaotai_err_t (*xiaotai_expected_accel_register_fn)(const xiaotai_ui_surface_accel_t *, void *);
+typedef bool (*xiaotai_expected_accel_get_fn)(xiaotai_ui_surface_accel_t *, void **);
 
 /* Conflicting types or missing C linkage must fail in a standalone unit. */
 xiaotai_err_t xiaotai_live_ui_install(const xiaotai_live_display_t *);
@@ -609,8 +611,12 @@ CHECK_EXPR_TYPE(&xiaotai_media_live_video_copy, xiaotai_expected_video_copy_fn);
 CHECK_EXPR_TYPE(&xiaotai_live_ui_surface_install, xiaotai_expected_surface_install_fn);
 CHECK_EXPR_TYPE(&xiaotai_live_video_ui_install, xiaotai_expected_video_ui_install_fn);
 CHECK_EXPR_TYPE(&xiaotai_media_live_video_source_get, xiaotai_expected_media_video_source_get_fn);
+CHECK_EXPR_TYPE(&xiaotai_live_accel_register, xiaotai_expected_accel_register_fn);
+CHECK_EXPR_TYPE(&xiaotai_live_accel_get, xiaotai_expected_accel_get_fn);
 CHECK(sizeof(&xiaotai_live_video_ui_install) > 0, "live video ui install symbol");
 CHECK(sizeof(&xiaotai_media_live_video_source_get) > 0, "media live video source get symbol");
+CHECK(sizeof(&xiaotai_live_accel_register) > 0, "live accel register symbol");
+CHECK(sizeof(&xiaotai_live_accel_get) > 0, "live accel get symbol");
 
 #ifdef __cplusplus
 extern "C" {
@@ -638,6 +644,8 @@ xiaotai_err_t xiaotai_net_live_pump_get(xiaotai_live_pump_t *);
 xiaotai_err_t xiaotai_net_live_module(const char *, xiaotai_module_t *);
 xiaotai_err_t xiaotai_live_ui_app(xiaotai_application_t *);
 xiaotai_err_t xiaotai_live_console_app(xiaotai_application_t *);
+xiaotai_err_t xiaotai_live_accel_register(const xiaotai_ui_surface_accel_t *, void *);
+bool xiaotai_live_accel_get(xiaotai_ui_surface_accel_t *, void **);
 #ifdef __cplusplus
 }
 #endif

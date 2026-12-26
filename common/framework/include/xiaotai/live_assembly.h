@@ -555,6 +555,42 @@ xiaotai_err_t xiaotai_live_ui_surface_install(
  * install still requires an inactive framework and valid input binding. */
 void xiaotai_live_ui_surface_uninstall(void);
 
+/* [glue] Optional pure-value 2D hardware acceleration registration (e.g.,
+ * RGB565 scale/rotate/fill) shared from L5 boot preparation to L1 UI
+ * renderers without exposing HAL or chip handles.
+ *
+ * Ownership and lifetime:
+ *   - Copies *accel by value and never retains the caller's accel pointer.
+ *   - ctx is owned by the provider and must remain valid throughout the entire
+ *     active lifetime of the framework. The provider must not destroy ctx
+ *     until the framework has stopped, all rendering consumers are quiesced,
+ *     and xiaotai_live_accel_register(NULL, NULL) has cleared the binding.
+ *   - Consumers must never invoke previously copied callbacks or ctx across
+ *     framework stop or unbind.
+ *
+ * Concurrency and ISR boundary:
+ *   - Registered fill/blit callbacks must be internally thread-safe (e.g.,
+ *     serialized internally to support concurrent task callers).
+ *   - Do not call register(), get(), fill(), or blit() from an interrupt
+ *     context (ISR).
+ *
+ * Re-registration, failure preservation, and clearing:
+ *   - Must be called while the framework is inactive; returns
+ *     XIAOTAI_ERR_INVALID_STATE when xiaotai_framework_active() is true.
+ *   - Calling register() again with non-NULL callbacks while inactive
+ *     overwrites the previous binding. Any failed call leaves the existing
+ *     binding completely unchanged.
+ *   - Passing (NULL, ctx) or cleared callbacks ({NULL, NULL}, ctx) (even with
+ *     a non-NULL ctx) ignores the supplied ctx, clears the binding, zeroes
+ *     the stored ctx, and leaves L1 on portable software rendering.
+ *
+ * [any] (non-ISR) xiaotai_live_accel_get() atomically copies the bound
+ * callbacks into *out (and *out_ctx when non-NULL) without blocking. If out
+ * is NULL, it zeroes *out_ctx (when non-NULL) and returns false. When
+ * unbound, it zeroes *out (and *out_ctx when non-NULL) and returns false. */
+xiaotai_err_t xiaotai_live_accel_register(const xiaotai_ui_surface_accel_t *accel, void *ctx);
+bool xiaotai_live_accel_get(xiaotai_ui_surface_accel_t *out, void **out_ctx);
+
 #ifdef __cplusplus
 }
 #endif
