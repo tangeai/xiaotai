@@ -62,7 +62,11 @@ enum {
     XIAOTAI_UI_BIND_REPLAY_CODE = 34,      /* [local-only] replay current binding verification code audio */
     XIAOTAI_UI_SETTING_SET = 35,           /* update one setting: muted=xiaotai_ui_setting_key_t, value=setting value */
     XIAOTAI_UI_CONTACTS_REFRESH = 36,      /* explicitly trigger asynchronous contacts refresh */
-    XIAOTAI_UI_VIEW_TALKBACK_STOP = 37     /* local privacy cut-off for active remote view / talkback */
+    XIAOTAI_UI_VIEW_TALKBACK_STOP = 37,    /* local privacy cut-off for active remote view / talkback */
+    XIAOTAI_UI_OTA_CHECK = 38,             /* [local-only] manual check */
+    XIAOTAI_UI_OTA_CONFIRM_INSTALL = 39,   /* [local-only] explicit consent for the displayed candidate */
+    XIAOTAI_UI_OTA_CANCEL = 40,            /* [local-only] download only */
+    XIAOTAI_UI_OTA_RECHECK = 41            /* [local-only] fresh query after failure */
 };
 
 /* ROOM_JOIN_INVITE and ROOM_CREATE_PROTECTED payload, including external
@@ -108,8 +112,10 @@ typedef struct {
  * value = bounded setting value, and zero invite.
  * AI_START, room join/create variants, VIEW_OPEN, SET_OUTPUT, SETTING_SET,
  * CONTACTS_REFRESH, REPROVISION and FACTORY_RESET use generation 0.
- * All binding actions (including BIND_REPLAY_CODE), REPROVISION and
- * FACTORY_RESET are local-only; external post returns NOT_ALLOWED.
+ * All OTA actions echo the nonzero generation of the displayed OTA snapshot
+ * (not revision); muted, value, invite and reserved must all be zero.
+ * All binding actions (including BIND_REPLAY_CODE), REPROVISION, FACTORY_RESET
+ * and all OTA actions are local-only; external post returns NOT_ALLOWED.
  * For an existing call, binding or other session, echo its nonzero
  * generation, never "whichever is current". Zero every unused field. */
 typedef struct {
@@ -315,6 +321,82 @@ typedef struct {
 xiaotai_err_t xiaotai_ui_snapshot(xiaotai_ui_snapshot_t *out);
 xiaotai_err_t xiaotai_ui_contact(uint64_t generation, uint16_t index, xiaotai_ui_contact_t *out);
 
+/* Independent main firmware snapshot for enabled dual-slot display products.
+ * The hot snapshot leaves OTA action bits clear. */
+#define XIAOTAI_UI_OTA_SNAPSHOT_VERSION 1U
+
+typedef enum {
+    XIAOTAI_UI_OTA_IDLE = 0,
+    XIAOTAI_UI_OTA_CHECKING,
+    XIAOTAI_UI_OTA_NO_UPDATE,
+    XIAOTAI_UI_OTA_AVAILABLE,
+    XIAOTAI_UI_OTA_PREPARING,
+    XIAOTAI_UI_OTA_DOWNLOADING,
+    XIAOTAI_UI_OTA_VERIFYING,
+    XIAOTAI_UI_OTA_COMMITTING,
+    XIAOTAI_UI_OTA_WAIT_REBOOT,
+    XIAOTAI_UI_OTA_TRIAL,
+    XIAOTAI_UI_OTA_CONFIRMED, /* only success indication, after boot confirmation */
+    XIAOTAI_UI_OTA_CANCELLED,
+    XIAOTAI_UI_OTA_FAILED
+} xiaotai_ui_ota_stage_t;
+
+typedef enum {
+    XIAOTAI_UI_OTA_FAILURE_NONE = 0,
+    XIAOTAI_UI_OTA_FAILURE_BUSY,
+    XIAOTAI_UI_OTA_FAILURE_OFFLINE,
+    XIAOTAI_UI_OTA_FAILURE_MISMATCH,
+    XIAOTAI_UI_OTA_FAILURE_TIMEOUT,
+    XIAOTAI_UI_OTA_FAILURE_TRANSFER,
+    XIAOTAI_UI_OTA_FAILURE_WRITE,
+    XIAOTAI_UI_OTA_FAILURE_VERIFY,
+    XIAOTAI_UI_OTA_FAILURE_COMMIT,
+    XIAOTAI_UI_OTA_FAILURE_REBOOT,
+    XIAOTAI_UI_OTA_FAILURE_ROLLBACK
+} xiaotai_ui_ota_failure_t;
+
+/* Display values only. Never expose addresses, identities, credentials,
+ * signatures, candidate references or digests, even in version strings.
+ * Copy complete versions without truncation; absent candidate = empty/zero. */
+typedef struct {
+    uint16_t version, size; /* OTA_SNAPSHOT_VERSION, sizeof(xiaotai_ui_ota_snapshot_t) */
+    uint8_t stage;          /* xiaotai_ui_ota_stage_t */
+    uint8_t failure;        /* xiaotai_ui_ota_failure_t; non-NONE iff FAILED */
+    uint8_t progress_percent; /* 0..100 during download, zero otherwise; never success */
+    uint8_t reserved;       /* zero */
+    uint64_t revision;      /* nonzero, advances on every visible change */
+    uint64_t actions;       /* enabled OTA bits only: UINT64_C(1) << action */
+    uint64_t generation;    /* nonzero, independent of progress revisions */
+    uint32_t current_build_number, candidate_build_number;
+    char current_version[24], candidate_version[24];
+} xiaotai_ui_ota_snapshot_t;
+
+/* [any task] Nonblocking coherent copy on demand, no I/O. Caller initializes
+ * version to XIAOTAI_UI_OTA_SNAPSHOT_VERSION and size to sizeof(*out).
+ * Check this prefix first: INVALID_ARG on NULL, INVALID_SIZE on wrong size,
+ * NOT_SUPPORTED on version mismatch or absent capability (hide entry),
+ * BUSY on contention.
+ * Errors leave output untouched. Only this snapshot authorizes OTA input.
+ *
+ * Stage limits before business admission (which may further clear bits):
+ * IDLE/NO_UPDATE/CANCELLED/CONFIRMED -> CHECK; AVAILABLE -> CONFIRM_INSTALL;
+ * DOWNLOADING -> CANCEL; FAILED -> RECHECK; all others -> zero. Clear CANCEL
+ * before leaving download, never allow it during verification or commit.
+ * RECHECK discards the old candidate and consent; it never retries installation.
+ *
+ * Post one local v3 request per explicit gesture via xiaotai_ui_post.
+ * An external OTA action always returns NOT_ALLOWED before capability
+ * or generation checks. Queue admission failure does not consume consent.
+ * Reject malformed payloads with INVALID_ARG, missing capability with
+ * NOT_SUPPORTED, zero/stale generations or disabled/duplicate requests with
+ * INVALID_STATE. Reserve the action atomically with enqueue, publish zero
+ * actions while pending, and recheck generation, stage and business admission
+ * at owner dispatch.
+ * Consume the generation once; issue a fresh never-reused generation for each
+ * new opportunity (including replacement candidates and re-enabled actions).
+ * Never retarget queued input or late results to another generation. */
+xiaotai_err_t xiaotai_ui_ota_snapshot(xiaotai_ui_ota_snapshot_t *out);
+
 /* [any task] ② resolves an exact case-sensitive ID in the device list only.
  * Use snapshot.contacts_generation as book_generation. On OK pass that
  * same generation and zero-based index to contact or DIAL/VIDEO_DIAL.
@@ -474,12 +556,14 @@ xiaotai_err_t xiaotai_ui_recent_call(uint64_t revision, uint16_t index, xiaotai_
 xiaotai_err_t xiaotai_ui_room_password_local(uint64_t room_generation, xiaotai_ui_room_password_t *out);
 
 /* [any task] One nonblocking copy per user action. OK means queued only.
- * BUSY on contention/full queue, NOT_FOUND if unregistered, INVALID_STATE
- * for disabled or stale targets. Recheck on owner dispatch. Only the local
- * input path may confirm personal approval, replay binding code audio, or
- * trigger local reprovisioning / factory reset. Open channels must use the
+ * BUSY on contention/full queue, NOT_FOUND if unregistered (except known
+ * OTA actions: NOT_SUPPORTED on missing capability), INVALID_STATE for
+ * disabled or stale targets. Recheck on owner dispatch. Only the local
+ * input path may control an update, confirm personal approval, replay
+ * binding code audio, or trigger local reprovisioning / factory reset.
+ * Open channels must use the
  * external entry, which returns NOT_ALLOWED for local-only actions (including
- * all binding actions, REPROVISION and FACTORY_RESET). Never infer origin from
+ * all binding and OTA actions, REPROVISION and FACTORY_RESET). Never infer origin from
  * payload. */
 xiaotai_err_t xiaotai_ui_post(const xiaotai_ui_request_t *request);
 xiaotai_err_t xiaotai_ui_post_external(const xiaotai_ui_request_t *request);
@@ -492,7 +576,8 @@ xiaotai_err_t xiaotai_ui_post_external(const xiaotai_ui_request_t *request);
 
 #ifdef XIAOTAI_UI_STATIC_ASSERT
 XIAOTAI_UI_STATIC_ASSERT(XIAOTAI_UI_CONTRACT_VERSION == 3U, "ui contract v3");
-XIAOTAI_UI_STATIC_ASSERT(XIAOTAI_UI_VIEW_TALKBACK_STOP < 64, "ui action IDs fit 64-bit mask");
+XIAOTAI_UI_STATIC_ASSERT(XIAOTAI_UI_OTA_RECHECK < 64, "ui action IDs fit 64-bit mask");
+XIAOTAI_UI_STATIC_ASSERT(sizeof(xiaotai_ui_ota_snapshot_t) == 88U, "OTA snapshot fixed layout");
 XIAOTAI_UI_STATIC_ASSERT(XIAOTAI_UI_SETTING_HOME_EMOTION < 32, "setting keys fit 32-bit mask");
 XIAOTAI_UI_STATIC_ASSERT(sizeof(xiaotai_ui_request_t) == 32U, "request fixed 32-byte ABI");
 XIAOTAI_UI_STATIC_ASSERT(sizeof(xiaotai_ui_snapshot_t) <= 608U, "hot snapshot SRAM/stack budget");
