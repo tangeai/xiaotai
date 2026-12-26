@@ -16,6 +16,40 @@ xiaotai_host_test(port_hash SOURCES hash_test.c LINK xiaotai_port)
 # Compile discovery outside the full port target, without BUS_HASH.
 xiaotai_host_test(port_hash_absent SOURCES hash_absent_test.c ../common/chip.c chip_suite.c LINK xiaotai_port)
 xiaotai_host_test(port_log SOURCES log_test.c LINK xiaotai_port)
+# Native loopback tests need the development packages only on Linux.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING)
+    find_package(PkgConfig QUIET)
+    if(PkgConfig_FOUND)
+        pkg_check_modules(XT_PORT_MQTT QUIET IMPORTED_TARGET libmosquitto>=2.0)
+        pkg_check_modules(XT_PORT_HTTP QUIET IMPORTED_TARGET libcurl>=7.85)
+    endif()
+    if(TARGET PkgConfig::XT_PORT_HTTP)
+        xiaotai_host_test(port_linux_http_stream
+            SOURCES ../linux/tests/http_stream_test.c ../linux/http.c
+            INCLUDE ../common LINK xiaotai_port PkgConfig::XT_PORT_HTTP)
+    endif()
+    if(TARGET PkgConfig::XT_PORT_MQTT)
+        xiaotai_host_test(port_linux_mqtt
+            SOURCES ../linux/tests/mqtt_lifecycle_test.c ../linux/mqtt.c
+            INCLUDE ../common LINK xiaotai_port PkgConfig::XT_PORT_MQTT)
+        target_link_options(port_linux_mqtt PRIVATE
+            "LINKER:--wrap=mosquitto_loop_write" "LINKER:--wrap=mosquitto_connect"
+            "LINKER:--wrap=mosquitto_subscribe_multiple" "LINKER:--wrap=mosquitto_publish"
+            "LINKER:--wrap=mosquitto_publish_callback_set")
+        if(TARGET PkgConfig::XT_PORT_HTTP)
+            xiaotai_host_test(port_linux_transport
+                SOURCES ../linux/tests/transport_test.c ../linux/http.c ../linux/mqtt.c
+                INCLUDE ../common LINK xiaotai_port PkgConfig::XT_PORT_HTTP PkgConfig::XT_PORT_MQTT)
+            target_link_options(port_linux_transport PRIVATE
+                "LINKER:--wrap=curl_slist_append" "LINKER:--wrap=curl_slist_free_all" "LINKER:--wrap=free")
+        else()
+            message(STATUS "Linux HTTP loopback test requires libcurl >= 7.85")
+        endif()
+    else()
+        message(STATUS "Linux transport loopback tests require pkg-config and libmosquitto >= 2.0")
+    endif()
+endif()
+
 xiaotai_host_test(port_http SOURCES http_test.c LINK xiaotai_port)
 xiaotai_host_test(port_mqtt SOURCES mqtt_test.c LINK xiaotai_port INCLUDE ../common)
 target_link_options(port_mqtt PRIVATE "LINKER:--wrap=xiaotai_mem_free")
