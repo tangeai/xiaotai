@@ -2,6 +2,8 @@
 """Synthetic boundary cases. No SDK, device or flash image required."""
 
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -27,6 +29,67 @@ BTIF_ADR=0x3fe000;
 BTIF_LEN=0x1000;
 BTIF_OPT=1;
 """
+
+IDENTITY = """CHIP_NAME=JL701N;
+PID=byleF3;
+ENTRY=0x6000120;
+FORCE_4K_ALIGN=YES;
+FLASH_WRITE_PROTECT=YES;
+"""
+HISTORY = "FLASH_BIN_SIZE=0x26c000\nFLASH_NEED_SIZE=0x3ff000\nERASE MODE=vm\n"
+
+
+class OfflineAudit(unittest.TestCase):
+    def test_identity(self):
+        config = REFERENCE.replace("UTBD=115200;", IDENTITY)
+        self.assertEqual(flash.reservations(config), flash.RESERVED)
+        for missing in ("KWSRESIF_OPT=1;", "BTIF_OPT=1;"):
+            with self.subTest(missing=missing), self.assertRaises(ValueError):
+                flash.reservations(config.replace(missing, ""))
+        for field in IDENTITY.splitlines():
+            for replacement in ("", field + "\n" + field, field.split("=")[0] + "=other;"):
+                with self.subTest(field=field, replacement=replacement), self.assertRaises(ValueError):
+                    flash.reservations(config.replace(field, replacement))
+
+    def history(self, text, *extra):
+        # Exercise the real CLI with no SDK, pi32 toolchain, or hardware inputs.
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "history.txt"
+            path.write_text(text, encoding="utf-8-sig")
+            result = subprocess.run(
+                [sys.executable, "-B", str(Path(flash.__file__).resolve()), "--history", str(path), *extra],
+                cwd=folder, text=True, capture_output=True, timeout=10)
+            self.assertEqual(list(Path(folder).iterdir()), [path])
+            self.assertEqual(path.read_text(encoding="utf-8-sig"), text)
+            return result
+
+    def test_destructive_erase(self):
+        for mode in ("vm", "all"):
+            result = self.history(HISTORY.replace("vm", mode))
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertIn(f"ERASE MODE={mode}", result.stderr)
+            self.assertIn("0x26C000", result.stdout)
+            self.assertIn("0x3FF000", result.stdout)
+            self.assertIn("380928", result.stdout)
+
+    def test_inconsistent_history(self):
+        for changed in (HISTORY.replace("26c000", "2ca000"), HISTORY.replace("26c000", "26c001"),
+                        HISTORY.replace("26c000", "0"), HISTORY.replace("3ff000", "400000"),
+                        HISTORY.replace("3ff000", "3fe000"), HISTORY.replace("vm", "unknown"),
+                        HISTORY.split("ERASE")[0], HISTORY + "ERASE MODE=all\n",
+                        HISTORY + "FLASH_BIN_SIZE=0x26c000\n", HISTORY + "extra=private_value\n"):
+            with self.subTest(changed=changed):
+                result = self.history(changed)
+                self.assertEqual(result.returncode, 2)
+                self.assertIn("history unverified", result.stderr)
+                self.assertNotIn("private_value", result.stdout + result.stderr)
+
+    def test_history_must_not_use_build_inputs(self):
+        for option in ("--build", "--assets", "--config", "--flash-bytes", "--erase-bytes"):
+            with self.subTest(option=option):
+                result = self.history(HISTORY, option, "4096")
+                self.assertEqual(result.returncode, 2)
+                self.assertNotIn("Linked sections", result.stdout)
 
 
 class FlashTest(unittest.TestCase):
