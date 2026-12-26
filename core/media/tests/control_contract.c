@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "xiaotai/media_control.h"
-#include "xiaotai/media_async.h"
-#include "xiaotai/media_analysis.h"
+#include "xiaotai/media_control.h" /* Standalone, repeatable include. */
 
 #ifdef __cplusplus
 #include <type_traits>
@@ -47,48 +46,41 @@ CHECK_CONST(XIAOTAI_H264_SELF_TEST == 1, "XIAOTAI_H264_SELF_TEST must remain 1")
 CHECK_CONST(XIAOTAI_H264_VOIP == 2, "XIAOTAI_H264_VOIP appended at tail");
 CHECK_CONST((xiaotai_h264_profile_t)0 == XIAOTAI_H264_LIVE, "zero-init h264 profile must be LIVE");
 
-/* Optional controls. Verify the signatures without creating an unresolved
- * dependency on a provider in the default media target. */
+/* Re-declare after checking the type: C++ compilers must also diagnose
+ * lost C linkage, not silently accept an equivalent C++ function type. */
 #ifdef __cplusplus
-#define ASYNC(name, result, args) static_assert(std::is_same_v<decltype(&xiaotai_media_##name), result (*) args>, #name)
+extern "C" {
+#define FIELD(t, m, type) static_assert(std::is_same_v<decltype(t::m), type>, #t "." #m)
 #else
-#define ASYNC(name, result, args) _Static_assert(_Generic(&xiaotai_media_##name, result (*) args: 1, default: 0), #name)
+#define FIELD(t, m, type) _Static_assert(_Generic(((t *)0)->m, type: 1, default: 0), #t "." #m)
 #endif
-CHECK_CONST(XIAOTAI_MEDIA_ASYNC_IDLE == 0 && XIAOTAI_MEDIA_FIT_CONTAIN == 0, "inactive defaults");
-CHECK_CONST(XIAOTAI_MEDIA_CAPTURE_OFF == 0 && XIAOTAI_MEDIA_VISION_OFF == 0, "analysis off");
-CHECK_CONST(sizeof(xiaotai_media_listener_status_t) <= 1024, "no clip data in observations");
-CHECK_CONST(sizeof(xiaotai_media_vision_status_t) <= 128, "no pixel data in observations");
+#define LOCAL_CHECK(name, args) \
+    CHECK(name, args); \
+    extern xiaotai_media_status_t xiaotai_media_##name args
 
-CHECK(async_init, (void));
-ASYNC(async_shutdown, void, (void));
-CHECK(start_async, (const xiaotai_media_async_config_t *));
-ASYNC(async_phase, xiaotai_media_async_phase_t, (void));
-ASYNC(stop_async, void, (uint32_t));
-ASYNC(publish, void, (uint32_t, bool, bool));
-ASYNC(camera_idle, bool, (uint32_t));
-CHECK(set_privacy, (uint32_t, bool, bool));
-ASYNC(mark_round, void, (uint32_t, xiaotai_media_round_t));
-ASYNC(drained, bool, (uint32_t));
-
-CHECK(view_init, (unsigned, unsigned, unsigned));
-ASYNC(view_shutdown, void, (void));
-CHECK(view_reset, (int, uint64_t, unsigned, xiaotai_media_fit_t));
-ASYNC(view_flush, void, (int, uint64_t));
-CHECK(view_copy, (const xiaotai_media_destination_t *, xiaotai_media_picture_t *));
-
-CHECK(listener_init, (void));
-CHECK(listener_configure, (const xiaotai_media_listener_config_t *));
-ASYNC(listener_read, bool, (uint32_t, xiaotai_media_listener_status_t *));
-ASYNC(listener_idle, bool, (void));
-ASYNC(listener_shutdown, void, (void));
-ASYNC(listener_take, bool, (xiaotai_media_clip_t *));
-ASYNC(listener_release, void, (xiaotai_media_clip_t *));
-CHECK(listener_speak, (uint32_t, uint8_t *, size_t));
-ASYNC(listener_silence, void, (void));
-
-CHECK(vision_init, (void));
-CHECK(vision_begin, (uint32_t));
-ASYNC(vision_end, void, (uint32_t));
-ASYNC(vision_idle, bool, (void));
-ASYNC(vision_read, bool, (uint32_t, xiaotai_media_vision_status_t *));
-ASYNC(vision_shutdown, void, (void));
+LOCAL_CHECK(enable_local, (uint64_t, const xiaotai_media_local_options_t *));
+LOCAL_CHECK(get_local_status, (uint64_t, xiaotai_media_local_status_t *));
+LOCAL_CHECK(take_local_clip, (uint64_t, xiaotai_media_local_clip_t *));
+LOCAL_CHECK(return_local_clip, (uint64_t, xiaotai_media_local_clip_t *));
+#ifdef __cplusplus
+}
+#endif
+#undef LOCAL_CHECK
+FIELD(xiaotai_media_local_options_t, version, uint16_t);
+FIELD(xiaotai_media_local_options_t, bytes, uint16_t);
+FIELD(xiaotai_media_local_options_t, flags, uint32_t);
+FIELD(xiaotai_media_local_status_t, generation, uint64_t);
+FIELD(xiaotai_media_local_status_t, sequence, uint64_t);
+FIELD(xiaotai_media_local_clip_t, samples, uint32_t);
+FIELD(xiaotai_media_local_clip_t, generation, uint64_t);
+FIELD(xiaotai_media_local_clip_t, ticket, uint64_t);
+FIELD(xiaotai_media_local_clip_t, sequence, uint64_t);
+FIELD(xiaotai_media_local_clip_t, first_sample, uint64_t);
+FIELD(xiaotai_media_local_clip_t, pcm, const int16_t *);
+#undef FIELD
+CHECK_CONST(XIAOTAI_MEDIA_LOCAL_VERSION == 1U, "local capture version");
+CHECK_CONST(XIAOTAI_MEDIA_LOCAL_CLIPS == 1U, "clip bit");
+CHECK_CONST(XIAOTAI_MEDIA_LOCAL_SCORES == 2U, "score bit");
+CHECK_CONST(sizeof(xiaotai_media_local_options_t) == 20U, "fixed v1 options");
+CHECK_CONST(sizeof(xiaotai_media_local_status_t) == 80U, "fixed v1 snapshot");
+CHECK_CONST(sizeof(xiaotai_media_local_clip_t) <= 48U, "zero-copy descriptor");
