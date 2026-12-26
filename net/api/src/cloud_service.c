@@ -344,10 +344,12 @@ xiaotai_err_t xiaotai_cloud_service_session_create(const xiaotai_cloud_service_s
     if (!e)
         e = xiaotai_signal_init(&s->tick);
     if (!e) {
+        /* The scheduler wakes presence and launches room_renew; the latter
+         * owns the HTTP request and its separate stack. */
         xiaotai_task_config_t cfg = {.name = "cloud_renew",
                                      .entry = scheduler,
                                      .arg = s,
-                                     .stack_bytes = 12288,
+                                     .stack_bytes = xiaotai_mem_has_external() ? 12288U : 6144U,
                                      .stack = XIAOTAI_MEM_BULK,
                                      .priority = 4,
                                      .core = XIAOTAI_CORE_ANY};
