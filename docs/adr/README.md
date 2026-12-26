@@ -29,11 +29,11 @@
 | 编号 | 标题 | 状态 |
 |---|---|---|
 | [0001](0001-pr-codeowners-ci.md) | 3.0 采用 PR、代码所有者与 CI 必过检查 | 已接受 |
+| [0004](0004-rv1106-linux.md) | 幸狐 Pico Ultra W 接入嵌入式 Linux 平台 | 已接受 |
 
 ## 提议记录
 
 | 编号 | 标题 | 状态 |
 |---|---|---|
 | [0003](0003-beken-bk7258-platform.md) | Beken BK7258 双板迁入共享工程 | 提议 |
-| [0004](0004-rv1106-linux.md) | 幸狐 Pico Ultra W 接入嵌入式 Linux 平台 | 提议 |
 | [0005](0005-sifli-sf32lb52x-platform.md) | 思澈 SF32LB52x 黄山派的联网与语音接入边界 | 提议 |
