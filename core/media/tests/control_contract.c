@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 #include "xiaotai/media_control.h"
 #include "xiaotai/media_control.h" /* Standalone, repeatable include. */
+#include "xiaotai/media_analysis.h"
+#include "xiaotai/media_analysis.h"
 
 #ifdef __cplusplus
 #include <type_traits>
@@ -26,6 +28,17 @@ CHECK(mix_cancel, (uint64_t, uint64_t));
 CHECK(get_diagnostics, (uint64_t, xiaotai_media_diagnostics_t *));
 CHECK(enable_loopback, (uint64_t, bool, bool));
 CHECK(finalize_loopback, (uint64_t));
+
+typedef xiaotai_media_status_t (*sample_fn)(void **, const uint8_t *, size_t, unsigned, unsigned,
+                                           xiaotai_media_observation_t *);
+typedef xiaotai_media_status_t (*retire_fn)(void **);
+#ifdef __cplusplus
+static_assert(std::is_same_v<decltype(xiaotai_media_image_analyzer.sample), sample_fn>);
+static_assert(std::is_same_v<decltype(xiaotai_media_image_analyzer.close), retire_fn>);
+#else
+_Static_assert(_Generic(xiaotai_media_image_analyzer.sample, sample_fn: 1, default: 0), "sample");
+_Static_assert(_Generic(xiaotai_media_image_analyzer.close, retire_fn: 1, default: 0), "close");
+#endif
 
 #ifdef __cplusplus
 #define CHECK_COUNTER(field) static_assert(std::is_same_v<decltype(xiaotai_media_diagnostics_t::field), uint64_t>, #field)
@@ -58,6 +71,12 @@ extern "C" {
     CHECK(name, args); \
     extern xiaotai_media_status_t xiaotai_media_##name args
 
+LOCAL_CHECK(image_model_open, (xiaotai_media_image_model_t **, unsigned, unsigned, unsigned,
+                         xiaotai_media_image_grid_t *, unsigned));
+LOCAL_CHECK(image_model_run, (xiaotai_media_image_model_t *, const uint8_t *, size_t,
+                        unsigned, unsigned, uint8_t, const void **, unsigned, unsigned *));
+LOCAL_CHECK(image_model_close, (xiaotai_media_image_model_t **));
+
 LOCAL_CHECK(set_inputs, (uint64_t, bool, xiaotai_media_camera_gate_t));
 LOCAL_CHECK(playback_progress, (uint64_t, bool, bool *, uint64_t *));
 LOCAL_CHECK(load_prompt, (uint32_t, const uint8_t *, size_t));
@@ -69,6 +88,13 @@ LOCAL_CHECK(return_local_clip, (uint64_t, xiaotai_media_local_clip_t *));
 }
 #endif
 #undef LOCAL_CHECK
+FIELD(xiaotai_media_image_grid_t, width, unsigned);
+FIELD(xiaotai_media_image_grid_t, height, unsigned);
+FIELD(xiaotai_media_image_grid_t, channels, unsigned);
+FIELD(xiaotai_media_image_grid_t, row_bytes, unsigned);
+FIELD(xiaotai_media_image_grid_t, bytes, uint32_t);
+FIELD(xiaotai_media_image_grid_t, zero_point, int32_t);
+FIELD(xiaotai_media_image_grid_t, scale, float);
 FIELD(xiaotai_media_local_options_t, version, uint16_t);
 FIELD(xiaotai_media_local_options_t, bytes, uint16_t);
 FIELD(xiaotai_media_local_options_t, flags, uint32_t);
