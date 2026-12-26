@@ -111,6 +111,14 @@ static struct {
     int gpio_unmap_calls[64];
     int gpio_high_calls[64];
     int gpio_low_calls[64];
+    int64_t gpio_high_us[64];
+    int64_t gpio_low_us[64];
+    uint32_t gpio_seq;
+    uint32_t gpio_high_seq[64];
+    uint32_t gpio_low_seq[64];
+    uint8_t cam_last_reset_pin;
+    uint32_t cam_open_seen_reset_level;
+    bool cam_sim_dvp_raise_reset;
     bk_err_t gpio_unmap_next_err;
     bk_err_t gpio_set_config_next_err;
 
@@ -368,6 +376,8 @@ bk_err_t bk_gpio_set_output_high(gpio_id_t id)
     if (id < 64U) {
         m.gpio_levels[id] = 1U;
         ++m.gpio_high_calls[id];
+        m.gpio_high_us[id] = xiaotai_time_us();
+        m.gpio_high_seq[id] = ++m.gpio_seq;
     }
     return BK_OK;
 }
@@ -376,6 +386,8 @@ bk_err_t bk_gpio_set_output_low(gpio_id_t id)
     if (id < 64U) {
         m.gpio_levels[id] = 0U;
         ++m.gpio_low_calls[id];
+        m.gpio_low_us[id] = xiaotai_time_us();
+        m.gpio_low_seq[id] = ++m.gpio_seq;
     }
     return BK_OK;
 }
@@ -443,6 +455,7 @@ avdk_err_t bk_camera_dvp_ctlr_new(bk_camera_ctlr_handle_t *handle, bk_dvp_ctlr_c
 {
     m.cam_cbs = cfg->cbs;
     m.cam_last_i2c_id = cfg->config.i2c_config.id;
+    m.cam_last_reset_pin = cfg->config.reset_pin;
     m.cam_ctlr_img_fmt = cfg->config.img_format;
     m.cam_ctlr_reserved_w = cfg->config.width;
     m.cam_hw_opened = false;
@@ -456,6 +469,12 @@ avdk_err_t bk_camera_dvp_ctlr_new(bk_camera_ctlr_handle_t *handle, bk_dvp_ctlr_c
 avdk_err_t bk_camera_open(bk_camera_ctlr_handle_t handle)
 {
     m.cam_last_opened_handle = handle;
+    if (m.cam_last_reset_pin < 64U) {
+        m.cam_open_seen_reset_level = m.gpio_levels[m.cam_last_reset_pin];
+        if (m.cam_sim_dvp_raise_reset) {
+            (void)bk_gpio_set_output_high((gpio_id_t)m.cam_last_reset_pin);
+        }
+    }
     const uint32_t id = m.cam_last_i2c_id;
     check_i2c_enter(id);
     const i2c_config_t cfg = {.baud_rate = I2C_DEFAULT_BAUD_RATE, .addr_mode = I2C_ADDR_MODE_7BIT};
@@ -1619,6 +1638,69 @@ static void test_camera_2_1_alignment(void)
 
     xiaotai_bk_camera_test_reset();
     assert(m.cam_delete_calls == del_before_reserve + 1);
+
+    /* 8. GC2145 DVP re-open hardware sequencing (reset_pin held LOW across power-on,
+     * and pulled LOW >= 20ms BEFORE cutting power_pin on close & open-failure rollback;
+     * invalid reset_pin=-1 skipped safely). */
+    assert(xiaotai_bk_camera_set_pins(0U, &mgkfb_pins) == XIAOTAI_OK);
+    m.gpio_levels[28] = 1U;
+    m.gpio_levels[49] = 0U;
+    m.gpio_low_calls[28] = 0;
+    m.gpio_high_calls[28] = 0;
+    m.gpio_low_calls[49] = 0;
+    m.gpio_high_calls[49] = 0;
+    m.gpio_seq = 0U;
+    m.gpio_low_seq[28] = 0U;
+    m.gpio_high_seq[49] = 0U;
+    m.gpio_low_seq[49] = 0U;
+    m.cam_open_seen_reset_level = 99U;
+    m.cam_sim_dvp_raise_reset = true;
+
+    assert(cam->open(&h264_vga, &s, &align) == XIAOTAI_OK && s != NULL);
+    /* reset_pin=28 MUST be driven LOW BEFORE power_pin=49 goes HIGH, and remain LOW on bk_camera_open() entry. */
+    assert(m.gpio_low_calls[28] >= 1 && m.gpio_low_seq[28] > 0U && m.gpio_high_seq[49] > m.gpio_low_seq[28]);
+    assert(m.cam_open_seen_reset_level == 0U);
+    assert(m.gpio_levels[28] == 1U); /* simulated dvp_sensor_reset released reset HIGH */
+
+    /* On cam_close(): reset_pin=28 MUST be pulled LOW >= 20ms BEFORE power_pin=49 drops LOW. */
+    m.gpio_low_seq[28] = 0U;
+    m.gpio_low_seq[49] = 0U;
+    m.gpio_low_us[28] = 0;
+    m.gpio_low_us[49] = 0;
+    assert(cam->close(s, 100U) == XIAOTAI_OK);
+    assert(m.gpio_levels[28] == 0U && m.gpio_levels[49] == 0U);
+    assert(m.gpio_low_seq[28] > 0U && m.gpio_low_seq[49] > m.gpio_low_seq[28]);
+    assert((m.gpio_low_us[49] - m.gpio_low_us[28]) >= 18000LL);
+
+    /* On open-failure rollback (even after dvp_sensor_reset raised reset_pin HIGH):
+     * reset_pin=28 MUST be pulled LOW before power_pin=49 drops LOW! */
+    m.gpio_low_seq[28] = 0U;
+    m.gpio_low_seq[49] = 0U;
+    m.cam_open_err = AVDK_ERR_GENERIC;
+    assert(cam->open(&h264_vga, &s, &align) == XIAOTAI_FAIL && s == NULL);
+    m.cam_open_err = AVDK_ERR_OK;
+    assert(m.gpio_levels[28] == 0U && m.gpio_levels[49] == 0U);
+    assert(m.gpio_low_seq[28] > 0U && m.gpio_low_seq[49] > m.gpio_low_seq[28]);
+    m.cam_sim_dvp_raise_reset = false;
+
+    /* Board without reset_pin (reset_pin=-1): safely skipped without touching pin 28/41. */
+    const xiaotai_bk_camera_pins_t no_reset_pins = {
+        .sccb_controller = BK_I2C_SIM_CONTROLLER_DEFAULT,
+        .scl_pin = 42,
+        .sda_pin = 43,
+        .pwdn_pin = -1,
+        .reset_pin = -1,
+        .power_pin = 49,
+        .shared_power_pin = -1,
+    };
+    assert(xiaotai_bk_camera_set_pins(0U, &no_reset_pins) == XIAOTAI_OK);
+    const int low28_before = m.gpio_low_calls[28];
+    const int low41_before = m.gpio_low_calls[41];
+    assert(cam->open(&h264_vga, &s, &align) == XIAOTAI_OK && s != NULL);
+    assert(m.gpio_levels[49] == 1U);
+    assert(cam->close(s, 100U) == XIAOTAI_OK);
+    assert(m.gpio_levels[49] == 0U);
+    assert(m.gpio_low_calls[28] == low28_before && m.gpio_low_calls[41] == low41_before);
 
     /* Restore default camera pin config. */
     const xiaotai_bk_camera_pins_t default_pins = {

@@ -652,7 +652,10 @@ enum {
 
 xiaotai_media_status_t media_video_prepare(media_session_t *s)
 {
-    if (camera_terminal) return XIAOTAI_MEDIA_IO;
+    if (camera_terminal) {
+        XIAOTAI_LOGE("media", "video prepare rejected: camera_terminal=1");
+        return XIAOTAI_MEDIA_IO;
+    }
     const xiaotai_camera_t *c = s->camera = MEDIA_HAS_DEVICES ? xiaotai_hal_camera(0) : NULL;
     xiaotai_media_status_t status = select_video(c, s->cfg.video, &s->mode, &s->ops);
     if (status) return status;
@@ -743,6 +746,10 @@ static bool reopen_locked(media_session_t *s, capture_run_t *run, xiaotai_err_t 
         media_lock();
         if (err == XIAOTAI_ERR_INVALID_STATE) {
             camera_terminal = true;
+            media_unlock();
+            XIAOTAI_LOGE("media", "camera marked terminal on reopen: retries=%u err=%d camera_terminal=1",
+                         run->retries, (int)err);
+            media_lock();
             break;
         }
         if (!err) return can_reopen_locked(s, run);
@@ -924,7 +931,16 @@ void media_camera_task(void *arg)
     bool power = !err;
     if (power) {
         err = c->open(c->self, &s->mode);
-        if (err == XIAOTAI_ERR_INVALID_STATE) camera_terminal = true;
+        if (err == XIAOTAI_ERR_INVALID_STATE) {
+            camera_terminal = true;
+            XIAOTAI_LOGE("media", "camera marked terminal on open: err=%d %ux%u fmt=%u camera_terminal=1",
+                         (int)err, (unsigned)s->mode.width, (unsigned)s->mode.height,
+                         (unsigned)s->mode.format);
+        } else if (err != XIAOTAI_OK) {
+            XIAOTAI_LOGE("media", "camera open failed: err=%d %ux%u fmt=%u camera_terminal=%u",
+                         (int)err, (unsigned)s->mode.width, (unsigned)s->mode.height,
+                         (unsigned)s->mode.format, (unsigned)camera_terminal);
+        }
     }
     media_lock();
     s->video_status = media_error(err);
@@ -934,7 +950,13 @@ void media_camera_task(void *arg)
     if (!err) stream(s, &run);
     media_unlock();
     if (power) {
-        if (run.close_due && c->close(c->self)) media_fault(s);
+        if (run.close_due) {
+            const xiaotai_err_t close_err = c->close(c->self);
+            if (close_err) {
+                XIAOTAI_LOGE("media", "camera close failed: err=%d", (int)close_err);
+                media_fault(s);
+            }
+        }
         if (c->set_power(c->self, false)) media_fault(s);
     }
     media_finished(s);

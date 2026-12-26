@@ -590,6 +590,10 @@ void live_sess_flush_pending_view_io_owner(void)
                 }
             }
             live_lock_release();
+            XIAOTAI_LOGE(LIVE_TAG,
+                         "view connect failed on audio subscribe: biz_gen=%llu rtc_gen=%llu media_status=%d sub_err=%d pump_err=0",
+                         (unsigned long long)biz_gen, (unsigned long long)rtc_gen,
+                         (int)XIAOTAI_MEDIA_IO, (int)sub_err);
             live_sess_begin_view_teardown_owner();
             continue;
         }
@@ -615,6 +619,7 @@ void live_sess_flush_pending_view_io_owner(void)
         live_lock_acquire();
         g_sess.view_starting = 0U;
         if (pump_err == XIAOTAI_OK && lease_ok && !g_live.ai_io_stopping && view_connecting_locked(biz_gen, rtc_gen)) {
+            g_live.view_passive_retry_count = 0U;
             g_live.snap.view.state = XIAOTAI_UI_SESSION_ACTIVE;
             g_live.snap.view_talkback = (g_live.view_audio_playback && g_live.view_audio_subscribed) ? 1U : 0U;
             g_live.view_start_us = xiaotai_time_us();
@@ -630,6 +635,16 @@ void live_sess_flush_pending_view_io_owner(void)
             }
         }
         live_lock_release();
+        if (pump_err != XIAOTAI_OK) {
+            XIAOTAI_LOGE(LIVE_TAG,
+                         "view connect failed on pump start: biz_gen=%llu rtc_gen=%llu media_status=%d sub_err=0 pump_err=%d lease_ok=%u",
+                         (unsigned long long)biz_gen, (unsigned long long)rtc_gen,
+                         (int)XIAOTAI_MEDIA_IO, (int)pump_err, (unsigned)lease_ok);
+        } else if (!lease_ok) {
+            XIAOTAI_LOGI(LIVE_TAG,
+                         "view connect preempted during pump start: biz_gen=%llu rtc_gen=%llu",
+                         (unsigned long long)biz_gen, (unsigned long long)rtc_gen);
+        }
         live_sess_begin_view_teardown_owner();
     }
     live_sess_leave_operation();
@@ -719,6 +734,10 @@ static void connect_view_locked(uint64_t biz_gen, uint64_t rtc_gen)
                     g_live.view_passive_last_err = qerr;
                 }
                 live_lock_release();
+                XIAOTAI_LOGE(LIVE_TAG,
+                             "view connect failed enqueueing subscribe: biz_gen=%llu rtc_gen=%llu media_status=%d sub_err=%d pump_err=0",
+                             (unsigned long long)biz_gen, (unsigned long long)rtc_gen,
+                             (int)XIAOTAI_MEDIA_IO, (int)qerr);
                 live_sess_begin_view_teardown_owner();
                 live_lock_acquire();
             }
@@ -734,6 +753,7 @@ static void connect_view_locked(uint64_t biz_gen, uint64_t rtc_gen)
 
     g_sess.view_starting = 0U;
     if (status == XIAOTAI_MEDIA_OK && lease_ok && !g_live.ai_io_stopping && view_connecting_locked(biz_gen, rtc_gen)) {
+        g_live.view_passive_retry_count = 0U;
         g_live.snap.view.state = XIAOTAI_UI_SESSION_ACTIVE;
         g_live.snap.view_talkback = (g_live.view_audio_playback && g_live.view_audio_subscribed) ? 1U : 0U;
         g_live.view_start_us = xiaotai_time_us();
@@ -746,7 +766,18 @@ static void connect_view_locked(uint64_t biz_gen, uint64_t rtc_gen)
                 g_live.view_passive_last_err = pump_err != XIAOTAI_OK ? pump_err : XIAOTAI_FAIL;
             }
         }
+        const bool media_or_pump_fail = (status != XIAOTAI_MEDIA_OK || pump_err != XIAOTAI_OK);
         live_lock_release();
+        if (media_or_pump_fail) {
+            XIAOTAI_LOGE(LIVE_TAG,
+                         "view connect failed: biz_gen=%llu rtc_gen=%llu media_status=%d sub_err=0 pump_err=%d lease_ok=%u",
+                         (unsigned long long)biz_gen, (unsigned long long)rtc_gen,
+                         (int)status, (int)pump_err, (unsigned)lease_ok);
+        } else if (!lease_ok) {
+            XIAOTAI_LOGI(LIVE_TAG,
+                         "view connect preempted: biz_gen=%llu rtc_gen=%llu",
+                         (unsigned long long)biz_gen, (unsigned long long)rtc_gen);
+        }
         live_sess_begin_view_teardown_owner();
         live_lock_acquire();
     }
@@ -1166,7 +1197,6 @@ static void promote_passive_inbound_locked(uint64_t rtc_gen)
     }
 
     g_live.view_passive = false;
-    g_live.view_passive_retry_count = 0U;
     g_live.view_media_lease = (live_lease_t){
         .key = mkey, .mask = media_mask, .active = true, .granted = true,
     };
@@ -1215,13 +1245,15 @@ bool live_sess_view_on_rtc_event_locked(const xiaotai_cloud_service_rtc_event *e
     }
     if (g_live.view_passive && !g_live.view_closing && !g_live.view_waiting_drain) {
         if (ev->state == XIAOTAI_CLOUD_SERVICE_RTC_READY) {
-            g_live.view_passive_retry_count = 0U;
             live_lock_release();
             XIAOTAI_LOGI(LIVE_TAG, "passive view listen ready: rtc_gen=%llu", (unsigned long long)ev->generation);
         } else if (ev->state == XIAOTAI_CLOUD_SERVICE_RTC_CONNECTED) {
             promote_passive_inbound_locked(ev->generation);
         } else if (ev->state == XIAOTAI_CLOUD_SERVICE_RTC_ENDED ||
                    ev->state == XIAOTAI_CLOUD_SERVICE_RTC_CLOSED) {
+            /* Ended while still passive (never reached ACTIVE): always arm bounded
+             * exponential backoff, even on result==XIAOTAI_OK, to prevent 0 ms
+             * RTC reconnect storms on immediate REMOTECLOSE churn. */
             g_live.view_passive_backoff_on_drain = true;
             g_live.view_passive_last_err = ev->result;
             live_lock_release();
@@ -1236,6 +1268,21 @@ bool live_sess_view_on_rtc_event_locked(const xiaotai_cloud_service_rtc_event *e
         live_lock_release();
     } else if (ev->state == XIAOTAI_CLOUD_SERVICE_RTC_ENDED ||
                ev->state == XIAOTAI_CLOUD_SERVICE_RTC_CLOSED) {
+        if (!g_live.view_closing && !g_live.view_waiting_drain) {
+            if (g_live.snap.view.state == XIAOTAI_UI_SESSION_ACTIVE &&
+                ev->state == XIAOTAI_CLOUD_SERVICE_RTC_ENDED && ev->result == XIAOTAI_OK) {
+                /* Genuine normal exit from an ACTIVE live view: reset backoff and
+                 * rebuild passive view listen immediately. */
+                g_live.view_passive_retry_count = 0U;
+                g_live.view_passive_backoff_on_drain = false;
+            } else if (g_live.view_media_lease.active &&
+                       g_live.snap.view.state != XIAOTAI_UI_SESSION_ACTIVE) {
+                /* Promoted passive view ended before reaching ACTIVE: arm bounded
+                 * backoff so repeated instant disconnects cannot spin at 0 ms. */
+                g_live.view_passive_backoff_on_drain = true;
+                g_live.view_passive_last_err = ev->result;
+            }
+        }
         live_lock_release();
         live_sess_begin_view_teardown_owner();
     } else {

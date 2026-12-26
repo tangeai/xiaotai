@@ -178,6 +178,7 @@ void *xiaotai_mem_alloc(xiaotai_mem_kind_t k, size_t n) { (void)k; return malloc
 void xiaotai_mem_free(void *p) { free(p); }
 void xiaotai_delay_ms(uint32_t ms) { (void)ms; }
 int64_t xiaotai_time_us(void) { return 0; }
+bool xiaotai_log_enabled(uint8_t level, const char *tag) { (void)level; (void)tag; return false; }
 xiaotai_err_t xiaotai_mutex_init(xiaotai_mutex_t *m) { (void)m; return XIAOTAI_OK; }
 bool xiaotai_mutex_lock(xiaotai_mutex_t *m, uint32_t ms) { (void)m; (void)ms; return true; }
 void xiaotai_mutex_unlock(xiaotai_mutex_t *m) { (void)m; }
@@ -206,6 +207,7 @@ int main(void) {
                 '-I', str(ROOT / 'hal/beken'),
                 '-I', str(ROOT / 'hal/include'),
                 '-I', str(ROOT / 'port/include'),
+                '-I', str(ROOT / 'port/host/include'),
                 '-o', str(tmp / 'check_dual_eye_dma'),
             ], check=True)
             subprocess.run([str(tmp / 'check_dual_eye_dma')], check=True)

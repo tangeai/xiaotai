@@ -141,6 +141,9 @@ static fake_cam_item_t s_cam_queue[FAKE_CAM_QUEUE_MAX];
 static uint32_t s_cam_q_head;
 static uint32_t s_cam_q_tail;
 static uint32_t s_cam_releases;
+static uint32_t s_cam_open_calls;
+static uint32_t s_cam_close_calls;
+static xiaotai_err_t s_cam_close_next_err = XIAOTAI_OK;
 
 static void push_pcm_chunk(int16_t fill_sample, uint32_t bytes)
 {
@@ -458,6 +461,7 @@ static const xiaotai_stream_ops_t s_fake_pcm_ops = {
 static xiaotai_err_t fake_cam_open(const xiaotai_stream_config_t *cfg, xiaotai_stream_t **out,
                                    uint32_t *align)
 {
+    ++s_cam_open_calls;
     s_cam_q_head = 0U;
     s_cam_q_tail = 0U;
     s_cam_stream = (struct xiaotai_stream){
@@ -500,6 +504,12 @@ static xiaotai_err_t fake_cam_release(xiaotai_loan_t *loan)
 static xiaotai_err_t fake_cam_close(xiaotai_stream_t *stream, uint32_t ms)
 {
     (void)ms;
+    ++s_cam_close_calls;
+    if (s_cam_close_next_err != XIAOTAI_OK) {
+        const xiaotai_err_t err = s_cam_close_next_err;
+        s_cam_close_next_err = XIAOTAI_OK;
+        return err;
+    }
     if (stream) stream->open = false;
     return XIAOTAI_OK;
 }
@@ -584,6 +594,9 @@ static void reset_fakes(void)
     s_cam_q_head = 0U;
     s_cam_q_tail = 0U;
     s_cam_releases = 0U;
+    s_cam_open_calls = 0U;
+    s_cam_close_calls = 0U;
+    s_cam_close_next_err = XIAOTAI_OK;
     s_fake_time_us = 0;
     xiaotai_beken_sdk_ops_test_set_time_fn(NULL);
 }
@@ -1011,6 +1024,50 @@ static void test_sdk_ops_common_audio_and_camera(void)
     assert(cam->release(cam->self, &frame) == XIAOTAI_OK);
     assert(cam->close(cam->self) == XIAOTAI_OK);
     xiaotai_beken_sdk_ops_test_set_time_fn(NULL);
+
+    /* Stale-stream self-healing & hal.h:678 contract in camera_open():
+     * 1) Normal already-open stream (no prior close failure): second open() MUST return
+     *    INVALID_STATE without closing the active stream!
+     * 2) Invalid mode->format MUST return NOT_SUPPORTED without closing either an active
+     *    or a stale close-failed stream!
+     * 3) After a transient camera_close() failure (BUSY), s_camera.stream stays open with
+     *    close_failed=true. Subsequent camera_open() retries close() first:
+     *    - If recovery close() fails (TIMEOUT), propagate TIMEOUT (NOT INVALID_STATE).
+     *    - When recovery close() succeeds, reopen cleanly!
+     * 4) If a frame is actively borrowed, camera_open() MUST still reject with INVALID_STATE. */
+    assert(cam->open(cam->self, &mode) == XIAOTAI_OK);
+    const uint32_t closes_on_healthy_open = s_cam_close_calls;
+    const uint32_t opens_on_healthy_open = s_cam_open_calls;
+    assert(cam->open(cam->self, &mode) == XIAOTAI_ERR_INVALID_STATE);
+    assert(s_cam_close_calls == closes_on_healthy_open && s_cam_open_calls == opens_on_healthy_open);
+    const xiaotai_camera_mode_t bad_fmt_mode = {.width = 640U, .height = 480U, .format = 0xFFU, .fps = 20U};
+    assert(cam->open(cam->self, &bad_fmt_mode) == XIAOTAI_ERR_NOT_SUPPORTED);
+    assert(s_cam_close_calls == closes_on_healthy_open && s_cam_stream.open);
+
+    s_cam_close_next_err = XIAOTAI_ERR_BUSY;
+    assert(cam->close(cam->self) == XIAOTAI_ERR_BUSY);
+    const uint32_t closes_before_recover = s_cam_close_calls;
+    const uint32_t opens_before_recover = s_cam_open_calls;
+    /* Invalid format must NOT close or mutate the stale stream before returning NOT_SUPPORTED. */
+    assert(cam->open(cam->self, &bad_fmt_mode) == XIAOTAI_ERR_NOT_SUPPORTED);
+    assert(s_cam_close_calls == closes_before_recover && s_cam_open_calls == opens_before_recover);
+    /* Recovery close still fails transiently -> propagates TIMEOUT, NOT INVALID_STATE. */
+    s_cam_close_next_err = XIAOTAI_ERR_TIMEOUT;
+    assert(cam->open(cam->self, &mode) == XIAOTAI_ERR_TIMEOUT);
+    assert(s_cam_close_calls == closes_before_recover + 1U);
+    assert(s_cam_open_calls == opens_before_recover);
+    /* Next open succeeds after stale close succeeds, and clears close_failed so double-open rejects again! */
+    assert(cam->open(cam->self, &mode) == XIAOTAI_OK);
+    assert(s_cam_close_calls == closes_before_recover + 2U);
+    assert(s_cam_open_calls == opens_before_recover + 1U);
+    assert(cam->open(cam->self, &mode) == XIAOTAI_ERR_INVALID_STATE);
+    assert(s_cam_close_calls == closes_before_recover + 2U);
+    /* With an active borrowed frame, camera_open() must still fail with INVALID_STATE without closing. */
+    push_cam_frame(sps_pps_idr, sizeof(sps_pps_idr), 0x00006000ULL);
+    assert(cam->borrow(cam->self, &frame) == XIAOTAI_OK);
+    assert(cam->open(cam->self, &mode) == XIAOTAI_ERR_INVALID_STATE);
+    assert(cam->release(cam->self, &frame) == XIAOTAI_OK);
+    assert(cam->close(cam->self) == XIAOTAI_OK);
 }
 
 #if !TEST_DUAL_EYE
