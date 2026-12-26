@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MIT
 """Offline BR28 link regressions with the pinned SDK and target tools."""
 
+import json
 import os
 from pathlib import Path
 import shutil
@@ -47,6 +48,31 @@ class BootLink(unittest.TestCase):
         self.check_rejected(before + logger + after, "app_main")
         self.check_rejected(before + logger + init + after, "app_main")
 
+    def test_bad_task_table(self):
+        changes = (
+            ('"systimer"', '"timer"'),
+            ('"sys_event"', '"systimer"'),
+            ('128, 0}', '129, 0}'),
+            ('256, 0}', '0, 0}'),
+            ('1536, 1024}', '1536, 0}'),
+            ('1536, 1024}', '1536, 1023}'),
+            ('{NULL, 0, 0, 0, 0}', ''),
+            ('{NULL, 0, 0, 0, 0}', '{"extra", 1, 0, 128, 0}'),
+        )
+        for i, (before, after) in enumerate(changes):
+            with self.subTest(change=(before, after)):
+                self.assertEqual(self.source.count(before), 1)
+                self.main.write_text(self.source.replace(before, after), encoding="utf-8")
+                out = self.root / f"bad-{i}"
+                with self.assertRaisesRegex(SystemExit, "Invalid SDK task"):
+                    link.build(self.sdk, self.tc, out)
+                self.assertFalse(out.exists())
+
+    def test_changed_task_budget(self):
+        self.main.write_text(self.source.replace("1536, 1024", "1568, 1024"), encoding="utf-8")
+        report = json.loads(link.build(self.sdk, self.tc, self.out))
+        self.assertEqual(report["sdk_tasks"]["app_core"]["stack_bytes"], 6272)
+
     def test_same_basename_and_existing_output(self):
         self.main.write_text(self.source, encoding="utf-8")
         for folder in ("include", "byle", "common"):
@@ -59,7 +85,12 @@ class BootLink(unittest.TestCase):
             probe.write_text(f"int probe_{i}(void) {{ return {i}; }}\n", encoding="utf-8")
         with patch.object(link, "ROOT", self.root), patch.object(link, "PORT_UNITS", units + link.PORT_UNITS):
             link.build(self.sdk, self.tc, self.out)
-        self.assertTrue((self.out / "budget.json").is_file())
+        report = json.loads((self.out / "budget.json").read_text(encoding="utf-8"))
+        self.assertEqual(report["sdk_tasks"], {
+            "app_core": {"stack_bytes": 6144, "queue_bytes": 1024},
+            "sys_event": {"stack_bytes": 1024, "queue_bytes": 0},
+            "systimer": {"stack_bytes": 512, "queue_bytes": 0},
+        })
         self.assertGreater(check_flash.inspect(self.out), 0)
         elf = (self.out / "boot.elf").read_bytes()
         with self.assertRaisesRegex(SystemExit, "Output already exists"):
