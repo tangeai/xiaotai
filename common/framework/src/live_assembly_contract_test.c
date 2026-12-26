@@ -7,6 +7,7 @@
 #include "xiaotai/live_assembly.h"
 #include "xiaotai/app_start.h"
 #include "xiaotai/desk_assembly.h"
+#include "xiaotai/ui_contract.h"
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -523,6 +524,14 @@ CHECK(sizeof(&xiaotai_live_business_install) > 0, "business install symbol");
 CHECK_EXPR_TYPE(&xiaotai_hal_live_prepare, xiaotai_expected_prepare_fn);
 CHECK_EXPR_TYPE(&xiaotai_net_live_snapshot, xiaotai_live_snapshot_fn);
 CHECK_EXPR_TYPE(&xiaotai_net_live_snapshot, xiaotai_expected_snapshot_fn);
+typedef xiaotai_err_t (*xiaotai_expected_profiles_fn)(xiaotai_ui_wifi_view_t *, xiaotai_ui_network_view_t *);
+typedef xiaotai_err_t (*xiaotai_expected_row_fn)(uint64_t, uint16_t, xiaotai_ui_wifi_row_t *);
+typedef xiaotai_err_t (*xiaotai_expected_submit_fn)(uint64_t, uint32_t, const xiaotai_ui_wifi_profile_t *);
+typedef xiaotai_err_t (*xiaotai_expected_retry_fn)(void);
+CHECK_EXPR_TYPE(&xiaotai_net_live_profiles, xiaotai_expected_profiles_fn);
+CHECK_EXPR_TYPE(&xiaotai_net_live_profile_row, xiaotai_expected_row_fn);
+CHECK_EXPR_TYPE(&xiaotai_net_live_profile_submit, xiaotai_expected_submit_fn);
+CHECK_EXPR_TYPE(&xiaotai_net_live_retry, xiaotai_expected_retry_fn);
 CHECK_EXPR_TYPE(&xiaotai_net_live_boot_wifi_saved, xiaotai_expected_saved_fn);
 CHECK_EXPR_TYPE(&xiaotai_net_live_boot_network, xiaotai_expected_boot_network_fn);
 CHECK(XIAOTAI_LIVE_BOOT_NET_PENDING == 0 && XIAOTAI_LIVE_BOOT_NET_SAVED == 1 &&
@@ -621,6 +630,10 @@ xiaotai_err_t xiaotai_desk_assembly_start(const xiaotai_app_info_t *, const xiao
                                           xiaotai_desk_chat_entry_t *);
 xiaotai_err_t xiaotai_hal_live_prepare(uint32_t *, xiaotai_live_display_t *);
 xiaotai_err_t xiaotai_net_live_snapshot(xiaotai_live_network_t *);
+xiaotai_err_t xiaotai_net_live_profiles(xiaotai_ui_wifi_view_t *, xiaotai_ui_network_view_t *);
+xiaotai_err_t xiaotai_net_live_profile_row(uint64_t, uint16_t, xiaotai_ui_wifi_row_t *);
+xiaotai_err_t xiaotai_net_live_profile_submit(uint64_t, uint32_t, const xiaotai_ui_wifi_profile_t *);
+xiaotai_err_t xiaotai_net_live_retry(void);
 xiaotai_err_t xiaotai_net_live_pump_get(xiaotai_live_pump_t *);
 xiaotai_err_t xiaotai_net_live_module(const char *, xiaotai_module_t *);
 xiaotai_err_t xiaotai_live_ui_app(xiaotai_application_t *);
