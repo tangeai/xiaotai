@@ -22,10 +22,12 @@ enum { I2S_GPIO_UNUSED = -1, I2S_ROLE_MASTER, I2S_ROLE_SLAVE, I2S_SLOT_BIT_WIDTH
 #define I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(bits, mode) {0}
 
 esp_err_t i2s_new_channel(const i2s_chan_config_t *cfg, i2s_chan_handle_t *tx, i2s_chan_handle_t *rx);
-void i2s_del_channel(i2s_chan_handle_t channel);
+esp_err_t i2s_del_channel(i2s_chan_handle_t channel);
+typedef struct { bool is_enabled; } i2s_chan_info_t;
+esp_err_t i2s_channel_get_info(i2s_chan_handle_t channel, i2s_chan_info_t *info);
 esp_err_t i2s_channel_init_std_mode(i2s_chan_handle_t channel, const i2s_std_config_t *cfg);
 #define i2s_channel_register_event_callback(channel, events, ctx) ((void)(events), ESP_OK)
-#define i2s_channel_enable(channel) ESP_OK
-#define i2s_channel_disable(channel) ((void)(channel))
+esp_err_t i2s_channel_enable(i2s_chan_handle_t channel);
+esp_err_t i2s_channel_disable(i2s_chan_handle_t channel);
 #define i2s_channel_read(channel, buf, size, done, timeout) ESP_ERR_TIMEOUT
 #define i2s_channel_write(channel, buf, size, done, timeout) ESP_ERR_TIMEOUT

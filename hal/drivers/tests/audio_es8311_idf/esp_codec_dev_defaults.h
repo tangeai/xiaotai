@@ -15,7 +15,15 @@ typedef struct { int port; void *rx_handle, *tx_handle; } audio_codec_i2s_cfg_t;
 #define audio_codec_new_i2s_data(cfg) ((void)(cfg), fake_handle_new())
 #define audio_codec_new_i2c_ctrl(cfg) ((void)(cfg), fake_handle_new())
 #define audio_codec_new_gpio() fake_handle_new()
-#define audio_codec_delete_codec_if fake_handle_delete
+int audio_codec_delete_codec_if(const audio_codec_if_t *codec);
 #define audio_codec_delete_ctrl_if fake_ctrl_delete
-#define audio_codec_delete_data_if fake_handle_delete
-#define audio_codec_delete_gpio_if fake_handle_delete
+static inline int audio_codec_delete_data_if(const audio_codec_data_if_t *data)
+{
+    fake_handle_delete(data);
+    return ESP_CODEC_DEV_OK;
+}
+static inline int audio_codec_delete_gpio_if(const audio_codec_gpio_if_t *gpio)
+{
+    fake_handle_delete(gpio);
+    return ESP_CODEC_DEV_OK;
+}
