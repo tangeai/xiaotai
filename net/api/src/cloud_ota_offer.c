@@ -130,6 +130,36 @@ static bool unambiguous(const xiaotai_json_doc_t *doc)
     return true;
 }
 
+static bool identity_matches(const xiaotai_json_doc_t *doc, int data, const char *key,
+                             const char *expected, bool required)
+{
+    const int field = xiaotai_json_get(doc, data, key);
+    return field < 0 ? !required : xiaotai_json_equals(doc, field, expected);
+}
+
+/* A uniform response may include status text and empty candidate defaults,
+ * but must not describe a download while declaring there is no update. */
+static bool no_candidate(const xiaotai_json_doc_t *doc, int data)
+{
+    static const char *const strings[] = {"url", "sha256", "firmware_version", "release_id", "signature"};
+    static const char *const numbers[] = {"size", "build_number", "expires_in", "expires_at"};
+    for (size_t i = 0; i < sizeof(strings)/sizeof(*strings); ++i) {
+        const int field = xiaotai_json_get(doc, data, strings[i]);
+        if (field >= 0 && doc->tokens[field].type != XIAOTAI_JSON_NULL &&
+            !xiaotai_json_equals(doc, field, "")) return false;
+    }
+    for (size_t i = 0; i < sizeof(numbers)/sizeof(*numbers); ++i) {
+        const int field = xiaotai_json_get(doc, data, numbers[i]);
+        int64_t n;
+        if (field >= 0 && doc->tokens[field].type != XIAOTAI_JSON_NULL &&
+            (xiaotai_json_int(doc, field, &n) != XIAOTAI_OK || n != 0)) return false;
+    }
+    const int force = xiaotai_json_get(doc, data, "force");
+    bool forced;
+    return force < 0 || doc->tokens[force].type == XIAOTAI_JSON_NULL ||
+           (xiaotai_json_bool(doc, force, &forced) == XIAOTAI_OK && !forced);
+}
+
 static bool positive(const xiaotai_json_doc_t *doc, int data, const char *key, uint32_t *out)
 {
     int64_t n;
@@ -161,12 +191,13 @@ xiaotai_cloud_ota_result cloud_ota_parse(const xiaotai_cloud_ota_query_fields *i
 
     int data = xiaotai_json_get(&doc, 0, "data");
     bool update;
-    if (xiaotai_json_bool(&doc, xiaotai_json_get(&doc, data, "has_update"), &update) != XIAOTAI_OK)
+    if (xiaotai_json_bool(&doc, xiaotai_json_get(&doc, data, "has_update"), &update) != XIAOTAI_OK ||
+        !identity_matches(&doc, data, "board_model", in->board_model, update) ||
+        !identity_matches(&doc, data, "chip_model", in->chip_model, update) ||
+        !identity_matches(&doc, data, "firmware_family", in->firmware_family, update))
         return XIAOTAI_CLOUD_OTA_MISMATCH;
-    if (!update) {
-        /* A no-update reply has exactly one data member (CONTRIBUTING.md). */
-        return doc.tokens[data].children == 1 ? XIAOTAI_CLOUD_OTA_NO_UPDATE : XIAOTAI_CLOUD_OTA_MISMATCH;
-    }
+    if (!update)
+        return no_candidate(&doc, data) ? XIAOTAI_CLOUD_OTA_NO_UPDATE : XIAOTAI_CLOUD_OTA_MISMATCH;
 
     xiaotai_cloud_ota_candidate candidate = {0};
     OtaExpiry validity = {0};
@@ -179,10 +210,7 @@ xiaotai_cloud_ota_result cloud_ota_parse(const xiaotai_cloud_ota_query_fields *i
         return XIAOTAI_CLOUD_OTA_MISMATCH;
     uint32_t current, target;
     char digest[65];
-    if (!xiaotai_json_equals(&doc, xiaotai_json_get(&doc, data, "board_model"), in->board_model) ||
-        !xiaotai_json_equals(&doc, xiaotai_json_get(&doc, data, "chip_model"), in->chip_model) ||
-        !xiaotai_json_equals(&doc, xiaotai_json_get(&doc, data, "firmware_family"), in->firmware_family) ||
-        !positive(&doc, data, "build_number", &candidate.build_number) ||
+    if (!positive(&doc, data, "build_number", &candidate.build_number) ||
         !positive(&doc, data, "size", &candidate.image_bytes) ||
         candidate.image_bytes > in->max_image_bytes)
         return XIAOTAI_CLOUD_OTA_MISMATCH;

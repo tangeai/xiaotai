@@ -50,6 +50,35 @@ static void replace(const char *from, const char *to, xiaotai_cloud_ota_result e
     check(buf, strlen(buf), 128, expected);
 }
 
+static void no_update(void)
+{
+    const char *valid[] = {
+        "",
+        ",\"board_model\":\"board-a\",\"chip_model\":\"chip_b\",\"firmware_family\":\"main\"",
+        ",\"chip_model\":\"chip_b\",\"message\":\"current\",\"status\":0",
+        ",\"firmware_family\":\"main\",\"url\":\"\",\"size\":0,\"sha256\":null,\"force\":false"
+    };
+    const char *invalid[] = {
+        ",\"board_model\":null", ",\"board_model\":\"other\"",
+        ",\"chip_model\":123", ",\"chip_model\":\"other\"",
+        ",\"firmware_family\":true", ",\"firmware_family\":\"other\"",
+        ",\"url\":\"" URL "\"", ",\"size\":1", ",\"sha256\":\"" SHA "\"",
+        ",\"firmware_version\":\"3.0.10\"", ",\"build_number\":5",
+        ",\"release_id\":\"next\"", ",\"force\":true", ",\"url\":false"
+    };
+    for (unsigned pass = 0; pass < 2; ++pass) {
+        const char **fields = pass ? invalid : valid;
+        const size_t count = pass ? sizeof(invalid)/sizeof(*invalid) : sizeof(valid)/sizeof(*valid);
+        for (size_t i = 0; i < count; ++i) {
+            char body[512] = "{\"code\":200,\"data\":{\"has_update\":false";
+            assert(strlen(body) + strlen(fields[i]) + 3 <= sizeof(body));
+            strcat(body, fields[i]);
+            strcat(body, "}}");
+            check(body, strlen(body), 128, pass ? XIAOTAI_CLOUD_OTA_MISMATCH : XIAOTAI_CLOUD_OTA_NO_UPDATE);
+        }
+    }
+}
+
 int main(void)
 {
     const xiaotai_cloud_ota_result bad = XIAOTAI_CLOUD_OTA_MISMATCH;
@@ -80,6 +109,7 @@ int main(void)
     replace("\"size\":512", "\"size\":512,\"expires_in\":60,\"expires_at\":1800000001", bad);
     const char none[] = "{\"code\":0,\"data\":{\"has_update\":false}}";
     check(none, sizeof(none)-1, 128, XIAOTAI_CLOUD_OTA_NO_UPDATE);
+    no_update();
     replace("3.0.10\",\"build_number\":1", "3.0.9\",\"build_number\":11", XIAOTAI_CLOUD_OTA_AVAILABLE);
     replace("3.0.10\",\"build_number\":1", "3.0.9\",\"build_number\":10", bad);
     replace("3.0.10", "3.0.8", bad);
