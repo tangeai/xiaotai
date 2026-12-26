@@ -107,6 +107,8 @@ static xiaotai_err_t boot_store_error;
 static atomic_uint fallback_source;
 static atomic_uint g_http_contacts;
 static atomic_bool g_link_down;
+static atomic_bool g_snapshot_busy, g_no_ipv4;
+static atomic_uint g_busy_reads, g_snapshot_reads;
 #ifdef LIVE_CONTACT_TEST
 enum { BOOK_NORMAL, BOOK_BEFORE, BOOK_AFTER, BOOK_REPLACED, BOOK_NETWORK, BOOK_COMPLETE, BOOK_REARM, BOOK_READ };
 static atomic_int book_case;
@@ -564,7 +566,7 @@ xiaotai_err_t __wrap_xiaotai_cloud_service_online_start(xiaotai_cloud_service_se
 #ifdef LIVE_CONTACT_TEST
         /* Drain the initial presence update before arming the session, so
          * a second contacts request must come from the retry timer. */
-        if (book_case == BOOK_READ) {
+        if (book_case == BOOK_READ || g_snapshot_busy) {
             assert(!xiaotai_run(owner_sync_barrier_cb, NULL));
             assert(xiaotai_signal_take(&g_sync_sig, 3000U));
         }
@@ -1150,10 +1152,16 @@ xiaotai_live_boot_network_t xiaotai_net_live_boot_network(void)
 xiaotai_err_t xiaotai_net_live_snapshot(xiaotai_live_network_t *out)
 {
     if (!out) return XIAOTAI_ERR_INVALID_ARG;
+    ++g_snapshot_reads;
+    if (g_snapshot_busy) {
+        assert(xiaotai_on_owner());
+        ++g_busy_reads;
+        return XIAOTAI_ERR_BUSY;
+    }
     *out = (xiaotai_live_network_t){
         .generation = 1U,
         .up = !g_link_down,
-        .ipv4 = !g_link_down,
+        .ipv4 = !g_link_down && !g_no_ipv4,
         .provisioning = XIAOTAI_UI_SETUP_OFF,
     };
     return XIAOTAI_OK;
@@ -2402,10 +2410,78 @@ static void test_contact_window(int window)
     reset_harness();
     g_link_down = false;
 }
+
+static void test_busy_net_snapshot(void)
+{
+    enum { RECOVER, DOWN, REPLACED, NO_IP, MQTT_DOWN };
+    const uint8_t mac[] = {2, 3, 4, 5, 6, 7};
+    const xiaotai_args_t up = {.value = 1}, next = {.value = 2}, offline = {0};
+    for (unsigned scenario = RECOVER; scenario <= MQTT_DOWN; ++scenario) {
+        reset_harness();
+        xiaotai_kv_host_clear();
+        xiaotai_http_host_set_responder(book_responder, NULL, false);
+        g_link_down = true;
+        g_delegate_fw_start = true;
+        xiaotai_app_start("http://ep.example.test/services", fake_boot);
+        assert(!xiaotai_live_start_last_error());
+        install_bound_identity();
+        assert(!xiaotai_live_net_connected());
+        g_link_down = false;
+        g_busy_reads = 0;
+        g_snapshot_busy = true;
+        assert(!xiaotai_event_emit("net.live.mac", &up, mac, sizeof mac));
+        assert(!xiaotai_event_emit("net.up", &up, NULL, 0U));
+        const int64_t deadline = xiaotai_time_us() + 3000000;
+        while ((!g_http_profiles || !book_snapshot().resident || g_busy_reads < 3U) &&
+               xiaotai_time_us() < deadline) xiaotai_delay_ms(5U);
+        assert(g_http_profiles && book_snapshot().resident && !g_http_contacts);
+        assert(!xiaotai_live_net_connected() && g_busy_reads >= 3U);
+
+        if (scenario == RECOVER) {
+            g_fail_xiaotai_run_non_owner = 1;
+            const int64_t until = xiaotai_time_us() + 1000000;
+            while (g_fail_xiaotai_run_non_owner && xiaotai_time_us() < until) xiaotai_delay_ms(5U);
+            assert(!g_fail_xiaotai_run_non_owner);
+        } else if (scenario == DOWN) {
+            g_link_down = true;
+            assert(!xiaotai_event_emit("net.down", NULL, NULL, 0U));
+        } else if (scenario == REPLACED) {
+            assert(!xiaotai_event_emit("net.live.mac", &next, mac, sizeof mac));
+        } else if (scenario == MQTT_DOWN) {
+            assert(!xiaotai_event_emit("presence.changed", &offline, NULL, 0U));
+        }
+        assert(!xiaotai_run(owner_sync_barrier_cb, NULL) && xiaotai_signal_take(&g_sync_sig, 3000U));
+        const unsigned reads = g_snapshot_reads;
+        g_no_ipv4 = scenario == NO_IP;
+        g_snapshot_busy = false;
+        if (scenario != REPLACED) {
+            const int64_t until = xiaotai_time_us() + 1000000;
+            while (g_snapshot_reads == reads && xiaotai_time_us() < until) xiaotai_delay_ms(5U);
+            assert(g_snapshot_reads > reads);
+        }
+        if (scenario == RECOVER) {
+            xiaotai_ui_snapshot_t snap;
+            assert(wait_snap(snap_resident_with_contacts, &snap, 1000U));
+            assert(xiaotai_live_net_connected() && snap.contacts_generation && snap.wechat_count == 1U);
+            assert(snap.wechat_contacts_revision == 1U && g_http_contacts == 1U);
+        } else {
+            xiaotai_delay_ms(150U);
+            assert(xiaotai_live_net_connected() == (scenario == MQTT_DOWN));
+            assert(!g_http_contacts && !book_snapshot().contacts_generation);
+            if (scenario == REPLACED) assert(g_snapshot_reads == reads);
+            else assert(!book_snapshot().online);
+        }
+        reset_harness();
+        g_link_down = g_no_ipv4 = false;
+    }
+}
 #endif
 
 static void test_reg_contacts_retry_and_presence_reconnect_refetch(void)
 {
+#ifdef LIVE_CONTACT_TEST
+    test_busy_net_snapshot();
+#endif
     reset_harness();
     xiaotai_kv_host_clear();
     xiaotai_http_host_set_responder(prod_http_responder, NULL, false);
