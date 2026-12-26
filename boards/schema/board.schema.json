@@ -30,7 +30,7 @@
       "type": "string",
       "pattern": "^[!-~](?:[ -~]*[!-~])?(?![\\s\\S])"
     },
-    "platform": {"enum": ["esp-idf", "beken", "byle", "linux"]},
+    "platform": {"enum": ["esp-idf", "beken", "byle", "linux", "openkit"]},
     "target": {"type": "string", "pattern": "^[a-z0-9][a-z0-9_-]*(?![\\s\\S])"},
     "sdk": {
       "type": "object",
@@ -49,6 +49,7 @@
           "buttons",
           "camera-h264",
           "camera-mjpeg",
+          "cellular",
           "display",
           "ethernet",
           "touch",
@@ -278,6 +279,31 @@
     {
       "if": {"properties": {"platform": {"const": "beken"}}},
       "then": {"properties": {"target": {"enum": ["bk7258", "bk7259"]}}}
+    },
+    {
+      "if": {"properties": {"platform": {"const": "openkit"}}},
+      "then": {
+        "required": ["keys", "status"],
+        "properties": {
+          "schema_version": {"const": 2},
+          "project_dir": {"const": "firmware/openkit/app"},
+          "target": {"enum": ["ec718pm", "ec718hm"]},
+          "sdk": {"const": {"name": "OpenKit", "version": "1.7.0"}},
+          "status": {"const": "bring-up"},
+          "variants": {"const": [{"name": "default", "default": true}]},
+          "capabilities": {
+            "contains": {"const": "cellular"},
+            "items": {"enum": ["aec", "audio", "buttons", "camera-mjpeg", "cellular", "display", "touch"]}
+          },
+          "peripherals": {"required": ["display", "microphone", "speaker", "buttons"]}
+        }
+      },
+      "else": {
+        "properties": {
+          "project_dir": {"not": {"const": "firmware/openkit/app"}},
+          "capabilities": {"not": {"contains": {"const": "cellular"}}}
+        }
+      }
     },
     {
       "if": {"properties": {"platform": {"const": "byle"}}},
@@ -941,7 +967,7 @@
         }
       ]
     },
-    "mcuTarget": {"enum": ["esp32c3", "esp32c6", "esp32s3", "esp32p4", "esp32s31", "bk7258", "bk7259", "br28"]},
+    "mcuTarget": {"enum": ["esp32c3", "esp32c6", "esp32s3", "esp32p4", "esp32s31", "bk7258", "bk7259", "br28", "ec718pm", "ec718hm"]},
     "linuxWiring": {
       "description": "Optional logical network route. Linux owns physical pins and buses via device tree.",
       "type": "object",
