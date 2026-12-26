@@ -53,3 +53,19 @@ Voicute 本地参考源码提交：`61e76c5a12ac33da0def7bceba2e07228ad03e63`。
 
 用 `python3 tools/tirtc_sources.py check` 在离线环境下核对清单规则、仓库二进制策略与 BK7258 迁移目录的全部文件 SHA-256 及 `build-info.env`。
 用 `python3 tools/tirtc_sources.py locate bk7258-avdk3.1.1.10-mini --json` 或 `python3 tools/tirtc_sources.py verify bk7258-avdk3.1.1.10-mini platforms/beken/third_party/tirtc` 单独查询或核验该条目。ESP-IDF 选包与 `fetch` 下载流程不会选中此条目。
+
+## 嵌入式 Linux 本地构建依赖
+
+下表的 SHA-256 对应上游源码压缩包。解压前用 `sha256sum <文件名>` 核对。仓库只记录来源，源码包和编译产物保存在本地。
+
+| 源码与版本 | 适用许可 | SHA-256 |
+| --- | --- | --- |
+| [Eclipse Mosquitto 2.0.18](https://mosquitto.org/files/source/mosquitto-2.0.18.tar.gz) | [EDL-1.0](https://github.com/eclipse-mosquitto/mosquitto/blob/v2.0.18/edl-v10) (BSD-3-Clause) | `d665fe7d0032881b1371a47f34169ee4edab67903b2cd2b4c083822823f4448a` |
+| [Opus 1.3.1](https://downloads.xiph.org/releases/opus/opus-1.3.1.tar.gz) | [BSD-3-Clause](https://github.com/xiph/opus/blob/v1.3.1/COPYING) | `65b58e1e25b2a114157014736a3d9dfeaad8d41be1c8179866f144a2fb44ff9d` |
+| [libjpeg-turbo 3.2.1](https://github.com/libjpeg-turbo/libjpeg-turbo/releases/download/3.2.1/libjpeg-turbo-3.2.1.tar.gz) | [IJG, BSD-3-Clause](https://github.com/libjpeg-turbo/libjpeg-turbo/blob/3.2.1/LICENSE.md) | `c27ad72a68da151177929aa969ae773a2da5ac2af9ce946079314fdac8cece7f` |
+
+- 仅构建 MQTT 客户端库 `libmosquitto`。在上游的[双许可](https://github.com/eclipse-mosquitto/mosquitto/blob/v2.0.18/LICENSE.txt)中仅选用 EDL-1.0（BSD-3-Clause），保留 `LICENSE.txt`、`edl-v10` 和版权声明。
+- 音频编解码使用 `libopus`，保留 `COPYING`。
+- JPEG 解码使用 `libjpeg` API，关闭 TurboJPEG API 和命令行工具。保留 `LICENSE.md`、`README.ijg` 及其中要求的 Independent JPEG Group 致谢。
+
+  > This software is based in part on the work of the Independent JPEG Group.

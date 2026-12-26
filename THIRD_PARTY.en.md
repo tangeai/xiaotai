@@ -53,3 +53,19 @@ This entry tracks the 2.1 in-repository artifact at `platforms/beken/third_party
 
 Run `python3 tools/tirtc_sources.py check` offline to validate manifest rules, the `net/rtc/` no-binary policy, and every pinned SHA-256 and `build-info.env` field in the BK7258 vendored directory.
 Run `python3 tools/tirtc_sources.py locate bk7258-avdk3.1.1.10-mini --json` or `python3 tools/tirtc_sources.py verify bk7258-avdk3.1.1.10-mini platforms/beken/third_party/tirtc` to inspect or verify this entry directly. ESP-IDF selection and `fetch` exclude this entry.
+
+## Local builds for embedded Linux
+
+The SHA-256 values cover the upstream source archives. Run `sha256sum <filename>` before extraction. Only the source references are tracked here. Keep archives and build outputs local.
+
+| Source and version | Applicable license | SHA-256 |
+| --- | --- | --- |
+| [Eclipse Mosquitto 2.0.18](https://mosquitto.org/files/source/mosquitto-2.0.18.tar.gz) | [EDL-1.0](https://github.com/eclipse-mosquitto/mosquitto/blob/v2.0.18/edl-v10) (BSD-3-Clause) | `d665fe7d0032881b1371a47f34169ee4edab67903b2cd2b4c083822823f4448a` |
+| [Opus 1.3.1](https://downloads.xiph.org/releases/opus/opus-1.3.1.tar.gz) | [BSD-3-Clause](https://github.com/xiph/opus/blob/v1.3.1/COPYING) | `65b58e1e25b2a114157014736a3d9dfeaad8d41be1c8179866f144a2fb44ff9d` |
+| [libjpeg-turbo 3.2.1](https://github.com/libjpeg-turbo/libjpeg-turbo/releases/download/3.2.1/libjpeg-turbo-3.2.1.tar.gz) | [IJG, BSD-3-Clause](https://github.com/libjpeg-turbo/libjpeg-turbo/blob/3.2.1/LICENSE.md) | `c27ad72a68da151177929aa969ae773a2da5ac2af9ce946079314fdac8cece7f` |
+
+- Build only the MQTT client library `libmosquitto`. We select EDL-1.0 (BSD-3-Clause) exclusively under the [upstream dual license](https://github.com/eclipse-mosquitto/mosquitto/blob/v2.0.18/LICENSE.txt). Retain `LICENSE.txt`, `edl-v10` and copyright notices.
+- Use `libopus` for audio coding and keep `COPYING`.
+- Use the `libjpeg` API for JPEG decoding with the TurboJPEG API and command-line tools disabled. Retain `LICENSE.md`, `README.ijg` and the required Independent JPEG Group acknowledgment.
+
+  > This software is based in part on the work of the Independent JPEG Group.
