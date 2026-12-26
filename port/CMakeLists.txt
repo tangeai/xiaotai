@@ -86,6 +86,11 @@ if(ESP_PLATFORM)
     endif()
     # Nothing calls into esp-idf/cache_arbiter.c; keep its start-up constructor.
     target_link_options(${COMPONENT_LIB} INTERFACE "LINKER:-u,xiaotai_port_cache_arbiter_link")
+    # Native projects own their boot contract. Only the shared board needs this constructor.
+    if(XIAOTAI_GENERATED_BOARD AND CONFIG_IDF_TARGET_ESP32S31)
+        target_sources(${COMPONENT_LIB} PRIVATE "${dir}/esp-idf/boot_s31.c")
+        target_link_options(${COMPONENT_LIB} INTERFACE "LINKER:-u,xiaotai_port_s31_clock_link")
+    endif()
     # The port never logs a URL, a header or a body (xiaotai/port/http.h); the
     # platform client's DEBUG lines print request and response headers. Hold that
     # one source at INFO whatever the project's log level.
