@@ -6,6 +6,7 @@
 
 #include "xiaotai/json.h"
 #include "xiaotai/port/log.h"
+#include "xiaotai/port/mem.h"
 
 void live_sess_cancel_room_timer_locked(void)
 {
@@ -97,6 +98,8 @@ void live_sess_clear_room_private_locked(void)
     memset(g_live.room_closed_during_join, 0, sizeof g_live.room_closed_during_join);
     g_live.snap.room_code[0] = '\0';
     g_live.snap.talker[0] = '\0';
+    xiaotai_mem_free(g_live.members);
+    g_live.members = NULL;
     g_live.member_count = 0;
     g_live.snap.room_members = 0U;
     g_live.snap.room_up = 0U;
@@ -729,35 +732,48 @@ void live_room_signal(const xiaotai_cloud_service_room_signal *sig)
 
 static xiaotai_err_t read_members(uint64_t rtc)
 {
-    /* Owner-only staging. Publish only a complete single-revision read. */
-    static xiaotai_ui_room_member_t next[100];
+    enum { MEMBER_LIMIT = 100 };
     live_lock_acquire();
     xiaotai_cloud_service_session *cs = g_live.cloud_session;
     const xiaotai_live_cloud_ops_t ops = g_live.cloud_ops;
-    const bool active = rtc == g_live.fg_rtc_gen && g_live.snap.room.state == XIAOTAI_UI_SESSION_ACTIVE;
+    const bool active = rtc == g_live.fg_rtc_gen && g_live.snap.room.state == XIAOTAI_UI_SESSION_ACTIVE &&
+                        !g_live.leaving && !g_live.ai_io_stopping;
     live_lock_release();
     if (!active || !cs || !ops.room_member_read) return XIAOTAI_OK;
+    /* Keep the published table until every row of the new revision is available. */
+    xiaotai_ui_room_member_t *next = NULL;
     uint64_t revision = 0;
     uint16_t count = 0;
     for (uint16_t i = 0; ; ++i) {
         xiaotai_cloud_service_room_member m = {0};
         xiaotai_err_t e = ops.room_member_read(cs, rtc, revision, i, &m);
         if (!i && e == XIAOTAI_ERR_NOT_FOUND) break;
-        if (e || !m.revision || m.count > sizeof next / sizeof *next || m.count <= i ||
-            (i && (m.revision != revision || m.count != count))) return e;
-        revision = m.revision;
-        count = m.count;
+        if (e || !m.revision || m.count > MEMBER_LIMIT || m.count <= i ||
+            (i && (m.revision != revision || m.count != count))) {
+            xiaotai_mem_free(next);
+            return e ? e : XIAOTAI_ERR_INVALID_RESPONSE;
+        }
+        if (!i) {
+            revision = m.revision;
+            count = m.count;
+            next = xiaotai_mem_calloc(XIAOTAI_MEM_BULK, count, sizeof *next);
+            if (!next) return XIAOTAI_ERR_NO_MEM;
+        }
         live_copy_utf8(next[i].name, sizeof next[i].name, m.name);
         next[i].speaking = m.speaking;
         if (i + 1 == count) break;
     }
     live_lock_acquire();
-    if (rtc == g_live.fg_rtc_gen && !g_live.ai_io_stopping) {
-        memcpy(g_live.members, next, count * sizeof *next);
+    if (rtc == g_live.fg_rtc_gen && g_live.snap.room.state == XIAOTAI_UI_SESSION_ACTIVE &&
+        !g_live.leaving && !g_live.ai_io_stopping) {
+        xiaotai_ui_room_member_t *old = g_live.members;
+        g_live.members = next;
+        next = old;
         g_live.snap.room_members = g_live.member_count = count;
         live_publish_locked();
     }
     live_lock_release();
+    xiaotai_mem_free(next);
     return XIAOTAI_OK;
 }
 

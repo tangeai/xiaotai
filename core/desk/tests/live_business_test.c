@@ -3374,6 +3374,78 @@ static void closed_event(uint64_t rtc)
     assert(xiaotai_lease_idle());
 }
 
+static enum { MEMBERS_OLD, MEMBERS_OOM, MEMBERS_CHANGED, MEMBERS_NEW, MEMBERS_EMPTY } member_reply;
+
+static xiaotai_err_t changing_member(xiaotai_cloud_service_session *cs, uint64_t rtc, uint64_t revision,
+                                     uint16_t index, xiaotai_cloud_service_room_member *out)
+{
+    if (member_reply == MEMBERS_OLD) return read_member(cs, rtc, revision, index, out);
+    assert(cs && rtc == g_cloud.last_rtc_gen && revision == (index ? 9U : 0U));
+    if (member_reply == MEMBERS_EMPTY) return XIAOTAI_ERR_NOT_FOUND;
+    if (member_reply == MEMBERS_OOM && !index) xiaotai_mem_host_fail_nth(1U);
+    *out = (xiaotai_cloud_service_room_member){.revision = 9U, .count = 3U};
+    if (member_reply == MEMBERS_CHANGED && index == 1U) ++out->revision;
+    strcpy(out->name, "new");
+    return XIAOTAI_OK;
+}
+
+static void check_member_storage(unsigned members)
+{
+    static xiaotai_mem_host_ledger_entry_t entries[XIAOTAI_MEM_HOST_LEDGER_CAPACITY];
+    size_t count = 0U;
+    assert(xiaotai_mem_host_ledger_snapshot(entries, XIAOTAI_MEM_HOST_LEDGER_CAPACITY, &count));
+    unsigned tables = 0U;
+    for (size_t i = 0; i < count; ++i) {
+        if (entries[i].kind != XIAOTAI_MEM_BULK) continue;
+        const size_t row = sizeof(xiaotai_ui_room_member_t);
+        if (entries[i].bytes == 2U * row || entries[i].bytes == 3U * row) {
+            assert(entries[i].bytes == members * row);
+            ++tables;
+        }
+    }
+    assert(tables == (members ? 1U : 0U));
+}
+
+static void test_room_member_storage(void)
+{
+    xiaotai_mem_host_ledger_start();
+    for (unsigned end = 0; end < 3U; ++end) {
+        boot_env(3000U, 3000U);
+        xiaotai_live_cloud_ops_t ops = k_fake_cloud_ops;
+        ops.room_member_read = changing_member;
+        xiaotai_live_set_cloud((xiaotai_cloud_service_session *)(uintptr_t)1, &ops);
+        member_reply = MEMBERS_OLD;
+        view_post(XIAOTAI_UI_ROOM_JOIN, 0);
+        join_ack("room-local-1");
+        const uint64_t rtc = g_cloud.last_rtc_gen;
+        xiaotai_ui_room_member_t m;
+        for (member_reply = MEMBERS_OOM; member_reply <= MEMBERS_CHANGED; ++member_reply) {
+            feed_wire(rtc, 0x2200, "{\"method\":\"participant_joined\"}");
+            assert(snap_now().room_members == 2U);
+            assert(!xiaotai_ui_room_member(snap_now().revision, 0, &m) && !strcmp(m.name, "A") && m.speaking);
+            assert(!xiaotai_mem_host_fail_pending());
+            check_member_storage(2U);
+        }
+        if (!end) {
+            member_reply = MEMBERS_EMPTY;
+            feed_wire(rtc, 0x2200, "{\"method\":\"participant_left\"}");
+            assert(!snap_now().room_members);
+            assert(xiaotai_ui_room_member(snap_now().revision, 0, &m) == XIAOTAI_ERR_NOT_FOUND);
+            check_member_storage(0U);
+        }
+        member_reply = MEMBERS_NEW;
+        feed_wire(rtc, 0x2200, "{\"method\":\"participant_joined\"}");
+        assert(snap_now().room_members == 3U);
+        assert(!xiaotai_ui_room_member(snap_now().revision, 2, &m) && !strcmp(m.name, "new"));
+        check_member_storage(3U);
+        if (!end) view_post(XIAOTAI_UI_ROOM_LEAVE, snap_now().room.generation);
+        else if (end == 1U) closed_event(rtc);
+        else xiaotai_live_reset();
+        check_member_storage(0U);
+    }
+    puts("  [pass] room_member_storage");
+}
+
 static void set_link(bool up)
 {
     g_asm.net.online = up;
@@ -10161,6 +10233,7 @@ int main(int argc, char **argv)
     if (!only || !strcmp(only, "v3_contract")) test_v3_contract_actions_and_subviews();
     if (!only || !strcmp(only, "wx_0x1105")) test_wechat_video_0x1105_and_voip_profile();
     if (!only || !strcmp(only, "duplex_mjpeg")) test_issue_160_device_call_duplex_mjpeg();
+    if (!only || !strcmp(only, "room_members")) test_room_member_storage();
     if (!only) {
         assert(atomic_load(&s_live_ai_io_task_creates) > 0U);
         assert(atomic_load(&s_live_ai_io_noext_creates) > 0U);
