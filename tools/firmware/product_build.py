@@ -56,6 +56,8 @@ def select(board, product):
         disabled.add("display")
         devices.pop("display", None)
         wiring["buses"].pop("dsi", None)
+        if "backlight" in wiring.get("hooks", []):
+            wiring["hooks"].remove("backlight")
     if profile != "touch-full":
         disabled.add("touch")
         devices.pop("touch", None)

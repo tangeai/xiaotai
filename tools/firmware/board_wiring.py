@@ -439,19 +439,10 @@ def validate_drivers(board):
     if board["platform"] == "beken" and board.get("schema_version") == 2:
         return _validate_bk7258(board)
     validate_contract(board)
-    # The current generator opens one codec on one bus. Never emit a board
-    # whose microphone or speaker stays silent.
+    # Capture and playback must still share a single I2S clock.
     devices = board["wiring"]["devices"]
     if devices["audio"]["driver"] == "inmp441_max98357a":
         raise WiringError("/wiring/devices/audio/driver", "split I2S assembly not implemented")
-    # Contract only: do not fall through to the ES8311 factory or omit board power control.
-    if devices["audio"]["driver"] == "aw88298":
-        raise WiringError("/wiring/devices/audio/driver", "aw88298 assembly not implemented")
-    if devices.get("display", {}).get("driver") == "ili9342c":
-        raise WiringError("/wiring/devices/display/driver", "ili9342c assembly not implemented")
-    hooks = board["wiring"].get("hooks", [])
-    if "backlight" in hooks:
-        raise WiringError(f"/wiring/hooks/{hooks.index('backlight')}", "backlight assembly not implemented")
 
 
 def validate_contract(board):

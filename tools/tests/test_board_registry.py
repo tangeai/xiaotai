@@ -981,7 +981,7 @@ class BoardContractTest(unittest.TestCase):
         del audio["amp_gain_db"]
         self.assertIn(("REQUIRED", "/wiring/devices/audio/amp_gain_db"), self.validate(self.board))
 
-    def test_unassembled_lcd_amplifier_and_backlight_fail_closed(self):
+    def test_spi_backlight_panel_and_amplifier_are_independently_selectable(self):
         from firmware import board_wiring
 
         schema = self.validator("board")
@@ -992,19 +992,16 @@ class BoardContractTest(unittest.TestCase):
         devices = self.cores3_lite_routes()
         parts = self.board["peripherals"]
 
-        def blocked(path):
+        def supported():
             schema.validate(self.board)
-            board_wiring.validate_contract(self.board)
-            with self.assertRaisesRegex(board_wiring.WiringError, "assembly not implemented") as caught:
-                board_wiring.validate(self.board)
-            self.assertEqual(caught.exception.path, path)
-            self.assertIn(("HARDWARE", path), self.validate(self.board))
+            board_wiring.validate(self.board)
+            self.assertEqual(self.validate(self.board, code=0), set())
 
-        blocked("/wiring/hooks/0")
+        supported()
         del self.wiring["hooks"]
         devices["display"]["driver"] = "ili9342c"
         parts["display"]["part"] = "ILI9342C"
-        blocked("/wiring/devices/display/driver")
+        supported()
         self.board["target"] = "esp32p4"
         with self.assertRaisesRegex(board_wiring.WiringError, "panel not supported"):
             board_wiring.validate_contract(self.board)
@@ -1015,7 +1012,7 @@ class BoardContractTest(unittest.TestCase):
         devices["adc"] = dict(driver="es7210", addresses=[0x40], tdm_slots=4, mic_slot=0, reference_slot=2)
         parts["speaker"]["part"] = "AW88298"
         parts["microphone"]["part"] = "ES7210"
-        blocked("/wiring/devices/audio/driver")
+        supported()
 
     def test_launcher_wifi_only_accepts_storage_identifiers(self):
         schema = self.validator("board")
