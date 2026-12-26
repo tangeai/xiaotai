@@ -126,7 +126,10 @@ endif()")
     INCLUDE_DIRS ${_incs}
     PRIV_INCLUDE_DIRS ${_priv}
     REQUIRES xiaotai_port
-)")
+)
+if(NOT CMAKE_BUILD_EARLY_EXPANSION)
+    target_compile_definitions(\${COMPONENT_LIB} PRIVATE CONFIG_XIAOTAI_FRAMEWORK_OWNER_STACK_BYTES=16384)
+endif()")
 
     _xt_prefix(_srcs "${repo_root}/common/eventlog" src/events.c src/topics.c src/reader.c src/engine.c)
     _xt_prefix(_incs "${repo_root}/common/eventlog" include)
