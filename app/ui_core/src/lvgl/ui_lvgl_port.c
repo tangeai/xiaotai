@@ -188,7 +188,8 @@ static void flush_cb(lv_display_t *root, const lv_area_t *lv_area, uint8_t *data
     }
     if (lv_area->x1 >= 0 && lv_area->y1 >= 0 && lv_area->x2 < desc->width &&
         lv_area->y2 < desc->height && width && height &&
-        !ui_lvgl_capture_flush(display, lv_area, data, (size_t)width * bpp)) {
+        !ui_lvgl_capture_flush(display, lv_area, data, (size_t)width * bpp) &&
+        !ui_lvgl_defer_if_busy(display, lv_area, false)) {
         xiaotai_ui_surface_rect_t area = {.x = (uint16_t)lv_area->x1, .y = (uint16_t)lv_area->y1,
                                           .width = width, .height = height};
         const uint32_t pixels = (uint32_t)width * height;
@@ -219,7 +220,9 @@ static void flush_cb(lv_display_t *root, const lv_area_t *lv_area, uint8_t *data
         const int64_t elapsed_us = xiaotai_time_us() - start_us;
         if (swap) lv_draw_sw_rgb565_swap(out, pixels);
         ui_count_flush(display, pixels, (size_t)pixels * bpp, elapsed_us > 0 ? (uint64_t)elapsed_us : 0U);
-        if (err != XIAOTAI_OK) {
+        if (err == XIAOTAI_ERR_BUSY) {
+            (void)ui_lvgl_defer_if_busy(display, lv_area, true);
+        } else if (err != XIAOTAI_OK) {
             (void)xiaotai_mutex_lock(&g_ui.lock, XIAOTAI_WAIT_FOREVER);
             ++display->frame.errors;
             xiaotai_mutex_unlock(&g_ui.lock);
@@ -231,6 +234,7 @@ static void flush_cb(lv_display_t *root, const lv_area_t *lv_area, uint8_t *data
 bool ui_lvgl_port_push(ui_display_t *display, const lv_area_t *area, uint8_t *pixels)
 {
     const xiaotai_ui_surface_t *desc = &display->surface;
+    if (ui_lvgl_defer_if_busy(display, area, false)) return false;
     const xiaotai_ui_surface_rect_t rect = {.x = (uint16_t)area->x1, .y = (uint16_t)area->y1,
         .width = (uint16_t)lv_area_get_width(area), .height = (uint16_t)lv_area_get_height(area)};
     const uint32_t count = (uint32_t)rect.width * rect.height;
@@ -247,6 +251,7 @@ bool ui_lvgl_port_push(ui_display_t *display, const lv_area_t *area, uint8_t *pi
         .pixel_format = desc->pixel_format,
     };
     const xiaotai_err_t err = present_buffer(desc, rect, src);
+    if (err == XIAOTAI_ERR_BUSY) (void)ui_lvgl_defer_if_busy(display, area, true);
     ui_count_flush(display, count, (size_t)count * 2U, 0U);
     return err == XIAOTAI_OK;
 }

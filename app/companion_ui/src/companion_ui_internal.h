@@ -200,6 +200,7 @@ void companion_project_confirm_overlay(companion_ui_state_t *st);
 xiaotai_err_t companion_live_install(const xiaotai_live_display_t *display,
                                      const xiaotai_live_video_source_t *video, bool touch);
 bool companion_live_installed(void);
+bool companion_video_available(void);
 void companion_live_start(void);
 void companion_live_foreground(bool active);
 void companion_live_sync(const xiaotai_ui_snapshot_t *snap);

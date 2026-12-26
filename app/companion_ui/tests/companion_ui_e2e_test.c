@@ -98,7 +98,7 @@ static int surf_present(void *ctx, const xiaotai_ui_surface_rect_t *rect,
 }
 
 static capture_surface_t *panel;
-static bool use_panel;
+static bool use_panel, no_video;
 static atomic_uint polls, borrows, releases;
 
 static xiaotai_err_t panel_poll(xiaotai_live_input_t *input)
@@ -110,6 +110,7 @@ static xiaotai_err_t panel_poll(xiaotai_live_input_t *input)
 
 static xiaotai_err_t panel_present(uint16_t x, uint16_t y, uint16_t w, uint16_t h, const uint16_t *data)
 {
+    if (panel->width == 320) assert(h <= 6 && 2U * w * h <= 4096);
     assert(h && h <= 12 && data && atomic_load(&borrows) == atomic_load(&releases));
     const xiaotai_ui_surface_rect_t area = {x, y, w, h};
     const xiaotai_ui_surface_buffer_t src = {.pixels = (void *)data, .stride_bytes = 2U * w};
@@ -147,14 +148,14 @@ static void check_video_quadrant(bool blue)
     assert(xiaotai_ui_controls(0, controls, 24, &count, 5000) == XIAOTAI_OK);
     unsigned matching = 0;
     (void)xiaotai_mutex_lock(&panel->lock, XIAOTAI_WAIT_FOREVER);
-    for (unsigned y = 80; y < 230; ++y) {
-        for (unsigned x = 170; x < 390; ++x) {
+    for (unsigned y = panel->height / 6; y < panel->height / 2U - 10U; ++y) {
+        for (unsigned x = panel->width / 5; x < panel->width / 2U - 10U; ++x) {
             const uint8_t *p = panel->rgb888 + ((size_t)y * panel->width + x) * 3;
             if (p[blue ? 2 : 0] == 255 && !p[1] && !p[blue ? 0 : 2]) ++matching;
         }
     }
     xiaotai_mutex_unlock(&panel->lock);
-    assert(matching > 10000);
+    assert(matching > (panel->width == 320 ? 2500 : 10000));
 }
 
 static rgb_metrics_t analyze_rgb(const uint8_t *rgb, uint16_t width, uint16_t height)
@@ -730,10 +731,10 @@ static void verify_7_page_groups_on_resolution(uint16_t width, uint16_t height,
         atomic_store(&polls, 0);
         atomic_store(&borrows, 0);
         atomic_store(&releases, 0);
-        const xiaotai_live_display_t display = {.width = width, .height = height, .strip_rows = 12,
+        const xiaotai_live_display_t display = {.width = width, .height = height, .strip_rows = width == 320 ? 10 : 12,
             .present = panel_present, .poll = panel_poll, .declared_keys = ucfg.declared_keys};
         const xiaotai_live_video_source_t video = {.ctx = panel, .acquire = panel_acquire, .release = panel_release};
-        assert(xiaotai_companion_ui_install(&display, &video) == XIAOTAI_OK);
+        assert(xiaotai_companion_ui_install(&display, no_video ? NULL : &video) == XIAOTAI_OK);
     }
     xiaotai_application_t comp_app = {0};
     assert(xiaotai_companion_ui_app(&comp_app) == XIAOTAI_OK);
@@ -861,7 +862,7 @@ static void verify_7_page_groups_on_resolution(uint16_t width, uint16_t height,
     }
     sync_and_fence(&surf, lvgl_theme, "call.active");
 
-    if (use_panel) {
+    if (use_panel && !no_video) {
         for (unsigned i = 0; i < 100 && !atomic_load(&releases); ++i) xiaotai_delay_ms(10);
         assert(atomic_load(&releases) == 1);
         xiaotai_companion_ui_uninstall(); /* active framework retains ownership */
@@ -879,15 +880,23 @@ static void verify_7_page_groups_on_resolution(uint16_t width, uint16_t height,
         size_t cnt = 0U;
         assert(xiaotai_ui_controls(0U, ctls, 24U, &cnt, 5000U) == XIAOTAI_OK);
         bool found_open = false;
+        int16_t mic_x = -1, mic_y = -1;
         for (size_t i = 0U; i < cnt && i < 24U; ++i) {
+            if (no_video) assert(strcmp(ctls[i].intent, "companion.call.rotate") != 0);
             if (strcmp(ctls[i].intent, "companion.call.mic_toggle") == 0) {
                 assert(strcmp(ctls[i].text, "麦克风已开") == 0);
                 found_open = true;
+                mic_x = ctls[i].x + ctls[i].width / 2;
+                mic_y = ctls[i].y + ctls[i].height / 2;
             }
         }
         assert(found_open);
+        if (use_panel && width == 320) {
+            assert(xiaotai_ui_tap(0, mic_x, mic_y) == XIAOTAI_OK);
+            xiaotai_delay_ms(240);
+        }
     }
-    assert(xiaotai_intent_post("companion.call.mic_toggle", NULL) == XIAOTAI_OK);
+    if (!use_panel || width != 320) assert(xiaotai_intent_post("companion.call.mic_toggle", NULL) == XIAOTAI_OK);
     owner_settle();
     sync_and_fence(&surf, lvgl_theme, "call.active");
     if (lvgl_theme) {
@@ -1142,6 +1151,10 @@ int main(void)
     verify_7_page_groups_on_resolution(320U, 240U, XIAOTAI_UI_SURFACE_PIXEL_RGB565, "lcd320", true, true);
     verify_7_page_groups_on_resolution(800U, 480U, XIAOTAI_UI_SURFACE_PIXEL_RGB565, "lcd480", true, true);
     use_panel = true;
+    no_video = true;
+    verify_7_page_groups_on_resolution(320U, 240U, XIAOTAI_UI_SURFACE_PIXEL_RGB565, "lcd320", true, true);
+    no_video = false;
+    verify_7_page_groups_on_resolution(320U, 240U, XIAOTAI_UI_SURFACE_PIXEL_RGB565, "lcd320", true, true);
     for (unsigned i = 0; i < 2; ++i)
         verify_7_page_groups_on_resolution(800U, 480U, XIAOTAI_UI_SURFACE_PIXEL_RGB565, "lcd480", true, true);
     use_panel = false;

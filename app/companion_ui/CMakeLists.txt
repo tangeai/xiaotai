@@ -19,7 +19,10 @@ if(ESP_PLATFORM)
                            INCLUDE_DIRS "${CMAKE_CURRENT_LIST_DIR}/include"
                            PRIV_INCLUDE_DIRS "${CMAKE_CURRENT_LIST_DIR}/src"
                            REQUIRES xiaotai_framework xiaotai_port xiaotai_ui_core xiaotai_status_panel
-                           PRIV_REQUIRES xiaotai_theme_lcd480)
+                           PRIV_REQUIRES xiaotai_theme_$ENV{XIAOTAI_COMPANION_THEME})
+    if("$ENV{XIAOTAI_COMPANION_THEME}" STREQUAL "lcd320")
+        target_compile_definitions(${COMPONENT_LIB} PRIVATE COMPANION_LCD320=1)
+    endif()
     return()
 endif()
 

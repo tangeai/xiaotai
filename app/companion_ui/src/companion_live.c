@@ -27,6 +27,13 @@ bool companion_live_installed(void)
     return live.display.present != NULL;
 }
 
+/* Standalone previews can supply their own video source. Live pages only
+ * reserve the video background after the renderer accepts a session. */
+bool companion_video_available(void)
+{
+    return !companion_live_installed() || live.session != 0;
+}
+
 static xiaotai_err_t pointer_read(void *ctx, xiaotai_ui_pointer_sample_t *out)
 {
     (void)ctx;
@@ -76,16 +83,19 @@ xiaotai_err_t companion_live_install(const xiaotai_live_display_t *d,
         (video && !!video->acquire != !!video->release)) return XIAOTAI_ERR_INVALID_ARG;
     if (2ULL * d->width * d->height > UINT32_MAX) return XIAOTAI_ERR_INVALID_SIZE;
     touch = touch && d->poll;
+    /* A full landscape strip must fit in one 4 KiB transfer. */
+    uint16_t rows = d->strip_rows;
+    if (d->width == 320 && d->height == 240 && rows > 6) rows = 6;
     const xiaotai_ui_pointer_ops_t pointer = {.read = pointer_read};
     const xiaotai_ui_surface_t surface = {
         .version = XIAOTAI_UI_SURFACE_VERSION, .size = sizeof(surface),
-        .width = d->width, .height = d->height, .strip_rows = d->strip_rows,
+        .width = d->width, .height = d->height, .strip_rows = rows,
         .pixel_format = XIAOTAI_UI_SURFACE_PIXEL_RGB565, .mode = XIAOTAI_UI_SURFACE_PARTIAL,
         .flags = XIAOTAI_UI_SURFACE_FULL_UI_CAPABLE |
                  (touch ? XIAOTAI_UI_SURFACE_HAS_TOUCH : 0U) |
                  (d->swap_bytes ? XIAOTAI_UI_SURFACE_SWAP_BYTES : 0U) |
                  (d->width % 2 ? 0U : XIAOTAI_UI_SURFACE_EVEN_COLS) |
-                 ((d->height | d->strip_rows) % 2 ? 0U : XIAOTAI_UI_SURFACE_EVEN_ROWS),
+                 ((d->height | rows) % 2 ? 0U : XIAOTAI_UI_SURFACE_EVEN_ROWS),
         .ops = {.present = present},
     };
     companion_video_t canvas = {.width = d->width, .height = d->height};
@@ -100,6 +110,7 @@ xiaotai_err_t companion_live_install(const xiaotai_live_display_t *d,
         return err;
     }
     live.display = *d;
+    live.display.strip_rows = rows;
     live.touch = touch;
     live.video = canvas;
     live.foreground = true;

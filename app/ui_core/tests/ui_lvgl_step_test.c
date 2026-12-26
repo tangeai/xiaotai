@@ -19,6 +19,7 @@ static uint32_t now;
 static unsigned calls;
 static int32_t position;
 static bool threaded, partial;
+static unsigned busy, busy_after;
 static lv_obj_t *held;
 static atomic_bool armed, released, shown;
 
@@ -39,6 +40,10 @@ static int present(void *ctx, const xiaotai_ui_surface_rect_t *area, const xiaot
 {
     panel_t *p = ctx;
     assert(area->width == 64 && area->height == (partial ? 32 : 64));
+    if (busy && p->frames >= busy_after) {
+        --busy;
+        return XIAOTAI_UI_SURFACE_ERR_BUSY;
+    }
     if (partial) assert(area->x == 0 && area->y == (p->frames % 2U) * 32U);
     if (threaded && p == panels) {
         assert(atomic_load(&released));
@@ -217,6 +222,22 @@ static void partial_replay(void)
     assert(a->frames == 2);
     assert(xiaotai_ui_host_paint(a->host, image, &area, 1) == 1);
     assert(a->frames == 4 && a->pixel == 0xffff);
+    lv_obj_invalidate(a->screen);
+    busy = 2;
+    for (unsigned i = 0; i < 2; ++i) {
+        ui_driver_step(ui_display_at(0), ui_now_ms());
+        assert(busy == 1 - i && a->frames == 4);
+    }
+    ui_driver_step(ui_display_at(0), ui_now_ms());
+    assert(a->frames == 6);
+    /* When the second strip stalls, resume there, even without a new scene. */
+    lv_obj_invalidate(a->screen);
+    busy_after = 7;
+    busy = 1;
+    ui_driver_step(ui_display_at(0), ui_now_ms());
+    assert(!busy && a->frames == 7);
+    ui_driver_step(ui_display_at(0), ui_now_ms());
+    assert(a->frames == 8);
     xiaotai_ui_reset();
     partial = false;
 }
