@@ -238,7 +238,8 @@ void companion_project_call(companion_ui_state_t *st, bool as_overlay)
                     .state = snap->call_camera_off ? (uint8_t)XIAOTAI_STATE_CHECKED : 0U,
                 };
             }
-            if ((snap->actions & (UINT64_C(1) << XIAOTAI_UI_CALL_VIDEO_ROTATE)) != 0U) {
+            if (companion_video_available() &&
+                (snap->actions & (UINT64_C(1) << XIAOTAI_UI_CALL_VIDEO_ROTATE)) != 0U) {
                 actions[n_act++] = (xiaotai_view_action_t){
                     .label = "旋转画面",
                     .icon = XIAOTAI_ICON_REFRESH,
@@ -269,7 +270,8 @@ void companion_project_call(companion_ui_state_t *st, bool as_overlay)
                           ? (uint8_t)XIAOTAI_TIMER_ELAPSED
                           : (uint8_t)XIAOTAI_TIMER_NONE,
         .timer_s = (int32_t)snap->call.talking_s,
-        .flags = (snap->call.video && snap->call.state == XIAOTAI_UI_CALL_TALKING && !as_overlay)
+        .flags = (snap->call.video && snap->call.state == XIAOTAI_UI_CALL_TALKING &&
+                  !as_overlay && companion_video_available())
                      ? XIAOTAI_VIEW_VIDEO
                      : 0U,
         .layer = (uint8_t)(as_overlay ? XIAOTAI_LAYER_OVERLAY : XIAOTAI_LAYER_PAGE),
@@ -558,7 +560,7 @@ void companion_project_live_view(companion_ui_state_t *st)
                           ? (uint8_t)XIAOTAI_TIMER_ELAPSED
                           : (uint8_t)XIAOTAI_TIMER_NONE,
         .timer_s = (int32_t)snap->view.elapsed_s,
-        .flags = snap->view_video ? XIAOTAI_VIEW_VIDEO : 0U,
+        .flags = snap->view_video && companion_video_available() ? XIAOTAI_VIEW_VIDEO : 0U,
         .layer = (uint8_t)XIAOTAI_LAYER_PAGE,
         .display = st->cfg.display,
     };

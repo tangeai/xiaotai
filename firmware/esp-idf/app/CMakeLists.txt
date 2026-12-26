@@ -48,11 +48,18 @@ if(XIAOTAI_PRODUCT_TIER STREQUAL "T1" AND NOT "TOUCH" IN_LIST XIAOTAI_PRODUCT_NE
     set(XIAOTAI_STATUS_PANEL_CJK OFF)
 endif()
 set(COMPONENTS main)
-if(XIAOTAI_BOARD_ID STREQUAL "waveshare-esp32p4-touch-lcd-43c-v10" AND
-   XIAOTAI_PRODUCT_ID STREQUAL "companion")
+if(XIAOTAI_PRODUCT_ID STREQUAL "companion" AND
+   (XIAOTAI_BOARD_ID STREQUAL "waveshare-esp32p4-touch-lcd-43c-v10" OR
+    XIAOTAI_BOARD_ID STREQUAL "lckfb-szpi-esp32s3"))
+    if(XIAOTAI_BOARD_ID STREQUAL "lckfb-szpi-esp32s3")
+        set(companion_theme lcd320)
+    else()
+        set(companion_theme lcd480)
+    endif()
+    set(ENV{XIAOTAI_COMPANION_THEME} "${companion_theme}")
     list(APPEND COMPONENTS xiaotai_companion_ui)
     list(APPEND XIAOTAI_COMPONENTS xiaotai_ui_core xiaotai_theme_lcd_kit
-         xiaotai_theme_lcd480 xiaotai_companion_ui)
+         xiaotai_theme_${companion_theme} xiaotai_companion_ui)
     list(APPEND SDKCONFIG_DEFAULTS "${XIAOTAI_ROOT}/firmware/esp-idf/app/sdkconfig.companion")
 
     # Pin LVGL 9.5.0 and let IDF register it once as an external component.

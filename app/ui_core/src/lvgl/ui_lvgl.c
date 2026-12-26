@@ -19,7 +19,8 @@ typedef struct {
     xiaotai_ui_video_source_t source;
     void (*release)(void);
     uint32_t generation, due;
-    bool polled, placed;
+    bool polled, placed, present_busy;
+    lv_area_t retry;
     lv_area_t picture, around;   /* where the picture stands, and the region it was placed in */
 #if XIAOTAI_UI_CAPTURE
     xiaotai_ui_capture_t *capture;
@@ -468,6 +469,19 @@ xiaotai_err_t xiaotai_ui_host_defer_refresh(const xiaotai_ui_host_t *host, void 
     return XIAOTAI_OK;
 }
 
+bool ui_lvgl_defer_if_busy(ui_display_t *display, const lv_area_t *area, bool busy)
+{
+    ui_lvgl_t *backend = display->lvgl;
+    if (!backend) return false; /* Standalone port users have no scene to invalidate. */
+    if (backend->present_busy) {
+        lv_area_join(&backend->retry, &backend->retry, area);
+    } else if (busy) {
+        backend->retry = *area;
+        backend->present_busy = true;
+    }
+    return backend->present_busy;
+}
+
 void ui_lvgl_step(ui_display_t *display, uint32_t now)
 {
     ui_lvgl_t *backend = display->lvgl;
@@ -490,6 +504,12 @@ void ui_lvgl_step(ui_display_t *display, uint32_t now)
     display->lvgl_delay = lv_timer_get_time_until_next();
     if (display->power.awake && !display->refresh_holder && ui_lvgl_port_ready(backend->root))
         lv_display_refr_timer(lv_display_get_refr_timer(backend->root));
+    /* LVGL clears invalidations during refresh. Requeue only afterwards,
+     * coalescing all skipped strips into one redraw of the latest scene. */
+    if (backend->present_busy) {
+        backend->present_busy = false;
+        lv_obj_invalidate_area(lv_display_get_screen_active(backend->root), &backend->retry);
+    }
     /* What runs between steps (a direct painter, power, a capture) finds the panel idle. */
     ui_lvgl_port_settle(backend->root);
 }
