@@ -22,11 +22,13 @@ typedef enum {
  * confirmation; stop polling on START_FAILED. Unknown values never authorize.
  *
  * Reset to PENDING before each start. Require successful startup and known
- * initial binding and saved Wi-Fi facts. Missing binding or saved Wi-Fi
- * requires 10 seconds of boot uptime. With both present, require cloud
- * acceptance of this boot's device profile for the current identity and
- * network generation. Ignore stale completions; offline, rejection or later
- * unbinding cannot substitute for acceptance. Unresolved reads stay pending. */
+ * initial binding and automatic reconnect facts. Missing binding or a
+ * confirmed lack of any eligible network requires 10 seconds of boot uptime.
+ * With a binding and any usable boot source (primary, read-only launcher or
+ * read-only import), require cloud acceptance of this boot's device profile
+ * for the current identity and network generation. Ignore stale completions;
+ * offline, rejection or later unbinding cannot substitute for acceptance.
+ * Pending, failed and unknown reads never count as absence: stay pending. */
 xiaotai_app_ota_health_t xiaotai_app_ota_health(void);
 
 /* Build facts a desktop start-up project hands over by value, all but heading
