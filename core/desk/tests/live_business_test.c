@@ -6530,6 +6530,69 @@ static bool ai161_refused_as_ambiguous(void)
            strstr(g_cloud.last_cmd_payload, "\"status\":\"ambiguous_target\"") != NULL;
 }
 
+static void test_issue_161_wechat_routes(void)
+{
+    const xiaotai_cloud_service_contact items[] = {
+        {.source = XIAOTAI_CLOUD_SERVICE_CONTACT_WECHAT, .id = "book-1", .name = "First"},
+        {.source = XIAOTAI_CLOUD_SERVICE_CONTACT_WECHAT, .id = "book-2", .name = "Second"},
+    };
+    const xiaotai_cloud_service_contact_stats stats = {
+        .wechat = 2U, .has_first_wechat = true,
+        .first_wechat = {.wx_app_id = "legacy-app", .wx_model_id = "legacy-model", .wx_user_openid = "legacy-user"},
+    };
+    ai313_setup(false);
+    assert(xiaotai_live_set_book(items, 2U, &stats) == XIAOTAI_OK);
+    /* Routing rows must not keep another copy of the legacy credentials. */
+    const unsigned char *rows = (const unsigned char *)&g_live.wechats;
+    const size_t marker_len = sizeof "legacy-" - 1U;
+    for (size_t i = 0; i + marker_len <= sizeof g_live.wechats; ++i) {
+        assert(memcmp(rows + i, "legacy-", marker_len) != 0);
+    }
+    assert(sizeof g_live.wechats[0] < sizeof stats.first_wechat);
+    const uint64_t ai_rtc = ai313_start_active_ai();
+    ai161_say_call(ai_rtc, "call_wechat", "book-2");
+    assert(g_ai313_wx_calls == 0U && strstr(g_cloud.last_cmd_payload, "route_unavailable"));
+    feed_ai_cmd(ai_rtc, XIAOTAI_AI_WIRE_COMMAND,
+                "{\"jsonrpc\":\"2.0\",\"id\":\"mismatch\",\"method\":\"device_action\","
+                "\"params\":{\"name\":\"call_wechat\",\"arguments\":{\"contact_name\":\"Second\",\"target_id\":\"legacy-user\"}}}");
+    settle();
+    assert(g_ai313_wx_calls == 0U && strstr(g_cloud.last_cmd_payload, "not_found"));
+    g_cloud.cmd_history_count = 0U;
+    ai161_say_call(ai_rtc, "call_wechat", "legacy-user");
+    assert(g_ai313_wx_calls == 1U && !strcmp(g_ai313_wx_contact.wx_user_openid, "legacy-user"));
+    assert(!strcmp(g_ai313_wx_contact.name, "First") && !strcmp(snap_now().call.peer, "First"));
+    assert(g_cloud.cmd_history_count >= 2U && !strstr(g_cloud.cmd_history[0], "legacy-"));
+
+    /* Skipping an invalid first ID must not give its credentials to the second row. */
+    ai313_setup(false);
+    const xiaotai_cloud_service_contact skipped[] = {
+        {.source = XIAOTAI_CLOUD_SERVICE_CONTACT_WECHAT}, items[1],
+    };
+    assert(xiaotai_live_set_book(skipped, 2U, &stats) == XIAOTAI_OK);
+    g_ai313_assert_off_owner = false;
+    post_owner(XIAOTAI_UI_WECHAT_AUDIO_DIAL, snap_now().contacts_generation);
+    settle();
+    assert(g_ai313_wx_calls == 0U && snap_now().call.state == XIAOTAI_UI_CALL_IDLE);
+
+    /* The first contact can also arrive without any list rows. */
+    ai313_setup(false);
+    assert(xiaotai_live_set_book(NULL, 0U, &stats) == XIAOTAI_OK);
+    g_ai313_assert_off_owner = false;
+    post_owner(XIAOTAI_UI_WECHAT_AUDIO_DIAL, snap_now().contacts_generation);
+    settle();
+    assert(g_ai313_wx_calls == 1U && !strcmp(g_ai313_wx_contact.wx_model_id, "legacy-model"));
+
+    ai313_setup(false);
+    const xiaotai_cloud_service_voip_contact empty = {0};
+    const xiaotai_cloud_service_wechat_entry replacement = {.ref = {{5U, 1U}}, .name = "First"};
+    assert(xiaotai_live_set_wechat_entries(&replacement, 1U) == XIAOTAI_OK);
+    assert(!memcmp(&g_live.first_wechat, &empty, sizeof empty));
+    assert(xiaotai_live_set_book(items, 2U, &stats) == XIAOTAI_OK);
+    assert(xiaotai_live_set_online(false, 0U) == XIAOTAI_OK);
+    settle();
+    assert(!memcmp(&g_live.first_wechat, &empty, sizeof empty));
+}
+
 /* #161: the contacts book keeps as many entries as the build has room for, and
  * a call by voice never picks a kept contact whose name an entry left out also
  * carries. Runs once per capacity (CMakeLists.txt). */
@@ -10211,6 +10274,7 @@ int main(int argc, char **argv)
     if (!only || !strcmp(only, "reg_p0_3")) test_reg_p0_3_reset_waits_for_slow_ai_io();
     if (!only || !strcmp(only, "ai_voice_313")) test_issue_313_ai_voice_control();
     if (!only || !strcmp(only, "book_capacity")) test_issue_161_book_capacity();
+    if (!only || !strcmp(only, "wechat_routes")) test_issue_161_wechat_routes();
     if (!only || !strcmp(only, "ai_voice_313_reg")) test_issue_313_p0_p1_regressions();
     if (!only || !strcmp(only, "ai_voice_313_c3")) test_issue_313_commit3_regressions();
     if (!only || !strcmp(only, "actions_25_27")) test_issue_313_actions_25_26_27_full();
