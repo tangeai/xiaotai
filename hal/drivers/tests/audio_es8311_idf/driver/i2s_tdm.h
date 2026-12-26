@@ -32,4 +32,4 @@ typedef struct {
 
 #define I2S_TDM_CLK_DEFAULT_CONFIG(rate) { .mclk_multiple = 256 }
 #define I2S_TDM_PHILIPS_SLOT_DEFAULT_CONFIG(bits, mode, mask) { .slot_bit_width = (bits) }
-#define i2s_channel_init_tdm_mode(channel, cfg) ((void)(channel), (void)(cfg), ESP_OK)
+esp_err_t i2s_channel_init_tdm_mode(i2s_chan_handle_t channel, const i2s_tdm_config_t *cfg);
