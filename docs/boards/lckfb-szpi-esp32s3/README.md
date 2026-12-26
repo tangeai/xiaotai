@@ -110,6 +110,8 @@ python3 tools/generate_3_0_config.py --all --check
 python3 tools/run_3_0_host_tests.py
 ```
 
+维护旧版回归时，见[实战派 2.x 工具与 3.0 测试对照](legacy-tools.md)。
+
 ## 排查
 
 - 烧完看不到开机日志：控制台在 USB Serial/JTAG 口上，换口或重新插拔后再开串口。
