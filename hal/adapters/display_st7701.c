@@ -2,19 +2,22 @@
 /* L5 HAL display adapter for xiaotai_display_st7701_create()
  * (xiaotai/drivers/display_st7701.h -> xiaotai/hal.h).
  * Bridges the pure C11 L6 ST7701 control plane (hal/drivers/st7701) and the L7
- * display stream (XIAOTAI_CHIP_DISPLAY) without vendor SDK/RTOS headers or
- * heap allocations. */
+ * display stream (XIAOTAI_CHIP_DISPLAY) without vendor SDK/RTOS headers. */
 #include "xiaotai/drivers/display_st7701.h"
 #include "xiaotai/hal.h"
 #include "../drivers/st7701/st7701.h"
 
+#include <stdint.h>
 #include <string.h>
 
 #include "xiaotai/port/atomic.h"
 #include "xiaotai/port/display.h"
+#include "xiaotai/port/mem.h"
 #include "xiaotai/port/os.h"
 
 enum {
+    ST7701_STRIP_BYTES = 40 * 1024, /* fits 24 rows of 800 RGB565 pixels (38.4 KiB) */
+    ST7701_STRIP_ALIGN = 128,       /* DMA2D burst and L2 cache-line alignment */
     ST7701_PART_SLOTS = 4,
     ST7701_OPEN_TIMEOUT_MS = 2000,
     ST7701_IO_TIMEOUT_MS = 1000,
@@ -28,6 +31,9 @@ typedef struct {
     const xiaotai_display_ops_t *disp_ops;
     xiaotai_stream_t *stream;
     xiaotai_job_t *inflight_job; /* retained until wait()/cancel() succeeds */
+    uint8_t *strip;              /* private aligned staging strip; retained while DMA pending */
+    size_t strip_cap;
+    uint32_t strip_align;
     uint32_t stream_mode;
     uint16_t first_frame_y;     /* contiguous full-width rows [0, first_frame_y) flushed */
     uint16_t first_frame_y_rev; /* contiguous full-width rows [nh - first_frame_y_rev, nh) flushed */
@@ -37,6 +43,7 @@ typedef struct {
     bool frame_ready;
     bool dma_locked; /* latched when wait() and cancel() both fail */
     bool starting;
+    bool rollback_pending;
     bool retained; /* failed open_bound() could not release hardware */
     bool open;
 } st7701_part_t;
@@ -55,6 +62,15 @@ static bool valid_rotation(uint16_t rot)
 }
 
 static xiaotai_err_t drain_inflight(st7701_part_t *p, uint32_t timeout_ms, xiaotai_err_t *job_result);
+
+static void release_strip(st7701_part_t *p)
+{
+    if (p->strip) {
+        xiaotai_mem_free(p->strip);
+        p->strip = NULL;
+        p->strip_cap = 0u;
+    }
+}
 
 static xiaotai_err_t bring_up_panel(st7701_part_t *p)
 {
@@ -86,6 +102,9 @@ static xiaotai_err_t bring_up_panel(st7701_part_t *p)
         p->stream = NULL;
         return err;
     }
+    uint32_t align = ST7701_STRIP_ALIGN;
+    if (alignment > align && (alignment & (alignment - 1u)) == 0u) align = alignment;
+    p->strip_align = align;
     p->inflight_job = NULL;
     p->first_frame_y = 0u;
     p->first_frame_y_rev = 0u;
@@ -106,6 +125,7 @@ static xiaotai_err_t release_panel(st7701_part_t *p)
     } else if (p->dma_locked) {
         return XIAOTAI_ERR_BUSY;
     }
+    release_strip(p);
     xiaotai_err_t first = XIAOTAI_OK;
     if (p->stream) {
         xiaotai_err_t se = p->disp_ops->close(p->stream, ST7701_OPEN_TIMEOUT_MS);
@@ -119,11 +139,25 @@ static xiaotai_err_t release_panel(st7701_part_t *p)
     return first;
 }
 
+/* Only a binder that released its handles permits deferred rollback. */
+static bool can_open(st7701_part_t *p)
+{
+    if (p->starting || p->retained) return false;
+    if (p->rollback_pending) {
+        if (release_panel(p) != XIAOTAI_OK) return false;
+        p->rollback_pending = false;
+    } else if (p->inflight_job || p->dma_locked) {
+        (void)drain_inflight(p, 0u, NULL);
+        if (!p->inflight_job && !p->dma_locked) release_strip(p);
+    }
+    return !p->inflight_job && !p->dma_locked;
+}
+
 static xiaotai_err_t part_open(void *self, xiaotai_display_handles_t *handles)
 {
     st7701_part_t *p = (st7701_part_t *)self;
     if (!p) return XIAOTAI_ERR_INVALID_ARG;
-    if (p->starting || p->retained || p->dma_locked) return XIAOTAI_ERR_BUSY;
+    if (!can_open(p)) return XIAOTAI_ERR_BUSY;
     if (!p->open) {
         xiaotai_err_t err = bring_up_panel(p);
         if (err != XIAOTAI_OK) return err;
@@ -137,7 +171,7 @@ static xiaotai_err_t part_open_bound(void *self, xiaotai_display_bind_fn bind, v
 {
     st7701_part_t *p = (st7701_part_t *)self;
     if (!p || !bind) return XIAOTAI_ERR_INVALID_ARG;
-    if (p->starting || p->retained || p->dma_locked) return XIAOTAI_ERR_BUSY;
+    if (!can_open(p)) return XIAOTAI_ERR_BUSY;
 
     const bool was_open = p->open;
     if (!was_open) {
@@ -155,12 +189,11 @@ static xiaotai_err_t part_open_bound(void *self, xiaotai_display_bind_fn bind, v
         return XIAOTAI_OK;
     }
     if (!was_open) {
-        /* Roll back only if binder released handles AND no DMA job is locked. */
-        if (released && !p->dma_locked && !p->inflight_job && release_panel(p) == XIAOTAI_OK) {
-            p->open = false;
-        } else {
-            p->retained = true;
-        }
+        /* Roll back only if binder released handles AND no DMA job is locked.
+         * When handles were released while DMA is still pending, defer rollback
+         * until a later open confirms the in-flight transfer drained. */
+        if (!released) p->retained = true;
+        else p->rollback_pending = p->inflight_job || p->dma_locked || release_panel(p) != XIAOTAI_OK;
     }
     return berr;
 }
@@ -273,28 +306,64 @@ static xiaotai_err_t part_present(void *self, const xiaotai_rect_t *area, const 
         if (p->inflight_job || p->dma_locked) return XIAOTAI_ERR_BUSY;
     }
 
-    const uint64_t stride = (uint64_t)area->width * 2ULL;
-    const uint64_t bytes = stride * (uint64_t)area->height;
-    if (bytes == 0ULL || bytes > UINT32_MAX) return XIAOTAI_ERR_INVALID_SIZE;
-    const xiaotai_buffer_t buf = {
-        .struct_size = sizeof(buf),
-        .capacity = (uint32_t)bytes,
-        .bytes = (uint32_t)bytes,
-        .stride = (uint32_t)stride,
-        .x = area->x,
-        .y = area->y,
-        .width = area->width,
-        .height = area->height,
-    };
-    xiaotai_job_t *job = NULL;
-    xiaotai_err_t err = p->disp_ops->submit(p->stream, (const uint8_t *)pixels, &buf, NULL, NULL, 0u, &job);
-    if (err != XIAOTAI_OK) return err;
-    p->inflight_job = job;
+    const uint32_t stride = (uint32_t)area->width * 2u;
+    const uint32_t total_bytes = stride * (uint32_t)area->height;
+    uint32_t chunk_cap = total_bytes;
+    if (p->stream_mode == XIAOTAI_DISPLAY_REGION && chunk_cap > ST7701_STRIP_BYTES) {
+        chunk_cap = stride > ST7701_STRIP_BYTES ? stride : ST7701_STRIP_BYTES;
+    }
+    const uint32_t rows = chunk_cap / stride;
+    const uint32_t max_chunk_rows = area->height < rows ? area->height : rows;
+    const uint32_t chunk_bytes = stride * max_chunk_rows;
+    const size_t align = p->strip_align ? (size_t)p->strip_align : (size_t)ST7701_STRIP_ALIGN;
+    const size_t pad = align - 1u;
+    const size_t alloc_bytes = (size_t)chunk_bytes <= SIZE_MAX - pad
+                                   ? (((size_t)chunk_bytes + pad) & ~pad)
+                                   : (size_t)chunk_bytes;
 
-    xiaotai_err_t result = XIAOTAI_OK;
-    err = drain_inflight(p, ST7701_IO_TIMEOUT_MS, &result);
+    /* The stream may keep reading after both bounded waits fail. Stage pixels
+     * into an adapter-owned aligned BULK buffer (PSRAM on P4) so present()
+     * never leaves DMA reading caller memory. Never fall back to borrowing
+     * caller pixels on OOM. Keep the buffer alive while DMA stays pending after
+     * double timeout; release it once idle so no allocation lingers. */
+    if (p->strip && p->strip_cap < alloc_bytes) release_strip(p);
+    if (!p->strip) {
+        p->strip = xiaotai_mem_aligned(XIAOTAI_MEM_BULK, align, alloc_bytes);
+        if (!p->strip) return XIAOTAI_ERR_NO_MEM;
+        p->strip_cap = alloc_bytes;
+    }
+
+    xiaotai_err_t err = XIAOTAI_OK;
+    for (uint32_t y = 0u; y < area->height; ) {
+        const uint32_t remaining = area->height - y;
+        const uint32_t height = remaining < max_chunk_rows ? remaining : max_chunk_rows;
+        const xiaotai_buffer_t buf = {
+            .struct_size = sizeof(buf),
+            .capacity = stride * height,
+            .bytes = stride * height,
+            .stride = stride,
+            .x = area->x,
+            .y = area->y + y,
+            .width = area->width,
+            .height = height,
+        };
+        memcpy(p->strip, (const uint8_t *)pixels + (size_t)y * (size_t)stride, buf.bytes);
+        xiaotai_job_t *job = NULL;
+        err = p->disp_ops->submit(p->stream, p->strip, &buf, NULL, NULL, 0u, &job);
+        if (err != XIAOTAI_OK) break;
+        p->inflight_job = job;
+
+        xiaotai_err_t result = XIAOTAI_OK;
+        err = drain_inflight(p, ST7701_IO_TIMEOUT_MS, &result);
+        if (err != XIAOTAI_OK) break;
+        if (result != XIAOTAI_OK) {
+            err = result;
+            break;
+        }
+        y += height;
+    }
+    if (!p->inflight_job && !p->dma_locked) release_strip(p);
     if (err != XIAOTAI_OK) return err;
-    if (result != XIAOTAI_OK) return result;
 
     /* First-frame gate: unlock backlight only after contiguous coverage from
      * (0, 0) reaches the full panel extent (single full-screen or continuous
@@ -365,6 +434,9 @@ xiaotai_err_t xiaotai_display_st7701_create(const xiaotai_display_st7701_config_
     p->disp_ops = disp_ops;
     p->stream = NULL;
     p->inflight_job = NULL;
+    p->strip = NULL;
+    p->strip_cap = 0u;
+    p->strip_align = ST7701_STRIP_ALIGN;
     p->stream_mode = mode;
     p->first_frame_y = 0u;
     p->first_frame_y_rev = 0u;
@@ -374,6 +446,7 @@ xiaotai_err_t xiaotai_display_st7701_create(const xiaotai_display_st7701_config_
     p->frame_ready = false;
     p->dma_locked = false;
     p->starting = false;
+    p->rollback_pending = false;
     p->retained = false;
     p->open = false;
 
