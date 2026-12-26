@@ -26,7 +26,7 @@ esp_err_t i2s_del_channel(i2s_chan_handle_t channel);
 typedef struct { bool is_enabled; } i2s_chan_info_t;
 esp_err_t i2s_channel_get_info(i2s_chan_handle_t channel, i2s_chan_info_t *info);
 esp_err_t i2s_channel_init_std_mode(i2s_chan_handle_t channel, const i2s_std_config_t *cfg);
-#define i2s_channel_register_event_callback(channel, events, ctx) ((void)(events), ESP_OK)
+esp_err_t i2s_channel_register_event_callback(i2s_chan_handle_t channel, const i2s_event_callbacks_t *events, void *ctx);
 esp_err_t i2s_channel_enable(i2s_chan_handle_t channel);
 esp_err_t i2s_channel_disable(i2s_chan_handle_t channel);
 #define i2s_channel_read(channel, buf, size, done, timeout) ESP_ERR_TIMEOUT

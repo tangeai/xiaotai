@@ -258,8 +258,8 @@ xiaotai_media_status_t xiaotai_media_start(uint64_t g)
     s->output_dirty = true;
     s->io = false;
     media_unlock();
-    xiaotai_media_status_t result = media_audio_start(s);
-    if (!result && s->camera) {
+    xiaotai_media_status_t result = XIAOTAI_MEDIA_OK;
+    if (s->camera) {
         s->video_starting = true;
         result = media_spawn(s, "media_camera", media_camera_task);
         if (!result) {
@@ -269,6 +269,7 @@ xiaotai_media_status_t xiaotai_media_start(uint64_t g)
             media_unlock();
         }
     }
+    if (!result) result = media_audio_start(s);
     media_lock();
     if (!result) s->diag = (xiaotai_media_diagnostics_t){.generation = g};
     s->phase = result ? PREPARED : RUNNING;

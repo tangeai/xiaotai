@@ -52,6 +52,12 @@ enum {
 _Static_assert(AUDIO_SLOTS + VIDEO_SLOTS <= UINT8_MAX, "frame slot index");
 #define COMMAND_BYTES ((size_t)XIAOTAI_RTC_TIRTC_COMMAND_QUEUE * XIAOTAI_RTC_TIRTC_COMMAND_MAX)
 
+enum {
+    TIRTC_SUBSCRIPTION_QUEUE = 16U,
+};
+_Static_assert((TIRTC_SUBSCRIPTION_QUEUE & (TIRTC_SUBSCRIPTION_QUEUE - 1U)) == 0,
+               "subscription queue is a power of two");
+
 typedef enum {
     EV_SYSTEM = 0,
     EV_CONNECTED,
@@ -60,7 +66,6 @@ typedef enum {
     EV_FRAME,
     EV_INBOUND,
     EV_KEY_REQUEST,
-    EV_SUBSCRIPTION,
 } event_kind_t;
 
 typedef struct {
@@ -81,6 +86,17 @@ typedef struct {
     unsigned seq;
     event_t event;
 } cell_t;
+
+/* Subscriptions ride a small dedicated ring so bursts of split downlink audio
+ * frames saturating s.cells[] never drop peer subscribe/unsubscribe events. */
+typedef struct {
+    unsigned seq;
+    uintptr_t conn;
+    xiaotai_rtc_media_t media;
+    uint8_t stream;
+    bool on;
+    unsigned events_before;
+} sub_cell_t;
 
 /* Commands ride a ring of their own: they are larger than media frames
  * (XIAOTAI_RTC_TIRTC_COMMAND_MAX), so their bytes live in one buffer taken
@@ -136,6 +152,9 @@ static struct {
     cell_t cells[XIAOTAI_RTC_TIRTC_QUEUE];
     unsigned head;
     unsigned tail;
+    sub_cell_t subs[TIRTC_SUBSCRIPTION_QUEUE];
+    unsigned sub_head;
+    unsigned sub_tail;
     uintptr_t refused[XIAOTAI_RTC_LINKS_MAX]; /* inbound connections released, closes swallowed */
     command_cell_t commands[XIAOTAI_RTC_TIRTC_COMMAND_QUEUE];
     uint8_t *command_bytes; /* command payloads, then optional Opus slots, in bulk memory */
@@ -298,6 +317,59 @@ static void push(const event_t *event, size_t size)
 }
 
 static uintptr_t *refused(uintptr_t conn);
+
+static void sub_ring_reset(void)
+{
+    xiaotai_critical_enter(&s.lock);
+    for (unsigned i = 0; i < TIRTC_SUBSCRIPTION_QUEUE; ++i) {
+        s.subs[i].seq = i;
+        s.subs[i].events_before = 0;
+    }
+    s.sub_head = 0;
+    s.sub_tail = 0;
+    xiaotai_critical_exit(&s.lock);
+}
+
+static bool enqueue_subscription(uintptr_t conn, uint8_t stream, xiaotai_rtc_media_t media, bool on)
+{
+    xiaotai_critical_enter(&s.lock);
+    const unsigned pos = s.sub_head;
+    sub_cell_t *cell = &s.subs[pos & (TIRTC_SUBSCRIPTION_QUEUE - 1U)];
+    if ((int)(cell->seq - pos) != 0) {
+        ++s.dropped;
+        xiaotai_critical_exit(&s.lock);
+        return false;
+    }
+    s.sub_head = pos + 1U;
+    cell->conn = conn;
+    cell->media = media;
+    cell->stream = stream;
+    cell->on = on;
+    cell->events_before = s.head;
+    cell->seq = pos + 1U;
+    ++s.queued;
+    xiaotai_critical_exit(&s.lock);
+    return true;
+}
+
+static bool deliver_subscription(void)
+{
+    sub_cell_t *cell = &s.subs[s.sub_tail & (TIRTC_SUBSCRIPTION_QUEUE - 1U)];
+    xiaotai_critical_enter(&s.lock);
+    const unsigned seq = cell->seq;
+    if ((int)(seq - (s.sub_tail + 1U)) < 0 || (int)(s.tail - cell->events_before) < 0) {
+        xiaotai_critical_exit(&s.lock);
+        return false;
+    }
+    const sub_cell_t copy = *cell;
+    cell->seq = s.sub_tail + TIRTC_SUBSCRIPTION_QUEUE;
+    xiaotai_critical_exit(&s.lock);
+    ++s.sub_tail;
+    const xiaotai_rtc_upcalls_t *up = &s.upcalls;
+    if (up->on_subscription && !refused(copy.conn))
+        up->on_subscription(up->ctx, copy.conn, copy.media, copy.stream, true, copy.on);
+    return true;
+}
 
 static void command_ring_reset(void)
 {
@@ -639,11 +711,7 @@ static void on_connect_result(int error, tirtc_conn_t hconn, void *user_data)
 static int subscription(tirtc_conn_t c, uint8_t stream, xiaotai_rtc_media_t media, bool on)
 {
     if (!enter_callback(false)) return TIRTC_E_BUSY;
-    event_t e = {.kind = EV_SUBSCRIPTION,
-                 .conn = (uintptr_t)c,
-                 .event_or_detail = on,
-                 .frame = {.media = media, .stream = stream}};
-    bool queued = enqueue(&e, 0);
+    const bool queued = enqueue_subscription((uintptr_t)c, stream, media, on);
     leave_callback(queued);
     return queued ? 0 : TIRTC_E_BUSY;
 }
@@ -720,10 +788,6 @@ static void deliver(const event_t *e)
         }
         break;
     }
-    case EV_SUBSCRIPTION:
-        if (up->on_subscription && !refused(e->conn))
-            up->on_subscription(up->ctx, e->conn, e->frame.media, e->frame.stream, true, e->event_or_detail);
-        break;
     case EV_KEY_REQUEST:
         if (refused(e->conn)) break;
         ++s.key_requests_in;
@@ -746,7 +810,7 @@ static void deliver(const event_t *e)
 #if XIAOTAI_RTC_EXTENDED_SDK
 /* One reservation order across both rings. Never call user code, copy
  * payloads or wait for a producer with the critical section held. */
-static unsigned poll_ordered(event_t *e)
+static unsigned poll_ordered(event_t *e, unsigned *subs_delivered)
 {
     unsigned count = 0;
     while (count < XIAOTAI_RTC_TIRTC_QUEUE + XIAOTAI_RTC_TIRTC_COMMAND_QUEUE) {
@@ -763,10 +827,19 @@ static unsigned poll_ordered(event_t *e)
             ++count;
             continue;
         }
-        if (!ready || !pop(e)) break;
+        if (!ready) break;
+        while (deliver_subscription()) {
+            ++s.delivered;
+            ++(*subs_delivered);
+        }
+        if (!pop(e)) break;
         deliver(e);
         ++s.delivered;
         ++count;
+    }
+    while (deliver_subscription()) {
+        ++s.delivered;
+        ++(*subs_delivered);
     }
     return count;
 }
@@ -782,30 +855,46 @@ unsigned xiaotai_rtc_tirtc_poll(void)
     event_t e;
     for (;;) {
 #if XIAOTAI_RTC_EXTENDED_SDK
+        unsigned ordered = 0;
         if (s.config.opus_16k) {
-            n += poll_ordered(&e);
+            unsigned subs = 0;
+            ordered = poll_ordered(&e, &subs);
+            n += ordered + subs;
         } else
 #endif
         {
+            while (deliver_subscription()) {
+                ++s.delivered;
+                ++n;
+            }
             while (pop(&e)) {
                 deliver(&e);
                 ++s.delivered;
                 ++n;
+                while (deliver_subscription()) {
+                    ++s.delivered;
+                    ++n;
+                }
             }
             while (deliver_command()) ++n;
+            while (deliver_subscription()) {
+                ++s.delivered;
+                ++n;
+            }
         }
 
         xiaotai_critical_enter(&s.lock);
         const unsigned gate = s.admission;
         const unsigned head = s.head;
+        const unsigned sub_head = s.sub_head;
         const unsigned cmd_head = s.command_head;
         xiaotai_critical_exit(&s.lock);
         if (!(gate & GATE_STOPPED)) {
 #if XIAOTAI_RTC_EXTENDED_SDK
             /* A reserved but unpublished cell will wake us on publication.
              * Re-arm here only when the consumer exhausted its budget. */
-            if (s.config.opus_16k && n == XIAOTAI_RTC_TIRTC_QUEUE + XIAOTAI_RTC_TIRTC_COMMAND_QUEUE &&
-                (s.tail != head || s.command_tail != cmd_head)) wake_owner();
+            if (s.config.opus_16k && ordered == XIAOTAI_RTC_TIRTC_QUEUE + XIAOTAI_RTC_TIRTC_COMMAND_QUEUE &&
+                (s.tail != head || s.sub_tail != sub_head || s.command_tail != cmd_head)) wake_owner();
 #endif
             break;
         }
@@ -817,8 +906,8 @@ unsigned xiaotai_rtc_tirtc_poll(void)
             break;
         }
         /* A reserved slot could have been published after the empty check.
-         * Both heads are now final and both rings must be drained. */
-        if (s.tail != head || s.command_tail != cmd_head) continue;
+         * All heads are now final and all rings must be drained. */
+        if (s.tail != head || s.sub_tail != sub_head || s.command_tail != cmd_head) continue;
         xiaotai_critical_enter(&s.lock);
         s.admission = 0;
         xiaotai_critical_exit(&s.lock);
@@ -959,6 +1048,7 @@ static xiaotai_err_t op_start(void *self, const xiaotai_rtc_start_t *options, co
     s.upcalls = *upcalls;
     memset(s.refused, 0, sizeof s.refused);
     ring_reset();
+    sub_ring_reset();
     command_ring_reset();
     const size_t audio_bytes = s.config.opus_16k ? (size_t)AUDIO_SLOTS * AUDIO_MAX : 0;
     s.command_bytes = xiaotai_mem_alloc(XIAOTAI_MEM_BULK, COMMAND_BYTES + audio_bytes);
@@ -1233,6 +1323,9 @@ static xiaotai_err_t op_send(void *self, xiaotai_rtc_conn_t conn, const xiaotai_
     }
     if (code < 0) {
         *detail = code;
+        /* TGTRP stream send queue full returns -3 directly; keep global
+         * xiaotai_rtc_tirtc_err(-3) mapped to XIAOTAI_FAIL for TIRTC_E_HTTP_RESET. */
+        if (code == -3) return XIAOTAI_ERR_BUSY;
         return xiaotai_rtc_tirtc_err(code);
     }
     return XIAOTAI_OK;

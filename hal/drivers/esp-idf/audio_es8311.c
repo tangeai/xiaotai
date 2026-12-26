@@ -30,6 +30,7 @@
 #define AUDIO_LOG_TAG "audio_codec"
 #define CODEC_I2C_TIMEOUT_MS 100
 #define READ_TIMEOUT_MS 100
+#define ADC_SETTLE_MS 30
 #define GAIN_MAX_DB 30
 #define ADC_SLOTS 4U
 /* ES7210 inputs that are microphones (MIC3 is the speaker loopback). */
@@ -66,6 +67,8 @@ typedef struct {
     esp_codec_dev_handle_t device;
     bool input_open, output_open, running;
     bool codec_needs_stop, adc_needs_stop;
+    bool rx_first_read;
+    uint32_t rx_open_overruns;
     bool amp_known, amp_on;
     bool aw88298, muted;
     uint8_t amp_gain_db;
@@ -406,6 +409,7 @@ static xiaotai_err_t release_channel(i2s_chan_handle_t *channel)
 static xiaotai_err_t teardown(es8311_t *a)
 {
     a->running = false;
+    a->rx_first_read = false;
     /* esp_codec_dev_close does not forward codec->enable errors. Stop
      * explicitly and keep the control interfaces and clocks for retry. */
     xiaotai_err_t err = stop_codec(a->adc, &a->adc_needs_stop);
@@ -513,9 +517,14 @@ static xiaotai_err_t start(es8311_t *a)
         if (err == ESP_OK) err = i2s_channel_register_event_callback(a->tx, &tx_events, a);
     }
     /* esp_codec_dev_open() stops both channels before it sets the format and
-     * starts them again; running channels keep that stop valid. */
+     * starts them again; running channels keep that stop valid. In TDM4 direct
+     * mode, defer RX enable until ES7210 finishes its soft resets, format,
+     * gain setup, and settle delay so RX DMA locks cleanly to the TDM frame. */
     if (err == ESP_OK) err = i2s_channel_enable(a->tx);
-    if (err == ESP_OK) err = i2s_channel_enable(a->rx);
+    if (err == ESP_OK && !tdm_adc) {
+        a->rx_open_overruns = a->rx_overruns;
+        err = i2s_channel_enable(a->rx);
+    }
     xiaotai_err_t result = from_esp(err);
     if (result == XIAOTAI_OK) {
         audio_codec_i2s_cfg_t i2s = {.port = (uint8_t)c->i2s_port, .rx_handle = a->rx, .tx_handle = a->tx};
@@ -548,6 +557,11 @@ static xiaotai_err_t start(es8311_t *a)
     }
     if (result == XIAOTAI_OK && tdm_adc) {
         result = start_codecs_direct(a);
+        if (result == XIAOTAI_OK) {
+            vTaskDelay(pdMS_TO_TICKS(ADC_SETTLE_MS));
+            a->rx_open_overruns = a->rx_overruns;
+            result = from_esp(i2s_channel_enable(a->rx));
+        }
     } else if (result == XIAOTAI_OK) {
         esp_codec_dev_cfg_t dev = {.dev_type = ESP_CODEC_DEV_TYPE_IN_OUT, .codec_if = a->codec, .data_if = a->data};
         a->device = esp_codec_dev_new(&dev);
@@ -575,7 +589,10 @@ static xiaotai_err_t input_open(void *self)
 {
     es8311_t *a = self;
     const xiaotai_err_t err = start(a);
-    if (err == XIAOTAI_OK) a->input_open = true;
+    if (err == XIAOTAI_OK) {
+        if (!a->input_open) a->rx_first_read = has_adc(&a->config);
+        a->input_open = true;
+    }
     return err;
 }
 
@@ -585,6 +602,24 @@ static xiaotai_err_t input_read(void *self, void *data, size_t capacity, size_t 
     if (size) *size = 0;
     if (!a->input_open) return XIAOTAI_ERR_INVALID_STATE;
     if (!data || !size || !capacity || capacity % (capture_slots(a) * sizeof(int16_t))) return XIAOTAI_ERR_INVALID_ARG;
+    if (a->rx_first_read) {
+        a->rx_first_read = false;
+        /* If RX DMA overflowed during PA power-up or camera startup before the
+         * first read, cycle RX alone (keeping TX clocks continuous) so capture
+         * begins on a clean descriptor ring synced to the settled TDM4 stream. */
+        if (a->rx_overruns != a->rx_open_overruns) {
+            esp_err_t rerr = i2s_channel_disable(a->rx);
+            if (rerr == ESP_OK) {
+                a->rx_open_overruns = a->rx_overruns;
+                rerr = i2s_channel_enable(a->rx);
+            }
+            if (rerr != ESP_OK) {
+                ++a->rx_errors;
+                a->last_error = from_esp(rerr);
+                return a->last_error;
+            }
+        }
+    }
     size_t done = 0;
     while (done < capacity) {
         size_t got = 0;
@@ -604,6 +639,8 @@ static xiaotai_err_t input_close(void *self)
 {
     es8311_t *a = self;
     a->input_open = false;
+    a->rx_first_read = false;
+    a->rx_open_overruns = a->rx_overruns;
     /* A failed mute can outlive teardown. Never touch an unopened amplifier. */
     xiaotai_err_t err = XIAOTAI_OK;
     if (!a->output_open && !a->amp_known && a->opens > 0u) err = set_amp(a, false);

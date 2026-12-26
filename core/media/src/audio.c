@@ -108,9 +108,12 @@ static bool capture_pcm(media_session_t *s, unsigned epoch)
             mic[a->filled] = s->input[i * channels + s->slot];
             ref[a->filled] = s->input[i * channels + s->reference];
             if (++a->filled != a->block) continue;
-            if (xiaotai_hal_audio_aec_process(a->handle, mic, ref, clean + a->ready, a->block)) {
+            xiaotai_err_t aec_err = xiaotai_hal_audio_aec_process(a->handle, mic, ref, clean + a->ready, a->block);
+            if (aec_err) {
                 /* History is undefined. Resume only with a fresh handle. */
                 a->failed = true;
+                XIAOTAI_LOGE("media", "gen=%lu aec process failed: err=0x%x; audio uplink halted",
+                             (unsigned long)s->generation, (unsigned)aec_err);
                 media_fault(s);
                 break;
             }
@@ -224,6 +227,18 @@ static void measure(media_energy_t *energy, uint64_t *count, uint16_t *rms, cons
     *rms = (uint16_t)root;
 }
 
+static uint16_t rms_u16(uint64_t sum_sq, uint32_t count)
+{
+    if (!count) return 0U;
+    const uint64_t mean = sum_sq / count;
+    uint32_t root = 0U;
+    for (uint32_t bit = 32768U; bit; bit >>= 1) {
+        const uint64_t cand = root + bit;
+        if (cand * cand <= mean) root += bit;
+    }
+    return (uint16_t)root;
+}
+
 static uint32_t overruns(const xiaotai_audio_input_t *m)
 {
     xiaotai_audio_stats_t stats = {0};
@@ -238,6 +253,16 @@ static void capture(void *arg)
     const size_t bytes = XIAOTAI_MEDIA_BOARD_FRAME * m->desc.channels * sizeof(int16_t);
     unsigned settle = 0;
     uint32_t last = 0;
+    unsigned consec_read_err = 0;
+    int64_t next_err_log_us = 0;
+    int64_t next_summary_us = 0;
+    uint64_t slot_sum_sq[4] = {0};
+    uint32_t slot_samples = 0;
+    uint64_t aec_out_sum_sq = 0;
+    uint32_t aec_out_samples = 0;
+    uint32_t win_read_err = 0;
+    uint32_t win_overruns = 0;
+    uint32_t win_pub_cnt = 0;
     xiaotai_media_bridge_t bridge = {0};
     media_lane_t *lane = &s->lanes[XIAOTAI_FRAME_AUDIO];
     media_lock();
@@ -250,6 +275,14 @@ static void capture(void *arg)
             settle = (m->info.settle_ms + 19U) / 20U;
             xiaotai_media_bridge_open(&bridge);
             if (!settle) last = overruns(m);
+            next_summary_us = 0;
+            memset(slot_sum_sq, 0, sizeof slot_sum_sq);
+            slot_samples = 0;
+            aec_out_sum_sq = 0;
+            aec_out_samples = 0;
+            win_read_err = 0;
+            win_overruns = 0;
+            win_pub_cnt = 0;
         }
         size_t got = 0;
         xiaotai_err_t err = m->read(m->self, s->input, bytes, &got);
@@ -283,28 +316,96 @@ static void capture(void *arg)
         bool admit = transmit && !settling && epoch == s->epoch && s->phase == RUNNING;
         media_unlock();
         if (bad) {
-            if (err != XIAOTAI_ERR_TIMEOUT) media_fault(s);
+            ++consec_read_err;
+            ++win_read_err;
+            const int64_t now_us = xiaotai_time_us();
+            if (err != XIAOTAI_ERR_TIMEOUT) {
+                if (now_us >= next_err_log_us) {
+                    next_err_log_us = now_us + 2000000LL;
+                    XIAOTAI_LOGE("media", "gen=%lu audio read failed: err=0x%x got=%u/%u consec=%u",
+                                 (unsigned long)s->generation, (unsigned)err, (unsigned)got, (unsigned)bytes,
+                                 consec_read_err);
+                }
+                media_fault(s);
+            } else if (consec_read_err >= 10U && now_us >= next_err_log_us) {
+                next_err_log_us = now_us + 2000000LL;
+                XIAOTAI_LOGW("media", "gen=%lu audio read timeout: consec=%u",
+                             (unsigned long)s->generation, consec_read_err);
+            }
             xiaotai_delay_ms(1);
-        } else if (admit && capture_pcm(s, epoch)) {
-            uint8_t data[XIAOTAI_PCMA_UP_BYTES];
-            size_t n = 0;
-            xiaotai_media_bridge_uplink(&bridge, s->input, XIAOTAI_MEDIA_BOARD_FRAME, data, sizeof data, &n);
-            uint32_t stamp = (uint32_t)(xiaotai_time_us() / 1000);
-            media_lock();
-            bool current = s->phase == RUNNING && epoch == s->epoch;
-            if (current) {
-                measure(&s->input_energy, &s->diag.input_samples, &s->diag.input_rms, s->input,
-                        XIAOTAI_MEDIA_BOARD_FRAME);
-                if (lane->ready || lane->busy) media_add(&s->diag.audio_drops, 1);
+        } else {
+            consec_read_err = 0;
+            win_overruns += delta;
+            if (admit) {
+                const unsigned ch = m->desc.channels;
+                const unsigned tracked_ch = ch < 4U ? ch : 4U;
+                for (size_t i = 0; i < XIAOTAI_MEDIA_BOARD_FRAME; ++i) {
+                    for (unsigned c = 0; c < tracked_ch; ++c) {
+                        const int32_t v = s->input[i * ch + c];
+                        slot_sum_sq[c] += (uint32_t)(v * v);
+                    }
+                }
+                slot_samples += XIAOTAI_MEDIA_BOARD_FRAME;
             }
-            bool publish = current && !lane->busy;
-            if (publish) {
-                memcpy(s->encoded, data, n);
-                lane->frame = (xiaotai_media_frame_t){XIAOTAI_FRAME_PCMA, s->encoded, n, stamp, false};
-                lane->ready = true;
+            if (admit && capture_pcm(s, epoch)) {
+                for (size_t i = 0; i < XIAOTAI_MEDIA_BOARD_FRAME; ++i) {
+                    const int32_t v = s->input[i];
+                    aec_out_sum_sq += (uint32_t)(v * v);
+                }
+                aec_out_samples += XIAOTAI_MEDIA_BOARD_FRAME;
+                uint8_t data[XIAOTAI_PCMA_UP_BYTES];
+                size_t n = 0;
+                xiaotai_media_bridge_uplink(&bridge, s->input, XIAOTAI_MEDIA_BOARD_FRAME, data, sizeof data, &n);
+                uint32_t stamp = (uint32_t)(xiaotai_time_us() / 1000);
+                media_lock();
+                bool current = s->phase == RUNNING && epoch == s->epoch;
+                if (current) {
+                    measure(&s->input_energy, &s->diag.input_samples, &s->diag.input_rms, s->input,
+                            XIAOTAI_MEDIA_BOARD_FRAME);
+                    if (lane->ready || lane->busy) media_add(&s->diag.audio_drops, 1);
+                }
+                bool publish = current && !lane->busy;
+                if (publish) {
+                    memcpy(s->encoded, data, n);
+                    lane->frame = (xiaotai_media_frame_t){XIAOTAI_FRAME_PCMA, s->encoded, n, stamp, false};
+                    lane->ready = true;
+                }
+                media_unlock();
+                if (publish) {
+                    ++win_pub_cnt;
+                    report_level(s, s->input, XIAOTAI_MEDIA_BOARD_FRAME, true);
+                }
             }
-            media_unlock();
-            if (publish) report_level(s, s->input, XIAOTAI_MEDIA_BOARD_FRAME, true);
+        }
+        if (transmit) {
+            const int64_t now_us = xiaotai_time_us();
+            if (!next_summary_us) next_summary_us = now_us + 2000000LL;
+            if (now_us >= next_summary_us) {
+                next_summary_us = now_us + 2000000LL;
+                uint16_t slot_rms[4] = {0};
+                if (slot_samples) {
+                    for (unsigned c = 0; c < 4U; ++c) slot_rms[c] = rms_u16(slot_sum_sq[c], slot_samples);
+                }
+                const uint16_t aec_out_rms = aec_out_samples ? rms_u16(aec_out_sum_sq, aec_out_samples) : 0U;
+                bool aec_failed = false;
+#if MEDIA_HAS_DEVICES
+                aec_failed = s->aec && s->aec->failed;
+#endif
+                XIAOTAI_LOGD("media",
+                             "audio cap summary gen=%lu ch=%u mic_slot=%u ref_slot=%u "
+                             "slot_rms=[%u,%u,%u,%u] aec_out_rms=%u read_err=%u overruns=%u aec_failed=%d pub_cnt=%u",
+                             (unsigned long)s->generation, (unsigned)m->desc.channels, s->slot, s->reference,
+                             (unsigned)slot_rms[0], (unsigned)slot_rms[1], (unsigned)slot_rms[2],
+                             (unsigned)slot_rms[3], (unsigned)aec_out_rms, (unsigned)win_read_err,
+                             (unsigned)win_overruns, aec_failed ? 1 : 0, (unsigned)win_pub_cnt);
+                memset(slot_sum_sq, 0, sizeof slot_sum_sq);
+                slot_samples = 0;
+                aec_out_sum_sq = 0;
+                aec_out_samples = 0;
+                win_read_err = 0;
+                win_overruns = 0;
+                win_pub_cnt = 0;
+            }
         }
         media_lock();
     }

@@ -134,6 +134,7 @@ static void error_codes(void)
         {TIRTC_E_NOT_INITIALIZED, XIAOTAI_ERR_INVALID_STATE, XIAOTAI_RTC_END_FAILED},
         {TIRTC_E_INVALID_HANDLE, XIAOTAI_ERR_INVALID_STATE, XIAOTAI_RTC_END_FAILED},
         {TIRTC_E_BUSY, XIAOTAI_ERR_BUSY, XIAOTAI_RTC_END_FAILED},
+        {-3, XIAOTAI_FAIL, XIAOTAI_RTC_END_FAILED}, /* TIRTC_E_HTTP_RESET */
         {TIRTC_E_LACK_OF_RESOURCE, XIAOTAI_ERR_NO_MEM, XIAOTAI_RTC_END_FAILED},
         {TIRTC_E_HTTP_NOMEM, XIAOTAI_ERR_NO_MEM, XIAOTAI_RTC_END_FAILED},
         {TIRTC_E_TIMEOUTED, XIAOTAI_ERR_TIMEOUT, XIAOTAI_RTC_END_TIMEOUT},
@@ -263,6 +264,13 @@ static void one_call(void)
     CHECK(vs1.video_sent == vs0.video_sent + 2U);
     fake_tirtc.send_result = TIRTC_E_BUSY;
     CHECK(xiaotai_rtc_session_send(&s_session, &audio, pcma, sizeof pcma) == XIAOTAI_ERR_BUSY);
+    fake_tirtc.send_result = -3;
+    CHECK(xiaotai_rtc_session_send(&s_session, &audio, pcma, sizeof pcma) == XIAOTAI_ERR_BUSY);
+    video.codec = XIAOTAI_RTC_VIDEO_MJPEG;
+    CHECK(xiaotai_rtc_session_send(&s_session, &video, pcma, 4) == XIAOTAI_ERR_BUSY);
+    CHECK(xiaotai_rtc_session_send(&s_session, &data, pcma, 4) == XIAOTAI_ERR_BUSY);
+    detail = 0;
+    CHECK(b.ops->send(b.self, 0x1234, &audio, pcma, sizeof pcma, &detail) == XIAOTAI_ERR_BUSY && detail == -3);
     fake_tirtc.send_result = 0;
 
     /* In: PCMA 8 kHz mono is handed on, anything else is dropped. */
@@ -504,6 +512,9 @@ static void services(void)
           fake_tirtc.secret_length == strlen(options.device_secret) &&
           fake_tirtc.client_id_length == strlen(with_client.client_id));
     CHECK(b.ops->connect_service(b.self, "agent", "", 7, &detail) == XIAOTAI_ERR_INVALID_ARG);
+    fake_tirtc.whip_result = -3; /* TIRTC_E_HTTP_RESET must not be misclassified as BUSY */
+    CHECK(b.ops->connect_service(b.self, "agent", "bearer", 7, &detail) == XIAOTAI_FAIL && detail == -3);
+    fake_tirtc.whip_result = 0;
     CHECK(b.ops->connect_service(b.self, "agent", "bearer", 7, &detail) == XIAOTAI_OK);
     CHECK(strcmp(fake_tirtc.service, "agent") == 0 && strstr(fake_tirtc.log, "whip"));
     /* The connection and a command at once: the connection comes first. */
@@ -1215,6 +1226,190 @@ static void audio_chunking_and_limits(void)
     (void)xiaotai_rtc_tirtc(NULL);
 }
 
+static struct {
+    unsigned count;
+    xiaotai_rtc_media_t media[8];
+    uint8_t stream[8];
+    bool on[8];
+} s_sub_cap;
+
+static void capture_subscription(void *ctx, xiaotai_rtc_conn_t conn, xiaotai_rtc_media_t media,
+                                 uint8_t stream, bool remote, bool on)
+{
+    (void)ctx;
+    CHECK(conn == 0x3002U && remote);
+    CHECK(s_sub_cap.count < 8U);
+    s_sub_cap.media[s_sub_cap.count] = media;
+    s_sub_cap.stream[s_sub_cap.count] = stream;
+    s_sub_cap.on[s_sub_cap.count] = on;
+    ++s_sub_cap.count;
+}
+
+/* Saturating s.cells[] with a split downlink audio burst must never drop
+ * remote audio/video subscribe or unsubscribe events. */
+static void subscription_isolated_from_media_burst(void)
+{
+    fake_tirtc_reset();
+    memset(&s_audio_cap, 0, sizeof s_audio_cap);
+    memset(&s_sub_cap, 0, sizeof s_sub_cap);
+    const xiaotai_rtc_tirtc_config_t cfg = {.accept_inbound = true};
+    const xiaotai_rtc_backend_t b = xiaotai_rtc_tirtc(&cfg);
+    const xiaotai_rtc_upcalls_t up = {.on_frame = capture_audio_frame, .on_subscription = capture_subscription};
+    int detail = 0;
+    CHECK(b.ops->start(b.self, &options, &up, &detail) == XIAOTAI_OK);
+    fake_tirtc.cbs->on_event(TIRTC_EVENT_SYS_STARTED, NULL, 0);
+    CHECK(xiaotai_rtc_tirtc_poll() == 1U);
+
+    static uint8_t burst[8192];
+    fill_pattern(burst, sizeof burst, 0x3AU);
+    const TIRTCFRAMEINFO fi = {.stream_id = 14U,
+                               .media = TIRTC_AUDIO_ALAW,
+                               .flags = TIRTC_AUDIOSAMPLE_8K16B1C,
+                               .ts = 1000U,
+                               .length = sizeof burst};
+    fake_tirtc.cbs->on_audio(CONN(0x3002), &fi, burst);
+
+    /* s.cells[] is now completely full; subscriptions must still succeed without BUSY. */
+    CHECK(fake_tirtc.cbs->on_subscribe_audio(CONN(0x3002), 10U) == 0);
+    fake_tirtc.cbs->on_unsubscribe_audio(CONN(0x3002), 10U);
+    CHECK(fake_tirtc.cbs->on_subscribe_audio(CONN(0x3002), 10U) == 0);
+    CHECK(fake_tirtc.cbs->on_subscribe_video(CONN(0x3002), 11U) == 0);
+
+    CHECK(xiaotai_rtc_tirtc_poll() == XIAOTAI_RTC_TIRTC_QUEUE + 4U);
+    CHECK(s_audio_cap.count == XIAOTAI_RTC_TIRTC_QUEUE);
+    CHECK(s_sub_cap.count == 4U);
+    CHECK(s_sub_cap.media[0] == XIAOTAI_RTC_MEDIA_AUDIO && s_sub_cap.stream[0] == 10U && s_sub_cap.on[0]);
+    CHECK(s_sub_cap.media[1] == XIAOTAI_RTC_MEDIA_AUDIO && s_sub_cap.stream[1] == 10U && !s_sub_cap.on[1]);
+    CHECK(s_sub_cap.media[2] == XIAOTAI_RTC_MEDIA_AUDIO && s_sub_cap.stream[2] == 10U && s_sub_cap.on[2]);
+    CHECK(s_sub_cap.media[3] == XIAOTAI_RTC_MEDIA_VIDEO && s_sub_cap.stream[3] == 11U && s_sub_cap.on[3]);
+
+    CHECK(b.ops->stop(b.self, &detail) == XIAOTAI_OK);
+    fake_tirtc.cbs->on_event(TIRTC_EVENT_SYS_STOPPED, NULL, 0);
+    CHECK(xiaotai_rtc_tirtc_poll() == 1U);
+    b.ops->uninit(b.self);
+    (void)xiaotai_rtc_tirtc(NULL);
+}
+
+static struct {
+    unsigned seq;
+    unsigned inbound_seq;
+    unsigned connected_seq;
+    unsigned sub_count;
+    unsigned sub_seq[8];
+    xiaotai_rtc_conn_t sub_conn[8];
+    xiaotai_rtc_media_t sub_media[8];
+    uint8_t sub_stream[8];
+    bool sub_on[8];
+    unsigned closed_count;
+} s_sub_ord;
+
+static void ord_inbound(void *ctx, xiaotai_rtc_conn_t conn)
+{
+    (void)ctx;
+    (void)conn;
+    s_sub_ord.inbound_seq = ++s_sub_ord.seq;
+}
+
+static void ord_connected(void *ctx, uint32_t request, xiaotai_rtc_conn_t conn, xiaotai_rtc_end_t reason, int detail)
+{
+    (void)ctx;
+    (void)request;
+    (void)conn;
+    (void)reason;
+    (void)detail;
+    s_sub_ord.connected_seq = ++s_sub_ord.seq;
+}
+
+static void ord_subscription(void *ctx, xiaotai_rtc_conn_t conn, xiaotai_rtc_media_t media, uint8_t stream,
+                             bool remote, bool on)
+{
+    (void)ctx;
+    CHECK(remote);
+    CHECK(s_sub_ord.sub_count < 8U);
+    const unsigned idx = s_sub_ord.sub_count++;
+    s_sub_ord.sub_seq[idx] = ++s_sub_ord.seq;
+    s_sub_ord.sub_conn[idx] = conn;
+    s_sub_ord.sub_media[idx] = media;
+    s_sub_ord.sub_stream[idx] = stream;
+    s_sub_ord.sub_on[idx] = on;
+}
+
+static void ord_closed(void *ctx, xiaotai_rtc_conn_t conn)
+{
+    (void)ctx;
+    (void)conn;
+    ++s_sub_ord.closed_count;
+}
+
+/* Same-batch connection open + early subscriptions must deliver EV_INBOUND /
+ * EV_CONNECTED before on_subscription(), and refused inbound connections must
+ * filter same-batch subscriptions even if EV_CLOSED lands in the same batch. */
+static void subscription_order_and_refused_filter(void)
+{
+    int detail = 0;
+
+    /* 1. Inbound accepted + remote video/audio subscribe in one poll batch. */
+    fake_tirtc_reset();
+    memset(&s_sub_ord, 0, sizeof s_sub_ord);
+    const xiaotai_rtc_tirtc_config_t accept_cfg = {.accept_inbound = true};
+    const xiaotai_rtc_backend_t b1 = xiaotai_rtc_tirtc(&accept_cfg);
+    const xiaotai_rtc_upcalls_t up = {.on_inbound = ord_inbound,
+                                      .on_connected = ord_connected,
+                                      .on_subscription = ord_subscription,
+                                      .on_closed = ord_closed};
+    CHECK(b1.ops->start(b1.self, &options, &up, &detail) == XIAOTAI_OK);
+    fake_tirtc.cbs->on_event(TIRTC_EVENT_SYS_STARTED, NULL, 0);
+    CHECK(xiaotai_rtc_tirtc_poll() == 1U);
+
+    fake_tirtc.cbs->on_conn_accepted(CONN(0x5101));
+    CHECK(fake_tirtc.cbs->on_subscribe_video(CONN(0x5101), 11U) == 0);
+    CHECK(fake_tirtc.cbs->on_subscribe_audio(CONN(0x5101), 10U) == 0);
+    CHECK(xiaotai_rtc_tirtc_poll() == 3U);
+    CHECK(s_sub_ord.inbound_seq == 1U && s_sub_ord.sub_count == 2U);
+    CHECK(s_sub_ord.sub_seq[0] == 2U && s_sub_ord.sub_conn[0] == 0x5101U &&
+          s_sub_ord.sub_media[0] == XIAOTAI_RTC_MEDIA_VIDEO && s_sub_ord.sub_stream[0] == 11U && s_sub_ord.sub_on[0]);
+    CHECK(s_sub_ord.sub_seq[1] == 3U && s_sub_ord.sub_conn[1] == 0x5101U &&
+          s_sub_ord.sub_media[1] == XIAOTAI_RTC_MEDIA_AUDIO && s_sub_ord.sub_stream[1] == 10U && s_sub_ord.sub_on[1]);
+
+    CHECK(b1.ops->stop(b1.self, &detail) == XIAOTAI_OK);
+    fake_tirtc.cbs->on_event(TIRTC_EVENT_SYS_STOPPED, NULL, 0);
+    CHECK(xiaotai_rtc_tirtc_poll() == 1U);
+    b1.ops->uninit(b1.self);
+
+    /* 2. Outbound connect_result + early subscribe in one batch, plus refused
+     *    inbound + subscribe + disconnect in one batch (accept_inbound == false). */
+    fake_tirtc_reset();
+    memset(&s_sub_ord, 0, sizeof s_sub_ord);
+    const xiaotai_rtc_backend_t b2 = xiaotai_rtc_tirtc(NULL);
+    CHECK(b2.ops->start(b2.self, &options, &up, &detail) == XIAOTAI_OK);
+    fake_tirtc.cbs->on_event(TIRTC_EVENT_SYS_STARTED, NULL, 0);
+    CHECK(xiaotai_rtc_tirtc_poll() == 1U);
+
+    CHECK(b2.ops->connect(b2.self, "peer", "tok", 9U, &detail) == XIAOTAI_OK);
+    fake_tirtc.connect_cb(0, CONN(0x5102), fake_tirtc.connect_user);
+    CHECK(fake_tirtc.cbs->on_subscribe_audio(CONN(0x5102), 10U) == 0);
+    CHECK(xiaotai_rtc_tirtc_poll() == 2U);
+    CHECK(s_sub_ord.connected_seq == 1U && s_sub_ord.sub_count == 1U && s_sub_ord.sub_seq[0] == 2U &&
+          s_sub_ord.sub_conn[0] == 0x5102U && s_sub_ord.sub_media[0] == XIAOTAI_RTC_MEDIA_AUDIO);
+
+    /* Refused inbound connection: its same-batch subscriptions and close must be filtered. */
+    s_sub_ord.sub_count = 0;
+    s_sub_ord.closed_count = 0;
+    fake_tirtc.cbs->on_conn_accepted(CONN(0x5103));
+    CHECK(fake_tirtc.cbs->on_subscribe_audio(CONN(0x5103), 10U) == 0);
+    CHECK(fake_tirtc.cbs->on_subscribe_video(CONN(0x5103), 11U) == 0);
+    fake_tirtc.cbs->on_disconnected(CONN(0x5103));
+    CHECK(xiaotai_rtc_tirtc_poll() == 4U);
+    CHECK(fake_tirtc.disconnects == 1U && fake_tirtc.last_disconnect == CONN(0x5103));
+    CHECK(s_sub_ord.sub_count == 0U && s_sub_ord.closed_count == 0U);
+
+    CHECK(b2.ops->stop(b2.self, &detail) == XIAOTAI_OK);
+    fake_tirtc.cbs->on_event(TIRTC_EVENT_SYS_STOPPED, NULL, 0);
+    CHECK(xiaotai_rtc_tirtc_poll() == 1U);
+    b2.ops->uninit(b2.self);
+    (void)xiaotai_rtc_tirtc(NULL);
+}
+
 static void log_callback_and_text_options(void)
 {
     const uint8_t saved_level = xiaotai_log_level();
@@ -1528,6 +1723,153 @@ static void full_duplex_media(void)
     started();
     stopped();
 }
+
+static struct {
+    unsigned keys;
+    unsigned cmds;
+    unsigned subs;
+    bool inject_on_key;
+    bool inject_on_sub;
+} s_budget;
+
+static void budget_key(void *ctx, xiaotai_rtc_conn_t conn, uint8_t stream)
+{
+    (void)ctx;
+    (void)stream;
+    ++s_budget.keys;
+    if (s_budget.inject_on_key) {
+        s_budget.inject_on_key = false;
+        fake_tirtc.cbs->on_request_key_frame(CONN((uintptr_t)conn), 99U);
+    }
+}
+
+static void budget_cmd(void *ctx, xiaotai_rtc_conn_t conn, uint32_t word, const uint8_t *data, size_t size)
+{
+    (void)ctx;
+    (void)conn;
+    (void)word;
+    (void)data;
+    (void)size;
+    ++s_budget.cmds;
+}
+
+static void budget_sub(void *ctx, xiaotai_rtc_conn_t conn, xiaotai_rtc_media_t media, uint8_t stream, bool remote,
+                       bool on)
+{
+    (void)ctx;
+    (void)media;
+    (void)stream;
+    (void)remote;
+    (void)on;
+    ++s_budget.subs;
+    if (s_budget.inject_on_sub) {
+        s_budget.inject_on_sub = false;
+        fake_tirtc.cbs->on_request_key_frame(CONN((uintptr_t)conn), 98U);
+    }
+}
+
+/* opus_16k mode: verify same-batch connection/subscription ordering, refused
+ * filtering, and wake_owner() re-arming keyed strictly on poll_ordered()
+ * budget exhaustion (not total n including subscriptions). */
+static void opus_16k_subscription_order_and_wake_budget(void)
+{
+    int detail = 0;
+
+    /* 1. Same-batch inbound + subscribe ordering in opus_16k mode. */
+    fake_tirtc_reset();
+    memset(&s_sub_ord, 0, sizeof s_sub_ord);
+    const xiaotai_rtc_tirtc_config_t accept_cfg = {.accept_inbound = true, .opus_16k = true};
+    const xiaotai_rtc_backend_t b1 = xiaotai_rtc_tirtc(&accept_cfg);
+    const xiaotai_rtc_upcalls_t ord_up = {.on_inbound = ord_inbound,
+                                          .on_subscription = ord_subscription,
+                                          .on_closed = ord_closed};
+    CHECK(b1.ops->start(b1.self, &options, &ord_up, &detail) == XIAOTAI_OK);
+    fake_tirtc.cbs->on_event(TIRTC_EVENT_SYS_STARTED, NULL, 0);
+    CHECK(xiaotai_rtc_tirtc_poll() == 1U);
+    fake_tirtc.cbs->on_conn_accepted(CONN(0x6101));
+    CHECK(fake_tirtc.cbs->on_subscribe_video(CONN(0x6101), 11U) == 0);
+    CHECK(xiaotai_rtc_tirtc_poll() == 2U);
+    CHECK(s_sub_ord.inbound_seq == 1U && s_sub_ord.sub_count == 1U && s_sub_ord.sub_seq[0] == 2U);
+    CHECK(b1.ops->stop(b1.self, &detail) == XIAOTAI_OK);
+    fake_tirtc.cbs->on_event(TIRTC_EVENT_SYS_STOPPED, NULL, 0);
+    CHECK(xiaotai_rtc_tirtc_poll() == 1U);
+    b1.ops->uninit(b1.self);
+
+    /* 2. Refused inbound + same-batch subscribe + disconnect filtered in opus_16k mode. */
+    fake_tirtc_reset();
+    memset(&s_sub_ord, 0, sizeof s_sub_ord);
+    const xiaotai_rtc_tirtc_config_t refuse_cfg = {.opus_16k = true};
+    const xiaotai_rtc_backend_t b2 = xiaotai_rtc_tirtc(&refuse_cfg);
+    CHECK(b2.ops->start(b2.self, &options, &ord_up, &detail) == XIAOTAI_OK);
+    fake_tirtc.cbs->on_event(TIRTC_EVENT_SYS_STARTED, NULL, 0);
+    CHECK(xiaotai_rtc_tirtc_poll() == 1U);
+    fake_tirtc.cbs->on_conn_accepted(CONN(0x6102));
+    CHECK(fake_tirtc.cbs->on_subscribe_audio(CONN(0x6102), 10U) == 0);
+    fake_tirtc.cbs->on_disconnected(CONN(0x6102));
+    CHECK(xiaotai_rtc_tirtc_poll() == 3U);
+    CHECK(fake_tirtc.disconnects == 1U && s_sub_ord.sub_count == 0U && s_sub_ord.closed_count == 0U);
+    CHECK(b2.ops->stop(b2.self, &detail) == XIAOTAI_OK);
+    fake_tirtc.cbs->on_event(TIRTC_EVENT_SYS_STOPPED, NULL, 0);
+    CHECK(xiaotai_rtc_tirtc_poll() == 1U);
+    b2.ops->uninit(b2.self);
+
+    /* 3. Budget exhaustion with a concurrent subscription:
+     *    16 events + 8 commands (= full 24 budget) + 1 subscription, with a 17th
+     *    event pushed during delivery -> ordered == 24 MUST call wake_owner(). */
+    fake_tirtc_reset();
+    s_wakes = 0;
+    memset(&s_budget, 0, sizeof s_budget);
+    const xiaotai_rtc_tirtc_config_t wake_cfg = {.wake = wake, .opus_16k = true};
+    const xiaotai_rtc_backend_t b3 = xiaotai_rtc_tirtc(&wake_cfg);
+    const xiaotai_rtc_upcalls_t budget_up = {
+        .on_key_request = budget_key, .on_command = budget_cmd, .on_subscription = budget_sub};
+    CHECK(b3.ops->start(b3.self, &options, &budget_up, &detail) == XIAOTAI_OK);
+    fake_tirtc.cbs->on_event(TIRTC_EVENT_SYS_STARTED, NULL, 0);
+    CHECK(xiaotai_rtc_tirtc_poll() == 1U);
+
+    static const uint8_t byte = 1U;
+    for (unsigned i = 0; i < XIAOTAI_RTC_TIRTC_QUEUE; ++i)
+        fake_tirtc.cbs->on_request_key_frame(CONN(0x6103), (uint8_t)i);
+    for (unsigned i = 0; i < XIAOTAI_RTC_TIRTC_COMMAND_QUEUE; ++i)
+        fake_tirtc.cbs->on_command(CONN(0x6103), 0x2100U + i, &byte, 1U);
+    CHECK(fake_tirtc.cbs->on_subscribe_audio(CONN(0x6103), 10U) == 0);
+    s_wakes = 0;
+    s_budget.inject_on_key = true;
+    const unsigned full_n = xiaotai_rtc_tirtc_poll();
+    CHECK(full_n == XIAOTAI_RTC_TIRTC_QUEUE + XIAOTAI_RTC_TIRTC_COMMAND_QUEUE + 1U);
+    CHECK(s_budget.keys == XIAOTAI_RTC_TIRTC_QUEUE && s_budget.cmds == XIAOTAI_RTC_TIRTC_COMMAND_QUEUE &&
+          s_budget.subs == 1U);
+    /* 1 wake from the injected producer event + 1 re-arm wake from full ordered budget. */
+    CHECK(s_wakes == 2U);
+    CHECK(xiaotai_rtc_tirtc_poll() == 1U);
+    CHECK(s_budget.keys == XIAOTAI_RTC_TIRTC_QUEUE + 1U);
+
+    /* 4. Under-budget with subscription making total n == 24:
+     *    15 events + 8 commands (ordered == 23 < 24) + 1 subscription (n == 24),
+     *    with an event injected during on_subscription so s.tail != head at check.
+     *    Must NOT spuriously call wake_owner() a second time. */
+    memset(&s_budget, 0, sizeof s_budget);
+    for (unsigned i = 0; i < XIAOTAI_RTC_TIRTC_QUEUE - 1U; ++i)
+        fake_tirtc.cbs->on_request_key_frame(CONN(0x6103), (uint8_t)i);
+    for (unsigned i = 0; i < XIAOTAI_RTC_TIRTC_COMMAND_QUEUE; ++i)
+        fake_tirtc.cbs->on_command(CONN(0x6103), 0x2200U + i, &byte, 1U);
+    CHECK(fake_tirtc.cbs->on_subscribe_audio(CONN(0x6103), 10U) == 0);
+    s_wakes = 0;
+    s_budget.inject_on_sub = true;
+    const unsigned under_n = xiaotai_rtc_tirtc_poll();
+    CHECK(under_n == XIAOTAI_RTC_TIRTC_QUEUE + XIAOTAI_RTC_TIRTC_COMMAND_QUEUE);
+    CHECK(s_budget.keys == XIAOTAI_RTC_TIRTC_QUEUE - 1U && s_budget.cmds == XIAOTAI_RTC_TIRTC_COMMAND_QUEUE &&
+          s_budget.subs == 1U);
+    /* Only the 1 wake from the injected producer event; no spurious budget re-arm wake. */
+    CHECK(s_wakes == 1U);
+    CHECK(xiaotai_rtc_tirtc_poll() == 1U);
+
+    CHECK(b3.ops->stop(b3.self, &detail) == XIAOTAI_OK);
+    fake_tirtc.cbs->on_event(TIRTC_EVENT_SYS_STOPPED, NULL, 0);
+    CHECK(xiaotai_rtc_tirtc_poll() == 1U);
+    b3.ops->uninit(b3.self);
+    (void)xiaotai_rtc_tirtc(NULL);
+}
 #endif
 
 int main(void)
@@ -1545,6 +1887,8 @@ int main(void)
     inbound_accepted();
     live_view();
     audio_chunking_and_limits();
+    subscription_isolated_from_media_burst();
+    subscription_order_and_refused_filter();
     concurrent_callbacks_and_stats();
     stopped_when_full();
     producers_during_stop();
@@ -1554,6 +1898,7 @@ int main(void)
 #endif
 #if XIAOTAI_RTC_EXTENDED_SDK
     full_duplex_media();
+    opus_16k_subscription_order_and_wake_budget();
 #endif
 #if defined(XIAOTAI_TIRTC_HAS_JITTER) && (XIAOTAI_TIRTC_HAS_JITTER == 0)
     printf("net_rtc_tirtc (XIAOTAI_TIRTC_HAS_JITTER=0): all checks passed\n");

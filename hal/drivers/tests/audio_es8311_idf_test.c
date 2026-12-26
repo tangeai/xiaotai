@@ -20,12 +20,12 @@
 #include "xiaotai/drivers/audio_aw88298.h"
 #include "xiaotai/port/mem.h"
 
-enum { AMP_PIN = 10, ENABLE_MS = 120 };
+enum { AMP_PIN = 10, ENABLE_MS = 120, ADC_SETTLE_MS = 30 };
 static struct xiaotai_i2c_bus { int port; } bus;
 static void *part;
 static unsigned handles;
 static struct {
-    unsigned writes, delays, configs;
+    unsigned writes, delays, adc_settle_delays, configs;
     bool level, applied;
     esp_err_t gpio_error;
     xiaotai_err_t board_error;
@@ -35,7 +35,9 @@ typedef struct {
     i2s_chan_handle_t handle;
     bool enabled;
     esp_err_t enable_error, info_error, disable_error, delete_error;
-    unsigned disables, deletes;
+    unsigned enables, disables, deletes;
+    i2s_callback_t on_ovf;
+    void *ovf_ctx;
 } channel_t;
 
 static struct {
@@ -179,7 +181,11 @@ static int fake_codec_enable(const audio_codec_if_t *h, bool enabled)
 static int fake_adc_enable(const audio_codec_if_t *h, bool enabled)
 {
     assert(h);
-    if (enabled) return ESP_CODEC_DEV_OK;
+    if (enabled) {
+        /* TDM4 RX must remain disabled while ES7210 runs its enable/soft-reset sequence. */
+        assert(fault.tx.enabled && !fault.rx.enabled);
+        return ESP_CODEC_DEV_OK;
+    }
     ++fault.adc_stops;
     return fault.fail_adc_stop ? ESP_CODEC_DEV_WRITE_FAIL : ESP_CODEC_DEV_OK;
 }
@@ -328,11 +334,20 @@ static channel_t *lookup(i2s_chan_handle_t channel)
     return channel == fault.tx.handle ? &fault.tx : &fault.rx;
 }
 
+esp_err_t i2s_channel_register_event_callback(i2s_chan_handle_t channel, const i2s_event_callbacks_t *events, void *ctx)
+{
+    channel_t *ch = lookup(channel);
+    ch->on_ovf = (ch == &fault.rx) ? events->on_recv_q_ovf : events->on_send_q_ovf;
+    ch->ovf_ctx = ctx;
+    return ESP_OK;
+}
+
 esp_err_t i2s_channel_enable(i2s_chan_handle_t channel)
 {
     channel_t *ch = lookup(channel);
     if (ch->enable_error) return ch->enable_error;
     ch->enabled = true;
+    ++ch->enables;
     return ESP_OK;
 }
 
@@ -392,6 +407,11 @@ static xiaotai_err_t board_amp(void *ctx, bool on)
 
 void vTaskDelay(unsigned ticks)
 {
+    if (ticks == pdMS_TO_TICKS(ADC_SETTLE_MS)) {
+        assert(fault.tx.enabled && !fault.rx.enabled);
+        ++amp.adc_settle_delays;
+        return;
+    }
     assert(ticks == pdMS_TO_TICKS(ENABLE_MS));
     ++amp.delays;
 }
@@ -666,12 +686,26 @@ static void es7210_probe_and_tdm4_slots(void)
     assert(in->desc.roles[3] == XIAOTAI_CHANNEL_UNUSED);
 
     /* ES7210 answers at 0x42 -> probes 0x40, 0x41, 0x42 in order and stops. */
+    memset(&fault, 0, sizeof(fault));
     i2c_stub.present_mask = (uint8_t)(1u << (0x42u - 0x40u));
     assert(in->open(in->self) == XIAOTAI_OK);
+    assert(amp.adc_settle_delays == 1u && fault.tx.enabled && fault.rx.enabled);
+    assert(fault.tx.enables == 1u && fault.rx.enables == 1u && fault.rx.disables == 0u);
     assert(i2c_stub.probe_calls == 3u);
     assert(i2c_stub.probed[0] == 0x40u && i2c_stub.probed[1] == 0x41u && i2c_stub.probed[2] == 0x42u);
     assert(i2c_stub.add_calls == 2u && i2c_stub.added[0] == 0x18u && i2c_stub.added[1] == 0x42u);
     xiaotai_audio_es8311_report(in, check_report, "+ es7210 at 0x42");
+
+    /* Simulate startup RX DMA overflows during PA/camera init before first read:
+     * first read must cycle RX alone once (leaving TX continuous), second read must not. */
+    assert(fault.rx.on_ovf != NULL);
+    for (unsigned i = 0; i < 5u; ++i) (void)fault.rx.on_ovf(fault.rx.handle, NULL, fault.rx.ovf_ctx);
+    int16_t tdm_frame[4];
+    size_t got = 0;
+    assert(in->read(in->self, tdm_frame, sizeof(tdm_frame), &got) == XIAOTAI_ERR_TIMEOUT);
+    assert(fault.rx.disables == 1u && fault.rx.enables == 2u && fault.tx.disables == 0u && fault.tx.enables == 1u);
+    assert(in->read(in->self, tdm_frame, sizeof(tdm_frame), &got) == XIAOTAI_ERR_TIMEOUT);
+    assert(fault.rx.disables == 1u && fault.rx.enables == 2u);
 
     /* MIC2 gets mic_gain_db (24 dB); MIC3 reference gets 0 dB to prevent clipping. */
     assert(adc_gain.calls == 2u);
@@ -687,6 +721,26 @@ static void es7210_probe_and_tdm4_slots(void)
     assert(in->close(in->self) == XIAOTAI_OK);
     assert(!handles);
     xiaotai_audio_es8311_report(in, check_report, "+ es7210 (probe)");
+
+    /* Opening output first starts the shared TDM4 RX channel; overflows that
+     * occur before input->open() must still trigger the single RX reset on the
+     * first input->read(). */
+    memset(&fault, 0, sizeof(fault));
+    memset(&adc_gain, 0, sizeof(adc_gain));
+    memset(&i2c_stub, 0, sizeof(i2c_stub));
+    i2c_stub.present_mask = (uint8_t)(1u << (0x42u - 0x40u));
+    assert(out->open(out->self) == XIAOTAI_OK);
+    assert(fault.tx.enabled && fault.rx.enabled && fault.rx.enables == 1u && fault.rx.disables == 0u);
+    assert(fault.rx.on_ovf != NULL);
+    for (unsigned i = 0; i < 3u; ++i) (void)fault.rx.on_ovf(fault.rx.handle, NULL, fault.rx.ovf_ctx);
+    assert(in->open(in->self) == XIAOTAI_OK);
+    assert(in->read(in->self, tdm_frame, sizeof(tdm_frame), &got) == XIAOTAI_ERR_TIMEOUT);
+    assert(fault.rx.disables == 1u && fault.rx.enables == 2u && fault.tx.disables == 0u && fault.tx.enables == 1u);
+    assert(in->read(in->self, tdm_frame, sizeof(tdm_frame), &got) == XIAOTAI_ERR_TIMEOUT);
+    assert(fault.rx.disables == 1u && fault.rx.enables == 2u);
+    assert(in->close(in->self) == XIAOTAI_OK);
+    assert(out->close(out->self) == XIAOTAI_OK);
+    assert(!handles);
 
     /* None of 0x40..0x43 responds -> NOT_FOUND and full rollback. */
     memset(&adc_gain, 0, sizeof(adc_gain));
