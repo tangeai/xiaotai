@@ -113,14 +113,24 @@ add_custom_command(OUTPUT "${byle_header}"
     DEPENDS byle_input_sample.py "${byle_sample}" "${XIAOTAI_ROOT}/tools/firmware/board_codegen.py"
             "${XIAOTAI_ROOT}/tools/generate_3_0_config.py"
     VERBATIM)
+add_custom_target(hal_byle_sample DEPENDS "${byle_header}")
+
 xiaotai_host_test(hal_byle_input
-    SOURCES byle_input_test.c "${byle_header}" ../src/live_display.c ../adapters/button_gpio.c
+    SOURCES byle_input_test.c ../src/live_display.c ../adapters/button_gpio.c
             ../../port/byle/gpio.c
     TIMEOUT 15 LINK xiaotai_hal INCLUDE_ONLY xiaotai_framework
     INCLUDE "${CMAKE_CURRENT_BINARY_DIR}/byle" ../src ../drivers/include
             ../../port/byle/include ../../port/byle/tests ../../port/common)
 target_compile_definitions(hal_byle_input PRIVATE XIAOTAI_BYLE_GPIO_SDK_HEADER="mock_gpio.h"
     xiaotai_time_us=pb1_time_us xiaotai_delay_ms=pb1_delay_ms)
+add_dependencies(hal_byle_input hal_byle_sample)
+
+xiaotai_host_test(hal_byle_pcm
+    SOURCES byle_pcm_test.c
+    TIMEOUT 15 LINK xiaotai_hal INCLUDE_ONLY xiaotai_framework
+    INCLUDE "${CMAKE_CURRENT_BINARY_DIR}/byle" ../src ../adapters)
+add_dependencies(hal_byle_pcm hal_byle_sample)
+
 if(TEST hal_byle_input)
     foreach(start held timeout busy)
         add_test(NAME hal_byle_input_${start} COMMAND hal_byle_input ${start})
