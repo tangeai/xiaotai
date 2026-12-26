@@ -8,7 +8,7 @@
 #include "xiaotai/contacts.h"
 #include "xiaotai/media.h"
 #include "xiaotai/protocol.h"
-#include "xiaotai/rtc_loopback.h"
+#include "../../call/src/cloud_sim.h"
 
 #include <stddef.h>
 #include <stdio.h>
@@ -23,10 +23,10 @@ static bool s_network_up;
 static int32_t s_generation;
 static xiaotai_desk_say_fn s_say;
 static void *s_say_ctx;
-static xiaotai_rtc_loopback_t s_loopback;
+static cloud_sim s_loopback;
 /* Owner task only: the call audio heard back (the call module's audio_out). */
 static xiaotai_desk_heard_t s_heard;
-static xiaotai_rtc_loopback_t s_room_loopback;
+static cloud_sim s_room_loopback;
 static xiaotai_desk_video_fn s_video_watcher;
 static void *s_video_ctx;
 static xiaotai_desk_video_key_fn s_video_key_watcher;
@@ -636,7 +636,6 @@ void xiaotai_desk_video_key_watch(xiaotai_desk_video_key_fn watcher, void *ctx)
 xiaotai_err_t xiaotai_desk_use_loopback(void)
 {
     const xiaotai_call_config_t config = {
-        .backend = xiaotai_rtc_loopback(&s_loopback),
         .device_id = "desk",
         .ring_timeout_ms = XIAOTAI_DESK_RING_MS,
         .audio_out = heard,
@@ -644,9 +643,14 @@ xiaotai_err_t xiaotai_desk_use_loopback(void)
         .video_key = video_key_asked,
     };
     const xiaotai_intercom_config_t room = {
-        .backend = xiaotai_rtc_loopback(&s_room_loopback), .device_id = "desk", .audio_out = room_heard};
+        .device_id = "desk", .audio_out = room_heard};
     const xiaotai_err_t err = xiaotai_call_configure(&config);
-    return err != XIAOTAI_OK ? err : xiaotai_intercom_configure(&room);
+    if (err) return err;
+    const xiaotai_err_t room_err = xiaotai_intercom_configure(&room);
+    if (room_err) return room_err;
+    call_use_sim(&s_loopback);
+    intercom_use_sim(&s_room_loopback);
+    return XIAOTAI_OK;
 }
 
 const xiaotai_module_t *xiaotai_desk_module(xiaotai_desk_say_fn say_fn, void *ctx)

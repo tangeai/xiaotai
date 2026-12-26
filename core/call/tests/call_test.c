@@ -17,7 +17,7 @@
 #include "xiaotai/media.h"
 #include "xiaotai/port/os.h"
 #include "xiaotai/presence.h"
-#include "xiaotai/rtc_loopback.h"
+#include "../../call/src/cloud_sim.h"
 
 #define CHECK(condition)                                                                  \
     do {                                                                                  \
@@ -41,7 +41,7 @@ static atomic_size_t s_count;
 static size_t s_seen; /* s_seen: records already checked */
 static unsigned s_fillers;
 static xiaotai_signal_t s_sync;
-static xiaotai_rtc_loopback_t s_loop;
+static cloud_sim s_loop;
 static uint32_t s_ai, s_alarm;
 static unsigned s_ai_revoked;
 
@@ -161,8 +161,8 @@ static void ai_end(void)
 }
 static void alarm_begin(void) { s_result = xiaotai_activity_begin(&ALARM, &s_alarm); }
 static void alarm_end(void) { xiaotai_activity_end(s_alarm); }
-static void loop_peer_hangup(void) { s_result = xiaotai_rtc_loopback_peer_hangup(&s_loop) ? XIAOTAI_OK : XIAOTAI_FAIL; }
-static void loop_close(void) { s_result = xiaotai_rtc_loopback_close(&s_loop) ? XIAOTAI_OK : XIAOTAI_FAIL; }
+static void loop_peer_hangup(void) { s_result = sim_end(&s_loop, s_loop.live, XIAOTAI_CLOUD_SERVICE_RTC_END_REMOTE) ? XIAOTAI_OK : XIAOTAI_FAIL; }
+static void loop_close(void) { s_result = sim_end(&s_loop, s_loop.closing, XIAOTAI_CLOUD_SERVICE_RTC_END_LOCAL) ? XIAOTAI_OK : XIAOTAI_FAIL; }
 static void offline(void)
 {
     const xiaotai_args_t args = {.value = 0};
@@ -305,7 +305,7 @@ static void stale_generations(void)
      * late close of B's link must not touch C. */
     on_owner(do_accept);
     expect(XIAOTAI_EVENT_CALL_CONNECTED, b, NULL);
-    s_loop.hold_close = true;
+    s_loop.closing = s_loop.live;
     on_owner(do_hangup);
     expect(XIAOTAI_EVENT_CALL_ENDED, b, "local");
     on_owner(do_announce);
@@ -315,7 +315,7 @@ static void stale_generations(void)
     CHECK(s_result == XIAOTAI_OK);
     CHECK(status().state == XIAOTAI_CALL_RINGING && s_status.session == c && s_status.stale_events == 1);
     expect_quiet();
-    s_loop.hold_close = false;
+    s_loop.closing = 0;
     on_owner(do_accept);
     expect(XIAOTAI_EVENT_CALL_CONNECTED, c, NULL);
     on_owner(do_hangup);
@@ -345,12 +345,12 @@ static void ends_from_elsewhere(void)
     on_owner(alarm_end);
 
     /* The peer refuses an outgoing call. */
-    s_loop.refuse = XIAOTAI_RTC_END_REFUSED;
+    s_loop.refuse = XIAOTAI_CLOUD_SERVICE_RTC_END_REFUSED;
     on_owner(do_dial);
     a = s_session;
     expect(XIAOTAI_EVENT_CALL_DIALING, a, NULL);
     expect(XIAOTAI_EVENT_CALL_ENDED, a, "peer reject");
-    s_loop.refuse = XIAOTAI_RTC_END_NONE;
+    s_loop.refuse = XIAOTAI_CLOUD_SERVICE_RTC_END_UNKNOWN;
     CHECK(!strcmp(current_activity(), ""));
 
     /* Offline ends a ringing call; a talking call goes on. */
@@ -554,9 +554,9 @@ static void send_video(void) { s_result = xiaotai_call_send_video(&s_video); }
 static void peer_broken_jpeg(void)
 {
     static const uint8_t cut[] = {0xff, 0xd8, 0xff, 0xe0, 0, 0x10};
-    const xiaotai_rtc_frame_t frame = {.media = XIAOTAI_RTC_MEDIA_VIDEO, .stream = 1, .key = true,
-                                       .codec = XIAOTAI_RTC_VIDEO_MJPEG};
-    s_loop.up->on_frame(s_loop.up->ctx, s_loop.live, &frame, cut, sizeof cut);
+    const xiaotai_call_video_t frame = {.key = true, .codec = XIAOTAI_RTC_VIDEO_MJPEG,
+                                        .data = cut, .size = sizeof cut};
+    s_loop.picture(&frame);
     s_result = XIAOTAI_OK;
 }
 
@@ -644,7 +644,7 @@ static void video_key(void *ctx)
 static void do_request_key(void) { s_result = xiaotai_call_request_key(); }
 static void loop_peer_key(void)
 {
-    s_result = xiaotai_rtc_loopback_peer_request_key(&s_loop, 1) ? XIAOTAI_OK : XIAOTAI_FAIL;
+    s_result = sim_key(&s_loop) ? XIAOTAI_OK : XIAOTAI_FAIL;
 }
 
 static void video_key_requests(void)
@@ -703,19 +703,16 @@ static void without_backend(void)
 
 static void configuration(void)
 {
-    xiaotai_rtc_loopback_t lb;
-    xiaotai_call_config_t config = {.backend = xiaotai_rtc_loopback(&lb)};
-    CHECK(xiaotai_call_configure(&config) == XIAOTAI_ERR_INVALID_ARG); /* no device_id */
-    config.device_id = "";
+    xiaotai_call_config_t config = {.device_id = "dev", .backend.ops = &(xiaotai_rtc_backend_ops_t){0}};
     CHECK(xiaotai_call_configure(&config) == XIAOTAI_ERR_INVALID_ARG);
     char longer[200];
-    memset(longer, 'x', sizeof longer - 1U);
-    longer[sizeof longer - 1U] = '\0';
-    config.device_id = longer;
-    CHECK(xiaotai_call_configure(&config) == XIAOTAI_ERR_INVALID_ARG);
-    config.device_id = "dev";
-    config.backend.ops = &(xiaotai_rtc_backend_ops_t){0};
-    CHECK(xiaotai_call_configure(&config) == XIAOTAI_ERR_INVALID_ARG);
+    memset(longer, 'x', sizeof longer - 1);
+    longer[sizeof longer - 1] = 0;
+    CHECK(xiaotai_call_configure(&(xiaotai_call_config_t){.device_id = longer}) == XIAOTAI_ERR_INVALID_ARG);
+    CHECK(xiaotai_call_configure(&(xiaotai_call_config_t){.endpoint = longer}) == XIAOTAI_ERR_INVALID_ARG);
+    CHECK(xiaotai_call_configure(&(xiaotai_call_config_t){.device_secret = longer}) == XIAOTAI_ERR_INVALID_ARG);
+    CHECK(xiaotai_call_configure_cloud(NULL) == XIAOTAI_ERR_INVALID_ARG);
+    CHECK(xiaotai_call_configure_cloud(&(xiaotai_call_cloud_config_t){0}) == XIAOTAI_ERR_INVALID_ARG);
     CHECK(!strcmp(xiaotai_call_end_name(XIAOTAI_CALL_END_SYSTEM), "system"));
     CHECK(!strcmp(xiaotai_call_end_name((xiaotai_call_end_t)99), "?"));
     CHECK(!strcmp(xiaotai_call_state_name(XIAOTAI_CALL_WAITING), "waiting"));
@@ -735,12 +732,15 @@ int main(void)
     CHECK(xiaotai_call_announce("", NULL, &session) == XIAOTAI_ERR_INVALID_ARG);
 
     const xiaotai_call_config_t config = {
-        .backend = xiaotai_rtc_loopback(&s_loop), .device_id = "dev", .ring_timeout_ms = RING_MS,
+        .device_id = "dev", .ring_timeout_ms = RING_MS,
         .audio_out = audio_out, .video_out = video_out, .video_key = video_key};
     CHECK(xiaotai_call_configure(&config) == XIAOTAI_OK);
+    call_use_sim(&s_loop);
     CHECK(xiaotai_framework_start(&s_framework) == XIAOTAI_OK);
     CHECK(xiaotai_call_configure(&config) == XIAOTAI_ERR_INVALID_STATE);
-    CHECK(s_loop.started);
+    CHECK(s_loop.picture != NULL);
+    CHECK(xiaotai_call_announce_ref("peer", NULL, &session) == XIAOTAI_ERR_INVALID_ARG);
+    CHECK(xiaotai_call_dial_ref("peer", NULL, &session) == XIAOTAI_ERR_INVALID_STATE);
 
     idle_incoming_accept();
     waiting_then_accept();

@@ -21,7 +21,8 @@
 #include "xiaotai/intercom.h"
 #include "xiaotai/media.h"
 #include "xiaotai/port/os.h"
-#include "xiaotai/rtc_loopback.h"
+#include "../../call/src/cloud_sim.h"
+#include "../../call/tests/cloud_stub.h"
 
 /* Compile only. Neither cloud entry point needs to be linked here. */
 typedef struct xiaotai_cloud_service_access_ref access_ref;
@@ -55,7 +56,7 @@ typedef struct {
 static record_t s_records[128];
 static size_t s_count, s_seen;
 static xiaotai_signal_t s_sync;
-static xiaotai_rtc_loopback_t s_loop, s_room_loop;
+static cloud_sim s_loop, s_room_loop;
 static unsigned s_room_heard;
 static size_t s_room_samples;
 static int16_t s_mic[XIAOTAI_MEDIA_BOARD_FRAME];
@@ -391,6 +392,105 @@ static void room_media(void)
            "bridge %u opens %u closes\n", (unsigned)after->media_opens, (unsigned)after->media_closes);
 }
 
+static void do_join_ref(void)
+{
+    xiaotai_cloud_service_access_ref ref = {{42, 17}};
+    s_result = xiaotai_intercom_join_ref("family", &ref);
+}
+
+static void do_dial_ref(void)
+{
+    xiaotai_cloud_service_access_ref ref = {{42, 17}};
+    s_result = xiaotai_call_dial_ref("peer", &ref, &s_session);
+}
+
+static void do_listen(void)
+{
+    s_result = xiaotai_call_dial_ref("peer", NULL, &s_session);
+}
+
+static void wait_count(atomic_uint *counter, unsigned value)
+{
+    for (unsigned i = 0; i < 500 && *counter < value; ++i) xiaotai_delay_ms(2);
+    CHECK(*counter == value);
+}
+
+static void state(uint64_t gen, xiaotai_cloud_service_rtc_state phase)
+{
+    const xiaotai_cloud_service_rtc_event ev = {.generation = gen, .state = phase};
+    CHECK(!xiaotai_event_emit(XIAOTAI_EVENT_CLOUD_SERVICE_RTC, NULL, &ev, sizeof ev));
+}
+
+static void detail(uint64_t gen, xiaotai_cloud_service_rtc_end_reason reason)
+{
+    const xiaotai_cloud_service_rtc_ended_event d = {
+        .event = {.generation = gen, .state = XIAOTAI_CLOUD_SERVICE_RTC_ENDED}, .reason = reason};
+    CHECK(!xiaotai_event_emit(XIAOTAI_EVENT_CLOUD_SERVICE_RTC_ENDED_DETAIL, NULL, &d, sizeof d));
+}
+
+static void cloud_replay(void)
+{
+    const xiaotai_call_cloud_config_t call = {.session = fixture_session};
+    const xiaotai_intercom_cloud_config_t room_cfg = {.session = fixture_session};
+    CHECK(!xiaotai_call_configure_cloud(&call));
+    CHECK(!xiaotai_intercom_configure_cloud(&room_cfg));
+    CHECK(xiaotai_call_configure(NULL) == XIAOTAI_ERR_INVALID_STATE);
+    CHECK(xiaotai_intercom_configure(NULL) == XIAOTAI_ERR_INVALID_STATE);
+    CHECK(!xiaotai_framework_start(&s_framework));
+    CHECK(!run(do_join_ref));
+    wait_count(&starts, 1);
+    const uint64_t first = generation;
+    state(first + 1, XIAOTAI_CLOUD_SERVICE_RTC_READY);
+    on_owner(read_status);
+    xiaotai_delay_ms(30);
+    CHECK(!connects && !joins);
+    state(first, XIAOTAI_CLOUD_SERVICE_RTC_READY);
+    state(first, XIAOTAI_CLOUD_SERVICE_RTC_READY);
+    wait_count(&connects, 1);
+    CHECK(!joins);
+    state(first, XIAOTAI_CLOUD_SERVICE_RTC_CONNECTED);
+    state(first, XIAOTAI_CLOUD_SERVICE_RTC_CONNECTED);
+    wait_count(&joins, 1);
+    for (int i = 0; i < 100 && !room()->linked; ++i) xiaotai_delay_ms(2);
+    CHECK(room()->linked && room()->links == 1);
+    CHECK(!run(do_press));
+    wait_count(&mics, 1);
+    CHECK(!run(do_leave));
+    CHECK(!run(do_dial_ref));
+    wait_count(&starts, 2);
+    CHECK(drains == 3 && leaves == 1 && joins == 1 && connects == 1);
+    const uint64_t second = generation;
+    state(first, XIAOTAI_CLOUD_SERVICE_RTC_ENDED);
+    state(second, XIAOTAI_CLOUD_SERVICE_RTC_READY);
+    wait_count(&connects, 2);
+    detail(second, XIAOTAI_CLOUD_SERVICE_RTC_END_REFUSED);
+    detail(first, XIAOTAI_CLOUD_SERVICE_RTC_END_LOCAL);
+    on_owner(read_status);
+    CHECK(s_call.state == XIAOTAI_CALL_DIALING);
+    state(second, XIAOTAI_CLOUD_SERVICE_RTC_ENDED);
+    state(second, XIAOTAI_CLOUD_SERVICE_RTC_CLOSED);
+    on_owner(read_status);
+    CHECK(s_call.last_end == XIAOTAI_CALL_END_PEER_REJECT && s_call.ended == 1);
+    CHECK(!run(do_listen));
+    wait_count(&starts, 3);
+    state(generation, XIAOTAI_CLOUD_SERVICE_RTC_READY);
+    state(generation, XIAOTAI_CLOUD_SERVICE_RTC_CONNECTED);
+    on_owner(read_status);
+    CHECK(s_call.state == XIAOTAI_CALL_TALKING && connects == 2);
+    state(generation, XIAOTAI_CLOUD_SERVICE_RTC_ENDED);
+    on_owner(read_status);
+    CHECK(s_call.last_end == XIAOTAI_CALL_END_NETWORK && s_call.ended == 2);
+    reject_connect = true;
+    CHECK(!run(do_dial_ref));
+    wait_count(&starts, 4);
+    state(generation, XIAOTAI_CLOUD_SERVICE_RTC_READY);
+    wait_count(&drains, 12);
+    on_owner(read_status);
+    CHECK(connects == 3 && s_call.state == XIAOTAI_CALL_IDLE && s_call.ended == 3);
+    CHECK(s_call.last_end == XIAOTAI_CALL_END_FAILED);
+    xiaotai_framework_reset();
+}
+
 int main(void)
 {
     CHECK(xiaotai_signal_init(&s_sync) == XIAOTAI_OK);
@@ -398,13 +498,14 @@ int main(void)
     s_modules[1] = xiaotai_ai_chat_module();
     s_modules[2] = xiaotai_intercom_module();
     s_modules[3] = &RECORDER;
-    const xiaotai_call_config_t config = {.backend = xiaotai_rtc_loopback(&s_loop), .device_id = "dev"};
+    const xiaotai_call_config_t config = {.device_id = "dev"};
     CHECK(xiaotai_call_configure(&config) == XIAOTAI_OK);
-    CHECK(xiaotai_intercom_configure(&(xiaotai_intercom_config_t){.backend = xiaotai_rtc_loopback(&s_room_loop)}) ==
-          XIAOTAI_ERR_INVALID_ARG); /* no device id */
+    call_use_sim(&s_loop);
+    CHECK(xiaotai_intercom_configure_cloud(NULL) == XIAOTAI_ERR_INVALID_ARG);
     const xiaotai_intercom_config_t room_config = {
-        .backend = xiaotai_rtc_loopback(&s_room_loop), .device_id = "dev", .audio_out = room_audio};
+        .device_id = "dev", .audio_out = room_audio};
     CHECK(xiaotai_intercom_configure(&room_config) == XIAOTAI_OK);
+    intercom_use_sim(&s_room_loop);
     CHECK(xiaotai_framework_start(&s_framework) == XIAOTAI_OK);
 
     join_members_floor();
@@ -412,6 +513,7 @@ int main(void)
     endings();
     room_media();
     xiaotai_framework_reset();
+    cloud_replay();
     puts("core_intercom: ok");
     return 0;
 }

@@ -2,20 +2,21 @@
 # Call (L2, include/xiaotai/call.h): one voice call at a time over the RTC
 # session core, holding the framework's "call" activity as the audio lease,
 # with phone-like call waiting while another session holds the audio. Plain
-# C11 on the framework and net/rtc; follows the presence event of
+# C11 on the framework and net/api; follows the presence event of
 # net/signaling by name.
-set(call_sources src/call.c)
+set(call_sources src/call.c src/cloud_link.c src/cloud_sim.c)
 if(ESP_PLATFORM)
     list(TRANSFORM call_sources PREPEND "${CMAKE_CURRENT_LIST_DIR}/")
     idf_component_register(SRCS ${call_sources} INCLUDE_DIRS "${CMAKE_CURRENT_LIST_DIR}/include"
-                           REQUIRES xiaotai_framework xiaotai_port xiaotai_rtc xiaotai_media)
+                           "${CMAKE_CURRENT_LIST_DIR}/../../net/rtc/include"
+                           REQUIRES xiaotai_framework xiaotai_port xiaotai_api xiaotai_media)
     return()
 endif()
 
-xiaotai_host_require(xiaotai_framework xiaotai_rtc xiaotai_media)
+xiaotai_host_require(xiaotai_framework xiaotai_api xiaotai_media)
 add_library(xiaotai_call STATIC ${call_sources})
-target_include_directories(xiaotai_call PUBLIC include)
-target_link_libraries(xiaotai_call PUBLIC xiaotai_framework xiaotai_rtc xiaotai_media)
+target_include_directories(xiaotai_call PUBLIC include ../../net/rtc/include) # legacy public config types until PR-3
+target_link_libraries(xiaotai_call PUBLIC xiaotai_framework xiaotai_api xiaotai_media)
 if(XIAOTAI_HOST_TESTS)
     add_subdirectory(tests)
 endif()
