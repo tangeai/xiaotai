@@ -37,7 +37,7 @@ PORT = ROOT / "port"
 LAYERS = (sample.FRAMEWORK, sample.JSON, sample.MEDIA, sample.CALL, sample.AI_CHAT, sample.INTERCOM, sample.PROTOCOL,
           sample.CONTACTS, sample.CLOUD, sample.DESK, sample.BRIDGE, sample.CONSOLE)
 INCLUDES = [PORT / "include", PORT / "host" / "include", PORT / "common", sample.FRAMEWORK / "internal",
-            *[layer / "include" for layer in LAYERS], sample.API / "include", sample.RTC / "include", sample.AT_INCLUDE,
+            *[layer / "include" for layer in LAYERS], sample.API / "include", sample.AT_INCLUDE,
             SAMPLE / "generated"]
 FLAGS = [sample.OFFLINE_FLAG, "-std=gnu11", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
          "-Wno-unused-parameter", "-Wno-missing-field-initializers", "-DXIAOTAI_CLOCK_TEST_CONTROLS=1", "-pthread"]

@@ -299,7 +299,7 @@ endif()")
 )")
 
     _xt_prefix(_srcs "${repo_root}/core/call" src/call.c src/cloud_link.c src/cloud_sim.c)
-    _xt_prefix(_incs "${repo_root}/core/call" include "${repo_root}/net/rtc/include")
+    _xt_prefix(_incs "${repo_root}/core/call" include)
     _xt_write_component("${comp_root}" "xiaotai_call"
         "armino_component_register(
     SRCS ${_srcs}
@@ -320,7 +320,7 @@ endif()")
 )")
 
     _xt_prefix(_srcs "${repo_root}/core/intercom" src/intercom.c)
-    _xt_prefix(_incs "${repo_root}/core/intercom" include "${repo_root}/net/rtc/include")
+    _xt_prefix(_incs "${repo_root}/core/intercom" include)
     _xt_write_component("${comp_root}" "xiaotai_intercom"
         "armino_component_register(
     SRCS ${_srcs}

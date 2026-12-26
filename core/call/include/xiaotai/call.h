@@ -1,10 +1,8 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 /* Call (L2): one voice call at a time between this device and a peer, over
- * the RTC session core (xiaotai/rtc_session.h) and whatever backend the
- * product gives it (xiaotai/rtc_backend.h: the official RTC package, or the
- * loopback of xiaotai/rtc_loopback.h). Plain C11 on the framework; no vendor,
- * RTC package, RTOS or graphics type.
+ * the cloud service or an offline simulator. Media uses the independent
+ * pipeline's video modes.
  *
  * Audio lease. A call holds the framework's foreground activity "call"
  * (xiaotai/framework.h) with audio in, audio out and the link while it rings
@@ -50,7 +48,6 @@
 #include "xiaotai/framework.h"
 #include "xiaotai/media_control.h"
 #include "xiaotai/port/err.h"
-#include "xiaotai/rtc_backend.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -75,19 +72,15 @@ extern "C" {
 #define XIAOTAI_CALL_PRESENCE_EVENT "presence.changed"
 
 #define XIAOTAI_CALL_PEER_MAX 48U    /* with the terminator */
-#define XIAOTAI_CALL_TOKEN_MAX 128U  /* with the terminator */
 #define XIAOTAI_CALL_OUTBOX 8U
-/* While the RTC stack runs, a backend that queues its upcalls (the poll op of
- * xiaotai/rtc_backend.h) is polled on the owner task this often. */
-#define XIAOTAI_CALL_POLL_MS 10U
 /* Largest video frame xiaotai_call_send_video() takes (bytes). */
 #define XIAOTAI_CALL_VIDEO_MAX (512U * 1024U)
 
 /* One video frame of the call, out or in: a coded picture and how it is
- * coded (xiaotai/rtc_backend.h: H.264 Annex-B access unit or one JPEG). The
+ * coded (H.264 Annex-B access unit or one JPEG). The
  * bytes are the caller's (out) or valid during the callback only (in). */
 typedef struct {
-    xiaotai_rtc_video_codec_t codec;
+    xiaotai_video_mode_t codec;
     bool key;                 /* H.264: SPS + PPS + IDR; MJPEG: always */
     uint32_t timestamp_ms;
     const uint8_t *data;
@@ -120,13 +113,6 @@ typedef enum {
 } xiaotai_call_end_t;
 
 typedef struct {
-    /* The RTC backend; the module owns its session. ops NULL: no media, every
-     * accept and dial ends as FAILED. */
-    xiaotai_rtc_backend_t backend;
-    /* Passed to the RTC stack when the module starts; copied. */
-    const char *device_id;       /* required with a backend */
-    const char *device_secret;   /* may be NULL */
-    const char *endpoint;        /* may be NULL */
     /* Default 45000. */
     uint32_t ring_timeout_ms;
     /* [owner] The call's audio as it arrives: board PCM, 16 kHz mono (two
@@ -145,10 +131,8 @@ typedef struct {
     void *video_key_ctx;
 } xiaotai_call_config_t;
 
-/* [glue] Before xiaotai_framework_start(); copied. NULL: no backend and the
- * defaults. XIAOTAI_ERR_INVALID_ARG: a backend without a mandatory op, a
- * missing device_id with a backend or a string beyond its limit;
- * XIAOTAI_ERR_INVALID_STATE while the module runs. */
+/* [glue] Copy offline options before framework start. NULL restores defaults.
+ * XIAOTAI_ERR_INVALID_STATE while running or already configured for cloud. */
 xiaotai_err_t xiaotai_call_configure(const xiaotai_call_config_t *config);
 
 struct xiaotai_cloud_service_session;
@@ -179,13 +163,12 @@ xiaotai_err_t xiaotai_call_dial_ref(const char *peer, const struct xiaotai_cloud
 /* [glue] The module, named "call", ranked 3 (an "ai" module ranks 1). */
 const xiaotai_module_t *xiaotai_call_module(void);
 
-/* [owner] An incoming call from peer; token goes to the RTC stack on accept
- * (may be NULL). *session receives the new call. XIAOTAI_ERR_BUSY: a call
- * exists (refused and counted). */
-xiaotai_err_t xiaotai_call_announce(const char *peer, const char *token, uint32_t *session);
-/* [owner] An outgoing call: takes the audio (preempting what ranks below).
+/* [owner] An offline incoming call from peer. *session receives the new call.
+ * XIAOTAI_ERR_BUSY: a call exists (refused and counted). */
+xiaotai_err_t xiaotai_call_announce(const char *peer, uint32_t *session);
+/* [owner] An offline outgoing call: takes the audio (preempting what ranks below).
  * XIAOTAI_ERR_BUSY: a call exists or the audio is not given. */
-xiaotai_err_t xiaotai_call_dial(const char *peer, const char *token, uint32_t *session);
+xiaotai_err_t xiaotai_call_dial(const char *peer, uint32_t *session);
 /* [owner] Accepts a RINGING or WAITING call. From WAITING it takes the audio
  * first; XIAOTAI_ERR_BUSY when that is refused, and the call keeps waiting. */
 xiaotai_err_t xiaotai_call_accept(uint32_t session);
@@ -196,19 +179,19 @@ xiaotai_err_t xiaotai_call_reject(uint32_t session);
 xiaotai_err_t xiaotai_call_hangup(uint32_t session);
 /* [owner] The caller of a RINGING or WAITING call gave up (END_PEER_CANCEL). */
 xiaotai_err_t xiaotai_call_peer_cancel(uint32_t session);
-/* [owner] One board frame of the microphone (XIAOTAI_MEDIA_BOARD_FRAME
+/* [owner] Offline microphone input, one board frame (XIAOTAI_MEDIA_BOARD_FRAME
  * samples, 16 kHz mono) for the TALKING call: encoded to one PCMA 8 kHz frame
  * (xiaotai/media.h) and sent. XIAOTAI_ERR_INVALID_STATE when no call talks;
- * XIAOTAI_ERR_INVALID_SIZE for another length; XIAOTAI_ERR_BUSY when the RTC
- * stack's buffer is full (the frame is dropped and counted). */
+ * XIAOTAI_ERR_INVALID_SIZE for another length; XIAOTAI_ERR_BUSY when the simulator
+ * queue is full. Cloud calls use the media pipeline. */
 xiaotai_err_t xiaotai_call_send_audio(const int16_t *pcm, size_t samples);
-/* [owner] One coded video frame for the TALKING call, sent as is (the board's
- * encoder made it; this layer neither decodes nor copies it). A call's video
+/* [owner] One coded video frame for a TALKING offline call. Cloud calls use
+ * the media pipeline and return XIAOTAI_ERR_NOT_SUPPORTED here. Video
  * starts with a key frame, and after a frame the stack could not take (BUSY)
  * it waits for the next key frame: until then other frames are refused with
  * XIAOTAI_ERR_INVALID_STATE and counted (video_waiting_key).
  * XIAOTAI_ERR_INVALID_STATE also when no call talks; XIAOTAI_ERR_NOT_SUPPORTED
- * for a codec the RTC backend does not carry; XIAOTAI_ERR_INVALID_SIZE for 0
+ * for a codec the simulator does not support; XIAOTAI_ERR_INVALID_SIZE for 0
  * or more than XIAOTAI_CALL_VIDEO_MAX bytes; XIAOTAI_ERR_INVALID_ARG for an
  * MJPEG frame that is not a whole JPEG (xiaotai/mjpeg.h: SOI first, EOI last;
  * counted, video_rejected); XIAOTAI_ERR_BUSY when the stack's buffer is full
@@ -217,8 +200,8 @@ xiaotai_err_t xiaotai_call_send_audio(const int16_t *pcm, size_t samples);
 xiaotai_err_t xiaotai_call_send_video(const xiaotai_call_video_t *frame);
 /* [owner] Asks the peer of the TALKING call for a key frame of its video (to
  * recover a broken picture). XIAOTAI_ERR_INVALID_STATE when no call talks;
- * XIAOTAI_ERR_NOT_SUPPORTED when the RTC backend carries no such request;
- * otherwise the stack's answer. */
+ * XIAOTAI_ERR_NOT_SUPPORTED when key requests are unavailable;
+ * XIAOTAI_OK indicates local acceptance of the request. */
 xiaotai_err_t xiaotai_call_request_key(void);
 
 typedef struct {
@@ -239,7 +222,7 @@ typedef struct {
     uint32_t media_opens, media_closes;
     uint32_t frames_sent, frames_received; /* PCMA frames */
     uint32_t frames_dropped;  /* not sent (stack busy or failed), or arrived for no talking call */
-    uint32_t polled;          /* RTC upcalls delivered by the poll timer */
+    uint32_t polled;          /* simulated frames delivered by the poll timer */
     /* Video of the calls. */
     uint32_t video_sent, video_keys_sent, video_received, video_keys_received;
     uint32_t video_dropped;      /* not sent (stack busy or failed), or arrived for no talking call */

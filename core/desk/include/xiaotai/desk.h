@@ -28,7 +28,7 @@
  * announced again is not repeated. Both reach the front end through say.
  *
  * Plain C on the public framework (common/framework), core/call, core/ai_chat,
- * core/protocol, core/contacts, net/rtc and port headers only; the same source runs in the Windows sample and on the
+ * core/protocol, core/contacts, net/api and port headers only; the same source runs in the Windows sample and on the
  * boards. */
 #include <stddef.h>
 #include <stdint.h>
@@ -79,11 +79,10 @@ typedef void (*xiaotai_desk_say_fn)(const char *text, void *ctx);
  * runs; a later call replaces it. */
 const xiaotai_module_t *xiaotai_desk_module(xiaotai_desk_say_fn say, void *ctx);
 
-/* [glue] Before xiaotai_framework_start(): gives the call module the desk's
- * loopback RTC backend (xiaotai/rtc_loopback.h, no network) and the desk's
- * ring time, and the intercom room its own loopback link (the room's audio
- * back in xiaotai_desk_heard()). A product with a real RTC package configures
- * the call and intercom modules itself instead. */
+/* [glue] Before framework start, attach separate offline simulators for
+ * calls and rooms and set the desk ring time. Room audio is available
+ * through xiaotai_desk_heard(). Cloud products configure both sessions
+ * directly. */
 xiaotai_err_t xiaotai_desk_use_loopback(void);
 
 /* A protocol frame (xiaotai/protocol.h) on its way to the desk: the event's

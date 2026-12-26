@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-/* Call module over the loopback RTC backend on the real framework: the audio
+/* Call module over the offline simulator on the real framework: the audio
  * lease, phone-like call waiting during an AI session (accept ends the AI,
  * reject keeps it), refused concurrent sessions, stale generations and late
  * RTC results, missed calls, presence going offline, preemption, and ends
@@ -145,8 +145,8 @@ static const char *current_activity(void)
     return s_current_name ? s_current_name : "";
 }
 
-static void do_announce(void) { s_result = xiaotai_call_announce("peer-a", "tok", &s_session); }
-static void do_dial(void) { s_result = xiaotai_call_dial("peer-b", NULL, &s_session); }
+static void do_announce(void) { s_result = xiaotai_call_announce("peer-a", &s_session); }
+static void do_dial(void) { s_result = xiaotai_call_dial("peer-b", &s_session); }
 static void do_accept(void) { s_result = xiaotai_call_accept(s_session); }
 static void do_reject(void) { s_result = xiaotai_call_reject(s_session); }
 static void do_hangup(void) { s_result = xiaotai_call_hangup(s_session); }
@@ -392,7 +392,7 @@ static void burst(void)
     while (xiaotai_event_emit(FILLER, &args, NULL, 0) == XIAOTAI_OK) {
     }
     for (int i = 0; i < 2; ++i) {
-        CHECK(xiaotai_call_announce("peer-a", NULL, &s_burst[i]) == XIAOTAI_OK);
+        CHECK(xiaotai_call_announce("peer-a", &s_burst[i]) == XIAOTAI_OK);
         CHECK(xiaotai_call_reject(s_burst[i]) == XIAOTAI_OK);
     }
 }
@@ -554,13 +554,13 @@ static void send_video(void) { s_result = xiaotai_call_send_video(&s_video); }
 static void peer_broken_jpeg(void)
 {
     static const uint8_t cut[] = {0xff, 0xd8, 0xff, 0xe0, 0, 0x10};
-    const xiaotai_call_video_t frame = {.key = true, .codec = XIAOTAI_RTC_VIDEO_MJPEG,
+    const xiaotai_call_video_t frame = {.key = true, .codec = XIAOTAI_VIDEO_MJPEG,
                                         .data = cut, .size = sizeof cut};
     s_loop.picture(&frame);
     s_result = XIAOTAI_OK;
 }
 
-static xiaotai_err_t video(xiaotai_rtc_video_codec_t codec, bool key, const uint8_t *data, size_t size)
+static xiaotai_err_t video(xiaotai_video_mode_t codec, bool key, const uint8_t *data, size_t size)
 {
     s_video = (xiaotai_call_video_t){.codec = codec, .key = key, .timestamp_ms = 40U * s_videos, .data = data,
                                      .size = size};
@@ -571,35 +571,35 @@ static xiaotai_err_t video(xiaotai_rtc_video_codec_t codec, bool key, const uint
 static void video_end_to_end(void)
 {
     const xiaotai_call_status_t before = status();
-    CHECK(video(XIAOTAI_RTC_VIDEO_H264, true, KEY_AU, sizeof KEY_AU) == XIAOTAI_ERR_INVALID_STATE); /* no call */
+    CHECK(video(XIAOTAI_VIDEO_H264, true, KEY_AU, sizeof KEY_AU) == XIAOTAI_ERR_INVALID_STATE); /* no call */
     on_owner(do_announce);
     const uint32_t v = s_session;
     on_owner(do_accept);
     CHECK(s_result == XIAOTAI_OK && status().state == XIAOTAI_CALL_TALKING);
 
     /* The call's video starts with a key frame. */
-    CHECK(video(XIAOTAI_RTC_VIDEO_H264, false, DELTA_AU, sizeof DELTA_AU) == XIAOTAI_ERR_INVALID_STATE);
-    CHECK(video(XIAOTAI_RTC_VIDEO_H264, true, KEY_AU, sizeof KEY_AU) == XIAOTAI_OK);
-    CHECK(s_videos == 1 && s_last_video.codec == XIAOTAI_RTC_VIDEO_H264 && s_last_video.key &&
+    CHECK(video(XIAOTAI_VIDEO_H264, false, DELTA_AU, sizeof DELTA_AU) == XIAOTAI_ERR_INVALID_STATE);
+    CHECK(video(XIAOTAI_VIDEO_H264, true, KEY_AU, sizeof KEY_AU) == XIAOTAI_OK);
+    CHECK(s_videos == 1 && s_last_video.codec == XIAOTAI_VIDEO_H264 && s_last_video.key &&
           s_seen_video_size == sizeof KEY_AU && !memcmp(s_seen_video, KEY_AU, sizeof KEY_AU));
-    CHECK(video(XIAOTAI_RTC_VIDEO_H264, false, DELTA_AU, sizeof DELTA_AU) == XIAOTAI_OK);
+    CHECK(video(XIAOTAI_VIDEO_H264, false, DELTA_AU, sizeof DELTA_AU) == XIAOTAI_OK);
     CHECK(s_videos == 2 && !s_last_video.key && s_last_video.timestamp_ms == 40);
-    CHECK(video(XIAOTAI_RTC_VIDEO_MJPEG, true, JPEG, sizeof JPEG) == XIAOTAI_OK);
-    CHECK(s_videos == 3 && s_last_video.codec == XIAOTAI_RTC_VIDEO_MJPEG && !memcmp(s_seen_video, JPEG, sizeof JPEG));
+    CHECK(video(XIAOTAI_VIDEO_MJPEG, true, JPEG, sizeof JPEG) == XIAOTAI_OK);
+    CHECK(s_videos == 3 && s_last_video.codec == XIAOTAI_VIDEO_MJPEG && !memcmp(s_seen_video, JPEG, sizeof JPEG));
 
     /* Broken MJPEG frames are refused, not carried: cut at either end, or
      * another codec's bytes; one arriving from the peer never reaches video_out. */
-    CHECK(video(XIAOTAI_RTC_VIDEO_MJPEG, true, JPEG + 2, sizeof JPEG - 2) == XIAOTAI_ERR_INVALID_ARG);
-    CHECK(video(XIAOTAI_RTC_VIDEO_MJPEG, true, JPEG, sizeof JPEG - 2) == XIAOTAI_ERR_INVALID_ARG);
-    CHECK(video(XIAOTAI_RTC_VIDEO_MJPEG, true, KEY_AU, sizeof KEY_AU) == XIAOTAI_ERR_INVALID_ARG);
-    CHECK(video(XIAOTAI_RTC_VIDEO_MJPEG, true, JPEG, 3) == XIAOTAI_ERR_INVALID_ARG);
+    CHECK(video(XIAOTAI_VIDEO_MJPEG, true, JPEG + 2, sizeof JPEG - 2) == XIAOTAI_ERR_INVALID_ARG);
+    CHECK(video(XIAOTAI_VIDEO_MJPEG, true, JPEG, sizeof JPEG - 2) == XIAOTAI_ERR_INVALID_ARG);
+    CHECK(video(XIAOTAI_VIDEO_MJPEG, true, KEY_AU, sizeof KEY_AU) == XIAOTAI_ERR_INVALID_ARG);
+    CHECK(video(XIAOTAI_VIDEO_MJPEG, true, JPEG, 3) == XIAOTAI_ERR_INVALID_ARG);
     on_owner(peer_broken_jpeg);
     CHECK(s_videos == 3);
     /* Refused without sending: no codec, empty, too big. */
-    CHECK(video(XIAOTAI_RTC_VIDEO_NONE, true, KEY_AU, sizeof KEY_AU) == XIAOTAI_ERR_NOT_SUPPORTED);
-    CHECK(video((xiaotai_rtc_video_codec_t)9, true, KEY_AU, sizeof KEY_AU) == XIAOTAI_ERR_NOT_SUPPORTED);
-    CHECK(video(XIAOTAI_RTC_VIDEO_H264, true, KEY_AU, 0) == XIAOTAI_ERR_INVALID_SIZE);
-    CHECK(video(XIAOTAI_RTC_VIDEO_H264, true, KEY_AU, XIAOTAI_CALL_VIDEO_MAX + 1U) == XIAOTAI_ERR_INVALID_SIZE);
+    CHECK(video(XIAOTAI_VIDEO_OFF, true, KEY_AU, sizeof KEY_AU) == XIAOTAI_ERR_NOT_SUPPORTED);
+    CHECK(video((xiaotai_video_mode_t)9, true, KEY_AU, sizeof KEY_AU) == XIAOTAI_ERR_NOT_SUPPORTED);
+    CHECK(video(XIAOTAI_VIDEO_H264, true, KEY_AU, 0) == XIAOTAI_ERR_INVALID_SIZE);
+    CHECK(video(XIAOTAI_VIDEO_H264, true, KEY_AU, XIAOTAI_CALL_VIDEO_MAX + 1U) == XIAOTAI_ERR_INVALID_SIZE);
     CHECK(s_videos == 3);
 
     /* A frame the stack cannot take breaks the chain: deltas wait for the
@@ -607,13 +607,13 @@ static void video_end_to_end(void)
     static uint8_t big[1024];
     memcpy(big, KEY_AU, sizeof KEY_AU);
     on_owner(defer_on);
-    CHECK(video(XIAOTAI_RTC_VIDEO_H264, true, big, sizeof big) == XIAOTAI_ERR_INVALID_SIZE);
+    CHECK(video(XIAOTAI_VIDEO_H264, true, big, sizeof big) == XIAOTAI_ERR_INVALID_SIZE);
     on_owner(defer_off);
-    CHECK(video(XIAOTAI_RTC_VIDEO_H264, false, DELTA_AU, sizeof DELTA_AU) == XIAOTAI_ERR_INVALID_STATE);
-    CHECK(video(XIAOTAI_RTC_VIDEO_H264, true, KEY_AU, sizeof KEY_AU) == XIAOTAI_OK && s_videos == 4);
+    CHECK(video(XIAOTAI_VIDEO_H264, false, DELTA_AU, sizeof DELTA_AU) == XIAOTAI_ERR_INVALID_STATE);
+    CHECK(video(XIAOTAI_VIDEO_H264, true, KEY_AU, sizeof KEY_AU) == XIAOTAI_OK && s_videos == 4);
 
     on_owner(do_hangup);
-    CHECK(video(XIAOTAI_RTC_VIDEO_H264, true, KEY_AU, sizeof KEY_AU) == XIAOTAI_ERR_INVALID_STATE);
+    CHECK(video(XIAOTAI_VIDEO_H264, true, KEY_AU, sizeof KEY_AU) == XIAOTAI_ERR_INVALID_STATE);
     const xiaotai_call_status_t st = status();
     CHECK(st.video_sent == before.video_sent + 4U && st.video_keys_sent == before.video_keys_sent + 3U);
     CHECK(st.video_received == before.video_received + 4U && st.video_keys_received == before.video_keys_received + 3U);
@@ -658,19 +658,19 @@ static void video_key_requests(void)
     const uint32_t k = s_session;
     on_owner(do_accept);
     CHECK(s_result == XIAOTAI_OK && status().state == XIAOTAI_CALL_TALKING);
-    CHECK(video(XIAOTAI_RTC_VIDEO_H264, true, KEY_AU, sizeof KEY_AU) == XIAOTAI_OK);
-    CHECK(video(XIAOTAI_RTC_VIDEO_H264, false, DELTA_AU, sizeof DELTA_AU) == XIAOTAI_OK);
+    CHECK(video(XIAOTAI_VIDEO_H264, true, KEY_AU, sizeof KEY_AU) == XIAOTAI_OK);
+    CHECK(video(XIAOTAI_VIDEO_H264, false, DELTA_AU, sizeof DELTA_AU) == XIAOTAI_OK);
 
     on_owner(do_request_key);
     CHECK(s_result == XIAOTAI_OK && s_key_asks == 1 && s_loop.key_requests == 1);
-    CHECK(video(XIAOTAI_RTC_VIDEO_H264, false, DELTA_AU, sizeof DELTA_AU) == XIAOTAI_ERR_INVALID_STATE);
-    CHECK(video(XIAOTAI_RTC_VIDEO_H264, true, KEY_AU, sizeof KEY_AU) == XIAOTAI_OK && s_last_video.key);
-    CHECK(video(XIAOTAI_RTC_VIDEO_H264, false, DELTA_AU, sizeof DELTA_AU) == XIAOTAI_OK);
+    CHECK(video(XIAOTAI_VIDEO_H264, false, DELTA_AU, sizeof DELTA_AU) == XIAOTAI_ERR_INVALID_STATE);
+    CHECK(video(XIAOTAI_VIDEO_H264, true, KEY_AU, sizeof KEY_AU) == XIAOTAI_OK && s_last_video.key);
+    CHECK(video(XIAOTAI_VIDEO_H264, false, DELTA_AU, sizeof DELTA_AU) == XIAOTAI_OK);
 
     on_owner(loop_peer_key);
     CHECK(s_result == XIAOTAI_OK && s_key_asks == 2);
-    CHECK(video(XIAOTAI_RTC_VIDEO_H264, false, DELTA_AU, sizeof DELTA_AU) == XIAOTAI_ERR_INVALID_STATE);
-    CHECK(video(XIAOTAI_RTC_VIDEO_H264, true, KEY_AU, sizeof KEY_AU) == XIAOTAI_OK);
+    CHECK(video(XIAOTAI_VIDEO_H264, false, DELTA_AU, sizeof DELTA_AU) == XIAOTAI_ERR_INVALID_STATE);
+    CHECK(video(XIAOTAI_VIDEO_H264, true, KEY_AU, sizeof KEY_AU) == XIAOTAI_OK);
 
     on_owner(do_hangup);
     on_owner(do_request_key);
@@ -688,7 +688,7 @@ static void video_key_requests(void)
     printf("core_call: key frames on request: 2 asked of us (1 ours reflected, 1 the peer's), deltas held until each key\n");
 }
 
-static void without_backend(void)
+static void without_simulator(void)
 {
     CHECK(xiaotai_call_configure(NULL) == XIAOTAI_OK);
     CHECK(xiaotai_framework_start(&s_framework) == XIAOTAI_OK);
@@ -703,14 +703,6 @@ static void without_backend(void)
 
 static void configuration(void)
 {
-    xiaotai_call_config_t config = {.device_id = "dev", .backend.ops = &(xiaotai_rtc_backend_ops_t){0}};
-    CHECK(xiaotai_call_configure(&config) == XIAOTAI_ERR_INVALID_ARG);
-    char longer[200];
-    memset(longer, 'x', sizeof longer - 1);
-    longer[sizeof longer - 1] = 0;
-    CHECK(xiaotai_call_configure(&(xiaotai_call_config_t){.device_id = longer}) == XIAOTAI_ERR_INVALID_ARG);
-    CHECK(xiaotai_call_configure(&(xiaotai_call_config_t){.endpoint = longer}) == XIAOTAI_ERR_INVALID_ARG);
-    CHECK(xiaotai_call_configure(&(xiaotai_call_config_t){.device_secret = longer}) == XIAOTAI_ERR_INVALID_ARG);
     CHECK(xiaotai_call_configure_cloud(NULL) == XIAOTAI_ERR_INVALID_ARG);
     CHECK(xiaotai_call_configure_cloud(&(xiaotai_call_cloud_config_t){0}) == XIAOTAI_ERR_INVALID_ARG);
     CHECK(!strcmp(xiaotai_call_end_name(XIAOTAI_CALL_END_SYSTEM), "system"));
@@ -728,11 +720,11 @@ int main(void)
 
     /* Not running yet. */
     uint32_t session = 7;
-    CHECK(xiaotai_call_announce("p", NULL, &session) == XIAOTAI_ERR_INVALID_STATE && session == 0);
-    CHECK(xiaotai_call_announce("", NULL, &session) == XIAOTAI_ERR_INVALID_ARG);
+    CHECK(xiaotai_call_announce("p", &session) == XIAOTAI_ERR_INVALID_STATE && session == 0);
+    CHECK(xiaotai_call_announce("", &session) == XIAOTAI_ERR_INVALID_ARG);
 
     const xiaotai_call_config_t config = {
-        .device_id = "dev", .ring_timeout_ms = RING_MS,
+        .ring_timeout_ms = RING_MS,
         .audio_out = audio_out, .video_out = video_out, .video_key = video_key};
     CHECK(xiaotai_call_configure(&config) == XIAOTAI_OK);
     call_use_sim(&s_loop);
@@ -756,7 +748,7 @@ int main(void)
     CHECK(final.media_opens == final.connected && final.media_closes == final.media_opens);
     CHECK(final.notices_lost == 0 && final.ended == final.announced + final.dialled);
     xiaotai_framework_reset();
-    without_backend();
+    without_simulator();
     printf("core_call: %lu calls, %lu waiting notices, %lu retried notices, 0 lost\n",
            (unsigned long)(final.announced + final.dialled), (unsigned long)final.waiting_notices,
            (unsigned long)final.notices_retried);

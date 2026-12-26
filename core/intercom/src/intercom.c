@@ -462,8 +462,6 @@ xiaotai_err_t xiaotai_intercom_configure(const xiaotai_intercom_config_t *config
 {
     if ((s.running && xiaotai_framework_active()) || (!s.running && g.cloud)) return XIAOTAI_ERR_INVALID_STATE;
     const xiaotai_intercom_config_t none = {0};
-    if (config && (config->backend.ops ||
-        (config->device_id && strlen(config->device_id) >= XIAOTAI_INTERCOM_ID_MAX))) return XIAOTAI_ERR_INVALID_ARG;
     s.running = false;
     g.configured = config != NULL;
     g.cloud = NULL;
