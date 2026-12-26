@@ -7,6 +7,9 @@
 #endif
 #include "xiaotai/port/os.h"
 #include <sys/resource.h>
+#include <sys/syscall.h>
+#include <limits.h>
+#include <linux/futex.h>
 #include <unistd.h>
 
 #include <errno.h>
@@ -63,11 +66,14 @@ typedef struct {
 } posix_signal_t;
 
 typedef struct {
-    pthread_mutex_t mutex;
-    pthread_cond_t changed;
+    pthread_mutex_t reader, writer;
     uint8_t *items;
-    size_t depth, item_size, head, count;
+    size_t item_size;
+    uint32_t depth, head, tail;
+    _Atomic uint32_t count;
 } posix_queue_t;
+_Static_assert(sizeof(((posix_queue_t *)0)->count) == sizeof(uint32_t) &&
+               _Alignof(_Atomic uint32_t) >= 4, "Linux futex needs an aligned 32-bit counter");
 
 typedef struct {
     pthread_mutex_t mutex;
@@ -386,11 +392,10 @@ xiaotai_err_t xiaotai_mutex_init(xiaotai_mutex_t *mutex_)
 /* uClibc lacks pthread_mutex_clocklock. Use the same monotonic endpoint
  * for acquiring the mutex and for subsequent condition waits. Never take
  * a sleeping lock or enter a condition wait in a poll. */
-static bool lock_by(pthread_mutex_t *lock, uint32_t timeout_ms, struct timespec *until)
+static bool lock_until(pthread_mutex_t *lock, uint32_t timeout_ms, const struct timespec *until)
 {
     if (!timeout_ms) return pthread_mutex_trylock(lock) == 0;
     if (timeout_ms == XIAOTAI_WAIT_FOREVER) return pthread_mutex_lock(lock) == 0;
-    *until = deadline(timeout_ms);
 #if defined(__GLIBC_PREREQ) && !defined(__UCLIBC__)
 #if __GLIBC_PREREQ(2, 30)
     /* Keep kernel priority inheritance while waiting on a contended PI mutex. */
@@ -408,9 +413,15 @@ static bool lock_by(pthread_mutex_t *lock, uint32_t timeout_ms, struct timespec 
         if (remaining <= 0) return false;
         struct timespec pause = {.tv_nsec = remaining < 1000000 ? (long)remaining : 1000000};
         if (nanosleep(&pause, NULL) && errno != EINTR) return false;
-        if (clock_gettime(CLOCK_MONOTONIC, &now) || now.tv_sec > until->tv_sec ||
-            (now.tv_sec == until->tv_sec && now.tv_nsec >= until->tv_nsec)) return false;
+        /* Try once after sleeping, even on the last tick. Only a further
+         * sleep requires time remaining on the original deadline. */
     }
+}
+
+static bool lock_by(pthread_mutex_t *lock, uint32_t timeout_ms, struct timespec *until)
+{
+    if (timeout_ms && timeout_ms != XIAOTAI_WAIT_FOREVER) *until = deadline(timeout_ms);
+    return lock_until(lock, timeout_ms, until);
 }
 
 bool xiaotai_mutex_lock(xiaotai_mutex_t *mutex_, uint32_t timeout_ms)
@@ -475,89 +486,129 @@ xiaotai_err_t xiaotai_queue_init(xiaotai_queue_t *queue_, size_t depth, size_t i
                                  xiaotai_mem_kind_t storage)
 {
     posix_queue_t *queue = POSIX(queue, queue_);
-    if (!queue || depth == 0 || item_size == 0 || depth > SIZE_MAX / item_size) return XIAOTAI_ERR_INVALID_ARG;
+    if (!queue || !depth || !item_size || depth > UINT32_MAX || depth > SIZE_MAX / item_size)
+        return XIAOTAI_ERR_INVALID_ARG;
     memset(queue, 0, sizeof(*queue));
     queue->items = xiaotai_mem_alloc(storage, depth * item_size);
     if (!queue->items) return XIAOTAI_ERR_NO_MEM;
     queue->depth = depth;
     queue->item_size = item_size;
-    if (!wait_pair_init(&queue->mutex, &queue->changed)) {
-        xiaotai_mem_free(queue->items);
-        queue->items = NULL;
-        return XIAOTAI_FAIL;
+    atomic_init(&queue->count, 0);
+    if (!pthread_mutex_init(&queue->reader, NULL)) {
+        if (!pthread_mutex_init(&queue->writer, NULL)) return XIAOTAI_OK;
+        pthread_mutex_destroy(&queue->reader);
     }
-    return XIAOTAI_OK;
+    xiaotai_mem_free(queue->items);
+    queue->items = NULL;
+    return XIAOTAI_FAIL;
 }
 
-/* Return with the lock held only when the requested slot is available. */
-static bool queue_acquire(posix_queue_t *queue, bool sending, uint32_t timeout_ms)
+/* A polling producer must not lose an available slot to a consumer that
+ * is copying a different slot or going to sleep. Each end owns one index.
+ * Publish after the copy and retire after the wipe, via the atomic count.
+ * Only reset and overwrite take both locks, always reader before writer. */
+static void queue_wake(posix_queue_t *q)
 {
-    struct timespec until;
-    if (!lock_by(&queue->mutex, timeout_ms, &until)) return false;
-    while (sending ? queue->count == queue->depth : queue->count == 0) {
-        if (!wait_more(&queue->changed, &queue->mutex, timeout_ms, &until)) {
-            pthread_mutex_unlock(&queue->mutex);
-            return false;
-        }
+    /* Both ends wait on the same word. Wake all on boundary transitions
+     * so the kernel cannot select only waiters from the wrong end. */
+    syscall(SYS_futex, &q->count, FUTEX_WAKE_PRIVATE, INT_MAX, NULL, NULL, 0);
+}
+
+static void queue_publish(posix_queue_t *q)
+{
+    if (!atomic_fetch_add(&q->count, 1)) queue_wake(q);
+}
+
+/* Compare and sleep atomically after releasing the endpoint lock. A change
+ * before the syscall yields EAGAIN. Retry with the original monotonic limit. */
+static bool queue_wait(posix_queue_t *q, uint32_t expected, uint32_t timeout_ms,
+                       const struct timespec *until)
+{
+    if (!timeout_ms) return false;
+    const struct timespec *end = timeout_ms == XIAOTAI_WAIT_FOREVER ? NULL : until;
+#if defined(SYS_futex_time64) && __SIZEOF_LONG__ == 4
+    if (end && sizeof(time_t) > sizeof(long)) {
+        /* A 32-bit libc timespec can contain padding next to tv_nsec. */
+        int64_t stamp[2] = {end->tv_sec, end->tv_nsec};
+        long rc = syscall(SYS_futex_time64, &q->count, FUTEX_WAIT_BITSET_PRIVATE,
+                          expected, stamp, NULL, FUTEX_BITSET_MATCH_ANY);
+        if (!rc || errno == EAGAIN || errno == EINTR) return true;
+        if (errno != ENOSYS || stamp[0] > INT32_MAX) return false;
+        long legacy[2] = {(long)stamp[0], (long)stamp[1]};
+        rc = syscall(SYS_futex, &q->count, FUTEX_WAIT_BITSET_PRIVATE, expected,
+                     legacy, NULL, FUTEX_BITSET_MATCH_ANY);
+        return !rc || errno == EAGAIN || errno == EINTR;
     }
-    return true;
+#endif
+    long rc = syscall(SYS_futex, &q->count, FUTEX_WAIT_BITSET_PRIVATE, expected,
+                      end, NULL, FUTEX_BITSET_MATCH_ANY);
+    return !rc || errno == EAGAIN || errno == EINTR;
 }
 
 bool xiaotai_queue_send(xiaotai_queue_t *queue_, const void *item, uint32_t timeout_ms)
 {
-    posix_queue_t *queue = POSIX(queue, queue_);
-    if (!queue_acquire(queue, true, timeout_ms)) return false;
-    const size_t tail = (queue->head + queue->count) % queue->depth;
-    memcpy(queue->items + tail * queue->item_size, item, queue->item_size);
-    ++queue->count;
-    pthread_cond_broadcast(&queue->changed);
-    pthread_mutex_unlock(&queue->mutex);
+    posix_queue_t *q = POSIX(queue, queue_);
+    struct timespec until;
+    if (!lock_by(&q->writer, timeout_ms, &until)) return false;
+    while (atomic_load(&q->count) == q->depth) {
+        pthread_mutex_unlock(&q->writer);
+        if (!queue_wait(q, q->depth, timeout_ms, &until) ||
+            !lock_until(&q->writer, timeout_ms, &until)) return false;
+    }
+    memcpy(q->items + q->tail * q->item_size, item, q->item_size);
+    q->tail = (q->tail + 1) % q->depth;
+    queue_publish(q);
+    pthread_mutex_unlock(&q->writer);
     return true;
 }
 
 void xiaotai_queue_overwrite(xiaotai_queue_t *queue_, const void *item)
 {
-    posix_queue_t *queue = POSIX(queue, queue_);
-    pthread_mutex_lock(&queue->mutex);
-    queue->head = 0;
-    queue->count = 1;
-    memcpy(queue->items, item, queue->item_size);
-    pthread_cond_broadcast(&queue->changed);
-    pthread_mutex_unlock(&queue->mutex);
+    posix_queue_t *q = POSIX(queue, queue_);
+    pthread_mutex_lock(&q->reader);
+    pthread_mutex_lock(&q->writer);
+    memcpy(q->items, item, q->item_size);
+    if (!atomic_load(&q->count)) queue_publish(q);
+    pthread_mutex_unlock(&q->writer);
+    pthread_mutex_unlock(&q->reader);
 }
 
 bool xiaotai_queue_receive(xiaotai_queue_t *queue_, void *item, uint32_t timeout_ms)
 {
-    posix_queue_t *queue = POSIX(queue, queue_);
-    if (!queue_acquire(queue, false, timeout_ms)) return false;
-    uint8_t *slot = queue->items + queue->head * queue->item_size;
-    memcpy(item, slot, queue->item_size);
+    posix_queue_t *q = POSIX(queue, queue_);
+    struct timespec until;
+    if (!lock_by(&q->reader, timeout_ms, &until)) return false;
+    while (!atomic_load(&q->count)) {
+        pthread_mutex_unlock(&q->reader);
+        if (!queue_wait(q, 0, timeout_ms, &until) ||
+            !lock_until(&q->reader, timeout_ms, &until)) return false;
+    }
+    uint8_t *slot = q->items + q->head * q->item_size;
+    memcpy(item, slot, q->item_size);
     /* Credentials must not linger in a vacant ring slot. */
-    memset(slot, 0, queue->item_size);
-    queue->head = (queue->head + 1) % queue->depth;
-    --queue->count;
-    pthread_cond_broadcast(&queue->changed);
-    pthread_mutex_unlock(&queue->mutex);
+    memset(slot, 0, q->item_size);
+    q->head = (q->head + 1) % q->depth;
+    if (atomic_fetch_sub(&q->count, 1) == q->depth) queue_wake(q);
+    pthread_mutex_unlock(&q->reader);
     return true;
 }
 
 size_t xiaotai_queue_count(xiaotai_queue_t *queue_)
 {
-    posix_queue_t *queue = POSIX(queue, queue_);
-    pthread_mutex_lock(&queue->mutex);
-    const size_t count = queue->count;
-    pthread_mutex_unlock(&queue->mutex);
-    return count;
+    return atomic_load(&POSIX(queue, queue_)->count);
 }
 
 void xiaotai_queue_reset(xiaotai_queue_t *queue_)
 {
-    posix_queue_t *queue = POSIX(queue, queue_);
-    pthread_mutex_lock(&queue->mutex);
-    memset(queue->items, 0, queue->depth * queue->item_size);
-    queue->head = queue->count = 0;
-    pthread_cond_broadcast(&queue->changed);
-    pthread_mutex_unlock(&queue->mutex);
+    posix_queue_t *q = POSIX(queue, queue_);
+    pthread_mutex_lock(&q->reader);
+    pthread_mutex_lock(&q->writer);
+    memset(q->items, 0, q->depth * q->item_size);
+    q->head = q->tail = 0;
+    atomic_store(&q->count, 0);
+    queue_wake(q);
+    pthread_mutex_unlock(&q->writer);
+    pthread_mutex_unlock(&q->reader);
 }
 
 void xiaotai_queue_deinit(xiaotai_queue_t *queue_)
@@ -568,8 +619,8 @@ void xiaotai_queue_deinit(xiaotai_queue_t *queue_)
     if (p) for (size_t n = queue->depth * queue->item_size; n; --n) *p++ = 0;
     xiaotai_mem_free(queue->items);
     queue->items = NULL;
-    pthread_cond_destroy(&queue->changed);
-    pthread_mutex_destroy(&queue->mutex);
+    pthread_mutex_destroy(&queue->writer);
+    pthread_mutex_destroy(&queue->reader);
 }
 
 #ifndef XIAOTAI_PORT_EVENTS_FALLBACK

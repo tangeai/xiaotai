@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Package every registered XiaoTai board build for hardware validation."""
+"""Package registered firmware images for hardware validation."""
 
 from __future__ import annotations
 
@@ -456,6 +456,8 @@ def package_boards(root: Path, destinations: list[tuple[Board, Path]],
                    args: argparse.Namespace) -> list[Path]:
     artifacts = []
     for board, output_dir in destinations:
+        if board.data["platform"] == "linux":
+            raise ValueError(f"{board.id}: package the Linux application with tools/build_linux.py --package")
         output_dir.mkdir(parents=True, exist_ok=True)
         if board.data["platform"] == "esp-idf":
             package = package_board(root, board.project_path(root), output_dir, board.id,
@@ -553,7 +555,7 @@ def main() -> int:
     )
     parser.add_argument(
         "--board",
-        help="package one registered board; defaults to every registered board",
+        help="package one firmware image or all image targets (Linux application bundles are separate)",
     )
     parser.add_argument(
         '--variant', help='package one explicit board variant; defaults to its manifest default',
@@ -585,7 +587,13 @@ def main() -> int:
         if not product_file.is_file():
             parser.exit(2, f"{parser.prog}: error: --product file not found: {args.product}\n")
     boards = load_boards(root)
-    selected = [find_board(boards, args.board)] if args.board else boards
+    if args.board:
+        target = find_board(boards, args.board)
+        if target.data["platform"] == "linux":
+            parser.error(f"{target.id}: package the Linux application with tools/build_linux.py --package")
+        selected = [target]
+    else:
+        selected = [board for board in boards if board.data["platform"] != "linux"]
     try:
         if args.output:
             output = (root / args.output).resolve()

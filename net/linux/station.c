@@ -25,6 +25,16 @@ void xt_station_change_end(void)
     net_gate_config_end();
 }
 
+xiaotai_err_t xt_station_offline(void)
+{
+    if (configured) return XIAOTAI_ERR_INVALID_STATE;
+    /* Only the in-process driver starts. No address is ever announced,
+     * and offline assembly supplies neither a registration route nor a URL. */
+    xiaotai_err_t rc = xt_managed_station_configure("02:00:00:00:00:01");
+    if (!rc) configured = true;
+    return rc;
+}
+
 xiaotai_err_t xt_station_open(const char *mac, const char *interface, const char *state, const char *run)
 {
     if (configured || !mac || !interface || !state || !run)
@@ -69,6 +79,11 @@ void xt_station_close(void)
 {
     if (running) xt_wifi_stop();
     running = false;
-    if (configured) xt_managed_station_detach();
+    if (configured) {
+        xt_managed_station_detach();
+        /* The last LOST message is asynchronous. Drain the engine while
+         * the process still owns its drivers, clock and random source. */
+        xiaotai_net_reset();
+    }
     configured = false;
 }

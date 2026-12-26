@@ -199,8 +199,9 @@ static int encoder_rotation(void) {
 
 static int video_portrait(void)
 {
-    int rotation=encoder_rotation();
-    return rotation==ROTATION_90 || rotation==ROTATION_270;
+    int rotation = encoder_rotation();
+    if (rotation < 0) return rotation;
+    return rotation == ROTATION_90 || rotation == ROTATION_270;
 }
 
 typedef struct { int pid; unsigned long long start_ticks; } RestoreLease;
