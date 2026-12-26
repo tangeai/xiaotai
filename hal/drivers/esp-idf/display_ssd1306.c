@@ -21,7 +21,8 @@ typedef struct {
     xiaotai_display_t display;
     xiaotai_display_ssd1306_config_t config;
     uint8_t *pages;           /* width * height / 8: bit n of a byte is row 8 * page + n */
-    bool open, on;
+    enum { OLED_CLOSED, OLED_STARTING, OLED_BINDING, OLED_OPEN, OLED_RETAINED } state;
+    bool on;
     uint32_t presents, pages_sent, errors;
     xiaotai_err_t last_error;
 } ssd1306_t;
@@ -63,11 +64,8 @@ static xiaotai_err_t send_pages(ssd1306_t *d, unsigned x0, unsigned x1, unsigned
     return err;
 }
 
-static xiaotai_err_t open_part(void *self, xiaotai_display_handles_t *handles)
+static xiaotai_err_t initialize(ssd1306_t *d)
 {
-    ssd1306_t *d = self;
-    if (handles) memset(handles, 0, sizeof *handles);
-    if (d->open) return XIAOTAI_OK;
     const xiaotai_display_ssd1306_config_t *c = &d->config;
     /* Display off; clock; multiplex; offset 0; start line 0; charge pump on;
      * horizontal addressing; segment remap and COM scan; COM pins; contrast;
@@ -80,17 +78,45 @@ static xiaotai_err_t open_part(void *self, xiaotai_display_handles_t *handles)
     xiaotai_err_t err = commands(d, init, sizeof init);
     if (err != XIAOTAI_OK) return err;
     memset(d->pages, 0, (size_t)c->width * c->height / PAGE_ROWS);
-    err = send_pages(d, 0, c->width - 1U, 0, c->height / PAGE_ROWS - 1U);
-    if (err != XIAOTAI_OK) return err;
-    d->open = true;
     d->on = false;
-    return XIAOTAI_OK;
+    return send_pages(d, 0, c->width - 1U, 0, c->height / PAGE_ROWS - 1U);
+}
+
+static xiaotai_err_t open_part(void *self, xiaotai_display_handles_t *handles)
+{
+    ssd1306_t *d = self;
+    if (!d) return XIAOTAI_ERR_INVALID_ARG;
+    if (d->state != OLED_CLOSED && d->state != OLED_OPEN) return XIAOTAI_ERR_BUSY;
+    if (handles) memset(handles, 0, sizeof *handles);
+    if (d->state == OLED_OPEN) return XIAOTAI_OK;
+    d->state = OLED_STARTING;
+    const xiaotai_err_t err = initialize(d);
+    d->state = err == XIAOTAI_OK ? OLED_OPEN : OLED_CLOSED;
+    return err;
+}
+
+static xiaotai_err_t open_bound(void *self, xiaotai_display_bind_fn bind, void *ctx)
+{
+    ssd1306_t *d = self;
+    if (!d || !bind) return XIAOTAI_ERR_INVALID_ARG;
+    const bool borrowed = d->state == OLED_OPEN;
+    xiaotai_display_handles_t handles;
+    xiaotai_err_t err = open_part(self, &handles);
+    if (err != XIAOTAI_OK) return err;
+    d->state = OLED_BINDING;
+    bool released = false;
+    err = bind(ctx, &handles, &released);
+    /* Synchronous writes have drained, the new panel is off and the page
+     * buffer belongs to the part, not the binding. A retry clears it anew. */
+    if (borrowed || err == XIAOTAI_OK) d->state = OLED_OPEN;
+    else d->state = released ? OLED_CLOSED : OLED_RETAINED;
+    return err;
 }
 
 static xiaotai_err_t set_backlight(void *self, uint8_t percent)
 {
     ssd1306_t *d = self;
-    if (!d->open) return XIAOTAI_ERR_INVALID_STATE;
+    if (d->state != OLED_OPEN) return XIAOTAI_ERR_INVALID_STATE;
     if (percent > 100) return XIAOTAI_ERR_INVALID_ARG;
     if (percent == 0) {
         const uint8_t off = 0xae;
@@ -115,7 +141,7 @@ static bool lit(uint16_t pixel)
 static xiaotai_err_t present(void *self, const xiaotai_rect_t *area, const void *pixels)
 {
     ssd1306_t *d = self;
-    if (!d->open) return XIAOTAI_ERR_INVALID_STATE;
+    if (d->state != OLED_OPEN && d->state != OLED_BINDING) return XIAOTAI_ERR_INVALID_STATE;
     const unsigned width = d->config.width, height = d->config.height;
     if (!area || !pixels || !area->width || !area->height || area->x >= width || area->y >= height ||
         area->width > width - area->x || area->height > height - area->y)
@@ -154,6 +180,7 @@ xiaotai_err_t xiaotai_display_ssd1306_create(const xiaotai_display_ssd1306_confi
     d->display.desc.render = XIAOTAI_RENDER_PARTIAL;
     d->display.desc.transfer_pixels = (uint32_t)config->width * PAGE_ROWS;
     d->display.open = open_part;
+    d->display.open_bound = open_bound;
     d->display.set_backlight = set_backlight;
     d->display.present = present;
     d->display.self = d;
@@ -170,7 +197,7 @@ void xiaotai_display_ssd1306_report(const xiaotai_display_t *display, xiaotai_ha
     snprintf(line, sizeof line,
              "ssd1306 at 0x%02x: %ux%u, open %s, on %s, presents %lu, pages sent %lu, errors %lu (last 0x%x)",
              (unsigned)d->config.address, (unsigned)d->config.width, (unsigned)d->config.height,
-             d->open ? "yes" : "no", d->on ? "yes" : "no", (unsigned long)d->presents,
+             d->state == OLED_OPEN ? "yes" : "no", d->on ? "yes" : "no", (unsigned long)d->presents,
              (unsigned long)d->pages_sent, (unsigned long)d->errors, (unsigned)d->last_error);
     write(ctx, line);
 }
