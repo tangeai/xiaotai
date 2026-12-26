@@ -7,16 +7,30 @@
 
 uint64_t business_generation(uint64_t floor)
 {
-    static atomic_uint_fast64_t last;
-    uint_fast64_t old = atomic_load(&last), next;
-    do {
-        next = old < floor ? floor : old + 1;
-    } while (!atomic_compare_exchange_weak(&last, &old, next));
+    /* Shared by the framework owner and live workers across resets. Only
+     * initialization uses a word-sized atomic on 32-bit targets. */
+    static xiaotai_critical_t generation_lock;
+    static atomic_uint init_state;
+    static uint64_t last;
+    enum { UNINITIALIZED, INITIALIZING, READY };
+    if (atomic_load(&init_state) != READY) {
+        unsigned expected = UNINITIALIZED;
+        if (atomic_compare_exchange_strong(&init_state, &expected, INITIALIZING)) {
+            xiaotai_critical_init(&generation_lock);
+            atomic_store(&init_state, READY);
+        } else {
+            while (atomic_load(&init_state) != READY) xiaotai_delay_ms(1);
+        }
+    }
+    xiaotai_critical_enter(&generation_lock);
+    const uint64_t next = last < floor ? floor : last + 1;
+    last = next;
+    xiaotai_critical_exit(&generation_lock);
     return next;
 }
 
-#if defined(XIAOTAI_DESK_OFFLINE)
-/* The desk samples use cloud_sim exclusively; no network session exists. */
+#if !defined(XIAOTAI_CALL_CLOUD_LINK) || defined(XIAOTAI_DESK_OFFLINE)
+/* Standalone builds with only api_loopback use cloud_sim exclusively. */
 xiaotai_err_t cloud_link_begin(cloud_link *link)
 {
     (void)link;

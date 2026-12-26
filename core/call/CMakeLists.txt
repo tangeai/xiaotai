@@ -10,11 +10,13 @@ if(ESP_PLATFORM)
     idf_component_register(SRCS ${call_sources} INCLUDE_DIRS "${CMAKE_CURRENT_LIST_DIR}/include"
                            "${CMAKE_CURRENT_LIST_DIR}/../../net/rtc/include"
                            REQUIRES xiaotai_framework xiaotai_port xiaotai_api xiaotai_media)
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE XIAOTAI_CALL_CLOUD_LINK=1)
     return()
 endif()
 
 xiaotai_host_require(xiaotai_framework xiaotai_api xiaotai_media)
 add_library(xiaotai_call STATIC ${call_sources})
+target_compile_definitions(xiaotai_call PRIVATE XIAOTAI_CALL_CLOUD_LINK=1)
 target_include_directories(xiaotai_call PUBLIC include ../../net/rtc/include) # legacy public config types until PR-3
 target_link_libraries(xiaotai_call PUBLIC xiaotai_framework xiaotai_api xiaotai_media)
 if(XIAOTAI_HOST_TESTS)

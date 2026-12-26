@@ -305,7 +305,10 @@ endif()")
     SRCS ${_srcs}
     INCLUDE_DIRS ${_incs}
     REQUIRES xiaotai_framework xiaotai_port xiaotai_api xiaotai_media
-)")
+)
+if(NOT CMAKE_BUILD_EARLY_EXPANSION)
+    target_compile_definitions(\${COMPONENT_LIB} PRIVATE XIAOTAI_CALL_CLOUD_LINK=1)
+endif()")
 
     _xt_prefix(_srcs "${repo_root}/core/ai_chat" src/ai_chat.c src/ai_wire.c)
     _xt_prefix(_incs "${repo_root}/core/ai_chat" include)

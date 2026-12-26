@@ -440,9 +440,11 @@ static void cloud_replay(void)
     CHECK(xiaotai_call_configure_cloud(&call) == XIAOTAI_ERR_INVALID_STATE);
     CHECK(xiaotai_intercom_configure_cloud(&room_cfg) == XIAOTAI_ERR_INVALID_STATE);
     CHECK(xiaotai_intercom_join_ref("family", NULL) == XIAOTAI_ERR_INVALID_ARG);
+    CHECK(business_generation(UINT32_MAX) == UINT32_MAX);
     CHECK(!run(do_join_ref));
     wait_count(&starts, 1);
     const uint64_t first = generation;
+    CHECK(first == (uint64_t)UINT32_MAX + 1U);
     state(first + 1, XIAOTAI_CLOUD_SERVICE_RTC_READY);
     on_owner(read_status);
     xiaotai_delay_ms(30);

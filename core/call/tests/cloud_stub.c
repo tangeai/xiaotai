@@ -6,7 +6,9 @@
 #include <assert.h>
 
 atomic_uint starts, connects, drains, joins, leaves, mics;
-atomic_uint_fast64_t generation;
+/* Sole worker publishes this value with ++starts. The replay reads it
+ * after wait_count and before submitting the next start. */
+uint64_t generation;
 atomic_bool reject_connect, released;
 atomic_int expected_mode = XIAOTAI_CLOUD_SERVICE_RTC_DIAL;
 static bool connected, joined, speaking;
