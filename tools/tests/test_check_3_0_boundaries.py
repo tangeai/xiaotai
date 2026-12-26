@@ -214,6 +214,449 @@ class ViolationTest(unittest.TestCase):
         (self.root / "port" / "README.md").unlink()
         self.assertRejected("LAYOUT", "⑦ 芯片接口", "port/README.md")
 
+    def test_image_plugin_uses_public_analysis_surface_only(self):
+        path = "core/media_plugins/demo/analyze.c"
+        write(self.root, "core/media/include/xiaotai/media_analysis.h")
+        write(self.root, "port/include/xiaotai/port/mem.h")
+        write(self.root, path, '#include "xiaotai/media_analysis.h"\n#include "xiaotai/port/mem.h"\n')
+        self.assertEqual(boundaries.classify_repo_path(path), "media_plugin")
+        self.assertEqual(boundaries.check_sources(self.root), [])
+        for header in ("../../media/vision/private.h", "hal/include/xt_audio.h",
+                       "core/desk/business.h", "../other/local.h", "net/api/include/xiaotai/cloud_service.h"):
+            with self.subTest(header=header):
+                write(self.root, path, f'#include "{header}"\n')
+                self.assertRejected("CR-01", "④b 图像分析插件", path + ":1")
+
+    def test_image_analysis_does_not_leak_into_business(self):
+        write(self.root, "core/media/include/xiaotai/media_analysis.h")
+        write(self.root, "core/desk/user.c", '#include "xiaotai/media_analysis.h"\n')
+        self.assertRejected("CR-01", "② 业务", "core/desk/user.c:1")
+        write(self.root, "core/media/reverse.c", '#include "../media_plugins/demo/model.h"\n')
+        self.assertRejected("CR-01", "④b 独立媒体管线", "core/media/reverse.c:1")
+
+    def test_image_plugin_header_search(self):
+        path = "core/media_plugins/demo/analyze.c"
+        base = "core/media_plugins/demo/"
+        write(self.root, base + "sub/local.h")
+        write(self.root, base + "include/xiaotai/helper.h")
+        write(self.root, base + "sub/deeper/a.c", '#include "../local.h"\n')
+        write(self.root, "core/media_plugins/other/local.h")
+        write(self.root, "core/media/src/private.h")
+        write(self.root, "core/media/include/xiaotai/media_control.h")
+        write(self.root, "core/media/include/xiaotai/media_analysis.h")
+        write(self.root, path, '#include "xiaotai/helper.h"\n#include <stdint.h>\n#include "sub/local.h"\n')
+        self.assertEqual(boundaries.check_sources(self.root), [])
+        for header in ("sub/../../other/local.h", "sub/../../../media/src/private.h",
+                       "sub/../../../media/include/xiaotai/media_control.h",
+                       "../../../products/doorbell/feature.h", "private.h", "other/local.h",
+                       "unknown.h", "xiaotai/media_control.h"):
+            with self.subTest(header=header):
+                write(self.root, path, f'#include "{header}"\n')
+                self.assertRejected("CR-01", "④b 图像分析插件", path + ":1")
+        write(self.root, path, '#include PRIVATE_PATH\n')
+        self.assertRejected("CR-01", "④b 图像分析插件", path + ":1")
+        write(self.root, path, '#include "xiaotai/media_analysis.h"\nvoid f(void) { xiaotai_media_stop(1, 0); }\n')
+        self.assertRejected("CR-01", "④b 图像分析插件", path + ":2")
+
+    def test_image_plugin_is_not_a_search_root(self):
+        write(self.root, "core/media/include/xiaotai/media_analysis.h")
+        write(self.root, "core/media_plugins/other/local.h")
+        write(self.root, "core/media/src/empty.h")
+        for src, layer, header in (
+            ("core/media/a.c", "④b 独立媒体管线", "src/../../media_plugins/other/local.h"),
+            ("core/media/a.c", "④b 独立媒体管线", "media_plugins/other/local.h"),
+            ("core/desk/a.c", "② 业务", "media_analysis.h"),
+            ("core/desk/a.c", "② 业务", "../media/include/xiaotai/media_analysis.h"),
+        ):
+            with self.subTest(header=header):
+                file = write(self.root, src, f'#include "{header}"\n')
+                self.assertRejected("CR-01", layer, src + ":1")
+                file.unlink()
+        write(self.root, "core/media/src/local.h")
+        write(self.root, "core/media/a.c", '#include "src/local.h"\n')
+        self.assertEqual(boundaries.check_sources(self.root), [])
+
+    def test_analysis_search_paths_from_subdirectories(self):
+        write(self.root, "core/media_plugins/other/local.h")
+        write(self.root, "core/media/include/xiaotai/media_analysis.h")
+        for directory in ("core/media/src", "core/desk/sub", "core/desk/include"):
+            (self.root / directory).mkdir(parents=True, exist_ok=True)
+        for src, layer, target in (
+            ("core/media/a.c", "④b 独立媒体管线", '<src/../../media_plugins/other/local.h>'),
+            ("core/media/src/a.c", "④b 独立媒体管线", '"src/../../media_plugins/other/local.h"'),
+            ("core/desk/a.c", "② 业务", '<sub/../../media/include/xiaotai/media_analysis.h>'),
+            ("core/desk/src/a.c", "② 业务", '"../media/include/xiaotai/media_analysis.h"'),
+            ("core/desk/src/a.c", "② 业务", '"include/../../media/include/xiaotai/media_analysis.h"'),
+        ):
+            with self.subTest(source=src, target=target):
+                path = write(self.root, src, f'#include {target}\n')
+                self.assertRejected("CR-01", layer, src + ":1")
+                path.unlink()
+
+    def test_plugin_extern_and_io(self):
+        plugin = "core/media_plugins/demo/infer.c"
+        for symbol in ("xiaotai_hal_tensor_open", "xiaotai_hal_camera_open", "xiaotai_net_send",
+                       "xiaotai_task_create", "xiaotai_kv_set", "xiaotai_framework_publish",
+                       "pthread_create", "thrd_create"):
+            with self.subTest(symbol=symbol):
+                write(self.root, plugin, f"extern int {symbol}(void);\n")
+                self.assertRejected("CR-01", "④b 图像分析插件", plugin + ":1")
+        for symbol in ("fopen", "freopen", "socket"):
+            with self.subTest(symbol=symbol):
+                write(self.root, plugin, f'#include <stdio.h>\nvoid f(void) {{ {symbol}(0,0,0); }}\n')
+                self.assertRejected("CR-06", "④b 图像分析插件", plugin + ":2")
+        write(self.root, plugin, "#include <threads.h>\n")
+        self.assertRejected("CR-01", "④b 图像分析插件", plugin + ":1")
+        write(self.root, plugin, 'const char *s = "fopen( xiaotai_hal_camera_open";\n'
+                                  'void f(void *p) { xiaotai_mem_free(p); }\n')
+        self.assertEqual(boundaries.check_sources(self.root), [])
+
+    def test_plugin_headers_are_scoped_to_their_own_component(self):
+        public = "core/media/include/xiaotai/media_control.h"
+        write(self.root, public)
+        for name in ("demo", "other"):
+            base = f"core/media_plugins/{name}/"
+            write(self.root, base + "include/xiaotai/helper.h")
+            write(self.root, base + "internal/details.h")
+            write(self.root, base + "src/a.c", '#include "xiaotai/helper.h"\n#include "details.h"\n')
+        write(self.root, "core/media_plugins/other/include/xiaotai/media_control.h")
+        write(self.root, "core/desk/a.c", '#include "xiaotai/media_control.h"\n')
+        index = boundaries.header_index(self.root)
+        self.assertEqual(index["xiaotai/media_control.h"].where, public)
+        self.assertNotIn("xiaotai/helper.h", index)
+        self.assertNotIn("details.h", index)
+        hits = boundaries.check_sources(self.root)
+        self.assertEqual([(h.rule, h.path) for h in hits], [
+            ("CR-01", "core/media_plugins/other/include/xiaotai/media_control.h")])
+
+    def test_plugin_symlink_must_resolve_to_an_allowed_header(self):
+        base = "core/media_plugins/demo/"
+        path = write(self.root, base + "a.c")
+        private = write(self.root, "core/media/src/private.h")
+        for name in ("local.h", "include/xiaotai/alias.h"):
+            symlink = self.root / base / name
+            symlink.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                symlink.symlink_to(private)
+            except (NotImplementedError, OSError) as exc:
+                self.skipTest(f"host does not permit symlinks: {exc}")
+        for header in ('"core/media_plugins/demo/local.h"', '"local.h"', '<xiaotai/alias.h>'):
+            with self.subTest(header=header):
+                path.write_text(f'#include {header}\n', encoding="utf-8")
+                self.assertRejected("CR-01", "④b 图像分析插件", base + "a.c:1")
+
+    def test_plugin_does_not_claim_existing_headers_or_sources(self):
+        for name in ("string.h", "encoder.h", "esp_log.h", "pthread.h", "worker.c"):
+            write(self.root, "core/media_plugins/demo/" + name)
+        write(self.root, "core/media/src/encoder.h")
+        write(self.root, "core/media/src/sub/codec.c", '#include "encoder.h"\n')
+        write(self.root, "core/call.c", "#include <string.h>\n#include <pthread.h>\n")
+        write(self.root, "port/esp-idf/src/log.c", "#include <esp_log.h>\n")
+        hits = boundaries.check_sources(self.root)
+        self.assertEqual(sorted(h.path for h in hits), [
+            "core/media_plugins/demo/esp_log.h", "core/media_plugins/demo/pthread.h",
+            "core/media_plugins/demo/string.h"])
+        write(self.root, "core/media/from.c", '#include "media_plugins/demo/encoder.h"\n')
+        self.assertRejected("CR-01", "④b 独立媒体管线", "core/media/from.c:1")
+
+    def test_include_after_spliced_literal_and_angle_path(self):
+        write(self.root, "hal/include/xiaotai/hal.h")
+        path = "core/desk/a.c"
+        write(self.root, path, 'const char *s = "hello \\\n/* not a comment";\n'
+              '#include "xiaotai/hal.h"\n#include "esp_heap_caps.h"\n'
+              '#include <hal/include//xiaotai/hal.h>\n#include <xiaotai//hal.h>\n'
+              '#include /* real comment */ <xiaotai//hal.h>\n'
+              '// hide the next physical line \\\n#include "esp_heap_caps.h"\n'
+              '#inc\\\nlude <xiaotai/hal.h>\n')
+        self.assertEqual([(f.rule, f.line) for f in boundaries.check_sources(self.root)
+                          if f.path == path], [
+            ("CR-01", 3), ("CR-02", 4), ("CR-01", 5), ("CR-01", 6), ("CR-01", 7), ("CR-01", 10)])
+
+    def test_plugin_does_not_export_implicit_include_roots(self):
+        base = "core/media_plugins/demo/"
+        names = ("sys/stat.h", "arpa/inet.h", "freertos/FreeRTOS.h", "linux/input.h",
+                 "lvgl.h", "sub/helper.h", "foreign.h", "local.h", "demo/encoder.h")
+        for name in names:
+            write(self.root, base + name)
+        write(self.root, "net/linux/probe.c", "#include <sys/stat.h>\n#include <arpa/inet.h>\n"
+              "#include <linux/input.h>\n#include <foreign.h>\n")
+        write(self.root, "app/view.c", '#include "lvgl.h"\n')
+        write(self.root, "port/esp-idf/src/board.c", '#include "freertos/FreeRTOS.h"\n')
+        write(self.root, "core/media/src/sub/helper.h")
+        write(self.root, "core/media/src/demo/encoder.h")
+        write(self.root, "core/media/src/worker/main.c", '#include "sub/helper.h"\n'
+              '#include "local.h"\n#include "demo/encoder.h"\n')
+        hits = boundaries.check_sources(self.root)
+        self.assertEqual(sorted((h.path, h.rule) for h in hits),
+                         sorted((base + n, "CR-01") for n in names[:5]))
+
+    def test_plugin_must_not_shadow_shared_or_standard_headers(self):
+        base = "core/media_plugins/demo/"
+        write(self.root, "core/media/include/xiaotai/media_control.h")
+        write(self.root, "hal/include/xiaotai/hal.h")
+        for name in ("xiaotai/media_control.h", "xiaotai/hal.h", "threads.h", "stdint.h"):
+            shadow = write(self.root, base + "include/" + name)
+            for token in (f"<{name}>", f'"{name}"'):
+                with self.subTest(token=token):
+                    write(self.root, base + "worker.c", f"#include {token}\n")
+                    hits = boundaries.check_sources(self.root)
+                    self.assertTrue(any(h.rule == "CR-01" and h.path == base + "include/" + name
+                                        for h in hits), hits)
+                    self.assertTrue(any(h.rule == "CR-01" and h.path == base + "worker.c"
+                                        for h in hits), hits)
+            shadow.unlink()
+        write(self.root, base + "worker.c", '#include "stdint.h"\n#include <stddef.h>\n')
+        self.assertEqual(boundaries.check_sources(self.root), [])
+
+    def test_plugin_contract_symbols_are_exact(self):
+        path = "core/media_plugins/demo/feature.c"
+        write(self.root, path, 'struct xiaotai_media_image_model *m;\n'
+              'xiaotai_err_t dump(xiaotai_port_write_fn_t f, void *p) {\n'
+              '    return xiaotai_mem_trace_dump(f, p);\n}\n')
+        self.assertEqual(boundaries.check_sources(self.root), [])
+        for name in ("xiaotai_mem_host_fail_nth", "xiaotai_mem_host_outstanding", "xiaotai_mem_private"):
+            with self.subTest(symbol=name):
+                write(self.root, path, f"void f(void) {{ {name}(); }}\n")
+                self.assertRejected("CR-01", "④b 图像分析插件", path + ":1")
+
+    def test_plugin_bare_extern_and_indirect_io(self):
+        path = "core/media_plugins/demo/feature.c"
+        for name in ("open", "connect", "dlopen", "other_analyzer", "esp_restart"):
+            with self.subTest(symbol=name):
+                write(self.root, path, f"extern int {name}(void);\n")
+                self.assertRejected("CR-01", "④b 图像分析插件", path + ":1")
+        for code in ("FILE *(*fn)(const char *, const char *) = fopen;", "fopen\n(path, mode);",
+                     "remove(x);", "rename(a,b);", "tmpfile();", "tmpnam(p);", "system(s);",
+                     "dlopen(p,0);", "connect(s,a,n);", "sock = socket;"):
+            with self.subTest(code=code):
+                write(self.root, path, code + "\n")
+                self.assertRejected("CR-06", "④b 图像分析插件", path + ":1")
+        write(self.root, path, 'const char *x = "extern fopen system"; /* connect */\n'
+              'const struct ops op = { .close = dispose };\n')
+        write(self.root, "core/media_plugins/demo/local.h", '#ifdef __cplusplus\nextern "C" {\n#endif\n')
+        self.assertEqual(boundaries.check_sources(self.root), [])
+
+    def test_plugin_and_analysis_cannot_be_reexported_by_symlinks(self):
+        plugin = write(self.root, "core/media_plugins/demo/secret.h")
+        shared = write(self.root, "core/media/include/xiaotai/media_analysis.h")
+        for path, target, include in (("core/media/alias.h", plugin, "alias.h"),
+                                      ("core/media/link", plugin.parent, "link/secret.h"),
+                                      ("core/desk/obs.h", shared, "obs.h")):
+            alias = self.root / path
+            alias.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                alias.symlink_to(target, target_is_directory=target.is_dir())
+            except (NotImplementedError, OSError) as exc:
+                self.skipTest(f"host does not permit symlinks: {exc}")
+            src = str(Path(path).parent.as_posix()) + "/worker.c"
+            write(self.root, src, f'#include "{include}"\n')
+            self.assertTrue(any(h.path == src and h.rule == "CR-01" and h.line == 1
+                                for h in boundaries.check_sources(self.root)))
+
+    def test_plugin_local_names_are_not_system_functions(self):
+        src = "core/media_plugins/demo/worker.c"
+        write(self.root, src, """
+            struct ops {
+                bool open;
+                int (*close)(void **);
+                float signal;
+                size_t read, write;
+            };
+            static int close(void **slot) { return *slot != 0; }
+            const struct ops callbacks = { .close = close };
+            xiaotai_err_t dump(xiaotai_port_write_fn_t write, void *ctx) {
+                int open = 0, poll = 1;
+                float signal = open + poll;
+                if (signal) goto exit;
+                return xiaotai_mem_trace_dump(write, ctx);
+            exit:
+                return 0;
+            }
+        """)
+        self.assertEqual(boundaries.check_sources(self.root), [])
+        write(self.root, src, 'void f(void) { int exit = 0; (void)exit; }\n'
+              'void g(void) { exit(1); }\n')
+        hits = boundaries.check_sources(self.root)
+        self.assertEqual([(x.rule, x.line) for x in hits], [("CR-06", 2)])
+
+    def test_plugin_private_linkage_does_not_escape_its_plugin(self):
+        root = "core/media_plugins/demo/"
+        header = root + "include/private.h"
+        write(self.root, header, """
+            #ifdef __cplusplus
+            extern "C"
+            {
+            #endif
+            extern const uint8_t demo_lut[256];
+            extern const xiaotai_media_analyzer_t xiaotai_media_image_analyzer;
+            extern int demo_lookup(int);
+            extern unsigned demo_samples;
+            void demo_reset(void);
+            typedef int (*demo_fn)(int);
+            #ifdef __cplusplus
+            }
+            #endif
+        """)
+        write(self.root, root + "src/data.c", """
+            const uint8_t demo_lut[256] = {1, 2};
+            int demo_lookup(int n) { return demo_lut[n]; }
+            unsigned demo_samples = 42;
+            void
+            demo_reset(void)
+            {
+            }
+        """)
+        self.assertEqual(boundaries.check_sources(self.root), [])
+        write(self.root, "core/media_plugins/other/data.c", "int foreign(void) { return 1; }\n")
+        write(self.root, root + "static.c", "static const int local_lut[] = {2};\n")
+        for decl in ("int foreign(void);", "extern const int local_lut[];",
+                     "extern const uint8_t demo_lut[], other_lut[];",
+                     "extern int (*foreign_cb)(int);", "void demo_reset(void), unknown(void);"):
+            with self.subTest(decl=decl):
+                write(self.root, header, decl + "\n")
+                self.assertTrue(any(f.rule == "CR-01" and f.path == header
+                                    for f in boundaries.check_sources(self.root)))
+
+    def test_plugin_implicit_external_prototypes(self):
+        src = "core/media_plugins/demo/impl.c"
+        for decl in ("int esp_restart(void);", "void other_plugin_fn(void);", "long syscall(long, ...);",
+                     "unsigned unknown(void);", "int has_bound(int buf[static 4]);",
+                     "int (external_fn)(void);", "void *load(\nconst char *name);",
+                     'extern "C" int other_fn(void);', "void f(void) { extern int bad; }",
+                     "void f(void) { int not_local(int); }"):
+            with self.subTest(decl=decl):
+                write(self.root, src, decl + "\n")
+                self.assertTrue(any(f.rule == "CR-01" and f.path == src
+                                    for f in boundaries.check_sources(self.root)))
+
+    def test_plugin_angles_only_accept_explicit_public_headers(self):
+        root = "core/media_plugins/demo/"
+        write(self.root, "core/media/include/xiaotai/media_analysis.h")
+        write(self.root, "port/include/xiaotai/port/mem.h")
+        worker = root + "worker.c"
+        write(self.root, worker, '#include <stdint.h>\n#include <xiaotai/port/mem.h>\n'
+              '#include <xiaotai/media_analysis.h>\n#include "details.h"\n')
+        write(self.root, root + "internal/details.h")
+        self.assertEqual(boundaries.check_sources(self.root), [])
+        for header in ("spawn.h", "execinfo.h", "mach/mach.h", "winsock2.h",
+                       "cJSON.h", "unknown.h", "details.h", "signal.h"):
+            with self.subTest(header=header):
+                write(self.root, root + "include/" + header)
+                write(self.root, worker, f'#include <{header}>\n')
+                self.assertTrue(any(f.rule == "CR-01" and f.path == worker
+                                    for f in boundaries.check_sources(self.root)))
+
+    def test_plugin_links_inside_include_and_internal_search_roots(self):
+        secret = write(self.root, "core/media_plugins/demo/secret.h")
+        shared = write(self.root, "core/media/include/xiaotai/media_analysis.h")
+        for module, target in (("media", secret), ("desk", shared)):
+            for search in ("include", "internal"):
+                alias = self.root / "core" / module / search / "lnk"
+                alias.parent.mkdir(parents=True, exist_ok=True)
+                try:
+                    alias.symlink_to(target.parent, target_is_directory=True)
+                except (NotImplementedError, OSError) as exc:
+                    self.skipTest(f"host does not permit symlinks: {exc}")
+                src = f"core/{module}/src/worker.c"
+                for token in (f'<lnk/{target.name}>', f'"lnk/{target.name}"'):
+                    with self.subTest(module=module, search=search, token=token):
+                        write(self.root, src, f"#include {token}\n")
+                        self.assertTrue(any(f.rule == "CR-01" and f.path == src
+                                            for f in boundaries.check_sources(self.root)))
+                alias.unlink()
+
+    def test_ui_extern_physical_line_after_splice(self):
+        path = "core/desk/user.c"
+        write(self.root, path, 'const char *s = "hello \\\nworld";\nextern int companion_ui_state;\n')
+        self.assertEqual([f.line for f in boundaries.check_sources(self.root)
+                          if f.rule == "UI-EXTERN" and f.path == path], [3])
+
+    def test_plugin_loop_names_have_block_or_statement_scope(self):
+        src = "core/media_plugins/demo/loop.c"
+        for body in ("{ int write = read; (void)write; }", "(void)read;",
+                     "for (int write = read; write; --write) (void)read;",
+                     "if (read) (void)read; else (void)read;"):
+            with self.subTest(body=body):
+                write(self.root, src, 'void f(void) {\nfor (int read = 0; read < 8; read++) ' + body
+                      + '\n(void)read; (void)write;\n}\n')
+                self.assertEqual([(x.rule, x.line, x.target) for x in boundaries.check_sources(self.root)],
+                                 [("CR-06", 3, "read"), ("CR-06", 3, "write")])
+
+    def test_plugin_callback_parameters_macros_and_tags(self):
+        src = "core/media_plugins/demo/ops.c"
+        for decl in ("typedef int (*my_writer_t)(const char *buf, size_t write);",
+                     "typedef int emit_t(int read);",
+                     "struct ops { int (*copy)(const void *read, void *write, size_t len); };",
+                     "int (*writer)(int write);", "struct stat { int count; }; struct stat result;",
+                     "union close { int count; }; enum open { OK };",
+                     "#define CALL_CLOSE(obj, st) ((obj)->close(st))",
+                     "#define DUMP_IT(write, ctx) ((void)(write), (void)(ctx))",
+                     "#define GET_WRITE(obj) ((obj).write)"):
+            with self.subTest(decl=decl):
+                write(self.root, src, decl + "\n")
+                self.assertEqual(boundaries.check_sources(self.root), [])
+        for line in ("#define CALL(obj) ((obj)->close(), close(1))",
+                     "#define LOG(write) ((write), fopen)", "#define NAME (write)",
+                     "struct stat { int count; }; void f(void) { (void)stat; }",
+                     "typedef int (*writer_t)(int write); void f(void) { (void)write; }"):
+            with self.subTest(line=line):
+                write(self.root, src, line + "\n")
+                self.assertTrue(any(x.rule == "CR-06" for x in boundaries.check_sources(self.root)))
+
+    def test_plugin_aligned_shared_tables_and_callback_objects(self):
+        root = "core/media_plugins/demo/"
+        write(self.root, root + "data.h", """
+            extern const uint8_t aligned_lut[16];
+            extern const uint8_t (other_lut)[8];
+            extern _Atomic(int) count;
+            extern int (*callback)(int write);
+            extern int (*factory(void))(int);
+        """)
+        write(self.root, root + "data.c", """
+            alignas(16) const uint8_t aligned_lut[16] = {1, 2};
+            _Alignas(8) const uint8_t (other_lut)[8] = {1};
+            _Atomic(int) count;
+            int (*callback)(int write);
+            int (*factory(void))(int) { return callback; }
+        """)
+        self.assertEqual(boundaries.check_sources(self.root), [])
+
+    def test_plugin_expressions_never_declare_external_names(self):
+        src = "core/media_plugins/demo/statements.c"
+        for expr in ("consume(fopen);", "x, fopen;", "x++, fopen;", "x = 0, fopen;", "x + 1, fopen;",
+                     "for (; x < 1; x++, fopen) {}", "x--, fopen;", "x ? x : 0, fopen;"):
+            with self.subTest(expr=expr):
+                write(self.root, src, 'void f(void) { int x = 0;\n' + expr + '\n(void)fopen;\n}\n')
+                hits = boundaries.check_sources(self.root)
+                self.assertEqual([(h.rule, h.line) for h in hits], [("CR-06", 2), ("CR-06", 3)])
+
+    def test_plugin_parenthesized_external_symbols(self):
+        src = "core/media_plugins/demo/api.h"
+        for decl in ("extern int (service);", "extern int (tables)[4];",
+                     "int ((foreign_reset))(void);", "void (*foreign_reset(void));",
+                     "int (*get_other(void))(int);", "extern _Atomic(int) other_counter;",
+                     "__attribute__((unused)) int other_fn(void);", "extern UNKNOWN_DECL(other);",
+                     "extern int (* const (foreign_table)[2])(int);"):
+            with self.subTest(decl=decl):
+                write(self.root, src, decl + "\n")
+                self.assertTrue(any(h.rule == "CR-01" for h in boundaries.check_sources(self.root)))
+
+    def test_plugins_require_names_and_manifests_cannot_host_code(self):
+        for path in ("top.c", "tests/real/a.c", "include/xt.h", "src/worker.c"):
+            src = "core/media_plugins/" + path
+            file = write(self.root, src)
+            self.assertRejected("CR-01", "④b 图像分析插件", src)
+            file.unlink()
+        src = "core/media_plugins/acme/nested/tests/deeper.c"
+        write(self.root, src, '#include "hal/include/device.h"\n')
+        self.assertRejected("CR-01", "④b 图像分析插件", src + ":1")
+        write(self.root, src, 'int esp32s3;\n')
+        self.assertRejected("CR-02", "④b 图像分析插件", src + ":1")
+        for name in ("plugin.c", "feature.h"):
+            src = "products/doorbell/" + name
+            write(self.root, src, '#include "../../core/media_plugins/other/local.h"\n')
+            self.assertRejected("UNASSIGNED", "未归层", src)
+
     def test_lower_layer_includes_upper_layer(self):
         write(self.root, "net/http.c", '#include "core/include/xt_core.h"\n')
         out = self.assertRejected("CR-01", "④a 云服务与传输", "net/http.c:1")
