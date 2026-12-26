@@ -574,6 +574,23 @@ xiaotai_err_t xiaotai_ui_diag_view(uint64_t revision, xiaotai_ui_diag_view_t *ou
 xiaotai_err_t xiaotai_ui_wechat_contact(uint64_t revision, uint16_t index, xiaotai_ui_wechat_contact_t *out);
 xiaotai_err_t xiaotai_ui_recent_call(uint64_t revision, uint16_t index, xiaotai_ui_recent_call_t *out);
 
+/* Optional local incoming-call list. [any task] Read on change or page entry,
+ * using snapshot.revision and zero-based indexes until NOT_FOUND. The
+ * primary ringing call comes first, then other pending invitations in
+ * arrival order. A change in membership or order advances snapshot.revision.
+ * Discard partial reads on INVALID_STATE (stale revision) or BUSY (no wait).
+ *
+ * Copy one RINGING call and its is_wechat flag (0 or 1) into separate caller
+ * storage. No I/O, handles or credentials. INVALID_ARG on NULL or revision 0.
+ * Errors leave both outputs untouched. Profiles without the optional reader
+ * keep using snapshot.call and do not need to link this symbol.
+ *
+ * Use the displayed call.generation for ANSWER or REJECT, never the row
+ * number or revision. Revalidate on the owner. Accept at most one offer,
+ * explicitly decline the others and never retarget a stale decision. */
+xiaotai_err_t xiaotai_ui_ringing_call(uint64_t revision, uint16_t index,
+                                      xiaotai_ui_call_t *out, uint8_t *is_wechat);
+
 /* Optional station controls. Read wifi_view at snapshot.network_revision.
  * Advance that revision on every Wi-Fi view change. list_revision is
  * nonzero as soon as the service is ready, even before the first scan.

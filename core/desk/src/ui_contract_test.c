@@ -169,6 +169,7 @@ CHECK(sizeof(&xiaotai_ui_network_view) > 0, "network subview");
 CHECK(sizeof(&xiaotai_ui_diag_view) > 0, "diag subview");
 CHECK(sizeof(&xiaotai_ui_wechat_contact) > 0, "wechat contact subview");
 CHECK(sizeof(&xiaotai_ui_recent_call) > 0, "recent call subview");
+CHECK(sizeof(&xiaotai_ui_ringing_call) > 0, "pending incoming call subview");
 
 CHECK(XIAOTAI_UI_AI_INTERRUPT == 42 && XIAOTAI_UI_NETWORK_RETRY == 43 &&
       XIAOTAI_UI_WIFI_SCAN == 44 && XIAOTAI_UI_WIFI_PROFILE == 45 &&
@@ -255,6 +256,7 @@ xiaotai_err_t xiaotai_ui_network_view(uint64_t, xiaotai_ui_network_view_t *);
 xiaotai_err_t xiaotai_ui_diag_view(uint64_t, xiaotai_ui_diag_view_t *);
 xiaotai_err_t xiaotai_ui_wechat_contact(uint64_t, uint16_t, xiaotai_ui_wechat_contact_t *);
 xiaotai_err_t xiaotai_ui_recent_call(uint64_t, uint16_t, xiaotai_ui_recent_call_t *);
+xiaotai_err_t xiaotai_ui_ringing_call(uint64_t, uint16_t, xiaotai_ui_call_t *, uint8_t *);
 #ifdef __cplusplus
 }
 #endif
