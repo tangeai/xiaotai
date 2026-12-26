@@ -44,7 +44,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_link_options(net_recognition PRIVATE -Wl,--wrap=rec_parse_response)
 endif()
 # Only the bridge and its tests need the frame declarations.
-set_source_files_properties(cloud_media_bridge_contract.c cloud_extension_test.c ../src/cloud_rtc.c PROPERTIES
+set_source_files_properties(cloud_media_bridge_contract.c cloud_extension_test.c cloud_packet_replay.c
+    ../src/cloud_rtc.c PROPERTIES
     INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}/../../../core/media/include")
 xiaotai_host_test(cloud_service SOURCES cloud_service_test.c cloud_extension_test.c
     cloud_control_contract.c cloud_media_bridge_contract.c
@@ -75,3 +76,14 @@ target_link_options(net_live_pump PRIVATE
     LINKER:--wrap=xiaotai_clock_synced LINKER:--wrap=xiaotai_clock_unix_ms
     LINKER:--wrap=xiaotai_random)
 target_include_directories(net_live_pump PRIVATE ../src ../../rtc/include ../../rtc/tirtc/include)
+
+# Opt in only for this replay. The cloud_service and net_live_pump targets
+# continue to exercise the default bridge without any extra staging.
+xiaotai_host_test(net_cloud_packet SOURCES cloud_packet_test.c cloud_packet_replay.c
+    ../src/cloud_rtc.c LINK xiaotai_api)
+target_compile_definitions(net_cloud_packet PRIVATE XIAOTAI_CLOUD_TIRTC=1 XIAOTAI_LIVE_PACKET_AUDIO=1)
+target_include_directories(net_cloud_packet PRIVATE ../../rtc/include ../../rtc/tirtc/include)
+target_link_options(net_cloud_packet PRIVATE
+    LINKER:--wrap=xiaotai_clock_synced LINKER:--wrap=xiaotai_clock_unix_ms LINKER:--wrap=xiaotai_random)
+add_test(NAME net_cloud_packet_inline COMMAND net_cloud_packet inline)
+set_tests_properties(net_cloud_packet_inline PROPERTIES LABELS "xiaotai_api" TIMEOUT 30)
