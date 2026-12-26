@@ -2,6 +2,7 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 #include "xiaotai/media_audio_format.h"
 
@@ -92,7 +93,15 @@ typedef enum {
 typedef enum {
     XIAOTAI_H264_LIVE = 0,  /* 800000 bits/s */
     XIAOTAI_H264_SELF_TEST, /* 2000000 bits/s */
-    XIAOTAI_H264_VOIP       /* VoIP 320x240@15fps, 200000 bits/s */
+    XIAOTAI_H264_VOIP,      /* VoIP 320x240@15fps, 200000 bits/s */
+    /* Optional native H.264 profiles. Explicit selection only. Same
+     * generation, no silent substitution for LIVE, SELF_TEST or VOIP.
+     * Values 3..15 stay invalid for existing profile-range checks.
+     * Each is 15 fps CBR at 1500000 bits/s. Dimensions describe encoded
+     * output. A provider must know the selected orientation in advance. */
+    XIAOTAI_H264_HD_WIDE = 16,  /* 1280 x 720 */
+    XIAOTAI_H264_HD_STANDARD,   /* 960 x 720 */
+    XIAOTAI_H264_HD_PORTRAIT    /* 720 x 960, rotated 4:3 capture */
 } xiaotai_h264_profile_t;
 
 /* Same lifecycle and rollback as prepare. The original prepare selects
@@ -274,11 +283,16 @@ xiaotai_media_status_t xiaotai_media_finalize_loopback(uint64_t generation);
  * call from an ISR or frame callback. No active polling on the audio task.
  *
  * Set options.version to LOCAL_VERSION and options.bytes to sizeof(*options).
- * Zero unused fields. Outputs include the version and size of each value. Fields are native C values, not a wire
- * representation. No field may be appended without a new size/version. */
+ * Zero unused fields, including results from disabled options. Outputs
+ * include the version and size of each value. Fields are native C values,
+ * not a wire representation. No append without a new size/version. */
 #define XIAOTAI_MEDIA_LOCAL_VERSION 1U
 #define XIAOTAI_MEDIA_LOCAL_CLIPS 1U
 #define XIAOTAI_MEDIA_LOCAL_SCORES 2U
+#define XIAOTAI_MEDIA_CLIP_MIN_SAMPLES 32000U
+#define XIAOTAI_MEDIA_CLIP_MAX_SAMPLES 960000U
+#define XIAOTAI_MEDIA_HOLDOFF_MAX_MS 86400000U
+#define XIAOTAI_MEDIA_SCORE_MAX_PPM 1000000U
 
 typedef struct {
     uint16_t version;
@@ -326,7 +340,8 @@ typedef struct {
  * zero generation, wrong version/size, unknown or empty flags
  * or out-of-range options: INVALID. Stale generation, wrong phase, unsuitable
  * configuration or repeat: STATE. Missing capability: UNSUPPORTED. Allocation
- * failure: NO_MEMORY. On failure remain prepared without the extension.
+ * failure: NO_MEMORY. If old loans still occupy required storage, return
+ * BUSY here, before start. On failure remain prepared without the extension.
  * Enabling transmission or loopback while local capture is selected returns
  * STATE. The existing stop(generation, drain_ms) releases the devices. */
 xiaotai_media_status_t xiaotai_media_enable_local(
@@ -355,11 +370,89 @@ xiaotai_media_status_t xiaotai_media_take_local_clip(
  * may use fresh storage or report BUSY; it never inherits an old loan.
  * NULL, zero generation, malformed or cleared descriptor: INVALID. A stale
  * ticket, generation mismatch or already returned copy: STATE. Only the
- * original, unmodified values identify a loan. On OK clear the descriptor
+ * original, unmodified values identify a loan. Compare fields, not padding.
+ * A well-formed but altered descriptor returns STATE. On OK clear the descriptor
  * and schedule erasure before reuse. Errors change nothing. The assembly
  * returns every loan after joining readers before destroying the pipeline. */
 xiaotai_media_status_t xiaotai_media_return_local_clip(
     uint64_t generation, xiaotai_media_local_clip_t *clip);
+
+/* Optional inputs of this generation, serialized by the same control task.
+ * After prepare default to LIVE for cfg.video != XIAOTAI_VIDEO_OFF, else OFF.
+ * OFF does not open a camera. LIVE requires any configured video uplink
+ * (MJPEG or H.264). BLACK requires a configured H.264 uplink: release the
+ * camera and encode opaque frames without sampling it. For another active
+ * format return UNSUPPORTED. LIVE/BLACK without an uplink return STATE.
+ *
+ * OBSERVE delivers local images only to an assembly-selected local consumer.
+ * No consumer or camera capability: UNSUPPORTED. Require a camera lease.
+ * No transmit, decode_audio, playback, down_video or loopback. For observation
+ * alone prepare a video uplink, then select OBSERVE before start. To combine
+ * with enable_local, prepare capture only with both video directions OFF,
+ * enable_local, then select OBSERVE. Order matters; enable_local never opens
+ * a camera. A generation started with OBSERVE may toggle OBSERVE <-> OFF,
+ * never LIVE/BLACK. Other running generations cannot switch into OBSERVE.
+ * Changes between local and published video require stop and a new generation.
+ * While OFF or OBSERVE, take(VIDEO) returns XIAOTAI_FRAME_INACTIVE.
+ *
+ * Silence requires capture. It gates microphone transmission only (send
+ * zero samples with the original cadence); it cannot enable capture, reopen
+ * set_capture, or alter local clips or scores. */
+typedef enum {
+    XIAOTAI_MEDIA_CAMERA_OFF = 0,
+    XIAOTAI_MEDIA_CAMERA_LIVE,
+    XIAOTAI_MEDIA_CAMERA_BLACK,
+    XIAOTAI_MEDIA_CAMERA_OBSERVE
+} xiaotai_media_camera_gate_t;
+
+/* Prepared or running. Never call on a frame task. Idempotent, including
+ * changing just silence with the current camera setting. Zero generation
+ * or unknown enum: INVALID. Stale generation, wrong phase or incompatible
+ * configuration: STATE. Unavailable mode: UNSUPPORTED. These failures
+ * preserve both settings. On OK fence takes affected by either change
+ * before returning. After a switch resume H.264 on a key frame. On OFF or
+ * BLACK success all camera borrows and the camera have been released.
+ * A hardware failure (IO) or unfinished handoff (BUSY) is fail-closed:
+ * suppress camera publication, keep the microphone silent if either the
+ * old or the requested setting was silent. Never roll back to live pixels.
+ * Retain leases until stop has joined the workers; retry on a fresh
+ * generation. Control may wait for hardware. */
+xiaotai_media_status_t xiaotai_media_set_inputs(uint64_t generation, bool silence,
+                                               xiaotai_media_camera_gate_t camera);
+
+/* Running playback. end=true seals the current downlink burst (including a
+ * short final packet); end=false only queries it. Neither blocks. Repeating
+ * end is harmless. Without a seal, drained=false, even at startup or during
+ * underrun. Sealing an empty burst with no outstanding output immediately
+ * gives drained=true. Otherwise wait for all admitted downlink data, decoder
+ * and in-flight writes, including the last such sample's device playout time.
+ * All policies exclude filler silence and independent prompt tails from this
+ * condition. A new admitted packet clears the seal and drained flag without
+ * discarding prior audio. Successful flush discards the pending burst and
+ * clears the seal and drained flag; it does not reset prompt completion.
+ * completed is the last prompt generation to finish at least one repetition,
+ * initially zero. Reset both results on start. INVALID for NULL or overlapping
+ * outputs or zero generation. STATE for stale generation or wrong phase/path.
+ * IO for playback failure. No writes on error. Serialize with flush and
+ * prompt operations on the control task. */
+xiaotai_media_status_t xiaotai_media_playback_progress(uint64_t generation, bool end,
+                                                      bool *drained, uint64_t *completed);
+
+#define XIAOTAI_MEDIA_PROMPT_MIN_HZ 8000U
+#define XIAOTAI_MEDIA_PROMPT_MAX_HZ 48000U
+#define XIAOTAI_MEDIA_PROMPT_MAX_BYTES 2097152U
+
+/* One replaceable local memory asset for play_prompt and mix_start. No
+ * queue or implicit playback. Copy a complete RIFF/WAVE (signed PCM16 LE,
+ * 1 or 2 channels, inclusive PROMPT_MIN_HZ..PROMPT_MAX_HZ, whole file at
+ * most PROMPT_MAX_BYTES). A nonzero ID replaces the previous asset and
+ * shadows a built-in of the same ID until replacement or erase. Erase via
+ * (0,NULL,0), returning OK even if already empty. Erase at assembly teardown.
+ * Idle or running playback, BUSY during a live mix, STATE in other phases.
+ * INVALID on malformed input, UNSUPPORTED for an unknown format, NO_MEMORY
+ * on exhaustion. Errors preserve the old asset. Use from the serial control
+ * task only, never in a frame callback. */
+xiaotai_media_status_t xiaotai_media_load_prompt(uint32_t asset_id, const uint8_t *wav, size_t bytes);
 
 #ifdef __cplusplus
 }

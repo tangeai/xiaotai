@@ -58,6 +58,9 @@ extern "C" {
     CHECK(name, args); \
     extern xiaotai_media_status_t xiaotai_media_##name args
 
+LOCAL_CHECK(set_inputs, (uint64_t, bool, xiaotai_media_camera_gate_t));
+LOCAL_CHECK(playback_progress, (uint64_t, bool, bool *, uint64_t *));
+LOCAL_CHECK(load_prompt, (uint32_t, const uint8_t *, size_t));
 LOCAL_CHECK(enable_local, (uint64_t, const xiaotai_media_local_options_t *));
 LOCAL_CHECK(get_local_status, (uint64_t, xiaotai_media_local_status_t *));
 LOCAL_CHECK(take_local_clip, (uint64_t, xiaotai_media_local_clip_t *));
@@ -77,6 +80,23 @@ FIELD(xiaotai_media_local_clip_t, ticket, uint64_t);
 FIELD(xiaotai_media_local_clip_t, sequence, uint64_t);
 FIELD(xiaotai_media_local_clip_t, first_sample, uint64_t);
 FIELD(xiaotai_media_local_clip_t, pcm, const int16_t *);
+FIELD(xiaotai_media_local_options_t, max_samples, uint32_t);
+FIELD(xiaotai_media_local_options_t, holdoff_ms, uint32_t);
+FIELD(xiaotai_media_local_options_t, threshold_ppm, uint32_t);
+FIELD(xiaotai_media_local_status_t, version, uint16_t);
+FIELD(xiaotai_media_local_status_t, bytes, uint16_t);
+FIELD(xiaotai_media_local_status_t, flags, uint32_t);
+FIELD(xiaotai_media_local_status_t, score_ppm, uint32_t);
+FIELD(xiaotai_media_local_status_t, ready_clips, uint32_t);
+FIELD(xiaotai_media_local_status_t, remaining_ms, uint32_t);
+FIELD(xiaotai_media_local_status_t, recording, uint32_t);
+FIELD(xiaotai_media_local_status_t, samples, uint64_t);
+FIELD(xiaotai_media_local_status_t, gaps, uint64_t);
+FIELD(xiaotai_media_local_status_t, dropped_samples, uint64_t);
+FIELD(xiaotai_media_local_status_t, scores, uint64_t);
+FIELD(xiaotai_media_local_status_t, detections, uint64_t);
+FIELD(xiaotai_media_local_clip_t, version, uint16_t);
+FIELD(xiaotai_media_local_clip_t, bytes, uint16_t);
 #undef FIELD
 CHECK_CONST(XIAOTAI_MEDIA_LOCAL_VERSION == 1U, "local capture version");
 CHECK_CONST(XIAOTAI_MEDIA_LOCAL_CLIPS == 1U, "clip bit");
@@ -84,3 +104,14 @@ CHECK_CONST(XIAOTAI_MEDIA_LOCAL_SCORES == 2U, "score bit");
 CHECK_CONST(sizeof(xiaotai_media_local_options_t) == 20U, "fixed v1 options");
 CHECK_CONST(sizeof(xiaotai_media_local_status_t) == 80U, "fixed v1 snapshot");
 CHECK_CONST(sizeof(xiaotai_media_local_clip_t) <= 48U, "zero-copy descriptor");
+CHECK_CONST(XIAOTAI_MEDIA_CLIP_MIN_SAMPLES == 32000U && XIAOTAI_MEDIA_CLIP_MAX_SAMPLES == 960000U,
+            "capture range");
+CHECK_CONST(XIAOTAI_MEDIA_HOLDOFF_MAX_MS == 86400000U && XIAOTAI_MEDIA_SCORE_MAX_PPM == 1000000U,
+            "capture units");
+CHECK_CONST(XIAOTAI_H264_HD_WIDE == 16 && XIAOTAI_H264_HD_STANDARD == 17 &&
+            XIAOTAI_H264_HD_PORTRAIT == 18, "explicit optional native profiles");
+CHECK_CONST(XIAOTAI_MEDIA_CAMERA_OFF == 0 && XIAOTAI_MEDIA_CAMERA_LIVE == 1 &&
+            XIAOTAI_MEDIA_CAMERA_BLACK == 2 && XIAOTAI_MEDIA_CAMERA_OBSERVE == 3, "camera gates");
+CHECK_CONST(XIAOTAI_MEDIA_PROMPT_MIN_HZ == 8000U && XIAOTAI_MEDIA_PROMPT_MAX_HZ == 48000U,
+            "prompt sample rates");
+CHECK_CONST(XIAOTAI_MEDIA_PROMPT_MAX_BYTES == 2097152U, "whole prompt file limit");
