@@ -29,6 +29,7 @@ typedef struct {
     const xiaotai_gpio_ops_t *gpio;
     xiaotai_gpio_t *pin;
     bool open;
+    bool sampled;
     bool stable;
     bool candidate;
     bool armed;
@@ -82,15 +83,12 @@ static int64_t now_us(void)
     return xiaotai_time_us();
 }
 
-static bool read_pressed(const button_t *b)
+static xiaotai_err_t read_pressed(const button_t *b, bool *pressed)
 {
-    uint32_t level = b->config.active_low ? 1U : 0U;
-    if (b->gpio && b->pin && b->gpio->read) {
-        if (b->gpio->read(b->pin, &level, BUTTON_GPIO_READ_TIMEOUT_MS) != XIAOTAI_OK) {
-            return b->stable;
-        }
-    }
-    return (level != 0U) != b->config.active_low;
+    uint32_t level;
+    const xiaotai_err_t err = b->gpio->read(b->pin, &level, BUTTON_GPIO_READ_TIMEOUT_MS);
+    if (err == XIAOTAI_OK) *pressed = (level != 0U) != b->config.active_low;
+    return err;
 }
 
 static uint16_t held_since(button_t *b)
@@ -104,16 +102,27 @@ static uint16_t held_since(button_t *b)
     return (uint16_t)ms;
 }
 
-static xiaotai_err_t open_button(void *self)
+/* A read failure cannot establish a released level. Retry once per poll
+ * without making a transient bus error fatal to the whole board startup. */
+static void try_first_sample(button_t *b)
 {
-    button_t *b = (button_t *)self;
-    const bool pressed = read_pressed(b);
+    bool pressed;
+    if (read_pressed(b, &pressed) != XIAOTAI_OK) return;
     b->stable = pressed;
     b->candidate = pressed;
     b->armed = !pressed;
     b->held_ms = 0U;
     b->sampled_us = now_us();
+    b->sampled = true;
+}
+
+static xiaotai_err_t open_button(void *self)
+{
+    button_t *b = (button_t *)self;
     b->open = true;
+    b->sampled = false;
+    b->armed = false;
+    try_first_sample(b);
     return XIAOTAI_OK;
 }
 
@@ -121,8 +130,17 @@ static uint32_t poll_button(void *self)
 {
     button_t *b = (button_t *)self;
     if (!b->open) return 0U;
+    if (!b->sampled) {
+        try_first_sample(b);
+        return 0U;
+    }
     const uint16_t elapsed = held_since(b);
-    const bool pressed = read_pressed(b);
+    bool pressed;
+    if (read_pressed(b, &pressed) != XIAOTAI_OK) {
+        b->candidate = b->stable;
+        b->held_ms = 0U;
+        return 0U;
+    }
     if (b->candidate != pressed) {
         b->candidate = pressed;
         b->held_ms = 0U;
@@ -191,7 +209,10 @@ xiaotai_err_t xiaotai_button_gpio_create(const xiaotai_button_gpio_config_t *con
 xiaotai_err_t xiaotai_button_gpio_pressed(const xiaotai_input_t *input, bool *pressed)
 {
     if (!input || !pressed || !input->self) return XIAOTAI_ERR_INVALID_ARG;
-    *pressed = read_pressed((const button_t *)input->self);
+    const button_t *b = (const button_t *)input->self;
+    const xiaotai_err_t err = read_pressed(b, pressed);
+    if (err == XIAOTAI_OK || !b->sampled) return err;
+    *pressed = b->stable;
     return XIAOTAI_OK;
 }
 
@@ -199,14 +220,13 @@ void xiaotai_button_gpio_report(const xiaotai_input_t *input, xiaotai_hal_write_
 {
     if (!input || !write || !input->self) return;
     const button_t *b = (const button_t *)input->self;
-    uint32_t level = 0U;
-    if (b->gpio && b->pin && b->gpio->read) {
-        (void)b->gpio->read(b->pin, &level, BUTTON_GPIO_READ_TIMEOUT_MS);
-    }
+    uint32_t level;
+    const xiaotai_err_t err = b->gpio->read(b->pin, &level, BUTTON_GPIO_READ_TIMEOUT_MS);
+    const char *raw = err == XIAOTAI_OK ? (level ? "1" : "0") : "unknown";
     char line[128];
-    snprintf(line, sizeof(line), "button %s on gpio %d (active %s): level %u, %s, %u presses %u releases",
+    snprintf(line, sizeof(line), "button %s on gpio %d (active %s): level %s, %s, %u presses %u releases",
              b->config.role, b->config.pin, b->config.active_low ? "low" : "high",
-             (unsigned)level, b->open ? "open" : "closed",
+             raw, b->open ? "open" : "closed",
              (unsigned)b->presses, (unsigned)b->releases);
     write(ctx, line);
 }

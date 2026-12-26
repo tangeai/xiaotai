@@ -8,6 +8,8 @@
 #include <string.h>
 
 #include "bus_host.h"
+#include "xiaotai/board_ops.h"
+#include "xiaotai/live_assembly.h"
 #include "xiaotai/drivers/button_gpio.h"
 #include "xiaotai/hal.h"
 #include "xiaotai/port/chip.h"
@@ -30,6 +32,7 @@ struct mock_gpio_handle {
 
 static struct mock_gpio_handle s_mock_handle;
 static uint32_t s_mock_close_calls;
+static unsigned s_mock_reads;
 static xiaotai_err_t s_mock_open_rc = XIAOTAI_OK;
 static bool s_mock_open_leaks_handle;
 static xiaotai_err_t s_mock_read_rc = XIAOTAI_OK;
@@ -57,6 +60,7 @@ static xiaotai_err_t mock_read(xiaotai_gpio_t *h, uint32_t *level, uint32_t time
     (void)timeout_ms;
     const struct mock_gpio_handle *m = (const struct mock_gpio_handle *)h;
     assert(m == &s_mock_handle && m->open);
+    ++s_mock_reads;
     if (s_mock_read_rc != XIAOTAI_OK) return s_mock_read_rc;
     *level = s_mock_read_level;
     return XIAOTAI_OK;
@@ -90,6 +94,7 @@ static void reset_mock_cap(void)
 {
     s_mock_return_null = false;
     s_mock_close_calls = 0U;
+    s_mock_reads = 0U;
     s_mock_open_rc = XIAOTAI_OK;
     s_mock_open_leaks_handle = false;
     s_mock_read_rc = XIAOTAI_OK;
@@ -339,11 +344,116 @@ static void test_debounce_edges_boot_held_and_report(void)
     xiaotai_button_gpio_test_reset();
 }
 
+static const xiaotai_input_t *s_main;
+
+static const xiaotai_input_t *board_input(void *ctx, size_t index)
+{
+    (void)ctx;
+    return index == 0U ? s_main : NULL;
+}
+
+const xiaotai_board_ops_t *xiaotai_board_selected(void)
+{
+    static const xiaotai_board_ops_t board = {
+        .identity = {.model = "button-test", .revision = "v1"}, .input = board_input,
+    };
+    return &board;
+}
+
+static uint32_t live_poll(const xiaotai_live_display_t *live, uint32_t level)
+{
+    s_now_us += 10000;
+    s_mock_read_level = level;
+    const unsigned before = s_mock_reads;
+    xiaotai_live_input_t sample = {0};
+    assert(live->poll(&sample) == XIAOTAI_OK);
+    assert(s_mock_reads == before + 1U);
+    return sample.keys;
+}
+
+static void test_live_start_without_first_sample(void)
+{
+    reset_mock_cap();
+    xiaotai_button_gpio_test_set_query(mock_query);
+    xiaotai_button_gpio_test_set_time(fake_time_us);
+    const xiaotai_button_gpio_config_t cfg = {
+        .pin = 4, .active_low = true, .pullup = true, .role = "main", .debounce_ms = 20U,
+    };
+    assert(xiaotai_button_gpio_create(&cfg, &s_main) == XIAOTAI_OK && s_mock_reads == 0U);
+
+    /* Even if open and every startup poll time out, keep the live input usable. */
+    s_mock_read_rc = XIAOTAI_ERR_TIMEOUT;
+    uint32_t needs = 0;
+    xiaotai_live_display_t live = {0};
+    assert(xiaotai_hal_live_prepare(&needs, &live) == XIAOTAI_OK);
+    assert((needs & XIAOTAI_NEED_KEY) && live.poll && s_mock_reads == 21U);
+    s_mock_read_rc = XIAOTAI_FAIL;
+    for (unsigned i = 0; i < 8; ++i) assert(live_poll(&live, i & 1U) == 0U);
+
+    /* The first valid sample is held. Even a late poll must not invent a press. */
+    s_mock_read_rc = XIAOTAI_OK;
+    s_now_us += 500000;
+    for (unsigned i = 0; i < 4; ++i) assert(live_poll(&live, 0U) == 0U);
+    assert(live_poll(&live, 1U) == 0U); /* one released sample cannot arm */
+    for (unsigned i = 0; i < 3; ++i) assert(live_poll(&live, 0U) == 0U);
+    for (unsigned i = 0; i < 3; ++i) assert(live_poll(&live, 1U) == 0U);
+
+    /* A failed sample interrupts a candidate, not the last confirmed state. */
+    assert(live_poll(&live, 0U) == 0U);
+    assert(live_poll(&live, 0U) == 0U);
+    s_mock_read_rc = XIAOTAI_ERR_TIMEOUT;
+    assert(live_poll(&live, 0U) == 0U);
+    s_mock_read_rc = XIAOTAI_OK;
+    assert(live_poll(&live, 0U) == 0U);
+    assert(live_poll(&live, 0U) == 0U);
+    assert(live_poll(&live, 0U) == XIAOTAI_LIVE_KEY_PRESSED);
+    s_mock_read_rc = XIAOTAI_FAIL;
+    for (unsigned i = 0; i < 4; ++i) assert(live_poll(&live, 1U) == 0U);
+    s_mock_read_rc = XIAOTAI_OK;
+    assert(live_poll(&live, 1U) == 0U);
+    assert(live_poll(&live, 1U) == 0U);
+    assert(live_poll(&live, 1U) == XIAOTAI_LIVE_KEY_RELEASED);
+    assert(live_poll(&live, 1U) == 0U);
+}
+
+static void test_reopen_waits_for_valid_baseline(void)
+{
+    reset_mock_cap();
+    xiaotai_button_gpio_test_set_query(mock_query);
+    xiaotai_button_gpio_test_set_time(fake_time_us);
+    const xiaotai_button_gpio_config_t cfg = {
+        .pin = 5, .active_low = false, .role = "main", .debounce_ms = 20U,
+    };
+    const xiaotai_input_t *key = NULL;
+    assert(xiaotai_button_gpio_create(&cfg, &key) == XIAOTAI_OK);
+    assert(key->open(key->self) == XIAOTAI_OK); /* active high, held */
+    s_mock_read_rc = XIAOTAI_FAIL;
+    assert(key->open(key->self) == XIAOTAI_OK);
+    bool pressed = true;
+    assert(xiaotai_button_gpio_pressed(key, &pressed) == XIAOTAI_FAIL && pressed);
+    report_capture_t cap = {0};
+    xiaotai_button_gpio_report(key, capture_line, &cap);
+    assert(cap.count == 1U && strstr(cap.lines[0], "level unknown"));
+    s_mock_read_rc = XIAOTAI_OK;
+    /* An out-of-band query does not seed the engine's debounce state. */
+    assert(xiaotai_button_gpio_pressed(key, &pressed) == XIAOTAI_OK && pressed);
+    s_mock_read_level = 0U;
+    assert(key->poll(key->self) == 0U); /* released at first valid sample */
+    s_mock_read_level = 1U;
+    assert(key->poll(key->self) == 0U);
+    s_now_us += 20000;
+    assert(key->poll(key->self) == XIAOTAI_INPUT_PRESSED);
+    xiaotai_button_gpio_test_reset();
+}
+
 int main(void)
 {
     test_invalid_args_and_cap_validation();
     test_host_pull_rollback_and_eight_button_limit();
     test_debounce_edges_boot_held_and_report();
+    test_reopen_waits_for_valid_baseline();
+    test_live_start_without_first_sample();
+    xiaotai_button_gpio_test_reset();
     printf("PASS hal_button_gpio\n");
     return 0;
 }
