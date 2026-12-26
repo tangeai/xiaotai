@@ -13,7 +13,7 @@ static inline const void *integrated_part(void *ctx, uint32_t id, uint32_t major
     const xiaotai_chip_cap_t *discovery = query ? query(XIAOTAI_CHIP_DISCOVERY) : NULL;
     if (!discovery || discovery->struct_size < sizeof(*discovery) ||
         discovery->id != XIAOTAI_CHIP_DISCOVERY || discovery->major != XIAOTAI_CHIP_API_VERSION_MAJOR ||
-        discovery->minor < XIAOTAI_CHIP_API_VERSION_MINOR) return NULL;
+        discovery->minor < 4U /* stream families only need discovery 1.4 */) return NULL;
     const xiaotai_chip_cap_t *cap = query(id);
     if (!cap || cap->struct_size < sizeof(*cap) || cap->id != id || cap->major != major ||
         cap->minor < minor || !cap->limit || (cap->features & features) != features ||

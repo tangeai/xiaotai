@@ -113,9 +113,10 @@ static xiaotai_err_t alternate_touch(void *self, xiaotai_touch_point_t *pt, size
 
 static xiaotai_chip_cap_t broken;
 static bool hide_discovery;
+static xiaotai_chip_cap_t discovery;
 static const xiaotai_chip_cap_t *malformed(uint32_t id)
 {
-    if (id == XIAOTAI_CHIP_DISCOVERY) return hide_discovery ? NULL : xiaotai_chip_query(id);
+    if (id == XIAOTAI_CHIP_DISCOVERY) return hide_discovery ? NULL : &discovery;
     return &broken;
 }
 
@@ -137,6 +138,13 @@ static void test_stream_discovery(void)
     hide_discovery = true;
     assert(!board->audio_input(&bad, 0));
     hide_discovery = false;
+    discovery = *query(XIAOTAI_CHIP_DISCOVERY);
+    /* Later optional families must not invalidate existing stream boards. */
+    discovery.minor = 3;
+    assert(!board->audio_input(&bad, 0));
+    discovery.minor = 4;
+    assert(board->audio_input(&bad, 0));
+    discovery.minor = 5;
     assert(board->audio_input(&bad, 0));
     broken.limit = 0;
     assert(!board->audio_input(&bad, 0));
