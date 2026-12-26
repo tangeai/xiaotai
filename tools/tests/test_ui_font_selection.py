@@ -39,6 +39,12 @@ class FontSelection(unittest.TestCase):
             if manifest['schema_version'] == 2:
                 _, product = gen.validate(ROOT, ROOT / board, ROOT / 'products/companion/product.json')
                 layout = product['interaction']['layout']
+                if manifest['id'] == 'm5stack-cores3-lite':
+                    self.assertEqual(layout, 'compact')
+                    files = gen.render(ROOT, ROOT / board, ROOT / 'products/companion/product.json')
+                    self.assertRegex(files[gen.HEADER_NAME].decode(),
+                                     r'(?m)^#define XIAOTAI_PRODUCT_LAYOUT\s+"compact"$')
+                    continue
                 # Compare the resolved replacement with the retained 2.x wrapper.
                 project = ROOT / 'firmware/esp-idf/esp32s3' / manifest['id']
             else:

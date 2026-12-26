@@ -46,6 +46,12 @@ Wi-Fi and binding credentials are stored in NVS; source code contains no account
 
 ### Build and flash from source
 
+3.0 uses the [board manifest](../../../boards/m5stack/cores3-lite/board.json), board hooks and the shared `firmware/esp-idf/app` project.
+With dependencies installed, run `python3 tools/build.py --board m5stack-cores3-lite --out output/cores3` from the repository root.
+Use a new or empty output directory. Check `output/cores3/build/flasher_args.json` against the target partition layout rather than reusing old flash addresses.
+
+**The commands and screenshot below apply only to matching 2.x sources. The per-board project was removed in 3.0.**
+
 Follow [Building from source](../../../README.en.md#build-from-source) to obtain the repository and install this board's ESP-IDF. From the root:
 
 ```bash
@@ -73,7 +79,7 @@ Default and explicit builds both select ILI9342C. Replace `<serial-port>` with t
 
 ## Audio and video parameters
 
-These are current-source parameters shared by both screen variants. See [Downloads](../../downloads.en.md#m5stack-cores3-lite) for available firmware and its feature scope. All audio is mono, with 20 ms packets.
+These parameters describe the legacy project, not a guarantee of 3.0 behavior. See [Downloads](../../downloads.en.md#m5stack-cores3-lite) for available firmware and its feature scope. All audio is mono, with 20 ms packets.
 
 | Scenario | Direction and stream ID | Codec and sample rate | Packet or video parameters |
 |---|---|---|---|
@@ -117,7 +123,7 @@ LCKFB S3, Waveshare P4, and BK7258 use the same AI network formats while retaini
 
 The application toolchain is **ESP-IDF v6.1.1**, commit `051e4c4eb20346e043cdd47bc388fde75ff8af63`. Run `. tools/activate_esp_idf.sh` from the root and verify `idf.py --version`. Install missing tools with `bash tools/setup_esp_idf.sh esp32s3`. Application components pin the same version.
 
-TiRTC SDK 2.6.3 comes from shared `platforms/esp-idf/third_party/tirtc/esp32s3` and follows its ABI build contract. Dependencies include LVGL 8.3.11, esp_lvgl_port 2.7.2, esp32-camera 2.1.7, esp-sr 2.4.7, esp_audio_codec 2.4.0, and esp_lcd_ili9341 2.1.0. `dependencies.lock` records resolved versions and hashes.
+The legacy project's TiRTC SDK 2.6.3 comes from shared `platforms/esp-idf/third_party/tirtc/esp32s3` and follows its ABI build contract. Dependencies include LVGL 8.3.11, esp_lvgl_port 2.7.2, esp32-camera 2.1.7, esp-sr 2.4.7, esp_audio_codec 2.4.0, and esp_lcd_ili9341 2.1.0. `dependencies.lock` records resolved versions and hashes.
 
 Builds do not read `.references` or user-supplied old projects.
 
@@ -130,6 +136,8 @@ For [schematic v1.0](https://m5stack-doc.oss-cn-shenzhen.aliyuncs.com/490/Sch_M5
 The current official page's audio GPIO13/14 directions conflict with the schematic. Implementation uses RX14/TX13, matching the schematic and official BSP. Both C and E panels exist; identify physical hardware before selecting firmware.
 
 ## Development
+
+This section and the next describe the legacy project. For 3.0, see [Build and flash from source](#build-and-flash-from-source).
 
 Board code is in `boards/m5stack/cores3-lite/`: `board_power.c` handles power/reset, `board_adapter.c` audio/camera, and `board_display.c` display/touch. `hardware-ir.json` stores sources, pins, and evidence grades.
 
@@ -181,7 +189,7 @@ python3 -m unittest discover -s tools/tests -v
 bash tools/check.sh
 ```
 
-Host tests cover variants/versions, real power-interface bit preservation and failure propagation, microphone/reference slot packing, both panel command sets, and GPIO0 exclusivity. PSRAM regressions check new-project defaults and execute real CMake checks, rejecting old Octal, disabled PSRAM, and conflicting settings.
+Host tests cover variants/versions, real power-interface bit preservation and failure propagation, microphone/reference slot packing, both panel command sets, and GPIO0 exclusivity. The 3.0 PSRAM tests check generated Quad defaults and rejection of nonempty output directories, not the old CMake checks of effective settings.
 
 Shared S3 regressions cover existing sessions, audio, playback tails, and UI. Code reuse does not establish this board's network or acoustic validation.
 

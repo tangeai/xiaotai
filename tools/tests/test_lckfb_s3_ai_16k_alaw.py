@@ -13,8 +13,6 @@ DEFAULTS = ROOT / "firmware/esp-idf/esp32s3/lckfb-esp32s3-xiaotai/sdkconfig.defa
 class LckfbS3Ai16kAlaw(unittest.TestCase):
     def test_board_selects_16k_ai_profile(self):
         self.assertIn("CONFIG_STARTER_AI_UPLINK_G711A_16K=y", DEFAULTS.read_text())
-        m5_defaults = ROOT / "firmware/esp-idf/esp32s3/m5stack-cores3-lite/sdkconfig.defaults"
-        self.assertIn("CONFIG_STARTER_AI_UPLINK_G711A_16K=y", m5_defaults.read_text())
 
     def test_ai_session_requests_16k_alaw_and_accepts_matching_response(self):
         source = RUNTIME.read_text()

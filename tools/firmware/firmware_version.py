@@ -157,8 +157,6 @@ def read_board_version(root: Path, board_id: str) -> FirmwareVersion | str:
     reference. Legacy schema 1 boards continue reading their per-project files.
     """
     projects = {
-        "m5stack-cores3-lite":
-            "firmware/esp-idf/esp32s3/m5stack-cores3-lite",
         "lckfb-esp32s3":
             "firmware/esp-idf/esp32s3/lckfb-esp32s3-xiaotai",
     }

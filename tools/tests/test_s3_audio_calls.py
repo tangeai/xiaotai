@@ -6,19 +6,9 @@ from test_camera_rotation_report import FAKES, requests, runtime_config, selecte
 from test_s3_voip_audio import COMMON
 
 BASE = ROOT / 'platforms/esp-idf/components'
-PROJECT = ROOT / 'firmware/esp-idf/esp32s3/m5stack-cores3-lite/components'
 
 
-def defines(component, board):
-    if board != "m5stack":
-        return ""
-    cmake = (PROJECT / component / 'CMakeLists.txt').read_text()
-    return ''.join(f'#define {k} {v}\n' for k, v in re.findall(
-        r'(XIAOTAI_BOARD_\w+)=("[^"\n]+"|\d+)', cmake))
-
-
-class CoreS3Calls(unittest.TestCase):
-    board = "m5stack"
+class S3CallCases:
     def test_advertisement_preserves_h5_and_enables_only_voip_video_uplink(self):
         profiles = requests(self.board)['/v1/device/profile']['profiles']
         self.assertNotIn('no_video', profiles['voip'])
@@ -28,8 +18,6 @@ class CoreS3Calls(unittest.TestCase):
         self.assertEqual(profiles['voip']['audio_rate'], 8000)
         self.assertEqual(profiles['voip']['down_audio_mt'], 'alaw')
         self.assertEqual(profiles['stream']['up_video_mt'], ['mjpeg'])
-        if self.board == 'm5stack':
-            self.assertEqual(profiles['stream']['camera_rotation'], 180)
         self.assertNotIn('no_video', profiles['stream'])
         self.assertNotIn('down_video_mt', profiles['stream'])
         self.assertEqual({name: value for name, value in profiles['call'].items()
@@ -70,7 +58,7 @@ int main(void){
 
     def test_media_policy_opens_camera_only_for_h5_or_wechat_video(self):
         source = (BASE / 'starter_media_s3/starter_media.c').read_text()
-        run_c(defines('starter_media', self.board) + r'''
+        run_c(r'''
 #include <assert.h>
 #include <string.h>
 #include <stdbool.h>
@@ -98,7 +86,7 @@ int main(void){
     def test_sdk_sends_wechat_jpeg_on_stream_one_and_keeps_device_calls_audio_only(self):
         source = (BASE / 'starter_tirtc/src/starter_tirtc.c').read_text()
         constants='\n'.join(re.findall(r'^#define (?:H5_VIDEO_STREAM|VOIP_VIDEO_STREAM) .*$',source,re.M))
-        run_c(defines('starter_tirtc', self.board) + COMMON + r'''
+        run_c(COMMON + r'''
 #define TIRTC_E_BUSY -9
 #define TIRTC_VIDEO_JPEG 8
 #define TIRTC_FRAME_FLAG_KEY_FRAME 1
@@ -135,7 +123,7 @@ int main(void){
 
     def test_contact_ui_offers_video_only_for_wechat_with_camera_admission(self):
         source=(BASE / 'starter_product/src/starter_product.c').read_text()
-        run_c(defines('starter_product', self.board) + r'''
+        run_c(r'''
 #include <assert.h>
 #include <string.h>
 #include <stdbool.h>
@@ -178,7 +166,7 @@ int main(void){
 ''')
 
 
-class LckfbCalls(CoreS3Calls):
+class LckfbCalls(S3CallCases, unittest.TestCase):
     board = 'lckfb'
 
 

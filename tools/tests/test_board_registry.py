@@ -9,6 +9,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from firmware import board_registry as registry  # noqa: E402
 from firmware.board_registry import ManifestError, build_command, load_boards  # noqa: E402
+import generate_3_0_config as gen  # noqa: E402
 
 
 class BoardRegistryTest(unittest.TestCase):
@@ -53,9 +54,13 @@ class BoardRegistryTest(unittest.TestCase):
             project = root / board.project_dir
             if board.id == "m5stack-cores3-lite":
                 self.assertEqual(board.project_dir, "firmware/esp-idf/app")
-                self.assertEqual(board.data["profile_model"], catalog[board.id])
-                # Compare with the original cloud identity while 2.x is retained.
-                project = root / "firmware/esp-idf/esp32s3" / board.id
+                model = catalog.pop(board.id)
+                self.assertEqual(board.data["profile_model"], model)
+                files = gen.render(root, board.manifest_path, root / registry.COMPANION)
+                self.assertIn(f'set(XIAOTAI_PROFILE_MODEL "{model}")', files[gen.CMAKE_NAME].decode())
+                self.assertIn(f'.profile_model = "{model}"', files["xiaotai_board_gen.c"].decode())
+                self.assertNotIn(board.id, registry.LEGACY_BOARDS)
+                continue
             cmake = project / ("ap/CMakeLists.txt" if board.data["platform"] == "beken"
                                else "components/starter_runtime/CMakeLists.txt")
             if board.id in catalog:

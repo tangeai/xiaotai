@@ -23,8 +23,6 @@ LEGACY_BOARDS = {
                       "firmware/esp-idf/esp32c3/xmini-c3-xiaotai"),
     "lckfb-esp32s3": (1, "boards/lckfb/esp32s3/board.json",
                      "firmware/esp-idf/esp32s3/lckfb-esp32s3-xiaotai"),
-    "m5stack-cores3-lite": (1, "boards/m5stack/cores3-lite/board.json",
-                           "firmware/esp-idf/esp32s3/m5stack-cores3-lite"),
 }
 LEGACY_PROJECTS = {path: project for version, path, project in LEGACY_BOARDS.values() if version == 2}
 # C3: 400 KiB SRAM less 16 KiB cache; IDF main D/IRAM is [0x3FC80000, 0x3FCE0000).
