@@ -1,0 +1,9 @@
+## The ES8311 codec driver in hal/drivers (xiaotai_hal_drivers) always builds,
+## and the MQTT client behind the port's stock backend (port/esp-idf/mqtt.c,
+## used by xiaotai_signaling): the same pinned versions as the P4, S31 and S3
+## builds. The SSD1306 part is the repository's own (hal/drivers).
+dependencies:
+  espressif/esp_codec_dev:
+    version: "==1.6.2"
+  espressif/mqtt:
+    version: "==1.1.0"
