@@ -55,3 +55,6 @@ xiaotai_host_test(framework_terminal_reserve SOURCES terminal_reserve_test.c LIN
 target_link_options(framework_terminal_reserve PRIVATE "LINKER:--wrap=xiaotai_queue_send")
 xiaotai_host_test(framework_resource_lease SOURCES resource_lease_test.c LINK xiaotai_framework)
 target_link_options(framework_resource_lease PRIVATE "LINKER:--wrap=xiaotai_time_us")
+
+xiaotai_host_test(framework_live_options_c11 SOURCES live_options_test.c INCLUDE_ONLY xiaotai_framework)
+xiaotai_host_test(framework_live_options_cpp20 SOURCES live_options_test.cpp INCLUDE_ONLY xiaotai_framework)

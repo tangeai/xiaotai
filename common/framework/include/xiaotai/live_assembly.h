@@ -309,6 +309,59 @@ xiaotai_err_t xiaotai_net_live_module(const char *url, xiaotai_module_t *out);
  * out; errors leave *out untouched. */
 xiaotai_err_t xiaotai_live_ui_app(xiaotai_application_t *out);
 
+/* Optional startup selection, independent of xiaotai_live_providers_t.
+ * [glue] Call the selected provider once after input/video binding and
+ * before framework start, under the same output contract as live_ui_app.
+ * Propagate errors without retrying another provider. The console stays
+ * separate. No registration or a NULL ui_app selects xiaotai_live_ui_app. */
+#define XIAOTAI_LIVE_OPTIONS_VERSION 1U
+typedef xiaotai_err_t (*xiaotai_live_ui_app_fn)(xiaotai_application_t *out);
+
+typedef struct xiaotai_live_options {
+    uint16_t version; /* XIAOTAI_LIVE_OPTIONS_VERSION */
+    uint16_t size;    /* sizeof(xiaotai_live_options_t) */
+    xiaotai_live_ui_app_fn ui_app;
+    /* Append in array order after the built-in modules. Framework dependency
+     * ordering still applies. Each entry requires a nonempty name. The array
+     * is NULL iff count is zero. */
+    const xiaotai_module_t *const *modules;
+    size_t module_count;
+} xiaotai_live_options_t;
+
+/* [glue] Pure value check and default selection. NULL input requests defaults.
+ * A supplied record (even if otherwise zero) requires both prefix fields.
+ * Check the count before indexing. Only OK writes *out. No callbacks run. */
+static inline xiaotai_err_t xiaotai_live_options_resolve(
+    const xiaotai_live_options_t *options, xiaotai_live_options_t *out)
+{
+    if (!out) return XIAOTAI_ERR_INVALID_ARG;
+    xiaotai_live_options_t value = {
+        XIAOTAI_LIVE_OPTIONS_VERSION, sizeof(xiaotai_live_options_t), NULL, NULL, 0
+    };
+    if (options) {
+        if (options->version != XIAOTAI_LIVE_OPTIONS_VERSION) return XIAOTAI_ERR_NOT_SUPPORTED;
+        if (options->size != sizeof(value)) return XIAOTAI_ERR_INVALID_SIZE;
+        if (options->module_count > XIAOTAI_FRAMEWORK_MAX_MODULES) return XIAOTAI_ERR_INVALID_SIZE;
+        if ((options->modules == NULL) != (options->module_count == 0)) return XIAOTAI_ERR_INVALID_ARG;
+        for (size_t i = 0; i < options->module_count; ++i) {
+            const xiaotai_module_t *module = options->modules[i];
+            if (!module || !module->name || !module->name[0]) return XIAOTAI_ERR_INVALID_ARG;
+        }
+        value = *options;
+    }
+    if (!value.ui_app) value.ui_app = xiaotai_live_ui_app;
+    *out = value;
+    return XIAOTAI_OK;
+}
+
+/* [glue] Optional, once before xiaotai_app_start. Copy the resolved value
+ * on success (NULL explicitly installs defaults). The module pointer array,
+ * descriptors and referenced data must remain valid and immutable through
+ * framework shutdown. Return resolve errors, INVALID_SIZE if the combined
+ * module table exceeds XIAOTAI_FRAMEWORK_MAX_MODULES, or INVALID_STATE for
+ * repeat or late installation. Failure leaves the selection unchanged. */
+xiaotai_err_t xiaotai_live_options_install(const xiaotai_live_options_t *options);
+
 /* [glue] L1 app/desk_console production console application descriptor
  * provider. Wraps live_commands execution entry, filling *out by value before
  * xiaotai_framework_start(). Returns XIAOTAI_ERR_INVALID_ARG on NULL out;
