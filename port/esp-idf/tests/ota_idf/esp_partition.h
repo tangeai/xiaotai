@@ -20,6 +20,7 @@ typedef struct {
     esp_partition_subtype_t subtype;
     uint32_t address, size;
     char label[17];
+    uint32_t erase_size;
 } esp_partition_t;
 
 const esp_partition_t *esp_partition_find_first(esp_partition_type_t, esp_partition_subtype_t,

@@ -5,6 +5,7 @@
 #include "esp_image_format.h"
 #include "esp_ota_ops.h"
 #include "esp_partition.h"
+#include "bootloader_common.h"
 #include "psa/crypto.h"
 
 #include <stdbool.h>
@@ -104,6 +105,89 @@ static xiaotai_err_t slot_bytes(uint32_t *out)
     err = boot_state(&status, &slot);
     if (!err) *out = slot->size;
     return leave(err);
+}
+
+/* IDF also returns NOT_FOUND when its otadata mapping fails. Check both
+ * sectors independently; sector order does not identify the app slot. */
+static bool read_entries(const esp_partition_t *data, esp_ota_select_entry_t entries[2])
+{
+    return esp_partition_read(data, 0, entries, sizeof entries[0]) == ESP_OK &&
+           esp_partition_read(data, data->erase_size, entries + 1, sizeof entries[1]) == ESP_OK;
+}
+
+static uint32_t raw_state(const esp_partition_t *slot, const esp_ota_select_entry_t entries[2])
+{
+    esp_ota_select_entry_t erased;
+    memset(&erased, 0xff, sizeof erased);
+    const esp_ota_select_entry_t *match = NULL;
+    bool damaged = false;
+    for (unsigned i = 0; i < 2; ++i) {
+        const esp_ota_select_entry_t *e = entries + i;
+        if (!memcmp(e, &erased, sizeof erased)) continue;
+        if (!e->ota_seq || e->ota_seq == UINT32_MAX || e->crc != bootloader_common_ota_select_crc(e)) {
+            damaged = true;
+            continue;
+        }
+        if (ESP_PARTITION_SUBTYPE_APP_OTA_MIN + (e->ota_seq - 1) % 2 != slot->subtype) continue;
+        if (match) return XIAOTAI_OTA_RAW_READ_FAILED;
+        match = e;
+    }
+    esp_ota_img_states_t state;
+    const esp_err_t err = esp_ota_get_state_partition(slot, &state);
+    if (!match && !damaged && err == ESP_ERR_NOT_FOUND) return XIAOTAI_OTA_RAW_NO_ENTRY;
+    if (!match || err != ESP_OK || state != match->ota_state) return XIAOTAI_OTA_RAW_READ_FAILED;
+    switch (state) {
+    case ESP_OTA_IMG_UNDEFINED: return XIAOTAI_OTA_RAW_UNDEFINED;
+    case ESP_OTA_IMG_NEW: return XIAOTAI_OTA_RAW_NEW;
+    case ESP_OTA_IMG_PENDING_VERIFY: return XIAOTAI_OTA_RAW_PENDING_VERIFY;
+    case ESP_OTA_IMG_VALID: return XIAOTAI_OTA_RAW_VALID;
+    case ESP_OTA_IMG_INVALID: return XIAOTAI_OTA_RAW_INVALID;
+    case ESP_OTA_IMG_ABORTED: return XIAOTAI_OTA_RAW_ABORTED;
+    default: return XIAOTAI_OTA_RAW_READ_FAILED;
+    }
+}
+
+static xiaotai_err_t observe(xiaotai_ota_observation_t *out)
+{
+    if (!out) return XIAOTAI_ERR_INVALID_ARG;
+    *out = (xiaotai_ota_observation_t){0};
+    const xiaotai_err_t err = enter();
+    if (err) return err;
+    const esp_partition_t *data = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_OTA, NULL);
+    if (!data || esp_ota_get_app_partition_count() != 2) return leave(XIAOTAI_ERR_NOT_SUPPORTED);
+    if (data->erase_size < sizeof(esp_ota_select_entry_t) || data->erase_size > data->size / 2)
+        return leave(XIAOTAI_FAIL);
+    const esp_partition_t *running = esp_ota_get_running_partition();
+    if (!running) return leave(XIAOTAI_FAIL);
+    if (!is_slot(running)) return leave(XIAOTAI_ERR_NOT_SUPPORTED);
+    const esp_partition_t *other = esp_ota_get_next_update_partition(running);
+    if (!is_slot(other) || !running->size || !other->size || running->address == other->address ||
+        running->subtype == other->subtype || running->subtype > ESP_PARTITION_SUBTYPE_APP_OTA_1 ||
+        other->subtype > ESP_PARTITION_SUBTYPE_APP_OTA_1) return leave(XIAOTAI_FAIL);
+
+    /* Health confirmation can bypass this driver's guard. Bracket the
+     * SDK queries with fresh reads, including changes without a slot switch. */
+    esp_ota_select_entry_t before[2], after[2];
+    const bool readable = read_entries(data, before);
+    const esp_partition_t *boot = esp_ota_get_boot_partition();
+    if (boot != running && boot != other) return leave(XIAOTAI_FAIL);
+    xiaotai_ota_observation_t sample = {
+        .running_id = running->subtype,
+        .other_id = other->subtype,
+        .selected_id = boot->subtype,
+    };
+    if (readable) {
+        sample.running_state = raw_state(running, before);
+        sample.other_state = raw_state(other, before);
+    }
+    if (boot != esp_ota_get_boot_partition()) return leave(XIAOTAI_FAIL);
+    if (readable && read_entries(data, after)) {
+        if (memcmp(before, after, sizeof before)) return leave(XIAOTAI_FAIL);
+    } else {
+        sample.running_state = sample.other_state = XIAOTAI_OTA_RAW_READ_FAILED;
+    }
+    *out = sample;
+    return leave(XIAOTAI_OK);
 }
 
 static xiaotai_err_t begin(uint32_t size, const uint8_t digest[32], xiaotai_ota_t **out)
@@ -251,8 +335,11 @@ static xiaotai_err_t resolve_trial(bool accept)
 static xiaotai_err_t confirm(void) { return resolve_trial(true); }
 static xiaotai_err_t rollback(void) { return resolve_trial(false); }
 
-const xiaotai_ota_slot_ops_t bus_ota = {
-    .ota = {.begin = begin, .write = write_block, .verify = verify, .stage = stage, .abort = cancel,
-            .state = state, .confirm = confirm, .rollback = rollback},
-    .slot_bytes = slot_bytes,
+const xiaotai_ota_observe_ops_t bus_ota = {
+    .slot = {
+        .ota = {.begin = begin, .write = write_block, .verify = verify, .stage = stage, .abort = cancel,
+                .state = state, .confirm = confirm, .rollback = rollback},
+        .slot_bytes = slot_bytes,
+    },
+    .observe = observe,
 };

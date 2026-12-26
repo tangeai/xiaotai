@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "xiaotai/ota_writer.h"
+#include "xiaotai/port/kv.h"
 #include "xiaotai/port/ota.h"
 
 #include <assert.h>
@@ -307,10 +308,125 @@ static void failures(void)
     cleanup(t);
 }
 
-int main(void)
+static xiaotai_ota_observation_t observed;
+static uint8_t record[64];
+static size_t used;
+static unsigned reads, updates, erases;
+static bool fail_read, fail_write, fail_erase;
+
+static xiaotai_err_t observe(xiaotai_ota_observation_t *out)
+{
+    *out = observed;
+    return XIAOTAI_OK;
+}
+
+xiaotai_err_t xiaotai_kv_get_blob_strict(const char *ns, const char *key, void *out, size_t *size, uint32_t ms)
+{
+    assert(ns && key && out && size && ms);
+    ++reads;
+    if (fail_read) return XIAOTAI_ERR_TIMEOUT;
+    if (!used) return XIAOTAI_ERR_NOT_FOUND;
+    assert(*size >= used);
+    memcpy(out, record, used);
+    *size = used;
+    return XIAOTAI_OK;
+}
+
+xiaotai_err_t xiaotai_kv_commit(const char *ns, const xiaotai_kv_op_t *op, size_t count, uint32_t ms)
+{
+    assert(ns && op && count == 1 && ms && op->kind == XIAOTAI_KV_OP_SET);
+    assert(op->size == 40 && op->key && op->data);
+    ++updates;
+    if (fail_write) return XIAOTAI_FAIL;
+    memcpy(record, op->data, op->size);
+    used = op->size;
+    return XIAOTAI_OK;
+}
+
+xiaotai_err_t xiaotai_kv_erase(const char *ns, const char *key, uint32_t ms)
+{
+    assert(ns && key && ms);
+    ++erases;
+    if (fail_erase) return XIAOTAI_FAIL;
+    used = 0;
+    return XIAOTAI_OK;
+}
+
+static void boot_observation(const char *test)
+{
+    const xiaotai_ota_release_t old = {"3.0.1", 1}, next = {"3.0.2", 2};
+    const xiaotai_ota_observer_t *observer = xiaotai_hal_ota_observer();
+    assert(observer && observer->read && observer->record);
+    xiaotai_ota_observe_ops_t table = {{v1, get_capacity}, observe};
+    registered = true;
+    cap = (xiaotai_chip_cap_t){sizeof cap, XIAOTAI_CHIP_OTA, 1, 2, 0,
+        XIAOTAI_OTA_ROLLBACK | XIAOTAI_OTA_SLOT_BYTES, 4, sizeof table, &table};
+    assert(observer->read(NULL) == XIAOTAI_OTA_BOOT_UNKNOWN);
+    assert(observer->read(&old) == XIAOTAI_OTA_BOOT_UNSUPPORTED);
+    cap.features |= XIAOTAI_OTA_OBSERVE;
+    --cap.ops_size;
+    assert(observer->read(&old) == XIAOTAI_OTA_BOOT_UNSUPPORTED);
+    ++cap.ops_size;
+    observed = (xiaotai_ota_observation_t){1, 1, 2, XIAOTAI_OTA_RAW_VALID, XIAOTAI_OTA_RAW_ABORTED};
+    assert(observer->read(&old) == XIAOTAI_OTA_BOOT_NORMAL);
+    fail_read = true;
+    assert(observer->read(&old) == XIAOTAI_OTA_BOOT_UNKNOWN);
+    fail_read = false;
+    xiaotai_ota_txn_t *txn = open_txn();
+    assert(observer->record(txn, &next) == XIAOTAI_ERR_INVALID_STATE);
+    fill(txn);
+    assert(writer->verify(txn, 20) == XIAOTAI_OK);
+    assert(observer->record(txn, NULL) == XIAOTAI_ERR_INVALID_ARG);
+    fail_write = !strcmp(test, "missing");
+    assert(observer->record(txn, &next) == (fail_write ? XIAOTAI_FAIL : XIAOTAI_OK));
+    assert(observer->record(txn, &next) == XIAOTAI_ERR_INVALID_STATE && updates == 1);
+    assert(writer->stage(txn) == XIAOTAI_OK);
+    assert(observer->record(txn, &next) == XIAOTAI_ERR_INVALID_STATE);
+    /* The old slot's rejection alone cannot prove a new rollback. */
+    if (!strcmp(test, "prepared")) {
+        assert(observer->read(&old) == XIAOTAI_OTA_BOOT_UNKNOWN);
+        return;
+    }
+    observed = (xiaotai_ota_observation_t){2, 2, 1, XIAOTAI_OTA_RAW_PENDING_VERIFY, XIAOTAI_OTA_RAW_VALID};
+    if (!strcmp(test, "stale")) {
+        observed.running_state = XIAOTAI_OTA_RAW_VALID;
+        assert(observer->read(&next) == XIAOTAI_OTA_BOOT_UNKNOWN);
+        return;
+    }
+    assert(observer->read(&next) == XIAOTAI_OTA_BOOT_TRIAL_PENDING);
+    /* A failed confirmation leaves no transition and does not rewrite the marker. */
+    assert(observer->read(&next) == XIAOTAI_OTA_BOOT_TRIAL_PENDING);
+    if (fail_write) {
+        observed.running_state = XIAOTAI_OTA_RAW_VALID;
+        assert(observer->read(&next) == XIAOTAI_OTA_BOOT_NORMAL && !used);
+        return;
+    }
+    assert(updates == 2 && used && !erases);
+    const bool rolled = !strcmp(test, "rollback");
+    if (rolled)
+        observed = (xiaotai_ota_observation_t){1, 1, 2, XIAOTAI_OTA_RAW_VALID, XIAOTAI_OTA_RAW_ABORTED};
+    else observed.running_state = XIAOTAI_OTA_RAW_VALID;
+    fail_erase = !strcmp(test, "cleanup");
+    const xiaotai_ota_release_t *running = rolled ? &old : &next;
+    if (fail_erase) {
+        assert(observer->read(running) == XIAOTAI_OTA_BOOT_UNKNOWN && used);
+        return;
+    }
+    const xiaotai_ota_boot_result_t result = rolled ? XIAOTAI_OTA_BOOT_ROLLED_BACK :
+                                                      XIAOTAI_OTA_BOOT_TRIAL_CONFIRMED;
+    assert(observer->read(running) == result && !used && erases == 1);
+    const unsigned before = reads;
+    assert(observer->read(running) == result && reads == before && erases == 1);
+}
+
+int main(int argc, char **argv)
 {
     writer = xiaotai_hal_ota_writer();
     assert(writer);
+    if (argc == 2) {
+        boot_observation(argv[1]);
+        return 0;
+    }
     discovery();
     admission();
     bad_sequence();
