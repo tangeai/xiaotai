@@ -1075,6 +1075,9 @@ class BoardContractTest(unittest.TestCase):
             ("OVER_BUDGET", "/resources/reserved_bytes/psram_bytes"),
         })
         resources["reserved_bytes"].update(ram_bytes=1024, psram_bytes=0)
+        # The reservation fits by itself, but C3 must also fit runtime and Wi-Fi.
+        self.assertEqual(self.validate(self.board), {("HARDWARE", "/resources/ram_bytes")})
+        resources["ram_bytes"] = 128 * 1024 + 1024
         self.assertEqual(self.validate(self.board, 0), set())
 
     def test_p4_extended_wiring_fields_match_board_schema(self):

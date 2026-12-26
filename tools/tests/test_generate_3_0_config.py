@@ -590,6 +590,50 @@ class WiringTests(unittest.TestCase):
         if find_spec("jsonschema"):
             self.assertFalse(self.schema_accepts(board))
 
+    def test_c3_internal_ram_capacity_is_required(self):
+        path = REPO / "boards/xmini/c3-v3/board.json"
+        board = gen.read_json(path)
+        self.assertEqual(board["resources"].get("ram_bytes"), 384 * 1024)
+        for invalid in (None, 384 * 1024 + 1):
+            with self.subTest(ram_bytes=invalid):
+                if invalid is None:
+                    del board["resources"]["ram_bytes"]
+                else:
+                    board["resources"]["ram_bytes"] = invalid
+                with self.assertRaisesRegex(gen.ConfigError, "ram_bytes"):
+                    gen.validate(REPO, self.manifest(board), P4_PRODUCT)
+
+    def test_c3_companion_budget_checks_both_rtc_modes(self):
+        path = REPO / "boards/xmini/c3-v3/board.json"
+        board, product = gen.validate(REPO, path, P4_PRODUCT)
+        for rtc in (False, True):
+            with self.subTest(tirtc=rtc):
+                report = gen.product_build.budget(board, product, rtc)
+                used = report["total"]["ram_bytes"]
+                self.assertEqual(used, 388608 if rtc else 208384)
+                self.assertEqual(report["components"]["call"]["ram_bytes"], 16 * 1024)
+                gen.render(REPO, path, P4_PRODUCT, tirtc=rtc)
+                for delta in (0, -1):
+                    limited = copy.deepcopy(board)
+                    limited["resources"]["ram_bytes"] = used + delta
+                    with mock.patch.object(gen, "read_json", side_effect=[limited, gen.read_json(P4_PRODUCT)]):
+                        if delta == 0:
+                            gen.render(REPO, path, P4_PRODUCT, tirtc=rtc)
+                        else:
+                            with self.assertRaisesRegex(gen.ConfigError, "OVER_BUDGET"):
+                                gen.render(REPO, path, P4_PRODUCT, tirtc=rtc)
+
+    def test_c3_room_and_ai_share_only_the_active_ram_allowance(self):
+        board, product = gen.validate(REPO, REPO / "boards/xmini/c3-v3/board.json", P4_PRODUCT)
+        def costs(*features):
+            return gen.product_build.budget(board, dict(product, features=features))["total"]
+
+        base, room, ai, both = costs(), costs("room"), costs("ai_talk"), costs("room", "ai_talk")
+        self.assertGreater(room["ram_bytes"], base["ram_bytes"])
+        self.assertGreater(ai["ram_bytes"], base["ram_bytes"])
+        self.assertEqual(both["ram_bytes"], max(room["ram_bytes"], ai["ram_bytes"]))
+        self.assertEqual(both["flash_bytes"], room["flash_bytes"] + ai["flash_bytes"] - base["flash_bytes"])
+
     def test_legacy_output_format_does_not_skip_product_budget(self):
         path = REPO / "boards/xmini/c3-v3/board.json"
         self.assertIn(path.relative_to(REPO).as_posix(), {board for board, _, _ in gen.LEGACY_TARGETS})

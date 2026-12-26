@@ -105,6 +105,16 @@ def budget(board, product, tirtc=False):
     names.extend(product["features"])
     names.extend(product["plugins"])
     costs = {name: dict(zip(KEYS, (v * 1024 for v in ALLOWANCES[name]))) for name in names}
+    if board["target"] == "esp32c3":
+        # Cloud RTC admits just one active session. Count the larger transient
+        # workspace once, but keep both features' flash and all transport costs.
+        if "ai_talk" in costs and "room" in costs:
+            peak = max(costs[name]["ram_bytes"] for name in ("ai_talk", "room"))
+            costs["ai_talk"]["ram_bytes"] = costs["room"]["ram_bytes"] = 0
+            costs["ai_or_room"] = {"ram_bytes": peak}
+        if "call" in costs:
+            # A slow hangup and a second call rejection can overlap (two 8 KiB stacks).
+            costs["call"]["ram_bytes"] = max(costs["call"]["ram_bytes"], 2 * 8192)
     if tirtc and board["target"] in NO_EXTERNAL_RAM:
         costs["tirtc"]["ram_bytes"] += TIRTC_INTERNAL_KIB * 1024
         costs["tirtc"]["psram_bytes"] = 0

@@ -29,7 +29,8 @@ LEGACY_BOARDS = {
                            "firmware/esp-idf/esp32s3/m5stack-cores3-lite"),
 }
 LEGACY_PROJECTS = {path: project for version, path, project in LEGACY_BOARDS.values() if version == 2}
-RAM_LIMITS = {"esp32c6": 512 * 1024}
+# C3: 400 KiB SRAM less 16 KiB cache; IDF main D/IRAM is [0x3FC80000, 0x3FCE0000).
+RAM_LIMITS = {"esp32c3": 384 * 1024, "esp32c6": 512 * 1024}
 
 
 ID_PATTERN = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
