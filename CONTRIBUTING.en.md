@@ -493,6 +493,36 @@ Project-owned source and documentation use the [MIT License](LICENSE). Third-par
 
 ## OTA check response
 
+### 3.0 dual-slot application firmware
+
+OTA is off by default in the shared project. Initial support covers the dual-slot touchscreen
+configurations of the LCKFB S3 and Waveshare P4 4.3C. Opt in with `tools/build_3_0.py --cloud-ota`,
+select an empty `--out` directory outside the repository, and supply the approved HTTPS query
+origin (scheme, host and optional port only) through `XIAOTAI_OTA_DEVICE_ORIGIN`.
+Do not commit the address or staging directory. Only non-release validation builds accept
+`--ota-validation VERSION BUILD`. Release builds use only the root `VERSION` file.
+Both images require a three-part `3.0.x` version and a positive integer build number.
+
+A successful check returns HTTP 200 and application code `200` (also accepts `0`).
+The rules depend on `data.has_update`:
+
+- `false`: this may be the only field in `data`. Non-conflicting extensions are also allowed.
+  Any of `board_model`, `chip_model` and `firmware_family` returned must be strings matching
+  the request. A wrong type or value, a nonempty download URL or a nonzero image size is a mismatch.
+- `true`: all three fields must be present and match. Never fill missing fields from local data.
+  The response must also contain a newer `firmware_version` and `build_number` pair (compare
+  versions first, then builds on a tie), an HTTPS `url`, a positive `size` in bytes that fits
+  the actual inactive slot, and a complete `sha256` digest.
+
+The user checks manually in Settings → About / Update and explicitly confirms the displayed
+candidate on the device. Installation waits for active sessions to drain. Both requests verify
+HTTPS certificates and reject redirects. Downloads omit device authentication headers.
+Cancellation is available during download, not during verification or commit. The device selects
+the next boot slot only after verifying the received length, full-image SHA-256 and flash readback.
+Neither waiting for restart nor a trial boot means success. Cross-series OTA from 2.x is not enabled.
+
+### 2.x firmware
+
 The server returns HTTP 200 and application code `200`. When `data.has_update`
 is `false`, it is the only field in `data`. This example shows an available update.
 
