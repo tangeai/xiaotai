@@ -47,7 +47,9 @@ Wi-Fi and binding credentials are stored in NVS; source code contains no account
 ### Build and flash from source
 
 3.0 uses the [board manifest](../../../boards/m5stack/cores3-lite/board.json), board hooks and the shared `firmware/esp-idf/app` project.
+
 With dependencies installed, run `python3 tools/build.py --board m5stack-cores3-lite --out output/cores3` from the repository root.
+
 Use a new or empty output directory. Check `output/cores3/build/flasher_args.json` against the target partition layout rather than reusing old flash addresses.
 
 **The commands and screenshot below apply only to matching 2.x sources. The per-board project was removed in 3.0.**
@@ -123,7 +125,9 @@ LCKFB S3, Waveshare P4, and BK7258 use the same AI network formats while retaini
 
 The application toolchain is **ESP-IDF v6.1.1**, commit `051e4c4eb20346e043cdd47bc388fde75ff8af63`. Run `. tools/activate_esp_idf.sh` from the root and verify `idf.py --version`. Install missing tools with `bash tools/setup_esp_idf.sh esp32s3`. Application components pin the same version.
 
-The legacy project's TiRTC SDK 2.6.3 comes from shared `platforms/esp-idf/third_party/tirtc/esp32s3` and follows its ABI build contract. Dependencies include LVGL 8.3.11, esp_lvgl_port 2.7.2, esp32-camera 2.1.7, esp-sr 2.4.7, esp_audio_codec 2.4.0, and esp_lcd_ili9341 2.1.0. `dependencies.lock` records resolved versions and hashes.
+The legacy project's TiRTC SDK 2.6.3 comes from shared `platforms/esp-idf/third_party/tirtc/esp32s3` and follows its ABI build contract.
+
+Dependencies include LVGL 8.3.11, esp_lvgl_port 2.7.2, esp32-camera 2.1.7, esp-sr 2.4.7, esp_audio_codec 2.4.0, and esp_lcd_ili9341 2.1.0. `dependencies.lock` records resolved versions and hashes.
 
 Builds do not read `.references` or user-supplied old projects.
 
@@ -189,7 +193,9 @@ python3 -m unittest discover -s tools/tests -v
 bash tools/check.sh
 ```
 
-Host tests cover variants/versions, real power-interface bit preservation and failure propagation, microphone/reference slot packing, both panel command sets, and GPIO0 exclusivity. The 3.0 PSRAM tests check generated Quad defaults and rejection of nonempty output directories, not the old CMake checks of effective settings.
+Host tests cover variants/versions, real power-interface bit preservation and failure propagation, microphone/reference slot packing, both panel command sets, and GPIO0 exclusivity.
+
+The 3.0 PSRAM tests check generated Quad defaults and rejection of nonempty output directories, not the old CMake checks of effective settings.
 
 Shared S3 regressions cover existing sessions, audio, playback tails, and UI. Code reuse does not establish this board's network or acoustic validation.
 
