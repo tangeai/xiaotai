@@ -15,6 +15,7 @@ static xiaotai_rtc_upcalls_t up;
 static xiaotai_signal_t changed;
 static atomic_bool burst, stop_requested, permit_stop, released;
 static atomic_uint attempts, accepted, notes, states;
+static bool detail_seen;
 static bool stopped, inline_batch;
 static void send_batch(void);
 static const char cut[] = "{\"method\":\"interrupt\"}";
@@ -24,7 +25,13 @@ static const char end[] = "{\"method\":\"end_session\"}";
 static void event(const xiaotai_event_t *e, void *ctx)
 {
     (void)ctx;
-    if (!strcmp(e->name, XIAOTAI_EVENT_CLOUD_SERVICE_RTC)) {
+    if (!strcmp(e->name, XIAOTAI_EVENT_CLOUD_SERVICE_RTC_ENDED_DETAIL)) {
+        const xiaotai_cloud_service_rtc_ended_event *d = e->data;
+        assert(!detail_seen && states == 2 && e->size == sizeof *d);
+        assert(d->event.generation == GENERATION && d->event.state == XIAOTAI_CLOUD_SERVICE_RTC_ENDED);
+        assert(d->event.result == XIAOTAI_OK && d->reason == XIAOTAI_CLOUD_SERVICE_RTC_END_LOCAL);
+        detail_seen = true;
+    } else if (!strcmp(e->name, XIAOTAI_EVENT_CLOUD_SERVICE_RTC)) {
         const xiaotai_cloud_service_rtc_event *value = e->data;
         assert(e->size == sizeof *value && value->generation == GENERATION);
         const unsigned i = states;
@@ -33,6 +40,7 @@ static void event(const xiaotai_event_t *e, void *ctx)
             XIAOTAI_CLOUD_SERVICE_RTC_CLOSED};
         assert(i < sizeof sequence / sizeof *sequence && value->state == sequence[i]);
         if (i < 2) assert(value->result == XIAOTAI_OK);
+        if (i == 2) assert(detail_seen);
         if (i == 3) assert(released);
         states = i + 1;
     } else {
@@ -50,6 +58,7 @@ static void event(const xiaotai_event_t *e, void *ctx)
 
 static xiaotai_err_t subscribe(void)
 {
+    assert(!xiaotai_event_subscribe(XIAOTAI_EVENT_CLOUD_SERVICE_RTC_ENDED_DETAIL, event, NULL));
     assert(!xiaotai_event_subscribe(XIAOTAI_EVENT_CLOUD_SERVICE_RTC, event, NULL));
     return xiaotai_event_subscribe(XIAOTAI_EVENT_CLOUD_SERVICE_RTC_COMMAND, event, NULL);
 }

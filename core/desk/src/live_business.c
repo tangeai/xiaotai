@@ -4,6 +4,7 @@
  * local-only room password projection, strict request validation with local
  * vs external origin separation, and A0 callback-slot injection. */
 #include "live_session_internal.h"
+#include "../../call/src/cloud_link.h"
 #include "live_ota.h"
 
 #include <string.h>
@@ -96,9 +97,7 @@ uint64_t live_alloc_gen_locked(void)
 
 uint64_t live_alloc_rtc_gen_locked(uint64_t floor_gen)
 {
-    uint64_t g = g_live.next_rtc_gen + 1U;
-    if (floor_gen > g) g = floor_gen;
-    if (g == 0U) g = 1U;
+    const uint64_t g = business_generation(floor_gen);
     g_live.next_rtc_gen = g;
     return g;
 }

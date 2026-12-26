@@ -16,7 +16,7 @@
 #include "xiaotai/framework.h"
 #include "xiaotai/needs.h"
 #include "xiaotai/port/os.h"
-#include "xiaotai/rtc_loopback.h"
+#include "../../call/src/cloud_sim.h"
 
 #define CHECK(condition)                                                                  \
     do {                                                                                  \
@@ -36,7 +36,7 @@ typedef struct {
 static record_t s_records[64];
 static size_t s_count, s_seen;
 static xiaotai_signal_t s_sync;
-static xiaotai_rtc_loopback_t s_loop;
+static cloud_sim s_loop;
 
 static void on_event(const xiaotai_event_t *event, void *ctx)
 {
@@ -320,8 +320,9 @@ int main(void)
     s_modules[0] = xiaotai_call_module();
     s_modules[1] = xiaotai_ai_chat_module();
     s_modules[2] = &RECORDER;
-    const xiaotai_call_config_t config = {.backend = xiaotai_rtc_loopback(&s_loop), .device_id = "dev"};
+    const xiaotai_call_config_t config = {.device_id = "dev"};
     CHECK(xiaotai_call_configure(&config) == XIAOTAI_OK);
+    call_use_sim(&s_loop);
     CHECK(xiaotai_framework_start(&s_framework) == XIAOTAI_OK);
     CHECK(!strcmp(xiaotai_ai_chat_state_name(XIAOTAI_AI_CHAT_PAUSED), "paused"));
     CHECK(!strcmp(xiaotai_ai_chat_state_name((xiaotai_ai_chat_state_t)99), "unknown"));

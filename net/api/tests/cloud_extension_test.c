@@ -348,10 +348,18 @@ static void event(const xiaotai_event_t *e, void *ctx)
 }
 xiaotai_err_t __real_xiaotai_event_emit(const char *, const xiaotai_args_t *, const void *, size_t);
 atomic_uint diagnostic_events;
+static atomic_int detail_reason;
 xiaotai_err_t __wrap_xiaotai_event_emit(const char *name, const xiaotai_args_t *args, const void *data,
                                         size_t n)
 {
     ++diagnostic_events;
+    if (!strcmp(name, XIAOTAI_EVENT_CLOUD_SERVICE_RTC_ENDED_DETAIL)) {
+        const xiaotai_cloud_service_rtc_ended_event *d = data;
+        assert(n == sizeof *d && d->event.state == RTC(ENDED));
+        detail_reason = d->reason;
+        /* Dropping the optional detail must not suppress the original ENDED. */
+        if (d->event.generation == 5) return XIAOTAI_ERR_NO_MEM;
+    }
     if (!strcmp(name, XIAOTAI_EVENT_CLOUD_SERVICE_VOIP_SIGNAL)) {
         if (voip_lock_check_session)
             assert(!atomic_load(&voip_lock_check_session->signal_busy));
@@ -990,6 +998,7 @@ static void deadline_case(Session *s, unsigned gen, bool dial, int64_t delay, bo
         assert(!CS(ai_access)(s, &a) && !CS(rtc_connect)(s, gen, a.ref));
     }
     expect(gen, RTC(ENDED));
+    assert(detail_reason == RTC(END_TIMEOUT));
     assert(last.result == XIAOTAI_ERR_TIMEOUT);
     expect(gen, RTC(CLOSED));
     idle(s, gen);
@@ -2078,6 +2087,7 @@ void cloud_extension_test(const char *only)
     assert(!CS(rtc_start)(s, RTC(DIAL), 5));
     assert(xiaotai_signal_take(&stopped, 3000));
     expect(5, RTC(ENDED));
+    assert(detail_reason == RTC(END_FAILED));
     assert(last.result == XIAOTAI_ERR_NO_MEM);
     permit_stop = true;
     expect(5, RTC(CLOSED));
@@ -2106,6 +2116,7 @@ void cloud_extension_test(const char *only)
     expect(7, RTC(CONNECTED));
     natural = true;
     expect(7, RTC(ENDED));
+    assert(detail_reason == RTC(END_REMOTE));
     assert(xiaotai_signal_take(&stopped, 3000));
     assert(!last.result);
     expect(7, RTC(CLOSED));
@@ -2113,6 +2124,7 @@ void cloud_extension_test(const char *only)
     failed_start = true;
     assert(!CS(rtc_start)(s, RTC(LISTEN), 8));
     expect(8, RTC(ENDED));
+    assert(detail_reason == RTC(END_FAILED));
     assert(last.result == XIAOTAI_ERR_NO_MEM);
     expect(8, RTC(CLOSED));
     idle(s, 8);
