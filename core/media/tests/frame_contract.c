@@ -20,6 +20,7 @@ CHECK_TYPE(((xiaotai_media_audio_pair_t *)0)->down, xiaotai_audio_downlink_t);
 CHECK(XIAOTAI_AUDIO_UP_PCMA_8K == 0 && XIAOTAI_AUDIO_DOWN_PCMA_8K == 0, "zero selects PCMA");
 CHECK(XIAOTAI_AUDIO_UP_ALAW_16K == 1 && XIAOTAI_AUDIO_DOWN_OPUS_16K == 1, "fixed wideband pair");
 CHECK(XIAOTAI_AUDIO_UP_OPUS_16K == 2 && XIAOTAI_AUDIO_DOWN_OPUS_16K_PACKET == 2, "packet Opus selections");
+CHECK(XIAOTAI_AUDIO_DOWN_TAGGED_PCMA_OR_OPUS == 3, "tagged reception requires explicit selection");
 CHECK(XIAOTAI_FRAME_PCMA == 0 && XIAOTAI_FRAME_H264 == 1 && XIAOTAI_FRAME_MJPEG == 2, "legacy tags");
 CHECK(XIAOTAI_FRAME_ALAW_16K == 3 && XIAOTAI_FRAME_OPUS_16K == 4, "distinct audio tags");
 CHECK(XIAOTAI_PCMA_RATE_HZ == 8000 && XIAOTAI_PCMA_UP_BYTES == 160 && XIAOTAI_PCMA_DOWN_MAX == 320, "PCMA");

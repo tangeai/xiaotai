@@ -52,6 +52,9 @@ xiaotai_err_t xiaotai_cloud_media_bridge_bind(
  * 20 ms Opus 下行仍要求 alaw_16k_up_opus_16k_down。若显式协商了
  * UP_OPUS_16K（每包 20 ms）或 DOWN_OPUS_16K_PACKET（每包至多
  * 120 ms），须具备 opus_16k_duplex，未选用的方向保留 PCMA。
+ * DOWN_TAGGED_PCMA_OR_OPUS 仅配合 UP_PCMA_8K，要求后端同时支持
+ * PCMA 和 opus_16k_duplex。每帧只按明确的编码标记接收 8 kHz PCMA
+ * 或 16 kHz 变长 Opus，沿用各自的校验规则。两种单格式选择保持严格。
  * 在 READY 后绑定。后端能力快照尚未就绪返回 BUSY，未明确支持该组合
  * 返回 NOT_SUPPORTED，不得降级。未知值或非法组合返回 INVALID_ARG。
  * 失败清空可写的 out_uplink，不占用绑定机会，不改变已存在的绑定。
