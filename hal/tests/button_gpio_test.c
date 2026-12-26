@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: MIT
 /* Host ASan+UBSan+LSan tests for portable L5 button_gpio adapter
  * (hal/adapters/button_gpio.c) over unified L7 GPIO 1.1 (XIAOTAI_CHIP_GPIO). */
+/* The test drives the two threads through assertions, even in Release. */
+#ifdef NDEBUG
+#undef NDEBUG
+#endif
 #include <assert.h>
 #include <pthread.h>
 #include <stdbool.h>
@@ -451,15 +455,38 @@ static void test_reopen_waits_for_valid_baseline(void)
 
 /* Pause the diagnostic once in its GPIO transfer, then once in the
  * consumer. The engine must serialize the transfer but not the consumer. */
-static pthread_barrier_t s_gate;
+enum { READ_PAUSED = 1, RESUME_READ, OUTPUT_PAUSED, RESUME_OUTPUT };
+static pthread_mutex_t s_gate_lock;
+static pthread_cond_t s_gate_changed;
+static unsigned s_stage;
 static _Thread_local bool s_pause_read;
+
+/* The two threads take turns advancing the stage. A signal may arrive
+ * before its peer starts waiting, so always check the stage under lock. */
+static void signal_stage(unsigned stage)
+{
+    assert(pthread_mutex_lock(&s_gate_lock) == 0);
+    assert(stage == s_stage + 1U);
+    s_stage = stage;
+    assert(pthread_cond_signal(&s_gate_changed) == 0);
+    assert(pthread_mutex_unlock(&s_gate_lock) == 0);
+}
+
+static void wait_for_stage(unsigned stage)
+{
+    assert(pthread_mutex_lock(&s_gate_lock) == 0);
+    while (s_stage < stage) {
+        assert(pthread_cond_wait(&s_gate_changed, &s_gate_lock) == 0);
+    }
+    assert(pthread_mutex_unlock(&s_gate_lock) == 0);
+}
 
 static xiaotai_err_t paused_read(xiaotai_gpio_t *pin, uint32_t *level, uint32_t timeout_ms)
 {
     if (s_pause_read) {
         s_pause_read = false;
-        pthread_barrier_wait(&s_gate);
-        pthread_barrier_wait(&s_gate);
+        signal_stage(READ_PAUSED);
+        wait_for_stage(RESUME_READ);
     }
     return mock_read(pin, level, timeout_ms);
 }
@@ -469,8 +496,8 @@ static void check_report(void *ctx, const char *line)
     const xiaotai_input_t *key = ctx;
     bool pressed = true;
     assert(xiaotai_button_gpio_pressed(key, &pressed) == XIAOTAI_OK && !pressed);
-    pthread_barrier_wait(&s_gate);
-    pthread_barrier_wait(&s_gate);
+    signal_stage(OUTPUT_PAUSED);
+    wait_for_stage(RESUME_OUTPUT);
     assert(strstr(line, "level 1, open, 0 presses 0 releases"));
 }
 
@@ -495,16 +522,18 @@ static void test_concurrent_report(void)
     assert(key->open(key->self) == XIAOTAI_OK && s_mock_reads == 1U);
 
     pthread_t t;
-    assert(pthread_barrier_init(&s_gate, NULL, 2) == 0);
+    s_stage = 0U;
+    assert(pthread_mutex_init(&s_gate_lock, NULL) == 0);
+    assert(pthread_cond_init(&s_gate_changed, NULL) == 0);
     assert(pthread_create(&t, NULL, report_thread, (void *)key) == 0);
-    pthread_barrier_wait(&s_gate);
+    wait_for_stage(READ_PAUSED);
     assert(key->poll(key->self) == 0U && s_mock_reads == 1U);
     bool pressed = true;
     assert(xiaotai_button_gpio_pressed(key, &pressed) == XIAOTAI_ERR_BUSY && pressed);
     assert(s_mock_reads == 1U);
-    pthread_barrier_wait(&s_gate);
+    signal_stage(RESUME_READ);
 
-    pthread_barrier_wait(&s_gate);
+    wait_for_stage(OUTPUT_PAUSED);
     for (unsigned level = 0; level <= 1; ++level) {
         s_mock_read_level = level;
         s_now_us += 10000;
@@ -512,9 +541,10 @@ static void test_concurrent_report(void)
         s_now_us += 20000;
         assert(key->poll(key->self) == (level ? XIAOTAI_INPUT_RELEASED : XIAOTAI_INPUT_PRESSED));
     }
-    pthread_barrier_wait(&s_gate);
+    signal_stage(RESUME_OUTPUT);
     assert(pthread_join(t, NULL) == 0);
-    assert(pthread_barrier_destroy(&s_gate) == 0);
+    assert(pthread_cond_destroy(&s_gate_changed) == 0);
+    assert(pthread_mutex_destroy(&s_gate_lock) == 0);
 
     report_capture_t cap = {0};
     xiaotai_button_gpio_report(key, capture_line, &cap);
