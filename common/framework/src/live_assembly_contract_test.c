@@ -116,6 +116,23 @@ CHECK_EXPR_TYPE(&xiaotai_hal_ota_writer, expected_writer_factory_fn);
 extern "C" const xiaotai_ota_writer_t *xiaotai_hal_ota_writer(void);
 #endif
 
+/* Boot observation is optional and does not extend the existing writer table. */
+typedef xiaotai_ota_boot_result_t (*expected_boot_read_fn)(const xiaotai_ota_release_t *);
+typedef xiaotai_err_t (*expected_boot_record_fn)(xiaotai_ota_txn_t *, const xiaotai_ota_release_t *);
+typedef const xiaotai_ota_observer_t *(*expected_observer_factory_fn)(void);
+CHECK_ARRAY_FIELD(xiaotai_ota_release_t, version, char, 24);
+CHECK_FIELD_TYPE(xiaotai_ota_release_t, build_number, uint32_t);
+CHECK_FIELD_TYPE(xiaotai_ota_observer_t, read, expected_boot_read_fn);
+CHECK_FIELD_TYPE(xiaotai_ota_observer_t, record, expected_boot_record_fn);
+CHECK_EXPR_TYPE(&xiaotai_hal_ota_observer, expected_observer_factory_fn);
+CHECK(XIAOTAI_OTA_BOOT_UNKNOWN == 0 && XIAOTAI_OTA_BOOT_UNSUPPORTED == 1 &&
+      XIAOTAI_OTA_BOOT_NORMAL == 2 && XIAOTAI_OTA_BOOT_TRIAL_PENDING == 3 &&
+      XIAOTAI_OTA_BOOT_TRIAL_CONFIRMED == 4 && XIAOTAI_OTA_BOOT_ROLLED_BACK == 5,
+      "OTA boot observations");
+#ifdef __cplusplus
+extern "C" const xiaotai_ota_observer_t *xiaotai_hal_ota_observer(void);
+#endif
+
 /* Contract version and text buffer bounds. */
 CHECK(XIAOTAI_LIVE_ASSEMBLY_VERSION == 1U, "assembly version");
 CHECK(XIAOTAI_LIVE_SETUP_NAME_MAX == 33U, "setup name max");
