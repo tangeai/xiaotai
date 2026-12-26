@@ -12,6 +12,49 @@ if(XIAOTAI_HOST_SANITIZE)
     set_tests_properties(app_companion_ui_headers_c11 PROPERTIES LABELS "companion_ui" TIMEOUT 30)
 endif()
 
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING)
+    xiaotai_host_test(companion_render_context
+        SOURCES render_context_test.c ../src/render_context.c
+        INCLUDE ../src INCLUDE_ONLY xiaotai_framework LINK xiaotai_port)
+    target_link_options(companion_render_context PRIVATE LINKER:--wrap=xiaotai_mem_alloc)
+
+    # The controller uses only by-value snapshots and the renderer callbacks.
+    # This test also runs where no host graphics library is installed.
+    xiaotai_host_require(xiaotai_json)
+    set(config "${CMAKE_CURRENT_BINARY_DIR}/control-fixture")
+    file(MAKE_DIRECTORY "${config}")
+    file(WRITE "${config}/xiaotai_product_config.h"
+        "#define XIAOTAI_PRODUCT_HOME \"test\"\n#define XIAOTAI_PRODUCT_NEEDS_MASK 0\n")
+    xiaotai_host_test(companion_local_controls
+        SOURCES "${XIAOTAI_ROOT}/tests/host/terminal/control_replay.c"
+                ../large/src/console.c ../large/src/entry.c ../large/src/foreground.c
+                ../src/render_context.c
+        INCLUDE ../src ../large/src "${config}" INCLUDE_ONLY xiaotai_framework
+        LINK xiaotai_port xiaotai_json)
+endif()
+
+option(XIAOTAI_HOST_COMPANION_LARGE "Replay the large panel with the pinned LVGL 9.5 source and fonts" OFF)
+if(XIAOTAI_HOST_COMPANION_LARGE)
+    if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux" OR CMAKE_CROSSCOMPILING OR NOT TARGET lvgl)
+        message(FATAL_ERROR "Large-panel replay requires Linux and XIAOTAI_HOST_LVGL9")
+    endif()
+    find_package(Python3 COMPONENTS Interpreter REQUIRED)
+    get_target_property(LVGL lvgl SOURCE_DIR)
+    set(XT_ROOT "${XIAOTAI_ROOT}")
+    set(UI "${XT_ROOT}/app/companion_ui/large")
+    include("${UI}/renderer.cmake")
+    xiaotai_host_test(companion_large_panel
+        SOURCES "${XT_ROOT}/tests/host/terminal/panel_replay.c"
+                ../src/render_context.c ../src/companion_actions.c
+                ../large/src/app_ui.c ../large/src/ui_caption.c
+                ../large/src/ui_expression.c ../large/src/ui_platform.c
+        INCLUDE ../src ../large/src "${font_dir}" INCLUDE_ONLY xiaotai_framework
+        LINK xt_fonts xiaotai_port m TIMEOUT 180)
+    add_dependencies(companion_large_panel xt_fonts)
+    target_link_options(companion_large_panel PRIVATE LINKER:--wrap=time
+        LINKER:--wrap=localtime_r LINKER:--wrap=ui_platform_millis)
+endif()
+
 set(companion_e2e_links
     xiaotai_companion_ui xiaotai_desk xiaotai_ui_core
     xiaotai_theme_mono128 xiaotai_status_panel xiaotai_framework xiaotai_port)

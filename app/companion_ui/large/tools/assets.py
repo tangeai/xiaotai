@@ -26,7 +26,8 @@ def verified_source(folder, manifest):
         with tempfile.TemporaryDirectory(dir=folder) as temp:
             tmp = Path(temp) / target.name
             subprocess.run(["curl", "--fail", "--location", "--retry", "3", "--max-time", "300",
-                            "--proto", "=https", "-o", str(tmp), manifest["source_url"]], check=True)
+                            "--proto", "=https", "--proto-redir", "=https",
+                            "-o", str(tmp), manifest["source_url"]], check=True)
             data = tmp.read_bytes()
             if hashlib.sha256(data).hexdigest() != manifest["source_sha256"]:
                 raise ValueError("unexpected Noto Sans SC SHA-256")
@@ -76,20 +77,31 @@ def expand(out):
             encoding="utf-8")
         for name in expected:
             (folder / name).replace(out / name)
+    write_qr(out)
+
+
+def check_qr_pixels(pixels):
+    colors = {rgba for _, rgba in pixels.getcolors(2) or []}
+    if colors != {(0, 0, 0, 255), (255, 255, 255, 255)} or pixels.width % 8:
+        raise ValueError("expected a black-and-white, byte-aligned QR asset")
+
+
+def write_qr(out):
     # The shared QR image is exactly two opaque colors. Pack its existing
     # pixels losslessly for LVGL I1, so the target needs no PNG decoder.
     from PIL import Image
     with Image.open(QR_IMAGE) as picture:
         pixels = picture.convert("RGBA")
-        colors = {rgba for _, rgba in pixels.getcolors(2) or []}
-        if colors != {(0, 0, 0, 255), (255, 255, 255, 255)} or pixels.width % 8:
-            raise ValueError("expected a black-and-white, byte-aligned QR asset")
-        bitmap = bytes([0, 0, 0, 255, 255, 255, 255, 255]) + pixels.convert("1").tobytes()
+        check_qr_pixels(pixels)
+        bitmap = bytes([0, 0, 0, 255, 255, 255, 255, 255])
+        bitmap += pixels.convert("1", dither=Image.Dither.NONE).tobytes()
         dims = f"#define WECHAT_QR_W {pixels.width}u\n#define WECHAT_QR_H {pixels.height}u\n"
     lines = [",".join(str(x) for x in bitmap[i:i+24]) for i in range(0, len(bitmap), 24)]
     table = ",\n".join(lines)
     (out / "wechat_qr.h").write_bytes(
-        (dims + "static const uint8_t wechat_qr_start[] = {\n" + table + "\n};\n").encode("ascii"))
+        ("#ifndef APP_COMPANION_WECHAT_QR_H\n#define APP_COMPANION_WECHAT_QR_H\n"
+         "#include <stdint.h>\n" + dims + "static const uint8_t wechat_qr_start[] = {\n"
+         + table + "\n};\n#endif\n").encode("ascii"))
 
 
 if __name__ == "__main__":

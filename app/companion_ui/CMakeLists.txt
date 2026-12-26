@@ -5,6 +5,7 @@
 # when full_ui_capable is false. Zero L2/L4/L5/L6/L7 private includes and zero
 # raw heap allocations.
 set(companion_ui_sources
+    src/companion_actions.c
     src/companion_ui.c
     src/companion_live.c
     src/companion_video.c

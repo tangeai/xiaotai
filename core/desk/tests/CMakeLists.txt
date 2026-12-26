@@ -69,3 +69,66 @@ foreach(target desk_live_business desk_live_business_small_book)
         set_tests_properties(${target} PROPERTIES TIMEOUT 30)
     endif()
 endforeach()
+
+# Replay the opt-in local session paths in separate processes. Their test
+# clocks and owners must not be linked into the default desk application.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING)
+    function(desk_local_case name)
+        xiaotai_host_test(desk_local_${name} SOURCES ${ARGN}
+            INCLUDE_ONLY xiaotai_desk
+            INCLUDE ../src ../companion ../../identity/include ../../identity/src
+                    ../../cloud/include ../../room/include
+            LINK xiaotai_port m)
+        target_compile_definitions(desk_local_${name} PRIVATE XIAOTAI_LIVE_LOCAL_UI=1 XIAOTAI_LIVE_PACKET_AUDIO=1)
+    endfunction()
+    # Link both local switches together without changing the default desk target.
+    xiaotai_host_require(xiaotai_identity)
+    add_library(desk_local_session STATIC ${desk_sources_here}
+        "${XIAOTAI_ROOT}/tests/host/terminal/local_media_fixture.c"
+        "${XIAOTAI_ROOT}/net/api/src/cloud_recognition.c"
+        "${XIAOTAI_ROOT}/net/api/src/recognition_json.c"
+        ../../ai_chat/src/ai_wire.c ../../identity/src/live_choices.c
+        ../src/live_session_inputs.c ../src/live_session_watch.c ../src/live_session_observe.c
+        ../src/live_session_local.c ../src/live_session_sound.c ../companion/sound_results.c
+        ../companion/sound_worker.c ../companion/vision_alarm.c ../companion/vision_rules.c
+        ../companion/scene_evidence.c)
+    target_include_directories(desk_local_session PUBLIC ../include ../src ../companion
+        ../../identity/include ../../identity/src ../../cloud/include ../../ai_chat/src ../../room/include)
+    target_compile_definitions(desk_local_session PUBLIC XIAOTAI_LIVE_LOCAL_UI=1 XIAOTAI_LIVE_PACKET_AUDIO=1)
+    target_compile_definitions(desk_local_session PRIVATE XIAOTAI_CLOUD_RECOGNITION=1)
+    target_compile_options(desk_local_session PRIVATE -ffunction-sections -fdata-sections)
+    target_link_libraries(desk_local_session PUBLIC ${desk_links} xiaotai_hal xiaotai_identity m)
+    xiaotai_host_test(desk_local_ai_send
+        SOURCES local_ai_reply_test.c LINK desk_local_session)
+    xiaotai_host_test(desk_local_ai_stack STACK
+        SOURCES local_ai_reply_test.c LINK desk_local_session)
+    target_compile_definitions(desk_local_ai_stack PRIVATE MEASURE_AI_REPLY=1)
+    xiaotai_host_test(desk_local_profile
+        SOURCES ../src/live_session_profile_test.c LINK desk_local_session)
+    xiaotai_host_test(desk_local_ringing
+        SOURCES "${XIAOTAI_ROOT}/tests/host/terminal/ringing_test.c" LINK desk_local_session)
+    foreach(target desk_local_profile desk_local_ringing)
+        target_link_options(${target} PRIVATE LINKER:--gc-sections
+            LINKER:--wrap=xiaotai_run LINKER:--wrap=live_ota_held_locked)
+    endforeach()
+    target_link_options(desk_local_ringing PRIVATE LINKER:--wrap=xiaotai_timer_start
+        LINKER:--wrap=xiaotai_timer_cancel LINKER:--wrap=xiaotai_lease_request
+        LINKER:--wrap=live_sess_add_call_notice LINKER:--wrap=live_sess_start_call_notices)
+
+    desk_local_case(inputs ../src/live_session_inputs_test.c ../src/live_session_inputs.c)
+    desk_local_case(handoff ../src/live_session_watch_test.c ../src/live_session_watch.c)
+    desk_local_case(observe ../src/live_session_observe_test.c ../src/live_session_observe.c
+        ../companion/scene_evidence.c ../companion/vision_rules.c ../companion/vision_alarm.c)
+    target_compile_definitions(desk_local_observe PRIVATE XT_WAKE_MODEL=1)
+    desk_local_case(sound ../src/live_session_sound_test.c ../src/live_session_sound.c
+        ../companion/sound_results.c ../companion/sound_worker.c)
+    foreach(target desk_local_handoff desk_local_observe desk_local_sound)
+        target_link_options(${target} PRIVATE LINKER:--wrap=xiaotai_time_us)
+    endforeach()
+    target_link_options(desk_local_sound PRIVATE LINKER:--wrap=xiaotai_task_exit)
+    desk_local_case(evidence ../companion/scene_evidence_test.c ../companion/scene_evidence.c
+        ../companion/vision_rules.c ../companion/vision_alarm.c)
+    desk_local_case(results ../companion/sound_results_test.c ../companion/sound_results.c)
+    target_compile_options(desk_local_results PRIVATE -ffunction-sections)
+    target_link_options(desk_local_results PRIVATE LINKER:--gc-sections)
+endif()

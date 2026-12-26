@@ -1,0 +1,11 @@
+// SPDX-License-Identifier: MIT
+#pragma once
+
+#include <stddef.h>
+#include "xiaotai/ui_contract.h"
+
+/* Both layouts submit the generation shown to the user. The request owns
+ * its temporary invite copy only until xiaotai_ui_post returns. */
+void companion_wipe(void *ptr, size_t len);
+xiaotai_err_t companion_post_action(uint8_t action, uint64_t generation, uint16_t value, uint8_t muted,
+                                    const xiaotai_ui_room_invite_t *invite);

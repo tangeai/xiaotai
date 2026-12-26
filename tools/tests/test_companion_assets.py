@@ -103,6 +103,13 @@ class CompanionAssets(unittest.TestCase):
         spec = importlib.util.spec_from_file_location("caption_font", ROOT / "app/companion_ui/large/tools/caption_font.py")
         generator = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(generator)
+        generator.check_single_cmap([1, 65535])
+        generator.check_single_cmap(range(65534))
+        for invalid in ([], [1, 65536], range(65535)):
+            with self.assertRaisesRegex(ValueError, "map"):
+                generator.check_single_cmap(invalid)
+        with self.assertRaisesRegex(ValueError, "empty"):
+            generator.generate(None, [])
         original, extra = generator.charsets()
         self.assertEqual(len(original), manifest["fonts"][0]["glyphs"])
         self.assertFalse(original & extra)
@@ -159,6 +166,25 @@ class CompanionAssets(unittest.TestCase):
         self.assertIn(manifest["source_commit"], manifest["source_url"])
         self.assertEqual(module.QR_IMAGE, ROOT / "product/assets/qr/wx_xiaotai.png")
         self.assertTrue(module.QR_IMAGE.is_file())
+        class Pixels:
+            width = 8
+            colors = [(1, (0, 0, 0, 255)), (7, (255, 255, 255, 255))]
+
+            def getcolors(self, limit):
+                return self.colors if len(self.colors) <= limit else None
+
+        pixels = Pixels()
+        module.check_qr_pixels(pixels)
+        pixels.width = 7
+        with self.assertRaisesRegex(ValueError, "byte-aligned"):
+            module.check_qr_pixels(pixels)
+        pixels.width = 8
+        for colors in ([], Pixels.colors[:1], Pixels.colors + [(1, (99, 99, 99, 255))],
+                       [Pixels.colors[0], (7, (255, 255, 255, 254))]):
+            pixels.colors = colors
+            with self.assertRaisesRegex(ValueError, "black-and-white"):
+                module.check_qr_pixels(pixels)
+
         fixture = b"local test font"
         sha = hashlib.sha256(fixture).hexdigest()
         with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, XIAOTAI_UI_FONT=""), \
@@ -174,7 +200,8 @@ class CompanionAssets(unittest.TestCase):
 
             def download(args, check):
                 self.assertTrue(check)
-                self.assertIn("=https", args)
+                for opt in ("--proto", "--proto-redir"):
+                    self.assertEqual(args[args.index(opt) + 1], "=https")
                 Path(args[args.index("-o") + 1]).write_bytes(payload)
 
             curl.side_effect = download

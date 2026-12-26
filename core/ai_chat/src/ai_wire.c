@@ -6,9 +6,15 @@
 
 #include "xiaotai/json.h"
 
+#if defined(XIAOTAI_LIVE_PACKET_AUDIO) && XIAOTAI_LIVE_PACKET_AUDIO
+#include "ai_interrupt.h"
+static const char CODEC[] = "opus";
+#define RATE 16000
+#else
 static const char CODEC[] = "g711a";
 static const char ALIAS[] = "alaw";
 #define RATE 8000
+#endif
 
 bool xiaotai_ai_wire_is_command(uint32_t word)
 {
@@ -48,12 +54,16 @@ xiaotai_err_t xiaotai_ai_wire_start(char *out, size_t capacity, const char *requ
 }
 
 /* G.711 at 8 kHz, mono, in the reply's audio object at index. */
-static bool g711(const xiaotai_json_doc_t *doc, int index)
+static bool accepted_audio(const xiaotai_json_doc_t *doc, int index)
 {
     if (index < 0 || doc->tokens[index].type != XIAOTAI_JSON_OBJECT) return false;
     const int codec = xiaotai_json_get(doc, index, "codec");
     int64_t rate = 0, channels = 0;
+#if defined(XIAOTAI_LIVE_PACKET_AUDIO) && XIAOTAI_LIVE_PACKET_AUDIO
+    return xiaotai_json_equals(doc, codec, CODEC) &&
+#else
     return (xiaotai_json_equals(doc, codec, CODEC) || xiaotai_json_equals(doc, codec, ALIAS)) &&
+#endif
            xiaotai_json_int(doc, xiaotai_json_get(doc, index, "sample_rate"), &rate) == XIAOTAI_OK && rate == RATE &&
            xiaotai_json_int(doc, xiaotai_json_get(doc, index, "channels"), &channels) == XIAOTAI_OK && channels == 1;
 }
@@ -588,7 +598,8 @@ xiaotai_err_t xiaotai_ai_wire_tool_reply(char *out, size_t capacity, const xiaot
     return err;
 }
 
-void xiaotai_ai_wire_read(const char *text, size_t size, const char *request_id, xiaotai_ai_wire_message_t *out)
+static void read_message(const char *text, size_t size, const char *request_id, xiaotai_ai_wire_message_t *out,
+                         xiaotai_json_token_t *tokens, void *workspace)
 {
     if (!out) return;
     memset(out, 0, sizeof *out);
@@ -598,7 +609,7 @@ void xiaotai_ai_wire_read(const char *text, size_t size, const char *request_id,
         --size;
     }
     while (size && (unsigned char)text[size - 1U] <= 0x20U) --size;
-    xiaotai_json_token_t tokens[XIAOTAI_AI_WIRE_TOKENS];
+    (void)workspace;
     size_t count = 0;
     xiaotai_json_doc_t doc;
     if (xiaotai_json_parse(text, size, tokens, XIAOTAI_AI_WIRE_TOKENS, &count, &doc) != XIAOTAI_OK ||
@@ -617,10 +628,16 @@ void xiaotai_ai_wire_read(const char *text, size_t size, const char *request_id,
             const int session = result >= 0 ? xiaotai_json_get(&doc, result, "session_id") : -1;
             const bool named = session >= 0 && doc.tokens[session].type == XIAOTAI_JSON_STRING &&
                                doc.tokens[session].end > doc.tokens[session].start + 2U;
-            out->kind = named && g711(&doc, xiaotai_json_get(&doc, result, "input_audio")) &&
-                                g711(&doc, xiaotai_json_get(&doc, result, "output_audio"))
+            out->kind = named && accepted_audio(&doc, xiaotai_json_get(&doc, result, "input_audio")) &&
+                                accepted_audio(&doc, xiaotai_json_get(&doc, result, "output_audio"))
                             ? XIAOTAI_AI_WIRE_ACCEPTED
                             : XIAOTAI_AI_WIRE_UNSUPPORTED;
+#if defined(XIAOTAI_LIVE_PACKET_AUDIO) && XIAOTAI_LIVE_PACKET_AUDIO
+            if (workspace && out->kind == XIAOTAI_AI_WIRE_ACCEPTED) {
+                ai_turn_workspace_t *turn = workspace;
+                turn->size = ai_wire_interrupt(&doc, session, turn->id, turn->packet, sizeof turn->packet);
+            }
+#endif
         }
         return;
     }
@@ -632,3 +649,18 @@ void xiaotai_ai_wire_read(const char *text, size_t size, const char *request_id,
     else if (xiaotai_json_equals(&doc, method, "end_session")) out->kind = XIAOTAI_AI_WIRE_END;
     else parse_method_tool(&doc, method, out);
 }
+
+void xiaotai_ai_wire_read(const char *text, size_t size, const char *request_id, xiaotai_ai_wire_message_t *out)
+{
+    xiaotai_json_token_t tokens[XIAOTAI_AI_WIRE_TOKENS];
+    read_message(text, size, request_id, out, tokens, NULL);
+}
+
+#if defined(XIAOTAI_LIVE_PACKET_AUDIO) && XIAOTAI_LIVE_PACKET_AUDIO
+void ai_wire_read_turn(const char *text, size_t size, const char *request_id,
+                       xiaotai_ai_wire_message_t *out, ai_turn_workspace_t *turn)
+{
+    turn->size = 0;
+    read_message(text, size, request_id, out, turn->tokens, turn);
+}
+#endif
