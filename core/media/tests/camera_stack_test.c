@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
-/* Issue #160 regression test: media_camera task stack moves to 9216B BULK on
- * external-RAM platforms while staying 6144B INTERNAL on internal-only boards;
- * real-time audio workers (media_input, media_output) always remain INTERNAL. */
+/* Media worker stack placement regression test:
+ *   - External-RAM platforms: media_camera uses 9216B BULK; media_input and
+ *     media_output use 6144B BULK (releasing 12 KiB internal SRAM).
+ *   - Internal-only platforms: all three media workers stay 6144B INTERNAL. */
 #include "xiaotai/board_ops.h"
 #include "xiaotai/media_control.h"
 #include "xiaotai/media_frame.h"
@@ -15,7 +16,8 @@
 
 static atomic_bool g_external_ram;
 static atomic_uint g_cam_ext_spawns, g_cam_int_spawns;
-static atomic_uint g_in_spawns, g_out_spawns;
+static atomic_uint g_in_ext_spawns, g_in_int_spawns;
+static atomic_uint g_out_ext_spawns, g_out_int_spawns;
 
 bool __real_xiaotai_mem_has_external(void);
 bool __wrap_xiaotai_mem_has_external(void) { return atomic_load(&g_external_ram); }
@@ -24,8 +26,10 @@ xiaotai_err_t __real_xiaotai_task_create(const xiaotai_task_config_t *cfg, xiaot
 xiaotai_err_t __wrap_xiaotai_task_create(const xiaotai_task_config_t *cfg, xiaotai_task_t *task)
 {
     if (cfg && cfg->name) {
+        const bool has_ext = atomic_load(&g_external_ram);
+        const xiaotai_mem_kind_t expected_stack = has_ext ? XIAOTAI_MEM_BULK : XIAOTAI_MEM_INTERNAL;
         if (strcmp(cfg->name, "media_camera") == 0) {
-            if (atomic_load(&g_external_ram)) {
+            if (has_ext) {
                 assert(cfg->stack_bytes == 9216U && cfg->stack == XIAOTAI_MEM_BULK);
                 atomic_fetch_add(&g_cam_ext_spawns, 1U);
             } else {
@@ -33,11 +37,11 @@ xiaotai_err_t __wrap_xiaotai_task_create(const xiaotai_task_config_t *cfg, xiaot
                 atomic_fetch_add(&g_cam_int_spawns, 1U);
             }
         } else if (strcmp(cfg->name, "media_input") == 0) {
-            assert(cfg->stack_bytes == 6144U && cfg->stack == XIAOTAI_MEM_INTERNAL);
-            atomic_fetch_add(&g_in_spawns, 1U);
+            assert(cfg->stack_bytes == 6144U && cfg->stack == expected_stack);
+            atomic_fetch_add(has_ext ? &g_in_ext_spawns : &g_in_int_spawns, 1U);
         } else if (strcmp(cfg->name, "media_output") == 0) {
-            assert(cfg->stack_bytes == 6144U && cfg->stack == XIAOTAI_MEM_INTERNAL);
-            atomic_fetch_add(&g_out_spawns, 1U);
+            assert(cfg->stack_bytes == 6144U && cfg->stack == expected_stack);
+            atomic_fetch_add(has_ext ? &g_out_ext_spawns : &g_out_int_spawns, 1U);
         }
     }
     return __real_xiaotai_task_create(cfg, task);
@@ -132,21 +136,23 @@ int main(void)
         .capture = true, .transmit = true, .decode_audio = true, .playback = true, .video = XIAOTAI_VIDEO_MJPEG,
     };
 
-    /* 1. External RAM present: media_camera -> 9216B BULK; audio tasks stay 6144B INTERNAL. */
+    /* 1. External RAM present: media_camera -> 9216B BULK; audio tasks -> 6144B BULK. */
     atomic_store(&g_external_ram, true);
     assert(xiaotai_media_prepare(1, &cfg) == XIAOTAI_MEDIA_OK);
     assert(xiaotai_media_start(1) == XIAOTAI_MEDIA_OK);
     assert(xiaotai_media_stop(1, 0) == XIAOTAI_MEDIA_OK);
     assert(atomic_load(&g_cam_ext_spawns) == 1U && atomic_load(&g_cam_int_spawns) == 0U);
-    assert(atomic_load(&g_in_spawns) == 1U && atomic_load(&g_out_spawns) == 1U);
+    assert(atomic_load(&g_in_ext_spawns) == 1U && atomic_load(&g_in_int_spawns) == 0U);
+    assert(atomic_load(&g_out_ext_spawns) == 1U && atomic_load(&g_out_int_spawns) == 0U);
 
-    /* 2. No external RAM: media_camera -> 6144B INTERNAL; audio tasks stay 6144B INTERNAL. */
+    /* 2. No external RAM: all three media tasks stay 6144B INTERNAL. */
     atomic_store(&g_external_ram, false);
     assert(xiaotai_media_prepare(2, &cfg) == XIAOTAI_MEDIA_OK);
     assert(xiaotai_media_start(2) == XIAOTAI_MEDIA_OK);
     assert(xiaotai_media_stop(2, 0) == XIAOTAI_MEDIA_OK);
     assert(atomic_load(&g_cam_ext_spawns) == 1U && atomic_load(&g_cam_int_spawns) == 1U);
-    assert(atomic_load(&g_in_spawns) == 2U && atomic_load(&g_out_spawns) == 2U);
+    assert(atomic_load(&g_in_ext_spawns) == 1U && atomic_load(&g_in_int_spawns) == 1U);
+    assert(atomic_load(&g_out_ext_spawns) == 1U && atomic_load(&g_out_int_spawns) == 1U);
 
     printf("core_media_camera_stack: PASS\n");
     return 0;
