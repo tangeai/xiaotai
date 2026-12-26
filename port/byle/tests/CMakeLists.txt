@@ -58,3 +58,9 @@ foreach(target IN ITEMS port_byle_kv port_byle_kv_unassigned)
     target_link_libraries(${target} PRIVATE Threads::Threads)
 endforeach()
 target_compile_definitions(port_byle_kv PRIVATE XIAOTAI_BYLE_KV_VM_ID=1)
+
+xiaotai_host_test(port_byle_gpio
+    SOURCES gpio_test.c ../gpio.c ../../tests/chip_suite.c
+    INCLUDE_ONLY xiaotai_port
+    INCLUDE . ../include ../../common ../../tests)
+target_compile_definitions(port_byle_gpio PRIVATE XIAOTAI_BYLE_GPIO_SDK_HEADER="mock_gpio.h")

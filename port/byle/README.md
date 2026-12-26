@@ -416,3 +416,24 @@ PATH="$tc/bin:$PATH" "$tc/bin/pi32v2-lto-wrapper.exe" -r --plugin-opt=mcpu=r3 \
 
 应无未解析的 `xiaotai_*`、`byle_*`、`__sync_*` 或 `__atomic_*`。仍需整机配置及 ROM 符号。
 调试串口的实际输出、双核并发、队列压力和输出任务的栈水位待实板验证。
+
+## PB1 数字输入
+
+链接 `port/byle/gpio.c` 后，`xiaotai_chip_query` 提供发现表和 GPIO 1.1 的 `XIAOTAI_GPIO_PULL` 能力。
+只接受 SDK 的 `IO_PORTB_01`（原生编号 17），`INPUT` 和 `INPUT_PULL_UP` 均启用数字输入、关下拉、开上拉，`initial` 填 0。
+仅任务轮询，读出原始 0 或 1。其他引脚、无上下拉、下拉、输出、中断订阅和虚拟绑定均不支持。
+
+装配前须确认引脚复用和原厂按键扫描已让出 PB1。端口拒绝接管输出，独占范围仅覆盖本端口。
+同一句柄须串行使用。关闭时恢复原有上下拉和数字输入使能，关闭失败时仅重试关闭。
+最小启动工程默认不启用该输入。引脚复用、电平和实际采样间隔待实板验证。上电或复位时请保持按键释放，以免进入下载模式。
+
+对低有效按键，配置 `active_low = true`、`pullup = true`。启动保护从按键任务启动起计 3 秒，
+`xiaotai_button_gpio_create` 只配置引脚。保护结束才调用输入部件的 `open` 首次采样。
+若此时已按下，第一次稳定释放只重新武装。提前 `open` 再延迟轮询会把保护期内的按下误报为新边沿。
+由 HAL 单独消抖。每 10 ms 轮询时，`debounce_ms = 20` 对应连续三个相同采样点，迟到的轮询按经过时间计算。
+
+从仓库根目录运行端口与通用按键单测。
+
+```sh
+python3 tools/run_3_0_host_tests.py -R '^(port_byle_gpio|hal_button_gpio)$'
+```
