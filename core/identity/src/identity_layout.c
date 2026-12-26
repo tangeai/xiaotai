@@ -217,7 +217,7 @@ size_t xiaotai_identity_layout_save_ops(const xiaotai_identity_settings_t *setti
                                .data = identity->client_id};
     ops[3] = (xiaotai_kv_op_t){.kind = XIAOTAI_KV_OP_ERASE, .key = XIAOTAI_IDENTITY_KEY_ENDPOINT};
     ops[4] = (xiaotai_kv_op_t){.kind = XIAOTAI_KV_OP_ERASE, .key = XIAOTAI_IDENTITY_KEY_VERSIONED};
-    return XIAOTAI_IDENTITY_OPS_MAX;
+    return 5U;
 }
 
 size_t xiaotai_identity_layout_erase_ops(const xiaotai_identity_settings_t *settings,
@@ -234,9 +234,74 @@ size_t xiaotai_identity_layout_erase_ops(const xiaotai_identity_settings_t *sett
      * may hold an older binding. */
     static const char *const keys[XIAOTAI_IDENTITY_OPS_MAX] = {
         XIAOTAI_IDENTITY_KEY_VERSIONED, XIAOTAI_IDENTITY_KEY_DEVICE_ID, XIAOTAI_IDENTITY_KEY_SECRET,
-        XIAOTAI_IDENTITY_KEY_CLIENT_ID, XIAOTAI_IDENTITY_KEY_ENDPOINT};
+        XIAOTAI_IDENTITY_KEY_CLIENT_ID, XIAOTAI_IDENTITY_KEY_ENDPOINT, IDENTITY_WAL_KEY};
     for (size_t i = 0; i < XIAOTAI_IDENTITY_OPS_MAX; ++i) {
         ops[i] = (xiaotai_kv_op_t){.kind = XIAOTAI_KV_OP_ERASE, .key = keys[i]};
     }
     return XIAOTAI_IDENTITY_OPS_MAX;
+}
+
+enum { WAL_ID = 4, WAL_SECRET = 69, WAL_CLIENT = 326, WAL_CRC = 391 };
+_Static_assert(WAL_ID + XIAOTAI_IDENTITY_RECORD_ID_BYTES == WAL_SECRET &&
+               WAL_SECRET + XIAOTAI_IDENTITY_RECORD_KEY_BYTES == WAL_CLIENT &&
+               WAL_CLIENT + XIAOTAI_IDENTITY_CLIENT_ID_MAX + 1U == WAL_CRC &&
+               WAL_CRC + 4U == IDENTITY_WAL_BYTES, "rebind WAL wire layout");
+
+static uint32_t wal_crc(const uint8_t *blob)
+{
+    uint32_t crc = UINT32_MAX;
+    for (size_t i = 0; i < WAL_CRC; ++i) {
+        crc ^= blob[i];
+        for (unsigned bit = 0; bit < 8; ++bit)
+            crc = (crc >> 1) ^ ((crc & 1U) ? UINT32_C(0xedb88320) : 0U);
+    }
+    return ~crc;
+}
+
+void identity_wal_encode(uint8_t *blob, const xiaotai_identity_t *id)
+{
+    memset(blob, 0, IDENTITY_WAL_BYTES);
+    blob[0] = 1;
+    memcpy(blob + WAL_ID, id->device_id, strlen(id->device_id));
+    memcpy(blob + WAL_SECRET, id->device_key, strlen(id->device_key));
+    memcpy(blob + WAL_CLIENT, id->client_id, strlen(id->client_id));
+    const uint32_t crc = wal_crc(blob);
+    for (unsigned i = 0; i < 4; ++i) blob[WAL_CRC + i] = (uint8_t)(crc >> (8U * i));
+}
+
+static bool canonical_field(const uint8_t *p, size_t len)
+{
+    const uint8_t *end = memchr(p, 0, len);
+    if (!end) return false;
+    while (++end < p + len) if (*end) return false;
+    return true;
+}
+
+xiaotai_err_t identity_wal_read(const char *space, xiaotai_identity_t *id)
+{
+    uint8_t blob[IDENTITY_WAL_BYTES];
+    size_t n = sizeof blob;
+    xiaotai_err_t err = xiaotai_kv_get_blob_strict(space, IDENTITY_WAL_KEY, blob, &n, XIAOTAI_KV_WAIT_MAX_MS);
+    if (err == XIAOTAI_ERR_INVALID_ARG || err == XIAOTAI_ERR_INVALID_SIZE) err = XIAOTAI_ERR_INVALID_RESPONSE;
+    if (!err) {
+        static const uint8_t version[4] = {1};
+        if (n != sizeof blob || memcmp(blob, version, sizeof version) ||
+            !canonical_field(blob + WAL_ID, sizeof id->device_id) ||
+            !canonical_field(blob + WAL_SECRET, sizeof id->device_key) ||
+            !canonical_field(blob + WAL_CLIENT, sizeof id->client_id)) {
+            err = XIAOTAI_ERR_INVALID_RESPONSE;
+        } else {
+            const uint32_t crc = wal_crc(blob);
+            for (unsigned i = 0; i < 4; ++i)
+                if (blob[WAL_CRC + i] != (uint8_t)(crc >> (8U * i))) err = XIAOTAI_ERR_INVALID_RESPONSE;
+        }
+    }
+    if (!err) {
+        memcpy(id->device_id, blob + WAL_ID, sizeof id->device_id);
+        memcpy(id->device_key, blob + WAL_SECRET, sizeof id->device_key);
+        memcpy(id->client_id, blob + WAL_CLIENT, sizeof id->client_id);
+        if (!xiaotai_identity_valid(id)) err = XIAOTAI_ERR_INVALID_RESPONSE;
+    }
+    xiaotai_identity_wipe(blob, sizeof blob);
+    return err;
 }

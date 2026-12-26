@@ -112,7 +112,7 @@ static void strings_reads(void)
     CHECK(test_load(NULL) == XIAOTAI_IDENTITY_ABSENT);
 
     /* Storage failures: unreadable (nothing may overwrite it), counted, not an
-     * init failure; with storage_error_unbound the read is unbound instead. */
+     * init failure; an unreadable WAL probe overrides storage_error_unbound. */
     const xiaotai_err_t failures[] = {XIAOTAI_ERR_TIMEOUT, XIAOTAI_FAIL, XIAOTAI_ERR_NO_MEM, 0x1105};
     for (size_t i = 0; i < sizeof(failures) / sizeof(failures[0]); ++i) {
         test_clear();
@@ -123,7 +123,8 @@ static void strings_reads(void)
         xiaotai_identity_stats(&stats);
         CHECK(stats.loads == 0U && stats.load_failures == 1U);
         const xiaotai_identity_config_t unbound = {.storage_error_unbound = true};
-        CHECK(test_load(&unbound) == XIAOTAI_IDENTITY_INCOMPLETE);
+        /* Failed WAL probe must not allow an unsigned first bind. */
+        CHECK(test_load(&unbound) == XIAOTAI_IDENTITY_UNREADABLE);
         check_not_loaded();
         xiaotai_kv_host_fail(XIAOTAI_OK);
         /* Nothing was erased or rewritten: once storage works the identity is there. */
@@ -563,10 +564,10 @@ static void strings_operations(void)
     store_strings("test-id", "test-secret", "test-client");
     test_set_str(STRINGS, "endpoint", "https://old.example");
     test_set_str(STRINGS, "other", "kept");
-    CHECK(xiaotai_identity_layout_erase_ops(xiaotai_identity_settings(), ops) == 5U);
-    const char *erased[] = {"identity_v1", "device_id", "secret", "client_id", "endpoint"};
-    for (size_t i = 0; i < 5; ++i) CHECK(ops[i].kind == XIAOTAI_KV_OP_ERASE && strcmp(ops[i].key, erased[i]) == 0);
-    CHECK(xiaotai_kv_commit(STRINGS, ops, 5, WAIT_MS) == XIAOTAI_OK);
+    CHECK(xiaotai_identity_layout_erase_ops(xiaotai_identity_settings(), ops) == 6U);
+    const char *erased[] = {"identity_v1", "device_id", "secret", "client_id", "endpoint", "rebind_wal"};
+    for (size_t i = 0; i < 6; ++i) CHECK(ops[i].kind == XIAOTAI_KV_OP_ERASE && strcmp(ops[i].key, erased[i]) == 0);
+    CHECK(xiaotai_kv_commit(STRINGS, ops, 6, WAIT_MS) == XIAOTAI_OK);
     CHECK(test_load(NULL) == XIAOTAI_IDENTITY_ABSENT);
     for (size_t i = 0; i < 5; ++i) {
         CHECK(xiaotai_kv_get_str(STRINGS, erased[i], text, sizeof(text), WAIT_MS) == XIAOTAI_ERR_NOT_FOUND);

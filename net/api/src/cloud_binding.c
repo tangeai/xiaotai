@@ -32,6 +32,7 @@ struct Binding {
     xiaotai_api_binding_t credentials;
     char fingerprint[18];
     Identity supplied, baseline;
+    uint32_t identity_generation; // Zero denotes ordinary binding, even when signed.
     Grant ref;
     bool delivered, confirmed, closed, consumed, expiry_known;
     int64_t expires, expires_at_unix_s;
@@ -189,10 +190,15 @@ static void grant(Attempt *a)
     if (!xiaotai_json_equals(&doc, type, "auth_grant"))
         return;
     int payload = xiaotai_json_get(&doc, 0, "payload");
-    if (payload < 0 || duplicate(&doc, n, 0, "payload") || duplicate(&doc, n, payload, "device_id") ||
-        duplicate(&doc, n, payload, "device_key") ||
-        xiaotai_api_grant_parse("auth_grant", a->data->message, a->used, id.device_id, sizeof id.device_id,
-                                id.device_key, sizeof id.device_key) != XIAOTAI_API_GRANT_IDENTITY)
+    if (duplicate(&doc, n, 0, "payload") ||
+        (payload >= 0 && (duplicate(&doc, n, payload, "device_id") || duplicate(&doc, n, payload, "device_key"))))
+        goto malformed;
+    xiaotai_api_grant_t kind = xiaotai_api_grant_parse("auth_grant", a->data->message, a->used,
+                                                       id.device_id, sizeof id.device_id,
+                                                       id.device_key, sizeof id.device_key);
+    if (kind == XIAOTAI_API_GRANT_KEEP && b->identity_generation)
+        id = b->supplied;
+    else if (kind != XIAOTAI_API_GRANT_IDENTITY)
         goto malformed;
     if (b->baseline.device_id[0] && !equal(&b->baseline, &id)) {
         reject(a, XIAOTAI_CLOUD_SERVICE_BIND_IDENTITY_MISMATCH);
@@ -727,8 +733,8 @@ xiaotai_err_t xiaotai_cloud_service_bind_close(Session *s)
     return cloud_leave(s, EXCLUSIVE, cloud_release_binding(s));
 }
 
-xiaotai_err_t xiaotai_cloud_service_bind_report(Session *s, const xiaotai_cloud_service_report_fields *in,
-                                                uint32_t ms)
+static xiaotai_err_t report_binding(Session *s, const xiaotai_cloud_service_report_fields *in,
+                                    uint32_t generation, uint32_t ms)
 {
     if (!in || !ms)
         return XIAOTAI_ERR_INVALID_ARG;
@@ -736,9 +742,14 @@ xiaotai_err_t xiaotai_cloud_service_bind_report(Session *s, const xiaotai_cloud_
     if (e)
         return e;
     Binding *old = s->binding;
+    if (old && (old->identity_generation != 0) != (generation != 0)) {
+        Attempt *prior = old->current;
+        bool draining = prior && atomic_load(&prior->discard) && !atomic_load(&prior->finished);
+        return cloud_leave(s, EXCLUSIVE, old->closed || draining ? XIAOTAI_ERR_BUSY : XIAOTAI_ERR_INVALID_STATE);
+    }
     // A retry can reap its old client and fail before launching a new one.
     // Its delivered grant still belongs to the logical binding.
-    if (old && old->delivered)
+    if (old && (old->delivered || (generation && old->current)))
         return cloud_leave(s, EXCLUSIVE, XIAOTAI_ERR_BUSY);
     if (old && old->current) {
         // finished publishes the final state after callback quiescence.
@@ -754,6 +765,7 @@ xiaotai_err_t xiaotai_cloud_service_bind_report(Session *s, const xiaotai_cloud_
     CloudBindExpiry exp = {0};
     e = cloud_auth(s, in->identity, in->fingerprint, ms, &b->credentials, &exp);
     bool keep = e == XIAOTAI_ERR_BUSY && old && !old->closed && !old->consumed && left_ms(old->expires) &&
+                old->identity_generation == generation &&
                 !field(in->fingerprint, sizeof in->fingerprint, true) &&
                 !strcmp(in->fingerprint, old->fingerprint) &&
                 (in->identity ? equal(&old->supplied, in->identity) : !old->supplied.device_id[0]);
@@ -761,8 +773,12 @@ xiaotai_err_t xiaotai_cloud_service_bind_report(Session *s, const xiaotai_cloud_
         cloud_release_binding(s);
     if (!e) {
         strcpy(b->fingerprint, in->fingerprint);
-        if (in->identity)
-            b->baseline = b->supplied = *in->identity;
+        b->identity_generation = generation;
+        if (in->identity) {
+            b->supplied = *in->identity;
+            if (!generation)
+                b->baseline = b->supplied;
+        }
         b->expires = after_ms(s->data->opts.bind_budget_ms);
         if (exp.known) {
             b->expiry_known = true;
@@ -778,6 +794,18 @@ xiaotai_err_t xiaotai_cloud_service_bind_report(Session *s, const xiaotai_cloud_
         xiaotai_mem_free(b);
     }
     return cloud_leave(s, EXCLUSIVE, e);
+}
+xiaotai_err_t xiaotai_cloud_service_bind_report(Session *s, const xiaotai_cloud_service_report_fields *in,
+                                                uint32_t ms)
+{
+    return report_binding(s, in, 0, ms);
+}
+xiaotai_err_t xiaotai_cloud_service_rebind_report(Session *s, const xiaotai_cloud_service_report_fields *in,
+                                                  uint32_t generation, uint32_t ms)
+{
+    if (!generation || !in || !in->identity || !in->identity->device_id[0] || !in->identity->device_key[0])
+        return XIAOTAI_ERR_INVALID_ARG;
+    return report_binding(s, in, generation, ms);
 }
 xiaotai_err_t xiaotai_cloud_service_bind_code(Session *s, char *code, size_t cap,
                                               xiaotai_cloud_service_expiry *expiry)
@@ -832,10 +860,41 @@ xiaotai_err_t xiaotai_cloud_service_bind_read_identity(Session *s, Grant ref, Id
     if (e)
         return e;
     Binding *b = s->binding;
-    if (!valid_ref(b, ref))
+    if (!valid_ref(b, ref) || b->identity_generation)
         e = XIAOTAI_ERR_INVALID_STATE;
     else
         *out = b->baseline;
+    return cloud_leave(s, EXCLUSIVE, e);
+}
+xiaotai_err_t xiaotai_cloud_service_rebind_read_identity(Session *s, Grant ref, uint32_t generation,
+                                                         Identity *out, bool *replace)
+{
+    if (out)
+        xiaotai_cloud_service_identity_clear(out);
+    if (replace)
+        *replace = false;
+    if (!generation || !out || !replace)
+        return XIAOTAI_ERR_INVALID_ARG;
+    xiaotai_err_t e = cloud_enter(s, EXCLUSIVE);
+    if (e)
+        return e;
+    Binding *b = s->binding;
+    if (!valid_ref(b, ref) || b->identity_generation != generation)
+        return cloud_leave(s, EXCLUSIVE, XIAOTAI_ERR_INVALID_STATE);
+    // A late grant can latch a fault after receive handed out the reference.
+    Attempt *a = b->current;
+    if (a)
+        lock(a);
+    if (b->fault)
+        e = XIAOTAI_ERR_INVALID_RESPONSE;
+    else if (!left_ms(b->expires))
+        e = XIAOTAI_ERR_INVALID_STATE;
+    else {
+        *out = b->baseline;
+        *replace = !equal(&b->supplied, &b->baseline);
+    }
+    if (a)
+        unlock(a);
     return cloud_leave(s, EXCLUSIVE, e);
 }
 xiaotai_err_t xiaotai_cloud_service_bind_confirm(Session *s, Grant ref, uint32_t ms, Delivery *out, Reason *reason)
