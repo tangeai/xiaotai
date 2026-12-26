@@ -395,7 +395,7 @@ static xiaotai_err_t release_channel(i2s_chan_handle_t *channel)
     if (!*channel) return XIAOTAI_OK;
     /* Device close may already have stopped one or both channels. A partial
      * start can also leave a channel allocated but never enabled. */
-    i2s_chan_info_t info;
+    i2s_chan_info_t info = {0};
     esp_err_t err = i2s_channel_get_info(*channel, &info);
     if (err == ESP_OK && info.is_enabled) err = i2s_channel_disable(*channel);
     if (err == ESP_OK) err = i2s_del_channel(*channel);
@@ -442,8 +442,8 @@ static xiaotai_err_t teardown(es8311_t *a)
     a->ctrl = NULL;
     a->gpio = NULL;
     a->resolved_adc_address = 0u;
-    err = first_error(err, release_channel(&a->tx));
-    return first_error(err, release_channel(&a->rx));
+    err = first_error(err, release_channel(&a->rx));
+    return first_error(err, release_channel(&a->tx));
 }
 
 static xiaotai_err_t stop_if_idle(es8311_t *a, xiaotai_err_t first)
@@ -604,9 +604,9 @@ static xiaotai_err_t input_close(void *self)
 {
     es8311_t *a = self;
     a->input_open = false;
-    /* Playback may have failed to silence the amplifier while capturing. */
+    /* A failed mute can outlive teardown. Never touch an unopened amplifier. */
     xiaotai_err_t err = XIAOTAI_OK;
-    if (a->running && !a->output_open && !a->amp_known) err = set_amp(a, false);
+    if (!a->output_open && !a->amp_known && a->opens > 0u) err = set_amp(a, false);
     return stop_if_idle(a, err);
 }
 

@@ -26,7 +26,7 @@ static void *part;
 static unsigned handles;
 static struct {
     unsigned writes, delays, configs;
-    bool level;
+    bool level, applied;
     esp_err_t gpio_error;
     xiaotai_err_t board_error;
 } amp;
@@ -220,8 +220,11 @@ static int aw_mute(const audio_codec_if_t *h, bool muted)
 
 static int aw_enable(const audio_codec_if_t *h, bool on)
 {
-    assert(h && aw.muted);
-    if (on) ++aw.enables;
+    assert(h);
+    if (on) {
+        assert(aw.muted);
+        ++aw.enables;
+    }
     return fake_codec_enable(h, on);
 }
 
@@ -374,6 +377,7 @@ esp_err_t gpio_set_level(int pin, uint32_t level)
     assert(pin == AMP_PIN && amp.configs == 1);
     ++amp.writes;
     amp.level = level;
+    if (amp.gpio_error == ESP_OK) amp.applied = level;
     return amp.gpio_error;
 }
 
@@ -382,6 +386,7 @@ static xiaotai_err_t board_amp(void *ctx, bool on)
     assert(ctx == &amp && !amp.configs);
     ++amp.writes;
     amp.level = on;
+    if (amp.board_error == XIAOTAI_OK) amp.applied = on;
     return amp.board_error;
 }
 
@@ -856,6 +861,54 @@ static void aw_pair(void)
     }
 }
 
+static void capture_amp_retry(bool board)
+{
+    memset(&fault, 0, sizeof(fault));
+    create(board ? -1 : AMP_PIN, false, board);
+    assert(in->close(in->self) == XIAOTAI_OK && !amp.configs && !amp.writes);
+    assert(in->open(in->self) == XIAOTAI_OK);
+    assert(out->open(out->self) == XIAOTAI_OK);
+    assert(out->set_enabled(out->self, true) == XIAOTAI_OK && amp.applied);
+
+    amp.board_error = XIAOTAI_ERR_TIMEOUT;
+    amp.gpio_error = ESP_ERR_TIMEOUT;
+    assert(out->close(out->self) == XIAOTAI_ERR_TIMEOUT && handles && amp.writes == 3);
+    assert(in->close(in->self) == XIAOTAI_ERR_TIMEOUT && !handles && amp.writes == 4);
+    assert(in->close(in->self) == XIAOTAI_ERR_TIMEOUT && amp.writes == 5);
+    assert(!amp.level && amp.applied);
+    check_error(XIAOTAI_ERR_TIMEOUT);
+
+    amp.board_error = XIAOTAI_OK;
+    amp.gpio_error = ESP_OK;
+    assert(in->close(in->self) == XIAOTAI_OK && amp.writes == 6 && !amp.applied);
+    assert(in->close(in->self) == XIAOTAI_OK && amp.writes == 6);
+    assert(fault.closes == 1 && fault.rx.deletes == 1 && fault.tx.deletes == 1);
+    finish();
+}
+
+static void aw_capture_amp_retry(bool fail_stop)
+{
+    memset(&fault, 0, sizeof(fault));
+    reset_aw();
+    const xiaotai_audio_aw88298_config_t c = speaker_config();
+    assert(xiaotai_audio_aw88298_create(&c, &in, &out) == XIAOTAI_OK);
+    assert(in->open(in->self) == XIAOTAI_OK);
+    assert(out->open(out->self) == XIAOTAI_OK);
+    assert(out->set_enabled(out->self, true) == XIAOTAI_OK && !aw.muted);
+    aw.fail_mute = true;
+    fault.fail_codec_stop = fail_stop;
+    assert(out->close(out->self) == XIAOTAI_FAIL && !fault.codec_stops);
+    assert(in->close(in->self) == XIAOTAI_FAIL && !aw.muted);
+    assert(fault.codec_stops == 1 && (handles != 0) == fail_stop);
+
+    /* Only a failed hard stop leaves a live codec to mute on retry. */
+    aw.fail_mute = fault.fail_codec_stop = false;
+    assert(in->close(in->self) == XIAOTAI_OK && !handles && aw.muted == fail_stop);
+    assert(fault.codec_stops == (fail_stop ? 2u : 1u) && fault.adc_stops == 1);
+    assert(fault.rx.deletes == 1 && fault.tx.deletes == 1);
+    finish();
+}
+
 static void device_close_retry(void)
 {
     memset(&fault, 0, sizeof(fault));
@@ -895,8 +948,9 @@ static void channel_retry(void)
     fault.leave_tx_running = true;
     fault.tx.disable_error = ESP_ERR_TIMEOUT;
     fault.rx.delete_error = ESP_ERR_NO_MEM;
-    assert(out->close(out->self) == XIAOTAI_ERR_TIMEOUT && !amp.level);
-    check_error(XIAOTAI_ERR_TIMEOUT);
+    /* The RX slave is released first, so its error takes precedence. */
+    assert(out->close(out->self) == XIAOTAI_ERR_NO_MEM && !amp.level);
+    check_error(XIAOTAI_ERR_NO_MEM);
     assert(handles == 2 && fault.tx.enabled && !fault.tx.deletes && fault.rx.deletes == 1);
     fault.tx.disable_error = ESP_OK;
     assert(in->open(in->self) == XIAOTAI_ERR_NO_MEM && handles == 1 && !fault.tx.handle);
@@ -979,6 +1033,10 @@ static void direct_close_retry(void)
 
 int main(void)
 {
+    capture_amp_retry(true);
+    capture_amp_retry(false);
+    aw_capture_amp_retry(true);
+    aw_capture_amp_retry(false);
     device_close_retry();
     channel_retry();
     failed_start_retry();
