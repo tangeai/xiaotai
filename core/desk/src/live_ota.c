@@ -11,6 +11,7 @@
 #include "live_ota_transfer.h"
 
 enum { POLL_MS = 20, DRAIN_MS = 5000, QUERY_MS = 15000, RESTART_RETRY_MS = 1000, TRIAL_POLL_MS = 1000 };
+enum { PROBE_FIRST_MS = 250, PROBE_MAX_MS = 4000 };
 typedef enum { PROBE, OBSERVE, QUERY, PREPARE, INSTALL } job_t;
 
 typedef struct {
@@ -32,6 +33,7 @@ static struct {
     uint64_t query_gen, online_gen, pending_gen;
     uintptr_t epoch;
     uint32_t ticket, timer;
+    uint32_t probe_delay_ms;
     int64_t drain_until;
     uint8_t pending, pending_stage;
     unsigned owner_busy;
@@ -45,6 +47,7 @@ static uint64_t s_generation;
 static uintptr_t s_epoch;
 
 static void poll_owner(void *ctx);
+static void retry_probe_owner(void *ctx);
 static void request_owner(void *ctx);
 static void stop_owner(void *ctx);
 
@@ -402,9 +405,35 @@ static void observe_owner(void *ctx)
     live_lock_release();
 }
 
+/* Keep only the timer during resource pressure. Cap the delay, not the
+ * recovery window: there is no manual action until the first snapshot. */
+static void defer_probe_locked(void)
+{
+    if (s.stopping) return;
+    if (!s.probe_delay_ms) s.probe_delay_ms = PROBE_FIRST_MS;
+    else if (s.probe_delay_ms < PROBE_MAX_MS) s.probe_delay_ms *= 2;
+    (void)xiaotai_timer_start(s.probe_delay_ms, retry_probe_owner, (void *)s.epoch, &s.timer);
+}
+
+static void retry_probe_owner(void *ctx)
+{
+    live_lock_acquire();
+    if (current_locked((uintptr_t)ctx) && !s.view.generation) {
+        ++s.owner_busy;
+        s.timer = 0;
+        if (!schedule_locked(PROBE)) defer_probe_locked();
+        owner_leave_locked();
+    }
+    live_lock_release();
+}
+
 static void finish_probe_locked(void)
 {
-    if (s.job == PROBE && s.io.query_result != XIAOTAI_CLOUD_OTA_OK) return;
+    if (s.job == PROBE && s.io.query_result != XIAOTAI_CLOUD_OTA_OK) {
+        if (s.io.query_result == XIAOTAI_CLOUD_OTA_BUSY ||
+            s.io.query_result == XIAOTAI_CLOUD_OTA_TIMEOUT) defer_probe_locked();
+        return;
+    }
     switch (s.io.boot) {
     case XIAOTAI_OTA_BOOT_TRIAL_PENDING:
         if (s.view.stage != XIAOTAI_UI_OTA_TRIAL)
@@ -532,7 +561,7 @@ void live_ota_start(xiaotai_cloud_service_session *session, const xiaotai_ota_wr
         s.view.current_build_number = local->build_number;
         live_copy_utf8(s.view.current_version, sizeof s.view.current_version, local->firmware_version);
         ++s.owner_busy;
-        (void)schedule_locked(PROBE);
+        if (!schedule_locked(PROBE)) defer_probe_locked();
         owner_leave_locked();
     }
     live_lock_release();
