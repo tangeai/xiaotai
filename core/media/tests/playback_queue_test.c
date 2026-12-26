@@ -30,6 +30,8 @@ static atomic_bool external_ram;
 static atomic_size_t largest_bulk;
 static xiaotai_signal_t entered, resume;
 static atomic_bool hold;
+static size_t pause_at;
+static bool fail_padding;
 static bool unpaced;
 static int16_t played[PLAYED_MAX], expected[PLAYED_MAX];
 static atomic_size_t played_count;
@@ -50,11 +52,16 @@ static xiaotai_err_t set_volume(void *p, uint8_t v) { (void)p; (void)v; return X
 static xiaotai_err_t play(void *p, void *data, size_t bytes)
 {
     (void)p;
-    if (atomic_exchange(&hold, false)) {
+    const size_t at = atomic_load(&played_count), n = bytes / sizeof(int16_t);
+    if (pause_at) xiaotai_delay_ms(1);
+    if (at == pause_at && atomic_exchange(&hold, false)) {
         xiaotai_signal_give(&entered);
         assert(xiaotai_signal_take(&resume, 3000));
+        if (fail_padding) {
+            for (size_t i = 0; i < n; ++i) assert(!((int16_t *)data)[i]);
+            return XIAOTAI_ERR_TIMEOUT;
+        }
     }
-    const size_t at = atomic_load(&played_count), n = bytes / sizeof(int16_t);
     assert(at + n <= PLAYED_MAX);
     memcpy(played + at, data, bytes);
     atomic_store(&played_count, at + n);
@@ -94,6 +101,15 @@ static size_t queue_bytes(uint64_t generation, xiaotai_playback_policy_t policy)
 }
 
 static xiaotai_media_bridge_t reference;
+static atomic_uint played_clipped;
+
+bool __real_xiaotai_media_bridge_close(xiaotai_media_bridge_t *bridge);
+bool __wrap_xiaotai_media_bridge_close(xiaotai_media_bridge_t *bridge)
+{
+    const bool closed = __real_xiaotai_media_bridge_close(bridge);
+    if (closed && bridge != &reference) played_clipped = bridge->stats.clipped;
+    return closed;
+}
 
 /* Submits one block with its own content. An accepted block is also decoded by
  * the reference bridge, so expected[] holds exactly what has to be heard. */
@@ -228,6 +244,61 @@ static void interrupt_playback(uint64_t g, xiaotai_playback_policy_t policy)
     assert(xiaotai_media_flush_playback(g) == XIAOTAI_MEDIA_STATE);
 }
 
+/* Stop inside the last device write before recovery. The next packet is
+ * queued before that write returns, so no extra padding can slip in. */
+static void recover(uint64_t g, unsigned gaps, bool fail_first)
+{
+    enum { PRIME_PACKETS = 16, FRAME = 2 * PACKET, LOUD = PRIME_PACKETS * FRAME };
+    atomic_store(&played_count, 0);
+    pause_at = fail_first ? LOUD : LOUD + gaps * FRAME - PACKET;
+    fail_padding = fail_first;
+    played_clipped = 0;
+    atomic_store(&hold, true);
+    xiaotai_media_bridge_init(&reference);
+    assert(!xiaotai_media_bridge_open(&reference));
+    assert(queue_bytes(g, XIAOTAI_PLAYBACK_CONTINUOUS));
+    assert(!xiaotai_media_start(g));
+
+    uint8_t data[PACKET];
+    const xiaotai_media_frame_t frame = {.data = data, .size = sizeof data, .format = XIAOTAI_FRAME_PCMA};
+    memset(data, 0xaa, sizeof data);
+    memset(data, 0x2a, sizeof data / 2); /* Full-scale step exercises clipping. */
+    size_t n;
+    for (unsigned i = 0; i < PRIME_PACKETS; ++i) {
+        assert(xiaotai_media_submit(g, &frame) == XIAOTAI_FRAME_OK);
+        assert(!xiaotai_media_bridge_downlink(&reference, data, PACKET, expected + i * FRAME, FRAME, &n));
+        assert(n == FRAME);
+    }
+    assert(reference.up.clipped);
+    assert(xiaotai_signal_take(&entered, 3000));
+    const size_t offset = LOUD + gaps * FRAME;
+    memset(expected + LOUD, 0, gaps * FRAME * sizeof *expected);
+    const uint32_t previous = gaps ? reference.up.clipped : 0;
+    if (gaps) xiaotai_media_up2_reset(&reference.up, 0);
+    memset(data, 0xd5, sizeof data); /* Near silence, distinct from digital zero. */
+    assert(!xiaotai_media_bridge_downlink(&reference, data, PACKET, expected + offset, FRAME, &n));
+    assert(n == FRAME);
+    expected_count = offset + FRAME;
+    assert(xiaotai_media_submit(g, &frame) == XIAOTAI_FRAME_OK);
+    xiaotai_signal_give(&resume);
+    const int64_t deadline = xiaotai_time_us() + 150000; /* Below the 320 ms prime timeout. */
+    while (atomic_load(&played_count) < expected_count) {
+        assert(xiaotai_time_us() < deadline);
+        xiaotai_delay_ms(1);
+    }
+    xiaotai_media_diagnostics_t diag;
+    assert(!xiaotai_media_get_diagnostics(g, &diag));
+    assert(diag.decoded_samples == LOUD + FRAME && !diag.audio_drops);
+    assert(diag.playback_write_errors == (unsigned)fail_first);
+    assert(xiaotai_media_stop(g, 1000) == (fail_first ? XIAOTAI_MEDIA_IO : XIAOTAI_MEDIA_OK));
+    assert(!memcmp(played, expected, offset * sizeof *played));
+    for (size_t i = 0; i < FRAME; ++i) assert(played[offset + i] == expected[offset + i]);
+    assert(xiaotai_media_bridge_close(&reference));
+    assert(played_clipped == previous + reference.stats.clipped);
+    pause_at = 0;
+    fail_padding = false;
+}
+
 int main(void)
 {
     assert(xiaotai_hal_init() == XIAOTAI_OK);
@@ -242,6 +313,10 @@ int main(void)
     interrupt_playback(++generation, XIAOTAI_PLAYBACK_DEFAULT);
     interrupt_playback(++generation, XIAOTAI_PLAYBACK_BURST);
     interrupt_playback(++generation, XIAOTAI_PLAYBACK_CONTINUOUS);
+    recover(++generation, 0, false);
+    recover(++generation, 0, true);
+    recover(++generation, 1, false);
+    recover(++generation, 3, false);
 
     /* Boards with external RAM keep 20 s, 320000 bytes. */
     burst(++generation, true, BURST_EXTERNAL, PACKET);
