@@ -10,6 +10,8 @@
 
 typedef struct {
     const xiaotai_ota_writer_t *writer;
+    const xiaotai_ota_observer_t *observer;
+    xiaotai_ota_release_t release;
     xiaotai_ota_txn_t *txn;
     live_ota_notify_fn notify;
     void *ctx;
@@ -97,6 +99,11 @@ static live_ota_result_t download_and_stage(transfer_t *t, xiaotai_cloud_service
     if (err == XIAOTAI_ERR_TIMEOUT || !remaining(t)) return LIVE_OTA_TIMEOUT;
     if (err != XIAOTAI_OK) return LIVE_OTA_VERIFY_ERROR;
     if (!checkpoint(t, LIVE_OTA_COMMITTING)) return t->failure;
+    if (t->observer && t->observer->record) {
+        /* Observation is optional; only the transfer deadline still applies. */
+        (void)t->observer->record(t->txn, &t->release);
+        if (!remaining(t)) return LIVE_OTA_TIMEOUT;
+    }
     err = t->writer->stage(t->txn);
     if (err == XIAOTAI_ERR_TIMEOUT) return LIVE_OTA_TIMEOUT;
     return err == XIAOTAI_OK ? LIVE_OTA_STAGED : LIVE_OTA_COMMIT_ERROR;
@@ -105,6 +112,7 @@ static live_ota_result_t download_and_stage(transfer_t *t, xiaotai_cloud_service
 live_ota_result_t live_ota_transfer(xiaotai_cloud_service_session *session,
                                     const xiaotai_cloud_ota_candidate *candidate,
                                     const xiaotai_ota_writer_t *writer,
+                                    const xiaotai_ota_observer_t *observer,
                                     live_ota_notify_fn notify, void *ctx)
 {
     if (!session) return LIVE_OTA_OFFLINE;
@@ -115,9 +123,11 @@ live_ota_result_t live_ota_transfer(xiaotai_cloud_service_session *session,
         !writer->verify || !writer->stage || !writer->abort) return LIVE_OTA_WRITE_ERROR;
 
     transfer_t t = {
+        .observer = observer, .release.build_number = candidate->build_number,
         .writer = writer, .notify = notify, .ctx = ctx, .start_us = xiaotai_time_us(),
         .total = candidate->image_bytes, .failure = LIVE_OTA_TRANSFER_ERROR
     };
+    memcpy(t.release.version, candidate->firmware_version, sizeof(t.release.version));
     xiaotai_ota_writer_caps_t caps = {0};
     xiaotai_err_t err = writer->query(&caps);
     if (err == XIAOTAI_ERR_BUSY) return LIVE_OTA_BUSY;

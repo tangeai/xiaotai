@@ -1919,7 +1919,7 @@ static void live_module_start(void)
     copy_bounded(local.chip_model, sizeof local.chip_model, fw.chip);
     copy_bounded(local.board_model, sizeof local.board_model, XIAOTAI_PROFILE_MODEL);
     copy_bounded(local.firmware_version, sizeof local.firmware_version, fw.version);
-    live_ota_start(s_cloud_session, xiaotai_hal_ota_writer(), &local);
+    live_ota_start(s_cloud_session, xiaotai_hal_ota_writer(), xiaotai_hal_ota_observer(), &local);
 #endif
 }
 

@@ -10,13 +10,14 @@
 #if defined(XIAOTAI_DESK_OTA) && XIAOTAI_DESK_OTA
 #include "live_ota_transfer.h"
 
-enum { POLL_MS = 20, DRAIN_MS = 5000, QUERY_MS = 15000, RESTART_RETRY_MS = 1000 };
-typedef enum { PROBE, QUERY, PREPARE, INSTALL } job_t;
+enum { POLL_MS = 20, DRAIN_MS = 5000, QUERY_MS = 15000, RESTART_RETRY_MS = 1000, TRIAL_POLL_MS = 1000 };
+typedef enum { PROBE, OBSERVE, QUERY, PREPARE, INSTALL } job_t;
 
 typedef struct {
     bool running, cancelling, cancelled;
     live_ota_step_t step;
     uint8_t percent;
+    xiaotai_ota_boot_result_t boot;
     xiaotai_cloud_ota_result query_result;
     live_ota_result_t transfer_result;
 } mailbox_t;
@@ -24,6 +25,7 @@ typedef struct {
 static struct {
     xiaotai_cloud_service_session *session;
     const xiaotai_ota_writer_t *writer;
+    const xiaotai_ota_observer_t *observer;
     xiaotai_cloud_ota_query_fields local;
     xiaotai_cloud_ota_candidate offer;
     xiaotai_ui_ota_snapshot_t view;
@@ -93,9 +95,9 @@ static void publish_locked(uint8_t stage, uint8_t failure, uint8_t action)
     s.view.failure = failure;
     s.view.progress_percent = 0;
     s.view.actions = 0;
-    if (action && s_generation < UINT64_MAX) {
+    if ((action || !s.view.generation) && s_generation < UINT64_MAX) {
         s.view.generation = ++s_generation;
-        s.view.actions = UINT64_C(1) << action;
+        if (action) s.view.actions = UINT64_C(1) << action;
     }
     ++s.view.revision;
 }
@@ -172,9 +174,10 @@ static void worker(void *ctx)
     (void)ctx;
     xiaotai_cloud_ota_result result = XIAOTAI_CLOUD_OTA_NOT_SUPPORTED;
     live_ota_result_t outcome = LIVE_OTA_TRANSFER_ERROR;
+    xiaotai_ota_boot_result_t boot = XIAOTAI_OTA_BOOT_UNSUPPORTED;
     if (s.job == INSTALL) {
-        outcome = live_ota_transfer(s.session, &s.offer, s.writer, report, NULL);
-    } else {
+        outcome = live_ota_transfer(s.session, &s.offer, s.writer, s.observer, report, NULL);
+    } else if (s.job != OBSERVE) {
         xiaotai_ota_writer_caps_t caps = {0};
         const xiaotai_err_t err = s.writer->query(&caps);
         if (!err && caps.max_chunk_bytes && caps.max_image_bytes) {
@@ -184,7 +187,14 @@ static void worker(void *ctx)
         } else if (err == XIAOTAI_ERR_BUSY) result = XIAOTAI_CLOUD_OTA_BUSY;
         else if (err == XIAOTAI_ERR_TIMEOUT) result = XIAOTAI_CLOUD_OTA_TIMEOUT;
     }
+    if ((s.job == OBSERVE || (s.job == PROBE && result == XIAOTAI_CLOUD_OTA_OK)) &&
+        s.observer && s.observer->read) {
+        xiaotai_ota_release_t running = {.build_number = s.local.build_number};
+        memcpy(running.version, s.local.firmware_version, sizeof running.version);
+        boot = s.observer->read(&running);
+    }
     live_lock_acquire();
+    s.io.boot = boot;
     s.io.query_result = result;
     s.io.transfer_result = outcome;
     s.io.running = false;
@@ -377,6 +387,43 @@ static void finish_install_locked(void)
     }
 }
 
+/* A trial can wait for connectivity indefinitely. Keep only a timer, not
+ * an internal-stack task, between observations. No check while pending. */
+static void observe_owner(void *ctx)
+{
+    live_lock_acquire();
+    if (current_locked((uintptr_t)ctx) && s.view.stage == XIAOTAI_UI_OTA_TRIAL) {
+        ++s.owner_busy;
+        s.timer = 0;
+        if (!schedule_locked(OBSERVE) && current_locked((uintptr_t)ctx))
+            (void)xiaotai_timer_start(TRIAL_POLL_MS, observe_owner, ctx, &s.timer);
+        owner_leave_locked();
+    }
+    live_lock_release();
+}
+
+static void finish_probe_locked(void)
+{
+    if (s.job == PROBE && s.io.query_result != XIAOTAI_CLOUD_OTA_OK) return;
+    switch (s.io.boot) {
+    case XIAOTAI_OTA_BOOT_TRIAL_PENDING:
+        if (s.view.stage != XIAOTAI_UI_OTA_TRIAL)
+            publish_locked(XIAOTAI_UI_OTA_TRIAL, 0, 0);
+        (void)xiaotai_timer_start(TRIAL_POLL_MS, observe_owner, (void *)s.epoch, &s.timer);
+        break;
+    case XIAOTAI_OTA_BOOT_TRIAL_CONFIRMED:
+        publish_locked(XIAOTAI_UI_OTA_CONFIRMED, 0, XIAOTAI_UI_OTA_CHECK);
+        break;
+    case XIAOTAI_OTA_BOOT_ROLLED_BACK:
+        fail_locked(XIAOTAI_UI_OTA_FAILURE_ROLLBACK);
+        break;
+    default:
+        /* A usable writer does not imply that this boot has a known outcome. */
+        publish_locked(XIAOTAI_UI_OTA_IDLE, 0, XIAOTAI_UI_OTA_CHECK);
+        break;
+    }
+}
+
 static void poll_owner(void *ctx)
 {
     live_lock_acquire();
@@ -399,10 +446,8 @@ static void poll_owner(void *ctx)
         } else if (!s.pending && s.job == INSTALL) {
             progress_locked();
         }
-    } else if (s.job == PROBE) {
-        if (s.io.query_result == XIAOTAI_CLOUD_OTA_OK)
-            publish_locked(XIAOTAI_UI_OTA_IDLE, 0, XIAOTAI_UI_OTA_CHECK);
-    } else if (s.job == QUERY) finish_query_locked();
+    } else if (s.job == PROBE || s.job == OBSERVE) finish_probe_locked();
+    else if (s.job == QUERY) finish_query_locked();
     else finish_install_locked();
     owner_leave_locked();
     live_lock_release();
@@ -469,6 +514,7 @@ static void request_owner(void *ctx)
 }
 
 void live_ota_start(xiaotai_cloud_service_session *session, const xiaotai_ota_writer_t *writer,
+                    const xiaotai_ota_observer_t *observer,
                     const xiaotai_cloud_ota_query_fields *local)
 {
     if (!session || !writer || !writer->query || !writer->begin || !writer->write ||
@@ -479,6 +525,7 @@ void live_ota_start(xiaotai_cloud_service_session *session, const xiaotai_ota_wr
         s.epoch = ++s_epoch;
         s.session = session;
         s.writer = writer;
+        s.observer = observer;
         s.local = *local;
         s.view.version = XIAOTAI_UI_OTA_SNAPSHOT_VERSION;
         s.view.size = sizeof s.view;

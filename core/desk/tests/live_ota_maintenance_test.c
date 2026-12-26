@@ -222,7 +222,7 @@ static void start_ota(void *ctx)
 {
     (void)ctx;
     static const xiaotai_ota_writer_t writer = {query, begin, write_block, verify, stage, discard};
-    live_ota_start(&session, &writer, &local);
+    live_ota_start(&session, &writer, NULL, &local);
 }
 
 static void start(void)

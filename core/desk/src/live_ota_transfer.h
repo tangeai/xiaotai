@@ -21,4 +21,5 @@ typedef bool (*live_ota_notify_fn)(live_ota_step_t step, uint8_t percent, void *
 live_ota_result_t live_ota_transfer(xiaotai_cloud_service_session *session,
                                     const xiaotai_cloud_ota_candidate *candidate,
                                     const xiaotai_ota_writer_t *writer,
+                                    const xiaotai_ota_observer_t *observer,
                                     live_ota_notify_fn notify, void *ctx);
