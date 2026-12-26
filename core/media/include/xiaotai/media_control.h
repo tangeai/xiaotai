@@ -2,6 +2,7 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 #include "xiaotai/media_audio_format.h"
 
@@ -92,7 +93,15 @@ typedef enum {
 typedef enum {
     XIAOTAI_H264_LIVE = 0,  /* 800000 bits/s */
     XIAOTAI_H264_SELF_TEST, /* 2000000 bits/s */
-    XIAOTAI_H264_VOIP       /* VoIP 320x240@15fps, 200000 bits/s */
+    XIAOTAI_H264_VOIP,      /* VoIP 320x240@15fps, 200000 bits/s */
+    /* Optional native H.264 profiles. Explicit selection only. Same
+     * generation, no silent substitution for LIVE, SELF_TEST or VOIP.
+     * Values 3..15 stay invalid for existing profile-range checks.
+     * Each is 15 fps CBR at 1500000 bits/s. Dimensions describe encoded
+     * output. A provider must know the selected orientation in advance. */
+    XIAOTAI_H264_HD_WIDE = 16,  /* 1280 x 720 */
+    XIAOTAI_H264_HD_STANDARD,   /* 960 x 720 */
+    XIAOTAI_H264_HD_PORTRAIT    /* 720 x 960, rotated 4:3 capture */
 } xiaotai_h264_profile_t;
 
 /* Same lifecycle and rollback as prepare. The original prepare selects
@@ -274,11 +283,16 @@ xiaotai_media_status_t xiaotai_media_finalize_loopback(uint64_t generation);
  * call from an ISR or frame callback. No active polling on the audio task.
  *
  * Set options.version to LOCAL_VERSION and options.bytes to sizeof(*options).
- * Zero unused fields. Outputs include the version and size of each value. Fields are native C values, not a wire
- * representation. No field may be appended without a new size/version. */
+ * Zero unused fields, including results from disabled options. Outputs
+ * include the version and size of each value. Fields are native C values,
+ * not a wire representation. No append without a new size/version. */
 #define XIAOTAI_MEDIA_LOCAL_VERSION 1U
 #define XIAOTAI_MEDIA_LOCAL_CLIPS 1U
 #define XIAOTAI_MEDIA_LOCAL_SCORES 2U
+#define XIAOTAI_MEDIA_CLIP_MIN_SAMPLES 32000U
+#define XIAOTAI_MEDIA_CLIP_MAX_SAMPLES 960000U
+#define XIAOTAI_MEDIA_HOLDOFF_MAX_MS 86400000U
+#define XIAOTAI_MEDIA_SCORE_MAX_PPM 1000000U
 
 typedef struct {
     uint16_t version;
@@ -326,7 +340,8 @@ typedef struct {
  * zero generation, wrong version/size, unknown or empty flags
  * or out-of-range options: INVALID. Stale generation, wrong phase, unsuitable
  * configuration or repeat: STATE. Missing capability: UNSUPPORTED. Allocation
- * failure: NO_MEMORY. On failure remain prepared without the extension.
+ * failure: NO_MEMORY. If old loans still occupy required storage, return
+ * BUSY here, before start. On failure remain prepared without the extension.
  * Enabling transmission or loopback while local capture is selected returns
  * STATE. The existing stop(generation, drain_ms) releases the devices. */
 xiaotai_media_status_t xiaotai_media_enable_local(
@@ -355,11 +370,91 @@ xiaotai_media_status_t xiaotai_media_take_local_clip(
  * may use fresh storage or report BUSY; it never inherits an old loan.
  * NULL, zero generation, malformed or cleared descriptor: INVALID. A stale
  * ticket, generation mismatch or already returned copy: STATE. Only the
- * original, unmodified values identify a loan. On OK clear the descriptor
+ * original, unmodified values identify a loan. Compare fields, not padding.
+ * A well-formed but altered descriptor returns STATE. On OK clear the descriptor
  * and schedule erasure before reuse. Errors change nothing. The assembly
  * returns every loan after joining readers before destroying the pipeline. */
 xiaotai_media_status_t xiaotai_media_return_local_clip(
     uint64_t generation, xiaotai_media_local_clip_t *clip);
+
+/* Optional input selection on the existing control task. OFF does not
+ * acquire a camera. LIVE and BLACK require a prepared H.264 uplink. BLACK
+ * releases the camera and supplies opaque frames without using its pixels.
+ * OBSERVE requires a local camera lease and never publishes video. It may
+ * coexist with capture-only audio (video directions OFF). A camera-only
+ * observer reserves an uplink and selects OBSERVE before start. Never open
+ * a sensor implicitly to produce black frames. Defaults after prepare:
+ * live for a configured encoder, otherwise off. Microphone silence is
+ * independent of set_capture: when transmitting, preserve cadence with zero
+ * samples. Never enable capture or bypass the publication gate. */
+typedef enum {
+    XIAOTAI_MEDIA_CAMERA_OFF = 0,
+    XIAOTAI_MEDIA_CAMERA_LIVE,
+    XIAOTAI_MEDIA_CAMERA_BLACK,
+    XIAOTAI_MEDIA_CAMERA_OBSERVE
+} xiaotai_media_camera_gate_t;
+
+/* Nonzero current generation, prepared or running. Require capture for
+ * silence. INVALID for malformed inputs, STATE for stale phase/generation
+ * or incompatible paths, UNSUPPORTED for a missing mode. Idempotent.
+ * When running, fence in-flight takes before returning. Restart on a new
+ * key frame. On OFF or BLACK success all earlier camera borrows and the
+ * device are released. Do not release the lease on IO or BUSY: stop and
+ * join first. On a switch failure keep publication gated, never fall back
+ * to live pixels. Could wait for hardware. Never call on a frame task. */
+xiaotai_media_status_t xiaotai_media_set_inputs(uint64_t generation, bool silence,
+                                               xiaotai_media_camera_gate_t camera);
+
+/* One local sample. No images, commands or retained pointers. Region
+ * coordinates are normalized to the source and scores are unitless,
+ * all finite in [0,1]. count is zero when the optional detector is absent.
+ * Spatial and temporal scores describe warm moving regions. Decisions,
+ * history and any action on this evidence belong to the consumer. */
+#define XIAOTAI_MEDIA_SCENE_VERSION 1U
+#define XIAOTAI_MEDIA_REGIONS_MAX 12U
+typedef struct {
+    float x0, y0, x1, y1, score;
+} xiaotai_media_region_t;
+
+typedef struct {
+    uint16_t version, bytes;
+    uint32_t count;
+    uint64_t generation, sequence, sampled_ms;
+    float spatial, temporal;
+    uint8_t continuous, changed, flicker, detector_ready;
+    xiaotai_media_region_t regions[XIAOTAI_MEDIA_REGIONS_MAX];
+} xiaotai_media_scene_t;
+
+/* One nonblocking read of the latest sample in running OBSERVE. Sequence
+ * starts at 1, increases within this generation, and identifies gaps.
+ * sampled_ms uses the monotonic clock. Version 1, bytes=sizeof(*out).
+ * Flags are 0 or 1. Zero unused entries. INVALID for zero generation or
+ * NULL, STATE if stale/inactive, BUSY if no sample yet or contended, IO on
+ * capture failure. Only OK writes out. Clear on gate or generation change. */
+xiaotai_media_status_t xiaotai_media_get_scene(uint64_t generation, xiaotai_media_scene_t *out);
+
+/* Running playback. End a burst without waiting, including a short last
+ * packet. Repeating is harmless. New admitted audio starts a new timeline
+ * after an end. This does not flush old samples or alter other lanes.
+ * On OK, *drained is true only after queued downlink, decoder, in-flight
+ * output and its device tail drain. *completed is the most recent prompt
+ * generation to finish at least one whole repetition (zero if none).
+ * Reset both on start. The prompt never delays downlink drain reporting.
+ * INVALID for NULL, aliased outputs or zero generation. STATE for stale
+ * generation or wrong phase/path. IO for playback failure. No writes on
+ * error. Serialize with flush and prompt operations on the control task. */
+xiaotai_media_status_t xiaotai_media_playback_progress(uint64_t generation, bool end,
+                                                      bool *drained, uint64_t *completed);
+
+/* One replaceable local memory asset for play_prompt and mix_start. No
+ * queue or implicit playback. Copy complete RIFF/WAVE (signed PCM16 LE,
+ * 1 or 2 channels, 8000..48000 Hz, <=2 MiB) before returning. A nonzero
+ * asset ID replaces prior content. (0,NULL,0) erases it. Release at
+ * assembly teardown. Idle or current playback, BUSY during a live mix,
+ * STATE in other phases. INVALID on malformed input, UNSUPPORTED for an
+ * unknown format, NO_MEMORY on exhaustion. Errors preserve the old asset.
+ * Use from the serial control task only, never in a frame callback. */
+xiaotai_media_status_t xiaotai_media_load_prompt(uint32_t asset_id, const uint8_t *wav, size_t bytes);
 
 #ifdef __cplusplus
 }
