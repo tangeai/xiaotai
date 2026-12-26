@@ -77,6 +77,8 @@ xiaotai_host_test(hal_display_ili9342c_contract SOURCES display_ili9342c_contrac
                   INCLUDE_ONLY xiaotai_hal xiaotai_port INCLUDE ../drivers/include)
 xiaotai_host_test(hal_audio_es8311_contract SOURCES audio_es8311_contract.c
                   INCLUDE_ONLY xiaotai_hal xiaotai_port INCLUDE ../drivers/include)
+xiaotai_host_test(hal_audio_aw88298_contract SOURCES audio_aw88298_contract.c
+                  INCLUDE_ONLY xiaotai_hal xiaotai_port INCLUDE ../drivers/include)
 xiaotai_host_test(hal_audio_inmp441_max98357a_contract SOURCES audio_inmp441_max98357a_contract.c
                   INCLUDE_ONLY xiaotai_hal xiaotai_port INCLUDE ../drivers/include)
 xiaotai_host_test(hal_touch_gt911_contract SOURCES touch_gt911_contract.c
