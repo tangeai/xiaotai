@@ -292,11 +292,65 @@ static void network_up(void)
     assert(xiaotai_event_emit("net.up", &up, NULL, 0U) == XIAOTAI_OK);
 }
 
+static xiaotai_err_t read_snapshot(xiaotai_ui_snapshot_t *out,
+                                   xiaotai_err_t (*read_once)(xiaotai_ui_snapshot_t *),
+                                   int64_t (*now_us)(void), int64_t timeout_us)
+{
+    const int64_t deadline = now_us() + timeout_us;
+    do {
+        const xiaotai_err_t err = read_once(out);
+        if (err != XIAOTAI_ERR_BUSY || now_us() >= deadline) return err;
+        xiaotai_delay_ms(1U);
+    } while (now_us() < deadline);
+    return XIAOTAI_ERR_BUSY;
+}
+
 static xiaotai_ui_snapshot_t snapshot(void)
 {
     xiaotai_ui_snapshot_t s = {.version = XIAOTAI_UI_CONTRACT_VERSION, .size = sizeof s};
-    assert(xiaotai_ui_snapshot(&s) == XIAOTAI_OK);
+    const xiaotai_err_t err = read_snapshot(&s, xiaotai_ui_snapshot, xiaotai_time_us, 100000LL);
+    if (err != XIAOTAI_OK) fprintf(stderr, "xiaotai_ui_snapshot failed: %d\n", (int)err);
+    assert(err == XIAOTAI_OK);
     return s;
+}
+
+/* Each scripted read consumes one millisecond regardless of host scheduling. */
+static unsigned snapshot_calls;
+static unsigned busy_reads;
+static xiaotai_err_t snapshot_result;
+
+static int64_t scripted_time_us(void)
+{
+    return snapshot_calls * 1000LL;
+}
+
+static xiaotai_err_t scripted_snapshot(xiaotai_ui_snapshot_t *out)
+{
+    assert(out->version == XIAOTAI_UI_CONTRACT_VERSION && out->size == sizeof *out);
+    if (++snapshot_calls <= busy_reads) return XIAOTAI_ERR_BUSY;
+    if (snapshot_result == XIAOTAI_OK) out->online = 1U;
+    return snapshot_result;
+}
+
+static void test_snapshot_retry(void)
+{
+    xiaotai_ui_snapshot_t s = {.version = XIAOTAI_UI_CONTRACT_VERSION, .size = sizeof s};
+    snapshot_calls = 0U;
+    busy_reads = 1U;
+    snapshot_result = XIAOTAI_OK;
+    assert(read_snapshot(&s, scripted_snapshot, scripted_time_us, 2000LL) == XIAOTAI_OK);
+    assert(snapshot_calls == 2U && s.online == 1U);
+
+    snapshot_calls = 0U;
+    busy_reads = 2U; /* A third read would succeed, but is already too late. */
+    assert(read_snapshot(&s, scripted_snapshot, scripted_time_us, 2000LL) == XIAOTAI_ERR_BUSY);
+    assert(snapshot_calls == 2U);
+
+    snapshot_calls = 0U;
+    busy_reads = 0U;
+    snapshot_result = XIAOTAI_ERR_INVALID_STATE;
+    assert(read_snapshot(&s, scripted_snapshot, scripted_time_us, 2000LL) == XIAOTAI_ERR_INVALID_STATE);
+    assert(snapshot_calls == 1U);
 }
 
 static bool resident(void)
@@ -609,6 +663,7 @@ static const struct {
 
 int main(int argc, char **argv)
 {
+    test_snapshot_retry();
     unsigned ran = 0U;
     for (size_t i = 0U; i < sizeof(k_cases) / sizeof(k_cases[0]); ++i) {
         if (argc == 2 && strcmp(argv[1], k_cases[i].name) != 0) continue;
