@@ -206,6 +206,26 @@ static bool fingerprint_ok(const char *fingerprint)
 
 /* ------------------------------------------------------------------ requests */
 
+/* Keep the reply tokens and scratch value off the HTTP transport's call stack. */
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((noinline))
+#endif
+static xiaotai_err_t decode_login(const char *body, size_t size, char *token, size_t capacity)
+{
+    reply_doc_t r;
+    int64_t code = 0;
+    if (open_envelope(body, size, &r, &code) != XIAOTAI_OK) return XIAOTAI_ERR_INVALID_RESPONSE;
+    char value[XIAOTAI_API_TOKEN_MAX];
+    const int at = xiaotai_json_find(&r.doc, 0, "data.mqtt_token");
+    if (!take_string(&r.doc, at, value, sizeof value) || !printable(value, capacity)) {
+        wipe(value, sizeof value);
+        return XIAOTAI_ERR_INVALID_RESPONSE;
+    }
+    strcpy(token, value);
+    wipe(value, sizeof value);
+    return XIAOTAI_OK;
+}
+
 xiaotai_err_t xiaotai_api_login(const xiaotai_api_t *api, const char *device_base, const xiaotai_api_auth_t *auth,
                                 char *token, size_t capacity, xiaotai_api_result_t *result)
 {
@@ -231,18 +251,7 @@ xiaotai_err_t xiaotai_api_login(const xiaotai_api_t *api, const char *device_bas
         return XIAOTAI_ERR_NOT_FOUND;
     err = envelope_ok(result);
     if (err != XIAOTAI_OK) return err;
-    reply_doc_t r;
-    int64_t code = 0;
-    if (open_envelope(api->body, size, &r, &code) != XIAOTAI_OK) return XIAOTAI_ERR_INVALID_RESPONSE;
-    char value[XIAOTAI_API_TOKEN_MAX];
-    const int at = xiaotai_json_find(&r.doc, 0, "data.mqtt_token");
-    if (!take_string(&r.doc, at, value, sizeof value) || !printable(value, capacity)) {
-        wipe(value, sizeof value);
-        return XIAOTAI_ERR_INVALID_RESPONSE;
-    }
-    strcpy(token, value);
-    wipe(value, sizeof value);
-    return XIAOTAI_OK;
+    return decode_login(api->body, size, token, capacity);
 }
 
 /* "Bearer <token>" into out. */
