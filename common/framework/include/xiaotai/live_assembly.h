@@ -2,7 +2,7 @@
 #pragma once
 /* Minimal neutral boot-assembly contract for live products.
  *
- * Pure value declarations and borrowed read-only video frame leases only:
+ * Pure value declarations, synchronous copies and read-only frame leases:
  * no peripheral, vendor SDK, HAL, or RTC handles cross this boundary.
  * Follows the static startup assembly pattern of xiaotai/framework.h
  * (modules, applications, available_needs and xiaotai_framework_start)
@@ -14,6 +14,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "xiaotai/framework.h"
+#include "xiaotai/ui_surface.h"
 #include "xiaotai/port/err.h"
 
 #ifdef __cplusplus
@@ -314,6 +315,68 @@ xiaotai_err_t xiaotai_live_video_ui_install(const xiaotai_live_video_source_t *s
  * acquire() returns false when no video is active. Returns
  * XIAOTAI_ERR_INVALID_ARG on NULL out; errors leave *out untouched. */
 xiaotai_err_t xiaotai_media_live_video_source_get(xiaotai_live_video_source_t *out);
+
+/* ----------------------------- optional surface presentation at live startup
+ *
+ * Keep xiaotai_live_display_t, xiaotai_live_video_source_t and their zero
+ * initializers unchanged. Only assemblies selecting a surface need to
+ * link the calls below. Do not call them on a headless or strip-only
+ * target. Use the same input poll and key mask from xiaotai_live_ui_install.
+ *
+ * [glue] After successful hardware prepare, on the rendering task. Open once
+ * before installing the UI. OK (0) returns a value copy of the surface.
+ * NULL, absent, busy or failed devices return a negative surface status and
+ * leave *out untouched. Only a successful opener closes it, on the same
+ * task after quiescing the renderer (also on later startup failure). Close
+ * with no ownership is a no-op. Never retain a callback beyond close. */
+int xiaotai_live_surface_open(xiaotai_ui_surface_t *out);
+void xiaotai_live_surface_close(void);
+
+/* [renderer] One task, at most once per refresh. Copy a complete picture.
+ * Use XIAOTAI_OK and XIAOTAI_ERR_* below (XIAOTAI_FAIL for provider failure).
+ * No SDK, device, decoder or loan handles. No I/O, waiting for a frame or
+ * retaining any pointer. The sole geometry is dst's visible width/height.
+ * Apply clockwise quarter turns (0..3), then preserve aspect: cover crops at
+ * the center, otherwise letterbox with black. Never touch stride padding.
+ * Only XRGB8888 (B,G,R,X) is defined here. A zero stride means 4 * width.
+ * Require nonzero dimensions, a writable pixel buffer, zero reserved bytes,
+ * stride >= 4 * width and size_bytes >= stride * height using wide arithmetic.
+ *
+ * generation is the displayed nonzero media generation. *sequence is zero
+ * for the first copy or after any layout/rotation/fit change, otherwise the
+ * last returned value for this generation and layout. On OK fill every visible
+ * pixel and return a nonzero sequence and *visible. A newer frame or explicit
+ * clear advances sequence without reuse in that generation. A clear is black
+ * with visible=false. A new layout may redraw the same frame. Never return
+ * an image from the previous generation or layout.
+ *
+ * INVALID_ARG: NULL, zero generation, invalid rotation or malformed buffer.
+ * NOT_SUPPORTED: unsupported format or geometry. INVALID_STATE: stale or
+ * inactive generation. BUSY: contention, unchanged frame or layout pending.
+ * XIAOTAI_FAIL: provider error. Errors preserve all outputs and pixels. Suppress any
+ * cached image on generation/layout changes or errors other than BUSY. */
+typedef xiaotai_err_t (*xiaotai_live_video_copy_fn)(
+    uint64_t generation, const xiaotai_ui_surface_buffer_t *dst,
+    uint8_t quarter_turns, bool cover, uint64_t *sequence, bool *visible);
+
+/* [glue] Optional media provider. Only assembly binds this symbol. Pass
+ * it by value to the renderer, or pass NULL for a display without video. */
+xiaotai_err_t xiaotai_media_live_video_copy(
+    uint64_t generation, const xiaotai_ui_surface_buffer_t *dst,
+    uint8_t quarter_turns, bool cover, uint64_t *sequence, bool *visible);
+
+/* [glue] Once after input installation and before framework start. Copy
+ * *surface and the function pointer on success. The provider owns the
+ * surface context until close. INVALID_ARG on NULL surface, zero dimensions
+ * or missing present callback. Check version (NOT_SUPPORTED) and size
+ * (INVALID_SIZE) before the tail. This path requires XRGB8888 in PARTIAL mode and
+ * synchronous presentation. Unsupported format/mode: NOT_SUPPORTED.
+ * The surface and RGB565 present paths are mutually exclusive, as are
+ * copy and borrowed video. In either installation order, reject a conflicting
+ * non-NULL presenter/source or repeat/late install with INVALID_STATE. No
+ * install error changes prior bindings. Never enable video implicitly. */
+xiaotai_err_t xiaotai_live_ui_surface_install(
+    const xiaotai_ui_surface_t *surface, xiaotai_live_video_copy_fn copy);
 
 #ifdef __cplusplus
 }
