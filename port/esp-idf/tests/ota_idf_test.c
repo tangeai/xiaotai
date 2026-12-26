@@ -31,7 +31,7 @@ static const uint8_t digest[32] = {
     0x63, 0x93, 0x08, 0x59, 0x6e, 0x6e, 0x3a, 0x48, 0x39, 0x8e, 0x34, 0x86, 0xcb, 0xc9, 0xc4, 0xc3,
     0xd4, 0x8d, 0x62, 0xb3, 0x1b, 0x4b, 0x58, 0x58, 0xc1, 0x03, 0x94, 0xca, 0x2e, 0x74, 0x43, 0xcc,
 };
-static const esp_partition_t slots[] = {
+static esp_partition_t slots[] = {
     {ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_OTA_0, 0x10000, SLOT, "ota_0"},
     {ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_OTA_1, 0x20000, SLOT, "ota_1"},
     {ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_OTA, 0xd000, 8192, "otadata"},
@@ -94,7 +94,8 @@ const esp_partition_t *esp_partition_find_first(esp_partition_type_t type,
 
 const esp_partition_t *esp_ota_get_next_update_partition(const esp_partition_t *start)
 {
-    return !single && (start ? start : running) == slots ? slots + 1 : slots;
+    if (single) return running;
+    return (start ? start : running) == slots ? slots + 1 : slots;
 }
 
 esp_err_t esp_ota_get_state_partition(const esp_partition_t *p, esp_ota_img_states_t *state)
@@ -508,6 +509,37 @@ static void test_trial(bool revert)
     expect_state(XIAOTAI_OTA_STABLE);
 }
 
+static void test_slot_bytes(const xiaotai_ota_slot_ops_t *ops)
+{
+    uint32_t bytes = UINT32_MAX;
+    assert(ops->slot_bytes(NULL) == XIAOTAI_ERR_INVALID_ARG);
+    assert(!ops->slot_bytes(&bytes) && bytes == slots[1].size && !serial);
+    slots[1].size = BLOCK - 1;
+    xiaotai_ota_t *h = NULL;
+    assert(ota->begin(sizeof image, digest, &h) == XIAOTAI_ERR_INVALID_SIZE && !serial && !h);
+    assert(!ops->slot_bytes(&bytes) && bytes == BLOCK - 1);
+    slots[1].size = 0;
+    assert(ops->slot_bytes(&bytes) == XIAOTAI_ERR_NOT_SUPPORTED && !bytes);
+    slots[1].size = SLOT;
+    single = true;
+    bytes = UINT32_MAX;
+    assert(ops->slot_bytes(&bytes) == XIAOTAI_ERR_NOT_SUPPORTED && !bytes);
+    single = false;
+    no_data = true;
+    bytes = UINT32_MAX;
+    assert(ops->slot_bytes(&bytes) == XIAOTAI_ERR_NOT_SUPPORTED && !bytes);
+    no_data = false;
+    internal = false;
+    bytes = UINT32_MAX;
+    assert(ops->slot_bytes(&bytes) == XIAOTAI_ERR_INVALID_STATE && !bytes);
+    internal = true;
+    in_isr = true;
+    bytes = UINT32_MAX;
+    assert(ops->slot_bytes(&bytes) == XIAOTAI_ERR_INVALID_STATE && !bytes);
+    in_isr = false;
+    assert(!serial && !active && boot == running);
+}
+
 int main(void)
 {
     const xiaotai_chip_cap_t *cap = xiaotai_chip_query(XIAOTAI_CHIP_OTA);
@@ -519,6 +551,9 @@ int main(void)
     ota = cap->ops;
     assert(ota->begin && ota->write && ota->verify && ota->stage && ota->abort);
     assert(ota->state && ota->confirm && ota->rollback);
+    assert(cap->minor >= 1 && (cap->features & XIAOTAI_OTA_SLOT_BYTES));
+    assert(cap->ops_size >= sizeof(xiaotai_ota_slot_ops_t));
+    test_slot_bytes(cap->ops);
     test_admission_and_cancel();
     test_boundaries();
     test_failures();
