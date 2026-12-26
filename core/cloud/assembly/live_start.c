@@ -131,7 +131,12 @@ static xiaotai_cloud_service_session *s_cloud_session;
 static xiaotai_module_t s_identity_mod;
 static xiaotai_module_t s_net_mod;
 static xiaotai_module_t s_live_mod;
-static const xiaotai_module_t *s_modules[3];
+enum { LIVE_BUILTIN_COUNT = 3 };
+_Static_assert(XIAOTAI_FRAMEWORK_MAX_MODULES >= LIVE_BUILTIN_COUNT, "live modules exceed capacity");
+static const xiaotai_module_t *s_modules[XIAOTAI_FRAMEWORK_MAX_MODULES];
+static xiaotai_live_options_t s_options;
+static bool s_start_called;
+static bool s_video_bound;
 static xiaotai_application_t s_ui_app;
 static xiaotai_application_t s_console_app;
 static const xiaotai_application_t *s_applications[2];
@@ -2034,6 +2039,61 @@ void xiaotai_live_start_set_factory_reset_timeout_ms(uint32_t timeout_ms)
     coord_unlock();
 }
 
+static bool module_conflicts(const xiaotai_module_t *module,
+                             const xiaotai_module_t *const *modules, size_t count)
+{
+    const char *name = module->name;
+    if (!name || !*name || !strcmp(name, "identity") || !strcmp(name, "live")) return true;
+    for (size_t i = 0; i < count; ++i) {
+        if (module == modules[i] || !strcmp(name, modules[i]->name)) return true;
+    }
+    return false;
+}
+
+xiaotai_err_t xiaotai_live_options_install(const xiaotai_live_options_t *options)
+{
+    if (s_start_called || s_options.ui_app || xiaotai_framework_active()) {
+        return XIAOTAI_ERR_INVALID_STATE;
+    }
+    xiaotai_live_options_t resolved;
+    const xiaotai_err_t err = xiaotai_live_options_resolve(options, &resolved);
+    if (err != XIAOTAI_OK) return err;
+    if (resolved.module_count > XIAOTAI_FRAMEWORK_MAX_MODULES - LIVE_BUILTIN_COUNT) {
+        return XIAOTAI_ERR_INVALID_SIZE;
+    }
+    /* Reserve the default network name and check the actual provider at startup. */
+    for (size_t i = 0; i < resolved.module_count; ++i) {
+        const xiaotai_module_t *module = resolved.modules[i];
+        if (!strcmp(module->name, "net") || module_conflicts(module, resolved.modules, i)) {
+            return XIAOTAI_ERR_INVALID_ARG;
+        }
+    }
+    s_options = resolved;
+    return XIAOTAI_OK;
+}
+
+/* Only after the framework has released its borrowed tables. Modules have
+ * no stop callback. Drop the assembly references in reverse append order. */
+static void release_assembly(void)
+{
+    for (size_t i = 2; i > 0; --i) s_applications[i - 1] = NULL;
+    s_console_app = (xiaotai_application_t){0};
+    s_ui_app = (xiaotai_application_t){0};
+    for (size_t i = LIVE_BUILTIN_COUNT + s_options.module_count; i > 0; --i) {
+        s_modules[i - 1] = NULL;
+    }
+    s_live_mod = (xiaotai_module_t){0};
+    s_net_mod = (xiaotai_module_t){0};
+    s_identity_mod = (xiaotai_module_t){0};
+    s_options = (xiaotai_live_options_t){0};
+    if (s_video_bound) {
+        (void)xiaotai_live_video_ui_install(NULL);
+        s_video_bound = false;
+    }
+}
+
+/* For a complete reset call xiaotai_framework_reset() first. While the
+ * framework is active its borrowed tables and startup selection stay live. */
 void xiaotai_live_start_reset(void)
 {
 #ifdef XIAOTAI_LIVE_OTA_BUILD
@@ -2050,13 +2110,8 @@ void xiaotai_live_start_reset(void)
     coord_unlock();
     memset(s_url, 0, sizeof(s_url));
     if (!xiaotai_framework_active()) {
-        memset(&s_identity_mod, 0, sizeof(s_identity_mod));
-        memset(&s_net_mod, 0, sizeof(s_net_mod));
-        memset(&s_live_mod, 0, sizeof(s_live_mod));
-        memset(s_modules, 0, sizeof(s_modules));
-        memset(&s_ui_app, 0, sizeof(s_ui_app));
-        memset(&s_console_app, 0, sizeof(s_console_app));
-        memset(s_applications, 0, sizeof(s_applications));
+        release_assembly();
+        s_start_called = false;
     }
     s_last_err = XIAOTAI_OK;
     s_available_needs = 0U;
@@ -2112,6 +2167,7 @@ static void start_application(const char *url, void (*boot)(void))
             XIAOTAI_LOGE(TAG, "live video ui install failed: %d", (int)err);
             return;
         }
+        s_video_bound = true;
     } else if (err == XIAOTAI_ERR_NOT_SUPPORTED) {
         err = xiaotai_live_video_ui_install(NULL);
         if (err != XIAOTAI_OK) {
@@ -2136,6 +2192,9 @@ static void start_application(const char *url, void (*boot)(void))
     /* Step 6: Assemble static module/application descriptors and start framework. */
     xiaotai_module_t net_mod = {0};
     err = xiaotai_net_live_module(url, &net_mod);
+    if (err == XIAOTAI_OK && module_conflicts(&net_mod, s_options.modules, s_options.module_count)) {
+        err = XIAOTAI_ERR_INVALID_ARG;
+    }
     if (err != XIAOTAI_OK) {
         s_last_err = err;
         XIAOTAI_LOGE(TAG, "net live module failed: %d", (int)err);
@@ -2143,7 +2202,8 @@ static void start_application(const char *url, void (*boot)(void))
     }
 
     xiaotai_application_t ui_app = {0};
-    err = xiaotai_live_ui_app(&ui_app);
+    err = s_options.ui_app(&ui_app);
+    if (err == XIAOTAI_OK && (!ui_app.name || !ui_app.name[0])) err = XIAOTAI_ERR_INVALID_ARG;
     if (err != XIAOTAI_OK) {
         s_last_err = err;
         XIAOTAI_LOGE(TAG, "live ui app failed: %d", (int)err);
@@ -2152,6 +2212,10 @@ static void start_application(const char *url, void (*boot)(void))
 
     xiaotai_application_t console_app = {0};
     err = xiaotai_live_console_app(&console_app);
+    if (err == XIAOTAI_OK && (!console_app.name || !*console_app.name ||
+                              !strcmp(ui_app.name, console_app.name))) {
+        err = XIAOTAI_ERR_INVALID_ARG;
+    }
     if (err != XIAOTAI_OK) {
         s_last_err = err;
         XIAOTAI_LOGE(TAG, "live console app failed: %d", (int)err);
@@ -2205,6 +2269,9 @@ static void start_application(const char *url, void (*boot)(void))
     s_modules[0] = &s_identity_mod;
     s_modules[1] = &s_net_mod;
     s_modules[2] = &s_live_mod;
+    for (size_t i = 0; i < s_options.module_count; ++i) {
+        s_modules[LIVE_BUILTIN_COUNT + i] = s_options.modules[i];
+    }
 
     s_ui_app = ui_app;
     s_console_app = console_app;
@@ -2213,7 +2280,7 @@ static void start_application(const char *url, void (*boot)(void))
 
     const xiaotai_framework_config_t fw_cfg = {
         .modules = s_modules,
-        .module_count = sizeof(s_modules) / sizeof(s_modules[0]),
+        .module_count = LIVE_BUILTIN_COUNT + s_options.module_count,
         .applications = s_applications,
         .application_count = sizeof(s_applications) / sizeof(s_applications[0]),
         .available_needs = available_needs,
@@ -2237,7 +2304,10 @@ void xiaotai_app_start(const char *url, void (*boot)(void))
         return;
     }
     atomic_store(&s_boot_health, 0U);
+    s_start_called = true;
+    if (!s_options.ui_app) (void)xiaotai_live_options_resolve(NULL, &s_options);
     start_application(url, boot);
+    if (s_last_err != XIAOTAI_OK && !xiaotai_framework_active()) release_assembly();
     atomic_fetch_or(&s_boot_health, s_last_err == XIAOTAI_OK ? BOOT_STARTED : BOOT_FAILED);
 }
 
