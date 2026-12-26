@@ -77,19 +77,50 @@ class ProtectedPathTests(unittest.TestCase):
     def test_cloud_media_bridge_requires_interface_change(self):
         path = "net/api/include/xiaotai/cloud_media_bridge.h"
         self.assertEqual(gates.protected_changes([path, "net/api/src/cloud_media_bridge.c"]), [path])
-        self.assertEqual(self.last_owner_rule(path), ["/" + path, "@tangeai-60"])
+        self.assertEqual(self.last_owner_rule(path), ["/net/api/include/xiaotai/", "@tangeai-60"])
 
-    def test_cloud_service_header_protection_is_exact(self):
-        header = "net/api/include/xiaotai/cloud_service.h"
-        for path in (header, "net/api/src/cloud_service.c", "net/api/include/xiaotai/api.h"):
-            with self.subTest(path=path):
-                rule = self.last_owner_rule(path)
-                if path == header:
-                    self.assertEqual(rule, ["/" + header, "@tangeai-60"])
-                else:
-                    self.assertEqual(rule[1:], ["@tangeai/xiaozhengtai"])
-            with self.subTest(guardrails=path):
-                self.assertEqual(gates.is_protected_path(path), path == header)
+    def test_net_api_public_headers_are_protected(self):
+        protected_headers = (
+            "net/api/include/xiaotai/cloud_service.h",
+            "net/api/include/xiaotai/cloud_media_bridge.h",
+            "net/api/include/xiaotai/api.h",
+            "net/api/include/xiaotai/cloud_async.h",
+            "net/api/include/xiaotai/cloud_recognition.h",
+            "net/api/include/xiaotai/next/ext.h",
+        )
+        open_paths = (
+            "net/api/src/cloud_service.c",
+            "net/api/src/cloud_async.c",
+            "net/api/tests/cloud_service_contract_test.c",
+        )
+        for path in protected_headers:
+            with self.subTest(protected=path):
+                self.assertEqual(self.last_owner_rule(path), ["/net/api/include/xiaotai/", "@tangeai-60"])
+                self.assertTrue(gates.is_protected_path(path))
+                self.assertEqual(gates.protected_changes([path]), [path])
+        for path in open_paths:
+            with self.subTest(open_path=path):
+                self.assertEqual(self.last_owner_rule(path)[1:], ["@tangeai/xiaozhengtai"])
+                self.assertFalse(gates.is_protected_path(path))
+
+    def test_net_api_new_and_existing_headers_require_interface_change(self):
+        changed = [
+            "net/api/include/xiaotai/cloud_service.h",
+            "net/api/include/xiaotai/cloud_async.h",
+            "net/api/include/xiaotai/cloud_recognition.h",
+            "net/api/include/xiaotai/sub/detail.h",
+            "net/api/src/cloud_async.c",
+            "net/api/tests/cloud_service_contract_test.c",
+        ]
+        self.assertEqual(
+            gates.protected_changes(changed),
+            [
+                "net/api/include/xiaotai/cloud_async.h",
+                "net/api/include/xiaotai/cloud_recognition.h",
+                "net/api/include/xiaotai/cloud_service.h",
+                "net/api/include/xiaotai/sub/detail.h",
+            ],
+        )
 
     def test_framework_and_contract_paths_are_protected(self):
         protected = [
@@ -353,6 +384,7 @@ class RepositoryGateTests(unittest.TestCase):
         self.assertIn("/.github/", text)
         self.assertRegex(text, r"(?m)^/app/\s+@tangeai/xiaozhengtai\s*$")
         self.assertRegex(text, r"(?m)^/hal/include/\s+@tangeai-60\s*$")
+        self.assertRegex(text, r"(?m)^/net/api/include/xiaotai/\s+@tangeai-60\s*$")
         self.assertRegex(text, r"(?m)^\*\s+@tangeai/xiaozhengtai\s*$")
         self.assertNotRegex(text, r"(?m)^/docs/framework/\s+@tangeai-60\s*$")
         self.assertRegex(text, r"(?m)^/skills/\s+@tangeai-60\s*$")
