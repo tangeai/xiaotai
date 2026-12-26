@@ -5,6 +5,7 @@
 #include "chip_suite.h"
 #include "esp_image_format.h"
 #include "esp_ota_ops.h"
+#include "bootloader_common.h"
 #include "psa/crypto.h"
 #include "../include/bus_idf.h"
 #include "bus_internal.h"
@@ -32,9 +33,9 @@ static const uint8_t digest[32] = {
     0xd4, 0x8d, 0x62, 0xb3, 0x1b, 0x4b, 0x58, 0x58, 0xc1, 0x03, 0x94, 0xca, 0x2e, 0x74, 0x43, 0xcc,
 };
 static esp_partition_t slots[] = {
-    {ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_OTA_0, 0x10000, SLOT, "ota_0"},
-    {ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_OTA_1, 0x20000, SLOT, "ota_1"},
-    {ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_OTA, 0xd000, 8192, "otadata"},
+    {ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_OTA_0, 0x10000, SLOT, "ota_0", BLOCK},
+    {ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_OTA_1, 0x20000, SLOT, "ota_1", BLOCK},
+    {ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_OTA, 0xd000, 8192, "otadata", BLOCK},
 };
 static const esp_partition_t *running = slots, *boot = slots;
 static esp_ota_img_states_t states[] = {ESP_OTA_IMG_VALID, ESP_OTA_IMG_UNDEFINED};
@@ -52,6 +53,14 @@ static uint8_t flash[SLOT];
 static size_t written, reads;
 static int64_t now, write_delay, read_delay;
 static const xiaotai_ota_ops_t *ota;
+static const xiaotai_ota_observe_ops_t *observer;
+static bool missing[2], bad_crc, data_fault, confirm_during_read;
+
+uint8_t esp_ota_get_app_partition_count(void) { return single ? 1 : 2; }
+uint32_t bootloader_common_ota_select_crc(const esp_ota_select_entry_t *entry)
+{
+    return ~entry->ota_seq;
+}
 
 /* Report independent error mappings together, keeping fixture invariants fatal. */
 static void expect_result(const char *name, xiaotai_err_t actual, xiaotai_err_t expected)
@@ -102,6 +111,7 @@ esp_err_t esp_ota_get_state_partition(const esp_partition_t *p, esp_ota_img_stat
 {
     assert(p == slots || p == slots + 1);
     if (state_error) return state_error;
+    if (missing[p - slots]) return ESP_ERR_NOT_FOUND;
     *state = states[p - slots];
     return ESP_OK;
 }
@@ -125,6 +135,8 @@ esp_err_t esp_ota_write(esp_ota_handle_t handle, const void *data, size_t size)
         uint32_t state;
         reenter = false;
         assert(ota->state(&state) == XIAOTAI_ERR_BUSY);
+        xiaotai_ota_observation_t out = {.running_id = 9};
+        assert(observer->observe(&out) == XIAOTAI_ERR_BUSY && !out.running_id);
     }
     if (write_error) return write_error;
     memcpy(flash + written, data, size);
@@ -161,6 +173,22 @@ esp_err_t esp_ota_abort(esp_ota_handle_t handle)
 
 esp_err_t esp_partition_read(const esp_partition_t *p, size_t offset, void *out, size_t size)
 {
+    if (p == slots + 2) {
+        assert(internal && !in_isr && size == sizeof(esp_ota_select_entry_t));
+        assert(offset == 0 || offset == p->erase_size);
+        if (data_fault) return ESP_FAIL;
+        /* Sector index is not the slot index. */
+        unsigned index = offset ? 0 : 1;
+        esp_ota_select_entry_t entry = {.ota_seq = index + 1, .ota_state = states[index]};
+        entry.crc = bootloader_common_ota_select_crc(&entry) ^ (bad_crc && index == 1);
+        if (missing[index]) memset(&entry, 0xff, sizeof entry);
+        memcpy(out, &entry, size);
+        if (confirm_during_read && !index) {
+            confirm_during_read = false;
+            assert(esp_ota_mark_app_valid_cancel_rollback() == ESP_OK);
+        }
+        return ESP_OK;
+    }
     assert(internal && p == esp_ota_get_next_update_partition(NULL));
     assert(offset <= SLOT && size <= SLOT - offset);
     now += read_delay;
@@ -288,7 +316,7 @@ static void test_admission_and_cancel(void)
     assert(ota->begin(sizeof(image), digest, &other) == XIAOTAI_ERR_NOT_SUPPORTED);
     single = false;
     static const esp_partition_t factory = {
-        ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_FACTORY, 0x30000, SLOT, "factory"
+        ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_FACTORY, 0x30000, SLOT, "factory", BLOCK
     };
     running = boot = &factory;
     assert(ota->state(&state) == XIAOTAI_ERR_NOT_SUPPORTED);
@@ -470,11 +498,61 @@ static void test_readback_errors(void)
     abort_only(h);
 }
 
+static void observation_error(xiaotai_err_t expected)
+{
+    xiaotai_ota_observation_t out;
+    memset(&out, 0xff, sizeof out);
+    assert(observer->observe(&out) == expected);
+    assert(!out.running_id && !out.selected_id && !out.other_id && !out.running_state && !out.other_state);
+}
+
+static void test_observe(void)
+{
+    xiaotai_ota_observation_t out;
+    assert(observer->observe(NULL) == XIAOTAI_ERR_INVALID_ARG);
+    single = true;
+    observation_error(XIAOTAI_ERR_NOT_SUPPORTED);
+    single = false;
+    internal = false;
+    observation_error(XIAOTAI_ERR_INVALID_STATE);
+    internal = true;
+    in_isr = true;
+    observation_error(XIAOTAI_ERR_INVALID_STATE);
+    in_isr = false;
+    boot = slots + 2;
+    observation_error(XIAOTAI_FAIL);
+    boot = running;
+    assert(!observer->observe(&out));
+    assert(out.running_id && out.other_id && out.running_id != out.other_id && out.selected_id == out.running_id);
+    assert(out.running_state == XIAOTAI_OTA_RAW_VALID && out.other_state == XIAOTAI_OTA_RAW_UNDEFINED);
+    state_error = ESP_ERR_NOT_FOUND; /* SDK mmap failure despite present entries */
+    assert(!observer->observe(&out) && out.running_state == XIAOTAI_OTA_RAW_READ_FAILED);
+    missing[0] = missing[1] = true;
+    assert(!observer->observe(&out) && out.running_state == XIAOTAI_OTA_RAW_NO_ENTRY);
+    data_fault = true;
+    assert(!observer->observe(&out) && out.running_state == XIAOTAI_OTA_RAW_READ_FAILED);
+    data_fault = false;
+    state_error = ESP_OK;
+    missing[0] = missing[1] = false;
+    bad_crc = true;
+    assert(!observer->observe(&out) && out.other_state == XIAOTAI_OTA_RAW_READ_FAILED);
+    bad_crc = false;
+    states[1] = 98;
+    assert(!observer->observe(&out) && out.other_state == XIAOTAI_OTA_RAW_READ_FAILED);
+    states[1] = ESP_OTA_IMG_ABORTED;
+    assert(!observer->observe(&out) && out.other_state == XIAOTAI_OTA_RAW_ABORTED);
+    states[1] = ESP_OTA_IMG_UNDEFINED;
+    states[0] = ESP_OTA_IMG_PENDING_VERIFY;
+    confirm_during_read = true;
+    observation_error(XIAOTAI_FAIL);
+    assert(!observer->observe(&out) && out.running_state == XIAOTAI_OTA_RAW_VALID);
+}
+
 static void test_trial(bool revert)
 {
     xiaotai_ota_t *other = NULL;
     /* The first install has no record for the running slot, even after stage. */
-    state_error = revert ? ESP_OK : ESP_ERR_NOT_FOUND;
+    missing[running - slots] = !revert;
     expect_state(XIAOTAI_OTA_STABLE);
     assert(ota->confirm() != XIAOTAI_OK && ota->rollback() != XIAOTAI_OK);
     xiaotai_ota_t *h = filled();
@@ -483,7 +561,16 @@ static void test_trial(bool revert)
     assert(ota->verify(h, WAIT) == XIAOTAI_OK && reads >= sizeof(image) && boot == running);
     assert(delays > 0);
     read_delay = 0;
+    xiaotai_ota_observation_t before, after;
+    boot = NULL;
+    observation_error(XIAOTAI_FAIL);
+    boot = running;
+    assert(!observer->observe(&before) && before.selected_id == before.running_id);
+    assert(before.running_state == (revert ? XIAOTAI_OTA_RAW_VALID : XIAOTAI_OTA_RAW_NO_ENTRY));
     assert(ota->stage(h) == XIAOTAI_OK && boot != running);
+    missing[boot - slots] = false;
+    assert(!observer->observe(&after) && after.selected_id == before.other_id);
+    assert(after.running_state == before.running_state && after.other_state == XIAOTAI_OTA_RAW_NEW);
     assert(ota->abort(h) != XIAOTAI_OK && ota->stage(h) != XIAOTAI_OK);
     expect_state(XIAOTAI_OTA_PENDING);
     assert(ota->begin(sizeof(image), digest, &other) != XIAOTAI_OK);
@@ -493,6 +580,8 @@ static void test_trial(bool revert)
     running = boot; /* Simulate bootloader selection, never an implicit reboot. */
     state_error = ESP_OK;
     states[running - slots] = ESP_OTA_IMG_PENDING_VERIFY;
+    assert(!observer->observe(&after) && after.running_id == before.other_id && after.other_id == before.running_id);
+    assert(after.running_state == XIAOTAI_OTA_RAW_PENDING_VERIFY);
     expect_state(XIAOTAI_OTA_TRIAL);
     assert(ota->begin(sizeof(image), digest, &other) != XIAOTAI_OK);
     mark_error = ESP_FAIL;
@@ -501,6 +590,7 @@ static void test_trial(bool revert)
     expect_state(XIAOTAI_OTA_TRIAL);
     if (revert) {
         assert(ota->rollback() == XIAOTAI_OK && boot == previous);
+        assert(!observer->observe(&after) && after.running_state == XIAOTAI_OTA_RAW_INVALID);
         expect_state(XIAOTAI_OTA_REVERTING);
         running = boot;
     } else {
@@ -554,6 +644,11 @@ int main(void)
     assert(cap->minor >= 1 && (cap->features & XIAOTAI_OTA_SLOT_BYTES));
     assert(cap->ops_size >= sizeof(xiaotai_ota_slot_ops_t));
     test_slot_bytes(cap->ops);
+    assert(cap->minor >= 2 && (cap->features & XIAOTAI_OTA_OBSERVE));
+    assert(cap->ops_size >= sizeof(*observer));
+    observer = cap->ops;
+    assert(observer->observe);
+    test_observe();
     test_admission_and_cancel();
     test_boundaries();
     test_failures();

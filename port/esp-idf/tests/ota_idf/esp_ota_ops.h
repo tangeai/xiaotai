@@ -17,6 +17,7 @@ typedef enum {
     ESP_OTA_IMG_NEW, ESP_OTA_IMG_PENDING_VERIFY, ESP_OTA_IMG_VALID,
     ESP_OTA_IMG_INVALID, ESP_OTA_IMG_ABORTED, ESP_OTA_IMG_UNDEFINED = UINT32_MAX
 } esp_ota_img_states_t;
+uint8_t esp_ota_get_app_partition_count(void);
 
 const esp_partition_t *esp_ota_get_boot_partition(void);
 const esp_partition_t *esp_ota_get_running_partition(void);

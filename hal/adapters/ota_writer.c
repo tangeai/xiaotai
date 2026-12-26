@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-#include "xiaotai/ota_writer.h"
+#include "ota_writer_internal.h"
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -18,6 +18,7 @@ static struct {
     xiaotai_ota_t *handle;
     xiaotai_ota_image_t image;
     uint32_t limit, written;
+    bool noted;
     enum { WRITING, VERIFIED, ABORT_ONLY } phase;
 } active;
 
@@ -85,6 +86,7 @@ static xiaotai_err_t open_slot(const xiaotai_ota_image_t *image, xiaotai_ota_txn
     active.ops = ops;
     active.limit = caps.max_chunk_bytes;
     active.written = 0;
+    active.noted = false;
     active.phase = WRITING;
     active.token = (xiaotai_ota_txn_t *)(++generation);
     *out = active.token;
@@ -134,6 +136,13 @@ static xiaotai_err_t writer_verify(xiaotai_ota_txn_t *txn, uint32_t timeout_ms)
     xiaotai_err_t err = active.ops->verify(active.handle, timeout_ms);
     if (err == XIAOTAI_OK) active.phase = VERIFIED;
     return err;
+}
+
+bool ota_writer_claim_note(xiaotai_ota_txn_t *txn)
+{
+    if (!txn || txn != active.token || active.phase != VERIFIED || active.noted) return false;
+    active.noted = true;
+    return true;
 }
 
 static xiaotai_err_t finish(xiaotai_ota_txn_t *txn, bool stage)

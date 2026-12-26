@@ -95,8 +95,14 @@ xiaotai_host_test(hal_gpio_expander_pca9557 SOURCES gpio_expander_pca9557_test.c
 xiaotai_host_test(hal_button_gpio SOURCES button_gpio_test.c ../adapters/button_gpio.c
                   LINK xiaotai_hal xiaotai_port INCLUDE ../drivers/include)
 target_compile_definitions(hal_button_gpio PRIVATE XIAOTAI_BUTTON_GPIO_TEST=1)
-xiaotai_host_test(hal_ota_writer SOURCES ota_writer_test.c ../adapters/ota_writer.c
+xiaotai_host_test(hal_ota_writer SOURCES ota_writer_test.c ../adapters/ota_writer.c ../adapters/ota_observer.c
                   INCLUDE_ONLY xiaotai_framework xiaotai_port)
+if(TEST hal_ota_writer)
+    foreach(outcome confirmed rollback prepared missing stale cleanup)
+        add_test(NAME hal_ota_boot_${outcome} COMMAND hal_ota_writer ${outcome})
+        set_tests_properties(hal_ota_boot_${outcome} PROPERTIES LABELS hal TIMEOUT 15)
+    endforeach()
+endif()
 
 xiaotai_host_test(hal_network_wifi SOURCES network_wifi_test.c ../adapters/network_wifi.c
                   LINK xiaotai_hal xiaotai_port INCLUDE ../drivers/include)

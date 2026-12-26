@@ -6,7 +6,7 @@
 #endif
 #ifdef BUS_OTA
 #include "xiaotai/port/ota.h"
-extern const xiaotai_ota_slot_ops_t bus_ota;
+extern const xiaotai_ota_observe_ops_t bus_ota;
 #endif
 #ifdef BUS_MIPI_DSI
 #include "xiaotai/port/display.h"
@@ -43,7 +43,7 @@ static const xiaotai_chip_cap_t caps[] = {
     BUS(GPIO, XIAOTAI_GPIO_TASK | XIAOTAI_GPIO_VIRTUAL | XIAOTAI_GPIO_PULL, BUS_VIRTUAL, bus_gpio),
     BUS(PWM, 0, PWM_LIMIT, bus_pwm),
 #ifdef BUS_OTA
-    BUS(OTA, XIAOTAI_OTA_ROLLBACK | XIAOTAI_OTA_SLOT_BYTES, 4096U, bus_ota),
+    BUS(OTA, XIAOTAI_OTA_ROLLBACK | XIAOTAI_OTA_SLOT_BYTES | XIAOTAI_OTA_OBSERVE, 4096U, bus_ota),
 #endif
 #ifdef BUS_MIPI_DSI
     BUS(DSI, 0, BUS_DSI_MAX_PARAMS, bus_dsi),
