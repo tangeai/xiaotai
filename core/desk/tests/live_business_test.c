@@ -151,7 +151,7 @@ typedef struct {
     xiaotai_err_t call_request_err;
     xiaotai_err_t ai_access_err;
     xiaotai_err_t rtc_start_err;
-    xiaotai_err_t rtc_idle_err;
+    _Atomic xiaotai_err_t rtc_idle_err;
     bool busy_once;
     xiaotai_err_t rtc_connect_err;
     xiaotai_err_t rtc_sub_audio_err;
@@ -3645,6 +3645,26 @@ static void test_offline_cancel(void)
     }
 }
 
+static void test_answering_revision(void)
+{
+    boot_env(30000, 30000);
+    install_extensions(&g_cloud);
+    view_post(XIAOTAI_UI_WECHAT_AUDIO_DIAL, snap_now().contacts_generation);
+    const xiaotai_ui_snapshot_t dialing = snap_now();
+    assert(dialing.call.state == XIAOTAI_UI_CALL_DIALING);
+    /* Keep the old link draining so CONNECTING cannot mask a missing publication. */
+    live_lock_acquire();
+    g_live.draining_rtc_gen = 17U;
+    g_cloud.rtc_idle_err = XIAOTAI_ERR_BUSY;
+    live_lock_release();
+    wx_event(XIAOTAI_CLOUD_SERVICE_VOIP_ANSWERED, wx_attempt, 17);
+    const xiaotai_ui_snapshot_t answering = snap_now();
+    assert(answering.call.state == XIAOTAI_UI_CALL_ANSWERING);
+    assert(answering.revision > dialing.revision);
+    g_cloud.rtc_idle_err = XIAOTAI_OK;
+    view_post(XIAOTAI_UI_HANGUP, wx_attempt);
+}
+
 static void test_extensions(void)
 {
     const xiaotai_live_pump_t pump = {.start = asm_pump_start_cb, .stop = asm_pump_stop_cb};
@@ -5628,7 +5648,11 @@ static void test_call_length_after_hangup(void)
     const uint64_t gen = snap_now().call.generation;
     view_post(XIAOTAI_UI_ANSWER, gen);
     assert(wait_for_call_state(gen, XIAOTAI_UI_CALL_TALKING, 1000U).call.state == XIAOTAI_UI_CALL_TALKING);
+    const uint64_t before_tick = snap_now().revision;
     xiaotai_os_host_advance_us(65000000);
+    const xiaotai_ui_snapshot_t tick = snap_now();
+    assert(tick.call.talking_s >= 65U && tick.revision == before_tick + 1U);
+    assert(snap_now().revision == tick.revision);
     view_post(XIAOTAI_UI_HANGUP, gen);
     xiaotai_ui_snapshot_t s = snap_now();
     assert(s.call.state == XIAOTAI_UI_CALL_IDLE && s.call.generation == gen);
@@ -5638,6 +5662,7 @@ static void test_call_length_after_hangup(void)
     assert(xiaotai_ui_recent_call(s.recent_calls_revision, 0U, &recent) == XIAOTAI_OK && recent.duration_s == length);
     xiaotai_os_host_advance_us(5000000);
     assert(snap_now().call.talking_s == length);
+    assert(snap_now().revision == s.revision);
 
     /* The next call starts from zero, and one that never connected has no length. */
     snprintf(ring.room_id, sizeof ring.room_id, "length-2");
@@ -9336,6 +9361,7 @@ int main(int argc, char **argv)
     if (!only || !strcmp(only, "redial_wx")) test_wechat_redial_during_cancel();
     if (!only || !strcmp(only, "offline_wx")) test_offline_cancel();
     if (!only || !strcmp(only, "extensions")) {
+        test_answering_revision();
         test_extensions();
         test_drain_reset(WX_DIAL);
         test_drain_reset(WX_CANCEL);
