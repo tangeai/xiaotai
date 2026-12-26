@@ -101,6 +101,35 @@ class DownloadIndexTests(unittest.TestCase):
         self.assertEqual({key: row[:3] for key, row in chinese[0].items()},
                          {key: row[:3] for key, row in english[0].items()})
 
+    def test_migrated_singleton_reads_legacy_row_but_never_publishes_that_alias(self):
+        boards = copy.deepcopy(self.boards)
+        board_id = "m5stack-cores3-lite"
+        board = next(b for b in boards if b.id == board_id)
+        board.data.update(schema_version=2, variants=[dict(name="default", default=True)])
+        page = self.pages[0]
+        row = next(line for line in page.splitlines() if "_ili9342c_" in line)
+        key = (board_id, "default")
+        self.assertIn(key, read_page(page, boards)[0])
+        p4 = "waveshare-esp32p4-touch-lcd-43c-v10"
+        with self.assertRaisesRegex(ValueError, "invalid or duplicate"):
+            read_page(page.replace(f"{p4}_merged", f"{p4}_ili9342c_merged"), boards)
+        for invalid in (row.replace("ili9342c", "ili9342e"), row.replace("2.1.5", "3.0.0"),
+                        row.replace(board_id, p4),
+                        row + "\n" + row.replace("_ili9342c_", "_")):
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, "invalid or duplicate"):
+                read_page(page.replace(row, invalid), boards)
+        with self.assertRaisesRegex(ValueError, "unknown or duplicate"):
+            validate_release("v2.1.6", release(boards=((board_id, "ili9342c_merged", 319),)), boards)
+        with self.assertRaisesRegex(ValueError, "unknown or duplicate"):
+            validate_release("v3.0.0", release("v3.0.0", ((board_id, "ili9342c_merged", 320),)), boards)
+        current = release("v3.0.0", ((board_id, "merged", 320),))
+        pages = apply_release(self.pages, validate_release("v3.0.0", current, boards), boards)
+        for updated in pages:
+            self.assertEqual(read_page(updated, boards)[0][key][1], f"v3.0.0_{board_id}_merged.bin")
+        board.data["status"] = "bring-up"
+        with self.assertRaisesRegex(ValueError, "invalid or duplicate"):
+            read_page(page, boards)
+
     def test_partial_release_and_idempotent_rerun(self):
         stable = self.checked(release())
         pages = apply_release(self.pages, stable, self.boards)

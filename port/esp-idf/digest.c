@@ -16,6 +16,43 @@ static xiaotai_err_t result(uint8_t *out, psa_status_t status, size_t size)
     return XIAOTAI_FAIL;
 }
 
+#ifdef BUS_HASH
+typedef psa_hash_operation_t stream_context_t;
+
+static xiaotai_err_t stream_start(stream_context_t *ctx)
+{
+    stream_context_t initial = PSA_HASH_OPERATION_INIT;
+    *ctx = initial;
+    psa_status_t status = psa_crypto_init();
+    if (status == PSA_SUCCESS) status = psa_hash_setup(ctx, PSA_ALG_SHA_256);
+    if (status == PSA_SUCCESS) return XIAOTAI_OK;
+    if (status == PSA_ERROR_INSUFFICIENT_MEMORY) return XIAOTAI_ERR_NO_MEM;
+#ifdef PSA_ERROR_BUSY
+    if (status == PSA_ERROR_BUSY) return XIAOTAI_ERR_BUSY;
+#endif
+    return XIAOTAI_FAIL;
+}
+
+static xiaotai_err_t stream_append(stream_context_t *ctx, const void *data, size_t size)
+{
+    return psa_hash_update(ctx, data, size) == PSA_SUCCESS ? XIAOTAI_OK : XIAOTAI_FAIL;
+}
+
+static xiaotai_err_t stream_finish(stream_context_t *ctx, uint8_t *out)
+{
+    size_t written = 0;
+    psa_status_t status = psa_hash_finish(ctx, out, XIAOTAI_SHA256_BYTES, &written);
+    return result(out, status, written);
+}
+
+static xiaotai_err_t stream_cancel(stream_context_t *ctx)
+{
+    return psa_hash_abort(ctx) == PSA_SUCCESS ? XIAOTAI_OK : XIAOTAI_FAIL;
+}
+
+#include "hash_stream.h"
+#endif
+
 static xiaotai_err_t invalid(uint8_t *out)
 {
     if (out) memset(out, 0, XIAOTAI_SHA256_BYTES);

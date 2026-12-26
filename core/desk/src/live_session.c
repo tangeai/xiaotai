@@ -107,6 +107,7 @@ void xiaotai_live_reset(void)
     live_session_prepare_reset();
     live_lock_acquire();
     live_session_reset_timers_locked();
+    xiaotai_mem_free(g_live.members);
     xiaotai_live_wipe(&g_live, sizeof g_live);
     live_lock_release();
     live_diag_reset();
@@ -1748,16 +1749,7 @@ void live_sess_dispatch_request_impl(const xiaotai_ui_request_t *req, bool exter
     case XIAOTAI_UI_SET_OUTPUT: {
         const unsigned pct = req->value > 100U ? 100U : req->value;
         const bool muted = req->muted != 0U;
-        const xiaotai_live_media_ops_t *mops = live_media_ops();
-        if (mops->set_output) (void)mops->set_output(pct, muted);
-        live_lock_acquire();
-        g_live.snap.volume_percent = (uint8_t)pct;
-        g_live.snap.muted = muted ? 1U : 0U;
-        g_live.settings_view.volume_percent = (uint8_t)pct;
-        g_live.settings_view.speaker_enabled = muted ? 0U : 1U;
-        if (++g_live.snap.settings_revision == 0U) g_live.snap.settings_revision = 1U;
-        live_publish_locked();
-        live_lock_release();
+        (void)live_apply_output_owner(pct, muted);
         break;
     }
     case XIAOTAI_UI_SETTING_SET: {
@@ -1776,15 +1768,11 @@ void live_sess_dispatch_request_impl(const xiaotai_ui_request_t *req, bool exter
             shooks = g_live.system_hooks;
             switch (key) {
             case XIAOTAI_UI_SETTING_VOLUME:
-                g_live.settings_view.volume_percent = (uint8_t)val;
-                g_live.snap.volume_percent = (uint8_t)val;
                 apply_output = true;
                 out_vol = val;
                 out_muted = g_live.snap.muted != 0U;
                 break;
             case XIAOTAI_UI_SETTING_SPEAKER_ENABLED:
-                g_live.settings_view.speaker_enabled = (uint8_t)val;
-                g_live.snap.muted = val ? 0U : 1U;
                 apply_output = true;
                 out_vol = g_live.snap.volume_percent;
                 out_muted = val == 0U;
@@ -1822,13 +1810,13 @@ void live_sess_dispatch_request_impl(const xiaotai_ui_request_t *req, bool exter
             default:
                 break;
             }
-            if (++g_live.snap.settings_revision == 0U) g_live.snap.settings_revision = 1U;
-            live_publish_locked();
+            if (!apply_output) {
+                if (++g_live.snap.settings_revision == 0U) g_live.snap.settings_revision = 1U;
+                live_publish_locked();
+            }
         }
         live_lock_release();
-        if (applied && apply_output && live_media_ops()->set_output) {
-            (void)live_media_ops()->set_output(out_vol, out_muted);
-        }
+        if (apply_output) applied = live_apply_output_owner(out_vol, out_muted);
         if (applied && shooks.on_setting_changed) {
             (void)shooks.on_setting_changed(key, val, shooks.ctx);
         }

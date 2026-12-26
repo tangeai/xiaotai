@@ -153,6 +153,13 @@ uint8_t xiaotai_ui_host_index(const xiaotai_ui_host_t *host);                   
  * (LVGL calls need no lock on the UI task). FRAME: NULL. */
 void *xiaotai_ui_host_root(const xiaotai_ui_host_t *host);
 
+/* [ui] LVGL templates: hold this panel's commits while building, then
+ * release with the same widget and false. Use a template-owned lv_obj_t
+ * BELOW canvas->root, not the theme's container: cleaning a failed open
+ * or deleting the layer releases the hold. Sleep/wake also cancels it.
+ * One holder per display, not counted. Input and timers keep running. */
+xiaotai_err_t xiaotai_ui_host_defer_refresh(const xiaotai_ui_host_t *host, void *widget, bool defer);
+
 /* [ui] The user operated an element of a layer. The core checks the element
  * against the current scene (index, state, trigger), posts the intent with
  * the arguments view.h defines, drives HOLD repeats, moves focus and cursors,

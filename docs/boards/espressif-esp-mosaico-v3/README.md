@@ -1,39 +1,28 @@
-# 乐鑫 ESP-Mosaico（ESP32-S31）· 3.0 基础版
+# 乐鑫 ESP-Mosaico（ESP32-S31）· 3.0 共享工程
 
 [返回开发板目录](../README.md)
 
-板卡 ID：`espressif-esp-mosaico-v3`。这是 3.0 基础版的首块硬件样例，**还没有发布固件**。2026-12-16 做了第一次实板烧写（只写应用槽，见文末验证状态）；开机自测的串口结果还没有取到，使用步骤仍以后续实板验证为准。
+板卡 ID：`espressif-esp-mosaico-v3`。核心板 V1.0 和 V1.2 共用一个镜像，启动时先探测接线再上电。**待实板验证**：本次切换未连接或烧录设备；下方历史记录不代表共享工程实板结果。
 
 ## 烧录
 
-板上唯一的 USB 口接芯片的 USB 2.0 OTG。手动进下载模式：按住 BOOT 再开机。小钛只写应用槽 `main_app`（`ota_0`，0x210000），出厂系统占用的前 2 MB 不动；写完用看门狗复位回到应用。烧录命令由工具核对后给出，只写应用槽：
+只写 `main_app`（`ota_0`，0x210000），保护出厂系统占用的前 2 MB 和 0x200000 起的 `nvs`。板上可能还有 `assets` 分区，实际应用槽可能只有 0x770000，不能按工程表的 0xdf0000 推断可写容量。使用下方构建的输出目录，先读回本板分区表，再由工具核对偏移、槽容量和邻接分区。工具只打印命令；核对失败时不要写入。
 
 ```sh
 python3 -m esptool --chip esp32s31 -p <串口> --before no-reset --after no-reset --no-stub read-flash 0x8000 0xc00 board_pt.bin
-python3 tools/firmware/app_only_flash.py <构建目录> --project firmware/esp-idf/esp32s31/mosaico-s31-xiaotai --port <串口> \
-    --board-partition-table board_pt.bin
-# 打印：python -m esptool --chip esp32s31 -p <串口> ... --after watchdog-reset --no-stub write-flash 0x210000 <构建目录>/mosaico_s31_xiaotai.bin
+python3 tools/firmware/app_only_flash.py output/mosaico/build --project output/mosaico/project \
+    --port <串口> --board-partition-table board_pt.bin
 ```
 
 不要整片擦除，也不要用 `idf.py flash` 或 `write-flash @flash_args`：前者抹掉出厂系统，后两者会改写出厂的引导程序、分区表和 otadata。
 
-### 首次全量烧录与保留 `nvs` 的开发烧录
-
-| | 首次全量烧录 | 开发烧录（只写应用槽，保留 `nvs`） |
-|---|---|---|
-| 什么时候用 | 新板第一次装小钛（这块板的全量烧录还会抹掉出厂系统，基础版不需要）、要换分区表或引导程序、板上数据要从头来 | 日常改了代码再试 |
-| 怎么烧 | 整片擦除后写引导程序、分区表和应用（`idf.py flash`、`write-flash @flash_args`） | `app_only_flash.py` 核对后只写应用槽 |
-| `nvs`（设置、Wi-Fi、绑定） | 清空 | 一个字节不动 |
-| 设备指纹 | 不变：3.0 指纹只由芯片的站点 MAC 和产品配置的大小写得出（`xiaotai_identity_mac_fingerprint()`），不读存储，同一颗芯片擦除前后一样，平台仍认得这台设备 | 不变 |
-| 烧完要做什么 | 绑定（设备号、密钥）随 `nvs` 一起没了：重新配网，用新的验证码重新绑定 | 什么都不用做，不用新验证码 |
-
-例外只有一种：早期固件按 12 位大写紧凑 MAC（不带冒号）绑定的设备，它的指纹靠 `nvs` 里存的同样文本的客户端号维持。全量擦除后存储里没了这串字，指纹变回 3.0 的冒号形式，平台不再按旧文本认它，只能重新绑定。这类设备开发时只用开发烧录。开机日志的 `fingerprint:` 行只报是哪种形式、几个字符，不打印指纹本身。
+本板首次安装和后续开发都使用应用槽方式，不执行全量烧录。保留 `nvs` 可保留配网、绑定记录和早期版本使用的客户端号。板上只有一个小钛应用槽，启动失败不能靠双槽回退。
 
 实板上的做法（2026-12-16 实测）：先让芯片进下载模式，再连 ROM 的下载口烧写，命令里的 `--before default-reset` 换成 `--before no-reset`。原因是从下载口发 `default-reset` 会让板子重启回出厂系统，USB 设备随之换了一个，esptool 跟不上，连接中途报错（这一步不会写入任何数据）。进下载模式有两种办法：按住 BOOT 再开机；或者在出厂系统运行时，从它的 USB 串口发出 USB 转串口芯片式的“进下载”线路状态（RTS 抬起、DTR 拉低，再在 DTR 为高时放下 RTS）。下载口会以同一个 USB 序列号重新出现，串口名可能变化，要按序列号找。
 
 ## 首次使用
 
-开机后屏幕亮起，按 Function 键或点屏幕开始；配网与 AI 对话的步骤随第一次实板验证补全。
+本机已有网络配置时优先使用；未保存配置且允许导入时，从 Vibe Mode 的 `sysmeta` 分区只读获取网络。默认配置未启用门户或串行配网。开放网络的空密码键、触摸、按键和音频仍需上板验证。
 
 ## 规格
 
@@ -52,7 +41,7 @@ ES8311 编解码器，16 kHz。采集双声道：第一路麦克风，第二路�
 
 ## 环境与依赖
 
-只支持 ESP-IDF 6.1（只有 6.1 认识 `esp32s31`）。端口的 ESP-IDF 实现必须带上 `cache_arbiter.c`。TiRTC SDK 只从官网发布页取包并核对哈希，不进仓库。
+使用 ESP-IDF v6.1.1 和对应的 RISC-V 工具链。共享工程保留缓存仲裁器及 BBPLL 时钟恢复逻辑。TiRTC 使用官方 `esp32s31-idf6.1` 组件，启用后按其 ABI 选择 picolibc 和 1000 Hz 节拍。
 
 ## 原理图与硬件资料
 
@@ -60,16 +49,18 @@ ES8311 编解码器，16 kHz。采集双声道：第一路麦克风，第二路�
 
 ## 开发
 
-产品选择在 [`products/companion/product.json`](../../../products/companion/product.json)；工程在 `firmware/esp-idf/esp32s31/mosaico-s31-xiaotai/`，现在是骨架（分区表与板级配置已定）。
+产品选择在 [companion](../../../products/companion/product.json)；启动入口在 [ESP-IDF 共享工程](../../../firmware/esp-idf/app)，依赖锁和分区表在 [S31 芯片配置](../../../firmware/esp-idf/common/chips/esp32s31)。[板表](../../../boards/espressif/esp-mosaico-v3/board.json)与电源钩子随构建装配。
 
 ## 编译
 
 ```sh
-idf.py -C firmware/esp-idf/esp32s31/mosaico-s31-xiaotai -B <构建目录> --preview set-target esp32s31
-idf.py -C firmware/esp-idf/esp32s31/mosaico-s31-xiaotai -B <构建目录> build
+. tools/activate_esp_idf.sh
+python3 tools/tirtc_sources.py fetch esp32s31-idf6.1
+python3 tools/build.py --board espressif-esp-mosaico-v3 --product companion --out output/mosaico \
+    --tirtc-dir tirtc-sdk/esp32s31-idf6.1
 ```
 
-需要 ESP-IDF 6.1（`esp32s31` 是预览目标）。当前是基础版：3.0 的 port、framework、hal 与桌面样例接入，开机打印板子身份、能力核对、20 步自测结果（由 JSON 协议帧驱动）和 11 步信令自测结果（进程内信令桥与联系人）；屏、触摸、音频驱动还没接入，TiRTC 有默认关闭的可选构建（只编译验证过）。
+输出目录须为空或尚不存在。固件为 `output/mosaico/build/xiaotai_app.bin`，工程在 `output/mosaico/project`。只验证本地功能时可略过 SDK 下载并显式传 `--tirtc-dir ""`，此时不能验证实时通话。
 
 ## 测试
 
@@ -82,10 +73,12 @@ python3 tools/run_3_0_host_tests.py
 ## 排查
 
 - 烧录后进不了小钛：确认只写了 `main_app`，并用了 `--after watchdog-reset`。
-- 烧完后电脑上看不到这块板的 USB 设备：基础版没有 USB 控制台，开机日志只从 UART0（模块右侧排针 GPIO58/59，115200）输出，要接 USB 转串口才能看到。回到下载模式：按住 BOOT 再开机。
+- 电脑上看不到 USB 设备：共享工程在应用启动前尝试打开 TinyUSB CDC；早期开机日志也可经 UART0（GPIO58/59）检查。回到下载模式：按住 BOOT 再开机。
 - `set-target esp32s31` 报不认识目标：ESP-IDF 版本不是 6.1。
 
 ## 验证状态与已知限制
+
+以下均为切换共享工程之前的历史记录。
 
 - 板卡清单 `status` 为 `bring-up`：不进下载页和发布资产。
 - 实板（2026-12-16，核心板 V1.2，第一次烧写）：

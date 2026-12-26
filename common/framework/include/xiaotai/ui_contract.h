@@ -63,37 +63,33 @@ enum {
     XIAOTAI_UI_SETTING_SET = 35,           /* update one setting: muted=xiaotai_ui_setting_key_t, value=setting value */
     XIAOTAI_UI_CONTACTS_REFRESH = 36,      /* explicitly trigger asynchronous contacts refresh */
     XIAOTAI_UI_VIEW_TALKBACK_STOP = 37,    /* local privacy cut-off for active remote view / talkback */
+    XIAOTAI_UI_OTA_CHECK = 38,             /* [local-only] manual check */
+    XIAOTAI_UI_OTA_CONFIRM_INSTALL = 39,   /* [local-only] explicit consent for the displayed candidate */
+    XIAOTAI_UI_OTA_CANCEL = 40,            /* [local-only] download only */
+    XIAOTAI_UI_OTA_RECHECK = 41,           /* [local-only] fresh query after failure */
 
-    /* Optional trusted local controls. Check snapshot.actions before posting.
-     * Append-only IDs, outside the v2 enum. No external origin (including Lua)
-     * may use these actions: post_external returns NOT_ALLOWED. Unless specified,
-     * use generation=value=0. For REPLAY set generation=results_revision.
-     * muted, invite and reserved must be zero. Admission
-     * is nonblocking; ② rechecks target and permission before any side effect. */
-    XIAOTAI_UI_AI_INTERRUPT = 38,   /* active ai.generation; keep the session */
-    XIAOTAI_UI_NETWORK_RETRY = 39,  /* retry the current connection, never erase a profile */
-    XIAOTAI_UI_WIFI_SCAN = 40,      /* one user-requested scan */
-    XIAOTAI_UI_WIFI_PROFILE = 41,   /* only via post_wifi_local with a profile */
-    XIAOTAI_UI_SOUND_ENABLE = 42,   /* value 0/1; 1 requires a bound device and local consent */
-    XIAOTAI_UI_SOUND_COOLDOWN = 43, /* value 30, 60 or 120 seconds */
-    XIAOTAI_UI_SOUND_SPEECH = 44,   /* value 0/1, stop playback when disabled */
-    XIAOTAI_UI_SOUND_REPLAY = 45,   /* current nonzero results_revision, no automatic retry */
-    XIAOTAI_UI_SOUND_STOP = 46,     /* idempotent local speech stop */
-    XIAOTAI_UI_SOUND_PAGE = 47,     /* value 0/1; exit stops playback, does not enable capture */
-    XIAOTAI_UI_SOUND_REFRESH = 48,  /* fetch configuration, no capture */
-    XIAOTAI_UI_WAKE_LEVEL = 49,     /* value 0 off, 1 high, 2 medium, 3 low */
-    XIAOTAI_UI_OBSERVE = 50,        /* 0 stop/disarm, 1 local only, 2 leave page (stop unless armed) */
-    XIAOTAI_UI_ALERT_ARM = 51,      /* wechat_contacts_revision + zero-based value, see below */
-    XIAOTAI_UI_ALERT_DISARM = 52    /* invalidate target and queued alert, even when offline */
+    /* Optional v3 controls. Check the action bit and, for SOUND_CONTROL,
+     * sound_view.controls. All unspecified request fields must be zero.
+     * As for AI_STOP, AI_INTERRUPT is available via post_external. The
+     * remaining controls below require trusted local input (NOT_ALLOWED
+     * on post_external). Recheck permission and identity on dispatch. */
+    XIAOTAI_UI_AI_INTERRUPT = 42,   /* active ai.generation, keep the session */
+    XIAOTAI_UI_NETWORK_RETRY = 43,  /* retry, never forget or replace a profile */
+    XIAOTAI_UI_WIFI_SCAN = 44,
+    XIAOTAI_UI_WIFI_PROFILE = 45,   /* only via post_wifi_local */
+    XIAOTAI_UI_SOUND_CONTROL = 46,  /* muted = subcommand in the sound view section */
+    XIAOTAI_UI_OBSERVE = 47,        /* value 1 start locally, 0 stop and disarm */
+    XIAOTAI_UI_ALERT_ARM = 48,      /* contacts_generation and zero-based contact index in value */
+    XIAOTAI_UI_ALERT_DISARM = 49    /* cancel pending alert, even when offline */
 };
 
-/* ALERT_ARM requires explicit confirmation, a bound device and a routable
- * contact. Resolve the selected contact on its original book, not by name.
- * Invalidate on authorization loss or replacement of the selected identity.
- * Voice wake has a single setting. WAKE_LEVEL=0 disables VOICE_WAKE; an
- * enabled level sets its sensitivity. VOICE_WAKE off takes precedence.
- * SOUND_ENABLE=0 also cancels outstanding capture and result playback.
- * Neither observing nor leaving a page grants permission to call. */
+/* ALERT_ARM requires explicit local confirmation, an authorized binding
+ * and a routable WeChat contact. Use the same snapshot.contacts_generation
+ * and index space as WECHAT_AUDIO_DIAL. This generation advances monotonically
+ * and is never reused across reconnect or rebind. Never accept a subview
+ * revision as a routing token. Invalidate selection and pending alert on
+ * book replacement, binding or authorization loss. Recheck the original
+ * identity before sending. A stale target returns INVALID_STATE. */
 
 /* ROOM_JOIN_INVITE and ROOM_CREATE_PROTECTED payload, including external
  * console input for ROOM_JOIN_INVITE.
@@ -138,8 +134,10 @@ typedef struct {
  * value = bounded setting value, and zero invite.
  * AI_START, room join/create variants, VIEW_OPEN, SET_OUTPUT, SETTING_SET,
  * CONTACTS_REFRESH, REPROVISION and FACTORY_RESET use generation 0.
- * All binding actions (including BIND_REPLAY_CODE), REPROVISION and
- * FACTORY_RESET are local-only; external post returns NOT_ALLOWED.
+ * All OTA actions echo the nonzero generation of the displayed OTA snapshot
+ * (not revision); muted, value, invite and reserved must all be zero.
+ * All binding actions (including BIND_REPLAY_CODE), REPROVISION, FACTORY_RESET
+ * and all OTA actions are local-only; external post returns NOT_ALLOWED.
  * For an existing call, binding or other session, echo its nonzero
  * generation, never "whichever is current". Zero every unused field. */
 typedef struct {
@@ -345,6 +343,82 @@ typedef struct {
 xiaotai_err_t xiaotai_ui_snapshot(xiaotai_ui_snapshot_t *out);
 xiaotai_err_t xiaotai_ui_contact(uint64_t generation, uint16_t index, xiaotai_ui_contact_t *out);
 
+/* Independent main firmware snapshot for enabled dual-slot display products.
+ * The hot snapshot leaves OTA action bits clear. */
+#define XIAOTAI_UI_OTA_SNAPSHOT_VERSION 1U
+
+typedef enum {
+    XIAOTAI_UI_OTA_IDLE = 0,
+    XIAOTAI_UI_OTA_CHECKING,
+    XIAOTAI_UI_OTA_NO_UPDATE,
+    XIAOTAI_UI_OTA_AVAILABLE,
+    XIAOTAI_UI_OTA_PREPARING,
+    XIAOTAI_UI_OTA_DOWNLOADING,
+    XIAOTAI_UI_OTA_VERIFYING,
+    XIAOTAI_UI_OTA_COMMITTING,
+    XIAOTAI_UI_OTA_WAIT_REBOOT,
+    XIAOTAI_UI_OTA_TRIAL,
+    XIAOTAI_UI_OTA_CONFIRMED, /* only success indication, after boot confirmation */
+    XIAOTAI_UI_OTA_CANCELLED,
+    XIAOTAI_UI_OTA_FAILED
+} xiaotai_ui_ota_stage_t;
+
+typedef enum {
+    XIAOTAI_UI_OTA_FAILURE_NONE = 0,
+    XIAOTAI_UI_OTA_FAILURE_BUSY,
+    XIAOTAI_UI_OTA_FAILURE_OFFLINE,
+    XIAOTAI_UI_OTA_FAILURE_MISMATCH,
+    XIAOTAI_UI_OTA_FAILURE_TIMEOUT,
+    XIAOTAI_UI_OTA_FAILURE_TRANSFER,
+    XIAOTAI_UI_OTA_FAILURE_WRITE,
+    XIAOTAI_UI_OTA_FAILURE_VERIFY,
+    XIAOTAI_UI_OTA_FAILURE_COMMIT,
+    XIAOTAI_UI_OTA_FAILURE_REBOOT,
+    XIAOTAI_UI_OTA_FAILURE_ROLLBACK
+} xiaotai_ui_ota_failure_t;
+
+/* Display values only. Never expose addresses, identities, credentials,
+ * signatures, candidate references or digests, even in version strings.
+ * Copy complete versions without truncation; absent candidate = empty/zero. */
+typedef struct {
+    uint16_t version, size; /* OTA_SNAPSHOT_VERSION, sizeof(xiaotai_ui_ota_snapshot_t) */
+    uint8_t stage;          /* xiaotai_ui_ota_stage_t */
+    uint8_t failure;        /* xiaotai_ui_ota_failure_t; non-NONE iff FAILED */
+    uint8_t progress_percent; /* 0..100 during download, zero otherwise; never success */
+    uint8_t reserved;       /* zero */
+    uint64_t revision;      /* nonzero, advances on every visible change */
+    uint64_t actions;       /* enabled OTA bits only: UINT64_C(1) << action */
+    uint64_t generation;    /* nonzero, independent of progress revisions */
+    uint32_t current_build_number, candidate_build_number;
+    char current_version[24], candidate_version[24];
+} xiaotai_ui_ota_snapshot_t;
+
+/* [any task] Nonblocking coherent copy on demand, no I/O. Caller initializes
+ * version to XIAOTAI_UI_OTA_SNAPSHOT_VERSION and size to sizeof(*out).
+ * Check this prefix first: INVALID_ARG on NULL, INVALID_SIZE on wrong size,
+ * NOT_SUPPORTED on version mismatch or absent capability (hide entry),
+ * BUSY on contention.
+ * Errors leave output untouched. Only this snapshot authorizes OTA input.
+ *
+ * Stage limits before business admission (which may further clear bits):
+ * IDLE/NO_UPDATE/CANCELLED/CONFIRMED -> CHECK; AVAILABLE -> CONFIRM_INSTALL;
+ * DOWNLOADING -> CANCEL; FAILED -> RECHECK; all others -> zero. Clear CANCEL
+ * before leaving download, never allow it during verification or commit.
+ * RECHECK discards the old candidate and consent; it never retries installation.
+ *
+ * Post one local v3 request per explicit gesture via xiaotai_ui_post.
+ * An external OTA action always returns NOT_ALLOWED before capability
+ * or generation checks. Queue admission failure does not consume consent.
+ * Reject malformed payloads with INVALID_ARG, missing capability with
+ * NOT_SUPPORTED, zero/stale generations or disabled/duplicate requests with
+ * INVALID_STATE. Reserve the action atomically with enqueue, publish zero
+ * actions while pending, and recheck generation, stage and business admission
+ * at owner dispatch.
+ * Consume the generation once; issue a fresh never-reused generation for each
+ * new opportunity (including replacement candidates and re-enabled actions).
+ * Never retarget queued input or late results to another generation. */
+xiaotai_err_t xiaotai_ui_ota_snapshot(xiaotai_ui_ota_snapshot_t *out);
+
 /* [any task] ② resolves an exact case-sensitive ID in the device list only.
  * Use snapshot.contacts_generation as book_generation. On OK pass that
  * same generation and zero-based index to contact or DIAL/VIDEO_DIAL.
@@ -398,7 +472,12 @@ typedef enum {
     XIAOTAI_UI_SETTING_AUTO_SLEEP_S,    /* 0=never, or seconds (60/300/600/1800) */
     XIAOTAI_UI_SETTING_ACK_TONE,        /* xiaotai_ui_ack_tone_t */
     XIAOTAI_UI_SETTING_AI_VISION,       /* 0/1 */
-    XIAOTAI_UI_SETTING_HOME_EMOTION     /* 0..22 expression index */
+    XIAOTAI_UI_SETTING_HOME_EMOTION,    /* 0..22 expression index */
+    /* 1..100, higher is more sensitive. Only when supported_mask has this
+     * bit. SETTING_SET changes sensitivity without enabling capture. Read
+     * the effective (possibly quantized) value from wake_view.sensitivity.
+     * VOICE_WAKE is still the only on/off switch. */
+    XIAOTAI_UI_SETTING_WAKE_SENSITIVITY
 } xiaotai_ui_setting_key_t;
 
 typedef enum {
@@ -495,57 +574,60 @@ xiaotai_err_t xiaotai_ui_diag_view(uint64_t revision, xiaotai_ui_diag_view_t *ou
 xiaotai_err_t xiaotai_ui_wechat_contact(uint64_t revision, uint16_t index, xiaotai_ui_wechat_contact_t *out);
 xiaotai_err_t xiaotai_ui_recent_call(uint64_t revision, uint16_t index, xiaotai_ui_recent_call_t *out);
 
-/* Optional local Wi-Fi management. A scan never exposes a saved key. The
- * status query uses snapshot.network_revision; rows use the returned list
- * revision. A change of identity, saved state or order invalidates old rows.
- * The scan can omit hidden or non-displayable names. forget_sequence and
- * rejected_sequence start at zero and advance on a completed forget or a
- * rejected manual key respectively. current_security is UNSUPPORTED when
- * disconnected. The current SSID and IPv4 address are in network_view. */
+/* Optional station controls. Read wifi_view at snapshot.network_revision.
+ * Advance that revision on every Wi-Fi view change. list_revision is
+ * nonzero as soon as the service is ready, even before the first scan.
+ * A change to a row, selection or result invalidates old list revisions.
+ * Pair the current SSID from network_view with current_security. Empty
+ * current/candidate names have security OTHER. The scan may omit hidden
+ * or non-displayable names. Never substitute a truncated name.
+ * Security values match the network contract. Preserve the exact class
+ * even for unsupported rows, where supported is zero. */
 enum {
-    XIAOTAI_UI_WIFI_OPEN = 0, XIAOTAI_UI_WIFI_WPA_PSK, XIAOTAI_UI_WIFI_WPA2_PSK,
-    XIAOTAI_UI_WIFI_UNSUPPORTED
+    XIAOTAI_UI_WIFI_OPEN = 0, XIAOTAI_UI_WIFI_WEP, XIAOTAI_UI_WIFI_WPA_PSK,
+    XIAOTAI_UI_WIFI_WPA2_PSK, XIAOTAI_UI_WIFI_WPA_WPA2, XIAOTAI_UI_WIFI_WPA3,
+    XIAOTAI_UI_WIFI_WPA2_WPA3, XIAOTAI_UI_WIFI_ENTERPRISE, XIAOTAI_UI_WIFI_OTHER
 };
 enum { XIAOTAI_UI_WIFI_JOIN = 1, XIAOTAI_UI_WIFI_REUSE, XIAOTAI_UI_WIFI_FORGET };
-
 typedef struct {
-    uint64_t list_revision, forget_sequence, rejected_sequence;
-    int32_t forget_error; /* xiaotai_err_t; valid after first completed forget */
+    uint64_t list_revision, scan_sequence, connect_sequence, forget_sequence, rejected_sequence;
+    /* Manual results, valid after the corresponding sequence leaves zero.
+     * JOIN and REUSE share connect_sequence. rejected_sequence advances on
+     * a rejected manual key. submission_error covers admission failures. */
+    int32_t scan_error, connect_error, forget_error, submission_error;
     uint16_t count;
-    uint8_t scanning, connecting, automatic, current_security;
-    char candidate[33];
-    char status[96]; /* fixed display text only */
+    uint8_t scanning, connecting, automatic, current_security, candidate_security;
+    char candidate[33]; /* empty iff !connecting */
 } xiaotai_ui_wifi_view_t;
-
 typedef struct {
     char ssid[33];
-    uint8_t security, saved; /* 0 absent, 1 saved, 2 last key rejected */
+    uint8_t security, supported, saved; /* saved: 0 absent, 1 saved, 2 rejected */
     int16_t rssi_dbm;
 } xiaotai_ui_wifi_row_t;
-
 typedef struct {
     uint8_t security, hidden, confirm_current;
     char ssid[33], password[65];
 } xiaotai_ui_wifi_profile_t;
 
 /* [trusted local input only] Typed WIFI_PROFILE post. Use the same v3
- * request header/action mask, admission rules and queue as post, with
- * action = WIFI_PROFILE. value = JOIN, REUSE or
- * FORGET, generation = list_revision. Exact nonempty SSID plus security.
- * hidden applies only to JOIN, confirm_current only to FORGET.
- * JOIN uses empty password for OPEN or 8..63 passphrase
- * bytes / 64 hex digits for WPA(2). Hidden manual JOIN alone may omit the
- * revision. REUSE and FORGET require a saved identity and empty password.
- * The active saved network may also be forgotten when absent from scan.
- * FORGET of the active identity requires confirm_current=1. Reject unused
- * nonzero fields, unsupported security, malformed or unterminated input (INVALID_ARG).
- * Stale identity or conflicting state: INVALID_STATE. Missing local approval:
- * NOT_ALLOWED. Copy on admission, BUSY rather than blocking. Recheck on
- * dispatch. Caller wipes its copy on return. Wipe each internal copy on
- * completion, cancellation or failure.
- * No credential in the regular post, logs, snapshots or external requests.
- * Null pointers: INVALID_ARG. The ordinary local post rejects WIFI_PROFILE
- * with INVALID_ARG. Completion is reported through the refreshed subview. */
+ * request header, action mask, admission checks and queue as post.
+ * value=JOIN, REUSE or FORGET, generation=list_revision. Select by
+ * exact nonempty SSID plus security, never by name alone. JOIN uses an
+ * empty password for OPEN. WPA_PSK, WPA2_PSK and WPA_WPA2 take 8..63 bytes
+ * or 64 ASCII hex digits (either case). WPA3 and WPA2_WPA3 take 8..63
+ * bytes. Exclude C0 and DEL. Only hidden JOIN can omit the revision.
+ * REUSE and FORGET require a saved pair and empty password. Only FORGET
+ * accepts confirm_current, required for the active identity even if absent
+ * from scan. Check the current revision and identity again on dispatch.
+ *
+ * Null, unterminated, malformed or unused nonzero fields (including bytes
+ * after a terminator) or ordinary post of WIFI_PROFILE: INVALID_ARG.
+ * Unsupported security: NOT_SUPPORTED. Missing confirmation: NOT_ALLOWED.
+ * Stale revision: INVALID_STATE. Nonblocking, BUSY on contention. Copy
+ * only on admission. Caller wipes the entire profile on return. Wipe the
+ * full internal buffers, including tails, on completion, failed submission,
+ * cancellation and shutdown. No key in logs, events, snapshots or general
+ * requests. Results appear in the network-revision-bound Wi-Fi view. */
 xiaotai_err_t xiaotai_ui_post_wifi_local(const xiaotai_ui_request_t *request,
                                           const xiaotai_ui_wifi_profile_t *profile);
 
@@ -570,67 +652,109 @@ enum {
     XIAOTAI_UI_ALERT_REQUESTED, XIAOTAI_UI_ALERT_BUSY, XIAOTAI_UI_ALERT_UNAVAILABLE,
     XIAOTAI_UI_ALERT_FAILED, XIAOTAI_UI_ALERT_EXPIRED, XIAOTAI_UI_ALERT_AUTH_LOST
 };
-enum { XIAOTAI_UI_ALERT_FIRE = 1, XIAOTAI_UI_ALERT_FALL = 2 };
+/* Slot i describes one product-defined event. The same bit (1u << i)
+ * identifies that slot in available, detected, confirmed and reason.
+ * Slots are stable for a binding. A nonzero event_id is a product key,
+ * never an ABI-wide classification. The score is in thousandths. */
+#define XIAOTAI_UI_OBSERVATION_SLOTS 4U
+typedef struct {
+    uint16_t event_id, score_milli;
+} xiaotai_ui_observation_slot_t;
 
 typedef struct {
     uint64_t triggered, rejected, gaps, valid_samples;
     uint64_t inferences, inference_total_us, inference_max_us;
-    uint32_t arena_used, arena_capacity;
+    uint32_t working_bytes, budget_bytes; /* optional, zero if unknown */
     int32_t error;
     uint16_t score_milli, max_score_milli, threshold_milli, pcm_peak; /* 0..1000, PCM 0..32768 */
-    uint8_t state, level, ready, subscribed; /* level as in WAKE_LEVEL */
+    uint8_t state, sensitivity, ready, subscribed;
 } xiaotai_ui_wake_view_t;
 
 typedef struct {
+    xiaotai_ui_observation_slot_t slots[XIAOTAI_UI_OBSERVATION_SLOTS];
     int32_t error;
     uint8_t state, enabled, available, detected, confirmed;
-    uint8_t fire_percent, fall_percent; /* 0..100 */
     uint8_t armed, alert_state, reason;
-    char name[65]; /* selected display name; empty after authorization loss */
-} xiaotai_ui_observation_view_t; /* available/detected/confirmed/reason are FIRE (1) / FALL (2) bit masks */
+    char name[65]; /* selected display name, empty after authorization loss */
+} xiaotai_ui_observation_view_t;
 
+/* Presentation chooses localized text for these codes. */
+/* SOUND_CONTROL subcommands use generation zero except REPLAY.
+ * A missing capability is NOT_SUPPORTED. Enabling capture requires an
+ * authorized binding and local consent. Disabling cancels recording,
+ * outstanding results and speech. Navigation never grants permission. */
+enum {
+    XIAOTAI_UI_SOUND_ENABLE = 1,   /* value 0/1 */
+    XIAOTAI_UI_SOUND_COOLDOWN,     /* value in seconds from the advertised options */
+    XIAOTAI_UI_SOUND_SPEECH,       /* value 0/1, disabling also stops speech */
+    XIAOTAI_UI_SOUND_REPLAY,       /* generation=results_revision, value=row in [0,count) */
+    XIAOTAI_UI_SOUND_STOP,         /* idempotent, value=0 */
+    XIAOTAI_UI_SOUND_REFRESH       /* refresh policy only, value=0 */
+};
+/* REPLAY rejects zero generation (INVALID_ARG), stale results (INVALID_STATE),
+ * missing row (NOT_FOUND) or missing speech for that row (NOT_SUPPORTED).
+ * Never substitute another row or retry on a later result set. */
+
+enum {
+    XIAOTAI_UI_RESULT_NONE, XIAOTAI_UI_RESULT_PENDING, XIAOTAI_UI_RESULT_READY,
+    XIAOTAI_UI_RESULT_UNAVAILABLE, XIAOTAI_UI_RESULT_FAILED, XIAOTAI_UI_RESULT_EXPIRED
+};
+#define XIAOTAI_UI_COOLDOWN_OPTIONS 8U
 typedef struct {
     uint64_t results_revision, config_revision;
     int64_t remaining; /* -1 when not metered */
     uint32_t cooldown_ms, preroll_ms, event_ms;
+    int32_t error; /* last xiaotai_err_t, zero if none */
     uint16_t cooldown_s, pending, active;
-    uint8_t state, requested, enabled, running; /* local consent, admitted, actually capturing */
-    uint8_t configured, config_valid, allowed; /* service present, fresh policy, service permits use */
+    uint16_t controls; /* bit 1u << SOUND_CONTROL subcommand */
+    uint16_t options_s[XIAOTAI_UI_COOLDOWN_OPTIONS];
+    uint8_t option_count; /* 0..COOLDOWN_OPTIONS, zero for a fixed cooldown */
+    uint8_t state, requested, enabled, running; /* consent, admission, actual capture */
+    uint8_t configured, config_valid, allowed;
     uint8_t detector_ready, speech_enabled, speech_playing, speech_available;
     uint8_t count; /* result rows, not the number of active jobs */
-    char status[80], error[80]; /* fixed display reasons only */
 } xiaotai_ui_sound_view_t;
 
 typedef struct {
     uint8_t has_result, has_alarm, alarm, speech_ready, label_count; /* alarm valid only with has_alarm */
+    uint8_t status, speech_status; /* XIAOTAI_UI_RESULT_* */
     char name[128]; /* scheme display name */
-    char status[24], speech_status[24];
 } xiaotai_ui_sound_result_t;
 
 enum { XIAOTAI_UI_SOUND_SUMMARY, XIAOTAI_UI_SOUND_UNCERTAINTY, XIAOTAI_UI_SOUND_LABEL };
+#define XIAOTAI_UI_SOUND_TEXT_MAX 65535U
 typedef struct {
     uint16_t next; /* next byte offset, 0 after the final chunk */
     char text[193];
 } xiaotai_ui_sound_text_t;
 
-/* [trusted local display only] Nonblocking cached copies. For wifi_view use
- * network_revision, wifi_row list_revision, wake/observation/sound_view
- * snapshot.revision. Read rows and results in 0..count-1. Each list
- * revision and results_revision is nonzero
- * while readable, changes on replacement (including identical lists under a
- * new binding), and gates all indexed reads. Request a fresh snapshot after
- * INVALID_STATE. Read on change or page entry, no I/O. Clear cached private
- * results immediately on binding loss. No cross-user reads.
- *
+typedef struct {
+    uint64_t wake, observation, sound;
+} xiaotai_ui_local_revisions_t;
+
+/* [trusted local display only] Nonblocking cached copies, no I/O.
+ * local_revisions returns the independent revision of each optional view,
+ * zero if unavailable. Use its matching nonzero value for wake_view,
+ * observation_view or sound_view. Each changes only with its own visible
+ * content or authorization, never just because snapshot.revision or the
+ * clock changed. Local updates need not republish the global snapshot.
+ * For wifi_view use snapshot.network_revision, for wifi_row list_revision.
  * For sound_result/text use sound_view.results_revision and 0..count-1.
- * For LABEL use 0..label_count-1; otherwise label must be zero. Start at
- * offset 0, then echo next until zero. Never split a UTF-8 character, empty
- * fields return empty text and next=0. Past end or unknown row: NOT_FOUND.
- * Null, zero revision, unknown field or non-character boundary: INVALID_ARG.
- * Stale revision: INVALID_STATE; contention: BUSY; unavailable capability:
- * NOT_SUPPORTED. Errors leave outputs untouched. These optional symbols
- * require an explicitly selected provider. Other builds omit callers and
- * providers and never advertise the corresponding actions. */
+ * Row revisions are nonzero while readable and change on replacement,
+ * including identical data under a new binding. Never reuse a revision.
+ * Invalidate and clear all private results on authorization loss.
+ *
+ * For LABEL use 0..label_count-1, otherwise label must be zero. Each field
+ * is at most SOUND_TEXT_MAX UTF-8 bytes, excluding NUL. Start at byte offset
+ * 0, then echo next. Copy at most 192 whole UTF-8 bytes and terminate.
+ * A nonfinal next must advance strictly without wrapping. At the end
+ * (including empty fields) return empty text and next=0. Past end, unknown
+ * row or label: NOT_FOUND. Oversized source: INVALID_SIZE. Null, zero
+ * revision, unknown field, unused label or mid-character offset: INVALID_ARG.
+ * Stale revision: INVALID_STATE. Contention: BUSY. Unavailable capability:
+ * NOT_SUPPORTED. Errors leave outputs untouched. Optional functions are
+ * linked only on targets that have a provider. */
+xiaotai_err_t xiaotai_ui_local_revisions(xiaotai_ui_local_revisions_t *out);
 xiaotai_err_t xiaotai_ui_wifi_view(uint64_t revision, xiaotai_ui_wifi_view_t *out);
 xiaotai_err_t xiaotai_ui_wifi_row(uint64_t revision, uint16_t index, xiaotai_ui_wifi_row_t *out);
 xiaotai_err_t xiaotai_ui_wake_view(uint64_t revision, xiaotai_ui_wake_view_t *out);
@@ -649,12 +773,14 @@ xiaotai_err_t xiaotai_ui_sound_text(uint64_t revision, uint16_t index, uint8_t f
 xiaotai_err_t xiaotai_ui_room_password_local(uint64_t room_generation, xiaotai_ui_room_password_t *out);
 
 /* [any task] One nonblocking copy per user action. OK means queued only.
- * BUSY on contention/full queue, NOT_FOUND if unregistered, INVALID_STATE
- * for disabled or stale targets. Recheck on owner dispatch. Only the local
- * input path may confirm personal approval, replay binding code audio, or
- * trigger local reprovisioning / factory reset. Open channels must use the
+ * BUSY on contention/full queue, NOT_FOUND if unregistered (except known
+ * OTA actions: NOT_SUPPORTED on missing capability), INVALID_STATE for
+ * disabled or stale targets. Recheck on owner dispatch. Only the local
+ * input path may control an update, confirm personal approval, replay
+ * binding code audio, or trigger local reprovisioning / factory reset.
+ * Open channels must use the
  * external entry, which returns NOT_ALLOWED for local-only actions (including
- * all binding actions, REPROVISION and FACTORY_RESET). Never infer origin from
+ * all binding and OTA actions, REPROVISION and FACTORY_RESET). Never infer origin from
  * payload. */
 xiaotai_err_t xiaotai_ui_post(const xiaotai_ui_request_t *request);
 xiaotai_err_t xiaotai_ui_post_external(const xiaotai_ui_request_t *request);
@@ -667,7 +793,9 @@ xiaotai_err_t xiaotai_ui_post_external(const xiaotai_ui_request_t *request);
 
 #ifdef XIAOTAI_UI_STATIC_ASSERT
 XIAOTAI_UI_STATIC_ASSERT(XIAOTAI_UI_CONTRACT_VERSION == 3U, "ui contract v3");
-XIAOTAI_UI_STATIC_ASSERT(XIAOTAI_UI_VIEW_TALKBACK_STOP < 64, "ui action IDs fit 64-bit mask");
+XIAOTAI_UI_STATIC_ASSERT(XIAOTAI_UI_OTA_RECHECK < 64, "ui action IDs fit 64-bit mask");
+XIAOTAI_UI_STATIC_ASSERT(XIAOTAI_UI_ALERT_DISARM < 64, "optional controls fit action mask");
+XIAOTAI_UI_STATIC_ASSERT(sizeof(xiaotai_ui_ota_snapshot_t) == 88U, "OTA snapshot fixed layout");
 XIAOTAI_UI_STATIC_ASSERT(XIAOTAI_UI_SETTING_HOME_EMOTION < 32, "setting keys fit 32-bit mask");
 XIAOTAI_UI_STATIC_ASSERT(sizeof(xiaotai_ui_request_t) == 32U, "request fixed 32-byte ABI");
 XIAOTAI_UI_STATIC_ASSERT(sizeof(xiaotai_ui_snapshot_t) <= 608U, "hot snapshot SRAM/stack budget");
@@ -677,13 +805,14 @@ XIAOTAI_UI_STATIC_ASSERT(sizeof(xiaotai_ui_network_view_t) <= 160U, "network sub
 XIAOTAI_UI_STATIC_ASSERT(sizeof(xiaotai_ui_diag_view_t) <= 224U, "diag subview budget");
 XIAOTAI_UI_STATIC_ASSERT(sizeof(xiaotai_ui_wechat_contact_t) <= 72U, "wechat contact budget");
 XIAOTAI_UI_STATIC_ASSERT(sizeof(xiaotai_ui_recent_call_t) <= 96U, "recent call budget");
-XIAOTAI_UI_STATIC_ASSERT(sizeof(xiaotai_ui_wifi_view_t) <= 168U, "wifi_view budget");
+XIAOTAI_UI_STATIC_ASSERT(sizeof(xiaotai_ui_local_revisions_t) == 24U, "independent view revisions");
+XIAOTAI_UI_STATIC_ASSERT(sizeof(xiaotai_ui_wifi_view_t) <= 104U, "wifi_view budget");
 XIAOTAI_UI_STATIC_ASSERT(sizeof(xiaotai_ui_wifi_row_t) <= 40U, "wifi_row budget");
 XIAOTAI_UI_STATIC_ASSERT(sizeof(xiaotai_ui_wifi_profile_t) <= 104U, "wifi_profile budget");
 XIAOTAI_UI_STATIC_ASSERT(sizeof(xiaotai_ui_wake_view_t) <= 88U, "wake_view budget");
-XIAOTAI_UI_STATIC_ASSERT(sizeof(xiaotai_ui_observation_view_t) <= 84U, "observation_view budget");
-XIAOTAI_UI_STATIC_ASSERT(sizeof(xiaotai_ui_sound_view_t) <= 224U, "sound_view budget");
-XIAOTAI_UI_STATIC_ASSERT(sizeof(xiaotai_ui_sound_result_t) <= 184U, "sound_result budget");
+XIAOTAI_UI_STATIC_ASSERT(sizeof(xiaotai_ui_observation_view_t) <= 96U, "observation_view budget");
+XIAOTAI_UI_STATIC_ASSERT(sizeof(xiaotai_ui_sound_view_t) <= 80U, "sound_view budget");
+XIAOTAI_UI_STATIC_ASSERT(sizeof(xiaotai_ui_sound_result_t) <= 136U, "sound_result budget");
 XIAOTAI_UI_STATIC_ASSERT(sizeof(xiaotai_ui_sound_text_t) <= 196U, "sound_text budget");
 #undef XIAOTAI_UI_STATIC_ASSERT
 #endif

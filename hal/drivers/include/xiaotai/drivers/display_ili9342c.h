@@ -12,9 +12,10 @@ extern "C" {
 typedef xiaotai_display_spi_lcd_config_t xiaotai_display_ili9342c_config_t;
 
 /* [board] Creates the part without touching the hardware; open() powers it.
- * Rejects a non-native extent or two backlight controls with
- * XIAOTAI_ERR_INVALID_ARG. The configuration is copied; *out lives for
- * the whole run. The board owns the optional touch bus and switch context. */
+ * Returns XIAOTAI_ERR_INVALID_ARG if native_width != 320 or
+ * native_height != 240 (before swap_xy), or for two backlight controls.
+ * Failure leaves *out unchanged. The configuration is copied; *out lives
+ * for the whole run. The board owns the optional touch bus and switch context. */
 xiaotai_err_t xiaotai_display_ili9342c_create(const xiaotai_display_ili9342c_config_t *config,
                                               const xiaotai_display_t **out);
 /* [any] Diagnostics: open state, bus speed, touch controller identity. */

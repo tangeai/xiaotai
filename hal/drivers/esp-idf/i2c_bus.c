@@ -199,7 +199,8 @@ xiaotai_err_t xiaotai_i2c_bus_probe(xiaotai_i2c_bus_t *bus, uint8_t address)
     (void)drain_retired_locked(bus);
     const esp_err_t err = i2c_master_probe(bus->handle, address, PROBE_TIMEOUT_MS);
     xiaotai_i2c_bus_esp_unlock(bus);
-    return from_esp_io(err);
+    /* Only an explicit NACK means this address is absent. */
+    return from_esp(err);
 }
 
 xiaotai_err_t xiaotai_i2c_bus_write(xiaotai_i2c_bus_t *bus, uint8_t address, const uint8_t *data, size_t size)

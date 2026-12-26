@@ -23,7 +23,7 @@ enum { I2S_GPIO_UNUSED = -1, I2S_ROLE_MASTER, I2S_ROLE_SLAVE, I2S_SLOT_BIT_WIDTH
 
 esp_err_t i2s_new_channel(const i2s_chan_config_t *cfg, i2s_chan_handle_t *tx, i2s_chan_handle_t *rx);
 void i2s_del_channel(i2s_chan_handle_t channel);
-#define i2s_channel_init_std_mode(channel, cfg) ((void)(cfg), ESP_OK)
+esp_err_t i2s_channel_init_std_mode(i2s_chan_handle_t channel, const i2s_std_config_t *cfg);
 #define i2s_channel_register_event_callback(channel, events, ctx) ((void)(events), ESP_OK)
 #define i2s_channel_enable(channel) ESP_OK
 #define i2s_channel_disable(channel) ((void)(channel))

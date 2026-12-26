@@ -3,11 +3,12 @@
   "id": "espressif-esp-mosaico-v3",
   "vendor": "Espressif",
   "model": "乐鑫 ESP-Mosaico",
+  "profile_model": "ESP-MOSAICO",
   "revision": "1.2",
   "platform": "esp-idf",
   "target": "esp32s31",
   "sdk": {"name": "ESP-IDF", "version": "6.1"},
-  "project_dir": "firmware/esp-idf/esp32s31/mosaico-s31-xiaotai",
+  "project_dir": "firmware/esp-idf/app",
   "capabilities": ["aec", "audio", "buttons", "display", "touch", "usb-cdc", "wifi"],
   "resources": {"flash_bytes": 16777216, "psram_bytes": 16777216},
   "tier": "T2",
@@ -19,6 +20,37 @@
     "speaker": {"presence": "required", "part": "ES8311", "sample_rate_hz": 16000, "channels": 2},
     "buttons": {"presence": "required", "count": 1}
   },
+  "keys": [{"name": "main", "role": "user", "software_readable": true}],
+  "wiring": {
+    "hooks": ["init"],
+    "buses": {
+      "i2c": {"port": 1, "sda_pin": 56, "scl_pin": 3, "hz": 400000, "pullup": true},
+      "i2c_probe": {
+        "bus": {"port": 0, "sda_pin": 0, "scl_pin": 1, "hz": 400000, "pullup": true},
+        "addresses": [105, 85],
+        "swap_qspi_clock_reset": true
+      },
+      "i2s": {"i2s_port": 0, "mclk_pin": 54, "bclk_pin": 37, "ws_pin": 49, "din_pin": 40,
+              "dout_pin": 52, "mclk_multiple": 256, "dma_descriptors": 6, "dma_frames": 240},
+      "qspi": {"spi_host": 1, "sclk_pin": 42, "data_pins": [36, 51, 35, 9], "hz": 40000000}
+    },
+    "devices": {
+      "audio": {"driver": "es8311", "address": 25, "i2c_hz": 400000, "amp_pin": 45,
+                "amp_enable_ms": 120, "mic_gain_db": 30},
+      "buttons": {"driver": "button_gpio", "pin": 7, "active_low": true, "pullup": true, "debounce_ms": 30},
+      "display": {
+        "driver": "co5300", "cs_pin": 50, "reset_pin": 44, "transfer_pixels": 11520,
+        "touch_address": 90, "touch_hz": 400000,
+        "init_commands": [
+          [17, [], 600], [254, [32], 0], [25, [16], 0], [28, [160], 0],
+          [254, [0], 0], [196, [128], 0], [58, [85], 0], [83, [32], 0],
+          [81, [255], 0], [99, [255], 0], [42, [0, 0, 1, 223], 0], [43, [0, 0, 1, 223], 0]
+        ]
+      },
+      "network": {"driver": "wifi"}
+    },
+    "launcher_wifi": {"partition": "sysmeta", "namespace": "shared", "keys": ["wifi_ssid", "wifi_password"]}
+  },
   "variants": [{"name": "default", "default": true}],
-  "migration": {"stage": "platform-project"}
+  "migration": {"stage": "board-adapter"}
 }

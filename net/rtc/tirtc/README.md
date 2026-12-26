@@ -32,7 +32,7 @@ XIAOTAI_TIRTC_DIR="$PWD/tirtc-sdk/esp32p4-idf6.1" \
     python3 tools/build.py --board waveshare-esp32-p4-wifi6-touch-lcd-3-5 --out <构建输出目录>
 ```
 
-ESP32-S31 用 `esp32s31-idf6.1`，它还有自己的工程：`idf.py -C firmware/esp-idf/esp32s31/mosaico-s31-xiaotai -B <构建目录> -DXIAOTAI_TIRTC_DIR=<仓库>/tirtc-sdk/esp32s31-idf6.1 build`。ESP32-S3 用 `esp32s3-idf6.1`（编译命令见[板卡使用说明](../../../docs/boards/lckfb-szpi-esp32s3/README.md)；库按 picolibc、1000 Hz、PSRAM 上原子操作走软件实现编，`firmware/esp-idf/common/chips/esp32s3/sdkconfig.tirtc` 对齐这三项）。
+ESP32-S31 用 `esp32s31-idf6.1`，共享工程编译见 [ESP-Mosaico 板卡指南](../../../docs/boards/espressif-esp-mosaico-v3/README.md)。ESP32-S3 用 `esp32s3-idf6.1`（编译命令见[板卡使用说明](../../../docs/boards/lckfb-szpi-esp32s3/README.md)；库按 picolibc、1000 Hz、PSRAM 上原子操作走软件实现编，`firmware/esp-idf/common/chips/esp32s3/sdkconfig.tirtc` 对齐这三项）。
 
 ESP32-C3 用 `esp32c3-idf6.1`，ESP32-C6 用 `esp32c6-idf6.1`，编译命令见 [Xmini-C3 V3](../../../docs/boards/xmini-c3-v3/README.md) 和[微雪 C6](../../../docs/boards/waveshare-esp32-c6-touch-amoled-1-8-v2/README.md) 的使用说明。这两颗芯片没有外部内存，后端的命令缓冲、会话任务栈和 SDK 的发送缓冲都从内部内存出，资源预算按这个口径算（`tools/firmware/product_build.py`）。
 

@@ -144,11 +144,10 @@ typedef struct {
 } live_left_out_t;
 
 typedef struct {
-    xiaotai_cloud_service_voip_contact contact; /* legacy fallback only; zero when opaque_ref is used */
     xiaotai_cloud_service_wechat_ref opaque_ref;
     char id[65];
     char display_name[65];
-    bool has_voip_route;
+    bool legacy_first; /* Only the original first row may use first_wechat. */
     bool has_opaque_ref;
     bool video_capable;
 } live_wechat_entry_t;
@@ -263,7 +262,7 @@ typedef struct {
     xiaotai_cloud_service_voip_ref voip_ref, last_incoming;
     uint64_t call_online, room_online;
     int64_t assignment_version;
-    xiaotai_ui_room_member_t members[100];
+    xiaotai_ui_room_member_t *members; /* Owned snapshot, copied out under the live lock. */
     uint16_t member_count;
     char call_room[64];
     char call_peer_id[65];
@@ -290,6 +289,11 @@ typedef struct {
     uint64_t fg_lease_draining_rtc_gen;
     live_pending_fg_t pending_fg;
     live_pending_dial_t pending_dial;
+    struct {
+        uint64_t generation;
+        char peer[65];
+        bool video;
+    } dial_target;
     bool answer_wait_lease_retry;
     bool voip_access_retry_pending;
     uint64_t voip_access_retry_gen;
@@ -451,6 +455,8 @@ bool live_normalize_contact_name(const char *src, char *dst, size_t cap);
 bool live_name_left_out(const live_left_out_t *list, const char *normalized);
 void live_recompute_actions_locked(void);
 void live_publish_locked(void);
+bool live_apply_output_owner(unsigned volume, bool muted);
+void live_start_rejected_owner(const char *activity, xiaotai_err_t err);
 uint64_t live_alloc_gen_locked(void);
 uint64_t live_alloc_rtc_gen_locked(uint64_t floor_gen);
 const xiaotai_live_media_ops_t *live_media_ops(void);

@@ -3,10 +3,14 @@ import json
 import re
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / 'tools'))
+import generate_3_0_config as gen  # noqa: E402
+
 COMPONENT = ROOT / 'platforms/esp-idf/components/starter_product'
 
 
@@ -32,8 +36,15 @@ class FontSelection(unittest.TestCase):
         for board in ('boards/lckfb/esp32s3/board.json',
                       'boards/m5stack/cores3-lite/board.json'):
             manifest = json.loads((ROOT / board).read_text())
-            layout = manifest['variants'][0]['layout_profile']
-            wrapper = ROOT / manifest['project_dir'] / 'components/starter_product/CMakeLists.txt'
+            if manifest['schema_version'] == 2:
+                _, product = gen.validate(ROOT, ROOT / board, ROOT / 'products/companion/product.json')
+                layout = product['interaction']['layout']
+                # Compare the resolved replacement with the retained 2.x wrapper.
+                project = ROOT / 'firmware/esp-idf/esp32s3' / manifest['id']
+            else:
+                layout = manifest['variants'][0]['layout_profile']
+                project = ROOT / manifest['project_dir']
+            wrapper = project / 'components/starter_product/CMakeLists.txt'
             self.assertIn(f'set(XIAOTAI_STARTER_PRODUCT_LAYOUT_PROFILE {layout})', wrapper.read_text())
 
     def test_layout_selects_declared_font_or_none(self):

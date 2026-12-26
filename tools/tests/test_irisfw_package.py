@@ -17,7 +17,7 @@ import app_only_flash as af  # noqa: E402
 import irisfw_package as iris  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
-MOSAICO = ROOT / "firmware/esp-idf/esp32s31/mosaico-s31-xiaotai"
+MOSAICO = ROOT / "firmware/esp-idf/common/chips/esp32s31"
 P4 = ROOT / "firmware/esp-idf/common/chips/esp32p4"
 
 
@@ -37,13 +37,13 @@ def build_dir(tmp, project, app_offset=0x210000, app=None):
     build = Path(tmp)
     (build / "partition_table").mkdir()
     (build / "partition_table/partition-table.bin").write_bytes(table + b"\xff" * (0xC00 - len(table)))
-    (build / "mosaico_s31_xiaotai.bin").write_bytes(app or image())
+    (build / "xiaotai_app.bin").write_bytes(app or image())
     (build / "flasher_args.json").write_text(json.dumps({
         "flash_settings": {"flash_mode": "dio", "flash_size": "16MB", "flash_freq": "80m"},
         "flash_files": {"0x2000": "bootloader/bootloader.bin", "0x8000": "partition_table/partition-table.bin",
-                        hex(app_offset): "mosaico_s31_xiaotai.bin"},
+                        hex(app_offset): "xiaotai_app.bin"},
         "partition-table": {"offset": "0x8000", "file": "partition_table/partition-table.bin"},
-        "app": {"offset": hex(app_offset), "file": "mosaico_s31_xiaotai.bin"},
+        "app": {"offset": hex(app_offset), "file": "xiaotai_app.bin"},
         "extra_esptool_args": {"chip": "esp32s31", "before": "default-reset", "stub": False}}))
     return build
 

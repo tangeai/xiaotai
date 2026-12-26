@@ -1479,6 +1479,20 @@ static void test_device_lookup_external_gate_and_setup_states(void)
     bc = make_req(XIAOTAI_UI_BIND_RETRY, 42U);
     assert(xiaotai_ui_post_external(&bc) == XIAOTAI_ERR_NOT_ALLOWED);
 
+    /* Retry is there after a cancelled binding, not before the first one. */
+    b.state = XIAOTAI_UI_UNBOUND;
+    assert(xiaotai_live_set_binding(&b) == XIAOTAI_OK);
+    settle();
+    assert(snap_now().actions & (UINT64_C(1) << XIAOTAI_UI_BIND_RETRY));
+    assert(xiaotai_ui_post_external(&bc) == XIAOTAI_ERR_NOT_ALLOWED);
+    --bc.generation;
+    assert(xiaotai_ui_post(&bc) == XIAOTAI_ERR_INVALID_STATE);
+    ++bc.generation;
+    b.generation = 0U;
+    assert(xiaotai_live_set_binding(&b) == XIAOTAI_OK);
+    settle();
+    assert(!(snap_now().actions & (UINT64_C(1) << XIAOTAI_UI_BIND_RETRY)));
+
     /* Provisioning 48B setup_address + SAVING / SAVE_FAILED / DONE + A0 net_snapshot refresh. */
     const char addr47[] = "http://192.168.4.1/setup-portal-0123456789abcde";
     assert(strlen(addr47) == 47U);
@@ -1489,6 +1503,10 @@ static void test_device_lookup_external_gate_and_setup_states(void)
     settle();
     s = snap_now();
     assert(s.provisioning == XIAOTAI_UI_SETUP_SAVING && !strcmp(s.setup_address, addr47));
+    b.generation = bc.generation;
+    assert(xiaotai_live_set_binding(&b) == XIAOTAI_OK);
+    settle();
+    assert(xiaotai_ui_post(&bc) == XIAOTAI_ERR_INVALID_STATE);
 
     assert(xiaotai_live_set_setup(XIAOTAI_UI_SETUP_SAVE_FAILED, "XiaoTai-1234", addr47) == XIAOTAI_OK);
     settle();
@@ -2550,6 +2568,7 @@ static void test_wifi_loss_fails_waiting_dial(void)
     const xiaotai_ui_snapshot_t s = snap_now();
     assert(s.call.generation != before && s.call.state == XIAOTAI_UI_CALL_IDLE &&
            s.call.end_reason == XIAOTAI_UI_CLOUD_FAILED);
+    assert(!strcmp(s.call.peer, "peer"));
     settle();
     puts("  [pass] wifi_loss_fails_waiting_dial");
 }
@@ -2907,9 +2926,13 @@ static void view_connected(uint64_t rtc)
 static uint32_t call_resources, view_resources;
 static bool deny_call;
 xiaotai_err_t __real_xiaotai_lease_request(const xiaotai_lease_request_t *, xiaotai_lease_key_t *);
+static atomic_bool refuse_foreground;
+
 xiaotai_err_t __wrap_xiaotai_lease_request(const xiaotai_lease_request_t *req, xiaotai_lease_key_t *out)
 {
     if (req && req->name) {
+        if (atomic_load(&refuse_foreground) && (!strcmp(req->name, "room") || !strcmp(req->name, "view")))
+            return XIAOTAI_ERR_BUSY;
         if (!strcmp(req->name, "call")) {
             call_resources = req->resources;
             if (deny_call) {
@@ -3351,6 +3374,78 @@ static void closed_event(uint64_t rtc)
     assert(xiaotai_lease_idle());
 }
 
+static enum { MEMBERS_OLD, MEMBERS_OOM, MEMBERS_CHANGED, MEMBERS_NEW, MEMBERS_EMPTY } member_reply;
+
+static xiaotai_err_t changing_member(xiaotai_cloud_service_session *cs, uint64_t rtc, uint64_t revision,
+                                     uint16_t index, xiaotai_cloud_service_room_member *out)
+{
+    if (member_reply == MEMBERS_OLD) return read_member(cs, rtc, revision, index, out);
+    assert(cs && rtc == g_cloud.last_rtc_gen && revision == (index ? 9U : 0U));
+    if (member_reply == MEMBERS_EMPTY) return XIAOTAI_ERR_NOT_FOUND;
+    if (member_reply == MEMBERS_OOM && !index) xiaotai_mem_host_fail_nth(1U);
+    *out = (xiaotai_cloud_service_room_member){.revision = 9U, .count = 3U};
+    if (member_reply == MEMBERS_CHANGED && index == 1U) ++out->revision;
+    strcpy(out->name, "new");
+    return XIAOTAI_OK;
+}
+
+static void check_member_storage(unsigned members)
+{
+    static xiaotai_mem_host_ledger_entry_t entries[XIAOTAI_MEM_HOST_LEDGER_CAPACITY];
+    size_t count = 0U;
+    assert(xiaotai_mem_host_ledger_snapshot(entries, XIAOTAI_MEM_HOST_LEDGER_CAPACITY, &count));
+    unsigned tables = 0U;
+    for (size_t i = 0; i < count; ++i) {
+        if (entries[i].kind != XIAOTAI_MEM_BULK) continue;
+        const size_t row = sizeof(xiaotai_ui_room_member_t);
+        if (entries[i].bytes == 2U * row || entries[i].bytes == 3U * row) {
+            assert(entries[i].bytes == members * row);
+            ++tables;
+        }
+    }
+    assert(tables == (members ? 1U : 0U));
+}
+
+static void test_room_member_storage(void)
+{
+    xiaotai_mem_host_ledger_start();
+    for (unsigned end = 0; end < 3U; ++end) {
+        boot_env(3000U, 3000U);
+        xiaotai_live_cloud_ops_t ops = k_fake_cloud_ops;
+        ops.room_member_read = changing_member;
+        xiaotai_live_set_cloud((xiaotai_cloud_service_session *)(uintptr_t)1, &ops);
+        member_reply = MEMBERS_OLD;
+        view_post(XIAOTAI_UI_ROOM_JOIN, 0);
+        join_ack("room-local-1");
+        const uint64_t rtc = g_cloud.last_rtc_gen;
+        xiaotai_ui_room_member_t m;
+        for (member_reply = MEMBERS_OOM; member_reply <= MEMBERS_CHANGED; ++member_reply) {
+            feed_wire(rtc, 0x2200, "{\"method\":\"participant_joined\"}");
+            assert(snap_now().room_members == 2U);
+            assert(!xiaotai_ui_room_member(snap_now().revision, 0, &m) && !strcmp(m.name, "A") && m.speaking);
+            assert(!xiaotai_mem_host_fail_pending());
+            check_member_storage(2U);
+        }
+        if (!end) {
+            member_reply = MEMBERS_EMPTY;
+            feed_wire(rtc, 0x2200, "{\"method\":\"participant_left\"}");
+            assert(!snap_now().room_members);
+            assert(xiaotai_ui_room_member(snap_now().revision, 0, &m) == XIAOTAI_ERR_NOT_FOUND);
+            check_member_storage(0U);
+        }
+        member_reply = MEMBERS_NEW;
+        feed_wire(rtc, 0x2200, "{\"method\":\"participant_joined\"}");
+        assert(snap_now().room_members == 3U);
+        assert(!xiaotai_ui_room_member(snap_now().revision, 2, &m) && !strcmp(m.name, "new"));
+        check_member_storage(3U);
+        if (!end) view_post(XIAOTAI_UI_ROOM_LEAVE, snap_now().room.generation);
+        else if (end == 1U) closed_event(rtc);
+        else xiaotai_live_reset();
+        check_member_storage(0U);
+    }
+    puts("  [pass] room_member_storage");
+}
+
 static void set_link(bool up)
 {
     g_asm.net.online = up;
@@ -3700,6 +3795,7 @@ static void test_wechat_redial_during_cancel(void)
     const xiaotai_ui_call_t failed = snap_now().call;
     assert(failed.state == XIAOTAI_UI_CALL_IDLE && failed.generation > first);
     assert(failed.end_reason == XIAOTAI_UI_CLOUD_FAILED && wx_calls == 1 && !wx_cancel_count);
+    assert(!strcmp(failed.peer, "First") && failed.video && !snap_now().call_is_wechat);
 
     xiaotai_signal_give(&g_cloud.sub_audio_release);
     settle();
@@ -4068,6 +4164,9 @@ static void test_call_end_slow_platform(void)
     assert(last.direction == XIAOTAI_UI_CALL_DIR_INCOMING && last.end_reason == XIAOTAI_UI_LOCAL_HANGUP);
     gen = ring_from("slow-2");
     assert(snap_now().call.state == XIAOTAI_UI_CALL_RINGING);
+    const uint64_t dial_mask = (UINT64_C(1) << XIAOTAI_UI_DIAL) | (UINT64_C(1) << XIAOTAI_UI_VIDEO_DIAL) |
+        (UINT64_C(1) << XIAOTAI_UI_DEVICE_VIDEO_SENDONLY) | (UINT64_C(1) << XIAOTAI_UI_DEVICE_VIDEO_SENDRECV);
+    assert(!(snap_now().actions & dial_mask));
     /* The platform drops the call token with the old call, so the new one waits
      * for it. The screen shows the answer at once. */
     const unsigned infos = g_cloud.call_info_calls;
@@ -4698,6 +4797,11 @@ static void test_drain_reset(enum view_pause point)
         assert(!xiaotai_ui_post(&leave));
     }
     if (point != ROOM_PTT) assert(xiaotai_signal_take(&view_entered, 2000));
+    if (point == ROOM_LEAVE) {
+        const uint64_t mask = (UINT64_C(1) << XIAOTAI_UI_ROOM_TALK) | (UINT64_C(1) << XIAOTAI_UI_ROOM_LISTEN) |
+            (UINT64_C(1) << XIAOTAI_UI_ROOM_DISCONNECT) | (UINT64_C(1) << XIAOTAI_UI_ROOM_LEAVE);
+        assert(!(snap_now().actions & mask));
+    }
     if (point == CALL_CANCEL) {
         /* Waits for the cancel, and must not outlive the reset. */
         g_cloud.last_dial_peer[0] = '\0';
@@ -4926,6 +5030,101 @@ static void test_view_frames(void)
     assert(g_cloud.rtc_sub_audio_calls == sub_no_spk);
     view_set_speaker_present(true);
     live_set_view_playback_capable(true);
+}
+
+static void test_failed_dial_target(void)
+{
+    boot_env(5000, 5000);
+    xiaotai_cloud_service_contact contact = {
+        .source = XIAOTAI_CLOUD_SERVICE_CONTACT_DEVICE, .id = "dev-a", .name = "Kitchen",
+    };
+    g_cloud.call_request_err = XIAOTAI_FAIL;
+    assert(!xiaotai_live_set_contacts(&contact, 1U));
+    view_post(XIAOTAI_UI_VIDEO_DIAL, snap_now().contacts_generation);
+    const xiaotai_ui_snapshot_t first = snap_now();
+    assert(first.call.end_reason == XIAOTAI_UI_CLOUD_FAILED);
+    assert(!strcmp(first.call.peer, "Kitchen") && first.call.video && !first.call_is_wechat);
+    contact.name[0] = 0;
+    strcpy(contact.id, "dev-b");
+    assert(!xiaotai_live_set_contacts(&contact, 1U));
+    view_post(XIAOTAI_UI_DIAL, snap_now().contacts_generation);
+    const xiaotai_ui_snapshot_t second = snap_now();
+    assert(first.call.generation != second.call.generation && !second.call.video);
+    assert(!strcmp(second.call.peer, "dev-b"));
+    g_media.preferred = XIAOTAI_VIDEO_OFF;
+    view_post(XIAOTAI_UI_VIDEO_DIAL, snap_now().contacts_generation);
+    assert(!snap_now().call.video);
+}
+
+static void test_call_memory_flag(void)
+{
+    boot_env(5000, 5000);
+    for (unsigned i = 0; i < 4; ++i) {
+        g_media.prepare_status = i == 0U ? XIAOTAI_MEDIA_NO_MEMORY :
+                                 i == 3U ? XIAOTAI_MEDIA_IO : XIAOTAI_MEDIA_OK;
+        g_asm.pump_start_err = i == 1U ? XIAOTAI_ERR_NO_MEM : XIAOTAI_OK;
+        g_cloud.call_info_err = i == 2U ? XIAOTAI_FAIL : XIAOTAI_OK;
+        xiaotai_cloud_service_call_signal ring = {
+            .online_generation = 1U, .kind = XIAOTAI_CLOUD_SERVICE_CALL_INCOMING,
+            .room_id = "memory-0", .caller_id = "peer",
+        };
+        ring.room_id[7] += i;
+        assert(!xiaotai_live_feed_call_signal(&ring));
+        settle();
+        const uint64_t gen = snap_now().call.generation;
+        view_post(XIAOTAI_UI_ANSWER, gen);
+        const xiaotai_ui_snapshot_t s = wait_for_call_state(gen, XIAOTAI_UI_CALL_IDLE, 2000U);
+        assert(s.call.end_reason == (i == 2U ? XIAOTAI_UI_CLOUD_FAILED : XIAOTAI_UI_MEDIA_FAILED));
+        assert(s.no_memory == (i < 2U));
+        if (i == 0U) {
+            const xiaotai_cloud_service_contact peer = {.source = XIAOTAI_CLOUD_SERVICE_CONTACT_DEVICE, .id = "peer"};
+            assert(!xiaotai_live_set_contacts(&peer, 1U));
+            view_post(XIAOTAI_UI_DIAL, snap_now().contacts_generation);
+            const xiaotai_ui_snapshot_t dial = snap_now();
+            assert(dial.call.state == XIAOTAI_UI_CALL_DIALING && !dial.no_memory);
+            view_post(XIAOTAI_UI_HANGUP, dial.call.generation);
+            assert(snap_now().call.end_reason == XIAOTAI_UI_LOCAL_HANGUP && !snap_now().no_memory);
+        }
+    }
+}
+
+static xiaotai_media_status_t reject_output(unsigned percent, bool muted)
+{
+    (void)percent;
+    (void)muted;
+    return XIAOTAI_MEDIA_IO;
+}
+
+static void test_rejected_output(void)
+{
+    boot_env(5000, 5000);
+    xiaotai_live_media_ops_t media = k_fake_media_ops;
+    media.set_output = reject_output;
+    xiaotai_live_set_media(&media);
+    const uint8_t keys[] = {0U, XIAOTAI_UI_SETTING_VOLUME, XIAOTAI_UI_SETTING_SPEAKER_ENABLED};
+    for (unsigned i = 0; i < sizeof keys; ++i) {
+        const xiaotai_ui_snapshot_t before = snap_now();
+        xiaotai_ui_request_t req = make_req(i ? XIAOTAI_UI_SETTING_SET : XIAOTAI_UI_SET_OUTPUT, 0);
+        req.value = i == 2U ? before.muted : (before.volume_percent + 1U) % 100U;
+        req.muted = i ? keys[i] : !before.muted;
+        assert(!xiaotai_ui_post(&req));
+        settle();
+        const xiaotai_ui_snapshot_t after = snap_now();
+        assert(after.volume_percent == before.volume_percent && after.muted == before.muted);
+        assert(after.revision > before.revision && after.settings_revision > before.settings_revision);
+    }
+}
+
+static void test_rejected_session_start(void)
+{
+    boot_env(5000, 5000);
+    atomic_store(&refuse_foreground, true);
+    const unsigned before = snap_now().last_failures;
+    view_post(XIAOTAI_UI_ROOM_JOIN, 0);
+    assert(snap_now().last_failures == before + 1U);
+    view_post(XIAOTAI_UI_VIEW_OPEN, 0);
+    assert(snap_now().last_failures == before + 2U);
+    atomic_store(&refuse_foreground, false);
 }
 
 static void test_view_start(void)
@@ -6119,6 +6318,15 @@ static void test_issue_313_ai_voice_control(void)
     assert(strcmp(g_cloud.last_dial_peer, "dev-living") == 0);
     assert(g_cloud.cmd_history_count == 1U && strcmp(g_cloud.cmd_history[0], XIAOTAI_AI_WIRE_END_SESSION) == 0);
 
+    ai313_setup(false);
+    ai_rtc = ai313_start_active_ai();
+    g_cloud.call_request_err = XIAOTAI_FAIL;
+    feed_ai_cmd(ai_rtc, XIAOTAI_AI_WIRE_COMMAND,
+                "{\"jsonrpc\":\"2.0\",\"method\":\"call_intent\",\"params\":{\"contact_name\":\"客厅\"}}");
+    settle();
+    s = snap_now();
+    assert(s.call.end_reason == XIAOTAI_UI_CLOUD_FAILED && !s.no_memory && !strcmp(s.call.peer, "客厅"));
+
     /* 3. AI voice join room by 6-digit code (ai=5 > room=4: AI releases lease first!). */
     ai313_setup(false);
     g_cloud.assigned_room = (xiaotai_cloud_service_room){.assigned = true, .version = 10};
@@ -6320,6 +6528,69 @@ static bool ai161_refused_as_ambiguous(void)
 {
     return snap_now().ai.state == XIAOTAI_UI_SESSION_ACTIVE && snap_now().call.state == XIAOTAI_UI_CALL_IDLE &&
            strstr(g_cloud.last_cmd_payload, "\"status\":\"ambiguous_target\"") != NULL;
+}
+
+static void test_issue_161_wechat_routes(void)
+{
+    const xiaotai_cloud_service_contact items[] = {
+        {.source = XIAOTAI_CLOUD_SERVICE_CONTACT_WECHAT, .id = "book-1", .name = "First"},
+        {.source = XIAOTAI_CLOUD_SERVICE_CONTACT_WECHAT, .id = "book-2", .name = "Second"},
+    };
+    const xiaotai_cloud_service_contact_stats stats = {
+        .wechat = 2U, .has_first_wechat = true,
+        .first_wechat = {.wx_app_id = "legacy-app", .wx_model_id = "legacy-model", .wx_user_openid = "legacy-user"},
+    };
+    ai313_setup(false);
+    assert(xiaotai_live_set_book(items, 2U, &stats) == XIAOTAI_OK);
+    /* Routing rows must not keep another copy of the legacy credentials. */
+    const unsigned char *rows = (const unsigned char *)&g_live.wechats;
+    const size_t marker_len = sizeof "legacy-" - 1U;
+    for (size_t i = 0; i + marker_len <= sizeof g_live.wechats; ++i) {
+        assert(memcmp(rows + i, "legacy-", marker_len) != 0);
+    }
+    assert(sizeof g_live.wechats[0] < sizeof stats.first_wechat);
+    const uint64_t ai_rtc = ai313_start_active_ai();
+    ai161_say_call(ai_rtc, "call_wechat", "book-2");
+    assert(g_ai313_wx_calls == 0U && strstr(g_cloud.last_cmd_payload, "route_unavailable"));
+    feed_ai_cmd(ai_rtc, XIAOTAI_AI_WIRE_COMMAND,
+                "{\"jsonrpc\":\"2.0\",\"id\":\"mismatch\",\"method\":\"device_action\","
+                "\"params\":{\"name\":\"call_wechat\",\"arguments\":{\"contact_name\":\"Second\",\"target_id\":\"legacy-user\"}}}");
+    settle();
+    assert(g_ai313_wx_calls == 0U && strstr(g_cloud.last_cmd_payload, "not_found"));
+    g_cloud.cmd_history_count = 0U;
+    ai161_say_call(ai_rtc, "call_wechat", "legacy-user");
+    assert(g_ai313_wx_calls == 1U && !strcmp(g_ai313_wx_contact.wx_user_openid, "legacy-user"));
+    assert(!strcmp(g_ai313_wx_contact.name, "First") && !strcmp(snap_now().call.peer, "First"));
+    assert(g_cloud.cmd_history_count >= 2U && !strstr(g_cloud.cmd_history[0], "legacy-"));
+
+    /* Skipping an invalid first ID must not give its credentials to the second row. */
+    ai313_setup(false);
+    const xiaotai_cloud_service_contact skipped[] = {
+        {.source = XIAOTAI_CLOUD_SERVICE_CONTACT_WECHAT}, items[1],
+    };
+    assert(xiaotai_live_set_book(skipped, 2U, &stats) == XIAOTAI_OK);
+    g_ai313_assert_off_owner = false;
+    post_owner(XIAOTAI_UI_WECHAT_AUDIO_DIAL, snap_now().contacts_generation);
+    settle();
+    assert(g_ai313_wx_calls == 0U && snap_now().call.state == XIAOTAI_UI_CALL_IDLE);
+
+    /* The first contact can also arrive without any list rows. */
+    ai313_setup(false);
+    assert(xiaotai_live_set_book(NULL, 0U, &stats) == XIAOTAI_OK);
+    g_ai313_assert_off_owner = false;
+    post_owner(XIAOTAI_UI_WECHAT_AUDIO_DIAL, snap_now().contacts_generation);
+    settle();
+    assert(g_ai313_wx_calls == 1U && !strcmp(g_ai313_wx_contact.wx_model_id, "legacy-model"));
+
+    ai313_setup(false);
+    const xiaotai_cloud_service_voip_contact empty = {0};
+    const xiaotai_cloud_service_wechat_entry replacement = {.ref = {{5U, 1U}}, .name = "First"};
+    assert(xiaotai_live_set_wechat_entries(&replacement, 1U) == XIAOTAI_OK);
+    assert(!memcmp(&g_live.first_wechat, &empty, sizeof empty));
+    assert(xiaotai_live_set_book(items, 2U, &stats) == XIAOTAI_OK);
+    assert(xiaotai_live_set_online(false, 0U) == XIAOTAI_OK);
+    settle();
+    assert(!memcmp(&g_live.first_wechat, &empty, sizeof empty));
 }
 
 /* #161: the contacts book keeps as many entries as the build has room for, and
@@ -9941,6 +10212,8 @@ int main(int argc, char **argv)
     if (!only || !strcmp(only, "reset_drain")) test_drain_reset(VIEW_DRAIN);
     if (!only || !strcmp(only, "cancel_reset")) test_drain_reset(CALL_CANCEL);
     if (!only || !strcmp(only, "call_end")) test_call_end_slow_platform();
+    if (!only || !strcmp(only, "reject_output")) test_rejected_output();
+    if (!only || !strcmp(only, "reject_start")) test_rejected_session_start();
     if (!only || !strcmp(only, "call_end_held")) test_call_end_held_start();
     if (!only || !strcmp(only, "call_end_link")) test_call_end_link_still_held();
     if (!only || !strcmp(only, "call_end_listen")) test_call_end_while_listening();
@@ -9963,6 +10236,8 @@ int main(int argc, char **argv)
     if (!only || !strcmp(only, "rel_a")) test_rel_a_closed_preempt_replay_busy();
     if (!only || !strcmp(only, "rel_b")) test_rel_b_view_io_done_queue_full_delivery();
     if (!only || !strcmp(only, "call_length")) test_call_length_after_hangup();
+    if (!only || !strcmp(only, "failed_dial")) test_failed_dial_target();
+    if (!only || !strcmp(only, "call_memory")) test_call_memory_flag();
     if (!only || !strcmp(only, "p0_watchdog_reset")) test_p0_watchdog_reentrant_reset();
     if (!only || !strcmp(only, "frames")) test_view_frames();
     if (!only) {
@@ -9999,6 +10274,7 @@ int main(int argc, char **argv)
     if (!only || !strcmp(only, "reg_p0_3")) test_reg_p0_3_reset_waits_for_slow_ai_io();
     if (!only || !strcmp(only, "ai_voice_313")) test_issue_313_ai_voice_control();
     if (!only || !strcmp(only, "book_capacity")) test_issue_161_book_capacity();
+    if (!only || !strcmp(only, "wechat_routes")) test_issue_161_wechat_routes();
     if (!only || !strcmp(only, "ai_voice_313_reg")) test_issue_313_p0_p1_regressions();
     if (!only || !strcmp(only, "ai_voice_313_c3")) test_issue_313_commit3_regressions();
     if (!only || !strcmp(only, "actions_25_27")) test_issue_313_actions_25_26_27_full();
@@ -10021,6 +10297,7 @@ int main(int argc, char **argv)
     if (!only || !strcmp(only, "v3_contract")) test_v3_contract_actions_and_subviews();
     if (!only || !strcmp(only, "wx_0x1105")) test_wechat_video_0x1105_and_voip_profile();
     if (!only || !strcmp(only, "duplex_mjpeg")) test_issue_160_device_call_duplex_mjpeg();
+    if (!only || !strcmp(only, "room_members")) test_room_member_storage();
     if (!only) {
         assert(atomic_load(&s_live_ai_io_task_creates) > 0U);
         assert(atomic_load(&s_live_ai_io_noext_creates) > 0U);

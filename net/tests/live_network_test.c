@@ -27,6 +27,53 @@
 #include <stdio.h>
 #include <string.h>
 
+/* Optional individual profile selection must not add a required host
+ * provider. Only inspect the declarations, never link or take a live handle. */
+_Static_assert(XIAOTAI_NET_PROFILE_SCAN == 1 && XIAOTAI_NET_PROFILE_CONNECT == 2 &&
+               XIAOTAI_NET_PROFILE_REUSE == 3 && XIAOTAI_NET_PROFILE_FORGET == 4,
+               "profile operations");
+_Static_assert(sizeof(((xiaotai_net_profiles_t *)0)->revision) == 8 &&
+               sizeof(((xiaotai_net_profiles_t *)0)->forget_sequence) == 8 &&
+               sizeof(((xiaotai_net_profiles_t *)0)->rejected_sequence) == 8 &&
+               sizeof(((xiaotai_net_profile_request_t *)0)->revision) == 8, "profile generations");
+_Static_assert(sizeof(((xiaotai_net_profiles_t *)0)->current) == XIAOTAI_NET_SSID_MAX + 1 &&
+               sizeof(((xiaotai_net_profiles_t *)0)->candidate) == XIAOTAI_NET_SSID_MAX + 1,
+               "profile names");
+#define PROFILE_FIELD(type, field, expected) \
+    _Static_assert(_Generic(&((type *)0)->field, expected *: 1, default: 0), #type "." #field)
+#define PROFILE_RESULT(field, expected) PROFILE_FIELD(xiaotai_net_profiles_t, field, expected)
+PROFILE_RESULT(revision, uint64_t);
+PROFILE_RESULT(scan_sequence, uint64_t);
+PROFILE_RESULT(connect_sequence, uint64_t);
+PROFILE_RESULT(forget_sequence, uint64_t);
+PROFILE_RESULT(rejected_sequence, uint64_t);
+PROFILE_RESULT(scan_error, xiaotai_err_t);
+PROFILE_RESULT(connect_error, xiaotai_err_t);
+PROFILE_RESULT(forget_error, xiaotai_err_t);
+PROFILE_RESULT(current_security, xiaotai_net_security_t);
+PROFILE_RESULT(candidate_security, xiaotai_net_security_t);
+PROFILE_RESULT(count, uint16_t);
+PROFILE_RESULT(scanning, bool);
+PROFILE_RESULT(connecting, bool);
+PROFILE_RESULT(automatic, bool);
+PROFILE_FIELD(xiaotai_net_profile_request_t, revision, uint64_t);
+PROFILE_FIELD(xiaotai_net_profile_request_t, op, xiaotai_net_profile_op_t);
+PROFILE_FIELD(xiaotai_net_profile_request_t, security, xiaotai_net_security_t);
+PROFILE_FIELD(xiaotai_net_profile_request_t, hidden, bool);
+PROFILE_FIELD(xiaotai_net_profile_request_t, allow_current, bool);
+PROFILE_FIELD(xiaotai_net_profile_request_t, credentials, xiaotai_net_credentials_t);
+#undef PROFILE_RESULT
+#undef PROFILE_FIELD
+_Static_assert(sizeof(XIAOTAI_EVENT_NET_PROFILES) == sizeof("net.profiles"), "profile event name");
+_Static_assert(sizeof(xiaotai_net_profiles_t) <= 144 &&
+               sizeof(xiaotai_net_profile_request_t) <= 128, "bounded profiles");
+_Static_assert(_Generic(&xiaotai_net_profiles, xiaotai_err_t (*)(xiaotai_net_profiles_t *): 1,
+                        default: 0), "profile summary signature");
+_Static_assert(_Generic(&xiaotai_net_profile_row, xiaotai_err_t (*)(uint64_t, uint16_t,
+                        xiaotai_net_network_t *, bool *): 1, default: 0), "profile row signature");
+_Static_assert(_Generic(&xiaotai_net_profile_submit, xiaotai_err_t (*)(const xiaotai_net_profile_request_t *): 1,
+                        default: 0), "profile submission signature");
+
 /* Compile-time signature check against frozen live_assembly.h */
 _Static_assert(_Generic(&xiaotai_net_live_snapshot, xiaotai_live_snapshot_fn: 1, default: 0),
                "snapshot signature");
@@ -613,6 +660,7 @@ static void test_live_module_provider(void)
 
 int main(void)
 {
+    assert(strcmp(XIAOTAI_EVENT_NET_PROFILES, "net.profiles") == 0);
     test_provider_and_pre_init();
     test_field_projection_and_truncation();
     test_live_module_provider();

@@ -33,6 +33,12 @@ CHECK(XIAOTAI_UI_ROOM_JOIN_INVITE < 64 && XIAOTAI_UI_REPROVISION < 64 &&
       XIAOTAI_UI_FACTORY_RESET < 64 && XIAOTAI_UI_ROOM_JOIN_ASSIGNED < 64 &&
       XIAOTAI_UI_VIEW_TALKBACK_STOP < 64, "action mask");
 #define UI_ACTION_BIT(a) (UINT64_C(1) << (a))
+CHECK(XIAOTAI_UI_OTA_CHECK == 38 && XIAOTAI_UI_OTA_CONFIRM_INSTALL == 39 &&
+      XIAOTAI_UI_OTA_CANCEL == 40 && XIAOTAI_UI_OTA_RECHECK == 41,
+      "local OTA actions append after v3");
+CHECK((UI_ACTION_BIT(XIAOTAI_UI_OTA_CHECK) | UI_ACTION_BIT(XIAOTAI_UI_OTA_CONFIRM_INSTALL) |
+       UI_ACTION_BIT(XIAOTAI_UI_OTA_CANCEL) | UI_ACTION_BIT(XIAOTAI_UI_OTA_RECHECK)) ==
+      (UINT64_C(15) << 38), "OTA occupies only mask bits 38..41");
 #define UI_V3_ACTIONS_OR                                                                              \
     (UI_ACTION_BIT(XIAOTAI_UI_ROOM_CREATE_OPEN) | UI_ACTION_BIT(XIAOTAI_UI_ROOM_CREATE_PROTECTED) |   \
      UI_ACTION_BIT(XIAOTAI_UI_ROOM_DISCONNECT) | UI_ACTION_BIT(XIAOTAI_UI_CALL_MIC_TOGGLE) |          \
@@ -88,6 +94,39 @@ CHECK(offsetof(xiaotai_ui_snapshot_t, version) == 0 &&
       sizeof(xiaotai_ui_snapshot_t) <= (ALIGNOF(uint64_t) == 8U ? 608U : 600U),
       "snapshot v3 layout and +104B budget");
 CHECK(XIAOTAI_UI_SIGNAL_DISCONNECTED == 0xFFU, "disconnected signal sentinel");
+CHECK(XIAOTAI_UI_OTA_SNAPSHOT_VERSION == 1U && sizeof(xiaotai_ui_ota_snapshot_t) == 88U &&
+      offsetof(xiaotai_ui_ota_snapshot_t, version) == 0 &&
+      offsetof(xiaotai_ui_ota_snapshot_t, size) == 2 &&
+      offsetof(xiaotai_ui_ota_snapshot_t, stage) == 4 &&
+      offsetof(xiaotai_ui_ota_snapshot_t, failure) == 5 &&
+      offsetof(xiaotai_ui_ota_snapshot_t, progress_percent) == 6 &&
+      offsetof(xiaotai_ui_ota_snapshot_t, revision) == 8 &&
+      offsetof(xiaotai_ui_ota_snapshot_t, actions) == 16 &&
+      offsetof(xiaotai_ui_ota_snapshot_t, generation) == 24 &&
+      offsetof(xiaotai_ui_ota_snapshot_t, current_build_number) == 32 &&
+      offsetof(xiaotai_ui_ota_snapshot_t, candidate_build_number) == 36 &&
+      offsetof(xiaotai_ui_ota_snapshot_t, current_version) == 40 &&
+      offsetof(xiaotai_ui_ota_snapshot_t, candidate_version) == 64,
+      "independent OTA v1 layout");
+CHECK(sizeof(((xiaotai_ui_ota_snapshot_t *)0)->revision) == 8 &&
+      sizeof(((xiaotai_ui_ota_snapshot_t *)0)->actions) == 8 &&
+      sizeof(((xiaotai_ui_ota_snapshot_t *)0)->generation) == 8 &&
+      sizeof(((xiaotai_ui_ota_snapshot_t *)0)->current_version) == 24 &&
+      sizeof(((xiaotai_ui_ota_snapshot_t *)0)->candidate_version) == 24,
+      "OTA counters, mask and copied version strings");
+CHECK(XIAOTAI_UI_OTA_IDLE == 0 && XIAOTAI_UI_OTA_CHECKING == 1 &&
+      XIAOTAI_UI_OTA_NO_UPDATE == 2 && XIAOTAI_UI_OTA_AVAILABLE == 3 &&
+      XIAOTAI_UI_OTA_PREPARING == 4 && XIAOTAI_UI_OTA_DOWNLOADING == 5 &&
+      XIAOTAI_UI_OTA_VERIFYING == 6 && XIAOTAI_UI_OTA_COMMITTING == 7 &&
+      XIAOTAI_UI_OTA_WAIT_REBOOT == 8 && XIAOTAI_UI_OTA_TRIAL == 9 &&
+      XIAOTAI_UI_OTA_CONFIRMED == 10 && XIAOTAI_UI_OTA_CANCELLED == 11 &&
+      XIAOTAI_UI_OTA_FAILED == 12, "distinct OTA stages including trial vs confirmed");
+CHECK(XIAOTAI_UI_OTA_FAILURE_NONE == 0 && XIAOTAI_UI_OTA_FAILURE_BUSY == 1 &&
+      XIAOTAI_UI_OTA_FAILURE_OFFLINE == 2 && XIAOTAI_UI_OTA_FAILURE_MISMATCH == 3 &&
+      XIAOTAI_UI_OTA_FAILURE_TIMEOUT == 4 && XIAOTAI_UI_OTA_FAILURE_TRANSFER == 5 &&
+      XIAOTAI_UI_OTA_FAILURE_WRITE == 6 && XIAOTAI_UI_OTA_FAILURE_VERIFY == 7 &&
+      XIAOTAI_UI_OTA_FAILURE_COMMIT == 8 && XIAOTAI_UI_OTA_FAILURE_REBOOT == 9 &&
+      XIAOTAI_UI_OTA_FAILURE_ROLLBACK == 10, "distinct OTA failure codes");
 CHECK(XIAOTAI_UI_AI_IDLE == 0 && XIAOTAI_UI_AI_LISTENING == 1 &&
       XIAOTAI_UI_AI_THINKING == 2 && XIAOTAI_UI_AI_SPEAKING == 3, "ai phases");
 CHECK(XIAOTAI_UI_SPEAKER_NONE == 0 && XIAOTAI_UI_SPEAKER_ASSISTANT == 1 &&
@@ -121,6 +160,7 @@ CHECK(sizeof(((xiaotai_ui_contact_t *)0)->name) == 65, "contact name");
 CHECK(sizeof(&xiaotai_ui_post) > 0, "local post");
 CHECK(sizeof(&xiaotai_ui_post_external) > 0, "external post");
 CHECK(sizeof(&xiaotai_ui_snapshot) > 0, "snapshot");
+CHECK(sizeof(&xiaotai_ui_ota_snapshot) > 0, "OTA snapshot");
 CHECK(sizeof(&xiaotai_ui_contact) > 0, "contact");
 CHECK(sizeof(&xiaotai_ui_find_device) > 0, "device lookup");
 CHECK(sizeof(&xiaotai_ui_room_password_local) > 0, "local room password");
@@ -130,17 +170,24 @@ CHECK(sizeof(&xiaotai_ui_diag_view) > 0, "diag subview");
 CHECK(sizeof(&xiaotai_ui_wechat_contact) > 0, "wechat contact subview");
 CHECK(sizeof(&xiaotai_ui_recent_call) > 0, "recent call subview");
 
-CHECK(XIAOTAI_UI_AI_INTERRUPT == 38 && XIAOTAI_UI_NETWORK_RETRY == 39 &&
-      XIAOTAI_UI_WIFI_SCAN == 40 && XIAOTAI_UI_WIFI_PROFILE == 41 &&
-      XIAOTAI_UI_SOUND_ENABLE == 42 && XIAOTAI_UI_SOUND_COOLDOWN == 43 &&
-      XIAOTAI_UI_SOUND_SPEECH == 44 && XIAOTAI_UI_SOUND_REPLAY == 45 &&
-      XIAOTAI_UI_SOUND_STOP == 46 && XIAOTAI_UI_SOUND_PAGE == 47 &&
-      XIAOTAI_UI_SOUND_REFRESH == 48 && XIAOTAI_UI_WAKE_LEVEL == 49 &&
-      XIAOTAI_UI_OBSERVE == 50 && XIAOTAI_UI_ALERT_ARM == 51 &&
-      XIAOTAI_UI_ALERT_DISARM == 52 && XIAOTAI_UI_ALERT_DISARM < 64, "local controls 38..52");
+CHECK(XIAOTAI_UI_AI_INTERRUPT == 42 && XIAOTAI_UI_NETWORK_RETRY == 43 &&
+      XIAOTAI_UI_WIFI_SCAN == 44 && XIAOTAI_UI_WIFI_PROFILE == 45 &&
+      XIAOTAI_UI_SOUND_CONTROL == 46 && XIAOTAI_UI_OBSERVE == 47 &&
+      XIAOTAI_UI_ALERT_ARM == 48 && XIAOTAI_UI_ALERT_DISARM == 49 &&
+      XIAOTAI_UI_ALERT_DISARM < 64, "optional controls 42..49");
+CHECK(XIAOTAI_UI_SETTING_WAKE_SENSITIVITY == 12 &&
+      XIAOTAI_UI_SETTING_WAKE_SENSITIVITY < 32, "wake sensitivity uses the settings mask");
+CHECK(XIAOTAI_UI_SOUND_ENABLE == 1 && XIAOTAI_UI_SOUND_COOLDOWN == 2 &&
+      XIAOTAI_UI_SOUND_SPEECH == 3 && XIAOTAI_UI_SOUND_REPLAY == 4 &&
+      XIAOTAI_UI_SOUND_STOP == 5 && XIAOTAI_UI_SOUND_REFRESH == 6 &&
+      XIAOTAI_UI_SOUND_REFRESH < 16, "sound controls fit the subcommand mask");
 CHECK(XIAOTAI_UI_WIFI_JOIN == 1 && XIAOTAI_UI_WIFI_FORGET == 3 &&
-      XIAOTAI_UI_WIFI_OPEN == 0 && XIAOTAI_UI_WIFI_UNSUPPORTED == 3, "network selection codes");
-CHECK(XIAOTAI_UI_ALERT_FIRE == 1 && XIAOTAI_UI_ALERT_FALL == 2 &&
+      XIAOTAI_UI_WIFI_OPEN == 0 && XIAOTAI_UI_WIFI_WEP == 1 &&
+      XIAOTAI_UI_WIFI_WPA_PSK == 2 && XIAOTAI_UI_WIFI_WPA2_PSK == 3 &&
+      XIAOTAI_UI_WIFI_WPA_WPA2 == 4 && XIAOTAI_UI_WIFI_WPA3 == 5 &&
+      XIAOTAI_UI_WIFI_WPA2_WPA3 == 6 && XIAOTAI_UI_WIFI_ENTERPRISE == 7 &&
+      XIAOTAI_UI_WIFI_OTHER == 8, "network selection codes");
+CHECK(XIAOTAI_UI_OBSERVATION_SLOTS <= 8 && XIAOTAI_UI_SOUND_TEXT_MAX == UINT16_MAX &&
       XIAOTAI_UI_OBSERVE_ERROR == 4 && XIAOTAI_UI_ALERT_AUTH_LOST == 8 &&
       XIAOTAI_UI_SOUND_COOLING == 8 && XIAOTAI_UI_WAKE_STOPPED == 6, "local status codes");
 #define CHECK_UI_FIELD(type, field, bytes) CHECK(sizeof(((type *)0)->field) == (bytes), #type "." #field)
@@ -157,6 +204,20 @@ CHECK_UI_FIELD(xiaotai_ui_sound_view_t, remaining, 8);
 CHECK_UI_FIELD(xiaotai_ui_sound_result_t, name, 128);
 CHECK_UI_FIELD(xiaotai_ui_sound_text_t, next, 2);
 CHECK_UI_FIELD(xiaotai_ui_sound_text_t, text, 193);
+CHECK_UI_FIELD(xiaotai_ui_wifi_view_t, candidate_security, 1);
+CHECK_UI_FIELD(xiaotai_ui_wifi_view_t, scan_sequence, 8);
+CHECK_UI_FIELD(xiaotai_ui_wifi_view_t, connect_sequence, 8);
+CHECK_UI_FIELD(xiaotai_ui_wifi_row_t, supported, 1);
+CHECK_UI_FIELD(xiaotai_ui_observation_slot_t, event_id, 2);
+CHECK_UI_FIELD(xiaotai_ui_observation_slot_t, score_milli, 2);
+CHECK_UI_FIELD(xiaotai_ui_wake_view_t, sensitivity, 1);
+CHECK_UI_FIELD(xiaotai_ui_sound_view_t, controls, 2);
+CHECK_UI_FIELD(xiaotai_ui_sound_view_t, options_s, 2 * XIAOTAI_UI_COOLDOWN_OPTIONS);
+CHECK_UI_FIELD(xiaotai_ui_sound_result_t, status, 1);
+CHECK_UI_FIELD(xiaotai_ui_sound_result_t, speech_status, 1);
+CHECK_UI_FIELD(xiaotai_ui_local_revisions_t, wake, 8);
+CHECK_UI_FIELD(xiaotai_ui_local_revisions_t, observation, 8);
+CHECK_UI_FIELD(xiaotai_ui_local_revisions_t, sound, 8);
 #undef CHECK_UI_FIELD
 
 CHECK(sizeof(&xiaotai_ui_post_wifi_local) > 0, "xiaotai_ui_post_wifi_local declared");
@@ -172,6 +233,7 @@ CHECK(sizeof(&xiaotai_ui_sound_text) > 0, "xiaotai_ui_sound_text declared");
 #ifdef __cplusplus
 extern "C" {
 #endif
+xiaotai_err_t xiaotai_ui_local_revisions(xiaotai_ui_local_revisions_t *);
 xiaotai_err_t xiaotai_ui_post_wifi_local(const xiaotai_ui_request_t *, const xiaotai_ui_wifi_profile_t *);
 xiaotai_err_t xiaotai_ui_wifi_view(uint64_t, xiaotai_ui_wifi_view_t *);
 xiaotai_err_t xiaotai_ui_wifi_row(uint64_t, uint16_t, xiaotai_ui_wifi_row_t *);
@@ -184,6 +246,7 @@ xiaotai_err_t xiaotai_ui_sound_text(uint64_t, uint16_t, uint8_t, uint8_t, uint16
 xiaotai_err_t xiaotai_ui_post(const xiaotai_ui_request_t *);
 xiaotai_err_t xiaotai_ui_post_external(const xiaotai_ui_request_t *);
 xiaotai_err_t xiaotai_ui_snapshot(xiaotai_ui_snapshot_t *);
+xiaotai_err_t xiaotai_ui_ota_snapshot(xiaotai_ui_ota_snapshot_t *);
 xiaotai_err_t xiaotai_ui_contact(uint64_t, uint16_t, xiaotai_ui_contact_t *);
 xiaotai_err_t xiaotai_ui_find_device(uint64_t, const xiaotai_ui_device_id_t *, uint16_t *);
 xiaotai_err_t xiaotai_ui_room_password_local(uint64_t, xiaotai_ui_room_password_t *);

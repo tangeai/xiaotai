@@ -1343,6 +1343,7 @@ void live_sess_execute_ai_handoff_target_owner(const live_ai_handoff_t *handoff)
             cs = g_live.cloud_session;
             cops = g_live.cloud_ops;
             gen = live_alloc_gen_locked();
+            live_sess_remember_dial_locked(gen, peer_name[0] ? peer_name : peer_id, handoff->video);
             timeout = g_live.config.ring_timeout_ms;
             query = handoff->video ? live_media_ops()->get_preferred_video_mode : NULL;
             ready = true;
@@ -1363,6 +1364,7 @@ void live_sess_execute_ai_handoff_target_owner(const live_ai_handoff_t *handoff)
         if (handoff->video) live_video_call_pair(caps, wechat, true, &up, &down);
         const xiaotai_video_mode_t mode = use_caps ? up : live_sess_preferred_video(query);
         const bool video = mode != XIAOTAI_VIDEO_OFF;
+        live_sess_update_dial_video(gen, video);
         const uint8_t dir = down ? XIAOTAI_CLOUD_SERVICE_VOIP_SENDRECV
                                  : video ? XIAOTAI_CLOUD_SERVICE_VOIP_SENDONLY : XIAOTAI_CLOUD_SERVICE_VOIP_AUDIO;
 
@@ -1414,6 +1416,7 @@ void live_sess_execute_ai_handoff_target_owner(const live_ai_handoff_t *handoff)
         g_live.call_rtc_gen = 0U;
         g_live.answer_timer_id = 0U;
         g_live.answer_deadline_us = xiaotai_time_us() + (int64_t)timeout * 1000;
+        g_live.snap.no_memory = 0U;
         g_live.snap.call = (xiaotai_ui_call_t){
             .generation = gen,
             .state = XIAOTAI_UI_CALL_DIALING,
@@ -2238,23 +2241,16 @@ static void handle_ai_tool_command_owner(uint64_t biz_gen, uint64_t rtc_gen, con
             if (msg->channel != XIAOTAI_AI_WIRE_CHANNEL_DEVICE) {
                 for (uint16_t j = 0U; j < g_live.wechat_entry_count; ++j) {
                     const live_wechat_entry_t *w = &g_live.wechats[j];
-                    const char *wname = w->display_name[0] ? w->display_name : w->contact.name;
-                    bool hit = false;
+                    const char *id = has_id ? msg->target_id : msg->target_name;
+                    const bool id_match = strcmp(w->id, id) == 0 ||
+                                          (w->legacy_first && strcmp(g_live.first_wechat.wx_user_openid, id) == 0);
+                    bool hit = id_match;
                     bool by_name = false;
                     if (has_name) {
                         char norm[65] = {0};
-                        by_name = live_normalize_contact_name(wname, norm, sizeof norm) &&
+                        by_name = live_normalize_contact_name(w->display_name, norm, sizeof norm) &&
                                   strcmp(norm, wanted_name) == 0;
-                        hit = by_name ||
-                              (!has_id && (strcmp(w->id, msg->target_name) == 0 ||
-                                           (!w->has_opaque_ref && strcmp(w->contact.wx_user_openid, msg->target_name) == 0)));
-                        if (hit && has_id && strcmp(w->id, msg->target_id) != 0 &&
-                            (w->has_opaque_ref || strcmp(w->contact.wx_user_openid, msg->target_id) != 0)) {
-                            hit = false;
-                        }
-                    } else {
-                        hit = strcmp(w->id, msg->target_id) == 0 ||
-                              (!w->has_opaque_ref && strcmp(w->contact.wx_user_openid, msg->target_id) == 0);
+                        hit = has_id ? (by_name && id_match) : (by_name || id_match);
                     }
                     if (hit) {
                         ++matches;
@@ -2284,7 +2280,7 @@ static void handle_ai_tool_command_owner(uint64_t biz_gen, uint64_t rtc_gen, con
             } else if (matched_wechat) {
                 const live_wechat_entry_t *w = &g_live.wechats[matched_idx];
                 const bool can_opaque = w->has_opaque_ref && g_live.cloud_ops.voip_call_by_ref != NULL;
-                const bool can_legacy = w->has_voip_route && w->contact.wx_user_openid[0] != '\0' &&
+                const bool can_legacy = w->legacy_first && g_live.first_wechat.wx_user_openid[0] != '\0' &&
                                         g_live.cloud_ops.voip_call != NULL;
                 if (!g_live.cloud_ops.voip_cancel || (!g_live.cloud_ops.voip_call && !g_live.cloud_ops.voip_call_by_ref)) {
                     err_status = "unsupported";
@@ -2293,7 +2289,7 @@ static void handle_ai_tool_command_owner(uint64_t biz_gen, uint64_t rtc_gen, con
                     err_status = "route_unavailable";
                     err_message = "该微信联系人缺少完整呼叫路由信息";
                 } else {
-                    const char *wname = w->display_name[0] ? w->display_name : w->contact.name;
+                    const char *wname = w->display_name;
                     handoff.kind = LIVE_AI_HANDOFF_WECHAT_CALL;
                     handoff.biz_gen = biz_gen;
                     handoff.rtc_gen = rtc_gen;
@@ -2303,7 +2299,7 @@ static void handle_ai_tool_command_owner(uint64_t biz_gen, uint64_t rtc_gen, con
                     if (can_opaque) {
                         handoff.opaque_ref = w->opaque_ref;
                     } else {
-                        handoff.wechat_contact = w->contact;
+                        handoff.wechat_contact = g_live.first_wechat;
                     }
                     live_copy_utf8(handoff.wechat_name, sizeof handoff.wechat_name, wname);
                     handoff.video = msg->media != XIAOTAI_AI_WIRE_MEDIA_AUDIO;

@@ -50,6 +50,10 @@ static xiaotai_err_t change(ui_display_t *d, bool awake, uint32_t now)
         d->power.redraw = true;
     }
     unlock();
+#if XIAOTAI_UI_LVGL
+    if (d->refresh_holder)
+        (void)xiaotai_ui_host_defer_refresh(&d->host, d->refresh_holder, false);
+#endif
     if (d->theme->sleep) d->theme->sleep(d->theme_state, !awake);
     xiaotai_args_t event = {.value = awake ? 0 : 1};
     snprintf(event.text, sizeof(event.text), "%u", (unsigned)d->host.index);

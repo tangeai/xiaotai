@@ -39,6 +39,19 @@ struct xiaotai_cs_same_type<A, A> {
     _Static_assert(_Generic((expr), expected_type: 1, default: 0), #expr " type")
 #endif
 
+/* Check declarations before any redeclaration can mask a missing entry point. */
+typedef xiaotai_err_t (*ordinary_report_fn)(
+    xiaotai_cloud_service_session *, const xiaotai_cloud_service_report_fields *, uint32_t);
+typedef xiaotai_err_t (*signed_rebind_fn)(
+    xiaotai_cloud_service_session *, const xiaotai_cloud_service_report_fields *, uint32_t, uint32_t);
+typedef xiaotai_err_t (*rebind_read_fn)(
+    xiaotai_cloud_service_session *, xiaotai_cloud_service_grant_ref, uint32_t,
+    xiaotai_cloud_service_identity *, bool *);
+CHECK_EXPR_TYPE(&xiaotai_cloud_service_bind_report, ordinary_report_fn);
+CHECK_EXPR_TYPE(&xiaotai_cloud_service_rebind_report, signed_rebind_fn);
+CHECK_EXPR_TYPE(&xiaotai_cloud_service_rebind_read_identity, rebind_read_fn);
+CHECK_FIELD_TYPE(xiaotai_cloud_service_report_fields, identity, const xiaotai_cloud_service_identity *);
+
 /* Binding code expiry contract: carries server exp timestamp and remaining seconds. */
 CHECK_FIELD_TYPE(xiaotai_cloud_service_expiry, known, bool);
 CHECK_FIELD_TYPE(xiaotai_cloud_service_expiry, remaining_ms, uint32_t);
@@ -66,6 +79,11 @@ typedef xiaotai_err_t (*xiaotai_expected_bind_code_fn)(
     xiaotai_cloud_service_session *, char *, size_t, xiaotai_cloud_service_expiry *);
 
 /* Conflicting signatures or missing C linkage must fail in a standalone unit. */
+xiaotai_err_t xiaotai_cloud_service_rebind_report(
+    xiaotai_cloud_service_session *, const xiaotai_cloud_service_report_fields *, uint32_t, uint32_t);
+xiaotai_err_t xiaotai_cloud_service_rebind_read_identity(
+    xiaotai_cloud_service_session *, xiaotai_cloud_service_grant_ref, uint32_t,
+    xiaotai_cloud_service_identity *, bool *);
 xiaotai_err_t xiaotai_cloud_service_wechat_contact_get(
     xiaotai_cloud_service_session *, uint16_t, xiaotai_cloud_service_wechat_entry *);
 xiaotai_err_t xiaotai_cloud_service_voip_call_by_ref(

@@ -966,6 +966,24 @@
         }
       }
     },
+    "launcherWifi": {
+      "description": "Optional read-only launcher fallback when no local Wi-Fi configuration exists. Storage identifiers only, never credential values.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["partition", "namespace", "keys"],
+      "properties": {
+        "partition": {"$ref": "#/$defs/storageSpace"},
+        "namespace": {"$ref": "#/$defs/storageSpace"},
+        "keys": {
+          "description": "Two distinct string key names in order: network name, password.",
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 2,
+          "uniqueItems": true,
+          "items": {"$ref": "#/$defs/storageSpace"}
+        }
+      }
+    },
     "wiring": {
       "description": "ESP-IDF wiring. Omit display on headless boards. Pin -1 denotes a disconnected optional output.",
       "type": "object",
@@ -974,6 +992,7 @@
       "properties": {
         "p4": {"$ref": "#/$defs/p4"},
         "s3": {"$ref": "#/$defs/s3"},
+        "launcher_wifi": {"$ref": "#/$defs/launcherWifi"},
         "buses": {
           "type": "object",
           "additionalProperties": false,
@@ -1009,7 +1028,7 @@
             "display": {
               "type": "object",
               "required": ["driver"],
-              "properties": {"driver": {"enum": ["co5300", "ssd1306", "st7701", "st7789", "st7796"]}},
+              "properties": {"driver": {"enum": ["co5300", "ili9342c", "ssd1306", "st7701", "st7789", "st7796"]}},
               "allOf": [
                 {
                   "if": {"required": ["driver"], "properties": {"driver": {"enum": ["co5300"]}}},
@@ -1020,7 +1039,7 @@
                   "then": {"$ref": "#/$defs/ssd1306"}
                 },
                 {
-                  "if": {"required": ["driver"], "properties": {"driver": {"enum": ["st7789", "st7796"]}}},
+                  "if": {"required": ["driver"], "properties": {"driver": {"$ref": "#/$defs/spiLcdDriver"}}},
                   "then": {"$ref": "#/$defs/lcd"}
                 },
                 {
@@ -1029,10 +1048,25 @@
                 }
               ]
             },
-            "audio": {"oneOf": [
-              {"$ref": "#/$defs/es8311"},
-              {"$ref": "#/$defs/inmp441_max98357a"}
-            ]},
+            "audio": {
+              "type": "object",
+              "required": ["driver"],
+              "properties": {"driver": {"enum": ["aw88298", "es8311", "inmp441_max98357a"]}},
+              "allOf": [
+                {
+                  "if": {"properties": {"driver": {"const": "aw88298"}}},
+                  "then": {"$ref": "#/$defs/aw88298"}
+                },
+                {
+                  "if": {"properties": {"driver": {"const": "es8311"}}},
+                  "then": {"$ref": "#/$defs/es8311"}
+                },
+                {
+                  "if": {"properties": {"driver": {"const": "inmp441_max98357a"}}},
+                  "then": {"$ref": "#/$defs/inmp441_max98357a"}
+                }
+              ]
+            },
             "adc": {"$ref": "#/$defs/es7210"},
             "touch": {"$ref": "#/$defs/gt911"},
             "buttons": {
@@ -1086,8 +1120,8 @@
         "hooks": {
           "type": "array",
           "uniqueItems": true,
-          "items": {"enum": ["init", "amp", "camera_power"]},
-          "description": "Entry points in adjacent board_hooks.c. init runs after I2C opens, amp replaces amp_pin, camera_power supplies DVP power."
+          "items": {"enum": ["init", "amp", "camera_power", "backlight"]},
+          "description": "Entry points in adjacent board_hooks.c. init runs after I2C opens, amp replaces amp_pin, camera_power supplies DVP power, backlight replaces SPI LCD GPIO/PWM control."
         }
       },
       "allOf": [
@@ -1095,7 +1129,11 @@
           "if": {"properties": {"buses": {"properties": {"i2s": {"required": ["rx"]}}}}},
           "then": {"properties": {"devices": {"not": {"required": ["adc"]},
             "properties": {"audio": {"properties": {"driver": {"const": "inmp441_max98357a"}}}}}}},
-          "else": {"properties": {"devices": {"properties": {"audio": {"$ref": "#/$defs/es8311"}}}}}
+          "else": {"properties": {"devices": {"properties": {"audio": {"properties": {"driver": {"enum": ["es8311", "aw88298"]}}}}}}}
+        },
+        {
+          "if": {"properties": {"devices": {"properties": {"audio": {"properties": {"driver": {"const": "aw88298"}}}}}}},
+          "then": {"properties": {"devices": {"required": ["adc"]}}}
         },
         {
           "if": {"properties": {"devices": {"required": ["adc"]}}},
@@ -1141,6 +1179,28 @@
           "then": {"properties": {"devices": {"properties": {"audio": {"required": ["amp_pin"], "properties": {"amp_pin": {"const": -1}}}}}}}
         },
         {
+          "if": {"required": ["hooks"], "properties": {"hooks": {"contains": {"const": "backlight"}}}},
+          "then": {
+            "properties": {
+              "devices": {
+                "required": ["display"],
+                "not": {"required": ["gpio_expander"]},
+                "properties": {"display": {
+                  "properties": {"driver": {"$ref": "#/$defs/spiLcdDriver"}, "backlight_pin": {"const": -1}},
+                  "not": {"anyOf": [
+                    {"required": ["backlight_active_low"]}, {"required": ["backlight_mode"]},
+                    {"required": ["backlight_hz"]}, {"required": ["backlight_timer"]}, {"required": ["backlight_channel"]}
+                  ]}
+                }}
+              }
+            }
+          }
+        },
+        {
+          "if": {"required": ["launcher_wifi"]},
+          "then": {"properties": {"devices": {"properties": {"network": {"properties": {"driver": {"const": "wifi"}}}}}}}
+        },
+        {
           "if": {"required": ["hooks"], "properties": {"hooks": {"contains": {"const": "camera_power"}}}},
           "then": {
             "properties": {
@@ -1153,7 +1213,7 @@
             "properties": {
               "devices": {
                 "required": ["display"],
-                "properties": {"display": {"properties": {"driver": {"enum": ["st7789", "st7796"]}}}}
+                "properties": {"display": {"properties": {"driver": {"$ref": "#/$defs/spiLcdDriver"}}}}
               }
             }
           },
@@ -1578,12 +1638,13 @@
       "then": {"required": ["external_pullup"]},
       "else": {"not": {"required": ["external_pullup"]}}
     },
+    "spiLcdDriver": {"enum": ["ili9342c", "st7789", "st7796"]},
     "lcd": {
       "type": "object",
       "additionalProperties": false,
       "required": ["driver", "cs_pin", "dc_pin", "reset_pin", "backlight_pin", "transfer_pixels"],
       "properties": {
-        "driver": {"enum": ["st7789", "st7796"]},
+        "driver": {"$ref": "#/$defs/spiLcdDriver"},
         "cs_pin": {"oneOf": [
           {"$ref": "#/$defs/pin"},
           {"$ref": "#/$defs/expander_output", "properties": {"active_low": {"const": true}}}
@@ -1624,6 +1685,19 @@
         "touch_mirror_x": ["touch_address"],
         "touch_mirror_y": ["touch_address"],
         "touch_swap_xy": ["touch_address"]
+      }
+    },
+    "aw88298": {
+      "description": "AW88298 output with devices.adc (ES7210) on shared I2S clocks. amp_gain_db is fixed PA gain to compensate, not a volume setting.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["driver", "amp_gain_db", "mic_gain_db"],
+      "properties": {
+        "driver": {"const": "aw88298"},
+        "amp_gain_db": {"type": "integer", "minimum": 0, "maximum": 30},
+        "mic_gain_db": {"type": "integer", "minimum": 0, "maximum": 30},
+        "address": {"$ref": "#/$defs/address", "default": 54},
+        "i2c_hz": {"$ref": "#/$defs/hz"}
       }
     },
     "es8311": {

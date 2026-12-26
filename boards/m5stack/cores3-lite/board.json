@@ -1,16 +1,18 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "id": "m5stack-cores3-lite",
   "vendor": "M5Stack",
   "model": "CoreS3-Lite (K128-Lite)",
   "revision": null,
+  "profile_model": "m5stack-esp32s3-cores3-lite",
   "platform": "esp-idf",
   "target": "esp32s3",
   "sdk": {
     "name": "ESP-IDF",
     "version": "6.1.1"
   },
-  "project_dir": "firmware/esp-idf/esp32s3/m5stack-cores3-lite",
+  "project_dir": "firmware/esp-idf/app",
+  "tier": "T2",
   "capabilities": [
     "aec",
     "audio",
@@ -21,26 +23,43 @@
   ],
   "resources": {
     "flash_bytes": 16777216,
-    "psram_bytes": 8388608
+    "psram_bytes": 8388608,
+    "octal_memory": false
   },
   "evidence": {
     "hardware_ir": "boards/m5stack/cores3-lite/hardware-ir.json"
   },
-  "variants": [
-    {
-      "name": "ili9342c",
-      "default": true,
-      "interaction_profile": "touch-full",
-      "layout_profile": "compact",
-      "peripherals": {
-        "display": {"presence": "required", "kind": "color-lcd", "part": "ILI9342C", "width": 320, "height": 240, "color_bits": 16},
-        "camera": {"presence": "required", "codec": "mjpeg", "part": "GC0308", "width": 320, "height": 240},
-        "microphone": {"presence": "required", "part": "ES7210", "sample_rate_hz": 16000},
-        "speaker": {"presence": "required", "part": "AW88298", "sample_rate_hz": 16000},
-        "touch": {"presence": "required"}
-      }
+  "peripherals": {
+    "display": {"presence": "required", "kind": "color-lcd", "part": "ILI9342C", "width": 320, "height": 240,
+                "color_bits": 16, "count": 1, "full_ui_capable": true},
+    "touch": {"presence": "required", "part": "FT5x06"},
+    "camera": {"presence": "required", "codec": "mjpeg", "part": "GC0308", "width": 320, "height": 240},
+    "microphone": {"presence": "required", "part": "ES7210", "sample_rate_hz": 16000, "channels": 4},
+    "speaker": {"presence": "required", "part": "AW88298", "sample_rate_hz": 16000, "channels": 2}
+  },
+  "keys": [],
+  "wiring": {
+    "s3": {"partition_layout": "legacy-dual-ota"},
+    "hooks": ["init", "backlight", "camera_power"],
+    "buses": {
+      "i2c": {"port": 0, "sda_pin": 12, "scl_pin": 11, "hz": 400000, "pullup": true},
+      "spi": {"spi_host": 2, "sclk_pin": 36, "mosi_pin": 37, "hz": 40000000},
+      "i2s": {"i2s_port": 0, "mclk_pin": 0, "bclk_pin": 34, "ws_pin": 33, "din_pin": 14, "dout_pin": 13,
+              "mclk_multiple": 256, "dma_descriptors": 6, "dma_frames": 240}
+    },
+    "devices": {
+      "display": {"driver": "ili9342c", "cs_pin": 3, "dc_pin": 35, "reset_pin": -1, "spi_mode": 0,
+                  "transfer_pixels": 3200, "bgr": true, "invert": true, "mirror_x": true, "mirror_y": true,
+                  "backlight_pin": -1, "touch_address": 56, "touch_mirror_x": true, "touch_mirror_y": true},
+      "audio": {"driver": "aw88298", "address": 54, "amp_gain_db": 15, "mic_gain_db": 30},
+      "adc": {"driver": "es7210", "addresses": [64], "tdm_slots": 4, "mic_slot": 0, "reference_slot": 1},
+      "camera": {"driver": "dvp", "xclk_pin": -1, "xclk_hz": 24000000, "xclk_timer": 0, "xclk_channel": 0,
+                 "data_pins": [39, 40, 41, 42, 15, 16, 48, 47], "vsync_pin": 46, "href_pin": 38, "pclk_pin": 45,
+                 "sensor_id": 155, "rotation": 2, "buffers": 2},
+      "network": {"driver": "wifi"}
     }
-  ],
+  },
+  "variants": [{"name": "default", "default": true}],
   "migration": {
     "stage": "board-adapter"
   }

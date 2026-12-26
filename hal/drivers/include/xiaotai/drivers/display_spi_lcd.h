@@ -40,7 +40,10 @@ typedef struct {
      * panel. */
     bool touch_mirror_x, touch_mirror_y, touch_swap_xy;
     /* Optional board power switch instead of a GPIO (backlight_pin = -1).
-     * Off during panel setup and at close; any nonzero level turns it on.
+     * With a switch, backlight_pin >= 0 makes create() return
+     * XIAOTAI_ERR_INVALID_ARG; GPIO polarity and PWM settings are ignored.
+     * Off during panel setup and on open rollback / close. on is logical:
+     * 0% is off, 1..100% is on. No XIAOTAI_DISPLAY_DIMMABLE flag.
      * Called synchronously in display operations, never from an interrupt.
      * The board owns backlight_ctx for the lifetime of the display. */
     xiaotai_err_t (*backlight)(void *ctx, bool on);

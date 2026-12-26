@@ -9,7 +9,7 @@
   "sdk": {"name": "ESP-IDF", "version": "6.1"},
   "project_dir": "firmware/esp-idf/esp32c3/xmini-c3-xiaotai",
   "capabilities": ["audio", "buttons", "display", "wifi"],
-  "resources": {"flash_bytes": 16777216, "psram_bytes": null},
+  "resources": {"flash_bytes": 16777216, "ram_bytes": 393216, "psram_bytes": null},
   "tier": "T1",
   "status": "bring-up",
   "peripherals": {

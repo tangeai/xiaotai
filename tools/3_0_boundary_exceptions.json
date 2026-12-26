@@ -159,15 +159,6 @@
   },
   {
     "rule": "CR-05",
-    "path": "boards/espressif/esp-mosaico-v3/board.c",
-    "target": "board.c",
-    "count": 1,
-    "issue": 155,
-    "reason": "手写整板 board.c，待 board.json 支持钩子声明与电源时序",
-    "remove_when": "完成 #155 声明式迁移并移除 board.c"
-  },
-  {
-    "rule": "CR-05",
     "path": "hal/drivers/camera/esp-idf/camera_csi.c",
     "target": "driver/i2c_master.h",
     "count": 1,

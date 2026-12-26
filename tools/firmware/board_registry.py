@@ -19,8 +19,6 @@ COMPANION = "products/companion/product.json"
 # Original board ID -> (schema, manifest, project). An entry only grants
 # access while the project remains on the migration allowlist.
 LEGACY_BOARDS = {
-    "espressif-esp-mosaico-v3": (2, "boards/espressif/esp-mosaico-v3/board.json",
-                                "firmware/esp-idf/esp32s31/mosaico-s31-xiaotai"),
     "xmini-c3-v3": (2, "boards/xmini/c3-v3/board.json",
                       "firmware/esp-idf/esp32c3/xmini-c3-xiaotai"),
     "lckfb-esp32s3": (1, "boards/lckfb/esp32s3/board.json",
@@ -29,7 +27,8 @@ LEGACY_BOARDS = {
                            "firmware/esp-idf/esp32s3/m5stack-cores3-lite"),
 }
 LEGACY_PROJECTS = {path: project for version, path, project in LEGACY_BOARDS.values() if version == 2}
-RAM_LIMITS = {"esp32c6": 512 * 1024}
+# C3: 400 KiB SRAM less 16 KiB cache; IDF main D/IRAM is [0x3FC80000, 0x3FCE0000).
+RAM_LIMITS = {"esp32c3": 384 * 1024, "esp32c6": 512 * 1024}
 
 
 ID_PATTERN = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")

@@ -3,6 +3,11 @@ xiaotai_host_test(ui_core SOURCES ui_core_test.c LINK xiaotai_ui_core)
 xiaotai_host_test(ui_pixels SOURCES ui_pixels_test.c LINK xiaotai_ui_core)
 target_include_directories(ui_pixels PRIVATE "../src")
 
+if(_xt_have_lvgl9)
+    xiaotai_host_test(ui_lvgl_step SOURCES ui_lvgl_step_test.c LINK xiaotai_ui_core)
+    target_include_directories(ui_lvgl_step PRIVATE "../src")
+endif()
+
 if(XIAOTAI_HOST_SANITIZE)
     add_test(NAME app_ui_core_headers_c11
              COMMAND ${CMAKE_C_COMPILER} -std=c11 -pedantic-errors -Wall -Wextra -Werror -fsyntax-only

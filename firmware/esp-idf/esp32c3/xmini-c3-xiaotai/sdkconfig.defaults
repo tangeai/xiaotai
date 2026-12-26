@@ -29,10 +29,7 @@ CONFIG_CODEC_ZL38063_SUPPORT=n
 CONFIG_CODEC_CJC8910_SUPPORT=n
 CONFIG_CODEC_DUMMY_SUPPORT=n
 CONFIG_CODEC_DATA_ADC_SUPPORT=n
-# Network engine (net/): the basic build has no provisioning. Neither the
-# setup access point with its page nor the serial path is built, so leaving the
-# network never opens a setup method (the same as the P4, S31 and S3 builds).
-# CONFIG_XIAOTAI_NET_PROVISION_PORTAL is not set
-# CONFIG_XIAOTAI_NET_PROVISION_SERIAL is not set
+CONFIG_XIAOTAI_NET_PROVISION_PORTAL=y
+CONFIG_XIAOTAI_NET_PROVISION_SERIAL=y
 # Cloud online clock_sync configures 2 NTP servers (ntp.aliyun.com, pool.ntp.org).
 CONFIG_LWIP_SNTP_MAX_SERVERS=2

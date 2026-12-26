@@ -303,6 +303,8 @@ typedef struct {
     uint32_t video_stale;
 #if XIAOTAI_UI_LVGL
     void *lvgl;
+    void *refresh_holder;
+    uint32_t lvgl_delay;
     void *drawing;
     void (*closed_video_release)(void); /* reset owner releases after driver joined */
 #endif

@@ -46,6 +46,10 @@ typedef struct {
     bool require_local_confirm;
     xiaotai_live_binding_expiry_fn on_expiry;
     xiaotai_live_binding_replay_fn on_replay_code;
+    uint32_t (*rebind_generation)(void);
+    uint32_t (*identity_generation)(void);
+    first_replace_fn replace;
+    xiaotai_err_t (*recover)(void);
 } xiaotai_live_binding_env_t;
 
 /* Production environment builder wiring the real cloud_service.h operations. */
@@ -61,22 +65,10 @@ static inline xiaotai_live_binding_env_t xiaotai_live_binding_env_production(
     xiaotai_live_binding_state_fn on_state,
     void *on_state_ctx)
 {
-    static const first_service_t service = {
-        .report = xiaotai_cloud_service_bind_report,
-        .code = xiaotai_cloud_service_bind_code,
-        .open = xiaotai_cloud_service_bind_open,
-        .receive = xiaotai_cloud_service_bind_receive,
-        .read = xiaotai_cloud_service_bind_read_identity,
-        .confirm = xiaotai_cloud_service_bind_confirm,
-        .retry = xiaotai_cloud_service_bind_retry,
-        .close = xiaotai_cloud_service_bind_close,
-        .login = xiaotai_cloud_service_session_login,
-        .clear = xiaotai_cloud_service_identity_clear,
-    };
     return (xiaotai_live_binding_env_t){
         .session = session,
         .fingerprint = fingerprint,
-        .service = &service,
+        .service = first_service_production(),
         .load = load,
         .install = install,
         .hold = hold,
@@ -97,6 +89,8 @@ xiaotai_err_t xiaotai_live_binding_action(uint8_t action, uint64_t generation, b
 xiaotai_err_t xiaotai_live_binding_close_bound(void);
 bool xiaotai_live_binding_close_pending(void);
 xiaotai_err_t xiaotai_live_binding_state(xiaotai_ui_binding_t *out);
+/* Includes manual retries, even after identity invalidation cleared the UI state. */
+uint64_t xiaotai_live_binding_last_generation(void);
 xiaotai_err_t xiaotai_live_binding_expiry(xiaotai_cloud_service_expiry *out);
 xiaotai_err_t xiaotai_live_binding_mark_unbound(void);
 xiaotai_err_t xiaotai_live_binding_recover_login(void);

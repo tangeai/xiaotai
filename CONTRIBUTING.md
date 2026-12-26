@@ -426,7 +426,7 @@ python3 tools/package_validation_firmware.py --board <board-id>
 python3 tools/release_firmware.py --package <实际生成的验证包路径>
 ```
 
-打包脚本目前只支持 `lckfb-esp32s3`、`m5stack-cores3-lite`、`lckfb-bk7258`、`mgkfb-bk7258`。
+打包脚本目前只支持 `lckfb-esp32s3`、`lckfb-bk7258`、`mgkfb-bk7258`。
 其他板用[编译后只写应用的做法](tools/README.md#打包命令不支持的板)。
 
 BK7258 打包命令必须再加 `--beken-build-profile release`，否则工具默认校验开发

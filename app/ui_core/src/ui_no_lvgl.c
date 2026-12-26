@@ -2,6 +2,14 @@
 #include "ui_internal.h"
 
 #if !XIAOTAI_UI_LVGL
+xiaotai_err_t xiaotai_ui_host_defer_refresh(const xiaotai_ui_host_t *host, void *widget, bool defer)
+{
+    (void)host;
+    (void)widget;
+    (void)defer;
+    return XIAOTAI_ERR_NOT_SUPPORTED;
+}
+
 xiaotai_err_t xiaotai_ui_host_painter_ex(const xiaotai_ui_host_t *host, void *widget,
                                          xiaotai_ui_paint_fn_t paint,
                                          xiaotai_ui_paint_prepare_fn_t prepare_fallback, void *ctx)

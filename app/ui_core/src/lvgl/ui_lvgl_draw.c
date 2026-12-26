@@ -308,7 +308,7 @@ static bool paint_now(ui_display_t *d, const painter_t *entry, uint8_t *strip, c
 uint32_t xiaotai_ui_host_paint(const xiaotai_ui_host_t *host, void *widget, const xiaotai_ui_surface_rect_t *areas, size_t count)
 {
     ui_display_t *d = host ? ui_display_at(host->index) : NULL;
-    if (!d || host != &d->host || !widget || !d->drawing || !ui_driver_context(d)) return 0;
+    if (!d || host != &d->host || !widget || !d->drawing || !ui_driver_context(d) || d->refresh_holder) return 0;
     const xiaotai_ui_surface_t *desc = &d->surface;
     painters_t *list = d->drawing;
     const painter_t *entry = find(d, widget);

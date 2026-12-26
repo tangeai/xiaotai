@@ -1,0 +1,9 @@
+# Added on top of sdkconfig.defaults by the optional TiRTC build
+# (XIAOTAI_TIRTC_DIR, CMakeLists.txt): the settings the official TiRTC
+# archive was built with (its contract, net/rtc/sources.json). The ESP32-C3
+# archive is built for picolibc, as the default build; it needs the 1000 Hz
+# tick. The component checks both at configure time and the FreeRTOS sizes at
+# compile time.
+CONFIG_FREERTOS_HZ=1000
+CONFIG_LIBC_PICOLIBC=y
+# CONFIG_LIBC_NEWLIB is not set

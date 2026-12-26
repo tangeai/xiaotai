@@ -73,7 +73,11 @@ endforeach()
 xiaotai_host_test(hal_display_st7701 SOURCES display_st7701_test.c display_st7701_contract.c
                   ../adapters/display_st7701.c ../drivers/st7701/st7701.c
                   LINK xiaotai_hal xiaotai_port INCLUDE ../drivers/include)
+xiaotai_host_test(hal_display_ili9342c_contract SOURCES display_ili9342c_contract.c
+                  INCLUDE_ONLY xiaotai_hal xiaotai_port INCLUDE ../drivers/include)
 xiaotai_host_test(hal_audio_es8311_contract SOURCES audio_es8311_contract.c
+                  INCLUDE_ONLY xiaotai_hal xiaotai_port INCLUDE ../drivers/include)
+xiaotai_host_test(hal_audio_aw88298_contract SOURCES audio_aw88298_contract.c
                   INCLUDE_ONLY xiaotai_hal xiaotai_port INCLUDE ../drivers/include)
 xiaotai_host_test(hal_audio_inmp441_max98357a_contract SOURCES audio_inmp441_max98357a_contract.c
                   INCLUDE_ONLY xiaotai_hal xiaotai_port INCLUDE ../drivers/include)
@@ -91,6 +95,9 @@ xiaotai_host_test(hal_gpio_expander_pca9557 SOURCES gpio_expander_pca9557_test.c
 xiaotai_host_test(hal_button_gpio SOURCES button_gpio_test.c ../adapters/button_gpio.c
                   LINK xiaotai_hal xiaotai_port INCLUDE ../drivers/include)
 target_compile_definitions(hal_button_gpio PRIVATE XIAOTAI_BUTTON_GPIO_TEST=1)
+xiaotai_host_test(hal_ota_writer SOURCES ota_writer_test.c ../adapters/ota_writer.c
+                  INCLUDE_ONLY xiaotai_framework xiaotai_port)
+
 xiaotai_host_test(hal_network_wifi SOURCES network_wifi_test.c ../adapters/network_wifi.c
                   LINK xiaotai_hal xiaotai_port INCLUDE ../drivers/include)
 target_compile_definitions(hal_network_wifi PRIVATE XIAOTAI_NETWORK_WIFI_TEST=1)

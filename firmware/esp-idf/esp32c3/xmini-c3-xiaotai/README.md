@@ -11,7 +11,7 @@
 - 没有 PSRAM：`sdkconfig.defaults` 不开 SPIRAM，按体积优化，Wi-Fi 收包缓冲和 IRAM 优化与 2.x 板一致地收紧；
 - 产品不带插件（T1 一律不带，清单检查 P6 拦）。
 
-服务列表地址是 `menuconfig` 里的 `XIAOTAI_C3_DISCOVERY_URL`（默认产品正式地址，留空跳过 HTTP 检查）。基础版不编配网（门户和串口配网都关）。控制台走芯片的 USB Serial/JTAG。默认不含 TiRTC，可选的 TiRTC 构建和它的内存账本见[使用说明](../../../../docs/boards/xmini-c3-v3/README.md#编译)。
+服务列表地址是 `menuconfig` 里的 `XIAOTAI_C3_DISCOVERY_URL`（默认产品正式地址，留空跳过 HTTP 检查）。默认启用热点网页和串口配网，控制台走芯片的 USB Serial/JTAG。已有 `sdkconfig` 的工程需要确认 `XIAOTAI_NET_PROVISION_PORTAL` 和 `XIAOTAI_NET_PROVISION_SERIAL` 都已开启。可选的 TiRTC 构建和内存账本见[使用说明](../../../../docs/boards/xmini-c3-v3/README.md#编译)。
 
 ## 编译与烧录命令
 

@@ -48,6 +48,7 @@ target_link_options(cloud_live_start PRIVATE
     LINKER:--wrap=xiaotai_mqtt_publish LINKER:--wrap=xiaotai_presence_publish
     LINKER:--wrap=xiaotai_cloud_service_online_start LINKER:--wrap=xiaotai_cloud_service_online_stop
     LINKER:--wrap=xiaotai_cloud_service_session_destroy LINKER:--wrap=first_identity_install
+    LINKER:--wrap=xiaotai_live_set_binding
     LINKER:--wrap=xiaotai_mem_free LINKER:--wrap=xiaotai_live_wipe LINKER:--wrap=xiaotai_run LINKER:--wrap=xiaotai_restart
     LINKER:--wrap=xiaotai_intent_post LINKER:--wrap=xiaotai_task_exit
     LINKER:--wrap=xiaotai_task_create LINKER:--wrap=xiaotai_mem_has_external
@@ -55,7 +56,10 @@ target_link_options(cloud_live_start PRIVATE
     LINKER:--wrap=xiaotai_cloud_service_session_create)
 if(TEST cloud_live_start)
     set_tests_properties(cloud_live_start PROPERTIES LABELS cloud TIMEOUT 30)
-    foreach(case bind_fetch_retry bind_cancel_now bind_expiry bind_cancel bind_reconnect bind_task_retry)
+    add_test(NAME cloud_live_start_ota_health COMMAND cloud_live_start ota_health)
+    set_tests_properties(cloud_live_start_ota_health PROPERTIES LABELS cloud TIMEOUT 30)
+    foreach(case bind_fetch_retry bind_cancel_now bind_expiry bind_cancel bind_reconnect bind_task_retry
+                 issue_160_410 issue_420_replace issue_420_delayed_bound issue_420_save_retry)
         add_test(NAME cloud_live_start_${case} COMMAND cloud_live_start ${case})
         set_tests_properties(cloud_live_start_${case} PROPERTIES LABELS cloud TIMEOUT 40)
     endforeach()
@@ -72,6 +76,7 @@ target_include_directories(cloud_live_start_board_id PRIVATE ../assembly ../src 
 target_link_libraries(cloud_live_start_board_id PRIVATE xiaotai_cloud xiaotai_desk xiaotai_identity xiaotai_media
     xiaotai_framework xiaotai_at)
 target_link_options(cloud_live_start_board_id PRIVATE
+    LINKER:--wrap=xiaotai_live_set_binding
     LINKER:--wrap=xiaotai_hal_live_prepare LINKER:--wrap=xiaotai_net_live_pump_get
     LINKER:--wrap=xiaotai_live_business_install LINKER:--wrap=xiaotai_framework_start
     LINKER:--wrap=xiaotai_mqtt_create LINKER:--wrap=xiaotai_mqtt_create_with_options LINKER:--wrap=xiaotai_mqtt_subscribe

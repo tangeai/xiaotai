@@ -36,8 +36,20 @@ if(ESP_PLATFORM)
         REQUIRES freertos heap log
         PRIV_REQUIRES esp_driver_i2c esp_driver_spi esp_driver_gpio esp_driver_ledc pthread
                       esp_timer esp_hw_support esp_system esp_app_format nvs_flash mbedtls lwip spi_flash
-                      http_parser esp_partition esp_driver_uart esp_driver_usb_serial_jtag esp_http_client
+                      http_parser esp_partition app_update bootloader_support esp_driver_uart esp_driver_usb_serial_jtag esp_http_client
                       ${dsi_priv_requires})
+    if(NOT CMAKE_BUILD_EARLY_EXPANSION AND CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE)
+        partition_table_get_partition_info(slot0 "--partition-type app --partition-subtype ota_0" "size")
+        partition_table_get_partition_info(slot1 "--partition-type app --partition-subtype ota_1" "size")
+        partition_table_get_partition_info(otadata "--partition-type data --partition-subtype ota" "size")
+        if(slot0 AND slot1 AND otadata AND otadata GREATER_EQUAL 8192)
+            target_sources(${COMPONENT_LIB} PRIVATE "${dir}/esp-idf/ota_idf.c")
+            target_compile_definitions(${COMPONENT_LIB} PRIVATE BUS_OTA=1)
+            if(IDF_TARGET MATCHES "^(esp32s3|esp32p4)$")
+                target_compile_definitions(${COMPONENT_LIB} PRIVATE BUS_HASH=1)
+            endif()
+        endif()
+    endif()
     if(CONFIG_SOC_MIPI_DSI_SUPPORTED)
         target_sources(${COMPONENT_LIB} PRIVATE "${dir}/esp-idf/dsi_idf.c")
         target_compile_definitions(${COMPONENT_LIB} PRIVATE BUS_MIPI_DSI=1)
@@ -77,6 +89,11 @@ if(ESP_PLATFORM)
     endif()
     # Nothing calls into esp-idf/cache_arbiter.c; keep its start-up constructor.
     target_link_options(${COMPONENT_LIB} INTERFACE "LINKER:-u,xiaotai_port_cache_arbiter_link")
+    # Native projects own their boot contract. Only the shared board needs this constructor.
+    if(XIAOTAI_GENERATED_BOARD AND CONFIG_IDF_TARGET_ESP32S31)
+        target_sources(${COMPONENT_LIB} PRIVATE "${dir}/esp-idf/boot_s31.c")
+        target_link_options(${COMPONENT_LIB} INTERFACE "LINKER:-u,xiaotai_port_s31_clock_link")
+    endif()
     # The port never logs a URL, a header or a body (xiaotai/port/http.h); the
     # platform client's DEBUG lines print request and response headers. Hold that
     # one source at INFO whatever the project's log level.
@@ -102,7 +119,7 @@ find_package(Threads REQUIRED)
 function(xiaotai_port_host_library name)
     add_library(${name} STATIC ${port_host} ${port_common} ${ARGN})
     target_include_directories(${name} PUBLIC include host/include PRIVATE common)
-    target_compile_definitions(${name} PRIVATE XIAOTAI_CLOCK_TEST_CONTROLS=1)
+    target_compile_definitions(${name} PRIVATE XIAOTAI_CLOCK_TEST_CONTROLS=1 BUS_HASH=1)
     target_link_libraries(${name} PUBLIC Threads::Threads)
     target_compile_features(${name} PUBLIC c_std_11)
 endfunction()

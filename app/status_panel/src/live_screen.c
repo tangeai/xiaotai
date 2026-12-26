@@ -460,11 +460,18 @@ static void label_of_contact(const char *name, unsigned n, char *out, size_t siz
     out[kept] = '\0';
 }
 
-static bool binding_is_foreground(uint8_t state)
+/* Generation 0 has not started binding yet. */
+static bool binding_cancelled(const xiaotai_ui_binding_t *binding)
 {
+    return binding->state == XIAOTAI_UI_UNBOUND && binding->generation != 0U;
+}
+
+static bool binding_is_foreground(const xiaotai_ui_binding_t *binding)
+{
+    const uint8_t state = binding->state;
     return state == XIAOTAI_UI_BIND_WAITING || state == XIAOTAI_UI_BIND_PENDING_CONFIRM ||
            state == XIAOTAI_UI_BIND_SAVING || state == XIAOTAI_UI_BIND_SAVE_FAILED ||
-           state == XIAOTAI_UI_BIND_FAILED;
+           state == XIAOTAI_UI_BIND_FAILED || binding_cancelled(binding);
 }
 
 static void build_setup_view(xiaotai_live_screen_view_t *v, const xiaotai_ui_snapshot_t *snap)
@@ -539,6 +546,11 @@ static void build_binding_view(xiaotai_live_screen_view_t *v, const xiaotai_ui_s
         set_line(v, 1U, XIAOTAI_LIVE_INK_BAD, "保存失败，未激活身份");
         set_button(v, 0U, "重试", BTN_BIND_RETRY, true, false);
         break;
+    case XIAOTAI_UI_UNBOUND:
+        set_line(v, 1U, XIAOTAI_LIVE_INK_PLAIN, "已取消绑定");
+        if (snap->actions & (UINT64_C(1) << XIAOTAI_UI_BIND_RETRY))
+            set_button(v, 0U, "重试", BTN_BIND_RETRY, true, false);
+        break;
     default:
         set_line(v, 1U, XIAOTAI_LIVE_INK_BAD, "绑定失败，请重试");
         set_button(v, 0U, "重试", BTN_BIND_RETRY, true, false);
@@ -577,9 +589,10 @@ static void build_compact_view(const xiaotai_live_screen_t *s, const xiaotai_ui_
         set_line(v, 0, XIAOTAI_LIVE_INK_PLAIN, status);
         if (compact_text(snap->setup_name)) wrap_lines(s, v, 1, 2, XIAOTAI_LIVE_INK_PLAIN, snap->setup_name);
         if (compact_text(snap->setup_address)) wrap_lines(s, v, 3, 3, XIAOTAI_LIVE_INK_PLAIN, snap->setup_address);
-    } else if (binding_is_foreground(snap->binding.state)) {
+    } else if (binding_is_foreground(&snap->binding)) {
         const char *status = "BIND FAILED";
         switch (snap->binding.state) {
+        case XIAOTAI_UI_UNBOUND: status = "BIND CANCELLED"; break;
         case XIAOTAI_UI_BIND_WAITING:
             status = "BIND CODE";
             set_line(v, 1, XIAOTAI_LIVE_INK_PLAIN, snap->binding.code[0] ? snap->binding.code : "------");
@@ -640,10 +653,11 @@ static void build_eye_view(const xiaotai_live_screen_t *s, const xiaotai_ui_snap
         detail = snap->setup_name;
         guide = "手机连接热点";
         address = snap->setup_address;
-    } else if (binding_is_foreground(snap->binding.state)) {
+    } else if (binding_is_foreground(&snap->binding)) {
         status = "绑定设备";
         detail = "";
         switch (snap->binding.state) {
+        case XIAOTAI_UI_UNBOUND: guide = "已取消绑定"; break;
         case XIAOTAI_UI_BIND_WAITING:
             detail = snap->binding.code;
             guide = "小程序输入绑定码";
@@ -689,7 +703,7 @@ static void build_view(const xiaotai_live_screen_t *s, const xiaotai_ui_snapshot
         build_setup_view(v, snap);
         return;
     }
-    if (binding_is_foreground(snap->binding.state)) {
+    if (binding_is_foreground(&snap->binding)) {
         build_binding_view(v, snap);
         return;
     }
@@ -1030,7 +1044,7 @@ static bool call_video_display_eligible(const xiaotai_live_screen_t *s, const xi
 {
     if (!s || !snap) return false;
     if (s->config.dual_eyes || compact_panel(&s->config)) return false;
-    if (snap->provisioning != XIAOTAI_UI_SETUP_OFF || binding_is_foreground(snap->binding.state)) return false;
+    if (snap->provisioning != XIAOTAI_UI_SETUP_OFF || binding_is_foreground(&snap->binding)) return false;
     if (snap->call.ringing != 0U || snap->call.state != XIAOTAI_UI_CALL_TALKING) return false;
     if (snap->call_video_dir == XIAOTAI_UI_CALL_VIDEO_SENDRECV ||
         snap->call_video_dir == XIAOTAI_UI_CALL_VIDEO_RECVONLY) {
@@ -1253,7 +1267,7 @@ xiaotai_err_t xiaotai_live_screen_draw_snapshot(xiaotai_live_screen_t *screen, c
 
     if (screen->page == 2U && snap->room.state == XIAOTAI_UI_SESSION_ACTIVE &&
         (snap->ptt != 0U || screen->room_mic_latched) &&
-        (snap->provisioning != XIAOTAI_UI_SETUP_OFF || binding_is_foreground(snap->binding.state) ||
+        (snap->provisioning != XIAOTAI_UI_SETUP_OFF || binding_is_foreground(&snap->binding) ||
          (snap->call.state != XIAOTAI_UI_CALL_IDLE && snap->call.state != XIAOTAI_UI_CALL_RINGING))) {
         (void)release_room_mic_for_leave(screen, snap);
     }
@@ -1441,7 +1455,7 @@ xiaotai_err_t xiaotai_live_screen_touch(xiaotai_live_screen_t *screen, uint16_t 
     if (hit) *hit = true;
 
     if (action >= BTN_TAB0 && action < BTN_TAB0 + XIAOTAI_LIVE_SCREEN_TABS) {
-        if (snap->provisioning == XIAOTAI_UI_SETUP_OFF && !binding_is_foreground(snap->binding.state)) {
+        if (snap->provisioning == XIAOTAI_UI_SETUP_OFF && !binding_is_foreground(&snap->binding)) {
             const uint8_t prev_page = screen->page;
             const uint8_t next_page = (uint8_t)(action - BTN_TAB0);
             screen->page = next_page;
@@ -1982,7 +1996,7 @@ static bool binding_takes_keys(const xiaotai_ui_snapshot_t *snap)
 {
     return snap->provisioning == XIAOTAI_UI_SETUP_OFF &&
            (snap->binding.state == XIAOTAI_UI_BIND_WAITING || snap->binding.state == XIAOTAI_UI_BIND_FAILED ||
-            snap->binding.state == XIAOTAI_UI_BIND_SAVE_FAILED);
+            snap->binding.state == XIAOTAI_UI_BIND_SAVE_FAILED || binding_cancelled(&snap->binding));
 }
 
 static xiaotai_key_ctx_t snapshot_key_ctx(const xiaotai_ui_snapshot_t *snap)
@@ -1990,7 +2004,7 @@ static xiaotai_key_ctx_t snapshot_key_ctx(const xiaotai_ui_snapshot_t *snap)
     if (snap->provisioning != XIAOTAI_UI_SETUP_OFF) return XIAOTAI_KEY_CTX_PROVISIONING;
     if (binding_takes_keys(snap)) return XIAOTAI_KEY_CTX_IDLE; /* the standby holds; see dispatch for clicks */
     if (snap->binding.state == XIAOTAI_UI_BIND_PENDING_CONFIRM) return XIAOTAI_KEY_CTX_BIND_CONFIRM;
-    if (binding_is_foreground(snap->binding.state)) return XIAOTAI_KEY_CTX_PROVISIONING;
+    if (binding_is_foreground(&snap->binding)) return XIAOTAI_KEY_CTX_PROVISIONING;
     if (call_answerable(&snap->call)) return XIAOTAI_KEY_CTX_RINGING;
     if (snap->call.state != XIAOTAI_UI_CALL_IDLE) return XIAOTAI_KEY_CTX_IN_CALL;
     if (snap->room.state == XIAOTAI_UI_SESSION_ACTIVE) return XIAOTAI_KEY_CTX_ROOM_ACTIVE;
@@ -2058,7 +2072,8 @@ static xiaotai_err_t dispatch_gesture_event(const xiaotai_ui_snapshot_t *snap, x
 
     if (binding_takes_keys(snap)) {
         if (ev->key == XIAOTAI_KEY_ID_MAIN && ev->kind == XIAOTAI_KEY_GESTURE_SHORT &&
-            snap->binding.state != XIAOTAI_UI_BIND_WAITING) {
+            snap->binding.state != XIAOTAI_UI_BIND_WAITING &&
+            (!binding_cancelled(&snap->binding) || (snap->actions & (UINT64_C(1) << XIAOTAI_UI_BIND_RETRY)))) {
             return post_with_acted(XIAOTAI_UI_BIND_RETRY, snap->binding.generation, 0U, 0U, acted);
         }
         return XIAOTAI_OK;

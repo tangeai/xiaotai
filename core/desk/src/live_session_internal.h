@@ -167,6 +167,8 @@ void live_sess_retry_answer_lease_owner(void);
 void live_sess_retry_voip_access_owner(void);
 void live_sess_call_start_pump_owner(uint64_t rtc_gen);
 void live_sess_start_answer_owner(uint64_t gen);
+void live_sess_remember_dial_locked(uint64_t gen, const char *peer, bool video);
+void live_sess_update_dial_video(uint64_t gen, bool video);
 void live_sess_publish_dial_failure(uint64_t gen);
 void live_sess_continue_dial_with_lease_owner(uint64_t gen, uint64_t book_gen, uint16_t index, uint8_t action);
 void live_sess_start_dial_owner(uint64_t book_gen, uint16_t index, uint8_t action);
