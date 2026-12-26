@@ -59,6 +59,8 @@ static struct {
     bool saw_panel_init;
     bool saw_disp_on;
     bool fail_panel_init;
+    bool fail_touch;
+    unsigned touch_removes, draws;
     int gpio42_level;
     unsigned gpio42_configs;
     unsigned ledc_calls;
@@ -289,7 +291,9 @@ esp_err_t esp_lcd_panel_disp_on_off(esp_lcd_panel_handle_t panel, bool on)
 
 esp_err_t esp_lcd_panel_draw_bitmap(esp_lcd_panel_handle_t panel, int x0, int y0, int x1, int y1, const void *color)
 {
-    (void)panel; (void)x0; (void)y0; (void)x1; (void)y1; (void)color;
+    assert(panel && color && !x0 && !y0 && x1 == 1 && y1 == 1);
+    assert(s_hw.saw_disp_on && s_hw.pca_output == 0x04u && s_hw.gpio42_level == 1);
+    ++s_hw.draws;
     return ESP_OK;
 }
 
@@ -302,12 +306,18 @@ esp_err_t i2c_master_bus_add_device(i2c_master_bus_handle_t bus, const i2c_devic
     return ESP_OK;
 }
 
-esp_err_t i2c_master_bus_rm_device(i2c_master_dev_handle_t dev) { (void)dev; return ESP_OK; }
+esp_err_t i2c_master_bus_rm_device(i2c_master_dev_handle_t dev)
+{
+    assert((uintptr_t)dev == 0x4001u);
+    ++s_hw.touch_removes;
+    return ESP_OK;
+}
 
 esp_err_t i2c_master_transmit_receive(i2c_master_dev_handle_t dev, const uint8_t *tx, size_t tx_size,
                                       uint8_t *rx, size_t rx_size, int timeout_ms)
 {
     (void)dev; (void)tx; (void)tx_size; (void)timeout_ms;
+    if (s_hw.fail_touch) return ESP_FAIL;
     memset(rx, 0x11, rx_size);
     return ESP_OK;
 }
@@ -347,6 +357,18 @@ xiaotai_err_t xiaotai_i2c_bus_esp_transmit(xiaotai_i2c_bus_t *bus, void *dev, co
     return pca9557_register_write(tx, tx_size);
 }
 
+static xiaotai_err_t fail_after_first_draw(void *ctx, const xiaotai_display_handles_t *h, bool *released)
+{
+    const xiaotai_display_t *d = ctx;
+    assert(h->touch_error == XIAOTAI_FAIL && !h->touch && s_hw.touch_removes == 1);
+    assert(d->desc.touch && h->swap_xy && h->mirror_x && !h->mirror_y);
+    const xiaotai_rect_t area = {.width = 1, .height = 1};
+    const uint16_t pixel = 0;
+    assert(d->present(d->self, &area, &pixel) == XIAOTAI_OK);
+    *released = true;
+    return XIAOTAI_ERR_NO_MEM;
+}
+
 int main(void)
 {
     const xiaotai_board_ops_t *board = xiaotai_board_selected();
@@ -376,8 +398,15 @@ int main(void)
     assert(s_hw.gpio42_level == 1);
     assert(s_hw.ledc_calls == 0u);
 
-    /* Phase 3: Normal open selects LCD_CS after panel_reset, completes ST7789 init, keeps GPIO42 OFF until set_backlight. */
+    /* A missing FT5x06 still allows first scanout. Binder failure releases CS before retry. */
     s_hw.fail_panel_init = false;
+    s_hw.fail_touch = true;
+    assert(disp->open_bound);
+    assert(disp->open_bound(disp->self, fail_after_first_draw, (void *)disp) == XIAOTAI_ERR_NO_MEM);
+    assert(s_hw.draws == 1 && s_hw.touch_removes == 1 && s_hw.pca_output == 0x05u);
+
+    /* Phase 3: Normal open selects LCD_CS after panel_reset, completes ST7789 init, keeps GPIO42 OFF until set_backlight. */
+    s_hw.fail_touch = false;
     s_hw.saw_spi_init = s_hw.saw_panel_io = s_hw.saw_panel_reset = s_hw.saw_panel_init = s_hw.saw_disp_on = false;
     assert(disp->open(disp->self, NULL) == XIAOTAI_OK);
     assert(s_hw.saw_spi_init && s_hw.saw_panel_io && s_hw.saw_panel_reset && s_hw.saw_panel_init && s_hw.saw_disp_on);
