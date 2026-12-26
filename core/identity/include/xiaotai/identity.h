@@ -4,10 +4,8 @@
  *
  * The identity is what the platform issued when the device was bound: a device
  * id and a device key, plus an optional client id. It lives in persistent
- * storage in the layout the deployed firmware of this product already uses
- * (xiaotai_identity_config_t); this component reads and writes that layout
- * unchanged, so a device keeps its binding across the firmware change and can
- * still be rolled back.
+ * storage in the deployed layout (xiaotai_identity_config_t). For rollback
+ * after an interrupted signed re-binding, see the recovery contract below.
  *
  * The binding generation is a counter of "which binding is this": it advances
  * whenever the binding stops being the one callers knew (the server unbound the
@@ -117,6 +115,51 @@ typedef enum {
      * It has no client id. */
     XIAOTAI_IDENTITY_LAYOUT_RECORD,
 } xiaotai_identity_layout_t;
+
+/* Signed re-binding: persistence contract (not a first bind or a reset).
+ * Keep the old identity for signing. Until a complete, valid replacement
+ * arrives, cancellation, timeout, disconnect or power loss leaves every
+ * identity entry unchanged. Reject invalid candidates with
+ * XIAOTAI_ERR_INVALID_ARG. Serialize replacement and WAL replay exclusively
+ * against other identity jobs; refuse conflicting re-bind requests with
+ * XIAOTAI_ERR_BUSY, without queuing or calling done.
+ *
+ * RECORD: atomically overwrite "identity" in its deployed format; never stage
+ * or probe a staging key. STRINGS only: reserve one blob "rebind_wal" in the
+ * configured namespace. Its 395 bytes are a little-endian uint32 version 1,
+ * device_id[65], secret[257], client_id[65] (terminated, zero-filled tails,
+ * only client_id may be empty), then a little-endian CRC-32/ISO-HDLC over
+ * the preceding 391 bytes. Protect and wipe copies as for the device key.
+ *
+ * 1. Commit the blob, read it back, validate size, version, fields and
+ *    checksum and compare with the candidate before touching primary keys.
+ *    A durable valid blob commits the decision to roll forward, even if
+ *    interrupted before verification. Cancellation cannot undo it.
+ * 2. Write device_id, secret, client_id in that order (including an empty
+ *    client_id), then perform the existing endpoint and identity_v1 erases.
+ *    Keep all deployed formats and precedence; never write an identity_v1.
+ * 3. After successful commit and matching primary readback, immediately
+ *    erase and commit removal of the blob. Only then publish the new identity
+ *    and report success. Replay is idempotent, including cleanup of already
+ *    absent entries; replay alone does not advance the generation.
+ *
+ * STRINGS init and reload: check the blob before reading the primary keys. Only
+ * absence permits normal loading. Validate a present blob and repeat steps
+ * 2-3 even if the strings look complete. Never fall back to a possibly mixed
+ * set. Stop on any error, including cleanup failure; do not discard pending
+ * data or stage another candidate. Propagate storage errors or use
+ * XIAOTAI_ERR_INVALID_RESPONSE for malformed data or readback mismatch.
+ * Init exposes UNREADABLE regardless of storage_error_unbound; failed jobs
+ * retain the previous runtime identity and generation. Require successful
+ * reload before another save; a cached read cannot prove a failed commit.
+ * Recommit and verify uncertain writes before proceeding.
+ *
+ * Explicit exception: both local reset APIs must also remove the STRINGS
+ * blob, even if invalid, after the normal erases and before reporting
+ * durable absence. Failure to remove it fails the reset. A server unbind
+ * is never such a reset. Older firmware ignores the blob and cannot recover
+ * a partial update. After interruption, finish recovery on firmware that
+ * supports this contract before downgrading. */
 
 /* The server compares the fingerprint as text, so every product keeps the
  * spelling its devices were bound with. */
