@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 from pathlib import Path
 import sys
@@ -48,6 +49,31 @@ ROWS = (
     (PORT, "port/sys", "touch_ui call api media hal drivers/button_gpio eventlog"),
     (BASE, "port/sys port/mem port/clock port/kv port/log", "touch_ui call api media hal drivers/button_gpio"),
 )
+
+
+class PublicMediaSurface(unittest.TestCase):
+    def check_value_headers(self, compiler, standard, language):
+        def check(header, code):
+            return subprocess.run([compiler, standard, "-Wall", "-Werror", "-fsyntax-only",
+                                   "-I", str(REPO / "core/media/include"), "-x", language, "-"],
+                                  input=f'#include "xiaotai/{header}.h"\n' * 2 + code,
+                                  capture_output=True, text=True)
+
+        for header in ("media_observation", "media_analysis"):
+            with self.subTest(header=header):
+                ok = check(header, "xiaotai_media_observation_t event;")
+                self.assertEqual(ok.returncode, 0, ok.stderr)
+                denied = check(header, "void f(void) { (void)xiaotai_media_stop(1, 0); }")
+                self.assertNotEqual(denied.returncode, 0)
+                self.assertIn("xiaotai_media_stop", denied.stderr)
+
+    @unittest.skipUnless(shutil.which("cc"), "requires a host C compiler")
+    def test_image_header_exposes_values_but_no_control(self):
+        self.check_value_headers("cc", "-std=c11", "c")
+
+    @unittest.skipUnless(shutil.which("c++"), "requires a host C++ compiler")
+    def test_image_header_exposes_values_but_no_control_cpp(self):
+        self.check_value_headers("c++", "-std=c++17", "c++")
 
 
 class Fixture(unittest.TestCase):
@@ -236,6 +262,23 @@ class BoundaryMatrix(Fixture):
                         file.unlink()
                         expected = [] if allowed else [("CR-01", 1)]
                         self.assertEqual([(f.rule, f.line) for f in hits], expected)
+
+    def test_analysis_and_observation_visibility(self):
+        plugin = "core/media_plugins/demo/src/worker.c"
+        for name in ("media_analysis", "media_observation"):
+            header = f"xiaotai/{name}.h"
+            full = f"core/media/include/{header}"
+            write(self.root, full)
+            # The plugin receives values through the analysis header only.
+            # Business code can consume observations but cannot borrow pixels.
+            for path in (APP, CORE, ARB, NET, MEDIA, HAL, DRIVER, PORT, BASE, BOOT, ADAPTER, plugin):
+                allowed = path == MEDIA or path == (plugin if name == "media_analysis" else CORE)
+                for include in (f'"{header}"', f'<{header}>', f'"{full}"', f'<{full}>'):
+                    self.probe(path, f"#include {include}", allowed)
+        for include in ('"../../media/include/xiaotai/media_analysis.h"',
+                        '"../media/include/xiaotai/media_analysis.h"',
+                        '<include/../../media/include/xiaotai/media_analysis.h>'):
+            self.probe("core/desk/src/worker.c", f"#include {include}")
 
     def test_media_include_cannot_escape_managed_prefix(self):
         for path, name in ((CORE, "media_frame"), (NET, "media_control")):
