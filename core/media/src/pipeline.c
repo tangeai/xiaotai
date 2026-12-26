@@ -302,6 +302,23 @@ xiaotai_media_status_t xiaotai_media_set_capture(uint64_t g, bool transmit)
     return leave(XIAOTAI_MEDIA_OK);
 }
 
+xiaotai_media_status_t xiaotai_media_flush_playback(uint64_t g)
+{
+    if (!g) return XIAOTAI_MEDIA_INVALID;
+    if (!atomic_load(&initialized)) return XIAOTAI_MEDIA_STATE;
+    CONTROL();
+    media_session_t *s = active;
+    if (!s || g != s->generation || s->phase != RUNNING || !s->cfg.playback) return leave(XIAOTAI_MEDIA_STATE);
+
+    /* Submit copies whole packets under this lock. Keep arrivals after this
+     * point, even while the worker is finishing an admitted device write. */
+    s->head = s->queued = s->count = 0;
+    s->prime_deadline = 0;
+    s->flush_pending = true;
+    while (s->flush_pending) media_pause_locked();
+    return leave(XIAOTAI_MEDIA_OK);
+}
+
 xiaotai_media_status_t xiaotai_media_request_key(uint64_t g)
 {
     CONTROL();

@@ -729,6 +729,16 @@ static xiaotai_media_status_t fm_start(uint64_t generation)
     return g_media.start_status;
 }
 
+static uint64_t flushed_gen;
+static unsigned flush_calls;
+
+static xiaotai_media_status_t fm_flush_playback(uint64_t generation)
+{
+    ++flush_calls;
+    flushed_gen = generation;
+    return XIAOTAI_MEDIA_OK;
+}
+
 static xiaotai_media_status_t fm_set_capture(uint64_t generation, bool transmit)
 {
     (void)generation;
@@ -773,6 +783,7 @@ static const xiaotai_live_media_ops_t k_fake_media_ops = {
     .prepare_profile = fm_prepare,
     .start = fm_start,
     .set_capture = fm_set_capture,
+    .flush_playback = fm_flush_playback,
     .request_key = fm_request_key,
     .set_output = fm_set_output,
     .get_output = fm_get_output,
@@ -2122,6 +2133,12 @@ static void test_reg_ai_connect_reject_ended_fail_and_0x2100(void)
     assert(strstr(g_cloud.last_cmd_payload, "\"codec\":\"g711a\"") != NULL);
     assert(snap_now().ai.state == XIAOTAI_UI_SESSION_CONNECTING);
 
+    /* Ignore interruption before the platform accepts this session. */
+    const char *interrupt = "{\"method\":\"interrupt\"}";
+    const unsigned before = flush_calls;
+    feed_ai_cmd(rtc_gen3, XIAOTAI_AI_WIRE_COMMAND, interrupt);
+    settle();
+    assert(flush_calls == before);
     /* Extract request id and deliver ACCEPTED reply -> transitions to ACTIVE and starts pump! */
     char req_id[XIAOTAI_AI_WIRE_REQUEST_ID_MAX];
     assert(extract_json_id(g_cloud.last_cmd_payload, req_id));
@@ -2155,6 +2172,16 @@ static void test_reg_ai_connect_reject_ended_fail_and_0x2100(void)
     s = snap_now();
     assert(strcmp(s.ai_text, "你好，小钛！") == 0);
     assert(strcmp(s.ai_emotion, "happy") == 0);
+
+    /* Normal completion keeps the tail, a late interrupt cannot flush a newer session. */
+    feed_ai_cmd(rtc_gen3, XIAOTAI_AI_WIRE_COMMAND, "{\"method\":\"round_end\"}");
+    feed_ai_cmd(rtc_gen3 - 1U, XIAOTAI_AI_WIRE_COMMAND, interrupt);
+    settle();
+    assert(flush_calls == before);
+    feed_ai_cmd(rtc_gen3, XIAOTAI_AI_WIRE_COMMAND, interrupt);
+    settle();
+    assert(flush_calls == before + 1U && flushed_gen == rtc_gen3);
+    assert(snap_now().ai.state == XIAOTAI_UI_SESSION_ACTIVE);
 
     /* AI_STOP sends 0x2100 end_session and returns cleanly to IDLE without incrementing last_failures. */
     xiaotai_ui_request_t stop = make_req(XIAOTAI_UI_AI_STOP, s.ai.generation);

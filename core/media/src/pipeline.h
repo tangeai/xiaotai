@@ -84,6 +84,7 @@ typedef struct {
     uint16_t *queue;
     unsigned capacity, queued;
     int64_t prime_deadline;
+    bool flush_pending;
     xiaotai_playback_policy_t policy;
     xiaotai_h264_profile_t profile;
     xiaotai_media_diagnostics_t diag;

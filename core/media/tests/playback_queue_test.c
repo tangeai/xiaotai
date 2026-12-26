@@ -11,6 +11,7 @@
 #include "xiaotai/port/os.h"
 #undef NDEBUG
 #include <assert.h>
+#include <pthread.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
@@ -29,6 +30,7 @@ static atomic_bool external_ram;
 static atomic_size_t largest_bulk;
 static xiaotai_signal_t entered, resume;
 static atomic_bool hold;
+static bool unpaced;
 static int16_t played[PLAYED_MAX], expected[PLAYED_MAX];
 static atomic_size_t played_count;
 static size_t expected_count;
@@ -62,14 +64,15 @@ static xiaotai_err_t play(void *p, void *data, size_t bytes)
 static const xiaotai_audio_output_t *board_out(void *p, size_t i)
 {
     (void)p;
-    static const xiaotai_audio_output_t speaker = {
+    static xiaotai_audio_output_t speaker = {
         .desc = {.rate_hz = 16000, .channels = 1, .encoding = XIAOTAI_AUDIO_PCM16},
-        .info = {.max_write_frames = 160, .flags = XIAOTAI_AUDIO_OUTPUT_PACED},
+        .info = {.max_write_frames = 160},
         .open = ok_part,
         .close = ok_part,
         .write = play,
         .set_volume = set_volume,
     };
+    speaker.info.flags = unpaced ? 0 : XIAOTAI_AUDIO_OUTPUT_PACED;
     return i ? NULL : &speaker;
 }
 
@@ -162,11 +165,83 @@ static void burst(uint64_t generation, bool external, size_t capacity, size_t bl
     assert(xiaotai_media_bridge_close(&reference));
 }
 
+/* Only a flush can make space: the first device write is still blocked.
+ * Submit the first new packet before letting that write return. */
+static void *refill(void *arg)
+{
+    uint64_t g = *(uint64_t *)arg;
+    xiaotai_frame_result_t result;
+    do {
+        result = submit(g, 91, PACKET);
+        if (result == XIAOTAI_FRAME_AGAIN) xiaotai_delay_ms(1);
+    } while (result == XIAOTAI_FRAME_AGAIN);
+    assert(result == XIAOTAI_FRAME_OK);
+    xiaotai_signal_give(&resume);
+    return NULL;
+}
+
+static void interrupt_playback(uint64_t g, xiaotai_playback_policy_t policy)
+{
+    atomic_store(&played_count, 0);
+    expected_count = 0;
+    xiaotai_media_bridge_init(&reference);
+    assert(!xiaotai_media_bridge_open(&reference));
+    unpaced = policy == XIAOTAI_PLAYBACK_CONTINUOUS;
+    assert(queue_bytes(g, policy));
+    assert(xiaotai_media_flush_playback(g) == XIAOTAI_MEDIA_STATE);
+    assert(!xiaotai_media_start(g));
+    assert(!xiaotai_media_flush_playback(g));
+    atomic_store(&hold, true);
+    assert(submit(g, 1, PACKET) == XIAOTAI_FRAME_OK);
+    assert(xiaotai_signal_take(&entered, 3000));
+    xiaotai_frame_result_t result;
+    do {
+        result = submit(g, 2, PACKET);
+    } while (result == XIAOTAI_FRAME_OK);
+    assert(result == XIAOTAI_FRAME_AGAIN);
+    assert(xiaotai_media_flush_playback(g + 1) == XIAOTAI_MEDIA_STATE);
+    assert(submit(g, 3, PACKET) == XIAOTAI_FRAME_AGAIN);
+
+    expected_count = 160; /* Only the first hardware write survives. */
+    assert(xiaotai_media_bridge_close(&reference));
+    assert(!xiaotai_media_bridge_open(&reference));
+    pthread_t producer;
+    assert(!pthread_create(&producer, NULL, refill, &g));
+    assert(!xiaotai_media_flush_playback(g));
+    assert(!pthread_join(producer, NULL));
+    if (policy == XIAOTAI_PLAYBACK_CONTINUOUS) {
+        xiaotai_delay_ms(30); /* Re-prime instead of playing or padding. */
+        assert(atomic_load(&played_count) == 160);
+    }
+    wait_played();
+    xiaotai_media_diagnostics_t diag;
+    assert(!xiaotai_media_get_diagnostics(g, &diag) && !diag.audio_drops);
+    assert(!xiaotai_media_stop(g, 1000));
+    unpaced = false;
+    if (policy == XIAOTAI_PLAYBACK_CONTINUOUS) {
+        for (size_t i = expected_count; i < atomic_load(&played_count); ++i) assert(!played[i]);
+    } else {
+        assert(atomic_load(&played_count) == expected_count);
+    }
+    assert(!memcmp(played, expected, expected_count * sizeof *played));
+    assert(xiaotai_media_bridge_close(&reference));
+    assert(xiaotai_media_flush_playback(g) == XIAOTAI_MEDIA_STATE);
+}
+
 int main(void)
 {
     assert(xiaotai_hal_init() == XIAOTAI_OK);
     assert(!xiaotai_signal_init(&entered) && !xiaotai_signal_init(&resume));
     uint64_t generation = 0;
+    assert(xiaotai_media_flush_playback(0) == XIAOTAI_MEDIA_INVALID);
+    const xiaotai_media_config_t silent = {.decode_audio = true};
+    assert(!xiaotai_media_prepare(++generation, &silent));
+    assert(!xiaotai_media_start(generation));
+    assert(xiaotai_media_flush_playback(generation) == XIAOTAI_MEDIA_STATE);
+    assert(!xiaotai_media_stop(generation, 1000));
+    interrupt_playback(++generation, XIAOTAI_PLAYBACK_DEFAULT);
+    interrupt_playback(++generation, XIAOTAI_PLAYBACK_BURST);
+    interrupt_playback(++generation, XIAOTAI_PLAYBACK_CONTINUOUS);
 
     /* Boards with external RAM keep 20 s, 320000 bytes. */
     burst(++generation, true, BURST_EXTERNAL, PACKET);
