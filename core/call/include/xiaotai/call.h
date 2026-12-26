@@ -48,6 +48,7 @@
 #include <stdint.h>
 
 #include "xiaotai/framework.h"
+#include "xiaotai/media_control.h"
 #include "xiaotai/port/err.h"
 #include "xiaotai/rtc_backend.h"
 
@@ -149,6 +150,31 @@ typedef struct {
  * missing device_id with a backend or a string beyond its limit;
  * XIAOTAI_ERR_INVALID_STATE while the module runs. */
 xiaotai_err_t xiaotai_call_configure(const xiaotai_call_config_t *config);
+
+struct xiaotai_cloud_service_session;
+struct xiaotai_cloud_service_access_ref;
+
+/* [glue] Configure once before framework start, in place of call_configure.
+ * Copy the options and borrow the session until module shutdown. A null
+ * config or session, or an unknown mode, returns XIAOTAI_ERR_INVALID_ARG.
+ * Mixing configurations or configuring while running returns XIAOTAI_ERR_INVALID_STATE. */
+typedef struct {
+    struct xiaotai_cloud_service_session *session;
+    xiaotai_video_mode_t video_mode; /* OFF for voice only */
+    uint32_t ring_timeout_ms; /* zero selects 45000 */
+} xiaotai_call_cloud_config_t;
+xiaotai_err_t xiaotai_call_configure_cloud(const xiaotai_call_cloud_config_t *config);
+
+/* [owner] Same admission, session output and BUSY rules as announce and dial.
+ * Copy the call_info reference before returning. A null reference on dial
+ * selects LISTEN. Announce requires a reference for DIAL upon acceptance.
+ * Missing required input returns XIAOTAI_ERR_INVALID_ARG, missing cloud
+ * configuration XIAOTAI_ERR_INVALID_STATE. The serial worker connects once
+ * after READY. Admission does not imply connection or extend reference validity. */
+xiaotai_err_t xiaotai_call_announce_ref(const char *peer, const struct xiaotai_cloud_service_access_ref *ref,
+                                        uint32_t *session);
+xiaotai_err_t xiaotai_call_dial_ref(const char *peer, const struct xiaotai_cloud_service_access_ref *ref,
+                                    uint32_t *session);
 
 /* [glue] The module, named "call", ranked 3 (an "ai" module ranks 1). */
 const xiaotai_module_t *xiaotai_call_module(void);

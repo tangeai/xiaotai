@@ -39,6 +39,25 @@ struct xiaotai_cs_same_type<A, A> {
     _Static_assert(_Generic((expr), expected_type: 1, default: 0), #expr " type")
 #endif
 
+/* Existing subscribers require the exact v5 payload size. */
+typedef struct {
+    uint64_t generation;
+    xiaotai_cloud_service_rtc_state state;
+    xiaotai_err_t result;
+} rtc_v5_layout;
+typedef xiaotai_cloud_service_rtc_event rtc_event;
+typedef xiaotai_cloud_service_rtc_ended_event rtc_ended;
+CHECK(sizeof(rtc_event) == sizeof(rtc_v5_layout), "RTC v5 size");
+CHECK(offsetof(rtc_event, generation) == 0 &&
+      offsetof(rtc_event, state) == offsetof(rtc_v5_layout, state) &&
+      offsetof(rtc_event, result) == offsetof(rtc_v5_layout, result), "RTC v5 offsets");
+CHECK_FIELD_TYPE(rtc_ended, event, rtc_event);
+CHECK_FIELD_TYPE(rtc_ended, reason, xiaotai_cloud_service_rtc_end_reason);
+CHECK(offsetof(rtc_ended, event) == 0 && offsetof(rtc_ended, reason) == sizeof(rtc_event),
+      "ENDED detail preserves the complete event prefix");
+CHECK(XIAOTAI_CLOUD_SERVICE_RTC_END_UNKNOWN == 0, "missing detail has no inferred cause");
+CHECK(sizeof(xiaotai_cloud_service_access_ref) == 2 * sizeof(uint64_t), "access reference layout");
+
 /* Check declarations before any redeclaration can mask a missing entry point. */
 typedef xiaotai_err_t (*ordinary_report_fn)(
     xiaotai_cloud_service_session *, const xiaotai_cloud_service_report_fields *, uint32_t);

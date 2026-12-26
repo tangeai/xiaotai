@@ -23,6 +23,21 @@
 #include "xiaotai/port/os.h"
 #include "xiaotai/rtc_loopback.h"
 
+/* Compile only. Neither cloud entry point needs to be linked here. */
+typedef struct xiaotai_cloud_service_access_ref access_ref;
+typedef struct xiaotai_cloud_service_session *cloud_session;
+_Static_assert(_Generic(((xiaotai_call_cloud_config_t *)0)->session, cloud_session: 1, default: 0) &&
+               _Generic(((xiaotai_intercom_cloud_config_t *)0)->session, cloud_session: 1, default: 0),
+               "both modules borrow the cloud session");
+_Static_assert(_Generic(((xiaotai_call_cloud_config_t *)0)->video_mode, xiaotai_video_mode_t: 1, default: 0),
+               "call video uses the media control mode");
+typedef xiaotai_err_t (*call_ref_fn)(const char *, const access_ref *, uint32_t *);
+typedef xiaotai_err_t (*join_ref_fn)(const char *, const access_ref *);
+_Static_assert(_Generic(&xiaotai_call_announce_ref, call_ref_fn: 1, default: 0) &&
+               _Generic(&xiaotai_call_dial_ref, call_ref_fn: 1, default: 0) &&
+               _Generic(&xiaotai_intercom_join_ref, join_ref_fn: 1, default: 0),
+               "cloud entries accept opaque references");
+
 #define CHECK(condition)                                                                  \
     do {                                                                                  \
         if (!(condition)) {                                                               \
