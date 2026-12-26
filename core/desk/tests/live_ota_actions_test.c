@@ -19,6 +19,22 @@ static atomic_uint queries, downloads, aborts, writes;
 static xiaotai_cloud_ota_result answer;
 static uint64_t last_generation;
 static xiaotai_signal_t wake, paused;
+static atomic_uint observations, boot_result;
+static atomic_llong observed_at;
+
+static xiaotai_ota_boot_result_t read_boot(const xiaotai_ota_release_t *running)
+{
+    assert(!xiaotai_on_owner() && !xiaotai_quiesced());
+    assert(!strcmp(running->version, "3.0.9") && running->build_number == 7);
+    const int64_t now = xiaotai_time_us();
+    const int64_t before = atomic_exchange(&observed_at, now);
+    assert(!before || now - before >= 1000000);
+    xiaotai_ota_boot_result_t result = boot_result;
+    ++observations;
+    return result;
+}
+
+static const xiaotai_ota_observer_t observer = {.read = read_boot};
 
 xiaotai_err_t __real_xiaotai_run(void (*fn)(void *), void *ctx);
 xiaotai_err_t __wrap_xiaotai_run(void (*fn)(void *), void *ctx)
@@ -121,7 +137,7 @@ static void start(void)
 {
     assert(xiaotai_live_set_online(true, 1) == XIAOTAI_OK);
     assert(xiaotai_live_set_binding(&(xiaotai_ui_binding_t){.state = XIAOTAI_UI_BOUND}) == XIAOTAI_OK);
-    live_ota_start(session, &writer, &local);
+    live_ota_start(session, &writer, &observer, &local);
 }
 
 static void pause_owner(void *ctx)
@@ -164,6 +180,58 @@ static void submit(xiaotai_ui_ota_snapshot_t v, uint8_t action)
         xiaotai_delay_ms(1);
     }
     assert(err == XIAOTAI_OK);
+}
+
+static void boot_results(const xiaotai_framework_config_t *fw)
+{
+    const unsigned checks = queries;
+    const xiaotai_ota_boot_result_t neutral[] = {
+        XIAOTAI_OTA_BOOT_UNSUPPORTED, XIAOTAI_OTA_BOOT_NORMAL, XIAOTAI_OTA_BOOT_UNKNOWN
+    };
+    for (size_t i = 0; i < sizeof neutral / sizeof neutral[0]; ++i) {
+        observed_at = observations = 0;
+        boot_result = neutral[i];
+        assert(!xiaotai_framework_start(fw));
+        assert(wait_stage(XIAOTAI_UI_OTA_IDLE).actions == (UINT64_C(1) << XIAOTAI_UI_OTA_CHECK));
+        assert(observations == 1);
+        live_ota_stop();
+        xiaotai_framework_reset();
+        xiaotai_live_reset();
+    }
+
+    observed_at = observations = 0;
+    boot_result = XIAOTAI_OTA_BOOT_TRIAL_PENDING;
+    assert(!xiaotai_framework_start(fw));
+    xiaotai_ui_ota_snapshot_t trial = wait_stage(XIAOTAI_UI_OTA_TRIAL);
+    assert(!trial.actions && !trial.failure && !trial.candidate_version[0]);
+    xiaotai_ui_request_t old = req(XIAOTAI_UI_OTA_CHECK, trial.generation);
+    assert(xiaotai_ui_post(&old) == XIAOTAI_ERR_INVALID_STATE);
+    reject_task = true; /* A missed observation must not unlock installation. */
+    /* A failed confirmation leaves the same trial pending, not a success. */
+    for (int i = 0; i < 4000 && observations < 2; ++i) xiaotai_delay_ms(1);
+    assert(!reject_task && observations == 2 && wait_stage(trial.stage).revision == trial.revision);
+    boot_result = XIAOTAI_OTA_BOOT_TRIAL_CONFIRMED;
+    xiaotai_ui_ota_snapshot_t v = wait_stage(XIAOTAI_UI_OTA_CONFIRMED);
+    assert(v.generation != trial.generation && observations == 3 && queries == checks);
+    assert(xiaotai_ui_post(&old) == XIAOTAI_ERR_INVALID_STATE);
+    assert(wait_stage(v.stage).revision == v.revision);
+    answer = XIAOTAI_CLOUD_OTA_NO_UPDATE;
+    submit(v, XIAOTAI_UI_OTA_CHECK);
+    assert(wait_stage(XIAOTAI_UI_OTA_NO_UPDATE).generation != v.generation && observations == 3);
+    live_ota_stop();
+    xiaotai_framework_reset();
+    xiaotai_live_reset();
+
+    observed_at = observations = 0;
+    boot_result = XIAOTAI_OTA_BOOT_ROLLED_BACK;
+    assert(!xiaotai_framework_start(fw));
+    v = wait_stage(XIAOTAI_UI_OTA_FAILED);
+    assert(v.failure == XIAOTAI_UI_OTA_FAILURE_ROLLBACK && !v.candidate_version[0]);
+    submit(v, XIAOTAI_UI_OTA_RECHECK);
+    assert(!wait_stage(XIAOTAI_UI_OTA_NO_UPDATE).failure && observations == 1);
+    live_ota_stop();
+    xiaotai_framework_reset();
+    xiaotai_live_reset();
 }
 
 int main(void)
@@ -290,6 +358,8 @@ int main(void)
     xiaotai_framework_reset();
     live_ota_stop();
     xiaotai_live_reset();
+    no_slot = false;
+    boot_results(&fw);
     xiaotai_signal_deinit(&wake);
     xiaotai_signal_deinit(&paused);
     return 0;

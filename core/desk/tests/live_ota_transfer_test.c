@@ -12,6 +12,7 @@ struct xiaotai_cloud_service_session { int id; };
 static struct xiaotai_cloud_service_session session;
 static const uint8_t payload[] = {1, 2, 3, 4, 5, 6, 7};
 static const xiaotai_cloud_ota_candidate candidate = {
+    .firmware_version = "3.0.42", .build_number = 98765,
     .generation = 1, .image_bytes = sizeof(payload), .sha256 = {7, 8, 9}
 };
 
@@ -20,6 +21,9 @@ static struct {
     xiaotai_ota_writer_caps_t caps;
     xiaotai_cloud_ota_result cloud;
     xiaotai_err_t begin_error, write_error, verify_error, stage_error;
+    xiaotai_err_t record_error;
+    unsigned records;
+    bool expect_record, expire_commit, expire_record;
     unsigned begins, downloads, writes, verifies, stages, aborts, sleeps, cleanup;
     uint32_t accepted, budget, first_offset, first_size;
     int64_t now;
@@ -63,7 +67,8 @@ static bool notify(live_ota_step_t step, uint8_t percent, void *ctx)
         assert(percent == 100 && !f.verifies);
         f.verifying = true;
     } else {
-        assert(step == LIVE_OTA_COMMITTING && f.verifies == 1 && !f.stages);
+        assert(step == LIVE_OTA_COMMITTING && f.verifies == 1 && !f.stages && !f.committing);
+        if (f.expire_commit) f.now += 600000000;
         f.committing = true;
     }
     return (int)step != f.cancel_step || percent < f.cancel_percent;
@@ -108,9 +113,21 @@ static xiaotai_err_t verify(xiaotai_ota_txn_t *txn, uint32_t ms)
     return f.verify_error;
 }
 
+static xiaotai_err_t record(xiaotai_ota_txn_t *txn, const xiaotai_ota_release_t *release)
+{
+    assert(txn == &f.txn && txn->active && !f.aborts && !f.stages && !f.records);
+    assert(f.committing && f.verifies == 1 && !f.verify_error && !f.expire_commit);
+    assert(!memcmp(release->version, candidate.firmware_version, sizeof(release->version)));
+    assert(release->build_number == candidate.build_number);
+    ++f.records;
+    if (f.expire_record) f.now += 600000000;
+    return f.record_error;
+}
+
 static xiaotai_err_t stage(xiaotai_ota_txn_t *txn)
 {
     assert(txn == &f.txn && txn->active && !f.aborts && f.committing);
+    assert(f.records == f.expect_record);
     ++f.stages;
     if (!f.stage_error) txn->active = 0;
     return f.stage_error;
@@ -139,14 +156,23 @@ xiaotai_cloud_ota_result __wrap_xiaotai_cloud_ota_download(
     return f.cloud;
 }
 
-static void run(live_ota_result_t expected)
+static void run_with(live_ota_result_t expected, const xiaotai_ota_observer_t *observer)
 {
     const xiaotai_ota_writer_t writer = {query, begin, write_block, verify, stage, discard};
-    live_ota_result_t result = live_ota_transfer(&session, &candidate, &writer, notify, &f);
+    f.expect_record = observer && observer->record &&
+        (expected == LIVE_OTA_STAGED || expected == LIVE_OTA_COMMIT_ERROR || f.expire_record);
+    live_ota_result_t result = live_ota_transfer(&session, &candidate, &writer, observer, notify, &f);
     assert(result == expected && !f.txn.active);
+    assert(f.records == f.expect_record);
     assert(f.aborts == (f.begins && !f.begin_error && result != LIVE_OTA_STAGED
                         ? f.abort_failures + 1 : 0));
     assert(f.stages == (result == LIVE_OTA_COMMIT_ERROR || result == LIVE_OTA_STAGED));
+}
+
+static void run(live_ota_result_t expected)
+{
+    const xiaotai_ota_observer_t observer = {.record = record};
+    run_with(expected, &observer);
 }
 
 int main(void)
@@ -154,6 +180,23 @@ int main(void)
     reset();
     run(LIVE_OTA_STAGED);
     assert(f.writes == 4 && f.percent == 100 && f.downloads == 1);
+    reset();
+    run_with(LIVE_OTA_STAGED, NULL);
+    reset();
+    run_with(LIVE_OTA_STAGED, &(xiaotai_ota_observer_t){0});
+    reset();
+    f.record_error = XIAOTAI_ERR_NOT_SUPPORTED;
+    run(LIVE_OTA_STAGED);
+    reset();
+    f.record_error = XIAOTAI_ERR_TIMEOUT;
+    run(LIVE_OTA_STAGED);
+    reset();
+    f.expire_commit = true;
+    run(LIVE_OTA_TIMEOUT);
+    reset();
+    f.expire_record = true;
+    f.abort_failures = 2;
+    run(LIVE_OTA_TIMEOUT);
     reset();
     f.caps.max_image_bytes--;
     run(LIVE_OTA_MISMATCH);
@@ -210,6 +253,8 @@ int main(void)
     assert(!f.committing);
     reset();
     f.stage_error = XIAOTAI_FAIL;
+    f.record_error = XIAOTAI_FAIL;
+    f.abort_failures = 2;
     run(LIVE_OTA_COMMIT_ERROR);
     reset();
     f.cancel_step = LIVE_OTA_DOWNLOADING;
