@@ -719,14 +719,15 @@ void live_sess_ai_exec_io_op(live_ai_io_op_t *op)
         post_ai_handoff_done(op->biz_gen, op->rtc_gen, reply_failed);
         break;
     }
-    case LIVE_AI_IO_HANDOFF_DIAL: {
+    case LIVE_CALL_DIAL: {
         bool valid = false;
         bool still_open_offline = false;
         live_lock_acquire();
         const bool same_dial = !g_live.ai_io_stopping &&
                                g_live.snap.call.state == XIAOTAI_UI_CALL_DIALING &&
                                g_live.snap.call.generation == op->biz_gen;
-        valid = same_dial && g_live.cloud_online && g_live.online_gen == op->online_gen;
+        valid = same_dial && g_live.cloud_online && g_live.online_gen == op->online_gen &&
+                !live_sess_deadline_expired(g_live.answer_deadline_us);
         still_open_offline = same_dial && !valid;
         if (!valid && !still_open_offline) g_live.ai_handoff_target_inflight = false;
         live_lock_release();
@@ -1321,6 +1322,7 @@ void live_sess_execute_ai_handoff_target_owner(const live_ai_handoff_t *handoff)
 
         live_lock_acquire();
         if (!g_live.ai_io_stopping && !live_sess_system_busy_locked() && g_live.cloud_online &&
+            !g_live.ai_handoff_target_inflight && !g_live.ai_handoff_target_done_pending &&
             g_live.online_gen == handoff->online_gen &&
             g_live.has_cloud_ops && g_live.cloud_session != NULL &&
             !live_sess_foreground_open_locked() && !g_live.call_lease.active &&
@@ -1445,29 +1447,8 @@ void live_sess_execute_ai_handoff_target_owner(const live_ai_handoff_t *handoff)
         live_publish_locked();
         live_lock_release();
 
-        uint32_t tid = 0U;
-        if (xiaotai_timer_start(timeout, live_sess_on_answer_timeout, (void *)(uintptr_t)gen, &tid) != XIAOTAI_OK) {
-            live_lock_acquire();
-            g_live.ai_handoff_target_inflight = false;
-            live_lock_release();
-            live_sess_finish_call_owner(gen, XIAOTAI_UI_CLOUD_FAILED, true);
-            live_sess_leave_operation();
-            return;
-        }
-        live_lock_acquire();
-        if (g_live.snap.call.generation == gen && g_live.snap.call.state == XIAOTAI_UI_CALL_DIALING) {
-            g_live.answer_timer_id = tid;
-            tid = 0U;
-        }
-        live_lock_release();
-        if (tid != 0U) {
-            xiaotai_timer_cancel(tid);
-            live_sess_leave_operation();
-            return;
-        }
-
         live_ai_io_op_t op = {
-            .kind = LIVE_AI_IO_HANDOFF_DIAL,
+            .kind = LIVE_CALL_DIAL,
             .biz_gen = gen,
             .rtc_gen = 0U,
             .online_gen = online,
@@ -1485,16 +1466,7 @@ void live_sess_execute_ai_handoff_target_owner(const live_ai_handoff_t *handoff)
             memcpy(op.handoff.peer_id, peer_id, sizeof op.handoff.peer_id);
         }
 
-        const xiaotai_err_t qerr = live_sess_enqueue_ai_io(&op);
-        xiaotai_live_wipe(&op, sizeof op);
-        if (qerr != XIAOTAI_OK) {
-            live_lock_acquire();
-            g_live.ai_handoff_target_inflight = false;
-            live_lock_release();
-            live_sess_finish_call_owner(gen, XIAOTAI_UI_CLOUD_FAILED, true);
-        } else {
-            live_sess_arm_drain_retry_owner();
-        }
+        live_sess_queue_dial_owner(&op, timeout);
         live_sess_leave_operation();
         return;
     }
@@ -1707,6 +1679,9 @@ void live_sess_flush_pending_ai_handoff_target_owner(void)
                              : (same_call_open && g_live.snap.call.state == XIAOTAI_UI_CALL_DIALING &&
                                 g_live.cloud_online && g_live.online_gen == online_gen &&
                                 g_live.has_cloud_ops && cs != NULL);
+        const bool expired = same_call_open && g_live.snap.call.state == XIAOTAI_UI_CALL_DIALING &&
+                             live_sess_deadline_expired(g_live.answer_deadline_us);
+        if (expired) still_valid = false;
         if (!still_valid) {
             /* If the call is still holding its pre-acquired ③ lease (e.g. offline or
              * online_gen changed while dial was in-flight), release it cleanly! */
@@ -1739,7 +1714,7 @@ void live_sess_flush_pending_ai_handoff_target_owner(void)
 
         if (!still_valid) {
             if (release_stale_call) {
-                live_sess_finish_call_owner(biz_gen, XIAOTAI_UI_CLOUD_FAILED, true);
+                live_sess_finish_call_owner(biz_gen, expired ? XIAOTAI_UI_ANSWER_TIMEOUT : XIAOTAI_UI_CLOUD_FAILED, true);
             }
             if (need_cancel_voip && live_sess_flush_voip_cancel() == XIAOTAI_ERR_BUSY) {
                 live_sess_arm_drain_retry_owner();
