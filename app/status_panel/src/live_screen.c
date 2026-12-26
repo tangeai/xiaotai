@@ -1706,6 +1706,8 @@ xiaotai_err_t xiaotai_live_screen_touch(xiaotai_live_screen_t *screen, uint16_t 
         }
         return post_action(XIAOTAI_UI_VIEW_OPEN, 0U, 0U, 0U);
     case BTN_MORE: {
+        /* The displayed contacts no longer match the next dial target, even if snapshot reads stall. */
+        screen->dirty = true;
         const uint16_t next = (uint16_t)(screen->contacts_from + CONTACTS_SHOWN);
         if (next < snap->device_count) {
             screen->contacts_from = next;
