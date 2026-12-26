@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: MIT
 # Source-less ESP-IDF aggregator component for the 3.0 shared live entry
-# (include/xiaotai/esp_app.h). The single strong upper-layer definition of
-# xiaotai_esp_app_start() lives in core/cloud/assembly/live_start.c
-# (static target xiaotai_live_start).
+# (include/xiaotai/esp_app.h). Exactly one component supplies the entry.
 if(NOT ESP_PLATFORM)
     return()
 endif()
@@ -27,6 +25,10 @@ idf_component_register(
 if(NOT CMAKE_BUILD_EARLY_EXPANSION)
     if(NOT TARGET xiaotai_live_start)
         message(FATAL_ERROR "xiaotai_esp_app: xiaotai_live_start target missing (check xiaotai_cloud evaluation order)")
+    endif()
+    if(CONFIG_XIAOTAI_COMPANION_START)
+        target_compile_definitions(xiaotai_live_start PRIVATE XIAOTAI_CUSTOM_LIVE_ENTRY=1)
+        target_link_libraries(${COMPONENT_LIB} INTERFACE idf::xiaotai_companion_ui)
     endif()
     set(live_link_deps
         idf::xiaotai_hal

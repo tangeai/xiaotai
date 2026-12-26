@@ -2311,6 +2311,8 @@ void xiaotai_app_start(const char *url, void (*boot)(void))
     atomic_fetch_or(&s_boot_health, s_last_err == XIAOTAI_OK ? BOOT_STARTED : BOOT_FAILED);
 }
 
+#ifndef XIAOTAI_CUSTOM_LIVE_ENTRY
 void xiaotai_esp_app_start(const char *url, void (*boot)(void)) {
     xiaotai_app_start(url, boot);
 }
+#endif

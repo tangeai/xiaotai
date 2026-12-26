@@ -47,12 +47,33 @@ endif()
 if(XIAOTAI_PRODUCT_TIER STREQUAL "T1" AND NOT "TOUCH" IN_LIST XIAOTAI_PRODUCT_NEEDS)
     set(XIAOTAI_STATUS_PANEL_CJK OFF)
 endif()
+set(COMPONENTS main)
+if(XIAOTAI_BOARD_ID STREQUAL "waveshare-esp32p4-touch-lcd-43c-v10" AND
+   XIAOTAI_PRODUCT_ID STREQUAL "companion")
+    list(APPEND COMPONENTS xiaotai_companion_ui)
+    list(APPEND XIAOTAI_COMPONENTS xiaotai_ui_core xiaotai_theme_lcd_kit
+         xiaotai_theme_lcd480 xiaotai_companion_ui)
+    list(APPEND SDKCONFIG_DEFAULTS "${XIAOTAI_ROOT}/firmware/esp-idf/app/sdkconfig.companion")
+
+    # Pin LVGL 9.5.0 and let IDF register it once as an external component.
+    include(FetchContent)
+    FetchContent_Declare(lvgl
+        URL https://codeload.github.com/lvgl/lvgl/tar.gz/85aa60d18b3d5e5588d7b247abf90198f07c8a63
+        URL_HASH SHA256=b32747cf6568d86a5cb9d30f53970bec1c7a322cb624c4158d4b0e348324146b
+        DOWNLOAD_DIR "${CMAKE_BINARY_DIR}/downloads"
+        DOWNLOAD_NAME lvgl-9.5.0.tar.gz
+        SOURCE_DIR "${CMAKE_BINARY_DIR}/external/lvgl"
+        SOURCE_SUBDIR idf_component_only)
+    FetchContent_MakeAvailable(lvgl)
+endif()
 xiaotai_components(${XIAOTAI_COMPONENTS})
 set(EXTRA_COMPONENT_DIRS ${XIAOTAI_COMPONENT_DIRS})
+if("xiaotai_companion_ui" IN_LIST COMPONENTS)
+    list(APPEND EXTRA_COMPONENT_DIRS "${lvgl_SOURCE_DIR}")
+endif()
 if(NOT XIAOTAI_GENERATED_BOARD)
     list(APPEND EXTRA_COMPONENT_DIRS "${XIAOTAI_REPO}/${XIAOTAI_BOARD_DIR}")
 endif()
-set(COMPONENTS main)
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
 project(xiaotai_app)
 if(XIAOTAI_P4_PARTITION_LAYOUT STREQUAL "factory-dual-ota")
