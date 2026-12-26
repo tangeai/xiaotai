@@ -82,3 +82,15 @@ The SHA-256 values cover the upstream source archives. Run `sha256sum <filename>
 - Use the `libjpeg` API for JPEG decoding with the TurboJPEG API and command-line tools disabled. Retain `LICENSE.md`, `README.ijg` and the required Independent JPEG Group acknowledgment.
 
   > This software is based in part on the work of the Independent JPEG Group.
+
+### System shared libraries
+
+The embedded Linux HTTP client uses `libcurl >= 7.85` from the target system. The reference system uses OpenSSL for TLS and cJSON for JSON parsing. Cross-compile with the SDK headers and shared libraries that match the target system. This repository does not distribute these libraries or a CA bundle.
+
+The table identifies the versions in the reference SDK and the SHA-256 hashes of their upstream source archives. Obtain hashes of the shared libraries from the system vendor. Deploy compatible versions maintained by the vendor.
+
+| Source and version | Applicable license | SHA-256 |
+| --- | --- | --- |
+| [libcurl 8.4.0](https://curl.se/download/curl-8.4.0.tar.xz) | [curl](https://github.com/curl/curl/blob/curl-8_4_0/COPYING) | `16c62a9c4af0f703d28bda6d7bbf37ba47055ad3414d70dec63e2e6336f2a82d` |
+| [OpenSSL 1.1.1v](https://github.com/openssl/openssl/releases/download/OpenSSL_1_1_1v/openssl-1.1.1v.tar.gz) | [OpenSSL](https://github.com/openssl/openssl/blob/OpenSSL_1_1_1v/LICENSE) | `d6697e2871e77238460402e9362d47d18382b15ef9f246aba6c7bd780d38a6b0` |
+| [cJSON 1.7.15](https://github.com/DaveGamble/cJSON/archive/refs/tags/v1.7.15.tar.gz) | [MIT](https://github.com/DaveGamble/cJSON/blob/v1.7.15/LICENSE) | `5308fd4bd90cef7aa060558514de6a1a4a0819974a26e6ed13973c5f624c24b2` |
