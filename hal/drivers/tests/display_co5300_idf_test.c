@@ -13,6 +13,7 @@
 #include "i2c_bus_esp.h"
 #include "xiaotai/drivers/display_co5300.h"
 #include "xiaotai/port/mem.h"
+#include "display_dma_idf.h"
 
 static int s_token;
 static xiaotai_i2c_bus_t *const s_bus = (xiaotai_i2c_bus_t *)(void *)&s_token;
@@ -20,7 +21,8 @@ static xiaotai_i2c_bus_t *const s_bus = (xiaotai_i2c_bus_t *)(void *)&s_token;
 static struct {
     /* Panel */
     int gap_calls, gap_x, gap_y, draws, first, last, bottom, brightness, percent;
-    bool on;
+    bool on, fail_io_del, fail_dma;
+    size_t dma_bytes;
     /* Resources held */
     int spi, io, panel, device;
     /* Touch */
@@ -30,13 +32,16 @@ static struct {
     xiaotai_err_t probe, write, read;
 } s;
 
-static void *s_blocks[16];
+static void *s_blocks[32];
 static size_t s_block_count;
 
 /* A part lives for the whole run: the test releases the blocks at its end. */
 void *xiaotai_mem_calloc(xiaotai_mem_kind_t kind, size_t count, size_t size)
 {
-    (void)kind;
+    if (kind == XIAOTAI_MEM_DMA) {
+        if (s.fail_dma) return NULL;
+        s.dma_bytes = count * size;
+    }
     void *block = calloc(count, size);
     assert(block && s_block_count < sizeof s_blocks / sizeof s_blocks[0]);
     s_blocks[s_block_count++] = block;
@@ -45,6 +50,7 @@ void *xiaotai_mem_calloc(xiaotai_mem_kind_t kind, size_t count, size_t size)
 
 void xiaotai_mem_free(void *block)
 {
+    assert(!block || block != dma.pending);
     for (size_t i = 0; i < s_block_count; ++i) {
         if (s_blocks[i] == block) s_blocks[i] = s_blocks[--s_block_count];
         else continue;
@@ -55,8 +61,6 @@ void xiaotai_mem_free(void *block)
 
 SemaphoreHandle_t xSemaphoreCreateBinary(void) { return &s_token; }
 void vSemaphoreDelete(SemaphoreHandle_t sem) { (void)sem; }
-BaseType_t xSemaphoreTake(SemaphoreHandle_t sem, unsigned ticks) { (void)sem; (void)ticks; return pdTRUE; }
-BaseType_t xSemaphoreGiveFromISR(SemaphoreHandle_t sem, BaseType_t *woken) { (void)sem; (void)woken; return pdTRUE; }
 
 esp_err_t spi_bus_initialize(int host, const spi_bus_config_t *config, int dma_chan)
 {
@@ -74,9 +78,17 @@ esp_err_t esp_lcd_new_panel_io_spi(esp_lcd_spi_bus_handle_t bus, const esp_lcd_p
     assert(config->flags.quad_mode);
     ++s.io;
     *out = &s_token;
+    dma.config = *config;
+    dma.io = *out;
     return ESP_OK;
 }
-esp_err_t esp_lcd_panel_io_del(esp_lcd_panel_io_handle_t io) { (void)io; --s.io; return ESP_OK; }
+esp_err_t esp_lcd_panel_io_del(esp_lcd_panel_io_handle_t io)
+{
+    assert(!dma.pending && io == dma.io && s.io == 1);
+    if (s.fail_io_del) return ESP_FAIL;
+    --s.io;
+    return ESP_OK;
+}
 
 esp_err_t esp_lcd_new_panel_co5300(const esp_lcd_panel_io_handle_t io, const esp_lcd_panel_dev_config_t *config,
                                    esp_lcd_panel_handle_t *panel)
@@ -121,7 +133,7 @@ esp_err_t esp_lcd_panel_draw_bitmap(esp_lcd_panel_handle_t panel, int x0, int y0
     s.last = x1 + s.gap_x - 1;
     s.bottom = y1;
     ++s.draws;
-    return ESP_OK;
+    return dma_submit(color);
 }
 
 uint32_t xiaotai_i2c_bus_hz(const xiaotai_i2c_bus_t *bus) { (void)bus; return 400000; }
@@ -216,7 +228,8 @@ static void test_default_panel_is_unchanged(void)
     const xiaotai_display_t *d = create(&square);
     assert(d->desc.flags & XIAOTAI_DISPLAY_DIMMABLE);
     assert(d->open(d->self, NULL) == XIAOTAI_OK);
-    assert(!s.gap_calls && s.draws == 480 / 16 && s.first == 0 && s.last == 479 && s.on);
+    assert(!s.gap_calls && s.draws == 480 / 4 && s.first == 0 && s.last == 479 && s.on);
+    test_dma_lifetime(d, true);
     assert(s.address == 0x5a && !s.writes); /* CST92xx needs no wake-up write */
     assert(d->set_backlight(d->self, 65) == XIAOTAI_OK && s.brightness == 1 && s.percent == 65);
     memcpy(s.report, "\x06\x1d\x1c\xf1\x00\x01\xab", 7);
@@ -238,7 +251,8 @@ static void test_offset_glass(void)
     assert(d->desc.width == 368 && d->desc.height == 448);
     assert(d->open(d->self, NULL) == XIAOTAI_OK);
     assert(s.gap_calls == 1 && s.gap_x == 16 && !s.gap_y);
-    assert(s.draws == 448 / 16 && s.first == 16 && s.last == 383 && s.bottom == 448);
+    assert(s.draws == 448 / 4 && s.first == 16 && s.last == 383 && s.bottom == 448);
+    test_dma_lifetime(d, true);
     static const uint16_t pixels[4];
     xiaotai_rect_t corner = {366, 446, 2, 2};
     assert(d->present(d->self, &corner, pixels) == XIAOTAI_OK && s.first == 382 && s.last == 383);
@@ -319,8 +333,34 @@ static void test_rejected_configurations(void)
     assert(xiaotai_display_co5300_create(&c, &d) == XIAOTAI_ERR_INVALID_ARG);
 }
 
+static void test_clear_timeout(void)
+{
+    const xiaotai_display_t *d = create(&square);
+    const size_t baseline = s_block_count;
+    dma.hold = true;
+    assert(d->open(d->self, NULL) == XIAOTAI_ERR_TIMEOUT);
+    assert(s.dma_bytes && s.dma_bytes <= 4096);
+    assert(dma.pending && !s.on && s.spi == 1 && s.io == 1 && s.panel == 1);
+    assert(d->open(d->self, NULL) == XIAOTAI_ERR_TIMEOUT && s.draws == 1 && s.spi == 1);
+    assert(s_block_count == baseline + 1 && *(const uint16_t *)dma.pending == 0);
+    dma_complete();
+    dma.hold = false;
+    s.fail_io_del = true;
+    assert(d->open(d->self, NULL) == XIAOTAI_FAIL && !s.panel && s.io == 1 && s.spi == 1);
+    s.fail_io_del = false;
+    s.fail_dma = true;
+    assert(d->open(d->self, NULL) == XIAOTAI_ERR_NO_MEM && released() && s_block_count == baseline);
+    s.fail_dma = false;
+    s.probe = XIAOTAI_ERR_NOT_FOUND;
+    assert(d->open(d->self, NULL) == XIAOTAI_ERR_NOT_FOUND && released());
+    assert(s_block_count == baseline);
+    s.probe = XIAOTAI_OK;
+    assert(d->open(d->self, NULL) == XIAOTAI_OK && s.on && s.device == 1);
+}
+
 int main(void)
 {
+    test_clear_timeout();
     test_default_panel_is_unchanged();
     test_offset_glass();
     test_switch_only();
