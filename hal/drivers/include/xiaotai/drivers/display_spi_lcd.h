@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 /* A colour LCD on a 4-wire SPI bus, with an optional FT5x06-class touch
- * controller on an I2C bus and a PWM backlight, as one xiaotai_display_t
+ * controller on an I2C bus and optional backlight, as one xiaotai_display_t
  * (xiaotai/hal.h): what the controller drivers (display_st7796.h,
- * display_st7789.h) share. The panel is turned by its own registers (swap_xy
- * and the mirrors), so the display reports rotation 0 and touch points in the
+ * display_st7789.h, display_ili9342c.h) share. The panel is turned by its own
+ * registers (swap_xy and mirrors), so it reports rotation 0 and touch in the
  * same frame as present(). RGB565 goes out high byte first: the renderer swaps
  * (XIAOTAI_DISPLAY_SWAP_BYTES). */
 #include <stdbool.h>
@@ -26,8 +26,8 @@ typedef struct {
     uint16_t native_width, native_height;
     bool bgr, invert, swap_xy, mirror_x, mirror_y;
     uint32_t transfer_pixels;          /* largest area sent at once; bigger ones are split by rows */
-    /* Backlight: PWM, duty = percent */
-    int backlight_pin;                 /* -1: none */
+    /* Backlight: PWM (duty = percent), or on/off GPIO when frequency is 0. */
+    int backlight_pin;                 /* -1: none or board switch below */
     bool backlight_active_low;
     uint32_t backlight_hz;
     int backlight_timer, backlight_channel;
@@ -39,6 +39,12 @@ typedef struct {
      * native_height), mirrors first; then swap_xy above turns it like the
      * panel. */
     bool touch_mirror_x, touch_mirror_y, touch_swap_xy;
+    /* Optional board power switch instead of a GPIO (backlight_pin = -1).
+     * Off during panel setup and at close; any nonzero level turns it on.
+     * Called synchronously in display operations, never from an interrupt.
+     * The board owns backlight_ctx for the lifetime of the display. */
+    xiaotai_err_t (*backlight)(void *ctx, bool on);
+    void *backlight_ctx;
 } xiaotai_display_spi_lcd_config_t;
 
 #ifdef __cplusplus
