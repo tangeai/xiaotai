@@ -17,11 +17,12 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
 
-from firmware.board_registry import load_boards
+from firmware.board_registry import ID_PATTERN, load_boards
 from firmware.download_index import (
     HISTORY_END, HISTORY_START, INDEX_PATHS, REPO_URL, apply_release, read_page,
     validate_release, verify_downloads,
 )
+from firmware.firmware_version import require_build_identity
 from firmware import publish_release
 from release_firmware import validate_release_notes
 
@@ -130,6 +131,21 @@ class DownloadIndexTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "invalid or duplicate"):
             read_page(page, boards)
 
+    def test_retired_anchor_catalog(self):
+        path = ROOT / "tools/firmware/legacy_download_anchors.json"
+        catalog = json.loads(path.read_text(encoding="utf-8"))
+        self.assertIsInstance(catalog, dict)
+        self.assertTrue(catalog)
+        registered = {board.id for board in self.boards}
+        for anchor, entry in catalog.items():
+            with self.subTest(anchor=anchor):
+                self.assertIsNotNone(ID_PATTERN.fullmatch(anchor))
+                self.assertIsInstance(entry, dict)
+                self.assertEqual(set(entry), {"board_id", "identity"})
+                self.assertIn(entry["board_id"], registered)
+                self.assertNotEqual(entry["board_id"], anchor)
+                require_build_identity(entry["identity"])
+
     def retired_s3_index(self):
         # Freeze the last published row independently of the old manifest and live pages.
         successor = copy.deepcopy(next(b for b in self.boards if b.id == "lckfb-szpi-esp32s3"))
@@ -158,6 +174,8 @@ class DownloadIndexTests(unittest.TestCase):
         for page in updated:
             self.assertIn('<a id="lckfb-esp32s3"></a>', page)
             self.assertEqual(read_page(page, boards)[0][key][1], f"v3.0.0_{successor.id}_merged.bin")
+            with self.assertRaisesRegex(ValueError, "invalid or duplicate"):
+                read_page(page.replace(successor.id, "lckfb-esp32s3"), boards)
         self.assertEqual(apply_release(updated, current, boards), updated)
         with self.assertRaisesRegex(ValueError, "disagree"):
             apply_release((pages[0], updated[1]), current, boards)
@@ -180,7 +198,8 @@ class DownloadIndexTests(unittest.TestCase):
         old.data.update(id="lckfb-esp32s3", status="bring-up")
         with self.assertRaises(ValueError):
             read_page(page, boards + [old])
-        for invalid in (dict(status="bring-up"), dict(schema_version=1),
+        for invalid in (dict(status="bring-up"), dict(schema_version=1), dict(platform="beken"),
+                        dict(variants=[dict(name="default", default=True), dict(name="other", default=False)]),
                         dict(variants=[dict(name="other", default=True)])):
             with self.subTest(invalid=invalid), patch.dict(successor.data, invalid), self.assertRaises(ValueError):
                 read_page(page, boards)
