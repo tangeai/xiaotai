@@ -33,6 +33,10 @@ python3 tools/build.py --validate --json
 - 无屏时移除 `display` 能力，省略 `peripherals.display` 或只填 `{"presence":"absent"}`。有接线表时同时省略 `wiring.devices.display` 和显示专用总线。当前生成器只装配带屏接线表。
 - `wiring.s3.partition_layout` 声明 ESP32-S3 的 Flash 分区，省略时仍是单应用分区。`legacy-dual-ota` 与 2.x 固件的分区表相同：`otadata` 在 0x10000，两个 0x700000 字节的应用槽在 0x20000 和 0x720000，已装 2.x 的板升级时分区表和 `nvs` 位置都不变。只用于 `esp32s3` 且 `resources.flash_bytes` 为 16777216 的板。声明后工程写出这张表，并打开引导程序回滚（`CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE`）。
 - `wiring.hooks` 声明相邻 `board_hooks.c` 提供的钩子。可选 `init`、`amp`、`camera_power`，分别用于 I2C 就绪后的初始化、功放控制和 DVP 摄像头供电。使用 `amp` 时 `amp_pin` 须为 -1。
+- 可选 `wiring.buses.i2c_probe` 用于同一设计的不同接线版本。不声明时保持原接线。当前仅定义清单格式，固件生成尚未接入。
+  - `bus` 按 `i2c` 格式声明另一控制器，`addresses` 是非空、不重复的 7 位地址列表（0x08 至 0x77）。
+  - 板级初始化先开探测总线，按列表顺序每个地址最多探测一次。首个应答即停止并复用这条总线；仅全部明确无应答（`XIAOTAI_ERR_NOT_FOUND`）才开默认 `i2c`。开总线失败、超时或其他错误直接返回，不推断版本。`init` 钩子接收选中的总线。
+  - 仅当应答且声明了 `swap_qspi_clock_reset: true` 时，互换 `qspi.sclk_pin` 和 `display.reset_pin`。两脚都须接线，当前只适用于 `co5300` 屏。
 - `migration.legacy_storage` 写明 3.0 之前的固件把绑定和 Wi-Fi 存在哪里，照那一版固件的源码填写，升级后设备才认得原有绑定和网络。仅限 ESP-IDF 板。3.0 默认就能读的存法不用写。
   - `identity`：`layout` 只有 `record`，即 `space` 命名空间里名为 `identity` 的一整条 322 字节记录。3.0 直接沿用这条记录，退回旧固件仍能读到绑定。读不懂时设备不会重新绑定，也不会覆盖它。`fingerprint`（`upper-colon` 或 `lower-colon`）和 `client_prefix` 必须与设备绑定时一致，否则登录可能被拒绝。
   - `wifi`：`layout` 只有 `plain`，即 `space` 命名空间里名为 `wifi` 的一整条 98 字节记录。3.0 只读不写。

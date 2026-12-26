@@ -786,6 +786,53 @@ class BoardContractTest(unittest.TestCase):
         camera.update(vsync_pin=3, href_pin=46, xclk_pin=0)
         self.assertIn("PIN_CONFLICT", {code for code, _ in findings()})
 
+    def test_i2c_probe_requires_unique_addresses_and_a_separate_bus(self):
+        from build import check_wiring
+
+        schema = self.validator("board")
+        self.board.update(target="esp32s31", id="probe-example", project_dir="firmware/esp-idf/app")
+        buses = self.wiring["buses"]
+        buses["i2c"].update(port=1, sda_pin=56, scl_pin=3)
+        probe = buses["i2c_probe"] = dict(
+            bus=dict(port=0, sda_pin=0, scl_pin=1, hz=400000, pullup=True), addresses=[0x69, 0x55])
+        schema.validate(self.board)
+        for key in ("bus", "addresses"):
+            with self.subTest(missing=key):
+                value = probe.pop(key)
+                self.assertFalse(schema.is_valid(self.board))
+                probe[key] = value
+        for addresses in ([], [0x69, 0x69], [7], [120], [False]):
+            with self.subTest(addresses=addresses):
+                probe["addresses"] = addresses
+                self.assertFalse(schema.is_valid(self.board))
+        probe["addresses"] = [0x69]
+        for port in (0, 1):
+            buses["i2c"]["port"] = probe["bus"]["port"] = port
+            self.assertFalse(schema.is_valid(self.board))
+            probe["bus"]["port"] = 1 - port
+            schema.validate(self.board)
+        probe["retries"] = 1
+        self.assertFalse(schema.is_valid(self.board))
+        del probe["retries"]
+        probe["swap_qspi_clock_reset"] = True
+        self.assertFalse(schema.is_valid(self.board))
+        buses["qspi"] = dict(spi_host=1, sclk_pin=42, data_pins=[36, 51, 35, 12], hz=40000000)
+        self.board["peripherals"]["display"].update(kind="color-lcd", part="CO5300", width=480, height=480,
+                                                    color_bits=16)
+        display = self.wiring["devices"]["display"] = dict(driver="co5300", cs_pin=50, reset_pin=-1,
+                                                           transfer_pixels=11520)
+        self.assertFalse(schema.is_valid(self.board))
+        display["reset_pin"] = 44
+        schema.validate(self.board)
+
+        catalog = json.loads((self.schema / "devices.json").read_text())["devices"]
+        chip = json.loads((self.schema / "chips.json").read_text())["chips"]["esp32s31"]
+        for pin, code in ((3, "PIN_CONFLICT"), (26, "RESERVED_PIN"), (37, "STRAPPING_PIN")):
+            probe["bus"]["sda_pin"] = pin
+            errors = []
+            check_wiring(self.board, chip, catalog, lambda key, path, *_: errors.append((key, path)))
+            self.assertIn((code, "/wiring/buses/i2c_probe/bus/sda_pin"), errors)
+
     def test_mosaico_s31_only_registers_gpio37_as_i2s_bclk(self):
         from build import check_wiring
 
