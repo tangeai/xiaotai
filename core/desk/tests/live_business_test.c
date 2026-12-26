@@ -26,6 +26,7 @@
 
 static xiaotai_signal_t s_settled;
 static atomic_bool s_fail_worker_run, s_fail_worker_create, s_fail_notice_create;
+static atomic_bool s_race_failed_create;
 static atomic_uint s_live_ai_io_task_creates;
 static atomic_bool s_has_external_ram;
 static atomic_uint s_live_ai_io_ext_creates;
@@ -49,6 +50,12 @@ xiaotai_err_t __wrap_xiaotai_task_create(const xiaotai_task_config_t *cfg, xiaot
     }
     if (cfg && cfg->name && strcmp(cfg->name, "live_ai_io") == 0) {
         assert(cfg->stack == XIAOTAI_MEM_BULK);
+        if (atomic_exchange(&s_race_failed_create, false)) {
+            /* A second producer arrives before the first learns there is no worker. */
+            const live_ai_io_op_t other = {.kind = LIVE_AI_IO_NONE, .biz_gen = 42U};
+            assert(live_sess_enqueue_ai_io(&other) == XIAOTAI_ERR_BUSY);
+            return XIAOTAI_ERR_NO_MEM;
+        }
         if (atomic_load(&s_fail_worker_create)) return XIAOTAI_ERR_NO_MEM;
         if (atomic_load(&s_has_external_ram)) {
             assert(cfg->stack_bytes >= 16384U);
@@ -2848,6 +2855,32 @@ static void p0_3_reset_thread(void *arg)
     xiaotai_task_exit();
 }
 
+static void test_ai_io_admission(void)
+{
+    boot_env(300U, 400U);
+    const int64_t idle = xiaotai_mem_host_outstanding();
+    const xiaotai_ui_request_t start = make_req(XIAOTAI_UI_AI_START, 0);
+    atomic_store(&s_race_failed_create, true);
+    assert(xiaotai_ui_post(&start) == XIAOTAI_OK);
+    settle();
+    assert(!atomic_load(&s_race_failed_create));
+    assert(snap_now().ai.state == XIAOTAI_UI_SESSION_IDLE && xiaotai_lease_idle());
+    assert(!g_cloud.ai_access_calls && xiaotai_mem_host_outstanding() == idle);
+
+    xiaotai_mem_host_fail_nth(1U);
+    assert(xiaotai_ui_post(&start) == XIAOTAI_OK);
+    settle();
+    assert(!xiaotai_mem_host_fail_pending());
+    assert(snap_now().ai.state == XIAOTAI_UI_SESSION_IDLE && xiaotai_lease_idle());
+    assert(!g_cloud.ai_access_calls && xiaotai_mem_host_outstanding() == idle);
+
+    assert(xiaotai_ui_post(&start) == XIAOTAI_OK);
+    settle();
+    assert(snap_now().ai.state == XIAOTAI_UI_SESSION_ACTIVE && g_cloud.ai_access_calls == 1U);
+    assert(xiaotai_mem_host_outstanding() == idle);
+    puts("  [pass] ai_io_admission");
+}
+
 static void test_reg_p0_3_reset_waits_for_slow_ai_io(void)
 {
     boot_env(300U, 400U);
@@ -2860,6 +2893,18 @@ static void test_reg_p0_3_reset_waits_for_slow_ai_io(void)
     const xiaotai_ui_request_t req = make_req(XIAOTAI_UI_AI_START, 0);
     assert(xiaotai_ui_post(&req) == XIAOTAI_OK);
     assert(xiaotai_signal_take(&g_cloud.ai_access_entered, 1500U));
+
+    /* The worker can reach ai_access before task_create returns on the owner. */
+    assert(xiaotai_run(on_settled, NULL) == XIAOTAI_OK);
+    assert(xiaotai_signal_take(&s_settled, 2000U));
+    const int64_t busy = xiaotai_mem_host_outstanding();
+    const live_ai_io_op_t op = {.kind = LIVE_AI_IO_NONE};
+    for (unsigned i = 0U; i < 6U; ++i) assert(live_sess_enqueue_ai_io(&op) == XIAOTAI_OK);
+    assert(xiaotai_mem_host_outstanding() == busy + 6);
+    xiaotai_mem_host_fail_nth(1U);
+    assert(live_sess_enqueue_ai_io(&op) == XIAOTAI_ERR_BUSY);
+    assert(xiaotai_mem_host_fail_pending());
+    xiaotai_mem_host_fail_nth(0U);
 
     atomic_store(&g_p0_3_reset_done, false);
     xiaotai_task_t t;
@@ -2877,6 +2922,8 @@ static void test_reg_p0_3_reset_waits_for_slow_ai_io(void)
     /* Wait 5200ms (> old 5000ms timeout): reset MUST still wait while ai_access is running! */
     xiaotai_delay_ms(5200U);
     assert(!atomic_load(&g_p0_3_reset_done));
+    assert(live_sess_enqueue_ai_io(&op) == XIAOTAI_ERR_INVALID_STATE);
+    assert(xiaotai_mem_host_outstanding() == busy);
 
     /* Release ai_access -> worker exits -> reset completes cleanly! */
     g_cloud.block_ai_access = false;
@@ -10272,6 +10319,7 @@ int main(int argc, char **argv)
     if (!only || !strcmp(only, "reg_p0_2")) test_reg_p0_2_oom_fail_delivery();
     if (!only || !strcmp(only, "call_marks")) test_ended_call_drops_live_marks();
     if (!only || !strcmp(only, "reg_p0_3")) test_reg_p0_3_reset_waits_for_slow_ai_io();
+    if (!only || !strcmp(only, "ai_io")) test_ai_io_admission();
     if (!only || !strcmp(only, "ai_voice_313")) test_issue_313_ai_voice_control();
     if (!only || !strcmp(only, "book_capacity")) test_issue_161_book_capacity();
     if (!only || !strcmp(only, "wechat_routes")) test_issue_161_wechat_routes();

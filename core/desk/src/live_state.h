@@ -382,9 +382,11 @@ typedef struct {
     uint32_t ai_handshake_timeout_ms;
 
     /* Serialized async AI I/O queue and static failure slot (guarded by live_lock). */
-    live_ai_io_op_t ai_io_queue[LIVE_AI_IO_CAP];
+    live_ai_io_op_t *ai_io_queue[LIVE_AI_IO_CAP];
     size_t ai_io_head;
     size_t ai_io_count;
+    uint8_t ai_io_reserving;
+    bool ai_io_starting;
     bool ai_io_running;
     bool ai_io_stopping;
     /* live_session_pending.c, oldest notice first. */
