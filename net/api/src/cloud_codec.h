@@ -274,11 +274,8 @@ static void fill_voip_contact(const xiaotai_json_doc_t *doc, int item, const Con
 }
 
 static xiaotai_err_t read_contacts_full(const xiaotai_json_doc_t *doc, Contact *items, size_t cap,
-                                        ContactStats *stats, WechatCacheEntry *wx_cache, size_t wx_cap,
-                                        uint16_t *wx_count)
+                                        ContactStats *stats, uint16_t *wx_tokens)
 {
-    if (wx_count)
-        *wx_count = 0;
     int64_t code;
     int list = xiaotai_json_find(doc, 0, "data.contacts");
     if (xiaotai_json_int(doc, xiaotai_json_get(doc, 0, "code"), &code) || (code != 200 && code != 0) ||
@@ -300,22 +297,11 @@ static xiaotai_err_t read_contacts_full(const xiaotai_json_doc_t *doc, Contact *
         if (c.source == XIAOTAI_CLOUD_SERVICE_CONTACT_DEVICE)
             ++stats->devices;
         else {
+            if (wx_tokens && stats->wechat < CLOUD_WECHAT_CACHE_CAP)
+                wx_tokens[stats->wechat] = (uint16_t)item;
             if (!stats->wechat++) {
                 stats->has_first_wechat = true;
                 fill_voip_contact(doc, item, &c, &stats->first_wechat);
-            }
-            if (wx_cache && wx_count && *wx_count < wx_cap) {
-                WechatCacheEntry *slot = &wx_cache[*wx_count];
-                fill_voip_contact(doc, item, &c, &slot->contact);
-                bool video_cap = true;
-                int vcap_idx = xiaotai_json_get(doc, item, "video_capable");
-                if (vcap_idx >= 0) {
-                    bool parsed = true;
-                    if (!xiaotai_json_bool(doc, vcap_idx, &parsed))
-                        video_cap = parsed;
-                }
-                slot->video_capable = video_cap;
-                ++(*wx_count);
             }
         }
         if (stats->count < cap)
@@ -329,5 +315,5 @@ static xiaotai_err_t read_contacts_full(const xiaotai_json_doc_t *doc, Contact *
 static inline xiaotai_err_t read_contacts(const xiaotai_json_doc_t *doc, Contact *items, size_t cap,
                                           ContactStats *stats)
 {
-    return read_contacts_full(doc, items, cap, stats, NULL, 0, NULL);
+    return read_contacts_full(doc, items, cap, stats, NULL);
 }

@@ -53,6 +53,7 @@ static atomic_bool mem_audit_active;
 static atomic_uint mem_internal_calls, mem_internal_large_calls, mem_bulk_calls, mem_bulk_large_calls;
 static atomic_size_t mem_internal_bytes, mem_internal_max_bytes, mem_bulk_bytes, mem_bulk_max_bytes;
 static _Thread_local unsigned in_port_alloc;
+static _Thread_local size_t bulk_calloc_items;
 
 typedef struct {
     unsigned internal_calls, internal_large_calls, bulk_calls, bulk_large_calls;
@@ -113,6 +114,8 @@ void *__wrap_xiaotai_mem_calloc(xiaotai_mem_kind_t kind, size_t count, size_t si
 {
     if (count != 0U && size > SIZE_MAX / count)
         return NULL;
+    if (kind == XIAOTAI_MEM_BULK && atomic_load(&mem_audit_active) && !in_port_alloc)
+        bulk_calloc_items += count;
     mem_audit_record(kind, count * size);
     return __real_xiaotai_mem_calloc(kind, count, size);
 }
@@ -394,6 +397,7 @@ static xiaotai_cloud_service_report_fields report = {.fingerprint = "fixture"};
 static void matrix(void);
 static void extra(void);
 static void bulk_heap_allocations(void);
+static void wechat_cache_follows_contacts(void);
 static void authenticated(xiaotai_cloud_service_session *s);
 void cloud_extension_test(const char *only);
 int main(int argc, char **argv)
@@ -409,6 +413,7 @@ int main(int argc, char **argv)
         synced = true;
         if (!strcmp(argv[1], "extension")) cloud_extension_test(NULL);
         else if (!strcmp(argv[1], "bulk_heap")) bulk_heap_allocations();
+        else if (!strcmp(argv[1], "wechat_cache")) wechat_cache_follows_contacts();
         else regression(argv[1]);
         return 0;
     }
@@ -449,6 +454,7 @@ int main(int argc, char **argv)
     assert(atomic_load(&mem_internal_large_calls) == 0U);
     assert(atomic_load(&mem_bulk_large_calls) >= 10U);
     bulk_heap_allocations();
+    wechat_cache_follows_contacts();
     assert(atomic_load(&cloud_renew_creates) > 0U);
     assert(atomic_load(&bind_guest_creates) > 0U);
     assert(atomic_load(&room_renew_creates) > 0U);
@@ -1472,4 +1478,111 @@ static void bulk_heap_allocations(void)
     assert(atomic_load(&mem_bulk_large_calls) >= 3U);
 
     release(&s);
+}
+
+/* Largest single block one contact refresh asks for. */
+static size_t refresh_block(Session *s, const char *book, xiaotai_cloud_service_contact *list, size_t cap,
+                            xiaotai_cloud_service_contact_stats *stats)
+{
+    reply = book;
+    bulk_calloc_items = 0;
+    mem_audit_reset(true);
+    assert(!xiaotai_cloud_service_contacts(s, list, cap, stats));
+    atomic_store(&mem_audit_active, false);
+    reply = NULL;
+    return atomic_load(&mem_bulk_max_bytes);
+}
+
+/* Regression (#161): dial data takes memory for the WeChat contacts there are,
+ * not for the most there could be. A board without external memory has too
+ * little left online to hold, and to refresh, 64 mostly empty entries. */
+static void wechat_cache_follows_contacts(void)
+{
+    enum { REPLY_BUFFER = 4096, MANY = 65 };
+    static const char empty[] = "{\"code\":200,\"data\":{\"contacts\":[]}}";
+    static const char unusable[] = "{\"code\":200,\"data\":{\"contacts\":[{\"type\":\"voip\",\"name\":\"No id\"}]}}";
+    static const char two[] = "{\"code\":200,\"data\":{\"contacts\":["
+                              "{\"type\":\"voip\",\"device_id\":\"w1\",\"name\":\"Alice\"},"
+                              "{\"type\":\"voip\",\"device_id\":\"w1\",\"name\":\"Duplicate\"},"
+                              "{\"type\":\"device\",\"device_id\":\"d1\",\"name\":\"Desk\"},"
+                              "{\"type\":\"voip\",\"device_id\":\"w2\",\"name\":\"Bob\"}]}}";
+    static char many[8192];
+    xiaotai_http_host_set_responder(respond, NULL, true);
+    Session *s = NULL;
+    const xiaotai_cloud_service_login_fields login = {.identity = {"fixture", "test"}, .fingerprint = "fixture"};
+    xiaotai_cloud_service_contact list[4];
+    xiaotai_cloud_service_contact_stats stats;
+    xiaotai_cloud_service_wechat_entry entry;
+    const int64_t before_session = xiaotai_mem_host_outstanding();
+    assert(!xiaotai_cloud_service_session_create(&config, &s));
+    assert(!xiaotai_cloud_service_session_login(s, &login, 500));
+    const int64_t idle = xiaotai_mem_host_outstanding();
+
+    /* No usable WeChat contact: nothing is kept, and only the reply buffer is large. */
+    assert(refresh_block(s, empty, list, 4, &stats) <= REPLY_BUFFER);
+    assert(!bulk_calloc_items);
+    assert(xiaotai_mem_host_outstanding() == idle);
+    assert(refresh_block(s, unusable, list, 4, &stats) <= REPLY_BUFFER && stats.skipped == 1U);
+    assert(!bulk_calloc_items);
+    assert(xiaotai_mem_host_outstanding() == idle);
+    assert(xiaotai_cloud_service_wechat_contact_get(s, 0, &entry) == XIAOTAI_ERR_NOT_FOUND);
+
+    /* Two contacts: one small block, replaced and not added to by the next refresh. */
+    for (unsigned i = 0; i < 2U; ++i) {
+        assert(refresh_block(s, two, list, 4, &stats) <= REPLY_BUFFER && stats.count == 3U && stats.wechat == 2U);
+        assert(stats.skipped == 1U && bulk_calloc_items == 2U);
+        assert(xiaotai_mem_host_outstanding() == idle + 1);
+        assert(!xiaotai_cloud_service_wechat_contact_get(s, 1, &entry) && !strcmp(entry.name, "Bob"));
+        assert(xiaotai_cloud_service_wechat_contact_get(s, 2, &entry) == XIAOTAI_ERR_NOT_FOUND);
+    }
+
+    /* Whichever allocation fails, the caller gets no partial list, nothing
+     * leaks and the previous contacts can still be dialled. */
+    assert(!xiaotai_cloud_service_wechat_contact_get(s, 1, &entry));
+    const xiaotai_cloud_service_wechat_ref bob = entry.ref;
+    unsigned failed = 0U;
+    for (uint32_t nth = 1U;; ++nth) {
+        reply = two;
+        xiaotai_mem_host_fail_nth(nth);
+        const xiaotai_err_t e = xiaotai_cloud_service_contacts(s, list, 4, &stats);
+        const bool untouched = xiaotai_mem_host_fail_pending();
+        xiaotai_mem_host_fail_nth(0U);
+        reply = NULL;
+        if (untouched) {
+            assert(!e);
+            break;
+        }
+        ++failed;
+        assert(e && !stats.count && !stats.wechat && !stats.has_first_wechat && !list[0].id[0]);
+        assert(xiaotai_mem_host_outstanding() == idle + 1);
+        assert(!xiaotai_cloud_service_wechat_contact_get(s, 1, &entry));
+        assert(!strcmp(entry.name, "Bob") && !memcmp(&entry.ref, &bob, sizeof bob));
+    }
+    assert(failed >= 3U);
+
+    /* Past the most it keeps, the rest are counted and not dialled. */
+    size_t used = (size_t)snprintf(many, sizeof many, "{\"code\":200,\"data\":{\"contacts\":[");
+    for (unsigned i = 0; i < MANY; ++i)
+        used += (size_t)snprintf(many + used, sizeof many - used,
+                                 "%s{\"type\":\"voip\",\"device_id\":\"w%u\",\"name\":\"n%u\"}", i ? "," : "", i, i);
+    used += (size_t)snprintf(many + used, sizeof many - used, "]}}");
+    assert(used < sizeof many);
+    (void)refresh_block(s, many, list, 4, &stats);
+    assert(bulk_calloc_items == 64U);
+    assert(stats.wechat == MANY && stats.count == 4U && stats.dropped == MANY - 4U);
+    assert(!xiaotai_cloud_service_wechat_contact_get(s, MANY - 2U, &entry) && !strcmp(entry.name, "n63"));
+    assert(xiaotai_cloud_service_wechat_contact_get(s, MANY - 1U, &entry) == XIAOTAI_ERR_NOT_FOUND);
+    assert(xiaotai_mem_host_outstanding() == idle + 1);
+
+    /* Empty refresh, login and end of session each release the previous cache. */
+    assert(refresh_block(s, empty, list, 4, &stats) <= REPLY_BUFFER);
+    assert(xiaotai_mem_host_outstanding() == idle);
+    assert(xiaotai_cloud_service_wechat_contact_get(s, 0, &entry) == XIAOTAI_ERR_NOT_FOUND);
+    assert(refresh_block(s, two, list, 4, &stats) <= REPLY_BUFFER);
+    assert(!xiaotai_cloud_service_session_login(s, &login, 500));
+    assert(xiaotai_mem_host_outstanding() == idle);
+    assert(xiaotai_cloud_service_wechat_contact_get(s, 0, &entry) == XIAOTAI_ERR_INVALID_STATE);
+    assert(refresh_block(s, two, list, 4, &stats) <= REPLY_BUFFER);
+    release(&s);
+    assert(xiaotai_mem_host_outstanding() == before_session);
 }
