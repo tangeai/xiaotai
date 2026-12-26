@@ -601,6 +601,43 @@ static xiaotai_err_t book_transport(void *ctx, const xiaotai_api_request_t *q, x
     return e;
 }
 
+/* Remember only token indices while validating and deduplicating, including
+ * contacts beyond the caller's display capacity. No second array scan. */
+static xiaotai_err_t keep_contacts(Session *s, const xiaotai_json_doc_t *doc, Contact *items, size_t cap,
+                                   ContactStats *stats)
+{
+    _Static_assert(BOOK_TOKENS <= UINT16_MAX, "contact token index overflow");
+    uint16_t wx_tokens[CLOUD_WECHAT_CACHE_CAP];
+    xiaotai_err_t e = read_contacts_full(doc, items, cap, stats, wx_tokens);
+    if (e)
+        return e;
+
+    const size_t count = stats->wechat < CLOUD_WECHAT_CACHE_CAP ? stats->wechat : CLOUD_WECHAT_CACHE_CAP;
+    WechatCacheEntry *entries = NULL;
+    if (count) {
+        entries = xiaotai_mem_calloc(XIAOTAI_MEM_BULK, count, sizeof *entries);
+        if (!entries) {
+            erase(items, stats->count * sizeof *items);
+            erase(stats, sizeof *stats);
+            return XIAOTAI_ERR_NO_MEM;
+        }
+    }
+    for (size_t i = 0; i < count; ++i) {
+        const int item = wx_tokens[i];
+        Contact c = {0};
+        /* Same immutable token already validated by read_contacts_full. */
+        contact(doc, item, &c);
+        fill_voip_contact(doc, item, &c, &entries[i].contact);
+        if (xiaotai_json_bool(doc, xiaotai_json_get(doc, item, "video_capable"), &entries[i].video_capable))
+            entries[i].video_capable = true;
+    }
+    cloud_set_wechat_cache(s, entries, (uint16_t)count);
+    if (!++s->contacts_generation)
+        s->contacts_generation = 1;
+    s->wechat_cache_gen = s->contacts_generation;
+    return XIAOTAI_OK;
+}
+
 xiaotai_err_t xiaotai_cloud_service_contacts(Session *s, Contact *items, size_t cap, ContactStats *stats)
 {
     if (stats)
@@ -628,31 +665,13 @@ xiaotai_err_t xiaotai_cloud_service_contacts(Session *s, Contact *items, size_t 
         e = XIAOTAI_ERR_INVALID_RESPONSE;
     if (!e) {
         xiaotai_json_token_t *tokens = xiaotai_mem_alloc(XIAOTAI_MEM_BULK, count * sizeof *tokens);
-        WechatCacheEntry *wx_staged = xiaotai_mem_calloc(XIAOTAI_MEM_BULK, CLOUD_WECHAT_CACHE_CAP, sizeof *wx_staged);
-        if (!tokens || !wx_staged)
+        xiaotai_json_doc_t doc;
+        if (!tokens)
             e = XIAOTAI_ERR_NO_MEM;
-        else {
-            xiaotai_json_doc_t doc;
-            uint16_t wx_count = 0;
-            if (xiaotai_json_parse(body, n, tokens, count, &count, &doc))
-                e = XIAOTAI_ERR_INVALID_RESPONSE;
-            else
-                e = read_contacts_full(&doc, items, cap, stats, wx_staged, CLOUD_WECHAT_CACHE_CAP, &wx_count);
-            if (!e) {
-                erase(s->data->wechat_cache, sizeof s->data->wechat_cache);
-                if (wx_count)
-                    memcpy(s->data->wechat_cache, wx_staged, (size_t)wx_count * sizeof *wx_staged);
-                s->data->wechat_cache_count = wx_count;
-                ++s->contacts_generation;
-                if (!s->contacts_generation)
-                    s->contacts_generation = 1;
-                s->wechat_cache_gen = s->contacts_generation;
-            }
-        }
-        if (wx_staged) {
-            erase(wx_staged, CLOUD_WECHAT_CACHE_CAP * sizeof *wx_staged);
-            xiaotai_mem_free(wx_staged);
-        }
+        else if (xiaotai_json_parse(body, n, tokens, count, &count, &doc))
+            e = XIAOTAI_ERR_INVALID_RESPONSE;
+        else
+            e = keep_contacts(s, &doc, items, cap, stats);
         if (tokens)
             xiaotai_mem_free(tokens);
     }

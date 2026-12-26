@@ -68,7 +68,9 @@ typedef struct {
     char device_secret[257], rtc_client_id[65];
     xiaotai_api_ai_t access;
     xiaotai_cloud_service_link joined;
-    WechatCacheEntry wechat_cache[CLOUD_WECHAT_CACHE_CAP];
+    /* Dial data of the last contact refresh, in a block of its own sized to
+     * the contacts; NULL when there are none. */
+    WechatCacheEntry *wechat_cache;
     uint16_t wechat_cache_count;
 } SessionData;
 struct xiaotai_cloud_service_session {
@@ -104,6 +106,16 @@ static inline void erase(void *p, size_t n)
     volatile unsigned char *b = p;
     while (n--)
         *b++ = 0;
+}
+/* Takes ownership of entries. The previous ones are wiped and freed. */
+static inline void cloud_set_wechat_cache(Session *s, WechatCacheEntry *entries, uint16_t count)
+{
+    if (s->data->wechat_cache) {
+        erase(s->data->wechat_cache, s->data->wechat_cache_count * sizeof *s->data->wechat_cache);
+        xiaotai_mem_free(s->data->wechat_cache);
+    }
+    s->data->wechat_cache = entries;
+    s->data->wechat_cache_count = count;
 }
 static inline xiaotai_err_t field(const char *p, size_t cap, bool required)
 {

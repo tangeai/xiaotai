@@ -211,8 +211,7 @@ xiaotai_err_t cloud_auth(Session *s, const Identity *id, const char *fingerprint
                 erase(s->data->device_secret, sizeof s->data->device_secret);
                 strcpy(s->data->device_secret, id->device_key);
                 invalidate_access(s);
-                erase(s->data->wechat_cache, sizeof s->data->wechat_cache);
-                s->data->wechat_cache_count = 0;
+                cloud_set_wechat_cache(s, NULL, 0);
                 s->wechat_cache_gen = 0;
                 ++s->login_generation;
                 s->heartbeat_s = 0;
@@ -492,6 +491,7 @@ xiaotai_err_t xiaotai_cloud_service_session_destroy(Session **ptr)
     while (!atomic_load(&s->finished))
         xiaotai_delay_ms(1);
     invalidate_access(s);
+    cloud_set_wechat_cache(s, NULL, 0);
     erase(s->data, sizeof *s->data);
     xiaotai_mem_free(s->data);
     s->data = NULL;
