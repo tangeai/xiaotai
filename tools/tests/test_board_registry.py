@@ -786,6 +786,34 @@ class BoardContractTest(unittest.TestCase):
         camera.update(vsync_pin=3, href_pin=46, xclk_pin=0)
         self.assertIn("PIN_CONFLICT", {code for code, _ in findings()})
 
+    def test_mosaico_s31_only_registers_gpio37_as_i2s_bclk(self):
+        from build import check_wiring
+
+        catalog = json.loads((self.schema / "devices.json").read_text())["devices"]
+        chip = json.loads((self.schema / "chips.json").read_text())["chips"]["esp32s31"]
+        self.board.update(id="espressif-esp-mosaico-v3", target="esp32s31")
+        i2s = self.wiring["buses"]["i2s"]
+        i2s.update(mclk_pin=54, bclk_pin=37, ws_pin=49, din_pin=40, dout_pin=52)
+
+        def findings():
+            errors = []
+            check_wiring(self.board, chip, catalog, lambda code, path, *_: errors.append((code, path)))
+            return set(errors)
+
+        bclk_error = ("STRAPPING_PIN", "/wiring/buses/i2s/bclk_pin")
+        self.assertEqual(findings(), set())
+        with self.subTest("different board"):
+            self.board["id"] = "other-s31"
+            self.assertEqual(findings(), {bclk_error})
+        self.board["id"] = "espressif-esp-mosaico-v3"
+        for pin in (60, 61):
+            i2s["bclk_pin"] = pin
+            self.assertEqual(findings(), {bclk_error})
+        i2s.update(bclk_pin=49, ws_pin=37)
+        self.assertEqual(findings(), {("STRAPPING_PIN", "/wiring/buses/i2s/ws_pin")})
+        i2s["bclk_pin"] = 37
+        self.assertIn("PIN_CONFLICT", {code for code, _ in findings()})
+
     def test_profile_model_is_explicit_ascii(self):
         from firmware import board_codegen
 
