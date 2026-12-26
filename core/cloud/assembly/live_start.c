@@ -279,6 +279,18 @@ static bool version_text_valid(const char *v)
 
 static xiaotai_media_video_capabilities_t s_video;
 
+/* The media query describes board hardware, not which display started.
+ * Keep camera uplink when the prepared assembly has no display sink. */
+static xiaotai_media_status_t live_video_capabilities(xiaotai_media_video_capabilities_t *out)
+{
+    const xiaotai_media_status_t status = xiaotai_media_get_video_capabilities(out);
+    if (status == XIAOTAI_MEDIA_OK && s_has_available_needs && !(s_available_needs & XIAOTAI_NEED_DISPLAY)) {
+        out->screen_width = out->screen_height = 0U;
+        out->down_mask = out->duplex_mask = 0U;
+    }
+    return status;
+}
+
 static void live_board_identity(xiaotai_at_board_identity_t *identity)
 {
     if (!identity) return;
@@ -1251,7 +1263,7 @@ static void on_net_up_event(const xiaotai_event_t *event, void *ctx)
     (void)ctx;
     (void)xiaotai_live_refresh_net_snapshot();
     xiaotai_media_video_capabilities_t caps = {0};
-    if (xiaotai_media_get_video_capabilities(&caps) != XIAOTAI_MEDIA_OK)
+    if (live_video_capabilities(&caps) != XIAOTAI_MEDIA_OK)
         caps = (xiaotai_media_video_capabilities_t){0};
     live_set_video_caps(caps);
     coord_lock();
@@ -1799,7 +1811,8 @@ static xiaotai_err_t live_module_init(void)
         session_unlock();
     }
 
-    const xiaotai_live_media_ops_t media_ops = xiaotai_live_media_ops_production();
+    xiaotai_live_media_ops_t media_ops = xiaotai_live_media_ops_production();
+    media_ops.get_video_capabilities = live_video_capabilities;
     const xiaotai_live_cloud_ops_t cloud_ops = xiaotai_live_cloud_ops_production();
     const xiaotai_live_bind_hooks_t bind_hooks = {
         .on_action = live_bind_action_bridge,
