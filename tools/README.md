@@ -41,7 +41,7 @@ ValueError: invalid firmware version '${XIAOTAI_FIRMWARE_VERSION}'; expected x.y
 
 | 板卡 | 编译 | 烧录 | 应用文件 |
 | --- | --- | --- | --- |
-| Xmini-C3 V3 `xmini-c3-v3` | [编译](../docs/boards/xmini-c3-v3/README.md#编译) | [烧录](../docs/boards/xmini-c3-v3/README.md#烧录) | `xmini_c3_xiaotai.bin` |
+| Xmini-C3 V3 `xmini-c3-v3` | [编译](../docs/boards/xmini-c3-v3/README.md#编译) | [烧录](../docs/boards/xmini-c3-v3/README.md#烧录) | `xiaotai_app.bin` |
 | 立创·实战派 ESP32-S3（3.0）`lckfb-szpi-esp32s3` | [编译](../docs/boards/lckfb-szpi-esp32s3/README.md#编译) | [烧录](../docs/boards/lckfb-szpi-esp32s3/README.md#烧录) | `xiaotai_app.bin` |
 | 微雪 ESP32-P4 3.5 寸 `waveshare-esp32-p4-wifi6-touch-lcd-3-5` | [编译](../docs/boards/waveshare-esp32-p4-wifi6-touch-lcd-3-5/README.md#编译) | [烧录](../docs/boards/waveshare-esp32-p4-wifi6-touch-lcd-3-5/README.md#烧录) | `xiaotai_app.bin` |
 
