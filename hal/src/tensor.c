@@ -109,6 +109,15 @@ static xiaotai_err_t describe_all(const xiaotai_tensor_layout_t *layout, uint32_
 }
 #endif
 
+xiaotai_err_t xiaotai_hal_tensor_reclaim(void)
+{
+#if defined(XIAOTAI_HAL_TENSOR) && XIAOTAI_HAL_TENSOR
+    return retry_rollback();
+#else
+    return XIAOTAI_OK;
+#endif
+}
+
 xiaotai_err_t xiaotai_hal_tensor_open(uint32_t endpoint, xiaotai_hal_tensor_t **out,
                                      xiaotai_hal_tensor_input_t *input,
                                      xiaotai_hal_tensor_format_t *outputs, uint32_t count)
@@ -118,7 +127,7 @@ xiaotai_err_t xiaotai_hal_tensor_open(uint32_t endpoint, xiaotai_hal_tensor_t **
     if (!input || !outputs || !count) return XIAOTAI_ERR_INVALID_ARG;
     if (count > UINT32_MAX / sizeof(*outputs)) return XIAOTAI_ERR_INVALID_SIZE;
 #if defined(XIAOTAI_HAL_TENSOR) && XIAOTAI_HAL_TENSOR
-    xiaotai_err_t rc = retry_rollback();
+    xiaotai_err_t rc = xiaotai_hal_tensor_reclaim();
     if (rc) return rc;
     const xiaotai_chip_cap_t *cap = integrated_processor(XIAOTAI_CHIP_TENSOR,
         XIAOTAI_TENSOR_API_VERSION_MAJOR, XIAOTAI_TENSOR_API_VERSION_MINOR, 0,

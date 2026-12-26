@@ -313,6 +313,22 @@ static xiaotai_err_t power(void *self, bool on)
     return XIAOTAI_OK;
 }
 
+static uint8_t encoded_sizes(void *ctx)
+{
+    const xiaotai_chip_cap_t *cap = integrated_cap(ctx, XIAOTAI_CHIP_CAMERA,
+        XIAOTAI_CAMERA_API_VERSION_MAJOR, 3U, XIAOTAI_CAMERA_CAPTURE | XIAOTAI_CAMERA_KEYFRAME,
+        sizeof(xiaotai_camera_control_ops_t));
+    if (!cap) return 0;
+    uint8_t sizes = 0;
+    if (XT_CAMERA_WIDTH >= 1280 && XT_CAMERA_HEIGHT >= 720 && (cap->features & XIAOTAI_CAMERA_ENC_1280X720))
+        sizes |= XIAOTAI_CAMERA_OUTPUT_1280X720;
+    if (XT_CAMERA_WIDTH >= 960 && XT_CAMERA_HEIGHT >= 720) {
+        if (cap->features & XIAOTAI_CAMERA_ENC_960X720) sizes |= XIAOTAI_CAMERA_OUTPUT_960X720;
+        if (cap->features & XIAOTAI_CAMERA_ENC_720X960) sizes |= XIAOTAI_CAMERA_OUTPUT_720X960;
+    }
+    return sizes;
+}
+
 static xiaotai_err_t camera_open(void *self, const xiaotai_camera_mode_t *mode)
 {
     (void)self;
@@ -323,7 +339,10 @@ static xiaotai_err_t camera_open(void *self, const xiaotai_camera_mode_t *mode)
      * knows which exact preview and encoder profiles it supports. */
     if ((!raw && mode->format != XIAOTAI_CAMERA_H264) ||
         !mode->width || !mode->height || mode->width > XT_CAMERA_WIDTH ||
-        mode->height > XT_CAMERA_HEIGHT || (raw && ((mode->width | mode->height) & 1u)))
+        (mode->height > XT_CAMERA_HEIGHT &&
+         (raw || mode->width != 720 || mode->height != 960 ||
+          !(encoded_sizes(xiaotai_board_selected()->ctx) & XIAOTAI_CAMERA_OUTPUT_720X960))) ||
+        (raw && ((mode->width | mode->height) & 1u)))
         return XIAOTAI_ERR_NOT_SUPPORTED;
     xiaotai_stream_config_t cfg = {.struct_size = sizeof(cfg), .mode = XIAOTAI_CAMERA_CAPTURE,
         .format = raw ? XIAOTAI_FORMAT_NV12 : XIAOTAI_FORMAT_H264, .width = mode->width, .height = mode->height};
@@ -404,14 +423,25 @@ static xiaotai_err_t camera_close(void *self)
 
 const xiaotai_camera_t *xiaotai_managed_camera(void *ctx, size_t index)
 {
-    if (!camera_controls(ctx)) return NULL;
-    static const xiaotai_camera_t part = {
-        .desc = {.formats = XIAOTAI_CAMERA_H264 | XIAOTAI_CAMERA_NV12,
-                 .max_width = XT_CAMERA_WIDTH, .max_height = XT_CAMERA_HEIGHT,
-                 .max_fps = 15},
-        .set_power = power, .open = camera_open, .close = camera_close,
-        .borrow = borrow, .release = release, .request_keyframe = request_keyframe
+    if (index || !camera_controls(ctx)) return NULL;
+    /* Immutable descriptors may be queried concurrently. Do not change
+     * the sensor limits for raw capture or infer rotation from mounting. */
+    enum { WIDE = XIAOTAI_CAMERA_OUTPUT_1280X720, STANDARD = XIAOTAI_CAMERA_OUTPUT_960X720,
+           PORTRAIT = XIAOTAI_CAMERA_OUTPUT_720X960 };
+#define PART(bits) { \
+    .desc = {.formats = XIAOTAI_CAMERA_H264 | XIAOTAI_CAMERA_NV12, .flags = (bits), \
+             .max_width = XT_CAMERA_WIDTH, .max_fps = 15, \
+             .max_height = ((bits) & PORTRAIT) && XT_CAMERA_HEIGHT < 960 ? 960 : XT_CAMERA_HEIGHT}, \
+    .set_power = power, .open = camera_open, .close = camera_close, \
+    .borrow = borrow, .release = release, .request_keyframe = request_keyframe }
+    static const xiaotai_camera_t parts[] = {
+        PART(0), PART(WIDE), PART(STANDARD), PART(PORTRAIT),
+        PART(WIDE | STANDARD), PART(WIDE | PORTRAIT), PART(STANDARD | PORTRAIT), PART(WIDE | STANDARD | PORTRAIT)
     };
-    return index ? NULL : &part;
+#undef PART
+    uint8_t sizes = encoded_sizes(ctx);
+    for (size_t i = 0; i < sizeof(parts) / sizeof(parts[0]); ++i)
+        if (parts[i].desc.flags == sizes) return &parts[i];
+    return NULL;
 }
 #endif /* XIAOTAI_HAL_INTEGRATED_AV */

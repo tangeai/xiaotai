@@ -67,6 +67,10 @@ typedef struct {
     const media_decoder_ops_t *decoder;
     uint64_t generation;
     xiaotai_media_config_t cfg;
+#if defined(XIAOTAI_MEDIA_STREAM_IO) && XIAOTAI_MEDIA_STREAM_IO
+    struct stream_io *stream;
+    xiaotai_media_audio_pair_t formats;
+#endif
     enum { PREPARED, STARTING, RUNNING, STOPPING } phase;
     media_lane_t lanes[2];
     bool io, timeout;
