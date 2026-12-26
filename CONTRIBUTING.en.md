@@ -386,7 +386,7 @@ python3 tools/package_validation_firmware.py --board <board-id>
 python3 tools/release_firmware.py --package <actual-package-path>
 ```
 
-The packager currently supports only `lckfb-esp32s3`, `m5stack-cores3-lite`, `lckfb-bk7258`, and `mgkfb-bk7258`. For other boards, [build and write only the application](tools/README.md#打包命令不支持的板) (in Chinese).
+The packager currently supports only `lckfb-esp32s3`, `lckfb-bk7258`, and `mgkfb-bk7258`. For other boards, [build and write only the application](tools/README.md#打包命令不支持的板) (in Chinese).
 
 BK7258 packaging also requires `--beken-build-profile release`; otherwise the tool checks the development configuration. ESP-IDF uses native `build/`; BK uses `build/bk7258/<project>/`, with flash files in `package/`.
 

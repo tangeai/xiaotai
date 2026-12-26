@@ -111,7 +111,8 @@ def requests(board, build_number=112, camera=True, screen=(320, 240), declared=T
     codec = ""
     if manifest_board and declared:
         manifest = json.loads((ROOT / "boards" / manifest_board / "board.json").read_text())
-        codec = manifest["variants"][0]["peripherals"]["camera"]["codec"]
+        hardware = manifest if manifest["schema_version"] == 2 else manifest["variants"][0]
+        codec = hardware["peripherals"]["camera"]["codec"]
     spec = f'#define XIAOTAI_BOARD_CAMERA_CODEC "{codec}"\n'
     code = selected_defines(board) + build + spec + runtime_config(source) + FAKES
     code += "static bool s_profile_requested_camera; static uint16_t s_screen_width, s_screen_height;\n"

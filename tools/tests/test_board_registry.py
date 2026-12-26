@@ -51,6 +51,11 @@ class BoardRegistryTest(unittest.TestCase):
                 v2_shared_seen.add(board.id)
                 continue
             project = root / board.project_dir
+            if board.id == "m5stack-cores3-lite":
+                self.assertEqual(board.project_dir, "firmware/esp-idf/app")
+                self.assertEqual(board.data["profile_model"], catalog[board.id])
+                # Compare with the original cloud identity while 2.x is retained.
+                project = root / "firmware/esp-idf/esp32s3" / board.id
             cmake = project / ("ap/CMakeLists.txt" if board.data["platform"] == "beken"
                                else "components/starter_runtime/CMakeLists.txt")
             if board.id in catalog:

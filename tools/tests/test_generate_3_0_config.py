@@ -1401,7 +1401,8 @@ class RepositoryTargets(unittest.TestCase):
             cmake = gen.render(REPO, path, P4_PRODUCT)[gen.CMAKE_NAME].decode("utf-8")
             for value in re.findall(r"^set\(XIAOTAI_PROFILE_MODEL (.*)\)$", cmake, re.M):
                 written[board["id"]] = value
-        self.assertEqual(written, {"lckfb-szpi-esp32s3": '"lckfb-esp32s3"'})
+        self.assertEqual(written, {"lckfb-szpi-esp32s3": '"lckfb-esp32s3"',
+                                   "m5stack-cores3-lite": '"m5stack-esp32s3-cores3-lite"'})
 
     def test_profile_model_the_device_cannot_report_whole_is_rejected(self):
         path = REPO / "boards/lckfb/szpi-esp32s3/board.json"

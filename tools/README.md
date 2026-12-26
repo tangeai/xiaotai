@@ -15,10 +15,9 @@ python3 tools/package_validation_firmware.py --board <board-id>
 bash tools/check.sh
 ```
 
-打包命令目前只支持这四块板，要用 `--board` 写明是哪一块：
+打包命令目前只支持这三块板，要用 `--board` 写明是哪一块：
 
 - `lckfb-esp32s3`
-- `m5stack-cores3-lite`
 - `lckfb-bk7258`
 - `mgkfb-bk7258`
 
