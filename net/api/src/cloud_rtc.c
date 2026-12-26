@@ -1617,7 +1617,7 @@ static void owner(void *arg)
         Invitation *slots[] = {&s->data->signals.incoming, &s->data->signals.outgoing};
         for (unsigned i = 0; i < 2; ++i)
             if (r->invitation_epoch == online_generation(s) && slots[i]->id == r->invitation)
-                erase(slots[i], sizeof *slots[i]);
+                cloud_clear_invitation(slots[i]);
         signal_unlock(s);
     }
     const uint64_t closed_gen = r->generation;

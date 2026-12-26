@@ -18,10 +18,14 @@ typedef struct Binding Binding;
 enum discovery_state { DISCOVERY_NEW, DISCOVERY_FAILED, DISCOVERY_READY };
 enum admission { BUSINESS = 1, REJECT = 2, EXCLUSIVE = 4, DRAINING = 8, TICK = 16 };
 typedef struct {
+    char server[257], payload[513];
+    xiaotai_api_ai_t access;
+} InvitationData;
+typedef struct {
     uint64_t id, attempt;
     bool strict_call_id_only;
-    char call[65], openid[65], room[129], app[65], model[65], server[257], payload[513];
-    xiaotai_api_ai_t access;
+    char call[65], openid[65], room[129], app[65], model[65];
+    InvitationData *data;
 } Invitation;
 typedef struct {
     uint16_t size;
@@ -110,6 +114,16 @@ static inline void erase(void *p, size_t n)
     while (n--)
         *b++ = 0;
 }
+/* The signal lock (or exclusive session teardown) protects the three slots. */
+static inline void cloud_clear_invitation(Invitation *v)
+{
+    if (v->data) {
+        erase(v->data, sizeof *v->data);
+        xiaotai_mem_free(v->data);
+    }
+    erase(v, sizeof *v);
+}
+
 /* Takes ownership of entries. The previous ones are wiped and freed. */
 static inline void cloud_set_wechat_cache(Session *s, WechatCacheEntry *entries, uint16_t count)
 {
