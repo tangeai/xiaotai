@@ -13,7 +13,7 @@ endfunction()
 set(aec_dir "${CMAKE_CURRENT_LIST_DIR}/../port/esp-idf")
 if(ESP_PLATFORM)
     set(hal_priv_requires xiaotai_framework)
-    if(IDF_TARGET STREQUAL "esp32p4")
+    if(IDF_TARGET STREQUAL "esp32p4" OR IDF_TARGET STREQUAL "esp32s31")
         list(APPEND hal_priv_requires esp_driver_jpeg)
     endif()
     idf_component_register(SRCS "${CMAKE_CURRENT_LIST_DIR}/src/hal.c" "${CMAKE_CURRENT_LIST_DIR}/src/video_encoder.c"
