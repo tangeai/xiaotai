@@ -317,8 +317,14 @@ static inline void live_profile_scenes(xiaotai_cloud_service_profile_fields *out
         .up_video = live_profile_video(voip_up),
         .down_video = live_profile_video(voip_down),
     };
-    out->screen_width = has_screen ? (caps.screen_width > 640U ? 640U : caps.screen_width) : 0U;
-    out->screen_height = has_screen ? (caps.screen_height > 480U ? 480U : caps.screen_height) : 0U;
+    const bool voip_has_up = out->voip.up_video > XIAOTAI_CLOUD_SERVICE_CODEC_NONE;
+    const bool voip_has_down = out->voip.down_video > XIAOTAI_CLOUD_SERVICE_CODEC_NONE;
+    /* Report real display dimensions (capped at 640x480) only when downlink
+     * video is enabled; otherwise report 1x1 placeholder dimensions so
+     * uplink-only and headless VoIP profiles stay compatible without
+     * advertising a downlink video target. */
+    out->screen_width = voip_has_down ? (caps.screen_width > 640U ? 640U : caps.screen_width) : 1U;
+    out->screen_height = voip_has_down ? (caps.screen_height > 480U ? 480U : caps.screen_height) : 1U;
 
     const xiaotai_cloud_service_video_layout absent = {0};
     const bool stream_has_up = out->stream.up_video > XIAOTAI_CLOUD_SERVICE_CODEC_NONE;
@@ -348,8 +354,6 @@ static inline void live_profile_scenes(xiaotai_cloud_service_profile_fields *out
                              }
                            : absent;
 
-    const bool voip_has_up = out->voip.up_video > XIAOTAI_CLOUD_SERVICE_CODEC_NONE;
-    const bool voip_has_down = out->voip.down_video > XIAOTAI_CLOUD_SERVICE_CODEC_NONE;
     out->voip_layout = (voip_has_up || voip_has_down)
                            ? (xiaotai_cloud_service_video_layout){
                                  .up_width = voip_has_up ? caps.up_width : 0U,

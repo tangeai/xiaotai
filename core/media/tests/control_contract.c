@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "xiaotai/media_control.h"
+#include "xiaotai/media_control.h" /* Standalone, repeatable include. */
 
 #ifdef __cplusplus
 #include <type_traits>
@@ -44,3 +45,42 @@ CHECK_CONST(XIAOTAI_H264_LIVE == 0, "XIAOTAI_H264_LIVE must remain 0");
 CHECK_CONST(XIAOTAI_H264_SELF_TEST == 1, "XIAOTAI_H264_SELF_TEST must remain 1");
 CHECK_CONST(XIAOTAI_H264_VOIP == 2, "XIAOTAI_H264_VOIP appended at tail");
 CHECK_CONST((xiaotai_h264_profile_t)0 == XIAOTAI_H264_LIVE, "zero-init h264 profile must be LIVE");
+
+/* Re-declare after checking the type: C++ compilers must also diagnose
+ * lost C linkage, not silently accept an equivalent C++ function type. */
+#ifdef __cplusplus
+extern "C" {
+#define FIELD(t, m, type) static_assert(std::is_same_v<decltype(t::m), type>, #t "." #m)
+#else
+#define FIELD(t, m, type) _Static_assert(_Generic(((t *)0)->m, type: 1, default: 0), #t "." #m)
+#endif
+#define LOCAL_CHECK(name, args) \
+    CHECK(name, args); \
+    extern xiaotai_media_status_t xiaotai_media_##name args
+
+LOCAL_CHECK(enable_local, (uint64_t, const xiaotai_media_local_options_t *));
+LOCAL_CHECK(get_local_status, (uint64_t, xiaotai_media_local_status_t *));
+LOCAL_CHECK(take_local_clip, (uint64_t, xiaotai_media_local_clip_t *));
+LOCAL_CHECK(return_local_clip, (uint64_t, xiaotai_media_local_clip_t *));
+#ifdef __cplusplus
+}
+#endif
+#undef LOCAL_CHECK
+FIELD(xiaotai_media_local_options_t, version, uint16_t);
+FIELD(xiaotai_media_local_options_t, bytes, uint16_t);
+FIELD(xiaotai_media_local_options_t, flags, uint32_t);
+FIELD(xiaotai_media_local_status_t, generation, uint64_t);
+FIELD(xiaotai_media_local_status_t, sequence, uint64_t);
+FIELD(xiaotai_media_local_clip_t, samples, uint32_t);
+FIELD(xiaotai_media_local_clip_t, generation, uint64_t);
+FIELD(xiaotai_media_local_clip_t, ticket, uint64_t);
+FIELD(xiaotai_media_local_clip_t, sequence, uint64_t);
+FIELD(xiaotai_media_local_clip_t, first_sample, uint64_t);
+FIELD(xiaotai_media_local_clip_t, pcm, const int16_t *);
+#undef FIELD
+CHECK_CONST(XIAOTAI_MEDIA_LOCAL_VERSION == 1U, "local capture version");
+CHECK_CONST(XIAOTAI_MEDIA_LOCAL_CLIPS == 1U, "clip bit");
+CHECK_CONST(XIAOTAI_MEDIA_LOCAL_SCORES == 2U, "score bit");
+CHECK_CONST(sizeof(xiaotai_media_local_options_t) == 20U, "fixed v1 options");
+CHECK_CONST(sizeof(xiaotai_media_local_status_t) == 80U, "fixed v1 snapshot");
+CHECK_CONST(sizeof(xiaotai_media_local_clip_t) <= 48U, "zero-copy descriptor");

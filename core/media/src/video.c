@@ -465,12 +465,31 @@ xiaotai_video_mode_t xiaotai_media_get_preferred_video_mode(void)
     return XIAOTAI_VIDEO_OFF;
 }
 
+enum {
+    MEDIA_NATIVE_H264_VOIP_WIDTH = 320U,
+    MEDIA_NATIVE_H264_VOIP_HEIGHT = 240U,
+    MEDIA_NATIVE_H264_VOIP_MAX_FPS = 15U,
+};
+
 xiaotai_media_status_t media_video_prepare(media_session_t *s)
 {
     if (camera_terminal) return XIAOTAI_MEDIA_IO;
     const xiaotai_camera_t *c = s->camera = MEDIA_HAS_DEVICES ? xiaotai_hal_camera(0) : NULL;
     xiaotai_media_status_t status = select_video(c, s->cfg.video, &s->mode, &s->ops);
     if (status) return status;
+    if (!s->ops && s->cfg.video == XIAOTAI_VIDEO_H264 && s->profile == XIAOTAI_H264_VOIP) {
+        const xiaotai_camera_desc_t *desc = &c->desc;
+        if (desc->min_width <= MEDIA_NATIVE_H264_VOIP_WIDTH &&
+            desc->max_width >= MEDIA_NATIVE_H264_VOIP_WIDTH &&
+            desc->min_height <= MEDIA_NATIVE_H264_VOIP_HEIGHT &&
+            desc->max_height >= MEDIA_NATIVE_H264_VOIP_HEIGHT) {
+            s->mode.width = MEDIA_NATIVE_H264_VOIP_WIDTH;
+            s->mode.height = MEDIA_NATIVE_H264_VOIP_HEIGHT;
+            s->mode.fps = (desc->max_fps == 0U || desc->max_fps > MEDIA_NATIVE_H264_VOIP_MAX_FPS)
+                              ? (uint8_t)MEDIA_NATIVE_H264_VOIP_MAX_FPS
+                              : desc->max_fps;
+        }
+    }
     if (s->ops) {
         media_encoder_t *encoder = NULL;
         xiaotai_err_t err = s->ops->open(&s->mode, &c->desc, s->profile, &encoder);

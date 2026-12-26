@@ -496,6 +496,94 @@ static void test_empty_frame_fault_and_jpeg_regression(void)
     assert(atomic_load(&g_borrowed) == atomic_load(&g_returned));
 }
 
+static void test_native_h264_voip_profile_resolution(void)
+{
+    const xiaotai_media_config_t h264_cfg = {.video = XIAOTAI_VIDEO_H264};
+    const frame_step_t steps_ok[] = {
+        {k_idr, sizeof k_idr, 0, true, 0, 4000000, false, 1U, true},
+    };
+
+    /* Session 8: camera covering 320x240 with max_fps=20 under XIAOTAI_H264_VOIP
+     * MUST open at 320x240 @ 15 fps. */
+    reset_camera(XIAOTAI_CAMERA_H264, true);
+    g_camera.desc.min_width = 320;
+    g_camera.desc.min_height = 240;
+    g_camera.desc.max_width = 640;
+    g_camera.desc.max_height = 480;
+    g_camera.desc.max_fps = 20;
+    g_script = steps_ok;
+    g_script_len = 1U;
+    assert(xiaotai_media_prepare_profile(8, &h264_cfg, XIAOTAI_PLAYBACK_DEFAULT, XIAOTAI_H264_VOIP) ==
+           XIAOTAI_MEDIA_OK);
+    assert(xiaotai_media_start(8) == XIAOTAI_MEDIA_OK);
+    assert(g_opened_mode.format == XIAOTAI_CAMERA_H264);
+    assert(g_opened_mode.width == 320U && g_opened_mode.height == 240U && g_opened_mode.fps == 15U);
+    poll_one(8);
+    assert(g_last_frame.format == XIAOTAI_FRAME_H264 && g_last_frame.key == true);
+    assert(xiaotai_media_stop(8, 0) == XIAOTAI_MEDIA_OK);
+
+    /* Session 9: camera with lower max_fps=10 preserves 10 fps under XIAOTAI_H264_VOIP. */
+    reset_camera(XIAOTAI_CAMERA_H264, true);
+    g_camera.desc.min_width = 320;
+    g_camera.desc.min_height = 240;
+    g_camera.desc.max_fps = 10;
+    g_script = steps_ok;
+    g_script_len = 1U;
+    assert(xiaotai_media_prepare_profile(9, &h264_cfg, XIAOTAI_PLAYBACK_DEFAULT, XIAOTAI_H264_VOIP) ==
+           XIAOTAI_MEDIA_OK);
+    assert(xiaotai_media_start(9) == XIAOTAI_MEDIA_OK);
+    assert(g_opened_mode.width == 320U && g_opened_mode.height == 240U && g_opened_mode.fps == 10U);
+    poll_one(9);
+    assert(xiaotai_media_stop(9, 0) == XIAOTAI_MEDIA_OK);
+
+    /* Session 10: camera with unknown max_fps=0 hints 15 fps under XIAOTAI_H264_VOIP. */
+    reset_camera(XIAOTAI_CAMERA_H264, true);
+    g_camera.desc.min_width = 320;
+    g_camera.desc.min_height = 240;
+    g_camera.desc.max_fps = 0;
+    g_script = steps_ok;
+    g_script_len = 1U;
+    assert(xiaotai_media_prepare_profile(10, &h264_cfg, XIAOTAI_PLAYBACK_DEFAULT, XIAOTAI_H264_VOIP) ==
+           XIAOTAI_MEDIA_OK);
+    assert(xiaotai_media_start(10) == XIAOTAI_MEDIA_OK);
+    assert(g_opened_mode.width == 320U && g_opened_mode.height == 240U && g_opened_mode.fps == 15U);
+    poll_one(10);
+    assert(xiaotai_media_stop(10, 0) == XIAOTAI_MEDIA_OK);
+
+    /* Session 11: camera whose min resolution exceeds 320x240 safely falls back to max size. */
+    reset_camera(XIAOTAI_CAMERA_H264, true);
+    g_camera.desc.min_width = 640;
+    g_camera.desc.min_height = 480;
+    g_camera.desc.max_width = 640;
+    g_camera.desc.max_height = 480;
+    g_camera.desc.max_fps = 20;
+    g_script = steps_ok;
+    g_script_len = 1U;
+    assert(xiaotai_media_prepare_profile(11, &h264_cfg, XIAOTAI_PLAYBACK_DEFAULT, XIAOTAI_H264_VOIP) ==
+           XIAOTAI_MEDIA_OK);
+    assert(xiaotai_media_start(11) == XIAOTAI_MEDIA_OK);
+    assert(g_opened_mode.width == 640U && g_opened_mode.height == 480U && g_opened_mode.fps == 20U);
+    poll_one(11);
+    assert(xiaotai_media_stop(11, 0) == XIAOTAI_MEDIA_OK);
+
+    /* Session 12: XIAOTAI_H264_LIVE keeps 640x480 @ max_fps zero-regression even when
+     * camera also supports 320x240. */
+    reset_camera(XIAOTAI_CAMERA_H264, true);
+    g_camera.desc.min_width = 320;
+    g_camera.desc.min_height = 240;
+    g_camera.desc.max_width = 640;
+    g_camera.desc.max_height = 480;
+    g_camera.desc.max_fps = 20;
+    g_script = steps_ok;
+    g_script_len = 1U;
+    assert(xiaotai_media_prepare_profile(12, &h264_cfg, XIAOTAI_PLAYBACK_DEFAULT, XIAOTAI_H264_LIVE) ==
+           XIAOTAI_MEDIA_OK);
+    assert(xiaotai_media_start(12) == XIAOTAI_MEDIA_OK);
+    assert(g_opened_mode.width == 640U && g_opened_mode.height == 480U && g_opened_mode.fps == 20U);
+    poll_one(12);
+    assert(xiaotai_media_stop(12, 0) == XIAOTAI_MEDIA_OK);
+}
+
 int main(void)
 {
     assert(xiaotai_hal_init() == XIAOTAI_OK);
@@ -516,6 +604,7 @@ int main(void)
     test_startup_async_idr_throttle_and_rtc_key();
     test_restart_reset_and_null_request_keyframe();
     test_empty_frame_fault_and_jpeg_regression();
+    test_native_h264_voip_profile_resolution();
 
     xiaotai_framework_reset();
     xiaotai_signal_deinit(&g_step_go);

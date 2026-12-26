@@ -25,6 +25,19 @@ The maintainer confirms that the TiRTC SDK, the `nihaoxiaotai` wake model, and t
 
 The locally referenced Voicute source is commit `61e76c5a12ac33da0def7bceba2e07228ad03e63`.
 
+## Optional local wake word detection
+
+The [Voicute audio front end and classifier](https://github.com/voicute/onnx-wakeword/tree/8002ba9a14d80c0f71447920d3f1c8ee986b1432/esp32/idf/voicute) use the [MIT license](core/media/sense/third_party/voicute-kws/LICENSE). The original `mel_filterbank.h` at `8002ba9a14d80c0f71447920d3f1c8ee986b1432` has SHA-256 `6c4c0fb990de06dfa61c99c3050e0a11b30ce077e2619789c1d465abe6137c15`. The [source records](core/media/sense/third_party/voicute-kws/provenance.json) identify the existing copy with identical coefficients. This entry covers only the referenced files and leaves the ESP32 subset above unchanged.
+
+Verify the [model and classifier head](core/media/sense/third_party/voicute-kws/wake_profiles.json) as a pair. Voice R2 uses project-owned assets. Users obtain the external model under a separate license. Only its checksums are recorded here. Build the [optional runtime dependencies](core/media/sense/third_party/voicute-kws/kws-runtime-sources.txt) from Git and retain their licenses. To verify each manifest, check out the specified commit and run `git ls-tree -r -z HEAD | sha256sum`.
+
+| Source and commit | License | Git file manifest SHA-256 |
+| --- | --- | --- |
+| [TensorFlow Lite Micro](https://github.com/tensorflow/tflite-micro/tree/964e43d7ee3e82fe6abb6075b7f50506eafce79b) `964e43d7ee3e82fe6abb6075b7f50506eafce79b` | [Apache-2.0](https://github.com/tensorflow/tflite-micro/blob/964e43d7ee3e82fe6abb6075b7f50506eafce79b/LICENSE) | `6817e26464f5db03523f08f17e367d321414a7418f4a4261f0123bb7b8f737a7` |
+| [FlatBuffers](https://github.com/google/flatbuffers/tree/187240970746d00bbd26b0f5873ed54d2477f9f3) `187240970746d00bbd26b0f5873ed54d2477f9f3` | [Apache-2.0](https://github.com/google/flatbuffers/blob/187240970746d00bbd26b0f5873ed54d2477f9f3/LICENSE) | `a5146f2d0c182f66eaa49e25ea127a60f835cfb2cb6195924cfeb3d6eeca777b` |
+| [KissFFT](https://github.com/mborgerding/kissfft/tree/7bce4153c6bc8aba2db0e889e576f9d00505cbe1) `7bce4153c6bc8aba2db0e889e576f9d00505cbe1` | [BSD-3-Clause](https://github.com/mborgerding/kissfft/blob/7bce4153c6bc8aba2db0e889e576f9d00505cbe1/LICENSES/BSD-3-Clause) | `37633006b38debe37ef03925c079ae24956cef3a2c06d6f5ff428679b957d7d6` |
+| [printf](https://github.com/eyalroz/printf/tree/f8ed5a9bd9fa8384430973465e94aa14c925872d) `f8ed5a9bd9fa8384430973465e94aa14c925872d` | [MIT](https://github.com/eyalroz/printf/blob/f8ed5a9bd9fa8384430973465e94aa14c925872d/LICENSE) | `4ca4f5d72eb7a0ff591ae09f72d9f2e34c22485935ff464d25022c6bd3991c6d` |
+
 ## External JL701N development environment
 
 Developers obtain the Byle AI Audio UI SDK and ByleStudio toolchain under the vendor's terms. This repository records the [versions and digests](third_party/byle-sdk.pin), verification tools and [setup instructions](port/byle/README.md).

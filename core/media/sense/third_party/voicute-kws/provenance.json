@@ -1,0 +1,25 @@
+{
+  "upstream_commit": "8002ba9a14d80c0f71447920d3f1c8ee986b1432",
+  "files": {
+    "mel_filterbank.h": {
+      "source": "https://raw.githubusercontent.com/voicute/onnx-wakeword/8002ba9a14d80c0f71447920d3f1c8ee986b1432/esp32/idf/voicute/mel_filterbank.h",
+      "sha256": "6c4c0fb990de06dfa61c99c3050e0a11b30ce077e2619789c1d465abe6137c15",
+      "repository_path": "platforms/esp-idf/components/starter_voice/vendor/mel_filterbank.h",
+      "repository_sha256": "291e7bb78e396b257fc61a1e1a32c48013e143ca770cc05f22af2b7c726a811e"
+    },
+    "LICENSE": {
+      "source": "https://raw.githubusercontent.com/voicute/onnx-wakeword/8002ba9a14d80c0f71447920d3f1c8ee986b1432/LICENSE",
+      "sha256": "3f185a3cd6e7914b3c00daae68970e13b0102c5486175f773bedda831cbd9a52"
+    }
+  },
+  "reference_sources": {
+    "mel_extractor.c": {
+      "source": "https://raw.githubusercontent.com/voicute/onnx-wakeword/8002ba9a14d80c0f71447920d3f1c8ee986b1432/esp32/idf/voicute/mel_extractor.c",
+      "sha256": "9bbd18cc0c84cdcdac2c28fa9f076b2ee66f35543358e84b94c305502fc38b9e"
+    },
+    "kws_postprocess.h": {
+      "source": "https://raw.githubusercontent.com/voicute/onnx-wakeword/8002ba9a14d80c0f71447920d3f1c8ee986b1432/esp32/idf/voicute/kws_postprocess.h",
+      "sha256": "8f6aed44dc1d98045ce0e87d1f972ab117ece48348a1dd8999ea5571f10d33ef"
+    }
+  }
+}

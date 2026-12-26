@@ -1932,7 +1932,11 @@ static void test_profile_directions(void)
         caps.duplex_mask = duplex ? 4 : 0;
         xiaotai_cloud_service_profile_fields profile = {0};
         live_profile_scenes(&profile, caps);
-        assert(profile.screen_width == 240 && profile.screen_height == 320);
+        if (duplex) {
+            assert(profile.screen_width == 240 && profile.screen_height == 320);
+        } else {
+            assert(profile.screen_width == 1 && profile.screen_height == 1);
+        }
         const xiaotai_cloud_service_video_layout layouts[] = {
             profile.stream_layout, profile.call_layout, profile.voip_layout};
         for (unsigned i = 0; i < 3; ++i) {
@@ -2008,43 +2012,54 @@ static void test_profile_directions(void)
     assert(duplex_profile.call_layout.has_mirror && !duplex_profile.call_layout.hor_mirror &&
            !duplex_profile.call_layout.vert_mirror);
 
-    /* H.264 uplink WITHOUT downlink decode capability -> up_video=H264, down_video=NONE,
-     * downlink-only layout fields MUST stay unset. */
-    const xiaotai_media_video_capabilities_t sendonly_caps = {
-        .up_mask = 1U << XIAOTAI_VIDEO_H264,
-        .down_mask = 0,
-        .duplex_mask = 0,
-        .screen_width = 320,
-        .screen_height = 240,
-        .up_width = 640,
-        .up_height = 480,
-        .up_rotation_deg = 0,
-    };
-    xiaotai_cloud_service_profile_fields sendonly = {0};
-    live_profile_scenes(&sendonly, sendonly_caps);
-    assert(sendonly.screen_width == 320 && sendonly.screen_height == 240);
-    assert(sendonly.voip.up_video == XIAOTAI_CLOUD_SERVICE_CODEC_H264 &&
-           sendonly.voip.down_video == XIAOTAI_CLOUD_SERVICE_CODEC_NONE);
-    assert(sendonly.voip_layout.has_video_layout && sendonly.voip_layout.has_mirror &&
-           !sendonly.voip_layout.has_down_video_rotation &&
-           sendonly.voip_layout.video_res_mode == XIAOTAI_CLOUD_SERVICE_VIDEO_RES_MODE_NONE);
+    /* H.264 uplink WITHOUT downlink decode capability (including compact 320x160
+     * dual-panel screens and 320x240 screens) -> up_video=H264, down_video=NONE,
+     * screen_width/height report 1x1 placeholder, and downlink-only layout fields
+     * MUST stay unset. */
+    const struct {
+        uint16_t width;
+        uint16_t height;
+    } sendonly_screens[] = {{320, 240}, {320, 160}};
+    for (unsigned i = 0; i < sizeof sendonly_screens / sizeof sendonly_screens[0]; ++i) {
+        const xiaotai_media_video_capabilities_t sendonly_caps = {
+            .up_mask = 1U << XIAOTAI_VIDEO_H264,
+            .down_mask = 0,
+            .duplex_mask = 0,
+            .screen_width = sendonly_screens[i].width,
+            .screen_height = sendonly_screens[i].height,
+            .up_width = 640,
+            .up_height = 480,
+            .up_rotation_deg = 0,
+        };
+        xiaotai_cloud_service_profile_fields sendonly = {0};
+        live_profile_scenes(&sendonly, sendonly_caps);
+        assert(sendonly.screen_width == 1 && sendonly.screen_height == 1);
+        assert(sendonly.voip.up_video == XIAOTAI_CLOUD_SERVICE_CODEC_H264 &&
+               sendonly.voip.down_video == XIAOTAI_CLOUD_SERVICE_CODEC_NONE);
+        assert(sendonly.voip_layout.has_video_layout && sendonly.voip_layout.has_mirror &&
+               !sendonly.voip_layout.has_down_video_rotation &&
+               sendonly.voip_layout.video_res_mode == XIAOTAI_CLOUD_SERVICE_VIDEO_RES_MODE_NONE);
+    }
 
-    /* Headless (no screen) MUST NOT advertise downlink video even if down_mask is set. */
+    /* Headless (no screen) MUST NOT advertise downlink video even if down_mask is set,
+     * and reports 1x1 placeholder dimensions for down_video=NONE. */
     xiaotai_media_video_capabilities_t headless_caps = duplex_caps;
     headless_caps.screen_width = 0;
     headless_caps.screen_height = 0;
     xiaotai_cloud_service_profile_fields headless = {0};
     live_profile_scenes(&headless, headless_caps);
-    assert(headless.screen_width == 0 && headless.screen_height == 0);
+    assert(headless.screen_width == 1 && headless.screen_height == 1);
     assert(headless.voip.up_video == XIAOTAI_CLOUD_SERVICE_CODEC_H264 &&
            headless.voip.down_video == XIAOTAI_CLOUD_SERVICE_CODEC_NONE);
     assert(!headless.voip_layout.has_down_video_rotation &&
            headless.voip_layout.video_res_mode == XIAOTAI_CLOUD_SERVICE_VIDEO_RES_MODE_NONE);
 
-    /* Pure audio device (no up/down video): all layout fields stay zero. */
+    /* Pure audio device (no up/down video): reports 1x1 placeholder dimensions and
+     * keeps all video layout fields zero. */
     const xiaotai_media_video_capabilities_t audio_only_caps = {.screen_width = 320, .screen_height = 240};
     xiaotai_cloud_service_profile_fields audio_only = {0};
     live_profile_scenes(&audio_only, audio_only_caps);
+    assert(audio_only.screen_width == 1 && audio_only.screen_height == 1);
     assert(audio_only.voip.up_video == XIAOTAI_CLOUD_SERVICE_CODEC_NONE &&
            audio_only.voip.down_video == XIAOTAI_CLOUD_SERVICE_CODEC_NONE);
     assert(!audio_only.voip_layout.has_video_layout && !audio_only.voip_layout.has_mirror &&
