@@ -486,6 +486,29 @@ static xiaotai_err_t clear_display_black(const xiaotai_display_t *display, const
     return XIAOTAI_OK;
 }
 
+typedef struct {
+    const xiaotai_display_t *display;
+    const uint16_t *strip;
+    uint16_t rows;
+    bool called;
+    xiaotai_err_t touch_error;
+} first_frame_t;
+
+static xiaotai_err_t bind_first_frame(void *ctx, const xiaotai_display_handles_t *handles, bool *released)
+{
+    first_frame_t *frame = ctx;
+    if (!handles || !released || frame->called) return XIAOTAI_ERR_INVALID_ARG;
+    frame->called = true;
+    frame->touch_error = handles->touch_error;
+    if (frame->touch_error != XIAOTAI_OK) {
+        XIAOTAI_LOGE("live_display", "combined touch open failed: err=%d; touch disabled", (int)frame->touch_error);
+    }
+    const xiaotai_err_t err = clear_display_black(frame->display, frame->strip, frame->rows);
+    /* The binder borrows no native handles. The driver owns any pending DMA. */
+    *released = true;
+    return err;
+}
+
 static xiaotai_err_t prepare_keys(const xiaotai_input_t *const *keys, size_t count)
 {
     bool any = false;
@@ -612,12 +635,36 @@ xiaotai_err_t xiaotai_hal_live_prepare(uint32_t *available_needs, xiaotai_live_d
         memset(strip, 0, strip_bytes);
         strip_rows = (uint16_t)rows;
 
-        err = display->open(display->self, NULL);
-        if (err != XIAOTAI_OK) goto fail;
+        if (display->open_bound) {
+            first_frame_t frame = {.display = display, .strip = strip, .rows = strip_rows};
+            err = display->open_bound(display->self, bind_first_frame, &frame);
+            if (err == XIAOTAI_OK && !frame.called) {
+                err = XIAOTAI_ERR_INVALID_STATE;
+                goto fail;
+            }
+            if (err == XIAOTAI_ERR_NO_MEM || err == XIAOTAI_ERR_INVALID_ARG) goto fail;
+            if (err != XIAOTAI_OK) {
+                XIAOTAI_LOGE("live_display", "display %s failed: err=%d; continuing without display",
+                             frame.called ? "first frame" : "open", (int)err);
+                xiaotai_mem_free(strip_raw);
+                strip_raw = NULL;
+                strip = NULL;
+                strip_rows = 0U;
+                display = NULL;
+                needs &= ~XIAOTAI_NEED_DISPLAY;
+            }
+            if (!touch && (!display || frame.touch_error != XIAOTAI_OK)) needs &= ~XIAOTAI_NEED_TOUCH;
+        } else {
+            /* Legacy displays have no rollback contract for a failed first frame. */
+            err = display->open(display->self, NULL);
+            if (err != XIAOTAI_OK) goto fail;
+            err = clear_display_black(display, strip, strip_rows);
+            if (err != XIAOTAI_OK) goto fail;
+        }
+    }
 
-        err = clear_display_black(display, strip, strip_rows);
-        if (err != XIAOTAI_OK) goto fail;
-
+    if (display) {
+        const xiaotai_display_desc_t *desc = &display->desc;
         if (display->set_backlight) {
             const xiaotai_err_t light_err = display->set_backlight(display->self, 100U);
             backlight_on = light_err == XIAOTAI_OK;
@@ -653,7 +700,7 @@ xiaotai_err_t xiaotai_hal_live_prepare(uint32_t *available_needs, xiaotai_live_d
 
     /* A standalone part owns touch even if its open failed and rolled back.
      * Only boards without that part may use the display's legacy reader. */
-    const bool sample_touch = touch ? touch_opened : display && display->read_touch;
+    const bool sample_touch = touch ? touch_opened : display && display->read_touch && (needs & XIAOTAI_NEED_TOUCH);
     if (display || sample_touch || any_key) local_out.poll = live_display_poll;
 
     atomic_store_explicit(&s_display_busy, false, memory_order_release);
