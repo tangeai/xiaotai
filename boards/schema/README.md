@@ -32,7 +32,10 @@ python3 tools/build.py --validate --json
 - `resources.reserved_bytes` 可分别声明板级预留的 `flash_bytes`、`psram_bytes`、`ram_bytes`。每类预留不得超过对应容量，未知容量无法保证非零预留。产品启用组件的用量估算、自动分区选择和新字段接入固件生成属于后续工作。
 - 无屏时移除 `display` 能力，省略 `peripherals.display` 或只填 `{"presence":"absent"}`。有接线表时同时省略 `wiring.devices.display` 和显示专用总线。当前生成器只装配带屏接线表。
 - `wiring.s3.partition_layout` 声明 ESP32-S3 的 Flash 分区，省略时仍是单应用分区。`legacy-dual-ota` 与 2.x 固件的分区表相同：`otadata` 在 0x10000，两个 0x700000 字节的应用槽在 0x20000 和 0x720000，已装 2.x 的板升级时分区表和 `nvs` 位置都不变。只用于 `esp32s3` 且 `resources.flash_bytes` 为 16777216 的板。声明后工程写出这张表，并打开引导程序回滚（`CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE`）。
-- `wiring.hooks` 声明相邻 `board_hooks.c` 提供的钩子。可选 `init`、`amp`、`camera_power`，分别用于 I2C 就绪后的初始化、功放控制和 DVP 摄像头供电。使用 `amp` 时 `amp_pin` 须为 -1。
+- `wiring.hooks` 声明相邻 `board_hooks.c` 提供的钩子。可选 `init`、`amp`、`camera_power`、`backlight`，分别用于 I2C 就绪后的初始化、功放控制、DVP 摄像头供电和 SPI LCD 背光开关。使用 `amp` 时 `amp_pin` 须为 -1。使用 `backlight` 时仅限 ILI9342C、ST7789 和 ST7796，`backlight_pin` 须为 -1，不再填其他 `backlight_*` 参数。
+- ESP32-S3 的 `ili9342c` 使用 SPI LCD 接线。原生尺寸 320×240、RGB565；`swap_xy: true` 时显示尺寸填 240×320。`transfer_pixels` 至少容纳一行。
+- ESP32-S3 的 `aw88298` 与 `devices.adc` 中的 ES7210 共用一组 I2S 时钟，不能分开声明收发总线。功放的 7 位地址默认 0x36。`amp_gain_db` 是要补偿的固定功放增益，`mic_gain_db` 是麦克风增益，均须填 0 到 30 的整数。没有独立的 `amp_pin` 或 `amp` 钩子。
+- `ili9342c`、`aw88298` 和 `backlight` 当前仅定义接线契约，生成器接入前，工程校验会拒绝这些声明。
 - 可选 `wiring.buses.i2c_probe` 用于同一设计的不同接线版本。不声明时保持原接线。当前仅定义清单格式，固件生成尚未接入。
   - `bus` 按 `i2c` 格式声明另一控制器，`addresses` 是非空、不重复的 7 位地址列表（0x08 至 0x77）。
   - 板级初始化先开探测总线，按列表顺序每个地址最多探测一次。首个应答即停止并复用这条总线；仅全部明确无应答（`XIAOTAI_ERR_NOT_FOUND`）才开默认 `i2c`。开总线失败、超时或其他错误直接返回，不推断版本。`init` 钩子接收选中的总线。
