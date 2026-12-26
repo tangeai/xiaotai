@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: MIT
 /* Intercom room (xiaotai/intercom.h): the floor, the "room" lease, the
- * outbox of its events and the room's media link. Owner task only; nothing
- * allocated. */
+ * outbox of its events and the room's media link. Business state belongs to the framework owner. */
 #include "xiaotai/intercom.h"
 
 #include <stdio.h>
 #include <string.h>
 
 #include "xiaotai/media.h"
-#include "xiaotai/rtc_session.h"
+#include "xiaotai/cloud_service.h"
+#include "../../call/src/cloud_sim.h"
+#define RTC(x) XIAOTAI_CLOUD_SERVICE_RTC_##x
 
 #define RETRY_MS 20U
 
@@ -20,19 +21,17 @@ typedef struct {
 
 /* Configuration (glue); kept across framework restarts. */
 static struct {
-    xiaotai_rtc_backend_t backend;
-    char device_id[XIAOTAI_INTERCOM_ID_MAX];
+    xiaotai_cloud_service_session *cloud;
+    cloud_sim *sim;
+    bool configured;
     void (*audio_out)(void *ctx, const int16_t *pcm, size_t samples);
     void *audio_ctx;
 } g;
 
 static struct {
     bool running;
-    xiaotai_rtc_session_t rtc;
-    bool rtc_ready;
-    uint32_t poll_timer;
+    cloud_link link;
     xiaotai_media_bridge_t media; /* open while linked, in the room and not SUSPENDED */
-    uint32_t media_ts;
     xiaotai_intercom_status_t status;
     uint32_t lease;  /* the "room" activity while we hold it */
     notice_t outbox[XIAOTAI_INTERCOM_OUTBOX];
@@ -101,83 +100,61 @@ static void media_follow(void)
     if (media_wanted()) {
         if (!xiaotai_media_bridge_is_open(&s.media) && xiaotai_media_bridge_open(&s.media) == XIAOTAI_OK) {
             ++s.status.media_opens;
-            s.media_ts = 0;
         }
     } else if (xiaotai_media_bridge_close(&s.media)) {
         ++s.status.media_closes;
     }
 }
 
-static void link_room(void)
-{
-    if (!g.backend.ops) return;
-    if (!s.rtc_ready || xiaotai_rtc_session_state(&s.rtc) != XIAOTAI_RTC_SESSION_READY ||
-        xiaotai_rtc_session_dial(&s.rtc, s.status.room, NULL) != XIAOTAI_OK)
-        ++s.status.link_failures;
-}
-
 static void unlink_room(void)
 {
     s.status.linked = false;
     media_follow();
-    const xiaotai_rtc_session_state_t state = xiaotai_rtc_session_state(&s.rtc);
-    if (g.backend.ops && (state == XIAOTAI_RTC_SESSION_DIALING || state == XIAOTAI_RTC_SESSION_TALKING))
-        (void)xiaotai_rtc_session_hangup(&s.rtc);
+    if (g.sim) g.sim->live = 0;
+    cloud_link_end(&s.link);
 }
 
-static void on_rtc(void *ctx, const xiaotai_rtc_session_event_t *event)
+static void on_rtc(const xiaotai_event_t *event, void *ctx)
 {
     (void)ctx;
-    switch (event->kind) {
-    case XIAOTAI_RTC_SESSION_EVENT_READY: s.rtc_ready = true; break;
-    case XIAOTAI_RTC_SESSION_EVENT_STOPPED:
-        s.rtc_ready = false;
-        if (s.status.linked) ++s.status.link_failures;
-        s.status.linked = false;
-        media_follow();
+    const xiaotai_cloud_service_rtc_event *ev = event->data;
+    if (event->size != sizeof *ev || !s.link.generation || ev->generation != s.link.generation) return;
+    switch (ev->state) {
+    case RTC(READY):
+        s.link.ready = true;
+        if (g.cloud) cloud_link_update(&s.link);
         break;
-    case XIAOTAI_RTC_SESSION_EVENT_CONNECTED:
-        if (s.status.state == XIAOTAI_INTERCOM_IDLE) {
-            (void)xiaotai_rtc_session_hangup(&s.rtc); /* left before the link came up */
-            break;
+    case RTC(CONNECTED):
+        if (!s.link.ready || s.status.linked) return;
+        if (g.cloud && strcmp(event->name, ROOM_JOINED)) {
+            s.link.connected = true;
+            cloud_link_update(&s.link);
+            return;
         }
         s.status.linked = true;
         ++s.status.links;
         media_follow();
         break;
-    case XIAOTAI_RTC_SESSION_EVENT_ENDED:
-        if (s.status.linked || (s.status.state != XIAOTAI_INTERCOM_IDLE && event->reason != XIAOTAI_RTC_END_LOCAL))
-            ++s.status.link_failures;
-        s.status.linked = false;
-        media_follow();
+    case RTC(ENDED):
+    case RTC(CLOSED):
+        ++s.status.link_failures;
+        unlink_room();
         break;
-    case XIAOTAI_RTC_SESSION_EVENT_FRAME: {
-        int16_t pcm[2U * XIAOTAI_MEDIA_NET_FRAME_MAX];
-        size_t samples = 0;
-        if (!xiaotai_media_bridge_is_open(&s.media) || !event->frame ||
-            event->frame->media != XIAOTAI_RTC_MEDIA_AUDIO ||
-            xiaotai_media_bridge_downlink(&s.media, event->data, event->size, pcm, sizeof pcm / sizeof pcm[0],
-                                          &samples) != XIAOTAI_OK) {
-            ++s.status.frames_dropped;
-            break;
-        }
-        ++s.status.frames_received;
-        if (g.audio_out) g.audio_out(g.audio_ctx, pcm, samples);
-        break;
-    }
-    case XIAOTAI_RTC_SESSION_EVENT_KEY_REQUEST: break; /* audio only: no picture to key */
     }
 }
 
-static void poll_rtc(void *ctx)
+static void link_room(const xiaotai_cloud_service_access_ref *ref)
 {
-    (void)ctx;
-    s.poll_timer = 0;
-    if (!s.running) return;
-    s.status.polled += xiaotai_rtc_session_poll(&s.rtc);
-    if (xiaotai_rtc_session_state(&s.rtc) != XIAOTAI_RTC_SESSION_IDLE &&
-        xiaotai_timer_start(XIAOTAI_INTERCOM_POLL_MS, poll_rtc, NULL, &s.poll_timer) != XIAOTAI_OK)
-        s.poll_timer = 0;
+    if (!g.sim && !ref) return;
+    s.link = (cloud_link){.session = g.cloud, .generation = business_generation(0), .dial = true, .room = true};
+    if (g.sim) sim_start(g.sim, s.link.generation, on_rtc);
+    else {
+        s.link.ref = *ref;
+        if (cloud_link_begin(&s.link)) {
+            ++s.status.link_failures;
+            unlink_room();
+        }
+    }
 }
 
 xiaotai_err_t xiaotai_intercom_send_audio(const int16_t *pcm, size_t samples)
@@ -189,9 +166,14 @@ xiaotai_err_t xiaotai_intercom_send_audio(const int16_t *pcm, size_t samples)
     size_t size = 0;
     xiaotai_err_t err = xiaotai_media_bridge_uplink(&s.media, pcm, samples, pcma, sizeof pcma, &size);
     if (err != XIAOTAI_OK) return err;
-    const xiaotai_rtc_frame_t frame = {.media = XIAOTAI_RTC_MEDIA_AUDIO, .timestamp_ms = s.media_ts};
-    s.media_ts += XIAOTAI_MEDIA_FRAME_MS;
-    err = xiaotai_rtc_session_send(&s.rtc, &frame, pcma, size);
+    if (!g.sim) return XIAOTAI_ERR_NOT_SUPPORTED;
+    int16_t decoded[2U * XIAOTAI_MEDIA_NET_FRAME_MAX];
+    size_t count = 0;
+    err = xiaotai_media_bridge_downlink(&s.media, pcma, size, decoded, sizeof decoded / sizeof decoded[0], &count);
+    if (!err) {
+        ++s.status.frames_received;
+        if (g.audio_out) g.audio_out(g.audio_ctx, decoded, count);
+    }
     if (err == XIAOTAI_OK) ++s.status.frames_sent;
     else ++s.status.frames_dropped;
     return err;
@@ -202,6 +184,10 @@ xiaotai_err_t xiaotai_intercom_send_audio(const int16_t *pcm, size_t samples)
 static void enter(xiaotai_intercom_state_t state)
 {
     s.status.state = state;
+    if (g.cloud && s.link.generation) {
+        s.link.mic = state == XIAOTAI_INTERCOM_TALKING;
+        cloud_link_update(&s.link);
+    }
     if (state != XIAOTAI_INTERCOM_SUSPENDED) s.status.suspended_by_call = false;
     media_follow();
     const int32_t value = (int32_t)state | (int32_t)s.status.members << 8 |
@@ -245,6 +231,7 @@ static void revoked(uint32_t id, xiaotai_revoke_t reason, void *ctx)
     /* The floor goes with the audio; who else talks is kept. */
     if (s.status.state == XIAOTAI_INTERCOM_TALKING) s.status.talker[0] = '\0';
     s.status.suspended_by_call = true;
+    if (g.cloud) unlink_room();
     enter(XIAOTAI_INTERCOM_SUSPENDED);
 }
 
@@ -285,10 +272,10 @@ static bool in_room(void)
 
 /* ---------------------------------------------------------------- requests */
 
-xiaotai_err_t xiaotai_intercom_join(const char *room)
+static xiaotai_err_t join(const char *room, const xiaotai_cloud_service_access_ref *ref)
 {
     if (!name_ok(room, XIAOTAI_INTERCOM_ROOM_MAX)) return XIAOTAI_ERR_INVALID_ARG;
-    if (in_room()) return XIAOTAI_ERR_INVALID_STATE;
+    if (in_room() || (ref != NULL) != (g.cloud != NULL) || !s.running) return XIAOTAI_ERR_INVALID_STATE;
     const xiaotai_err_t err = take_audio();
     if (err != XIAOTAI_OK) return err;
     snprintf(s.status.room, sizeof s.status.room, "%s", room);
@@ -296,8 +283,19 @@ xiaotai_err_t xiaotai_intercom_join(const char *room)
     s.status.members = 0;
     ++s.status.joins;
     enter(XIAOTAI_INTERCOM_LISTENING);
-    link_room();
+    link_room(ref);
     return XIAOTAI_OK;
+}
+
+xiaotai_err_t xiaotai_intercom_join(const char *room)
+{
+    return join(room, NULL);
+}
+
+xiaotai_err_t xiaotai_intercom_join_ref(const char *room, const xiaotai_cloud_service_access_ref *ref)
+{
+    if (!ref) return XIAOTAI_ERR_INVALID_ARG;
+    return join(room, ref);
 }
 
 xiaotai_err_t xiaotai_intercom_leave(void)
@@ -433,35 +431,44 @@ static xiaotai_err_t intercom_init(void)
     memset(&s, 0, sizeof s);
     xiaotai_media_bridge_init(&s.media);
     s.running = true;
-    if (g.backend.ops) {
-        const xiaotai_rtc_session_config_t config = {.backend = g.backend, .observer = on_rtc};
-        const xiaotai_err_t err = xiaotai_rtc_session_init(&s.rtc, &config);
-        if (err != XIAOTAI_OK) return err;
+    if (g.cloud) {
+        xiaotai_err_t err = xiaotai_event_subscribe(XIAOTAI_EVENT_CLOUD_SERVICE_RTC, on_rtc, NULL);
+        if (!err) err = xiaotai_event_subscribe(LINK_FAILED, on_rtc, NULL);
+        if (!err) err = xiaotai_event_subscribe(ROOM_JOINED, on_rtc, NULL);
+        if (err) return err;
     }
     return xiaotai_event_subscribe(XIAOTAI_INTERCOM_CALL_ENDED, on_call_ended, NULL);
 }
 
-static void intercom_start(void)
+void intercom_use_sim(cloud_sim *sim)
 {
-    if (!g.backend.ops) return;
-    const xiaotai_rtc_start_t options = {.device_id = g.device_id, .links = 1};
-    if (xiaotai_rtc_session_start(&s.rtc, &options) == XIAOTAI_OK && xiaotai_rtc_session_needs_poll(&s.rtc) &&
-        xiaotai_timer_start(XIAOTAI_INTERCOM_POLL_MS, poll_rtc, NULL, &s.poll_timer) != XIAOTAI_OK)
-        s.poll_timer = 0;
+    g.sim = sim;
+}
+
+xiaotai_err_t xiaotai_intercom_configure_cloud(const xiaotai_intercom_cloud_config_t *config)
+{
+    if (!config || !config->session) return XIAOTAI_ERR_INVALID_ARG;
+    if ((s.running && xiaotai_framework_active()) || (!s.running && (g.configured || g.cloud)))
+        return XIAOTAI_ERR_INVALID_STATE;
+    s.running = false;
+    g.configured = false;
+    g.cloud = config->session;
+    g.sim = NULL;
+    g.audio_out = NULL;
+    return XIAOTAI_OK;
 }
 
 xiaotai_err_t xiaotai_intercom_configure(const xiaotai_intercom_config_t *config)
 {
-    if (s.running && xiaotai_framework_active()) return XIAOTAI_ERR_INVALID_STATE;
-    s.running = false;
+    if ((s.running && xiaotai_framework_active()) || (!s.running && g.cloud)) return XIAOTAI_ERR_INVALID_STATE;
     const xiaotai_intercom_config_t none = {0};
+    if (config && (config->backend.ops ||
+        (config->device_id && strlen(config->device_id) >= XIAOTAI_INTERCOM_ID_MAX))) return XIAOTAI_ERR_INVALID_ARG;
+    s.running = false;
+    g.configured = config != NULL;
+    g.cloud = NULL;
+    g.sim = NULL;
     if (!config) config = &none;
-    if (config->backend.ops &&
-        (!xiaotai_rtc_backend_valid(&config->backend) || !config->device_id || !*config->device_id ||
-         strlen(config->device_id) >= sizeof g.device_id))
-        return XIAOTAI_ERR_INVALID_ARG;
-    g.backend = config->backend;
-    snprintf(g.device_id, sizeof g.device_id, "%s", config->device_id ? config->device_id : "");
     g.audio_out = config->audio_out;
     g.audio_ctx = config->audio_ctx;
     return XIAOTAI_OK;
@@ -471,6 +478,6 @@ const xiaotai_module_t *xiaotai_intercom_module(void)
 {
     static const xiaotai_priority_t ranks[] = {{"room", 1}, {0}};
     static const xiaotai_module_t module = {
-        .name = "intercom", .init = intercom_init, .start = intercom_start, .activities = ranks};
+        .name = "intercom", .init = intercom_init, .activities = ranks};
     return &module;
 }

@@ -1067,7 +1067,7 @@ static void test_ai_answer_three_conditions_and_second_busy(void)
     xiaotai_ui_snapshot_t s = snap_now();
     assert(s.ai.state == XIAOTAI_UI_SESSION_CONNECTING && s.ai.generation > 0U);
     /* Complete AI cloud RTC connection. */
-    xiaotai_cloud_service_rtc_event ai_ev = {.generation = s.ai.generation,
+    xiaotai_cloud_service_rtc_event ai_ev = {.generation = g_cloud.last_rtc_gen,
                                              .state = XIAOTAI_CLOUD_SERVICE_RTC_CONNECTED,
                                              .result = XIAOTAI_OK};
     assert(xiaotai_live_feed_rtc_event(&ai_ev) == XIAOTAI_OK);
@@ -1144,7 +1144,7 @@ static void test_ai_answer_three_conditions_and_second_busy(void)
     assert(s.call.state == XIAOTAI_UI_CALL_CONNECTING && s.call.cloud_connected == 0);
 
     /* Same-generation cloud CONNECTED satisfies all 3 conditions -> atomic TALKING + ringing cleared + pump started! */
-    const xiaotai_cloud_service_rtc_event ok_ev = {.generation = call_gen,
+    const xiaotai_cloud_service_rtc_event ok_ev = {.generation = g_cloud.last_rtc_gen,
                                                    .state = XIAOTAI_CLOUD_SERVICE_RTC_CONNECTED,
                                                    .result = XIAOTAI_OK};
     assert(xiaotai_live_feed_rtc_event(&ok_ev) == XIAOTAI_OK);
@@ -1152,7 +1152,7 @@ static void test_ai_answer_three_conditions_and_second_busy(void)
     s = snap_now();
     assert(s.call.state == XIAOTAI_UI_CALL_TALKING && s.call.ringing == 0);
     assert(s.call.previous_released == 1 && s.call.cloud_connected == 1 && s.call.media_ready == 1);
-    assert(g_asm.pump_starts >= 1 && g_asm.last_pump_gen == call_gen);
+    assert(g_asm.pump_starts >= 1 && g_asm.last_pump_gen == ok_ev.generation);
 
     /* Second incoming call while TALKING -> auto BUSY_REJECT, primary TALKING unchanged. */
     const xiaotai_cloud_service_call_signal sig3 = {

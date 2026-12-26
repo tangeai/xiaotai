@@ -24,35 +24,8 @@
   },
   {
     "rule": "CR-01",
-    "path": "core/call/src/call.c",
-    "target": "xiaotai/rtc_session.h",
-    "count": 1,
-    "issue": 179,
-    "reason": "② 业务层在过渡期直接引用 ④a 底层 RTC 传输头，见 #179",
-    "remove_when": "完成 #179 收口传输与媒体管线控制口并移除 ② 对 net/rtc/ 头的直接引用后删除"
-  },
-  {
-    "rule": "CR-01",
-    "path": "core/desk/src/desk.c",
-    "target": "xiaotai/rtc_loopback.h",
-    "count": 1,
-    "issue": 179,
-    "reason": "② 业务层在过渡期直接引用 ④a 底层 RTC 传输头，见 #179",
-    "remove_when": "完成 #179 收口传输与媒体管线控制口并移除 ② 对 net/rtc/ 头的直接引用后删除"
-  },
-  {
-    "rule": "CR-01",
     "path": "core/intercom/include/xiaotai/intercom.h",
     "target": "xiaotai/rtc_backend.h",
-    "count": 1,
-    "issue": 179,
-    "reason": "② 业务层在过渡期直接引用 ④a 底层 RTC 传输头，见 #179",
-    "remove_when": "完成 #179 收口传输与媒体管线控制口并移除 ② 对 net/rtc/ 头的直接引用后删除"
-  },
-  {
-    "rule": "CR-01",
-    "path": "core/intercom/src/intercom.c",
-    "target": "xiaotai/rtc_session.h",
     "count": 1,
     "issue": 179,
     "reason": "② 业务层在过渡期直接引用 ④a 底层 RTC 传输头，见 #179",
