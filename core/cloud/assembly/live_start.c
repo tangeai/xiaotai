@@ -159,6 +159,8 @@ static bool s_worker_running;
 static bool s_worker_stop;
 static bool s_net_up;
 static uint32_t s_net_gen;
+static int64_t s_net_refresh_due_us;
+static uint32_t s_net_refresh_gen, s_net_refresh_job, s_net_refresh_serial;
 static bool s_mac_valid;
 static uint8_t s_mac[XIAOTAI_IDENTITY_MAC_BYTES];
 static bool s_online_active;
@@ -270,6 +272,47 @@ static void wake_worker(void)
 {
     if (atomic_load(&s_sync_ready)) {
         xiaotai_signal_give(&s_worker_sig);
+    }
+}
+
+/* A new link event supersedes any queued read, even if down/up reused a generation. */
+static void net_refresh_locked(bool busy)
+{
+    s_net_refresh_job = 0U;
+    s_net_refresh_gen = s_net_gen;
+    s_net_refresh_due_us = busy ? xiaotai_time_us() + LIVE_START_BUSY_RETRY_MS * 1000LL : 0;
+}
+
+static void owner_refresh_net(void *ctx)
+{
+    const uint32_t job = (uint32_t)(uintptr_t)ctx;
+    coord_lock();
+    const bool current = !s_worker_stop && job == s_net_refresh_job && s_net_refresh_gen == s_net_gen;
+    coord_unlock();
+    if (!current) return;
+
+    const xiaotai_err_t err = xiaotai_live_refresh_net_snapshot();
+    coord_lock();
+    if (job == s_net_refresh_job) net_refresh_locked(err != XIAOTAI_OK);
+    coord_unlock();
+    wake_worker();
+}
+
+/* Only the worker posts retries. Do not wait on the snapshot lock or the owner queue. */
+static void retry_net_refresh(void)
+{
+    coord_lock();
+    uint32_t job = 0U;
+    if (!s_worker_stop && s_net_refresh_due_us && !s_net_refresh_job &&
+        xiaotai_time_us() >= s_net_refresh_due_us) {
+        if (!++s_net_refresh_serial) ++s_net_refresh_serial;
+        job = s_net_refresh_job = s_net_refresh_serial;
+    }
+    coord_unlock();
+    if (job && xiaotai_run(owner_refresh_net, (void *)(uintptr_t)job) != XIAOTAI_OK) {
+        coord_lock();
+        if (job == s_net_refresh_job) net_refresh_locked(true);
+        coord_unlock();
     }
 }
 
@@ -527,7 +570,10 @@ static xiaotai_err_t sync_contacts(xiaotai_cloud_service_session *session)
 {
     coord_lock();
     const uint64_t online = contacts_link_locked() ? s_online_gen : 0U;
+    const bool awaiting_snapshot = online && s_net_refresh_due_us;
     coord_unlock();
+    /* Keep the book dirty. The owner wakes us after applying the real link state. */
+    if (awaiting_snapshot) return XIAOTAI_ERR_BUSY;
     const uint64_t refresh = live_contacts_begin(online);
     xiaotai_cloud_service_contact *items = NULL;
     if (refresh) items = xiaotai_mem_calloc(XIAOTAI_MEM_BULK, LIVE_START_CONTACTS_CAP, sizeof(*items));
@@ -925,6 +971,8 @@ static void live_online_worker(void *arg)
         const bool stopping = s_worker_stop;
         const bool net_up = s_net_up;
         const uint32_t net_gen = s_net_gen;
+        const bool refresh_net = s_net_refresh_due_us != 0;
+        const uint32_t idle_wait = refresh_net ? LIVE_START_BUSY_RETRY_MS : XIAOTAI_WAIT_FOREVER;
         const bool mac_valid = s_mac_valid;
         uint8_t mac[XIAOTAI_IDENTITY_MAC_BYTES];
         memcpy(mac, s_mac, sizeof(mac));
@@ -1053,6 +1101,7 @@ static void live_online_worker(void *arg)
             continue;
         }
 
+        if (refresh_net) retry_net_refresh();
         if (online_stop_pending) {
             if (stop_cloud_online_session(session) != XIAOTAI_OK) {
                 (void)xiaotai_signal_take(&s_worker_sig, LIVE_START_BUSY_RETRY_MS);
@@ -1067,12 +1116,12 @@ static void live_online_worker(void *arg)
                 }
                 continue;
             }
-            (void)xiaotai_signal_take(&s_worker_sig, XIAOTAI_WAIT_FOREVER);
+            (void)xiaotai_signal_take(&s_worker_sig, idle_wait);
             continue;
         }
 
         if (!mac_valid || !session) {
-            (void)xiaotai_signal_take(&s_worker_sig, XIAOTAI_WAIT_FOREVER);
+            (void)xiaotai_signal_take(&s_worker_sig, idle_wait);
             continue;
         }
 
@@ -1096,7 +1145,8 @@ static void live_online_worker(void *arg)
             if (!bind_started && !bind_cancelled) {
                 const int64_t bind_wait_us = bind_next_retry_us - xiaotai_time_us();
                 if (bind_next_retry_us != 0 && bind_wait_us > 0) {
-                    (void)xiaotai_signal_take(&s_worker_sig, (uint32_t)((bind_wait_us + 999LL) / 1000LL));
+                    const uint32_t ms = (uint32_t)((bind_wait_us + 999LL) / 1000LL);
+                    (void)xiaotai_signal_take(&s_worker_sig, ms < idle_wait ? ms : idle_wait);
                     continue;
                 }
                 const xiaotai_err_t cfg_err = xiaotai_live_start_bind_fingerprint(mac);
@@ -1124,12 +1174,12 @@ static void live_online_worker(void *arg)
                     continue;
                 }
             }
-            (void)xiaotai_signal_take(&s_worker_sig, XIAOTAI_WAIT_FOREVER);
+            (void)xiaotai_signal_take(&s_worker_sig, idle_wait);
             continue;
         }
 
         if (id_state != XIAOTAI_IDENTITY_VALID) {
-            (void)xiaotai_signal_take(&s_worker_sig, XIAOTAI_WAIT_FOREVER);
+            (void)xiaotai_signal_take(&s_worker_sig, idle_wait);
             continue;
         }
 
@@ -1139,7 +1189,7 @@ static void live_online_worker(void *arg)
                 if (now < online_next_retry_us) {
                     const int64_t rem_ms = (online_next_retry_us - now + 999LL) / 1000LL;
                     const uint32_t wait_ms = rem_ms > 0LL ? (uint32_t)rem_ms : 1U;
-                    (void)xiaotai_signal_take(&s_worker_sig, wait_ms);
+                    (void)xiaotai_signal_take(&s_worker_sig, wait_ms < idle_wait ? wait_ms : idle_wait);
                     continue;
                 }
             }
@@ -1214,7 +1264,7 @@ static void live_online_worker(void *arg)
             continue;
         }
 
-        if (contacts_dirty) {
+        if (contacts_dirty && !refresh_net) {
             const int64_t now = xiaotai_time_us();
             if (now >= contacts_next_us) {
                 (void)sync_contacts(session);
@@ -1226,7 +1276,7 @@ static void live_online_worker(void *arg)
             continue;
         }
 
-        (void)xiaotai_signal_take(&s_worker_sig, XIAOTAI_WAIT_FOREVER);
+        (void)xiaotai_signal_take(&s_worker_sig, idle_wait);
     }
 
     coord_lock();
@@ -1241,6 +1291,7 @@ static void stop_online_worker(void)
     if (!atomic_load(&s_sync_ready)) return;
     coord_lock();
     s_worker_stop = true;
+    net_refresh_locked(false);
     bool running = s_worker_running;
     coord_unlock();
     if (running) live_contacts_cancel();
@@ -1256,6 +1307,7 @@ static void stop_online_worker(void)
     s_worker_stop = false;
     s_net_up = false;
     s_net_gen = 0U;
+    net_refresh_locked(false);
     s_mac_valid = false;
     memset(s_mac, 0, sizeof(s_mac));
     s_online_active = false;
@@ -1302,7 +1354,7 @@ static void stop_online_worker(void)
 static void on_net_up_event(const xiaotai_event_t *event, void *ctx)
 {
     (void)ctx;
-    (void)xiaotai_live_refresh_net_snapshot();
+    const xiaotai_err_t err = xiaotai_live_refresh_net_snapshot();
     xiaotai_media_video_capabilities_t caps = {0};
     if (live_video_capabilities(&caps) != XIAOTAI_MEDIA_OK)
         caps = (xiaotai_media_video_capabilities_t){0};
@@ -1315,6 +1367,7 @@ static void on_net_up_event(const xiaotai_event_t *event, void *ctx)
     if (event && event->args.value > 0) {
         s_net_gen = (uint32_t)event->args.value;
     }
+    net_refresh_locked(err == XIAOTAI_ERR_BUSY);
     if (!was_up || s_net_gen != old_gen) {
         s_online_next_retry_us = 0;
         s_online_retry_net_gen = 0U;
@@ -1334,8 +1387,9 @@ static void on_net_mac_event(const xiaotai_event_t *event, void *ctx)
     if (s_mac_valid && memcmp(s_mac, event->data, sizeof s_mac)) s_rebind_gen = 0U;
     memcpy(s_mac, event->data, XIAOTAI_IDENTITY_MAC_BYTES);
     s_mac_valid = true;
-    if (event->args.value > 0) {
+    if (event->args.value > 0 && (uint32_t)event->args.value != s_net_gen) {
         s_net_gen = (uint32_t)event->args.value;
+        net_refresh_locked(false);
     }
     /* A new link's MAC may arrive before net.up, without an intervening
      * offline snapshot. Retire any fetch still on the old link. */
@@ -1349,9 +1403,10 @@ static void on_net_down_event(const xiaotai_event_t *event, void *ctx)
 {
     (void)event;
     (void)ctx;
-    (void)xiaotai_live_refresh_net_snapshot();
+    const xiaotai_err_t err = xiaotai_live_refresh_net_snapshot();
     coord_lock();
     s_net_up = false;
+    net_refresh_locked(err == XIAOTAI_ERR_BUSY);
     s_online_next_retry_us = 0;
     s_online_retry_net_gen = 0U;
     coord_unlock();
@@ -1363,7 +1418,11 @@ static void on_net_provision_event(const xiaotai_event_t *event, void *ctx)
 {
     (void)event;
     (void)ctx;
-    (void)xiaotai_live_refresh_net_snapshot();
+    const xiaotai_err_t err = xiaotai_live_refresh_net_snapshot();
+    coord_lock();
+    net_refresh_locked(err == XIAOTAI_ERR_BUSY);
+    coord_unlock();
+    wake_worker();
 }
 
 static void on_call_signal_event(const xiaotai_event_t *event, void *ctx)
@@ -1975,7 +2034,7 @@ static xiaotai_err_t live_module_init(void)
 
 static void live_module_start(void)
 {
-    (void)xiaotai_live_refresh_net_snapshot();
+    const xiaotai_err_t snapshot = xiaotai_live_refresh_net_snapshot();
     if (!s_cloud_session || !atomic_load(&s_sync_ready)) return;
 
     coord_lock();
@@ -1985,6 +2044,7 @@ static void live_module_start(void)
     }
     s_worker_stop = false;
     s_worker_running = true;
+    net_refresh_locked(snapshot == XIAOTAI_ERR_BUSY);
     coord_unlock();
     while (xiaotai_signal_take(&s_worker_done, 0U)) {}
 
