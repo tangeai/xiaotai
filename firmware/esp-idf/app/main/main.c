@@ -9,6 +9,9 @@
 #include "sdkconfig.h"
 #include "xiaotai/app_start.h"
 #include "xiaotai/esp_app.h"
+#ifdef XIAOTAI_APP_USB_CDC
+#include "xiaotai/port/console.h"
+#endif
 #include "xiaotai/port/os.h"
 
 #define OTA_CONFIRM_TAG "xiaotai_app"
@@ -84,6 +87,10 @@ static void ota_confirm_schedule(void)
 #ifndef XIAOTAI_OTA_CONFIRM_HOST_TEST
 void app_main(void)
 {
+#ifdef XIAOTAI_APP_USB_CDC
+    /* Keep the early console optional: startup must not depend on a USB host. */
+    (void)xiaotai_console_open(NULL);
+#endif
     xiaotai_esp_app_start(XIAOTAI_DISCOVERY_URL, NULL);
     ota_confirm_schedule();
 }
