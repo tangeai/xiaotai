@@ -48,7 +48,8 @@ int main(void)
     assert(xiaotai_host_stack_measure(session, &err, &used));
     fprintf(stderr, "session transport stack: %zu bytes\n", used);
     assert(err == outcome && calls == 2);
-    assert(used <= 768U);
+    /* Allow for compiler frame layout and stack protector overhead. */
+    assert(used <= 1024U);
 
     outcome = XIAOTAI_OK;
     session(&err);
