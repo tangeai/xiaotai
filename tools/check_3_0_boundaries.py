@@ -11,6 +11,10 @@
   CR-05      ⑥ hal/drivers/ 任意子目录严禁原厂 SDK/RTOS 头；boards/ 严禁手写整板 board.c
   CR-06      ① 严禁直接操作外设、网络、文件（fopen/socket/xiaotai_hal_*/xiaotai_net_*）
   FR-HAL-03  ⑤ hal/include/ 与 ⑦ port/include/ 公开头严禁泄露原厂 SDK 类型名
+  UNASSIGNED 未登记模块不得新增生产源码
+  UI-EXTERN  ②③④ 不得通过 extern 引用界面实现
+  POSIX      可移植代码与宿主测试禁止新增 Linux 专用 API
+  HAL-CMAKE  HAL 源文件注册与条件私有依赖一致性
   CORE-C     ② core/ 只收原生 C
   RTC        net/rtc/ 二进制库来源与 SHA-256 清单核验
   BOARD      board.json 只写硬件事实
@@ -35,7 +39,7 @@
 from __future__ import annotations
 
 import argparse
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import dataclass
 import hashlib
 import json
@@ -660,22 +664,168 @@ def check_include(
     return None
 
 
-def check_sources(root: Path) -> list[Finding]:
+LINUX_API = re.compile(r"\b(?:pthread_barrier(?:attr)?_\w+|epoll_\w+|eventfd(?:_read|_write|_t)?|"
+                       r"timerfd_\w+|signalfd|inotify_\w+)\b")
+L1_HARDWARE = re.compile(r"(?<![a-z0-9])(ppa|dma2d)(?![a-z0-9])", re.I)
+C_LITERAL = re.compile(r""" "(?:\\.|[^"\\])*" | '(?:\\.|[^'\\])*' """, re.X)
+UI_PREFIX = re.compile(r"(?:xiaotai_)?(?:app|companion_ui|ui_core)_")
+APP_FUNCTION = re.compile(r"^(?!static\b|return\b)(?:\w+[\t *]+)+(\w+)\s*\(", re.M)
+
+
+# 仅这三个宿主测试仍使用屏障。逐行与受信基线比对，删除后不可重引入。
+BARRIER_TESTS = {"net/tests/maintenance_test.c", "port/byle/tests/log_test.c",
+                 "port/tests/mqtt_lifecycle_test.c"}
+
+
+def check_portability(name, lines, layer, found, existing):
+    if name.startswith(("port/linux/", "net/linux/", "firmware/linux/")):
+        return
+    for lineno, code in lines:
+        if existing[code.strip()] > 0:
+            existing[code.strip()] -= 1
+            continue
+        match = LINUX_API.search(C_LITERAL.sub("", code))
+        if match:
+            found.append(Finding("POSIX", layer, name, lineno,
+                                 f"跨平台代码不可使用 Linux 专用 API：{match[0]}"))
+
+
+def check_ui_extern(name, lines, layer, symbols, found):
+    code = "\n".join(C_LITERAL.sub(" ", line) for _, line in lines)
+    for decl in re.finditer(r"\bextern\s+([^;{}]+);", code):
+        # 只检查声明名，不把参数类型或参数名当成外部引用。
+        head = re.split(r"[(\[=]", decl[1], maxsplit=1)[0]
+        for part in head.split(","):
+            token = re.search(r"(\w+)\s*$", part)
+            if token and (UI_PREFIX.match(token[1]) or token[1] in symbols):
+                found.append(Finding("UI-EXTERN", layer, name, code.count("\n", 0, decl.start()) + 1,
+                                     f"禁止手写 extern 反向引用界面符号：{token[1]}"))
+
+
+def check_hal_cmake(root: Path) -> list[Finding]:
+    """按 HAL 现用的组件注册、目标源文件与私有依赖语法核对条件。"""
+    path = root / "hal/CMakeLists.txt"
+    sources = {"src/" + p.name for p in (root / "hal/src").glob("*.c")}
+    if not path.exists() and not sources:
+        return []
+    text = re.sub(r"#.*", "", read_text(path)) if path.exists() else ""
+    guards = []
+    registered = {"host": set(), "ESP": set()}
+    dependencies = defaultdict(set)
+    component_registered = False
+    required = []
+    found = []
+
+    def error(message):
+        found.append(Finding("HAL-CMAKE", "⑤ HAL", "hal/CMakeLists.txt", 0, message))
+
+    for cmd, body in re.findall(r"(\w+)\s*\(([^()]*)\)", text):
+        args = body.replace('"', '').replace("${CMAKE_CURRENT_LIST_DIR}/", "").split()
+        cmd = cmd.lower()
+        if cmd == "if":
+            guards.append(" ".join(args))
+        elif cmd == "endif" and guards:
+            guards.pop()
+        elif cmd in ("else", "elseif") and guards:
+            guards[-1] = " ".join(args) if cmd == "elseif" else "NOT " + guards[-1]
+        elif cmd == "list" and not component_registered and args[:2] == ["APPEND", "hal_priv_requires"]:
+            for dep in args[2:]:
+                dependencies[dep].add(tuple(guards))
+        elif cmd == "idf_component_register" and guards == ["ESP_PLATFORM"]:
+            component_registered = True
+            if "SRCS" in args:
+                for arg in args[args.index("SRCS") + 1:]:
+                    if arg.isupper():
+                        break
+                    registered["ESP"].add(arg)
+            if not any(args[i:i+2] == ["PRIV_REQUIRES", "${hal_priv_requires}"] for i in range(len(args))):
+                error("组件须通过 PRIV_REQUIRES 引用 hal_priv_requires")
+        elif cmd == "add_library" and args[:1] == ["xiaotai_hal"] and not guards:
+            registered["host"].update(args[1:])
+        elif cmd == "target_sources" and args[:1] == ["${COMPONENT_LIB}"]:
+            for guard in guards:
+                for feature in re.findall(r"\bCONFIG_SOC_(\w+?)_SUPPORTED\b", guard):
+                    driver = re.sub(r"_(?:ENCODE|DECODE)$", "", feature).lower()
+                    required.append(("esp_driver_" + driver, tuple(guards), args[-1]))
+
+    # 集成装配专用源文件只进入对应的条件目标。
+    tests = root / "hal/tests/CMakeLists.txt"
+    test_text = re.sub(r"#.*", "", read_text(tests)) if tests.exists() else ""
+    for target, optional in {
+        "hal_managed_cover": {"src/scaler.c"},
+        "hal_managed_streams": {"src/integrated_av.c", "src/integrated_entry.c",
+                                "src/panel.c", "src/surface.c"},
+    }.items():
+        block = re.search(r"xiaotai_host_test\(\s*" + target + r"\s+SOURCES\s+([^)]*)\)", test_text)
+        for source in sources & optional:
+            if not block or "../" + source not in block[1].split():
+                error(f"{target} 未登记 {source}")
+        sources -= optional
+    for target, files in registered.items():
+        for missing in sorted(sources - files):
+            error(f"{target} 未登记 {missing}")
+    # JPEG 编解码共用同一驱动，组件依赖收集阶段按硬件目标选择。
+    jpeg_targets = ("ESP_PLATFORM", "IDF_TARGET STREQUAL esp32p4 OR IDF_TARGET STREQUAL esp32s31")
+    for dep in dependencies:
+        if dep.startswith("esp_driver_") and not any(item[0] == dep for item in required):
+            error(f"{dep} 缺少对应的 CONFIG_SOC 条件源文件")
+    for dep, condition, source in required:
+        valid = {condition}
+        if dep == "esp_driver_jpeg":
+            valid.add(jpeg_targets)
+        if not dependencies[dep] & valid:
+            error(f"{source} 的条件 {condition} 缺少匹配的私有依赖 {dep}")
+    return found
+
+
+def check_sources(root: Path, *, baseline_ref: str = LEDGER_BASELINE_REF) -> list[Finding]:
     found: list[Finding] = []
     index = header_index(root)
     # 用仓库已登记的头位置还原 -I 搜索根，避免把不存在的同层路径当成已解析。
     include_dirs = sorted({owner.where[:-len(key)] for key, owner in index.items()
                            if owner.where.endswith("/include/" + key)})
-    for top in tuple(LAYERS) + ("boards",):
+    found.extend(check_hal_cmake(root))
+    app_symbols = set()
+    excluded = {"product", "platforms", "third_party", "docs", "skills", "tools", "build", "output", "build-artifacts"}
+    # LAYERS 从 app 开始，后续模块可直接复用界面函数索引。
+    entries = list(root.iterdir())
+    extra = sorted(p.name for p in entries if p.is_dir() and not p.name.startswith(".")
+                   and p.name not in excluded and p.name not in LAYERS)
+    for path in entries:
+        if path.is_file() and path.suffix.lower() in SOURCE_SUFFIXES:
+            found.append(Finding("UNASSIGNED", "未归层", path.name, 0, "生产源码须先登记所属模块"))
+    for top in [*LAYERS, *extra, "tools/tests"]:
         for path in source_files(root, top):
             name = rel(root, path)
-            if is_module_test_file(name):
+            host_test = top in ("tests", "tools/tests")
+            if host_test and any(p.startswith(".") for p in path.relative_to(root).parts):
                 continue
             caller_mod = classify_repo_path(name)
-            if caller_mod is None:
+            if caller_mod is None and not host_test:
+                found.append(Finding("UNASSIGNED", "未归层", name, 0, "生产源码须先登记所属模块"))
                 continue
             layer_label = MODULE_LABELS.get(caller_mod, LAYERS.get(top, top))
             text = read_text(path)
+            is_test = host_test or is_module_test_file(name)
+            portable_check = any(token in text for token in ("pthread_barrier", "epoll_", "eventfd",
+                                                             "timerfd_", "signalfd", "inotify_"))
+            if is_test and not portable_check:
+                continue
+            lines = strip_c_comments(text)
+            if portable_check:
+                existing = Counter()
+                if name in BARRIER_TESTS:
+                    old = _git_run(root, "show", f"{baseline_ref}:{name}")
+                    if old.returncode == 0:
+                        existing.update(code.strip() for _, code in strip_c_comments(old.stdout)
+                                        if "pthread_barrier" in code)
+                check_portability(name, lines, layer_label, found, existing)
+            if is_test:
+                continue
+            if top == "app":
+                app_symbols.update(APP_FUNCTION.findall("\n".join(line for _, line in lines)))
+            elif (top in ("core", "net") or name.startswith("common/framework/")) and "extern" in text:
+                check_ui_extern(name, lines, layer_label, app_symbols, found)
 
             # CORE-C：② core/（含 core/media/）只收原生 C
             if top == "core" and path.suffix.lower() in CPP_SUFFIXES:
@@ -773,7 +923,12 @@ def check_sources(root: Path) -> list[Finding]:
                 and not GENERATED_BOARD_RE.match(name)
             )
 
-            for lineno, code in strip_c_comments(text):
+            scan_hardware = caller_mod == "app" and ("ppa" in text.lower() or "dma2d" in text.lower())
+            for lineno, code in lines:
+                if scan_hardware:
+                    for match in L1_HARDWARE.finditer(code):
+                        found.append(Finding("CR-02", layer_label, name, lineno,
+                                             f"界面层禁止硬件私有词：{match[1]}", target=match[1]))
                 if not code.strip():
                     continue
                 is_include_line = INCLUDE_RE.match(code) is not None
@@ -1425,7 +1580,9 @@ def apply_exception_ledger(
 
 def run_checks(root: Path, *, use_exceptions: bool = True, baseline_ref: str = LEDGER_BASELINE_REF) -> list[Finding]:
     found = check_layout(root)
-    found += check_sources(root)
+    if (root / ".git").exists() and any((root / name).exists() for name in BARRIER_TESTS):
+        baseline_ref = _resolve_trusted_baseline_ref(root, baseline_ref) or baseline_ref
+    found += check_sources(root, baseline_ref=baseline_ref)
     found += check_rtc_package(root, root / "net" / "rtc", "RTC", "④a 云服务与传输")
     boards = load_board_manifests(root, found)
     check_products(root, boards, found)

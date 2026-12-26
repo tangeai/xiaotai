@@ -164,23 +164,11 @@ def collect_changed_files(root: Path, base: str) -> tuple[list[str], list[str]]:
     committed = [normalize(p) for p in res.stdout.split("\0") if p]
 
     wt_files: list[str] = []
-    porcelain = git_run(root, "status", "--porcelain", "-z")
+    porcelain = git_run(root, "status", "--porcelain", "--untracked-files=all", "--no-renames", "-z")
     if porcelain.returncode == 0 and porcelain.stdout:
-        entries = porcelain.stdout.split("\0")
-        i = 0
-        while i < len(entries):
-            entry = entries[i]
-            if not entry:
-                i += 1
-                continue
-            status = entry[:2]
-            path = normalize(entry[3:])
-            if path:
-                wt_files.append(path)
-            if status and (status[0] in ("R", "C") or status[1] in ("R", "C")):
-                i += 2
-            else:
-                i += 1
+        for entry in porcelain.stdout.split("\0"):
+            if entry:
+                wt_files.append(normalize(entry[3:]))
     return sorted(set(committed)), sorted(set(wt_files))
 
 
@@ -706,6 +694,15 @@ def check_protected_paths(
     details = [f"命中受保护路径（{len(protected)} 个）："] + [f"  {p}" for p in protected[:20]]
     if len(protected) > 20:
         details.append(f"  ...（共 {len(protected)} 个）")
+
+    conflicts = gates.public_header_conflicts(all_changed)
+    if conflicts:
+        details.extend(f"  混提：{p}" for p in conflicts)
+        return CheckResult(
+            "protected_paths", "3. 受保护路径与混改预警", STATUS_FAIL,
+            "公开头须独立提交并挂 interface-change 标签", details,
+            "仅保留公开头、契约测试、文档及对应边界台账",
+        ), protected
 
     mixed = len(impl_files) >= 3 or (bool(impl_files) and bool(strict_protected))
     if mixed:

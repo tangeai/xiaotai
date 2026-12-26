@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """GitHub 关卡共用逻辑：受保护路径、提交卫生（密钥与二进制）。
 
-受保护路径改动只报告、不失败，审批由 CODEOWNERS 把关。
+公开头与实现混提时失败，审批由 CODEOWNERS 把关。
 提交卫生检查发现密钥或未登记二进制时失败。
 只用 Python 3 标准库。
 """
@@ -19,7 +19,7 @@ from typing import BinaryIO, Callable
 
 ROOT = Path(__file__).resolve().parents[1]
 
-# 框架与契约路径。实现目录不在此列；审批靠 CODEOWNERS，本检查只打标签。
+# 框架与契约路径。实现目录不在此列；审批靠 CODEOWNERS，公开头另查混提。
 PROTECTED_GLOBS = (
     "hal/include/**",
     "port/include/**",
@@ -143,6 +143,21 @@ def is_protected_path(path: str) -> bool:
     return any(regex.match(name) for regex in _COMPILED_GLOBS)
 
 
+PUBLIC_HEADER_DIRS = ("common/framework/include/xiaotai/", "hal/include/xiaotai/",
+                      "port/include/xiaotai/", "net/api/include/xiaotai/")
+
+
+def public_header_conflicts(paths: list[str]) -> list[str]:
+    names = {normalize(path) for path in paths}
+    headers = {p for p in names if p.startswith(PUBLIC_HEADER_DIRS) and p.endswith((".h", ".hpp"))}
+    if not headers:
+        return []
+    allowed = {"tools/3_0_header_layers.json", "tools/3_0_boundary_exceptions.json"}
+    return sorted(p for p in names - headers - allowed
+                  if not p.startswith(("tests/", "docs/"))
+                  and not re.match(r"^(?:app|core|common|hal|net|port)/(?!src/|include/|internal/)(?:[^/]+/)?tests/", p))
+
+
 def protected_changes(paths: list[str]) -> list[str]:
     found = sorted({normalize(path) for path in paths if is_protected_path(path)})
     return found
@@ -257,7 +272,7 @@ def changed_files_from_git(root: Path, base: str) -> list[str]:
 
 
 def run_protected_cli(argv: list[str] | None = None) -> tuple[int, str]:
-    parser = argparse.ArgumentParser(description="列出改动中的受保护路径；本检查不失败。")
+    parser = argparse.ArgumentParser(description="列出改动中的受保护路径并拒绝公开头混提。")
     parser.add_argument("--changed-files", help="每行一个相对路径的文件")
     parser.add_argument("--base", help="与 HEAD 比较的基线，例如 origin/3.0")
     parser.add_argument("--root", default=str(ROOT))
@@ -272,8 +287,13 @@ def run_protected_cli(argv: list[str] | None = None) -> tuple[int, str]:
     found = protected_changes(paths)
     lines = []
     if found:
-        lines.append("受保护路径改动（检查不失败，须由代码所有者审批）：")
+        lines.append("受保护路径改动（须由代码所有者审批）：")
         lines.extend(found)
+        conflicts = public_header_conflicts(paths)
+        if conflicts:
+            lines.append("公开头须独立提交，请拆出以下文件：")
+            lines.extend(conflicts)
+            return 1, "\n".join(lines) + "\n"
     else:
         lines.append("本次改动未触及受保护路径。")
     return 0, "\n".join(lines) + "\n"

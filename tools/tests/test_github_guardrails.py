@@ -491,11 +491,30 @@ class CommandLineTests(unittest.TestCase):
     def test_protected_path_cli_lists_files_and_exits_zero(self):
         with tempfile.TemporaryDirectory() as tmp:
             listing = Path(tmp) / "changed.txt"
-            listing.write_text("hal/include/xiaotai/hal.h\ncore/call/src/call.c\n", encoding="utf-8")
+            listing.write_text("hal/include/xiaotai/hal.h\ncore/call/tests/call.c\n", encoding="utf-8")
             code, output = gates.run_protected_cli(["--changed-files", str(listing)])
             self.assertEqual(code, 0)
             self.assertIn("hal/include/xiaotai/hal.h", output)
             self.assertNotIn("core/call/src/call.c", output)
+
+    def test_public_header_split(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            listing = Path(tmp) / "paths"
+
+            def check(*paths):
+                listing.write_text("\n".join(paths), encoding="utf-8")
+                return gates.run_protected_cli(["--changed-files", str(listing)])[0]
+
+            ledger = "tools/3_0_boundary_exceptions.json"
+            self.assertEqual(check(ledger, "app/main.c", ".github/workflows/check.yml"), 0)
+            for prefix in ("common/framework", "net/api", "hal", "port"):
+                header = f"{prefix}/include/xiaotai/sub/api.h"
+                self.assertEqual(check(header, ledger, "tools/3_0_header_layers.json",
+                                       "docs/api.md", "tests/api.c", "hal/tests/api.c"), 0)
+                for other in ("app/main.c", "hal/src/tests/private.h", "port/driver.cpp",
+                              "hal/CMakeLists.txt", ".github/workflows/check.yml"):
+                    with self.subTest(header=header, other=other):
+                        self.assertEqual(check(header, other), 1)
 
     def test_hygiene_cli_fails_on_secret_file(self):
         with tempfile.TemporaryDirectory() as tmp:
