@@ -401,6 +401,33 @@ class CheckPrReadyTests(_TempGitRepoMixin, unittest.TestCase):
         self.assertEqual(chk2["status"], "WARN")
         self.assertIn("混改", chk2["summary"])
 
+    def test_net_api_new_public_headers_trigger_protected_path_warning(self):
+        self.write("net/api/src/cloud_async.c", "int cloud_async_noop(void) { return 0; }\n")
+        self.commit_all("feat(net): 新增实现源文件\n\nRefs #944")
+        code_impl, report_impl = self.run_pr_ready("--base", "baseline", "--quick")
+        self.assertEqual(code_impl, 0)
+        self.assertFalse(report_impl["needs_interface_change_label"])
+        self.assertEqual(report_impl["protected_files"], [])
+
+        self.write("net/api/include/xiaotai/cloud_async.h", "#pragma once\n")
+        self.write("net/api/include/xiaotai/cloud_recognition.h", "#pragma once\n")
+        self.write("net/api/include/xiaotai/sub/ext.h", "#pragma once\n")
+        self.commit_all("feat(net): 新增云服务公开头\n\nRefs #944")
+        code_hdr, report_hdr = self.run_pr_ready("--base", "baseline", "--quick")
+        self.assertEqual(code_hdr, 0)
+        self.assertTrue(report_hdr["needs_interface_change_label"])
+        self.assertEqual(
+            report_hdr["protected_files"],
+            [
+                "net/api/include/xiaotai/cloud_async.h",
+                "net/api/include/xiaotai/cloud_recognition.h",
+                "net/api/include/xiaotai/sub/ext.h",
+            ],
+        )
+        chk = self.find_check(report_hdr, "protected_paths")
+        self.assertEqual(chk["status"], "WARN")
+        self.assertIn("interface-change", chk["summary"])
+
     def test_bulk_kernel_sync_object_is_blocked_and_split_passes(self):
         self.write(
             "net/api/src/bad_session.h",
