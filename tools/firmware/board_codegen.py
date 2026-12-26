@@ -493,6 +493,11 @@ def render(board, quote):
             spec["provisioning"] = (
                 "XIAOTAI_PROVISION_PORTAL | XIAOTAI_PROVISION_SERIAL" if network in ("wifi", "hosted") else 0
             )
+            if network == "wifi" and "launcher_wifi" in wiring:
+                source = wiring["launcher_wifi"]
+                ssid_key, password_key = source["keys"]
+                spec.update(store=quote(source["partition"]), space=quote(source["namespace"]),
+                            ssid_key=quote(ssid_key), password_key=quote(password_key))
         elif role == "camera":
             spec.update(sccb="s_i2c", width=parts[role]["width"], height=parts[role]["height"])
             if setup:
