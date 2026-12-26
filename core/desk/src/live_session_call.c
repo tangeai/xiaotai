@@ -1893,26 +1893,32 @@ void live_sess_call_reject_action_owner(uint64_t generation)
 void live_sess_call_hangup_action_owner(uint64_t generation)
 {
     char room[64] = {0};
-    bool dialing = false;
     bool match = false;
     xiaotai_cloud_service_session *cs = NULL;
-    xiaotai_live_cloud_ops_t cops = {0};
+    xiaotai_err_t (*tell)(xiaotai_cloud_service_session *, const char *) = NULL;
     live_lock_acquire();
+    const uint8_t state = g_live.snap.call.state;
     if (g_live.snap.call.generation == generation &&
-        g_live.snap.call.state != XIAOTAI_UI_CALL_IDLE &&
-        g_live.snap.call.state != XIAOTAI_UI_CALL_RINGING) {
+        state != XIAOTAI_UI_CALL_IDLE && state != XIAOTAI_UI_CALL_RINGING) {
         match = true;
-        dialing = g_live.snap.call.state == XIAOTAI_UI_CALL_DIALING;
         memcpy(room, g_live.call_room, sizeof room);
         cs = g_live.cloud_session;
-        cops = g_live.cloud_ops;
+        if (state == XIAOTAI_UI_CALL_DIALING) {
+            tell = g_live.cloud_ops.call_cancel;
+        } else if (!g_live.wechat && g_live.snap.call.incoming && !g_live.snap.call.cloud_connected &&
+                   (state == XIAOTAI_UI_CALL_ANSWERING || state == XIAOTAI_UI_CALL_CONNECTING)) {
+            /* Before RTC connects, decline the invitation but keep the primary END slot. */
+            tell = g_live.cloud_ops.call_reject;
+        } else {
+            tell = g_live.cloud_ops.call_hangup;
+        }
     }
     live_lock_release();
     if (!match) {
         live_diag_count_stale();
         return;
     }
-    live_sess_add_call_notice(LIVE_NOTICE_END, cs, dialing ? cops.call_cancel : cops.call_hangup, room);
+    live_sess_add_call_notice(LIVE_NOTICE_END, cs, tell, room);
     live_sess_finish_call_owner(generation, XIAOTAI_UI_LOCAL_HANGUP, true);
     live_sess_start_call_notices();
 }
