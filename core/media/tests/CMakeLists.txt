@@ -1,5 +1,8 @@
 # SPDX-License-Identifier: MIT
 xiaotai_host_test(core_media SOURCES media_test.c control_contract.c frame_contract.c LINK xiaotai_media)
+xiaotai_host_test(core_media_detector SOURCES detector_test.c ../analyzers/companion/detector.c
+                  LINK xiaotai_port m INCLUDE_ONLY xiaotai_hal)
+target_compile_definitions(core_media_detector PRIVATE XT_IMAGE_MODEL_SLOT=1)
 xiaotai_host_test(core_media_pipeline SOURCES pipeline_test.c LINK xiaotai_media xiaotai_hal)
 xiaotai_host_test(core_media_encoder SOURCES encoder_test.c camera_fixture.c LINK xiaotai_media xiaotai_hal)
 xiaotai_host_test(core_media_jpeg SOURCES jpeg_test.c camera_fixture.c LINK xiaotai_media xiaotai_hal)
@@ -41,4 +44,101 @@ if(XIAOTAI_HOST_SANITIZE)
     add_test(NAME core_media_aec_duplex COMMAND core_media_aec duplex)
     set_tests_properties(core_media_aec_bypass core_media_aec_unavailable core_media_aec_duplex
                          PROPERTIES TIMEOUT 20 LABELS media)
+endif()
+
+# Keep the managed pipeline and its optional codecs private to the native
+# fixtures. No production library inherits these sources or definitions.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING)
+    set(stream_support ../../../common/framework/src/task_scope.c)
+    set(stream_includes ../../../platforms/common/include)
+    set(stream_interfaces xiaotai_media xiaotai_hal xiaotai_framework)
+    xiaotai_host_test(core_media_stream_queue SOURCES terminal_queue_test.c
+        LINK xiaotai_port INCLUDE ${stream_includes} INCLUDE_ONLY ${stream_interfaces})
+    xiaotai_host_test(core_media_sound
+        SOURCES sound_test.c ../sense/listener.c ../sense/speech.c ../sense/capture.c
+                ../sense/wake.c ${stream_support}
+        LINK xiaotai_port m INCLUDE ${stream_includes} INCLUDE_ONLY ${stream_interfaces})
+    target_link_options(core_media_sound PRIVATE "LINKER:--wrap=xiaotai_mem_calloc")
+
+    # The pinned pair is already in product assets. No SDK or network
+    # access is needed to replay failures of the optional inference engine.
+    find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    get_filename_component(media_root "${CMAKE_CURRENT_SOURCE_DIR}/../../.." ABSOLUTE)
+    set(wake_input "${media_root}/product/assets/models/nihaoxiaotai/nihaoxiaotai_v9.3_voice_r2_tflite")
+    set(wake_gen "${CMAKE_CURRENT_BINARY_DIR}/wake")
+    set(wake_script "${media_root}/tools/firmware/embed-kws-model.py")
+    add_custom_command(OUTPUT "${wake_gen}/xt_wake_profile.h" "${wake_gen}/head.h" "${wake_gen}/mel_filterbank.h"
+        COMMAND "${Python3_EXECUTABLE}" "${wake_script}" voice-r2 "${wake_input}" "${wake_gen}"
+        DEPENDS "${wake_script}" "${wake_input}/nihaoxiaotai.tflite" "${wake_input}/head.h"
+                ../sense/third_party/voicute-kws/wake_profiles.json ../sense/third_party/voicute-kws/provenance.json
+                "${media_root}/platforms/esp-idf/components/starter_voice/vendor/mel_filterbank.h"
+        BYPRODUCTS "${wake_gen}/profile.json" "${wake_gen}/tensor_data.inc" VERBATIM)
+    xiaotai_host_test(core_media_wake_model
+        SOURCES wake_model_test.c ../sense/classifier.c ../sense/kws_features.c ../sense/listener.c
+                ../sense/speech.c ../sense/capture.c ../sense/wake.c ${stream_support} "${wake_gen}/xt_wake_profile.h"
+        LINK xiaotai_port m INCLUDE ${stream_includes} "${wake_gen}" INCLUDE_ONLY ${stream_interfaces})
+    target_compile_definitions(core_media_wake_model PRIVATE XT_WAKE_MODEL=1 XT_FEATURE_MODEL_SLOT=1
+        XT_WAKE_TEST_DRIVER=1)
+
+    find_package(PkgConfig QUIET)
+    if(PkgConfig_FOUND)
+        pkg_check_modules(STREAM_OPUS QUIET IMPORTED_TARGET opus)
+        pkg_check_modules(STREAM_JPEG QUIET IMPORTED_TARGET libjpeg)
+    endif()
+    if(TARGET PkgConfig::STREAM_OPUS)
+        set(stream_sources ../src/pipeline.c ../src/g711.c ../src/resample.c
+            ../stream/video_io.c ../stream/prompt.c ../sense/speech.c ../stream/ingress.c
+            ../stream/stream.c ../stream/pcm.c ../stream/h264.c ${stream_support})
+        xiaotai_host_test(core_media_stream
+            SOURCES stream_test.c ${stream_sources} ../../../hal/src/hal.c
+                    ../../../hal/src/integrated_av.c ../../../port/linux/chip.c
+                    ../../../port/linux/av_streams.c
+            LINK xiaotai_port PkgConfig::STREAM_OPUS m
+            INCLUDE ${stream_includes} ../../../hal/adapters ../../../hal/tests/managed ../../../port/linux/include
+            INCLUDE_ONLY ${stream_interfaces})
+        target_compile_definitions(core_media_stream PRIVATE XIAOTAI_MEDIA_STREAM_IO=1
+            XIAOTAI_HAL_INTEGRATED_AV=1 XIAOTAI_HAL_AUDIO_TIMING=1)
+        target_link_options(core_media_stream PRIVATE "LINKER:--wrap=xiaotai_hal_audio_output")
+        xiaotai_host_test(core_media_scene
+            SOURCES vision_test.c ../../../hal/src/tensor.c ${stream_sources} ../vision/worker.c
+                    ../analyzers/companion/analyzer.c ../analyzers/companion/vision_flame.c ../analyzers/companion/detector.c
+            LINK xiaotai_port PkgConfig::STREAM_OPUS m
+            INCLUDE ${stream_includes} INCLUDE_ONLY ${stream_interfaces})
+        target_compile_definitions(core_media_scene PRIVATE XIAOTAI_MEDIA_STREAM_IO=1
+            XIAOTAI_MEDIA_SCENE=1 XT_SCENE_CONSUMER=xt_companion_image_consumer XIAOTAI_HAL_AUDIO_TIMING=1 XT_IMAGE_MODEL_SLOT=1)
+        target_link_options(core_media_scene PRIVATE "LINKER:--wrap=xt_detector_open")
+    else()
+        message(STATUS "Media stream and scene replays require pkg-config and Opus")
+    endif()
+    if(TARGET PkgConfig::STREAM_JPEG)
+        include(CheckCSourceCompiles)
+        include(CMakePushCheckState)
+        cmake_push_check_state(RESET)
+        set(CMAKE_REQUIRED_LIBRARIES PkgConfig::STREAM_JPEG)
+        check_c_source_compiles("#include <stdio.h>
+            #include <jpeglib.h>
+            int main(void) { return (int) JCS_EXT_BGRA; }" STREAM_JPEG_HAS_BGRA)
+        cmake_pop_check_state()
+    endif()
+    if(TARGET PkgConfig::STREAM_JPEG AND STREAM_JPEG_HAS_BGRA)
+        if(TARGET PkgConfig::STREAM_OPUS)
+            xiaotai_host_test(core_media_joined
+                SOURCES stream_test.c ${stream_sources} ../stream/canvas.c ../vision/worker.c
+                        ../sense/listener.c ../sense/capture.c ../sense/wake.c
+                        ../../../hal/src/video_decoder.c ../../../hal/src/hal.c ../../../hal/src/integrated_av.c
+                        ../../../port/linux/chip.c ../../../port/linux/av_streams.c
+                LINK xiaotai_port PkgConfig::STREAM_OPUS PkgConfig::STREAM_JPEG m
+                INCLUDE ${stream_includes} ../../../hal/adapters ../../../hal/tests/managed ../../../port/linux/include
+                INCLUDE_ONLY ${stream_interfaces})
+            target_compile_definitions(core_media_joined PRIVATE XIAOTAI_MEDIA_STREAM_IO=1 XT_JOINED_MEDIA=1
+                XIAOTAI_HAL_INTEGRATED_AV=1 XIAOTAI_HAL_AUDIO_TIMING=1 XIAOTAI_MEDIA_SCENE=1)
+            target_link_options(core_media_joined PRIVATE "LINKER:--wrap=xiaotai_hal_audio_output")
+        endif()
+        xiaotai_host_test(core_media_canvas
+            SOURCES canvas_test.c ../stream/canvas.c ../../../hal/src/video_decoder.c ${stream_support}
+            LINK xiaotai_port PkgConfig::STREAM_JPEG m
+            INCLUDE ${stream_includes} INCLUDE_ONLY ${stream_interfaces})
+    else()
+        message(STATUS "Media canvas replay requires pkg-config and libjpeg with BGRA support")
+    endif()
 endif()

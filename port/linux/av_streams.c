@@ -128,13 +128,22 @@ static xiaotai_err_t open_camera(const xiaotai_stream_config_t *cfg, xiaotai_str
     if (raw) {
         if (cfg->width != XT_NV12_WIDTH || cfg->height != XT_NV12_HEIGHT)
             return XIAOTAI_ERR_NOT_SUPPORTED;
-    } else if (cfg->format != XIAOTAI_FORMAT_H264 || cfg->height != 720 ||
-               (cfg->width != 960 && cfg->width != 1280)) return XIAOTAI_ERR_NOT_SUPPORTED;
+    } else {
+        if (cfg->format != XIAOTAI_FORMAT_H264) return XIAOTAI_ERR_NOT_SUPPORTED;
+        if (cfg->width != 1280 || cfg->height != 720) {
+            bool portrait = cfg->width == 720 && cfg->height == 960;
+            if (!portrait && (cfg->width != 960 || cfg->height != 720)) return XIAOTAI_ERR_NOT_SUPPORTED;
+            const xt_av_ops_t *av = xt_port_av();
+            /* Older landscape-only drivers do not advertise exact sizes. */
+            if ((av->video_portrait ? av->video_portrait() : 0) != (int)portrait)
+                return XIAOTAI_ERR_NOT_SUPPORTED;
+        }
+    }
     if (camera.config.mode) return XIAOTAI_ERR_BUSY;
     image = xiaotai_mem_alloc(XIAOTAI_MEM_BULK, raw ? XT_NV12_BYTES : AVC_MAX);
     if (!image) return XIAOTAI_ERR_NO_MEM;
     if (!raw) {
-        int rc = xt_port_av()->video_open(cfg->width == 960);
+        int rc = xt_port_av()->video_open(cfg->width != 1280);
         if (rc) {
             xiaotai_mem_free(image);
             image = NULL;
