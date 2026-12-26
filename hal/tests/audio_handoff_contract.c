@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MIT
-#include "xiaotai/hal_audio_handoff.h"
+#ifdef XIAOTAI_HAL_AUDIO_TIMING
+#undef XIAOTAI_HAL_AUDIO_TIMING
+#endif
 #define XIAOTAI_HAL_AUDIO_TIMING 1
+#include "xiaotai/hal_audio_handoff.h"
 #include "xiaotai/hal.h"
 
 /* A standalone media consumer. No detector or platform symbols at link time. */

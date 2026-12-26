@@ -83,3 +83,17 @@ target_compile_definitions(hal_button_gpio PRIVATE XIAOTAI_BUTTON_GPIO_TEST=1)
 xiaotai_host_test(hal_network_wifi SOURCES network_wifi_test.c ../adapters/network_wifi.c
                   LINK xiaotai_hal xiaotai_port INCLUDE ../drivers/include)
 target_compile_definitions(hal_network_wifi PRIVATE XIAOTAI_NETWORK_WIFI_TEST=1)
+
+# The test binds synthetic devices to the standard Linux stream provider.
+# Keep the optional symbols and compile flags local to this executable.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING)
+    xiaotai_host_test(hal_managed_streams
+        SOURCES integrated_av_test.c managed/board.c ../src/hal.c
+                ../src/integrated_av.c ../src/integrated_entry.c ../src/panel.c ../src/surface.c
+                ../../port/linux/chip.c ../../port/linux/av_streams.c ../../port/linux/panel_stream.c
+        INCLUDE managed ../adapters ../../port/linux/include
+        LINK xiaotai_port INCLUDE_ONLY xiaotai_hal xiaotai_framework)
+    target_compile_definitions(hal_managed_streams PRIVATE
+        XIAOTAI_HAL_INTEGRATED_AV=1 XIAOTAI_HAL_AUDIO_TIMING=1 XIAOTAI_HAL_PANEL=1
+        XIAOTAI_PORT_DISPLAY=1 XIAOTAI_PORT_TOUCH=1)
+endif()
