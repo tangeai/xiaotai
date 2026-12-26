@@ -63,6 +63,8 @@ typedef xiaotai_err_t (*xiaotai_expected_present_fn)(uint16_t, uint16_t, uint16_
                                                      const uint16_t *);
 typedef xiaotai_err_t (*xiaotai_expected_poll_fn)(xiaotai_live_input_t *);
 typedef xiaotai_err_t (*xiaotai_expected_snapshot_fn)(xiaotai_live_network_t *);
+typedef xiaotai_err_t (*xiaotai_expected_saved_fn)(bool *);
+typedef xiaotai_live_boot_network_t (*xiaotai_expected_boot_network_fn)(void);
 typedef xiaotai_err_t (*xiaotai_expected_pump_start_fn)(uint64_t, uint8_t, uint8_t);
 typedef xiaotai_err_t (*xiaotai_expected_pump_stop_fn)(uint64_t);
 typedef xiaotai_err_t (*xiaotai_expected_prepare_fn)(uint32_t *, xiaotai_live_display_t *);
@@ -504,6 +506,15 @@ CHECK(sizeof(&xiaotai_live_business_install) > 0, "business install symbol");
 CHECK_EXPR_TYPE(&xiaotai_hal_live_prepare, xiaotai_expected_prepare_fn);
 CHECK_EXPR_TYPE(&xiaotai_net_live_snapshot, xiaotai_live_snapshot_fn);
 CHECK_EXPR_TYPE(&xiaotai_net_live_snapshot, xiaotai_expected_snapshot_fn);
+CHECK_EXPR_TYPE(&xiaotai_net_live_boot_wifi_saved, xiaotai_expected_saved_fn);
+CHECK_EXPR_TYPE(&xiaotai_net_live_boot_network, xiaotai_expected_boot_network_fn);
+CHECK(XIAOTAI_LIVE_BOOT_NET_PENDING == 0 && XIAOTAI_LIVE_BOOT_NET_SAVED == 1 &&
+      XIAOTAI_LIVE_BOOT_NET_LAUNCHER == 2 && XIAOTAI_LIVE_BOOT_NET_IMPORTED == 3 &&
+      XIAOTAI_LIVE_BOOT_NET_NONE == 4 && XIAOTAI_LIVE_BOOT_NET_ERROR == 5,
+      "boot network source values");
+#ifdef __cplusplus
+extern "C" xiaotai_live_boot_network_t xiaotai_net_live_boot_network(void);
+#endif
 CHECK_EXPR_TYPE(&xiaotai_net_live_pump_get, xiaotai_expected_pump_get_fn);
 CHECK(sizeof(&xiaotai_hal_live_prepare) > 0, "hal live prepare symbol");
 CHECK(sizeof(&xiaotai_net_live_snapshot) > 0, "net live snapshot symbol");

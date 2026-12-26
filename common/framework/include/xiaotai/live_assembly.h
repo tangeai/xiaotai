@@ -231,6 +231,28 @@ xiaotai_err_t xiaotai_net_live_snapshot(xiaotai_live_network_t *out);
  * Errors leave *out untouched and mean unknown, never absence. */
 xiaotai_err_t xiaotai_net_live_boot_wifi_saved(bool *out);
 
+typedef enum {
+    XIAOTAI_LIVE_BOOT_NET_PENDING = 0, /* startup has not resolved all necessary reads */
+    XIAOTAI_LIVE_BOOT_NET_SAVED,       /* usable primary station record */
+    XIAOTAI_LIVE_BOOT_NET_LAUNCHER,    /* read-only launcher fallback */
+    XIAOTAI_LIVE_BOOT_NET_IMPORTED,    /* read-only import_space fallback */
+    XIAOTAI_LIVE_BOOT_NET_NONE,        /* confirmed absence of an eligible source */
+    XIAOTAI_LIVE_BOOT_NET_ERROR        /* storage, read or validation failure */
+} xiaotai_live_boot_network_t;
+
+/* [any] Nonblocking, atomic observation of the automatic reconnect source
+ * for this boot. No I/O, credentials, write-back or consumption. Unlike
+ * boot_wifi_saved, this includes fallback selection on the network worker
+ * after driver start. Before initialization, after reset and while awaiting
+ * selection return PENDING. Publish one terminal result per boot.
+ *
+ * Prefer the primary record; only on confirmed absence consider the
+ * launcher, then the configured import. A forget or provisioning flag
+ * suppressing fallback excludes that source. A failed required read is
+ * ERROR, never absence. Neither link success/failure nor later provisioning,
+ * forgetting or reconnecting changes the frozen result. */
+xiaotai_live_boot_network_t xiaotai_net_live_boot_network(void);
+
 /* [glue] Export L4a generation-scoped media frame pump callbacks into *out by
  * value before xiaotai_framework_start(), without exposing raw sessions or
  * bridge handles. Returns XIAOTAI_ERR_INVALID_ARG on NULL out; errors leave
