@@ -18,11 +18,20 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING)
     list(TRANSFORM managed_sources PREPEND "../")
     xiaotai_host_test(net_linux_managed
         SOURCES ../linux/tests/managed_test.c ../linux/managed.c ../linux/udp.c
-                ../linux/probe.c ${managed_sources}
+                ../linux/probe.c ../linux/station.c ${managed_sources}
         INCLUDE ../src ../include LINK ${requires})
+    target_link_options(net_linux_managed PRIVATE "LINKER:--wrap=xiaotai_event_emit")
     target_compile_definitions(net_linux_managed PRIVATE
         CONFIG_XIAOTAI_NET_PROVISION_PORTAL=0 CONFIG_XIAOTAI_NET_PROVISION_SERIAL=0
         CONFIG_XIAOTAI_NET_WORKER_STACK_BYTES=262144)
+    xiaotai_host_test(net_linux_wifi
+        SOURCES ../linux/tests/wifi_test.c ../linux/wifi.c
+        INCLUDE ../src ../include ../../hal/include LINK xiaotai_port)
+    xiaotai_host_test(net_linux_wifi_replay
+        SOURCES ../linux/tests/station_replay.c ../linux/wifi.c
+        INCLUDE ../src ../include ../../hal/include LINK xiaotai_port)
+    target_compile_definitions(net_linux_wifi_replay PRIVATE APP_UDHCPC_PATH="/proc/self/exe")
+    target_link_options(net_linux_wifi_replay PRIVATE "LINKER:--wrap=getifaddrs" "LINKER:--wrap=freeifaddrs")
 endif()
 
 xiaotai_host_test(net_lifecycle SOURCES lifecycle_test.c LINK xiaotai_net INCLUDE ../src)

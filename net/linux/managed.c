@@ -31,7 +31,7 @@ static int nibble(char c)
 xiaotai_err_t xt_managed_station_configure(const char *mac)
 {
     uint8_t bytes[6];
-    if (!mac || strlen(mac) != 17) return XIAOTAI_ERR_INVALID_ARG;
+    if (!mac || strnlen(mac, 18) != 17) return XIAOTAI_ERR_INVALID_ARG;
     unsigned any = 0;
     for (int i = 0; i < 6; ++i) {
         int a = nibble(mac[3*i]), b = nibble(mac[3*i+1]);
@@ -122,7 +122,7 @@ void xt_managed_station_update(const char *ssid, const char *ipv4)
     if (!ssid) ssid = "";
     struct in_addr ip = {0};
     if (!ipv4 || inet_pton(AF_INET, ipv4, &ip) != 1 ||
-        ip.s_addr == htonl(INADDR_BROADCAST) || strlen(ssid) > XIAOTAI_NET_SSID_MAX) ip.s_addr = 0;
+        ip.s_addr == htonl(INADDR_BROADCAST) || strnlen(ssid, XIAOTAI_NET_SSID_MAX + 1) > XIAOTAI_NET_SSID_MAX) ip.s_addr = 0;
     if (pthread_mutex_trylock(&lock)) return; /* repeated by the producer */
     if (station.attached && station.token) {
         if (station.ip && (!ip.s_addr || strcmp(ssid, station.ssid))) {

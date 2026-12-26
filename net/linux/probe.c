@@ -11,7 +11,6 @@ static struct {
     uint32_t addr;
     net_probe_ready_fn_t ready;
     net_probe_done_fn_t done;
-    xiaotai_task_t worker;
 } run;
 
 static void receive(void *arg)
@@ -52,7 +51,23 @@ xiaotai_err_t net_probe_platform_start(uint32_t ipv4, net_probe_ready_fn_t ready
      * The Linux port applies the larger pthread/TLS minimum itself. */
     const xiaotai_task_config_t task = {.name = "xiaotai_probe", .entry = receive,
         .stack_bytes = 8192, .stack = XIAOTAI_MEM_INTERNAL, .priority = 8, .core = XIAOTAI_CORE_ANY};
-    xiaotai_err_t rc = xiaotai_task_create(&task, &run.worker);
+    xiaotai_task_t worker;
+    xiaotai_err_t rc = xiaotai_task_create(&task, &worker);
     if (rc != XIAOTAI_OK) atomic_store(&active, false);
     return rc;
 }
+
+#if XIAOTAI_NET_PATTERN_PROBE
+xiaotai_err_t net_probe_v2_platform_start(uint32_t ipv4, uint32_t peer_ipv4, uint16_t peer_port,
+                                         const net_probe_v2_plan_t *plan, net_probe_v2_ready_fn_t ready,
+                                         net_probe_v2_done_fn_t done)
+{
+    (void)ipv4;
+    (void)peer_ipv4;
+    (void)peer_port;
+    (void)plan;
+    (void)ready;
+    (void)done;
+    return XIAOTAI_ERR_NOT_SUPPORTED;
+}
+#endif
