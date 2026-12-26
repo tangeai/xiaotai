@@ -91,19 +91,16 @@ ESP-IDF 6.1（Xtensa 工具链 esp-15.2.0_20251204）。依赖组件由 [`idf_co
 ## 编译
 
 ```sh
+python3 tools/tirtc_sources.py fetch esp32s3-idf6.1   # 只需取一次
 . tools/activate_esp_idf.sh
 python3 tools/build.py --board lckfb-szpi-esp32s3 --out <构建输出目录>
 ```
 
 `<构建输出目录>` 须为空或不存在。工程生成在它的 `project/`，编译产物在 `build/`，应用文件是 `build/xiaotai_app.bin`。
 
-默认不含 TiRTC。要带 TiRTC，先取官方库，再把目录交给构建（会叠加 `sdkconfig.tirtc`，换成官方库要求的 picolibc 和 1000 Hz 节拍）：
+第一条把 TiRTC 官方库取到 `tirtc-sdk/esp32s3-idf6.1`，构建时自动带上，日志里有一行 `tirtc: <库的路径>`。没有取库也能编译，但会打印 `WARNING`，编出的固件不能用 AI 对话、通话和实时查看。库放在别处时用 `--tirtc-dir <目录>` 指定，不想带时用 `--tirtc-dir ""`。
 
-```sh
-python3 tools/tirtc_sources.py fetch esp32s3-idf6.1
-XIAOTAI_TIRTC_DIR="$PWD/tirtc-sdk/esp32s3-idf6.1" \
-    python3 tools/build.py --board lckfb-szpi-esp32s3 --out <构建输出目录>
-```
+带 TiRTC 时会叠加 `sdkconfig.tirtc`，换成官方库要求的 picolibc 和 1000 Hz 节拍。
 
 ## 测试
 
