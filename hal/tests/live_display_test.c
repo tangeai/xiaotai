@@ -1297,13 +1297,14 @@ xiaotai_err_t __wrap_xiaotai_task_create(const xiaotai_task_config_t *config, xi
 
 #if LIVE_DISPLAY_MODE == 4 || LIVE_DISPLAY_MODE == 6
 static unsigned s_bind_count;
+static bool s_skip_bind;
 static xiaotai_err_t s_combined_touch_error;
 
 static xiaotai_err_t stub_open_bound(void *self, xiaotai_display_bind_fn bind, void *ctx)
 {
     (void)self;
     ++s_bind_count;
-    if (g.display_open_err != XIAOTAI_OK) return g.display_open_err;
+    if (g.display_open_err != XIAOTAI_OK || s_skip_bind) return g.display_open_err;
     const xiaotai_display_handles_t handles = {.touch_error = s_combined_touch_error};
     bool released = false;
     const xiaotai_err_t err = bind(ctx, &handles, &released);
@@ -1363,6 +1364,14 @@ static void run_bound_display(void)
     const int opens = g.display_open_calls;
     uint32_t needs = 0;
     xiaotai_live_display_t out;
+    /* Resource failures and a driver claiming success without a bind are not panel faults. */
+    g.display_open_err = XIAOTAI_ERR_NO_MEM;
+    expect_prepare_fail(XIAOTAI_ERR_NO_MEM);
+    g.display_open_err = XIAOTAI_OK;
+    s_skip_bind = true;
+    expect_prepare_fail(XIAOTAI_ERR_INVALID_STATE);
+    s_skip_bind = false;
+    s_bind_count = 0;
     s_fail_task_create = true; /* No sampler may start for a missing display or failed touch. */
     for (int clear = 0; clear < 2; ++clear) {
         g.display_open_err = clear ? XIAOTAI_OK : XIAOTAI_FAIL;
