@@ -1296,6 +1296,21 @@ xiaotai_err_t __wrap_xiaotai_task_create(const xiaotai_task_config_t *config, xi
 #endif
 
 #if LIVE_DISPLAY_MODE == 4 || LIVE_DISPLAY_MODE == 6
+static unsigned s_bind_count;
+static xiaotai_err_t s_combined_touch_error;
+
+static xiaotai_err_t stub_open_bound(void *self, xiaotai_display_bind_fn bind, void *ctx)
+{
+    (void)self;
+    ++s_bind_count;
+    if (g.display_open_err != XIAOTAI_OK) return g.display_open_err;
+    const xiaotai_display_handles_t handles = {.touch_error = s_combined_touch_error};
+    bool released = false;
+    const xiaotai_err_t err = bind(ctx, &handles, &released);
+    if (err != XIAOTAI_OK) assert(released);
+    return err;
+}
+
 static void expect_prepare_fail(xiaotai_err_t expected_err)
 {
     uint32_t needs = s_needs_sentinel;
@@ -1318,6 +1333,15 @@ static void expect_cached_prepare(uint32_t needs, const xiaotai_live_display_t *
     assert(cached_needs == needs && display_equals(&cached, out));
     assert(g.display_open_calls == opens && g.backlight_calls == lights && g.key_open_calls == keys);
 }
+
+static void expect_keys_without_display(const xiaotai_live_display_t *out)
+{
+    assert(!out->present && !out->width && !out->height && !out->strip_rows && !out->swap_bytes);
+    assert(out->declared_keys == (XIAOTAI_LIVE_KEY_CAPS_EXPLICIT | XIAOTAI_LIVE_KEY_CAP_MAIN));
+    xiaotai_live_input_t in = {0};
+    g.next_key_raw = XIAOTAI_INPUT_PRESSED;
+    assert(out->poll && out->poll(&in) == XIAOTAI_OK && in.keys == XIAOTAI_LIVE_KEY_PRESSED);
+}
 #endif
 
 #if LIVE_DISPLAY_MODE == 4
@@ -1331,6 +1355,53 @@ static void expect_present(const xiaotai_live_display_t *out)
     }
     assert(perr == XIAOTAI_OK);
     assert(((uintptr_t)g.last_pixels_ptr % 16U) == 0U);
+}
+
+static void run_bound_display(void)
+{
+    s_display.open_bound = stub_open_bound;
+    const int opens = g.display_open_calls;
+    uint32_t needs = 0;
+    xiaotai_live_display_t out;
+    s_fail_task_create = true; /* No sampler may start for a missing display or failed touch. */
+    for (int clear = 0; clear < 2; ++clear) {
+        g.display_open_err = clear ? XIAOTAI_OK : XIAOTAI_FAIL;
+        g.present_calls = g.backlight_calls = 0;
+        g.fail_present_on_call = 2;
+        g.present_err = XIAOTAI_ERR_TIMEOUT;
+        out = make_display_sentinel();
+        assert(xiaotai_hal_live_prepare(&needs, &out) == XIAOTAI_OK);
+        assert(needs == (xiaotai_hal_needs() & ~(XIAOTAI_NEED_DISPLAY | XIAOTAI_NEED_TOUCH)));
+        assert(g.present_calls == (clear ? 2 : 0) && !g.backlight_calls);
+        assert(xiaotai_mem_host_outstanding() == 0);
+        expect_keys_without_display(&out);
+        expect_cached_prepare(needs, &out);
+        assert(s_bind_count == (unsigned)clear + 1U && g.display_open_calls == opens);
+        xiaotai_hal_live_test_stop();
+    }
+
+    g.fail_present_on_call = 0;
+    g.present_err = XIAOTAI_OK;
+    g.present_calls = 0;
+    s_combined_touch_error = XIAOTAI_ERR_NOT_FOUND;
+    assert(xiaotai_hal_live_prepare(&needs, &out) == XIAOTAI_OK);
+    assert(s_display.desc.touch && needs == (xiaotai_hal_needs() & ~XIAOTAI_NEED_TOUCH));
+    assert(g.present_calls == 10 && g.last_backlight == 100U && g.backlight_calls == 1);
+    assert(out.present && out.poll && out.width == 320U && out.height == 240U);
+    expect_present(&out);
+    xiaotai_live_input_t in = {.down = true};
+    g.next_key_raw = XIAOTAI_INPUT_PRESSED;
+    assert(out.poll(&in) == XIAOTAI_OK && !in.down && in.keys == XIAOTAI_LIVE_KEY_PRESSED);
+    xiaotai_hal_live_test_stop();
+
+    /* Native handles are all NULL even when combined touch works. */
+    s_fail_task_create = false;
+    s_combined_touch_error = XIAOTAI_OK;
+    assert(xiaotai_hal_live_prepare(&needs, &out) == XIAOTAI_OK && (needs & XIAOTAI_NEED_TOUCH));
+    wait_touch_samples(2);
+    assert(s_bind_count == 4U && g.display_open_calls == opens);
+    xiaotai_hal_live_test_stop();
+    assert(xiaotai_mem_host_outstanding() == 0);
 }
 
 static void run_rollback_and_retry(void)
@@ -1462,6 +1533,7 @@ static void run_rollback_and_retry(void)
     xiaotai_hal_live_test_stop();
     assert(xiaotai_mem_host_outstanding() == 0);
 
+    run_bound_display();
     puts("hal_live_display_rollback: ok");
 }
 #endif
@@ -1581,6 +1653,17 @@ static void run_standalone_touch(void)
     assert(!out.present && !out.poll && out.declared_keys == XIAOTAI_LIVE_KEY_CAPS_EXPLICIT);
     xiaotai_hal_live_test_stop();
     assert(g.standalone_touch_close_calls == 1 && xiaotai_mem_host_outstanding() == 0);
+    /* A screen failure must not take an independent touch part down with it. */
+    g.touch_only = false;
+    g.standalone_touch_open_err = XIAOTAI_OK;
+    g.display_open_err = XIAOTAI_FAIL;
+    s_display.open_bound = stub_open_bound;
+    assert(xiaotai_hal_live_prepare(&needs, &out) == XIAOTAI_OK);
+    assert(needs == (xiaotai_hal_needs() & ~XIAOTAI_NEED_DISPLAY) && (needs & XIAOTAI_NEED_TOUCH));
+    assert(s_bind_count == 1U && g.standalone_touch_open_calls == 4);
+    expect_keys_without_display(&out);
+    xiaotai_hal_live_test_stop();
+    assert(g.standalone_touch_close_calls == 2 && xiaotai_mem_host_outstanding() == 0);
     xiaotai_signal_deinit(&g.touch_release);
     xiaotai_signal_deinit(&g.touch_entered);
     puts("hal_live_display_standalone_touch: ok");
