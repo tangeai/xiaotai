@@ -109,29 +109,90 @@ enum {
     DEC_SYNC_UNINIT = 0U,
     DEC_SYNC_INITING = 1U,
     DEC_SYNC_READY = 2U,
+    DEC_MAX_SLOTS = 2U,
+    DEC_STAT_INTERVAL_US = 2000000U,
 };
 
-/* Static internal-RAM state for the single downlink MJPEG hardware decoder.
- * hal_frame lives at a fixed address because hal_video_decoder_release()
- * verifies pointer identity against the active HAL loan. Lock is a pure leaf
- * lock and is never held across HAL calls or waits. */
+typedef struct {
+    xiaotai_hal_video_frame_t hal_frame;
+    bool has_hal_loan;
+    bool borrowed;
+    bool consumed;
+    uint32_t sequence;
+    uintptr_t borrowed_token;
+} hw_dec_slot_t;
+
+typedef struct {
+    int64_t window_start_us;
+    uint32_t rx_frames;
+    uint32_t dec_frames;
+    uint32_t drop_again;
+    uint32_t drop_overwritten;
+    uint64_t dec_us_sum;
+} hw_dec_stats_t;
+
+/* Static internal-RAM state for the downlink MJPEG hardware decoder.
+ * Each slot's hal_frame lives at a fixed address because
+ * hal_video_decoder_release() verifies pointer identity against the active HAL
+ * loan. Lock is a pure leaf lock and is never held across HAL calls or waits. */
 typedef struct {
     atomic_uchar sync_state;
     xiaotai_mutex_t lock;
     xiaotai_signal_t released;
     xiaotai_hal_video_decoder_t *handle;
-    xiaotai_hal_video_frame_t hal_frame;
+    hw_dec_slot_t slots[DEC_MAX_SLOTS];
+    uint8_t slot_count;
+    int8_t latest_slot;
+    int8_t decoding_slot;
     bool active;
     bool decoding;
-    bool has_frame;
-    bool borrowed;
     uint32_t sequence;
-    uint32_t borrowed_sequence;
     uintptr_t loan_token;
-    uintptr_t borrowed_token;
+    hw_dec_stats_t stats;
 } media_hw_decoder_t;
 
 static media_hw_decoder_t s_hw_dec;
+
+static bool hw_dec_any_borrowed_locked(void)
+{
+    for (uint8_t i = 0U; i < s_hw_dec.slot_count; ++i) {
+        if (s_hw_dec.slots[i].borrowed) return true;
+    }
+    return false;
+}
+
+static bool hw_dec_maybe_snapshot_stats_locked(int64_t now_us, hw_dec_stats_t *out, int64_t *elapsed_out,
+                                               uint8_t *slots_out)
+{
+    if (s_hw_dec.stats.window_start_us == 0) {
+        s_hw_dec.stats.window_start_us = now_us;
+        return false;
+    }
+    const int64_t elapsed_us = now_us - s_hw_dec.stats.window_start_us;
+    if (elapsed_us < (int64_t)DEC_STAT_INTERVAL_US || s_hw_dec.stats.rx_frames == 0U) {
+        return false;
+    }
+    *out = s_hw_dec.stats;
+    *elapsed_out = elapsed_us;
+    *slots_out = s_hw_dec.slot_count;
+    s_hw_dec.stats = (hw_dec_stats_t){.window_start_us = now_us};
+    return true;
+}
+
+static void hw_dec_log_stats(const hw_dec_stats_t *st, int64_t elapsed_us, uint8_t slots)
+{
+    if (elapsed_us <= 0) return;
+    const uint64_t rx_fps10 = ((uint64_t)st->rx_frames * 10000000ULL) / (uint64_t)elapsed_us;
+    const uint64_t dec_fps10 = ((uint64_t)st->dec_frames * 10000000ULL) / (uint64_t)elapsed_us;
+    const uint32_t dec_avg_us = st->dec_frames ? (uint32_t)(st->dec_us_sum / st->dec_frames) : 0U;
+    XIAOTAI_LOGI("media_video",
+                 "downlink_dec: rx_fps=%lu.%lu dec_fps=%lu.%lu drop_again=%lu drop_overwritten=%lu "
+                 "dec_avg_us=%lu slots=%u",
+                 (unsigned long)(rx_fps10 / 10ULL), (unsigned long)(rx_fps10 % 10ULL),
+                 (unsigned long)(dec_fps10 / 10ULL), (unsigned long)(dec_fps10 % 10ULL),
+                 (unsigned long)st->drop_again, (unsigned long)st->drop_overwritten,
+                 (unsigned long)dec_avg_us, (unsigned)slots);
+}
 
 static bool hw_dec_ensure_sync(void)
 {
@@ -193,6 +254,7 @@ static xiaotai_media_status_t hw_dec_open(xiaotai_video_mode_t down)
         return XIAOTAI_MEDIA_UNSUPPORTED;
     }
 
+    const uint8_t want_slots = caps.max_output_buffers >= DEC_MAX_SLOTS ? DEC_MAX_SLOTS : 1U;
     const xiaotai_display_t *display = xiaotai_hal_display(0U);
     const bool display_swap = display != NULL && (display->desc.flags & XIAOTAI_DISPLAY_SWAP_BYTES) != 0U;
     const xiaotai_hal_video_decoder_config_t cfg = {
@@ -202,10 +264,11 @@ static xiaotai_media_status_t hw_dec_open(xiaotai_video_mode_t down)
         .max_width = 0U,
         .max_height = 0U,
         .timeout_ms = 0U,
+        .output_buffers = want_slots > 1U ? want_slots : 0U,
     };
 
     if (!xiaotai_mutex_lock(&s_hw_dec.lock, XIAOTAI_WAIT_FOREVER)) return XIAOTAI_MEDIA_BUSY;
-    if (s_hw_dec.active || s_hw_dec.handle != NULL || s_hw_dec.borrowed || s_hw_dec.decoding) {
+    if (s_hw_dec.active || s_hw_dec.handle != NULL || hw_dec_any_borrowed_locked() || s_hw_dec.decoding) {
         xiaotai_mutex_unlock(&s_hw_dec.lock);
         return XIAOTAI_MEDIA_BUSY;
     }
@@ -223,11 +286,11 @@ static xiaotai_media_status_t hw_dec_open(xiaotai_video_mode_t down)
         return err != XIAOTAI_OK ? media_error(err) : XIAOTAI_MEDIA_IO;
     }
     s_hw_dec.handle = handle;
-    s_hw_dec.hal_frame = (xiaotai_hal_video_frame_t){0};
-    s_hw_dec.has_frame = false;
-    s_hw_dec.borrowed = false;
-    s_hw_dec.borrowed_sequence = 0U;
-    s_hw_dec.borrowed_token = 0U;
+    memset(s_hw_dec.slots, 0, sizeof(s_hw_dec.slots));
+    s_hw_dec.slot_count = want_slots;
+    s_hw_dec.latest_slot = -1;
+    s_hw_dec.decoding_slot = -1;
+    s_hw_dec.stats = (hw_dec_stats_t){.window_start_us = xiaotai_time_us()};
     s_hw_dec.active = true;
     while (xiaotai_signal_take(&s_hw_dec.released, 0U)) {}
     xiaotai_mutex_unlock(&s_hw_dec.lock);
@@ -241,53 +304,131 @@ static xiaotai_frame_result_t hw_dec_submit(const xiaotai_media_frame_t *f)
         return XIAOTAI_FRAME_INACTIVE;
     }
 
+    hw_dec_stats_t log_snap = {0};
+    int64_t log_elapsed = 0;
+    uint8_t log_slots = 0U;
+    bool should_log = false;
+
     (void)xiaotai_mutex_lock(&s_hw_dec.lock, XIAOTAI_WAIT_FOREVER);
     if (!s_hw_dec.active || !s_hw_dec.handle) {
         xiaotai_mutex_unlock(&s_hw_dec.lock);
         return XIAOTAI_FRAME_INACTIVE;
     }
-    if (s_hw_dec.decoding || s_hw_dec.borrowed) {
+    ++s_hw_dec.stats.rx_frames;
+    if (s_hw_dec.decoding) {
+        ++s_hw_dec.stats.drop_again;
+        should_log = hw_dec_maybe_snapshot_stats_locked(xiaotai_time_us(), &log_snap, &log_elapsed, &log_slots);
         xiaotai_mutex_unlock(&s_hw_dec.lock);
+        if (should_log) hw_dec_log_stats(&log_snap, log_elapsed, log_slots);
         return XIAOTAI_FRAME_AGAIN;
     }
+
+    /* Ping-pong slot selection:
+     * 1. Prefer a free unborrowed slot (no existing HAL loan to release).
+     * 2. Otherwise prefer an unborrowed slot that is not latest_slot, so UI can
+     *    keep acquiring the newest frame concurrently while this slot decodes.
+     * 3. Fallback to any unborrowed slot (single-slot mode or other slot held). */
+    int8_t write_slot = -1;
+    for (uint8_t i = 0U; i < s_hw_dec.slot_count; ++i) {
+        if (!s_hw_dec.slots[i].borrowed && !s_hw_dec.slots[i].has_hal_loan) {
+            write_slot = (int8_t)i;
+            break;
+        }
+    }
+    if (write_slot < 0) {
+        for (uint8_t i = 0U; i < s_hw_dec.slot_count; ++i) {
+            if (!s_hw_dec.slots[i].borrowed && (int8_t)i != s_hw_dec.latest_slot) {
+                write_slot = (int8_t)i;
+                break;
+            }
+        }
+    }
+    if (write_slot < 0) {
+        for (uint8_t i = 0U; i < s_hw_dec.slot_count; ++i) {
+            if (!s_hw_dec.slots[i].borrowed) {
+                write_slot = (int8_t)i;
+                break;
+            }
+        }
+    }
+    if (write_slot < 0) {
+        ++s_hw_dec.stats.drop_again;
+        should_log = hw_dec_maybe_snapshot_stats_locked(xiaotai_time_us(), &log_snap, &log_elapsed, &log_slots);
+        xiaotai_mutex_unlock(&s_hw_dec.lock);
+        if (should_log) hw_dec_log_stats(&log_snap, log_elapsed, log_slots);
+        return XIAOTAI_FRAME_AGAIN;
+    }
+
+    hw_dec_slot_t *ws = &s_hw_dec.slots[write_slot];
+    const bool had_old = ws->has_hal_loan;
+    if (had_old) {
+        if (ws->sequence != 0U && !ws->consumed) {
+            ++s_hw_dec.stats.drop_overwritten;
+        }
+        ws->has_hal_loan = false;
+        ws->consumed = false;
+        ws->sequence = 0U;
+        if (s_hw_dec.latest_slot == write_slot) s_hw_dec.latest_slot = -1;
+    }
     s_hw_dec.decoding = true;
-    /* Drop-oldest, keep-newest: fence acquire() before releasing an unconsumed frame. */
-    const bool had_old = s_hw_dec.has_frame;
-    s_hw_dec.has_frame = false;
+    s_hw_dec.decoding_slot = write_slot;
     xiaotai_hal_video_decoder_t *handle = s_hw_dec.handle;
     xiaotai_mutex_unlock(&s_hw_dec.lock);
 
     if (had_old) {
-        (void)xiaotai_hal_video_decoder_release(handle, &s_hw_dec.hal_frame);
+        (void)xiaotai_hal_video_decoder_release(handle, &ws->hal_frame);
     }
 
-    const xiaotai_err_t err = xiaotai_hal_video_decoder_decode(handle, f->data, f->size, &s_hw_dec.hal_frame);
+    const int64_t dec_begin_us = xiaotai_time_us();
+    const xiaotai_err_t err = xiaotai_hal_video_decoder_decode(handle, f->data, f->size, &ws->hal_frame);
+    const int64_t dec_end_us = xiaotai_time_us();
+    const uint32_t dec_us = (err == XIAOTAI_OK && ws->hal_frame.decode_us > 0U)
+                                ? ws->hal_frame.decode_us
+                                : (dec_end_us > dec_begin_us ? (uint32_t)(dec_end_us - dec_begin_us) : 0U);
     bool valid_frame = false;
     if (err == XIAOTAI_OK) {
-        if (hw_dec_frame_valid(&s_hw_dec.hal_frame)) {
+        if (hw_dec_frame_valid(&ws->hal_frame)) {
             valid_frame = true;
         } else {
             /* Invalid shape/stride: immediately return the HAL loan so L1 never sees it. */
-            (void)xiaotai_hal_video_decoder_release(handle, &s_hw_dec.hal_frame);
+            (void)xiaotai_hal_video_decoder_release(handle, &ws->hal_frame);
         }
     }
 
     (void)xiaotai_mutex_lock(&s_hw_dec.lock, XIAOTAI_WAIT_FOREVER);
     if (valid_frame && s_hw_dec.active) {
         if (++s_hw_dec.sequence == 0U) s_hw_dec.sequence = 1U;
-        s_hw_dec.has_frame = true;
+        ws->has_hal_loan = true;
+        ws->consumed = false;
+        ws->sequence = s_hw_dec.sequence;
+        s_hw_dec.latest_slot = write_slot;
         s_hw_dec.decoding = false;
+        s_hw_dec.decoding_slot = -1;
+        ++s_hw_dec.stats.dec_frames;
+        s_hw_dec.stats.dec_us_sum += dec_us;
+        should_log = hw_dec_maybe_snapshot_stats_locked(dec_end_us, &log_snap, &log_elapsed, &log_slots);
         xiaotai_mutex_unlock(&s_hw_dec.lock);
+        if (should_log) hw_dec_log_stats(&log_snap, log_elapsed, log_slots);
         return XIAOTAI_FRAME_OK;
     }
     const bool inactive = !s_hw_dec.active;
-    s_hw_dec.has_frame = false;
+    ws->has_hal_loan = false;
+    ws->consumed = false;
+    ws->sequence = 0U;
+    should_log = hw_dec_maybe_snapshot_stats_locked(dec_end_us, &log_snap, &log_elapsed, &log_slots);
+    if (valid_frame) {
+        /* Keep s_hw_dec.decoding = true while releasing the HAL loan unlocked so
+         * hw_dec_close() cannot overtake and call hal_video_decoder_close() while
+         * this loan is still active (which would return BUSY and leak handle/PSRAM). */
+        xiaotai_mutex_unlock(&s_hw_dec.lock);
+        (void)xiaotai_hal_video_decoder_release(handle, &ws->hal_frame);
+        (void)xiaotai_mutex_lock(&s_hw_dec.lock, XIAOTAI_WAIT_FOREVER);
+    }
     s_hw_dec.decoding = false;
+    s_hw_dec.decoding_slot = -1;
     xiaotai_mutex_unlock(&s_hw_dec.lock);
 
-    if (valid_frame) {
-        (void)xiaotai_hal_video_decoder_release(handle, &s_hw_dec.hal_frame);
-    }
+    if (should_log) hw_dec_log_stats(&log_snap, log_elapsed, log_slots);
     if (inactive) {
         xiaotai_signal_give(&s_hw_dec.released);
         return XIAOTAI_FRAME_INACTIVE;
@@ -307,24 +448,35 @@ static xiaotai_err_t hw_dec_close(void)
     /* Block new acquire() and submit() immediately, then wait unlocked until any
      * borrowed UI frame or in-flight decode completes. */
     s_hw_dec.active = false;
-    while (s_hw_dec.borrowed || s_hw_dec.decoding) {
+    while (hw_dec_any_borrowed_locked() || s_hw_dec.decoding) {
         xiaotai_mutex_unlock(&s_hw_dec.lock);
         (void)xiaotai_signal_take(&s_hw_dec.released, 5U);
         (void)xiaotai_mutex_lock(&s_hw_dec.lock, XIAOTAI_WAIT_FOREVER);
     }
     xiaotai_hal_video_decoder_t *handle = s_hw_dec.handle;
-    const bool had_frame = s_hw_dec.has_frame;
+    const uint8_t slots = s_hw_dec.slot_count;
+    bool had_loan[DEC_MAX_SLOTS] = {0};
+    for (uint8_t i = 0U; i < slots; ++i) {
+        had_loan[i] = s_hw_dec.slots[i].has_hal_loan;
+        s_hw_dec.slots[i].has_hal_loan = false;
+        s_hw_dec.slots[i].borrowed = false;
+        s_hw_dec.slots[i].consumed = false;
+        s_hw_dec.slots[i].sequence = 0U;
+        s_hw_dec.slots[i].borrowed_token = 0U;
+    }
     s_hw_dec.handle = NULL;
-    s_hw_dec.has_frame = false;
-    s_hw_dec.borrowed_sequence = 0U;
-    s_hw_dec.borrowed_token = 0U;
+    s_hw_dec.slot_count = 0U;
+    s_hw_dec.latest_slot = -1;
+    s_hw_dec.decoding_slot = -1;
     xiaotai_mutex_unlock(&s_hw_dec.lock);
 
     xiaotai_err_t err = XIAOTAI_OK;
     if (handle != NULL) {
-        if (had_frame) {
-            const xiaotai_err_t rerr = xiaotai_hal_video_decoder_release(handle, &s_hw_dec.hal_frame);
-            if (rerr != XIAOTAI_OK) err = rerr;
+        for (uint8_t i = 0U; i < slots; ++i) {
+            if (had_loan[i]) {
+                const xiaotai_err_t rerr = xiaotai_hal_video_decoder_release(handle, &s_hw_dec.slots[i].hal_frame);
+                if (rerr != XIAOTAI_OK && err == XIAOTAI_OK) err = rerr;
+            }
         }
         const xiaotai_err_t cerr = xiaotai_hal_video_decoder_close(handle);
         if (cerr != XIAOTAI_OK && err == XIAOTAI_OK) err = cerr;
@@ -339,28 +491,34 @@ static bool hw_dec_acquire(void *ctx, uint32_t last_sequence, xiaotai_live_video
     if (atomic_load_explicit(&s_hw_dec.sync_state, memory_order_acquire) != DEC_SYNC_READY) return false;
     if (!xiaotai_mutex_lock(&s_hw_dec.lock, 0U)) return false;
 
-    if (!s_hw_dec.active || s_hw_dec.decoding || !s_hw_dec.has_frame || s_hw_dec.borrowed ||
-        s_hw_dec.sequence == 0U || s_hw_dec.sequence == last_sequence) {
+    const int8_t r = s_hw_dec.latest_slot;
+    if (!s_hw_dec.active || hw_dec_any_borrowed_locked() || r < 0 || r >= (int8_t)s_hw_dec.slot_count ||
+        r == s_hw_dec.decoding_slot) {
+        xiaotai_mutex_unlock(&s_hw_dec.lock);
+        return false;
+    }
+    hw_dec_slot_t *rs = &s_hw_dec.slots[r];
+    if (!rs->has_hal_loan || rs->sequence == 0U || rs->sequence == last_sequence) {
         xiaotai_mutex_unlock(&s_hw_dec.lock);
         return false;
     }
 
     if (++s_hw_dec.loan_token == 0U) s_hw_dec.loan_token = 1U;
-    s_hw_dec.borrowed = true;
-    s_hw_dec.borrowed_sequence = s_hw_dec.sequence;
-    s_hw_dec.borrowed_token = s_hw_dec.loan_token;
+    rs->borrowed = true;
+    rs->consumed = true;
+    rs->borrowed_token = s_hw_dec.loan_token;
     /* Single source of truth for display rotation: L4b decodes unrotated
      * (rotation_deg = 0) and L1 applies snap->call_video_rotation exclusively. */
     *out = (xiaotai_live_video_frame_t){
-        .pixels = s_hw_dec.hal_frame.data,
-        .size = s_hw_dec.hal_frame.size,
-        .width = s_hw_dec.hal_frame.width,
-        .height = s_hw_dec.hal_frame.height,
-        .stride_bytes = s_hw_dec.hal_frame.stride_bytes,
+        .pixels = rs->hal_frame.data,
+        .size = rs->hal_frame.size,
+        .width = rs->hal_frame.width,
+        .height = rs->hal_frame.height,
+        .stride_bytes = rs->hal_frame.stride_bytes,
         .rotation_deg = 0U,
-        .swap_bytes = s_hw_dec.hal_frame.swap_bytes,
-        .sequence = s_hw_dec.sequence,
-        .token = (void *)s_hw_dec.borrowed_token,
+        .swap_bytes = rs->hal_frame.swap_bytes,
+        .sequence = rs->sequence,
+        .token = (void *)rs->borrowed_token,
     };
     xiaotai_mutex_unlock(&s_hw_dec.lock);
     return true;
@@ -374,12 +532,14 @@ static void hw_dec_release(void *ctx, const xiaotai_live_video_frame_t *frame)
 
     bool notify = false;
     (void)xiaotai_mutex_lock(&s_hw_dec.lock, XIAOTAI_WAIT_FOREVER);
-    if (s_hw_dec.borrowed && frame->token == (void *)s_hw_dec.borrowed_token &&
-        frame->sequence == s_hw_dec.borrowed_sequence) {
-        s_hw_dec.borrowed = false;
-        s_hw_dec.borrowed_sequence = 0U;
-        s_hw_dec.borrowed_token = 0U;
-        notify = !s_hw_dec.active;
+    for (uint8_t i = 0U; i < s_hw_dec.slot_count; ++i) {
+        hw_dec_slot_t *s = &s_hw_dec.slots[i];
+        if (s->borrowed && frame->token == (void *)s->borrowed_token && frame->sequence == s->sequence) {
+            s->borrowed = false;
+            s->borrowed_token = 0U;
+            notify = !s_hw_dec.active;
+            break;
+        }
     }
     xiaotai_mutex_unlock(&s_hw_dec.lock);
 
@@ -393,6 +553,20 @@ void media_hw_decoder_test_set_sequence(uint32_t seq)
     if (!hw_dec_ensure_sync()) return;
     (void)xiaotai_mutex_lock(&s_hw_dec.lock, XIAOTAI_WAIT_FOREVER);
     s_hw_dec.sequence = seq;
+    xiaotai_mutex_unlock(&s_hw_dec.lock);
+}
+
+void media_hw_decoder_test_get_stats(uint32_t *rx_frames, uint32_t *dec_frames,
+                                     uint32_t *drop_again, uint32_t *drop_overwritten);
+void media_hw_decoder_test_get_stats(uint32_t *rx_frames, uint32_t *dec_frames,
+                                     uint32_t *drop_again, uint32_t *drop_overwritten)
+{
+    if (!hw_dec_ensure_sync()) return;
+    (void)xiaotai_mutex_lock(&s_hw_dec.lock, XIAOTAI_WAIT_FOREVER);
+    if (rx_frames) *rx_frames = s_hw_dec.stats.rx_frames;
+    if (dec_frames) *dec_frames = s_hw_dec.stats.dec_frames;
+    if (drop_again) *drop_again = s_hw_dec.stats.drop_again;
+    if (drop_overwritten) *drop_overwritten = s_hw_dec.stats.drop_overwritten;
     xiaotai_mutex_unlock(&s_hw_dec.lock);
 }
 #endif

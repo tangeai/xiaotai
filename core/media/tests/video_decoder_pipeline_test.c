@@ -33,6 +33,8 @@
 #include <string.h>
 
 extern void media_hw_decoder_test_set_sequence(uint32_t seq);
+extern void media_hw_decoder_test_get_stats(uint32_t *rx_frames, uint32_t *dec_frames,
+                                            uint32_t *drop_again, uint32_t *drop_overwritten);
 
 /* ---- Minimal valid MJPEG frame (SOI + EOI) ---- */
 static const uint8_t k_valid_jpeg[] = {0xFFU, 0xD8U, 0xFFU, 0xE0U, 0x00U, 0x02U, 0xFFU, 0xD9U};
@@ -130,13 +132,15 @@ const xiaotai_board_ops_t *xiaotai_board_selected(void)
 /* ---- Fake xt_video_decoder backend ---- */
 struct xt_video_decoder {
     xt_video_decoder_config_t cfg;
-    uint8_t *pixels;
+    uint8_t *pixels[2];
+    uint8_t slot_count;
     size_t pixels_size;
     unsigned seq;
 };
 
 static atomic_bool s_hw_supported = true;
 static atomic_bool s_hw_supports_swap = true;
+static atomic_uint s_hw_max_output_buffers = 1U;
 static atomic_int s_open_err = XIAOTAI_OK;
 static atomic_int s_decode_err = XIAOTAI_OK;
 static atomic_bool s_odd_stride = false;
@@ -146,6 +150,9 @@ static atomic_uint s_decode_calls;
 static atomic_bool s_last_open_swap;
 static atomic_int s_ui_holding_loan;
 static atomic_uint s_close_while_ui_held;
+static atomic_bool s_decode_gate_enable;
+static atomic_bool s_decode_gate_entered;
+static atomic_bool s_decode_gate_release;
 
 xiaotai_err_t xt_video_decoder_query(xiaotai_codec_t codec, xt_video_decoder_caps_t *caps)
 {
@@ -159,6 +166,7 @@ xiaotai_err_t xt_video_decoder_query(xiaotai_codec_t codec, xt_video_decoder_cap
         .max_pixels = 1280U * 960U,
         .dim_align = 16U,
         .supports_swap_bytes = atomic_load(&s_hw_supports_swap),
+        .max_output_buffers = (uint8_t)atomic_load(&s_hw_max_output_buffers),
     };
     return XIAOTAI_OK;
 }
@@ -176,13 +184,17 @@ xiaotai_err_t xt_video_decoder_open(const xt_video_decoder_config_t *config, xt_
     xt_video_decoder_t *dev = calloc(1U, sizeof(*dev));
     if (!dev) return XIAOTAI_ERR_NO_MEM;
     dev->cfg = *config;
+    dev->slot_count = config->output_buffers ? config->output_buffers : 1U;
     dev->pixels_size = 32U * 32U * 2U + 64U;
-    dev->pixels = malloc(dev->pixels_size);
-    if (!dev->pixels) {
-        free(dev);
-        return XIAOTAI_ERR_NO_MEM;
+    for (uint8_t i = 0U; i < dev->slot_count; ++i) {
+        dev->pixels[i] = malloc(dev->pixels_size);
+        if (!dev->pixels[i]) {
+            for (uint8_t j = 0U; j < i; ++j) free(dev->pixels[j]);
+            free(dev);
+            return XIAOTAI_ERR_NO_MEM;
+        }
+        memset(dev->pixels[i], 0, dev->pixels_size);
     }
-    memset(dev->pixels, 0, dev->pixels_size);
     atomic_fetch_add(&s_open_calls, 1U);
     *out = dev;
     return XIAOTAI_OK;
@@ -193,16 +205,21 @@ xiaotai_err_t xt_video_decoder_decode(xt_video_decoder_t *dev, const uint8_t *bi
 {
     (void)size;
     atomic_fetch_add(&s_decode_calls, 1U);
+    if (atomic_load(&s_decode_gate_enable)) {
+        atomic_store(&s_decode_gate_entered, true);
+        while (!atomic_load(&s_decode_gate_release)) xiaotai_delay_ms(1U);
+    }
     const xiaotai_err_t err = (xiaotai_err_t)atomic_load(&s_decode_err);
     if (err != XIAOTAI_OK) return err;
 
+    const uint8_t slot = frame->slot_index < dev->slot_count ? frame->slot_index : 0U;
     ++dev->seq;
     /* Stamp bitstream[2] + seq into pixels so drop-oldest tests verify exact newest frame. */
     const uint8_t tag = (size > 2U) ? bitstream[2] : (uint8_t)dev->seq;
-    memset(dev->pixels, (int)tag, dev->pixels_size);
+    memset(dev->pixels[slot], (int)tag, dev->pixels_size);
     const uint32_t stride = atomic_load(&s_odd_stride) ? 65U : 64U;
     *frame = (xt_video_decoder_frame_t){
-        .data = dev->pixels,
+        .data = dev->pixels[slot],
         .size = 32U * stride,
         .width = 24U,
         .height = 20U,
@@ -212,6 +229,7 @@ xiaotai_err_t xt_video_decoder_decode(xt_video_decoder_t *dev, const uint8_t *bi
         .pixel = XT_VIDEO_PIXEL_RGB565,
         .swap_bytes = dev->cfg.swap_bytes,
         .decode_us = 900U,
+        .slot_index = slot,
     };
     return XIAOTAI_OK;
 }
@@ -223,7 +241,7 @@ xiaotai_err_t xt_video_decoder_close(xt_video_decoder_t *dev)
     }
     atomic_fetch_add(&s_close_calls, 1U);
     /* Freeing dev->pixels immediately makes any UAF from UI reader fatal under ASan! */
-    free(dev->pixels);
+    for (uint8_t i = 0U; i < dev->slot_count; ++i) free(dev->pixels[i]);
     free(dev);
     return XIAOTAI_OK;
 }
@@ -293,6 +311,19 @@ static void *stop_thread(void *arg)
     stop_ctx_t *ctx = (stop_ctx_t *)arg;
     ctx->rc = xiaotai_media_stop(ctx->gen, 0U);
     atomic_store(&ctx->done, true);
+    return NULL;
+}
+
+typedef struct {
+    uint64_t gen;
+    const xiaotai_media_frame_t *pkt;
+    xiaotai_frame_result_t rc;
+} submit_ctx_t;
+
+static void *submit_thread(void *arg)
+{
+    submit_ctx_t *ctx = (submit_ctx_t *)arg;
+    ctx->rc = xiaotai_media_submit(ctx->gen, ctx->pkt);
     return NULL;
 }
 
@@ -469,6 +500,131 @@ int main(void)
     assert(pthread_join(ui_th, NULL) == 0);
     assert(atomic_load(&stress.acquired) > 0U);
     assert(atomic_load(&s_close_while_ui_held) == 0U);
+    assert(atomic_load(&s_open_calls) == atomic_load(&s_close_calls));
+
+    /* 9. Ping-pong double-buffered downlink: submit while UI holds slot 0 NEVER drops AGAIN
+     *    and never disturbs slot 0 pixels; drop_overwritten counts ONLY unconsumed overwrites,
+     *    never reuse of already-consumed slots (tested in both 2-slot and 1-slot modes). */
+    atomic_store(&s_hw_max_output_buffers, 2U);
+    assert(xiaotai_media_prepare(40U, &recv_only) == XIAOTAI_MEDIA_OK);
+    assert(xiaotai_media_start(40U) == XIAOTAI_MEDIA_OK);
+
+    uint8_t pp_jpeg[sizeof(k_valid_jpeg)];
+    memcpy(pp_jpeg, k_valid_jpeg, sizeof(pp_jpeg));
+    xiaotai_media_frame_t pp_pkt = {
+        .format = XIAOTAI_FRAME_MJPEG, .data = pp_jpeg, .size = sizeof(pp_jpeg), .key = true,
+    };
+
+    uint32_t stat_rx = 0U, stat_dec = 0U, stat_again = 0U, stat_overwritten = 0U;
+
+    /* Normal steady-state consumption across >2 frames (reusing both slots after acquire):
+     * drop_overwritten MUST stay 0. */
+    uint32_t last_pp_seq = 0U;
+    for (uint8_t tag = 0x20U; tag < 0x25U; ++tag) {
+        pp_jpeg[2] = tag;
+        assert(xiaotai_media_submit(40U, &pp_pkt) == XIAOTAI_FRAME_OK);
+        assert(src.acquire(src.ctx, last_pp_seq, &vf));
+        assert(vf.pixels[0] == tag);
+        last_pp_seq = vf.sequence;
+        src.release(src.ctx, &vf);
+    }
+    media_hw_decoder_test_get_stats(&stat_rx, &stat_dec, &stat_again, &stat_overwritten);
+    assert(stat_rx == 5U && stat_dec == 5U && stat_again == 0U && stat_overwritten == 0U);
+
+    /* UI holds slot A -> next submit decodes 0x32 into slot B (reusing consumed slot: still 0 overwritten). */
+    pp_jpeg[2] = 0x31U;
+    assert(xiaotai_media_submit(40U, &pp_pkt) == XIAOTAI_FRAME_OK);
+    assert(src.acquire(src.ctx, last_pp_seq, &vf));
+    assert(vf.pixels[0] == 0x31U);
+
+    pp_jpeg[2] = 0x32U;
+    assert(xiaotai_media_submit(40U, &pp_pkt) == XIAOTAI_FRAME_OK);
+    assert(vf.pixels[0] == 0x31U); /* held slot untouched */
+    media_hw_decoder_test_get_stats(&stat_rx, &stat_dec, &stat_again, &stat_overwritten);
+    assert(stat_again == 0U && stat_overwritten == 0U);
+
+    /* Another frame arrives while UI still holds slot A -> overwrites unconsumed 0x32 with 0x33 (+1). */
+    pp_jpeg[2] = 0x33U;
+    assert(xiaotai_media_submit(40U, &pp_pkt) == XIAOTAI_FRAME_OK);
+    assert(vf.pixels[0] == 0x31U); /* held slot STILL untouched */
+    media_hw_decoder_test_get_stats(&stat_rx, &stat_dec, &stat_again, &stat_overwritten);
+    assert(stat_again == 0U && stat_overwritten == 1U);
+
+    src.release(src.ctx, &vf);
+    assert(src.acquire(src.ctx, vf.sequence, &vf2));
+    assert(vf2.pixels[0] == 0x33U && vf2.pixels != vf.pixels);
+    last_pp_seq = vf2.sequence;
+    src.release(src.ctx, &vf2);
+
+    /* Two consecutive unconsumed frames followed by a third -> overwrites oldest unconsumed (+1). */
+    pp_jpeg[2] = 0x34U;
+    assert(xiaotai_media_submit(40U, &pp_pkt) == XIAOTAI_FRAME_OK); /* reuses consumed slot: +0 */
+    pp_jpeg[2] = 0x35U;
+    assert(xiaotai_media_submit(40U, &pp_pkt) == XIAOTAI_FRAME_OK); /* reuses consumed slot: +0 */
+    media_hw_decoder_test_get_stats(&stat_rx, &stat_dec, &stat_again, &stat_overwritten);
+    assert(stat_overwritten == 1U);
+    pp_jpeg[2] = 0x36U;
+    assert(xiaotai_media_submit(40U, &pp_pkt) == XIAOTAI_FRAME_OK); /* overwrites unconsumed 0x34: +1 */
+    media_hw_decoder_test_get_stats(&stat_rx, &stat_dec, &stat_again, &stat_overwritten);
+    assert(stat_overwritten == 2U);
+    assert(src.acquire(src.ctx, last_pp_seq, &vf));
+    assert(vf.pixels[0] == 0x36U);
+    src.release(src.ctx, &vf);
+    assert(xiaotai_media_stop(40U, 0U) == XIAOTAI_MEDIA_OK);
+
+    /* Single-slot mode: consumed slot reuse MUST NOT increment drop_overwritten; unconsumed overwrite MUST. */
+    atomic_store(&s_hw_max_output_buffers, 1U);
+    assert(xiaotai_media_prepare(41U, &recv_only) == XIAOTAI_MEDIA_OK);
+    assert(xiaotai_media_start(41U) == XIAOTAI_MEDIA_OK);
+    pp_jpeg[2] = 0x41U;
+    assert(xiaotai_media_submit(41U, &pp_pkt) == XIAOTAI_FRAME_OK);
+    assert(src.acquire(src.ctx, 0U, &vf));
+    src.release(src.ctx, &vf);
+    pp_jpeg[2] = 0x42U;
+    assert(xiaotai_media_submit(41U, &pp_pkt) == XIAOTAI_FRAME_OK); /* consumed slot reused -> +0 */
+    media_hw_decoder_test_get_stats(&stat_rx, &stat_dec, &stat_again, &stat_overwritten);
+    assert(stat_overwritten == 0U);
+    pp_jpeg[2] = 0x43U;
+    assert(xiaotai_media_submit(41U, &pp_pkt) == XIAOTAI_FRAME_OK); /* unconsumed 0x42 overwritten -> +1 */
+    media_hw_decoder_test_get_stats(&stat_rx, &stat_dec, &stat_again, &stat_overwritten);
+    assert(stat_overwritten == 1U);
+    assert(xiaotai_media_stop(41U, 0U) == XIAOTAI_MEDIA_OK);
+    assert(atomic_load(&s_open_calls) == atomic_load(&s_close_calls));
+
+    /* 10. P1-4: Deterministic stop-during-in-flight-decode cancellation fence.
+     *     hw_dec_submit() MUST complete xiaotai_hal_video_decoder_release() BEFORE
+     *     clearing decoding=false so hw_dec_close() never overtakes release and
+     *     triggers HAL close BUSY / handle+PSRAM leak. */
+    atomic_store(&s_hw_max_output_buffers, 2U);
+    for (uint64_t g = 60U; g < 75U; ++g) {
+        assert(xiaotai_media_prepare(g, &recv_only) == XIAOTAI_MEDIA_OK);
+        assert(xiaotai_media_start(g) == XIAOTAI_MEDIA_OK);
+        atomic_store(&s_decode_gate_entered, false);
+        atomic_store(&s_decode_gate_release, false);
+        atomic_store(&s_decode_gate_enable, true);
+
+        submit_ctx_t sub_ctx = {.gen = g, .pkt = &pp_pkt, .rc = XIAOTAI_FRAME_OK};
+        pthread_t sub_th;
+        assert(pthread_create(&sub_th, NULL, submit_thread, &sub_ctx) == 0);
+        while (!atomic_load(&s_decode_gate_entered)) xiaotai_delay_ms(1U);
+
+        stop_ctx_t stop_ctx2 = {.gen = g};
+        atomic_store(&stop_ctx2.done, false);
+        pthread_t stop_th2;
+        assert(pthread_create(&stop_th2, NULL, stop_thread, &stop_ctx2) == 0);
+        xiaotai_delay_ms(10U);
+        /* Stop MUST still be blocked while decode is in flight! */
+        assert(!atomic_load(&stop_ctx2.done));
+
+        /* Release decode -> submit returns INACTIVE after releasing HAL loan BEFORE
+         * clearing decoding=false -> stop completes with OK and zero HAL close BUSY! */
+        atomic_store(&s_decode_gate_release, true);
+        assert(pthread_join(sub_th, NULL) == 0);
+        assert(pthread_join(stop_th2, NULL) == 0);
+        atomic_store(&s_decode_gate_enable, false);
+        assert(sub_ctx.rc == XIAOTAI_FRAME_INACTIVE);
+        assert(stop_ctx2.rc == XIAOTAI_MEDIA_OK);
+    }
     assert(atomic_load(&s_open_calls) == atomic_load(&s_close_calls));
 
     printf("core_media_video_decoder: PASS (acquired=%u opens=%u closes=%u)\n",

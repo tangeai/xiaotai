@@ -15,16 +15,21 @@ bool xiaotai_hal_board_ready(void);
 
 _Static_assert((uint32_t)XIAOTAI_PIXEL_RGB565 == XT_VIDEO_PIXEL_RGB565, "pixel enum mismatch");
 
+enum {
+    XT_VIDEO_DECODER_MAX_SLOTS = 2U,
+};
+
 /* Control handle lives strictly in XIAOTAI_MEM_INTERNAL (never BULK/PSRAM).
  * gate serializes same-handle API calls without blocking; cross-handle
  * hardware engine contention is serialized in the platform backend. */
 struct xiaotai_hal_video_decoder {
     atomic_flag gate;
     bool live;
+    uint8_t slot_count;
     xt_video_decoder_t *device;
     uintptr_t serial;
-    frame_t *loan;
-    frame_t snapshot;
+    frame_t *loans[XT_VIDEO_DECODER_MAX_SLOTS];
+    frame_t snapshots[XT_VIDEO_DECODER_MAX_SLOTS];
 };
 
 static xiaotai_err_t enter(decoder_t *d)
@@ -90,6 +95,7 @@ xiaotai_err_t xiaotai_hal_video_decoder_query(xiaotai_codec_t codec, caps_t *cap
         .max_pixels = raw.max_pixels,
         .dim_align = raw.dim_align,
         .supports_swap_bytes = raw.supports_swap_bytes,
+        .max_output_buffers = raw.max_output_buffers ? raw.max_output_buffers : 1U,
     };
     return XIAOTAI_OK;
 #else
@@ -129,6 +135,10 @@ xiaotai_err_t xiaotai_hal_video_decoder_open(const config_t *config, decoder_t *
         if ((uint64_t)pw * (uint64_t)ph > (uint64_t)caps.max_pixels) return XIAOTAI_ERR_INVALID_SIZE;
     }
 
+    const uint8_t cap_slots = caps.max_output_buffers ? caps.max_output_buffers : 1U;
+    const uint8_t req_slots = config->output_buffers ? config->output_buffers : 1U;
+    if (req_slots > cap_slots || req_slots > XT_VIDEO_DECODER_MAX_SLOTS) return XIAOTAI_ERR_NOT_SUPPORTED;
+
     decoder_t *d = (decoder_t *)xiaotai_mem_calloc(XIAOTAI_MEM_INTERNAL, 1U, sizeof(*d));
     if (!d) return XIAOTAI_ERR_NO_MEM;
     atomic_flag_clear(&d->gate);
@@ -140,6 +150,7 @@ xiaotai_err_t xiaotai_hal_video_decoder_open(const config_t *config, decoder_t *
         .max_width = config->max_width,
         .max_height = config->max_height,
         .timeout_ms = config->timeout_ms,
+        .output_buffers = config->output_buffers,
     };
     err = xt_video_decoder_open(&dev_cfg, &d->device);
     if (err != XIAOTAI_OK || !d->device) {
@@ -147,6 +158,7 @@ xiaotai_err_t xiaotai_hal_video_decoder_open(const config_t *config, decoder_t *
         xiaotai_mem_free(d);
         return err != XIAOTAI_OK ? err : XIAOTAI_FAIL;
     }
+    d->slot_count = req_slots;
     d->live = true;
     *out = d;
     return XIAOTAI_OK;
@@ -162,10 +174,15 @@ xiaotai_err_t xiaotai_hal_video_decoder_decode(decoder_t *d, const uint8_t *bits
 #ifdef XIAOTAI_VIDEO_DECODER
     if (enter(d) != XIAOTAI_OK) return XIAOTAI_ERR_BUSY;
     if (!d->live) return leave(d, XIAOTAI_ERR_INVALID_STATE);
-    /* Active loan: leave caller's *frame and loaned pixel buffer untouched. */
-    if (d->loan) return leave(d, XIAOTAI_ERR_BUSY);
+    /* Active loan on the same descriptor pointer or all slots busy: leave loans untouched. */
+    uint8_t free_slot = XT_VIDEO_DECODER_MAX_SLOTS;
+    for (uint8_t i = 0U; i < d->slot_count; ++i) {
+        if (d->loans[i] == frame) return leave(d, XIAOTAI_ERR_BUSY);
+        if (!d->loans[i] && free_slot == XT_VIDEO_DECODER_MAX_SLOTS) free_slot = i;
+    }
+    if (free_slot >= d->slot_count) return leave(d, XIAOTAI_ERR_BUSY);
 
-    xt_video_decoder_frame_t raw = {0};
+    xt_video_decoder_frame_t raw = {.slot_index = free_slot};
     xiaotai_err_t err = xt_video_decoder_decode(d->device, bitstream, size, &raw);
     frame_t next = {
         .data = raw.data,
@@ -187,8 +204,8 @@ xiaotai_err_t xiaotai_hal_video_decoder_decode(decoder_t *d, const uint8_t *bits
     }
     if (!++d->serial) ++d->serial;
     next.release_ctx = (void *)d->serial;
-    d->loan = frame;
-    d->snapshot = *frame = next;
+    d->loans[free_slot] = frame;
+    d->snapshots[free_slot] = *frame = next;
     return leave(d, XIAOTAI_OK);
 #else
     return XIAOTAI_ERR_INVALID_STATE;
@@ -201,11 +218,15 @@ xiaotai_err_t xiaotai_hal_video_decoder_release(decoder_t *d, frame_t *frame)
     if (!xiaotai_hal_board_ready()) return XIAOTAI_ERR_INVALID_STATE;
 #ifdef XIAOTAI_VIDEO_DECODER
     if (enter(d) != XIAOTAI_OK) return XIAOTAI_ERR_BUSY;
-    if (!d->live || d->loan != frame || !frame_unchanged(frame, &d->snapshot))
-        return leave(d, XIAOTAI_ERR_INVALID_STATE);
-    d->loan = NULL;
-    d->snapshot = *frame = (frame_t){0};
-    return leave(d, XIAOTAI_OK);
+    if (!d->live) return leave(d, XIAOTAI_ERR_INVALID_STATE);
+    for (uint8_t i = 0U; i < d->slot_count; ++i) {
+        if (d->loans[i] == frame && frame_unchanged(frame, &d->snapshots[i])) {
+            d->loans[i] = NULL;
+            d->snapshots[i] = *frame = (frame_t){0};
+            return leave(d, XIAOTAI_OK);
+        }
+    }
+    return leave(d, XIAOTAI_ERR_INVALID_STATE);
 #else
     return XIAOTAI_ERR_INVALID_STATE;
 #endif
@@ -218,7 +239,9 @@ xiaotai_err_t xiaotai_hal_video_decoder_close(decoder_t *d)
 #ifdef XIAOTAI_VIDEO_DECODER
     if (enter(d) != XIAOTAI_OK) return XIAOTAI_ERR_BUSY;
     if (!d->live) return leave(d, XIAOTAI_ERR_INVALID_STATE);
-    if (d->loan) return leave(d, XIAOTAI_ERR_BUSY);
+    for (uint8_t i = 0U; i < d->slot_count; ++i) {
+        if (d->loans[i]) return leave(d, XIAOTAI_ERR_BUSY);
+    }
     d->live = false;
     xt_video_decoder_t *dev = d->device;
     d->device = NULL;

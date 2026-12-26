@@ -35,6 +35,12 @@ target_compile_definitions(hal_live_display_prewarm PRIVATE
                            XIAOTAI_HAL_LIVE_TEST=1 XIAOTAI_VIDEO_DECODER=1)
 target_include_directories(hal_live_display_prewarm PRIVATE "${aec_dir}")
 
+xiaotai_host_test(hal_live_ppa_bounds SOURCES live_ppa_bounds_test.c
+                  ../src/live_display.c ../src/video_decoder.c ../src/hal.c
+                  LINK xiaotai_framework xiaotai_port INCLUDE ../include "${aec_dir}")
+target_compile_definitions(hal_live_ppa_bounds PRIVATE
+                           XIAOTAI_HAL_LIVE_TEST=1 XIAOTAI_VIDEO_PPA=1)
+
 xiaotai_host_test(hal_audio_aec SOURCES audio_aec_test.c LINK xiaotai_hal)
 target_sources(hal_audio_aec PRIVATE ../src/audio_aec.c)
 target_compile_definitions(hal_audio_aec PRIVATE XIAOTAI_AUDIO_AEC=1)

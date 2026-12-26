@@ -21,6 +21,7 @@ static struct {
 } live;
 static atomic_uint head, tail;
 static atomic_bool cancel_touch;
+static atomic_uint s_flush_strips, s_flush_us_sum;
 
 bool companion_live_installed(void)
 {
@@ -67,7 +68,14 @@ static int present(void *ctx, const xiaotai_ui_surface_rect_t *r, const xiaotai_
         (uintptr_t)src->pixels % _Alignof(uint16_t)) return XIAOTAI_UI_SURFACE_ERR_INVALID_ARG;
 
     if (r->height > d->strip_rows) return XIAOTAI_UI_SURFACE_ERR_INVALID_ARG;
+    const int64_t t0 = xiaotai_time_us();
     const xiaotai_err_t err = d->present(r->x, r->y, r->width, r->height, src->pixels);
+    const int64_t dt = xiaotai_time_us() - t0;
+    if (err == XIAOTAI_OK && dt > 0) {
+        atomic_fetch_add_explicit(&s_flush_strips, 1U, memory_order_relaxed);
+        atomic_fetch_add_explicit(&s_flush_us_sum, (unsigned)(dt > UINT32_MAX ? UINT32_MAX : dt),
+                                  memory_order_relaxed);
+    }
     if (err == XIAOTAI_ERR_BUSY) return XIAOTAI_UI_SURFACE_ERR_BUSY;
     return err == XIAOTAI_OK ? XIAOTAI_UI_SURFACE_OK : XIAOTAI_UI_SURFACE_ERR_FAIL;
 }
@@ -100,13 +108,27 @@ xiaotai_err_t companion_live_install(const xiaotai_live_display_t *d,
     };
     companion_video_t canvas = {.width = d->width, .height = d->height};
     if (video && video->acquire) {
+        enum { VIDEO_CANVAS_ALIGN = 128U };
+        const size_t raw_bytes = (size_t)d->width * (size_t)d->height * 2U;
+        const size_t aligned_bytes = (raw_bytes + VIDEO_CANVAS_ALIGN - 1U) & ~(size_t)(VIDEO_CANVAS_ALIGN - 1U);
+        if (aligned_bytes > UINT32_MAX || aligned_bytes > SIZE_MAX - VIDEO_CANVAS_ALIGN) {
+            return XIAOTAI_ERR_INVALID_SIZE;
+        }
         canvas.source = *video;
-        canvas.pixels = xiaotai_mem_calloc(XIAOTAI_MEM_BULK, (size_t)d->width * d->height, 2U);
-        if (!canvas.pixels) return XIAOTAI_ERR_NO_MEM;
+        canvas.pixels_raw = xiaotai_mem_calloc(XIAOTAI_MEM_BULK, 1U, aligned_bytes + VIDEO_CANVAS_ALIGN);
+        if (!canvas.pixels_raw) return XIAOTAI_ERR_NO_MEM;
+        const uintptr_t aligned_ptr =
+            ((uintptr_t)canvas.pixels_raw + (uintptr_t)(VIDEO_CANVAS_ALIGN - 1U)) &
+            ~(uintptr_t)(VIDEO_CANVAS_ALIGN - 1U);
+        canvas.pixels = (uint16_t *)aligned_ptr;
+        canvas.pixels_capacity = (uint32_t)aligned_bytes;
+        (void)xiaotai_live_accel_get(&canvas.accel, &canvas.accel_ctx);
+        canvas.flush_strips = &s_flush_strips;
+        canvas.flush_us_sum = &s_flush_us_sum;
     }
     const xiaotai_err_t err = xiaotai_ui_surface_register(&surface, touch ? &pointer : NULL, &live.display_index);
     if (err != XIAOTAI_OK) {
-        xiaotai_mem_free(canvas.pixels);
+        xiaotai_mem_free(canvas.pixels_raw);
         return err;
     }
     live.display = *d;
@@ -123,7 +145,16 @@ static void clear_video(void)
     xiaotai_ui_video_clear(live.display_index, live.epoch);
     live.session = 0;
     live.video.valid = false;
+    live.video.borders_cleared = false;
+    live.video.last_used_sw = false;
+    live.video.pic_x = live.video.pic_y = live.video.pic_w = live.video.pic_h = 0U;
     live.video.sequence = 0;
+    live.video.stat_window_us = 0;
+    live.video.stat_frames = 0U;
+    live.video.stat_hw_frames = 0U;
+    live.video.stat_sw_frames = 0U;
+    live.video.stat_hw_us_sum = 0ULL;
+    live.video.stat_sw_us_sum = 0ULL;
 }
 
 void companion_live_sync(const xiaotai_ui_snapshot_t *s)
@@ -152,7 +183,10 @@ void companion_live_sync(const xiaotai_ui_snapshot_t *s)
     live.video.rotation_steps = rotation;
     if (!++live.epoch) ++live.epoch;
     const xiaotai_ui_video_source_t source = {
-        .pending = companion_video_pending, .paint = companion_video_paint, .ctx = &live.video,
+        .pending = companion_video_pending,
+        .paint = companion_video_paint,
+        .ctx = &live.video,
+        .placement = companion_video_placement,
     };
     if (xiaotai_ui_video_set(live.display_index, &source, live.epoch) == XIAOTAI_OK) {
         live.session = session;
@@ -225,10 +259,12 @@ void xiaotai_companion_ui_uninstall(void)
 {
     if (!live.display.present || xiaotai_framework_active()) return;
     xiaotai_ui_reset();
-    xiaotai_mem_free(live.video.pixels);
+    xiaotai_mem_free(live.video.pixels_raw);
     memset(&live, 0, sizeof live);
     atomic_store(&cancel_touch, false);
     atomic_store(&head, 0);
     atomic_store(&tail, 0);
+    atomic_store(&s_flush_strips, 0U);
+    atomic_store(&s_flush_us_sum, 0U);
     xiaotai_companion_ui_reset();
 }

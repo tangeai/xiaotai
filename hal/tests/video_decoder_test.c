@@ -15,7 +15,7 @@ const xiaotai_board_ops_t *xiaotai_board_selected(void) { return &s_board; }
 
 struct xt_video_decoder {
     xt_video_decoder_config_t cfg;
-    uint8_t pixels[32U * 32U * 2U];
+    uint8_t pixels[2][32U * 32U * 2U];
     unsigned calls;
 };
 
@@ -27,6 +27,7 @@ static xiaotai_err_t s_open_err;
 static xiaotai_err_t s_decode_err;
 static xiaotai_err_t s_close_err;
 static bool s_bad_frame_shape;
+static uint8_t s_cap_max_output_buffers = 2U;
 static xiaotai_hal_video_decoder_t *s_active;
 
 xiaotai_err_t xt_video_decoder_query(xiaotai_codec_t codec, xt_video_decoder_caps_t *caps)
@@ -39,6 +40,7 @@ xiaotai_err_t xt_video_decoder_query(xiaotai_codec_t codec, xt_video_decoder_cap
         .max_pixels = 1280U * 960U,
         .dim_align = 16U,
         .supports_swap_bytes = true,
+        .max_output_buffers = s_cap_max_output_buffers,
     };
     return XIAOTAI_OK;
 }
@@ -73,10 +75,11 @@ xiaotai_err_t xt_video_decoder_decode(xt_video_decoder_t *dev,
     }
     if (s_decode_err != XIAOTAI_OK) return s_decode_err;
     ++dev->calls;
-    memset(dev->pixels, (int)(0x30U + (dev->calls & 0x3FU)), sizeof(dev->pixels));
+    const uint8_t slot = frame->slot_index < 2U ? frame->slot_index : 0U;
+    memset(dev->pixels[slot], (int)(0x30U + (dev->calls & 0x3FU)), sizeof(dev->pixels[slot]));
     *frame = (xt_video_decoder_frame_t){
-        .data = dev->pixels,
-        .size = sizeof(dev->pixels),
+        .data = dev->pixels[slot],
+        .size = sizeof(dev->pixels[slot]),
         .width = 24U,
         .height = 20U,
         .padded_width = s_bad_frame_shape ? 16U : 32U,
@@ -85,6 +88,7 @@ xiaotai_err_t xt_video_decoder_decode(xt_video_decoder_t *dev,
         .pixel = XT_VIDEO_PIXEL_RGB565,
         .swap_bytes = dev->cfg.swap_bytes,
         .decode_us = 1234U,
+        .slot_index = slot,
     };
     return XIAOTAI_OK;
 }
@@ -267,6 +271,68 @@ int main(void)
         assert(xiaotai_hal_video_decoder_release(dec, &frame) == XIAOTAI_OK);
         assert(xiaotai_hal_video_decoder_close(dec) == XIAOTAI_OK);
     }
+
+    /* Single-slot backend (max_output_buffers == 0 or 1) MUST reject output_buffers == 2
+     * with NOT_SUPPORTED (no silent clamp), while output_buffers == 0 or 1 opens cleanly. */
+    for (uint8_t cap = 0U; cap <= 1U; ++cap) {
+        s_cap_max_output_buffers = cap;
+        xiaotai_hal_video_decoder_config_t single_cfg = cfg;
+        single_cfg.output_buffers = 2U;
+        assert(xiaotai_hal_video_decoder_open(&single_cfg, &dec) == XIAOTAI_ERR_NOT_SUPPORTED && dec == NULL);
+        single_cfg.output_buffers = 1U;
+        assert(xiaotai_hal_video_decoder_open(&single_cfg, &dec) == XIAOTAI_OK && dec != NULL);
+        xiaotai_hal_video_frame_t sf0 = {0}, sf1 = {.width = 44U};
+        assert(xiaotai_hal_video_decoder_decode(dec, bs, sizeof(bs), &sf0) == XIAOTAI_OK);
+        assert(xiaotai_hal_video_decoder_decode(dec, bs, sizeof(bs), &sf1) == XIAOTAI_ERR_BUSY && sf1.width == 44U);
+        assert(xiaotai_hal_video_decoder_release(dec, &sf0) == XIAOTAI_OK);
+        assert(xiaotai_hal_video_decoder_close(dec) == XIAOTAI_OK);
+    }
+    s_cap_max_output_buffers = 2U;
+
+    /* Ping-pong 2-slot mode: two independent concurrent loans, arbitrary release order,
+     * invalid release / failed decode isolation, and close/overflow guards. */
+    xiaotai_hal_video_decoder_config_t pp_cfg = cfg;
+    pp_cfg.output_buffers = 3U;
+    assert(xiaotai_hal_video_decoder_open(&pp_cfg, &dec) == XIAOTAI_ERR_NOT_SUPPORTED && dec == NULL);
+    pp_cfg.output_buffers = 2U;
+    assert(xiaotai_hal_video_decoder_open(&pp_cfg, &dec) == XIAOTAI_OK && dec != NULL);
+    xiaotai_hal_video_frame_t f0 = {0}, f1 = {0}, f2 = {.width = 88U};
+    assert(xiaotai_hal_video_decoder_decode(dec, bs, sizeof(bs), &f0) == XIAOTAI_OK);
+    const xiaotai_hal_video_frame_t f0_saved = f0;
+    const uint8_t b0 = f0.data[0];
+    assert(xiaotai_hal_video_decoder_decode(dec, bs, sizeof(bs), &f0) == XIAOTAI_ERR_BUSY);
+    assert(memcmp(&f0, &f0_saved, sizeof(f0)) == 0);
+    /* Failed decode into second slot clears *f1 and leaves active loan f0 untouched. */
+    s_decode_err = XIAOTAI_ERR_TIMEOUT;
+    f1.width = 77U;
+    assert(xiaotai_hal_video_decoder_decode(dec, bs, sizeof(bs), &f1) == XIAOTAI_ERR_TIMEOUT);
+    assert(f1.data == NULL && f1.width == 0U && f1.release_ctx == NULL);
+    assert(memcmp(&f0, &f0_saved, sizeof(f0)) == 0 && f0.data[0] == b0);
+    s_decode_err = XIAOTAI_OK;
+    /* Decode second slot succeeds independently. */
+    assert(xiaotai_hal_video_decoder_decode(dec, bs, sizeof(bs), &f1) == XIAOTAI_OK);
+    const xiaotai_hal_video_frame_t f1_saved = f1;
+    const uint8_t b1 = f1.data[0];
+    assert(f1.data != f0.data && f0.data[0] == b0);
+    assert(xiaotai_hal_video_decoder_decode(dec, bs, sizeof(bs), &f2) == XIAOTAI_ERR_BUSY && f2.width == 88U);
+    assert(xiaotai_hal_video_decoder_close(dec) == XIAOTAI_ERR_BUSY);
+    /* Invalid release (copy / tampered) leaves both active loans intact. */
+    xiaotai_hal_video_frame_t bad_copy = f1;
+    assert(xiaotai_hal_video_decoder_release(dec, &bad_copy) == XIAOTAI_ERR_INVALID_STATE);
+    assert(memcmp(&f0, &f0_saved, sizeof(f0)) == 0 && f0.data[0] == b0);
+    assert(memcmp(&f1, &f1_saved, sizeof(f1)) == 0 && f1.data[0] == b1);
+    /* Reverse-order (LIFO) release: release f1 first, f0 stays intact and close still BUSY. */
+    assert(xiaotai_hal_video_decoder_release(dec, &f1) == XIAOTAI_OK);
+    assert(f1.data == NULL && f1.release_ctx == NULL);
+    assert(memcmp(&f0, &f0_saved, sizeof(f0)) == 0 && f0.data[0] == b0);
+    assert(xiaotai_hal_video_decoder_close(dec) == XIAOTAI_ERR_BUSY);
+    /* Reuse freed slot, then FIFO release f0 followed by f1. */
+    assert(xiaotai_hal_video_decoder_decode(dec, bs, sizeof(bs), &f1) == XIAOTAI_OK);
+    assert(f1.data != f0.data && f0.data[0] == b0);
+    assert(xiaotai_hal_video_decoder_release(dec, &f0) == XIAOTAI_OK);
+    assert(xiaotai_hal_video_decoder_close(dec) == XIAOTAI_ERR_BUSY);
+    assert(xiaotai_hal_video_decoder_release(dec, &f1) == XIAOTAI_OK);
+    assert(xiaotai_hal_video_decoder_close(dec) == XIAOTAI_OK);
 
     (void)s_active;
     puts("hal_video_decoder: ok");

@@ -176,6 +176,10 @@ static struct {
     int mode8_bl_gpio_live;
     int mode8_bl_pin_level;
     uint32_t mode8_last_ppm;
+    xiaotai_err_t mode8_wait_err;
+    xiaotai_err_t mode8_cancel_err;
+    const uint8_t *mode8_last_submit_ptr;
+    size_t mode8_last_submit_bytes;
 #endif
 
     seq_event_t seq[64];
@@ -2266,6 +2270,8 @@ static xiaotai_err_t m8_disp_submit(xiaotai_stream_t *s, const uint8_t *in, cons
     assert(in && info && job);
     assert(info->x + info->width <= 480U && info->y + info->height <= 800U);
     ++g.mode8_submit_count;
+    g.mode8_last_submit_ptr = in;
+    g.mode8_last_submit_bytes = info->bytes;
     const uint16_t *src = (const uint16_t *)in;
     for (uint32_t dy = 0U; dy < info->height; ++dy) {
         memcpy(g.mode8_fb + (size_t)(info->y + dy) * 480U + info->x,
@@ -2279,12 +2285,12 @@ static xiaotai_err_t m8_disp_wait(xiaotai_job_t *j, uint32_t ms, xiaotai_err_t *
     (void)j; (void)ms;
     *res = XIAOTAI_OK;
     *prod = 0U;
-    return XIAOTAI_OK;
+    return g.mode8_wait_err;
 }
 static xiaotai_err_t m8_disp_cancel(xiaotai_job_t *j, uint32_t ms)
 {
     (void)j; (void)ms;
-    return XIAOTAI_OK;
+    return g.mode8_cancel_err;
 }
 static xiaotai_err_t m8_disp_close(xiaotai_stream_t *s, uint32_t ms)
 {
@@ -2382,6 +2388,77 @@ static void verify_st7701_e2e(uint16_t deg)
     assert(xiaotai_mem_host_outstanding() == 0);
 }
 
+/* P1-5: ST7701 wait+cancel double timeout latches dma_locked; live_display_present()
+ * MUST keep s_strip unmodified until the old DMA job drains, then resume cleanly. */
+static void verify_st7701_timeout_strip_fence(void)
+{
+    xiaotai_mem_host_clear();
+    memset(g.mode8_fb, 0x5A, sizeof(g.mode8_fb));
+    g.mode8_submit_count = 0U;
+    g.mode8_pwm_live = 0;
+    g.mode8_bl_gpio_live = 0;
+    g.mode8_bl_pin_level = -1;
+    g.mode8_last_ppm = UINT32_MAX;
+    g.mode8_wait_err = XIAOTAI_OK;
+    g.mode8_cancel_err = XIAOTAI_OK;
+    g.mode8_last_submit_ptr = NULL;
+    g.mode8_last_submit_bytes = 0U;
+
+    const xiaotai_display_st7701_config_t cfg = {
+        .query = m8_query,
+        .endpoint = 0U,
+        .native_width = 480U,
+        .native_height = 800U,
+        .rotation = 90U,
+        .reset_pin = 27,
+        .backlight_pin = 26,
+        .backlight_hz = 5000U,
+        .backlight_active_low = true,
+    };
+    const xiaotai_display_t *st7701 = NULL;
+    assert(xiaotai_display_st7701_create(&cfg, &st7701) == XIAOTAI_OK && st7701 != NULL);
+    g.mode8_display = st7701;
+
+    uint32_t needs = 0U;
+    xiaotai_live_display_t out = {0};
+    assert(xiaotai_hal_live_prepare(&needs, &out) == XIAOTAI_OK);
+
+    static uint16_t patch_a[32U * 8U];
+    static uint16_t patch_b[32U * 8U];
+    for (size_t i = 0U; i < 32U * 8U; ++i) {
+        patch_a[i] = 0x1357U;
+        patch_b[i] = 0x2468U;
+    }
+
+    /* Double timeout: wait() and cancel() both fail -> ST7701 latches dma_locked. */
+    g.mode8_wait_err = XIAOTAI_ERR_TIMEOUT;
+    g.mode8_cancel_err = XIAOTAI_ERR_TIMEOUT;
+    assert(out.present(0U, 0U, 32U, 8U, patch_a) == XIAOTAI_ERR_TIMEOUT);
+    const uint8_t *const inflight_ptr = g.mode8_last_submit_ptr;
+    const size_t inflight_bytes = g.mode8_last_submit_bytes;
+    assert(inflight_ptr != NULL && inflight_bytes == sizeof(patch_a));
+    uint8_t saved_strip[sizeof(patch_a)];
+    memcpy(saved_strip, inflight_ptr, inflight_bytes);
+
+    /* While old DMA job is still locked, next present() MUST return BUSY without
+     * overwriting a single byte of the in-flight s_strip buffer! */
+    const unsigned submits_before = g.mode8_submit_count;
+    assert(out.present(0U, 0U, 32U, 8U, patch_b) == XIAOTAI_ERR_BUSY);
+    assert(g.mode8_submit_count == submits_before);
+    assert(memcmp(inflight_ptr, saved_strip, inflight_bytes) == 0);
+
+    /* Once the late DMA completion arrives, next present() drains cleanly and writes patch_b. */
+    g.mode8_wait_err = XIAOTAI_OK;
+    g.mode8_cancel_err = XIAOTAI_OK;
+    assert(out.present(0U, 0U, 32U, 8U, patch_b) == XIAOTAI_OK);
+    assert(g.mode8_submit_count == submits_before + 2U); /* 1 probe re-present + 1 new patch_b */
+    /* Verify rotated patch_b (0x2468) landed at logical (0,0) -> native (0, 799). */
+    assert(g.mode8_fb[(size_t)799U * 480U + 0U] == 0x2468U);
+
+    xiaotai_hal_live_test_stop();
+    assert(xiaotai_mem_host_outstanding() == 0);
+}
+
 static void run_rotation_and_st7701_e2e(void)
 {
     verify_rotation_mode(1U, 800U, 480U);
@@ -2391,6 +2468,7 @@ static void run_rotation_and_st7701_e2e(void)
     verify_st7701_e2e(90U);
     verify_st7701_e2e(180U);
     verify_st7701_e2e(270U);
+    verify_st7701_timeout_strip_fence();
     puts("hal_live_display_rotation: ok");
 }
 #endif

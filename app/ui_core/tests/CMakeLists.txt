@@ -6,6 +6,12 @@ target_include_directories(ui_pixels PRIVATE "../src")
 if(_xt_have_lvgl9)
     xiaotai_host_test(ui_lvgl_step SOURCES ui_lvgl_step_test.c LINK xiaotai_ui_core)
     target_include_directories(ui_lvgl_step PRIVATE "../src")
+    xiaotai_host_test(ui_lvgl_step_async_present
+                      SOURCES ui_lvgl_step_test.c ../src/lvgl/ui_lvgl_port.c
+                      LINK xiaotai_ui_core pthread)
+    target_include_directories(ui_lvgl_step_async_present PRIVATE "../src")
+    target_compile_definitions(ui_lvgl_step_async_present PRIVATE
+                               CONFIG_XIAOTAI_UI_PRESENT_TASK=1 XIAOTAI_UI_HOST_PREVIEW=1)
 endif()
 
 if(XIAOTAI_HOST_SANITIZE)

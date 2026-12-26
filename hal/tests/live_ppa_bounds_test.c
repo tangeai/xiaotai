@@ -1,0 +1,166 @@
+// SPDX-License-Identifier: MIT
+/* Host regression test for hal/src/live_display.c with XIAOTAI_VIDEO_PPA=1:
+ *   - P2-3: live_ppa_blit / live_ppa_fill validate src->size_bytes, src_rect bounds,
+ *           dst->size_bytes, dst_rect bounds, and zero dimensions.
+ *   - P0-1: live_ppa_blit passes flush_dst_before=true and clear_uncovered_dst=true.
+ *   - P1-5: after s_display->present() times out, subsequent live_display_present()
+ *           MUST NOT invoke xt_ppa_srm_rgb565() (or overwrite s_strip) until the
+ *           probe on unmodified s_strip returns XIAOTAI_OK. */
+#include "xiaotai/board_ops.h"
+#include "xiaotai/hal.h"
+#include "xiaotai/live_assembly.h"
+#include "ppa_internal.h"
+
+#undef NDEBUG
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+
+extern void xiaotai_hal_live_test_stop(void);
+
+static unsigned s_ppa_srm_calls;
+static unsigned s_ppa_fill_calls;
+static xt_ppa_srm_rgb565_t s_last_op;
+static xiaotai_err_t s_present_err = XIAOTAI_OK;
+static unsigned s_present_calls;
+static uint16_t s_present_first_px;
+
+xiaotai_err_t xt_ppa_prewarm(void) { return XIAOTAI_OK; }
+
+xiaotai_err_t xt_ppa_srm_rgb565(const xt_ppa_srm_rgb565_t *op)
+{
+    ++s_ppa_srm_calls;
+    s_last_op = *op;
+    /* Mark dst with src[0] so we can detect if s_strip was modified. */
+    if (op->dst && op->src && op->dst_capacity >= 2U) {
+        memcpy(op->dst, op->src, 2U);
+    }
+    return XIAOTAI_OK;
+}
+
+xiaotai_err_t xt_ppa_fill_rgb565(uint8_t *dst, uint32_t dst_capacity,
+                                 uint16_t pic_w, uint16_t pic_h,
+                                 uint16_t x, uint16_t y, uint16_t w, uint16_t h,
+                                 uint16_t color_rgb565)
+{
+    (void)dst; (void)dst_capacity; (void)pic_w; (void)pic_h;
+    (void)x; (void)y; (void)w; (void)h; (void)color_rgb565;
+    ++s_ppa_fill_calls;
+    return XIAOTAI_OK;
+}
+
+static xiaotai_err_t disp_open(void *self, xiaotai_display_handles_t *handles)
+{
+    (void)self; (void)handles;
+    return XIAOTAI_OK;
+}
+
+static xiaotai_err_t disp_present(void *self, const xiaotai_rect_t *area, const void *pixels)
+{
+    (void)self; (void)area;
+    ++s_present_calls;
+    s_present_first_px = ((const uint16_t *)pixels)[0];
+    return s_present_err;
+}
+
+static const xiaotai_display_t s_disp = {
+    .desc = {
+        .width = 64U,
+        .height = 32U,
+        .pixel = XIAOTAI_PIXEL_RGB565,
+        .rotation = 1U,
+        .buffer_align = 4U,
+    },
+    .open = disp_open,
+    .present = disp_present,
+};
+
+static const xiaotai_display_t *board_display(void *ctx, size_t idx)
+{
+    (void)ctx;
+    return idx == 0U ? &s_disp : NULL;
+}
+
+const xiaotai_board_ops_t *xiaotai_board_selected(void)
+{
+    static const xiaotai_board_ops_t ops = {.display = board_display};
+    return &ops;
+}
+
+int main(void)
+{
+    uint32_t needs = 0U;
+    xiaotai_live_display_t out = {0};
+    assert(xiaotai_hal_live_prepare(&needs, &out) == XIAOTAI_OK);
+
+    xiaotai_ui_surface_accel_t accel = {0};
+    void *ctx = NULL;
+    assert(xiaotai_live_accel_get(&accel, &ctx) && accel.blit && accel.fill);
+
+    static uint16_t src_buf[16U * 16U];
+    static uint16_t dst_buf[32U * 32U];
+    const xiaotai_ui_surface_buffer_t good_src = {
+        .pixels = src_buf, .stride_bytes = 32U, .size_bytes = sizeof(src_buf),
+        .width = 16U, .height = 16U, .pixel_format = XIAOTAI_UI_SURFACE_PIXEL_RGB565,
+    };
+    const xiaotai_ui_surface_buffer_t good_dst = {
+        .pixels = dst_buf, .stride_bytes = 64U, .size_bytes = sizeof(dst_buf),
+        .width = 32U, .height = 32U, .pixel_format = XIAOTAI_UI_SURFACE_PIXEL_RGB565,
+    };
+    const xiaotai_ui_surface_rect_t good_sr = {0U, 0U, 16U, 16U};
+    const xiaotai_ui_surface_rect_t good_dr = {0U, 0U, 32U, 32U};
+
+    /* P2-3: src->size_bytes too small. */
+    xiaotai_ui_surface_buffer_t bad_src = good_src;
+    bad_src.size_bytes = sizeof(src_buf) - 2U;
+    assert(accel.blit(ctx, &bad_src, &good_sr, &good_dst, &good_dr, 0U) == XIAOTAI_UI_SURFACE_ERR_INVALID_ARG);
+
+    /* P2-3: src_rect out of src->width / src->height bounds. */
+    xiaotai_ui_surface_rect_t bad_sr = {10U, 0U, 8U, 16U};
+    assert(accel.blit(ctx, &good_src, &bad_sr, &good_dst, &good_dr, 0U) == XIAOTAI_UI_SURFACE_ERR_INVALID_ARG);
+    bad_sr = (xiaotai_ui_surface_rect_t){0U, 10U, 16U, 8U};
+    assert(accel.blit(ctx, &good_src, &bad_sr, &good_dst, &good_dr, 0U) == XIAOTAI_UI_SURFACE_ERR_INVALID_ARG);
+
+    /* P2-3: dst->size_bytes too small / dst_rect out of bounds for blit and fill. */
+    xiaotai_ui_surface_buffer_t bad_dst = good_dst;
+    bad_dst.size_bytes = sizeof(dst_buf) - 2U;
+    assert(accel.blit(ctx, &good_src, &good_sr, &bad_dst, &good_dr, 0U) == XIAOTAI_UI_SURFACE_ERR_INVALID_ARG);
+    assert(accel.fill(ctx, &bad_dst, &good_dr, 0U) == XIAOTAI_UI_SURFACE_ERR_INVALID_ARG);
+    const xiaotai_ui_surface_rect_t bad_dr = {20U, 0U, 16U, 32U};
+    assert(accel.blit(ctx, &good_src, &good_sr, &good_dst, &bad_dr, 0U) == XIAOTAI_UI_SURFACE_ERR_INVALID_ARG);
+    assert(accel.fill(ctx, &good_dst, &bad_dr, 0U) == XIAOTAI_UI_SURFACE_ERR_INVALID_ARG);
+    assert(s_ppa_srm_calls == 0U && s_ppa_fill_calls == 0U);
+
+    /* P0-1: Valid blit passes flush_dst_before=true & clear_uncovered_dst=true. */
+    assert(accel.blit(ctx, &good_src, &good_sr, &good_dst, &good_dr, 1U) == XIAOTAI_UI_SURFACE_OK);
+    assert(s_ppa_srm_calls == 1U);
+    assert(s_last_op.flush_dst_before && s_last_op.clear_uncovered_dst && !s_last_op.require_exact_dst);
+    assert(s_last_op.ccw_qturns == 3U);
+
+    /* P1-5: Timeout during present() latches strip occupancy fence -> next present()
+     * MUST NOT call xt_ppa_srm_rgb565() while panel still returns BUSY! */
+    uint16_t strip_a[16U * 4U];
+    uint16_t strip_b[16U * 4U];
+    for (size_t i = 0U; i < 64U; ++i) {
+        strip_a[i] = 0xAAAAU;
+        strip_b[i] = 0xBBBBU;
+    }
+    s_ppa_srm_calls = 0U;
+    s_present_err = XIAOTAI_ERR_TIMEOUT;
+    assert(out.present(0U, 0U, 16U, 4U, strip_a) == XIAOTAI_ERR_TIMEOUT);
+    assert(s_ppa_srm_calls == 1U && s_last_op.require_exact_dst && s_present_first_px == 0xAAAAU);
+
+    /* Panel still busy draining old DMA -> PPA SRM MUST NOT run and s_strip stays 0xAAAA! */
+    s_present_err = XIAOTAI_ERR_BUSY;
+    assert(out.present(0U, 0U, 16U, 4U, strip_b) == XIAOTAI_ERR_BUSY);
+    assert(s_ppa_srm_calls == 1U && s_present_first_px == 0xAAAAU);
+
+    /* Panel drains -> probe succeeds on unmodified 0xAAAA, then PPA SRM runs for 0xBBBB! */
+    s_present_err = XIAOTAI_OK;
+    assert(out.present(0U, 0U, 16U, 4U, strip_b) == XIAOTAI_OK);
+    assert(s_ppa_srm_calls == 2U && s_present_first_px == 0xBBBBU);
+
+    xiaotai_hal_live_test_stop();
+    puts("hal_live_ppa_bounds: ok");
+    return 0;
+}

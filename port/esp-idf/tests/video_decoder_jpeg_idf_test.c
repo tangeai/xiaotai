@@ -440,6 +440,33 @@ int main(void)
     }
     atomic_store(&s_alloc_fail_on, 0);
 
+    /* 10b. Ping-pong 2-slot mode + 3-alloc OOM rollback (in_buf, out_buf[0], out_buf[1]). */
+    xiaotai_hal_video_decoder_config_t pp_cfg = cfg;
+    pp_cfg.output_buffers = 2U;
+    for (int fail_step = 1; fail_step <= 3; ++fail_step) {
+        atomic_store(&s_alloc_calls, 0);
+        atomic_store(&s_alloc_fail_on, fail_step);
+        xiaotai_hal_video_decoder_t *oom = (xiaotai_hal_video_decoder_t *)1;
+        assert(xiaotai_hal_video_decoder_open(&pp_cfg, &oom) == XIAOTAI_ERR_NO_MEM && oom == NULL);
+        assert(atomic_load(&s_alloc_live) == 0);
+    }
+    atomic_store(&s_alloc_fail_on, 0);
+
+    xiaotai_hal_video_decoder_t *dec_pp = NULL;
+    assert(caps.max_output_buffers == 2U);
+    assert(xiaotai_hal_video_decoder_open(&pp_cfg, &dec_pp) == XIAOTAI_OK && dec_pp != NULL);
+    xiaotai_hal_video_frame_t f0 = {0}, f1 = {0};
+    s_fill_seed = 0x11U;
+    assert(xiaotai_hal_video_decoder_decode(dec_pp, vga_bs, vga_sz, &f0) == XIAOTAI_OK);
+    const uint8_t f0_byte = f0.data[0];
+    s_fill_seed = 0x22U;
+    assert(xiaotai_hal_video_decoder_decode(dec_pp, vga_bs, vga_sz, &f1) == XIAOTAI_OK);
+    assert(f1.data != f0.data && f0.data[0] == f0_byte && f1.data[0] != f0_byte);
+    assert(xiaotai_hal_video_decoder_release(dec_pp, &f0) == XIAOTAI_OK);
+    assert(xiaotai_hal_video_decoder_release(dec_pp, &f1) == XIAOTAI_OK);
+    assert(xiaotai_hal_video_decoder_close(dec_pp) == XIAOTAI_OK);
+    assert(atomic_load(&s_alloc_live) == 0);
+
     /* 11. Teardown persistent engine for strict LSan zero-leak check. */
     xt_video_decoder_test_reset();
     assert(atomic_load(&s_engine_del_calls) == 1);
