@@ -724,6 +724,10 @@ static const Profile profiles[] = {
      XIAOTAI_FRAME_OPUS_16K, XIAOTAI_FRAME_PCMA, XIAOTAI_RTC_AUDIO_OPUS_16K, XIAOTAI_RTC_AUDIO_PCMA_8K, 7, 1},
     {{XIAOTAI_AUDIO_UP_PCMA_8K, XIAOTAI_AUDIO_DOWN_OPUS_16K_PACKET},
      XIAOTAI_FRAME_PCMA, XIAOTAI_FRAME_OPUS_16K, XIAOTAI_RTC_AUDIO_PCMA_8K, XIAOTAI_RTC_AUDIO_OPUS_16K, 160, 1},
+    {{XIAOTAI_AUDIO_UP_PCMA_8K, XIAOTAI_AUDIO_DOWN_TAGGED_PCMA_OR_OPUS},
+     XIAOTAI_FRAME_PCMA, XIAOTAI_FRAME_OPUS_16K, XIAOTAI_RTC_AUDIO_PCMA_8K, XIAOTAI_RTC_AUDIO_OPUS_16K, 160, 160},
+    {{XIAOTAI_AUDIO_UP_PCMA_8K, XIAOTAI_AUDIO_DOWN_TAGGED_PCMA_OR_OPUS},
+     XIAOTAI_FRAME_PCMA, XIAOTAI_FRAME_PCMA, XIAOTAI_RTC_AUDIO_PCMA_8K, XIAOTAI_RTC_AUDIO_PCMA_8K, 160, 160},
 };
 static const Profile *profile;
 static atomic_uint profile_received;
@@ -764,6 +768,8 @@ static void profile_send(const xiaotai_rtc_frame_t *f, const uint8_t *data, size
     size_t bytes = profile->down_size;
     packet.codec = profile->wire_down == XIAOTAI_RTC_AUDIO_OPUS_16K
                        ? XIAOTAI_RTC_AUDIO_PCMA_8K : XIAOTAI_RTC_AUDIO_OPUS_16K;
+    if (profile->pair.down == XIAOTAI_AUDIO_DOWN_TAGGED_PCMA_OR_OPUS)
+        packet.codec = XIAOTAI_RTC_AUDIO_ALAW_16K;
     up.on_frame(up.ctx, 7, &packet, payload, 160);
     packet.codec = profile->wire_down;
     packet.key = true;
@@ -1671,6 +1677,8 @@ static void profile_cases(Session *s)
         const xiaotai_media_audio_pair_t invalid[] = {
             {XIAOTAI_AUDIO_UP_ALAW_16K, XIAOTAI_AUDIO_DOWN_PCMA_8K},
             {XIAOTAI_AUDIO_UP_OPUS_16K, XIAOTAI_AUDIO_DOWN_OPUS_16K},
+            {XIAOTAI_AUDIO_UP_OPUS_16K, XIAOTAI_AUDIO_DOWN_TAGGED_PCMA_OR_OPUS},
+            {XIAOTAI_AUDIO_UP_ALAW_16K, XIAOTAI_AUDIO_DOWN_TAGGED_PCMA_OR_OPUS},
             {XIAOTAI_AUDIO_UP_ALAW_16K, XIAOTAI_AUDIO_DOWN_OPUS_16K_PACKET},
             {(xiaotai_audio_uplink_t)99, XIAOTAI_AUDIO_DOWN_OPUS_16K_PACKET},
             {XIAOTAI_AUDIO_UP_PCMA_8K, (xiaotai_audio_downlink_t)99}

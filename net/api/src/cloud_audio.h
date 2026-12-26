@@ -20,6 +20,11 @@ static inline xiaotai_err_t cloud_audio_check(xiaotai_media_audio_pair_t pair,
 {
     if (pair.up == XIAOTAI_AUDIO_UP_PCMA_8K && pair.down == XIAOTAI_AUDIO_DOWN_PCMA_8K)
         return XIAOTAI_OK;
+    if (pair.down == XIAOTAI_AUDIO_DOWN_TAGGED_PCMA_OR_OPUS) {
+        if (pair.up != XIAOTAI_AUDIO_UP_PCMA_8K) return XIAOTAI_ERR_INVALID_ARG;
+        if (!ready) return XIAOTAI_ERR_BUSY;
+        return caps.packets ? XIAOTAI_OK : XIAOTAI_ERR_NOT_SUPPORTED;
+    }
     const bool fixed = pair.up == XIAOTAI_AUDIO_UP_ALAW_16K && pair.down == XIAOTAI_AUDIO_DOWN_OPUS_16K;
     if (!fixed && ((pair.up != XIAOTAI_AUDIO_UP_PCMA_8K && pair.up != XIAOTAI_AUDIO_UP_OPUS_16K) ||
                    (pair.down != XIAOTAI_AUDIO_DOWN_PCMA_8K && pair.down != XIAOTAI_AUDIO_DOWN_OPUS_16K_PACKET)))
@@ -57,6 +62,9 @@ static inline bool cloud_audio_down(xiaotai_audio_downlink_t down, uint8_t codec
 {
     if (!f->data || !f->size || f->key)
         return false;
+    if (down == XIAOTAI_AUDIO_DOWN_TAGGED_PCMA_OR_OPUS)
+        down = codec == XIAOTAI_RTC_AUDIO_PCMA_8K ? XIAOTAI_AUDIO_DOWN_PCMA_8K
+                                                  : XIAOTAI_AUDIO_DOWN_OPUS_16K_PACKET;
     if (down == XIAOTAI_AUDIO_DOWN_PCMA_8K) {
         if (codec != XIAOTAI_RTC_AUDIO_PCMA_8K || f->size > XIAOTAI_PCMA_DOWN_MAX)
             return false;

@@ -3,6 +3,9 @@
 #include "xiaotai/port/log.h"
 #include "cloud_rtc_internal.h"
 #include "cloud_audio.h"
+#if defined(XIAOTAI_LIVE_PACKET_AUDIO) && XIAOTAI_LIVE_PACKET_AUDIO
+#include "cloud_turn.h"
+#endif
 #include "xiaotai/cloud_media_bridge.h"
 #include "xiaotai/framework.h"
 #include "xiaotai/json.h"
@@ -154,6 +157,15 @@ typedef struct CloudRtc {
     Request control;
     int bridge_state;
     Options bridge;
+#if defined(XIAOTAI_LIVE_PACKET_AUDIO) && XIAOTAI_LIVE_PACKET_AUDIO
+    /* Selected for the current live connection before the pump starts.
+     * Explicit bridge_bind callers keep their own format choices. */
+    xiaotai_media_audio_pair_t live_formats;
+    CloudTurn *turn; /* owner only after PENDING */
+    uintptr_t begin_ticket; /* protected by lock */
+    bool begin_pending, begin_queued;
+    int64_t begin_deadline;
+#endif
     xiaotai_media_audio_pair_t formats;
     CloudAudioCaps audio_caps;
     Lane audio, video;
@@ -320,6 +332,9 @@ static xiaotai_rtc_backend_t backend(Run *r)
         &(xiaotai_rtc_tirtc_config_t){
             .wake = wake,
             .wake_ctx = r,
+#if defined(XIAOTAI_LIVE_PACKET_AUDIO) && XIAOTAI_LIVE_PACKET_AUDIO
+            .opus_16k = true,
+#endif
             .accept_inbound = r->mode == RTC(LISTEN),
             .video_pool = r->pool
                 ? (xiaotai_rtc_tirtc_video_pool_t){r->pool, CLOUD_RTC_VIDEO_POOL_SLOTS, r->pool_frame_bytes}
@@ -444,8 +459,13 @@ static xiaotai_err_t room_control(Run *r, xiaotai_rtc_backend_t b, int *detail)
             xiaotai_json_put_string(&w, "device_id", r->session->data->device);
             for (unsigned i = 0; i < 2; i++) {
                 xiaotai_json_object_begin(&w, i ? "output_audio" : "input_audio");
+#if defined(XIAOTAI_LIVE_PACKET_AUDIO) && XIAOTAI_LIVE_PACKET_AUDIO
+                xiaotai_json_put_string(&w, "codec", i ? "opus" : "g711a");
+                xiaotai_json_put_int(&w, "sample_rate", i ? 16000 : 8000);
+#else
                 xiaotai_json_put_string(&w, "codec", "g711a");
                 xiaotai_json_put_int(&w, "sample_rate", 8000);
+#endif
                 xiaotai_json_put_int(&w, "channels", 1);
                 xiaotai_json_object_end(&w);
             }
@@ -494,9 +514,19 @@ static void execute(Run *r, xiaotai_rtc_backend_t b)
         e = b.ops->request_key(b.self, r->conn, q->stream, &detail);
     else if (q->op >= JOIN_ROOM && b.ops->command)
         e = room_control(r, b, &detail);
-    else if (q->op == COMMAND && b.ops->command)
+    else if (q->op == COMMAND && b.ops->command) {
+#if defined(XIAOTAI_LIVE_PACKET_AUDIO) && XIAOTAI_LIVE_PACKET_AUDIO
+        const Command *out = &r->data->control_command;
+        const bool cut = r->turn && !r->turn->closed &&
+                         turn_method(out->word, out->data, out->size) == TURN_CUT;
+        if (cut) turn_discard(r->turn);
+#endif
         e = b.ops->command(b.self, r->conn, r->data->control_command.word,
                            r->data->control_command.data, r->data->control_command.size, &detail);
+#if defined(XIAOTAI_LIVE_PACKET_AUDIO) && XIAOTAI_LIVE_PACKET_AUDIO
+        if (e && cut) r->delivery_failed = true;
+#endif
+    }
     if (!left_ms(q->deadline))
         e = XIAOTAI_ERR_TIMEOUT;
     if (e && e != XIAOTAI_ERR_NOT_SUPPORTED && e != XIAOTAI_ERR_INVALID_STATE &&
@@ -858,6 +888,22 @@ static void notify(Run *r, xiaotai_rtc_conn_t conn, bool key, uint8_t stream, ui
 
 static void on_command(void *ctx, xiaotai_rtc_conn_t conn, uint32_t word, const uint8_t *data, size_t size)
 {
+#if defined(XIAOTAI_LIVE_PACKET_AUDIO) && XIAOTAI_LIVE_PACKET_AUDIO
+    Run *r = ctx;
+    /* A backend can publish a connection and its first batch from the same
+     * call. Stage that batch, but expose no events before CONNECTED. */
+    const int phase = run_phase_get(r);
+    if ((phase == DIALING || phase == CONNECTED) && current(r, conn) && r->turn &&
+        size <= XIAOTAI_CLOUD_SERVICE_RTC_COMMAND_MAX) {
+        bool fence;
+        if (!turn_note(r->turn, word, data, size, &fence)) return;
+        if (fence) {
+            r->begin_pending = true;
+            r->begin_queued = false;
+            r->begin_deadline = after_ms(3000);
+        }
+    }
+#endif
     notify(ctx, conn, false, 0, word, data, size);
 }
 static void on_key(void *ctx, xiaotai_rtc_conn_t conn, uint8_t stream)
@@ -1042,6 +1088,9 @@ xiaotai_err_t cloud_rtc_live_bind(uint64_t generation,
     xiaotai_critical_enter(&r->lock);
     const bool ready = r->owner_ready;
     const bool done = r->done;
+#if defined(XIAOTAI_LIVE_PACKET_AUDIO) && XIAOTAI_LIVE_PACKET_AUDIO
+    const xiaotai_media_audio_pair_t formats = r->live_formats;
+#endif
     xiaotai_critical_exit(&r->lock);
     xiaotai_err_t e;
     if (ready && xiaotai_task_is_current(&r->owner_task))
@@ -1049,7 +1098,11 @@ xiaotai_err_t cloud_rtc_live_bind(uint64_t generation,
     else if (r->generation != generation || done)
         e = XIAOTAI_ERR_INVALID_STATE;
     else
+#if defined(XIAOTAI_LIVE_PACKET_AUDIO) && XIAOTAI_LIVE_PACKET_AUDIO
+        e = xiaotai_cloud_media_bridge_bind_audio_profile(r->session, generation, options, formats, out_uplink);
+#else
         e = xiaotai_cloud_media_bridge_bind(r->session, generation, options, out_uplink);
+#endif
     live_unpin();
     return e;
 }
@@ -1236,12 +1289,30 @@ static void on_frame(void *ctx, xiaotai_rtc_conn_t conn, const xiaotai_rtc_frame
     if (!current(r, conn) || !wire)
         return;
     xiaotai_critical_enter(&r->lock);
-    const bool ready = r->bridge_state == BRIDGE_BOUND && r->phase == CONNECTED;
+    const bool bound = r->bridge_state == BRIDGE_BOUND;
+    const bool ready = bound && r->phase == CONNECTED;
+#if defined(XIAOTAI_LIVE_PACKET_AUDIO) && XIAOTAI_LIVE_PACKET_AUDIO
+    const bool can_stage = r->phase == DIALING || r->phase == CONNECTED;
+    const xiaotai_audio_downlink_t down = bound ? r->formats.down : r->live_formats.down;
+#endif
     const bool audio_explicit = r->down_audio_explicit;
     const bool audio_sub = r->down_audio_subscribed;
     const uint8_t exp_stream = audio_explicit ? (uint8_t)r->down_audio_stream
                                               : r->bridge.audio_stream;
     xiaotai_critical_exit(&r->lock);
+#if defined(XIAOTAI_LIVE_PACKET_AUDIO) && XIAOTAI_LIVE_PACKET_AUDIO
+    if (wire->media == XIAOTAI_RTC_MEDIA_AUDIO && can_stage && r->turn) {
+        CloudTurn *t = r->turn;
+        if (t->closed || t->wait_begin || (audio_explicit && !audio_sub) ||
+            wire->stream != (audio_explicit || bound ? exp_stream : 1U)) return;
+        Frame early = {.data = data, .size = size, .timestamp_ms = wire->timestamp_ms, .key = wire->key};
+        if (!cloud_audio_down(down, wire->codec, &early)) return;
+        if (!ready || r->begin_pending || t->count || !t->admitted) {
+            turn_hold(t, &early, wire->stream, wire->codec);
+            return;
+        }
+    }
+#endif
     if (!ready || !r->bridge.downlink)
         return;
     Frame f = {.data = data, .size = size, .timestamp_ms = wire->timestamp_ms, .key = wire->key};
@@ -1280,6 +1351,60 @@ static void on_frame(void *ctx, xiaotai_rtc_conn_t conn, const xiaotai_rtc_frame
     }
 }
 
+#if defined(XIAOTAI_LIVE_PACKET_AUDIO) && XIAOTAI_LIVE_PACKET_AUDIO
+/* Command events and xiaotai_run use the same FIFO. This marker passes
+ * only after the business owner has processed the matching interrupt
+ * and BEGIN. A late job cannot touch a retired Run or open a newer turn. */
+static void begin_processed(void *ctx)
+{
+    Run *r = live_pin();
+    if (!r) return;
+    xiaotai_critical_enter(&r->lock);
+    bool match = r->begin_ticket == (uintptr_t)ctx;
+    if (match) r->begin_ticket = 0;
+    xiaotai_critical_exit(&r->lock);
+    if (match) wake(r);
+    live_unpin();
+}
+
+static void deliver_turn(Run *r)
+{
+    CloudTurn *t = r->turn;
+    if (r->begin_pending) {
+        if (!r->begin_queued) {
+            static uintptr_t serial; /* one RTC owner */
+            if (!++serial) ++serial;
+            xiaotai_critical_enter(&r->lock);
+            r->begin_ticket = serial;
+            xiaotai_critical_exit(&r->lock);
+            r->begin_queued = xiaotai_run(begin_processed, (void *)serial) == XIAOTAI_OK;
+        }
+        xiaotai_critical_enter(&r->lock);
+        r->begin_pending = !r->begin_queued || r->begin_ticket != 0;
+        xiaotai_critical_exit(&r->lock);
+        if (r->begin_pending) {
+            if (!left_ms(r->begin_deadline)) r->delivery_failed = true;
+            return;
+        }
+    }
+    if (t->count) {
+        xiaotai_critical_enter(&r->lock);
+        bool ready = r->bridge_state == BRIDGE_BOUND && r->phase == CONNECTED;
+        const bool subscribed = !r->down_audio_explicit || r->down_audio_subscribed;
+        const uint8_t stream = r->down_audio_explicit ? (uint8_t)r->down_audio_stream : r->bridge.audio_stream;
+        xiaotai_critical_exit(&r->lock);
+        if (!ready) return;
+        turn_submit(t, r->generation, subscribed ? r->bridge.downlink : NULL,
+                    xiaotai_time_us(), stream, r->formats.down);
+    }
+    if (!t->count && t->end_size) {
+        notify(r, r->conn, false, 0, t->end_word, t->end_data, t->end_size);
+        erase(t->end_data, t->end_size);
+        t->end_size = 0;
+    }
+}
+#endif
+
 static void discard(Run *r, Lane *lane)
 {
     if (lane_is_full(r, lane)) {
@@ -1293,6 +1418,12 @@ static void transmit(Run *r, xiaotai_rtc_backend_t b, Lane *lane)
 {
     if (!lane_is_full(r, lane) || !current(r, r->conn))
         return;
+#if defined(XIAOTAI_LIVE_PACKET_AUDIO) && XIAOTAI_LIVE_PACKET_AUDIO
+    if (r->turn && r->turn->closed) {
+        discard(r, lane);
+        return;
+    }
+#endif
     int detail = 0;
     xiaotai_err_t err = b.ops->send ? b.ops->send(b.self, r->conn, &lane->frame, lane->data, lane->size, &detail)
                                      : XIAOTAI_ERR_NOT_SUPPORTED;
@@ -1502,6 +1633,9 @@ static void drive(Run *r, xiaotai_rtc_backend_t b)
             flush_early(r, false);
             if (!r->delivery_failed)
                 execute(r, b);
+#if defined(XIAOTAI_LIVE_PACKET_AUDIO) && XIAOTAI_LIVE_PACKET_AUDIO
+            if (r->turn && current(r, r->conn)) deliver_turn(r);
+#endif
             transmit(r, b, &r->audio);
             transmit(r, b, &r->video);
         }
@@ -1646,6 +1780,12 @@ void cloud_rtc_collect(Session *s)
         xiaotai_mem_free(r->roster);
     }
     xiaotai_mem_free(r->pool);
+#if defined(XIAOTAI_LIVE_PACKET_AUDIO) && XIAOTAI_LIVE_PACKET_AUDIO
+    if (r->turn) {
+        erase(r->turn, sizeof *r->turn);
+        xiaotai_mem_free(r->turn);
+    }
+#endif
     if (r->data) {
         for (unsigned i = 0; i < r->count; ++i) release_early(&r->data->early[i]);
         erase(r->data, sizeof *r->data);
@@ -1686,6 +1826,9 @@ static xiaotai_err_t launch(Session *s, Mode mode, uint64_t generation)
     r->session = s;
     r->generation = generation;
     r->mode = mode;
+#if defined(XIAOTAI_LIVE_PACKET_AUDIO) && XIAOTAI_LIVE_PACKET_AUDIO
+    if (mode == RTC(LISTEN)) r->live_formats.down = XIAOTAI_AUDIO_DOWN_TAGGED_PCMA_OR_OPUS;
+#endif
     r->video.need_key = r->down_need_key = true;
     r->control.state = FREE;
     r->bridge_state = BRIDGE_OPEN;
@@ -1791,6 +1934,30 @@ xiaotai_err_t xiaotai_cloud_service_rtc_connect(Session *s, uint64_t generation,
         r->invitation_epoch = online_generation(s);
         strcpy(r->data->room, s->data->access_room);
         r->device = s->device_access;
+#if defined(XIAOTAI_LIVE_PACKET_AUDIO) && XIAOTAI_LIVE_PACKET_AUDIO
+        /* Access distinguishes a dialled call, an invitation, a room and
+         * an assistant. The latter two share stream 1. Never infer a codec
+         * from that number or from the packet size. */
+        xiaotai_media_audio_pair_t formats = {0};
+        if (!r->invitation) {
+            if (r->device)
+                formats.down = XIAOTAI_AUDIO_DOWN_TAGGED_PCMA_OR_OPUS;
+            else {
+                formats.down = XIAOTAI_AUDIO_DOWN_OPUS_16K_PACKET;
+                if (!r->data->room[0]) {
+                    r->turn = xiaotai_mem_calloc(XIAOTAI_MEM_BULK, 1, sizeof *r->turn);
+                    if (!r->turn) {
+                        run_phase_set(r, READY);
+                        return cloud_leave(s, BUSINESS, XIAOTAI_ERR_NO_MEM);
+                    }
+                    formats.up = XIAOTAI_AUDIO_UP_OPUS_16K;
+                }
+            }
+        }
+        xiaotai_critical_enter(&r->lock);
+        r->live_formats = formats;
+        xiaotai_critical_exit(&r->lock);
+#endif
         r->data->access = s->data->access;
         invalidate_access(s);
         run_phase_set(r, PENDING);
