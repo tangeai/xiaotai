@@ -594,6 +594,16 @@ static void regression(const char *name)
         assert(reload_result == (io ? XIAOTAI_ERR_TIMEOUT : XIAOTAI_OK));
         xiaotai_kv_host_fail_open_space(NULL, XIAOTAI_OK);
         assert(xiaotai_identity_state() == XIAOTAI_IDENTITY_ABSENT && !publishes && !commits());
+        if (io) {
+            /* An unread recovery record is not evidence of an empty store.
+             * The old snapshot remains available but cannot authorize a write. */
+            assert(identity_binding_fixture.install("prior", "other") == XIAOTAI_ERR_INVALID_STATE);
+            assert(!publishes && !commits());
+            reload_result = -99;
+            assert(!xiaotai_identity_reload(reloaded, NULL));
+            for (int i = 0; i < 1000 && reload_result == -99; ++i) xiaotai_delay_ms(1);
+            assert(reload_result == XIAOTAI_OK);
+        }
     }
     if (!strcmp(name, "dirty") || !strcmp(name, "erase") || record) {
         reject_commit = true;

@@ -26,21 +26,29 @@ xiaotai_err_t first_bind_start(first_bind_t *b, xiaotai_cloud_service_session *s
     if (!b->service || !b->load || !b->install || !b->hold || !b->release || b->phase != FIRST_IDLE || b->session)
         return XIAOTAI_ERR_INVALID_STATE;
     b->storage_failed = false;
+    b->signing_generation = b->rebind_generation ? b->rebind_generation() : 0;
     first_credentials_t stored = {0};
     xiaotai_err_t state = b->load(stored.device_id, sizeof stored.device_id,
                                   stored.device_key, sizeof stored.device_key);
-    b->service->clear(&stored);
-    if (state == XIAOTAI_OK) return XIAOTAI_ERR_INVALID_STATE;
-    if (state != XIAOTAI_ERR_NOT_FOUND) {
+    if (state != XIAOTAI_OK && state != XIAOTAI_ERR_NOT_FOUND) {
+        b->service->clear(&stored);
         b->storage_failed = true;
         return state;
     }
     xiaotai_cloud_service_report_fields report = {0};
     xiaotai_err_t err = fingerprint_copy(report.fingerprint, sizeof report.fingerprint, fingerprint);
-    if (err) return err;
+    if (err || (state == XIAOTAI_OK) != (b->signing_generation != 0) ||
+        (b->signing_generation && (!b->replace || !b->identity_generation || !b->service->rebind ||
+                                   !b->service->read_rebind || b->rebind_generation() != b->signing_generation))) {
+        b->service->clear(&stored);
+        return err ? err : XIAOTAI_ERR_INVALID_STATE;
+    }
+    if (state == XIAOTAI_OK) report.identity = &stored;
     xiaotai_cloud_service_expiry expiry = {0};
     b->expiry = expiry;
-    err = b->service->report(session, &report, ms);
+    err = b->signing_generation ? b->service->rebind(session, &report, b->signing_generation, ms)
+                                : b->service->report(session, &report, ms);
+    b->service->clear(&stored);
     /* BUSY can mean a reusable report or a different owner's live session.
      * Only a successful report or opening the cached grant transfers ownership. */
     bool cached = err == XIAOTAI_ERR_BUSY;
@@ -72,6 +80,33 @@ xiaotai_err_t first_bind_receive(first_bind_t *b, uint32_t ms)
     return err;
 }
 
+static xiaotai_err_t read_grant(first_bind_t *b, first_credentials_t *identity, bool *replace)
+{
+    if (!b->signing_generation) return b->service->read(b->session, b->ref, identity);
+    const uint32_t current = b->rebind_generation();
+    if (current != b->signing_generation) return XIAOTAI_ERR_INVALID_STATE;
+    return b->service->read_rebind(b->session, b->ref, current, identity, replace);
+}
+
+static xiaotai_err_t save_grant(first_bind_t *b, const first_credentials_t *id, bool replace)
+{
+    if (!b->signing_generation) return b->install(id->device_id, id->device_key);
+    uint32_t expected = b->signing_generation;
+    xiaotai_err_t err;
+    if (replace) {
+        err = b->replace(expected, id->device_id, id->device_key);
+        /* Exactly the authorised replacement may advance the identity. */
+        if (++expected == 0) ++expected;
+    } else {
+        err = b->hold(id->device_id, id->device_key);
+        if (!err) b->release();
+    }
+    if (err) return err;
+    if (b->identity_generation() != expected) return XIAOTAI_ERR_INVALID_STATE;
+    b->saved_generation = expected;
+    return XIAOTAI_OK;
+}
+
 xiaotai_err_t first_bind_save(first_bind_t *b, bool approved)
 {
     if (!b || b->phase != FIRST_PENDING) return XIAOTAI_ERR_INVALID_STATE;
@@ -93,9 +128,10 @@ xiaotai_err_t first_bind_save(first_bind_t *b, bool approved)
         return status ? status : XIAOTAI_ERR_INVALID_RESPONSE;
     }
     first_credentials_t identity = {0};
-    xiaotai_err_t err = b->service->read(b->session, b->ref, &identity);
+    bool replace = false;
+    xiaotai_err_t err = read_grant(b, &identity, &replace);
     if (!err) {
-        err = b->install(identity.device_id, identity.device_key);
+        err = save_grant(b, &identity, replace);
         if (err == XIAOTAI_ERR_INVALID_RESPONSE) err = mismatch(b);
         else if (err == XIAOTAI_ERR_BUSY) b->phase = FIRST_PENDING;
         else if (err) b->storage_failed = true;
@@ -116,9 +152,18 @@ static xiaotai_err_t deliver(first_bind_t *b, uint32_t ms, bool retry)
 
     b->reason = XIAOTAI_CLOUD_SERVICE_BIND_REASON_NONE;
     first_credentials_t expected = {0};
-    xiaotai_err_t err = b->service->read(b->session, b->ref, &expected);
+    bool replace = false;
+    /* SAVED rebinds may have advanced the identity. Pin the durable pair
+     * for delivery instead of re-reading a grant under the old generation. */
+    xiaotai_err_t err = b->signing_generation && !pending
+        ? b->load(expected.device_id, sizeof expected.device_id, expected.device_key, sizeof expected.device_key)
+        : read_grant(b, &expected, &replace);
     if (!err && !pending) {
         err = b->hold(expected.device_id, expected.device_key);
+        if (!err && b->signing_generation && b->identity_generation() != b->saved_generation) {
+            b->release();
+            err = XIAOTAI_ERR_INVALID_STATE;
+        }
         if (err == XIAOTAI_ERR_INVALID_RESPONSE) err = mismatch(b);
     }
     if (err) {

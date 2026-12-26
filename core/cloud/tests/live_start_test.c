@@ -91,6 +91,7 @@ static unsigned g_console_init_calls;
 
 /* Production online / binding / presence chain telemetry */
 static atomic_uint g_http_reports;
+static atomic_bool g_signed_report;
 static atomic_int g_report_fail_left;
 static atomic_int g_live_bind_create_fail_left;
 static atomic_uint g_bind_budget_ms;
@@ -138,6 +139,7 @@ static atomic_int g_login_http_status_override;
 static atomic_int g_login_http_fail_stage;
 static atomic_int g_login_http_fail_err;
 static atomic_int g_login_http_override_left;
+static atomic_bool g_pause_login_reply;
 static atomic_bool g_discovery_missing_device;
 static const char *g_login_http_body_override;
 static atomic_int g_fail_kv_commit_left;
@@ -166,6 +168,13 @@ static void prod_http_responder(void *ctx, const xiaotai_http_host_request_t *q,
                            : "{\"device-srv\":\"http://dev.test\",\"call-srv\":\"http://call.test\","
                              "\"mqtt-srv\":\"mqtt://broker.test\"}";
     if (strstr(q->url, "/report")) {
+        bool old_id = false, signed_request = false;
+        for (size_t i = 0; i < q->header_count; ++i) {
+            const xiaotai_http_header_t *h = &q->headers[i];
+            if (!strcmp(h->name, "X-Device-Id")) old_id = !strcmp(h->value, "prod-dev-01");
+            if (!strcmp(h->name, "X-Signature")) signed_request = strlen(h->value) == 44U;
+        }
+        atomic_store(&g_signed_report, old_id && signed_request);
         atomic_fetch_add(&g_http_reports, 1U);
         body = "{\"code\":200,\"data\":{\"code\":\"246810\",\"temp_client_id\":\"guest\",\"temp_token\":\"tok\"}}";
     } else if (strstr(q->url, "/token")) {
@@ -183,6 +192,10 @@ static void prod_http_responder(void *ctx, const xiaotai_http_host_request_t *q,
             }
         }
         if (apply_override) {
+            if (atomic_exchange(&g_pause_login_reply, false)) {
+                xiaotai_signal_give(&g_bus_entered);
+                assert(xiaotai_signal_take(&g_bus_release, 5000U));
+            }
             const int stage = atomic_load(&g_login_http_fail_stage);
             if (stage != (int)XIAOTAI_HTTP_STAGE_NONE) {
                 r->fail_stage = (xiaotai_http_stage_t)stage;
@@ -682,6 +695,7 @@ static void reset_harness(void)
     g_ui_init_calls = 0U;
     g_console_init_calls = 0U;
     atomic_store(&g_http_reports, 0U);
+    atomic_store(&g_signed_report, false);
     atomic_store(&g_report_fail_left, 0);
     atomic_store(&g_live_bind_create_fail_left, 0);
     atomic_store(&g_bind_budget_ms, 0U);
@@ -2892,6 +2906,70 @@ static bool snap_waiting_with_code(const xiaotai_ui_snapshot_t *s)
     return s->binding.state == XIAOTAI_UI_BIND_WAITING && strcmp(s->binding.code, "246810") == 0;
 }
 
+static void reboot_with_saved_identity(void)
+{
+    xiaotai_live_start_reset();
+    reset_harness();
+    g_delegate_fw_start = true;
+    xiaotai_app_start("http://ep.example.test/services", fake_boot);
+    assert(xiaotai_live_start_last_error() == XIAOTAI_OK);
+}
+
+static void test_issue_420_replacement(void)
+{
+    const uint8_t mac[6] = {2, 3, 4, 5, 6, 7};
+    const xiaotai_args_t up = {.value = 1};
+    xiaotai_ui_snapshot_t snap = {.version = XIAOTAI_UI_CONTRACT_VERSION, .size = sizeof snap};
+    xiaotai_kv_host_clear();
+    reboot_with_saved_identity();
+    install_bound_identity();
+    xiaotai_http_host_set_responder(prod_http_responder, NULL, false);
+    atomic_store(&g_login_http_status_override, 410);
+    g_login_http_body_override = "{\"code\":6006}";
+    atomic_store(&g_login_http_override_left, 1);
+    assert(xiaotai_event_emit("net.live.mac", &up, mac, sizeof mac) == XIAOTAI_OK);
+    assert(xiaotai_event_emit("net.up", &up, NULL, 0U) == XIAOTAI_OK);
+    assert(wait_snap(snap_waiting_with_code, &snap, 4000U));
+    assert(atomic_load(&g_signed_report));
+    const char grant[] =
+        "{\"type\":\"auth_grant\",\"payload\":{\"device_id\":\"fixture-new\",\"device_key\":\"fixture-key\"}}";
+    size_t len = sizeof grant - 1;
+    assert(xiaotai_mqtt_host_message(g_guest_mqtt, g_guest_topic, grant, len, 1, 5, false, false,
+                                     &len, 1) == XIAOTAI_OK);
+    assert(wait_snap(snap_resident_with_contacts_confirmed, &snap, 5000U));
+    assert(atomic_load(&g_http_logins) == 2U);
+    assert(xiaotai_live_binding_wait_idle(4000U) == XIAOTAI_OK);
+    reboot_with_saved_identity();
+    assert(xiaotai_identity_matches("fixture-new", "fixture-key"));
+    reset_harness();
+
+    /* A delayed login result cannot authorise a report for a new fingerprint. */
+    xiaotai_kv_host_clear();
+    reboot_with_saved_identity();
+    install_bound_identity();
+    const uint32_t initial = xiaotai_identity_generation();
+    xiaotai_http_host_set_responder(prod_http_responder, NULL, false);
+    atomic_store(&g_login_http_status_override, 410);
+    g_login_http_body_override = "{\"code\":6006}";
+    atomic_store(&g_login_http_override_left, 1);
+    atomic_store(&g_pause_login_reply, true);
+    assert(!xiaotai_event_emit("net.live.mac", &up, mac, sizeof mac));
+    assert(!xiaotai_event_emit("net.up", &up, NULL, 0U));
+    assert(xiaotai_signal_take(&g_bus_entered, 3000U));
+    const uint8_t changed[6] = {2, 3, 4, 5, 6, 8};
+    const xiaotai_args_t next = {.value = 2};
+    assert(!xiaotai_event_emit("net.live.mac", &next, changed, sizeof changed));
+    assert(!xiaotai_event_emit("net.up", &next, NULL, 0U));
+    assert(!xiaotai_run(owner_sync_barrier_cb, NULL));
+    assert(xiaotai_signal_take(&g_sync_sig, 3000U));
+    xiaotai_signal_give(&g_bus_release);
+    assert(wait_snap(snap_resident_with_contacts, &snap, 4000U));
+    assert(atomic_load(&g_http_reports) == 0U && atomic_load(&g_http_logins) == 2U);
+    assert(xiaotai_identity_generation() == initial);
+    xiaotai_live_start_reset();
+    reset_harness();
+}
+
 static void test_issue_160_login_410_unbound_and_non_unbound_faults(void)
 {
     const uint8_t mac[6] = {0xAAU, 0xBBU, 0xCCU, 0xDDU, 0xEEU, 0xFFU};
@@ -2966,10 +3044,7 @@ static void test_issue_160_login_410_unbound_and_non_unbound_faults(void)
         reset_harness();
     }
 
-    /* Part B: Explicit HTTP 410 + code=6006 UNBOUND with pre-existing NVS credentials
-     * MUST erase stale credentials asynchronously (XIAOTAI_MEM_BULK stack safe), stop
-     * the 2s login retry loop, transition binding out of BOUND into BIND_WAITING with
-     * a real bind code, persist erasure in KV, and cleanly complete rebind + online! */
+    /* Part B: 410/6006 retains the signing identity while waiting for a grant. */
     reset_harness();
     xiaotai_kv_host_clear();
     xiaotai_http_host_set_responder(prod_http_responder, NULL, false);
@@ -2979,6 +3054,7 @@ static void test_issue_160_login_410_unbound_and_non_unbound_faults(void)
     install_bound_identity();
 
     assert(xiaotai_ui_snapshot(&snap) == XIAOTAI_OK && snap.binding.state == XIAOTAI_UI_BOUND);
+    const uint32_t old_gen = xiaotai_identity_generation();
     atomic_store(&g_send_bind_grant, false);
     atomic_store(&g_login_http_status_override, 410);
     g_login_http_body_override = "{\"code\":6006,\"msg\":\"unbound\"}";
@@ -2989,23 +3065,24 @@ static void test_issue_160_login_410_unbound_and_non_unbound_faults(void)
     assert(xiaotai_event_emit("net.up", &up1, NULL, 0U) == XIAOTAI_OK);
 
     assert(wait_snap(snap_waiting_with_code, &snap, 4000U));
-    assert(xiaotai_identity_state() == XIAOTAI_IDENTITY_ABSENT);
-    assert(!xiaotai_identity_matches("prod-dev-01", "prod-secret-01"));
+    assert(xiaotai_identity_matches("prod-dev-01", "prod-secret-01"));
+    assert(atomic_load(&g_signed_report));
+    assert(xiaotai_identity_generation() != old_gen);
     assert(atomic_load(&g_http_logins) == 1U);
     assert(atomic_load(&g_http_reports) >= 1U);
     assert(read_framework_restart_holds() == 0UL);
 
-    /* Confirm 2s login retry loop is completely stopped while waiting for rebind,
-     * AND stale credentials are durably erased from KV! */
-    xiaotai_delay_ms(120U);
+    /* Wait beyond the two-second login retry deadline. */
+    xiaotai_delay_ms(2200U);
     assert(atomic_load(&g_http_logins) == 1U);
     assert(xiaotai_ui_snapshot(&snap) == XIAOTAI_OK && snap.binding.state == XIAOTAI_UI_BIND_WAITING);
-    char kv_buf[128] = {0};
-    assert(xiaotai_kv_get_str("tirtc_cfg", "device_id", kv_buf, sizeof kv_buf, 1000U) == XIAOTAI_ERR_NOT_FOUND);
-    assert(xiaotai_kv_get_str("tirtc_cfg", "secret", kv_buf, sizeof kv_buf, 1000U) == XIAOTAI_ERR_NOT_FOUND);
+    assert(first_identity_hold("prod-dev-01", "prod-secret-01") == XIAOTAI_OK);
+    first_identity_release();
 
-    /* Deliver auth_grant (user completes rebinding in App) -> saves new credentials,
-     * logs in with HTTP 200, and goes online & resident cleanly! */
+    /* Same pair: no write or generation change while accepting the grant. */
+    const uint32_t signed_gen = xiaotai_identity_generation();
+    xiaotai_identity_stats_t before, after;
+    xiaotai_identity_stats(&before);
     assert(g_guest_mqtt != NULL && g_guest_topic[0] != '\0');
     size_t grant_len = strlen(k_bind_grant);
     assert(xiaotai_mqtt_host_message(g_guest_mqtt, g_guest_topic, k_bind_grant, grant_len, 1, 5, false, false,
@@ -3014,6 +3091,8 @@ static void test_issue_160_login_410_unbound_and_non_unbound_faults(void)
     assert(wait_snap(snap_resident_with_contacts_confirmed, &snap, 5000U));
     assert(xiaotai_live_binding_wait_idle(4000U) == XIAOTAI_OK);
     assert(atomic_load(&g_http_logins) == 2U);
+    xiaotai_identity_stats(&after);
+    assert(after.saves == before.saves && xiaotai_identity_generation() == signed_gen);
     assert(xiaotai_identity_state() == XIAOTAI_IDENTITY_VALID);
     assert(read_framework_restart_holds() == 0UL);
 
@@ -3021,7 +3100,7 @@ static void test_issue_160_login_410_unbound_and_non_unbound_faults(void)
     reset_harness();
 
     /* Part C: Same-boot first_bind -> BOUND -> login returns 410+6006 once ->
-     * clears stale credentials AND transitions live_binding out of BOUND -> enters
+     * keeps the signing identity AND transitions live_binding out of BOUND -> enters
      * fresh first_bind -> rebinds automatically -> logs in and goes online! */
     xiaotai_kv_host_clear();
     xiaotai_http_host_set_responder(prod_http_responder, NULL, false);
@@ -3062,48 +3141,29 @@ static void test_issue_160_login_410_unbound_and_non_unbound_faults(void)
     xiaotai_live_start_reset();
     reset_harness();
 
-    /* Part D: Extreme KV I/O failure during 410/6006 erase MUST NOT falsely mark
-     * UNBOUND or deadlock; subsequent retry erases cleanly and enters first_bind. */
+    /* Part D: cancelling before approval leaves the old pair readable on reboot. */
     xiaotai_kv_host_clear();
     xiaotai_http_host_set_responder(prod_http_responder, NULL, false);
+    xiaotai_live_start_set_bind_local_confirm(true);
     g_delegate_fw_start = true;
     xiaotai_app_start("http://ep.example.test/services", fake_boot);
     assert(xiaotai_live_start_last_error() == XIAOTAI_OK);
     install_bound_identity();
 
-    atomic_store(&g_send_bind_grant, false);
+    atomic_store(&g_send_bind_grant, true);
     atomic_store(&g_login_http_status_override, 410);
     g_login_http_body_override = "{\"code\":6006,\"msg\":\"unbound\"}";
-    atomic_store(&g_login_http_override_left, 2);
-    atomic_store(&g_fail_kv_commit_left, 1);
-
+    atomic_store(&g_login_http_override_left, 1);
     assert(xiaotai_event_emit("net.live.mac", &up1, mac, sizeof mac) == XIAOTAI_OK);
     assert(xiaotai_event_emit("net.up", &up1, NULL, 0U) == XIAOTAI_OK);
-
-    /* Wait until the failed KV commit has been consumed: identity stays VALID, not falsely UNBOUND. */
-    const int64_t kv_dl = xiaotai_time_us() + 2000000LL;
-    while (xiaotai_time_us() < kv_dl && atomic_load(&g_fail_kv_commit_left) > 0) xiaotai_delay_ms(5U);
-    assert(atomic_load(&g_fail_kv_commit_left) == 0);
-    xiaotai_delay_ms(60U);
-    assert(xiaotai_identity_state() == XIAOTAI_IDENTITY_VALID);
-    assert(xiaotai_ui_snapshot(&snap) == XIAOTAI_OK && snap.binding.state == XIAOTAI_UI_BOUND);
-    assert(atomic_load(&g_http_reports) == 0U);
-
-    /* Trigger immediate retry via net generation bump -> second 410/6006 erases cleanly -> BIND_WAITING! */
-    const xiaotai_args_t up2 = {.value = 2};
-    assert(xiaotai_event_emit("net.up", &up2, NULL, 0U) == XIAOTAI_OK);
-    assert(wait_snap(snap_waiting_with_code, &snap, 4000U));
-    assert(xiaotai_identity_state() == XIAOTAI_IDENTITY_ABSENT);
-    assert(atomic_load(&g_http_logins) == 2U);
-    assert(atomic_load(&g_http_reports) >= 1U);
-    assert(read_framework_restart_holds() == 0UL);
-
-    /* Disconnect guest MQTT cleanly so bind_worker exits wait before reset (0 leaks/0 UAF). */
-    assert(g_guest_mqtt != NULL);
-    (void)xiaotai_mqtt_host_disconnect(g_guest_mqtt);
-    assert(xiaotai_live_binding_wait_idle(3000U) == XIAOTAI_OK);
-
-    xiaotai_live_start_reset();
+    assert(wait_snap(snap_pending_confirm, &snap, 4000U));
+    const xiaotai_ui_request_t cancel = {.version = XIAOTAI_UI_CONTRACT_VERSION, .size = sizeof cancel,
+        .action = XIAOTAI_UI_BIND_CANCEL, .generation = snap.binding.generation};
+    assert(xiaotai_ui_post(&cancel) == XIAOTAI_OK);
+    assert(wait_snap(snap_unbound, &snap, 5000U));
+    assert(atomic_load(&g_http_logins) == 1U);
+    reboot_with_saved_identity();
+    assert(xiaotai_identity_matches("prod-dev-01", "prod-secret-01"));
     reset_harness();
     printf("  [pass] issue_160_login_410_unbound_and_non_unbound_faults\n");
 }
@@ -3494,6 +3554,7 @@ int main(int argc, char **argv)
         if (strcmp(argv[1], "b2_2_memo4") == 0) { test_b2_2_memo4_rtc_command_wipe(); return 0; }
         if (strcmp(argv[1], "b2_2_memo6") == 0) { test_b2_2_memo6_factory_reset_online_stop_and_queue_exhaust(); return 0; }
         if (strcmp(argv[1], "b2_2_c2_p1_3") == 0) { test_b2_2_c2_p1_3_fallback_restart_returns_exits_worker(); return 0; }
+        if (strcmp(argv[1], "issue_420_replace") == 0) { test_issue_420_replacement(); return 0; }
         if (strcmp(argv[1], "issue_160_410") == 0) { test_issue_160_login_410_unbound_and_non_unbound_faults(); return 0; }
         if (strcmp(argv[1], "issue_160_p1_3") == 0) { test_issue_160_p1_3_board_identity_registration(); return 0; }
         if (strcmp(argv[1], "issue_160_rtc_key") == 0) { test_issue_160_rtc_key_requests_media_keyframe(); return 0; }

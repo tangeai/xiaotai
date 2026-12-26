@@ -7,6 +7,7 @@
  * crosses into the state machine. */
 typedef xiaotai_err_t (*first_read_fn)(char *, size_t, char *, size_t);
 typedef xiaotai_err_t (*first_pair_fn)(const char *, const char *);
+typedef xiaotai_err_t (*first_replace_fn)(uint32_t, const char *, const char *);
 typedef xiaotai_cloud_service_session first_session_t;
 typedef xiaotai_cloud_service_bind_reason first_reason_t;
 typedef xiaotai_cloud_service_grant_ref first_ref_t;
@@ -15,6 +16,8 @@ typedef xiaotai_cloud_service_identity first_credentials_t;
 
 typedef struct {
     xiaotai_err_t (*report)(first_session_t *, const xiaotai_cloud_service_report_fields *, uint32_t);
+    xiaotai_err_t (*rebind)(first_session_t *, const xiaotai_cloud_service_report_fields *, uint32_t, uint32_t);
+    xiaotai_err_t (*read_rebind)(first_session_t *, first_ref_t, uint32_t, first_credentials_t *, bool *);
     xiaotai_err_t (*code)(first_session_t *, char *, size_t, xiaotai_cloud_service_expiry *);
     xiaotai_err_t (*open)(first_session_t *, uint32_t, first_reason_t *);
     xiaotai_err_t (*receive)(first_session_t *, uint32_t, first_ref_t *, first_reason_t *);
@@ -44,15 +47,20 @@ typedef struct {
     xiaotai_cloud_service_expiry expiry;
     enum { FIRST_IDLE, FIRST_WAITING, FIRST_PENDING, FIRST_SAVED, FIRST_SENT, FIRST_STOPPED } phase;
     bool storage_failed;
+    uint32_t (*rebind_generation)(void);
+    uint32_t (*identity_generation)(void);
+    first_replace_fn replace;
+    uint32_t signing_generation, saved_generation;
 } first_bind_t;
 
 /* Production assembly. Keep the service immutable and share it across
  * attempts. Storage is supplied by the owning business worker. */
-static inline first_bind_t first_bind_init(first_read_fn load, first_pair_fn install,
-                                           first_pair_fn hold, void (*release)(void))
+static inline const first_service_t *first_service_production(void)
 {
     static const first_service_t service = {
         .report = xiaotai_cloud_service_bind_report,
+        .rebind = xiaotai_cloud_service_rebind_report,
+        .read_rebind = xiaotai_cloud_service_rebind_read_identity,
         .code = xiaotai_cloud_service_bind_code,
         .open = xiaotai_cloud_service_bind_open,
         .receive = xiaotai_cloud_service_bind_receive,
@@ -63,7 +71,14 @@ static inline first_bind_t first_bind_init(first_read_fn load, first_pair_fn ins
         .login = xiaotai_cloud_service_session_login,
         .clear = xiaotai_cloud_service_identity_clear,
     };
-    return (first_bind_t){.service = &service, .load = load, .install = install, .hold = hold, .release = release};
+    return &service;
+}
+
+static inline first_bind_t first_bind_init(first_read_fn load, first_pair_fn install,
+                                           first_pair_fn hold, void (*release)(void))
+{
+    return (first_bind_t){.service = first_service_production(), .load = load, .install = install,
+                          .hold = hold, .release = release};
 }
 
 xiaotai_err_t first_bind_start(first_bind_t *b, xiaotai_cloud_service_session *session,

@@ -253,6 +253,9 @@ static void reset_fb_struct(first_bind_t *fb, const xiaotai_live_binding_env_t *
     fb->service = env->service;
     fb->load = env->load;
     fb->install = env->install;
+    fb->rebind_generation = env->rebind_generation;
+    fb->identity_generation = env->identity_generation;
+    fb->replace = env->replace;
     fb->hold = env->hold;
     fb->release = env->release;
 }
@@ -570,12 +573,16 @@ static xiaotai_err_t ensure_worker_locked(void)
     return XIAOTAI_OK;
 }
 
-static xiaotai_err_t check_absent_identity(const xiaotai_live_binding_env_t *env)
+/* A server-unbound identity signs the report but is not a usable login. */
+static xiaotai_err_t check_login_identity(const xiaotai_live_binding_env_t *env)
 {
     first_credentials_t stored = {0};
     const xiaotai_err_t st = env->load(stored.device_id, sizeof stored.device_id,
                                        stored.device_key, sizeof stored.device_key);
     env->service->clear(&stored);
+    if (env->rebind_generation && env->rebind_generation()) {
+        return st == XIAOTAI_OK ? XIAOTAI_ERR_NOT_FOUND : XIAOTAI_ERR_INVALID_STATE;
+    }
     return st;
 }
 
@@ -697,8 +704,7 @@ xiaotai_err_t xiaotai_live_first_bind_start(uint64_t generation)
     const xiaotai_live_binding_env_t env = s_bind.env;
     unlock();
 
-    /* Verified absent identity is mandatory before starting first binding. */
-    const xiaotai_err_t id_state = check_absent_identity(&env);
+    const xiaotai_err_t id_state = check_login_identity(&env);
     if (id_state == XIAOTAI_OK) return XIAOTAI_ERR_INVALID_STATE;
     if (id_state != XIAOTAI_ERR_NOT_FOUND) return id_state;
 
@@ -814,7 +820,7 @@ xiaotai_err_t xiaotai_live_binding_action(uint8_t action, uint64_t generation, b
             const xiaotai_live_binding_env_t env = s_bind.env;
             unlock();
             /* Recheck storage before starting a fresh attempt. */
-            const xiaotai_err_t id_st = check_absent_identity(&env);
+            const xiaotai_err_t id_st = check_login_identity(&env);
             if (id_st == XIAOTAI_OK) {
                 lock();
                 publish_state_locked(XIAOTAI_UI_BOUND, XIAOTAI_UI_DELIVERY_NOT_SENT, NULL);
@@ -911,7 +917,7 @@ xiaotai_err_t xiaotai_live_binding_mark_unbound(void)
     const xiaotai_live_binding_env_t env = s_bind.env;
     unlock();
 
-    const xiaotai_err_t id_state = check_absent_identity(&env);
+    const xiaotai_err_t id_state = check_login_identity(&env);
     if (id_state == XIAOTAI_OK) return XIAOTAI_ERR_INVALID_STATE;
     if (id_state != XIAOTAI_ERR_NOT_FOUND) return id_state;
 

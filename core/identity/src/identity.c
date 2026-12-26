@@ -163,10 +163,11 @@ xiaotai_err_t xiaotai_engine_identity_init(void)
 
     xiaotai_identity_t loaded;
     xiaotai_identity_state_t state = XIAOTAI_IDENTITY_ABSENT;
-    const xiaotai_err_t read = xiaotai_identity_layout_read(&s_settings, &loaded, &state);
+    bool recovery = false;
+    const xiaotai_err_t read = identity_load_recover(&s_settings, &loaded, &state, &recovery);
     if (read != XIAOTAI_OK) {
         /* A state, not an init failure: the device runs on and binding decides. */
-        state = s_settings.storage_error_unbound ? XIAOTAI_IDENTITY_INCOMPLETE : XIAOTAI_IDENTITY_UNREADABLE;
+        state = !recovery && s_settings.storage_error_unbound ? XIAOTAI_IDENTITY_INCOMPLETE : XIAOTAI_IDENTITY_UNREADABLE;
         xiaotai_identity_wipe(&loaded, sizeof(loaded));
     }
     lock();
