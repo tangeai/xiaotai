@@ -2463,6 +2463,15 @@ void live_sess_ai_on_rtc_command(const xiaotai_cloud_service_rtc_command_event *
     case XIAOTAI_AI_WIRE_ROUND_END:
     case XIAOTAI_AI_WIRE_INTERRUPT:
         if (!handshake_acked) break;
+        if (s_wire_msg.kind == XIAOTAI_AI_WIRE_INTERRUPT) {
+            /* The owner holds this RTC generation until leave_operation. Never
+             * wait for an in-flight output write under the business lock. */
+            const xiaotai_live_media_ops_t *media = live_media_ops();
+            if (media->flush_playback) {
+                const xiaotai_media_status_t status = media->flush_playback(ev->generation);
+                if (status != XIAOTAI_MEDIA_OK) XIAOTAI_LOGW(LIVE_TAG, "ai flush playback: %d", (int)status);
+            }
+        }
         live_lock_acquire();
         if (g_live.snap.ai.generation == biz_gen && g_live.fg_rtc_gen == ev->generation) {
             g_live.ai_caption_appending = false;

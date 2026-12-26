@@ -344,6 +344,7 @@ static bool expired(media_session_t *s)
     while (s->phase == STOPPING && !s->deadline) media_pause_locked();
     bool drop = s->deadline && xiaotai_time_us() >= s->deadline;
     if (drop && s->deadline > 0) s->timeout = true;
+    drop = drop || s->flush_pending;
     media_unlock();
     return drop;
 }
@@ -390,6 +391,14 @@ static void playback(void *arg)
     bool continuous = s->policy == XIAOTAI_PLAYBACK_CONTINUOUS;
     bool primed = false;
     while (s->phase == RUNNING || s->count) {
+        if (s->flush_pending) {
+            /* Only this worker owns the bridge and the decoded block.
+             * Acknowledge before dequeuing any post-flush samples. */
+            xiaotai_media_bridge_close(&bridge);
+            xiaotai_media_bridge_open(&bridge);
+            primed = false;
+            s->flush_pending = false;
+        }
         if (continuous && !primed && s->count)
             primed = s->queued >= PRIME_BYTES || xiaotai_time_us() >= s->prime_deadline;
         /* Draining bypasses priming. An empty primed queue emits silence only while running. */
@@ -414,6 +423,7 @@ static void playback(void *arg)
         if (expired(s)) {
             media_lock();
             s->writing = false;
+            if (s->flush_pending) continue;
             break;
         }
         if (!packet.size) {

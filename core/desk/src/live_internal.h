@@ -140,6 +140,7 @@ typedef struct {
                                               xiaotai_playback_policy_t policy, xiaotai_h264_profile_t profile);
     xiaotai_media_status_t (*start)(uint64_t generation);
     xiaotai_media_status_t (*set_capture)(uint64_t generation, bool transmit);
+    xiaotai_media_status_t (*flush_playback)(uint64_t generation);
     xiaotai_media_status_t (*request_key)(uint64_t generation);
     xiaotai_media_status_t (*set_output)(unsigned percent, bool muted);
     xiaotai_media_status_t (*get_output)(unsigned *percent, bool *muted);
@@ -157,6 +158,7 @@ static inline xiaotai_live_media_ops_t xiaotai_live_media_ops_production(void)
         .prepare_profile = xiaotai_media_prepare_profile,
         .start = xiaotai_media_start,
         .set_capture = xiaotai_media_set_capture,
+        .flush_playback = xiaotai_media_flush_playback,
         .request_key = xiaotai_media_request_key,
         .set_output = xiaotai_media_set_output,
         .get_output = xiaotai_media_get_output,

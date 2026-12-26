@@ -319,6 +319,9 @@ int main(int argc, char **argv)
     assert(!xiaotai_media_set_capture(2, false));
     assert(xiaotai_media_take(2, XIAOTAI_FRAME_AUDIO, reject) == XIAOTAI_FRAME_INACTIVE);
     assert(!xiaotai_media_set_capture(2, true));
+    unsigned before = opens;
+    assert(!xiaotai_media_flush_playback(2) && opens == before);
+    assert(!xiaotai_media_get_output(&v, &mute) && v == 100 && mute);
     int64_t end = xiaotai_time_us() + 3000000;
     xiaotai_frame_result_t r;
     do {
