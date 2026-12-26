@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: MIT
 /* Compile only. Both M33 audits discover this unit via common/framework/src. */
+#include "xiaotai/ota_writer.h"
+#if defined(XIAOTAI_OTA_API_VERSION_MAJOR) || defined(XIAOTAI_CHIP_API_VERSION_MAJOR)
+#error "ota_writer.h must not expose device operations"
+#endif
 #include "xiaotai/live_assembly.h"
 #include "xiaotai/app_start.h"
 #include "xiaotai/desk_assembly.h"
@@ -86,6 +90,30 @@ xiaotai_err_t xiaotai_live_video_ui_install(const xiaotai_live_video_source_t *)
 xiaotai_err_t xiaotai_media_live_video_source_get(xiaotai_live_video_source_t *);
 #ifdef __cplusplus
 }
+#endif
+
+/* Optional writer: check the factory without requiring a linked provider. */
+typedef xiaotai_err_t (*expected_query_fn)(xiaotai_ota_writer_caps_t *);
+typedef xiaotai_err_t (*expected_begin_fn)(const xiaotai_ota_image_t *, xiaotai_ota_txn_t **);
+typedef xiaotai_err_t (*expected_write_fn)(xiaotai_ota_txn_t *, uint32_t, const uint8_t *,
+                                           uint32_t, uint32_t);
+typedef xiaotai_err_t (*expected_verify_fn)(xiaotai_ota_txn_t *, uint32_t);
+typedef xiaotai_err_t (*expected_finish_fn)(xiaotai_ota_txn_t *);
+typedef const xiaotai_ota_writer_t *(*expected_writer_factory_fn)(void);
+CHECK_FIELD_TYPE(xiaotai_ota_writer_caps_t, max_image_bytes, uint32_t);
+CHECK_FIELD_TYPE(xiaotai_ota_writer_caps_t, max_chunk_bytes, uint32_t);
+CHECK_FIELD_TYPE(xiaotai_ota_image_t, image_bytes, uint32_t);
+CHECK_ARRAY_FIELD(xiaotai_ota_image_t, sha256, uint8_t, 32);
+CHECK_TYPEDEF_TYPE(xiaotai_ota_txn_t, struct xiaotai_ota_txn);
+CHECK_FIELD_TYPE(xiaotai_ota_writer_t, query, expected_query_fn);
+CHECK_FIELD_TYPE(xiaotai_ota_writer_t, begin, expected_begin_fn);
+CHECK_FIELD_TYPE(xiaotai_ota_writer_t, write, expected_write_fn);
+CHECK_FIELD_TYPE(xiaotai_ota_writer_t, verify, expected_verify_fn);
+CHECK_FIELD_TYPE(xiaotai_ota_writer_t, stage, expected_finish_fn);
+CHECK_FIELD_TYPE(xiaotai_ota_writer_t, abort, expected_finish_fn);
+CHECK_EXPR_TYPE(&xiaotai_hal_ota_writer, expected_writer_factory_fn);
+#ifdef __cplusplus
+extern "C" const xiaotai_ota_writer_t *xiaotai_hal_ota_writer(void);
 #endif
 
 /* Contract version and text buffer bounds. */

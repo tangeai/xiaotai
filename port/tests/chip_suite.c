@@ -123,6 +123,11 @@ xiaotai_err_t chip_check_cap(const xiaotai_chip_cap_t *cap, uint32_t id, uint32_
         LOAD(xiaotai_ota_ops_t);
         NEED(ops->begin && ops->write && ops->verify && ops->stage && ops->abort && ops->state);
         if (bits & XIAOTAI_OTA_ROLLBACK) NEED(ops->confirm && ops->rollback);
+        if (bits & XIAOTAI_OTA_SLOT_BYTES) {
+            NEED(cap->minor >= 1U);
+            if (cap->ops_size < sizeof(xiaotai_ota_slot_ops_t)) return XIAOTAI_ERR_INVALID_SIZE;
+            NEED(((const xiaotai_ota_slot_ops_t *)cap->ops)->slot_bytes);
+        }
         break;
     }
     case XIAOTAI_CHIP_TOUCH: {
