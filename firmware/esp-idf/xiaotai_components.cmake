@@ -37,6 +37,10 @@ set(XIAOTAI_COMPONENT_LAYERS
     xiaotai_bridge=core/bridge
     xiaotai_desk=core/desk
     xiaotai_desk_console=app/desk_console
+    xiaotai_ui_core=app/ui_core
+    xiaotai_theme_lcd_kit=app/ui_themes/lcd_kit
+    xiaotai_theme_lcd480=app/ui_themes/lcd480
+    xiaotai_companion_ui=app/companion_ui
     xiaotai_status_panel=app/status_panel
     xiaotai_esp_app=firmware/esp-idf/common/xiaotai_esp_app)
 

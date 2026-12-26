@@ -91,7 +91,12 @@ void app_main(void)
     /* Keep the early console optional: startup must not depend on a USB host. */
     (void)xiaotai_console_open(NULL);
 #endif
+#ifdef CONFIG_XIAOTAI_COMPANION_START
+    extern void xiaotai_companion_start(const char *url);
+    xiaotai_companion_start(XIAOTAI_DISCOVERY_URL);
+#else
     xiaotai_esp_app_start(XIAOTAI_DISCOVERY_URL, NULL);
+#endif
     ota_confirm_schedule();
 }
 #endif

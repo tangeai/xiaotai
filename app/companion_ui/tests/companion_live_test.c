@@ -150,10 +150,46 @@ static xiaotai_err_t present(uint16_t x, uint16_t y, uint16_t w, uint16_t h, con
     return XIAOTAI_OK;
 }
 
+#ifdef TEST_COMPANION_START
+#include "xiaotai/theme_lcd480.h"
+void xiaotai_companion_start(const char *url);
+static xiaotai_live_options_t selection;
+xiaotai_err_t xiaotai_live_options_install(const xiaotai_live_options_t *opts)
+{
+    return xiaotai_live_options_resolve(opts, &selection);
+}
+
+void xiaotai_app_start(const char *url, void (*boot)(void))
+{
+    assert(url && !boot && selection.module_count == 2);
+    assert(selection.modules[0]->init == xiaotai_engine_ui_init);
+    assert(selection.modules[0]->start == xiaotai_engine_ui_start);
+    assert(selection.modules[1]->init == xiaotai_engine_theme_lcd480_init);
+    xiaotai_application_t app = {0};
+    assert(selection.ui_app(&app) == XIAOTAI_OK);
+    assert(strcmp(app.name, "companion_ui") == 0);
+    assert(surface.width == 800 && surface.height == 480 && pointer.read);
+    assert(surface.pixel_format == XIAOTAI_UI_SURFACE_PIXEL_RGB565);
+    xiaotai_ui_snapshot_t snap = {.binding.state = XIAOTAI_UI_BOUND,
+        .call = {.state = XIAOTAI_UI_CALL_TALKING, .generation = 9, .video = 1}};
+    companion_live_sync(&snap);
+    assert(video_sets == 1);
+    video_sets = 0;
+}
+#endif
+
 int main(void)
 {
     const xiaotai_live_display_t d = {.width=6, .height=4, .strip_rows=2, .present=present};
     const xiaotai_live_video_source_t src = {.ctx=pixels, .acquire=acquire, .release=release};
+#ifdef TEST_COMPANION_START
+    xiaotai_live_display_t panel = {.width=800, .height=480, .strip_rows=16, .present=present, .poll=input_poll};
+    assert(xiaotai_live_ui_install(&panel) == XIAOTAI_OK);
+    assert(xiaotai_live_video_ui_install(&src) == XIAOTAI_OK);
+    xiaotai_companion_start("test");
+    assert(selection.ui_app && xiaotai_companion_ui_install(&d, NULL) == XIAOTAI_OK);
+    xiaotai_companion_ui_uninstall();
+#endif
     xiaotai_live_ui_app_fn provider = xiaotai_companion_ui_app;
     xiaotai_live_display_t bad = d;
     bad.strip_rows = 5;

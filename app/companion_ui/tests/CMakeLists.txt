@@ -33,6 +33,10 @@ xiaotai_host_test(companion_live
 # deterministically without a background pointer reader draining the ring.
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_compile_definitions(companion_live PRIVATE COMPANION_WRAP_INPUT=1)
+    if(TARGET lvgl::lvgl)
+        target_compile_definitions(companion_live PRIVATE TEST_COMPANION_START=1)
+        target_sources(companion_live PRIVATE ../src/companion_start.c)
+    endif()
     foreach(fn xiaotai_ui_surface_register xiaotai_timer_start xiaotai_framework_active
                xiaotai_companion_ui_poll_keys xiaotai_ui_video_set xiaotai_ui_video_clear)
         target_link_options(companion_live PRIVATE "LINKER:--wrap=${fn}")

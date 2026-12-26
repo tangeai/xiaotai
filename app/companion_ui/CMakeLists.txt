@@ -13,11 +13,13 @@ set(companion_ui_sources
     src/companion_pages_sys.c)
 
 if(ESP_PLATFORM)
+    list(APPEND companion_ui_sources src/companion_start.c)
     list(TRANSFORM companion_ui_sources PREPEND "${CMAKE_CURRENT_LIST_DIR}/")
     idf_component_register(SRCS ${companion_ui_sources}
                            INCLUDE_DIRS "${CMAKE_CURRENT_LIST_DIR}/include"
                            PRIV_INCLUDE_DIRS "${CMAKE_CURRENT_LIST_DIR}/src"
-                           REQUIRES xiaotai_framework xiaotai_port xiaotai_ui_core xiaotai_status_panel)
+                           REQUIRES xiaotai_framework xiaotai_port xiaotai_ui_core xiaotai_status_panel
+                           PRIV_REQUIRES xiaotai_theme_lcd480)
     return()
 endif()
 

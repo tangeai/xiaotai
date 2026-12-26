@@ -19,15 +19,15 @@ if(ESP_PLATFORM)
     list(TRANSFORM panel_sources PREPEND "${CMAKE_CURRENT_LIST_DIR}/")
     set(panel_includes "${CMAKE_CURRENT_LIST_DIR}/include")
     set(panel_requires xiaotai_desk xiaotai_framework xiaotai_port)
-    if("xiaotai_ui_core" IN_LIST BUILD_COMPONENTS OR "xiaotai_ui_core" IN_LIST COMPONENTS)
-        list(APPEND panel_requires xiaotai_ui_core)
-    else()
+    # The final component list is available only after IDF expands requirements.
+    if(NOT "xiaotai_ui_core" IN_LIST BUILD_COMPONENTS AND NOT "xiaotai_ui_core" IN_LIST COMPONENTS)
         list(APPEND panel_sources "${CMAKE_CURRENT_LIST_DIR}/../ui_core/src/key_gesture.c")
         list(APPEND panel_includes "${CMAKE_CURRENT_LIST_DIR}/../ui_core/include")
     endif()
     idf_component_register(SRCS ${panel_sources}
                            INCLUDE_DIRS ${panel_includes}
                            REQUIRES ${panel_requires})
+    idf_component_optional_requires(PRIVATE xiaotai_ui_core)
     target_compile_definitions(${COMPONENT_LIB} PRIVATE XIAOTAI_STATUS_PANEL_CJK=${panel_cjk})
     return()
 endif()
