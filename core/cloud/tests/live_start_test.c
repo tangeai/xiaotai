@@ -2630,6 +2630,8 @@ static uint64_t guide_requested;
 static bool guide_ready(const xiaotai_ui_snapshot_t *snap)
 {
     if (!snap_resident_with_contacts(snap)) return false;
+    assert(snap->actions & (UINT64_C(1) << XIAOTAI_UI_DIAL));
+    assert(snap->actions & (UINT64_C(1) << XIAOTAI_UI_ROOM_JOIN));
     assert(!snap->wechat_count && snap->contacts_generation);
     /* Presence may publish another book while the previous intent is queued.
      * Issue at most one accepted intent per book, never reuse a stale target. */
@@ -2639,7 +2641,7 @@ static bool guide_ready(const xiaotai_ui_snapshot_t *snap)
         const xiaotai_err_t err = xiaotai_ui_post(&dial);
         if (err == XIAOTAI_ERR_BUSY) return false;
         assert(err == XIAOTAI_OK || err == XIAOTAI_ERR_INVALID_STATE);
-        guide_requested = dial.generation;
+        if (err == XIAOTAI_OK) guide_requested = dial.generation;
         return false;
     }
     xiaotai_ui_wechat_view_t wx;
@@ -2653,13 +2655,19 @@ static void panel_http_responder(void *ctx, const xiaotai_http_host_request_t *q
 {
     prod_http_responder(ctx, q, r);
     if (!strstr(q->url, "/profile")) return;
-    char voip[512], call[512];
+    char stream[512], voip[512], call[512];
+    assert(extract_json_object(g_last_profile_json, "\"stream\":", stream, sizeof stream));
     assert(extract_json_object(g_last_profile_json, "\"voip\":", voip, sizeof voip));
     assert(extract_json_object(g_last_profile_json, "\"call\":", call, sizeof call));
+    assert(strstr(stream, "\"up_video_mt\":[\"h264\"]"));
+    assert(strstr(stream, "\"aspect_ratio\":0.75,"));
+    assert(strstr(call, "\"up_video_mt\":[\"mjpeg\"]"));
     assert(strstr(voip, "\"up_video_mt\":\"h264\""));
     if (g_prepare_needs & XIAOTAI_NEED_DISPLAY) {
         assert(strstr(call, "\"down_video_mt\":[\"mjpeg\"]"));
+        assert(strstr(voip, "\"down_video_mt\":\"mjpeg\""));
         assert(strstr(voip, "\"screen_width\":640"));
+        assert(strstr(voip, "\"screen_height\":480"));
     } else {
         assert(!strstr(call, "\"down_video_mt\""));
         assert(strstr(voip, "\"down_video_mt\":\"none\""));
