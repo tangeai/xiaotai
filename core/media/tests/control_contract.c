@@ -59,7 +59,6 @@ extern "C" {
     extern xiaotai_media_status_t xiaotai_media_##name args
 
 LOCAL_CHECK(set_inputs, (uint64_t, bool, xiaotai_media_camera_gate_t));
-LOCAL_CHECK(get_scene, (uint64_t, xiaotai_media_scene_t *));
 LOCAL_CHECK(playback_progress, (uint64_t, bool, bool *, uint64_t *));
 LOCAL_CHECK(load_prompt, (uint32_t, const uint8_t *, size_t));
 LOCAL_CHECK(enable_local, (uint64_t, const xiaotai_media_local_options_t *));
@@ -98,23 +97,6 @@ FIELD(xiaotai_media_local_status_t, scores, uint64_t);
 FIELD(xiaotai_media_local_status_t, detections, uint64_t);
 FIELD(xiaotai_media_local_clip_t, version, uint16_t);
 FIELD(xiaotai_media_local_clip_t, bytes, uint16_t);
-FIELD(xiaotai_media_scene_t, version, uint16_t);
-FIELD(xiaotai_media_scene_t, bytes, uint16_t);
-FIELD(xiaotai_media_scene_t, count, uint32_t);
-FIELD(xiaotai_media_scene_t, generation, uint64_t);
-FIELD(xiaotai_media_scene_t, sequence, uint64_t);
-FIELD(xiaotai_media_scene_t, sampled_ms, uint64_t);
-FIELD(xiaotai_media_scene_t, spatial, float);
-FIELD(xiaotai_media_scene_t, temporal, float);
-FIELD(xiaotai_media_scene_t, continuous, uint8_t);
-FIELD(xiaotai_media_scene_t, changed, uint8_t);
-FIELD(xiaotai_media_scene_t, flicker, uint8_t);
-FIELD(xiaotai_media_scene_t, detector_ready, uint8_t);
-FIELD(xiaotai_media_region_t, x0, float);
-FIELD(xiaotai_media_region_t, y0, float);
-FIELD(xiaotai_media_region_t, x1, float);
-FIELD(xiaotai_media_region_t, y1, float);
-FIELD(xiaotai_media_region_t, score, float);
 #undef FIELD
 CHECK_CONST(XIAOTAI_MEDIA_LOCAL_VERSION == 1U, "local capture version");
 CHECK_CONST(XIAOTAI_MEDIA_LOCAL_CLIPS == 1U, "clip bit");
@@ -130,7 +112,6 @@ CHECK_CONST(XIAOTAI_H264_HD_WIDE == 16 && XIAOTAI_H264_HD_STANDARD == 17 &&
             XIAOTAI_H264_HD_PORTRAIT == 18, "explicit optional native profiles");
 CHECK_CONST(XIAOTAI_MEDIA_CAMERA_OFF == 0 && XIAOTAI_MEDIA_CAMERA_LIVE == 1 &&
             XIAOTAI_MEDIA_CAMERA_BLACK == 2 && XIAOTAI_MEDIA_CAMERA_OBSERVE == 3, "camera gates");
-CHECK_CONST(sizeof(xiaotai_media_region_t) == 20U && XIAOTAI_MEDIA_SCENE_VERSION == 1U, "region values");
-CHECK_CONST(sizeof(((xiaotai_media_scene_t *)0)->regions) == 12U * sizeof(xiaotai_media_region_t),
-            "regions are inline");
-CHECK_CONST(sizeof(xiaotai_media_scene_t) <= 288U, "bounded local sample");
+CHECK_CONST(XIAOTAI_MEDIA_PROMPT_MIN_HZ == 8000U && XIAOTAI_MEDIA_PROMPT_MAX_HZ == 48000U,
+            "prompt sample rates");
+CHECK_CONST(XIAOTAI_MEDIA_PROMPT_MAX_BYTES == 2097152U, "whole prompt file limit");

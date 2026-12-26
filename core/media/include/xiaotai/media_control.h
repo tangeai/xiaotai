@@ -377,16 +377,27 @@ xiaotai_media_status_t xiaotai_media_take_local_clip(
 xiaotai_media_status_t xiaotai_media_return_local_clip(
     uint64_t generation, xiaotai_media_local_clip_t *clip);
 
-/* Optional input selection on the existing control task. OFF does not
- * acquire a camera. LIVE and BLACK require a prepared H.264 uplink. BLACK
- * releases the camera and supplies opaque frames without using its pixels.
- * OBSERVE requires a local camera lease and never publishes video. It may
- * coexist with capture-only audio (video directions OFF). A camera-only
- * observer reserves an uplink and selects OBSERVE before start. Never open
- * a sensor implicitly to produce black frames. Defaults after prepare:
- * live for a configured encoder, otherwise off. Microphone silence is
- * independent of set_capture: when transmitting, preserve cadence with zero
- * samples. Never enable capture or bypass the publication gate. */
+/* Optional inputs of this generation, serialized by the same control task.
+ * After prepare default to LIVE for cfg.video != XIAOTAI_VIDEO_OFF, else OFF.
+ * OFF does not open a camera. LIVE requires any configured video uplink
+ * (MJPEG or H.264). BLACK requires a configured H.264 uplink: release the
+ * camera and encode opaque frames without sampling it. For another active
+ * format return UNSUPPORTED. LIVE/BLACK without an uplink return STATE.
+ *
+ * OBSERVE delivers local images only to an assembly-selected local consumer.
+ * No consumer or camera capability: UNSUPPORTED. Require a camera lease.
+ * No transmit, decode_audio, playback, down_video or loopback. For observation
+ * alone prepare a video uplink, then select OBSERVE before start. To combine
+ * with enable_local, prepare capture only with both video directions OFF,
+ * enable_local, then select OBSERVE. Order matters; enable_local never opens
+ * a camera. A generation started with OBSERVE may toggle OBSERVE <-> OFF,
+ * never LIVE/BLACK. Other running generations cannot switch into OBSERVE.
+ * Changes between local and published video require stop and a new generation.
+ * While OFF or OBSERVE, take(VIDEO) returns XIAOTAI_FRAME_INACTIVE.
+ *
+ * Silence requires capture. It gates microphone transmission only (send
+ * zero samples with the original cadence); it cannot enable capture, reopen
+ * set_capture, or alter local clips or scores. */
 typedef enum {
     XIAOTAI_MEDIA_CAMERA_OFF = 0,
     XIAOTAI_MEDIA_CAMERA_LIVE,
@@ -394,66 +405,53 @@ typedef enum {
     XIAOTAI_MEDIA_CAMERA_OBSERVE
 } xiaotai_media_camera_gate_t;
 
-/* Nonzero current generation, prepared or running. Require capture for
- * silence. INVALID for malformed inputs, STATE for stale phase/generation
- * or incompatible paths, UNSUPPORTED for a missing mode. Idempotent.
- * When running, fence in-flight takes before returning. Restart on a new
- * key frame. On OFF or BLACK success all earlier camera borrows and the
- * device are released. Do not release the lease on IO or BUSY: stop and
- * join first. On a switch failure keep publication gated, never fall back
- * to live pixels. Could wait for hardware. Never call on a frame task. */
+/* Prepared or running. Never call on a frame task. Idempotent, including
+ * changing just silence with the current camera setting. Zero generation
+ * or unknown enum: INVALID. Stale generation, wrong phase or incompatible
+ * configuration: STATE. Unavailable mode: UNSUPPORTED. These failures
+ * preserve both settings. On OK fence takes affected by either change
+ * before returning. After a switch resume H.264 on a key frame. On OFF or
+ * BLACK success all camera borrows and the camera have been released.
+ * A hardware failure (IO) or unfinished handoff (BUSY) is fail-closed:
+ * suppress camera publication, keep the microphone silent if either the
+ * old or the requested setting was silent. Never roll back to live pixels.
+ * Retain leases until stop has joined the workers; retry on a fresh
+ * generation. Control may wait for hardware. */
 xiaotai_media_status_t xiaotai_media_set_inputs(uint64_t generation, bool silence,
                                                xiaotai_media_camera_gate_t camera);
 
-/* One local sample. No images, commands or retained pointers. Region
- * coordinates are normalized to the source and scores are unitless,
- * all finite in [0,1]. count is zero when the optional detector is absent.
- * Spatial and temporal scores describe warm moving regions. Decisions,
- * history and any action on this evidence belong to the consumer. */
-#define XIAOTAI_MEDIA_SCENE_VERSION 1U
-#define XIAOTAI_MEDIA_REGIONS_MAX 12U
-typedef struct {
-    float x0, y0, x1, y1, score;
-} xiaotai_media_region_t;
-
-typedef struct {
-    uint16_t version, bytes;
-    uint32_t count;
-    uint64_t generation, sequence, sampled_ms;
-    float spatial, temporal;
-    uint8_t continuous, changed, flicker, detector_ready;
-    xiaotai_media_region_t regions[XIAOTAI_MEDIA_REGIONS_MAX];
-} xiaotai_media_scene_t;
-
-/* One nonblocking read of the latest sample in running OBSERVE. Sequence
- * starts at 1, increases within this generation, and identifies gaps.
- * sampled_ms uses the monotonic clock. Version 1, bytes=sizeof(*out).
- * Flags are 0 or 1. Zero unused entries. INVALID for zero generation or
- * NULL, STATE if stale/inactive, BUSY if no sample yet or contended, IO on
- * capture failure. Only OK writes out. Clear on gate or generation change. */
-xiaotai_media_status_t xiaotai_media_get_scene(uint64_t generation, xiaotai_media_scene_t *out);
-
-/* Running playback. End a burst without waiting, including a short last
- * packet. Repeating is harmless. New admitted audio starts a new timeline
- * after an end. This does not flush old samples or alter other lanes.
- * On OK, *drained is true only after queued downlink, decoder, in-flight
- * output and its device tail drain. *completed is the most recent prompt
- * generation to finish at least one whole repetition (zero if none).
- * Reset both on start. The prompt never delays downlink drain reporting.
- * INVALID for NULL, aliased outputs or zero generation. STATE for stale
- * generation or wrong phase/path. IO for playback failure. No writes on
- * error. Serialize with flush and prompt operations on the control task. */
+/* Running playback. end=true seals the current downlink burst (including a
+ * short final packet); end=false only queries it. Neither blocks. Repeating
+ * end is harmless. Without a seal, drained=false, even at startup or during
+ * underrun. Sealing an empty burst with no outstanding output immediately
+ * gives drained=true. Otherwise wait for all admitted downlink data, decoder
+ * and in-flight writes, including the last such sample's device playout time.
+ * All policies exclude filler silence and independent prompt tails from this
+ * condition. A new admitted packet clears the seal and drained flag without
+ * discarding prior audio. Successful flush discards the pending burst and
+ * clears the seal and drained flag; it does not reset prompt completion.
+ * completed is the last prompt generation to finish at least one repetition,
+ * initially zero. Reset both results on start. INVALID for NULL or overlapping
+ * outputs or zero generation. STATE for stale generation or wrong phase/path.
+ * IO for playback failure. No writes on error. Serialize with flush and
+ * prompt operations on the control task. */
 xiaotai_media_status_t xiaotai_media_playback_progress(uint64_t generation, bool end,
                                                       bool *drained, uint64_t *completed);
 
+#define XIAOTAI_MEDIA_PROMPT_MIN_HZ 8000U
+#define XIAOTAI_MEDIA_PROMPT_MAX_HZ 48000U
+#define XIAOTAI_MEDIA_PROMPT_MAX_BYTES 2097152U
+
 /* One replaceable local memory asset for play_prompt and mix_start. No
- * queue or implicit playback. Copy complete RIFF/WAVE (signed PCM16 LE,
- * 1 or 2 channels, 8000..48000 Hz, <=2 MiB) before returning. A nonzero
- * asset ID replaces prior content. (0,NULL,0) erases it. Release at
- * assembly teardown. Idle or current playback, BUSY during a live mix,
- * STATE in other phases. INVALID on malformed input, UNSUPPORTED for an
- * unknown format, NO_MEMORY on exhaustion. Errors preserve the old asset.
- * Use from the serial control task only, never in a frame callback. */
+ * queue or implicit playback. Copy a complete RIFF/WAVE (signed PCM16 LE,
+ * 1 or 2 channels, inclusive PROMPT_MIN_HZ..PROMPT_MAX_HZ, whole file at
+ * most PROMPT_MAX_BYTES). A nonzero ID replaces the previous asset and
+ * shadows a built-in of the same ID until replacement or erase. Erase via
+ * (0,NULL,0), returning OK even if already empty. Erase at assembly teardown.
+ * Idle or running playback, BUSY during a live mix, STATE in other phases.
+ * INVALID on malformed input, UNSUPPORTED for an unknown format, NO_MEMORY
+ * on exhaustion. Errors preserve the old asset. Use from the serial control
+ * task only, never in a frame callback. */
 xiaotai_media_status_t xiaotai_media_load_prompt(uint32_t asset_id, const uint8_t *wav, size_t bytes);
 
 #ifdef __cplusplus
