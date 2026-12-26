@@ -456,6 +456,8 @@ bool live_normalize_contact_name(const char *src, char *dst, size_t cap);
 bool live_name_left_out(const live_left_out_t *list, const char *normalized);
 void live_recompute_actions_locked(void);
 void live_publish_locked(void);
+bool live_apply_output_owner(unsigned volume, bool muted);
+void live_start_rejected_owner(const char *activity, xiaotai_err_t err);
 uint64_t live_alloc_gen_locked(void);
 uint64_t live_alloc_rtc_gen_locked(uint64_t floor_gen);
 const xiaotai_live_media_ops_t *live_media_ops(void);

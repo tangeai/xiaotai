@@ -640,9 +640,17 @@ void live_sess_start_room_owner(const xiaotai_ui_room_invite_t *invite, live_roo
         .deadline_us = xiaotai_time_us() + LIVE_LEASE_HANDOFF_TIMEOUT_US,
     };
     xiaotai_lease_key_t key = {0};
-    if (xiaotai_lease_request(&req, &key) != XIAOTAI_OK) return;
+    const xiaotai_err_t request_err = xiaotai_lease_request(&req, &key);
+    if (request_err != XIAOTAI_OK) {
+        live_start_rejected_owner("room lease", request_err);
+        return;
+    }
     xiaotai_lease_snapshot_t lsnap = {0};
-    if (xiaotai_lease_snapshot(key, &lsnap) != XIAOTAI_OK) return;
+    const xiaotai_err_t snapshot_err = xiaotai_lease_snapshot(key, &lsnap);
+    if (snapshot_err != XIAOTAI_OK) {
+        live_start_rejected_owner("room lease snapshot", snapshot_err);
+        return;
+    }
 
     if (lsnap.held == mask && lsnap.pending == 0U) {
         live_lock_acquire();

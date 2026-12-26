@@ -2908,9 +2908,13 @@ static void view_connected(uint64_t rtc)
 static uint32_t call_resources, view_resources;
 static bool deny_call;
 xiaotai_err_t __real_xiaotai_lease_request(const xiaotai_lease_request_t *, xiaotai_lease_key_t *);
+static atomic_bool refuse_foreground;
+
 xiaotai_err_t __wrap_xiaotai_lease_request(const xiaotai_lease_request_t *req, xiaotai_lease_key_t *out)
 {
     if (req && req->name) {
+        if (atomic_load(&refuse_foreground) && (!strcmp(req->name, "room") || !strcmp(req->name, "view")))
+            return XIAOTAI_ERR_BUSY;
         if (!strcmp(req->name, "call")) {
             call_resources = req->resources;
             if (deny_call) {
@@ -4070,6 +4074,9 @@ static void test_call_end_slow_platform(void)
     assert(last.direction == XIAOTAI_UI_CALL_DIR_INCOMING && last.end_reason == XIAOTAI_UI_LOCAL_HANGUP);
     gen = ring_from("slow-2");
     assert(snap_now().call.state == XIAOTAI_UI_CALL_RINGING);
+    const uint64_t dial_mask = (UINT64_C(1) << XIAOTAI_UI_DIAL) | (UINT64_C(1) << XIAOTAI_UI_VIDEO_DIAL) |
+        (UINT64_C(1) << XIAOTAI_UI_DEVICE_VIDEO_SENDONLY) | (UINT64_C(1) << XIAOTAI_UI_DEVICE_VIDEO_SENDRECV);
+    assert(!(snap_now().actions & dial_mask));
     /* The platform drops the call token with the old call, so the new one waits
      * for it. The screen shows the answer at once. */
     const unsigned infos = g_cloud.call_info_calls;
@@ -4700,6 +4707,11 @@ static void test_drain_reset(enum view_pause point)
         assert(!xiaotai_ui_post(&leave));
     }
     if (point != ROOM_PTT) assert(xiaotai_signal_take(&view_entered, 2000));
+    if (point == ROOM_LEAVE) {
+        const uint64_t mask = (UINT64_C(1) << XIAOTAI_UI_ROOM_TALK) | (UINT64_C(1) << XIAOTAI_UI_ROOM_LISTEN) |
+            (UINT64_C(1) << XIAOTAI_UI_ROOM_DISCONNECT) | (UINT64_C(1) << XIAOTAI_UI_ROOM_LEAVE);
+        assert(!(snap_now().actions & mask));
+    }
     if (point == CALL_CANCEL) {
         /* Waits for the cancel, and must not outlive the reset. */
         g_cloud.last_dial_peer[0] = '\0';
@@ -4984,6 +4996,45 @@ static void test_call_memory_flag(void)
             assert(snap_now().call.end_reason == XIAOTAI_UI_LOCAL_HANGUP && !snap_now().no_memory);
         }
     }
+}
+
+static xiaotai_media_status_t reject_output(unsigned percent, bool muted)
+{
+    (void)percent;
+    (void)muted;
+    return XIAOTAI_MEDIA_IO;
+}
+
+static void test_rejected_output(void)
+{
+    boot_env(5000, 5000);
+    xiaotai_live_media_ops_t media = k_fake_media_ops;
+    media.set_output = reject_output;
+    xiaotai_live_set_media(&media);
+    const uint8_t keys[] = {0U, XIAOTAI_UI_SETTING_VOLUME, XIAOTAI_UI_SETTING_SPEAKER_ENABLED};
+    for (unsigned i = 0; i < sizeof keys; ++i) {
+        const xiaotai_ui_snapshot_t before = snap_now();
+        xiaotai_ui_request_t req = make_req(i ? XIAOTAI_UI_SETTING_SET : XIAOTAI_UI_SET_OUTPUT, 0);
+        req.value = i == 2U ? before.muted : (before.volume_percent + 1U) % 100U;
+        req.muted = i ? keys[i] : !before.muted;
+        assert(!xiaotai_ui_post(&req));
+        settle();
+        const xiaotai_ui_snapshot_t after = snap_now();
+        assert(after.volume_percent == before.volume_percent && after.muted == before.muted);
+        assert(after.revision > before.revision && after.settings_revision > before.settings_revision);
+    }
+}
+
+static void test_rejected_session_start(void)
+{
+    boot_env(5000, 5000);
+    atomic_store(&refuse_foreground, true);
+    const unsigned before = snap_now().last_failures;
+    view_post(XIAOTAI_UI_ROOM_JOIN, 0);
+    assert(snap_now().last_failures == before + 1U);
+    view_post(XIAOTAI_UI_VIEW_OPEN, 0);
+    assert(snap_now().last_failures == before + 2U);
+    atomic_store(&refuse_foreground, false);
 }
 
 static void test_view_start(void)
@@ -10008,6 +10059,8 @@ int main(int argc, char **argv)
     if (!only || !strcmp(only, "reset_drain")) test_drain_reset(VIEW_DRAIN);
     if (!only || !strcmp(only, "cancel_reset")) test_drain_reset(CALL_CANCEL);
     if (!only || !strcmp(only, "call_end")) test_call_end_slow_platform();
+    if (!only || !strcmp(only, "reject_output")) test_rejected_output();
+    if (!only || !strcmp(only, "reject_start")) test_rejected_session_start();
     if (!only || !strcmp(only, "call_end_held")) test_call_end_held_start();
     if (!only || !strcmp(only, "call_end_link")) test_call_end_link_still_held();
     if (!only || !strcmp(only, "call_end_listen")) test_call_end_while_listening();
