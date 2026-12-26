@@ -263,7 +263,7 @@ typedef struct {
     xiaotai_cloud_service_voip_ref voip_ref, last_incoming;
     uint64_t call_online, room_online;
     int64_t assignment_version;
-    xiaotai_ui_room_member_t members[100];
+    xiaotai_ui_room_member_t *members; /* Owned snapshot, copied out under the live lock. */
     uint16_t member_count;
     char call_room[64];
     char call_peer_id[65];
