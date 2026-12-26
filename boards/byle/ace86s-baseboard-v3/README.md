@@ -4,13 +4,15 @@
 样本使用 `bring-up` 状态、单个 `default` 变体和共享工程根 `firmware/byle/app`。
 构建工具会扫描 `boards/*/*/board.json`，包括 `bring-up` 板卡。请保留样本文件名，避免将未装配的工程加入构建清单。
 
+因不同版次的引脚不兼容，目录名和板卡 ID 按[板卡命名规则](../../../docs/boards/README.md)保留 `-v3` 后缀。
+
 ## 复核方法
 
 在仓库根目录使用 Python 3 和 `jsonschema >= 4.10` 运行以下命令。
 
 ```sh
 python3 tools/build.py --validate-only boards/byle/ace86s-baseboard-v3/board.sample.json --json
-python3 boards/byle/ace86s-baseboard-v3/test_sample.py
+python3 tools/tests/test_byle_ace86s.py
 python3 tools/build.py --list-boards
 ```
 
