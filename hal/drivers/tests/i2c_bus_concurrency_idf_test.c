@@ -466,7 +466,7 @@ esp_err_t i2s_new_channel(const i2s_chan_config_t *cfg, i2s_chan_handle_t *tx, i
     *(tx ? tx : rx) = calloc(1, 8);
     return ESP_OK;
 }
-void i2s_del_channel(i2s_chan_handle_t ch) { free(ch); }
+esp_err_t i2s_del_channel(i2s_chan_handle_t ch) { free(ch); return ESP_OK; }
 
 xiaotai_err_t xiaotai_button_gpio_create(const xiaotai_button_gpio_config_t *c, const xiaotai_input_t **o)
 {

@@ -69,7 +69,7 @@ int fake_ctrl_delete(const audio_codec_ctrl_if_t *ctrl);
 #define esp_codec_dev_new(cfg) ((void)(cfg), fake_handle_new())
 #define esp_codec_dev_delete fake_handle_delete
 #define esp_codec_dev_open(device, fs) ((void)(fs), ESP_CODEC_DEV_OK)
-#define esp_codec_dev_close(device) ((void)(device))
-#define esp_codec_dev_set_in_gain(device, gain) ESP_CODEC_DEV_OK
+int esp_codec_dev_close(esp_codec_dev_handle_t device);
+int esp_codec_dev_set_in_gain(esp_codec_dev_handle_t device, float gain);
 #define esp_codec_dev_set_out_vol(device, vol) ESP_CODEC_DEV_OK
 #define esp_codec_dev_set_out_mute(device, mute) ESP_CODEC_DEV_OK

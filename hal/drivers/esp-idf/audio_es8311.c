@@ -65,6 +65,7 @@ typedef struct {
     const audio_codec_data_if_t *data;
     esp_codec_dev_handle_t device;
     bool input_open, output_open, running;
+    bool codec_needs_stop, adc_needs_stop;
     bool amp_known, amp_on;
     bool aw88298, muted;
     uint8_t amp_gain_db;
@@ -360,20 +361,62 @@ static xiaotai_err_t start_codecs_direct(es8311_t *a)
     err = from_codec(a->codec->mute(a->codec, true));
     if (err == XIAOTAI_OK) a->ctrl_storage.hold_aw_power = false;
     if (err == XIAOTAI_OK) err = from_codec(a->codec->set_fs(a->codec, &out));
-    if (err == XIAOTAI_OK) err = from_codec(a->codec->enable(a->codec, true));
+    if (err == XIAOTAI_OK) {
+        a->codec_needs_stop = true;
+        err = from_codec(a->codec->enable(a->codec, true));
+    }
     if (err == XIAOTAI_OK && !a->aw88298) err = from_codec(a->codec->mute(a->codec, false));
     if (err == XIAOTAI_OK) err = from_codec(a->adc->set_fs(a->adc, &in));
-    if (err == XIAOTAI_OK) err = from_codec(a->adc->enable(a->adc, true));
+    if (err == XIAOTAI_OK) {
+        a->adc_needs_stop = true;
+        err = from_codec(a->adc->enable(a->adc, true));
+    }
     if (err == XIAOTAI_OK) err = from_codec(a->adc->set_mic_channel_gain(a->adc, adc_mic_mask(a), (float)c->mic_gain_db));
     if (err == XIAOTAI_OK) err = from_codec(a->adc->set_mic_channel_gain(a->adc, adc_ref_mask(a), ADC_REF_GAIN_DB));
     if (err == XIAOTAI_OK && a->aw88298) err = aw_shared_clock(a->ctrl);
     return err;
 }
 
-static void teardown(es8311_t *a)
+static xiaotai_err_t first_error(xiaotai_err_t first, xiaotai_err_t next)
 {
-    if (a->device) esp_codec_dev_delete(a->device);
-    if (a->adc) audio_codec_delete_codec_if(a->adc);
+    return first != XIAOTAI_OK ? first : next;
+}
+
+static xiaotai_err_t stop_codec(const audio_codec_if_t *codec, bool *needs_stop)
+{
+    if (!*needs_stop) return XIAOTAI_OK;
+    if (codec->enable(codec, false) != ESP_CODEC_DEV_OK) return XIAOTAI_FAIL;
+    *needs_stop = false;
+    return XIAOTAI_OK;
+}
+
+static xiaotai_err_t release_channel(i2s_chan_handle_t *channel)
+{
+    if (!*channel) return XIAOTAI_OK;
+    /* Device close may already have stopped one or both channels. A partial
+     * start can also leave a channel allocated but never enabled. */
+    i2s_chan_info_t info = {0};
+    esp_err_t err = i2s_channel_get_info(*channel, &info);
+    if (err == ESP_OK && info.is_enabled) err = i2s_channel_disable(*channel);
+    if (err == ESP_OK) err = i2s_del_channel(*channel);
+    if (err == ESP_OK) *channel = NULL;
+    return from_esp(err);
+}
+
+static xiaotai_err_t teardown(es8311_t *a)
+{
+    a->running = false;
+    /* esp_codec_dev_close does not forward codec->enable errors. Stop
+     * explicitly and keep the control interfaces and clocks for retry. */
+    xiaotai_err_t err = stop_codec(a->adc, &a->adc_needs_stop);
+    err = first_error(err, stop_codec(a->codec, &a->codec_needs_stop));
+    if (err != XIAOTAI_OK) return err;
+    if (a->device) {
+        if (esp_codec_dev_close(a->device) != ESP_CODEC_DEV_OK) return XIAOTAI_FAIL;
+        esp_codec_dev_delete(a->device);
+    }
+    /* Unlike I2S delete, the codec interface destructors free even on error. */
+    if (a->adc) err = from_codec(audio_codec_delete_codec_if(a->adc));
     if (a->adc_ctrl) {
         const int rc = locked_ctrl_close(a->adc_ctrl);
         if (rc != ESP_CODEC_DEV_OK) {
@@ -381,8 +424,8 @@ static void teardown(es8311_t *a)
             if (a->last_error == XIAOTAI_OK) a->last_error = XIAOTAI_FAIL;
         }
     }
-    if (a->codec) audio_codec_delete_codec_if(a->codec);
-    if (a->data) audio_codec_delete_data_if(a->data);
+    if (a->codec) err = first_error(err, from_codec(audio_codec_delete_codec_if(a->codec)));
+    if (a->data) err = first_error(err, from_codec(audio_codec_delete_data_if(a->data)));
     if (a->ctrl) {
         const int rc = locked_ctrl_close(a->ctrl);
         if (rc != ESP_CODEC_DEV_OK) {
@@ -390,9 +433,7 @@ static void teardown(es8311_t *a)
             if (a->last_error == XIAOTAI_OK) a->last_error = XIAOTAI_FAIL;
         }
     }
-    if (a->gpio) audio_codec_delete_gpio_if(a->gpio);
-    if (a->tx) i2s_del_channel(a->tx);
-    if (a->rx) i2s_del_channel(a->rx);
+    if (a->gpio) err = first_error(err, from_codec(audio_codec_delete_gpio_if(a->gpio)));
     a->device = NULL;
     a->adc = NULL;
     a->adc_ctrl = NULL;
@@ -400,15 +441,27 @@ static void teardown(es8311_t *a)
     a->data = NULL;
     a->ctrl = NULL;
     a->gpio = NULL;
-    a->tx = a->rx = NULL;
     a->resolved_adc_address = 0u;
-    a->running = false;
+    err = first_error(err, release_channel(&a->rx));
+    return first_error(err, release_channel(&a->tx));
+}
+
+static xiaotai_err_t stop_if_idle(es8311_t *a, xiaotai_err_t first)
+{
+    if (!a->input_open && !a->output_open)
+        first = first_error(first, teardown(a));
+    if (first != XIAOTAI_OK) a->last_error = first;
+    return first;
 }
 
 /* Starts the codec and both directions; the amplifier stays off. */
 static xiaotai_err_t start(es8311_t *a)
 {
     if (a->running) return XIAOTAI_OK;
+    if (a->tx || a->rx) {
+        const xiaotai_err_t pending = stop_if_idle(a, XIAOTAI_OK);
+        if (pending != XIAOTAI_OK) return pending;
+    }
     const xiaotai_audio_es8311_config_t *c = &a->config;
     if (c->amp_pin >= 0) {
         const gpio_config_t pin = {.pin_bit_mask = 1ull << c->amp_pin, .mode = GPIO_MODE_OUTPUT};
@@ -504,38 +557,16 @@ static xiaotai_err_t start(es8311_t *a)
         esp_codec_dev_sample_info_t fs = {
             .bits_per_sample = 16, .channel = 2, .sample_rate = c->rate_hz, .mclk_multiple = c->mclk_multiple,
         };
+        a->codec_needs_stop = true;
         if (esp_codec_dev_open(a->device, &fs) != ESP_CODEC_DEV_OK ||
             esp_codec_dev_set_in_gain(a->device, (float)c->mic_gain_db) != ESP_CODEC_DEV_OK)
             result = XIAOTAI_FAIL;
     }
     a->last_error = result;
-    if (result != XIAOTAI_OK) {
-        /* A channel is deleted only when stopped; on this path either may run. */
-        if (a->tx) i2s_channel_disable(a->tx);
-        if (a->rx) i2s_channel_disable(a->rx);
-        teardown(a);
-        return result;
-    }
+    if (result != XIAOTAI_OK) return stop_if_idle(a, result);
     a->running = true;
     ++a->opens;
     return XIAOTAI_OK;
-}
-
-static void stop_if_idle(es8311_t *a)
-{
-    if (a->input_open || a->output_open || !a->running) return;
-    if (a->device) {
-        esp_codec_dev_close(a->device);
-    } else {
-        (void)a->adc->enable(a->adc, false);
-        (void)a->codec->enable(a->codec, false);
-    }
-    /* A channel is deleted only when stopped (the esp_codec_dev path stopped them already). */
-    if (!a->device) {
-        i2s_channel_disable(a->tx);
-        i2s_channel_disable(a->rx);
-    }
-    teardown(a);
 }
 
 /* ---- capture ---- */
@@ -573,8 +604,10 @@ static xiaotai_err_t input_close(void *self)
 {
     es8311_t *a = self;
     a->input_open = false;
-    stop_if_idle(a);
-    return XIAOTAI_OK;
+    /* A failed mute can outlive teardown. Never touch an unopened amplifier. */
+    xiaotai_err_t err = XIAOTAI_OK;
+    if (!a->output_open && !a->amp_known && a->opens > 0u) err = set_amp(a, false);
+    return stop_if_idle(a, err);
 }
 
 static xiaotai_err_t input_set_gain(void *self, int8_t gain_db)
@@ -677,10 +710,10 @@ static size_t output_flush_frames(void *self)
 static xiaotai_err_t output_close(void *self)
 {
     es8311_t *a = of_output(self);
-    const xiaotai_err_t err = set_amp(a, false);
+    xiaotai_err_t err = XIAOTAI_OK;
+    if (a->output_open || !a->amp_known || a->amp_on) err = set_amp(a, false);
     a->output_open = false;
-    stop_if_idle(a);
-    return err;
+    return stop_if_idle(a, err);
 }
 
 static void output_stats(void *self, xiaotai_audio_stats_t *stats)
@@ -799,7 +832,8 @@ static void report_pair(const xiaotai_audio_input_t *input, xiaotai_hal_write_fn
              "capture overruns %u errors %u, playback underruns %u errors %u",
              a->aw88298 ? "aw88298" : "es8311",
              (unsigned)(a->config.address ? a->config.address : ES8311_CODEC_DEFAULT_ADDR >> 1), adc,
-             a->config.i2s_port, (unsigned)a->config.rate_hz, (unsigned)capture_slots(a), a->running ? "running" : "stopped", (unsigned)a->opens,
+             a->config.i2s_port, (unsigned)a->config.rate_hz, (unsigned)capture_slots(a),
+             a->running ? "running" : (a->tx || a->rx) ? "cleanup pending" : "stopped", (unsigned)a->opens,
              (unsigned)a->last_error, (unsigned)a->rx_overruns, (unsigned)a->rx_errors,
              (unsigned)a->tx_underruns, (unsigned)a->tx_errors);
     write(ctx, line);

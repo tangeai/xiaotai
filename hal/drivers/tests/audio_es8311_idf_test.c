@@ -26,10 +26,23 @@ static void *part;
 static unsigned handles;
 static struct {
     unsigned writes, delays, configs;
-    bool level;
+    bool level, applied;
     esp_err_t gpio_error;
     xiaotai_err_t board_error;
 } amp;
+
+typedef struct {
+    i2s_chan_handle_t handle;
+    bool enabled;
+    esp_err_t enable_error, info_error, disable_error, delete_error;
+    unsigned disables, deletes;
+} channel_t;
+
+static struct {
+    channel_t tx, rx;
+    bool fail_gain, fail_close, leave_tx_running, fail_adc_stop, fail_codec_stop, fail_codec_delete;
+    unsigned closes, adc_stops, codec_stops;
+} fault;
 
 void *xiaotai_mem_calloc(xiaotai_mem_kind_t kind, size_t count, size_t size)
 {
@@ -155,7 +168,21 @@ static struct {
 } adc_gain;
 
 static int fake_codec_mute(const audio_codec_if_t *h, bool muted) { (void)h; (void)muted; return ESP_CODEC_DEV_OK; }
-static int fake_codec_enable(const audio_codec_if_t *h, bool enabled) { (void)h; (void)enabled; return ESP_CODEC_DEV_OK; }
+static int fake_codec_enable(const audio_codec_if_t *h, bool enabled)
+{
+    assert(h);
+    if (enabled) return ESP_CODEC_DEV_OK;
+    ++fault.codec_stops;
+    return fault.fail_codec_stop ? ESP_CODEC_DEV_WRITE_FAIL : ESP_CODEC_DEV_OK;
+}
+
+static int fake_adc_enable(const audio_codec_if_t *h, bool enabled)
+{
+    assert(h);
+    if (enabled) return ESP_CODEC_DEV_OK;
+    ++fault.adc_stops;
+    return fault.fail_adc_stop ? ESP_CODEC_DEV_WRITE_FAIL : ESP_CODEC_DEV_OK;
+}
 static int fake_codec_set_fs(const audio_codec_if_t *h, esp_codec_dev_sample_info_t *fs) { (void)h; (void)fs; return ESP_CODEC_DEV_OK; }
 static int fake_codec_set_vol(const audio_codec_if_t *h, float db) { (void)h; (void)db; return ESP_CODEC_DEV_OK; }
 
@@ -193,9 +220,12 @@ static int aw_mute(const audio_codec_if_t *h, bool muted)
 
 static int aw_enable(const audio_codec_if_t *h, bool on)
 {
-    assert(h && aw.muted);
-    if (on) ++aw.enables;
-    return ESP_CODEC_DEV_OK;
+    assert(h);
+    if (on) {
+        assert(aw.muted);
+        ++aw.enables;
+    }
+    return fake_codec_enable(h, on);
 }
 
 static int aw_set_fs(const audio_codec_if_t *h, esp_codec_dev_sample_info_t *fs)
@@ -253,17 +283,87 @@ const audio_codec_if_t *fake_es8311_new(es8311_codec_cfg_t *cfg)
 const audio_codec_if_t *fake_es7210_new(es7210_codec_cfg_t *cfg)
 {
     (void)cfg;
-    return fake_codec_alloc();
+    audio_codec_if_t *adc = fake_codec_alloc();
+    adc->enable = fake_adc_enable;
+    return adc;
+}
+
+int esp_codec_dev_set_in_gain(esp_codec_dev_handle_t device, float gain)
+{
+    (void)gain;
+    assert(device);
+    return fault.fail_gain ? ESP_CODEC_DEV_WRITE_FAIL : ESP_CODEC_DEV_OK;
+}
+
+int esp_codec_dev_close(esp_codec_dev_handle_t device)
+{
+    assert(device);
+    ++fault.closes;
+    if (fault.fail_close) return ESP_CODEC_DEV_DRV_ERR;
+    /* The SDK normally stops both channels, but can hide a failed stop. */
+    if (!fault.leave_tx_running) fault.tx.enabled = false;
+    fault.rx.enabled = false;
+    return ESP_CODEC_DEV_OK;
+}
+
+int audio_codec_delete_codec_if(const audio_codec_if_t *codec)
+{
+    fake_handle_delete(codec); /* SDK frees the interface even if its close failed. */
+    return fault.fail_codec_delete ? ESP_CODEC_DEV_WRITE_FAIL : ESP_CODEC_DEV_OK;
 }
 
 esp_err_t i2s_new_channel(const i2s_chan_config_t *cfg, i2s_chan_handle_t *tx, i2s_chan_handle_t *rx)
 {
     assert(cfg && (!!tx != !!rx));
-    *(tx ? tx : rx) = fake_handle_new();
+    if (tx) assert(!fault.tx.handle && !fault.rx.handle);
+    channel_t *ch = tx ? &fault.tx : &fault.rx;
+    assert(!ch->handle);
+    *(tx ? tx : rx) = ch->handle = fake_handle_new();
     return ESP_OK;
 }
 
-void i2s_del_channel(i2s_chan_handle_t channel) { fake_handle_delete(channel); }
+static channel_t *lookup(i2s_chan_handle_t channel)
+{
+    assert(channel && (channel == fault.tx.handle || channel == fault.rx.handle));
+    return channel == fault.tx.handle ? &fault.tx : &fault.rx;
+}
+
+esp_err_t i2s_channel_enable(i2s_chan_handle_t channel)
+{
+    channel_t *ch = lookup(channel);
+    if (ch->enable_error) return ch->enable_error;
+    ch->enabled = true;
+    return ESP_OK;
+}
+
+esp_err_t i2s_channel_get_info(i2s_chan_handle_t channel, i2s_chan_info_t *info)
+{
+    channel_t *ch = lookup(channel);
+    if (ch->info_error) return ch->info_error;
+    info->is_enabled = ch->enabled;
+    return ESP_OK;
+}
+
+esp_err_t i2s_channel_disable(i2s_chan_handle_t channel)
+{
+    channel_t *ch = lookup(channel);
+    assert(ch->enabled);
+    ++ch->disables;
+    if (ch->disable_error) return ch->disable_error;
+    ch->enabled = false;
+    return ESP_OK;
+}
+
+esp_err_t i2s_del_channel(i2s_chan_handle_t channel)
+{
+    channel_t *ch = lookup(channel);
+    ++ch->deletes;
+    if (ch->enabled) return ESP_ERR_INVALID_STATE;
+    if (ch->delete_error) return ch->delete_error;
+    fake_handle_delete(channel);
+    ch->handle = NULL;
+    return ESP_OK;
+}
 
 esp_err_t gpio_config(const gpio_config_t *config)
 {
@@ -277,6 +377,7 @@ esp_err_t gpio_set_level(int pin, uint32_t level)
     assert(pin == AMP_PIN && amp.configs == 1);
     ++amp.writes;
     amp.level = level;
+    if (amp.gpio_error == ESP_OK) amp.applied = level;
     return amp.gpio_error;
 }
 
@@ -285,6 +386,7 @@ static xiaotai_err_t board_amp(void *ctx, bool on)
     assert(ctx == &amp && !amp.configs);
     ++amp.writes;
     amp.level = on;
+    if (amp.board_error == XIAOTAI_OK) amp.applied = on;
     return amp.board_error;
 }
 
@@ -759,8 +861,186 @@ static void aw_pair(void)
     }
 }
 
+static void capture_amp_retry(bool board)
+{
+    memset(&fault, 0, sizeof(fault));
+    create(board ? -1 : AMP_PIN, false, board);
+    assert(in->close(in->self) == XIAOTAI_OK && !amp.configs && !amp.writes);
+    assert(in->open(in->self) == XIAOTAI_OK);
+    assert(out->open(out->self) == XIAOTAI_OK);
+    assert(out->set_enabled(out->self, true) == XIAOTAI_OK && amp.applied);
+
+    amp.board_error = XIAOTAI_ERR_TIMEOUT;
+    amp.gpio_error = ESP_ERR_TIMEOUT;
+    assert(out->close(out->self) == XIAOTAI_ERR_TIMEOUT && handles && amp.writes == 3);
+    assert(in->close(in->self) == XIAOTAI_ERR_TIMEOUT && !handles && amp.writes == 4);
+    assert(in->close(in->self) == XIAOTAI_ERR_TIMEOUT && amp.writes == 5);
+    assert(!amp.level && amp.applied);
+    check_error(XIAOTAI_ERR_TIMEOUT);
+
+    amp.board_error = XIAOTAI_OK;
+    amp.gpio_error = ESP_OK;
+    assert(in->close(in->self) == XIAOTAI_OK && amp.writes == 6 && !amp.applied);
+    assert(in->close(in->self) == XIAOTAI_OK && amp.writes == 6);
+    assert(fault.closes == 1 && fault.rx.deletes == 1 && fault.tx.deletes == 1);
+    finish();
+}
+
+static void aw_capture_amp_retry(bool fail_stop)
+{
+    memset(&fault, 0, sizeof(fault));
+    reset_aw();
+    const xiaotai_audio_aw88298_config_t c = speaker_config();
+    assert(xiaotai_audio_aw88298_create(&c, &in, &out) == XIAOTAI_OK);
+    assert(in->open(in->self) == XIAOTAI_OK);
+    assert(out->open(out->self) == XIAOTAI_OK);
+    assert(out->set_enabled(out->self, true) == XIAOTAI_OK && !aw.muted);
+    aw.fail_mute = true;
+    fault.fail_codec_stop = fail_stop;
+    assert(out->close(out->self) == XIAOTAI_FAIL && !fault.codec_stops);
+    assert(in->close(in->self) == XIAOTAI_FAIL && !aw.muted);
+    assert(fault.codec_stops == 1 && (handles != 0) == fail_stop);
+
+    /* Only a failed hard stop leaves a live codec to mute on retry. */
+    aw.fail_mute = fault.fail_codec_stop = false;
+    assert(in->close(in->self) == XIAOTAI_OK && !handles && aw.muted == fail_stop);
+    assert(fault.codec_stops == (fail_stop ? 2u : 1u) && fault.adc_stops == 1);
+    assert(fault.rx.deletes == 1 && fault.tx.deletes == 1);
+    finish();
+}
+
+static void device_close_retry(void)
+{
+    memset(&fault, 0, sizeof(fault));
+    create(-1, false, true);
+    assert(in->open(in->self) == XIAOTAI_OK);
+    assert(out->open(out->self) == XIAOTAI_OK);
+    assert(out->set_enabled(out->self, true) == XIAOTAI_OK);
+    fault.fail_close = true;
+    assert(out->close(out->self) == XIAOTAI_OK && !amp.level && !fault.closes);
+    const unsigned live = handles;
+    assert(in->close(in->self) == XIAOTAI_FAIL);
+    assert(fault.closes == 1 && handles == live);
+    check_error(XIAOTAI_FAIL);
+    xiaotai_audio_es8311_report(in, check_report, "cleanup pending");
+    assert(out->set_volume(out->self, 50) == XIAOTAI_ERR_INVALID_STATE);
+    assert(out->open(out->self) == XIAOTAI_FAIL && fault.closes == 2 && handles == live);
+    fault.fail_close = false;
+    assert(in->close(in->self) == XIAOTAI_OK && !handles && fault.closes == 3);
+    assert(!fault.tx.disables && !fault.rx.disables);
+    assert(out->open(out->self) == XIAOTAI_OK);
+    fault.fail_codec_stop = true;
+    assert(out->close(out->self) == XIAOTAI_FAIL && fault.closes == 3 && handles == live);
+    fault.fail_codec_stop = false;
+    fault.fail_codec_delete = true;
+    assert(out->close(out->self) == XIAOTAI_FAIL && !handles);
+    finish();
+}
+
+static void channel_retry(void)
+{
+    memset(&fault, 0, sizeof(fault));
+    create(-1, false, true);
+    assert(out->open(out->self) == XIAOTAI_OK);
+    assert(in->open(in->self) == XIAOTAI_OK);
+    assert(out->set_enabled(out->self, true) == XIAOTAI_OK);
+    assert(in->close(in->self) == XIAOTAI_OK && amp.level && !fault.closes);
+    fault.leave_tx_running = true;
+    fault.tx.disable_error = ESP_ERR_TIMEOUT;
+    fault.rx.delete_error = ESP_ERR_NO_MEM;
+    /* The RX slave is released first, so its error takes precedence. */
+    assert(out->close(out->self) == XIAOTAI_ERR_NO_MEM && !amp.level);
+    check_error(XIAOTAI_ERR_NO_MEM);
+    assert(handles == 2 && fault.tx.enabled && !fault.tx.deletes && fault.rx.deletes == 1);
+    fault.tx.disable_error = ESP_OK;
+    assert(in->open(in->self) == XIAOTAI_ERR_NO_MEM && handles == 1 && !fault.tx.handle);
+    assert(fault.closes == 1 && fault.tx.disables == 2 && !fault.rx.disables);
+    fault.rx.delete_error = ESP_OK;
+    assert(in->open(in->self) == XIAOTAI_OK && fault.tx.deletes == 1 && fault.rx.deletes == 3);
+    fault.leave_tx_running = false;
+    fault.tx.info_error = ESP_ERR_TIMEOUT;
+    assert(in->close(in->self) == XIAOTAI_ERR_TIMEOUT && handles == 1);
+    assert(fault.tx.deletes == 1 && !fault.rx.handle);
+    fault.tx.info_error = ESP_OK;
+    assert(in->close(in->self) == XIAOTAI_OK && !handles && fault.tx.disables == 2);
+
+    assert(out->open(out->self) == XIAOTAI_OK);
+    amp.board_error = XIAOTAI_ERR_NOT_FOUND;
+    fault.tx.delete_error = ESP_ERR_TIMEOUT;
+    assert(out->close(out->self) == XIAOTAI_ERR_NOT_FOUND && handles == 1);
+    check_error(XIAOTAI_ERR_NOT_FOUND);
+    amp.board_error = XIAOTAI_OK;
+    assert(out->close(out->self) == XIAOTAI_ERR_TIMEOUT && handles == 1);
+    fault.tx.delete_error = ESP_OK;
+    finish();
+}
+
+static void failed_start_retry(void)
+{
+    memset(&fault, 0, sizeof(fault));
+    create(-1, false, true);
+    fault.rx.enable_error = ESP_ERR_NO_MEM;
+    fault.tx.disable_error = ESP_ERR_TIMEOUT;
+    assert(out->open(out->self) == XIAOTAI_ERR_NO_MEM && !amp.level);
+    check_error(XIAOTAI_ERR_NO_MEM);
+    assert(!fault.rx.disables && !fault.rx.handle && handles == 1);
+    fault.rx.enable_error = ESP_OK;
+    assert(out->open(out->self) == XIAOTAI_ERR_TIMEOUT && handles == 1);
+    fault.tx.disable_error = ESP_OK;
+    fault.fail_gain = fault.fail_close = true;
+    assert(in->open(in->self) == XIAOTAI_FAIL && fault.closes == 1 && handles);
+    fault.fail_gain = fault.fail_close = false;
+    assert(in->open(in->self) == XIAOTAI_OK && fault.closes == 2);
+    assert(in->close(in->self) == XIAOTAI_OK && !handles);
+    finish();
+}
+
+static void direct_close_retry(void)
+{
+    memset(&fault, 0, sizeof(fault));
+    reset_aw();
+    const xiaotai_audio_aw88298_config_t c = speaker_config();
+    assert(xiaotai_audio_aw88298_create(&c, &in, &out) == XIAOTAI_OK);
+    assert(out->open(out->self) == XIAOTAI_OK);
+    assert(out->set_enabled(out->self, true) == XIAOTAI_OK && !aw.muted);
+    fault.fail_adc_stop = true;
+    assert(out->close(out->self) == XIAOTAI_FAIL && aw.muted && handles);
+    assert(fault.adc_stops == 1 && fault.codec_stops == 1);
+    fault.fail_adc_stop = false;
+    fault.rx.disable_error = ESP_ERR_TIMEOUT;
+    assert(out->close(out->self) == XIAOTAI_ERR_TIMEOUT);
+    assert(fault.adc_stops == 2 && fault.codec_stops == 1 && !fault.rx.deletes);
+    fault.rx.disable_error = ESP_OK;
+    assert(out->close(out->self) == XIAOTAI_OK && !handles);
+    assert(fault.tx.disables == 1 && fault.tx.deletes == 1 && fault.rx.deletes == 1);
+
+    reset_aw();
+    adc_gain.fail_mask = ES7210_SEL_MIC3;
+    fault.fail_codec_stop = true;
+    assert(in->open(in->self) == XIAOTAI_FAIL && handles && aw.muted);
+    assert(in->close(in->self) == XIAOTAI_FAIL && fault.adc_stops == 3);
+    fault.fail_codec_stop = false;
+    memset(&adc_gain, 0, sizeof(adc_gain));
+    assert(in->open(in->self) == XIAOTAI_OK && aw.muted);
+    assert(out->open(out->self) == XIAOTAI_OK);
+    assert(out->set_enabled(out->self, true) == XIAOTAI_OK && !aw.muted);
+    aw.fail_mute = true;
+    assert(out->close(out->self) == XIAOTAI_FAIL && !aw.muted && handles);
+    aw.fail_mute = false;
+    assert(in->close(in->self) == XIAOTAI_OK && aw.muted && !handles);
+    finish();
+}
+
 int main(void)
 {
+    capture_amp_retry(true);
+    capture_amp_retry(false);
+    aw_capture_amp_retry(true);
+    aw_capture_amp_retry(false);
+    device_close_retry();
+    channel_retry();
+    failed_start_retry();
+    direct_close_retry();
     aw_pair();
     enable_retry(false, false, ESP_FAIL, XIAOTAI_FAIL);
     enable_retry(false, true, ESP_ERR_TIMEOUT, XIAOTAI_ERR_TIMEOUT);
