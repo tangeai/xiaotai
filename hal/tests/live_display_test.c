@@ -1377,18 +1377,7 @@ static void run_rollback_and_retry(void)
     assert(g.backlight_off_calls == 1 && g.last_backlight == 0U);
     s_key.poll = stub_key_poll;
 
-    /* 11. Boot 20x10ms key selftest catches raw hardware event (even unmapped CLICK) -> rollback + backlight off. */
-    g.backlight_off_calls = 0;
-    g.key_poll_calls = 0;
-    g.selftest_fault_poll = 5;
-    g.selftest_fault_bits = XIAOTAI_INPUT_CLICK;
-    expect_prepare_fail(XIAOTAI_FAIL);
-    assert(g.key_poll_calls == 20);
-    assert(g.backlight_off_calls == 1 && g.last_backlight == 0U);
-    g.selftest_fault_poll = 0;
-    g.selftest_fault_bits = 0U;
-
-    /* 12. Background touch sampler task creation failure -> rollback backlight off + free DMA strip. */
+    /* 11. Background touch sampler task creation failure -> rollback backlight off + free DMA strip. */
     g.backlight_off_calls = 0;
     g.key_poll_calls = 0;
     s_fail_task_create = true;
@@ -1397,7 +1386,10 @@ static void run_rollback_and_retry(void)
     assert(g.backlight_off_calls == 1 && g.last_backlight == 0U);
     s_fail_task_create = false;
 
-    /* 13. Clean retry succeeds and callbacks work. */
+    /* 12. A complete tap during the boot polls does not abort the retry or mute the next press. */
+    g.next_key_raw = XIAOTAI_INPUT_PRESSED;
+    g.selftest_fault_poll = 12;
+    g.selftest_fault_bits = XIAOTAI_INPUT_RELEASED | XIAOTAI_INPUT_CLICK;
     g.present_calls = 0;
     g.clear_calls = 0;
     g.backlight_calls = 0;
@@ -1786,19 +1778,27 @@ static void run_multi_key_no_touch(void)
     xiaotai_hal_live_test_stop();
     assert(xiaotai_mem_host_outstanding() == 0);
 
-    /* 7E. Boot selftest catches raw fault on new key (aux2) -> fails and rolls back cleanly. */
+    /* 7E. A press on the last boot poll suppresses only its matching release. */
     g.mode7_inputs = call_and_aux2;
     g.mode7_input_count = sizeof(call_and_aux2) / sizeof(call_and_aux2[0]);
     reset_mode7_counters();
-    g.aux2_selftest_fault_poll = 7;
+    g.aux2_selftest_fault_poll = 20;
     g.aux2_selftest_fault_bits = XIAOTAI_INPUT_PRESSED;
 
     needs = s_needs_sentinel;
     out = make_display_sentinel();
-    const xiaotai_live_display_t sentinel = out;
-    assert(xiaotai_hal_live_prepare(&needs, &out) == XIAOTAI_FAIL);
-    assert(needs == s_needs_sentinel && display_equals(&out, &sentinel));
-    assert(g.aux2_poll_calls == 20 && g.backlight_off_calls == 1 && xiaotai_mem_host_outstanding() == 0);
+    assert(xiaotai_hal_live_prepare(&needs, &out) == XIAOTAI_OK);
+    assert(g.aux2_poll_calls == 20 && g.backlight_off_calls == 0);
+    assert(out.poll(&in) == XIAOTAI_OK && in.keys == 0U);
+    g.next_call_raw = XIAOTAI_INPUT_PRESSED;
+    g.next_aux2_raw = XIAOTAI_INPUT_RELEASED;
+    assert(out.poll(&in) == XIAOTAI_OK && in.keys == XIAOTAI_LIVE_KEY_CALL_PRESSED);
+    g.next_aux2_raw = XIAOTAI_INPUT_PRESSED;
+    assert(out.poll(&in) == XIAOTAI_OK && in.keys == XIAOTAI_LIVE_KEY_AUX2_PRESSED);
+    g.next_aux2_raw = XIAOTAI_INPUT_RELEASED;
+    assert(out.poll(&in) == XIAOTAI_OK && in.keys == XIAOTAI_LIVE_KEY_AUX2_RELEASED);
+    xiaotai_hal_live_test_stop();
+    assert(xiaotai_mem_host_outstanding() == 0);
 
     /* 7F. Unusable user key slot (poll == NULL) is rejected and never misreported as available. */
     static const xiaotai_input_t *const main_and_bad_call[] = {&s_key, &s_key_call_unusable};
@@ -1808,6 +1808,7 @@ static void run_multi_key_no_touch(void)
 
     needs = s_needs_sentinel;
     out = make_display_sentinel();
+    const xiaotai_live_display_t sentinel = out;
     assert(xiaotai_hal_live_prepare(&needs, &out) == XIAOTAI_ERR_NOT_SUPPORTED);
     assert(needs == s_needs_sentinel && display_equals(&out, &sentinel));
     assert(g.backlight_off_calls == 1 && xiaotai_mem_host_outstanding() == 0);

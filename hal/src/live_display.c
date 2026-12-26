@@ -127,6 +127,7 @@ static atomic_uint s_touch_y = 0U;
 
 /* What poll() still owes its caller; guarded by s_poll_busy. */
 static uint32_t s_held_keys;  /* key edges read together with a touch error */
+static uint32_t s_boot_pressed; /* pressed bits still down at the end of boot polling */
 static bool s_delivered_down; /* touch state in the last delivered sample */
 
 static size_t strip_alignment(uint8_t buffer_align)
@@ -408,6 +409,10 @@ static uint32_t map_key_edges(const xiaotai_input_t *key, uint32_t pressed_bit, 
 {
     if (!key || !key->poll) return 0U;
     const uint32_t raw = key->poll(key->self);
+    if ((s_boot_pressed & pressed_bit) && (raw & (XIAOTAI_INPUT_PRESSED | XIAOTAI_INPUT_RELEASED))) {
+        s_boot_pressed &= ~pressed_bit;
+        if (raw & XIAOTAI_INPUT_RELEASED) return 0U;
+    }
     uint32_t mapped = 0U;
     if ((raw & XIAOTAI_INPUT_PRESSED) != 0U) mapped |= pressed_bit;
     if ((raw & XIAOTAI_INPUT_RELEASED) != 0U) mapped |= released_bit;
@@ -493,15 +498,18 @@ static xiaotai_err_t prepare_keys(const xiaotai_input_t *const *keys, size_t cou
     }
     if (!any) return XIAOTAI_OK;
 
-    /* Untouched boot key check on raw hardware bits (20 x 10 ms). */
-    uint32_t raw_events = 0U;
+    /* Drain startup gestures (20 x 10 ms). A button edge is not a hardware failure. */
+    s_boot_pressed = 0U;
     for (unsigned poll = 0U; poll < LIVE_KEY_SELFTEST_POLLS; ++poll) {
         for (size_t i = 0U; i < count; ++i) {
-            if (keys[i]) raw_events |= keys[i]->poll(keys[i]->self);
+            if (!keys[i]) continue;
+            const uint32_t raw = keys[i]->poll(keys[i]->self);
+            if (raw & XIAOTAI_INPUT_PRESSED) s_boot_pressed |= s_key_specs[i].pressed_bit;
+            if (raw & XIAOTAI_INPUT_RELEASED) s_boot_pressed &= ~s_key_specs[i].pressed_bit;
         }
         xiaotai_delay_ms(XIAOTAI_INPUT_POLL_MS);
     }
-    return raw_events != 0U ? XIAOTAI_FAIL : XIAOTAI_OK;
+    return XIAOTAI_OK;
 }
 
 xiaotai_err_t xiaotai_hal_live_prepare(uint32_t *available_needs, xiaotai_live_display_t *out)
