@@ -784,6 +784,42 @@ class WiringTests(unittest.TestCase):
             with self.assertRaises(gen.ConfigError):
                 gen.render(REPO, self.manifest(board), P4_PRODUCT)
 
+    def test_spi_backlight_and_shared_clock_amplifier_follow_product_selection(self):
+        board = gen.read_json(SZPI_BOARD)
+        wiring, parts = board["wiring"], board["peripherals"]
+        devices = wiring["devices"]
+        del devices["gpio_expander"], devices["camera"]["power_pin"]
+        wiring["hooks"] = ["init", "camera_power", "backlight"]
+        parts["display"].update(part="ILI9342C", width=240, height=320)
+        parts["speaker"]["part"] = "AW88298"
+        devices["display"] = dict(driver="ili9342c", cs_pin=42, dc_pin=39, reset_pin=-1,
+                                  backlight_pin=-1, swap_xy=True, transfer_pixels=3200, touch_address=56)
+        devices["audio"] = dict(driver="aw88298", amp_gain_db=15, mic_gain_db=30)
+        devices["adc"] = dict(driver="es7210", addresses=[65, 64], tdm_slots=4, mic_slot=0, reference_slot=1)
+        path = self.manifest(board)
+        path.with_name("board_hooks.c").write_text("/* fixture */", encoding="ascii")
+        headless = path.with_name("product.json")
+        product = copy.deepcopy(HOST_PRODUCT)
+        product["interaction"].update(profile="headless-key", layout="none")
+        headless.write_text(json.dumps(product))
+        for selected in (P4_PRODUCT, REPO / "products/doorbell/product.json", headless):
+            with self.subTest(product=selected):
+                code = gen.render(REPO, path, selected)["xiaotai_board_gen.c"].decode()
+                self.assertNotIn("es8311", code)
+                for token in ("xiaotai_audio_aw88298_create(&audio, &s_audio_input, &s_audio_output)",
+                              "xiaotai_audio_aw88298_report(s_audio_input,", ".amp_gain_db = 15,",
+                              ".adc_addresses = {65, 64},", ".adc_address_count = 2,", ".mic_slot = 0,",
+                              ".reference_slot = 1,", "xiaotai_board_hook_init(s_i2c)"):
+                    self.assertIn(token, code)
+                if selected == headless:
+                    self.assertNotRegex(code, "ili9342c|backlight|touch_bus|camera_power")
+                else:
+                    for token in ("xiaotai_display_ili9342c_create(&display, &s_display)",
+                                  ".backlight = xiaotai_board_hook_backlight,", ".backlight_ctx = s_i2c,",
+                                  ".touch_bus = s_i2c,", ".touch_reset_pin = -1,", ".native_width = 320,",
+                                  ".native_height = 240,", ".power = xiaotai_board_hook_camera_power,"):
+                        self.assertIn(token, code)
+
     def test_hooks_are_explicit_and_staged_only_when_requested(self):
         self.board["wiring"].update(hooks=["init", "amp"])
         self.board["wiring"]["devices"]["audio"]["amp_pin"] = -1

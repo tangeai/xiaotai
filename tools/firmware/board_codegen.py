@@ -264,7 +264,7 @@ def render(board, quote):
     if "touch" in devices:
         factories["touch"] = ("touch_" + devices["touch"]["driver"], ["touch"])
     if "audio" in devices:
-        factories["audio"] = ("audio_es8311", ["audio_input", "audio_output"])
+        factories["audio"] = ("audio_" + devices["audio"]["driver"], ["audio_input", "audio_output"])
     if network:
         factories["network"] = ("network_wifi" if network == "wifi" else "coprocessor_hosted", ["network"])
     if "camera" in devices:
@@ -442,6 +442,8 @@ def render(board, quote):
                     spec["cs_pin"] = -1  # selected through the hook above
                 if spec.pop("backlight_mode", None):
                     spec["backlight_hz"] = 0  # a level, not PWM
+                if "backlight" in hooks:
+                    spec.update(backlight="xiaotai_board_hook_backlight", backlight_ctx="s_i2c")
             if "touch_address" in spec:
                 spec["touch_bus"] = "s_i2c"
         elif role == "touch":
