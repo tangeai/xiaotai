@@ -22,10 +22,10 @@ endif()
 xiaotai_host_test(api SOURCES api_test.c LINK xiaotai_api)
 xiaotai_host_test(net_ota_offer SOURCES cloud_ota_offer_test.c ../src/cloud_ota_offer.c
     LINK xiaotai_json INCLUDE_ONLY xiaotai_api xiaotai_port)
-foreach(ota_case net_cloud_ota net_cloud_ota_no_config)
-    xiaotai_host_test(${ota_case} SOURCES cloud_ota_test.c ../src/cloud_service.c ../src/cloud_ota.c
+foreach(suffix "" "_no_config")
+    xiaotai_host_test(net_cloud_ota${suffix} SOURCES cloud_ota_test.c ../src/cloud_service.c ../src/cloud_ota.c
         ../src/cloud_ota_http.c ../src/cloud_ota_offer.c LINK xiaotai_api pthread)
-    target_compile_definitions(${ota_case} PRIVATE XIAOTAI_CLOUD_OTA=1)
+    target_compile_definitions(net_cloud_ota${suffix} PRIVATE XIAOTAI_CLOUD_OTA=1)
 endforeach()
 target_compile_definitions(net_cloud_ota_no_config PRIVATE TEST_OTA_NO_CONFIG=1)
 target_compile_definitions(net_cloud_ota PRIVATE
