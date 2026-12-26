@@ -481,6 +481,29 @@ class WiringTests(unittest.TestCase):
         self.path.write_text(json.dumps(board), encoding="utf-8")
         return self.path
 
+    def test_isolated_call_and_room_link_cloud_components(self):
+        def components(path):
+            cmake = gen.render(REPO, SZPI_BOARD, path)[gen.CMAKE_NAME].decode()
+            return set(re.search(r"set\(XIAOTAI_COMPONENTS\n([^)]*)\)", cmake).group(1).split())
+
+        cloud = {"xiaotai_api", "xiaotai_discovery", "xiaotai_signaling"}
+        required = cloud | {"xiaotai_json", "xiaotai_media", "xiaotai_call"}
+        self.assertLessEqual(required | {"xiaotai_intercom"}, components(REPO / "products/doorbell/product.json"))
+        path = self.path.with_name("product.json")
+        for feature in ("call", "room", "ai_talk"):
+            with self.subTest(feature=feature):
+                product = copy.deepcopy(HOST_PRODUCT)
+                product["required_features"] = [feature]
+                product["interaction"].update(profile="headless-key", layout="none")
+                path.write_text(json.dumps(product), encoding="utf-8")
+                selected = components(path)
+                if feature == "ai_talk":
+                    self.assertTrue(selected.isdisjoint(cloud | {"xiaotai_call", "xiaotai_intercom"}))
+                    self.assertIn("xiaotai_json", selected)
+                else:
+                    self.assertLessEqual(required, selected)
+                    self.assertEqual("xiaotai_intercom" in selected, feature == "room")
+
     def test_button_gpio_conflict_precedes_driver_selection(self):
         board = gen.read_json(P4_BOARD)
         devices = board["wiring"]["devices"]

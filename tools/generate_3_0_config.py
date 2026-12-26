@@ -672,14 +672,16 @@ def render(root: Path, board_path: Path, product_path: Path, *, tirtc=False,
         flags = {name: name in product["features"] for name in product_registry.FEATURE_CAPABILITIES}
     if isolated:
         shared = product_build.components(product)
-        selected = {"xiaotai_port", "xiaotai_hal", "xiaotai_hal_drivers", "xiaotai_hal_hosted",
-                    "xiaotai_hal_camera", *shared}
+        selected = {"xiaotai_port", "xiaotai_hal", "xiaotai_hal_hosted", "xiaotai_hal_camera", *shared}
+        # IDF must register all link dependencies even when a board capability is absent.
+        required = {"xiaotai_hal_drivers"}
         if selected & {"xiaotai_call", "xiaotai_intercom"}:
-            selected.update(("xiaotai_media", "xiaotai_rtc"))
+            # Intercom shares the call worker. Both require the full cloud API.
+            required.update(("xiaotai_call", "xiaotai_media", "xiaotai_rtc", "xiaotai_api",
+                             "xiaotai_json", "xiaotai_discovery", "xiaotai_signaling"))
         if selected & {"xiaotai_ai_chat", "xiaotai_contacts"}:
             selected.add("xiaotai_json")
-        components = [c for c, wanted in COMPONENTS if c in selected and
-                      (wanted(facts) or c == "xiaotai_hal_drivers")]
+        components = [c for c, wanted in COMPONENTS if c in required or (c in selected and wanted(facts))]
         flags["display"] = "display" in facts.caps
         flags["color"] = board["peripherals"].get("display", {}).get("kind") == "color-lcd"
     values += tuple(("ENABLE_" + k.upper(), str(int(v))) for k, v in flags.items())
