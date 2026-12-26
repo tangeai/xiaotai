@@ -148,12 +148,14 @@ xiaotai_err_t __wrap_xiaotai_task_create(const xiaotai_task_config_t *cfg, xiaot
     if (cfg && cfg->name) {
         if (!strcmp(cfg->name, "cloud_renew")) {
             assert(cfg->stack == XIAOTAI_MEM_BULK);
+            assert(cfg->stack_bytes == (atomic_load(&mock_has_external) ? 12288U : 6144U));
             atomic_fetch_add(&cloud_renew_creates, 1U);
         } else if (!strcmp(cfg->name, "bind_guest")) {
             assert(cfg->stack == XIAOTAI_MEM_BULK);
             atomic_fetch_add(&bind_guest_creates, 1U);
         } else if (!strcmp(cfg->name, "room_renew")) {
             assert(cfg->stack == XIAOTAI_MEM_BULK);
+            assert(cfg->stack_bytes == 12288U);
             atomic_fetch_add(&room_renew_creates, 1U);
         } else if (!strcmp(cfg->name, "cloud_rtc")) {
             assert(cfg->stack == XIAOTAI_MEM_BULK);
@@ -1447,6 +1449,11 @@ static void bulk_heap_allocations(void)
 
     /* 0. OOM rollback for Session header (1st) and SessionData (2nd): 0 leaks */
     const int64_t live_before_session_oom = xiaotai_mem_host_outstanding();
+    atomic_store(&mock_has_external, true);
+    assert(!xiaotai_cloud_service_session_create(&config, &s) && s);
+    release(&s);
+    atomic_store(&mock_has_external, false);
+    assert(xiaotai_mem_host_outstanding() == live_before_session_oom);
     for (unsigned nth = 1U; nth <= 2U; ++nth) {
         xiaotai_mem_host_fail_nth(nth);
         assert(xiaotai_cloud_service_session_create(&config, &s) == XIAOTAI_ERR_NO_MEM && !s);
