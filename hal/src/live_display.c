@@ -432,7 +432,7 @@ static xiaotai_err_t live_display_poll(xiaotai_live_input_t *out)
 
     xiaotai_live_input_t sample = {0};
     xiaotai_err_t touch_err = XIAOTAI_OK;
-    if (s_touch || (s_display && s_display->read_touch)) {
+    if (atomic_load_explicit(&s_touch_running, memory_order_acquire)) {
         touch_err = read_touch_snapshot(&sample.down, &sample.x, &sample.y);
     }
     const bool held = s_held_keys != 0U;
@@ -548,7 +548,7 @@ xiaotai_err_t xiaotai_hal_live_prepare(uint32_t *available_needs, xiaotai_live_d
         }
     }
 
-    const uint32_t needs = xiaotai_hal_needs();
+    uint32_t needs = xiaotai_hal_needs();
     display = xiaotai_hal_display(0U);
     touch = xiaotai_hal_touch(0U);
     const bool any_key = discover_keys(keys, &declared_keys);
@@ -619,9 +619,11 @@ xiaotai_err_t xiaotai_hal_live_prepare(uint32_t *available_needs, xiaotai_live_d
         if (err != XIAOTAI_OK) goto fail;
 
         if (display->set_backlight) {
-            err = display->set_backlight(display->self, 100U);
-            if (err != XIAOTAI_OK) goto fail;
-            backlight_on = true;
+            const xiaotai_err_t light_err = display->set_backlight(display->self, 100U);
+            backlight_on = light_err == XIAOTAI_OK;
+            if (!backlight_on) {
+                XIAOTAI_LOGE("live_display", "set_backlight(100) failed: err=%d; continuing", (int)light_err);
+            }
         }
 
         local_out.width = desc->width;
@@ -629,7 +631,6 @@ xiaotai_err_t xiaotai_hal_live_prepare(uint32_t *available_needs, xiaotai_live_d
         local_out.strip_rows = strip_rows;
         local_out.swap_bytes = (desc->flags & XIAOTAI_DISPLAY_SWAP_BYTES) != 0U;
         local_out.present = live_display_present;
-        local_out.poll = live_display_poll;
     }
 
     if (touch) {
@@ -637,24 +638,30 @@ xiaotai_err_t xiaotai_hal_live_prepare(uint32_t *available_needs, xiaotai_live_d
             err = XIAOTAI_ERR_NOT_SUPPORTED;
             goto fail;
         }
-        err = touch->open(touch->self);
-        if (err != XIAOTAI_OK) goto fail;
-        touch_opened = true;
-        if (!display) local_out.poll = live_display_poll;
+        const xiaotai_err_t touch_err = touch->open(touch->self);
+        touch_opened = touch_err == XIAOTAI_OK;
+        if (!touch_opened) {
+            XIAOTAI_LOGE("live_display", "standalone touch open failed: err=%d; touch disabled", (int)touch_err);
+            needs &= ~XIAOTAI_NEED_TOUCH;
+        }
     }
 
     if (any_key) {
         err = prepare_keys(keys, LIVE_KEY_SLOT_COUNT);
         if (err != XIAOTAI_OK) goto fail;
-        if (!display) local_out.poll = live_display_poll;
     }
+
+    /* A standalone part owns touch even if its open failed and rolled back.
+     * Only boards without that part may use the display's legacy reader. */
+    const bool sample_touch = touch ? touch_opened : display && display->read_touch;
+    if (display || sample_touch || any_key) local_out.poll = live_display_poll;
 
     atomic_store_explicit(&s_display_busy, false, memory_order_release);
     s_held_keys = 0U;
     s_delivered_down = false;
     atomic_store_explicit(&s_poll_busy, false, memory_order_release);
 
-    if (touch || (display && display->read_touch)) {
+    if (sample_touch) {
         atomic_store_explicit(&s_touch_seq, 0U, memory_order_relaxed);
         atomic_store_explicit(&s_touch_err, XIAOTAI_OK, memory_order_relaxed);
         atomic_store_explicit(&s_touch_down, false, memory_order_relaxed);
@@ -680,7 +687,7 @@ xiaotai_err_t xiaotai_hal_live_prepare(uint32_t *available_needs, xiaotai_live_d
     }
 
     s_display = display;
-    s_touch = touch;
+    s_touch = touch_opened ? touch : NULL;
     memcpy(s_keys, keys, sizeof(s_keys));
     s_strip_raw = strip_raw;
     s_strip = strip;

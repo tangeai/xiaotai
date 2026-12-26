@@ -134,6 +134,7 @@ static struct {
     uint32_t next_ptt_raw;
 #endif
 #if LIVE_DISPLAY_MODE == 6
+    bool touch_only;
     int standalone_touch_open_calls;
     int standalone_touch_close_calls;
     xiaotai_err_t standalone_touch_open_err;
@@ -855,6 +856,8 @@ static const xiaotai_display_t *board_display(void *ctx, size_t index)
     return NULL;
 #elif LIVE_DISPLAY_MODE == 8
     return index == 0U ? g.mode8_display : NULL;
+#elif LIVE_DISPLAY_MODE == 6
+    return !g.touch_only && index == 0U ? &s_display : NULL;
 #else
     return index == 0U ? &s_display : NULL;
 #endif
@@ -869,6 +872,8 @@ static const xiaotai_input_t *board_input(void *ctx, size_t index)
 #elif LIVE_DISPLAY_MODE == 7
     if (g.mode7_inputs && index < g.mode7_input_count) return g.mode7_inputs[index];
     return NULL;
+#elif LIVE_DISPLAY_MODE == 6
+    return !g.touch_only && index == 0U ? &s_key : NULL;
 #else
     return index == 0U ? &s_key : NULL;
 #endif
@@ -903,7 +908,7 @@ static const xiaotai_board_ops_t s_board = {
 
 const xiaotai_board_ops_t *xiaotai_board_selected(void) { return &s_board; }
 
-#if LIVE_DISPLAY_MODE == 0
+#if LIVE_DISPLAY_MODE == 0 || LIVE_DISPLAY_MODE == 4
 static void wait_touch_samples(int min_delta)
 {
     const int start = atomic_load_explicit(&g.touch_calls, memory_order_acquire);
@@ -1288,7 +1293,9 @@ xiaotai_err_t __wrap_xiaotai_task_create(const xiaotai_task_config_t *config, xi
     if (s_fail_task_create) return XIAOTAI_ERR_NO_MEM;
     return __real_xiaotai_task_create(config, task);
 }
+#endif
 
+#if LIVE_DISPLAY_MODE == 4 || LIVE_DISPLAY_MODE == 6
 static void expect_prepare_fail(xiaotai_err_t expected_err)
 {
     uint32_t needs = s_needs_sentinel;
@@ -1298,6 +1305,32 @@ static void expect_prepare_fail(xiaotai_err_t expected_err)
     assert(needs == s_needs_sentinel);
     assert(display_equals(&out, &sentinel));
     assert(xiaotai_mem_host_outstanding() == 0);
+}
+
+static void expect_cached_prepare(uint32_t needs, const xiaotai_live_display_t *out)
+{
+    const int opens = g.display_open_calls;
+    const int lights = g.backlight_calls;
+    const int keys = g.key_open_calls;
+    uint32_t cached_needs = s_needs_sentinel;
+    xiaotai_live_display_t cached = make_display_sentinel();
+    assert(xiaotai_hal_live_prepare(&cached_needs, &cached) == XIAOTAI_OK);
+    assert(cached_needs == needs && display_equals(&cached, out));
+    assert(g.display_open_calls == opens && g.backlight_calls == lights && g.key_open_calls == keys);
+}
+#endif
+
+#if LIVE_DISPLAY_MODE == 4
+static void expect_present(const xiaotai_live_display_t *out)
+{
+    const uint16_t px[4] = {0x1111u, 0x2222u, 0x3333u, 0x4444u};
+    xiaotai_err_t perr = XIAOTAI_ERR_BUSY;
+    for (unsigned retry = 0U; retry < 20U && perr == XIAOTAI_ERR_BUSY; ++retry) {
+        perr = out->present(0U, 0U, 2U, 2U, px);
+        if (perr == XIAOTAI_ERR_BUSY) xiaotai_delay_ms(1U);
+    }
+    assert(perr == XIAOTAI_OK);
+    assert(((uintptr_t)g.last_pixels_ptr % 16U) == 0U);
 }
 
 static void run_rollback_and_retry(void)
@@ -1352,9 +1385,29 @@ static void run_rollback_and_retry(void)
     g.fail_present_on_call = 0;
     g.present_err = XIAOTAI_OK;
 
-    /* 9. set_backlight(100) failure frees DMA strip. */
-    g.backlight_on_err = XIAOTAI_FAIL;
-    expect_prepare_fail(XIAOTAI_FAIL);
+    /* 9. Backlight failure alone keeps the display, touch sampler and key usable. */
+    g.backlight_on_err = XIAOTAI_ERR_TIMEOUT;
+    atomic_store_explicit(&g.touch_down, true, memory_order_release);
+    uint32_t needs = 0U;
+    xiaotai_live_display_t out = make_display_sentinel();
+    assert(xiaotai_hal_live_prepare(&needs, &out) == XIAOTAI_OK);
+    assert(needs == xiaotai_hal_needs() && (needs & XIAOTAI_NEED_TOUCH));
+    assert(g.backlight_calls == 1 && g.last_backlight == 100U);
+    assert(out.present && out.poll && xiaotai_mem_host_outstanding() == 1);
+    expect_cached_prepare(needs, &out);
+    wait_touch_samples(2);
+    xiaotai_live_input_t in = {0};
+    g.next_key_raw = XIAOTAI_INPUT_PRESSED;
+    assert(out.poll(&in) == XIAOTAI_OK && in.down && in.keys == XIAOTAI_LIVE_KEY_PRESSED);
+    expect_present(&out);
+    xiaotai_hal_live_test_stop();
+    assert(xiaotai_mem_host_outstanding() == 0);
+    atomic_store_explicit(&g.touch_down, false, memory_order_release);
+
+    /* A failed backlight does not mask a subsequent key error or need switching off. */
+    g.key_open_err = XIAOTAI_ERR_INVALID_STATE;
+    expect_prepare_fail(XIAOTAI_ERR_INVALID_STATE);
+    assert(g.backlight_calls == 2 && g.backlight_off_calls == 0);
     g.backlight_on_err = XIAOTAI_OK;
 
     /* 10. key->open() failure turns backlight off and frees DMA strip. */
@@ -1394,28 +1447,21 @@ static void run_rollback_and_retry(void)
     g.clear_calls = 0;
     g.backlight_calls = 0;
     g.key_poll_calls = 0;
-    uint32_t needs = 0U;
-    xiaotai_live_display_t out = make_display_sentinel();
+    needs = 0U;
+    out = make_display_sentinel();
     assert(xiaotai_hal_live_prepare(&needs, &out) == XIAOTAI_OK);
     assert(out.width == 320U && out.height == 240U && out.strip_rows == 24U);
     assert(out.declared_keys == (XIAOTAI_LIVE_KEY_CAPS_EXPLICIT | XIAOTAI_LIVE_KEY_CAP_MAIN));
     assert(g.clear_calls == 10 && g.last_backlight == 100U && g.key_poll_calls == 20);
     assert(xiaotai_mem_host_outstanding() == 1);
 
-    const uint16_t px[4] = {0x1111u, 0x2222u, 0x3333u, 0x4444u};
-    xiaotai_err_t perr = XIAOTAI_ERR_BUSY;
-    for (unsigned retry = 0U; retry < 20U && perr == XIAOTAI_ERR_BUSY; ++retry) {
-        perr = out.present(0U, 0U, 2U, 2U, px);
-        if (perr == XIAOTAI_ERR_BUSY) xiaotai_delay_ms(1U);
-    }
-    assert(perr == XIAOTAI_OK);
-    assert(((uintptr_t)g.last_pixels_ptr % 16U) == 0U);
-    xiaotai_live_input_t in = {0};
+    expect_present(&out);
     g.next_key_raw = XIAOTAI_INPUT_PRESSED;
     assert(out.poll(&in) == XIAOTAI_OK && in.keys == XIAOTAI_LIVE_KEY_PRESSED);
 
     xiaotai_hal_live_test_stop();
     assert(xiaotai_mem_host_outstanding() == 0);
+
     puts("hal_live_display_rollback: ok");
 }
 #endif
@@ -1448,18 +1494,16 @@ static void run_standalone_touch(void)
     assert(xiaotai_signal_init(&g.touch_release) == XIAOTAI_OK);
     g.touch_signals_ready = true;
 
-    /* 1. touch->open() failure rolls back backlight and DMA buffer cleanly. */
-    g.standalone_touch_open_err = XIAOTAI_FAIL;
+    /* A missing required callback is a broken contract, not a failed probe. */
+    s_standalone_touch.read = NULL;
+    expect_prepare_fail(XIAOTAI_ERR_NOT_SUPPORTED);
+    s_standalone_touch.read = stub_standalone_touch_read;
+    assert(g.standalone_touch_open_calls == 0 && g.backlight_off_calls == 1);
+
     uint32_t needs = s_needs_sentinel;
     xiaotai_live_display_t out = make_display_sentinel();
-    const xiaotai_live_display_t sentinel = out;
-    assert(xiaotai_hal_live_prepare(&needs, &out) == XIAOTAI_FAIL);
-    assert(needs == s_needs_sentinel && display_equals(&out, &sentinel));
-    assert(g.standalone_touch_open_calls == 1 && g.standalone_touch_close_calls == 0);
-    assert(g.backlight_off_calls == 1 && xiaotai_mem_host_outstanding() == 0);
-    g.standalone_touch_open_err = XIAOTAI_OK;
 
-    /* 2. Prepare succeeds, opens standalone touch, and starts sampler without
+    /* Prepare succeeds, opens standalone touch, and starts sampler without
      * contending on s_display_busy with display->present(). */
     atomic_store_explicit(&g.touch_block, true, memory_order_release);
     atomic_store_explicit(&g.touch_down, true, memory_order_release);
@@ -1468,7 +1512,7 @@ static void run_standalone_touch(void)
     atomic_store_explicit(&g.touch_err, XIAOTAI_OK, memory_order_release);
 
     assert(xiaotai_hal_live_prepare(&needs, &out) == XIAOTAI_OK);
-    assert(g.standalone_touch_open_calls == 2);
+    assert(g.standalone_touch_open_calls == 1);
     assert((needs & XIAOTAI_NEED_TOUCH) != 0U);
     assert((needs & XIAOTAI_NEED_DISPLAY) != 0U);
     assert(out.present != NULL && out.poll != NULL);
@@ -1501,6 +1545,42 @@ static void run_standalone_touch(void)
     xiaotai_hal_live_test_stop();
     assert(g.standalone_touch_close_calls == 1);
     assert(xiaotai_mem_host_outstanding() == 0);
+
+    /* The last snapshot is still down. A failed standalone probe must neither
+     * read it nor fall back to the display's forbidden read_touch callback. */
+    xiaotai_mem_host_ledger_start();
+    g.standalone_touch_open_err = XIAOTAI_ERR_NOT_FOUND;
+    g.backlight_off_calls = 0;
+    g.key_poll_calls = 0;
+    g.selftest_fault_poll = 20;
+    g.selftest_fault_bits = XIAOTAI_INPUT_PRESSED;
+    const int reads = atomic_load_explicit(&g.touch_calls, memory_order_acquire);
+    assert(xiaotai_hal_live_prepare(&needs, &out) == XIAOTAI_OK);
+    assert(needs == (XIAOTAI_NEED_AUDIO_IN | XIAOTAI_NEED_PCM_IN | XIAOTAI_NEED_DISPLAY | XIAOTAI_NEED_KEY));
+    assert(out.declared_keys == (XIAOTAI_LIVE_KEY_CAPS_EXPLICIT | XIAOTAI_LIVE_KEY_CAP_MAIN));
+    assert(g.backlight_off_calls == 0 && g.key_poll_calls == 20);
+    expect_cached_prepare(needs, &out);
+    assert(g.standalone_touch_open_calls == 2);
+    xiaotai_mem_host_ledger_entry_t entry;
+    size_t count = 0U;
+    assert(xiaotai_mem_host_ledger_snapshot(&entry, 1U, &count));
+    assert(count == 1U && !entry.task && entry.kind == XIAOTAI_MEM_DMA);
+    assert(out.present && out.present(0U, 0U, 2U, 2U, pixels) == XIAOTAI_OK);
+    g.next_key_raw = XIAOTAI_INPUT_RELEASED;
+    assert(out.poll && out.poll(&in) == XIAOTAI_OK && in.keys == 0U && !in.down && !in.x && !in.y);
+    g.next_key_raw = XIAOTAI_INPUT_PRESSED;
+    assert(out.poll(&in) == XIAOTAI_OK && in.keys == XIAOTAI_LIVE_KEY_PRESSED && !in.down);
+    xiaotai_hal_live_test_stop();
+    assert(atomic_load_explicit(&g.touch_calls, memory_order_acquire) == reads);
+    assert(g.standalone_touch_close_calls == 1 && xiaotai_mem_host_outstanding() == 0);
+
+    /* A failed touch-only board has no input left to poll. */
+    g.touch_only = true;
+    assert(xiaotai_hal_live_prepare(&needs, &out) == XIAOTAI_OK);
+    assert(needs == (XIAOTAI_NEED_AUDIO_IN | XIAOTAI_NEED_PCM_IN));
+    assert(!out.present && !out.poll && out.declared_keys == XIAOTAI_LIVE_KEY_CAPS_EXPLICIT);
+    xiaotai_hal_live_test_stop();
+    assert(g.standalone_touch_close_calls == 1 && xiaotai_mem_host_outstanding() == 0);
     xiaotai_signal_deinit(&g.touch_release);
     xiaotai_signal_deinit(&g.touch_entered);
     puts("hal_live_display_standalone_touch: ok");
