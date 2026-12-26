@@ -37,3 +37,21 @@ xiaotai_host_test(port_video_decoder_jpeg_idf
                   INCLUDE jpeg_dec_idf .. ../../../hal/include)
 target_compile_definitions(port_video_decoder_jpeg_idf PRIVATE
                            XIAOTAI_VIDEO_DECODER=1 XIAOTAI_VIDEO_DECODER_TEST=1)
+
+foreach(case "port_video_encoder_jpeg_idf_rev1:100" "port_video_encoder_jpeg_idf_rev3:301")
+    string(REPLACE ":" ";" pair "${case}")
+    list(GET pair 0 target)
+    list(GET pair 1 rev_min)
+    xiaotai_host_test(${target}
+                      SOURCES video_encoder_jpeg_idf_test.c ../video_encoder_jpeg.c
+                              ../video_decoder_jpeg.c ../../../hal/src/video_encoder.c
+                              ../../../hal/src/video_decoder.c ../../../hal/src/hal.c
+                      LINK xiaotai_port pthread
+                      INCLUDE jpeg_enc_idf .. ../../../hal/include)
+    target_compile_definitions(${target} PRIVATE
+                               XIAOTAI_VIDEO_ENCODER_JPEG_HW=1
+                               XIAOTAI_VIDEO_DECODER=1
+                               XIAOTAI_VIDEO_DECODER_TEST=1
+                               CONFIG_SOC_JPEG_ENCODE_SUPPORTED=1
+                               CONFIG_ESP_REV_MIN_FULL=${rev_min})
+endforeach()

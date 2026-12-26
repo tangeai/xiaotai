@@ -108,6 +108,18 @@ static xiaotai_err_t ensure_engine_lock(void)
     }
 }
 
+xiaotai_err_t xt_jpeg_hw_lock(uint32_t timeout_ms)
+{
+    const xiaotai_err_t err = ensure_engine_lock();
+    if (err != XIAOTAI_OK) return err;
+    return xiaotai_mutex_lock(&s_engine_lock, timeout_ms) ? XIAOTAI_OK : XIAOTAI_ERR_TIMEOUT;
+}
+
+void xt_jpeg_hw_unlock(void)
+{
+    xiaotai_mutex_unlock(&s_engine_lock);
+}
+
 static xiaotai_err_t ensure_engine_locked(uint32_t timeout_ms)
 {
     if (s_engine != NULL) return XIAOTAI_OK;
@@ -194,11 +206,15 @@ xiaotai_err_t xt_video_decoder_query(xiaotai_codec_t codec, xt_video_decoder_cap
 xiaotai_err_t xt_video_decoder_prewarm(xiaotai_codec_t codec)
 {
     if (codec != XIAOTAI_CODEC_JPEG) return XIAOTAI_ERR_NOT_SUPPORTED;
-    xiaotai_err_t err = ensure_engine_lock();
+    xiaotai_err_t err = xt_jpeg_hw_lock(XIAOTAI_WAIT_FOREVER);
     if (err != XIAOTAI_OK) return err;
-    if (!xiaotai_mutex_lock(&s_engine_lock, XIAOTAI_WAIT_FOREVER)) return XIAOTAI_ERR_TIMEOUT;
     err = ensure_engine_locked(XT_JPEG_DEFAULT_TIMEOUT_MS);
-    xiaotai_mutex_unlock(&s_engine_lock);
+#if defined(CONFIG_SOC_JPEG_ENCODE_SUPPORTED) && CONFIG_SOC_JPEG_ENCODE_SUPPORTED
+    if (err == XIAOTAI_OK) {
+        err = xt_video_encoder_jpeg_prewarm_locked();
+    }
+#endif
+    xt_jpeg_hw_unlock();
     return err;
 }
 
@@ -228,11 +244,10 @@ xiaotai_err_t xt_video_decoder_open(const xt_video_decoder_config_t *config,
     if (in_req > XT_JPEG_MAX_INPUT_BYTES) in_req = XT_JPEG_MAX_INPUT_BYTES;
 
     const uint32_t timeout_ms = config->timeout_ms ? config->timeout_ms : XT_JPEG_DEFAULT_TIMEOUT_MS;
-    xiaotai_err_t err = ensure_engine_lock();
+    xiaotai_err_t err = xt_jpeg_hw_lock(XIAOTAI_WAIT_FOREVER);
     if (err != XIAOTAI_OK) return err;
-    if (!xiaotai_mutex_lock(&s_engine_lock, XIAOTAI_WAIT_FOREVER)) return XIAOTAI_ERR_TIMEOUT;
     err = ensure_engine_locked(timeout_ms);
-    xiaotai_mutex_unlock(&s_engine_lock);
+    xt_jpeg_hw_unlock();
     if (err != XIAOTAI_OK) return err;
 
     /* Control handle stays in internal RAM; large DMA2D buffers live in PSRAM. */
@@ -315,9 +330,8 @@ xiaotai_err_t xt_video_decoder_decode(xt_video_decoder_t *dec,
         .conv_std = JPEG_YUV_RGB_CONV_STD_BT601,
     };
 
-    err = ensure_engine_lock();
+    err = xt_jpeg_hw_lock(dec->timeout_ms);
     if (err != XIAOTAI_OK) return err;
-    if (!xiaotai_mutex_lock(&s_engine_lock, dec->timeout_ms)) return XIAOTAI_ERR_TIMEOUT;
 
     err = ensure_engine_locked(dec->timeout_ms);
     uint32_t out_size = 0U;
@@ -333,7 +347,7 @@ xiaotai_err_t xt_video_decoder_decode(xt_video_decoder_t *dec,
             err = XIAOTAI_FAIL;
         }
     }
-    xiaotai_mutex_unlock(&s_engine_lock);
+    xt_jpeg_hw_unlock();
     if (err != XIAOTAI_OK) return err;
 
     *frame = (xt_video_decoder_frame_t){
@@ -373,6 +387,9 @@ void xt_video_decoder_test_reset(void)
                 s_engine = NULL;
                 s_engine_timeout_ms = 0U;
             }
+#if defined(CONFIG_SOC_JPEG_ENCODE_SUPPORTED) && CONFIG_SOC_JPEG_ENCODE_SUPPORTED
+            xt_video_encoder_jpeg_test_reset_locked();
+#endif
             xiaotai_mutex_unlock(&s_engine_lock);
         }
         xiaotai_mutex_deinit(&s_engine_lock);

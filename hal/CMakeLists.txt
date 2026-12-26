@@ -43,6 +43,17 @@ if(ESP_PLATFORM)
                             "LINKER:-u,xiaotai_hal_video_decoder_release"
                             "LINKER:-u,xiaotai_hal_video_decoder_close")
     endif()
+    if(CONFIG_SOC_JPEG_ENCODE_SUPPORTED)
+        target_compile_definitions(${COMPONENT_LIB} PRIVATE XIAOTAI_VIDEO_ENCODER_JPEG_HW=1)
+        target_sources(${COMPONENT_LIB} PRIVATE "${aec_dir}/video_encoder_jpeg.c")
+        target_include_directories(${COMPONENT_LIB} PRIVATE "${aec_dir}")
+        target_link_options(${COMPONENT_LIB} INTERFACE
+                            "LINKER:-u,xiaotai_hal_video_encoder_query"
+                            "LINKER:-u,xiaotai_hal_video_encoder_open"
+                            "LINKER:-u,xiaotai_hal_video_encoder_encode"
+                            "LINKER:-u,xiaotai_hal_video_encoder_release"
+                            "LINKER:-u,xiaotai_hal_video_encoder_close")
+    endif()
     if("xiaotai_hal_camera" IN_LIST parts)
         xiaotai_enable_video_camera(${COMPONENT_LIB})
     endif()

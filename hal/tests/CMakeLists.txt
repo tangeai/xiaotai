@@ -11,6 +11,17 @@ xiaotai_host_test(hal_video_encoder SOURCES video_encoder_test.c
                   ../src/video_encoder.c LINK xiaotai_hal)
 xiaotai_enable_video_camera(hal_video_encoder)
 
+xiaotai_host_test(hal_video_encoder_jpeg_hw SOURCES video_encoder_test.c
+                  ../src/video_encoder.c LINK xiaotai_hal)
+xiaotai_enable_video_camera(hal_video_encoder_jpeg_hw)
+target_compile_definitions(hal_video_encoder_jpeg_hw PRIVATE XIAOTAI_VIDEO_ENCODER_JPEG_HW=1)
+target_include_directories(hal_video_encoder_jpeg_hw PRIVATE "${aec_dir}")
+
+xiaotai_host_test(hal_video_encoder_jpeg_hw_only SOURCES video_encoder_test.c
+                  ../src/video_encoder.c LINK xiaotai_hal)
+target_compile_definitions(hal_video_encoder_jpeg_hw_only PRIVATE XIAOTAI_VIDEO_ENCODER_JPEG_HW=1)
+target_include_directories(hal_video_encoder_jpeg_hw_only PRIVATE "${aec_dir}")
+
 xiaotai_host_test(hal_video_decoder SOURCES video_decoder_test.c LINK xiaotai_hal)
 target_sources(hal_video_decoder PRIVATE ../src/video_decoder.c)
 target_compile_definitions(hal_video_decoder PRIVATE XIAOTAI_VIDEO_DECODER=1)
