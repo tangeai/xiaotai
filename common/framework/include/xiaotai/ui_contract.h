@@ -503,7 +503,7 @@ typedef struct {
     uint8_t reserved[3];        /* must be zero */
 } xiaotai_ui_settings_view_t;
 
-typedef struct {
+typedef struct xiaotai_ui_network_view_value {
     int16_t rssi_dbm;      /* 0 when unknown or disconnected */
     uint8_t connected;     /* 0/1: link associated */
     uint8_t has_ipv4;      /* 0/1 */
@@ -589,7 +589,7 @@ enum {
     XIAOTAI_UI_WIFI_WPA2_WPA3, XIAOTAI_UI_WIFI_ENTERPRISE, XIAOTAI_UI_WIFI_OTHER
 };
 enum { XIAOTAI_UI_WIFI_JOIN = 1, XIAOTAI_UI_WIFI_REUSE, XIAOTAI_UI_WIFI_FORGET };
-typedef struct {
+typedef struct xiaotai_ui_wifi_view_value {
     uint64_t list_revision, scan_sequence, connect_sequence, forget_sequence, rejected_sequence;
     /* Manual results, valid after the corresponding sequence leaves zero.
      * JOIN and REUSE share connect_sequence. rejected_sequence advances on
@@ -599,12 +599,12 @@ typedef struct {
     uint8_t scanning, connecting, automatic, current_security, candidate_security;
     char candidate[33]; /* empty iff !connecting */
 } xiaotai_ui_wifi_view_t;
-typedef struct {
+typedef struct xiaotai_ui_wifi_row_value {
     char ssid[33];
     uint8_t security, supported, saved; /* saved: 0 absent, 1 saved, 2 rejected */
     int16_t rssi_dbm;
 } xiaotai_ui_wifi_row_t;
-typedef struct {
+typedef struct xiaotai_ui_wifi_profile_value {
     uint8_t security, hidden, confirm_current;
     char ssid[33], password[65];
 } xiaotai_ui_wifi_profile_t;

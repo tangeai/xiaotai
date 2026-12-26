@@ -218,6 +218,44 @@ xiaotai_err_t xiaotai_hal_live_prepare(uint32_t *available_needs,
  * XIAOTAI_ERR_BUSY on contention; errors leave *out untouched. */
 xiaotai_err_t xiaotai_net_live_snapshot(xiaotai_live_network_t *out);
 
+/* Optional multi-profile extension to the live network provider. Only
+ * link these calls when both the local controls and the network provider
+ * support saved profiles. Reuse the value types in ui_contract.h without
+ * exposing the driver ABI or giving the provider any UI entry points.
+ * The business owner authorizes local requests and publishes UI revisions.
+ * Read on entry and on net.profiles, net.state and net.signal notifications.
+ * Never put a credential in a notification, snapshot or intent. */
+struct xiaotai_ui_network_view_value;
+struct xiaotai_ui_wifi_view_value;
+struct xiaotai_ui_wifi_row_value;
+struct xiaotai_ui_wifi_profile_value;
+
+/* [owner] Copy cached profile results and station address information.
+ * Do not wait for the radio. Leave submission_error, signal_bars,
+ * cloud_connected, time_synced and service_host zero for the owner.
+ * [any] Fetch a single row using the nonzero list_revision of that copy.
+ * Null output or zero row revision: INVALID_ARG. Contention: BUSY.
+ * Service stopped or stale row: INVALID_STATE. No such index: NOT_FOUND.
+ * Leave all outputs untouched on error. No keys in either result. */
+xiaotai_err_t xiaotai_net_live_profiles(struct xiaotai_ui_wifi_view_value *profiles,
+                                        struct xiaotai_ui_network_view_value *link);
+xiaotai_err_t xiaotai_net_live_profile_row(uint64_t revision, uint16_t index,
+                                           struct xiaotai_ui_wifi_row_value *out);
+
+/* [owner] Admit a scan with (0, 0, NULL). Otherwise pass the exact list
+ * revision, a WIFI_PROFILE value (JOIN, REUSE or FORGET) and the corresponding
+ * borrowed profile from ui_contract.h. Only a hidden JOIN permits zero
+ * revision. Check both SSID and security, and require explicit confirmation
+ * to forget the current network. Copy only the fields needed by the worker
+ * before return and wipe temporary key material on every path. The caller
+ * wipes its own copy. OK means accepted, not completed. Invalid combination:
+ * INVALID_ARG. Stale selection: INVALID_STATE. Queue full: BUSY. Report
+ * completion through the existing profile sequences and net.profiles.
+ * Retry uses the network engine's normal recovery and fault policy. */
+xiaotai_err_t xiaotai_net_live_profile_submit(uint64_t revision, uint32_t value,
+                                              const struct xiaotai_ui_wifi_profile_value *profile);
+xiaotai_err_t xiaotai_net_live_retry(void);
+
 /* [init] On the owner after network init and before network start. Copy
  * the immutable result captured by network init, without blocking, reading
  * storage again or consulting mutable worker state. Repeated calls in this
