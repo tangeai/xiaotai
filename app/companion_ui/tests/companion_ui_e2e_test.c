@@ -525,8 +525,19 @@ static void owner_key_cb(void *arg)
     xiaotai_signal_give(&s_owner_done);
 }
 
+static atomic_uint s_stress_reads;
+static bool stress_running;
+
 static void sync_and_fence(capture_surface_t *surf, bool lvgl_theme, const char *expected_page_id)
 {
+    /* A fast frame backend can finish a whole replay before the reader
+     * gets scheduled. Require progress while each scene is still live. */
+    if (stress_running) {
+        const unsigned before = atomic_load(&s_stress_reads);
+        for (unsigned i = 0; i < 1000 && atomic_load(&s_stress_reads) == before; ++i)
+            xiaotai_delay_ms(1);
+        assert(atomic_load(&s_stress_reads) != before);
+    }
     assert(xiaotai_run(owner_sync_cb, NULL) == XIAOTAI_OK);
     assert(xiaotai_signal_take(&s_owner_done, 5000U));
     owner_settle();
@@ -1069,7 +1080,6 @@ static void test_status_panel_fallback(void)
 }
 
 static atomic_bool s_stress_stop;
-static atomic_uint s_stress_reads;
 static xiaotai_signal_t s_stress_done;
 
 static void stress_reader_task(void *arg)
@@ -1102,6 +1112,7 @@ static void test_concurrent_render_stress(void)
         .name = "comp_stress", .entry = stress_reader_task, .stack_bytes = 8192U, .priority = 3U
     }, &reader) == XIAOTAI_OK);
 
+    stress_running = true;
     for (unsigned round = 0U; round < 3U; ++round) {
 #if defined(CONFIG_XIAOTAI_UI_LVGL) && CONFIG_XIAOTAI_UI_LVGL
         verify_7_page_groups_on_resolution(320U, 240U, XIAOTAI_UI_SURFACE_PIXEL_RGB565,
@@ -1111,6 +1122,7 @@ static void test_concurrent_render_stress(void)
                                            "mono128", false, false);
 #endif
     }
+    stress_running = false;
     atomic_store(&s_stress_stop, true);
     assert(xiaotai_signal_take(&s_stress_done, 5000U));
     xiaotai_delay_ms(20U);
