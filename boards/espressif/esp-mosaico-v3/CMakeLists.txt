@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: MIT
-# Board package of ESP-Mosaico: the board table (board.c) behind xiaotai/board_ops.h.
+# The shared app stages the generated board table and this board's power hook.
 if(ESP_PLATFORM)
-    idf_component_register(SRCS "${CMAKE_CURRENT_LIST_DIR}/board.c" REQUIRES xiaotai_hal xiaotai_hal_drivers WHOLE_ARCHIVE)
+    idf_build_get_property(project_dir PROJECT_DIR)
+    idf_component_register(SRCS "${project_dir}/generated/xiaotai_board_gen.c" "${CMAKE_CURRENT_LIST_DIR}/board_hooks.c"
+                           REQUIRES xiaotai_hal xiaotai_hal_drivers WHOLE_ARCHIVE)
 endif()

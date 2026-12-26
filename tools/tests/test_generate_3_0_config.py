@@ -60,8 +60,18 @@ def quiet_main(argv):
 
 class BoardCapabilityTests(unittest.TestCase):
     def setUp(self):
-        self.path = REPO / "boards/espressif/esp-mosaico-v3/board.json"  # still on its own project, without wiring
+        self.path = MOSAICO_BOARD
         self.board = gen.read_json(self.path)
+
+    def use_unwired_fixture(self):
+        # The registered S31 now has one physical screen and one routed input.
+        # Capacity-only tests need a draft without a concrete wiring limit.
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path = Path(tmp.name) / "board.json"
+        self.path.with_name("README.md").touch()
+        del self.board["wiring"]
+        self.board.update(id="fixture-unwired", project_dir="tools/firmware/project")
 
     def validate(self, data):
         gen.board_registry.validate_manifest(REPO, self.path, data, {}, {})
@@ -110,10 +120,10 @@ class BoardCapabilityTests(unittest.TestCase):
     def test_single_file_copy_of_registered_board_cannot_claim_another_project(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "board.json"
-            board = gen.read_json(MOSAICO_BOARD)  # still on its own project
+            board = gen.read_json(REPO / "boards/xmini/c3-v3/board.json")
             path.write_text(json.dumps(board))
             self.assertEqual(dispatcher.contract_errors(REPO, path), [])
-            board["project_dir"] = "firmware/esp-idf/esp32c3/xmini-c3-xiaotai"
+            board["project_dir"] = "firmware/esp-idf/esp32c3/other-project"
             path.write_text(json.dumps(board))
             self.assertEqual([e["path"] for e in dispatcher.contract_errors(REPO, path)], ["/project_dir"])
 
@@ -129,7 +139,7 @@ class BoardCapabilityTests(unittest.TestCase):
 
         for project in ("firmware/esp-idf/esp32c3/xmini-c3-xiaotai/.",
                         "firmware/esp-idf/esp32s3/../esp32s3/m5stack-cores3-lite",
-                        "firmware//esp-idf/esp32s31/mosaico-s31-xiaotai/"):
+                        "firmware//esp-idf/esp32c3/xmini-c3-xiaotai/"):
             with self.subTest(project=project), self.assertRaisesRegex(gen.board_registry.ManifestError, "project_dir"):
                 validate(project)
         self.assertEqual(validate(original["project_dir"] + "/.").project_dir, original["project_dir"])
@@ -155,13 +165,15 @@ class BoardCapabilityTests(unittest.TestCase):
     def test_removed_legacy_project_cannot_be_reused(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            path = root / self.path.relative_to(REPO)
+            source = REPO / "boards/xmini/c3-v3/board.json"
+            board = gen.read_json(source)
+            path = root / source.relative_to(REPO)
             path.parent.mkdir(parents=True)
-            (root / self.board["project_dir"]).mkdir(parents=True)
+            (root / board["project_dir"]).mkdir(parents=True)
             (root / "tools").mkdir()
             (root / "tools/firmware_layout_allowlist.txt").write_text("")
             with self.assertRaisesRegex(gen.board_registry.ManifestError, "project_dir.*firmware/esp-idf/app"):
-                gen.board_registry.validate_manifest(root, path, self.board, {}, {}, check_project=False)
+                gen.board_registry.validate_manifest(root, path, board, {}, {}, check_project=False)
 
     @unittest.skipUnless(find_spec("jsonschema"), "strict contract tests require jsonschema >= 4.10")
     def test_strict_validation_uses_declared_target_ram_limit(self):
@@ -192,6 +204,7 @@ class BoardCapabilityTests(unittest.TestCase):
                     self.validate(board)
 
     def test_readable_keys_require_physical_inputs(self):
+        self.use_unwired_fixture()
         boot = {"name": "boot", "role": "system", "software_readable": True, "as": "main"}
         power = {"name": "power", "role": "system", "software_readable": True}
         reset = {"name": "reset", "role": "system", "software_readable": False}
@@ -227,6 +240,7 @@ class BoardCapabilityTests(unittest.TestCase):
         self.assertRejected(dict(self.board, schema_version=1, keys=[]), "unknown fields: .*keys")
 
     def test_display_capacity_bounds_without_schema_dependency(self):
+        self.use_unwired_fixture()
         data = self.board
         display = data["peripherals"]["display"]
         for field, value in (("count", 0), ("count", True), ("count", 65537),
@@ -239,6 +253,7 @@ class BoardCapabilityTests(unittest.TestCase):
         self.validate(data)
 
     def test_readable_keys_must_fit_every_unwired_variant(self):
+        self.use_unwired_fixture()
         self.board["keys"] = [{"name": name, "role": "user", "software_readable": True}
                               for name in ("main", "ptt")]
         self.board["peripherals"]["buttons"]["count"] = 2
@@ -1318,6 +1333,7 @@ class RepositoryTargets(unittest.TestCase):
         # unless the board declares its own.
         boards.extend((board, P4_PRODUCT, build.IDF / build.PROFILES[target]) for target, board in (
             ("esp32c6", REPO / "boards/waveshare/esp32-c6-touch-amoled-1-8-v2/board.json"),
+            ("esp32s31", MOSAICO_BOARD),
             ("esp32p4", P4_BOARD), ("esp32s3", SZPI_BOARD)))
         for board, product, source in boards:
             data = gen.read_json(board)
@@ -1402,7 +1418,8 @@ class RepositoryTargets(unittest.TestCase):
             for value in re.findall(r"^set\(XIAOTAI_PROFILE_MODEL (.*)\)$", cmake, re.M):
                 written[board["id"]] = value
         self.assertEqual(written, {"lckfb-szpi-esp32s3": '"lckfb-esp32s3"',
-                                   "m5stack-cores3-lite": '"m5stack-esp32s3-cores3-lite"'})
+                                   "m5stack-cores3-lite": '"m5stack-esp32s3-cores3-lite"',
+                                   "espressif-esp-mosaico-v3": '"ESP-MOSAICO"'})
 
     def test_profile_model_the_device_cannot_report_whole_is_rejected(self):
         path = REPO / "boards/lckfb/szpi-esp32s3/board.json"
@@ -1468,7 +1485,7 @@ class RepositoryTargets(unittest.TestCase):
         self.assertNotIn("xiaotai_hal_hosted", cmake)
 
     def test_main_requires_only_generated_components(self):
-        """共享工程和 S31 工程的 main 只要清单选中的组件；要了板子给不起的层（S31 没有摄像头）就拦下。"""
+        """共享工程的 main 只要清单选中的组件；要了板子给不起的层（S31 没有摄像头）就拦下。"""
         for board in (P4_BOARD, REPO / "boards/espressif/esp-mosaico-v3/board.json"):
             self.assertEqual(gen.main_component_drift(REPO, board), [])
         # The shared main names its requirements in variables, which the scan above cannot see.
@@ -1480,8 +1497,9 @@ class RepositoryTargets(unittest.TestCase):
         self.assertLessEqual(required, selected)
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            data = json.loads((REPO / "boards/espressif/esp-mosaico-v3/board.json").read_text(encoding="utf-8"))
-            board = root / "board.json"
+            data = gen.read_json(MOSAICO_BOARD)
+            board = root / MOSAICO_BOARD.relative_to(REPO)
+            board.parent.mkdir(parents=True)
             board.write_text(json.dumps(data), encoding="utf-8")
             main = root / data["project_dir"] / "main"
             main.mkdir(parents=True)
