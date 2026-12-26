@@ -13,10 +13,11 @@ GPIO = {
     "esp32s31": set(range(62)) - {29, 41},
     "esp32p4": set(range(55)),
 }
+SPI_LCD_DRIVERS = {"ili9342c", "st7789", "st7796"}
 DRIVERS = {
     "gpio_expander": {"pca9557"},
-    "display": {"ssd1306", "st7789", "st7796", "co5300"},
-    "audio": {"es8311", "inmp441_max98357a"},
+    "display": {"ssd1306", "co5300"} | SPI_LCD_DRIVERS,
+    "audio": {"aw88298", "es8311", "inmp441_max98357a"},
     "buttons": {"button_gpio"},
     "network": {"wifi", "hosted"},
     "camera": {"csi", "dvp"},
@@ -61,6 +62,7 @@ FIELDS = {
     "dsi": ("lanes lane_mbps", "ldo_channel ldo_mv"),
     "p4": ("revision_min cpu_mhz", "partition_layout"),
     "s3": ("partition_layout", ""),
+    "aw88298": ("amp_gain_db mic_gain_db", "address i2c_hz"),
     "es8311": ("amp_pin mic_gain_db", "address alternate_address adc_address amp_active_low amp_enable_ms i2c_hz"),
     "es7210": ("addresses tdm_slots mic_slot reference_slot", ""),
     "gt911": ("address", "alternate_address polling reset_pin int_pin"),
@@ -82,6 +84,7 @@ FIELDS = {
 FLAGS = set("pullup active_low mirror_x mirror_y bgr invert swap_xy touch_mirror_x touch_mirror_y "
             "touch_swap_xy amp_active_low backlight_active_low tx_buffers_on_demand polling switch_only".split())
 LIMITS = {
+    "amp_gain_db": (0, 30),
     "port": (0, 1), "i2s_port": (0, 1), "spi_host": (1, 2), "spi_mode": (0, 3),
     "mic_gain_db": (0, 30), "rotation": (0, 3), "fps": (1, 255), "buffers": (1, 255),
     "dma_descriptors": (2, 255), "transfer_pixels": (1, 16777216), "link_timeout_ms": (1, 60000),
@@ -423,8 +426,17 @@ def validate_drivers(board):
     validate_contract(board)
     # The current generator opens one codec on one bus. Never emit a board
     # whose microphone or speaker stays silent.
-    if board["wiring"]["devices"]["audio"]["driver"] == "inmp441_max98357a":
+    devices = board["wiring"]["devices"]
+    if devices["audio"]["driver"] == "inmp441_max98357a":
         raise WiringError("/wiring/devices/audio/driver", "split I2S assembly not implemented")
+    # Contract only: do not fall through to the ES8311 factory or omit board power control.
+    if devices["audio"]["driver"] == "aw88298":
+        raise WiringError("/wiring/devices/audio/driver", "aw88298 assembly not implemented")
+    if devices.get("display", {}).get("driver") == "ili9342c":
+        raise WiringError("/wiring/devices/display/driver", "ili9342c assembly not implemented")
+    hooks = board["wiring"].get("hooks", [])
+    if "backlight" in hooks:
+        raise WiringError(f"/wiring/hooks/{hooks.index('backlight')}", "backlight assembly not implemented")
 
 
 def validate_contract(board):
@@ -595,7 +607,7 @@ def validate_contract(board):
         # Keep wiring-layer network.coprocessor separate from HAL factory FIELDS["hosted"]
         # so boards/schema/devices.json catalog parity stays intact.
         ignored = {"driver", "coprocessor"} if (role == "network" and driver == "hosted") else {"driver"}
-        fields("lcd" if driver in ("st7789", "st7796") else driver,
+        fields("lcd" if driver in SPI_LCD_DRIVERS else driver,
                {k: v for k, v in spec.items() if k not in ignored}, f"/wiring/devices/{role}")
 
     _validate_coprocessors(board)
@@ -625,6 +637,9 @@ def validate_contract(board):
 
     display, audio = devices.get("display", {}), devices["audio"]
     split = audio["driver"] == "inmp441_max98357a"
+    if audio["driver"] == "aw88298":
+        require(target == "esp32s3", "aw88298 requires esp32s3", "/wiring/devices/audio/driver")
+        require("adc" in devices, "aw88298 requires es7210", "/wiring/devices/adc")
     if split:
         require(target == "esp32s3" and "adc" not in devices,
                 "split I2S needs ESP32-S3 without an ADC", "/wiring/devices/audio")
@@ -692,7 +707,8 @@ def validate_contract(board):
         dsi = buses["dsi"]
         require(("ldo_channel" in dsi) == ("ldo_mv" in dsi),
                 "dsi ldo_channel and ldo_mv must be paired", "/wiring/buses/dsi")
-    supported = {"co5300": ("esp32s31", "esp32c6"), "st7796": ("esp32p4",), "st7701": ("esp32p4",)}
+    supported = {"co5300": ("esp32s31", "esp32c6"), "st7796": ("esp32p4",), "st7701": ("esp32p4",),
+                 "ili9342c": ("esp32s3",)}
     require((panel not in supported or target in supported[panel]) and
             (target != "esp32c6" or panel in (None, "co5300")),
             "panel not supported by chip profile", "/wiring/devices/display/driver")
@@ -762,7 +778,7 @@ def validate_contract(board):
         require(cap != "usb-cdc" or target == "esp32s31", "USB CDC requires the S31 profile", pointer)
     require(required <= caps, "capabilities do not match devices", "/capabilities")
     mic = "ES7210" if ("adc" in devices or "adc_address" in audio) else "ES8311"
-    for role, part in (("display", (panel or "").upper()), ("speaker", "MAX98357A" if split else "ES8311"),
+    for role, part in (("display", (panel or "").upper()), ("speaker", "MAX98357A" if split else audio["driver"].upper()),
                        ("microphone", "INMP441" if split else mic)):
         if role == "display" and not panel:
             continue
@@ -781,6 +797,15 @@ def validate_contract(board):
                     require(value in ((128,) if axis == "width" else (32, 64)), "unsupported OLED size")
                 if role == "camera" and devices[role]["driver"] == "dvp":
                     require(value == (320 if axis == "width" else 240), "unsupported DVP size")
+    if panel == "ili9342c":
+        width, height = (240, 320) if display.get("swap_xy") else (320, 240)
+        for field, extent in (("width", width), ("height", height)):
+            require(parts["display"][field] == extent, f"ili9342c requires {field}={extent}",
+                    "/peripherals/display/" + field)
+        require(parts["display"].get("color_bits", 16) == 16, "ili9342c requires RGB565",
+                "/peripherals/display/color_bits")
+        require(display["transfer_pixels"] >= width, "ili9342c transfer must fit a row",
+                "/wiring/devices/display/transfer_pixels")
     if panel == "st7701":
         disp_w, disp_h = parts["display"]["width"], parts["display"]["height"]
         rotated = display["rotation"] in (90, 270)
@@ -824,7 +849,8 @@ def validate_contract(board):
     require("alternate_address" not in audio or "address" in audio,
             "missing primary codec address", "/wiring/devices/audio/address")
     if not split and "address" not in audio:
-        require(24 not in addresses, "default codec address already used", "/wiring/devices/audio/address")
+        default_address = 0x36 if audio["driver"] == "aw88298" else 0x18
+        require(default_address not in addresses, "default codec address already used", "/wiring/devices/audio/address")
     hooks = wiring.get("hooks", [])
     if "gpio_expander" in devices:
         chip = devices["gpio_expander"]
@@ -840,8 +866,14 @@ def validate_contract(board):
         require(not hooks, "expander conflicts with hooks", "/wiring/hooks")
         require(not isinstance(audio.get("amp_pin"), dict) or "amp_active_low" not in audio,
                 "duplicate amplifier polarity", "/wiring/devices/audio/amp_active_low")
-    require(isinstance(hooks, list) and all(h in ("init", "amp", "camera_power") for h in hooks) and
+    require(isinstance(hooks, list) and all(h in ("init", "amp", "camera_power", "backlight") for h in hooks) and
             len(set(hooks)) == len(hooks), "invalid hooks", "/wiring/hooks")
+    if "backlight" in hooks:
+        require(panel in SPI_LCD_DRIVERS, "backlight hook requires SPI LCD", f"/wiring/hooks/{hooks.index('backlight')}")
+        require(display["backlight_pin"] == -1, "backlight hook conflicts with GPIO", "/wiring/devices/display/backlight_pin")
+        for key in display:
+            require(not key.startswith("backlight_") or key == "backlight_pin",
+                    "backlight hook conflicts with GPIO/PWM settings", "/wiring/devices/display/" + key)
     require("amp" not in hooks or audio.get("amp_pin") == -1, "amp hook conflicts with GPIO", "/wiring/devices/audio/amp_pin")
     if "camera_power" in hooks:
         require(devices.get("camera", {}).get("driver") == "dvp", "power needs DVP",

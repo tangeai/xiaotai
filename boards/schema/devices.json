@@ -44,6 +44,17 @@
       "sdk_components": ["esp_driver_i2s"],
       "targets": ["esp32s3"]
     },
+    "aw88298": {
+      "role": "audio",
+      "models": ["AW88298", "ES7210"],
+      "buses": ["i2c", "i2s"],
+      "required_pins": [],
+      "required_parameters": ["amp_gain_db", "mic_gain_db"],
+      "optional_parameters": ["address", "i2c_hz"],
+      "capabilities": ["audio"],
+      "sdk_components": ["esp_driver_i2c", "esp_driver_i2s", "espressif__esp_codec_dev"],
+      "targets": ["esp32s3"]
+    },
     "es8311": {
       "role": "audio",
       "models": ["ES8311"],
@@ -65,6 +76,34 @@
       "capabilities": ["display"],
       "sdk_components": ["esp_driver_i2c"],
       "targets": ["esp32c3", "esp32p4", "esp32s3", "esp32s31"]
+    },
+    "ili9342c": {
+      "role": "display",
+      "models": ["ILI9342C"],
+      "buses": ["spi"],
+      "required_pins": ["cs_pin", "dc_pin", "reset_pin", "backlight_pin"],
+      "required_parameters": ["transfer_pixels"],
+      "optional_parameters": [
+        "spi_mode",
+        "bgr",
+        "invert",
+        "swap_xy",
+        "mirror_x",
+        "mirror_y",
+        "backlight_active_low",
+        "backlight_mode",
+        "backlight_hz",
+        "backlight_timer",
+        "backlight_channel",
+        "touch_address",
+        "touch_reset_pin",
+        "touch_mirror_x",
+        "touch_mirror_y",
+        "touch_swap_xy"
+      ],
+      "capabilities": ["display"],
+      "sdk_components": ["esp_lcd", "esp_driver_spi"],
+      "targets": ["esp32s3"]
     },
     "st7789": {
       "role": "display",
