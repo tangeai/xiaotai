@@ -276,7 +276,6 @@ typedef struct {
         uint64_t generation;
         char peer[65];
         bool video;
-        bool wechat;
     } dial_target;
     bool answer_wait_lease_retry;
     bool voip_access_retry_pending;

@@ -1262,7 +1262,7 @@ void live_sess_execute_ai_handoff_target_owner(const live_ai_handoff_t *handoff)
             cs = g_live.cloud_session;
             cops = g_live.cloud_ops;
             gen = live_alloc_gen_locked();
-            live_sess_remember_dial_locked(gen, peer_name[0] ? peer_name : peer_id, handoff->video, wechat);
+            live_sess_remember_dial_locked(gen, peer_name[0] ? peer_name : peer_id, handoff->video);
             timeout = g_live.config.ring_timeout_ms;
             query = handoff->video ? live_media_ops()->get_preferred_video_mode : NULL;
             ready = true;
@@ -1283,6 +1283,7 @@ void live_sess_execute_ai_handoff_target_owner(const live_ai_handoff_t *handoff)
         if (handoff->video) live_video_call_pair(caps, wechat, true, &up, &down);
         const xiaotai_video_mode_t mode = use_caps ? up : live_sess_preferred_video(query);
         const bool video = mode != XIAOTAI_VIDEO_OFF;
+        live_sess_update_dial_video(gen, video);
         const uint8_t dir = down ? XIAOTAI_CLOUD_SERVICE_VOIP_SENDRECV
                                  : video ? XIAOTAI_CLOUD_SERVICE_VOIP_SENDONLY : XIAOTAI_CLOUD_SERVICE_VOIP_AUDIO;
 
@@ -1334,6 +1335,7 @@ void live_sess_execute_ai_handoff_target_owner(const live_ai_handoff_t *handoff)
         g_live.call_rtc_gen = 0U;
         g_live.answer_timer_id = 0U;
         g_live.answer_deadline_us = xiaotai_time_us() + (int64_t)timeout * 1000;
+        g_live.snap.no_memory = 0U;
         g_live.snap.call = (xiaotai_ui_call_t){
             .generation = gen,
             .state = XIAOTAI_UI_CALL_DIALING,
