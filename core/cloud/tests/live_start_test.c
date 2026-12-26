@@ -3261,6 +3261,29 @@ static void test_bind_code_fetch_failure_retries(void)
     assert(waited_ms >= 5000 && waited_ms < 9000); /* 2 s, then 4 s */
 }
 
+/* With the product's three-minute code: cancel shows "unbound" at once, never "failed",
+ * and no new code follows. */
+static void test_bind_cancel_takes_effect_at_once(void)
+{
+    reset_harness();
+    boot_unbound();
+    xiaotai_ui_snapshot_t snap;
+    assert(wait_snap(snap_waiting_with_code, &snap, 4000U));
+    xiaotai_delay_ms(200U); /* let the worker enter the receive */
+    const xiaotai_ui_request_t cancel = {.version = XIAOTAI_UI_CONTRACT_VERSION, .size = sizeof cancel,
+        .action = XIAOTAI_UI_BIND_CANCEL, .generation = snap.binding.generation};
+    assert(xiaotai_ui_post(&cancel) == XIAOTAI_OK);
+    const int64_t deadline = xiaotai_time_us() + 2000000LL;
+    do {
+        xiaotai_delay_ms(5U);
+        assert(xiaotai_ui_snapshot(&snap) == XIAOTAI_OK && snap.binding.state != XIAOTAI_UI_BIND_FAILED);
+    } while (snap.binding.state == XIAOTAI_UI_BIND_WAITING && xiaotai_time_us() < deadline);
+    assert(snap.binding.state == XIAOTAI_UI_UNBOUND && !snap.binding.code[0]);
+    xiaotai_delay_ms(4000U);
+    assert(xiaotai_ui_snapshot(&snap) == XIAOTAI_OK);
+    assert(snap.binding.state == XIAOTAI_UI_UNBOUND && atomic_load(&g_http_reports) == 1U);
+}
+
 /* An expired code is replaced; the user's cancel is not. */
 static void test_bind_code_expiry_refreshes_until_cancel(void)
 {
@@ -3369,6 +3392,7 @@ int main(int argc, char **argv)
         if (strcmp(argv[1], "issue_160_p1_3") == 0) { test_issue_160_p1_3_board_identity_registration(); return 0; }
         if (strcmp(argv[1], "issue_160_rtc_key") == 0) { test_issue_160_rtc_key_requests_media_keyframe(); return 0; }
         if (strcmp(argv[1], "bind_fetch_retry") == 0) { test_bind_code_fetch_failure_retries(); return 0; }
+        if (strcmp(argv[1], "bind_cancel_now") == 0) { test_bind_cancel_takes_effect_at_once(); return 0; }
         if (strcmp(argv[1], "bind_expiry") == 0) { test_bind_code_expiry_refreshes_until_cancel(); return 0; }
         if (strcmp(argv[1], "bind_cancel") == 0) { test_bind_cancel_drops_scheduled_retry(); return 0; }
         if (strcmp(argv[1], "bind_reconnect") == 0) { test_bind_retry_restarts_on_reconnect(); return 0; }

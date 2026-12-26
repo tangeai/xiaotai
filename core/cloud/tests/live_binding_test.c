@@ -447,6 +447,49 @@ static void test_default_auto_bind_save_failed_retry_and_waiting_cancel(void)
     puts("  [pass] live_binding default_auto_bind_save_failed_retry_and_waiting_cancel");
 }
 
+static void start_and_wait_for_code(uint64_t gen)
+{
+    assert(run_on_owner(start_cb, &gen) == XIAOTAI_OK);
+    xiaotai_ui_binding_t b = {0};
+    for (unsigned i = 0U; i < 600U && !b.code[0]; ++i) {
+        xiaotai_delay_ms(5U);
+        assert(xiaotai_live_binding_state(&b) == XIAOTAI_OK);
+    }
+    assert(b.state == XIAOTAI_UI_BIND_WAITING && b.code[0]);
+    xiaotai_delay_ms(100U); /* let the worker enter the receive */
+}
+
+/* The product waits for the code to be entered in one three-minute receive. Cancel ends it. */
+static void test_cancel_ends_a_blocked_receive(void)
+{
+    Session *s = NULL;
+    atomic_store(&g_publishes, 0);
+    atomic_store(&g_send_grant, false);
+    boot(true, false, false, &s);
+    xiaotai_live_binding_env_t env = xiaotai_live_binding_env_production(
+        s, "AA:BB:CC:DD:EE:FF", 400U, 180000U,
+        identity_binding_fixture.read, identity_binding_fixture.install,
+        identity_binding_fixture.hold, identity_binding_fixture.release,
+        observe_bind_state, NULL);
+    assert(xiaotai_live_binding_configure(&env) == XIAOTAI_OK);
+
+    uint64_t gen = 30U;
+    start_and_wait_for_code(gen);
+
+    action_arg_t cancel = {.action = XIAOTAI_UI_BIND_CANCEL, .generation = gen, .external = false};
+    assert(run_on_owner(action_cb, &cancel) == XIAOTAI_OK);
+    xiaotai_ui_binding_t b = wait_for_state(XIAOTAI_UI_UNBOUND, 2000U);
+    assert(b.state == XIAOTAI_UI_UNBOUND && !b.code[0]);
+    assert(xiaotai_live_binding_wait_idle(1000U) == XIAOTAI_OK);
+    assert(!xiaotai_identity_matches("live-dev-01", "live-secret-01") && atomic_load(&g_publishes) == 0U);
+
+    start_and_wait_for_code(gen + 1U);
+    xiaotai_live_binding_reset_timeout(500U);
+    assert(xiaotai_live_binding_wait_workers_idle(1500U) == XIAOTAI_OK);
+    assert(xiaotai_cloud_service_session_destroy(&s) == XIAOTAI_OK);
+    puts("  [pass] live_binding cancel_ends_a_blocked_receive");
+}
+
 static void test_default_auto_bind_unknown_delivery_not_sent_and_reboot_login(void)
 {
     /* Part A: dropped PUBACK -> BOUND + DELIVERY_UNKNOWN -> BIND_RETRY -> CONFIRMED -> reboot login. */
@@ -868,6 +911,7 @@ int main(void)
     atomic_store(&g_has_external_ram, false);
     test_default_auto_bind_without_local_confirm();
     test_default_auto_bind_save_failed_retry_and_waiting_cancel();
+    test_cancel_ends_a_blocked_receive();
     test_default_auto_bind_unknown_delivery_not_sent_and_reboot_login();
     atomic_store(&g_has_external_ram, true);
     test_optin_local_confirm_happy_path_and_external_rejection();

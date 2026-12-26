@@ -567,6 +567,7 @@ fail:
 // Public calls hold EXCLUSIVE. The attempt lock arbitrates the deadline with
 // callback consumption, but never spans a blocking transport operation.
 typedef enum { OPEN, RECEIVE, CONFIRM, RETRY } Action;
+enum { ABORT_POLL_MS = 100 };
 static xiaotai_err_t operate(Session *s, Action op, Grant ref, Grant *out, const Identity *expected,
                              xiaotai_cloud_service_save_state saved, uint32_t ms, Delivery *delivery,
                              Reason *reason)
@@ -580,6 +581,8 @@ static xiaotai_err_t operate(Session *s, Action op, Grant ref, Grant *out, const
     if (!reason || !ms || (op == RECEIVE && !out) || (op >= CONFIRM && !delivery))
         return XIAOTAI_ERR_INVALID_ARG;
     int64_t end = after_ms(ms);
+    // Snapshot before admission: a competing receive must never clear a pending close.
+    unsigned epoch = s && op == RECEIVE ? atomic_load(&s->bind_close_epoch) : 0;
     xiaotai_err_t e = cloud_enter(s, EXCLUSIVE);
     if (e)
         return e;
@@ -651,6 +654,15 @@ static xiaotai_err_t operate(Session *s, Action op, Grant ref, Grant *out, const
         }
         if (op == OPEN && a->ready)
             break;
+        if (op == RECEIVE) {
+            if (atomic_load(&s->bind_close_epoch) != epoch) {
+                finish(a, XIAOTAI_ERR_INVALID_STATE);
+                e = a->result;
+                break;
+            }
+            if (wait > ABORT_POLL_MS)
+                wait = ABORT_POLL_MS;
+        }
         if (a->received) {
             if (op == RECEIVE) {
                 b->delivered = true;
@@ -667,7 +679,8 @@ static xiaotai_err_t operate(Session *s, Action op, Grant ref, Grant *out, const
         unlock(a);
         PROBE("wait");
         if (!xiaotai_signal_take(&a->changed, wait)) {
-            PROBE("elapsed");
+            if (!left_ms(end))
+                PROBE("elapsed");
         } else {
             PROBE("notified");
         }
@@ -707,6 +720,8 @@ xiaotai_err_t cloud_release_binding(Session *s)
 xiaotai_err_t xiaotai_cloud_service_bind_close(Session *s)
 {
     xiaotai_err_t e = cloud_enter(s, EXCLUSIVE);
+    if (e == XIAOTAI_ERR_BUSY)
+        atomic_fetch_add(&s->bind_close_epoch, 1);
     if (e)
         return e;
     return cloud_leave(s, EXCLUSIVE, cloud_release_binding(s));

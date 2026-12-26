@@ -869,6 +869,45 @@ static void *rejecting_task(void *arg)
     assert(!xiaotai_cloud_service_call_reject(arg, "abc"));
     return NULL;
 }
+static atomic_uint waits;
+static atomic_int receive_result;
+static void *receiving_task(void *arg)
+{
+    Grant ref;
+    Reason reason;
+    receive_result = (int)xiaotai_cloud_service_bind_receive(arg, 60000, &ref, &reason);
+    return NULL;
+}
+// Nobody has entered the code yet. Close must not wait out the binding budget.
+static void close_ends_receive(void)
+{
+    Session *s = new_session();
+    Reason reason;
+    assert(!xiaotai_cloud_service_bind_open(s, 500, &reason));
+    waits = 0;
+    receive_result = XIAOTAI_OK;
+    pthread_t task;
+    assert(!pthread_create(&task, NULL, receiving_task, s));
+    for (int i = 0; i < 2000 && !waits; i++)
+        xiaotai_delay_ms(1);
+    assert(waits); // the receive is inside and holds the session
+    assert(xiaotai_cloud_service_bind_close(s) == XIAOTAI_ERR_BUSY);
+    for (int i = 0; i < 2000 && receive_result == XIAOTAI_OK; i++)
+        xiaotai_delay_ms(1);
+    assert(receive_result == XIAOTAI_ERR_INVALID_STATE);
+    int tries = 0;
+    while (xiaotai_cloud_service_bind_close(s) && ++tries < 2000)
+        xiaotai_delay_ms(1);
+    assert(tries < 2000);
+    assert(!pthread_join(task, NULL));
+    // The next attempt is not affected by the earlier close.
+    assert(!xiaotai_cloud_service_bind_report(s, &report, 500));
+    assert(!xiaotai_cloud_service_bind_open(s, 500, &reason));
+    feed(guest, frame);
+    Grant ref;
+    assert(!xiaotai_cloud_service_bind_receive(s, 500, &ref, &reason));
+    release(&s);
+}
 static void timings(void);
 // Hold the three process slots until close. A fourth session may not
 // borrow another session's reference or start a client without a slot.
@@ -897,6 +936,7 @@ static void extra(void)
 {
     timings();
     isolation();
+    close_ends_receive();
     Reason reason;
     Session *s = new_session();
     char code[17];
@@ -1012,6 +1052,8 @@ static void timings(void)
 // Test binary only. Hold the real port owner after entry, before ring publication.
 void cloud_test_probe(const char *point)
 {
+    if (!strcmp(point, "wait"))
+        waits++;
     if (race == NO_ACK || race == ACK_PENDING || race == CALLER_FIRST) {
         // Receive sees the already-ready grant, leaving its binary signal
         // pending for confirm. Exercise both sides of the caller recheck.

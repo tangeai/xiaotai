@@ -339,6 +339,7 @@ xiaotai_err_t xiaotai_cloud_service_session_create(const xiaotai_cloud_service_s
     } while (!atomic_compare_exchange_weak(&sequence, &serial, serial + 1));
     atomic_init(&s->signal_busy, false);
     atomic_init(&s->receiving, false);
+    atomic_init(&s->bind_close_epoch, 0);
     s->serial = serial + 1;
     e = xiaotai_discovery_url(opts->override_base, opts->builtin_url, s->data->url, sizeof s->data->url, NULL);
     if (!e)
