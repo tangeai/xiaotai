@@ -68,6 +68,7 @@ typedef struct {
     bool ota_entry;
     uint8_t ota_action;
     uint64_t ota_generation; /* travels with the strips, not the latest business snapshot */
+    uint64_t room_generation;
     uint8_t eye;
     bool overlay;
     char overlay_text[XIAOTAI_LIVE_SCREEN_TEXT_MAX];
