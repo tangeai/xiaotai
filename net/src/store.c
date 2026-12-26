@@ -84,19 +84,40 @@ static xiaotai_err_t load_plain(const char *ns, xiaotai_net_credentials_t *crede
     return result == XIAOTAI_OK && size != sizeof(*credentials) ? XIAOTAI_ERR_INVALID_SIZE : result;
 }
 
+/* The minimum KV interface conflates missing and mistyped strings. A strict
+ * blob probe distinguishes true absence without interpreting the value.
+ * For present strings, a read bounded by the first terminator rejects any
+ * trailing bytes not visible to the legacy join path. */
+static xiaotai_err_t boot_text(const char *ns, const char *key, char *out, size_t capacity)
+{
+    xiaotai_kv_read_stage_t stage;
+    xiaotai_err_t err = xiaotai_kv_get_str_with_stage(ns, key, out, capacity, &stage, XIAOTAI_KV_WAIT_MAX_MS);
+    if (err == XIAOTAI_ERR_NOT_FOUND && stage == XIAOTAI_KV_READ_STAGE_ENTRY) {
+        size_t size = 1;
+        err = xiaotai_kv_get_blob_strict(ns, key, out, &size, XIAOTAI_KV_WAIT_MAX_MS);
+        out[0] = 0;
+        return err == XIAOTAI_OK || err == XIAOTAI_ERR_INVALID_SIZE ? XIAOTAI_ERR_INVALID_ARG : err;
+    }
+    if (err) return err;
+    const size_t span = strlen(out) + 1U;
+    if (span == capacity) return XIAOTAI_OK;
+    err = xiaotai_kv_get_str(ns, key, out, span, XIAOTAI_KV_WAIT_MAX_MS);
+    if (err == XIAOTAI_ERR_INVALID_SIZE || err == XIAOTAI_ERR_NOT_FOUND) return XIAOTAI_FAIL;
+    if (err) return err;
+    return strlen(out) + 1U == span ? XIAOTAI_OK : XIAOTAI_FAIL;
+}
+
 /* The legacy join path treats missing or mistyped keys as absent. Keep that
  * fallback policy, but do not report a damaged pair as an empty store. */
 static xiaotai_err_t boot_pair(const char *ns, xiaotai_net_credentials_t *c, xiaotai_err_t *error)
 {
-    const xiaotai_err_t ssid = xiaotai_kv_get_str_strict(ns, "ssid", c->ssid, sizeof(c->ssid),
-                                                         XIAOTAI_KV_WAIT_MAX_MS);
+    const xiaotai_err_t ssid = boot_text(ns, "ssid", c->ssid, sizeof c->ssid);
     if (ssid == XIAOTAI_ERR_INVALID_ARG) {
         *error = ssid;
         return XIAOTAI_ERR_NOT_FOUND;
     }
     if (ssid != XIAOTAI_OK && ssid != XIAOTAI_ERR_NOT_FOUND) return ssid;
-    const xiaotai_err_t password = xiaotai_kv_get_str_strict(ns, "password", c->password,
-                                                             sizeof(c->password), XIAOTAI_KV_WAIT_MAX_MS);
+    const xiaotai_err_t password = boot_text(ns, "password", c->password, sizeof c->password);
     if (ssid == XIAOTAI_ERR_NOT_FOUND) {
         if (password != XIAOTAI_ERR_NOT_FOUND) *error = password == XIAOTAI_OK ? XIAOTAI_FAIL : password;
         return ssid;
