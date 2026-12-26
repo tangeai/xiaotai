@@ -25,8 +25,7 @@ xiaotai_host_test(companion_ui_e2e
     LINK ${companion_e2e_links}
     INCLUDE "${XIAOTAI_ROOT}/core/desk/src")
 
-function(companion_live_test target theme)
-    xiaotai_host_test(${target} SOURCES companion_live_test.c LINK ${companion_e2e_links})
+function(configure_companion_live_test target theme)
     if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
         return()
     endif()
@@ -48,8 +47,11 @@ function(companion_live_test target theme)
     endforeach()
 endfunction()
 
-companion_live_test(companion_live lcd480)
+# Keep test names literal for static discovery by pre_pr_check.py.
+xiaotai_host_test(companion_live SOURCES companion_live_test.c LINK ${companion_e2e_links})
+configure_companion_live_test(companion_live lcd480)
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND TARGET lvgl::lvgl)
-    companion_live_test(companion_live_lcd320 lcd320)
+    xiaotai_host_test(companion_live_lcd320 SOURCES companion_live_test.c LINK ${companion_e2e_links})
+    configure_companion_live_test(companion_live_lcd320 lcd320)
     target_compile_definitions(companion_live_lcd320 PRIVATE COMPANION_LCD320=1)
 endif()
