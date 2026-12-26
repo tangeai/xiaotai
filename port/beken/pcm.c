@@ -29,6 +29,7 @@
 #define BK_PCM_RING_SLOTS 3U
 #define BK_PCM_CAP_STACK 3072U
 #define BK_PCM_CAP_PRIO 5U
+#define BK_PCM_DEFAULT_ADC_GAIN 0x2d
 
 typedef struct {
     uint8_t *data;
@@ -149,15 +150,18 @@ static xiaotai_err_t pcm_open(const xiaotai_stream_config_t *cfg, xiaotai_stream
     s->frame_bytes = frame_bytes;
 
     if (cfg->mode == XIAOTAI_PCM_CAPTURE) {
+        /* audio_record_read_data() copies via CPU from the SDK ringbuffer (DMA
+         * targets only the internal SDK dma_rb_addr), so capture slots and the
+         * overflow discard buffer live safely in XIAOTAI_MEM_BULK (PSRAM). */
         for (uint32_t i = 0U; i < BK_PCM_RING_SLOTS; ++i) {
-            s->slots[i].data = (uint8_t *)xiaotai_mem_alloc(XIAOTAI_MEM_DMA, frame_bytes);
+            s->slots[i].data = (uint8_t *)xiaotai_mem_alloc(XIAOTAI_MEM_BULK, frame_bytes);
             if (!s->slots[i].data) {
                 free_capture_slots(s);
                 xiaotai_mem_free(s);
                 return XIAOTAI_ERR_NO_MEM;
             }
         }
-        s->discard_buf = (uint8_t *)xiaotai_mem_alloc(XIAOTAI_MEM_DMA, frame_bytes);
+        s->discard_buf = (uint8_t *)xiaotai_mem_alloc(XIAOTAI_MEM_BULK, frame_bytes);
         if (!s->discard_buf) {
             free_capture_slots(s);
             xiaotai_mem_free(s);
@@ -187,10 +191,15 @@ static xiaotai_err_t pcm_open(const xiaotai_stream_config_t *cfg, xiaotai_stream
             (void)xiaotai_queue_send(&s->free_slots, &i, 0U);
         }
 
+        /* Align with 2.1 xiaotai_onboard_audio.c: 10 ms DMA half-buffer
+         * (frame_size = frame_samples bytes: 320 B @ 16 kHz / 160 B @ 8 kHz),
+         * 40 ms ring pool (pool_size = frame_bytes * 2), and adc_gain = 0x2d
+         * to save internal SRAM and match the AEC delay calibration window. */
         audio_record_cfg_t rcfg = DEFAULT_AUDIO_RECORD_CONFIG();
         rcfg.sampRate = cfg->rate_hz;
-        rcfg.frame_size = frame_bytes;
+        rcfg.frame_size = frame_samples;
         rcfg.pool_size = frame_bytes * 2U;
+        rcfg.adc_gain = BK_PCM_DEFAULT_ADC_GAIN;
         s->record = audio_record_create(AUDIO_RECORD_ONBOARD_MIC, &rcfg);
         if (!s->record || audio_record_open(s->record) != BK_OK) {
             if (s->record) (void)audio_record_destroy(s->record);
@@ -203,12 +212,14 @@ static xiaotai_err_t pcm_open(const xiaotai_stream_config_t *cfg, xiaotai_stream
         }
 
         atomic_store_explicit(&s->closing, false, memory_order_relaxed);
+        /* Capture worker never touches Flash/KV write paths; place its stack in
+         * XIAOTAI_MEM_BULK (PSRAM via rtos_create_psram_thread) to preserve AP SRAM. */
         const xiaotai_task_config_t tcfg = {
             .name = "bk_pcm_cap",
             .entry = pcm_capture_worker,
             .arg = s,
             .stack_bytes = BK_PCM_CAP_STACK,
-            .stack = XIAOTAI_MEM_INTERNAL,
+            .stack = XIAOTAI_MEM_BULK,
             .priority = BK_PCM_CAP_PRIO,
             .core = XIAOTAI_CORE_ANY,
         };
@@ -227,7 +238,7 @@ static xiaotai_err_t pcm_open(const xiaotai_stream_config_t *cfg, xiaotai_stream
     } else {
         audio_play_cfg_t pcfg = DEFAULT_AUDIO_PLAY_CONFIG();
         pcfg.sampRate = cfg->rate_hz;
-        pcfg.frame_size = frame_bytes;
+        pcfg.frame_size = frame_samples;
         pcfg.pool_size = frame_bytes * 2U;
         s->play = audio_play_create(AUDIO_PLAY_ONBOARD_SPEAKER, &pcfg);
         if (!s->play || audio_play_open(s->play) != BK_OK) {

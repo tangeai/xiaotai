@@ -48,6 +48,11 @@ typedef struct {
 
 xiaotai_err_t xiaotai_bk_camera_set_pins(uint32_t endpoint, const xiaotai_bk_camera_pins_t *pins);
 
+/* Pre-reserve the DVP H.264 controller (and its 40 KiB internal SRAM line
+ * buffer) during early AP boot before Wi-Fi/MQTT/TiRTC fragment internal SRAM.
+ * Idempotent: subsequent calls on an already-reserved endpoint return OK. */
+xiaotai_err_t xiaotai_bk_camera_reserve(uint32_t endpoint);
+
 /* Request an immediate H.264 IDR keyframe on an open DVP camera stream
  * (DVP_IOCTL_CMD_H264_IDR_RESET). */
 xiaotai_err_t xiaotai_bk_camera_request_keyframe(xiaotai_stream_t *stream);

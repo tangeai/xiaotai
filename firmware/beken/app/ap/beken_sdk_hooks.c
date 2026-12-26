@@ -79,6 +79,10 @@ void xiaotai_beken_pre_assembly_boot(void)
 #endif
         };
         (void)xiaotai_bk_camera_set_pins(0U, &cam_pins);
+        const xiaotai_err_t cam_rc = xiaotai_bk_camera_reserve(0U);
+        if (cam_rc != XIAOTAI_OK) {
+            BK_LOGE(TAG, "DVP camera boot SRAM reservation failed err=%d\n", (int)cam_rc);
+        }
     }
 #endif
 }

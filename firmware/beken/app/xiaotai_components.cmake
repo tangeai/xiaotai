@@ -167,7 +167,7 @@ endif()")
     _xt_prefix(_srcs "${repo_root}/hal"
         src/hal.c src/video_encoder.c src/video_decoder.c src/audio_aec.c src/live_display.c
         adapters/button_gpio.c adapters/network_wifi.c
-        beken/beken_sdk_ops.c beken/dual_eye_split.c
+        beken/beken_sdk_ops.c beken/dual_eye_split.c beken/audio_aec_bk.c
         "${gen_dir}/xiaotai_board_gen.c")
     _xt_prefix(_incs "${repo_root}/hal" include "${gen_dir}")
     _xt_prefix(_priv "${repo_root}/hal" beken)
@@ -178,7 +178,10 @@ endif()")
     PRIV_INCLUDE_DIRS ${_priv}
     REQUIRES xiaotai_port xiaotai_hal_drivers
     PRIV_REQUIRES xiaotai_framework
-)")
+)
+if(NOT CMAKE_BUILD_EARLY_EXPANSION)
+    target_compile_definitions(\${COMPONENT_LIB} PRIVATE XIAOTAI_AUDIO_AEC=1)
+endif()")
 
     # 5. L4a network & transport layers (native Armino net/CMakeLists.txt + TiRTC ABI guard)
     # Symlink xiaotai_net directly to net/ so net/CMakeLists.txt resolves its

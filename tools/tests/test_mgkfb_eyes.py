@@ -178,6 +178,9 @@ void *xiaotai_mem_alloc(xiaotai_mem_kind_t k, size_t n) { (void)k; return malloc
 void xiaotai_mem_free(void *p) { free(p); }
 void xiaotai_delay_ms(uint32_t ms) { (void)ms; }
 int64_t xiaotai_time_us(void) { return 0; }
+xiaotai_err_t xiaotai_mutex_init(xiaotai_mutex_t *m) { (void)m; return XIAOTAI_OK; }
+bool xiaotai_mutex_lock(xiaotai_mutex_t *m, uint32_t ms) { (void)m; (void)ms; return true; }
+void xiaotai_mutex_unlock(xiaotai_mutex_t *m) { (void)m; }
 int main(void) {
     const xiaotai_display_t *disp = xiaotai_beken_sdk_ops.display(xiaotai_beken_sdk_ops.ctx, 0U);
     assert(disp != NULL && disp->desc.width == 320U && disp->desc.height == 160U);

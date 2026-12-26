@@ -41,6 +41,7 @@
 #include <string.h>
 
 void pins_bk_test_shutdown(void);
+void xiaotai_bk_camera_test_reset(void);
 
 /* ----------------------------------------------------------- mock Armino SDK */
 
@@ -66,6 +67,9 @@ static struct {
     bool cam_hw_opened;
     uint16_t cam_ctlr_img_fmt;
     uint16_t cam_ctlr_reserved_w;
+    int cam_new_calls;
+    int cam_delete_calls;
+    bk_camera_ctlr_handle_t cam_last_opened_handle;
     int cam_close_calls;
     int cam_idr_calls;
     int cam_set_frame_cfg_calls;
@@ -135,7 +139,15 @@ static struct {
     int pcm_play_closes;
     int pcm_play_destroys;
     uint32_t pcm_last_rec_frame_size;
+    uint32_t pcm_last_rec_pool_size;
+    int pcm_last_rec_adc_gain;
+    uint32_t pcm_last_play_frame_size;
+    uint32_t pcm_last_play_pool_size;
     int aec_procs;
+    int16_t aec_last_rate;
+    int aec_ctrl_calls;
+    bool aec_ctrl_seen[32];
+    uint32_t aec_ctrl_val[32];
 } m;
 
 static void check_i2c_enter(uint32_t id)
@@ -426,7 +438,7 @@ bk_err_t bk_lcd_spi_wait_display_complete(qspi_id_t id)
     return BK_OK;
 }
 
-static int s_dummy_cam_obj;
+static int s_dummy_cam_objs[8];
 avdk_err_t bk_camera_dvp_ctlr_new(bk_camera_ctlr_handle_t *handle, bk_dvp_ctlr_config_t *cfg)
 {
     m.cam_cbs = cfg->cbs;
@@ -434,14 +446,16 @@ avdk_err_t bk_camera_dvp_ctlr_new(bk_camera_ctlr_handle_t *handle, bk_dvp_ctlr_c
     m.cam_ctlr_img_fmt = cfg->config.img_format;
     m.cam_ctlr_reserved_w = cfg->config.width;
     m.cam_hw_opened = false;
-    *handle = &s_dummy_cam_obj;
+    const int idx = m.cam_new_calls % 8;
+    ++m.cam_new_calls;
+    *handle = &s_dummy_cam_objs[idx];
     return AVDK_ERR_OK;
 }
 
 /* Mirrors real bk_avdk_smp 398cab28 bk_dvp.c:1517 (calls bk_i2c_init on open). */
 avdk_err_t bk_camera_open(bk_camera_ctlr_handle_t handle)
 {
-    (void)handle;
+    m.cam_last_opened_handle = handle;
     const uint32_t id = m.cam_last_i2c_id;
     check_i2c_enter(id);
     const i2c_config_t cfg = {.baud_rate = I2C_DEFAULT_BAUD_RATE, .addr_mode = I2C_ADDR_MODE_7BIT};
@@ -477,7 +491,12 @@ avdk_err_t bk_camera_close(bk_camera_ctlr_handle_t handle)
     return rc;
 }
 
-avdk_err_t bk_camera_delete(bk_camera_ctlr_handle_t handle) { (void)handle; return AVDK_ERR_OK; }
+avdk_err_t bk_camera_delete(bk_camera_ctlr_handle_t handle)
+{
+    (void)handle;
+    ++m.cam_delete_calls;
+    return AVDK_ERR_OK;
+}
 
 avdk_err_t bk_camera_ioctl(bk_camera_ctlr_handle_t handle, uint32_t cmd, void *arg)
 {
@@ -556,6 +575,8 @@ audio_record_t *audio_record_create(audio_record_type_t type, audio_record_cfg_t
     (void)type;
     s_rec.rate = cfg->sampRate;
     m.pcm_last_rec_frame_size = cfg->frame_size;
+    m.pcm_last_rec_pool_size = cfg->pool_size;
+    m.pcm_last_rec_adc_gain = cfg->adc_gain;
     return &s_rec;
 }
 bk_err_t audio_record_open(audio_record_t *rec)
@@ -607,6 +628,8 @@ audio_play_t *audio_play_create(audio_play_type_t type, audio_play_cfg_t *cfg)
 {
     (void)type;
     s_play.rate = cfg->sampRate;
+    m.pcm_last_play_frame_size = cfg->frame_size;
+    m.pcm_last_play_pool_size = cfg->pool_size;
     return &s_play;
 }
 bk_err_t audio_play_open(audio_play_t *play) { (void)play; return BK_OK; }
@@ -626,12 +649,32 @@ bk_err_t audio_play_destroy(audio_play_t *play)
 }
 
 uint32_t aec_size(uint32_t delay_max) { (void)delay_max; return 256U; }
-void aec_init(AECContext *aec, int16_t sample_rate) { (void)aec; (void)sample_rate; }
+void aec_init(AECContext *aec, int16_t sample_rate)
+{
+    (void)aec;
+    m.aec_last_rate = sample_rate;
+    m.aec_ctrl_calls = 0;
+    memset(m.aec_ctrl_seen, 0, sizeof(m.aec_ctrl_seen));
+    memset(m.aec_ctrl_val, 0, sizeof(m.aec_ctrl_val));
+}
+void aec_ctrl(AECContext *aec, uint32_t cmd, uint32_t arg)
+{
+    (void)aec;
+    ++m.aec_ctrl_calls;
+    if (cmd < 32U) {
+        m.aec_ctrl_seen[cmd] = true;
+        m.aec_ctrl_val[cmd] = arg;
+    }
+}
 void aec_proc(AECContext *aec, int16_t *ref, int16_t *mic, int16_t *out)
 {
     (void)aec;
     ++m.aec_procs;
-    for (int i = 0; i < 160; ++i) out[i] = (int16_t)(mic[i] - ref[i]);
+    const int n = m.aec_last_rate == 16000 ? 320 : 160;
+    for (int i = 0; i < n; ++i) {
+        const int32_t diff = (int32_t)mic[i] - (int32_t)ref[i];
+        out[i] = diff > INT16_MAX ? INT16_MAX : (diff < INT16_MIN ? INT16_MIN : (int16_t)diff);
+    }
 }
 
 /* ----------------------------------------------------------- test routines */
@@ -1255,8 +1298,33 @@ static void test_gpio_dual_edge_pwm_display_pcm_codec(void)
         .format = XIAOTAI_FORMAT_S16LE, .rate_hz = 8000U, .channels = 1U,
     };
     assert(pcm->open(&mic_cfg, &mic, &align) == XIAOTAI_OK);
-    assert(m.pcm_last_rec_frame_size == 640U); /* frame_size is in BYTES per 398cab28! */
+    /* Aligned with 2.1 xiaotai_onboard_audio.c: 10 ms DMA block (320 B @ 16 kHz),
+     * 40 ms pool (1280 B), adc_gain=0x2d, and bk_pcm_cap stack in XIAOTAI_MEM_BULK. */
+    assert(m.pcm_last_rec_frame_size == 320U);
+    assert(m.pcm_last_rec_pool_size == 1280U);
+    assert(m.pcm_last_rec_adc_gain == 0x2d);
+    {
+        xiaotai_mem_host_ledger_entry_t pcm_entries[128];
+        size_t pcm_count = 0U;
+        assert(xiaotai_mem_host_ledger_snapshot(pcm_entries, 128U, &pcm_count));
+        bool saw_cap_bulk_stack = false;
+        unsigned bulk_slots = 0U;
+        for (size_t i = 0U; i < pcm_count; ++i) {
+            if (pcm_entries[i].task && strcmp(pcm_entries[i].name, "bk_pcm_cap") == 0) {
+                assert(pcm_entries[i].kind == XIAOTAI_MEM_BULK);
+                saw_cap_bulk_stack = true;
+            }
+            if (!pcm_entries[i].task && pcm_entries[i].kind == XIAOTAI_MEM_BULK &&
+                pcm_entries[i].bytes == 640U) {
+                ++bulk_slots;
+            }
+        }
+        assert(saw_cap_bulk_stack);
+        assert(bulk_slots >= 4U);
+    }
     assert(pcm->open(&spk_cfg, &spk, &align) == XIAOTAI_OK);
+    assert(m.pcm_last_play_frame_size == 160U);
+    assert(m.pcm_last_play_pool_size == 640U);
 
     xiaotai_loan_t *mloan = NULL;
     const uint8_t *mdata = NULL;
@@ -1323,21 +1391,51 @@ static void test_gpio_dual_edge_pwm_display_pcm_codec(void)
     assert(pcm->close(spk, 100U) == XIAOTAI_OK && m.pcm_play_destroys == 1 && m.pcm_play_closes == 1);
     xiaotai_signal_deinit(&m.pcm_unblock_read);
 
-    /* Codec AEC (8 kHz, 160 samples). */
+    /* Codec AEC (16 kHz, 320 samples): verify all 10 2.1 Armino aec_ctrl() params
+     * and silent reference bypass (< 16 passthrough, >= 16 including INT16_MIN invokes aec_proc). */
     const xiaotai_stream_ops_t *codec = (const xiaotai_stream_ops_t *)xiaotai_chip_query(XIAOTAI_CHIP_CODEC)->ops;
     xiaotai_stream_t *aec = NULL;
     const xiaotai_stream_config_t aec_cfg = {
         .struct_size = sizeof(aec_cfg), .endpoint = 0U, .mode = XIAOTAI_CODEC_AEC,
-        .format = XIAOTAI_FORMAT_S16LE, .rate_hz = 8000U, .channels = 1U,
+        .format = XIAOTAI_FORMAT_S16LE, .rate_hz = 16000U, .channels = 1U,
     };
+    m.aec_procs = 0;
     assert(codec->open(&aec_cfg, &aec, &align) == XIAOTAI_OK);
-    int16_t in_mic[160], in_ref[160], out_aec[160];
-    for (int i = 0; i < 160; ++i) { in_mic[i] = 100; in_ref[i] = 30; }
+    assert(m.aec_ctrl_seen[AEC_CTRL_CMD_SET_FLAGS] && m.aec_ctrl_val[AEC_CTRL_CMD_SET_FLAGS] == 0x1fU);
+    assert(m.aec_ctrl_seen[AEC_CTRL_CMD_SET_MIC_DELAY] && m.aec_ctrl_val[AEC_CTRL_CMD_SET_MIC_DELAY] == 211U);
+    assert(m.aec_ctrl_seen[AEC_CTRL_CMD_SET_EC_DEPTH] && m.aec_ctrl_val[AEC_CTRL_CMD_SET_EC_DEPTH] == 50U);
+    assert(m.aec_ctrl_seen[AEC_CTRL_CMD_SET_TxRxThr] && m.aec_ctrl_val[AEC_CTRL_CMD_SET_TxRxThr] == 30U);
+    assert(m.aec_ctrl_seen[AEC_CTRL_CMD_SET_TxRxFlr] && m.aec_ctrl_val[AEC_CTRL_CMD_SET_TxRxFlr] == 6U);
+    assert(m.aec_ctrl_seen[AEC_CTRL_CMD_SET_REF_SCALE] && m.aec_ctrl_val[AEC_CTRL_CMD_SET_REF_SCALE] == 0U);
+    assert(m.aec_ctrl_seen[AEC_CTRL_CMD_SET_VOL] && m.aec_ctrl_val[AEC_CTRL_CMD_SET_VOL] == 14U);
+    assert(m.aec_ctrl_seen[AEC_CTRL_CMD_SET_NS_LEVEL] && m.aec_ctrl_val[AEC_CTRL_CMD_SET_NS_LEVEL] == 2U);
+    assert(m.aec_ctrl_seen[AEC_CTRL_CMD_SET_NS_PARA] && m.aec_ctrl_val[AEC_CTRL_CMD_SET_NS_PARA] == 1U);
+    assert(m.aec_ctrl_seen[AEC_CTRL_CMD_SET_DRC] && m.aec_ctrl_val[AEC_CTRL_CMD_SET_DRC] == 0x15U);
+
+    int16_t in_mic[320], in_ref[320], out_aec[320];
     const xiaotai_buffer_t ainfo = {.struct_size = sizeof(ainfo), .capacity = sizeof(in_mic), .bytes = sizeof(in_mic)};
+    /* Silent reference (peak == 15 < 16): bypass aec_proc and pass mic straight through. */
+    for (int i = 0; i < 320; ++i) { in_mic[i] = 1234; in_ref[i] = (i & 1) ? -15 : 15; }
     assert(codec->submit(aec, (const uint8_t *)in_mic, &ainfo, (const uint8_t *)in_ref,
                          (uint8_t *)out_aec, sizeof(out_aec), &job) == XIAOTAI_OK);
     assert(codec->wait(job, 100U, &res, &produced) == XIAOTAI_OK && res == XIAOTAI_OK && produced == sizeof(out_aec));
-    assert(out_aec[0] == 70 && m.aec_procs == 1);
+    assert(m.aec_procs == 0 && out_aec[0] == 1234 && out_aec[319] == 1234);
+
+    /* Active reference (peak == 16): invoke aec_proc. */
+    for (int i = 0; i < 320; ++i) { in_mic[i] = 100; in_ref[i] = 0; }
+    in_ref[17] = -16;
+    assert(codec->submit(aec, (const uint8_t *)in_mic, &ainfo, (const uint8_t *)in_ref,
+                         (uint8_t *)out_aec, sizeof(out_aec), &job) == XIAOTAI_OK);
+    assert(codec->wait(job, 100U, &res, &produced) == XIAOTAI_OK && res == XIAOTAI_OK && produced == sizeof(out_aec));
+    assert(m.aec_procs == 1 && out_aec[0] == 100 && out_aec[17] == 116);
+
+    /* INT16_MIN reference sample: safe int32_t abs (no UB) triggers aec_proc. */
+    for (int i = 0; i < 320; ++i) { in_mic[i] = 10; in_ref[i] = 0; }
+    in_ref[319] = INT16_MIN;
+    assert(codec->submit(aec, (const uint8_t *)in_mic, &ainfo, (const uint8_t *)in_ref,
+                         (uint8_t *)out_aec, sizeof(out_aec), &job) == XIAOTAI_OK);
+    assert(codec->wait(job, 100U, &res, &produced) == XIAOTAI_OK && res == XIAOTAI_OK && produced == sizeof(out_aec));
+    assert(m.aec_procs == 2 && out_aec[319] == INT16_MAX);
     assert(codec->close(aec, 100U) == XIAOTAI_OK);
 }
 
@@ -1479,6 +1577,49 @@ static void test_camera_2_1_alignment(void)
     assert(cam->close(s, 100U) == XIAOTAI_OK);
     assert(m.cam_encode_outstanding == 0);
 
+    /* 7. Boot-time DVP reservation & handle reuse (Issue #163 P0-1):
+     * xiaotai_bk_camera_reserve(0U) creates the 40 KiB H.264 controller once;
+     * repeated open/close cycles (640x480@20fps, 320x240@15fps, open error rollback)
+     * MUST reuse the exact same handle and NEVER call bk_camera_delete() or recreate it. */
+    const int new_before_reserve = m.cam_new_calls;
+    const int del_before_reserve = m.cam_delete_calls;
+    assert(xiaotai_bk_camera_reserve(0U) == XIAOTAI_OK);
+    assert(m.cam_new_calls == new_before_reserve + 1);
+    assert(m.cam_delete_calls == del_before_reserve);
+    /* Second reserve call is idempotent. */
+    assert(xiaotai_bk_camera_reserve(0U) == XIAOTAI_OK);
+    assert(m.cam_new_calls == new_before_reserve + 1);
+
+    assert(cam->open(&h264_vga, &s, &align) == XIAOTAI_OK && s != NULL);
+    const bk_camera_ctlr_handle_t reserved_h = m.cam_last_opened_handle;
+    assert(reserved_h != NULL);
+    assert(m.cam_new_calls == new_before_reserve + 1);
+    assert(cam->close(s, 100U) == XIAOTAI_OK);
+    assert(m.cam_delete_calls == del_before_reserve);
+
+    /* Open failure on reserved handle MUST NOT destroy the reserved handle. */
+    m.cam_open_err = AVDK_ERR_GENERIC;
+    assert(cam->open(&h264_qvga, &s, &align) == XIAOTAI_FAIL && s == NULL);
+    m.cam_open_err = AVDK_ERR_OK;
+    assert(m.cam_delete_calls == del_before_reserve);
+    assert(m.cam_new_calls == new_before_reserve + 1);
+
+    /* Subsequent 320x240@FPS15 & 640x480@FPS20 opens reuse the exact same handle. */
+    assert(cam->open(&h264_qvga, &s, &align) == XIAOTAI_OK && s != NULL);
+    assert(m.cam_last_opened_handle == reserved_h);
+    assert(m.cam_new_calls == new_before_reserve + 1);
+    assert(cam->close(s, 100U) == XIAOTAI_OK);
+    assert(m.cam_delete_calls == del_before_reserve);
+
+    assert(cam->open(&h264_vga, &s, &align) == XIAOTAI_OK && s != NULL);
+    assert(m.cam_last_opened_handle == reserved_h);
+    assert(m.cam_new_calls == new_before_reserve + 1);
+    assert(cam->close(s, 100U) == XIAOTAI_OK);
+    assert(m.cam_delete_calls == del_before_reserve);
+
+    xiaotai_bk_camera_test_reset();
+    assert(m.cam_delete_calls == del_before_reserve + 1);
+
     /* Restore default camera pin config. */
     const xiaotai_bk_camera_pins_t default_pins = {
         .sccb_controller = BK_I2C_SIM_CONTROLLER_DEFAULT,
@@ -1500,6 +1641,7 @@ int main(void)
     test_camera_2_1_alignment();
     test_gpio_dual_edge_pwm_display_pcm_codec();
     pins_bk_test_shutdown();
+    xiaotai_bk_camera_test_reset();
     bk_i2c_shared_test_reset();
     puts("port_beken_chip_bus: ok");
     return 0;

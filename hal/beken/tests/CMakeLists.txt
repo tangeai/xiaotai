@@ -52,3 +52,20 @@ foreach(_case single_touch dual_eye)
         TEST_DUAL_EYE=${_dual_flag}
     )
 endforeach()
+
+xiaotai_host_test(hal_beken_aec
+    SOURCES
+        beken_aec_test.c
+        "${_bk_hal_dir}/../src/audio_aec.c"
+        "${_bk_hal_dir}/audio_aec_bk.c"
+        "${XIAOTAI_ROOT}/port/beken/codec.c"
+    LINK xiaotai_hal xiaotai_port
+    INCLUDE
+        "${_bk_hal_dir}"
+        "${XIAOTAI_ROOT}/port/beken"
+        "${XIAOTAI_ROOT}/port/beken/tests/mock_armino"
+)
+target_compile_definitions(hal_beken_aec PRIVATE
+    XIAOTAI_AUDIO_AEC=1
+    XIAOTAI_BEKEN_HOST_TEST=1
+)
