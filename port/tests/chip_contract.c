@@ -93,6 +93,23 @@ CHECK_LAYOUT(XIAOTAI_OTA_API_VERSION_MAJOR == 1U && XIAOTAI_OTA_API_VERSION_MINO
              offsetof(xiaotai_ota_slot_ops_t, ota) == 0 &&
              offsetof(xiaotai_ota_slot_ops_t, slot_bytes) == sizeof(xiaotai_ota_ops_t),
              "OTA v1.1 optional capacity suffix");
+TABLE(ota_observe, 10);
+CHECK_LAYOUT(XIAOTAI_OTA_API_VERSION_MINOR >= 2U && XIAOTAI_OTA_OBSERVE == 4U &&
+             offsetof(xiaotai_ota_observe_ops_t, slot) == 0 &&
+             offsetof(xiaotai_ota_observe_ops_t, observe) == sizeof(xiaotai_ota_slot_ops_t),
+             "OTA v1.2 optional observation suffix");
+CHECK_LAYOUT(sizeof(xiaotai_ota_observation_t) == 20 &&
+             ALIGN(xiaotai_ota_observation_t) == ALIGN(uint32_t) &&
+             offsetof(xiaotai_ota_observation_t, running_id) == 0 &&
+             offsetof(xiaotai_ota_observation_t, selected_id) == 4 &&
+             offsetof(xiaotai_ota_observation_t, other_id) == 8 &&
+             offsetof(xiaotai_ota_observation_t, running_state) == 12 &&
+             offsetof(xiaotai_ota_observation_t, other_state) == 16, "OTA observation layout");
+CHECK_LAYOUT(XIAOTAI_OTA_SLOT_ID_INVALID == 0U && XIAOTAI_OTA_RAW_READ_FAILED == 0U &&
+             XIAOTAI_OTA_RAW_NO_ENTRY == 1U && XIAOTAI_OTA_RAW_UNDEFINED == 2U &&
+             XIAOTAI_OTA_RAW_NEW == 3U && XIAOTAI_OTA_RAW_PENDING_VERIFY == 4U &&
+             XIAOTAI_OTA_RAW_VALID == 5U && XIAOTAI_OTA_RAW_INVALID == 6U &&
+             XIAOTAI_OTA_RAW_ABORTED == 7U, "OTA observation codes");
 TABLE(sleep, 2);
 TABLE(ble_provision, 4);
 TABLE(kws, 2);
@@ -702,6 +719,39 @@ static xiaotai_err_t ota_query(uint32_t *out)
     return XIAOTAI_ERR_NOT_SUPPORTED;
 }
 
+static xiaotai_err_t ota_observe(xiaotai_ota_observation_t *out)
+{
+    (void)out;
+    return XIAOTAI_ERR_NOT_SUPPORTED;
+}
+
+static int test_ota_observe_cap(void)
+{
+    xiaotai_ota_observe_ops_t ops = {
+        {{ota_begin, ota_write, ota_verify, ota_end, ota_end, ota_query, NULL, NULL}, NULL},
+        ota_observe
+    };
+    xiaotai_chip_cap_t cap = {sizeof(cap), XIAOTAI_CHIP_OTA, 1, 1, 0, XIAOTAI_OTA_OBSERVE,
+                              4096, sizeof(ops), &ops};
+    REQUIRE(chip_check_cap(&cap, cap.id, 0) == XIAOTAI_ERR_NOT_SUPPORTED);
+    cap.minor = 2;
+    cap.ops_size = sizeof(ops) - 1;
+    REQUIRE(chip_check_cap(&cap, cap.id, 0) == XIAOTAI_ERR_INVALID_SIZE);
+    cap.ops_size = sizeof(ops);
+    REQUIRE(chip_check_cap(&cap, cap.id, 2) == XIAOTAI_OK);
+    cap.features |= XIAOTAI_OTA_SLOT_BYTES;
+    REQUIRE(chip_check_cap(&cap, cap.id, 0) == XIAOTAI_ERR_NOT_SUPPORTED);
+    ops.slot.slot_bytes = ota_query;
+    REQUIRE(chip_check_cap(&cap, cap.id, 2) == XIAOTAI_OK);
+    ops.observe = NULL;
+    REQUIRE(chip_check_cap(&cap, cap.id, 0) == XIAOTAI_ERR_NOT_SUPPORTED);
+    cap.features = XIAOTAI_OTA_SLOT_BYTES;
+    cap.ops_size = sizeof(ops.slot);
+    cap.ops = &ops.slot;
+    REQUIRE(chip_check_cap(&cap, cap.id, 0) == XIAOTAI_OK);
+    return 0;
+}
+
 static int test_ota_slot_cap(void)
 {
     xiaotai_ota_slot_ops_t ops = {{ota_begin, ota_write, ota_verify, ota_end, ota_end, ota_query, NULL, NULL},
@@ -776,6 +826,7 @@ int main(void)
     REQUIRE(test_gpio_pull() == 0);
     REQUIRE(test_optional_caps() == 0);
     REQUIRE(test_ota_slot_cap() == 0);
+    REQUIRE(test_ota_observe_cap() == 0);
     REQUIRE(test_i2c() == 0);
     REQUIRE(test_spi() == 0);
     REQUIRE(test_stream() == 0);
