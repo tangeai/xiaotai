@@ -98,6 +98,7 @@ typedef enum {
 
 typedef enum {
     LIVE_AI_IO_NONE = 0,
+    LIVE_CALL_INFO,
     LIVE_CALL_SUBSCRIBE,
     LIVE_ROOM_COMMAND,
     LIVE_ROOM_LEAVE,
@@ -108,7 +109,7 @@ typedef enum {
     LIVE_AI_IO_SEND_CMD,
     LIVE_AI_IO_END_AND_STOP,
     LIVE_AI_IO_TOOL_HANDOFF,
-    LIVE_AI_IO_HANDOFF_DIAL,
+    LIVE_CALL_DIAL,
     LIVE_AI_IO_HANDOFF_ROOM,
 } live_ai_io_kind_t;
 
@@ -336,6 +337,12 @@ typedef struct {
     bool view_unsub_done_pending;
     uint64_t view_unsub_done_rtc_gen;
     uint64_t call_rtc_gen;
+    /* Worker completion slot, consumed once on the owner under live_lock. */
+    uint64_t info_ready_rtc;
+    uint64_t info_biz_gen;
+    uint64_t info_online_gen;
+    xiaotai_err_t info_err;
+    xiaotai_cloud_service_access_ref info_ref;
     uint64_t fg_rtc_gen;
     uint64_t draining_rtc_gen;
     uint32_t drain_timer_id;

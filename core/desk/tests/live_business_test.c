@@ -321,7 +321,7 @@ static xiaotai_err_t fc_room_connect(xiaotai_cloud_service_session *s, const xia
     return XIAOTAI_OK;
 }
 
-enum view_pause { VIEW_NONE, VIEW_MEDIA, VIEW_PUMP, VIEW_ROLLBACK, VIEW_PREPARE, CALL_PREPARE, VIEW_REENTRANT, VIEW_DRAIN, ROOM_HANDSHAKE, CALL_CANCEL, CALL_REJECT, CALL_HANGUP, WX_DIAL, WX_CANCEL, WX_REJECT, ROOM_SYNC, ROOM_PTT, ROOM_LEAVE };
+enum view_pause { VIEW_NONE, VIEW_MEDIA, VIEW_PUMP, VIEW_ROLLBACK, VIEW_PREPARE, CALL_PREPARE, VIEW_REENTRANT, VIEW_DRAIN, ROOM_HANDSHAKE, CALL_INFO, CALL_REQUEST, CALL_CANCEL, CALL_REJECT, CALL_HANGUP, WX_DIAL, WX_CANCEL, WX_REJECT, ROOM_SYNC, ROOM_PTT, ROOM_LEAVE };
 static _Atomic enum view_pause pause_at;
 static xiaotai_signal_t view_entered, view_resume, reset_entered;
 
@@ -365,6 +365,8 @@ static xiaotai_err_t fc_room_leave(xiaotai_cloud_service_session *s, const xiaot
 static xiaotai_err_t fc_call_info(xiaotai_cloud_service_session *s, const char *peer, const char *room,
                                   xiaotai_cloud_service_access *out)
 {
+    assert(!xiaotai_on_owner());
+    pause_view(CALL_INFO);
     (void)s;
     (void)peer;
     (void)room;
@@ -379,6 +381,8 @@ static xiaotai_err_t fc_call_info(xiaotai_cloud_service_session *s, const char *
 static xiaotai_err_t fc_call_request(xiaotai_cloud_service_session *s, const char *peer, bool video,
                                      char *room, size_t cap)
 {
+    assert(!xiaotai_on_owner());
+    pause_view(CALL_REQUEST);
     (void)s;
     if (fc_ending()) return XIAOTAI_ERR_BUSY;
     snprintf(g_cloud.last_dial_peer, sizeof g_cloud.last_dial_peer, "%s", peer ? peer : "");
@@ -3370,6 +3374,7 @@ static xiaotai_media_status_t query_caps(xiaotai_media_video_capabilities_t *out
 static xiaotai_err_t wx_call(xiaotai_cloud_service_session *cs, const xiaotai_cloud_service_voip_contact *c,
                              uint8_t dir, uint64_t attempt)
 {
+    assert(!xiaotai_on_owner());
     assert(cs && !strcmp(c->name, "First") && attempt);
     ++wx_calls;
     if (occupied_attempt) return XIAOTAI_ERR_BUSY;
@@ -4202,6 +4207,7 @@ static bool live_flag(const bool *flag)
     return set;
 }
 
+static bool call_idle(void) { return snap_now().call.state == XIAOTAI_UI_CALL_IDLE; }
 static bool call_talking(void) { return snap_now().call.state == XIAOTAI_UI_CALL_TALKING; }
 static bool call_dialing(void) { return snap_now().call.state == XIAOTAI_UI_CALL_DIALING; }
 static bool dial_failed(void) { return snap_now().call.end_reason == XIAOTAI_UI_CLOUD_FAILED; }
@@ -4266,6 +4272,45 @@ static void finish_call_end(void)
     xiaotai_framework_reset();
     xiaotai_signal_deinit(&view_entered);
     xiaotai_signal_deinit(&view_resume);
+}
+
+/* Keep HTTP blocked until the owner has ended the old call and accepted a new ring. */
+static void test_call_http_races(void)
+{
+    for (unsigned i = 0; i < 5U; ++i) {
+        const bool incoming = i < 3U;
+        const bool timeout = i == 2U || i == 4U;
+        boot_call_end(timeout ? 150U : 5000U);
+        if (timeout && !incoming) {
+            live_lock_acquire();
+            g_live.config.ring_timeout_ms = 150U;
+            live_lock_release();
+        }
+        pause_at = incoming ? CALL_INFO : CALL_REQUEST;
+        if (incoming) post_owner(XIAOTAI_UI_ANSWER, ring_from("old"));
+        else post_owner(XIAOTAI_UI_DIAL, snap_now().contacts_generation);
+        assert(xiaotai_signal_take(&view_entered, 1000U));
+        const uint64_t old = snap_now().call.generation;
+        if (i == 1U) {
+            const xiaotai_cloud_service_call_signal cancel = {
+                .online_generation = 1U, .kind = XIAOTAI_CLOUD_SERVICE_CALL_CANCEL,
+                .caller_id = "peer", .room_id = "old"};
+            assert(!xiaotai_live_feed_call_signal(&cancel));
+        } else if (!timeout) {
+            post_owner(XIAOTAI_UI_HANGUP, old);
+        }
+        const uint8_t reason = timeout ? XIAOTAI_UI_ANSWER_TIMEOUT :
+                               i == 1U ? XIAOTAI_UI_PEER_CANCEL : XIAOTAI_UI_LOCAL_HANGUP;
+        assert(wait_until(call_idle, 1000U) && snap_now().call.end_reason == reason);
+        const uint64_t next = ring_from("next");
+        assert(next != old);
+        platform_answers();
+        settle();
+        assert(!g_cloud.rtc_idle_calls);
+        assert(!g_cloud.rtc_start_calls && g_cloud.call_cancel_calls == (incoming ? 0U : 1U));
+        assert(snap_now().call.generation == next && snap_now().call.state == XIAOTAI_UI_CALL_RINGING);
+        finish_call_end();
+    }
 }
 
 /* Ending a call is local first: a platform that is slow to answer may not keep
@@ -4901,11 +4946,14 @@ static void test_drain_reset(enum view_pause point)
             req = make_req(XIAOTAI_UI_HANGUP, wx_attempt);
         }
         assert(!xiaotai_ui_post(&req));
-    } else if (point == CALL_CANCEL) {
+    } else if (point == CALL_INFO) {
+        post_owner(XIAOTAI_UI_ANSWER, ring_from("reset"));
+    } else if (point == CALL_REQUEST || point == CALL_CANCEL) {
         const xiaotai_cloud_service_contact peer = {.source = XIAOTAI_CLOUD_SERVICE_CONTACT_DEVICE, .id = "peer"};
         assert(!xiaotai_live_set_contacts(&peer, 1));
         settle();
-        view_post(XIAOTAI_UI_DIAL, snap_now().contacts_generation);
+        if (point == CALL_REQUEST) post_owner(XIAOTAI_UI_DIAL, snap_now().contacts_generation);
+        else view_post(XIAOTAI_UI_DIAL, snap_now().contacts_generation);
     } else {
         g_cloud.simulate_business_slot = true;
         view_post(XIAOTAI_UI_ROOM_JOIN, 0);
@@ -4962,6 +5010,8 @@ static void test_drain_reset(enum view_pause point)
     assert(!early && xiaotai_lease_idle());
     if (point == VIEW_DRAIN) {
         assert(idle_while_paused == 2U && atomic_load(&g_cloud.idle_seq) == 2U && g_media.stop_calls == 1U);
+    } else if (point == CALL_INFO || point == CALL_REQUEST) {
+        assert(!g_cloud.rtc_start_calls && g_cloud.call_cancel_calls == (point == CALL_REQUEST ? 1U : 0U));
     } else if (point == CALL_CANCEL) {
         assert(g_cloud.call_cancel_calls == 1 && !g_cloud.last_dial_peer[0]);
     } else if (point == WX_DIAL || point == WX_CANCEL || point == ROOM_SYNC) {
@@ -6167,8 +6217,8 @@ static xiaotai_cloud_service_voip_signal g_ai313_early_ans;
 static xiaotai_err_t ai313_wx_call(xiaotai_cloud_service_session *cs, const xiaotai_cloud_service_voip_contact *c,
                                    uint8_t dir, uint64_t attempt)
 {
+    assert(!xiaotai_on_owner());
     assert(cs && c && attempt);
-    if (g_ai313_assert_off_owner) assert(!xiaotai_on_owner());
     g_ai313_wx_contact = *c;
     g_ai313_wx_dir = dir;
     g_ai313_wx_attempt = attempt;
@@ -6198,7 +6248,7 @@ static xiaotai_err_t ai313_wx_call(xiaotai_cloud_service_session *cs, const xiao
 static xiaotai_err_t ai313_call_request(xiaotai_cloud_service_session *cs, const char *peer, bool video,
                                         char *room, size_t cap)
 {
-    if (g_ai313_assert_off_owner) assert(!xiaotai_on_owner());
+    assert(!xiaotai_on_owner());
     if (g_ai313_pause_call_req) {
         g_ai313_pause_call_req = false;
         xiaotai_signal_give(&g_ai313_entered);
@@ -6822,7 +6872,7 @@ static void test_issue_161_book_capacity(void)
     /* The quick call still reaches the first WeChat contact. */
     ai313_setup(false);
     assert(xiaotai_live_set_book(items, 2U * EACH, &stats) == XIAOTAI_OK);
-    g_ai313_assert_off_owner = false; /* dialled by hand, on the owner */
+    g_ai313_assert_off_owner = false;
     const xiaotai_ui_request_t quick = make_req(XIAOTAI_UI_WECHAT_AUDIO_DIAL, snap_now().contacts_generation);
     assert(xiaotai_ui_post(&quick) == XIAOTAI_OK);
     settle();
@@ -7809,6 +7859,7 @@ static xiaotai_err_t busy_ai_role(xiaotai_cloud_service_session *s, xiaotai_clou
 static xiaotai_err_t busy_call_info(xiaotai_cloud_service_session *s, const char *peer, const char *room,
                                     xiaotai_cloud_service_access *out)
 {
+    assert(!xiaotai_on_owner());
     const xiaotai_err_t e = busy_at(BUSY_ACCESS);
     if (!e) atomic_fetch_add(&busy_infos, 1U);
     return e ? e : fc_call_info(s, peer, room, out);
@@ -9196,6 +9247,7 @@ static xiaotai_err_t v3_voip_call_by_ref(xiaotai_cloud_service_session *cs,
                                          xiaotai_cloud_service_wechat_ref ref,
                                          uint8_t dir, uint64_t attempt)
 {
+    assert(!xiaotai_on_owner());
     (void)cs;
     (void)attempt;
     ++s_v3_voip_by_ref_calls;
@@ -10335,6 +10387,11 @@ int main(int argc, char **argv)
     if (!only || !strcmp(only, "reset_pump")) test_view_reset(VIEW_PUMP);
     if (!only || !strcmp(only, "reset_rollback")) test_view_reset(VIEW_ROLLBACK);
     if (!only || !strcmp(only, "reset_drain")) test_drain_reset(VIEW_DRAIN);
+    if (!only || !strcmp(only, "call_http")) {
+        test_call_http_races();
+        test_drain_reset(CALL_INFO);
+        test_drain_reset(CALL_REQUEST);
+    }
     if (!only || !strcmp(only, "cancel_reset")) test_drain_reset(CALL_CANCEL);
     if (!only || !strcmp(only, "call_end")) test_call_end_slow_platform();
     if (!only || !strcmp(only, "reject_output")) test_rejected_output();

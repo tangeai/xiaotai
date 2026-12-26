@@ -1518,6 +1518,7 @@ static void execute_ai_io_op(live_ai_io_op_t *op)
     case LIVE_VIEW_UNSUBSCRIBE:
         live_sess_view_exec_io_op(op);
         break;
+    case LIVE_CALL_INFO:
     case LIVE_CALL_SUBSCRIBE:
         live_sess_call_exec_io_op(op);
         break;
@@ -1530,7 +1531,7 @@ static void execute_ai_io_op(live_ai_io_op_t *op)
     case LIVE_AI_IO_SEND_CMD:
     case LIVE_AI_IO_END_AND_STOP:
     case LIVE_AI_IO_TOOL_HANDOFF:
-    case LIVE_AI_IO_HANDOFF_DIAL:
+    case LIVE_CALL_DIAL:
     case LIVE_AI_IO_HANDOFF_ROOM:
         live_sess_ai_exec_io_op(op);
         break;
@@ -1555,10 +1556,10 @@ static void ai_io_worker(void *arg)
         g_live.ai_io_head = (g_live.ai_io_head + 1U) % LIVE_AI_IO_CAP;
         --g_live.ai_io_count;
         const live_ai_io_kind_t kind = queued->kind;
-        const bool wire = kind == LIVE_CALL_SUBSCRIBE || kind == LIVE_ROOM_COMMAND ||
+        const bool wire = kind == LIVE_CALL_INFO || kind == LIVE_CALL_SUBSCRIBE || kind == LIVE_ROOM_COMMAND ||
                           kind == LIVE_ROOM_LEAVE || kind == LIVE_VIEW_SUBSCRIBE ||
                           kind == LIVE_VIEW_UNSUBSCRIBE || kind == LIVE_AI_IO_TOOL_HANDOFF ||
-                          kind == LIVE_AI_IO_HANDOFF_DIAL || kind == LIVE_AI_IO_HANDOFF_ROOM;
+                          kind == LIVE_CALL_DIAL || kind == LIVE_AI_IO_HANDOFF_ROOM;
         if (wire) {
             ++g_sess.wire_depth;
             ++g_sess.view_depth;
