@@ -76,7 +76,7 @@ python3 tools/run_3_0_host_tests.py
 - 电脑上看不到 USB 设备：共享工程在应用启动前尝试打开 TinyUSB CDC；早期开机日志也可经 UART0（GPIO58/59）检查。回到下载模式：按住 BOOT 再开机。
 - `set-target esp32s31` 报不认识目标：ESP-IDF 版本不是 6.1。
 
-## 旧工程验证记录与已知限制
+## 验证状态与已知限制
 
 以下均为切换共享工程之前的历史记录。
 
