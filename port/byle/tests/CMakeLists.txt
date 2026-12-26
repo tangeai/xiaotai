@@ -64,3 +64,12 @@ xiaotai_host_test(port_byle_gpio
     INCLUDE_ONLY xiaotai_port
     INCLUDE . ../include ../../common ../../tests)
 target_compile_definitions(port_byle_gpio PRIVATE XIAOTAI_BYLE_GPIO_SDK_HEADER="mock_gpio.h")
+
+xiaotai_host_test(port_byle_pcm
+    SOURCES pcm_test.c ../pcm.c ../../tests/chip_suite.c
+    LINK xiaotai_port
+    INCLUDE . .. ../../tests)
+target_compile_definitions(port_byle_pcm PRIVATE XIAOTAI_BYLE_PCM_SDK_HEADER="mock_pcm.h")
+target_link_options(port_byle_pcm PRIVATE
+    "LINKER:--wrap=xiaotai_signal_take" "LINKER:--wrap=xiaotai_time_us"
+    "LINKER:--wrap=xiaotai_task_create")
