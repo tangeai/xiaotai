@@ -750,7 +750,7 @@ class BoardContractTest(unittest.TestCase):
         catalog = json.loads((self.schema / "devices.json").read_text())["devices"]
         chip = json.loads((self.schema / "chips.json").read_text())["chips"]["esp32s3"]
         board_id = "lckfb-szpi-esp32s3"
-        self.assertEqual(set(chip["documented_straps"]), {board_id})
+        self.assertEqual(set(chip["documented_straps"]), {board_id, "m5stack-cores3-lite"})
         self.board.update(id=board_id, target="esp32s3", tier="T2", project_dir="firmware/esp-idf/app")
         self.board["resources"].update(psram_bytes=8388608)
         self.board["capabilities"].append("camera-mjpeg")
@@ -812,6 +812,53 @@ class BoardContractTest(unittest.TestCase):
         i2s.update(bclk_pin=49, ws_pin=37)
         self.assertEqual(findings(), {("STRAPPING_PIN", "/wiring/buses/i2s/ws_pin")})
         i2s["bclk_pin"] = 37
+        self.assertIn("PIN_CONFLICT", {code for code, _ in findings()})
+
+    def test_cores3_lite_straps_are_registered_exactly(self):
+        from build import check_wiring
+        from firmware import board_wiring
+
+        catalog = json.loads((self.schema / "devices.json").read_text())["devices"]
+        chip = json.loads((self.schema / "chips.json").read_text())["chips"]["esp32s3"]
+        board_id = "m5stack-cores3-lite"
+        self.board.update(id=board_id, target="esp32s3", tier="T2", project_dir="firmware/esp-idf/app")
+        self.board["resources"].update(psram_bytes=8388608, octal_memory=False)
+        self.board["capabilities"].append("camera-mjpeg")
+        self.board["peripherals"]["camera"] = dict(presence="required", part="GC0308", codec="mjpeg",
+                                                   width=320, height=240)
+        # A wiring fixture with existing SPI and audio factories, not a panel or codec selection.
+        self.board["peripherals"]["display"].update(kind="color-lcd", part="ST7789", width=320, height=240,
+                                                    color_bits=16)
+        buses, devices = self.wiring["buses"], self.wiring["devices"]
+        buses["i2c"].update(sda_pin=12, scl_pin=11)
+        buses["i2s"].update(mclk_pin=0, bclk_pin=34, ws_pin=33, din_pin=14, dout_pin=13)
+        buses["spi"] = dict(spi_host=2, sclk_pin=36, mosi_pin=37, hz=40000000)
+        devices["display"] = dict(driver="st7789", cs_pin=3, dc_pin=35, reset_pin=-1,
+                                  backlight_pin=-1, transfer_pixels=3200)
+        camera = devices["camera"] = dict(driver="dvp", xclk_pin=-1, xclk_hz=24000000, xclk_timer=0, xclk_channel=0,
+                                          data_pins=[39, 40, 41, 42, 15, 16, 48, 47], vsync_pin=46, href_pin=38,
+                                          pclk_pin=45)
+
+        def findings():
+            errors = []
+            check_wiring(self.board, chip, catalog, lambda code, path, *_: errors.append((code, path)))
+            return set(errors)
+
+        registered = {"/wiring/buses/i2s/mclk_pin": 0, "/wiring/devices/display/cs_pin": 3,
+                      "/wiring/devices/camera/pclk_pin": 45, "/wiring/devices/camera/vsync_pin": 46}
+        self.assertEqual(findings(), set())
+        self.assertEqual(chip["documented_straps"][board_id], registered)
+        board_wiring.validate(self.board)
+        for other in ("lckfb-szpi-esp32s3", "other-board"):
+            self.board["id"] = other
+            self.assertEqual(findings(), {("STRAPPING_PIN", path) for path in registered})
+            self.assertEqual(self.validate(self.board), findings())
+        self.board["id"] = board_id
+        camera.update(vsync_pin=45, pclk_pin=46)
+        self.assertEqual(findings(), {("STRAPPING_PIN", "/wiring/devices/camera/vsync_pin"),
+                                      ("STRAPPING_PIN", "/wiring/devices/camera/pclk_pin")})
+        camera.update(vsync_pin=46, pclk_pin=45)
+        devices["buttons"]["pin"] = 0
         self.assertIn("PIN_CONFLICT", {code for code, _ in findings()})
 
     def test_profile_model_is_explicit_ascii(self):
