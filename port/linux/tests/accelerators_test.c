@@ -7,6 +7,7 @@
 #include "chip_linux.h"
 #include "chip_suite.h"
 #include "stream_private.h"
+#include "av_driver.h"
 #include "scaler_driver.h"
 #include "tensor_driver.h"
 #include <rknn_api.h>
@@ -18,6 +19,8 @@
 
 const xiaotai_pcm_control_ops_t xt_linux_pcm_ops = {0};
 const xiaotai_camera_control_ops_t xt_linux_camera_ops = {0};
+/* No encoder attached to this accelerator-only fixture. */
+const xt_av_ops_t *xt_port_av(void) { return NULL; }
 
 int xt_port_scaler_open(xt_scaler_t **out, unsigned w, unsigned h)
 {
@@ -149,6 +152,9 @@ static void success(uint32_t slot)
 
 int main(void)
 {
+    const xiaotai_chip_cap_t *camera = xiaotai_chip_query(XIAOTAI_CHIP_CAMERA);
+    assert(camera && !(camera->features & (XIAOTAI_CAMERA_ENC_1280X720 |
+                                            XIAOTAI_CAMERA_ENC_960X720 | XIAOTAI_CAMERA_ENC_720X960)));
     const xiaotai_chip_cap_t *codec = xiaotai_chip_query(XIAOTAI_CHIP_CODEC);
     const xiaotai_chip_cap_t *tensor = xiaotai_chip_query(XIAOTAI_CHIP_TENSOR);
     assert(!chip_check_cap(codec,XIAOTAI_CHIP_CODEC,1));
