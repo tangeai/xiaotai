@@ -40,6 +40,9 @@ python3 tools/build.py --validate --json
 - `migration.legacy_storage` 写明 3.0 之前的固件把绑定和 Wi-Fi 存在哪里，照那一版固件的源码填写，升级后设备才认得原有绑定和网络。仅限 ESP-IDF 板。3.0 默认就能读的存法不用写。
   - `identity`：`layout` 只有 `record`，即 `space` 命名空间里名为 `identity` 的一整条 322 字节记录。3.0 直接沿用这条记录，退回旧固件仍能读到绑定。读不懂时设备不会重新绑定，也不会覆盖它。`fingerprint`（`upper-colon` 或 `lower-colon`）和 `client_prefix` 必须与设备绑定时一致，否则登录可能被拒绝。
   - `wifi`：`layout` 只有 `plain`，即 `space` 命名空间里名为 `wifi` 的一整条 98 字节记录。3.0 只读不写。
+- 可选 `wiring.launcher_wifi` 仅用于 `wifi` 驱动。它与旧版的单条 `wifi` 记录不同，启动器分别用两个字符串保存网络名和密码。当前仅定义清单格式，固件生成尚未接入。
+  - 只声明分区名 `partition`、命名空间 `namespace` 和两个不同的键名 `keys`（按网络名、密码顺序），不填凭据。各标识只用 1 到 15 个英文字母、数字或下划线。
+  - 本机没有网络配置时才可只读回退；读取异常、连接失败不视为配置缺失。未声明时不访问启动器分区。不得写回、外传或打印凭据。
 
 ## 百里 BR28 草稿
 

@@ -908,6 +908,29 @@ class BoardContractTest(unittest.TestCase):
         devices["buttons"]["pin"] = 0
         self.assertIn("PIN_CONFLICT", {code for code, _ in findings()})
 
+    def test_launcher_wifi_only_accepts_storage_identifiers(self):
+        schema = self.validator("board")
+        schema.validate(self.board)
+        source = dict(partition="sysmeta", namespace="shared", keys=["wifi_ssid", "wifi_password"])
+        self.wiring["launcher_wifi"] = source
+        schema.validate(self.board)
+        for field in source:
+            with self.subTest(missing=field):
+                self.wiring["launcher_wifi"] = {k: v for k, v in source.items() if k != field}
+                self.assertFalse(schema.is_valid(self.board))
+        for change in (dict(partition=""), dict(partition="bad\n"), dict(namespace="bad name"),
+                       dict(namespace=None), dict(keys=["one", 2]), dict(write_back=True),
+                       dict(ssid="invalid"), dict(password="invalid"), dict(keys=["only"]),
+                       dict(keys=["same", "same"]), dict(keys=["one", "two", "three"]),
+                       dict(keys=["one", "a" * 16]), dict(keys=["one", "two\n"])):
+            with self.subTest(change=change):
+                self.wiring["launcher_wifi"] = dict(source, **change)
+                self.assertFalse(schema.is_valid(self.board))
+        hosted = json.loads((self.root / "boards/waveshare/esp32-p4-wifi6-touch-lcd-3-5/board.json").read_text())
+        schema.validate(hosted)
+        hosted["wiring"]["launcher_wifi"] = source
+        self.assertFalse(schema.is_valid(hosted))
+
     def test_profile_model_is_explicit_ascii(self):
         from firmware import board_codegen
 
