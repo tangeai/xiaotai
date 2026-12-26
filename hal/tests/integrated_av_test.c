@@ -14,6 +14,7 @@
 #endif
 #include <assert.h>
 #include <errno.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -118,6 +119,94 @@ static const xiaotai_chip_cap_t *malformed(uint32_t id)
 {
     if (id == XIAOTAI_CHIP_DISCOVERY) return hide_discovery ? NULL : &discovery;
     return &broken;
+}
+
+/* Replace just one operation of the synthetic chip at a time. The real
+ * stream code still owns every loan and job, including on failure. */
+static const xiaotai_chip_cap_t *injected_query(uint32_t id)
+{
+    return id == broken.id ? &broken : xiaotai_chip_query(id);
+}
+
+static int bad_frame;
+static xiaotai_err_t bad_acquire(xiaotai_stream_t *s, xiaotai_loan_t **loan,
+                                 const uint8_t **data, xiaotai_buffer_t *info, uint32_t ms)
+{
+    const xiaotai_camera_control_ops_t *real = xiaotai_chip_query(XIAOTAI_CHIP_CAMERA)->ops;
+    xiaotai_err_t rc = real->stream.acquire(s, loan, data, info, ms);
+    if (rc) return rc;
+    switch (bad_frame) {
+    case 1: ++info->x; break;
+    case 2: ++info->y; break;
+    case 3: --info->width; break;
+    case 4: --info->height; break;
+    case 5: ++info->stride; break;
+    case 6: --info->bytes; break;
+    case 7: info->stride = 0; break;
+    }
+    return XIAOTAI_OK;
+}
+
+static void *try_foreign_camera(void *arg)
+{
+    const xiaotai_camera_t *cam = arg;
+    xiaotai_camera_frame_t frame = {0};
+    assert(cam->set_power(cam->self, true) == XIAOTAI_ERR_INVALID_STATE);
+    assert(cam->borrow(cam->self, &frame) == XIAOTAI_ERR_INVALID_STATE);
+    assert(cam->close(cam->self) == XIAOTAI_ERR_INVALID_STATE);
+    assert(cam->set_power(cam->self, false) == XIAOTAI_ERR_INVALID_STATE);
+    return NULL;
+}
+
+static void test_nv12(const xiaotai_camera_t *cam)
+{
+    pthread_t other;
+    assert(!pthread_create(&other, NULL, try_foreign_camera, (void *)cam));
+    assert(!pthread_join(other, NULL));
+    xiaotai_chip_query_t *query = xiaotai_board_selected()->ctx;
+    broken = *xiaotai_chip_query(XIAOTAI_CHIP_CAMERA);
+    xiaotai_camera_control_ops_t ops = *(const xiaotai_camera_control_ops_t *)broken.ops;
+    ops.stream.acquire = bad_acquire;
+    broken.ops = &ops;
+    *query = injected_query;
+    xiaotai_camera_frame_t frame = {.sequence = 99};
+    for (bad_frame = 1; bad_frame <= 6; ++bad_frame) {
+        assert(cam->borrow(cam->self, &frame) == XIAOTAI_ERR_INVALID_RESPONSE);
+        assert(!frame.data && frame.sequence == 99);
+    }
+    assert(!cam->borrow(cam->self, &frame) && frame.size == XT_NV12_BYTES);
+    assert(!cam->release(cam->self, &frame));
+    *query = xiaotai_chip_query;
+}
+
+static int waits, cancels;
+static xiaotai_err_t fail_wait(xiaotai_job_t *job, uint32_t ms, xiaotai_err_t *result, uint32_t *bytes)
+{
+    assert(job && ms == UINT32_MAX);
+    if (!waits++) return XIAOTAI_ERR_TIMEOUT;
+    const xiaotai_display_control_ops_t *real = xiaotai_chip_query(XIAOTAI_CHIP_DISPLAY)->ops;
+    return real->stream.wait(job, ms, result, bytes);
+}
+
+static xiaotai_err_t fail_cancel(xiaotai_job_t *job, uint32_t ms)
+{
+    assert(job && ms == UINT32_MAX);
+    ++cancels;
+    return XIAOTAI_ERR_BUSY;
+}
+
+static void test_display_drain(const xiaotai_display_t *d, const xiaotai_rect_t *r, const void *pixels)
+{
+    xiaotai_chip_query_t *query = xiaotai_board_selected()->ctx;
+    broken = *xiaotai_chip_query(XIAOTAI_CHIP_DISPLAY);
+    xiaotai_display_control_ops_t ops = *(const xiaotai_display_control_ops_t *)broken.ops;
+    ops.stream.wait = fail_wait;
+    ops.stream.cancel = fail_cancel;
+    broken.ops = &ops;
+    *query = injected_query;
+    assert(d->present(d->self, r, pixels) == XIAOTAI_ERR_TIMEOUT);
+    assert(waits == 2 && cancels == 1);
+    *query = xiaotai_chip_query;
 }
 
 static void test_stream_discovery(void)
@@ -227,14 +316,21 @@ int main(void)
     const xiaotai_audio_input_t *mic = xiaotai_hal_audio_input(0);
     const xiaotai_audio_output_t *spk = xiaotai_hal_audio_output(0);
     assert(mic && spk && mic->info.group == spk->info.group && mic->desc.rate_hz == 16000);
-    int16_t p[320];
+    _Alignas(4) int16_t p[320];
     size_t size;
     assert(mic->read(mic->self, p, sizeof p, &size) == XIAOTAI_ERR_INVALID_STATE);
+    assert(mic->read(mic->self, NULL, 0, &size) == XIAOTAI_ERR_INVALID_ARG);
+    assert(mic->read(mic->self, p, sizeof p, NULL) == XIAOTAI_ERR_INVALID_ARG);
+    assert(spk->write(spk->self, NULL, 0) == XIAOTAI_ERR_INVALID_ARG);
+    assert(xiaotai_hal_audio_write_timed(spk, NULL, sizeof p, 1) == XIAOTAI_ERR_INVALID_ARG);
     opens_failed = 1;
-    assert(mic->open(mic->self) == XIAOTAI_ERR_INVALID_STATE);
+    assert(mic->open(mic->self) == XIAOTAI_ERR_BUSY);
+    assert(spk->open(spk->self) == XIAOTAI_ERR_BUSY);
     opens_failed = 0;
     assert(!mic->open(mic->self) && !spk->open(spk->self));
-    assert(opens == 2 && !closes);
+    assert(mic->open(mic->self) == XIAOTAI_ERR_INVALID_STATE);
+    assert(spk->open(spk->self) == XIAOTAI_ERR_INVALID_STATE);
+    assert(opens == 3 && !closes);
     xiaotai_audio_read_info_t meta = {.timestamp_us = 123};
     assert(xiaotai_hal_audio_read_info(mic, &meta) == XIAOTAI_ERR_INVALID_STATE && meta.timestamp_us == 123);
     assert(xiaotai_hal_audio_read_info(NULL, &meta) == XIAOTAI_ERR_INVALID_ARG);
@@ -254,7 +350,14 @@ int main(void)
     assert(!xiaotai_hal_audio_write_timed(spk, p, sizeof p, 20));
     assert(last_sample == 319 && !gain_seen && delay_seen == 20);
     assert(!spk->set_muted(spk->self, true));
-    assert(flushes == 1 && !spk->write(spk->self, p, sizeof p) && !last_sample);
+    assert(!flushes);
+    assert(!spk->write(spk->self, p, sizeof p) && flushes == 1 && !last_sample);
+    assert(!spk->set_muted(spk->self, false) && !spk->set_enabled(spk->self, false));
+    assert(flushes == 1);
+    assert(!spk->write(spk->self, p, sizeof p) && flushes == 2 && !last_sample);
+    assert(!spk->set_enabled(spk->self, true));
+    assert(spk->write(spk->self, (uint8_t *)p + 1, 2) == XIAOTAI_ERR_INVALID_ARG);
+    assert(xiaotai_hal_audio_write_timed(spk, (uint8_t *)p + 1, 2, 0) == XIAOTAI_ERR_INVALID_ARG);
     assert(!spk->set_volume(spk->self, 72) && volume == 72);
     assert(spk->set_volume(spk->self, 101) && volume == 72);
     write_fail = 1;
@@ -280,6 +383,8 @@ int main(void)
     assert(cam->open(cam->self, &mode) == XIAOTAI_FAIL);
     assert(!cam->close(cam->self));
     inject = 0;
+    assert(cam->desc.max_fps == 15);
+    mode.fps = 60;
     assert(!cam->open(cam->self, &mode) && video_started == 2);
     xiaotai_camera_frame_t f, other;
     assert(cam->borrow(cam->self, &f) == XIAOTAI_ERR_NOT_FOUND);
@@ -303,6 +408,7 @@ int main(void)
     mode.width = 640;
     assert(!cam->open(cam->self, &mode));
     assert(cam->request_keyframe(cam->self) == XIAOTAI_ERR_NOT_SUPPORTED);
+    test_nv12(cam);
     assert(!cam->borrow(cam->self, &f) && f.size == XT_NV12_BYTES && !f.key);
     assert(!cam->release(cam->self, &f) && !cam->close(cam->self) && video_closed == 2);
     assert(!cam->set_power(cam->self, false));
@@ -332,6 +438,15 @@ int main(void)
     assert(!d->open(d->self, NULL));
     xiaotai_rect_t invalid={.x=719,.y=0,.width=2,.height=1};
     assert(d->present(d->self,&invalid,p)==XIAOTAI_ERR_INVALID_ARG);
+    assert(d->desc.buffer_align == 4);
+    assert(d->present(d->self, &area, (const uint8_t *)p+1) == XIAOTAI_ERR_INVALID_ARG);
+    const xiaotai_rect_t bad[] = {
+        {0,0,0,1}, {0,0,1,0}, {UINT16_MAX,0,1,1}, {0,UINT16_MAX,1,1},
+        {1,0,d->desc.width,1}, {0,1,1,d->desc.height},
+    };
+    for (size_t i=0; i<sizeof bad/sizeof bad[0]; ++i)
+        assert(d->present(d->self,&bad[i],p)==XIAOTAI_ERR_INVALID_ARG);
+    test_display_drain(d, &area, p);
     assert(!d->present(d->self, &area, p));
     assert(!d->desc.touch && !d->read_touch);
     const xiaotai_touch_t *finger = xiaotai_hal_touch(0);
@@ -365,6 +480,14 @@ int main(void)
     assert(surface.ops.present(surface.ctx, &rect, &src) == XIAOTAI_UI_SURFACE_ERR_INVALID_ARG);
     src.size_bytes = 16;
     src.height = rect.height = 2;
+    assert(surface.buffer_align == 4 && surface.transfer_pixels == d->desc.transfer_pixels);
+    src.stride_bytes = 5;
+    assert(surface.ops.present(surface.ctx, &rect, &src) == XIAOTAI_UI_SURFACE_ERR_INVALID_ARG);
+    src.stride_bytes = 8;
+    src.pixels = (uint8_t *)p + 1;
+    assert(surface.ops.present(surface.ctx, &rect, &src) == XIAOTAI_UI_SURFACE_ERR_INVALID_ARG);
+    src.pixels = p;
+    assert(!rows_seen);
     expected_row = src.pixels;
     assert(!surface.ops.present(surface.ctx, &rect, &src) && rows_seen == 2);
     expected_row = NULL;

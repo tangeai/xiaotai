@@ -4,7 +4,7 @@
 #include "xiaotai/ui_surface.h"
 #include "panel_adapter.h"
 #include "xiaotai/port/os.h"
-#include <stdio.h>
+#include "xiaotai/port/log.h"
 
 enum { MAX_STRIP_ROWS = 40 };
 static const xiaotai_display_t *surface;
@@ -26,7 +26,9 @@ static int present(void *ctx, const xiaotai_ui_surface_rect_t *r,
         return XIAOTAI_UI_SURFACE_ERR_INVALID_ARG;
     const uint32_t packed = 4u * r->width;
     const uint32_t stride = src->stride_bytes ? src->stride_bytes : packed;
-    if (stride < packed || (uint64_t)stride * r->height > src->size_bytes)
+    /* Reject all misaligned rows before presenting the first one. */
+    if ((uintptr_t)src->pixels % 4u || stride % 4u || stride < packed ||
+        (uint64_t)stride * r->height > src->size_bytes)
         return XIAOTAI_UI_SURFACE_ERR_INVALID_ARG;
     /* The HAL accepts packed regions. Send a padded buffer one row at a
      * time so row padding is never drawn or copied into the next line. */
@@ -64,7 +66,7 @@ static int brightness(int percent, uint64_t now_ms)
     if (requested == percent && now_ms < retry_ms) return XIAOTAI_UI_SURFACE_ERR_BUSY;
     requested = percent;
     if (surface->set_backlight(surface->self, percent)) {
-        if (!retry_ms) fputs("display: backlight unavailable\n", stderr);
+        if (!retry_ms) XIAOTAI_LOGW("display", "backlight unavailable");
         retry_ms = now_ms + 5000;
         return XIAOTAI_UI_SURFACE_ERR_FAIL;
     }
@@ -98,6 +100,7 @@ int xt_hal_surface_open(const xiaotai_touch_t *touch, xiaotai_ui_surface_t *out)
         .version = XIAOTAI_UI_SURFACE_VERSION, .size = sizeof(*out),
         .phys_width = part->desc.width, .phys_height = part->desc.height,
         .width = part->desc.width, .height = part->desc.height,
+        .buffer_align = part->desc.buffer_align, .transfer_pixels = part->desc.transfer_pixels,
         .strip_rows = part->desc.height < MAX_STRIP_ROWS ? part->desc.height : MAX_STRIP_ROWS,
         .pixel_format = XIAOTAI_UI_SURFACE_PIXEL_XRGB8888, .mode = XIAOTAI_UI_SURFACE_PARTIAL,
         .flags = XIAOTAI_UI_SURFACE_FULL_UI_CAPABLE | (touch ? XIAOTAI_UI_SURFACE_HAS_TOUCH : 0u) |

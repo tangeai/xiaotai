@@ -10,7 +10,7 @@
 static const xiaotai_display_control_ops_t *panel_ops(void *ctx)
 {
     const xiaotai_display_control_ops_t *io = integrated_part(ctx, XIAOTAI_CHIP_DISPLAY,
-        XIAOTAI_DISPLAY_API_VERSION_MAJOR, XIAOTAI_DISPLAY_API_VERSION_MINOR,
+        XIAOTAI_DISPLAY_API_VERSION_MAJOR, 2U,
         XIAOTAI_DISPLAY_REGION | XIAOTAI_DISPLAY_BACKLIGHT, sizeof(*io));
     return io && usable_stream(&io->stream, true) && io->set_backlight ? io : NULL;
 }
@@ -18,7 +18,7 @@ static const xiaotai_display_control_ops_t *panel_ops(void *ctx)
 static const xiaotai_touch_ops_t *touch_ops(void *ctx)
 {
     const xiaotai_touch_ops_t *io = integrated_part(ctx, XIAOTAI_CHIP_TOUCH,
-        XIAOTAI_TOUCH_API_VERSION_MAJOR, XIAOTAI_TOUCH_API_VERSION_MINOR,
+        XIAOTAI_TOUCH_API_VERSION_MAJOR, 0U,
         XIAOTAI_TOUCH_SINGLE, sizeof(*io));
     return io && io->poll ? io : NULL;
 }
@@ -49,23 +49,20 @@ static xiaotai_err_t present(void *self, const xiaotai_rect_t *r, const void *pi
     (void)self;
     if (!r || !pixels) return XIAOTAI_ERR_INVALID_ARG;
     if (!panel) return XIAOTAI_ERR_INVALID_STATE;
-    if (r->width > XT_DISPLAY_WIDTH || r->height > XT_DISPLAY_HEIGHT)
+    if (!r->width || !r->height || (uintptr_t)pixels % 4u ||
+        r->width > XT_DISPLAY_WIDTH || r->x > XT_DISPLAY_WIDTH - r->width ||
+        r->height > XT_DISPLAY_HEIGHT || r->y > XT_DISPLAY_HEIGHT - r->height)
         return XIAOTAI_ERR_INVALID_ARG;
-    uint32_t bytes = 4u * r->width * r->height;
+    uint64_t extent = 4ull * r->width * r->height;
+    if (extent > UINT32_MAX) return XIAOTAI_ERR_INVALID_SIZE;
+    uint32_t bytes = (uint32_t)extent;
     xiaotai_buffer_t info = {.struct_size = sizeof(info), .bytes = bytes, .capacity = bytes,
         .stride = 4u * r->width, .width = r->width, .height = r->height, .x = r->x, .y = r->y};
     const xiaotai_display_ops_t *io = &panel_ops(xiaotai_board_selected()->ctx)->stream;
     xiaotai_job_t *job;
     xiaotai_err_t rc = io->submit(panel, pixels, &info, NULL, NULL, 0, &job);
     if (rc) return rc;
-    xiaotai_err_t result;
-    uint32_t produced;
-    rc = io->wait(job, UINT32_MAX, &result, &produced);
-    if (rc) {
-        xiaotai_err_t cancelled = io->cancel(job, UINT32_MAX);
-        return cancelled ? cancelled : rc;
-    }
-    return result;
+    return integrated_complete(io, job, UINT32_MAX);
 }
 
 /* The event queue belongs to the rendering task. Reading one point through
@@ -124,7 +121,8 @@ const xiaotai_display_t *xiaotai_managed_display(void *ctx, size_t index)
     static const xiaotai_display_t display = {
         .desc = {.width = XT_DISPLAY_WIDTH, .height = XT_DISPLAY_HEIGHT, .touch = false,
                  .pixel = XIAOTAI_PIXEL_XRGB8888, .render = XIAOTAI_RENDER_PARTIAL,
-                 .transfer_pixels = XT_DISPLAY_WIDTH * 40u, .flags = XIAOTAI_DISPLAY_DIMMABLE},
+                 .transfer_pixels = XT_DISPLAY_WIDTH * 40u, .buffer_align = 4,
+                 .flags = XIAOTAI_DISPLAY_DIMMABLE},
         .open = open_display, .set_backlight = backlight, .present = present
     };
     return index ? NULL : &display;

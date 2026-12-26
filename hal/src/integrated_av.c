@@ -9,12 +9,12 @@
 #include "xiaotai/port/os.h"
 #include "xiaotai_board_gen.h"
 #include <string.h>
-#include <stdatomic.h>
+#include "xiaotai/port/atomic.h"
 
 static const xiaotai_pcm_control_ops_t *pcm_controls(void *ctx)
 {
     const xiaotai_pcm_control_ops_t *io = integrated_part(ctx, XIAOTAI_CHIP_PCM,
-        XIAOTAI_PCM_API_VERSION_MAJOR, XIAOTAI_PCM_API_VERSION_MINOR,
+        XIAOTAI_PCM_API_VERSION_MAJOR, 1U,
         XIAOTAI_PCM_CAPTURE | XIAOTAI_PCM_PLAYBACK | XIAOTAI_PCM_VOLUME |
         XIAOTAI_PCM_DISCARD | XIAOTAI_PCM_OBSERVATION, sizeof(*io));
     return io && usable_stream(&io->stream, false) && usable_stream(&io->stream, true) &&
@@ -24,7 +24,7 @@ static const xiaotai_pcm_control_ops_t *pcm_controls(void *ctx)
 static const xiaotai_camera_control_ops_t *camera_controls(void *ctx)
 {
     const xiaotai_camera_control_ops_t *io = integrated_part(ctx, XIAOTAI_CHIP_CAMERA,
-        XIAOTAI_CAMERA_API_VERSION_MAJOR, XIAOTAI_CAMERA_API_VERSION_MINOR,
+        XIAOTAI_CAMERA_API_VERSION_MAJOR, 2U,
         XIAOTAI_CAMERA_CAPTURE | XIAOTAI_CAMERA_KEYFRAME, sizeof(*io));
     return io && usable_stream(&io->stream, false) &&
            io->request_keyframe && io->is_keyframe ? io : NULL;
@@ -33,7 +33,7 @@ static const xiaotai_camera_control_ops_t *camera_controls(void *ctx)
 enum { INPUT = 1, OUTPUT = 2 };
 static struct {
     atomic_uint active;
-    atomic_bool enabled, muted;
+    atomic_bool enabled, muted, discard_pending;
     xiaotai_stream_t *input, *output;
     xiaotai_loan_t *loan;
     const int16_t *pcm;
@@ -64,7 +64,10 @@ xiaotai_err_t xiaotai_hal_audio_read_info(const xiaotai_audio_input_t *input,
 static xiaotai_err_t discard(void)
 {
     if (!(audio.active & OUTPUT)) return XIAOTAI_ERR_INVALID_STATE;
-    return pcm_controls(xiaotai_board_selected()->ctx)->discard(audio.output);
+    atomic_exchange(&audio.discard_pending, false);
+    xiaotai_err_t rc = pcm_controls(xiaotai_board_selected()->ctx)->discard(audio.output);
+    if (rc) atomic_store(&audio.discard_pending, true);
+    return rc;
 }
 
 xiaotai_err_t xiaotai_hal_audio_discard(const xiaotai_audio_output_t *output)
@@ -74,14 +77,21 @@ xiaotai_err_t xiaotai_hal_audio_discard(const xiaotai_audio_output_t *output)
     return discard();
 }
 
-/* hal.h assigns one worker to the complete power-to-power cycle. Claim
- * it before accessing any shared fields. The token stays set throughout a
- * slow close, including time spent in the vendor driver without its lock. */
-static atomic_uint camera_owner, camera_sequence;
-static _Thread_local unsigned camera_token;
+/* One task owns the entire camera power cycle. Keep the borrowed task
+ * descriptor immutable while published. A stray caller may be checking the
+ * old owner when the next power cycle begins, so never overwrite it until
+ * all such inspections have finished. No lock is held across a driver call. */
+enum { CAMERA_OFF, CAMERA_CLAIMING, CAMERA_POWERED };
+static atomic_uint camera_state, camera_readers;
+static xiaotai_task_t camera_owner;
+
 static bool camera_owned(void)
 {
-    return camera_token && atomic_load(&camera_owner) == camera_token;
+    atomic_fetch_add(&camera_readers, 1);
+    bool mine = atomic_load(&camera_state) == CAMERA_POWERED &&
+                xiaotai_task_is_current(&camera_owner);
+    atomic_fetch_sub(&camera_readers, 1);
+    return mine;
 }
 
 static xiaotai_err_t request_keyframe(void *self)
@@ -102,11 +112,13 @@ static xiaotai_err_t audio_open(void *self)
     uint32_t alignment;
     xiaotai_err_t rc = pcm_controls(xiaotai_board_selected()->ctx)->stream.open(&cfg,
         part == INPUT ? &audio.input : &audio.output, &alignment);
-    if (rc) return rc == XIAOTAI_ERR_BUSY ? XIAOTAI_ERR_INVALID_STATE : rc;
+    /* Only a failed rollback is terminal. A busy part may be retried. */
+    if (rc) return rc;
     if (part == INPUT) audio.valid = false;
     if (part == OUTPUT) {
         audio.enabled = false;
         audio.muted = false;
+        audio.discard_pending = false;
     }
     atomic_fetch_or(&audio.active, part);
     return XIAOTAI_OK;
@@ -151,7 +163,8 @@ static xiaotai_err_t capture(void *self, void *data, size_t capacity, size_t *si
     (void)self;
     /* The next read invalidates the preceding measurement even on failure. */
     audio.valid = false;
-    if (!data || !size || !capacity || capacity % 2 || capacity > 640)
+    if (!data || !size) return XIAOTAI_ERR_INVALID_ARG;
+    if (!capacity || capacity % 2 || capacity > 640)
         return XIAOTAI_ERR_INVALID_SIZE;
     *size = 0;
     if (!(audio.active & INPUT)) return XIAOTAI_ERR_INVALID_STATE;
@@ -200,27 +213,21 @@ static xiaotai_err_t capture(void *self, void *data, size_t capacity, size_t *si
 
 static xiaotai_err_t play_block(void *data, size_t size, uint32_t timeout_ms)
 {
+    if (!data || (uintptr_t)data % _Alignof(int16_t)) return XIAOTAI_ERR_INVALID_ARG;
+    if (!size || size > 3840 || size % 2) return XIAOTAI_ERR_INVALID_SIZE;
     if (!(audio.active & OUTPUT)) return XIAOTAI_ERR_INVALID_STATE;
-    if (!data || !size || size > 3840 || size % 2) return XIAOTAI_ERR_INVALID_SIZE;
+    if (atomic_load(&audio.discard_pending)) {
+        xiaotai_err_t rc = discard();
+        if (rc) return rc;
+    }
     static const int16_t silence[1920] = {0};
-    const int16_t *pcm = audio.enabled && !audio.muted ? data : silence;
+    const uint8_t *pcm = audio.enabled && !audio.muted ? data : (const uint8_t *)silence;
     const xiaotai_pcm_ops_t *io = &pcm_controls(xiaotai_board_selected()->ctx)->stream;
     xiaotai_buffer_t block = {.struct_size = sizeof(block), .bytes = size, .capacity = size};
     xiaotai_job_t *job;
-    xiaotai_err_t rc = io->submit(audio.output, (const uint8_t *)pcm, &block, NULL, NULL, 0, &job);
+    xiaotai_err_t rc = io->submit(audio.output, pcm, &block, NULL, NULL, 0, &job);
     if (rc) return rc;
-    xiaotai_err_t result;
-    uint32_t produced;
-    rc = io->wait(job, timeout_ms, &result, &produced);
-    if (!rc) return result;
-    /* A failed wait alone never ends the loan. The synchronous provider
-     * completes either wait or cancel before returning the caller's block. */
-    xiaotai_err_t cancelled = io->cancel(job, UINT32_MAX);
-    if (cancelled) {
-        xiaotai_err_t drained = io->wait(job, UINT32_MAX, &result, &produced);
-        if (drained) return drained;
-    }
-    return rc;
+    return integrated_complete(io, job, timeout_ms);
 }
 
 static xiaotai_err_t play(void *self, void *data, size_t size)
@@ -234,7 +241,7 @@ static xiaotai_err_t play(void *self, void *data, size_t size)
 xiaotai_err_t xiaotai_hal_audio_write_timed(const xiaotai_audio_output_t *output,
                                             void *data, size_t size, uint32_t timeout_ms)
 {
-    if (!output) return XIAOTAI_ERR_INVALID_ARG;
+    if (!output || !data) return XIAOTAI_ERR_INVALID_ARG;
     if (output != xiaotai_hal_audio_output(0)) return XIAOTAI_ERR_NOT_SUPPORTED;
     return play_block(data, size, timeout_ms);
 }
@@ -250,14 +257,16 @@ static xiaotai_err_t volume(void *self, uint8_t percent)
 static xiaotai_err_t mute(void *self, bool on)
 {
     (void)self;
-    if (!atomic_exchange(&audio.muted, on) && on) (void)discard();
+    /* The control path never touches the stream handle. The sole writer
+     * consumes the request at its next block, or close does so after join. */
+    if (!atomic_exchange(&audio.muted, on) && on) atomic_store(&audio.discard_pending, true);
     return XIAOTAI_OK;
 }
 
 static xiaotai_err_t enable(void *self, bool on)
 {
     (void)self;
-    if (atomic_exchange(&audio.enabled, on) && !on) (void)discard();
+    if (atomic_exchange(&audio.enabled, on) && !on) atomic_store(&audio.discard_pending, true);
     return XIAOTAI_OK;
 }
 
@@ -291,25 +300,24 @@ static xiaotai_err_t power(void *self, bool on)
 {
     (void)self;
     if (on) {
-        unsigned expected = 0;
-        unsigned token = ++camera_sequence;
-        if (!token) token = ++camera_sequence;
-        if (!atomic_compare_exchange_strong(&camera_owner, &expected, token))
+        unsigned expected = CAMERA_OFF;
+        if (!atomic_compare_exchange_strong(&camera_state, &expected, CAMERA_CLAIMING))
             return XIAOTAI_ERR_INVALID_STATE;
-        camera_token = token;
-    } else {
-        if (!camera_owned() || camera.mode.format || camera.loan) return XIAOTAI_ERR_INVALID_STATE;
-        camera_token = 0;
-        atomic_store(&camera_owner, 0);
+        xiaotai_err_t rc = atomic_load(&camera_readers) ? XIAOTAI_ERR_BUSY :
+                           xiaotai_task_borrow_current(&camera_owner);
+        atomic_store(&camera_state, rc ? CAMERA_OFF : CAMERA_POWERED);
+        return rc;
     }
+    if (!camera_owned() || camera.mode.format || camera.loan) return XIAOTAI_ERR_INVALID_STATE;
+    atomic_store(&camera_state, CAMERA_OFF);
     return XIAOTAI_OK;
 }
 
 static xiaotai_err_t camera_open(void *self, const xiaotai_camera_mode_t *mode)
 {
     (void)self;
+    if (!mode) return XIAOTAI_ERR_INVALID_ARG;
     if (!camera_owned() || camera.mode.format) return XIAOTAI_ERR_INVALID_STATE;
-    if (!mode || mode->fps > 15) return XIAOTAI_ERR_INVALID_ARG;
     bool raw = mode->format == XIAOTAI_CAMERA_NV12;
     /* The board declares the sensor limits. Only the selected driver
      * knows which exact preview and encoder profiles it supports. */
@@ -338,8 +346,15 @@ static xiaotai_err_t borrow(void *self, xiaotai_camera_frame_t *out)
     if (rc) return rc;
     uint32_t key = 0;
     const xiaotai_camera_control_ops_t *io = camera_controls(xiaotai_board_selected()->ctx);
-    if (!camera.bytes || !info.bytes || info.bytes > info.capacity) rc = XIAOTAI_ERR_INVALID_RESPONSE;
-    else if (camera.mode.format == XIAOTAI_CAMERA_H264) rc = io->is_keyframe(camera.buffer, &key);
+    if (!camera.bytes || !info.bytes || info.bytes > info.capacity ||
+        info.width != camera.mode.width || info.height != camera.mode.height || info.x || info.y) {
+        rc = XIAOTAI_ERR_INVALID_RESPONSE;
+    } else if (camera.mode.format == XIAOTAI_CAMERA_H264) {
+        rc = io->is_keyframe(camera.buffer, &key);
+    } else if ((info.stride && info.stride != info.width) ||
+               info.bytes != (uint64_t)info.width * info.height * 3u / 2u) {
+        rc = XIAOTAI_ERR_INVALID_RESPONSE;
+    }
     if (rc) {
         xiaotai_err_t released = io->stream.release(camera.buffer);
         if (!released) {
