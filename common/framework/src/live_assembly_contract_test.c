@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 /* Compile only. Both M33 audits discover this unit via common/framework/src. */
+#include "xiaotai/live_assembly.h"
 #include "xiaotai/app_start.h"
 #include "xiaotai/desk_assembly.h"
-#include "xiaotai/live_assembly.h"
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -70,6 +70,14 @@ typedef bool (*xiaotai_expected_video_acquire_fn)(void *, uint32_t, xiaotai_live
 typedef void (*xiaotai_expected_video_release_fn)(void *, const xiaotai_live_video_frame_t *);
 typedef xiaotai_err_t (*xiaotai_expected_video_ui_install_fn)(const xiaotai_live_video_source_t *);
 typedef xiaotai_err_t (*xiaotai_expected_media_video_source_get_fn)(xiaotai_live_video_source_t *);
+
+typedef int (*xiaotai_expected_surface_open_fn)(xiaotai_ui_surface_t *);
+typedef void (*xiaotai_expected_surface_close_fn)(void);
+typedef xiaotai_err_t (*xiaotai_expected_video_generation_fn)(uint64_t, bool, uint64_t, uint64_t *);
+typedef xiaotai_err_t (*xiaotai_expected_video_copy_fn)(
+    uint64_t, const xiaotai_ui_surface_buffer_t *, uint8_t, bool, uint64_t *, bool *);
+typedef xiaotai_err_t (*xiaotai_expected_surface_install_fn)(
+    const xiaotai_ui_surface_t *, xiaotai_expected_video_generation_fn, xiaotai_expected_video_copy_fn);
 
 /* Conflicting types or missing C linkage must fail in a standalone unit. */
 xiaotai_err_t xiaotai_live_ui_install(const xiaotai_live_display_t *);
@@ -526,6 +534,14 @@ CHECK(offsetof(xiaotai_live_video_source_t, ctx) == 0 &&
       sizeof(struct xiaotai_live_video_source) == sizeof(xiaotai_live_video_source_t),
       "video source layout");
 
+CHECK_TYPEDEF_TYPE(xiaotai_live_video_generation_fn, xiaotai_expected_video_generation_fn);
+CHECK_EXPR_TYPE(&xiaotai_live_business_video_generation, xiaotai_expected_video_generation_fn);
+CHECK_TYPEDEF_TYPE(xiaotai_live_video_copy_fn, xiaotai_expected_video_copy_fn);
+CHECK_EXPR_TYPE(&xiaotai_live_surface_open, xiaotai_expected_surface_open_fn);
+CHECK_EXPR_TYPE(&xiaotai_live_surface_close, xiaotai_expected_surface_close_fn);
+CHECK_EXPR_TYPE(&xiaotai_live_ui_surface_uninstall, xiaotai_expected_surface_close_fn);
+CHECK_EXPR_TYPE(&xiaotai_media_live_video_copy, xiaotai_expected_video_copy_fn);
+CHECK_EXPR_TYPE(&xiaotai_live_ui_surface_install, xiaotai_expected_surface_install_fn);
 CHECK_EXPR_TYPE(&xiaotai_live_video_ui_install, xiaotai_expected_video_ui_install_fn);
 CHECK_EXPR_TYPE(&xiaotai_media_live_video_source_get, xiaotai_expected_media_video_source_get_fn);
 CHECK(sizeof(&xiaotai_live_video_ui_install) > 0, "live video ui install symbol");
@@ -535,6 +551,14 @@ CHECK(sizeof(&xiaotai_media_live_video_source_get) > 0, "media live video source
 extern "C" {
 #endif
 /* Conflicting linkage or signatures must fail in a standalone unit. */
+int xiaotai_live_surface_open(xiaotai_ui_surface_t *);
+void xiaotai_live_surface_close(void);
+void xiaotai_live_ui_surface_uninstall(void);
+xiaotai_err_t xiaotai_live_business_video_generation(uint64_t, bool, uint64_t, uint64_t *);
+xiaotai_err_t xiaotai_media_live_video_copy(
+    uint64_t, const xiaotai_ui_surface_buffer_t *, uint8_t, bool, uint64_t *, bool *);
+xiaotai_err_t xiaotai_live_ui_surface_install(
+    const xiaotai_ui_surface_t *, xiaotai_expected_video_generation_fn, xiaotai_expected_video_copy_fn);
 void xiaotai_app_start(const char *, void (*)(void));
 int xiaotai_app_run_console(const xiaotai_app_info_t *);
 xiaotai_err_t xiaotai_desk_assembly_start(const xiaotai_app_info_t *, const xiaotai_desk_front_t *,
