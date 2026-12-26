@@ -1945,8 +1945,10 @@ static void test_profile_directions(void)
             assert(scenes[i].up_audio == XIAOTAI_CLOUD_SERVICE_CODEC_PCMA);
             assert(scenes[i].down_audio == XIAOTAI_CLOUD_SERVICE_CODEC_PCMA);
             assert(scenes[i].up_video == XIAOTAI_CLOUD_SERVICE_CODEC_MJPEG);
-            assert(scenes[i].down_video == (duplex ? XIAOTAI_CLOUD_SERVICE_CODEC_H264 :
-                                                    XIAOTAI_CLOUD_SERVICE_CODEC_NONE));
+            const uint8_t expected_down = (i == 0) ? XIAOTAI_CLOUD_SERVICE_CODEC_NONE
+                                                   : (duplex ? XIAOTAI_CLOUD_SERVICE_CODEC_H264
+                                                             : XIAOTAI_CLOUD_SERVICE_CODEC_NONE);
+            assert(scenes[i].down_video == expected_down);
         }
     }
     caps.up_mask = 0;
@@ -1955,6 +1957,27 @@ static void test_profile_directions(void)
     live_profile_scenes(&audio, caps);
     assert(!audio.stream_layout.has_video_layout && !audio.call_layout.has_video_layout &&
            !audio.voip_layout.has_video_layout);
+
+    /* Full capability set (H264|MJPEG up, MJPEG down, duplex_mask=0x0A, screen 800x480):
+     * stream = (H264, NONE), voip = (H264, MJPEG), call = (MJPEG, MJPEG). */
+    const xiaotai_media_video_capabilities_t full_caps = {
+        .up_mask = (1U << XIAOTAI_VIDEO_H264) | (1U << XIAOTAI_VIDEO_MJPEG),
+        .down_mask = 1U << XIAOTAI_VIDEO_MJPEG,
+        .duplex_mask = 0x0AU,
+        .screen_width = 800,
+        .screen_height = 480,
+        .up_width = 1280,
+        .up_height = 960,
+        .up_rotation_deg = 270,
+    };
+    xiaotai_cloud_service_profile_fields full_profile = {0};
+    live_profile_scenes(&full_profile, full_caps);
+    assert(full_profile.stream.up_video == XIAOTAI_CLOUD_SERVICE_CODEC_H264 &&
+           full_profile.stream.down_video == XIAOTAI_CLOUD_SERVICE_CODEC_NONE);
+    assert(full_profile.voip.up_video == XIAOTAI_CLOUD_SERVICE_CODEC_H264 &&
+           full_profile.voip.down_video == XIAOTAI_CLOUD_SERVICE_CODEC_MJPEG);
+    assert(full_profile.call.up_video == XIAOTAI_CLOUD_SERVICE_CODEC_MJPEG &&
+           full_profile.call.down_video == XIAOTAI_CLOUD_SERVICE_CODEC_MJPEG);
 
     /* 800x480 screen + H.264 up + MJPEG down (duplex) -> VoIP screen capped to 640x480,
      * up_video=H264, down_video=MJPEG, down_video_rotation=0, mirror=false/false, fit_screen. */

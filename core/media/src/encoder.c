@@ -14,7 +14,14 @@ enum {
     MEDIA_H264_VOIP_MAX_HEIGHT = 240U,
     MEDIA_H264_FALLBACK_WIDTH = 320U,
     MEDIA_H264_FALLBACK_HEIGHT = 240U,
-    MEDIA_H264_ALIGN_BYTES = 16U,
+    MEDIA_MJPEG_YUV420_MAX_WIDTH = 640U,
+    MEDIA_MJPEG_YUV420_MAX_HEIGHT = 480U,
+    MEDIA_MJPEG_YUV420_FALLBACK_WIDTH = 320U,
+    MEDIA_MJPEG_YUV420_FALLBACK_HEIGHT = 240U,
+    MEDIA_MJPEG_YUV420_QUALITY = 68U,
+    MEDIA_MJPEG_YUV420_OUTPUT_CAP = 98304U, /* 96 KiB, 128-byte aligned (< 128 KiB video pool) */
+    MEDIA_MJPEG_YUV422_QUALITY = 60U,
+    MEDIA_YUV420_ALIGN_BYTES = 16U,
 };
 
 /* The single pipeline owns this slot from prepare until the camera worker
@@ -37,7 +44,7 @@ static unsigned input_rows(const xiaotai_camera_mode_t *mode, const xiaotai_came
     return (mode->height + align - 1U) / align * align;
 }
 
-static bool can_scale_h264(uint16_t w, uint16_t h, uint8_t scale)
+static bool can_scale_yuv420(uint16_t w, uint16_t h, uint8_t scale)
 {
     if (scale != 1U && scale != 2U && scale != 4U) return false;
     if ((w % (16U * scale)) != 0U || (h % (2U * scale)) != 0U) return false;
@@ -46,16 +53,21 @@ static bool can_scale_h264(uint16_t w, uint16_t h, uint8_t scale)
     return dw >= 80U && dh >= 80U;
 }
 
+static uint8_t select_initial_yuv420_scale(uint16_t w, uint16_t h, uint16_t max_w, uint16_t max_h)
+{
+    if (w > max_w || h > max_h) {
+        if (can_scale_yuv420(w, h, 2U) && (w / 2U) <= max_w && (h / 2U) <= max_h) return 2U;
+        if (can_scale_yuv420(w, h, 4U) && (w / 4U) <= max_w && (h / 4U) <= max_h) return 4U;
+        if (can_scale_yuv420(w, h, 2U)) return 2U;
+    }
+    return 1U;
+}
+
 static uint8_t select_initial_h264_scale(uint16_t w, uint16_t h, xiaotai_h264_profile_t profile)
 {
     const uint16_t max_w = (profile == XIAOTAI_H264_VOIP) ? MEDIA_H264_VOIP_MAX_WIDTH : MEDIA_H264_LIVE_MAX_WIDTH;
     const uint16_t max_h = (profile == XIAOTAI_H264_VOIP) ? MEDIA_H264_VOIP_MAX_HEIGHT : MEDIA_H264_LIVE_MAX_HEIGHT;
-    if (w > max_w || h > max_h) {
-        if (can_scale_h264(w, h, 2U) && (w / 2U) <= max_w && (h / 2U) <= max_h) return 2U;
-        if (can_scale_h264(w, h, 4U) && (w / 4U) <= max_w && (h / 4U) <= max_h) return 4U;
-        if (can_scale_h264(w, h, 2U)) return 2U;
-    }
-    return 1U;
+    return select_initial_yuv420_scale(w, h, max_w, max_h);
 }
 
 static void fill_padding_rows(uint8_t *dst, uint16_t dst_w, uint16_t dst_h, uint16_t dst_rows)
@@ -201,38 +213,82 @@ static void fill_h264_config(xiaotai_hal_video_encoder_config_t *cfg, const xiao
     }
 }
 
+static void fill_jpeg_yuv420_config(xiaotai_hal_video_encoder_config_t *cfg, const xiaotai_camera_mode_t *mode,
+                                    const xiaotai_camera_desc_t *desc, uint8_t scale)
+{
+    const uint16_t enc_w = (uint16_t)(mode->width / scale);
+    const uint16_t enc_h = (uint16_t)(mode->height / scale);
+    const unsigned rows = (scale == 1U) ? input_rows(mode, desc) : ((enc_h + 15U) & ~15U);
+    size_t cap = ((size_t)enc_w * (size_t)enc_h + 127U) & ~(size_t)127U;
+    if (cap > MEDIA_MJPEG_YUV420_OUTPUT_CAP) cap = MEDIA_MJPEG_YUV420_OUTPUT_CAP;
+
+    *cfg = (xiaotai_hal_video_encoder_config_t){
+        .codec = XIAOTAI_CODEC_JPEG,
+        .input =
+            {
+                .width = enc_w,
+                .height = enc_h,
+                .format = mode->format,
+                .fps = mode->fps,
+            },
+        .rows = (uint16_t)rows,
+        .full_range = (desc->flags & XIAOTAI_CAMERA_FULL_RANGE) != 0,
+        .quality = MEDIA_MJPEG_YUV420_QUALITY,
+        .output_capacity = cap,
+    };
+}
+
 /* HAL query reports the envelope. Also enforce the raw layout constraints
  * of HAL open without reserving the encoder or any packet buffers. */
-static xiaotai_err_t query_encoder(const xiaotai_camera_mode_t *mode, const xiaotai_camera_desc_t *desc)
+static xiaotai_err_t query_encoder(xiaotai_codec_t codec, const xiaotai_camera_mode_t *mode,
+                                   const xiaotai_camera_desc_t *desc)
 {
-    const bool h264 = mode->format == XIAOTAI_CAMERA_YUV420_PAIRED;
     xiaotai_hal_video_encoder_caps_t caps;
-    xiaotai_err_t err = xiaotai_hal_video_encoder_query(h264 ? XIAOTAI_CODEC_H264 : XIAOTAI_CODEC_JPEG, &caps);
+    xiaotai_err_t err = xiaotai_hal_video_encoder_query(codec, &caps);
     if (err) return err;
     const unsigned rows = input_rows(mode, desc);
-    if (mode->format != caps.input_formats || (caps.max_fps && mode->fps > caps.max_fps) ||
+    if (!mode->width || !mode->height || !mode->format || (mode->format & (mode->format - 1U)) != 0U ||
+        (caps.input_formats & mode->format) == 0U || (caps.max_fps && mode->fps > caps.max_fps) ||
         (desc->flags & XIAOTAI_CAMERA_FULL_RANGE) || rows > UINT16_MAX || (mode->height % 2U) != 0U)
         return XIAOTAI_ERR_NOT_SUPPORTED;
-    if (h264) {
-        const uint8_t scale = select_initial_h264_scale(mode->width, mode->height, XIAOTAI_H264_LIVE);
+    if (mode->format == XIAOTAI_CAMERA_YUV420_PAIRED) {
+        const uint8_t scale =
+            (codec == XIAOTAI_CODEC_H264)
+                ? select_initial_h264_scale(mode->width, mode->height, XIAOTAI_H264_LIVE)
+                : select_initial_yuv420_scale(mode->width, mode->height, MEDIA_MJPEG_YUV420_MAX_WIDTH,
+                                              MEDIA_MJPEG_YUV420_MAX_HEIGHT);
         const unsigned enc_w = mode->width / scale;
         const unsigned enc_h = mode->height / scale;
         const unsigned enc_rows = (scale == 1U) ? rows : ((enc_h + 15U) & ~15U);
         if (enc_w > caps.max_width || enc_h > caps.max_height || enc_w < 80U || enc_h < 80U || (enc_w % 16U) != 0U ||
             (enc_h % 2U) != 0U || enc_rows > UINT16_MAX || rows != ((mode->height + 15U) & ~15U))
             return XIAOTAI_ERR_NOT_SUPPORTED;
-    } else if (mode->width > caps.max_width || mode->height > caps.max_height || (mode->width % 2U) != 0U ||
-               rows != mode->height) {
+    } else if (codec == XIAOTAI_CODEC_JPEG && mode->format == XIAOTAI_CAMERA_YUV422) {
+        if (mode->width > caps.max_width || mode->height > caps.max_height || (mode->width % 2U) != 0U ||
+            rows != mode->height)
+            return XIAOTAI_ERR_NOT_SUPPORTED;
+    } else {
         return XIAOTAI_ERR_NOT_SUPPORTED;
     }
     return XIAOTAI_OK;
 }
 
-static xiaotai_err_t open_encoder(const xiaotai_camera_mode_t *mode, const xiaotai_camera_desc_t *desc,
-                                  xiaotai_h264_profile_t profile, media_encoder_t **out)
+static xiaotai_err_t query_h264(const xiaotai_camera_mode_t *mode, const xiaotai_camera_desc_t *desc)
+{
+    return query_encoder(XIAOTAI_CODEC_H264, mode, desc);
+}
+
+static xiaotai_err_t query_jpeg(const xiaotai_camera_mode_t *mode, const xiaotai_camera_desc_t *desc)
+{
+    return query_encoder(XIAOTAI_CODEC_JPEG, mode, desc);
+}
+
+static xiaotai_err_t open_encoder(xiaotai_codec_t codec, const xiaotai_camera_mode_t *mode,
+                                  const xiaotai_camera_desc_t *desc, xiaotai_h264_profile_t profile,
+                                  media_encoder_t **out)
 {
     static media_encoder_t slot;
-    const bool h264 = mode->format == XIAOTAI_CAMERA_YUV420_PAIRED;
+    const bool yuv420 = mode->format == XIAOTAI_CAMERA_YUV420_PAIRED;
     xiaotai_hal_video_encoder_config_t cfg = {0};
     xiaotai_hal_video_encoder_t *handle = NULL;
     uint8_t scale = 1U;
@@ -241,51 +297,69 @@ static xiaotai_err_t open_encoder(const xiaotai_camera_mode_t *mode, const xiaot
     /* HAL open queries capability and validates the exact raw layout before
      * reserving any device buffers. For high-resolution YUV420_PAIRED sensors
      * (> 640x480), downscale 2x into an aligned BULK frame so hardware encoder
-     * internal reference buffers fit in constrained internal SRAM, and fall
-     * back one further 2x step (down to 320x240) if open still reports NO_MEM. */
-    if (h264) {
+     * buffers stay bounded, and fall back one further 2x step (down to 320x240)
+     * if open still reports NO_MEM. */
+    if (codec == XIAOTAI_CODEC_H264) {
+        if (!yuv420) return XIAOTAI_ERR_NOT_SUPPORTED;
         scale = select_initial_h264_scale(mode->width, mode->height, profile);
         fill_h264_config(&cfg, mode, desc, profile, scale, false);
         err = xiaotai_hal_video_encoder_open(&cfg, &handle);
         if (err == XIAOTAI_ERR_NO_MEM &&
             (cfg.input.width > MEDIA_H264_FALLBACK_WIDTH || cfg.input.height > MEDIA_H264_FALLBACK_HEIGHT)) {
             const uint8_t next_scale = (uint8_t)(scale * 2U);
-            if (next_scale <= 4U && can_scale_h264(mode->width, mode->height, next_scale)) {
+            if (next_scale <= 4U && can_scale_yuv420(mode->width, mode->height, next_scale)) {
                 scale = next_scale;
                 fill_h264_config(&cfg, mode, desc, profile, scale, true);
                 err = xiaotai_hal_video_encoder_open(&cfg, &handle);
             }
         }
-    } else {
+    } else if (yuv420) {
+        scale = select_initial_yuv420_scale(mode->width, mode->height, MEDIA_MJPEG_YUV420_MAX_WIDTH,
+                                            MEDIA_MJPEG_YUV420_MAX_HEIGHT);
+        fill_jpeg_yuv420_config(&cfg, mode, desc, scale);
+        err = xiaotai_hal_video_encoder_open(&cfg, &handle);
+        if (err == XIAOTAI_ERR_NO_MEM &&
+            (cfg.input.width > MEDIA_MJPEG_YUV420_FALLBACK_WIDTH ||
+             cfg.input.height > MEDIA_MJPEG_YUV420_FALLBACK_HEIGHT)) {
+            const uint8_t next_scale = (uint8_t)(scale * 2U);
+            if (next_scale <= 4U && can_scale_yuv420(mode->width, mode->height, next_scale)) {
+                scale = next_scale;
+                fill_jpeg_yuv420_config(&cfg, mode, desc, scale);
+                err = xiaotai_hal_video_encoder_open(&cfg, &handle);
+            }
+        }
+    } else if (mode->format == XIAOTAI_CAMERA_YUV422) {
         cfg = (xiaotai_hal_video_encoder_config_t){
             .codec = XIAOTAI_CODEC_JPEG,
             .input = *mode,
             .rows = (uint16_t)input_rows(mode, desc),
             .full_range = (desc->flags & XIAOTAI_CAMERA_FULL_RANGE) != 0,
-            .quality = 60U,
+            .quality = MEDIA_MJPEG_YUV422_QUALITY,
         };
         err = xiaotai_hal_video_encoder_open(&cfg, &handle);
+    } else {
+        return XIAOTAI_ERR_NOT_SUPPORTED;
     }
     if (err) return err;
 
     uint8_t *scale_alloc = NULL;
     uint8_t *scale_buf = NULL;
     size_t scale_size = 0U;
-    if (h264 && scale > 1U) {
+    if (yuv420 && scale > 1U) {
         scale_size = ((size_t)cfg.input.width * (size_t)cfg.rows * 3U) / 2U;
-        scale_alloc = (uint8_t *)xiaotai_mem_alloc(XIAOTAI_MEM_BULK, scale_size + MEDIA_H264_ALIGN_BYTES);
+        scale_alloc = (uint8_t *)xiaotai_mem_alloc(XIAOTAI_MEM_BULK, scale_size + MEDIA_YUV420_ALIGN_BYTES);
         if (!scale_alloc) {
             (void)xiaotai_hal_video_encoder_close(handle);
             return XIAOTAI_ERR_NO_MEM;
         }
-        const uintptr_t aligned = ((uintptr_t)scale_alloc + (MEDIA_H264_ALIGN_BYTES - 1U)) &
-                                  ~(uintptr_t)(MEDIA_H264_ALIGN_BYTES - 1U);
+        const uintptr_t aligned = ((uintptr_t)scale_alloc + (MEDIA_YUV420_ALIGN_BYTES - 1U)) &
+                                  ~(uintptr_t)(MEDIA_YUV420_ALIGN_BYTES - 1U);
         scale_buf = (uint8_t *)aligned;
     }
 
     slot = (media_encoder_t){
         .handle = handle,
-        .format = h264 ? XIAOTAI_FRAME_H264 : XIAOTAI_FRAME_MJPEG,
+        .format = (codec == XIAOTAI_CODEC_H264) ? XIAOTAI_FRAME_H264 : XIAOTAI_FRAME_MJPEG,
         .scale_alloc = scale_alloc,
         .scale_buf = scale_buf,
         .scale_size = scale_size,
@@ -298,6 +372,18 @@ static xiaotai_err_t open_encoder(const xiaotai_camera_mode_t *mode, const xiaot
     };
     *out = &slot;
     return XIAOTAI_OK;
+}
+
+static xiaotai_err_t open_h264(const xiaotai_camera_mode_t *mode, const xiaotai_camera_desc_t *desc,
+                               xiaotai_h264_profile_t profile, media_encoder_t **out)
+{
+    return open_encoder(XIAOTAI_CODEC_H264, mode, desc, profile, out);
+}
+
+static xiaotai_err_t open_jpeg(const xiaotai_camera_mode_t *mode, const xiaotai_camera_desc_t *desc,
+                               xiaotai_h264_profile_t profile, media_encoder_t **out)
+{
+    return open_encoder(XIAOTAI_CODEC_JPEG, mode, desc, profile, out);
 }
 
 static xiaotai_err_t encode(media_encoder_t *e, const xiaotai_camera_frame_t *raw, bool force,
@@ -351,8 +437,10 @@ static xiaotai_err_t close_encoder(media_encoder_t *e)
 const media_encoder_ops_t *media_encoder_for(xiaotai_video_mode_t mode)
 {
 #if MEDIA_HAS_DEVICES
-    static const media_encoder_ops_t h264 = {XIAOTAI_CAMERA_YUV420_PAIRED, query_encoder, open_encoder, encode, release, close_encoder};
-    static const media_encoder_ops_t jpeg = {XIAOTAI_CAMERA_YUV422, query_encoder, open_encoder, encode, release, close_encoder};
+    static const media_encoder_ops_t h264 = {XIAOTAI_CAMERA_YUV420_PAIRED, query_h264, open_h264, encode, release,
+                                             close_encoder};
+    static const media_encoder_ops_t jpeg = {XIAOTAI_CAMERA_YUV422 | XIAOTAI_CAMERA_YUV420_PAIRED, query_jpeg,
+                                             open_jpeg, encode, release, close_encoder};
     if (mode == XIAOTAI_VIDEO_H264) return &h264;
     if (mode == XIAOTAI_VIDEO_MJPEG) return &jpeg;
 #else
