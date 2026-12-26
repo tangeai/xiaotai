@@ -94,7 +94,7 @@ xiaotai_host_test(hal_gpio_expander_pca9557 SOURCES gpio_expander_pca9557_test.c
                   ../drivers/pca9557/pca9557.c LINK xiaotai_port pthread
                   INCLUDE ../drivers/include ../drivers/esp-idf)
 xiaotai_host_test(hal_button_gpio SOURCES button_gpio_test.c ../adapters/button_gpio.c
-                  LINK xiaotai_hal xiaotai_port INCLUDE ../drivers/include)
+                  LINK xiaotai_hal xiaotai_port INCLUDE_ONLY xiaotai_framework INCLUDE ../drivers/include)
 target_compile_definitions(hal_button_gpio PRIVATE XIAOTAI_BUTTON_GPIO_TEST=1)
 xiaotai_host_test(hal_ota_writer SOURCES ota_writer_test.c ../adapters/ota_writer.c ../adapters/ota_observer.c
                   INCLUDE_ONLY xiaotai_framework xiaotai_port)
