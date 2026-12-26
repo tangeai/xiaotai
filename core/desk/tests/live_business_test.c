@@ -2567,6 +2567,27 @@ static void test_reg_p0_1_hangup_during_subscribe_drains_and_no_start_session(vo
     puts("  [pass] reg_p0_1_hangup_during_subscribe_drains_and_no_start_session");
 }
 
+/* rtc_connect asks a busy platform again. Here its wait ends at the first retry,
+ * so the session fails while rtc_connect and the RTC_IDLE after it are both BUSY. */
+static void fail_ready_on_busy(uint64_t rtc_gen)
+{
+    live_lock_acquire();
+    g_live.busy_wait_ms = 1U;
+    live_lock_release();
+    atomic_store(&g_cloud.business_held, true);
+    const xiaotai_cloud_service_rtc_event ready_ev = {
+        .generation = rtc_gen,
+        .state = XIAOTAI_CLOUD_SERVICE_RTC_READY,
+        .result = XIAOTAI_OK,
+    };
+    assert(xiaotai_live_feed_rtc_event(&ready_ev) == XIAOTAI_OK);
+    const int64_t deadline = xiaotai_time_us() + 1000000LL;
+    while (snap_now().ai.state != XIAOTAI_UI_SESSION_IDLE && xiaotai_time_us() < deadline) {
+        xiaotai_delay_ms(5U);
+    }
+    settle();
+}
+
 static void test_reg_p0_1_ready_business_busy_drains_without_worker(void)
 {
     boot_env(300U, 400U);
@@ -2587,14 +2608,7 @@ static void test_reg_p0_1_ready_business_busy_drains_without_worker(void)
 
     /* 2. External request (e.g. contacts refetch) holds BUSINESS while READY arrives:
      *    both rtc_connect AND the immediate RTC_IDLE fail with XIAOTAI_ERR_BUSY. */
-    atomic_store(&g_cloud.business_held, true);
-    const xiaotai_cloud_service_rtc_event ready_ev = {
-        .generation = rtc_gen1,
-        .state = XIAOTAI_CLOUD_SERVICE_RTC_READY,
-        .result = XIAOTAI_OK,
-    };
-    assert(xiaotai_live_feed_rtc_event(&ready_ev) == XIAOTAI_OK);
-    settle();
+    fail_ready_on_busy(rtc_gen1);
     const xiaotai_ui_snapshot_t failed_snap = snap_now();
     assert(failed_snap.ai.state == XIAOTAI_UI_SESSION_IDLE);
     assert(failed_snap.last_failures == 1U);
@@ -2649,14 +2663,7 @@ static void test_reg_p0_1_retry_ai_during_busy_does_not_clear_draining(void)
     assert(atomic_load(&g_cloud.slot_occupied));
 
     /* 2. External request holds BUSINESS when READY arrives -> rtc_connect and IDLE both BUSY. */
-    atomic_store(&g_cloud.business_held, true);
-    const xiaotai_cloud_service_rtc_event ready_ev = {
-        .generation = rtc_gen1,
-        .state = XIAOTAI_CLOUD_SERVICE_RTC_READY,
-        .result = XIAOTAI_OK,
-    };
-    assert(xiaotai_live_feed_rtc_event(&ready_ev) == XIAOTAI_OK);
-    settle();
+    fail_ready_on_busy(rtc_gen1);
     assert(snap_now().ai.state == XIAOTAI_UI_SESSION_IDLE);
     assert(snap_now().last_failures == 1U);
     assert(atomic_load(&g_cloud.slot_occupied));
@@ -7293,6 +7300,445 @@ static void test_b2_2_resource_lease_arbitration(void)
     puts("  [pass] b2_2_resource_lease_arbitration");
 }
 
+/* The platform session takes one business request at a time. While a background
+ * refresh holds it, one chosen step below answers BUSY `busy_left` times. */
+enum busy_flow { BUSY_AI, BUSY_CALL, BUSY_ROOM };
+enum busy_step {
+    BUSY_NONE, BUSY_ACCESS, BUSY_ROLE, BUSY_RTC_START, BUSY_CONNECT,
+    BUSY_SUBSCRIBE, BUSY_COMMAND, BUSY_PUMP, BUSY_MEMBERS,
+};
+enum busy_end { BUSY_END_USER, BUSY_END_OFFLINE, BUSY_END_NEW_ONLINE, BUSY_END_RESET };
+#define BUSY_FOREVER 1000000U
+static atomic_uint busy_step, busy_left, busy_hits, busy_infos;
+static atomic_int busy_then; /* what the step answers once the platform is free */
+
+static void busy_arm(enum busy_step step, unsigned times, xiaotai_err_t then)
+{
+    atomic_store(&busy_step, BUSY_NONE);
+    atomic_store(&busy_left, times);
+    atomic_store(&busy_hits, 0U);
+    atomic_store(&busy_infos, 0U);
+    atomic_store(&busy_then, (int)then);
+    atomic_store(&busy_step, step);
+}
+
+static xiaotai_err_t busy_at(enum busy_step step)
+{
+    if (atomic_load(&busy_step) != step) return XIAOTAI_OK;
+    if (atomic_load(&busy_left) == 0U) return (xiaotai_err_t)atomic_load(&busy_then);
+    atomic_fetch_sub(&busy_left, 1U);
+    atomic_fetch_add(&busy_hits, 1U);
+    return XIAOTAI_ERR_BUSY;
+}
+
+static xiaotai_err_t busy_ai_access(xiaotai_cloud_service_session *s, xiaotai_cloud_service_access *out)
+{
+    const xiaotai_err_t e = busy_at(BUSY_ACCESS);
+    return e ? e : fc_ai_access(s, out);
+}
+
+static xiaotai_err_t busy_ai_role(xiaotai_cloud_service_session *s, xiaotai_cloud_service_access_ref ref,
+                                  char *out, size_t cap)
+{
+    const xiaotai_err_t e = busy_at(BUSY_ROLE);
+    return e ? e : fc_ai_role_id(s, ref, out, cap);
+}
+
+static xiaotai_err_t busy_call_info(xiaotai_cloud_service_session *s, const char *peer, const char *room,
+                                    xiaotai_cloud_service_access *out)
+{
+    const xiaotai_err_t e = busy_at(BUSY_ACCESS);
+    if (!e) atomic_fetch_add(&busy_infos, 1U);
+    return e ? e : fc_call_info(s, peer, room, out);
+}
+
+static xiaotai_err_t busy_rtc_start(xiaotai_cloud_service_session *s, xiaotai_cloud_service_rtc_mode mode,
+                                    uint64_t rtc)
+{
+    if (mode == XIAOTAI_CLOUD_SERVICE_RTC_IDLE) return fc_rtc_start(s, mode, rtc);
+    xiaotai_err_t e = busy_at(BUSY_RTC_START);
+    if (!e) e = fc_rtc_start(s, mode, rtc);
+    const xiaotai_cloud_service_rtc_event ready = {.generation = rtc, .state = XIAOTAI_CLOUD_SERVICE_RTC_READY};
+    if (!e) assert(xiaotai_live_feed_rtc_event(&ready) == XIAOTAI_OK);
+    return e;
+}
+
+static xiaotai_err_t busy_rtc_connect(xiaotai_cloud_service_session *s, uint64_t rtc,
+                                      xiaotai_cloud_service_access_ref ref)
+{
+    xiaotai_err_t e = busy_at(BUSY_CONNECT);
+    if (!e) e = fc_rtc_connect(s, rtc, ref);
+    const xiaotai_cloud_service_rtc_event up = {.generation = rtc, .state = XIAOTAI_CLOUD_SERVICE_RTC_CONNECTED};
+    if (!e) assert(xiaotai_live_feed_rtc_event(&up) == XIAOTAI_OK);
+    return e;
+}
+
+static xiaotai_err_t busy_subscribe(xiaotai_cloud_service_session *s, uint64_t rtc, uint8_t stream, bool on)
+{
+    const xiaotai_err_t e = busy_at(BUSY_SUBSCRIBE);
+    return e ? e : fc_rtc_subscribe_audio(s, rtc, stream, on);
+}
+
+static xiaotai_err_t busy_command(xiaotai_cloud_service_session *s, uint64_t rtc, uint32_t word,
+                                  const uint8_t *data, size_t size)
+{
+    const xiaotai_err_t e = busy_at(BUSY_COMMAND);
+    return e ? e : fc_rtc_send_command(s, rtc, word, data, size);
+}
+
+static xiaotai_err_t busy_room_join(xiaotai_cloud_service_session *s, uint64_t rtc)
+{
+    const xiaotai_err_t e = busy_at(BUSY_COMMAND);
+    return e ? e : fc_room_rtc_join(s, rtc);
+}
+
+static xiaotai_err_t busy_room_mic(xiaotai_cloud_service_session *s, uint64_t rtc, bool speaking)
+{
+    const xiaotai_err_t e = busy_at(BUSY_COMMAND);
+    return e ? e : fc_room_rtc_mic(s, rtc, speaking);
+}
+
+static xiaotai_err_t busy_member(xiaotai_cloud_service_session *s, uint64_t rtc, uint64_t revision,
+                                 uint16_t index, xiaotai_cloud_service_room_member *out)
+{
+    const xiaotai_err_t e = busy_at(BUSY_MEMBERS);
+    return e ? e : read_member(s, rtc, revision, index, out);
+}
+
+static xiaotai_err_t busy_pump_start(uint64_t rtc, bool video, void *ctx)
+{
+    const xiaotai_err_t e = busy_at(BUSY_PUMP);
+    return e ? e : fa_pump_start(rtc, video, ctx);
+}
+
+static void busy_boot(void)
+{
+    static const xiaotai_live_assembly_hooks_t hooks = {
+        .net_snapshot = fa_net_snapshot, .pump_start = busy_pump_start, .pump_stop = fa_pump_stop};
+    busy_arm(BUSY_NONE, 0U, XIAOTAI_OK);
+    boot_env(3000U, 3000U);
+    xiaotai_live_cloud_ops_t ops = k_fake_cloud_ops;
+    ops.ai_access = busy_ai_access;
+    ops.ai_role_id = busy_ai_role;
+    ops.call_info = busy_call_info;
+    ops.rtc_start = busy_rtc_start;
+    ops.rtc_connect = busy_rtc_connect;
+    ops.rtc_subscribe_audio = busy_subscribe;
+    ops.rtc_send_command = busy_command;
+    ops.room_rtc_join = busy_room_join;
+    ops.room_rtc_mic = busy_room_mic;
+    ops.room_member_read = busy_member;
+    xiaotai_live_set_cloud((xiaotai_cloud_service_session *)(uintptr_t)0x1, &ops);
+    xiaotai_live_set_assembly(&hooks);
+    g_cloud.defer_rtc_connect = true; /* the wrappers above answer for the transport */
+    g_cloud.assigned_room = (xiaotai_cloud_service_room){
+        .assigned = true, .version = 1, .id = "busy-room", .code = "123456"};
+}
+
+/* settle() waits for the worker, which is what a busy step keeps occupied. */
+static void busy_post(uint8_t action, uint64_t gen)
+{
+    const xiaotai_ui_request_t req = make_req(action, gen);
+    assert(xiaotai_ui_post(&req) == XIAOTAI_OK);
+    assert(xiaotai_run(on_settled, NULL) == XIAOTAI_OK && xiaotai_signal_take(&s_settled, 2000U));
+}
+
+static void busy_begin(enum busy_flow flow)
+{
+    if (flow == BUSY_AI) {
+        busy_post(XIAOTAI_UI_AI_START, 0U);
+    } else if (flow == BUSY_ROOM) {
+        busy_post(XIAOTAI_UI_ROOM_JOIN, 0U);
+    } else {
+        const xiaotai_cloud_service_call_signal ring = {.online_generation = 1U,
+            .kind = XIAOTAI_CLOUD_SERVICE_CALL_INCOMING, .room_id = "busy-call", .caller_id = "peer"};
+        assert(xiaotai_live_feed_call_signal(&ring) == XIAOTAI_OK);
+        settle();
+        assert(snap_now().call.state == XIAOTAI_UI_CALL_RINGING);
+        busy_post(XIAOTAI_UI_ANSWER, snap_now().call.generation);
+    }
+}
+
+static void busy_end_by_user(enum busy_flow flow)
+{
+    const xiaotai_ui_snapshot_t s = snap_now();
+    if (flow == BUSY_AI) busy_post(XIAOTAI_UI_AI_STOP, s.ai.generation);
+    else if (flow == BUSY_ROOM) busy_post(XIAOTAI_UI_ROOM_LEAVE, s.room.generation);
+    else busy_post(XIAOTAI_UI_HANGUP, s.call.generation);
+}
+
+static bool busy_wait(enum busy_flow flow, bool up, uint32_t ms)
+{
+    const int64_t deadline = xiaotai_time_us() + (int64_t)ms * 1000;
+    do {
+        const xiaotai_ui_snapshot_t s = snap_now();
+        const uint8_t state = flow == BUSY_AI ? s.ai.state : flow == BUSY_ROOM ? s.room.state : s.call.state;
+        const uint8_t want = flow == BUSY_CALL ? (up ? XIAOTAI_UI_CALL_TALKING : XIAOTAI_UI_CALL_IDLE)
+                                               : (up ? XIAOTAI_UI_SESSION_ACTIVE : XIAOTAI_UI_SESSION_IDLE);
+        if (state == want) return true;
+        xiaotai_delay_ms(5U);
+    } while (xiaotai_time_us() < deadline);
+    return false;
+}
+
+static void busy_wait_hits(unsigned want)
+{
+    for (unsigned i = 0U; i < 400U && atomic_load(&busy_hits) < want; ++i) xiaotai_delay_ms(5U);
+    assert(atomic_load(&busy_hits) >= want);
+}
+
+static void busy_open_room(void)
+{
+    busy_begin(BUSY_ROOM);
+    for (unsigned i = 0U; i < 400U && atomic_load(&busy_step) == BUSY_COMMAND && atomic_load(&busy_left); ++i) {
+        xiaotai_delay_ms(5U);
+    }
+    settle();
+    for (unsigned i = 0U; i < 40U && !g_cloud.rtc_cmd_calls; ++i) {
+        xiaotai_delay_ms(10U);
+        settle();
+    }
+    join_ack("busy-room");
+}
+
+/* Sends the talk command and reports whether the platform heard it. */
+static bool busy_talk_heard(void)
+{
+    g_cloud.last_cmd_payload[0] = '\0';
+    busy_post(XIAOTAI_UI_ROOM_TALK, snap_now().room.generation);
+    settle();
+    return snap_now().ptt && !strcmp(g_cloud.last_cmd_payload, "set_mic_state speaking");
+}
+
+/* The platform says BUSY only after the test lets it. */
+static xiaotai_err_t busy_late_mic(xiaotai_cloud_service_session *s, uint64_t rtc, bool speaking)
+{
+    if (atomic_load(&busy_step) != BUSY_COMMAND) return fc_room_rtc_mic(s, rtc, speaking);
+    xiaotai_signal_give(&view_entered);
+    assert(xiaotai_signal_take(&view_resume, 5000U));
+    return XIAOTAI_ERR_BUSY;
+}
+
+/* Answering, starting AI and joining a room all wait the refresh out. */
+static void test_busy_platform_only_delays(void)
+{
+    static const struct { enum busy_flow flow; enum busy_step step; } cases[] = {
+        {BUSY_AI, BUSY_ACCESS}, {BUSY_AI, BUSY_ROLE}, {BUSY_AI, BUSY_RTC_START}, {BUSY_AI, BUSY_CONNECT},
+        {BUSY_AI, BUSY_SUBSCRIBE}, {BUSY_AI, BUSY_COMMAND}, {BUSY_AI, BUSY_PUMP},
+        {BUSY_CALL, BUSY_ACCESS}, {BUSY_CALL, BUSY_RTC_START}, {BUSY_CALL, BUSY_CONNECT},
+        {BUSY_CALL, BUSY_SUBSCRIBE}, {BUSY_CALL, BUSY_COMMAND}, {BUSY_CALL, BUSY_PUMP},
+        {BUSY_ROOM, BUSY_CONNECT}, {BUSY_ROOM, BUSY_COMMAND},
+    };
+    for (unsigned i = 0U; i < sizeof cases / sizeof *cases; ++i) {
+        const enum busy_flow flow = cases[i].flow;
+        printf("  busy flow=%u step=%u\n", (unsigned)flow, (unsigned)cases[i].step);
+        fflush(stdout);
+        busy_boot();
+        busy_arm(cases[i].step, 2U, XIAOTAI_OK);
+        if (flow == BUSY_ROOM) busy_open_room();
+        else busy_begin(flow);
+        assert(busy_wait(flow, true, 2000U));
+        settle();
+        assert(atomic_load(&busy_hits) == 2U && snap_now().last_failures == 0U);
+        if (flow == BUSY_CALL) assert(atomic_load(&busy_infos) == 1U); /* one access is enough */
+        if (flow == BUSY_AI) assert(strstr(g_cloud.cmd_history[0], "role-default"));
+        busy_end_by_user(flow);
+        assert(busy_wait(flow, false, 1000U));
+        settle();
+        assert(xiaotai_lease_idle());
+    }
+    puts("  [pass] busy_platform_only_delays");
+}
+
+/* Nobody waits any longer once the session is over, and a user's own stop is not a failure. */
+static void test_busy_wait_stops_with_session(void)
+{
+    static const struct { enum busy_flow flow; enum busy_step step; enum busy_end end; } cases[] = {
+        {BUSY_AI, BUSY_ACCESS, BUSY_END_USER}, {BUSY_AI, BUSY_RTC_START, BUSY_END_USER},
+        {BUSY_AI, BUSY_CONNECT, BUSY_END_USER}, {BUSY_AI, BUSY_PUMP, BUSY_END_USER},
+        {BUSY_CALL, BUSY_ACCESS, BUSY_END_USER}, {BUSY_CALL, BUSY_SUBSCRIBE, BUSY_END_USER},
+        {BUSY_ROOM, BUSY_COMMAND, BUSY_END_USER},
+        {BUSY_AI, BUSY_ACCESS, BUSY_END_OFFLINE}, {BUSY_AI, BUSY_PUMP, BUSY_END_OFFLINE},
+        {BUSY_CALL, BUSY_ACCESS, BUSY_END_OFFLINE}, {BUSY_CALL, BUSY_SUBSCRIBE, BUSY_END_OFFLINE},
+        {BUSY_ROOM, BUSY_COMMAND, BUSY_END_OFFLINE},
+        {BUSY_AI, BUSY_ACCESS, BUSY_END_NEW_ONLINE}, {BUSY_CALL, BUSY_ACCESS, BUSY_END_NEW_ONLINE},
+        {BUSY_AI, BUSY_ACCESS, BUSY_END_RESET}, {BUSY_AI, BUSY_CONNECT, BUSY_END_RESET},
+        {BUSY_CALL, BUSY_ACCESS, BUSY_END_RESET}, {BUSY_ROOM, BUSY_COMMAND, BUSY_END_RESET},
+    };
+    for (unsigned i = 0U; i < sizeof cases / sizeof *cases; ++i) {
+        const enum busy_flow flow = cases[i].flow;
+        const enum busy_end end = cases[i].end;
+        printf("  busy flow=%u step=%u end=%u\n", (unsigned)flow, (unsigned)cases[i].step, (unsigned)end);
+        fflush(stdout);
+        busy_boot();
+        if (flow == BUSY_ROOM) {
+            busy_open_room();
+            busy_arm(cases[i].step, BUSY_FOREVER, XIAOTAI_OK);
+            busy_post(XIAOTAI_UI_ROOM_TALK, snap_now().room.generation);
+        } else {
+            busy_arm(cases[i].step, BUSY_FOREVER, XIAOTAI_OK);
+            busy_begin(flow);
+        }
+        busy_wait_hits(2U);
+        const int64_t from = xiaotai_time_us();
+        if (end == BUSY_END_USER) busy_end_by_user(flow);
+        else if (end == BUSY_END_OFFLINE) assert(xiaotai_live_set_online(false, 0U) == XIAOTAI_OK);
+        else if (end == BUSY_END_NEW_ONLINE) assert(xiaotai_live_set_online(true, 2U) == XIAOTAI_OK);
+        else xiaotai_live_reset();
+        if (end == BUSY_END_RESET) {
+            assert(xiaotai_time_us() - from < 1000000LL);
+        } else {
+            assert(busy_wait(flow, false, end == BUSY_END_USER ? 300U : 1000U));
+            settle();
+            const xiaotai_ui_snapshot_t s = snap_now();
+            const bool failed = end != BUSY_END_USER;
+            if (flow == BUSY_CALL) {
+                assert(s.call.end_reason == (failed ? XIAOTAI_UI_CLOUD_FAILED : XIAOTAI_UI_LOCAL_HANGUP));
+            } else {
+                assert(s.last_failures == (failed ? 1U : 0U));
+            }
+        }
+        const unsigned hits = atomic_load(&busy_hits);
+        xiaotai_delay_ms(LIVE_RTC_DRAIN_RETRY_MS + 20U);
+        assert(atomic_load(&busy_hits) == hits);
+        if (end != BUSY_END_RESET) assert(xiaotai_lease_idle());
+    }
+    puts("  [pass] busy_wait_stops_with_session");
+}
+
+/* The wait has an end, and any other error still fails at its first answer. */
+static void test_busy_wait_limit_and_other_errors(void)
+{
+    static const struct { enum busy_flow flow; enum busy_step step; } cases[] = {
+        {BUSY_AI, BUSY_ACCESS}, {BUSY_AI, BUSY_PUMP}, {BUSY_CALL, BUSY_ACCESS}, {BUSY_CALL, BUSY_SUBSCRIBE},
+        {BUSY_ROOM, BUSY_COMMAND},
+    };
+    for (unsigned i = 0U; i < 2U * (sizeof cases / sizeof *cases); ++i) {
+        const enum busy_flow flow = cases[i / 2U].flow;
+        const enum busy_step step = cases[i / 2U].step;
+        const bool limit = i % 2U == 0U;
+        printf("  busy flow=%u step=%u limit=%d\n", (unsigned)flow, (unsigned)step, limit);
+        fflush(stdout);
+        busy_boot();
+        if (flow == BUSY_ROOM) busy_open_room();
+        live_lock_acquire();
+        g_live.busy_wait_ms = limit ? 100U : 0U;
+        live_lock_release();
+        busy_arm(step, limit ? BUSY_FOREVER : 1U, XIAOTAI_FAIL);
+        if (flow == BUSY_ROOM) busy_post(XIAOTAI_UI_ROOM_TALK, snap_now().room.generation);
+        else busy_begin(flow);
+        assert(busy_wait(flow, false, 1000U));
+        settle();
+        const xiaotai_ui_snapshot_t s = snap_now();
+        if (flow != BUSY_CALL) assert(s.last_failures == 1U);
+        else assert(s.call.end_reason == (step == BUSY_PUMP ? XIAOTAI_UI_MEDIA_FAILED : XIAOTAI_UI_CLOUD_FAILED));
+        assert(limit ? atomic_load(&busy_hits) >= 2U : atomic_load(&busy_hits) == 1U);
+        busy_arm(BUSY_NONE, 0U, XIAOTAI_OK);
+        settle();
+        assert(xiaotai_lease_idle());
+    }
+    puts("  [pass] busy_wait_limit_and_other_errors");
+}
+
+/* Pressing the talk key over and over while the platform is busy keeps the room,
+ * and the server ends up with the last key state. */
+static void test_busy_talk_key_keeps_room(void)
+{
+    busy_boot();
+    busy_open_room();
+    const uint64_t room = snap_now().room.generation;
+    for (unsigned last = 0U; last < 2U; ++last) {
+        busy_arm(BUSY_COMMAND, BUSY_FOREVER, XIAOTAI_OK);
+        for (unsigned i = 0U; i < 3U * LIVE_AI_IO_CAP + last; ++i) {
+            busy_post(i % 2U ? XIAOTAI_UI_ROOM_LISTEN : XIAOTAI_UI_ROOM_TALK, room);
+        }
+        busy_wait_hits(2U);
+        busy_arm(BUSY_NONE, 0U, XIAOTAI_OK);
+        settle();
+        const xiaotai_ui_snapshot_t s = snap_now();
+        assert(s.room.state == XIAOTAI_UI_SESSION_ACTIVE && s.room.generation == room && !s.last_failures);
+        assert(s.ptt == last && !strcmp(g_cloud.last_cmd_payload,
+                                        last ? "set_mic_state speaking" : "set_mic_state off"));
+    }
+    /* Free again: each press goes out by itself. */
+    const unsigned calls = g_cloud.rtc_cmd_calls;
+    view_post(XIAOTAI_UI_ROOM_LISTEN, room);
+    view_post(XIAOTAI_UI_ROOM_TALK, room);
+    assert(g_cloud.rtc_cmd_calls == calls + 2U && strstr(g_cloud.last_cmd_payload, "speaking"));
+    view_post(XIAOTAI_UI_ROOM_LEAVE, room);
+    puts("  [pass] busy_talk_key_keeps_room");
+}
+
+/* A talk command that was waiting when the room ended leaves nothing behind: the
+ * talk key works in the next room. */
+static void test_busy_talk_key_in_next_room(void)
+{
+    /* The user leaves while the command waits. */
+    busy_boot();
+    busy_open_room();
+    busy_arm(BUSY_COMMAND, BUSY_FOREVER, XIAOTAI_OK);
+    busy_post(XIAOTAI_UI_ROOM_TALK, snap_now().room.generation);
+    busy_wait_hits(2U);
+    busy_end_by_user(BUSY_ROOM);
+    assert(busy_wait(BUSY_ROOM, false, 1000U));
+    busy_arm(BUSY_NONE, 0U, XIAOTAI_OK);
+    settle();
+    busy_open_room();
+    assert(busy_talk_heard());
+
+    /* The room drops first, and the platform says BUSY only after that. */
+    busy_boot();
+    live_lock_acquire();
+    g_live.cloud_ops.room_rtc_mic = busy_late_mic;
+    live_lock_release();
+    assert(xiaotai_signal_init(&view_entered) == XIAOTAI_OK && xiaotai_signal_init(&view_resume) == XIAOTAI_OK);
+    busy_open_room();
+    busy_arm(BUSY_COMMAND, BUSY_FOREVER, XIAOTAI_OK);
+    busy_post(XIAOTAI_UI_ROOM_TALK, snap_now().room.generation);
+    assert(xiaotai_signal_take(&view_entered, 1000U));
+    const xiaotai_cloud_service_rtc_event closed = {.generation = g_cloud.last_rtc_gen,
+        .state = XIAOTAI_CLOUD_SERVICE_RTC_CLOSED, .result = XIAOTAI_FAIL};
+    assert(xiaotai_live_feed_rtc_event(&closed) == XIAOTAI_OK);
+    assert(busy_wait(BUSY_ROOM, false, 1000U));
+    busy_arm(BUSY_NONE, 0U, XIAOTAI_OK);
+    xiaotai_signal_give(&view_resume);
+    settle();
+    busy_open_room();
+    assert(busy_talk_heard());
+    puts("  [pass] busy_talk_key_in_next_room");
+}
+
+/* A member change that meets a busy platform is read again without another change. */
+static void test_busy_members_are_read_again(void)
+{
+    busy_boot();
+    busy_open_room();
+    const uint64_t rtc = g_cloud.last_rtc_gen;
+    /* Each round comes after the limit of the one before, and gets a full wait again. */
+    for (unsigned round = 0U; round < 2U; ++round) {
+        if (round) xiaotai_delay_ms(400U);
+        live_lock_acquire();
+        g_live.busy_wait_ms = 400U;
+        g_live.snap.room_members = 0U;
+        live_lock_release();
+        busy_arm(BUSY_MEMBERS, 2U, XIAOTAI_OK);
+        feed_wire(rtc, 0x2200, "{\"method\":\"participant_joined\"}");
+        assert(atomic_load(&busy_hits) == 1U && snap_now().room_members == 0U);
+        for (unsigned i = 0U; i < 200U && snap_now().room_members != 2U; ++i) xiaotai_delay_ms(5U);
+        assert(snap_now().room_members == 2U && atomic_load(&busy_hits) == 2U);
+    }
+    busy_arm(BUSY_MEMBERS, BUSY_FOREVER, XIAOTAI_OK);
+    feed_wire(rtc, 0x2200, "{\"method\":\"participant_joined\"}");
+    busy_wait_hits(2U);
+    busy_end_by_user(BUSY_ROOM);
+    assert(busy_wait(BUSY_ROOM, false, 1000U));
+    settle();
+    const unsigned hits = atomic_load(&busy_hits);
+    xiaotai_delay_ms(LIVE_RTC_DRAIN_RETRY_MS + 20U);
+    assert(atomic_load(&busy_hits) == hits && xiaotai_lease_idle());
+    puts("  [pass] busy_members_are_read_again");
+}
+
 static void test_b2_2_memo1_wx_early_answer_business_busy(void)
 {
     ai313_setup(false);
@@ -9490,6 +9936,14 @@ int main(int argc, char **argv)
     if (!only || !strcmp(only, "ai_voice_313_c3")) test_issue_313_commit3_regressions();
     if (!only || !strcmp(only, "actions_25_27")) test_issue_313_actions_25_26_27_full();
     if (!only || !strcmp(only, "b2_2_lease")) test_b2_2_resource_lease_arbitration();
+    if (only && !strcmp(only, "busy")) {
+        test_busy_platform_only_delays();
+        test_busy_wait_stops_with_session();
+        test_busy_wait_limit_and_other_errors();
+        test_busy_talk_key_keeps_room();
+        test_busy_talk_key_in_next_room();
+        test_busy_members_are_read_again();
+    }
     if (!only || !strcmp(only, "b2_2_memo1")) test_b2_2_memo1_wx_early_answer_business_busy();
     if (!only || !strcmp(only, "b2_2_memo2")) test_b2_2_memo2_bus_backlog_gt80ms_terminal_order();
     if (!only || !strcmp(only, "b2_2_memo3")) test_b2_2_memo3_room_closed_or_cancel_during_token_window();

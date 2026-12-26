@@ -199,7 +199,6 @@ void live_sess_finish_call_owner(uint64_t gen, xiaotai_ui_call_reason_t reason, 
         g_live.answer_wait_lease_retry = false;
         g_live.voip_access_retry_pending = false;
         g_live.voip_access_retry_gen = 0U;
-        g_live.voip_access_retry_count = 0U;
         g_live.call_talk_start_us = 0;
         hold_lease_for_drain = g_live.call_lease.active && g_live.call_lease_draining_rtc_gen != 0U &&
                                g_live.draining_rtc_gen == g_live.call_lease_draining_rtc_gen &&
@@ -368,9 +367,11 @@ static void try_commit_talking_owner(uint64_t gen)
     }
     if (!ready) return;
 
-    const xiaotai_err_t pump_err =
-        live_sess_start_pump_for_gen(rtc_gen, wechat ? 0 : LIVE_AUDIO_STREAM_CALL,
-                                     video ? (wechat ? 1 : LIVE_VIDEO_STREAM_CAMERA) : LIVE_VIDEO_STREAM_NONE);
+    const xiaotai_err_t pump_err = live_sess_busy_can_run(LIVE_BUSY_PUMP, rtc_gen)
+        ? live_sess_start_pump_for_gen(rtc_gen, wechat ? 0 : LIVE_AUDIO_STREAM_CALL,
+                                       video ? (wechat ? 1 : LIVE_VIDEO_STREAM_CAMERA) : LIVE_VIDEO_STREAM_NONE)
+        : XIAOTAI_ERR_INVALID_STATE;
+    if (live_sess_busy_later_owner(LIVE_BUSY_PUMP, rtc_gen, pump_err)) return;
     if (pump_err != XIAOTAI_OK) {
         rollback_call_media_failure_owner(gen, rtc_gen, XIAOTAI_MEDIA_IO, pump_err);
         return;
@@ -398,6 +399,14 @@ static void try_commit_talking_owner(uint64_t gen)
     if (expired_after_pump) {
         live_sess_finish_call_owner(gen, XIAOTAI_UI_ANSWER_TIMEOUT, true);
     }
+}
+
+void live_sess_call_start_pump_owner(uint64_t rtc_gen)
+{
+    live_lock_acquire();
+    const uint64_t gen = g_live.call_rtc_gen == rtc_gen ? g_live.snap.call.generation : 0U;
+    live_lock_release();
+    if (gen != 0U) try_commit_talking_owner(gen);
 }
 
 static void on_ring_timeout(void *ctx)
@@ -529,6 +538,27 @@ static void device_answer_owner(uint64_t gen)
     else try_commit_talking_owner(gen);
 }
 
+/* The platform is still busy with another request, such as a contact refresh or
+ * the call request an early answer overtook. Go back to ANSWERING and ask again
+ * from the drain retry timer. answer_deadline_us still ends the call. */
+static bool retry_call_access_owner(uint64_t gen, uint64_t rtc_gen)
+{
+    live_lock_acquire();
+    const bool retry = g_live.snap.call.generation == gen && g_live.call_rtc_gen == rtc_gen &&
+                       g_live.snap.call.state == XIAOTAI_UI_CALL_CONNECTING &&
+                       live_sess_busy_wait_locked(&g_live.call_access_wait, gen);
+    if (retry) {
+        g_live.snap.call.state = XIAOTAI_UI_CALL_ANSWERING;
+        g_live.call_rtc_gen = 0U;
+        g_live.voip_access_retry_pending = true;
+        g_live.voip_access_retry_gen = gen;
+        live_publish_locked();
+    }
+    live_lock_release();
+    if (retry) live_sess_arm_drain_retry_owner();
+    return retry;
+}
+
 static void enter_call_connecting_owner(uint64_t gen)
 {
     char peer_id[65];
@@ -575,6 +605,9 @@ static void enter_call_connecting_owner(uint64_t gen)
     memcpy(room_id, g_live.call_room, sizeof room_id);
     const bool wechat = g_live.wechat;
     const xiaotai_cloud_service_voip_ref ref = g_live.voip_ref;
+    /* Already there when only rtc_start was busy last time. */
+    const bool has_access = g_live.call_has_access;
+    const xiaotai_cloud_service_access_ref access = g_live.call_access_ref;
     cs = g_live.cloud_session;
     cops = g_live.cloud_ops;
     has_cloud = g_live.has_cloud_ops && cs != NULL;
@@ -585,45 +618,19 @@ static void enter_call_connecting_owner(uint64_t gen)
     if (has_cloud) {
         xiaotai_cloud_service_access acc = {0};
         xiaotai_err_t cerr = XIAOTAI_OK;
-        if (wechat) cerr = cops.voip_access ? cops.voip_access(cs, ref, &acc) : XIAOTAI_ERR_NOT_SUPPORTED;
+        if (has_access) acc.ref = access;
+        else if (wechat) cerr = cops.voip_access ? cops.voip_access(cs, ref, &acc) : XIAOTAI_ERR_NOT_SUPPORTED;
         else if (cops.call_info) cerr = cops.call_info(cs, peer_id, room_id, &acc);
-        if (cerr == XIAOTAI_ERR_BUSY) {
-            /* Both access paths share BUSINESS. Retry without moving the answer deadline. */
-            bool retry = false;
-            bool expired = false;
-            live_lock_acquire();
-            if (!g_live.ai_io_stopping && !live_sess_system_busy_locked() &&
-                g_live.snap.call.generation == gen && g_live.call_rtc_gen == rtc_gen &&
-                g_live.snap.call.state == XIAOTAI_UI_CALL_CONNECTING) {
-                expired = g_live.answer_deadline_us <= 0 || live_sess_deadline_expired(g_live.answer_deadline_us);
-                if (!expired && g_live.voip_access_retry_count < LIVE_VOIP_ACCESS_RETRY_MAX) {
-                    g_live.snap.call.state = XIAOTAI_UI_CALL_ANSWERING;
-                    g_live.call_rtc_gen = 0U;
-                    g_live.voip_access_retry_pending = true;
-                    g_live.voip_access_retry_gen = gen;
-                    ++g_live.voip_access_retry_count;
-                    live_publish_locked();
-                    retry = true;
-                }
-            }
-            live_lock_release();
-            if (retry) {
-                live_sess_arm_drain_retry_owner();
-                return;
-            }
-            live_sess_finish_call_owner(gen, expired ? XIAOTAI_UI_ANSWER_TIMEOUT : XIAOTAI_UI_CLOUD_FAILED, true);
-            return;
-        }
         if (cerr == XIAOTAI_OK) {
             live_lock_acquire();
             g_live.voip_access_retry_pending = false;
             g_live.voip_access_retry_gen = 0U;
-            g_live.voip_access_retry_count = 0U;
             g_live.call_access_ref = acc.ref;
             g_live.call_has_access = true;
             live_lock_release();
             if (cops.rtc_start) cerr = cops.rtc_start(cs, XIAOTAI_CLOUD_SERVICE_RTC_DIAL, rtc_gen);
         }
+        if (cerr == XIAOTAI_ERR_BUSY && retry_call_access_owner(gen, rtc_gen)) return;
         if (cerr != XIAOTAI_OK) {
             live_sess_finish_call_owner(gen, XIAOTAI_UI_CLOUD_FAILED, true);
             return;
@@ -657,11 +664,15 @@ void live_sess_retry_voip_access_owner(void)
         g_live.snap.call.generation == g_live.voip_access_retry_gen) {
         gen = g_live.voip_access_retry_gen;
         g_live.voip_access_retry_pending = false;
+        if (g_live.call_access_wait.gen == gen && !live_sess_busy_wait_locked(&g_live.call_access_wait, gen)) {
+            live_lock_release();
+            live_sess_finish_call_owner(gen, XIAOTAI_UI_CLOUD_FAILED, true);
+            return;
+        }
         run = true;
     } else if (g_live.voip_access_retry_pending) {
         g_live.voip_access_retry_pending = false;
         g_live.voip_access_retry_gen = 0U;
-        g_live.voip_access_retry_count = 0U;
         live_sess_cancel_rtc_drain_timer_if_idle_locked();
     }
     live_lock_release();
@@ -1276,27 +1287,37 @@ void live_sess_call_exec_io_op(live_ai_io_op_t *op)
 {
     if (!op) return;
     if (op->kind != LIVE_CALL_SUBSCRIBE || !call_wire_current(op)) return;
-    xiaotai_err_t e = op->cops.rtc_subscribe_audio
-        ? op->cops.rtc_subscribe_audio(op->cs, op->rtc_gen, op->wechat ? 0 : LIVE_AUDIO_STREAM_CALL, true)
-        : XIAOTAI_ERR_NOT_SUPPORTED;
-    if (!e && op->subscribe_video && call_wire_current(op)) {
-        e = op->cops.rtc_subscribe_video
-            ? op->cops.rtc_subscribe_video(op->cs, op->rtc_gen, op->wechat ? 1 : LIVE_VIDEO_STREAM_CAMERA, true)
+    live_busy_wait_t wait = {0};
+    xiaotai_err_t e;
+    do {
+        e = op->cops.rtc_subscribe_audio
+            ? op->cops.rtc_subscribe_audio(op->cs, op->rtc_gen, op->wechat ? 0 : LIVE_AUDIO_STREAM_CALL, true)
             : XIAOTAI_ERR_NOT_SUPPORTED;
+    } while (live_sess_busy_again(&wait, e, op, call_wire_current));
+    if (!e && op->subscribe_video && call_wire_current(op)) {
+        do {
+            e = op->cops.rtc_subscribe_video
+                ? op->cops.rtc_subscribe_video(op->cs, op->rtc_gen, op->wechat ? 1 : LIVE_VIDEO_STREAM_CAMERA, true)
+                : XIAOTAI_ERR_NOT_SUPPORTED;
+        } while (live_sess_busy_again(&wait, e, op, call_wire_current));
         if (!e && op->wechat && call_wire_current(op)) {
             const uint16_t seq = next_voip_video_pull_seq();
             const uint8_t enabled = 1U;
             const uint32_t word = ((uint32_t)seq << 16) | VOIP_VIDEO_PULL_COMMAND;
-            e = op->cops.rtc_send_command
-                ? op->cops.rtc_send_command(op->cs, op->rtc_gen, word, &enabled, sizeof enabled)
-                : XIAOTAI_ERR_NOT_SUPPORTED;
+            do {
+                e = op->cops.rtc_send_command
+                    ? op->cops.rtc_send_command(op->cs, op->rtc_gen, word, &enabled, sizeof enabled)
+                    : XIAOTAI_ERR_NOT_SUPPORTED;
+            } while (live_sess_busy_again(&wait, e, op, call_wire_current));
             XIAOTAI_LOGI(LIVE_TAG, "wx tx 0x1105 seq=%u err=%d", (unsigned)seq, (int)e);
         }
     }
     if (!e && op->payload_len && call_wire_current(op)) {
-        e = op->cops.rtc_send_command
-            ? op->cops.rtc_send_command(op->cs, op->rtc_gen, op->word, op->payload, op->payload_len)
-            : XIAOTAI_ERR_NOT_SUPPORTED;
+        do {
+            e = op->cops.rtc_send_command
+                ? op->cops.rtc_send_command(op->cs, op->rtc_gen, op->word, op->payload, op->payload_len)
+                : XIAOTAI_ERR_NOT_SUPPORTED;
+        } while (live_sess_busy_again(&wait, e, op, call_wire_current));
         XIAOTAI_LOGI(LIVE_TAG, "call tx 0x2000 err=%d", (int)e);
     }
     if (call_wire_current(op)) {
@@ -2048,7 +2069,10 @@ bool live_sess_call_on_rtc_event_locked(const xiaotai_cloud_service_rtc_event *e
     }
     if (ev->state == XIAOTAI_CLOUD_SERVICE_RTC_READY) {
         if (state == XIAOTAI_UI_CALL_CONNECTING && has_acc && cs && cops.rtc_connect) {
-            if (cops.rtc_connect(cs, ev->generation, ref) != XIAOTAI_OK) {
+            const xiaotai_err_t err = live_sess_busy_can_run(LIVE_BUSY_CONNECT, ev->generation)
+                ? cops.rtc_connect(cs, ev->generation, ref) : XIAOTAI_ERR_INVALID_STATE;
+            if (live_sess_busy_later_owner(LIVE_BUSY_CONNECT, ev->generation, err)) return true;
+            if (err != XIAOTAI_OK) {
                 live_sess_finish_call_owner(biz_gen, XIAOTAI_UI_CLOUD_FAILED, true);
             } else {
                 /* rtc_connect transferred the invitation to RTC teardown. */

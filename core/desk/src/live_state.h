@@ -28,7 +28,8 @@
 #define LIVE_PASSIVE_VIEW_RETRY_MAX_MS 30000U
 #define LIVE_LEASE_HANDOFF_TIMEOUT_US 3000000LL
 #define LIVE_SYS_DRAIN_TIMEOUT_MS 3000U
-#define LIVE_VOIP_ACCESS_RETRY_MAX 25U
+#define LIVE_BUSY_WAIT_MS 16000U /* outlasts one background HTTP request (15 s) */
+#define LIVE_BUSY_POLL_MS 20U
 #define LIVE_ROOM_CLOSED_TRACK_CAP 4U
 
 typedef struct {
@@ -39,6 +40,23 @@ typedef struct {
     bool returning;
     bool reclaimed;
 } live_lease_t;
+
+/* The platform session takes one business request at a time and answers BUSY to
+ * the others. A step that meets BUSY is asked again under this limit. */
+typedef struct {
+    uint64_t gen;
+    uint64_t online_gen;
+    int64_t deadline_us;
+    bool pending;
+} live_busy_wait_t;
+
+/* Owner steps asked again from the drain retry timer, by RTC generation. */
+typedef enum {
+    LIVE_BUSY_CONNECT = 0,
+    LIVE_BUSY_PUMP,
+    LIVE_BUSY_MEMBERS,
+    LIVE_BUSY_STEPS,
+} live_busy_step_t;
 
 typedef enum {
     LIVE_PENDING_FG_NONE = 0,
@@ -275,7 +293,10 @@ typedef struct {
     bool answer_wait_lease_retry;
     bool voip_access_retry_pending;
     uint64_t voip_access_retry_gen;
-    uint8_t voip_access_retry_count;
+    live_busy_wait_t call_access_wait;
+    live_busy_wait_t busy[LIVE_BUSY_STEPS];
+    uint32_t busy_wait_ms;
+    bool mic_queued; /* a talk command is queued or waits for the platform */
     live_sys_pending_t sys_pending;
     int64_t sys_pending_deadline_us;
     uint32_t sys_pending_timer_id;

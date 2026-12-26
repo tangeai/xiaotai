@@ -106,6 +106,14 @@ void live_sess_arm_rtc_drain_retry_owner(uint64_t rtc_gen);
 void live_sess_request_drain_retry(void);
 void live_sess_request_rtc_drain_retry(uint64_t rtc_gen);
 void live_sess_post_wire_drain_if_needed(void);
+/* What to do when the platform answers BUSY: one rule, a worker loop and an owner retry. */
+bool live_sess_has_busy_step_locked(void);
+void live_sess_run_busy_steps_owner(void);
+bool live_sess_busy_wait_locked(live_busy_wait_t *wait, uint64_t gen);
+bool live_sess_busy_again(live_busy_wait_t *wait, xiaotai_err_t err, const live_ai_io_op_t *op,
+                          bool (*current)(const live_ai_io_op_t *op));
+bool live_sess_busy_can_run(live_busy_step_t step, uint64_t rtc_gen);
+bool live_sess_busy_later_owner(live_busy_step_t step, uint64_t rtc_gen, xiaotai_err_t err);
 xiaotai_err_t live_sess_recheck_draining_rtc_owner(void);
 void live_sess_clear_older_draining_locked(uint64_t started_rtc_gen);
 void live_sess_drain_cancelled_rtc_worker(xiaotai_cloud_service_session *cs, const xiaotai_live_cloud_ops_t *cops,
@@ -157,6 +165,7 @@ void live_sess_on_answer_lease_granted_owner(uint64_t gen);
 void live_sess_on_answer_lease_failed_owner(uint64_t gen, bool timed_out);
 void live_sess_retry_answer_lease_owner(void);
 void live_sess_retry_voip_access_owner(void);
+void live_sess_call_start_pump_owner(uint64_t rtc_gen);
 void live_sess_start_answer_owner(uint64_t gen);
 void live_sess_publish_dial_failure(uint64_t gen);
 void live_sess_continue_dial_with_lease_owner(uint64_t gen, uint64_t book_gen, uint16_t index, uint8_t action);
@@ -187,6 +196,7 @@ void live_sess_continue_room_with_lease_owner(uint64_t gen, const xiaotai_ui_roo
                                               live_room_start_mode_t mode);
 void live_sess_start_room_owner(const xiaotai_ui_room_invite_t *invite, live_room_start_mode_t mode);
 void live_sess_sync_assignment(int64_t version);
+void live_sess_room_refresh_members_owner(uint64_t rtc_gen);
 void live_sess_room_ptt_action_owner(uint64_t generation, bool talk);
 void live_sess_room_leave_action_owner(uint64_t generation);
 void live_sess_room_disconnect_action_owner(uint64_t generation);
@@ -213,6 +223,7 @@ void live_sess_execute_ai_handoff_target_owner(const live_ai_handoff_t *handoff)
 void live_sess_flush_pending_ai_handoff_target_owner(void);
 void live_sess_flush_pending_ai_handoff_owner(void);
 void live_sess_ai_exec_io_op(live_ai_io_op_t *op);
+void live_sess_ai_start_pump_owner(uint64_t rtc_gen);
 /* Called with live_lock held: if matched, releases live_lock and returns true;
  * otherwise leaves live_lock held and returns false. */
 bool live_sess_ai_on_rtc_event_locked(const xiaotai_cloud_service_rtc_event *ev);
