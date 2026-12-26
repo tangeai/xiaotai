@@ -3,22 +3,46 @@ set -euo pipefail
 
 repo_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
+# Local runs keep both the explicit invocations and the full discovery pass.
+shard="${1:-all}"
+runner="$repo_dir/.github/scripts/host_ci.py"
+case "$shard" in
+    all|repository|docs) ;;
+    discovery|native)
+        if [[ "$shard" == discovery ]]; then
+            bash "$repo_dir/tools/run_host_tests.sh" remaining
+        else
+            python3 "$runner" native
+        fi
+        exec git -C "$repo_dir" diff --check
+        ;;
+    replays) ;;
+    *) echo "Unknown check shard: $shard" >&2; exit 2 ;;
+esac
+
+if [[ "$shard" == all || "$shard" == replays ]]; then
+    python3 "$repo_dir/tools/tests/test_aquarium_mic_lvgl.py"
+    # Includes the formal Lua checkpoint replay, worker/UI deadlines and visit scope ordering.
+    python3 "$repo_dir/tools/tests/test_dual_script_host.py"
+    python3 "$repo_dir/tools/tests/test_aquarium_lease.py"
+    python3 "$repo_dir/tools/tests/test_scene2d_runtime.py"
+    python3 "$repo_dir/tools/tests/test_aquarium_startup.py"
+    python3 "$repo_dir/tools/tests/test_aquarium_scene_slice.py"
+    if [[ "$shard" == replays ]]; then exec git -C "$repo_dir" diff --check; fi
+elif [[ "$shard" == docs ]]; then
+    python3 "$runner" docs-direct
+fi
+
+python3 "$repo_dir/tools/tests/test_host_ci.py"
 python3 "$repo_dir/tools/tests/test_aquarium.py"
 python3 "$repo_dir/tools/tests/test_aquarium_esp.py"
 python3 "$repo_dir/tools/tests/test_aquarium_save_upgrade.py"
 # Aquarium AI entry, RTC ownership, live caption layout and touch replay.
 python3 "$repo_dir/tools/tests/test_aquarium_ai_admission.py"
-python3 "$repo_dir/tools/tests/test_aquarium_mic_lvgl.py"
 python3 "$repo_dir/tools/tests/test_script_app.py"
 python3 "$repo_dir/tools/tests/test_script_display_compare.py"
 python3 "$repo_dir/tools/tests/test_board_check.py"
 python3 "$repo_dir/tools/tests/test_lua_app.py"
-# Includes the formal Lua checkpoint replay, worker/UI deadlines and visit scope ordering.
-python3 "$repo_dir/tools/tests/test_dual_script_host.py"
-python3 "$repo_dir/tools/tests/test_aquarium_lease.py"
-python3 "$repo_dir/tools/tests/test_scene2d_runtime.py"
-python3 "$repo_dir/tools/tests/test_aquarium_startup.py"
-python3 "$repo_dir/tools/tests/test_aquarium_scene_slice.py"
 python3 "$repo_dir/tools/tests/test_esp_script_profile.py"
 
 bash "$repo_dir/tools/tests/test_esp_idf_activation.sh"
@@ -188,7 +212,9 @@ python3 "$repo_dir/tools/tests/test_recognition_pcm_player.py"
 python3 "$repo_dir/tools/tests/test_recognition_wav16.py"
 python3 "$repo_dir/tools/tests/test_p4_recognition.py"
 python3 "$repo_dir/tools/tests/test_s3_raw_recognition.py"
-bash "$repo_dir/tools/run_host_tests.sh"
+if [[ "$shard" == all ]]; then
+    bash "$repo_dir/tools/run_host_tests.sh"
+fi
 python3 "$repo_dir/platforms/esp-idf/waveshare_p4/tools/test_video_regions.py"
 python3 "$repo_dir/platforms/esp-idf/waveshare_p4/tools/test_media_performance_log.py"
 python3 "$repo_dir/platforms/esp-idf/waveshare_p4/tools/test_call_cleanup.py"
@@ -201,6 +227,7 @@ python3 "$repo_dir/platforms/esp-idf/waveshare_p4/tools/verify_downlink_capture.
 python3 "$repo_dir/tools/run_c_sanitizers.py"
 python3 "$repo_dir/tools/product_coverage.py"
 python3 "$repo_dir/tools/build.py" --validate
+if [[ "$shard" != docs ]]; then
 # Compile HAL contracts as separate translation units without linking backends.
 hal_contracts=(-I"$repo_dir/hal/include" -I"$repo_dir/port/include" -Wall -Wextra -Werror -fsyntax-only
                "$repo_dir/hal/tests/audio_aec_contract.c" "$repo_dir/hal/tests/audio_handoff_contract.c"
@@ -244,6 +271,7 @@ cloud_service_contract=(-I"$repo_dir/net/api/include" -I"$repo_dir/port/include"
                         "$repo_dir/net/api/tests/cloud_service_contract_test.c")
 cc -std=c11 "${cloud_service_contract[@]}"
 c++ -std=c++17 -x c++ "${cloud_service_contract[@]}"
+fi
 # 3.0 layer boundaries: layout, dependency matrix, iron rules, ledger, manifests, skills and public docs.
 python3 "$repo_dir/tools/check_3_0_boundaries.py"
 python3 "$repo_dir/tools/tests/test_check_3_0_boundaries.py"
