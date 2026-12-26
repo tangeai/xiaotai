@@ -1160,13 +1160,17 @@ static void signal_cases(Session *s, const CS(session_options) *opt, const CS(lo
     assert(CS(profile)(s, &vp) == XIAOTAI_ERR_INVALID_ARG);
     vp.voip_layout.video_res_mode = XIAOTAI_CLOUD_SERVICE_VIDEO_RES_MODE_FIT_SCREEN;
     /* Uplink H.264 without downlink decode capability -> up_video_mt="h264", down_video_mt="none",
-     * and downlink-only fields (down_video_rotation, video_res_mode) MUST be omitted even if set. */
+     * screen_width/height 1x1 serialized cleanly, and downlink-only fields (down_video_rotation,
+     * video_res_mode) MUST be omitted even if set. */
     CS(profile_fields) vp_sendonly = vp;
     vp_sendonly.voip.down_video = XIAOTAI_CLOUD_SERVICE_CODEC_NONE;
+    vp_sendonly.screen_width = 1;
+    vp_sendonly.screen_height = 1;
     assert(!CS(profile)(s, &vp_sendonly));
     voip_json = strstr(http_profile, "\"voip\":");
     assert(strstr(voip_json, "\"up_video_mt\":\"h264\"") != NULL);
     assert(strstr(voip_json, "\"down_video_mt\":\"none\"") != NULL);
+    assert(strstr(voip_json, "\"screen_width\":1,\"screen_height\":1") != NULL);
     assert(!strstr(voip_json, "\"down_video_rotation\""));
     assert(!strstr(voip_json, "\"video_res_mode\""));
     assert(strstr(voip_json, "\"hor_mirror\":true,\"vert_mirror\":true") != NULL);
