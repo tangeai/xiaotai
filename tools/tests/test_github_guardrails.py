@@ -491,11 +491,105 @@ class CommandLineTests(unittest.TestCase):
     def test_protected_path_cli_lists_files_and_exits_zero(self):
         with tempfile.TemporaryDirectory() as tmp:
             listing = Path(tmp) / "changed.txt"
-            listing.write_text("hal/include/xiaotai/hal.h\ncore/call/src/call.c\n", encoding="utf-8")
+            listing.write_text("hal/include/xiaotai/hal.h\ncore/call/tests/call.c\n", encoding="utf-8")
             code, output = gates.run_protected_cli(["--changed-files", str(listing)])
             self.assertEqual(code, 0)
             self.assertIn("hal/include/xiaotai/hal.h", output)
             self.assertNotIn("core/call/src/call.c", output)
+
+    def test_interface_path_sets(self):
+        # 固化合法契约改动集合，使浅克隆也能回放。
+        cases = (
+            (
+                "core/call/include/xiaotai/call.h",
+                "core/intercom/include/xiaotai/intercom.h",
+                "core/intercom/tests/intercom_test.c",
+                "net/api/include/xiaotai/cloud_service.h",
+                "net/api/tests/cloud_service_contract_test.c",
+            ),
+            (
+                "core/media/include/xiaotai/media_control.h",
+                "core/media/tests/control_contract.c",
+                "hal/include/xiaotai/hal.h",
+                "hal/tests/hal_test.c",
+                "port/include/xiaotai/port/camera.h",
+                "port/tests/chip_contract.c",
+            ),
+            (
+                "common/framework/include/xiaotai/ui_contract.h",
+                "core/desk/src/ui_contract_test.c",
+            ),
+            (
+                "common/framework/include/xiaotai/live_assembly.h",
+                "common/framework/include/xiaotai/ui_contract.h",
+                "common/framework/src/live_assembly_contract_test.c",
+            ),
+            (
+                "core/media/include/xiaotai/media_audio_format.h",
+                "core/media/include/xiaotai/media_control.h",
+                "core/media/tests/frame_contract.c",
+                "net/api/include/xiaotai/cloud_media_bridge.h",
+            ),
+            (
+                "docs/framework/chip-interface.md",
+                "hal/include/xiaotai/hal_tensor.h",
+                "hal/tests/CMakeLists.txt",
+                "hal/tests/tensor_contract.c",
+                "port/include/xiaotai/port/chip.h",
+                "port/include/xiaotai/port/tensor.h",
+                "port/tests/chip_contract.c",
+                "port/tests/chip_probe.py",
+                "port/tests/chip_suite.c",
+                "tools/3_0_header_layers.json",
+                "tools/check.sh",
+                "tools/check_3_0_boundaries.py",
+                "tools/tests/test_github_guardrails.py",
+                "tools/tests/test_p0_boundary_matrix.py",
+            ),
+            (
+                "common/framework/include/xiaotai/live_assembly.h",
+                "common/framework/src/live_assembly_contract_test.c",
+                "hal/include/xiaotai/hal_video_decoder.h",
+                "hal/tests/video_decoder_contract.c",
+            ),
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            listing = Path(tmp) / "paths"
+            for paths in cases:
+                with self.subTest(paths=paths):
+                    listing.write_text("\n\n".join(paths) + "\n  \n", encoding="utf-8")
+                    code, output = gates.run_protected_cli(["--changed-files", str(listing)])
+                    self.assertEqual(code, 0, output)
+                    self.assertIn("受保护路径改动", output)
+
+    def test_all_public_header_roots(self):
+        for header in ("core/media/include/xiaotai/media.h", "net/include/cloud.h",
+                       "common/json/include/json.h", "hal/drivers/a/b/include/driver.h",
+                       "core/call/include/xiaotai/call.h"):
+            self.assertTrue(gates.is_protected_path(header))
+            self.assertFalse(gates.public_header_conflicts([header, "core/desk/src/ui_test.c"]))
+            for impl in ("core/media/src/a.c", "net/src/b.c", "common/json/src/c.c", "hal/drivers/d/e.c"):
+                with self.subTest(header=header, impl=impl):
+                    self.assertEqual(gates.public_header_conflicts([header, impl]), [impl])
+
+    def test_public_header_split(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            listing = Path(tmp) / "paths"
+
+            def check(*paths):
+                listing.write_text("\n".join(paths), encoding="utf-8")
+                return gates.run_protected_cli(["--changed-files", str(listing)])[0]
+
+            ledger = "tools/3_0_boundary_exceptions.json"
+            self.assertEqual(check(ledger, "app/main.c", ".github/workflows/check.yml"), 0)
+            for prefix in ("common/framework", "net/api", "hal", "port"):
+                header = f"{prefix}/include/xiaotai/sub/api.h"
+                self.assertEqual(check(header, ledger, "tools/3_0_header_layers.json",
+                                       "docs/api.md", "tests/api.c", "hal/tests/api.c"), 0)
+                for other in ("app/main.c", "hal/src/tests/private.h", "port/driver.cpp",
+                              "hal/CMakeLists.txt", ".github/workflows/check.yml"):
+                    with self.subTest(header=header, other=other):
+                        self.assertEqual(check(header, other), 1)
 
     def test_hygiene_cli_fails_on_secret_file(self):
         with tempfile.TemporaryDirectory() as tmp:

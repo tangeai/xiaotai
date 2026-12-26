@@ -653,5 +653,131 @@ class LedgerBootstrapGuardTest(unittest.TestCase):
                 self.assertIn(f"禁止修改基线台账条目的 {field}", out)
 
 
+class FastGateTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+
+    def write(self, name, text):
+        path = self.root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+
+    def findings(self, rule):
+        return {f.path for f in boundaries.check_sources(self.root) if f.rule == rule}
+
+    def test_unassigned_sources(self):
+        bad = {"products/demo/a.c", "unassigned/file.cpp", "new/include/x.h", "loose.c"}
+        for name in bad | {"product/src/a.c", "tests/host/a.h", "core/src/a.c", "output/generated.c"}:
+            self.write(name, "")
+        self.assertEqual(self.findings("UNASSIGNED"), bad)
+
+    def test_reverse_extern(self):
+        self.write("app/src/display.c", "void paint_view(void) {}")
+        self.write("core/src/a.c", "extern void\npaint_view(void);")
+        self.write("common/framework/src/b.c", "extern int companion_ui_state;")
+        self.write("net/api/src/c.c", "extern void xiaotai_ui_core_draw(void);")
+        self.write("core/media/d.c", "extern void app_draw(void);")
+        self.write("core/src/ok.c", 'extern int other(void); /* extern int app_fake; */')
+        self.assertEqual(self.findings("UI-EXTERN"), {
+            "core/src/a.c", "common/framework/src/b.c", "net/api/src/c.c", "core/media/d.c"})
+
+    def test_extern_declarators_and_non_ui_names(self):
+        self.write("app/src/view.c", "typedef void (*callback)(int);\nint paint(void) { return 0; }")
+        self.write("app/ui_themes/demo/tests/helper.c", "void helper(void) {}")
+        self.write("core/a.c", "extern int (paint)(void);")
+        self.write("net/b.c", "extern int ok(void), paint(void);")
+        self.write("core/c.c", "extern void (*companion_ui_draw)(int);")
+        self.write("core/ok.c", """extern void (*callback)(int);
+extern void helper(void);
+extern int xiaotai_app_switch(void);
+extern bool xiaotai_app_foreground(void);
+extern int allowed(int paint, void (*app_notify)(int));""")
+        self.assertEqual(self.findings("UI-EXTERN"), {"core/a.c", "net/b.c", "core/c.c"})
+
+    def test_unassigned_git_ignore(self):
+        subprocess.run(["git", "init", "-q"], cwd=self.root, check=True)
+        self.write(".gitignore", "/tirtc-sdk/\nbuild-*/\nvenv/\nnode_modules/\n")
+        for top in ("tirtc-sdk", "build-dev", "venv", "node_modules", "unknown"):
+            self.write(top + "/demo.c", "")
+        subprocess.run(["git", "add", "-f", "venv/demo.c"], cwd=self.root, check=True)
+        self.assertEqual(self.findings("UNASSIGNED"), {"unknown/demo.c", "venv/demo.c"})
+
+    def test_l1_hardware_tokens(self):
+        self.write("app/a.c", "int use_ppa_blit;")
+        self.write("app/b.h", "int DMA2D;")
+        self.write("app/c.c", "int kappa; // dma2d")
+        self.write("core/a.c", "int ppa_config;")
+        self.write("common/framework/b.h", "int use_dma2d;")
+        self.assertEqual(self.findings("CR-02"), {"app/a.c", "app/b.h", "core/a.c", "common/framework/b.h"})
+
+    def test_portable_sources_and_tests(self):
+        bad = {"tests/host/a.c": "pthread_barrier_t b;", "core/tests/b.c": "epoll_wait();",
+               "net/c.c": "eventfd(0,0);", "hal/d.h": "timerfd_create();",
+               "port/tests/e.cpp": "pthread_barrier_init();", "tools/tests/host.c": "eventfd(0,0);"}
+        for name, text in bad.items():
+            self.write(name, text)
+        for name in ("port/linux/a.c", "net/linux/b.c"):
+            self.write(name, "eventfd(0,0);")
+        self.write("app/a.c", 'puts("epoll_wait"); /* eventfd */ int my_eventfd;')
+        self.assertEqual(self.findings("POSIX"), set(bad))
+
+    def test_existing_barrier_cannot_grow(self):
+        name = "port/tests/mqtt_lifecycle_test.c"
+        self.write(name, "pthread_barrier_wait(&gate);\n")
+        for args in (["init", "-q"], ["add", "."], ["-c", "user.name=test", "-c",
+                     "user.email=test@example.org", "commit", "-qm", "base"]):
+            subprocess.run(["git", *args], cwd=self.root, check=True)
+        self.assertFalse(boundaries.check_sources(self.root, baseline_ref="HEAD"))
+        self.write(name, "pthread_barrier_wait(&gate);\npthread_barrier_wait(&gate);")
+        self.assertEqual([f.line for f in boundaries.check_sources(self.root, baseline_ref="HEAD")], [2])
+
+    def test_managed_hal_target(self):
+        self.write("hal/src/scaler.c", "")
+        self.write("hal/CMakeLists.txt", "")
+        self.assertTrue(self.findings("HAL-CMAKE"))
+        self.write("hal/tests/CMakeLists.txt", "xiaotai_host_test(hal_managed_cover SOURCES ../src/scaler.c)")
+        self.assertFalse(self.findings("HAL-CMAKE"))
+
+    def test_hal_registration_and_guards(self):
+        self.write("hal/src/base.c", "")
+        valid = """if(ESP_PLATFORM)
+set(hal_priv_requires framework)
+if(IDF_TARGET STREQUAL "esp32p4" OR IDF_TARGET STREQUAL "esp32s31")
+  list(APPEND hal_priv_requires esp_driver_ppa)
+endif()
+idf_component_register(SRCS src/base.c PRIV_REQUIRES ${hal_priv_requires})
+if(CONFIG_SOC_PPA_SUPPORTED)
+  target_sources(${COMPONENT_LIB} PRIVATE ${aec_dir}/video_ppa.c)
+endif()
+return()
+endif()
+add_library(xiaotai_hal STATIC src/base.c)
+"""
+        targets = 'IDF_TARGET STREQUAL "esp32p4" OR IDF_TARGET STREQUAL "esp32s31"'
+        reverse = " OR ".join(reversed(targets.split(" OR ")))
+        nested = valid.replace("CONFIG_SOC_PPA_SUPPORTED", "(CONFIG_SOC_PPA_SUPPORTED)")
+        for good in (valid, nested.replace(targets, reverse),
+                     valid.replace("PPA", "JPEG_CODEC").replace("driver_ppa", "driver_jpeg")):
+            with self.subTest(cmake=good):
+                self.write("hal/CMakeLists.txt", good)
+                self.assertFalse(self.findings("HAL-CMAKE"))
+        for bad in (valid, nested):
+            for guard in ('IDF_TARGET STREQUAL "esp32p4"', "CONFIG_SOC_PPA_SUPPORTED"):
+                with self.subTest(cmake=bad, guard=guard):
+                    self.write("hal/CMakeLists.txt", bad.replace(targets, guard))
+                    self.assertTrue(self.findings("HAL-CMAKE"))
+        registration = next(line for line in valid.splitlines() if line.startswith("idf_component_register"))
+        late = valid.replace(registration, "").replace("if(IDF_TARGET", registration + "\nif(IDF_TARGET", 1)
+        for broken in (late, valid.replace("src/base.c", "", 1), valid.replace("STATIC src/base.c", "STATIC"),
+                       valid.replace("PPA_SUPPORTED", "OTHER_SUPPORTED", 1),
+                       valid.replace("if(CONFIG_SOC_PPA_SUPPORTED)\n  target", "if(ESP_PLATFORM)\n  target"),
+                       valid.replace("esp_driver_ppa", "other"), valid.replace("PRIV_REQUIRES", "REQUIRES")):
+            with self.subTest(cmake=broken):
+                self.write("hal/CMakeLists.txt", broken + "# src/base.c esp_driver_ppa")
+                self.assertTrue(self.findings("HAL-CMAKE"))
+
+
 if __name__ == "__main__":
     unittest.main()

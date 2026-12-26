@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """GitHub 关卡共用逻辑：受保护路径、提交卫生（密钥与二进制）。
 
-受保护路径改动只报告、不失败，审批由 CODEOWNERS 把关。
+公开头与实现混提时失败，审批由 CODEOWNERS 把关。
 提交卫生检查发现密钥或未登记二进制时失败。
 只用 Python 3 标准库。
 """
@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import argparse
+import difflib
 import hashlib
 import json
 import re
@@ -19,7 +20,7 @@ from typing import BinaryIO, Callable
 
 ROOT = Path(__file__).resolve().parents[1]
 
-# 框架与契约路径。实现目录不在此列；审批靠 CODEOWNERS，本检查只打标签。
+# 框架与契约路径。实现目录不在此列；审批靠 CODEOWNERS，公开头另查混提。
 PROTECTED_GLOBS = (
     "hal/include/**",
     "port/include/**",
@@ -136,11 +137,61 @@ def _glob_match(path: str, pattern: str) -> bool:
     return _glob_to_re(pattern).match(path) is not None
 
 
+PUBLIC_INCLUDES = tuple(_glob_to_re(pattern) for pattern in PROTECTED_GLOBS if "/include/" in pattern)
+
+
+def is_public_header(name: str) -> bool:
+    return name.endswith((".h", ".hpp", ".hh", ".hxx")) and (
+        "/include/xiaotai/" in name or any(regex.match(name) for regex in PUBLIC_INCLUDES)
+    )
+
+
 def is_protected_path(path: str) -> bool:
     name = normalize(path)
-    if not name:
+    return is_public_header(name) or any(regex.match(name) for regex in _COMPILED_GLOBS)
+
+
+def is_contract_test(name: str) -> bool:
+    return (name.startswith("tests/") or
+            ("/tests/" in name and not re.search(r"/(?:src|include|internal)/tests/", name)) or
+            bool(re.search(r"/src/[^/]+_test\.(?:c|cc|cpp|cxx)$", name)))
+
+
+def contract_registration(root: Path, base: str, worktree: bool) -> bool:
+    """检查实际增删行，允许语法编译命令和现有编译数组中的测试文件。"""
+    def version(ref):
+        result = subprocess.run(["git", "show", f"{ref}:tools/check.sh"], cwd=root,
+                                capture_output=True, text=True)
+        return result.stdout.splitlines()
+
+    ancestor = subprocess.check_output(["git", "merge-base", base, "HEAD"], cwd=root, text=True).strip()
+    path = root / "tools/check.sh"
+    if worktree and not path.is_file():
         return False
-    return any(regex.match(name) for regex in _COMPILED_GLOBS)
+    current = path.read_text(encoding="utf-8").splitlines() if worktree else version("HEAD")
+    for change in difflib.ndiff(version(ancestor), current):
+        if change[:2] not in ("+ ", "- "):
+            continue
+        line = change[2:].strip()
+        if not line or line.startswith("#"):
+            continue
+        if not re.fullmatch(r'(?:(?:cc|c\+\+|gcc|clang) [\w $.{}/"+=-]*-fsyntax-only )?'
+                            r'(?:"?\$repo_dir/[\w./-]+/(?:tests/[\w./-]+|src/\w+_test)\.c"?\s*)+\)?', line):
+            return False
+    return True
+
+
+def public_header_conflicts(paths: list[str], *, root=None, base=None, worktree=False) -> list[str]:
+    names = {normalize(path) for path in paths if path.strip()}
+    headers = {p for p in names if is_public_header(p)}
+    if not headers:
+        return []
+    allowed = {"tools/3_0_header_layers.json", "tools/3_0_boundary_exceptions.json",
+               "tools/check_3_0_boundaries.py", "tools/check.sh"}
+    if "tools/check.sh" in names and base and not contract_registration(root, base, worktree):
+        allowed.remove("tools/check.sh")
+    return sorted(p for p in names - headers - allowed
+                  if not p.startswith("docs/") and not is_contract_test(p))
 
 
 def protected_changes(paths: list[str]) -> list[str]:
@@ -257,7 +308,7 @@ def changed_files_from_git(root: Path, base: str) -> list[str]:
 
 
 def run_protected_cli(argv: list[str] | None = None) -> tuple[int, str]:
-    parser = argparse.ArgumentParser(description="列出改动中的受保护路径；本检查不失败。")
+    parser = argparse.ArgumentParser(description="列出改动中的受保护路径并拒绝公开头混提。")
     parser.add_argument("--changed-files", help="每行一个相对路径的文件")
     parser.add_argument("--base", help="与 HEAD 比较的基线，例如 origin/3.0")
     parser.add_argument("--root", default=str(ROOT))
@@ -272,8 +323,13 @@ def run_protected_cli(argv: list[str] | None = None) -> tuple[int, str]:
     found = protected_changes(paths)
     lines = []
     if found:
-        lines.append("受保护路径改动（检查不失败，须由代码所有者审批）：")
+        lines.append("受保护路径改动（须由代码所有者审批）：")
         lines.extend(found)
+        conflicts = public_header_conflicts(paths, root=root, base=args.base)
+        if conflicts:
+            lines.append("公开头须独立提交，请拆出以下文件：")
+            lines.extend(conflicts)
+            return 1, "\n".join(lines) + "\n"
     else:
         lines.append("本次改动未触及受保护路径。")
     return 0, "\n".join(lines) + "\n"

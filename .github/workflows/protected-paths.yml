@@ -24,6 +24,7 @@ jobs:
 
       - name: Detect protected framework and contract paths
         id: detect
+        shell: bash
         env:
           BASE_REF: ${{ github.base_ref }}
         run: |
@@ -33,7 +34,7 @@ jobs:
             echo "## 受保护路径"
             echo
             if grep -q '^受保护路径改动' protected-paths.txt; then
-              echo "本 PR 改了框架或契约路径。检查本身不失败，须由代码所有者审批后再合并。"
+              echo "本 PR 改了框架或契约路径。须由代码所有者审批后再合并。"
               echo
               echo '```'
               grep -v '^受保护路径改动' protected-paths.txt

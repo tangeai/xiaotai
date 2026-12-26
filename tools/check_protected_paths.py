@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""列出 PR 或本地改动中的受保护框架与契约路径。检查本身不失败。"""
+"""列出 PR 或本地改动中的受保护框架与契约路径。公开头混提时失败。"""
 
 from __future__ import annotations
 
