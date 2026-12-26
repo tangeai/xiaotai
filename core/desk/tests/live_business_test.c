@@ -4827,6 +4827,46 @@ static void test_view_frames(void)
     live_set_view_playback_capable(true);
 }
 
+static void test_failed_dial_target(void)
+{
+    boot_env(5000, 5000);
+    xiaotai_cloud_service_contact contact = {
+        .source = XIAOTAI_CLOUD_SERVICE_CONTACT_DEVICE, .id = "dev-a", .name = "Kitchen",
+    };
+    g_cloud.call_request_err = XIAOTAI_FAIL;
+    assert(!xiaotai_live_set_contacts(&contact, 1U));
+    view_post(XIAOTAI_UI_VIDEO_DIAL, snap_now().contacts_generation);
+    const xiaotai_ui_snapshot_t first = snap_now();
+    assert(first.call.end_reason == XIAOTAI_UI_CLOUD_FAILED);
+    assert(!strcmp(first.call.peer, "Kitchen") && first.call.video && !first.call_is_wechat);
+    contact.name[0] = 0;
+    strcpy(contact.id, "dev-b");
+    assert(!xiaotai_live_set_contacts(&contact, 1U));
+    view_post(XIAOTAI_UI_DIAL, snap_now().contacts_generation);
+    const xiaotai_ui_snapshot_t second = snap_now();
+    assert(first.call.generation != second.call.generation && !second.call.video);
+    assert(!strcmp(second.call.peer, "dev-b"));
+}
+
+static void test_call_memory_flag(void)
+{
+    boot_env(5000, 5000);
+    for (unsigned i = 0; i < 2; ++i) {
+        g_media.prepare_status = i ? XIAOTAI_MEDIA_IO : XIAOTAI_MEDIA_NO_MEMORY;
+        xiaotai_cloud_service_call_signal ring = {
+            .online_generation = 1U, .kind = XIAOTAI_CLOUD_SERVICE_CALL_INCOMING,
+            .room_id = "memory-0", .caller_id = "peer",
+        };
+        ring.room_id[7] += i;
+        assert(!xiaotai_live_feed_call_signal(&ring));
+        settle();
+        const uint64_t gen = snap_now().call.generation;
+        view_post(XIAOTAI_UI_ANSWER, gen);
+        const xiaotai_ui_snapshot_t s = wait_for_call_state(gen, XIAOTAI_UI_CALL_IDLE, 2000U);
+        assert(s.call.end_reason == XIAOTAI_UI_MEDIA_FAILED && s.no_memory == (i == 0U));
+    }
+}
+
 static void test_view_start(void)
 {
     boot_env(300, 300);
@@ -9423,6 +9463,8 @@ int main(int argc, char **argv)
     if (!only || !strcmp(only, "rel_a")) test_rel_a_closed_preempt_replay_busy();
     if (!only || !strcmp(only, "rel_b")) test_rel_b_view_io_done_queue_full_delivery();
     if (!only || !strcmp(only, "call_length")) test_call_length_after_hangup();
+    if (!only || !strcmp(only, "failed_dial")) test_failed_dial_target();
+    if (!only || !strcmp(only, "call_memory")) test_call_memory_flag();
     if (!only || !strcmp(only, "p0_watchdog_reset")) test_p0_watchdog_reentrant_reset();
     if (!only || !strcmp(only, "frames")) test_view_frames();
     if (!only) {

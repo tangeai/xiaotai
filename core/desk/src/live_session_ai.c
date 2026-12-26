@@ -1262,6 +1262,7 @@ void live_sess_execute_ai_handoff_target_owner(const live_ai_handoff_t *handoff)
             cs = g_live.cloud_session;
             cops = g_live.cloud_ops;
             gen = live_alloc_gen_locked();
+            live_sess_remember_dial_locked(gen, peer_name[0] ? peer_name : peer_id, handoff->video, wechat);
             timeout = g_live.config.ring_timeout_ms;
             query = handoff->video ? live_media_ops()->get_preferred_video_mode : NULL;
             ready = true;
