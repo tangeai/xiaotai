@@ -87,6 +87,12 @@ CHECK_LAYOUT(sizeof(xiaotai_gpio_provider_t) == 5 * sizeof(void *), "provider");
 CHECK_LAYOUT(ALIGN(xiaotai_buffer_t) == ALIGN(uint64_t), "timestamp alignment");
 CHECK_LAYOUT(sizeof(xiaotai_chip_cap_t) == 32 + sizeof(void *), "cap size");
 TABLE(ota, 8);
+TABLE(ota_slot, 9);
+CHECK_LAYOUT(XIAOTAI_OTA_API_VERSION_MAJOR == 1U && XIAOTAI_OTA_API_VERSION_MINOR >= 1U &&
+             XIAOTAI_OTA_ROLLBACK == 1U && XIAOTAI_OTA_SLOT_BYTES == 2U &&
+             offsetof(xiaotai_ota_slot_ops_t, ota) == 0 &&
+             offsetof(xiaotai_ota_slot_ops_t, slot_bytes) == sizeof(xiaotai_ota_ops_t),
+             "OTA v1.1 optional capacity suffix");
 TABLE(sleep, 2);
 TABLE(ble_provision, 4);
 TABLE(kws, 2);
@@ -666,6 +672,57 @@ static int test_hash_cap(void)
     return 0;
 }
 
+static xiaotai_err_t ota_begin(uint32_t bytes, const uint8_t digest[32], xiaotai_ota_t **out)
+{
+    (void)bytes; (void)digest; (void)out;
+    return XIAOTAI_ERR_NOT_SUPPORTED;
+}
+
+static xiaotai_err_t ota_write(xiaotai_ota_t *h, uint32_t off, const uint8_t *data, uint32_t n, uint32_t ms)
+{
+    (void)h; (void)off; (void)data; (void)n; (void)ms;
+    return XIAOTAI_ERR_NOT_SUPPORTED;
+}
+
+static xiaotai_err_t ota_verify(xiaotai_ota_t *h, uint32_t ms)
+{
+    (void)h; (void)ms;
+    return XIAOTAI_ERR_NOT_SUPPORTED;
+}
+
+static xiaotai_err_t ota_end(xiaotai_ota_t *h)
+{
+    (void)h;
+    return XIAOTAI_ERR_NOT_SUPPORTED;
+}
+
+static xiaotai_err_t ota_query(uint32_t *out)
+{
+    (void)out;
+    return XIAOTAI_ERR_NOT_SUPPORTED;
+}
+
+static int test_ota_slot_cap(void)
+{
+    xiaotai_ota_slot_ops_t ops = {{ota_begin, ota_write, ota_verify, ota_end, ota_end, ota_query, NULL, NULL},
+                                  ota_query};
+    xiaotai_chip_cap_t cap = {sizeof(cap), XIAOTAI_CHIP_OTA, 1, 0, 0, 0, 4096, sizeof(ops.ota), &ops.ota};
+    REQUIRE(chip_check_cap(&cap, cap.id, 0) == XIAOTAI_OK);
+    cap.features = XIAOTAI_OTA_SLOT_BYTES;
+    REQUIRE(chip_check_cap(&cap, cap.id, 0) == XIAOTAI_ERR_NOT_SUPPORTED);
+    cap.minor = 1;
+    REQUIRE(chip_check_cap(&cap, cap.id, 0) == XIAOTAI_ERR_INVALID_SIZE);
+    cap.ops = &ops;
+    cap.ops_size = sizeof(ops);
+    REQUIRE(chip_check_cap(&cap, cap.id, 1) == XIAOTAI_OK);
+    ops.slot_bytes = NULL;
+    REQUIRE(chip_check_cap(&cap, cap.id, 0) == XIAOTAI_ERR_NOT_SUPPORTED);
+    cap.features = 0;
+    cap.ops_size = sizeof(ops.ota);
+    REQUIRE(chip_check_cap(&cap, cap.id, 0) == XIAOTAI_OK);
+    return 0;
+}
+
 static int test_optional_caps(void)
 {
     xiaotai_ble_provision_ops_t ble = {ble_open, ble_receive, ble_reply, ble_close};
@@ -718,6 +775,7 @@ int main(void)
     REQUIRE(test_hash_cap() == 0);
     REQUIRE(test_gpio_pull() == 0);
     REQUIRE(test_optional_caps() == 0);
+    REQUIRE(test_ota_slot_cap() == 0);
     REQUIRE(test_i2c() == 0);
     REQUIRE(test_spi() == 0);
     REQUIRE(test_stream() == 0);
