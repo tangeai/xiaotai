@@ -20,6 +20,7 @@
 #define LIVE_MAX_RECENT_CALLS 16U
 #define LIVE_QUEUE_CAP 32U
 #define LIVE_AI_IO_CAP 6U
+#define LIVE_CALL_NOTICE_CAP 4U
 #define LIVE_AI_CONNECT_TIMEOUT_MS 20000U
 #define LIVE_AI_HANDSHAKE_TIMEOUT_MS 10000U
 #define LIVE_RTC_DRAIN_RETRY_MS 80U
@@ -91,7 +92,6 @@ typedef enum {
     LIVE_AI_IO_TOOL_HANDOFF,
     LIVE_AI_IO_HANDOFF_DIAL,
     LIVE_AI_IO_HANDOFF_ROOM,
-    LIVE_AI_IO_CALL_CANCEL,
 } live_ai_io_kind_t;
 
 typedef enum {
@@ -172,6 +172,28 @@ typedef struct {
     xiaotai_ui_request_t req;
     bool external;
 } live_queued_req_t;
+
+/* A cancel or a hangup takes the business slot of the cloud session. A reject has
+ * a slot of its own, so neither waits for the other. */
+typedef enum { LIVE_NOTICE_END = 0, LIVE_NOTICE_REJECT, LIVE_NOTICE_LANES } live_call_notice_lane_t;
+
+/* A call that is over here, but not yet for the platform. */
+typedef struct {
+    xiaotai_cloud_service_session *cs;
+    xiaotai_err_t (*tell)(xiaotai_cloud_service_session *, const char *);
+    int64_t deadline_us;
+    char room[64];
+    uint8_t lane;
+} live_call_notice_t;
+
+/* A starting action that waits until the last call is out of the way. */
+typedef struct {
+    live_queued_req_t item;
+    uint64_t call_gen;
+    int64_t deadline_us;
+    uint8_t call_state;
+    bool active;
+} live_held_start_t;
 
 typedef struct {
     bool registered;
@@ -339,6 +361,11 @@ typedef struct {
     size_t ai_io_count;
     bool ai_io_running;
     bool ai_io_stopping;
+    /* live_session_pending.c, oldest notice first. */
+    live_call_notice_t call_notices[LIVE_CALL_NOTICE_CAP];
+    uint8_t call_notice_count;
+    bool call_notice_running[LIVE_NOTICE_LANES];
+    live_held_start_t held_start;
     uint64_t ai_cancel_drain_rtc_gen;
     uint64_t ai_end_stop_rtc_gen;
     bool ai_fail_pending;

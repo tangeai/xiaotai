@@ -494,8 +494,9 @@ void live_sess_on_answer_timeout(void *ctx)
         live_diag_count_stale();
         return;
     }
+    live_sess_add_call_notice(LIVE_NOTICE_END, cs, cops.call_cancel, room);
     live_sess_finish_call_owner(gen, XIAOTAI_UI_ANSWER_TIMEOUT, true);
-    if (room[0] && cs && cops.call_cancel) (void)cops.call_cancel(cs, room);
+    live_sess_start_call_notices();
     live_lock_acquire();
     live_sess_leave_view_locked();
     live_lock_release();
@@ -558,6 +559,14 @@ static void enter_call_connecting_owner(uint64_t gen)
         live_lock_release();
         return;
     }
+    if (live_sess_call_end_pending_locked()) {
+        /* The platform is still hearing about an earlier call. */
+        g_live.voip_access_retry_pending = true;
+        g_live.voip_access_retry_gen = gen;
+        live_lock_release();
+        live_sess_arm_drain_retry_owner();
+        return;
+    }
     rtc_gen = live_alloc_rtc_gen_locked(gen);
     g_live.call_rtc_gen = rtc_gen;
     g_live.snap.call.previous_released = 1U;
@@ -578,10 +587,8 @@ static void enter_call_connecting_owner(uint64_t gen)
         xiaotai_err_t cerr = XIAOTAI_OK;
         if (wechat) cerr = cops.voip_access ? cops.voip_access(cs, ref, &acc) : XIAOTAI_ERR_NOT_SUPPORTED;
         else if (cops.call_info) cerr = cops.call_info(cs, peer_id, room_id, &acc);
-        if (wechat && cerr == XIAOTAI_ERR_BUSY) {
-            /* Memo #1: Early VOIP_ANSWERED can arrive while voip_call still holds
-             * BUSINESS in cloud_requests.c. Retry boundedly until BUSINESS clears
-             * or answer_deadline_us expires instead of dropping the answered call. */
+        if (cerr == XIAOTAI_ERR_BUSY) {
+            /* Both access paths share BUSINESS. Retry without moving the answer deadline. */
             bool retry = false;
             bool expired = false;
             live_lock_acquire();
@@ -647,8 +654,7 @@ void live_sess_retry_voip_access_owner(void)
     live_lock_acquire();
     if (!g_live.ai_io_stopping && g_live.voip_access_retry_pending &&
         g_live.snap.call.state == XIAOTAI_UI_CALL_ANSWERING &&
-        g_live.snap.call.generation == g_live.voip_access_retry_gen &&
-        g_live.wechat) {
+        g_live.snap.call.generation == g_live.voip_access_retry_gen) {
         gen = g_live.voip_access_retry_gen;
         g_live.voip_access_retry_pending = false;
         run = true;
@@ -865,8 +871,13 @@ static void request_answer_lease_owner(uint64_t gen)
         prev_draining = g_live.draining_rtc_gen;
         g_live.answer_wait_lease_retry = false;
     }
+    /* The last call keeps its lease until its RTC is out. */
+    const bool lease_draining = !g_live.ai_io_stopping && g_live.handover_pending && g_live.handover_gen == gen &&
+                                g_live.call_lease.active && g_live.call_lease_draining_rtc_gen != 0U;
+    if (lease_draining) g_live.answer_wait_lease_retry = true;
     live_lock_release();
 
+    if (lease_draining) live_sess_arm_drain_retry_owner();
     if (!still_answering) return;
     if (ans_expired) {
         live_sess_finish_call_owner(gen, XIAOTAI_UI_ANSWER_TIMEOUT, true);
@@ -1264,12 +1275,6 @@ static uint16_t next_voip_video_pull_seq(void)
 void live_sess_call_exec_io_op(live_ai_io_op_t *op)
 {
     if (!op) return;
-    if (op->kind == LIVE_AI_IO_CALL_CANCEL) {
-        if (op->cs && op->cops.call_cancel && op->handoff.call_room[0] != '\0') {
-            (void)op->cops.call_cancel(op->cs, op->handoff.call_room);
-        }
-        return;
-    }
     if (op->kind != LIVE_CALL_SUBSCRIBE || !call_wire_current(op)) return;
     xiaotai_err_t e = op->cops.rtc_subscribe_audio
         ? op->cops.rtc_subscribe_audio(op->cs, op->rtc_gen, op->wechat ? 0 : LIVE_AUDIO_STREAM_CALL, true)
@@ -1747,9 +1752,10 @@ void live_sess_call_reject_action_owner(uint64_t generation)
         live_diag_count_stale();
         return;
     }
-    if (cs && cops.call_reject && room[0]) (void)cops.call_reject(cs, room);
+    live_sess_add_call_notice(LIVE_NOTICE_REJECT, cs, cops.call_reject, room);
     /* Rejecting a RINGING call leaves any existing activity untouched. */
     live_sess_finish_call_owner(generation, XIAOTAI_UI_LOCAL_REJECT, false);
+    live_sess_start_call_notices();
 }
 
 void live_sess_call_hangup_action_owner(uint64_t generation)
@@ -1774,11 +1780,9 @@ void live_sess_call_hangup_action_owner(uint64_t generation)
         live_diag_count_stale();
         return;
     }
-    if (cs && room[0]) {
-        if (dialing && cops.call_cancel) (void)cops.call_cancel(cs, room);
-        else if (!dialing && cops.call_hangup) (void)cops.call_hangup(cs, room);
-    }
+    live_sess_add_call_notice(LIVE_NOTICE_END, cs, dialing ? cops.call_cancel : cops.call_hangup, room);
     live_sess_finish_call_owner(generation, XIAOTAI_UI_LOCAL_HANGUP, true);
+    live_sess_start_call_notices();
 }
 
 void live_sess_call_mic_toggle_action_owner(uint64_t generation)
@@ -1877,9 +1881,8 @@ static void live_session_on_call_signal_impl(const xiaotai_cloud_service_call_si
             xiaotai_cloud_service_session *cs = g_live.cloud_session;
             xiaotai_live_cloud_ops_t cops = g_live.cloud_ops;
             live_lock_release();
-            if (cs && cops.call_reject && sig->room_id[0]) {
-                (void)cops.call_reject(cs, sig->room_id);
-            }
+            live_sess_add_call_notice(LIVE_NOTICE_REJECT, cs, cops.call_reject, sig->room_id);
+            live_sess_start_call_notices();
             return;
         }
         if (g_live.snap.call.state != XIAOTAI_UI_CALL_IDLE) {
@@ -1896,9 +1899,8 @@ static void live_session_on_call_signal_impl(const xiaotai_cloud_service_call_si
             xiaotai_live_cloud_ops_t cops = g_live.cloud_ops;
             live_publish_locked();
             live_lock_release();
-            if (cs && cops.call_reject && sig->room_id[0]) {
-                (void)cops.call_reject(cs, sig->room_id);
-            }
+            live_sess_add_call_notice(LIVE_NOTICE_REJECT, cs, cops.call_reject, sig->room_id);
+            live_sess_start_call_notices();
             return;
         }
 
@@ -1913,9 +1915,8 @@ static void live_session_on_call_signal_impl(const xiaotai_cloud_service_call_si
         const int64_t ring_deadline = xiaotai_time_us() + (int64_t)ring_ms * 1000;
         uint32_t tid = 0U;
         if (xiaotai_timer_start(ring_ms, on_ring_timeout, (void *)(uintptr_t)gen, &tid) != XIAOTAI_OK) {
-            if (cs && cops.call_reject && sig->room_id[0]) {
-                (void)cops.call_reject(cs, sig->room_id);
-            }
+            live_sess_add_call_notice(LIVE_NOTICE_REJECT, cs, cops.call_reject, sig->room_id);
+            live_sess_start_call_notices();
             return;
         }
 

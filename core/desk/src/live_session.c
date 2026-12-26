@@ -73,7 +73,7 @@ xiaotai_err_t xiaotai_live_wait_workers_idle(uint32_t timeout_ms)
     const int64_t deadline = xiaotai_time_us() + (int64_t)timeout_ms * 1000LL;
     for (;;) {
         live_lock_acquire();
-        const bool running = g_live.ai_io_running;
+        const bool running = g_live.ai_io_running || live_sess_call_notice_thread_locked();
         live_lock_release();
         if (!running) return XIAOTAI_OK;
         const int64_t now = xiaotai_time_us();
@@ -148,6 +148,7 @@ void live_sess_leave_operation(void)
 
 void live_session_prepare_reset(void)
 {
+    live_sess_drop_call_notices();
     live_lock_acquire();
     live_sess_cancel_ai_connect_timer_locked();
     live_sess_cancel_ai_handshake_timer_locked();
@@ -275,7 +276,7 @@ xiaotai_media_status_t live_sess_stop_media_for_gen(uint64_t generation)
 
 static bool has_pending_drain_locked(void)
 {
-    return g_live.draining_rtc_gen != 0U || live_sess_has_pending_room_drain_locked() ||
+    return g_live.draining_rtc_gen != 0U || live_sess_has_waiting_locked() || live_sess_has_pending_room_drain_locked() ||
            live_sess_has_pending_view_io_locked() ||
            g_live.ai_handoff_pending || g_live.ai_handoff_done_pending ||
            g_live.ai_handoff_target_inflight || g_live.ai_handoff_target_done_pending ||
@@ -548,6 +549,7 @@ static void owner_run_drain_job(void *ctx)
     live_sess_flush_pending_ai_handoff_owner();
     live_sess_flush_pending_ai_handoff_target_owner();
     run_pending_drain_owner();
+    live_sess_run_waiting_owner();
 }
 
 void live_sess_post_wire_drain_if_needed(void)
@@ -584,6 +586,7 @@ static void on_rtc_drain_retry_timeout(void *ctx)
     }
     if (matched) {
         run_pending_drain_owner();
+        live_sess_run_waiting_owner();
     }
 }
 
@@ -969,7 +972,7 @@ bool live_sess_session_open_locked(void)
 static bool system_drain_converged_locked(void)
 {
     return !live_sess_session_open_locked() && !live_sess_has_pending_view_io_locked() &&
-           g_live.draining_rtc_gen == 0U &&
+           g_live.draining_rtc_gen == 0U && g_live.call_notice_count == 0U &&
            (!xiaotai_framework_active() || xiaotai_lease_idle());
 }
 
@@ -1026,6 +1029,7 @@ void live_sess_try_complete_pending_system_action_owner(void)
     ctx = g_live.system_hooks.ctx;
     live_sess_cancel_rtc_drain_timer_if_idle_locked();
     live_lock_release();
+    live_sess_warn_call_notices("system action");
 
     if (!fn) {
         live_lock_acquire();
@@ -1496,7 +1500,6 @@ static void execute_ai_io_op(live_ai_io_op_t *op)
         live_sess_view_exec_io_op(op);
         break;
     case LIVE_CALL_SUBSCRIBE:
-    case LIVE_AI_IO_CALL_CANCEL:
         live_sess_call_exec_io_op(op);
         break;
     case LIVE_ROOM_LEAVE:
@@ -1535,8 +1538,7 @@ static void ai_io_worker(void *arg)
         const bool wire = op.kind == LIVE_CALL_SUBSCRIBE || op.kind == LIVE_ROOM_COMMAND ||
                           op.kind == LIVE_ROOM_LEAVE || op.kind == LIVE_VIEW_SUBSCRIBE ||
                           op.kind == LIVE_VIEW_UNSUBSCRIBE || op.kind == LIVE_AI_IO_TOOL_HANDOFF ||
-                          op.kind == LIVE_AI_IO_HANDOFF_DIAL || op.kind == LIVE_AI_IO_HANDOFF_ROOM ||
-                          op.kind == LIVE_AI_IO_CALL_CANCEL;
+                          op.kind == LIVE_AI_IO_HANDOFF_DIAL || op.kind == LIVE_AI_IO_HANDOFF_ROOM;
         if (wire) {
             ++g_sess.wire_depth;
             ++g_sess.view_depth;
@@ -1637,6 +1639,7 @@ void live_sess_dispatch_request_impl(const xiaotai_ui_request_t *req, bool exter
                      req->action == XIAOTAI_UI_FACTORY_RESET)) {
         return;
     }
+    if (live_sess_hold_start_owner(req, external)) return;
 
     switch (req->action) {
     case XIAOTAI_UI_AI_START: {
@@ -1917,12 +1920,8 @@ void live_sess_dispatch_request_impl(const xiaotai_ui_request_t *req, bool exter
         }
         live_sess_cancel_pending_fg_owner(false);
         live_sess_cancel_pending_dial_owner(false);
-        if (call_state != XIAOTAI_UI_CALL_IDLE) {
-            live_sess_finish_call_owner(call_gen,
-                                        call_state == XIAOTAI_UI_CALL_RINGING ? XIAOTAI_UI_LOCAL_REJECT
-                                                                              : XIAOTAI_UI_LOCAL_HANGUP,
-                                        call_state != XIAOTAI_UI_CALL_RINGING);
-        }
+        if (call_state == XIAOTAI_UI_CALL_RINGING) live_sess_call_reject_action_owner(call_gen);
+        else if (call_state != XIAOTAI_UI_CALL_IDLE) live_sess_call_hangup_action_owner(call_gen);
         if (has_view) live_sess_begin_view_teardown_owner();
         else if (has_fg) (void)live_sess_teardown_fg_activity_owner();
         live_sess_try_complete_pending_system_action_owner();

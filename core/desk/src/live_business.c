@@ -879,6 +879,9 @@ bool xiaotai_live_cloud_online(void)
 
 static void cancel_ai_handoff_on_offline_locked(void)
 {
+    /* A held start fails; the drain timer says so. Its invite code goes at once. */
+    xiaotai_live_wipe(&g_live.held_start.item.req.invite, sizeof g_live.held_start.item.req.invite);
+    g_live.held_start.deadline_us = 1;
     if (g_live.ai_handoff_wait_drain) {
         g_live.ai_handoff_wait_drain = false;
         xiaotai_live_wipe(&g_live.ai_handoff, sizeof g_live.ai_handoff);

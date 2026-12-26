@@ -785,6 +785,14 @@ void live_sess_reconcile_passive_view_owner(void)
         live_lock_release();
         return;
     }
+    if (live_sess_call_end_pending_locked() || g_live.held_start.active) {
+        /* Listening would take the business slot from the notice, or the link
+         * from what the user asked for next. */
+        g_live.view_passive_reconcile_needed = true;
+        live_lock_release();
+        live_sess_arm_drain_retry_owner();
+        return;
+    }
 
     g_live.view_passive_reconcile_needed = false;
     live_sess_cancel_rtc_drain_timer_if_idle_locked();

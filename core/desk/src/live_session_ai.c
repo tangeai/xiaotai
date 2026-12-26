@@ -387,8 +387,16 @@ void live_sess_ai_exec_io_op(live_ai_io_op_t *op)
                                       g_live.snap.ai.state == XIAOTAI_UI_SESSION_CONNECTING &&
                                       g_live.snap.ai.generation == op->biz_gen &&
                                       g_live.fg_rtc_gen == op->rtc_gen;
+        const bool behind_call = still_connecting && live_sess_call_end_pending_locked();
         live_lock_release();
         if (!still_connecting) return;
+        if (behind_call) {
+            /* Access asked for now goes away with the last call. Yield to other jobs. */
+            xiaotai_delay_ms(20U);
+            const xiaotai_err_t qerr = live_sess_enqueue_ai_io(op);
+            if (qerr != XIAOTAI_OK) post_ai_io_fail(op->biz_gen, op->rtc_gen, "requeue", qerr, false);
+            return;
+        }
 
         xiaotai_cloud_service_access acc = {0};
         xiaotai_err_t cerr = op->cops.ai_access ? op->cops.ai_access(op->cs, &acc) : XIAOTAI_OK;
@@ -1653,16 +1661,8 @@ void live_sess_flush_pending_ai_handoff_target_owner(void)
                 live_sess_arm_drain_retry_owner();
             }
             if (need_cancel_device) {
-                live_ai_io_op_t cop = {
-                    .kind = LIVE_AI_IO_CALL_CANCEL,
-                    .biz_gen = biz_gen,
-                    .cs = cs,
-                    .cops = cops,
-                };
-                live_copy_utf8(cop.handoff.call_room, sizeof cop.handoff.call_room, call_room);
-                if (live_sess_enqueue_ai_io(&cop) != XIAOTAI_OK) {
-                    (void)cops.call_cancel(cs, call_room);
-                }
+                live_sess_add_call_notice(LIVE_NOTICE_END, cs, cops.call_cancel, call_room);
+                live_sess_start_call_notices();
             }
             live_sess_leave_operation();
             return;

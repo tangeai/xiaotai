@@ -8,7 +8,7 @@
 set(desk_sources
     src/desk.c src/desk_status.c src/live_business.c src/live_diagnostics.c
     src/live_session.c src/live_session_view.c src/live_session_call.c
-    src/live_session_room.c src/live_session_ai.c src/desk_ui.c)
+    src/live_session_room.c src/live_session_ai.c src/live_session_pending.c src/desk_ui.c)
 if(ESP_PLATFORM)
     list(TRANSFORM desk_sources PREPEND "${CMAKE_CURRENT_LIST_DIR}/")
     idf_component_register(SRCS ${desk_sources}

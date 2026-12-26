@@ -115,6 +115,21 @@ void live_sess_post_op_drain_if_needed(xiaotai_cloud_service_session *cs, const 
 xiaotai_err_t live_sess_enqueue_ai_io(const live_ai_io_op_t *op);
 void live_sess_dispatch_request_impl(const xiaotai_ui_request_t *req, bool external);
 
+/* Telling the platform that a call is over, and starts that wait for it (live_session_pending.c).
+ * Add the notice before the local teardown, so that a system action waits for it,
+ * and start it afterwards, so that the teardown finds the business slot free. */
+void live_sess_add_call_notice(live_call_notice_lane_t lane, xiaotai_cloud_service_session *cs,
+                               xiaotai_err_t (*tell)(xiaotai_cloud_service_session *, const char *),
+                               const char *room);
+void live_sess_start_call_notices(void);
+bool live_sess_call_end_pending_locked(void);
+bool live_sess_call_notice_thread_locked(void);
+void live_sess_warn_call_notices(const char *when);
+void live_sess_drop_call_notices(void);
+bool live_sess_hold_start_owner(const xiaotai_ui_request_t *req, bool external);
+bool live_sess_has_waiting_locked(void);
+void live_sess_run_waiting_owner(void);
+
 /* live_view & H5 stream-14 downlink talkback domain (live_session_view.c). */
 bool live_sess_has_pending_view_io_locked(void);
 void live_sess_cancel_passive_view_timer_locked(void);
