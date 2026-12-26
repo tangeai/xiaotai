@@ -250,6 +250,7 @@ static CS(room_signal) room_event;
 static atomic_uint wx_count, wx_emitted, room_count;
 static CS(call_signal) calls[12];
 static atomic_uint signals, commands, keys, sent, received;
+static bool final_command_seen;
 static _Atomic(const char *) room_update;
 static atomic_uint room_commands;
 static atomic_uint_fast64_t last_key_gen;
@@ -286,6 +287,11 @@ static void extra_event(const xiaotai_event_t *e, void *ctx)
         CS(rtc_command_event) c;
         assert(e->size == sizeof c && published && events[published - 1].state == RTC(CONNECTED));
         memcpy(&c, e->data, sizeof c);
+        if (c.generation == 37U) {
+            assert(!final_command_seen && c.word == 31U && c.size == 1 && c.data[0] == 42);
+            final_command_seen = true;
+            return;
+        }
         if (c.word == 0x2200) {
             room_commands++;
             xiaotai_signal_give(&changed);
@@ -294,8 +300,10 @@ static void extra_event(const xiaotai_event_t *e, void *ctx)
         assert(c.generation == 32 && c.word == UINT32_MAX);
         if (!commands)
             assert(c.size == 3 && c.data[2] == 77);
-        else
+        else if (commands == 1)
             assert(c.size == 2048 && c.data[2047] == 81);
+        else
+            assert(commands == 2 && !c.size);
         for (size_t i = c.size; i < sizeof c.data; i++)
             assert(!c.data[i]);
         commands++;
@@ -303,11 +311,12 @@ static void extra_event(const xiaotai_event_t *e, void *ctx)
         CS(rtc_key_event) k;
         assert(e->size == sizeof k && events[published - 1].state == RTC(CONNECTED));
         memcpy(&k, e->data, sizeof k);
+        if (k.generation == 37U) assert(final_command_seen);
         if (k.generation >= 50U) {
             atomic_store(&last_key_gen, k.generation);
             atomic_store(&last_key_stream, k.stream);
         } else {
-            assert(commands == 2 && k.generation == (keys ? 37U : 32U) && k.stream == 9);
+            assert(commands == 3 && k.generation == (keys ? 37U : 32U) && k.stream == 9);
         }
         keys++;
     }
@@ -558,6 +567,7 @@ static xiaotai_err_t connect_peer(void *self, const char *peer, const char *toke
     return 0;
 }
 static atomic_bool with_events;
+extern _Thread_local size_t cloud_test_bulk_bytes;
 static atomic_int broken_batch;
 static xiaotai_err_t connect_service(void *self, const char *peer, const char *token, uint32_t request,
                                      int *detail)
@@ -579,8 +589,18 @@ static xiaotai_err_t connect_service(void *self, const char *peer, const char *t
     if (!late)
         up.on_connected(up.ctx, request, 7, XIAOTAI_RTC_END_NONE, 0);
     if (broken_batch == 3) {
+        uint8_t last = 42;
+        up.on_command(up.ctx, 7, 31, &last, 1);
+        last = 0;
         up.on_key_request(up.ctx, 7, 9);
         up.on_ended(up.ctx, 7, XIAOTAI_RTC_END_REMOTE, 0);
+    }
+    if (broken_batch == 4) {
+        const uint8_t data[] = {1, 2, 3};
+        up.on_command(up.ctx, 7, 1, data, sizeof data);
+        xiaotai_mem_host_fail_nth(1);
+        up.on_command(up.ctx, 7, 2, data, sizeof data);
+        assert(!xiaotai_mem_host_fail_pending());
     }
     if (broken_batch == 1)
         up.on_command(up.ctx, 7, 0, NULL, 2049);
@@ -591,6 +611,7 @@ static xiaotai_err_t connect_service(void *self, const char *peer, const char *t
         up.on_subscription(up.ctx, 7, XIAOTAI_RTC_MEDIA_VIDEO, 11, true, true);
     }
     if (with_events) {
+        const size_t before = cloud_test_bulk_bytes;
         uint8_t data[] = {1, 0, 77};
         up.on_command(up.ctx, 99, 1, NULL, 3000);
         up.on_command(up.ctx, 7, UINT32_MAX, data, sizeof data);
@@ -599,7 +620,9 @@ static xiaotai_err_t connect_service(void *self, const char *peer, const char *t
         full[2047] = 81;
         up.on_command(up.ctx, 7, UINT32_MAX, full, sizeof full);
         full[2047] = 0;
+        up.on_command(up.ctx, 7, UINT32_MAX, NULL, 0);
         up.on_key_request(up.ctx, 7, 9);
+        assert(cloud_test_bulk_bytes - before == sizeof data + sizeof full);
     }
     return 0;
 }
@@ -1553,10 +1576,28 @@ static void run_split_and_oom_cases(Session *s)
         assert(outstanding_after_events() == live_before);
     }
 
-    /* 2. Memory domain split: Run control header (< 1 KiB) in XIAOTAI_MEM_INTERNAL,
-     *    large RunData payload (>= 12 KiB) in XIAOTAI_MEM_BULK. */
+    /* Losing the second early command fails the batch and releases the first. */
+    Access early_access = {0};
+    assert(!CS(ai_access)(s, &early_access));
+    assert(!CS(rtc_start)(s, RTC(DIAL), 59U));
+    expect(59U, RTC(READY));
+    broken_batch = 4;
+    assert(!CS(rtc_connect)(s, 59U, early_access.ref));
+    expect(59U, RTC(CONNECTED));
+    expect(59U, RTC(ENDED));
+    assert(last.result == XIAOTAI_FAIL);
+    assert(xiaotai_signal_take(&stopped, 3000));
+    permit_stop = true;
+    expect(59U, RTC(CLOSED));
+    idle(s, 59U);
+    permit_stop = false;
+    broken_batch = 0;
+    assert(outstanding_after_events() == live_before);
+
+    /* 2. Count RunData on this caller only, not the owner's optional video pool. */
     cloud_test_mem_audit_t before = {0}, after = {0};
     cloud_test_mem_audit_snapshot(&before);
+    const size_t before_start = cloud_test_bulk_bytes;
     assert(!CS(rtc_start)(s, RTC(LISTEN), 60U));
     cloud_test_mem_audit_snapshot(&after);
     assert(after.internal_calls - before.internal_calls == 1U);
@@ -1564,7 +1605,8 @@ static void run_split_and_oom_cases(Session *s)
     assert(after.internal_bytes - before.internal_bytes > 0U &&
            after.internal_bytes - before.internal_bytes < 1024U);
     assert(after.bulk_calls - before.bulk_calls >= 1U);
-    assert(after.bulk_bytes - before.bulk_bytes >= 12000U);
+    const size_t run_bytes = cloud_test_bulk_bytes - before_start;
+    assert(run_bytes >= 4096U && run_bytes < 4608U);
     expect(60U, RTC(READY));
     finish(s, 60U);
     assert(outstanding_after_events() == live_before);

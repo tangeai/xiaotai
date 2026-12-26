@@ -87,8 +87,11 @@ typedef struct {
 } Request;
 
 typedef struct {
+    uint8_t *data;
+    uint32_t word;
+    uint16_t size;
+    uint8_t stream;
     bool key;
-    union { Command command; Key request; };
 } Notification;
 
 typedef struct {
@@ -729,12 +732,12 @@ static bool participant(const xiaotai_json_doc_t *doc, int obj, Members *m, bool
 }
 
 /* Only the owner writes. Readers borrow a short, coherent copy. */
-static void update_members(Run *r, const Command *cmd)
+static void update_members(Run *r, const uint8_t *data, size_t size)
 {
     xiaotai_json_doc_t doc;
     xiaotai_json_token_t tokens[192];
     size_t n;
-    if (xiaotai_json_parse((const char *)cmd->data, cmd->size, tokens, 192, &n, &doc)) return;
+    if (xiaotai_json_parse((const char *)data, size, tokens, 192, &n, &doc)) return;
     int method = xiaotai_json_get(&doc, 0, "method"), params = xiaotai_json_get(&doc, 0, "params");
     Roster *book = r->roster;
     xiaotai_critical_enter(&r->lock);
@@ -785,14 +788,46 @@ static bool current(Run *r, xiaotai_rtc_conn_t conn)
     return conn && conn == r->conn && !r->delivery_failed && !r->ended && !r->stopped && !r->expired && !stopping(r);
 }
 
-static void post(Run *r, Notification *n)
+static xiaotai_err_t emit_command(Run *r, uint32_t word, const uint8_t *data, uint16_t size)
 {
-    if (!n->key && n->command.word == ROOM_WORD && *r->data->room) update_members(r, &n->command);
-    xiaotai_err_t e = n->key
-        ? xiaotai_event_emit(XIAOTAI_EVENT_CLOUD_SERVICE_RTC_KEY, NULL, &n->request, sizeof n->request)
-        : xiaotai_event_emit(XIAOTAI_EVENT_CLOUD_SERVICE_RTC_COMMAND, NULL, &n->command, sizeof n->command);
-    if (e)
-        r->delivery_failed = true;
+    Command command = {.generation = r->generation, .word = word, .size = size};
+    if (size) memcpy(command.data, data, size);
+    return xiaotai_event_emit(XIAOTAI_EVENT_CLOUD_SERVICE_RTC_COMMAND, NULL, &command, sizeof command);
+}
+
+static void post(Run *r, bool key, uint8_t stream, uint32_t word, const uint8_t *data, uint16_t size)
+{
+    xiaotai_err_t e;
+    if (key) {
+        const Key request = {r->generation, stream};
+        e = xiaotai_event_emit(XIAOTAI_EVENT_CLOUD_SERVICE_RTC_KEY, NULL, &request, sizeof request);
+    } else {
+        if (word == ROOM_WORD && *r->data->room) update_members(r, data, size);
+        e = emit_command(r, word, data, size);
+    }
+    if (e) r->delivery_failed = true;
+}
+
+static void release_early(Notification *n)
+{
+    if (n->data) {
+        erase(n->data, n->size);
+        xiaotai_mem_free(n->data);
+    }
+    *n = (Notification){0};
+}
+
+/* Only the owner holds these copies, between an inline upcall and CONNECTED.
+ * A final batch may already be closed when its prefix must be delivered. */
+static void flush_early(Run *r, bool final)
+{
+    for (unsigned i = 0; i < r->count; ++i) {
+        Notification *n = &r->data->early[i];
+        if (!r->delivery_failed && (final || !stopping(r)))
+            post(r, n->key, n->stream, n->word, n->data, n->size);
+        release_early(n);
+    }
+    r->count = 0;
 }
 
 static void notify(Run *r, xiaotai_rtc_conn_t conn, bool key, uint8_t stream, uint32_t word,
@@ -805,22 +840,20 @@ static void notify(Run *r, xiaotai_rtc_conn_t conn, bool key, uint8_t stream, ui
         r->delivery_failed = true;
         return;
     }
-    Notification *n = &r->data->early[r->count];
-    memset(n, 0, sizeof *n);
-    n->key = key;
-    if (key)
-        n->request = (Key){r->generation, stream};
-    else {
-        n->command.generation = r->generation;
-        n->command.word = word;
-        n->command.size = (uint16_t)size;
-        if (size)
-            memcpy(n->command.data, data, size);
+    if (run_phase_get(r) == CONNECTED) {
+        post(r, key, stream, word, data, (uint16_t)size);
+        return;
     }
-    if (run_phase_get(r) == CONNECTED)
-        post(r, n);
-    else
-        ++r->count;
+    uint8_t *copy = NULL;
+    if (size) {
+        copy = xiaotai_mem_alloc(XIAOTAI_MEM_BULK, size);
+        if (!copy) {
+            r->delivery_failed = true;
+            return;
+        }
+        memcpy(copy, data, size);
+    }
+    r->data->early[r->count++] = (Notification){copy, word, (uint16_t)size, stream, key};
 }
 
 static void on_command(void *ctx, xiaotai_rtc_conn_t conn, uint32_t word, const uint8_t *data, size_t size)
@@ -1466,9 +1499,7 @@ static void drive(Run *r, xiaotai_rtc_backend_t b)
             break;
         }
         if (run_phase_get(r) == CONNECTED) {
-            for (unsigned i = 0; i < r->count && !r->delivery_failed && !stopping(r); i++)
-                post(r, &r->data->early[i]);
-            r->count = 0;
+            flush_early(r, false);
             if (!r->delivery_failed)
                 execute(r, b);
             transmit(r, b, &r->audio);
@@ -1562,8 +1593,7 @@ static void owner(void *arg)
         !run_is_cancelled(r) && !session_draining(s)) {
         if ((run_phase_get(r) == STARTING && emit(r, RTC(READY))) || emit(r, RTC(CONNECTED)))
             r->delivery_failed = true;
-        for (unsigned i = 0; i < r->count && !r->delivery_failed; ++i)
-            post(r, &r->data->early[i]);
+        flush_early(r, true);
     }
     seal(r);
     if (r->delivery_failed)
@@ -1617,6 +1647,7 @@ void cloud_rtc_collect(Session *s)
     }
     xiaotai_mem_free(r->pool);
     if (r->data) {
+        for (unsigned i = 0; i < r->count; ++i) release_early(&r->data->early[i]);
         erase(r->data, sizeof *r->data);
         xiaotai_mem_free(r->data);
     }

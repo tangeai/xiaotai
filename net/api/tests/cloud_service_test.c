@@ -54,6 +54,7 @@ static atomic_uint mem_internal_calls, mem_internal_large_calls, mem_bulk_calls,
 static atomic_size_t mem_internal_bytes, mem_internal_max_bytes, mem_bulk_bytes, mem_bulk_max_bytes;
 static _Thread_local unsigned in_port_alloc;
 static _Thread_local size_t bulk_calloc_items;
+_Thread_local size_t cloud_test_bulk_bytes;
 
 typedef struct {
     unsigned internal_calls, internal_large_calls, bulk_calls, bulk_large_calls;
@@ -88,6 +89,7 @@ static void mem_audit_reset(bool active)
 
 static void mem_audit_record(xiaotai_mem_kind_t kind, size_t total)
 {
+    if (kind == XIAOTAI_MEM_BULK && !in_port_alloc) cloud_test_bulk_bytes += total;
     if (!atomic_load(&mem_audit_active) || in_port_alloc > 0U)
         return;
     if (kind == XIAOTAI_MEM_INTERNAL) {
