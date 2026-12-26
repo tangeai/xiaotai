@@ -1,0 +1,136 @@
+name: RV1106 terminal tests
+
+on:
+  push:
+    branches: ['3.0']
+    paths: &terminal_paths
+      - '.github/workflows/rv1106-terminal.yml'
+      - 'tools/check.sh'
+      - 'boards/luckfox/pico-ultra-w/**'
+      - 'boards/schema/board.schema.json'
+      - 'products/companion/**'
+      - 'firmware/linux/app/**'
+      - 'app/companion_ui/large/**'
+      - 'app/companion_ui/src/companion_actions.*'
+      - 'app/companion_ui/src/render_context.*'
+      - 'app/companion_ui/tests/CMakeLists.txt'
+      - 'app/companion_ui/tests/render_context_test.c'
+      - 'common/framework/include/xiaotai/ui_*.h'
+      - 'common/framework/include/xiaotai/live_assembly.h'
+      - 'common/framework/include/xiaotai/resource_lease.h'
+      - 'common/framework/src/framework.c'
+      - 'common/framework/src/settings.c'
+      - 'core/desk/src/live*'
+      - 'core/desk/companion/**'
+      - 'core/desk/tests/local_ai_reply_test.c'
+      - 'core/desk/tests/CMakeLists.txt'
+      - 'core/ai_chat/src/ai_*'
+      - 'core/identity/src/live_choices.*'
+      - 'core/cloud/assembly/live*'
+      - 'core/media/stream/**'
+      - 'core/media/vision/**'
+      - 'core/media/sense/**'
+      - 'core/media/tests/*test.c'
+      - 'core/media/tests/CMakeLists.txt'
+      - 'core/media/src/pipeline.*'
+      - 'core/media/src/audio_meter.h'
+      - 'net/api/src/cloud_*'
+      - 'net/api/src/live_pump.c'
+      - 'net/api/include/xiaotai/cloud_service.h'
+      - 'net/api/tests/linux_cloud_test.c'
+      - 'net/linux/**'
+      - 'net/rtc/include/xiaotai/rtc_backend.h'
+      - 'net/rtc/tirtc/**'
+      - 'hal/src/integrated*'
+      - 'hal/src/scaler.c'
+      - 'hal/src/tensor.c'
+      - 'hal/tests/managed/**'
+      - 'hal/src/panel.c'
+      - 'port/linux/**'
+      - 'port/include/xiaotai/port/**'
+      - 'port/contract.json'
+      - 'tools/build_linux.py'
+      - 'tools/build_rv1106.py'
+      - 'tools/linux_inputs.py'
+      - 'tools/firmware/build-kws-runtime.sh'
+      - 'tools/firmware/embed-kws-model.py'
+      - 'tools/firmware/lvgl_sources.json'
+      - 'tools/run_terminal_tests.py'
+      - 'tests/host/terminal/**'
+      - 'tools/tests/terminal_*.py'
+      - 'tools/tests/test_rv1106_contracts.py'
+      - 'tools/tests/test_companion_assets.py'
+      - 'tools/tests/test_stream_profile.py'
+      - 'tools/tests/test_media_queue_policy.py'
+      - 'tools/tests/test_embedded_linux.py'
+      - 'tools/tests/test_terminal_layers.py'
+      - 'tools/tests/test_embedded_source_records.py'
+      - 'tools/tests/test_integrated_device_contract.py'
+      - 'product/assets/qr/wx_xiaotai.png'
+      - 'product/assets/models/nihaoxiaotai/**'
+  pull_request:
+    branches: ['3.0']
+    paths: *terminal_paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rv1106-terminal-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  terminal:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Install host test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes build-essential cmake ninja-build pkg-config python3 python3-jsonschema \
+            libcjson-dev libcurl4-openssl-dev libjpeg-dev libmosquitto-dev libopus-dev python3-pil
+      - name: Check assets and media policy
+        run: |
+          python3 tools/tests/test_companion_assets.py
+          python3 tools/tests/test_media_queue_policy.py
+          if [[ -f core/media/stream/stream.c ]]; then
+            python3 tools/tests/test_stream_profile.py
+          fi
+      - name: Check out the shared LVGL 9.5.0 source
+        if: hashFiles('app/companion_ui/large/src/app_ui.c') != ''
+        uses: actions/checkout@v7
+        with:
+          repository: lvgl/lvgl
+          ref: 85aa60d18b3d5e5588d7b247abf90198f07c8a63
+          path: .tools/lvgl-9.5.0
+          persist-credentials: false
+      - name: Replay the large panel with its production renderer
+        if: hashFiles('app/companion_ui/large/src/app_ui.c') != ''
+        env:
+          XIAOTAI_HOST_LVGL9: ${{ github.workspace }}/.tools/lvgl-9.5.0
+          UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+        run: |
+          cmake -G Ninja -S tests/host -B "$RUNNER_TEMP/panel" \
+            -DXIAOTAI_HOST_SANITIZE=ON -DXIAOTAI_HOST_COMPANION_LARGE=ON
+          cmake --build "$RUNNER_TEMP/panel" --target companion_large_panel --parallel 3
+          ctest --test-dir "$RUNNER_TEMP/panel" --no-tests=error --output-on-failure -R '^companion_large_panel$'
+      - name: Check board, assembly, interfaces and external sources
+        if: hashFiles('boards/luckfox/pico-ultra-w/board.json') != ''
+        run: |
+          python3 tools/tests/test_rv1106_contracts.py
+          python3 tools/tests/test_integrated_device_contract.py
+          python3 tools/tests/test_embedded_source_records.py
+          python3 tools/tests/test_embedded_linux.py
+          python3 tools/tests/test_terminal_layers.py
+      - name: Run every registered Linux test on both OS implementations
+        if: hashFiles('boards/luckfox/pico-ultra-w/board.json') != ''
+        env:
+          ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
+          UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+        run: |
+          python3 tools/run_terminal_tests.py --sanitize --jobs 3
+          python3 tools/run_terminal_tests.py --native --sanitize --jobs 3

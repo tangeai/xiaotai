@@ -51,6 +51,20 @@ python3 "$repo_dir/skills/first-use/scripts/test_first_use.py"
 python3 "$repo_dir/boards/schema/test_br28.py"
 python3 "$repo_dir/boards/schema/test_bk7258.py"
 python3 "$repo_dir/tools/tests/test_external_project.py"
+python3 "$repo_dir/tools/tests/test_companion_assets.py"
+if [[ -f "$repo_dir/core/media/stream/stream.c" ]]; then
+    python3 "$repo_dir/tools/tests/test_stream_profile.py"
+fi
+if [[ -f "$repo_dir/boards/luckfox/pico-ultra-w/board.json" ]]; then
+    python3 "$repo_dir/tools/tests/test_rv1106_contracts.py"
+    python3 "$repo_dir/tools/tests/test_integrated_device_contract.py"
+    python3 "$repo_dir/tools/tests/test_embedded_source_records.py"
+    python3 "$repo_dir/tools/tests/test_embedded_linux.py"
+    python3 "$repo_dir/tools/tests/test_terminal_layers.py"
+    if [[ "$(uname -s)" == Linux ]]; then
+        python3 "$repo_dir/tools/run_terminal_tests.py" --available
+    fi
+fi
 python3 "$repo_dir/tools/tests/test_retired_board.py"
 python3 "$repo_dir/tools/tests/test_mgkfb_board.py"
 python3 "$repo_dir/tools/tests/test_bk_probe_identity.py"
