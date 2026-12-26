@@ -225,11 +225,23 @@ def _expander_switches(outputs):
     return lines
 
 
+def _scan_i2c(bus, handle, quote):
+    label = f'i2c{bus["port"]} (sda {bus["sda_pin"]}, scl {bus["scl_pin"]}, {bus["hz"] // 1000} kHz) answers at:'
+    return [
+        f"    char line[160] = {quote(label)};", f"    size_t at = {len(label)};",
+        "    for (unsigned a = 8; a < 120 && at < sizeof(line) - 6; ++a) {",
+        f"        if (xiaotai_i2c_bus_probe({handle}, (uint8_t)a) == XIAOTAI_OK)",
+        '            at += (size_t)snprintf(line + at, sizeof(line) - at, " 0x%02x", a);',
+        "    }", "    write(write_ctx, line);",
+    ]
+
+
 def render(board, quote):
     if "sdk_managed" in board:
         return _render_beken(board, quote)
     wiring, parts = board["wiring"], board["peripherals"]
     buses, devices = wiring["buses"], wiring["devices"]
+    probe = buses.get("i2c_probe")
     hooks = wiring.get("hooks", [])
     panel = devices.get("display", {}).get("driver", "")
     network = devices.get("network", {}).get("driver", "")
@@ -270,6 +282,8 @@ def render(board, quote):
         "",
         "static xiaotai_i2c_bus_t *s_i2c;",
     ]
+    if probe:
+        lines.append("static xiaotai_i2c_bus_t *s_probe_bus;")
     for g in getters:
         if g == "input" and multi_buttons:
             continue
@@ -313,7 +327,25 @@ def render(board, quote):
     lines.extend(["", "static xiaotai_err_t init(void *ctx)", "{", "    (void)ctx;", "    xiaotai_err_t err;"])
     i2c = buses["i2c"]
     config("i2c_bus", "bus", i2c)
-    check("xiaotai_i2c_bus_open(&bus, &s_i2c)")
+    if probe:
+        config("i2c_bus", "probe_bus", probe["bus"])
+        check("xiaotai_i2c_bus_open(&probe_bus, &s_probe_bus)")
+        lines.extend([
+            f'    static const uint8_t addresses[] = {literal(probe["addresses"])};',
+            "    for (size_t i = 0; i < sizeof(addresses); ++i) {",
+            "        err = xiaotai_i2c_bus_probe(s_probe_bus, addresses[i]);",
+            "        if (err == XIAOTAI_OK) break;",
+            "        if (err != XIAOTAI_ERR_NOT_FOUND) return err;",
+            "    }",
+            "    if (err == XIAOTAI_OK) {",
+            "        s_i2c = s_probe_bus;",
+            "    } else {",
+            "        err = xiaotai_i2c_bus_open(&bus, &s_i2c);",
+            "        if (err != XIAOTAI_OK) return err;",
+            "    }",
+        ])
+    else:
+        check("xiaotai_i2c_bus_open(&bus, &s_i2c)")
     if expander:
         # Every output starts switched off, before any part can use its line. The
         # assembled product carries the levels of the parts it left out.
@@ -354,6 +386,10 @@ def render(board, quote):
                 spec.update(bus="s_i2c", width=w, height=h)
             elif panel == "co5300":
                 spec.update(buses["qspi"], width=w, height=h)
+                if probe and probe.get("swap_qspi_clock_reset"):
+                    clock, reset = spec["sclk_pin"], spec["reset_pin"]
+                    spec["sclk_pin"] = f"s_i2c == s_probe_bus ? {reset} : {clock}"
+                    spec["reset_pin"] = f"s_i2c == s_probe_bus ? {clock} : {reset}"
                 if spec.pop("init_commands", None):
                     spec.update(init="s_init", init_count=len(commands))
                 if "touch_address" in spec and parts["touch"]["part"] == "CST820":
@@ -485,7 +521,12 @@ def render(board, quote):
         model += "-" + revision
     model = board.get("profile_model", model)
     desc = f"board {board['id']} ({chip}, {board['tier']})"
-    scan = f'i2c{i2c["port"]} (sda {i2c["sda_pin"]}, scl {i2c["scl_pin"]}, {i2c["hz"] // 1000} kHz) answers at:'
+    scan = _scan_i2c(i2c, "s_i2c", quote)
+    if probe:
+        scan = [
+            "    {", *("    " + line for line in _scan_i2c(probe["bus"], "s_probe_bus", quote)), "    }",
+            "    if (s_i2c != s_probe_bus) {", *("    " + line for line in scan), "    }",
+        ]
     report_lines = []
     for role, name, outputs in active:
         if name in _NO_REPORT_DRIVERS:
@@ -500,11 +541,7 @@ def render(board, quote):
     lines.extend([
         "", "static void report(void *ctx, xiaotai_hal_write_fn_t write, void *write_ctx)", "{",
         "    (void)ctx;", f"    write(write_ctx, {quote(desc)});",
-        f"    char line[160] = {quote(scan)};", f"    size_t at = {len(scan)};",
-        "    for (unsigned a = 8; a < 120 && at < sizeof(line) - 6; ++a) {",
-        "        if (xiaotai_i2c_bus_probe(s_i2c, (uint8_t)a) == XIAOTAI_OK)",
-        '            at += (size_t)snprintf(line + at, sizeof(line) - at, " 0x%02x", a);',
-        "    }", "    write(write_ctx, line);",
+        *scan,
         *report_lines,
         "}", "", "static const xiaotai_board_ops_t s_board = {",
         f'    .identity = {{.model = {quote(board["id"])}, .revision = {quote(revision)},',

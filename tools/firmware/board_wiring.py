@@ -443,14 +443,24 @@ def validate_contract(board):
     require(isinstance(wiring, dict) and {"buses", "devices"} <= wiring.keys()
             <= {"buses", "devices", "hooks", "p4", "s3"},
             "expected buses, devices and optional hooks/p4/s3")
-    straps, allowed = (), {}
-    if target == "esp32c6":
+    buses, devices = wiring["buses"], wiring["devices"]
+    require(isinstance(buses, dict), "expected buses", "/wiring/buses")
+    if "i2c_probe" in buses:
+        require(target not in ("esp32c3", "esp32c6"), "probe requires two I2C controllers",
+                "/wiring/buses/i2c_probe")
+    straps, allowed, reserved = (), {}, []
+    if target == "esp32c6" or "i2c_probe" in buses:
         # Direct generation need not have jsonschema installed. Enforce the
         # same exact (board id, pointer, GPIO) match as the strict validator.
         catalog = Path(__file__).resolve().parents[2] / "boards/schema/chips.json"
         chip = json.loads(catalog.read_text(encoding="utf-8"))["chips"][target]
         straps = chip["strapping"]
         allowed = chip.get("documented_straps", {}).get(board.get("id"), {})
+        if "i2c_probe" in buses:
+            reserved = chip["flash"] + chip["psram"]
+            if not isinstance(resources, dict) or resources.get("octal_memory") is not False:
+                reserved += chip["octal_memory"]
+    if target == "esp32c6":
         require(isinstance(resources, dict), "missing resources", "/resources")
         psram = resources.get("psram_bytes")
         require(type(psram) is int and psram == 0, "no PSRAM on this target", "/resources/psram_bytes")
@@ -461,7 +471,6 @@ def validate_contract(board):
         # AEC is a usable pipeline, not just an ES8311 reference channel.
         # This profile has no esp-sr provider; other profiles keep their own.
         require("aec" not in caps, "no AEC provider in this profile", "/capabilities")
-    buses, devices = wiring["buses"], wiring["devices"]
     require(isinstance(devices, dict) and {"audio", "network"} <= devices.keys() <= ALL_DEVICE_ROLES,
             "expected audio, network and optional display/touch/adc/buttons/camera/gpio_expander")
     addresses, lines = set(), set()
@@ -484,6 +493,7 @@ def validate_contract(board):
         if value == -1 and field in ("amp_pin", "reset_pin", "touch_reset_pin", "backlight_pin", "int_pin", "xclk_pin"):
             return
         require(value in GPIO[target], f"invalid GPIO {value}: {field}")
+        require(value not in reserved, "GPIO reserved for flash or PSRAM")
         require(value not in straps or allowed.get(path) == value, "undocumented strapping pin")
 
     def fields(kind, values, prefix):
@@ -621,7 +631,8 @@ def validate_contract(board):
         require(audio["mic_slot"] <= 1, "standard I2S has two slots", "/wiring/devices/audio/mic_slot")
     panel = display.get("driver")
     expected = {"i2c", "i2s"}
-    require(isinstance(buses, dict), "expected buses", "/wiring/buses")
+    if "i2c_probe" in buses:
+        expected.add("i2c_probe")
     coprocessors = board.get("coprocessors")
     if isinstance(coprocessors, dict):
         for co in coprocessors.values():
@@ -645,6 +656,8 @@ def validate_contract(board):
     for bus in sorted(expected ^ buses.keys()):
         raise WiringError("/wiring/buses/" + bus, "bus set does not match devices")
     for name, spec in buses.items():
+        if name == "i2c_probe":
+            continue
         if name == "i2s" and split:
             require(isinstance(spec, dict) and spec.keys() == {"rx", "tx"},
                     "expected separate RX and TX", "/wiring/buses/i2s")
@@ -654,6 +667,24 @@ def validate_contract(board):
                     "independent clocks require distinct ports", "/wiring/buses/i2s/tx/i2s_port")
             continue
         fields(name, spec, "/wiring/buses/" + name)
+    if "i2c_probe" in buses:
+        probe = buses["i2c_probe"]
+        prefix = "/wiring/buses/i2c_probe"
+        require(isinstance(probe, dict) and {"bus", "addresses"} <= probe.keys()
+                <= {"bus", "addresses", "swap_qspi_clock_reset"}, "invalid I2C probe fields", prefix)
+        fields("i2c", probe["bus"], prefix + "/bus")
+        require(probe["bus"]["port"] != buses["i2c"]["port"],
+                "probe requires a separate controller", prefix + "/bus/port")
+        targets = probe["addresses"]
+        require(isinstance(targets, list) and targets, "expected probe addresses", prefix + "/addresses")
+        seen = set()
+        for index, address in enumerate(targets):
+            require(type(address) is int and 8 <= address < 120 and address not in seen,
+                    "invalid or duplicate probe address", f"{prefix}/addresses/{index}")
+            seen.add(address)
+        if "swap_qspi_clock_reset" in probe:
+            require(probe["swap_qspi_clock_reset"] is True and panel == "co5300" and display["reset_pin"] >= 0,
+                    "swap requires a QSPI display with reset wired", prefix + "/swap_qspi_clock_reset")
     if "sdio" in buses:
         require(buses["sdio"]["reset_pin"] >= 0, "Hosted requires a reset pin", "/wiring/buses/sdio/reset_pin")
     if "dsi" in buses:
@@ -801,6 +832,9 @@ def validate_contract(board):
         require(target == "esp32s3", "no expander profile on target", path + "/driver")
         require(0x18 <= chip["address"] <= 0x1f, "invalid PCA9557 address", path + "/address")
         require(buses["i2c"]["hz"] <= 400000, "PCA9557 requires at most 400000 Hz", "/wiring/buses/i2c/hz")
+        if "i2c_probe" in buses:
+            require(buses["i2c_probe"]["bus"]["hz"] <= 400000,
+                    "PCA9557 requires at most 400000 Hz", "/wiring/buses/i2c_probe/bus/hz")
         require(lines and chip["outputs"] == sum(1 << n for n in lines),
                 "expander outputs must match owned lines", path + "/outputs")
         require(not hooks, "expander conflicts with hooks", "/wiring/hooks")
