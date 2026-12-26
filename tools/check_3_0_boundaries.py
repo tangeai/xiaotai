@@ -76,6 +76,7 @@ MODULE_LABELS = {
     "net_rtc": "④a 音视频传输",
     "tirtc": "④a TiRTC薄适配",
     "media": "④b 独立媒体管线",
+    "media_plugin": "④b 图像分析插件",
     "hal": "⑤ 外设抽象",
     "drivers": "⑥ 跨芯片外设驱动",
     "port_public": "⑦ 公开芯片接口",
@@ -103,6 +104,7 @@ ALLOWED_MODULE_DEPS: dict[str, set[str]] = {
     "arb": {"common"},
     "core": {"arb", "media", "net_api", "common", "port_public"},  # 仅允许 net/api/ 云服务接口（排除头级禁用的 xiaotai/api.h）
     "media": {"hal", "common", "port_public"},
+    "media_plugin": {"media", "port_public"},  # 仅分析契约与内存分配，见 check_include
     "net": {"net_api", "net_rtc", "tirtc", "hal", "common", "port_public"},
     "net_api": {"net", "net_rtc", "tirtc", "hal", "common", "port_public"},
     "net_rtc": {"net", "net_api", "tirtc", "hal", "common", "port_public"},
@@ -171,7 +173,7 @@ LEGACY_DIR_ISSUES: dict[str, int] = {
     "boards/mgkfb/bk7258/": 163,
 }
 
-SOURCE_SUFFIXES = {".c", ".h", ".cc", ".cpp", ".cxx", ".hpp", ".hh", ".hxx", ".inc"}
+SOURCE_SUFFIXES = {".c", ".h", ".cc", ".cpp", ".cxx", ".hpp", ".hh", ".hxx", ".inc", ".h++", ".c++"}
 CPP_SUFFIXES = {".cc", ".cpp", ".cxx", ".c++", ".hpp", ".hh", ".hxx", ".h++"}
 CPP_STD_HEADERS = {
     "iostream", "string", "vector", "map", "memory", "functional", "thread",
@@ -298,7 +300,14 @@ def strip_c_comments(text: str) -> list[tuple[int, str]]:
     """逐行剥离 C/C++ 注释，保留行号和字符串字面量。"""
     out: list[tuple[int, str]] = []
     in_block = False
-    for lineno, line in enumerate(text.splitlines(), 1):
+    # C 翻译阶段先拼接反斜杠续行，注释和预处理指令以逻辑行为单位。
+    physical = iter(enumerate(text.splitlines(), 1))
+    for lineno, line in physical:
+        while line.endswith("\\"):
+            following = next(physical, None)
+            if following is None:
+                break
+            line = line[:-1] + following[1]
         buf: list[str] = []
         i = 0
         n = len(line)
@@ -328,9 +337,19 @@ def strip_c_comments(text: str) -> list[tuple[int, str]]:
                 str_ch = ch
                 buf.append(ch)
                 i += 1
+            elif ch == "<" and buf and re.fullmatch(r"\s*#\s*include\s*", "".join(buf)):
+                # 尖括号中的 // 是头文件路径的一部分。继续处理 > 之后的注释。
+                end = line.find(">", i + 1)
+                if end == -1:
+                    buf.append(ch)
+                    i += 1
+                else:
+                    buf.append(line[i:end + 1])
+                    i = end + 1
             elif line.startswith("//", i):
                 break
             elif line.startswith("/*", i):
+                buf.append(" ")
                 in_block = True
                 i += 2
             else:
@@ -352,6 +371,8 @@ def classify_repo_path(rel_path: str) -> str | None:
             return "contract"
         return "app"
     if top == "core":
+        if len(parts) >= 2 and parts[1] == "media_plugins":
+            return "media_plugin"
         if len(parts) >= 2 and parts[1] == "media":
             return "media"
         return "core"
@@ -377,8 +398,8 @@ def classify_repo_path(rel_path: str) -> str | None:
         return "port"
     if top == "firmware":
         return "firmware"
-    if top == "boards":
-        return "boards"
+    if top in ("boards", "products"):
+        return top
     return None
 
 
@@ -388,6 +409,9 @@ MODULE_TEST_TOP_DIRS = frozenset({"app", "core", "net", "hal", "port", "common"}
 def is_module_test_file(rel_path: str) -> bool:
     """仅跳过模块级测试目录（<顶层>/tests/ 或 <顶层>/<模块>/tests/），不适用于 firmware/、boards/ 及 src/tests/ 等子目录。"""
     parts = rel_path.replace("\\", "/").split("/")
+    # A component is never a test exemption, including a reserved name.
+    if parts[:2] == ["core", "media_plugins"]:
+        return False
     if not parts or parts[0] not in MODULE_TEST_TOP_DIRS:
         return False
     if len(parts) >= 3 and parts[1] == "tests":
@@ -416,7 +440,7 @@ def include_target_dir(header: str) -> str | None:
     head = parts[0]
     if head == "hal" and parts[1] != "include" and VENDOR_RE.match(header):
         return None  # ESP-IDF 自带的 hal/xxx_ll.h，不是本仓的 ⑤
-    if head in LAYERS or head in LEGACY_DIRS or head == "boards":
+    if head in LAYERS or head in LEGACY_DIRS or head in ("boards", "products"):
         return head
     return None
 
@@ -449,7 +473,7 @@ def header_index(root: Path) -> dict[str, HeaderOwner]:
             continue
         for path in sorted(base.rglob("*.h")):
             rel_path = rel(root, path)
-            if is_module_test_file(rel_path):
+            if rel_path.startswith(PLUGIN_ROOT) or is_module_test_file(rel_path):
                 continue
             parts = path.relative_to(root).parts
             for cut in ("include", "internal"):
@@ -576,6 +600,352 @@ def resolve_relative(root: Path, path: Path, header: str) -> str:
         return header
 
 
+PLUGIN_ROOT = "core/media_plugins/"
+ANALYSIS_HEADER = "core/media/include/xiaotai/media_analysis.h"
+PLUGIN_PUBLIC = {ANALYSIS_HEADER, "port/include/xiaotai/port/mem.h"}
+PLUGIN_SYMBOLS = frozenset({
+    "xiaotai_media_status_t", "xiaotai_media_observation_t", "xiaotai_media_region_t",
+    "xiaotai_media_analyzer_t", "xiaotai_media_image_analyzer", "xiaotai_media_image_model_t",
+    "xiaotai_media_image_grid_t", "xiaotai_media_image_model_open",
+    "xiaotai_media_image_model_run", "xiaotai_media_image_model_close", "xiaotai_media_image_model",
+    # port/mem.h 的公开类型与函数。不接受宿主机注入函数或未登记的同名前缀。
+    "xiaotai_err_t", "xiaotai_port_write_fn_t", "xiaotai_mem_kind_t", "xiaotai_mem_alloc",
+    "xiaotai_mem_calloc", "xiaotai_mem_aligned", "xiaotai_mem_free", "xiaotai_mem_has_external",
+    "xiaotai_mem_is_external", "xiaotai_mem_stats", "xiaotai_mem_stats_t", "xiaotai_mem_sample",
+    "xiaotai_mem_watermarks_start", "xiaotai_mem_rtc_stats", "xiaotai_mem_rtc_stats_t",
+    "xiaotai_mem_failure", "xiaotai_mem_failure_t", "xiaotai_mem_trace_start",
+    "xiaotai_mem_trace_stop", "xiaotai_mem_trace_dump",
+})
+PLUGIN_STD = frozenset("""
+    assert.h complex.h ctype.h errno.h fenv.h float.h inttypes.h iso646.h limits.h
+    locale.h math.h setjmp.h stdalign.h stdarg.h stdatomic.h stdbool.h
+    stddef.h stdint.h stdio.h stdlib.h stdnoreturn.h string.h tgmath.h
+    time.h uchar.h wchar.h wctype.h
+""".split())
+
+
+# Only the restricted public analysis header has fixed -I spellings.
+# A plugin's private names never become search keys for unrelated sources.
+ANALYSIS_INCLUDES = {ANALYSIS_HEADER[i + 1:] for i, ch in enumerate(ANALYSIS_HEADER) if ch == "/"}
+SYSTEM_HEADERS = PLUGIN_STD | frozenset("""
+    signal.h threads.h pthread.h sched.h unistd.h dirent.h dlfcn.h poll.h fcntl.h
+    strings.h memory.h malloc.h semaphore.h termios.h netdb.h
+    syslog.h getopt.h windows.h cstdlib cstddef cstdint cstdio cstring
+""".split())
+PLUGIN_IO = frozenset("""
+    fopen freopen fclose fdopen fmemopen fflush fread fwrite fputs puts putchar fputc fgetc getc
+    putc getchar gets fgets ungetc printf fprintf vprintf vfprintf scanf fscanf vscanf vfscanf
+    fseek ftell rewind fgetpos fsetpos feof ferror clearerr setbuf setvbuf perror stdin stdout stderr
+    fgetwc fputwc fgetws fputws wprintf wscanf fwprintf fwscanf vwprintf vfwprintf
+    tmpfile tmpnam remove rename unlink mkdir rmdir open openat creat read write close lseek
+    stat fstat ioctl mmap munmap opendir readdir closedir socket socketpair connect listen
+    accept bind send sendto sendmsg recv recvfrom recvmsg shutdown setsockopt getsockopt
+    getaddrinfo select poll system popen pclose fork vfork execv execve execvp execl execlp
+    execle posix_spawn exit _Exit _exit abort atexit quick_exit getenv putenv setenv unsetenv
+    dlopen dlsym dlclose dlerror signal raise
+""".split())
+
+
+# A small C declaration scan, not a linker. Classify names in declarators
+# separately from references, and never export a private module's static data.
+PLUGIN_QUALIFIERS = frozenset(
+    "extern static inline const volatile restrict auto register _Noreturn _Thread_local".split()
+)
+PLUGIN_NOT_TYPE = frozenset(
+    "if for while do else return break continue goto switch case default sizeof _Static_assert".split()
+)
+
+
+def plugin_parts(words):
+    """Split a declaration or parameter list at top-level commas only."""
+    start = depth = 0
+    for i, token in enumerate(words):
+        if token in ("(", "["):
+            depth += 1
+        elif token in (")", "]"):
+            depth -= 1
+        elif token == "," and not depth:
+            yield words[start:i]
+            start = i + 1
+    yield words[start:]
+
+
+def plugin_after(words, start):
+    """Index after a balanced group, or the end for incomplete input."""
+    depth = 0
+    for i in range(start, len(words)):
+        if words[i] in ("(", "[", "{"):
+            depth += 1
+        elif words[i] in (")", "]", "}"):
+            depth -= 1
+            if not depth:
+                return i + 1
+    return len(words)
+
+
+def plugin_body_end(words, start):
+    """Limit an initializer's scope to the loop's controlled statement."""
+    i = start
+    while i < len(words):
+        token = words[i]
+        if token in ("if", "while", "for", "switch") and words[i+1:i+2] == ["("]:
+            i = plugin_body_end(words, plugin_after(words, i + 1))
+            if token == "if" and words[i:i+1] == ["else"]:
+                return plugin_body_end(words, i + 1)
+            return i
+        if token == "{":
+            return plugin_after(words, i)
+        if token in (";", "}"):
+            return i + 1
+        i = plugin_after(words, i) if token in ("(", "[") else i + 1
+    return i
+
+
+def plugin_declarator(part):
+    """The operator closest to the name distinguishes (*cb)(int) from (*fn(int))."""
+    i = 0
+    while i < len(part) and part[i] in ("*", "const", "restrict", "volatile", "_Atomic"):
+        i += 1
+    pointer = "*" in part[:i]
+    if i == len(part):
+        return None
+    if part[i] == "(":
+        stop = plugin_after(part, i)
+        inner = plugin_declarator(part[i+1:stop-1])
+        if not inner:
+            return None
+        name, kind, args = inner
+        i = stop
+    elif part[i].isidentifier():
+        name, kind, args = part[i], "", []
+        i += 1
+    else:
+        return None
+    while i < len(part) and part[i] in ("(", "["):
+        stop = plugin_after(part, i)
+        if part[i] == "(":
+            kind = kind or "function"
+            args.extend(plugin_parts(part[i+1:stop-1]))
+        else:
+            kind = kind or "array"
+        i = stop
+    if i < len(part) and part[i] not in ("=", ":", "__attribute__"):
+        return None
+    return name, kind or ("pointer" if pointer else ""), args
+
+
+def plugin_bindings(words):
+    """Classify ordinary declarators, parameters and their own storage specifiers."""
+    if not words or words[0] in PLUGIN_NOT_TYPE or not words[0].isidentifier():
+        return
+    start = 0
+    typed = False
+    while start < len(words):
+        token = words[start]
+        if token in ("alignas", "_Alignas", "__attribute__", "_Atomic") and words[start+1:start+2] == ["("]:
+            typed |= token == "_Atomic"
+            start = plugin_after(words, start + 1)
+        elif token in PLUGIN_QUALIFIERS or token in ("typedef", "_Atomic"):
+            start += 1
+        elif token in ("struct", "enum", "union"):
+            typed = True
+            start += 2
+        elif token in ("long", "short", "int", "char", "double", "signed", "unsigned"):
+            typed = True
+            start += 1
+        elif not typed and token.isidentifier():
+            typed = True  # other builtins or a typedef name
+            start += 1
+        else:
+            break
+    if not typed:
+        return
+    # Do not turn a call like visit(read) into a parenthesized local.
+    if (start == 1 and words[1:2] == ["("] and plugin_after(words, 1) == len(words)
+            and words[0] not in ("void", "int", "char", "float", "double", "long", "short", "unsigned", "signed", "_Bool")
+            and not words[0].endswith("_t") and words[2:3] != ["*"]):
+        return
+    storage = set(words[:start])
+    # Validate the first declarator before considering any comma. In
+    # particular, x++, name and x, name do not introduce a local name.
+    for part in plugin_parts(words[start:]):
+        result = plugin_declarator(part)
+        if not result:
+            return
+        symbol, kind, args = result
+        yield symbol, kind == "function", "=" in part, args, storage
+
+
+def check_plugin_bindings(name, lines, layer, definitions, declarations, found):
+    """Keep only definitions with external linkage visible to sibling .c files."""
+    scopes = [set()]
+    file_scope = [True]
+    statement = []
+
+    def consume(end):
+        words = [word for _, word in statement]
+        params = set()
+        declared = set()
+        linkage = end == "{" and words == ["extern"]  # extern "C" after literal stripping
+        for symbol, function, initialized, args, storage in plugin_bindings(words):
+            body = function and end == "{"
+            if "static" not in storage and "typedef" not in storage:
+                if (function and not body) or ("extern" in storage and not initialized):
+                    declarations.append((name, statement[0][0], symbol))
+                elif file_scope[-1] and name.endswith(".c"):
+                    definitions[name.split("/")[2]].add(symbol)
+            declared.add(symbol)
+            for arg in args:
+                params.update(item[0] for item in plugin_bindings(arg))
+        if "extern" in words and not linkage and not declared:
+            found.append(Finding("CR-01", layer, name, statement[0][0], "插件的 extern 声明未能确认归属"))
+        scopes[-1].update(declared)
+        for i, (line, symbol) in enumerate(statement):
+            if symbol not in PLUGIN_IO or symbol in params or any(symbol in scope for scope in scopes):
+                continue
+            if (i and words[i-1] in (".", "->", "goto", "struct", "union", "enum")) or (
+                    i == 0 and words[1:2] == [":"]):
+                continue
+            found.append(Finding("CR-06", layer, name, line,
+                                 f"图像分析插件不能使用 I/O 或进程原语 {symbol}", target=symbol))
+        if end == "{":
+            scopes.append(params)
+            file_scope.append(file_scope[-1] and linkage)
+
+    tokens = []
+    for line, code in lines:
+        if INCLUDE_RE.match(code):
+            continue
+        words = re.findall(r"->|\w+|[^\s]", C_LITERAL.sub(" ", code))
+        if words[:1] == ["#"]:
+            if words[1:2] == ["define"]:
+                # Whitespace before '(' makes an object-like macro, not a parameter list.
+                start = 3
+                params = set()
+                if re.match(r"\s*#\s*define\s+\w+\(", code):
+                    start = plugin_after(words, 3)
+                    params.update(words[4:start-1])
+                for i in range(start, len(words)):
+                    token = words[i]
+                    if (token in PLUGIN_IO and token not in params
+                            and words[i-1] not in (".", "->", "struct", "union", "enum")):
+                        found.append(Finding("CR-06", layer, name, line,
+                                             f"图像分析插件不得重命名 I/O 或进程原语 {token}", target=token))
+            continue
+        tokens.extend((line, word) for word in words)
+    words = [word for _, word in tokens]
+    loops = []
+    for i, (line, token) in enumerate(tokens):
+        if token == "for" and words[i+1:i+2] == ["("]:
+            stop = plugin_after(words, i + 1)
+            init = words[i+2:stop-1]
+            if ";" in init:
+                init = init[:init.index(";")]
+                scopes.append({item[0] for item in plugin_bindings(init)})
+                file_scope.append(False)
+                loops.append(plugin_body_end(words, stop))
+        if token in (";", "{", "}"):
+            consume(token)
+            statement.clear()
+            if token == "}" and len(scopes) > 1:
+                scopes.pop()
+                file_scope.pop()
+        else:
+            statement.append((line, token))
+        while loops and i + 1 >= loops[-1]:
+            loops.pop()
+            if len(scopes) > 1:
+                scopes.pop()
+                file_scope.pop()
+    if statement:
+        consume("")
+
+
+def plugin_shadow(name: str, index: dict[str, HeaderOwner]) -> bool:
+    """Check only the private file itself; its spelling must not reserve names globally."""
+    parts = name.split("/")
+    for i in range(3, len(parts)):
+        key = "/".join(parts[i:])
+        if (key in index or key in SYSTEM_HEADERS or key in CPP_STD_HEADERS or
+                key in {"xiaotai/media_analysis.h", "xiaotai/media_observation.h", "xiaotai/port/mem.h"} or
+                key.startswith(("sys/", "arpa/", "netinet/", "linux/")) or
+                VENDOR_RE.match(key) or LVGL_RE.match(key) or TIRTC_HEADER_RE.search(key)):
+            return True
+    return False
+
+
+def actual_header(root: Path, candidate: Path) -> str | None:
+    if not candidate.is_file():
+        return None
+    try:
+        return candidate.resolve().relative_to(root.resolve()).as_posix()
+    except (OSError, RuntimeError, ValueError):
+        return "<external>"
+
+
+def analysis_include(root: Path, path: Path, raw: str, quoted: bool, header: str,
+                     index: dict[str, HeaderOwner], plugin: bool, linked_roots, shadows) -> str:
+    """Keep the normal layer checks. Resolve private roots only inside their owner."""
+    raw = raw.replace("\\", "/")
+    key = posixpath.normpath(raw)
+    local = actual_header(root, path.parent / raw) if quoted else None
+    owner = index.get(key)
+    if not plugin:
+        if local:
+            return local if local.startswith(PLUGIN_ROOT) or local == ANALYSIS_HEADER else header
+        # A directory symlink or an indexed header may have a different physical owner.
+        if owner and owner.where != HEADER_TABLE:
+            actual = actual_header(root, root / owner.where)
+            if actual and (actual.startswith(PLUGIN_ROOT) or actual == ANALYSIS_HEADER):
+                return actual
+            return header
+        # rglob does not descend into a linked include directory. Resolve the
+        # actual file, without adding its basename to the global header index.
+        for directory in linked_roots:
+            actual = actual_header(root, directory / raw)
+            if actual and (actual.startswith(PLUGIN_ROOT) or actual == ANALYSIS_HEADER):
+                return actual
+        suffix = key
+        while suffix.startswith("../"):
+            suffix = suffix[3:]
+        if suffix.startswith(PLUGIN_ROOT):
+            return suffix
+        if suffix.startswith("media_plugins/"):
+            return "core/" + suffix
+        if suffix == ANALYSIS_HEADER or suffix in ANALYSIS_INCLUDES:
+            return ANALYSIS_HEADER
+        return header
+
+    # Never infer an angle include from a plugin's private search roots.
+    parts = path.relative_to(root).parts
+    if not quoted:
+        if key in shadows.get(parts[2], ()):
+            return "<shadowed>/" + key
+        if raw in PLUGIN_STD:
+            return raw
+        if key in PLUGIN_PUBLIC:
+            return actual_header(root, root / raw) or "<unresolved>/" + raw
+        if key in {"xiaotai/media_analysis.h", "xiaotai/port/mem.h"} and owner and owner.where in PLUGIN_PUBLIC:
+            return actual_header(root, root / owner.where) or "<unresolved>/" + raw
+        return "<unresolved>/" + raw
+    own = root.joinpath(*parts[:3])
+    for directory in (own / "include", own / "internal", own):
+        if local:
+            break
+        local = actual_header(root, directory / raw)
+    if local:
+        if local.startswith(PLUGIN_ROOT) and (plugin_shadow(local, index) or owner or key in SYSTEM_HEADERS):
+            return "<shadowed>/" + key
+        return local
+    if owner and owner.where != HEADER_TABLE:
+        return actual_header(root, root / owner.where) or "<unresolved>/" + raw
+    if key.startswith(PLUGIN_ROOT) or key in PLUGIN_PUBLIC:
+        return actual_header(root, root / raw) or "<unresolved>/" + raw
+    if raw in PLUGIN_STD:
+        return raw
+    return "<unresolved>/" + raw
+
+
 def check_include(
     caller_mod: str,
     rel_path: str,
@@ -604,6 +974,19 @@ def check_include(
     if (header in PORT_NET_ONLY or header.endswith("/xiaotai/port/http.h") or header.endswith("/xiaotai/port/mqtt.h")):
         if caller_mod not in NET_MODULES and caller_mod not in ("port", "port_public"):
             return ("CR-03", f"{header} 是底层网络协议接口，仅限 ④a 云服务与传输使用")
+
+    # 图像和模型输出只在 ④b 内同步借用。② 仍只订阅数值观测事件。
+    actual = owner.where if owner and owner.where != HEADER_TABLE else header
+    if (actual == ANALYSIS_HEADER or header == "xiaotai/media_analysis.h") and caller_mod not in ("media", "media_plugin"):
+        return ("CR-01", f"{header} 仅限 ④b 媒体管线和图像分析插件")
+    if caller_mod == "media_plugin":
+        if target_mod == "media_plugin":
+            if rel_path.split("/")[:3] != actual.split("/")[:3]:
+                return ("CR-01", f"图像分析插件不能引用其他插件的私有头 {actual}")
+        elif actual not in PLUGIN_PUBLIC and actual not in PLUGIN_STD:
+            return ("CR-01", f"图像分析插件只允许使用公开分析契约和内存接口，禁止引用 {header}")
+    elif target_mod == "media_plugin":
+        return ("CR-01", f"不能反向引用图像分析插件的私有头 {actual}")
 
     # R4：firmware/ 启动装配按路径模式判定
     if caller_mod == "firmware":
@@ -717,7 +1100,7 @@ def check_ui_extern(name, lines, layer, symbols, found):
     for decl in re.finditer(r"\bextern\s+([^;{}]+);", code):
         for token in extern_names(decl[1]):
             if UI_PREFIX.match(token) or token in symbols:
-                found.append(Finding("UI-EXTERN", layer, name, code.count("\n", 0, decl.start()) + 1,
+                found.append(Finding("UI-EXTERN", layer, name, lines[code.count("\n", 0, decl.start())][0],
                                      f"禁止手写 extern 反向引用界面符号：{token}"))
 
 
@@ -845,6 +1228,10 @@ def check_sources(root: Path, *, baseline_ref: str = LEDGER_BASELINE_REF) -> lis
                            if owner.where.endswith("/include/" + key)})
     found.extend(check_hal_cmake(root))
     app_symbols = set()
+    linked_roots = set()
+    shadows = defaultdict(set)
+    definitions = defaultdict(set)
+    declarations = []
     excluded = {"product", "platforms", "third_party", "docs", "skills", "tools", "build", "output", "build-artifacts"}
     known = {*LAYERS, "boards", "tests", *excluded}
     if (root / ".git").exists():
@@ -852,8 +1239,16 @@ def check_sources(root: Path, *, baseline_ref: str = LEDGER_BASELINE_REF) -> lis
             ["git", "-C", str(root), "ls-files", "-z", "--cached", "--others", "--exclude-standard"])
         candidates = (Path(os.fsdecode(name)) for name in files.split(b"\0") if name)
     else:
-        candidates = (path.relative_to(root) for path in root.rglob("*") if path.is_file())
+        candidates = (path.relative_to(root) for path in root.rglob("*") if path.is_file() or path.is_symlink())
     for path in candidates:
+        parts = path.parts
+        if parts[:2] == ("core", "media_plugins") and len(parts) >= 4:
+            if plugin_shadow(path.as_posix(), index):
+                shadows[parts[2]].update("/".join(parts[i:]) for i in range(3, len(parts)))
+        elif parts[0] in LAYERS and ("include" in parts or "internal" in parts) and (root / path).is_symlink():
+            for i, component in enumerate(parts):
+                if component in ("include", "internal"):
+                    linked_roots.add(root.joinpath(*parts[:i+1]))
         if (path.parts[0] not in known and not path.parts[0].startswith(".")
                 and path.suffix.lower() in SOURCE_SUFFIXES):
             found.append(Finding("UNASSIGNED", "未归层", path.as_posix(), 0, "生产源码须先登记所属模块"))
@@ -891,17 +1286,31 @@ def check_sources(root: Path, *, baseline_ref: str = LEDGER_BASELINE_REF) -> lis
             elif (top in ("core", "net") or name.startswith("common/framework/")) and "extern" in text:
                 check_ui_extern(name, lines, layer_label, app_symbols, found)
 
+            plugin = caller_mod == "media_plugin"
+            if plugin:
+                parts = name.split("/")
+                check_plugin_bindings(name, lines, layer_label, definitions, declarations, found)
+                if path.suffix.lower() in {".h", ".hh", ".hpp", ".hxx", ".inc"} and plugin_shadow(name, index):
+                    found.append(Finding("CR-01", layer_label, name, 0, "插件私有头不能遮蔽公共、系统或第三方头"))
+                if (len(parts) < 4 or parts[2] in {"tests", "include", "internal", "src"} or
+                        not re.fullmatch(r"[a-z][a-z0-9_-]*", parts[2])):
+                    found.append(Finding("CR-01", layer_label, name, 0, "图像分析插件必须位于 core/media_plugins/<name>/ 下"))
+
             # CORE-C：② core/（含 core/media/）只收原生 C
             if top == "core" and path.suffix.lower() in CPP_SUFFIXES:
                 found.append(Finding("CORE-C", layer_label, name, 0, "② 业务层只收原生 C，不收 C++ 文件"))
 
             # 1) 逐行扫描 #include
-            for lineno, line in enumerate(text.splitlines(), 1):
+            for lineno, line in lines:
                 match = INCLUDE_RE.match(line)
                 if not match:
+                    if plugin and re.match(r"^\s*#\s*include(?:_next)?\b", line):
+                        found.append(Finding("CR-01", layer_label, name, lineno, "插件需要可解析的直接头文件路径"))
                     continue
                 raw_header = match.group(1)
-                header = resolve_relative(root, path, raw_header)
+                header = analysis_include(root, path, raw_header, not match[0].endswith(">"),
+                                          resolve_relative(root, path, raw_header), index, plugin,
+                                          linked_roots, shadows)
                 top_dir = include_target_dir(header)
                 target_id = header
 
@@ -975,7 +1384,7 @@ def check_sources(root: Path, *, baseline_ref: str = LEDGER_BASELINE_REF) -> lis
                     ))
 
             # 2) 剥离注释后逐行扫描符号与字面量（CR-02 / CR-03 / CR-04 / CR-06 / FR-HAL-03）
-            in_cr02_scope = caller_mod in ("app", "core") or name.startswith("common/framework/")
+            in_cr02_scope = caller_mod in ("app", "core", "media_plugin") or name.startswith("common/framework/")
             in_cr03_scope = caller_mod not in NET_MODULES and caller_mod not in ("port", "port_public")
             in_hal_port_public = (
                 path.suffix.lower() == ".h"
@@ -996,6 +1405,16 @@ def check_sources(root: Path, *, baseline_ref: str = LEDGER_BASELINE_REF) -> lis
                 if not code.strip():
                     continue
                 is_include_line = INCLUDE_RE.match(code) is not None
+
+                if plugin and not is_include_line:
+                    tokens = C_LITERAL.sub(" ", code)
+                    for symbol in re.findall(r"\bxiaotai_\w+", tokens):
+                        if symbol not in PLUGIN_SYMBOLS:
+                            found.append(Finding("CR-01", layer_label, name, lineno,
+                                                 f"图像分析插件不得使用契约外符号 {symbol}", target=symbol))
+                    for match in re.finditer(r"\b(?:thrd_|pthread_)\w+", tokens):
+                        found.append(Finding("CR-01", layer_label, name, lineno,
+                                             f"图像分析插件不能使用线程原语 {match[0]}", target=match[0]))
 
                 # CR-02：①②③ 芯片名、器件型号、RTOS、原厂 API（#include 行已在上面扫描）
                 if in_cr02_scope and not is_include_line:
@@ -1083,6 +1502,11 @@ def check_sources(root: Path, *, baseline_ref: str = LEDGER_BASELINE_REF) -> lis
                             target=tname,
                         ))
 
+    # Resolve after every .c in the plugin has contributed its external definitions.
+    for name, line, symbol in declarations:
+        if symbol not in PLUGIN_SYMBOLS and symbol not in definitions[name.split("/")[2]]:
+            found.append(Finding("CR-01", MODULE_LABELS["media_plugin"], name, line,
+                                 f"插件引用了未在本插件或公开契约定义的符号 {symbol}", target=symbol))
     return found
 
 
