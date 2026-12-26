@@ -211,6 +211,7 @@ static void check_replacement(void)
         CHECK(first_identity_replace(gen, "", after.device_key) == XIAOTAI_ERR_INVALID_ARG);
         CHECK(first_identity_replace(gen + 1, after.device_id, after.device_key) == XIAOTAI_ERR_INVALID_STATE);
         CHECK(!first_identity_hold(before.device_id, before.device_key));
+        CHECK(first_identity_recover() == XIAOTAI_ERR_BUSY);
         CHECK(first_identity_replace(gen, after.device_id, after.device_key) == XIAOTAI_ERR_BUSY);
         first_identity_release();
         CHECK(atomic_load(&commit_attempts) == start);
@@ -221,15 +222,28 @@ static void check_replacement(void)
             CHECK(xiaotai_identity_generation() == gen);
             CHECK(xiaotai_identity_save(&before, NULL, NULL) == XIAOTAI_ERR_INVALID_STATE);
             CHECK(first_identity_replace(gen, before.device_id, before.device_key) == XIAOTAI_ERR_INVALID_STATE);
-            completion_t reload = {0};
-            CHECK(!xiaotai_signal_init(&reload.done));
-            CHECK(!xiaotai_identity_reload(completed, &reload));
-            CHECK(xiaotai_signal_take(&reload.done, WAIT_MS) && !reload.error);
-            xiaotai_signal_deinit(&reload.done);
+            if (fail == 2) {
+                atomic_store(&fail_next_commit, true);
+                CHECK(first_identity_recover() == FAULT);
+                CHECK(xiaotai_identity_matches(before.device_id, before.device_key));
+                CHECK(xiaotai_identity_generation() == gen);
+                CHECK(!first_identity_recover());
+            } else {
+                completion_t reload = {0};
+                CHECK(!xiaotai_signal_init(&reload.done));
+                CHECK(!xiaotai_identity_reload(completed, &reload));
+                CHECK(xiaotai_signal_take(&reload.done, WAIT_MS) && !reload.error);
+                xiaotai_signal_deinit(&reload.done);
+            }
             CHECK(atomic_load(&commit_attempts) > start + fail);
         }
         CHECK(xiaotai_identity_matches(after.device_id, after.device_key));
         CHECK(xiaotai_identity_generation() == gen + 1);
+        if (!fail || fail == 2) {
+            const unsigned commits = atomic_load(&commit_attempts);
+            CHECK(!first_identity_recover());
+            CHECK(atomic_load(&commit_attempts) == commits && xiaotai_identity_generation() == gen + 1);
+        }
         char client[65];
         CHECK(!xiaotai_kv_get_str(SPACE, "client_id", client, sizeof client, WAIT_MS) && !client[0]);
         CHECK(test_load(NULL) == XIAOTAI_IDENTITY_VALID);

@@ -11,6 +11,9 @@ xiaotai_err_t first_identity_read(char *id, size_t id_cap, char *key, size_t key
 xiaotai_err_t first_identity_install(const char *id, const char *key);
 /* Signed grant only. Reject a stale signing generation before any write. */
 xiaotai_err_t first_identity_replace(uint32_t generation, const char *id, const char *key);
+/* Binding worker only, before rereading the signing pair and generation
+ * after a failed replacement. Synchronous; never call from storage done. */
+xiaotai_err_t first_identity_recover(void);
 xiaotai_err_t first_identity_check(const char *id, const char *key);
 
 /* Hold the verified storage generation through the entire publish operation.

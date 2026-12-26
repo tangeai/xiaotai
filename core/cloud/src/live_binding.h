@@ -49,6 +49,7 @@ typedef struct {
     uint32_t (*rebind_generation)(void);
     uint32_t (*identity_generation)(void);
     first_replace_fn replace;
+    xiaotai_err_t (*recover)(void);
 } xiaotai_live_binding_env_t;
 
 /* Production environment builder wiring the real cloud_service.h operations. */

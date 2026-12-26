@@ -4,6 +4,7 @@
 #include <stdatomic.h>
 
 #include "identity_test.h"
+#include "first_identity.h"
 #include "xiaotai/port/os.h"
 #include "xiaotai/port_config.h"
 
@@ -195,6 +196,47 @@ static void reload(result_t *a, result_t *b)
     CHECK(xiaotai_identity_reload(completed, a) == XIAOTAI_OK);
     wait(a, XIAOTAI_OK, true);
     CHECK(a->state == XIAOTAI_IDENTITY_ABSENT);
+
+    /* A failed RECORD overwrite requires proof of durability. Do not
+     * snapshot RECORD_WRITE while an earlier erase can still clear it. */
+    CHECK(test_load(&record_cfg) == XIAOTAI_IDENTITY_ABSENT);
+    CHECK(!first_identity_install(one.device_id, one.device_key));
+    xiaotai_kv_host_fail_key("identity", XIAOTAI_FAIL);
+    CHECK(first_identity_replace(xiaotai_identity_generation(), two.device_id, two.device_key) == XIAOTAI_FAIL);
+    xiaotai_kv_host_fail_key(NULL, XIAOTAI_OK);
+    xiaotai_kv_host_gate(false);
+    CHECK(!xiaotai_identity_erase(completed, a));
+    CHECK(xiaotai_kv_host_wait_held(WAIT_MS));
+    CHECK(xiaotai_identity_reload(completed, b) == XIAOTAI_ERR_NO_MEM);
+    CHECK(first_identity_recover() == XIAOTAI_ERR_BUSY);
+    xiaotai_kv_host_gate(true);
+    wait(a, XIAOTAI_OK, false);
+    CHECK(!xiaotai_signal_take(&b->done, 0));
+    CHECK(!xiaotai_identity_reload(completed, b));
+    wait(b, XIAOTAI_OK, true);
+    CHECK(b->state == XIAOTAI_IDENTITY_ABSENT);
+
+    /* Failed handover releases the exclusive slot. Reset during the next
+     * replay must silence completion without stealing its storage state. */
+    CHECK(!first_identity_install(one.device_id, one.device_key));
+    xiaotai_kv_host_fail_key("identity", XIAOTAI_FAIL);
+    CHECK(first_identity_replace(xiaotai_identity_generation(), two.device_id, two.device_key) == XIAOTAI_FAIL);
+    xiaotai_kv_host_fail_key(NULL, XIAOTAI_OK);
+    s_fail_create = true;
+    CHECK(xiaotai_identity_reload(completed, b) == XIAOTAI_ERR_NO_MEM);
+    s_fail_create = false;
+    xiaotai_kv_host_gate(false);
+    CHECK(!xiaotai_identity_reload(completed, b));
+    CHECK(xiaotai_kv_host_wait_held(WAIT_MS));
+    CHECK(xiaotai_identity_erase(NULL, NULL) == XIAOTAI_ERR_NO_MEM);
+    xiaotai_identity_reset();
+    CHECK(xiaotai_engine_identity_init() == XIAOTAI_ERR_BUSY);
+    xiaotai_kv_host_gate(true);
+    CHECK(xiaotai_signal_take(&s_reload_exited, WAIT_MS));
+    CHECK(!xiaotai_signal_take(&b->done, 0));
+    CHECK(xiaotai_identity_state() == XIAOTAI_IDENTITY_ABSENT);
+    CHECK(test_load(&record_cfg) == XIAOTAI_IDENTITY_VALID);
+    CHECK(xiaotai_identity_matches(one.device_id, one.device_key));
 }
 
 static void erase_for_restart(result_t *a)

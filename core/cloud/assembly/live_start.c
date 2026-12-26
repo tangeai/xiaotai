@@ -179,7 +179,8 @@ static uint32_t s_factory_reset_finish_retries;
 static uint32_t s_factory_reset_stop_retries;
 static xiaotai_err_t s_factory_reset_erase_err;
 static uint32_t s_rebind_gen;
-static bool s_rebind_transition;
+static uint64_t s_rebind_after_bind_gen;
+static enum { REBIND_IDLE, REBIND_NEEDED, REBIND_POSTED } s_rebind_transition;
 
 static void owner_finish_factory_reset(void *ctx);
 typedef struct {
@@ -650,6 +651,43 @@ static uint32_t rebind_pending(void)
     return gen == xiaotai_identity_generation() ? gen : 0U;
 }
 
+/* Serialize invalidation with notification copies on the owner. The login
+ * worker may have observed 410 while a previous BOUND was still in flight. */
+static void owner_enter_rebind(void *ctx)
+{
+    (void)ctx;
+    coord_lock();
+    const bool enter = s_rebind_transition == REBIND_POSTED && !s_worker_stop && !s_factory_reset_pending;
+    if (!enter && s_rebind_transition == REBIND_POSTED) s_rebind_transition = REBIND_NEEDED;
+    coord_unlock();
+    if (!enter) return;
+    if (rebind_pending() && xiaotai_live_binding_mark_unbound() != XIAOTAI_OK) {
+        coord_lock();
+        s_rebind_transition = REBIND_NEEDED;
+        coord_unlock();
+        return;
+    }
+    const bool pending = rebind_pending() != 0U;
+    if (pending) {
+        (void)xiaotai_live_set_online(false, 0U);
+        (void)xiaotai_live_set_resident(false);
+        (void)xiaotai_live_set_device_id("");
+        const xiaotai_ui_binding_t unbound = {.state = (uint8_t)XIAOTAI_UI_UNBOUND};
+        (void)xiaotai_live_set_binding(&unbound);
+    }
+    coord_lock();
+    if (pending) {
+        s_bind_started = false;
+        s_bind_auto_retried = false;
+        bind_retry_clear_locked();
+        s_online_next_retry_us = 0;
+        s_online_retry_net_gen = 0U;
+    }
+    s_rebind_transition = REBIND_IDLE;
+    coord_unlock();
+    wake_worker();
+}
+
 static xiaotai_err_t bring_cloud_online(xiaotai_cloud_service_session *session,
                                         const uint8_t mac[XIAOTAI_IDENTITY_MAC_BYTES], uint32_t net_gen,
                                         bool *login_unbound, uint32_t *login_id_gen)
@@ -929,26 +967,16 @@ static void live_online_worker(void *arg)
         }
 
         if (rebind_transition) {
-            if (rebind_pending() && xiaotai_live_binding_mark_unbound() != XIAOTAI_OK) {
-                (void)xiaotai_signal_take(&s_worker_sig, LIVE_START_BUSY_RETRY_MS);
-                continue;
+            coord_lock();
+            const bool post = s_rebind_transition == REBIND_NEEDED;
+            if (post) s_rebind_transition = REBIND_POSTED;
+            coord_unlock();
+            if (post && xiaotai_run(owner_enter_rebind, NULL) != XIAOTAI_OK) {
+                coord_lock();
+                s_rebind_transition = REBIND_NEEDED;
+                coord_unlock();
             }
-            coord_lock();
-            s_rebind_transition = false;
-            coord_unlock();
-            if (!rebind_pending()) continue;
-            (void)xiaotai_live_set_online(false, 0U);
-            (void)xiaotai_live_set_resident(false);
-            (void)xiaotai_live_set_device_id("");
-            const xiaotai_ui_binding_t unbound = {.state = (uint8_t)XIAOTAI_UI_UNBOUND};
-            (void)xiaotai_live_set_binding(&unbound);
-            coord_lock();
-            s_bind_started = false;
-            s_bind_auto_retried = false;
-            bind_retry_clear_locked();
-            s_online_next_retry_us = 0;
-            s_online_retry_net_gen = 0U;
-            coord_unlock();
+            (void)xiaotai_signal_take(&s_worker_sig, LIVE_START_BUSY_RETRY_MS);
             continue;
         }
 
@@ -1052,6 +1080,7 @@ static void live_online_worker(void *arg)
             const xiaotai_err_t oerr = bring_cloud_online(session, mac, net_gen, &login_unbound, &login_id_gen);
             if (oerr != XIAOTAI_OK) {
                 if (login_unbound) {
+                    const uint64_t prior_bind = xiaotai_live_binding_last_generation();
                     const bool same_valid_id = (xiaotai_identity_state() == XIAOTAI_IDENTITY_VALID &&
                                                 xiaotai_identity_generation() == login_id_gen);
                     coord_lock();
@@ -1059,7 +1088,8 @@ static void live_online_worker(void *arg)
                                            !memcmp(s_mac, mac, sizeof s_mac);
                     if (same_link && same_valid_id && login_id_gen && !s_worker_stop && !s_factory_reset_pending) {
                         s_rebind_gen = xiaotai_identity_generation_advance();
-                        s_rebind_transition = true;
+                        s_rebind_after_bind_gen = prior_bind;
+                        s_rebind_transition = REBIND_NEEDED;
                     }
                     coord_unlock();
                     continue;
@@ -1188,7 +1218,8 @@ static void stop_online_worker(void)
     s_factory_reset_hold = false;
     s_factory_reset_erase_err = XIAOTAI_OK;
     s_rebind_gen = 0U;
-    s_rebind_transition = false;
+    s_rebind_after_bind_gen = 0U;
+    s_rebind_transition = REBIND_IDLE;
     coord_unlock();
     if (cancel_tid != 0U && xiaotai_on_owner()) xiaotai_timer_cancel(cancel_tid);
     if (release_reset_hold) xiaotai_restart_release();
@@ -1620,13 +1651,23 @@ static void live_bind_expiry_bridge(const xiaotai_cloud_service_expiry *expiry, 
 static void live_bind_state_bridge(const xiaotai_ui_binding_t *binding, void *ctx)
 {
     (void)ctx;
-    if (!binding) return;
+    /* A zero-generation UNBOUND is the worker's invalidation, not a cancel. */
+    if (!binding || !binding->generation) return;
     coord_lock();
+    if (binding->generation <= s_rebind_after_bind_gen) {
+        coord_unlock();
+        return;
+    }
     if (binding->generation > s_bind_gen) s_bind_gen = binding->generation;
     coord_unlock();
     (void)xiaotai_live_set_binding(binding);
     if (binding->state == XIAOTAI_UI_BOUND) {
         coord_lock();
+        /* A login can arm rebind during the UI handoff above. */
+        if (binding->generation <= s_rebind_after_bind_gen) {
+            coord_unlock();
+            return;
+        }
         s_rebind_gen = 0U;
         s_bind_started = false;
         s_online_next_retry_us = 0;
@@ -1874,6 +1915,7 @@ xiaotai_err_t xiaotai_live_start_bind_fingerprint(const uint8_t mac[XIAOTAI_IDEN
     env.rebind_generation = rebind_pending;
     env.identity_generation = xiaotai_identity_generation;
     env.replace = first_identity_replace;
+    env.recover = first_identity_recover;
     env.require_local_confirm = require_local_confirm;
     env.on_expiry = live_bind_expiry_bridge;
     return xiaotai_live_binding_configure(&env);

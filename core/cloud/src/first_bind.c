@@ -130,6 +130,10 @@ xiaotai_err_t first_bind_save(first_bind_t *b, bool approved)
     first_credentials_t identity = {0};
     bool replace = false;
     xiaotai_err_t err = read_grant(b, &identity, &replace);
+    if (err == XIAOTAI_ERR_INVALID_RESPONSE && b->signing_generation) {
+        /* A conflict may have latched after the first status check. */
+        (void)b->service->receive(b->session, 1, &unused, &b->reason);
+    }
     if (!err) {
         err = save_grant(b, &identity, replace);
         if (err == XIAOTAI_ERR_INVALID_RESPONSE) err = mismatch(b);

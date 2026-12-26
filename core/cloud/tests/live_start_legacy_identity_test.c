@@ -507,8 +507,8 @@ static void test_empty(void)
     pass("empty");
 }
 
-/* The platform says the binding is gone: the record goes, its neighbour stays,
- * and the binding that follows is stored in the same place. */
+/* The old record signs the replacement request. The neighbouring entry
+ * survives, and the accepted replacement uses the same layout. */
 static void test_unbound_by_platform(void)
 {
     uint8_t record[RECORD_BYTES];

@@ -27,6 +27,7 @@
 typedef enum {
     WORK_NONE = 0,
     WORK_START,
+    WORK_RECOVER,
     WORK_CONFIRM,
     WORK_RETRY_RECEIPT,
     WORK_CLOSE_BOUND,
@@ -260,6 +261,27 @@ static void reset_fb_struct(first_bind_t *fb, const xiaotai_live_binding_env_t *
     fb->release = env->release;
 }
 
+static xiaotai_err_t check_login_identity(const xiaotai_live_binding_env_t *env);
+
+static bool recover_before_retry(bind_worker_ctx_t *w)
+{
+    const xiaotai_err_t err = w->env.recover();
+    lock();
+    const bool stop = w->stopping || w->detached || s_bind.worker != w;
+    unlock();
+    if (stop) return false;
+    /* An already committed replacement is ready for login, not a second
+     * report or an acknowledgement against the discarded grant. */
+    const xiaotai_err_t state = err ? err : check_login_identity(&w->env);
+    if (!err && state == XIAOTAI_ERR_NOT_FOUND) {
+        worker_publish(w, XIAOTAI_UI_BIND_WAITING, XIAOTAI_UI_DELIVERY_NOT_SENT, NULL, false, true, false);
+        return true;
+    }
+    worker_publish(w, state ? XIAOTAI_UI_BIND_SAVE_FAILED : XIAOTAI_UI_BOUND,
+                   XIAOTAI_UI_DELIVERY_NOT_SENT, NULL, true, true, false);
+    return false;
+}
+
 static void run_start_flow(bind_worker_ctx_t *w)
 {
     const xiaotai_live_binding_env_t *env = &w->env;
@@ -450,7 +472,7 @@ static void bind_worker(void *arg)
             work = WORK_CLOSE_BOUND;
             s_bind.busy = true;
         }
-        if (work == WORK_START) {
+        if (work == WORK_START || work == WORK_RECOVER) {
             w->env = w->pending_env;
             memcpy(w->fingerprint, w->pending_fingerprint, sizeof w->fingerprint);
         }
@@ -460,7 +482,8 @@ static void bind_worker(void *arg)
             (void)xiaotai_signal_take(&w->wake, 50U);
             continue;
         }
-        if (work == WORK_START) {
+        if (work == WORK_RECOVER && !recover_before_retry(w)) continue;
+        if (work == WORK_START || work == WORK_RECOVER) {
             run_start_flow(w);
         } else if (work == WORK_RETRY_RECEIPT) {
             run_retry_receipt(w);
@@ -707,6 +730,7 @@ xiaotai_err_t xiaotai_live_first_bind_start(uint64_t generation)
     const xiaotai_err_t id_state = check_login_identity(&env);
     if (id_state == XIAOTAI_OK) return XIAOTAI_ERR_INVALID_STATE;
     if (id_state != XIAOTAI_ERR_NOT_FOUND) return id_state;
+    const bool signed_retry = env.recover && env.rebind_generation && env.rebind_generation();
 
     lock();
     if (!s_bind.configured || s_bind.busy || s_bind.state.state == XIAOTAI_UI_BOUND ||
@@ -728,8 +752,10 @@ xiaotai_err_t xiaotai_live_first_bind_start(uint64_t generation)
     w->confirm_requested = false;
     w->pending_env = s_bind.env;
     memcpy(w->pending_fingerprint, s_bind.fingerprint, sizeof w->pending_fingerprint);
-    w->pending_work = WORK_START;
-    publish_state_locked(XIAOTAI_UI_BIND_WAITING, XIAOTAI_UI_DELIVERY_NOT_SENT, NULL);
+    const bool recover = signed_retry && s_bind.state.state == XIAOTAI_UI_BIND_SAVE_FAILED;
+    w->pending_work = recover ? WORK_RECOVER : WORK_START;
+    publish_state_locked(recover ? XIAOTAI_UI_BIND_SAVING : XIAOTAI_UI_BIND_WAITING,
+                         XIAOTAI_UI_DELIVERY_NOT_SENT, NULL);
     xiaotai_signal_give(&w->wake);
     unlock();
 
