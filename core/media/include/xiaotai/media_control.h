@@ -123,7 +123,11 @@ xiaotai_media_status_t xiaotai_media_prepare_profile(uint64_t generation, const 
  * INVALID. Only enabled directions need codecs. UP_OPUS_16K requires 20 ms
  * encoding; DOWN_OPUS_16K_PACKET requires decoding a whole packet up to
  * 120 ms. Neither is implied by fixed 20 ms DOWN_OPUS_16K support. Return
- * UNSUPPORTED for a missing capability. Never fall back or infer by size. */
+ * UNSUPPORTED for a missing capability. Never fall back or infer by size.
+ * DOWN_TAGGED_PCMA_OR_OPUS requires both PCMA and packet Opus decoding.
+ * Validate each tagged frame by the same size, channel and duration rules
+ * as its single-format mode. Reset decoder history at a format boundary,
+ * without resetting the generation, timestamps or playout order. */
 xiaotai_media_status_t xiaotai_media_prepare_audio_profile(
     uint64_t generation, const xiaotai_media_config_t *config,
     xiaotai_playback_policy_t policy, xiaotai_h264_profile_t profile,
