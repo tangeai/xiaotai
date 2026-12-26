@@ -60,14 +60,15 @@ static bool is_slot(const esp_partition_t *p)
 
 /* The running partition still identifies a rejected trial after rollback
  * has changed the boot selection, until the caller actually reboots. */
-static xiaotai_err_t boot_state(uint32_t *out)
+static xiaotai_err_t boot_state(uint32_t *out, const esp_partition_t **inactive)
 {
     const esp_partition_t *running = esp_ota_get_running_partition();
     const esp_partition_t *boot = esp_ota_get_boot_partition();
     if (!is_slot(running) || !esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_OTA, NULL))
         return XIAOTAI_ERR_NOT_SUPPORTED;
     const esp_partition_t *other = esp_ota_get_next_update_partition(running);
-    if (!is_slot(other) || other->address == running->address) return XIAOTAI_ERR_NOT_SUPPORTED;
+    if (!is_slot(other) || other->address == running->address || !other->size)
+        return XIAOTAI_ERR_NOT_SUPPORTED;
     if (!boot) return XIAOTAI_FAIL;
     esp_ota_img_states_t state;
     const esp_err_t err = esp_ota_get_state_partition(running, &state);
@@ -80,6 +81,7 @@ static xiaotai_err_t boot_state(uint32_t *out)
     else if (state == ESP_OTA_IMG_PENDING_VERIFY) *out = XIAOTAI_OTA_TRIAL;
     else if (state == ESP_OTA_IMG_VALID || state == ESP_OTA_IMG_UNDEFINED) *out = XIAOTAI_OTA_STABLE;
     else return XIAOTAI_FAIL;
+    if (inactive) *inactive = other;
     return XIAOTAI_OK;
 }
 
@@ -88,7 +90,20 @@ static xiaotai_err_t state(uint32_t *out)
     if (!out) return XIAOTAI_ERR_INVALID_ARG;
     const xiaotai_err_t err = enter();
     if (err) return err;
-    return leave(boot_state(out));
+    return leave(boot_state(out, NULL));
+}
+
+static xiaotai_err_t slot_bytes(uint32_t *out)
+{
+    if (!out) return XIAOTAI_ERR_INVALID_ARG;
+    *out = 0;
+    xiaotai_err_t err = enter();
+    if (err) return err;
+    const esp_partition_t *slot;
+    uint32_t status;
+    err = boot_state(&status, &slot);
+    if (!err) *out = slot->size;
+    return leave(err);
 }
 
 static xiaotai_err_t begin(uint32_t size, const uint8_t digest[32], xiaotai_ota_t **out)
@@ -99,13 +114,10 @@ static xiaotai_err_t begin(uint32_t size, const uint8_t digest[32], xiaotai_ota_
     if (err) return err;
     if (update.phase != EMPTY) return leave(XIAOTAI_ERR_BUSY);
     uint32_t status;
-    err = boot_state(&status);
+    const esp_partition_t *slot;
+    err = boot_state(&status, &slot);
     if (err) return leave(err);
     if (status != XIAOTAI_OTA_STABLE) return leave(XIAOTAI_ERR_INVALID_STATE);
-    const esp_partition_t *running = esp_ota_get_running_partition();
-    const esp_partition_t *slot = esp_ota_get_next_update_partition(running);
-    if (!is_slot(slot) || !is_slot(running) || slot->address == running->address)
-        return leave(XIAOTAI_ERR_NOT_SUPPORTED);
     if (size > slot->size) return leave(XIAOTAI_ERR_INVALID_SIZE);
     const esp_err_t opened = esp_ota_begin(slot, OTA_WITH_SEQUENTIAL_WRITES, &update.writer);
     if (opened != ESP_OK) return leave(opened == ESP_ERR_NO_MEM ? XIAOTAI_ERR_NO_MEM : XIAOTAI_FAIL);
@@ -229,7 +241,7 @@ static xiaotai_err_t resolve_trial(bool accept)
     xiaotai_err_t err = enter();
     if (err) return err;
     uint32_t status;
-    err = boot_state(&status);
+    err = boot_state(&status, NULL);
     if (err) return leave(err);
     if (status != XIAOTAI_OTA_TRIAL) return leave(XIAOTAI_ERR_INVALID_STATE);
     const esp_err_t result = accept ? esp_ota_mark_app_valid_cancel_rollback() : esp_ota_mark_app_invalid_rollback();
@@ -239,7 +251,8 @@ static xiaotai_err_t resolve_trial(bool accept)
 static xiaotai_err_t confirm(void) { return resolve_trial(true); }
 static xiaotai_err_t rollback(void) { return resolve_trial(false); }
 
-const xiaotai_ota_ops_t bus_ota = {
-    .begin = begin, .write = write_block, .verify = verify, .stage = stage, .abort = cancel,
-    .state = state, .confirm = confirm, .rollback = rollback,
+const xiaotai_ota_slot_ops_t bus_ota = {
+    .ota = {.begin = begin, .write = write_block, .verify = verify, .stage = stage, .abort = cancel,
+            .state = state, .confirm = confirm, .rollback = rollback},
+    .slot_bytes = slot_bytes,
 };
