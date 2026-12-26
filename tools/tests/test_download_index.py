@@ -130,6 +130,61 @@ class DownloadIndexTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "invalid or duplicate"):
             read_page(page, boards)
 
+    def retired_s3_index(self):
+        # Freeze the last published row independently of the old manifest and live pages.
+        successor = copy.deepcopy(next(b for b in self.boards if b.id == "lckfb-szpi-esp32s3"))
+        successor.data["status"] = "released"
+        name = "v2.1.6_lckfb-esp32s3_merged.bin"
+        notes = f"{REPO_URL}/releases/tag/v2.1.6"
+        pages = tuple(
+            f'<a id="lckfb-esp32s3"></a>\n\n## {title}\n\n'
+            f"| ST7789 | `2.1.6+build.180` | [{name}]({REPO_URL}/releases/download/v2.1.6/{name}) "
+            f"| [{label}]({notes}) |\n\n{HISTORY_START}- [v2.1.6]({notes})\n{HISTORY_END}"
+            for title, label in (("立创", "发布说明"), ("LCKFB", "Release notes"))
+        )
+        return pages, [successor], successor
+
+    def test_retired_anchor_reads_exact_history_and_survives_new_release(self):
+        pages, boards, successor = self.retired_s3_index()
+        key = (successor.id, "default")
+        for page in pages:
+            self.assertEqual(read_page(page, boards)[0][key][:3], (
+                "v2.1.6", "v2.1.6_lckfb-esp32s3_merged.bin", "2.1.6+build.180"))
+        for tag in ("v2.1.6", "v3.0.0"):
+            with self.assertRaisesRegex(ValueError, "unknown or duplicate"):
+                validate_release(tag, release(tag, (("lckfb-esp32s3", "merged", 180),)), boards)
+        current = validate_release("v3.0.0", release("v3.0.0", ((successor.id, "merged", 181),)), boards)
+        updated = apply_release(pages, current, boards)
+        for page in updated:
+            self.assertIn('<a id="lckfb-esp32s3"></a>', page)
+            self.assertEqual(read_page(page, boards)[0][key][1], f"v3.0.0_{successor.id}_merged.bin")
+        self.assertEqual(apply_release(updated, current, boards), updated)
+        with self.assertRaisesRegex(ValueError, "disagree"):
+            apply_release((pages[0], updated[1]), current, boards)
+
+    def test_retired_anchor_rejects_unregistered_rows_and_duplicate_keys(self):
+        pages, boards, successor = self.retired_s3_index()
+        page = pages[0]
+        row = next(line for line in page.splitlines() if "lckfb-esp32s3_merged" in line)
+        for invalid in (row.replace("build.180", "build.181"), row.replace("2.1.6", "2.1.7"),
+                        row.replace("esp32s3_merged", "esp32s3_default_merged"),
+                        row.replace("lckfb-esp32s3", successor.id),
+                        row.replace("github.com", "example.org", 1), row.replace("/tag/", "/other/"),
+                        row + f'\n<a id="{successor.id}"></a>\n\n## Duplicate\n\n'
+                        + row.replace("lckfb-esp32s3", successor.id)):
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, "invalid or duplicate"):
+                read_page(page.replace(row, invalid), boards)
+        with self.assertRaises(ValueError):
+            read_page(page.replace("lckfb-esp32s3", "other-board"), boards)
+        old = copy.deepcopy(successor)
+        old.data.update(id="lckfb-esp32s3", status="bring-up")
+        with self.assertRaises(ValueError):
+            read_page(page, boards + [old])
+        for invalid in (dict(status="bring-up"), dict(schema_version=1),
+                        dict(variants=[dict(name="other", default=True)])):
+            with self.subTest(invalid=invalid), patch.dict(successor.data, invalid), self.assertRaises(ValueError):
+                read_page(page, boards)
+
     def test_partial_release_and_idempotent_rerun(self):
         stable = self.checked(release())
         pages = apply_release(self.pages, stable, self.boards)
