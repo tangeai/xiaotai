@@ -37,6 +37,7 @@
 #include "first_identity.h"
 #include "live_binding.h"
 #include "live_internal.h"
+#include "xiaotai/app_start.h"
 #include "xiaotai/at.h"
 #include "xiaotai/cloud_service.h"
 #include "xiaotai/framework.h"
@@ -86,6 +87,26 @@
 #define LIVE_START_FACTORY_RESET_STOP_RETRY_MAX 10U
 
 static xiaotai_err_t s_last_err = XIAOTAI_OK;
+/* Startup may finish after the first profile reply. Neither alone is enough. */
+enum {
+    BOOT_STARTED = 1U,
+    BOOT_FAILED = 2U,
+    BOOT_WAIT_UPTIME = 4U,
+    BOOT_WAIT_PROFILE = 8U,
+    BOOT_PROFILE_ACCEPTED = 16U,
+};
+static atomic_uint s_boot_health;
+
+xiaotai_app_ota_health_t xiaotai_app_ota_health(void)
+{
+    const unsigned flags = atomic_load(&s_boot_health);
+    if (flags & BOOT_FAILED) return XIAOTAI_APP_OTA_START_FAILED;
+    if (!(flags & BOOT_STARTED)) return XIAOTAI_APP_OTA_PENDING;
+    if ((flags & BOOT_WAIT_UPTIME) && xiaotai_time_us() >= 10000000LL) return XIAOTAI_APP_OTA_READY;
+    if ((flags & BOOT_WAIT_PROFILE) && (flags & BOOT_PROFILE_ACCEPTED)) return XIAOTAI_APP_OTA_READY;
+    return XIAOTAI_APP_OTA_PENDING;
+}
+
 static char s_url[LIVE_START_URL_MAX];
 static xiaotai_cloud_service_session *s_cloud_session;
 
@@ -116,6 +137,7 @@ static bool s_pending_drain_ready;
 static bool s_online_stop_pending;
 static uint32_t s_online_net_gen;
 static uint64_t s_online_gen;
+static uint32_t s_online_identity_gen;
 static uint64_t s_pending_drain_gen;
 static int64_t s_online_next_retry_us;
 static uint32_t s_online_retry_net_gen;
@@ -410,6 +432,11 @@ static uint32_t contacts_retry_delay_ms(xiaotai_err_t err, uint32_t attempt)
 
 static bool publish_profile(xiaotai_cloud_service_session *session)
 {
+    coord_lock();
+    const uint32_t login_identity = s_online_identity_gen;
+    const uint64_t online = s_online_gen;
+    const uint32_t network = s_online_net_gen;
+    coord_unlock();
     xiaotai_cloud_service_profile_fields profile = {0};
     build_profile_fields(&profile);
     xiaotai_err_t perr = XIAOTAI_FAIL;
@@ -427,8 +454,20 @@ static bool publish_profile(xiaotai_cloud_service_session *session)
     } else {
         XIAOTAI_LOGW(TAG, "cloud online stage=profile failed: err=%d", (int)perr);
     }
+    /* Profile failure does not stop contact sync, but cannot confirm a trial.
+     * A delayed reply must still belong to the current login and network. */
+    uint64_t actual = 0U;
+    const bool accepted = perr == XIAOTAI_OK && (atomic_load(&s_boot_health) & BOOT_WAIT_PROFILE) &&
+                          login_identity != 0U && online != 0U &&
+                          xiaotai_cloud_service_online_generation(session, &actual) == XIAOTAI_OK &&
+                          actual == online && xiaotai_identity_state() == XIAOTAI_IDENTITY_VALID &&
+                          xiaotai_identity_generation() == login_identity;
     coord_lock();
     const bool current = !s_worker_stop && s_net_up && s_net_gen == s_online_net_gen;
+    if (accepted && current && s_online_active && !s_online_stop_pending &&
+        s_net_gen == network && s_online_gen == online && s_online_identity_gen == login_identity) {
+        atomic_fetch_or(&s_boot_health, BOOT_PROFILE_ACCEPTED);
+    }
     coord_unlock();
     return current;
 }
@@ -749,6 +788,7 @@ static xiaotai_err_t bring_cloud_online(xiaotai_cloud_service_session *session,
     s_online_stop_pending = false;
     s_online_net_gen = net_gen;
     s_online_gen = online_gen;
+    s_online_identity_gen = id_gen;
     s_pending_drain_gen = online_gen;
     s_pending_drain_ready = true;
     s_profile_dirty = false;
@@ -1809,7 +1849,13 @@ static xiaotai_err_t live_module_init(void)
     }
 
     xiaotai_ui_binding_t initial_bind = {0};
-    if (xiaotai_identity_state() == XIAOTAI_IDENTITY_VALID) {
+    const xiaotai_identity_state_t identity = xiaotai_identity_state();
+    bool saved = false;
+    if (identity != XIAOTAI_IDENTITY_UNREADABLE && xiaotai_net_live_boot_wifi_saved(&saved) == XIAOTAI_OK) {
+        atomic_store(&s_boot_health, identity == XIAOTAI_IDENTITY_VALID && saved
+                                      ? BOOT_WAIT_PROFILE : BOOT_WAIT_UPTIME);
+    }
+    if (identity == XIAOTAI_IDENTITY_VALID) {
         initial_bind.state = (uint8_t)XIAOTAI_UI_BOUND;
         char dev_id[XIAOTAI_IDENTITY_DEVICE_ID_MAX + 1U] = {0};
         if (xiaotai_identity_device_id(dev_id, sizeof(dev_id)) == XIAOTAI_OK) {
@@ -1924,6 +1970,7 @@ void xiaotai_live_start_set_factory_reset_timeout_ms(uint32_t timeout_ms)
 void xiaotai_live_start_reset(void)
 {
     stop_online_worker();
+    atomic_store(&s_boot_health, 0U);
     xiaotai_live_reset();
     (void)live_start_cleanup_session();
     coord_lock();
@@ -1946,14 +1993,8 @@ void xiaotai_live_start_reset(void)
     s_has_available_needs = false;
 }
 
-void xiaotai_app_start(const char *url, void (*boot)(void))
+static void start_application(const char *url, void (*boot)(void))
 {
-    if (xiaotai_framework_active()) {
-        s_last_err = XIAOTAI_ERR_INVALID_STATE;
-        XIAOTAI_LOGE(TAG, "cannot start: framework already active");
-        return;
-    }
-
     s_last_err = XIAOTAI_OK;
     xiaotai_at_set_board(&s_live_at_board);
 
@@ -2116,6 +2157,18 @@ void xiaotai_app_start(const char *url, void (*boot)(void))
         memset(s_url, 0, sizeof(s_url));
         return;
     }
+}
+
+void xiaotai_app_start(const char *url, void (*boot)(void))
+{
+    if (xiaotai_framework_active()) {
+        s_last_err = XIAOTAI_ERR_INVALID_STATE;
+        XIAOTAI_LOGE(TAG, "cannot start: framework already active");
+        return;
+    }
+    atomic_store(&s_boot_health, 0U);
+    start_application(url, boot);
+    atomic_fetch_or(&s_boot_health, s_last_err == XIAOTAI_OK ? BOOT_STARTED : BOOT_FAILED);
 }
 
 void xiaotai_esp_app_start(const char *url, void (*boot)(void)) {

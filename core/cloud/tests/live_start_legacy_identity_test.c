@@ -208,6 +208,12 @@ xiaotai_err_t xiaotai_net_live_pump_get(xiaotai_live_pump_t *out)
     return XIAOTAI_OK;
 }
 
+xiaotai_err_t xiaotai_net_live_boot_wifi_saved(bool *out)
+{
+    *out = true;
+    return XIAOTAI_OK;
+}
+
 xiaotai_err_t xiaotai_net_live_snapshot(xiaotai_live_network_t *out)
 {
     *out = (xiaotai_live_network_t){

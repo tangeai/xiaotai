@@ -12,6 +12,7 @@
 #include "store.h"
 #include "kv_backend.h"
 #include "xiaotai/framework.h"
+#include "xiaotai/live_assembly.h"
 #include "xiaotai/port/kv.h"
 #include "xiaotai/port/os.h"
 #include "xiaotai_kv_host.h"
@@ -1163,12 +1164,85 @@ static void import_plain_record(void)
     puts("import namespace: the record of firmware before 2.x is joined last of all, read only");
 }
 
+static xiaotai_err_t boot_expected;
+
+static void check_boot(xiaotai_err_t expected)
+{
+    assert(xiaotai_net_live_boot_wifi_saved(NULL) == XIAOTAI_ERR_INVALID_ARG);
+    for (unsigned i = 0; i < 2; ++i) {
+        bool saved = i != 0;
+        const xiaotai_err_t err = xiaotai_net_live_boot_wifi_saved(&saved);
+        if (expected == XIAOTAI_OK || expected == XIAOTAI_ERR_NOT_FOUND) {
+            assert(err == XIAOTAI_OK && saved == (expected == XIAOTAI_OK));
+        } else {
+            assert(err == expected && saved == (i != 0));
+        }
+    }
+}
+
+static xiaotai_err_t boot_init(void)
+{
+    check_boot(XIAOTAI_ERR_INVALID_STATE);
+    assert(xiaotai_engine_net_init() == XIAOTAI_OK);
+    check_boot(boot_expected);
+    /* Change storage availability: the query must not repeat the read. */
+    xiaotai_kv_host_fail_open_space(SPACE, XIAOTAI_ERR_BUSY);
+    check_boot(boot_expected);
+    xiaotai_kv_host_fail_open_space(NULL, XIAOTAI_OK);
+    return XIAOTAI_OK;
+}
+
+static void boot_start(void)
+{
+    xiaotai_engine_net_start();
+    check_boot(XIAOTAI_ERR_INVALID_STATE);
+}
+
+static void boot_case(xiaotai_err_t expected, const char *fallback)
+{
+    static const xiaotai_module_t probe = {.name = "net", .init = boot_init, .start = boot_start};
+    static const xiaotai_module_t *const list[] = {&probe};
+    static const xiaotai_framework_config_t config = {.modules = list, .module_count = 1};
+    const xiaotai_net_config_t cfg = {.space = SPACE, .import_space = "wifi_cfg"};
+    boot_expected = expected;
+    assert(xiaotai_net_configure(&cfg) == XIAOTAI_OK);
+    assert(xiaotai_framework_start(&config) == XIAOTAI_OK);
+    settle();
+    if (fallback) assert(token_for(fallback, 1));
+    stop();
+    check_boot(XIAOTAI_ERR_INVALID_STATE);
+}
+
+static void boot_wifi(void)
+{
+    launcher_as("launcher", "password", XIAOTAI_OK);
+    boot_case(XIAOTAI_ERR_NOT_FOUND, "launcher");
+    launcher_as(NULL, NULL, XIAOTAI_ERR_NOT_FOUND);
+    assert(xiaotai_kv_set_str("wifi_cfg", "ssid", "import", WAIT) == XIAOTAI_OK);
+    assert(xiaotai_kv_set_str("wifi_cfg", "password", "password", WAIT) == XIAOTAI_OK);
+    boot_case(XIAOTAI_ERR_NOT_FOUND, "import");
+    assert(xiaotai_kv_set_str(SPACE, "ssid", "primary", WAIT) == XIAOTAI_OK);
+    assert(xiaotai_kv_set_str(SPACE, "password", "password", WAIT) == XIAOTAI_OK);
+    boot_case(XIAOTAI_OK, NULL);
+    xiaotai_kv_host_fail_open_space(SPACE, XIAOTAI_ERR_TIMEOUT);
+    boot_case(XIAOTAI_ERR_TIMEOUT, NULL);
+    assert(xiaotai_kv_set(SPACE, "credentials", "x", 1, WAIT) == XIAOTAI_OK);
+    boot_case(XIAOTAI_ERR_INVALID_SIZE, NULL);
+    assert(xiaotai_kv_set_str(SPACE, "ssid", "incomplete", WAIT) == XIAOTAI_OK);
+    boot_case(XIAOTAI_FAIL, NULL);
+    assert(xiaotai_kv_set_str(SPACE, "password", "orphaned", WAIT) == XIAOTAI_OK);
+    boot_case(XIAOTAI_FAIL, NULL);
+    assert(xiaotai_kv_set(SPACE, "ssid", "x", 1, WAIT) == XIAOTAI_OK);
+    boot_case(XIAOTAI_ERR_INVALID_ARG, NULL);
+}
+
 int main(int argc, char **argv)
 {
     assert(xiaotai_kv_init() == XIAOTAI_OK);
     assert(xiaotai_signal_init(&owner_sync_signal) == XIAOTAI_OK);
     if (argc == 1) {
         lengths();
+        boot_wifi();
         flags_and_record();
     } else if (!strcmp(argv[1], "plain")) plain();
     else if (!strcmp(argv[1], "serial")) serial();

@@ -7,11 +7,12 @@
 #include "esp_ota_ops.h"
 #include "esp_partition.h"
 #include "sdkconfig.h"
+#include "xiaotai/app_start.h"
 #include "xiaotai/esp_app.h"
 #include "xiaotai/port/os.h"
 
 #define OTA_CONFIRM_TAG "xiaotai_app"
-#define OTA_CONFIRM_DELAY_MS 10000U
+#define OTA_HEALTH_POLL_MS 1000U
 #define OTA_CONFIRM_STACK_BYTES 4096U
 
 static xiaotai_task_t s_ota_confirm_task;
@@ -48,8 +49,14 @@ static void ota_confirm_if_pending(const esp_partition_t *running)
 static void ota_confirm_worker(void *arg)
 {
     const esp_partition_t *running = (const esp_partition_t *)arg;
-    xiaotai_delay_ms(OTA_CONFIRM_DELAY_MS);
-    ota_confirm_if_pending(running);
+    xiaotai_app_ota_health_t health = xiaotai_app_ota_health();
+    while (health == XIAOTAI_APP_OTA_PENDING) {
+        xiaotai_delay_ms(OTA_HEALTH_POLL_MS);
+        health = xiaotai_app_ota_health();
+    }
+    if (health == XIAOTAI_APP_OTA_READY) {
+        ota_confirm_if_pending(running);
+    }
     xiaotai_task_exit();
 }
 
