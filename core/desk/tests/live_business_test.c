@@ -1474,7 +1474,7 @@ static void test_device_lookup_external_gate_and_setup_states(void)
     dial.generation = gen2;
     assert(xiaotai_ui_post(&dial) == XIAOTAI_OK);
     settle();
-    assert(!strcmp(g_cloud.last_dial_peer, "Dev-Study") && g_cloud.last_dial_video);
+    assert(!strcmp(g_cloud.last_dial_peer, "Dev-Study") && !g_cloud.last_dial_video);
 
     /* External origin gate: post_external MUST reject all BIND_* actions with NOT_ALLOWED! */
     xiaotai_ui_binding_t b = {.generation = 42U, .state = XIAOTAI_UI_BIND_PENDING_CONFIRM};
@@ -3236,7 +3236,7 @@ static void test_video_modes(void)
             settle();
             g_cloud.auto_rtc_connect = false;
             view_post(XIAOTAI_UI_VIDEO_DIAL, snap_now().contacts_generation);
-            assert(g_cloud.last_dial_video == video && snap_now().call.video == video);
+            assert(!g_cloud.last_dial_video && !snap_now().call.video);
             g_media.preferred = XIAOTAI_VIDEO_H264;
             view_connected(g_cloud.last_rtc_gen);
             xiaotai_cloud_service_call_signal answer = {.online_generation = 2,
@@ -3249,17 +3249,17 @@ static void test_video_modes(void)
             feed_wire(g_cloud.last_rtc_gen, 0x2000, "{\"room_id\":\"out-room-1\"}");
             assert(g_cloud.last_sub_audio_stream == 10 && g_cloud.last_sub_audio_on);
         }
-        assert(call_resources && !!(call_resources & XIAOTAI_RESOURCE_CAMERA) == video);
-        assert(g_media.prepare_calls == 1 && g_media.prepared == (video ? XIAOTAI_VIDEO_MJPEG : XIAOTAI_VIDEO_OFF));
+        assert(call_resources && !(call_resources & XIAOTAI_RESOURCE_CAMERA));
+        assert(g_media.prepare_calls == 1 && !g_media.prepared && !g_media.down);
         if (cases[i].prepare || cases[i].start) {
             assert(snap_now().call.state == XIAOTAI_UI_CALL_IDLE && xiaotai_lease_idle());
             assert(!g_live_asm.pump_starts && g_cloud.rtc_idle_calls == 1);
         } else {
-            assert(snap_now().call.state == XIAOTAI_UI_CALL_TALKING && snap_now().call.video == video);
+            assert(snap_now().call.state == XIAOTAI_UI_CALL_TALKING && !snap_now().call.video);
             assert(g_cloud.rtc_sub_audio_calls == 1 && g_cloud.last_sub_audio_stream == 10);
             if (cases[i].incoming) assert(g_cloud.last_cmd_word == 0x2000 && strstr(g_cloud.last_cmd_payload, "room_id"));
             assert(g_live_asm.pump_starts == 1 && g_live_asm.last_audio_stream == 10);
-            assert(g_live_asm.last_video_stream == (video ? 11 : 0));
+            assert(g_live_asm.last_video_stream == 0);
             view_post(XIAOTAI_UI_HANGUP, snap_now().call.generation);
         }
     }
@@ -3811,8 +3811,8 @@ static void test_incoming_duplex(void)
     assert(!xiaotai_live_feed_call_signal(&sig));
     settle();
     view_post(XIAOTAI_UI_ANSWER, snap_now().call.generation);
-    assert(snap_now().call.state == XIAOTAI_UI_CALL_TALKING && snap_now().call.video);
-    assert(g_media.down == 1 && g_media.prepared == 2 && sub_video == 11 && g_live_asm.last_video_stream == 11);
+    assert(snap_now().call.state == XIAOTAI_UI_CALL_TALKING && !snap_now().call.video);
+    assert(!g_media.down && !g_media.prepared && !sub_video && !g_live_asm.last_video_stream);
     closed_event(g_cloud.last_rtc_gen);
 }
 
@@ -4035,7 +4035,7 @@ static void test_extensions(void)
         assert(snap.call.state == XIAOTAI_UI_CALL_DIALING);
         xiaotai_ui_video_view_t v;
         assert(!xiaotai_ui_video_view(snap.revision, &v));
-        assert(v.up_mask == test_caps.up_mask && v.down_video == duplex && v.up_video == (i && i != 5 ? 2 : 0));
+        assert(v.up_mask == test_caps.up_mask && v.down_video == (wx && duplex) && v.up_video == (wx && i ? 2 : 0));
         if (wx) {
             assert(wx_dir == i && !g_cloud.rtc_start_calls);
             wx_event(XIAOTAI_CLOUD_SERVICE_VOIP_ANSWERED, wx_attempt + 1, 17);
@@ -4058,8 +4058,8 @@ static void test_extensions(void)
             assert(g_media.prepare_calls == 1 && g_media.start_calls == 1 && g_media.prepared == v.up_video);
         }
         assert(g_live_asm.last_audio_stream == (wx ? 0 : 10));
-        assert(g_live_asm.last_video_stream == (v.up_video ? (wx ? 1 : 11) : 0));
-        assert(sub_video == (duplex ? (wx ? 1 : 11) : 0) && g_media.down == duplex);
+        assert(g_live_asm.last_video_stream == (wx && v.up_video ? 1 : 0));
+        assert(sub_video == (wx && duplex ? 1 : 0) && g_media.down == (wx && duplex));
         closed_event(g_cloud.last_rtc_gen);
         assert(snap_now().call.state == XIAOTAI_UI_CALL_IDLE && g_live_asm.pump_stops == 1);
         assert(xiaotai_ui_video_view(snap.revision, &v) == XIAOTAI_ERR_INVALID_STATE);
@@ -5221,7 +5221,7 @@ static void test_failed_dial_target(void)
     view_post(XIAOTAI_UI_VIDEO_DIAL, snap_now().contacts_generation);
     const xiaotai_ui_snapshot_t first = snap_now();
     assert(first.call.end_reason == XIAOTAI_UI_CLOUD_FAILED);
-    assert(!strcmp(first.call.peer, "Kitchen") && first.call.video && !first.call_is_wechat);
+    assert(!strcmp(first.call.peer, "Kitchen") && !first.call.video && !first.call_is_wechat);
     contact.name[0] = 0;
     strcpy(contact.id, "dev-b");
     assert(!xiaotai_live_set_contacts(&contact, 1U));
@@ -9847,7 +9847,7 @@ static void test_wechat_video_0x1105_and_voip_profile(void)
     assert(g_live_asm.last_video_stream == 0U);
     closed_event(g_cloud.last_rtc_gen);
 
-    /* 6. Device duplex video call (!wechat): NEVER sends 0x1105, keeps XIAOTAI_H264_LIVE. */
+    /* 6. A device video request starts an audio call. */
     memset(&g_live_asm, 0, sizeof g_live_asm);
     boot_with_pump(600, 600, &pump);
     install_extensions(&g_cloud);
@@ -9857,7 +9857,7 @@ static void test_wechat_video_0x1105_and_voip_profile(void)
     assert(xiaotai_live_feed_call_signal(&ans) == XIAOTAI_OK);
     feed_wire(g_cloud.last_rtc_gen, 0x2000, "{\"room_id\":\"out-room-1\"}");
     assert(snap_now().call.state == XIAOTAI_UI_CALL_TALKING);
-    assert(sub_video == LIVE_VIDEO_STREAM_CAMERA && g_cloud.rtc_cmd_calls == 0U);
+    assert(sub_video == 0U && g_cloud.rtc_cmd_calls == 0U);
     assert(g_media.last_profile == XIAOTAI_H264_LIVE);
     closed_event(g_cloud.last_rtc_gen);
 
@@ -9942,7 +9942,7 @@ static void test_wechat_video_0x1105_and_voip_profile(void)
         assert(g_media.prepared == XIAOTAI_VIDEO_H264 && g_media.down == 0U);
         closed_event(g_cloud.last_rtc_gen);
 
-        /* 9c. Device SENDRECV dial on headless+decoder board -> down=0, no video subscribe. */
+        /* 9c. Device SENDRECV dial on headless+decoder board -> audio only. */
         memset(&g_live_asm, 0, sizeof g_live_asm);
         boot_with_pump(600, 600, &pump);
         test_caps = headless_caps;
@@ -9953,7 +9953,7 @@ static void test_wechat_video_0x1105_and_voip_profile(void)
         assert(xiaotai_live_feed_call_signal(&ans2) == XIAOTAI_OK);
         feed_wire(g_cloud.last_rtc_gen, 0x2000, "{\"room_id\":\"out-room-1\"}");
         assert(snap_now().call.state == XIAOTAI_UI_CALL_TALKING);
-        assert(snap_now().call_video_dir == XIAOTAI_UI_CALL_VIDEO_SENDONLY);
+        assert(snap_now().call_video_dir == XIAOTAI_UI_CALL_VIDEO_NONE);
         assert(sub_video == 0U && g_cloud.rtc_cmd_calls == 0U && g_media.down == 0U);
         closed_event(g_cloud.last_rtc_gen);
     }
@@ -9971,7 +9971,7 @@ static void test_wechat_video_0x1105_and_voip_profile(void)
     assert(pair_up == XIAOTAI_VIDEO_H264 && pair_down == 0U);
 }
 
-static void test_issue_160_device_call_duplex_mjpeg(void)
+static void test_device_call_audio_only(void)
 {
     const xiaotai_live_pump_t pump = {.start = asm_pump_start_cb, .stop = asm_pump_stop_cb};
     const xiaotai_media_video_capabilities_t full_caps = {
@@ -9986,17 +9986,17 @@ static void test_issue_160_device_call_duplex_mjpeg(void)
     };
 
     /* 1. Same full capability set -> three distinct scene profiles:
-     *    stream = (H264, NONE), voip = (H264, MJPEG), call = (MJPEG, MJPEG). */
+     *    stream = (H264, NONE), voip = (H264, MJPEG), call = (NONE, NONE). */
     xiaotai_cloud_service_profile_fields pf = {0};
     live_profile_scenes(&pf, full_caps);
     assert(pf.stream.up_video == XIAOTAI_CLOUD_SERVICE_CODEC_H264 &&
            pf.stream.down_video == XIAOTAI_CLOUD_SERVICE_CODEC_NONE);
     assert(pf.voip.up_video == XIAOTAI_CLOUD_SERVICE_CODEC_H264 &&
            pf.voip.down_video == XIAOTAI_CLOUD_SERVICE_CODEC_MJPEG);
-    assert(pf.call.up_video == XIAOTAI_CLOUD_SERVICE_CODEC_MJPEG &&
-           pf.call.down_video == XIAOTAI_CLOUD_SERVICE_CODEC_MJPEG);
+    assert(pf.call.up_video == XIAOTAI_CLOUD_SERVICE_CODEC_NONE &&
+           pf.call.down_video == XIAOTAI_CLOUD_SERVICE_CODEC_NONE);
 
-    /* 2. Outgoing device duplex video call -> (MJPEG, MJPEG) + stream 11 + H264_LIVE + 0x1105 == 0. */
+    /* 2. Outgoing device duplex video request -> audio only. */
     memset(&g_live_asm, 0, sizeof g_live_asm);
     boot_with_pump(600, 600, &pump);
     test_caps = full_caps;
@@ -10007,15 +10007,15 @@ static void test_issue_160_device_call_duplex_mjpeg(void)
     assert(xiaotai_live_feed_call_signal(&ans) == XIAOTAI_OK);
     feed_wire(g_cloud.last_rtc_gen, 0x2000, "{\"room_id\":\"out-room-1\"}");
     assert(snap_now().call.state == XIAOTAI_UI_CALL_TALKING);
-    assert(snap_now().call_video_dir == XIAOTAI_UI_CALL_VIDEO_SENDRECV);
-    assert(g_media.prepared == XIAOTAI_VIDEO_MJPEG && g_media.down == XIAOTAI_VIDEO_MJPEG);
+    assert(snap_now().call_video_dir == XIAOTAI_UI_CALL_VIDEO_NONE);
+    assert(g_media.prepared == XIAOTAI_VIDEO_OFF && g_media.down == XIAOTAI_VIDEO_OFF);
     assert(g_media.last_profile == XIAOTAI_H264_LIVE);
-    assert(sub_video == LIVE_VIDEO_STREAM_CAMERA && g_cloud.rtc_cmd_calls == 0U);
-    assert(g_live_asm.last_video_stream == LIVE_VIDEO_STREAM_CAMERA);
+    assert(sub_video == 0U && g_cloud.rtc_cmd_calls == 0U);
+    assert(g_live_asm.last_audio_stream == 10U && !g_live_asm.last_video_stream);
     view_post(XIAOTAI_UI_HANGUP, snap_now().call.generation);
     closed_event(g_cloud.last_rtc_gen);
 
-    /* 3. Outgoing device SENDONLY video call -> (MJPEG, OFF) + H264_LIVE + 0x1105 == 0. */
+    /* 3. Outgoing device SENDONLY video call -> audio only. */
     memset(&g_live_asm, 0, sizeof g_live_asm);
     boot_with_pump(600, 600, &pump);
     test_caps = full_caps;
@@ -10024,13 +10024,13 @@ static void test_issue_160_device_call_duplex_mjpeg(void)
     assert(xiaotai_live_feed_call_signal(&ans) == XIAOTAI_OK);
     feed_wire(g_cloud.last_rtc_gen, 0x2000, "{\"room_id\":\"out-room-1\"}");
     assert(snap_now().call.state == XIAOTAI_UI_CALL_TALKING);
-    assert(snap_now().call_video_dir == XIAOTAI_UI_CALL_VIDEO_SENDONLY);
-    assert(g_media.prepared == XIAOTAI_VIDEO_MJPEG && g_media.down == XIAOTAI_VIDEO_OFF);
+    assert(snap_now().call_video_dir == XIAOTAI_UI_CALL_VIDEO_NONE);
+    assert(g_media.prepared == XIAOTAI_VIDEO_OFF && g_media.down == XIAOTAI_VIDEO_OFF);
     assert(g_media.last_profile == XIAOTAI_H264_LIVE);
     assert(sub_video == 0U && g_cloud.rtc_cmd_calls == 0U);
     closed_event(g_cloud.last_rtc_gen);
 
-    /* 4. Incoming device video call -> (MJPEG, MJPEG) + stream 11 + H264_LIVE + 0x1105 == 0. */
+    /* 4. Incoming device video call -> audio only. */
     memset(&g_live_asm, 0, sizeof g_live_asm);
     boot_with_pump(600, 600, &pump);
     test_caps = full_caps;
@@ -10048,15 +10048,15 @@ static void test_issue_160_device_call_duplex_mjpeg(void)
     view_post(XIAOTAI_UI_ANSWER, snap_now().call.generation);
     feed_wire(g_cloud.last_rtc_gen, 0x2000, "{\"room_id\":\"in-room-mjpeg\"}");
     assert(snap_now().call.state == XIAOTAI_UI_CALL_TALKING);
-    assert(snap_now().call_video_dir == XIAOTAI_UI_CALL_VIDEO_SENDRECV);
-    assert(g_media.prepared == XIAOTAI_VIDEO_MJPEG && g_media.down == XIAOTAI_VIDEO_MJPEG);
+    assert(snap_now().call_video_dir == XIAOTAI_UI_CALL_VIDEO_NONE);
+    assert(g_media.prepared == XIAOTAI_VIDEO_OFF && g_media.down == XIAOTAI_VIDEO_OFF);
     assert(g_media.last_profile == XIAOTAI_H264_LIVE);
-    assert(sub_video == LIVE_VIDEO_STREAM_CAMERA);
+    assert(sub_video == 0U);
     assert(g_cloud.rtc_cmd_calls == 1U && g_cloud.last_cmd_word == 0x2000U);
-    assert(g_live_asm.last_video_stream == LIVE_VIDEO_STREAM_CAMERA);
+    assert(g_live_asm.last_audio_stream == 10U && !g_live_asm.last_video_stream);
     closed_event(g_cloud.last_rtc_gen);
 
-    /* 5. AI voice handoff to device video call -> (MJPEG, MJPEG) + stream 11 + H264_LIVE + 0x1105 == 0. */
+    /* 5. AI voice handoff to device video call -> audio only. */
     ai313_setup(true);
     test_caps = full_caps;
     {
@@ -10071,16 +10071,16 @@ static void test_issue_160_device_call_duplex_mjpeg(void)
                 "\"params\":{\"name\":\"call_device\",\"arguments\":{\"contact_name\":\"客厅\",\"call_type\":\"video\"}}}");
     settle();
     assert(snap_now().ai.state == XIAOTAI_UI_SESSION_IDLE && snap_now().call.state == XIAOTAI_UI_CALL_DIALING);
-    assert(strcmp(g_cloud.last_dial_peer, "dev-living") == 0 && g_cloud.last_dial_video);
+    assert(strcmp(g_cloud.last_dial_peer, "dev-living") == 0 && !g_cloud.last_dial_video);
     const unsigned cmds_before_call = g_cloud.rtc_cmd_calls;
     const xiaotai_cloud_service_call_signal ai_ans = {
         .online_generation = 1U, .kind = XIAOTAI_CLOUD_SERVICE_CALLEE_ANSWERED, .room_id = "out-room-1"};
     assert(xiaotai_live_feed_call_signal(&ai_ans) == XIAOTAI_OK);
     feed_wire(g_cloud.last_rtc_gen, 0x2000, "{\"room_id\":\"out-room-1\"}");
     assert(snap_now().call.state == XIAOTAI_UI_CALL_TALKING);
-    assert(g_media.prepared == XIAOTAI_VIDEO_MJPEG && g_media.down == XIAOTAI_VIDEO_MJPEG);
+    assert(g_media.prepared == XIAOTAI_VIDEO_OFF && g_media.down == XIAOTAI_VIDEO_OFF);
     assert(g_media.last_profile == XIAOTAI_H264_LIVE);
-    assert(sub_video == LIVE_VIDEO_STREAM_CAMERA);
+    assert(sub_video == 0U);
     assert(g_cloud.rtc_cmd_calls == cmds_before_call); /* 0x1105 never sent for device call */
     closed_event(g_cloud.last_rtc_gen);
 
@@ -10113,7 +10113,7 @@ static void test_issue_160_device_call_duplex_mjpeg(void)
     closed_event(g_cloud.last_rtc_gen);
 
     /* 7. Degradation matrix:
-     *    7a. H.264 uplink only (no MJPEG, down_mask=0) -> device call falls back to (H264, OFF). */
+     *    7a. H.264 uplink only (no MJPEG, down_mask=0) -> device call stays audio only. */
     const xiaotai_media_video_capabilities_t h264_only = {
         .up_mask = 1U << XIAOTAI_VIDEO_H264,
         .down_mask = 0U,
@@ -10127,7 +10127,7 @@ static void test_issue_160_device_call_duplex_mjpeg(void)
            pf.stream.down_video == XIAOTAI_CLOUD_SERVICE_CODEC_NONE);
     assert(pf.voip.up_video == XIAOTAI_CLOUD_SERVICE_CODEC_H264 &&
            pf.voip.down_video == XIAOTAI_CLOUD_SERVICE_CODEC_NONE);
-    assert(pf.call.up_video == XIAOTAI_CLOUD_SERVICE_CODEC_H264 &&
+    assert(pf.call.up_video == XIAOTAI_CLOUD_SERVICE_CODEC_NONE &&
            pf.call.down_video == XIAOTAI_CLOUD_SERVICE_CODEC_NONE);
 
     memset(&g_live_asm, 0, sizeof g_live_asm);
@@ -10138,7 +10138,7 @@ static void test_issue_160_device_call_duplex_mjpeg(void)
     assert(xiaotai_live_feed_call_signal(&ans) == XIAOTAI_OK);
     feed_wire(g_cloud.last_rtc_gen, 0x2000, "{\"room_id\":\"out-room-1\"}");
     assert(snap_now().call.state == XIAOTAI_UI_CALL_TALKING);
-    assert(g_media.prepared == XIAOTAI_VIDEO_H264 && g_media.down == XIAOTAI_VIDEO_OFF);
+    assert(g_media.prepared == XIAOTAI_VIDEO_OFF && g_media.down == XIAOTAI_VIDEO_OFF);
     assert(g_media.last_profile == XIAOTAI_H264_LIVE && sub_video == 0U && g_cloud.rtc_cmd_calls == 0U);
     closed_event(g_cloud.last_rtc_gen);
 
@@ -10152,7 +10152,7 @@ static void test_issue_160_device_call_duplex_mjpeg(void)
            pf.stream.down_video == XIAOTAI_CLOUD_SERVICE_CODEC_NONE);
     assert(pf.voip.up_video == XIAOTAI_CLOUD_SERVICE_CODEC_H264 &&
            pf.voip.down_video == XIAOTAI_CLOUD_SERVICE_CODEC_NONE);
-    assert(pf.call.up_video == XIAOTAI_CLOUD_SERVICE_CODEC_MJPEG &&
+    assert(pf.call.up_video == XIAOTAI_CLOUD_SERVICE_CODEC_NONE &&
            pf.call.down_video == XIAOTAI_CLOUD_SERVICE_CODEC_NONE);
 
     memset(&g_live_asm, 0, sizeof g_live_asm);
@@ -10163,7 +10163,7 @@ static void test_issue_160_device_call_duplex_mjpeg(void)
     assert(xiaotai_live_feed_call_signal(&ans) == XIAOTAI_OK);
     feed_wire(g_cloud.last_rtc_gen, 0x2000, "{\"room_id\":\"out-room-1\"}");
     assert(snap_now().call.state == XIAOTAI_UI_CALL_TALKING);
-    assert(g_media.prepared == XIAOTAI_VIDEO_MJPEG && g_media.down == XIAOTAI_VIDEO_OFF);
+    assert(g_media.prepared == XIAOTAI_VIDEO_OFF && g_media.down == XIAOTAI_VIDEO_OFF);
     assert(sub_video == 0U && g_cloud.rtc_cmd_calls == 0U);
     closed_event(g_cloud.last_rtc_gen);
 
@@ -10191,13 +10191,13 @@ static void test_issue_160_device_call_duplex_mjpeg(void)
     closed_event(g_cloud.last_rtc_gen);
 
     /* 7d. Duplex H264+MJPEG only (duplex_mask=0x02, no MJPEG+MJPEG bit 0x08) ->
-     *     device call smoothly falls back to duplex (H264, MJPEG) instead of dropping downlink. */
+     *     device call stays audio only. */
     xiaotai_media_video_capabilities_t h264_mjpeg_only = full_caps;
     h264_mjpeg_only.duplex_mask = 0x02U;
     memset(&pf, 0, sizeof pf);
     live_profile_scenes(&pf, h264_mjpeg_only);
-    assert(pf.call.up_video == XIAOTAI_CLOUD_SERVICE_CODEC_H264 &&
-           pf.call.down_video == XIAOTAI_CLOUD_SERVICE_CODEC_MJPEG);
+    assert(pf.call.up_video == XIAOTAI_CLOUD_SERVICE_CODEC_NONE &&
+           pf.call.down_video == XIAOTAI_CLOUD_SERVICE_CODEC_NONE);
 
     /* 8. pending_dial lease-retry path for both device call (!wechat) and WeChat call (wechat):
      *    block passive listener teardown so lease is deferred into pending_dial, then release
@@ -10205,7 +10205,7 @@ static void test_issue_160_device_call_duplex_mjpeg(void)
     {
         const xiaotai_ui_binding_t bound = {.state = XIAOTAI_UI_BOUND, .generation = 1U};
 
-        /* 8a. Device call pending_dial retry -> (MJPEG, MJPEG) + stream 11 + H264_LIVE + 0x1105 == 0. */
+        /* 8a. Device call pending_dial retry -> audio only. */
         memset(&g_live_asm, 0, sizeof g_live_asm);
         boot_with_pump(2000U, 2000U, &pump);
         test_caps = full_caps;
@@ -10233,9 +10233,9 @@ static void test_issue_160_device_call_duplex_mjpeg(void)
         assert(xiaotai_live_feed_call_signal(&ans) == XIAOTAI_OK);
         feed_wire(g_cloud.last_rtc_gen, 0x2000, "{\"room_id\":\"out-room-1\"}");
         assert(snap_now().call.state == XIAOTAI_UI_CALL_TALKING);
-        assert(g_media.prepared == XIAOTAI_VIDEO_MJPEG && g_media.down == XIAOTAI_VIDEO_MJPEG);
+        assert(g_media.prepared == XIAOTAI_VIDEO_OFF && g_media.down == XIAOTAI_VIDEO_OFF);
         assert(g_media.last_profile == XIAOTAI_H264_LIVE);
-        assert(sub_video == LIVE_VIDEO_STREAM_CAMERA && g_cloud.rtc_cmd_calls == 0U);
+        assert(sub_video == 0U && g_cloud.rtc_cmd_calls == 0U);
         view_post(XIAOTAI_UI_HANGUP, snap_now().call.generation);
         xiaotai_live_reset();
 
@@ -10277,7 +10277,7 @@ static void test_issue_160_device_call_duplex_mjpeg(void)
     }
 
     /* 9. Camera-less recv-only screen board (up_mask=0, down_mask=H264|MJPEG, screen=800x480):
-     *    verify wechat prefers H264 downlink while !wechat (device call) prefers MJPEG downlink. */
+     *    verify wechat prefers H264 downlink while device calls ignore video. */
     const xiaotai_media_video_capabilities_t recv_both = {
         .up_mask = 0U,
         .down_mask = (1U << XIAOTAI_VIDEO_H264) | (1U << XIAOTAI_VIDEO_MJPEG),
@@ -10292,7 +10292,7 @@ static void test_issue_160_device_call_duplex_mjpeg(void)
     assert(pf.voip.up_video == XIAOTAI_CLOUD_SERVICE_CODEC_NONE &&
            pf.voip.down_video == XIAOTAI_CLOUD_SERVICE_CODEC_H264);
     assert(pf.call.up_video == XIAOTAI_CLOUD_SERVICE_CODEC_NONE &&
-           pf.call.down_video == XIAOTAI_CLOUD_SERVICE_CODEC_MJPEG);
+           pf.call.down_video == XIAOTAI_CLOUD_SERVICE_CODEC_NONE);
 
     /* 9a. Incoming WeChat video on recv-only screen board -> down=H264 + stream 1 + 0x1105. */
     memset(&g_live_asm, 0, sizeof g_live_asm);
@@ -10309,7 +10309,7 @@ static void test_issue_160_device_call_duplex_mjpeg(void)
     assert(sub_video == 1U && g_cloud.rtc_cmd_calls == 1U && g_cloud.last_cmd_word == ((1U << 16) | 0x1105U));
     closed_event(g_cloud.last_rtc_gen);
 
-    /* 9b. Incoming device video on recv-only screen board -> down=MJPEG + stream 11 + 0x2000 (0x1105 == 0). */
+    /* 9b. Incoming device video on recv-only screen board -> audio only. */
     memset(&g_live_asm, 0, sizeof g_live_asm);
     boot_with_pump(600, 600, &pump);
     test_caps = recv_both;
@@ -10320,10 +10320,10 @@ static void test_issue_160_device_call_duplex_mjpeg(void)
     view_post(XIAOTAI_UI_ANSWER, snap_now().call.generation);
     feed_wire(g_cloud.last_rtc_gen, 0x2000, "{\"room_id\":\"in-room-mjpeg\"}");
     assert(snap_now().call.state == XIAOTAI_UI_CALL_TALKING);
-    assert(snap_now().call.video == 0U && snap_now().call_video_dir == XIAOTAI_UI_CALL_VIDEO_RECVONLY);
-    assert(g_media.prepared == XIAOTAI_VIDEO_OFF && g_media.down == XIAOTAI_VIDEO_MJPEG);
+    assert(snap_now().call.video == 0U && snap_now().call_video_dir == XIAOTAI_UI_CALL_VIDEO_NONE);
+    assert(g_media.prepared == XIAOTAI_VIDEO_OFF && g_media.down == XIAOTAI_VIDEO_OFF);
     assert(g_media.last_profile == XIAOTAI_H264_LIVE);
-    assert(sub_video == LIVE_VIDEO_STREAM_CAMERA);
+    assert(sub_video == 0U);
     assert(g_cloud.rtc_cmd_calls == 1U && g_cloud.last_cmd_word == 0x2000U);
     closed_event(g_cloud.last_rtc_gen);
 }
@@ -10483,7 +10483,7 @@ int main(int argc, char **argv)
     if (!only || !strcmp(only, "b2_2_c2_p1_2")) test_b2_2_c2_p1_2_ai_stop_holds_lease_until_end_and_idle();
     if (!only || !strcmp(only, "v3_contract")) test_v3_contract_actions_and_subviews();
     if (!only || !strcmp(only, "wx_0x1105")) test_wechat_video_0x1105_and_voip_profile();
-    if (!only || !strcmp(only, "duplex_mjpeg")) test_issue_160_device_call_duplex_mjpeg();
+    if (!only || !strcmp(only, "duplex_mjpeg")) test_device_call_audio_only();
     if (!only || !strcmp(only, "room_members")) test_room_member_storage();
     if (!only) {
         assert(atomic_load(&s_live_ai_io_task_creates) > 0U);
