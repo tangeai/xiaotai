@@ -144,11 +144,10 @@ typedef struct {
 } live_left_out_t;
 
 typedef struct {
-    xiaotai_cloud_service_voip_contact contact; /* legacy fallback only; zero when opaque_ref is used */
     xiaotai_cloud_service_wechat_ref opaque_ref;
     char id[65];
     char display_name[65];
-    bool has_voip_route;
+    bool legacy_first; /* Only the original first row may use first_wechat. */
     bool has_opaque_ref;
     bool video_capable;
 } live_wechat_entry_t;

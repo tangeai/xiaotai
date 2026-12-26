@@ -1566,15 +1566,11 @@ void live_sess_continue_dial_with_lease_owner(uint64_t gen, uint64_t book_gen, u
             if (w->has_opaque_ref) {
                 opaque_ref = w->opaque_ref;
                 use_opaque_ref = true;
-            } else if (w->has_voip_route) {
-                contact = w->contact;
-                use_legacy_contact = true;
-            } else if (index == 0U && g_live.has_wechat) {
+            } else if (w->legacy_first) {
                 contact = g_live.first_wechat;
                 use_legacy_contact = true;
             }
-            live_copy_utf8(peer_name, sizeof peer_name,
-                           w->display_name[0] ? w->display_name : w->contact.name);
+            live_copy_utf8(peer_name, sizeof peer_name, w->display_name);
         } else if (index == 0U && g_live.has_wechat) {
             contact = g_live.first_wechat;
             use_legacy_contact = true;
@@ -1599,6 +1595,7 @@ void live_sess_continue_dial_with_lease_owner(uint64_t gen, uint64_t book_gen, u
     live_lock_release();
 
     if (cancel_busy) {
+        xiaotai_live_wipe(&contact, sizeof contact);
         live_sess_lease_release_owner(&g_live.call_lease);
         live_sess_publish_dial_failure(gen);
         return;
@@ -1738,8 +1735,7 @@ void live_sess_start_dial_owner(uint64_t book_gen, uint16_t index, uint8_t actio
         const live_device_entry_t *device = &g_live.devices[index];
         peer = device->name[0] ? device->name : device->id;
     } else if (index < g_live.wechat_entry_count) {
-        const live_wechat_entry_t *entry = &g_live.wechats[index];
-        peer = entry->display_name[0] ? entry->display_name : entry->contact.name;
+        peer = g_live.wechats[index].display_name;
     } else {
         peer = g_live.first_wechat.name;
     }
