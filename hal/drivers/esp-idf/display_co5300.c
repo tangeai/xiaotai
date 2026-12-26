@@ -4,8 +4,7 @@
  * frames each command for quad SPI); the touch controller is read directly
  * over I2C (CST92xx: report at 0xD000, acknowledged by writing 0xAB back;
  * CST820: report at 0x02, not acknowledged).
- * present() returns once the panel IO reports the colour transfer done, so
- * the caller may reuse its buffer. */
+ * DMA reads only a private strip, including the initial black clear. */
 #include "xiaotai/drivers/display_co5300.h"
 
 #include <stdio.h>
@@ -30,7 +29,7 @@
 #define CST820_REPORT 0x02u   /* finger count, X high, X low, Y high, Y low */
 #define CST820_AUTO_SLEEP 0xfeu  /* non-zero: no automatic standby */
 #define TRANSFER_TIMEOUT_MS 1000
-#define CLEAR_ROWS 16u
+#define STRIP_PIXELS 2048u  /* 4 KiB, or two rows if wider */
 
 typedef struct {
     xiaotai_display_t part;
@@ -42,6 +41,8 @@ typedef struct {
     esp_lcd_panel_handle_t panel;
     i2c_master_dev_handle_t touch;
     SemaphoreHandle_t done;
+    uint8_t *strip;
+    bool pending;
     xiaotai_err_t touch_error;
     uint32_t transfers, timeouts, refused, touch_reads, touch_errors;
 } co5300_t;
@@ -67,54 +68,51 @@ static bool on_transfer_done(esp_lcd_panel_io_handle_t io, esp_lcd_panel_io_even
     return woken == pdTRUE;
 }
 
-static void close_all(co5300_t *d)
+/* Panel commands and IO deletion can wait indefinitely for queued SPI.
+ * A timed-out draw owns the strip and IO until its one completion arrives. */
+static bool idle(co5300_t *d)
 {
-    if (d->touch) (void)xiaotai_i2c_bus_esp_rm_device(d->config.touch_bus, d->touch);
-    if (d->panel) esp_lcd_panel_del(d->panel);
-    if (d->io) esp_lcd_panel_io_del(d->io);
-    if (d->bus_ready) spi_bus_free(d->config.spi_host);
-    d->touch = NULL;
-    d->panel = NULL;
-    d->io = NULL;
-    d->bus_ready = false;
+    if (d->pending && xSemaphoreTake(d->done, 0) != pdTRUE) return false;
+    d->pending = false;
+    return true;
 }
 
-/* One area, rows at a time, each waited for. */
-static xiaotai_err_t draw(co5300_t *d, const xiaotai_rect_t *area, const uint8_t *pixels, bool repeat)
+/* Retry an interrupted rollback on the next open, before creating any
+ * replacement handles. Never tear down the IO from its ISR. */
+static xiaotai_err_t close_all(co5300_t *d)
 {
-    for (uint16_t y = 0; y < area->height; y = (uint16_t)(y + d->rows)) {
+    if (!idle(d)) return XIAOTAI_ERR_TIMEOUT;
+    if (d->touch) (void)xiaotai_i2c_bus_esp_rm_device(d->config.touch_bus, d->touch);
+    d->touch = NULL;
+    if (d->panel && esp_lcd_panel_del(d->panel) != ESP_OK) return XIAOTAI_FAIL;
+    d->panel = NULL;
+    if (d->io && esp_lcd_panel_io_del(d->io) != ESP_OK) return XIAOTAI_FAIL;
+    d->io = NULL;
+    if (d->bus_ready && spi_bus_free(d->config.spi_host) != ESP_OK) return XIAOTAI_FAIL;
+    d->bus_ready = false;
+    xiaotai_mem_free(d->strip);
+    d->strip = NULL;
+    return XIAOTAI_OK;
+}
+
+/* NULL pixels only for the opening clear, using the freshly zeroed strip. */
+static xiaotai_err_t draw(co5300_t *d, const xiaotai_rect_t *area, const uint8_t *pixels)
+{
+    if (!idle(d)) return XIAOTAI_ERR_TIMEOUT;
+    for (uint32_t y = 0; y < area->height; y += d->rows) {
         const uint16_t n = (uint16_t)(area->height - y < d->rows ? area->height - y : d->rows);
-        xSemaphoreTake(d->done, 0);
-        const uint8_t *source = repeat ? pixels : pixels + (size_t)y * area->width * 2u;
+        if (pixels) memcpy(d->strip, pixels + (size_t)y * area->width * 2u, (size_t)n * area->width * 2u);
         const esp_err_t err = esp_lcd_panel_draw_bitmap(d->panel, area->x, area->y + y, area->x + area->width,
-                                                       area->y + y + n, source);
+                                                       area->y + y + n, d->strip);
         if (err != ESP_OK) return from_esp(err);
         ++d->transfers;
         if (xSemaphoreTake(d->done, pdMS_TO_TICKS(TRANSFER_TIMEOUT_MS)) != pdTRUE) {
+            d->pending = true;
             ++d->timeouts;
             return XIAOTAI_ERR_TIMEOUT;
         }
     }
     return XIAOTAI_OK;
-}
-
-/* Black over the whole frame, CLEAR_ROWS (even) at a time from one zeroed strip. */
-static xiaotai_err_t clear(co5300_t *d)
-{
-    const uint16_t rows = d->rows < CLEAR_ROWS ? d->rows : CLEAR_ROWS;
-    uint8_t *black = xiaotai_mem_calloc(XIAOTAI_MEM_DMA, 1, (size_t)d->config.width * rows * 2u);
-    if (!black) return XIAOTAI_ERR_NO_MEM;
-    const uint16_t keep = d->rows;
-    d->rows = rows;
-    xiaotai_err_t err = XIAOTAI_OK;
-    for (uint16_t y = 0; err == XIAOTAI_OK && y < d->config.height; y = (uint16_t)(y + rows)) {
-        const uint16_t n = (uint16_t)(d->config.height - y < rows ? d->config.height - y : rows);
-        const xiaotai_rect_t strip = {0, y, d->config.width, n};
-        err = draw(d, &strip, black, true);
-    }
-    d->rows = keep;
-    xiaotai_mem_free(black);
-    return err;
 }
 
 static xiaotai_err_t touch_read(co5300_t *d, const uint8_t *reg, size_t reg_size, uint8_t *data, size_t size)
@@ -175,11 +173,16 @@ static xiaotai_err_t display_open(void *self, xiaotai_display_handles_t *handles
 {
     co5300_t *d = self;
     const xiaotai_display_co5300_config_t *c = &d->config;
+    if (d->open && !idle(d)) return XIAOTAI_ERR_TIMEOUT;
     if (!d->open) {
+        if (d->bus_ready) {
+            const xiaotai_err_t rollback = close_all(d);
+            if (rollback != XIAOTAI_OK) return rollback;
+        }
         const spi_bus_config_t bus = {
             .sclk_io_num = c->sclk_pin, .data0_io_num = c->data_pins[0], .data1_io_num = c->data_pins[1],
             .data2_io_num = c->data_pins[2], .data3_io_num = c->data_pins[3],
-            .max_transfer_sz = (int)((size_t)c->width * d->rows * 2u),
+            .max_transfer_sz = (int)(d->part.desc.transfer_pixels * 2u),
         };
         esp_err_t err = spi_bus_initialize(c->spi_host, &bus, SPI_DMA_CH_AUTO);
         d->bus_ready = err == ESP_OK;
@@ -205,11 +208,15 @@ static xiaotai_err_t display_open(void *self, xiaotai_display_handles_t *handles
         if (err == ESP_OK) err = esp_lcd_panel_init(d->panel);
         if (err == ESP_OK && c->gap_x) err = esp_lcd_panel_set_gap(d->panel, c->gap_x, 0);
         xiaotai_err_t result = from_esp(err);
-        if (result == XIAOTAI_OK) result = clear(d);
+        if (result == XIAOTAI_OK) {
+            const xiaotai_rect_t frame = {0, 0, c->width, c->height};
+            d->strip = xiaotai_mem_calloc(XIAOTAI_MEM_DMA, (size_t)c->width * d->rows, 2u);
+            result = d->strip ? draw(d, &frame, NULL) : XIAOTAI_ERR_NO_MEM;
+        }
         if (result == XIAOTAI_OK) result = from_esp(esp_lcd_panel_disp_on_off(d->panel, true));
         if (result == XIAOTAI_OK && c->touch_bus) result = d->touch_error = open_touch(d);
         if (result != XIAOTAI_OK) {
-            close_all(d);
+            (void)close_all(d);
             return result;
         }
         d->open = true;
@@ -228,6 +235,7 @@ static xiaotai_err_t display_set_backlight(void *self, uint8_t percent)
     co5300_t *d = self;
     if (!d->open) return XIAOTAI_ERR_INVALID_STATE;
     if (percent > 100) return XIAOTAI_ERR_INVALID_ARG;
+    if (!idle(d)) return XIAOTAI_ERR_TIMEOUT;
     esp_err_t err = ESP_OK;
     if (!percent) {
         err = esp_lcd_panel_disp_on_off(d->panel, false);
@@ -251,7 +259,7 @@ static xiaotai_err_t display_present(void *self, const xiaotai_rect_t *area, con
         ++d->refused;
         return XIAOTAI_ERR_INVALID_ARG;
     }
-    return draw(d, area, pixels, false);
+    return draw(d, area, pixels);
 }
 
 static xiaotai_err_t display_read_touch(void *self, xiaotai_touch_point_t *points, size_t capacity, size_t *count)
@@ -304,13 +312,16 @@ xiaotai_err_t xiaotai_display_co5300_create(const xiaotai_display_co5300_config_
                                             .delay_ms = c->delay_ms};
     }
     d->config = *config;
-    d->rows = (uint16_t)((config->transfer_pixels / config->width) & ~1u);
-    if (d->rows > config->height) d->rows = config->height;
+    uint32_t rows = (config->transfer_pixels / config->width) & ~1u;
+    if (rows > config->height) rows = config->height;
+    const uint32_t strip_rows = (STRIP_PIXELS / config->width) & ~1u;
+    d->rows = (uint16_t)(strip_rows < rows ? strip_rows : rows);
+    if (!d->rows) d->rows = 2;
     d->part.desc = (xiaotai_display_desc_t){
         .width = config->width, .height = config->height,
         .pixel = XIAOTAI_PIXEL_RGB565, .touch = config->touch_bus != NULL, .render = XIAOTAI_RENDER_PARTIAL,
-        .buffer_align = 4, .transfer_pixels = (uint32_t)d->rows * config->width,
-        .flags = XIAOTAI_DISPLAY_SWAP_BYTES | XIAOTAI_DISPLAY_DMA_BUFFER |
+        .transfer_pixels = rows * config->width,
+        .flags = XIAOTAI_DISPLAY_SWAP_BYTES |
                  (config->switch_only ? 0 : XIAOTAI_DISPLAY_DIMMABLE) |
                  XIAOTAI_DISPLAY_EVEN_AREAS | XIAOTAI_DISPLAY_EVEN_ROWS,
     };

@@ -4,8 +4,8 @@
  * panel IO and the controller's esp_lcd driver the caller names (its own
  * power-on sequence); the touch controller is read directly over I2C (FT5x06 register
  * map: 0x02 number of points, then 6 bytes a point); the backlight is an
- * GPIO, LEDC PWM channel or board switch. present() returns once the panel IO reports the colour
- * transfer done, so the caller may reuse its buffer. */
+ * GPIO, LEDC PWM channel or board switch. DMA reads only a private strip,
+ * so even on timeout the caller may reuse its buffer. */
 #include "display_spi_lcd_esp.h"
 
 #include <stdio.h>
@@ -25,6 +25,7 @@
 #define TOUCH_DEFAULT_ADDRESS 0x38
 #define TOUCH_TIMEOUT_MS 50
 #define TRANSFER_TIMEOUT_MS 1000
+#define STRIP_PIXELS 2048u  /* 4 KiB, or one row if wider */
 #define BACKLIGHT_BITS LEDC_TIMER_10_BIT
 #define BACKLIGHT_FULL (1u << 10)
 
@@ -39,6 +40,9 @@ typedef struct {
     esp_lcd_panel_handle_t panel;
     i2c_master_dev_handle_t touch;
     SemaphoreHandle_t done;
+    uint8_t *strip;
+    uint32_t strip_pixels;
+    bool pending;
     uint8_t touch_chip, touch_vendor;
     xiaotai_err_t touch_error;
     uint32_t transfers, timeouts, touch_errors;
@@ -63,6 +67,15 @@ static bool on_transfer_done(esp_lcd_panel_io_handle_t io, esp_lcd_panel_io_even
     BaseType_t woken = pdFALSE;
     xSemaphoreGiveFromISR(((spi_lcd_t *)ctx)->done, &woken);
     return woken == pdTRUE;
+}
+
+/* Serialized engine, one outstanding draw. A timeout leaves its completion
+ * owed; never hand out the IO or submit another strip until it arrives. */
+static bool idle(spi_lcd_t *d)
+{
+    if (d->pending && xSemaphoreTake(d->done, 0) != pdTRUE) return false;
+    d->pending = false;
+    return true;
 }
 
 static xiaotai_err_t touch_read(spi_lcd_t *d, uint8_t reg, uint8_t *data, size_t size)
@@ -176,6 +189,7 @@ static xiaotai_err_t display_open(void *self, xiaotai_display_handles_t *handles
 {
     spi_lcd_t *d = self;
     const xiaotai_display_spi_lcd_config_t *c = &d->config;
+    if (!idle(d)) return XIAOTAI_ERR_TIMEOUT;
     if (!d->open) {
         const bool reset_after_select = d->init && c->cs_pin < 0 && c->reset_pin < 0;
         xiaotai_err_t result = open_backlight(d);
@@ -264,18 +278,25 @@ static xiaotai_err_t display_present(void *self, const xiaotai_rect_t *area, con
     const uint16_t width = d->part.desc.width, height = d->part.desc.height;
     if ((uint32_t)area->x + area->width > width || (uint32_t)area->y + area->height > height)
         return XIAOTAI_ERR_INVALID_ARG;
-    uint32_t rows = d->config.transfer_pixels / area->width;
+    const uint32_t rows = d->strip_pixels / area->width;
     if (!rows) return XIAOTAI_ERR_INVALID_ARG;
+    if (!idle(d)) return XIAOTAI_ERR_TIMEOUT;
+    /* Renderers that use only the native handles need no staging memory. */
+    if (!d->strip) {
+        d->strip = xiaotai_mem_calloc(XIAOTAI_MEM_DMA, d->strip_pixels, 2u);
+        if (!d->strip) return XIAOTAI_ERR_NO_MEM;
+    }
     const uint8_t *source = pixels;
     for (uint32_t y = 0; y < area->height; y += rows) {
         const uint32_t remaining = (uint32_t)(area->height - y);
         const uint16_t n = (uint16_t)(remaining < rows ? remaining : rows);
-        xSemaphoreTake(d->done, 0);
+        memcpy(d->strip, source + (size_t)y * area->width * 2u, (size_t)n * area->width * 2u);
         const esp_err_t err = esp_lcd_panel_draw_bitmap(d->panel, area->x, area->y + y, area->x + area->width,
-                                                       area->y + y + n, source + (size_t)y * area->width * 2u);
+                                                       area->y + y + n, d->strip);
         if (err != ESP_OK) return from_esp(err);
         ++d->transfers;
         if (xSemaphoreTake(d->done, pdMS_TO_TICKS(TRANSFER_TIMEOUT_MS)) != pdTRUE) {
+            d->pending = true;
             ++d->timeouts;
             return XIAOTAI_ERR_TIMEOUT;
         }
@@ -330,10 +351,12 @@ xiaotai_err_t xiaotai_display_spi_lcd_create(const xiaotai_display_spi_lcd_confi
         .width = config->swap_xy ? config->native_height : config->native_width,
         .height = config->swap_xy ? config->native_width : config->native_height,
         .pixel = XIAOTAI_PIXEL_RGB565, .touch = config->touch_bus != NULL, .render = XIAOTAI_RENDER_PARTIAL,
-        .buffer_align = 4, .transfer_pixels = config->transfer_pixels,
-        .flags = XIAOTAI_DISPLAY_SWAP_BYTES | XIAOTAI_DISPLAY_DMA_BUFFER |
+        .transfer_pixels = config->transfer_pixels,
+        .flags = XIAOTAI_DISPLAY_SWAP_BYTES |
                  (config->backlight_pin >= 0 && config->backlight_hz > 0u ? XIAOTAI_DISPLAY_DIMMABLE : 0u),
     };
+    d->strip_pixels = config->transfer_pixels < STRIP_PIXELS ? config->transfer_pixels : STRIP_PIXELS;
+    if (d->strip_pixels < d->part.desc.width) d->strip_pixels = d->part.desc.width;
     d->part.open = display_open;
     d->part.set_backlight = display_set_backlight;
     d->part.present = display_present;

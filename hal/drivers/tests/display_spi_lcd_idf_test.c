@@ -28,6 +28,7 @@
 #include "i2c_bus_esp.h"
 #include "xiaotai/port/mem.h"
 #include "xiaotai/port/os.h"
+#include "display_dma_idf.h"
 
 enum {
     EV_GPIO_CFG = 1,
@@ -75,12 +76,14 @@ static struct {
     bool fail_ext_cs;
     bool fail_touch;
     bool fail_light;
+    bool fail_dma;
     int fail_cmd;
     uint8_t commands[20];
     size_t sent;
     unsigned waits, draws;
     int last_y;
     const void *last_pixels;
+    void *strip;
 } s_hw;
 
 static void record(int ev)
@@ -105,23 +108,26 @@ static void reset_hw(void)
 
 void *xiaotai_mem_calloc(xiaotai_mem_kind_t kind, size_t count, size_t size)
 {
-    (void)kind;
-    return calloc(count, size);
+    if (kind == XIAOTAI_MEM_DMA && s_hw.fail_dma) return NULL;
+    void *block = calloc(count, size);
+    if (kind == XIAOTAI_MEM_DMA) {
+        assert(!s_hw.strip && count * size <= 4096);
+        s_hw.strip = block;
+    }
+    return block;
 }
 
-void xiaotai_mem_free(void *ptr) { free(ptr); }
+void xiaotai_mem_free(void *ptr)
+{
+    assert(!ptr || ptr != dma.pending);
+    if (ptr == s_hw.strip) s_hw.strip = NULL;
+    free(ptr);
+}
 uint32_t xiaotai_i2c_bus_hz(const xiaotai_i2c_bus_t *bus) { (void)bus; return 100000u; }
 void *xiaotai_i2c_bus_native(xiaotai_i2c_bus_t *bus) { return bus; }
 
 void vTaskDelay(unsigned ticks) { (void)ticks; }
 SemaphoreHandle_t xSemaphoreCreateBinary(void) { return (SemaphoreHandle_t)(uintptr_t)0x1001u; }
-BaseType_t xSemaphoreTake(SemaphoreHandle_t sem, unsigned ticks) { (void)sem; (void)ticks; return pdTRUE; }
-BaseType_t xSemaphoreGiveFromISR(SemaphoreHandle_t sem, BaseType_t *woken)
-{
-    (void)sem;
-    if (woken) *woken = pdFALSE;
-    return pdTRUE;
-}
 
 esp_err_t gpio_config(const gpio_config_t *config)
 {
@@ -204,8 +210,9 @@ esp_err_t esp_lcd_new_panel_io_spi(esp_lcd_spi_bus_handle_t bus, const esp_lcd_p
                                    esp_lcd_panel_io_handle_t *out)
 {
     (void)bus;
-    (void)config;
     *out = (esp_lcd_panel_io_handle_t)(uintptr_t)0x2001u;
+    dma.config = *config;
+    dma.io = *out;
     record(EV_IO_NEW);
     return ESP_OK;
 }
@@ -316,8 +323,7 @@ esp_err_t esp_lcd_panel_draw_bitmap(esp_lcd_panel_handle_t panel, int x0, int y0
     s_hw.last_pixels = color;
     (void)x1;
     (void)y1;
-    (void)color;
-    return ESP_OK;
+    return dma_submit(color);
 }
 
 esp_err_t i2c_master_bus_add_device(i2c_master_bus_handle_t bus, const i2c_device_config_t *config,
@@ -481,6 +487,9 @@ static void test_active_high_pwm_and_native_cs(void)
     reset_hw();
     xiaotai_display_spi_lcd_config_t cfg = base_config();
     cfg.cs_pin = 23;
+    cfg.native_width = 320;
+    cfg.native_height = 480;
+    cfg.transfer_pixels = 19200;
     cfg.backlight_pin = 28;
     cfg.backlight_active_low = false;
     cfg.backlight_hz = 5000u;
@@ -492,6 +501,7 @@ static void test_active_high_pwm_and_native_cs(void)
 
     assert(disp->open(disp->self, NULL) == XIAOTAI_OK);
     assert(s_hw.ext_cs_calls == 0);
+    test_dma_lifetime(disp, false);
     assert(s_hw.last_ledc_ch.flags.output_invert == 0u);
     assert(s_hw.last_ledc_ch.duty == 0u);
 
@@ -501,6 +511,7 @@ static void test_active_high_pwm_and_native_cs(void)
     assert(s_hw.last_duty == 512u);
     assert(disp->set_backlight(disp->self, 0u) == XIAOTAI_OK);
     assert(s_hw.last_duty == 0u);
+    xiaotai_mem_free(s_hw.strip);
     free(disp->self);
 
     /* Rollback on active-high PWM must stop at physical LOW (idle_level = 0) and never touch external CS. */
@@ -564,12 +575,17 @@ static void test_board_switch(void)
     /* One column on a panel with a >= 64K-pixel transfer budget. */
     const xiaotai_rect_t dot = {.width = 1, .height = 1};
     const uint16_t pixel = 0;
+    s_hw.fail_dma = true;
+    assert(d->present(d->self, &dot, &pixel) == XIAOTAI_ERR_NO_MEM && !s_hw.draws);
+    s_hw.fail_dma = false;
     assert(d->present(d->self, &dot, &pixel) == XIAOTAI_OK && s_hw.draws == 1);
+    test_dma_lifetime(d, false);
     assert(d->set_backlight(d->self, 1) == XIAOTAI_OK && s_hw.events[s_hw.count - 1] == EV_LIGHT_ON);
     assert(d->set_backlight(d->self, 0) == XIAOTAI_OK && s_hw.events[s_hw.count - 1] == EV_LIGHT_OFF);
     s_hw.fail_light = true;
     assert(d->set_backlight(d->self, 100) == XIAOTAI_ERR_TIMEOUT);
     assert(d->set_backlight(d->self, 101) == XIAOTAI_ERR_INVALID_ARG);
+    xiaotai_mem_free(s_hw.strip);
     free(d->self);
 }
 
@@ -622,15 +638,18 @@ static void test_ili9342c(void)
     assert(find_event(EV_PANEL_DISP_ON) > find_event(EV_PANEL_MIRROR) && find_event(EV_LIGHT_ON) < 0);
     assert(d->open(d->self, NULL) == XIAOTAI_OK && s_hw.sent == sizeof(init));
     uint16_t pixels[480] = {0};
+    pixels[240] = 0xabcd;
     xiaotai_rect_t area = {.y = 318, .width = 240, .height = 2};
     assert(d->present(d->self, &area, pixels) == XIAOTAI_OK);
-    assert(s_hw.draws == 2 && s_hw.last_y == 319 && s_hw.last_pixels == pixels + 240);
+    assert(s_hw.draws == 2 && s_hw.last_y == 319 && !memcmp(s_hw.last_pixels, pixels + 240, 480));
     ++area.y;
     assert(d->present(d->self, &area, pixels) == XIAOTAI_ERR_INVALID_ARG && s_hw.draws == 2);
     assert(d->set_backlight(d->self, 100) == XIAOTAI_OK && find_event(EV_LIGHT_ON) > 0);
     bool reported = false;
     xiaotai_display_ili9342c_report(d, check_report, &reported);
     assert(reported);
+    test_dma_lifetime(d, false);
+    xiaotai_mem_free(s_hw.strip);
     free(d->self);
 
     reset_hw();
@@ -649,11 +668,11 @@ static void test_ili9342c(void)
 
 int main(void)
 {
+    test_active_high_pwm_and_native_cs();
     test_board_switch();
     test_ili9342c();
     test_active_low_gpio_and_ext_cs_sequence();
     test_active_low_pwm_no_double_invert();
-    test_active_high_pwm_and_native_cs();
     test_ext_cs_failure_skips_panel_init();
     return 0;
 }
