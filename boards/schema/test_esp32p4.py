@@ -295,7 +295,20 @@ class P4Wiring(unittest.TestCase):
                 self.validator.validate(board)
 
     def test_coprocessors_rejected_in_schema_v1(self):
-        v1_board = read(HERE.parent / "lckfb/esp32s3/board.json")
+        # Keep the v1 contract covered even after all registered boards migrate to v2.
+        v1_board = {
+            "schema_version": 1, "id": "schema-v1-test", "vendor": "Test",
+            "model": "Legacy", "revision": None, "platform": "esp-idf",
+            "target": "esp32s3", "sdk": {"name": "ESP-IDF", "version": "6.1.1"},
+            "project_dir": "firmware/esp-idf/schema-v1-test",
+            "resources": {"flash_bytes": 8 << 20, "psram_bytes": 0},
+            "capabilities": ["buttons"],
+            "variants": [{
+                "name": "default", "default": True,
+                "interaction_profile": "headless-key", "layout_profile": "none",
+            }],
+            "migration": {"stage": "legacy-project"},
+        }
         self.assertEqual(v1_board["schema_version"], 1)
         self.validator.validate(v1_board)
         v1_board["coprocessors"] = {"c6": self._c6_coprocessor()}
