@@ -437,6 +437,9 @@ static void cloud_replay(void)
     CHECK(xiaotai_call_configure(NULL) == XIAOTAI_ERR_INVALID_STATE);
     CHECK(xiaotai_intercom_configure(NULL) == XIAOTAI_ERR_INVALID_STATE);
     CHECK(!xiaotai_framework_start(&s_framework));
+    CHECK(xiaotai_call_configure_cloud(&call) == XIAOTAI_ERR_INVALID_STATE);
+    CHECK(xiaotai_intercom_configure_cloud(&room_cfg) == XIAOTAI_ERR_INVALID_STATE);
+    CHECK(xiaotai_intercom_join_ref("family", NULL) == XIAOTAI_ERR_INVALID_ARG);
     CHECK(!run(do_join_ref));
     wait_count(&starts, 1);
     const uint64_t first = generation;
@@ -455,6 +458,8 @@ static void cloud_replay(void)
     CHECK(room()->linked && room()->links == 1);
     CHECK(!run(do_press));
     wait_count(&mics, 1);
+    CHECK(!run(do_release));
+    wait_count(&mics, 2);
     CHECK(!run(do_leave));
     CHECK(!run(do_dial_ref));
     wait_count(&starts, 2);
@@ -471,6 +476,7 @@ static void cloud_replay(void)
     state(second, XIAOTAI_CLOUD_SERVICE_RTC_CLOSED);
     on_owner(read_status);
     CHECK(s_call.last_end == XIAOTAI_CALL_END_PEER_REJECT && s_call.ended == 1);
+    expected_mode = XIAOTAI_CLOUD_SERVICE_RTC_LISTEN;
     CHECK(!run(do_listen));
     wait_count(&starts, 3);
     state(generation, XIAOTAI_CLOUD_SERVICE_RTC_READY);
@@ -480,6 +486,7 @@ static void cloud_replay(void)
     state(generation, XIAOTAI_CLOUD_SERVICE_RTC_ENDED);
     on_owner(read_status);
     CHECK(s_call.last_end == XIAOTAI_CALL_END_NETWORK && s_call.ended == 2);
+    expected_mode = XIAOTAI_CLOUD_SERVICE_RTC_DIAL;
     reject_connect = true;
     CHECK(!run(do_dial_ref));
     wait_count(&starts, 4);
@@ -488,7 +495,28 @@ static void cloud_replay(void)
     on_owner(read_status);
     CHECK(connects == 3 && s_call.state == XIAOTAI_CALL_IDLE && s_call.ended == 3);
     CHECK(s_call.last_end == XIAOTAI_CALL_END_FAILED);
+    CHECK(!s_call.stale_events); /* room events belong to another subscriber */
+    reject_connect = false;
+    CHECK(!run(do_join_ref));
+    wait_count(&starts, 5);
+    state(generation, XIAOTAI_CLOUD_SERVICE_RTC_READY);
+    wait_count(&connects, 4);
+    state(generation, XIAOTAI_CLOUD_SERVICE_RTC_CONNECTED);
+    wait_count(&joins, 2);
+    /* Reset while joined. The borrowed session expires at reset return. */
     xiaotai_framework_reset();
+    released = true;
+    CHECK(drains == 15 && leaves == 2);
+    CHECK(!xiaotai_call_configure_cloud(&call));
+    CHECK(!xiaotai_intercom_configure_cloud(&room_cfg));
+    CHECK(!xiaotai_framework_start(&s_framework));
+    released = false;
+    CHECK(!run(do_dial_ref));
+    wait_count(&starts, 6);
+    /* Reset before READY must not submit connect or keep the slot busy. */
+    xiaotai_framework_reset();
+    released = true;
+    CHECK(drains == 18 && connects == 4);
 }
 
 int main(void)

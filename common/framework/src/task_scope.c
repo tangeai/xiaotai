@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "xiaotai/task_scope.h"
+#include "internal.h"
 #include "xiaotai/port/atomic.h"
 #include "xiaotai/port/mem.h"
 
@@ -9,8 +10,14 @@ struct xiaotai_task_scope {
     void *storage;
     xiaotai_signal_t returned;
     atomic_bool done;
+    xiaotai_task_scope_t **owner_slot;
+    xiaotai_task_scope_t *next;
     bool signaled; /* accessed only by the serialized waiter */
 };
+
+/* Owner-launched scopes have a module-lifetime slot. Only the framework
+ * owner touches this list until teardown takes over after owner exit. */
+static xiaotai_task_scope_t *owner_scopes;
 
 static void run(void *opaque)
 {
@@ -48,6 +55,11 @@ xiaotai_err_t xiaotai_scope_start(xiaotai_task_scope_t **slot, const xiaotai_tas
         wrapped.arg = s;
         rc = xiaotai_task_create(&wrapped, &task);
         if (!rc) {
+            if (xiaotai_on_owner()) {
+                s->owner_slot = slot;
+                s->next = owner_scopes;
+                owner_scopes = s;
+            }
             *slot = s;
             return XIAOTAI_OK;
         }
@@ -74,8 +86,21 @@ xiaotai_err_t xiaotai_scope_wait(xiaotai_task_scope_t **slot, uint32_t timeout_m
             xiaotai_delay_ms(1);
         }
     }
+    if (s->owner_slot) {
+        xiaotai_task_scope_t **cursor = &owner_scopes;
+        while (*cursor != s) cursor = &(*cursor)->next;
+        *cursor = s->next;
+    }
     xiaotai_signal_deinit(&s->returned);
     xiaotai_mem_free(s->storage);
     *slot = NULL;
     return XIAOTAI_OK;
+}
+
+void fw_scopes_reset(void)
+{
+    while (owner_scopes) {
+        /* A timed-out wait retains the slot. Do not free its payload early. */
+        (void)xiaotai_scope_wait(owner_scopes->owner_slot, 100);
+    }
 }

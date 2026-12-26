@@ -10388,6 +10388,9 @@ static void test_device_call_audio_only(void)
         g_cloud.auto_rtc_connect = true;
         g_cloud.rtc_idle_err = XIAOTAI_OK;
         for (unsigned i = 0U; i < 200U && snap_now().call.state != XIAOTAI_UI_CALL_DIALING; ++i) xiaotai_delay_ms(5U);
+        /* DIALING precedes the worker publishing the new RTC generation.
+         * Wait for that publication before injecting the peer response. */
+        settle();
         assert(snap_now().call.state == XIAOTAI_UI_CALL_DIALING);
         assert(xiaotai_live_feed_call_signal(&ans) == XIAOTAI_OK);
         feed_wire(g_cloud.last_rtc_gen, 0x2000, "{\"room_id\":\"out-room-1\"}");
@@ -10422,6 +10425,9 @@ static void test_device_call_audio_only(void)
         g_cloud.auto_rtc_connect = true;
         g_cloud.rtc_idle_err = XIAOTAI_OK;
         for (unsigned i = 0U; i < 200U && snap_now().call.state != XIAOTAI_UI_CALL_DIALING; ++i) xiaotai_delay_ms(5U);
+        /* DIALING precedes the worker publishing the new RTC generation.
+         * Wait for that publication before injecting the peer response. */
+        settle();
         assert(snap_now().call.state == XIAOTAI_UI_CALL_DIALING);
         assert(wx_dir == XIAOTAI_CLOUD_SERVICE_VOIP_SENDRECV);
         wx_reply(XIAOTAI_CLOUD_SERVICE_VOIP_ANSWERED, wx_attempt, 73U, true);

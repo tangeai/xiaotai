@@ -39,6 +39,7 @@ static struct {
     /* Owner task. */
     bool running;
     cloud_link link;
+    uint64_t retired_generation;
     xiaotai_cloud_service_rtc_end_reason reason;
     xiaotai_call_status_t status;
     uint32_t next_session;
@@ -156,6 +157,7 @@ static void finish(xiaotai_call_end_t reason)
     cancel_ring();
     /* Nothing reaches audio_out after this: late frames count as dropped. */
     if (xiaotai_media_bridge_close(&s.media)) ++s.status.media_closes;
+    if (s.link.generation) s.retired_generation = s.link.generation;
     cloud_link_end(&s.link);
     if (s.sim) {
         s.sim->live = 0;
@@ -219,7 +221,12 @@ static void on_rtc(const xiaotai_event_t *event, void *ctx)
     const xiaotai_cloud_service_rtc_event *ev = event->data;
     if (event->size != sizeof *ev) return;
     if (!s.link.generation || ev->generation != s.link.generation) {
-        if (s.status.session) ++s.status.stale_events;
+        /* The bus also carries room, view and AI generations. Only count
+         * a late result for a link which this module actually owned. */
+        if (ev->generation && ev->generation == s.retired_generation) {
+            if (s.status.session) ++s.status.stale_events;
+            if (ev->state == RTC(ENDED) || ev->state == RTC(CLOSED)) s.retired_generation = 0;
+        }
         return;
     }
     switch (ev->state) {
@@ -240,9 +247,11 @@ static void on_rtc(const xiaotai_event_t *event, void *ctx)
     case RTC(ENDED):
         if (!strcmp(event->name, LINK_FAILED)) finish(XIAOTAI_CALL_END_FAILED);
         else finish(end_of(s.reason, s.status.outgoing));
+        s.retired_generation = 0;
         break;
     case RTC(CLOSED):
         finish(XIAOTAI_CALL_END_NETWORK);
+        s.retired_generation = 0;
         break;
     }
 }
@@ -310,6 +319,7 @@ static xiaotai_err_t call_init(void)
 {
     s.running = true;
     s.link = (cloud_link){0};
+    s.retired_generation = 0;
     s.activity = s.ring_timer = s.retry_timer = s.poll_timer = 0;
     xiaotai_media_bridge_init(&s.media);
     s.outbox_head = s.outbox_count = 0;

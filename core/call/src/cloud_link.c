@@ -2,13 +2,8 @@
 /* One worker owns the sole connection. Owner callbacks publish desired state,
  * including cancellation while start, connect or room join is in flight. */
 #include "cloud_link.h"
-#include "xiaotai/port/os.h"
-#include <stdatomic.h>
-
-#define RTC(x) XIAOTAI_CLOUD_SERVICE_RTC_##x
-static xiaotai_critical_t lock;
-static bool initialized, running;
-static cloud_link desired;
+#include "xiaotai/task_scope.h"
+#include "xiaotai/port/atomic.h"
 
 uint64_t business_generation(uint64_t floor)
 {
@@ -19,6 +14,23 @@ uint64_t business_generation(uint64_t floor)
     } while (!atomic_compare_exchange_weak(&last, &old, next));
     return next;
 }
+
+#if defined(XIAOTAI_DESK_OFFLINE)
+/* The desk samples use cloud_sim exclusively; no network session exists. */
+xiaotai_err_t cloud_link_begin(cloud_link *link)
+{
+    (void)link;
+    return XIAOTAI_ERR_NOT_SUPPORTED;
+}
+
+void cloud_link_update(const cloud_link *link) { (void)link; }
+void cloud_link_end(cloud_link *link) { *link = (cloud_link){0}; }
+#else
+#define RTC(x) XIAOTAI_CLOUD_SERVICE_RTC_##x
+static xiaotai_critical_t lock;
+static bool initialized;
+static xiaotai_task_scope_t *scope;
+static cloud_link desired;
 
 static cloud_link snapshot(void)
 {
@@ -79,18 +91,21 @@ static void serve(cloud_link link)
 static void worker(void *arg)
 {
     (void)arg;
-    for (;;) {
-        xiaotai_critical_enter(&lock);
-        cloud_link link = desired;
-        if (!link.generation) running = false;
-        xiaotai_critical_exit(&lock);
-        if (!link.generation) break;
+    while (xiaotai_framework_active()) {
+        const cloud_link link = snapshot();
+        if (!link.generation) {
+            xiaotai_delay_ms(20);
+            continue;
+        }
         serve(link);
         xiaotai_critical_enter(&lock);
         if (desired.generation == link.generation) desired = (cloud_link){0};
         xiaotai_critical_exit(&lock);
     }
-    xiaotai_task_exit();
+    /* Reset has stopped the owner. Discard even a queued successor. */
+    xiaotai_critical_enter(&lock);
+    desired = (cloud_link){0};
+    xiaotai_critical_exit(&lock);
 }
 
 xiaotai_err_t cloud_link_begin(cloud_link *link)
@@ -105,16 +120,12 @@ xiaotai_err_t cloud_link_begin(cloud_link *link)
         return XIAOTAI_ERR_BUSY;
     }
     desired = *link;
-    bool launch = !running;
-    running = true;
     xiaotai_critical_exit(&lock);
-    if (!launch) return XIAOTAI_OK;
+    if (scope) return XIAOTAI_OK;
     const xiaotai_task_config_t cfg = {.name = "cloud_link", .entry = worker, .priority = 4,
         .core = XIAOTAI_CORE_ANY, .stack_bytes = 8192, .stack = XIAOTAI_MEM_INTERNAL};
-    xiaotai_task_t task;
-    xiaotai_err_t err = xiaotai_task_create(&cfg, &task);
+    xiaotai_err_t err = xiaotai_scope_start(&scope, &cfg);
     if (err) {
-        running = false;
         desired = (cloud_link){0};
     }
     return err;
@@ -141,3 +152,4 @@ void cloud_link_end(cloud_link *link)
     }
     *link = (cloud_link){0};
 }
+#endif

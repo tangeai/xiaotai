@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Windows 原生最小样例：先用 tools/generate_3_0_config.py 从样例的虚拟板和共享产品
 （products/companion/product.json）生成配置头，再用 zig cc 把 3.0 的
-port/host + port/win32 + common/framework、common/json、net/rtc（会话核心与回环后端）、core/media、core/call、
+port/host + port/win32 + common/framework、common/json、离线云服务回环、core/media、core/call、
 core/ai_chat、core/protocol、core/contacts、core/desk、core/bridge、app/desk_console 和样例编成一个 exe，按固定脚本核对输出：
 开头核对清单生成的产品、板和需求位，
 前 20 步和板子开机跑的 app/desk_console 自测相同，由真实 JSON 协议帧驱动（AI 字幕帧带情绪词与整句标记；
@@ -43,6 +43,8 @@ CLOUD = ROOT / "core" / "cloud"
 # 业务 HTTP API（net/api）只取请求与回环服务两个源文件：样例不联网，不带 HTTP 客户端
 API = ROOT / "net" / "api"
 API_SOURCES = [API / "src" / "api.c", API / "src" / "api_loopback.c"]
+# 两个离线样例保留旧公开头的搜索路径，云连接入口直接返回不支持。
+OFFLINE_FLAG = "-DXIAOTAI_DESK_OFFLINE=1"
 BRIDGE = ROOT / "core" / "bridge"
 JSON = ROOT / "common" / "json"
 RTC = ROOT / "net" / "rtc"
@@ -80,7 +82,7 @@ STEPS = [
     (CALL_FRAME + 'incoming","session":0,"peer":"second peer"}', "忙音"),
     # 通话的媒体（core/media）：16 kHz 合成音 → PCMA 8 kHz → 回环 → 解码升采样，25 帧收齐 0 丢
     ("media", "收 25/25 帧，丢 0"),
-    # 通话的视频（core/call → net/rtc 回环）：一帧 MJPEG 原样收回，缺 SOI、缺 EOI、过短三帧被拒（xiaotai/mjpeg.h）
+    # 通话的视频（core/call 离线回环）：一帧 MJPEG 原样收回，缺 SOI、缺 EOI、过短三帧被拒（xiaotai/mjpeg.h）
     ("video", "收 1/1 帧（22 字节），坏帧拒 3/3"),
     (CALL_FRAME + 'hangup","session":0}', "设备空闲"),
     ("media", "媒体不通"),
@@ -158,7 +160,7 @@ def sources() -> list[Path]:
     files = [PORT / "host" / f"{name}.c" for name in PORT_HOST]
     files += [PORT / "common" / f"{name}.c" for name in PORT_COMMON]
     files += sorted((FRAMEWORK / "src").glob("*.c")) + sorted((JSON / "src").glob("*.c"))
-    files += sorted((RTC / "src").glob("*.c")) + sorted((MEDIA / "src").glob("*.c"))
+    files += sorted((MEDIA / "src").glob("*.c"))
     files += sorted((CALL / "src").glob("*.c")) + sorted((AI_CHAT / "src").glob("*.c"))
     files += sorted((INTERCOM / "src").glob("*.c"))
     files += sorted((PROTOCOL / "src").glob("*.c")) + sorted((CONTACTS / "src").glob("*.c"))
@@ -170,7 +172,7 @@ def sources() -> list[Path]:
 
 
 def build(exe: Path) -> str | None:
-    command = [sys.executable, "-m", "ziglang", "cc", "-target", "x86_64-windows-gnu", "-std=gnu11", "-O1",
+    command = [sys.executable, "-m", "ziglang", "cc", "-target", "x86_64-windows-gnu", OFFLINE_FLAG, "-std=gnu11", "-O1",
                "-Wall", "-Werror", "-Wno-unused-function", "-DXIAOTAI_CLOCK_TEST_CONTROLS=1",
                *[f"-I{path}" for path in INCLUDES], "-include", "xiaotai_win32_compat.h",
                *map(str, sources()), "-o", str(exe)]

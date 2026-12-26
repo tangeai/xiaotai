@@ -117,7 +117,7 @@ endif()")
     REQUIRES xiaotai_port
 )")
 
-    _xt_prefix(_srcs "${repo_root}/common/framework" src/framework.c src/settings.c src/commands.c)
+    _xt_prefix(_srcs "${repo_root}/common/framework" src/framework.c src/settings.c src/commands.c src/task_scope.c)
     _xt_prefix(_incs "${repo_root}/common/framework" include)
     _xt_prefix(_priv "${repo_root}/common/framework" src internal)
     _xt_write_component("${comp_root}" "xiaotai_framework"
@@ -298,13 +298,13 @@ endif()")
     REQUIRES xiaotai_json xiaotai_port
 )")
 
-    _xt_prefix(_srcs "${repo_root}/core/call" src/call.c)
-    _xt_prefix(_incs "${repo_root}/core/call" include)
+    _xt_prefix(_srcs "${repo_root}/core/call" src/call.c src/cloud_link.c src/cloud_sim.c)
+    _xt_prefix(_incs "${repo_root}/core/call" include "${repo_root}/net/rtc/include")
     _xt_write_component("${comp_root}" "xiaotai_call"
         "armino_component_register(
     SRCS ${_srcs}
     INCLUDE_DIRS ${_incs}
-    REQUIRES xiaotai_framework xiaotai_port xiaotai_rtc xiaotai_media
+    REQUIRES xiaotai_framework xiaotai_port xiaotai_api xiaotai_media
 )")
 
     _xt_prefix(_srcs "${repo_root}/core/ai_chat" src/ai_chat.c src/ai_wire.c)
@@ -317,12 +317,12 @@ endif()")
 )")
 
     _xt_prefix(_srcs "${repo_root}/core/intercom" src/intercom.c)
-    _xt_prefix(_incs "${repo_root}/core/intercom" include)
+    _xt_prefix(_incs "${repo_root}/core/intercom" include "${repo_root}/net/rtc/include")
     _xt_write_component("${comp_root}" "xiaotai_intercom"
         "armino_component_register(
     SRCS ${_srcs}
     INCLUDE_DIRS ${_incs}
-    REQUIRES xiaotai_framework xiaotai_port xiaotai_rtc xiaotai_media
+    REQUIRES xiaotai_framework xiaotai_port xiaotai_api xiaotai_call xiaotai_media
 )")
 
     _xt_prefix(_srcs "${repo_root}/core/desk"
@@ -336,7 +336,7 @@ endif()")
     INCLUDE_DIRS ${_incs}
     REQUIRES xiaotai_framework xiaotai_port xiaotai_call xiaotai_ai_chat
              xiaotai_intercom xiaotai_protocol xiaotai_contacts xiaotai_media
-             xiaotai_rtc xiaotai_api
+             xiaotai_api
 )")
 
     _xt_prefix(_srcs "${repo_root}/core/bridge" src/bridge.c)

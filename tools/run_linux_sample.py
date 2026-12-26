@@ -3,7 +3,7 @@
 
 先用 tools/generate_3_0_config.py 从样例的虚拟板和共享产品清单（products/companion/product.json）
 生成配置头，再用系统的 C 编译器（cc，或 --cc / CC 指定）把 port/host（POSIX 线程、内存存储）+ port/common
-+ common/framework、common/json、net/rtc（会话核心与回环后端）、core/media、core/call、core/ai_chat、
++ common/framework、common/json、离线云服务回环、core/media、core/call、core/ai_chat、
 core/protocol、core/contacts、core/desk、core/bridge、app/desk_console 和样例编成一个程序，按与 Windows 样例同一份脚本核对输出
 （tools/run_win_sample.py 的 STEPS）：开头核对清单生成的产品、板和需求位，20 步由真实 JSON 协议帧驱动 AI 字幕
 与来电仲裁（含 PCMA 8k 媒体回环、畸形帧与未知情绪词被拒、设备档案帧），后 6 步核对实时状态。
@@ -34,12 +34,12 @@ MANIFEST = SAMPLE / "manifest"
 BOARD_ID = "linux-virtual-v3"
 PORT = ROOT / "port"
 # 与 Windows 样例相同的层；端口只用 port/host，不要 port/win32 的兼容头。
-LAYERS = (sample.FRAMEWORK, sample.JSON, sample.RTC, sample.MEDIA, sample.CALL, sample.AI_CHAT, sample.INTERCOM, sample.PROTOCOL,
+LAYERS = (sample.FRAMEWORK, sample.JSON, sample.MEDIA, sample.CALL, sample.AI_CHAT, sample.INTERCOM, sample.PROTOCOL,
           sample.CONTACTS, sample.CLOUD, sample.DESK, sample.BRIDGE, sample.CONSOLE)
 INCLUDES = [PORT / "include", PORT / "host" / "include", PORT / "common", sample.FRAMEWORK / "internal",
-            *[layer / "include" for layer in LAYERS], sample.API / "include", sample.AT_INCLUDE,
+            *[layer / "include" for layer in LAYERS], sample.API / "include", sample.RTC / "include", sample.AT_INCLUDE,
             SAMPLE / "generated"]
-FLAGS = ["-std=gnu11", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
+FLAGS = [sample.OFFLINE_FLAG, "-std=gnu11", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
          "-Wno-unused-parameter", "-Wno-missing-field-initializers", "-DXIAOTAI_CLOCK_TEST_CONTROLS=1", "-pthread"]
 
 
