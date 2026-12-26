@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MIT
-/* ESP-IDF: xiaotai/drivers/display_spi_lcd.h, the part behind the ST7796 and
- * ST7789 drivers (display_spi_lcd_esp.h). The panel goes through esp_lcd's SPI
+/* ESP-IDF: xiaotai/drivers/display_spi_lcd.h, the part behind the ST7796,
+ * ST7789 and ILI9342C drivers (display_spi_lcd_esp.h). The panel goes through esp_lcd's SPI
  * panel IO and the controller's esp_lcd driver the caller names (its own
  * power-on sequence); the touch controller is read directly over I2C (FT5x06 register
  * map: 0x02 number of points, then 6 bytes a point); the backlight is an
- * LEDC PWM channel. present() returns once the panel IO reports the colour
+ * GPIO, LEDC PWM channel or board switch. present() returns once the panel IO reports the colour
  * transfer done, so the caller may reuse its buffer. */
 #include "display_spi_lcd_esp.h"
 
@@ -33,6 +33,7 @@ typedef struct {
     xiaotai_display_spi_lcd_config_t config;
     const char *name;
     xiaotai_spi_lcd_new_panel_t new_panel;
+    xiaotai_spi_lcd_init_t init;
     bool open, bus_ready, backlight_ready, ext_cs_selected;
     esp_lcd_panel_io_handle_t io;
     esp_lcd_panel_handle_t panel;
@@ -121,7 +122,10 @@ static void close_all(spi_lcd_t *d)
         d->ext_cs_selected = false;
     }
     if (d->bus_ready) spi_bus_free(d->config.spi_host);
-    if (d->backlight_ready) {
+    if (d->config.backlight) {
+        /* Also retry an initial OFF that failed with an unknown rail state. */
+        (void)d->config.backlight(d->config.backlight_ctx, false);
+    } else if (d->backlight_ready) {
         const uint32_t off_level = d->config.backlight_active_low ? 1u : 0u;
         if (d->config.backlight_hz == 0u) {
             gpio_set_level(d->config.backlight_pin, off_level);
@@ -138,6 +142,11 @@ static void close_all(spi_lcd_t *d)
 static xiaotai_err_t open_backlight(spi_lcd_t *d)
 {
     const xiaotai_display_spi_lcd_config_t *c = &d->config;
+    if (c->backlight) {
+        const xiaotai_err_t err = c->backlight(c->backlight_ctx, false);
+        d->backlight_ready = err == XIAOTAI_OK;
+        return err;
+    }
     if (c->backlight_pin < 0) return XIAOTAI_OK;
     if (c->backlight_hz == 0u) {
         const uint32_t off_level = c->backlight_active_low ? 1u : 0u;
@@ -168,6 +177,7 @@ static xiaotai_err_t display_open(void *self, xiaotai_display_handles_t *handles
     spi_lcd_t *d = self;
     const xiaotai_display_spi_lcd_config_t *c = &d->config;
     if (!d->open) {
+        const bool reset_after_select = d->init && c->cs_pin < 0 && c->reset_pin < 0;
         xiaotai_err_t result = open_backlight(d);
         if (result == XIAOTAI_OK) {
             const spi_bus_config_t bus = {
@@ -192,7 +202,8 @@ static xiaotai_err_t display_open(void *self, xiaotai_display_handles_t *handles
                 };
                 err = d->new_panel(d->io, &dev, &d->panel);
             }
-            if (err == ESP_OK) err = esp_lcd_panel_reset(d->panel);
+            /* A software reset needs CS asserted before its command. */
+            if (err == ESP_OK && !reset_after_select) err = esp_lcd_panel_reset(d->panel);
             result = from_esp(err);
         }
         if (result == XIAOTAI_OK && c->cs_pin < 0) {
@@ -200,7 +211,9 @@ static xiaotai_err_t display_open(void *self, xiaotai_display_handles_t *handles
             if (result == XIAOTAI_OK) d->ext_cs_selected = true;
         }
         if (result == XIAOTAI_OK) {
-            esp_err_t err = esp_lcd_panel_init(d->panel);
+            esp_err_t err = ESP_OK;
+            if (reset_after_select) err = esp_lcd_panel_reset(d->panel);
+            if (err == ESP_OK) err = d->init ? d->init(d->io) : esp_lcd_panel_init(d->panel);
             if (err == ESP_OK) err = esp_lcd_panel_invert_color(d->panel, c->invert);
             if (err == ESP_OK) err = esp_lcd_panel_swap_xy(d->panel, c->swap_xy);
             if (err == ESP_OK) err = esp_lcd_panel_mirror(d->panel, c->mirror_x, c->mirror_y);
@@ -232,6 +245,7 @@ static xiaotai_err_t display_set_backlight(void *self, uint8_t percent)
     if (percent > 100) return XIAOTAI_ERR_INVALID_ARG;
     if (!d->backlight_ready) return XIAOTAI_OK;
     const xiaotai_display_spi_lcd_config_t *c = &d->config;
+    if (c->backlight) return c->backlight(c->backlight_ctx, percent != 0u);
     if (c->backlight_hz == 0u) {
         const uint32_t level = ((percent > 0u) != c->backlight_active_low) ? 1u : 0u;
         return from_esp(gpio_set_level(c->backlight_pin, level));
@@ -253,7 +267,7 @@ static xiaotai_err_t display_present(void *self, const xiaotai_rect_t *area, con
     uint32_t rows = d->config.transfer_pixels / area->width;
     if (!rows) return XIAOTAI_ERR_INVALID_ARG;
     const uint8_t *source = pixels;
-    for (uint16_t y = 0; y < area->height; y = (uint16_t)(y + rows)) {
+    for (uint32_t y = 0; y < area->height; y += rows) {
         const uint32_t remaining = (uint32_t)(area->height - y);
         const uint16_t n = (uint16_t)(remaining < rows ? remaining : rows);
         xSemaphoreTake(d->done, 0);
@@ -294,9 +308,11 @@ static xiaotai_err_t display_read_touch(void *self, xiaotai_touch_point_t *point
 }
 
 xiaotai_err_t xiaotai_display_spi_lcd_create(const xiaotai_display_spi_lcd_config_t *config, const char *name,
-                                             xiaotai_spi_lcd_new_panel_t new_panel, const xiaotai_display_t **out)
+                                             xiaotai_spi_lcd_new_panel_t new_panel, xiaotai_spi_lcd_init_t init,
+                                             const xiaotai_display_t **out)
 {
     if (!config || !name || !new_panel || !out || config->spi_mode > 3 || !config->native_width || !config->native_height || !config->hz ||
+        (config->backlight && config->backlight_pin >= 0) ||
         config->transfer_pixels < (config->swap_xy ? config->native_height : config->native_width))
         return XIAOTAI_ERR_INVALID_ARG;
     spi_lcd_t *d = xiaotai_mem_calloc(XIAOTAI_MEM_INTERNAL, 1, sizeof(*d));
@@ -309,6 +325,7 @@ xiaotai_err_t xiaotai_display_spi_lcd_create(const xiaotai_display_spi_lcd_confi
     d->config = *config;
     d->name = name;
     d->new_panel = new_panel;
+    d->init = init;
     d->part.desc = (xiaotai_display_desc_t){
         .width = config->swap_xy ? config->native_height : config->native_width,
         .height = config->swap_xy ? config->native_width : config->native_height,
