@@ -683,11 +683,34 @@ class FastGateTests(unittest.TestCase):
         self.assertEqual(self.findings("UI-EXTERN"), {
             "core/src/a.c", "common/framework/src/b.c", "net/api/src/c.c", "core/media/d.c"})
 
+    def test_extern_declarators_and_non_ui_names(self):
+        self.write("app/src/view.c", "typedef void (*callback)(int);\nint paint(void) { return 0; }")
+        self.write("app/ui_themes/demo/tests/helper.c", "void helper(void) {}")
+        self.write("core/a.c", "extern int (paint)(void);")
+        self.write("net/b.c", "extern int ok(void), paint(void);")
+        self.write("core/c.c", "extern void (*companion_ui_draw)(int);")
+        self.write("core/ok.c", """extern void (*callback)(int);
+extern void helper(void);
+extern int xiaotai_app_switch(void);
+extern bool xiaotai_app_foreground(void);
+extern int allowed(int paint, void (*app_notify)(int));""")
+        self.assertEqual(self.findings("UI-EXTERN"), {"core/a.c", "net/b.c", "core/c.c"})
+
+    def test_unassigned_git_ignore(self):
+        subprocess.run(["git", "init", "-q"], cwd=self.root, check=True)
+        self.write(".gitignore", "/tirtc-sdk/\nbuild-*/\nvenv/\nnode_modules/\n")
+        for top in ("tirtc-sdk", "build-dev", "venv", "node_modules", "unknown"):
+            self.write(top + "/demo.c", "")
+        subprocess.run(["git", "add", "-f", "venv/demo.c"], cwd=self.root, check=True)
+        self.assertEqual(self.findings("UNASSIGNED"), {"unknown/demo.c", "venv/demo.c"})
+
     def test_l1_hardware_tokens(self):
         self.write("app/a.c", "int use_ppa_blit;")
         self.write("app/b.h", "int DMA2D;")
         self.write("app/c.c", "int kappa; // dma2d")
-        self.assertEqual(self.findings("CR-02"), {"app/a.c", "app/b.h"})
+        self.write("core/a.c", "int ppa_config;")
+        self.write("common/framework/b.h", "int use_dma2d;")
+        self.assertEqual(self.findings("CR-02"), {"app/a.c", "app/b.h", "core/a.c", "common/framework/b.h"})
 
     def test_portable_sources_and_tests(self):
         bad = {"tests/host/a.c": "pthread_barrier_t b;", "core/tests/b.c": "epoll_wait();",
@@ -721,7 +744,7 @@ class FastGateTests(unittest.TestCase):
         self.write("hal/src/base.c", "")
         valid = """if(ESP_PLATFORM)
 set(hal_priv_requires framework)
-if(CONFIG_SOC_PPA_SUPPORTED)
+if(IDF_TARGET STREQUAL "esp32p4" OR IDF_TARGET STREQUAL "esp32s31")
   list(APPEND hal_priv_requires esp_driver_ppa)
 endif()
 idf_component_register(SRCS src/base.c PRIV_REQUIRES ${hal_priv_requires})
@@ -732,10 +755,21 @@ return()
 endif()
 add_library(xiaotai_hal STATIC src/base.c)
 """
-        self.write("hal/CMakeLists.txt", valid)
-        self.assertFalse(self.findings("HAL-CMAKE"))
+        targets = 'IDF_TARGET STREQUAL "esp32p4" OR IDF_TARGET STREQUAL "esp32s31"'
+        reverse = " OR ".join(reversed(targets.split(" OR ")))
+        nested = valid.replace("CONFIG_SOC_PPA_SUPPORTED", "(CONFIG_SOC_PPA_SUPPORTED)")
+        for good in (valid, nested.replace(targets, reverse),
+                     valid.replace("PPA", "JPEG_CODEC").replace("driver_ppa", "driver_jpeg")):
+            with self.subTest(cmake=good):
+                self.write("hal/CMakeLists.txt", good)
+                self.assertFalse(self.findings("HAL-CMAKE"))
+        for bad in (valid, nested):
+            for guard in ('IDF_TARGET STREQUAL "esp32p4"', "CONFIG_SOC_PPA_SUPPORTED"):
+                with self.subTest(cmake=bad, guard=guard):
+                    self.write("hal/CMakeLists.txt", bad.replace(targets, guard))
+                    self.assertTrue(self.findings("HAL-CMAKE"))
         registration = next(line for line in valid.splitlines() if line.startswith("idf_component_register"))
-        late = valid.replace(registration, "").replace("if(CONFIG_SOC", registration + "\nif(CONFIG_SOC", 1)
+        late = valid.replace(registration, "").replace("if(IDF_TARGET", registration + "\nif(IDF_TARGET", 1)
         for broken in (late, valid.replace("src/base.c", "", 1), valid.replace("STATIC src/base.c", "STATIC"),
                        valid.replace("PPA_SUPPORTED", "OTHER_SUPPORTED", 1),
                        valid.replace("if(CONFIG_SOC_PPA_SUPPORTED)\n  target", "if(ESP_PLATFORM)\n  target"),

@@ -680,6 +680,7 @@ def check_protected_paths(
         for p in all_changed
         if not gates.is_protected_path(p)
         and p.startswith(IMPL_PREFIXES)
+        and not gates.is_contract_test(p)
         and not is_test_or_vendor_c_path(p)
         and not p.lower().endswith(".md")
     ]
@@ -695,7 +696,7 @@ def check_protected_paths(
     if len(protected) > 20:
         details.append(f"  ...（共 {len(protected)} 个）")
 
-    conflicts = gates.public_header_conflicts(all_changed)
+    conflicts = gates.public_header_conflicts(all_changed, root=root, base=base, worktree=True)
     if conflicts:
         details.extend(f"  混提：{p}" for p in conflicts)
         return CheckResult(

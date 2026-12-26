@@ -401,6 +401,17 @@ class CheckPrReadyTests(_TempGitRepoMixin, unittest.TestCase):
         self.assertEqual(chk2["status"], "WARN")
         self.assertIn("混改", chk2["summary"])
 
+    def test_contract_registration_only(self):
+        self.write("core/call/include/xiaotai/call.h", "#pragma once\n")
+        self.write("core/call/src/call_test.c", "int test(void);\n")
+        self.write("tools/check.sh", 'cc -fsyntax-only "$repo_dir/core/call/src/call_test.c"\n')
+        code, report = self.run_pr_ready("--base", "baseline", "--quick")
+        self.assertEqual(code, 0)
+        self.assertTrue(report["needs_interface_change_label"])
+        self.write("tools/check.sh", "echo unrelated\n")
+        _, report = self.run_pr_ready("--base", "baseline", "--quick")
+        self.assertEqual(self.find_check(report, "protected_paths")["status"], "FAIL")
+
     def test_net_api_headers_mixed_with_implementation_fail(self):
         self.write("net/api/src/cloud_async.c", "int cloud_async_noop(void) { return 0; }\n")
         self.commit_all("feat(net): 新增实现源文件\n\nRefs #944")
