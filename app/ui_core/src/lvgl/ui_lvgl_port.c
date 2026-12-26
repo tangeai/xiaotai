@@ -223,6 +223,13 @@ bool ui_lvgl_port_push(ui_display_t *display, const lv_area_t *area, uint8_t *pi
     return err == XIAOTAI_OK;
 }
 
+/* LVGL's default REFR_REQUEST listener resumes this timer on every
+ * invalidation. Run after it so the global handler never flushes a panel. */
+static void keep_manual(lv_event_t *event)
+{
+    lv_timer_pause(lv_event_get_user_data(event));
+}
+
 xiaotai_err_t ui_lvgl_port_open(ui_display_t *display, lv_display_t **out)
 {
     *out = NULL;
@@ -259,7 +266,15 @@ xiaotai_err_t ui_lvgl_port_open(ui_display_t *display, lv_display_t **out)
                            partial ? LV_DISPLAY_RENDER_MODE_PARTIAL : LV_DISPLAY_RENDER_MODE_FULL);
     lv_display_set_user_data(root, display);
     lv_display_set_flush_cb(root, flush_cb);
-    lv_timer_pause(lv_display_get_refr_timer(root));
+    lv_timer_t *timer = lv_display_get_refr_timer(root);
+    lv_timer_pause(timer);
+    /* LVGL 9.5's display callback registration returns void. */
+    const uint32_t before = lv_display_get_event_count(root);
+    lv_display_add_event_cb(root, keep_manual, LV_EVENT_REFR_REQUEST, timer);
+    if (lv_display_get_event_count(root) == before) {
+        ui_lvgl_port_close(display, root);
+        return XIAOTAI_ERR_NO_MEM;
+    }
     *out = root;
     return XIAOTAI_OK;
 }

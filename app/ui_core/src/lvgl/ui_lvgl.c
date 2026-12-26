@@ -8,6 +8,7 @@
 #include "src/core/lv_refr_private.h"
 
 #include <limits.h>
+#include <stdatomic.h>
 #include <string.h>
 
 typedef struct {
@@ -28,8 +29,12 @@ typedef struct {
 } ui_lvgl_t;
 
 static xiaotai_mutex_t lvgl_lock;
+/* Non-UI callers must be rejected before touching the LVGL object tree. */
+static _Atomic(const ui_display_t *) callback_owner;
 static bool mutex_ready;
 static unsigned open_displays;
+static bool stepped;
+static uint32_t last_step;
 
 static xiaotai_err_t ensure_mutex(void)
 {
@@ -47,9 +52,15 @@ void ui_lvgl_enter(const ui_display_t *display)
 {
     if (!display->lvgl) return;
     enter();
+    atomic_store(&callback_owner, display);
     lv_display_set_default(display->host.root);
 }
-void ui_lvgl_leave(const ui_display_t *display) { if (display->lvgl) leave(); }
+void ui_lvgl_leave(const ui_display_t *display)
+{
+    if (!display->lvgl) return;
+    atomic_store(&callback_owner, NULL);
+    leave();
+}
 
 void ui_lvgl_shutdown(void)
 {
@@ -123,6 +134,7 @@ xiaotai_err_t ui_lvgl_open(ui_display_t *display)
 
     enter();
     if (!open_displays) {
+        stepped = false;
         lv_init();
         lv_tick_set_cb(ui_now_ms);
         err = ui_lvgl_draw_start();
@@ -180,6 +192,8 @@ void ui_lvgl_close(ui_display_t *display)
     display->closed_video_release = backend->release;
     ui_lvgl_draw_drop(display);
     ui_lvgl_port_close(display, backend->root);
+    display->refresh_holder = NULL;
+    display->lvgl_delay = 0;
     display->host.root = NULL;
     display->lvgl = NULL;
     xiaotai_mem_free(backend);
@@ -420,6 +434,40 @@ static void poll_video(ui_display_t *display, uint32_t now)
     }
 }
 
+static void release_holder(ui_display_t *display)
+{
+    display->refresh_holder = NULL;
+    if (!ui_driver_context(display)) (void)ui_driver_kick(display);
+}
+
+static void holder_deleted(lv_event_t *event)
+{
+    ui_display_t *display = lv_event_get_user_data(event);
+    if (display->refresh_holder == lv_event_get_target(event)) release_holder(display);
+}
+
+xiaotai_err_t xiaotai_ui_host_defer_refresh(const xiaotai_ui_host_t *host, void *widget, bool defer)
+{
+    ui_display_t *display = host ? ui_display_at(host->index) : NULL;
+    if (!display || host != &display->host || !widget) return XIAOTAI_ERR_INVALID_ARG;
+    if (!display->lvgl) return XIAOTAI_ERR_NOT_SUPPORTED;
+    /* Global timers can run on another panel's task under the same lock. */
+    const ui_display_t *owner = atomic_load(&callback_owner);
+    if (display->driver.driven && (!owner || !owner->driver.driven || !ui_driver_context(owner)))
+        return XIAOTAI_ERR_INVALID_STATE;
+    if (!lv_obj_is_valid(widget) || !lv_obj_get_parent(widget) || lv_obj_get_display(widget) != host->root)
+        return XIAOTAI_ERR_INVALID_ARG;
+    if (display->refresh_holder && display->refresh_holder != widget) return XIAOTAI_ERR_BUSY;
+    if (defer && !display->refresh_holder) {
+        if (!lv_obj_add_event_cb(widget, holder_deleted, LV_EVENT_DELETE, display)) return XIAOTAI_ERR_NO_MEM;
+        display->refresh_holder = widget;
+    } else if (!defer && display->refresh_holder) {
+        lv_obj_remove_event_cb_with_user_data(widget, holder_deleted, display);
+        release_holder(display);
+    }
+    return XIAOTAI_OK;
+}
+
 void ui_lvgl_step(ui_display_t *display, uint32_t now)
 {
     ui_lvgl_t *backend = display->lvgl;
@@ -430,7 +478,18 @@ void ui_lvgl_step(ui_display_t *display, uint32_t now)
     if (!display->power.awake) return;
     ui_coast_step(&backend->input, now);
     poll_video(display, now);
-    if (ui_lvgl_port_ready(backend->root)) lv_refr_now(backend->root);
+    /* All display tasks hold the same LVGL lock. lv_refr_now would also
+     * step global animations once per panel, so invoke only its draw part. */
+    /* A competing task may have sampled its clock before waiting for us. */
+    if (!stepped || (int32_t)(now - last_step) > 0) {
+        stepped = true;
+        last_step = now;
+        (void)lv_timer_handler();
+        lv_display_set_default(backend->root);
+    }
+    display->lvgl_delay = lv_timer_get_time_until_next();
+    if (display->power.awake && !display->refresh_holder && ui_lvgl_port_ready(backend->root))
+        lv_display_refr_timer(lv_display_get_refr_timer(backend->root));
     /* What runs between steps (a direct painter, power, a capture) finds the panel idle. */
     ui_lvgl_port_settle(backend->root);
 }
@@ -442,7 +501,8 @@ bool ui_lvgl_busy(const ui_display_t *display)
     (void)xiaotai_mutex_lock(&g_ui.lock, XIAOTAI_WAIT_FOREVER);
     const bool gesture = display->pointer.mode != UI_POINTER_IDLE;
     xiaotai_mutex_unlock(&g_ui.lock);
-    return gesture || backend->input.coast.obj || backend->root->inv_p || lv_anim_count_running() ||
+    return gesture || backend->input.coast.obj || (!display->refresh_holder && backend->root->inv_p) ||
+           lv_anim_count_running() ||
            (backend->source.pending && video_scene(display));
 }
 
@@ -548,7 +608,7 @@ static xiaotai_err_t capture_part(ui_display_t *display, const xiaotai_ui_captur
     root->inv_p = 0;
     const lv_area_t wanted = {a->x, a->y, a->x + a->width - 1, a->y + a->height - 1};
     (void)lv_inv_area(root, &wanted);
-    lv_refr_now(root);
+    lv_display_refr_timer(lv_display_get_refr_timer(root));
     ui_lvgl_draw_capture(display, false);
     backend->strip = false;
     backend->capture = NULL;
@@ -601,7 +661,7 @@ xiaotai_err_t ui_lvgl_capture(ui_display_t *display, const xiaotai_ui_capture_ar
     backend->capture = out;
     ui_lvgl_draw_capture(display, true);
     lv_obj_invalidate(lv_display_get_screen_active(root));
-    lv_refr_now(root);
+    lv_display_refr_timer(lv_display_get_refr_timer(root));
     ui_lvgl_draw_capture(display, false);
     backend->capture = NULL;
     lv_display_set_draw_buffers(root, first, second);
