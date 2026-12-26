@@ -600,7 +600,7 @@ class BoardContractTest(unittest.TestCase):
         definitions = json.loads((self.schema / "board.schema.json").read_text())["$defs"]
         for driver, entry in catalog.items():
             self.assertIn(driver, board_wiring.DRIVERS[entry["role"]])
-            kind = "lcd" if driver in ("st7789", "st7796") else driver
+            kind = "lcd" if driver in ("st7789", "st7796", "ili9342c") else driver
             required, optional = board_wiring.FIELDS[kind]
             fields = definitions[kind]
             self.assertEqual(set(fields["required"]), {"driver", *required.split()})
@@ -786,6 +786,53 @@ class BoardContractTest(unittest.TestCase):
         camera.update(vsync_pin=3, href_pin=46, xclk_pin=0)
         self.assertIn("PIN_CONFLICT", {code for code, _ in findings()})
 
+    def test_i2c_probe_requires_unique_addresses_and_a_separate_bus(self):
+        from build import check_wiring
+
+        schema = self.validator("board")
+        self.board.update(target="esp32s31", id="probe-example", project_dir="firmware/esp-idf/app")
+        buses = self.wiring["buses"]
+        buses["i2c"].update(port=1, sda_pin=56, scl_pin=3)
+        probe = buses["i2c_probe"] = dict(
+            bus=dict(port=0, sda_pin=0, scl_pin=1, hz=400000, pullup=True), addresses=[0x69, 0x55])
+        schema.validate(self.board)
+        for key in ("bus", "addresses"):
+            with self.subTest(missing=key):
+                value = probe.pop(key)
+                self.assertFalse(schema.is_valid(self.board))
+                probe[key] = value
+        for addresses in ([], [0x69, 0x69], [7], [120], [False]):
+            with self.subTest(addresses=addresses):
+                probe["addresses"] = addresses
+                self.assertFalse(schema.is_valid(self.board))
+        probe["addresses"] = [0x69]
+        for port in (0, 1):
+            buses["i2c"]["port"] = probe["bus"]["port"] = port
+            self.assertFalse(schema.is_valid(self.board))
+            probe["bus"]["port"] = 1 - port
+            schema.validate(self.board)
+        probe["retries"] = 1
+        self.assertFalse(schema.is_valid(self.board))
+        del probe["retries"]
+        probe["swap_qspi_clock_reset"] = True
+        self.assertFalse(schema.is_valid(self.board))
+        buses["qspi"] = dict(spi_host=1, sclk_pin=42, data_pins=[36, 51, 35, 12], hz=40000000)
+        self.board["peripherals"]["display"].update(kind="color-lcd", part="CO5300", width=480, height=480,
+                                                    color_bits=16)
+        display = self.wiring["devices"]["display"] = dict(driver="co5300", cs_pin=50, reset_pin=-1,
+                                                           transfer_pixels=11520)
+        self.assertFalse(schema.is_valid(self.board))
+        display["reset_pin"] = 44
+        schema.validate(self.board)
+
+        catalog = json.loads((self.schema / "devices.json").read_text())["devices"]
+        chip = json.loads((self.schema / "chips.json").read_text())["chips"]["esp32s31"]
+        for pin, code in ((3, "PIN_CONFLICT"), (26, "RESERVED_PIN"), (37, "STRAPPING_PIN")):
+            probe["bus"]["sda_pin"] = pin
+            errors = []
+            check_wiring(self.board, chip, catalog, lambda key, path, *_: errors.append((key, path)))
+            self.assertIn((code, "/wiring/buses/i2c_probe/bus/sda_pin"), errors)
+
     def test_mosaico_s31_only_registers_gpio37_as_i2s_bclk(self):
         from build import check_wiring
 
@@ -814,12 +861,7 @@ class BoardContractTest(unittest.TestCase):
         i2s["bclk_pin"] = 37
         self.assertIn("PIN_CONFLICT", {code for code, _ in findings()})
 
-    def test_cores3_lite_straps_are_registered_exactly(self):
-        from build import check_wiring
-        from firmware import board_wiring
-
-        catalog = json.loads((self.schema / "devices.json").read_text())["devices"]
-        chip = json.loads((self.schema / "chips.json").read_text())["chips"]["esp32s3"]
+    def cores3_lite_routes(self):
         board_id = "m5stack-cores3-lite"
         self.board.update(id=board_id, target="esp32s3", tier="T2", project_dir="firmware/esp-idf/app")
         self.board["resources"].update(psram_bytes=8388608, octal_memory=False)
@@ -835,9 +877,19 @@ class BoardContractTest(unittest.TestCase):
         buses["spi"] = dict(spi_host=2, sclk_pin=36, mosi_pin=37, hz=40000000)
         devices["display"] = dict(driver="st7789", cs_pin=3, dc_pin=35, reset_pin=-1,
                                   backlight_pin=-1, transfer_pixels=3200)
-        camera = devices["camera"] = dict(driver="dvp", xclk_pin=-1, xclk_hz=24000000, xclk_timer=0, xclk_channel=0,
-                                          data_pins=[39, 40, 41, 42, 15, 16, 48, 47], vsync_pin=46, href_pin=38,
-                                          pclk_pin=45)
+        devices["camera"] = dict(driver="dvp", xclk_pin=-1, xclk_hz=24000000, xclk_timer=0, xclk_channel=0,
+                                 data_pins=[39, 40, 41, 42, 15, 16, 48, 47], vsync_pin=46, href_pin=38,
+                                 pclk_pin=45)
+        return devices
+
+    def test_cores3_lite_straps_are_registered_exactly(self):
+        from build import check_wiring
+        from firmware import board_wiring
+
+        catalog = json.loads((self.schema / "devices.json").read_text())["devices"]
+        chip = json.loads((self.schema / "chips.json").read_text())["chips"]["esp32s3"]
+        devices = self.cores3_lite_routes()
+        board_id, camera = self.board["id"], devices["camera"]
 
         def findings():
             errors = []
@@ -860,6 +912,130 @@ class BoardContractTest(unittest.TestCase):
         camera.update(vsync_pin=46, pclk_pin=45)
         devices["buttons"]["pin"] = 0
         self.assertIn("PIN_CONFLICT", {code for code, _ in findings()})
+
+    def test_cores3_lite_device_contract(self):
+        from firmware import board_wiring
+
+        schema = self.validator("board")
+        devices = self.cores3_lite_routes()
+        parts = self.board["peripherals"]
+        parts["display"]["part"] = "ILI9342C"
+        panel = devices["display"]
+        panel["driver"] = "ili9342c"
+        self.wiring["hooks"] = ["init", "camera_power", "backlight"]
+        parts["speaker"]["part"] = "AW88298"
+        parts["microphone"]["part"] = "ES7210"
+        audio = devices["audio"] = dict(driver="aw88298", amp_gain_db=15, mic_gain_db=24)
+        adc = devices["adc"] = dict(driver="es7210", addresses=[0x40], tdm_slots=4, mic_slot=0, reference_slot=2)
+        schema.validate(self.board)
+        board_wiring.validate_contract(self.board)
+        audio.update(address=0x36, i2c_hz=400000)
+        panel.update(swap_xy=True, transfer_pixels=240)
+        parts["display"].update(width=240, height=320)
+        schema.validate(self.board)
+        board_wiring.validate_contract(self.board)
+        split = dict(rx=dict(i2s_port=0, bclk_pin=34, ws_pin=33, din_pin=14),
+                     tx=dict(i2s_port=1, bclk_pin=4, ws_pin=5, dout_pin=13))
+        for obj, key, value in (
+                (self.wiring["buses"], "i2s", split),
+                (audio, "amp_gain_db", 31), (audio, "amp_gain_db", True), (audio, "mic_gain_db", -1),
+                (audio, "amp_pin", -1), (audio, "adc_address", 0x41), (audio, "address", 0x80),
+                (adc, "reference_slot", 0), (panel, "backlight_pin", 0), (panel, "backlight_hz", 1000),
+                (panel, "backlight_channel", 0), (panel, "backlight_active_low", False),
+                (self.wiring, "hooks", ["amp"]), (self.wiring, "hooks", ["backlight", "backlight"])):
+            with self.subTest(key=key, value=value):
+                before = obj.copy()
+                obj[key] = value
+                self.assertFalse(schema.is_valid(self.board))
+                with self.assertRaises(board_wiring.WiringError):
+                    board_wiring.validate_contract(self.board)
+                obj.clear()
+                obj.update(before)
+        del devices["adc"]
+        self.assertFalse(schema.is_valid(self.board))
+        with self.assertRaisesRegex(board_wiring.WiringError, "es7210"):
+            board_wiring.validate_contract(self.board)
+        devices["adc"] = adc
+        for obj, key, value, path in (
+                (self.board, "target", "esp32p4", "/wiring/devices/audio/driver"),
+                (audio, "address", 0x40, "/wiring/devices/adc/addresses/0"),
+                (parts["speaker"], "part", "ES8311", "/peripherals/speaker/part"),
+                (parts["display"], "width", 320, "/peripherals/display/width"),
+                (parts["display"], "color_bits", 24, "/peripherals/display/color_bits"),
+                (panel, "transfer_pixels", 239, "/wiring/devices/display/transfer_pixels")):
+            with self.subTest(key=key, value=value):
+                previous = obj[key]
+                obj[key] = value
+                with self.assertRaises(board_wiring.WiringError) as caught:
+                    board_wiring.validate_contract(self.board)
+                obj[key] = previous
+                self.assertEqual(caught.exception.path, path)
+        del audio["address"]
+        panel["touch_address"] = 0x36
+        self.board["capabilities"].append("touch")
+        parts["touch"] = dict(presence="required", part="FT5x06")
+        with self.assertRaisesRegex(board_wiring.WiringError, "default codec address"):
+            board_wiring.validate_contract(self.board)
+        panel["touch_address"] = 0x38
+        board_wiring.validate_contract(self.board)
+        del audio["amp_gain_db"]
+        self.assertIn(("REQUIRED", "/wiring/devices/audio/amp_gain_db"), self.validate(self.board))
+
+    def test_spi_backlight_panel_and_amplifier_are_independently_selectable(self):
+        from firmware import board_wiring
+
+        schema = self.validator("board")
+        self.wiring["hooks"] = ["backlight"]  # OLED has no backlight
+        self.assertFalse(schema.is_valid(self.board))
+        with self.assertRaisesRegex(board_wiring.WiringError, "backlight"):
+            board_wiring.validate_contract(self.board)
+        devices = self.cores3_lite_routes()
+        parts = self.board["peripherals"]
+
+        def supported():
+            schema.validate(self.board)
+            board_wiring.validate(self.board)
+            self.assertEqual(self.validate(self.board, code=0), set())
+
+        supported()
+        del self.wiring["hooks"]
+        devices["display"]["driver"] = "ili9342c"
+        parts["display"]["part"] = "ILI9342C"
+        supported()
+        self.board["target"] = "esp32p4"
+        with self.assertRaisesRegex(board_wiring.WiringError, "panel not supported"):
+            board_wiring.validate_contract(self.board)
+        self.board["target"] = "esp32s3"
+        devices["display"]["driver"] = "st7789"
+        parts["display"]["part"] = "ST7789"
+        devices["audio"] = dict(driver="aw88298", amp_gain_db=15, mic_gain_db=24)
+        devices["adc"] = dict(driver="es7210", addresses=[0x40], tdm_slots=4, mic_slot=0, reference_slot=2)
+        parts["speaker"]["part"] = "AW88298"
+        parts["microphone"]["part"] = "ES7210"
+        supported()
+
+    def test_launcher_wifi_only_accepts_storage_identifiers(self):
+        schema = self.validator("board")
+        schema.validate(self.board)
+        source = dict(partition="sysmeta", namespace="shared", keys=["wifi_ssid", "wifi_password"])
+        self.wiring["launcher_wifi"] = source
+        schema.validate(self.board)
+        for field in source:
+            with self.subTest(missing=field):
+                self.wiring["launcher_wifi"] = {k: v for k, v in source.items() if k != field}
+                self.assertFalse(schema.is_valid(self.board))
+        for change in (dict(partition=""), dict(partition="bad\n"), dict(namespace="bad name"),
+                       dict(namespace=None), dict(keys=["one", 2]), dict(write_back=True),
+                       dict(ssid="invalid"), dict(password="invalid"), dict(keys=["only"]),
+                       dict(keys=["same", "same"]), dict(keys=["one", "two", "three"]),
+                       dict(keys=["one", "a" * 16]), dict(keys=["one", "two\n"])):
+            with self.subTest(change=change):
+                self.wiring["launcher_wifi"] = dict(source, **change)
+                self.assertFalse(schema.is_valid(self.board))
+        hosted = json.loads((self.root / "boards/waveshare/esp32-p4-wifi6-touch-lcd-3-5/board.json").read_text())
+        schema.validate(hosted)
+        hosted["wiring"]["launcher_wifi"] = source
+        self.assertFalse(schema.is_valid(hosted))
 
     def test_profile_model_is_explicit_ascii(self):
         from firmware import board_codegen
@@ -1075,6 +1251,9 @@ class BoardContractTest(unittest.TestCase):
             ("OVER_BUDGET", "/resources/reserved_bytes/psram_bytes"),
         })
         resources["reserved_bytes"].update(ram_bytes=1024, psram_bytes=0)
+        # The reservation fits by itself, but C3 must also fit runtime and Wi-Fi.
+        self.assertEqual(self.validate(self.board), {("HARDWARE", "/resources/ram_bytes")})
+        resources["ram_bytes"] = 128 * 1024 + 1024
         self.assertEqual(self.validate(self.board, 0), set())
 
     def test_p4_extended_wiring_fields_match_board_schema(self):

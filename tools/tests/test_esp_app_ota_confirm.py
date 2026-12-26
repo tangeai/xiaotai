@@ -100,6 +100,8 @@ xiaotai_err_t xiaotai_require_internal_stack(const char *operation);
 
 HARNESS = r"""
 #include <assert.h>
+#include <setjmp.h>
+#include "xiaotai/app_start.h"
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -126,6 +128,11 @@ static uint32_t g_last_delay_ms;
 static int g_task_exit_calls;
 static xiaotai_err_t g_internal_stack_rc;
 static int g_internal_stack_calls;
+static uint32_t g_elapsed_ms;
+static uint32_t g_ready_at_ms;
+static int g_health_calls;
+static xiaotai_app_ota_health_t g_initial_health;
+static jmp_buf g_offline_window;
 
 static void reset_mocks(void)
 {
@@ -146,6 +153,19 @@ static void reset_mocks(void)
     g_task_exit_calls = 0;
     g_internal_stack_rc = XIAOTAI_OK;
     g_internal_stack_calls = 0;
+    g_elapsed_ms = 0;
+    g_ready_at_ms = 1000U;
+    g_health_calls = 0;
+    g_initial_health = XIAOTAI_APP_OTA_PENDING;
+}
+
+/* Replay assembly outputs only; firmware must not infer readiness from uptime. */
+xiaotai_app_ota_health_t xiaotai_app_ota_health(void)
+{
+    assert(g_health_calls == g_delay_calls);
+    ++g_health_calls;
+    if (g_elapsed_ms >= g_ready_at_ms) return XIAOTAI_APP_OTA_READY;
+    return g_initial_health;
 }
 
 void xiaotai_esp_app_start(const char *discovery_url, void (*boot)(void))
@@ -183,7 +203,13 @@ void xiaotai_task_exit(void) { ++g_task_exit_calls; }
 
 void xiaotai_delay_ms(uint32_t ms)
 {
+    assert(ms >= 1000U && g_confirm_calls == 0);
+    assert(g_delay_calls < 30);
     ++g_delay_calls;
+    g_elapsed_ms += ms;
+    if (g_ready_at_ms == UINT32_MAX && g_elapsed_ms >= 20000U) {
+        longjmp(g_offline_window, 1);
+    }
     g_last_delay_ms = ms;
     if (g_flip_state_after_delay) {
         g_state_val = g_state_after_delay;
@@ -295,6 +321,53 @@ int main(void)
     ota_confirm_schedule();
     assert(g_task_create_calls == 1 && g_confirm_calls == 0 && g_log_warn_calls == 1);
 
+    /* 9. Successful unbound boot: assembly becomes ready at 10 seconds. */
+    reset_mocks();
+    g_running = &ota0;
+    g_state_val = ESP_OTA_IMG_PENDING_VERIFY;
+    g_ready_at_ms = 10000U;
+    ota_confirm_schedule();
+    g_last_task_cfg.entry(g_last_task_cfg.arg);
+    assert(g_elapsed_ms == 10000U && g_health_calls == 11);
+    assert(g_confirm_calls == 1 && g_task_exit_calls == 1);
+
+    /* 10. Bound online: profile accepted before the fallback window. */
+    reset_mocks();
+    g_running = &ota0;
+    g_state_val = ESP_OTA_IMG_PENDING_VERIFY;
+    g_ready_at_ms = 3000U;
+    ota_confirm_schedule();
+    g_last_task_cfg.entry(g_last_task_cfg.arg);
+    assert(g_elapsed_ms == 3000U && g_health_calls == 4);
+    assert(g_confirm_calls == 1 && g_task_exit_calls == 1);
+
+    /* 11. Bound offline: interrupt the still-pending worker after 20 seconds. */
+    reset_mocks();
+    g_running = &ota0;
+    g_state_val = ESP_OTA_IMG_PENDING_VERIFY;
+    g_ready_at_ms = UINT32_MAX;
+    ota_confirm_schedule();
+    if (setjmp(g_offline_window) == 0) {
+        g_last_task_cfg.entry(g_last_task_cfg.arg);
+        assert(0 && "offline worker stopped polling");
+    }
+    assert(g_health_calls == 20 && g_confirm_calls == 0 && g_task_exit_calls == 0);
+
+    /* 12. Startup failure and unknown values cannot authorize a flash write. */
+    const xiaotai_app_ota_health_t refused[] = {
+        XIAOTAI_APP_OTA_START_FAILED, (xiaotai_app_ota_health_t)99,
+    };
+    for (size_t i = 0; i < sizeof(refused) / sizeof(refused[0]); ++i) {
+        reset_mocks();
+        g_running = &ota0;
+        g_state_val = ESP_OTA_IMG_PENDING_VERIFY;
+        g_initial_health = refused[i];
+        ota_confirm_schedule();
+        g_last_task_cfg.entry(g_last_task_cfg.arg);
+        assert(g_health_calls == 1 && g_delay_calls == 0);
+        assert(g_confirm_calls == 0 && g_task_exit_calls == 1);
+    }
+
     puts("esp_app_ota_confirm: ok");
     return 0;
 }
@@ -321,6 +394,7 @@ class EspAppOtaConfirmTest(unittest.TestCase):
                     "-Wextra",
                     "-Werror",
                     f"-I{inc_dir}",
+                    f"-I{ROOT / 'common/framework/include'}",
                     f"-I{APP_MAIN.parent}",
                     str(harness),
                     "-o",
@@ -335,7 +409,7 @@ class EspAppOtaConfirmTest(unittest.TestCase):
                 0,
                 f"compile failed:\nstdout:\n{compile_res.stdout}\nstderr:\n{compile_res.stderr}",
             )
-            run_res = subprocess.run([str(exe)], capture_output=True, text=True, check=False)
+            run_res = subprocess.run([str(exe)], cwd=tmp_dir, capture_output=True, text=True, check=False, timeout=10)
             self.assertEqual(
                 run_res.returncode,
                 0,

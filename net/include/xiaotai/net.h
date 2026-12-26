@@ -435,20 +435,35 @@ size_t xiaotai_net_networks(xiaotai_net_network_t *networks, size_t capacity,
 
 /* -------------------------- optional management of individual saved networks */
 
-/* Some stations already manage profiles, selection and rollback outside the
- * engine's single saved credential. Keep that store authoritative. These
- * optional calls operate on that same station; they never export a saved key
- * or change the meaning of scan, provision_submit or forget_credentials.
- * Only an assembly selecting such a provider may link these symbols.
- * Link state, addresses and token changes still come from net_status. */
+/* Only assemblies using a native multi-profile manager link these three
+ * symbols. Use its existing store and worker. No change to net_scan,
+ * net_networks, provision_submit or forget_credentials. Link and address
+ * changes still come from net_status. No getter or event exports a key.
+ *
+ * On revision change post XIAOTAI_EVENT_NET_PROFILES through the framework
+ * (no data, value 0). Coalesce pending notifications, retry a full queue,
+ * and never invoke a subscriber under a station lock. Read the cache on
+ * entry and on notification, including after a failure with no link change.
+ * No periodic polling is required. */
+#define XIAOTAI_EVENT_NET_PROFILES "net.profiles"
+
+/* Sequences start at zero. Each accepted manual request completes once
+ * while running, including rollback, timeout or storage failure. Increment
+ * the corresponding sequence (skip zero) and publish its error together
+ * with a fresh revision. An error is valid only when its sequence != 0.
+ * CONNECT and REUSE share the manual connect result. Automatic retries and
+ * background scans never overwrite manual results. A manual key rejection
+ * also advances rejected_sequence, including a rejected saved key on REUSE.
+ * Empty current[0] means no association, empty candidate[0] no active join.
+ * In either case the corresponding security is OTHER, not a presence test. */
 typedef struct {
     uint64_t revision;           /* nonzero, no reuse on list, selection or result changes */
-    uint64_t forget_sequence;    /* zero until first completion, advances even on failure */
-    uint64_t rejected_sequence;  /* increments only on a manual key rejection */
-    xiaotai_err_t forget_error;  /* valid when forget_sequence != 0 */
-    uint16_t count;              /* rows available, not the number of stored keys */
-    bool scanning, connecting, automatic;
-    xiaotai_net_security_t current_security; /* OTHER when not associated */
+    uint64_t scan_sequence, connect_sequence, forget_sequence, rejected_sequence;
+    xiaotai_err_t scan_error, connect_error, forget_error;
+    xiaotai_net_security_t current_security, candidate_security;
+    uint16_t count;
+    bool scanning, connecting;   /* connecting iff candidate[0] != 0 */
+    bool automatic;              /* true only during an automatic join */
     char current[XIAOTAI_NET_SSID_MAX + 1], candidate[XIAOTAI_NET_SSID_MAX + 1];
 } xiaotai_net_profiles_t;
 
@@ -460,45 +475,52 @@ typedef enum {
 } xiaotai_net_profile_op_t;
 
 typedef struct {
-    xiaotai_net_profile_op_t op;
     uint64_t revision;
+    xiaotai_net_profile_op_t op;
     xiaotai_net_security_t security;
     bool hidden, allow_current;
     xiaotai_net_credentials_t credentials;
 } xiaotai_net_profile_request_t;
 
-/* [any] Nonblocking cached copies, e.g. on status change or page entry.
- * Use one revision for all rows. A row describes an exact (SSID, security)
- * pair, including the difference between an open and a secured namesake.
- * rejected means this saved pair needs a new key. Null output or zero row
- * revision: INVALID_ARG; stale revision or stopped service: INVALID_STATE;
- * index >= count: NOT_FOUND; contention: BUSY. No output changed on error. */
+/* [any] Nonblocking cached copies. Rows [0, count) are visible networks
+ * from the last scan, one per exact (SSID, security) pair. Use one revision
+ * for all rows. *rejected means a saved pair needs a new key, always false
+ * for !out->saved. Null out, null rejected or zero row revision: INVALID_ARG.
+ * Stale revision or stopped service: INVALID_STATE. Index >= count: NOT_FOUND.
+ * Contention: BUSY. No output changed on error. */
 xiaotai_err_t xiaotai_net_profiles(xiaotai_net_profiles_t *out);
 xiaotai_err_t xiaotai_net_profile_row(uint64_t revision, uint16_t index,
                                       xiaotai_net_network_t *out, bool *rejected);
 
-/* [owner] Admit one request without waiting for radio, DHCP or storage.
- * OK means copied, not connected. SCAN requires zero other fields.
- * Other operations select an exact name and security from a current revision.
- * Only hidden CONNECT may use revision zero and a name absent from the list.
- * CONNECT accepts a new key for WPA/WPA2 (8..63 bytes or 64 hex digits),
- * or an empty key for OPEN. REUSE and FORGET require an empty password
- * and a saved identity. FORGET may address the current saved association
- * absent from scan, but may disconnect it only with allow_current. Recheck
- * current identity at execution. Each accepted FORGET advances forget_sequence
- * exactly once on completion while running. No retry of a rejected key.
- * Only CONNECT accepts hidden, only FORGET accepts allow_current. Inspect
- * these caches on changes or at most five times per second. A single
- * snapshot or row is copied per call, not a full list. Providers which
- * use the existing scan store keep net_scan and net_networks authoritative;
- * the optional operations below cover native, multi-profile managers only.
+/* [owner] Admit without waiting for radio, DHCP or storage. OK means
+ * copied, not connected. Unused scalars are zero, empty strings have
+ * first byte zero. Never read or retain bytes past a string terminator.
+ * SCAN uses only op. All other operations select an exact (SSID, security).
+ * Require a current nonzero revision except hidden CONNECT, which may use
+ * zero. A nonzero stale revision always fails. Only CONNECT accepts hidden.
+ * CONNECT and REUSE require a visible row except for hidden CONNECT.
+ * REUSE and FORGET require an empty password and a saved pair. FORGET
+ * requires a visible row OR the current saved association, even if hidden.
+ * Only FORGET accepts allow_current. Recheck current identity and permission
+ * at execution. Never disconnect the current network without allow_current.
  *
- * Null, malformed input or nonzero unused fields: INVALID_ARG; unsupported
- * security: NOT_SUPPORTED; missing saved identity: NOT_FOUND; rejected key
- * or unconfirmed disconnect: NOT_ALLOWED; stale revision or stopped service:
- * INVALID_STATE; contention or full queue: BUSY. No side effects on error.
- * Caller wipes its copy on return. Erase all internal copies after use, on
- * failed admission, cancellation and shutdown. Never log the key. */
+ * CONNECT supplies a new key, even for a previously rejected pair. Replace
+ * that record only on success. SSIDs are 1..32 bytes. SSIDs and passphrases
+ * exclude NUL, C0 and DEL, with no UTF-8 requirement. For XIAOTAI_NET_SECURITY_ values,
+ * OPEN requires an empty key. WPA, WPA2 and WPA_WPA2 require 8..63 bytes or
+ * 64 ASCII hex digits (either case). WPA3 and WPA2_WPA3 take 8..63 bytes.
+ * For a visible pair, supported describes this manager's ability to join.
+ * Unsupported row, unsupported hidden mode or WEP, ENTERPRISE, OTHER:
+ * NOT_SUPPORTED. Invalid enum, null, malformed or unused input: INVALID_ARG.
+ *
+ * Missing required row or saved pair: NOT_FOUND. REUSE of a rejected pair
+ * or unconfirmed disconnect: NOT_ALLOWED. Stale revision, maintenance,
+ * pending restart or stopped service: INVALID_STATE. A manual join may
+ * preempt an automatic join. A second manual join, FORGET during a join,
+ * contention or full queue: BUSY. Never retry a rejected key automatically.
+ * No side effects on error. Caller wipes its copy on return. Erase internal
+ * copies after use, failed admission, cancellation and shutdown. Never log
+ * the key. */
 xiaotai_err_t xiaotai_net_profile_submit(const xiaotai_net_profile_request_t *request);
 
 /* ------------------------------------------------------- stored credentials */

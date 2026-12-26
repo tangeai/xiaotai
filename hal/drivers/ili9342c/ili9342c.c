@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "ili9342c.h"
+#include "init.h"
 #include "xiaotai/port/os.h"
 
 typedef struct {
@@ -98,25 +99,10 @@ static int reset(transaction_t t)
     if (!e) e = command(t, 0x01, NULL, 0);
     return e ? e : delay(t, 120);
 }
-// Module tuning from boards/m5stack/cores3-lite/board_display.c.
-// M5GFX / LovyanGFX copyright and terms in that directory's THIRD_PARTY.md.
 static int configure(transaction_t t)
 {
-    static const struct {
-        uint8_t cmd, count, data[15];
-    } init[] = {
-        {0xc8, 3, {0xff, 0x93, 0x42}},
-        {0xc0, 2, {0x12, 0x12}},
-        {0xc1, 1, {0x03}},
-        {0xc5, 1, {0xf2}},
-        {0xb0, 1, {0xe0}},
-        {0xf6, 3, {0x01, 0x00, 0x00}},
-        {0xe0, 15, {0x00, 0x0c, 0x11, 0x04, 0x11, 0x08, 0x37, 0x89, 0x4c, 0x06, 0x0c, 0x0a, 0x2e, 0x34, 0x0f}},
-        {0xe1, 15, {0x00, 0x0b, 0x11, 0x05, 0x13, 0x09, 0x33, 0x67, 0x48, 0x07, 0x0e, 0x0b, 0x2e, 0x33, 0x0f}},
-        {0xb6, 4, {0x08, 0x82, 0x1d, 0x04}},
-    };
-    for (size_t i = 0; i < sizeof(init) / sizeof(*init); ++i) {
-        int e = command(t, init[i].cmd, init[i].data, init[i].count);
+    for (size_t i = 0; i < sizeof(ili9342c_init) / sizeof(*ili9342c_init); ++i) {
+        int e = command(t, ili9342c_init[i].cmd, ili9342c_init[i].data, ili9342c_init[i].count);
         if (e) return e;
     }
     return command(t, 0x38, NULL, 0);

@@ -34,7 +34,9 @@
 /* "<prefix>-" plus 12 hex digits must fit the client id. */
 #define XIAOTAI_IDENTITY_PREFIX_MAX (XIAOTAI_IDENTITY_CLIENT_ID_MAX - 13U)
 /* Most storage operations of one save or erase (separate-entry layout). */
-#define XIAOTAI_IDENTITY_OPS_MAX 5U
+#define XIAOTAI_IDENTITY_OPS_MAX 6U
+#define IDENTITY_WAL_KEY "rebind_wal"
+#define IDENTITY_WAL_BYTES 395U
 
 xiaotai_err_t identity_install_setting_store(void);
 
@@ -46,6 +48,11 @@ typedef struct {
     const char *client_prefix; /* NULL: the chip name of the system port */
     bool storage_error_unbound;
 } xiaotai_identity_settings_t;
+
+void identity_wal_encode(uint8_t *blob, const xiaotai_identity_t *id);
+xiaotai_err_t identity_wal_read(const char *space, xiaotai_identity_t *id);
+xiaotai_err_t identity_load_recover(const xiaotai_identity_settings_t *settings, xiaotai_identity_t *id,
+                                    xiaotai_identity_state_t *state, bool *recovery);
 
 /* ------------------------------------------------------------------ layouts */
 
@@ -100,7 +107,7 @@ size_t xiaotai_identity_layout_save_ops(const xiaotai_identity_settings_t *setti
                                         xiaotai_kv_op_t ops[XIAOTAI_IDENTITY_OPS_MAX]);
 
 /* Operations of an erase; returns their count. Separate entries: ERASE of the
- * record of 2.x, the three entries, then "endpoint", so a partial erase never
+ * record of 2.x, the three entries, "endpoint", then the WAL, so a partial erase never
  * falls back to an older record. Record: ERASE of the record entry only (its
  * namespace holds other owners' data). */
 size_t xiaotai_identity_layout_erase_ops(const xiaotai_identity_settings_t *settings,

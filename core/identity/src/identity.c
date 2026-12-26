@@ -161,12 +161,13 @@ xiaotai_err_t xiaotai_engine_identity_init(void)
     const xiaotai_err_t store = identity_install_setting_store();
     if (store != XIAOTAI_OK) return store;
 
-    xiaotai_identity_t loaded;
+    xiaotai_identity_t loaded = {0};
     xiaotai_identity_state_t state = XIAOTAI_IDENTITY_ABSENT;
-    const xiaotai_err_t read = xiaotai_identity_layout_read(&s_settings, &loaded, &state);
+    bool recovery = false;
+    const xiaotai_err_t read = identity_load_recover(&s_settings, &loaded, &state, &recovery);
     if (read != XIAOTAI_OK) {
         /* A state, not an init failure: the device runs on and binding decides. */
-        state = s_settings.storage_error_unbound ? XIAOTAI_IDENTITY_INCOMPLETE : XIAOTAI_IDENTITY_UNREADABLE;
+        state = !recovery && s_settings.storage_error_unbound ? XIAOTAI_IDENTITY_INCOMPLETE : XIAOTAI_IDENTITY_UNREADABLE;
         xiaotai_identity_wipe(&loaded, sizeof(loaded));
     }
     lock();
@@ -355,9 +356,9 @@ void identity_count_job(identity_job_stat_t outcome)
 
 void xiaotai_identity_reset(void)
 {
+    atomic_store(&s_ready, false);
     identity_jobs_silence();
     if (s_lock_created) lock();
-    atomic_store(&s_ready, false);
     xiaotai_identity_wipe(&s_identity, sizeof(s_identity));
     s_state = XIAOTAI_IDENTITY_ABSENT;
     memset(&s_stats, 0, sizeof(s_stats));

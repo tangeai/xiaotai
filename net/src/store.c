@@ -84,10 +84,57 @@ static xiaotai_err_t load_plain(const char *ns, xiaotai_net_credentials_t *crede
     return result == XIAOTAI_OK && size != sizeof(*credentials) ? XIAOTAI_ERR_INVALID_SIZE : result;
 }
 
+/* The minimum KV interface conflates missing and mistyped strings. A strict
+ * blob probe distinguishes true absence without interpreting the value.
+ * For present strings, a read bounded by the first terminator rejects any
+ * trailing bytes not visible to the legacy join path. */
+static xiaotai_err_t boot_text(const char *ns, const char *key, char *out, size_t capacity)
+{
+    xiaotai_kv_read_stage_t stage;
+    xiaotai_err_t err = xiaotai_kv_get_str_with_stage(ns, key, out, capacity, &stage, XIAOTAI_KV_WAIT_MAX_MS);
+    if (err == XIAOTAI_ERR_NOT_FOUND && stage == XIAOTAI_KV_READ_STAGE_ENTRY) {
+        size_t size = 1;
+        err = xiaotai_kv_get_blob_strict(ns, key, out, &size, XIAOTAI_KV_WAIT_MAX_MS);
+        out[0] = 0;
+        return err == XIAOTAI_OK || err == XIAOTAI_ERR_INVALID_SIZE ? XIAOTAI_ERR_INVALID_ARG : err;
+    }
+    if (err) return err;
+    const size_t span = strlen(out) + 1U;
+    if (span == capacity) return XIAOTAI_OK;
+    err = xiaotai_kv_get_str(ns, key, out, span, XIAOTAI_KV_WAIT_MAX_MS);
+    if (err == XIAOTAI_ERR_INVALID_SIZE || err == XIAOTAI_ERR_NOT_FOUND) return XIAOTAI_FAIL;
+    if (err) return err;
+    return strlen(out) + 1U == span ? XIAOTAI_OK : XIAOTAI_FAIL;
+}
+
+/* The legacy join path treats missing or mistyped keys as absent. Keep that
+ * fallback policy, but do not report a damaged pair as an empty store. */
+static xiaotai_err_t boot_pair(const char *ns, xiaotai_net_credentials_t *c, xiaotai_err_t *error)
+{
+    const xiaotai_err_t ssid = boot_text(ns, "ssid", c->ssid, sizeof c->ssid);
+    if (ssid == XIAOTAI_ERR_INVALID_ARG) {
+        *error = ssid;
+        return XIAOTAI_ERR_NOT_FOUND;
+    }
+    if (ssid != XIAOTAI_OK && ssid != XIAOTAI_ERR_NOT_FOUND) return ssid;
+    const xiaotai_err_t password = boot_text(ns, "password", c->password, sizeof c->password);
+    if (ssid == XIAOTAI_ERR_NOT_FOUND) {
+        if (password != XIAOTAI_ERR_NOT_FOUND) *error = password == XIAOTAI_OK ? XIAOTAI_FAIL : password;
+        return ssid;
+    }
+    if (password == XIAOTAI_ERR_INVALID_ARG) {
+        *error = password;
+        return XIAOTAI_ERR_NOT_FOUND;
+    }
+    if (password == XIAOTAI_ERR_NOT_FOUND) *error = XIAOTAI_FAIL;
+    return password;
+}
+
 /* Reads only: from ns in the plain (raw) or the record layout; an import also
  * knows the record of 2.x, which like there wins over the older strings, and
  * last, in a namespace with none of these, the plain record. */
-static xiaotai_err_t load_from(const char *ns, bool raw, bool import, xiaotai_net_credentials_t *credentials)
+static xiaotai_err_t load_from(const char *ns, bool raw, bool import, xiaotai_net_credentials_t *credentials,
+                               xiaotai_err_t *boot_error)
 {
     if (!credentials) return XIAOTAI_ERR_INVALID_ARG;
     memset(credentials, 0, sizeof(*credentials));
@@ -105,7 +152,9 @@ static xiaotai_err_t load_from(const char *ns, bool raw, bool import, xiaotai_ne
             result = load_2x(ns, &record.credentials);
         }
     }
-    if (!raw && result == XIAOTAI_ERR_NOT_FOUND) {
+    if (!raw && result == XIAOTAI_ERR_NOT_FOUND && boot_error) {
+        result = boot_pair(ns, &record.credentials, boot_error);
+    } else if (!raw && result == XIAOTAI_ERR_NOT_FOUND) {
         result = xiaotai_kv_get_str(ns, "ssid", record.credentials.ssid,
                                     sizeof(record.credentials.ssid), XIAOTAI_KV_WAIT_MAX_MS);
         const bool no_ssid = result == XIAOTAI_ERR_NOT_FOUND;
@@ -129,7 +178,7 @@ static xiaotai_err_t load_from(const char *ns, bool raw, bool import, xiaotai_ne
 
 xiaotai_err_t net_store_load(xiaotai_net_credentials_t *credentials)
 {
-    return load_from(space(), plain(), false, credentials);
+    return load_from(space(), plain(), false, credentials, NULL);
 }
 
 xiaotai_err_t net_store_save(const xiaotai_net_credentials_t *credentials)
@@ -310,7 +359,7 @@ static void launcher_credentials(void)
     const char *source = "the launcher's";
     if (result != XIAOTAI_OK && import) {
         /* load_from validates by the read rule of the layout it found. */
-        result = load_from(import, false, true, &credentials);
+        result = load_from(import, false, true, &credentials, NULL);
         if (result != XIAOTAI_ERR_NOT_FOUND && result != XIAOTAI_OK) {
             XIAOTAI_LOGW("net", "imported network unusable (error=0x%x)", (unsigned)result);
         }
@@ -325,9 +374,15 @@ static void launcher_credentials(void)
     net_store_wipe(&credentials, sizeof(credentials));
 }
 
+static xiaotai_err_t s_boot_result;
+
+xiaotai_err_t net_store_boot_result(void) { return s_boot_result; }
+
 static xiaotai_err_t initial_credentials(void)
 {
-    const xiaotai_err_t result = net_store_load(&net_state->credentials);
+    xiaotai_err_t boot_error = XIAOTAI_OK;
+    const xiaotai_err_t result = load_from(space(), plain(), false, &net_state->credentials, &boot_error);
+    s_boot_result = boot_error == XIAOTAI_OK ? result : boot_error;
     net_state->has_credentials = result == XIAOTAI_OK;
     s_launcher_pending = result == XIAOTAI_ERR_NOT_FOUND;
     net_saved_credentials_update(net_state->has_credentials);

@@ -1,6 +1,13 @@
 // SPDX-License-Identifier: MIT
 #include "bus_internal.h"
 #include "xiaotai/port/mqtt.h"
+#ifdef BUS_HASH
+#include "hash_internal.h"
+#endif
+#ifdef BUS_OTA
+#include "xiaotai/port/ota.h"
+extern const xiaotai_ota_ops_t bus_ota;
+#endif
 #ifdef BUS_MIPI_DSI
 #include "xiaotai/port/display.h"
 #include "xiaotai/port/dsi.h"
@@ -28,10 +35,16 @@ static const xiaotai_chip_cap_t caps[] = {
     META(MQTT, MQTT, 0),
 #endif
     BUS(KV_RO, 0, BUS_KV_RO_LIMIT, bus_kv_ro),
+#ifdef BUS_HASH
+    BUS(HASH, XIAOTAI_HASH_SHA256, HASH_UPDATE_LIMIT, bus_hash),
+#endif
     BUS(I2C, 0, BUS_BYTES, bus_i2c),
     BUS(SPI, 0, BUS_BYTES, bus_spi),
     BUS(GPIO, XIAOTAI_GPIO_TASK | XIAOTAI_GPIO_VIRTUAL | XIAOTAI_GPIO_PULL, BUS_VIRTUAL, bus_gpio),
     BUS(PWM, 0, PWM_LIMIT, bus_pwm),
+#ifdef BUS_OTA
+    BUS(OTA, XIAOTAI_OTA_ROLLBACK, 4096U, bus_ota),
+#endif
 #ifdef BUS_MIPI_DSI
     BUS(DSI, 0, BUS_DSI_MAX_PARAMS, bus_dsi),
     BUS(DISPLAY, XIAOTAI_DISPLAY_FULL | XIAOTAI_DISPLAY_REGION, BUS_DISPLAY_MAX_BYTES, bus_display),

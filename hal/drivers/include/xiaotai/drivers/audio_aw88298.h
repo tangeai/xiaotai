@@ -23,11 +23,11 @@ struct xiaotai_audio_output;
 
 typedef struct {
     xiaotai_i2c_bus_t *bus;
-    uint8_t address;                   /* 7-bit; 0: 0x36 */
+    uint8_t address;                   /* 7-bit 1..0x7f, distinct from ADCs; 0: 0x36 */
     uint32_t i2c_hz;                   /* 0: the bus speed */
     int i2s_port;
     int mclk_pin, bclk_pin, ws_pin, din_pin, dout_pin;
-    uint32_t rate_hz;
+    uint32_t rate_hz;                  /* non-zero */
     uint16_t mclk_multiple;            /* MCLK = rate * this; 0: 256 */
     uint8_t dma_descriptors;           /* 0: 6 */
     uint16_t dma_frames;               /* 0: 240 */
@@ -37,18 +37,20 @@ typedef struct {
     /* ES7210: distinct 7-bit addresses 0x40..0x43, probed in this order at
      * open; at least one. Slots are physical TDM positions 0..3 and differ. */
     uint8_t adc_addresses[4];
-    uint8_t adc_address_count;
+    uint8_t adc_address_count;         /* 1..4 */
     uint8_t mic_slot, reference_slot;
 } xiaotai_audio_aw88298_config_t;
 
 /* [board] Creates both parts without touching the hardware. The configuration
  * is copied; the bus is borrowed and must outlive both parts. Invalid arguments
  * (including duplicate slots or addresses) return XIAOTAI_ERR_INVALID_ARG.
- * On success the parts live for the whole run. */
+ * Failure leaves *input and *output unchanged. On success the parts live
+ * for the whole run. */
 xiaotai_err_t xiaotai_audio_aw88298_create(const xiaotai_audio_aw88298_config_t *config,
                                            const struct xiaotai_audio_input **input,
                                            const struct xiaotai_audio_output **output);
-/* [any] Diagnostics: open state, counters, one line per write(). */
+/* [any] Diagnostics: open state, counters, one line per write().
+ * write is a xiaotai_hal_write_fn_t. */
 void xiaotai_audio_aw88298_report(const struct xiaotai_audio_input *input,
                                   void (*write)(void *ctx, const char *line), void *ctx);
 

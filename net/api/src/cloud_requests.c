@@ -818,15 +818,15 @@ xiaotai_err_t xiaotai_cloud_service_voip_access(Session *s, VoipRef ref, xiaotai
      * invitation has ended between delivery and acceptance. */
     if (v == &s->data->signals.secondary && !s->data->signals.incoming.id) {
         s->data->signals.incoming = *v;
-        erase(v, sizeof *v);
+        erase(v, sizeof *v); /* Move: the primary now owns the payload. */
         v = &s->data->signals.incoming;
     }
-    if (!v || v == &s->data->signals.secondary || !v->access.token[0])
+    if (!v || v == &s->data->signals.secondary || !v->data || !v->data->access.token[0])
         e = XIAOTAI_ERR_INVALID_STATE;
     else {
         invalidate_access(s);
         s->device_access = false;
-        s->data->access = v->access;
+        s->data->access = v->data->access;
         s->voip_access_id = v->id;
         out->ref = (xiaotai_cloud_service_access_ref){{s->serial, s->access_generation}};
     }
@@ -928,7 +928,7 @@ static xiaotai_err_t voip_call_entered(Session *s, const xiaotai_cloud_service_v
         }
         signal_lock(s);
         if (e)
-            erase(v, sizeof *v);
+            cloud_clear_invitation(v);
         else {
             strcpy(v->call, id);
             v->id = ++s->data->signals.next;
@@ -942,7 +942,11 @@ static xiaotai_err_t voip_call_entered(Session *s, const xiaotai_cloud_service_v
             EarlySignal *slot = &early[i];
             if (!slot->size) break;
             if (!e && v->attempt && !xiaotai_json_parse(slot->data, slot->size, r->tokens, 128, &count, &r->doc))
-                wx_notice(s, &r->doc, member(&r->doc, 0, "payload"), slot->kind, slot->data, slot->size, &pending);
+                e = wx_notice(s, &r->doc, member(&r->doc, 0, "payload"), slot->kind, slot->data, slot->size, &pending);
+        }
+        if (e && v->attempt) {
+            retire_outgoing(&s->data->signals, v);
+            cloud_clear_invitation(v);
         }
         signal_unlock(s);
         if (pending.event.attempt) e = emit_wx(s, &pending.event);
@@ -1059,7 +1063,7 @@ xiaotai_err_t xiaotai_cloud_service_voip_cancel(Session *s, uint64_t attempt)
         if (!*v->room) remember_cancel(s, v->openid);
         retire_outgoing(&s->data->signals, v);
         if (v->id && s->voip_access_id == v->id) invalidate_access(s);
-        erase(v, sizeof *v);
+        cloud_clear_invitation(v);
     }
     signal_unlock(s);
     return cloud_leave(s, BUSINESS, voip_result(path, NULL, e));
@@ -1074,7 +1078,7 @@ xiaotai_err_t xiaotai_cloud_service_voip_reject(Session *s, VoipRef ref, uint8_t
     Request *r = xiaotai_mem_calloc(XIAOTAI_MEM_BULK, 1, sizeof *r);
     signal_lock(s);
     Invitation *v = invitation(s, ref);
-    if (!v || v->attempt)
+    if (!v || v->attempt || !v->data)
         e = XIAOTAI_ERR_INVALID_STATE;
     else if (!r)
         e = XIAOTAI_ERR_NO_MEM;
@@ -1084,14 +1088,14 @@ xiaotai_err_t xiaotai_cloud_service_voip_reject(Session *s, VoipRef ref, uint8_t
         xiaotai_json_object_begin(&w, NULL);
         xiaotai_json_put_string(&w, "wx_app_id", v->app);
         xiaotai_json_put_string(&w, "wx_model_id", v->model);
-        xiaotai_json_put_string(&w, "wx_session_token", v->server);
+        xiaotai_json_put_string(&w, "wx_session_token", v->data->server);
         xiaotai_json_put_string(&w, "wx_room_id", v->room);
-        xiaotai_json_put_string(&w, "wx_payload", v->payload);
+        xiaotai_json_put_string(&w, "wx_payload", v->data->payload);
         xiaotai_json_put_int(&w, "hangup_reason", reason == CLOUD(VOIP_DECLINED) ? 7 : 8);
         xiaotai_json_object_end(&w);
         size_t len;
         e = xiaotai_json_writer_end(&w, &len);
-        strcpy(r->json, v->access.token);
+        strcpy(r->json, v->data->access.token);
     }
     signal_unlock(s);
     if (!e) e = cloud_reject_invite(s, r->body, r->json, reason);
@@ -1102,7 +1106,7 @@ xiaotai_err_t xiaotai_cloud_service_voip_reject(Session *s, VoipRef ref, uint8_t
         v = invitation(s, ref);
         if (v && !v->attempt) {
             if (s->voip_access_id == v->id) invalidate_access(s);
-            erase(v, sizeof *v);
+            cloud_clear_invitation(v);
         }
         signal_unlock(s);
     }
@@ -1181,7 +1185,7 @@ static xiaotai_err_t emit_wx(Session *s, const WxEvent *event)
                 if (!*cur->room) remember_cancel(s, cur->openid);
                 retire_outgoing(&s->data->signals, cur);
             }
-            erase(cur, sizeof *cur);
+            cloud_clear_invitation(cur);
         }
         signal_unlock(s);
     }
@@ -1296,18 +1300,25 @@ static xiaotai_err_t wx_notice(Session *s, const xiaotai_json_doc_t *doc, int ob
         if (!*room || (v->id && !strcmp(v->room, room)) || (outgoing && *v->room)) goto done;
         if (kind == CLOUD(CALLEE_ANSWERED) && !outgoing) goto done;
         Invitation next = {.attempt = v->attempt, .strict_call_id_only = v->strict_call_id_only};
+        InvitationData fields = {0};
 #define WX(key, dst) signal_field(doc, obj, key, dst, sizeof dst)
-        bool ok = WX("peer_id", next.access.peer) && *next.access.peer && WX("token", next.access.token) &&
-                  *next.access.token;
+        bool ok = WX("peer_id", fields.access.peer) && *fields.access.peer && WX("token", fields.access.token) &&
+                  *fields.access.token;
 #undef WX
 #define OPTIONAL(key, dst) optional_field(doc, obj, key, dst, sizeof dst)
         OPTIONAL("wx_app_id", next.app);
         OPTIONAL("wx_model_id", next.model);
-        OPTIONAL("wx_server_token", next.server);
-        OPTIONAL("wx_payload", next.payload);
+        OPTIONAL("wx_server_token", fields.server);
+        OPTIONAL("wx_payload", fields.payload);
         OPTIONAL("wx_user_remark", event.name);
 #undef OPTIONAL
         if (ok) {
+            next.data = xiaotai_mem_alloc(XIAOTAI_MEM_BULK, sizeof fields);
+            if (next.data) *next.data = fields;
+            else e = XIAOTAI_ERR_NO_MEM;
+        }
+        erase(&fields, sizeof fields);
+        if (next.data) {
             strcpy(next.call, outgoing && !*call ? out->call : call);
             if (outgoing) strcpy(next.openid, out->openid);
             strcpy(next.room, room);
@@ -1315,7 +1326,7 @@ static xiaotai_err_t wx_notice(Session *s, const xiaotai_json_doc_t *doc, int ob
             *v = next;
         }
         erase(&next, sizeof next);
-        if (!ok) goto done;
+        if (!ok || e) goto done;
         event.kind = outgoing ? CLOUD(VOIP_ANSWERED) : CLOUD(VOIP_INCOMING);
     } else {
         if (!v->id || (*call ? strcmp(call, v->call) : (!*room || strcmp(room, v->room)))) goto done;
@@ -1330,14 +1341,14 @@ static xiaotai_err_t wx_notice(Session *s, const xiaotai_json_doc_t *doc, int ob
             if (!*v->room) remember_cancel(s, v->openid);
             retire_outgoing(state, v);
         }
-        erase(v, sizeof *v);
+        cloud_clear_invitation(v);
     }
 done:
     if (pending) {
         if (emit) pending->event = event;
         ring.bound = emit;
         if (binding) pending->rings[pending->count++] = ring;
-        return XIAOTAI_OK;
+        return e;
     }
     signal_unlock(s);
     if (emit) {

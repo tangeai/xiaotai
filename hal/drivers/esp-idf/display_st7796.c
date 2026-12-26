@@ -9,7 +9,7 @@
 xiaotai_err_t xiaotai_display_st7796_create(const xiaotai_display_st7796_config_t *config,
                                             const xiaotai_display_t **out)
 {
-    return xiaotai_display_spi_lcd_create(config, "st7796", esp_lcd_new_panel_st7796, out);
+    return xiaotai_display_spi_lcd_create(config, "st7796", esp_lcd_new_panel_st7796, NULL, out);
 }
 
 void xiaotai_display_st7796_report(const xiaotai_display_t *display, xiaotai_hal_write_fn_t write, void *ctx)

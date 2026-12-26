@@ -225,6 +225,14 @@ xiaotai_err_t cloud_auth(Session *s, const Identity *id, const char *fingerprint
     return err;
 }
 
+static void clear_signals(Signals *state)
+{
+    cloud_clear_invitation(&state->incoming);
+    cloud_clear_invitation(&state->secondary);
+    cloud_clear_invitation(&state->outgoing);
+    erase(state, sizeof *state);
+}
+
 xiaotai_err_t xiaotai_cloud_service_session_login(Session *s, const xiaotai_cloud_service_login_fields *in,
                                                   uint32_t timeout_ms)
 {
@@ -248,7 +256,7 @@ xiaotai_err_t xiaotai_cloud_service_session_login_with_client_id(
     e = cloud_auth(s, &in->identity, in->fingerprint, timeout_ms, NULL, NULL);
     /* Commit with the rest of the login generation before reopening admission. */
     if (!e) {
-        erase(&s->data->signals, sizeof s->data->signals);
+        clear_signals(&s->data->signals);
         erase(s->data->rtc_client_id, sizeof s->data->rtc_client_id);
         if (length)
             memcpy(s->data->rtc_client_id, client_id, length);
@@ -344,10 +352,12 @@ xiaotai_err_t xiaotai_cloud_service_session_create(const xiaotai_cloud_service_s
     if (!e)
         e = xiaotai_signal_init(&s->tick);
     if (!e) {
+        /* The scheduler wakes presence and launches room_renew; the latter
+         * owns the HTTP request and its separate stack. */
         xiaotai_task_config_t cfg = {.name = "cloud_renew",
                                      .entry = scheduler,
                                      .arg = s,
-                                     .stack_bytes = 12288,
+                                     .stack_bytes = xiaotai_mem_has_external() ? 12288U : 6144U,
                                      .stack = XIAOTAI_MEM_BULK,
                                      .priority = 4,
                                      .core = XIAOTAI_CORE_ANY};
@@ -384,7 +394,7 @@ static xiaotai_err_t stop_online(Session *s)
         if (s->voip_access_id) invalidate_access(s);
         signal_lock(s);
         xiaotai_cloud_service_room assignment = s->data->signals.room;
-        erase(&s->data->signals, sizeof s->data->signals);
+        clear_signals(&s->data->signals);
         s->data->signals.room = assignment;
         signal_unlock(s);
         s->online = NULL;

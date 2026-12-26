@@ -28,7 +28,8 @@
 #define LIVE_PASSIVE_VIEW_RETRY_MAX_MS 30000U
 #define LIVE_LEASE_HANDOFF_TIMEOUT_US 3000000LL
 #define LIVE_SYS_DRAIN_TIMEOUT_MS 3000U
-#define LIVE_VOIP_ACCESS_RETRY_MAX 25U
+#define LIVE_BUSY_WAIT_MS 16000U /* outlasts one background HTTP request (15 s) */
+#define LIVE_BUSY_POLL_MS 20U
 #define LIVE_ROOM_CLOSED_TRACK_CAP 4U
 
 typedef struct {
@@ -39,6 +40,23 @@ typedef struct {
     bool returning;
     bool reclaimed;
 } live_lease_t;
+
+/* The platform session takes one business request at a time and answers BUSY to
+ * the others. A step that meets BUSY is asked again under this limit. */
+typedef struct {
+    uint64_t gen;
+    uint64_t online_gen;
+    int64_t deadline_us;
+    bool pending;
+} live_busy_wait_t;
+
+/* Owner steps asked again from the drain retry timer, by RTC generation. */
+typedef enum {
+    LIVE_BUSY_CONNECT = 0,
+    LIVE_BUSY_PUMP,
+    LIVE_BUSY_MEMBERS,
+    LIVE_BUSY_STEPS,
+} live_busy_step_t;
 
 typedef enum {
     LIVE_PENDING_FG_NONE = 0,
@@ -245,7 +263,7 @@ typedef struct {
     xiaotai_cloud_service_voip_ref voip_ref, last_incoming;
     uint64_t call_online, room_online;
     int64_t assignment_version;
-    xiaotai_ui_room_member_t members[100];
+    xiaotai_ui_room_member_t *members; /* Owned snapshot, copied out under the live lock. */
     uint16_t member_count;
     char call_room[64];
     char call_peer_id[65];
@@ -272,10 +290,18 @@ typedef struct {
     uint64_t fg_lease_draining_rtc_gen;
     live_pending_fg_t pending_fg;
     live_pending_dial_t pending_dial;
+    struct {
+        uint64_t generation;
+        char peer[65];
+        bool video;
+    } dial_target;
     bool answer_wait_lease_retry;
     bool voip_access_retry_pending;
     uint64_t voip_access_retry_gen;
-    uint8_t voip_access_retry_count;
+    live_busy_wait_t call_access_wait;
+    live_busy_wait_t busy[LIVE_BUSY_STEPS];
+    uint32_t busy_wait_ms;
+    bool mic_queued; /* a talk command is queued or waits for the platform */
     live_sys_pending_t sys_pending;
     int64_t sys_pending_deadline_us;
     uint32_t sys_pending_timer_id;
@@ -346,7 +372,8 @@ typedef struct {
     char ai_request_id[XIAOTAI_AI_WIRE_REQUEST_ID_MAX];
     bool ai_handshake_sent;
     bool ai_handshake_acked;
-    bool ai_caption_appending;
+    bool ai_caption_open;
+    bool ai_caption_cut;
     bool ai_round_started;
     uint32_t ai_connect_timer_id;
     uint64_t ai_connect_timer_gen;
@@ -429,6 +456,8 @@ bool live_normalize_contact_name(const char *src, char *dst, size_t cap);
 bool live_name_left_out(const live_left_out_t *list, const char *normalized);
 void live_recompute_actions_locked(void);
 void live_publish_locked(void);
+bool live_apply_output_owner(unsigned volume, bool muted);
+void live_start_rejected_owner(const char *activity, xiaotai_err_t err);
 uint64_t live_alloc_gen_locked(void);
 uint64_t live_alloc_rtc_gen_locked(uint64_t floor_gen);
 const xiaotai_live_media_ops_t *live_media_ops(void);

@@ -8,6 +8,8 @@
 #include <string.h>
 
 #include "driver/i2s_std.h"
+#include "driver/i2s_tdm.h"
+#include "esp_codec_dev_defaults.h"
 #include "es7210_adc.h"
 #include "es8311_codec.h"
 #include "esp_codec_dev.h"
@@ -15,6 +17,7 @@
 #include "freertos/task.h"
 #include "i2c_bus_esp.h"
 #include "xiaotai/drivers/audio_es8311.h"
+#include "xiaotai/drivers/audio_aw88298.h"
 #include "xiaotai/port/mem.h"
 
 enum { AMP_PIN = 10, ENABLE_MS = 120 };
@@ -43,6 +46,18 @@ static struct {
     unsigned add_calls;
     uint8_t added[16];
 } i2c_stub;
+
+static struct {
+    const audio_codec_ctrl_if_t *ctrl;
+    unsigned constructors, enables, unmutes, writes, reads;
+    int fail_reg;
+    bool muted, corrupt, fail_mute, adc_ready;
+    uint16_t reg06;
+    int rate;
+    float db;
+    i2s_std_config_t tx;
+    i2s_tdm_config_t rx;
+} aw;
 
 int xiaotai_i2c_bus_port(const xiaotai_i2c_bus_t *b) { return b ? b->port : -1; }
 uint32_t xiaotai_i2c_bus_hz(const xiaotai_i2c_bus_t *b) { (void)b; return 100000; }
@@ -87,15 +102,25 @@ xiaotai_err_t xiaotai_i2c_bus_esp_rm_device(xiaotai_i2c_bus_t *b, void *dev)
 xiaotai_err_t xiaotai_i2c_bus_esp_transmit(xiaotai_i2c_bus_t *b, void *dev, const uint8_t *tx, size_t tx_size,
                                            int timeout_ms)
 {
-    (void)b; (void)dev; (void)tx; (void)tx_size; (void)timeout_ms;
+    assert(b == &bus && dev && timeout_ms > 0 && tx_size == 3);
+    if (tx[0] == aw.fail_reg) return XIAOTAI_ERR_TIMEOUT;
+    if (tx[0] == 4) assert((tx[2] & 3) == 3); /* constructor must not power the PA */
+    else if (tx[0] == 5) assert(tx[2] & 0x10); /* nor unmute */
+    else {
+        assert(tx[0] == 6 && aw.muted && aw.enables && aw.adc_ready);
+        aw.reg06 = (uint16_t)((tx[1] << 8) | tx[2]);
+        ++aw.writes;
+    }
     return XIAOTAI_OK;
 }
 
 xiaotai_err_t xiaotai_i2c_bus_esp_transmit_receive(xiaotai_i2c_bus_t *b, void *dev, const uint8_t *tx,
                                                    size_t tx_size, uint8_t *rx, size_t rx_size, int timeout_ms)
 {
-    (void)b; (void)dev; (void)tx; (void)tx_size; (void)timeout_ms;
-    memset(rx, 0, rx_size);
+    assert(b == &bus && dev && timeout_ms > 0 && tx_size == 1 && *tx == 6 && rx_size == 2);
+    ++aw.reads;
+    rx[0] = (uint8_t)(aw.reg06 >> 8);
+    rx[1] = (uint8_t)aw.reg06 ^ (aw.corrupt && aw.writes ? 1 : 0);
     return XIAOTAI_OK;
 }
 
@@ -142,6 +167,7 @@ static int fake_adc_set_gain(const audio_codec_if_t *h, int mask, float db)
     adc_gain.gains[adc_gain.calls] = db;
     ++adc_gain.calls;
     if (adc_gain.fail_mask && (mask & adc_gain.fail_mask)) return ESP_CODEC_DEV_WRITE_FAIL;
+    if (adc_gain.calls == 2) aw.adc_ready = true;
     return ESP_CODEC_DEV_OK;
 }
 
@@ -154,6 +180,68 @@ static audio_codec_if_t *fake_codec_alloc(void)
     c->set_mic_channel_gain = fake_adc_set_gain;
     c->set_vol = fake_codec_set_vol;
     return c;
+}
+
+static int aw_mute(const audio_codec_if_t *h, bool muted)
+{
+    assert(h);
+    if (aw.fail_mute) return ESP_CODEC_DEV_WRITE_FAIL;
+    aw.muted = muted;
+    if (!muted) ++aw.unmutes;
+    return ESP_CODEC_DEV_OK;
+}
+
+static int aw_enable(const audio_codec_if_t *h, bool on)
+{
+    assert(h && aw.muted);
+    if (on) ++aw.enables;
+    return ESP_CODEC_DEV_OK;
+}
+
+static int aw_set_fs(const audio_codec_if_t *h, esp_codec_dev_sample_info_t *fs)
+{
+    assert(h && aw.muted && fs->bits_per_sample == 16 && fs->channel == 2);
+    aw.rate = fs->sample_rate;
+    aw.reg06 = 0x3c03;
+    return ESP_CODEC_DEV_OK;
+}
+
+static int aw_vol(const audio_codec_if_t *h, float db)
+{
+    assert(h);
+    aw.db = db;
+    return ESP_CODEC_DEV_OK;
+}
+
+const audio_codec_if_t *aw88298_codec_new(aw88298_codec_cfg_t *cfg)
+{
+    ++aw.constructors;
+    assert(cfg->hw_gain.pa_gain == 15.0f && cfg->reset_pin == -1);
+    aw.ctrl = cfg->ctrl_if;
+    /* Model the SDK's power-up and HMUTE=0 writes during construction. */
+    uint8_t sys[] = {0x40, 0x40}, mute[] = {0, 8};
+    if (aw.ctrl->write_reg(aw.ctrl, 4, 1, sys, 2) || aw.ctrl->write_reg(aw.ctrl, 5, 1, mute, 2))
+        return NULL;
+    audio_codec_if_t *codec = fake_codec_alloc();
+    codec->mute = aw_mute;
+    codec->enable = aw_enable;
+    codec->set_fs = aw_set_fs;
+    codec->set_vol = aw_vol;
+    return codec;
+}
+
+esp_err_t i2s_channel_init_std_mode(i2s_chan_handle_t channel, const i2s_std_config_t *cfg)
+{
+    assert(channel);
+    aw.tx = *cfg;
+    return ESP_OK;
+}
+
+esp_err_t i2s_channel_init_tdm_mode(i2s_chan_handle_t channel, const i2s_tdm_config_t *cfg)
+{
+    assert(channel);
+    aw.rx = *cfg;
+    return ESP_OK;
 }
 
 const audio_codec_if_t *fake_es8311_new(es8311_codec_cfg_t *cfg)
@@ -551,8 +639,129 @@ static void es7210_probe_and_tdm4_slots(void)
     part = NULL;
 }
 
+static xiaotai_audio_aw88298_config_t speaker_config(void)
+{
+    return (xiaotai_audio_aw88298_config_t){
+        .bus = &bus, .rate_hz = 16000, .group = 2, .amp_gain_db = 15, .mic_gain_db = 30,
+        .adc_addresses = {0x42, 0x40}, .adc_address_count = 2, .mic_slot = 0, .reference_slot = 1,
+    };
+}
+
+static void invalid_aw(xiaotai_audio_aw88298_config_t cfg)
+{
+    const xiaotai_audio_input_t mic = {0}, *input = &mic;
+    const xiaotai_audio_output_t speaker = {0}, *output = &speaker;
+    assert(xiaotai_audio_aw88298_create(&cfg, &input, &output) == XIAOTAI_ERR_INVALID_ARG);
+    assert(input == &mic && output == &speaker && !part);
+}
+
+static void reset_aw(void)
+{
+    memset(&aw, 0, sizeof(aw));
+    memset(&i2c_stub, 0, sizeof(i2c_stub));
+    memset(&adc_gain, 0, sizeof(adc_gain));
+    i2c_stub.present_mask = 1;
+}
+
+static void aw_pair(void)
+{
+    reset_aw();
+    xiaotai_audio_aw88298_config_t c = speaker_config();
+    c.adc_address_count = 0;
+    invalid_aw(c);
+    c.adc_address_count = 5;
+    invalid_aw(c);
+    c.adc_address_count = 2;
+    c.adc_addresses[0] = 0x40;
+    invalid_aw(c);
+    c.adc_addresses[0] = 0x44;
+    invalid_aw(c);
+    c = speaker_config();
+    c.address = 0x80;
+    invalid_aw(c);
+    c.address = 0x40;
+    invalid_aw(c);
+    c = speaker_config();
+    c.mic_slot = 1;
+    invalid_aw(c);
+    c.mic_slot = 4;
+    invalid_aw(c);
+    c = speaker_config();
+    c.amp_gain_db = 31;
+    invalid_aw(c);
+    c = speaker_config();
+    c.rate_hz = 0;
+    invalid_aw(c);
+    assert(!i2c_stub.probe_calls && !i2c_stub.add_calls);
+
+    for (int rate = 8000; rate <= 16000; rate *= 2) {
+        c = speaker_config();
+        c.rate_hz = (uint32_t)rate;
+        reset_aw();
+        assert(xiaotai_audio_aw88298_create(&c, &in, &out) == XIAOTAI_OK);
+        c.adc_addresses[1] = 0x43;
+        assert(!i2c_stub.add_calls && !i2c_stub.probe_calls && !handles);
+        assert(in->info.group == 2 && out->info.group == 2 && in->desc.channels == 4 && out->desc.channels == 2);
+        assert(in->desc.roles[0] == XIAOTAI_CHANNEL_MIC && in->desc.roles[1] == XIAOTAI_CHANNEL_REFERENCE);
+        assert(in->desc.roles[2] == XIAOTAI_CHANNEL_UNUSED && in->desc.roles[3] == XIAOTAI_CHANNEL_UNUSED);
+        for (int i = 0; i < 100; ++i) {
+            reset_aw();
+            if (i % 2) assert(out->open(out->self) == XIAOTAI_OK);
+            assert(in->open(in->self) == XIAOTAI_OK && aw.muted && !aw.unmutes);
+            assert(out->open(out->self) == XIAOTAI_OK && aw.constructors == 1);
+            assert(aw.rate == rate && aw.reg06 == 0x3c23 && aw.reads == 2 && aw.writes == 1);
+            assert(aw.tx.slot_cfg.slot_bit_width == 32 && aw.tx.slot_cfg.ws_width == 32);
+            assert(aw.rx.slot_cfg.slot_bit_width == 16 && aw.rx.slot_cfg.total_slot == 4);
+            assert(i2c_stub.added[0] == 0x36 && i2c_stub.added[1] == 0x40);
+            assert(i2c_stub.probed[0] == 0x42 && i2c_stub.probed[1] == 0x40);
+            assert(adc_gain.masks[0] == ES7210_SEL_MIC1 && adc_gain.gains[0] == 30);
+            assert(adc_gain.masks[1] == ES7210_SEL_MIC3 && adc_gain.gains[1] == 0);
+            xiaotai_audio_aw88298_report(in, check_report, "aw88298 at 0x36 + es7210 at 0x40");
+            assert(out->set_volume(out->self, 70) == XIAOTAI_OK && aw.db == -15.0f);
+            assert(out->set_muted(out->self, false) == XIAOTAI_OK && aw.muted && !aw.unmutes);
+            assert(out->set_enabled(out->self, true) == XIAOTAI_OK && !aw.muted);
+            assert(out->set_muted(out->self, true) == XIAOTAI_OK && aw.muted);
+            assert(out->set_enabled(out->self, false) == XIAOTAI_OK);
+            assert(out->set_enabled(out->self, true) == XIAOTAI_OK && aw.muted);
+            aw.fail_mute = true;
+            assert(out->set_muted(out->self, false) != XIAOTAI_OK && aw.muted);
+            aw.fail_mute = false;
+            assert(out->set_muted(out->self, false) == XIAOTAI_OK && !aw.muted);
+            if (!i) {
+                aw.fail_mute = true;
+                assert(out->close(out->self) != XIAOTAI_OK && handles);
+                assert(out->open(out->self) != XIAOTAI_OK);
+                aw.fail_mute = false;
+                assert(out->open(out->self) == XIAOTAI_OK && aw.muted);
+            }
+            assert(out->close(out->self) == XIAOTAI_OK && aw.muted && handles);
+            assert(out->set_muted(out->self, false) == XIAOTAI_ERR_INVALID_STATE && aw.muted);
+            assert(in->close(in->self) == XIAOTAI_OK && !handles);
+        }
+        reset_aw();
+        aw.corrupt = true;
+        assert(out->open(out->self) != XIAOTAI_OK && !handles && !aw.unmutes);
+        reset_aw();
+        aw.fail_reg = 6;
+        assert(in->open(in->self) != XIAOTAI_OK && !handles && !aw.unmutes);
+        reset_aw();
+        aw.fail_reg = 5;
+        assert(in->open(in->self) != XIAOTAI_OK && !handles && !aw.unmutes);
+        reset_aw();
+        adc_gain.fail_mask = ES7210_SEL_MIC3;
+        assert(in->open(in->self) != XIAOTAI_OK && !handles && !aw.unmutes);
+        reset_aw();
+        i2c_stub.present_mask = 0;
+        assert(in->open(in->self) == XIAOTAI_ERR_NOT_FOUND && !handles && !aw.unmutes);
+        reset_aw();
+        assert(out->open(out->self) == XIAOTAI_OK && aw.muted);
+        finish();
+    }
+}
+
 int main(void)
 {
+    aw_pair();
     enable_retry(false, false, ESP_FAIL, XIAOTAI_FAIL);
     enable_retry(false, true, ESP_ERR_TIMEOUT, XIAOTAI_ERR_TIMEOUT);
     enable_retry(true, false, ESP_OK, XIAOTAI_ERR_NOT_FOUND);

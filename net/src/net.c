@@ -9,7 +9,9 @@
 #include <string.h>
 #include "internal.h"
 #include "net_platform.h"
+#include "store.h"
 #include "xiaotai/framework.h"
+#include "xiaotai/live_assembly.h"
 #include "xiaotai/hal.h"
 #include "xiaotai/port/log.h"
 #include "xiaotai/port/mem.h"
@@ -838,6 +840,19 @@ fail:
     net_gate_set_bringup(false);
     release_objects();
     return result;
+}
+
+xiaotai_err_t xiaotai_net_live_boot_wifi_saved(bool *out)
+{
+    if (!out) return XIAOTAI_ERR_INVALID_ARG;
+    if (!atomic_load(&s_initialized) || atomic_load(&s_started) || !xiaotai_on_owner())
+        return XIAOTAI_ERR_INVALID_STATE;
+    const xiaotai_err_t storage = xiaotai_storage_boot_error();
+    if (storage != XIAOTAI_OK) return storage;
+    const xiaotai_err_t result = net_store_boot_result();
+    if (result != XIAOTAI_OK && result != XIAOTAI_ERR_NOT_FOUND) return result;
+    *out = result == XIAOTAI_OK;
+    return XIAOTAI_OK;
 }
 
 void xiaotai_engine_net_start(void)

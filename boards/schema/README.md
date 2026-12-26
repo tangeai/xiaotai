@@ -32,10 +32,20 @@ python3 tools/build.py --validate --json
 - `resources.reserved_bytes` 可分别声明板级预留的 `flash_bytes`、`psram_bytes`、`ram_bytes`。每类预留不得超过对应容量，未知容量无法保证非零预留。产品启用组件的用量估算、自动分区选择和新字段接入固件生成属于后续工作。
 - 无屏时移除 `display` 能力，省略 `peripherals.display` 或只填 `{"presence":"absent"}`。有接线表时同时省略 `wiring.devices.display` 和显示专用总线。当前生成器只装配带屏接线表。
 - `wiring.s3.partition_layout` 声明 ESP32-S3 的 Flash 分区，省略时仍是单应用分区。`legacy-dual-ota` 与 2.x 固件的分区表相同：`otadata` 在 0x10000，两个 0x700000 字节的应用槽在 0x20000 和 0x720000，已装 2.x 的板升级时分区表和 `nvs` 位置都不变。只用于 `esp32s3` 且 `resources.flash_bytes` 为 16777216 的板。声明后工程写出这张表，并打开引导程序回滚（`CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE`）。
-- `wiring.hooks` 声明相邻 `board_hooks.c` 提供的钩子。可选 `init`、`amp`、`camera_power`，分别用于 I2C 就绪后的初始化、功放控制和 DVP 摄像头供电。使用 `amp` 时 `amp_pin` 须为 -1。
+- `wiring.hooks` 声明相邻 `board_hooks.c` 提供的钩子。可选 `init`、`amp`、`camera_power`、`backlight`，分别用于 I2C 就绪后的初始化、功放控制、DVP 摄像头供电和 SPI LCD 背光开关。使用 `amp` 时 `amp_pin` 须为 -1。使用 `backlight` 时仅限 ILI9342C、ST7789 和 ST7796，`backlight_pin` 须为 -1，不再填其他 `backlight_*` 参数。
+- ESP32-S3 的 `ili9342c` 使用 SPI LCD 接线。原生尺寸 320×240、RGB565；`swap_xy: true` 时显示尺寸填 240×320。`transfer_pixels` 至少容纳一行。
+- ESP32-S3 的 `aw88298` 与 `devices.adc` 中的 ES7210 共用一组 I2S 时钟，不能分开声明收发总线。功放的 7 位地址默认 0x36。`amp_gain_db` 是要补偿的固定功放增益，`mic_gain_db` 是麦克风增益，均须填 0 到 30 的整数。没有独立的 `amp_pin` 或 `amp` 钩子。
+- `ili9342c`、`aw88298` 和 `backlight` 当前仅定义接线契约，生成器接入前，工程校验会拒绝这些声明。
+- 可选 `wiring.buses.i2c_probe` 用于同一设计的不同接线版本。不声明时保持原接线。当前仅定义清单格式，固件生成尚未接入。
+  - `bus` 按 `i2c` 格式声明另一控制器，`addresses` 是非空、不重复的 7 位地址列表（0x08 至 0x77）。
+  - 板级初始化先开探测总线，按列表顺序每个地址最多探测一次。首个应答即停止并复用这条总线；仅全部明确无应答（`XIAOTAI_ERR_NOT_FOUND`）才开默认 `i2c`。开总线失败、超时或其他错误直接返回，不推断版本。`init` 钩子接收选中的总线。
+  - 仅当应答且声明了 `swap_qspi_clock_reset: true` 时，互换 `qspi.sclk_pin` 和 `display.reset_pin`。两脚都须接线，当前只适用于 `co5300` 屏。
 - `migration.legacy_storage` 写明 3.0 之前的固件把绑定和 Wi-Fi 存在哪里，照那一版固件的源码填写，升级后设备才认得原有绑定和网络。仅限 ESP-IDF 板。3.0 默认就能读的存法不用写。
   - `identity`：`layout` 只有 `record`，即 `space` 命名空间里名为 `identity` 的一整条 322 字节记录。3.0 直接沿用这条记录，退回旧固件仍能读到绑定。读不懂时设备不会重新绑定，也不会覆盖它。`fingerprint`（`upper-colon` 或 `lower-colon`）和 `client_prefix` 必须与设备绑定时一致，否则登录可能被拒绝。
   - `wifi`：`layout` 只有 `plain`，即 `space` 命名空间里名为 `wifi` 的一整条 98 字节记录。3.0 只读不写。
+- 可选 `wiring.launcher_wifi` 仅用于 `wifi` 驱动。它与旧版的单条 `wifi` 记录不同，启动器分别用两个字符串保存网络名和密码。当前仅定义清单格式，固件生成尚未接入。
+  - 只声明分区名 `partition`、命名空间 `namespace` 和两个不同的键名 `keys`（按网络名、密码顺序），不填凭据。各标识只用 1 到 15 个英文字母、数字或下划线。
+  - 本机没有网络配置时才可只读回退；读取异常、连接失败不视为配置缺失。未声明时不访问启动器分区。不得写回、外传或打印凭据。
 
 ## 百里 BR28 草稿
 

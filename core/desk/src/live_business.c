@@ -151,7 +151,8 @@ void live_recompute_actions_locked(void)
         if (!view_open) {
             mask |= (UINT64_C(1) << XIAOTAI_UI_VIEW_OPEN);
         }
-        if (g_live.snap.contacts_generation != 0U && g_live.snap.device_count > 0U) {
+        if (g_live.snap.call.state == XIAOTAI_UI_CALL_IDLE &&
+            g_live.snap.contacts_generation != 0U && g_live.snap.device_count > 0U) {
             mask |= UINT64_C(1) << XIAOTAI_UI_DEVICE_VIDEO_SENDONLY;
             mask |= UINT64_C(1) << XIAOTAI_UI_DEVICE_VIDEO_SENDRECV;
             mask |= (UINT64_C(1) << XIAOTAI_UI_DIAL);
@@ -179,12 +180,12 @@ void live_recompute_actions_locked(void)
         mask |= (UINT64_C(1) << XIAOTAI_UI_AI_STOP);
     }
 
-    if (g_live.snap.room.state == XIAOTAI_UI_SESSION_ACTIVE) {
+    if (!g_live.leaving && g_live.snap.room.state == XIAOTAI_UI_SESSION_ACTIVE) {
         mask |= (UINT64_C(1) << XIAOTAI_UI_ROOM_TALK);
         mask |= (UINT64_C(1) << XIAOTAI_UI_ROOM_LISTEN);
         mask |= (UINT64_C(1) << XIAOTAI_UI_ROOM_LEAVE);
         mask |= (UINT64_C(1) << XIAOTAI_UI_ROOM_DISCONNECT);
-    } else if (g_live.snap.room.state == XIAOTAI_UI_SESSION_CONNECTING) {
+    } else if (!g_live.leaving && g_live.snap.room.state == XIAOTAI_UI_SESSION_CONNECTING) {
         mask |= (UINT64_C(1) << XIAOTAI_UI_ROOM_LEAVE);
         mask |= (UINT64_C(1) << XIAOTAI_UI_ROOM_DISCONNECT);
     }
@@ -223,6 +224,12 @@ void live_recompute_actions_locked(void)
     }
 
     switch (g_live.snap.binding.state) {
+    case XIAOTAI_UI_UNBOUND:
+        /* Generation zero is initial setup, not a cancelled attempt. */
+        if (g_live.snap.binding.generation != 0U && !sys_busy &&
+            g_live.snap.provisioning == XIAOTAI_UI_SETUP_OFF)
+            mask |= (UINT64_C(1) << XIAOTAI_UI_BIND_RETRY);
+        break;
     case XIAOTAI_UI_BIND_WAITING:
         mask |= (UINT64_C(1) << XIAOTAI_UI_BIND_CANCEL);
         if (g_live.snap.binding.code[0] != '\0') {
@@ -259,6 +266,35 @@ void live_publish_locked(void)
 {
     live_recompute_actions_locked();
     advance_revision_locked();
+}
+
+/* Publish only accepted output levels. A rejected change still refreshes
+ * both views so a slider can return to its previous position. */
+bool live_apply_output_owner(unsigned volume, bool muted)
+{
+    const xiaotai_live_media_ops_t *media = live_media_ops();
+    const xiaotai_media_status_t status = media->set_output
+        ? media->set_output(volume, muted) : XIAOTAI_MEDIA_UNSUPPORTED;
+    live_lock_acquire();
+    if (status == XIAOTAI_MEDIA_OK) {
+        g_live.snap.volume_percent = g_live.settings_view.volume_percent = (uint8_t)volume;
+        g_live.snap.muted = muted ? 1U : 0U;
+        g_live.settings_view.speaker_enabled = muted ? 0U : 1U;
+    }
+    if (++g_live.snap.settings_revision == 0U) g_live.snap.settings_revision = 1U;
+    live_publish_locked();
+    live_lock_release();
+    if (status != XIAOTAI_MEDIA_OK) XIAOTAI_LOGW(LIVE_BIZ_TAG, "output rejected: status=%d", (int)status);
+    return status == XIAOTAI_MEDIA_OK;
+}
+
+void live_start_rejected_owner(const char *activity, xiaotai_err_t err)
+{
+    live_lock_acquire();
+    ++g_live.snap.last_failures;
+    live_publish_locked();
+    live_lock_release();
+    XIAOTAI_LOGW(LIVE_BIZ_TAG, "%s start rejected: err=%d", activity, (int)err);
 }
 
 static bool is_ascii_digits(const char *s, size_t n)

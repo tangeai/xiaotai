@@ -400,7 +400,7 @@
   "sdk": {"name": "ESP-IDF", "version": "6.1"},
   "project_dir": "firmware/esp-idf/app",
   "capabilities": ["audio", "buttons", "display", "wifi"],
-  "resources": {"flash_bytes": 16777216, "psram_bytes": null},
+  "resources": {"flash_bytes": 16777216, "ram_bytes": 393216, "psram_bytes": null},
   "tier": "T1",
   "status": "bring-up",
   "peripherals": {
@@ -495,7 +495,7 @@
   "sdk": {"name": "ESP-IDF", "version": "6.1"},
   "project_dir": "firmware/esp-idf/app",
   "capabilities": ["audio", "buttons", "wifi"],
-  "resources": {"flash_bytes": 16777216, "psram_bytes": null},
+  "resources": {"flash_bytes": 16777216, "ram_bytes": 393216, "psram_bytes": null},
   "tier": "T1",
   "status": "bring-up",
   "peripherals": {
@@ -577,7 +577,7 @@
   "sdk": {"name": "ESP-IDF", "version": "6.1"},
   "project_dir": "firmware/esp-idf/app",
   "capabilities": ["audio", "wifi"],
-  "resources": {"flash_bytes": 16777216, "psram_bytes": null},
+  "resources": {"flash_bytes": 16777216, "ram_bytes": 393216, "psram_bytes": null},
   "tier": "T1",
   "status": "bring-up",
   "peripherals": {

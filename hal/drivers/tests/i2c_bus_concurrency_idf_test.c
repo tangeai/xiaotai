@@ -58,6 +58,7 @@
 
 typedef struct {
     int port;
+    esp_err_t probe_error;
     atomic_int active_calls;
     atomic_int in_flight_ops;
     atomic_int concurrent_bus_overlap;
@@ -128,6 +129,7 @@ esp_err_t i2c_master_probe(i2c_master_bus_handle_t handle, uint16_t address, int
     bus_enter(bus, true);
     tiny_pause_us(40);
     bus_leave(bus, true);
+    if (bus->probe_error != ESP_OK) return bus->probe_error;
     return (address == 0x18 || address == 0x19 || address == 0x38 || address == 0x41)
                ? ESP_OK : ESP_ERR_NOT_FOUND;
 }
@@ -589,6 +591,21 @@ int main(void)
     assert(board && board->init(NULL) == XIAOTAI_OK);
     fake_i2c_bus_t *bus0 = s_buses[0];
     assert(bus0 && s_board_i2c && s_cam_power_fn);
+
+    /* A wiring probe may select the other bus only on a definite NACK. */
+    assert(xiaotai_i2c_bus_probe(s_board_i2c, 0x55) == XIAOTAI_ERR_NOT_FOUND);
+    bus0->probe_error = ESP_ERR_TIMEOUT;
+    assert(xiaotai_i2c_bus_probe(s_board_i2c, 0x38) == XIAOTAI_ERR_TIMEOUT);
+    bus0->probe_error = ESP_ERR_INVALID_ARG;
+    assert(xiaotai_i2c_bus_probe(s_board_i2c, 0x38) == XIAOTAI_ERR_INVALID_ARG);
+    bus0->probe_error = ESP_ERR_INVALID_STATE;
+    assert(xiaotai_i2c_bus_probe(s_board_i2c, 0x38) == XIAOTAI_ERR_INVALID_STATE);
+    bus0->probe_error = ESP_ERR_NO_MEM;
+    assert(xiaotai_i2c_bus_probe(s_board_i2c, 0x38) == XIAOTAI_ERR_NO_MEM);
+    bus0->probe_error = ESP_FAIL;
+    assert(xiaotai_i2c_bus_probe(s_board_i2c, 0x38) == XIAOTAI_FAIL);
+    bus0->probe_error = ESP_OK;
+    assert(xiaotai_i2c_bus_probe(s_board_i2c, 0x38) == XIAOTAI_OK);
 
     const xiaotai_display_t *disp = board->display(NULL, 0);
     const xiaotai_audio_input_t *mic = board->audio_input(NULL, 0);

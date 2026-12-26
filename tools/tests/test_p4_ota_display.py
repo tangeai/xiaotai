@@ -54,6 +54,16 @@ class P4OtaDisplay(unittest.TestCase):
         self.assertIn("CONFIG_XIAOTAI_NET_PROVISION_PORTAL=y", s3_defaults)
         self.assertIn("CONFIG_XIAOTAI_NET_PROVISION_SERIAL=y", s3_defaults)
 
+    def test_xmini_can_provision_on_first_boot(self):
+        board = ROOT / "boards/xmini/c3-v3/board.json"
+        files = gen.render(ROOT, board, ROOT / "products/companion/product.json")
+        defaults = ROOT / gen.read_json(board)["project_dir"] / "sdkconfig.defaults"
+        settings = defaults.read_text(encoding="utf-8").splitlines()
+        for method in ("PORTAL", "SERIAL"):
+            with self.subTest(method=method):
+                self.assertIn(f"XIAOTAI_PROVISION_{method}", files["xiaotai_board_gen.c"].decode("ascii"))
+                self.assertIn(f"CONFIG_XIAOTAI_NET_PROVISION_{method}=y", settings)
+
     def test_dsi_dpi_color_done_isr_callback_is_iram_safe(self):
         src = (ROOT / "port/esp-idf/dsi_idf.c").read_text(encoding="utf-8")
         self.assertIn('#include "esp_attr.h"', src)

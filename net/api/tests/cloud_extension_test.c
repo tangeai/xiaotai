@@ -48,6 +48,7 @@ static void *concurrent_worker(void *arg)
 static _Thread_local Session *replay_session;
 static _Thread_local size_t replay_trigger_size;
 static _Thread_local bool replay_seen;
+static _Thread_local bool fail_replay_payload;
 static _Thread_local ConcurrentSignal *replay_concurrent;
 static _Thread_local pthread_t replay_thread;
 static _Thread_local bool replay_thread_started;
@@ -59,6 +60,7 @@ xiaotai_err_t __wrap_xiaotai_json_parse(const char *data, size_t size, xiaotai_j
 {
     if (replay_session && size == replay_trigger_size && !replay_seen) {
         replay_seen = true;
+        if (fail_replay_payload) xiaotai_mem_host_fail_nth(1);
         if (replay_concurrent) {
             assert(atomic_load(&replay_session->signal_busy));
             assert(!pthread_create(&replay_thread, NULL, concurrent_worker, replay_concurrent));
@@ -83,10 +85,17 @@ static const char late_ring[] =
 static xiaotai_mqtt_t *early_ring;
 static _Thread_local Session *watch_early;
 static _Thread_local EarlySignal *early_to_free;
+static _Thread_local InvitationData *invite_to_free;
+const size_t cloud_test_invite_bytes = sizeof(InvitationData);
 
 void __real_xiaotai_mem_free(void *ptr);
 void __wrap_xiaotai_mem_free(void *ptr)
 {
+    if (ptr && ptr == invite_to_free) {
+        for (size_t i = 0; i < sizeof *invite_to_free; ++i)
+            assert(!((const unsigned char *)ptr)[i]);
+        invite_to_free = NULL;
+    }
     if (ptr && ptr == early_to_free) {
         assert(!watch_early->data->signals.early);
         for (size_t i = 0; i < EARLY_SIGNAL_SLOTS * sizeof *early_to_free; ++i)
@@ -250,6 +259,9 @@ static CS(room_signal) room_event;
 static atomic_uint wx_count, wx_emitted, room_count;
 static CS(call_signal) calls[12];
 static atomic_uint signals, commands, keys, sent, received;
+static bool final_command_seen;
+static _Atomic(const char *) room_update;
+static atomic_uint room_commands;
 static atomic_uint_fast64_t last_key_gen;
 static atomic_uint last_key_stream;
 static atomic_bool inject_sub_nonkey, inject_sub_video_on, inject_sub_early_video;
@@ -284,12 +296,23 @@ static void extra_event(const xiaotai_event_t *e, void *ctx)
         CS(rtc_command_event) c;
         assert(e->size == sizeof c && published && events[published - 1].state == RTC(CONNECTED));
         memcpy(&c, e->data, sizeof c);
-        if (c.word == 0x2200) return;
+        if (c.generation == 37U) {
+            assert(!final_command_seen && c.word == 31U && c.size == 1 && c.data[0] == 42);
+            final_command_seen = true;
+            return;
+        }
+        if (c.word == 0x2200) {
+            room_commands++;
+            xiaotai_signal_give(&changed);
+            return;
+        }
         assert(c.generation == 32 && c.word == UINT32_MAX);
         if (!commands)
             assert(c.size == 3 && c.data[2] == 77);
-        else
+        else if (commands == 1)
             assert(c.size == 2048 && c.data[2047] == 81);
+        else
+            assert(commands == 2 && !c.size);
         for (size_t i = c.size; i < sizeof c.data; i++)
             assert(!c.data[i]);
         commands++;
@@ -297,11 +320,12 @@ static void extra_event(const xiaotai_event_t *e, void *ctx)
         CS(rtc_key_event) k;
         assert(e->size == sizeof k && events[published - 1].state == RTC(CONNECTED));
         memcpy(&k, e->data, sizeof k);
+        if (k.generation == 37U) assert(final_command_seen);
         if (k.generation >= 50U) {
             atomic_store(&last_key_gen, k.generation);
             atomic_store(&last_key_stream, k.stream);
         } else {
-            assert(commands == 2 && k.generation == (keys ? 37U : 32U) && k.stream == 9);
+            assert(commands == 3 && k.generation == (keys ? 37U : 32U) && k.stream == 9);
         }
         keys++;
     }
@@ -360,6 +384,24 @@ static void expect(uint64_t run, xiaotai_cloud_service_rtc_state state)
     last = events[consumed++];
     assert(last.generation == run && last.state == state);
 }
+
+static void owner_fence(void *ctx)
+{
+    xiaotai_signal_give(ctx);
+}
+
+/* Event callbacks wake the test before the framework frees the payload.
+ * A FIFO job on the same owner runs after that cleanup. */
+static int64_t outstanding_after_events(void)
+{
+    xiaotai_signal_t done;
+    assert(!xiaotai_signal_init(&done));
+    assert(!xiaotai_run(owner_fence, &done));
+    assert(xiaotai_signal_take(&done, 3000));
+    xiaotai_signal_deinit(&done);
+    return xiaotai_mem_host_outstanding();
+}
+
 static xiaotai_err_t start(void *self, const xiaotai_rtc_start_t *o, const xiaotai_rtc_upcalls_t *u,
                            int *detail)
 {
@@ -431,6 +473,9 @@ static unsigned poll_backend(void *self)
     (void)self;
     assert(!polling && pthread_equal(owner, pthread_self()));
     polling = true;
+    const char *update = atomic_exchange(&room_update, NULL);
+    if (update)
+        up.on_command(up.ctx, 7, 0x2200, (const uint8_t *)update, strlen(update));
     if (atomic_exchange(&frame_and_end, false)) {
         const uint8_t data[160] = {42};
         xiaotai_rtc_frame_t wire = {.media = XIAOTAI_RTC_MEDIA_AUDIO, .stream = 3};
@@ -531,6 +576,7 @@ static xiaotai_err_t connect_peer(void *self, const char *peer, const char *toke
     return 0;
 }
 static atomic_bool with_events;
+extern _Thread_local size_t cloud_test_bulk_bytes;
 static atomic_int broken_batch;
 static xiaotai_err_t connect_service(void *self, const char *peer, const char *token, uint32_t request,
                                      int *detail)
@@ -552,8 +598,18 @@ static xiaotai_err_t connect_service(void *self, const char *peer, const char *t
     if (!late)
         up.on_connected(up.ctx, request, 7, XIAOTAI_RTC_END_NONE, 0);
     if (broken_batch == 3) {
+        uint8_t last = 42;
+        up.on_command(up.ctx, 7, 31, &last, 1);
+        last = 0;
         up.on_key_request(up.ctx, 7, 9);
         up.on_ended(up.ctx, 7, XIAOTAI_RTC_END_REMOTE, 0);
+    }
+    if (broken_batch == 4) {
+        const uint8_t data[] = {1, 2, 3};
+        up.on_command(up.ctx, 7, 1, data, sizeof data);
+        xiaotai_mem_host_fail_nth(1);
+        up.on_command(up.ctx, 7, 2, data, sizeof data);
+        assert(!xiaotai_mem_host_fail_pending());
     }
     if (broken_batch == 1)
         up.on_command(up.ctx, 7, 0, NULL, 2049);
@@ -564,6 +620,7 @@ static xiaotai_err_t connect_service(void *self, const char *peer, const char *t
         up.on_subscription(up.ctx, 7, XIAOTAI_RTC_MEDIA_VIDEO, 11, true, true);
     }
     if (with_events) {
+        const size_t before = cloud_test_bulk_bytes;
         uint8_t data[] = {1, 0, 77};
         up.on_command(up.ctx, 99, 1, NULL, 3000);
         up.on_command(up.ctx, 7, UINT32_MAX, data, sizeof data);
@@ -572,7 +629,9 @@ static xiaotai_err_t connect_service(void *self, const char *peer, const char *t
         full[2047] = 81;
         up.on_command(up.ctx, 7, UINT32_MAX, full, sizeof full);
         full[2047] = 0;
+        up.on_command(up.ctx, 7, UINT32_MAX, NULL, 0);
         up.on_key_request(up.ctx, 7, 9);
+        assert(cloud_test_bulk_bytes - before == sizeof data + sizeof full);
     }
     return 0;
 }
@@ -1443,6 +1502,52 @@ typedef struct {
 } cloud_test_mem_audit_t;
 extern void cloud_test_mem_audit_snapshot(cloud_test_mem_audit_t *out);
 
+/* Deliver from the real RTC owner and wait for its public command event. */
+static unsigned room_push_async(const char *json)
+{
+    unsigned expected = room_commands + 1;
+    room_update = json;
+    cfg.wake(cfg.wake_ctx);
+    return expected;
+}
+
+static void room_push(const char *json)
+{
+    wait_count(&room_commands, room_push_async(json));
+}
+
+static void room_roster_cases(Session *s, uint64_t revision)
+{
+    CS(room_member) m;
+    wait_count(&room_commands, 2);
+    xiaotai_mem_host_fail_nth(1);
+    room_push("{\"method\":\"participant_joined\",\"params\":{\"participant_id\":\"c\"}}");
+    assert(!xiaotai_mem_host_fail_pending());
+    assert(!CS(room_member_read)(s, 3, revision, 1, &m) && m.count == 2 && !strcmp(m.name, "b"));
+    /* A missed delta must not produce a new, incomplete revision. */
+    room_push("{\"method\":\"participant_left\",\"params\":{\"participant_id\":\"b\"}}");
+    assert(!CS(room_member_read)(s, 3, revision, 1, &m) && m.count == 2);
+    room_push("{\"method\":\"room_snapshot\",\"params\":{\"participants\":[{\"device_id\":\"p0\"}]}}");
+    assert(!CS(room_member_read)(s, 3, 0, 0, &m) && m.count == 1 && m.revision == revision + 1);
+    assert(!strcmp(m.name, "p0"));
+
+    /* Grow via deltas (one command is limited to 2048 bytes). Race each
+     * publication with a read; it must see a coherent old or new revision. */
+    for (unsigned i = 1; i <= 100; ++i) {
+        char json[128];
+        snprintf(json, sizeof json, "{\"method\":\"participant_joined\",\"params\":{\"participant_id\":\"p%u\"}}", i);
+        unsigned expected = room_push_async(json);
+        assert(!CS(room_member_read)(s, 3, 0, 0, &m));
+        assert((m.count == i || m.count == i + 1) && m.revision == revision + m.count && !strcmp(m.name, "p0"));
+        wait_count(&room_commands, expected);
+    }
+    assert(!CS(room_member_read)(s, 3, revision + 100, 99, &m) && m.count == 100 && !strcmp(m.name, "p99"));
+    room_push("{\"method\":\"participant_left\",\"params\":{\"participant_id\":\"p0\"}}");
+    assert(!CS(room_member_read)(s, 3, 0, 0, &m) && m.count == 99 && !strcmp(m.name, "p1"));
+    room_push("{\"method\":\"room_snapshot\",\"params\":{\"participants\":[]}}");
+    assert(CS(room_member_read)(s, 3, 0, 0, &m) == XIAOTAI_ERR_NOT_FOUND);
+}
+
 typedef struct {
     xiaotai_frame_sink_t sink;
     uint64_t generation;
@@ -1472,18 +1577,36 @@ static void run_split_and_oom_cases(Session *s)
 {
     /* 1. Two-stage OOM rollback: Run header (INTERNAL, 1st) and RunData (BULK, 2nd)
      *    must fail cleanly with XIAOTAI_ERR_NO_MEM, zero leaks, and release occupancy. */
-    const int64_t live_before = xiaotai_mem_host_outstanding();
+    const int64_t live_before = outstanding_after_events();
     for (unsigned nth = 1U; nth <= 2U; ++nth) {
         xiaotai_mem_host_fail_nth(nth);
         assert(CS(rtc_start)(s, RTC(LISTEN), 60U) == XIAOTAI_ERR_NO_MEM);
         assert(!xiaotai_mem_host_fail_pending());
-        assert(xiaotai_mem_host_outstanding() == live_before);
+        assert(outstanding_after_events() == live_before);
     }
 
-    /* 2. Memory domain split: Run control header (< 1 KiB) in XIAOTAI_MEM_INTERNAL,
-     *    large RunData payload (>= 12 KiB) in XIAOTAI_MEM_BULK. */
+    /* Losing the second early command fails the batch and releases the first. */
+    Access early_access = {0};
+    assert(!CS(ai_access)(s, &early_access));
+    assert(!CS(rtc_start)(s, RTC(DIAL), 59U));
+    expect(59U, RTC(READY));
+    broken_batch = 4;
+    assert(!CS(rtc_connect)(s, 59U, early_access.ref));
+    expect(59U, RTC(CONNECTED));
+    expect(59U, RTC(ENDED));
+    assert(last.result == XIAOTAI_FAIL);
+    assert(xiaotai_signal_take(&stopped, 3000));
+    permit_stop = true;
+    expect(59U, RTC(CLOSED));
+    idle(s, 59U);
+    permit_stop = false;
+    broken_batch = 0;
+    assert(outstanding_after_events() == live_before);
+
+    /* 2. Count RunData on this caller only, not the owner's optional video pool. */
     cloud_test_mem_audit_t before = {0}, after = {0};
     cloud_test_mem_audit_snapshot(&before);
+    const size_t before_start = cloud_test_bulk_bytes;
     assert(!CS(rtc_start)(s, RTC(LISTEN), 60U));
     cloud_test_mem_audit_snapshot(&after);
     assert(after.internal_calls - before.internal_calls == 1U);
@@ -1491,10 +1614,11 @@ static void run_split_and_oom_cases(Session *s)
     assert(after.internal_bytes - before.internal_bytes > 0U &&
            after.internal_bytes - before.internal_bytes < 1024U);
     assert(after.bulk_calls - before.bulk_calls >= 1U);
-    assert(after.bulk_bytes - before.bulk_bytes >= 12000U);
+    const size_t run_bytes = cloud_test_bulk_bytes - before_start;
+    assert(run_bytes >= 4096U && run_bytes < 4608U);
     expect(60U, RTC(READY));
     finish(s, 60U);
-    assert(xiaotai_mem_host_outstanding() == live_before);
+    assert(outstanding_after_events() == live_before);
 
     /* 3. Concurrent uplink + transmit + stop/reclaim stress: 0 race, 0 deadlock, 0 UAF, 0 leak. */
     for (unsigned round = 0; round < 3U; ++round) {
@@ -1520,7 +1644,7 @@ static void run_split_and_oom_cases(Session *s)
         finish(s, gen);
         atomic_store(&stress.stop, true);
         assert(!pthread_join(t1, NULL) && !pthread_join(t2, NULL));
-        assert(xiaotai_mem_host_outstanding() == live_before);
+        assert(outstanding_after_events() == live_before);
     }
 }
 
@@ -1894,11 +2018,19 @@ void cloud_extension_test(const char *only)
          .session_id = "0123456789abcdef0123456789abcdef"};
     assert(!CS(room_connect)(s, &l, &current));
     assert(CS(ai_role_id)(s, current.ref, role, sizeof role) == XIAOTAI_ERR_INVALID_STATE);
+    const int64_t before_room = outstanding_after_events();
     assert(!CS(rtc_start)(s, RTC(DIAL), 3));
     expect(3, RTC(READY));
+    cloud_test_mem_audit_t pre_connect, connected, joined;
+    cloud_test_mem_audit_snapshot(&pre_connect);
     assert(!CS(rtc_connect)(s, 3, current.ref));
+    cloud_test_mem_audit_snapshot(&connected);
+    assert(connected.bulk_bytes - pre_connect.bulk_bytes <= 8192U);
     expect(3, RTC(CONNECTED));
+    const int64_t empty_room = outstanding_after_events();
     assert(!CS(room_rtc_join)(s, 3));
+    cloud_test_mem_audit_snapshot(&joined);
+    assert(joined.bulk_bytes - connected.bulk_bytes <= 8192U);
     CS(room_member) one, two;
     assert(!CS(room_member_read)(s, 3, 0, 0, &one) && one.speaking && one.count == 2);
     assert(!CS(room_member_read)(s, 3, one.revision, 1, &two) && two.speaking);
@@ -1908,9 +2040,14 @@ void cloud_extension_test(const char *only)
     assert(!CS(room_member_read)(s, 3, one.revision, 1, &two) && two.speaking);
     assert(CS(room_member_read)(s, 3, one.revision, 2, &two) == XIAOTAI_ERR_NOT_FOUND);
     assert(CS(room_member_read)(s, 2, 0, 0, &two) == XIAOTAI_ERR_INVALID_STATE);
+    room_roster_cases(s, one.revision);
+    assert(outstanding_after_events() == empty_room);
+    room_push("{\"method\":\"participant_joined\",\"params\":{\"participant_id\":\"last\"}}");
+    assert(!CS(room_member_read)(s, 3, 0, 0, &one) && one.count == 1 && !strcmp(one.name, "last"));
     assert(!CS(room_rtc_leave)(s, 3));
     assert(CS(room_member_read)(s, 3, 0, 0, &two) == XIAOTAI_ERR_INVALID_STATE);
     finish(s, 3);
+    assert(outstanding_after_events() == before_room);
     assert(services == 2 && devices == 1);
     assert(!CS(rtc_start)(other, RTC(LISTEN), 4));
     expect(4, RTC(READY));
@@ -2151,12 +2288,22 @@ void cloud_extension_test(const char *only)
     CS(voip_ref) b_ref = wx.ref;
     Access incoming_access;
     assert(!CS(voip_access)(s, b_ref, &incoming_access));
-    message(online_client, false,
-            "{\"channel\":\"wx\",\"type\":\"call_incoming\",\"payload\":{\"wx_room_id\":\"busy-room-C\","
-            "\"peer_id\":\"agent\",\"token\":\"secret\"}}");
+    const char second[] = "{\"channel\":\"wx\",\"type\":\"call_incoming\",\"payload\":{\"wx_room_id\":\"busy-room-C\","
+                          "\"peer_id\":\"agent\",\"token\":\"secret\"}}";
+    const int64_t primary_only = outstanding_after_events();
+    xiaotai_mem_host_fail_nth(1);
+    assert(cloud_signal(s, PRESENCE_CMD, second, strlen(second)) == XIAOTAI_ERR_NO_MEM);
+    assert(!xiaotai_mem_host_fail_pending() && outstanding_after_events() == primary_only);
+    assert(!CS(voip_access)(s, b_ref, &incoming_access));
+    message(online_client, false, second);
     wait_count(&wx_count, ++arrivals);
+    assert(outstanding_after_events() == primary_only + 1);
+    invite_to_free = s->data->signals.secondary.data;
+    assert(invite_to_free && s->data->signals.incoming.data != invite_to_free);
     assert(CS(voip_reject)(s, wx.ref, XIAOTAI_CLOUD_SERVICE_VOIP_BUSY) == XIAOTAI_ERR_BUSY);
+    assert(invite_to_free && outstanding_after_events() == primary_only + 1);
     assert(CS(voip_reject)(s, wx.ref, XIAOTAI_CLOUD_SERVICE_VOIP_BUSY) == XIAOTAI_FAIL);
+    assert(!invite_to_free && outstanding_after_events() == primary_only);
     assert(CS(voip_reject)(s, wx.ref, XIAOTAI_CLOUD_SERVICE_VOIP_BUSY) == XIAOTAI_ERR_INVALID_STATE);
     assert(!CS(voip_access)(s, b_ref, &incoming_access));
     assert(!CS(voip_reject)(s, b_ref, XIAOTAI_CLOUD_SERVICE_VOIP_DECLINED));
@@ -2632,6 +2779,20 @@ void cloud_extension_test(const char *only)
     assert(wx.kind == XIAOTAI_CLOUD_SERVICE_VOIP_CANCELLED && wx.attempt == 108);
     assert(!s->data->signals.outgoing.attempt && wx_emitted == arrivals);
     assert(!watch_early && !s->data->signals.early);
+    /* An answer cached before HTTP completes must not pin the outgoing slot on OOM. */
+    second_ring = NULL;
+    cross_deadline = "{\"channel\":\"wx\",\"type\":\"call_incoming\",\"payload\":{\"wx_from\":\"fixture\","
+                     "\"wx_call_id\":\"oom\",\"wx_room_id\":\"oom-room\",\"peer_id\":\"agent\",\"token\":\"access\"}}";
+    response = "{\"code\":200,\"data\":{\"call_id\":\"oom\"}}";
+    replay_session = s;
+    replay_trigger_size = strlen(cross_deadline);
+    replay_seen = false;
+    fail_replay_payload = true;
+    assert(CS(voip_call)(s, &retry, 0, 1000) == XIAOTAI_ERR_NO_MEM);
+    assert(replay_seen && !xiaotai_mem_host_fail_pending());
+    assert(!s->data->signals.outgoing.attempt && !s->data->signals.early && wx_emitted == arrivals);
+    fail_replay_payload = false;
+    replay_session = NULL;
     early_ring = NULL;
     cross_deadline = second_ring = NULL;
 

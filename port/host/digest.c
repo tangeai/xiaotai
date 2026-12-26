@@ -107,6 +107,36 @@ static void finish(sha256_t *ctx, uint8_t out[XIAOTAI_SHA256_BYTES])
     erase(ctx, sizeof(*ctx));
 }
 
+#ifdef BUS_HASH
+typedef sha256_t stream_context_t;
+
+static xiaotai_err_t stream_start(stream_context_t *ctx)
+{
+    init(ctx);
+    return XIAOTAI_OK;
+}
+
+static xiaotai_err_t stream_append(stream_context_t *ctx, const void *data, size_t size)
+{
+    update(ctx, data, size);
+    return XIAOTAI_OK;
+}
+
+static xiaotai_err_t stream_finish(stream_context_t *ctx, uint8_t *out)
+{
+    finish(ctx, out);
+    return XIAOTAI_OK;
+}
+
+static xiaotai_err_t stream_cancel(stream_context_t *ctx)
+{
+    erase(ctx, sizeof(*ctx));
+    return XIAOTAI_OK;
+}
+
+#include "hash_stream.h"
+#endif
+
 xiaotai_err_t xiaotai_sha256(const void *data, size_t size, uint8_t out[XIAOTAI_SHA256_BYTES])
 {
     if (!out) return XIAOTAI_ERR_INVALID_ARG;
