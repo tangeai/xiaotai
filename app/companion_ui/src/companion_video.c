@@ -6,11 +6,12 @@
  * because the producer may pad rows and need not align its buffer. */
 static bool copy_frame(companion_video_t *v, const xiaotai_live_video_frame_t *f)
 {
+    const unsigned rotation = v->call ? 90U * v->rotation_steps : f->rotation_deg;
     if (!f->pixels || !f->sequence || !f->width || !f->height ||
         f->stride_bytes < 2U * f->width || f->size / f->height < f->stride_bytes ||
-        f->rotation_deg > 270 || f->rotation_deg % 90) return false;
+        rotation > 270 || rotation % 90) return false;
 
-    const bool sideways = f->rotation_deg == 90 || f->rotation_deg == 270;
+    const bool sideways = rotation == 90 || rotation == 270;
     const uint32_t w = sideways ? f->height : f->width;
     const uint32_t h = sideways ? f->width : f->height;
     uint32_t dw = v->width, dh = v->height;
@@ -26,8 +27,8 @@ static bool copy_frame(companion_video_t *v, const xiaotai_live_video_frame_t *f
         for (uint32_t x = 0; x < dw; ++x) {
             const uint32_t rx = x * w / dw;
             uint32_t sx = sideways ? ry : rx, sy = sideways ? rx : ry;
-            if (f->rotation_deg >= 180) sx = f->width - 1U - sx;
-            if (f->rotation_deg == 90 || f->rotation_deg == 180) sy = f->height - 1U - sy;
+            if (rotation >= 180) sx = f->width - 1U - sx;
+            if (rotation == 90 || rotation == 180) sy = f->height - 1U - sy;
             const uint8_t *p = f->pixels + (size_t)sy * f->stride_bytes + sx * 2U;
             row[x] = (uint16_t)(p[f->swap_bytes] | (p[!f->swap_bytes] << 8));
         }
@@ -38,15 +39,15 @@ static bool copy_frame(companion_video_t *v, const xiaotai_live_video_frame_t *f
 bool companion_video_pending(void *ctx)
 {
     companion_video_t *v = ctx;
-    const bool previous = v->valid;
     xiaotai_live_video_frame_t frame = {0};
-    v->valid = false;
-    if (v->source.acquire(v->source.ctx, v->sequence, &frame)) {
-        v->valid = copy_frame(v, &frame);
-        if (frame.sequence) v->sequence = frame.sequence;
-        v->source.release(v->source.ctx, &frame);
-    }
-    return previous || v->valid;
+    /* Empty polls and rejected replacements leave the owned picture intact.
+     * Only the owner clears it, after fencing the renderer. */
+    if (!v->source.acquire(v->source.ctx, v->sequence, &frame)) return false;
+    const bool copied = copy_frame(v, &frame);
+    if (copied) v->valid = true;
+    if (frame.sequence) v->sequence = frame.sequence;
+    v->source.release(v->source.ctx, &frame);
+    return copied;
 }
 
 bool companion_video_paint(void *ctx, const xiaotai_ui_draw_target_t *t,

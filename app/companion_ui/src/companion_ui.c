@@ -912,7 +912,7 @@ bool xiaotai_companion_ui_should_use_status_panel(const xiaotai_companion_ui_con
 xiaotai_err_t xiaotai_companion_ui_configure(const xiaotai_companion_ui_config_t *config)
 {
     companion_ui_state_t *st = &s_state;
-    if (st->started) return XIAOTAI_ERR_INVALID_STATE;
+    if (st->started || companion_live_installed()) return XIAOTAI_ERR_INVALID_STATE;
     if (!config) {
         st->cfg = (xiaotai_companion_ui_config_t){
             .display = 0U,

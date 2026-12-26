@@ -120,11 +120,13 @@ static xiaotai_err_t panel_present(uint16_t x, uint16_t y, uint16_t w, uint16_t 
 static bool panel_acquire(void *ctx, uint32_t last, xiaotai_live_video_frame_t *out)
 {
     static uint8_t rgb[8];
-    if (last >= 3U) return false;
+    if (last) return false;
     assert(ctx == panel && atomic_load(&borrows) == atomic_load(&releases));
-    memset(rgb, 0x44, sizeof rgb);
+    /* Red top half, blue bottom half. Metadata conflicts deliberately with
+     * the call snapshot, which alone controls the displayed orientation. */
+    memcpy(rgb, (const uint8_t[]){0,248,0,248,31,0,31,0}, sizeof rgb);
     *out = (xiaotai_live_video_frame_t){.pixels = rgb, .size = sizeof rgb, .width = 2, .height = 2,
-        .stride_bytes = 4, .sequence = last + 1, .token = rgb};
+        .stride_bytes = 4, .rotation_deg = 180, .sequence = last + 1, .token = rgb};
     atomic_fetch_add(&borrows, 1);
     return true;
 }
@@ -134,6 +136,25 @@ static void panel_release(void *ctx, const xiaotai_live_video_frame_t *frame)
     assert(ctx == panel && frame->token == frame->pixels);
     memset(frame->token, 0, frame->size);
     atomic_fetch_add(&releases, 1);
+}
+
+static void check_video_quadrant(bool blue)
+{
+    /* Wait through multiple empty polls and fence a redraw of the same scene. */
+    xiaotai_delay_ms(120);
+    xiaotai_ui_control_t controls[24];
+    size_t count = 0;
+    assert(xiaotai_ui_controls(0, controls, 24, &count, 5000) == XIAOTAI_OK);
+    unsigned matching = 0;
+    (void)xiaotai_mutex_lock(&panel->lock, XIAOTAI_WAIT_FOREVER);
+    for (unsigned y = 80; y < 230; ++y) {
+        for (unsigned x = 170; x < 390; ++x) {
+            const uint8_t *p = panel->rgb888 + ((size_t)y * panel->width + x) * 3;
+            if (p[blue ? 2 : 0] == 255 && !p[1] && !p[blue ? 0 : 2]) ++matching;
+        }
+    }
+    xiaotai_mutex_unlock(&panel->lock);
+    assert(matching > 10000);
 }
 
 static rgb_metrics_t analyze_rgb(const uint8_t *rgb, uint16_t width, uint16_t height)
@@ -831,7 +852,15 @@ static void verify_7_page_groups_on_resolution(uint16_t width, uint16_t height,
 
     if (use_panel) {
         for (unsigned i = 0; i < 100 && !atomic_load(&releases); ++i) xiaotai_delay_ms(10);
-        assert(atomic_load(&releases) > 0);
+        assert(atomic_load(&releases) == 1);
+        xiaotai_companion_ui_uninstall(); /* active framework retains ownership */
+        check_video_quadrant(false);
+        assert(xiaotai_intent_post("companion.call.rotate", NULL) == XIAOTAI_OK);
+        owner_settle();
+        sync_and_fence(&surf, lvgl_theme, "call.active");
+        for (unsigned i = 0; i < 100 && atomic_load(&releases) < 2; ++i) xiaotai_delay_ms(10);
+        assert(atomic_load(&releases) == 2);
+        check_video_quadrant(true);
     }
     /* Verify mic button wording "麦克风已开" -> toggle -> "麦克风已关" on LVGL themes. */
     if (lvgl_theme) {

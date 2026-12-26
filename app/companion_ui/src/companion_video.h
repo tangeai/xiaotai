@@ -8,7 +8,8 @@ typedef struct {
     uint16_t *pixels;
     uint16_t width, height;
     uint32_t sequence;
-    bool valid;
+    bool valid, call;
+    uint8_t rotation_steps;
 } companion_video_t;
 
 bool companion_video_pending(void *ctx);
