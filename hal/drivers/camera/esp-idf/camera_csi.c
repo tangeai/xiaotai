@@ -54,7 +54,7 @@ typedef struct {
     xiaotai_camera_csi_config_t config;
     i2c_master_dev_handle_t sensor;
     dw_gdma_channel_handle_t dma_guard;
-    bool video_ready, powered;
+    bool video_ready, powered, queue_faulted;
     int fd;
     unsigned buffers;
     uint8_t *pool[MAX_BUFFERS];
@@ -259,6 +259,7 @@ static xiaotai_err_t park(csi_t *c)
     (void)close(c->fd);
     c->fd = -1;
     c->loan = -1;
+    c->queue_faulted = false;
     return XIAOTAI_OK;
 }
 
@@ -382,11 +383,29 @@ static xiaotai_err_t csi_close(void *self)
     return park(c);
 }
 
+/* Ownership may be uncertain, even for the candidate already dequeued.
+ * Retire the entire queue until close() resets it with STREAMOFF/REQBUFS(0).
+ * Never retry a possibly accepted QBUF or wait for the SCCB lock in borrow(). */
+static xiaotai_err_t capture_fault(csi_t *c, xiaotai_err_t err)
+{
+    c->queue_faulted = true;
+    ++c->errors;
+    /* The media worker treats these two codes as an empty poll. */
+    c->last_error = err == XIAOTAI_ERR_NOT_FOUND || err == XIAOTAI_ERR_TIMEOUT ? XIAOTAI_FAIL : err;
+    return c->last_error;
+}
+
+static xiaotai_err_t requeue(csi_t *c, unsigned index)
+{
+    const xiaotai_err_t err = queue(c, index);
+    return err == XIAOTAI_OK ? err : capture_fault(c, err);
+}
+
 static xiaotai_err_t csi_borrow(void *self, xiaotai_camera_frame_t *frame)
 {
     csi_t *c = self;
     if (!frame) return XIAOTAI_ERR_INVALID_ARG;
-    if (c->fd < 0 || c->loan >= 0) return XIAOTAI_ERR_INVALID_STATE;
+    if (c->fd < 0 || c->loan >= 0 || c->queue_faulted) return XIAOTAI_ERR_INVALID_STATE;
     struct v4l2_buffer newest = {0};
     bool have = false;
     uint32_t dropped = 0;
@@ -396,20 +415,21 @@ static xiaotai_err_t csi_borrow(void *self, xiaotai_camera_frame_t *frame)
             const int error = errno;
             if (error == EAGAIN || error == ETIMEDOUT) break;
             c->last_errno = error;
-            ++c->errors;
-            break;
+            return capture_fault(c, v4l_error(error));
         }
         if (buf.index >= c->buffers) {
-            ++c->errors;
-            break;
+            c->last_errno = 0;
+            return capture_fault(c, XIAOTAI_ERR_INVALID_RESPONSE);
         }
         if (buf.flags & V4L2_BUF_FLAG_ERROR) {
             ++c->errors;
-            (void)queue(c, buf.index);
+            const xiaotai_err_t err = requeue(c, buf.index);
+            if (err != XIAOTAI_OK) return err;
             continue;
         }
         if (have) {
-            (void)queue(c, newest.index);
+            const xiaotai_err_t err = requeue(c, newest.index);
+            if (err != XIAOTAI_OK) return err;
             ++dropped;
         }
         newest = buf;
@@ -437,7 +457,7 @@ static xiaotai_err_t csi_release(void *self, xiaotai_camera_frame_t *frame)
     const unsigned index = (unsigned)c->loan;
     c->loan = -1;
     frame->data = NULL;
-    return queue(c, index);
+    return requeue(c, index);
 }
 
 xiaotai_err_t xiaotai_camera_csi_create(const xiaotai_camera_csi_config_t *config, const xiaotai_camera_t **camera)
@@ -473,7 +493,8 @@ void xiaotai_camera_csi_report(const xiaotai_camera_t *camera, xiaotai_hal_write
              "%u frames, %u skipped, %u errors, %u buffers of %u bytes",
              (unsigned)c->config.sensor_address, (unsigned)c->sensor_id, (unsigned)c->config.width,
              (unsigned)c->config.height, c->video_ready ? "video ready" : "video not started",
-             c->fd >= 0 ? "streaming" : "stopped", (unsigned)c->opens, (unsigned)c->last_error, c->last_errno,
+             c->queue_faulted ? "close required" : c->fd >= 0 ? "streaming" : "stopped",
+             (unsigned)c->opens, (unsigned)c->last_error, c->last_errno,
              (unsigned)c->frames, (unsigned)c->skipped, (unsigned)c->errors, (unsigned)c->buffers,
              (unsigned)c->capacity);
     write(ctx, line);
