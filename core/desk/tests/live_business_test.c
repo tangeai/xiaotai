@@ -1479,6 +1479,20 @@ static void test_device_lookup_external_gate_and_setup_states(void)
     bc = make_req(XIAOTAI_UI_BIND_RETRY, 42U);
     assert(xiaotai_ui_post_external(&bc) == XIAOTAI_ERR_NOT_ALLOWED);
 
+    /* Retry is there after a cancelled binding, not before the first one. */
+    b.state = XIAOTAI_UI_UNBOUND;
+    assert(xiaotai_live_set_binding(&b) == XIAOTAI_OK);
+    settle();
+    assert(snap_now().actions & (UINT64_C(1) << XIAOTAI_UI_BIND_RETRY));
+    assert(xiaotai_ui_post_external(&bc) == XIAOTAI_ERR_NOT_ALLOWED);
+    --bc.generation;
+    assert(xiaotai_ui_post(&bc) == XIAOTAI_ERR_INVALID_STATE);
+    ++bc.generation;
+    b.generation = 0U;
+    assert(xiaotai_live_set_binding(&b) == XIAOTAI_OK);
+    settle();
+    assert(!(snap_now().actions & (UINT64_C(1) << XIAOTAI_UI_BIND_RETRY)));
+
     /* Provisioning 48B setup_address + SAVING / SAVE_FAILED / DONE + A0 net_snapshot refresh. */
     const char addr47[] = "http://192.168.4.1/setup-portal-0123456789abcde";
     assert(strlen(addr47) == 47U);
@@ -1489,6 +1503,10 @@ static void test_device_lookup_external_gate_and_setup_states(void)
     settle();
     s = snap_now();
     assert(s.provisioning == XIAOTAI_UI_SETUP_SAVING && !strcmp(s.setup_address, addr47));
+    b.generation = bc.generation;
+    assert(xiaotai_live_set_binding(&b) == XIAOTAI_OK);
+    settle();
+    assert(xiaotai_ui_post(&bc) == XIAOTAI_ERR_INVALID_STATE);
 
     assert(xiaotai_live_set_setup(XIAOTAI_UI_SETUP_SAVE_FAILED, "XiaoTai-1234", addr47) == XIAOTAI_OK);
     settle();

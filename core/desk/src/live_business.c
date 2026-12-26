@@ -223,6 +223,12 @@ void live_recompute_actions_locked(void)
     }
 
     switch (g_live.snap.binding.state) {
+    case XIAOTAI_UI_UNBOUND:
+        /* Generation zero is initial setup, not a cancelled attempt. */
+        if (g_live.snap.binding.generation != 0U && !sys_busy &&
+            g_live.snap.provisioning == XIAOTAI_UI_SETUP_OFF)
+            mask |= (UINT64_C(1) << XIAOTAI_UI_BIND_RETRY);
+        break;
     case XIAOTAI_UI_BIND_WAITING:
         mask |= (UINT64_C(1) << XIAOTAI_UI_BIND_CANCEL);
         if (g_live.snap.binding.code[0] != '\0') {

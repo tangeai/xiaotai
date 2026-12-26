@@ -614,6 +614,8 @@ static void test_optin_local_confirm_happy_path_and_external_rejection(void)
     action_arg_t loc = {.action = XIAOTAI_UI_BIND_CONFIRM, .generation = 1U, .external = false};
     assert(run_on_owner(action_cb, &loc) == XIAOTAI_OK);
     assert(run_on_owner(action_cb, &loc) == XIAOTAI_ERR_INVALID_STATE);
+    action_arg_t late_cancel = {.action = XIAOTAI_UI_BIND_CANCEL, .generation = loc.generation};
+    assert(run_on_owner(action_cb, &late_cancel) == XIAOTAI_ERR_INVALID_STATE);
     b = wait_for_state(XIAOTAI_UI_BOUND, 5000U);
     assert(b.state == XIAOTAI_UI_BOUND);
     assert(xiaotai_live_binding_wait_idle(5000U) == XIAOTAI_OK);
@@ -675,6 +677,12 @@ static void test_optin_local_confirm_save_failed_and_cancel_and_retry(void)
     assert(!xiaotai_identity_matches("live-dev-01", "live-secret-01"));
     assert(atomic_load(&g_publishes) == 0U);
 
+    /* A cancelled binding starts again from the device, with a new code. */
+    ret.generation = b.generation;
+    assert(run_on_owner(action_cb, &ret) == XIAOTAI_OK);
+    b = wait_for_state(XIAOTAI_UI_BIND_PENDING_CONFIRM, 3000U);
+    assert(b.state == XIAOTAI_UI_BIND_PENDING_CONFIRM && b.generation > ret.generation);
+
     xiaotai_live_binding_reset();
     assert(xiaotai_cloud_service_session_destroy(&s) == XIAOTAI_OK);
     puts("  [pass] live_binding optin_local_confirm_save_failed_and_cancel_and_retry");
@@ -722,6 +730,35 @@ static void test_optin_local_confirm_unknown_delivery_retry_and_power_loss_reboo
     xiaotai_live_binding_reset();
     assert(xiaotai_cloud_service_session_destroy(&s) == XIAOTAI_OK);
     puts("  [pass] live_binding optin_local_confirm_unknown_delivery_retry_and_power_loss_reboot_login");
+}
+
+static void test_cancel_during_report_never_exposes_late_code(void)
+{
+    Session *s = NULL;
+    atomic_store(&g_send_grant, false);
+    atomic_store(&g_block_report, true);
+    boot(true, false, false, &s);
+    uint64_t gen = 1U;
+    assert(run_on_owner(start_cb, &gen) == XIAOTAI_OK);
+    assert(xiaotai_signal_take(&g_report_entered, 3000U));
+    action_arg_t cancel = {.action = XIAOTAI_UI_BIND_CANCEL, .generation = gen};
+    assert(run_on_owner(action_cb, &cancel) == XIAOTAI_OK);
+
+    /* Hold cleanup open to inspect the snapshot after report returned. */
+    atomic_store(&g_bind_close_calls, 0U);
+    atomic_store(&g_hold_bind_close_busy, true);
+    atomic_store(&g_block_report, false);
+    xiaotai_signal_give(&g_report_release);
+    const int64_t deadline = xiaotai_time_us() + 2000000LL;
+    while (!atomic_load(&g_bind_close_calls) && xiaotai_time_us() < deadline) xiaotai_delay_ms(5U);
+    assert(atomic_load(&g_bind_close_calls));
+    xiaotai_ui_binding_t b;
+    assert(xiaotai_live_binding_state(&b) == XIAOTAI_OK && !b.code[0]);
+    atomic_store(&g_hold_bind_close_busy, false);
+    assert(xiaotai_live_binding_wait_idle(3000U) == XIAOTAI_OK);
+    assert(xiaotai_live_binding_state(&b) == XIAOTAI_OK && b.state == XIAOTAI_UI_UNBOUND);
+    xiaotai_live_binding_reset();
+    assert(xiaotai_cloud_service_session_destroy(&s) == XIAOTAI_OK);
 }
 
 static void test_p0_5_reset_timeout_while_worker_blocked_in_slow_call(void)
@@ -912,6 +949,7 @@ int main(void)
     test_default_auto_bind_without_local_confirm();
     test_default_auto_bind_save_failed_retry_and_waiting_cancel();
     test_cancel_ends_a_blocked_receive();
+    test_cancel_during_report_never_exposes_late_code();
     test_default_auto_bind_unknown_delivery_not_sent_and_reboot_login();
     atomic_store(&g_has_external_ram, true);
     test_optin_local_confirm_happy_path_and_external_rejection();

@@ -174,10 +174,18 @@ static void worker_publish_ex(bind_worker_ctx_t *w, uint8_t state, uint8_t deliv
 {
     lock();
     if (!w->detached && s_bind.worker == w) {
+        /* Cancel and publication share the lock. Let the worker close the
+         * session before publishing UNBOUND, without flashing a late code. */
+        if ((state == XIAOTAI_UI_BIND_WAITING || state == XIAOTAI_UI_BIND_PENDING_CONFIRM) &&
+            (w->stopping || w->cancel_requested)) {
+            unlock();
+            return;
+        }
         if (state == XIAOTAI_UI_BIND_FAILED && w->cancel_requested) {
             state = XIAOTAI_UI_UNBOUND;
             bind_reason = XIAOTAI_UI_BIND_REASON_NONE;
         }
+        if (state == XIAOTAI_UI_UNBOUND) w->cancel_requested = false;
         if (update_retryable) s_bind.receipt_retryable = retryable;
         s_bind.bind_reason = bind_reason;
         if (expiry) {
@@ -277,7 +285,6 @@ static void run_start_flow(bind_worker_ctx_t *w)
     for (;;) {
         lock();
         const bool stop = w->stopping || w->cancel_requested;
-        if (w->cancel_requested) w->cancel_requested = false;
         unlock();
         if (stop) {
             close_attempt(&w->fb);
@@ -306,7 +313,6 @@ static void run_start_flow(bind_worker_ctx_t *w)
             const bool stop = w->stopping;
             const bool cancel = w->cancel_requested;
             const bool confirm = w->confirm_requested;
-            if (cancel) w->cancel_requested = false;
             if (confirm) w->confirm_requested = false;
             unlock();
 
@@ -326,7 +332,6 @@ static void run_start_flow(bind_worker_ctx_t *w)
         bool abort_before_save = false;
         lock();
         if (w->stopping || w->cancel_requested) {
-            w->cancel_requested = false;
             abort_before_save = true;
         } else if (!w->detached && s_bind.worker == w) {
             publish_state_locked(XIAOTAI_UI_BIND_SAVING, XIAOTAI_UI_DELIVERY_NOT_SENT, NULL);
@@ -598,8 +603,10 @@ xiaotai_err_t xiaotai_live_binding_configure(const xiaotai_live_binding_env_t *e
 static void cancel_locked(bind_worker_ctx_t *w)
 {
     w->cancel_requested = true;
-    /* The wake signal alone cannot interrupt a receive. The worker still owns cleanup. */
-    if (s_bind.state.state == XIAOTAI_UI_BIND_WAITING && s_bind.state.code[0])
+    /* Under lock: close must not block or re-enter binding. A busy receive
+     * observes the close request; cleanup stays with the worker. */
+    if (s_bind.state.state == XIAOTAI_UI_BIND_WAITING && s_bind.state.code[0] &&
+        s_bind.env.service && s_bind.env.service->close && s_bind.env.session)
         (void)s_bind.env.service->close(s_bind.env.session);
 }
 
@@ -737,7 +744,8 @@ xiaotai_err_t xiaotai_live_binding_action(uint8_t action, uint64_t generation, b
 
     switch (action) {
     case XIAOTAI_UI_BIND_REPLAY_CODE: {
-        if (s_bind.state.state != XIAOTAI_UI_BIND_WAITING || s_bind.state.code[0] == '\0') {
+        if (s_bind.state.state != XIAOTAI_UI_BIND_WAITING || s_bind.state.code[0] == '\0' ||
+            !s_bind.worker || s_bind.worker->cancel_requested) {
             unlock();
             return XIAOTAI_ERR_INVALID_STATE;
         }
@@ -757,6 +765,7 @@ xiaotai_err_t xiaotai_live_binding_action(uint8_t action, uint64_t generation, b
             unlock();
             return XIAOTAI_ERR_INVALID_STATE;
         }
+        /* Commit to SAVING under the same lock that admits cancellation. */
         s_bind.worker->confirm_requested = true;
         publish_state_locked(XIAOTAI_UI_BIND_SAVING, XIAOTAI_UI_DELIVERY_NOT_SENT, NULL);
         xiaotai_signal_give(&s_bind.worker->wake);
@@ -800,7 +809,8 @@ xiaotai_err_t xiaotai_live_binding_action(uint8_t action, uint64_t generation, b
             return XIAOTAI_OK;
         }
         if (s_bind.state.state == XIAOTAI_UI_BIND_SAVE_FAILED ||
-            s_bind.state.state == XIAOTAI_UI_BIND_FAILED) {
+            s_bind.state.state == XIAOTAI_UI_BIND_FAILED ||
+            s_bind.state.state == XIAOTAI_UI_UNBOUND) { /* cancelled */
             const xiaotai_live_binding_env_t env = s_bind.env;
             unlock();
             /* Recheck storage before starting a fresh attempt. */
@@ -860,6 +870,14 @@ bool xiaotai_live_binding_close_pending(void)
     return pending;
 }
 
+uint64_t xiaotai_live_binding_last_generation(void)
+{
+    lock();
+    const uint64_t generation = s_bind.last_generation;
+    unlock();
+    return generation;
+}
+
 xiaotai_err_t xiaotai_live_binding_state(xiaotai_ui_binding_t *out)
 {
     if (!out) return XIAOTAI_ERR_INVALID_ARG;
@@ -908,6 +926,7 @@ xiaotai_err_t xiaotai_live_binding_mark_unbound(void)
     }
     s_bind.receipt_retryable = false;
     s_bind.state.state = XIAOTAI_UI_UNBOUND;
+    s_bind.state.generation = 0U; /* Identity invalidation is not user cancellation. */
     s_bind.state.delivery = XIAOTAI_UI_DELIVERY_NOT_SENT;
     wipe_bytes(s_bind.state.code, sizeof(s_bind.state.code));
     unlock();

@@ -97,6 +97,8 @@ xiaotai_err_t xiaotai_live_binding_action(uint8_t action, uint64_t generation, b
 xiaotai_err_t xiaotai_live_binding_close_bound(void);
 bool xiaotai_live_binding_close_pending(void);
 xiaotai_err_t xiaotai_live_binding_state(xiaotai_ui_binding_t *out);
+/* Includes manual retries, even after identity invalidation cleared the UI state. */
+uint64_t xiaotai_live_binding_last_generation(void);
 xiaotai_err_t xiaotai_live_binding_expiry(xiaotai_cloud_service_expiry *out);
 xiaotai_err_t xiaotai_live_binding_mark_unbound(void);
 xiaotai_err_t xiaotai_live_binding_recover_login(void);
