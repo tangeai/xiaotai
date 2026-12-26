@@ -2107,14 +2107,38 @@ static void check_caption_boundaries(uint64_t rtc)
     prefix[sizeof prefix - 1U] = 0;
     caption_piece(rtc, prefix, "开心", false);
     caption_piece(rtc, "不", "", false);
+    caption_piece(rtc, "", "", false);
     caption_piece(rtc, "!", "", false);
     xiaotai_ui_snapshot_t s = snap_now();
     assert(!strcmp(s.ai_text, prefix));
     assert(!strcmp(s.ai_emotion, "happy"));
     caption_piece(rtc, "", "", true);
+    caption_piece(rtc, "", "", false);
     caption_piece(rtc, "next", "unknown", true);
     s = snap_now();
     assert(!strcmp(s.ai_text, "next") && !s.ai_emotion[0]);
+    caption_piece(rtc, "A", "embarrassed", true);
+    s = snap_now();
+    assert(!strcmp(s.ai_emotion, "embarrassed"));
+    const uint32_t seq = s.ai_caption_seq;
+    caption_piece(rtc, "", "unknown", false);
+    caption_piece(rtc, "", "", false);
+    s = snap_now();
+    assert(!strcmp(s.ai_text, "A") && !strcmp(s.ai_emotion, "embarrassed") && s.ai_caption_seq == seq);
+    caption_piece(rtc, "B", "", true);
+    s = snap_now();
+    assert(!strcmp(s.ai_text, "B") && !s.ai_emotion[0] && s.ai_caption_seq > seq);
+
+    /* Replacement captions can omit the emotion on the final update. */
+    feed_ai_cmd(rtc, XIAOTAI_AI_WIRE_COMMAND,
+                "{\"method\":\"caption\",\"params\":{\"caption_type\":1,\"mode\":0,"
+                "\"text\":\"part\",\"emotion\":\"happy\",\"is_final\":false}}");
+    feed_ai_cmd(rtc, XIAOTAI_AI_WIRE_COMMAND,
+                "{\"method\":\"caption\",\"params\":{\"caption_type\":1,\"mode\":0,"
+                "\"text\":\"whole\",\"is_final\":true}}");
+    settle();
+    s = snap_now();
+    assert(!strcmp(s.ai_text, "whole") && !strcmp(s.ai_emotion, "happy"));
     caption_piece(rtc, "ok", "安慰", true);
     feed_ai_cmd(rtc, XIAOTAI_AI_WIRE_COMMAND, "{\"method\":\"round_end\"}");
     settle();
@@ -2326,14 +2350,17 @@ static void test_reg_ai_connect_reject_ended_fail_and_0x2100(void)
     settle();
     assert(snap_now().ai.state == XIAOTAI_UI_SESSION_ACTIVE);
     /* Stale end_session for rtc_gen7 MUST be ignored! */
+    caption_piece(rtc_gen8, "still speaking", "happy", false);
     feed_ai_cmd(rtc_gen7, XIAOTAI_AI_WIRE_COMMAND, XIAOTAI_AI_WIRE_END_SESSION);
     settle();
     assert(snap_now().ai.state == XIAOTAI_UI_SESSION_ACTIVE);
     /* Matching remote end_session for rtc_gen8 ends cleanly with last_failures unchanged. */
+    assert(!strcmp(snap_now().ai_text, "still speaking"));
     feed_ai_cmd(rtc_gen8, XIAOTAI_AI_WIRE_COMMAND, XIAOTAI_AI_WIRE_END_SESSION);
     settle();
     s = snap_now();
     assert(s.ai.state == XIAOTAI_UI_SESSION_IDLE && s.last_failures == 7U);
+    assert(!s.ai_text[0] && !s.ai_emotion[0]);
 
     puts("  [pass] reg_ai_connect_reject_ended_fail_and_0x2100");
 }

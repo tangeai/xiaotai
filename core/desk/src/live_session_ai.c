@@ -56,14 +56,19 @@ void live_sess_clear_ai_handoff_target_locked(void)
     xiaotai_live_wipe(&g_live.ai_handoff_target_access_ref, sizeof g_live.ai_handoff_target_access_ref);
 }
 
+static void finish_caption_locked(void)
+{
+    g_live.ai_caption_open = false;
+    g_live.ai_caption_cut = false;
+}
+
 static void clear_caption_locked(void)
 {
     if (g_live.snap.ai_text[0] || g_live.snap.ai_emotion[0]) ++g_live.snap.ai_caption_seq;
     memset(g_live.snap.ai_text, 0, sizeof g_live.snap.ai_text);
     memset(g_live.snap.ai_emotion, 0, sizeof g_live.snap.ai_emotion);
     g_live.snap.ai_caption_duration_ms = 0U;
-    g_live.ai_caption_appending = false;
-    g_live.ai_caption_cut = false;
+    finish_caption_locked();
 }
 
 static const char *caption_emotion(const char *word)
@@ -75,7 +80,7 @@ static const char *caption_emotion(const char *word)
         {"angry", NULL}, {"crying", NULL}, {"embarrassed", NULL}, {"shocked", NULL},
         {"winking", NULL}, {"cool", NULL}, {"delicious", NULL}, {"kissy", NULL}, {"silly", NULL},
     };
-    if (!word[0]) return NULL;
+    if (!word || !word[0]) return NULL;
     for (size_t i = 0; i < sizeof emotions / sizeof emotions[0]; ++i) {
         if (!strcmp(word, emotions[i].tag) || (emotions[i].alias && !strcmp(word, emotions[i].alias)))
             return emotions[i].tag;
@@ -85,18 +90,23 @@ static const char *caption_emotion(const char *word)
 
 static void caption_locked(const xiaotai_ai_wire_message_t *msg)
 {
-    const bool append = msg->pieces && g_live.ai_caption_appending;
-    g_live.ai_caption_appending = msg->pieces && !msg->final;
-    if (!msg->text[0] && !msg->truncated && !msg->emotion[0]) return;
-    if (!append) {
+    const char *tag = caption_emotion(msg->emotion);
+    if (!msg->text[0] && !msg->truncated && !tag) {
+        if (msg->final) finish_caption_locked();
+        return;
+    }
+    /* An unfinished replacement shares the sentence's emotion, not its text. */
+    if (!g_live.ai_caption_open) g_live.snap.ai_emotion[0] = '\0';
+    if (!g_live.ai_caption_open || !msg->pieces) {
         g_live.snap.ai_text[0] = '\0';
-        g_live.snap.ai_emotion[0] = '\0';
         g_live.ai_caption_cut = false;
     }
-    const char *tag = caption_emotion(msg->emotion);
-    if (tag) live_copy_utf8(g_live.snap.ai_emotion, sizeof g_live.snap.ai_emotion, tag);
+    g_live.ai_caption_open = !msg->final;
+    const bool changed = tag && strcmp(tag, g_live.snap.ai_emotion);
+    if (changed) live_copy_utf8(g_live.snap.ai_emotion, sizeof g_live.snap.ai_emotion, tag);
 
     /* After the first missing character no later fragment is a safe prefix. */
+    const bool ignored = g_live.ai_caption_cut && !changed;
     if (msg->truncated) g_live.ai_caption_cut = true;
     if (!g_live.ai_caption_cut && msg->text[0]) {
         const size_t used = strlen(g_live.snap.ai_text);
@@ -104,7 +114,8 @@ static void caption_locked(const xiaotai_ai_wire_message_t *msg)
         live_copy_utf8(g_live.snap.ai_text + used, room, msg->text);
         g_live.ai_caption_cut = strlen(msg->text) >= room;
     }
-    ++g_live.snap.ai_caption_seq;
+    if (msg->final) finish_caption_locked();
+    if (!ignored) ++g_live.snap.ai_caption_seq;
 }
 
 void live_sess_clear_ai_protocol_locked(void)
@@ -2483,7 +2494,7 @@ void live_sess_ai_on_rtc_command(const xiaotai_cloud_service_rtc_command_event *
         if (!handshake_acked) break;
         live_lock_acquire();
         if (g_live.snap.ai.generation == biz_gen && g_live.fg_rtc_gen == ev->generation) {
-            g_live.ai_caption_appending = false;
+            finish_caption_locked();
             if (g_live.ai_round_started) {
                 ++g_live.snap.rounds;
                 live_publish_locked();
@@ -2499,7 +2510,7 @@ void live_sess_ai_on_rtc_command(const xiaotai_cloud_service_rtc_command_event *
         live_lock_acquire();
         if (g_live.snap.ai.generation == biz_gen && g_live.fg_rtc_gen == ev->generation) {
             if (s_wire_msg.kind == XIAOTAI_AI_WIRE_INTERRUPT) clear_caption_locked();
-            else g_live.ai_caption_appending = false;
+            else finish_caption_locked();
             g_live.snap.ai_phase = XIAOTAI_UI_AI_LISTENING;
             g_live.snap.ai_speaker = XIAOTAI_UI_SPEAKER_NONE;
             live_publish_locked();

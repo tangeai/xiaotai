@@ -346,7 +346,7 @@ typedef struct {
     char ai_request_id[XIAOTAI_AI_WIRE_REQUEST_ID_MAX];
     bool ai_handshake_sent;
     bool ai_handshake_acked;
-    bool ai_caption_appending;
+    bool ai_caption_open;
     bool ai_caption_cut;
     bool ai_round_started;
     uint32_t ai_connect_timer_id;
