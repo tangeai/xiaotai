@@ -19,6 +19,26 @@ IDF = gen.ROOT / "firmware/esp-idf"
 PROFILES = gen.ESP_IDF_PROFILES
 
 
+def _profile_dir(board_path: Path, board: dict) -> Path | None:
+    """Use a native boot project only for its registered, unwired manifest."""
+    target = board.get("target")
+    if board.get("platform") != "esp-idf" or not isinstance(target, str) or target not in PROFILES:
+        return None
+    if board.get("wiring"):
+        return IDF / PROFILES[target]
+    # CLI SDK discovery also calls this before validation. Never take a path
+    # from the input manifest, even if it claims an existing board ID.
+    board_id = board.get("id")
+    owner = gen.board_registry.LEGACY_BOARDS.get(board_id) if isinstance(board_id, str) else None
+    if owner:
+        version, manifest, project = owner
+        native = gen.ROOT / project
+        if (version == board.get("schema_version") == 2 and board.get("project_dir") == project
+                and native.parent == IDF / target and board_path.resolve() == (gen.ROOT / manifest).resolve()):
+            return native
+    return None
+
+
 def factory_updater_coprocessors(board: dict) -> list[tuple[str, dict]]:
     """Return sorted (key, entry) pairs for coprocessors provisioned via factory-updater."""
     coprocessors = board.get("coprocessors")
@@ -65,7 +85,9 @@ def stage(board_path: Path, product: Path, out: Path | None, sdk: Path | None,
     target = board["target"]
     if board["platform"] != "esp-idf" or target not in PROFILES:
         raise gen.ConfigError("no IDF profile for this platform/target")
-    profile = IDF / PROFILES[target]
+    profile = _profile_dir(board_path, board)
+    if profile is None:
+        raise gen.ConfigError("new boards require wiring")
     sdk_version = board.get("sdk", {}).get("version") if isinstance(board.get("sdk"), dict) else None
     tirtc_entry = tirtc_policy.find_tirtc_component(gen.ROOT, target, sdk_version)
     if sdk:
@@ -77,9 +99,6 @@ def stage(board_path: Path, product: Path, out: Path | None, sdk: Path | None,
                 f"{reason}。请先执行：python3 tools/tirtc_sources.py fetch {tirtc_entry['id']}"
             )
     wiring = board.get("wiring")
-    if not wiring and not any(board_path.resolve() == (gen.ROOT / b).resolve() and
-                              (gen.ROOT / o).parent == profile for b, _, o in gen.TARGETS):
-        raise gen.ConfigError("new boards require wiring")
     layout = (wiring or {}).get("p4", {}).get("partition_layout")
     updater_src = factory_updater
     if updater_src is None and layout == "factory-dual-ota":
@@ -175,8 +194,7 @@ def main():
         print(f"Output: {out}", flush=True)
     try:
         board_data = gen.read_json(args.board)
-        target_name = board_data.get("target") if isinstance(board_data, dict) else None
-        profile_dir = IDF / PROFILES[target_name] if target_name in PROFILES else None
+        profile_dir = _profile_dir(args.board, board_data) if isinstance(board_data, dict) else None
         sdk, tirtc_entry, tirtc_source = tirtc_policy.resolve_tirtc_dir(
             gen.ROOT,
             board_data if isinstance(board_data, dict) else {},

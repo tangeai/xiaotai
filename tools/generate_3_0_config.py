@@ -126,7 +126,7 @@ ESP_IDF_PROFILES = {
     "esp32c6": "common/chips/esp32c6",
     "esp32p4": "common/chips/esp32p4",
     "esp32s3": "common/chips/esp32s3",
-    "esp32s31": "esp32s31/mosaico-s31-xiaotai",
+    "esp32s31": "common/chips/esp32s31",
 }
 HOSTED_BUS_KCONFIG = {
     "sdio": "CONFIG_ESP_HOSTED_HOST_TRANSPORT_BUS_SDIO=y\n",

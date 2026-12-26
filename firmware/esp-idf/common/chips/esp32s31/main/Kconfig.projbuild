@@ -1,0 +1,15 @@
+menu "XiaoTai 3.0 basic (ESP32-S31 Mosaico)"
+
+config XIAOTAI_S31_DISCOVERY_URL
+    string "Discovery URL of the boot HTTP check"
+    default "http://ep-open.tangeopen.com/services"
+    help
+        Once the network is up, the boot check fetches the service list from
+        this URL with one read-only GET through the platform core's discovery
+        (core/discovery) and the port's HTTP client, and prints the status,
+        the size, the time and how many services it read (never an address).
+        The default is the product's official discovery URL; set another one
+        locally to check a different environment, or leave it empty to skip
+        the check. Nothing is written to any server.
+
+endmenu
