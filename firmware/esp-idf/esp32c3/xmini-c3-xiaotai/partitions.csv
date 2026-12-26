@@ -1,7 +1,0 @@
-# Name,   Type, SubType, Offset,  Size,     Flags
-# The 2.x layout of this board, byte for byte: settings, Wi-Fi and binding live
-# in nvs and stay; the 3.0 basic build replaces only the application in
-# factory (0x10000). Write the app alone (tools/firmware/app_only_flash.py).
-nvs,      data, nvs,     0x9000,  0x4000,
-phy_init, data, phy,     0xf000,  0x1000,
-factory,  app,  factory, 0x10000, 0xff0000,

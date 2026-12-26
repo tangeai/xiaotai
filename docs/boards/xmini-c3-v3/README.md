@@ -2,19 +2,18 @@
 
 [返回开发板目录](../README.md)
 
-板卡 ID：`xmini-c3-v3`。这是 Xmini-C3 V3 接线的 3.0 基础版清单，也是 3.0 的第一块 T1 板（极简小内存：ESP32-C3、没有 PSRAM、128×64 单色屏、一个按键）。**还没有发布固件，也还没有上板。**
+板卡 ID：`xmini-c3-v3`。使用 ESP-IDF 共享工程，面向没有 PSRAM 的 ESP32-C3、128×64 单色屏和一个按键。**仍为 bring-up，未发布正式固件。**
 
 ## 烧录
 
-板上的 USB 口接芯片的 USB Serial/JTAG，下载和控制台走同一个口。开发烧录只写应用槽 `factory`（0x10000），分区表与 2.x 一致，`nvs` 里的设置、配网和绑定保留：
+板上的 USB 口接芯片的 USB Serial/JTAG，下载和控制台走同一个口。先备份并核对原设备云环境，参见[旧版存储说明](../../../boards/xmini/c3-v3/README.md)。开发烧录只写应用槽 `factory`（0x10000）。先读回分区表，再用同次构建的工程和镜像检查写入计划：
 
 ```sh
 python3 -m esptool --chip esp32c3 -p <串口> --after no-reset read-flash 0x8000 0xc00 board_pt.bin
-python3 tools/firmware/app_only_flash.py <构建目录> --project firmware/esp-idf/esp32c3/xmini-c3-xiaotai --port <串口> --protect-below 0x10000 --after hard-reset --board-partition-table board_pt.bin
-# 打印：python -m esptool --chip esp32c3 -p <串口> ... write-flash 0x10000 <构建目录>/xmini_c3_xiaotai.bin
+python3 tools/firmware/app_only_flash.py <构建输出目录>/build --project <构建输出目录>/project --port <串口> --protect-below 0x10000 --after hard-reset --board-partition-table board_pt.bin
 ```
 
-不要用 `idf.py flash` 或 `write-flash @flash_args`：它们会改写引导程序和分区表。板子跑飞时按住 BOOT 再上电进下载模式。
+第二条命令只检查并打印写入计划。确认只写 `0x10000` 的 `xiaotai_app.bin`，布局不符时停止。不要用 `idf.py flash` 或 `write-flash @flash_args`：它们会改写引导程序和分区表。只写应用也不代表运行时不写 NVS，连接已保存网络可能更新网络历史。
 
 ## 首次使用
 
@@ -62,25 +61,24 @@ ESP-IDF 6.1（RISC-V 工具链 esp-15.2.0_20251204）。依赖组件由 `main/id
 
 ## 开发
 
-产品选择在 [`products/companion/product.json`](../../../products/companion/product.json)；工程在 [`firmware/esp-idf/esp32c3/xmini-c3-xiaotai/`](../../../firmware/esp-idf/esp32c3/xmini-c3-xiaotai/README.md)，`main/` 只调用 ESP-IDF 各板共用的 L6 应用，不带板级钩子。
+产品选择在 [`products/companion/product.json`](../../../products/companion/product.json)，入口为 [ESP-IDF 共享应用](../../../firmware/esp-idf/app/main/main.c)。[芯片配置](../../../firmware/esp-idf/common/chips/esp32c3/sdkconfig.defaults)启用按需 MQTT 事件载荷与紧凑订阅表。板级接线从清单生成，不带板级钩子。
 
 ## 编译
 
+在仓库根目录选择以下一种构建，输出目录须为空或不存在。基础版显式关闭 TiRTC 自动选择：
+
 ```sh
-idf.py -C firmware/esp-idf/esp32c3/xmini-c3-xiaotai -B <构建目录> set-target esp32c3
-idf.py -C firmware/esp-idf/esp32c3/xmini-c3-xiaotai -B <构建目录> build
-idf.py -C firmware/esp-idf/esp32c3/xmini-c3-xiaotai -B <构建目录> size-components
+python3 tools/build.py --board xmini-c3-v3 --out <构建输出目录> --tirtc-dir=
 ```
 
-默认不含 TiRTC。要带 TiRTC，先取官方库，再用一个新的构建目录编译（会叠加 `sdkconfig.tirtc`，节拍换成 1000 Hz）：
+带 TiRTC 时，先取官方库，再生成工程（叠加 `sdkconfig.tirtc`，节拍为 1000 Hz）：
 
 ```sh
 python3 tools/tirtc_sources.py fetch esp32c3-idf6.1
-idf.py -C firmware/esp-idf/esp32c3/xmini-c3-xiaotai -B <构建目录> -DIDF_TARGET=esp32c3 \
-    -DSDKCONFIG=<构建目录>/sdkconfig -DXIAOTAI_TIRTC_DIR="$PWD/tirtc-sdk/esp32c3-idf6.1" build
+python3 tools/build.py --board xmini-c3-v3 --out <构建输出目录> --tirtc-dir tirtc-sdk/esp32c3-idf6.1
 ```
 
-这一档目前只能验证编译，还不能对话，原因见[内存账本](#内存与-flash-账本)。
+生成工程在 `<构建输出目录>/project`，应用在 `<构建输出目录>/build/xiaotai_app.bin`。链接 TiRTC 不代表能对话，原因见[内存账本](#内存与-flash-账本)。
 
 ## 测试
 
@@ -106,9 +104,9 @@ ESP-IDF 6.1.0 干净树、默认构建（无 TiRTC，按体积优化）的 `idf.
 
 配网开关对照（ESP-IDF 6.1.1，2026-12-26，不带 TiRTC）：启用热点网页和串口配网后，镜像 1 585 920 字节，DRAM 段占用由 154 236 增至 154 426 字节，链接区剩余 166 870 字节。这个数不包含运行时的热点、网页服务和连接开销，不能当作在线空闲堆。
 
-通讯录默认留 16 个设备和 16 个微信联系人，约占 8.8 KB 静态内存。上限用构建选项 `XIAOTAI_DESK_CONTACTS_MAX` 调整（16～64，两类各算），每加 1 约多占 550 字节。
+通讯录默认留 16 个设备和 16 个微信联系人。上限用构建选项 `XIAOTAI_DESK_CONTACTS_MAX` 调整（16～64，两类各算）。业务层不再为每位微信联系人重复存一份旧版拨号信息。
 
-运行时内存很紧。开始一次对话估算至少要 52 KB（会话任务栈 12 KB、命令缓冲 16 KB、采音放音的任务栈和缓冲 24 KB），TiRTC 自己的线程和连接另算。联网在线后的余量待实板验证。
+运行时内存仍紧张。[迁移前的实板诊断](https://github.com/tangeai/xiaotai/issues/161#issuecomment-8085024550)连续两次看到 16 KiB 命令缓冲与 32 KiB SDK 线程栈申请失败。在线空闲堆不等于通话启动时的最大连续块。AI 语音待官方紧凑栈版本及实板验收。
 
 单色屏只占 1 KB 页缓冲（驱动里）加状态屏 8 行的 RGB565 条带（2 KB，运行时申请），没有整帧彩色缓冲。
 
@@ -125,7 +123,7 @@ ESP-IDF 6.1.0 干净树、默认构建（无 TiRTC，按体积优化）的 `idf.
 
 - 板卡清单 `status` 为 `bring-up`：不进下载页和发布资产。
 - 只编译、未上板（2026-12-18）：ESP-IDF 6.1.0 干净树，0 编译告警；ES8311、SSD1306、状态面板、原生 Wi-Fi（`esp_wifi_init`）和共用 L6 应用都链接进来，摄像头、JPEG、H.264 和 PSRAM 初始化都没有编入。ESP-IDF 配置阶段另有 5 条它自己的组件校验提示（`esp_wifi` 与 `wpa_supplicant` 互用私有头文件），不是编译告警。
-- 没有烧到板上，屏、音频、按键、Wi-Fi 都还没有实板证据；共用 L6 应用的整套检查在 320 KB 内部 RAM 上的运行时余量也待实测。
+- 旧工程诊断件已验证原有网络与绑定下的上线和重连，不代表共享工程固件已实板验证。屏幕、按键、首次配网、绑定与音频上下行仍需逐项验收。
 - 设备和微信联系人默认各留 16 个，按平台返回的顺序取前面的。没留下的联系人不能从这块板拨出；没留下的设备仍能打进来，来电显示它的设备号。
 - 只支持 V3 接线；早期接线（功放在 flash 供电脚上）不支持。
 - TODO：首次上板后补串口日志摘要、固件 SHA-256、`AT+MEM` 水位和功能矩阵。

@@ -1,12 +1,14 @@
 """Check that the P4 4.3C schema v2 config enables cache-safe DSI/CSI ISR, OTA rollback, and SPIRAM defaults."""
 from pathlib import Path
 import sys
+import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
 
 import generate_3_0_config as gen  # noqa: E402
+from build_3_0 import stage  # noqa: E402
 
 
 class P4OtaDisplay(unittest.TestCase):
@@ -56,12 +58,13 @@ class P4OtaDisplay(unittest.TestCase):
 
     def test_xmini_can_provision_on_first_boot(self):
         board = ROOT / "boards/xmini/c3-v3/board.json"
-        files = gen.render(ROOT, board, ROOT / "products/companion/product.json")
-        defaults = ROOT / gen.read_json(board)["project_dir"] / "sdkconfig.defaults"
-        settings = defaults.read_text(encoding="utf-8").splitlines()
+        with tempfile.TemporaryDirectory() as tmp:
+            _, project = stage(board, ROOT / "products/companion/product.json", Path(tmp) / "out", None)
+            wiring = (project / "generated/xiaotai_board_gen.c").read_text(encoding="ascii")
+            settings = (project / "sdkconfig.defaults").read_text(encoding="utf-8").splitlines()
         for method in ("PORTAL", "SERIAL"):
             with self.subTest(method=method):
-                self.assertIn(f"XIAOTAI_PROVISION_{method}", files["xiaotai_board_gen.c"].decode("ascii"))
+                self.assertIn(f"XIAOTAI_PROVISION_{method}", wiring)
                 self.assertIn(f"CONFIG_XIAOTAI_NET_PROVISION_{method}=y", settings)
 
     def test_dsi_dpi_color_done_isr_callback_is_iram_safe(self):

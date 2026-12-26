@@ -261,21 +261,25 @@ class AppOnlyFlash(unittest.TestCase):
 
     def test_xmini_documented_command_runs(self):
         """应用槽在 0x10000，低于工具默认的 2 MB 保护线，文档命令必须自带参数才跑得通。"""
-        project = ROOT / "firmware/esp-idf/esp32c3/xmini-c3-xiaotai"
-        rows = af.read_csv(project / "partitions.csv")
+        from build_3_0 import stage
+
+        board = ROOT / "boards/xmini/c3-v3"
         with tempfile.TemporaryDirectory() as tmp:
-            build = self.build(tmp, rows, app_offset=0x10000, chip="esp32c3",
-                               files={"0x0": "bootloader/bootloader.bin", "0x8000": "partition_table/partition-table.bin"})
+            staged = Path(tmp) / "out"
+            _, project = stage(board / "board.json", ROOT / "products/companion/product.json", staged, None)
+            rows = af.read_csv(project / "partitions.csv")
+            (staged / "build").mkdir()
+            self.build(staged / "build", rows, app_offset=0x10000, chip="esp32c3",
+                       files={"0x0": "bootloader/bootloader.bin", "0x8000": "partition_table/partition-table.bin"})
             table = Path(tmp) / "board_pt.bin"
-            for guide in (ROOT / "docs/boards/xmini-c3-v3/README.md", project / "README.md"):
+            for guide in (ROOT / "docs/boards/xmini-c3-v3/README.md", board / "README.md"):
                 command, = [line for line in guide.read_text(encoding="utf-8").splitlines()
                             if line.startswith("python3 tools/firmware/app_only_flash.py ")]
-                named = {"<构建目录>": str(build), "<串口>": "PORT", "board_pt.bin": str(table),
-                         project.relative_to(ROOT).as_posix(): str(project)}
-                args = [named.get(word, word) for word in command.split()[2:]]
-                for board, code in ((rows, 0), (replace(rows, "factory", offset=0x20000, size=0xfe0000), 1)):
+                named = {"<串口>": "PORT", "board_pt.bin": str(table)}
+                args = [named.get(word, word.replace("<构建输出目录>", str(staged))) for word in command.split()[2:]]
+                for layout, code in ((rows, 0), (replace(rows, "factory", offset=0x20000, size=0xfe0000), 1)):
                     with self.subTest(guide=guide.parent.name, code=code):
-                        table.write_bytes(board_bytes(board))
+                        table.write_bytes(board_bytes(layout))
                         out = io.StringIO()
                         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
                             self.assertEqual(af.main(args), code, out.getvalue())

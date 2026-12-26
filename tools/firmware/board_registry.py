@@ -19,8 +19,6 @@ COMPANION = "products/companion/product.json"
 # Original board ID -> (schema, manifest, project). An entry only grants
 # access while the project remains on the migration allowlist.
 LEGACY_BOARDS = {
-    "xmini-c3-v3": (2, "boards/xmini/c3-v3/board.json",
-                      "firmware/esp-idf/esp32c3/xmini-c3-xiaotai"),
     "lckfb-esp32s3": (1, "boards/lckfb/esp32s3/board.json",
                      "firmware/esp-idf/esp32s3/lckfb-esp32s3-xiaotai"),
 }
