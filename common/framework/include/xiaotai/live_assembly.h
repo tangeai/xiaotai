@@ -8,7 +8,7 @@
  * (modules, applications, available_needs and xiaotai_framework_start)
  * without adding a separate service registry.
  *
- * Task tags follow xiaotai/framework.h ([glue], [owner], [any]).
+ * Task tags follow xiaotai/framework.h ([glue], [init], [owner], [any]).
  * [renderer] is the single task that renders and presents the surface. */
 
 #include <stdbool.h>
@@ -218,10 +218,14 @@ xiaotai_err_t xiaotai_hal_live_prepare(uint32_t *available_needs,
  * XIAOTAI_ERR_BUSY on contention; errors leave *out untouched. */
 xiaotai_err_t xiaotai_net_live_snapshot(xiaotai_live_network_t *out);
 
-/* [glue] Read once after network initialization, before network start.
- * Nonblocking copy of this initialization's station storage result, not
- * link state, a launcher fallback or later provisioning. XIAOTAI_OK writes
- * true for a usable saved record, false only for confirmed absence.
+/* [init] On the owner after network init and before network start. Copy
+ * the immutable result captured by network init, without blocking, reading
+ * storage again or consulting mutable worker state. Repeated calls in this
+ * window are idempotent and do not consume the result.
+ * Only the application's configured primary station store counts. Neither
+ * a launcher fallback nor a later import_space lookup (including wifi_cfg)
+ * nor later provisioning changes it. XIAOTAI_OK writes true for a usable
+ * saved record, false only for confirmed absence in the primary store.
  * NULL returns XIAOTAI_ERR_INVALID_ARG; before initialization or after reset
  * return XIAOTAI_ERR_INVALID_STATE. Propagate storage/validation failures.
  * Errors leave *out untouched and mean unknown, never absence. */
