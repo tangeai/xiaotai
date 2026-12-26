@@ -11,6 +11,24 @@ extern "C" {
  * url is the discovery URL. boot is an optional pre-assembly hook (NULL to skip). */
 void xiaotai_app_start(const char *url, void (*boot)(void));
 
+typedef enum {
+    XIAOTAI_APP_OTA_PENDING = 0,
+    XIAOTAI_APP_OTA_START_FAILED,
+    XIAOTAI_APP_OTA_READY
+} xiaotai_app_ota_health_t;
+
+/* [any] Nonblocking, read-only. For a pending image, query after startup
+ * returns, then at most once per second while pending. Only READY permits
+ * confirmation; stop polling on START_FAILED. Unknown values never authorize.
+ *
+ * Reset to PENDING before each start. Require successful startup and known
+ * initial binding and saved Wi-Fi facts. Missing binding or saved Wi-Fi
+ * requires 10 seconds of boot uptime. With both present, require cloud
+ * acceptance of this boot's device profile for the current identity and
+ * network generation. Ignore stale completions; offline, rejection or later
+ * unbinding cannot substitute for acceptance. Unresolved reads stay pending. */
+xiaotai_app_ota_health_t xiaotai_app_ota_health(void);
+
 /* Build facts a desktop start-up project hands over by value, all but heading
  * from its generated xiaotai_product_config.h. Every string is required,
  * UTF-8 and NUL-terminated. */

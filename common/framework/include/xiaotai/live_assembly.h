@@ -218,6 +218,15 @@ xiaotai_err_t xiaotai_hal_live_prepare(uint32_t *available_needs,
  * XIAOTAI_ERR_BUSY on contention; errors leave *out untouched. */
 xiaotai_err_t xiaotai_net_live_snapshot(xiaotai_live_network_t *out);
 
+/* [glue] Read once after network initialization, before network start.
+ * Nonblocking copy of this initialization's station storage result, not
+ * link state, a launcher fallback or later provisioning. XIAOTAI_OK writes
+ * true for a usable saved record, false only for confirmed absence.
+ * NULL returns XIAOTAI_ERR_INVALID_ARG; before initialization or after reset
+ * return XIAOTAI_ERR_INVALID_STATE. Propagate storage/validation failures.
+ * Errors leave *out untouched and mean unknown, never absence. */
+xiaotai_err_t xiaotai_net_live_boot_wifi_saved(bool *out);
+
 /* [glue] Export L4a generation-scoped media frame pump callbacks into *out by
  * value before xiaotai_framework_start(), without exposing raw sessions or
  * bridge handles. Returns XIAOTAI_ERR_INVALID_ARG on NULL out; errors leave
