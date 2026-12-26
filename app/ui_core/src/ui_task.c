@@ -185,7 +185,12 @@ static bool next_delay(ui_display_t *d, uint32_t now, uint32_t *delay)
 #if XIAOTAI_UI_LVGL
     /* Something moves, or video may have a frame; otherwise a touch, a view
      * or a timer wakes the task. */
-    if (d->lvgl && d->power.awake && s->busy) choose(now, now + XIAOTAI_UI_VIDEO_POLL_MS, &found, delay);
+    if (d->lvgl && d->power.awake) {
+        if (s->busy) choose(now, now + XIAOTAI_UI_VIDEO_POLL_MS, &found, delay);
+        /* Do not spin on a zero-period timer or add the idle wait to short timers. */
+        if (d->lvgl_delay < UI_TASK_WAIT_MS)
+            choose(now, now + (d->lvgl_delay ? d->lvgl_delay : XIAOTAI_UI_VIDEO_POLL_MS), &found, delay);
+    }
 #endif
     if (d->power.awake && s->tick) choose(now, s->tick_due, &found, delay);
     return found;

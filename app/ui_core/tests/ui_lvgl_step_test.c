@@ -1,0 +1,161 @@
+// SPDX-License-Identifier: MIT
+#include "ui_internal.h"
+#include "lvgl.h"
+
+#include <assert.h>
+#include <string.h>
+
+typedef struct {
+    const xiaotai_ui_host_t *host;
+    lv_obj_t *screen;
+    unsigned frames, refreshes;
+    uint16_t pixel;
+} panel_t;
+
+static panel_t panels[2];
+static uint32_t now;
+static unsigned calls;
+static int32_t position;
+
+static uint32_t clock_ms(void) { return now; }
+static void count(lv_timer_t *timer) { (void)timer; ++calls; }
+static void move(void *obj, int32_t value) { (void)obj; position = value; }
+
+static int present(void *ctx, const xiaotai_ui_surface_rect_t *area, const xiaotai_ui_surface_buffer_t *src)
+{
+    panel_t *p = ctx;
+    assert(area->width == 64 && area->height == 64);
+    memcpy(&p->pixel, src->pixels, sizeof(p->pixel));
+    ++p->frames;
+    return XIAOTAI_UI_SURFACE_OK;
+}
+
+static int match(const xiaotai_ui_surface_t *desc) { (void)desc; return 1; }
+
+static void refresh(lv_event_t *event)
+{
+    panel_t *panel = lv_event_get_user_data(event);
+    ++panel->refreshes;
+}
+
+static xiaotai_err_t start(const xiaotai_ui_host_t *host, void **state)
+{
+    panel_t *p = &panels[xiaotai_ui_host_index(host)];
+    p->host = host;
+    p->screen = lv_display_get_screen_active(xiaotai_ui_host_root(host));
+    lv_display_add_event_cb(xiaotai_ui_host_root(host), refresh, LV_EVENT_REFR_START, p);
+    *state = p;
+    return XIAOTAI_OK;
+}
+
+static void render(void *state, const xiaotai_ui_scene_t *scene) { (void)state; (void)scene; }
+static const xiaotai_theme_t theme = {
+    .name = "replay", .backend = XIAOTAI_UI_BACKEND_LVGL, .match = match, .start = start, .render = render,
+};
+
+static void step(void)
+{
+    now += 50;
+    ui_driver_step(ui_display_at(0), now);
+    ui_driver_step(ui_display_at(1), now);
+}
+
+static void color(panel_t *panel, uint32_t rgb)
+{
+    lv_obj_set_style_bg_color(panel->screen, lv_color_hex(rgb), 0);
+}
+
+static void replay_hold(void)
+{
+    panel_t *a = panels, *b = panels + 1;
+    const unsigned before_a = a->refreshes, before_b = b->refreshes;
+    lv_obj_t *layer = lv_obj_create(a->screen);
+    lv_obj_t *widget = lv_obj_create(layer);
+    assert(xiaotai_ui_host_defer_refresh(b->host, widget, true) == XIAOTAI_ERR_INVALID_ARG);
+    assert(xiaotai_ui_host_defer_refresh(a->host, widget, true) == XIAOTAI_OK);
+    lv_timer_t *timer = lv_timer_create(count, 0, NULL);
+    color(a, 0xff0000);
+    color(b, 0x00ff00);
+    step();
+    assert(a->frames == 1 && b->frames == 2);
+    assert(calls == 3);
+    color(a, 0);
+    step();
+    assert(a->frames == 1 && b->frames == 2);
+    assert(calls == 4);
+    assert(a->refreshes == before_a && b->refreshes == before_b + 2);
+    lv_timer_delete(timer);
+    assert(xiaotai_ui_host_defer_refresh(a->host, widget, false) == XIAOTAI_OK);
+    step();
+    assert(a->frames == 2 && a->pixel == 0 && b->frames == 2);
+    assert(a->refreshes == before_a + 1);
+
+    /* Layer replacement deletes the entire tree. Failed open cleans only
+     * the children before drawing the built-in notice in the same layer. */
+    assert(xiaotai_ui_host_defer_refresh(a->host, widget, true) == XIAOTAI_OK);
+    lv_obj_delete(layer);
+    color(a, 0xffffff);
+    step();
+    assert(a->frames == 3 && a->pixel == 0xffff);
+    layer = lv_obj_create(a->screen);
+    widget = lv_obj_create(layer);
+    assert(xiaotai_ui_host_defer_refresh(a->host, widget, true) == XIAOTAI_OK);
+    lv_obj_clean(layer);
+    color(a, 0);
+    step();
+    assert(a->frames == 4 && a->pixel == 0);
+
+    widget = lv_obj_create(layer);
+    assert(xiaotai_ui_host_defer_refresh(a->host, widget, true) == XIAOTAI_OK);
+    color(a, 0xffffff);
+    assert(xiaotai_ui_sleep(0) == XIAOTAI_OK);
+    timer = lv_timer_create(count, 0, NULL);
+    step();
+    assert(a->frames == 4 && calls == 5);
+    lv_timer_delete(timer);
+    assert(xiaotai_ui_wake(0) == XIAOTAI_OK);
+    step();
+    assert(a->frames == 5 && a->pixel == 0xffff && b->frames == 2);
+}
+
+int main(void)
+{
+    for (unsigned i = 0; i < 2; ++i) {
+        xiaotai_ui_surface_t desc = {
+            .version = XIAOTAI_UI_SURFACE_VERSION, .size = sizeof(desc),
+            .width = 64, .height = 64, .phys_width = 64, .phys_height = 64,
+            .pixel_format = XIAOTAI_UI_SURFACE_PIXEL_RGB565, .mode = XIAOTAI_UI_SURFACE_FULL,
+            .ops.present = present, .ctx = &panels[i],
+        };
+        uint8_t index;
+        assert(xiaotai_ui_surface_register(&desc, NULL, &index) == XIAOTAI_OK && index == i);
+    }
+    assert(xiaotai_engine_ui_init() == XIAOTAI_OK);
+    assert(xiaotai_ui_theme_register(&theme) == XIAOTAI_OK);
+    xiaotai_engine_ui_start();
+    assert(panels[0].screen && panels[1].screen);
+    now = ui_now_ms();
+    lv_tick_set_cb(clock_ms);
+    step();
+    assert(panels[0].frames == 1 && panels[1].frames == 1);
+
+    /* A zero-period timer exposes even two handler calls at the same timestamp. */
+    lv_timer_t *timer = lv_timer_create(count, 0, NULL);
+    lv_anim_t anim;
+    lv_anim_init(&anim);
+    lv_anim_set_var(&anim, &position);
+    lv_anim_set_exec_cb(&anim, move);
+    lv_anim_set_values(&anim, 0, 100);
+    lv_anim_set_duration(&anim, 100);
+    lv_anim_start(&anim);
+    step();
+    assert(calls == 1);
+    assert(position > 0 && position < 100);
+    step();
+    assert(calls == 2 && position == 100);
+    lv_timer_delete(timer);
+    assert(panels[0].frames == 1 && panels[1].frames == 1);
+    replay_hold();
+    xiaotai_ui_reset();
+    return 0;
+}
