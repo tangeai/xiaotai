@@ -150,6 +150,7 @@ typedef struct CloudRtc {
     xiaotai_critical_t lock;
     bool owner_ready;
     bool cancel, done;
+    xiaotai_rtc_end_t end_reason;
     int phase;
     /* Published together by WRITING -> PENDING. */
     bool device;
@@ -1537,6 +1538,7 @@ static void connected(void *ctx, uint32_t request, xiaotai_rtc_conn_t conn, xiao
         r->conn = conn;
     else {
         r->ended = true;
+        r->end_reason = reason;
         r->result = reason_error(reason);
     }
 }
@@ -1556,6 +1558,7 @@ static void ended(void *ctx, xiaotai_rtc_conn_t conn, xiaotai_rtc_end_t reason, 
         run_bridge_set(r, BRIDGE_CLOSED);
         live_notify_call();
         r->ended = true;
+        r->end_reason = reason;
         r->result = reason_error(reason);
     }
 }
@@ -1571,10 +1574,29 @@ static void closed(void *ctx, xiaotai_rtc_conn_t conn)
     }
 }
 
+static xiaotai_cloud_service_rtc_end_reason end_reason(Run *r)
+{
+    if (r->result == XIAOTAI_ERR_TIMEOUT) return RTC(END_TIMEOUT);
+    if (r->delivery_failed) return RTC(END_FAILED);
+    switch (r->end_reason) {
+    case XIAOTAI_RTC_END_LOCAL: return RTC(END_LOCAL);
+    case XIAOTAI_RTC_END_REMOTE: return RTC(END_REMOTE);
+    case XIAOTAI_RTC_END_REFUSED: return RTC(END_REFUSED);
+    case XIAOTAI_RTC_END_FAILED: return RTC(END_FAILED);
+    default:
+        if (r->result) return RTC(END_FAILED);
+        return run_is_cancelled(r) || session_draining(r->session) ? RTC(END_LOCAL) : RTC(END_UNKNOWN);
+    }
+}
+
 static xiaotai_err_t emit(Run *r, State state)
 {
     xiaotai_cloud_service_rtc_event event = {
         .generation = r->generation, .state = state, .result = state == RTC(ENDED) ? r->result : XIAOTAI_OK};
+    if (state == RTC(ENDED)) {
+        const xiaotai_cloud_service_rtc_ended_event detail = {.event = event, .reason = end_reason(r)};
+        (void)xiaotai_event_emit(XIAOTAI_EVENT_CLOUD_SERVICE_RTC_ENDED_DETAIL, NULL, &detail, sizeof detail);
+    }
     return mapped(xiaotai_event_emit(XIAOTAI_EVENT_CLOUD_SERVICE_RTC, NULL, &event, sizeof event));
 }
 

@@ -1067,7 +1067,7 @@ static void test_ai_answer_three_conditions_and_second_busy(void)
     xiaotai_ui_snapshot_t s = snap_now();
     assert(s.ai.state == XIAOTAI_UI_SESSION_CONNECTING && s.ai.generation > 0U);
     /* Complete AI cloud RTC connection. */
-    xiaotai_cloud_service_rtc_event ai_ev = {.generation = s.ai.generation,
+    xiaotai_cloud_service_rtc_event ai_ev = {.generation = g_cloud.last_rtc_gen,
                                              .state = XIAOTAI_CLOUD_SERVICE_RTC_CONNECTED,
                                              .result = XIAOTAI_OK};
     assert(xiaotai_live_feed_rtc_event(&ai_ev) == XIAOTAI_OK);
@@ -1144,7 +1144,7 @@ static void test_ai_answer_three_conditions_and_second_busy(void)
     assert(s.call.state == XIAOTAI_UI_CALL_CONNECTING && s.call.cloud_connected == 0);
 
     /* Same-generation cloud CONNECTED satisfies all 3 conditions -> atomic TALKING + ringing cleared + pump started! */
-    const xiaotai_cloud_service_rtc_event ok_ev = {.generation = call_gen,
+    const xiaotai_cloud_service_rtc_event ok_ev = {.generation = g_cloud.last_rtc_gen,
                                                    .state = XIAOTAI_CLOUD_SERVICE_RTC_CONNECTED,
                                                    .result = XIAOTAI_OK};
     assert(xiaotai_live_feed_rtc_event(&ok_ev) == XIAOTAI_OK);
@@ -1152,7 +1152,7 @@ static void test_ai_answer_three_conditions_and_second_busy(void)
     s = snap_now();
     assert(s.call.state == XIAOTAI_UI_CALL_TALKING && s.call.ringing == 0);
     assert(s.call.previous_released == 1 && s.call.cloud_connected == 1 && s.call.media_ready == 1);
-    assert(g_asm.pump_starts >= 1 && g_asm.last_pump_gen == call_gen);
+    assert(g_asm.pump_starts >= 1 && g_asm.last_pump_gen == ok_ev.generation);
 
     /* Second incoming call while TALKING -> auto BUSY_REJECT, primary TALKING unchanged. */
     const xiaotai_cloud_service_call_signal sig3 = {
@@ -10388,6 +10388,9 @@ static void test_device_call_audio_only(void)
         g_cloud.auto_rtc_connect = true;
         g_cloud.rtc_idle_err = XIAOTAI_OK;
         for (unsigned i = 0U; i < 200U && snap_now().call.state != XIAOTAI_UI_CALL_DIALING; ++i) xiaotai_delay_ms(5U);
+        /* DIALING precedes the worker publishing the new RTC generation.
+         * Wait for that publication before injecting the peer response. */
+        settle();
         assert(snap_now().call.state == XIAOTAI_UI_CALL_DIALING);
         assert(xiaotai_live_feed_call_signal(&ans) == XIAOTAI_OK);
         feed_wire(g_cloud.last_rtc_gen, 0x2000, "{\"room_id\":\"out-room-1\"}");
@@ -10422,6 +10425,9 @@ static void test_device_call_audio_only(void)
         g_cloud.auto_rtc_connect = true;
         g_cloud.rtc_idle_err = XIAOTAI_OK;
         for (unsigned i = 0U; i < 200U && snap_now().call.state != XIAOTAI_UI_CALL_DIALING; ++i) xiaotai_delay_ms(5U);
+        /* DIALING precedes the worker publishing the new RTC generation.
+         * Wait for that publication before injecting the peer response. */
+        settle();
         assert(snap_now().call.state == XIAOTAI_UI_CALL_DIALING);
         assert(wx_dir == XIAOTAI_CLOUD_SERVICE_VOIP_SENDRECV);
         wx_reply(XIAOTAI_CLOUD_SERVICE_VOIP_ANSWERED, wx_attempt, 73U, true);

@@ -45,7 +45,7 @@ if(TEST desk_ota_maintenance)
     target_link_options(desk_ota_maintenance PRIVATE LINKER:--wrap=xiaotai_restart_request)
 endif()
 
-set(live_business_sources live_business_test.c view_devices.c ../../media/tests/camera_fixture.c)
+set(live_business_sources ../../call/tests/cloud_stub.c live_business_test.c view_devices.c ../../media/tests/camera_fixture.c)
 set(live_business_wraps LINKER:--wrap=xiaotai_board_selected LINKER:--wrap=xiaotai_lease_request LINKER:--wrap=xiaotai_lease_confirm_return LINKER:--wrap=xiaotai_run LINKER:--wrap=xiaotai_task_create LINKER:--wrap=xiaotai_mem_has_external)
 xiaotai_host_test(desk_live_business SOURCES ${live_business_sources} LINK xiaotai_desk xiaotai_hal INCLUDE ../src)
 if(TEST desk_live_business)

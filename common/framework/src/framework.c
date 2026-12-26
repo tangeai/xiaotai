@@ -1002,6 +1002,9 @@ static void teardown(void)
          * Only teardown waits, with no locks held and no owner dependency. */
         atomic_fetch_or(&s_posts, POST_CLOSED);
         atomic_store(&s_running, false);
+        /* The owner can no longer launch work. Join its scopes before any
+         * runtime storage or borrowed module configuration can disappear. */
+        fw_scopes_reset();
         while (atomic_load(&s_posts) != POST_CLOSED) xiaotai_delay_ms(1);
         fw_msg_t leftover;
         while (xiaotai_queue_receive(&s_queue, &leftover, 0)) {

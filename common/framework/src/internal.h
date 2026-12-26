@@ -25,6 +25,7 @@ void fw_app_leave(int16_t previous);
 
 /* Settings and commands keep their own registries; core resets them. */
 void fw_settings_reset(void);
+void fw_scopes_reset(void);
 /* Preserve the event itself when its optional metadata cannot be allocated. */
 xiaotai_err_t fw_event_emit_optional(const char *name, const xiaotai_args_t *args, const void *data, size_t size);
 void fw_commands_reset(void);
