@@ -4,6 +4,7 @@
 #include "xiaotai/port/spi.h"
 #include "xiaotai/port/gpio.h"
 #include "xiaotai/port/kv_ro.h"
+#include "xiaotai/port/hash.h"
 #include "xiaotai/port/pwm.h"
 #include "xiaotai/port/dsi.h"
 #include "xiaotai/port/pcm.h"
@@ -60,6 +61,11 @@ xiaotai_err_t chip_check_cap(const xiaotai_chip_cap_t *cap, uint32_t id, uint32_
     NEED(cap->ops);
     if (id != XIAOTAI_CHIP_GPIO && id != XIAOTAI_CHIP_SLEEP) NEED(cap->limit);
     switch (id) {
+    case XIAOTAI_CHIP_HASH: {
+        LOAD(xiaotai_hash_ops_t);
+        NEED((bits & XIAOTAI_HASH_SHA256) && ops->begin && ops->update && ops->finish && ops->abort);
+        break;
+    }
     case XIAOTAI_CHIP_KV_RO: {
         LOAD(xiaotai_kv_ro_ops_t);
         NEED(ops->get_str);
