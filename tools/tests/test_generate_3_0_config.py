@@ -590,6 +590,62 @@ class WiringTests(unittest.TestCase):
         if find_spec("jsonschema"):
             self.assertFalse(self.schema_accepts(board))
 
+    def test_c3_internal_ram_capacity_is_required(self):
+        path = REPO / "boards/xmini/c3-v3/board.json"
+        board = gen.read_json(path)
+        self.assertEqual(board["resources"].get("ram_bytes"), 384 * 1024)
+        for invalid in (None, 384 * 1024 + 1):
+            with self.subTest(ram_bytes=invalid):
+                if invalid is None:
+                    del board["resources"]["ram_bytes"]
+                else:
+                    board["resources"]["ram_bytes"] = invalid
+                with self.assertRaisesRegex(gen.ConfigError, "ram_bytes"):
+                    gen.validate(REPO, self.manifest(board), P4_PRODUCT)
+
+    def test_c3_companion_budget_checks_both_rtc_modes(self):
+        path = REPO / "boards/xmini/c3-v3/board.json"
+        board, product = gen.validate(REPO, path, P4_PRODUCT)
+        for rtc in (False, True):
+            with self.subTest(tirtc=rtc):
+                report = gen.product_build.budget(board, product, rtc)
+                used = report["total"]["ram_bytes"]
+                self.assertEqual(used, 388608 if rtc else 208384)
+                self.assertEqual(report["components"]["call"]["ram_bytes"], 16 * 1024)
+                gen.render(REPO, path, P4_PRODUCT, tirtc=rtc)
+                for delta in (0, -1):
+                    limited = copy.deepcopy(board)
+                    limited["resources"]["ram_bytes"] = used + delta
+                    with mock.patch.object(gen, "read_json", side_effect=[limited, gen.read_json(P4_PRODUCT)]):
+                        if delta == 0:
+                            gen.render(REPO, path, P4_PRODUCT, tirtc=rtc)
+                        else:
+                            with self.assertRaisesRegex(gen.ConfigError, "OVER_BUDGET"):
+                                gen.render(REPO, path, P4_PRODUCT, tirtc=rtc)
+
+    def test_room_and_ai_share_only_the_active_ram_allowance(self):
+        board, product = gen.validate(REPO, P4_BOARD, P4_PRODUCT)
+
+        def costs(*features):
+            return gen.product_build.budget(board, dict(product, features=features))["total"]
+
+        base, room, ai, both = costs(), costs("room"), costs("ai_talk"), costs("room", "ai_talk")
+        self.assertGreater(room["ram_bytes"], base["ram_bytes"])
+        self.assertGreater(ai["ram_bytes"], base["ram_bytes"])
+        self.assertEqual(both["ram_bytes"], max(room["ram_bytes"], ai["ram_bytes"]))
+        self.assertEqual(both["flash_bytes"], room["flash_bytes"] + ai["flash_bytes"] - base["flash_bytes"])
+
+    def test_call_notification_stacks_on_internal_ram_targets(self):
+        header = (REPO / "core/desk/src/live_session_internal.h").read_text(encoding="utf-8")
+        stack = int(re.search(r"^#define LIVE_AI_IO_STACK_BYTES\s+(\d+)U", header, re.M)[1])
+        for path in (REPO / "boards/xmini/c3-v3/board.json",
+                     REPO / "boards/waveshare/esp32-c6-touch-amoled-1-8-v2/board.json", P4_BOARD):
+            with self.subTest(path=path):
+                board, product = gen.validate(REPO, path, P4_PRODUCT)
+                report = gen.product_build.budget(board, product)
+                expected = 12 * 1024 if path == P4_BOARD else 2 * stack
+                self.assertEqual(report["components"]["call"]["ram_bytes"], expected)
+
     def test_legacy_output_format_does_not_skip_product_budget(self):
         path = REPO / "boards/xmini/c3-v3/board.json"
         self.assertIn(path.relative_to(REPO).as_posix(), {board for board, _, _ in gen.LEGACY_TARGETS})
@@ -614,7 +670,7 @@ class WiringTests(unittest.TestCase):
         product["interaction"].update(profile="headless-key", layout="none")
         for entry in (gen.validate, gen.render):
             with self.subTest(entry=entry.__name__), mock.patch.object(gen, "read_json", side_effect=[board, product]):
-                with self.assertRaisesRegex(gen.ConfigError, "OVER_BUDGET.*601344.*524288"):
+                with self.assertRaisesRegex(gen.ConfigError, "OVER_BUDGET.*589056.*524288"):
                     entry(REPO, P4_BOARD, P4_PRODUCT)
 
         # External builds really prune the panel. They must keep the smaller estimate.
@@ -623,7 +679,7 @@ class WiringTests(unittest.TestCase):
         custom.write_text(json.dumps(product))
         gen.validate(REPO, external, custom)
         files = gen.render(REPO, external, custom)
-        self.assertEqual(json.loads(files["budget.json"])["total"]["ram_bytes"], 261376)
+        self.assertEqual(json.loads(files["budget.json"])["total"]["ram_bytes"], 249088)
         self.assertNotIn(b"xiaotai_display_st7796_create", files["xiaotai_board_gen.c"])
 
     def test_custom_ram_limit_applies_to_validation_and_render(self):

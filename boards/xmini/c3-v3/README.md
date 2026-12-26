@@ -5,6 +5,7 @@
 | 项 | 内容 |
 |---|---|
 | 芯片 | ESP32-C3，16 MB flash，**没有 PSRAM**；3.0 用 ESP-IDF 6.1 |
+| 内部 RAM | [芯片手册](https://documentation.espressif.com/esp32-c3_datasheet_en.pdf#page=34)列出 400 KiB SRAM，其中 16 KiB 用作缓存。清单计主 D/IRAM 384 KiB，不含独立 RTC 内存；这是容量，不是运行时可用堆。 |
 | 屏 | 128×64 单色 OLED，SSD1306，I2C；清单里 `kind` 用 `text-oled` |
 | 音频 | ES8311 一颗收发：一路麦克风 + 芯片回采，喇叭经功放 |
 | 按键 | BOOT 键（GPIO9）作主按键 |
