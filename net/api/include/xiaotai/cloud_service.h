@@ -171,10 +171,30 @@ xiaotai_err_t xiaotai_cloud_service_online_stop(
  * HTTP 200 且业务码 40901 返回 BUSY，业务随即读 code。仅同会话、环境、指纹、身份
  * 上下文一致且未过本地截止、未消费、未关闭时原样保留完整三元组，允许 code 和 open，
  * 不重置预算。无缓存、跨会话、上下文不同、重启或失效时两者均 INVALID_STATE，等待新
- * Report。不得从错误响应恢复或混配新旧字段。 */
+ * Report。不得从错误响应恢复或混配新旧字段。普通 bind_report 即使携带完整身份
+ * 签名也不允许轮换身份或接受 KEEP。 */
 xiaotai_err_t xiaotai_cloud_service_bind_report(
     xiaotai_cloud_service_session *s,
     const xiaotai_cloud_service_report_fields *in,
+    uint32_t timeout_ms);
+
+/* 仅当登录同时返回 HTTP 410 和业务码 6006，业务才停止登录重试、保留旧身份，
+ * 由串行工作线程显式调用本入口签名重绑。调用方核实失效登录的环境、指纹、旧身份
+ * 和独立身份代次仍匹配；不得以网络错误、在线解绑通知或仅持有身份推断失效。
+ * in->identity 必须是完整旧身份，identity_generation 是该身份的非零代次快照，
+ * 不得用登录、连接或授权代次代替；缺身份或零代次返回 INVALID_ARG，不降级为首次。
+ * 签名、预算、错误和后续步骤沿用普通 Report，读取改用 rebind_read_identity。
+ * 40901 复用还须模式及身份代次一致。活动会话或待存期间重入返回 BUSY，不换基准、
+ * 不接管已有会话；仅原调用方可继续使用匹配缓存。跨模式须先显式 close。
+ *
+ * 业务串行裁决取消、保存准入和回执准入，每步核对逻辑会话和当前身份代次。
+ * 取消、总截止或无关身份变更立即封闭后续步骤并 bind_close；迟到结果不得作用于
+ * 新会话。同一保存操作成功引起的代次变化仅由持有该引用的业务更新后续核对基准。
+ * 在途保存按 identity.h 收尾，不撤销已提交的前滚决定，不因迟到成功补发回执。 */
+xiaotai_err_t xiaotai_cloud_service_rebind_report(
+    xiaotai_cloud_service_session *s,
+    const xiaotai_cloud_service_report_fields *in,
+    uint32_t identity_generation,
     uint32_t timeout_ms);
 
 /* 成功给出真实验证码与有效期限。若服务端 Report 响应下发了可信绑定码 exp，
@@ -216,18 +236,23 @@ xiaotai_err_t xiaotai_cloud_service_bind_open(
 
 /* 工作任务按精确主题、总长、偏移和末片组帧，拒 retained、超长、缺片、重复关键字段
  * 及嵌入零。校验真实顶层 type 再解析，忽略无关类型。首次仅接受 auth_grant 的 IDENTITY
- * 双字段，拒绝 KEEP 和残缺授权，零回执。已有身份重绑的 KEEP 另行定义。
+ * 双字段，拒绝 KEEP 和残缺授权，零回执。所有模式均拒绝残缺授权。
  * 引用不含凭据，不可序列化、持久化或跨会话。首次交付一次，绑定逻辑会话及授权代次，
  * 连接代次仅限定当次收发，重连重验复用逻辑引用。
  *
- * 同设备上报 MAC 决定固定身份。合法授权与同环境已存、待存或引用已交付身份比较，
+ * 普通绑定按 MAC 固定身份。合法授权与同环境已存、待存或引用已交付身份比较，
  * 首帧交付即为可信基准，即使尚未开始保存。先验证边界、非空，拒嵌入零，以显式长度和
  * 零填充固定 65、257 字节数组规范化，常量时间比较长度与全部固定字节，两字段始终比较
  * 再合并差异，不短路、不用 strcmp 或提前退出的 memcmp，不裁剪或转换大小写。除业务
  * 必要保存副本外不外传、不上总线、不记录，所有出口安全擦除副本。
  * 两项完全相同即同授权，同代重发合并，不重复交付、写入或触发确认。任一不同为身份
  * 冲突，不能算畸形。立即禁止本代发布，隔离清理连接。业务拒绝并保留原身份和待存记录，
- * 不覆盖、不自动重绑，不为冲突授权发成功或失败回执。 */
+ * 不覆盖、不自动重绑，不为冲突授权发成功或失败回执。
+ *
+ * 唯一例外：显式 rebind_report 会话的首个合法授权可以不同于签名旧身份。
+ * KEEP 始终按签名旧身份解析，IDENTITY 取完整双字段。首个有效结果即锁定本代
+ * 唯一比较基准，后续含重连重验仍按上述合并和冲突规则处理；已选新身份后收到
+ * KEEP 或旧身份也是冲突。不得以新帧改选候选。 */
 xiaotai_err_t xiaotai_cloud_service_bind_receive(
     xiaotai_cloud_service_session *s,
     uint32_t timeout_ms,
@@ -237,6 +262,21 @@ xiaotai_err_t xiaotai_cloud_service_bind_read_identity(
     xiaotai_cloud_service_session *s,
     xiaotai_cloud_service_grant_ref ref,
     xiaotai_cloud_service_identity *out);
+
+/* 两个读取入口不可跨模式。重绑读取须在保存前传入业务当前身份代次，与 Report
+ * 快照及引用所属会话匹配；错代、错模式或引用失效返回 INVALID_STATE。输出均必填，
+ * 缺失返回 INVALID_ARG，失败清空可写 out 并置 replace=false。成功给出有效身份：
+ * KEEP 或双字段与旧身份完全相同，replace=false，本人确认后沿用可靠旧记录，
+ * 不写存储、不换代，按 SAVED 处理；不同则 replace=true，仅为待存候选。
+ * 本人确认后由业务按 identity.h 可靠保存（STRINGS 前滚完成，RECORD 原子提交），
+ * 成功后才替换运行身份并 confirm。仅暂存成功不算保存成功；失败不回执、不另选，
+ * 关闭后按持久化契约恢复。两条成功路径均沿用下述回执和重试规则。 */
+xiaotai_err_t xiaotai_cloud_service_rebind_read_identity(
+    xiaotai_cloud_service_session *s,
+    xiaotai_cloud_service_grant_ref ref,
+    uint32_t identity_generation,
+    xiaotai_cloud_service_identity *out,
+    bool *replace);
 void xiaotai_cloud_service_identity_clear(
     xiaotai_cloud_service_identity *identity);
 
