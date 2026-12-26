@@ -16,7 +16,8 @@ typedef xiaotai_cloud_service_delivery Delivery;
 typedef xiaotai_cloud_service_grant_ref Grant;
 typedef struct Binding Binding;
 enum discovery_state { DISCOVERY_NEW, DISCOVERY_FAILED, DISCOVERY_READY };
-enum admission { BUSINESS = 1, REJECT = 2, EXCLUSIVE = 4, DRAINING = 8, TICK = 16 };
+enum admission { BUSINESS = 1, REJECT = 2, EXCLUSIVE = 4, DRAINING = 8, TICK = 16,
+                 OTA_REQUEST = 32, OTA_CONTROL = 64 };
 typedef struct {
     char server[257], payload[513];
     xiaotai_api_ai_t access;
@@ -95,6 +96,8 @@ struct xiaotai_cloud_service_session {
     bool device_access, ai_access, online_ready, online_stopped;
     uint32_t online_epoch;
     atomic_bool receiving;
+    atomic_bool ota_lock;
+    bool ota_trusted;
     atomic_uint bind_close_epoch;
     struct CloudRtc *rtc;
     uint64_t login_generation, room_generation;
@@ -107,6 +110,7 @@ struct xiaotai_cloud_service_session {
     xiaotai_signal_t tick;
     atomic_bool quit, finished;
     Binding *binding;
+    struct CloudOta *ota;
 };
 static inline void erase(void *p, size_t n)
 {
