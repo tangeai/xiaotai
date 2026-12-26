@@ -415,6 +415,21 @@ def _validate_bk7258(board):
                     and pin not in chip["uart0_pins"].values(), path, "invalid GPIO or reserved for UART0")
 
 
+def _validate_launcher_wifi(source, driver):
+    path = "/wiring/launcher_wifi"
+    if driver != "wifi":
+        raise WiringError(path, "launcher storage requires the Wi-Fi driver")
+    if not isinstance(source, dict) or source.keys() != {"partition", "namespace", "keys"}:
+        raise WiringError(path, "expected only partition, namespace and keys")
+    keys = source["keys"]
+    if not isinstance(keys, list) or len(keys) != 2 or keys[0] == keys[1]:
+        raise WiringError(path + "/keys", "expected two distinct storage keys")
+    for field, name in (("partition", source["partition"]), ("namespace", source["namespace"]),
+                        ("keys/0", keys[0]), ("keys/1", keys[1])):
+        if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9_]{1,15}", name):
+            raise WiringError(f"{path}/{field}", "invalid storage identifier")
+
+
 def validate(board):
     validate_routes(board)
     validate_drivers(board)
@@ -453,8 +468,8 @@ def validate_contract(board):
     caps, parts = set(board["capabilities"]), board["peripherals"]
     require(board["platform"] == "esp-idf" and target in GPIO, "unsupported platform or target")
     require(isinstance(wiring, dict) and {"buses", "devices"} <= wiring.keys()
-            <= {"buses", "devices", "hooks", "p4", "s3"},
-            "expected buses, devices and optional hooks/p4/s3")
+            <= {"buses", "devices", "hooks", "p4", "s3", "launcher_wifi"},
+            "expected buses, devices and optional hooks/p4/s3/launcher_wifi")
     buses, devices = wiring["buses"], wiring["devices"]
     require(isinstance(buses, dict), "expected buses", "/wiring/buses")
     if "i2c_probe" in buses:
@@ -718,6 +733,8 @@ def validate_contract(board):
         required.add("display")
     require(devices["network"]["driver"] == ("hosted" if hosted else "wifi"),
             "network/target mismatch", "/wiring/devices/network/driver")
+    if "launcher_wifi" in wiring:
+        _validate_launcher_wifi(wiring["launcher_wifi"], devices["network"]["driver"])
     if "buttons" in devices:
         required.add("buttons")
         raw_buttons = devices["buttons"]
