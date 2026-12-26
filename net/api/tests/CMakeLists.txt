@@ -20,6 +20,20 @@ if(XIAOTAI_HOST_SANITIZE)
                          PROPERTIES LABELS "xiaotai_api" TIMEOUT 30)
 endif()
 xiaotai_host_test(api SOURCES api_test.c LINK xiaotai_api)
+xiaotai_host_test(net_ota_offer SOURCES cloud_ota_offer_test.c ../src/cloud_ota_offer.c
+    LINK xiaotai_json INCLUDE_ONLY xiaotai_api xiaotai_port)
+foreach(suffix "" "_no_config")
+    xiaotai_host_test(net_cloud_ota${suffix} SOURCES cloud_ota_test.c ../src/cloud_service.c ../src/cloud_ota.c
+        ../src/cloud_ota_http.c ../src/cloud_ota_offer.c LINK xiaotai_api pthread)
+    target_compile_definitions(net_cloud_ota${suffix} PRIVATE XIAOTAI_CLOUD_OTA=1)
+endforeach()
+target_compile_definitions(net_cloud_ota_no_config PRIVATE TEST_OTA_NO_CONFIG=1)
+target_compile_definitions(net_cloud_ota PRIVATE
+    XIAOTAI_OTA_DEVICE_ORIGIN="https://device.test")
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    target_compile_definitions(net_cloud_ota PRIVATE OTA_WRAP_CREATE=1)
+    target_link_options(net_cloud_ota PRIVATE -Wl,--wrap=xiaotai_http_create)
+endif()
 xiaotai_host_test(net_recognition SOURCES recognition_test.c ../src/cloud_recognition.c
     ../src/recognition_json.c LINK xiaotai_api)
 target_compile_definitions(net_recognition PRIVATE XIAOTAI_CLOUD_RECOGNITION=1)

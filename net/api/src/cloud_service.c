@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: MIT
 #include "cloud_internal.h"
+#if defined(XIAOTAI_CLOUD_OTA) && XIAOTAI_CLOUD_OTA
+#include "cloud_ota_internal.h"
+#endif
 #include "xiaotai/json.h"
 #include "xiaotai/port/clock.h"
 #include "xiaotai/port/sys.h"
@@ -8,8 +11,8 @@
 
 static atomic_uint sequence;
 
-// Acquire a stable session snapshot. Only rejection and an ordinary request
-// may overlap. The drain bit survives release by either caller.
+// OTA pins the login but never borrows the scheduler's mutable room state.
+// A long download must not starve heartbeats or room renewal.
 xiaotai_err_t cloud_enter(Session *s, enum admission mode)
 {
     if (!s)
@@ -17,14 +20,17 @@ xiaotai_err_t cloud_enter(Session *s, enum admission mode)
     unsigned old = atomic_load(&s->gate);
     for (;;) {
         if (old & DRAINING)
-            return XIAOTAI_ERR_INVALID_STATE;
+            return mode == OTA_REQUEST || mode == OTA_CONTROL ? XIAOTAI_ERR_BUSY : XIAOTAI_ERR_INVALID_STATE;
         // A short timer inspection must never surface as a spurious BUSY.
-        if (old == TICK && mode != TICK) {
+        const unsigned regular = old & ~(unsigned)(OTA_REQUEST | OTA_CONTROL);
+        if ((regular == TICK && mode != TICK && mode != OTA_REQUEST && mode != OTA_CONTROL) ||
+            (mode == OTA_CONTROL && (old & OTA_CONTROL))) {
             xiaotai_delay_ms(1);
             old = atomic_load(&s->gate);
             continue;
         }
-        if (old && (mode == TICK || mode == EXCLUSIVE || old & (EXCLUSIVE | mode)))
+        if ((mode == TICK && regular) || (mode == EXCLUSIVE && old) ||
+            (mode == OTA_REQUEST && (old & OTA_CONTROL)) || (old & (EXCLUSIVE | mode)))
             return XIAOTAI_ERR_BUSY;
         if (atomic_compare_exchange_weak(&s->gate, &old, old | mode))
             break;
@@ -56,6 +62,9 @@ static xiaotai_err_t discover(Session *s, char *body, uint32_t ms)
                                 &s->data->services, &r);
     if (err == XIAOTAI_ERR_NOT_FOUND)
         err = XIAOTAI_ERR_INVALID_RESPONSE;
+#if defined(XIAOTAI_CLOUD_OTA) && XIAOTAI_CLOUD_OTA
+    if (!err) s->ota_trusted = cloud_ota_trusted_device(body, r.body_bytes);
+#endif
     atomic_store(&s->discovery, err ? DISCOVERY_FAILED : DISCOVERY_READY);
     return err;
 }
@@ -256,6 +265,9 @@ xiaotai_err_t xiaotai_cloud_service_session_login_with_client_id(
     e = cloud_auth(s, &in->identity, in->fingerprint, timeout_ms, NULL, NULL);
     /* Commit with the rest of the login generation before reopening admission. */
     if (!e) {
+#if defined(XIAOTAI_CLOUD_OTA) && XIAOTAI_CLOUD_OTA
+        cloud_ota_reset(s, false);
+#endif
         clear_signals(&s->data->signals);
         erase(s->data->rtc_client_id, sizeof s->data->rtc_client_id);
         if (length)
@@ -347,6 +359,9 @@ xiaotai_err_t xiaotai_cloud_service_session_create(const xiaotai_cloud_service_s
     atomic_init(&s->signal_busy, false);
     atomic_init(&s->receiving, false);
     atomic_init(&s->bind_close_epoch, 0);
+#if defined(XIAOTAI_CLOUD_OTA) && XIAOTAI_CLOUD_OTA
+    atomic_init(&s->ota_lock, false);
+#endif
     s->serial = serial + 1;
     e = xiaotai_discovery_url(opts->override_base, opts->builtin_url, s->data->url, sizeof s->data->url, NULL);
     if (!e)
@@ -483,6 +498,12 @@ xiaotai_err_t xiaotai_cloud_service_session_destroy(Session **ptr)
     if (!s)
         return XIAOTAI_OK;
     unsigned g = atomic_fetch_or(&s->gate, DRAINING);
+#if defined(XIAOTAI_CLOUD_OTA) && XIAOTAI_CLOUD_OTA
+    if (g & (OTA_REQUEST | OTA_CONTROL)) {
+        cloud_ota_drain(s);
+        return XIAOTAI_ERR_BUSY;
+    }
+#endif
     if (g & TICK) {
         while (atomic_load(&s->gate) & TICK)
             xiaotai_delay_ms(1);
@@ -503,6 +524,9 @@ xiaotai_err_t xiaotai_cloud_service_session_destroy(Session **ptr)
         xiaotai_delay_ms(1);
     invalidate_access(s);
     cloud_set_wechat_cache(s, NULL, 0);
+#if defined(XIAOTAI_CLOUD_OTA) && XIAOTAI_CLOUD_OTA
+    cloud_ota_reset(s, true);
+#endif
     erase(s->data, sizeof *s->data);
     xiaotai_mem_free(s->data);
     s->data = NULL;
