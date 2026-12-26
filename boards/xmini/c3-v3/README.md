@@ -15,6 +15,10 @@
 
 分区沿用 2.x 布局（nvs 0x9000、phy_init 0xf000、factory 0x10000 到 flash 末尾），已配网、已绑定的板只换应用时数据保留；烧录只写应用槽（`tools/firmware/app_only_flash.py` 给出命令）。
 
+**升级前先核对云环境。** 如果在 0.5.5 切过云环境，3.0 不沿用该选择，而是使用固件内置的服务地址。云环境不一致可能丢失绑定，请使用与原设备环境一致的固件。
+
+只写应用槽不等于运行时不写 NVS。启用配网后，设备连上已保存的网络也可能更新 3.0 的 Wi-Fi 历史记录。做升级回退对照前请先备份，备份含网络凭据，不要公开。
+
 ## 从 0.5.5 升级
 
 3.0 之前的固件（0.5.5）把数据存在 `nvs` 的 `xmini` 命名空间，和 3.0 的默认位置不同。`board.json` 的 `migration.legacy_storage` 写明了这些位置，取自 [0.5.5 的产品清单](https://github.com/tangeai/xiaotai-esp32/blob/v0.5.5/products/xiaotai-xmini-c3-v3/product.json)：
