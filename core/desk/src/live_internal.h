@@ -210,6 +210,11 @@ void xiaotai_live_set_assembly(const xiaotai_live_assembly_hooks_t *hooks);
 void xiaotai_live_set_cloud(xiaotai_cloud_service_session *session, const xiaotai_live_cloud_ops_t *ops);
 xiaotai_err_t xiaotai_live_set_book(const xiaotai_cloud_service_contact *items, size_t count,
                                     const xiaotai_cloud_service_contact_stats *stats);
+/* A refresh belongs to one uninterrupted online period. Zero means offline. */
+uint64_t live_contacts_begin(uint64_t online_gen);
+void live_contacts_cancel(void);
+xiaotai_err_t live_contacts_commit(uint64_t refresh, const xiaotai_cloud_service_contact *items, size_t count,
+                                  const xiaotai_cloud_service_wechat_entry *entries, size_t wx_count);
 void live_voip_signal(const xiaotai_cloud_service_voip_signal *sig);
 void live_room_signal(const xiaotai_cloud_service_room_signal *sig);
 

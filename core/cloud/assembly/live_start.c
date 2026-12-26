@@ -504,13 +504,23 @@ static bool publish_profile(xiaotai_cloud_service_session *session)
     return current;
 }
 
+static bool contacts_link_locked(void)
+{
+    return s_net_up && s_net_gen == s_online_net_gen && s_online_active &&
+           !s_online_stop_pending && !s_worker_stop && !s_factory_reset_pending;
+}
+
 static xiaotai_err_t sync_contacts(xiaotai_cloud_service_session *session)
 {
-    xiaotai_cloud_service_contact *items =
-        (xiaotai_cloud_service_contact *)xiaotai_mem_calloc(XIAOTAI_MEM_BULK, LIVE_START_CONTACTS_CAP, sizeof(*items));
+    coord_lock();
+    const uint64_t online = contacts_link_locked() ? s_online_gen : 0U;
+    coord_unlock();
+    const uint64_t refresh = live_contacts_begin(online);
+    xiaotai_cloud_service_contact *items = NULL;
+    if (refresh) items = xiaotai_mem_calloc(XIAOTAI_MEM_BULK, LIVE_START_CONTACTS_CAP, sizeof(*items));
     xiaotai_cloud_service_contact_stats stats = {0};
     xiaotai_err_t cerr = items ? xiaotai_cloud_service_contacts(session, items, LIVE_START_CONTACTS_CAP, &stats)
-                               : XIAOTAI_ERR_NO_MEM;
+                               : (refresh ? XIAOTAI_ERR_NO_MEM : XIAOTAI_ERR_INVALID_STATE);
     /* Wipe legacy wx_* credentials immediately before crossing into L2 and on every return/OOM path. */
     xiaotai_live_wipe(&stats.first_wechat, sizeof stats.first_wechat);
     stats.has_first_wechat = false;
@@ -532,10 +542,11 @@ static xiaotai_err_t sync_contacts(xiaotai_cloud_service_session *session)
         }
     }
     if (cerr == XIAOTAI_OK) {
-        cerr = xiaotai_live_set_book(items, stats.count, &stats);
-        if (cerr == XIAOTAI_OK) {
-            (void)xiaotai_live_set_wechat_entries(wx, wx_count);
-        }
+        coord_lock();
+        const bool current = contacts_link_locked() && s_online_gen == online;
+        coord_unlock();
+        cerr = current ? live_contacts_commit(refresh, items, stats.count, wx, wx_count)
+                       : XIAOTAI_ERR_INVALID_STATE;
     }
     if (wx) xiaotai_mem_free(wx);
     if (items) xiaotai_mem_free(items);
@@ -1203,6 +1214,7 @@ static void stop_online_worker(void)
     s_worker_stop = true;
     bool running = s_worker_running;
     coord_unlock();
+    if (running) live_contacts_cancel();
     /* Wait until the worker genuinely exits before any session teardown (zero UAF). */
     while (running) {
         xiaotai_signal_give(&s_worker_sig);
@@ -1279,7 +1291,9 @@ static void on_net_up_event(const xiaotai_event_t *event, void *ctx)
         s_online_retry_net_gen = 0U;
         bind_retry_clear_locked();
     }
+    const bool replaced = s_online_active && s_net_gen != s_online_net_gen;
     coord_unlock();
+    if (replaced) live_contacts_cancel();
     wake_worker();
 }
 
@@ -1294,7 +1308,11 @@ static void on_net_mac_event(const xiaotai_event_t *event, void *ctx)
     if (event->args.value > 0) {
         s_net_gen = (uint32_t)event->args.value;
     }
+    /* A new link's MAC may arrive before net.up, without an intervening
+     * offline snapshot. Retire any fetch still on the old link. */
+    const bool replaced = s_online_active && s_net_gen != s_online_net_gen;
     coord_unlock();
+    if (replaced) live_contacts_cancel();
     wake_worker();
 }
 
@@ -1308,6 +1326,7 @@ static void on_net_down_event(const xiaotai_event_t *event, void *ctx)
     s_online_next_retry_us = 0;
     s_online_retry_net_gen = 0U;
     coord_unlock();
+    live_contacts_cancel();
     wake_worker();
 }
 

@@ -990,6 +990,7 @@ static void wipe_wechat_routes_locked(void)
  * the online flag first, so the platform's own offline notice finds no change. */
 static void drop_online_data_locked(void)
 {
+    g_live.contacts_refresh = 0U;
     g_live.assignment_version = 0;
     if (g_live.snap.room.state == XIAOTAI_UI_SESSION_IDLE) g_live.snap.room_code[0] = 0;
     g_live.snap.contacts_generation = 0;
@@ -1078,11 +1079,53 @@ bool live_name_left_out(const live_left_out_t *list, const char *normalized)
     return false;
 }
 
-xiaotai_err_t xiaotai_live_set_book(const xiaotai_cloud_service_contact *items, size_t count,
-                                    const xiaotai_cloud_service_contact_stats *stats)
+static bool contacts_online_locked(void)
 {
-    if (count > 0U && !items) return XIAOTAI_ERR_INVALID_ARG;
+    return g_live.registered && !g_live.ai_io_stopping && !g_live.system_resetting &&
+           g_live.net_connected && g_live.cloud_online && g_live.online_gen;
+}
+
+uint64_t live_contacts_begin(uint64_t online_gen)
+{
     live_lock_acquire();
+    /* A reconnect can briefly restore the previous MQTT generation. A
+     * disconnect invalidates this ticket even if that number is reused. */
+    const uint64_t refresh = contacts_online_locked() && g_live.online_gen == online_gen
+                                 ? live_alloc_gen_locked() : 0U;
+    g_live.contacts_refresh = refresh;
+    live_lock_release();
+    return refresh;
+}
+
+void live_contacts_cancel(void)
+{
+    live_lock_acquire();
+    g_live.contacts_refresh = 0U;
+    live_lock_release();
+}
+
+static void copy_wechat_locked(const xiaotai_cloud_service_wechat_entry *entries, size_t count);
+
+static uint64_t publish_book_locked(void)
+{
+    g_live.contacts_refresh = 0U;
+    g_live.snap.contacts_generation = live_alloc_gen_locked();
+    if (++g_live.snap.wechat_contacts_revision == 0U) g_live.snap.wechat_contacts_revision = 1U;
+    invalidate_recent_call_indices_locked();
+    live_publish_locked();
+    return g_live.snap.contacts_generation;
+}
+
+static xiaotai_err_t set_book(const xiaotai_cloud_service_contact *items, size_t count,
+                              const xiaotai_cloud_service_contact_stats *stats, uint64_t refresh,
+                              const xiaotai_cloud_service_wechat_entry *entries, size_t wx_count)
+{
+    if ((count && !items) || (wx_count && !entries)) return XIAOTAI_ERR_INVALID_ARG;
+    live_lock_acquire();
+    if (refresh && (!contacts_online_locked() || g_live.contacts_refresh != refresh)) {
+        live_lock_release();
+        return XIAOTAI_ERR_INVALID_STATE;
+    }
     memset(g_live.devices, 0, sizeof g_live.devices);
     wipe_wechat_routes_locked();
     g_live.left_out_devices.count = 0U;
@@ -1096,6 +1139,7 @@ xiaotai_err_t xiaotai_live_set_book(const xiaotai_cloud_service_contact *items, 
     for (size_t i = 0U; i < count; ++i) {
         if (items[i].source == XIAOTAI_CLOUD_SERVICE_CONTACT_WECHAT) {
             ++wechat;
+            if (refresh) continue; /* Only use the opaque entries in the online book. */
             const size_t id_len = strnlen(items[i].id, sizeof(items[i].id));
             const bool id_ok = id_len > 0U && id_len < sizeof(items[i].id);
             if (id_ok && wechat_entries >= LIVE_MAX_WECHATS) {
@@ -1147,16 +1191,26 @@ xiaotai_err_t xiaotai_live_set_book(const xiaotai_cloud_service_contact *items, 
     g_live.has_wechat = has_first_wx;
     g_live.guide = 0;
     g_live.snap.wechat_count = stats ? (uint16_t)stats->wechat : wechat;
-    const uint64_t book_gen = live_alloc_gen_locked();
-    g_live.snap.contacts_generation = book_gen;
-    if (++g_live.snap.wechat_contacts_revision == 0U) g_live.snap.wechat_contacts_revision = 1U;
-    invalidate_recent_call_indices_locked();
-    live_publish_locked();
+    if (refresh) copy_wechat_locked(entries, wx_count);
+    const uint64_t book_gen = publish_book_locked();
     live_lock_release();
     XIAOTAI_LOGI(LIVE_BIZ_TAG, "contacts updated: gen=%llu devices=%u wechat=%u skipped=%u dropped=%u",
                  (unsigned long long)book_gen, (unsigned)devices, (unsigned)wechat, (unsigned)skipped,
                  (unsigned)dropped);
     return XIAOTAI_OK;
+}
+
+xiaotai_err_t live_contacts_commit(uint64_t refresh, const xiaotai_cloud_service_contact *items, size_t count,
+                                  const xiaotai_cloud_service_wechat_entry *entries, size_t wx_count)
+{
+    if (!refresh) return XIAOTAI_ERR_INVALID_STATE;
+    return set_book(items, count, NULL, refresh, entries, wx_count);
+}
+
+xiaotai_err_t xiaotai_live_set_book(const xiaotai_cloud_service_contact *items, size_t count,
+                                    const xiaotai_cloud_service_contact_stats *stats)
+{
+    return set_book(items, count, stats, 0U, NULL, 0U);
 }
 
 xiaotai_err_t xiaotai_live_set_setup(uint8_t state, const char *ap_name, const char *address)
@@ -1176,11 +1230,8 @@ xiaotai_err_t xiaotai_live_set_setup(uint8_t state, const char *ap_name, const c
     return XIAOTAI_OK;
 }
 
-xiaotai_err_t xiaotai_live_set_wechat_entries(const xiaotai_cloud_service_wechat_entry *entries, size_t count)
+static void copy_wechat_locked(const xiaotai_cloud_service_wechat_entry *entries, size_t count)
 {
-    if (count > 0U && !entries) return XIAOTAI_ERR_INVALID_ARG;
-    live_lock_acquire();
-    wipe_wechat_routes_locked();
     uint16_t n = 0U;
     for (size_t i = 0U; i < count; ++i) {
         if (n >= LIVE_MAX_WECHATS) {
@@ -1198,10 +1249,15 @@ xiaotai_err_t xiaotai_live_set_wechat_entries(const xiaotai_cloud_service_wechat
     g_live.snap.wechat_count = n;
     g_live.has_wechat = (n > 0U);
     g_live.guide = 0U;
-    g_live.snap.contacts_generation = live_alloc_gen_locked();
-    if (++g_live.snap.wechat_contacts_revision == 0U) g_live.snap.wechat_contacts_revision = 1U;
-    invalidate_recent_call_indices_locked();
-    live_publish_locked();
+}
+
+xiaotai_err_t xiaotai_live_set_wechat_entries(const xiaotai_cloud_service_wechat_entry *entries, size_t count)
+{
+    if (count > 0U && !entries) return XIAOTAI_ERR_INVALID_ARG;
+    live_lock_acquire();
+    wipe_wechat_routes_locked();
+    copy_wechat_locked(entries, count);
+    publish_book_locked();
     live_lock_release();
     return XIAOTAI_OK;
 }

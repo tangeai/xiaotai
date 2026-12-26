@@ -232,6 +232,7 @@ typedef struct {
     uint64_t next_gen;
     uint64_t next_rtc_gen;
     uint64_t online_gen;
+    uint64_t contacts_refresh;
     bool net_connected;
     bool cloud_online;
     char device_id[65];
