@@ -6,7 +6,7 @@ import subprocess
 import tempfile
 
 PORT = Path(__file__).resolve().parents[1]
-HEADERS = "chip i2c spi gpio kv_ro hash pwm dsi stream pcm display camera codec ota sleep ble_provision kws audio_ready touch".split()
+HEADERS = "chip i2c spi gpio kv_ro hash pwm dsi stream pcm display camera codec ota sleep ble_provision kws audio_ready touch tensor".split()
 
 
 def probe(compiler, language, standard, cross, root):
