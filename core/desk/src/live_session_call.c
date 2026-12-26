@@ -1730,10 +1730,6 @@ void live_sess_start_dial_owner(uint64_t book_gen, uint16_t index, uint8_t actio
         }
     }
     const bool call_lease_busy = g_live.call_lease.active;
-    if (!cancel_busy && call_lease_busy) {
-        live_lock_release();
-        return;
-    }
     const bool use_caps = live_media_ops()->get_video_capabilities != NULL;
     const xiaotai_media_video_capabilities_t caps = g_live.caps;
     const uint64_t gen = live_alloc_gen_locked();
@@ -1751,7 +1747,7 @@ void live_sess_start_dial_owner(uint64_t book_gen, uint16_t index, uint8_t actio
     const live_sess_video_query_t query = video ? live_media_ops()->get_preferred_video_mode : NULL;
     live_lock_release();
 
-    if (cancel_busy) {
+    if (cancel_busy || call_lease_busy) {
         live_sess_publish_dial_failure(gen);
         return;
     }
