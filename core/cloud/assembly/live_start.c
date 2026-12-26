@@ -37,6 +37,9 @@
 #include "first_identity.h"
 #include "live_binding.h"
 #include "live_internal.h"
+#ifdef XIAOTAI_LIVE_OTA_BUILD
+#include "live_ota.h"
+#endif
 #include "xiaotai/app_start.h"
 #include "xiaotai/at.h"
 #include "xiaotai/cloud_service.h"
@@ -1715,6 +1718,9 @@ static void live_bind_state_bridge(const xiaotai_ui_binding_t *binding, void *ct
 
 static xiaotai_err_t live_start_cleanup_session(void)
 {
+#ifdef XIAOTAI_LIVE_OTA_BUILD
+    live_ota_stop();
+#endif
     stop_online_worker();
     xiaotai_live_binding_reset();
     /* Never destroy s_cloud_session while any binding or AI worker thread is still alive. */
@@ -1897,7 +1903,24 @@ static void live_module_start(void)
         s_worker_running = false;
         coord_unlock();
         XIAOTAI_LOGE(TAG, "live online worker create failed: %d", (int)err);
+        return;
     }
+#ifdef XIAOTAI_LIVE_OTA_BUILD
+    const uint32_t panel = XIAOTAI_NEED_DISPLAY | XIAOTAI_NEED_TOUCH;
+    if ((s_available_needs & panel) != panel || !XIAOTAI_LIVE_OTA_BUILD) return;
+    xiaotai_firmware_t fw = {0};
+    xiaotai_firmware(&fw);
+    xiaotai_cloud_ota_query_fields local = {
+        .firmware_family = "xiaotai", .build_number = XIAOTAI_LIVE_OTA_BUILD
+    };
+    if (!fw.chip || !fw.chip[0] || strlen(fw.chip) >= sizeof local.chip_model ||
+        !fw.version || strlen(fw.version) >= sizeof local.firmware_version ||
+        sizeof(XIAOTAI_PROFILE_MODEL) > sizeof local.board_model) return;
+    copy_bounded(local.chip_model, sizeof local.chip_model, fw.chip);
+    copy_bounded(local.board_model, sizeof local.board_model, XIAOTAI_PROFILE_MODEL);
+    copy_bounded(local.firmware_version, sizeof local.firmware_version, fw.version);
+    live_ota_start(s_cloud_session, xiaotai_hal_ota_writer(), &local);
+#endif
 }
 
 xiaotai_err_t xiaotai_live_start_bind_fingerprint(const uint8_t mac[XIAOTAI_IDENTITY_MAC_BYTES])
@@ -1970,6 +1993,9 @@ void xiaotai_live_start_set_factory_reset_timeout_ms(uint32_t timeout_ms)
 
 void xiaotai_live_start_reset(void)
 {
+#ifdef XIAOTAI_LIVE_OTA_BUILD
+    live_ota_stop();
+#endif
     stop_online_worker();
     atomic_store(&s_boot_health, 0U);
     xiaotai_live_reset();
