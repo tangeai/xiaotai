@@ -338,7 +338,7 @@ static xiaotai_err_t apply(media_session_t *s)
 
 /* The playback worker owns the current decoded block. Never replay a failed
  * write. Check the stop deadline between device calls, including flush. */
-static bool cancelled(media_session_t *s)
+static bool expired(media_session_t *s)
 {
     media_lock();
     while (s->phase == STOPPING && !s->deadline) media_pause_locked();
@@ -354,12 +354,12 @@ static void write_samples(media_session_t *s, const int16_t *samples, size_t n)
     const xiaotai_audio_output_t *p = s->speaker;
     size_t limit = p->info.max_write_frames;
     if (!limit || limit > XIAOTAI_MEDIA_BOARD_FRAME) limit = XIAOTAI_MEDIA_BOARD_FRAME;
-    while (n && !cancelled(s)) {
+    while (n && !expired(s)) {
         size_t block = n < limit ? n : limit;
         for (size_t i = 0; i < block * p->desc.channels; ++i)
             s->output[i] = samples ? samples[i / p->desc.channels] : 0;
         bool setup_failed = apply(s) != XIAOTAI_OK;
-        if (cancelled(s)) return;
+        if (expired(s)) return;
         if (setup_failed || p->write(p->self, s->output, block * p->desc.channels * sizeof(int16_t))) {
             media_lock();
             if (!setup_failed) media_add(&s->diag.playback_write_errors, 1);
@@ -372,7 +372,7 @@ static void write_samples(media_session_t *s, const int16_t *samples, size_t n)
         if (!(p->info.flags & XIAOTAI_AUDIO_OUTPUT_PACED)) {
             int64_t until = xiaotai_time_us() + (int64_t)block * 1000000 / XIAOTAI_MEDIA_BOARD_RATE;
             while (xiaotai_time_us() < until) {
-                if (cancelled(s)) return;
+                if (expired(s)) return;
                 xiaotai_delay_ms(1);
             }
         }
@@ -420,7 +420,7 @@ static void playback(void *arg)
         }
         s->writing = true;
         media_unlock();
-        if (cancelled(s)) {
+        if (expired(s)) {
             media_lock();
             s->writing = false;
             if (s->flush_pending) continue;
