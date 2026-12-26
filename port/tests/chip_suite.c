@@ -17,6 +17,7 @@
 #include "xiaotai/port/kws.h"
 #include "xiaotai/port/audio_ready.h"
 #include "xiaotai/port/touch.h"
+#include "xiaotai/port/tensor.h"
 #include <stddef.h>
 
 static uint32_t capture_modes(uint32_t id)
@@ -133,6 +134,11 @@ xiaotai_err_t chip_check_cap(const xiaotai_chip_cap_t *cap, uint32_t id, uint32_
             if (cap->ops_size < sizeof(xiaotai_ota_observe_ops_t)) return XIAOTAI_ERR_INVALID_SIZE;
             NEED(((const xiaotai_ota_observe_ops_t *)cap->ops)->observe);
         }
+        break;
+    }
+    case XIAOTAI_CHIP_TENSOR: {
+        LOAD(xiaotai_tensor_ops_t);
+        NEED(ops->open && ops->run && ops->close);
         break;
     }
     case XIAOTAI_CHIP_TOUCH: {

@@ -113,12 +113,13 @@ ALLOWED_MODULE_DEPS: dict[str, set[str]] = {
 }
 AEC_HEADERS = frozenset({"xiaotai/hal_audio_aec.h", "hal/include/xiaotai/hal_audio_aec.h"})
 VIDEO_DECODER_HEADERS = frozenset({"xiaotai/hal_video_decoder.h", "hal/include/xiaotai/hal_video_decoder.h"})
+TENSOR_HEADERS = frozenset({"xiaotai/hal_tensor.h", "hal/include/xiaotai/hal_tensor.h"})
 FORBIDDEN_CALLER_HEADERS: dict[str, frozenset[str]] = {
-    # ④a 只交换标准媒体帧，不得通过存量 HAL 白名单直接操作视频编解码器或回声消除器。
-    **{module: AEC_HEADERS | VIDEO_DECODER_HEADERS
+    # ④a 只交换标准媒体帧，不得通过存量 HAL 白名单直接操作视频编解码器、回声消除器或张量执行器。
+    **{module: AEC_HEADERS | VIDEO_DECODER_HEADERS | TENSOR_HEADERS
        | {"xiaotai/hal_video_encoder.h", "hal/include/xiaotai/hal_video_encoder.h"}
        for module in NET_MODULES},
-    "boards": AEC_HEADERS | VIDEO_DECODER_HEADERS,  # 板级装配不参与音频块或视频解码处理。
+    "boards": AEC_HEADERS | VIDEO_DECODER_HEADERS | TENSOR_HEADERS,  # 板级装配不参与媒体处理或张量推理。
     "core": frozenset({
         "xiaotai/api.h", "net/api/include/xiaotai/api.h",
         "xiaotai/cloud_media_bridge.h", "net/api/include/xiaotai/cloud_media_bridge.h",

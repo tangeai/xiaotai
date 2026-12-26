@@ -138,6 +138,21 @@ class BoundaryMatrix(Fixture):
         table = json.loads((REPO / boundaries.HEADER_TABLE).read_text(encoding="utf-8"))
         self.assertEqual(table["headers"].get(header), "hal")
 
+    def test_hal_tensor_visibility(self):
+        self.check_hal_media_header("xiaotai/hal_tensor.h", ("boards/example/board_hooks.c",))
+
+    def test_hal_tensor_include_search_fallback(self):
+        full = "hal/include/xiaotai/hal_tensor.h"
+        write(self.root, full)
+        for path in (NET, "net/src/link.c", "net/rtc/src/link.c", ADAPTER, "boards/example/board_hooks.c"):
+            for include in (f'"../../{full}"', f"<../../{full}>"):
+                with self.subTest(path=path, include=include):
+                    file = write(self.root, path, f"#include {include}\n")
+                    hits = [(f.rule, f.line, f.target) for f in boundaries.check_sources(self.root)
+                            if f.path == path]
+                    file.unlink()
+                    self.assertEqual(hits, [("CR-01", 1, full)])
+
     def test_hal_video_encoder_visibility(self):
         self.check_hal_media_header("xiaotai/hal_video_encoder.h")
 

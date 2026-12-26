@@ -68,7 +68,7 @@ class ProtectedPathTests(unittest.TestCase):
         self.fail(f"No CODEOWNERS match for {path}")
 
     def test_hal_media_headers_require_interface_change(self):
-        for name in ("hal_audio_aec", "hal_video_encoder", "hal_video_decoder"):
+        for name in ("hal_audio_aec", "hal_video_encoder", "hal_video_decoder", "hal_tensor"):
             path = f"hal/include/xiaotai/{name}.h"
             with self.subTest(path=path):
                 self.assertEqual(gates.protected_changes([path]), [path])

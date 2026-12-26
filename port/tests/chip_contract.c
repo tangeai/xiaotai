@@ -18,6 +18,7 @@
 #include "xiaotai/port/kws.h"
 #include "xiaotai/port/audio_ready.h"
 #include "xiaotai/port/touch.h"
+#include "xiaotai/port/tensor.h"
 #include <stddef.h>
 
 #ifdef __cplusplus
@@ -64,6 +65,25 @@ TABLE(pcm_control, 10);
 TABLE(camera_control, 9);
 TABLE(display_control, 8);
 TABLE(touch, 1);
+TABLE(tensor, 3);
+CHECK_LAYOUT(XIAOTAI_CHIP_TENSOR == 39U && XIAOTAI_CHIP_API_VERSION_MINOR >= 6U &&
+             XIAOTAI_TENSOR_API_VERSION_MAJOR == 1U && sizeof(xiaotai_tensor_desc_t) == 36 &&
+             offsetof(xiaotai_tensor_desc_t, scale) == 32, "tensor v1");
+CHECK_LAYOUT(offsetof(xiaotai_tensor_desc_t, scalar) == 0 &&
+             offsetof(xiaotai_tensor_desc_t, shape) == 4 &&
+             offsetof(xiaotai_tensor_desc_t, pitch) == 20 &&
+             offsetof(xiaotai_tensor_desc_t, bytes) == 24 &&
+             offsetof(xiaotai_tensor_desc_t, zero_point) == 28, "tensor element offsets");
+CHECK_LAYOUT(offsetof(xiaotai_tensor_layout_t, struct_size) == 0 &&
+             offsetof(xiaotai_tensor_layout_t, input) == 4 &&
+             offsetof(xiaotai_tensor_layout_t, outputs) == 40 &&
+             offsetof(xiaotai_tensor_layout_t, writable) == 40 + sizeof(void *) &&
+             offsetof(xiaotai_tensor_layout_t, output_count) == 40 + 2 * sizeof(void *) &&
+             offsetof(xiaotai_tensor_layout_t, work_used) == 44 + 2 * sizeof(void *) &&
+             offsetof(xiaotai_tensor_layout_t, work_capacity) == 48 + 2 * sizeof(void *) &&
+             offsetof(xiaotai_tensor_layout_t, reserved) == 52 + 2 * sizeof(void *) &&
+             sizeof(xiaotai_tensor_layout_t) == 56 + 2 * sizeof(void *) &&
+             sizeof(xiaotai_tensor_layout_t) == XIAOTAI_TENSOR_LAYOUT_V1_SIZE, "dense tensor layout v1");
 CHECK_LAYOUT(offsetof(xiaotai_pcm_control_ops_t, stream) == 0 &&
              offsetof(xiaotai_camera_control_ops_t, stream) == 0 &&
              offsetof(xiaotai_display_control_ops_t, stream) == 0, "stream prefix");
@@ -814,6 +834,87 @@ static int test_optional_caps(void)
     return 0;
 }
 
+struct xiaotai_tensor { uint8_t value; };
+
+static xiaotai_err_t tensor_open(uint32_t endpoint, xiaotai_tensor_t **out, xiaotai_tensor_layout_t *layout)
+{
+    if (!out || !layout) return XIAOTAI_ERR_INVALID_ARG;
+    if (layout->struct_size < XIAOTAI_TENSOR_LAYOUT_V1_SIZE) return XIAOTAI_ERR_INVALID_SIZE;
+    if (endpoint) return XIAOTAI_ERR_NOT_FOUND;
+    static struct xiaotai_tensor model;
+    static const xiaotai_tensor_desc_t desc = {XIAOTAI_TENSOR_U8, {1, 0, 0, 0}, 0, 1, 0, 0};
+    layout->input = desc;
+    layout->outputs = &desc;
+    layout->writable = &model.value;
+    layout->output_count = 1;
+    *out = &model;
+    return XIAOTAI_OK;
+}
+
+static xiaotai_err_t tensor_run(xiaotai_tensor_t *model, const void **outputs, uint32_t count)
+{
+    if (!model || !outputs) return XIAOTAI_ERR_INVALID_ARG;
+    if (count != 1) return XIAOTAI_ERR_INVALID_SIZE;
+    outputs[0] = &model->value;
+    return XIAOTAI_OK;
+}
+
+static xiaotai_err_t tensor_close(xiaotai_tensor_t *model)
+{
+    return model ? XIAOTAI_OK : XIAOTAI_ERR_INVALID_ARG;
+}
+
+static int test_tensor(void)
+{
+    xiaotai_tensor_ops_t ops = {tensor_open, tensor_run, tensor_close};
+    xiaotai_chip_cap_t cap = {sizeof(cap), XIAOTAI_CHIP_TENSOR, 1, 0, 0, 0, 2, sizeof(ops), &ops};
+    xiaotai_tensor_t *model = NULL;
+    static struct extended_layout {
+        xiaotai_tensor_layout_t layout;
+        uint32_t tail;
+    } storage;
+    xiaotai_tensor_layout_t *layout = &storage.layout;
+    storage.tail = 0x12345678U;
+    layout->struct_size = XIAOTAI_TENSOR_LAYOUT_V1_SIZE - 1;
+    layout->output_count = 73;
+    REQUIRE(ops.open(0, NULL, layout) == XIAOTAI_ERR_INVALID_ARG);
+    REQUIRE(ops.open(0, &model, NULL) == XIAOTAI_ERR_INVALID_ARG);
+    REQUIRE(ops.open(0, &model, layout) == XIAOTAI_ERR_INVALID_SIZE);
+    REQUIRE(!model && layout->output_count == 73 && layout->struct_size == XIAOTAI_TENSOR_LAYOUT_V1_SIZE - 1);
+    layout->struct_size = sizeof(uint32_t);
+    REQUIRE(ops.open(1, &model, layout) == XIAOTAI_ERR_INVALID_SIZE);
+    REQUIRE(!model && layout->output_count == 73 && layout->struct_size == sizeof(uint32_t));
+    layout->struct_size = sizeof(storage);
+    REQUIRE(ops.open(1, &model, layout) == XIAOTAI_ERR_NOT_FOUND);
+    REQUIRE(!model && layout->output_count == 73);
+    REQUIRE(ops.open(0, &model, layout) == XIAOTAI_OK);
+    REQUIRE(model && layout->output_count == 1 && layout->writable && layout->outputs);
+    REQUIRE(!layout->reserved && !layout->work_used && !layout->work_capacity);
+    const void *values[1] = {NULL};
+    REQUIRE(ops.run(model, values, 0) == XIAOTAI_ERR_INVALID_SIZE && !values[0]);
+    REQUIRE(ops.run(model, values, 1) == XIAOTAI_OK && values[0]);
+    REQUIRE(ops.close(model) == XIAOTAI_OK);
+    REQUIRE(layout->struct_size == sizeof(storage) && storage.tail == 0x12345678U);
+    REQUIRE(query(XIAOTAI_CHIP_TENSOR) == NULL); /* Optional for existing chips. */
+    REQUIRE(chip_check_cap(&cap, cap.id, 0) == XIAOTAI_OK);
+    REQUIRE(chip_check_cap(&cap, cap.id, 1) == XIAOTAI_ERR_NOT_SUPPORTED);
+    --cap.ops_size;
+    REQUIRE(chip_check_cap(&cap, cap.id, 0) == XIAOTAI_ERR_INVALID_SIZE);
+    ++cap.ops_size;
+    cap.limit = 0;
+    REQUIRE(chip_check_cap(&cap, cap.id, 0) == XIAOTAI_ERR_NOT_SUPPORTED);
+    cap.limit = 2;
+    ops.open = NULL;
+    REQUIRE(chip_check_cap(&cap, cap.id, 0) == XIAOTAI_ERR_NOT_SUPPORTED);
+    ops.open = tensor_open;
+    ops.run = NULL;
+    REQUIRE(chip_check_cap(&cap, cap.id, 0) == XIAOTAI_ERR_NOT_SUPPORTED);
+    ops.run = tensor_run;
+    ops.close = NULL;
+    REQUIRE(chip_check_cap(&cap, cap.id, 0) == XIAOTAI_ERR_NOT_SUPPORTED);
+    return 0;
+}
+
 int main(void)
 {
     xiaotai_chip_query_t lookup = query;
@@ -831,5 +932,6 @@ int main(void)
     REQUIRE(test_spi() == 0);
     REQUIRE(test_stream() == 0);
     REQUIRE(test_controls() == 0);
+    REQUIRE(test_tensor() == 0);
     return 0;
 }

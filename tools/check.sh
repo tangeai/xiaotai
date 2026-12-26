@@ -206,7 +206,8 @@ hal_contracts=(-I"$repo_dir/hal/include" -I"$repo_dir/port/include" -Wall -Wextr
                "$repo_dir/hal/tests/audio_aec_contract.c" "$repo_dir/hal/tests/audio_handoff_contract.c"
                "$repo_dir/hal/tests/pixel_format_contract.c"
                "$repo_dir/hal/tests/video_encoder_contract.c"
-               "$repo_dir/hal/tests/video_decoder_contract.c")
+               "$repo_dir/hal/tests/video_decoder_contract.c"
+               "$repo_dir/hal/tests/tensor_contract.c")
 cc -std=c11 "${hal_contracts[@]}"
 c++ -std=c++17 -x c++ "${hal_contracts[@]}"
 # Check both public media endpoints without linking a codec or device.

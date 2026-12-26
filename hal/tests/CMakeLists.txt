@@ -3,6 +3,7 @@
 # succeeds, once with one whose bring-up fails.
 xiaotai_host_test(hal_queries SOURCES hal_test.c audio_aec_contract.c audio_handoff_contract.c
                   video_encoder_contract.c video_decoder_contract.c display_st7701_contract.c
+                  tensor_contract.c
                   LINK xiaotai_hal INCLUDE ../drivers/include)
 xiaotai_host_test(hal_init_failure SOURCES hal_test.c LINK xiaotai_hal)
 target_compile_definitions(hal_init_failure PRIVATE HAL_TEST_FAIL=1)
