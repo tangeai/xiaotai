@@ -12,13 +12,14 @@ static xiaotai_ui_pointer_ops_t pointer;
 static xiaotai_timer_fn_t tick;
 static xiaotai_key_gesture_state_t gesture;
 static unsigned reads, steps, now, long_keys, hold_ends, video_sets, video_clears;
-static bool active, busy;
+static bool active, busy, reject_surface;
 
 bool __wrap_xiaotai_framework_active(void) { return active; }
 
 xiaotai_err_t __wrap_xiaotai_ui_surface_register(const xiaotai_ui_surface_t *s,
                                                  const xiaotai_ui_pointer_ops_t *p, uint8_t *index)
 {
+    if (reject_surface) return XIAOTAI_ERR_NO_MEM;
     surface = *s;
     if (p) pointer = *p;
     if (index) *index = 1;
@@ -151,22 +152,58 @@ static xiaotai_err_t present(uint16_t x, uint16_t y, uint16_t w, uint16_t h, con
 }
 
 #ifdef TEST_COMPANION_START
-#include "xiaotai/theme_lcd480.h"
-void xiaotai_companion_start(const char *url);
+#include "../../status_panel/src/live_screen.h"
+#include "xiaotai/esp_app.h"
 static xiaotai_live_options_t selection;
+static bool reject_options, headless;
+static unsigned starts, engine_steps;
+
+xiaotai_err_t __wrap_xiaotai_engine_ui_init(void)
+{
+    assert(engine_steps++ == 0);
+    return XIAOTAI_OK;
+}
+
+xiaotai_err_t __wrap_xiaotai_engine_theme_lcd480_init(void)
+{
+    assert(engine_steps++ == 1);
+    return XIAOTAI_OK;
+}
+
+void __wrap_xiaotai_engine_ui_start(void)
+{
+    assert(engine_steps++ == 2);
+}
+
 xiaotai_err_t xiaotai_live_options_install(const xiaotai_live_options_t *opts)
 {
+    if (reject_options) return XIAOTAI_ERR_INVALID_SIZE;
     return xiaotai_live_options_resolve(opts, &selection);
 }
 
 void xiaotai_app_start(const char *url, void (*boot)(void))
 {
-    assert(url && !boot && selection.module_count == 2);
-    assert(selection.modules[0]->init == xiaotai_engine_ui_init);
-    assert(selection.modules[0]->start == xiaotai_engine_ui_start);
-    assert(selection.modules[1]->init == xiaotai_engine_theme_lcd480_init);
+    assert(url && !boot);
+    ++starts;
+    if (reject_options) {
+        assert(!selection.ui_app);
+        assert(xiaotai_live_options_resolve(NULL, &selection) == XIAOTAI_OK);
+    }
+    assert(selection.ui_app(NULL) == XIAOTAI_ERR_INVALID_ARG);
+    assert(!companion_live_installed());
     xiaotai_application_t app = {0};
     assert(selection.ui_app(&app) == XIAOTAI_OK);
+    for (size_t i = 0; i < selection.module_count; ++i)
+        assert(selection.modules[i]->init() == XIAOTAI_OK);
+    for (size_t i = 0; i < selection.module_count; ++i)
+        if (selection.modules[i]->start) selection.modules[i]->start();
+    if (reject_options || reject_surface || headless) {
+        assert(strcmp(app.name, "live_ui") == 0 && !companion_live_installed());
+        assert(engine_steps == 0);
+        return;
+    }
+    assert(engine_steps == 3);
+    assert(selection.module_count == 2 && companion_live_installed());
     assert(strcmp(app.name, "companion_ui") == 0);
     assert(surface.width == 800 && surface.height == 480 && pointer.read);
     assert(surface.pixel_format == XIAOTAI_UI_SURFACE_PIXEL_RGB565);
@@ -184,9 +221,24 @@ int main(void)
     const xiaotai_live_video_source_t src = {.ctx=pixels, .acquire=acquire, .release=release};
 #ifdef TEST_COMPANION_START
     xiaotai_live_display_t panel = {.width=800, .height=480, .strip_rows=16, .present=present, .poll=input_poll};
+    reject_options = true;
+    xiaotai_esp_app_start("test", NULL);
+    assert(starts == 1 && selection.ui_app == xiaotai_live_ui_app);
+    reject_options = false;
+    headless = true;
+    assert(xiaotai_live_ui_install(&(xiaotai_live_display_t){0}) == XIAOTAI_OK);
+    xiaotai_esp_app_start("test", NULL);
+    assert(starts == 2);
+    xiaotai_live_ui_reset();
+    headless = false;
     assert(xiaotai_live_ui_install(&panel) == XIAOTAI_OK);
+    reject_surface = true;
+    xiaotai_esp_app_start("test", NULL);
+    assert(starts == 3);
+    reject_surface = false;
     assert(xiaotai_live_video_ui_install(&src) == XIAOTAI_OK);
-    xiaotai_companion_start("test");
+    xiaotai_esp_app_start("test", NULL);
+    assert(starts == 4);
     assert(selection.ui_app && xiaotai_companion_ui_install(&d, NULL) == XIAOTAI_OK);
     xiaotai_companion_ui_uninstall();
 #endif
