@@ -162,6 +162,9 @@ if(TEST net_serial)
 endif()
 
 xiaotai_host_test(net_live_network SOURCES live_network_test.c LINK xiaotai_net INCLUDE ../src)
+xiaotai_host_test(net_live_profiles SOURCES live_profiles_test.c ../src/live_profiles.c
+                  INCLUDE ../src LINK xiaotai_port INCLUDE_ONLY xiaotai_net xiaotai_hal xiaotai_framework)
+target_compile_definitions(net_live_profiles PRIVATE XIAOTAI_LIVE_LOCAL_UI=1)
 # The same module built for a board whose earlier firmware used another namespace.
 xiaotai_host_test(net_live_import_space SOURCES live_network_test.c ../src/live_network.c LINK xiaotai_net INCLUDE ../src)
 target_compile_definitions(net_live_import_space PRIVATE XIAOTAI_NET_LIVE_IMPORT_SPACE="early_fw")
