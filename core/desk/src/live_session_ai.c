@@ -56,6 +56,68 @@ void live_sess_clear_ai_handoff_target_locked(void)
     xiaotai_live_wipe(&g_live.ai_handoff_target_access_ref, sizeof g_live.ai_handoff_target_access_ref);
 }
 
+static void finish_caption_locked(void)
+{
+    g_live.ai_caption_open = false;
+    g_live.ai_caption_cut = false;
+}
+
+static void clear_caption_locked(void)
+{
+    if (g_live.snap.ai_text[0] || g_live.snap.ai_emotion[0]) ++g_live.snap.ai_caption_seq;
+    memset(g_live.snap.ai_text, 0, sizeof g_live.snap.ai_text);
+    memset(g_live.snap.ai_emotion, 0, sizeof g_live.snap.ai_emotion);
+    g_live.snap.ai_caption_duration_ms = 0U;
+    finish_caption_locked();
+}
+
+static const char *caption_emotion(const char *word)
+{
+    static const struct { const char *tag, *alias; } emotions[] = {
+        {"neutral", "中性"}, {"happy", "开心"}, {"laughing", "兴奋"}, {"relaxed", "温和"},
+        {"loving", "安慰"}, {"thinking", "思考"}, {"surprised", "惊讶"}, {"confident", "严肃"},
+        {"sleepy", "困倦"}, {"confused", "困惑"}, {"funny", NULL}, {"sad", NULL},
+        {"angry", NULL}, {"crying", NULL}, {"embarrassed", NULL}, {"shocked", NULL},
+        {"winking", NULL}, {"cool", NULL}, {"delicious", NULL}, {"kissy", NULL}, {"silly", NULL},
+    };
+    if (!word || !word[0]) return NULL;
+    for (size_t i = 0; i < sizeof emotions / sizeof emotions[0]; ++i) {
+        if (!strcmp(word, emotions[i].tag) || (emotions[i].alias && !strcmp(word, emotions[i].alias)))
+            return emotions[i].tag;
+    }
+    return NULL;
+}
+
+static void caption_locked(const xiaotai_ai_wire_message_t *msg)
+{
+    const char *tag = caption_emotion(msg->emotion);
+    if (!msg->text[0] && !msg->truncated && !tag) {
+        if (msg->final) finish_caption_locked();
+        return;
+    }
+    /* An unfinished replacement shares the sentence's emotion, not its text. */
+    if (!g_live.ai_caption_open) g_live.snap.ai_emotion[0] = '\0';
+    if (!g_live.ai_caption_open || !msg->pieces) {
+        g_live.snap.ai_text[0] = '\0';
+        g_live.ai_caption_cut = false;
+    }
+    g_live.ai_caption_open = !msg->final;
+    const bool changed = tag && strcmp(tag, g_live.snap.ai_emotion);
+    if (changed) live_copy_utf8(g_live.snap.ai_emotion, sizeof g_live.snap.ai_emotion, tag);
+
+    /* After the first missing character no later fragment is a safe prefix. */
+    const bool ignored = g_live.ai_caption_cut && !changed;
+    if (msg->truncated) g_live.ai_caption_cut = true;
+    if (!g_live.ai_caption_cut && msg->text[0]) {
+        const size_t used = strlen(g_live.snap.ai_text);
+        const size_t room = sizeof g_live.snap.ai_text - used;
+        live_copy_utf8(g_live.snap.ai_text + used, room, msg->text);
+        g_live.ai_caption_cut = strlen(msg->text) >= room;
+    }
+    if (msg->final) finish_caption_locked();
+    if (!ignored) ++g_live.snap.ai_caption_seq;
+}
+
 void live_sess_clear_ai_protocol_locked(void)
 {
     live_sess_cancel_ai_connect_timer_locked();
@@ -64,7 +126,7 @@ void live_sess_clear_ai_protocol_locked(void)
     g_live.ai_request_id[0] = '\0';
     g_live.ai_handshake_sent = false;
     g_live.ai_handshake_acked = false;
-    g_live.ai_caption_appending = false;
+    clear_caption_locked();
     g_live.ai_round_started = false;
     g_live.ai_fail_pending = false;
     g_live.ai_fail_biz_gen = 0U;
@@ -75,7 +137,6 @@ void live_sess_clear_ai_protocol_locked(void)
     g_live.snap.ai_phase = XIAOTAI_UI_AI_IDLE;
     g_live.snap.ai_speaker = XIAOTAI_UI_SPEAKER_NONE;
     g_live.snap.ai_level = 0U;
-    g_live.snap.ai_caption_duration_ms = 0U;
 }
 
 static void format_ai_request_id(uint64_t rtc_gen, char out[XIAOTAI_AI_WIRE_REQUEST_ID_MAX])
@@ -936,8 +997,6 @@ void live_sess_continue_ai_with_lease_owner(uint64_t gen)
     g_live.snap.ai.generation = gen;
     g_live.snap.ai.state = XIAOTAI_UI_SESSION_CONNECTING;
     g_live.snap.ai.elapsed_s = 0U;
-    g_live.snap.ai_text[0] = '\0';
-    g_live.snap.ai_emotion[0] = '\0';
     g_live.snap.no_memory = 0U;
     xiaotai_cloud_service_session *cs = g_live.cloud_session;
     xiaotai_live_cloud_ops_t cops = g_live.cloud_ops;
@@ -2462,22 +2521,7 @@ void live_sess_ai_on_rtc_command(const xiaotai_cloud_service_rtc_command_event *
         if (!handshake_acked || !s_wire_msg.from_ai) break;
         live_lock_acquire();
         if (g_live.snap.ai.generation == biz_gen && g_live.fg_rtc_gen == ev->generation) {
-            if (s_wire_msg.emotion[0] != '\0') {
-                live_copy_utf8(g_live.snap.ai_emotion, sizeof g_live.snap.ai_emotion, s_wire_msg.emotion);
-            }
-            if (!s_wire_msg.truncated && s_wire_msg.text[0] != '\0') {
-                if (s_wire_msg.pieces && g_live.ai_caption_appending) {
-                    size_t used = 0U;
-                    while (used + 1U < sizeof(g_live.snap.ai_text) && g_live.snap.ai_text[used] != '\0') ++used;
-                    if (used + 1U < sizeof(g_live.snap.ai_text)) {
-                        live_copy_utf8(g_live.snap.ai_text + used, sizeof(g_live.snap.ai_text) - used, s_wire_msg.text);
-                    }
-                } else {
-                    live_copy_utf8(g_live.snap.ai_text, sizeof g_live.snap.ai_text, s_wire_msg.text);
-                }
-                g_live.ai_caption_appending = s_wire_msg.pieces && !s_wire_msg.final;
-                ++g_live.snap.ai_caption_seq;
-            }
+            caption_locked(&s_wire_msg);
             g_live.snap.ai_phase = XIAOTAI_UI_AI_SPEAKING;
             g_live.snap.ai_speaker = XIAOTAI_UI_SPEAKER_ASSISTANT;
             live_publish_locked();
@@ -2488,7 +2532,7 @@ void live_sess_ai_on_rtc_command(const xiaotai_cloud_service_rtc_command_event *
         if (!handshake_acked) break;
         live_lock_acquire();
         if (g_live.snap.ai.generation == biz_gen && g_live.fg_rtc_gen == ev->generation) {
-            g_live.ai_caption_appending = false;
+            finish_caption_locked();
             if (g_live.ai_round_started) {
                 ++g_live.snap.rounds;
                 live_publish_locked();
@@ -2512,7 +2556,8 @@ void live_sess_ai_on_rtc_command(const xiaotai_cloud_service_rtc_command_event *
         }
         live_lock_acquire();
         if (g_live.snap.ai.generation == biz_gen && g_live.fg_rtc_gen == ev->generation) {
-            g_live.ai_caption_appending = false;
+            if (s_wire_msg.kind == XIAOTAI_AI_WIRE_INTERRUPT) clear_caption_locked();
+            else finish_caption_locked();
             g_live.snap.ai_phase = XIAOTAI_UI_AI_LISTENING;
             g_live.snap.ai_speaker = XIAOTAI_UI_SPEAKER_NONE;
             live_publish_locked();
