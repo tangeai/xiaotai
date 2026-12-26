@@ -126,21 +126,65 @@ def link(sdk, tc, out):
                     "--end-group"], cwd=out, env=env, check=True)
 
 
+def sdk_task_budget(image, symbols, values):
+    # In this BR28 link the table and its strings live in the flash-backed
+    # PT_LOAD. Use its file offset, never the CPU address as a file offset.
+    phoff, = struct.unpack_from("<I", image, 28)
+    stride, count = struct.unpack_from("<HH", image, 42)
+    require(stride == 32 and phoff + count * stride <= len(image), "Invalid ELF program headers")
+    base = values["text_begin"]
+    segments = []
+    for i in range(count):
+        kind, offset, addr, _, size = struct.unpack_from("<5I", image, phoff + i * stride)
+        if kind == 1 and addr == base:
+            require(size == values["text_size"] and offset + size <= len(image), "Invalid SDK text size")
+            segments.append(image[offset:offset + size])
+    require(len(segments) == 1, "Expected one SDK text segment")
+    text = segments[0]
+
+    # system/task.h: pointer, priority, core, stack words, queue bytes, padding.
+    # Bound the walk by the actual symbol: zeros after a missing sentinel do not count.
+    row = struct.Struct("<IBBHH2x")
+    names = ("app_core", "sys_event", "systimer")
+    table = re.findall(r"^([0-9a-f]+) ([0-9a-f]+) [tT] task_info_table$", symbols, re.M)
+    require(len(table) == 1, "Invalid SDK task table symbol")
+    start, size = (int(field, 16) for field in table[0])
+    pos = start - base
+    require(size == (len(names) + 1) * row.size and start % 4 == 0
+            and 0 <= pos <= len(text) - size,
+            "Invalid SDK task table bounds")
+    tasks = {}
+    for i in range(len(names)):
+        ptr, _, _, words, queue = row.unpack_from(text, pos + i * row.size)
+        require(base <= ptr < base + len(text), "Invalid SDK task name pointer")
+        name = next((n for n in names if text.startswith(n.encode() + b"\0", ptr - base)), None)
+        require(name and name not in tasks, "Invalid SDK task name or duplicate")
+        # pvPortVMallocStack counts 128-byte pages; the queue uses whole words.
+        require(words and words * 4 % 128 == 0, f"Invalid SDK task stack for {name}")
+        require(queue % 4 == 0 and (name != "app_core" or queue > 0),
+                f"Invalid SDK task queue for {name}")
+        tasks[name] = {"stack_bytes": words * 4, "queue_bytes": queue}
+    require(row.unpack_from(text, pos + size - row.size)[0] == 0, "Invalid SDK task terminator")
+    return tasks
+
+
 def inspect_elf(tools, out):
     elf = out / "boot.elf"
     nm = tools / "llvm-nm.exe"
     require(not subprocess.check_output([nm, "-u", elf]).strip(), "Unresolved symbols")
     symbols = subprocess.check_output([nm, "-n", elf], text=True)
     values = {k: int(v, 16) for v, k in re.findall(r"^([0-9a-f]+) \w (\S+)$", symbols, re.M)}
-    header = elf.read_bytes()[:28]
-    require(header[:6] == b"\x7fELF\x01\x01" and struct.unpack_from("<HH", header, 16) == (2, 0xf1)
+    image = elf.read_bytes()
+    header = image[:28]
+    require(len(image) >= 52 and header[:6] == b"\x7fELF\x01\x01" and struct.unpack_from("<HH", header, 16) == (2, 0xf1)
             and struct.unpack_from("<I", header, 24)[0] == values["_start"] == values["CODE_BEG"],
             "Not a BR28 executable at the SDK entry")
+    tasks = sdk_task_budget(image, subprocess.check_output([nm, "-S", elf], text=True), values)
     asm = subprocess.check_output([tools / "llvm-objdump.exe", "-d", elf], text=True)
     # The SDK supplies weak defaults. An ELF with a missing app_main can still link.
     require({"__initcall_sdfile_init", "sdfile_vfs_ops", "__initcall_sys_event_init",
              "__initcall_syscfg_tools_init", "__initcall_check_otp_data", "__initcall_sdk_meky_check",
-             "cpu1_main", "task_info_table", "update_result_get"} <= values.keys(), "Missing SDK startup")
+             "cpu1_main", "update_result_get"} <= values.keys(), "Missing SDK startup")
     for caller, targets in (("text_begin", ("main",)),
                             ("main", ("os_init", "sys_timer_init", "app_task_handler", "task_create", "os_start")),
                             ("app_task_handler", ("app_task_init",)), ("app_task_init", ("app_main",)),
@@ -168,6 +212,7 @@ def inspect_elf(tools, out):
     (out / "boot.nm").write_text(symbols, encoding="utf-8")
     (out / "boot.asm").write_text(asm, encoding="utf-8")
     report = {"sdk": PIN["commit"], "entry": hex(values["_start"]), "link_bytes": sizes,
+              "sdk_tasks": tasks,
               "sha256": {file.name: hashlib.sha256(file.read_bytes()).hexdigest()
                          for file in (elf, out / "boot.map", out / "sdk.ld", out / "sdk.used")}}
     result = json.dumps(report, indent=2) + "\n"
