@@ -4467,9 +4467,60 @@ static void test_call_http_races(void)
         settle();
         assert(!g_cloud.rtc_idle_calls);
         assert(!g_cloud.rtc_start_calls && g_cloud.call_cancel_calls == (incoming ? 0U : 1U));
+        if (!timeout) {
+            assert(!g_cloud.call_hangup_calls && g_cloud.call_reject_calls == (i == 0U ? 1U : 0U));
+            if (i == 0U) assert(!strcmp(g_cloud.last_rejected_room, "old"));
+        }
         assert(snap_now().call.generation == next && snap_now().call.state == XIAOTAI_UI_CALL_RINGING);
         finish_call_end();
     }
+}
+
+static void test_answer_hangup_before_connected(void)
+{
+    /* The last call still holds its lease and its END notice is in flight. */
+    boot_call_end(5000U);
+    const uint64_t old = talk_with("previous");
+    g_cloud.rtc_idle_err = XIAOTAI_ERR_BUSY;
+    end_while_platform_waits(CALL_HANGUP, XIAOTAI_UI_HANGUP, old, XIAOTAI_UI_LOCAL_HANGUP);
+    const uint64_t next = ring_from("waiting");
+    post_owner(XIAOTAI_UI_ANSWER, next);
+    assert(snap_now().call.state == XIAOTAI_UI_CALL_ANSWERING && live_flag(&g_live.answer_wait_lease_retry));
+    post_owner(XIAOTAI_UI_HANGUP, next);
+    assert(call_idle() && snap_now().call.end_reason == XIAOTAI_UI_LOCAL_HANGUP);
+    live_lock_acquire();
+    assert(g_live.call_notice_count == 2U && g_live.call_notices[1].lane == LIVE_NOTICE_END);
+    assert(!strcmp(g_live.call_notices[1].room, "waiting"));
+    live_lock_release();
+    g_cloud.rtc_idle_err = XIAOTAI_OK;
+    platform_answers();
+    settle();
+    assert(g_cloud.call_hangup_calls == 1U && g_cloud.call_reject_calls == 1U && !g_cloud.call_cancel_calls);
+    assert(!strcmp(g_cloud.last_rejected_room, "waiting") && g_cloud.call_info_calls == 1U);
+    finish_call_end();
+
+    /* Access is available, but RTC has not reported CONNECTED. */
+    boot_call_end(5000U);
+    g_cloud.auto_rtc_connect = false;
+    const uint64_t gen = ring_from("connecting");
+    view_post(XIAOTAI_UI_ANSWER, gen);
+    assert(snap_now().call.state == XIAOTAI_UI_CALL_CONNECTING && !snap_now().call.cloud_connected);
+    assert(g_cloud.call_info_calls == 1U && g_cloud.rtc_start_calls == 1U);
+    view_post(XIAOTAI_UI_HANGUP, gen);
+    assert(call_idle() && snap_now().call.end_reason == XIAOTAI_UI_LOCAL_HANGUP);
+    assert(g_cloud.call_reject_calls == 1U && !strcmp(g_cloud.last_rejected_room, "connecting"));
+    assert(!g_cloud.call_hangup_calls && !g_cloud.call_cancel_calls && g_cloud.rtc_idle_calls == 1U);
+    finish_call_end();
+
+    boot_env(5000U, 5000U);
+    install_extensions(&g_cloud);
+    g_cloud.auto_rtc_connect = false;
+    wx_reply(XIAOTAI_CLOUD_SERVICE_VOIP_INCOMING, 0U, 19U, false);
+    view_post(XIAOTAI_UI_ANSWER, snap_now().call.generation);
+    assert(snap_now().call.state == XIAOTAI_UI_CALL_CONNECTING && !snap_now().call.cloud_connected);
+    view_post(XIAOTAI_UI_HANGUP, snap_now().call.generation);
+    assert(call_idle() && wx_reject_count == 1U);
+    assert(!g_cloud.call_reject_calls && !g_cloud.call_hangup_calls && !g_cloud.call_cancel_calls);
 }
 
 /* Ending a call is local first: a platform that is slow to answer may not keep
@@ -4766,10 +4817,13 @@ static void test_call_end_held_start(void)
     const uint64_t busy = ring_from("held-subscribing");
     post_owner(XIAOTAI_UI_ANSWER, busy);
     assert(xiaotai_signal_take(&g_cloud.sub_audio_entered, 1500U));
+    assert(snap_now().call.cloud_connected && snap_now().call.state == XIAOTAI_UI_CALL_CONNECTING);
+    const unsigned rejects_before = g_cloud.call_reject_calls;
     g_cloud.block_sub_audio = false;
     g_cloud.call_hangup_calls = 0U;
     post_owner(XIAOTAI_UI_HANGUP, busy);
     assert(wait_until(hung_up, 1000U));
+    assert(g_cloud.call_hangup_calls == 1U && g_cloud.call_reject_calls == rejects_before);
     const uint64_t behind = ring_from("held-behind");
     post_owner(XIAOTAI_UI_ANSWER, behind);
     xiaotai_signal_give(&g_cloud.sub_audio_release);
@@ -10560,6 +10614,7 @@ int main(int argc, char **argv)
         test_device_terminals();
         test_early_device_terminal();
         test_call_http_races();
+        test_answer_hangup_before_connected();
         test_drain_reset(CALL_INFO);
         test_drain_reset(CALL_REQUEST);
     }
