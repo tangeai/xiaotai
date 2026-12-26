@@ -52,6 +52,7 @@ static atomic_uint cloud_renew_creates, bind_guest_creates, room_renew_creates, 
 static atomic_bool mem_audit_active;
 static atomic_uint mem_internal_calls, mem_internal_large_calls, mem_bulk_calls, mem_bulk_large_calls;
 static atomic_size_t mem_internal_bytes, mem_internal_max_bytes, mem_bulk_bytes, mem_bulk_max_bytes;
+static atomic_size_t mem_bulk_small_bytes;
 static _Thread_local unsigned in_port_alloc;
 static _Thread_local size_t bulk_calloc_items;
 _Thread_local size_t cloud_test_bulk_bytes;
@@ -83,6 +84,7 @@ static void mem_audit_reset(bool active)
     atomic_store(&mem_bulk_calls, 0U);
     atomic_store(&mem_bulk_large_calls, 0U);
     atomic_store(&mem_bulk_bytes, 0U);
+    atomic_store(&mem_bulk_small_bytes, 0U);
     atomic_store(&mem_bulk_max_bytes, 0U);
     atomic_store(&mem_audit_active, active);
 }
@@ -105,6 +107,8 @@ static void mem_audit_record(xiaotai_mem_kind_t kind, size_t total)
         atomic_fetch_add(&mem_bulk_bytes, total);
         if (total >= 1024U)
             atomic_fetch_add(&mem_bulk_large_calls, 1U);
+        else
+            atomic_fetch_add(&mem_bulk_small_bytes, total);
         size_t prev = atomic_load(&mem_bulk_max_bytes);
         while (total > prev && !atomic_compare_exchange_weak(&mem_bulk_max_bytes, &prev, total))
             ;
@@ -1662,8 +1666,11 @@ static void bulk_heap_allocations(void)
     atomic_store(&mem_audit_active, false);
     reply = NULL;
     assert(http_calls == calls + 1U && xiaotai_mem_host_outstanding() == online);
-    assert(atomic_load(&mem_internal_large_calls) == 0U && atomic_load(&mem_bulk_calls) == 2U);
-    const size_t early_bytes = atomic_load(&mem_bulk_bytes) - atomic_load(&mem_bulk_max_bytes);
+    assert(atomic_load(&mem_internal_large_calls) == 0U && atomic_load(&mem_bulk_calls) == 3U);
+    /* The short fixture token needs one sub-KiB HTTP scratch block in addition to the two large blocks. */
+    assert(atomic_load(&mem_bulk_large_calls) == 2U && atomic_load(&mem_bulk_small_bytes) > 0U);
+    const size_t early_bytes = atomic_load(&mem_bulk_bytes) - atomic_load(&mem_bulk_max_bytes) -
+                               atomic_load(&mem_bulk_small_bytes);
     assert(early_bytes >= 8192U && early_bytes < 8208U);
     /* Preserve the full three-invitation budget without charging it to idle sessions. */
     extern const size_t cloud_test_invite_bytes;
