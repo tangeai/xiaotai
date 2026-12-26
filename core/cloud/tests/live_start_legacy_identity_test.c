@@ -214,6 +214,11 @@ xiaotai_err_t xiaotai_net_live_boot_wifi_saved(bool *out)
     return XIAOTAI_OK;
 }
 
+xiaotai_live_boot_network_t xiaotai_net_live_boot_network(void)
+{
+    return XIAOTAI_LIVE_BOOT_NET_SAVED;
+}
+
 xiaotai_err_t xiaotai_net_live_snapshot(xiaotai_live_network_t *out)
 {
     *out = (xiaotai_live_network_t){
