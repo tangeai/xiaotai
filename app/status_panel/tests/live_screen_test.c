@@ -1063,15 +1063,44 @@ static void test_mid_frame_busy_blocks_stale_touch(void)
     xiaotai_live_ui_reset();
 }
 
+static xiaotai_err_t contacts_present(const xiaotai_live_screen_area_t *area, const uint16_t *pixels, void *ctx)
+{
+    if (*(bool *)ctx && area->y + area->height == H) return XIAOTAI_ERR_BUSY;
+    return present_cb(area, pixels, NULL);
+}
+
+static void check_contacts_redraw(xiaotai_live_screen_t *screen, bool *pause)
+{
+    const uint16_t row = screen->lines_rect.y + 3U * screen->line_height / 2U;
+    const uint16_t button = screen->row_rect.y + screen->row_rect.height / 2U;
+    bool hit, painted;
+    g_post_count = 0U;
+    /* Both press and release miss their snapshot; then the final strip stalls. */
+    g_snap_err = XIAOTAI_ERR_BUSY;
+    assert(xiaotai_live_screen_draw(screen, &painted) == XIAOTAI_ERR_BUSY && !painted);
+    assert(xiaotai_live_screen_draw(screen, &painted) == XIAOTAI_ERR_BUSY && !painted);
+    g_snap_err = XIAOTAI_OK;
+    assert(!xiaotai_live_screen_touch(screen, W / 2U, row, &hit) && !hit && !g_post_count);
+    assert(!xiaotai_live_screen_touch(screen, W / 8U, button, &hit) && !hit && !g_post_count);
+    *pause = true;
+    assert(xiaotai_live_screen_draw(screen, &painted) == XIAOTAI_ERR_BUSY && !painted);
+    assert(screen->in_progress && screen->resume_y > 0U);
+    assert(!xiaotai_live_screen_touch(screen, W / 2U, row, &hit) && !hit && !g_post_count);
+    assert(!xiaotai_live_screen_touch(screen, W / 8U, button, &hit) && !hit && !g_post_count);
+    *pause = false;
+}
+
 static void test_reg_contacts_pagination_reset_and_status_copy(void)
 {
     xiaotai_live_screen_t screen;
+    bool pause = false;
     const xiaotai_live_screen_config_t cfg = {
         .width = W,
         .height = H,
         .strip = g_strip,
         .strip_rows = ROWS,
-        .present = present_cb,
+        .present = contacts_present,
+        .ctx = &pause,
     };
     assert(xiaotai_live_screen_init(&screen, &cfg) == XIAOTAI_OK);
     xiaotai_live_screen_set_page(&screen, 1U);
@@ -1130,8 +1159,26 @@ static void test_reg_contacts_pagination_reset_and_status_copy(void)
     bool hit = false;
     assert(xiaotai_live_screen_touch(&screen, more_x, more_y, &hit) == XIAOTAI_OK && hit);
     assert(screen.contacts_from == 3U);
+    check_contacts_redraw(&screen, &pause);
     assert(xiaotai_live_screen_draw(&screen, &painted) == XIAOTAI_OK && painted);
     assert(strstr(xiaotai_live_screen_view(&screen)->lines[1].text, "DevD") != NULL);
+    const uint16_t first_y = screen.lines_rect.y + 3U * screen.line_height / 2U;
+    assert(!xiaotai_live_screen_touch(&screen, W / 2U, first_y, &hit) && hit);
+    assert(g_post_count == 1U && g_last_post.action == XIAOTAI_UI_DIAL &&
+           g_last_post.generation == 51U && g_last_post.value == 3U);
+
+    /* Last page wraps to the first contact in video mode. */
+    assert(!xiaotai_live_screen_touch(&screen, more_x, more_y, &hit) && hit);
+    check_contacts_redraw(&screen, &pause);
+    assert(!xiaotai_live_screen_draw(&screen, &painted) && painted);
+    assert(strstr(screen.shown.lines[1].text, "DevA"));
+    assert(!xiaotai_live_screen_touch(&screen, W / 8U, more_y, &hit) && hit);
+    assert(g_post_count == 1U && g_last_post.action == XIAOTAI_UI_DEVICE_VIDEO_SENDONLY &&
+           g_last_post.generation == 51U && g_last_post.value == 0U);
+
+    assert(!xiaotai_live_screen_touch(&screen, more_x, more_y, &hit) && hit);
+    assert(screen.contacts_from == 3U);
+    check_contacts_redraw(&screen, &pause);
 
     /* Replace contacts book with new generation (52) and only 2 devices -> MUST reset contacts_from to 0! */
     g_snap.revision = 604U;
@@ -1142,6 +1189,9 @@ static void test_reg_contacts_pagination_reset_and_status_copy(void)
     assert(xiaotai_live_screen_draw(&screen, &painted) == XIAOTAI_OK && painted);
     assert(screen.contacts_from == 0U);
     assert(strstr(xiaotai_live_screen_view(&screen)->lines[1].text, "Fresh1") != NULL);
+    assert(!xiaotai_live_screen_touch(&screen, W / 2U, first_y, &hit) && hit);
+    assert(g_post_count == 1U && g_last_post.action == XIAOTAI_UI_DEVICE_VIDEO_SENDONLY &&
+           g_last_post.generation == 52U && g_last_post.value == 0U);
 }
 
 static xiaotai_err_t compact_present(uint16_t x, uint16_t y, uint16_t w, uint16_t h, const uint16_t *pixels)
