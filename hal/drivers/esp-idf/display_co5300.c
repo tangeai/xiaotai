@@ -35,7 +35,7 @@ typedef struct {
     xiaotai_display_t part;
     xiaotai_display_co5300_config_t config;
     co5300_lcd_init_cmd_t *init;           /* the board's sequence in the controller driver's form */
-    bool open, bus_ready, dark;
+    bool open, binding, retained, bus_ready, dark;
     uint16_t rows;                         /* rows per transfer, even */
     esp_lcd_panel_io_handle_t io;
     esp_lcd_panel_handle_t panel;
@@ -77,13 +77,23 @@ static bool idle(co5300_t *d)
     return true;
 }
 
-/* Retry an interrupted rollback on the next open, before creating any
- * replacement handles. Never tear down the IO from its ISR. */
+static xiaotai_err_t close_touch(co5300_t *d)
+{
+    if (!d->touch) return XIAOTAI_OK;
+    /* The bus owns retirement even on a failed removal. Never retry the
+     * same handle here or advertise a clean touch rollback in that case. */
+    const xiaotai_err_t err = xiaotai_i2c_bus_esp_rm_device(d->config.touch_bus, d->touch);
+    d->touch = NULL;
+    if (err != XIAOTAI_OK) d->retained = true;
+    return err;
+}
+
+/* Before binding, an interrupted panel rollback can be retried on the
+ * next open. Never tear down the IO from its ISR. */
 static xiaotai_err_t close_all(co5300_t *d)
 {
     if (!idle(d)) return XIAOTAI_ERR_TIMEOUT;
-    if (d->touch) (void)xiaotai_i2c_bus_esp_rm_device(d->config.touch_bus, d->touch);
-    d->touch = NULL;
+    const xiaotai_err_t touch = close_touch(d);
     if (d->panel && esp_lcd_panel_del(d->panel) != ESP_OK) return XIAOTAI_FAIL;
     d->panel = NULL;
     if (d->io && esp_lcd_panel_io_del(d->io) != ESP_OK) return XIAOTAI_FAIL;
@@ -92,7 +102,7 @@ static xiaotai_err_t close_all(co5300_t *d)
     d->bus_ready = false;
     xiaotai_mem_free(d->strip);
     d->strip = NULL;
-    return XIAOTAI_OK;
+    return touch;
 }
 
 /* NULL pixels only for the opening clear, using the freshly zeroed strip. */
@@ -169,10 +179,12 @@ static xiaotai_err_t open_touch(co5300_t *d)
     return err;
 }
 
-static xiaotai_err_t display_open(void *self, xiaotai_display_handles_t *handles)
+static xiaotai_err_t prepare(co5300_t *d, bool bound, xiaotai_display_handles_t *handles)
 {
-    co5300_t *d = self;
+    if (!d) return XIAOTAI_ERR_INVALID_ARG;
+    if (d->binding || d->retained) return XIAOTAI_ERR_BUSY;
     const xiaotai_display_co5300_config_t *c = &d->config;
+    if (d->open && !bound && d->touch_error != XIAOTAI_OK) return d->touch_error;
     if (d->open && !idle(d)) return XIAOTAI_ERR_TIMEOUT;
     if (!d->open) {
         if (d->bus_ready) {
@@ -214,20 +226,54 @@ static xiaotai_err_t display_open(void *self, xiaotai_display_handles_t *handles
             result = d->strip ? draw(d, &frame, NULL) : XIAOTAI_ERR_NO_MEM;
         }
         if (result == XIAOTAI_OK) result = from_esp(esp_lcd_panel_disp_on_off(d->panel, true));
-        if (result == XIAOTAI_OK && c->touch_bus) result = d->touch_error = open_touch(d);
-        if (result != XIAOTAI_OK) {
-            (void)close_all(d);
-            return result;
+        if (result == XIAOTAI_OK && c->touch_bus) {
+            d->touch_error = open_touch(d);
+            if (d->touch_error != XIAOTAI_OK)
+                result = bound ? close_touch(d) : d->touch_error;
         }
-        d->open = true;
+        if (result != XIAOTAI_OK) {
+            const xiaotai_err_t rollback = close_all(d);
+            return rollback == XIAOTAI_OK ? result : rollback;
+        }
         d->dark = false;
     }
     if (handles) {
         memset(handles, 0, sizeof(*handles));
         handles->panel = d->panel;
         handles->panel_io = d->io;
+        handles->touch_error = d->touch_error;
     }
     return XIAOTAI_OK;
+}
+
+static xiaotai_err_t display_open(void *self, xiaotai_display_handles_t *handles)
+{
+    co5300_t *d = self;
+    const xiaotai_err_t err = prepare(d, false, handles);
+    if (err == XIAOTAI_OK) d->open = true;
+    return err;
+}
+
+static xiaotai_err_t display_open_bound(void *self, xiaotai_display_bind_fn bind, void *ctx)
+{
+    co5300_t *d = self;
+    if (!bind) return XIAOTAI_ERR_INVALID_ARG;
+    xiaotai_display_handles_t handles;
+    xiaotai_err_t err = prepare(d, true, &handles);
+    if (err != XIAOTAI_OK) return err;
+
+    bool released = false;
+    d->binding = true;
+    err = bind(ctx, &handles, &released);
+    d->binding = false;
+    if (err == XIAOTAI_OK) {
+        d->open = true;
+    } else if (!d->open) {
+        /* Only this start's hardware may be rolled back. A failed binder
+         * must release native access and the private strip must be idle. */
+        if (!released || close_all(d) != XIAOTAI_OK) d->retained = true;
+    }
+    return err;
 }
 
 static xiaotai_err_t display_set_backlight(void *self, uint8_t percent)
@@ -251,7 +297,7 @@ static xiaotai_err_t display_set_backlight(void *self, uint8_t percent)
 static xiaotai_err_t display_present(void *self, const xiaotai_rect_t *area, const void *pixels)
 {
     co5300_t *d = self;
-    if (!d->open) return XIAOTAI_ERR_INVALID_STATE;
+    if (!d->open && !d->binding) return XIAOTAI_ERR_INVALID_STATE;
     if (!area || !pixels || !area->width || !area->height) return XIAOTAI_ERR_INVALID_ARG;
     if ((uint32_t)area->x + area->width > d->config.width || (uint32_t)area->y + area->height > d->config.height)
         return XIAOTAI_ERR_INVALID_ARG;
@@ -326,6 +372,7 @@ xiaotai_err_t xiaotai_display_co5300_create(const xiaotai_display_co5300_config_
                  XIAOTAI_DISPLAY_EVEN_AREAS | XIAOTAI_DISPLAY_EVEN_ROWS,
     };
     d->part.open = display_open;
+    d->part.open_bound = display_open_bound;
     d->part.set_backlight = display_set_backlight;
     d->part.present = display_present;
     d->part.read_touch = config->touch_bus ? display_read_touch : NULL;
