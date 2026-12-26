@@ -12,6 +12,13 @@ if(XIAOTAI_HOST_SANITIZE)
     set_tests_properties(app_companion_ui_headers_c11 PROPERTIES LABELS "companion_ui" TIMEOUT 30)
 endif()
 
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING)
+    xiaotai_host_test(companion_render_context
+        SOURCES render_context_test.c ../src/render_context.c
+        INCLUDE ../src INCLUDE_ONLY xiaotai_framework LINK xiaotai_port)
+    target_link_options(companion_render_context PRIVATE LINKER:--wrap=xiaotai_mem_alloc)
+endif()
+
 set(companion_e2e_links
     xiaotai_companion_ui xiaotai_desk xiaotai_ui_core
     xiaotai_theme_mono128 xiaotai_status_panel xiaotai_framework xiaotai_port)

@@ -322,7 +322,13 @@ static void activate_room(uint64_t rtc_gen)
         .video = XIAOTAI_VIDEO_OFF,
     };
     xiaotai_media_status_t mst = XIAOTAI_MEDIA_OK;
+#if defined(XIAOTAI_LIVE_PACKET_AUDIO) && XIAOTAI_LIVE_PACKET_AUDIO
+    const xiaotai_media_audio_pair_t formats = {XIAOTAI_AUDIO_UP_PCMA_8K, XIAOTAI_AUDIO_DOWN_OPUS_16K_PACKET};
+    mst = mops->prepare_audio ? mops->prepare_audio(rtc_gen, &mcfg, XIAOTAI_PLAYBACK_CONTINUOUS,
+                                                    XIAOTAI_H264_LIVE, formats) : XIAOTAI_MEDIA_UNSUPPORTED;
+#else
     if (mops->prepare_profile) mst = mops->prepare_profile(rtc_gen, &mcfg, XIAOTAI_PLAYBACK_CONTINUOUS, XIAOTAI_H264_LIVE);
+#endif
     if (mst == XIAOTAI_MEDIA_OK) {
         live_lock_acquire();
         g_live.media_started = true;
@@ -884,13 +890,18 @@ bool live_sess_room_on_rtc_event_locked(const xiaotai_cloud_service_rtc_event *e
 
 static bool room_audio(const xiaotai_json_doc_t *doc, int result, const char *name)
 {
+#if defined(XIAOTAI_LIVE_PACKET_AUDIO) && XIAOTAI_LIVE_PACKET_AUDIO
+    const bool packet = !strcmp(name, "output_audio");
+#else
+    const bool packet = false;
+#endif
     int audio = xiaotai_json_get(doc, result, name);
     int64_t n;
     char codec[12];
     return !xiaotai_json_string(doc, xiaotai_json_get(doc, audio, "codec"), codec, sizeof codec, NULL) &&
-           !strcmp(codec, "g711a") &&
+           !strcmp(codec, packet ? "opus" : "g711a") &&
            !xiaotai_json_int(doc, xiaotai_json_get(doc, audio, "channels"), &n) && n == 1 &&
-           !xiaotai_json_int(doc, xiaotai_json_get(doc, audio, "sample_rate"), &n) && n == 8000;
+           !xiaotai_json_int(doc, xiaotai_json_get(doc, audio, "sample_rate"), &n) && n == (packet ? 16000 : 8000);
 }
 
 static void room_peer_command(const xiaotai_cloud_service_rtc_command_event *ev)

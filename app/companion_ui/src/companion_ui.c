@@ -76,13 +76,6 @@ static void publish_info(const companion_ui_state_t *st)
 
 companion_ui_state_t *companion_ui_state(void) { return &s_state; }
 
-void companion_wipe(void *ptr, size_t len)
-{
-    volatile unsigned char *p = (volatile unsigned char *)ptr;
-    if (!p) return;
-    while (len--) *p++ = 0U;
-}
-
 void companion_copy(char *dst, size_t cap, const char *src)
 {
     if (!dst || cap == 0U) return;
@@ -99,23 +92,6 @@ void companion_copy(char *dst, size_t cap, const char *src)
 const char *companion_emotion_name(uint8_t index)
 {
     return (index < 23U) ? k_emotion_names[index] : XIAOTAI_EMOTION_NEUTRAL;
-}
-
-xiaotai_err_t companion_post_action(uint8_t action, uint64_t generation, uint16_t value, uint8_t muted,
-                                    const xiaotai_ui_room_invite_t *invite)
-{
-    xiaotai_ui_request_t req = {
-        .version = XIAOTAI_UI_CONTRACT_VERSION,
-        .size = (uint16_t)sizeof(req),
-        .action = action,
-        .muted = muted,
-        .value = value,
-        .generation = generation,
-    };
-    if (invite) req.invite = *invite;
-    const xiaotai_err_t err = xiaotai_ui_post(&req);
-    companion_wipe(&req.invite, sizeof req.invite);
-    return err;
 }
 
 /* --------------------------------------- Revision-gated on-demand subviews */

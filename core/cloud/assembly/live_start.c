@@ -28,6 +28,9 @@
  * xiaotai/hal.h, xiaotai/port/console.h, or any L1 app header, and never calls
  * xiaotai_console_open() or libc heap functions. */
 #include "live_start.h"
+#if defined(XIAOTAI_LIVE_SURFACE_IO) && XIAOTAI_LIVE_SURFACE_IO
+#include "live_process.h"
+#endif
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -41,6 +44,11 @@
 #include "live_ota.h"
 #endif
 #include "xiaotai/app_start.h"
+#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
+#include "live_station.h"
+#include "live_choices.h"
+#include "local.h"
+#endif
 #include "xiaotai/at.h"
 #include "xiaotai/cloud_service.h"
 #include "xiaotai/framework.h"
@@ -1849,7 +1857,7 @@ static xiaotai_err_t live_module_init(void)
         .on_action = live_bind_action_bridge,
         .ctx = NULL,
     };
-    const xiaotai_live_system_hooks_t system_hooks = {
+    xiaotai_live_system_hooks_t system_hooks = {
         .reprovision = live_reprovision_bridge,
         .factory_reset = live_factory_reset_bridge,
         .contacts_refresh = live_contacts_refresh_bridge,
@@ -1861,6 +1869,9 @@ static xiaotai_err_t live_module_init(void)
     }
     xiaotai_live_set_cloud(s_cloud_session, &cloud_ops);
     xiaotai_live_set_bind_hooks(&bind_hooks);
+#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
+    live_station_install(&system_hooks);
+#endif
     xiaotai_live_set_system_hooks(&system_hooks);
 
     const xiaotai_live_config_t cfg = {
@@ -1870,6 +1881,10 @@ static xiaotai_err_t live_module_init(void)
         .answer_timeout_ms = LIVE_START_ANSWER_TIMEOUT_MS,
     };
     xiaotai_err_t err = xiaotai_live_register(&cfg);
+#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
+    if (!err) err = live_station_subscribe();
+    if (!err) err = live_observation_init();
+#endif
     if (err == XIAOTAI_OK) err = xiaotai_event_subscribe("net.up", on_net_up_event, NULL);
     if (err == XIAOTAI_OK) err = xiaotai_event_subscribe("net.live.mac", on_net_mac_event, NULL);
     if (err == XIAOTAI_OK) err = xiaotai_event_subscribe("net.down", on_net_down_event, NULL);
@@ -2103,6 +2118,13 @@ void xiaotai_live_start_reset(void)
     atomic_store(&s_boot_health, 0U);
     xiaotai_live_reset();
     (void)live_start_cleanup_session();
+#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
+    /* Finalize local settings after the last session writer has stopped. */
+    if (!xiaotai_framework_active()) {
+        (void)xiaotai_preferences_flush(3000);
+        xiaotai_preferences_reset();
+    }
+#endif
     coord_lock();
     s_contacts_retry_base_ms = 0U;
     s_factory_reset_timeout_ms = 0U;
@@ -2181,6 +2203,14 @@ static void start_application(const char *url, void (*boot)(void))
         return;
     }
 
+#if defined(XIAOTAI_LIVE_SURFACE_IO) && XIAOTAI_LIVE_SURFACE_IO
+    err = xt_live_install_surface();
+    if (err != XIAOTAI_OK) {
+        s_last_err = err;
+        return;
+    }
+#endif
+
     /* Step 5: Install L4a network snapshot and media pump callbacks into L2 business. */
     err = xiaotai_live_business_install(xiaotai_net_live_snapshot, &pump);
     if (err != XIAOTAI_OK) {
@@ -2252,6 +2282,13 @@ static void start_application(const char *url, void (*boot)(void))
     }
 #endif
 
+#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
+    err = live_choices_configure();
+    if (err != XIAOTAI_OK) {
+        s_last_err = err;
+        return;
+    }
+#endif
     s_identity_mod = (xiaotai_module_t){
         .name = "identity",
         .init = xiaotai_engine_identity_init,

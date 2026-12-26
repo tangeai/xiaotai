@@ -69,3 +69,32 @@ foreach(target desk_live_business desk_live_business_small_book)
         set_tests_properties(${target} PROPERTIES TIMEOUT 30)
     endif()
 endforeach()
+
+# Replay the opt-in local session paths in separate processes. Their test
+# clocks and owners must not be linked into the default desk application.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING)
+    function(desk_local_case name)
+        xiaotai_host_test(${name} SOURCES ${ARGN}
+            INCLUDE_ONLY xiaotai_desk
+            INCLUDE ../src ../companion ../../identity/include ../../identity/src
+                    ../../cloud/include ../../room/include
+            LINK xiaotai_port m)
+        target_compile_definitions(${name} PRIVATE XIAOTAI_LIVE_LOCAL_UI=1 XIAOTAI_LIVE_PACKET_AUDIO=1)
+    endfunction()
+    desk_local_case(desk_local_inputs ../src/live_session_inputs_test.c ../src/live_session_inputs.c)
+    desk_local_case(desk_local_handoff ../src/live_session_watch_test.c ../src/live_session_watch.c)
+    desk_local_case(desk_local_observe ../src/live_session_observe_test.c ../src/live_session_observe.c
+        ../companion/vision_alarm.c)
+    target_compile_definitions(desk_local_observe PRIVATE XT_WAKE_MODEL=1)
+    desk_local_case(desk_local_sound ../src/live_session_sound_test.c ../src/live_session_sound.c
+        ../companion/sound_results.c ../companion/sound_worker.c)
+    foreach(target desk_local_handoff desk_local_observe desk_local_sound)
+        target_link_options(${target} PRIVATE LINKER:--wrap=xiaotai_time_us)
+    endforeach()
+    target_link_options(desk_local_sound PRIVATE LINKER:--wrap=xiaotai_task_exit)
+    desk_local_case(desk_local_evidence ../companion/scene_evidence_test.c ../companion/scene_evidence.c
+        ../companion/vision_rules.c ../companion/vision_alarm.c)
+    desk_local_case(desk_local_results ../companion/sound_results_test.c ../companion/sound_results.c)
+    target_compile_options(desk_local_results PRIVATE -ffunction-sections)
+    target_link_options(desk_local_results PRIVATE LINKER:--gc-sections)
+endif()

@@ -6,9 +6,14 @@
 
 #include "xiaotai/json.h"
 
+#if defined(XIAOTAI_LIVE_PACKET_AUDIO) && XIAOTAI_LIVE_PACKET_AUDIO
+static const char CODEC[] = "opus";
+#define RATE 16000
+#else
 static const char CODEC[] = "g711a";
 static const char ALIAS[] = "alaw";
 #define RATE 8000
+#endif
 
 bool xiaotai_ai_wire_is_command(uint32_t word)
 {
@@ -48,12 +53,16 @@ xiaotai_err_t xiaotai_ai_wire_start(char *out, size_t capacity, const char *requ
 }
 
 /* G.711 at 8 kHz, mono, in the reply's audio object at index. */
-static bool g711(const xiaotai_json_doc_t *doc, int index)
+static bool accepted_audio(const xiaotai_json_doc_t *doc, int index)
 {
     if (index < 0 || doc->tokens[index].type != XIAOTAI_JSON_OBJECT) return false;
     const int codec = xiaotai_json_get(doc, index, "codec");
     int64_t rate = 0, channels = 0;
+#if defined(XIAOTAI_LIVE_PACKET_AUDIO) && XIAOTAI_LIVE_PACKET_AUDIO
+    return xiaotai_json_equals(doc, codec, CODEC) &&
+#else
     return (xiaotai_json_equals(doc, codec, CODEC) || xiaotai_json_equals(doc, codec, ALIAS)) &&
+#endif
            xiaotai_json_int(doc, xiaotai_json_get(doc, index, "sample_rate"), &rate) == XIAOTAI_OK && rate == RATE &&
            xiaotai_json_int(doc, xiaotai_json_get(doc, index, "channels"), &channels) == XIAOTAI_OK && channels == 1;
 }
@@ -617,8 +626,8 @@ void xiaotai_ai_wire_read(const char *text, size_t size, const char *request_id,
             const int session = result >= 0 ? xiaotai_json_get(&doc, result, "session_id") : -1;
             const bool named = session >= 0 && doc.tokens[session].type == XIAOTAI_JSON_STRING &&
                                doc.tokens[session].end > doc.tokens[session].start + 2U;
-            out->kind = named && g711(&doc, xiaotai_json_get(&doc, result, "input_audio")) &&
-                                g711(&doc, xiaotai_json_get(&doc, result, "output_audio"))
+            out->kind = named && accepted_audio(&doc, xiaotai_json_get(&doc, result, "input_audio")) &&
+                                accepted_audio(&doc, xiaotai_json_get(&doc, result, "output_audio"))
                             ? XIAOTAI_AI_WIRE_ACCEPTED
                             : XIAOTAI_AI_WIRE_UNSUPPORTED;
         }

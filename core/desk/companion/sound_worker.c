@@ -1,0 +1,124 @@
+// SPDX-License-Identifier: MIT
+/* The framework owner never performs HTTP. The worker borrows the cloud
+ * session only to open a request and owns the detached reply until joined. */
+#include "sound_results.h"
+#include "xiaotai/identity.h"
+#include "xiaotai/port/os.h"
+#include <stdatomic.h>
+#include <string.h>
+
+static struct {
+    xiaotai_cloud_service_session *session;
+    sound_reply_t reply;
+    _Atomic(xiaotai_cloud_recognition_request *) handle;
+    atomic_bool done, cancel, canceling, cancel_sent;
+    bool busy;
+} work;
+
+/* A stop can race publication or be repeated by consent and playback
+ * teardown. Publish the intent first and notify a live request only once. */
+static void cancel_once(xiaotai_cloud_recognition_request *r)
+{
+    if (r && !atomic_exchange(&work.cancel_sent, true))
+        (void)xiaotai_cloud_recognition_cancel(r, work.reply.query.id);
+}
+
+static void run(void *unused)
+{
+    (void)unused;
+    sound_reply_t *p = &work.reply;
+    const xiaotai_cloud_recognition_query *q = &p->query;
+    xiaotai_cloud_recognition_request *r = NULL;
+    xiaotai_err_t rc = XIAOTAI_ERR_INVALID_STATE;
+    if (!atomic_load(&work.cancel) && xiaotai_identity_generation() == q->id.epoch)
+        rc = xiaotai_cloud_recognition_open(work.session, q, &r);
+    if (!rc) {
+        atomic_store(&work.handle, r);
+        if (atomic_load(&work.cancel) || xiaotai_identity_generation() != q->id.epoch) cancel_once(r);
+        rc = xiaotai_cloud_recognition_execute(r, p->pcm.data, p->pcm.size, 15000);
+        /* Unpublish before reading or destroying the request. If the owner
+         * has already observed this handle, let its cancel finish first. */
+        atomic_store(&work.handle, NULL);
+        while (atomic_load(&work.canceling)) xiaotai_delay_ms(1);
+        xiaotai_err_t status = xiaotai_cloud_recognition_read(r, &p->info);
+        if (!rc) rc = status ? status : p->info.error;
+        if (!rc && !atomic_load(&work.cancel)) {
+            if (q->op == XIAOTAI_RECOGNITION_SPEECH)
+                rc = xiaotai_cloud_recognition_take_audio(r, &p->wav.data, &p->wav.size);
+            else if (q->op != XIAOTAI_RECOGNITION_CONFIG)
+                rc = sound_read_rows(r, p->info.result_count, &p->rows);
+        }
+        xiaotai_err_t closed = xiaotai_cloud_recognition_close(&r);
+        if (!rc) rc = closed;
+    }
+    p->rc = rc;
+    atomic_store(&work.done, true);
+    xiaotai_task_exit();
+}
+
+xiaotai_err_t sound_worker_start(xiaotai_cloud_service_session *session,
+                                 const xiaotai_cloud_recognition_query *query, unsigned slot, sound_bytes_t *pcm)
+{
+    if (work.busy) return XIAOTAI_ERR_BUSY;
+    if (!session || !query || !query->id.serial || !query->id.epoch) return XIAOTAI_ERR_INVALID_ARG;
+    work.reply = (sound_reply_t){.query = *query, .slot = slot};
+    if (pcm) work.reply.pcm = *pcm;
+    work.session = session;
+    atomic_store(&work.done, false);
+    atomic_store(&work.cancel, false);
+    atomic_store(&work.cancel_sent, false);
+    const xiaotai_task_config_t cfg = {.name = "live_sound",
+                                       .entry = run,
+                                       .stack_bytes = 65536,
+                                       .stack = XIAOTAI_MEM_BULK,
+                                       .priority = 3,
+                                       .core = XIAOTAI_CORE_ANY};
+    xiaotai_task_t task;
+    xiaotai_err_t rc = xiaotai_task_create(&cfg, &task);
+    if (rc) {
+        work.session = NULL;
+        memset(&work.reply, 0, sizeof work.reply);
+        return rc;
+    }
+    if (pcm) *pcm = (sound_bytes_t){0};
+    work.busy = true;
+    return XIAOTAI_OK;
+}
+
+void sound_worker_cancel(void)
+{
+    if (!work.busy) return;
+    atomic_store(&work.cancel, true);
+    atomic_store(&work.canceling, true);
+    xiaotai_cloud_recognition_request *r = atomic_load(&work.handle);
+    cancel_once(r);
+    atomic_store(&work.canceling, false);
+}
+
+bool sound_worker_take(sound_reply_t *out)
+{
+    if (!work.busy || !atomic_load(&work.done)) return false;
+    *out = work.reply;
+    out->canceled = atomic_load(&work.cancel);
+    memset(&work.reply, 0, sizeof work.reply);
+    work.busy = false;
+    work.session = NULL;
+    return true;
+}
+
+void sound_reply_dispose(sound_reply_t *p)
+{
+    sound_free_rows(p->rows);
+    sound_free_bytes(&p->pcm);
+    sound_free_bytes(&p->wav);
+    xiaotai_identity_wipe(p, sizeof *p);
+}
+
+void sound_worker_shutdown(void)
+{
+    if (!work.busy) return;
+    sound_worker_cancel();
+    sound_reply_t reply;
+    while (!sound_worker_take(&reply)) xiaotai_delay_ms(2);
+    sound_reply_dispose(&reply);
+}

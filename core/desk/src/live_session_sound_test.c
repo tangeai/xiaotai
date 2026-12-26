@@ -1,0 +1,309 @@
+// SPDX-License-Identifier: MIT
+/* Real owner, detached worker and result readers, with a scripted recognition
+ * service. No network, microphone, disk or access to a user account. */
+#include "live_session_internal.h"
+
+#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
+#include "live_watch.h"
+#include "sound_results.h"
+#include "xiaotai/identity.h"
+#include "xiaotai/port/mem.h"
+#include "xiaotai/port/os.h"
+#include "xiaotai/port/sys.h"
+#include <assert.h>
+#include <stdatomic.h>
+#include <stdio.h>
+#include <string.h>
+
+static live_state_t state;
+static uint32_t epoch = 7;
+static int64_t now = 1000000;
+static bool locked;
+static atomic_uint entered, finished;
+static atomic_bool reply, canceled, defer_cancel;
+static uint32_t opens, posts, cancels, closed;
+static char fixture, request_id[65];
+static xiaotai_cloud_recognition_query request;
+static xiaotai_cloud_recognition_info info;
+static live_watch_status_t path;
+static int16_t pcm[32000];
+static xiaotai_media_local_clip_t clip = {.ticket = 18, .samples = 32000, .pcm = pcm};
+
+live_state_t *live_state_ptr(void)
+{
+    return &state;
+}
+void live_lock_acquire(void)
+{
+    assert(!locked);
+    locked = true;
+}
+bool live_lock_try_acquire(void)
+{
+    if (locked) return false;
+    live_lock_acquire();
+    return true;
+}
+void live_lock_release(void)
+{
+    assert(locked);
+    locked = false;
+}
+void live_watch_relinquish_owner(void) {}
+uint32_t xiaotai_identity_generation(void)
+{
+    return epoch;
+}
+void xiaotai_identity_wipe(void *p, size_t n)
+{
+    memset(p, 0, n);
+}
+uint32_t xiaotai_random(void)
+{
+    return clip.ticket;
+}
+int64_t __wrap_xiaotai_time_us(void)
+{
+    return now;
+}
+void __real_xiaotai_task_exit(void) __attribute__((noreturn));
+void __wrap_xiaotai_task_exit(void)
+{
+    atomic_fetch_add(&finished, 1);
+    __real_xiaotai_task_exit();
+}
+
+xiaotai_err_t xiaotai_cloud_recognition_open(xiaotai_cloud_service_session *cs,
+                                             const xiaotai_cloud_recognition_query *q,
+                                             xiaotai_cloud_recognition_request **handle)
+{
+    assert(cs == state.cloud_session && q->id.serial > request.id.serial && q->id.epoch == epoch);
+    ++opens;
+    request = *q;
+    *handle = (void *)&fixture;
+    atomic_store(&canceled, false);
+    return XIAOTAI_OK;
+}
+xiaotai_err_t xiaotai_cloud_recognition_execute(xiaotai_cloud_recognition_request *r, const void *data, size_t bytes,
+                                                uint32_t timeout)
+{
+    assert((void *)r == &fixture && timeout && timeout <= 15000);
+    if (request.op == XIAOTAI_RECOGNITION_SUBMIT) {
+        assert(bytes == sizeof pcm && data != pcm && !memcmp(data, pcm, bytes));
+        assert(request.config_revision == 9 && *request.request_id);
+        if (!posts)
+            memcpy(request_id, request.request_id, sizeof request_id);
+        else if (posts == 1)
+            assert(!strcmp(request_id, request.request_id));
+        ++posts;
+    } else {
+        assert(!data && !bytes);
+        if (request.op == XIAOTAI_RECOGNITION_STATUS) assert(!strcmp(request_id, request.request_id));
+    }
+    atomic_fetch_add(&entered, 1);
+    for (int i = 0; !atomic_load(&reply) && !atomic_load(&canceled); i++) {
+        assert(i < 3000);
+        xiaotai_delay_ms(1);
+    }
+    /* Detach notification from transport completion. The caller must be
+     * able to revoke consent without waiting for a blocked HTTP worker. */
+    for (int i = 0; atomic_load(&defer_cancel); ++i) {
+        assert(i < 3000);
+        xiaotai_delay_ms(1);
+    }
+    atomic_store(&reply, false);
+    return atomic_load(&canceled) ? XIAOTAI_ERR_INVALID_STATE : XIAOTAI_OK;
+}
+xiaotai_err_t xiaotai_cloud_recognition_cancel(xiaotai_cloud_recognition_request *r, xiaotai_cloud_recognition_id id)
+{
+    assert((void *)r == &fixture && id.epoch == request.id.epoch && id.serial == request.id.serial);
+    ++cancels;
+    atomic_store(&canceled, true);
+    return XIAOTAI_OK;
+}
+xiaotai_err_t xiaotai_cloud_recognition_read(const xiaotai_cloud_recognition_request *r,
+                                             xiaotai_cloud_recognition_info *v)
+{
+    assert((const void *)r == &fixture);
+    *v = info;
+    return XIAOTAI_OK;
+}
+xiaotai_err_t xiaotai_cloud_recognition_result_at(const xiaotai_cloud_recognition_request *r, uint32_t i,
+                                                  xiaotai_cloud_recognition_result *out)
+{
+    assert((const void *)r == &fixture && i < info.result_count);
+    *out = (xiaotai_cloud_recognition_result){
+        .has_result = true, .state = XIAOTAI_RECOGNITION_SUCCEEDED, .speech = XIAOTAI_RECOGNITION_SPEECH_READY};
+    /* A later status may sort the same two results differently. */
+    const bool second = info.status_revision == 12 ? i == 0 : i == 1;
+    strcpy(out->item_id, second ? "second" : "first");
+    return XIAOTAI_OK;
+}
+xiaotai_err_t xiaotai_cloud_recognition_read_text(const xiaotai_cloud_recognition_request *r,
+                                                  xiaotai_cloud_recognition_text f, uint32_t i, uint32_t label,
+                                                  char *dst, size_t cap, size_t *needed)
+{
+    assert((const void *)r == &fixture && i < info.result_count && !label);
+    const char *s = f == XIAOTAI_RECOGNITION_SUMMARY ? "wind" : "";
+    *needed = strlen(s) + 1;
+    if (!dst || cap < *needed) return XIAOTAI_ERR_INVALID_SIZE;
+    memcpy(dst, s, *needed);
+    return XIAOTAI_OK;
+}
+xiaotai_err_t xiaotai_cloud_recognition_take_audio(xiaotai_cloud_recognition_request *r, uint8_t **wav,
+                                                   size_t *bytes)
+{
+    assert((void *)r == &fixture);
+    *wav = xiaotai_mem_calloc(XIAOTAI_MEM_BULK, 1, 42);
+    *bytes = 42;
+    return *wav ? XIAOTAI_OK : XIAOTAI_ERR_NO_MEM;
+}
+xiaotai_err_t xiaotai_cloud_recognition_close(xiaotai_cloud_recognition_request **r)
+{
+    assert((void *)*r == &fixture);
+    ++closed;
+    *r = NULL;
+    return XIAOTAI_OK;
+}
+
+static void await_count(atomic_uint *p, unsigned n)
+{
+    for (unsigned i = 0; atomic_load(p) < n; ++i) {
+        assert(i < 3000);
+        xiaotai_delay_ms(1);
+    }
+    assert(atomic_load(p) == n);
+}
+static void tick(bool admitted)
+{
+    path.config = (live_watch_config_t){0};
+    live_sound_tick_owner(admitted, &path.config);
+    live_sound_publish_owner(&path, admitted);
+}
+static unsigned step;
+static void expect(xiaotai_cloud_recognition_op op)
+{
+    await_count(&entered, ++step);
+    assert(request.op == op);
+}
+static void answer(xiaotai_cloud_recognition_info result)
+{
+    info = result;
+    atomic_store(&reply, true);
+    await_count(&finished, step);
+    tick(true);
+}
+static void policy(void)
+{
+    expect(XIAOTAI_RECOGNITION_CONFIG);
+    answer((xiaotai_cloud_recognition_info){
+        .config_revision = 9, .cap_samples = 64000, .effective_enabled = true, .monthly_limit = 6, .used = 2});
+    assert(state.sound.remaining == 4 && state.sound.enabled && path.config.samples == 64000);
+}
+
+int main(void)
+{
+    state.registered = true;
+    state.snap.binding.state = XIAOTAI_UI_BOUND;
+    state.snap.online = true;
+    state.cloud_session = (void *)&fixture;
+    live_sound_init_owner(false, false, 30);
+    tick(true);
+    assert(!path.config.samples && !state.sound.enabled && !state.sound.requested);
+    xiaotai_ui_request_t control = {
+        .action = XIAOTAI_UI_SOUND_CONTROL, .muted = XIAOTAI_UI_SOUND_ENABLE, .value = 1};
+    live_sound_control_owner(&control);
+    tick(true);
+    policy();
+    pcm[10] = -12;
+    live_sound_submit_owner(&clip);
+    tick(true);
+    expect(XIAOTAI_RECOGNITION_SUBMIT);
+    answer((xiaotai_cloud_recognition_info){.started = true, .error = XIAOTAI_ERR_TIMEOUT});
+    assert(posts == 1 && state.sound.pending == 1);
+    for (unsigned i = 0; i < 2; i++) {
+        now += 3100000;
+        tick(true);
+        expect(XIAOTAI_RECOGNITION_STATUS);
+        answer(
+            (xiaotai_cloud_recognition_info){.started = true, .http_status = 404, .error = XIAOTAI_ERR_NOT_FOUND});
+        assert(posts == 1);
+    }
+    now += 3100000;
+    tick(true);
+    expect(XIAOTAI_RECOGNITION_SUBMIT);
+    assert(posts == 2);
+    answer((xiaotai_cloud_recognition_info){.started = true, .status_revision = 11, .result_count = 2});
+    uint64_t revision = state.sound.results_revision;
+    assert(revision && state.sound.count == 2 && state.sound.pending == 0);
+    xiaotai_ui_sound_text_t text;
+    assert(!xiaotai_ui_sound_text(revision, 1, XIAOTAI_UI_SOUND_SUMMARY, 0, 0, &text) && !strcmp(text.text, "wind"));
+    control.muted = XIAOTAI_UI_SOUND_REPLAY;
+    control.generation = revision;
+    assert(live_sound_check_locked(&control) == XIAOTAI_ERR_NOT_ALLOWED);
+    control.muted = XIAOTAI_UI_SOUND_SPEECH;
+    live_sound_control_owner(&control);
+    tick(true);
+    control.muted = XIAOTAI_UI_SOUND_REPLAY;
+    assert(!live_sound_check_locked(&control));
+    live_sound_control_owner(&control);
+    tick(true);
+    expect(XIAOTAI_RECOGNITION_SPEECH);
+    assert(!strcmp(request.item_id, "second"));
+    answer((xiaotai_cloud_recognition_info){.started = true});
+    assert(live_sound_playback_owner());
+    tick(false);
+    assert(!live_sound_playback_owner() && !path.config.samples);
+    now += 2100000;
+    tick(true);
+    expect(XIAOTAI_RECOGNITION_STATUS);
+    answer((xiaotai_cloud_recognition_info){.started = true, .status_revision = 12, .result_count = 2});
+    assert(state.sound.results_revision != revision &&
+           live_sound_check_locked(&control) == XIAOTAI_ERR_INVALID_STATE);
+    expect(XIAOTAI_RECOGNITION_SPEECH);
+    assert(!strcmp(request.item_id, "first"));
+    control.muted = XIAOTAI_UI_SOUND_ENABLE;
+    control.value = 0;
+    live_sound_control_owner(&control);
+    await_count(&finished, step);
+    tick(true);
+    assert(!state.sound.enabled && !state.sound.count && !state.sound.active && !state.sound.pending);
+    assert(!live_sound_playback_owner() && cancels == 1);
+
+    control.value = 1;
+    live_sound_control_owner(&control);
+    tick(true);
+    policy();
+    clip.ticket++;
+    live_sound_submit_owner(&clip);
+    tick(true);
+    expect(XIAOTAI_RECOGNITION_SUBMIT);
+    state.snap.online = false;
+    tick(true);
+    await_count(&finished, step);
+    tick(true);
+    assert(!state.sound.active && !state.sound.pending && !state.sound.results_revision && cancels == 2);
+    state.snap.online = true;
+    tick(true);
+    policy();
+    ++clip.ticket;
+    live_sound_submit_owner(&clip);
+    tick(true);
+    expect(XIAOTAI_RECOGNITION_SUBMIT);
+    ++epoch;
+    atomic_store(&defer_cancel, true);
+    live_sound_revoke_owner();
+    tick(true);
+    assert(!state.sound.count && !state.sound.requested && !state.sound.pending);
+    assert(atomic_load(&finished) == step - 1 && !path.config.samples);
+    atomic_store(&defer_cancel, false);
+    await_count(&finished, step);
+    tick(true);
+    assert(cancels == 3 && !state.sound.enabled && !state.sound.count && !state.sound.pending);
+    assert(!path.config.samples && !state.sound.requested && !state.sound.results_revision);
+    live_sound_reset_owner();
+    assert(!locked && opens == closed && opens == step);
+    puts("sound owner, worker cancellation and idempotent status recovery passed");
+    return 0;
+}
+#endif /* XIAOTAI_LIVE_LOCAL_UI */

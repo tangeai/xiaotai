@@ -20,7 +20,12 @@
 #define LIVE_MAX_RECENT_CALLS 16U
 #define LIVE_QUEUE_CAP 32U
 #define LIVE_AI_IO_CAP 6U
+#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
+/* Leave room for three declines even when a previous burst is draining. */
+#define LIVE_CALL_NOTICE_CAP 7U
+#else
 #define LIVE_CALL_NOTICE_CAP 4U
+#endif
 #define LIVE_AI_CONNECT_TIMEOUT_MS 20000U
 #define LIVE_AI_HANDSHAKE_TIMEOUT_MS 10000U
 #define LIVE_RTC_DRAIN_RETRY_MS 80U
@@ -96,9 +101,22 @@ typedef enum {
     LIVE_SYS_PENDING_FACTORY_RESET,
 } live_sys_pending_t;
 
+#if defined(XIAOTAI_LIVE_PACKET_AUDIO) && XIAOTAI_LIVE_PACKET_AUDIO
+typedef struct {
+    uint64_t call, rtc;
+    bool muted, off, busy, done, failed, sent_muted, sent_off;
+} live_inputs_t;
+
+#endif
 typedef enum {
     LIVE_AI_IO_NONE = 0,
     LIVE_CALL_INFO,
+#if defined(XIAOTAI_LIVE_PACKET_AUDIO) && XIAOTAI_LIVE_PACKET_AUDIO
+    LIVE_CALL_INPUTS,
+#endif
+#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
+    LIVE_LOCAL_MEDIA,
+#endif
     LIVE_CALL_SUBSCRIBE,
     LIVE_ROOM_COMMAND,
     LIVE_ROOM_LEAVE,
@@ -163,7 +181,10 @@ typedef struct {
     uint32_t word;
     size_t payload_len;
     union {
-        uint8_t payload[XIAOTAI_AI_WIRE_REQUEST_MAX];
+    #if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
+    bool interrupt;
+#endif
+    uint8_t payload[XIAOTAI_AI_WIRE_REQUEST_MAX];
         struct {
             char peer_id[65];
             char call_room[64];
@@ -242,6 +263,21 @@ typedef struct {
     xiaotai_ui_snapshot_t snap;
     xiaotai_ui_settings_view_t settings_view;
     xiaotai_ui_network_view_t network_view;
+#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
+#if defined(XIAOTAI_LIVE_PACKET_AUDIO) && XIAOTAI_LIVE_PACKET_AUDIO
+    live_inputs_t inputs;
+#endif
+    xiaotai_ui_wifi_view_t station;
+    xiaotai_ui_local_revisions_t local_revisions;
+    uint64_t local_media_next;
+    bool station_dirty;
+    xiaotai_ui_wake_view_t wake;
+    xiaotai_ui_observation_view_t observation;
+    xiaotai_ui_sound_view_t sound;
+    /* One secret slot per station, not one password per normal queue item. */
+    bool profile_pending, local_stopping, local_tick_pending;
+    xiaotai_ui_wifi_profile_t station_profile;
+#endif
     xiaotai_ui_diag_view_t diag_view;
     xiaotai_ui_recent_call_t recent_calls[LIVE_MAX_RECENT_CALLS];
     int64_t bind_deadline_us;
@@ -382,6 +418,12 @@ typedef struct {
     bool ai_caption_open;
     bool ai_caption_cut;
     bool ai_round_started;
+#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
+    int64_t ai_drain_deadline;
+    bool ai_await_begin;
+    size_t ai_interrupt_size;
+    uint8_t ai_interrupt_packet[XIAOTAI_AI_WIRE_REQUEST_MAX];
+#endif
     uint32_t ai_connect_timer_id;
     uint64_t ai_connect_timer_gen;
     uint32_t ai_connect_timeout_ms;
