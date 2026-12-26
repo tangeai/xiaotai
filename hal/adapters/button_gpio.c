@@ -28,6 +28,8 @@ typedef struct {
     xiaotai_button_gpio_config_t config;
     const xiaotai_gpio_ops_t *gpio;
     xiaotai_gpio_t *pin;
+    /* Serialize the pin and its sampled state with out-of-engine diagnostics. */
+    xiaotai_mutex_t lock;
     bool open;
     bool sampled;
     bool stable;
@@ -59,6 +61,7 @@ void xiaotai_button_gpio_test_reset(void)
         if (s_buttons[i].gpio && s_buttons[i].pin && s_buttons[i].gpio->close) {
             (void)s_buttons[i].gpio->close(s_buttons[i].pin);
         }
+        xiaotai_mutex_deinit(&s_buttons[i].lock);
     }
     memset(s_buttons, 0, sizeof(s_buttons));
     s_count = 0U;
@@ -119,16 +122,17 @@ static void try_first_sample(button_t *b)
 static xiaotai_err_t open_button(void *self)
 {
     button_t *b = (button_t *)self;
+    if (!xiaotai_mutex_lock(&b->lock, XIAOTAI_WAIT_FOREVER)) return XIAOTAI_ERR_INVALID_STATE;
     b->open = true;
     b->sampled = false;
     b->armed = false;
     try_first_sample(b);
+    xiaotai_mutex_unlock(&b->lock);
     return XIAOTAI_OK;
 }
 
-static uint32_t poll_button(void *self)
+static uint32_t poll_locked(button_t *b)
 {
-    button_t *b = (button_t *)self;
     if (!b->open) return 0U;
     if (!b->sampled) {
         try_first_sample(b);
@@ -160,6 +164,17 @@ static uint32_t poll_button(void *self)
     return pressed ? XIAOTAI_INPUT_PRESSED : XIAOTAI_INPUT_RELEASED;
 }
 
+static uint32_t poll_button(void *self)
+{
+    button_t *b = self;
+    /* Bound contention to one read timeout. A missed poll leaves the
+     * debounce clock at the last sample, just like a late engine tick. */
+    if (!xiaotai_mutex_lock(&b->lock, BUTTON_GPIO_READ_TIMEOUT_MS)) return 0U;
+    const uint32_t events = poll_locked(b);
+    xiaotai_mutex_unlock(&b->lock);
+    return events;
+}
+
 xiaotai_err_t xiaotai_button_gpio_create(const xiaotai_button_gpio_config_t *config,
                                          const xiaotai_input_t **input)
 {
@@ -178,17 +193,21 @@ xiaotai_err_t xiaotai_button_gpio_create(const xiaotai_button_gpio_config_t *con
     const xiaotai_gpio_ops_t *gpio = (const xiaotai_gpio_ops_t *)cap->ops;
     if (!gpio->open || !gpio->read || !gpio->close) return XIAOTAI_ERR_NOT_SUPPORTED;
 
+    button_t *b = &s_buttons[s_count];
+    memset(b, 0, sizeof(*b));
+    const xiaotai_err_t err = xiaotai_mutex_init(&b->lock);
+    if (err != XIAOTAI_OK) return err;
+
     const uint32_t direction = config->pullup ? XIAOTAI_GPIO_INPUT_PULL_UP : XIAOTAI_GPIO_INPUT_NO_PULL;
     xiaotai_gpio_t *handle = NULL;
     const xiaotai_err_t rc = gpio->open((uint32_t)config->pin, direction, 0U, BUTTON_GPIO_OPEN_TIMEOUT_MS, &handle);
-    if (rc != XIAOTAI_OK) {
+    if (rc != XIAOTAI_OK || !handle) {
         if (handle) (void)gpio->close(handle);
-        return rc;
+        xiaotai_mutex_deinit(&b->lock);
+        return rc != XIAOTAI_OK ? rc : XIAOTAI_FAIL;
     }
-    if (!handle) return XIAOTAI_FAIL;
 
-    button_t *b = &s_buttons[s_count++];
-    memset(b, 0, sizeof(*b));
+    ++s_count;
     b->config = *config;
     b->gpio = gpio;
     b->pin = handle;
@@ -209,24 +228,34 @@ xiaotai_err_t xiaotai_button_gpio_create(const xiaotai_button_gpio_config_t *con
 xiaotai_err_t xiaotai_button_gpio_pressed(const xiaotai_input_t *input, bool *pressed)
 {
     if (!input || !pressed || !input->self) return XIAOTAI_ERR_INVALID_ARG;
-    const button_t *b = (const button_t *)input->self;
-    const xiaotai_err_t err = read_pressed(b, pressed);
-    if (err == XIAOTAI_OK || !b->sampled) return err;
-    *pressed = b->stable;
-    return XIAOTAI_OK;
+    button_t *b = input->self;
+    if (!xiaotai_mutex_lock(&b->lock, 0U)) return XIAOTAI_ERR_BUSY;
+    xiaotai_err_t err = read_pressed(b, pressed);
+    if (err != XIAOTAI_OK && b->sampled) {
+        *pressed = b->stable;
+        err = XIAOTAI_OK;
+    }
+    xiaotai_mutex_unlock(&b->lock);
+    return err;
 }
 
 void xiaotai_button_gpio_report(const xiaotai_input_t *input, xiaotai_hal_write_fn_t write, void *ctx)
 {
     if (!input || !write || !input->self) return;
-    const button_t *b = (const button_t *)input->self;
+    button_t *b = input->self;
+    if (!xiaotai_mutex_lock(&b->lock, XIAOTAI_WAIT_FOREVER)) return;
     uint32_t level;
     const xiaotai_err_t err = b->gpio->read(b->pin, &level, BUTTON_GPIO_READ_TIMEOUT_MS);
+    const bool open = b->open;
+    const unsigned presses = b->presses;
+    const unsigned releases = b->releases;
+    xiaotai_mutex_unlock(&b->lock);
+
+    /* Configuration is immutable. The output callback may re-enter the driver. */
     const char *raw = err == XIAOTAI_OK ? (level ? "1" : "0") : "unknown";
     char line[128];
     snprintf(line, sizeof(line), "button %s on gpio %d (active %s): level %s, %s, %u presses %u releases",
              b->config.role, b->config.pin, b->config.active_low ? "low" : "high",
-             raw, b->open ? "open" : "closed",
-             (unsigned)b->presses, (unsigned)b->releases);
+             raw, open ? "open" : "closed", presses, releases);
     write(ctx, line);
 }
