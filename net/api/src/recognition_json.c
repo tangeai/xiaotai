@@ -236,7 +236,11 @@ static Field array_at(Field a, int index)
 
 static int text(char *out, size_t capacity, Field value, int required)
 {
-    if (value.type != XIAOTAI_JSON_STRING) return required ? -EPROTO : 0;
+    if (!required && (!value.type || value.type == XIAOTAI_JSON_NULL)) {
+        out[0] = 0;
+        return 0;
+    }
+    if (value.type != XIAOTAI_JSON_STRING) return -EPROTO;
     return xiaotai_json_view_string(&value, out, capacity, NULL) ? -E2BIG : 0;
 }
 
@@ -318,9 +322,10 @@ static int parse_config(Field data, RecReply *reply)
         uint64_t version;
         Field active = field(detail, "enabled");
         if (!number(detail, "scheme_version", &version) || version != s->version || !is_boolean(active) ||
-            text(s->name, sizeof(s->name), field(detail, "name"), 1) ||
             output_mode(field(detail, "output_mode"), &s->mode))
             return -EPROTO;
+        int rc = text(s->name, sizeof(s->name), field(detail, "name"), 1);
+        if (rc) return rc;
         if (active.type != XIAOTAI_JSON_TRUE) disabled = true;
         if (s->mode != XIAOTAI_RECOGNITION_AUDIO) cfg.text_capable = true;
     }
@@ -437,7 +442,7 @@ static int parse_row(RecRow *row, Field obj, char *scratch)
     if (!READ(item->item_id, obj, "item_id") || !rec_key(item->item_id) ||
         !READ(item->scheme.id, obj, "scheme_id") || !rec_key(item->scheme.id) || !number(obj, "order", &order) ||
         !order || order > UINT32_MAX || !number(obj, "scheme_version", &item->scheme.version) ||
-        !item->scheme.version || text(item->scheme.name, sizeof(item->scheme.name), field(obj, "scheme_name"), 0) ||
+        !item->scheme.version ||
         output_mode(field(obj, "output_mode"), &item->scheme.mode) || state(field(obj, "status"), &item->state) ||
         speech_state(field(speech, "status"), &item->speech))
         return -EPROTO;
@@ -448,7 +453,8 @@ static int parse_row(RecRow *row, Field obj, char *scratch)
         !audio_field(speech, "channels", 1, 2, &item->speech_channels))
         return -EPROTO;
     item->order = (uint32_t)order;
-    int rc = save_text(&row->error, field(obj, "error"), scratch, 512, false);
+    int rc = text(item->scheme.name, sizeof(item->scheme.name), field(obj, "scheme_name"), 0);
+    if (!rc) rc = save_text(&row->error, field(obj, "error"), scratch, 512, false);
     if (!rc) rc = save_text(&row->speech_error, field(speech, "error"), scratch, 512, false);
     if (rc || !result.type || result.type == XIAOTAI_JSON_NULL) return rc;
     if (result.type != XIAOTAI_JSON_OBJECT || !is_boolean(field(result, "alarm"))) return -EPROTO;

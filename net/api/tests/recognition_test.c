@@ -82,6 +82,8 @@ static void basics(void)
     data.services.services[0] = (xiaotai_service_t){"recognition", "ftp://service.test"};
     data.services.count = 1;
     assert(xiaotai_cloud_recognition_open(&session, &q, &r) == XIAOTAI_ERR_INVALID_RESPONSE);
+    data.services.services[0] = (xiaotai_service_t){"recognition", "http://@service.test"};
+    assert(xiaotai_cloud_recognition_open(&session, &q, &r) == XIAOTAI_ERR_INVALID_RESPONSE && !r);
     const char discovery[] =
         "{\"recognition-srv\":\"https://service.test/\",\"device-srv\":\"https://device.test/\","
         "\"mqtt-srv\":\"mqtts://broker.test:8883\"}";
@@ -95,6 +97,10 @@ static void basics(void)
     assert(xiaotai_cloud_recognition_open(&session, &q, &r) == XIAOTAI_ERR_BUSY && !r);
     atomic_store(&session.gate, 0);
     strcpy(data.token, "local-example\n");
+    assert(xiaotai_cloud_recognition_open(&session, &q, &r) == XIAOTAI_ERR_INVALID_RESPONSE && !r);
+    strcpy(data.token, "example\001token");
+    assert(xiaotai_cloud_recognition_open(&session, &q, &r) == XIAOTAI_ERR_INVALID_RESPONSE && !r);
+    strcpy(data.token, "example\177token");
     assert(xiaotai_cloud_recognition_open(&session, &q, &r) == XIAOTAI_ERR_INVALID_RESPONSE && !r);
     strcpy(data.token, "local-example");
     q.op = XIAOTAI_RECOGNITION_SPEECH;
@@ -118,7 +124,9 @@ static void basics(void)
     assert(xiaotai_cloud_recognition_execute(r, pcm, sizeof(pcm), 1000) == XIAOTAI_ERR_INVALID_ARG);
     body = config;
     expected = "https://service.test/v1/recognition/config";
-    assert(!xiaotai_cloud_recognition_execute(r, NULL, 0, 1000));
+    assert(xiaotai_cloud_recognition_execute(r, NULL, 0, 600001) == XIAOTAI_ERR_INVALID_ARG);
+    assert(xiaotai_cloud_recognition_read(r, &info) == XIAOTAI_ERR_INVALID_STATE);
+    assert(!xiaotai_cloud_recognition_execute(r, NULL, 0, 600000));
     assert(!xiaotai_cloud_recognition_cancel(r, key));
     assert(!xiaotai_cloud_recognition_read(r, &info));
     assert(info.id.epoch == key.epoch && info.id.serial == key.serial);
@@ -288,6 +296,115 @@ static void responses(void)
     }
 }
 
+#if defined(REC_LINK_WRAP)
+#include "../src/recognition_internal.h"
+/* Stop in the old race window: parsing is done but execute has not yet
+ * published the completed result. No sleeps or timing assumptions. */
+static Request *late_cancel;
+static unsigned late_calls;
+int __real_rec_parse_response(const char *, size_t, const char *, const char *, RecReply *);
+static void *cancel_late(void *r)
+{
+    assert(!xiaotai_cloud_recognition_cancel(r, key));
+    return NULL;
+}
+
+int __wrap_rec_parse_response(const char *src, size_t len, const char *device, const char *id, RecReply *out)
+{
+    int rc = __real_rec_parse_response(src, len, device, id, out);
+    if (late_cancel) {
+        pthread_t thread;
+        assert(!rc);
+        assert(!pthread_create(&thread, NULL, cancel_late, late_cancel));
+        assert(!pthread_join(thread, NULL));
+        ++late_calls;
+    }
+    return rc;
+}
+
+static void cancel_after_transfer(void)
+{
+    int64_t before = xiaotai_mem_host_outstanding();
+    Query q = {.id = key, .op = XIAOTAI_RECOGNITION_STATUS, .request_id = "order_9"};
+    expected = "https://service.test/v1/recognition/requests/order_9";
+    body = task;
+    Request *r = NULL;
+    assert(!xiaotai_cloud_recognition_open(&session, &q, &r));
+    late_cancel = r;
+    xiaotai_err_t rc = xiaotai_cloud_recognition_execute(r, NULL, 0, 30000);
+    late_cancel = NULL;
+    assert(!rc && late_calls == 1);
+    xiaotai_cloud_recognition_info info;
+    assert(!xiaotai_cloud_recognition_read(r, &info) && !info.error && info.result_count == 2);
+    xiaotai_cloud_recognition_result item;
+    assert(!xiaotai_cloud_recognition_result_at(r, 0, &item) && !strcmp(item.item_id, "a"));
+    assert(!xiaotai_cloud_recognition_close(&r));
+    assert(xiaotai_mem_host_outstanding() == before);
+}
+#endif
+
+static void replace_field(char *dst, size_t bytes, const char *source, const char *match, const char *value)
+{
+    const char *pos = strstr(source, match);
+    assert(pos && source != dst);
+    int n = snprintf(dst, bytes, "%.*s%s%s", (int)(pos - source), source, value, pos + strlen(match));
+    assert(n > 0 && (size_t)n < bytes);
+}
+
+static void names_and_policy(void)
+{
+    char json[2048], other[2048];
+    const char long_name[] = "\"0123456789012345678901234567890123456789012345678901234567890123"
+                             "0123456789012345678901234567890123456789012345678901234567890123\"";
+    const char *const names[] = {"null", "42", "{}", "[]", "false", long_name};
+    Query q = {.id = key, .op = XIAOTAI_RECOGNITION_STATUS, .request_id = "order_9"};
+    expected = "https://service.test/v1/recognition/requests/order_9";
+    for (size_t i = 0; i < sizeof(names) / sizeof(*names); ++i) {
+        int n = snprintf(other, sizeof(other), "\"scheme_name\":%s,\"scheme_id\"", names[i]);
+        assert(n > 0 && (size_t)n < sizeof(other));
+        replace_field(json, sizeof(json), task, "\"scheme_id\"", other);
+        Request *r = NULL;
+        body = json;
+        assert(!xiaotai_cloud_recognition_open(&session, &q, &r));
+        xiaotai_err_t expected_rc = !i ? XIAOTAI_OK : names[i] == long_name ? XIAOTAI_ERR_INVALID_SIZE :
+                                                                               XIAOTAI_ERR_INVALID_RESPONSE;
+        assert(xiaotai_cloud_recognition_execute(r, NULL, 0, 5000) == expected_rc);
+        xiaotai_cloud_recognition_info info;
+        assert(!xiaotai_cloud_recognition_read(r, &info) && info.error == expected_rc);
+        if (expected_rc) assert(!info.terminal && !info.result_count && !info.status_revision && !info.state);
+        assert(!xiaotai_cloud_recognition_close(&r));
+    }
+    q = (Query){.id = key, .op = XIAOTAI_RECOGNITION_CONFIG};
+    expected = "https://service.test/v1/recognition/config";
+    const struct {
+        const char *match, *value, *reason;
+    } rows[] = {
+        {"\"enabled\":true,", "\"enabled\":false,", "disabled"},
+        {"\"allowed\":true", "\"allowed\":false", "denied"},
+        {"\"enabled\":true}", "\"enabled\":false}", "scheme_disabled"},
+        {"\"used\":5", "\"used\":17", "quota"},
+        {"\"used\":5", "\"used\":5", "unavailable"},
+        {"\"Bell\"", long_name, NULL},
+    };
+    replace_field(other, sizeof(other), config, "\"effective_enabled\":true", "\"effective_enabled\":false");
+    for (size_t i = 0; i < sizeof(rows) / sizeof(*rows); ++i) {
+        Request *r = NULL;
+        replace_field(json, sizeof(json), other, rows[i].match, rows[i].value);
+        body = json;
+        assert(!xiaotai_cloud_recognition_open(&session, &q, &r));
+        xiaotai_err_t rc = xiaotai_cloud_recognition_execute(r, NULL, 0, 5000);
+        if (rows[i].reason) {
+            char why[64];
+            size_t n;
+            assert(!rc && !xiaotai_cloud_recognition_read_text(r, XIAOTAI_RECOGNITION_REASON, 0, 0, why,
+                                                               sizeof(why), &n));
+            assert(!strcmp(why, rows[i].reason));
+        } else assert(rc == XIAOTAI_ERR_INVALID_SIZE);
+        assert(!xiaotai_cloud_recognition_close(&r));
+    }
+    body = NULL;
+}
+
 int main(void)
 {
     int64_t before = xiaotai_mem_host_outstanding();
@@ -295,6 +412,10 @@ int main(void)
     http_status = 200;
     basics();
     cancelling();
+#if defined(REC_LINK_WRAP)
+    cancel_after_transfer();
+#endif
+    names_and_policy();
     responses();
     xiaotai_http_host_set_responder(NULL, NULL, false);
     assert(xiaotai_mem_host_outstanding() == before);

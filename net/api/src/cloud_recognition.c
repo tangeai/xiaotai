@@ -57,6 +57,25 @@ static xiaotai_err_t validate(const Query *q)
     return XIAOTAI_OK;
 }
 
+static bool token_ok(const char *token, size_t capacity)
+{
+    for (size_t i = 0; i < capacity; ++i) {
+        unsigned char c = (unsigned char)token[i];
+        if (!c) return i != 0;
+        if (c < 0x20u || c == 0x7fu) return false;
+    }
+    return false;
+}
+
+static bool recognition_origin(const char *url)
+{
+    if (strncmp(url, "http://", 7)) return false;
+    /* The legacy endpoint grammar allows an empty userinfo component.
+     * Reject it here without changing discovery for other services. */
+    const char *host = url + 7;
+    return *host && *host != '/' && !memchr(host, '@', strcspn(host, "/"));
+}
+
 xiaotai_err_t xiaotai_cloud_recognition_open(Session *s, const Query *query, Request **out)
 {
     if (!out) return XIAOTAI_ERR_INVALID_ARG;
@@ -69,7 +88,7 @@ xiaotai_err_t xiaotai_cloud_recognition_open(Session *s, const Query *query, Req
     const char *url = service(s, "recognition");
     if (!url || !url[0]) return cloud_leave(s, BUSINESS, XIAOTAI_ERR_NOT_SUPPORTED);
     if (!s->data->device[0] || !memchr(s->data->device, 0, sizeof(s->data->device)) ||
-        !memchr(s->data->token, 0, sizeof(s->data->token)) || strpbrk(s->data->token, "\r\n"))
+        !token_ok(s->data->token, sizeof(s->data->token)))
         return cloud_leave(s, BUSINESS, XIAOTAI_ERR_INVALID_RESPONSE);
     Request *request = xiaotai_mem_calloc(XIAOTAI_MEM_INTERNAL, 1, sizeof(*request));
     if (!request) return cloud_leave(s, BUSINESS, XIAOTAI_ERR_NO_MEM);
@@ -82,7 +101,7 @@ xiaotai_err_t xiaotai_cloud_recognition_open(Session *s, const Query *query, Req
      * its validated authority, port and base path, but recognition always
      * requires TLS. Reserve the extra byte for the longer scheme. */
     if (xiaotai_endpoint_http(url, true, data->url + 1, sizeof(data->url) - 1) ||
-        strncmp(data->url + 1, "http://", 7)) {
+        !recognition_origin(data->url + 1)) {
         xiaotai_mem_free(data);
         xiaotai_mem_free(request);
         return cloud_leave(s, BUSINESS, XIAOTAI_ERR_INVALID_RESPONSE);
@@ -185,6 +204,13 @@ static xiaotai_err_t provide(void *ctx, uint8_t *dst, size_t capacity, size_t *s
     }
     return 0;
 }
+/* Exactly one winner. After this handoff, cancel cannot change the
+ * disposition of the response or straddle ownership of the WAV buffer. */
+static xiaotai_err_t finish_transfer(Request *r, xiaotai_err_t rc)
+{
+    return atomic_exchange(&r->phase, REC_FINISHING) == REC_CANCELLING ? XIAOTAI_ERR_INVALID_STATE : rc;
+}
+
 static xiaotai_err_t transmit(Request *r, const void *pcm, size_t bytes, uint32_t timeout_ms)
 {
     Storage *store = r->store;
@@ -197,12 +223,12 @@ static xiaotai_err_t transmit(Request *r, const void *pcm, size_t bytes, uint32_
     size_t base = strlen(store->url);
     int n = snprintf(store->url + base, sizeof(store->url) - base, "/v1/recognition/%s%s%s%s", suffix,
                      config || upload ? "" : q->request_id, speech ? "/audio/" : "", speech ? q->item_id : "");
-    if (n < 0 || (size_t)n >= sizeof(store->url) - base) return XIAOTAI_ERR_INVALID_SIZE;
+    if (n < 0 || (size_t)n >= sizeof(store->url) - base) return finish_transfer(r, XIAOTAI_ERR_INVALID_SIZE);
     Form *form = &store->form;
-    if (upload && multipart(form, q)) return XIAOTAI_ERR_INVALID_ARG;
+    if (upload && multipart(form, q)) return finish_transfer(r, XIAOTAI_ERR_INVALID_ARG);
     size_t capacity = speech ? XIAOTAI_RECOGNITION_WAV_BYTES_MAX : 256u * 1024;
     uint8_t *body = xiaotai_mem_alloc(XIAOTAI_MEM_BULK, capacity);
-    if (!body) return XIAOTAI_ERR_NO_MEM;
+    if (!body) return finish_transfer(r, XIAOTAI_ERR_NO_MEM);
     xiaotai_http_header_t headers[] = {{"Authorization", store->bearer},
                                        {"Accept", speech ? "audio/wav" : "application/json"},
                                        {"Content-Type", form->type}};
@@ -211,7 +237,8 @@ static xiaotai_err_t transmit(Request *r, const void *pcm, size_t bytes, uint32_
                                    .headers = headers,
                                    .header_count = upload ? 3 : 2,
                                    .timeout_ms = timeout_ms,
-                                   .io_timeout_ms = timeout_ms < 6000 ? timeout_ms : 6000,
+                                   /* Speech synthesis may use the entire remaining request budget. */
+                                   .io_timeout_ms = 0,
                                    .cancelled = cancelled,
                                    .cancel_ctx = r};
     if (upload) {
@@ -229,7 +256,8 @@ static xiaotai_err_t transmit(Request *r, const void *pcm, size_t bytes, uint32_
     reply->info.uploaded = atomic_load(&r->progress);
     reply->info.http_status = response.status;
     reply->info.started = reply->info.uploaded || response.stage >= XIAOTAI_HTTP_STAGE_SEND;
-    if (!rc && !cancelled(r)) {
+    rc = finish_transfer(r, rc);
+    if (!rc) {
         if (response.size > capacity) {
             rc = XIAOTAI_ERR_INVALID_SIZE;
         } else if (speech) {
@@ -259,7 +287,7 @@ static xiaotai_err_t transmit(Request *r, const void *pcm, size_t bytes, uint32_
 
 xiaotai_err_t xiaotai_cloud_recognition_execute(Request *r, const void *pcm, size_t bytes, uint32_t timeout_ms)
 {
-    if (!r || !timeout_ms || timeout_ms == UINT32_MAX) return XIAOTAI_ERR_INVALID_ARG;
+    if (!r || !timeout_ms || timeout_ms > 600000U) return XIAOTAI_ERR_INVALID_ARG;
     if (r->store->query.op == XIAOTAI_RECOGNITION_SUBMIT) {
         if (!pcm) return XIAOTAI_ERR_INVALID_ARG;
         if (bytes < 32000 || bytes > 1920000 || bytes % 2) return XIAOTAI_ERR_INVALID_SIZE;
@@ -269,7 +297,6 @@ xiaotai_err_t xiaotai_cloud_recognition_execute(Request *r, const void *pcm, siz
     xiaotai_err_t rc;
     if (atomic_compare_exchange_strong(&r->phase, &phase, REC_RUNNING)) {
         rc = transmit(r, pcm, bytes, timeout_ms);
-        if (atomic_exchange(&r->phase, REC_FINISHING) == REC_CANCELLING) rc = XIAOTAI_ERR_INVALID_STATE;
     } else if (phase == REC_PRE_CANCELLED && atomic_compare_exchange_strong(&r->phase, &phase, REC_FINISHING)) {
         rc = XIAOTAI_ERR_INVALID_STATE;
     } else
