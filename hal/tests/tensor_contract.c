@@ -12,9 +12,11 @@ template <class T> constexpr bool same_type<T, T> = true;
 typedef xiaotai_err_t (*open_fn)(uint32_t, xiaotai_hal_tensor_t **,
                                 xiaotai_hal_tensor_input_t *, xiaotai_hal_tensor_format_t *, uint32_t);
 typedef xiaotai_err_t (*run_fn)(xiaotai_hal_tensor_t *, const void **, uint32_t);
+typedef xiaotai_err_t (*reclaim_fn)(void);
 typedef xiaotai_err_t (*close_fn)(xiaotai_hal_tensor_t *);
 
 CHECK_TYPE(&xiaotai_hal_tensor_open, open_fn);
+CHECK_TYPE(&xiaotai_hal_tensor_reclaim, reclaim_fn);
 CHECK_TYPE(&xiaotai_hal_tensor_run, run_fn);
 CHECK_TYPE(&xiaotai_hal_tensor_close, close_fn);
 CHECK_TYPE(((xiaotai_hal_tensor_input_t *)0)->data, uint8_t *);

@@ -49,6 +49,14 @@ xiaotai_err_t xiaotai_hal_tensor_open(uint32_t endpoint, xiaotai_hal_tensor_t **
                                      xiaotai_hal_tensor_input_t *input,
                                      xiaotai_hal_tensor_format_t *outputs, uint32_t count);
 
+/* [engine] After a failed open with no handle, call on that same worker
+ * before fallback or exit. Retry only a pending internal rollback, once,
+ * without opening a provider. OK means this worker has no pending rollback
+ * (also when tensor support is disabled). On a provider close error return
+ * that error and retain the reservation. Retry here on the original worker.
+ * Never affects another worker or consumes a handle returned to a caller. */
+xiaotai_err_t xiaotai_hal_tensor_reclaim(void);
+
 /* [engine] Fill every input byte including padding before each call.
  * No allocations. Same count as open (otherwise INVALID_SIZE). On success
  * outputs receives count non-null read-only buffers matching the formats,
