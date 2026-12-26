@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
-/* Intercom room on the real framework with the call module (loopback RTC
- * backend) and the AI chat: join and leave, members, push to talk and the
+/* Intercom room on the real framework with the call module (offline
+ * simulator) and the AI chat: join and leave, members, push to talk and the
  * floor (another member talking refuses the press, collisions are counted),
  * the single audio lease (the AI cannot start in a room, a room cannot start
  * during an AI chat), the incoming call (Q4): while in the room it becomes a
@@ -144,7 +144,7 @@ static void do_member(void) { s_result = xiaotai_intercom_member(s_arg, s_flag);
 static void do_talk(void) { s_result = xiaotai_intercom_remote_talk(s_arg, s_flag); }
 static void do_ai(void) { s_result = xiaotai_ai_chat_listen(); }
 static void do_ai_stop(void) { xiaotai_ai_chat_stop(); }
-static void do_announce(void) { s_result = xiaotai_call_announce("caller", NULL, &s_session); }
+static void do_announce(void) { s_result = xiaotai_call_announce("caller", &s_session); }
 static void do_accept(void) { s_result = xiaotai_call_accept(s_session); }
 static void do_reject(void) { s_result = xiaotai_call_reject(s_session); }
 static void do_hangup(void) { s_result = xiaotai_call_hangup(s_session); }
@@ -528,12 +528,12 @@ int main(void)
     s_modules[1] = xiaotai_ai_chat_module();
     s_modules[2] = xiaotai_intercom_module();
     s_modules[3] = &RECORDER;
-    const xiaotai_call_config_t config = {.device_id = "dev"};
+    const xiaotai_call_config_t config = {0};
     CHECK(xiaotai_call_configure(&config) == XIAOTAI_OK);
     call_use_sim(&s_loop);
     CHECK(xiaotai_intercom_configure_cloud(NULL) == XIAOTAI_ERR_INVALID_ARG);
     const xiaotai_intercom_config_t room_config = {
-        .device_id = "dev", .audio_out = room_audio};
+        .audio_out = room_audio};
     CHECK(xiaotai_intercom_configure(&room_config) == XIAOTAI_OK);
     intercom_use_sim(&s_room_loop);
     CHECK(xiaotai_framework_start(&s_framework) == XIAOTAI_OK);

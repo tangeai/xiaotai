@@ -41,17 +41,9 @@
  *   intercom.ended  args.text: "left", "closed" or "system"; exactly one per
  *                   joined room
  *
- * Media (optional, xiaotai_intercom_configure()): the room's voice goes over
- * an RTC backend of its own (xiaotai/rtc_backend.h: the official package, or
- * the loopback of xiaotai/rtc_loopback.h), coded as core/call codes a call:
- * PCMA 8 kHz on the network, 16 kHz mono board frames here
- * (xiaotai/media.h). Joining dials the room (the room name is the peer) and
- * the media bridge opens when the link is up; while TALKING the microphone's
- * board frames go out with xiaotai_intercom_send_audio(), and what arrives
- * is decoded into audio_out. SUSPENDED closes the bridge (the call has the
- * microphone and the speaker; the link stays), the resume opens it again,
- * and leaving hangs the link up. Without a backend the room works without
- * media.
+ * Cloud rooms use the media pipeline. The offline simulator delivers
+ * 16 kHz mono audio through audio_out while the bridge is open.
+ * SUSPENDED closes the bridge until the room resumes.
  *
  * Tags as in xiaotai/framework.h: [glue], [owner]. */
 #include <stdbool.h>
@@ -60,7 +52,6 @@
 
 #include "xiaotai/framework.h"
 #include "xiaotai/port/err.h"
-#include "xiaotai/rtc_backend.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -75,23 +66,16 @@ extern "C" {
 #define XIAOTAI_INTERCOM_MEMBER_MAX 25U  /* with the terminator */
 #define XIAOTAI_INTERCOM_MEMBERS 8U      /* other members kept */
 #define XIAOTAI_INTERCOM_OUTBOX 8U
-#define XIAOTAI_INTERCOM_ID_MAX 65U   /* device id, with the terminator */
-/* While the room's RTC stack runs, a queuing backend is polled this often. */
-#define XIAOTAI_INTERCOM_POLL_MS 10U
 
 typedef struct {
-    /* The room's media link; the module owns its session. ops NULL: no media. */
-    xiaotai_rtc_backend_t backend;
-    const char *device_id; /* required with a backend; copied */
     /* [owner] What the room says, decoded: 16 kHz mono board frames, only
      * while the bridge is open (in the room, not SUSPENDED). May be NULL. */
     void (*audio_out)(void *ctx, const int16_t *pcm, size_t samples);
     void *audio_ctx;
 } xiaotai_intercom_config_t;
 
-/* [glue] Before xiaotai_framework_start(); NULL: no media.
- * XIAOTAI_ERR_INVALID_ARG: a backend without a mandatory op, or without a
- * device_id or with one too long; XIAOTAI_ERR_INVALID_STATE while running. */
+/* [glue] Copy offline options before framework start. NULL restores defaults.
+ * XIAOTAI_ERR_INVALID_STATE while running or already configured for cloud. */
 xiaotai_err_t xiaotai_intercom_configure(const xiaotai_intercom_config_t *config);
 
 struct xiaotai_cloud_service_session;
@@ -166,12 +150,11 @@ xiaotai_err_t xiaotai_intercom_member(const char *member, bool joined);
  * noted (shown when the room listens again). */
 xiaotai_err_t xiaotai_intercom_remote_talk(const char *member, bool talking);
 
-/* [owner] One microphone board frame (XIAOTAI_MEDIA_BOARD_FRAME samples,
+/* [owner] One offline microphone frame (XIAOTAI_MEDIA_BOARD_FRAME samples,
  * 16 kHz mono) while TALKING: encoded to one PCMA frame and sent to the room.
  * XIAOTAI_ERR_INVALID_STATE when not TALKING or the room's link is not up
  * (released, SUSPENDED: stop the microphone); XIAOTAI_ERR_INVALID_SIZE for
- * another length; XIAOTAI_ERR_BUSY when the stack's buffer is full (dropped,
- * counted). */
+ * another length. Cloud rooms use the media pipeline. */
 xiaotai_err_t xiaotai_intercom_send_audio(const int16_t *pcm, size_t samples);
 
 typedef struct {
@@ -190,13 +173,12 @@ typedef struct {
     uint32_t ended;          /* rooms ended (each end event) */
     uint32_t members_refused;
     uint32_t notices_retried, notices_lost;
-    /* Media (with a backend). */
+    /* Media. */
     bool linked;             /* the room's RTC link is up */
     uint32_t links, link_failures; /* links made; joins whose link could not be made or broke */
     uint32_t media_opens, media_closes;
     uint32_t frames_sent, frames_received; /* PCMA frames */
     uint32_t frames_dropped; /* not sent (stack busy or failed), or arrived while the bridge was closed */
-    uint32_t polled;         /* RTC upcalls delivered by the poll timer */
 } xiaotai_intercom_status_t;
 
 /* [owner] */

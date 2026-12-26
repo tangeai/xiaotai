@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
-/* AI chat on the real framework with the call module over the loopback RTC
- * backend: the states and their events (subtitles with their payload,
+/* AI chat on the real framework with the call module over the offline
+ * simulator: the states and their events (subtitles with their payload,
  * emotions), refused transitions, a user pause, and the call linkage (Q4):
  * a call arriving while the AI speaks becomes a notice and is not lost, the
  * AI keeps speaking; rejecting it leaves the AI as it was; answering it
@@ -117,7 +117,7 @@ static void do_say_bad_emotion(void) { s_result = xiaotai_ai_chat_say("Hi.", "a-
 static void do_pause(void) { s_result = xiaotai_ai_chat_pause(); }
 static void do_resume(void) { s_result = xiaotai_ai_chat_resume(); }
 static void do_stop(void) { xiaotai_ai_chat_stop(); }
-static void do_announce(void) { s_result = xiaotai_call_announce("peer", NULL, &s_session); }
+static void do_announce(void) { s_result = xiaotai_call_announce("peer", &s_session); }
 static void do_accept(void) { s_result = xiaotai_call_accept(s_session); }
 static void do_reject(void) { s_result = xiaotai_call_reject(s_session); }
 static void do_hangup(void) { s_result = xiaotai_call_hangup(s_session); }
@@ -320,7 +320,7 @@ int main(void)
     s_modules[0] = xiaotai_call_module();
     s_modules[1] = xiaotai_ai_chat_module();
     s_modules[2] = &RECORDER;
-    const xiaotai_call_config_t config = {.device_id = "dev"};
+    const xiaotai_call_config_t config = {0};
     CHECK(xiaotai_call_configure(&config) == XIAOTAI_OK);
     call_use_sim(&s_loop);
     CHECK(xiaotai_framework_start(&s_framework) == XIAOTAI_OK);

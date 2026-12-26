@@ -257,7 +257,7 @@ static void ring(const xiaotai_args_t *args, void *ctx)
     (void)args;
     (void)ctx;
     uint32_t session;
-    if (xiaotai_call_announce(XIAOTAI_DESK_PEER, NULL, &session) == XIAOTAI_ERR_BUSY)
+    if (xiaotai_call_announce(XIAOTAI_DESK_PEER, &session) == XIAOTAI_ERR_BUSY)
         say("已有通话，第二路来电回忙音");
 }
 
@@ -354,7 +354,7 @@ static void video(const xiaotai_args_t *args, void *ctx)
     (void)args;
     (void)ctx;
     const xiaotai_desk_heard_t before = s_heard;
-    xiaotai_call_video_t frame = {.codec = XIAOTAI_RTC_VIDEO_MJPEG, .key = true, .data = k_jpeg, .size = sizeof k_jpeg};
+    xiaotai_call_video_t frame = {.codec = XIAOTAI_VIDEO_MJPEG, .key = true, .data = k_jpeg, .size = sizeof k_jpeg};
     const xiaotai_err_t err = xiaotai_call_send_video(&frame);
     if (err == XIAOTAI_ERR_INVALID_STATE) {
         say("没有通话在讲，视频不通");
@@ -453,7 +453,7 @@ static void frame_call(const xiaotai_protocol_frame_t *frame)
     case XIAOTAI_PROTOCOL_CALL_INCOMING: {
         uint32_t session;
         caller(call->peer);
-        if (xiaotai_call_announce(call->peer, NULL, &session) == XIAOTAI_ERR_BUSY)
+        if (xiaotai_call_announce(call->peer, &session) == XIAOTAI_ERR_BUSY)
             say("已有通话，第二路来电回忙音");
         return;
     }
@@ -636,14 +636,13 @@ void xiaotai_desk_video_key_watch(xiaotai_desk_video_key_fn watcher, void *ctx)
 xiaotai_err_t xiaotai_desk_use_loopback(void)
 {
     const xiaotai_call_config_t config = {
-        .device_id = "desk",
         .ring_timeout_ms = XIAOTAI_DESK_RING_MS,
         .audio_out = heard,
         .video_out = video_seen,
         .video_key = video_key_asked,
     };
     const xiaotai_intercom_config_t room = {
-        .device_id = "desk", .audio_out = room_heard};
+        .audio_out = room_heard};
     const xiaotai_err_t err = xiaotai_call_configure(&config);
     if (err) return err;
     const xiaotai_err_t room_err = xiaotai_intercom_configure(&room);

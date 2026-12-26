@@ -47,7 +47,6 @@ API_SOURCES = [API / "src" / "api.c", API / "src" / "api_loopback.c"]
 OFFLINE_FLAG = "-DXIAOTAI_DESK_OFFLINE=1"
 BRIDGE = ROOT / "core" / "bridge"
 JSON = ROOT / "common" / "json"
-RTC = ROOT / "net" / "rtc"
 CONSOLE = ROOT / "app" / "desk_console"
 # 只读现场诊断控制台（common/at 里自成一体的那一个源文件，不带完整 AT 引擎）
 AT_INCLUDE = ROOT / "common" / "at" / "include"
@@ -59,7 +58,7 @@ PORT_HOST = ["os", "mem", "sys", "diag", "kv_memory", "clock", "digest", "scratc
 PORT_COMMON = ["clock_gate", "clock_ntp", "kv_worker", "log_gate", "log_store"]
 INCLUDES = [PORT / "include", PORT / "host" / "include", PORT / "common", PORT / "win32" / "include",
             ROOT / "common" / "json" / "include", FRAMEWORK / "include", FRAMEWORK / "internal",
-            RTC / "include", MEDIA / "include", CALL / "include", AI_CHAT / "include", INTERCOM / "include", PROTOCOL / "include",
+            MEDIA / "include", CALL / "include", AI_CHAT / "include", INTERCOM / "include", PROTOCOL / "include",
             CONTACTS / "include", API / "include", CLOUD / "include", DESK / "include", BRIDGE / "include", CONSOLE / "include", AT_INCLUDE,
             SAMPLE / "generated"]
 MANIFEST = SAMPLE / "manifest"
