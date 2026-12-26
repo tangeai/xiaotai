@@ -575,7 +575,7 @@ def standalone(board, board_path, product_path, root):
 
 
 def render(root: Path, board_path: Path, product_path: Path, *, tirtc=False,
-           variant: str | None = None) -> dict[str, bytes]:
+           variant: str | None = None, ota_identity: tuple[str, int] | None = None) -> dict[str, bytes]:
     physical_board, product, board, report, isolated = _validate_assembly(
         root, board_path, product_path, variant=variant, tirtc=tirtc)
     needs = product_needs(root, board, product)
@@ -587,7 +587,14 @@ def render(root: Path, board_path: Path, product_path: Path, *, tirtc=False,
     voice = interaction.get("voice_control", "display" not in facts.caps)
     timeout = product.get("arbitration", {}).get("ring_timeout_s", 0)
     tier = product_registry.TIER_ORDER[product["tier"]]
-    version, build = firmware_version(root)
+    if ota_identity is None:
+        version, build = firmware_version(root)
+    else:
+        # Isolated OTA staging only. run() and the generator CLI always read VERSION.
+        version, build = ota_identity
+        if (not re.fullmatch(r"3\.0\.(0|[1-9][0-9]{0,4})", version)
+                or type(build) is not int or not 0 < build <= 0xFFFFFFFF):
+            raise ConfigError("--cloud-ota requires 3.0.x and a positive uint32 build number")
     revision = board.get("revision") or ""
     if (("wiring" in board or "sdk_managed" in board)
             and not board_path.resolve().is_relative_to((root / "boards").resolve())):
