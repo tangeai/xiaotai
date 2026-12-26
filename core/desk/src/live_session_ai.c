@@ -1363,7 +1363,7 @@ void live_sess_execute_ai_handoff_target_owner(const live_ai_handoff_t *handoff)
         }
 
         uint8_t up = 0U, down = 0U;
-        if (handoff->video) live_video_call_pair(caps, wechat, true, &up, &down);
+        if (handoff->video) live_video_pair(caps, true, &up, &down);
         const xiaotai_video_mode_t mode = use_caps ? up : live_sess_preferred_video(query);
         const bool video = mode != XIAOTAI_VIDEO_OFF;
         live_sess_update_dial_video(gen, video);
@@ -2298,7 +2298,7 @@ static void handle_ai_tool_command_owner(uint64_t biz_gen, uint64_t rtc_gen, con
                     handoff.book_gen = g_live.snap.contacts_generation;
                     handoff.online_gen = g_live.online_gen;
                     handoff.device_index = matched_idx;
-                    handoff.video = msg->media == XIAOTAI_AI_WIRE_MEDIA_VIDEO;
+                    handoff.video = false;
                     reply_contact_type = "device_call";
                     live_copy_utf8(reply_target_id, sizeof reply_target_id, d->id);
                     live_copy_utf8(reply_matched_name, sizeof reply_matched_name,

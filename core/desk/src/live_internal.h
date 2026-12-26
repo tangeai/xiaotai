@@ -220,26 +220,19 @@ void live_room_signal(const xiaotai_cloud_service_room_signal *sig);
 
 /* Never infer concurrent support from two independent directions, and never
  * select downlink video on a headless board without a display screen. */
-static inline void live_video_pair_ordered(xiaotai_media_video_capabilities_t caps, bool duplex,
-                                           bool prefer_mjpeg, uint8_t *up, uint8_t *down)
+static inline void live_video_pair(xiaotai_media_video_capabilities_t caps, bool duplex,
+                                   uint8_t *up, uint8_t *down)
 {
     *up = *down = 0;
     const bool has_screen = caps.screen_width != 0U && caps.screen_height != 0U;
-    const uint8_t u_order[2] = {
-        prefer_mjpeg ? XIAOTAI_VIDEO_MJPEG : XIAOTAI_VIDEO_H264,
-        prefer_mjpeg ? XIAOTAI_VIDEO_H264 : XIAOTAI_VIDEO_MJPEG,
-    };
-    const uint8_t v_order[2] = {
-        prefer_mjpeg ? XIAOTAI_VIDEO_MJPEG : XIAOTAI_VIDEO_H264,
-        prefer_mjpeg ? XIAOTAI_VIDEO_H264 : XIAOTAI_VIDEO_MJPEG,
-    };
+    const uint8_t order[] = {XIAOTAI_VIDEO_H264, XIAOTAI_VIDEO_MJPEG};
     for (unsigned ui = 0U; ui < 2U; ++ui) {
-        const unsigned u = u_order[ui];
+        const unsigned u = order[ui];
         if (!(caps.up_mask & (1U << u))) continue;
         if (!*up) *up = (uint8_t)u;
         if (!duplex || !has_screen) return;
         for (unsigned vi = 0U; vi < 2U; ++vi) {
-            const unsigned v = v_order[vi];
+            const unsigned v = order[vi];
             if ((caps.down_mask & (1U << v)) &&
                 (caps.duplex_mask & (1U << (2U * (u - 1U) + v - 1U)))) {
                 *up = (uint8_t)u;
@@ -258,23 +251,6 @@ static inline uint8_t live_video_stream_up(xiaotai_media_video_capabilities_t ca
     return XIAOTAI_VIDEO_OFF;
 }
 
-/* Backwards-compatible H.264-first wrapper over live_video_pair_ordered();
- * prefer live_video_call_pair() for scene-aware WeChat vs device-call selection. */
-static inline void live_video_pair(xiaotai_media_video_capabilities_t caps, bool duplex,
-                                   uint8_t *up, uint8_t *down)
-{
-    live_video_pair_ordered(caps, duplex, false, up, down);
-}
-
-/* Scene-aware call video selection: WeChat VoIP keeps H.264-first uplink;
- * device-to-device calls prefer MJPEG+MJPEG duplex (and MJPEG uplink) when
- * available, smoothly falling back to H.264 when MJPEG is absent. */
-static inline void live_video_call_pair(xiaotai_media_video_capabilities_t caps, bool wechat,
-                                        bool duplex, uint8_t *up, uint8_t *down)
-{
-    live_video_pair_ordered(caps, duplex, !wechat, up, down);
-}
-
 static inline uint8_t live_profile_video(uint8_t mode)
 {
     if (mode == XIAOTAI_VIDEO_H264) return XIAOTAI_CLOUD_SERVICE_CODEC_H264;
@@ -290,19 +266,11 @@ static inline void live_profile_scenes(xiaotai_cloud_service_profile_fields *out
     const uint8_t stream_up = live_video_stream_up(caps);
 
     uint8_t voip_up = 0U, voip_down = 0U;
-    live_video_call_pair(caps, true, true, &voip_up, &voip_down);
+    live_video_pair(caps, true, &voip_up, &voip_down);
     if (!voip_up && has_screen && caps.down_mask) {
         voip_down = (caps.down_mask & (1U << XIAOTAI_VIDEO_H264))
                         ? XIAOTAI_VIDEO_H264
                         : ((caps.down_mask & (1U << XIAOTAI_VIDEO_MJPEG)) ? XIAOTAI_VIDEO_MJPEG : 0U);
-    }
-
-    uint8_t call_up = 0U, call_down = 0U;
-    live_video_call_pair(caps, false, true, &call_up, &call_down);
-    if (!call_up && has_screen && caps.down_mask) {
-        call_down = (caps.down_mask & (1U << XIAOTAI_VIDEO_MJPEG))
-                        ? XIAOTAI_VIDEO_MJPEG
-                        : ((caps.down_mask & (1U << XIAOTAI_VIDEO_H264)) ? XIAOTAI_VIDEO_H264 : 0U);
     }
 
     out->stream = (xiaotai_cloud_service_profile_scene){
@@ -316,8 +284,8 @@ static inline void live_profile_scenes(xiaotai_cloud_service_profile_fields *out
         .op = XIAOTAI_CLOUD_SERVICE_PROFILE_REPLACE,
         .up_audio = XIAOTAI_CLOUD_SERVICE_CODEC_PCMA,
         .down_audio = XIAOTAI_CLOUD_SERVICE_CODEC_PCMA,
-        .up_video = live_profile_video(call_up),
-        .down_video = live_profile_video(call_down),
+        .up_video = XIAOTAI_CLOUD_SERVICE_CODEC_NONE,
+        .down_video = XIAOTAI_CLOUD_SERVICE_CODEC_NONE,
     };
     out->voip = (xiaotai_cloud_service_profile_scene){
         .op = XIAOTAI_CLOUD_SERVICE_PROFILE_REPLACE,
@@ -349,19 +317,7 @@ static inline void live_profile_scenes(xiaotai_cloud_service_profile_fields *out
                                }
                              : absent;
 
-    const bool call_has_up = out->call.up_video > XIAOTAI_CLOUD_SERVICE_CODEC_NONE;
-    const bool call_has_down = out->call.down_video > XIAOTAI_CLOUD_SERVICE_CODEC_NONE;
-    out->call_layout = (call_has_up || call_has_down)
-                           ? (xiaotai_cloud_service_video_layout){
-                                 .up_width = call_has_up ? caps.up_width : 0U,
-                                 .up_height = call_has_up ? caps.up_height : 0U,
-                                 .camera_rotation_deg = call_has_up ? caps.up_rotation_deg : 0U,
-                                 .has_video_layout = call_has_up,
-                                 .has_mirror = true,
-                                 .hor_mirror = false,
-                                 .vert_mirror = false,
-                             }
-                           : absent;
+    out->call_layout = absent;
 
     out->voip_layout = (voip_has_up || voip_has_down)
                            ? (xiaotai_cloud_service_video_layout){

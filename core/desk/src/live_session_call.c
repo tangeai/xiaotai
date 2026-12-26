@@ -377,7 +377,7 @@ static void try_commit_talking_owner(uint64_t gen)
 
     const xiaotai_err_t pump_err = live_sess_busy_can_run(LIVE_BUSY_PUMP, rtc_gen)
         ? live_sess_start_pump_for_gen(rtc_gen, wechat ? 0 : LIVE_AUDIO_STREAM_CALL,
-                                       video ? (wechat ? 1 : LIVE_VIDEO_STREAM_CAMERA) : LIVE_VIDEO_STREAM_NONE)
+                                       wechat && video ? 1 : LIVE_VIDEO_STREAM_NONE)
         : XIAOTAI_ERR_INVALID_STATE;
     if (live_sess_busy_later_owner(LIVE_BUSY_PUMP, rtc_gen, pump_err)) return;
     if (pump_err != XIAOTAI_OK) {
@@ -1071,11 +1071,10 @@ void live_sess_start_answer_owner(uint64_t gen)
         return;
     }
     sys_busy = live_sess_system_busy_locked();
-    const bool requested = g_live.snap.call.video;
-    const bool wechat = g_live.wechat;
+    const bool requested = g_live.wechat && g_live.snap.call.video;
     const bool use_caps = live_media_ops()->get_video_capabilities != NULL;
     const xiaotai_media_video_capabilities_t caps = g_live.caps;
-    const live_sess_video_query_t query = g_live.snap.call.video ? live_media_ops()->get_preferred_video_mode : NULL;
+    const live_sess_video_query_t query = requested ? live_media_ops()->get_preferred_video_mode : NULL;
     if (!sys_busy) {
         if (live_sess_deadline_expired(g_live.ring_deadline_us)) {
             ring_expired = true;
@@ -1096,15 +1095,11 @@ void live_sess_start_answer_owner(uint64_t gen)
 
     uint8_t up = 0, down = 0;
     if (requested) {
-        live_video_call_pair(caps, wechat, true, &up, &down);
+        live_video_pair(caps, true, &up, &down);
         if (!up && caps.down_mask && caps.screen_width && caps.screen_height) {
-            down = wechat
-                       ? ((caps.down_mask & (1U << XIAOTAI_VIDEO_H264))
-                              ? XIAOTAI_VIDEO_H264
-                              : ((caps.down_mask & (1U << XIAOTAI_VIDEO_MJPEG)) ? XIAOTAI_VIDEO_MJPEG : 0U))
-                       : ((caps.down_mask & (1U << XIAOTAI_VIDEO_MJPEG))
-                              ? XIAOTAI_VIDEO_MJPEG
-                              : ((caps.down_mask & (1U << XIAOTAI_VIDEO_H264)) ? XIAOTAI_VIDEO_H264 : 0U));
+            down = (caps.down_mask & (1U << XIAOTAI_VIDEO_H264))
+                       ? XIAOTAI_VIDEO_H264
+                       : ((caps.down_mask & (1U << XIAOTAI_VIDEO_MJPEG)) ? XIAOTAI_VIDEO_MJPEG : 0U);
         }
     }
     const xiaotai_video_mode_t mode = use_caps ? up : live_sess_preferred_video(query);
@@ -1372,13 +1367,13 @@ void live_sess_call_exec_io_op(live_ai_io_op_t *op)
             ? op->cops.rtc_subscribe_audio(op->cs, op->rtc_gen, op->wechat ? 0 : LIVE_AUDIO_STREAM_CALL, true)
             : XIAOTAI_ERR_NOT_SUPPORTED;
     } while (live_sess_busy_again(&wait, e, op, call_wire_current));
-    if (!e && op->subscribe_video && call_wire_current(op)) {
+    if (!e && op->wechat && op->subscribe_video && call_wire_current(op)) {
         do {
             e = op->cops.rtc_subscribe_video
-                ? op->cops.rtc_subscribe_video(op->cs, op->rtc_gen, op->wechat ? 1 : LIVE_VIDEO_STREAM_CAMERA, true)
+                ? op->cops.rtc_subscribe_video(op->cs, op->rtc_gen, 1, true)
                 : XIAOTAI_ERR_NOT_SUPPORTED;
         } while (live_sess_busy_again(&wait, e, op, call_wire_current));
-        if (!e && op->wechat && call_wire_current(op)) {
+        if (!e && call_wire_current(op)) {
             const uint16_t seq = next_voip_video_pull_seq();
             const uint8_t enabled = 1U;
             const uint32_t word = ((uint32_t)seq << 16) | VOIP_VIDEO_PULL_COMMAND;
@@ -1627,7 +1622,7 @@ void live_sess_continue_dial_with_lease_owner(uint64_t gen, uint64_t book_gen, u
     const bool wechat = action == XIAOTAI_UI_WECHAT_AUDIO_DIAL || action == XIAOTAI_UI_WECHAT_VIDEO_DIAL;
     const bool cancel_busy = wechat && live_sess_flush_voip_cancel() == XIAOTAI_ERR_BUSY;
     if (cancel_busy) live_sess_arm_drain_retry_owner();
-    bool video = action != XIAOTAI_UI_DIAL && action != XIAOTAI_UI_WECHAT_AUDIO_DIAL;
+    bool video = action == XIAOTAI_UI_WECHAT_VIDEO_DIAL;
     char peer_id[65] = {0};
     char peer_name[65] = {0};
     xiaotai_cloud_service_voip_contact contact = {0};
@@ -1704,7 +1699,7 @@ void live_sess_continue_dial_with_lease_owner(uint64_t gen, uint64_t book_gen, u
     }
 
     uint8_t up = 0, down = 0;
-    if (video) live_video_call_pair(caps, wechat, action != XIAOTAI_UI_DEVICE_VIDEO_SENDONLY, &up, &down);
+    if (video) live_video_pair(caps, true, &up, &down);
     const xiaotai_video_mode_t mode = use_caps ? up : live_sess_preferred_video(query);
     video = mode != XIAOTAI_VIDEO_OFF;
     live_sess_update_dial_video(gen, video);
@@ -1775,7 +1770,7 @@ void live_sess_start_dial_owner(uint64_t book_gen, uint16_t index, uint8_t actio
     const bool wechat = action == XIAOTAI_UI_WECHAT_AUDIO_DIAL || action == XIAOTAI_UI_WECHAT_VIDEO_DIAL;
     const bool cancel_busy = wechat && live_sess_flush_voip_cancel() == XIAOTAI_ERR_BUSY;
     if (cancel_busy) live_sess_arm_drain_retry_owner();
-    bool video = action != XIAOTAI_UI_DIAL && action != XIAOTAI_UI_WECHAT_AUDIO_DIAL;
+    bool video = action == XIAOTAI_UI_WECHAT_VIDEO_DIAL;
 
     live_lock_acquire();
     if (g_live.ai_io_stopping || live_sess_system_busy_locked() ||
@@ -1824,7 +1819,7 @@ void live_sess_start_dial_owner(uint64_t book_gen, uint16_t index, uint8_t actio
     }
 
     uint8_t up = 0, down = 0;
-    if (video) live_video_call_pair(caps, wechat, action != XIAOTAI_UI_DEVICE_VIDEO_SENDONLY, &up, &down);
+    if (video) live_video_pair(caps, true, &up, &down);
     const xiaotai_video_mode_t mode = use_caps ? up : live_sess_preferred_video(query);
     video = mode != XIAOTAI_VIDEO_OFF;
     live_sess_update_dial_video(gen, video);
@@ -2077,7 +2072,7 @@ static void live_session_on_call_signal_impl(const xiaotai_cloud_service_call_si
             .second_reason = XIAOTAI_UI_REASON_NONE,
             .incoming = 1U,
             .ringing = 1U,
-            .video = sig->video,
+            .video = 0U,
             .previous_released = 0U,
             .cloud_connected = 0U,
             .media_ready = 0U,
@@ -2087,7 +2082,7 @@ static void live_session_on_call_signal_impl(const xiaotai_cloud_service_call_si
         g_live.snap.call_mic_muted = 0U;
         g_live.snap.call_camera_off = 0U;
         g_live.snap.call_video_rotation = 0U;
-        g_live.snap.call_video_dir = sig->video ? XIAOTAI_UI_CALL_VIDEO_SENDRECV : XIAOTAI_UI_CALL_VIDEO_NONE;
+        g_live.snap.call_video_dir = XIAOTAI_UI_CALL_VIDEO_NONE;
         g_live.call_orig_video_dir = g_live.snap.call_video_dir;
         live_copy_utf8(g_live.call_room, sizeof g_live.call_room, sig->room_id);
         live_copy_utf8(g_live.call_peer_id, sizeof g_live.call_peer_id, sig->caller_id);
