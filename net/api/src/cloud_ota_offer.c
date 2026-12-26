@@ -17,7 +17,7 @@ static bool decimal(const char **cursor, uint32_t limit, uint32_t *value)
 {
     const char *p = *cursor;
     uint32_t n = 0;
-    if (!digit(*p)) return false;
+    if (!digit(*p) || (*p == '0' && digit(p[1]))) return false;
     do {
         unsigned d = (unsigned)(*p++ - '0');
         if (n > (limit - d) / 10) return false;

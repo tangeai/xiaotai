@@ -24,13 +24,21 @@ static bool origin(const char *base)
 
 bool cloud_ota_trusted_device(const char *body, size_t bytes)
 {
-    if (!origin(device)) return false;
-    xiaotai_json_token_t *tokens = xiaotai_mem_calloc(XIAOTAI_MEM_BULK, 128, sizeof *tokens);
+    if (!origin(device) || !body || bytes > XIAOTAI_DISCOVERY_DOCUMENT_MAX) return false;
+    if (bytes >= 3 && !memcmp(body, "\xEF\xBB\xBF", 3)) {
+        body += 3;
+        bytes -= 3;
+    }
+    /* Size the table to the original document. First-match string lookup
+     * alone would not let us reject a duplicate device service. */
+    size_t count;
+    if (xiaotai_json_parse(body, bytes, NULL, 0, &count, NULL) || !count) return false;
+    xiaotai_json_token_t *tokens = xiaotai_mem_calloc(XIAOTAI_MEM_BULK, count, sizeof *tokens);
     if (!tokens) return false;
     xiaotai_json_doc_t doc;
-    size_t count;
     bool found = false;
-    if (!xiaotai_json_parse(body, bytes, tokens, 128, &count, &doc)) {
+    if (!xiaotai_json_parse(body, bytes, tokens, count, &count, &doc) &&
+        tokens[0].type == XIAOTAI_JSON_OBJECT) {
         for (size_t i = 1; i < count; ++i) {
             if (tokens[i].parent != 0 || !xiaotai_json_equals(&doc, (int)i, "device-srv")) continue;
             if (found || !xiaotai_json_equals(&doc, (int)i + 1, device)) {
@@ -83,7 +91,7 @@ static OtaResult perform(OtaTransfer *t, xiaotai_http_request_t *req, xiaotai_ht
     if (err == XIAOTAI_ERR_NOT_SUPPORTED) return XIAOTAI_CLOUD_OTA_NOT_SUPPORTED;
     if (err == XIAOTAI_ERR_NO_MEM) return XIAOTAI_CLOUD_OTA_NO_MEM;
     const OtaResult status = response_status(reply);
-    if (status == XIAOTAI_CLOUD_OTA_NOT_ALLOWED) return status;
+    if (status == XIAOTAI_CLOUD_OTA_NOT_ALLOWED || (reply->status && reply->status != 200)) return status;
     if (err == XIAOTAI_ERR_INVALID_SIZE) return XIAOTAI_CLOUD_OTA_MISMATCH;
     return err ? XIAOTAI_CLOUD_OTA_TRANSFER_FAILED : status;
 }

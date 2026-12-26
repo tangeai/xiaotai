@@ -100,6 +100,8 @@ int main(void)
     q = local;
     strcpy(q.firmware_version, "2.1.1");
     assert(cloud_ota_validate(&q) == invalid);
+    strcpy(q.firmware_version, "3.0.00");
+    assert(cloud_ota_validate(&q) == invalid);
 
     check(offer, sizeof(offer)-1, sizeof(URL), XIAOTAI_CLOUD_OTA_AVAILABLE);
     check(offer, sizeof(offer)-1, sizeof(URL)-1, bad);
@@ -128,6 +130,7 @@ int main(void)
     replace("true", "1", bad);
     replace("200", "503", XIAOTAI_CLOUD_OTA_TRANSFER_FAILED);
     replace("3.0.10", "3.0.00000000000000000010", bad);
+    replace("3.0.10", "3.0.010", bad);
     replace("512", "512,\"note\":\"a\\u0000b\"", bad);
     replace("512", "512,\"s\\u0069ze\":1", bad);
     replace("512", "512.0", bad);
@@ -143,7 +146,7 @@ int main(void)
         "http://cdn.test/x", "https:///x", "https://a@b/x", "https://a.test:0/x",
         "https://a.test:65536/x", "https://a..test/x", "https://a.test/#frag",
         "https://a.test/x y", "https://a.test/x%g0", "https://a.test/%00",
-        "https://a.test\\\\x", "https://-a.test/x"
+        "https://a.test\\\\x", "https://-a.test/x", "https://a.test:0443/x"
     };
     for (size_t i = 0; i < sizeof(denied)/sizeof(*denied); ++i)
         replace(URL, denied[i], XIAOTAI_CLOUD_OTA_NOT_ALLOWED);

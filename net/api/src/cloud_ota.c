@@ -221,13 +221,14 @@ OtaResult xiaotai_cloud_ota_query(Session *s, uint64_t generation, const OtaQuer
     return run(&t, out);
 }
 
-static OtaResult check_offer(const Control *c, const OtaCandidate *in)
+static OtaResult check_offer(const Session *s, const OtaCandidate *in)
 {
-    if (in->generation != c->generation) return XIAOTAI_CLOUD_OTA_INVALID_STATE;
+    const Control *c = s->ota;
+    if (in->generation != c->generation || in->ref.opaque[0] != s->serial ||
+        in->ref.opaque[1] != c->generation) return XIAOTAI_CLOUD_OTA_INVALID_STATE;
     if (c->cancelled) return XIAOTAI_CLOUD_OTA_CANCELLED;
     if (!c->pending) return XIAOTAI_CLOUD_OTA_INVALID_STATE;
     const OtaCandidate *p = &c->pending->snapshot;
-    if (memcmp(&p->ref, &in->ref, sizeof p->ref)) return XIAOTAI_CLOUD_OTA_INVALID_STATE;
     if (p->build_number != in->build_number || p->image_bytes != in->image_bytes ||
         memcmp(p->firmware_version, in->firmware_version, sizeof p->firmware_version) ||
         memcmp(p->sha256, in->sha256, sizeof p->sha256)) return XIAOTAI_CLOUD_OTA_MISMATCH;
@@ -243,7 +244,7 @@ OtaResult xiaotai_cloud_ota_download(Session *s, const OtaCandidate *candidate,
     OtaResult result = enter(s, OTA_REQUEST);
     if (result) return result;
     Control *c = s->ota;
-    result = check_offer(c, candidate);
+    result = check_offer(s, candidate);
     if (result) {
         unlock(s);
         cloud_leave(s, OTA_REQUEST, XIAOTAI_OK);
