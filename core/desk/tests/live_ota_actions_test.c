@@ -16,6 +16,8 @@ static xiaotai_ota_txn_t *const transaction = (void *)(uintptr_t)2;
 static atomic_bool reject_post, reject_task, no_slot, hold_query, hold_download, cancel_seen;
 static atomic_bool fail_install;
 static atomic_uint queries, downloads, aborts, writes;
+static atomic_uint probes, transient_count;
+static atomic_int probe_error;
 static xiaotai_cloud_ota_result answer;
 static uint64_t last_generation;
 static xiaotai_signal_t wake, paused;
@@ -48,7 +50,10 @@ xiaotai_err_t __wrap_xiaotai_task_create(const xiaotai_task_config_t *cfg, xiaot
 {
     if (!strncmp(cfg->name, "live_ota", 8)) {
         assert(cfg->stack == XIAOTAI_MEM_INTERNAL);
-        if (atomic_exchange(&reject_task, false)) return XIAOTAI_ERR_NO_MEM;
+        if (atomic_exchange(&reject_task, false)) {
+            assert(cfg->stack_bytes == 12288U);
+            return XIAOTAI_ERR_NO_MEM;
+        }
         if (atomic_exchange(&fail_install, false)) {
             xiaotai_ui_ota_snapshot_t v = {.version = XIAOTAI_UI_OTA_SNAPSHOT_VERSION, .size = sizeof v};
             assert(!xiaotai_ui_ota_snapshot(&v) && !v.actions && v.stage == XIAOTAI_UI_OTA_PREPARING);
@@ -97,6 +102,7 @@ static xiaotai_err_t query(xiaotai_ota_writer_caps_t *caps)
 {
     assert(!xiaotai_on_owner());
     *caps = (xiaotai_ota_writer_caps_t){8192, 1};
+    if (++probes <= transient_count) return probe_error;
     return no_slot ? XIAOTAI_ERR_NOT_SUPPORTED : XIAOTAI_OK;
 }
 
@@ -180,6 +186,66 @@ static void submit(xiaotai_ui_ota_snapshot_t v, uint8_t action)
         xiaotai_delay_ms(1);
     }
     assert(err == XIAOTAI_OK);
+}
+
+static void restart_probe(void *ctx)
+{
+    (void)ctx;
+    live_ota_start(session, &writer, &observer, &local);
+}
+
+static void probe_retries(const xiaotai_framework_config_t *fw)
+{
+    const unsigned checks = queries;
+    const struct {
+        bool reject_create;
+        xiaotai_err_t error;
+        unsigned failures;
+        int64_t min_delay_us;
+    } cases[] = {
+        {false, XIAOTAI_OK, 0, 0},
+        {true, XIAOTAI_OK, 0, 250000},
+        {false, XIAOTAI_ERR_BUSY, 1, 250000},
+        {false, XIAOTAI_ERR_TIMEOUT, 2, 750000},
+    };
+    boot_result = XIAOTAI_OTA_BOOT_NORMAL;
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; ++i) {
+        observed_at = observations = probes = 0;
+        reject_task = cases[i].reject_create;
+        probe_error = cases[i].error;
+        transient_count = cases[i].failures;
+        const int64_t before = xiaotai_time_us();
+        assert(!xiaotai_framework_start(fw));
+        xiaotai_ui_ota_snapshot_t v = wait_stage(XIAOTAI_UI_OTA_IDLE);
+        assert(xiaotai_time_us() - before >= cases[i].min_delay_us);
+        assert(v.revision == 1 && v.actions == (UINT64_C(1) << XIAOTAI_UI_OTA_CHECK));
+        xiaotai_delay_ms(300);
+        assert(wait_stage(v.stage).generation == v.generation);
+        assert(!reject_task && probes == cases[i].failures + 1 && observations == 1 && queries == checks);
+        live_ota_stop();
+        xiaotai_framework_reset();
+        xiaotai_live_reset();
+    }
+
+    /* Stop during backoff, then start another epoch on the same timer queue. */
+    observed_at = observations = probes = transient_count = 0;
+    reject_task = true;
+    assert(!xiaotai_framework_start(fw));
+    for (unsigned n = 0; n < 1000 && reject_task; ++n) xiaotai_delay_ms(1);
+    assert(!reject_task && !probes);
+    live_ota_stop();
+    no_slot = true;
+    assert(!xiaotai_run(restart_probe, NULL));
+    for (unsigned n = 0; n < 1000 && !probes; ++n) xiaotai_delay_ms(1);
+    assert(probes == 1);
+    xiaotai_delay_ms(400);
+    xiaotai_ui_ota_snapshot_t v = {.version = XIAOTAI_UI_OTA_SNAPSHOT_VERSION, .size = sizeof v};
+    assert(xiaotai_ui_ota_snapshot(&v) == XIAOTAI_ERR_NOT_SUPPORTED);
+    assert(probes == 1 && !observations && queries == checks);
+    live_ota_stop();
+    no_slot = false;
+    xiaotai_framework_reset();
+    xiaotai_live_reset();
 }
 
 static void boot_results(const xiaotai_framework_config_t *fw)
@@ -352,13 +418,16 @@ int main(void)
     live_ota_stop();
     xiaotai_live_reset();
     no_slot = true;
+    probes = 0;
     assert(!xiaotai_framework_start(&fw));
-    xiaotai_delay_ms(100);
+    xiaotai_delay_ms(400);
+    assert(probes == 1);
     assert(xiaotai_ui_ota_snapshot(&prefix) == XIAOTAI_ERR_NOT_SUPPORTED);
     xiaotai_framework_reset();
     live_ota_stop();
     xiaotai_live_reset();
     no_slot = false;
+    probe_retries(&fw);
     boot_results(&fw);
     xiaotai_signal_deinit(&wake);
     xiaotai_signal_deinit(&paused);
