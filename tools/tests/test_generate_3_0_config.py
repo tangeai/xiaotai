@@ -1243,6 +1243,24 @@ class RepositoryTargets(unittest.TestCase):
                 self.assertEqual((project / "partitions.csv").read_bytes(), expected)
         self.assertEqual(staged, set(build.PROFILES))
 
+    def test_registered_s3_psram_mode_follows_board(self):
+        """A registered S3 can free GPIO33..37 for peripherals only with quad memory."""
+        read_json = gen.read_json
+        for octal in (False, True, None):
+            with self.subTest(octal=octal), tempfile.TemporaryDirectory() as tmp:
+                board = read_json(SZPI_BOARD)
+                if octal is not None:
+                    board["resources"]["octal_memory"] = octal
+                with mock.patch.object(gen, "read_json", side_effect=lambda path:
+                                       copy.deepcopy(board) if path == SZPI_BOARD else read_json(path)):
+                    _, project = stage(SZPI_BOARD, P4_PRODUCT, Path(tmp), None)
+                defaults = (project / "sdkconfig.defaults").read_text(encoding="utf-8")
+                modes = [line for line in defaults.splitlines() if line.startswith("CONFIG_SPIRAM_MODE_")]
+                self.assertEqual(modes, ["CONFIG_SPIRAM_MODE_QUAD=y" if octal is False else "CONFIG_SPIRAM_MODE_OCT=y"])
+                self.assertIn("xiaotai_esp_app_start(", (project / "main/main.c").read_text(encoding="utf-8"))
+                self.assertEqual((project / "partitions.csv").read_bytes(),
+                                 build.product_build.S3_PARTITIONS["legacy-dual-ota"].encode("ascii"))
+
     def test_early_firmware_storage_reaches_only_the_board_that_declares_it(self):
         """早期固件的绑定存法只跟着声明它的板走：别的板多出一行，就会去读错地方。"""
         c3 = REPO / "boards/xmini/c3-v3/board.json"

@@ -137,6 +137,10 @@ def stage(board_path: Path, product: Path, out: Path | None, sdk: Path | None,
             board = product_build.select(board, resolved)
             product_build.configure(project, board)
         else:
+            if target == "esp32s3" and board["resources"].get("octal_memory") is False:
+                defaults = project / "sdkconfig.defaults"
+                text = product_build.psram_defaults(defaults.read_text(encoding="utf-8"), board["resources"])
+                defaults.write_text(text, encoding="utf-8")
             product_build.write_declared_partitions(project, board)
         if updater_src is not None:
             product_build.stage_factory_updater(project, board, updater_src)
