@@ -2233,6 +2233,82 @@ static void test_independent_ptt_and_call_keys(void)
     xiaotai_live_ui_reset();
 }
 
+static void test_room_touch_actions(void)
+{
+    const uint64_t talk = UINT64_C(1) << XIAOTAI_UI_ROOM_TALK;
+    const uint64_t listen = UINT64_C(1) << XIAOTAI_UI_ROOM_LISTEN;
+    const uint64_t leave = UINT64_C(1) << XIAOTAI_UI_ROOM_LEAVE;
+    xiaotai_live_ui_reset();
+    g_snap_err = XIAOTAI_OK;
+    g_post_busy_left = g_post_count = 0;
+    g_snap = (xiaotai_ui_snapshot_t){.revision = 1, .resident = 1, .online = 1};
+    g_snap.room.state = XIAOTAI_UI_SESSION_ACTIVE;
+    g_snap.room.generation = 17;
+    xiaotai_live_screen_t screen;
+    const xiaotai_live_screen_config_t config = {
+        .width = W, .height = H, .strip_rows = ROWS, .strip = g_strip, .present = present_cb
+    };
+    assert(!xiaotai_live_screen_init(&screen, &config));
+    xiaotai_live_screen_set_page(&screen, 2U);
+    bool painted, hit;
+    assert(!xiaotai_live_screen_draw(&screen, &painted) && painted);
+    const uint16_t x = screen.row_rect.x + screen.row_rect.width / 4U;
+    const uint16_t y = screen.row_rect.y + screen.row_rect.height / 2U;
+    const uint16_t right = x + screen.row_rect.width / 2U;
+    /* Leaving: the room is still ACTIVE, but both buttons are inert. */
+    assert(screen.shown.buttons[0].disabled && screen.shown.buttons[1].disabled);
+    assert(!xiaotai_live_screen_touch(&screen, x, y, &hit) && !hit);
+    assert(!xiaotai_live_screen_touch(&screen, right, y, &hit) && !hit && !g_post_count);
+
+    g_snap.actions = talk;
+    ++g_snap.revision;
+    assert(!xiaotai_live_screen_draw(&screen, &painted) && painted);
+    assert(!screen.shown.buttons[0].disabled && screen.shown.buttons[1].disabled);
+    assert(!xiaotai_live_screen_touch(&screen, x, y, &hit) && hit);
+    assert(g_post_count == 1 && g_last_post.action == XIAOTAI_UI_ROOM_TALK);
+    g_snap.ptt = 1;
+    ++g_snap.revision;
+    assert(!xiaotai_live_screen_draw(&screen, &painted) && painted);
+    assert(screen.shown.buttons[0].disabled);
+    g_snap.actions = listen | leave;
+    ++g_snap.revision;
+    assert(!xiaotai_live_screen_draw(&screen, &painted) && painted);
+    assert(!xiaotai_live_screen_touch(&screen, x, y, &hit) && hit);
+    assert(g_post_count == 2 && g_last_post.action == XIAOTAI_UI_ROOM_LISTEN);
+
+    /* No repaint yet: recheck the exact gesture before posting or releasing the mic. */
+    g_snap_err = XIAOTAI_ERR_BUSY;
+    assert(xiaotai_live_screen_touch(&screen, x, y, &hit) == XIAOTAI_ERR_BUSY);
+    g_snap_err = XIAOTAI_OK;
+    g_snap.actions = 0;
+    assert(xiaotai_live_screen_touch(&screen, right, y, &hit) == XIAOTAI_ERR_INVALID_STATE);
+    g_snap.actions = talk | listen | leave;
+    g_snap.ptt = 0;
+    assert(xiaotai_live_screen_touch(&screen, x, y, &hit) == XIAOTAI_ERR_INVALID_STATE);
+    g_snap.ptt = 1;
+    g_snap.room.generation += UINT64_C(1) << 32;
+    assert(xiaotai_live_screen_touch(&screen, x, y, &hit) == XIAOTAI_ERR_INVALID_STATE);
+    assert(xiaotai_live_screen_touch(&screen, right, y, &hit) == XIAOTAI_ERR_INVALID_STATE);
+    assert(g_post_count == 2);
+
+    g_snap.ptt = 0;
+    g_snap.room.state = XIAOTAI_UI_SESSION_CONNECTING;
+    g_snap.actions = leave;
+    ++g_snap.revision;
+    assert(!xiaotai_live_screen_draw(&screen, &painted) && painted);
+    assert(screen.shown.buttons[0].disabled && !screen.shown.buttons[1].disabled);
+    assert(!xiaotai_live_screen_touch(&screen, right, y, &hit) && hit);
+    assert(g_post_count == 3 && g_last_post.action == XIAOTAI_UI_ROOM_LEAVE &&
+           g_last_post.generation == g_snap.room.generation);
+    /* LEAVE alone must not also submit a disallowed LISTEN. */
+    g_snap.room.state = XIAOTAI_UI_SESSION_ACTIVE;
+    g_snap.ptt = 1;
+    ++g_snap.revision;
+    assert(!xiaotai_live_screen_draw(&screen, &painted) && painted);
+    assert(!xiaotai_live_screen_touch(&screen, right, y, &hit) && hit);
+    assert(g_post_count == 4 && g_last_post.action == XIAOTAI_UI_ROOM_LEAVE);
+}
+
 static void test_touch_room_page_auto_release_mic(void)
 {
     xiaotai_live_ui_reset();
@@ -2256,6 +2332,8 @@ static void test_touch_room_page_auto_release_mic(void)
 
     memset(&g_snap, 0, sizeof g_snap);
     g_snap.revision = 801U;
+    g_snap.actions = (UINT64_C(1) << XIAOTAI_UI_ROOM_TALK) | (UINT64_C(1) << XIAOTAI_UI_ROOM_LISTEN) |
+                     (UINT64_C(1) << XIAOTAI_UI_ROOM_LEAVE);
     g_snap.online = 1U;
     g_snap.resident = 1U;
     g_snap.room.state = XIAOTAI_UI_SESSION_ACTIVE;
@@ -3429,6 +3507,7 @@ int main(void)
     test_binding_page_keys();
     test_combo_vol_up_down_suppresses_single_keys_and_rescues();
     test_independent_ptt_and_call_keys();
+    test_room_touch_actions();
     test_touch_room_page_auto_release_mic();
     test_busy_release_preemption_cross_room_and_bg_retry();
     test_pr330_memo_fresh_snapshot_and_sub250ms_press_binding();

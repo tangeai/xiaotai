@@ -38,6 +38,7 @@ enum {
     BTN_HANGUP,
     BTN_ROOM_JOIN,
     BTN_ROOM_TALK,
+    BTN_ROOM_LISTEN,
     BTN_ROOM_LEAVE,
     BTN_VOL_DOWN,
     BTN_VOL_UP,
@@ -799,6 +800,15 @@ static bool build_about(const xiaotai_live_screen_t *s, xiaotai_live_screen_view
     return true;
 }
 
+static bool room_touch_allowed(const xiaotai_ui_snapshot_t *snap, uint8_t action)
+{
+    if (!snap->room.generation || !(snap->actions & (UINT64_C(1) << action))) return false;
+    if (action == XIAOTAI_UI_ROOM_LEAVE)
+        return snap->room.state == XIAOTAI_UI_SESSION_ACTIVE || snap->room.state == XIAOTAI_UI_SESSION_CONNECTING;
+    return snap->room.state == XIAOTAI_UI_SESSION_ACTIVE &&
+           action == (snap->ptt ? XIAOTAI_UI_ROOM_LISTEN : XIAOTAI_UI_ROOM_TALK);
+}
+
 static void build_view(const xiaotai_live_screen_t *s, const xiaotai_ui_snapshot_t *snap,
                        xiaotai_live_screen_view_t *v)
 {
@@ -976,9 +986,10 @@ static void build_view(const xiaotai_live_screen_t *s, const xiaotai_ui_snapshot
                     set_line(v, row++, XIAOTAI_LIVE_INK_GOOD, text);
                 }
             }
-            set_button(v, 0U, snap->ptt ? "停止说话" : "说话", BTN_ROOM_TALK, true,
-                       snap->room.state != XIAOTAI_UI_SESSION_ACTIVE);
-            set_button(v, 1U, "离开", BTN_ROOM_LEAVE, false, false);
+            v->room_generation = snap->room.generation;
+            set_button(v, 0U, snap->ptt ? "停止说话" : "说话", snap->ptt ? BTN_ROOM_LISTEN : BTN_ROOM_TALK, true,
+                       !room_touch_allowed(snap, snap->ptt ? XIAOTAI_UI_ROOM_LISTEN : XIAOTAI_UI_ROOM_TALK));
+            set_button(v, 1U, "离开", BTN_ROOM_LEAVE, false, !room_touch_allowed(snap, XIAOTAI_UI_ROOM_LEAVE));
         } else {
             if (snap->room_code[0]) {
                 snprintf(text, sizeof text, "对讲房间 %s", snap->room_code);
@@ -1659,20 +1670,31 @@ xiaotai_err_t xiaotai_live_screen_touch(xiaotai_live_screen_t *screen, uint16_t 
         return end_by_user(XIAOTAI_UI_HANGUP, snap->call.generation, 0U, &area);
     case BTN_ROOM_JOIN:
         return post_action(XIAOTAI_UI_ROOM_JOIN, 0U, 0U, 0U);
-    case BTN_ROOM_TALK: {
-        const bool closing = snap->ptt != 0U;
-        const xiaotai_err_t err =
-            post_action(closing ? XIAOTAI_UI_ROOM_LISTEN : XIAOTAI_UI_ROOM_TALK, snap->room.generation, 0U, 0U);
+    case BTN_ROOM_TALK:
+    case BTN_ROOM_LISTEN:
+    case BTN_ROOM_LEAVE: {
+        /* Never reinterpret a displayed tap after a mic change or a new room. */
+        const uint64_t generation = screen->shown.room_generation;
+        const uint8_t intent = action == BTN_ROOM_LEAVE ? XIAOTAI_UI_ROOM_LEAVE :
+                               action == BTN_ROOM_LISTEN ? XIAOTAI_UI_ROOM_LISTEN : XIAOTAI_UI_ROOM_TALK;
+        xiaotai_ui_snapshot_t fresh = {.version = XIAOTAI_UI_CONTRACT_VERSION, .size = sizeof fresh};
+        xiaotai_err_t err = xiaotai_ui_snapshot(&fresh);
+        if (err) return err;
+        if (generation != fresh.room.generation || !room_touch_allowed(&fresh, intent))
+            return XIAOTAI_ERR_INVALID_STATE;
+        if (intent == XIAOTAI_UI_ROOM_LEAVE) {
+            if (fresh.actions & (UINT64_C(1) << XIAOTAI_UI_ROOM_LISTEN))
+                (void)release_room_mic_for_leave(screen, &fresh);
+            return post_action(intent, generation, 0U, 0U);
+        }
+        err = post_action(intent, generation, 0U, 0U);
         if (err == XIAOTAI_OK) {
-            screen->room_mic_latched = !closing;
+            screen->room_mic_latched = intent == XIAOTAI_UI_ROOM_TALK;
             screen->room_mic_saw_ptt = false;
-            screen->room_mic_latched_gen = closing ? 0U : snap->room.generation;
+            screen->room_mic_latched_gen = screen->room_mic_latched ? generation : 0U;
         }
         return err;
     }
-    case BTN_ROOM_LEAVE:
-        (void)release_room_mic_for_leave_fresh(screen);
-        return post_action(XIAOTAI_UI_ROOM_LEAVE, snap->room.generation, 0U, 0U);
     case BTN_VOL_DOWN:
     case BTN_VOL_UP:
         return adjust_volume(snap, action == BTN_VOL_UP, NULL);
