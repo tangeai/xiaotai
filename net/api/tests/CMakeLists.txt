@@ -9,6 +9,15 @@ if(XIAOTAI_HOST_SANITIZE)
              COMMAND ${CMAKE_CXX_COMPILER} -std=c++17 -x c++ ${cloud_service_contract_flags})
     set_tests_properties(net_cloud_service_contract_c11 net_cloud_service_contract_cpp17
                          PROPERTIES LABELS "xiaotai_api" TIMEOUT 30)
+    set(cloud_ota_contract_flags -pedantic-errors -Wall -Wextra -Werror -fsyntax-only
+        "-I${XIAOTAI_ROOT}/net/api/include" "-I${XIAOTAI_ROOT}/port/include"
+        "${CMAKE_CURRENT_SOURCE_DIR}/cloud_ota_contract_test.c")
+    add_test(NAME net_cloud_ota_contract_c11
+             COMMAND ${CMAKE_C_COMPILER} -std=c11 ${cloud_ota_contract_flags})
+    add_test(NAME net_cloud_ota_contract_cpp17
+             COMMAND ${CMAKE_CXX_COMPILER} -std=c++17 -x c++ ${cloud_ota_contract_flags})
+    set_tests_properties(net_cloud_ota_contract_c11 net_cloud_ota_contract_cpp17
+                         PROPERTIES LABELS "xiaotai_api" TIMEOUT 30)
 endif()
 xiaotai_host_test(api SOURCES api_test.c LINK xiaotai_api)
 xiaotai_host_test(net_recognition SOURCES recognition_test.c ../src/cloud_recognition.c
