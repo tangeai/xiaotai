@@ -1,9 +1,13 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 #include "internal.h"
+#include "xiaotai/live_assembly.h"
 
 /* [init] Primary read only, before any driver fallback. */
 xiaotai_err_t net_store_boot_result(void);
+
+/* [worker] Resolve a pending fallback without overriding a primary read failure. */
+void net_boot_network_resolve(xiaotai_live_boot_network_t source);
 
 static inline void net_store_wipe(void *data, size_t size)
 {
