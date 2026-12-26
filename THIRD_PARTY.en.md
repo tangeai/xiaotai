@@ -67,3 +67,5 @@ The SHA-256 values cover the upstream source archives. Run `sha256sum <filename>
 - Build only the MQTT client library `libmosquitto`. We select EDL-1.0 (BSD-3-Clause) exclusively under the [upstream dual license](https://github.com/eclipse-mosquitto/mosquitto/blob/v2.0.18/LICENSE.txt). Retain `LICENSE.txt`, `edl-v10` and copyright notices.
 - Use `libopus` for audio coding and keep `COPYING`.
 - Use the `libjpeg` API for JPEG decoding with the TurboJPEG API and command-line tools disabled. Retain `LICENSE.md`, `README.ijg` and the required Independent JPEG Group acknowledgment.
+
+  > This software is based in part on the work of the Independent JPEG Group.

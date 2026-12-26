@@ -67,3 +67,5 @@ Voicute 本地参考源码提交：`61e76c5a12ac33da0def7bceba2e07228ad03e63`。
 - 仅构建 MQTT 客户端库 `libmosquitto`。在上游的[双许可](https://github.com/eclipse-mosquitto/mosquitto/blob/v2.0.18/LICENSE.txt)中仅选用 EDL-1.0（BSD-3-Clause），保留 `LICENSE.txt`、`edl-v10` 和版权声明。
 - 音频编解码使用 `libopus`，保留 `COPYING`。
 - JPEG 解码使用 `libjpeg` API，关闭 TurboJPEG API 和命令行工具。保留 `LICENSE.md`、`README.ijg` 及其中要求的 Independent JPEG Group 致谢。
+
+  > This software is based in part on the work of the Independent JPEG Group.
