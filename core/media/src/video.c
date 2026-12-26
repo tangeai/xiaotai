@@ -3,6 +3,7 @@
 #include "xiaotai/live_assembly.h"
 #include "xiaotai/mjpeg.h"
 #include "xiaotai/port/atomic.h"
+#include "xiaotai/port/log.h"
 #if MEDIA_HAS_DEVICES
 #include "xiaotai/hal_video_decoder.h"
 #endif
@@ -530,7 +531,57 @@ static void request_camera_keyframe(const xiaotai_camera_t *c, bool *has_req_us,
     }
 }
 
-static void stream(media_session_t *s)
+typedef struct {
+    uint64_t generation;
+    unsigned retries;
+    bool close_due;
+} capture_run_t;
+
+static bool can_reopen_locked(const media_session_t *s, const capture_run_t *run)
+{
+    const media_lane_t *lane = &s->lanes[XIAOTAI_FRAME_VIDEO];
+    return s->phase == RUNNING && s->generation == run->generation &&
+           !lane->ready && !lane->busy && !lane->copying;
+}
+
+/* Only the camera worker recovers, after a failed borrow or the single
+ * release of a drained loan. Device calls must not stall the audio lanes. */
+static bool reopen_locked(media_session_t *s, capture_run_t *run, xiaotai_err_t err)
+{
+    const xiaotai_camera_t *c = s->camera;
+    /* Bound the whole generation, including open-success/first-frame-failure loops. */
+    while (run->retries < 3U && can_reopen_locked(s, run)) {
+        const int64_t until = xiaotai_time_us() + (20000LL << run->retries);
+        while (can_reopen_locked(s, run) && xiaotai_time_us() < until) media_pause_locked();
+        if (!can_reopen_locked(s, run)) return false;
+        ++run->retries;
+        media_unlock();
+        err = c->close(c->self);
+        media_lock();
+        if (err) continue;
+        if (!can_reopen_locked(s, run)) {
+            run->close_due = false;
+            return false;
+        }
+        /* Pair each open attempt with close, including a sensor mismatch. */
+        media_unlock();
+        err = c->open(c->self, &s->mode);
+        media_lock();
+        if (err == XIAOTAI_ERR_INVALID_STATE) {
+            camera_terminal = true;
+            break;
+        }
+        if (!err) return can_reopen_locked(s, run);
+    }
+    if (s->phase == RUNNING) {
+        media_unlock();
+        XIAOTAI_LOGE("media", "camera uplink stopped: retries=%u err=%d", run->retries, (int)err);
+        media_lock();
+    }
+    return false;
+}
+
+static void stream(media_session_t *s, capture_run_t *run)
 {
     const xiaotai_camera_t *c = s->camera;
     media_lane_t *lane = &s->lanes[XIAOTAI_FRAME_VIDEO];
@@ -545,8 +596,17 @@ static void stream(media_session_t *s)
     bool wait_keyframe = false;
     bool has_key_req_us = false;
     uint64_t last_key_req_us = 0;
+    xiaotai_err_t capture_error = XIAOTAI_OK;
     s->key = true;
     while (s->phase == RUNNING) {
+        if (capture_error) {
+            if (!reopen_locked(s, run, capture_error)) break;
+            capture_error = XIAOTAI_OK;
+            next_us = 0;
+            has_last_h264_us = false;
+            has_key_req_us = false;
+            s->key = true;
+        }
         /* Wait without a camera loan. Recheck stop at least every 20 ms. */
         if (pace && next_us) {
             int64_t left = next_us - xiaotai_time_us();
@@ -570,8 +630,12 @@ static void stream(media_session_t *s)
         xiaotai_err_t err = c->borrow(c->self, &raw);
         uint32_t wait = elapsed(start);
         if (err) {
-            if (err != XIAOTAI_ERR_NOT_FOUND && err != XIAOTAI_ERR_TIMEOUT) media_fault(s);
-            xiaotai_delay_ms(err == XIAOTAI_ERR_NOT_FOUND ? 1 : 20);
+            if (err == XIAOTAI_ERR_NOT_FOUND || err == XIAOTAI_ERR_TIMEOUT || err == XIAOTAI_ERR_BUSY) {
+                xiaotai_delay_ms(err == XIAOTAI_ERR_NOT_FOUND ? 1 : 20);
+            } else {
+                capture_error = err;
+                media_fault(s);
+            }
             media_lock();
             continue;
         }
@@ -606,7 +670,8 @@ static void stream(media_session_t *s)
         }
         media_unlock();
         if (!running || throttled) {
-            if (c->release(c->self, &raw)) media_fault(s);
+            capture_error = c->release(c->self, &raw);
+            if (capture_error) media_fault(s);
             media_lock();
             if (!running) break;
             continue;
@@ -654,9 +719,11 @@ static void stream(media_session_t *s)
             lane->ready = false;
         }
         media_unlock();
-        bool failed = loan && s->ops->release(s->encoder, &packet);
-        if (c->release(c->self, &raw)) failed = true;
-        if (failed || (!good && !awaiting_key)) {
+        const bool failed = loan && s->ops->release(s->encoder, &packet);
+        capture_error = c->release(c->self, &raw);
+        if (capture_error) {
+            media_fault(s);
+        } else if (failed || (!good && !awaiting_key)) {
             if (failed || err != XIAOTAI_ERR_BUSY) media_fault(s);
             xiaotai_delay_ms(20);
         } else if (awaiting_key) {
@@ -689,10 +756,11 @@ void media_camera_task(void *arg)
     s->video_status = media_error(err);
     s->video_starting = false;
     while (s->phase == STARTING) media_pause_locked();
-    if (!err) stream(s);
+    capture_run_t run = {.generation = s->generation, .close_due = power};
+    if (!err) stream(s, &run);
     media_unlock();
     if (power) {
-        if (c->close(c->self)) media_fault(s);
+        if (run.close_due && c->close(c->self)) media_fault(s);
         if (c->set_power(c->self, false)) media_fault(s);
     }
     media_finished(s);
