@@ -174,6 +174,10 @@ static void worker_publish_ex(bind_worker_ctx_t *w, uint8_t state, uint8_t deliv
 {
     lock();
     if (!w->detached && s_bind.worker == w) {
+        if (state == XIAOTAI_UI_BIND_FAILED && w->cancel_requested) {
+            state = XIAOTAI_UI_UNBOUND;
+            bind_reason = XIAOTAI_UI_BIND_REASON_NONE;
+        }
         if (update_retryable) s_bind.receipt_retryable = retryable;
         s_bind.bind_reason = bind_reason;
         if (expiry) {
@@ -591,6 +595,14 @@ xiaotai_err_t xiaotai_live_binding_configure(const xiaotai_live_binding_env_t *e
     return XIAOTAI_OK;
 }
 
+static void cancel_locked(bind_worker_ctx_t *w)
+{
+    w->cancel_requested = true;
+    /* The wake signal alone cannot interrupt a receive. The worker still owns cleanup. */
+    if (s_bind.state.state == XIAOTAI_UI_BIND_WAITING && s_bind.state.code[0])
+        (void)s_bind.env.service->close(s_bind.env.session);
+}
+
 void xiaotai_live_binding_reset_timeout(uint32_t wait_ms)
 {
     ensure_sync();
@@ -601,7 +613,7 @@ void xiaotai_live_binding_reset_timeout(uint32_t wait_ms)
     s_bind.worker = NULL;
     if (w) {
         w->stopping = true;
-        w->cancel_requested = true;
+        cancel_locked(w);
         w->detached = true;
     }
     memset(&s_bind.env, 0, sizeof s_bind.env);
@@ -759,7 +771,7 @@ xiaotai_err_t xiaotai_live_binding_action(uint8_t action, uint64_t generation, b
             unlock();
             return XIAOTAI_ERR_INVALID_STATE;
         }
-        s_bind.worker->cancel_requested = true;
+        cancel_locked(s_bind.worker);
         xiaotai_signal_give(&s_bind.worker->wake);
         unlock();
         return XIAOTAI_OK;

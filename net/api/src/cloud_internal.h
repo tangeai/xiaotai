@@ -89,6 +89,7 @@ struct xiaotai_cloud_service_session {
     bool device_access, ai_access, online_ready, online_stopped;
     uint32_t online_epoch;
     atomic_bool receiving;
+    atomic_uint bind_close_epoch;
     struct CloudRtc *rtc;
     uint64_t login_generation, room_generation;
     uint64_t contacts_generation, wechat_cache_gen;
