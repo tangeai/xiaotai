@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: MIT
 /* The device's HTTP business API (xiaotai/api.h): signature, envelopes, the
- * four requests and the grant. Nothing allocated, nothing logged. */
+ * requests and the grant. Request scratch is wiped before release. */
 #include "xiaotai/api.h"
 
 #include <stdio.h>
 #include <string.h>
 
 #include "xiaotai/json.h"
+#include "xiaotai/port/mem.h"
 #include "xiaotai/port/sys.h"
 
 #define GRANT_TYPE "auth_grant"
@@ -106,6 +107,10 @@ static xiaotai_err_t open_envelope(const char *body, size_t size, reply_doc_t *r
     return XIAOTAI_OK;
 }
 
+/* Keep the reply token table off the transport stack. */
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((noinline))
+#endif
 xiaotai_err_t xiaotai_api_code(const char *body, size_t size, int64_t *code)
 {
     reply_doc_t r;
@@ -148,38 +153,62 @@ static void result_reset(xiaotai_api_result_t *result, const char *path)
     result->path = path;
 }
 
-/* Sends one request and classifies the reply up to the HTTP status. *status
- * receives it; the envelope's code is noted in result when there is one. */
-static xiaotai_err_t exchange(const xiaotai_api_t *api, xiaotai_api_method_t method, const char *base,
-                              const char *path, const xiaotai_api_header_t *headers, size_t header_count,
-                              const char *body, size_t body_size, xiaotai_api_result_t *result, size_t *size)
-{
+typedef struct {
+    xiaotai_api_request_t request;
+    xiaotai_api_reply_t reply;
+    xiaotai_api_header_t headers[2];
     char url[URL_MAX];
-    if (!api || !api->transport || !api->body || !api->capacity || !join_url(base, path, url, sizeof url)) {
-        result->transport = XIAOTAI_ERR_INVALID_ARG;
-        return XIAOTAI_ERR_INVALID_ARG;
+    char authorization[];
+} request_scratch_t;
+
+/* Signed requests supply their own headers. Bearer requests reserve only
+ * the actual token length plus prefix and terminator after validation. */
+static xiaotai_err_t exchange(const xiaotai_api_t *api, const char *base, const char *bearer,
+                              const xiaotai_api_header_t *headers, size_t header_count,
+                              const char *body, size_t body_size, xiaotai_api_result_t *result)
+{
+    if (!api || !api->transport || !api->body || !api->capacity)
+        return result->transport = XIAOTAI_ERR_INVALID_ARG;
+
+    const size_t bytes = sizeof(request_scratch_t) + (bearer ? sizeof("Bearer ") + strlen(bearer) : 0U);
+    request_scratch_t *scratch = xiaotai_mem_alloc(XIAOTAI_MEM_BULK, bytes);
+    if (!scratch) return result->transport = XIAOTAI_ERR_NO_MEM;
+
+    xiaotai_err_t err = XIAOTAI_ERR_INVALID_ARG;
+    if (!join_url(base, result->path, scratch->url, sizeof scratch->url)) {
+        result->transport = err;
+        goto done;
     }
-    const xiaotai_api_request_t request = {
-        .method = method, .url = url, .path = path, .headers = headers, .header_count = header_count,
+    if (bearer) {
+        memcpy(scratch->authorization, "Bearer ", sizeof("Bearer ") - 1U);
+        strcpy(scratch->authorization + sizeof("Bearer ") - 1U, bearer);
+        scratch->headers[0] = (xiaotai_api_header_t){"Authorization", scratch->authorization};
+        scratch->headers[1] = (xiaotai_api_header_t){"Content-Type", "application/json"};
+        headers = scratch->headers;
+        header_count = body ? 2U : 1U;
+    }
+    scratch->request = (xiaotai_api_request_t){
+        .method = bearer && !body ? XIAOTAI_API_GET : XIAOTAI_API_POST,
+        .url = scratch->url, .path = result->path, .headers = headers, .header_count = header_count,
         .body = body, .body_size = body_size, .timeout_ms = api->timeout_ms ? api->timeout_ms : XIAOTAI_API_TIMEOUT_MS,
     };
-    xiaotai_api_reply_t reply = {.body = api->body, .capacity = api->capacity};
-    const xiaotai_err_t err = api->transport(api->transport_ctx, &request, &reply);
+    xiaotai_api_reply_t *reply = &scratch->reply;
+    *reply = (xiaotai_api_reply_t){.body = api->body, .capacity = api->capacity};
+    err = api->transport(api->transport_ctx, &scratch->request, reply);
     result->transport = err;
-    result->status = reply.status;
-    result->body_bytes = reply.size > api->capacity ? api->capacity : reply.size;
-    result->elapsed_ms = reply.elapsed_ms;
-    *size = result->body_bytes;
-    if (err == XIAOTAI_OK && !reply.redirect && reply.size <= api->capacity) {
-        int64_t code = 0;
-        if (xiaotai_api_code(api->body, *size, &code) == XIAOTAI_OK) {
-            result->has_code = true;
-            result->code = code;
-        }
-    }
-    if (err == XIAOTAI_ERR_TIMEOUT || err == XIAOTAI_ERR_INVALID_SIZE) return err;
-    if (err != XIAOTAI_OK || reply.redirect || reply.size > api->capacity) return XIAOTAI_FAIL;
-    return XIAOTAI_OK;
+    result->status = reply->status;
+    result->body_bytes = reply->size > api->capacity ? api->capacity : reply->size;
+    result->elapsed_ms = reply->elapsed_ms;
+    if (err != XIAOTAI_ERR_TIMEOUT && err != XIAOTAI_ERR_INVALID_SIZE &&
+        (err != XIAOTAI_OK || reply->redirect || reply->size > api->capacity))
+        err = XIAOTAI_FAIL;
+
+done:
+    wipe(scratch, bytes);
+    xiaotai_mem_free(scratch);
+    if (err == XIAOTAI_OK)
+        result->has_code = xiaotai_api_code(api->body, result->body_bytes, &result->code) == XIAOTAI_OK;
+    return err;
 }
 
 /* HTTP 200 with business code 200. */
@@ -242,24 +271,19 @@ xiaotai_err_t xiaotai_api_login(const xiaotai_api_t *api, const char *device_bas
     headers[n] = headers[n - 1U];
     headers[n - 1U] = (xiaotai_api_header_t){"X-Mac", auth->fingerprint};
     headers[n + 1U] = (xiaotai_api_header_t){"Content-Type", "application/json"};
-    size_t size = 0;
-    err = exchange(api, XIAOTAI_API_POST, device_base, XIAOTAI_API_PATH_TOKEN, headers, n + 2U, NULL, 0, result,
-                   &size);
+    err = exchange(api, device_base, NULL, headers, n + 2U, NULL, 0, result);
     wipe(&sig, sizeof sig);
     if (err != XIAOTAI_OK) return err;
     if (result->status == 410 && result->has_code && result->code == XIAOTAI_API_CODE_UNBOUND)
         return XIAOTAI_ERR_NOT_FOUND;
     err = envelope_ok(result);
     if (err != XIAOTAI_OK) return err;
-    return decode_login(api->body, size, token, capacity);
+    return decode_login(api->body, result->body_bytes, token, capacity);
 }
 
-/* "Bearer <token>" into out. */
-static bool bearer_header(const char *bearer, char *out, size_t capacity)
+static bool bearer_ok(const char *bearer)
 {
-    if (!bearer || !printable(bearer, XIAOTAI_API_TOKEN_MAX)) return false;
-    const int n = snprintf(out, capacity, "Bearer %s", bearer);
-    return n > 0 && (size_t)n < capacity;
+    return bearer && printable(bearer, XIAOTAI_API_TOKEN_MAX);
 }
 
 xiaotai_err_t xiaotai_api_profile(const xiaotai_api_t *api, const char *device_base, const char *bearer,
@@ -268,13 +292,8 @@ xiaotai_err_t xiaotai_api_profile(const xiaotai_api_t *api, const char *device_b
     xiaotai_api_result_t local;
     if (!result) result = &local;
     result_reset(result, XIAOTAI_API_PATH_PROFILE);
-    char authorization[sizeof("Bearer ") + XIAOTAI_API_TOKEN_MAX];
-    if (!json || !size || !bearer_header(bearer, authorization, sizeof authorization)) return XIAOTAI_ERR_INVALID_ARG;
-    const xiaotai_api_header_t headers[] = {{"Authorization", authorization}, {"Content-Type", "application/json"}};
-    size_t got = 0;
-    xiaotai_err_t err = exchange(api, XIAOTAI_API_POST, device_base, XIAOTAI_API_PATH_PROFILE, headers, 2, json, size,
-                                 result, &got);
-    wipe(authorization, sizeof authorization);
+    if (!json || !size || !bearer_ok(bearer)) return XIAOTAI_ERR_INVALID_ARG;
+    xiaotai_err_t err = exchange(api, device_base, bearer, NULL, 0, json, size, result);
     return err == XIAOTAI_OK ? envelope_ok(result) : err;
 }
 
@@ -284,17 +303,12 @@ xiaotai_err_t xiaotai_api_contacts(const xiaotai_api_t *api, const char *call_ba
     xiaotai_api_result_t local;
     if (!result) result = &local;
     result_reset(result, XIAOTAI_API_PATH_CONTACTS);
-    char authorization[sizeof("Bearer ") + XIAOTAI_API_TOKEN_MAX];
-    if (!size || !bearer_header(bearer, authorization, sizeof authorization)) return XIAOTAI_ERR_INVALID_ARG;
+    if (!size || !bearer_ok(bearer)) return XIAOTAI_ERR_INVALID_ARG;
     *size = 0;
-    const xiaotai_api_header_t headers[] = {{"Authorization", authorization}};
-    size_t got = 0;
-    xiaotai_err_t err = exchange(api, XIAOTAI_API_GET, call_base, XIAOTAI_API_PATH_CONTACTS, headers, 1, NULL, 0,
-                                 result, &got);
-    wipe(authorization, sizeof authorization);
+    xiaotai_err_t err = exchange(api, call_base, bearer, NULL, 0, NULL, 0, result);
     if (err != XIAOTAI_OK) return err;
     if (result->status != 200) return XIAOTAI_FAIL;
-    *size = got;
+    *size = result->body_bytes;
     return XIAOTAI_OK;
 }
 
@@ -324,17 +338,12 @@ xiaotai_err_t xiaotai_api_ai_token(const xiaotai_api_t *api, const char *ai_base
     xiaotai_api_result_t local;
     if (!result) result = &local;
     result_reset(result, XIAOTAI_API_PATH_AI_TOKEN);
-    char authorization[sizeof("Bearer ") + XIAOTAI_API_TOKEN_MAX];
-    if (!out || !bearer_header(bearer, authorization, sizeof authorization)) return XIAOTAI_ERR_INVALID_ARG;
-    const xiaotai_api_header_t headers[] = {{"Authorization", authorization}};
-    size_t size = 0;
-    xiaotai_err_t err = exchange(api, XIAOTAI_API_GET, ai_base, XIAOTAI_API_PATH_AI_TOKEN, headers, 1, NULL, 0,
-                                 result, &size);
-    wipe(authorization, sizeof authorization);
+    if (!out || !bearer_ok(bearer)) return XIAOTAI_ERR_INVALID_ARG;
+    xiaotai_err_t err = exchange(api, ai_base, bearer, NULL, 0, NULL, 0, result);
     if (err != XIAOTAI_OK) return err;
     err = envelope_ok(result);
     if (err != XIAOTAI_OK) return err;
-    return cloud_decode_ai(api->body, size, out);
+    return cloud_decode_ai(api->body, result->body_bytes, out);
 }
 
 xiaotai_err_t xiaotai_api_session(const xiaotai_api_t *api, const char *base, const char *path, const char *bearer,
@@ -343,19 +352,14 @@ xiaotai_err_t xiaotai_api_session(const xiaotai_api_t *api, const char *base, co
     xiaotai_api_result_t local;
     if (!result) result = &local;
     result_reset(result, path);
-    char authorization[sizeof("Bearer ") + XIAOTAI_API_TOKEN_MAX];
     if (!size || !path || path[0] != '/' || (json_size && !json) ||
-        !bearer_header(bearer, authorization, sizeof authorization))
+        !bearer_ok(bearer))
         return XIAOTAI_ERR_INVALID_ARG;
     *size = 0;
-    const xiaotai_api_header_t headers[] = {{"Authorization", authorization}, {"Content-Type", "application/json"}};
-    size_t got = 0;
-    xiaotai_err_t err = exchange(api, json ? XIAOTAI_API_POST : XIAOTAI_API_GET, base, path, headers, json ? 2U : 1U,
-                                 json, json_size, result, &got);
-    wipe(authorization, sizeof authorization);
+    xiaotai_err_t err = exchange(api, base, bearer, NULL, 0, json, json_size, result);
     if (err != XIAOTAI_OK) return err;
     err = envelope_ok(result);
-    if (err == XIAOTAI_OK) *size = got;
+    if (err == XIAOTAI_OK) *size = result->body_bytes;
     return err;
 }
 
@@ -384,9 +388,7 @@ xiaotai_err_t xiaotai_api_report(const xiaotai_api_t *api, const char *device_ba
         n = signature_headers(&sig, headers);
     }
     headers[n++] = (xiaotai_api_header_t){"Content-Type", "application/json"};
-    size_t size = 0;
-    xiaotai_err_t err = exchange(api, XIAOTAI_API_POST, device_base, XIAOTAI_API_PATH_REPORT, headers, n, body,
-                                 body_size, result, &size);
+    xiaotai_err_t err = exchange(api, device_base, NULL, headers, n, body, body_size, result);
     wipe(&sig, sizeof sig);
     if (err != XIAOTAI_OK) return err;
     if (result->status == 200 && result->has_code && result->code == XIAOTAI_API_CODE_CODE_ACTIVE)
@@ -396,7 +398,7 @@ xiaotai_err_t xiaotai_api_report(const xiaotai_api_t *api, const char *device_ba
 
     reply_doc_t r;
     int64_t code = 0;
-    if (open_envelope(api->body, size, &r, &code) != XIAOTAI_OK) return XIAOTAI_ERR_INVALID_RESPONSE;
+    if (open_envelope(api->body, result->body_bytes, &r, &code) != XIAOTAI_OK) return XIAOTAI_ERR_INVALID_RESPONSE;
     static const char *const fields[] = {"code", "temp_token", "temp_client_id"};
     xiaotai_api_binding_t got;
     char *const slots[] = {got.code, got.temp_token, got.temp_client_id};
