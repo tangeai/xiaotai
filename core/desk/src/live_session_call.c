@@ -1418,6 +1418,7 @@ static void voip_owner(const xiaotai_cloud_service_voip_signal *sig)
         g_live.voip_ref = sig->ref;
         g_live.peer_answered = true;
         g_live.snap.call.state = XIAOTAI_UI_CALL_ANSWERING;
+        live_publish_locked();
         live_lock_release();
         const xiaotai_err_t drain_err = live_sess_recheck_draining_rtc_owner();
         if (drain_err == XIAOTAI_ERR_BUSY) {

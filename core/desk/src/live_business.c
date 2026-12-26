@@ -249,11 +249,16 @@ void live_recompute_actions_locked(void)
     g_live.snap.actions = mask;
 }
 
+static void advance_revision_locked(void)
+{
+    ++g_live.snap.revision;
+    if (g_live.snap.revision == 0U) g_live.snap.revision = 1U;
+}
+
 void live_publish_locked(void)
 {
     live_recompute_actions_locked();
-    ++g_live.snap.revision;
-    if (g_live.snap.revision == 0U) g_live.snap.revision = 1U;
+    advance_revision_locked();
 }
 
 static bool is_ascii_digits(const char *s, size_t n)
@@ -635,6 +640,17 @@ xiaotai_err_t xiaotai_ui_snapshot(xiaotai_ui_snapshot_t *out)
     }
     if (copy.view.state == XIAOTAI_UI_SESSION_ACTIVE && g_live.view_start_us > 0 && now_us >= g_live.view_start_us) {
         copy.view.elapsed_s = (uint32_t)((now_us - g_live.view_start_us) / 1000000);
+    }
+    /* Cache the last visible seconds. A read after several ticks publishes
+     * just one revision, without changing the available actions. */
+    if (copy.call.talking_s != g_live.snap.call.talking_s || copy.ai.elapsed_s != g_live.snap.ai.elapsed_s ||
+        copy.room.elapsed_s != g_live.snap.room.elapsed_s || copy.view.elapsed_s != g_live.snap.view.elapsed_s) {
+        g_live.snap.call.talking_s = copy.call.talking_s;
+        g_live.snap.ai.elapsed_s = copy.ai.elapsed_s;
+        g_live.snap.room.elapsed_s = copy.room.elapsed_s;
+        g_live.snap.view.elapsed_s = copy.view.elapsed_s;
+        advance_revision_locked();
+        copy.revision = g_live.snap.revision;
     }
     if (copy.binding.state == XIAOTAI_UI_BIND_WAITING && g_live.bind_expiry_known) {
         copy.bind_expiry_known = 1U;
