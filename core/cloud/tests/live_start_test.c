@@ -680,6 +680,14 @@ static void record_step(int step)
     g_steps[g_step_count++] = step;
 }
 
+/* Digits record init A/B (1/2), then start A/B (3/4). */
+static unsigned extra_order;
+static bool fail_extra_b;
+static unsigned custom_calls;
+static const char *custom_name;
+static const char *console_name;
+static const char *net_name;
+
 static void reset_harness(void)
 {
     xiaotai_framework_reset();
@@ -691,6 +699,12 @@ static void reset_harness(void)
     memset(g_steps, 0, sizeof g_steps);
     g_step_count = 0U;
     g_boot_calls = 0U;
+    extra_order = 0;
+    fail_extra_b = false;
+    custom_calls = 0;
+    custom_name = "custom";
+    console_name = "live_console";
+    net_name = "net";
 
     g_prepare_err = XIAOTAI_OK;
     g_pump_err = XIAOTAI_OK;
@@ -1158,7 +1172,7 @@ xiaotai_err_t xiaotai_net_live_module(const char *url, xiaotai_module_t *out)
         g_captured_url[0] = '\0';
     }
     *out = (xiaotai_module_t){
-        .name = "net",
+        .name = net_name,
         .needs = XIAOTAI_NEED_NETWORK,
         .init = fake_net_init,
     };
@@ -1204,19 +1218,18 @@ xiaotai_err_t xiaotai_live_console_app(xiaotai_application_t *out)
     if (!out) return XIAOTAI_ERR_INVALID_ARG;
     if (g_console_app_err != XIAOTAI_OK) return g_console_app_err;
     *out = (xiaotai_application_t){
-        .name = "live_console",
+        .name = console_name,
         .init = fake_console_init,
     };
     return XIAOTAI_OK;
 }
 
-/* Digits record init A/B (1/2), then start A/B (3/4). */
-static unsigned extra_order;
-static bool fail_extra_b;
-static unsigned custom_calls;
-static bool malformed_ui;
-
-static xiaotai_err_t extra_a_init(void) { extra_order = 1; return XIAOTAI_OK; }
+static xiaotai_err_t extra_a_init(void)
+{
+    assert(g_net_init_calls == 1 && extra_order == 0);
+    extra_order = 1;
+    return XIAOTAI_OK;
+}
 static xiaotai_err_t extra_b_init(void)
 {
     assert(extra_order == 1);
@@ -1231,14 +1244,22 @@ static xiaotai_err_t custom_ui(xiaotai_application_t *out)
     assert(g_installed_display.poll && g_installed_video_source.acquire);
     assert(xiaotai_live_options_install(NULL) == XIAOTAI_ERR_INVALID_STATE);
     ++custom_calls;
-    *out = (xiaotai_application_t){.name = malformed_ui ? NULL : "custom", .init = fake_ui_init};
+    *out = (xiaotai_application_t){.name = custom_name, .init = fake_ui_init};
     return g_ui_app_err;
+}
+
+static void reject_late_options(void)
+{
+    assert(xiaotai_live_options_install(NULL) == XIAOTAI_ERR_INVALID_STATE);
+    fake_boot();
 }
 
 static void test_live_options(void)
 {
-    static const xiaotai_module_t a = {.name = "extra_a", .init = extra_a_init, .start = extra_a_start};
-    static const xiaotai_module_t b = {.name = "extra_b", .init = extra_b_init, .start = extra_b_start};
+    static const char *const needs_net[] = {"net", NULL};
+    static const char *const needs_a[] = {"extra_a", NULL};
+    static const xiaotai_module_t a = {.name = "extra_a", .depends = needs_net, .init = extra_a_init, .start = extra_a_start};
+    static const xiaotai_module_t b = {.name = "extra_b", .depends = needs_a, .init = extra_b_init, .start = extra_b_start};
     const xiaotai_module_t *modules[XIAOTAI_FRAMEWORK_MAX_MODULES] = {&a, &b};
     xiaotai_live_options_t opts = {0};
     reset_harness();
@@ -1257,7 +1278,21 @@ static void test_live_options(void)
     assert(xiaotai_live_options_install(&opts) == XIAOTAI_ERR_INVALID_ARG);
     modules[2] = &(xiaotai_module_t){.name = ""};
     assert(xiaotai_live_options_install(&opts) == XIAOTAI_ERR_INVALID_ARG);
-    for (size_t i = 2; i < XIAOTAI_FRAMEWORK_MAX_MODULES; ++i) modules[i] = &a;
+    modules[2] = &a;
+    assert(xiaotai_live_options_install(&opts) == XIAOTAI_ERR_INVALID_ARG);
+    const char *conflicts[] = {NULL, "extra_a", "identity", "net", "live"};
+    for (size_t i = 0; i < sizeof(conflicts) / sizeof(conflicts[0]); ++i) {
+        modules[2] = &(xiaotai_module_t){.name = conflicts[i]};
+        assert(xiaotai_live_options_install(&opts) == XIAOTAI_ERR_INVALID_ARG);
+    }
+
+    xiaotai_module_t extras[XIAOTAI_FRAMEWORK_MAX_MODULES] = {0};
+    char names[XIAOTAI_FRAMEWORK_MAX_MODULES][32];
+    for (size_t i = 2; i < XIAOTAI_FRAMEWORK_MAX_MODULES; ++i) {
+        snprintf(names[i], sizeof(names[i]), "extra_%zu", i);
+        extras[i].name = names[i];
+        modules[i] = &extras[i];
+    }
     opts.module_count = XIAOTAI_FRAMEWORK_MAX_MODULES - 2;
     assert(xiaotai_live_options_install(&opts) == XIAOTAI_ERR_INVALID_SIZE);
     assert(g_step_count == 0);
@@ -1274,6 +1309,9 @@ static void test_live_options(void)
     assert(g_fw_module_count == 3 && !strcmp(g_fw_app_names[0], "live_ui"));
 
     reset_harness();
+    /* Register B first. Its dependency must still initialize and start A first. */
+    modules[0] = &b;
+    modules[1] = &a;
     opts.module_count = 2;
     opts.ui_app = custom_ui;
     assert(xiaotai_live_options_install(&opts) == XIAOTAI_OK);
@@ -1282,7 +1320,7 @@ static void test_live_options(void)
     xiaotai_app_start("http://ep.example.test/services", NULL);
     assert(xiaotai_live_start_last_error() == XIAOTAI_OK);
     assert(custom_calls == 1 && extra_order == 1234);
-    assert(g_fw_module_count == 5 && !strcmp(g_fw_mod_names[3], "extra_a"));
+    assert(g_fw_module_count == 5 && !strcmp(g_fw_mod_names[3], "extra_b"));
     assert(!strcmp(g_fw_app_names[0], "custom") && !strcmp(g_fw_app_names[1], "live_console"));
     assert(xiaotai_module_present("extra_b"));
     xiaotai_framework_reset();
@@ -1290,27 +1328,38 @@ static void test_live_options(void)
     assert(!xiaotai_module_present("extra_b") && !g_installed_video_source.acquire);
 
     reset_harness();
-    extra_order = 0;
     g_delegate_fw_start = true;
+    opts.ui_app = custom_ui;
     g_fail_ui_app_init = true;
     assert(xiaotai_live_options_install(&opts) == XIAOTAI_OK);
     xiaotai_app_start("http://ep.example.test/services", NULL);
     assert(xiaotai_live_start_last_error() == XIAOTAI_FAIL);
+    assert(custom_calls == 1 && g_ui_init_calls == 1);
     assert(extra_order == 12 && !xiaotai_framework_active());
     assert(!xiaotai_module_present("extra_a") && !xiaotai_module_present("extra_b"));
     assert(atomic_load(&g_session_destroy_calls) == 1 && !g_installed_video_source.acquire);
 
     reset_harness();
-    extra_order = 0;
     g_delegate_fw_start = true;
     fail_extra_b = true;
     assert(xiaotai_live_options_install(&opts) == XIAOTAI_OK);
     xiaotai_app_start("http://ep.example.test/services", NULL);
-    fail_extra_b = false;
     assert(xiaotai_live_start_last_error() == XIAOTAI_ERR_BUSY);
+    assert(custom_calls == 1);
     assert(extra_order == 12 && !g_ui_init_calls && !xiaotai_framework_active());
     assert(!xiaotai_module_present("extra_a") && !g_installed_video_source.acquire);
     assert(atomic_load(&g_session_destroy_calls) == 1);
+
+    reset_harness();
+    const char *bad_net[] = {NULL, "", "identity", "live", "extra_b"};
+    for (size_t i = 0; i < sizeof(bad_net) / sizeof(bad_net[0]); ++i) {
+        reset_harness();
+        net_name = bad_net[i];
+        assert(xiaotai_live_options_install(&opts) == XIAOTAI_OK);
+        xiaotai_app_start(NULL, NULL);
+        assert(xiaotai_live_start_last_error() == XIAOTAI_ERR_INVALID_ARG);
+        assert(!custom_calls && !g_fw_module_count && !g_installed_video_source.acquire);
+    }
 
     reset_harness();
     opts = (xiaotai_live_options_t){.version = XIAOTAI_LIVE_OPTIONS_VERSION,
@@ -1319,24 +1368,33 @@ static void test_live_options(void)
     g_ui_app_err = XIAOTAI_ERR_BUSY;
     xiaotai_app_start(NULL, NULL);
     assert(xiaotai_live_start_last_error() == XIAOTAI_ERR_BUSY);
-    assert(custom_calls == 2 && !g_fw_module_count && !g_installed_video_source.acquire);
+    assert(custom_calls == 1 && !g_fw_module_count && !g_installed_video_source.acquire);
     assert(g_step_count == 7 && g_steps[6] == STEP_VIDEO_UI_INSTALL);
     assert(xiaotai_live_options_install(NULL) == XIAOTAI_ERR_INVALID_STATE);
 
+    const struct { const char *ui; const char *console; } bad_apps[] = {
+        {NULL, "live_console"}, {"", "live_console"}, {"live_console", "live_console"},
+        {"custom", NULL}, {"custom", ""},
+    };
+    for (size_t i = 0; i < sizeof(bad_apps) / sizeof(bad_apps[0]); ++i) {
+        reset_harness();
+        custom_name = bad_apps[i].ui;
+        console_name = bad_apps[i].console;
+        assert(xiaotai_live_options_install(&opts) == XIAOTAI_OK);
+        xiaotai_app_start(NULL, NULL);
+        assert(xiaotai_live_start_last_error() == XIAOTAI_ERR_INVALID_ARG);
+        assert(custom_calls == 1 && !g_fw_module_count && !g_installed_video_source.acquire);
+        assert(g_step_count == (custom_name && *custom_name ? 8U : 7U));
+        assert(g_steps[g_step_count - 1] == STEP_VIDEO_UI_INSTALL);
+        assert(xiaotai_live_options_install(NULL) == XIAOTAI_ERR_INVALID_STATE);
+    }
     reset_harness();
-    malformed_ui = true;
-    assert(xiaotai_live_options_install(&opts) == XIAOTAI_OK);
-    xiaotai_app_start(NULL, NULL);
-    assert(xiaotai_live_start_last_error() == XIAOTAI_ERR_INVALID_ARG);
-    assert(custom_calls == 3 && !g_fw_module_count && !g_installed_video_source.acquire);
-    assert(g_step_count == 7 && g_steps[6] == STEP_VIDEO_UI_INSTALL);
-    assert(xiaotai_live_options_install(NULL) == XIAOTAI_ERR_INVALID_STATE);
 }
 
 static void test_exact_order_and_boot_once(void)
 {
     reset_harness();
-    xiaotai_app_start("http://ep.example.test/services", fake_boot);
+    xiaotai_app_start("http://ep.example.test/services", reject_late_options);
     assert(xiaotai_live_start_last_error() == XIAOTAI_OK);
     assert(g_boot_calls == 1U);
     assert(xiaotai_live_options_install(NULL) == XIAOTAI_ERR_INVALID_STATE);

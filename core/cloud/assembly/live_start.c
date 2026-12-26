@@ -2039,6 +2039,17 @@ void xiaotai_live_start_set_factory_reset_timeout_ms(uint32_t timeout_ms)
     coord_unlock();
 }
 
+static bool module_conflicts(const xiaotai_module_t *module,
+                             const xiaotai_module_t *const *modules, size_t count)
+{
+    const char *name = module->name;
+    if (!name || !*name || !strcmp(name, "identity") || !strcmp(name, "live")) return true;
+    for (size_t i = 0; i < count; ++i) {
+        if (module == modules[i] || !strcmp(name, modules[i]->name)) return true;
+    }
+    return false;
+}
+
 xiaotai_err_t xiaotai_live_options_install(const xiaotai_live_options_t *options)
 {
     if (s_start_called || s_options.ui_app || xiaotai_framework_active()) {
@@ -2049,6 +2060,13 @@ xiaotai_err_t xiaotai_live_options_install(const xiaotai_live_options_t *options
     if (err != XIAOTAI_OK) return err;
     if (resolved.module_count > XIAOTAI_FRAMEWORK_MAX_MODULES - LIVE_BUILTIN_COUNT) {
         return XIAOTAI_ERR_INVALID_SIZE;
+    }
+    /* Reserve the default network name and check the actual provider at startup. */
+    for (size_t i = 0; i < resolved.module_count; ++i) {
+        const xiaotai_module_t *module = resolved.modules[i];
+        if (!strcmp(module->name, "net") || module_conflicts(module, resolved.modules, i)) {
+            return XIAOTAI_ERR_INVALID_ARG;
+        }
     }
     s_options = resolved;
     return XIAOTAI_OK;
@@ -2074,6 +2092,8 @@ static void release_assembly(void)
     }
 }
 
+/* For a complete reset call xiaotai_framework_reset() first. While the
+ * framework is active its borrowed tables and startup selection stay live. */
 void xiaotai_live_start_reset(void)
 {
 #ifdef XIAOTAI_LIVE_OTA_BUILD
@@ -2172,6 +2192,9 @@ static void start_application(const char *url, void (*boot)(void))
     /* Step 6: Assemble static module/application descriptors and start framework. */
     xiaotai_module_t net_mod = {0};
     err = xiaotai_net_live_module(url, &net_mod);
+    if (err == XIAOTAI_OK && module_conflicts(&net_mod, s_options.modules, s_options.module_count)) {
+        err = XIAOTAI_ERR_INVALID_ARG;
+    }
     if (err != XIAOTAI_OK) {
         s_last_err = err;
         XIAOTAI_LOGE(TAG, "net live module failed: %d", (int)err);
@@ -2189,6 +2212,10 @@ static void start_application(const char *url, void (*boot)(void))
 
     xiaotai_application_t console_app = {0};
     err = xiaotai_live_console_app(&console_app);
+    if (err == XIAOTAI_OK && (!console_app.name || !*console_app.name ||
+                              !strcmp(ui_app.name, console_app.name))) {
+        err = XIAOTAI_ERR_INVALID_ARG;
+    }
     if (err != XIAOTAI_OK) {
         s_last_err = err;
         XIAOTAI_LOGE(TAG, "live console app failed: %d", (int)err);
