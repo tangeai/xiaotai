@@ -1,0 +1,63 @@
+{
+  "schema_version": 2,
+  "board": {
+    "id": "ace86s-baseboard-v3",
+    "vendor": "byle",
+    "model": "ACE86S Module + Baseboard V3",
+    "hardware_revision": "v3",
+    "physical_revision_confirmed": false
+  },
+  "sources": [
+    {
+      "id": "build31",
+      "kind": "historical-source",
+      "location": "https://github.com/tangeai/xiaotai/tree/1b5d8cefb90e9c3064be84edc9a9bdaea62d8fb5",
+      "revision": "1b5d8cefb90e9c3064be84edc9a9bdaea62d8fb5"
+    },
+    {
+      "id": "sdk",
+      "kind": "vendor-source",
+      "location": "https://git.byle-account.cn/byle/byle_ai_audio_ui_sdk.git",
+      "revision": "e7d78bb0431444f1da1151e53ecac5590b4d6460"
+    }
+  ],
+  "soc": {
+    "model": "JL701N",
+    "target": "br28",
+    "evidence": ["build31:boards/byle/ace86s-baseboard-v3/board.json", "build31:docs/boards/ace86s-baseboard-v3/README.md:34"]
+  },
+  "peripherals": {
+    "display_touch_camera": {
+      "scope": "The headless configuration exposes no display, touch panel or camera. Physical population has not been inspected.",
+      "evidence": ["build31:docs/boards/ace86s-baseboard-v3/README.md:40"]
+    },
+    "audio": {
+      "scope": "One microphone channel on the integrated ADC, DAC playback and an internal DAC readback for echo reference.",
+      "evidence": [
+        "build31:docs/boards/ace86s-baseboard-v3/README.md:38",
+        "build31:platforms/byle/src/xiaotai_onboard_audio.c:285",
+        "build31:platforms/byle/src/xiaotai_onboard_audio.c:316",
+        "build31:platforms/byle/src/xiaotai_ans194.inc:294"
+      ]
+    },
+    "network": {
+      "scope": "BK7238 over UART. The SDK driver also supports SPI. Pin assignments and bus ownership are unverified.",
+      "evidence": [
+        "build31:docs/boards/ace86s-baseboard-v3/README.md:34",
+        "build31:firmware/byle/br28/ace86s-xiaotai/tools/wifi190_link.py:53",
+        "sdk:apps/bylesdk/net_app/wifi/wifi_driver_bk7238.c:40"
+      ]
+    },
+    "key": {
+      "scope": "PB1 doubles as the upgrade input at reset. Build 31 reads it as one active-low key with pull-up. Pin mux and SDK scanner ownership are unverified.",
+      "evidence": ["build31:platforms/byle/src/xiaotai_board_io.c:1-2", "build31:platforms/byle/src/xiaotai_board_io.c:28-39"]
+    }
+  },
+  "memory": {
+    "flash_bytes": null,
+    "psram_bytes": null,
+    "scope": "IC_FLASH_SIZE = 0x400000 is a build setting. The historical guide reports no external PSRAM. Installed parts, capacities, erase geometry and reserved pins are unverified.",
+    "evidence": ["sdk:src/tool_board_define.h:2", "build31:docs/boards/ace86s-baseboard-v3/README.md:34"]
+  },
+  "verification_scope": "Source and configuration review only. No physical probe, board bring-up or runtime resource measurements."
+}
