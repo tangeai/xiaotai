@@ -201,8 +201,21 @@ static void exercise_filter(xiaotai_media_config_t cfg)
     assert(!xiaotai_media_stop(1, 0));
     assert(!live && opens == closes);
     fail_process = true;
+    FILE *err_log = tmpfile();
+    int saved_err = dup(STDERR_FILENO);
+    assert(err_log && saved_err >= 0 && dup2(fileno(err_log), STDERR_FILENO) >= 0);
     assert(!xiaotai_media_prepare(2, &cfg) && !xiaotai_media_start(2));
     stream(2, 4);
+    assert(!fflush(stderr) && dup2(saved_err, STDERR_FILENO) >= 0);
+    close(saved_err);
+    rewind(err_log);
+    char err_line[256];
+    unsigned aec_errors = 0;
+    while (fgets(err_line, sizeof err_line, err_log)) {
+        if (strstr(err_line, "E (media)") && strstr(err_line, "aec process failed")) ++aec_errors;
+    }
+    fclose(err_log);
+    assert(aec_errors == 1u);
     xiaotai_media_diagnostics_t d;
     assert(!xiaotai_media_get_diagnostics(2, &d));
     assert(d.audio_drops == 4 && !d.input_samples && !d.audio_read_errors);

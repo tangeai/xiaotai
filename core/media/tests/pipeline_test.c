@@ -21,11 +21,14 @@ static bool mic_dead, speaker_dead, queued, reset_failed;
 static unsigned next_block;
 static bool flushed, speaker_live, unpaced;
 static int mic_tag;
+static unsigned cam_powered, cam_opens, cam_closes;
+static unsigned start_seq, cam_open_seq, mic_open_seq;
 
 static xiaotai_err_t open_part(void *p)
 {
     if (p == &mic_tag) {
         ++mic_attempts;
+        if (!mic_open_seq) mic_open_seq = ++start_seq;
         if (mic_dead) return XIAOTAI_ERR_INVALID_STATE;
     } else {
         ++speaker_attempts;
@@ -105,9 +108,61 @@ static const xiaotai_audio_output_t *output(void *p, size_t i)
     speaker.info.flags = unpaced ? 0 : XIAOTAI_AUDIO_OUTPUT_PACED;
     return i ? NULL : &speaker;
 }
+static xiaotai_err_t cam_power(void *p, bool on)
+{
+    (void)p;
+    if (on) {
+        assert(!cam_powered);
+        ++cam_powered;
+    } else {
+        assert(cam_powered && cam_opens == cam_closes);
+        --cam_powered;
+    }
+    return XIAOTAI_OK;
+}
+static xiaotai_err_t cam_open(void *p, const xiaotai_camera_mode_t *m)
+{
+    (void)p;
+    (void)m;
+    assert(cam_powered);
+    ++cam_opens;
+    if (!cam_open_seq) cam_open_seq = ++start_seq;
+    return XIAOTAI_OK;
+}
+static xiaotai_err_t cam_close(void *p)
+{
+    (void)p;
+    ++cam_closes;
+    return XIAOTAI_OK;
+}
+static xiaotai_err_t cam_borrow(void *p, xiaotai_camera_frame_t *frame)
+{
+    (void)p;
+    (void)frame;
+    return XIAOTAI_ERR_TIMEOUT;
+}
+static xiaotai_err_t cam_release(void *p, xiaotai_camera_frame_t *frame)
+{
+    (void)p;
+    (void)frame;
+    return XIAOTAI_OK;
+}
+static const xiaotai_camera_t *camera_dev(void *p, size_t i)
+{
+    (void)p;
+    static const xiaotai_camera_t cam = {
+        .desc = {.formats = XIAOTAI_CAMERA_JPEG, .max_width = 160, .max_height = 120, .max_fps = 15},
+        .set_power = cam_power,
+        .open = cam_open,
+        .close = cam_close,
+        .borrow = cam_borrow,
+        .release = cam_release,
+    };
+    return i ? NULL : &cam;
+}
 const xiaotai_board_ops_t *xiaotai_board_selected(void)
 {
-    static const xiaotai_board_ops_t board = {.audio_input = input, .audio_output = output};
+    static const xiaotai_board_ops_t board = {.audio_input = input, .audio_output = output, .camera = camera_dev};
     return &board;
 }
 static xiaotai_frame_result_t reject(uint64_t g, const xiaotai_media_frame_t *f)
@@ -239,24 +294,49 @@ static void terminal(void)
 {
     speaker_dead = true;
     unsigned attempts = speaker_attempts;
-    assert(!xiaotai_media_prepare(10, &cfg));
-    assert(xiaotai_media_start(10) == XIAOTAI_MEDIA_IO && opens == closes);
-    assert(xiaotai_media_start(10) == XIAOTAI_MEDIA_IO && opens == closes);
+    assert(!xiaotai_media_prepare(11, &cfg));
+    assert(xiaotai_media_start(11) == XIAOTAI_MEDIA_IO && opens == closes);
+    assert(xiaotai_media_start(11) == XIAOTAI_MEDIA_IO && opens == closes);
     assert(speaker_attempts == attempts + 1);
-    assert(!xiaotai_media_stop(10, 0));
-    assert(xiaotai_media_prepare(11, &cfg) == XIAOTAI_MEDIA_IO);
+    assert(!xiaotai_media_stop(11, 0));
+    assert(xiaotai_media_prepare(12, &cfg) == XIAOTAI_MEDIA_IO);
     assert(speaker_attempts == attempts + 1);
     xiaotai_media_config_t capture = {.capture = true};
-    assert(!xiaotai_media_prepare(12, &capture) && !xiaotai_media_start(12));
-    assert(!xiaotai_media_stop(12, 0));
+    assert(!xiaotai_media_prepare(13, &capture) && !xiaotai_media_start(13));
+    assert(!xiaotai_media_stop(13, 0));
     attempts = mic_attempts;
     mic_dead = true;
-    assert(!xiaotai_media_prepare(13, &capture));
-    assert(xiaotai_media_start(13) == XIAOTAI_MEDIA_IO);
-    assert(xiaotai_media_start(13) == XIAOTAI_MEDIA_IO);
-    assert(!xiaotai_media_stop(13, 0));
-    assert(xiaotai_media_prepare(14, &capture) == XIAOTAI_MEDIA_IO);
+    assert(!xiaotai_media_prepare(14, &capture));
+    assert(xiaotai_media_start(14) == XIAOTAI_MEDIA_IO);
+    assert(xiaotai_media_start(14) == XIAOTAI_MEDIA_IO);
+    assert(!xiaotai_media_stop(14, 0));
+    assert(xiaotai_media_prepare(15, &capture) == XIAOTAI_MEDIA_IO);
     assert(mic_attempts == attempts + 1 && opens == closes);
+}
+
+static void camera_audio_start_rollback(void)
+{
+    const xiaotai_media_config_t av = {
+        .capture = true, .transmit = true, .decode_audio = true, .playback = true, .video = XIAOTAI_VIDEO_MJPEG};
+    cam_powered = cam_opens = cam_closes = 0;
+    start_seq = cam_open_seq = mic_open_seq = 0;
+    const unsigned audio_opens_before = opens;
+
+    assert(xiaotai_media_prepare(10, &av) == XIAOTAI_MEDIA_OK);
+    /* Camera opens first; when audio start subsequently fails, camera must be
+     * cleanly closed and powered off, leaving the session PREPARED for retry. */
+    fail = true;
+    assert(xiaotai_media_start(10) == XIAOTAI_MEDIA_IO);
+    assert(cam_open_seq > 0 && mic_open_seq > cam_open_seq);
+    assert(cam_opens == 1 && cam_closes == 1 && cam_powered == 0);
+    assert(opens == closes && opens > audio_opens_before);
+
+    /* Clearing the audio fault allows retrying start cleanly on the same gen. */
+    fail = false;
+    assert(xiaotai_media_start(10) == XIAOTAI_MEDIA_OK);
+    assert(cam_opens == 2 && cam_powered == 1);
+    assert(xiaotai_media_stop(10, 0) == XIAOTAI_MEDIA_OK);
+    assert(cam_opens == 2 && cam_closes == 2 && cam_powered == 0 && opens == closes);
 }
 
 int main(int argc, char **argv)
@@ -372,8 +452,9 @@ int main(int argc, char **argv)
     assert(!xiaotai_media_stop(7, 1000));
     assert(!xiaotai_media_prepare(8, &cfg) && !xiaotai_media_stop(8, 0));
     privacy();
+    camera_audio_start_rollback();
     terminal();
-    assert(xiaotai_media_prepare(15, NULL) == XIAOTAI_MEDIA_INVALID);
+    assert(xiaotai_media_prepare(17, NULL) == XIAOTAI_MEDIA_INVALID);
 done:
     xiaotai_signal_deinit(&entered);
     xiaotai_signal_deinit(&resume);

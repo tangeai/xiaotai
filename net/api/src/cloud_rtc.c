@@ -177,6 +177,11 @@ typedef struct CloudRtc {
     uint32_t audio_rx_dropped;
     bool down_audio_explicit, down_audio_subscribed;
     unsigned down_audio_stream;
+    bool remote_audio_sub_seen, remote_audio_subscribed, remote_audio_mismatch_warned;
+    uint8_t remote_audio_stream;
+    uint32_t tx_audio_ok, tx_audio_err;
+    int tx_audio_last_sdk;
+    int64_t next_audio_tx_summary;
     int64_t next_send_warning, next_video_warning;
     unsigned count;
     bool started, stopped, ended, expired;
@@ -1270,10 +1275,36 @@ xiaotai_err_t xiaotai_cloud_media_bridge_bind_audio_profile(
 static void on_subscription(void *ctx, xiaotai_rtc_conn_t conn, xiaotai_rtc_media_t media,
                             uint8_t stream, bool remote, bool on)
 {
-    if (!current(ctx, conn))
+    Run *r = ctx;
+    if (!current(r, conn))
         return;
     if (media == XIAOTAI_RTC_MEDIA_AUDIO) {
         XIAOTAI_LOGI("rtc", "audio subscription stream_id=%u remote=%d on=%d", (unsigned)stream, remote, on);
+        if (remote) {
+            if (on) {
+                const bool resumed = r->remote_audio_sub_seen && !r->remote_audio_subscribed;
+                r->remote_audio_sub_seen = true;
+                r->remote_audio_subscribed = true;
+                r->remote_audio_stream = stream;
+                r->remote_audio_mismatch_warned = false;
+                xiaotai_critical_enter(&r->lock);
+                const bool bound = r->bridge_state == BRIDGE_BOUND;
+                const uint8_t tx_stream = r->bridge.audio_stream;
+                xiaotai_critical_exit(&r->lock);
+                if (bound && stream != tx_stream) {
+                    r->remote_audio_mismatch_warned = true;
+                    XIAOTAI_LOGW("rtc", "remote audio subscription stream mismatch: remote=%u tx=%u",
+                                 (unsigned)stream, (unsigned)tx_stream);
+                }
+                if (resumed) {
+                    XIAOTAI_LOGI("rtc", "remote audio uplink resumed stream_id=%u", (unsigned)stream);
+                }
+            } else if (!r->remote_audio_sub_seen || r->remote_audio_stream == stream) {
+                r->remote_audio_sub_seen = true;
+                r->remote_audio_subscribed = false;
+                r->remote_audio_stream = stream;
+            }
+        }
         return;
     }
     if (media == XIAOTAI_RTC_MEDIA_VIDEO) {
@@ -1425,12 +1456,47 @@ static void transmit(Run *r, xiaotai_rtc_backend_t b, Lane *lane)
         return;
     }
 #endif
+    if (lane == &r->audio) {
+        if (r->remote_audio_sub_seen && r->remote_audio_subscribed &&
+            r->remote_audio_stream != lane->frame.stream && !r->remote_audio_mismatch_warned) {
+            r->remote_audio_mismatch_warned = true;
+            XIAOTAI_LOGW("rtc", "remote audio subscription stream mismatch: remote=%u tx=%u",
+                         (unsigned)r->remote_audio_stream, (unsigned)lane->frame.stream);
+        }
+        /* In live_view (RTC_LISTEN), pause uplink audio if the peer explicitly
+         * unsubscribed our uplink audio stream, and resume automatically on
+         * re-subscribe; preserve immediate streaming until a remote sub arrives. */
+        if (r->mode == RTC(LISTEN) && r->remote_audio_sub_seen && !r->remote_audio_subscribed &&
+            r->remote_audio_stream == lane->frame.stream) {
+            discard(r, lane);
+            live_notify_call();
+            return;
+        }
+    }
     int detail = 0;
     xiaotai_err_t err = b.ops->send ? b.ops->send(b.self, r->conn, &lane->frame, lane->data, lane->size, &detail)
                                      : XIAOTAI_ERR_NOT_SUPPORTED;
     if (lane->frame.media == XIAOTAI_RTC_MEDIA_AUDIO && !r->audio_sent) {
         r->audio_sent = true;
         XIAOTAI_LOGI("rtc", "first audio tx stream_id=%u err=%d sdk=%d", (unsigned)lane->frame.stream, (int)err, detail);
+    }
+    if (lane == &r->audio) {
+        if (err == XIAOTAI_OK) ++r->tx_audio_ok;
+        else ++r->tx_audio_err;
+        r->tx_audio_last_sdk = detail;
+        const int64_t now = xiaotai_time_us();
+        if (!r->next_audio_tx_summary) r->next_audio_tx_summary = now + 2000000LL;
+        if (now >= r->next_audio_tx_summary) {
+            r->next_audio_tx_summary = now + 2000000LL;
+            XIAOTAI_LOGD("rtc",
+                         "audio tx summary stream_id=%u tx_audio_ok=%u tx_audio_err=%u last_sdk=%d "
+                         "remote_audio_sub=%d remote_stream=%u",
+                         (unsigned)lane->frame.stream, (unsigned)r->tx_audio_ok, (unsigned)r->tx_audio_err,
+                         r->tx_audio_last_sdk, r->remote_audio_subscribed ? 1 : 0,
+                         (unsigned)r->remote_audio_stream);
+            r->tx_audio_ok = 0;
+            r->tx_audio_err = 0;
+        }
     }
     if (lane == &r->video && !r->video_attempted) {
         r->video_attempted = true;

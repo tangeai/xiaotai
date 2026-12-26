@@ -26,6 +26,7 @@
 #include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
+#include <unistd.h>
 
 /* Exact exported symbol prototype aligned with live_assembly.h */
 xiaotai_err_t xiaotai_net_live_pump_get(xiaotai_live_pump_t *out);
@@ -69,6 +70,10 @@ static atomic_bool s_inject_down_audio;
 static atomic_bool s_inject_down_video;
 static atomic_uint s_down_audio_stream;
 static atomic_uint s_down_video_stream;
+static atomic_bool s_inject_remote_audio_sub;
+static atomic_uint s_remote_audio_sub_stream;
+static atomic_bool s_remote_audio_sub_on;
+static xiaotai_signal_t s_remote_sub_done;
 static atomic_bool s_run_owner_guard_check;
 static atomic_bool s_run_on_frame_guard_check;
 static atomic_uint s_owner_guard_gen;
@@ -297,6 +302,12 @@ static unsigned rtc_poll_cb(void *self)
             .codec = XIAOTAI_RTC_VIDEO_NONE,
         };
         s_rtc_up.on_frame(s_rtc_up.ctx, 7, &wire, pcm, sizeof(pcm));
+    }
+    if (atomic_exchange(&s_inject_remote_audio_sub, false)) {
+        s_rtc_up.on_subscription(s_rtc_up.ctx, 7, XIAOTAI_RTC_MEDIA_AUDIO,
+                                 (uint8_t)atomic_load(&s_remote_audio_sub_stream),
+                                 true, atomic_load(&s_remote_audio_sub_on));
+        xiaotai_signal_give(&s_remote_sub_done);
     }
     if (atomic_exchange(&s_inject_down_video, false)) {
         xiaotai_rtc_frame_t wire = {
@@ -1034,6 +1045,73 @@ int main(void)
     stop_rtc_and_drain(s, 18);
     expect_rtc(18, RTC(ENDED));
     expect_rtc(18, RTC(CLOSED));
+
+    /* ---- Case 13: RTC_LISTEN remote audio subscription tracking, pause/resume & mismatch WARN ---- */
+    assert(xiaotai_signal_init(&s_remote_sub_done) == XIAOTAI_OK);
+    assert(CS(rtc_start)(s, RTC(LISTEN), 19) == XIAOTAI_OK);
+    expect_rtc(19, RTC(READY));
+    assert(pump.start(19, 10, 11) == XIAOTAI_OK);
+    atomic_store(&s_accept_inbound, true);
+    s_rtc_cfg.wake(s_rtc_cfg.wake_ctx);
+    expect_rtc(19, RTC(CONNECTED));
+
+    /* Remote subscribe on matching stream 10 allows uplink audio. */
+    const unsigned sent_before_sub = atomic_load(&s_sent_audio);
+    atomic_store(&s_remote_audio_sub_stream, 10U);
+    atomic_store(&s_remote_audio_sub_on, true);
+    atomic_store(&s_inject_remote_audio_sub, true);
+    s_rtc_cfg.wake(s_rtc_cfg.wake_ctx);
+    assert(xiaotai_signal_take(&s_remote_sub_done, 3000));
+    atomic_store(&s_take_supply_audio, true);
+    wait_u32(&s_sent_audio, sent_before_sub + 1U);
+    assert(atomic_load(&s_last_sent_audio_stream) == 10U);
+
+    /* Explicit remote unsubscribe on stream 10 pauses uplink without ending RTC. */
+    atomic_store(&s_remote_audio_sub_stream, 10U);
+    atomic_store(&s_remote_audio_sub_on, false);
+    atomic_store(&s_inject_remote_audio_sub, true);
+    s_rtc_cfg.wake(s_rtc_cfg.wake_ctx);
+    assert(xiaotai_signal_take(&s_remote_sub_done, 3000));
+    const unsigned sent_paused = atomic_load(&s_sent_audio);
+    atomic_store(&s_take_supply_audio, true);
+    xiaotai_delay_ms(30U);
+    assert(atomic_load(&s_sent_audio) == sent_paused);
+
+    /* Remote re-subscribe on stream 10 resumes uplink seamlessly. */
+    atomic_store(&s_remote_audio_sub_stream, 10U);
+    atomic_store(&s_remote_audio_sub_on, true);
+    atomic_store(&s_inject_remote_audio_sub, true);
+    s_rtc_cfg.wake(s_rtc_cfg.wake_ctx);
+    assert(xiaotai_signal_take(&s_remote_sub_done, 3000));
+    atomic_store(&s_take_supply_audio, true);
+    wait_u32(&s_sent_audio, sent_paused + 1U);
+    assert(atomic_load(&s_last_sent_audio_stream) == 10U);
+
+    /* Mismatched remote stream (7 != tx 10) emits WARN log. */
+    FILE *warn_log = tmpfile();
+    const int saved_err = dup(STDERR_FILENO);
+    assert(warn_log && saved_err >= 0 && dup2(fileno(warn_log), STDERR_FILENO) >= 0);
+    atomic_store(&s_remote_audio_sub_stream, 7U);
+    atomic_store(&s_remote_audio_sub_on, true);
+    atomic_store(&s_inject_remote_audio_sub, true);
+    s_rtc_cfg.wake(s_rtc_cfg.wake_ctx);
+    assert(xiaotai_signal_take(&s_remote_sub_done, 3000));
+    assert(!fflush(stderr) && dup2(saved_err, STDERR_FILENO) >= 0);
+    close(saved_err);
+    rewind(warn_log);
+    char warn_line[256];
+    bool saw_mismatch = false;
+    while (fgets(warn_line, sizeof warn_line, warn_log)) {
+        if (strstr(warn_line, "remote audio subscription stream mismatch: remote=7 tx=10")) saw_mismatch = true;
+    }
+    fclose(warn_log);
+    assert(saw_mismatch);
+
+    assert(pump.stop(19) == XIAOTAI_OK);
+    stop_rtc_and_drain(s, 19);
+    expect_rtc(19, RTC(ENDED));
+    expect_rtc(19, RTC(CLOSED));
+    xiaotai_signal_deinit(&s_remote_sub_done);
 
     assert(CS(session_destroy)(&s) == XIAOTAI_OK);
     xiaotai_http_host_set_responder(NULL, NULL, false);
