@@ -120,3 +120,34 @@ endif()
 xiaotai_host_test(port_chip_contract SOURCES chip_contract.c chip_suite.c INCLUDE_ONLY xiaotai_port)
 xiaotai_host_test(port_bus SOURCES bus_test.c chip_suite.c LINK xiaotai_port)
 target_link_options(port_bus PRIVATE "LINKER:--wrap=pthread_mutex_lock" "LINKER:--wrap=pthread_mutex_unlock")
+
+# Separate native executables. Keep the simulated host port and other targets
+# out of these links, including their clocks and memory fault fixtures.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING)
+    set(native_linux_sources ../linux/os.c ../linux/mem.c)
+    xiaotai_host_test(port_linux_tasks
+        SOURCES ../linux/tests/task_lifetime_test.c ${native_linux_sources}
+        INCLUDE ../include)
+    xiaotai_host_test(port_linux_os
+        SOURCES ../linux/tests/os_test.c ../linux/clock.c ../common/clock_gate.c ${native_linux_sources}
+        INCLUDE ../include ../common)
+    target_link_options(port_linux_os PRIVATE "LINKER:--wrap=adjtimex" "LINKER:--wrap=pthread_mutexattr_setprotocol")
+    xiaotai_host_test(port_linux_clock_observer
+        SOURCES ../linux/tests/clock_observer_test.c ../linux/clock.c ../common/clock_gate.c ${native_linux_sources}
+        INCLUDE ../include ../common)
+    target_link_options(port_linux_clock_observer PRIVATE "LINKER:--wrap=clock_gettime" "LINKER:--wrap=adjtimex")
+    xiaotai_host_test(port_linux_queue_deadline
+        SOURCES ../linux/tests/queue_deadline_test.c ${native_linux_sources}
+        INCLUDE ../include)
+    target_compile_options(port_linux_queue_deadline PRIVATE -fno-builtin-memcpy)
+    target_link_options(port_linux_queue_deadline PRIVATE
+        "LINKER:--wrap=memcpy" "LINKER:--wrap=pthread_mutex_lock" "LINKER:--wrap=pthread_cond_timedwait")
+    xiaotai_host_test(port_linux_console
+        SOURCES ../linux/tests/console_test.c ../linux/console.c ../common/console_text.c ${native_linux_sources}
+        INCLUDE ../include ../common)
+    target_compile_definitions(port_linux_console PRIVATE XIAOTAI_TEST_POLL_HANGUP=1)
+    target_link_options(port_linux_console PRIVATE "LINKER:--wrap=poll")
+    foreach(name port_linux_tasks port_linux_os port_linux_clock_observer port_linux_console port_linux_queue_deadline)
+        target_link_libraries(${name} PRIVATE pthread)
+    endforeach()
+endif()
