@@ -44,6 +44,7 @@ target_include_directories(cloud_live_start PRIVATE ../src ../../desk/src ../../
 target_compile_definitions(cloud_live_start PRIVATE LIVE_CONTACT_TEST=1)
 target_link_options(cloud_live_start PRIVATE
     LINKER:--wrap=live_contacts_commit LINKER:--wrap=xiaotai_live_set_resident
+    LINKER:--wrap=xiaotai_cloud_service_wechat_contact_get
     LINKER:--wrap=xiaotai_hal_live_prepare LINKER:--wrap=xiaotai_net_live_pump_get
     LINKER:--wrap=xiaotai_live_business_install LINKER:--wrap=xiaotai_framework_start
     LINKER:--wrap=xiaotai_mqtt_create LINKER:--wrap=xiaotai_mqtt_create_with_options LINKER:--wrap=xiaotai_mqtt_subscribe
@@ -61,6 +62,7 @@ if(TEST cloud_live_start)
     add_test(NAME cloud_live_start_ota_health COMMAND cloud_live_start ota_health)
     set_tests_properties(cloud_live_start_ota_health PROPERTIES LABELS cloud TIMEOUT 30)
     foreach(case contacts_before contacts_after contacts_replaced contacts_network contacts_complete
+                 contacts_rearm contacts_first_busy contacts_mid_busy contacts_read_error contacts_empty contacts_full
                  bind_fetch_retry bind_cancel_now bind_expiry bind_cancel bind_reconnect bind_task_retry
                  issue_160_410 issue_420_replace issue_420_delayed_bound issue_420_save_retry)
         add_test(NAME cloud_live_start_${case} COMMAND cloud_live_start ${case})

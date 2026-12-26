@@ -536,12 +536,19 @@ static xiaotai_err_t sync_contacts(xiaotai_cloud_service_session *session)
             while (wx_count < LIVE_START_CONTACTS_CAP) {
                 const xiaotai_err_t werr =
                     xiaotai_cloud_service_wechat_contact_get(session, (uint16_t)wx_count, &wx[wx_count]);
-                if (werr != XIAOTAI_OK) break;
+                if (werr == XIAOTAI_ERR_NOT_FOUND) break;
+                if (werr != XIAOTAI_OK) {
+                    /* The next refresh replaces the cache. Do not publish
+                     * or keep references from this partial read. */
+                    cerr = werr;
+                    break;
+                }
                 ++wx_count;
             }
         }
     }
     if (cerr == XIAOTAI_OK) {
+        /* Prefilter here; commit validates the ticket under the business lock. */
         coord_lock();
         const bool current = contacts_link_locked() && s_online_gen == online;
         coord_unlock();
