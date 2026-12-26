@@ -83,9 +83,9 @@ Voicute 本地参考源码提交：`61e76c5a12ac33da0def7bceba2e07228ad03e63`。
 
   > This software is based in part on the work of the Independent JPEG Group.
 
-### 系统动态库
+## 系统动态库
 
-嵌入式 Linux 的 HTTP 客户端复用目标系统的 `libcurl >= 7.85`。参考系统使用 OpenSSL 提供 TLS 支持，使用 cJSON 解析 JSON。交叉编译时使用与目标系统匹配的 SDK 头文件和动态库。仓库不分发这些库或 CA 证书集。
+嵌入式 Linux 的 HTTP 客户端复用目标系统的 `libcurl >= 7.85`。参考系统使用 OpenSSL 提供 TLS 支持，使用 cJSON 解析 JSON。交叉编译时使用与目标系统匹配的 SDK 头文件和动态库。HTTPS 默认使用板端系统 CA 信任库。仓库不分发这些库或 CA 证书集。
 
 下表记录参考 SDK 的版本及对应上游源码包的 SHA-256，供核对来源。动态库文件的校验值由系统供应方提供。部署时使用供应方维护的兼容版本。
 
@@ -94,3 +94,11 @@ Voicute 本地参考源码提交：`61e76c5a12ac33da0def7bceba2e07228ad03e63`。
 | [libcurl 8.4.0](https://curl.se/download/curl-8.4.0.tar.xz) | [curl](https://github.com/curl/curl/blob/curl-8_4_0/COPYING) | `16c62a9c4af0f703d28bda6d7bbf37ba47055ad3414d70dec63e2e6336f2a82d` |
 | [OpenSSL 1.1.1v](https://github.com/openssl/openssl/releases/download/OpenSSL_1_1_1v/openssl-1.1.1v.tar.gz) | [OpenSSL](https://github.com/openssl/openssl/blob/OpenSSL_1_1_1v/LICENSE) | `d6697e2871e77238460402e9362d47d18382b15ef9f246aba6c7bd780d38a6b0` |
 | [cJSON 1.7.15](https://github.com/DaveGamble/cJSON/archive/refs/tags/v1.7.15.tar.gz) | [MIT](https://github.com/DaveGamble/cJSON/blob/v1.7.15/LICENSE) | `5308fd4bd90cef7aa060558514de6a1a4a0819974a26e6ed13973c5f624c24b2` |
+
+## 嵌入式 Linux 应用来源
+
+| 项目 | 固定版本与来源 | 随附声明 |
+| --- | --- | --- |
+| 设备参考实现 | [tirtc-server-example 的 C 设备示例](https://github.com/tangeai/tirtc-server-example/tree/546c6d7e5045af1840859fc9bdf385166ab2fe53/thing-connect/device-sim/device-sim-c) | [MIT](port/linux/rv1106/third_party/device-core-MIT.txt) 和[上游声明](port/linux/rv1106/third_party/device-core-NOTICES.md) |
+| 大屏伴侣表情 | [界面源文件、版本与 SHA-256](app/companion_ui/large/third_party/xiaotai-face-source.json) | [界面与字体来源](app/companion_ui/large/third_party/ui-notices.md)，表情代码使用[界面目录的 MIT 许可](https://github.com/tangeai/xiaotai-lierda/blob/a860a2857d405b297843c77ec6acda5a6c9049c1/examples/NT26FxDx_OpenKit/tirtc_pro/ui/LICENSE) |
+| 幸狐 Pico Ultra W 参考系统 | [幸狐 SDK](https://github.com/LuckfoxTECH/luckfox-pico/tree/824b817f889c2cbff1d48fcdb18ab494a68f69d1) | [构建配置与本地镜像校验值](port/linux/rv1106/third_party/firmware-baseline.json)，镜像和厂商库由开发者按原厂条款自行获取 |

@@ -83,9 +83,9 @@ The SHA-256 values cover the upstream source archives. Run `sha256sum <filename>
 
   > This software is based in part on the work of the Independent JPEG Group.
 
-### System shared libraries
+## System shared libraries
 
-The embedded Linux HTTP client uses `libcurl >= 7.85` from the target system. The reference system uses OpenSSL for TLS and cJSON for JSON parsing. Cross-compile with the SDK headers and shared libraries that match the target system. This repository does not distribute these libraries or a CA bundle.
+The embedded Linux HTTP client uses `libcurl >= 7.85` from the target system. The reference system uses OpenSSL for TLS and cJSON for JSON parsing. Cross-compile with the SDK headers and shared libraries that match the target system. HTTPS uses the target system’s CA trust store by default. This repository does not distribute these libraries or a CA bundle.
 
 The table identifies the versions in the reference SDK and the SHA-256 hashes of their upstream source archives. Obtain hashes of the shared libraries from the system vendor. Deploy compatible versions maintained by the vendor.
 
@@ -94,3 +94,11 @@ The table identifies the versions in the reference SDK and the SHA-256 hashes of
 | [libcurl 8.4.0](https://curl.se/download/curl-8.4.0.tar.xz) | [curl](https://github.com/curl/curl/blob/curl-8_4_0/COPYING) | `16c62a9c4af0f703d28bda6d7bbf37ba47055ad3414d70dec63e2e6336f2a82d` |
 | [OpenSSL 1.1.1v](https://github.com/openssl/openssl/releases/download/OpenSSL_1_1_1v/openssl-1.1.1v.tar.gz) | [OpenSSL](https://github.com/openssl/openssl/blob/OpenSSL_1_1_1v/LICENSE) | `d6697e2871e77238460402e9362d47d18382b15ef9f246aba6c7bd780d38a6b0` |
 | [cJSON 1.7.15](https://github.com/DaveGamble/cJSON/archive/refs/tags/v1.7.15.tar.gz) | [MIT](https://github.com/DaveGamble/cJSON/blob/v1.7.15/LICENSE) | `5308fd4bd90cef7aa060558514de6a1a4a0819974a26e6ed13973c5f624c24b2` |
+
+## Embedded Linux application sources
+
+| Component | Pinned source | Notices |
+| --- | --- | --- |
+| Device reference | [C device example in tirtc-server-example](https://github.com/tangeai/tirtc-server-example/tree/546c6d7e5045af1840859fc9bdf385166ab2fe53/thing-connect/device-sim/device-sim-c) | [MIT](port/linux/rv1106/third_party/device-core-MIT.txt) and [upstream notices](port/linux/rv1106/third_party/device-core-NOTICES.md) |
+| Large companion display expressions | [UI sources, revisions and SHA-256 hashes](app/companion_ui/large/third_party/xiaotai-face-source.json) | [UI and font notices](app/companion_ui/large/third_party/ui-notices.md). The expression code uses the [MIT license in the UI directory](https://github.com/tangeai/xiaotai-lierda/blob/a860a2857d405b297843c77ec6acda5a6c9049c1/examples/NT26FxDx_OpenKit/tirtc_pro/ui/LICENSE). |
+| Luckfox Pico Ultra W reference system | [Luckfox SDK](https://github.com/LuckfoxTECH/luckfox-pico/tree/824b817f889c2cbff1d48fcdb18ab494a68f69d1) | [Build configuration and local image checksum](port/linux/rv1106/third_party/firmware-baseline.json). Obtain images and vendor libraries under the vendor’s terms. |
