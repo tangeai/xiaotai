@@ -24,6 +24,7 @@ typedef struct {
     uint32_t max_pixels;          /* max MCU-padded pixel count supported */
     uint8_t dim_align;            /* worst-case MCU dimension alignment (e.g. 16) */
     bool supports_swap_bytes;     /* hardware can emit byte-swapped RGB565 directly */
+    uint8_t max_output_buffers;   /* max concurrent output frame loans (0 or 1: single; 2: ping-pong) */
 } xiaotai_hal_video_decoder_caps_t;
 
 typedef struct {
@@ -33,6 +34,7 @@ typedef struct {
     uint16_t max_width;           /* max visible width to reserve, 0 selects backend default */
     uint16_t max_height;          /* max visible height to reserve, 0 selects backend default */
     uint32_t timeout_ms;          /* per-frame decode timeout in ms, 0 selects backend default */
+    uint8_t output_buffers;       /* concurrent output frame slots (0 or 1: single (default); 2: ping-pong) */
 } xiaotai_hal_video_decoder_config_t;
 
 typedef struct {
@@ -53,9 +55,12 @@ typedef struct {
  * zero sizes, invalid values or malformed/truncated bitstreams;
  * XIAOTAI_ERR_INVALID_SIZE for frames exceeding configured bounds or buffer
  * capacity; XIAOTAI_ERR_NOT_SUPPORTED for an unavailable codec, pixel format,
- * byte-order option or unsupported subsampling/profile;
+ * byte-order option, unsupported subsampling/profile, or effective requested
+ * output_buffers exceeding the backend effective max_output_buffers;
  * XIAOTAI_ERR_INVALID_STATE before HAL init or on loan/handle misuse;
- * XIAOTAI_ERR_BUSY for temporary contention or close while a frame is on loan;
+ * XIAOTAI_ERR_BUSY for temporary contention, decoding while all configured
+ * output slots are on loan or reusing an active loan descriptor address, or
+ * close while one or more loan slots remain outstanding;
  * XIAOTAI_ERR_NO_MEM for allocation failure; XIAOTAI_ERR_TIMEOUT when a
  * bounded decode wait expires; XIAOTAI_FAIL for hardware or bitstream faults. */
 
@@ -74,36 +79,49 @@ xiaotai_err_t xiaotai_hal_video_decoder_query(xiaotai_codec_t codec,
 xiaotai_err_t xiaotai_hal_video_decoder_prewarm(xiaotai_codec_t codec);
 
 /* [engine] Validate and copy config, reserve aligned session output buffers
- * in bulk/external memory, and ensure the decoder engine is ready. Failure
- * leaves *out NULL and releases all session resources with zero leaks. */
+ * in bulk/external memory, and ensure the decoder engine is ready. Effective
+ * requested slots (slots = config->output_buffers ? config->output_buffers : 1)
+ * must not exceed the backend effective limit
+ * (effective_max = caps.max_output_buffers ? caps.max_output_buffers : 1);
+ * when slots > effective_max, open() must return XIAOTAI_ERR_NOT_SUPPORTED
+ * and must not silently clamp or downgrade. Failure leaves *out NULL and
+ * releases all session resources with zero leaks. */
 xiaotai_err_t xiaotai_hal_video_decoder_open(const xiaotai_hal_video_decoder_config_t *config,
                                              xiaotai_hal_video_decoder_t **out);
 
 /* [engine] Synchronously decode one complete compressed picture (for JPEG:
- * SOI through EOI) into the decoder's owned output buffer and lend exactly
- * one frame until release(). Decoded output may be padded up to MCU
- * boundaries: callers read visible width x height rows with row step
- * stride_bytes (padded_width >= width, padded_height >= height). The caller
- * owns bitstream only for the duration of this call; no pointer to bitstream
- * is retained. Malformed, truncated, oversized or hardware-faulted frames fail
- * safely without leaking memory, clearing *frame and creating no loan. A
- * second decode while a frame is already on loan returns XIAOTAI_ERR_BUSY
- * without modifying the active loan. */
+ * SOI through EOI) into a free decoder-owned output buffer slot (up to the
+ * effective output_buffers configured at open, default 1) and lend that frame
+ * until release(). Each concurrent loan must use a distinct
+ * xiaotai_hal_video_frame_t descriptor address until released. Decoded output
+ * may be padded up to MCU boundaries: callers read visible width x height
+ * rows with row step stride_bytes (padded_width >= width,
+ * padded_height >= height). The caller owns bitstream only for the duration
+ * of this call; no pointer to bitstream is retained. Malformed, truncated,
+ * oversized or hardware-faulted frames fail safely without leaking memory,
+ * clearing *frame, creating no loan and leaving other active loan slots
+ * untouched. Decoding into a *frame descriptor address already holding an
+ * active loan, or when all configured output buffer slots are on loan,
+ * returns XIAOTAI_ERR_BUSY without modifying *frame or active loan slots. */
 xiaotai_err_t xiaotai_hal_video_decoder_decode(xiaotai_hal_video_decoder_t *decoder,
                                                const uint8_t *bitstream, size_t size,
                                                xiaotai_hal_video_frame_t *frame);
 
-/* [engine] Return the exact unchanged loan descriptor once. Wrong handle,
- * modified copy or duplicate return yields XIAOTAI_ERR_INVALID_STATE without
- * altering the active loan. A valid return retires the loan and clears *frame
- * even on device failure. */
+/* [engine] Return one exact unchanged loan descriptor once. Concurrent loans
+ * across multiple slots may be released in any order (FIFO, reverse, or
+ * arbitrary). Wrong handle, modified copy, unknown descriptor or duplicate
+ * return yields XIAOTAI_ERR_INVALID_STATE without altering active loan slots.
+ * A valid return retires only that slot's loan, clears *frame even on device
+ * failure, and leaves all other active loan slots unaffected. */
 xiaotai_err_t xiaotai_hal_video_decoder_release(xiaotai_hal_video_decoder_t *decoder,
                                                 xiaotai_hal_video_frame_t *frame);
 
-/* [engine] Stop admitting work, release any active loan and join the worker
- * before close. An outstanding loan returns XIAOTAI_ERR_BUSY immediately and
- * leaves the handle live. Otherwise consumes the live handle and frees all
- * session buffers with zero leaks even if hardware teardown reports an error. */
+/* [engine] Stop admitting work, release all outstanding loan slots and join
+ * the worker before close. If one or more loan slots remain unreturned,
+ * close() must return XIAOTAI_ERR_BUSY immediately, leaving the handle live
+ * and active loan slots intact. Otherwise consumes the live handle and frees
+ * all session buffers with zero leaks even if hardware teardown reports an
+ * error. */
 xiaotai_err_t xiaotai_hal_video_decoder_close(xiaotai_hal_video_decoder_t *decoder);
 
 /* Optional decoded-frame acceleration, independent of the decoder backend.

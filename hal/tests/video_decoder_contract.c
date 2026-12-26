@@ -41,6 +41,7 @@ FIELD(caps_t, max_height, uint16_t);
 FIELD(caps_t, max_pixels, uint32_t);
 FIELD(caps_t, dim_align, uint8_t);
 FIELD(caps_t, supports_swap_bytes, bool);
+FIELD(caps_t, max_output_buffers, uint8_t);
 
 FIELD(config_t, codec, xiaotai_codec_t);
 FIELD(config_t, output_pixel, xiaotai_pixel_t);
@@ -48,6 +49,7 @@ FIELD(config_t, swap_bytes, bool);
 FIELD(config_t, max_width, uint16_t);
 FIELD(config_t, max_height, uint16_t);
 FIELD(config_t, timeout_ms, uint32_t);
+FIELD(config_t, output_buffers, uint8_t);
 
 FIELD(frame_t, data, const uint8_t *);
 FIELD(frame_t, size, size_t);
