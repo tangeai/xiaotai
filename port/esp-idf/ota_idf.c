@@ -2,7 +2,7 @@
 /* One update transaction, on the inactive application partition only. */
 #include "xiaotai/port/ota.h"
 #include "xiaotai/port/os.h"
-#include "esp_memory_utils.h"
+#include "esp_image_format.h"
 #include "esp_ota_ops.h"
 #include "esp_partition.h"
 #include "psa/crypto.h"
@@ -29,8 +29,9 @@ static atomic_flag in_use = ATOMIC_FLAG_INIT;
 
 static xiaotai_err_t enter(void)
 {
-    const int on_stack = 0;
-    if (!esp_ptr_internal(&on_stack)) return XIAOTAI_ERR_INVALID_STATE;
+    if (xiaotai_in_isr()) return XIAOTAI_ERR_INVALID_STATE;
+    const xiaotai_err_t err = xiaotai_require_internal_stack("ota");
+    if (err) return err;
     return atomic_flag_test_and_set(&in_use) ? XIAOTAI_ERR_BUSY : XIAOTAI_OK;
 }
 
@@ -65,10 +66,15 @@ static xiaotai_err_t boot_state(uint32_t *out)
     const esp_partition_t *boot = esp_ota_get_boot_partition();
     if (!is_slot(running) || !esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_OTA, NULL))
         return XIAOTAI_ERR_NOT_SUPPORTED;
+    const esp_partition_t *other = esp_ota_get_next_update_partition(running);
+    if (!is_slot(other) || other->address == running->address) return XIAOTAI_ERR_NOT_SUPPORTED;
     if (!boot) return XIAOTAI_FAIL;
     esp_ota_img_states_t state;
     const esp_err_t err = esp_ota_get_state_partition(running, &state);
-    if (err != ESP_OK) return XIAOTAI_FAIL;
+    /* The serially installed slot has no select entry, even after the
+     * first stage writes an entry for the other slot. */
+    if (err == ESP_ERR_NOT_FOUND) state = ESP_OTA_IMG_UNDEFINED;
+    else if (err != ESP_OK) return XIAOTAI_FAIL;
     if (state == ESP_OTA_IMG_INVALID || state == ESP_OTA_IMG_ABORTED) *out = XIAOTAI_OTA_REVERTING;
     else if (boot->address != running->address || state == ESP_OTA_IMG_NEW) *out = XIAOTAI_OTA_PENDING;
     else if (state == ESP_OTA_IMG_PENDING_VERIFY) *out = XIAOTAI_OTA_TRIAL;
@@ -105,6 +111,7 @@ static xiaotai_err_t begin(uint32_t size, const uint8_t digest[32], xiaotai_ota_
     if (opened != ESP_OK) return leave(opened == ESP_ERR_NO_MEM ? XIAOTAI_ERR_NO_MEM : XIAOTAI_FAIL);
     update.slot = slot;
     update.size = size;
+    update.offset = 0;
     update.phase = WRITING;
     update.open = true;
     memcpy(update.digest, digest, sizeof update.digest);
@@ -115,6 +122,7 @@ static xiaotai_err_t begin(uint32_t size, const uint8_t digest[32], xiaotai_ota_
 
 static bool expired(int64_t start, uint32_t ms)
 {
+    /* A zero budget never starts blocking I/O; UINT32_MAX has no deadline. */
     return ms != UINT32_MAX && xiaotai_time_us() - start >= (int64_t)ms * 1000;
 }
 
@@ -131,8 +139,8 @@ static xiaotai_err_t write_block(xiaotai_ota_t *handle, uint32_t offset, const u
     if (!bytes || bytes > BLOCK_LIMIT || bytes > update.size - offset) return fail(XIAOTAI_ERR_INVALID_SIZE);
     if (expired(start, ms)) return fail(XIAOTAI_ERR_TIMEOUT);
     const esp_err_t result = esp_ota_write(update.writer, data, bytes);
-    if (expired(start, ms)) return fail(XIAOTAI_ERR_TIMEOUT);
     if (result != ESP_OK) return fail(result == ESP_ERR_OTA_VALIDATE_FAILED ? XIAOTAI_ERR_INVALID_RESPONSE : XIAOTAI_FAIL);
+    if (expired(start, ms)) return fail(XIAOTAI_ERR_TIMEOUT);
     update.offset += bytes;
     return leave(XIAOTAI_OK);
 }
@@ -145,6 +153,7 @@ static xiaotai_err_t verify_readback(int64_t start, uint32_t ms)
         return XIAOTAI_FAIL;
     uint8_t block[512], digest[32];
     size_t length = 0;
+    int64_t last_yield = xiaotai_time_us();
     xiaotai_err_t err = XIAOTAI_FAIL;
     for (uint32_t offset = 0; offset < update.size;) {
         if (expired(start, ms)) {
@@ -156,12 +165,16 @@ static xiaotai_err_t verify_readback(int64_t start, uint32_t ms)
         if (esp_partition_read(update.slot, offset, block, bytes) != ESP_OK ||
             psa_hash_update(&hash, block, bytes) != PSA_SUCCESS) goto done;
         offset += bytes;
+        if (offset < update.size && xiaotai_time_us() - last_yield >= 20000 && !expired(start, ms)) {
+            xiaotai_delay_ms(1);
+            last_yield = xiaotai_time_us();
+        }
     }
     if (psa_hash_finish(&hash, digest, sizeof digest, &length) == PSA_SUCCESS && length == sizeof digest)
         err = memcmp(digest, update.digest, sizeof digest) ? XIAOTAI_ERR_INVALID_CRC : XIAOTAI_OK;
 done:
     (void)psa_hash_abort(&hash);
-    return expired(start, ms) ? XIAOTAI_ERR_TIMEOUT : err;
+    return !err && expired(start, ms) ? XIAOTAI_ERR_TIMEOUT : err;
 }
 
 static xiaotai_err_t verify(xiaotai_ota_t *handle, uint32_t ms)
@@ -176,8 +189,14 @@ static xiaotai_err_t verify(xiaotai_ota_t *handle, uint32_t ms)
     /* IDF consumes its handle even on validation failure. */
     const esp_err_t result = esp_ota_end(update.writer);
     update.open = false;
+    if (result != ESP_OK) return fail(result == ESP_ERR_OTA_VALIDATE_FAILED ? XIAOTAI_ERR_INVALID_RESPONSE : XIAOTAI_FAIL);
     if (expired(start, ms)) return fail(XIAOTAI_ERR_TIMEOUT);
-    if (result != ESP_OK) return fail(XIAOTAI_ERR_INVALID_RESPONSE);
+    /* IDF validates the entire slot. Do not allow an unwritten suffix left
+     * by a previous install to complete an otherwise truncated image. */
+    const esp_partition_pos_t part = {.offset = update.slot->address, .size = update.size};
+    esp_image_metadata_t metadata = {0};
+    if (esp_image_get_metadata(&part, &metadata) != ESP_OK || !metadata.image_len || metadata.image_len > update.size)
+        return fail(XIAOTAI_ERR_INVALID_RESPONSE);
     err = verify_readback(start, ms);
     if (err) return fail(err);
     update.phase = VERIFIED;
@@ -192,7 +211,9 @@ static xiaotai_err_t finish(xiaotai_ota_t *handle, bool stage)
     if (!current(handle)) return leave(XIAOTAI_ERR_INVALID_STATE);
     if (stage) {
         if (update.phase != VERIFIED) return fail(XIAOTAI_ERR_INVALID_STATE);
-        if (esp_ota_set_boot_partition(update.slot) != ESP_OK) return fail(XIAOTAI_FAIL);
+        const esp_err_t result = esp_ota_set_boot_partition(update.slot);
+        if (result == ESP_ERR_OTA_SMALL_SEC_VER) return fail(XIAOTAI_ERR_NOT_ALLOWED);
+        if (result != ESP_OK) return fail(XIAOTAI_FAIL);
     } else if (update.open && esp_ota_abort(update.writer) != ESP_OK) {
         return fail(XIAOTAI_FAIL);
     }
