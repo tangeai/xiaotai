@@ -127,15 +127,180 @@ static xiaotai_err_t ensure_shared_rail(int pin)
 #define BK_AUDIO_BLOCK_FRAMES 320U
 #define BK_AUDIO_READ_TIMEOUT_MS 200U
 #define BK_AUDIO_STASH_BYTES 2048U
+#define BK_AUDIO_AEC_REF_FRAMES 16U
+
+/* Software loopback reference ring for Armino AEC:
+ * - Lock and ring indices stay strictly in static internal RAM (zero PSRAM
+ *   RTOS sync primitives or atomic locks).
+ * - Sample storage (16 frames + partial write + partial read staging =
+ *   18 * 320 * 2 = 11,520 B) lives in XIAOTAI_MEM_BULK (PSRAM). */
+static struct {
+    xiaotai_mutex_t lock;
+    bool lock_ready;
+    int16_t *storage;
+    int16_t *frames;
+    int16_t *partial;
+    int16_t *read_stage;
+    size_t head;
+    size_t count;
+    size_t partial_count;
+    size_t read_pos;
+    size_t read_len;
+    uint32_t overruns;
+    uint32_t underruns;
+} s_aec_ref;
 
 static struct {
     const xiaotai_stream_ops_t *pcm;
     xiaotai_stream_t *stream;
-    uint8_t stash[BK_AUDIO_STASH_BYTES];
+    uint8_t *stash;
     size_t stash_pos;
     size_t stash_len;
     xiaotai_audio_stats_t stats;
 } s_audio_in;
+
+static xiaotai_err_t aec_ref_prepare(void)
+{
+    if (!s_aec_ref.lock_ready) {
+        const xiaotai_err_t err = xiaotai_mutex_init(&s_aec_ref.lock);
+        if (err != XIAOTAI_OK) return err;
+        s_aec_ref.lock_ready = true;
+    }
+    if (!xiaotai_mutex_lock(&s_aec_ref.lock, XIAOTAI_WAIT_FOREVER)) {
+        return XIAOTAI_ERR_BUSY;
+    }
+    if (!s_aec_ref.storage) {
+        const size_t total_bytes = (BK_AUDIO_AEC_REF_FRAMES + 2U) * BK_AUDIO_BLOCK_FRAMES * sizeof(int16_t);
+        int16_t *buf = (int16_t *)xiaotai_mem_alloc(XIAOTAI_MEM_BULK, total_bytes);
+        if (!buf) {
+            xiaotai_mutex_unlock(&s_aec_ref.lock);
+            return XIAOTAI_ERR_NO_MEM;
+        }
+        memset(buf, 0, total_bytes);
+        s_aec_ref.storage = buf;
+        s_aec_ref.frames = buf;
+        s_aec_ref.partial = buf + BK_AUDIO_AEC_REF_FRAMES * BK_AUDIO_BLOCK_FRAMES;
+        s_aec_ref.read_stage = s_aec_ref.partial + BK_AUDIO_BLOCK_FRAMES;
+    }
+    s_aec_ref.head = 0U;
+    s_aec_ref.count = 0U;
+    s_aec_ref.partial_count = 0U;
+    s_aec_ref.read_pos = 0U;
+    s_aec_ref.read_len = 0U;
+    xiaotai_mutex_unlock(&s_aec_ref.lock);
+    return XIAOTAI_OK;
+}
+
+static void aec_ref_clear_and_maybe_free(bool release_storage)
+{
+    if (!s_aec_ref.lock_ready) return;
+    if (!xiaotai_mutex_lock(&s_aec_ref.lock, XIAOTAI_WAIT_FOREVER)) return;
+    s_aec_ref.head = 0U;
+    s_aec_ref.count = 0U;
+    s_aec_ref.partial_count = 0U;
+    s_aec_ref.read_pos = 0U;
+    s_aec_ref.read_len = 0U;
+    if (release_storage && s_aec_ref.storage) {
+        xiaotai_mem_free(s_aec_ref.storage);
+        s_aec_ref.storage = NULL;
+        s_aec_ref.frames = NULL;
+        s_aec_ref.partial = NULL;
+        s_aec_ref.read_stage = NULL;
+    }
+    xiaotai_mutex_unlock(&s_aec_ref.lock);
+}
+
+static void aec_ref_push(const int16_t *pcm, size_t samples)
+{
+    if (!s_aec_ref.lock_ready || !pcm || samples == 0U) return;
+    if (!xiaotai_mutex_lock(&s_aec_ref.lock, XIAOTAI_WAIT_FOREVER)) return;
+    if (!s_aec_ref.frames || !s_aec_ref.partial) {
+        xiaotai_mutex_unlock(&s_aec_ref.lock);
+        return;
+    }
+    while (samples > 0U) {
+        size_t copy = BK_AUDIO_BLOCK_FRAMES - s_aec_ref.partial_count;
+        if (copy > samples) copy = samples;
+        memcpy(s_aec_ref.partial + s_aec_ref.partial_count, pcm, copy * sizeof(int16_t));
+        s_aec_ref.partial_count += copy;
+        pcm += copy;
+        samples -= copy;
+        if (s_aec_ref.partial_count == BK_AUDIO_BLOCK_FRAMES) {
+            if (s_aec_ref.count == BK_AUDIO_AEC_REF_FRAMES) {
+                s_aec_ref.head = (s_aec_ref.head + 1U) % BK_AUDIO_AEC_REF_FRAMES;
+                --s_aec_ref.count;
+                ++s_aec_ref.overruns;
+            }
+            const size_t tail = (s_aec_ref.head + s_aec_ref.count) % BK_AUDIO_AEC_REF_FRAMES;
+            memcpy(s_aec_ref.frames + tail * BK_AUDIO_BLOCK_FRAMES,
+                   s_aec_ref.partial,
+                   BK_AUDIO_BLOCK_FRAMES * sizeof(int16_t));
+            ++s_aec_ref.count;
+            s_aec_ref.partial_count = 0U;
+        }
+    }
+    xiaotai_mutex_unlock(&s_aec_ref.lock);
+}
+
+static void aec_ref_interleave_inplace(int16_t *dst_interleaved, const int16_t *mic_src,
+                                       size_t total_frames)
+{
+    size_t idx = 0U;
+    if (s_aec_ref.lock_ready && xiaotai_mutex_lock(&s_aec_ref.lock, XIAOTAI_WAIT_FOREVER)) {
+        while (idx < total_frames) {
+            if (s_aec_ref.read_pos < s_aec_ref.read_len) {
+                const size_t avail = s_aec_ref.read_len - s_aec_ref.read_pos;
+                const size_t need = total_frames - idx;
+                const size_t take = avail < need ? avail : need;
+                const int16_t *ref_ptr = s_aec_ref.read_stage + s_aec_ref.read_pos;
+                for (size_t i = 0U; i < take; ++i) {
+                    const int16_t mic_val = mic_src[idx + i];
+                    dst_interleaved[(idx + i) * 2U] = mic_val;
+                    dst_interleaved[(idx + i) * 2U + 1U] = ref_ptr[i];
+                }
+                s_aec_ref.read_pos += take;
+                if (s_aec_ref.read_pos == s_aec_ref.read_len) {
+                    s_aec_ref.read_pos = 0U;
+                    s_aec_ref.read_len = 0U;
+                }
+                idx += take;
+            } else if (s_aec_ref.frames && s_aec_ref.count > 0U) {
+                const int16_t *frame_ptr = s_aec_ref.frames + s_aec_ref.head * BK_AUDIO_BLOCK_FRAMES;
+                const size_t need = total_frames - idx;
+                if (need >= BK_AUDIO_BLOCK_FRAMES) {
+                    for (size_t i = 0U; i < BK_AUDIO_BLOCK_FRAMES; ++i) {
+                        const int16_t mic_val = mic_src[idx + i];
+                        dst_interleaved[(idx + i) * 2U] = mic_val;
+                        dst_interleaved[(idx + i) * 2U + 1U] = frame_ptr[i];
+                    }
+                    s_aec_ref.head = (s_aec_ref.head + 1U) % BK_AUDIO_AEC_REF_FRAMES;
+                    --s_aec_ref.count;
+                    idx += BK_AUDIO_BLOCK_FRAMES;
+                } else if (s_aec_ref.read_stage) {
+                    memcpy(s_aec_ref.read_stage, frame_ptr, BK_AUDIO_BLOCK_FRAMES * sizeof(int16_t));
+                    s_aec_ref.head = (s_aec_ref.head + 1U) % BK_AUDIO_AEC_REF_FRAMES;
+                    --s_aec_ref.count;
+                    s_aec_ref.read_pos = 0U;
+                    s_aec_ref.read_len = BK_AUDIO_BLOCK_FRAMES;
+                } else {
+                    break;
+                }
+            } else {
+                ++s_aec_ref.underruns;
+                break;
+            }
+        }
+        xiaotai_mutex_unlock(&s_aec_ref.lock);
+    }
+    while (idx < total_frames) {
+        const int16_t mic_val = mic_src[idx];
+        dst_interleaved[idx * 2U] = mic_val;
+        dst_interleaved[idx * 2U + 1U] = 0;
+        ++idx;
+    }
+}
+
+static bool audio_out_is_open(void);
 
 static xiaotai_err_t audio_in_open(void *self)
 {
@@ -146,6 +311,15 @@ static xiaotai_err_t audio_in_open(void *self)
     if (!pcm || !pcm->open || !pcm->acquire || !pcm->release || !pcm->close) {
         return XIAOTAI_ERR_NOT_SUPPORTED;
     }
+    const xiaotai_err_t rerr = aec_ref_prepare();
+    if (rerr != XIAOTAI_OK) return rerr;
+
+    uint8_t *stash = (uint8_t *)xiaotai_mem_alloc(XIAOTAI_MEM_BULK, BK_AUDIO_STASH_BYTES);
+    if (!stash) {
+        aec_ref_clear_and_maybe_free(!audio_out_is_open());
+        return XIAOTAI_ERR_NO_MEM;
+    }
+
     const xiaotai_stream_config_t cfg = {
         .struct_size = sizeof(cfg),
         .endpoint = 0U,
@@ -157,9 +331,14 @@ static xiaotai_err_t audio_in_open(void *self)
     uint32_t align = 0U;
     xiaotai_stream_t *stream = NULL;
     const xiaotai_err_t err = pcm->open(&cfg, &stream, &align);
-    if (err != XIAOTAI_OK) return err;
+    if (err != XIAOTAI_OK) {
+        xiaotai_mem_free(stash);
+        aec_ref_clear_and_maybe_free(!audio_out_is_open());
+        return err;
+    }
     s_audio_in.pcm = pcm;
     s_audio_in.stream = stream;
+    s_audio_in.stash = stash;
     s_audio_in.stash_pos = 0U;
     s_audio_in.stash_len = 0U;
     return XIAOTAI_OK;
@@ -168,20 +347,25 @@ static xiaotai_err_t audio_in_open(void *self)
 static xiaotai_err_t audio_in_read(void *self, void *data, size_t capacity, size_t *size)
 {
     (void)self;
-    if (!data || !size || capacity == 0U || (capacity & 1U) != 0U) return XIAOTAI_ERR_INVALID_ARG;
-    if (!s_audio_in.stream || !s_audio_in.pcm) return XIAOTAI_ERR_INVALID_STATE;
+    if (!data || !size || capacity == 0U || (capacity & 3U) != 0U) return XIAOTAI_ERR_INVALID_ARG;
+    if (!s_audio_in.stream || !s_audio_in.pcm || !s_audio_in.stash) return XIAOTAI_ERR_INVALID_STATE;
     *size = 0U;
 
-    uint8_t *dst = (uint8_t *)data;
+    /* Assemble mono mic samples into the upper half of data, then interleave
+     * forward in-place with software reference samples: for every k < N,
+     * write indices 2*k and 2*k+1 never overtake unread source index N+k. */
+    const size_t total_frames = capacity / (2U * sizeof(int16_t));
+    const size_t mic_bytes = total_frames * sizeof(int16_t);
+    uint8_t *mic_dst = (uint8_t *)data + mic_bytes;
     size_t filled = 0U;
     const int64_t deadline_us = xiaotai_time_us() + (int64_t)BK_AUDIO_READ_TIMEOUT_MS * 1000LL;
 
-    while (filled < capacity) {
+    while (filled < mic_bytes) {
         if (s_audio_in.stash_pos < s_audio_in.stash_len) {
             const size_t avail = s_audio_in.stash_len - s_audio_in.stash_pos;
-            const size_t need = capacity - filled;
+            const size_t need = mic_bytes - filled;
             const size_t take = avail < need ? avail : need;
-            memcpy(dst + filled, s_audio_in.stash + s_audio_in.stash_pos, take);
+            memcpy(mic_dst + filled, s_audio_in.stash + s_audio_in.stash_pos, take);
             s_audio_in.stash_pos += take;
             if (s_audio_in.stash_pos == s_audio_in.stash_len) {
                 s_audio_in.stash_pos = 0U;
@@ -214,14 +398,14 @@ static xiaotai_err_t audio_in_read(void *self, void *data, size_t capacity, size
             return XIAOTAI_ERR_INVALID_SIZE;
         }
 
-        const size_t need = capacity - filled;
+        const size_t need = mic_bytes - filled;
         const size_t take = info.bytes < need ? info.bytes : need;
-        memcpy(dst + filled, buf, take);
+        memcpy(mic_dst + filled, buf, take);
         filled += take;
 
         const size_t leftover = info.bytes - take;
         if (leftover > 0U) {
-            if (leftover > sizeof(s_audio_in.stash)) {
+            if (leftover > BK_AUDIO_STASH_BYTES) {
                 (void)s_audio_in.pcm->release(loan);
                 ++s_audio_in.stats.errors;
                 return XIAOTAI_ERR_INVALID_SIZE;
@@ -233,7 +417,9 @@ static xiaotai_err_t audio_in_read(void *self, void *data, size_t capacity, size
         (void)s_audio_in.pcm->release(loan);
     }
 
-    *size = filled;
+    int16_t *dst_samples = (int16_t *)data;
+    aec_ref_interleave_inplace(dst_samples, dst_samples + total_frames, total_frames);
+    *size = capacity;
     return XIAOTAI_OK;
 }
 
@@ -244,8 +430,11 @@ static xiaotai_err_t audio_in_close(void *self)
     const xiaotai_err_t err = s_audio_in.pcm->close(s_audio_in.stream, 1000U);
     if (err == XIAOTAI_OK) {
         s_audio_in.stream = NULL;
+        xiaotai_mem_free(s_audio_in.stash);
+        s_audio_in.stash = NULL;
         s_audio_in.stash_pos = 0U;
         s_audio_in.stash_len = 0U;
+        aec_ref_clear_and_maybe_free(!audio_out_is_open());
     }
     return err;
 }
@@ -260,8 +449,8 @@ static const xiaotai_audio_input_t s_audio_input_part = {
     .desc = {
         .encoding = XIAOTAI_AUDIO_PCM16,
         .rate_hz = BK_AUDIO_RATE_HZ,
-        .channels = 1U,
-        .roles = {XIAOTAI_CHANNEL_MIC},
+        .channels = 2U,
+        .roles = {XIAOTAI_CHANNEL_MIC, XIAOTAI_CHANNEL_REFERENCE},
         .frame_ms = 0U,
     },
     .info = {
@@ -298,6 +487,11 @@ static struct {
     bool enabled;
     xiaotai_audio_stats_t stats;
 } s_audio_out = {.volume = 100U};
+
+static bool audio_out_is_open(void)
+{
+    return s_audio_out.stream != NULL;
+}
 
 static xiaotai_err_t amp_init_pins(void)
 {
@@ -386,6 +580,8 @@ static xiaotai_err_t audio_out_open(void *self)
     }
     const xiaotai_err_t aerr = amp_init_pins();
     if (aerr != XIAOTAI_OK) return aerr;
+    const xiaotai_err_t rerr = aec_ref_prepare();
+    if (rerr != XIAOTAI_OK) return rerr;
 
     const xiaotai_stream_config_t cfg = {
         .struct_size = sizeof(cfg),
@@ -398,7 +594,10 @@ static xiaotai_err_t audio_out_open(void *self)
     uint32_t align = 0U;
     xiaotai_stream_t *stream = NULL;
     const xiaotai_err_t err = pcm->open(&cfg, &stream, &align);
-    if (err != XIAOTAI_OK) return err;
+    if (err != XIAOTAI_OK) {
+        aec_ref_clear_and_maybe_free(s_audio_in.stream == NULL);
+        return err;
+    }
     s_audio_out.pcm = pcm;
     s_audio_out.stream = stream;
     s_audio_out.enabled = false;
@@ -438,7 +637,11 @@ static xiaotai_err_t audio_out_write(void *self, void *data, size_t size)
     uint32_t produced = 0U;
     err = s_audio_out.pcm->wait(job, 1000U, &jres, &produced);
     if (err == XIAOTAI_OK) err = jres;
-    if (err != XIAOTAI_OK) ++s_audio_out.stats.errors;
+    if (err == XIAOTAI_OK) {
+        aec_ref_push((const int16_t *)data, size / sizeof(int16_t));
+    } else {
+        ++s_audio_out.stats.errors;
+    }
     return err;
 }
 
@@ -469,7 +672,10 @@ static xiaotai_err_t audio_out_close(void *self)
     if (s_audio_out.enabled) (void)audio_out_set_enabled(self, false);
     if (!s_audio_out.stream || !s_audio_out.pcm) return XIAOTAI_OK;
     const xiaotai_err_t err = s_audio_out.pcm->close(s_audio_out.stream, 1000U);
-    if (err == XIAOTAI_OK) s_audio_out.stream = NULL;
+    if (err == XIAOTAI_OK) {
+        s_audio_out.stream = NULL;
+        aec_ref_clear_and_maybe_free(s_audio_in.stream == NULL);
+    }
     return err;
 }
 
@@ -1479,12 +1685,18 @@ void xiaotai_beken_sdk_ops_test_reset(void)
 {
     (void)audio_in_close(NULL);
     (void)audio_out_close(NULL);
+    aec_ref_clear_and_maybe_free(true);
+    if (s_aec_ref.lock_ready) {
+        xiaotai_mutex_deinit(&s_aec_ref.lock);
+    }
+    memset(&s_aec_ref, 0, sizeof(s_aec_ref));
 #if defined(XIAOTAI_SDK_AUDIO_AMP_POWER_PIN) && defined(XIAOTAI_SDK_AUDIO_AMP_PLAY_PIN)
     close_gpio(s_audio_out.gpio, &s_audio_out.amp_play);
     close_gpio(s_audio_out.gpio, &s_audio_out.amp_power);
 #elif defined(XIAOTAI_SDK_AUDIO_AMP_ENABLE_PIN)
     close_gpio(s_audio_out.gpio, &s_audio_out.amp_enable);
 #endif
+    xiaotai_mem_free(s_audio_in.stash);
     memset(&s_audio_in, 0, sizeof(s_audio_in));
     memset(&s_audio_out, 0, sizeof(s_audio_out));
     s_audio_out.volume = 100U;

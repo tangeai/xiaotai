@@ -184,6 +184,28 @@ class Bk7258ComponentsCmakeTests(unittest.TestCase):
             self.assertIn(r'"XIAOTAI_BOARD_ID=\"mgkfb-bk7258\""', cloud_cmake)
             self.assertIn(r'"XIAOTAI_PROFILE_MODEL=\"mgkfb-deployed-model\""', cloud_cmake)
 
+    def test_bk7258_aec_wiring_lwip_psram_and_camera_boot_reservation(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            gen_dir = tmp_path / "gen"
+            gen_dir.mkdir()
+            files = gen.render(ROOT, ROOT / "boards/mgkfb/bk7258/board.json", COMPANION_PRODUCT)
+            for name, content in files.items():
+                (gen_dir / name).write_bytes(content)
+            comp_root = _prepare_beken_components(tmp_path, gen_dir)
+            hal_cmake = (comp_root / "xiaotai_hal/CMakeLists.txt").read_text(encoding="utf-8")
+            hal_sections = _parse_register_sections(hal_cmake)
+            self.assertIn(str(ROOT / "hal/beken/audio_aec_bk.c"), hal_sections["SRCS"])
+            self.assertIn("XIAOTAI_AUDIO_AEC=1", hal_cmake)
+
+        ap_cfg = (ROOT / "firmware/beken/app/ap/config/bk7258_ap/config").read_text(encoding="utf-8")
+        self.assertIn("CONFIG_LWIP_MEM_LIBC_MALLOC=y", ap_cfg.splitlines())
+        self.assertIn("CONFIG_LWIP_MEM_LIBC_MALLOC_USE_PSRAM=y", ap_cfg.splitlines())
+        self.assertIn("CONFIG_CONTROLLER_AP_BUFFER_COPY=y", ap_cfg.splitlines())
+
+        hooks_src = (ROOT / "firmware/beken/app/ap/beken_sdk_hooks.c").read_text(encoding="utf-8")
+        self.assertIn("xiaotai_bk_camera_reserve(0U)", hooks_src)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -32,11 +32,16 @@
 #define BK_CAMERA_QUEUE_DEPTH 4U
 #define BK_CAMERA_SCCB_LOCK_TIMEOUT_MS 2000U
 #define BK_CAMERA_POWER_SETTLE_MS 100U
+#define BK_CAMERA_RESERVE_WIDTH 640U
+#define BK_CAMERA_RESERVE_HEIGHT 480U
 #define BK_GPIO_INVALID 0xFFU
 
 typedef struct {
     bool configured;
     xiaotai_bk_camera_pins_t pins;
+    bk_camera_ctlr_handle_t reserved_ctlr;
+    image_format_t reserved_fmt;
+    uint32_t reserved_width;
 } bk_camera_endpoint_t;
 
 struct xiaotai_loan {
@@ -55,6 +60,7 @@ struct xiaotai_stream {
     int power_pin;
     int shared_power_pin;
     bk_camera_ctlr_handle_t ctlr;
+    bool ctlr_reserved;
     xiaotai_mutex_t lock;
     xiaotai_queue_t frames;
     bool opened;
@@ -82,12 +88,74 @@ static bk_camera_endpoint_t s_endpoints[BK_CAMERA_MAX_ENDPOINTS] = {
 
 static struct xiaotai_stream *s_active_stream;
 
+static frame_buffer_t *dvp_frame_malloc(image_format_t format, uint32_t size);
+static void dvp_frame_complete(image_format_t format, frame_buffer_t *fb, int result);
+
+static const bk_dvp_callback_t s_dvp_cbs = {
+    .malloc = dvp_frame_malloc,
+    .complete = dvp_frame_complete,
+};
+
+static void fill_dvp_ctlr_config(bk_dvp_ctlr_config_t *out, const xiaotai_bk_camera_pins_t *pins,
+                                 image_format_t img_fmt, uint32_t width, uint32_t height,
+                                 frame_fps_t frame_fps)
+{
+    *out = (bk_dvp_ctlr_config_t){
+        .config = BK_DVP_864X480_30FPS_MJPEG_CONFIG(),
+        .cbs = &s_dvp_cbs,
+    };
+    out->config.img_format = (uint16_t)img_fmt;
+    out->config.width = (uint16_t)width;
+    out->config.height = (uint16_t)height;
+    out->config.fps = (uint32_t)frame_fps;
+    out->config.pwdn_pin = pins->pwdn_pin >= 0 ? (uint8_t)pins->pwdn_pin : (uint8_t)BK_GPIO_INVALID;
+    out->config.reset_pin = pins->reset_pin >= 0 ? (uint8_t)pins->reset_pin : (uint8_t)BK_GPIO_INVALID;
+    out->config.i2c_config.id = (uint8_t)pins->sccb_controller;
+    out->config.i2c_config.scl_pin = (uint8_t)pins->scl_pin;
+    out->config.i2c_config.sda_pin = (uint8_t)pins->sda_pin;
+}
+
 xiaotai_err_t xiaotai_bk_camera_set_pins(uint32_t endpoint, const xiaotai_bk_camera_pins_t *pins)
 {
     if (endpoint >= BK_CAMERA_MAX_ENDPOINTS || !pins) return XIAOTAI_ERR_INVALID_ARG;
     if (pins->sccb_controller >= BK_I2C_SHARED_CONTROLLERS) return XIAOTAI_ERR_INVALID_ARG;
-    s_endpoints[endpoint].pins = *pins;
-    s_endpoints[endpoint].configured = true;
+    if (s_active_stream != NULL && s_active_stream->endpoint == endpoint) {
+        return XIAOTAI_ERR_BUSY;
+    }
+    bk_camera_endpoint_t *ep = &s_endpoints[endpoint];
+    if (ep->reserved_ctlr != NULL && memcmp(&ep->pins, pins, sizeof(*pins)) != 0) {
+        (void)bk_camera_delete(ep->reserved_ctlr);
+        ep->reserved_ctlr = NULL;
+        ep->reserved_fmt = IMAGE_UNKNOW;
+        ep->reserved_width = 0U;
+    }
+    ep->pins = *pins;
+    ep->configured = true;
+    return XIAOTAI_OK;
+}
+
+xiaotai_err_t xiaotai_bk_camera_reserve(uint32_t endpoint)
+{
+    if (endpoint >= BK_CAMERA_MAX_ENDPOINTS || !s_endpoints[endpoint].configured) {
+        return XIAOTAI_ERR_NOT_FOUND;
+    }
+    bk_camera_endpoint_t *ep = &s_endpoints[endpoint];
+    if (ep->reserved_ctlr != NULL) return XIAOTAI_OK;
+
+    bk_dvp_ctlr_config_t dvp_cfg;
+    fill_dvp_ctlr_config(&dvp_cfg, &ep->pins, IMAGE_H264,
+                         BK_CAMERA_RESERVE_WIDTH, BK_CAMERA_RESERVE_HEIGHT, FPS20);
+    const avdk_err_t rc = bk_camera_dvp_ctlr_new(&ep->reserved_ctlr, &dvp_cfg);
+    if (rc != AVDK_ERR_OK) {
+        ep->reserved_ctlr = NULL;
+        BK_LOGE("bk_cam", "DVP H264 reservation failed rc=%d bytes=%u\n",
+                (int)rc, (unsigned)(BK_CAMERA_RESERVE_WIDTH * 32U * 2U));
+        return XIAOTAI_ERR_NO_MEM;
+    }
+    ep->reserved_fmt = IMAGE_H264;
+    ep->reserved_width = BK_CAMERA_RESERVE_WIDTH;
+    BK_LOGI("bk_cam", "DVP H264 controller reserved bytes=%u\n",
+            (unsigned)(BK_CAMERA_RESERVE_WIDTH * 32U * 2U));
     return XIAOTAI_OK;
 }
 
@@ -162,11 +230,6 @@ static void dvp_frame_complete(image_format_t format, frame_buffer_t *fb, int re
     }
 }
 
-static const bk_dvp_callback_t s_dvp_cbs = {
-    .malloc = dvp_frame_malloc,
-    .complete = dvp_frame_complete,
-};
-
 static image_format_t map_format(uint32_t format)
 {
     switch (format) {
@@ -181,6 +244,7 @@ static xiaotai_err_t cam_open(const xiaotai_stream_config_t *cfg, xiaotai_stream
                               uint32_t *alignment)
 {
     if (!cfg || !out || !alignment) return XIAOTAI_ERR_INVALID_ARG;
+    *out = NULL;
     if (cfg->struct_size < sizeof(*cfg)) return XIAOTAI_ERR_INVALID_SIZE;
     if (cfg->endpoint >= BK_CAMERA_MAX_ENDPOINTS || !s_endpoints[cfg->endpoint].configured) {
         return XIAOTAI_ERR_NOT_FOUND;
@@ -213,7 +277,8 @@ static xiaotai_err_t cam_open(const xiaotai_stream_config_t *cfg, xiaotai_stream
         return err;
     }
 
-    const xiaotai_bk_camera_pins_t *pins = &s_endpoints[cfg->endpoint].pins;
+    const bk_camera_endpoint_t *ep = &s_endpoints[cfg->endpoint];
+    const xiaotai_bk_camera_pins_t *pins = &ep->pins;
     s->endpoint = cfg->endpoint;
     s->format = cfg->format;
     s->img_fmt = img_fmt;
@@ -228,23 +293,18 @@ static xiaotai_err_t cam_open(const xiaotai_stream_config_t *cfg, xiaotai_stream
     const frame_fps_t frame_fps = (is_h264 && is_qvga) ? FPS15 : FPS20;
     const uint32_t encode_fps = (is_h264 && is_qvga) ? 15U : 20U;
 
-    bk_dvp_ctlr_config_t dvp_cfg = {
-        .config = BK_DVP_864X480_30FPS_MJPEG_CONFIG(),
-        .cbs = &s_dvp_cbs,
-    };
-    dvp_cfg.config.img_format = (uint16_t)img_fmt;
-    dvp_cfg.config.width = (uint16_t)cfg->width;
-    dvp_cfg.config.height = (uint16_t)cfg->height;
-    dvp_cfg.config.fps = (uint32_t)frame_fps;
-    dvp_cfg.config.pwdn_pin = pins->pwdn_pin >= 0 ? (uint8_t)pins->pwdn_pin : (uint8_t)BK_GPIO_INVALID;
-    dvp_cfg.config.reset_pin = pins->reset_pin >= 0 ? (uint8_t)pins->reset_pin : (uint8_t)BK_GPIO_INVALID;
-    dvp_cfg.config.i2c_config.id = (uint8_t)pins->sccb_controller;
-    dvp_cfg.config.i2c_config.scl_pin = (uint8_t)pins->scl_pin;
-    dvp_cfg.config.i2c_config.sda_pin = (uint8_t)pins->sda_pin;
-
-    if (bk_camera_dvp_ctlr_new(&s->ctlr, &dvp_cfg) != AVDK_ERR_OK) {
-        err = XIAOTAI_ERR_NO_MEM;
-        goto fail;
+    if (ep->reserved_ctlr != NULL && img_fmt == ep->reserved_fmt &&
+        cfg->width <= ep->reserved_width) {
+        s->ctlr = ep->reserved_ctlr;
+        s->ctlr_reserved = true;
+    } else {
+        bk_dvp_ctlr_config_t dvp_cfg;
+        fill_dvp_ctlr_config(&dvp_cfg, pins, img_fmt, cfg->width, cfg->height, frame_fps);
+        if (bk_camera_dvp_ctlr_new(&s->ctlr, &dvp_cfg) != AVDK_ERR_OK) {
+            err = XIAOTAI_ERR_NO_MEM;
+            goto fail;
+        }
+        s->ctlr_reserved = false;
     }
 
     if (is_h264) {
@@ -309,7 +369,9 @@ fail_power:
         (void)camera_power(s->power_pin, false);
     }
 fail_ctlr:
-    (void)bk_camera_delete(s->ctlr);
+    if (s->ctlr && !s->ctlr_reserved) {
+        (void)bk_camera_delete(s->ctlr);
+    }
     s->ctlr = NULL;
 fail:
     xiaotai_queue_deinit(&s->frames);
@@ -448,7 +510,9 @@ static xiaotai_err_t cam_close(xiaotai_stream_t *stream, uint32_t timeout_ms)
         (void)camera_power(stream->power_pin, false);
     }
     if (stream->ctlr) {
-        (void)bk_camera_delete(stream->ctlr);
+        if (!stream->ctlr_reserved) {
+            (void)bk_camera_delete(stream->ctlr);
+        }
         stream->ctlr = NULL;
     }
 
@@ -482,3 +546,17 @@ const xiaotai_stream_ops_t bk_camera_ops = {
     .cancel = NULL,
     .close = cam_close,
 };
+
+#ifdef XIAOTAI_BEKEN_HOST_TEST
+void xiaotai_bk_camera_test_reset(void)
+{
+    for (uint32_t i = 0U; i < BK_CAMERA_MAX_ENDPOINTS; ++i) {
+        if (s_endpoints[i].reserved_ctlr != NULL) {
+            (void)bk_camera_delete(s_endpoints[i].reserved_ctlr);
+            s_endpoints[i].reserved_ctlr = NULL;
+            s_endpoints[i].reserved_fmt = IMAGE_UNKNOW;
+            s_endpoints[i].reserved_width = 0U;
+        }
+    }
+}
+#endif

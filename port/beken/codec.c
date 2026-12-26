@@ -7,8 +7,23 @@
 #include "bk_internal.h"
 
 #include <modules/aec.h>
+#include <stdint.h>
 #include <string.h>
 #include "xiaotai/port/mem.h"
+
+#define BK_AEC_MAX_CHUNK_SAMPLES 320U
+#define BK_AEC_REF_ACTIVE_PEAK 16U
+
+#define BK_AEC_FLAGS 0x1fU
+#define BK_AEC_MIC_DELAY_POINTS 211U
+#define BK_AEC_EC_DEPTH 50U
+#define BK_AEC_TX_RX_THR 30U
+#define BK_AEC_TX_RX_FLR 6U
+#define BK_AEC_REF_SCALE 0U
+#define BK_AEC_VOL 14U
+#define BK_AEC_NS_LEVEL 2U
+#define BK_AEC_NS_PARA 1U
+#define BK_AEC_DRC 0x15U
 
 struct xiaotai_job {
     struct xiaotai_stream *stream;
@@ -22,9 +37,23 @@ struct xiaotai_stream {
     uint32_t rate_hz;
     uint32_t channels;
     AECContext *aec;
+    int16_t *mic_buf;
+    int16_t *ref_buf;
+    int16_t *out_buf;
+    int16_t *fallback_buf;
     bool closing;
     struct xiaotai_job job_slot;
 };
+
+static bool aec_reference_active(const int16_t *ref, uint32_t samples)
+{
+    for (uint32_t i = 0U; i < samples; ++i) {
+        const int32_t sample = (int32_t)ref[i];
+        const uint32_t mag = (uint32_t)(sample < 0 ? -sample : sample);
+        if (mag >= BK_AEC_REF_ACTIVE_PEAK) return true;
+    }
+    return false;
+}
 
 static xiaotai_err_t codec_open(const xiaotai_stream_config_t *cfg, xiaotai_stream_t **out,
                                 uint32_t *alignment)
@@ -54,6 +83,44 @@ static xiaotai_err_t codec_open(const xiaotai_stream_config_t *cfg, xiaotai_stre
         return XIAOTAI_ERR_NO_MEM;
     }
     aec_init(s->aec, (int16_t)cfg->rate_hz);
+
+#if UINTPTR_MAX <= UINT32_MAX
+    {
+        uint32_t addr = 0U;
+        aec_ctrl(s->aec, AEC_CTRL_CMD_GET_TX_BUF, (uint32_t)(uintptr_t)&addr);
+        s->mic_buf = (int16_t *)(uintptr_t)addr;
+        addr = 0U;
+        aec_ctrl(s->aec, AEC_CTRL_CMD_GET_RX_BUF, (uint32_t)(uintptr_t)&addr);
+        s->ref_buf = (int16_t *)(uintptr_t)addr;
+        addr = 0U;
+        aec_ctrl(s->aec, AEC_CTRL_CMD_GET_OUT_BUF, (uint32_t)(uintptr_t)&addr);
+        s->out_buf = (int16_t *)(uintptr_t)addr;
+    }
+#endif
+    if (!s->mic_buf || !s->ref_buf || !s->out_buf) {
+        s->fallback_buf = (int16_t *)xiaotai_mem_calloc(
+            XIAOTAI_MEM_BULK, BK_AEC_MAX_CHUNK_SAMPLES * 3U, sizeof(int16_t));
+        if (!s->fallback_buf) {
+            xiaotai_mem_free(s->aec);
+            xiaotai_mem_free(s);
+            return XIAOTAI_ERR_NO_MEM;
+        }
+        s->mic_buf = s->fallback_buf;
+        s->ref_buf = s->fallback_buf + BK_AEC_MAX_CHUNK_SAMPLES;
+        s->out_buf = s->fallback_buf + BK_AEC_MAX_CHUNK_SAMPLES * 2U;
+    }
+
+    /* Apply the full 10-parameter Armino AEC tuning profile aligned with 2.1. */
+    aec_ctrl(s->aec, AEC_CTRL_CMD_SET_FLAGS, BK_AEC_FLAGS);
+    aec_ctrl(s->aec, AEC_CTRL_CMD_SET_MIC_DELAY, BK_AEC_MIC_DELAY_POINTS);
+    aec_ctrl(s->aec, AEC_CTRL_CMD_SET_EC_DEPTH, BK_AEC_EC_DEPTH);
+    aec_ctrl(s->aec, AEC_CTRL_CMD_SET_TxRxThr, BK_AEC_TX_RX_THR);
+    aec_ctrl(s->aec, AEC_CTRL_CMD_SET_TxRxFlr, BK_AEC_TX_RX_FLR);
+    aec_ctrl(s->aec, AEC_CTRL_CMD_SET_REF_SCALE, BK_AEC_REF_SCALE);
+    aec_ctrl(s->aec, AEC_CTRL_CMD_SET_VOL, BK_AEC_VOL);
+    aec_ctrl(s->aec, AEC_CTRL_CMD_SET_NS_LEVEL, BK_AEC_NS_LEVEL);
+    aec_ctrl(s->aec, AEC_CTRL_CMD_SET_NS_PARA, BK_AEC_NS_PARA);
+    aec_ctrl(s->aec, AEC_CTRL_CMD_SET_DRC, BK_AEC_DRC);
 
     s->mode = cfg->mode;
     s->rate_hz = cfg->rate_hz;
@@ -93,8 +160,17 @@ static xiaotai_err_t codec_submit(xiaotai_stream_t *stream, const uint8_t *input
             const int16_t *mic = (const int16_t *)input;
             const int16_t *ref = (const int16_t *)reference;
             int16_t *dst = (int16_t *)output;
+            const size_t chunk_bytes = (size_t)chunk_samples * sizeof(int16_t);
             for (uint32_t off = 0U; off < total_samples; off += chunk_samples) {
-                aec_proc(stream->aec, (int16_t *)(ref + off), (int16_t *)(mic + off), dst + off);
+                if (!aec_reference_active(ref + off, chunk_samples)) {
+                    /* Preserve near-end speech when playback reference is silent. */
+                    memcpy(dst + off, mic + off, chunk_bytes);
+                } else {
+                    memcpy(stream->mic_buf, mic + off, chunk_bytes);
+                    memcpy(stream->ref_buf, ref + off, chunk_bytes);
+                    aec_proc(stream->aec, stream->ref_buf, stream->mic_buf, stream->out_buf);
+                    memcpy(dst + off, stream->out_buf, chunk_bytes);
+                }
             }
             produced = info->bytes;
         }
@@ -137,6 +213,7 @@ static xiaotai_err_t codec_close(xiaotai_stream_t *stream, uint32_t timeout_ms)
     if (!stream) return XIAOTAI_ERR_INVALID_ARG;
     stream->closing = true;
     if (stream->job_slot.active) return XIAOTAI_ERR_BUSY;
+    xiaotai_mem_free(stream->fallback_buf);
     xiaotai_mem_free(stream->aec);
     xiaotai_mem_free(stream);
     return XIAOTAI_OK;

@@ -224,6 +224,9 @@ void *xiaotai_mem_alloc(xiaotai_mem_kind_t k, size_t n) { (void)k; return malloc
 void xiaotai_mem_free(void *p) { free(p); }
 void xiaotai_delay_ms(uint32_t ms) { (void)ms; }
 int64_t xiaotai_time_us(void) { return 0; }
+xiaotai_err_t xiaotai_mutex_init(xiaotai_mutex_t *m) { (void)m; return XIAOTAI_OK; }
+bool xiaotai_mutex_lock(xiaotai_mutex_t *m, uint32_t ms) { (void)m; (void)ms; return true; }
+void xiaotai_mutex_unlock(xiaotai_mutex_t *m) { (void)m; }
 int main(void) {
     const xiaotai_audio_output_t *aout = xiaotai_beken_sdk_ops.audio_output(xiaotai_beken_sdk_ops.ctx, 0U);
     assert(aout != NULL);
@@ -332,6 +335,9 @@ void *xiaotai_mem_alloc(xiaotai_mem_kind_t k, size_t n) { (void)k; return malloc
 void xiaotai_mem_free(void *p) { free(p); }
 void xiaotai_delay_ms(uint32_t ms) { (void)ms; }
 int64_t xiaotai_time_us(void) { return 0; }
+xiaotai_err_t xiaotai_mutex_init(xiaotai_mutex_t *m) { (void)m; return XIAOTAI_OK; }
+bool xiaotai_mutex_lock(xiaotai_mutex_t *m, uint32_t ms) { (void)m; (void)ms; return true; }
+void xiaotai_mutex_unlock(xiaotai_mutex_t *m) { (void)m; }
 int main(void) {
     const xiaotai_camera_t *cam = xiaotai_beken_sdk_ops.camera(xiaotai_beken_sdk_ops.ctx, 0U);
     assert(cam != NULL);
