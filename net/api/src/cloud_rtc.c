@@ -105,8 +105,8 @@ typedef struct {
 } Participant;
 enum { MEMBER_LIMIT = 100, ROOM_WORD = 0x2200 };
 typedef struct {
-    Participant items[MEMBER_LIMIT];
-    unsigned count;
+    Participant *items;
+    unsigned count, capacity;
     uint64_t revision;
 } Members;
 
@@ -115,6 +115,7 @@ typedef struct {
  * under Run.lock. */
 typedef struct {
     Members slots[3];
+    bool needs_snapshot;
 } Roster;
 
 /* Pure-data payload in XIAOTAI_MEM_BULK (no kernel sync primitives or atomics). */
@@ -662,6 +663,37 @@ xiaotai_err_t xiaotai_cloud_service_room_member_read(Session *s, uint64_t gen, u
     return cloud_leave(s, BUSINESS, e);
 }
 
+static void release_members(Members *m)
+{
+    if (m->items) {
+        erase(m->items, m->capacity * sizeof *m->items);
+        xiaotai_mem_free(m->items);
+    }
+    *m = (Members){0};
+}
+
+/* Only resize an unpublished, unpinned slot. Reuse its storage for mic
+ * changes and never keep both old and new allocations during growth. */
+static bool prepare_members(Roster *book, Members *m, unsigned needed)
+{
+    if (needed > MEMBER_LIMIT) needed = MEMBER_LIMIT;
+    if (m->capacity > 2 * needed)
+        release_members(m);
+    if (m->capacity < needed) {
+        release_members(m);
+        m->items = xiaotai_mem_alloc(XIAOTAI_MEM_BULK, needed * sizeof *m->items);
+        if (!m->items) {
+            if (!book->needs_snapshot)
+                XIAOTAI_LOGW("rtc", "room roster allocation failed; waiting for snapshot");
+            book->needs_snapshot = true;
+            return false;
+        }
+        m->capacity = needed;
+    }
+    m->count = 0;
+    return true;
+}
+
 static bool participant(const xiaotai_json_doc_t *doc, int obj, Members *m, bool left, bool mic)
 {
     char id[65] = {0}, name[65] = {0};
@@ -677,7 +709,7 @@ static bool participant(const xiaotai_json_doc_t *doc, int obj, Members *m, bool
         m->items[--m->count] = (Participant){0};
         return true;
     }
-    if (i == MEMBER_LIMIT || (mic && i == m->count)) return false;
+    if (i == m->capacity || (mic && i == m->count)) return false;
     int state = xiaotai_json_get(doc, obj, "mic_state");
     bool speaking = xiaotai_json_equals(doc, state, "speaking");
     if ((state >= 0 || mic) && !speaking && !xiaotai_json_equals(doc, state, "off")) return false;
@@ -688,6 +720,7 @@ static bool participant(const xiaotai_json_doc_t *doc, int obj, Members *m, bool
         if (label < 0) label = device;
         if (label >= 0 && xiaotai_json_string(doc, label, name, sizeof name, NULL)) return false;
         if (i == m->count) m->count++;
+        *p = (Participant){0};
         strcpy(p->id, id);
         strcpy(p->name, *name ? name : id);
     }
@@ -714,25 +747,37 @@ static void update_members(Run *r, const Command *cmd)
     const Members *before = &book->slots[current];
     Members *next = &book->slots[slot];
     if (xiaotai_json_equals(&doc, method, "room_snapshot")) {
-        memset(next, 0, sizeof *next);
         int list = xiaotai_json_get(&doc, params, "participants");
         if (list < 0 || tokens[list].type != XIAOTAI_JSON_ARRAY) return;
+        if (!prepare_members(book, next, tokens[list].children)) return;
         for (unsigned i = 0; i < tokens[list].children; i++)
             if (!participant(&doc, xiaotai_json_at(&doc, list, i), next, false, false)) return;
+        book->needs_snapshot = false;
     } else {
+        if (book->needs_snapshot) return;
         bool left = xiaotai_json_equals(&doc, method, "participant_left");
         bool mic = xiaotai_json_equals(&doc, method, "participant_mic_state_changed") ||
                    xiaotai_json_equals(&doc, method, "mic_state_changed");
         if (!left && !mic && !xiaotai_json_equals(&doc, method, "participant_joined")) return;
-        *next = *before;
+        if (!prepare_members(book, next, before->count + (!left && !mic))) return;
+        next->count = before->count;
+        if (before->count)
+            memcpy(next->items, before->items, before->count * sizeof *next->items);
         int nested = xiaotai_json_get(&doc, params, "participant");
         if (!participant(&doc, nested >= 0 ? nested : params, next, left, mic)) return;
     }
-    if (before->count == next->count && !memcmp(before->items, next->items, next->count * sizeof(Participant))) return;
+    if (before->count == next->count &&
+        (!next->count || !memcmp(before->items, next->items, next->count * sizeof *next->items))) return;
     next->revision = before->revision + 1;
     xiaotai_critical_enter(&r->lock);
     r->roster_published = slot;
+    pinned = r->roster_pinned;
     xiaotai_critical_exit(&r->lock);
+    /* After a large drop, retire oversized spare buffers. New readers can
+     * only pin slot; a pre-existing reader was sampled at publication. */
+    for (unsigned i = 0; i < 3; ++i)
+        if (i != slot && i != pinned && book->slots[i].capacity > 2 * next->count)
+            release_members(&book->slots[i]);
 }
 
 static bool current(Run *r, xiaotai_rtc_conn_t conn)
@@ -1565,7 +1610,11 @@ void cloud_rtc_collect(Session *s)
     if (!r || !run_is_done(r))
         return;
     xiaotai_signal_deinit(&r->wake);
-    xiaotai_mem_free(r->roster);
+    if (r->roster) {
+        for (unsigned i = 0; i < 3; ++i)
+            release_members(&r->roster->slots[i]);
+        xiaotai_mem_free(r->roster);
+    }
     xiaotai_mem_free(r->pool);
     if (r->data) {
         erase(r->data, sizeof *r->data);

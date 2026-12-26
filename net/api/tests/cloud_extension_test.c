@@ -250,6 +250,8 @@ static CS(room_signal) room_event;
 static atomic_uint wx_count, wx_emitted, room_count;
 static CS(call_signal) calls[12];
 static atomic_uint signals, commands, keys, sent, received;
+static _Atomic(const char *) room_update;
+static atomic_uint room_commands;
 static atomic_uint_fast64_t last_key_gen;
 static atomic_uint last_key_stream;
 static atomic_bool inject_sub_nonkey, inject_sub_video_on, inject_sub_early_video;
@@ -284,7 +286,11 @@ static void extra_event(const xiaotai_event_t *e, void *ctx)
         CS(rtc_command_event) c;
         assert(e->size == sizeof c && published && events[published - 1].state == RTC(CONNECTED));
         memcpy(&c, e->data, sizeof c);
-        if (c.word == 0x2200) return;
+        if (c.word == 0x2200) {
+            room_commands++;
+            xiaotai_signal_give(&changed);
+            return;
+        }
         assert(c.generation == 32 && c.word == UINT32_MAX);
         if (!commands)
             assert(c.size == 3 && c.data[2] == 77);
@@ -431,6 +437,9 @@ static unsigned poll_backend(void *self)
     (void)self;
     assert(!polling && pthread_equal(owner, pthread_self()));
     polling = true;
+    const char *update = atomic_exchange(&room_update, NULL);
+    if (update)
+        up.on_command(up.ctx, 7, 0x2200, (const uint8_t *)update, strlen(update));
     if (atomic_exchange(&frame_and_end, false)) {
         const uint8_t data[160] = {42};
         xiaotai_rtc_frame_t wire = {.media = XIAOTAI_RTC_MEDIA_AUDIO, .stream = 3};
@@ -1443,6 +1452,52 @@ typedef struct {
 } cloud_test_mem_audit_t;
 extern void cloud_test_mem_audit_snapshot(cloud_test_mem_audit_t *out);
 
+/* Deliver from the real RTC owner and wait for its public command event. */
+static unsigned room_push_async(const char *json)
+{
+    unsigned expected = room_commands + 1;
+    room_update = json;
+    cfg.wake(cfg.wake_ctx);
+    return expected;
+}
+
+static void room_push(const char *json)
+{
+    wait_count(&room_commands, room_push_async(json));
+}
+
+static void room_roster_cases(Session *s, uint64_t revision)
+{
+    CS(room_member) m;
+    wait_count(&room_commands, 2);
+    xiaotai_mem_host_fail_nth(1);
+    room_push("{\"method\":\"participant_joined\",\"params\":{\"participant_id\":\"c\"}}");
+    assert(!xiaotai_mem_host_fail_pending());
+    assert(!CS(room_member_read)(s, 3, revision, 1, &m) && m.count == 2 && !strcmp(m.name, "b"));
+    /* A missed delta must not produce a new, incomplete revision. */
+    room_push("{\"method\":\"participant_left\",\"params\":{\"participant_id\":\"b\"}}");
+    assert(!CS(room_member_read)(s, 3, revision, 1, &m) && m.count == 2);
+    room_push("{\"method\":\"room_snapshot\",\"params\":{\"participants\":[{\"device_id\":\"p0\"}]}}");
+    assert(!CS(room_member_read)(s, 3, 0, 0, &m) && m.count == 1 && m.revision == revision + 1);
+    assert(!strcmp(m.name, "p0"));
+
+    /* Grow via deltas (one command is limited to 2048 bytes). Race each
+     * publication with a read; it must see a coherent old or new revision. */
+    for (unsigned i = 1; i <= 100; ++i) {
+        char json[128];
+        snprintf(json, sizeof json, "{\"method\":\"participant_joined\",\"params\":{\"participant_id\":\"p%u\"}}", i);
+        unsigned expected = room_push_async(json);
+        assert(!CS(room_member_read)(s, 3, 0, 0, &m));
+        assert((m.count == i || m.count == i + 1) && m.revision == revision + m.count && !strcmp(m.name, "p0"));
+        wait_count(&room_commands, expected);
+    }
+    assert(!CS(room_member_read)(s, 3, revision + 100, 99, &m) && m.count == 100 && !strcmp(m.name, "p99"));
+    room_push("{\"method\":\"participant_left\",\"params\":{\"participant_id\":\"p0\"}}");
+    assert(!CS(room_member_read)(s, 3, 0, 0, &m) && m.count == 99 && !strcmp(m.name, "p1"));
+    room_push("{\"method\":\"room_snapshot\",\"params\":{\"participants\":[]}}");
+    assert(CS(room_member_read)(s, 3, 0, 0, &m) == XIAOTAI_ERR_NOT_FOUND);
+}
+
 typedef struct {
     xiaotai_frame_sink_t sink;
     uint64_t generation;
@@ -1894,11 +1949,19 @@ void cloud_extension_test(const char *only)
          .session_id = "0123456789abcdef0123456789abcdef"};
     assert(!CS(room_connect)(s, &l, &current));
     assert(CS(ai_role_id)(s, current.ref, role, sizeof role) == XIAOTAI_ERR_INVALID_STATE);
+    const int64_t before_room = xiaotai_mem_host_outstanding();
     assert(!CS(rtc_start)(s, RTC(DIAL), 3));
     expect(3, RTC(READY));
+    cloud_test_mem_audit_t pre_connect, connected, joined;
+    cloud_test_mem_audit_snapshot(&pre_connect);
     assert(!CS(rtc_connect)(s, 3, current.ref));
+    cloud_test_mem_audit_snapshot(&connected);
+    assert(connected.bulk_bytes - pre_connect.bulk_bytes <= 8192U);
     expect(3, RTC(CONNECTED));
+    const int64_t empty_room = xiaotai_mem_host_outstanding();
     assert(!CS(room_rtc_join)(s, 3));
+    cloud_test_mem_audit_snapshot(&joined);
+    assert(joined.bulk_bytes - connected.bulk_bytes <= 8192U);
     CS(room_member) one, two;
     assert(!CS(room_member_read)(s, 3, 0, 0, &one) && one.speaking && one.count == 2);
     assert(!CS(room_member_read)(s, 3, one.revision, 1, &two) && two.speaking);
@@ -1908,9 +1971,14 @@ void cloud_extension_test(const char *only)
     assert(!CS(room_member_read)(s, 3, one.revision, 1, &two) && two.speaking);
     assert(CS(room_member_read)(s, 3, one.revision, 2, &two) == XIAOTAI_ERR_NOT_FOUND);
     assert(CS(room_member_read)(s, 2, 0, 0, &two) == XIAOTAI_ERR_INVALID_STATE);
+    room_roster_cases(s, one.revision);
+    assert(xiaotai_mem_host_outstanding() == empty_room);
+    room_push("{\"method\":\"participant_joined\",\"params\":{\"participant_id\":\"last\"}}");
+    assert(!CS(room_member_read)(s, 3, 0, 0, &one) && one.count == 1 && !strcmp(one.name, "last"));
     assert(!CS(room_rtc_leave)(s, 3));
     assert(CS(room_member_read)(s, 3, 0, 0, &two) == XIAOTAI_ERR_INVALID_STATE);
     finish(s, 3);
+    assert(xiaotai_mem_host_outstanding() == before_room);
     assert(services == 2 && devices == 1);
     assert(!CS(rtc_start)(other, RTC(LISTEN), 4));
     expect(4, RTC(READY));
