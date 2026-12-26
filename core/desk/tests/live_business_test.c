@@ -2090,6 +2090,44 @@ static void feed_ai_cmd(uint64_t rtc_gen, uint32_t word, const char *json)
     assert(xiaotai_live_feed_rtc_command(&cev) == XIAOTAI_OK);
 }
 
+static void caption_piece(uint64_t rtc, const char *text, const char *emotion, bool final)
+{
+    char data[320];
+    snprintf(data, sizeof data,
+             "{\"method\":\"caption\",\"params\":{\"caption_type\":1,\"mode\":1,"
+             "\"text\":\"%s\",\"emotion\":\"%s\",\"is_final\":%s}}", text, emotion, final ? "true" : "false");
+    feed_ai_cmd(rtc, XIAOTAI_AI_WIRE_COMMAND, data);
+    settle();
+}
+
+static void check_caption_boundaries(uint64_t rtc)
+{
+    char prefix[95];
+    memset(prefix, 'a', sizeof prefix - 1U);
+    prefix[sizeof prefix - 1U] = 0;
+    caption_piece(rtc, prefix, "开心", false);
+    caption_piece(rtc, "不", "", false);
+    caption_piece(rtc, "!", "", false);
+    xiaotai_ui_snapshot_t s = snap_now();
+    assert(!strcmp(s.ai_text, prefix));
+    assert(!strcmp(s.ai_emotion, "happy"));
+    caption_piece(rtc, "", "", true);
+    caption_piece(rtc, "next", "unknown", true);
+    s = snap_now();
+    assert(!strcmp(s.ai_text, "next") && !s.ai_emotion[0]);
+    caption_piece(rtc, "ok", "安慰", true);
+    feed_ai_cmd(rtc, XIAOTAI_AI_WIRE_COMMAND, "{\"method\":\"round_end\"}");
+    settle();
+    s = snap_now();
+    assert(!strcmp(s.ai_text, "ok") && !strcmp(s.ai_emotion, "loving"));
+    feed_ai_cmd(rtc, XIAOTAI_AI_WIRE_COMMAND, "{\"method\":\"interrupt\"}");
+    settle();
+    s = snap_now();
+    assert(!s.ai_text[0] && !s.ai_emotion[0]);
+    caption_piece(rtc, "last", "confident", true);
+    assert(!strcmp(snap_now().ai_emotion, "confident"));
+}
+
 static void test_reg_ai_connect_reject_ended_fail_and_0x2100(void)
 {
     boot_env(300U, 400U);
@@ -2193,11 +2231,13 @@ static void test_reg_ai_connect_reject_ended_fail_and_0x2100(void)
     assert(strcmp(s.ai_emotion, "happy") == 0);
 
     /* AI_STOP sends 0x2100 end_session and returns cleanly to IDLE without incrementing last_failures. */
+    check_caption_boundaries(rtc_gen3);
     xiaotai_ui_request_t stop = make_req(XIAOTAI_UI_AI_STOP, s.ai.generation);
     assert(xiaotai_ui_post(&stop) == XIAOTAI_OK);
     settle();
     s = snap_now();
     assert(s.ai.state == XIAOTAI_UI_SESSION_IDLE && s.last_failures == 3U);
+    assert(!s.ai_text[0] && !s.ai_emotion[0]);
     assert(g_cloud.last_cmd_word == XIAOTAI_AI_WIRE_COMMAND);
     assert(strcmp(g_cloud.last_cmd_payload, XIAOTAI_AI_WIRE_END_SESSION) == 0);
 

@@ -347,6 +347,7 @@ typedef struct {
     bool ai_handshake_sent;
     bool ai_handshake_acked;
     bool ai_caption_appending;
+    bool ai_caption_cut;
     bool ai_round_started;
     uint32_t ai_connect_timer_id;
     uint64_t ai_connect_timer_gen;
