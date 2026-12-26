@@ -1,0 +1,25 @@
+// SPDX-License-Identifier: MIT
+#pragma once
+/* ILI9342C colour LCD on a 4-wire SPI bus (display_spi_lcd.h: optional FT5x06
+ * touch, PWM backlight or the board's own switch). The panel is
+ * 320x240 in its native frame. */
+#include "xiaotai/drivers/display_spi_lcd.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef xiaotai_display_spi_lcd_config_t xiaotai_display_ili9342c_config_t;
+
+/* [board] Creates the part without touching the hardware; open() powers it.
+ * Rejects a non-native extent or two backlight controls with
+ * XIAOTAI_ERR_INVALID_ARG. The configuration is copied; *out lives for
+ * the whole run. The board owns the optional touch bus and switch context. */
+xiaotai_err_t xiaotai_display_ili9342c_create(const xiaotai_display_ili9342c_config_t *config,
+                                              const xiaotai_display_t **out);
+/* [any] Diagnostics: open state, bus speed, touch controller identity. */
+void xiaotai_display_ili9342c_report(const xiaotai_display_t *display, xiaotai_hal_write_fn_t write, void *ctx);
+
+#ifdef __cplusplus
+}
+#endif
