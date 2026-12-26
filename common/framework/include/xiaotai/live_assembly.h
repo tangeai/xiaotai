@@ -8,7 +8,8 @@
  * (modules, applications, available_needs and xiaotai_framework_start)
  * without adding a separate service registry.
  *
- * Task tags follow xiaotai/framework.h ([glue], [owner], [any]). */
+ * Task tags follow xiaotai/framework.h ([glue], [owner], [any]).
+ * [renderer] is the single task that renders and presents the surface. */
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -328,9 +329,30 @@ xiaotai_err_t xiaotai_media_live_video_source_get(xiaotai_live_video_source_t *o
  * NULL, absent, busy or failed devices return a negative surface status and
  * leave *out untouched. Only a successful opener closes it, on the same
  * task after quiescing the renderer (also on later startup failure). Close
- * with no ownership is a no-op. Never retain a callback beyond close. */
+ * with no ownership is a no-op. Never retain a callback beyond close.
+ * On framework startup failure also quiesce, invalidate all copied bindings
+ * and close. No renderer callbacks, including video reads, after close. */
 int xiaotai_live_surface_open(xiaotai_ui_surface_t *out);
 void xiaotai_live_surface_close(void);
+
+/* [renderer] Read the displayed downlink's media generation from L2 at
+ * exactly xiaotai_ui_snapshot_t.revision. Use the displayed session's
+ * nonzero call.generation (view=false) or view.generation (view=true)
+ * ONLY to identify the business session here. Neither is a media ID.
+ * L2 atomically validates revision, kind and active downlink ownership,
+ * then copies the actual nonzero generation used to prepare that media
+ * session. Rebinding or removing the downlink advances snapshot.revision
+ * even when the business generation stays unchanged. No I/O or waiting.
+ * NULL output or zero business generation: INVALID_ARG. Stale revision,
+ * inactive or mismatched session or no downlink: INVALID_STATE. Contention:
+ * BUSY. Only OK writes *out. On any error hide the picture and retry
+ * from a fresh snapshot. Never pass a guessed generation to copy. */
+typedef xiaotai_err_t (*xiaotai_live_video_generation_fn)(
+    uint64_t revision, bool view, uint64_t business_generation, uint64_t *out);
+
+/* [glue] Optional L2 provider. Bind with the media provider below. */
+xiaotai_err_t xiaotai_live_business_video_generation(
+    uint64_t revision, bool view, uint64_t business_generation, uint64_t *out);
 
 /* [renderer] One task, at most once per refresh. Copy a complete picture.
  * Use XIAOTAI_OK and XIAOTAI_ERR_* below (XIAOTAI_FAIL for provider failure).
@@ -341,8 +363,11 @@ void xiaotai_live_surface_close(void);
  * Only XRGB8888 (B,G,R,X) is defined here. A zero stride means 4 * width.
  * Require nonzero dimensions, a writable pixel buffer, zero reserved bytes,
  * stride >= 4 * width and size_bytes >= stride * height using wide arithmetic.
+ * Both pixels and effective stride must be 4-byte aligned (INVALID_ARG).
  *
- * generation is the displayed nonzero media generation. *sequence is zero
+ * generation is the nonzero media generation just returned by the
+ * generation callback for this snapshot. Recheck it each refresh. A
+ * reconnect can change it without a new business session. *sequence is zero
  * for the first copy or after any layout/rotation/fit change, otherwise the
  * last returned value for this generation and layout. On OK fill every visible
  * pixel and return a nonzero sequence and *visible. A newer frame or explicit
@@ -360,23 +385,33 @@ typedef xiaotai_err_t (*xiaotai_live_video_copy_fn)(
     uint8_t quarter_turns, bool cover, uint64_t *sequence, bool *visible);
 
 /* [glue] Optional media provider. Only assembly binds this symbol. Pass
- * it by value to the renderer, or pass NULL for a display without video. */
+ * both callbacks by value or two NULLs for a display without video. */
 xiaotai_err_t xiaotai_media_live_video_copy(
     uint64_t generation, const xiaotai_ui_surface_buffer_t *dst,
     uint8_t quarter_turns, bool cover, uint64_t *sequence, bool *visible);
 
-/* [glue] Once after input installation and before framework start. Copy
- * *surface and the function pointer on success. The provider owns the
- * surface context until close. INVALID_ARG on NULL surface, zero dimensions
- * or missing present callback. Check version (NOT_SUPPORTED) and size
- * (INVALID_SIZE) before the tail. This path requires XRGB8888 in PARTIAL mode and
- * synchronous presentation. Unsupported format/mode: NOT_SUPPORTED.
- * The surface and RGB565 present paths are mutually exclusive, as are
- * copy and borrowed video. In either installation order, reject a conflicting
- * non-NULL presenter/source or repeat/late install with INVALID_STATE. No
- * install error changes prior bindings. Never enable video implicitly. */
+/* [glue] Once after successful xiaotai_live_ui_install (input only,
+ * present == NULL) and before framework start. Copy *surface and both
+ * function pointers on success. The provider owns its context until close.
+ * No install error changes prior bindings. No implicit video.
+ *
+ * NULL surface or exactly one non-NULL video callback: INVALID_ARG.
+ * Require the current version (NOT_SUPPORTED) and complete descriptor
+ * (INVALID_SIZE) before reading the tail. Only synchronous XRGB8888
+ * PARTIAL presentation is supported. Other formats or modes, or non-NULL
+ * ops.flush: NOT_SUPPORTED. Require nonzero width, height, phys_width and
+ * phys_height, 1..height strip_rows, rotation <= 3, reserved == 0,
+ * buffer_count == 0, non-NULL ops.present and NULL ops.acquire_buffer.
+ * Malformed descriptors: INVALID_ARG.
+ *
+ * Missing input install, non-NULL RGB565 presenter, repeat or late surface
+ * install: INVALID_STATE. Only the relative order with
+ * xiaotai_live_video_ui_install is unrestricted. Whichever is second must
+ * reject simultaneous non-NULL borrowed and copy sources (INVALID_STATE).
+ * Invalidate copied bindings before close, also on failed startup. */
 xiaotai_err_t xiaotai_live_ui_surface_install(
-    const xiaotai_ui_surface_t *surface, xiaotai_live_video_copy_fn copy);
+    const xiaotai_ui_surface_t *surface, xiaotai_live_video_generation_fn generation,
+    xiaotai_live_video_copy_fn copy);
 
 #ifdef __cplusplus
 }
