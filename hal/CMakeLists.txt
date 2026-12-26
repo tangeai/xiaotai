@@ -18,6 +18,7 @@ if(ESP_PLATFORM)
     endif()
     idf_component_register(SRCS "${CMAKE_CURRENT_LIST_DIR}/src/hal.c" "${CMAKE_CURRENT_LIST_DIR}/src/video_encoder.c"
                                 "${CMAKE_CURRENT_LIST_DIR}/src/video_decoder.c"
+                                "${CMAKE_CURRENT_LIST_DIR}/src/tensor.c"
                                 "${CMAKE_CURRENT_LIST_DIR}/src/audio_aec.c"
                                 "${CMAKE_CURRENT_LIST_DIR}/src/live_display.c"
                                 "${CMAKE_CURRENT_LIST_DIR}/adapters/ota_writer.c"
@@ -63,7 +64,7 @@ if(ESP_PLATFORM)
 endif()
 
 xiaotai_host_require(xiaotai_port xiaotai_framework)
-add_library(xiaotai_hal STATIC src/hal.c src/video_encoder.c src/video_decoder.c src/audio_aec.c
+add_library(xiaotai_hal STATIC src/hal.c src/video_encoder.c src/video_decoder.c src/tensor.c src/audio_aec.c
             src/live_display.c adapters/ota_writer.c adapters/ota_observer.c)
 target_include_directories(xiaotai_hal PUBLIC include)
 target_link_libraries(xiaotai_hal PUBLIC xiaotai_port PRIVATE xiaotai_framework)

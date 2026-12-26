@@ -45,7 +45,11 @@ static int buffer_open(RgaBuffer *buffer,unsigned width,unsigned height)
     int result=ioctl(heap,VIDEO_HEAP_ALLOC,&allocation),error=errno;
     close(heap);
     if(result)return error?-error:-EIO;
-    if (allocation.len < (uint64_t)width * height * 4u || allocation.len > SIZE_MAX) {
+    if (allocation.len < (uint64_t)width * height * 4u
+#if SIZE_MAX < UINT64_MAX
+        || allocation.len > SIZE_MAX
+#endif
+    ) {
         close((int)allocation.fd);
         return -EOVERFLOW;
     }
@@ -73,7 +77,7 @@ int xt_port_scaler_open(xt_scaler_t **out, unsigned width, unsigned height)
     /* This hardware kernel handles rotated centre crops only. Reject
      * unsupported aspect ratios before calculating unsigned crop offsets. */
     if (!width || !height || width>4096 || height>4096 ||
-        240u*height/width > 320u || 240u*height/width == 0) return -ENOTSUP;
+        240u * height > 320u * width || 240u * height < width) return -ENOTSUP;
     xt_scaler_t *context=calloc(1,sizeof(*context));
     if(!context)return -ENOMEM;
     context->width=width;context->height=height;

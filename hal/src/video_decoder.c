@@ -230,3 +230,25 @@ xiaotai_err_t xiaotai_hal_video_decoder_close(decoder_t *d)
     return XIAOTAI_ERR_INVALID_STATE;
 #endif
 }
+
+/* The default decoder remains linkable without an optional postprocessor.
+ * A board that opts in supplies all three operations from its HAL target. */
+#if !defined(XIAOTAI_HAL_SCALER) || !XIAOTAI_HAL_SCALER
+xiaotai_err_t xiaotai_hal_video_cover_open(uint16_t width, uint16_t height,
+                                           xiaotai_hal_video_cover_t **out)
+{
+    if (!out) return XIAOTAI_ERR_INVALID_ARG;
+    *out = NULL;
+    return width && height ? XIAOTAI_ERR_NOT_SUPPORTED : XIAOTAI_ERR_INVALID_ARG;
+}
+xiaotai_err_t xiaotai_hal_video_cover_rotate90(xiaotai_hal_video_cover_t *cover,
+                                              const xiaotai_hal_video_frame_t *source,
+                                              uint8_t *output, size_t capacity)
+{
+    if (!cover || !source || !source->data || !output || !source->width || !source->height)
+        return XIAOTAI_ERR_INVALID_ARG;
+    (void)capacity;
+    return XIAOTAI_ERR_NOT_SUPPORTED;
+}
+void xiaotai_hal_video_cover_close(xiaotai_hal_video_cover_t *cover) { (void)cover; }
+#endif

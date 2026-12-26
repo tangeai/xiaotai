@@ -4,6 +4,7 @@
 #include "xiaotai/port/camera.h"
 #include "xiaotai/port/display.h"
 #include "xiaotai/port/touch.h"
+#include "xiaotai/port/codec.h"
 #include <stdbool.h>
 #include <stddef.h>
 
@@ -14,10 +15,12 @@ extern const xiaotai_pcm_control_ops_t xt_linux_pcm_ops;
 extern const xiaotai_camera_control_ops_t xt_linux_camera_ops;
 extern const xiaotai_display_control_ops_t xt_linux_display_ops;
 extern const xiaotai_touch_ops_t xt_linux_touch_ops;
+enum { XT_COVER_LIMIT = 4096u * 4096u * 4u };
+extern const xiaotai_codec_ops_t xt_linux_cover_ops;
 
 /* A fixed slot per physical channel. The caller serializes a channel from
  * open to close. Each submitted buffer stays borrowed until wait/cancel. */
-struct xiaotai_job { bool live; xiaotai_err_t result; };
+struct xiaotai_job { bool live; xiaotai_err_t result; uint32_t produced; };
 struct xiaotai_loan { bool live; };
 struct xiaotai_stream {
     xiaotai_stream_config_t config;
@@ -69,7 +72,7 @@ static inline xiaotai_err_t xt_wait(xiaotai_job_t *job, uint32_t ms,
     if (!job || !result || !produced) return XIAOTAI_ERR_INVALID_ARG;
     if (!job->live) return XIAOTAI_ERR_INVALID_STATE;
     *result = job->result;
-    *produced = 0;
+    *produced = job->produced;
     job->live = false;
     return XIAOTAI_OK;
 }
