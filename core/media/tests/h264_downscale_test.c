@@ -364,6 +364,10 @@ int main(void)
         .row_align = 16,
         .max_fps = 45,
     };
+    xiaotai_media_video_capabilities_t vcaps = {0};
+    assert(xiaotai_media_get_video_capabilities(&vcaps) == XIAOTAI_MEDIA_OK);
+    assert(vcaps.up_mask == (1U << XIAOTAI_VIDEO_H264) && vcaps.up_width == 1280U && vcaps.up_height == 960U);
+    assert(xiaotai_media_get_preferred_video_mode() == XIAOTAI_VIDEO_H264);
     assert(xiaotai_media_prepare(1, &cfg) == XIAOTAI_MEDIA_OK);
     assert(g_open_attempts == 1U && g_open_succeeds == 1U);
     assert(g_open_cfgs[0].width == 640U && g_open_cfgs[0].height == 480U && g_open_cfgs[0].rows == 480U);

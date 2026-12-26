@@ -213,24 +213,59 @@ void live_room_signal(const xiaotai_cloud_service_room_signal *sig);
 
 /* Never infer concurrent support from two independent directions, and never
  * select downlink video on a headless board without a display screen. */
-static inline void live_video_pair(xiaotai_media_video_capabilities_t caps, bool duplex,
-                                   uint8_t *up, uint8_t *down)
+static inline void live_video_pair_ordered(xiaotai_media_video_capabilities_t caps, bool duplex,
+                                           bool prefer_mjpeg, uint8_t *up, uint8_t *down)
 {
     *up = *down = 0;
     const bool has_screen = caps.screen_width != 0U && caps.screen_height != 0U;
-    for (unsigned u = 1; u <= 2; ++u) {
+    const uint8_t u_order[2] = {
+        prefer_mjpeg ? XIAOTAI_VIDEO_MJPEG : XIAOTAI_VIDEO_H264,
+        prefer_mjpeg ? XIAOTAI_VIDEO_H264 : XIAOTAI_VIDEO_MJPEG,
+    };
+    const uint8_t v_order[2] = {
+        prefer_mjpeg ? XIAOTAI_VIDEO_MJPEG : XIAOTAI_VIDEO_H264,
+        prefer_mjpeg ? XIAOTAI_VIDEO_H264 : XIAOTAI_VIDEO_MJPEG,
+    };
+    for (unsigned ui = 0U; ui < 2U; ++ui) {
+        const unsigned u = u_order[ui];
         if (!(caps.up_mask & (1U << u))) continue;
-        if (!*up) *up = u;
+        if (!*up) *up = (uint8_t)u;
         if (!duplex || !has_screen) return;
-        for (unsigned v = 1; v <= 2; ++v) {
+        for (unsigned vi = 0U; vi < 2U; ++vi) {
+            const unsigned v = v_order[vi];
             if ((caps.down_mask & (1U << v)) &&
-                (caps.duplex_mask & (1U << (2 * (u - 1) + v - 1)))) {
-                *up = u;
-                *down = v;
+                (caps.duplex_mask & (1U << (2U * (u - 1U) + v - 1U)))) {
+                *up = (uint8_t)u;
+                *down = (uint8_t)v;
                 return;
             }
         }
     }
+}
+
+/* Stream (live view): uplink only, prefer H.264 over MJPEG. */
+static inline uint8_t live_video_stream_up(xiaotai_media_video_capabilities_t caps)
+{
+    if (caps.up_mask & (1U << XIAOTAI_VIDEO_H264)) return XIAOTAI_VIDEO_H264;
+    if (caps.up_mask & (1U << XIAOTAI_VIDEO_MJPEG)) return XIAOTAI_VIDEO_MJPEG;
+    return XIAOTAI_VIDEO_OFF;
+}
+
+/* Backwards-compatible H.264-first wrapper over live_video_pair_ordered();
+ * prefer live_video_call_pair() for scene-aware WeChat vs device-call selection. */
+static inline void live_video_pair(xiaotai_media_video_capabilities_t caps, bool duplex,
+                                   uint8_t *up, uint8_t *down)
+{
+    live_video_pair_ordered(caps, duplex, false, up, down);
+}
+
+/* Scene-aware call video selection: WeChat VoIP keeps H.264-first uplink;
+ * device-to-device calls prefer MJPEG+MJPEG duplex (and MJPEG uplink) when
+ * available, smoothly falling back to H.264 when MJPEG is absent. */
+static inline void live_video_call_pair(xiaotai_media_video_capabilities_t caps, bool wechat,
+                                        bool duplex, uint8_t *up, uint8_t *down)
+{
+    live_video_pair_ordered(caps, duplex, !wechat, up, down);
 }
 
 static inline uint8_t live_profile_video(uint8_t mode)
@@ -243,44 +278,100 @@ static inline uint8_t live_profile_video(uint8_t mode)
 static inline void live_profile_scenes(xiaotai_cloud_service_profile_fields *out,
                                        xiaotai_media_video_capabilities_t caps)
 {
-    uint8_t up, down;
-    live_video_pair(caps, true, &up, &down);
-    if (!up && caps.down_mask) down = (caps.down_mask & (1U << XIAOTAI_VIDEO_H264))
-        ? XIAOTAI_VIDEO_H264 : XIAOTAI_VIDEO_MJPEG;
     const bool has_screen = caps.screen_width != 0U && caps.screen_height != 0U;
-    if (!has_screen) down = 0U;
-    out->stream = out->call = out->voip = (xiaotai_cloud_service_profile_scene){
+
+    const uint8_t stream_up = live_video_stream_up(caps);
+
+    uint8_t voip_up = 0U, voip_down = 0U;
+    live_video_call_pair(caps, true, true, &voip_up, &voip_down);
+    if (!voip_up && has_screen && caps.down_mask) {
+        voip_down = (caps.down_mask & (1U << XIAOTAI_VIDEO_H264))
+                        ? XIAOTAI_VIDEO_H264
+                        : ((caps.down_mask & (1U << XIAOTAI_VIDEO_MJPEG)) ? XIAOTAI_VIDEO_MJPEG : 0U);
+    }
+
+    uint8_t call_up = 0U, call_down = 0U;
+    live_video_call_pair(caps, false, true, &call_up, &call_down);
+    if (!call_up && has_screen && caps.down_mask) {
+        call_down = (caps.down_mask & (1U << XIAOTAI_VIDEO_MJPEG))
+                        ? XIAOTAI_VIDEO_MJPEG
+                        : ((caps.down_mask & (1U << XIAOTAI_VIDEO_H264)) ? XIAOTAI_VIDEO_H264 : 0U);
+    }
+
+    out->stream = (xiaotai_cloud_service_profile_scene){
         .op = XIAOTAI_CLOUD_SERVICE_PROFILE_REPLACE,
-        .up_audio = XIAOTAI_CLOUD_SERVICE_CODEC_PCMA, .down_audio = XIAOTAI_CLOUD_SERVICE_CODEC_PCMA,
-        .up_video = live_profile_video(up), .down_video = live_profile_video(down),
+        .up_audio = XIAOTAI_CLOUD_SERVICE_CODEC_PCMA,
+        .down_audio = XIAOTAI_CLOUD_SERVICE_CODEC_PCMA,
+        .up_video = live_profile_video(stream_up),
+        .down_video = XIAOTAI_CLOUD_SERVICE_CODEC_NONE,
     };
-    const bool has_up = out->voip.up_video > XIAOTAI_CLOUD_SERVICE_CODEC_NONE;
-    const bool has_down = out->voip.down_video > XIAOTAI_CLOUD_SERVICE_CODEC_NONE;
+    out->call = (xiaotai_cloud_service_profile_scene){
+        .op = XIAOTAI_CLOUD_SERVICE_PROFILE_REPLACE,
+        .up_audio = XIAOTAI_CLOUD_SERVICE_CODEC_PCMA,
+        .down_audio = XIAOTAI_CLOUD_SERVICE_CODEC_PCMA,
+        .up_video = live_profile_video(call_up),
+        .down_video = live_profile_video(call_down),
+    };
+    out->voip = (xiaotai_cloud_service_profile_scene){
+        .op = XIAOTAI_CLOUD_SERVICE_PROFILE_REPLACE,
+        .up_audio = XIAOTAI_CLOUD_SERVICE_CODEC_PCMA,
+        .down_audio = XIAOTAI_CLOUD_SERVICE_CODEC_PCMA,
+        .up_video = live_profile_video(voip_up),
+        .down_video = live_profile_video(voip_down),
+    };
+    const bool voip_has_up = out->voip.up_video > XIAOTAI_CLOUD_SERVICE_CODEC_NONE;
+    const bool voip_has_down = out->voip.down_video > XIAOTAI_CLOUD_SERVICE_CODEC_NONE;
     /* Report real display dimensions (capped at 640x480) only when downlink
      * video is enabled; otherwise report 1x1 placeholder dimensions so
      * uplink-only and headless VoIP profiles stay compatible without
      * advertising a downlink video target. */
-    out->screen_width = has_down ? (caps.screen_width > 640U ? 640U : caps.screen_width) : 1U;
-    out->screen_height = has_down ? (caps.screen_height > 480U ? 480U : caps.screen_height) : 1U;
-    const xiaotai_cloud_service_video_layout base_layout = {
-        .up_width = has_up ? caps.up_width : 0U,
-        .up_height = has_up ? caps.up_height : 0U,
-        .camera_rotation_deg = has_up ? caps.up_rotation_deg : 0U,
-        .has_video_layout = has_up,
-        .has_mirror = has_up || has_down,
-        .hor_mirror = false,
-        .vert_mirror = false,
-    };
-    xiaotai_cloud_service_video_layout voip_layout = base_layout;
-    if (has_down) {
-        voip_layout.has_down_video_rotation = true;
-        voip_layout.down_video_rotation_deg = 0U;
-        voip_layout.video_res_mode = XIAOTAI_CLOUD_SERVICE_VIDEO_RES_MODE_FIT_SCREEN;
-    }
+    out->screen_width = voip_has_down ? (caps.screen_width > 640U ? 640U : caps.screen_width) : 1U;
+    out->screen_height = voip_has_down ? (caps.screen_height > 480U ? 480U : caps.screen_height) : 1U;
+
     const xiaotai_cloud_service_video_layout absent = {0};
-    out->stream_layout = (has_up || has_down) ? base_layout : absent;
-    out->call_layout = (has_up || has_down) ? base_layout : absent;
-    out->voip_layout = (has_up || has_down) ? voip_layout : absent;
+    const bool stream_has_up = out->stream.up_video > XIAOTAI_CLOUD_SERVICE_CODEC_NONE;
+    out->stream_layout = stream_has_up
+                             ? (xiaotai_cloud_service_video_layout){
+                                   .up_width = caps.up_width,
+                                   .up_height = caps.up_height,
+                                   .camera_rotation_deg = caps.up_rotation_deg,
+                                   .has_video_layout = true,
+                                   .has_mirror = true,
+                                   .hor_mirror = false,
+                                   .vert_mirror = false,
+                               }
+                             : absent;
+
+    const bool call_has_up = out->call.up_video > XIAOTAI_CLOUD_SERVICE_CODEC_NONE;
+    const bool call_has_down = out->call.down_video > XIAOTAI_CLOUD_SERVICE_CODEC_NONE;
+    out->call_layout = (call_has_up || call_has_down)
+                           ? (xiaotai_cloud_service_video_layout){
+                                 .up_width = call_has_up ? caps.up_width : 0U,
+                                 .up_height = call_has_up ? caps.up_height : 0U,
+                                 .camera_rotation_deg = call_has_up ? caps.up_rotation_deg : 0U,
+                                 .has_video_layout = call_has_up,
+                                 .has_mirror = true,
+                                 .hor_mirror = false,
+                                 .vert_mirror = false,
+                             }
+                           : absent;
+
+    out->voip_layout = (voip_has_up || voip_has_down)
+                           ? (xiaotai_cloud_service_video_layout){
+                                 .up_width = voip_has_up ? caps.up_width : 0U,
+                                 .up_height = voip_has_up ? caps.up_height : 0U,
+                                 .camera_rotation_deg = voip_has_up ? caps.up_rotation_deg : 0U,
+                                 .has_video_layout = voip_has_up,
+                                 .has_mirror = true,
+                                 .hor_mirror = false,
+                                 .vert_mirror = false,
+                                 .has_down_video_rotation = voip_has_down,
+                                 .down_video_rotation_deg = 0U,
+                                 .video_res_mode = voip_has_down
+                                                       ? XIAOTAI_CLOUD_SERVICE_VIDEO_RES_MODE_FIT_SCREEN
+                                                       : XIAOTAI_CLOUD_SERVICE_VIDEO_RES_MODE_NONE,
+                             }
+                           : absent;
 }
 
 void live_set_video_caps(xiaotai_media_video_capabilities_t caps);

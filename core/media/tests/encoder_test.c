@@ -91,7 +91,7 @@ static xiaotai_err_t init(const xiaotai_camera_mode_t *mode, const xiaotai_camer
                           xiaotai_h264_profile_t profile, media_encoder_t **out)
 {
     assert(profile == XIAOTAI_H264_LIVE);
-    assert(desc && mode->format == XIAOTAI_CAMERA_YUV422);
+    assert(desc && (mode->format == XIAOTAI_CAMERA_YUV422 || mode->format == XIAOTAI_CAMERA_YUV420_PAIRED));
     if (fail_init) return XIAOTAI_ERR_NO_MEM;
     ++opens;
     *out = &codec;
@@ -100,7 +100,8 @@ static xiaotai_err_t init(const xiaotai_camera_mode_t *mode, const xiaotai_camer
 static xiaotai_err_t encode(media_encoder_t *e, const xiaotai_camera_frame_t *raw, bool force,
                             xiaotai_media_frame_t *f)
 {
-    assert(e == &codec && raw->format == XIAOTAI_CAMERA_YUV422 && loans == releases);
+    assert(e == &codec && (raw->format == XIAOTAI_CAMERA_YUV422 || raw->format == XIAOTAI_CAMERA_YUV420_PAIRED) &&
+           loans == releases);
     if (throttle_mode) {
         assert(throttle_encoded_count < sizeof(throttle_encoded_us) / sizeof(throttle_encoded_us[0]));
         throttle_encoded_us[throttle_encoded_count] = raw->captured_us;
@@ -163,14 +164,18 @@ static xiaotai_err_t query_codec(const xiaotai_camera_mode_t *mode, const xiaota
 
 const media_encoder_ops_t *media_encoder_for(xiaotai_video_mode_t v)
 {
-    static const media_encoder_ops_t ops = {XIAOTAI_CAMERA_YUV422, query_codec, init, encode, release, destroy};
-    return (v == XIAOTAI_VIDEO_H264 || v == XIAOTAI_VIDEO_MJPEG) ? &ops : NULL;
+    static const media_encoder_ops_t h264_ops = {XIAOTAI_CAMERA_YUV422, query_codec, init, encode, release, destroy};
+    static const media_encoder_ops_t mjpeg_ops = {
+        XIAOTAI_CAMERA_YUV422 | XIAOTAI_CAMERA_YUV420_PAIRED, query_codec, init, encode, release, destroy};
+    if (v == XIAOTAI_VIDEO_H264) return &h264_ops;
+    if (v == XIAOTAI_VIDEO_MJPEG) return &mjpeg_ops;
+    return NULL;
 }
 
 static unsigned calls;
 static xiaotai_frame_result_t sink(uint64_t g, const xiaotai_media_frame_t *f)
 {
-    if (g == 4) {
+    if (g == 4 || g == 9) {
         assert(f->format == XIAOTAI_FRAME_MJPEG);
         return XIAOTAI_FRAME_OK;
     }
@@ -295,6 +300,19 @@ int main(void)
     assert(throttle_encoded_us[0] == 3000000LL && throttle_encoded_key[0] && throttle_delivered_key[0]);
     assert(throttle_encoded_us[1] == 3066666LL && throttle_encoded_key[1] && throttle_delivered_key[1]);
     assert(throttle_encoded_us[2] == 3133332LL && !throttle_encoded_key[2] && !throttle_delivered_key[2]);
+
+    /* 5. YUV420_PAIRED MJPEG also enforces 125 ms (8 fps) pacing even without decode_audio. */
+    pictures = 0U;
+    stamps[0] = stamps[1] = 0;
+    camera_desc = (xiaotai_camera_desc_t){
+        .formats = XIAOTAI_CAMERA_YUV420_PAIRED, .max_width = 320, .max_height = 240, .row_align = 16,
+    };
+    cfg = (xiaotai_media_config_t){.video = XIAOTAI_VIDEO_MJPEG};
+    assert(!xiaotai_media_prepare(9, &cfg) && !xiaotai_media_start(9));
+    assert(!poll_video(9, sink) && !poll_video(9, sink));
+    assert(!xiaotai_media_stop(9, 0));
+    assert(pictures == 2U && stamps[1] - stamps[0] >= 125000LL);
+    assert(borrowed == returned && loans == releases && opens == closes);
 
     xiaotai_signal_deinit(&delta_ready);
     xiaotai_signal_deinit(&allow_delta);

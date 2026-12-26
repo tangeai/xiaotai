@@ -1271,7 +1271,7 @@ void live_sess_execute_ai_handoff_target_owner(const live_ai_handoff_t *handoff)
         }
 
         uint8_t up = 0U, down = 0U;
-        if (handoff->video) live_video_pair(caps, true, &up, &down);
+        if (handoff->video) live_video_call_pair(caps, wechat, true, &up, &down);
         const xiaotai_video_mode_t mode = use_caps ? up : live_sess_preferred_video(query);
         const bool video = mode != XIAOTAI_VIDEO_OFF;
         const uint8_t dir = down ? XIAOTAI_CLOUD_SERVICE_VOIP_SENDRECV

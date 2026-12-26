@@ -72,18 +72,35 @@ static xiaotai_media_status_t select_video(const xiaotai_camera_t *c, xiaotai_vi
         !c->desc.max_width || !c->desc.max_height)
         return XIAOTAI_MEDIA_UNSUPPORTED;
     *ops = NULL;
-    uint32_t format = 0;
     if (video == XIAOTAI_VIDEO_H264 && (c->desc.formats & XIAOTAI_CAMERA_H264)) {
-        format = XIAOTAI_CAMERA_H264;
-    } else if (video == XIAOTAI_VIDEO_MJPEG && (c->desc.formats & XIAOTAI_CAMERA_JPEG)) {
-        format = XIAOTAI_CAMERA_JPEG;
-    } else {
-        *ops = media_encoder_for(video);
-        if (!*ops || !(c->desc.formats & (*ops)->input_format)) return XIAOTAI_MEDIA_UNSUPPORTED;
-        format = (*ops)->input_format;
+        *mode = (xiaotai_camera_mode_t){c->desc.max_width, c->desc.max_height, XIAOTAI_CAMERA_H264, c->desc.max_fps};
+        return XIAOTAI_MEDIA_OK;
     }
-    *mode = (xiaotai_camera_mode_t){c->desc.max_width, c->desc.max_height, format, c->desc.max_fps};
-    return *ops ? media_error((*ops)->query(mode, &c->desc)) : XIAOTAI_MEDIA_OK;
+    if (video == XIAOTAI_VIDEO_MJPEG && (c->desc.formats & XIAOTAI_CAMERA_JPEG)) {
+        *mode = (xiaotai_camera_mode_t){c->desc.max_width, c->desc.max_height, XIAOTAI_CAMERA_JPEG, c->desc.max_fps};
+        return XIAOTAI_MEDIA_OK;
+    }
+    *ops = media_encoder_for(video);
+    if (!*ops) return XIAOTAI_MEDIA_UNSUPPORTED;
+    uint32_t candidates = c->desc.formats & (*ops)->input_format;
+    if (!candidates) {
+        *ops = NULL;
+        return XIAOTAI_MEDIA_UNSUPPORTED;
+    }
+    xiaotai_err_t last_err = XIAOTAI_ERR_NOT_SUPPORTED;
+    while (candidates != 0U) {
+        const uint32_t format = candidates & (~candidates + 1U);
+        candidates &= ~format;
+        const xiaotai_camera_mode_t candidate = {c->desc.max_width, c->desc.max_height, format, c->desc.max_fps};
+        const xiaotai_err_t err = (*ops)->query(&candidate, &c->desc);
+        if (err == XIAOTAI_OK) {
+            *mode = candidate;
+            return XIAOTAI_MEDIA_OK;
+        }
+        last_err = err;
+    }
+    *ops = NULL;
+    return media_error(last_err);
 }
 
 #if MEDIA_HAS_DEVICES
@@ -426,10 +443,12 @@ xiaotai_media_status_t xiaotai_media_get_video_capabilities(xiaotai_media_video_
         const media_encoder_ops_t *ops;
         if (!select_video(camera, mode, &selection, &ops)) {
             out->up_mask |= 1u << mode;
-            out->up_width = selection.width;
-            out->up_height = selection.height;
-            /* HAL describes the sensor mounting in clockwise quarter turns. */
-            out->up_rotation_deg = camera->desc.rotation < 4 ? camera->desc.rotation * 90 : 0;
+            if (out->up_width == 0U) {
+                out->up_width = selection.width;
+                out->up_height = selection.height;
+                /* HAL describes the sensor mounting in clockwise quarter turns. */
+                out->up_rotation_deg = camera->desc.rotation < 4 ? camera->desc.rotation * 90 : 0;
+            }
         }
         if (d && d->query && d->open && d->submit && d->close && d->query(0, mode)) out->down_mask |= 1u << mode;
     }
@@ -515,7 +534,9 @@ static void stream(media_session_t *s)
 {
     const xiaotai_camera_t *c = s->camera;
     media_lane_t *lane = &s->lanes[XIAOTAI_FRAME_VIDEO];
-    const bool pace = s->ops && s->cfg.video == XIAOTAI_VIDEO_MJPEG && s->cfg.decode_audio;
+    const bool pace = s->ops && s->cfg.video == XIAOTAI_VIDEO_MJPEG &&
+                      (s->cfg.decode_audio || s->cfg.down_video != XIAOTAI_VIDEO_OFF ||
+                       s->mode.format == XIAOTAI_CAMERA_YUV420_PAIRED);
     const bool h264_throttle = s->ops && s->cfg.video == XIAOTAI_VIDEO_H264;
     const bool native_h264 = !s->ops && s->cfg.video == XIAOTAI_VIDEO_H264;
     int64_t next_us = 0;

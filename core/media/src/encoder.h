@@ -19,7 +19,7 @@
  * no new resource with the caller. */
 typedef struct media_encoder media_encoder_t;
 typedef struct {
-    uint32_t input_format;
+    uint32_t input_format; /* bitmask of accepted raw XIAOTAI_CAMERA_* formats */
     xiaotai_err_t (*query)(const xiaotai_camera_mode_t *, const xiaotai_camera_desc_t *);
     xiaotai_err_t (*open)(const xiaotai_camera_mode_t *, const xiaotai_camera_desc_t *, xiaotai_h264_profile_t,
                           media_encoder_t **);
