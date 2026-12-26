@@ -22,6 +22,8 @@ static int present(void *ctx, const xiaotai_ui_surface_rect_t *rect, const xiaot
     const unsigned w = s->rotation & 1U ? s->height : s->width;
     const unsigned h = s->rotation & 1U ? s->width : s->height;
     const unsigned row = bytes * rect->width;
+    if (s->mode == XIAOTAI_UI_SURFACE_PARTIAL && s->pixel_format == XIAOTAI_UI_SURFACE_PIXEL_RGB565)
+        assert(rect->height <= s->strip_rows);
     assert(src->pixel_format == s->pixel_format && src->width == rect->width && src->height == rect->height);
     assert(src->size_bytes == row * rect->height && (!src->stride_bytes || src->stride_bytes == row));
     assert(rect->x + rect->width <= w && rect->y + rect->height <= h);
@@ -67,6 +69,27 @@ static void test_frame(uint8_t rotation)
 }
 
 #if XIAOTAI_UI_LVGL
+static void test_narrow_strip(void)
+{
+    begin(XIAOTAI_UI_SURFACE_PIXEL_RGB565, 0, 2);
+    display.surface.flags = XIAOTAI_UI_SURFACE_SWAP_BYTES;
+    lv_display_t *root = NULL;
+    assert(ui_lvgl_port_open(&display, &root) == XIAOTAI_OK);
+    lv_obj_t *screen = lv_display_get_screen_active(root);
+    lv_obj_set_style_bg_color(screen, lv_color_hex(0x123456), LV_PART_MAIN);
+    lv_refr_now(root);
+    count = 0;
+    memset(out, 0, sizeof out);
+    lv_obj_invalidate_area(screen, &(lv_area_t){2, 0, 5, 12});
+    lv_refr_now(root);
+    assert(count >= 4);
+    for (unsigned y = 0; y < 13; ++y) {
+        const uint8_t *p = out + (y * 20 + 2) * 2;
+        assert(p[0] == 0x11 && p[1] == 0xaa);
+    }
+    ui_lvgl_port_close(&display, root);
+}
+
 static void test_lvgl(uint8_t format, unsigned bpp, uint8_t rotation)
 {
     begin(format, rotation, bpp);
@@ -109,6 +132,7 @@ int main(void)
     for (uint8_t i = 0; i < 4; ++i) test_frame(i);
 #if XIAOTAI_UI_LVGL
     lv_init();
+    test_narrow_strip();
     test_lvgl(XIAOTAI_UI_SURFACE_PIXEL_RGB565, 2, 0);
     test_lvgl(XIAOTAI_UI_SURFACE_PIXEL_RGB888, 3, 1);
     for (uint8_t i = 0; i < 4; ++i) test_lvgl(XIAOTAI_UI_SURFACE_PIXEL_XRGB8888, 4, i);

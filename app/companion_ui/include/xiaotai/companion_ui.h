@@ -15,6 +15,7 @@
 #include <stdint.h>
 
 #include "xiaotai/framework.h"
+#include "xiaotai/live_assembly.h"
 #include "xiaotai/port/err.h"
 
 #ifdef __cplusplus
@@ -81,6 +82,16 @@ bool xiaotai_companion_ui_should_use_status_panel(const xiaotai_companion_ui_con
 /* [glue, init] Configure projector before framework start. Passing NULL resets
  * to defaults (full_ui_capable = true, has_touch = true, display = 0). */
 xiaotai_err_t xiaotai_companion_ui_configure(const xiaotai_companion_ui_config_t *config);
+
+/* [glue] Optional exclusive RGB565 display. Configure first, then install
+ * before selecting xiaotai_companion_ui_app in live options. Include the UI
+ * engine and matching theme modules. Copies both tables. Callback contexts
+ * must live through uninstall. A NULL video source disables video.
+ * After framework shutdown (also on startup failure), uninstall stops the
+ * UI engine, clears its registrations and resets the projector. */
+xiaotai_err_t xiaotai_companion_ui_install(const xiaotai_live_display_t *display,
+                                          const xiaotai_live_video_source_t *video);
+void xiaotai_companion_ui_uninstall(void);
 
 /* [glue, init] Produce the framework application descriptor. When configured
  * with full_ui_capable == false, delegates directly to xiaotai_live_ui_app()

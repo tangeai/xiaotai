@@ -24,3 +24,7 @@ xiaotai_host_test(companion_ui_e2e
     SOURCES companion_ui_e2e_test.c
     LINK ${companion_e2e_links}
     INCLUDE "${XIAOTAI_ROOT}/core/desk/src")
+
+xiaotai_host_test(companion_live
+    SOURCES companion_live_test.c
+    LINK ${companion_e2e_links})
