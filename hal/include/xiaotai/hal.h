@@ -342,12 +342,16 @@ enum {
 typedef struct xiaotai_display_handles {
     void *panel;
     void *panel_io;                /* NULL on buses without one */
-    void *touch;                   /* NULL without touch */
+    void *touch;                   /* optional native handle, not a readiness flag */
     void *framebuffers[2];         /* SCANOUT: the panel's frame buffers, desc.buffers of them */
     /* Orientation the part already applied in the panel's registers; a
      * renderer that programs panel orientation must repeat exactly this. */
     bool swap_xy, mirror_x, mirror_y;
     uint8_t scanout_kind;       /* XIAOTAI_SCANOUT_* before using native events */
+    /* Combined touch only. With desc.touch, OK means read_touch is available
+     * after a successful bind; otherwise this is the original startup error.
+     * Zero without combined touch. Never describes an independent touch part. */
+    xiaotai_err_t touch_error;
 } xiaotai_display_handles_t;
 
 typedef struct {
@@ -382,7 +386,8 @@ typedef struct xiaotai_display {
     xiaotai_display_desc_t desc;
     /* [engine] Required. Powers and initializes panel and touch; the backlight
      * stays off. handles may be NULL. Opening again returns the same handles.
-     * A failed start is rolled back completely. */
+     * This path remains strict: a declared touch failure is an error even on
+     * a display already bound without touch. A failed new start rolls back. */
     xiaotai_err_t (*open)(void *self, xiaotai_display_handles_t *handles);
     /* [engine] 0: off. XIAOTAI_ERR_INVALID_STATE before open(),
      * XIAOTAI_ERR_INVALID_ARG above 100. */
@@ -401,7 +406,12 @@ typedef struct xiaotai_display {
      * deadline for the whole poll. */
     xiaotai_err_t (*read_touch)(void *self, xiaotai_touch_point_t *points, size_t capacity, size_t *count);
     void *self;
-    /* [engine] Optional synchronous startup. Existing hardware is borrowed:
+    /* [engine] Optional synchronous startup. If combined touch fails, a part
+     * may still bind a working display only after rolling back touch locally.
+     * Pass its error in handles.touch_error on every such bind, leave the
+     * native touch handle NULL and keep desc.touch unchanged. The binder
+     * must report the error and exclude that touch source from polling.
+     * Existing hardware is borrowed:
      * a failed bind never closes it. On a new open a failed bind rolls back
      * only if it released the handles, otherwise the part retains its
      * resources and refuses another open. A second open during startup is
