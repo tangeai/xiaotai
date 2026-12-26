@@ -992,9 +992,9 @@ static void live_online_worker(void *arg)
                 }
                 const xiaotai_err_t cfg_err = xiaotai_live_start_bind_fingerprint(mac);
                 if (cfg_err == XIAOTAI_OK) {
-                    xiaotai_ui_binding_t cur_bind = {0};
-                    const uint64_t cur_gen =
-                        (xiaotai_live_binding_state(&cur_bind) == XIAOTAI_OK) ? cur_bind.generation : 0U;
+                    /* The UI may already be unbound and its callback may still
+                     * be queued. Allocate above every admitted manual retry. */
+                    const uint64_t cur_gen = xiaotai_live_binding_last_generation();
                     coord_lock();
                     if (cur_gen > s_bind_gen) s_bind_gen = cur_gen;
                     ++s_bind_gen;
@@ -1638,6 +1638,9 @@ static void live_bind_state_bridge(const xiaotai_ui_binding_t *binding, void *ct
 {
     (void)ctx;
     if (!binding) return;
+    coord_lock();
+    if (binding->generation > s_bind_gen) s_bind_gen = binding->generation;
+    coord_unlock();
     (void)xiaotai_live_set_binding(binding);
     if (binding->state == XIAOTAI_UI_BOUND) {
         coord_lock();

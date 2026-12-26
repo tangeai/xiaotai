@@ -870,6 +870,14 @@ bool xiaotai_live_binding_close_pending(void)
     return pending;
 }
 
+uint64_t xiaotai_live_binding_last_generation(void)
+{
+    lock();
+    const uint64_t generation = s_bind.last_generation;
+    unlock();
+    return generation;
+}
+
 xiaotai_err_t xiaotai_live_binding_state(xiaotai_ui_binding_t *out)
 {
     if (!out) return XIAOTAI_ERR_INVALID_ARG;

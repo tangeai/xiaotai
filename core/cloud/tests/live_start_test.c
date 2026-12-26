@@ -3016,14 +3016,29 @@ static void test_issue_160_login_410_unbound_and_non_unbound_faults(void)
     assert(xiaotai_live_start_last_error() == XIAOTAI_OK);
     assert(xiaotai_identity_state() == XIAOTAI_IDENTITY_ABSENT);
 
-    atomic_store(&g_send_bind_grant, true);
+    atomic_store(&g_send_bind_grant, false);
     atomic_store(&g_login_http_status_override, 410);
     g_login_http_body_override = "{\"code\":6006,\"msg\":\"unbound\"}";
     atomic_store(&g_login_http_override_left, 1);
 
     assert(xiaotai_event_emit("net.live.mac", &up1, mac, sizeof mac) == XIAOTAI_OK);
     assert(xiaotai_event_emit("net.up", &up1, NULL, 0U) == XIAOTAI_OK);
+    /* Manual retries advance the high-water mark before this boot's automatic rebind. */
+    uint64_t previous = 0U;
+    for (unsigned i = 0; i < 2U; ++i) {
+        assert(wait_snap(snap_waiting_with_code, &snap, 3000U));
+        assert(snap.binding.generation > previous);
+        previous = snap.binding.generation;
+        xiaotai_ui_request_t action = {.version = XIAOTAI_UI_CONTRACT_VERSION, .size = sizeof action,
+            .action = XIAOTAI_UI_BIND_CANCEL, .generation = previous};
+        assert(!xiaotai_ui_post(&action));
+        assert(wait_snap(snap_unbound, &snap, 2000U));
+        if (i == 1U) atomic_store(&g_send_bind_grant, true);
+        action.action = XIAOTAI_UI_BIND_RETRY;
+        assert(!xiaotai_ui_post(&action));
+    }
     assert(wait_snap(snap_resident_with_contacts_confirmed, &snap, 6000U));
+    assert(snap.binding.generation == previous + 2U);
     assert(xiaotai_live_binding_wait_idle(4000U) == XIAOTAI_OK);
     assert(atomic_load(&g_http_logins) == 2U);
     assert(atomic_load(&g_http_reports) >= 2U);
