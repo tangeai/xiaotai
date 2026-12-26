@@ -54,7 +54,11 @@ All other commits, including ordinary web-edit commits, still need a matching
 ## License admission
 
 Allowed without extra approval: MIT, BSD-2-Clause, BSD-3-Clause, Apache-2.0,
-ISC, Zlib, BSL-1.0, Unlicense, and CC0. Fonts may also use OFL-1.1.
+ISC, Zlib, BSL-1.0, Unlicense, CC0, and IJG. Fonts may also use OFL-1.1.
+IJG (Independent JPEG Group License) is a permissive license; binary
+distributions of IJG-licensed components must retain its required acknowledgment
+in accompanying documentation ("This software is based in part on the work of
+the Independent JPEG Group.").
 
 Maintainer approval is required for each LGPL-2.1, LGPL-3.0, MPL-2.0, or EPL
 component, and for CC-BY media and similar assets. The default is to refuse.

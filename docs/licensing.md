@@ -47,8 +47,10 @@ CI 任务 `dco` 检查目标为 `3.0` 或 `2.1` 的 Pull Request。
 
 ## 许可准入
 
-直接允许：MIT、BSD-2-Clause、BSD-3-Clause、Apache-2.0、ISC、Zlib、BSL-1.0、Unlicense、CC0。
+直接允许：MIT、BSD-2-Clause、BSD-3-Clause、Apache-2.0、ISC、Zlib、BSL-1.0、Unlicense、CC0、IJG。
 字体还可使用 OFL-1.1。
+IJG（Independent JPEG Group License）属于宽松许可；采用 IJG 的组件以二进制分发时，
+须在随附文档中保留其要求的致谢声明（"This software is based in part on the work of the Independent JPEG Group."）。
 
 须维护者逐个审批：LGPL-2.1、LGPL-3.0、MPL-2.0、EPL，以及 CC-BY 类媒体资源等。
 默认不允许。批准后必须放在单独目录，保留原许可，并把审批结论写入 `THIRD_PARTY.md`。
