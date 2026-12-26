@@ -330,8 +330,9 @@ xiaotai_err_t xiaotai_media_live_video_source_get(xiaotai_live_video_source_t *o
  * leave *out untouched. Only a successful opener closes it, on the same
  * task after quiescing the renderer (also on later startup failure). Close
  * with no ownership is a no-op. Never retain a callback beyond close.
- * On framework startup failure also quiesce, invalidate all copied bindings
- * and close. No renderer callbacks, including video reads, after close. */
+ * On any later startup failure also quiesce the renderer, call
+ * xiaotai_live_ui_surface_uninstall(), then close. No renderer callbacks,
+ * including video reads, after close. */
 int xiaotai_live_surface_open(xiaotai_ui_surface_t *out);
 void xiaotai_live_surface_close(void);
 
@@ -350,7 +351,8 @@ void xiaotai_live_surface_close(void);
 typedef xiaotai_err_t (*xiaotai_live_video_generation_fn)(
     uint64_t revision, bool view, uint64_t business_generation, uint64_t *out);
 
-/* [glue] Optional L2 provider. Bind with the media provider below. */
+/* Optional L2 provider. [glue] Bind with the media provider below.
+ * [renderer] Invoke through the installed generation callback. */
 xiaotai_err_t xiaotai_live_business_video_generation(
     uint64_t revision, bool view, uint64_t business_generation, uint64_t *out);
 
@@ -384,8 +386,9 @@ typedef xiaotai_err_t (*xiaotai_live_video_copy_fn)(
     uint64_t generation, const xiaotai_ui_surface_buffer_t *dst,
     uint8_t quarter_turns, bool cover, uint64_t *sequence, bool *visible);
 
-/* [glue] Optional media provider. Only assembly binds this symbol. Pass
- * both callbacks by value or two NULLs for a display without video. */
+/* Optional media provider. [glue] Bind both callbacks by value or two
+ * NULLs for a display without video. [renderer] Invoke through the
+ * installed copy callback. */
 xiaotai_err_t xiaotai_media_live_video_copy(
     uint64_t generation, const xiaotai_ui_surface_buffer_t *dst,
     uint8_t quarter_turns, bool cover, uint64_t *sequence, bool *visible);
@@ -407,11 +410,24 @@ xiaotai_err_t xiaotai_media_live_video_copy(
  * Missing input install, non-NULL RGB565 presenter, repeat or late surface
  * install: INVALID_STATE. Only the relative order with
  * xiaotai_live_video_ui_install is unrestricted. Whichever is second must
- * reject simultaneous non-NULL borrowed and copy sources (INVALID_STATE).
- * Invalidate copied bindings before close, also on failed startup. */
+ * reject combining any installed surface (even without copy callbacks)
+ * with a nonempty borrowed RGB565 source (INVALID_STATE). A NULL or
+ * empty borrowed source never changes the installed surface. */
 xiaotai_err_t xiaotai_live_ui_surface_install(
     const xiaotai_ui_surface_t *surface, xiaotai_live_video_generation_fn generation,
     xiaotai_live_video_copy_fn copy);
+
+/* [glue] Optional L1 peer of surface_install. Call on the installing
+ * task after preventing new renderer calls and joining any in progress,
+ * before xiaotai_live_surface_close(). Required on shutdown and on any
+ * startup failure after a successful install, including failures before
+ * framework_start. Does not depend on framework activity or a module
+ * shutdown callback. Invalidate the copied surface (including ops, ctx
+ * and accel), generation and copy callbacks and any cached picture state.
+ * Do not call the provider, close the device or change the input binding
+ * or borrowed source. No-op if not installed; safe to repeat. A new
+ * install still requires an inactive framework and valid input binding. */
+void xiaotai_live_ui_surface_uninstall(void);
 
 #ifdef __cplusplus
 }

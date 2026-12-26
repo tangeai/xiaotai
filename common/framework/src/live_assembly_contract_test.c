@@ -539,6 +539,7 @@ CHECK_EXPR_TYPE(&xiaotai_live_business_video_generation, xiaotai_expected_video_
 CHECK_TYPEDEF_TYPE(xiaotai_live_video_copy_fn, xiaotai_expected_video_copy_fn);
 CHECK_EXPR_TYPE(&xiaotai_live_surface_open, xiaotai_expected_surface_open_fn);
 CHECK_EXPR_TYPE(&xiaotai_live_surface_close, xiaotai_expected_surface_close_fn);
+CHECK_EXPR_TYPE(&xiaotai_live_ui_surface_uninstall, xiaotai_expected_surface_close_fn);
 CHECK_EXPR_TYPE(&xiaotai_media_live_video_copy, xiaotai_expected_video_copy_fn);
 CHECK_EXPR_TYPE(&xiaotai_live_ui_surface_install, xiaotai_expected_surface_install_fn);
 CHECK_EXPR_TYPE(&xiaotai_live_video_ui_install, xiaotai_expected_video_ui_install_fn);
@@ -552,6 +553,7 @@ extern "C" {
 /* Conflicting linkage or signatures must fail in a standalone unit. */
 int xiaotai_live_surface_open(xiaotai_ui_surface_t *);
 void xiaotai_live_surface_close(void);
+void xiaotai_live_ui_surface_uninstall(void);
 xiaotai_err_t xiaotai_live_business_video_generation(uint64_t, bool, uint64_t, uint64_t *);
 xiaotai_err_t xiaotai_media_live_video_copy(
     uint64_t, const xiaotai_ui_surface_buffer_t *, uint8_t, bool, uint64_t *, bool *);
