@@ -30,6 +30,8 @@ P4_BOARD = REPO / "boards/waveshare/esp32-p4-wifi6-touch-lcd-3-5/board.json"
 P4_PRODUCT = REPO / "products/companion/product.json"
 SZPI_BOARD = REPO / "boards/lckfb/szpi-esp32s3/board.json"
 MOSAICO_BOARD = REPO / "boards/espressif/esp-mosaico-v3/board.json"
+C3_BOARD = REPO / "boards/xmini/c3-v3/board.json"
+C3_NATIVE = "firmware/esp-idf/esp32c3/xmini-c3-xiaotai"
 
 HOST_BOARD = {
     "schema_version": 2, "id": "test-host-v3", "vendor": "Test", "model": "Host desk",
@@ -80,52 +82,69 @@ class BoardCapabilityTests(unittest.TestCase):
         with self.assertRaisesRegex(gen.board_registry.ManifestError, message):
             self.validate(data)
 
+    def native_c3_fixture(self):
+        # No registered schema 2 IDF board needs its own project any more.
+        # Exercise the former owner and its allowlist in an isolated catalog.
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        path = root / C3_BOARD.relative_to(REPO)
+        legacy = dict(gen.read_json(C3_BOARD), project_dir=C3_NATIVE)
+        (root / "tools").mkdir()
+        allowlist = Path("tools/firmware_layout_allowlist.txt")
+        (root / allowlist).write_text((REPO / allowlist).read_text(encoding="utf-8") + "\n" + C3_NATIVE + "\n",
+                                      encoding="utf-8")
+        owner = (2, path.relative_to(root).as_posix(), C3_NATIVE)
+        patch = mock.patch.dict(gen.board_registry.LEGACY_BOARDS, {legacy["id"]: owner})
+        patch.start()
+        self.addCleanup(patch.stop)
+        return root, path, legacy
+
     def test_repository_project_is_bound_to_the_original_board_and_chip(self):
-        path = REPO / "boards/xmini/c3-v3/board.json"
-        legacy = gen.read_json(path)
-        new = REPO / "boards/new/design/board.json"
+        root, path, legacy = self.native_c3_fixture()
+        (root / "product/interaction").mkdir(parents=True)
+        shutil.copy(REPO / "product/interaction/profiles.json", root / "product/interaction")
+        self.assertEqual(gen.board_registry.validate_board_facts(root, path, legacy)["project_dir"], C3_NATIVE)
+        new = root / "boards/new/design/board.json"
         for location, board in (
             (new, legacy), (path, dict(legacy, id="copy")),
             (path, dict(legacy, target="esp32c6")),
-            (self.path, dict(self.board, project_dir=legacy["project_dir"])),
+            (root / self.path.relative_to(REPO), dict(self.board, project_dir=C3_NATIVE)),
         ):
             with self.subTest(path=location, target=board["target"], id=board["id"]):
                 with self.assertRaisesRegex(gen.board_registry.ManifestError, "project_dir.*firmware/esp-idf/app"):
-                    gen.board_registry.validate_manifest(REPO, location, board, {}, {}, check_project=False)
+                    gen.board_registry.validate_manifest(root, location, board, {}, {}, check_project=False)
                 with mock.patch.object(gen, "read_json", side_effect=[board, gen.read_json(P4_PRODUCT)]):
                     with self.assertRaisesRegex(gen.ConfigError, "project_dir.*firmware/esp-idf/app"):
-                        gen.render(REPO, location, P4_PRODUCT)
+                        gen.render(root, location, P4_PRODUCT)
 
     @unittest.skipUnless(find_spec("jsonschema"), "strict contract tests require jsonschema >= 4.10")
     def test_single_file_validation_checks_registered_project_owner(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            shutil.copytree(REPO / "boards/schema", root / "boards/schema")
-            (root / "tools").mkdir()
-            shutil.copy(REPO / "tools/firmware_layout_allowlist.txt", root / "tools")
-            c3 = gen.read_json(REPO / "boards/xmini/c3-v3/board.json")
-            for source in (P4_BOARD, MOSAICO_BOARD, REPO / "boards/lckfb/esp32s3/board.json"):
-                with self.subTest(manifest=source):
-                    path = root / source.relative_to(REPO)
-                    path.parent.mkdir(parents=True)
-                    data = gen.read_json(source)
-                    path.write_text(json.dumps(data))
-                    self.assertEqual(dispatcher.contract_errors(root, path), [])
-                    data["project_dir"] = c3["project_dir"] + "/."
-                    path.write_text(json.dumps(data))
-                    errors = dispatcher.contract_errors(root, path)
-                    self.assertEqual([e["path"] for e in errors], ["/project_dir"])
+        root, _, c3 = self.native_c3_fixture()
+        shutil.copytree(REPO / "boards/schema", root / "boards/schema")
+        for source in (P4_BOARD, MOSAICO_BOARD, REPO / "boards/lckfb/esp32s3/board.json"):
+            with self.subTest(manifest=source):
+                path = root / source.relative_to(REPO)
+                path.parent.mkdir(parents=True)
+                data = gen.read_json(source)
+                path.write_text(json.dumps(data))
+                self.assertEqual(dispatcher.contract_errors(root, path), [])
+                data["project_dir"] = c3["project_dir"] + "/."
+                path.write_text(json.dumps(data))
+                errors = dispatcher.contract_errors(root, path)
+                self.assertEqual([e["path"] for e in errors], ["/project_dir"])
 
     @unittest.skipUnless(find_spec("jsonschema"), "strict contract tests require jsonschema >= 4.10")
     def test_single_file_copy_of_registered_board_cannot_claim_another_project(self):
+        root, _, board = self.native_c3_fixture()
+        shutil.copytree(REPO / "boards/schema", root / "boards/schema")
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "board.json"
-            board = gen.read_json(REPO / "boards/xmini/c3-v3/board.json")
             path.write_text(json.dumps(board))
-            self.assertEqual(dispatcher.contract_errors(REPO, path), [])
+            self.assertEqual(dispatcher.contract_errors(root, path), [])
             board["project_dir"] = "firmware/esp-idf/esp32c3/other-project"
             path.write_text(json.dumps(board))
-            self.assertEqual([e["path"] for e in dispatcher.contract_errors(REPO, path)], ["/project_dir"])
+            self.assertEqual([e["path"] for e in dispatcher.contract_errors(root, path)], ["/project_dir"])
 
     def test_native_project_aliases_cannot_borrow_another_board(self):
         path = REPO / "boards/lckfb/esp32s3/board.json"
@@ -166,7 +185,7 @@ class BoardCapabilityTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             source = REPO / "boards/xmini/c3-v3/board.json"
-            board = gen.read_json(source)
+            board = dict(gen.read_json(source), project_dir=C3_NATIVE)
             path = root / source.relative_to(REPO)
             path.parent.mkdir(parents=True)
             (root / board["project_dir"]).mkdir(parents=True)
@@ -662,13 +681,16 @@ class WiringTests(unittest.TestCase):
                 self.assertEqual(report["components"]["call"]["ram_bytes"], expected)
 
     def test_legacy_output_format_does_not_skip_product_budget(self):
-        path = REPO / "boards/xmini/c3-v3/board.json"
-        self.assertIn(path.relative_to(REPO).as_posix(), {board for board, _, _ in gen.LEGACY_TARGETS})
+        path = C3_BOARD
+        self.assertNotIn(path.relative_to(REPO).as_posix(), {board for board, _, _ in gen.LEGACY_TARGETS})
         legacy = gen.read_json(path)
         legacy["resources"]["ram_bytes"] = 131072
-        with mock.patch.object(gen, "read_json", side_effect=[legacy, gen.read_json(P4_PRODUCT)]):
-            with self.assertRaisesRegex(gen.ConfigError, "OVER_BUDGET.*131072"):
-                gen.render(REPO, path, P4_PRODUCT)
+        old = (path.relative_to(REPO).as_posix(), gen.COMPANION, C3_NATIVE + "/generated")
+        for targets in (gen.LEGACY_TARGETS, (*gen.LEGACY_TARGETS, old)):
+            with mock.patch.object(gen, "LEGACY_TARGETS", targets), \
+                    mock.patch.object(gen, "read_json", side_effect=[legacy, gen.read_json(P4_PRODUCT)]):
+                with self.assertRaisesRegex(gen.ConfigError, "OVER_BUDGET.*131072"):
+                    gen.render(REPO, path, P4_PRODUCT)
         # The same holds for a registered board on the shared project.
         board = gen.read_json(P4_BOARD)
         board["resources"]["ram_bytes"] = 512 * 1024
@@ -1332,6 +1354,7 @@ class RepositoryTargets(unittest.TestCase):
         # Boards on the shared project commit no generated files; their partition table is the chip's
         # unless the board declares its own.
         boards.extend((board, P4_PRODUCT, build.IDF / build.PROFILES[target]) for target, board in (
+            ("esp32c3", C3_BOARD),
             ("esp32c6", REPO / "boards/waveshare/esp32-c6-touch-amoled-1-8-v2/board.json"),
             ("esp32s31", MOSAICO_BOARD),
             ("esp32p4", P4_BOARD), ("esp32s3", SZPI_BOARD)))

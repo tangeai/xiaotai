@@ -1,6 +1,6 @@
 # Xmini-C3 V3（128×64 单色屏）· 3.0 板卡清单
 
-3.0 的 schema 2 板卡清单：只写硬件事实。共享产品清单（应用、交互偏好、可选功能）在 [`products/companion`](../../../products/companion/product.json)。工程目录：[`firmware/esp-idf/esp32c3/xmini-c3-xiaotai`](../../../firmware/esp-idf/esp32c3/xmini-c3-xiaotai/README.md)。这是 3.0 第一块 T1 板。
+3.0 的 schema 2 板卡清单只写硬件事实。使用 [companion 产品清单](../../../products/companion/product.json)、[ESP-IDF 共享工程](../../../firmware/esp-idf/app/CMakeLists.txt) 和 [ESP32-C3 芯片配置](../../../firmware/esp-idf/common/chips/esp32c3/sdkconfig.defaults)。
 
 | 项 | 内容 |
 |---|---|
@@ -11,13 +11,20 @@
 | 按键 | BOOT 键（GPIO9）作主按键 |
 | 网络 | 芯片自带 Wi-Fi |
 | 没有 | 摄像头、触摸 |
-| 级别 | T1；状态 bring-up：只编译通过，还没上板 |
+| 级别 | T1；状态 bring-up，不进正式发布 |
 
 分区沿用 2.x 布局（nvs 0x9000、phy_init 0xf000、factory 0x10000 到 flash 末尾），已配网、已绑定的板只换应用时数据保留；烧录只写应用槽（`tools/firmware/app_only_flash.py` 给出命令）。
 
 **升级前先核对云环境。** 如果在 0.5.5 切过云环境，3.0 不沿用该选择，而是使用固件内置的服务地址。云环境不一致可能丢失绑定，请使用与原设备环境一致的固件。
 
 只写应用槽不等于运行时不写 NVS。启用配网后，设备连上已保存的网络也可能更新 3.0 的 Wi-Fi 历史记录。做升级回退对照前请先备份，备份含网络凭据，不要公开。
+
+按[使用说明](../../../docs/boards/xmini-c3-v3/README.md#编译)生成工程并完成备份后，先读回分区表，再检查应用写入计划。第二条命令只打印计划，不执行写入。布局不符时停止，不要改用整片烧录。
+
+```sh
+python3 -m esptool --chip esp32c3 -p <串口> --after no-reset read-flash 0x8000 0xc00 board_pt.bin
+python3 tools/firmware/app_only_flash.py <构建输出目录>/build --project <构建输出目录>/project --port <串口> --protect-below 0x10000 --after hard-reset --board-partition-table board_pt.bin
+```
 
 ## 从 0.5.5 升级
 
@@ -32,7 +39,7 @@
 
 ## 板表
 
-`board.json` 的 `wiring` 经 `tools/generate_3_0_config.py --all` 生成 `generated/xiaotai_board_gen.c`（纯 C，`xiaotai/board_ops.h`），零件全部来自 `hal/drivers` 的可复用驱动：
+构建时从 `board.json` 的 `wiring` 生成 `<构建输出目录>/project/generated/xiaotai_board_gen.c`（纯 C，`xiaotai/board_ops.h`），不在仓库中保存生成物。零件全部来自 `hal/drivers` 的可复用驱动：
 
 | 零件 | 驱动 | 板级事实 |
 |---|---|---|

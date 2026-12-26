@@ -7,7 +7,7 @@
   "platform": "esp-idf",
   "target": "esp32c3",
   "sdk": {"name": "ESP-IDF", "version": "6.1"},
-  "project_dir": "firmware/esp-idf/esp32c3/xmini-c3-xiaotai",
+  "project_dir": "firmware/esp-idf/app",
   "capabilities": ["audio", "buttons", "display", "wifi"],
   "resources": {"flash_bytes": 16777216, "ram_bytes": 393216, "psram_bytes": null},
   "tier": "T1",
@@ -39,7 +39,7 @@
   },
   "variants": [{"name": "default", "default": true}],
   "migration": {
-    "stage": "platform-project",
+    "stage": "board-adapter",
     "legacy_storage": {
       "identity": {"layout": "record", "space": "xmini", "fingerprint": "lower-colon", "client_prefix": "c3"},
       "wifi": {"layout": "plain", "space": "xmini"}
