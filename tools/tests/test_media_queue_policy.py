@@ -7,11 +7,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from firmware.board_registry import load_boards
 from test_s3_product_regressions import ROOT, MEDIA, function
 from test_esp_ai_playout import run_media_c
+from test_stream_profile import StreamProfile  # Include the C and C++ profile checks in this suite.
 
 
 def has_media_adapter(board):
  """A bring-up board joins the media replays once its project has an adapter."""
- return board.released or (ROOT/board.project_dir/'components/starter_media').is_dir()
+ return board.released or board.data['platform']=='linux' or (ROOT/board.project_dir/'components/starter_media').is_dir()
 
 class MediaQueuePolicy(unittest.TestCase):
  def test_gc0308_wechat_qvga_scales_the_full_sensor_window(self):
@@ -39,12 +40,20 @@ class MediaQueuePolicy(unittest.TestCase):
  def test_registered_audio_boards_reuse_replayed_adapters(self):
   core_pipeline=ROOT/'core/media/src/pipeline.c'
   core_audio=ROOT/'core/media/src/audio.c'
-  replayed={MEDIA.resolve(),core_pipeline.resolve()}
+  terminal=ROOT/'core/media/stream/pcm.c'
+  replayed={MEDIA.resolve(),core_pipeline.resolve(),terminal.resolve()}
   for board in load_boards(ROOT):
    if 'audio' not in board.data['capabilities'] or not has_media_adapter(board): continue
    with self.subTest(board=board.id):
     project=ROOT/board.project_dir
-    if board.data['platform']=='beken':
+    if board.data['platform']=='linux':
+     cmake=(project/'CMakeLists.txt').read_text()
+     self.assertIn('core/media/stream/pcm.c',cmake)
+     self.assertIn('core/media/stream/ingress.c',cmake)
+     self.assertIn('XIAOTAI_MEDIA_STREAM_IO=1',cmake)
+     self.assertIn('core/media/stream/stream.c',cmake)
+     source=terminal
+    elif board.data['platform']=='beken':
      cmake_text = (project/'ap/CMakeLists.txt').read_text()
      self.assertEqual(board.data.get('schema_version'), 2)
      self.assertIn('xiaotai_media', cmake_text)
@@ -81,9 +90,22 @@ class MediaQueuePolicy(unittest.TestCase):
      self.assertIn('core_media_diagnostics', tests_cmake)
      self.assertIn('core_media_playback_rollback', tests_cmake)
     else:
+     if source==terminal:
+      self.assertIn('xiaotai_audio_buffer.h',text)
+      self.assertIn('audio_reserve(&s->tx',text)
+      ingress=(source.parent/'ingress.c').read_text()
+      self.assertIn('audio_reserve(&io->rx',ingress)
+      text+=(source.parent/'audio_queue.h').read_text()
      self.assertIn('xiaotai_media_policy.h',text)
      self.assertIn('xiaotai_media_overflow(',text)
      self.assertIn('xiaotai_media_expired(',text)
+
+ @unittest.skipUnless(sys.platform.startswith('linux'), 'requires the native Linux host queue implementation')
+ def test_terminal_audio_queue_replay(self):
+  from test_s3_product_regressions import run_c
+  run_c('', sources=[ROOT/'core/media/tests/terminal_queue_test.c', ROOT/'port/host/os.c', ROOT/'port/host/mem.c'],
+        include_dirs=[ROOT/p for p in ('platforms/common/include','port/include','port/host/include','port/common')],
+        libraries=['pthread'], cflags=['-std=gnu11'])
 
  def test_recovery_capability_replays_for_every_audio_board(self):
   from test_s3_product_regressions import run_c
@@ -116,8 +138,11 @@ int main(void){
  assert(p.reset && !p.discard && !p.missing_frames);
 }
 ''', [ROOT/'platforms/common/include'])
-    # ESP keeps its existing decode path until its native capability is verified.
-    if not capable and board.data.get('schema_version') != 2:
+    if board.data['platform']=='linux':
+     adapter=(ROOT/'core/media/stream/pcm.c').read_text()
+     self.assertIn('opus_decode(',adapter)
+     self.assertNotIn('xiaotai_opus_plc_decode(',adapter)
+    elif not capable and board.data.get('schema_version') != 2:
      project=ROOT/board.project_dir
      cmake=(project/'components/starter_media/CMakeLists.txt').read_text()
      adapter=MEDIA if 'starter_media_s3/starter_media.c' in cmake else project/'components/starter_media/src/starter_media.c'
@@ -167,8 +192,11 @@ int main(void){
  assert(xiaotai_audio_pause_plan(&state,200000,15,320,CONCEALED_MS)==0);
 }
 ''',[ROOT/'platforms/common/include'])
-   # Legacy ESP adapters use the shared pause planner directly.
-   if not capable and board.data.get('schema_version') != 2:
+   if board.data['platform']=='linux':
+    source=(ROOT/'core/media/stream/pcm.c').read_text()
+    self.assertIn('xiaotai_audio_pause_plan(&pause, b->media_ms, 1, b->samples, 0)',source)
+    self.assertIn('xiaotai_audio_pause_reset(&pause)',source)
+   elif not capable and board.data.get('schema_version') != 2:
     source=(ROOT/'platforms/esp-idf/components/starter_media_common/src/starter_ai_playout.c').read_text()
     self.assertIn('xiaotai_audio_pause_plan(&s_pause, media_ms, stream, samples, 0U)',source)
     self.assertIn('xiaotai_audio_pause_plan(',source)

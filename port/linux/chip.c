@@ -3,6 +3,7 @@
  * system-managed streams only, never the private driver or vendor handles. */
 #include "chip_linux.h"
 #include "stream_private.h"
+#include "av_driver.h"
 #if defined(XIAOTAI_PORT_TENSOR) && XIAOTAI_PORT_TENSOR
 #include "tensor_driver.h"
 #endif
@@ -39,6 +40,22 @@ const xiaotai_chip_cap_t *xiaotai_chip_query(uint32_t id)
 #if defined(XIAOTAI_PORT_TENSOR) && XIAOTAI_PORT_TENSOR
     if (id == XIAOTAI_CHIP_TENSOR) return &xt_tensor_cap;
 #endif
+    if (id == XIAOTAI_CHIP_CAMERA) {
+        /* The native wide encoder is never rotated. The second preset
+         * has one fixed output orientation for this configuration. */
+        static const xiaotai_chip_cap_t landscape =
+            STREAM(CAMERA, XIAOTAI_CAMERA_CAPTURE | XIAOTAI_CAMERA_KEYFRAME |
+                           XIAOTAI_CAMERA_ENC_1280X720 | XIAOTAI_CAMERA_ENC_960X720,
+                   XT_AVC_BYTES, xt_linux_camera_ops);
+        static const xiaotai_chip_cap_t portrait =
+            STREAM(CAMERA, XIAOTAI_CAMERA_CAPTURE | XIAOTAI_CAMERA_KEYFRAME |
+                           XIAOTAI_CAMERA_ENC_1280X720 | XIAOTAI_CAMERA_ENC_720X960,
+                   XT_AVC_BYTES, xt_linux_camera_ops);
+        const xt_av_ops_t *av = xt_port_av();
+        int direction = av && av->video_portrait ? av->video_portrait() : -1;
+        if (direction == 0) return &landscape;
+        if (direction == 1) return &portrait;
+    }
     for (size_t i = 0; i < sizeof(capabilities) / sizeof(capabilities[0]); ++i) {
         if (capabilities[i].id == id) return &capabilities[i];
     }
