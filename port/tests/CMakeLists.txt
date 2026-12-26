@@ -56,6 +56,18 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING)
                 ../linux/panel_stream.c chip_suite.c
         INCLUDE . ../linux/include LINK xiaotai_port)
     target_compile_definitions(port_linux_streams PRIVATE XIAOTAI_PORT_DISPLAY=1 XIAOTAI_PORT_TOUCH=1)
+    # Only the platform calls are doubled. Exercise the same C/C++ boundaries,
+    # discovery table and dispatchers as on the device, without a vendor SDK.
+    xiaotai_host_test(port_linux_accelerators
+        SOURCES ../linux/tests/accelerators_test.c ../linux/chip.c ../linux/cover_stream.c
+                ../linux/tensor.c ../linux/tensor_micro.cpp ../linux/rv1106/tensor_accelerator.c chip_suite.c
+        INCLUDE . ../linux ../linux/include ../linux/tests/inference LINK xiaotai_port)
+    target_compile_definitions(port_linux_accelerators PRIVATE
+        XIAOTAI_PORT_COVER=1 XIAOTAI_PORT_TENSOR=1 XT_MICRO_SLOT=0 XT_ACCELERATOR_SLOT=1
+        XT_ACCELERATOR_MODEL="/dev/null")
+    target_compile_options(port_linux_accelerators PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:-fexceptions>")
+    target_link_options(port_linux_accelerators PRIVATE
+        "LINKER:--wrap=dlopen" "LINKER:--wrap=dlsym" "LINKER:--wrap=dlclose")
     xiaotai_host_test(port_linux_touch SOURCES ../linux/tests/touch_test.c ../linux/rv1106/touch.c
         INCLUDE ../linux/include ../include)
     target_compile_definitions(port_linux_touch PRIVATE XT_TOUCH_WIDTH=800 XT_TOUCH_HEIGHT=480)

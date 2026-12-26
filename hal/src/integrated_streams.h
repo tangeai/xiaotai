@@ -7,19 +7,38 @@
 
 /* ctx is the address of the query function in the generated board. All
  * tables are immutable. Inspect struct_size before reading any other field. */
-static inline const void *integrated_part(void *ctx, uint32_t id, uint32_t major,
-                                          uint32_t minor, uint32_t features, size_t ops_size)
+static inline const xiaotai_chip_cap_t *integrated_cap(void *ctx, uint32_t id,
+                                                       uint32_t major, uint32_t minor,
+                                                       uint32_t features, size_t ops_size)
 {
     xiaotai_chip_query_t query = ctx ? *(const xiaotai_chip_query_t *)ctx : NULL;
     const xiaotai_chip_cap_t *discovery = query ? query(XIAOTAI_CHIP_DISCOVERY) : NULL;
     if (!discovery || discovery->struct_size < sizeof(*discovery) ||
         discovery->id != XIAOTAI_CHIP_DISCOVERY || discovery->major != XIAOTAI_CHIP_API_VERSION_MAJOR ||
-        discovery->minor < 4U /* stream families only need discovery 1.4 */) return NULL;
+        discovery->minor < (id == XIAOTAI_CHIP_TENSOR ? 6U : 4U)) return NULL;
     const xiaotai_chip_cap_t *cap = query(id);
     if (!cap || cap->struct_size < sizeof(*cap) || cap->id != id || cap->major != major ||
         cap->minor < minor || !cap->limit || (cap->features & features) != features ||
         cap->ops_size < ops_size) return NULL;
-    return cap->ops;
+    return cap->ops ? cap : NULL;
+}
+
+/* Only the managed assembly enables these adapters. As for stream
+ * getters, its selected board supplies the static query in ctx. Neither
+ * camera/microphone nor display getter addresses identify a provider:
+ * generated boards may wrap getters, or expose only a processor. */
+static inline const xiaotai_chip_cap_t *integrated_processor(uint32_t id, uint32_t major, uint32_t minor,
+                                                              uint32_t features, size_t ops_size)
+{
+    const xiaotai_board_ops_t *board = xiaotai_board_selected();
+    return board ? integrated_cap(board->ctx, id, major, minor, features, ops_size) : NULL;
+}
+
+static inline const void *integrated_part(void *ctx, uint32_t id, uint32_t major,
+                                          uint32_t minor, uint32_t features, size_t ops_size)
+{
+    const xiaotai_chip_cap_t *cap = integrated_cap(ctx, id, major, minor, features, ops_size);
+    return cap ? cap->ops : NULL;
 }
 
 static inline bool usable_stream(const xiaotai_stream_ops_t *io, bool output)

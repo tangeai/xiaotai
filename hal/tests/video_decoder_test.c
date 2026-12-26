@@ -111,6 +111,12 @@ static void *decode_worker(void *arg)
 
 int main(void)
 {
+    xiaotai_hal_video_cover_t *cover = (xiaotai_hal_video_cover_t *)(uintptr_t)1;
+    assert(xiaotai_hal_video_cover_open(16, 32, &cover) == XIAOTAI_ERR_NOT_SUPPORTED && !cover);
+    assert(xiaotai_hal_video_cover_open(0, 32, &cover) == XIAOTAI_ERR_INVALID_ARG && !cover);
+    assert(xiaotai_hal_video_cover_rotate90(NULL, NULL, NULL, 0) == XIAOTAI_ERR_INVALID_ARG);
+    xiaotai_hal_video_cover_close(NULL);
+
     static const uint8_t bs[4] = {0xFFU, 0xD8U, 0xFFU, 0xD9U};
     xiaotai_hal_video_decoder_caps_t caps = {0};
     xiaotai_hal_video_decoder_config_t cfg = {

@@ -7,6 +7,7 @@
 #include "xiaotai/hal.h"
 #include "xiaotai/hal_audio_aec.h"
 #include "xiaotai/hal_video_decoder.h"
+#include "xiaotai/hal_tensor.h"
 
 #include <assert.h>
 #include <stdio.h>
@@ -318,6 +319,19 @@ static void failed(void)
 
 int main(void)
 {
+    xiaotai_hal_tensor_input_t input = {0};
+    xiaotai_hal_tensor_format_t desc = {0};
+    xiaotai_hal_tensor_t *stub = (xiaotai_hal_tensor_t *)(void *)&input;
+    const void *slot = NULL;
+    assert(xiaotai_hal_tensor_open(0, &stub, NULL, &desc, 1) == XIAOTAI_ERR_INVALID_ARG && !stub);
+    assert(xiaotai_hal_tensor_open(0, NULL, &input, &desc, 1) == XIAOTAI_ERR_INVALID_ARG);
+    assert(xiaotai_hal_tensor_open(0, &stub, &input, &desc, 0) == XIAOTAI_ERR_INVALID_ARG && !stub);
+    assert(xiaotai_hal_tensor_open(0, &stub, &input, &desc, 1) == XIAOTAI_ERR_NOT_SUPPORTED && !stub);
+    assert(xiaotai_hal_tensor_run(NULL, &slot, 1) == XIAOTAI_ERR_INVALID_ARG);
+    assert(xiaotai_hal_tensor_close(NULL) == XIAOTAI_ERR_INVALID_ARG);
+    stub = (xiaotai_hal_tensor_t *)(void *)&input;
+    assert(xiaotai_hal_tensor_run(stub, &slot, 1) == XIAOTAI_ERR_NOT_SUPPORTED);
+    assert(xiaotai_hal_tensor_close(stub) == XIAOTAI_ERR_NOT_SUPPORTED);
     before_init();
 #ifdef HAL_TEST_FAIL
     const xiaotai_err_t expected = XIAOTAI_FAIL;

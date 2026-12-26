@@ -112,6 +112,17 @@ target_compile_definitions(hal_network_wifi PRIVATE XIAOTAI_NETWORK_WIFI_TEST=1)
 # The test binds synthetic devices to the standard Linux stream provider.
 # Keep the optional symbols and compile flags local to this executable.
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING)
+    xiaotai_host_test(hal_managed_tensor
+        SOURCES managed/tensor_test.c ../src/tensor.c ../../port/linux/tensor.c
+        INCLUDE ../adapters ../../port/linux
+        LINK xiaotai_port INCLUDE_ONLY xiaotai_hal)
+    target_compile_definitions(hal_managed_tensor PRIVATE
+        XIAOTAI_HAL_TENSOR=1 XT_MICRO_SLOT=0 XT_ACCELERATOR_SLOT=1)
+    xiaotai_host_test(hal_managed_cover
+        SOURCES managed/cover_test.c ../src/scaler.c ../../port/linux/cover_stream.c
+        INCLUDE ../adapters ../../port/linux/include ../../port/linux
+        LINK xiaotai_port INCLUDE_ONLY xiaotai_hal)
+    target_compile_definitions(hal_managed_cover PRIVATE XIAOTAI_HAL_SCALER=1)
     xiaotai_host_test(hal_managed_streams
         SOURCES integrated_av_test.c managed/board.c ../src/hal.c
                 ../src/integrated_av.c ../src/integrated_entry.c ../src/panel.c ../src/surface.c

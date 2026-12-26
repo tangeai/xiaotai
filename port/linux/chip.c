@@ -3,6 +3,9 @@
  * system-managed streams only, never the private driver or vendor handles. */
 #include "chip_linux.h"
 #include "stream_private.h"
+#if defined(XIAOTAI_PORT_TENSOR) && XIAOTAI_PORT_TENSOR
+#include "tensor_driver.h"
+#endif
 #include "xiaotai/port/mqtt.h"
 
 #define API(f) XIAOTAI_##f##_API_VERSION_MAJOR, XIAOTAI_##f##_API_VERSION_MINOR, XIAOTAI_##f##_API_VERSION_PATCH
@@ -20,6 +23,9 @@ static const xiaotai_chip_cap_t capabilities[] = {
     STREAM(PCM, XIAOTAI_PCM_CAPTURE | XIAOTAI_PCM_PLAYBACK | XIAOTAI_PCM_VOLUME |
                 XIAOTAI_PCM_DISCARD | XIAOTAI_PCM_OBSERVATION, XT_PCM_BYTES, xt_linux_pcm_ops),
     STREAM(CAMERA, XIAOTAI_CAMERA_CAPTURE | XIAOTAI_CAMERA_KEYFRAME, XT_AVC_BYTES, xt_linux_camera_ops),
+#if defined(XIAOTAI_PORT_COVER) && XIAOTAI_PORT_COVER
+    STREAM(CODEC, XIAOTAI_CODEC_ROTATE90_COVER, XT_COVER_LIMIT, xt_linux_cover_ops),
+#endif
 #if defined(XIAOTAI_PORT_DISPLAY) && XIAOTAI_PORT_DISPLAY
     STREAM(DISPLAY, XIAOTAI_DISPLAY_REGION | XIAOTAI_DISPLAY_BACKLIGHT, UINT32_MAX, xt_linux_display_ops),
 #endif
@@ -30,6 +36,9 @@ static const xiaotai_chip_cap_t capabilities[] = {
 
 const xiaotai_chip_cap_t *xiaotai_chip_query(uint32_t id)
 {
+#if defined(XIAOTAI_PORT_TENSOR) && XIAOTAI_PORT_TENSOR
+    if (id == XIAOTAI_CHIP_TENSOR) return &xt_tensor_cap;
+#endif
     for (size_t i = 0; i < sizeof(capabilities) / sizeof(capabilities[0]); ++i) {
         if (capabilities[i].id == id) return &capabilities[i];
     }
