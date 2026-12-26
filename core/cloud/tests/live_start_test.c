@@ -690,8 +690,8 @@ static const char *net_name;
 
 static void reset_harness(void)
 {
-    xiaotai_framework_reset();
     xiaotai_live_start_reset();
+    xiaotai_framework_reset();
     xiaotai_live_reset();
     xiaotai_preferences_reset();
     xiaotai_identity_reset();

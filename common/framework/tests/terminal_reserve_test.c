@@ -13,12 +13,17 @@ enum { DEPTH = 8, WAIT_MS = 2000, PRODUCERS = 4, GENERATION = 73 };
 static const char event_name[] = "test.terminal";
 static xiaotai_signal_t parked, post_terminal, posted_terminal, release;
 static atomic_uint admitted, jobs, observed;
-static _Thread_local bool refuse_native;
+static _Thread_local bool refuse_native, pause_send;
 static bool send_first;
 
 bool __real_xiaotai_queue_send(xiaotai_queue_t *, const void *, uint32_t);
 bool __wrap_xiaotai_queue_send(xiaotai_queue_t *queue, const void *message, uint32_t timeout)
 {
+    if (pause_send) {
+        assert(timeout == 0);
+        xiaotai_signal_give(&parked);
+        assert(xiaotai_signal_take(&release, WAIT_MS));
+    }
     if (refuse_native) {
         assert(timeout == 0);
         return false;
@@ -110,6 +115,54 @@ static void exercise(bool terminal_first)
     assert(xiaotai_mem_host_outstanding() == idle);
 }
 
+static void *paused_producer(void *ctx)
+{
+    const bool emit_payload = ctx != NULL;
+    pause_send = true;
+    if (emit_payload) {
+        const uint32_t value = GENERATION;
+        const xiaotai_args_t args = {.value = GENERATION};
+        assert(xiaotai_event_emit(event_name, &args, &value, sizeof(value)) == XIAOTAI_OK);
+    } else {
+        assert(xiaotai_run(job, NULL) == XIAOTAI_OK);
+    }
+    return NULL;
+}
+
+static void *reset_framework(void *done)
+{
+    xiaotai_framework_reset();
+    xiaotai_signal_give(done);
+    return NULL;
+}
+
+/* Hold a claimed slot across owner exit. Reset must reject new producers
+ * but keep the queue alive through the outstanding send, peak update, and
+ * payload drain. */
+static void reset_during_send(bool emit_payload, int64_t idle_outstanding)
+{
+    pthread_t sender, resetter;
+    xiaotai_signal_t done;
+    const uint32_t value = GENERATION;
+    const xiaotai_args_t args = {.value = GENERATION};
+    assert(xiaotai_signal_init(&done) == XIAOTAI_OK);
+    assert(!pthread_create(&sender, NULL, paused_producer, emit_payload ? (void *)1 : NULL));
+    assert(xiaotai_signal_take(&parked, WAIT_MS));
+    assert(!pthread_create(&resetter, NULL, reset_framework, &done));
+    for (unsigned i = 0; i < WAIT_MS && xiaotai_framework_active(); ++i) xiaotai_delay_ms(1);
+    assert(!xiaotai_framework_active());
+    assert(xiaotai_run(job, NULL) == XIAOTAI_ERR_INVALID_STATE);
+    assert(xiaotai_event_emit(event_name, &args, &value, sizeof(value)) == XIAOTAI_ERR_INVALID_STATE);
+    assert(xiaotai_intent_post(XIAOTAI_INTENT_SYSTEM_RESTART, NULL) == XIAOTAI_ERR_INVALID_STATE);
+    assert(!xiaotai_signal_take(&done, 10));
+    xiaotai_signal_give(&release);
+    assert(xiaotai_signal_take(&done, WAIT_MS));
+    assert(!pthread_join(sender, NULL));
+    assert(!pthread_join(resetter, NULL));
+    xiaotai_signal_deinit(&done);
+    assert(xiaotai_mem_host_outstanding() == idle_outstanding);
+}
+
 int main(void)
 {
     static const xiaotai_module_t module = {.name = "terminal_test", .init = init};
@@ -120,10 +173,13 @@ int main(void)
     assert(xiaotai_kv_init() == XIAOTAI_OK);
     for (unsigned i = 0; i < sizeof(signals) / sizeof(*signals); ++i)
         assert(xiaotai_signal_init(signals[i]) == XIAOTAI_OK);
+    const int64_t before_start = xiaotai_mem_host_outstanding();
     assert(xiaotai_framework_start(&config) == XIAOTAI_OK);
     exercise(false);
     exercise(true);
-    xiaotai_framework_reset();
+    reset_during_send(false, before_start);
+    assert(xiaotai_framework_start(&config) == XIAOTAI_OK);
+    reset_during_send(true, before_start);
     for (unsigned i = 0; i < sizeof(signals) / sizeof(*signals); ++i) xiaotai_signal_deinit(signals[i]);
     printf("%u ordinary/1 terminal; FIFO, concurrent admission, rollback, and payload ownership verified\n", DEPTH - 1U);
     return 0;

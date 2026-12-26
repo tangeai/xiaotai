@@ -194,6 +194,10 @@ static xiaotai_queue_t s_queue;
 static xiaotai_signal_t s_stopped;
 static xiaotai_signal_t s_ready;
 static atomic_bool s_running;
+/* High bit closes admission. Low bits pin the owner handle, registrations
+ * and queue from the first lookup through the last queue access. */
+#define POST_CLOSED (UINT32_C(1) << 31)
+static _Atomic uint32_t s_posts = POST_CLOSED;
 static atomic_bool s_initializing;
 static atomic_bool s_started;
 static _Atomic xiaotai_err_t s_storage_boot_error;
@@ -227,6 +231,21 @@ int16_t fw_app_enter(int16_t app)
 
 void fw_app_leave(int16_t previous) { s_fw->running_app = previous; }
 
+static bool post_enter(void)
+{
+    uint32_t state = atomic_load(&s_posts);
+    do {
+        if (state >= POST_CLOSED - 1U) return false;
+    } while (!atomic_compare_exchange_weak(&s_posts, &state, state + 1U));
+    return true;
+}
+
+static xiaotai_err_t post_leave(xiaotai_err_t result)
+{
+    atomic_fetch_sub(&s_posts, 1U);
+    return result;
+}
+
 /* In reserve mode, keep occupancy and the diagnostic peak in the existing
  * 32-bit counter: ordinary claims (bits 0..14), one terminal (bit 15),
  * and peak (bits 16..31). Include producers that have not copied their item yet. */
@@ -253,7 +272,6 @@ static void queue_unclaim(bool terminal)
  * no log; a full queue is counted. */
 static xiaotai_err_t post(const fw_msg_t *message)
 {
-    if (!atomic_load(&s_running)) return XIAOTAI_ERR_INVALID_STATE;
     const bool reserve = s_fw->config.reserve_owner_terminal;
     const bool terminal = message->kind == MSG_OWNER_TERMINAL;
     if (reserve && !queue_claim(terminal)) {
@@ -375,11 +393,16 @@ static const xiaotai_module_t *find_module(const char *name)
 
 bool xiaotai_module_present(const char *name)
 {
-    if (!s_fw || !name) return false;
+    if (!name || !post_enter()) return false;
+    bool present = false;
     for (size_t i = 0; i < s_fw->order_count; ++i) {
-        if (strcmp(s_fw->order[i]->name, name) == 0) return true;
+        if (strcmp(s_fw->order[i]->name, name) == 0) {
+            present = true;
+            break;
+        }
     }
-    return false;
+    (void)post_leave(XIAOTAI_OK);
+    return present;
 }
 
 static size_t module_index(const xiaotai_module_t *module)
@@ -975,7 +998,11 @@ static void teardown(void)
     atomic_store(&s_lease_idle, false);
     memset(&s_leases, 0, sizeof(s_leases));
     if (atomic_load(&s_running)) {
+        /* Allow tail posts until owner exit, then close before draining.
+         * Only teardown waits, with no locks held and no owner dependency. */
+        atomic_fetch_or(&s_posts, POST_CLOSED);
         atomic_store(&s_running, false);
+        while (atomic_load(&s_posts) != POST_CLOSED) xiaotai_delay_ms(1);
         fw_msg_t leftover;
         while (xiaotai_queue_receive(&s_queue, &leftover, 0)) {
             if (leftover.kind == MSG_EVENT || leftover.kind == MSG_OWNER_TERMINAL)
@@ -1066,6 +1093,7 @@ xiaotai_err_t xiaotai_framework_start(const xiaotai_framework_config_t *config)
         return err;
     }
     atomic_store(&s_running, true);
+    atomic_store(&s_posts, 0U);
     xiaotai_task_notify(&s_owner);
     if (!xiaotai_signal_take(&s_ready, FW_START_WAIT_MS)) return XIAOTAI_ERR_TIMEOUT;
     if (s_start_result != XIAOTAI_OK) {
@@ -1084,6 +1112,7 @@ xiaotai_err_t xiaotai_framework_run_on_caller(const xiaotai_framework_config_t *
     if (err != XIAOTAI_OK) return err;
     s_owner = caller;
     atomic_store(&s_running, true);
+    atomic_store(&s_posts, 0U);
     unsigned priority = 0;
     err = xiaotai_task_set_current_priority(XIAOTAI_FRAMEWORK_OWNER_PRIORITY, &priority);
     if (err != XIAOTAI_OK) {
@@ -1116,9 +1145,10 @@ void xiaotai_framework_reset(void)
 xiaotai_err_t xiaotai_run(void (*fn)(void *ctx), void *ctx)
 {
     if (!fn) return XIAOTAI_ERR_INVALID_ARG;
+    if (!post_enter()) return XIAOTAI_ERR_INVALID_STATE;
     /* A job an application queues on the owner task runs as that application. */
     const fw_msg_t message = {.kind = MSG_RUN, .run = {.app = fw_app_current(), .fn = fn, .ctx = ctx}};
-    return post(&message);
+    return post_leave(post(&message));
 }
 
 /* -------------------------------------------------------------- intents */
@@ -1169,9 +1199,15 @@ static int find_intent(const char *name)
     return -1;
 }
 
-bool xiaotai_intent_exists(const char *name) { return find_intent(name) >= 0; }
+bool xiaotai_intent_exists(const char *name)
+{
+    if (!post_enter()) return false;
+    const bool exists = find_intent(name) >= 0;
+    (void)post_leave(XIAOTAI_OK);
+    return exists;
+}
 
-static xiaotai_err_t intent_post(const char *name, const xiaotai_args_t *args, bool external)
+static xiaotai_err_t post_registered_intent(const char *name, const xiaotai_args_t *args, bool external)
 {
     if (!fw_started()) return XIAOTAI_ERR_INVALID_STATE;
     const int index = find_intent(name);
@@ -1185,6 +1221,12 @@ static xiaotai_err_t intent_post(const char *name, const xiaotai_args_t *args, b
         if (err != XIAOTAI_OK) return err;
     }
     return post(&message);
+}
+
+static xiaotai_err_t intent_post(const char *name, const xiaotai_args_t *args, bool external)
+{
+    if (!post_enter()) return XIAOTAI_ERR_INVALID_STATE;
+    return post_leave(post_registered_intent(name, args, external));
 }
 
 xiaotai_err_t xiaotai_intent_post(const char *name, const xiaotai_args_t *args)
@@ -1260,7 +1302,8 @@ static xiaotai_err_t emit_event(const char *name, const xiaotai_args_t *args, co
 {
     if (!name || (size && !data)) return XIAOTAI_ERR_INVALID_ARG;
     if (size > XIAOTAI_EVENT_DATA_MAX) return XIAOTAI_ERR_INVALID_SIZE;
-    if (!s_fw || !atomic_load(&s_running)) return XIAOTAI_ERR_INVALID_STATE;
+    if (!post_enter()) return XIAOTAI_ERR_INVALID_STATE;
+    if (owner_terminal && !xiaotai_on_owner()) return post_leave(XIAOTAI_ERR_INVALID_STATE);
     /* Resolve to the registered name, so the caller's string need not outlive the call. */
     const char *registered = NULL;
     const size_t count = atomic_load(&s_fw->subscriber_count);
@@ -1268,7 +1311,7 @@ static xiaotai_err_t emit_event(const char *name, const xiaotai_args_t *args, co
         const char *candidate = subscriber_at(i, NULL)->name;
         if (strcmp(candidate, name) == 0) registered = candidate;
     }
-    if (!registered) return XIAOTAI_OK;
+    if (!registered) return post_leave(XIAOTAI_OK);
     const msg_kind_t kind = owner_terminal && s_fw->config.reserve_owner_terminal ? MSG_OWNER_TERMINAL : MSG_EVENT;
     fw_msg_t message = {.kind = kind, .event = {.name = registered, .size = size}};
     if (args) message.event.args = *args;
@@ -1276,11 +1319,11 @@ static xiaotai_err_t emit_event(const char *name, const xiaotai_args_t *args, co
         message.event.data = xiaotai_mem_alloc(XIAOTAI_MEM_BULK, size);
         if (message.event.data) memcpy(message.event.data, data, size);
         else if (optional) message.event.size = 0;
-        else return XIAOTAI_ERR_NO_MEM;
+        else return post_leave(XIAOTAI_ERR_NO_MEM);
     }
     const xiaotai_err_t err = post(&message);
     if (err != XIAOTAI_OK) xiaotai_mem_free(message.event.data);
-    return err;
+    return post_leave(err);
 }
 
 xiaotai_err_t xiaotai_event_emit(const char *name, const xiaotai_args_t *args, const void *data, size_t size)
@@ -1291,7 +1334,6 @@ xiaotai_err_t xiaotai_event_emit(const char *name, const xiaotai_args_t *args, c
 xiaotai_err_t xiaotai_event_emit_owner_terminal(const char *name, const xiaotai_args_t *args,
                                               const void *data, size_t size)
 {
-    if (!xiaotai_on_owner()) return XIAOTAI_ERR_INVALID_STATE;
     return emit_event(name, args, data, size, false, true);
 }
 
