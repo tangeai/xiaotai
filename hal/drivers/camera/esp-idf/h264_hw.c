@@ -6,12 +6,11 @@
 #include "../src/encoder_internal.h"
 
 #include <string.h>
-#include "sdkconfig.h"
 #include "xiaotai/port/log.h"
 #include "xiaotai/port/mem.h"
 #include "xiaotai/port/os.h"
 
-#if CONFIG_IDF_TARGET_ESP32P4
+#ifdef XIAOTAI_CAMERA_H264_HW
 #include "esp_cache.h"
 #include "esp_h264_enc_single_hw.h"
 
