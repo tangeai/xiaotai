@@ -139,6 +139,17 @@ static xiaotai_ui_contact_t s_dev_stage[COMPANION_MAX_CONTACTS];
 static xiaotai_ui_recent_call_t s_recent_stage[COMPANION_MAX_RECENT];
 static xiaotai_ui_room_member_t s_member_stage[COMPANION_MAX_ROOM_MEMBERS];
 
+/* UINT32_MAX is a permanent exhausted state for this UI lifetime. */
+static uint32_t next_ticket(uint32_t current, uint32_t limit)
+{
+    return current < limit ? current + 1U : UINT32_MAX;
+}
+
+static void invalidate_dial_inputs(companion_ui_state_t *st)
+{
+    st->dial_serial = next_ticket(st->dial_serial, COMP_DIAL_SERIAL_MAX);
+}
+
 void companion_ensure_contacts_cache(companion_ui_state_t *st)
 {
     const uint64_t wx_rev = st->snap.wechat_contacts_revision;
@@ -146,7 +157,7 @@ void companion_ensure_contacts_cache(companion_ui_state_t *st)
         st->wechat_cache_count = 0U;
         st->wechat_contacts_rev = 0U;
         st->wechat_book_gen = 0U;
-    } else if (wx_rev != st->wechat_contacts_rev) {
+    } else if (wx_rev != st->wechat_contacts_rev || st->wechat_book_gen != st->snap.contacts_generation) {
         uint16_t n = 0U;
         const uint16_t lim = st->snap.wechat_count < COMPANION_MAX_CONTACTS
                                  ? st->snap.wechat_count
@@ -163,6 +174,7 @@ void companion_ensure_contacts_cache(companion_ui_state_t *st)
             s_wx_stage[n++] = item;
         }
         if (ok) {
+            invalidate_dial_inputs(st);
             if (n > 0U) memcpy(st->wechat_cache, s_wx_stage, (size_t)n * sizeof(st->wechat_cache[0]));
             st->wechat_cache_count = n;
             st->wechat_contacts_rev = wx_rev;
@@ -192,6 +204,7 @@ void companion_ensure_contacts_cache(companion_ui_state_t *st)
             s_dev_stage[n++] = item;
         }
         if (ok) {
+            invalidate_dial_inputs(st);
             if (n > 0U) memcpy(st->device_cache, s_dev_stage, (size_t)n * sizeof(st->device_cache[0]));
             st->device_cache_count = n;
             st->device_book_gen = book_gen;
@@ -225,6 +238,7 @@ void companion_ensure_recent_cache(companion_ui_state_t *st)
         s_recent_stage[n++] = item;
     }
     if (ok) {
+        invalidate_dial_inputs(st);
         if (n > 0U) memcpy(st->recent_cache, s_recent_stage, (size_t)n * sizeof(st->recent_cache[0]));
         st->recent_cache_count = n;
         st->recent_calls_rev = rev;
@@ -301,6 +315,10 @@ static void clear_invite_buffers(companion_ui_state_t *st)
 static void project_current_state(companion_ui_state_t *st)
 {
     const xiaotai_ui_snapshot_t *snap = &st->snap;
+    if (snap->call.generation != st->projected_call_gen) {
+        st->call_ticket = next_ticket(st->call_ticket, (uint32_t)INT32_MAX);
+        st->projected_call_gen = snap->call.generation;
+    }
 
     /* Priority 1: Provisioning. */
     if (snap->provisioning != XIAOTAI_UI_SETUP_OFF) {
@@ -420,6 +438,22 @@ static void navigate_back(companion_ui_state_t *st)
     }
 }
 
+static uint16_t dial_index(const companion_ui_state_t *st, int32_t value)
+{
+    if (value <= 0 || !st->dial_serial || (uint32_t)value / COMP_DIAL_ROWS != st->dial_serial)
+        return UINT16_MAX;
+    return (uint16_t)((uint32_t)value % COMP_DIAL_ROWS);
+}
+
+static void post_call_control(const companion_ui_state_t *st, int32_t ticket, uint8_t action)
+{
+    /* Key polling can replace snap without projecting a new call view. */
+    if (ticket > 0 && (uint32_t)ticket == st->call_ticket && st->projected_call_gen != 0U &&
+        st->projected_call_gen == st->snap.call.generation) {
+        (void)companion_post_action(action, st->projected_call_gen, 0U, 0U, NULL);
+    }
+}
+
 static void on_intent(const xiaotai_args_t *args, void *ctx)
 {
     if (!ctx) return;
@@ -481,24 +515,28 @@ static void on_intent(const xiaotai_args_t *args, void *ctx)
         (void)companion_post_action(XIAOTAI_UI_AI_STOP, snap->ai.generation, 0U, 0U, NULL);
     } else if (strcmp(n, COMP_INTENT_CALL_MODE_TOGGLE) == 0) {
         st->dial_video_mode = !st->dial_video_mode;
+        invalidate_dial_inputs(st);
     } else if (strcmp(n, COMP_INTENT_CALL_WECHAT_GUIDE) == 0) {
         st->overlay = COMP_OVERLAY_WECHAT_GUIDE;
     } else if (strcmp(n, COMP_INTENT_CALL_WECHAT) == 0) {
-        const uint16_t idx = (a->value >= 0) ? (uint16_t)a->value : 0U;
-        if (st->wechat_book_gen != 0U && idx < st->wechat_cache_count) {
+        const uint16_t idx = dial_index(st, a->value);
+        if (st->active_page == XIAOTAI_COMPANION_PAGE_CONTACTS &&
+            st->wechat_book_gen != 0U && idx < st->wechat_cache_count) {
             const bool video_ok = st->dial_video_mode && st->wechat_cache[idx].video_capable != 0U;
             const uint8_t act = video_ok ? XIAOTAI_UI_WECHAT_VIDEO_DIAL : XIAOTAI_UI_WECHAT_AUDIO_DIAL;
             (void)companion_post_action(act, st->wechat_book_gen, idx, 0U, NULL);
         }
     } else if (strcmp(n, COMP_INTENT_CALL_DEVICE) == 0) {
-        const uint16_t idx = (a->value >= 0) ? (uint16_t)a->value : 0U;
-        if (st->device_book_gen != 0U && idx < st->device_cache_count) {
+        const uint16_t idx = dial_index(st, a->value);
+        if (st->active_page == XIAOTAI_COMPANION_PAGE_CONTACTS &&
+            st->device_book_gen != 0U && idx < st->device_cache_count) {
             const uint8_t act = st->dial_video_mode ? XIAOTAI_UI_VIDEO_DIAL : XIAOTAI_UI_DIAL;
             (void)companion_post_action(act, st->device_book_gen, idx, 0U, NULL);
         }
     } else if (strcmp(n, COMP_INTENT_CALL_REDIAL) == 0) {
-        const uint16_t ridx = (a->value >= 0) ? (uint16_t)a->value : 0U;
-        if (ridx < st->recent_cache_count && st->recent_cache[ridx].contact_index_valid &&
+        const uint16_t ridx = dial_index(st, a->value);
+        if (st->active_page == XIAOTAI_COMPANION_PAGE_RECENT_CALLS &&
+            ridx < st->recent_cache_count && st->recent_cache[ridx].contact_index_valid &&
             st->recent_book_gen != 0U) {
             const xiaotai_ui_recent_call_t *rc = &st->recent_cache[ridx];
             const uint8_t act = rc->is_wechat
@@ -507,17 +545,17 @@ static void on_intent(const xiaotai_args_t *args, void *ctx)
             (void)companion_post_action(act, st->recent_book_gen, rc->contact_index, 0U, NULL);
         }
     } else if (strcmp(n, COMP_INTENT_CALL_ANSWER) == 0) {
-        (void)companion_post_action(XIAOTAI_UI_ANSWER, snap->call.generation, 0U, 0U, NULL);
+        post_call_control(st, a->value, XIAOTAI_UI_ANSWER);
     } else if (strcmp(n, COMP_INTENT_CALL_REJECT) == 0) {
-        (void)companion_post_action(XIAOTAI_UI_REJECT, snap->call.generation, 0U, 0U, NULL);
+        post_call_control(st, a->value, XIAOTAI_UI_REJECT);
     } else if (strcmp(n, COMP_INTENT_CALL_HANGUP) == 0) {
-        (void)companion_post_action(XIAOTAI_UI_HANGUP, snap->call.generation, 0U, 0U, NULL);
+        post_call_control(st, a->value, XIAOTAI_UI_HANGUP);
     } else if (strcmp(n, COMP_INTENT_CALL_MIC_TOGGLE) == 0) {
-        (void)companion_post_action(XIAOTAI_UI_CALL_MIC_TOGGLE, snap->call.generation, 0U, 0U, NULL);
+        post_call_control(st, a->value, XIAOTAI_UI_CALL_MIC_TOGGLE);
     } else if (strcmp(n, COMP_INTENT_CALL_CAM_TOGGLE) == 0) {
-        (void)companion_post_action(XIAOTAI_UI_CALL_CAMERA_TOGGLE, snap->call.generation, 0U, 0U, NULL);
+        post_call_control(st, a->value, XIAOTAI_UI_CALL_CAMERA_TOGGLE);
     } else if (strcmp(n, COMP_INTENT_CALL_ROTATE) == 0) {
-        (void)companion_post_action(XIAOTAI_UI_CALL_VIDEO_ROTATE, snap->call.generation, 0U, 0U, NULL);
+        post_call_control(st, a->value, XIAOTAI_UI_CALL_VIDEO_ROTATE);
     } else if (strcmp(n, COMP_INTENT_CONTACTS_REFRESH) == 0) {
         (void)companion_post_action(XIAOTAI_UI_CONTACTS_REFRESH, 0U, 0U, 0U, NULL);
         xiaotai_view_toast("正在刷新联系人…", 0U);
