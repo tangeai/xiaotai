@@ -218,14 +218,33 @@ class P4TiRtcStackTest(unittest.TestCase):
                 "build_3_0.py", "--board", str(manifest), "--product", str(product),
                 "--out", str(out_dir),
             ]
+
+            def compile_fixture(*args, **kwargs):
+                # A successful IDF call now leaves inputs for the build receipt.
+                project, build = out_dir / "project", out_dir / "build"
+                (build / "partition_table").mkdir(parents=True)
+                (project / "sdkconfig").write_bytes((project / "sdkconfig.tirtc").read_bytes())
+                for name in ("flasher_args.json", "partition_table/partition-table.bin",
+                             "xiaotai_app.bin", "xiaotai_app.elf"):
+                    (build / name).write_bytes(b"fixture")
+                (build / "project_description.json").write_text(json.dumps({
+                    "project_path": str(project), "build_dir": str(build), "target": "esp32p4",
+                    "project_version": build_3_0.gen.firmware_version(ROOT)[0], "git_revision": "v6.1.1",
+                }), encoding="utf-8")
+                return 0
+
             with mock.patch.dict(os.environ, {"IDF_PATH": str(fake_idf)}, clear=False), \
                  mock.patch.object(sys, "argv", argv), \
                  mock.patch.object(
                      build_3_0.tirtc_policy, "resolve_tirtc_dir",
                      return_value=(fake_sdk.resolve(), {"id": "esp32p4-idf6.1"}, "auto"),
                  ), \
-                 mock.patch.object(build_3_0.subprocess, "call", return_value=0) as call:
+                 mock.patch.object(build_3_0.subprocess, "call", side_effect=compile_fixture) as call:
                 self.assertEqual(build_3_0.main(), 0)
+                if (ROOT / ".git").exists():
+                    receipt = json.loads((out_dir / "build/xiaotai_build_receipt.json").read_bytes())
+                    self.assertEqual(receipt["board_id"], "waveshare-esp32p4-touch-lcd-43c-v10")
+                    self.assertEqual(receipt["chip"], "esp32p4")
                 cmd = call.call_args.args[0]
                 self.assertIn("-DXIAOTAI_TIRTC_DIR=" + fake_sdk.resolve().as_posix(), cmd)
                 self.assertTrue((out_dir / "project/sdkconfig.tirtc").is_file())

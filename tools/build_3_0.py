@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
+import json
 import os
 from pathlib import Path
 import re
@@ -235,6 +237,94 @@ def stage(board_path: Path, product: Path, out: Path | None, sdk: Path | None,
     return target, project
 
 
+RECEIPT = "xiaotai_build_receipt.json"
+STAGED_INPUTS = ("project/generated/xiaotai_product_config.h", "project/generated/xiaotai_3_0.cmake",
+                 "project/generated/xiaotai_board_gen.c", "project/partitions.csv")
+BUILT_INPUTS = ("project/sdkconfig", "build/project_description.json", "build/flasher_args.json",
+                "build/partition_table/partition-table.bin", "build/xiaotai_app.bin", "build/xiaotai_app.elf")
+
+
+def retire_receipt(out: Path) -> None:
+    # An attempted rebuild may fail before staging (including nonempty --out).
+    # Keep the old evidence, but never leave it at the live receipt path.
+    build = out / "build"
+    path = build / RECEIPT
+    if build.resolve() != build or path.is_symlink():
+        raise ValueError("refusing linked receipt location")
+    if path.is_file():
+        history = Path(tempfile.mkdtemp(prefix=".previous-receipt-", dir=build))
+        path.replace(history / RECEIPT)
+
+
+def validation_source(root: Path, board_path: Path, product_path: Path) -> dict:
+    """Describe this checkout, not the IDF repository's git_revision."""
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=root, stderr=subprocess.DEVNULL)
+
+    root = root.resolve()
+    board_file, product_file = (p.resolve().relative_to(root).as_posix() for p in (board_path, product_path))
+    try:
+        git("ls-files", "--error-unmatch", "--", "VERSION", board_file, product_file)
+        commit = git("rev-parse", "--verify", "HEAD").decode("ascii").strip()
+        if not re.fullmatch("[0-9a-f]{40}", commit):
+            raise ValueError("validation requires a full source commit")
+        dirty = bool(git("status", "--porcelain", "--untracked-files=normal"))
+    except subprocess.CalledProcessError as exc:
+        raise ValueError("validation requires tracked inputs and a Git commit") from exc
+    board, product = gen.read_json(board_path), gen.read_json(product_path)
+    variants = board["variants"]
+    if (board.get("schema_version") != 2 or board.get("platform") != "esp-idf" or
+            board.get("project_dir") != gen.board_registry.GENERIC_APP or
+            board["target"] not in ("esp32s3", "esp32p4", "esp32c3", "esp32c6") or
+            len(variants) != 1 or variants[0].get("default") is not True):
+        raise ValueError("validation requires one unambiguous supported ESP schema 2 board variant")
+    version, number = gen.firmware_version(root)
+    return dict(schema_version=1, source_commit=commit, dirty=dirty, board_id=board["id"], product=product["id"],
+                board_path=board_file, product_path=product_file, variant=variants[0]["name"], chip=board["target"],
+                firmware_version=version, build_number=number)
+
+
+def validation_hashes(out: Path, names) -> dict:
+    hashes = {}
+    for name in names:
+        path = out / name
+        if path.resolve(strict=True) != path or not path.is_file() or not path.stat().st_size:
+            raise ValueError(f"expected a nonempty regular validation input: {name}")
+        digest = hashlib.sha256()
+        with path.open("rb") as handle:
+            for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                digest.update(chunk)
+        hashes[name] = digest.hexdigest()
+    return hashes
+
+
+def write_receipt(args, out: Path, source: dict, staged: dict) -> None:
+    build = out / "build"
+    description = gen.read_json(build / "project_description.json")
+    if (Path(description["project_path"]).resolve() != out / "project" or
+            Path(description["build_dir"]).resolve() != build or
+            description["target"] != source["chip"] or
+            description["project_version"] != source["firmware_version"]):
+        raise ValueError("unexpected validation build metadata")
+    files = validation_hashes(out, STAGED_INPUTS + BUILT_INPUTS)
+    after = validation_source(gen.ROOT, args.board, args.product)
+    if after["source_commit"] != source["source_commit"]:
+        raise ValueError("source HEAD changed during compilation; no build receipt")
+    dirty = after["dirty"] or source["dirty"]
+    if (any(files[key] != value for key, value in staged.items()) or
+            after != dict(source, dirty=after["dirty"])):
+        raise ValueError("validation inputs changed during compilation")
+    receipt = dict(source, dirty=dirty, sdk_version=description["git_revision"], files=files)
+    handle = tempfile.NamedTemporaryFile(dir=build, mode="w", encoding="utf-8", delete=False)
+    try:
+        with handle:
+            json.dump(receipt, handle, sort_keys=True, indent=2)
+            handle.write("\n")
+        os.replace(handle.name, build / RECEIPT)
+    finally:
+        Path(handle.name).unlink(missing_ok=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--board", type=Path, required=True)
@@ -252,11 +342,15 @@ def main():
                         help="isolated non-release OTA validation only: 3.0.x and a positive build number")
     parser.add_argument("--generate-only", action="store_true")
     args = parser.parse_args()
-    if not args.generate_only:
-        idf_script()  # Fail before creating an output directory.
     out = args.out.resolve() if args.out else None  # stage() makes the default one after every check.
     if out:
+        try:
+            retire_receipt(out)
+        except (ValueError, OSError) as exc:
+            parser.error(str(exc))
         print(f"Output: {out}", flush=True)
+    if not args.generate_only:
+        idf_script()  # Fail before creating an output directory.
     try:
         board_data = gen.read_json(args.board)
         profile_dir = _profile_dir(args.board, board_data) if isinstance(board_data, dict) else None
@@ -275,13 +369,26 @@ def main():
     updater = args.factory_updater.resolve() if args.factory_updater else None
     release = args.release or os.environ.get("XIAOTAI_BUILD_PROFILE") == "release"
     try:
+        source = None
+        # Source archives, external projects and isolated OTA overrides still
+        # build normally, but cannot supply repository validation provenance.
+        if (not args.generate_only and not args.ota_validation and isinstance(board_data, dict)
+                and (gen.ROOT / ".git").exists()
+                and board_data.get("target") in ("esp32s3", "esp32p4", "esp32c3", "esp32c6")
+                and args.board.resolve().is_relative_to(gen.ROOT)
+                and args.product.resolve().is_relative_to(gen.ROOT)):
+            source = validation_source(gen.ROOT, args.board, args.product)
         target, project = stage(args.board, args.product, out, sdk, factory_updater=updater, release=release,
                                 cloud_ota=args.cloud_ota, ota_validation=args.ota_validation)
-    except (gen.ConfigError, OSError) as exc:
+        if args.generate_only:
+            return 0
+        staged = validation_hashes(project.parent, STAGED_INPUTS) if source else None
+        result = compile_project(target, project, project.parent, sdk)
+        if not result and source:
+            write_receipt(args, project.parent, source, staged)
+        return result
+    except (KeyError, TypeError, ValueError, OSError) as exc:
         parser.error(str(exc))
-    if args.generate_only:
-        return 0
-    return compile_project(target, project, project.parent, sdk)
 
 
 def idf_script() -> Path:

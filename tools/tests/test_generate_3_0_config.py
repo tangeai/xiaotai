@@ -1369,11 +1369,18 @@ class WiringTests(unittest.TestCase):
         for name, extra, selected in (("env", [], root), ("cli", ["--tirtc-dir", str(root / "tools")], root / "tools")):
             argv = ["build_3_0.py", "--board", str(P4_BOARD), "--product", str(P4_PRODUCT),
                     "--out", str(root / name), *extra]
+            # This dispatch mock emits no IDF files. Check the handoff here;
+            # test_p4_tirtc_stack exercises the receipt on staged IDF outputs.
             with mock.patch.dict(build.os.environ, env), mock.patch.object(sys, "argv", argv), \
+                    mock.patch.object(build, "write_receipt") as receipt, \
                     mock.patch.object(build.subprocess, "call", return_value=0) as call:
                 self.assertEqual(build.main(), 0)
                 self.assertIn("-DXIAOTAI_TIRTC_DIR=" + selected.resolve().as_posix(), call.call_args.args[0])
                 self.assertNotIn("XIAOTAI_TIRTC_DIR", call.call_args.kwargs["env"])
+                if (REPO / ".git").exists():
+                    receipt.assert_called_once()
+                    self.assertEqual(receipt.call_args.args[1], (root / name).resolve())
+                    self.assertEqual(receipt.call_args.args[2]["chip"], "esp32p4")
 
     def test_c3_preserves_module_probes_and_key_filter(self):
         path = REPO / "boards/xmini/c3-v3/board.json"

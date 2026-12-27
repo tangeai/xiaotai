@@ -1,5 +1,6 @@
 from contextlib import redirect_stderr, redirect_stdout
 import io
+import json
 import re
 import os
 import subprocess
@@ -382,6 +383,166 @@ class FirmwareVersionTests(unittest.TestCase):
             self.assertEqual(seen, ["1", "2"])
             self.assertEqual(counter.read_text(), "2\n")
             self.assertIn('"1.0.1"', (project / "CMakeLists.txt").read_text())
+
+
+class ValidationReceiptTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve() / "repo"
+        self.out = self.root.parent / "build \u5f20"
+        self.board = self.root / "boards/vendor/test/board.json"
+        self.product = self.root / "products/companion/product.json"
+        self.board.parent.mkdir(parents=True)
+        self.product.parent.mkdir(parents=True)
+        self.board.write_text(json.dumps(dict(id="test", platform="esp-idf", schema_version=2,
+            target="esp32c3", project_dir="firmware/esp-idf/app",
+            variants=[dict(name="default", default=True)])), encoding="utf-8")
+        self.product.write_text('{"id":"companion"}', encoding="utf-8")
+        (self.root / "VERSION").write_bytes(b"3.0.1\n")
+        self.git("init", "-q")
+        self.git("add", ".")
+        self.git("commit", "-qm", "fixture")
+        self.receipt = self.out / "build/xiaotai_build_receipt.json"
+
+    def git(self, *args):
+        return subprocess.check_output(["git", "-c", "user.name=test", "-c", "user.email=test@example.invalid",
+                                        *args], cwd=self.root, encoding="utf-8").strip()
+
+    def stage(self, board, product, out, sdk, **kwargs):
+        project = out / "project"
+        (project / "generated").mkdir(parents=True)
+        for name in ("generated/xiaotai_product_config.h", "generated/xiaotai_3_0.cmake",
+                     "generated/xiaotai_board_gen.c", "partitions.csv"):
+            (project / name).write_bytes(b"fixture")
+        return "esp32c3", project
+
+    def compile(self, target, project, out, sdk):
+        dest = out / "build"
+        (dest / "partition_table").mkdir(parents=True)
+        for name in ("xiaotai_app.bin", "xiaotai_app.elf", "flasher_args.json",
+                     "partition_table/partition-table.bin"):
+            (dest / name).write_bytes(b"fixture")
+        (project / "sdkconfig").write_bytes(b"fixture")
+        (dest / "project_description.json").write_text(json.dumps({
+            "project_path": str(project), "build_dir": str(dest), "git_revision": "v6.1.1",
+            "project_name": "xiaotai_app", "project_version": "3.0.1", "target": target,
+            "app_bin": "xiaotai_app.bin", "app_elf": "xiaotai_app.elf"}), encoding="utf-8")
+        return 0
+
+    def run_build(self, *options, compiler=None, staging=None):
+        argv = ["build_3_0.py", "--board", str(self.board), "--product", str(self.product),
+                "--out", str(self.out), *options]
+        with mock.patch.object(shared.gen, "ROOT", self.root), mock.patch.object(sys, "argv", argv), \
+             mock.patch.object(shared, "idf_script"), mock.patch.object(shared, "stage", staging or self.stage), \
+             mock.patch.object(shared.tirtc_policy, "resolve_tirtc_dir", return_value=(None, None, None)), \
+             mock.patch.object(shared, "compile_project", compiler or self.compile):
+            return shared.main()
+
+    def test_complete_clean_build_records_source_and_artifacts(self):
+        self.assertEqual(self.run_build(), 0)
+        receipt = json.loads(self.receipt.read_text(encoding="utf-8"))
+        self.assertEqual(receipt["source_commit"], self.git("rev-parse", "HEAD"))
+        self.assertIs(receipt["dirty"], False)
+        self.assertEqual(receipt["variant"], "default")
+        self.assertEqual(receipt["sdk_version"], "v6.1.1")
+        self.assertEqual(receipt["chip"], "esp32c3")
+        self.assertEqual(receipt["product"], "companion")
+        self.assertEqual(receipt["firmware_version"], "3.0.1")
+        self.assertIn("build/xiaotai_app.elf", receipt["files"])
+        self.assertIn("project/generated/xiaotai_product_config.h", receipt["files"])
+        self.assertNotIn(str(self.root), str(receipt))
+
+    def test_failed_compile_never_leaves_receipt(self):
+        self.assertEqual(self.run_build(compiler=lambda *args: 17), 17)
+        self.assertFalse(self.receipt.exists())
+
+    def test_modified_stage_and_incomplete_build_are_not_certified(self):
+        def corrupt(*args):
+            self.compile(*args)
+            path = self.out / filename
+            if filename.startswith("project/"):
+                path.write_bytes(b"changed")
+            else:
+                path.unlink()
+            return 0
+
+        for filename in ("project/partitions.csv", "build/xiaotai_app.elf"):
+            self.out = self.root.parent / Path(filename).name
+            with self.subTest(filename=filename), self.assertRaises(SystemExit):
+                self.run_build(compiler=corrupt)
+            self.assertFalse((self.out / "build/xiaotai_build_receipt.json").exists())
+
+    def test_ambiguous_variant_is_refused_before_staging(self):
+        board = json.loads(self.board.read_text(encoding="utf-8"))
+        board["variants"].append(dict(name="other", default=False))
+        self.board.write_text(json.dumps(board), encoding="utf-8")
+        self.git("commit", "-qam", "second variant")
+        with self.assertRaises(SystemExit):
+            self.run_build()
+        self.assertFalse(self.out.exists())
+
+    def test_checkout_change_during_build_is_not_certified(self):
+        def changed(*args):
+            self.compile(*args)
+            self.git("commit", "--allow-empty", "-qm", "new head")
+            return 0
+        log = io.StringIO()
+        with self.assertRaises(SystemExit), redirect_stderr(log):
+            self.run_build(compiler=changed)
+        self.assertIn("HEAD changed", log.getvalue())
+        self.assertFalse(self.receipt.exists())
+
+    def test_dirty_before_or_after_is_not_labeled_clean(self):
+        marker = self.root / "local-change"
+        marker.touch()
+
+        def clean_during(*args):
+            marker.unlink()
+            return self.compile(*args)
+
+        def dirty_during(*args):
+            marker.touch()
+            return self.compile(*args)
+
+        for compile_fn in (clean_during, dirty_during):
+            self.out = self.root.parent / compile_fn.__name__
+            self.assertEqual(self.run_build(compiler=compile_fn), 0)
+            receipt = self.out / "build/xiaotai_build_receipt.json"
+            self.assertIs(json.loads(receipt.read_bytes())["dirty"], True)
+
+    def test_generate_only_and_dry_run_do_not_publish(self):
+        self.assertEqual(self.run_build("--generate-only"), 0)
+        self.assertFalse(self.receipt.exists())
+        with mock.patch.object(sys, "argv", ["build.py", "--board", "xmini-c3-v3", "--dry-run",
+                                           "--tirtc-dir=", "--out", str(self.out)]), \
+             mock.patch.dict(os.environ, XIAOTAI_BUILD_PROFILE="dev"):
+            self.assertEqual(build.main(), 0)
+        self.assertFalse(self.receipt.exists())
+
+    def test_stale_receipt_retired_even_on_early_failure(self):
+        for options in ([], ["--generate-only"]):
+            self.receipt.parent.mkdir(parents=True, exist_ok=True)
+            self.receipt.write_bytes(b"previous")
+            staging = mock.Mock(side_effect=shared.gen.ConfigError("nonempty directory"))
+            with self.subTest(options=options), self.assertRaises(SystemExit):
+                self.run_build(*options, staging=staging)
+            self.assertFalse(self.receipt.exists())
+
+    def test_receipt_is_complete_before_atomic_replace(self):
+        seen = []
+
+        def fail_publish(src, dest):
+            self.assertEqual(Path(dest), self.receipt)
+            self.assertFalse(self.receipt.exists())
+            self.assertEqual(Path(src).parent, self.receipt.parent)
+            seen.append(json.loads(Path(src).read_bytes())["source_commit"])
+            raise OSError("publish failure")
+
+        with mock.patch.object(shared.os, "replace", side_effect=fail_publish), self.assertRaises(SystemExit):
+            self.run_build()
+        self.assertEqual(seen, [self.git("rev-parse", "HEAD")])
+        self.assertFalse(self.receipt.exists())
 
 
 class OtaStagingTests(unittest.TestCase):
