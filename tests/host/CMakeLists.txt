@@ -71,5 +71,17 @@ xiaotai_host_test(c6_factory_updater_fsm
         "${XIAOTAI_ROOT}/firmware/esp-idf/common/c6-factory-updater/host/main/upgrade_fsm.c"
     INCLUDE
         "${XIAOTAI_ROOT}/firmware/esp-idf/common/c6-factory-updater/host/main")
+xiaotai_host_test(bk_rtc_mutex_guard
+    SOURCES
+        "${CMAKE_CURRENT_LIST_DIR}/bk_rtc_mutex_guard_test.c"
+        "${XIAOTAI_ROOT}/firmware/beken/app/ap/bk_rtc_mutex_guard_core.c"
+    INCLUDE
+        "${XIAOTAI_ROOT}/firmware/beken/app/ap")
+if(UNIX AND NOT APPLE)
+    find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    add_test(NAME bk_rtc_mutex_guard_wrap
+        COMMAND "${Python3_EXECUTABLE}" "${XIAOTAI_ROOT}/tools/tests/test_bk_rtc_mutex_guard.py")
+    set_tests_properties(bk_rtc_mutex_guard_wrap PROPERTIES TIMEOUT 120 LABELS host)
+endif()
 list(LENGTH seen header_count)
 message(STATUS "XiaoTai 3.0 host build: ${built}, ${header_count} public headers")
