@@ -1018,6 +1018,16 @@ static xiaotai_err_t op_start(void *self, const xiaotai_rtc_start_t *options, co
 #if !XIAOTAI_RTC_EXTENDED_SDK
     if (s.config.opus_16k) return XIAOTAI_ERR_NOT_SUPPORTED;
 #endif
+    const size_t audio_bytes = opus_rx_enabled() ? (size_t)AUDIO_SLOTS * AUDIO_MAX : 0;
+    const size_t pool_bytes = COMMAND_BYTES + audio_bytes;
+#if XIAOTAI_TIRTC_FIXED_AUDIO
+    /* Fixed audio always needs the whole pool. Check only the reported
+     * free bytes before touching the SDK. Fragmentation and SDK allocations
+     * can still defeat the actual allocation after init. */
+    xiaotai_mem_stats_t bulk;
+    xiaotai_mem_stats(XIAOTAI_MEM_BULK, &bulk);
+    if (bulk.free < pool_bytes) return XIAOTAI_ERR_NO_MEM;
+#endif
     xiaotai_critical_enter(&s.lock);
     memset(s.held, 0, sizeof s.held);
     xiaotai_critical_exit(&s.lock);
@@ -1075,8 +1085,7 @@ static xiaotai_err_t op_start(void *self, const xiaotai_rtc_start_t *options, co
     ring_reset();
     sub_ring_reset();
     command_ring_reset();
-    const size_t audio_bytes = opus_rx_enabled() ? (size_t)AUDIO_SLOTS * AUDIO_MAX : 0;
-    s.command_bytes = xiaotai_mem_alloc(XIAOTAI_MEM_BULK, COMMAND_BYTES + audio_bytes);
+    s.command_bytes = xiaotai_mem_alloc(XIAOTAI_MEM_BULK, pool_bytes);
     if (!s.command_bytes && audio_bytes) {
         TiRtcUninit();
         s.upcalls = (xiaotai_rtc_upcalls_t){.ctx = NULL};
