@@ -1,3 +1,3 @@
 // SPDX-License-Identifier: MIT
 #pragma once
-#define pdMS_TO_TICKS(ms) ((ms) / 10u)
+#define SOC_I2S_SUPPORTS_TDM 1

@@ -2298,6 +2298,16 @@ class P4DsiTouchAdcAndKeysTests(unittest.TestCase):
                     with self.assertRaisesRegex(gen.ConfigError, "buttons"):
                         gen.render(REPO, path, P4_PRODUCT)
 
+    def test_portable_codec_defaults_preserve_tdm_routing(self):
+        wiring = self.board["wiring"]
+        del wiring["devices"]["audio"]["address"]
+        del wiring["buses"]["i2s"]["mclk_multiple"]
+        code = gen.render(REPO, self.manifest(), P4_PRODUCT)["xiaotai_board_gen.c"].decode()
+        config = code.split("const xiaotai_audio_es8311_config_t audio = {", 1)[1].split("};", 1)[0]
+        for field in (".address = 24,", ".mclk_multiple = 256,", ".rate_hz = 16000,",
+                      ".adc_addresses = {64, 65, 66, 67},", ".mic_slot = 2,", ".reference_slot = 1,"):
+            self.assertIn(field, config)
+
     def test_pr328_invalid_p4_dsi_gt911_es7210_rejected(self):
         cases = (
             ("rev_lt3_400mhz", lambda b: b["wiring"]["p4"].update(revision_min=100, cpu_mhz=400)),
@@ -2309,6 +2319,9 @@ class P4DsiTouchAdcAndKeysTests(unittest.TestCase):
             ("gt911_irq_no_int", lambda b: b["wiring"]["devices"]["touch"].update(polling=False)),
             ("es7210_same_slot", lambda b: b["wiring"]["devices"]["adc"].update(reference_slot=2)),
             ("es7210_mix_legacy", lambda b: b["wiring"]["devices"]["audio"].update(adc_address=0x40)),
+            ("codec_mclk", lambda b: b["wiring"]["buses"]["i2s"].update(mclk_multiple=384)),
+            ("codec_address", lambda b: b["wiring"]["devices"]["audio"].update(address=0x1a)),
+            ("codec_speed", lambda b: b["wiring"]["devices"]["audio"].update(i2c_hz=500000)),
             ("es7210_bad_addr", lambda b: b["wiring"]["devices"]["adc"].update(addresses=[0x44])),
             ("st7701_bl_hz_no_pin", lambda b: b["wiring"]["devices"]["display"].update(backlight_pin=-1)),
             ("sdio_bad_polarity", lambda b: b["wiring"]["buses"]["sdio"].update(reset_active_level="up")),
@@ -2456,9 +2469,9 @@ int main(void) {{
         subprocess.run([
             *compiler, "-std=c11", "-Wall", "-Wextra", "-Werror",
             "-DXIAOTAI_HAL_LIVE_TEST=1",
-            "-Ihal/include", "-Ihal/drivers/include", "-Ihal/drivers/camera/include",
+            "-Ihal/include", "-Ihal/drivers/include", "-Ihal/drivers/assembly", "-Ihal/drivers/camera/include",
             "-Ihal/drivers/hosted/include", "-Iport/include", "-Iport/host/include",
-            "-Icommon/framework/include",
+            "-Icommon/framework/include", "-Iport/esp-idf/include", "hal/drivers/tests/pcm/board_stub.c",
             str(gen_c), str(harness_c), "hal/src/hal.c", "hal/src/video_decoder.c", "hal/src/live_display.c",
             "-o", str(exe),
         ], cwd=REPO, check=True)

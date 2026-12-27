@@ -131,6 +131,8 @@ static int configure(transaction_t t)
     if (!e) e = update(t, 0, 255, 31);
     if (!e) e = wait_ms(t, 5); // User Guide §9.1 suggests several milliseconds
     if (!e) e = sequence(t, setup, sizeof(setup) / sizeof(*setup));
+    // Duplex capture carries ADCL + DACR (speaker reference) on one line.
+    if (!e && adc) e = update(t, 0x44, 255, 0x58);
     if (!e) e = wait_ms(t, t.d->cfg.settle_ms);
     if (!e) e = update(t, 0x0d, 255, adc ? 2 : 0x32);
     return e;

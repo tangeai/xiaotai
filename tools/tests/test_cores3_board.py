@@ -147,7 +147,9 @@ int main(void) {
             binary = tmp + "/audio"
             subprocess.run(["cc", "-std=gnu11", "-Iinclude", "-Iesp-idf", "-Itests/audio_es8311_idf",
                             "-I../include", "-I../../port/include", "-I../../port/host/include",
-                            "tests/audio_es8311_idf_test.c", "esp-idf/audio_es8311.c", "-o", binary],
+                            "-Iassembly", "-Itests/pcm", "-I../../port/esp-idf/include", "tests/audio_es8311_idf_test.c",
+                            "esp-idf/audio_es8311.c", "es8311/es8311.c", "es7210/es7210.c",
+                            "tests/pcm/query.c", "../../port/esp-idf/pcm_idf.c", "-o", binary],
                            cwd=base, check=True)
             subprocess.run([binary], check=True)
 

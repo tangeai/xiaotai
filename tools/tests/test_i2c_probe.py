@@ -43,7 +43,8 @@ def compile_recorder(work, generated, recorder):
     cc = shutil.which("cc") or shutil.which("gcc") or shutil.which("clang")
     compiler = [cc] if cc else [sys.executable, "-m", "ziglang", "cc"]
     subprocess.run([*compiler, "-std=c11", "-Wall", "-Wextra", "-Werror", "-Ihal/include",
-                    "-Ihal/drivers/include", "-Iport/include", src, "-o", exe], check=True, cwd=ROOT)
+                    "-Ihal/drivers/include", "-Ihal/drivers/assembly", "-Iport/esp-idf/include",
+                    "hal/drivers/tests/pcm/board_stub.c", "-Iport/include", src, "-o", exe], check=True, cwd=ROOT)
     return exe
 
 
