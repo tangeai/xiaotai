@@ -63,15 +63,20 @@ try {
 
 ## 分层与迁移范围
 
-| 目录 | 本次接入 |
+[板卡清单](../boards/lierda)声明硬件，[产品清单](../products)选择应用、交互和服务。[构建工具](../tools/firmware)核对两者，再把选中的模块接入 [OpenKit 工程](../firmware/openkit/app)。
+
+| 层 | 职责与实现 |
 |---|---|
-| [boards/lierda](../boards/lierda)、[products](../products) | 板卡描述屏幕、按键、音频、4G 与摄像头，产品选择应用、交互和服务。构建检查二者与实际板端能力是否一致。 |
-| [app/terminal](../app/terminal) | Lite 生成单色菜单，两款 Pro 继续使用原有 LVGL 表情与触屏页面，视频款另有录音页面与滚动波形。 |
-| [core/terminal](../core/terminal)、[common/framework](../common/framework) | 在框架中登记首页、对讲与可选录音应用，管理资源租约、通话接通与超时、录音操作。仲裁与音视频工作线程分开运行。 |
-| [net/terminal](../net/terminal)、[net/rtc/tirtc](../net/rtc/tirtc) | 两款触屏产品共用联系人呼叫解析，按设备能力选择语音或视频。传输层处理收发控制。 |
-| [core/media/terminal](../core/media/terminal) | 处理 G.711、设备语音播放缓冲、MJPEG 裁剪与调度、录音电平和 Ogg Opus 封装。 |
-| [hal](../hal)、[port/openkit](../port/openkit) | 按键采样和消抖，任务、队列、信号、时钟、内存、日志与键值存储。 |
-| [firmware/openkit/app](../firmware/openkit/app)、[tools/firmware](../tools/firmware) | 入口、工程配置、固定版本板端源码的接入补丁、依赖准备与原厂镜像打包。 |
+| ① 界面与交互 | [app/terminal](../app/terminal) 把按键和触摸映射成操作，根据状态快照渲染 Lite 菜单、Pro 触屏页面和 HM 录音波形。 |
+| ② 业务 | [core/terminal](../core/terminal) 注册应用，处理呼叫、超时与录音操作。音视频工作线程确认硬件已释放后，业务层归还对应租约。 |
+| ③ 资源仲裁 | [公共框架](../common/framework)在主任务中串行处理资源请求与归还。音频与视频分开申请，同一会话共用连接。 |
+| ④a 云服务与传输 | 两款 Pro 共用[联系人呼叫解析](../net/terminal)。[TiRTC 适配器](../net/rtc/tirtc)负责连接、回调和媒体帧收发。 |
+| ④b 媒体管线 | [core/media/terminal](../core/media/terminal) 处理 G.711、语音播放缓冲、MJPEG 裁剪与调度、录音电平和 Ogg Opus 封装。 |
+| ⑤ 外设抽象 | [hal](../hal) 提供按键消抖。板端输入和显示服务通过端口读取引脚、处理唤醒和刷新单色屏。 |
+| ⑥ 外设驱动 | 集成模组复用 OpenKit 的显示、音频和相机驱动，沿用原有初始化顺序。 |
+| ⑦ 芯片与系统 | [port/openkit](../port/openkit) 对接原厂接口，提供按键采样、单色屏操作、任务、队列、信号、时钟、内存、日志与键值存储。 |
+
+仓库的分层检查覆盖上述新增模块。[工程生成器](../tools/firmware/openkit_project.py)还会检查实际参与组装的 C 源文件、头文件和内联文件，拦截适配器外的 TiRTC 调用、界面直接访问设备和部分跨层依赖。
 
 原有绑定、4G 接入、音视频工作线程、屏幕驱动、外设时序、录音存储和上传等继续复用固定提交的实现。构建工具从该提交取出所需文件，在临时目录应用对应的 `bsp/*.patch`，加入上表源码，再通过 SDK 准备脚本安装。维护时请修改本分支的分层源码、配置或对应补丁，避免编辑生成目录。更新兼容基线须同时复核补丁、库、底包和资源格式。设计背景见 [ADR 0007](adr/0007-openkit.md)。
 
