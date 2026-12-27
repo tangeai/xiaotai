@@ -16,7 +16,7 @@ import tempfile
 from urllib.parse import urlsplit
 
 import generate_3_0_config as gen
-from firmware import product_build, tirtc_policy
+from firmware import app_only_flash, product_build, tirtc_policy
 
 IDF = gen.ROOT / "firmware/esp-idf"
 # Chip profiles pin IDF dependencies, flash layout, memory and ABI settings.
@@ -241,7 +241,8 @@ RECEIPT = "xiaotai_build_receipt.json"
 RECEIPT_TARGETS = ("esp32s3", "esp32p4", "esp32c3", "esp32c6")  # S31 retains its factory system.
 STAGED_INPUTS = ("project/generated/xiaotai_product_config.h", "project/generated/xiaotai_3_0.cmake",
                  "project/generated/xiaotai_board_gen.c", "project/partitions.csv")
-BUILD_METADATA = ("project/sdkconfig", "build/project_description.json", "build/flasher_args.json")
+BUILD_METADATA = ("project/sdkconfig", "build/project_description.json", "build/flasher_args.json", "build/flash_args")
+STAGED_UPDATER = "project/factory/c6-updater.img"
 
 
 def retire_receipt(out: Path) -> None:
@@ -262,21 +263,35 @@ class ProvenanceUnavailable(ValueError):
     """Only an ordinary development build may proceed without Git evidence."""
 
 
-def _generated_file(name: str) -> bool:
-    """Only the two freshly created IDF trees, never arbitrary sibling sources."""
+def _staged_paths(out: Path) -> set[str]:
+    """Capture the generated product's actual source set before invoking IDF."""
+    names = set(STAGED_INPUTS)
+    for folder in ("project/generated", "project/main"):
+        if (out / folder).is_dir():
+            names.update(p.relative_to(out).as_posix() for p in (out / folder).iterdir() if p.is_file())
+    for name in ("project/CMakeLists.txt", "project/sdkconfig.defaults", "project/sdkconfig.tirtc", STAGED_UPDATER):
+        if (out / name).exists():
+            names.add(name)
+    return names
+
+
+def _generated_file(name: str, staged) -> bool:
+    """Exclude the stage snapshot and IDF outputs, not arbitrary new project files."""
+    if name in staged or name in ("project/sdkconfig", "project/sdkconfig.old", "project/dependencies.lock"):
+        return True
+    if name.startswith("project/managed_components/"):
+        return True
     path = PurePosixPath(name)
-    if len(path.parts) < 2 or path.parts[0] not in ("project", "build"):
+    if len(path.parts) < 2 or path.parts[0] != "build":
         return False
-    if path.suffix.lower() not in {".c", ".h", ".cpp", ".hpp", ".s", ".py", ".cc", ".rs", ".lua"}:
+    if name == "build/setup.html.S" or path.name == "cmake_install.cmake":
         return True
-    if name in STAGED_INPUTS or name in ("project/main/main.c", "project/main/board_hooks.c"):
-        return True
-    return (name.startswith(("project/managed_components/", "build/config/", "build/esp-idf/",
-                             "build/bootloader/config/", "build/bootloader/esp-idf/")) or
-            (path.parts[0] == "build" and "CMakeFiles" in path.parts))
+    return (path.suffix.lower() not in {".c", ".h", ".cpp", ".hpp", ".s", ".py", ".cc", ".rs", ".lua", ".cmake"}
+            or "CMakeFiles" in path.parts or path.parts[1] in {"config", "esp-idf", "bootloader", "bootloader-prefix",
+                                                               "toolchain", "xiaotai_components"})
 
 
-def _source_dirty(git, root, fresh_out):
+def _source_dirty(git, root, fresh_out, staged):
     if not fresh_out or not fresh_out.is_relative_to(root) or fresh_out == root:
         return bool(git("status", "--porcelain", "--untracked-files=normal"))
     prefix = fresh_out.relative_to(root).as_posix() + "/"
@@ -286,12 +301,12 @@ def _source_dirty(git, root, fresh_out):
         if not record:
             continue
         path = os.fsdecode(record[3:])
-        if not record.startswith(b"?? ") or not path.startswith(prefix) or not _generated_file(path[len(prefix):]):
+        if not record.startswith(b"?? ") or not path.startswith(prefix) or not _generated_file(path[len(prefix):], staged):
             return True
     return False
 
 
-def validation_source(root: Path, board_path: Path, product_path: Path, *, fresh_out=None) -> dict:
+def validation_source(root: Path, board_path: Path, product_path: Path, *, fresh_out=None, staged=()) -> dict:
     """Describe this checkout, not the IDF repository's git_revision."""
     env = {k: v for k, v in os.environ.items() if not k.upper().startswith("GIT_")}
 
@@ -310,7 +325,7 @@ def validation_source(root: Path, board_path: Path, product_path: Path, *, fresh
         commit = git("rev-parse", "--verify", "HEAD").decode("ascii").strip()
         if not re.fullmatch("[0-9a-f]{40}", commit):
             raise ProvenanceUnavailable("validation requires a full source commit")
-        dirty = _source_dirty(git, root, fresh_out)
+        dirty = _source_dirty(git, root, fresh_out, staged)
     except subprocess.CalledProcessError as exc:
         # Surface Git's reason, not its additional commands or local paths.
         message = (exc.stderr or b"").decode("utf-8", "replace").splitlines()
@@ -321,11 +336,15 @@ def validation_source(root: Path, board_path: Path, product_path: Path, *, fresh
     except (OSError, UnicodeError) as exc:
         raise ProvenanceUnavailable("cannot read Git source identity") from exc
     board, product = gen.read_json(board_path), gen.read_json(product_path)
-    variants = board["variants"]
+    variants = board.get("variants") if isinstance(board, dict) else None
+    if (not isinstance(variants, list) or len(variants) != 1 or not isinstance(variants[0], dict)
+            or not isinstance(product, dict) or not all(isinstance(field, str) and field.strip()
+                for field in (board.get("id"), product.get("id"), variants[0].get("name")))):
+        raise ValueError("invalid board, product or variant identity")
     if (board.get("schema_version") != 2 or board.get("platform") != "esp-idf" or
             board.get("project_dir") != gen.board_registry.GENERIC_APP or
             board["target"] not in RECEIPT_TARGETS or
-            len(variants) != 1 or variants[0].get("default") is not True):
+            variants[0].get("default") is not True):
         raise ValueError("validation requires one unambiguous supported ESP schema 2 board variant")
     version, number = gen.firmware_version(root)
     return dict(schema_version=1, source_commit=commit, dirty=dirty, board_id=board["id"], product=product["id"],
@@ -386,24 +405,90 @@ def validation_metadata(path: Path) -> dict:
     return result
 
 
+def _offset(value):
+    if isinstance(value, str) and re.fullmatch(r"0[xX][0-9A-Fa-f]+|[0-9]+", value):
+        return int(value, 16 if value.lower().startswith("0x") else 10)
+    if type(value) is int and value >= 0:
+        return value
+    raise ValueError("invalid flash offset")
+
+
+def _flash_map(pairs):
+    files = {}
+    for address, name in pairs:
+        offset = _offset(address)
+        if not isinstance(name, str) or not name.strip() or offset in files or name in files.values():
+            raise ValueError("invalid or duplicate flash mapping")
+        files[offset] = name
+    return files
+
+
+def _flash_args(path):
+    lines = [line.split() for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    if lines and lines[0][0].startswith("--"):
+        flags = lines.pop(0)
+        if (len(flags) % 2 or set(flags[::2]) - {"--flash-mode", "--flash-size", "--flash-freq"}
+                or any(not value.isalnum() for value in flags[1::2])):
+            raise ValueError("unexpected flash_args options")
+    return _flash_map(lines)
+
+
+def _expected_roles(out, target, updater):
+    rows = app_only_flash.read_csv(_artifact(out, "project/partitions.csv"))
+    slots = {name: offset for name, _, _, offset, _ in rows}
+    labels = {"factory": (0, 0), "otadata": (1, 0), "ota_0": (0, 16)}
+    if (len(slots) != len(rows) or ("otadata" in slots) != ("ota_0" in slots)
+            or any(name in labels and (kind, subtype) != labels[name] for name, kind, subtype, _, _ in rows)):
+        raise ValueError("ambiguous partition layout")
+    roles = {
+        "bootloader": (0x2000 if target == "esp32p4" else 0, "bootloader/bootloader.bin"),
+        "partition-table": (0x8000, "partition_table/partition-table.bin"),
+        "app": (slots["ota_0" if "ota_0" in slots else "factory"], "xiaotai_app.bin"),
+    }
+    # Mirror flash_factory.cmake: leave factory untouched and boot ota_0
+    # directly when the P4 companion updater was not supplied.
+    factory_ota = "factory" in slots and "ota_0" in slots
+    if factory_ota and (target != "esp32p4" or (slots["factory"], slots["otadata"], slots["ota_0"])
+                        != (0x10000, 0xd000, 0x200000)):
+        raise ValueError("invalid factory-dual-ota slots")
+    if updater:
+        if not factory_ota:
+            raise ValueError("factory updater outside factory-dual-ota layout")
+        roles["factory"] = (slots["factory"], "c6-updater.img")
+    if "otadata" in slots:
+        image = "ota_data_ota0_initial.bin" if factory_ota and not updater else "ota_data_initial.bin"
+        roles["otadata"] = (slots["otadata"], image)
+    return roles
+
+
 def validation_artifacts(out: Path, target: str):
     desc = validation_metadata(_artifact(out, "build/project_description.json"))
     flasher = validation_metadata(_artifact(out, "build/flasher_args.json"))
     if (desc["app_bin"] != "xiaotai_app.bin" or desc["app_elf"] != "xiaotai_app.elf"
             or desc["app_bin"] != flasher["app"]["file"] or flasher["extra_esptool_args"]["chip"] != target):
         raise ValueError("application files or chip differ from the generated project")
-    files = flasher["flash_files"]
-    if (not isinstance(files, dict) or len(set(files.values())) != len(files)
-            or len({int(offset, 0) for offset in files}) != len(files)):
-        raise ValueError("invalid or duplicate flash mapping")
-    for role in ("bootloader", "partition-table", "app"):
-        entry = flasher[role]
-        if files.get(entry["offset"]) != entry["file"]:
+    sdk = desc["git_revision"]
+    if not isinstance(sdk, str) or not re.fullmatch(r"v?[0-9]+\.[0-9]+\.[0-9]+", sdk):
+        raise ValueError("invalid SDK version")
+    staged = _staged_paths(out)
+    roles = _expected_roles(out, target, STAGED_UPDATER in staged)
+    declared = {key for key, value in flasher.items()
+                if isinstance(value, dict) and ("file" in value or "offset" in value)}
+    if (not isinstance(flasher["flash_files"], dict) or declared != roles.keys()
+            or ({"factory", "otadata"} & flasher.keys()) - roles.keys()):
+        raise ValueError("unexpected flash role")
+    files = _flash_map(flasher["flash_files"].items())
+    for role, expected in roles.items():
+        entry = flasher.get(role)
+        if not isinstance(entry, dict) or (_offset(entry.get("offset")), entry.get("file")) != expected:
             raise ValueError(f"mismatched flash entry: {role}")
-    if flasher["partition-table"]["file"] != "partition_table/partition-table.bin":
-        raise ValueError("unexpected partition table file")
-    names = tuple(f"build/{name}" for name in (*files.values(), desc["app_elf"]))
-    return desc, flasher, validation_hashes(out, STAGED_INPUTS + BUILD_METADATA + names)
+    if files != _flash_map(roles.values()) or files != _flash_args(_artifact(out, "build/flash_args")):
+        raise ValueError("flash_files, flash_args and partition roles must agree")
+    names = {f"build/{name}" for name in (*files.values(), desc["app_elf"])}
+    hashes = validation_hashes(out, staged.union(BUILD_METADATA, names))
+    if STAGED_UPDATER in staged and hashes[STAGED_UPDATER] != hashes["build/c6-updater.img"]:
+        raise ValueError("factory updater differs from staged image")
+    return desc, flasher, hashes
 
 
 def write_receipt(args, out: Path, source: dict, staged: dict, *, fresh_out=None) -> None:
@@ -416,11 +501,14 @@ def write_receipt(args, out: Path, source: dict, staged: dict, *, fresh_out=None
             description["target"] != source["chip"] or
             description["project_version"] != version):
         raise ValueError("unexpected validation build metadata")
-    after = validation_source(gen.ROOT, args.board, args.product, fresh_out=fresh_out)
+    # Git unavailable at startup permits development without a receipt. Once
+    # provenance was captured, losing it mid-build must fail just like HEAD drift.
+    after = validation_source(gen.ROOT, args.board, args.product, fresh_out=fresh_out, staged=staged)
     if after["source_commit"] != source["source_commit"]:
         raise ValueError("source HEAD changed during compilation; no build receipt")
     dirty = after["dirty"] or source["dirty"]
     if (any(files[key] != value for key, value in staged.items()) or
+            (STAGED_UPDATER in files) != (STAGED_UPDATER in staged) or
             after != dict(source, dirty=after["dirty"])):
         raise ValueError("validation inputs changed during compilation")
     receipt = dict(source, dirty=dirty, sdk_version=description["git_revision"], files=files)
@@ -483,12 +571,12 @@ def main():
     release = args.release or os.environ.get("XIAOTAI_BUILD_PROFILE") == "release"
     try:
         source = build_source(args, board_data, release)
-        fresh = not out or not out.exists()
+        fresh = not out or not out.exists() or (out.is_dir() and not any(out.iterdir()))
         target, project = stage(args.board, args.product, out, sdk, factory_updater=updater, release=release,
                                 cloud_ota=args.cloud_ota, ota_validation=args.ota_validation)
         if args.generate_only:
             return 0
-        staged = validation_hashes(project.parent, STAGED_INPUTS) if source else None
+        staged = validation_hashes(project.parent, _staged_paths(project.parent)) if source else None
         result = compile_project(target, project, project.parent, sdk)
         if not result and source:
             write_receipt(args, project.parent, source, staged, fresh_out=project.parent if fresh else None)

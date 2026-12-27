@@ -974,7 +974,7 @@ class WiringTests(unittest.TestCase):
         code, text = run(self.board)
         made = list(temporary.iterdir())
         self.assertEqual((code, len(made)), (0, 1), text)
-        self.assertIn(f"Output: {made[0]}", text)
+        self.assertIn(f"Output: {Path(made[0]).resolve()}", text.splitlines())
         self.assertTrue((made[0] / "project/generated/xiaotai_board_gen.c").is_file())
         self.board["resources"]["flash_bytes"] = 128 * 1024 * 1024
         code, text = run(self.board, "--out", str(root / "largest"))

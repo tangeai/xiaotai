@@ -3,6 +3,7 @@ import hashlib
 import io
 import json
 import re
+import shutil
 import os
 import subprocess
 import sys
@@ -442,28 +443,35 @@ class ValidationReceiptTests(unittest.TestCase):
         project = out / "project"
         (project / "generated").mkdir(parents=True)
         for name in ("generated/xiaotai_product_config.h", "generated/xiaotai_3_0.cmake",
-                     "generated/xiaotai_board_gen.c", "partitions.csv"):
+                     "generated/xiaotai_board_gen.c"):
             (project / name).write_bytes(b"fixture")
+        (project / "partitions.csv").write_text("factory,app,factory,0x10000,1M,\n", encoding="ascii")
         return "esp32c3", project
 
     def compile(self, target, project, out, sdk):
         dest = out / "build"
         (dest / "partition_table").mkdir(parents=True)
         (dest / "bootloader").mkdir()
-        files = {"0x0": "bootloader/bootloader.bin", "0x8000": "partition_table/partition-table.bin",
-                 "0x10000": "xiaotai_app.bin", "0xd000": "ota_data_initial.bin"}
+        boot = "0x2000" if target == "esp32p4" else "0x0"
+        files = {boot: "bootloader/bootloader.bin", "0x8000": "partition_table/partition-table.bin",
+                 "0x10000": "xiaotai_app.bin"}
         for name in (*files.values(), "xiaotai_app.elf"):
             (dest / name).write_bytes(b"fixture")
         flash = {"flash_files": files, "extra_esptool_args": {"chip": target}}
-        for role, offset in (("app", "0x10000"), ("partition-table", "0x8000"), ("bootloader", "0x0")):
+        for role, offset in (("app", "0x10000"), ("partition-table", "0x8000"), ("bootloader", boot)):
             flash[role] = {"offset": offset, "file": files[offset]}
         (dest / "flasher_args.json").write_text(json.dumps(flash), encoding="utf-8")
+        self.write_flash_args(dest, files)
         (project / "sdkconfig").write_bytes(b"fixture")
         (dest / "project_description.json").write_text(json.dumps({
             "project_path": str(project), "build_dir": str(dest), "git_revision": "v6.1.1",
             "project_name": "xiaotai_app", "project_version": "3.0.1", "target": target,
             "app_bin": "xiaotai_app.bin", "app_elf": "xiaotai_app.elf"}), encoding="utf-8")
         return 0
+
+    def write_flash_args(self, dest, files):
+        text = "--flash-mode dio --flash-freq 80m --flash-size 16MB\n"
+        (dest / "flash_args").write_text(text + "".join(f"{k} {v}\n" for k, v in files.items()), encoding="utf-8")
 
     def run_build(self, *options, compiler=None, staging=None):
         argv = ["build_3_0.py", "--board", str(self.board), "--product", str(self.product),
@@ -549,7 +557,156 @@ class ValidationReceiptTests(unittest.TestCase):
         compiler.assert_called_once()
         self.assertFalse(self.receipt.exists())
 
+    def real_inputs(self, board, product):
+        self.board = self.root / "boards" / board / "board.json"
+        self.product = self.root / "products" / product / "product.json"
+        for item in (self.board, self.product, self.root / "product/interaction/profiles.json",
+                     self.root / "docs/boards/waveshare-esp32p4-touch-lcd-43c-v10/hardware-ir.json",
+                     self.root / "firmware/esp-idf/common/chips/esp32p4/main/idf_component.yml",
+                     self.root / shared.gen.NEEDS_HEADER, self.root / "firmware/esp-idf/app/CMakeLists.txt",
+                     self.root / "firmware/esp-idf/app/main/CMakeLists.txt"):
+            item.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(REPO_ROOT / item.relative_to(self.root), item)
+        shutil.copytree(REPO_ROOT / "tools/firmware/project", self.root / "tools/firmware/project")
+        self.git("add", ".")
+        self.git("commit", "-qm", "registered inputs")
+
+    def test_doorbell_in_precreated_empty_output_has_clean_receipt(self):
+        self.real_inputs("waveshare/esp32-p4-wifi6-touch-lcd-3-5", "doorbell")
+        self.out = self.root / "independent"
+        self.out.mkdir()
+        self.assertEqual(self.run_build(staging=shared.stage), 0)
+        receipt = json.loads((self.out / "build/xiaotai_build_receipt.json").read_bytes())
+        self.assertIs(receipt["dirty"], False)
+        for name in ("xiaotai_home.c", "xiaotai_display_adapter.c", "xiaotai_frame_sink.h"):
+            self.assertIn("project/generated/" + name, receipt["files"])
+
+    def test_new_project_cmake_is_not_an_output(self):
+        def changed(*args):
+            self.compile(*args)
+            (self.out / "project/local.cmake").touch()
+            return 0
+        self.out = self.root / "fresh"
+        self.assertEqual(self.run_build(compiler=changed), 0)
+        self.assertIs(json.loads((self.out / "build/xiaotai_build_receipt.json").read_bytes())["dirty"], True)
+
+    def test_null_variant_and_malformed_metadata(self):
+        def changed(*args):
+            self.compile(*args)
+            path = self.out / "build" / ("project_description.json" if sdk else "flasher_args.json")
+            data = json.loads(path.read_bytes())
+            if sdk:
+                data["git_revision"] = value
+            else:
+                data["flash_files"]["0xd000"] = value
+                (self.out / "build" / str(value)).write_bytes(b"confusing filename")
+            path.write_text(json.dumps(data), encoding="utf-8")
+            return 0
+
+        for index, (sdk, value) in enumerate(((True, None), (True, {}), (True, "/tmp/fixture-sdk"),
+                                               (False, None), (False, 123))):
+            self.out = self.root.parent / str(index)
+            with self.subTest(sdk=sdk, value=value):
+                self.reject_compile(changed)
+        board = json.loads(self.board.read_bytes())
+        board["variants"] = [None]
+        self.board.write_text(json.dumps(board), encoding="utf-8")
+        self.out = self.root.parent / "null-variant"
+        self.reject_compile(self.compile)
+
+    def reject_compile(self, compiler, staging=None):
+        with self.assertRaises(SystemExit) as error:
+            self.run_build(compiler=compiler, staging=staging)
+        self.assertEqual(error.exception.code, 2)
+        self.assertFalse((self.out / "build/xiaotai_build_receipt.json").exists())
+
+    def test_bootloader_has_a_distinct_valid_mapping_and_matching_flash_args(self):
+        def corrupt(*args):
+            self.compile(*args)
+            dest = self.out / "build"
+            path = dest / "flasher_args.json"
+            flash = json.loads(path.read_bytes())
+            boot = flash["bootloader"]
+            files = flash["flash_files"]
+            if case == "args":
+                self.write_flash_args(dest, {"0x10000": "xiaotai_app.bin"})
+            elif case == "no-args":
+                (dest / "flash_args").unlink()
+            elif case == "reuse":
+                files.pop("0x0")
+                flash["bootloader"] = flash["app"]
+            elif case == "null":
+                files.pop("0x0")
+                boot["file"] = None
+            elif case == "negative":
+                files["-1"] = files.pop("0x0")
+                boot["offset"] = "-1"
+                self.write_flash_args(dest, files)
+            elif case == "extra":
+                flash["other"] = flash["bootloader"]
+            elif case == "duplicate":
+                with (dest / "flash_args").open("a", encoding="utf-8") as stream:
+                    stream.write("0 bootloader/bootloader.bin\n")
+            else:
+                files.pop("0x0")
+            path.write_text(json.dumps(flash), encoding="utf-8")
+            return 0
+
+        for case in ("missing", "reuse", "null", "negative", "args", "no-args", "extra", "duplicate"):
+            self.out = self.root.parent / case
+            with self.subTest(case=case):
+                self.reject_compile(corrupt)
+
+    def test_p4_factory_and_initial_ota_data_are_bound(self):
+        self.real_inputs("waveshare/esp32p4-touch-lcd-43c", "companion")
+        real_stage = shared.stage
+
+        def stage(board, product, out, sdk, **kwargs):
+            if update:
+                updater = self.root.parent / "candidate.img"
+                updater.write_bytes(b"approved fixture")
+                kwargs["factory_updater"] = updater
+            return real_stage(board, product, out, sdk, **kwargs)
+
+        def compile_job(target, project, out, sdk):
+            self.compile(target, project, out, sdk)
+            dest = out / "build"
+            path = dest / "flasher_args.json"
+            flash = json.loads(path.read_bytes())
+            files = flash["flash_files"]
+            files["0x200000"] = files.pop("0x10000")
+            flash["app"]["offset"] = "0x200000"
+            files["0xd000"] = "ota_data_initial.bin" if update else "ota_data_ota0_initial.bin"
+            flash["otadata"] = {"offset": "0xd000", "file": files["0xd000"]}
+            (dest / files["0xd000"]).write_bytes(b"init")
+            if update:
+                files["0x10000"] = "c6-updater.img"
+                flash["factory"] = {"offset": "0x10000", "file": files["0x10000"]}
+                (dest / "c6-updater.img").write_bytes(b"changed" if case == "replace" else b"approved fixture")
+            self.write_flash_args(dest, files)
+            if case == "omit":
+                files.pop("0x10000" if update else "0xd000")
+            if case == "omit-both":
+                role = flash.pop("factory" if update else "otadata")
+                files.pop(role["offset"])
+                self.write_flash_args(dest, files)
+            path.write_text(json.dumps(flash), encoding="utf-8")
+            return 0
+
+        for update in (True, False):
+            for case in ("omit", "omit-both", "ok", "replace") if update else ("omit", "omit-both", "ok"):
+                self.out = self.root.parent / f"{case}-{update}"
+                with self.subTest(update=update, case=case):
+                    if case == "ok":
+                        self.assertEqual(self.run_build(compiler=compile_job, staging=stage), 0)
+                        files = json.loads((self.out / "build/xiaotai_build_receipt.json").read_bytes())["files"]
+                        self.assertIn("build/c6-updater.img" if update else "build/ota_data_ota0_initial.bin", files)
+                        self.assertIn("build/flash_args", files)
+                    else:
+                        self.reject_compile(compile_job, stage)
+
     def test_default_output_resolves_temporary_root_symlink(self):
+        self.real_inputs("xmini/c3-v3", "companion")
         alias = self.root.parent / "alias"
         real = self.root.parent / "real"
         real.mkdir()
@@ -557,17 +714,14 @@ class ValidationReceiptTests(unittest.TestCase):
             alias.symlink_to(real, target_is_directory=True)
         except OSError as exc:
             self.skipTest(str(exc))
-        command = ["build_3_0.py", "--board", str(REPO_ROOT / "boards/xmini/c3-v3/board.json"),
-                   "--product", str(REPO_ROOT / shared.gen.COMPANION), "--tirtc-dir="]
+        command = ["build_3_0.py", "--board", str(self.board), "--product", str(self.product), "--tirtc-dir="]
+
         def compile_job(target, project, out, sdk):
             self.assertEqual(out.parent, real)
-            self.compile(target, project, out, sdk)
-            path = out / "build/project_description.json"
-            description = json.loads(path.read_bytes())
-            description["project_version"] = shared.gen.firmware_version(REPO_ROOT)[0]
-            path.write_text(json.dumps(description), encoding="utf-8")
-            return 0
+            return self.compile(target, project, out, sdk)
+
         with mock.patch.object(tempfile, "tempdir", str(alias)), mock.patch.object(sys, "argv", command), \
+             mock.patch.object(shared.gen, "ROOT", self.root), \
              mock.patch.object(shared, "idf_script"), mock.patch.object(shared, "compile_project", compile_job), \
              mock.patch.dict(os.environ, XIAOTAI_BUILD_PROFILE="dev"):
             self.assertEqual(shared.main(), 0)
@@ -601,7 +755,7 @@ class ValidationReceiptTests(unittest.TestCase):
             elif case == "bootloader":
                 (dest / "bootloader/bootloader.bin").unlink()
             elif case == "empty":
-                (dest / "ota_data_initial.bin").write_bytes(b"")
+                (dest / "bootloader/bootloader.bin").write_bytes(b"")
             elif case == "mapping":
                 flash["app"]["file"] = "other.bin"
             else:
@@ -611,9 +765,11 @@ class ValidationReceiptTests(unittest.TestCase):
         for index, case in enumerate(("app_bin", "app_elf", "bootloader", "empty", "mapping",
                                       "../project/sdkconfig", "/absolute", "dir\\image.img", "C:/image.img")):
             self.out = self.root.parent / str(index)
-            with self.subTest(case=case), self.assertRaises(SystemExit):
-                self.run_build(compiler=bad_build)
-            self.assertFalse((self.out / "build/xiaotai_build_receipt.json").exists())
+            with self.subTest(case=case):
+                with self.assertRaises(SystemExit) as error:
+                    self.run_build(compiler=bad_build)
+                self.assertEqual(error.exception.code, 2)
+                self.assertFalse((self.out / "build/xiaotai_build_receipt.json").exists())
 
     def test_failed_compile_never_leaves_receipt(self):
         self.assertEqual(self.run_build(compiler=lambda *args: 17), 17)
