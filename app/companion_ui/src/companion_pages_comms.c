@@ -20,6 +20,62 @@ static const char *room_error_text(uint8_t err)
     }
 }
 
+/* The contract offers one outgoing video choice for a WeChat peer.
+ * Only advertise duplex when a concurrent local pair exists. */
+static bool has_duplex(const xiaotai_ui_video_view_t *caps)
+{
+    for (unsigned up = 0; up < 2; ++up)
+        for (unsigned down = 0; down < 2; ++down)
+            if ((caps->up_mask & (2U << up)) && (caps->down_mask & (2U << down)) &&
+                (caps->duplex_mask & (1U << (2U * up + down)))) return true;
+    return false;
+}
+
+void companion_project_detail(companion_ui_state_t *st)
+{
+    const xiaotai_ui_snapshot_t *snap = &st->snap;
+    const bool wechat = snap->wechat_count != 0;
+    const char *name = wechat ? st->wechat_cache[0].name : st->device_cache[0].name;
+    const bool offline = !wechat && st->device_cache[0].online_known && !st->device_cache[0].online;
+    const int32_t ticket = companion_dial_value(st->dial_serial, 0U);
+    const uint8_t audio = wechat ? XIAOTAI_UI_WECHAT_AUDIO_DIAL : XIAOTAI_UI_DIAL;
+    static xiaotai_view_item_t items[2];
+    static const xiaotai_view_action_t back = {
+        .label = "返回", .icon = XIAOTAI_ICON_BACK, .intent = COMP_INTENT_OVERLAY_DISMISS, .role = XIAOTAI_ROLE_BACK,
+    };
+    items[0] = (xiaotai_view_item_t){
+        .label = "语音呼叫", .intent = COMP_INTENT_DETAIL_AUDIO, .value = ticket,
+        .state = offline || !(snap->actions & (UINT64_C(1) << audio)) ? XIAOTAI_STATE_DISABLED : 0,
+    };
+    st->detail_video = 0;
+    size_t count = 1U;
+    xiaotai_ui_video_view_t caps = {0};
+    if (!offline && (!wechat || st->wechat_cache[0].video_capable) &&
+        xiaotai_ui_video_view(snap->revision, &caps) == XIAOTAI_OK && (caps.up_mask || caps.down_mask)) {
+        const bool duplex = has_duplex(&caps);
+        const uint8_t video = wechat ? XIAOTAI_UI_WECHAT_VIDEO_DIAL :
+            (duplex ? XIAOTAI_UI_DEVICE_VIDEO_SENDRECV : XIAOTAI_UI_DEVICE_VIDEO_SENDONLY);
+        if (!caps.up_mask) {
+            /* No receive-only dial action exists. Describe incoming video without a dial target. */
+            items[count++] = (xiaotai_view_item_t){
+                .label = "单向视频（仅看对方画面）", .detail = "仅限来电",
+            };
+        } else if (snap->actions & (UINT64_C(1) << video)) {
+            st->detail_video = video;
+            items[count++] = (xiaotai_view_item_t){
+                .label = duplex ? "双向视频呼叫" : "单向视频（对方可见画面）",
+                .intent = COMP_INTENT_DETAIL_VIDEO, .value = ticket,
+            };
+        }
+    }
+    const xiaotai_view_t view = {
+        .kind = XIAOTAI_VIEW_LIST, .layer = XIAOTAI_LAYER_OVERLAY, .display = st->cfg.display,
+        .id = "contact.detail", .title = name[0] ? name : "联系人", .status = offline ? "离线" : NULL,
+        .items = items, .item_count = count, .actions = &back, .action_count = 1U,
+    };
+    companion_show_overlay(st, &view);
+}
+
 void companion_project_contacts(companion_ui_state_t *st)
 {
     companion_ensure_contacts_cache(st);
@@ -178,16 +234,24 @@ void companion_project_call(companion_ui_state_t *st, bool as_overlay)
     static xiaotai_view_action_t actions[4];
     memset(actions, 0, sizeof actions);
 
+    const bool recv = snap->call_video_dir == XIAOTAI_UI_CALL_VIDEO_RECVONLY;
+    const bool send = snap->call_video_dir == XIAOTAI_UI_CALL_VIDEO_SENDONLY;
+    const bool duplex = snap->call_video_dir == XIAOTAI_UI_CALL_VIDEO_SENDRECV ||
+                        (snap->call_video_dir == XIAOTAI_UI_CALL_VIDEO_NONE && snap->call.video && !snap->call_camera_off);
+    const bool video = recv || send || duplex;
+    const bool downlink = (recv || duplex) && companion_video_available();
+    const char *direction = recv ? "单向视频（仅看对方画面）" :
+                            send ? "单向视频（对方可见画面）" : NULL;
     const char *title = snap->call_is_wechat
-                            ? (snap->call.video ? "微信视频通话" : "微信语音通话")
-                            : (snap->call.video ? "设备视频通话" : "设备语音通话");
+                            ? (video ? "微信视频通话" : "微信语音通话")
+                            : (video ? "设备视频通话" : "设备语音通话");
     const char *peer = snap->call.peer[0] ? snap->call.peer : "对方";
     const char *state_text = "通话中";
     const char *emotion = XIAOTAI_EMOTION_NEUTRAL;
 
     switch (snap->call.state) {
     case XIAOTAI_UI_CALL_RINGING:
-        state_text = snap->call.video ? "视频来电" : "语音来电";
+        state_text = video ? "视频来电" : "语音来电";
         emotion = XIAOTAI_EMOTION_RINGING;
         break;
     case XIAOTAI_UI_CALL_DIALING:
@@ -230,7 +294,8 @@ void companion_project_call(companion_ui_state_t *st, bool as_overlay)
                 .role = (uint8_t)XIAOTAI_ROLE_AUX,
                 .state = snap->call_mic_muted ? (uint8_t)XIAOTAI_STATE_CHECKED : 0U,
             };
-            if ((snap->actions & (UINT64_C(1) << XIAOTAI_UI_CALL_CAMERA_TOGGLE)) != 0U) {
+            if ((send || duplex || snap->call_camera_off) &&
+                (snap->actions & (UINT64_C(1) << XIAOTAI_UI_CALL_CAMERA_TOGGLE)) != 0U) {
                 actions[n_act++] = (xiaotai_view_action_t){
                     .label = snap->call_camera_off ? "摄像头已关" : "摄像头已开",
                     .icon = snap->call_camera_off ? XIAOTAI_ICON_CAMERA_OFF : XIAOTAI_ICON_CAMERA,
@@ -238,7 +303,7 @@ void companion_project_call(companion_ui_state_t *st, bool as_overlay)
                     .state = snap->call_camera_off ? (uint8_t)XIAOTAI_STATE_CHECKED : 0U,
                 };
             }
-            if (companion_video_available() &&
+            if (!snap->call_is_wechat && downlink &&
                 (snap->actions & (UINT64_C(1) << XIAOTAI_UI_CALL_VIDEO_ROTATE)) != 0U) {
                 actions[n_act++] = (xiaotai_view_action_t){
                     .label = "旋转画面",
@@ -260,9 +325,9 @@ void companion_project_call(companion_ui_state_t *st, bool as_overlay)
     xiaotai_view_t view = {
         .kind = XIAOTAI_VIEW_CALL,
         .id = as_overlay ? "call.incoming" : "call.active",
-        .title = title,
+        .title = direction && snap->call.state != XIAOTAI_UI_CALL_TALKING ? direction : title,
         .subtitle = peer,
-        .text = state_text,
+        .text = direction && snap->call.state == XIAOTAI_UI_CALL_TALKING ? direction : state_text,
         .status = state_text,
         .emotion = emotion,
         .actions = actions,
@@ -271,8 +336,7 @@ void companion_project_call(companion_ui_state_t *st, bool as_overlay)
                           ? (uint8_t)XIAOTAI_TIMER_ELAPSED
                           : (uint8_t)XIAOTAI_TIMER_NONE,
         .timer_s = (int32_t)snap->call.talking_s,
-        .flags = (snap->call.video && snap->call.state == XIAOTAI_UI_CALL_TALKING &&
-                  !as_overlay && companion_video_available())
+        .flags = (downlink && snap->call.state == XIAOTAI_UI_CALL_TALKING && !as_overlay)
                      ? XIAOTAI_VIEW_VIDEO
                      : 0U,
         .layer = (uint8_t)(as_overlay ? XIAOTAI_LAYER_OVERLAY : XIAOTAI_LAYER_PAGE),

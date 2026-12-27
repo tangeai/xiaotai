@@ -151,6 +151,8 @@ static void show_and_settle(capture_surface_t *surf, const xiaotai_view_t *view,
         const xiaotai_err_t err = xiaotai_ui_controls(0, ctls, 16, &count, 5000U);
         assert(err == XIAOTAI_OK);
         for (size_t i = 0; i < count && i < 16U; ++i) {
+            if (surf->width == 320 && (!strcmp(ctls[i].intent, "call.mute") || !strcmp(ctls[i].intent, "call.camera")))
+                assert(ctls[i].width >= 5 * 18);
             assert(ctls[i].width > 0 && ctls[i].height > 0);
             assert(ctls[i].x >= 0 && ctls[i].y >= 0);
             assert((uint32_t)ctls[i].x + ctls[i].width <= surf->width);
@@ -232,7 +234,7 @@ static void verify_resolution(uint16_t width, uint16_t height,
     };
     static const xiaotai_view_action_t home_actions[] = {
         {.role = XIAOTAI_ROLE_PRIMARY, .intent = "ai.start"},
-        {.role = XIAOTAI_ROLE_AUX, .icon = XIAOTAI_ICON_PHONE, .label = "通话", .intent = "call.quick"},
+        {.role = XIAOTAI_ROLE_AUX, .icon = XIAOTAI_ICON_PHONE, .intent = "call.quick"},
         {.role = XIAOTAI_ROLE_NONE, .icon = XIAOTAI_ICON_MENU, .label = "菜单", .intent = "menu.open"},
     };
     static const xiaotai_view_item_t items[] = {
@@ -246,12 +248,14 @@ static void verify_resolution(uint16_t width, uint16_t height,
         {.kind = XIAOTAI_FIELD_SWITCH, .label = "按键音", .intent = "tone.set", .value = 1},
     };
     static const xiaotai_view_action_t call_actions[] = {
-        {.role = XIAOTAI_ROLE_AUX, .icon = XIAOTAI_ICON_MIC, .label = "静音", .intent = "call.mute"},
+        {.role = XIAOTAI_ROLE_AUX, .icon = XIAOTAI_ICON_MIC, .label = "麦克风已开", .intent = "call.mute"},
+        {.icon = XIAOTAI_ICON_CAMERA, .label = "摄像头已开", .intent = "call.camera"},
+        {.icon = XIAOTAI_ICON_REFRESH, .label = "旋转画面", .intent = "call.rotate"},
         {.role = XIAOTAI_ROLE_BACK, .style = XIAOTAI_STYLE_DESTRUCTIVE, .icon = XIAOTAI_ICON_HANGUP, .label = "挂断", .intent = "call.hangup"},
     };
 
     const xiaotai_view_t views[] = {
-        {.kind = XIAOTAI_VIEW_HOME, .id = "home", .title = "小钛伴侣", .status = "已在线",
+        {.kind = XIAOTAI_VIEW_HOME, .id = "home", .title = "小钛", .status = "已在线",
          .emotion = "happy", .indicators = inds, .indicator_count = 2,
          .items = items, .item_count = 3,
          .actions = home_actions, .action_count = 3},
@@ -271,7 +275,7 @@ static void verify_resolution(uint16_t width, uint16_t height,
         {.kind = XIAOTAI_VIEW_CALL, .id = "call", .title = "语音通话",
          .subtitle = "家庭主机", .status = "通话中",
          .timer_mode = XIAOTAI_TIMER_ELAPSED, .timer_s = 95,
-         .actions = call_actions, .action_count = 2},
+         .actions = call_actions, .action_count = 4},
         {.kind = XIAOTAI_VIEW_NOTICE, .id = "notice", .title = "网络状态",
          .text = "无线网络已连接，当前信号良好。", .status = "192.168.1.10"},
     };
