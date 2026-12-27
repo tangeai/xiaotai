@@ -44,6 +44,7 @@ target_include_directories(cloud_live_start PRIVATE ../src ../../live/src ../../
 target_compile_definitions(cloud_live_start PRIVATE LIVE_CONTACT_TEST=1 LIVE_BIND_VOICE_TEST=1)
 target_link_options(cloud_live_start PRIVATE
     LINKER:--wrap=xiaotai_cloud_service_bind_fetch_tts LINKER:--wrap=xiaotai_media_load_prompt
+    LINKER:--wrap=xiaotai_live_set_media
     LINKER:--wrap=xiaotai_media_prompt_start LINKER:--wrap=xiaotai_media_prompt_cancel
     LINKER:--wrap=live_contacts_commit LINKER:--wrap=xiaotai_live_set_resident
     LINKER:--wrap=xiaotai_cloud_service_wechat_contact_get

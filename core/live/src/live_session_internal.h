@@ -202,6 +202,8 @@ bool live_sess_view_on_rtc_event_locked(const xiaotai_cloud_service_rtc_event *e
 
 /* WeChat VoIP & device 1:1 call domain (live_session_call.c and call_*.c). */
 void live_sess_cancel_call_timers_locked(void);
+void live_ring_stop_owner(void);
+void live_ring_start_owner(void);
 xiaotai_err_t live_sess_flush_voip_cancel(void);
 bool live_sess_has_voip_rejection_locked(void);
 void live_sess_join_reject_worker(void);

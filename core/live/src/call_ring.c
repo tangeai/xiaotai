@@ -1,9 +1,81 @@
 // SPDX-License-Identifier: MIT
 /* Incoming offers, waiting queue, acceptance and terminal cleanup. */
 #include "call_internal.h"
+#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
+#include "live_watch.h"
+#include "local.h"
+#endif
 
 #include <string.h>
 #include "xiaotai/port/log.h"
+
+uint64_t live_next_prompt_generation(void)
+{
+    static uint64_t generation; /* Never rewind on business reset or rebind. */
+    return ++generation;
+}
+
+/* Only the owner (or quiesced reset) controls playback. Keep media calls
+ * outside live_lock. Selecting a waiting invitation keeps the current tone. */
+void live_ring_stop_owner(void)
+{
+    live_lock_acquire();
+    const live_ring_t ring = g_live.call.ring;
+    g_live.call.ring = (live_ring_t){0};
+    live_lock_release();
+    if (!ring.prompt) return;
+    if (ring.session) (void)ring.mix_cancel(ring.session, ring.prompt);
+    else (void)ring.prompt_cancel(ring.prompt);
+}
+
+void live_ring_start_owner(void)
+{
+    live_lock_acquire();
+    const uint8_t state = live_snap_locked()->call.state;
+    const uint64_t session = g_live.media_gen;
+    const bool outgoing = state == XIAOTAI_UI_CALL_DIALING && !session &&
+                          g_live.call.peer == CALL_PEER_WAITING && g_live.call.lease.granted;
+    const bool start = !g_live.ai.io_stopping && !g_live.call.ring.prompt &&
+                       (state == XIAOTAI_UI_CALL_RINGING || outgoing);
+    if (!start) {
+        live_lock_release();
+        return;
+    }
+#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
+    /* The local worker owns the pipeline through its final close, including
+     * in-flight prepare and BUSY retries. Resume only after lease release. */
+    if (!session && live_watch_owned_locked()) {
+        live_watch_relinquish_owner();
+        live_lock_release();
+        live_local_tick();
+        return;
+    }
+#endif
+    const xiaotai_live_media_ops_t *media = live_media_ops();
+    live_ring_t ring = {.session = session};
+    if (session) ring.mix_cancel = media->mix_cancel;
+    else ring.prompt_cancel = media->prompt_cancel;
+    xiaotai_media_status_t (*mix_start)(uint64_t, uint64_t, uint32_t, uint32_t) = media->mix_start;
+    xiaotai_media_status_t (*prompt_start)(uint64_t, uint32_t, const xiaotai_media_prompt_options_t *) =
+        media->prompt_start;
+    live_lock_release();
+
+    ring.prompt = live_next_prompt_generation();
+    xiaotai_media_status_t rc;
+    if (session) {
+        if (!mix_start || !ring.mix_cancel) return;
+        rc = mix_start(session, ring.prompt, XIAOTAI_MEDIA_PROMPT_RINGTONE, 0);
+    } else {
+        if (!prompt_start || !ring.prompt_cancel) return;
+        const xiaotai_media_prompt_options_t opts = {.repeat_count = 0, .min_volume_pct = 0};
+        const uint32_t asset = outgoing ? XIAOTAI_MEDIA_PROMPT_RINGBACK : XIAOTAI_MEDIA_PROMPT_RINGTONE;
+        rc = prompt_start(ring.prompt, asset, &opts);
+    }
+    if (rc != XIAOTAI_MEDIA_OK) return; /* A missing speaker must not block calls. */
+    live_lock_acquire();
+    g_live.call.ring = ring;
+    live_lock_release();
+}
 
 void live_sess_cancel_call_timers_locked(void)
 {
@@ -368,7 +440,11 @@ void live_sess_finish_call_owner(uint64_t gen, xiaotai_ui_call_reason_t reason, 
         live_publish_locked();
     }
     live_lock_release();
-    if (active_match) live_sess_notify_progress();
+    if (active_match) {
+        live_ring_stop_owner();
+        live_ring_start_owner(); /* A queued invitation may have been promoted. */
+        live_sess_notify_progress();
+    }
 
 #if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
     send_declines_owner(&others);
@@ -603,6 +679,7 @@ void live_sess_start_answer_owner(uint64_t gen)
     live_publish_locked();
     live_lock_release();
 
+    live_ring_stop_owner();
     /* Cancel any lower-priority pending waiter before requesting call lease. */
 #if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
     send_declines_owner(&others);

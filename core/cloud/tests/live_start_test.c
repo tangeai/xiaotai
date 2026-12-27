@@ -449,6 +449,17 @@ static atomic_uint voice_fetches, voice_starts, voice_erases, voice_frees;
 static atomic_bool voice_block, voice_fail;
 static atomic_uintptr_t voice_buffer;
 static uint64_t voice_active, voice_last;
+static atomic_uint ring_asset;
+
+void __real_xiaotai_live_set_media(const xiaotai_live_media_ops_t *ops);
+void __wrap_xiaotai_live_set_media(const xiaotai_live_media_ops_t *ops)
+{
+    if (ops) {
+        assert(ops->mix_start == xiaotai_media_mix_start);
+        assert(ops->mix_cancel == xiaotai_media_mix_cancel);
+    }
+    __real_xiaotai_live_set_media(ops);
+}
 static uint32_t voice_asset;
 
 xiaotai_err_t __wrap_xiaotai_cloud_service_bind_fetch_tts(xiaotai_cloud_service_session *session,
@@ -485,7 +496,14 @@ xiaotai_media_status_t __wrap_xiaotai_media_load_prompt(uint32_t id, const uint8
 xiaotai_media_status_t __wrap_xiaotai_media_prompt_start(uint64_t gen, uint32_t id,
                                                         const xiaotai_media_prompt_options_t *opts)
 {
-    assert(xiaotai_on_owner() && gen > voice_last && id && id == voice_asset);
+    assert(xiaotai_on_owner() && gen > voice_last && !voice_active);
+    if (id == XIAOTAI_MEDIA_PROMPT_RINGTONE || id == XIAOTAI_MEDIA_PROMPT_RINGBACK) {
+        assert(opts && !opts->repeat_count && !opts->min_volume_pct);
+        voice_active = voice_last = gen;
+        ring_asset = id;
+        return XIAOTAI_MEDIA_OK;
+    }
+    assert(id && id == voice_asset);
     assert(opts && opts->repeat_count == 3 && opts->gap_ms == 700);
     assert(opts->min_volume_pct == ((g_prepare_needs & XIAOTAI_NEED_DISPLAY) ? 0 : 35));
     voice_active = voice_last = gen;
@@ -498,6 +516,7 @@ xiaotai_media_status_t __wrap_xiaotai_media_prompt_cancel(uint64_t gen)
     assert(xiaotai_on_owner() || !xiaotai_framework_active());
     assert(gen && gen == voice_active);
     voice_active = 0;
+    ring_asset = 0;
     return XIAOTAI_MEDIA_OK;
 }
 #endif
@@ -1958,6 +1977,9 @@ static void test_p0_1_online_window_first_packet_not_dropped(void)
     assert(wait_snap(snap_ringing, &snap, 5000U));
     assert(!atomic_load(&g_inject_signal_during_online_start));
     assert(wait_snap(snap_resident_with_contacts, &snap, 5000U));
+#ifdef LIVE_BIND_VOICE_TEST
+    assert(ring_asset == XIAOTAI_MEDIA_PROMPT_RINGTONE);
+#endif
 
     /* Hangup/reject first call so we return to IDLE before testing /profile & reconnect windows. */
     const xiaotai_ui_request_t reject_req = {
@@ -1974,6 +1996,10 @@ static void test_p0_1_online_window_first_packet_not_dropped(void)
         xiaotai_delay_ms(5U);
     }
 
+#ifdef LIVE_BIND_VOICE_TEST
+    while (ring_asset && xiaotai_time_us() < idle_deadline) xiaotai_delay_ms(1);
+    assert(!ring_asset);
+#endif
     /* Part 2: Reconnect window (presence.changed 0 -> 1) with signal arriving DURING /profile HTTP! */
     atomic_store(&g_inject_signal_during_profile, true);
     const xiaotai_args_t pres_down = {.value = 0};
@@ -4597,6 +4623,18 @@ static void test_bind_voice(void)
         voice_wait(&voice_frees, scenario == REFRESH ? 2 : 1);
         if (scenario < FAILURE) voice_wait(&voice_erases, scenario == REFRESH ? 2 : 1);
         else assert(!atomic_load(&voice_starts));
+        if (scenario == ACK) {
+            /* Binding -> call -> next binding must advance one media clock. */
+            const xiaotai_cloud_service_call_signal sig = {
+                .online_generation = atomic_load(&g_last_online_gen),
+                .kind = XIAOTAI_CLOUD_SERVICE_CALL_INCOMING,
+                .room_id = "after-bind", .caller_id = "peer",
+            };
+            assert(!xiaotai_event_emit(XIAOTAI_EVENT_CLOUD_SERVICE_CALL_SIGNAL, NULL, &sig, sizeof sig));
+            voice_wait(&ring_asset, XIAOTAI_MEDIA_PROMPT_RINGTONE);
+            reset_harness();
+            assert(!ring_asset);
+        }
     }
 }
 #endif

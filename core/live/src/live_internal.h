@@ -160,6 +160,10 @@ typedef struct {
     xiaotai_media_status_t (*set_output)(unsigned percent, bool muted);
     xiaotai_media_status_t (*get_output)(unsigned *percent, bool *muted);
     xiaotai_media_status_t (*stop)(uint64_t generation, uint32_t drain_ms);
+    xiaotai_media_status_t (*prompt_start)(uint64_t, uint32_t, const xiaotai_media_prompt_options_t *);
+    xiaotai_media_status_t (*prompt_cancel)(uint64_t);
+    xiaotai_media_status_t (*mix_start)(uint64_t, uint64_t, uint32_t, uint32_t);
+    xiaotai_media_status_t (*mix_cancel)(uint64_t, uint64_t);
     /* NULL means no confirmed video path. */
     xiaotai_media_status_t (*get_video_capabilities)(
         xiaotai_media_video_capabilities_t *out);
@@ -375,6 +379,8 @@ static inline void live_profile_scenes(xiaotai_cloud_service_profile_fields *out
 void live_set_video_caps(xiaotai_media_video_capabilities_t caps);
 void live_set_view_playback_capable(bool capable);
 void xiaotai_live_set_media(const xiaotai_live_media_ops_t *ops);
+/* Owner only. Binding voice and call tones share the pipeline's lifetime. */
+uint64_t live_next_prompt_generation(void);
 void xiaotai_live_set_bind_hooks(const xiaotai_live_bind_hooks_t *hooks);
 void xiaotai_live_set_system_hooks(const xiaotai_live_system_hooks_t *hooks);
 void xiaotai_live_notify_system_reset_failed(void);

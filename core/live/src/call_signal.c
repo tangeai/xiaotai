@@ -66,6 +66,7 @@ static void voip_incoming_locked(const xiaotai_cloud_service_voip_signal *sig)
     live_view_set_peer_locked(sig->name);
     live_publish_locked();
     live_lock_release();
+    live_ring_start_owner();
 }
 
 static void voip_owner(const xiaotai_cloud_service_voip_signal *sig)
@@ -143,6 +144,7 @@ static void voip_owner(const xiaotai_cloud_service_voip_signal *sig)
         live_view_call_step_locked(CALL_ACCEPT);
         live_publish_locked();
         live_lock_release();
+        live_ring_stop_owner();
         const xiaotai_err_t drain_err = live_sess_recheck_draining_rtc_owner();
         if (drain_err == XIAOTAI_ERR_BUSY) {
             live_lock_acquire();
@@ -267,6 +269,7 @@ static void device_incoming_locked(const xiaotai_cloud_service_call_signal *sig)
     live_view_set_peer_locked(live_call_resolve_peer_name_locked(sig->caller_id));
     live_publish_locked();
     live_lock_release();
+    live_ring_start_owner();
 }
 
 static void live_session_on_call_signal_impl(const xiaotai_cloud_service_call_signal *sig)

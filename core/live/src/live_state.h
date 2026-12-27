@@ -238,6 +238,16 @@ typedef struct {
     bool active;
 } live_held_start_t;
 
+/* Keep the matching cancellation callback even if assembly is detached
+ * before reset. A zero prompt means silent, a zero session means idle audio. */
+typedef struct {
+    uint64_t prompt, session;
+    union {
+        xiaotai_media_status_t (*prompt_cancel)(uint64_t);
+        xiaotai_media_status_t (*mix_cancel)(uint64_t, uint64_t);
+    };
+} live_ring_t;
+
 /* Call owner state. Worker completion and notice slots share live_lock.
  * A nonzero handover or access retry generation identifies the pending call. */
 typedef struct {
@@ -255,6 +265,7 @@ typedef struct {
     bool has_access;
     uint32_t confirm_timer_id;
     uint32_t ring_timer_id;
+    live_ring_t ring;
     /* Wi-Fi went away while a device call was ringing. The deadline is 0 once
      * the cloud is online again. */
     uint32_t link_timer_id;

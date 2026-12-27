@@ -62,6 +62,7 @@ void live_sess_queue_dial_owner(live_ai_io_op_t *op, uint32_t timeout)
         live_lock_release();
         live_sess_finish_call_owner(gen, XIAOTAI_UI_CLOUD_FAILED, true);
     } else {
+        live_ring_start_owner();
         live_sess_arm_drain_retry_owner();
     }
 }

@@ -552,6 +552,7 @@ static void connect_view_locked(uint64_t biz_gen, uint64_t rtc_gen)
         .video = mode,
     };
     xiaotai_err_t pump_err = XIAOTAI_OK;
+    live_ring_stop_owner();
     xiaotai_media_status_t status;
     if (!media.prepare_profile || !media.start || !media.stop) {
         status = XIAOTAI_MEDIA_UNSUPPORTED;
@@ -570,6 +571,7 @@ static void connect_view_locked(uint64_t biz_gen, uint64_t rtc_gen)
     }
 
     const bool prepared = status == XIAOTAI_MEDIA_OK;
+    if (!prepared) live_ring_start_owner();
     bool lease_ok = true;
     live_lock_acquire();
     if (prepared && g_live.fg_rtc_gen == rtc_gen) {
@@ -577,6 +579,7 @@ static void connect_view_locked(uint64_t biz_gen, uint64_t rtc_gen)
         if (!g_live.ai.io_stopping && view_connecting_locked(biz_gen, rtc_gen)) {
             live_lock_release();
             status = media.start(rtc_gen);
+            if (status == XIAOTAI_MEDIA_OK && want_playback) live_ring_start_owner();
             lease_ok = live_sess_fg_lease_usable_owner();
             live_lock_acquire();
         }
