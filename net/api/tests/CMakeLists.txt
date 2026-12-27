@@ -110,3 +110,14 @@ xiaotai_host_test(net_link_snapshot SOURCES net_link_snapshot_test.c LINK xiaota
 xiaotai_host_test(net_link_stub SOURCES net_link_snapshot_test.c ../src/net_link_stub.c
                   INCLUDE_ONLY xiaotai_api xiaotai_port)
 target_compile_definitions(net_link_stub PRIVATE XIAOTAI_API_WITHOUT_NET=1)
+
+xiaotai_host_test(net_bind_tts_c11 SOURCES bind_tts_contract.c INCLUDE_ONLY xiaotai_api xiaotai_port)
+xiaotai_host_test(net_bind_tts_cpp17 SOURCES bind_tts_contract.cpp INCLUDE_ONLY xiaotai_api xiaotai_port)
+xiaotai_host_test(net_bind_tts_cpp20 SOURCES bind_tts_contract.cpp INCLUDE_ONLY xiaotai_api xiaotai_port)
+set_target_properties(net_bind_tts_c11 PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+set_target_properties(net_bind_tts_cpp17 PROPERTIES CXX_STANDARD 17)
+set_target_properties(net_bind_tts_cpp20 PROPERTIES CXX_STANDARD 20)
+foreach(target net_bind_tts_c11 net_bind_tts_cpp17 net_bind_tts_cpp20)
+    set_target_properties(${target} PROPERTIES CXX_EXTENSIONS OFF)
+    target_compile_options(${target} PRIVATE -pedantic-errors -Wall -Wextra -Werror)
+endforeach()
