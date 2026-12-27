@@ -76,7 +76,7 @@ if(TEST cloud_live_start)
 endif()
 
 # Issue #160 P1-3: verify compile-time XIAOTAI_BOARD_ID propagates to both AT+VERSION and /profile.
-add_executable(cloud_live_start_board_id ../assembly/live_start.c live_start_test.c)
+add_executable(cloud_live_start_board_id ${live_sources} live_start_test.c)
 target_compile_definitions(cloud_live_start_board_id PRIVATE XIAOTAI_BOARD_ID="neutral-ref-board")
 if(XIAOTAI_BIND_REQUIRE_LOCAL_CONFIRM)
     target_compile_definitions(cloud_live_start_board_id PRIVATE XIAOTAI_BIND_REQUIRE_LOCAL_CONFIRM=1)
@@ -105,10 +105,11 @@ set_tests_properties(cloud_live_start_board_id PROPERTIES LABELS cloud TIMEOUT 3
 # assembly is compiled into each test because the product sets its definitions;
 # the second target builds the same sources without them.
 foreach(layout legacy default)
-    xiaotai_host_test(cloud_live_start_${layout}_identity SOURCES live_start_legacy_identity_test.c ../assembly/live_start.c
+    xiaotai_host_test(cloud_live_start_${layout}_identity SOURCES live_start_legacy_identity_test.c ${live_sources}
         LINK xiaotai_cloud xiaotai_desk xiaotai_identity xiaotai_media xiaotai_framework xiaotai_at
         INCLUDE_ONLY xiaotai_hal TIMEOUT 60)
-    target_include_directories(cloud_live_start_${layout}_identity PRIVATE ../assembly ../src ../../live/src ../../identity/src)
+    target_include_directories(cloud_live_start_${layout}_identity PRIVATE ../assembly ../src ../../live/src ../../identity/src
+        ../../../net/include ../../../app/status_panel/include ../../../app/desk_console/include)
     target_link_options(cloud_live_start_${layout}_identity PRIVATE LINKER:--wrap=xiaotai_mqtt_create
         LINKER:--wrap=xiaotai_mqtt_create_with_options LINKER:--wrap=xiaotai_mqtt_subscribe
         LINKER:--wrap=xiaotai_cloud_service_session_login_with_client_id)
@@ -121,7 +122,7 @@ target_compile_definitions(cloud_live_start_legacy_identity PRIVATE
 # Same deployed model and three-part firmware version, with and without OTA.
 foreach(variant profile_model ota_profile)
     set(profile_target cloud_live_start_${variant})
-    add_executable(${profile_target} ../assembly/live_start.c live_start_test.c)
+    add_executable(${profile_target} ${live_sources} live_start_test.c)
     foreach(property COMPILE_DEFINITIONS INCLUDE_DIRECTORIES LINK_LIBRARIES LINK_OPTIONS)
         get_target_property(value cloud_live_start_board_id ${property})
         set_property(TARGET ${profile_target} PROPERTY ${property} "${value}")
@@ -135,3 +136,23 @@ target_compile_definitions(cloud_live_start_ota_profile PRIVATE XIAOTAI_LIVE_OTA
 target_link_libraries(cloud_live_start_ota_profile PRIVATE xiaotai_hal)
 add_test(NAME cloud_live_start_panel_caps COMMAND cloud_live_start_ota_profile panel_caps)
 set_tests_properties(cloud_live_start_panel_caps PROPERTIES LABELS cloud TIMEOUT 45)
+
+# Exercise the product overrides through the online worker and real clock port.
+set(XIAOTAI_LIVE_NTP_PRIMARY "time.test")
+set(XIAOTAI_LIVE_NTP_SECONDARY "backup.test")
+set(XIAOTAI_LIVE_TIMEZONE "UTC0")
+xiaotai_live_clock_config(cloud_live_start_board_id)
+target_compile_definitions(cloud_live_start_board_id PRIVATE TEST_CLOCK_OVERRIDE=1)
+foreach(variant profile_model board_id)
+    set(target cloud_live_start_${variant})
+    target_compile_definitions(${target} PRIVATE TEST_CLOCK_CONFIG=1)
+    target_link_options(${target} PRIVATE LINKER:--wrap=xiaotai_clock_init LINKER:--wrap=xiaotai_clock_sync)
+    add_test(NAME cloud_live_start_${variant}_clock COMMAND ${target} p0_4)
+    set_tests_properties(cloud_live_start_${variant}_clock PROPERTIES LABELS cloud TIMEOUT 30)
+endforeach()
+
+add_test(NAME cloud_clock_bounds COMMAND "${CMAKE_COMMAND}"
+    "-DCC=${CMAKE_C_COMPILER}"
+    "-DINCLUDES=$<TARGET_PROPERTY:xiaotai_live_start,INCLUDE_DIRECTORIES>"
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/clock_bounds.cmake")
+set_tests_properties(cloud_clock_bounds PROPERTIES LABELS cloud TIMEOUT 30)

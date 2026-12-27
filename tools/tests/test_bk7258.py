@@ -67,7 +67,9 @@ def _prepare_beken_components(
         f'xiaotai_beken_prepare_components("{ROOT}" "{gen_dir}")\n',
         encoding="utf-8",
     )
-    subprocess.run(["cmake", "-P", str(script)], check=True, capture_output=True, text=True)
+    result = subprocess.run(["cmake", "-P", str(script)], capture_output=True, text=True)
+    if result.returncode:
+        raise AssertionError(f"Component generation failed ({result.returncode}):\n{result.stderr}")
     return build_dir / "xiaotai_components"
 
 
@@ -173,6 +175,13 @@ class Bk7258ComponentsCmakeTests(unittest.TestCase):
             comp_root = _prepare_beken_components(tmp_path, gen_dir)
             cloud_cmake = (comp_root / "xiaotai_cloud/CMakeLists.txt").read_text(encoding="utf-8")
             sections = _parse_register_sections(cloud_cmake)
+            assembly = ROOT / "core/cloud/assembly"
+            expected = [assembly / f"{name}.c" for name in
+                        ("live_start", "online", "online_worker", "binding", "contact_sync", "factory_reset")]
+            self.assertCountEqual([Path(src) for src in sections["SRCS"] if Path(src).parent == assembly],
+                                  expected)
+            self.assertNotIn("XIAOTAI_LIVE_NTP_", cloud_cmake)
+            self.assertNotIn("XIAOTAI_LIVE_TIMEZONE=", cloud_cmake)
             all_requires = set(sections.get("REQUIRES", [])) | set(sections.get("PRIV_REQUIRES", []))
             self.assertIn("xiaotai_at", all_requires)
             self.assertIn(r'"XIAOTAI_BOARD_ID=\"mgkfb-bk7258\""', cloud_cmake)
@@ -195,6 +204,26 @@ class Bk7258ComponentsCmakeTests(unittest.TestCase):
             cloud_cmake = (comp_root / "xiaotai_cloud/CMakeLists.txt").read_text(encoding="utf-8")
             self.assertIn(r'"XIAOTAI_BOARD_ID=\"mgkfb-bk7258\""', cloud_cmake)
             self.assertIn(r'"XIAOTAI_PROFILE_MODEL=\"mgkfb-deployed-model\""', cloud_cmake)
+
+    def test_cloud_clock_overrides(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for zone in ("UTC0", ""):
+                values = {"XIAOTAI_LIVE_NTP_PRIMARY": "time.test",
+                          "XIAOTAI_LIVE_NTP_SECONDARY": "backup.test",
+                          "XIAOTAI_LIVE_TIMEZONE": zone}
+                extra = "\n".join(f'set({key} "{value}")' for key, value in values.items())
+                components = _prepare_beken_components(root, root, extra_cmake=extra)
+                cloud = (components / "xiaotai_cloud/CMakeLists.txt").read_text(encoding="utf-8")
+                for key, value in values.items():
+                    self.assertIn(fr'"{key}=\"{value}\""', cloud)
+
+    def test_cloud_rejects_empty_ntp_servers(self) -> None:
+        for key in ("XIAOTAI_LIVE_NTP_PRIMARY", "XIAOTAI_LIVE_NTP_SECONDARY"):
+            with self.subTest(key=key), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                with self.assertRaisesRegex(AssertionError, f"{key} must not be empty"):
+                    _prepare_beken_components(root, root, extra_cmake=f'set({key} "")')
 
     def test_bk7258_aec_wiring_lwip_psram_and_camera_boot_reservation(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

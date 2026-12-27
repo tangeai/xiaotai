@@ -70,6 +70,19 @@ function(xiaotai_beken_prepare_components repo_root gen_dir)
         endif()
     endif()
     set(_cloud_defs)
+    foreach(key XIAOTAI_LIVE_NTP_PRIMARY XIAOTAI_LIVE_NTP_SECONDARY)
+        if(DEFINED ${key})
+            string(LENGTH "${${key}}" _clock_length)
+            if(_clock_length EQUAL 0)
+                message(FATAL_ERROR "${key} must not be empty")
+            endif()
+            list(APPEND _cloud_defs "\"${key}=\\\"${${key}}\\\"\"")
+        endif()
+    endforeach()
+    # An explicit empty timezone selects UTC.
+    if(DEFINED XIAOTAI_LIVE_TIMEZONE)
+        list(APPEND _cloud_defs "\"XIAOTAI_LIVE_TIMEZONE=\\\"${XIAOTAI_LIVE_TIMEZONE}\\\"\"")
+    endif()
     if(XIAOTAI_BIND_REQUIRE_LOCAL_CONFIRM)
         list(APPEND _cloud_defs "XIAOTAI_BIND_REQUIRE_LOCAL_CONFIRM=1")
     endif()
@@ -359,7 +372,9 @@ endif()")
 )")
 
     _xt_prefix(_srcs "${repo_root}/core/cloud"
-        src/cloud.c src/desk_ui_selftest.c src/first_bind.c src/live_binding.c assembly/live_start.c)
+        src/cloud.c src/desk_ui_selftest.c src/first_bind.c src/live_binding.c
+        assembly/live_start.c assembly/online.c assembly/online_worker.c
+        assembly/binding.c assembly/contact_sync.c assembly/factory_reset.c)
     _xt_prefix(_incs "${repo_root}/core/cloud" include assembly)
     _xt_prefix(_priv "${repo_root}/core/cloud" src "${repo_root}/core/live/src" "${repo_root}/core/identity/src")
     _xt_write_component("${comp_root}" "xiaotai_cloud"
