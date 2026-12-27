@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 # L4 device drivers reused across boards: plain C headers in include/ (no
 # platform types), one directory per platform. Registered as the IDF component
-# xiaotai_hal_drivers by firmware/esp-idf/xiaotai_components.cmake. The ES8311
+# xiaotai_hal_drivers by firmware/esp-idf/xiaotai_components.cmake. The AW88298
 # codec driver comes from Espressif's component registry
 # (espressif/esp_codec_dev), pinned by the firmware project that uses these
 # drivers. The SPI LCD part, the ST7789 driver (esp_lcd's own) and the
@@ -65,8 +65,10 @@ if(XIAOTAI_HOST_TESTS)
     endforeach()
     xiaotai_host_test(hal_es7210 SOURCES es7210/tests/contract.c es7210/es7210.c LINK xiaotai_port)
     xiaotai_host_test(hal_gt911 SOURCES gt911/tests/contract.c gt911/gt911.c LINK xiaotai_port)
-    xiaotai_host_test(hal_audio_es8311_idf SOURCES tests/audio_es8311_idf_test.c esp-idf/audio_es8311.c
-                      INCLUDE_ONLY xiaotai_hal xiaotai_port INCLUDE include esp-idf tests/audio_es8311_idf)
+    set(audio_sources tests/pcm/query.c esp-idf/audio_es8311.c es8311/es8311.c es7210/es7210.c ../../port/esp-idf/pcm_idf.c)
+    xiaotai_host_test(hal_audio_es8311_idf SOURCES tests/audio_es8311_idf_test.c ${audio_sources}
+                      INCLUDE_ONLY xiaotai_hal xiaotai_port INCLUDE include esp-idf tests/audio_es8311_idf
+                      tests/pcm ../../port/esp-idf/include)
     xiaotai_host_test(hal_display_spi_lcd_idf SOURCES tests/display_spi_lcd_idf_test.c esp-idf/display_spi_lcd.c
                       esp-idf/display_st7789.c esp-idf/display_ili9342c.c
                       INCLUDE_ONLY xiaotai_hal xiaotai_port INCLUDE include esp-idf tests/display_spi_lcd_idf)
@@ -112,7 +114,8 @@ if(XIAOTAI_HOST_TESTS)
     xiaotai_host_test(hal_i2c_bus_concurrency_idf SOURCES tests/i2c_bus_concurrency_idf_test.c
                       "${szpi_gen}/xiaotai_board_gen.c"
                       ../adapters/gpio_expander_pca9557.c pca9557/pca9557.c
-                      esp-idf/i2c_bus.c esp-idf/display_st7789.c esp-idf/display_spi_lcd.c esp-idf/audio_es8311.c
+                      esp-idf/i2c_bus.c esp-idf/display_st7789.c esp-idf/display_spi_lcd.c ${audio_sources}
                       LINK xiaotai_port pthread INCLUDE_ONLY xiaotai_hal
-                      INCLUDE include esp-idf camera/include tests/i2c_bus_idf)
+                      INCLUDE include esp-idf camera/include tests/i2c_bus_idf
+                      tests/pcm ../../port/esp-idf/include)
 endif()

@@ -13,9 +13,6 @@ enum {
     ESP_CODEC_DEV_WRONG_STATE = ESP_ERR_INVALID_STATE,
     ESP_CODEC_DEV_WRITE_FAIL = 0x10D,
     ESP_CODEC_DEV_READ_FAIL = 0x10E,
-    ESP_CODEC_DEV_TYPE_IN_OUT = 3,
-    ESP_CODEC_DEV_WORK_MODE_DAC = 2,
-    ESP_CODEC_DEV_WORK_MODE_BOTH = 3,
 };
 
 typedef enum {
@@ -47,9 +44,6 @@ struct audio_codec_ctrl_if_t {
     int (*close)(const audio_codec_ctrl_if_t *ctrl);
 };
 
-typedef void audio_codec_gpio_if_t;
-typedef void audio_codec_data_if_t;
-typedef void *esp_codec_dev_handle_t;
 typedef struct {
     int bits_per_sample, channel, sample_rate, mclk_multiple;
 } esp_codec_dev_sample_info_t;
@@ -63,17 +57,3 @@ struct audio_codec_if {
     int (*set_vol)(const audio_codec_if_t *, float);
     int (*close)(const audio_codec_if_t *);
 };
-
-typedef struct {
-    int dev_type;
-    const audio_codec_if_t *codec_if;
-    const audio_codec_data_if_t *data_if;
-} esp_codec_dev_cfg_t;
-
-esp_codec_dev_handle_t esp_codec_dev_new(esp_codec_dev_cfg_t *cfg);
-void esp_codec_dev_delete(esp_codec_dev_handle_t dev);
-int esp_codec_dev_open(esp_codec_dev_handle_t dev, esp_codec_dev_sample_info_t *fs);
-int esp_codec_dev_close(esp_codec_dev_handle_t dev);
-int esp_codec_dev_set_in_gain(esp_codec_dev_handle_t dev, float gain);
-int esp_codec_dev_set_out_vol(esp_codec_dev_handle_t dev, int vol);
-int esp_codec_dev_set_out_mute(esp_codec_dev_handle_t dev, bool mute);

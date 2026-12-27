@@ -136,11 +136,11 @@ int main(void){
 #define IRAM_ATTR
 typedef void *i2s_chan_handle_t;
 typedef struct {size_t size;} i2s_event_data_t;
-typedef struct {volatile uint32_t rx_overruns, rx_errors;} es8311_t;
+typedef struct {volatile uint32_t rx_overruns, rx_errors;} audio_pair_t;
 typedef struct {uint32_t overruns, errors;} xiaotai_audio_stats_t;
 ''' + funcs + r'''
 int main(void){
- es8311_t first={.rx_errors=4}, second={0};
+ audio_pair_t first={.rx_errors=4}, second={0};
  xiaotai_audio_stats_t stats={0};
  i2s_event_data_t event={.size=1024};
  input_stats(&first,&stats);

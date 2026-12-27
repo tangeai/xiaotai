@@ -480,6 +480,9 @@ def render(board, quote):
             spec = gt_spec
         elif role == "audio":
             spec.update(buses["i2s"], bus="s_i2c", rate_hz=parts["speaker"]["sample_rate_hz"], group=1)
+            # The portable codecs use a synchronous 256fs external clock.
+            spec.setdefault("mclk_multiple", 256)
+            spec.setdefault("address", 0x36 if name == "audio_aw88298" else 0x18)
             if "adc" in devices:
                 adc = devices["adc"]
                 spec.update(

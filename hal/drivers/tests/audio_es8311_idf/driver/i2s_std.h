@@ -23,11 +23,12 @@ enum { I2S_GPIO_UNUSED = -1, I2S_ROLE_MASTER, I2S_ROLE_SLAVE, I2S_SLOT_BIT_WIDTH
 
 esp_err_t i2s_new_channel(const i2s_chan_config_t *cfg, i2s_chan_handle_t *tx, i2s_chan_handle_t *rx);
 esp_err_t i2s_del_channel(i2s_chan_handle_t channel);
-typedef struct { bool is_enabled; } i2s_chan_info_t;
+enum { I2S_DIR_RX, I2S_DIR_TX, I2S_COMM_MODE_STD, I2S_COMM_MODE_TDM };
+typedef struct { bool is_enabled; int dir, mode, total_dma_buf_size; } i2s_chan_info_t;
 esp_err_t i2s_channel_get_info(i2s_chan_handle_t channel, i2s_chan_info_t *info);
 esp_err_t i2s_channel_init_std_mode(i2s_chan_handle_t channel, const i2s_std_config_t *cfg);
 esp_err_t i2s_channel_register_event_callback(i2s_chan_handle_t channel, const i2s_event_callbacks_t *events, void *ctx);
 esp_err_t i2s_channel_enable(i2s_chan_handle_t channel);
 esp_err_t i2s_channel_disable(i2s_chan_handle_t channel);
-#define i2s_channel_read(channel, buf, size, done, timeout) ESP_ERR_TIMEOUT
-#define i2s_channel_write(channel, buf, size, done, timeout) ESP_ERR_TIMEOUT
+int i2s_channel_read(void *, void *, size_t, size_t *, unsigned);
+int i2s_channel_write(void *, const void *, size_t, size_t *, unsigned);

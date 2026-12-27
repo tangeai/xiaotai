@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: MIT
-/* ESP-IDF: shared ES8311 and AW88298/ES7210 audio transport. Codecs use
- * Espressif's esp_codec_dev (I2C control on the shared bus);
- * the samples go straight through the I2S channels with bounded waits. The
- * channels report DMA queue overflows (capture not read in time, playback not
- * fed in time) as overruns. With an ES7210 that captures, both chips are
- * driven through their codec interfaces directly (no esp_codec_dev device):
- * its data interface would set the playback slots back to 16 bits and the two
- * directions would no longer share the bit clock. */
+/* Board audio assembly. IDF owns pin routing, I2S setup and AW88298.
+ * Both streams run through the port PCM channel. The shared I2C bus
+ * serializes register access with camera, touch and expander operations. */
+#include "../es8311/es8311.h"
+#include "../es7210/es7210.h"
+#include "i2c_bus_esp.h"
+#include "xiaotai/port/pcm.h"
+#include "xiaotai/port/os.h"
+#include "xiaotai/port/mem.h"
 #include "xiaotai/drivers/audio_es8311.h"
 #include "xiaotai/drivers/audio_aw88298.h"
 
@@ -19,13 +20,13 @@
 #include "driver/i2s_std.h"
 #include "driver/i2s_tdm.h"
 #include "es7210_adc.h"
-#include "es8311_codec.h"
 #include "esp_codec_dev.h"
 #include "esp_codec_dev_defaults.h"
-#include "freertos/FreeRTOS.h"
-#include "freertos/task.h"
-#include "i2c_bus_esp.h"
-#include "xiaotai/port/mem.h"
+
+/* Existing ESP-IDF assembly entry points. Only the platform glue binds
+ * native channels, the audio path consumes the public PCM vtable. */
+extern const xiaotai_chip_cap_t *xiaotai_chip_query(uint32_t id);
+extern int bus_route_pcm(uint32_t mode, void *channel, uint32_t rate_hz, uint32_t channels);
 
 #define AUDIO_LOG_TAG "audio_codec"
 #define CODEC_I2C_TIMEOUT_MS 100
@@ -38,7 +39,7 @@
 #define ADC_REF_MIC ES7210_SEL_MIC3
 #define ADC_REF_GAIN_DB 0.0f
 
-/* Serialized audio_codec_ctrl_if_t embedded directly in es8311_t (zero heap
+/* Serialized audio_codec_ctrl_if_t embedded directly in audio_pair_t (zero heap
  * allocation) and backed by xiaotai_i2c_bus_esp_*: guarantees every
  * ES8311/ES7210 add_device, register transfer, and rm_device shares the same
  * per-bus mutex with touch/expander/camera and retains/retries any failed
@@ -61,10 +62,15 @@ typedef struct {
     i2s_chan_handle_t tx, rx;
     locked_i2c_ctrl_t ctrl_storage, adc_ctrl_storage;
     const audio_codec_ctrl_if_t *ctrl, *adc_ctrl;
-    const audio_codec_gpio_if_t *gpio;
     const audio_codec_if_t *codec, *adc;
-    const audio_codec_data_if_t *data;
-    esp_codec_dev_handle_t device;
+    es8311_t dac;
+    es7210_t capture;
+    const xiaotai_pcm_ops_t *pcm;
+    xiaotai_stream_t *playback, *record;
+    xiaotai_loan_t *loan;
+    const uint8_t *samples;
+    uint32_t available;
+    bool tx_bound, rx_bound;
     bool input_open, output_open, running;
     bool codec_needs_stop, adc_needs_stop;
     bool rx_first_read;
@@ -77,7 +83,7 @@ typedef struct {
     xiaotai_err_t last_error;
     volatile uint32_t rx_overruns, tx_underruns;
     uint32_t rx_errors, tx_errors, opens;
-} es8311_t;
+} audio_pair_t;
 
 static xiaotai_err_t from_esp(esp_err_t err)
 {
@@ -94,18 +100,18 @@ static xiaotai_err_t from_esp(esp_err_t err)
 static IRAM_ATTR bool on_rx_overflow(i2s_chan_handle_t handle, i2s_event_data_t *event, void *ctx)
 {
     (void)handle; (void)event;
-    ++((es8311_t *)ctx)->rx_overruns;
+    ++((audio_pair_t *)ctx)->rx_overruns;
     return false;
 }
 
 static IRAM_ATTR bool on_tx_overflow(i2s_chan_handle_t handle, i2s_event_data_t *event, void *ctx)
 {
     (void)handle; (void)event;
-    ++((es8311_t *)ctx)->tx_underruns;
+    ++((audio_pair_t *)ctx)->tx_underruns;
     return false;
 }
 
-static xiaotai_err_t set_amp(es8311_t *a, bool on)
+static xiaotai_err_t set_amp(audio_pair_t *a, bool on)
 {
     xiaotai_err_t err = XIAOTAI_OK;
     if (a->aw88298) {
@@ -130,7 +136,7 @@ static bool uses_adc_list(const xiaotai_audio_es8311_config_t *c) { return c->ad
 
 static bool has_adc(const xiaotai_audio_es8311_config_t *c) { return c->adc_address != 0u || uses_adc_list(c); }
 
-static uint8_t capture_slots(const es8311_t *a) { return has_adc(&a->config) ? ADC_SLOTS : 2U; }
+static uint8_t capture_slots(const audio_pair_t *a) { return has_adc(&a->config) ? ADC_SLOTS : 2U; }
 
 /* Physical TDM4 wire order on ES7210 is MIC1, MIC3, MIC2, MIC4. */
 static int slot_to_es7210_mic(uint8_t slot)
@@ -144,23 +150,22 @@ static int slot_to_es7210_mic(uint8_t slot)
     return slot < ADC_SLOTS ? map[slot] : 0;
 }
 
-static int adc_mic_mask(const es8311_t *a)
+static int adc_mic_mask(const audio_pair_t *a)
 {
     if (uses_adc_list(&a->config)) return slot_to_es7210_mic(a->config.mic_slot);
     return ADC_MICS;
 }
 
-static int adc_ref_mask(const es8311_t *a)
+static int adc_ref_mask(const audio_pair_t *a)
 {
     if (uses_adc_list(&a->config)) return slot_to_es7210_mic(a->config.reference_slot);
     return ADC_REF_MIC;
 }
 
-static xiaotai_err_t resolve_adc_address(es8311_t *a, uint8_t *out_addr)
+static xiaotai_err_t resolve_adc_address(audio_pair_t *a)
 {
     const xiaotai_audio_es8311_config_t *c = &a->config;
     if (!uses_adc_list(c)) {
-        *out_addr = c->adc_address;
         a->resolved_adc_address = c->adc_address;
         return XIAOTAI_OK;
     }
@@ -169,7 +174,6 @@ static xiaotai_err_t resolve_adc_address(es8311_t *a, uint8_t *out_addr)
         const uint8_t addr = c->adc_addresses[i];
         const xiaotai_err_t probe_err = xiaotai_i2c_bus_probe(c->bus, addr);
         if (probe_err == XIAOTAI_OK) {
-            *out_addr = addr;
             a->resolved_adc_address = addr;
             return XIAOTAI_OK;
         }
@@ -342,42 +346,98 @@ static xiaotai_err_t aw_shared_clock(const audio_codec_ctrl_if_t *ctrl)
     return memcmp(value, actual, sizeof(value)) ? XIAOTAI_ERR_INVALID_RESPONSE : XIAOTAI_OK;
 }
 
-/* Both chips through their codec interfaces: the ES7210 captures all four inputs. */
-static xiaotai_err_t start_codecs_direct(es8311_t *a)
+/* Borrow an already serialized device at its configured bus speed. */
+static int transfer(xiaotai_i2c_t *handle, uint32_t address, const uint8_t *tx, uint32_t n,
+                    uint8_t *rx, uint32_t count, uint32_t ms)
+{
+    locked_i2c_ctrl_t *c = (locked_i2c_ctrl_t *)handle;
+    if (!c->dev || address != (c->addr >> 1)) return XIAOTAI_ERR_INVALID_ARG;
+    int timeout = ms < CODEC_I2C_TIMEOUT_MS ? (int)ms : CODEC_I2C_TIMEOUT_MS;
+    return count ? xiaotai_i2c_bus_esp_transmit_receive(c->bus, c->dev, tx, n, rx, count, timeout)
+                 : xiaotai_i2c_bus_esp_transmit(c->bus, c->dev, tx, n, timeout);
+}
+
+static const xiaotai_chip_cap_t *query(uint32_t id)
+{
+    static const xiaotai_i2c_ops_t ops = {.transfer = transfer};
+    static const xiaotai_chip_cap_t cap = {
+        .struct_size = sizeof(cap), .id = XIAOTAI_CHIP_I2C, .major = XIAOTAI_I2C_API_VERSION_MAJOR,
+        .limit = 2, .ops_size = sizeof(ops), .ops = &ops,
+    };
+    return id == XIAOTAI_CHIP_I2C ? &cap : NULL;
+}
+
+static void gains(const audio_pair_t *a, int db, int values[4])
+{
+    const int mics = adc_mic_mask(a);
+    for (int i = 0; i < 4; ++i) values[i] = (mics & (1 << i)) ? 2 * (db / 3 * 3) : 0;
+}
+
+/* The public AW88298 factory also supports non-board rates (e.g. 8 kHz).
+ * The portable ES7210 clock table only covers the generated 16 kHz profile. */
+static int other_rate_adc(audio_pair_t *a)
 {
     const xiaotai_audio_es8311_config_t *c = &a->config;
-    uint8_t adc_addr = 0u;
-    xiaotai_err_t err = resolve_adc_address(a, &adc_addr);
-    if (err != XIAOTAI_OK) return err;
-    a->adc_ctrl = locked_i2c_ctrl_init(&a->adc_ctrl_storage, c->bus, (uint8_t)(adc_addr << 1), c->i2c_hz);
-    if (!a->adc_ctrl) return XIAOTAI_ERR_NO_MEM;
     es7210_codec_cfg_t adc = {
         .ctrl_if = a->adc_ctrl, .mic_selected = ES7210_SEL_MIC1 | ES7210_SEL_MIC2 | ES7210_SEL_MIC3 | ES7210_SEL_MIC4,
         .mclk_src = ES7210_MCLK_FROM_PAD, .mclk_div = c->mclk_multiple,
     };
     a->adc = es7210_codec_new(&adc);
     if (!a->adc) return XIAOTAI_FAIL;
-    esp_codec_dev_sample_info_t out = {.bits_per_sample = 16, .channel = 2, .sample_rate = c->rate_hz,
-                                       .mclk_multiple = c->mclk_multiple};
-    esp_codec_dev_sample_info_t in = out;
-    in.channel = ADC_SLOTS;
-    err = from_codec(a->codec->mute(a->codec, true));
-    if (err == XIAOTAI_OK) a->ctrl_storage.hold_aw_power = false;
-    if (err == XIAOTAI_OK) err = from_codec(a->codec->set_fs(a->codec, &out));
-    if (err == XIAOTAI_OK) {
-        a->codec_needs_stop = true;
-        err = from_codec(a->codec->enable(a->codec, true));
-    }
-    if (err == XIAOTAI_OK && !a->aw88298) err = from_codec(a->codec->mute(a->codec, false));
-    if (err == XIAOTAI_OK) err = from_codec(a->adc->set_fs(a->adc, &in));
-    if (err == XIAOTAI_OK) {
+    esp_codec_dev_sample_info_t in = {.bits_per_sample = 16, .channel = ADC_SLOTS, .sample_rate = c->rate_hz,
+                                      .mclk_multiple = c->mclk_multiple};
+    int err = from_codec(a->adc->set_fs(a->adc, &in));
+    if (!err) {
         a->adc_needs_stop = true;
         err = from_codec(a->adc->enable(a->adc, true));
     }
-    if (err == XIAOTAI_OK) err = from_codec(a->adc->set_mic_channel_gain(a->adc, adc_mic_mask(a), (float)c->mic_gain_db));
-    if (err == XIAOTAI_OK) err = from_codec(a->adc->set_mic_channel_gain(a->adc, adc_ref_mask(a), ADC_REF_GAIN_DB));
-    if (err == XIAOTAI_OK && a->aw88298) err = aw_shared_clock(a->ctrl);
+    if (!err) err = from_codec(a->adc->set_mic_channel_gain(a->adc, adc_mic_mask(a), (float)c->mic_gain_db));
+    if (!err) err = from_codec(a->adc->set_mic_channel_gain(a->adc, adc_ref_mask(a), ADC_REF_GAIN_DB));
     return err;
+}
+
+static int start_adc(audio_pair_t *a)
+{
+    const xiaotai_audio_es8311_config_t *c = &a->config;
+    int err = resolve_adc_address(a);
+    if (err) return err;
+    const uint8_t address = a->resolved_adc_address;
+    a->adc_ctrl = locked_i2c_ctrl_init(&a->adc_ctrl_storage, c->bus, (uint8_t)(address << 1), c->i2c_hz);
+    if (!a->adc_ctrl) return XIAOTAI_ERR_NO_MEM;
+    if (c->rate_hz != 16000) return other_rate_adc(a);
+    es7210_config_t adc = {
+        .address = address, .rate_hz = c->rate_hz, .mclk_hz = c->rate_hz * c->mclk_multiple,
+        .sclk_hz = c->rate_hz * 64, .bits = 16, .format = ES7210_TDM_I2S,
+        .mask = adc_mic_mask(a) | adc_ref_mask(a),
+    };
+    gains(a, c->mic_gain_db, adc.gain_half_db);
+    err = es7210_driver.open(&a->capture, query, (xiaotai_i2c_t *)&a->adc_ctrl_storage, &adc, UINT32_MAX);
+    return err ? err : es7210_mute(&a->capture, false, UINT32_MAX);
+}
+
+static int start_output(audio_pair_t *a)
+{
+    const xiaotai_audio_es8311_config_t *c = &a->config;
+    if (a->aw88298) {
+        esp_codec_dev_sample_info_t out = {.bits_per_sample = 16, .channel = 2, .sample_rate = c->rate_hz,
+                                           .mclk_multiple = c->mclk_multiple};
+        int err = from_codec(a->codec->mute(a->codec, true));
+        if (err) return err;
+        a->ctrl_storage.hold_aw_power = false;
+        err = from_codec(a->codec->set_fs(a->codec, &out));
+        if (err) return err;
+        a->codec_needs_stop = true;
+        return from_codec(a->codec->enable(a->codec, true));
+    }
+    const es8311_config_t dac = {
+        .address = c->address ? c->address : 0x18, .rate_hz = c->rate_hz,
+        .external_mclk_hz = c->rate_hz * c->mclk_multiple, .bits = 16, .format = ES8311_PHILIPS,
+        .mode = has_adc(c) ? ES8311_DAC : ES8311_BOTH, .settle_ms = 10,
+    };
+    int err = es8311_driver.open(&a->dac, query, (xiaotai_i2c_t *)&a->ctrl_storage, &dac, UINT32_MAX);
+    if (!err && !has_adc(c)) err = es8311_gain(&a->dac, c->mic_gain_db / 6 * 6, UINT32_MAX);
+    if (!err && !has_adc(c)) err = es8311_adc_mute(&a->dac, false, UINT32_MAX);
+    return err ? err : es8311_dac_mute(&a->dac, false, UINT32_MAX);
 }
 
 static xiaotai_err_t first_error(xiaotai_err_t first, xiaotai_err_t next)
@@ -393,32 +453,74 @@ static xiaotai_err_t stop_codec(const audio_codec_if_t *codec, bool *needs_stop)
     return XIAOTAI_OK;
 }
 
-static xiaotai_err_t release_channel(i2s_chan_handle_t *channel)
+static int open_pcm(audio_pair_t *a, bool rx)
 {
-    if (!*channel) return XIAOTAI_OK;
-    /* Device close may already have stopped one or both channels. A partial
-     * start can also leave a channel allocated but never enabled. */
-    i2s_chan_info_t info = {0};
-    esp_err_t err = i2s_channel_get_info(*channel, &info);
-    if (err == ESP_OK && info.is_enabled) err = i2s_channel_disable(*channel);
-    if (err == ESP_OK) err = i2s_del_channel(*channel);
-    if (err == ESP_OK) *channel = NULL;
+    const xiaotai_stream_config_t cfg = {
+        .struct_size = sizeof(cfg), .mode = rx ? XIAOTAI_PCM_CAPTURE : XIAOTAI_PCM_PLAYBACK,
+        .format = XIAOTAI_FORMAT_S16LE, .rate_hz = a->config.rate_hz, .channels = rx ? capture_slots(a) : 2,
+    };
+    bool *bound = rx ? &a->rx_bound : &a->tx_bound;
+    if (!*bound) {
+        int err = bus_route_pcm(cfg.mode, rx ? a->rx : a->tx, cfg.rate_hz, cfg.channels);
+        if (err) return err;
+        *bound = true;
+    }
+    uint32_t alignment;
+    return a->pcm->open(&cfg, rx ? &a->record : &a->playback, &alignment);
+}
+
+static int release_samples(audio_pair_t *a)
+{
+    if (a->loan) {
+        int err = a->pcm->release(a->loan);
+        if (err) return err;
+        a->loan = NULL;
+        a->available = 0;
+    }
+    return 0;
+}
+
+static int close_capture(audio_pair_t *a)
+{
+    int release = release_samples(a);
+    if (release || !a->record) return release;
+    int err = a->pcm->close(a->record, READ_TIMEOUT_MS);
+    if (!err) a->record = NULL;
+    return err;
+}
+
+static int release_channel(audio_pair_t *a, bool rx)
+{
+    i2s_chan_handle_t *channel = rx ? &a->rx : &a->tx;
+    if (!*channel) return 0;
+    bool *bound = rx ? &a->rx_bound : &a->tx_bound;
+    if (rx) {
+        int err = close_capture(a);
+        if (err) return err;
+    } else if (a->playback) {
+        int err = a->pcm->close(a->playback, READ_TIMEOUT_MS);
+        if (err) return err;
+        a->playback = NULL;
+    }
+    if (*bound) {
+        int err = bus_route_pcm(rx ? XIAOTAI_PCM_CAPTURE : XIAOTAI_PCM_PLAYBACK, NULL, 0, 0);
+        if (err) return err;
+        *bound = false;
+    }
+    int err = i2s_del_channel(*channel);
+    if (!err) *channel = NULL;
     return from_esp(err);
 }
 
-static xiaotai_err_t teardown(es8311_t *a)
+static xiaotai_err_t teardown(audio_pair_t *a)
 {
     a->running = false;
     a->rx_first_read = false;
-    /* esp_codec_dev_close does not forward codec->enable errors. Stop
-     * explicitly and keep the control interfaces and clocks for retry. */
-    xiaotai_err_t err = stop_codec(a->adc, &a->adc_needs_stop);
-    err = first_error(err, stop_codec(a->codec, &a->codec_needs_stop));
-    if (err != XIAOTAI_OK) return err;
-    if (a->device) {
-        if (esp_codec_dev_close(a->device) != ESP_CODEC_DEV_OK) return XIAOTAI_FAIL;
-        esp_codec_dev_delete(a->device);
-    }
+    /* Keep clocks and I2C endpoints until both chips are safely stopped. */
+    int err = a->adc ? stop_codec(a->adc, &a->adc_needs_stop) : es7210_close(&a->capture, UINT32_MAX);
+    err = first_error(err, a->aw88298 ? stop_codec(a->codec, &a->codec_needs_stop)
+                                      : es8311_close(&a->dac, UINT32_MAX));
+    if (err) return err;
     /* Unlike I2S delete, the codec interface destructors free even on error. */
     if (a->adc) err = from_codec(audio_codec_delete_codec_if(a->adc));
     if (a->adc_ctrl) {
@@ -429,7 +531,6 @@ static xiaotai_err_t teardown(es8311_t *a)
         }
     }
     if (a->codec) err = first_error(err, from_codec(audio_codec_delete_codec_if(a->codec)));
-    if (a->data) err = first_error(err, from_codec(audio_codec_delete_data_if(a->data)));
     if (a->ctrl) {
         const int rc = locked_ctrl_close(a->ctrl);
         if (rc != ESP_CODEC_DEV_OK) {
@@ -437,20 +538,16 @@ static xiaotai_err_t teardown(es8311_t *a)
             if (a->last_error == XIAOTAI_OK) a->last_error = XIAOTAI_FAIL;
         }
     }
-    if (a->gpio) err = first_error(err, from_codec(audio_codec_delete_gpio_if(a->gpio)));
-    a->device = NULL;
     a->adc = NULL;
     a->adc_ctrl = NULL;
     a->codec = NULL;
-    a->data = NULL;
     a->ctrl = NULL;
-    a->gpio = NULL;
     a->resolved_adc_address = 0u;
-    err = first_error(err, release_channel(&a->rx));
-    return first_error(err, release_channel(&a->tx));
+    err = first_error(err, release_channel(a, true));
+    return first_error(err, release_channel(a, false));
 }
 
-static xiaotai_err_t stop_if_idle(es8311_t *a, xiaotai_err_t first)
+static xiaotai_err_t stop_if_idle(audio_pair_t *a, xiaotai_err_t first)
 {
     if (!a->input_open && !a->output_open)
         first = first_error(first, teardown(a));
@@ -459,7 +556,7 @@ static xiaotai_err_t stop_if_idle(es8311_t *a, xiaotai_err_t first)
 }
 
 /* Starts the codec and both directions; the amplifier stays off. */
-static xiaotai_err_t start(es8311_t *a)
+static xiaotai_err_t start(audio_pair_t *a)
 {
     if (a->running) return XIAOTAI_OK;
     if (a->tx || a->rx) {
@@ -516,23 +613,12 @@ static xiaotai_err_t start(es8311_t *a)
         err = i2s_channel_register_event_callback(a->rx, &rx_events, a);
         if (err == ESP_OK) err = i2s_channel_register_event_callback(a->tx, &tx_events, a);
     }
-    /* esp_codec_dev_open() stops both channels before it sets the format and
-     * starts them again; running channels keep that stop valid. In TDM4 direct
-     * mode, defer RX enable until ES7210 finishes its soft resets, format,
-     * gain setup, and settle delay so RX DMA locks cleanly to the TDM frame. */
-    if (err == ESP_OK) err = i2s_channel_enable(a->tx);
-    if (err == ESP_OK && !tdm_adc) {
-        a->rx_open_overruns = a->rx_overruns;
-        err = i2s_channel_enable(a->rx);
-    }
-    xiaotai_err_t result = from_esp(err);
-    if (result == XIAOTAI_OK) {
-        audio_codec_i2s_cfg_t i2s = {.port = (uint8_t)c->i2s_port, .rx_handle = a->rx, .tx_handle = a->tx};
-        const uint8_t codec_addr = (uint8_t)((c->address ? c->address : ES8311_CODEC_DEFAULT_ADDR >> 1) << 1);
-        if (!tdm_adc) a->data = audio_codec_new_i2s_data(&i2s);
-        a->ctrl = locked_i2c_ctrl_init(&a->ctrl_storage, c->bus, codec_addr, c->i2c_hz);
-        if (!a->aw88298) a->gpio = audio_codec_new_gpio();
-        if ((!tdm_adc && !a->data) || !a->ctrl || (!a->aw88298 && !a->gpio)) result = XIAOTAI_ERR_NO_MEM;
+    int result = from_esp(err);
+    if (!result) result = open_pcm(a, false);
+    if (!result) {
+        const uint8_t address = c->address ? c->address : 0x18;
+        a->ctrl = locked_i2c_ctrl_init(&a->ctrl_storage, c->bus, (uint8_t)(address << 1), c->i2c_hz);
+        if (!a->ctrl) result = XIAOTAI_ERR_NO_MEM;
     }
     if (result == XIAOTAI_OK && a->aw88298) {
 #ifdef CONFIG_CODEC_AW88298_SUPPORT
@@ -545,36 +631,14 @@ static xiaotai_err_t start(es8311_t *a)
 #else
         result = XIAOTAI_ERR_NOT_SUPPORTED;
 #endif
-    } else if (result == XIAOTAI_OK) {
-        es8311_codec_cfg_t codec = {
-            .ctrl_if = a->ctrl, .gpio_if = a->gpio, .pa_pin = -1,
-            .codec_mode = tdm_adc ? ESP_CODEC_DEV_WORK_MODE_DAC : ESP_CODEC_DEV_WORK_MODE_BOTH,
-            .use_mclk = true, .mclk_div = c->mclk_multiple, .no_dac_ref = false,
-            .hw_gain = {.pa_voltage = 5.0f, .codec_dac_voltage = 3.3f},
-        };
-        a->codec = es8311_codec_new(&codec);
-        if (!a->codec) result = XIAOTAI_FAIL;
     }
-    if (result == XIAOTAI_OK && tdm_adc) {
-        result = start_codecs_direct(a);
-        if (result == XIAOTAI_OK) {
-            vTaskDelay(pdMS_TO_TICKS(ADC_SETTLE_MS));
-            a->rx_open_overruns = a->rx_overruns;
-            result = from_esp(i2s_channel_enable(a->rx));
-        }
-    } else if (result == XIAOTAI_OK) {
-        esp_codec_dev_cfg_t dev = {.dev_type = ESP_CODEC_DEV_TYPE_IN_OUT, .codec_if = a->codec, .data_if = a->data};
-        a->device = esp_codec_dev_new(&dev);
-        if (!a->device) result = XIAOTAI_ERR_NO_MEM;
-    }
-    if (result == XIAOTAI_OK && a->device) {
-        esp_codec_dev_sample_info_t fs = {
-            .bits_per_sample = 16, .channel = 2, .sample_rate = c->rate_hz, .mclk_multiple = c->mclk_multiple,
-        };
-        a->codec_needs_stop = true;
-        if (esp_codec_dev_open(a->device, &fs) != ESP_CODEC_DEV_OK ||
-            esp_codec_dev_set_in_gain(a->device, (float)c->mic_gain_db) != ESP_CODEC_DEV_OK)
-            result = XIAOTAI_FAIL;
+    if (!result) result = start_output(a);
+    if (!result && tdm_adc) result = start_adc(a);
+    if (!result && a->aw88298) result = aw_shared_clock(a->ctrl);
+    if (!result) {
+        if (tdm_adc) xiaotai_delay_ms(ADC_SETTLE_MS);
+        a->rx_open_overruns = a->rx_overruns;
+        result = open_pcm(a, true);
     }
     a->last_error = result;
     if (result != XIAOTAI_OK) return stop_if_idle(a, result);
@@ -587,7 +651,7 @@ static xiaotai_err_t start(es8311_t *a)
 
 static xiaotai_err_t input_open(void *self)
 {
-    es8311_t *a = self;
+    audio_pair_t *a = self;
     const xiaotai_err_t err = start(a);
     if (err == XIAOTAI_OK) {
         if (!a->input_open) a->rx_first_read = has_adc(&a->config);
@@ -598,7 +662,7 @@ static xiaotai_err_t input_open(void *self)
 
 static xiaotai_err_t input_read(void *self, void *data, size_t capacity, size_t *size)
 {
-    es8311_t *a = self;
+    audio_pair_t *a = self;
     if (size) *size = 0;
     if (!a->input_open) return XIAOTAI_ERR_INVALID_STATE;
     if (!data || !size || !capacity || capacity % (capture_slots(a) * sizeof(int16_t))) return XIAOTAI_ERR_INVALID_ARG;
@@ -607,28 +671,42 @@ static xiaotai_err_t input_read(void *self, void *data, size_t capacity, size_t 
         /* If RX DMA overflowed during PA power-up or camera startup before the
          * first read, cycle RX alone (keeping TX clocks continuous) so capture
          * begins on a clean descriptor ring synced to the settled TDM4 stream. */
-        if (a->rx_overruns != a->rx_open_overruns) {
-            esp_err_t rerr = i2s_channel_disable(a->rx);
-            if (rerr == ESP_OK) {
+        if (!a->record || a->rx_overruns != a->rx_open_overruns) {
+            int err = close_capture(a);
+            if (!err) {
                 a->rx_open_overruns = a->rx_overruns;
-                rerr = i2s_channel_enable(a->rx);
+                err = open_pcm(a, true);
             }
-            if (rerr != ESP_OK) {
+            if (err) {
+                a->rx_first_read = true;
                 ++a->rx_errors;
-                a->last_error = from_esp(rerr);
-                return a->last_error;
+                a->last_error = err;
+                return err;
             }
         }
     }
+    /* A port loan may span several caller blocks. Hold the unconsumed tail
+     * until the next read, releasing it before a restart or final close. */
     size_t done = 0;
     while (done < capacity) {
-        size_t got = 0;
-        const esp_err_t err = i2s_channel_read(a->rx, (uint8_t *)data + done, capacity - done, &got, READ_TIMEOUT_MS);
-        done += got;
-        if (err == ESP_ERR_TIMEOUT && !got) return XIAOTAI_ERR_TIMEOUT;
-        if (err != ESP_OK && err != ESP_ERR_TIMEOUT) {
-            ++a->rx_errors;
-            return from_esp(err);
+        if (!a->loan) {
+            xiaotai_buffer_t b = {.struct_size = sizeof(b)};
+            int err = a->pcm->acquire(a->record, &a->loan, &a->samples, &b, READ_TIMEOUT_MS);
+            if (err) {
+                if (err != XIAOTAI_ERR_TIMEOUT) ++a->rx_errors;
+                return err;
+            }
+            a->available = b.bytes;
+        }
+        size_t n = capacity - done;
+        if (n > a->available) n = a->available;
+        memcpy((uint8_t *)data + done, a->samples, n);
+        done += n;
+        a->samples += n;
+        a->available -= n;
+        if (!a->available) {
+            int err = release_samples(a);
+            if (err) return err;
         }
     }
     *size = done;
@@ -637,40 +715,48 @@ static xiaotai_err_t input_read(void *self, void *data, size_t capacity, size_t 
 
 static xiaotai_err_t input_close(void *self)
 {
-    es8311_t *a = self;
+    audio_pair_t *a = self;
     a->input_open = false;
     a->rx_first_read = false;
     a->rx_open_overruns = a->rx_overruns;
     /* A failed mute can outlive teardown. Never touch an unopened amplifier. */
-    xiaotai_err_t err = XIAOTAI_OK;
-    if (!a->output_open && !a->amp_known && a->opens > 0u) err = set_amp(a, false);
+    xiaotai_err_t err = release_samples(a);
+    if (!a->output_open && !a->amp_known && a->opens > 0u) err = first_error(err, set_amp(a, false));
     return stop_if_idle(a, err);
 }
 
 static xiaotai_err_t input_set_gain(void *self, int8_t gain_db)
 {
-    es8311_t *a = self;
+    audio_pair_t *a = self;
     if (gain_db < 0 || gain_db > GAIN_MAX_DB) return XIAOTAI_ERR_INVALID_ARG;
+    if (a->running) {
+        int err;
+        if (a->adc) err = from_codec(a->adc->set_mic_channel_gain(a->adc, adc_mic_mask(a), (float)gain_db));
+        else if (has_adc(&a->config)) {
+            int values[4];
+            gains(a, gain_db, values);
+            err = es7210_gain(&a->capture, values, UINT32_MAX);
+        } else err = es8311_gain(&a->dac, gain_db / 6 * 6, UINT32_MAX);
+        if (err) return err;
+    }
     a->config.mic_gain_db = gain_db;
     a->input.info.gain_db = gain_db;
-    if (!a->running) return XIAOTAI_OK;
-    if (!a->device) return from_codec(a->adc->set_mic_channel_gain(a->adc, adc_mic_mask(a), (float)gain_db));
-    return esp_codec_dev_set_in_gain(a->device, (float)gain_db) == ESP_CODEC_DEV_OK ? XIAOTAI_OK : XIAOTAI_FAIL;
+    return XIAOTAI_OK;
 }
 
 static void input_stats(void *self, xiaotai_audio_stats_t *stats)
 {
-    const es8311_t *a = self;
+    const audio_pair_t *a = self;
     if (stats) *stats = (xiaotai_audio_stats_t){.overruns = a->rx_overruns, .errors = a->rx_errors};
 }
 
 /* ---- playback ---- */
 
-static es8311_t *of_output(void *self) { return self; }
+static audio_pair_t *of_output(void *self) { return self; }
 
 static xiaotai_err_t output_open(void *self)
 {
-    es8311_t *a = of_output(self);
+    audio_pair_t *a = of_output(self);
     xiaotai_err_t err = start(a);
     /* Capture can keep the device running after a failed amplifier shutdown.
      * In that case start() did not confirm the amplifier is off. */
@@ -682,30 +768,37 @@ static xiaotai_err_t output_open(void *self)
 
 static xiaotai_err_t output_write(void *self, void *data, size_t size)
 {
-    es8311_t *a = of_output(self);
+    audio_pair_t *a = of_output(self);
     if (!a->output_open) return XIAOTAI_ERR_INVALID_STATE;
     if (!data || !size || size % 4u || size / 4u > a->output.info.max_write_frames) return XIAOTAI_ERR_INVALID_ARG;
-    size_t written = 0;
-    const esp_err_t err = i2s_channel_write(a->tx, data, size, &written, READ_TIMEOUT_MS);
-    if (err != ESP_OK || written != size) {
-        ++a->tx_errors;
-        return err == ESP_OK ? XIAOTAI_ERR_TIMEOUT : from_esp(err);
+    const xiaotai_buffer_t b = {.struct_size = sizeof(b), .capacity = size, .bytes = size};
+    xiaotai_job_t *job;
+    int err = a->pcm->submit(a->playback, data, &b, NULL, NULL, 0, &job);
+    if (!err) {
+        int result;
+        uint32_t produced;
+        err = a->pcm->wait(job, READ_TIMEOUT_MS, &result, &produced);
+        if (err) a->pcm->cancel(job, 0);
+        else err = result;
     }
-    return XIAOTAI_OK;
+    if (err) ++a->tx_errors;
+    return err;
 }
 
 static xiaotai_err_t output_set_volume(void *self, uint8_t percent)
 {
-    es8311_t *a = of_output(self);
+    audio_pair_t *a = of_output(self);
     if (percent > 100) return XIAOTAI_ERR_INVALID_ARG;
     if (!a->running) return XIAOTAI_ERR_INVALID_STATE;
-    if (!a->device) return from_codec(a->codec->set_vol(a->codec, percent ? ((float)percent - 100.0f) * 0.5f : -96.0f));
-    return esp_codec_dev_set_out_vol(a->device, percent) == ESP_CODEC_DEV_OK ? XIAOTAI_OK : XIAOTAI_FAIL;
+    if (a->aw88298)
+        return from_codec(a->codec->set_vol(a->codec, percent ? ((float)percent - 100.0f) * 0.5f : -96.0f));
+    /* Preserve 0.5 dB steps and 5 V PA / 3.3 V DAC compensation (+3.6 dB). */
+    return es8311_volume(&a->dac, percent ? (int)percent - 100 + 7 : -191, UINT32_MAX);
 }
 
 static xiaotai_err_t output_set_muted(void *self, bool muted)
 {
-    es8311_t *a = of_output(self);
+    audio_pair_t *a = of_output(self);
     if (!a->running) return XIAOTAI_ERR_INVALID_STATE;
     if (a->aw88298) {
         if (!a->output_open) return XIAOTAI_ERR_INVALID_STATE;
@@ -722,31 +815,30 @@ static xiaotai_err_t output_set_muted(void *self, bool muted)
         a->muted = muted;
         return XIAOTAI_OK;
     }
-    if (!a->device) return from_codec(a->codec->mute(a->codec, muted));
-    return esp_codec_dev_set_out_mute(a->device, muted) == ESP_CODEC_DEV_OK ? XIAOTAI_OK : XIAOTAI_FAIL;
+    return es8311_dac_mute(&a->dac, muted, UINT32_MAX);
 }
 
 static xiaotai_err_t output_set_enabled(void *self, bool enabled)
 {
-    es8311_t *a = of_output(self);
+    audio_pair_t *a = of_output(self);
     if (!a->output_open) return XIAOTAI_ERR_INVALID_STATE;
     if (a->amp_known && enabled == a->amp_on) return XIAOTAI_OK;
     const xiaotai_err_t err = set_amp(a, enabled);
     if (err != XIAOTAI_OK) return err;
     if (enabled && a->config.amp_enable_ms && (a->config.amp_pin >= 0 || a->config.amp))
-        vTaskDelay(pdMS_TO_TICKS(a->config.amp_enable_ms));
+        xiaotai_delay_ms(a->config.amp_enable_ms);
     return XIAOTAI_OK;
 }
 
 static size_t output_flush_frames(void *self)
 {
-    const es8311_t *a = of_output(self);
+    const audio_pair_t *a = of_output(self);
     return (size_t)a->config.dma_descriptors * a->config.dma_frames + a->config.dma_frames;
 }
 
 static xiaotai_err_t output_close(void *self)
 {
-    es8311_t *a = of_output(self);
+    audio_pair_t *a = of_output(self);
     xiaotai_err_t err = XIAOTAI_OK;
     if (a->output_open || !a->amp_known || a->amp_on) err = set_amp(a, false);
     a->output_open = false;
@@ -755,7 +847,7 @@ static xiaotai_err_t output_close(void *self)
 
 static void output_stats(void *self, xiaotai_audio_stats_t *stats)
 {
-    const es8311_t *a = of_output(self);
+    const audio_pair_t *a = of_output(self);
     if (stats) *stats = (xiaotai_audio_stats_t){.overruns = a->tx_underruns, .errors = a->tx_errors};
 }
 
@@ -765,6 +857,12 @@ static xiaotai_err_t create_pair(const xiaotai_audio_es8311_config_t *config, bo
     if (!config || !config->bus || !input || !output || !config->rate_hz || !config->group ||
         config->mic_gain_db < 0 || config->mic_gain_db > GAIN_MAX_DB || config->address > 0x7f ||
         config->adc_address > 0x7f || config->adc_address_count > 4u)
+        return XIAOTAI_ERR_INVALID_ARG;
+    const uint32_t hz = config->i2c_hz ? config->i2c_hz : xiaotai_i2c_bus_hz(config->bus);
+    if (!hz || hz > 400000 || (!aw88298 && config->rate_hz != 16000) ||
+        (config->rate_hz == 16000 && config->mclk_multiple && config->mclk_multiple != 256) ||
+        (!aw88298 && config->address && config->address != 0x18 && config->address != 0x19) ||
+        (config->adc_address && (config->adc_address < 0x40 || config->adc_address > 0x43)))
         return XIAOTAI_ERR_INVALID_ARG;
     if (config->adc_address_count > 0u) {
         if (config->adc_address != 0u ||
@@ -784,8 +882,18 @@ static xiaotai_err_t create_pair(const xiaotai_audio_es8311_config_t *config, bo
 #ifndef CONFIG_CODEC_AW88298_SUPPORT
     if (aw88298) return XIAOTAI_ERR_NOT_SUPPORTED;
 #endif
-    es8311_t *a = xiaotai_mem_calloc(XIAOTAI_MEM_INTERNAL, 1, sizeof(*a));
+    const xiaotai_chip_cap_t *cap = xiaotai_chip_query(XIAOTAI_CHIP_PCM);
+    const uint32_t duplex = XIAOTAI_PCM_CAPTURE | XIAOTAI_PCM_PLAYBACK;
+    if (!cap || cap->struct_size < sizeof(*cap) || cap->id != XIAOTAI_CHIP_PCM ||
+        cap->major != XIAOTAI_PCM_API_VERSION_MAJOR || (cap->features & duplex) != duplex ||
+        cap->limit < 4 || !cap->ops || cap->ops_size < sizeof(xiaotai_pcm_ops_t))
+        return XIAOTAI_ERR_NOT_SUPPORTED;
+    const xiaotai_pcm_ops_t *pcm = cap->ops;
+    if (!pcm->open || !pcm->acquire || !pcm->release || !pcm->submit || !pcm->wait || !pcm->cancel || !pcm->close)
+        return XIAOTAI_ERR_NOT_SUPPORTED;
+    audio_pair_t *a = xiaotai_mem_calloc(XIAOTAI_MEM_INTERNAL, 1, sizeof(*a));
     if (!a) return XIAOTAI_ERR_NO_MEM;
+    a->pcm = pcm;
     a->config = *config;
     a->aw88298 = aw88298;
     a->amp_gain_db = amp_gain_db;
@@ -806,7 +914,7 @@ static xiaotai_err_t create_pair(const xiaotai_audio_es8311_config_t *config, bo
         .desc = {.encoding = XIAOTAI_CODEC_PCM16, .rate_hz = config->rate_hz, .channels = 2,
                  .roles = {XIAOTAI_CHANNEL_LEFT, XIAOTAI_CHANNEL_RIGHT}},
         .info = {.latency_ms = (uint16_t)((uint32_t)a->config.dma_descriptors * block * 1000u / config->rate_hz),
-                 .enable_ms = config->amp_enable_ms, .max_write_frames = block, .group = config->group,
+                 .enable_ms = config->amp_enable_ms, .max_write_frames = block > cap->limit / 4 ? cap->limit / 4 : block, .group = config->group,
                  .flags = XIAOTAI_AUDIO_OUTPUT_PACED},
         .open = output_open, .write = output_write, .set_volume = output_set_volume,
         .set_muted = output_set_muted, .set_enabled = output_set_enabled, .flush_frames = output_flush_frames,
@@ -857,7 +965,7 @@ xiaotai_err_t xiaotai_audio_aw88298_create(const xiaotai_audio_aw88298_config_t 
 static void report_pair(const xiaotai_audio_input_t *input, xiaotai_hal_write_fn_t write, void *ctx)
 {
     if (!input || !write) return;
-    const es8311_t *a = input->self;
+    const audio_pair_t *a = input->self;
     char line[224], adc[32] = "";
     if (a->config.adc_address)
         snprintf(adc, sizeof(adc), " + es7210 at 0x%02x", (unsigned)a->config.adc_address);
@@ -868,7 +976,7 @@ static void report_pair(const xiaotai_audio_input_t *input, xiaotai_hal_write_fn
     snprintf(line, sizeof(line), "audio %s at 0x%02x%s, i2s%d %u Hz x%u: %s (opens %u, last 0x%x), "
              "capture overruns %u errors %u, playback underruns %u errors %u",
              a->aw88298 ? "aw88298" : "es8311",
-             (unsigned)(a->config.address ? a->config.address : ES8311_CODEC_DEFAULT_ADDR >> 1), adc,
+             (unsigned)(a->config.address ? a->config.address : 0x18), adc,
              a->config.i2s_port, (unsigned)a->config.rate_hz, (unsigned)capture_slots(a),
              a->running ? "running" : (a->tx || a->rx) ? "cleanup pending" : "stopped", (unsigned)a->opens,
              (unsigned)a->last_error, (unsigned)a->rx_overruns, (unsigned)a->rx_errors,

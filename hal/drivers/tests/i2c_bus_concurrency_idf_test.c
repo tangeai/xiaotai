@@ -13,7 +13,7 @@
  *    codec open/control/close (rm_device), and bus probing on I2C0 never
  *    overlap and produce zero Wrong I2C status errors and zero deadlocks.
  * 3. Independent I2C buses serialize per-bus without cross-bus interference,
- *    covering the ES8311-only esp_codec_dev path used by other 3.0 boards.
+ *    covering the ES8311-only PCM path used by other 3.0 boards.
  * 4. i2c_master_bus_rm_device() failures are logged and surfaced, never
  *    silently swallowed. */
 #define _POSIX_C_SOURCE 200809L
@@ -35,7 +35,6 @@
 #include "driver/ledc.h"
 #include "driver/spi_master.h"
 #include "es7210_adc.h"
-#include "es8311_codec.h"
 #include "esp_codec_dev.h"
 #include "esp_codec_dev_defaults.h"
 #include "esp_lcd_panel_dev.h"
@@ -205,212 +204,18 @@ esp_err_t i2c_master_transmit_receive(i2c_master_dev_handle_t handle, const uint
     bus_enter(dev->bus, true);
     tiny_pause_us(50);
     memset(rx, 0, rx_size);
+    if (tx_size == 1 && rx_size == 1) {
+        if (dev->address == 0x41) *rx = *tx == 0x3d ? 0x72 : *tx == 0x3e ? 0x10 : 0;
+        if (dev->address == 0x18 || dev->address == 0x19)
+            *rx = *tx == 0xfd ? 0x83 : *tx == 0xfe ? 0x11 : 0;
+    }
     bus_leave(dev->bus, true);
     return ESP_OK;
 }
 
-/* ---------------- faithful esp_codec_dev simulator ---------------- */
-
-typedef struct {
-    audio_codec_ctrl_if_t base;
-    i2c_master_dev_handle_t dev;
-    uint8_t port;
-    uint8_t addr;
-    bool is_open;
-} sim_unlocked_i2c_ctrl_t;
-
-static bool sim_ctrl_is_open(const audio_codec_ctrl_if_t *h)
-{
-    return h && ((const sim_unlocked_i2c_ctrl_t *)h)->is_open;
-}
-
-static int sim_ctrl_read_reg(const audio_codec_ctrl_if_t *h, int reg, int reg_len, void *data, int data_len)
-{
-    const sim_unlocked_i2c_ctrl_t *c = (const sim_unlocked_i2c_ctrl_t *)h;
-    uint8_t r = (uint8_t)reg;
-    (void)reg_len;
-    return i2c_master_transmit_receive(c->dev, &r, 1, data, (size_t)data_len, 100) == ESP_OK
-               ? ESP_CODEC_DEV_OK : ESP_CODEC_DEV_READ_FAIL;
-}
-
-static int sim_ctrl_write_reg(const audio_codec_ctrl_if_t *h, int reg, int reg_len, void *data, int data_len)
-{
-    const sim_unlocked_i2c_ctrl_t *c = (const sim_unlocked_i2c_ctrl_t *)h;
-    uint8_t buf[4] = {(uint8_t)reg, 0, 0, 0};
-    (void)reg_len;
-    if (data && data_len > 0 && data_len <= 3) memcpy(buf + 1, data, (size_t)data_len);
-    return i2c_master_transmit(c->dev, buf, (size_t)(1 + data_len), 100) == ESP_OK
-               ? ESP_CODEC_DEV_OK : ESP_CODEC_DEV_WRITE_FAIL;
-}
-
-static int sim_ctrl_get_info(const audio_codec_ctrl_if_t *h, audio_codec_ctrl_info_t *info)
-{
-    const sim_unlocked_i2c_ctrl_t *c = (const sim_unlocked_i2c_ctrl_t *)h;
-    info->type = AUDIO_CODEC_CTRL_I2C;
-    info->i2c.addr = c->addr;
-    info->i2c.port = c->port;
-    return ESP_CODEC_DEV_OK;
-}
-
-static int sim_ctrl_close(const audio_codec_ctrl_if_t *h)
-{
-    sim_unlocked_i2c_ctrl_t *c = (sim_unlocked_i2c_ctrl_t *)h;
-    if (c->dev) {
-        /* Matches Espressif audio_codec_ctrl_i2c.c:206 ignoring rm error. */
-        (void)i2c_master_bus_rm_device(c->dev);
-        c->dev = NULL;
-    }
-    c->is_open = false;
-    return ESP_CODEC_DEV_OK;
-}
-
-const audio_codec_ctrl_if_t *audio_codec_new_i2c_ctrl(audio_codec_i2c_cfg_t *cfg)
-{
-    sim_unlocked_i2c_ctrl_t *c = calloc(1, sizeof(*c));
-    assert(c);
-    const i2c_device_config_t dev_cfg = {
-        .dev_addr_length = I2C_ADDR_BIT_LEN_7,
-        .device_address = (uint16_t)(cfg->addr >> 1),
-        .scl_speed_hz = (uint32_t)(cfg->clock_speed_hz ? cfg->clock_speed_hz : 100000),
-    };
-    if (i2c_master_bus_add_device(cfg->bus_handle, &dev_cfg, &c->dev) != ESP_OK) {
-        free(c);
-        return NULL;
-    }
-    c->port = cfg->port;
-    c->addr = cfg->addr;
-    c->is_open = true;
-    c->base.is_open = sim_ctrl_is_open;
-    c->base.read_reg = sim_ctrl_read_reg;
-    c->base.write_reg = sim_ctrl_write_reg;
-    c->base.get_info = sim_ctrl_get_info;
-    c->base.close = sim_ctrl_close;
-    return &c->base;
-}
-
-typedef struct {
-    audio_codec_if_t base;
-    const audio_codec_ctrl_if_t *ctrl;
-} sim_codec_t;
-
-static int sim_codec_rw(const audio_codec_if_t *h, uint8_t reg, uint8_t val)
-{
-    const sim_codec_t *c = (const sim_codec_t *)h;
-    uint8_t cur = 0;
-    int rc = c->ctrl->read_reg(c->ctrl, reg, 1, &cur, 1);
-    if (rc != ESP_CODEC_DEV_OK) return rc;
-    return c->ctrl->write_reg(c->ctrl, reg, 1, &val, 1);
-}
-
-static int sim_codec_mute(const audio_codec_if_t *h, bool mute) { return sim_codec_rw(h, 0x31, mute ? 0x60 : 0x00); }
-static int sim_codec_enable(const audio_codec_if_t *h, bool en) { return sim_codec_rw(h, 0x00, en ? 0x80 : 0x00); }
-static int sim_codec_set_fs(const audio_codec_if_t *h, esp_codec_dev_sample_info_t *fs)
-{
-    (void)fs;
-    return sim_codec_rw(h, 0x01, 0x3f);
-}
-static int sim_codec_set_mic_gain(const audio_codec_if_t *h, int ch, float db)
-{
-    (void)ch;
-    return sim_codec_rw(h, 0x43, (uint8_t)db);
-}
-static int sim_codec_set_vol(const audio_codec_if_t *h, float db)
-{
-    return sim_codec_rw(h, 0x32, (uint8_t)(db < 0 ? 0 : 0xbf));
-}
-static int sim_codec_close(const audio_codec_if_t *h) { return sim_codec_rw(h, 0x00, 0x1f); }
-
-static const audio_codec_if_t *make_sim_codec(const audio_codec_ctrl_if_t *ctrl)
-{
-    assert(ctrl && ctrl->is_open && ctrl->is_open(ctrl));
-    if (ctrl->get_info) {
-        audio_codec_ctrl_info_t info = {0};
-        assert(ctrl->get_info(ctrl, &info) == ESP_CODEC_DEV_OK);
-        assert(info.type == AUDIO_CODEC_CTRL_I2C);
-    }
-    sim_codec_t *c = calloc(1, sizeof(*c));
-    assert(c);
-    c->ctrl = ctrl;
-    c->base.mute = sim_codec_mute;
-    c->base.enable = sim_codec_enable;
-    c->base.set_fs = sim_codec_set_fs;
-    c->base.set_mic_channel_gain = sim_codec_set_mic_gain;
-    c->base.set_vol = sim_codec_set_vol;
-    c->base.close = sim_codec_close;
-    /* Real es8311_codec_new / es7210_codec_new write init registers on open. */
-    assert(sim_codec_rw(&c->base, 0x00, 0x80) == ESP_CODEC_DEV_OK);
-    return &c->base;
-}
-
-const audio_codec_if_t *es8311_codec_new(es8311_codec_cfg_t *cfg) { return make_sim_codec(cfg->ctrl_if); }
-const audio_codec_if_t *es7210_codec_new(es7210_codec_cfg_t *cfg) { return make_sim_codec(cfg->ctrl_if); }
-const audio_codec_data_if_t *audio_codec_new_i2s_data(audio_codec_i2s_cfg_t *cfg) { (void)cfg; return calloc(1, 8); }
-const audio_codec_gpio_if_t *audio_codec_new_gpio(void) { return calloc(1, 8); }
-
-int audio_codec_delete_codec_if(const audio_codec_if_t *h)
-{
-    if (!h) return ESP_CODEC_DEV_INVALID_ARG;
-    int rc = h->close ? h->close(h) : ESP_CODEC_DEV_OK;
-    free((void *)h);
-    return rc;
-}
-
-int audio_codec_delete_ctrl_if(const audio_codec_ctrl_if_t *h)
-{
-    if (!h) return ESP_CODEC_DEV_INVALID_ARG;
-    int rc = h->close ? h->close(h) : ESP_CODEC_DEV_OK;
-    free((void *)h);
-    return rc;
-}
-
-int audio_codec_delete_data_if(const audio_codec_data_if_t *h) { free((void *)h); return ESP_CODEC_DEV_OK; }
-int audio_codec_delete_gpio_if(const audio_codec_gpio_if_t *h) { free((void *)h); return ESP_CODEC_DEV_OK; }
-
-typedef struct {
-    const audio_codec_if_t *codec;
-} sim_codec_dev_t;
-
-esp_codec_dev_handle_t esp_codec_dev_new(esp_codec_dev_cfg_t *cfg)
-{
-    sim_codec_dev_t *d = calloc(1, sizeof(*d));
-    assert(d);
-    d->codec = cfg->codec_if;
-    return d;
-}
-
-void esp_codec_dev_delete(esp_codec_dev_handle_t dev) { free(dev); }
-
-int esp_codec_dev_open(esp_codec_dev_handle_t dev, esp_codec_dev_sample_info_t *fs)
-{
-    sim_codec_dev_t *d = dev;
-    int rc = d->codec->set_fs(d->codec, fs);
-    if (rc == ESP_CODEC_DEV_OK) rc = d->codec->enable(d->codec, true);
-    return rc;
-}
-
-int esp_codec_dev_close(esp_codec_dev_handle_t dev)
-{
-    sim_codec_dev_t *d = dev;
-    return d->codec->enable(d->codec, false);
-}
-
-int esp_codec_dev_set_in_gain(esp_codec_dev_handle_t dev, float gain)
-{
-    sim_codec_dev_t *d = dev;
-    return d->codec->set_mic_channel_gain(d->codec, 1, gain);
-}
-
-int esp_codec_dev_set_out_vol(esp_codec_dev_handle_t dev, int vol)
-{
-    sim_codec_dev_t *d = dev;
-    return d->codec->set_vol(d->codec, (float)vol);
-}
-
-int esp_codec_dev_set_out_mute(esp_codec_dev_handle_t dev, bool mute)
-{
-    sim_codec_dev_t *d = dev;
-    return d->codec->mute(d->codec, mute);
-}
+/* Neither board uses the non-16 kHz compatibility codec. */
+const audio_codec_if_t *es7210_codec_new(es7210_codec_cfg_t *cfg) { (void)cfg; abort(); }
+int audio_codec_delete_codec_if(const audio_codec_if_t *h) { (void)h; abort(); }
 
 /* ---------------- minimal board / peripheral stubs ---------------- */
 
@@ -463,7 +268,11 @@ esp_err_t esp_lcd_panel_draw_bitmap(esp_lcd_panel_handle_t p, int x0, int y0, in
 esp_err_t i2s_new_channel(const i2s_chan_config_t *cfg, i2s_chan_handle_t *tx, i2s_chan_handle_t *rx)
 {
     (void)cfg;
-    *(tx ? tx : rx) = calloc(1, 8);
+    i2s_chan_info_t *info = calloc(1, sizeof(*info));
+    info->total_dma_buf_size = 4096;
+    info->dir = tx ? I2S_DIR_TX : I2S_DIR_RX;
+    info->mode = I2S_COMM_MODE_STD;
+    *(tx ? tx : rx) = info;
     return ESP_OK;
 }
 esp_err_t i2s_del_channel(i2s_chan_handle_t ch) { free(ch); return ESP_OK; }
@@ -666,7 +475,7 @@ int main(void)
     assert(atomic_load(&bus0->add_count[0x41]) == 40u);
     assert(atomic_load(&bus0->rm_count[0x41]) == 40u);
 
-    /* 3) Second independent I2C bus (e.g. Mosaico V1.2 / Waveshare P4) with ES8311-only esp_codec_dev path. */
+    /* 3) Second independent I2C bus (e.g. Mosaico V1.2 / Waveshare P4) with ES8311-only PCM path. */
     xiaotai_i2c_bus_t *bus1_obj = NULL;
     const xiaotai_i2c_bus_config_t bus1_cfg = {.port = 1, .sda_pin = 7, .scl_pin = 8, .hz = 400000, .pullup = true};
     assert(xiaotai_i2c_bus_open(&bus1_cfg, &bus1_obj) == XIAOTAI_OK);
