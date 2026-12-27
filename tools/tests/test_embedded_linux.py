@@ -364,7 +364,9 @@ class LinuxBoard(unittest.TestCase):
         with patch.object(sys, "argv", ["package_validation_firmware.py"]), \
                 patch.object(packages, "package_candidates", return_value=[]) as collect:
             self.assertEqual(packages.main(), 0)
-            self.assertEqual(collect.call_args.args[2], [b for b in registry if b != found])
+            images = collect.call_args.args[2]
+            self.assertNotIn(found, images)
+            self.assertEqual(images, [b for b in registry if b != found and b.data["platform"] != "openkit"])
         with tempfile.TemporaryDirectory() as folder:
             destination = Path(folder) / "unused"
             with self.assertRaisesRegex(ValueError, "build_linux.py"):

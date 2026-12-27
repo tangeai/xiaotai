@@ -325,8 +325,11 @@ def main() -> int:
             print(f"validated {len(boards)} board manifests")
             return 0
 
-        # Optional SDKs follow all existing targets in their original order.
-        batch_order = {"linux": 1, "openkit": 2}
+        # Keep the original registry order (Linux last) for previews. Run the
+        # optional Windows SDK after existing targets in actual builds.
+        batch_order = {"linux": 1}
+        if not args.dry_run:
+            batch_order["openkit"] = 2
         selected = (sorted(boards, key=lambda b: batch_order.get(b.data["platform"], 0))
                     if args.all else [find_board(boards, args.board)])
         if args.all and args.variant:

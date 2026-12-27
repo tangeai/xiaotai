@@ -255,15 +255,33 @@ class OpenKitTest(unittest.TestCase):
                 build_openkit.publish(image("hm_pro", b"third"), out)
             self.assertEqual(manifest.read_bytes(), b"unrelated\n")
 
-    def test_all_keeps_existing_builds_ahead_of_windows_only_packaging(self):
+    def test_all_preview_keeps_linux_last_and_includes_openkit(self):
         boards = registry.load_boards(ROOT)
-        order = [b.id for b in boards if b.data["platform"] not in ("linux", "openkit")]
+        order = [b.id for b in boards if b.data["platform"] != "linux"]
         order += [b.id for b in boards if b.data["platform"] == "linux"]
-        order += [b.id for b in boards if b.data["platform"] == "openkit"]
         result = subprocess.run([sys.executable, "tools/build.py", "--all", "--dry-run"],
                                 cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual([line[7:] for line in result.stdout.splitlines() if line.startswith("board: ")], order)
+
+    def test_windows_build_runs_openkit_after_existing_targets(self):
+        import build
+
+        boards = registry.load_boards(ROOT)
+        linux = [b for b in boards if b.data["platform"] == "linux"]
+        cellular = [b for b in boards if b.data["platform"] == "openkit"]
+        self.assertTrue(linux)
+        self.assertEqual(len(cellular), 3)
+        with patch.dict(os.environ, XIAOTAI_BUILD_PROFILE="debug"), \
+             patch.object(sys, "argv", ["build.py", "--all"]), \
+             patch.object(build.sys, "platform", "win32"), \
+             patch.object(build, "load_boards", return_value=cellular + linux), \
+             patch.object(build, "print_build", return_value=(["build"], ROOT)) as plan, \
+             patch.object(build.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)) as run, \
+             patch("builtins.print"):
+            self.assertEqual(build.main(), 0)
+        self.assertEqual([call.args[1] for call in plan.call_args_list], linux + cellular)
+        self.assertEqual(run.call_count, len(linux + cellular))
 
     def test_validation_batch_keeps_only_existing_image_targets(self):
         import package_validation_firmware as packages
