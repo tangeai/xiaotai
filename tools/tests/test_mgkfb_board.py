@@ -224,6 +224,7 @@ void *xiaotai_mem_alloc(xiaotai_mem_kind_t k, size_t n) { (void)k; return malloc
 void xiaotai_mem_free(void *p) { free(p); }
 void xiaotai_delay_ms(uint32_t ms) { (void)ms; }
 int64_t xiaotai_time_us(void) { return 0; }
+bool xiaotai_log_enabled(uint8_t level, const char *tag) { (void)level; (void)tag; return false; }
 xiaotai_err_t xiaotai_mutex_init(xiaotai_mutex_t *m) { (void)m; return XIAOTAI_OK; }
 bool xiaotai_mutex_lock(xiaotai_mutex_t *m, uint32_t ms) { (void)m; (void)ms; return true; }
 void xiaotai_mutex_unlock(xiaotai_mutex_t *m) { (void)m; }
@@ -247,6 +248,7 @@ int main(void) {
                 '-I', str(ROOT / 'hal/beken'),
                 '-I', str(ROOT / 'hal/include'),
                 '-I', str(ROOT / 'port/include'),
+                '-I', str(ROOT / 'port/host/include'),
                 '-o', str(tmp / 'check_amp'),
             ], check=True)
             subprocess.run([str(tmp / 'check_amp')], check=True)
@@ -335,6 +337,7 @@ void *xiaotai_mem_alloc(xiaotai_mem_kind_t k, size_t n) { (void)k; return malloc
 void xiaotai_mem_free(void *p) { free(p); }
 void xiaotai_delay_ms(uint32_t ms) { (void)ms; }
 int64_t xiaotai_time_us(void) { return 0; }
+bool xiaotai_log_enabled(uint8_t level, const char *tag) { (void)level; (void)tag; return false; }
 xiaotai_err_t xiaotai_mutex_init(xiaotai_mutex_t *m) { (void)m; return XIAOTAI_OK; }
 bool xiaotai_mutex_lock(xiaotai_mutex_t *m, uint32_t ms) { (void)m; (void)ms; return true; }
 void xiaotai_mutex_unlock(xiaotai_mutex_t *m) { (void)m; }
@@ -356,6 +359,7 @@ int main(void) {
                 '-I', str(ROOT / 'hal/beken'),
                 '-I', str(ROOT / 'hal/include'),
                 '-I', str(ROOT / 'port/include'),
+                '-I', str(ROOT / 'port/host/include'),
                 '-I', str(ROOT / 'hal/drivers/include'),
                 '-I', str(ROOT / 'hal/drivers/st7789'),
                 '-I', str(ROOT / 'hal/drivers/ft6336'),
@@ -420,6 +424,262 @@ int main(void) {
             self.assertIn('CONFIG_DVP_CTRL_POWER_GPIO_ID=49', ap_config)
             self.assertIn('CONFIG_DVP_GC2145=y', ap_config)
             self.assertIn('# CONFIG_DVP_GC0308 is not set', ap_config)
+
+    def test_dvp_reset_and_dma_guard_patch_sequence_and_safety(self):
+        patches_dir = ROOT / 'platforms/beken/tools/patches'
+        patch_path = patches_dir / 'bk-avdk-dvp-reset-and-dma-guard.patch'
+        self.assertTrue(patch_path.is_file(), f'missing patch {patch_path}')
+        build_sh = (ROOT / 'platforms/beken/tools/build.sh').read_text(encoding='utf-8')
+        self.assertIn('tools/patches/bk-avdk-dvp-reset-and-dma-guard.patch', build_sh)
+        patch_text = patch_path.read_text(encoding='utf-8')
+        self.assertIn('+        rtos_delay_milliseconds(10);', patch_text)
+        self.assertIn('     dvp_camera_mclk_enable(config->clk_source);', patch_text)
+        self.assertIn('+    dvp_sensor_reset(config->pwdn_pin, config->reset_pin);', patch_text)
+        self.assertLess(
+            patch_text.index('     dvp_camera_mclk_enable(config->clk_source);'),
+            patch_text.index('+    dvp_sensor_reset(config->pwdn_pin, config->reset_pin);'),
+        )
+        self.assertIn('+    dvp_handle->dma_channel = DMA_ID_MAX;', patch_text)
+        self.assertIn('+    dvp_handle->yuv_config.dma_collect_yuv = DMA_ID_MAX;', patch_text)
+        self.assertIn('+        if (handle->dma_channel < DMA_ID_MAX)', patch_text)
+        self.assertIn('+            if (handle->yuv_config.dma_collect_yuv < DMA_ID_MAX)', patch_text)
+
+        # Verify 2-round stacked git apply + --reverse --check idempotency on a minimal
+        # BK-AVDK 398cab28 bk_dvp.c fixture across all 3 DVP patches in build.sh order,
+        # and compile-run the actual patched C functions extracted from the patched fixture.
+        bk_dvp_base = (
+            "static bk_err_t dvp_camera_deinit(dvp_driver_handle_t *handle)\n"
+            "{\n"
+            "    uint16_t format = handle->config->img_format;\n"
+            "\n"
+            "    if (format != IMAGE_YUV)\n"
+            "    {\n"
+            "        bk_dma_stop(handle->dma_channel);\n"
+            "        bk_dma_deinit(handle->dma_channel);\n"
+            "\n"
+            "        if (format & IMAGE_H264)\n"
+            "        {\n"
+            "            bk_dma_free(DMA_DEV_H264, handle->dma_channel);\n"
+            "            if (handle->encode_frame)\n"
+            "            {\n"
+            "                handle->callback->complete(IMAGE_H264, handle->encode_frame, DVP_FRAME_ERR);\n"
+            "                handle->encode_frame = NULL;\n"
+            "            }\n"
+            "        }\n"
+            "\n"
+            "        if (format & IMAGE_MJPEG)\n"
+            "        {\n"
+            "            bk_dma_free(DMA_DEV_JPEG, handle->dma_channel);\n"
+            "            if (handle->encode_frame)\n"
+            "            {\n"
+            "                handle->callback->complete(IMAGE_MJPEG, handle->encode_frame, DVP_FRAME_ERR);\n"
+            "                handle->encode_frame = NULL;\n"
+            "            }\n"
+            "        }\n"
+            "\n"
+            "        if ((format & IMAGE_YUV) && format != IMAGE_YUV)\n"
+            "        {\n"
+            "            bk_dma_stop(handle->yuv_config.dma_collect_yuv);\n"
+            "            bk_dma_deinit(handle->yuv_config.dma_collect_yuv);\n"
+            "            bk_dma_free(DMA_DEV_DTCM, handle->yuv_config.dma_collect_yuv);\n"
+            "            os_memset(&handle->yuv_config, 0, sizeof(encode_yuv_config_t));\n"
+            "        }\n"
+            "    }\n"
+            "\n"
+            "    return BK_OK;\n"
+            "}\n"
+            "\n"
+            "static void dvp_sensor_reset(uint8_t pwdn_pin, uint8_t reset_pin)\n"
+            "{\n"
+            "    if (reset_pin != 0xFF)\n"
+            "    {\n"
+            "        gpio_dev_unmap(reset_pin);\n"
+            "        bk_gpio_enable_output(reset_pin);\n"
+            "        bk_gpio_set_output_low(reset_pin);\n"
+            "        bk_gpio_set_output_high(reset_pin);\n"
+            "        rtos_delay_milliseconds(10);\n"
+            "    }\n"
+            "}\n"
+            "\n"
+            "const dvp_sensor_config_t *bk_dvp_detect(bk_dvp_config_t *config)\n"
+            "{\n"
+            "    i2c_config_t i2c_config = {0};\n"
+            "    const dvp_sensor_config_t *sensor = NULL;\n"
+            "\n"
+            "    // step 1: power on sensor\n"
+            "    dvp_sensor_reset(config->pwdn_pin, config->reset_pin);\n"
+            "\n"
+            "    // step 2: map dvp io by config\n"
+            "#ifndef CONFIG_GPIO_DEFAULT_SET_SUPPORT\n"
+            "    dvp_camera_io_init(&config->io_config);\n"
+            "#endif\n"
+            "\n"
+            "    // step 3: enable dvp input xclk\n"
+            "    dvp_camera_mclk_enable(config->clk_source);\n"
+            "\n"
+            "    // step 4: init i2c\n"
+            "    i2c_config.baud_rate = config->i2c_config.baud_rate;\n"
+            "    i2c_config.addr_mode = I2C_ADDR_MODE_7BIT;\n"
+            "    bk_i2c_init(config->i2c_config.id, &i2c_config);\n"
+            "\n"
+            "    // step 5: detect sensor\n"
+            "    sensor = bk_dvp_get_sensor_auto_detect();\n"
+            "    return sensor;\n"
+            "}\n"
+            "\n"
+            "bk_err_t bk_dvp_open(camera_handle_t *handle, bk_dvp_config_t *cfg, const bk_dvp_callback_t *cb, uint8_t *encode_buffer)\n"
+            "{\n"
+            "    dvp_driver_handle_t *dvp_handle = (dvp_driver_handle_t *)os_malloc(sizeof(dvp_driver_handle_t));\n"
+            "    if (dvp_handle == NULL)\n"
+            "    {\n"
+            "        return BK_FAIL;\n"
+            "    }\n"
+            "\n"
+            "    os_memset(dvp_handle, 0, sizeof(dvp_driver_handle_t));\n"
+            "\n"
+            "    dvp_handle->config = cfg;\n"
+            "    dvp_handle->callback = cb;\n"
+            "    dvp_handle->encode_buffer = encode_buffer;\n"
+            "\n"
+            "    // step 6: init dvp camera sensor register\n"
+            "    dvp_handle->sensor->init();\n"
+            "    dvp_handle->sensor->set_ppi((dvp_handle->config->width << 16) | dvp_handle->config->height);\n"
+            "    dvp_handle->sensor->set_fps(dvp_handle->config->fps);\n"
+            "\n"
+            "    LOGD(\"dvp open success %d X %d, %d, %X\\n\", dvp_handle->config->width, dvp_handle->config->height,\n"
+            "        dvp_handle->config->fps, dvp_handle->config->img_format);\n"
+            "    *handle = dvp_handle;\n"
+            "    return BK_OK;\n"
+            "error:\n"
+            "    dvp_camera_deinit(dvp_handle);\n"
+            "    return BK_FAIL;\n"
+            "}\n"
+        )
+        rel = 'ap/components/bk_dvp/src/bk_dvp.c'
+        dvp_patches = [
+            patches_dir / 'bk-avdk-dvp-sccb-diagnostics.patch',
+            patches_dir / 'bk-avdk-dvp-voip-qvga.patch',
+            patch_path,
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            dst = td / rel
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            dst.write_text(bk_dvp_base, encoding='utf-8')
+            for _ in range(2):
+                for p in dvp_patches:
+                    probe = subprocess.run(
+                        ['git', 'apply', '--check', '--ignore-whitespace', '--include', rel, str(p)],
+                        cwd=td, capture_output=True, text=True,
+                    )
+                    if probe.returncode == 0:
+                        subprocess.run(
+                            ['git', 'apply', '--ignore-whitespace', '--include', rel, str(p)],
+                            cwd=td, check=True, capture_output=True, text=True,
+                        )
+                    else:
+                        rev = subprocess.run(
+                            ['git', 'apply', '--reverse', '--check', '--ignore-whitespace', '--include', rel, str(p)],
+                            cwd=td, capture_output=True, text=True,
+                        )
+                        self.assertEqual(rev.returncode, 0, f'patch {p.name} not idempotent: {probe.stderr} / {rev.stderr}')
+            patched_src = dst.read_text(encoding='utf-8')
+
+        # Replay the actual patched dvp_camera_deinit / dvp_sensor_reset / bk_dvp_detect
+        # from the patched fixture with BK7258 SDK DMA_ID_MAX == 16.
+        deinit_fn = function(patched_src, 'dvp_camera_deinit')
+        reset_fn = function(patched_src, 'dvp_sensor_reset')
+        detect_fn = function(patched_src, 'bk_dvp_detect')
+        self.assertIn('dvp_handle->dma_channel = DMA_ID_MAX;', patched_src)
+        self.assertIn('dvp_handle->yuv_config.dma_collect_yuv = DMA_ID_MAX;', patched_src)
+        run_c(r'''
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#define BK_OK 0
+#define BK_FAIL -1
+#define DMA_ID_MAX 16U
+#define DMA_ID_8 8U
+#define IMAGE_YUV 1U
+#define IMAGE_MJPEG 2U
+#define IMAGE_H264 4U
+#define DMA_DEV_H264 1U
+#define DMA_DEV_JPEG 2U
+#define DMA_DEV_DTCM 3U
+#define DVP_FRAME_ERR -1
+#define I2C_ADDR_MODE_7BIT 0
+#define LOGI(...) ((void)0)
+#define LOGE(...) ((void)0)
+#define os_memset memset
+typedef int bk_err_t;
+typedef uint8_t gpio_id_t;
+typedef struct { uint32_t baud_rate; int addr_mode; } i2c_config_t;
+typedef struct { uint8_t id; uint32_t baud_rate; uint8_t scl_pin; uint8_t sda_pin; } dvp_i2c_cfg_t;
+typedef struct { int dummy; } bk_dvp_io_config_t;
+typedef struct {
+    uint16_t img_format;
+    uint8_t pwdn_pin;
+    uint8_t reset_pin;
+    unsigned clk_source;
+    bk_dvp_io_config_t io_config;
+    dvp_i2c_cfg_t i2c_config;
+} bk_dvp_config_t;
+typedef struct { uint8_t dma_collect_yuv; } encode_yuv_config_t;
+typedef struct { void (*complete)(uint16_t fmt, void *frame, int status); } bk_dvp_callback_t;
+typedef struct {
+    bk_dvp_config_t *config;
+    const bk_dvp_callback_t *callback;
+    uint8_t dma_channel;
+    void *encode_frame;
+    encode_yuv_config_t yuv_config;
+} dvp_driver_handle_t;
+typedef struct { const char *name; } dvp_sensor_config_t;
+static unsigned seq, io_seq, mclk_seq, reset_low_seq, reset_high_seq, delay_after_low_ms;
+static bool reset_is_low;
+static unsigned dma_stop_calls[DMA_ID_MAX], dma_deinit_calls[DMA_ID_MAX], dma_free_calls[DMA_ID_MAX];
+static void gpio_dev_unmap(uint8_t p) { (void)p; }
+static void bk_gpio_enable_output(uint8_t p) { (void)p; }
+static void bk_gpio_set_output_low(uint8_t p) { (void)p; reset_is_low = true; reset_low_seq = ++seq; }
+static void bk_gpio_set_output_high(uint8_t p) { (void)p; reset_is_low = false; reset_high_seq = ++seq; }
+static int bk_gpio_get_input(gpio_id_t p) { (void)p; return 1; }
+static void rtos_delay_milliseconds(unsigned ms) { if (reset_is_low) delay_after_low_ms += ms; }
+static void dvp_camera_io_init(bk_dvp_io_config_t *io) { (void)io; io_seq = ++seq; }
+static void dvp_camera_mclk_enable(unsigned clk) { (void)clk; mclk_seq = ++seq; }
+static bk_err_t bk_i2c_init(uint8_t id, const i2c_config_t *c) { (void)id; (void)c; return BK_OK; }
+static const dvp_sensor_config_t *bk_dvp_get_sensor_auto_detect(void) { return NULL; }
+static void bk_dma_stop(unsigned ch) { assert(ch < DMA_ID_MAX); ++dma_stop_calls[ch]; }
+static void bk_dma_deinit(unsigned ch) { assert(ch < DMA_ID_MAX); ++dma_deinit_calls[ch]; }
+static void bk_dma_free(unsigned dev, unsigned ch) { (void)dev; assert(ch < DMA_ID_MAX); ++dma_free_calls[ch]; }
+''' + deinit_fn + '\n' + reset_fn + '\n' + detect_fn + r'''
+int main(void) {
+    bk_dvp_config_t cfg = {
+        .img_format = IMAGE_H264, .pwdn_pin = 0xFF, .reset_pin = 28, .clk_source = 24,
+        .i2c_config = {.id = 2, .baud_rate = 100000, .scl_pin = 42, .sda_pin = 43},
+    };
+    /* 1. Patched bk_dvp_detect(): io_init -> MCLK enabled -> reset LOW >= 10ms -> reset HIGH. */
+    assert(bk_dvp_detect(&cfg) == NULL);
+    assert(io_seq > 0 && io_seq < mclk_seq && mclk_seq < reset_high_seq);
+    assert(reset_low_seq < reset_high_seq && delay_after_low_ms >= 10);
+    /* 2. Probe failure before DMA allocation (dma_channel == DMA_ID_MAX == 16) must NEVER touch DMA0. */
+    dvp_driver_handle_t h;
+    memset(&h, 0, sizeof(h));
+    h.config = &cfg;
+    h.dma_channel = DMA_ID_MAX;
+    h.yuv_config.dma_collect_yuv = DMA_ID_MAX;
+    assert(dvp_camera_deinit(&h) == BK_OK);
+    assert(dma_stop_calls[0] == 0 && dma_deinit_calls[0] == 0 && dma_free_calls[0] == 0);
+    /* 3. Allocated DMA_ID_8 IS stopped/deinited/freed exactly once, and idempotent on retry. */
+    h.dma_channel = DMA_ID_8;
+    assert(dvp_camera_deinit(&h) == BK_OK);
+    assert(dma_stop_calls[DMA_ID_8] == 1 && dma_deinit_calls[DMA_ID_8] == 1 && dma_free_calls[DMA_ID_8] == 1);
+    assert(h.dma_channel == DMA_ID_MAX);
+    assert(dvp_camera_deinit(&h) == BK_OK);
+    assert(dma_stop_calls[DMA_ID_8] == 1 && dma_stop_calls[0] == 0);
+    return 0;
+}
+''')
 
 
 if __name__ == '__main__':

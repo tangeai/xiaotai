@@ -1,0 +1,99 @@
+diff --git a/ap/components/bk_dvp/src/bk_dvp.c b/ap/components/bk_dvp/src/bk_dvp.c
+index 6b2503c..abb8c43 100644
+--- a/ap/components/bk_dvp/src/bk_dvp.c
++++ b/ap/components/bk_dvp/src/bk_dvp.c
+@@ -399,12 +399,25 @@ static bk_err_t dvp_camera_deinit(dvp_driver_handle_t *handle)
+ 
+     if (format != IMAGE_YUV)
+     {
+-        bk_dma_stop(handle->dma_channel);
+-        bk_dma_deinit(handle->dma_channel);
++        if (handle->dma_channel < DMA_ID_MAX)
++        {
++            bk_dma_stop(handle->dma_channel);
++            bk_dma_deinit(handle->dma_channel);
++
++            if (format & IMAGE_H264)
++            {
++                bk_dma_free(DMA_DEV_H264, handle->dma_channel);
++            }
++
++            if (format & IMAGE_MJPEG)
++            {
++                bk_dma_free(DMA_DEV_JPEG, handle->dma_channel);
++            }
++            handle->dma_channel = DMA_ID_MAX;
++        }
+ 
+         if (format & IMAGE_H264)
+         {
+-            bk_dma_free(DMA_DEV_H264, handle->dma_channel);
+             if (handle->encode_frame)
+             {
+                 handle->callback->complete(IMAGE_H264, handle->encode_frame, DVP_FRAME_ERR);
+@@ -414,7 +427,6 @@ static bk_err_t dvp_camera_deinit(dvp_driver_handle_t *handle)
+ 
+         if (format & IMAGE_MJPEG)
+         {
+-            bk_dma_free(DMA_DEV_JPEG, handle->dma_channel);
+             if (handle->encode_frame)
+             {
+                 handle->callback->complete(IMAGE_MJPEG, handle->encode_frame, DVP_FRAME_ERR);
+@@ -424,10 +436,14 @@ static bk_err_t dvp_camera_deinit(dvp_driver_handle_t *handle)
+ 
+         if ((format & IMAGE_YUV) && format != IMAGE_YUV)
+         {
+-            bk_dma_stop(handle->yuv_config.dma_collect_yuv);
+-            bk_dma_deinit(handle->yuv_config.dma_collect_yuv);
+-            bk_dma_free(DMA_DEV_DTCM, handle->yuv_config.dma_collect_yuv);
++            if (handle->yuv_config.dma_collect_yuv < DMA_ID_MAX)
++            {
++                bk_dma_stop(handle->yuv_config.dma_collect_yuv);
++                bk_dma_deinit(handle->yuv_config.dma_collect_yuv);
++                bk_dma_free(DMA_DEV_DTCM, handle->yuv_config.dma_collect_yuv);
++            }
+             os_memset(&handle->yuv_config, 0, sizeof(encode_yuv_config_t));
++            handle->yuv_config.dma_collect_yuv = DMA_ID_MAX;
+         }
+     }
+ 
+@@ -1490,6 +1506,7 @@ static void dvp_sensor_reset(uint8_t pwdn_pin, uint8_t reset_pin)
+         gpio_dev_unmap(reset_pin);
+         bk_gpio_enable_output(reset_pin);
+         bk_gpio_set_output_low(reset_pin);
++        rtos_delay_milliseconds(10);
+         bk_gpio_set_output_high(reset_pin);
+         rtos_delay_milliseconds(10);
+     }
+@@ -1500,17 +1517,17 @@ const dvp_sensor_config_t *bk_dvp_detect(bk_dvp_config_t *config)
+     i2c_config_t i2c_config = {0};
+     const dvp_sensor_config_t *sensor = NULL;
+ 
+-    // step 1: power on sensor
+-    dvp_sensor_reset(config->pwdn_pin, config->reset_pin);
+-
+-    // step 2: map dvp io by config
++    // step 1: map dvp io by config
+ #ifndef CONFIG_GPIO_DEFAULT_SET_SUPPORT
+     dvp_camera_io_init(&config->io_config);
+ #endif
+ 
+-    // step 3: enable dvp input xclk
++    // step 2: enable dvp input xclk before releasing sensor reset
+     dvp_camera_mclk_enable(config->clk_source);
+ 
++    // step 3: power on / reset sensor with MCLK already running
++    dvp_sensor_reset(config->pwdn_pin, config->reset_pin);
++
+     // step 4: init i2c
+     i2c_config.baud_rate = config->i2c_config.baud_rate;
+     i2c_config.addr_mode = I2C_ADDR_MODE_7BIT;
+@@ -1571,6 +1588,8 @@ bk_err_t bk_dvp_open(camera_handle_t *handle, bk_dvp_config_t *cfg, const bk_dvp
+     }
+ 
+     os_memset(dvp_handle, 0, sizeof(dvp_driver_handle_t));
++    dvp_handle->dma_channel = DMA_ID_MAX;
++    dvp_handle->yuv_config.dma_collect_yuv = DMA_ID_MAX;
+ 
+     dvp_handle->config = cfg;
+     dvp_handle->callback = cb;

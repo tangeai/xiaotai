@@ -187,6 +187,8 @@ typedef struct CloudRtc {
     bool started, stopped, ended, expired;
     int64_t deadline;
     xiaotai_rtc_conn_t conn;
+    xiaotai_rtc_conn_t reject_conns[4];
+    unsigned reject_count;
     xiaotai_err_t result;
 } Run;
 
@@ -1612,8 +1614,43 @@ static void connected(void *ctx, uint32_t request, xiaotai_rtc_conn_t conn, xiao
 static void inbound(void *ctx, xiaotai_rtc_conn_t conn)
 {
     Run *r = ctx;
-    if (r->mode == RTC(LISTEN) && !r->stopped && !r->conn)
+    if (!conn) return;
+    if (r->mode == RTC(LISTEN) && !r->stopped && !r->ended && !stopping(r) && !r->conn) {
         r->conn = conn;
+        return;
+    }
+    XIAOTAI_LOGW("rtc", "rejecting extra inbound conn=%llu mode=%d active=%llu stopped=%d ended=%d gen=%llu",
+                 (unsigned long long)conn, (int)r->mode, (unsigned long long)r->conn,
+                 (int)r->stopped, (int)r->ended, (unsigned long long)r->generation);
+    if (r->stopped || conn == r->conn) return;
+    for (unsigned i = 0; i < r->reject_count; ++i) {
+        if (r->reject_conns[i] == conn) return;
+    }
+    if (r->reject_count < (sizeof r->reject_conns / sizeof r->reject_conns[0])) {
+        r->reject_conns[r->reject_count++] = conn;
+    } else {
+        XIAOTAI_LOGW("rtc", "reject queue full; dropping extra inbound conn=%llu gen=%llu",
+                     (unsigned long long)conn, (unsigned long long)r->generation);
+    }
+}
+
+static void disconnect_rejected(Run *r, xiaotai_rtc_backend_t b)
+{
+    if (!b.ops || !b.ops->disconnect) {
+        r->reject_count = 0;
+        return;
+    }
+    while (r->reject_count) {
+        xiaotai_rtc_conn_t extra = r->reject_conns[--r->reject_count];
+        int detail = 0;
+        if (extra && extra != r->conn && !r->stopped) {
+            const xiaotai_err_t derr = b.ops->disconnect(b.self, extra, &detail);
+            if (derr != XIAOTAI_OK) {
+                XIAOTAI_LOGW("rtc", "disconnect extra inbound conn=%llu failed err=%d sdk=%d gen=%llu",
+                             (unsigned long long)extra, (int)derr, detail, (unsigned long long)r->generation);
+            }
+        }
+    }
 }
 
 static void ended(void *ctx, xiaotai_rtc_conn_t conn, xiaotai_rtc_end_t reason, int detail)
@@ -1632,6 +1669,12 @@ static void ended(void *ctx, xiaotai_rtc_conn_t conn, xiaotai_rtc_end_t reason, 
 static void closed(void *ctx, xiaotai_rtc_conn_t conn)
 {
     Run *r = ctx;
+    for (unsigned i = 0; i < r->reject_count;) {
+        if (r->reject_conns[i] == conn)
+            r->reject_conns[i] = r->reject_conns[--r->reject_count];
+        else
+            ++i;
+    }
     if (r->conn == conn) {
         run_bridge_set(r, BRIDGE_CLOSED);
         live_notify_call();
@@ -1673,6 +1716,7 @@ static void drive(Run *r, xiaotai_rtc_backend_t b)
         if (run_phase_get(r) == CONNECTED && !r->delivery_failed)
             execute(r, b);
         unsigned progress = b.ops->poll ? b.ops->poll(b.self) : 0;
+        disconnect_rejected(r, b);
         if (r->expired) {
             r->result = XIAOTAI_ERR_TIMEOUT;
             break;
@@ -1747,8 +1791,8 @@ static void drain(Run *r, xiaotai_rtc_backend_t b)
         }
         if (!stopping_sent && !r->stopped)
             stopping_sent = !b.ops->stop(b.self, &detail);
-        if (!r->stopped && b.ops->poll)
-            b.ops->poll(b.self);
+        if (!r->stopped && b.ops->poll) b.ops->poll(b.self);
+        if (!r->stopped) disconnect_rejected(r, b);
         if (!r->stopped) {
             /* A re-arming poll or a rejected stop must still let producers run. */
             if (xiaotai_signal_take(&r->wake, 20))

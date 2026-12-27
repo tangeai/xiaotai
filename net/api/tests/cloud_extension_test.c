@@ -217,7 +217,9 @@ static xiaotai_signal_t dialing, resume, tick;
 static atomic_bool hold_dial, late, reconnected, natural, failed_start;
 static unsigned polls_until_ready;
 static atomic_bool expire_start, reject_stop, inline_stop;
-static atomic_bool fail_event, permit_stop, listening;
+static atomic_bool fail_event, permit_stop, listening, duplicate_inbound, rejected_callbacks;
+static atomic_bool duplicate_inbound_then_closed, duplicate_inbound_reuse, poll_barrier;
+static atomic_uint_fast64_t last_disconnected_conn;
 static atomic_uint starts, releases, services, devices;
 static xiaotai_rtc_tirtc_config_t cfg;
 static xiaotai_rtc_upcalls_t up;
@@ -537,6 +539,29 @@ static unsigned poll_backend(void *self)
         up.on_ended(up.ctx, 7, XIAOTAI_RTC_END_REMOTE, 0);
     if (atomic_exchange(&listening, false))
         up.on_inbound(up.ctx, 8);
+    if (atomic_exchange(&duplicate_inbound, false))
+        up.on_inbound(up.ctx, 9);
+    if (atomic_exchange(&rejected_callbacks, false)) {
+        const uint8_t junk[4] = {1, 2, 3, 4};
+        xiaotai_rtc_frame_t wire = {.media = XIAOTAI_RTC_MEDIA_AUDIO, .stream = 10};
+        up.on_subscription(up.ctx, 9, XIAOTAI_RTC_MEDIA_VIDEO, 11, true, true);
+        up.on_frame(up.ctx, 9, &wire, junk, sizeof junk);
+        up.on_ended(up.ctx, 9, XIAOTAI_RTC_END_REMOTE, 0);
+        xiaotai_signal_give(&dialing);
+    }
+    if (atomic_exchange(&duplicate_inbound_then_closed, false)) {
+        up.on_inbound(up.ctx, 10);
+        up.on_closed(up.ctx, 10);
+        xiaotai_signal_give(&dialing);
+    }
+    if (atomic_exchange(&duplicate_inbound_reuse, false)) {
+        up.on_inbound(up.ctx, 11);
+        up.on_closed(up.ctx, 11);
+        up.on_inbound(up.ctx, 11);
+        xiaotai_signal_give(&dialing);
+    }
+    if (atomic_exchange(&poll_barrier, false))
+        xiaotai_signal_give(&dialing);
     if (pending_stop) {
         if (atomic_exchange(&late, false))
             up.on_connected(up.ctx, 1, 7, XIAOTAI_RTC_END_NONE, 0);
@@ -648,6 +673,7 @@ static xiaotai_err_t disconnect_peer(void *self, xiaotai_rtc_conn_t conn, int *d
     (void)self;
     (void)detail;
     assert(!polling && pthread_equal(owner, pthread_self()));
+    atomic_store(&last_disconnected_conn, (uint64_t)conn);
     disconnects++;
     up.on_closed(up.ctx, conn);
     return 0;
@@ -2110,6 +2136,50 @@ void cloud_extension_test(const char *only)
     listening = true;
     cfg.wake(cfg.wake_ctx);
     expect(4, RTC(CONNECTED));
+    /* Duplicate inbound connection while RTC(LISTEN) already holds conn=8:
+     * MUST NOT be silently dropped; must explicitly disconnect conn=9 outside poll
+     * without disturbing the active conn=8, and subsequent callbacks for conn=9
+     * (on_subscription, on_frame, on_ended) must NOT prematurely end conn=8! */
+    const unsigned disconnects_before_dup = disconnects;
+    atomic_store(&last_disconnected_conn, 0U);
+    duplicate_inbound = true;
+    cfg.wake(cfg.wake_ctx);
+    for (unsigned wait = 0; wait < 200U && disconnects == disconnects_before_dup; ++wait)
+        xiaotai_delay_ms(5U);
+    assert(disconnects == disconnects_before_dup + 1U);
+    assert(atomic_load(&last_disconnected_conn) == 9U);
+    rejected_callbacks = true;
+    cfg.wake(cfg.wake_ctx);
+    assert(xiaotai_signal_take(&dialing, 3000));
+    xiaotai_delay_ms(20U);
+    assert(atomic_load(&published) == consumed);
+    /* Same-batch on_inbound(extra) + on_closed(extra): closed() must remove extra from
+     * reject_conns so disconnect() is NEVER called on an already-closed handle (rtc_backend.h),
+     * and active conn=8 stays unaffected. */
+    const unsigned disconnects_before_closed = disconnects;
+    atomic_store(&last_disconnected_conn, 0U);
+    duplicate_inbound_then_closed = true;
+    cfg.wake(cfg.wake_ctx);
+    assert(xiaotai_signal_take(&dialing, 3000));
+    poll_barrier = true;
+    cfg.wake(cfg.wake_ctx);
+    assert(xiaotai_signal_take(&dialing, 3000));
+    assert(disconnects == disconnects_before_closed);
+    assert(atomic_load(&last_disconnected_conn) == 0U);
+    assert(atomic_load(&published) == consumed);
+    /* Same-batch handle reuse: on_inbound(11) -> on_closed(11) -> on_inbound(11) must call
+     * disconnect(11) EXACTLY once after poll() returns, without double-disconnect or miss. */
+    const unsigned disconnects_before_reuse = disconnects;
+    atomic_store(&last_disconnected_conn, 0U);
+    duplicate_inbound_reuse = true;
+    cfg.wake(cfg.wake_ctx);
+    assert(xiaotai_signal_take(&dialing, 3000));
+    poll_barrier = true;
+    cfg.wake(cfg.wake_ctx);
+    assert(xiaotai_signal_take(&dialing, 3000));
+    assert(disconnects == disconnects_before_reuse + 1U);
+    assert(atomic_load(&last_disconnected_conn) == 11U);
+    assert(atomic_load(&published) == consumed);
     assert(CS(session_destroy)(&other) == XIAOTAI_ERR_BUSY && other);
     assert(xiaotai_signal_take(&stopped, 3000));
     expect(4, RTC(ENDED));

@@ -46,6 +46,7 @@ sdk_patches=(
     "$support_dir/tools/patches/bk-avdk-ipc-worker-sram.patch"
     "$support_dir/tools/patches/bk-avdk-rtos-assert-caller-diagnostics.patch"
     "$support_dir/tools/patches/bk-avdk-audio-lifecycle.patch"
+    "$support_dir/tools/patches/bk-avdk-dvp-reset-and-dma-guard.patch"
 )
 
 export XIAOTAI_TOOLCHAIN_DIR="$toolchain_bin"

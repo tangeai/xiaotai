@@ -32,6 +32,7 @@
 #define BK_CAMERA_QUEUE_DEPTH 4U
 #define BK_CAMERA_SCCB_LOCK_TIMEOUT_MS 2000U
 #define BK_CAMERA_POWER_SETTLE_MS 100U
+#define BK_CAMERA_RESET_PRE_POWER_OFF_MS 20U
 #define BK_CAMERA_RESERVE_WIDTH 640U
 #define BK_CAMERA_RESERVE_HEIGHT 480U
 #define BK_GPIO_INVALID 0xFFU
@@ -57,6 +58,7 @@ struct xiaotai_stream {
     uint32_t width;
     uint32_t height;
     uint32_t sccb_controller;
+    int reset_pin;
     int power_pin;
     int shared_power_pin;
     bk_camera_ctlr_handle_t ctlr;
@@ -178,6 +180,16 @@ static xiaotai_err_t camera_shared_power_enable(int pin)
     return bk_err_to_xiaotai(rc);
 }
 
+static xiaotai_err_t camera_assert_reset(int pin)
+{
+    if (!pin_is_valid(pin)) return XIAOTAI_OK;
+    const gpio_id_t id = (gpio_id_t)pin;
+    bk_err_t rc = gpio_dev_unmap(id);
+    if (rc == BK_OK) rc = bk_gpio_enable_output(id);
+    if (rc == BK_OK) rc = bk_gpio_set_output_low(id);
+    return bk_err_to_xiaotai(rc);
+}
+
 static xiaotai_err_t camera_power(int pin, bool enabled)
 {
     if (!pin_is_valid(pin)) return XIAOTAI_OK;
@@ -189,6 +201,22 @@ static xiaotai_err_t camera_power(int pin, bool enabled)
     }
     if (rc == BK_OK && enabled) xiaotai_delay_ms(BK_CAMERA_POWER_SETTLE_MS);
     return bk_err_to_xiaotai(rc);
+}
+
+/* Pull active-low reset_pin LOW and wait >= 20 ms before cutting dedicated
+ * sensor power so reset_pin cannot back-power the sensor through ESD diodes.
+ * Safely skips reset_pin when invalid (<0 or >=0xFF). */
+static void camera_power_off(int reset_pin, int power_pin, int shared_power_pin)
+{
+    if (pin_is_valid(reset_pin)) {
+        (void)camera_assert_reset(reset_pin);
+        if (power_pin != shared_power_pin && pin_is_valid(power_pin)) {
+            xiaotai_delay_ms(BK_CAMERA_RESET_PRE_POWER_OFF_MS);
+        }
+    }
+    if (power_pin != shared_power_pin) {
+        (void)camera_power(power_pin, false);
+    }
 }
 
 /* Allocate DVP frame buffers from the dedicated 1.37 MiB PSRAM_MEM_SLAB_ENCODE
@@ -285,6 +313,7 @@ static xiaotai_err_t cam_open(const xiaotai_stream_config_t *cfg, xiaotai_stream
     s->width = cfg->width;
     s->height = cfg->height;
     s->sccb_controller = pins->sccb_controller;
+    s->reset_pin = pins->reset_pin;
     s->power_pin = pins->power_pin;
     s->shared_power_pin = pins->shared_power_pin;
 
@@ -319,6 +348,11 @@ static xiaotai_err_t cam_open(const xiaotai_stream_config_t *cfg, xiaotai_stream
         }
     }
 
+    /* Hold sensor in hardware reset while ramping power rails so subsequent
+     * bk_dvp_open() sees a clean power-on state before releasing reset HIGH. */
+    err = camera_assert_reset(s->reset_pin);
+    if (err != XIAOTAI_OK) goto fail_ctlr;
+
     err = camera_shared_power_enable(s->shared_power_pin);
     if (err != XIAOTAI_OK) goto fail_ctlr;
 
@@ -337,6 +371,8 @@ static xiaotai_err_t cam_open(const xiaotai_stream_config_t *cfg, xiaotai_stream
     s_active_stream = s;
     const avdk_err_t open_rc = bk_camera_open(s->ctlr);
     if (open_rc != AVDK_ERR_OK) {
+        BK_LOGE("bk_cam", "bk_camera_open failed rc=%d %ux%u fmt=%u\n",
+                (int)open_rc, (unsigned)s->width, (unsigned)s->height, (unsigned)s->img_fmt);
         s_active_stream = NULL;
         const xiaotai_err_t restore_err = bk_i2c_shared_restore_hw(s->sccb_controller);
         bk_i2c_shared_unlock(s->sccb_controller);
@@ -365,9 +401,7 @@ static xiaotai_err_t cam_open(const xiaotai_stream_config_t *cfg, xiaotai_stream
     return XIAOTAI_OK;
 
 fail_power:
-    if (s->power_pin != s->shared_power_pin) {
-        (void)camera_power(s->power_pin, false);
-    }
+    camera_power_off(s->reset_pin, s->power_pin, s->shared_power_pin);
 fail_ctlr:
     if (s->ctlr && !s->ctlr_reserved) {
         (void)bk_camera_delete(s->ctlr);
@@ -480,6 +514,7 @@ static xiaotai_err_t cam_close(xiaotai_stream_t *stream, uint32_t timeout_ms)
     if (!stream->hw_closed && stream->opened && stream->ctlr) {
         const avdk_err_t close_rc = bk_camera_close(stream->ctlr);
         if (close_rc != AVDK_ERR_OK) {
+            BK_LOGE("bk_cam", "bk_camera_close failed rc=%d\n", (int)close_rc);
             bk_i2c_shared_unlock(stream->sccb_controller);
             xiaotai_mutex_lock(&stream->lock, XIAOTAI_WAIT_FOREVER);
             stream->closing = false;
@@ -506,9 +541,7 @@ static xiaotai_err_t cam_close(xiaotai_stream_t *stream, uint32_t timeout_ms)
 
     stream->opened = false;
     if (s_active_stream == stream) s_active_stream = NULL;
-    if (stream->power_pin != stream->shared_power_pin) {
-        (void)camera_power(stream->power_pin, false);
-    }
+    camera_power_off(stream->reset_pin, stream->power_pin, stream->shared_power_pin);
     if (stream->ctlr) {
         if (!stream->ctlr_reserved) {
             (void)bk_camera_delete(stream->ctlr);
