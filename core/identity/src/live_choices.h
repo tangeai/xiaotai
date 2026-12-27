@@ -3,6 +3,7 @@
 
 #include <stdbool.h>
 #include <stdint.h>
+#include "xiaotai/identity_provider.h"
 #include "xiaotai/preferences.h"
 
 /* Private compatibility mapping for the settings of deployed companions.
@@ -13,6 +14,5 @@ typedef struct {
     bool monitor, speech, muted;
 } live_choices_t;
 
-xiaotai_err_t live_choices_configure(void);
 void live_choices_read(live_choices_t *out);
 xiaotai_err_t live_choices_write(const live_choices_t *choice, uint32_t identity_generation);

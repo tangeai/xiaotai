@@ -1,0 +1,130 @@
+// SPDX-License-Identifier: MIT
+/* Only full builds link the cloud service and media pipeline. Keep these
+ * bindings outside src/ so offline samples and bare probes omit them. */
+#include "src/live_internal.h"
+
+static xiaotai_err_t live_reject_invitation(xiaotai_cloud_service_session *s,
+                                            xiaotai_cloud_service_voip_ref ref, uint8_t reason)
+{
+    const xiaotai_cloud_service_reject_request request = {.invitation = ref, .reason = reason};
+    return xiaotai_cloud_service_reject_invitation(s, &request);
+}
+
+xiaotai_live_cloud_ops_t xiaotai_live_cloud_ops_production(void)
+{
+    return (xiaotai_live_cloud_ops_t){
+        .ai_access = xiaotai_cloud_service_ai_access,
+        .ai_role_id = xiaotai_cloud_service_ai_role_id,
+        .room_join = xiaotai_cloud_service_room_join,
+        .room_assignment = xiaotai_cloud_service_room_assignment,
+        .room_create = xiaotai_cloud_service_room_create,
+        .room_connect = xiaotai_cloud_service_room_connect,
+        .room_presence = xiaotai_cloud_service_room_presence,
+        .room_leave = xiaotai_cloud_service_room_leave,
+        .call_info = xiaotai_cloud_service_call_info,
+        .call_request = xiaotai_cloud_service_call_request,
+        .call_reject = xiaotai_cloud_service_call_reject,
+        .call_cancel = xiaotai_cloud_service_call_cancel,
+        .call_hangup = xiaotai_cloud_service_call_hangup,
+        .rtc_start = xiaotai_cloud_service_rtc_start,
+        .rtc_connect = xiaotai_cloud_service_rtc_connect,
+        .rtc_subscribe_audio = xiaotai_cloud_service_rtc_subscribe_audio,
+        .rtc_send_command = xiaotai_cloud_service_rtc_send_command,
+        .voip_call = xiaotai_cloud_service_voip_call,
+        .wechat_contact_get = xiaotai_cloud_service_wechat_contact_get,
+        .voip_call_by_ref = xiaotai_cloud_service_voip_call_by_ref,
+        .voip_access = xiaotai_cloud_service_voip_access,
+        .voip_reject = live_reject_invitation,
+        .voip_cancel = xiaotai_cloud_service_voip_cancel,
+        .rtc_subscribe_video = xiaotai_cloud_service_rtc_subscribe_video,
+        .match_peer = xiaotai_cloud_service_match_peer,
+        .rtc_send = xiaotai_cloud_service_rtc_send,
+        .room_member_read = xiaotai_cloud_service_room_member_read,
+        .online_generation = xiaotai_cloud_service_online_generation,
+    };
+}
+
+xiaotai_live_media_ops_t xiaotai_live_media_ops_production(void)
+{
+    return (xiaotai_live_media_ops_t){
+#if defined(XIAOTAI_LIVE_PACKET_AUDIO) && XIAOTAI_LIVE_PACKET_AUDIO
+        .prepare_audio = xiaotai_media_prepare_audio_profile,
+        .set_inputs = xiaotai_media_set_inputs,
+        .progress = xiaotai_media_playback_progress,
+#endif
+        .prepare_profile = xiaotai_media_prepare_profile,
+        .start = xiaotai_media_start,
+        .set_capture = xiaotai_media_set_capture,
+        .flush_playback = xiaotai_media_flush_playback,
+        .request_key = xiaotai_media_request_key,
+        .set_output = xiaotai_media_set_output,
+        .get_output = xiaotai_media_get_output,
+        .stop = xiaotai_media_stop,
+        .get_video_capabilities = xiaotai_media_get_video_capabilities,
+        .get_preferred_video_mode = xiaotai_media_get_preferred_video_mode,
+    };
+}
+
+void live_profile_scenes(xiaotai_cloud_service_profile_fields *out,
+                         xiaotai_media_video_capabilities_t caps)
+{
+    const uint8_t stream_up = live_preferred_codec(caps.up_mask);
+    uint8_t voip_up, voip_down;
+    live_call_profile(caps, &voip_up, &voip_down);
+
+    out->stream = (xiaotai_cloud_service_profile_scene){
+        .op = XIAOTAI_CLOUD_SERVICE_PROFILE_REPLACE,
+        .up_audio = XIAOTAI_CLOUD_SERVICE_CODEC_PCMA,
+        .down_audio = XIAOTAI_CLOUD_SERVICE_CODEC_PCMA,
+        .up_video = live_profile_video(stream_up),
+        .down_video = XIAOTAI_CLOUD_SERVICE_CODEC_NONE,
+    };
+    out->voip = (xiaotai_cloud_service_profile_scene){
+        .op = XIAOTAI_CLOUD_SERVICE_PROFILE_REPLACE,
+        .up_audio = XIAOTAI_CLOUD_SERVICE_CODEC_PCMA,
+        .down_audio = XIAOTAI_CLOUD_SERVICE_CODEC_PCMA,
+        .up_video = live_profile_video(voip_up),
+        .down_video = live_profile_video(voip_down),
+    };
+    out->call = out->voip;
+    const bool voip_has_up = out->voip.up_video > XIAOTAI_CLOUD_SERVICE_CODEC_NONE;
+    const bool voip_has_down = out->voip.down_video > XIAOTAI_CLOUD_SERVICE_CODEC_NONE;
+    /* Report real display dimensions (capped at 640x480) only when downlink
+     * video is enabled; otherwise report 1x1 placeholder dimensions so
+     * uplink-only and headless VoIP profiles stay compatible without
+     * advertising a downlink video target. */
+    out->screen_width = voip_has_down ? (caps.screen_width > 640U ? 640U : caps.screen_width) : 1U;
+    out->screen_height = voip_has_down ? (caps.screen_height > 480U ? 480U : caps.screen_height) : 1U;
+
+    const xiaotai_cloud_service_video_layout absent = {0};
+    const bool stream_has_up = out->stream.up_video > XIAOTAI_CLOUD_SERVICE_CODEC_NONE;
+    out->stream_layout = stream_has_up
+                             ? (xiaotai_cloud_service_video_layout){
+                                   .up_width = caps.up_width,
+                                   .up_height = caps.up_height,
+                                   .camera_rotation_deg = caps.up_rotation_deg,
+                                   .has_video_layout = true,
+                                   .has_mirror = true,
+                                   .hor_mirror = false,
+                                   .vert_mirror = false,
+                               }
+                             : absent;
+
+    out->voip_layout = (voip_has_up || voip_has_down)
+                           ? (xiaotai_cloud_service_video_layout){
+                                 .up_width = voip_has_up ? caps.up_width : 0U,
+                                 .up_height = voip_has_up ? caps.up_height : 0U,
+                                 .camera_rotation_deg = voip_has_up ? caps.up_rotation_deg : 0U,
+                                 .has_video_layout = voip_has_up,
+                                 .has_mirror = true,
+                                 .hor_mirror = false,
+                                 .vert_mirror = false,
+                                 .has_down_video_rotation = voip_has_down,
+                                 .down_video_rotation_deg = 0U,
+                                 .video_res_mode = voip_has_down
+                                                       ? XIAOTAI_CLOUD_SERVICE_VIDEO_RES_MODE_FIT_SCREEN
+                                                       : XIAOTAI_CLOUD_SERVICE_VIDEO_RES_MODE_NONE,
+                             }
+                           : absent;
+    out->call_layout = out->voip_layout;
+}

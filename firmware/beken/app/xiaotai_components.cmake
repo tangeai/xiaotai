@@ -352,7 +352,7 @@ endif()")
     include("${repo_root}/core/live/CMakeLists.txt")
     _xt_prefix(_srcs "${repo_root}/core/desk"
         src/desk.c src/desk_status.c src/desk_ui.c ${xiaotai_live_sources})
-    _xt_prefix(_incs "${repo_root}/core/desk" include)
+    _xt_prefix(_incs "${repo_root}/core/desk" include "${repo_root}/core/live/include")
     _xt_write_component("${comp_root}" "xiaotai_desk"
         "armino_component_register(
     SRCS ${_srcs}
@@ -376,7 +376,7 @@ endif()")
         assembly/live_start.c assembly/online.c assembly/online_worker.c
         assembly/binding.c assembly/contact_sync.c assembly/factory_reset.c)
     _xt_prefix(_incs "${repo_root}/core/cloud" include assembly)
-    _xt_prefix(_priv "${repo_root}/core/cloud" src "${repo_root}/core/live/src" "${repo_root}/core/identity/src")
+    _xt_prefix(_priv "${repo_root}/core/cloud" src)
     _xt_write_component("${comp_root}" "xiaotai_cloud"
         "armino_component_register(
     SRCS ${_srcs}

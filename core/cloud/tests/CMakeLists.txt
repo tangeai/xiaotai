@@ -39,8 +39,8 @@ if(TEST cloud_live_binding)
     set_tests_properties(cloud_live_binding PROPERTIES LABELS cloud TIMEOUT 30)
 endif()
 
-xiaotai_host_test(cloud_live_start SOURCES live_start_test.c LINK xiaotai_live_start INCLUDE_ONLY xiaotai_hal)
-target_include_directories(cloud_live_start PRIVATE ../src ../../live/src ../../identity/src)
+xiaotai_host_test(cloud_live_start SOURCES live_start_test.c LINK xiaotai_live_start live_start_fixture INCLUDE_ONLY xiaotai_hal)
+target_include_directories(cloud_live_start PRIVATE ../src)
 target_compile_definitions(cloud_live_start PRIVATE LIVE_CONTACT_TEST=1 LIVE_BIND_VOICE_TEST=1)
 target_link_options(cloud_live_start PRIVATE
     LINKER:--wrap=xiaotai_cloud_service_bind_fetch_tts LINKER:--wrap=xiaotai_media_load_prompt
@@ -81,9 +81,9 @@ target_compile_definitions(cloud_live_start_board_id PRIVATE XIAOTAI_BOARD_ID="n
 if(XIAOTAI_BIND_REQUIRE_LOCAL_CONFIRM)
     target_compile_definitions(cloud_live_start_board_id PRIVATE XIAOTAI_BIND_REQUIRE_LOCAL_CONFIRM=1)
 endif()
-target_include_directories(cloud_live_start_board_id PRIVATE ../assembly ../src ../../live/src ../../identity/src
+target_include_directories(cloud_live_start_board_id PRIVATE ../assembly ../src
     $<TARGET_PROPERTY:xiaotai_hal,INTERFACE_INCLUDE_DIRECTORIES>)
-target_link_libraries(cloud_live_start_board_id PRIVATE xiaotai_cloud xiaotai_desk xiaotai_identity xiaotai_media
+target_link_libraries(cloud_live_start_board_id PRIVATE live_start_fixture xiaotai_cloud xiaotai_desk xiaotai_identity xiaotai_media
     xiaotai_framework xiaotai_at)
 target_link_options(cloud_live_start_board_id PRIVATE
     LINKER:--wrap=xiaotai_live_set_binding
@@ -108,7 +108,7 @@ foreach(layout legacy default)
     xiaotai_host_test(cloud_live_start_${layout}_identity SOURCES live_start_legacy_identity_test.c ${live_sources}
         LINK xiaotai_cloud xiaotai_desk xiaotai_identity xiaotai_media xiaotai_framework xiaotai_at
         INCLUDE_ONLY xiaotai_hal TIMEOUT 60)
-    target_include_directories(cloud_live_start_${layout}_identity PRIVATE ../assembly ../src ../../live/src ../../identity/src
+    target_include_directories(cloud_live_start_${layout}_identity PRIVATE ../assembly ../src
         ../../../net/include ../../../app/status_panel/include ../../../app/desk_console/include)
     target_link_options(cloud_live_start_${layout}_identity PRIVATE LINKER:--wrap=xiaotai_mqtt_create
         LINKER:--wrap=xiaotai_mqtt_create_with_options LINKER:--wrap=xiaotai_mqtt_subscribe

@@ -16,7 +16,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "live_internal.h"
+#include "xiaotai/live_provider.h"
 #include "live_start.h"
 #include "xiaotai/app_start.h"
 #include "xiaotai/board_ops.h"

@@ -8,17 +8,13 @@
 #include "live_process.h"
 #endif
 
-#include "live_internal.h"
+#include "xiaotai/live_provider.h"
 #include "online_runtime.h"
-#include "first_identity.h"
+#include "xiaotai/identity_provider.h"
 #include "live_binding_prompt.h"
-#ifdef XIAOTAI_LIVE_OTA_BUILD
-#include "live_ota.h"
-#endif
 #include "xiaotai/app_start.h"
 #if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
 #include "live_station.h"
-#include "live_choices.h"
 #include "local.h"
 #endif
 #include "xiaotai/at.h"
