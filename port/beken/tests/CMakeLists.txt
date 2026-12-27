@@ -6,6 +6,12 @@
 # PWM, display stride/overflow, PCM timeout, codec, EasyFlash KV, runtime/Wi-Fi,
 # OS mutex timeout, and loopback HTTP/MQTT/TLS/clock.
 
+if(APPLE)
+    # Expose BSD socket flags and loopback constants in the lwIP mocks.
+    set_source_files_properties(../http.c beken_net_test.c beken_default_ca_test.c
+        PROPERTIES COMPILE_DEFINITIONS _DARWIN_C_SOURCE)
+endif()
+
 xiaotai_host_test(port_beken_chip_bus
     SOURCES
         beken_chip_bus_test.c

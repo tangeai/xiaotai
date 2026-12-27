@@ -36,7 +36,14 @@ static inline int host_cond_wait_until(pthread_cond_t *cond, pthread_mutex_t *mu
     struct timespec now;
     if (clock_gettime(CLOCK_MONOTONIC, &now)) return errno;
     if (deadline->tv_sec < now.tv_sec ||
-        (deadline->tv_sec == now.tv_sec && deadline->tv_nsec <= now.tv_nsec)) return ETIMEDOUT;
+        (deadline->tv_sec == now.tv_sec && deadline->tv_nsec <= now.tv_nsec)) {
+        /* POSIX timed waits release and reacquire the mutex even at expiry.
+         * Darwin short-circuits a zero interval. Use its smallest positive
+         * interval once, then let the caller recheck the predicate. */
+        const struct timespec expired = {.tv_nsec = 1};
+        int rc = pthread_cond_timedwait_relative_np(cond, mutex, &expired);
+        return rc ? rc : ETIMEDOUT;
+    }
     struct timespec left = {.tv_sec = deadline->tv_sec - now.tv_sec,
                             .tv_nsec = deadline->tv_nsec - now.tv_nsec};
     if (left.tv_nsec < 0) {

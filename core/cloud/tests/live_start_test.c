@@ -2547,6 +2547,7 @@ static void test_reg_contacts_retry_and_presence_reconnect_refetch(void)
 
 static atomic_bool g_stats_reader_stop;
 static atomic_bool g_stats_reader_done;
+static atomic_uint g_stats_reads;
 
 static void stats_reader_thread(void *arg)
 {
@@ -2554,6 +2555,10 @@ static void stats_reader_thread(void *arg)
     while (!atomic_load(&g_stats_reader_stop)) {
         xiaotai_cloud_service_online_stats st = {0};
         (void)xiaotai_live_start_online_stats(&st);
+        /* Keep bursts of concurrent reads, but give contact sync a chance
+         * to enter the shared business gate between bursts. */
+        if ((atomic_fetch_add(&g_stats_reads, 1U) + 1U) % 16U == 0U)
+            xiaotai_delay_ms(1U);
     }
     atomic_store(&g_stats_reader_done, true);
     xiaotai_task_exit();
@@ -2580,6 +2585,7 @@ static void test_reg_p0_3_online_stats_concurrent_with_reset(void)
     const uint8_t mac[6] = {0xAAU, 0xBBU, 0xCCU, 0xDDU, 0xEEU, 0xFFU};
     const xiaotai_args_t up1 = {.value = 1};
     for (unsigned i = 0U; i < 6U; ++i) {
+        const unsigned before = atomic_load(&g_stats_reads);
         xiaotai_kv_host_clear();
         xiaotai_http_host_set_responder(prod_http_responder, NULL, false);
         g_delegate_fw_start = true;
@@ -2590,6 +2596,7 @@ static void test_reg_p0_3_online_stats_concurrent_with_reset(void)
         assert(xiaotai_event_emit("net.up", &up1, NULL, 0U) == XIAOTAI_OK);
         xiaotai_ui_snapshot_t snap = {0};
         assert(wait_snap(snap_resident_with_contacts, &snap, 5000U));
+        assert(atomic_load(&g_stats_reads) > before);
         /* Destroy s_cloud_session while reader hammers xiaotai_live_start_online_stats(). */
         reset_harness();
     }

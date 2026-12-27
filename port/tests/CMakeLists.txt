@@ -4,7 +4,7 @@
 # also drives the host backend's fault hooks; the mem test drives the host
 # memory port's counts and failure injection.
 xiaotai_host_test(port_conformance SOURCES port_conformance.c LINK xiaotai_port)
-if(TEST port_conformance)
+if(TEST port_conformance AND NOT APPLE) # Apple ASan has no LeakSanitizer
     set_tests_properties(port_conformance PROPERTIES ENVIRONMENT "ASAN_OPTIONS=detect_leaks=1")
 endif()
 xiaotai_host_test(port_events_fallback SOURCES port_conformance.c LINK xiaotai_port_events_fallback)

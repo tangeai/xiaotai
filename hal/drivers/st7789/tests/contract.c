@@ -72,7 +72,7 @@ static const xiaotai_chip_cap_t *query(uint32_t id)
     static const xiaotai_chip_cap_t caps[] = {{sizeof(*caps), 17, 1, 0, 0, 0, 5, sizeof(s), &s},
                                               {sizeof(*caps), 18, 1, 0, 0, 0, 32, sizeof(g), &g},
                                               {sizeof(*caps), 19, 1, 0, 0, 0, 5000, sizeof(p), &p}};
-    return id >= 17 && id <= 19 ? caps + id - 17 : NULL;
+    return id >= 17 && id <= 19 ? caps + (id - 17) : NULL;
 }
 static const uint8_t pixels[] = {0xf8, 0, 7, 0xe0, 0, 31};
 #define EXPECT(...)                                                                                          \

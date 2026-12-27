@@ -241,6 +241,8 @@ int main(void)
 
     /* timeouts on a held mutex, an empty signal and unset bits */
     CHECK(xiaotai_mutex_lock(&s_mutex, 0));
+    CHECK(!xiaotai_mutex_lock(&s_mutex, 0));
+    CHECK(!xiaotai_signal_take(&s_done, 0));
     xiaotai_mutex_unlock(&s_mutex);
     CHECK(!xiaotai_signal_take(&s_done, 10));
     CHECK((xiaotai_events_wait(&s_events, 1u << 9, false, false, 10) & (1u << 9)) == 0);

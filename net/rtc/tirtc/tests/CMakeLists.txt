@@ -9,6 +9,10 @@ xiaotai_host_test(net_rtc_tirtc SOURCES ${tirtc_sources} LINK xiaotai_rtc INCLUD
 target_link_options(net_rtc_tirtc PRIVATE "LINKER:--wrap=xiaotai_mem_has_external")
 xiaotai_host_test(net_rtc_tirtc_no_jitter SOURCES ${tirtc_sources} LINK xiaotai_rtc INCLUDE ${tirtc_include})
 target_compile_definitions(net_rtc_tirtc_no_jitter PRIVATE FAKE_TIRTC_NO_JITTER)
+if(APPLE)
+    # Allow just this weak import to be absent in the fake SDK.
+    target_link_options(net_rtc_tirtc_no_jitter PRIVATE "LINKER:-U,_TiRtcEnableAudioJitterBuffer")
+endif()
 target_link_options(net_rtc_tirtc_no_jitter PRIVATE "LINKER:--wrap=xiaotai_mem_has_external")
 xiaotai_host_test(net_rtc_tirtc_jitter_off SOURCES ${tirtc_sources} LINK xiaotai_rtc INCLUDE ${tirtc_include})
 target_compile_definitions(net_rtc_tirtc_jitter_off PRIVATE XIAOTAI_TIRTC_HAS_JITTER=0)

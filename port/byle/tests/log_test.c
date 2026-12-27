@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
+#include "host_barrier.h"
 #include "mock_log.h"
 #include "xiaotai/port/log.h"
+#include <errno.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -8,7 +10,7 @@ static xiaotai_task_fn_t entry;
 static xiaotai_task_t *worker;
 static unsigned starts, emitted;
 static char output[10][256];
-static pthread_barrier_t uart;
+static host_barrier_t uart;
 static pthread_mutex_t wake = PTHREAD_MUTEX_INITIALIZER;
 static bool notified;
 static _Thread_local bool consumer;
@@ -46,8 +48,8 @@ bool xiaotai_task_wait_notify(uint32_t ms)
 
 static void rendezvous(void)
 {
-    int rc = pthread_barrier_wait(&uart);
-    assert(!rc || rc == PTHREAD_BARRIER_SERIAL_THREAD);
+    int rc = host_barrier_wait(&uart);
+    assert(!rc || rc == HOST_BARRIER_SERIAL_THREAD);
 }
 
 int __wrap_puts(const char *s);
@@ -108,7 +110,8 @@ int main(void)
     assert(evaluated == 1 && notified && !emitted);
 
     pthread_t reader, a, b;
-    assert(!pthread_barrier_init(&uart, NULL, 2));
+    assert(host_barrier_init(&uart, 0) == EINVAL);
+    assert(!host_barrier_init(&uart, 2));
     assert(!pthread_create(&reader, NULL, drain, NULL));
     rendezvous();
     assert(!pthread_create(&a, NULL, publish, "a"));
@@ -119,7 +122,7 @@ int main(void)
     assert(byle_log_dropped() == 1);
     rendezvous();
     assert(!pthread_join(reader, NULL));
-    assert(!pthread_barrier_destroy(&uart));
+    assert(!host_barrier_destroy(&uart));
     assert(emitted == 4 && !strcmp(output[0], "D (4294967296) net: test  1\n"));
     const char *one = "W (4294967296) net: progress a 50%\n";
     const char *two = "W (4294967296) net: progress b 50%\n";

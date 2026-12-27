@@ -11,7 +11,11 @@ target_link_options(net_wifi_worker PRIVATE "LINKER:--wrap=xiaotai_time_us")
 if(TEST net_wifi_worker)
     add_test(NAME net_wifi_worker_join_errors COMMAND net_wifi_worker join_errors)
     set_tests_properties(net_wifi_worker net_wifi_worker_join_errors
-        PROPERTIES LABELS xiaotai_net TIMEOUT 15 ENVIRONMENT "ASAN_OPTIONS=detect_leaks=1")
+        PROPERTIES LABELS xiaotai_net TIMEOUT 15)
+    if(NOT APPLE) # Apple ASan has no LeakSanitizer
+        set_tests_properties(net_wifi_worker net_wifi_worker_join_errors
+            PROPERTIES ENVIRONMENT "ASAN_OPTIONS=detect_leaks=1")
+    endif()
 endif()
 foreach(family ipv6 ipv4)
     xiaotai_host_test(net_portal_platform_${family}

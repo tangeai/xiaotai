@@ -483,6 +483,10 @@ static unsigned poll_backend(void *self)
     (void)self;
     assert(!polling && pthread_equal(owner, pthread_self()));
     polling = true;
+    /* A callback below wakes the test, which can immediately request a
+     * barrier. Only the next poll may acknowledge it, after disconnects. */
+    if (atomic_exchange(&poll_barrier, false))
+        xiaotai_signal_give(&dialing);
     const char *update = atomic_exchange(&room_update, NULL);
     if (update)
         up.on_command(up.ctx, 7, 0x2200, (const uint8_t *)update, strlen(update));
@@ -560,8 +564,6 @@ static unsigned poll_backend(void *self)
         up.on_inbound(up.ctx, 11);
         xiaotai_signal_give(&dialing);
     }
-    if (atomic_exchange(&poll_barrier, false))
-        xiaotai_signal_give(&dialing);
     if (pending_stop) {
         if (atomic_exchange(&late, false))
             up.on_connected(up.ctx, 1, 7, XIAOTAI_RTC_END_NONE, 0);
@@ -967,6 +969,13 @@ static void heartbeat(Session *s, unsigned count)
     }
     assert(false);
 }
+/* Keep the cursor in bounds even if a future fixture grows. */
+#define APPEND_BODY(...) do { \
+    const size_t remaining = sizeof body - (size_t)(p - body); \
+    const int written = snprintf(p, remaining, __VA_ARGS__); \
+    assert(written >= 0 && (size_t)written < remaining); \
+    p += written; \
+} while (0)
 static void large_book(Session *s)
 {
     static CS(contact) book[256];
@@ -977,14 +986,14 @@ static void large_book(Session *s)
     response = body;
     for (unsigned width = 96; width <= 256; width += 160) {
         char *p = body;
-        p += sprintf(p, "{\"code\":200,\"data\":{\"contacts\":[");
+        APPEND_BODY("{\"code\":200,\"data\":{\"contacts\":[");
         for (unsigned i = 0; i < 256; i++) {
-            p += sprintf(p, "%s{\"type\":\"device\",\"device_id\":\"%u\",\"name\":\"", i ? "," : "", i);
+            APPEND_BODY("%s{\"type\":\"device\",\"device_id\":\"%u\",\"name\":\"", i ? "," : "", i);
             for (unsigned j = 0; j < width; j++)
-                p += sprintf(p, "%s", width == 96 ? "A" : "\\u0041");
-            p += sprintf(p, "\"}");
+                APPEND_BODY("%s", width == 96 ? "A" : "\\u0041");
+            APPEND_BODY("\"}");
         }
-        strcpy(p, "]}}");
+        APPEND_BODY("]}}");
         assert(!CS(contacts)(s, book, 256, &stats));
         assert(stats.count == 256 && stats.devices == 256 && !stats.wechat && !stats.skipped && !stats.dropped);
         for (unsigned i = 0; i < 256; i++) {
@@ -998,10 +1007,10 @@ static void large_book(Session *s)
     assert(CS(contacts)(s, book, 256, &stats) == XIAOTAI_ERR_NO_MEM);
     assert(!stats.count && !book[255].name[0]);
     char *p = body;
-    p += sprintf(p, "{\"code\":200,\"data\":{\"contacts\":[");
+    APPEND_BODY("{\"code\":200,\"data\":{\"contacts\":[");
     for (unsigned i = 0; i < 8200; i++)
-        p += sprintf(p, "%s0", i ? "," : "");
-    strcpy(p, "]}}");
+        APPEND_BODY("%s0", i ? "," : "");
+    APPEND_BODY("]}}");
     assert(CS(contacts)(s, book, 256, &stats) == XIAOTAI_ERR_INVALID_RESPONSE && !stats.skipped);
     static char oversized[2 * 1024 * 1024 + 2];
     memset(oversized, ' ', sizeof oversized - 1);
@@ -1009,6 +1018,8 @@ static void large_book(Session *s)
     assert(CS(contacts)(s, book, 256, &stats) == XIAOTAI_ERR_INVALID_RESPONSE && !stats.count);
     response = NULL;
 }
+
+#undef APPEND_BODY
 
 static void deadline_case(Session *s, unsigned gen, bool dial, int64_t delay, bool sync)
 {
