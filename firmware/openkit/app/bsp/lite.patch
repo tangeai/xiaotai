@@ -1,6 +1,6 @@
 --- a/src/app/app_entry.c
 +++ b/src/app/app_entry.c
-@@ -66,5 +66,136 @@
+@@ -66,5 +66,155 @@
  #endif
 
 -void user_main(void)
@@ -70,8 +70,18 @@
 +}
 +#endif
 +
++static int display_start(void)
++{
++    int status = demo_oled_init();
++    if (status != 0) return status;
++    demo_oled_begin_frame();
++    demo_oled_draw_text_centered(26, "UI READY", 1);
++    demo_oled_end_frame();
++    return demo_oled_is_ready() ? 0 : -6;
++}
++
 +const xt_keys_services_t xt_keys_services = {
-+    .start = demo_oled_init,
++    .start = display_start,
 +    .ready = demo_oled_is_ready,
 +    .begin = demo_oled_begin_frame,
 +    .text = demo_oled_draw_text,
@@ -100,6 +110,15 @@
 +static liot_queue_t key_queue;
 +
 +#ifdef HWDEMO_KEY_EN
++static void demo_key_task(void *arg)
++{
++    (void)arg;
++    int status = demo_key_listen();
++    liot_trace("[KEY] init ret=%d; KEY0=NEXT KEY1=OK KEY2=BACK debounce=80ms\r\n", status);
++    /* The registered GPIO callbacks outlive this one-shot task. */
++    liot_rtos_task_delete(NULL);
++}
++
 +static void key_edge(unsigned index)
 +{
 +    static const demo_ui_key_e keys[] = {
@@ -1114,13 +1133,30 @@
                  s_dev_page_session = 0U;
 --- a/src/ui/key_input.c
 +++ b/src/ui/key_input.c
-@@ -20,5 +20,4 @@
- #include "liot_log.h"
- #include "liot_os.h"
--#include "ui_controller.h"
- #include "key_input.h"
+@@ -16,16 +16,6 @@
+ #include <stdint.h>
 
-@@ -43,21 +42,10 @@
+-#include "lierda_app_main.h"
+-#include "liot_gpio2.h"
+-#include "liot_log.h"
+-#include "liot_os.h"
+-#include "ui_controller.h"
++#include "openkit_pads.h"
+ #include "key_input.h"
+-
+-#define KEY0_GPIO              L_GPIO_20
+-#define KEY0_MODEM_PIN         5
+-#define KEY1_GPIO              L_GPIO_22
+-#define KEY1_MODEM_PIN         19
+-#define KEY2_WAKEUP_PAD        L_WAKEUPAD_0
+
+ #define KEY_COUNT              3U
+@@ -39,25 +29,14 @@
+ {
+     return s_key_hardware_ready &&
+-           Liot_WakeupPadGetLevel(KEY2_WAKEUP_PAD) == L_IO_LOW;
++           openkit_wake_read() == 1;
+ }
  #endif
 
 +#include "xiaotai/terminal/button_filter.h"
@@ -1143,29 +1179,122 @@
 -    s_key_last_tick[key_index] = now;
 -    return true;
 +    return key_index < KEY_COUNT && xiaotai_button_edge(&s_key_last_tick[key_index],
-+            liot_rtos_get_system_tick(), KEY_DEBOUNCE_MS);
++            openkit_pads_tick(), KEY_DEBOUNCE_MS);
  }
 
-@@ -67,5 +55,5 @@
+@@ -67,5 +46,5 @@
      if (key_debounce_accept(0U))
      {
 -        demo_ui_post_key_from_isr(DEMO_UI_KEY_NEXT);
 +        demo_key_edge_isr(0U);
      }
  }
-@@ -76,5 +64,5 @@
+@@ -76,5 +55,5 @@
      if (key_debounce_accept(1U))
      {
 -        demo_ui_post_key_from_isr(DEMO_UI_KEY_CONFIRM);
 +        demo_key_edge_isr(1U);
      }
  }
-@@ -85,5 +73,5 @@
+@@ -85,95 +64,14 @@
      if (key_debounce_accept(2U))
      {
 -        demo_ui_post_key_from_isr(DEMO_UI_KEY_BACK);
 +        demo_key_edge_isr(2U);
      }
+ }
+
+-static int key_hardware_init(void)
++int demo_key_listen(void)
+ {
+-    liot_intcb_t key0_intcb = {
+-        .callback = key0_isr,
+-        .arg = NULL,
+-        .signal = L_INT_EDGE_FALL,
+-    };
+-    liot_intcb_t key1_intcb = {
+-        .callback = key1_isr,
+-        .arg = NULL,
+-        .signal = L_INT_EDGE_FALL,
+-    };
+-    liot_wakeup_cfg_t key2_cfg = {
+-        .wakeup_pull = LIOT_FORCE_PULL_UP,
+-        .wakeup_edge = L_INT_EDGE_FALL,
+-    };
+-    liot_gpioerr_e ret;
+-
+-    ret = Liot_AonPowerCtl(true);
+-    if (ret != L_GPIO_ERR_SUCCESS)
+-    {
+-        return -1;
+-    }
+-    ret = Liot_SetVoltage(L_DOMAIN_ALL, L_VOLT_3_30V);
+-    if (ret != L_GPIO_ERR_SUCCESS)
+-    {
+-        return -2;
+-    }
+-    ret = Liot_GpioInit(L_GPIO_25, L_IO_OUTPUT, L_IO_HIGH, NULL);
+-    if (ret != L_GPIO_ERR_SUCCESS)
+-    {
+-        return -3;
+-    }
+-
+-    ret = Liot_SetPinFunc(KEY0_MODEM_PIN, L_PIN_FUNC_0);
+-    if (ret != L_GPIO_ERR_SUCCESS)
+-    {
+-        return -4;
+-    }
+-    ret = Liot_SetPinFunc(KEY1_MODEM_PIN, L_PIN_FUNC_0);
+-    if (ret != L_GPIO_ERR_SUCCESS)
+-    {
+-        return -5;
+-    }
+-
+-    ret = Liot_GpioInit(KEY0_GPIO, L_IO_INPUT, L_IO_HIGH, &key0_intcb);
+-    if (ret != L_GPIO_ERR_SUCCESS)
+-    {
+-        return -6;
+-    }
+-
+-    ret = Liot_GpioInit(KEY1_GPIO, L_IO_INPUT, L_IO_HIGH, &key1_intcb);
+-    if (ret != L_GPIO_ERR_SUCCESS)
+-    {
+-        return -7;
+-    }
+-
+-    ret = Liot_GpioIntEnable();
+-    if (ret != L_GPIO_ERR_SUCCESS)
+-    {
+-        return -8;
+-    }
+-
+-    ret = Liot_WakeupIntInit(KEY2_WAKEUP_PAD, key2_cfg, key2_isr, NULL);
+-    if (ret != L_GPIO_ERR_SUCCESS)
+-    {
+-        return -9;
+-    }
+-    return 0;
+-}
+-
+-void demo_key_task(void *argv)
+-{
+-    int ret;
+-    (void)argv;
+-
+-    ret = key_hardware_init();
++    int ret = openkit_pads_listen(key0_isr, key1_isr, key2_isr);
+ #ifdef HWDEMO_GROUP_ROOM_EN
+     s_key_hardware_ready = ret == 0;
+ #endif
+-    liot_trace("[KEY] init ret=%d; KEY0=NEXT KEY1=OK KEY2=BACK debounce=%ums\r\n",
+-               ret, (unsigned int)KEY_DEBOUNCE_MS);
+-
+-    /*
+-     * GPIO/wakeup callbacks remain registered after this one-shot init task
+-     * exits, so its stack is returned for TiRTC use.
+-     */
+-    liot_rtos_task_delete(NULL);
++    return ret;
  }
 --- a/src/core/tirtc_runtime.c
 +++ b/src/core/tirtc_runtime.c
@@ -2732,13 +2861,13 @@
 
  ifeq ($(HWDEMO_KEY_EN), y)
 -CUSTOM_COBJSTEMP += $(TIRTC_SRC_ROOT)/ui/key_input.o
-+CUSTOM_COBJSTEMP += $(TIRTC_SRC_ROOT)/drivers/key_input.o
++CUSTOM_COBJSTEMP += $(TIRTC_SRC_ROOT)/hal/key_input.o
  CFLAGS_DEFS += -DHWDEMO_KEY_EN
  endif
 
  ifeq ($(HWDEMO_LCD_SSD1306_EN), y)
 -CUSTOM_COBJSTEMP += $(TIRTC_SRC_ROOT)/ui/ssd1306_display.o
-+CUSTOM_COBJSTEMP += $(TIRTC_SRC_ROOT)/drivers/ssd1306_display.o
++CUSTOM_COBJSTEMP += $(TIRTC_SRC_ROOT)/hal/ssd1306_display.o
  CUSTOM_COBJSTEMP += $(TIRTC_SRC_ROOT)/ui/ui_controller.o
  CFLAGS_DEFS += -DHWDEMO_LCD_SSD1306_EN
 @@ -256,4 +256,6 @@
@@ -3572,10 +3701,228 @@
  void demo_ui_deinit(void);
 --- a/include/key_input.h
 +++ b/include/key_input.h
-@@ -23,4 +23,6 @@
-  * @param[in] argv  Task argument (unused)
-  */
+@@ -19,9 +19,7 @@
+ #include <stdbool.h>
+
+-/**
+- * @brief Keypad demo task entry
+- * @param[in] argv  Task argument (unused)
+- */
+-void demo_key_task(void *argv);
 +/* Bound once by the board. Called from interrupt context after debounce. */
 +extern void (*const demo_key_edge_isr)(unsigned key);
- void demo_key_task(void *argv);
++int demo_key_listen(void);
 
+ #ifdef HWDEMO_GROUP_ROOM_EN
+--- a/src/ui/ssd1306_display.c
++++ b/src/ui/ssd1306_display.c
+@@ -20,23 +20,6 @@
+ #include <string.h>
+
+-#include "lierda_app_main.h"
+-#include "liot_gpio2.h"
+-#include "liot_i2c.h"
+-#include "liot_lcd.h"
+-#include "liot_log.h"
+-#include "liot_os.h"
+-#include "liot_sleep.h"
++#include "openkit_mono.h"
+ #include "ssd1306_display.h"
+-
+-LIOT_ADD_DISPLAY(liot_ssd1306_12864_dev);
+-
+-#define OLED_DRIVER_VERSION       "SSD1306_SERVICE_V1_20260825"
+-#define SSD1306_I2C_NUM           1
+-#define SSD1306_I2C_ADDR_0        0x3C
+-#define SSD1306_I2C_ADDR_1        0x3D
+-#define SSD1306_I2C_SDA_PIN       57
+-#define SSD1306_I2C_SDA_FUNC      3
+-#define SSD1306_I2C_SCL_PIN       66
+-#define SSD1306_I2C_SCL_FUNC      2
+
+ static const uint8_t s_font_digits[10][5] = {
+@@ -88,13 +71,4 @@
+ static const uint8_t s_font_greater[5] = {0x00, 0x41, 0x22, 0x14, 0x08};
+
+-static liot_lcd_handle_t s_oled;
+-static bool s_oled_ready;
+-
+-static void oled_prepare_bus(void)
+-{
+-    Liot_SetPinFunc(SSD1306_I2C_SCL_PIN, SSD1306_I2C_SCL_FUNC);
+-    Liot_SetPinFunc(SSD1306_I2C_SDA_PIN, SSD1306_I2C_SDA_FUNC);
+-}
+-
+ static const uint8_t *oled_get_glyph(char ch)
+ {
+@@ -131,5 +105,5 @@
+     uint8_t dy;
+
+-    if (!s_oled_ready || s_oled == NULL || scale == 0U)
++    if (!openkit_mono_ready() || scale == 0U)
+     {
+         return;
+@@ -150,8 +124,6 @@
+                 for (dy = 0; dy < scale; dy++)
+                 {
+-                    liot_lcd_draw_point(s_oled,
+-                                        x + (uint32_t)col * scale + dx,
+-                                        y + (uint32_t)row * scale + dy,
+-                                        WHITE);
++                    openkit_mono_point(x + (uint32_t)col * scale + dx,
++                                       y + (uint32_t)row * scale + dy);
+                 }
+             }
+@@ -162,139 +134,15 @@
+ int demo_oled_init(void)
+ {
+-    int ret;
+-    int ret_3c;
+-    int ret_3d;
+-    uint8_t probe_cmd = 0xAE;
+-    liot_hal_lcdDev_t *lcd_dev = &liot_ssd1306_12864_dev;
+-    LiotSleepModeCfg_t sleep_cfg = {LIOT_SLEEP_MODE_NORMAL};
+-    liot_lcd_config_t cfg = {
+-        .interface = {
+-            .type = LIOT_LCD_INTERFACE_I2C,
+-            .i2c = {
+-                .num = SSD1306_I2C_NUM,
+-                .scl = SSD1306_I2C_SCL_PIN,
+-                .sda = SSD1306_I2C_SDA_PIN,
+-                .speed = LIOT_STANDARD_MODE,
+-                .addr = SSD1306_I2C_ADDR_0,
+-                .cb = NULL,
+-            },
+-            .blk.type = LIOT_LCD_NO_BACKLIGHT,
+-            .blk.pin = -1,
+-            .rst.pin = -1,
+-            .rst.delay = 0,
+-        },
+-        .lcdDev = lcd_dev,
+-    };
+-
+-    s_oled_ready = false;
+-
+-    liot_trace("[OLED] driver=%s\r\n", OLED_DRIVER_VERSION);
+-
+-    Liot_AonPowerCtl(true);
+-    Liot_SetVoltage(L_DOMAIN_ALL, L_VOLT_3_30V);
+-    Liot_GpioInit(L_GPIO_25, L_IO_OUTPUT, L_IO_HIGH, NULL);
+-    Liot_SleepSetMode(&sleep_cfg);
+-    liot_rtos_task_sleep_ms(300);
+-
+-    oled_prepare_bus();
+-    ret = liot_I2cInit(SSD1306_I2C_NUM, LIOT_STANDARD_MODE);
+-    liot_trace("[OLED] I2C init ret=%d\r\n", ret);
+-    if (ret != LIOT_I2C_SUCCESS)
+-    {
+-        return -1;
+-    }
+-
+-    ret_3c = liot_I2cWrite(SSD1306_I2C_NUM, SSD1306_I2C_ADDR_0,
+-                           0x00, &probe_cmd, 1);
+-    ret_3d = liot_I2cWrite(SSD1306_I2C_NUM, SSD1306_I2C_ADDR_1,
+-                           0x00, &probe_cmd, 1);
+-    liot_I2cRelease(SSD1306_I2C_NUM);
+-    liot_trace("[OLED] probe 0x3C=%d 0x3D=%d\r\n", ret_3c, ret_3d);
+-
+-    if (ret_3c == LIOT_I2C_SUCCESS)
+-    {
+-        cfg.interface.i2c.addr = SSD1306_I2C_ADDR_0;
+-    }
+-    else if (ret_3d == LIOT_I2C_SUCCESS)
+-    {
+-        cfg.interface.i2c.addr = SSD1306_I2C_ADDR_1;
+-    }
+-    else
+-    {
+-        liot_trace("[OLED] no device at 0x3C/0x3D\r\n");
+-        return -2;
+-    }
+-
+-    oled_prepare_bus();
+-    s_oled = liot_lcd_init(&cfg);
+-    if (s_oled == NULL)
+-    {
+-        liot_trace("[OLED] liot_lcd_init failed\r\n");
+-        return -3;
+-    }
+-
+-    /* liot_lcd_init() creates the framebuffer/transport handle.  This board
+-     * has no separate OLED reset pin, and the verified NT26F6D0 module needs
+-     * one deterministic controller init after the address probe. */
+-    oled_prepare_bus();
+-    if (lcd_dev->func.init == NULL)
+-    {
+-        liot_trace("[OLED] SSD1306 driver has no init callback\r\n");
+-        return -4;
+-    }
+-    ret = lcd_dev->func.init(s_oled);
+-    liot_trace("[OLED] SSD1306 reinit ret=%d addr=0x%02X\r\n",
+-               ret, cfg.interface.i2c.addr);
+-    if (ret != 0)
+-    {
+-        return -5;
+-    }
+-
+-    /*
+-     * Keep the controller sequence used by the verified _bak_0903 build.
+-     * On this I2C LCD backend liot_lcd_send_cmd() can return 1 even though
+-     * the command was accepted by the SSD1306.  In particular, treating the
+-     * 0xA5 result as fatal leaves the panel in "entire display ON" mode and
+-     * produces a permanent white screen.  Always restore RAM display mode
+-     * with 0xA4 before rendering the first frame.
+-     */
+-    ret = liot_lcd_send_cmd(s_oled, 0xA5, NULL, 0);
+-    liot_trace("[OLED] display-test command ret=%d\r\n", ret);
+-    liot_rtos_task_sleep_ms(300);
+-    oled_prepare_bus();
+-    ret = liot_lcd_send_cmd(s_oled, 0xA4, NULL, 0);
+-    liot_trace("[OLED] RAM-display command ret=%d\r\n", ret);
+-    ret = liot_lcd_send_cmd(s_oled, 0xA7, NULL, 0);
+-    liot_trace("[OLED] inverse-display command ret=%d\r\n", ret);
+-
+-    /* This verified panel is clearest with bright background/dark text. */
+-    s_oled_ready = true;
+-    demo_oled_begin_frame();
+-    demo_oled_draw_text_centered(26, "UI READY", 1);
+-    demo_oled_end_frame();
+-
+-    if (!s_oled_ready)
+-    {
+-        return -6;
+-    }
+-
+-    return 0;
++    return openkit_mono_open();
+ }
+
+ bool demo_oled_is_ready(void)
+ {
+-    return s_oled_ready && s_oled != NULL;
++    return openkit_mono_ready();
+ }
+
+ void demo_oled_begin_frame(void)
+ {
+-    if (s_oled_ready && s_oled != NULL)
+-    {
+-        oled_prepare_bus();
+-        /* The verified vendor SSD1306 path owns its framebuffer internally.
+-         * Keep drawing enabled even if a board backend reports a non-zero
+-         * transport value after accepting the operation. */
+-        (void)liot_lcd_clear_screen(s_oled, BLACK);
+-    }
++    openkit_mono_clear();
+ }
+
+@@ -336,8 +184,4 @@
+ void demo_oled_end_frame(void)
+ {
+-    if (s_oled_ready && s_oled != NULL)
+-    {
+-        oled_prepare_bus();
+-        (void)liot_lcd_refresh(s_oled);
+-    }
++    openkit_mono_present();
+ }

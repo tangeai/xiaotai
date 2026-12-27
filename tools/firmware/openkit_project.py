@@ -13,7 +13,7 @@ from .terminal_config import headers
 
 APP = "firmware/openkit/app"
 UNITS = {
-    "port/openkit": ("os", "system", "kv"),
+    "port/openkit": ("os", "system", "kv", "input_pads"),
     "port/common": ("events_fallback", "kv_worker", "log_gate", "log_store"),
     "common/framework/src": ("framework", "commands", "settings", "task_scope"),
     "core/terminal/src": ("start", "terminal", "media_session"),
@@ -49,15 +49,17 @@ _SDK_TOKEN = re.compile(
 
 
 _UI_HW_HEADER = re.compile(
-    r'^\s*#\s*include\s*[<"](?:[^>"\n]*/)?(?:liot_\w+|ssd1306_display|key_input|'
+    r'^\s*#\s*include\s*[<"](?:[^>"\n]*/)?(?:liot_\w+|openkit_(?:pads|mono)|ssd1306_display|key_input|'
     r'network_manager|device_binding|audio_device|tirtc_runtime|tirtc_port\w*|'
     r'tirtc_video_perf|asset_io|asset_manifest|assets|font_cache)\.h[>"]', re.M,
 )
 _UI_HW_TOKEN = re.compile(
-    r"\b(?:liot_\w+|demo_(?:net_time|binding|oled|key)_\w+|tirtc_(?:port|assets?|video_perf)_\w+)\b"
+    r"\b(?:[Ll]iot\w+|openkit_(?:pads|wake|mono)_\w+|demo_(?:net_time|binding|oled|key)_\w+|tirtc_(?:port|assets?|video_perf)_\w+)\b"
 )
 _OWNER_HEADER = re.compile(r'^\s*#\s*include\s*[<"](?:[^>"\n]*/)?(?:terminal|xt_audio)\.h[>"]', re.M)
 _OWNER_CALL = re.compile(r"\bxiaotai_terminal_(?:open|close|capture_claim|capture_return)\b")
+_NATIVE_HW = re.compile(r"\b(?:[Ll]iot\w+|LIOT_\w+)\b")
+_NATIVE_INCLUDE = re.compile(r'^\s*#\s*include\s*[<"][^>"\n]*\b(?:liot_\w+|terminal_input)\.h[>"]', re.M)
 _VIEW_HEADER = re.compile(r'^\s*#\s*include\s*[<"][^>"\n]*\b(?:ui/|ui_controller\.h|tirtc_ui\.h)', re.M)
 
 
@@ -66,7 +68,10 @@ def _check_overlay_layer(rel: Path, text: str, code: str) -> None:
     if ("ui" in rel.parts or rel.as_posix() == "recorder/page.c") and (
             _UI_HW_HEADER.search(text) or _UI_HW_TOKEN.search(code)):
         raise ValueError(f"{rel}: UI must use actions and snapshots")
-    if ("drivers" in rel.parts or rel.parts[0] == "resource_store") and _VIEW_HEADER.search(text):
+    peripheral = rel.parts[0] == "keys" or "hal" in rel.parts or "drivers" in rel.parts
+    if peripheral and (_NATIVE_HW.search(code) or _NATIVE_INCLUDE.search(text)):
+        raise ValueError(f"{rel}: use input or display samples and keep vendor code in the port")
+    if (peripheral or rel.parts[0] == "resource_store") and _VIEW_HEADER.search(text):
         raise ValueError(f"{rel}: bind UI services at product startup")
     if rel.name in {"audio_device.c", "tirtc_runtime.c", "tirtc_video.c"} and (
             _OWNER_HEADER.search(text) or _OWNER_CALL.search(code)):
@@ -115,10 +120,10 @@ def assemble(root: Path, overlay: Path, board: Board, port: Port, product: Path)
         stdin=patch.read_bytes().replace(b"\r\n", b"\n"))
 
     if not port.touch:
-        drivers = project / "src/drivers"
-        drivers.mkdir()
+        devices = project / "src/hal"
+        devices.mkdir()
         for name in ("key_input.c", "ssd1306_display.c"):
-            (project / "src/ui" / name).rename(drivers / name)
+            (project / "src/ui" / name).rename(devices / name)
 
     # Replace, rather than link a second copy of, the original per-product
     # implementations. Keep the existing object names and section placement.
@@ -181,6 +186,7 @@ def assemble(root: Path, overlay: Path, board: Board, port: Port, product: Path)
         groups["core/terminal/src"] += ("call_state",)
     else:
         groups["app/terminal/src"] += ("keys_view",)
+        groups["port/openkit"] += ("mono_panel",)
     if port.video:
         groups["core/terminal/src"] += ("record_actions",)
         groups["app/terminal/src"] += ("record_wave",)

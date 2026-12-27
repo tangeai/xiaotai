@@ -48,6 +48,14 @@ class NativeTests(unittest.TestCase):
     def test_os(self):
         compile_run(self.out, "os", PORT_INC, ["port/openkit/os.c"] + units(PORT_TEST, "os_host", "os_test"))
 
+    def test_input_pads(self):
+        compile_run(self.out, "pads", PORT_INC,
+                    ["port/openkit/input_pads.c", PORT_TEST + "/pads_test.c"])
+
+    def test_mono_display(self):
+        compile_run(self.out, "mono", PORT_INC,
+                    ["port/openkit/mono_panel.c", PORT_TEST + "/mono_test.c"])
+
     def test_keys(self):
         compile_run(self.out, "keys", ["hal/internal", "app/terminal/internal"],
                     ["app/terminal/src/input.c",

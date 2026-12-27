@@ -1,6 +1,39 @@
 --- a/user_main.c
 +++ b/user_main.c
-@@ -174,5 +174,178 @@
+@@ -48,4 +48,32 @@
+ }
+
++#include "xiaotai/terminal/terminal_input.h"
++
++static xt_volume_gesture_t volume_gesture;
++static xt_main_gesture_t main_gesture;
++
++static int tirtc_keys_poll(uint32_t now)
++{
++    int mask;
++    bool settled;
++    if (!tirtc_keys_sample(now, &mask, &settled)) return 0;
++    return xt_volume_step(&volume_gesture, mask, settled, now);
++}
++
++static bool tirtc_keys_poll_ai_press(uint32_t now)
++{
++    int down;
++    bool settled;
++    if (!tirtc_keys_sample_pad(now, &down, &settled)) return false;
++    return xt_main_press(&main_gesture, down, settled, now);
++}
++
++#if TIRTC_RECORDER
++static bool tirtc_keys_ai_held(uint32_t now)
++{
++    return xt_main_held(&main_gesture, now);
++}
++#endif
++
+ static void retry_background_services(void)
+ {
+@@ -174,5 +202,178 @@
      return tirtc_platform_action(action);
  }
 -void user_main(void)
@@ -232,16 +265,28 @@
      return result;
 --- a/keys/tirtc_keys.c
 +++ b/keys/tirtc_keys.c
-@@ -10,27 +10,11 @@
- #include "liot_log.h"
+@@ -1,159 +1,36 @@
+-/*
+- * Pin mapping matches official V04 demo/src/demo_key.c and the reference
+- * xiaotai-lierda tirtc/src/ui/key_input.c: KEY0 GPIO20/pin5, KEY1 GPIO22/pin19,
+- * both function 0. KEY2 uses WAKEUPAD_0. The three inputs are active low.
+- * The LCD port enables the existing AON rail. Leave PWRKEY and GPIO25 to the board.
+- */
++/* Input samples for the foreground task. No application gestures here. */
+ #include "tirtc_keys.h"
+-#include <stdbool.h>
+-#include "liot_gpio2.h"
+-#include "liot_log.h"
++#include "openkit_pads.h"
++#include "xiaotai/terminal/button_filter.h"
 
 -#define KEY_DEBOUNCE_MS 80U
 -#define KEY_REPEAT_START_MS 600U
 -#define KEY_REPEAT_MS 200U
 -#define KEY_INVALID 255U
 -#define AI_KEY_DEBOUNCE_MS 40U
-+#include "xiaotai/terminal/button_filter.h"
-+#include "xiaotai/terminal/terminal_input.h"
++static bool pair_ready, pad_ready;
++static xiaotai_button_filter_t pair_filter, pad_filter;
 
 -static bool s_initialized, s_armed;
 -static uint8_t s_candidate = KEY_INVALID, s_stable = KEY_INVALID, s_active;
@@ -253,22 +298,38 @@
 -static uint32_t s_key2_start;
 -static bool s_key2_armed;
 -bool tirtc_keys_ai_held(uint32_t now_ms)
--{
++int tirtc_keys_init(void)
+ {
 -    if (!s_key2_armed || s_ai_stable != L_IO_LOW || s_ai_candidate != L_IO_LOW ||
 -        now_ms - s_key2_start < 1500U) return false;
 -    s_key2_armed = false;
 -    return true;
--}
++    if (pair_ready) return 0;
++    int result = openkit_pads_open();
++    pair_ready = result == 0;
++    return result;
+ }
 -#endif
-+static bool s_initialized, s_ai_initialized;
-+static xiaotai_button_filter_t s_volume_keys, s_main_key;
-+static xt_volume_gesture_t s_volume_gesture;
-+static xt_main_gesture_t s_main_gesture;
+-
+-static void ai_key_wakeup(void *arg) { (void)arg; }
 
- static void ai_key_wakeup(void *arg) { (void)arg; }
-@@ -51,35 +35,15 @@
-     if (!s_ai_initialized) return false;
-     liot_gpiolvl_e level = Liot_WakeupPadGetLevel(L_WAKEUPAD_0);
+ void tirtc_keys_init_ai(void)
+ {
+-    const liot_wakeup_cfg_t config = {
+-        .wakeup_pull = LIOT_FORCE_PULL_UP, .wakeup_edge = L_INT_EDGE_FALL
+-    };
+-    if (s_ai_initialized) return;
+-    int result = Liot_WakeupIntInit(L_WAKEUPAD_0, config, ai_key_wakeup, NULL);
+-    s_ai_initialized = result == 0;
+-    if (result) liot_trace("[KEY] KEY2 wakeup pad init failed ret=%d\r\n", result);
++    if (!pad_ready) pad_ready = openkit_wake_open() == 0;
+ }
+
+-bool tirtc_keys_poll_ai_press(uint32_t now_ms)
++bool tirtc_keys_sample(uint32_t now_ms, int *mask, bool *settled)
+ {
+-    if (!s_ai_initialized) return false;
+-    liot_gpiolvl_e level = Liot_WakeupPadGetLevel(L_WAKEUPAD_0);
 -    if (level != L_IO_LOW && level != L_IO_HIGH) {
 -        s_ai_candidate = s_ai_stable = KEY_INVALID;
 -#if TIRTC_RECORDER
@@ -291,46 +352,62 @@
 -    s_key2_start = now_ms;
 -#endif
 -    return pressed;
-+    int down = level == L_IO_LOW ? 1 : level == L_IO_HIGH ? 0 : -1;
-+    bool settled = xiaotai_button_settled(&s_main_key, down, now_ms, 40);
-+    return xt_main_press(&s_main_gesture, down, settled, now_ms);
++    if (!pair_ready) return false;
++    *mask = openkit_pads_read();
++    *settled = xiaotai_button_settled(&pair_filter, *mask, now_ms, 80);
++    return true;
  }
 
 -static void reset_input(void)
-+#if TIRTC_RECORDER
-+bool tirtc_keys_ai_held(uint32_t now_ms)
++bool tirtc_keys_sample_pad(uint32_t now_ms, int *down, bool *settled)
  {
 -    s_armed = false;
 -    s_candidate = s_stable = KEY_INVALID;
 -    s_active = 0;
 -    s_candidate_since = s_repeat_due = 0;
-+    return xt_main_held(&s_main_gesture, now_ms);
++    if (!pad_ready) return false;
++    *down = openkit_wake_read();
++    *settled = xiaotai_button_settled(&pad_filter, *down, now_ms, 40);
++    return true;
  }
-+#endif
-
- int tirtc_keys_init(void)
-@@ -88,5 +52,4 @@
-     int stage = 1;
-     if (s_initialized) return 0;
+-
+-int tirtc_keys_init(void)
+-{
+-    liot_gpioerr_e result;
+-    int stage = 1;
+-    if (s_initialized) return 0;
 -    reset_input();
-     result = Liot_SetPinFunc(5, L_PIN_FUNC_0);
-     if (result) goto fail;
-@@ -111,49 +74,13 @@
- {
-     liot_gpiolvl_e key0, key1;
+-    result = Liot_SetPinFunc(5, L_PIN_FUNC_0);
+-    if (result) goto fail;
+-    stage = 2;
+-    result = Liot_SetPinFunc(19, L_PIN_FUNC_0);
+-    if (result) goto fail;
+-    stage = 3;
+-    result = Liot_GpioInit(L_GPIO_20, L_IO_INPUT, L_IO_HIGH, NULL);
+-    if (result) goto fail;
+-    stage = 4;
+-    result = Liot_GpioInit(L_GPIO_22, L_IO_INPUT, L_IO_HIGH, NULL);
+-    if (result) goto fail;
+-    s_initialized = true;
+-    liot_trace("[KEY] ready KEY0=volume- GPIO20/pin5 KEY1=volume+ GPIO22/pin19 debounce=80 repeat=600/200ms\r\n");
+-    return 0;
+-fail:
+-    liot_trace("[KEY] init failed stage=%d ret=%d\r\n", stage, result);
+-    return -stage;
+-}
+-
+-int tirtc_keys_poll(uint32_t now_ms)
+-{
+-    liot_gpiolvl_e key0, key1;
 -    uint8_t raw;
-     if (!s_initialized) return 0;
-     key0 = Liot_GpioGetLevel(L_GPIO_20);
-     key1 = Liot_GpioGetLevel(L_GPIO_22);
+-    if (!s_initialized) return 0;
+-    key0 = Liot_GpioGetLevel(L_GPIO_20);
+-    key1 = Liot_GpioGetLevel(L_GPIO_22);
 -    if ((key0 != L_IO_LOW && key0 != L_IO_HIGH) ||
 -        (key1 != L_IO_LOW && key1 != L_IO_HIGH)) {
 -        reset_input();
 -        return 0;
-+    int mask = -1;
-+    if ((key0 == L_IO_LOW || key0 == L_IO_HIGH) &&
-+        (key1 == L_IO_LOW || key1 == L_IO_HIGH)) {
-+        mask = (key0 == L_IO_LOW ? 1 : 0) | (key1 == L_IO_LOW ? 2 : 0);
-     }
+-    }
 -    raw = (uint8_t)((key0 == L_IO_LOW ? 1U : 0U) |
 -                    (key1 == L_IO_LOW ? 2U : 0U));
 -    /* Immediately stop repeat on a chord/rollover. Rearm only after both
@@ -368,9 +445,7 @@
 -        return raw == 1U ? -1 : 1;
 -    }
 -    return 0;
-+    bool settled = xiaotai_button_settled(&s_volume_keys, mask, now_ms, 80);
-+    return xt_volume_step(&s_volume_gesture, mask, settled, now_ms);
- }
+-}
 --- a/ai/ai_call_protocol.h
 +++ b/ai/ai_call_protocol.h
 @@ -4,15 +4,8 @@
@@ -3618,3 +3693,37 @@
 +    valid = tirtc_linked_views(NULL, NULL);
      *out = (tirtc_assets_snapshot_t){0};
      out->state = valid ? TIRTC_ASSETS_READY : TIRTC_ASSETS_ERROR;
+--- a/keys/tirtc_keys.h
++++ b/keys/tirtc_keys.h
+@@ -1,3 +1,4 @@
+-/* V04 volume keys and the AI interrupt key. */
++/* Serialized input samples. A missing pad has no sample. Invalid levels
++ * are -1 and must disarm the consumer until the next stable release. */
+ #ifndef TIRTC_KEYS_H
+ #define TIRTC_KEYS_H
+@@ -5,23 +6,7 @@
+ #include <stdint.h>
+
+-/* Call once after the display has enabled the board's shared 3.3 V rail.
+- * Configures only KEY0 (GPIO20/modem pin5) and KEY1 (GPIO22/modem pin19).
+- * Returns 0 on success; negative on pin configuration failure. A failed
+- * initialization emits no events, and may be retried. No IRQ is registered. */
+ int tirtc_keys_init(void);
+-
+-/* Single-consumer nonblocking poll, normally every 20 ms, using the SDK's
+- * millisecond running time. Returns -1 (KEY0), +1 (KEY1), or 0. Caller
+- * applies/clamps the speaker level and schedules persistence separately.
+- * 80 ms debounce; repeat after 600 ms then every 200 ms, max one per poll.
+- * Startup-held, both-held and invalid inputs require a stable full release
+- * before another press. No task, heap, waits, UI callbacks or file writes. */
+-int tirtc_keys_poll(uint32_t now_ms);
+-/* KEY2 has independent input initialization and one event per stable press. */
+ void tirtc_keys_init_ai(void);
+-bool tirtc_keys_poll_ai_press(uint32_t now_ms);
+-#if TIRTC_RECORDER
+-/* Read immediately after polling KEY2. A hold never repeats until release. */
+-bool tirtc_keys_ai_held(uint32_t now_ms);
++bool tirtc_keys_sample(uint32_t now_ms, int *mask, bool *settled);
++bool tirtc_keys_sample_pad(uint32_t now_ms, int *down, bool *settled);
+ #endif
+-#endif

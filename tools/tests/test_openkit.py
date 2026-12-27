@@ -72,6 +72,13 @@ class OpenKitTest(unittest.TestCase):
                 ("video/tirtc_video.c", '#include "xiaotai/terminal/terminal.h"'),
                 ("resource_store/assets.c", '#include "../ui/ui_face.h"'),
                 ("src/drivers/key_input.c", '#include "ui_controller.h"'),
+                ("src/hal/key_input.c", '#include "liot_gpio2.h"'),
+                ("src/hal/ssd1306_display.c", "Liot_SetPinFunc(1, 1);"),
+                ("src/drivers/oled.c", '#include "liot_lcd.h"'),
+                ("keys/tirtc_keys.c", '#include "xiaotai/terminal/terminal_input.h"'),
+                ("keys/tirtc_keys.c", "liot_trace(0);"),
+                ("ui/overlay.c", '#include "openkit_mono.h"'),
+                ("ui/overlay.c", "openkit_pads_read();"),
             )
             for name, snippet in bad:
                 with self.subTest(name=name, snippet=snippet):
@@ -80,8 +87,9 @@ class OpenKitTest(unittest.TestCase):
                     path.write_text(f'/* {snippet} */\n', encoding="utf-8")
                     check_transport(tree, set())
                     path.write_text(snippet + "\n", encoding="utf-8")
-                    with self.assertRaisesRegex(ValueError, "UI|owner"):
+                    with self.assertRaisesRegex(ValueError, "UI|owner|vendor code") as error:
                         check_transport(tree, set())
+                    self.assertIn(str(path.relative_to(tree)), str(error.exception))
                     path.unlink()
 
     def test_view_resource_dimensions_do_not_import_storage(self):

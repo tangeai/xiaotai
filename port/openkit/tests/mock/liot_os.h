@@ -43,3 +43,4 @@ int liot_rtos_queue_release(liot_queue_t, uint32_t, uint8_t *, uint32_t);
 int liot_rtos_queue_get_cnt(liot_queue_t, uint32_t *);
 int liot_rtos_queue_delete(liot_queue_t);
 int liot_rtos_queue_reset(liot_queue_t);
+uint32_t liot_rtos_get_system_tick(void);
