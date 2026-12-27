@@ -50,11 +50,16 @@ _Static_assert(offsetof(xiaotai_rtc_tirtc_config_t, opus_16k) >=
 #endif
 
 static size_t queued_bytes;
+static bool stop_on_query;
 static bool fake_has_external_ram;
 bool __wrap_xiaotai_mem_has_external(void) { return fake_has_external_ram; }
 size_t TiRtcGetSendBufferUsed(tirtc_conn_t conn)
 {
     (void)conn;
+    if (stop_on_query) {
+        stop_on_query = false;
+        fake_tirtc.cbs->on_event(TIRTC_EVENT_SYS_STOPPED, NULL, 0);
+    }
     return queued_bytes;
 }
 
@@ -453,6 +458,83 @@ static void failures_and_once_only(void)
     CHECK(xiaotai_rtc_session_stop(&s_session) == XIAOTAI_FAIL && state() == XIAOTAI_RTC_SESSION_READY);
     fake_tirtc.stop_result = 0;
     stopped();
+}
+
+/* The SDK can finish before the next owner poll. Draining earlier events
+ * must not authorize new work against the defunct stack. */
+static void stopped_before_poll(void)
+{
+    fresh(NULL);
+    started();
+    CHECK(xiaotai_rtc_session_dial(&s_session, "peer", "token") == XIAOTAI_OK);
+    fake_tirtc.connect_cb(0, CONN(77), fake_tirtc.connect_user);
+    CHECK(xiaotai_rtc_session_poll(&s_session) == 1 && state() == XIAOTAI_RTC_SESSION_TALKING);
+    const xiaotai_rtc_backend_t b = s_session.config.backend;
+    const xiaotai_rtc_frame_t audio = {.media = XIAOTAI_RTC_MEDIA_AUDIO, .stream = 1};
+    uint8_t data[160] = {0};
+    const TIRTCFRAMEINFO fi = {.media = TIRTC_AUDIO_ALAW, .flags = TIRTC_AUDIOSAMPLE_8K16B1C,
+                                .stream_id = 1, .length = sizeof data};
+    fake_tirtc.cbs->on_audio(CONN(77), &fi, data);
+    fake_tirtc.cbs->on_conn_accepted(CONN(88)); /* normally refused via disconnect */
+    fake_tirtc.cbs->on_event(TIRTC_EVENT_SYS_STOPPED, NULL, 0);
+    CHECK(state() == XIAOTAI_RTC_SESSION_TALKING && !fake_tirtc.uninits);
+    CHECK(xiaotai_rtc_session_send(&s_session, &audio, data, sizeof data) == XIAOTAI_ERR_INVALID_STATE);
+    CHECK(xiaotai_rtc_session_request_key(&s_session, 2) == XIAOTAI_ERR_INVALID_STATE);
+    int detail = 42;
+    CHECK(b.ops->disconnect(b.self, 77, &detail) == XIAOTAI_ERR_INVALID_STATE && detail == 0);
+    CHECK(xiaotai_rtc_session_poll(&s_session) == 3 && state() == XIAOTAI_RTC_SESSION_IDLE);
+    CHECK(s_events[XIAOTAI_RTC_SESSION_EVENT_FRAME] == 1 && s_events[XIAOTAI_RTC_SESSION_EVENT_ENDED] == 1);
+    CHECK(s_events[XIAOTAI_RTC_SESSION_EVENT_STOPPED] == 1 && fake_tirtc.uninits == 1);
+    CHECK(!fake_tirtc.sends && !fake_tirtc.key_requests && !fake_tirtc.disconnects);
+    CHECK(xiaotai_rtc_session_poll(&s_session) == 0);
+}
+
+static void stop_admission(void)
+{
+    fake_tirtc_reset();
+    const xiaotai_rtc_backend_t b = xiaotai_rtc_tirtc(NULL);
+    const xiaotai_rtc_upcalls_t up = {0};
+    const xiaotai_rtc_frame_t audio = {.media = XIAOTAI_RTC_MEDIA_AUDIO, .stream = 1};
+    uint8_t bytes[160] = {0};
+    int detail;
+    CHECK(b.ops->start(b.self, &options, &up, &detail) == XIAOTAI_OK);
+    fake_tirtc.cbs->on_event(TIRTC_EVENT_SYS_STARTED, NULL, 0);
+    CHECK(b.ops->poll(b.self) == 1);
+    fake_tirtc.stop_result = TIRTC_E_BUSY;
+    CHECK(b.ops->stop(b.self, &detail) == XIAOTAI_ERR_BUSY && detail == TIRTC_E_BUSY);
+    CHECK(b.ops->send(b.self, 77, &audio, bytes, sizeof bytes, &detail) == XIAOTAI_OK);
+    fake_tirtc.stop_result = 0;
+    CHECK(b.ops->stop(b.self, &detail) == XIAOTAI_OK);
+    for (unsigned confirmed = 0; confirmed < 2; ++confirmed) {
+        if (confirmed) fake_tirtc.cbs->on_event(TIRTC_EVENT_SYS_STOPPED, NULL, 0);
+        CHECK(b.ops->send(b.self, 77, &audio, bytes, sizeof bytes, &detail) == XIAOTAI_ERR_INVALID_STATE);
+        CHECK(b.ops->request_key(b.self, 77, 2, &detail) == XIAOTAI_ERR_INVALID_STATE);
+        CHECK(b.ops->connect(b.self, "peer", NULL, 1, &detail) == XIAOTAI_ERR_INVALID_STATE);
+        CHECK(b.ops->connect_service(b.self, "svc", "token", 2, &detail) == XIAOTAI_ERR_INVALID_STATE);
+        CHECK(!fake_tirtc.connect_cb);
+        CHECK(b.ops->command(b.self, 77, 1, bytes, 1, &detail) == XIAOTAI_ERR_INVALID_STATE);
+        CHECK(b.ops->subscribe_audio(b.self, 77, 1, true, &detail) == XIAOTAI_ERR_INVALID_STATE);
+        CHECK(b.ops->subscribe_video(b.self, 77, 2, false, &detail) == XIAOTAI_ERR_INVALID_STATE);
+        CHECK(!fake_tirtc.commands && !fake_tirtc.subscribes && !fake_tirtc.key_requests);
+        CHECK(fake_tirtc.sends == 1 && fake_tirtc.stops == 1 && !fake_tirtc.uninits);
+        if (!confirmed) CHECK(b.ops->disconnect(b.self, 88, &detail) == XIAOTAI_OK);
+    }
+    CHECK(b.ops->poll(b.self) == 1);
+    CHECK(b.ops->disconnect(b.self, 77, &detail) == XIAOTAI_ERR_INVALID_STATE && fake_tirtc.disconnects == 1);
+    b.ops->uninit(b.self);
+    CHECK(fake_tirtc.uninits == 1);
+
+    /* Stop during the advisory buffer query must also prevent the second SDK call. */
+    CHECK(b.ops->start(b.self, &options, &up, &detail) == XIAOTAI_OK);
+    fake_tirtc.cbs->on_event(TIRTC_EVENT_SYS_STARTED, NULL, 0);
+    CHECK(b.ops->poll(b.self) == 1);
+    CHECK(b.ops->send(b.self, 99, &audio, bytes, sizeof bytes, &detail) == XIAOTAI_OK);
+    const xiaotai_rtc_frame_t video = {.media = XIAOTAI_RTC_MEDIA_VIDEO, .codec = XIAOTAI_RTC_VIDEO_H264};
+    stop_on_query = true;
+    CHECK(b.ops->send(b.self, 99, &video, bytes, sizeof bytes, &detail) == XIAOTAI_ERR_INVALID_STATE);
+    CHECK(!stop_on_query && fake_tirtc.sends == 2 && b.ops->poll(b.self) == 1);
+    b.ops->uninit(b.self);
+    CHECK(fake_tirtc.uninits == 2);
 }
 
 static void jitter_policy_and_probe(void)
@@ -1987,6 +2069,8 @@ int main(void)
     stopped_when_full();
     producers_during_stop();
     late_stop_at_release();
+    stopped_before_poll();
+    stop_admission();
 #if XIAOTAI_TIRTC_FIXED_AUDIO
     fixed_audio_pair();
 #endif

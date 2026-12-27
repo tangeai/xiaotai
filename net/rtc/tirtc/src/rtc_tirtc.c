@@ -299,6 +299,19 @@ static unsigned admission_get(void)
     return gate;
 }
 
+/* [owner] A stop request may still need disconnects during drain. Once
+ * the SDK latches STOPPED all handles are gone, even before poll delivers
+ * the event. Only snapshot the gate here, never hold the lock into TiRTC. */
+static bool stack_open(void)
+{
+    return s.started && (admission_get() & GATE_OPEN);
+}
+
+static bool accepts_work(void)
+{
+    return !s.stopping && stack_open();
+}
+
 /* [TiRTC thread] Queues one callback; false (counted) when the ring is full. */
 static bool enqueue(const event_t *event, size_t size)
 {
@@ -814,7 +827,7 @@ static void deliver(const event_t *e)
         uintptr_t *slot = refused(0);
         if (slot) *slot = e->conn; /* else its close reaches the core, which ignores an unknown one */
         ++s.inbound_refused;
-        (void)TiRtcDisconnect((tirtc_conn_t)e->conn);
+        if (stack_open()) (void)TiRtcDisconnect((tirtc_conn_t)e->conn);
         break;
     }
     }
@@ -1098,7 +1111,7 @@ static xiaotai_err_t op_stop(void *self, int *detail)
 {
     (void)self;
     *detail = 0;
-    if (!s.started || s.stopping || !(admission_get() & GATE_OPEN)) return XIAOTAI_ERR_INVALID_STATE;
+    if (!accepts_work()) return XIAOTAI_ERR_INVALID_STATE;
     s.stopping = true;
     const int code = TiRtcStop();
     if (code < 0) {
@@ -1149,7 +1162,7 @@ static xiaotai_err_t op_connect(void *self, const char *peer, const char *token,
     (void)self;
     *detail = 0;
     if (!peer || !peer[0] || !request) return XIAOTAI_ERR_INVALID_ARG;
-    if (!s.started || s.stopping || !(admission_get() & GATE_OPEN)) return XIAOTAI_ERR_INVALID_STATE;
+    if (!accepts_work()) return XIAOTAI_ERR_INVALID_STATE;
     const int code = TiRtcConnect(peer, token && token[0] ? token : NULL, on_connect_result,
                                   (void *)(uintptr_t)request);
     if (code < 0) {
@@ -1170,7 +1183,7 @@ static xiaotai_err_t op_connect_service(void *self, const char *service, const c
     (void)self;
     *detail = 0;
     if (!service || !service[0] || !token || !token[0] || !request) return XIAOTAI_ERR_INVALID_ARG;
-    if (!s.started || s.stopping || !(admission_get() & GATE_OPEN)) return XIAOTAI_ERR_INVALID_STATE;
+    if (!accepts_work()) return XIAOTAI_ERR_INVALID_STATE;
     const int code = TiRtcWhipConnect(service, token, on_service_connected, (void *)(uintptr_t)request);
     if (code < 0) {
         *detail = code;
@@ -1185,7 +1198,7 @@ static xiaotai_err_t op_command(void *self, xiaotai_rtc_conn_t conn, uint32_t wo
     (void)self;
     *detail = 0;
     if (!conn || (size && !data) || size > UINT32_MAX) return XIAOTAI_ERR_INVALID_ARG;
-    if (!s.started) return XIAOTAI_ERR_INVALID_STATE;
+    if (!accepts_work()) return XIAOTAI_ERR_INVALID_STATE;
     const int code = TiRtcSendCommand((tirtc_conn_t)conn, word, data, (uint32_t)size);
     if (code <= 0) {
         *detail = code;
@@ -1200,7 +1213,7 @@ static xiaotai_err_t op_subscribe_audio(void *self, xiaotai_rtc_conn_t conn, uin
     (void)self;
     *detail = 0;
     if (!conn) return XIAOTAI_ERR_INVALID_ARG;
-    if (!s.started) return XIAOTAI_ERR_INVALID_STATE;
+    if (!accepts_work()) return XIAOTAI_ERR_INVALID_STATE;
     const int code = on ? TiRtcSubscribeAudio((tirtc_conn_t)conn, stream)
                         : TiRtcUnsubscribeAudio((tirtc_conn_t)conn, stream);
     if (code < 0) {
@@ -1220,7 +1233,7 @@ static xiaotai_err_t op_subscribe_video(void *self, xiaotai_rtc_conn_t conn, uin
     (void)self;
     *detail = 0;
     if (!conn) return XIAOTAI_ERR_INVALID_ARG;
-    if (!s.started) return XIAOTAI_ERR_INVALID_STATE;
+    if (!accepts_work()) return XIAOTAI_ERR_INVALID_STATE;
     int code = on ? TiRtcSubscribeVideo((tirtc_conn_t)conn, stream) : TiRtcUnsubscribeVideo((tirtc_conn_t)conn, stream);
     if (code < 0) {
         *detail = code;
@@ -1236,7 +1249,7 @@ static xiaotai_err_t op_disconnect(void *self, xiaotai_rtc_conn_t conn, int *det
     (void)self;
     *detail = 0;
     if (!conn) return XIAOTAI_ERR_INVALID_ARG;
-    if (!s.inited) return XIAOTAI_ERR_INVALID_STATE;
+    if (!stack_open()) return XIAOTAI_ERR_INVALID_STATE;
     const int code = TiRtcDisconnect((tirtc_conn_t)conn);
     if (code < 0) {
         *detail = code;
@@ -1251,7 +1264,7 @@ static xiaotai_err_t op_send(void *self, xiaotai_rtc_conn_t conn, const xiaotai_
     (void)self;
     *detail = 0;
     if (!conn || !frame || (size && !data) || size > UINT32_MAX) return XIAOTAI_ERR_INVALID_ARG;
-    if (!s.started) return XIAOTAI_ERR_INVALID_STATE;
+    if (!accepts_work()) return XIAOTAI_ERR_INVALID_STATE;
     TIRTCFRAMEINFO fi = {.stream_id = frame->stream, .ts = frame->timestamp_ms, .length = (uint32_t)size};
     int code;
     switch (frame->media) {
@@ -1291,6 +1304,7 @@ static xiaotai_err_t op_send(void *self, xiaotai_rtc_conn_t conn, const xiaotai_
             const size_t limit = s.send_buffer_limit ? s.send_buffer_limit : TIRTC_DEFAULT_SEND_BUFFER_BYTES;
             const size_t budget = (limit / 8U) * 7U;
             const size_t used = TiRtcGetSendBufferUsed((tirtc_conn_t)conn);
+            if (!accepts_work()) return XIAOTAI_ERR_INVALID_STATE;
             if (used >= budget || size > budget - used) return XIAOTAI_ERR_BUSY;
         }
         code = TiRtcSendVideoStream((tirtc_conn_t)conn, &fi, data);
@@ -1321,7 +1335,7 @@ static xiaotai_err_t op_request_key(void *self, xiaotai_rtc_conn_t conn, uint8_t
     (void)self;
     *detail = 0;
     if (!conn) return XIAOTAI_ERR_INVALID_ARG;
-    if (!s.started) return XIAOTAI_ERR_INVALID_STATE;
+    if (!accepts_work()) return XIAOTAI_ERR_INVALID_STATE;
     const int code = TiRtcRequestKeyFrame((tirtc_conn_t)conn, stream);
     if (code < 0) {
         *detail = code;
