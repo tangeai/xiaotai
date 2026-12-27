@@ -45,11 +45,12 @@ static Observed last;
 static AppWakewordSnapshot voice = {.error = -ENOTSUP};
 static unsigned voice_actions;
 static uint64_t fresh_room;
-static unsigned busy_release;
+static unsigned busy_release, room_entries, room_peeks;
 static bool block_talk;
 
 int panel_peek(xiaotai_ui_snapshot_t *snapshot)
 {
+    ++room_peeks;
     *snapshot=view.live;
     if (fresh_room) snapshot->room.generation=fresh_room;
     if (block_talk) snapshot->actions &= ~(UINT64_C(1)<<XIAOTAI_UI_ROOM_TALK);
@@ -159,6 +160,9 @@ xiaotai_err_t xiaotai_ui_post(const xiaotai_ui_request_t *q)
         last.contact_owner_epoch=view.contact_owner_epoch;
         strcpy(last.text,"wx-id");
         break;
+    case XIAOTAI_UI_ROOM_JOIN_ASSIGNED:
+        assert(!q->generation && !q->value && !q->muted);
+        break;
     case XIAOTAI_UI_ROOM_TALK:
     case XIAOTAI_UI_ROOM_LISTEN:
     case XIAOTAI_UI_ROOM_DISCONNECT:
@@ -216,7 +220,7 @@ int panel_interrupt(const XtActionScope *scope) { (void)scope; ++actions; return
 int panel_ai_camera(const XtActionScope *scope,bool active)
 { (void)scope; (void)active; ++actions; return 0; }
 int panel_expression(const char *key,int variant) { (void)key; (void)variant; ++actions; return 0; }
-int panel_room_page(bool visible) { (void)visible; return 0; }
+int panel_room_page(bool visible) { if (visible) ++room_entries; return 0; }
 int panel_release_ptt(void) { ++actions; return 0; }
 int panel_change_assignment(uint64_t gen,const char *code,const xiaotai_ui_room_invite_t *invite)
 { (void)gen; (void)code; (void)invite; ++actions; return 0; }
@@ -249,26 +253,83 @@ static void navigate(int a,int b)
     press=1; pump(5);
     press=0; pump(10);
 }
-/* Hold the same physical spot while the network owner changes the room. */
-static void room_hold(void)
+static void connected_room(uint64_t generation)
 {
-    view.room.known = view.room.foreground = view.room.assigned = view.room.connected = 1;
-    view.session = APP_UI_ROOM;
-    view.connected = 1;
-    strcpy(view.room.code,"123456");
-    view.room.action_generation = 97;
-    view.action_scope = (XtActionScope){.kind=APP_UI_ROOM,.generation=97};
-    view.live.room.generation = 97;
-    view.live.room.state = XIAOTAI_UI_SESSION_ACTIVE;
+    view.room.phase=APP_UI_ROOM_CONNECTED;
+    view.room.connected=view.connected=1;
+    view.session=APP_UI_ROOM;
+    view.room.action_generation=view.live.room.generation=generation;
+    view.action_scope=(XtActionScope){.kind=APP_UI_ROOM,.generation=generation};
+    view.live.room.state=XIAOTAI_UI_SESSION_ACTIVE;
     view.live.actions = (UINT64_C(1) << XIAOTAI_UI_ROOM_TALK) |
                         (UINT64_C(1) << XIAOTAI_UI_ROOM_LISTEN) |
                         (UINT64_C(1) << XIAOTAI_UI_ROOM_DISCONNECT);
     ++view.room.revision;
     ++view.live.revision;
     pump(18);
+}
+
+static void check_connect_button(bool disabled)
+{
+    lv_obj_t *screen_obj=lv_screen_active();
+    uint32_t count=lv_obj_get_child_count_by_type(screen_obj,&lv_button_class);
+    for (uint32_t i=0;i<count;++i) {
+        lv_obj_t *button=lv_obj_get_child_by_type(screen_obj,i,&lv_button_class);
+        lv_obj_t *label=lv_obj_get_child_by_type(button,0,&lv_label_class);
+        if (!label || strcmp(lv_label_get_text(label),"连接房间")) continue;
+        assert(lv_obj_is_visible(button) && lv_obj_has_state(button,LV_STATE_DISABLED)==disabled);
+        return;
+    }
+    assert(0 && "missing reconnect button");
+}
+
+static void room_reconnect(void)
+{
+    view.room.known=view.room.foreground=view.room.assigned=1;
+    strcpy(view.room.code,"123456");
+    strcpy(view.live.room_code,view.room.code);
+    connected_room(96);
     navigate(650,660);
     navigate(180,330);
-    pump(12);
+    unsigned before=actions;
+    navigate(60,40);
+    assert(actions==before+1 && last.action==XIAOTAI_UI_ROOM_DISCONNECT && last.room_generation==96);
+
+    /* The owner releases media but retains the assignment. A page entry
+     * requests refresh via panel_room_page, never a join or a leave. */
+    view.session=APP_UI_IDLE;
+    view.action_scope=(XtActionScope){0};
+    view.room.connected=view.connected=0;
+    view.room.phase=APP_UI_ROOM_ASSIGNED;
+    view.live.room.state=XIAOTAI_UI_SESSION_IDLE;
+    view.live.actions=(UINT64_C(1)<<XIAOTAI_UI_ROOM_JOIN) | (UINT64_C(1)<<XIAOTAI_UI_ROOM_SYNC);
+    ++view.room.revision;
+    ++view.live.revision;
+    pump(15);
+    unsigned entries=room_entries;
+    navigate(180,330);
+    assert(room_entries==entries+1 && actions==before+1);
+    check_connect_button(true);
+    unsigned peeks=room_peeks;
+    navigate(362,670);
+    assert(actions==before+1 && room_peeks==peeks && "disabled reconnect handled input");
+
+    view.live.actions|=UINT64_C(1)<<XIAOTAI_UI_ROOM_JOIN_ASSIGNED;
+    ++view.live.revision;
+    pump(15);
+    check_connect_button(false);
+    fresh_room=98;
+    navigate(362,670);
+    assert(room_peeks>peeks && actions==before+1 && "stale assignment reconnected");
+    fresh_room=0;
+    navigate(362,670);
+    assert(actions==before+2 && last.action==XIAOTAI_UI_ROOM_JOIN_ASSIGNED);
+    connected_room(97);
+}
+
+/* Hold the same physical spot while the network owner changes the room. */
+static void room_hold(void)
+{
     unsigned before = actions;
     x=362; y=670;
     fresh_room=98;
@@ -581,12 +642,13 @@ int main(void)
             assert(!last.secret[0] && last.room_generation==91);
             room_forms();
         } else {
+            room_reconnect();
             room_hold();
         }
         app_ui_stop();
         assert(!lv_display_get_default());
     }
     captions();
-    puts("LVGL: binding, home, swipe, dial, wake controls, open and locked rooms, held PTT, calls, captions and 4 UI lifecycles passed");
+    puts("LVGL: binding, home, swipe, dial, wake controls, open and locked rooms, explicit reconnect, held PTT, calls, captions and 4 UI lifecycles passed");
     return 0;
 }

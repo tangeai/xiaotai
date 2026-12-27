@@ -143,8 +143,9 @@ int panel_expression(const char *key, int variant);
 int panel_reconnect(void);
 void panel_request_exit(void);
 
-/* Page visibility pauses media without leaving. PTT release remains
- * unconditional under backpressure and when the session just changed. */
+/* Opening an idle online room refreshes assignment only. Hiding the page
+ * releases active PTT only. The renderer disconnects the displayed generation
+ * separately, without cancelling assignment. Reconnection requires a tap. */
 int panel_room_page(bool visible);
 int panel_release_ptt(void);
 /* A null invite cancels an assignment without a live session. Otherwise

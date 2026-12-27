@@ -61,6 +61,38 @@ def quiet_main(argv):
     return code, out.getvalue()
 
 
+class UiRoutingTests(unittest.TestCase):
+    def test_capabilities_drive_stack_and_resolved_feature_flags(self):
+        for board, stack, video in (
+            (SZPI_BOARD, "lvgl", 1), (P4_BOARD, "lvgl", 1),
+            (REPO / "boards/m5stack/cores3-lite/board.json", "lvgl", 1),
+            (REPO / "boards/waveshare/esp32p4-touch-lcd-43c/board.json", "lvgl", 1),
+            (REPO / "boards/waveshare/esp32-c6-touch-amoled-1-8-v2/board.json", "lvgl", 0),
+            (C3_BOARD, "status", 0), (MOSAICO_BOARD, "status", 0),
+        ):
+            with self.subTest(board=board):
+                files = gen.render(REPO, board, P4_PRODUCT)
+                cmake = files[gen.CMAKE_NAME].decode()
+                header = files[gen.HEADER_NAME].decode()
+                for key, expected in (("UI_STACK", f'"{stack}"'), ("FEATURE_VIDEO_CALL", video),
+                                      ("FEATURE_AI_TALK", 1), ("FEATURE_CALL", 1)):
+                    self.assertIn(f"set(XIAOTAI_{key} {expected})", cmake)
+                    self.assertRegex(header, rf"(?m)^#define XIAOTAI_{key}\s+{expected}$")
+
+    def test_product_can_disable_full_ui_on_the_same_display(self):
+        # Keep the live project path. External product paths select the standalone home.
+        for content, features, stack in (("full", ["call", "ai_talk"], "lvgl"),
+                                         ("status", ["call", "ai_talk"], "status"),
+                                         ("full", ["call"], "status")):
+            data = gen.read_json(P4_PRODUCT)
+            data["interaction"]["display_content"] = content
+            data["required_features"] = features
+            with mock.patch.object(gen, "read_json", side_effect=[gen.read_json(SZPI_BOARD), data]):
+                cmake = gen.render(REPO, SZPI_BOARD, P4_PRODUCT)[gen.CMAKE_NAME].decode()
+            self.assertIn(f'set(XIAOTAI_UI_STACK "{stack}")', cmake)
+            self.assertIn(f"set(XIAOTAI_FEATURE_AI_TALK {int('ai_talk' in features)})", cmake)
+
+
 class BuilderOutputTests(unittest.TestCase):
     def test_redirected_output_preserves_unicode_paths(self):
         # GBK can represent Chinese, but not every valid Windows filename.
@@ -765,6 +797,7 @@ class WiringTests(unittest.TestCase):
         custom.write_text(json.dumps(product))
         gen.validate(REPO, external, custom)
         files = gen.render(REPO, external, custom)
+        self.assertIn(b'set(XIAOTAI_UI_STACK "none")', files[gen.CMAKE_NAME])
         self.assertEqual(json.loads(files["budget.json"])["total"]["ram_bytes"], 249088)
         self.assertNotIn(b"xiaotai_display_st7796_create", files["xiaotai_board_gen.c"])
 
