@@ -10,6 +10,8 @@ static unsigned loans, releases, opens, closes, attempts;
 static int64_t stamps[2];
 static unsigned pictures;
 static bool fail_init = true, stop_in_encode;
+static atomic_bool fail_enc_release;
+static atomic_uint release_hold_at, release_seen;
 static xiaotai_signal_t entered, resume, delta_ready, allow_delta;
 
 static bool throttle_mode;
@@ -148,7 +150,7 @@ static xiaotai_err_t release(media_encoder_t *e, const xiaotai_media_frame_t *f)
 {
     assert(e == &codec && f->data && loans == releases + 1);
     ++releases;
-    return XIAOTAI_OK;
+    return atomic_exchange(&fail_enc_release, false) ? XIAOTAI_FAIL : XIAOTAI_OK;
 }
 static xiaotai_err_t destroy(media_encoder_t *e)
 {
@@ -208,6 +210,113 @@ static void *stopper(void *arg)
     assert(xiaotai_media_stop(2, 0) == XIAOTAI_MEDIA_IO);
     return NULL;
 }
+static void hold_throttled_release(void)
+{
+    unsigned n = atomic_fetch_add(&release_seen, 1) + 1;
+    if (n == atomic_load(&release_hold_at)) {
+        xiaotai_signal_give(&entered);
+        assert(xiaotai_signal_take(&resume, 3000));
+    }
+}
+
+typedef struct {
+    uint64_t g;
+    xiaotai_media_status_t status;
+} off_call_t;
+
+static void *call_camera_off(void *arg)
+{
+    off_call_t *call = arg;
+    call->status = xiaotai_media_set_inputs(call->g, false, XIAOTAI_MEDIA_CAMERA_OFF);
+    return NULL;
+}
+
+static xiaotai_frame_result_t hold_enc_sink(uint64_t g, const xiaotai_media_frame_t *f)
+{
+    (void)g;
+    assert(f->format == XIAOTAI_FRAME_H264);
+    xiaotai_signal_give(&entered);
+    assert(xiaotai_signal_take(&resume, 3000));
+    return XIAOTAI_FRAME_OK;
+}
+
+static void *poll_hold_enc(void *arg)
+{
+    uint64_t g = *(uint64_t *)arg;
+    assert(!poll_video(g, hold_enc_sink));
+    return NULL;
+}
+
+static void test_teardown_release_fail_closed(void)
+{
+    /* P1-1: throttled c->release() fails while concurrent set_inputs(OFF) runs. */
+    const int64_t throttled_seq[2] = {4000000LL, 4010000LL};
+    const xiaotai_media_config_t cfg = {.video = XIAOTAI_VIDEO_H264};
+    throttle_mode = true;
+    throttle_script = throttled_seq;
+    throttle_script_len = 2;
+    throttle_script_pos = 0;
+    atomic_store(&throttle_script_done, false);
+    throttle_encoded_count = throttle_delivered_count = 0;
+    atomic_store(&release_seen, 0);
+    atomic_store(&release_hold_at, 2);
+    atomic_store(&fail_release, false);
+    atomic_store(&fail_enc_release, false);
+    on_camera_fill = throttle_fill;
+    on_camera_release = hold_throttled_release;
+    camera_desc = (xiaotai_camera_desc_t){
+        .formats = XIAOTAI_CAMERA_YUV422, .max_width = 320, .max_height = 240, .max_fps = 45,
+    };
+    assert(!xiaotai_media_prepare(11, &cfg) && !xiaotai_media_start(11));
+    assert(!poll_video(11, throttle_sink));
+    assert(xiaotai_signal_take(&entered, 3000));
+    off_call_t off = {.g = 11};
+    pthread_t ctrl;
+    assert(!pthread_create(&ctrl, NULL, call_camera_off, &off));
+    int64_t deadline = xiaotai_time_us() + 3000000;
+    while (xiaotai_media_take(11, XIAOTAI_FRAME_VIDEO, throttle_sink) != XIAOTAI_FRAME_INACTIVE)
+        assert(xiaotai_time_us() < deadline);
+    atomic_store(&fail_release, true);
+    xiaotai_signal_give(&resume);
+    assert(!pthread_join(ctrl, NULL));
+    atomic_store(&fail_release, false);
+    assert(off.status == XIAOTAI_MEDIA_IO);
+    assert(xiaotai_media_set_inputs(11, false, XIAOTAI_MEDIA_CAMERA_LIVE) == XIAOTAI_MEDIA_IO);
+    assert(xiaotai_media_stop(11, 0) == XIAOTAI_MEDIA_IO);
+    on_camera_fill = NULL;
+    on_camera_release = NULL;
+    atomic_store(&release_hold_at, 0);
+    assert(!powered && opened == closed && borrowed == returned && opens == closes && loans == releases);
+
+    /* P1-2: encoder s->ops->release() fails while set_inputs(OFF) drains the last frame. */
+    const int64_t spaced_seq[2] = {5000000LL, 5100000LL};
+    throttle_script = spaced_seq;
+    throttle_script_len = 2;
+    throttle_script_pos = 0;
+    atomic_store(&throttle_script_done, false);
+    throttle_encoded_count = throttle_delivered_count = 0;
+    on_camera_fill = throttle_fill;
+    assert(!xiaotai_media_prepare(12, &cfg) && !xiaotai_media_start(12));
+    uint64_t g12 = 12;
+    pthread_t reader;
+    assert(!pthread_create(&reader, NULL, poll_hold_enc, &g12));
+    assert(xiaotai_signal_take(&entered, 3000));
+    off = (off_call_t){.g = 12};
+    assert(!pthread_create(&ctrl, NULL, call_camera_off, &off));
+    deadline = xiaotai_time_us() + 3000000;
+    while (xiaotai_media_take(12, XIAOTAI_FRAME_VIDEO, throttle_sink) != XIAOTAI_FRAME_INACTIVE)
+        assert(xiaotai_time_us() < deadline);
+    atomic_store(&fail_enc_release, true);
+    xiaotai_signal_give(&resume);
+    assert(!pthread_join(ctrl, NULL) && !pthread_join(reader, NULL));
+    assert(off.status == XIAOTAI_MEDIA_IO);
+    assert(xiaotai_media_set_inputs(12, false, XIAOTAI_MEDIA_CAMERA_LIVE) == XIAOTAI_MEDIA_IO);
+    assert(xiaotai_media_stop(12, 0) == XIAOTAI_MEDIA_IO);
+    on_camera_fill = NULL;
+    throttle_mode = false;
+    assert(!powered && opened == closed && borrowed == returned && opens == closes && loans == releases);
+}
+
 int main(void)
 {
     assert(!xiaotai_hal_init());
@@ -328,6 +437,8 @@ int main(void)
     assert(!xiaotai_media_set_inputs(10, false, XIAOTAI_MEDIA_CAMERA_LIVE));
     assert(!poll_video(10, throttle_sink) && throttle_delivered_key[2]);
     assert(!xiaotai_media_stop(10, 0) && opens == closes && loans == releases);
+
+    test_teardown_release_fail_closed();
 
     xiaotai_signal_deinit(&delta_ready);
     xiaotai_signal_deinit(&allow_delta);

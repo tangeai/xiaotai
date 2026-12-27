@@ -45,18 +45,16 @@ static void drain_loan(void)
     xiaotai_signal_deinit(&resume);
 }
 
-static atomic_int transient_borrow_faults;
-static atomic_bool borrow_recovered;
+/* 0=pass, 1=inject once, 2=injected (awaiting reopen borrow), 3=recovered */
+static atomic_int transient_fault_state;
 
 static xiaotai_err_t fail_borrow_once(xiaotai_camera_frame_t *frame)
 {
     (void)frame;
-    int left = atomic_load(&transient_borrow_faults);
-    while (left > 0) {
-        if (atomic_compare_exchange_weak(&transient_borrow_faults, &left, left - 1))
-            return XIAOTAI_FAIL;
-    }
-    atomic_store(&borrow_recovered, true);
+    int st = atomic_load(&transient_fault_state);
+    if (st == 1 && atomic_compare_exchange_strong(&transient_fault_state, &st, 2))
+        return XIAOTAI_FAIL;
+    if (st == 2) atomic_store(&transient_fault_state, 3);
     return XIAOTAI_OK;
 }
 
@@ -74,37 +72,38 @@ static void transient_fault_then_toggle(uint64_t g)
     const xiaotai_media_config_t cfg = {.video = XIAOTAI_VIDEO_MJPEG};
     fail_open = false;
     terminal_open = false;
-    fail_close = false;
+    atomic_store(&fail_close, false);
+    atomic_store(&fail_release, false);
+    atomic_store(&transient_fault_state, 0);
+    on_camera_fill = fail_borrow_once;
+    unsigned opens_before = opened;
     assert(!xiaotai_media_prepare(g, &cfg));
     assert(!xiaotai_media_start(g));
     assert(poll_video(g, accept_frame) == XIAOTAI_FRAME_OK);
-    unsigned opens_before = opened;
-    atomic_store(&borrow_recovered, false);
-    atomic_store(&transient_borrow_faults, 1);
-    on_camera_fill = fail_borrow_once;
+    atomic_store(&transient_fault_state, 1);
     int64_t deadline = xiaotai_time_us() + 3000000;
-    while (!atomic_load(&borrow_recovered)) {
+    while (atomic_load(&transient_fault_state) != 3) {
         assert(xiaotai_time_us() < deadline);
         xiaotai_delay_ms(2);
     }
     assert(poll_video(g, accept_frame) == XIAOTAI_FRAME_OK);
-    on_camera_fill = NULL;
     /* Closing camera after recovery must succeed instead of hanging up the call. */
     assert(xiaotai_media_set_inputs(g, false, off) == XIAOTAI_MEDIA_OK);
-    assert(!powered && opened > opens_before && opened == closed && borrowed == returned);
+    assert(!powered && opened >= opens_before + 2 && opened == closed && borrowed == returned);
     /* Reopening camera after a clean close must also succeed. */
     assert(xiaotai_media_set_inputs(g, false, live) == XIAOTAI_MEDIA_OK);
     assert(poll_video(g, accept_frame) == XIAOTAI_FRAME_OK);
     /* Closing camera with a real close() failure must still fail-closed. */
-    fail_close = true;
+    atomic_store(&fail_close, true);
     assert(xiaotai_media_set_inputs(g, false, off) == XIAOTAI_MEDIA_IO);
-    fail_close = false;
+    atomic_store(&fail_close, false);
     assert(!powered && opened == closed && borrowed == returned);
     unsigned before_retry = opened;
     assert(xiaotai_media_set_inputs(g, false, live) == XIAOTAI_MEDIA_IO);
     assert(opened == before_retry);
     /* Whole-session diagnostic remains IO on stop. */
     assert(xiaotai_media_stop(g, 0) == XIAOTAI_MEDIA_IO);
+    on_camera_fill = NULL;
 }
 
 int main(void)

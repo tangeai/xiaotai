@@ -855,8 +855,8 @@ static void stream(media_session_t *s, capture_run_t *run)
             capture_error = c->release(c->self, &raw);
             if (capture_error) media_fault(s);
             media_lock();
-            if (!running) {
-                run->release_failed = capture_error != XIAOTAI_OK;
+            if (!running || s->phase != RUNNING || s->video_off) {
+                if (capture_error != XIAOTAI_OK) run->release_failed = true;
                 break;
             }
             continue;
@@ -916,7 +916,7 @@ static void stream(media_session_t *s, capture_run_t *run)
         }
         media_lock();
         if (failed || (!good && !awaiting_key)) s->key = true;
-        if (capture_error && (s->phase != RUNNING || s->video_off)) run->release_failed = true;
+        if ((capture_error || failed) && (s->phase != RUNNING || s->video_off)) run->release_failed = true;
     }
 }
 

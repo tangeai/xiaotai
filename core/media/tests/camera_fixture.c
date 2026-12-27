@@ -2,7 +2,8 @@
 #include "camera_fixture.h"
 
 unsigned borrowed, returned, powered, opened, closed;
-bool fail_open, terminal_open, fail_close;
+bool fail_open, terminal_open;
+atomic_bool fail_close, fail_release;
 void (*on_camera_borrow)(void);
 void (*on_camera_release)(void);
 xiaotai_err_t (*on_camera_fill)(xiaotai_camera_frame_t *frame);
@@ -38,14 +39,15 @@ static xiaotai_err_t stop(void *p)
     (void)p;
     assert(borrowed == returned && xiaotai_task_is_current(&owner));
     ++closed;
-    return fail_close ? XIAOTAI_FAIL : XIAOTAI_OK;
+    return atomic_load(&fail_close) ? XIAOTAI_FAIL : XIAOTAI_OK;
 }
 static xiaotai_err_t borrow(void *p, xiaotai_camera_frame_t *frame)
 {
     (void)p;
     assert(borrowed == returned && xiaotai_task_is_current(&owner));
     ++borrowed;
-    if (on_camera_borrow) on_camera_borrow();
+    void (*borrow_cb)(void) = on_camera_borrow;
+    if (borrow_cb) borrow_cb();
     if (camera_desc.formats) {
         *frame = (xiaotai_camera_frame_t){.data = raw, .size = sizeof raw, .width = mode.width,
             .height = mode.height, .rows = 240, .format = mode.format, .captured_us = 42000};
@@ -53,8 +55,9 @@ static xiaotai_err_t borrow(void *p, xiaotai_camera_frame_t *frame)
         *frame =
             (xiaotai_camera_frame_t){.data = jpeg, .size = sizeof jpeg, .format = mode.format, .captured_us = 42000};
     }
-    if (on_camera_fill) {
-        xiaotai_err_t fill_err = on_camera_fill(frame);
+    xiaotai_err_t (*fill_cb)(xiaotai_camera_frame_t *) = on_camera_fill;
+    if (fill_cb) {
+        xiaotai_err_t fill_err = fill_cb(frame);
         if (fill_err != XIAOTAI_OK) {
             --borrowed;
             return fill_err;
@@ -66,9 +69,10 @@ static xiaotai_err_t release(void *p, xiaotai_camera_frame_t *f)
 {
     (void)p;
     assert(f->data == (camera_desc.formats ? raw : jpeg) && borrowed == returned + 1 && xiaotai_task_is_current(&owner));
-    if (on_camera_release) on_camera_release();
+    void (*release_cb)(void) = on_camera_release;
+    if (release_cb) release_cb();
     ++returned;
-    return XIAOTAI_OK;
+    return atomic_load(&fail_release) ? XIAOTAI_FAIL : XIAOTAI_OK;
 }
 static const xiaotai_camera_t *camera(void *p, size_t i)
 {
