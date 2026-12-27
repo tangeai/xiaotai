@@ -207,7 +207,8 @@ xiaotai_media_status_t xiaotai_media_flush_playback(uint64_t generation);
 xiaotai_media_status_t xiaotai_media_request_key(uint64_t generation);
 
 /* Device settings in any phase. Assembly supplies initial level and mute.
- * Clamp to 100 percent. Mute forces zero output but preserves the level.
+ * Clamp to 100 percent. Mute preserves the level and forces zero output
+ * except for an explicit idle prompt floor (see prompt_start).
  * Apply on the output owner before the next block. Read both stored values
  * into distinct non-null outputs on success only. */
 xiaotai_media_status_t xiaotai_media_set_output(unsigned percent, bool muted);
@@ -217,10 +218,73 @@ xiaotai_media_status_t xiaotai_media_get_output(unsigned *percent, bool *muted);
  * output settings, releasing the output before return. No mixing. */
 xiaotai_media_status_t xiaotai_media_play_prompt(uint32_t asset_id);
 
+/* Reserve the top 256 asset IDs for immutable built-ins across all prompt
+ * paths. Dynamic assets use 1..BUILTIN_MIN-1. */
+#define XIAOTAI_MEDIA_PROMPT_BUILTIN_MIN 0xffffff00U
+#define XIAOTAI_MEDIA_PROMPT_RINGBACK    0xffffff00U /* outgoing */
+#define XIAOTAI_MEDIA_PROMPT_RINGTONE    0xffffff01U /* incoming */
+
+typedef struct {
+    uint32_t repeat_count; /* total plays: 0 forever, 1 once, N exactly N */
+    uint32_t gap_ms;       /* silence between plays only, 0 for no gap */
+    uint8_t min_volume_pct; /* 0 follows global settings, 1..100 for screenless guidance only */
+} xiaotai_media_prompt_options_t;
+
+/* [owner] See xiaotai/framework.h. Serialize prompt_start and prompt_cancel
+ * with media control, never from interrupts or frame callbacks. Reentry
+ * returns BUSY, zero IDs return INVALID.
+ *
+ * Idle only (otherwise STATE). Schedule local output without waiting for
+ * playback to finish, creating a session or acquiring capture. Copy options
+ * before returning. NULL equals all fields zero. Compare requests by field
+ * values, ignoring padding and pointer identity. A finite prompt completes
+ * naturally after its last play without a trailing gap. While live,
+ * prepare variants, play_prompt and load_prompt (including erase) return BUSY.
+ *
+ * Before each block use max(muted ? 0 : percent, min_volume_pct). An
+ * effective level of zero requires all-zero PCM. A nonzero floor overrides
+ * mute for this prompt alone. Values above 100 return INVALID. Never change
+ * global or persisted settings. Restore the latest global settings before
+ * any other output, including after cancellation or failure.
+ *
+ * Use strictly increasing prompt generations over the pipeline lifetime,
+ * independent of session and mix generations. An identical live request
+ * returns OK without restarting, changed arguments at that generation
+ * return INVALID, an older or retired generation returns STATE and a newer
+ * request while live returns BUSY. Missing asset or capability returns
+ * UNSUPPORTED, allocation failure NO_MEMORY, output setup failure IO and
+ * a previous output still closing BUSY. Failed starts preserve all prior
+ * state including the generation counter.
+ *
+ * On natural completion or asynchronous output I/O failure, stop submitting
+ * samples, retire the generation and release the asset borrow and output
+ * reservation. Neither prepare nor load_prompt may remain BUSY on account
+ * of a retired prompt. Never post a session media.fault event with an
+ * idle prompt generation, which can coincide with a session generation. */
+xiaotai_media_status_t xiaotai_media_prompt_start(uint64_t prompt_generation, uint32_t asset_id,
+                                                 const xiaotai_media_prompt_options_t *options);
+
+/* [owner] Zero or future generation (including before first success)
+ * returns INVALID. Older or retired generations return OK in any phase
+ * without disturbing a newer prompt or session.
+ *
+ * For a live prompt, never wait for remaining playback, repetitions or
+ * queue drain. Wait only for submission of at most one in-flight PCM block
+ * (320 samples at 16 kHz, 20 ms) to finish. Only that block may drain.
+ * Return IO on output disable or close failure, BUSY for deferred close
+ * (IO takes precedence), otherwise OK. In all three cases retire the
+ * generation and release the asset borrow and output reservation before
+ * return. No further prompt samples may be submitted. Erase via
+ * load_prompt(0,NULL,0) is immediately safe. On OK prepare can follow
+ * immediately. A deferred device close may still delay output reuse. */
+xiaotai_media_status_t xiaotai_media_prompt_cancel(uint64_t prompt_generation);
+
 /* Running with playback. Schedule one repeating local prompt without waiting
  * for it to finish. gap_ms is the silence between repetitions (zero: none).
+ * Here UINT32_MAX remains a gap in milliseconds.
  * Mix even during downlink gaps. While rendering a prompt, add half of each
- * source before volume and mute. Use actual speaker output for echo reference.
+ * source before volume and mute. Feed the actual mixed speaker output to
+ * AEC. Mute or zero volume forces both output and reference PCM to zero.
  * Do not acquire capture, change output settings or replace queued downlink.
  *
  * Use a nonzero prompt generation increasing within the session. Zero IDs
@@ -232,13 +296,16 @@ xiaotai_media_status_t xiaotai_media_play_prompt(uint32_t asset_id);
 xiaotai_media_status_t xiaotai_media_mix_start(uint64_t generation, uint64_t prompt_generation,
                                                uint32_t asset_id, uint32_t gap_ms);
 
-/* Cancel only this session/prompt pair. Zero IDs or a future prompt ID
+/* Cancel only this session/prompt pair. As for prompt_cancel, wait only
+ * for submission of at most one in-flight PCM block, never for remaining
+ * playback, repetitions or queue drain. Zero IDs or a future prompt ID
  * return INVALID (before the first start all prompt IDs are future IDs).
  * Wrong session or phase returns STATE. Older or already canceled IDs
  * succeed without affecting a newer prompt.
  * On OK no more samples or repetitions of the canceled prompt may enter
- * the output. Already submitted device samples may drain. Keep unrelated
- * playback running, including any audio queued during the prompt. */
+ * the output. At most one already submitted mixed PCM block (320 samples,
+ * 20 ms) may drain. Restore unattenuated downlink on the next block,
+ * preserving playback order and any audio queued during the prompt. */
 xiaotai_media_status_t xiaotai_media_mix_cancel(uint64_t generation, uint64_t prompt_generation);
 
 /* Prepared/running -> stopping -> idle. Retire any prompt and its repeats
@@ -436,13 +503,17 @@ xiaotai_media_status_t xiaotai_media_playback_progress(uint64_t generation, bool
 #define XIAOTAI_MEDIA_PROMPT_MAX_HZ 48000U
 #define XIAOTAI_MEDIA_PROMPT_MAX_BYTES 2097152U
 
-/* One replaceable local memory asset for play_prompt and mix_start. No
- * queue or implicit playback. Copy a complete RIFF/WAVE (signed PCM16 LE,
- * 1 or 2 channels, inclusive PROMPT_MIN_HZ..PROMPT_MAX_HZ, whole file at
- * most PROMPT_MAX_BYTES). A nonzero ID replaces the previous asset and
- * shadows a built-in of the same ID until replacement or erase. Erase via
+/* One replaceable local memory asset for play_prompt, prompt_start and
+ * mix_start. No queue or implicit playback. Copy a complete RIFF/WAVE
+ * (signed PCM16 LE, 1 or 2 channels, inclusive PROMPT_MIN_HZ..PROMPT_MAX_HZ,
+ * whole file at most PROMPT_MAX_BYTES). For raw mono PCM16 LE at 8000 or
+ * 16000 Hz, prepend a standard 44-byte PCM WAV header with matching rate
+ * and chunk sizes. Raw samples alone are invalid.
+ * IDs >= XIAOTAI_MEDIA_PROMPT_BUILTIN_MIN return
+ * INVALID. Immutable built-ins cannot be overwritten or shadowed. Any
+ * other nonzero ID replaces the previous dynamic asset. Erase it via
  * (0,NULL,0), returning OK even if already empty. Erase at assembly teardown.
- * Idle or running playback, BUSY during a live mix, STATE in other phases.
+ * Idle or running playback, BUSY during a live mix or idle prompt, STATE in other phases.
  * INVALID on malformed input, UNSUPPORTED for an unknown format, NO_MEMORY
  * on exhaustion. Errors preserve the old asset. Use from the serial control
  * task only, never in a frame callback. */
