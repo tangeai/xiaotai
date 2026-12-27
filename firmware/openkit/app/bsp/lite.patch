@@ -1,10 +1,126 @@
 --- a/src/app/app_entry.c
 +++ b/src/app/app_entry.c
-@@ -66,5 +66,7 @@
+@@ -66,5 +66,123 @@
  #endif
 
 -void user_main(void)
 +#include "xiaotai/terminal/terminal.h"
++
++#ifdef HWDEMO_LCD_SSD1306_EN
++#include <string.h>
++#include "audio_device.h"
++#include "ssd1306_display.h"
++#include "xiaotai/terminal/keys_view.h"
++#ifdef HWDEMO_GROUP_ROOM_EN
++#include "key_input.h"
++#endif
++
++#ifdef HWDEMO_NET_TIME_EN
++static xt_keys_network_t ui_network(void)
++{
++    switch (demo_net_time_get_state()) {
++    case DEMO_NET_REGISTERING: return XT_NET_REGISTERING;
++    case DEMO_NET_DATA_CALL:   return XT_NET_DATA_CALL;
++    case DEMO_NET_TIME_SYNC:   return XT_NET_TIME_SYNC;
++    case DEMO_NET_READY:       return XT_NET_READY;
++    case DEMO_NET_RETRY:       return XT_NET_RETRY;
++    case DEMO_NET_INIT:        return XT_NET_INIT;
++    }
++    return XT_NET_INIT;
++}
++
++static bool ui_clock(xt_keys_clock_t *out)
++{
++    liot_rtc_time_s now;
++    if (!demo_net_time_get_local(&now))
++        return false;
++    out->hour = now.tm_hour;
++    out->minute = now.tm_min;
++    return true;
++}
++#endif
++
++#ifdef HWDEMO_BINDING_EN
++static xt_keys_binding_state_t ui_binding_state(demo_binding_state_e state)
++{
++    switch (state) {
++    case DEMO_BIND_IDLE:         return XT_BIND_IDLE;
++    case DEMO_BIND_WAIT_NETWORK: return XT_BIND_WAIT_NETWORK;
++    case DEMO_BIND_DISCOVERING:  return XT_BIND_DISCOVERING;
++    case DEMO_BIND_REPORTING:    return XT_BIND_REPORTING;
++    case DEMO_BIND_WAIT_GRANT:   return XT_BIND_WAIT_GRANT;
++    case DEMO_BIND_VERIFYING:    return XT_BIND_VERIFYING;
++    case DEMO_BIND_BOUND:        return XT_BIND_BOUND;
++    case DEMO_BIND_RESTARTING:   return XT_BIND_RESTARTING;
++    case DEMO_BIND_ERROR:        return XT_BIND_ERROR;
++    }
++    return XT_BIND_ERROR;
++}
++
++static void ui_binding(xt_keys_binding_t *out)
++{
++    demo_binding_snapshot_t source;
++    demo_binding_get_snapshot(&source);
++    out->state = ui_binding_state(source.state);
++    out->seconds_left = source.seconds_left;
++    out->error = source.error;
++    _Static_assert(sizeof(out->code) == sizeof(source.code), "binding code");
++    memcpy(out->code, source.code, sizeof(out->code));
++    out->code[sizeof(out->code) - 1] = '\0';
++}
++#endif
++
++const xt_keys_services_t xt_keys_services = {
++    .start = demo_oled_init,
++    .ready = demo_oled_is_ready,
++    .begin = demo_oled_begin_frame,
++    .text = demo_oled_draw_text,
++    .center = demo_oled_draw_text_centered,
++    .end = demo_oled_end_frame,
++    .initial_mic = DEMO_AI_AUDIO_DEFAULT_MIC_LEVEL,
++#ifdef HWDEMO_GROUP_ROOM_EN
++    .back_down = demo_key_back_is_pressed,
++#endif
++#ifdef HWDEMO_NET_TIME_EN
++    .network = ui_network,
++    .online = demo_net_time_is_data_ready,
++    .clock = ui_clock,
++#endif
++#ifdef HWDEMO_BINDING_EN
++    .binding = ui_binding,
++    .request_binding = demo_binding_request,
++#endif
++#ifdef HWDEMO_TIRTC_EN
++    .wait_idle = demo_tirtc_wait_connections_idle,
++#endif
++};
++
++/* The wake interrupt has no unregister API. Keep its process-lifetime
++ * queue and use the native ISR-safe send, never a blocking task send. */
++static liot_queue_t key_queue;
++
++bool demo_ui_mailbox_ready(void) { return key_queue != NULL; }
++
++bool demo_ui_mailbox_init(uint32_t bytes, uint32_t depth)
++{
++    return liot_rtos_queue_create(&key_queue, bytes, depth) == LIOT_OSI_SUCCESS;
++}
++
++void demo_ui_mailbox_post_isr(void *item, uint32_t bytes)
++{
++    (void)liot_rtos_queue_release_isr(key_queue, bytes, (uint8_t *)item);
++}
++
++bool demo_ui_mailbox_wait(void *item, uint32_t bytes, uint32_t ms)
++{
++    return liot_rtos_queue_wait(key_queue, (uint8_t *)item, bytes, ms) == LIOT_OSI_SUCCESS;
++}
++
++uint32_t demo_ui_ticks_ms(void) { return liot_rtos_get_running_time(); }
++void demo_ui_lock(void) { liot_rtos_enter_critical(); }
++void demo_ui_unlock(void) { liot_rtos_exit_critical(); }
++void demo_ui_task_exit(void) { (void)liot_rtos_task_delete(NULL); }
++#endif
 +
 +void xiaotai_terminal_run_services(void)
  {
@@ -60,10 +176,41 @@
      AUDIO_DEBUG_LOG("[AI-AUDIO] released owner=%u generation=%u\r\n",
 --- a/src/ui/ui_controller.c
 +++ b/src/ui/ui_controller.c
-@@ -102,18 +102,4 @@
-     UI_STARTUP_READY,
+@@ -17,14 +17,7 @@
+ #include <string.h>
+
+-#include "liot_log.h"
+-#include "liot_os.h"
+-#include "audio_device.h"
+-#include "ssd1306_display.h"
+-#ifdef HWDEMO_NET_TIME_EN
+-#include "network_manager.h"
+-#endif
+-#ifdef HWDEMO_BINDING_EN
+-#include "device_binding.h"
+-#endif
++#include "xiaotai/terminal/keys_view.h"
++#include "xiaotai/port/log.h"
++#include "xiaotai/port/os.h"
+ #ifdef HWDEMO_AI_CHAT_EN
+ #include "ai_chat.h"
+@@ -36,7 +29,4 @@
+ #include "device_call.h"
+ #endif
+-#ifdef HWDEMO_TIRTC_EN
+-#include "tirtc_runtime.h"
+-#endif
+ #ifdef HWDEMO_LIVE_TALK_EN
+ #include "platform_intercom.h"
+@@ -44,5 +34,4 @@
+ #ifdef HWDEMO_GROUP_ROOM_EN
+ #include "group_intercom.h"
+-#include "key_input.h"
+ #ifndef TIRTC_GROUP_BACK_HOLD_MS
+ #define TIRTC_GROUP_BACK_HOLD_MS 2000U
+@@ -103,18 +92,4 @@
  } ui_startup_state_e;
--
+
 -static const char *const s_main_items[UI_MAIN_ITEM_COUNT] = {
 -    "AI",
 -    "WX",
@@ -77,9 +224,37 @@
 -    "M+",
 -    "M-",
 -};
-
+-
  static const char *const s_feature_titles[3] = {
-@@ -192,13 +178,13 @@
+     "AI CHAT",
+@@ -123,5 +98,4 @@
+ };
+
+-static liot_queue_t s_ui_queue;
+ static volatile bool s_ui_accept_keys;
+ static ui_page_e s_page = UI_PAGE_HOME;
+@@ -130,5 +104,5 @@
+ static uint8_t s_settings_selected;
+ static uint8_t s_speaker_level = 8U;
+-static uint8_t s_mic_level = DEMO_AI_AUDIO_DEFAULT_MIC_LEVEL;
++static uint8_t s_mic_level;
+ static bool s_dirty = true;
+ /* HOME entry is an intent, not an audio owner. Keep taking keys while the
+@@ -156,5 +130,5 @@
+ static void ui_invalidate_key_context(void)
+ {
+-    liot_rtos_enter_critical();
++    demo_ui_lock();
+     ++s_key_epoch;
+     if (s_key_epoch == 0U)
+@@ -164,5 +138,5 @@
+     s_home_hold_allowed = false;
+     s_group_key_action = 0U;
+-    liot_rtos_exit_critical();
++    demo_ui_unlock();
+     s_group_hold_pending = false;
+ }
+@@ -192,13 +166,12 @@
  #endif
 
 -static void ui_draw_grid_item(uint8_t index, const char *label,
@@ -91,18 +266,470 @@
 -
 -    snprintf(text, sizeof(text), "%c%s", selected ? '>' : ' ', label);
 -    demo_oled_draw_text(x, y, text, 2);
-+#include "xiaotai/terminal/keys_view.h"
 +
 +static void ui_draw_menu(const xt_keys_view_t *menu)
 +{
 +    for (unsigned i = 0; i < menu->count; ++i)
 +    {
 +        const xt_keys_line_t *row = &menu->lines[i];
-+        demo_oled_draw_text(row->x, row->y, row->text, row->scale);
++        xt_keys_services.text(row->x, row->y, row->text, row->scale);
 +    }
  }
 
-@@ -1555,5 +1541,6 @@
+@@ -207,9 +180,9 @@
+                                  const char *footer)
+ {
+-    demo_oled_draw_text_centered(0, title, 1);
+-    demo_oled_draw_text_centered(20, main_text, 2);
++    xt_keys_services.center(0, title, 1);
++    xt_keys_services.center(20, main_text, 2);
+     if (footer != NULL && footer[0] != '\0')
+     {
+-        demo_oled_draw_text_centered(50, footer, 1);
++        xt_keys_services.center(50, footer, 1);
+     }
+ }
+@@ -217,17 +190,17 @@
+ int demo_ui_init(void)
+ {
+-    if (s_ui_queue != NULL)
++    if (demo_ui_mailbox_ready())
+     {
+         return 0;
+     }
+
+-    if (liot_rtos_queue_create(&s_ui_queue, sizeof(ui_key_event_t),
+-                               UI_QUEUE_DEPTH) != LIOT_OSI_SUCCESS)
+-    {
+-        liot_trace("[UI] key queue create failed\r\n");
++    s_mic_level = xt_keys_services.initial_mic;
++    if (!demo_ui_mailbox_init(sizeof(ui_key_event_t), UI_QUEUE_DEPTH))
++    {
++        XIAOTAI_LOGW("UI", "key queue create failed");
+         return -1;
+     }
+
+-    liot_trace("[UI] key queue ready depth=%u\r\n",
++    XIAOTAI_LOGI("UI", "key queue ready depth=%u",
+                (unsigned int)UI_QUEUE_DEPTH);
+     return 0;
+@@ -240,12 +213,12 @@
+      * close its admission gate.  Deleting it here would race an ISR that had
+      * already observed the old handle. */
+-    liot_rtos_enter_critical();
++    demo_ui_lock();
+     s_ui_accept_keys = false;
+-    liot_rtos_exit_critical();
++    demo_ui_unlock();
+ }
+
+ void demo_ui_post_key_from_isr(demo_ui_key_e key)
+ {
+-    if (s_ui_accept_keys && s_ui_queue != NULL && key <= DEMO_UI_KEY_BACK)
++    if (s_ui_accept_keys && demo_ui_mailbox_ready() && key <= DEMO_UI_KEY_BACK)
+     {
+ #ifdef HWDEMO_GROUP_ROOM_EN
+@@ -255,5 +228,5 @@
+         event.page = s_page;
+         event.epoch = s_key_epoch;
+-        event.pressed_ms = liot_rtos_get_running_time();
++        event.pressed_ms = demo_ui_ticks_ms();
+         event.home_hold_allowed = key == DEMO_UI_KEY_BACK && s_home_hold_allowed;
+         event.group_generation = s_group_key_generation;
+@@ -264,8 +237,7 @@
+             s_last_back_pressed_ms = event.pressed_ms;
+         }
+-        liot_rtos_queue_release_isr(s_ui_queue, sizeof(event),
+-                                    (uint8 *)&event);
++        demo_ui_mailbox_post_isr(&event, sizeof(event));
+ #else
+-        liot_rtos_queue_release_isr(s_ui_queue, sizeof(key), (uint8 *)&key);
++        demo_ui_mailbox_post_isr(&key, sizeof(key));
+ #endif
+     }
+@@ -274,5 +246,5 @@
+ static void ui_notify_feature(demo_ui_feature_e feature, bool entering)
+ {
+-    liot_trace("[UI] feature=%d %s\r\n", (int)feature,
++    XIAOTAI_LOGI("UI", "feature=%d %s", (int)feature,
+                entering ? "ENTER" : "LEAVE");
+ #ifdef HWDEMO_AI_CHAT_EN
+@@ -421,5 +393,5 @@
+ {
+     int32_t remaining = (int32_t)(deadline -
+-                                  liot_rtos_get_running_time());
++                                  demo_ui_ticks_ms());
+
+     return remaining > 0 ? (uint32_t)remaining : 0U;
+@@ -435,5 +407,5 @@
+                                    bool keep_dev_ring)
+ {
+-    uint32_t deadline = liot_rtos_get_running_time() + UI_AUDIO_HANDOFF_MS;
++    uint32_t deadline = demo_ui_ticks_ms() + UI_AUDIO_HANDOFF_MS;
+ #if defined(HWDEMO_LIVE_TALK_EN) || defined(HWDEMO_TIRTC_EN)
+     uint32_t remaining;
+@@ -471,8 +443,8 @@
+         if (ui_handoff_remaining(deadline) == 0U)
+         {
+-            liot_trace("[UI] feature cleanup timeout; entry cancelled\r\n");
++            XIAOTAI_LOGW("UI", "feature cleanup timeout; entry cancelled");
+             return false;
+         }
+-        liot_rtos_task_sleep_ms(20U);
++        xiaotai_delay_ms(20U);
+     }
+
+@@ -481,5 +453,5 @@
+     if (remaining == 0U || !demo_live_talk_wait_idle(remaining))
+     {
+-        liot_trace("[UI] LIVE cleanup timeout; feature entry cancelled\r\n");
++        XIAOTAI_LOGW("UI", "LIVE cleanup timeout; feature entry cancelled");
+         return false;
+     }
+@@ -487,8 +459,8 @@
+ #ifdef HWDEMO_TIRTC_EN
+     remaining = ui_handoff_remaining(deadline);
+-    if (remaining == 0U || !demo_tirtc_wait_connections_idle(remaining))
+-    {
+-        liot_trace("[UI] rejected TiRTC connection still closing; "
+-                   "feature entry cancelled\r\n");
++    if (remaining == 0U || !xt_keys_services.wait_idle(remaining))
++    {
++        XIAOTAI_LOGI("UI", "rejected TiRTC connection still closing; "
++                   "feature entry cancelled");
+         return false;
+     }
+@@ -505,5 +477,5 @@
+         ui_invalidate_key_context();
+ #endif
+-        liot_trace("[UI] entry cancelled page=%d\r\n", (int)s_entry_page);
++        XIAOTAI_LOGI("UI", "entry cancelled page=%d", (int)s_entry_page);
+         s_entry_pending = false;
+         s_entry_failed = false;
+@@ -532,5 +504,5 @@
+ #endif
+ #ifdef HWDEMO_TIRTC_EN
+-    idle = idle && demo_tirtc_wait_connections_idle(0U);
++    idle = idle && xt_keys_services.wait_idle(0U);
+ #endif
+     return idle;
+@@ -556,5 +528,5 @@
+             ui_sync_live_policy();
+             s_dirty = true;
+-            liot_trace("[UI] entry timeout page=%d; resources still busy\r\n",
++            XIAOTAI_LOGW("UI", "entry timeout page=%d; resources still busy",
+                        (int)s_entry_page);
+         }
+@@ -586,5 +558,5 @@
+     }
+     s_dirty = true;
+-    liot_trace("[UI] entry ready page=%d\r\n", (int)s_page);
++    XIAOTAI_LOGI("UI", "entry ready page=%d", (int)s_page);
+ }
+
+@@ -646,5 +618,5 @@
+     {
+         demo_wechat_hangup();
+-        liot_trace("[UI] WX incoming rejected generation=%u\r\n",
++        XIAOTAI_LOGI("UI", "WX incoming rejected generation=%u",
+                    (unsigned int)wx->incoming_generation);
+         return true;
+@@ -666,10 +638,10 @@
+     {
+         s_wx_page_session = wx->session_sequence;
+-        liot_trace("[UI] WX incoming accepted generation=%u\r\n",
++        XIAOTAI_LOGI("UI", "WX incoming accepted generation=%u",
+                    (unsigned int)wx->incoming_generation);
+     }
+     else
+     {
+-        liot_trace("[UI] WX incoming answer deferred/failed generation=%u\r\n",
++        XIAOTAI_LOGW("UI", "WX incoming answer deferred/failed generation=%u",
+                    (unsigned int)wx->incoming_generation);
+     }
+@@ -716,5 +688,5 @@
+     {
+         demo_dev_chat_hangup();
+-        liot_trace("[UI] DEV incoming rejected generation=%u\r\n",
++        XIAOTAI_LOGI("UI", "DEV incoming rejected generation=%u",
+                    (unsigned int)dev->incoming_generation);
+         return true;
+@@ -733,11 +705,11 @@
+         {
+             s_dev_page_session = dev->session_sequence;
+-            liot_trace("[UI] DEV incoming accepted generation=%u\r\n",
++            XIAOTAI_LOGI("UI", "DEV incoming accepted generation=%u",
+                        (unsigned int)dev->incoming_generation);
+         }
+         else
+         {
+-            liot_trace("[UI] DEV incoming answer deferred/failed "
+-                       "generation=%u\r\n",
++            XIAOTAI_LOGW("UI", "DEV incoming answer deferred/failed "
++                       "generation=%u",
+                        (unsigned int)dev->incoming_generation);
+         }
+@@ -754,5 +726,5 @@
+
+ #ifdef HWDEMO_NET_TIME_EN
+-    if (!demo_net_time_is_data_ready())
++    if (!xt_keys_services.online())
+     {
+         next = UI_STARTUP_WAIT_NETWORK;
+@@ -767,8 +739,8 @@
+        )
+     {
+-        demo_binding_snapshot_t binding;
+-
+-        demo_binding_get_snapshot(&binding);
+-        if (next == UI_STARTUP_READY && binding.state != DEMO_BIND_BOUND)
++        xt_keys_binding_t binding;
++
++        xt_keys_services.binding(&binding);
++        if (next == UI_STARTUP_READY && binding.state != XT_BIND_BOUND)
+         {
+             next = UI_STARTUP_WAIT_BINDING;
+@@ -780,7 +752,7 @@
+          * UI startup state and must still terminate the old room session. */
+         if (demo_group_intercom_is_enabled() &&
+-            (binding.state == DEMO_BIND_RESTARTING ||
+-             binding.state == DEMO_BIND_REPORTING ||
+-             binding.state == DEMO_BIND_WAIT_GRANT))
++            (binding.state == XT_BIND_RESTARTING ||
++             binding.state == XT_BIND_REPORTING ||
++             binding.state == XT_BIND_WAIT_GRANT))
+         {
+             s_group_exiting = true;
+@@ -799,5 +771,5 @@
+         ui_invalidate_key_context();
+ #endif
+-        liot_trace("[UI] startup state %d -> %d\r\n",
++        XIAOTAI_LOGI("UI", "startup state %d -> %d",
+                    (int)s_startup_state, (int)next);
+         if (s_startup_state == UI_STARTUP_READY &&
+@@ -824,5 +796,5 @@
+         if (next == UI_STARTUP_READY)
+         {
+-            liot_trace("[UI] network and binding ready -> MENU\r\n");
++            XIAOTAI_LOGI("UI", "network and binding ready -> MENU");
+ #ifdef HWDEMO_AI_CHAT_EN
+             if (s_page == UI_PAGE_HOME && s_main_selected == UI_MAIN_AI_INDEX)
+@@ -840,6 +812,6 @@
+     static demo_group_snapshot_t previous;
+     demo_group_snapshot_t group;
+-    uint32_t now = liot_rtos_get_running_time();
+-    bool back_down = demo_key_back_is_pressed();
++    uint32_t now = demo_ui_ticks_ms();
++    bool back_down = xt_keys_services.back_down();
+
+     /* The entering press belongs to HOME until it has stably released. */
+@@ -885,5 +857,5 @@
+             ui_sync_live_policy();
+             s_dirty = true;
+-            liot_trace("[UI] GROUP long BACK pending timeout_ms=%u\r\n",
++            XIAOTAI_LOGW("UI", "GROUP long BACK pending timeout_ms=%u",
+                        (unsigned int)UI_ENTRY_TIMEOUT_MS);
+         }
+@@ -923,5 +895,5 @@
+         ui_sync_live_policy();
+         s_dirty = true;
+-        liot_trace("[UI] GROUP released -> MENU\r\n");
++        XIAOTAI_LOGI("UI", "GROUP released -> MENU");
+     }
+ }
+@@ -948,9 +920,9 @@
+             return;
+         }
+-        s_ai_handoff_deadline = liot_rtos_get_running_time() +
++        s_ai_handoff_deadline = demo_ui_ticks_ms() +
+                                  UI_AUDIO_HANDOFF_MS;
+         demo_ai_chat_stop();
+         s_dirty = true;
+-        liot_trace("[AI-CALL] handoff begin request=%u route=%u\r\n",
++        XIAOTAI_LOGI("AI-CALL", "handoff begin request=%u route=%u",
+                    (unsigned int)s_ai_request_id,
+                    (unsigned int)s_ai_handoff.route);
+@@ -987,5 +959,5 @@
+ #endif
+ #ifdef HWDEMO_TIRTC_EN
+-    idle = idle && demo_tirtc_wait_connections_idle(0U);
++    idle = idle && xt_keys_services.wait_idle(0U);
+ #endif
+     if (!idle)
+@@ -1029,5 +1001,5 @@
+         goto failed;
+     }
+-    liot_trace("[AI-CALL] handoff submitted route=%u\r\n",
++    XIAOTAI_LOGI("AI-CALL", "handoff submitted route=%u",
+                (unsigned int)s_ai_handoff.route);
+     s_ai_handoff.route = DEMO_AI_CALL_NONE;
+@@ -1037,5 +1009,5 @@
+     return;
+ failed:
+-    liot_trace("[AI-CALL] handoff failed: cleanup timeout or target unavailable\r\n");
++    XIAOTAI_LOGW("AI-CALL", "handoff failed: cleanup timeout or target unavailable");
+     s_ai_handoff.route = DEMO_AI_CALL_NONE;
+     s_ai_request_id = 0U;
+@@ -1062,5 +1034,5 @@
+     demo_group_intercom_set_audio_levels(s_speaker_level, s_mic_level);
+ #endif
+-    liot_trace("[UI] audio levels speaker=%u mic=%u\r\n",
++    XIAOTAI_LOGI("UI", "audio levels speaker=%u mic=%u",
+                (unsigned int)s_speaker_level,
+                (unsigned int)s_mic_level);
+@@ -1145,9 +1117,9 @@
+         {
+             /* Allows a manual retry after an error; duplicates are ignored. */
+-            demo_binding_request();
++            xt_keys_services.request_binding();
+         }
+ #endif
+         s_dirty = true;
+-        liot_trace("[UI] startup key=%d state=%d\r\n",
++        XIAOTAI_LOGI("UI", "startup key=%d state=%d",
+                    (int)key, (int)s_startup_state);
+         return;
+@@ -1186,5 +1158,5 @@
+         {
+             ui_cancel_entry();
+-            s_entry_deadline = liot_rtos_get_running_time() +
++            s_entry_deadline = demo_ui_ticks_ms() +
+                                UI_ENTRY_TIMEOUT_MS;
+             s_entry_pending = true;
+@@ -1217,5 +1189,5 @@
+ #endif
+             s_entry_page = (ui_page_e)(UI_PAGE_AI_CHAT + s_main_selected);
+-            s_entry_deadline = liot_rtos_get_running_time() +
++            s_entry_deadline = demo_ui_ticks_ms() +
+                                UI_ENTRY_TIMEOUT_MS;
+ #ifdef HWDEMO_GROUP_ROOM_EN
+@@ -1224,5 +1196,5 @@
+             s_entry_pending = true;
+             ui_sync_live_policy();
+-            liot_trace("[UI] entry waiting page=%d timeout_ms=%u\r\n",
++            XIAOTAI_LOGW("UI", "entry waiting page=%d timeout_ms=%u",
+                        (int)s_entry_page, (unsigned int)UI_ENTRY_TIMEOUT_MS);
+         }
+@@ -1257,5 +1229,5 @@
+                  * reject/hangup cleanup, then the completion path goes HOME. */
+                 demo_wechat_hangup();
+-                liot_trace("[UI] WX KEY2 hangup session=%u\r\n",
++                XIAOTAI_LOGI("UI", "WX KEY2 hangup session=%u",
+                            (unsigned int)s_wx_page_session);
+             }
+@@ -1301,5 +1273,5 @@
+                  * room and P2P connection have both been released. */
+                 demo_dev_chat_hangup();
+-                liot_trace("[UI] DEV KEY2 hangup session=%u\r\n",
++                XIAOTAI_LOGI("UI", "DEV KEY2 hangup session=%u",
+                            (unsigned int)s_dev_page_session);
+             }
+@@ -1384,5 +1356,5 @@
+     }
+     s_dirty = true;
+-    liot_trace("[UI] key=%d page=%d main=%u settings=%u\r\n",
++    XIAOTAI_LOGI("UI", "key=%d page=%d main=%u settings=%u",
+                (int)key, (int)s_page,
+                (unsigned int)s_main_selected,
+@@ -1408,5 +1380,5 @@
+     {
+         if (event->pressed_ms == s_last_back_pressed_ms &&
+-            demo_key_back_is_pressed())
++            xt_keys_services.back_down())
+         {
+             s_group_hold_pending = true;
+@@ -1441,22 +1413,22 @@
+
+ #ifdef HWDEMO_NET_TIME_EN
+-    switch (demo_net_time_get_state())
+-    {
+-    case DEMO_NET_REGISTERING:
++    switch (xt_keys_services.network())
++    {
++    case XT_NET_REGISTERING:
+         status = "WAIT LTE";
+         break;
+-    case DEMO_NET_DATA_CALL:
++    case XT_NET_DATA_CALL:
+         status = "START PDP";
+         break;
+-    case DEMO_NET_TIME_SYNC:
++    case XT_NET_TIME_SYNC:
+         status = "SYNC TIME";
+         break;
+-    case DEMO_NET_RETRY:
++    case XT_NET_RETRY:
+         status = "NET RETRY";
+         break;
+-    case DEMO_NET_READY:
++    case XT_NET_READY:
+         status = "NET OK";
+         break;
+-    case DEMO_NET_INIT:
++    case XT_NET_INIT:
+     default:
+         status = "NET INIT";
+@@ -1470,37 +1442,37 @@
+ {
+ #ifdef HWDEMO_BINDING_EN
+-    demo_binding_snapshot_t binding;
++    xt_keys_binding_t binding;
+     char status[20];
+
+-    demo_binding_get_snapshot(&binding);
++    xt_keys_services.binding(&binding);
+     switch (binding.state)
+     {
+-    case DEMO_BIND_IDLE:
++    case XT_BIND_IDLE:
+         ui_draw_startup_page("BINDING", "START BIND", NULL);
+         break;
+-    case DEMO_BIND_WAIT_NETWORK:
++    case XT_BIND_WAIT_NETWORK:
+         ui_draw_startup_page("BINDING", "WAIT 4G", "4G REQUIRED");
+         break;
+-    case DEMO_BIND_DISCOVERING:
++    case XT_BIND_DISCOVERING:
+         ui_draw_startup_page("BINDING", "SERVICE", "GET SERVER");
+         break;
+-    case DEMO_BIND_REPORTING:
++    case XT_BIND_REPORTING:
+         ui_draw_startup_page("BINDING", "GET CODE", NULL);
+         break;
+-    case DEMO_BIND_WAIT_GRANT:
++    case XT_BIND_WAIT_GRANT:
+         snprintf(status, sizeof(status), "BIND WEB %u",
+                  (unsigned int)binding.seconds_left);
+         ui_draw_startup_page("BINDING", binding.code, status);
+         break;
+-    case DEMO_BIND_VERIFYING:
++    case XT_BIND_VERIFYING:
+         ui_draw_startup_page("BINDING", "CHECK", "SERVER");
+         break;
+-    case DEMO_BIND_BOUND:
++    case XT_BIND_BOUND:
+         ui_draw_startup_page("BINDING", "BIND OK", "OPEN MENU");
+         break;
+-    case DEMO_BIND_RESTARTING:
++    case XT_BIND_RESTARTING:
+         ui_draw_startup_page("UNBOUND", "RESTART", "KEEP DEVICE ID");
+         break;
+-    case DEMO_BIND_ERROR:
++    case XT_BIND_ERROR:
+     default:
+         snprintf(status, sizeof(status), "ERR %d KEY1", binding.error);
+@@ -1518,7 +1490,7 @@
+     const char *wx_text = "WX:--";
+ #ifdef HWDEMO_NET_TIME_EN
+-    liot_rtc_time_s now;
+-    demo_net_state_e net_state = demo_net_time_get_state();
+-    bool has_time = demo_net_time_get_local(&now);
++    xt_keys_clock_t now;
++    xt_keys_network_t net_state = xt_keys_services.network();
++    bool has_time = xt_keys_services.clock(&now);
+ #endif
+
+@@ -1555,20 +1527,21 @@
      }
  #endif
 -    uint8_t i;
@@ -110,7 +737,26 @@
 +    char clock_text[6] = {0};
 
  #ifdef HWDEMO_NET_TIME_EN
-@@ -1576,46 +1563,20 @@
+-    if (demo_net_time_is_data_ready())
++    if (xt_keys_services.online())
+     {
+         network_text = "4G:OK";
+     }
+-    else if (net_state == DEMO_NET_REGISTERING)
++    else if (net_state == XT_NET_REGISTERING)
+     {
+         network_text = "4G:REG";
+     }
+-    else if (net_state == DEMO_NET_DATA_CALL)
++    else if (net_state == XT_NET_DATA_CALL)
+     {
+         network_text = "4G:PDP";
+     }
+-    else if (net_state == DEMO_NET_RETRY)
++    else if (net_state == XT_NET_RETRY)
+     {
+         network_text = "4G:ERR";
+@@ -1576,46 +1549,20 @@
  #endif
 
 -    /* Network status stays at the top-left; time, when valid, is top-right. */
@@ -121,7 +767,7 @@
      {
 -        char clock_text[6];
          snprintf(clock_text, sizeof(clock_text), "%02d:%02d",
-                  now.tm_hour, now.tm_min);
+-                 now.tm_hour, now.tm_min);
 -        demo_oled_draw_text(96, 0, clock_text, 1);
 -    }
 -#endif
@@ -129,6 +775,7 @@
 -    {
 -        ui_draw_grid_item(i, s_main_items[i], i == s_main_selected);
 -    }
++                 now.hour, now.minute);
 +    }
 +#endif
 +    xt_keys_home(&menu, s_main_selected, network_text, wx_text, clock_text);
@@ -164,6 +811,294 @@
 +    ui_draw_menu(&menu);
  }
 
+@@ -1678,11 +1625,11 @@
+             snprintf(title, sizeof(title), "GROUP ROOM");
+         }
+-        demo_oled_draw_text_centered(5, title, 1);
+-        demo_oled_draw_text_centered(25, status, 1);
++        xt_keys_services.center(5, title, 1);
++        xt_keys_services.center(25, status, 1);
+         if (group.state == DEMO_GROUP_NO_ROOM && !s_group_exiting)
+         {
+-            demo_oled_draw_text_centered(38, "SET ON WEB", 1);
+-        }
+-        demo_oled_draw_text_centered(53, footer, 1);
++            xt_keys_services.center(38, "SET ON WEB", 1);
++        }
++        xt_keys_services.center(53, footer, 1);
+         return;
+     }
+@@ -1739,7 +1686,7 @@
+                          "CALL WX" : "CALL DEV";
+         }
+-        demo_oled_draw_text_centered(8, "AI CHAT", 2);
+-        demo_oled_draw_text_centered(36, status, 1);
+-        demo_oled_draw_text_centered(50, "KEY2 BACK", 1);
++        xt_keys_services.center(8, "AI CHAT", 2);
++        xt_keys_services.center(36, status, 1);
++        xt_keys_services.center(50, "KEY2 BACK", 1);
+         return;
+     }
+@@ -1765,14 +1712,14 @@
+                          (unsigned int)wx.contact_count);
+                 name_scale = strlen(wx.display_name) <= 10U ? 2U : 1U;
+-                demo_oled_draw_text_centered(3, header, 1);
+-                demo_oled_draw_text_centered(name_scale == 2U ? 21U : 24U,
++                xt_keys_services.center(3, header, 1);
++                xt_keys_services.center(name_scale == 2U ? 21U : 24U,
+                                              wx.display_name, name_scale);
+-                demo_oled_draw_text_centered(53, "K0 NEXT K1 CALL", 1);
++                xt_keys_services.center(53, "K0 NEXT K1 CALL", 1);
+             }
+             else
+             {
+-                demo_oled_draw_text_centered(3, "WECHAT", 1);
+-                demo_oled_draw_text_centered(23, "NO CONTACT", 2);
+-                demo_oled_draw_text_centered(53, "K2 BACK", 1);
++                xt_keys_services.center(3, "WECHAT", 1);
++                xt_keys_services.center(23, "NO CONTACT", 2);
++                xt_keys_services.center(53, "K2 BACK", 1);
+             }
+             return;
+@@ -1816,8 +1763,8 @@
+             break;
+         }
+-        demo_oled_draw_text_centered(2, "WECHAT", 1);
+-        demo_oled_draw_text_centered(18, wx.display_name, 2);
+-        demo_oled_draw_text_centered(43, status, 1);
+-        demo_oled_draw_text_centered(54, footer, 1);
++        xt_keys_services.center(2, "WECHAT", 1);
++        xt_keys_services.center(18, wx.display_name, 2);
++        xt_keys_services.center(43, status, 1);
++        xt_keys_services.center(54, footer, 1);
+         return;
+     }
+@@ -1843,18 +1790,18 @@
+                          (unsigned int)dev.contact_count);
+                 name_scale = strlen(dev.display_name) <= 10U ? 2U : 1U;
+-                demo_oled_draw_text_centered(3, header, 1);
+-                demo_oled_draw_text_centered(name_scale == 2U ? 21U : 24U,
++                xt_keys_services.center(3, header, 1);
++                xt_keys_services.center(name_scale == 2U ? 21U : 24U,
+                                              dev.display_name, name_scale);
+-                demo_oled_draw_text_centered(43,
++                xt_keys_services.center(43,
+                                              dev.selected_online ?
+                                                  "ONLINE" : "OFFLINE",
+                                              1);
+-                demo_oled_draw_text_centered(53, "K0 NEXT K1 CALL", 1);
++                xt_keys_services.center(53, "K0 NEXT K1 CALL", 1);
+             }
+             else
+             {
+-                demo_oled_draw_text_centered(3, "DEVICE", 1);
+-                demo_oled_draw_text_centered(23, "NO DEVICE", 2);
+-                demo_oled_draw_text_centered(53, "K2 BACK", 1);
++                xt_keys_services.center(3, "DEVICE", 1);
++                xt_keys_services.center(23, "NO DEVICE", 2);
++                xt_keys_services.center(53, "K2 BACK", 1);
+             }
+             return;
+@@ -1900,21 +1847,21 @@
+             break;
+         }
+-        demo_oled_draw_text_centered(2, "DEVICE CALL", 1);
+-        demo_oled_draw_text_centered(18, dev.display_name, 2);
+-        demo_oled_draw_text_centered(43, status, 1);
+-        demo_oled_draw_text_centered(54, footer, 1);
++        xt_keys_services.center(2, "DEVICE CALL", 1);
++        xt_keys_services.center(18, dev.display_name, 2);
++        xt_keys_services.center(43, status, 1);
++        xt_keys_services.center(54, footer, 1);
+         return;
+     }
+ #endif
+
+-    demo_oled_draw_text_centered(
++    xt_keys_services.center(
+         8, index < 3U ? s_feature_titles[index] : "FEATURE", 2);
+-    demo_oled_draw_text_centered(36, "COMING SOON", 1);
+-    demo_oled_draw_text_centered(50, "KEY2 BACK", 1);
++    xt_keys_services.center(36, "COMING SOON", 1);
++    xt_keys_services.center(50, "KEY2 BACK", 1);
+ }
+
+ static void ui_render(void)
+ {
+-    if (!demo_oled_is_ready())
++    if (!xt_keys_services.ready())
+     {
+         return;
+@@ -1922,5 +1869,5 @@
+
+     s_dirty = false;
+-    demo_oled_begin_frame();
++    xt_keys_services.begin();
+     if (s_startup_state == UI_STARTUP_WAIT_NETWORK)
+     {
+@@ -1939,8 +1886,8 @@
+         if (s_entry_page == UI_PAGE_GROUP_ROOM) title = "GROUP ROOM";
+ #endif
+-        demo_oled_draw_text_centered(8, title, 2);
+-        demo_oled_draw_text_centered(36,
++        xt_keys_services.center(8, title, 2);
++        xt_keys_services.center(36,
+             s_entry_failed ? "AUDIO BUSY" : "WAIT AUDIO", 1);
+-        demo_oled_draw_text_centered(50,
++        xt_keys_services.center(50,
+             s_entry_failed ? "K1 RETRY K2 BACK" : "K0 NEXT K2 BACK", 1);
+     }
+@@ -1957,5 +1904,5 @@
+         ui_draw_feature();
+     }
+-    demo_oled_end_frame();
++    xt_keys_services.end();
+ }
+
+@@ -1964,12 +1911,12 @@
+     ui_key_event_t key;
+ #ifdef HWDEMO_NET_TIME_EN
+-    demo_net_state_e previous_net_state = (demo_net_state_e)-1;
++    xt_keys_network_t previous_net_state = (xt_keys_network_t)-1;
+     bool previous_data_ready = false;
+     int previous_minute = -1;
+-    liot_rtc_time_s now;
++    xt_keys_clock_t now;
+ #endif
+ #ifdef HWDEMO_BINDING_EN
+-    demo_binding_snapshot_t previous_binding;
+-    demo_binding_snapshot_t binding;
++    xt_keys_binding_t previous_binding;
++    xt_keys_binding_t binding;
+     memset(&previous_binding, 0xff, sizeof(previous_binding));
+ #endif
+@@ -1991,22 +1938,22 @@
+     (void)argv;
+
+-    if (s_ui_queue == NULL && demo_ui_init() != 0)
+-    {
+-        liot_rtos_task_delete(NULL);
++    if (!demo_ui_mailbox_ready() && demo_ui_init() != 0)
++    {
++        demo_ui_task_exit();
+         return;
+     }
+
+-    if (demo_oled_init() != 0)
+-    {
+-        liot_trace("[UI] OLED init failed, UI task stopped\r\n");
++    if (xt_keys_services.start() != 0)
++    {
++        XIAOTAI_LOGW("UI", "OLED init failed, UI task stopped");
+         demo_ui_deinit();
+-        liot_rtos_task_delete(NULL);
++        demo_ui_task_exit();
+         return;
+     }
+
+-    liot_rtos_enter_critical();
++    demo_ui_lock();
+     s_ui_accept_keys = true;
+-    liot_rtos_exit_critical();
+-    liot_trace("[UI] ready: KEY0=NEXT KEY1=OK KEY2=BACK\r\n");
++    demo_ui_unlock();
++    XIAOTAI_LOGI("UI", "ready: KEY0=NEXT KEY1=OK KEY2=BACK");
+     ui_sync_live_policy();
+     s_dirty = true;
+@@ -2014,5 +1961,5 @@
+     while (1)
+     {
+-        if (liot_rtos_queue_wait(s_ui_queue, (uint8 *)&key, sizeof(key),
++        if (demo_ui_mailbox_wait(&key, sizeof(key),
+ #ifdef HWDEMO_GROUP_ROOM_EN
+                                  (s_entry_pending || s_group_hold_pending ||
+@@ -2025,5 +1972,5 @@
+                                                    UI_WAIT_MS
+ #endif
+-                                ) == LIOT_OSI_SUCCESS)
++                                ))
+         {
+ #ifdef HWDEMO_GROUP_ROOM_EN
+@@ -2035,20 +1982,20 @@
+
+ #ifdef HWDEMO_NET_TIME_EN
+-        if (previous_net_state != demo_net_time_get_state())
+-        {
+-            previous_net_state = demo_net_time_get_state();
++        if (previous_net_state != xt_keys_services.network())
++        {
++            previous_net_state = xt_keys_services.network();
+             s_dirty = true;
+         }
+
+-        if (previous_data_ready != demo_net_time_is_data_ready())
+-        {
+-            previous_data_ready = demo_net_time_is_data_ready();
++        if (previous_data_ready != xt_keys_services.online())
++        {
++            previous_data_ready = xt_keys_services.online();
+             s_dirty = true;
+         }
+
+-        if (s_page == UI_PAGE_HOME && demo_net_time_get_local(&now) &&
+-            previous_minute != now.tm_min)
+-        {
+-            previous_minute = now.tm_min;
++        if (s_page == UI_PAGE_HOME && xt_keys_services.clock(&now) &&
++            previous_minute != now.minute)
++        {
++            previous_minute = now.minute;
+             s_dirty = true;
+         }
+@@ -2056,5 +2003,5 @@
+
+ #ifdef HWDEMO_BINDING_EN
+-        demo_binding_get_snapshot(&binding);
++        xt_keys_services.binding(&binding);
+         if (binding.state != previous_binding.state ||
+             binding.seconds_left != previous_binding.seconds_left ||
+@@ -2087,5 +2034,5 @@
+             ai.completed_result == 0)
+         {
+-            liot_trace("[UI] AI request=%u complete -> MENU\r\n",
++            XIAOTAI_LOGI("UI", "AI request=%u complete -> MENU",
+                        (unsigned int)s_ai_request_id);
+             s_ai_request_id = 0U;
+@@ -2111,5 +2058,5 @@
+         {
+             ui_wx_open_incoming_page(&wx);
+-            liot_trace("[UI] WX incoming page generation=%u session=%u\r\n",
++            XIAOTAI_LOGI("UI", "WX incoming page generation=%u session=%u",
+                        (unsigned int)wx.incoming_generation,
+                        (unsigned int)wx.session_sequence);
+@@ -2151,5 +2098,5 @@
+                 wx.completed_sequence == s_wx_page_session)
+             {
+-                liot_trace("[UI] WX session=%u complete -> MENU\r\n",
++                XIAOTAI_LOGI("UI", "WX session=%u complete -> MENU",
+                            (unsigned int)s_wx_page_session);
+                 s_wx_page_session = 0U;
+@@ -2171,5 +2118,5 @@
+         {
+             ui_dev_open_incoming_page(&dev);
+-            liot_trace("[UI] DEV incoming page generation=%u session=%u\r\n",
++            XIAOTAI_LOGI("UI", "DEV incoming page generation=%u session=%u",
+                        (unsigned int)dev.incoming_generation,
+                        (unsigned int)dev.session_sequence);
+@@ -2189,5 +2136,5 @@
+             ui_sync_live_policy();
+             s_dirty = true;
+-            liot_trace("[UI] DEV recovered caller session=%u -> page\r\n",
++            XIAOTAI_LOGI("UI", "DEV recovered caller session=%u -> page",
+                        (unsigned int)dev.session_sequence);
+         }
+@@ -2231,5 +2178,5 @@
+                 dev.completed_sequence == s_dev_page_session)
+             {
+-                liot_trace("[UI] DEV session=%u complete -> MENU\r\n",
++                XIAOTAI_LOGI("UI", "DEV session=%u complete -> MENU",
+                            (unsigned int)s_dev_page_session);
+                 s_dev_page_session = 0U;
 --- a/src/ui/key_input.c
 +++ b/src/ui/key_input.c
 @@ -43,21 +43,10 @@
@@ -2565,3 +3500,20 @@
 +                     uint32_t token, demo_audio_return_fn returned);
  int demo_ai_audio_acquire(demo_ai_audio_owner_e owner,
                            demo_ai_audio_lease_t *lease);
+--- a/include/ui_controller.h
++++ b/include/ui_controller.h
+@@ -29,4 +29,14 @@
+ } demo_ui_feature_e;
+
++/* Native task and wake interrupt share one process-lifetime mailbox. */
++bool demo_ui_mailbox_ready(void);
++bool demo_ui_mailbox_init(uint32_t bytes, uint32_t depth);
++void demo_ui_mailbox_post_isr(void *item, uint32_t bytes);
++bool demo_ui_mailbox_wait(void *item, uint32_t bytes, uint32_t ms);
++uint32_t demo_ui_ticks_ms(void);
++void demo_ui_lock(void);
++void demo_ui_unlock(void);
++void demo_ui_task_exit(void);
++
+ int demo_ui_init(void);
+ void demo_ui_deinit(void);
