@@ -65,7 +65,7 @@ static void redirect(net_exchange_t *x)
     static const char *const headers[] = {
         "Cache-Control: no-store",
         "X-Content-Type-Options: nosniff",
-        "Location: " XIAOTAI_NET_AP_URL,
+        ("Location: " XIAOTAI_NET_AP_URL),
     };
     static const char body[] = "<!doctype html><meta http-equiv=\"refresh\" content=\"0; url="
                                XIAOTAI_NET_AP_URL "\"><a href=\"" XIAOTAI_NET_AP_URL "\">Wi-Fi setup</a>";

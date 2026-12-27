@@ -273,6 +273,7 @@ typedef struct xiaotai_net_driver {
     void (*report)(void *self, const xiaotai_reply_t *out);
 
     void *self;
+    xiaotai_ops_version_t ops_version;
 } xiaotai_net_driver_t;
 
 /* [init] of a driver component (or earlier, from a test); not once the engine

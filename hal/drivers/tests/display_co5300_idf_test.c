@@ -9,11 +9,31 @@
 #include "driver/spi_master.h"
 #include "esp_lcd_co5300.h"
 #include "esp_lcd_panel_ops.h"
-#include "freertos/semphr.h"
 #include "i2c_bus_esp.h"
 #include "xiaotai/drivers/display_co5300.h"
 #include "xiaotai/port/mem.h"
+#include "xiaotai/port/os.h"
 #include "display_dma_idf.h"
+
+static bool fail_signal;
+
+xiaotai_err_t xiaotai_signal_init(xiaotai_signal_t *signal)
+{
+    assert(signal);
+    return fail_signal ? XIAOTAI_FAIL : XIAOTAI_OK;
+}
+
+bool xiaotai_signal_take(xiaotai_signal_t *signal, uint32_t ms)
+{
+    assert(signal && (ms == 0 || ms == 1000));
+    return dma_take(ms != 0);
+}
+
+void xiaotai_signal_give_from_isr(xiaotai_signal_t *signal)
+{
+    assert(signal);
+    dma_give();
+}
 
 static int s_token;
 static xiaotai_i2c_bus_t *const s_bus = (xiaotai_i2c_bus_t *)(void *)&s_token;
@@ -58,9 +78,6 @@ void xiaotai_mem_free(void *block)
     }
     free(block);
 }
-
-SemaphoreHandle_t xSemaphoreCreateBinary(void) { return &s_token; }
-void vSemaphoreDelete(SemaphoreHandle_t sem) { (void)sem; }
 
 esp_err_t spi_bus_initialize(int host, const spi_bus_config_t *config, int dma_chan)
 {
@@ -530,6 +547,15 @@ static void test_binding_quarantine(void)
 
 int main(void)
 {
+    const xiaotai_display_co5300_command_t init = {.command = 1};
+    xiaotai_display_co5300_config_t config = square;
+    config.init = &init;
+    config.init_count = 1;
+    const xiaotai_display_t *display = NULL;
+    fail_signal = true;
+    assert(xiaotai_display_co5300_create(&config, &display) == XIAOTAI_ERR_NO_MEM);
+    assert(!display && !s_block_count);
+    fail_signal = false;
     test_clear_timeout();
     test_default_panel_is_unchanged();
     test_offset_glass();

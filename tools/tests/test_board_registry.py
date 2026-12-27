@@ -1156,7 +1156,7 @@ class BoardContractTest(unittest.TestCase):
                 path = Path(tmp) / "board.json"
                 path.write_text(json.dumps(data))
                 command += ["--validate-only", str(path), "--format", "json"]
-            result = subprocess.run(command, capture_output=True, text=True)
+            result = subprocess.run(command, capture_output=True, encoding="utf-8")
             self.assertEqual(result.returncode, code, result.stdout + result.stderr)
             self.assertEqual(result.stderr, "")
             errors = json.loads(result.stdout)

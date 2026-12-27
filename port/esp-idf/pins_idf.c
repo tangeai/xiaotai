@@ -231,12 +231,14 @@ static int release_timer(uint32_t i)
 // LEDC uses an 18-bit divider with eight fractional bits. Compare
 // actual frequencies before rounding to Hz. Prefer the finer duty grid
 // when several resolutions yield the same frequency.
-static uint32_t resolution(uint32_t hz)
+static uint32_t resolution(uint32_t hz, uint32_t requested)
 {
     const uint64_t clock = (uint64_t)CONFIG_XTAL_FREQ * 1000000 * 256;
     uint32_t best = 0;
     double error = 0, actual = 0;
     for (uint32_t bits = 1; bits <= SOC_LEDC_TIMER_BIT_WIDTH; bits++) {
+        if (requested && bits != requested)
+            continue;
         uint64_t target = (uint64_t)hz << bits;
         uint64_t div = (clock + target / 2) / target;
         if (div < 256 || div > 0x3ffff)
@@ -269,9 +271,36 @@ static void pwm_pin_reserve(uint32_t pin)
     (void)pin;
 #endif
 }
-static int program(xiaotai_pwm_t *d, uint32_t hz, uint32_t duty, uint32_t *ppm)
+const bus_wave_limits_t bus_wave_limits = {
+    .timers = LEDC_TIMER_MAX, .channels = LEDC_CHANNEL_MAX, .max_bits = SOC_LEDC_TIMER_BIT_WIDTH,
+};
+
+// Keep teardown progress so a failed close can resume after partial release.
+static int detach_wave(xiaotai_pwm_t *d)
 {
-    uint32_t bits = resolution(hz);
+    if (d->channel_ready) {
+#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(6, 1, 0)
+        ledc_channel_config_t cfg = {.speed_mode = SPEED, .channel = d->channel, .deconfigure = true};
+        int e = ledc_channel_config(&cfg);
+        if (e)
+            return e;
+#else
+        pwm_pin_revoke(d->pin);
+#endif
+        d->channel_ready = false;
+    }
+    if (d->timer_ready) {
+        int e = release_timer(d->timer);
+        if (e)
+            return e;
+        d->timer_ready = false;
+    }
+    return 0;
+}
+
+static int program(xiaotai_pwm_t *d, uint32_t hz, uint32_t duty, uint32_t *ppm, bool *attempted)
+{
+    uint32_t bits = resolution(hz, d->resolution_bits);
     if (!bits)
         return XIAOTAI_ERR_NOT_SUPPORTED;
     uint32_t scale = 1u << bits;
@@ -279,48 +308,46 @@ static int program(xiaotai_pwm_t *d, uint32_t hz, uint32_t duty, uint32_t *ppm)
     if (duty && duty < 1000000 && (!ticks || ticks == scale))
         return XIAOTAI_ERR_NOT_SUPPORTED;
     ledc_timer_config_t timer = {.speed_mode = SPEED,
-                                 .timer_num = d->index,
+                                 .timer_num = d->timer,
                                  .freq_hz = hz,
                                  .duty_resolution = bits,
                                  .clk_cfg = LEDC_USE_XTAL_CLK};
+    *attempted = true;
     int e = ledc_timer_config(&timer);
     if (e)
         return e;
-    if (!d->hz) {
+    d->timer_ready = true;
+    if (!d->channel_ready) {
         /* Hand over IDF's GPIO reservation from p_open()'s bus_pin_setup() to
          * LEDC without calling gpio_reset_pin(), keeping the pin actively
-         * driven LOW with zero glitch and avoiding duplicate-reserve warnings. */
+         * driven inactive and avoiding duplicate-reserve warnings. */
         pwm_pin_revoke(d->pin);
         ledc_channel_config_t channel = {.speed_mode = SPEED,
-                                         .timer_sel = d->index,
-                                         .channel = d->index,
+                                         .timer_sel = d->timer,
+                                         .channel = d->channel,
                                          .gpio_num = d->pin,
-                                         .duty = ticks == scale ? 0 : ticks};
+                                         .duty = ticks == scale ? 0 : ticks,
+                                         .flags.output_invert = d->active_low};
         e = ledc_channel_config(&channel);
         if (e) {
             pwm_pin_reserve(d->pin);
-            release_timer(d->index);
+            (void)detach_wave(d);
             return e;
         }
+        d->channel_ready = true;
         if (!ticks || ticks == scale)
-            e = ledc_stop(SPEED, d->index, ticks == scale);
+            e = ledc_stop(SPEED, d->channel, ticks == scale);
         if (e) {
-#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(6, 1, 0)
-            ledc_channel_config_t del = {.speed_mode = SPEED, .channel = d->index, .deconfigure = true};
-            (void)ledc_channel_config(&del);
-#else
-            pwm_pin_revoke(d->pin);
-#endif
-            release_timer(d->index);
-            (void)bus_pin_setup(d->pin, 1, 0);
+            if (!detach_wave(d))
+                (void)bus_pin_setup(d->pin, XIAOTAI_GPIO_OUTPUT, d->active_low);
             return e;
         }
     } else if (!ticks || ticks == scale) {
-        e = ledc_stop(SPEED, d->index, ticks == scale);
+        e = ledc_stop(SPEED, d->channel, ticks == scale);
     } else {
-        e = ledc_set_duty(SPEED, d->index, ticks);
+        e = ledc_set_duty(SPEED, d->channel, ticks);
         if (!e)
-            e = ledc_update_duty(SPEED, d->index);
+            e = ledc_update_duty(SPEED, d->channel);
     }
     if (!e)
         *ppm = ((uint64_t)ticks * 1000000 + scale / 2) / scale;
@@ -329,40 +356,41 @@ static int program(xiaotai_pwm_t *d, uint32_t hz, uint32_t duty, uint32_t *ppm)
 int bus_wave_set(xiaotai_pwm_t *d, uint32_t hz, uint32_t duty, uint32_t *freq, uint32_t *ppm)
 {
     uint32_t quantized;
-    int e = program(d, hz, duty, &quantized);
+    bool attempted = false;
+    int e = program(d, hz, duty, &quantized, &attempted);
     if (e) {
-        if (d->hz && e != XIAOTAI_ERR_NOT_SUPPORTED)
-            program(d, d->hz, d->duty, &quantized);
+        if (d->hz && attempted)
+            (void)program(d, d->hz, d->duty, &quantized, &attempted);
         return e;
     }
     d->hz = hz;
     d->duty = duty;
-    *freq = ledc_get_freq(SPEED, d->index);
+    *freq = ledc_get_freq(SPEED, d->timer);
     *ppm = quantized;
     return 0;
 }
 int bus_wave_stop(xiaotai_pwm_t *d)
 {
-    if (d->hz) {
-        int e = ledc_stop(SPEED, d->index, 0);
+    if (d->channel_ready && !d->pin_held) {
+        // Preload the GPIO latch. The channel idle value precedes matrix inversion.
+        int e = bus_pin_write(d->pin, d->idle_level);
+        if (!e)
+            e = ledc_stop(SPEED, d->channel, d->idle_level ^ d->active_low);
+        // LEDC channel deletion disables output. Hold the physical idle
+        // level through deletion, including any failed GPIO setup retry.
+        if (!e)
+            e = gpio_hold_en(d->pin);
         if (e)
             return e;
-#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(6, 1, 0)
-        ledc_channel_config_t cfg = {.speed_mode = SPEED, .channel = d->index, .deconfigure = true};
-        e = ledc_channel_config(&cfg);
-        if (e)
-            return e;
-#else
-        pwm_pin_revoke(d->pin);
-#endif
-        e = release_timer(d->index);
-        if (e)
-            return e;
-        d->hz = 0;
-    } else {
-        pwm_pin_revoke(d->pin);
+        d->pin_held = true;
     }
-    int e = bus_pin_setup(d->pin, 1, 0);
+    int e = detach_wave(d);
+    if (e)
+        return e;
+    pwm_pin_revoke(d->pin);
+    e = bus_pin_setup(d->pin, XIAOTAI_GPIO_OUTPUT, d->idle_level);
+    if (!e && d->pin_held)
+        e = gpio_hold_dis(d->pin);
     if (!e)
         pwm_pin_revoke(d->pin);
     return e;

@@ -50,27 +50,27 @@ STATION = (f"net/linux/tests/managed_test.c net/linux/station.c -Wl,--wrap=xiaot
            "-DCONFIG_XIAOTAI_NET_PROVISION_PORTAL=0 -DCONFIG_XIAOTAI_NET_PROVISION_SERIAL=0 "
            "-DCONFIG_XIAOTAI_NET_WORKER_STACK_BYTES=262144 -ffunction-sections -Wl,--gc-sections")
 TESTS = {
-    "observation": ("core/desk/src/live_session_observe_test.c core/desk/src/live_session_observe.c "
+    "observation": ("core/live/tests/live_session_observe_test.c core/live/src/live_session_observe.c "
                     "core/desk/companion/scene_evidence.c core/desk/companion/vision_rules.c "
                     "core/desk/companion/vision_alarm.c -DXT_WAKE_MODEL=1 "
-                    "-DXIAOTAI_LIVE_PACKET_AUDIO=1 -DXIAOTAI_LIVE_LOCAL_UI=1 -Icore/desk/src "
+                    "-DXIAOTAI_LIVE_PACKET_AUDIO=1 -DXIAOTAI_LIVE_LOCAL_UI=1 -Icore/live/src "
                     "-Icore/ai_chat/include -Icore/cloud/include -Icore/room/include -Icore/desk/companion "
                     "-Icore/identity/src -Wl,--wrap=xiaotai_time_us", []),
-    "sound_worker": ("core/desk/src/live_session_sound_test.c core/desk/src/live_session_sound.c "
+    "sound_worker": ("core/live/tests/live_session_sound_test.c core/live/src/live_session_sound.c "
                      "core/desk/companion/sound_results.c core/desk/companion/sound_worker.c "
-                     "-DXIAOTAI_LIVE_PACKET_AUDIO=1 -DXIAOTAI_LIVE_LOCAL_UI=1 -Icore/desk/src "
+                     "-DXIAOTAI_LIVE_PACKET_AUDIO=1 -DXIAOTAI_LIVE_LOCAL_UI=1 -Icore/live/src "
                      "-Icore/ai_chat/include -Icore/cloud/include -Icore/room/include -Icore/desk/companion "
                      "-Wl,--wrap=xiaotai_time_us -Wl,--wrap=xiaotai_task_exit", []),
-    "local_handoff": ("core/desk/src/live_session_watch_test.c core/desk/src/live_session_watch.c "
-                      "-DXIAOTAI_LIVE_PACKET_AUDIO=1 -DXIAOTAI_LIVE_LOCAL_UI=1 -Icore/desk/src "
+    "local_handoff": ("core/live/tests/live_session_watch_test.c core/live/src/live_session_watch.c "
+                      "-DXIAOTAI_LIVE_PACKET_AUDIO=1 -DXIAOTAI_LIVE_LOCAL_UI=1 -Icore/live/src "
                       "-Icore/ai_chat/include -Icore/cloud/include -Icore/room/include -Icore/desk/companion "
                       "-Wl,--wrap=xiaotai_time_us", []),
     "sound_results": ("core/desk/companion/sound_results_test.c core/desk/companion/sound_results.c "
                       "-Icore/desk/companion -ffunction-sections -Wl,--gc-sections", []),
-    "ai_turn": (f"tests/host/terminal/turn_test.c core/ai_chat/src/ai_wire.c {JSON} "
-                "-Icore/ai_chat/src -Icore/ai_chat/include -Inet/api/src -DXIAOTAI_LIVE_PACKET_AUDIO=1", []),
-    "call_inputs": ("core/desk/src/live_session_inputs_test.c core/desk/src/live_session_inputs.c "
-                    "-DXIAOTAI_LIVE_PACKET_AUDIO=1 -DXIAOTAI_LIVE_LOCAL_UI=1 -Icore/desk/src "
+    "ai_turn": (f"tests/host/terminal/turn_test.c net/api/src/cloud_ai_wire.c {JSON} "
+                "-Inet/api/src -DXIAOTAI_LIVE_PACKET_AUDIO=1", []),
+    "call_inputs": ("core/live/tests/live_session_inputs_test.c core/live/src/live_session_inputs.c "
+                    "-DXIAOTAI_LIVE_PACKET_AUDIO=1 -DXIAOTAI_LIVE_LOCAL_UI=1 -Icore/live/src "
                     "-Icore/ai_chat/include -Icore/cloud/include -Icore/room/include", []),
     "touch": ("port/linux/tests/touch_test.c port/linux/rv1106/touch.c -Iport/linux/include "
               "-DXT_TOUCH_WIDTH=800 -DXT_TOUCH_HEIGHT=480 -Wl,--wrap=ioctl", []),

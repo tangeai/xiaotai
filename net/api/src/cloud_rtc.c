@@ -3,6 +3,8 @@
 #include "xiaotai/port/log.h"
 #include "cloud_rtc_internal.h"
 #include "cloud_audio.h"
+#include "cloud_signal.h"
+#include "cloud_roster.h"
 #if defined(XIAOTAI_LIVE_PACKET_AUDIO) && XIAOTAI_LIVE_PACKET_AUDIO
 #include "cloud_turn.h"
 #endif
@@ -76,7 +78,7 @@ typedef xiaotai_media_frame_t Frame;
 typedef xiaotai_frame_result_t Result;
 
 enum BridgeState { BRIDGE_OPEN, BRIDGE_BOUND, BRIDGE_CLOSED };
-enum Operation { AUDIO, VIDEO, KEY, COMMAND, REJECT_INVITE, JOIN_ROOM, MIC, LEAVE_ROOM };
+enum Operation { AUDIO, VIDEO, KEY, COMMAND, DOMAIN, REJECT_INVITE, JOIN_ROOM, MIC, LEAVE_ROOM };
 enum RequestState { FREE, BUILDING, QUEUED, EXECUTING, COMPLETE, ABANDONED, SHUT };
 typedef struct {
     int state;
@@ -105,27 +107,11 @@ typedef struct {
     size_t size;
 } Lane;
 
-typedef struct {
-    char id[65], name[65];
-    bool speaking;
-} Participant;
-enum { MEMBER_LIMIT = 100, ROOM_WORD = 0x2200 };
-typedef struct {
-    Participant *items;
-    unsigned count, capacity;
-    uint64_t revision;
-} Members;
-
-/* Pure-data roster slots in XIAOTAI_MEM_BULK (no sync primitives or atomics).
- * One owner publishes, one serialized worker reads via roster_published/pinned
- * under Run.lock. */
-typedef struct {
-    Members slots[3];
-    bool needs_snapshot;
-} Roster;
+enum { CALL_WORD = 0x2000, PULL_WORD = 0x1105, ROOM_WORD = 0x2200 };
 
 /* Pure-data payload in XIAOTAI_MEM_BULK (no kernel sync primitives or atomics). */
 typedef struct {
+    uint16_t pull_sequence;
     char room[64];
     xiaotai_api_ai_t access;
     Command control_command;
@@ -146,7 +132,7 @@ typedef struct CloudRtc {
     Mode mode;
     xiaotai_task_t task;
     xiaotai_task_t owner_task;
-    xiaotai_signal_t wake;
+    xiaotai_signal_t wake, control_done, pins_drained;
     xiaotai_critical_t lock;
     bool owner_ready;
     bool cancel, done;
@@ -187,6 +173,8 @@ typedef struct CloudRtc {
     bool started, stopped, ended, expired;
     int64_t deadline;
     xiaotai_rtc_conn_t conn;
+    xiaotai_rtc_conn_t reject_conns[4];
+    unsigned reject_count;
     xiaotai_err_t result;
 } Run;
 
@@ -275,6 +263,7 @@ static void req_state_set(Run *r, int st)
     xiaotai_critical_enter(&r->lock);
     r->control.state = st;
     xiaotai_critical_exit(&r->lock);
+    xiaotai_signal_give(&r->wake);
 }
 
 static bool req_state_cas(Run *r, int expected, int desired)
@@ -316,19 +305,22 @@ static bool lane_try_produce(Run *r, Lane *lane)
     return ok;
 }
 
-static void lane_end_produce(Run *r, Lane *lane)
-{
-    xiaotai_critical_enter(&r->lock);
-    lane->producing = false;
-    xiaotai_critical_exit(&r->lock);
-}
-
 static void wake(void *ctx)
 {
-    /* Also called synchronously inside poll. Never dispatch work inline. */
     Run *r = ctx;
     xiaotai_signal_give(&r->wake);
 }
+
+#ifdef XIAOTAI_CLOUD_TIRTC
+static void backend_wake(void *ctx)
+{
+    /* A no-progress poll may synchronously rearm itself. Only external
+     * producers should interrupt the owner's timed wait. */
+    Run *r = ctx;
+    if (!r || (r->owner_ready && xiaotai_task_is_current(&r->owner_task))) return;
+    wake(r);
+}
+#endif
 
 static xiaotai_rtc_backend_t backend(Run *r)
 {
@@ -336,7 +328,7 @@ static xiaotai_rtc_backend_t backend(Run *r)
     /* The pool is lent by this generation through backend uninit. */
     return xiaotai_rtc_tirtc(
         &(xiaotai_rtc_tirtc_config_t){
-            .wake = wake,
+            .wake = backend_wake,
             .wake_ctx = r,
 #if defined(XIAOTAI_LIVE_PACKET_AUDIO) && XIAOTAI_LIVE_PACKET_AUDIO
             .opus_16k = true,
@@ -398,6 +390,7 @@ static void complete(Run *r, Request *q, xiaotai_err_t result)
     else
         q->state = FREE; /* abandoned */
     xiaotai_critical_exit(&r->lock);
+    xiaotai_signal_give(&r->control_done);
 }
 
 static xiaotai_err_t wait_control(Run *r);
@@ -422,11 +415,10 @@ xiaotai_err_t cloud_reject_invite(Session *s, const char *body, const char *toke
         q->stream = reason;
         q->deadline = after_ms(s->data->opts.http_ms);
         req_state_set(r, QUEUED);
-        wake(r);
         return wait_control(r);
     }
     if (!occupied_try_acquire()) return XIAOTAI_ERR_BUSY;
-    const xiaotai_rtc_backend_t b = xiaotai_rtc_tirtc(&(xiaotai_rtc_tirtc_config_t){.wake = wake});
+    const xiaotai_rtc_backend_t b = xiaotai_rtc_tirtc(&(xiaotai_rtc_tirtc_config_t){.wake = backend_wake});
     int detail = 0;
     xiaotai_err_t e = b.ops && b.ops->reject_service
                           ? mapped(b.ops->reject_service(b.self, body, token, reason, &detail))
@@ -442,50 +434,46 @@ xiaotai_err_t cloud_reject_invite(Session *s, const char *body, const char *toke
 #endif
 }
 
-static xiaotai_err_t room_control(Run *r, xiaotai_rtc_backend_t b, int *detail)
+static xiaotai_err_t room_control(Run *r, xiaotai_rtc_backend_t b, int *detail,
+                                  enum Operation op, bool speaking, uint32_t wire)
 {
-    Request *q = &r->control;
     Command *cmd = &r->data->control_command;
-    if (!r->data->room[0] || (q->op != JOIN_ROOM && !r->joined)) return XIAOTAI_ERR_INVALID_STATE;
-    if (q->op == JOIN_ROOM && !r->joined && !left_ms(r->join_deadline)) return XIAOTAI_ERR_TIMEOUT;
-    if ((q->op == MIC && q->on == r->speaking) || (q->op == JOIN_ROOM && r->joined)) return XIAOTAI_OK;
+    if (!r->roster || !r->data->room[0] || (op != JOIN_ROOM && !r->joined)) return XIAOTAI_ERR_INVALID_STATE;
+    if (op == JOIN_ROOM && !r->joined && !left_ms(r->join_deadline)) return XIAOTAI_ERR_TIMEOUT;
+    if (!wire && ((op == MIC && speaking == r->speaking) || (op == JOIN_ROOM && r->joined)))
+        return XIAOTAI_OK;
     xiaotai_json_writer_t w;
     xiaotai_json_writer_init(&w, (char *)cmd->data, sizeof cmd->data);
     xiaotai_json_object_begin(&w, NULL);
     xiaotai_json_put_string(&w, "jsonrpc", "2.0");
-    if (q->op == JOIN_ROOM) xiaotai_json_put_int(&w, "id", 1);
+    if (wire || op == JOIN_ROOM) xiaotai_json_put_int(&w, "id", wire ? wire : 1);
     xiaotai_json_put_string(&w, "method",
-                            q->op == JOIN_ROOM ? "join_room"
-                            : q->op == MIC     ? "set_mic_state"
-                                               : "leave_room");
-    if (q->op != LEAVE_ROOM) {
+                            op == JOIN_ROOM ? "join_room"
+                            : op == MIC     ? "set_mic_state"
+                                            : "leave_room");
+    if (op != LEAVE_ROOM) {
         xiaotai_json_object_begin(&w, "params");
-        if (q->op == JOIN_ROOM) {
+        if (op == JOIN_ROOM) {
             xiaotai_json_put_string(&w, "room_id", r->data->room);
             xiaotai_json_put_string(&w, "device_id", r->session->data->device);
             for (unsigned i = 0; i < 2; i++) {
                 xiaotai_json_object_begin(&w, i ? "output_audio" : "input_audio");
-#if defined(XIAOTAI_LIVE_PACKET_AUDIO) && XIAOTAI_LIVE_PACKET_AUDIO
-                xiaotai_json_put_string(&w, "codec", i ? "opus" : "g711a");
-                xiaotai_json_put_int(&w, "sample_rate", i ? 16000 : 8000);
-#else
-                xiaotai_json_put_string(&w, "codec", "g711a");
-                xiaotai_json_put_int(&w, "sample_rate", 8000);
-#endif
+                xiaotai_json_put_string(&w, "codec", i ? ROOM_OUTPUT_CODEC : "g711a");
+                xiaotai_json_put_int(&w, "sample_rate", i ? ROOM_OUTPUT_RATE : 8000);
                 xiaotai_json_put_int(&w, "channels", 1);
                 xiaotai_json_object_end(&w);
             }
         }
-        xiaotai_json_put_string(&w, "mic_state", q->on ? "speaking" : "off");
+        xiaotai_json_put_string(&w, "mic_state", speaking ? "speaking" : "off");
         xiaotai_json_object_end(&w);
     }
     xiaotai_json_object_end(&w);
     size_t len;
     xiaotai_err_t e = xiaotai_json_writer_end(&w, &len);
     if (!e) e = b.ops->command(b.self, r->conn, ROOM_WORD, cmd->data, len, detail);
-    if (!e) {
-        r->joined = q->op != LEAVE_ROOM;
-        r->speaking = q->on;
+    if (!e) r->speaking = speaking;
+    if (!e && !wire) {
+        r->joined = op != LEAVE_ROOM;
         if (!r->joined) {
             r->data->room[0] = 0;
             xiaotai_critical_enter(&r->lock);
@@ -496,11 +484,57 @@ static xiaotai_err_t room_control(Run *r, xiaotai_rtc_backend_t b, int *detail)
     return e;
 }
 
+static xiaotai_err_t domain_control(Run *r, xiaotai_rtc_backend_t b, int *detail)
+{
+    Command *cmd = &r->data->control_command;
+    Action a;
+    memcpy(&a, cmd->data, sizeof a);
+    if (a.action == RTC(PULL_VIDEO)) {
+        if (!r->invitation) return XIAOTAI_ERR_INVALID_STATE;
+        if (!++r->data->pull_sequence) ++r->data->pull_sequence;
+        uint32_t word = ((uint32_t)r->data->pull_sequence << 16) | PULL_WORD;
+        const uint8_t enabled = 1;
+        return b.ops->command(b.self, r->conn, word, &enabled, 1, detail);
+    }
+    if (a.action == RTC(CONFIRM_CALL)) {
+        if (!r->device || strcmp(a.room_id, r->data->room)) return XIAOTAI_ERR_INVALID_STATE;
+        xiaotai_json_writer_t w;
+        xiaotai_json_writer_init(&w, (char *)cmd->data, sizeof cmd->data);
+        xiaotai_json_object_begin(&w, NULL);
+        xiaotai_json_put_string(&w, "room_id", a.room_id);
+        xiaotai_json_object_end(&w);
+        size_t n;
+        if (xiaotai_json_writer_end(&w, &n)) return XIAOTAI_ERR_INVALID_ARG;
+        return b.ops->command(b.self, r->conn, CALL_WORD, cmd->data, n, detail);
+    }
+    if (!r->roster) return XIAOTAI_ERR_INVALID_STATE;
+    Requests *set = &r->roster->requests;
+    for (size_t i = 0; i < set->count; ++i)
+        if (set->items[i].request == a.request_id) return XIAOTAI_ERR_INVALID_ARG;
+    const bool join = a.action == RTC(JOIN_ROOM);
+    if (!*r->data->room || set->joining || (join ? r->joined : !r->joined))
+        return XIAOTAI_ERR_INVALID_STATE;
+    if (a.action == RTC(LEAVE_ROOM)) return room_control(r, b, detail, LEAVE_ROOM, false, 0);
+
+    /* Install before command: the backend may respond inline. A rejected
+     * send leaves the business ID reusable, but never recycle a wire ID. */
+    xiaotai_err_t e = reserve_request(set, a.request_id);
+    if (e) return e;
+    if (join) set->joining = set->sequence;
+    e = room_control(r, b, detail, join ? JOIN_ROOM : MIC, a.speaking, set->sequence);
+    if (e && set->items[set->count - 1].wire) {
+        --set->count;
+        if (join) set->joining = 0;
+    }
+    return e;
+}
+
 static void execute(Run *r, xiaotai_rtc_backend_t b)
 {
     Request *q = &r->control;
     if (!req_state_cas(r, QUEUED, EXECUTING))
         return;
+    const bool domain = q->op == DOMAIN;
     int detail = 0;
     xiaotai_err_t e = XIAOTAI_ERR_NOT_SUPPORTED;
     const xiaotai_rtc_caps_t *caps = b.ops->caps ? b.ops->caps(b.self) : NULL;
@@ -518,8 +552,10 @@ static void execute(Run *r, xiaotai_rtc_backend_t b)
         e = b.ops->subscribe_audio(b.self, r->conn, q->stream, q->on, &detail);
     else if (q->op == KEY && b.ops->request_key)
         e = b.ops->request_key(b.self, r->conn, q->stream, &detail);
+    else if (domain && b.ops->command)
+        e = domain_control(r, b, &detail);
     else if (q->op >= JOIN_ROOM && b.ops->command)
-        e = room_control(r, b, &detail);
+        e = room_control(r, b, &detail, q->op, q->on, 0);
     else if (q->op == COMMAND && b.ops->command) {
 #if defined(XIAOTAI_LIVE_PACKET_AUDIO) && XIAOTAI_LIVE_PACKET_AUDIO
         const Command *out = &r->data->control_command;
@@ -535,7 +571,8 @@ static void execute(Run *r, xiaotai_rtc_backend_t b)
     }
     if (!left_ms(q->deadline))
         e = XIAOTAI_ERR_TIMEOUT;
-    if (e && e != XIAOTAI_ERR_NOT_SUPPORTED && e != XIAOTAI_ERR_INVALID_STATE &&
+    if (e && !(domain && (e == XIAOTAI_ERR_BUSY || e == XIAOTAI_ERR_INVALID_ARG)) &&
+        e != XIAOTAI_ERR_NOT_SUPPORTED && e != XIAOTAI_ERR_INVALID_STATE &&
         e != XIAOTAI_ERR_NO_MEM && e != XIAOTAI_ERR_TIMEOUT)
         e = XIAOTAI_FAIL;
     if (q->op == AUDIO) {
@@ -571,6 +608,7 @@ static xiaotai_err_t wait_control(Run *r)
             xiaotai_err_t e = q->result;
             q->state = FREE;
             xiaotai_critical_exit(&r->lock);
+            wake(r);
             return e;
         }
         if (state == QUEUED && (expired || stop)) {
@@ -586,7 +624,10 @@ static xiaotai_err_t wait_control(Run *r)
             return XIAOTAI_ERR_TIMEOUT;
         }
         xiaotai_critical_exit(&r->lock);
-        xiaotai_delay_ms(1);
+        /* Completion can race timeout or a stale signal. The state under
+         * lock is authoritative and a wake never extends this request. */
+        const uint32_t remaining = left_ms(q->deadline);
+        if (remaining) (void)xiaotai_signal_take(&r->control_done, remaining);
     }
 }
 
@@ -627,7 +668,6 @@ static xiaotai_err_t control(Session *s, uint64_t gen, enum Operation op, uint8_
     if (size)
         memcpy(r->data->control_command.data, data, size);
     req_state_set(r, QUEUED);
-    wake(r);
     return cloud_leave(s, BUSINESS, wait_control(r));
 }
 
@@ -647,6 +687,19 @@ xiaotai_err_t xiaotai_cloud_service_rtc_send_command(Session *s, uint64_t gen, u
                                                      const uint8_t *data, size_t size)
 {
     return control(s, gen, COMMAND, 0, false, word, data, size);
+}
+
+xiaotai_err_t xiaotai_cloud_service_rtc_send(Session *s, const Action *a)
+{
+    if (!s || !a || !a->generation || a->action < RTC(CONFIRM_CALL) || a->action > RTC(LEAVE_ROOM))
+        return XIAOTAI_ERR_INVALID_ARG;
+    xiaotai_err_t e = field(a->room_id, sizeof a->room_id, a->action == RTC(CONFIRM_CALL));
+    if (e) return e;
+    const bool correlated = a->action == RTC(JOIN_ROOM) || a->action == RTC(SET_MIC);
+    if (correlated != (a->request_id != 0) || (a->speaking && a->action != RTC(SET_MIC)) ||
+        (*a->room_id && a->action != RTC(CONFIRM_CALL)))
+        return XIAOTAI_ERR_INVALID_ARG;
+    return control(s, a->generation, DOMAIN, 0, false, 0, (const uint8_t *)a, sizeof *a);
 }
 
 xiaotai_err_t xiaotai_cloud_service_room_rtc_join(Session *s, uint64_t gen)
@@ -702,73 +755,29 @@ xiaotai_err_t xiaotai_cloud_service_room_member_read(Session *s, uint64_t gen, u
     return cloud_leave(s, BUSINESS, e);
 }
 
-static void release_members(Members *m)
+static void publish_signal(Run *r, Signal signal)
 {
-    if (m->items) {
-        erase(m->items, m->capacity * sizeof *m->items);
-        xiaotai_mem_free(m->items);
-    }
-    *m = (Members){0};
+    signal.generation = r->generation;
+    if (xiaotai_event_emit(XIAOTAI_EVENT_CLOUD_SERVICE_RTC_SIGNAL, NULL, &signal, sizeof signal))
+        r->delivery_failed = true;
 }
 
-/* Only resize an unpublished, unpinned slot. Reuse its storage for mic
- * changes and never keep both old and new allocations during growth. */
-static bool prepare_members(Roster *book, Members *m, unsigned needed)
+static void call_signal(Run *r, const uint8_t *data, size_t size)
 {
-    if (needed > MEMBER_LIMIT) needed = MEMBER_LIMIT;
-    if (m->capacity > 2 * needed)
-        release_members(m);
-    if (m->capacity < needed) {
-        release_members(m);
-        m->items = xiaotai_mem_alloc(XIAOTAI_MEM_BULK, needed * sizeof *m->items);
-        if (!m->items) {
-            if (!book->needs_snapshot)
-                XIAOTAI_LOGW("rtc", "room roster allocation failed; waiting for snapshot");
-            book->needs_snapshot = true;
-            return false;
-        }
-        m->capacity = needed;
-    }
-    m->count = 0;
-    return true;
+    Signal signal = {.kind = RTC(CALL_CONFIRMED)};
+    if (r->device || r->mode == RTC(LISTEN)) {
+        xiaotai_json_doc_t doc;
+        xiaotai_json_token_t tokens[48];
+        size_t n;
+        if (xiaotai_json_parse((const char *)data, size, tokens, 48, &n, &doc) ||
+            !read_room(&doc, xiaotai_json_get(&doc, 0, "room_id"), signal.room_id)) return;
+        if (*r->data->room && strcmp(signal.room_id, r->data->room))
+            signal.result = XIAOTAI_ERR_INVALID_RESPONSE;
+    } else if (!r->invitation) return;
+    publish_signal(r, signal);
 }
 
-static bool participant(const xiaotai_json_doc_t *doc, int obj, Members *m, bool left, bool mic)
-{
-    char id[65] = {0}, name[65] = {0};
-    int key = xiaotai_json_get(doc, obj, "participant_id");
-    int device = xiaotai_json_get(doc, obj, "device_id");
-    if (xiaotai_json_string(doc, key >= 0 ? key : device, id, sizeof id, NULL) || !*id) return false;
-    unsigned i = 0;
-    while (i < m->count && strcmp(id, m->items[i].id))
-        i++;
-    if (left) {
-        if (i == m->count) return false;
-        memmove(&m->items[i], &m->items[i + 1], (m->count - i - 1) * sizeof(Participant));
-        m->items[--m->count] = (Participant){0};
-        return true;
-    }
-    if (i == m->capacity || (mic && i == m->count)) return false;
-    int state = xiaotai_json_get(doc, obj, "mic_state");
-    bool speaking = xiaotai_json_equals(doc, state, "speaking");
-    if ((state >= 0 || mic) && !speaking && !xiaotai_json_equals(doc, state, "off")) return false;
-    Participant *p = &m->items[i];
-    if (!mic) {
-        int label = xiaotai_json_get(doc, obj, "name");
-        if (label < 0) label = xiaotai_json_get(doc, obj, "device_name");
-        if (label < 0) label = device;
-        if (label >= 0 && xiaotai_json_string(doc, label, name, sizeof name, NULL)) return false;
-        if (i == m->count) m->count++;
-        *p = (Participant){0};
-        strcpy(p->id, id);
-        strcpy(p->name, *name ? name : id);
-    }
-    p->speaking = speaking;
-    return true;
-}
-
-/* Only the owner writes. Readers borrow a short, coherent copy. */
-static void update_members(Run *r, const uint8_t *data, size_t size)
+static void room_signal(Run *r, const uint8_t *data, size_t size)
 {
     xiaotai_json_doc_t doc;
     xiaotai_json_token_t tokens[192];
@@ -776,6 +785,13 @@ static void update_members(Run *r, const uint8_t *data, size_t size)
     if (xiaotai_json_parse((const char *)data, size, tokens, 192, &n, &doc)) return;
     int method = xiaotai_json_get(&doc, 0, "method"), params = xiaotai_json_get(&doc, 0, "params");
     Roster *book = r->roster;
+    if (method < 0) {
+        Signal signal = room_response(&book->requests, &doc, r->data->room);
+        if (signal.kind == RTC(JOIN_RESULT)) r->joined = !signal.result;
+        if (signal.kind) publish_signal(r, signal);
+        return;
+    }
+    if (!matches_room(&doc, params, r->data->room)) return;
     xiaotai_critical_enter(&r->lock);
     unsigned current = r->roster_published, pinned = r->roster_pinned;
     xiaotai_critical_exit(&r->lock);
@@ -785,29 +801,7 @@ static void update_members(Run *r, const uint8_t *data, size_t size)
         ++slot;
     const Members *before = &book->slots[current];
     Members *next = &book->slots[slot];
-    if (xiaotai_json_equals(&doc, method, "room_snapshot")) {
-        int list = xiaotai_json_get(&doc, params, "participants");
-        if (list < 0 || tokens[list].type != XIAOTAI_JSON_ARRAY) return;
-        if (!prepare_members(book, next, tokens[list].children)) return;
-        for (unsigned i = 0; i < tokens[list].children; i++)
-            if (!participant(&doc, xiaotai_json_at(&doc, list, i), next, false, false)) return;
-        book->needs_snapshot = false;
-    } else {
-        if (book->needs_snapshot) return;
-        bool left = xiaotai_json_equals(&doc, method, "participant_left");
-        bool mic = xiaotai_json_equals(&doc, method, "participant_mic_state_changed") ||
-                   xiaotai_json_equals(&doc, method, "mic_state_changed");
-        if (!left && !mic && !xiaotai_json_equals(&doc, method, "participant_joined")) return;
-        if (!prepare_members(book, next, before->count + (!left && !mic))) return;
-        next->count = before->count;
-        if (before->count)
-            memcpy(next->items, before->items, before->count * sizeof *next->items);
-        int nested = xiaotai_json_get(&doc, params, "participant");
-        if (!participant(&doc, nested >= 0 ? nested : params, next, left, mic)) return;
-    }
-    if (before->count == next->count &&
-        (!next->count || !memcmp(before->items, next->items, next->count * sizeof *next->items))) return;
-    next->revision = before->revision + 1;
+    if (!decode_members(book, &doc, method, params, before, next)) return;
     xiaotai_critical_enter(&r->lock);
     r->roster_published = slot;
     pinned = r->roster_pinned;
@@ -817,6 +811,7 @@ static void update_members(Run *r, const uint8_t *data, size_t size)
     for (unsigned i = 0; i < 3; ++i)
         if (i != slot && i != pinned && book->slots[i].capacity > 2 * next->count)
             release_members(&book->slots[i]);
+    publish_signal(r, (Signal){.kind = RTC(MEMBERS_CHANGED)});
 }
 
 static bool current(Run *r, xiaotai_rtc_conn_t conn)
@@ -838,7 +833,8 @@ static void post(Run *r, bool key, uint8_t stream, uint32_t word, const uint8_t 
         const Key request = {r->generation, stream};
         e = xiaotai_event_emit(XIAOTAI_EVENT_CLOUD_SERVICE_RTC_KEY, NULL, &request, sizeof request);
     } else {
-        if (word == ROOM_WORD && *r->data->room) update_members(r, data, size);
+        if (word == ROOM_WORD && r->roster && *r->data->room) room_signal(r, data, size);
+        if (word == CALL_WORD) call_signal(r, data, size);
         e = emit_command(r, word, data, size);
     }
     if (e) r->delivery_failed = true;
@@ -955,27 +951,22 @@ static void frame_unpin(void)
 {
     g_lock_ensure();
     xiaotai_critical_enter(&g_lock);
-    --pins;
+    Run *last = --pins == BLOCK_FRAME ? active : NULL;
     xiaotai_critical_exit(&g_lock);
+    if (last) xiaotai_signal_give(&last->pins_drained);
 }
 
-static void frame_seal(void)
+static void frame_seal(Run *r)
 {
     g_lock_ensure();
     xiaotai_critical_enter(&g_lock);
     pins |= BLOCK_FRAME;
-    bool drained = (pins == BLOCK_FRAME);
-    if (drained)
-        active = NULL;
+    const bool join = pins != BLOCK_FRAME;
     xiaotai_critical_exit(&g_lock);
-    while (!drained) {
-        xiaotai_delay_ms(1);
-        xiaotai_critical_enter(&g_lock);
-        drained = (pins == BLOCK_FRAME);
-        if (drained)
-            active = NULL;
-        xiaotai_critical_exit(&g_lock);
-    }
+    if (join) (void)xiaotai_signal_take(&r->pins_drained, XIAOTAI_WAIT_FOREVER);
+    xiaotai_critical_enter(&g_lock);
+    active = NULL;
+    xiaotai_critical_exit(&g_lock);
 }
 
 static void live_notify_call(void)
@@ -1005,8 +996,9 @@ static void live_unpin(void)
 {
     g_lock_ensure();
     xiaotai_critical_enter(&g_lock);
-    --live_pins;
+    Run *last = --live_pins == LIVE_BLOCK ? live_run : NULL;
     xiaotai_critical_exit(&g_lock);
+    if (last) xiaotai_signal_give(&last->pins_drained);
 }
 
 static void live_publish(Run *r)
@@ -1023,18 +1015,12 @@ static void live_unpublish(Run *r)
     g_lock_ensure();
     xiaotai_critical_enter(&g_lock);
     live_pins |= LIVE_BLOCK;
-    bool drained = (live_pins == LIVE_BLOCK);
-    if (drained && live_run == r)
-        live_run = NULL;
+    const bool join = live_pins != LIVE_BLOCK;
     xiaotai_critical_exit(&g_lock);
-    while (!drained) {
-        xiaotai_delay_ms(1);
-        xiaotai_critical_enter(&g_lock);
-        drained = (live_pins == LIVE_BLOCK);
-        if (drained && live_run == r)
-            live_run = NULL;
-        xiaotai_critical_exit(&g_lock);
-    }
+    if (join) (void)xiaotai_signal_take(&r->pins_drained, XIAOTAI_WAIT_FOREVER);
+    xiaotai_critical_enter(&g_lock);
+    live_run = NULL;
+    xiaotai_critical_exit(&g_lock);
 }
 
 bool cloud_rtc_live_is_owner_thread(void)
@@ -1179,10 +1165,13 @@ static Result enqueue(Run *r, Lane *lane, const Frame *f)
     if (!audio) {
         if (!valid_video(f))
             return XIAOTAI_FRAME_INVALID;
-        if (lane->need_key && !f->key)
+        xiaotai_critical_enter(&r->lock);
+        const bool need_key = lane->need_key;
+        const bool full = lane->full;
+        xiaotai_critical_exit(&r->lock);
+        if (full || (need_key && !f->key))
             return XIAOTAI_FRAME_AGAIN;
-    }
-    if (lane_is_full(r, lane))
+    } else if (lane_is_full(r, lane))
         return XIAOTAI_FRAME_AGAIN;
     uint8_t *copy = xiaotai_mem_alloc(XIAOTAI_MEM_BULK, f->size);
     if (!copy)
@@ -1200,8 +1189,6 @@ static Result enqueue(Run *r, Lane *lane, const Frame *f)
                  f->format == XIAOTAI_FRAME_H264 ? XIAOTAI_RTC_VIDEO_H264 : XIAOTAI_RTC_VIDEO_MJPEG};
     lane->data = copy;
     lane->size = f->size;
-    lane_set_full(r, lane, true);
-    wake(r);
     return XIAOTAI_FRAME_OK;
 }
 
@@ -1226,9 +1213,15 @@ static Result uplink(uint64_t generation, const Frame *f)
             result = XIAOTAI_FRAME_AGAIN;
         else {
             result = enqueue(r, lane, f);
+            /* Publish the prediction state and payload together. The owner
+             * can now rearm a dropped IDR without waiting for a producer. */
+            xiaotai_critical_enter(&r->lock);
             if (lane == &r->video)
                 video_result(&lane->need_key, f, result);
-            lane_end_produce(r, lane);
+            if (result == XIAOTAI_FRAME_OK) lane->full = true;
+            lane->producing = false;
+            xiaotai_critical_exit(&r->lock);
+            if (result == XIAOTAI_FRAME_OK) wake(r);
         }
     }
     frame_unpin();
@@ -1507,12 +1500,9 @@ static void transmit(Run *r, xiaotai_rtc_backend_t b, Lane *lane)
     /* Subscription may lag connection. Drop this frame without stalling the next one. */
     const bool transient = err == XIAOTAI_ERR_BUSY || err == XIAOTAI_ERR_TIMEOUT;
     if (transient && lane->frame.codec == XIAOTAI_RTC_VIDEO_H264) {
-        /* The producer publishes full before committing video_result. Serialize
-         * with that commit and rearm before discard makes the lane writable. */
-        while (!lane_try_produce(r, lane))
-            xiaotai_delay_ms(1);
+        xiaotai_critical_enter(&r->lock);
         lane->need_key = true;
-        lane_end_produce(r, lane);
+        xiaotai_critical_exit(&r->lock);
     }
     int64_t *warning = lane == &r->video ? &r->next_video_warning : &r->next_send_warning;
     if (err && (!transient || !current(r, r->conn))) {
@@ -1530,7 +1520,7 @@ static void seal(Run *r)
 {
     run_bridge_set(r, BRIDGE_CLOSED);
     live_notify_call();
-    frame_seal();
+    frame_seal(r);
     discard(r, &r->audio);
     discard(r, &r->video);
     /* Wait for a worker copying, revoking or collecting a command. No
@@ -1551,7 +1541,7 @@ static void seal(Run *r)
         if (took_queued)
             complete(r, &r->control, XIAOTAI_ERR_INVALID_STATE);
         else
-            xiaotai_delay_ms(1);
+            (void)xiaotai_signal_take(&r->wake, XIAOTAI_WAIT_FOREVER);
     }
 }
 
@@ -1612,8 +1602,43 @@ static void connected(void *ctx, uint32_t request, xiaotai_rtc_conn_t conn, xiao
 static void inbound(void *ctx, xiaotai_rtc_conn_t conn)
 {
     Run *r = ctx;
-    if (r->mode == RTC(LISTEN) && !r->stopped && !r->conn)
+    if (!conn) return;
+    if (r->mode == RTC(LISTEN) && !r->stopped && !r->ended && !stopping(r) && !r->conn) {
         r->conn = conn;
+        return;
+    }
+    XIAOTAI_LOGW("rtc", "rejecting extra inbound conn=%llu mode=%d active=%llu stopped=%d ended=%d gen=%llu",
+                 (unsigned long long)conn, (int)r->mode, (unsigned long long)r->conn,
+                 (int)r->stopped, (int)r->ended, (unsigned long long)r->generation);
+    if (r->stopped || conn == r->conn) return;
+    for (unsigned i = 0; i < r->reject_count; ++i) {
+        if (r->reject_conns[i] == conn) return;
+    }
+    if (r->reject_count < (sizeof r->reject_conns / sizeof r->reject_conns[0])) {
+        r->reject_conns[r->reject_count++] = conn;
+    } else {
+        XIAOTAI_LOGW("rtc", "reject queue full; dropping extra inbound conn=%llu gen=%llu",
+                     (unsigned long long)conn, (unsigned long long)r->generation);
+    }
+}
+
+static void disconnect_rejected(Run *r, xiaotai_rtc_backend_t b)
+{
+    if (!b.ops || !b.ops->disconnect) {
+        r->reject_count = 0;
+        return;
+    }
+    while (r->reject_count) {
+        xiaotai_rtc_conn_t extra = r->reject_conns[--r->reject_count];
+        int detail = 0;
+        if (extra && extra != r->conn && !r->stopped) {
+            const xiaotai_err_t derr = b.ops->disconnect(b.self, extra, &detail);
+            if (derr != XIAOTAI_OK) {
+                XIAOTAI_LOGW("rtc", "disconnect extra inbound conn=%llu failed err=%d sdk=%d gen=%llu",
+                             (unsigned long long)extra, (int)derr, detail, (unsigned long long)r->generation);
+            }
+        }
+    }
 }
 
 static void ended(void *ctx, xiaotai_rtc_conn_t conn, xiaotai_rtc_end_t reason, int detail)
@@ -1632,6 +1657,12 @@ static void ended(void *ctx, xiaotai_rtc_conn_t conn, xiaotai_rtc_end_t reason, 
 static void closed(void *ctx, xiaotai_rtc_conn_t conn)
 {
     Run *r = ctx;
+    for (unsigned i = 0; i < r->reject_count;) {
+        if (r->reject_conns[i] == conn)
+            r->reject_conns[i] = r->reject_conns[--r->reject_count];
+        else
+            ++i;
+    }
     if (r->conn == conn) {
         run_bridge_set(r, BRIDGE_CLOSED);
         live_notify_call();
@@ -1673,6 +1704,7 @@ static void drive(Run *r, xiaotai_rtc_backend_t b)
         if (run_phase_get(r) == CONNECTED && !r->delivery_failed)
             execute(r, b);
         unsigned progress = b.ops->poll ? b.ops->poll(b.self) : 0;
+        disconnect_rejected(r, b);
         if (r->expired) {
             r->result = XIAOTAI_ERR_TIMEOUT;
             break;
@@ -1729,10 +1761,7 @@ static void drive(Run *r, xiaotai_rtc_backend_t b)
         }
         if (r->delivery_failed || stopping(r))
             break;
-        /* A synchronous re-arm can keep the signal permanently set while
-         * a lower priority producer still holds its pin. Block a tick. */
-        if (xiaotai_signal_take(&r->wake, 20) && !progress)
-            xiaotai_delay_ms(1);
+        if (!progress) (void)xiaotai_signal_take(&r->wake, 20);
     }
 }
 
@@ -1747,12 +1776,11 @@ static void drain(Run *r, xiaotai_rtc_backend_t b)
         }
         if (!stopping_sent && !r->stopped)
             stopping_sent = !b.ops->stop(b.self, &detail);
-        if (!r->stopped && b.ops->poll)
-            b.ops->poll(b.self);
+        if (!r->stopped && b.ops->poll) b.ops->poll(b.self);
+        if (!r->stopped) disconnect_rejected(r, b);
         if (!r->stopped) {
             /* A re-arming poll or a rejected stop must still let producers run. */
-            if (xiaotai_signal_take(&r->wake, 20))
-                xiaotai_delay_ms(1);
+            (void)xiaotai_signal_take(&r->wake, 20);
         }
     }
     /* The SDK callback ABI has no run identifier. As in the adapter, uninit
@@ -1861,10 +1889,13 @@ void cloud_rtc_collect(Session *s)
     Run *r = s->rtc;
     if (!r || !run_is_done(r))
         return;
+    xiaotai_signal_deinit(&r->pins_drained);
+    xiaotai_signal_deinit(&r->control_done);
     xiaotai_signal_deinit(&r->wake);
     if (r->roster) {
         for (unsigned i = 0; i < 3; ++i)
             release_members(&r->roster->slots[i]);
+        xiaotai_mem_free(r->roster->requests.items);
         xiaotai_mem_free(r->roster);
     }
     xiaotai_mem_free(r->pool);
@@ -1925,6 +1956,17 @@ static xiaotai_err_t launch(Session *s, Mode mode, uint64_t generation)
     r->roster_pinned = 3U;
     xiaotai_err_t e = xiaotai_signal_init(&r->wake);
     if (!e) {
+        e = xiaotai_signal_init(&r->control_done);
+        if (e) xiaotai_signal_deinit(&r->wake);
+    }
+    if (!e) {
+        e = xiaotai_signal_init(&r->pins_drained);
+        if (e) {
+            xiaotai_signal_deinit(&r->control_done);
+            xiaotai_signal_deinit(&r->wake);
+        }
+    }
+    if (!e) {
         xiaotai_task_config_t cfg = {.name = "cloud_rtc",
                                      .entry = owner,
                                      .arg = r,
@@ -1943,6 +1985,8 @@ static xiaotai_err_t launch(Session *s, Mode mode, uint64_t generation)
             live_unpublish(r);
             s->rtc = NULL;
             s->last_rtc = previous_last;
+            xiaotai_signal_deinit(&r->pins_drained);
+            xiaotai_signal_deinit(&r->control_done);
             highest = previous;
             xiaotai_signal_deinit(&r->wake);
         }
@@ -2000,14 +2044,14 @@ xiaotai_err_t xiaotai_cloud_service_rtc_connect(Session *s, uint64_t generation,
         signal_lock(s);
         bool stale = (s->voip_access_id && s->voip_access_id != s->data->signals.outgoing.id &&
                       s->voip_access_id != s->data->signals.incoming.id) ||
-                     (*s->data->access_room && strcmp(s->data->access_room, s->data->signals.room.id));
+                     (!s->device_access && *s->data->access_room && strcmp(s->data->access_room, s->data->signals.room.id));
         signal_unlock(s);
         if (stale) {
             invalidate_access(s);
             run_phase_set(r, READY);
             return cloud_leave(s, BUSINESS, XIAOTAI_ERR_INVALID_STATE);
         }
-        if (*s->data->access_room) {
+        if (!s->device_access && *s->data->access_room) {
             r->roster = xiaotai_mem_calloc(XIAOTAI_MEM_BULK, 1, sizeof *r->roster);
             if (!r->roster) {
                 run_phase_set(r, READY);

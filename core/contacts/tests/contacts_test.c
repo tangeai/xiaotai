@@ -3,15 +3,15 @@
  * contacts (names by remark, name or device_name; dial numbers; online state
  * of devices); filtering by source; lookups by id, dial number, caller and
  * name; adding, replacing and removing. Refused or skipped: lists that are
- * not JSON, without code 200 or data.contacts, with more values than the
- * token table; entries of an unknown type, without an id, with a duplicate
- * id or a number that is not a dial number; a full book. All ids and names
- * are made up. */
+ * not JSON, without code 200 or data.contacts; entries of an unknown type,
+ * without an id, with a duplicate id or an invalid dial number; a full
+ * book. All ids and names are made up. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "xiaotai/contacts.h"
+#include "xiaotai/cloud_contacts.h"
 
 #define CHECK(condition)                                                                  \
     do {                                                                                  \
@@ -21,16 +21,18 @@
         }                                                                                 \
     } while (0)
 
-static xiaotai_json_token_t s_tokens[160];
-
 /* Loads text from an exact-size heap copy, so a read past its end is caught. */
-static xiaotai_err_t load(xiaotai_contacts_t *book, const char *text, size_t tokens)
+static xiaotai_err_t load(xiaotai_contacts_t *book, const char *text)
 {
     const size_t length = strlen(text);
     char *copy = malloc(length ? length : 1U);
     CHECK(copy != NULL);
     memcpy(copy, text, length);
-    const xiaotai_err_t err = xiaotai_contacts_load(book, copy, length, s_tokens, tokens);
+    xiaotai_cloud_service_contact items[8];
+    xiaotai_cloud_contacts list;
+    CHECK(book->capacity <= sizeof items / sizeof items[0]);
+    xiaotai_err_t err = xiaotai_cloud_contacts_decode(copy, length, items, book->capacity, &list);
+    if (!err) err = xiaotai_contacts_import(book, &list);
     free(copy);
     return err;
 }
@@ -59,7 +61,7 @@ static void reads_the_list(void)
     xiaotai_contact_t storage[8];
     xiaotai_contacts_t book;
     CHECK(xiaotai_contacts_init(&book, storage, 8) == XIAOTAI_OK);
-    CHECK(load(&book, LIST, sizeof s_tokens / sizeof s_tokens[0]) == XIAOTAI_OK);
+    CHECK(load(&book, LIST) == XIAOTAI_OK);
     CHECK(book.count == 5 && book.skipped == 8 && book.dropped == 0);
     CHECK(book.totals[XIAOTAI_CONTACT_DEVICE] == 3 && book.totals[XIAOTAI_CONTACT_WECHAT] == 2);
     CHECK(xiaotai_contacts_count(&book, XIAOTAI_CONTACT_ANY) == 5);
@@ -120,7 +122,7 @@ static void reads_the_list(void)
 
     /* A list that does not fit: the first eight are kept, the rest counted. */
     CHECK(xiaotai_contacts_init(&book, storage, 3) == XIAOTAI_OK);
-    CHECK(load(&book, LIST, sizeof s_tokens / sizeof s_tokens[0]) == XIAOTAI_OK);
+    CHECK(load(&book, LIST) == XIAOTAI_OK);
     CHECK(book.count == 3 && book.dropped == 2 && book.totals[XIAOTAI_CONTACT_DEVICE] == 3);
 }
 
@@ -129,7 +131,7 @@ static void refused_lists(void)
     xiaotai_contact_t storage[4];
     xiaotai_contacts_t book;
     CHECK(xiaotai_contacts_init(&book, storage, 4) == XIAOTAI_OK);
-    CHECK(load(&book, LIST, 160) == XIAOTAI_OK && book.count == 4);
+    CHECK(load(&book, LIST) == XIAOTAI_OK && book.count == 4);
     const uint32_t revision = book.revision;
     static const char *const bad[] = {
         "",
@@ -143,18 +145,24 @@ static void refused_lists(void)
         "{\"code\":200,\"data\":{\"contacts\":[}",
     };
     for (size_t i = 0; i < sizeof bad / sizeof bad[0]; ++i) {
-        if (load(&book, bad[i], 160) != XIAOTAI_ERR_INVALID_ARG) {
+        if (load(&book, bad[i]) != XIAOTAI_ERR_INVALID_RESPONSE) {
             fprintf(stderr, "list %s was taken\n", bad[i]);
             exit(1);
         }
     }
-    /* More values than the token table: the book is left as it was. */
-    CHECK(load(&book, LIST, 20) == XIAOTAI_ERR_INVALID_SIZE);
     CHECK(book.count == 4 && book.revision == revision);
-    CHECK(xiaotai_contacts_load(&book, NULL, 0, s_tokens, 160) == XIAOTAI_ERR_INVALID_ARG);
-    CHECK(xiaotai_contacts_load(&book, "{}", 2, NULL, 0) == XIAOTAI_ERR_INVALID_ARG);
+    xiaotai_cloud_service_contact items[4];
+    xiaotai_cloud_contacts list;
+    CHECK(xiaotai_cloud_contacts_decode(NULL, 0, items, 4, &list) == XIAOTAI_ERR_INVALID_ARG);
+    CHECK(!xiaotai_cloud_contacts_decode(LIST, sizeof LIST - 1, items, 4, &list));
+    xiaotai_contacts_t oversized = book;
+    oversized.capacity = XIAOTAI_CONTACTS_CAPACITY_MAX + 1;
+    CHECK(xiaotai_contacts_import(&oversized, &list) == XIAOTAI_ERR_INVALID_ARG);
+    CHECK(xiaotai_contacts_import(&book, NULL) == XIAOTAI_ERR_INVALID_ARG);
+    CHECK(book.count == 4 && book.revision == revision);
+    CHECK(!xiaotai_contacts_import(&book, &list) && book.count == 4 && book.revision == revision + 1);
     /* An empty list empties the book. */
-    CHECK(load(&book, "{\"code\":200,\"data\":{\"contacts\":[]}}", 160) == XIAOTAI_OK && book.count == 0);
+    CHECK(load(&book, "{\"code\":200,\"data\":{\"contacts\":[]}}") == XIAOTAI_OK && book.count == 0);
 }
 
 static void edits(void)
@@ -223,12 +231,67 @@ static void long_names(void)
     xiaotai_contact_t storage[1];
     xiaotai_contacts_t book;
     CHECK(xiaotai_contacts_init(&book, storage, 1) == XIAOTAI_OK);
-    CHECK(load(&book, text, 32) == XIAOTAI_OK && book.count == 1);
+    CHECK(load(&book, text) == XIAOTAI_OK && book.count == 1);
     CHECK(strlen(storage[0].name) == 63 && !memcmp(storage[0].name, name, 63));
+}
+
+static void saturated_counts(void)
+{
+    const char prefix[] = "{\"code\":200,\"data\":{\"contacts\":[";
+    const char item[] = "{\"type\":\"device\",\"device_id\":\"extra\"},";
+    const size_t repeats = (size_t)UINT16_MAX + 1;
+    char *text = malloc(sizeof prefix + repeats * (sizeof item - 1) + 4);
+    CHECK(text);
+    strcpy(text, prefix);
+    char *at = text + sizeof prefix - 1;
+    for (size_t i = 0; i < repeats; ++i) {
+        memcpy(at, item, sizeof item - 1);
+        at += sizeof item - 1;
+    }
+    strcpy(at, "0]}}");
+    xiaotai_cloud_service_contact one;
+    xiaotai_cloud_contacts list;
+    CHECK(!xiaotai_cloud_contacts_decode(text, strlen(text), &one, 1, &list));
+    CHECK(list.count == 1 && list.skipped == UINT16_MAX && !list.dropped);
+    free(text);
+}
+
+static void imports(void)
+{
+    xiaotai_cloud_service_contact items[3];
+    xiaotai_cloud_contacts list;
+    xiaotai_contact_t storage[3];
+    xiaotai_contacts_t book;
+    CHECK(!xiaotai_contacts_init(&book, storage, 3));
+    CHECK(!xiaotai_cloud_contacts_decode(LIST, sizeof LIST - 1, items, 3, &list));
+    CHECK(list.items == items && list.count == 3 && list.devices == 3 && list.wechat == 2);
+    CHECK(list.skipped == 8 && list.dropped == 2);
+    CHECK(!xiaotai_contacts_import(&book, &list) && book.revision == 1);
+    CHECK(book.count == 3 && book.skipped == 8 && book.dropped == 2);
+    CHECK(!strcmp(storage[0].id, "dev-kitchen") && !strcmp(storage[1].id, "wx-alice"));
+    CHECK(!strcmp(storage[2].id, "dev-study") && storage[0].online);
+    strcpy(items[0].name, "changed");
+    list.count++;
+    CHECK(xiaotai_contacts_import(&book, &list) == XIAOTAI_ERR_INVALID_SIZE);
+    list.count--;
+    list.devices--;
+    CHECK(xiaotai_contacts_import(&book, &list) == XIAOTAI_ERR_INVALID_ARG);
+    list.devices++;
+    items[2] = items[0];
+    CHECK(xiaotai_contacts_import(&book, &list) == XIAOTAI_ERR_INVALID_ARG);
+    items[2].id[0] = 0;
+    CHECK(xiaotai_contacts_import(&book, &list) == XIAOTAI_ERR_INVALID_ARG);
+    CHECK(book.revision == 1 && !strcmp(storage[0].name, "Kitchen") && !strcmp(storage[2].id, "dev-study"));
+    CHECK(xiaotai_cloud_contacts_decode("{}", 2, items, 3, &list) == XIAOTAI_ERR_INVALID_RESPONSE);
+    CHECK(!list.items && !list.count && !list.devices && !list.skipped && !list.dropped);
+    CHECK(xiaotai_cloud_contacts_decode("", 0, items, 65536, &list) == XIAOTAI_ERR_INVALID_SIZE);
+    CHECK(!xiaotai_contacts_import(&book, &list) && !book.count && book.revision == 2);
 }
 
 int main(void)
 {
+    imports();
+    saturated_counts();
     reads_the_list();
     refused_lists();
     edits();

@@ -2,6 +2,7 @@
 import json
 import subprocess
 import sys
+import tempfile
 import unittest
 
 from test_s3_product_regressions import ROOT, function, run_c
@@ -26,7 +27,7 @@ class CoreS3BoardTest(unittest.TestCase):
         result = subprocess.run(
             [sys.executable, str(ROOT / "tools/build.py"), "--board", board.id,
              "--variant", "default", "--dry-run"],
-            capture_output=True, text=True)
+            capture_output=True, encoding="utf-8")
         self.assertEqual(result.returncode, 0, result.stderr)
         files = gen.render(ROOT, board.manifest_path, ROOT / "products/companion/product.json")
         self.assertIn(b"touch-full", files[gen.HEADER_NAME])
@@ -44,16 +45,22 @@ class CoreS3BoardTest(unittest.TestCase):
     def test_default_build_selects_supported_panel_and_rejects_removed_panel(self):
         base = [sys.executable, str(ROOT / "tools/build.py"),
                 "--board", "m5stack-cores3-lite", "--dry-run"]
-        default = subprocess.run(base, capture_output=True, text=True)
+        default = subprocess.run(base, capture_output=True, encoding="utf-8")
         self.assertEqual(default.returncode, 0, default.stderr)
         self.assertIn("build_3_0.py", default.stdout)
         rejected = subprocess.run(base + ["--variant", "ili9342e"],
-                                  capture_output=True, text=True)
+                                  capture_output=True, encoding="utf-8")
         self.assertNotEqual(rejected.returncode, 0)
         self.assertIn("variant", rejected.stderr.lower())
 
     def test_shared_power_hooks_preserve_other_rails_and_rollback(self):
-        run_c(r'''
+        self.check_power_hooks(False)
+
+    def test_camera_power_preserves_audio_backlight_and_usb_direction(self):
+        self.check_power_hooks(True)
+
+    def check_power_hooks(self, camera_first):
+        run_c(f"#define CAMERA_FIRST {int(camera_first)}\n" + r'''
 #include <assert.h>
 #include "xiaotai/drivers/i2c_bus.h"
 #include "xiaotai/port/os.h"
@@ -88,6 +95,12 @@ int main(void) {
     assert(xiaotai_board_hook_init(&bus)==XIAOTAI_ERR_TIMEOUT);
     assert(xiaotai_board_hook_init(&bus)==0);
     assert(regs[0x34][0x90]==0x2b && regs[0x58][3]==0x82 && regs[0x58][2]==5);
+    if (CAMERA_FIRST) {
+        assert(xiaotai_board_hook_camera_power(&bus,true)==0);
+        assert(regs[0x34][0x90]==0x3f && regs[0x58][3]==0x83);
+        assert(xiaotai_board_hook_backlight(&bus,true)==0 && regs[0x34][0x90]==0xbf);
+        assert(xiaotai_board_hook_camera_power(&bus,false)==0 && regs[0x58][3]==0x82);
+    }
     assert(xiaotai_board_hook_backlight(&bus,true)==0 && regs[0x34][0x90]==0xab);
     for (int step=1; step<=4; ++step) {
         fail_at=writes+step;
@@ -123,151 +136,44 @@ int main(void) {
 ''', [BOARD])
 
     def test_codec_initialization_uses_official_amplifier_gain_compensation(self):
-        source = (BOARD / "board_adapter.c").read_text()
-        # Execute the production initialization at the codec creation boundary.
-        # The 15 dB contract comes from the pinned Espressif CoreS3 BSP, not
-        # from this project's initializer; a zero-filled hw_gain is the defect.
-        run_c(r'''
-#include <assert.h>
-#include <stdbool.h>
-#include <stddef.h>
-#include <stdint.h>
-typedef int esp_err_t;
-#define ESP_OK 0
-#define ESP_FAIL -1
-#define ESP_ERR_NO_MEM -2
-#define ESP_CODEC_DEV_OK 0
-#define I2S_AUDIO_PORT 0
-#define BOARD_I2C_PORT 0
-#define BOARD_I2C_HZ 400000
-#define ESP_LOGE(...) ((void)0)
-#define AW88298_CODEC_DEFAULT_ADDR 0x6c
-#define ES7210_CODEC_DEFAULT_ADDR 0x80
-#define ESP_CODEC_DEV_TYPE_OUT 1
-#define ESP_CODEC_DEV_TYPE_IN 2
-#define AUDIO_HW_SAMPLE_RATE_HZ 16000
-#define AUDIO_TDM_SLOTS 4
-#define AUDIO_MCLK_MULTIPLE 256
-#define ES7210_SEL_MIC1 1
-#define ES7210_SEL_MIC2 2
-#define ES7210_SEL_MIC3 4
-#define ESP_CODEC_DEV_MAKE_CHANNEL_MASK(c) (1U << (c))
-typedef struct {int port; void *rx_handle,*tx_handle;} audio_codec_i2s_cfg_t;
-typedef struct {int port,addr,clock_speed_hz;void *bus_handle;} audio_codec_i2c_cfg_t;
-typedef struct {float pa_gain,pa_voltage,codec_dac_voltage;} hw_gain_t;
-typedef struct {void *ctrl_if;int reset_pin;hw_gain_t hw_gain;} aw88298_codec_cfg_t;
-typedef struct {int dev_type;void *codec_if,*data_if;} esp_codec_dev_cfg_t;
-typedef struct {int sample_rate,bits_per_sample,channel,channel_mask;} esp_codec_dev_sample_info_t;
-typedef struct {void *ctrl_if;bool master_mode;int mic_selected,mclk_div;} es7210_codec_cfg_t;
-static void *s_i2s_rx,*s_i2s_tx,*s_i2c_bus,*s_i2s_data_if,*s_amp_ctrl_if;
-static void *s_amp_codec_if,*s_speaker_dev,*s_es7210_ctrl_if,*s_es7210_codec_if,*s_microphone_dev;
-static int amp_created,clock_checked,mic_gain,reference_gain;
-static void *audio_codec_new_i2s_data(const audio_codec_i2s_cfg_t *c){return (void *)1;}
-static void *audio_codec_new_i2c_ctrl(const audio_codec_i2c_cfg_t *c){return (void *)1;}
-static void *aw88298_codec_new(const aw88298_codec_cfg_t *c){
-    assert(c->reset_pin == -1);
-    assert(c->hw_gain.pa_gain == 15.0f);
-    assert(c->hw_gain.pa_voltage == 0 && c->hw_gain.codec_dac_voltage == 0);
-    amp_created++;
-    return (void *)1;
-}
-static void *esp_codec_dev_new(const esp_codec_dev_cfg_t *c){return (void *)(intptr_t)c->dev_type;}
-static int esp_codec_dev_open(void *d,const esp_codec_dev_sample_info_t *c){return 0;}
-static int esp_codec_dev_set_out_vol(void *d,int vol){assert(vol==70);return 0;}
-static int esp_codec_dev_set_out_mute(void *d,bool mute){assert(mute);return 0;}
-static void *es7210_codec_new(const es7210_codec_cfg_t *c){assert(c->mic_selected==7);return (void *)1;}
-static int esp_codec_dev_set_in_channel_gain(void *d,unsigned mask,float gain){
-    if(mask==1)mic_gain=(int)gain;
-    if(mask==4)reference_gain=(int)gain;
-    return 0;
-}
-static int audio_amplifier_clock_init(void){clock_checked++;return 0;}
-''' + function(source, "audio_codecs_init") + r'''
-int main(void){
-    reference_gain=-1;
-    assert(audio_codecs_init()==0);
-    assert(amp_created==1 && clock_checked==1);
-    assert(mic_gain==30 && reference_gain==0);
-}
-''')
-
-    def test_camera_power_preserves_audio_backlight_and_usb_direction(self):
-        source = (BOARD / "board_power.c").read_text()
-        run_c(r'''
-#include <assert.h>
-#include <stdbool.h>
-#include <stdint.h>
-#include <stddef.h>
-typedef int esp_err_t;
-typedef int i2c_master_dev_handle_t;
-#define ESP_OK 0
-#define ESP_ERR_INVALID_STATE 1
-#define pdMS_TO_TICKS(x) (x)
-#define portMAX_DELAY 1000
-static bool s_power_ready;
-static int s_control=1, s_axp=1, s_aw=2, held, fail, writes;
-static uint8_t regs[3][256];
-static void xSemaphoreTake(int lock,int timeout){assert(!held);held=1;}
-static void xSemaphoreGive(int lock){assert(held);held=0;}
-static void vTaskDelay(unsigned ms){assert(held);}
-static int write_reg(int dev,uint8_t reg,uint8_t value){
-    assert(held); if(fail)return 9; regs[dev][reg]=value;writes++;return 0;
-}
-static int update_reg(int dev,uint8_t reg,uint8_t mask,uint8_t value){
-    return write_reg(dev,reg,(regs[dev][reg]&~mask)|(value&mask));
-}
-''' + function(source, "cores3_board_camera_power") +
-              function(source, "cores3_board_backlight") + r'''
-int main(void) {
-    assert(cores3_board_camera_power(true)==ESP_ERR_INVALID_STATE);
-    s_power_ready=true; regs[1][0x90]=0xab; regs[2][3]=0x82;
-    assert(cores3_board_camera_power(true)==0);
-    assert(regs[1][0x90]==0xbf && regs[2][3]==0x83);
-    assert(regs[1][0x94]==28);
-    assert(cores3_board_camera_power(false)==0);
-    assert(regs[1][0x90]==0xab && regs[2][3]==0x82);
-    assert(cores3_board_backlight(false)==0 && regs[1][0x90]==0x2b);
-    assert(cores3_board_backlight(true)==0 && regs[1][0x90]==0xab);
-    fail=1; int before=writes;
-    assert(cores3_board_camera_power(true)==9 && writes==before && !held);
-}
-''')
+        self.assertFalse((BOARD / "board_adapter.c").exists())
+        audio = json.loads((BOARD / "board.json").read_text())["wiring"]["devices"]["audio"]
+        self.assertEqual(audio["driver"], "aw88298")
+        self.assertEqual(audio["amp_gain_db"], 15)
+        self.assertEqual(audio["mic_gain_db"], 30)
+        # Run the shared driver's actual gain, failure recovery and retry scenarios.
+        base = ROOT / "hal/drivers"
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = tmp + "/audio"
+            subprocess.run(["cc", "-std=gnu11", "-Iinclude", "-Iesp-idf", "-Itests/audio_es8311_idf",
+                            "-I../include", "-I../../port/include", "-I../../port/host/include",
+                            "-Iassembly", "-Itests/pcm", "-I../../port/esp-idf/include", "tests/audio_es8311_idf_test.c",
+                            "esp-idf/audio_es8311.c", "es8311/es8311.c", "es7210/es7210.c",
+                            "tests/pcm/query.c", "../../port/esp-idf/pcm_idf.c", "-o", binary],
+                           cwd=base, check=True)
+            subprocess.run([binary], check=True)
 
     def test_panel_uses_supported_commands_without_selection_macro(self):
-        source = (BOARD / "board_display.c").read_text()
-        legacy_guard = "#if defined(XIAOTAI_PANEL_ILI9342C)"
-        start = source.index(legacy_guard if legacy_guard in source else
-                             "static const ili9341_lcd_init_cmd_t s_panel_init")
-        tables = source[start:source.index("static esp_err_t display_start", start)]
         run_c(r'''
 #include <assert.h>
-#include <stddef.h>
-#include <stdint.h>
-typedef struct {int cmd; const void *data; size_t data_bytes; unsigned delay_ms;}
-    ili9341_lcd_init_cmd_t;
-''' + tables + r'''
+#include "ili9342c/init.h"
 int main(void) {
-    assert(s_panel_init[0].cmd == 0xc8);
-    assert(s_panel_init[0].data_bytes == 3);
-    const uint8_t *unlock = s_panel_init[0].data;
+    assert(ili9342c_init[0].cmd == 0xc8);
+    assert(ili9342c_init[0].count == 3);
+    const uint8_t *unlock = ili9342c_init[0].data;
     assert(unlock[0] == 0xff && unlock[1] == 0x93 && unlock[2] == 0x42);
     unsigned gamma=0;
-    for(unsigned i=0; i<sizeof(s_panel_init)/sizeof(s_panel_init[0]); ++i)
-        gamma += s_panel_init[i].cmd == 0xe0;
+    for(unsigned i=0; i<sizeof(ili9342c_init)/sizeof(ili9342c_init[0]); ++i)
+        gamma += ili9342c_init[i].cmd == 0xe0;
     assert(gamma==1);
 }
-''')
+''', [ROOT / "hal/drivers"])
 
     def test_no_application_key_claims_the_audio_master_clock(self):
-        source = (BOARD / "board_button.c").read_text()
-        run_c(r'''
-#include <assert.h>
-#include "xiaotai_board_button.h"
-''' + function(source, "xiaotai_board_button_adapter") + r'''
-int main(void) {
-    assert(xiaotai_board_button_adapter()==NULL);
-}
-''', [ROOT / "platforms/common/include"])
+        board = json.loads((BOARD / "board.json").read_text())
+        self.assertEqual(board["wiring"]["buses"]["i2s"]["mclk_pin"], 0)
+        self.assertEqual(board["keys"], [])
+        self.assertNotIn("button", board["wiring"]["devices"])
 
     def test_platform_profile_reports_selected_board(self):
         source = (ROOT / "platforms/esp-idf/components/starter_runtime/src/starter_runtime.c").read_text()

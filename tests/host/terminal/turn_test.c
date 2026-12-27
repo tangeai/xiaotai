@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 /* Exercise the actual wire encoder and transport staging with a
  * synchronous media sink. No microphone or external network. */
-#include "ai_interrupt.h"
+#include "xiaotai/cloud_ai_wire.h"
 #include "cloud_turn.h"
 #include <assert.h>
 #include <stdio.h>
@@ -51,31 +51,26 @@ static void reply(void)
         "{\"id\":\"1234\",\"result\":{\"session_id\":\"test\\\"token\","
         "\"input_audio\":{\"codec\":\"opus\",\"sample_rate\":16000,\"channels\":1},"
         "\"output_audio\":{\"codec\":\"opus\",\"sample_rate\":16000,\"channels\":1}}}";
-    xiaotai_ai_wire_message_t message;
-    xiaotai_ai_wire_read(response, strlen(response), "1234", &message);
-    assert(message.kind == XIAOTAI_AI_WIRE_ACCEPTED);
-    ai_turn_workspace_t turn = {0};
-    ai_wire_read_turn(response, sizeof response, "1234", &message, &turn);
-    assert(message.kind == XIAOTAI_AI_WIRE_ACCEPTED);
-    size_t n = turn.size;
-    uint8_t *data = turn.packet;
-    for (size_t i = 0; i < sizeof turn.id; ++i) assert(!turn.id[i]);
+    xiaotai_cloud_ai_message message;
+    xiaotai_cloud_ai_scratch_t scratch;
+    xiaotai_cloud_ai_packet interrupt;
+    const xiaotai_cloud_ai_audio_t audio = XIAOTAI_CLOUD_AI_OPUS_16KHZ;
+    assert(!xiaotai_cloud_ai_read(response, strlen(response), "1234", audio, &scratch, &message, &interrupt));
+    assert(message.kind == XIAOTAI_CLOUD_AI_ACCEPTED);
+    size_t n = interrupt.size;
+    uint8_t *data = interrupt.payload;
     assert(n && n == strlen((const char *)data));
     assert(strstr((char *)data, "\"session_id\":\"test\\\"token\""));
-    assert(turn_method(0x2100, data, n) == TURN_CUT);
+    assert(turn_method(interrupt.word, data, n) == TURN_CUT);
     assert(turn_method(0x4201, data, n) == TURN_CUT);
     assert(turn_method(0x2200, data, n) == TURN_OTHER);
-    xiaotai_json_doc_t doc;
-    size_t count = 0;
-    assert(!xiaotai_json_parse(response, strlen(response), turn.tokens, XIAOTAI_AI_WIRE_TOKENS, &count, &doc));
-    int sid = xiaotai_json_get(&doc, xiaotai_json_get(&doc, 0, "result"), "session_id");
-    assert(!ai_wire_interrupt(&doc, sid, turn.id, data, n / 2));
-    ai_wire_read_turn(response, strlen(response), "replaced", &message, &turn);
-    assert(!turn.size && message.kind == XIAOTAI_AI_WIRE_OTHER_REPLY);
-    ai_wire_read_turn("{}", 2, "1234", &message, &turn);
-    assert(!turn.size);
-    ai_wire_read_turn(response, 1, "1234", &message, &turn);
-    assert(!turn.size);
+    assert(!xiaotai_cloud_ai_read(response, strlen(response), "replaced", audio, &scratch, &message, &interrupt));
+    assert(!interrupt.size && message.kind == XIAOTAI_CLOUD_AI_OTHER_REPLY);
+    assert(!xiaotai_cloud_ai_read("{}", 2, "1234", audio, &scratch, &message, &interrupt));
+    assert(!interrupt.size);
+    assert(xiaotai_cloud_ai_read(response, 1, "1234", audio, &scratch, &message, &interrupt)
+           == XIAOTAI_ERR_INVALID_RESPONSE);
+    assert(!interrupt.size && message.kind == XIAOTAI_CLOUD_AI_INVALID);
 }
 
 int main(void)

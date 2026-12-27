@@ -70,6 +70,19 @@ function(xiaotai_beken_prepare_components repo_root gen_dir)
         endif()
     endif()
     set(_cloud_defs)
+    foreach(key XIAOTAI_LIVE_NTP_PRIMARY XIAOTAI_LIVE_NTP_SECONDARY)
+        if(DEFINED ${key})
+            string(LENGTH "${${key}}" _clock_length)
+            if(_clock_length EQUAL 0)
+                message(FATAL_ERROR "${key} must not be empty")
+            endif()
+            list(APPEND _cloud_defs "\"${key}=\\\"${${key}}\\\"\"")
+        endif()
+    endforeach()
+    # An explicit empty timezone selects UTC.
+    if(DEFINED XIAOTAI_LIVE_TIMEZONE)
+        list(APPEND _cloud_defs "\"XIAOTAI_LIVE_TIMEZONE=\\\"${XIAOTAI_LIVE_TIMEZONE}\\\"\"")
+    endif()
     if(XIAOTAI_BIND_REQUIRE_LOCAL_CONFIRM)
         list(APPEND _cloud_defs "XIAOTAI_BIND_REQUIRE_LOCAL_CONFIRM=1")
     endif()
@@ -232,9 +245,13 @@ set(XIAOTAI_PLATFORM_BEKEN ON)
 include(\"${repo_root}/net/rtc/tirtc/CMakeLists.txt\")")
 
     # 6. L4b media pipeline
+    set(_playout_sources)
+    if(XIAOTAI_DEVICE_PLAYOUT STREQUAL "1")
+        list(APPEND _playout_sources stream/jitter.c stream/plc.c)
+    endif()
     _xt_prefix(_srcs "${repo_root}/core/media"
         src/g711.c src/resample.c src/bridge.c src/mjpeg.c
-        src/pipeline.c src/audio.c src/video.c src/encoder.c)
+        stream/prompt.c sense/speech.c src/pipeline.c src/audio.c src/video.c src/encoder.c ${_playout_sources})
     _xt_prefix(_incs "${repo_root}/core/media" include)
     _xt_write_component("${comp_root}" "xiaotai_media"
         "armino_component_register(
@@ -244,12 +261,16 @@ include(\"${repo_root}/net/rtc/tirtc/CMakeLists.txt\")")
     PRIV_REQUIRES xiaotai_hal xiaotai_framework
 )
 if(NOT CMAKE_BUILD_EARLY_EXPANSION)
+    include(\"${repo_root}/product/assets/audio/rings/embed.cmake\")
+    target_include_directories(\${COMPONENT_LIB} PRIVATE \"\${xt_ring_dir}\")
+    target_link_options(\${COMPONENT_LIB} INTERFACE \"LINKER:-u,xiaotai_media_prompt_start\")
     target_compile_definitions(\${COMPONENT_LIB} PRIVATE XIAOTAI_MEDIA_REQUIRE_HAL=1)
 endif()")
 
     # 7. L4a cloud API & media bridge (with TiRTC enabled)
     _xt_prefix(_srcs "${repo_root}/net/api"
         src/api.c src/api_loopback.c src/api_http.c
+        src/cloud_ai_wire.c src/cloud_protocol.c src/cloud_contacts.c
         src/cloud_service.c src/cloud_requests.c src/cloud_binding.c
         src/cloud_rtc.c src/live_pump.c)
     _xt_prefix(_incs "${repo_root}/net/api" include)
@@ -286,7 +307,7 @@ endif()")
         "armino_component_register(
     SRCS ${_srcs}
     INCLUDE_DIRS ${_incs}
-    REQUIRES xiaotai_json xiaotai_port
+    REQUIRES xiaotai_json xiaotai_port xiaotai_api
 )")
 
     _xt_prefix(_srcs "${repo_root}/core/contacts" src/contacts.c)
@@ -295,7 +316,7 @@ endif()")
         "armino_component_register(
     SRCS ${_srcs}
     INCLUDE_DIRS ${_incs}
-    REQUIRES xiaotai_json xiaotai_port
+    REQUIRES xiaotai_json xiaotai_port xiaotai_api
 )")
 
     _xt_prefix(_srcs "${repo_root}/core/call" src/call.c src/cloud_link.c src/cloud_sim.c)
@@ -310,7 +331,7 @@ if(NOT CMAKE_BUILD_EARLY_EXPANSION)
     target_compile_definitions(\${COMPONENT_LIB} PRIVATE XIAOTAI_CALL_CLOUD_LINK=1)
 endif()")
 
-    _xt_prefix(_srcs "${repo_root}/core/ai_chat" src/ai_chat.c src/ai_wire.c)
+    _xt_prefix(_srcs "${repo_root}/core/ai_chat" src/ai_chat.c)
     _xt_prefix(_incs "${repo_root}/core/ai_chat" include)
     _xt_write_component("${comp_root}" "xiaotai_ai_chat"
         "armino_component_register(
@@ -328,11 +349,10 @@ endif()")
     REQUIRES xiaotai_framework xiaotai_port xiaotai_api xiaotai_call xiaotai_media
 )")
 
+    include("${repo_root}/core/live/CMakeLists.txt")
     _xt_prefix(_srcs "${repo_root}/core/desk"
-        src/desk.c src/desk_status.c src/live_business.c src/live_diagnostics.c src/live_ota.c
-        src/live_session.c src/live_session_view.c src/live_session_call.c src/live_session_busy.c
-        src/live_session_room.c src/live_session_ai.c src/live_session_pending.c src/desk_ui.c)
-    _xt_prefix(_incs "${repo_root}/core/desk" include)
+        src/desk.c src/desk_status.c src/desk_ui.c ${xiaotai_live_sources})
+    _xt_prefix(_incs "${repo_root}/core/desk" include "${repo_root}/core/live/include")
     _xt_write_component("${comp_root}" "xiaotai_desk"
         "armino_component_register(
     SRCS ${_srcs}
@@ -348,13 +368,15 @@ endif()")
         "armino_component_register(
     SRCS ${_srcs}
     INCLUDE_DIRS ${_incs}
-    REQUIRES xiaotai_framework xiaotai_port xiaotai_desk xiaotai_protocol
+    REQUIRES xiaotai_framework xiaotai_port xiaotai_desk xiaotai_protocol xiaotai_api
 )")
 
     _xt_prefix(_srcs "${repo_root}/core/cloud"
-        src/cloud.c src/desk_ui_selftest.c src/first_bind.c src/live_binding.c assembly/live_start.c)
+        src/cloud.c src/desk_ui_selftest.c src/first_bind.c src/live_binding.c
+        assembly/live_start.c assembly/online.c assembly/online_worker.c
+        assembly/binding.c assembly/contact_sync.c assembly/factory_reset.c)
     _xt_prefix(_incs "${repo_root}/core/cloud" include assembly)
-    _xt_prefix(_priv "${repo_root}/core/cloud" src "${repo_root}/core/desk/src" "${repo_root}/core/identity/src")
+    _xt_prefix(_priv "${repo_root}/core/cloud" src)
     _xt_write_component("${comp_root}" "xiaotai_cloud"
         "armino_component_register(
     SRCS ${_srcs}

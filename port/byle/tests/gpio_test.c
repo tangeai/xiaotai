@@ -68,6 +68,7 @@ static void restored(void)
 
 int main(void)
 {
+    assert(!xiaotai_chip_query(XIAOTAI_CHIP_PCM));
     const xiaotai_chip_cap_t *cap = xiaotai_chip_query(XIAOTAI_CHIP_GPIO);
     assert(chip_check_cap(xiaotai_chip_query(0), 0, XIAOTAI_CHIP_API_VERSION_MINOR) == XIAOTAI_OK);
     assert(chip_check_cap(cap, XIAOTAI_CHIP_GPIO, 1) == XIAOTAI_OK);

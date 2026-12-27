@@ -78,6 +78,25 @@ typedef struct {
     bool terminal;
 } xiaotai_cloud_recognition_info;
 
+/** 任意线程可调用的纯分类函数，不发起重试，不读取会话。
+ * @param op 原请求的操作类型，取自 query，不从摘要推断。
+ * @param result 打开失败时传 open 返回值，否则传 execute 返回值。
+ * @param info 同次请求由 read 成功取得的只读摘要，仅借至返回。打开失败时传 NULL，
+ * 不得用全零摘要代替。
+ * @return 按以下顺序分类，保留原摘要布局和诊断字段。
+ * - 非法 op、非空摘要的 info->op 与 op 不符，或 result 为 OK 但摘要缺失或
+ *   info->error 非 OK，均返回 UNKNOWN。其余 result 为 OK 的请求返回 OK。
+ * - 失败且 info 为 NULL 时视为未启动。未启动的 SUBMIT 仅 BUSY 为 RETRYABLE，
+ *   其他错误为 PERMANENT。其他操作未启动时 BUSY、TIMEOUT、NO_MEM 或 FAIL
+ *   为 RETRYABLE，其余错误为 PERMANENT。
+ * - 已启动的 SUBMIT 在 result 非 OK 而 info->error 为 OK 时返回 UNCONFIRMED。
+ *   其他提交失败若已明确拒绝则为 PERMANENT，否则为 UNCONFIRMED，先查询原任务。
+ * - 已启动的查询或下载若资源缺失则为 NOT_FOUND。其余非提交操作的暂时故障为
+ *   RETRYABLE，其他明确失败为 PERMANENT。
+ */
+xiaotai_cloud_service_request_result xiaotai_cloud_recognition_classify(
+    xiaotai_cloud_recognition_op op, xiaotai_err_t result, const xiaotai_cloud_recognition_info *info);
+
 typedef struct {
     uint64_t version;
     xiaotai_cloud_recognition_mode mode;

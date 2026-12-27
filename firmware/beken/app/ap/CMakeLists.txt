@@ -10,6 +10,8 @@ armino_component_register(
         ../main/main.c
         atomic64.c
         beken_sdk_hooks.c
+        bk_rtc_mutex_guard_core.c
+        bk_rtc_mutex_guard.c
     INCLUDE_DIRS
         .
         "${_gen_dir}"
@@ -57,9 +59,15 @@ armino_component_register(
         xiaotai_desk_console
 )
 
-if(NOT CMAKE_BUILD_EARLY_EXPANSION AND
-   DEFINED ENV{XIAOTAI_DISCOVERY_URL} AND
-   NOT "$ENV{XIAOTAI_DISCOVERY_URL}" STREQUAL "")
-    target_compile_definitions(${COMPONENT_LIB} PRIVATE
-        "XIAOTAI_DISCOVERY_URL=\"$ENV{XIAOTAI_DISCOVERY_URL}\"")
+if(NOT CMAKE_BUILD_EARLY_EXPANSION)
+    target_link_libraries(${COMPONENT_LIB} INTERFACE
+        "-Wl,--wrap=TiRtcInit"
+        "-Wl,--wrap=rtos_init_mutex"
+        "-Wl,--wrap=rtos_deinit_mutex"
+    )
+    if(DEFINED ENV{XIAOTAI_DISCOVERY_URL} AND
+       NOT "$ENV{XIAOTAI_DISCOVERY_URL}" STREQUAL "")
+        target_compile_definitions(${COMPONENT_LIB} PRIVATE
+            "XIAOTAI_DISCOVERY_URL=\"$ENV{XIAOTAI_DISCOVERY_URL}\"")
+    endif()
 endif()

@@ -244,6 +244,7 @@ def render(board, quote):
     probe = buses.get("i2c_probe")
     hooks = wiring.get("hooks", [])
     panel = devices.get("display", {}).get("driver", "")
+    outputs_needed = panel in ("st7789", "st7796", "ili9342c") or "init" in hooks
     network = devices.get("network", {}).get("driver", "")
     explicit_roles = _readable_key_roles(board)
     wired_buttons = []
@@ -274,12 +275,15 @@ def render(board, quote):
     lines = [
         *BOARD_PREAMBLE,
         "#include <stdio.h>",
-        *(['#include "bus_idf.h"'] if panel == "st7701" else []),
+        *(['#include "bus_idf.h"'] if outputs_needed or panel == "st7701" or "audio" in devices else []),
+        *(['#include "output_query.h"'] if outputs_needed else []),
+        *(['#include "streams_idf.h"', '#include "audio_pcm.h"'] if "audio" in devices else []),
         '#include "xiaotai/board_ops.h"',
         *(['#include "xiaotai/drivers/gpio_expander_pca9557.h"'] if expander else []),
         '#include "xiaotai/drivers/i2c_bus.h"',
         *[f'#include "xiaotai/drivers/{name}.h"' for _, name, _ in active],
         "",
+        *(["const xiaotai_chip_query_t xiaotai_output_query = xiaotai_chip_query;", ""] if outputs_needed else []),
         "static xiaotai_i2c_bus_t *s_i2c;",
     ]
     if probe:
@@ -480,6 +484,9 @@ def render(board, quote):
             spec = gt_spec
         elif role == "audio":
             spec.update(buses["i2s"], bus="s_i2c", rate_hz=parts["speaker"]["sample_rate_hz"], group=1)
+            # The portable codecs use a synchronous 256fs external clock.
+            spec.setdefault("mclk_multiple", 256)
+            spec.setdefault("address", 0x36 if name == "audio_aw88298" else 0x18)
             if "adc" in devices:
                 adc = devices["adc"]
                 spec.update(
@@ -512,6 +519,9 @@ def render(board, quote):
                 spec["power"] = "switch_camera"
         config(name, role, spec)
         check(f"xiaotai_{name}_create(&{role}, " + ", ".join("&s_" + g for g in outputs) + ")")
+        if role == "audio":
+            check("xiaotai_audio_bind_pcm(s_audio_input, (audio_pcm_binding_t){"
+                  ".query = xiaotai_chip_query, .route = bus_route_pcm})")
         if role == "display" and ("count" in parts[role] or "full_ui_capable" in parts[role]):
             lines.extend(_display_init(parts[role], "s_display"))
     lines.extend(["    return XIAOTAI_OK;", "}"])
@@ -565,25 +575,54 @@ def render(board, quote):
 # same pixel sink without linking HAL. Only the adapter owns the display.
 DISPLAY_ADAPTER = b"""// SPDX-License-Identifier: MIT
 #include "xiaotai_frame_sink.h"
+#include "xiaotai_product_config.h"
 #ifdef ESP_PLATFORM
 #include "xiaotai/hal.h"
 
 static const xiaotai_display_t *display;
 
-static xiaotai_err_t begin_frame(uint16_t *width, uint16_t *height)
+static xiaotai_err_t begin_frame(frame_config_t *frame)
 {
     display = xiaotai_hal_display(0);
     if (!display) return XIAOTAI_ERR_INVALID_STATE;
+    const xiaotai_display_desc_t *d = &display->desc;
+    const bool sideways = d->rotation & 1u;
+    const uint16_t native_w = sideways ? d->height : d->width;
+    const uint16_t native_h = sideways ? d->width : d->height;
+    if (d->rotation > 3 || ((d->flags & XIAOTAI_DISPLAY_EVEN_AREAS) && (native_w & 1u)) ||
+        ((d->flags & XIAOTAI_DISPLAY_EVEN_ROWS) && (native_h & 1u))) return XIAOTAI_ERR_INVALID_ARG;
     xiaotai_err_t err = display->open(display->self, NULL);
     if (err != XIAOTAI_OK) return err;
-    *width = display->desc.width;
-    *height = display->desc.height;
+    const uint32_t alignment = sideways ? XIAOTAI_DISPLAY_EVEN_AREAS : XIAOTAI_DISPLAY_EVEN_ROWS;
+    *frame = (frame_config_t){
+        .width = d->width, .height = d->height, .strip_rows = (d->flags & alignment) ? 2 : 1,
+        .swap_bytes = (d->flags & XIAOTAI_DISPLAY_SWAP_BYTES) != 0,
+    };
     return XIAOTAI_OK;
 }
 
 static xiaotai_err_t write_pixels(uint16_t x, uint16_t y, uint16_t w, uint16_t h, const uint16_t *pixels)
 {
-    const xiaotai_rect_t area = {x, y, w, h};
+    const xiaotai_display_desc_t *d = &display->desc;
+    if (!pixels || !w || !h || w > XIAOTAI_SCREEN_WIDTH || h > MAX_STRIP_ROWS ||
+        x + w > d->width || y + h > d->height) return XIAOTAI_ERR_INVALID_ARG;
+    xiaotai_rect_t area = {x, y, w, h};
+    if (d->rotation) {
+        /* Match HAL live_display: map both the window and its packed RGB565 pixels. */
+        static uint16_t rotated[XIAOTAI_SCREEN_WIDTH * MAX_STRIP_ROWS];
+        if (d->rotation == 1) area = (xiaotai_rect_t){y, d->width - x - w, h, w};
+        if (d->rotation == 2) area = (xiaotai_rect_t){d->width - x - w, d->height - y - h, w, h};
+        if (d->rotation == 3) area = (xiaotai_rect_t){d->height - y - h, x, h, w};
+        for (unsigned j = 0; j < h; ++j) {
+            for (unsigned i = 0; i < w; ++i) {
+                unsigned dst = (w - 1 - i) * h + j;
+                if (d->rotation == 2) dst = (h - 1 - j) * w + w - 1 - i;
+                if (d->rotation == 3) dst = i * h + h - 1 - j;
+                rotated[dst] = pixels[j * w + i];
+            }
+        }
+        pixels = rotated;
+    }
     return display->present(display->self, &area, pixels);
 }
 
@@ -592,12 +631,9 @@ static xiaotai_err_t finish_frame(void)
     return display->set_backlight ? display->set_backlight(display->self, 100) : XIAOTAI_OK;
 }
 #else
-#include "xiaotai_product_config.h"
-
-static xiaotai_err_t begin_frame(uint16_t *width, uint16_t *height)
+static xiaotai_err_t begin_frame(frame_config_t *frame)
 {
-    *width = XIAOTAI_SCREEN_WIDTH;
-    *height = XIAOTAI_SCREEN_HEIGHT;
+    *frame = (frame_config_t){.width = XIAOTAI_SCREEN_WIDTH, .height = XIAOTAI_SCREEN_HEIGHT, .strip_rows = 1};
     return XIAOTAI_OK;
 }
 

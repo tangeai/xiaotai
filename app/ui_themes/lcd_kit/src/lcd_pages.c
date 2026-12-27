@@ -798,7 +798,21 @@ static void call(lcd_pages_t *p, const xiaotai_ui_layer_t *layer, const layout_t
     const int buttons_h = to_logical(p, circle) + 2 + label_h;
     const int buttons_y = p->h - 6 - buttons_h;
     if (a->count) {
-        const int stride = min(100, (p->w - 16) / a->count), start = (p->w - stride * a->count) / 2;
+        /* Four equal columns clip five-character labels at 320 px. Let
+         * short labels lend space while retaining each full touch circle. */
+        const int stride = min(100, (p->w - 16) / a->count);
+        int widths[XIAOTAI_VIEW_ACTIONS_MAX], needed = 0;
+        bool crowded = false;
+        for (int i = 0; i < a->count; ++i) {
+            const char *text = v->actions[a->other[i]].label;
+            lv_point_t size = {0};
+            if (text_some(text)) lv_text_get_size(&size, text, s->m.text, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+            widths[i] = to_logical_x(p, max(circle, size.x));
+            needed += widths[i] + 2;
+            if (widths[i] > stride - 4) crowded = true;
+        }
+        const bool fit = crowded && needed <= p->w;
+        int x = (p->w - (fit ? needed : stride * a->count)) / 2;
         for (int i = 0; i < a->count; ++i) {
             const xiaotai_view_action_t *action = &v->actions[a->other[i]];
             lcd_control_t *control = bind_action(p, v, (size_t)a->other[i]);
@@ -810,10 +824,12 @@ static void call(lcd_pages_t *p, const xiaotai_ui_layer_t *layer, const layout_t
             if (text_is(action->icon, XIAOTAI_ICON_MIC_OFF) || text_is(action->icon, XIAOTAI_ICON_CAMERA_OFF))
                 tone = LCD_TONE_ACCENT;
             else if (text_is(action->icon, XIAOTAI_ICON_PHONE) && tone == LCD_TONE_NEUTRAL) tone = LCD_TONE_POSITIVE;
-            const lcd_box_t area = box(p, start + i * stride + 2, buttons_y, stride - 4, buttons_h);
+            const int left = x + (fit ? 1 : 2), width = fit ? widths[i] : stride - 4;
+            x += fit ? width + 2 : stride;
+            const lcd_box_t area = box(p, left, buttons_y, width, buttons_h);
             if (symbol) lcd_round_update(control, area, circle, action->label, symbol, action_enabled(action), tone);
-            else lcd_control_update(control, box(p, start + i * stride + 2, buttons_y + (buttons_h - FOOT_H) / 2,
-                                    stride - 4, FOOT_H), action->label, NULL, true, action_enabled(action), tone);
+            else lcd_control_update(control, box(p, left, buttons_y + (buttons_h - FOOT_H) / 2,
+                                    width, FOOT_H), action->label, NULL, true, action_enabled(action), tone);
         }
     }
     const int bottom = a->count ? buttons_y - 4 : p->h - 8;
@@ -871,7 +887,10 @@ static void call(lcd_pages_t *p, const xiaotai_ui_layer_t *layer, const layout_t
      * A contact's page is drawn the same way but has nothing to end. */
     bool ends = false;
     for (int i = 0; i < a->count; ++i) ends |= v->actions[a->other[i]].style == XIAOTAI_STYLE_DESTRUCTIVE;
-    const bool waiting = !timed && ends;
+    /* Keep the dialog badge static. Compositing the dimmed page can take
+     * longer than a pulse interval, leaving the next tick already due on
+     * every refresh. Standalone call pages can still pulse. */
+    const bool waiting = !p->overlay && !timed && ends;
     lcd_visible(p->ring, waiting);
     if (waiting) {
         lv_obj_set_size(p->ring, side, side);

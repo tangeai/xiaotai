@@ -4,7 +4,9 @@
 #include <stdint.h>
 #include <string.h>
 #include <sys/mman.h>
+#ifndef __APPLE__
 #include <ucontext.h>
+#endif
 #include <unistd.h>
 
 #define STACK_BYTES (64U * 1024U)
@@ -24,6 +26,32 @@ static void measure_entry(void)
     current->returned = true;
 }
 
+#ifdef __APPLE__
+// Darwin deprecated ucontext. Keep the same thread and TLS, switching only
+// SP for the callback. Save the caller frame on the original stack.
+extern void host_on_stack(void *top, void (*entry)(void));
+#if defined(__aarch64__)
+__asm__(".text\n.p2align 2\n_host_on_stack:\n"
+        "stp x29, x30, [sp, #-16]!\n"
+        "mov x29, sp\n"
+        "mov sp, x0\n"
+        "blr x1\n"
+        "mov sp, x29\n"
+        "ldp x29, x30, [sp], #16\n"
+        "ret\n");
+#elif defined(__x86_64__)
+__asm__(".text\n_host_on_stack:\n"
+        "pushq %rbp\n"
+        "movq %rsp, %rbp\n"
+        "movq %rdi, %rsp\n"
+        "callq *%rsi\n"
+        "leave\n"
+        "retq\n");
+#else
+#error "unsupported architecture"
+#endif
+#endif
+
 bool xiaotai_host_stack_measure(void (*run)(void *), void *ctx, size_t *used)
 {
     if (!run || !used || current) return false;
@@ -34,16 +62,29 @@ bool xiaotai_host_stack_measure(void (*run)(void *), void *ctx, size_t *used)
     unsigned char *mapping = mmap(NULL, length, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (mapping == MAP_FAILED) return false;
     unsigned char *stack = mapping + page;
+#ifndef __APPLE__
     ucontext_t caller, alternate;
+#endif
     measurement_t measurement = {.run = run, .ctx = ctx};
     bool ok = false;
-    if (mprotect(stack, STACK_BYTES, PROT_READ | PROT_WRITE) == 0 && getcontext(&alternate) == 0) {
+    if (mprotect(stack, STACK_BYTES, PROT_READ | PROT_WRITE) == 0) {
+#ifdef __APPLE__
+        memset(stack, FILL_BYTE, STACK_BYTES);
+        current = &measurement;
+        host_on_stack(stack + STACK_BYTES, measure_entry);
+        ok = measurement.returned;
+#else
+        if (getcontext(&alternate) != 0) {
+            munmap(mapping, length);
+            return false;
+        }
         memset(stack, FILL_BYTE, STACK_BYTES);
         alternate.uc_stack = (stack_t){.ss_sp = stack, .ss_size = STACK_BYTES};
         alternate.uc_link = &caller;
         makecontext(&alternate, measure_entry, 0);
         current = &measurement;
         ok = swapcontext(&caller, &alternate) == 0 && measurement.returned;
+#endif
         current = NULL;
         if (ok) {
             /* Supported POSIX hosts use a downward-growing stack. */

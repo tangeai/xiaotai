@@ -14,7 +14,7 @@
 
 #include "bus_host.h"
 #include "xiaotai/board_ops.h"
-#include "xiaotai/live_assembly.h"
+#include "xiaotai/hal_live.h"
 #include "xiaotai/drivers/button_gpio.h"
 #include "xiaotai/hal.h"
 #include "xiaotai/port/chip.h"

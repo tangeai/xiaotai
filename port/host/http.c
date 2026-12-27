@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: MIT
 #define _POSIX_C_SOURCE 200809L
+#ifdef __APPLE__
+#define _DARWIN_C_SOURCE
+#endif
+#include "monotonic_cond.h"
 #include "../common/http_rules.h"
 #include "xiaotai_http_host.h"
 #include "xiaotai/port/mem.h"
-#include <pthread.h>
 #include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
@@ -43,21 +46,13 @@ xiaotai_err_t xiaotai_http_create(const xiaotai_http_options_t *options, xiaotai
     *out = NULL;
     xiaotai_http_t *c = xiaotai_mem_calloc(XIAOTAI_MEM_INTERNAL, 1, sizeof(*c));
     if (!c) return XIAOTAI_ERR_NO_MEM;
-    if (pthread_mutex_init(&c->lock, NULL) != 0) goto free_client;
-    pthread_condattr_t attr;
-    if (pthread_condattr_init(&attr) != 0) goto free_mutex;
-    const int set = pthread_condattr_setclock(&attr, CLOCK_MONOTONIC);
-    const int init = set ? set : pthread_cond_init(&c->changed, &attr);
-    pthread_condattr_destroy(&attr);
-    if (init) goto free_mutex;
+    if (host_monitor_init(&c->lock, &c->changed)) {
+        xiaotai_mem_free(c);
+        return XIAOTAI_ERR_NO_MEM;
+    }
     if (options) c->options = *options;
     *out = c;
     return XIAOTAI_OK;
-free_mutex:
-    pthread_mutex_destroy(&c->lock);
-free_client:
-    xiaotai_mem_free(c);
-    return XIAOTAI_ERR_NO_MEM;
 }
 
 void xiaotai_http_destroy(xiaotai_http_t *c)
@@ -207,7 +202,7 @@ static xiaotai_err_t io(run_t *run, xiaotai_http_stage_t where, uint32_t *field,
         xiaotai_http_t *c = run->client;
         pthread_mutex_lock(&c->lock);
         int wait = 0;
-        while (!c->cancelled && !wait) wait = pthread_cond_timedwait(&c->changed, &c->lock, &until);
+        while (!c->cancelled && !wait) wait = host_cond_wait_until(&c->changed, &c->lock, &until);
         const bool cancelled = c->cancelled;
         pthread_mutex_unlock(&c->lock);
         uint64_t used = monotonic_ms() - now;

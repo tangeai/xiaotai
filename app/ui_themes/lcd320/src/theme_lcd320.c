@@ -39,9 +39,9 @@ static void *video_region(void *self, const xiaotai_ui_host_t *host, void *paren
 static xiaotai_err_t start(const xiaotai_ui_host_t *host, void **state)
 {
     static const xiaotai_theme_lcd_variant_t variant = {
-        .features = XIAOTAI_THEME_LCD_EMOTION | XIAOTAI_THEME_LCD_DIRECT_EMOTION};
+        .features = XIAOTAI_THEME_LCD_EMOTION | XIAOTAI_THEME_LCD_DIRECT_EMOTION | XIAOTAI_THEME_LCD_HOME_CLOCK};
     static const xiaotai_theme_lcd_variant_t landscape = {
-        .features = XIAOTAI_THEME_LCD_EMOTION | XIAOTAI_THEME_LCD_DIRECT_EMOTION,
+        .features = XIAOTAI_THEME_LCD_EMOTION | XIAOTAI_THEME_LCD_DIRECT_EMOTION | XIAOTAI_THEME_LCD_HOME_CLOCK,
         .video_region = video_region};
     const xiaotai_ui_surface_t *d = xiaotai_ui_host_display(host);
     return xiaotai_theme_lcd_start(host, d && d->width == 320 && d->height == 240 ? &landscape : &variant, state);

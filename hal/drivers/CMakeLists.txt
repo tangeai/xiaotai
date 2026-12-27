@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 # L4 device drivers reused across boards: plain C headers in include/ (no
 # platform types), one directory per platform. Registered as the IDF component
-# xiaotai_hal_drivers by firmware/esp-idf/xiaotai_components.cmake. The ES8311
+# xiaotai_hal_drivers by firmware/esp-idf/xiaotai_components.cmake. The AW88298
 # codec driver comes from Espressif's component registry
 # (espressif/esp_codec_dev), pinned by the firmware project that uses these
 # drivers. The SPI LCD part, the ST7789 driver (esp_lcd's own) and the
@@ -26,9 +26,9 @@ if(ESP_PLATFORM)
              "${dir}/esp-idf/display_st7789.c" "${dir}/esp-idf/display_ssd1306.c"
              "${dir}/esp-idf/display_ili9342c.c"
              "${dir}/../adapters/touch_gt911.c" "${dir}/../adapters/gpio_expander_pca9557.c"
-        INCLUDE_DIRS "${dir}/include"
+        INCLUDE_DIRS "${dir}/include" "${dir}/assembly"
         REQUIRES xiaotai_hal xiaotai_port
-        PRIV_REQUIRES esp_lcd esp_driver_i2c esp_driver_spi esp_driver_gpio esp_driver_ledc esp_driver_i2s freertos
+        PRIV_REQUIRES esp_lcd esp_driver_i2c esp_driver_spi esp_driver_i2s freertos
                       espressif__esp_codec_dev)
     idf_build_get_property(build_components BUILD_COMPONENTS)
     # The echo canceller is esp-sr's when the project pins espressif/esp-sr.
@@ -65,11 +65,16 @@ if(XIAOTAI_HOST_TESTS)
     endforeach()
     xiaotai_host_test(hal_es7210 SOURCES es7210/tests/contract.c es7210/es7210.c LINK xiaotai_port)
     xiaotai_host_test(hal_gt911 SOURCES gt911/tests/contract.c gt911/gt911.c LINK xiaotai_port)
-    xiaotai_host_test(hal_audio_es8311_idf SOURCES tests/audio_es8311_idf_test.c esp-idf/audio_es8311.c
-                      INCLUDE_ONLY xiaotai_hal xiaotai_port INCLUDE include esp-idf tests/audio_es8311_idf)
+    set(audio_sources tests/pcm/query.c esp-idf/audio_es8311.c es8311/es8311.c es7210/es7210.c ../../port/esp-idf/pcm_idf.c)
+    xiaotai_host_test(hal_audio_es8311_idf SOURCES tests/audio_es8311_idf_test.c ${audio_sources}
+                      INCLUDE_ONLY xiaotai_hal xiaotai_port INCLUDE include esp-idf tests/audio_es8311_idf
+                      assembly tests/pcm ../../port/esp-idf/include)
+    xiaotai_host_test(hal_power_gpio_idf SOURCES tests/power_gpio_idf_test.c esp-idf/power_gpio.c
+                      ../../boards/espressif/esp-mosaico-v3/board_hooks.c
+                      INCLUDE_ONLY xiaotai_port INCLUDE include assembly)
     xiaotai_host_test(hal_display_spi_lcd_idf SOURCES tests/display_spi_lcd_idf_test.c esp-idf/display_spi_lcd.c
                       esp-idf/display_st7789.c esp-idf/display_ili9342c.c
-                      INCLUDE_ONLY xiaotai_hal xiaotai_port INCLUDE include esp-idf tests/display_spi_lcd_idf)
+                      INCLUDE_ONLY xiaotai_hal xiaotai_port INCLUDE include esp-idf assembly tests/display_spi_lcd_idf)
     xiaotai_host_test(hal_display_co5300_idf SOURCES tests/display_co5300_idf_test.c esp-idf/display_co5300.c
                       INCLUDE_ONLY xiaotai_hal xiaotai_port INCLUDE include esp-idf tests/i2c_bus_idf)
     xiaotai_host_test(hal_display_ssd1306_idf SOURCES tests/display_ssd1306_idf_test.c esp-idf/display_ssd1306.c
@@ -78,16 +83,21 @@ if(XIAOTAI_HOST_TESTS)
         add_test(NAME hal_display_ssd1306_retained COMMAND hal_display_ssd1306_idf retain)
         set_tests_properties(hal_display_ssd1306_retained PROPERTIES TIMEOUT 10 LABELS drivers)
     endif()
-    foreach(target hal_camera_csi_idf hal_camera_csi_idf_unicore)
-        xiaotai_host_test(${target} SOURCES tests/camera_csi_idf_test.c camera/esp-idf/camera_csi.c
-                          LINK pthread INCLUDE_ONLY xiaotai_hal xiaotai_port
-                          INCLUDE include esp-idf camera/include tests/camera_idf)
-    endforeach()
+    xiaotai_host_test(hal_camera_unavailable SOURCES tests/camera_unavailable_test.c
+                      camera/esp-idf/camera_dvp.c camera/esp-idf/h264_hw.c camera/esp-idf/jpeg_sw.c
+                      INCLUDE_ONLY xiaotai_hal xiaotai_port INCLUDE include camera/include)
+    xiaotai_host_test(hal_camera_csi_idf SOURCES tests/camera_csi_idf_test.c camera/esp-idf/camera_csi.c
+                      LINK pthread INCLUDE_ONLY xiaotai_hal xiaotai_port
+                      INCLUDE include esp-idf camera/include tests/camera_idf)
+    xiaotai_host_test(hal_camera_csi_idf_unicore SOURCES tests/camera_csi_idf_test.c camera/esp-idf/camera_csi.c
+                      LINK pthread INCLUDE_ONLY xiaotai_hal xiaotai_port
+                      INCLUDE include esp-idf camera/include tests/camera_idf)
     target_compile_definitions(hal_camera_csi_idf_unicore PRIVATE portNUM_PROCESSORS=1)
     xiaotai_host_test(hal_h264_hw_idf SOURCES tests/h264_hw_idf_test.c camera/esp-idf/h264_hw.c
                       camera/src/h264_scan.c
                       INCLUDE_ONLY xiaotai_hal xiaotai_port
                       INCLUDE include camera/include camera/src tests/camera_idf)
+    target_compile_definitions(hal_h264_hw_idf PRIVATE XIAOTAI_CAMERA_H264_HW)
     xiaotai_host_test(hal_waveshare_c6_amoled_hooks SOURCES tests/waveshare_c6_amoled_hooks_test.c
                       ../../boards/waveshare/esp32-c6-touch-amoled-1-8-v2/board_hooks.c
                       INCLUDE_ONLY xiaotai_hal xiaotai_port INCLUDE include)
@@ -103,16 +113,18 @@ if(XIAOTAI_HOST_TESTS)
     if(NOT rc EQUAL 0)
         message(FATAL_ERROR "hal/drivers: cannot generate the board table of ${szpi_board}\n${log}")
     endif()
-    xiaotai_host_test(hal_szpi_s3_board_display SOURCES tests/szpi_s3_board_display_test.c
+    xiaotai_host_test(hal_szpi_s3_board_display SOURCES tests/szpi_s3_board_display_test.c tests/pcm/board_stub.c
                       "${szpi_gen}/xiaotai_board_gen.c"
                       ../adapters/gpio_expander_pca9557.c pca9557/pca9557.c
                       esp-idf/display_st7789.c esp-idf/display_spi_lcd.c
                       LINK xiaotai_port INCLUDE_ONLY xiaotai_hal
-                      INCLUDE include esp-idf camera/include tests/display_spi_lcd_idf)
+                      INCLUDE include esp-idf camera/include tests/display_spi_lcd_idf assembly ../../port/esp-idf/include)
+    target_compile_definitions(hal_szpi_s3_board_display PRIVATE TEST_BOARD_GPIO)
     xiaotai_host_test(hal_i2c_bus_concurrency_idf SOURCES tests/i2c_bus_concurrency_idf_test.c
                       "${szpi_gen}/xiaotai_board_gen.c"
                       ../adapters/gpio_expander_pca9557.c pca9557/pca9557.c
-                      esp-idf/i2c_bus.c esp-idf/display_st7789.c esp-idf/display_spi_lcd.c esp-idf/audio_es8311.c
+                      esp-idf/i2c_bus.c esp-idf/display_st7789.c esp-idf/display_spi_lcd.c ${audio_sources}
                       LINK xiaotai_port pthread INCLUDE_ONLY xiaotai_hal
-                      INCLUDE include esp-idf camera/include tests/i2c_bus_idf)
+                      INCLUDE include esp-idf camera/include tests/i2c_bus_idf
+                      assembly tests/pcm ../../port/esp-idf/include)
 endif()

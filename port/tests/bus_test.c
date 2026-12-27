@@ -274,8 +274,63 @@ static void test_bridge(void)
     assert(!gpio->write(d, 0, 0) && !value);
     assert(!gpio->close(d) && !gpio->unbind(v, 0));
 }
+static void test_pwm_config(void)
+{
+    const xiaotai_chip_cap_t *cap = xiaotai_chip_query(XIAOTAI_CHIP_PWM);
+    assert(cap->features & XIAOTAI_PWM_CONFIG);
+    assert(cap->ops_size >= sizeof(xiaotai_pwm_config_ops_t));
+    const xiaotai_pwm_config_ops_t *p = cap->ops;
+    xiaotai_pwm_t *d = NULL, *other = NULL;
+    uint32_t hz, ppm;
+    xiaotai_pwm_config_t cfg = {0};
+    assert(!p->open_config(0, &cfg, &d) && !bus_host_level(0));
+    assert(!p->base.set(d, 5000, 123456, &hz, &ppm) && ppm == 123456);
+    assert(!p->base.close(d) && !bus_host_level(0));
+
+    cfg = (xiaotai_pwm_config_t){.active_low = 1, .explicit_route = 1,
+                                 .timer = 0, .channel = 2, .resolution_bits = 8};
+    bus_host_pin_fail(0, XIAOTAI_FAIL);
+    assert(p->open_config(0, &cfg, &d) == XIAOTAI_FAIL);
+    assert(!p->open_config(0, &cfg, &d) && bus_host_level(0));
+    cfg.timer = 1;
+    assert(p->open_config(1, &cfg, &other) == XIAOTAI_ERR_BUSY && !other);
+    cfg.timer = cfg.channel = 0;
+    assert(p->open_config(1, &cfg, &other) == XIAOTAI_ERR_BUSY && !other);
+    assert(!p->base.open(1, &other) && !p->base.close(other));
+    assert(!p->base.set(d, 5000, 0, &hz, &ppm) && bus_host_level(0));
+    assert(!p->base.set(d, 5000, 100000, &hz, &ppm) && ppm == 101563);
+    assert(p->base.set(d, 5000, 1, &hz, &ppm) == XIAOTAI_ERR_NOT_SUPPORTED && ppm == 101563);
+    assert(!p->base.set(d, 5000, 1000000, &hz, &ppm) && !bus_host_level(0));
+    assert(p->close_at(d, 2) == XIAOTAI_ERR_INVALID_ARG);
+    bus_host_pin_fail(0, XIAOTAI_FAIL);
+    assert(p->close_at(d, 1) == XIAOTAI_FAIL);
+    assert(p->base.open(0, &other) == XIAOTAI_ERR_BUSY);
+    assert(p->base.set(d, 5000, 0, &hz, &ppm) == XIAOTAI_ERR_INVALID_STATE);
+    assert(!p->close_at(d, 1) && bus_host_level(0));
+    assert(bus_host_pin_dir(0) == XIAOTAI_GPIO_OUTPUT);
+    assert(!p->open_config(0, &cfg, &d) && !p->close_at(d, 0) && !bus_host_level(0));
+    assert(!p->open_config(0, &cfg, &d) && !p->base.close(d) && bus_host_level(0));
+
+    cfg.timer = cfg.channel = 7;
+    assert(!p->open_config(0, &cfg, &d) && !p->base.close(d));
+    cfg.channel = 8;
+    assert(p->open_config(0, &cfg, &d) == XIAOTAI_ERR_NOT_FOUND);
+    cfg.timer = UINT32_MAX;
+    cfg.channel = 0;
+    assert(p->open_config(0, &cfg, &d) == XIAOTAI_ERR_NOT_FOUND);
+    assert(!p->base.open(0, &d) && !p->close_at(d, 1) && bus_host_level(0));
+    const xiaotai_pwm_config_t invalid[] = {
+        {.active_low = 2}, {.explicit_route = 2}, {.channel = 1}, {.timer = 1},
+        {.resolution_bits = 32},
+    };
+    assert(p->open_config(0, NULL, &d) == XIAOTAI_ERR_INVALID_ARG);
+    for (size_t i = 0; i < sizeof(invalid) / sizeof(*invalid); ++i)
+        assert(p->open_config(0, &invalid[i], &d) == XIAOTAI_ERR_INVALID_ARG);
+}
+
 static void test_pwm(void)
 {
+    assert(chip_check_cap(xiaotai_chip_query(XIAOTAI_CHIP_PWM), XIAOTAI_CHIP_PWM, 1U) == XIAOTAI_OK);
     const xiaotai_pwm_ops_t *p = xiaotai_chip_query(XIAOTAI_CHIP_PWM)->ops;
     xiaotai_pwm_t *d;
     xiaotai_gpio_t *g;
@@ -429,6 +484,7 @@ int main(void)
     gpio = xiaotai_chip_query(XIAOTAI_CHIP_GPIO)->ops;
     test_admission();
     test_pwm();
+    test_pwm_config();
     test_i2c();
     test_spi();
     test_gpio();

@@ -10,10 +10,7 @@ bool xt_formats_valid(xiaotai_media_audio_pair_t formats, xiaotai_h264_profile_t
 bool xt_formats_symmetric(xiaotai_media_audio_pair_t formats);
 xiaotai_media_status_t xt_stream_decoder_open(media_session_t *s);
 xiaotai_err_t xt_stream_dispose(media_session_t *s);
-xiaotai_media_status_t xt_play_asset(uint32_t id, unsigned volume, bool mute);
 
-/* Takes the common pipeline lock on success, including when *s == NULL. */
-xiaotai_media_status_t xt_stream_lock(media_session_t **s);
 xiaotai_media_status_t xt_stream_begin(media_session_t *s);
 void xt_stream_started(media_session_t *s, xiaotai_media_status_t status);
 void xt_stream_gate(media_session_t *s, bool transmit);

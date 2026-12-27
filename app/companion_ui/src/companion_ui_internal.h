@@ -2,16 +2,18 @@
 #pragma once
 /* Private internal header shared exclusively among app/companion_ui sources.
  * Strictly Layer-1: consumes only ui_contract.h, view.h, framework.h, ui.h,
- * key_gesture.h, live_assembly.h, and standard C11 headers. */
+ * key_gesture.h, live_types.h, and standard C11 headers. */
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
 #include "companion_actions.h"
+#include "companion_modes.h"
+#include "companion_ota.h"
 #include "xiaotai/companion_ui.h"
 #include "xiaotai/framework.h"
 #include "xiaotai/key_gesture.h"
-#include "xiaotai/live_assembly.h"
+#include "xiaotai/live_types.h"
 #include "xiaotai/port/err.h"
 #include "xiaotai/ui.h"
 #include "xiaotai/ui_contract.h"
@@ -20,6 +22,26 @@
 #define COMPANION_TAG "companion_ui"
 #define COMPANION_MAX_CONTACTS 24U
 #define COMPANION_MAX_RECENT 16U
+
+/* Nonnegative int32_t view values. Dial: 26-bit serial + 5-bit cache
+ * index (intent selects the cache). Call: 31-bit local serial, never a
+ * truncated generation. Zero is inert, including missing intent args. */
+#define COMP_DIAL_ROWS 32U
+#define COMP_DIAL_SERIAL_MAX ((uint32_t)INT32_MAX / COMP_DIAL_ROWS)
+_Static_assert(COMPANION_MAX_CONTACTS <= COMP_DIAL_ROWS && COMPANION_MAX_RECENT <= COMP_DIAL_ROWS,
+               "dial rows must fit in five bits");
+
+static inline int32_t companion_ticket_value(uint32_t ticket)
+{
+    return ticket <= (uint32_t)INT32_MAX ? (int32_t)ticket : 0;
+}
+
+static inline int32_t companion_dial_value(uint32_t serial, uint32_t row)
+{
+    if (!serial || serial > COMP_DIAL_SERIAL_MAX || row >= COMP_DIAL_ROWS) return 0;
+    return companion_ticket_value(serial * COMP_DIAL_ROWS + row);
+}
+
 #define COMPANION_MAX_ROOM_MEMBERS 32U
 #define COMPANION_ROOM_PAGE_SIZE 3U
 #define COMPANION_BIND_URL_DEFAULT "https://xiaotai.chat"
@@ -27,8 +49,13 @@
 
 /* Intent namespace owned by companion_ui. */
 #define COMP_INTENT_AI_START            "companion.ai.start"
-#define COMP_INTENT_AI_SUBMIT           "companion.ai.submit"
+#define COMP_INTENT_AI_INTERRUPT        "companion.ai.interrupt"
 #define COMP_INTENT_AI_STOP             "companion.ai.stop"
+#define COMP_INTENT_ABOUT "companion.nav.about"
+#define COMP_INTENT_UPGRADE "companion.ota.submit"
+#define COMP_INTENT_FACES "companion.nav.faces"
+#define COMP_INTENT_PREVIEW "companion.face.preview"
+#define COMP_INTENT_APPLY "companion.face.apply"
 #define COMP_INTENT_NAV_HOME            "companion.nav.home"
 #define COMP_INTENT_NAV_MENU            "companion.nav.menu"
 #define COMP_INTENT_NAV_CONTACTS        "companion.nav.contacts"
@@ -42,7 +69,6 @@
 #define COMP_INTENT_CALL_WECHAT         "companion.call.wechat"
 #define COMP_INTENT_CALL_DEVICE         "companion.call.device"
 #define COMP_INTENT_CALL_REDIAL         "companion.call.redial"
-#define COMP_INTENT_CALL_MODE_TOGGLE    "companion.call.mode_toggle"
 #define COMP_INTENT_CALL_WECHAT_GUIDE   "companion.call.wx_guide"
 #define COMP_INTENT_CALL_ANSWER         "companion.call.answer"
 #define COMP_INTENT_CALL_REJECT         "companion.call.reject"
@@ -58,11 +84,15 @@
 #define COMP_INTENT_ROOM_INVITE_PASS    "companion.room.invite_pass"
 #define COMP_INTENT_ROOM_INVITE_SUBMIT  "companion.room.invite_submit"
 #define COMP_INTENT_ROOM_PTT            "companion.room.ptt"
+#define COMP_INTENT_ROOM_PREV "companion.room.prev"
+#define COMP_INTENT_ROOM_KEY "companion.room.key"
 #define COMP_INTENT_ROOM_PAGE_NEXT      "companion.room.page_next"
 #define COMP_INTENT_ROOM_DISCONNECT     "companion.room.disconnect"
 #define COMP_INTENT_ROOM_LEAVE_ASK      "companion.room.leave_ask"
 #define COMP_INTENT_ROOM_LEAVE_CONFIRM  "companion.room.leave_confirm"
-#define COMP_INTENT_VIEW_START          "companion.view.start"
+#define COMP_INTENT_DETAIL_AUDIO        "companion.detail.audio"
+#define COMP_INTENT_DETAIL_VIDEO        "companion.detail.video"
+#define COMP_INTENT_CALL_QUICK          "companion.call.quick"
 #define COMP_INTENT_VIEW_TB_STOP        "companion.view.tb_stop"
 #define COMP_INTENT_VIEW_CLOSE          "companion.view.close"
 #define COMP_INTENT_BIND_REPLAY         "companion.bind.replay"
@@ -91,6 +121,7 @@ typedef enum {
     COMP_OVERLAY_ROOM_LEAVE,
     COMP_OVERLAY_REPROVISION,
     COMP_OVERLAY_FACTORY_RESET,
+    COMP_OVERLAY_CONTACT,
     COMP_OVERLAY_WECHAT_GUIDE
 } companion_overlay_kind_t;
 
@@ -105,10 +136,33 @@ typedef struct {
     /* Owner-only transient UI navigation state (never authoritative business state). */
     xiaotai_companion_ui_page_t user_page;
     companion_overlay_kind_t overlay;
-    bool dial_video_mode;
+    bool detail_wechat;
+    uint16_t detail_index;
+    uint32_t dial_serial;
+    uint8_t detail_dir;
+    uint64_t detail_book, detail_revision;
+    uint32_t quick_ticket;
+    uint64_t quick_book_gen, quick_revision;
+    uint64_t notified_call_gen;
+    uint32_t call_ticket;
+    uint64_t projected_call_gen;
+    enum { MENU_ROOT, MENU_ABOUT, MENU_FACES, MENU_PREVIEW } menu;
+    uint8_t face, ota_action;
+    uint32_t ota_ticket;
+    uint64_t ota_generation, ota_revision;
     bool bind_show_qr;
+    uint64_t ptt_generation;
+    bool listen_pending;
+    xiaotai_ui_pointer_sample_t touch_origin;
+    struct {
+        uint64_t generation;
+        uint32_t key, gone_ms;
+        bool ai, gone;
+        xiaotai_ui_pointer_sample_t touch;
+    } ended;
     uint16_t room_page_offset;
     uint64_t room_page_gen;
+    enum { ROOM_NUMBER, ROOM_SECRET, ROOM_NEW_SECRET } room_input;
     char invite_code[XIAOTAI_UI_ROOM_CODE_DIGITS + 1U];
     char invite_password[XIAOTAI_UI_ROOM_PASSWORD_DIGITS + 1U];
 
@@ -161,6 +215,15 @@ typedef struct {
 
 companion_ui_state_t *companion_ui_state(void);
 
+/* Keep the guard through asynchronous teardown, but never block a new caller. */
+static inline bool companion_guard_touch(const companion_ui_state_t *st, uint32_t now)
+{
+    const bool new_call = st->snap.call.state != XIAOTAI_UI_CALL_IDLE &&
+                          (st->ended.ai || st->snap.call.generation != st->ended.generation);
+    return st->ended.generation && !st->ended.key && !new_call &&
+           (!st->ended.gone || now - st->ended.gone_ms < XIAOTAI_KEY_DOUBLE_WINDOW_MS);
+}
+
 /* Helpers in companion_ui.c */
 void companion_copy(char *dst, size_t cap, const char *src);
 const char *companion_emotion_name(uint8_t index);
@@ -182,6 +245,7 @@ void companion_project_home(companion_ui_state_t *st);
 void companion_project_menu(companion_ui_state_t *st);
 void companion_project_ai_talk(companion_ui_state_t *st);
 
+void companion_project_detail(companion_ui_state_t *st);
 void companion_project_contacts(companion_ui_state_t *st);
 void companion_project_recent_calls(companion_ui_state_t *st);
 void companion_project_call(companion_ui_state_t *st, bool as_overlay);
@@ -200,5 +264,8 @@ xiaotai_err_t companion_live_install(const xiaotai_live_display_t *display,
 bool companion_live_installed(void);
 bool companion_video_available(void);
 void companion_live_start(void);
+void companion_retry_listen(void);
 void companion_live_foreground(bool active);
 void companion_live_sync(const xiaotai_ui_snapshot_t *snap);
+
+void companion_project_extra(companion_ui_state_t *st);

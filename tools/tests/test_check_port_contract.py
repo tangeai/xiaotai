@@ -40,6 +40,12 @@ class Classify(unittest.TestCase):
         self.assertEqual(sorted(result["forbidden"]), sorted(bad))
         self.assertFalse(any(result["groups"].values()))
 
+    def test_m33_live_pump_and_atomic_width(self):
+        ops = "load store fetch_add compare_exchange exchange fetch_sub fetch_or fetch_and"
+        names = ["__atomic_" + op + "_8" for op in ops.split()]
+        self.assertCountEqual(contract.classify(names, self.declared)["unregistered"], names)
+        self.assertIn("net/api/src/live_pump.c", dict(contract.probe_m33.FILES))
+
     def test_unknown_symbols_are_unregistered(self):
         result = contract.classify(["xiaotai_made_up_port_call", "some_vendor_call", "fopen"], self.declared)
         self.assertEqual(sorted(result["unregistered"]), ["fopen", "some_vendor_call", "xiaotai_made_up_port_call"])

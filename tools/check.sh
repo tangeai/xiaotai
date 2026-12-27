@@ -53,6 +53,7 @@ python3 "$repo_dir/skills/first-use/scripts/test_first_use.py"
 python3 "$repo_dir/boards/schema/test_br28.py"
 python3 "$repo_dir/boards/schema/test_bk7258.py"
 python3 "$repo_dir/tools/tests/test_external_project.py"
+python3 "$repo_dir/tools/tests/test_doorbell_display.py"
 python3 "$repo_dir/tools/tests/test_companion_assets.py"
 if [[ -f "$repo_dir/core/media/stream/stream.c" ]]; then
     python3 "$repo_dir/tools/tests/test_stream_profile.py"
@@ -274,12 +275,12 @@ c++ -std=c++17 -x c++ "${lease_contract[@]}"
 # plus ui_contract.h v3 and cloud_service.h multi-WeChat / binding exp contracts.
 ui_surface_contract=(-I"$repo_dir/common/framework/include"
                      -Wall -Wextra -Werror -pedantic-errors -fsyntax-only
-                     "$repo_dir/common/framework/src/ui_surface_contract_test.c")
+                     "$repo_dir/common/framework/tests/ui_surface_contract_test.c")
 cc -std=c11 "${ui_surface_contract[@]}"
 c++ -std=c++17 -x c++ "${ui_surface_contract[@]}"
 ui_v3_contract=(-I"$repo_dir/common/framework/include" -I"$repo_dir/port/include"
                 -Wall -Wextra -Werror -pedantic-errors -fsyntax-only
-                "$repo_dir/core/desk/src/ui_contract_test.c")
+                "$repo_dir/core/desk/tests/ui_contract_test.c")
 cc -std=c11 "${ui_v3_contract[@]}"
 c++ -std=c++17 -x c++ "${ui_v3_contract[@]}"
 cloud_service_contract=(-I"$repo_dir/net/api/include" -I"$repo_dir/port/include"

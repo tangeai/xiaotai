@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
-/* Port conformance: the behaviour SDK code relies on, written only against
- * xiaotai/port headers so the same file can run on every port. */
+/* Runtime probes for the host and fallback event implementations. */
+#include "port_conformance.h"
+#include "bus_host.h"
 #include <stdio.h>
 #include <string.h>
 #include "xiaotai/port/clock.h"
@@ -87,9 +88,9 @@ static void mqtt_event(void *ctx, const xiaotai_mqtt_event_t *event)
     ++*(unsigned *)ctx;
 }
 
-static int idle_clients(void)
+static int idle_http(void)
 {
-    /* The malformed HTTP URL cannot reach DNS or transport. MQTT is never started. */
+    /* The malformed HTTP URL cannot reach DNS or transport. */
     xiaotai_http_t *http = NULL;
     CHECK(xiaotai_http_create(NULL, &http) == XIAOTAI_OK && http);
     xiaotai_http_response_t response = {0};
@@ -97,7 +98,11 @@ static int idle_clients(void)
     CHECK(xiaotai_http_perform(http, &invalid, &response) == XIAOTAI_ERR_INVALID_ARG);
     CHECK(!xiaotai_http_idle_connection(http));
     xiaotai_http_destroy(http);
+    return 0;
+}
 
+static int idle_mqtt(void)
+{
     unsigned events = 0;
     const xiaotai_mqtt_config_t mqtt_config = {
         .uri = "mqtt://127.0.0.1", .client_id = "xt-port-check", .handler = mqtt_event, .ctx = &events,
@@ -161,10 +166,8 @@ static void notified_worker(void *arg)
     xiaotai_task_exit();
 }
 
-int main(void)
+static int system_probe(void)
 {
-    CHECK(storage() == 0);
-    CHECK(idle_clients() == 0);
     CHECK(platform_values() == 0);
 
     /* time and delay */
@@ -241,6 +244,8 @@ int main(void)
 
     /* timeouts on a held mutex, an empty signal and unset bits */
     CHECK(xiaotai_mutex_lock(&s_mutex, 0));
+    CHECK(!xiaotai_mutex_lock(&s_mutex, 0));
+    CHECK(!xiaotai_signal_take(&s_done, 0));
     xiaotai_mutex_unlock(&s_mutex);
     CHECK(!xiaotai_signal_take(&s_done, 10));
     CHECK((xiaotai_events_wait(&s_events, 1u << 9, false, false, 10) & (1u << 9)) == 0);
@@ -261,4 +266,15 @@ int main(void)
     xiaotai_mutex_deinit(&s_mutex);
     printf("PASS: port conformance on %s (%s)\n", firmware.platform, firmware.chip);
     return 0;
+}
+
+int main(void)
+{
+    const port_requirement_t required[] = {
+        {XIAOTAI_CHIP_STORAGE, 0, XIAOTAI_CHIP_STORAGE_KV, storage},
+        {XIAOTAI_CHIP_HTTP, 0, 0, idle_http},
+        {XIAOTAI_CHIP_MQTT, 0, 0, idle_mqtt},
+        {XIAOTAI_CHIP_SYSTEM, 0, 0, system_probe},
+    };
+    return port_conformance(xiaotai_chip_query, required, sizeof(required) / sizeof(*required));
 }

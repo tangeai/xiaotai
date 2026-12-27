@@ -48,18 +48,10 @@ if(XIAOTAI_PRODUCT_TIER STREQUAL "T1" AND NOT "TOUCH" IN_LIST XIAOTAI_PRODUCT_NE
     set(XIAOTAI_STATUS_PANEL_CJK OFF)
 endif()
 set(COMPONENTS main)
-if(XIAOTAI_PRODUCT_ID STREQUAL "companion" AND
-   (XIAOTAI_BOARD_ID STREQUAL "waveshare-esp32p4-touch-lcd-43c-v10" OR
-    XIAOTAI_BOARD_ID STREQUAL "lckfb-szpi-esp32s3"))
-    if(XIAOTAI_BOARD_ID STREQUAL "lckfb-szpi-esp32s3")
-        set(companion_theme lcd320)
-    else()
-        set(companion_theme lcd480)
-    endif()
-    set(ENV{XIAOTAI_COMPANION_THEME} "${companion_theme}")
+if(XIAOTAI_UI_STACK STREQUAL "lvgl" AND XIAOTAI_FEATURE_AI_TALK AND XIAOTAI_FEATURE_CALL)
     list(APPEND COMPONENTS xiaotai_companion_ui)
     list(APPEND XIAOTAI_COMPONENTS xiaotai_ui_core xiaotai_theme_lcd_kit
-         xiaotai_theme_${companion_theme} xiaotai_companion_ui)
+         xiaotai_theme_lcd320 xiaotai_theme_lcd480 xiaotai_companion_ui)
     list(APPEND SDKCONFIG_DEFAULTS "${XIAOTAI_ROOT}/firmware/esp-idf/app/sdkconfig.companion")
 
     # Pin LVGL 9.5.0 and let IDF register it once as an external component.
@@ -80,6 +72,18 @@ if("xiaotai_companion_ui" IN_LIST COMPONENTS)
 endif()
 if(NOT XIAOTAI_GENERATED_BOARD)
     list(APPEND EXTRA_COMPONENT_DIRS "${XIAOTAI_REPO}/${XIAOTAI_BOARD_DIR}")
+endif()
+# A build environment override applies only to this configure. An unset
+# environment falls back to the explicit cache setting (default SDK path).
+set(XIAOTAI_DEVICE_PLAYOUT "0" CACHE STRING "Device PCMA jitter buffer and PLC (0 or 1)")
+if(DEFINED ENV{XIAOTAI_DEVICE_PLAYOUT})
+    set(XIAOTAI_DEVICE_PLAYOUT "$ENV{XIAOTAI_DEVICE_PLAYOUT}")
+endif()
+if(NOT "${XIAOTAI_DEVICE_PLAYOUT}" MATCHES "^[01]$")
+    message(FATAL_ERROR "XIAOTAI_DEVICE_PLAYOUT must be 0 or 1")
+endif()
+if(XIAOTAI_DEVICE_PLAYOUT STREQUAL "1")
+    add_compile_definitions(XIAOTAI_DEVICE_PLAYOUT=1)
 endif()
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
 project(xiaotai_app)

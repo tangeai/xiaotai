@@ -16,6 +16,23 @@ static uint64_t selected, last_wechat;
 static char last_room[64];
 static void (*job)(void *);
 static void *arg;
+static uint64_t playing, canceled;
+
+static xiaotai_media_status_t start_ring(uint64_t gen, uint32_t asset, const xiaotai_media_prompt_options_t *opts)
+{
+    assert(!playing && gen > canceled && asset == XIAOTAI_MEDIA_PROMPT_RINGTONE);
+    assert(opts && !opts->repeat_count && !opts->min_volume_pct);
+    playing = gen;
+    return XIAOTAI_MEDIA_OK;
+}
+
+static xiaotai_media_status_t stop_ring(uint64_t gen)
+{
+    assert(playing && gen == playing);
+    canceled = gen;
+    playing = 0;
+    return XIAOTAI_MEDIA_OK;
+}
 
 xiaotai_err_t __wrap_xiaotai_timer_start(uint32_t delay_ms, xiaotai_timer_fn_t fn, void *p, uint32_t *id)
 {
@@ -80,6 +97,7 @@ xiaotai_err_t __wrap_xiaotai_lease_request(const xiaotai_lease_request_t *reques
 {
     (void)key;
     assert(!strcmp(request->name, "call"));
+    assert(!playing && canceled);
     ++answers;
     selected = request->generation;
     /* Stop at the resource boundary. No microphone, camera, network or RTC. */
@@ -88,7 +106,9 @@ xiaotai_err_t __wrap_xiaotai_lease_request(const xiaotai_lease_request_t *reques
 
 static void device(const char *room, bool cancel)
 {
-    xiaotai_cloud_service_call_signal sig = {.online_generation = 7, .caller_id = "dev", .video = true};
+    xiaotai_cloud_service_call_signal sig = {.online_generation = 7, .caller_id = "dev", .video = true,
+        .video_dir = XIAOTAI_CLOUD_SERVICE_VOIP_RECVONLY,
+        .peer_video.up_video = XIAOTAI_CLOUD_SERVICE_CODEC_H264};
     sig.kind = cancel ? XIAOTAI_CLOUD_SERVICE_CALL_CANCEL : XIAOTAI_CLOUD_SERVICE_CALL_INCOMING;
     live_copy_utf8(sig.room_id, sizeof sig.room_id, room);
     live_session_on_call_signal(&sig);
@@ -121,38 +141,47 @@ int main(void)
     g_live.cloud_session = (xiaotai_cloud_service_session *)(void *)&timers;
     g_live.has_cloud_ops = true;
     g_live.cloud_ops.voip_reject = wechat_reject;
+    const xiaotai_live_media_ops_t media = {.prompt_start = start_ring, .prompt_cancel = stop_ring};
+    xiaotai_live_set_media(&media);
+    g_live.caps = (xiaotai_media_video_capabilities_t){
+        .down_mask = 1U << XIAOTAI_VIDEO_H264, .screen_width = 320, .screen_height = 240};
     device("first", false);
-    const uint64_t first = g_live.snap.call.generation;
-    assert(first && g_live.snap.call.state == XIAOTAI_UI_CALL_RINGING);
+    const uint64_t original = playing;
+    assert(original);
+    const uint64_t first = live_snap_locked()->call.generation;
+    assert(first && live_snap_locked()->call.state == XIAOTAI_UI_CALL_RINGING);
     wechat(15, false);
-    assert(rejected_wechat == 0 && g_live.snap.call.generation == first);
+    assert(playing == original && !canceled);
+    assert(rejected_wechat == 0 && live_snap_locked()->call.generation == first);
     assert(decide(first, XIAOTAI_UI_REJECT) == XIAOTAI_OK);
     pump();
+    assert(canceled == original && playing > original);
     assert(rejected_devices == 1 && !strcmp(last_room, "first"));
-    assert(g_live.snap.call.state == XIAOTAI_UI_CALL_RINGING && g_live.snap.call_is_wechat);
+    assert(live_snap_locked()->call.state == XIAOTAI_UI_CALL_RINGING && live_snap_locked()->call_is_wechat);
     assert(decide(first, XIAOTAI_UI_ANSWER) == XIAOTAI_ERR_INVALID_STATE);
     wechat(15, true);
-    assert(g_live.snap.call.state == XIAOTAI_UI_CALL_IDLE && !answers);
+    assert(live_snap_locked()->call.state == XIAOTAI_UI_CALL_IDLE && !answers);
 
     /* A replacement may never inherit the previous row's tap. */
     device("one", false);
-    const uint64_t one = g_live.snap.call.generation;
-    const uint64_t before = g_live.snap.revision;
+    const uint64_t one = live_snap_locked()->call.generation;
+    const uint64_t before = live_snap_locked()->revision;
     wechat(16, false);
     const unsigned wx_timer = ntimers;
     device("two", false);
     device("three", false);
-    const uint64_t full = g_live.snap.revision;
+    const uint64_t full = live_snap_locked()->revision;
     assert(full != before);
     wechat(16, false);
     device("two", false);
-    assert(full == g_live.snap.revision);
+    assert(full == live_snap_locked()->revision);
     xiaotai_ui_call_t calls[4] = {0};
     uint8_t kind = 0;
     for (unsigned i = 0; i < 4; ++i) {
         assert(xiaotai_ui_ringing_call(full, i, &calls[i], &kind) == XIAOTAI_OK);
         assert(calls[i].state == XIAOTAI_UI_CALL_RINGING && kind == (i == 1));
-        if (!kind) assert(!calls[i].video);
+        assert(calls[i].video == !kind);
+        assert(calls[i].video_dir == (kind ? XIAOTAI_UI_CALL_VIDEO_NONE : XIAOTAI_UI_CALL_VIDEO_RECVONLY));
         assert(!i || calls[i].generation != calls[i - 1].generation);
     }
     assert(calls[0].generation == one);
@@ -168,28 +197,32 @@ int main(void)
     assert(rejected_devices == 2 && !strcmp(last_room, "overflow"));
     assert(decide(calls[2].generation, XIAOTAI_UI_ANSWER) == XIAOTAI_OK);
     device("two", true);
-    assert(!answers && g_live.snap.call.generation == one);
+    assert(!answers && live_snap_locked()->call.generation == one);
     assert(decide(calls[2].generation, XIAOTAI_UI_REJECT) == XIAOTAI_ERR_INVALID_STATE);
     assert(timers[wx_timer].active);
     timers[wx_timer].active = false;
     timers[wx_timer].handler(timers[wx_timer].ctx);
+    assert(xiaotai_live_wait_workers_idle(2000U) == XIAOTAI_OK);
     assert(rejected_wechat == 1 && last_wechat == 16);
-    assert(xiaotai_ui_ringing_call(g_live.snap.revision, 1, &unchanged, &kind) == XIAOTAI_OK);
+    assert(xiaotai_ui_ringing_call(live_snap_locked()->revision, 1, &unchanged, &kind) == XIAOTAI_OK);
     assert(unchanged.generation == calls[3].generation && !kind);
     assert(decide(unchanged.generation, XIAOTAI_UI_REJECT) == XIAOTAI_OK);
     pump();
-    assert(rejected_devices == 3 && !strcmp(last_room, "three") && g_live.snap.call.generation == one);
+    assert(rejected_devices == 3 && !strcmp(last_room, "three") && live_snap_locked()->call.generation == one);
 
     /* Select a later invitation. All other offers must be rejected before
      * exactly one resource request, even if that request ultimately fails. */
     wechat(17, false);
     device("four", false);
-    assert(xiaotai_ui_ringing_call(g_live.snap.revision, 1, &unchanged, &kind) == XIAOTAI_OK && kind);
+    assert(xiaotai_ui_ringing_call(live_snap_locked()->revision, 1, &unchanged, &kind) == XIAOTAI_OK && kind);
+    const uint64_t before_answer = playing;
+    assert(before_answer);
     assert(decide(unchanged.generation, XIAOTAI_UI_ANSWER) == XIAOTAI_OK);
     pump();
+    assert(!playing && canceled == before_answer);
     assert(answers == 1 && selected == unchanged.generation);
     assert(rejected_devices == 5 && !strcmp(last_room, "four"));
-    assert(g_live.snap.call.state == XIAOTAI_UI_CALL_IDLE);
+    assert(live_snap_locked()->call.state == XIAOTAI_UI_CALL_IDLE);
     assert(decide(one, XIAOTAI_UI_ANSWER) == XIAOTAI_ERR_INVALID_STATE);
 
     wechat(18, false);
@@ -197,8 +230,8 @@ int main(void)
     device("last", false);
     wechat(19, true);
     wechat(18, true);
-    assert(!g_live.snap.call_is_wechat && !strcmp(g_live.call_room, "last"));
-    assert(xiaotai_ui_ringing_call(g_live.snap.revision, 1, &unchanged, &kind) == XIAOTAI_ERR_NOT_FOUND);
+    assert(!live_snap_locked()->call_is_wechat && !strcmp(g_live.call_room, "last"));
+    assert(xiaotai_ui_ringing_call(live_snap_locked()->revision, 1, &unchanged, &kind) == XIAOTAI_ERR_NOT_FOUND);
     wechat(20, false);
     const unsigned last = ntimers;
     live_lock_acquire();
@@ -206,6 +239,8 @@ int main(void)
     live_lock_release();
     assert(!timers[last].active && !g_sess.waiting_count);
 
+    device("last", true);
+    assert(!playing);
     puts("ringing: independent device and WeChat invitations passed");
     return 0;
 }

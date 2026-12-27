@@ -11,7 +11,7 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from test_check_3_0_boundaries import BOARD, PRODUCT, PROFILES, REPO, boundaries, write  # noqa: E402
+from test_check_3_0_boundaries import BOARD, PRODUCT, PROFILES, REPO, boundaries, policy_fixture, write  # noqa: E402
 
 # 用真实目录和公开头路径建最小工程。仅构造空头，避免引入传递依赖或改写归属表。
 HEADERS = {
@@ -81,6 +81,7 @@ class Fixture(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
+        policy_fixture(self.root)
         for name, owner in HEADERS.items():
             path = f"{owner}/include/xiaotai/{name}.h"
             write(self.root, path)
@@ -98,6 +99,59 @@ class Fixture(unittest.TestCase):
                     self.assertTrue(any(f.line == line and f.rule and f.message for f in hits), hits)
             finally:
                 file.unlink()
+
+
+class AssemblyBoundary(Fixture):
+    @unittest.skipUnless(shutil.which("cmake"), "requires CMake")
+    def test_assembly_compiles_with_public_headers_only(self):
+        build = self.root / "build"
+        subprocess.run(["cmake", "-S", REPO / "assembly", "-B", build], check=True)
+        subprocess.run(["cmake", "--build", build, "--target", "assembly_providers_test"], check=True)
+        subprocess.run(["ctest", "-R", "^assembly_providers$", "--output-on-failure"], cwd=build, check=True)
+
+    def test_public_wiring(self):
+        for key, owner in {
+            "ui_live": "app/status_panel", "console_live": "app/desk_console",
+            "business_live": "core/desk", "net_live": "net", "net_api_live": "net/api",
+            "media_live": "core/media", "hal_live": "hal", "resource_lease": "common/framework",
+        }.items():
+            write(self.root, f"{owner}/include/xiaotai/{key}.h")
+            self.probe("assembly/root.c", f'#include "xiaotai/{key}.h"', True)
+        for header in ("stdint.h", "xiaotai_product_config.h", "xiaotai/framework.h", "xiaotai/port/sys.h"):
+            self.probe("assembly/root.c", f'#include <{header}>', True)
+        self.probe(CORE, '#include "xiaotai/net_live.h"')
+        write(self.root, "assembly/private.h")
+        self.probe("assembly/root.c", '#include "private.h"', True)
+        self.probe(CORE, '#include "../../../assembly/private.h"')
+
+    def test_root_is_closed_by_default(self):
+        for key in ("drivers/button_gpio", "port/kv", "api", "net", "rtc_backend", "hal",
+                    "live_assembly", "touch_ui", "media", "board_ops"):
+            self.probe("assembly/root.c", f'#include "xiaotai/{key}.h"')
+        for code in ('#include "../net/src/store.h"', '#include "unknown.h"', '#include HEADER',
+                     'extern void hidden(void);', '__attribute__((weak)) void hidden(void) {}'):
+            self.probe("assembly/root.c", code)
+        self.probe("assembly/CMakeLists.txt", "target_include_directories(root PRIVATE ../net/src)", line=0)
+
+    def test_root_linkage(self):
+        self.probe("assembly/root.h", 'extern "C" {\n#include "xiaotai/framework.h"\n}', True)
+        self.probe("assembly/root.h", 'extern "C" void hidden(void);')
+        self.probe("core/call/CMakeLists.txt", "target_sources(call PRIVATE $<TARGET_OBJECTS:xiaotai_assembly>)", line=0)
+
+    def test_root_build_isolation(self):
+        for arg in ("../hal/drivers/include", "../port/host/include", "../core/live/src"):
+            self.probe("assembly/CMakeLists.txt", f"target_include_directories(root PRIVATE {arg})", line=0)
+        self.probe("core/call/CMakeLists.txt", "target_link_libraries(call PRIVATE xiaotai_assembly)", line=0)
+
+    def test_root_isolation(self):
+        for rule, code in (("CR-02", "esp32s3"), ("CR-02", "esp_restart();"), ("CR-02", '#include "freertos/FreeRTOS.h"'),
+                           ("CR-03", '#include "xiaotai/port/http.h"'), ("CR-03", '"/v1/data"'),
+                           ("CR-03", '"device/id/cmd"'), ("CR-03", "xiaotai_mqtt_publish();"),
+                           ("CR-04", '#include "tirtc/tiRTC.h"'), ("CR-04", "TiRtcStart();")):
+            with self.subTest(code=code):
+                write(self.root, "assembly/root.c", code)
+                self.assertIn(rule, {f.rule for f in boundaries.check_sources(self.root)
+                                     if f.path == "assembly/root.c"})
 
 
 class BoundaryMatrix(Fixture):
@@ -133,7 +187,7 @@ class BoundaryMatrix(Fixture):
                     file.unlink()
                     self.assertEqual(hits, [] if path.startswith("net/") else [("CR-01", 1)])
         table = json.loads((REPO / boundaries.HEADER_TABLE).read_text(encoding="utf-8"))
-        self.assertEqual(table["headers"].get(header), "net")
+        self.assertEqual(table["headers"].get(header), "net_api")
 
     def test_bridge_include_search_fallback(self):
         header = "xiaotai/cloud_media_bridge.h"
@@ -422,18 +476,16 @@ class BoundaryMatrix(Fixture):
         for path in ("firmware/demo/generated/other.c", "firmware/demo/xiaotai_board_gen.c"):
             self.probe(path, banner + '\n#include "xiaotai/board_ops.h"', line=2)
 
-    @unittest.skip("⑥ 可用公共日志，port/log.h 是否为获准入口待裁")
-    def test_pending_driver_log(self):
+    def test_policy_driver_log(self):
         self.probe(DRIVER, '#include "xiaotai/port/log.h"', True)
 
-    @unittest.skip("④a 是否允许直接引用 ⑤ hal.h 待裁")
-    def test_pending_net_hal(self):
+    def test_policy_net_hal(self):
+        self.probe("net/src/link.c", '#include "xiaotai/hal.h"', True)
         self.probe(NET, '#include "xiaotai/hal.h"')
 
-    @unittest.skip("①② 使用 ⑦ 基础头的范围和具体头清单待裁")
-    def test_pending_port_basics(self):
+    def test_policy_port_basics(self):
         self.probe(APP, '#include "xiaotai/port/kv.h"')
-        self.probe(APP, '#include "xiaotai/port/sys.h"')
+        self.probe(APP, '#include "xiaotai/port/sys.h"', True)
         self.probe(CORE, '#include "xiaotai/port/sys.h"', True)
         self.probe(CORE, '#include "xiaotai/port/clock.h"', True)
 
@@ -526,21 +578,6 @@ class ReviewEvidence(Fixture):
 
 
 # 目录例外只适用于已登记的旧工程和旧板适配。新工程不能继承相似前缀的权限。
-PROJECTS = {
-    155: "esp-idf/esp32s31/mosaico-s31-xiaotai",
-    156: "esp-idf/esp32s3/lckfb-esp32s3-xiaotai",
-    157: "esp-idf/esp32s3/szpi-s3-xiaotai",
-    158: "esp-idf/esp32s3/m5stack-cores3-lite",
-    159: "esp-idf/esp32p4/waveshare-p4-xiaotai",
-    160: "esp-idf/esp32p4/waveshare-touch-lcd-43c",
-    161: "esp-idf/esp32c3/xmini-c3-xiaotai",
-    162: "beken/bk7258/lckfb-bk7258-xiaotai",
-    163: "beken/bk7258/mgkfb-bk7258-xiaotai",
-}
-ADAPTERS = {156: "lckfb/esp32s3", 158: "m5stack/cores3-lite",
-            162: "lckfb/bk7258", 163: "mgkfb/bk7258"}
-
-
 class ExceptionPolicy(Fixture):
     """仅在隔离 Git 仓库构造目标分支和候选版本。台账文件名和 JSON 字段拼写待对接。"""
 
@@ -562,7 +599,6 @@ class ExceptionPolicy(Fixture):
 
     def setUp(self):
         super().setUp()
-        self.git("init", "-q", "-b", "candidate")
         self.assertEqual(Path(self.git("rev-parse", "--show-toplevel")).resolve(), self.root.resolve())
 
     def version(self, entries):
@@ -675,9 +711,22 @@ class ExceptionPolicy(Fixture):
         with self.subTest(state="growth"):
             self.assertTrue(self.scan([self.symbol], path))
 
+    def test_retired_legacy_directory_is_rejected_even_with_old_ledger(self):
+        path = "firmware/esp-idf/esp32p4/waveshare-touch-lcd-43c/"
+        entries = [dict(rule="CR-01", path=path, issue=160, reason="旧工程", remove_when="迁入共享工程")]
+        self.baseline(entries)
+        write(self.root, path + "src/adapter.c", '#include "xiaotai/call.h"')
+        self.rejected(entries)
+
+    def test_retired_cores3_directory(self):
+        entries = [dict(rule="CR-05", path="boards/m5stack/cores3-lite/", issue=158,
+                        reason="旧板级适配", remove_when="迁入共享工程")]
+        self.baseline(entries)
+        write(self.root, entries[0]["path"] + "board_audio.c", '#include "driver/gpio.h"')
+        self.rejected(entries)
+
     def test_legacy_directories(self):
-        directories = [(i, f"firmware/{name}/") for i, name in PROJECTS.items()]
-        directories += [(i, f"boards/{name}/") for i, name in ADAPTERS.items()]
+        directories = [(156, "boards/lckfb/esp32s3/")]
         entries = [dict(rule="CR-05" if path.startswith("boards/") else "CR-01",
                         path=path, issue=i, reason="旧工程或板级适配", remove_when="迁入共享工程")
                    for i, path in directories]
@@ -698,7 +747,7 @@ class ExceptionPolicy(Fixture):
             with self.subTest(directory=path, state="wrong-issue"):
                 self.rejected(others + [dict(entry, issue=169)])
         sibling = entries[0]["path"].rstrip("/") + "-copy/main.c"
-        write(self.root, sibling, '#include "xiaotai/call.h"\n')
+        write(self.root, sibling, '#include "driver/gpio.h"\n')
         with self.subTest(state="prefix"):
             self.assertTrue(any(f.path == sibling for f in self.scan(entries, sibling)))
 

@@ -55,6 +55,7 @@ static struct {
     int config_calls[64];
     int reset_calls[64];
     uint32_t level[64];
+    bool held[64];
     esp_err_t next_config_err;
     esp_err_t next_set_level_err;
     gpio_int_type_t intr_type[64];
@@ -72,6 +73,7 @@ static struct {
     int ledc_stop_calls;
     uint32_t ledc_last_duty[8];
     uint32_t ledc_last_idle[8];
+    uint32_t timer_sel[8], resolution[8], inverted[8];
     uint32_t ledc_timer_freq[8];
     esp_err_t next_ledc_ch_err;
     esp_err_t next_ledc_duty_err;
@@ -117,6 +119,19 @@ esp_err_t gpio_config(const gpio_config_t *cfg)
             ++s_gpio.config_calls[i];
         }
     }
+    return ESP_OK;
+}
+
+esp_err_t gpio_hold_en(gpio_num_t pin)
+{
+    assert(!s_gpio.held[pin]);
+    s_gpio.held[pin] = true;
+    return ESP_OK;
+}
+esp_err_t gpio_hold_dis(gpio_num_t pin)
+{
+    assert(s_gpio.held[pin]);
+    s_gpio.held[pin] = false;
     return ESP_OK;
 }
 
@@ -181,6 +196,7 @@ esp_err_t ledc_timer_pause(ledc_mode_t m, uint32_t t) { (void)m; (void)t; return
 esp_err_t ledc_timer_config(const ledc_timer_config_t *c)
 {
     assert(c != NULL && c->timer_num < 8U);
+    s_gpio.resolution[c->timer_num] = c->duty_resolution;
     if (c->deconfigure) {
         s_gpio.ledc_timer_freq[c->timer_num] = 0U;
     } else {
@@ -211,6 +227,8 @@ esp_err_t ledc_channel_config(const ledc_channel_config_t *c)
         ++s_gpio.ledc_reserve_conflicts;
     }
     s_gpio.ledc_occupied_mask[c->channel] |= bit;
+    s_gpio.timer_sel[c->channel] = c->timer_sel;
+    s_gpio.inverted[c->channel] = c->flags.output_invert;
     s_gpio.ledc_last_duty[c->channel] = c->duty;
     return ESP_OK;
 }
@@ -736,6 +754,52 @@ static void test_idf_pwm_gpio_reserve(void)
     assert(pwm->close(ch) == XIAOTAI_OK);
     assert(!esp_gpio_is_reserved(bit));
     assert(s_gpio.gpio_reserve_conflicts == 0 && s_gpio.ledc_reserve_conflicts == 0);
+
+    const xiaotai_pwm_config_ops_t *ext = xiaotai_chip_query(XIAOTAI_CHIP_PWM)->ops;
+    xiaotai_pwm_config_t cfg = {.active_low = 1, .explicit_route = 1, .timer = 2,
+                                 .channel = 3, .resolution_bits = 10};
+    assert(!ext->open_config(pin, &cfg, &ch) && s_gpio.level[pin] == 1);
+    s_gpio.next_ledc_stop_err = ESP_FAIL;
+    assert(pwm->set(ch, 5000, 0, &hz, &ppm) == XIAOTAI_FAIL);
+    assert(s_gpio.level[pin] == 1 && !s_gpio.ledc_timer_freq[2] && esp_gpio_is_reserved(bit));
+    assert(!pwm->set(ch, 5000, 250000, &hz, &ppm) && hz == 5000 && ppm == 250000);
+    assert(s_gpio.timer_sel[3] == 2 && s_gpio.resolution[2] == 10);
+    assert(pwm->set(ch, 100000, 500000, &hz, &ppm) == XIAOTAI_ERR_NOT_SUPPORTED);
+    assert(hz == 5000 && ppm == 250000 && s_gpio.ledc_timer_freq[2] == 5000);
+    assert(s_gpio.inverted[3] && s_gpio.ledc_last_duty[3] == 256);
+    s_gpio.next_ledc_stop_err = ESP_FAIL;
+    assert(ext->close_at(ch, 0) == XIAOTAI_FAIL && esp_gpio_is_reserved(bit));
+    assert(!ext->close_at(ch, 0) && !esp_gpio_is_reserved(bit));
+    assert(s_gpio.ledc_last_idle[3] == 1 && !s_gpio.level[pin] && !s_gpio.ledc_timer_freq[2]);
+
+    cfg.channel = 8;
+    assert(ext->open_config(pin, &cfg, &ch) == XIAOTAI_ERR_NOT_FOUND);
+    cfg.channel = 7;
+    cfg.timer = 4;
+    assert(ext->open_config(pin, &cfg, &ch) == XIAOTAI_ERR_NOT_FOUND);
+    cfg.timer = 0;
+    cfg.resolution_bits = 15;
+    assert(ext->open_config(pin, &cfg, &ch) == XIAOTAI_ERR_NOT_SUPPORTED);
+    cfg.resolution_bits = 8;
+    assert(!ext->open_config(pin, &cfg, &ch));
+    assert(!pwm->set(ch, 100000, 996094, &hz, &ppm) && hz == 100000);
+    assert(s_gpio.resolution[0] == 8 && s_gpio.ledc_last_duty[7] == 255);
+    xiaotai_pwm_t *other = NULL;
+    assert(!pwm->open(27, &other));
+    assert(!pwm->set(other, 5000, 500000, &hz, &ppm));
+    assert(s_gpio.timer_sel[0] == 1 && !ext->close_at(other, 1));
+    s_gpio.next_ledc_duty_err = ESP_FAIL;
+    assert(pwm->set(ch, 20000, 750000, &hz, &ppm) == XIAOTAI_FAIL);
+    assert(hz == 5000 && ppm == 500000 && s_gpio.ledc_timer_freq[0] == 100000);
+    assert(s_gpio.ledc_last_duty[7] == 255);
+    assert(!pwm->set(ch, 100000, 0, &hz, &ppm) && s_gpio.ledc_last_idle[7] == 0);
+    assert(!pwm->set(ch, 100000, 1000000, &hz, &ppm) && s_gpio.ledc_last_idle[7] == 1);
+    s_gpio.next_config_err = ESP_FAIL;
+    assert(pwm->close(ch) == XIAOTAI_FAIL && s_gpio.held[pin]);
+    assert(pwm->open(pin, &other) == XIAOTAI_ERR_BUSY);
+    assert(!ext->close_at(ch, 1) && !s_gpio.held[pin]);
+    assert(s_gpio.level[pin] == 1 && !esp_gpio_is_reserved(bit));
+    assert(!s_gpio.gpio_reserve_conflicts && !s_gpio.ledc_reserve_conflicts);
 }
 
 typedef struct {

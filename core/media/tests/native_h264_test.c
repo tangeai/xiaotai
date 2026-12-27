@@ -245,7 +245,7 @@ static xiaotai_err_t record(void *self, void *data, size_t capacity, size_t *siz
     (void)self;
     xiaotai_delay_ms(10);
     if (!feed_mic) return XIAOTAI_ERR_TIMEOUT;
-    memset(data, 0, capacity);
+    memset(data, 0x22, capacity);
     *size = capacity;
     return XIAOTAI_OK;
 }
@@ -775,17 +775,9 @@ static void test_close_barrier(void)
     check_stopped(16, replay.closes - 1);
 }
 
-static void test_video_only_shutdown(uint64_t gen, scenario_t scenario)
+static void check_duplex(uint64_t gen)
 {
-    start_replay(gen, scenario, true);
     const int64_t deadline = xiaotai_time_us() + 3000000;
-    while (g_powered) {
-        assert(xiaotai_time_us() < deadline);
-        xiaotai_delay_ms(1);
-    }
-    assert(replay.polls == (scenario == FLAPPING ? 4U : 1U));
-    assert(xiaotai_media_take(gen, XIAOTAI_FRAME_VIDEO, capture_sink) == XIAOTAI_FRAME_AGAIN);
-    /* No pre-fault queued audio can satisfy either direction. */
     feed_mic = true;
     xiaotai_frame_result_t result;
     do {
@@ -803,6 +795,63 @@ static void test_video_only_shutdown(uint64_t gen, scenario_t scenario)
         xiaotai_delay_ms(1);
     }
     assert(!audio_closes);
+}
+
+static xiaotai_frame_result_t silent_audio(uint64_t g, const xiaotai_media_frame_t *frame)
+{
+    assert(g == 21 && frame->format == XIAOTAI_FRAME_PCMA && frame->size == 160);
+    for (size_t i = 0; i < frame->size; ++i) assert(frame->data[i] == 0xd5);
+    return XIAOTAI_FRAME_OK;
+}
+
+static void test_inputs(void)
+{
+    const xiaotai_media_camera_gate_t off = XIAOTAI_MEDIA_CAMERA_OFF, live = XIAOTAI_MEDIA_CAMERA_LIVE;
+    start_replay(21, EMPTY_POLLS, true);
+    poll_one(21);
+    assert(g_last_frame.key);
+    assert(xiaotai_media_set_inputs(20, false, off) == XIAOTAI_MEDIA_STATE);
+    assert(!xiaotai_media_set_inputs(21, false, live) && g_powered);
+    assert(!xiaotai_media_set_inputs(21, false, off));
+    assert(!g_powered && g_opened == g_closed && g_borrowed == g_returned);
+    assert(!xiaotai_media_set_inputs(21, false, off));
+    assert(poll_one_result(21) == XIAOTAI_FRAME_INACTIVE);
+    check_duplex(21);
+    assert(!xiaotai_media_set_inputs(21, true, off));
+    const int64_t deadline = xiaotai_time_us() + 3000000;
+    xiaotai_frame_result_t r;
+    do {
+        assert(xiaotai_time_us() < deadline);
+        r = xiaotai_media_take(21, XIAOTAI_FRAME_AUDIO, silent_audio);
+    } while (r == XIAOTAI_FRAME_AGAIN);
+    assert(r == XIAOTAI_FRAME_OK);
+
+    /* Resume with a delta before the new IDR. Neither stale pixels nor
+     * the delta may cross the gate. */
+    g_script_len = 3;
+    unsigned opens = g_opened;
+    assert(!xiaotai_media_set_inputs(21, false, live));
+    assert(!xiaotai_media_set_inputs(21, false, live));
+    poll_one(21);
+    assert(g_opened == opens + 1 && g_last_frame.key && g_last_frame.timestamp_ms == 5100);
+    assert(!xiaotai_media_set_inputs(21, false, off));
+    assert(!audio_closes && !g_powered);
+    assert(!xiaotai_media_stop(21, 0));
+    assert(audio_closes == 2 && g_opened == g_closed && g_borrowed == g_returned);
+}
+
+static void test_video_only_shutdown(uint64_t gen, scenario_t scenario)
+{
+    start_replay(gen, scenario, true);
+    const int64_t deadline = xiaotai_time_us() + 3000000;
+    while (g_powered) {
+        assert(xiaotai_time_us() < deadline);
+        xiaotai_delay_ms(1);
+    }
+    assert(replay.polls == (scenario == FLAPPING ? 4U : 1U));
+    assert(xiaotai_media_take(gen, XIAOTAI_FRAME_VIDEO, capture_sink) == XIAOTAI_FRAME_AGAIN);
+    /* No pre-fault queued audio can satisfy either direction. */
+    check_duplex(gen);
     assert(xiaotai_media_stop(gen, 0) == XIAOTAI_MEDIA_IO);
     assert(audio_closes == 2);
     check_stopped(gen, scenario == TERMINAL ? 2 : 4);
@@ -869,9 +918,10 @@ int main(void)
     test_video_only_shutdown(17, FLAPPING);
     test_video_only_shutdown(18, OPEN_ERROR);
     test_stop_priority();
-    test_video_only_shutdown(21, TERMINAL);
+    test_inputs();
+    test_video_only_shutdown(22, TERMINAL);
     const xiaotai_media_config_t cfg = {.video = XIAOTAI_VIDEO_H264};
-    assert(xiaotai_media_prepare(22, &cfg) == XIAOTAI_MEDIA_IO);
+    assert(xiaotai_media_prepare(23, &cfg) == XIAOTAI_MEDIA_IO);
     assert(replay.attempts == 2);
 
     xiaotai_framework_reset();

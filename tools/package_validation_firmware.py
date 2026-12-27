@@ -19,7 +19,7 @@ from pathlib import Path
 from firmware.board_registry import (
     Board, COMPANION, beken_build_dir, find_board, load_boards,
 )
-from firmware.esp_validation_package import (add_file, git_output, package_board, sha256,
+from firmware.esp_validation_package import (add_file, git_output, package_board, package_generated, sha256,
                                     VERIFICATION_STATUSES, verification_readme_status)
 from firmware.firmware_version import (
     BK7258_BASELINES, FirmwareVersion, lock_exclusive, read_board_version, read_repo_version,
@@ -452,14 +452,39 @@ def package_beken(root: Path, board: Board, output_dir: Path,
     return zip_path
 
 
+class PackageSelectionError(ValueError):
+    """Reject incomplete selections before creating any delivery or staging files."""
+
+
+def generated_esp(board: Board) -> bool:
+    return board.data["platform"] == "esp-idf" and board.data.get("schema_version") == 2
+
+
+def esp_build_dir(selected: list[Board], args: argparse.Namespace) -> Path | None:
+    build_dir = getattr(args, "build_dir", None)
+    generated = any(map(generated_esp, selected))
+    if generated and (len(selected) != 1 or build_dir is None):
+        raise PackageSelectionError("ESP schema 2 requires one --board and explicit --build-dir <out>/build")
+    if build_dir is not None and not generated:
+        raise PackageSelectionError("--build-dir is only supported for ESP schema 2")
+    return build_dir
+
+
 def package_boards(root: Path, destinations: list[tuple[Board, Path]],
                    args: argparse.Namespace) -> list[Path]:
     artifacts = []
+    build_dir = esp_build_dir([board for board, _ in destinations], args)
     for board, output_dir in destinations:
         if board.data["platform"] == "linux":
             raise ValueError(f"{board.id}: package the Linux application with tools/build_linux.py --package")
         if board.data["platform"] == "openkit":
             raise ValueError(f"{board.id}: build the OpenKit .binpkg with tools/build.py --board {board.id}")
+        if build_dir is not None:
+            package = package_generated(root, board, root / (args.product or COMPANION),
+                                        args.variant or board.default_variant(), build_dir, output_dir,
+                                        args.verification_status)
+            artifacts.append(package)
+            continue
         output_dir.mkdir(parents=True, exist_ok=True)
         if board.data["platform"] == "esp-idf":
             package = package_board(root, board.project_path(root), output_dir, board.id,
@@ -488,6 +513,7 @@ def package_boards(root: Path, destinations: list[tuple[Board, Path]],
 
 def package_candidates(root: Path, boards: list[Board], selected: list[Board],
                        args: argparse.Namespace) -> list[Path]:
+    esp_build_dir(selected, args)
     delivery = root / "output/validation"
     local = root / ".local"
     history = local / "firmware-history"
@@ -565,8 +591,9 @@ def main() -> int:
     parser.add_argument(
         "--product",
         type=Path,
-        help="product manifest path for schema 2 BK7258 boards (default: products/companion/product.json)",
+        help="schema 2 product manifest (default: products/companion/product.json)",
     )
+    parser.add_argument("--build-dir", type=Path, help="ESP schema 2: explicit <out>/build from build_3_0.py")
     parser.add_argument(
         "--beken-build-profile",
         choices=("release", "development"),
@@ -580,6 +607,8 @@ def main() -> int:
         help="artifact verification evidence recorded in the package manifest",
     )
     args = parser.parse_args()
+    if args.build_dir and not args.board:
+        parser.error("--build-dir requires --board")
     if args.variant and not args.board:
         parser.error('--variant requires --board')
 
@@ -604,7 +633,13 @@ def main() -> int:
             artifacts = package_boards(root, [(board, output) for board in selected], args)
         else:
             artifacts = package_candidates(root, boards, selected, args)
-    except FileNotFoundError as exc:
+    except PackageSelectionError as exc:
+        parser.error(str(exc))
+    except (ValueError, KeyError, TypeError, OSError) as exc:
+        if any(map(generated_esp, selected)):
+            parser.exit(1, f"{parser.prog}: invalid ESP validation build: {exc}\n")
+        if not isinstance(exc, FileNotFoundError):
+            raise
         selection = f"--board {selected[0].id}" if args.board else "--all"
         variant = f" --variant {args.variant}" if args.variant else ""
         profile = " --release" if args.beken_build_profile == "release" else ""
@@ -619,4 +654,6 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    from generate_3_0_config import utf8_output
+    utf8_output()
     raise SystemExit(main())

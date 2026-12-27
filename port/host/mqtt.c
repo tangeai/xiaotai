@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: MIT
 #define _POSIX_C_SOURCE 200809L
+#ifdef __APPLE__
+#define _DARWIN_C_SOURCE
+#endif
+#include "monotonic_cond.h"
 #include "mqtt_config.h"
 #include "mqtt_stop.h"
 #include "xiaotai/port/atomic.h"
@@ -7,7 +11,6 @@
 #include "mem_ledger.h"
 #include "xiaotai/port/mem.h"
 #include <errno.h>
-#include <pthread.h>
 #include <string.h>
 #include <time.h>
 
@@ -379,7 +382,7 @@ static void *client_thread(void *arg)
                 if (c->stats.connected || c->disabled) (void)pthread_cond_wait(&c->changed, &c->mutex);
                 else {
                     const struct timespec at = absolute(c->reconnect_at - c->clock_offset);
-                    (void)pthread_cond_timedwait(&c->changed, &c->mutex, &at);
+                    (void)host_cond_wait_until(&c->changed, &c->mutex, &at);
                 }
             }
         }
@@ -460,23 +463,14 @@ xiaotai_err_t xiaotai_mqtt_create_with_options(const xiaotai_mqtt_config_t *conf
     err = XIAOTAI_ERR_NO_MEM;
     if (c->rx && c->tx) {
         err = XIAOTAI_FAIL;
-        pthread_condattr_t attr;
-        if (pthread_condattr_init(&attr) == 0) {
-            if (pthread_condattr_setclock(&attr, CLOCK_MONOTONIC) == 0 &&
-                pthread_mutex_init(&c->mutex, NULL) == 0) {
-                if (pthread_cond_init(&c->changed, &attr) == 0) {
-                    c->auto_puback = c->send_suback = true;
-                    err = mqtt_stop_init(&c->stop, &ops);
-                    if (err == XIAOTAI_OK) *out = c;
-                    else {
-                        pthread_cond_destroy(&c->changed);
-                        pthread_mutex_destroy(&c->mutex);
-                    }
-                } else {
-                    pthread_mutex_destroy(&c->mutex);
-                }
+        if (host_monitor_init(&c->mutex, &c->changed) == 0) {
+            c->auto_puback = c->send_suback = true;
+            err = mqtt_stop_init(&c->stop, &ops);
+            if (err == XIAOTAI_OK) *out = c;
+            else {
+                pthread_cond_destroy(&c->changed);
+                pthread_mutex_destroy(&c->mutex);
             }
-            pthread_condattr_destroy(&attr);
         }
     }
     if (*out) return XIAOTAI_OK;
@@ -942,7 +936,7 @@ xiaotai_err_t xiaotai_mqtt_host_flush(xiaotai_mqtt_t *c, uint32_t timeout_ms)
     }
     const struct timespec at = absolute(real_us() + (uint64_t)timeout_ms * 1000U);
     int status = 0;
-    while (c->worker && runnable(c) && status == 0) status = pthread_cond_timedwait(&c->changed, &c->mutex, &at);
+    while (c->worker && runnable(c) && status == 0) status = host_cond_wait_until(&c->changed, &c->mutex, &at);
     const bool drained = !c->worker || !runnable(c);
     pthread_mutex_unlock(&c->mutex);
     return drained ? XIAOTAI_OK : status == ETIMEDOUT ? XIAOTAI_ERR_TIMEOUT : XIAOTAI_FAIL;

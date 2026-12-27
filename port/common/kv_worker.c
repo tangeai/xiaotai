@@ -556,7 +556,7 @@ typedef struct {
 } get_out_t;
 
 /* Waits for a synchronous job; copies a read value out only if it completed. */
-static xiaotai_err_t wait(uint8_t index, uint32_t timeout_ms, const get_out_t *out)
+static xiaotai_err_t wait_for_request(uint8_t index, uint32_t timeout_ms, const get_out_t *out)
 {
     (void)xiaotai_signal_take(&s_done[index], timeout_ms);
     xiaotai_mutex_lock(&s_mutex, XIAOTAI_WAIT_FOREVER);
@@ -593,7 +593,7 @@ static xiaotai_err_t call(const request_t *request, uint32_t timeout_ms, const g
     uint8_t index;
     const xiaotai_err_t err = submit(request, &index);
     if (err != XIAOTAI_OK) return err;
-    return wait(index, timeout_ms, out);
+    return wait_for_request(index, timeout_ms, out);
 }
 
 /* A request for one entry; the key's length is checked by the caller. */

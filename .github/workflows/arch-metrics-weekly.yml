@@ -1,0 +1,34 @@
+name: Architecture metrics weekly
+
+on:
+  schedule:
+    - cron: '0 12 * * 0'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: read
+
+jobs:
+  report:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: '3.0'
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Generate weekly report
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          python3 tools/arch_metrics.py --weekly-dir "$RUNNER_TEMP/arch-metrics"
+          cat "$RUNNER_TEMP/arch-metrics/metrics.md" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: arch-metrics-${{ github.run_id }}
+          path: ${{ runner.temp }}/arch-metrics/
+          retention-days: 90
+          if-no-files-found: error

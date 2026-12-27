@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: MIT
 # Host tests of the ESP-IDF port sources, compiled against the stub SDK headers
 # in *_idf/. The port pieces they need (clock, memory) come from the test.
+xiaotai_host_test(port_log_idf SOURCES log_idf_test.c ../log.c
+                  INCLUDE_ONLY xiaotai_port INCLUDE log_idf)
 xiaotai_host_test(port_ota_idf SOURCES ota_idf_test.c ../ota_idf.c ../../common/chip.c
                   ../../tests/chip_suite.c
                   INCLUDE_ONLY xiaotai_port INCLUDE ota_idf ../../common ../../tests)

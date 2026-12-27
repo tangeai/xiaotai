@@ -12,7 +12,7 @@
 #include "live_screen.h"
 #include "live_state.h"
 #include "xiaotai/framework.h"
-#include "xiaotai/live_assembly.h"
+#include "xiaotai/ui_live.h"
 #include "xiaotai/port/os.h"
 
 static xiaotai_live_screen_t s_screen;
@@ -276,12 +276,12 @@ static void hangs_up(const char *name, uint16_t width, uint16_t height, uint32_t
     assert(call->generation == generation && !call->ringing && call->end_reason == XIAOTAI_UI_LOCAL_HANGUP);
     assert(!s_screen.shown.overlay);
     /* Locally a hangup, but the peer still has an unanswered invitation. */
-    assert(atomic_load(&s_hangups) == 0U && atomic_load(&s_rejects) == 1U && !strcmp(s_reject_room, "room-a"));
+    assert(atomic_load(&s_hangups) == 1U && atomic_load(&s_rejects) == 0U && !strcmp(s_hangup_room, "room-a"));
 
     /* The line is free again: the next call rings and is not touched by the hang-up. */
     signal_call(XIAOTAI_CLOUD_SERVICE_CALL_INCOMING, "room-b");
     assert(wait_state(XIAOTAI_UI_CALL_RINGING)->generation > generation);
-    assert(atomic_load(&s_hangups) == 0U && atomic_load(&s_rejects) == 1U);
+    assert(atomic_load(&s_hangups) == 1U && atomic_load(&s_rejects) == 0U);
     printf("  [pass] %s\n", name);
 }
 
@@ -520,8 +520,8 @@ static void double_press_only_hangs_up(const char *name, uint16_t height, uint32
     atomic_store(&s_end_ms, end_ms);
     for (unsigned i = 0U; i < presses; ++i) quick_press(XIAOTAI_LIVE_KEY_PRESSED);
     run_ms(end_ms + 700U);
-    assert(s_screen.last_snapshot.call.state == XIAOTAI_UI_CALL_IDLE && atomic_load(&s_hangups) == 0U);
-    assert(atomic_load(&s_rejects) == 1U && !strcmp(s_reject_room, "room-a"));
+    assert(s_screen.last_snapshot.call.state == XIAOTAI_UI_CALL_IDLE && atomic_load(&s_hangups) == 1U);
+    assert(atomic_load(&s_rejects) == 0U && !strcmp(s_hangup_room, "room-a"));
     assert(!ai_started());
     /* Once the double press is over the key starts 小钛 again. */
     quick_press(XIAOTAI_LIVE_KEY_PRESSED);
@@ -540,7 +540,7 @@ static void new_call_is_answered_at_once(const char *name, uint32_t declared_key
     const uint64_t next = wait_business(XIAOTAI_UI_CALL_RINGING);
     quick_press(XIAOTAI_LIVE_KEY_PRESSED);
     assert(wait_state(XIAOTAI_UI_CALL_CONNECTING)->generation == next);
-    assert(atomic_load(&s_hangups) == 0U && atomic_load(&s_rejects) == 1U && !strcmp(s_reject_room, "room-a"));
+    assert(atomic_load(&s_hangups) == 1U && atomic_load(&s_rejects) == 0U && !strcmp(s_hangup_room, "room-a"));
     printf("  [pass] %s\n", name);
 }
 
@@ -553,8 +553,8 @@ static void call_key_only_hangs_up(void)
     quick_press(XIAOTAI_LIVE_KEY_CALL_PRESSED);
     quick_press(XIAOTAI_LIVE_KEY_CALL_PRESSED);
     run_ms(500U);
-    assert(atomic_load(&s_hangups) == 0U && atomic_load(&s_wechat_dials) == 0U);
-    assert(atomic_load(&s_rejects) == 1U && !strcmp(s_reject_room, "room-a"));
+    assert(atomic_load(&s_hangups) == 1U && atomic_load(&s_wechat_dials) == 0U);
+    assert(atomic_load(&s_rejects) == 0U && !strcmp(s_hangup_room, "room-a"));
     quick_press(XIAOTAI_LIVE_KEY_CALL_PRESSED);
     settle();
     assert(atomic_load(&s_wechat_dials) == 1U);
@@ -578,8 +578,8 @@ static void room_key_talks_after_reject(void)
 {
     boot(320U, 240U, XIAOTAI_LIVE_KEY_CAPS_EXPLICIT | XIAOTAI_LIVE_KEY_CAP_MAIN, ANSWER_MS);
     live_lock_acquire();
-    g_live.snap.room.state = XIAOTAI_UI_SESSION_ACTIVE;
-    g_live.snap.room.generation = 77U;
+    live_view_set_room_state_locked(XIAOTAI_UI_SESSION_ACTIVE);
+    live_view_set_room_generation_locked(77U);
     live_publish_locked();
     live_lock_release();
     signal_call(XIAOTAI_CLOUD_SERVICE_CALL_INCOMING, "room-a");

@@ -5,6 +5,7 @@
 #include "../../discovery/include/xiaotai/discovery.h"
 #include "../../signaling/internal/presence_frame.h"
 #include "xiaotai/port/os.h"
+#include "xiaotai/port/http.h"
 #include "xiaotai/port/mem.h"
 #include "xiaotai/port/atomic.h"
 #include <string.h>
@@ -25,6 +26,7 @@ typedef struct {
 typedef struct {
     uint64_t id, attempt;
     bool strict_call_id_only;
+    uint8_t video_dir;
     char call[65], openid[65], room[129], app[65], model[65];
     InvitationData *data;
 } Invitation;
@@ -58,6 +60,7 @@ enum { CLOUD_WECHAT_CACHE_CAP = 64 };
 typedef struct {
     xiaotai_cloud_service_voip_contact contact;
     bool video_capable;
+    xiaotai_cloud_service_peer_video peer_video;
 } WechatCacheEntry;
 typedef struct {
     bool known;
@@ -110,6 +113,13 @@ struct xiaotai_cloud_service_session {
     xiaotai_signal_t tick;
     atomic_bool quit, finished;
     Binding *binding;
+    /* Guarded by signal_lock. Only a listening binding is published. */
+    struct {
+        Binding *waiting;
+        xiaotai_http_t *client;
+        xiaotai_err_t revoked;
+        bool active;
+    } tts;
     struct CloudOta *ota;
 };
 static inline void erase(void *p, size_t n)
@@ -164,6 +174,7 @@ xiaotai_err_t cloud_leave(Session *s, enum admission mode, xiaotai_err_t result)
 xiaotai_err_t cloud_auth(Session *s, const Identity *id, const char *fingerprint, uint32_t ms,
                          xiaotai_api_binding_t *report, CloudBindExpiry *expiry_out);
 xiaotai_err_t cloud_release_binding(Session *s);
+bool cloud_tts_drain(Session *s);
 
 static inline void invalidate_access(Session *s)
 {

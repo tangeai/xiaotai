@@ -17,8 +17,6 @@
 #include <sys/time.h>
 #include <unistd.h>
 
-#include "driver/i2c_master.h"
-#include "esp_cache.h"
 #include "esp_heap_caps.h"
 #include "esp_private/dw_gdma.h"
 #include "esp_private/esp_cache_private.h"
@@ -52,7 +50,7 @@ extern int xTaskGetCoreID(struct tskTaskControlBlock *xTask);
 typedef struct {
     xiaotai_camera_t part;
     xiaotai_camera_csi_config_t config;
-    i2c_master_dev_handle_t sensor;
+    void *sensor;
     dw_gdma_channel_handle_t dma_guard;
     bool video_ready, powered, queue_faulted;
     int fd;
@@ -199,7 +197,7 @@ static xiaotai_err_t hold_dma_clock(csi_t *c)
 static xiaotai_err_t start_video(csi_t *c)
 {
     if (c->video_ready) return XIAOTAI_OK;
-    i2c_master_bus_handle_t bus = xiaotai_i2c_bus_native(c->config.sccb);
+    void *bus = xiaotai_i2c_bus_native(c->config.sccb);
     if (!bus) return XIAOTAI_ERR_INVALID_STATE;
     xiaotai_err_t err = hold_dma_clock(c);
     if (err != XIAOTAI_OK) return err;
@@ -209,7 +207,7 @@ static xiaotai_err_t start_video(csi_t *c)
         if (xiaotai_i2c_bus_esp_add_device(c->config.sccb, c->config.sensor_address, hz, &dev) != XIAOTAI_OK) {
             return XIAOTAI_FAIL;
         }
-        c->sensor = (i2c_master_dev_handle_t)dev;
+        c->sensor = dev;
     }
     const esp_video_init_csi_config_t csi = {
         .sccb_config = {.init_sccb = false, .i2c_handle = bus, .freq = hz}, .reset_pin = -1, .pwdn_pin = -1,

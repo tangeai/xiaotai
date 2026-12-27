@@ -40,6 +40,7 @@ int bus_watch(uint32_t pin, uint32_t edges, xiaotai_gpio_irq_t fn, void *ctx)
     return XIAOTAI_ERR_NOT_SUPPORTED;
 }
 int bus_unwatch(uint32_t pin, bus_budget b) { (void)pin; (void)b; return 0; }
+const bus_wave_limits_t bus_wave_limits = {0};
 int bus_wave_set(xiaotai_pwm_t *d, uint32_t hz, uint32_t duty, uint32_t *f, uint32_t *p)
 {
     (void)d; (void)hz; (void)duty; (void)f; (void)p;

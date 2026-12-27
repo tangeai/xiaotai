@@ -114,7 +114,8 @@ typedef struct {
 } xiaotai_cloud_service_expiry;
 
 /* 会话操作由可阻塞工作线程按意图串行调用，禁止在回调或 ISR 调用。
- * 仅 call_reject 可与稳定登录代的普通业务并行。调用方在外层串行化指针借用与最终释放。
+ * 并行例外为稳定登录代的 call_reject 和绑定等待期的 bind_fetch_tts，见各自约定。
+ * 调用方在外层协调指针借用与最终释放。
  * 字符串容量含 NUL，逐字段有界校验，超长 INVALID_SIZE，格式错误 INVALID_ARG，不截断。
  * 输入借用至返回，异步任务不得借用调用栈。输出归调用方，出错清空本次可写业务数据，
  * reason、delivery 按下文处理。创建复制配置，失败 *out = NULL。销毁时擦除私有令牌、
@@ -210,6 +211,44 @@ xiaotai_err_t xiaotai_cloud_service_bind_code(
     char *code,
     size_t cap,
     xiaotai_cloud_service_expiry *expiry);
+
+#define XIAOTAI_CLOUD_SERVICE_BIND_TTS_CODE_DIGITS 6u
+#define XIAOTAI_CLOUD_SERVICE_BIND_TTS_SAMPLE_RATE_HZ 8000u
+#define XIAOTAI_CLOUD_SERVICE_BIND_TTS_CHANNELS 1u
+#define XIAOTAI_CLOUD_SERVICE_BIND_TTS_BITS_PER_SAMPLE 16u
+#define XIAOTAI_CLOUD_SERVICE_BIND_TTS_SAMPLE_BYTES 2u
+#define XIAOTAI_CLOUD_SERVICE_BIND_TTS_MAX_BYTES (320u * 1024u)
+
+/** 调用方独占的原始 PCM 缓冲，容量和有效长度均以字节计。 */
+typedef struct xiaotai_cloud_service_bind_pcm {
+    uint8_t *data;   /**< 调用方提供的堆或池内存，禁止在任务栈分配大缓冲。 */
+    size_t capacity; /**< 输入容量。 */
+    size_t size;     /**< 输出长度，仅成功时非零。 */
+} xiaotai_cloud_service_bind_pcm;
+
+/** 首次绑定或重绑在 bind_open 成功后按需拉取一次本代绑定码语音。
+ * 仅限独立工作线程，阻塞网络 I/O，禁止在 owner、回调或 ISR 调用。
+ * ④a 短锁核对并快照本代临时凭证，不回退到登录凭证，不持锁联网。
+ * 可与绑定接收、授权处理、确认和关闭并行，不阻塞这些步骤，不改变绑定状态。
+ * 同一会话仅一项下载在途，重复准入返回 BUSY。调用方投递及消费时核对绑定代次。
+ * 取消绑定用 bind_close，关闭或接受有效授权立即废止下载并请求中止，不等待下载。
+ * 发送前及提交结果时复核代次与截止，取消或失代返回 INVALID_STATE，迟到不交付。
+ * 调用方保持会话及缓冲有效至返回，排空前不得释放。凭证、码和音频均不得记录。
+ *
+ * @param s 当前绑定等待会话。无有效临时凭证、非等待态或码与本代不符返回 INVALID_STATE。
+ * @param code 恰好六位 ASCII 数字后接 NUL，保留前导零。长度或格式错误均返回 INVALID_ARG。
+ * @param timeout_ms 正数，沿用绑定最早截止，超时中止并返回 TIMEOUT，不延长绑定预算。
+ * @param out 借用至返回，与输入不重叠。空指针（含 data）、零容量或零超时返回 INVALID_ARG。
+ * @return OK 给出 8 kHz 单声道 16-bit 原始 PCM。空音频、长度非 2 字节整数倍或
+ * 响应类型错误返回 INVALID_RESPONSE。超过容量或 MAX_BYTES 返回 INVALID_SIZE，不截断。
+ * 分配失败 NO_MEM，其他传输失败 FAIL。失败时可写的 size 置零并安全擦除本次写入；
+ * ④a 返回前擦除私有副本，调用方用毕或丢弃结果时安全清零缓冲并释放。
+ */
+xiaotai_err_t xiaotai_cloud_service_bind_fetch_tts(
+    xiaotai_cloud_service_session *s,
+    const char *code,
+    uint32_t timeout_ms,
+    xiaotai_cloud_service_bind_pcm *out);
 
 /* open、receive、confirm、retry 必填 reason，入口置 XIAOTAI_CLOUD_SERVICE_BIND_REASON_NONE。
  * 拒订置 XIAOTAI_CLOUD_SERVICE_BIND_SUBSCRIPTION_REJECTED，授权帧或字段畸形置 XIAOTAI_CLOUD_SERVICE_BIND_MALFORMED_GRANT，
@@ -377,6 +416,8 @@ xiaotai_err_t xiaotai_cloud_service_call_info(
     const char *peer,
     const char *room,
     xiaotai_cloud_service_access *out);
+/* video 只表达呼叫意图。显式语音不开视频，显式视频须有匹配方向，
+ * 不可用时拒绝请求，禁止静默改拨语音。 */
 xiaotai_err_t xiaotai_cloud_service_call_request(
     xiaotai_cloud_service_session *s,
     const char *peer,
@@ -407,10 +448,19 @@ typedef enum {
     XIAOTAI_CLOUD_SERVICE_CONTACT_DEVICE,
     XIAOTAI_CLOUD_SERVICE_CONTACT_WECHAT
 } xiaotai_cloud_service_contact_source;
+
+/* 对端视角的已上报视频编码，取 xiaotai_cloud_service_codec 视频值。
+ * 本端上行与对端下行、本端下行与对端上行分别求交集。UNKNOWN（零）、
+ * NONE 和非法值均不提供该方向能力。联系人按刷新代使用，信令按本次呼叫使用。 */
+typedef struct xiaotai_cloud_service_peer_video {
+    uint8_t up_video, down_video;
+} xiaotai_cloud_service_peer_video;
+
 typedef struct {
     xiaotai_cloud_service_contact_source source;
     char id[65], name[65], number[21];
     bool online_known, online;
+    xiaotai_cloud_service_peer_video peer_video;
 } xiaotai_cloud_service_contact;
 typedef struct {
     char wx_app_id[65], wx_model_id[65], wx_user_openid[65], name[65];
@@ -423,6 +473,7 @@ typedef struct {
     xiaotai_cloud_service_wechat_ref ref;
     char name[65];
     bool video_capable;
+    xiaotai_cloud_service_peer_video peer_video; /* video_capable 不能单独授权视频 */
 } xiaotai_cloud_service_wechat_entry;
 typedef struct {
     size_t count, skipped, dropped;
@@ -567,6 +618,8 @@ typedef struct {
     char room_id[64];
     char caller_id[65];
     bool video; /* 来电请求视频，缺省为语音 */
+    xiaotai_cloud_service_peer_video peer_video;
+    uint8_t video_dir; /* xiaotai_cloud_service_voip_direction，本端视角 */
 } xiaotai_cloud_service_call_signal;
 
 #define XIAOTAI_EVENT_CLOUD_SERVICE_VOIP_SIGNAL "cloud.service.voip_signal"
@@ -577,10 +630,15 @@ typedef enum {
     XIAOTAI_CLOUD_SERVICE_VOIP_REJECTED,
     XIAOTAI_CLOUD_SERVICE_VOIP_ENDED
 } xiaotai_cloud_service_voip_kind;
+/* 设备与微信来电、呼出回推均用本端视角。仅 video 为真且 video_dir
+ * 为以下三种视频方向之一时才可按匹配能力启用相应方向。零或越界值
+ * 不授权视频。旧 video 为真但方向未定时不可推断双向或误标语音。
+ * 显式视频与双方能力不匹配时拒绝，不可静默降级为语音。 */
 typedef enum {
     XIAOTAI_CLOUD_SERVICE_VOIP_AUDIO = 0,
     XIAOTAI_CLOUD_SERVICE_VOIP_SENDONLY,
-    XIAOTAI_CLOUD_SERVICE_VOIP_SENDRECV
+    XIAOTAI_CLOUD_SERVICE_VOIP_SENDRECV,
+    XIAOTAI_CLOUD_SERVICE_VOIP_RECVONLY = 3
 } xiaotai_cloud_service_voip_direction;
 typedef enum {
     XIAOTAI_CLOUD_SERVICE_VOIP_DECLINED = 1,
@@ -594,6 +652,10 @@ typedef struct {
     uint8_t kind; /* xiaotai_cloud_service_voip_kind */
     bool video;
     char name[65];
+    xiaotai_cloud_service_peer_video peer_video;
+    /* 微信仅显式视频类型可请求视频。语音、缺失或未知类型一律
+     * video=false、video_dir=AUDIO，不因联系人具备视频能力而开启视频。 */
+    uint8_t video_dir; /* xiaotai_cloud_service_voip_direction */
 } xiaotai_cloud_service_voip_signal;
 
 /* 微信信令单独投递，不重复发设备来电。凭据仅存④a，不交给①②。
@@ -633,6 +695,29 @@ xiaotai_err_t xiaotai_cloud_service_voip_reject(
     xiaotai_cloud_service_session *s, xiaotai_cloud_service_voip_ref ref, uint8_t reason);
 xiaotai_err_t xiaotai_cloud_service_voip_cancel(
     xiaotai_cloud_service_session *s, uint64_t attempt);
+
+/** 云端联系人变更范围。范围仅作提示，未知值按 ALL 处理。 */
+typedef enum {
+    XIAOTAI_CLOUD_SERVICE_CONTACTS_ALL = 0, /**< 全部或来源未指定。 */
+    XIAOTAI_CLOUD_SERVICE_CONTACTS_WECHAT = 1, /**< 微信联系人。 */
+    XIAOTAI_CLOUD_SERVICE_CONTACTS_DEVICE = 2 /**< 设备联系人。 */
+} xiaotai_cloud_service_contacts_scope;
+
+/** 云端联系人变更提示。事件总线按值复制，data 仅在回调期间有效。 */
+typedef struct {
+    uint64_t online_generation; /**< 收到变更时的非零在线代，停止后失效。 */
+    xiaotai_cloud_service_contacts_scope scope; /**< 本次变更可能影响的范围。 */
+} xiaotai_cloud_service_contacts_updated;
+
+/**
+ * @brief 云端通讯录有变更，本地快照可能已过期。
+ *
+ * 载荷为 xiaotai_cloud_service_contacts_updated。订阅者在回调内校验载荷长度和
+ * 当前在线代，忽略离线或旧代通知，只唤醒工作线程异步刷新完整通讯录。
+ * 通知可重复，刷新期间收到的变更合并为一次后续刷新。
+ * 本地联系人及拨号引用以刷新成功后的结果为准。
+ */
+#define XIAOTAI_EVENT_CLOUD_SERVICE_CONTACTS_UPDATED "cloud.service.contacts_updated"
 
 #define XIAOTAI_EVENT_CLOUD_SERVICE_ROOM_SIGNAL "cloud.service.room_signal"
 typedef enum {
@@ -736,6 +821,105 @@ xiaotai_err_t xiaotai_cloud_service_rtc_send_command(
     uint32_t word,
     const uint8_t *data,
     size_t size);
+
+/** 请求结果分类。仅描述本次操作，重试次数与退避由业务决定。 */
+typedef enum {
+    XIAOTAI_CLOUD_SERVICE_REQUEST_UNKNOWN = 0, /**< 信息不足，禁止据此自动重试。 */
+    XIAOTAI_CLOUD_SERVICE_REQUEST_OK,          /**< 本次请求成功，异步任务可能仍在执行。 */
+    XIAOTAI_CLOUD_SERVICE_REQUEST_RETRYABLE,   /**< 暂时失败，可重试尚未提交的操作。 */
+    XIAOTAI_CLOUD_SERVICE_REQUEST_PERMANENT,   /**< 当前条件下不可重试。 */
+    XIAOTAI_CLOUD_SERVICE_REQUEST_NOT_FOUND,   /**< 查询的资源不存在，不能推断提交失败。 */
+    XIAOTAI_CLOUD_SERVICE_REQUEST_UNCONFIRMED  /**< 可能已提交，须按原业务标识查询后再决定。 */
+} xiaotai_cloud_service_request_result;
+
+/** 对端匹配快照，调用方按值持有，仅对本次通讯录快照有效。 */
+typedef struct {
+    bool matches;  /**< 非空目标与该对端的服务侧标识相符，不含展示名匹配。 */
+    bool routable; /**< 旧式呼叫所需路由完整，与目标是否匹配无关。 */
+} xiaotai_cloud_service_peer_match;
+
+/** 检查旧通讯录首位对端。新通讯录仍按联系人 ID 匹配并用不透明引用拨号。
+ * 任意线程可调用，无 I/O，不保留指针。peer 为空或无效时返回全零。
+ * @param peer 借用至返回的首位联系人快照，不得跨刷新复用。
+ * @param target 借用至返回的 NUL 结尾目标标识，空指针或空串只检查路由。
+ * @return 不含路由凭据的匹配结果，重名消歧由调用方负责。
+ */
+xiaotai_cloud_service_peer_match xiaotai_cloud_service_match_peer(
+    const xiaotai_cloud_service_voip_contact *peer, const char *target);
+
+/** 来电拒接决定。调用方持有，不携带鉴权材料。 */
+typedef struct {
+    xiaotai_cloud_service_voip_ref invitation; /**< 本会话在线代的来电引用，结束即失效。 */
+    xiaotai_cloud_service_voip_reason reason;  /**< 用户拒接 DECLINED 或占线 BUSY。 */
+} xiaotai_cloud_service_reject_request;
+
+/** 在工作线程串行通知云服务拒接，服务负责鉴权与请求构造，无需建立媒体连接。
+ * @param s 已登录会话，调用期间由调用方维持有效。
+ * @param request 输入只借至返回。旧 voip_reject 入口保留一个过渡版本。
+ * @return XIAOTAI_OK 已通知。空指针、全零引用或非法原因 INVALID_ARG，引用仅一项为零、
+ * 已失效或指向呼出时 INVALID_STATE。仅 BUSY 保留有效来电供重试。受理后即使服务
+ * 缺失 NOT_FOUND、能力缺失 NOT_SUPPORTED、分配失败 NO_MEM、超时 TIMEOUT、
+ * 响应无效 INVALID_RESPONSE 或传输失败 FAIL，也终结本地邀请。
+ */
+xiaotai_err_t xiaotai_cloud_service_reject_invitation(
+    xiaotai_cloud_service_session *s, const xiaotai_cloud_service_reject_request *request);
+
+/** RTC 业务动作。序号分配、媒体能力声明和编码由云服务负责。 */
+typedef enum {
+    XIAOTAI_CLOUD_SERVICE_RTC_ACTION_NONE = 0,    /**< 未指定，禁止发送。 */
+    XIAOTAI_CLOUD_SERVICE_RTC_CONFIRM_CALL,       /**< 被叫确认设备通话。 */
+    XIAOTAI_CLOUD_SERVICE_RTC_PULL_VIDEO,         /**< 请求对端下发通话视频。 */
+    XIAOTAI_CLOUD_SERVICE_RTC_JOIN_ROOM,          /**< 加入本代绑定房间，初始关麦。 */
+    XIAOTAI_CLOUD_SERVICE_RTC_SET_MIC,            /**< 更新房间发言状态。 */
+    XIAOTAI_CLOUD_SERVICE_RTC_LEAVE_ROOM          /**< 退出实时房间，保留分配关系。 */
+} xiaotai_cloud_service_rtc_action;
+
+/** 调用方按值构造，未使用字段清零。 */
+typedef struct {
+    uint64_t generation;                     /**< 已连接的非零 RTC 代次。 */
+    xiaotai_cloud_service_rtc_action action;  /**< 本次发送的业务动作。 */
+    uint32_t request_id;                     /**< 入会和发言动作的本代唯一非零关联号，其他为零。 */
+    char room_id[64];                        /**< 仅确认设备通话必填，非空且以 NUL 结尾。 */
+    bool speaking;                           /**< 仅 SET_MIC 使用，真为发言，假为关麦。 */
+} xiaotai_cloud_service_rtc_request;
+
+/** RTC 领域通知类型。 */
+typedef enum {
+    XIAOTAI_CLOUD_SERVICE_RTC_SIGNAL_NONE = 0,  /**< 未初始化，不投递。 */
+    XIAOTAI_CLOUD_SERVICE_RTC_CALL_CONFIRMED,   /**< 本代对端已确认通话。 */
+    XIAOTAI_CLOUD_SERVICE_RTC_JOIN_RESULT,      /**< 入会响应，已检查会话及双向音频能力。 */
+    XIAOTAI_CLOUD_SERVICE_RTC_MIC_RESULT,       /**< 服务返回的发言状态响应，可缺省。 */
+    XIAOTAI_CLOUD_SERVICE_RTC_MEMBERS_CHANGED   /**< 成员快照更新，可按本代重读。 */
+} xiaotai_cloud_service_rtc_signal_kind;
+
+/** 事件总线主题，载荷为 xiaotai_cloud_service_rtc_signal，与旧 COMMAND 主题独立。 */
+#define XIAOTAI_EVENT_CLOUD_SERVICE_RTC_SIGNAL "cloud.service.rtc.signal"
+
+/** 仅在 CONNECTED 与 ENDED 之间按接收顺序发布。回调内借用，可整值复制。
+ * 消费者过滤迟到代次和过期关联号。云服务丢弃无法关联的响应，校验回显房间
+ * 与本代绑定一致，允许旧服务省略回显。成员变化后以 room_member_read 读取快照。
+ */
+typedef struct {
+    uint64_t generation;                        /**< 来源 RTC 代次，非零。 */
+    xiaotai_cloud_service_rtc_signal_kind kind; /**< 本次通知类型。 */
+    uint32_t request_id;                        /**< 入会或发言响应回传业务关联号，通知为零。 */
+    xiaotai_err_t result;                       /**< OK 成功，拒绝、房间不符或能力不兼容为 INVALID_RESPONSE。 */
+    char room_id[64];                           /**< 设备通话确认的非空房间号，以 NUL 结尾，其余为空串。 */
+} xiaotai_cloud_service_rtc_signal;
+
+/** 工作线程串行发送，沿用 rtc_send_command 的队列、超时、排空与错误约定。
+ * 旧命令入口和事件保留一个过渡版本，同一业务只消费一种事件。
+ * @param s 调用期间保持有效的会话。
+ * @param request 只借至返回，入队前复制。入会与发言关联号由服务映射，禁止直接编码。
+ * 仅已受理的请求消耗本代非零 request_id，竞争返回 BUSY 时可原样重试。
+ * @return XIAOTAI_OK 仅表示后端接受。room_id 在数组容量内无 NUL 终止符返回 INVALID_SIZE。
+ * 空指针、零代次、非法动作、重复使用已受理的非零 request_id 或其他字段错误返回 INVALID_ARG。
+ * 过期、未连接、连接类型与动作不匹配或房间阶段不符（未入会发送 SET_MIC 或 LEAVE_ROOM，
+ * 已入会再次发送 JOIN_ROOM）返回 INVALID_STATE。超时 TIMEOUT（交付未知），分配失败
+ * NO_MEM，能力缺失 NOT_SUPPORTED，其他发送失败 FAIL。
+ */
+xiaotai_err_t xiaotai_cloud_service_rtc_send(
+    xiaotai_cloud_service_session *s, const xiaotai_cloud_service_rtc_request *request);
 
 /* 本地回环诊断。demo_code 仅为固定演示值 482913，未取得时为 0，
  * 不可用于绑定。bind_reports 为上报尝试次数。requests 包含注入故障的

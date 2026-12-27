@@ -2,11 +2,40 @@
 # Host tests of the event-scheduling framework (depends only on the port).
 # framework_core is in core/identity/tests: its fixture boots the identity engine (L2) as the setting store.
 if(XIAOTAI_HOST_SANITIZE)
+    foreach(std IN ITEMS c11 c++17 c++20)
+        if(std STREQUAL "c11")
+            set(compiler ${CMAKE_C_COMPILER} -x c)
+        else()
+            set(compiler ${CMAKE_CXX_COMPILER} -x c++)
+        endif()
+        string(REPLACE "++" "pp" suffix "${std}")
+        add_test(NAME framework_event_abi_${suffix}
+            COMMAND ${compiler} -std=${std} -pedantic-errors -Wall -Wextra -Werror -fsyntax-only
+                "-I${XIAOTAI_ROOT}/common/framework/include" "-I${XIAOTAI_ROOT}/port/include"
+                "-I${XIAOTAI_ROOT}/port/host/include"
+                "-I${XIAOTAI_ROOT}/hal/include" "-I${XIAOTAI_ROOT}/net/include"
+                "-I${XIAOTAI_ROOT}/net/api/include" "-I${XIAOTAI_ROOT}/core/media/include"
+                "${CMAKE_CURRENT_SOURCE_DIR}/event_abi_contract.c")
+        set_tests_properties(framework_event_abi_${suffix} PROPERTIES LABELS xiaotai_framework TIMEOUT 30)
+    endforeach()
+
+    set(framework_call_modes_contract_flags -pedantic-errors -Wall -Wextra -Werror -fsyntax-only
+        "-I${XIAOTAI_ROOT}/common/framework/include" "-I${XIAOTAI_ROOT}/port/include"
+        "${CMAKE_CURRENT_SOURCE_DIR}/call_modes_contract_test.c")
+    add_test(NAME framework_call_modes_contract_c11
+             COMMAND ${CMAKE_C_COMPILER} -std=c11 ${framework_call_modes_contract_flags})
+    add_test(NAME framework_call_modes_contract_cpp17
+             COMMAND ${CMAKE_CXX_COMPILER} -std=c++17 -x c++ ${framework_call_modes_contract_flags})
+    add_test(NAME framework_call_modes_contract_cpp20
+             COMMAND ${CMAKE_CXX_COMPILER} -std=c++20 -x c++ ${framework_call_modes_contract_flags})
+    set_tests_properties(framework_call_modes_contract_c11 framework_call_modes_contract_cpp17
+                         framework_call_modes_contract_cpp20 PROPERTIES LABELS "xiaotai_framework" TIMEOUT 30)
+
     set(live_assembly_contract_flags -pedantic-errors -Wall -Wextra -Werror -fsyntax-only
         "-I${XIAOTAI_ROOT}/common/framework/include"
         "-I${XIAOTAI_ROOT}/port/include"
         "-I${XIAOTAI_ROOT}/port/host/include"
-        "${CMAKE_CURRENT_SOURCE_DIR}/../src/live_assembly_contract_test.c")
+        "${CMAKE_CURRENT_SOURCE_DIR}/live_assembly_contract_test.c")
     add_test(NAME framework_live_assembly_contract_c11
              COMMAND ${CMAKE_C_COMPILER} -std=c11 ${live_assembly_contract_flags})
     add_test(NAME framework_live_assembly_contract_cpp17
@@ -16,7 +45,7 @@ if(XIAOTAI_HOST_SANITIZE)
     # Compile ui_surface.h with ONLY common/framework/include (no port/, hal/, net/ or SDK paths).
     set(ui_surface_contract_flags -pedantic-errors -Wall -Wextra -Werror -fsyntax-only
         "-I${XIAOTAI_ROOT}/common/framework/include"
-        "${CMAKE_CURRENT_SOURCE_DIR}/../src/ui_surface_contract_test.c")
+        "${CMAKE_CURRENT_SOURCE_DIR}/ui_surface_contract_test.c")
     add_test(NAME framework_ui_surface_contract_c11
              COMMAND ${CMAKE_C_COMPILER} -std=c11 ${ui_surface_contract_flags})
     add_test(NAME framework_ui_surface_contract_cpp17
@@ -50,7 +79,7 @@ target_link_options(framework_owner_publication PRIVATE "LINKER:--wrap=xiaotai_t
     "LINKER:--wrap=xiaotai_signal_deinit")
 xiaotai_host_test(framework_tagged_queue SOURCES queue_tagged_test.c INCLUDE ../src LINK xiaotai_framework)
 target_link_options(framework_tagged_queue PRIVATE "LINKER:--wrap=xiaotai_queue_init"
-    "LINKER:--wrap=xiaotai_queue_send")
+    "LINKER:--wrap=xiaotai_queue_send" "LINKER:--wrap=xiaotai_delay_ms")
 xiaotai_host_test(framework_terminal_reserve SOURCES terminal_reserve_test.c LINK xiaotai_framework)
 target_link_options(framework_terminal_reserve PRIVATE "LINKER:--wrap=xiaotai_queue_send")
 xiaotai_host_test(framework_resource_lease SOURCES resource_lease_test.c LINK xiaotai_framework)
@@ -60,3 +89,4 @@ xiaotai_host_test(framework_live_options_c11 SOURCES live_options_test.c INCLUDE
 xiaotai_host_test(framework_live_options_cpp20 SOURCES live_options_test.cpp INCLUDE_ONLY xiaotai_framework)
 xiaotai_host_test(framework_live_accel SOURCES live_accel_test.c LINK xiaotai_framework pthread)
 target_link_options(framework_live_accel PRIVATE "LINKER:--wrap=xiaotai_framework_active")
+xiaotai_host_test(framework_event_catalog SOURCES event_catalog_test.c INCLUDE_ONLY xiaotai_framework)

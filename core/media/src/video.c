@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "pipeline.h"
-#include "xiaotai/live_assembly.h"
+#include "xiaotai/media_live.h"
 #include "xiaotai/mjpeg.h"
 #include "xiaotai/port/atomic.h"
 #include "xiaotai/port/log.h"
@@ -652,7 +652,10 @@ enum {
 
 xiaotai_media_status_t media_video_prepare(media_session_t *s)
 {
-    if (camera_terminal) return XIAOTAI_MEDIA_IO;
+    if (camera_terminal) {
+        XIAOTAI_LOGE("media", "video prepare rejected: camera_terminal=1");
+        return XIAOTAI_MEDIA_IO;
+    }
     const xiaotai_camera_t *c = s->camera = MEDIA_HAS_DEVICES ? xiaotai_hal_camera(0) : NULL;
     xiaotai_media_status_t status = select_video(c, s->cfg.video, &s->mode, &s->ops);
     if (status) return status;
@@ -709,12 +712,13 @@ typedef struct {
     uint64_t generation;
     unsigned retries;
     bool close_due;
+    bool release_failed;
 } capture_run_t;
 
 static bool can_reopen_locked(const media_session_t *s, const capture_run_t *run)
 {
     const media_lane_t *lane = &s->lanes[XIAOTAI_FRAME_VIDEO];
-    return s->phase == RUNNING && s->generation == run->generation &&
+    return s->phase == RUNNING && !s->video_off && s->generation == run->generation &&
            !lane->ready && !lane->busy && !lane->copying;
 }
 
@@ -743,11 +747,15 @@ static bool reopen_locked(media_session_t *s, capture_run_t *run, xiaotai_err_t 
         media_lock();
         if (err == XIAOTAI_ERR_INVALID_STATE) {
             camera_terminal = true;
+            media_unlock();
+            XIAOTAI_LOGE("media", "camera marked terminal on reopen: retries=%u err=%d camera_terminal=1",
+                         run->retries, (int)err);
+            media_lock();
             break;
         }
         if (!err) return can_reopen_locked(s, run);
     }
-    if (s->phase == RUNNING) {
+    if (s->phase == RUNNING && !s->video_off) {
         media_unlock();
         XIAOTAI_LOGE("media", "camera uplink stopped: retries=%u err=%d", run->retries, (int)err);
         media_lock();
@@ -772,7 +780,7 @@ static void stream(media_session_t *s, capture_run_t *run)
     uint64_t last_key_req_us = 0;
     xiaotai_err_t capture_error = XIAOTAI_OK;
     s->key = true;
-    while (s->phase == RUNNING) {
+    while (s->phase == RUNNING && !s->video_off) {
         if (capture_error) {
             if (!reopen_locked(s, run, capture_error)) break;
             capture_error = XIAOTAI_OK;
@@ -836,7 +844,7 @@ static void stream(media_session_t *s, capture_run_t *run)
         d->raw_height = raw.height;
         d->raw_bytes = raw.size > UINT32_MAX ? UINT32_MAX : (uint32_t)raw.size;
         d->raw_wait_us = wait;
-        bool running = s->phase == RUNNING;
+        bool running = s->phase == RUNNING && !s->video_off;
         bool force = false;
         if (running && !throttled) {
             force = s->key;
@@ -847,7 +855,10 @@ static void stream(media_session_t *s, capture_run_t *run)
             capture_error = c->release(c->self, &raw);
             if (capture_error) media_fault(s);
             media_lock();
-            if (!running) break;
+            if (!running || s->phase != RUNNING || s->video_off) {
+                if (capture_error != XIAOTAI_OK) run->release_failed = true;
+                break;
+            }
             continue;
         }
         if (native_h264 && force) wait_keyframe = true;
@@ -884,10 +895,10 @@ static void stream(media_session_t *s, capture_run_t *run)
         media_lock();
         if (loan) d->encode_us = duration;
         if (!good) media_add(&d->video_drops, 1);
-        if (good && s->phase == RUNNING) {
+        if (good && s->phase == RUNNING && !s->video_off) {
             lane->frame = packet;
             lane->ready = true;
-            while ((lane->ready && s->phase == RUNNING) || lane->busy) {
+            while ((lane->ready && s->phase == RUNNING && !s->video_off) || lane->busy) {
                 media_pause_locked();
             }
             lane->ready = false;
@@ -905,6 +916,7 @@ static void stream(media_session_t *s, capture_run_t *run)
         }
         media_lock();
         if (failed || (!good && !awaiting_key)) s->key = true;
+        if ((capture_error || failed) && (s->phase != RUNNING || s->video_off)) run->release_failed = true;
     }
 }
 
@@ -924,18 +936,43 @@ void media_camera_task(void *arg)
     bool power = !err;
     if (power) {
         err = c->open(c->self, &s->mode);
-        if (err == XIAOTAI_ERR_INVALID_STATE) camera_terminal = true;
+        if (err == XIAOTAI_ERR_INVALID_STATE) {
+            camera_terminal = true;
+            XIAOTAI_LOGE("media", "camera marked terminal on open: err=%d %ux%u fmt=%u camera_terminal=1",
+                         (int)err, (unsigned)s->mode.width, (unsigned)s->mode.height,
+                         (unsigned)s->mode.format);
+        } else if (err != XIAOTAI_OK) {
+            XIAOTAI_LOGE("media", "camera open failed: err=%d %ux%u fmt=%u camera_terminal=%u",
+                         (int)err, (unsigned)s->mode.width, (unsigned)s->mode.height,
+                         (unsigned)s->mode.format, (unsigned)camera_terminal);
+        }
     }
     media_lock();
+    s->camera_worker = true;
     s->video_status = media_error(err);
     s->video_starting = false;
     while (s->phase == STARTING) media_pause_locked();
     capture_run_t run = {.generation = s->generation, .close_due = power};
     if (!err) stream(s, &run);
     media_unlock();
+    bool teardown_err = run.release_failed;
     if (power) {
-        if (run.close_due && c->close(c->self)) media_fault(s);
-        if (c->set_power(c->self, false)) media_fault(s);
+        if (run.close_due) {
+            const xiaotai_err_t close_err = c->close(c->self);
+            if (close_err) {
+                XIAOTAI_LOGE("media", "camera close failed: err=%d", (int)close_err);
+                teardown_err = true;
+                media_fault(s);
+            }
+        }
+        if (c->set_power(c->self, false)) {
+            teardown_err = true;
+            media_fault(s);
+        }
     }
+    media_lock();
+    if (teardown_err) s->inputs_io = true;
+    s->camera_worker = false;
+    media_unlock();
     media_finished(s);
 }

@@ -8,6 +8,7 @@ import io
 from importlib.util import find_spec
 import json
 import math
+import os
 from pathlib import Path
 import re
 import shutil
@@ -58,6 +59,107 @@ def quiet_main(argv):
     with contextlib.redirect_stdout(io.StringIO()) as out:
         code = gen.main(argv)
     return code, out.getvalue()
+
+
+class UiRoutingTests(unittest.TestCase):
+    def build_companion_fixture(self, fixture, tmp, compile_sources):
+        configure = ["cmake", "-S", fixture, "-B", tmp]
+        # Keep explicit toolchain choices. On Windows prefer Ninja + clang
+        # when installed, otherwise let CMake discover Visual Studio.
+        if not os.getenv("CC") and not os.getenv("CMAKE_GENERATOR"):
+            if os.name == "nt":
+                if shutil.which("ninja") and (cc := shutil.which("clang")):
+                    configure.extend(["-G", "Ninja", f"-DCMAKE_C_COMPILER={cc}"])
+            elif cc := shutil.which("cc") or shutil.which("gcc") or shutil.which("clang"):
+                configure.append(f"-DCMAKE_C_COMPILER={cc}")
+        commands = [configure]
+        if compile_sources:
+            commands.append(["cmake", "--build", tmp, "--verbose"])
+        for command in commands:
+            result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                    encoding="utf-8", errors="replace")
+            self.assertEqual(result.returncode, 0, f"{command!r}\n{result.stdout}")
+
+    def test_companion_optional_sources_follow_resolved_product(self):
+        component = REPO / "app/companion_ui/CMakeLists.txt"
+        camera_less = REPO / "boards/waveshare/esp32-c6-touch-amoled-1-8-v2/board.json"
+        full = ["room", "live_view", "wechat", "video_call"]
+        for board, features in ((SZPI_BOARD, []), (SZPI_BOARD, ["room"]), (SZPI_BOARD, ["live_view"]),
+                                (SZPI_BOARD, full), (camera_less, full)):
+            expected = ["room", "wechat"] if board == camera_less else features
+            with self.subTest(board=board, features=features), tempfile.TemporaryDirectory() as tmp:
+                data = gen.read_json(P4_PRODUCT)
+                data["optional_features"] = features
+                with mock.patch.object(gen, "read_json", side_effect=[gen.read_json(board), data]):
+                    config = gen.render(REPO, board, P4_PRODUCT)[gen.CMAKE_NAME].decode()
+                self.assertIn('set(XIAOTAI_UI_STACK "lvgl")', config)
+                generated = Path(tmp) / "generated"
+                generated.mkdir()
+                (generated / gen.CMAKE_NAME).write_text(config)
+                fixture = component.parent / "tests/feature_build"
+                self.build_companion_fixture(fixture, tmp, not features)
+                sources = [Path(name).name for name in (Path(tmp) / "sources.txt").read_text().split(";")]
+                definitions = (Path(tmp) / "definitions.txt").read_text().split(";")
+                for key in ("room", "live_view", "wechat", "video_call"):
+                    self.assertIn(f"COMP_HAS_{key.upper()}={int(key in expected)}", definitions)
+                self.assertIn("companion_pages_comms.c", sources)
+                for feature in ("room", "live_view"):
+                    self.assertEqual(f"companion_pages_{feature}.c" in sources, feature in expected)
+
+    def test_capabilities_drive_stack_and_resolved_feature_flags(self):
+        for board, stack, video in (
+            (SZPI_BOARD, "lvgl", 1), (P4_BOARD, "lvgl", 1),
+            (REPO / "boards/m5stack/cores3-lite/board.json", "lvgl", 1),
+            (REPO / "boards/waveshare/esp32p4-touch-lcd-43c/board.json", "lvgl", 1),
+            (REPO / "boards/waveshare/esp32-c6-touch-amoled-1-8-v2/board.json", "lvgl", 0),
+            (C3_BOARD, "status", 0), (MOSAICO_BOARD, "status", 0),
+        ):
+            with self.subTest(board=board):
+                files = gen.render(REPO, board, P4_PRODUCT)
+                cmake = files[gen.CMAKE_NAME].decode()
+                header = files[gen.HEADER_NAME].decode()
+                for key, expected in (("UI_STACK", f'"{stack}"'), ("FEATURE_VIDEO_CALL", video),
+                                      ("FEATURE_AI_TALK", 1), ("FEATURE_CALL", 1)):
+                    self.assertIn(f"set(XIAOTAI_{key} {expected})", cmake)
+                    self.assertRegex(header, rf"(?m)^#define XIAOTAI_{key}\s+{expected}$")
+
+    def test_product_can_disable_full_ui_on_the_same_display(self):
+        # Keep the live project path. External product paths select the standalone home.
+        for content, features, stack in (("full", ["call", "ai_talk"], "lvgl"),
+                                         ("status", ["call", "ai_talk"], "status"),
+                                         ("full", ["call"], "status")):
+            data = gen.read_json(P4_PRODUCT)
+            data["interaction"]["display_content"] = content
+            data["required_features"] = features
+            with mock.patch.object(gen, "read_json", side_effect=[gen.read_json(SZPI_BOARD), data]):
+                cmake = gen.render(REPO, SZPI_BOARD, P4_PRODUCT)[gen.CMAKE_NAME].decode()
+            self.assertIn(f'set(XIAOTAI_UI_STACK "{stack}")', cmake)
+            self.assertIn(f"set(XIAOTAI_FEATURE_AI_TALK {int('ai_talk' in features)})", cmake)
+
+
+class BuilderOutputTests(unittest.TestCase):
+    def test_redirected_output_preserves_unicode_paths(self):
+        # GBK can represent Chinese, but not every valid Windows filename.
+        with tempfile.TemporaryDirectory() as tmp:
+            for encoding in ("gbk", "cp1252"):
+                path = Path(tmp) / encoding / "工程 \u2713"
+                path.mkdir(parents=True)
+                product = path / "product.json"
+                shutil.copyfile(P4_PRODUCT, product)
+                pair = ["--board", C3_BOARD, "--product", product]
+                env = dict(os.environ, PYTHONIOENCODING=encoding, XIAOTAI_BUILD_PROFILE="dev")
+                for script, args, out in (
+                    ("build.py", ["--board", "xmini-c3-v3", "--dry-run", "--tirtc-dir="], path / "dry"),
+                    ("build_3_0.py", [*pair, "--generate-only", "--tirtc-dir="], path / "stage"),
+                    ("generate_3_0_config.py", pair, path / "generated"),
+                ):
+                    with self.subTest(encoding=encoding, script=script):
+                        result = subprocess.run([sys.executable, REPO / "tools" / script, *args, "--out", out],
+                                                cwd=REPO, env=env, capture_output=True)
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        self.assertIn(path.name, result.stdout.decode("utf-8"))
+                        self.assertNotIn("Traceback", result.stderr.decode("utf-8"))
+                self.assertFalse((path / "dry").exists())
 
 
 class BoardCapabilityTests(unittest.TestCase):
@@ -693,7 +795,7 @@ class WiringTests(unittest.TestCase):
         self.assertEqual(both["flash_bytes"], room["flash_bytes"] + ai["flash_bytes"] - base["flash_bytes"])
 
     def test_call_notification_stacks_on_internal_ram_targets(self):
-        header = (REPO / "core/desk/src/live_session_internal.h").read_text(encoding="utf-8")
+        header = (REPO / "core/live/src/live_session_internal.h").read_text(encoding="utf-8")
         stack = int(re.search(r"^#define LIVE_AI_IO_STACK_BYTES\s+(\d+)U", header, re.M)[1])
         for path in (REPO / "boards/xmini/c3-v3/board.json",
                      REPO / "boards/waveshare/esp32-c6-touch-amoled-1-8-v2/board.json", P4_BOARD):
@@ -739,6 +841,7 @@ class WiringTests(unittest.TestCase):
         custom.write_text(json.dumps(product))
         gen.validate(REPO, external, custom)
         files = gen.render(REPO, external, custom)
+        self.assertIn(b'set(XIAOTAI_UI_STACK "none")', files[gen.CMAKE_NAME])
         self.assertEqual(json.loads(files["budget.json"])["total"]["ram_bytes"], 249088)
         self.assertNotIn(b"xiaotai_display_st7796_create", files["xiaotai_board_gen.c"])
 
@@ -865,6 +968,7 @@ class WiringTests(unittest.TestCase):
         for selected in (P4_PRODUCT, REPO / "products/doorbell/product.json", headless):
             with self.subTest(product=selected):
                 code = gen.render(REPO, path, selected)["xiaotai_board_gen.c"].decode()
+                self.assertIn("const xiaotai_chip_query_t xiaotai_output_query = xiaotai_chip_query;", code)
                 self.assertNotIn("es8311", code)
                 for token in ("xiaotai_audio_aw88298_create(&audio, &s_audio_input, &s_audio_output)",
                               "xiaotai_audio_aw88298_report(s_audio_input,", ".amp_gain_db = 15,",
@@ -948,7 +1052,7 @@ class WiringTests(unittest.TestCase):
         code, text = run(self.board)
         made = list(temporary.iterdir())
         self.assertEqual((code, len(made)), (0, 1), text)
-        self.assertIn(f"Output: {made[0]}", text)
+        self.assertIn(f"Output: {Path(made[0]).resolve()}", text.splitlines())
         self.assertTrue((made[0] / "project/generated/xiaotai_board_gen.c").is_file())
         self.board["resources"]["flash_bytes"] = 128 * 1024 * 1024
         code, text = run(self.board, "--out", str(root / "largest"))
@@ -1343,11 +1447,18 @@ class WiringTests(unittest.TestCase):
         for name, extra, selected in (("env", [], root), ("cli", ["--tirtc-dir", str(root / "tools")], root / "tools")):
             argv = ["build_3_0.py", "--board", str(P4_BOARD), "--product", str(P4_PRODUCT),
                     "--out", str(root / name), *extra]
+            # This dispatch mock emits no IDF files. Check the handoff here;
+            # test_p4_tirtc_stack exercises the receipt on staged IDF outputs.
             with mock.patch.dict(build.os.environ, env), mock.patch.object(sys, "argv", argv), \
+                    mock.patch.object(build, "write_receipt") as receipt, \
                     mock.patch.object(build.subprocess, "call", return_value=0) as call:
                 self.assertEqual(build.main(), 0)
                 self.assertIn("-DXIAOTAI_TIRTC_DIR=" + selected.resolve().as_posix(), call.call_args.args[0])
                 self.assertNotIn("XIAOTAI_TIRTC_DIR", call.call_args.kwargs["env"])
+                if (REPO / ".git").exists():
+                    receipt.assert_called_once()
+                    self.assertEqual(receipt.call_args.args[1], (root / name).resolve())
+                    self.assertEqual(receipt.call_args.args[2]["chip"], "esp32p4")
 
     def test_c3_preserves_module_probes_and_key_filter(self):
         path = REPO / "boards/xmini/c3-v3/board.json"
@@ -1526,6 +1637,9 @@ class RepositoryTargets(unittest.TestCase):
         self.assertIn('"\\344\\271\\220\\351\\221\\253 ESP-Mosaico"', header)
         self.assertIn('#define XIAOTAI_BOARD_TITLE            "Espressif S31"', header)
         self.assertIn("XIAOTAI_PRODUCT_NEEDS_MASK     0x0000023Du", header)
+        code = files["xiaotai_board_gen.c"].decode()
+        self.assertLess(code.index("const xiaotai_chip_query_t xiaotai_output_query = xiaotai_chip_query;"),
+                        code.index("xiaotai_board_hook_init(s_i2c)"))
         cmake = files[gen.CMAKE_NAME].decode("ascii")
         self.assertNotIn("xiaotai_hal_camera", cmake)
         self.assertNotIn("xiaotai_hal_hosted", cmake)
@@ -2274,6 +2388,16 @@ class P4DsiTouchAdcAndKeysTests(unittest.TestCase):
                     with self.assertRaisesRegex(gen.ConfigError, "buttons"):
                         gen.render(REPO, path, P4_PRODUCT)
 
+    def test_portable_codec_defaults_preserve_tdm_routing(self):
+        wiring = self.board["wiring"]
+        del wiring["devices"]["audio"]["address"]
+        del wiring["buses"]["i2s"]["mclk_multiple"]
+        code = gen.render(REPO, self.manifest(), P4_PRODUCT)["xiaotai_board_gen.c"].decode()
+        config = code.split("const xiaotai_audio_es8311_config_t audio = {", 1)[1].split("};", 1)[0]
+        for field in (".address = 24,", ".mclk_multiple = 256,", ".rate_hz = 16000,",
+                      ".adc_addresses = {64, 65, 66, 67},", ".mic_slot = 2,", ".reference_slot = 1,"):
+            self.assertIn(field, config)
+
     def test_pr328_invalid_p4_dsi_gt911_es7210_rejected(self):
         cases = (
             ("rev_lt3_400mhz", lambda b: b["wiring"]["p4"].update(revision_min=100, cpu_mhz=400)),
@@ -2285,6 +2409,9 @@ class P4DsiTouchAdcAndKeysTests(unittest.TestCase):
             ("gt911_irq_no_int", lambda b: b["wiring"]["devices"]["touch"].update(polling=False)),
             ("es7210_same_slot", lambda b: b["wiring"]["devices"]["adc"].update(reference_slot=2)),
             ("es7210_mix_legacy", lambda b: b["wiring"]["devices"]["audio"].update(adc_address=0x40)),
+            ("codec_mclk", lambda b: b["wiring"]["buses"]["i2s"].update(mclk_multiple=384)),
+            ("codec_address", lambda b: b["wiring"]["devices"]["audio"].update(address=0x1a)),
+            ("codec_speed", lambda b: b["wiring"]["devices"]["audio"].update(i2c_hz=500000)),
             ("es7210_bad_addr", lambda b: b["wiring"]["devices"]["adc"].update(addresses=[0x44])),
             ("st7701_bl_hz_no_pin", lambda b: b["wiring"]["devices"]["display"].update(backlight_pin=-1)),
             ("sdio_bad_polarity", lambda b: b["wiring"]["buses"]["sdio"].update(reset_active_level="up")),
@@ -2432,9 +2559,9 @@ int main(void) {{
         subprocess.run([
             *compiler, "-std=c11", "-Wall", "-Wextra", "-Werror",
             "-DXIAOTAI_HAL_LIVE_TEST=1",
-            "-Ihal/include", "-Ihal/drivers/include", "-Ihal/drivers/camera/include",
+            "-Ihal/include", "-Ihal/drivers/include", "-Ihal/drivers/assembly", "-Ihal/drivers/camera/include",
             "-Ihal/drivers/hosted/include", "-Iport/include", "-Iport/host/include",
-            "-Icommon/framework/include",
+            "-Icommon/framework/include", "-Iport/esp-idf/include", "hal/drivers/tests/pcm/board_stub.c",
             str(gen_c), str(harness_c), "hal/src/hal.c", "hal/src/video_decoder.c", "hal/src/live_display.c",
             "-o", str(exe),
         ], cwd=REPO, check=True)

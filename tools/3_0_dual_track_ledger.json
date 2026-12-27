@@ -1,0 +1,234 @@
+[
+  {
+    "id": "live-accel",
+    "name": "装配头加速注册桥",
+    "layer": "framework",
+    "markers": {
+      "common/framework/src/live_accel.c": "xiaotai_live_accel_get"
+    },
+    "introduced_for": "装配端与界面共享可选加速绑定",
+    "owner_issue": 732,
+    "remove_when": "专用契约接管注册和读取且旧装配入口无调用方",
+    "status": "active"
+  },
+  {
+    "id": "wifi-v1",
+    "name": "旧 Wi-Fi 记录只读导入",
+    "layer": "net",
+    "markers": {
+      "net/src/store.c": "credentials_v1"
+    },
+    "introduced_for": "升级时读取旧版定长记录",
+    "owner_issue": 732,
+    "remove_when": "支持的升级起点均已迁出 v1 且断电恢复回放通过",
+    "status": "active"
+  },
+  {
+    "id": "identity-import",
+    "name": "旧身份存储装配",
+    "layer": "core",
+    "markers": {
+      "core/cloud/assembly/live_start.c": "k_legacy_identity"
+    },
+    "introduced_for": "升级保留原设备身份",
+    "owner_issue": 732,
+    "remove_when": "所有目标完成身份迁移并验证重启后绑定不变",
+    "status": "active"
+  },
+  {
+    "id": "linux-storage",
+    "name": "旧存储目录映射",
+    "layer": "port",
+    "markers": {
+      "port/linux/rv1106/legacy_store.c": "xt_linux_map_legacy_storage"
+    },
+    "introduced_for": "保留旧系统部署的数据位置",
+    "owner_issue": 732,
+    "remove_when": "全部支持的旧目录已迁移并通过升级回放",
+    "status": "active"
+  },
+  {
+    "id": "startup",
+    "name": "旧启动入口",
+    "layer": "core",
+    "markers": {
+      "core/cloud/assembly/live_start.c": "xiaotai_esp_app_start"
+    },
+    "introduced_for": "兼容原有启动装配",
+    "owner_issue": 732,
+    "remove_when": "所有启动方改用 xiaotai_app_start",
+    "status": "active"
+  },
+  {
+    "id": "first-contact",
+    "name": "首联系人拨号回退",
+    "layer": "core",
+    "markers": {
+      "core/live/src/call_dial.c": "use_legacy_contact",
+      "core/live/src/live_business.c": "legacy_first",
+      "core/live/src/live_session_ai.c": "can_legacy",
+      "core/live/src/live_session_observe.c": "legacy_first"
+    },
+    "introduced_for": "兼容未提供不透明引用的联系人",
+    "owner_issue": 732,
+    "remove_when": "所有来源均提供可拨号引用并通过首联系人回放",
+    "status": "active"
+  },
+  {
+    "id": "net-snapshot",
+    "name": "旧网络快照回调",
+    "layer": "core",
+    "markers": {
+      "core/live/src/live_business.c": "legacy_fn"
+    },
+    "introduced_for": "兼容旧装配快照读取",
+    "owner_issue": 732,
+    "remove_when": "全部装配方改用新快照接口",
+    "status": "active"
+  },
+  {
+    "id": "pump",
+    "name": "旧媒体泵回调",
+    "layer": "core",
+    "markers": {
+      "core/live/src/session_drain.c": "legacy_start"
+    },
+    "introduced_for": "未安装新控制口时沿用装配回调",
+    "owner_issue": 732,
+    "remove_when": "启停均由新控制口接管且会话收尾回放通过",
+    "status": "active"
+  },
+  {
+    "id": "display-touch",
+    "name": "屏驱动触摸采样",
+    "layer": "hal",
+    "markers": {
+      "hal/src/live_display.c": "legacy_touch_sampler_task"
+    },
+    "introduced_for": "无独立触摸部件时沿用屏读取接口",
+    "owner_issue": 732,
+    "remove_when": "全部触摸板切换独立采样并验证坐标旋转",
+    "status": "active"
+  },
+  {
+    "id": "key-default",
+    "name": "未声明按键的即时分发",
+    "layer": "app",
+    "markers": {
+      "app/status_panel/src/live_screen.c": "dispatch_main_key(screen, keys, acted)"
+    },
+    "introduced_for": "保留零初始化调用方的按键行为",
+    "owner_issue": 732,
+    "remove_when": "所有调用方显式声明按键并通过手势回放",
+    "status": "active"
+  },
+  {
+    "id": "at-restart",
+    "name": "旧直接重启策略",
+    "layer": "common",
+    "markers": {
+      "common/at/src/at_guarded_restart.c": "restart_direct_when_running"
+    },
+    "introduced_for": "兼容运行中直接重启配置",
+    "owner_issue": 732,
+    "remove_when": "普通重启全部交给框架且旧配置无调用方",
+    "status": "active"
+  },
+  {
+    "id": "ai-intent",
+    "name": "旧呼叫意图解析",
+    "layer": "net",
+    "markers": {
+      "net/api/src/cloud_ai_wire.c": "legacy_call"
+    },
+    "introduced_for": "兼容旧方法名",
+    "owner_issue": 732,
+    "remove_when": "服务端停止下发旧呼叫方法且历史消息退出回放窗口",
+    "status": "active"
+  },
+  {
+    "id": "room-assignment",
+    "name": "房间分配推断",
+    "layer": "net",
+    "markers": {
+      "net/api/src/cloud_requests.c": "want_assigned = i >= 0"
+    },
+    "introduced_for": "旧响应省略目标状态",
+    "owner_issue": 732,
+    "remove_when": "所有响应显式提供目标状态并通过退房回放",
+    "status": "active"
+  },
+  {
+    "id": "call-alias",
+    "name": "呼叫标识别名",
+    "layer": "net",
+    "markers": {
+      "net/api/src/cloud_requests.c": "if (!native_id) optional_field"
+    },
+    "introduced_for": "旧信令缺少原生标识",
+    "owner_issue": 732,
+    "remove_when": "信令统一原生标识且重复事件回放通过",
+    "status": "active"
+  },
+  {
+    "id": "result-zero",
+    "name": "旧业务返回码",
+    "layer": "net",
+    "markers": {
+      "net/api/src/cloud_requests.c": "r->has_code && r->code == 0"
+    },
+    "introduced_for": "旧业务接口用数值零表示成功",
+    "owner_issue": 732,
+    "remove_when": "全部业务端点统一成功码并通过响应回放",
+    "status": "active"
+  },
+  {
+    "id": "board-project",
+    "name": "旧板工程白名单",
+    "layer": "tools",
+    "markers": {
+      "tools/firmware/board_registry.py": "LEGACY_BOARDS"
+    },
+    "introduced_for": "支持旧清单的独立工程",
+    "owner_issue": 732,
+    "remove_when": "白名单清空且旧板已迁至通用工程",
+    "status": "active"
+  },
+  {
+    "id": "config-targets",
+    "name": "旧配置生成格式",
+    "layer": "tools",
+    "markers": {
+      "tools/generate_3_0_config.py": "LEGACY_TARGETS"
+    },
+    "introduced_for": "原清单组合保留已入库的生成格式",
+    "owner_issue": 732,
+    "remove_when": "原目标均完成新格式迁移并通过生成一致性检查",
+    "status": "active"
+  },
+  {
+    "id": "migration-config",
+    "name": "旧存储配置生成",
+    "layer": "tools",
+    "markers": {
+      "tools/generate_3_0_config.py": "legacy_storage_lines",
+      "tools/firmware/board_registry.py": "_validate_legacy_storage"
+    },
+    "introduced_for": "为升级目标生成旧存储配置",
+    "owner_issue": 732,
+    "remove_when": "所有板移除旧存储迁移选项",
+    "status": "active"
+  },
+  {
+    "id": "download-index",
+    "name": "旧下载索引映射",
+    "layer": "tools",
+    "markers": {
+      "tools/firmware/download_index.py": "_legacy_row_key"
+    },
+    "introduced_for": "保留历史发布的变体映射",
+    "owner_issue": 732,
+    "remove_when": "历史发布均具备统一索引元数据并核验链接",
+    "status": "active"
+  }
+]

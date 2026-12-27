@@ -178,6 +178,16 @@ static void opt_in_failures(void)
     (void)xiaotai_rtc_tirtc(NULL);
 }
 
+#if XIAOTAI_DEVICE_PLAYOUT
+#define JITTER_LOG "jitter:0"
+#define JITTER_ARG 0
+#define JITTER_STATUS XIAOTAI_RTC_TIRTC_JITTER_UNKNOWN
+#else
+#define JITTER_LOG "jitter:1"
+#define JITTER_ARG 1
+#define JITTER_STATUS XIAOTAI_RTC_TIRTC_JITTER_ON
+#endif
+
 static void start_order(void)
 {
     const xiaotai_rtc_tirtc_config_t config = {.wake = wake};
@@ -203,8 +213,8 @@ static void start_order(void)
     CHECK(strcmp(fake_tirtc.log, "log:cb log:level opt:links init opt:endpoint opt:secret start") == 0);
     CHECK(fake_tirtc.jitter_arg == 0 && st.jitter == XIAOTAI_RTC_TIRTC_JITTER_ABSENT && st.jitter_detail == 0);
 #else
-    CHECK(strcmp(fake_tirtc.log, "log:cb log:level opt:links init jitter:1 opt:endpoint opt:secret start") == 0);
-    CHECK(fake_tirtc.jitter_arg == 1 && st.jitter == XIAOTAI_RTC_TIRTC_JITTER_ON && st.jitter_detail == 0);
+    CHECK(strcmp(fake_tirtc.log, "log:cb log:level opt:links init " JITTER_LOG " opt:endpoint opt:secret start") == 0);
+    CHECK(fake_tirtc.jitter_arg == JITTER_ARG && st.jitter == JITTER_STATUS && st.jitter_detail == 0);
 #endif
     CHECK(fake_tirtc.log_cb != NULL && fake_tirtc.log_cb_calls == 1U && fake_tirtc.log_level_calls == 1U);
     CHECK(fake_tirtc.log_level >= 1 && fake_tirtc.log_level <= 4);
@@ -400,7 +410,7 @@ static void failures_and_once_only(void)
     fake_tirtc.log[0] = 0;
     fake_tirtc.jitter_result = TIRTC_E_INTERNAL_ERROR; /* the call is there and fails: not started */
     CHECK(xiaotai_rtc_session_start(&s_session, &options) == XIAOTAI_FAIL && fake_tirtc.uninits == 2);
-    CHECK(strcmp(fake_tirtc.log, "log:cb log:level opt:links init jitter:1 uninit") == 0);
+    CHECK(strcmp(fake_tirtc.log, "log:cb log:level opt:links init " JITTER_LOG " uninit") == 0);
     xiaotai_rtc_tirtc_stats(&st);
     CHECK(!st.inited && !st.started && st.jitter == XIAOTAI_RTC_TIRTC_JITTER_FAILED &&
           st.jitter_detail == TIRTC_E_INTERNAL_ERROR);
@@ -448,13 +458,18 @@ static void jitter_policy_and_probe(void)
     /* Required but absent: refused before TiRtcStart(), nothing left running. */
     const xiaotai_rtc_tirtc_config_t strict = {.require_jitter_buffer = true};
     fresh(&strict);
+#if XIAOTAI_DEVICE_PLAYOUT
+    started();
+    stopped();
+#else
     CHECK(xiaotai_rtc_session_start(&s_session, &options) == XIAOTAI_ERR_NOT_SUPPORTED);
     CHECK(strcmp(fake_tirtc.log, "log:cb log:level opt:links init uninit") == 0);
     xiaotai_rtc_tirtc_stats_t st;
     xiaotai_rtc_tirtc_stats(&st);
     CHECK(!st.inited && !st.started && st.jitter == XIAOTAI_RTC_TIRTC_JITTER_ABSENT && st.jitter_detail == 0);
+#endif
 #else
-    CHECK(strcmp(fake_tirtc.log, "log:cb log:level init jitter:1 uninit") == 0 && probe.jitter == XIAOTAI_RTC_TIRTC_JITTER_ON &&
+    CHECK(strcmp(fake_tirtc.log, "log:cb log:level init " JITTER_LOG " uninit") == 0 && probe.jitter == JITTER_STATUS &&
           probe.jitter_detail == 0);
     const xiaotai_rtc_tirtc_config_t strict = {.require_jitter_buffer = true};
     fresh(&strict);
@@ -667,11 +682,10 @@ static void live_view(void)
           fake_tirtc.subscribe_stream == 10 && fake_tirtc.subscribe_on == 1);
     xiaotai_rtc_tirtc_stats_t st0, st1;
     xiaotai_rtc_tirtc_stats(&st0);
-    CHECK(b.ops->subscribe_video && b.ops->reject_service);
+    CHECK(b.ops->subscribe_video && !b.ops->reject_service);
     CHECK(!b.ops->subscribe_video(b.self, s_view.conn, 11, true, &detail));
     CHECK(subscriptions == 1 && !fake_tirtc.cbs->on_subscribe_video(CONN(0x51), 11));
     CHECK(subscriptions == 1 && xiaotai_rtc_tirtc_poll() == 1 && subscriptions == 2);
-    CHECK(!b.ops->reject_service(b.self, "{}", "private", 1, &detail));
     uint8_t large[1025] = {42};
     large[1023] = 19;
     TIRTCFRAMEINFO picture = {.media = TIRTC_VIDEO_H264, .length = 1024};
@@ -1653,10 +1667,7 @@ static void full_duplex_media(void)
     ++queued_bytes;
     CHECK(b.ops->send(b.self, 77, &video, jpeg, sizeof jpeg, &detail) == XIAOTAI_ERR_BUSY);
     queued_bytes = 0;
-    CHECK(b.ops->reject_service && b.ops->reject_service(b.self, "{}", "private", 1, &detail) == XIAOTAI_OK);
-    CHECK(b.ops->reject_service(b.self, "{}", "", 1, &detail) == XIAOTAI_ERR_INVALID_ARG);
-    fake_tirtc.service_result = 403;
-    CHECK(b.ops->reject_service(b.self, "{}", "private", 1, &detail) == XIAOTAI_FAIL);
+    CHECK(!b.ops->reject_service);
     CHECK(b.ops->subscribe_video(b.self, 77, 11, true, &detail) == XIAOTAI_OK);
     CHECK(b.ops->subscribe_video(b.self, 77, 11, false, &detail) == XIAOTAI_OK);
     CHECK(fake_tirtc.cbs->on_subscribe_video(CONN(77), 11) == 0);
@@ -1705,15 +1716,12 @@ static void full_duplex_media(void)
         fake_tirtc.cbs->on_request_key_frame(CONN(77), 11);
     fake_tirtc.stop_result = TIRTC_E_BUSY;
     CHECK(b.ops->stop(b.self, &detail) == XIAOTAI_ERR_BUSY);
-    fake_tirtc.stop_result = fake_tirtc.service_result = 0;
-    CHECK(b.ops->reject_service(b.self, "{}", "private", 1, &detail) == XIAOTAI_OK);
+    fake_tirtc.stop_result = 0;
     CHECK(b.ops->stop(b.self, &detail) == XIAOTAI_OK);
-    CHECK(b.ops->reject_service(b.self, "{}", "private", 1, &detail) == XIAOTAI_ERR_INVALID_STATE);
     fake_tirtc.cbs->on_event(TIRTC_EVENT_SYS_STOPPED, NULL, 0);
     CHECK(b.ops->poll(b.self) == XIAOTAI_RTC_TIRTC_QUEUE + 1U);
     CHECK(received == 2 * BULK_SLOTS + BURST);
     CHECK(fake_tirtc.cbs->on_subscribe_video(CONN(77), 11) == TIRTC_E_BUSY);
-    CHECK(b.ops->reject_service(b.self, "{}", "private", 1, &detail) == XIAOTAI_ERR_INVALID_STATE);
     fake_tirtc.cbs->on_video(CONN(77), &fi, jpeg);
     CHECK(!b.ops->poll(b.self));
     b.ops->uninit(b.self);

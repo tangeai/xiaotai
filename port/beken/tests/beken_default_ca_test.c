@@ -47,7 +47,7 @@
 const xiaotai_i2c_ops_t bus_i2c = {0};
 const xiaotai_spi_ops_t bus_spi = {0};
 const xiaotai_gpio_ops_t bus_gpio = {0};
-const xiaotai_pwm_ops_t bus_pwm = {0};
+const xiaotai_pwm_config_ops_t bus_pwm = {0};
 const xiaotai_stream_ops_t bk_pcm_ops = {0};
 const xiaotai_stream_ops_t bk_display_ops = {0};
 const xiaotai_stream_ops_t bk_camera_ops = {0};
@@ -219,6 +219,8 @@ int mbedtls_ssl_write(mbedtls_ssl_context *ssl, const unsigned char *buf, size_t
 {
     return ssl->f_send(ssl->bio_ctx, buf, len);
 }
+size_t mbedtls_ssl_get_bytes_avail(const mbedtls_ssl_context *ssl) { (void)ssl; return 0U; }
+int mbedtls_ssl_check_pending(const mbedtls_ssl_context *ssl) { (void)ssl; return 0; }
 int mbedtls_ssl_close_notify(mbedtls_ssl_context *ssl) { (void)ssl; return 0; }
 
 /* ------------------------------------------- loopback helpers */

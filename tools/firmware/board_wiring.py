@@ -459,6 +459,27 @@ def validate_drivers(board):
     devices = board["wiring"]["devices"]
     if devices["audio"]["driver"] == "inmp441_max98357a":
         raise WiringError("/wiring/devices/audio/driver", "split I2S assembly not implemented")
+    _validate_codec(board["wiring"]["buses"], devices["audio"])
+
+
+def _validate_codec(buses, audio):
+    def require(condition, message, pointer):
+        if not condition:
+            raise WiringError(pointer, message)
+
+    require(buses["i2s"].get("mclk_multiple", 256) == 256,
+            "codec requires 256fs MCLK", "/wiring/buses/i2s/mclk_multiple")
+    speeds = [buses["i2c"]["hz"]]
+    if "i2c_probe" in buses:
+        speeds.append(buses["i2c_probe"]["bus"]["hz"])
+    require(0 < audio.get("i2c_hz", max(speeds)) <= 400000,
+            "codec requires at most 400000 Hz", "/wiring/devices/audio/i2c_hz")
+    if audio["driver"] == "es8311":
+        for key in ("address", "alternate_address"):
+            require(key not in audio or audio[key] in (0x18, 0x19),
+                    "invalid ES8311 address", "/wiring/devices/audio/" + key)
+        require("adc_address" not in audio or 0x40 <= audio["adc_address"] <= 0x43,
+                "invalid ES7210 address", "/wiring/devices/audio/adc_address")
 
 
 def validate_contract(board):
@@ -494,10 +515,13 @@ def validate_contract(board):
             reserved = chip["flash"] + chip["psram"]
             if not isinstance(resources, dict) or resources.get("octal_memory") is not False:
                 reserved += chip["octal_memory"]
-    if target == "esp32c6":
+    if target in ("esp32c3", "esp32c6"):
         require(isinstance(resources, dict), "missing resources", "/resources")
         psram = resources.get("psram_bytes")
-        require(type(psram) is int and psram == 0, "no PSRAM on this target", "/resources/psram_bytes")
+        # Xmini-C3 also uses null (unknown); neither chip has external RAM.
+        require((target == "esp32c3" and psram is None) or (type(psram) is int and psram == 0),
+                "no PSRAM on this target; set psram_bytes to 0", "/resources/psram_bytes")
+    if target == "esp32c6":
         require(resources.get("octal_memory", False) is False, "no octal bus", "/resources/octal_memory")
         ram = resources.get("ram_bytes")
         require(type(ram) is int and 0 < ram <= 524288, "invalid internal RAM", "/resources/ram_bytes")

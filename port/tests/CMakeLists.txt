@@ -1,13 +1,14 @@
 # SPDX-License-Identifier: MIT
-# Host tests of the port layer, the subset that needs no ESP-IDF source or stub.
-# The conformance test is written only against xiaotai/port headers; the kv test
-# also drives the host backend's fault hooks; the mem test drives the host
-# memory port's counts and failure injection.
-xiaotai_host_test(port_conformance SOURCES port_conformance.c LINK xiaotai_port)
-if(TEST port_conformance)
+# Compile the suite with each fixture's sanitizer and platform flags.
+add_library(port_conformance_suite INTERFACE)
+target_sources(port_conformance_suite INTERFACE
+    "${CMAKE_CURRENT_SOURCE_DIR}/capability_suite.c" "${CMAKE_CURRENT_SOURCE_DIR}/chip_suite.c")
+target_include_directories(port_conformance_suite INTERFACE "${CMAKE_CURRENT_SOURCE_DIR}")
+xiaotai_host_test(port_conformance SOURCES port_conformance.c LINK port_conformance_suite xiaotai_port)
+if(TEST port_conformance AND NOT APPLE) # Apple ASan has no LeakSanitizer
     set_tests_properties(port_conformance PROPERTIES ENVIRONMENT "ASAN_OPTIONS=detect_leaks=1")
 endif()
-xiaotai_host_test(port_events_fallback SOURCES port_conformance.c LINK xiaotai_port_events_fallback)
+xiaotai_host_test(port_events_fallback SOURCES port_conformance.c LINK port_conformance_suite xiaotai_port_events_fallback)
 xiaotai_host_test(port_stack_guard SOURCES stack_guard_test.c LINK xiaotai_port)
 target_link_options(port_stack_guard PRIVATE "LINKER:--wrap=xiaotai_mem_has_external")
 xiaotai_host_test(port_mem_ledger SOURCES mem_ledger_host_test.c LINK xiaotai_port)
@@ -54,6 +55,7 @@ xiaotai_host_test(port_http SOURCES http_test.c LINK xiaotai_port)
 xiaotai_host_test(port_mqtt SOURCES mqtt_test.c LINK xiaotai_port INCLUDE ../common)
 target_link_options(port_mqtt PRIVATE "LINKER:--wrap=xiaotai_mem_free")
 xiaotai_host_test(port_console SOURCES console_test.c LINK xiaotai_port)
+xiaotai_host_test(port_console_sigpipe SOURCES ../host/tests/console_sigpipe_test.c LINK xiaotai_port TIMEOUT 10)
 add_test(NAME port_console_stdio COMMAND port_console stdio)
 add_test(NAME port_console_early COMMAND port_console early)
 set_tests_properties(port_console_stdio port_console_early PROPERTIES LABELS port TIMEOUT 10)
@@ -151,3 +153,42 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING)
         target_link_libraries(${name} PRIVATE pthread)
     endforeach()
 endif()
+
+# Keep SDK mocks local to their fixtures. Reuse the platform test translation
+# units for their native symbols without invoking their standalone test mains.
+set_source_files_properties(../byle/tests/gpio_test.c ../beken/tests/beken_chip_bus_test.c
+    PROPERTIES COMPILE_DEFINITIONS main=platform_fixture_main)
+xiaotai_host_test(port_conformance_byle
+    SOURCES platform_conformance.c ../byle/tests/gpio_test.c ../byle/gpio.c
+    INCLUDE_ONLY xiaotai_port INCLUDE ../byle/tests ../byle/include ../common
+    LINK port_conformance_suite)
+target_compile_definitions(port_conformance_byle PRIVATE XIAOTAI_BYLE_GPIO_SDK_HEADER="mock_gpio.h")
+
+xiaotai_host_test(port_conformance_beken
+    SOURCES platform_conformance.c ../beken/tests/beken_chip_bus_test.c
+        ../beken/chip_bk.c ../beken/i2c_lock.c ../beken/bus_bk.c ../beken/pins_bk.c
+        ../beken/camera.c ../beken/display.c ../beken/pcm.c ../beken/codec.c
+        ../common/bus.c ../host/os.c ../host/mem.c
+    INCLUDE_ONLY xiaotai_port
+    INCLUDE ../beken/tests/mock_armino ../beken ../beken/include ../common ../host/include
+    LINK port_conformance_suite Threads::Threads)
+target_compile_definitions(port_conformance_beken PRIVATE
+    XIAOTAI_BEKEN_HOST_TEST=1 XIAOTAI_BK_DISABLE_DEFAULT_CA=1)
+
+set(idf_stream_sources idf_stream_test.c ../common/chip.c)
+foreach(camera DVP CSI)
+    xiaotai_host_test(port_conformance_idf_${camera}
+        SOURCES ${idf_stream_sources} ../esp-idf/pcm_idf.c ../esp-idf/camera_idf.c
+        INCLUDE idf_mock ../esp-idf/include LINK port_conformance_suite xiaotai_port)
+    target_compile_definitions(port_conformance_idf_${camera} PRIVATE BUS_I2S=1 BUS_CAMERA_${camera}=1 SOC_I2S_SUPPORTS_TDM=1)
+
+    xiaotai_host_test(port_conformance_idf_${camera}_only
+        SOURCES ${idf_stream_sources} ../esp-idf/camera_idf.c
+        INCLUDE idf_mock ../esp-idf/include LINK port_conformance_suite xiaotai_port)
+    target_compile_definitions(port_conformance_idf_${camera}_only PRIVATE BUS_CAMERA_${camera}=1)
+endforeach()
+
+xiaotai_host_test(port_conformance_idf_NONE
+    SOURCES ${idf_stream_sources} ../esp-idf/pcm_idf.c
+    INCLUDE idf_mock ../esp-idf/include LINK port_conformance_suite xiaotai_port)
+target_compile_definitions(port_conformance_idf_NONE PRIVATE BUS_I2S=1)

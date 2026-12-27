@@ -161,12 +161,10 @@ RX14/TX13。同系列存在 C、E 两种屏幕，不能只凭产品名确定面�
 
 ## 开发
 
-本节与下节记录旧工程的实现和构建方法。3.0 的入口见[从源码编译后烧录](#从源码编译后烧录)。
+3.0 构建步骤见[从源码编译后烧录](#从源码编译后烧录)。
 
-板级代码在 `boards/m5stack/cores3-lite/`：`board_power.c` 管电源和复位，
-`board_adapter.c` 管音频与摄像头，`board_display.c` 管屏幕和触摸。
-`hardware-ir.json` 保存来源、引脚和证据等级。S3 媒体编排在
-`platforms/esp-idf/components/starter_media_s3/`，其余运行时、UI、配网等直接使用公共组件。
+在 `boards/m5stack/cores3-lite/` 中，`board.json` 定义接线和器件选择，`board_hooks.c` 负责电源时序、背光和摄像头供电。
+音频、摄像头、显示和触摸使用 `hal/drivers/` 中的共享驱动。`hardware-ir.json` 保存来源、引脚和证据等级。
 
 参考旧 `m5stack-cores3-se-xiaotai` 的电源时序、codec 初始化、AW88298 时钟读回和
 ILI9342C/FT6336 硬件初始化；原因是器件和接线经资料核对一致。没有移植旧业务状态机、

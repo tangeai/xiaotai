@@ -4,14 +4,13 @@ from test_s3_product_regressions import ROOT, function, run_c
 
 class BoardAudioRetry(unittest.TestCase):
     def test_partial_hardware_start_rolls_back_and_success_is_idempotent(self):
-        for path in ['boards/lckfb/esp32s3/board_adapter.c', 'boards/m5stack/cores3-lite/board_adapter.c']:
+        for path in ['boards/lckfb/esp32s3/board_adapter.c']:
             with self.subTest(path=path):
                 source=(ROOT/path).read_text();p4='esp32p4' in path
                 fn='p4_audio_start' if p4 else 'szpi_board_audio_init'
                 cleanup=function(source,'audio_init_rollback') if 'static void audio_init_rollback(' in source else ''
                 pointers=['s_microphone_dev','s_speaker_dev','s_es7210_codec_if','s_es7210_ctrl_if','s_i2s_data_if','s_i2s_rx','s_i2s_tx']
-                if 'm5stack' in path:pointers+=['s_amp_codec_if','s_amp_ctrl_if']
-                else:pointers+=['s_es8311_codec_if','s_es8311_ctrl_if','s_es8311_gpio_if']
+                pointers+=['s_es8311_codec_if','s_es8311_ctrl_if','s_es8311_gpio_if']
                 fixture='''
 #include <assert.h>
 #include <stdbool.h>

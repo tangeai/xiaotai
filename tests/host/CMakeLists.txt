@@ -11,6 +11,12 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 option(XIAOTAI_HOST_TESTS "Build and register each module's tests/ directory" ON)
 
 include("${CMAKE_CURRENT_LIST_DIR}/xiaotai_host.cmake")
+if(APPLE)
+    find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    # Do not pass GNU --wrap flags to Apple ld or change shared libraries.
+    set(wrapper "${CMAKE_CURRENT_LIST_DIR}/support/darwin_link.py")
+    set(CMAKE_C_LINK_EXECUTABLE "\"${Python3_EXECUTABLE}\" \"${wrapper}\" ${CMAKE_C_LINK_EXECUTABLE}")
+endif()
 enable_testing()
 file(REMOVE "${CMAKE_BINARY_DIR}/host-stack-tests.txt")
 add_compile_options(${XIAOTAI_HOST_COMPILE_OPTIONS})
@@ -23,6 +29,31 @@ endif()
 if(NOT XIAOTAI_HOST_SANITIZE)
     return()
 endif()
+
+set(live_provider_flags -pedantic-errors -Wall -Wextra -Werror -fsyntax-only
+    "-I${XIAOTAI_ROOT}/common/framework/include"
+    "-I${XIAOTAI_ROOT}/port/include"
+    "-I${XIAOTAI_ROOT}/port/host/include"
+    "-I${XIAOTAI_ROOT}/app/status_panel/include"
+    "-I${XIAOTAI_ROOT}/app/desk_console/include"
+    "-I${XIAOTAI_ROOT}/core/desk/include"
+    "-I${XIAOTAI_ROOT}/net/include"
+    "-I${XIAOTAI_ROOT}/net/api/include"
+    "-I${XIAOTAI_ROOT}/core/media/include"
+    "-I${XIAOTAI_ROOT}/hal/include"
+    "-I${XIAOTAI_ROOT}/core/identity/include"
+    "-I${XIAOTAI_ROOT}/core/live/include"
+    "${CMAKE_CURRENT_SOURCE_DIR}/cloud_provider_contract_test.c"
+    "${CMAKE_CURRENT_SOURCE_DIR}/live_providers_contract_test.c"
+    "${CMAKE_CURRENT_SOURCE_DIR}/live_business_contract_test.c")
+add_test(NAME live_providers_contract_c11
+         COMMAND ${CMAKE_C_COMPILER} -std=c11 ${live_provider_flags})
+add_test(NAME live_providers_contract_cpp17
+         COMMAND ${CMAKE_CXX_COMPILER} -std=c++17 -x c++ ${live_provider_flags})
+add_test(NAME live_providers_contract_cpp20
+         COMMAND ${CMAKE_CXX_COMPILER} -std=c++20 -x c++ ${live_provider_flags})
+set_tests_properties(live_providers_contract_c11 live_providers_contract_cpp17
+                     live_providers_contract_cpp20 PROPERTIES LABELS "headers" TIMEOUT 30)
 
 # Every public header compiles as the first include of a C and a C++ unit,
 # twice in a row, and all of them together; one executable links them all, so
@@ -65,5 +96,32 @@ xiaotai_host_test(c6_factory_updater_fsm
         "${XIAOTAI_ROOT}/firmware/esp-idf/common/c6-factory-updater/host/main/upgrade_fsm.c"
     INCLUDE
         "${XIAOTAI_ROOT}/firmware/esp-idf/common/c6-factory-updater/host/main")
+xiaotai_host_test(bk_rtc_mutex_guard
+    SOURCES
+        "${CMAKE_CURRENT_LIST_DIR}/bk_rtc_mutex_guard_test.c"
+        "${XIAOTAI_ROOT}/firmware/beken/app/ap/bk_rtc_mutex_guard_core.c"
+    INCLUDE
+        "${XIAOTAI_ROOT}/firmware/beken/app/ap")
+if(UNIX AND NOT APPLE)
+    find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    add_test(NAME bk_rtc_mutex_guard_wrap
+        COMMAND "${Python3_EXECUTABLE}" "${XIAOTAI_ROOT}/tools/tests/test_bk_rtc_mutex_guard.py")
+    set_tests_properties(bk_rtc_mutex_guard_wrap PROPERTIES TIMEOUT 120 LABELS host)
+endif()
 list(LENGTH seen header_count)
 message(STATUS "XiaoTai 3.0 host build: ${built}, ${header_count} public headers")
+
+if(XIAOTAI_HOST_TESTS)
+    configure_file(format_ops_contract.c format_ops_contract.cpp COPYONLY)
+    set(format_headers xiaotai_port xiaotai_framework xiaotai_hal xiaotai_net xiaotai_rtc xiaotai_media)
+    xiaotai_host_test(format_ops_c11 SOURCES format_ops_contract.c INCLUDE_ONLY ${format_headers})
+    xiaotai_host_test(format_ops_cpp17 SOURCES "${CMAKE_CURRENT_BINARY_DIR}/format_ops_contract.cpp"
+                      INCLUDE_ONLY ${format_headers})
+    xiaotai_host_test(format_ops_cpp20 SOURCES "${CMAKE_CURRENT_BINARY_DIR}/format_ops_contract.cpp"
+                      INCLUDE_ONLY ${format_headers})
+    set_target_properties(format_ops_c11 PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED YES C_EXTENSIONS OFF)
+    set_target_properties(format_ops_cpp17 PROPERTIES CXX_STANDARD 17 CXX_EXTENSIONS OFF)
+    set_target_properties(format_ops_cpp20 PROPERTIES CXX_STANDARD 20 CXX_EXTENSIONS OFF)
+    set_property(TARGET format_ops_c11 format_ops_cpp17 format_ops_cpp20 APPEND PROPERTY COMPILE_OPTIONS
+                 -Wall -Wextra -Werror -pedantic-errors)
+endif()

@@ -11,17 +11,12 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "sdkconfig.h"
 #include "../../esp-idf/i2c_bus_esp.h"
 #include "xiaotai/port/mem.h"
 #include "xiaotai/port/os.h"
 
-#if CONFIG_IDF_TARGET_ESP32S3
+#ifdef XIAOTAI_CAMERA_DVP
 #include "esp_camera.h"
-
-#if CONFIG_CAMERA_PSRAM_DMA
-#error "The DVP camera keeps its DMA staging in internal RAM: disable CONFIG_CAMERA_PSRAM_DMA"
-#endif
 
 typedef struct {
     xiaotai_camera_t camera;

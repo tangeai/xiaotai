@@ -78,6 +78,18 @@ CHECK_FIELD_TYPE(xiaotai_cloud_service_expiry, expires_at_unix_s, int64_t);
 CHECK_FIELD_TYPE(xiaotai_cloud_service_expiry, remaining_s, uint32_t);
 CHECK(sizeof(xiaotai_cloud_service_expiry) <= 32U, "expiry struct compact");
 
+/* A change hint identifies the online session and scope, without contact data. */
+typedef xiaotai_cloud_service_contacts_updated contacts_updated;
+CHECK(sizeof(XIAOTAI_EVENT_CLOUD_SERVICE_CONTACTS_UPDATED "") > 1U, "contacts event topic");
+CHECK(XIAOTAI_CLOUD_SERVICE_CONTACTS_ALL == 0 &&
+      XIAOTAI_CLOUD_SERVICE_CONTACTS_WECHAT == 1 &&
+      XIAOTAI_CLOUD_SERVICE_CONTACTS_DEVICE == 2, "stable contact scopes, default to all");
+CHECK_FIELD_TYPE(contacts_updated, online_generation, uint64_t);
+CHECK_FIELD_TYPE(contacts_updated, scope, xiaotai_cloud_service_contacts_scope);
+CHECK(offsetof(contacts_updated, online_generation) == 0U &&
+      offsetof(contacts_updated, scope) == sizeof(uint64_t) &&
+      sizeof(contacts_updated) <= 16U, "compact contacts event layout");
+
 /* Multi-WeChat routing: opaque handle + display entry with zero wx_* credential fields. */
 CHECK(sizeof(xiaotai_cloud_service_wechat_ref) == 16U, "opaque wechat ref matches handle family");
 CHECK(sizeof(((xiaotai_cloud_service_wechat_ref *)0)->opaque) == 16U, "opaque[2] uint64_t");
@@ -190,3 +202,81 @@ RECOGNITION(close, (xiaotai_cloud_recognition_request **));
 }
 #endif
 #undef RECOGNITION
+
+/* Domain APIs must coexist with the original command and invitation APIs. */
+typedef xiaotai_cloud_service_rtc_request rtc_request;
+typedef xiaotai_cloud_service_rtc_signal rtc_signal;
+typedef xiaotai_cloud_service_peer_match peer_match;
+typedef xiaotai_cloud_service_reject_request reject_request;
+CHECK(XIAOTAI_CLOUD_SERVICE_RTC_ACTION_NONE == 0 &&
+      XIAOTAI_CLOUD_SERVICE_RTC_SIGNAL_NONE == 0 &&
+      XIAOTAI_CLOUD_SERVICE_REQUEST_UNKNOWN == 0, "zero is inert");
+CHECK(sizeof(rtc_signal) <= 96U, "compact RTC signal");
+CHECK(sizeof(rtc_request) <= 96U, "compact RTC request");
+CHECK(sizeof(reject_request) <= 24U, "compact rejection");
+CHECK(sizeof(peer_match) <= 4U, "compact peer match");
+CHECK(XIAOTAI_CLOUD_SERVICE_RTC_ACTION_NONE < XIAOTAI_CLOUD_SERVICE_RTC_CONFIRM_CALL &&
+      XIAOTAI_CLOUD_SERVICE_RTC_CONFIRM_CALL < XIAOTAI_CLOUD_SERVICE_RTC_PULL_VIDEO &&
+      XIAOTAI_CLOUD_SERVICE_RTC_PULL_VIDEO < XIAOTAI_CLOUD_SERVICE_RTC_JOIN_ROOM &&
+      XIAOTAI_CLOUD_SERVICE_RTC_JOIN_ROOM < XIAOTAI_CLOUD_SERVICE_RTC_SET_MIC &&
+      XIAOTAI_CLOUD_SERVICE_RTC_SET_MIC < XIAOTAI_CLOUD_SERVICE_RTC_LEAVE_ROOM,
+      "distinct RTC actions");
+CHECK(XIAOTAI_CLOUD_SERVICE_RTC_SIGNAL_NONE < XIAOTAI_CLOUD_SERVICE_RTC_CALL_CONFIRMED &&
+      XIAOTAI_CLOUD_SERVICE_RTC_CALL_CONFIRMED < XIAOTAI_CLOUD_SERVICE_RTC_JOIN_RESULT &&
+      XIAOTAI_CLOUD_SERVICE_RTC_JOIN_RESULT < XIAOTAI_CLOUD_SERVICE_RTC_MIC_RESULT &&
+      XIAOTAI_CLOUD_SERVICE_RTC_MIC_RESULT < XIAOTAI_CLOUD_SERVICE_RTC_MEMBERS_CHANGED,
+      "distinct RTC signals");
+CHECK(sizeof(XIAOTAI_EVENT_CLOUD_SERVICE_RTC_SIGNAL) > 1, "signal topic");
+CHECK_FIELD_TYPE(rtc_request, generation, uint64_t);
+CHECK_FIELD_TYPE(rtc_request, action, xiaotai_cloud_service_rtc_action);
+CHECK_FIELD_TYPE(rtc_request, speaking, bool);
+CHECK_FIELD_TYPE(rtc_signal, generation, uint64_t);
+CHECK_FIELD_TYPE(rtc_signal, kind, xiaotai_cloud_service_rtc_signal_kind);
+CHECK_FIELD_TYPE(rtc_signal, result, xiaotai_err_t);
+CHECK_FIELD_TYPE(rtc_request, request_id, uint32_t);
+CHECK_FIELD_TYPE(rtc_signal, request_id, uint32_t);
+CHECK(sizeof(((rtc_request *)0)->room_id) == 64 &&
+      sizeof(((rtc_signal *)0)->room_id) == 64, "room capacity including NUL");
+CHECK_FIELD_TYPE(peer_match, matches, bool);
+CHECK_FIELD_TYPE(peer_match, routable, bool);
+CHECK_FIELD_TYPE(reject_request, invitation, xiaotai_cloud_service_voip_ref);
+CHECK_FIELD_TYPE(reject_request, reason, xiaotai_cloud_service_voip_reason);
+CHECK_FIELD_TYPE(xiaotai_cloud_recognition_info, op, xiaotai_cloud_recognition_op);
+CHECK_FIELD_TYPE(xiaotai_cloud_recognition_info, error, xiaotai_err_t);
+CHECK_FIELD_TYPE(xiaotai_cloud_recognition_info, http_status, int);
+CHECK_FIELD_TYPE(xiaotai_cloud_recognition_info, service_code, int);
+CHECK_FIELD_TYPE(xiaotai_cloud_recognition_info, started, bool);
+CHECK(XIAOTAI_CLOUD_SERVICE_REQUEST_UNKNOWN < XIAOTAI_CLOUD_SERVICE_REQUEST_OK &&
+      XIAOTAI_CLOUD_SERVICE_REQUEST_OK < XIAOTAI_CLOUD_SERVICE_REQUEST_RETRYABLE &&
+      XIAOTAI_CLOUD_SERVICE_REQUEST_RETRYABLE < XIAOTAI_CLOUD_SERVICE_REQUEST_PERMANENT &&
+      XIAOTAI_CLOUD_SERVICE_REQUEST_PERMANENT < XIAOTAI_CLOUD_SERVICE_REQUEST_NOT_FOUND &&
+      XIAOTAI_CLOUD_SERVICE_REQUEST_NOT_FOUND < XIAOTAI_CLOUD_SERVICE_REQUEST_UNCONFIRMED,
+      "distinct request outcomes");
+CHECK(XIAOTAI_CLOUD_SERVICE_REQUEST_RETRYABLE != XIAOTAI_CLOUD_SERVICE_REQUEST_PERMANENT &&
+      XIAOTAI_CLOUD_SERVICE_REQUEST_NOT_FOUND != XIAOTAI_CLOUD_SERVICE_REQUEST_PERMANENT &&
+      XIAOTAI_CLOUD_SERVICE_REQUEST_NOT_FOUND != XIAOTAI_CLOUD_SERVICE_REQUEST_RETRYABLE,
+      "missing resources require separate handling");
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+#define DOMAIN_API(name, result, args) \
+    typedef result name##_signature args; \
+    CHECK_EXPR_TYPE(&name, name##_signature *); \
+    extern name##_signature name
+DOMAIN_API(xiaotai_cloud_service_rtc_send, xiaotai_err_t,
+           (xiaotai_cloud_service_session *, const rtc_request *));
+DOMAIN_API(xiaotai_cloud_service_reject_invitation, xiaotai_err_t,
+           (xiaotai_cloud_service_session *, const reject_request *));
+DOMAIN_API(xiaotai_cloud_service_match_peer, peer_match,
+           (const xiaotai_cloud_service_voip_contact *, const char *));
+DOMAIN_API(xiaotai_cloud_recognition_classify, xiaotai_cloud_service_request_result,
+           (xiaotai_cloud_recognition_op, xiaotai_err_t, const xiaotai_cloud_recognition_info *));
+DOMAIN_API(xiaotai_cloud_service_rtc_send_command, xiaotai_err_t,
+           (xiaotai_cloud_service_session *, uint64_t, uint32_t, const uint8_t *, size_t));
+DOMAIN_API(xiaotai_cloud_service_voip_reject, xiaotai_err_t,
+           (xiaotai_cloud_service_session *, xiaotai_cloud_service_voip_ref, uint8_t));
+#undef DOMAIN_API
+#ifdef __cplusplus
+}
+#endif

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "cloud_internal.h"
+#include "xiaotai/cloud_recognition.h"
 #if defined(XIAOTAI_CLOUD_OTA) && XIAOTAI_CLOUD_OTA
 #include "cloud_ota_internal.h"
 #endif
@@ -498,6 +499,8 @@ xiaotai_err_t xiaotai_cloud_service_session_destroy(Session **ptr)
     if (!s)
         return XIAOTAI_OK;
     unsigned g = atomic_fetch_or(&s->gate, DRAINING);
+    if (!cloud_tts_drain(s))
+        return XIAOTAI_ERR_BUSY;
 #if defined(XIAOTAI_CLOUD_OTA) && XIAOTAI_CLOUD_OTA
     if (g & (OTA_REQUEST | OTA_CONTROL)) {
         cloud_ota_drain(s);
@@ -576,4 +579,39 @@ xiaotai_err_t xiaotai_cloud_service_online_snapshot(Session *s, xiaotai_cloud_se
         return cloud_leave(s, BUSINESS, XIAOTAI_OK);
     }
     return cloud_leave(s, BUSINESS, XIAOTAI_ERR_BUSY);
+}
+
+/* Keep the classification independent of the optional HTTP worker. */
+xiaotai_cloud_service_request_result xiaotai_cloud_recognition_classify(
+    xiaotai_cloud_recognition_op op, xiaotai_err_t result, const xiaotai_cloud_recognition_info *info)
+{
+#define REQUEST(name) XIAOTAI_CLOUD_SERVICE_REQUEST_##name
+    if ((unsigned)op > XIAOTAI_RECOGNITION_SPEECH || (info && info->op != op))
+        return REQUEST(UNKNOWN);
+    if (!result) return info && !info->error ? REQUEST(OK) : REQUEST(UNKNOWN);
+
+    const bool submit = op == XIAOTAI_RECOGNITION_SUBMIT;
+    const bool temporary = result == XIAOTAI_ERR_BUSY || result == XIAOTAI_ERR_TIMEOUT ||
+                           result == XIAOTAI_ERR_NO_MEM || result == XIAOTAI_FAIL;
+    if (!info || !info->started)
+        return (submit ? result == XIAOTAI_ERR_BUSY : temporary) ? REQUEST(RETRYABLE) : REQUEST(PERMANENT);
+
+    const int status = info->http_status;
+    if (submit) {
+        /* A lost reply may hide an accepted upload. Only the service's
+         * explicit refusals allow the caller to discard the original task. */
+        if (!info->error) return REQUEST(UNCONFIRMED);
+        if ((status >= 400 && status < 500 && status != 408) || status == 503 ||
+            (status == 200 && info->service_code && info->service_code != 200))
+            return REQUEST(PERMANENT);
+        return REQUEST(UNCONFIRMED);
+    }
+    if ((op == XIAOTAI_RECOGNITION_STATUS || op == XIAOTAI_RECOGNITION_SPEECH) &&
+        (status == 404 || result == XIAOTAI_ERR_NOT_FOUND))
+        return REQUEST(NOT_FOUND);
+    if (status == 408 || status == 429 || (status >= 500 && status < 600)) return REQUEST(RETRYABLE);
+    if (status >= 400 || (status == 200 && info->service_code && info->service_code != 200))
+        return REQUEST(PERMANENT);
+    return temporary ? REQUEST(RETRYABLE) : REQUEST(PERMANENT);
+#undef REQUEST
 }

@@ -20,6 +20,7 @@
 #include "xiaotai/port/display.h"
 #include "xiaotai/port/gpio.h"
 #include "xiaotai/port/i2c.h"
+#include "xiaotai/port/log.h"
 #include "xiaotai/port/mem.h"
 #include "xiaotai/port/os.h"
 #include "xiaotai/port/pcm.h"
@@ -1222,6 +1223,7 @@ static struct {
     uint8_t *frame_buf;
     size_t frame_cap;
     bool borrowed;
+    bool close_failed;
     const uint8_t *loan_data;
     size_t loan_size;
     uint16_t loan_width;
@@ -1319,11 +1321,12 @@ static xiaotai_err_t camera_set_power(void *self, bool enabled)
     return XIAOTAI_OK;
 }
 
+static xiaotai_err_t camera_close(void *self);
+
 static xiaotai_err_t camera_open(void *self, const xiaotai_camera_mode_t *mode)
 {
     (void)self;
     if (!mode || mode->width == 0U || mode->height == 0U) return XIAOTAI_ERR_INVALID_ARG;
-    if (s_camera.stream) return XIAOTAI_ERR_INVALID_STATE;
 
     uint32_t port_fmt = 0U;
     switch (mode->format) {
@@ -1338,6 +1341,20 @@ static xiaotai_err_t camera_open(void *self, const xiaotai_camera_mode_t *mode)
     if (!cam || !cam->open || !cam->acquire || !cam->release || !cam->close) {
         return XIAOTAI_ERR_NOT_SUPPORTED;
     }
+
+    if (s_camera.stream) {
+        if (!s_camera.close_failed || s_camera.borrowed) {
+            XIAOTAI_LOGE("bk_cam", "camera_open rejected: stream already open (close_failed=%u borrowed=%u)",
+                         (unsigned)s_camera.close_failed, (unsigned)s_camera.borrowed);
+            return XIAOTAI_ERR_INVALID_STATE;
+        }
+        XIAOTAI_LOGW("bk_cam", "camera_open found stale close-failed stream; retrying close before reopen");
+        const xiaotai_err_t close_err = camera_close(self);
+        if (close_err != XIAOTAI_OK) {
+            XIAOTAI_LOGE("bk_cam", "camera_open stale stream close retry failed: err=%d", (int)close_err);
+            return close_err;
+        }
+    }
     const xiaotai_stream_config_t cfg = {
         .struct_size = sizeof(cfg),
         .endpoint = 0U,
@@ -1349,10 +1366,15 @@ static xiaotai_err_t camera_open(void *self, const xiaotai_camera_mode_t *mode)
     uint32_t align = 0U;
     xiaotai_stream_t *stream = NULL;
     const xiaotai_err_t err = cam->open(&cfg, &stream, &align);
-    if (err != XIAOTAI_OK) return err;
+    if (err != XIAOTAI_OK) {
+        XIAOTAI_LOGE("bk_cam", "camera_open failed: fmt=%u %ux%u err=%d",
+                     (unsigned)mode->format, (unsigned)mode->width, (unsigned)mode->height, (int)err);
+        return err;
+    }
     s_camera.cam = cam;
     s_camera.stream = stream;
     s_camera.borrowed = false;
+    s_camera.close_failed = false;
     s_camera.loan_data = NULL;
     s_camera.loan_size = 0U;
     s_camera.loan_width = 0U;
@@ -1374,13 +1396,20 @@ static xiaotai_err_t camera_close(void *self)
 {
     (void)self;
     if (!s_camera.stream) return XIAOTAI_OK;
-    if (s_camera.borrowed) return XIAOTAI_ERR_INVALID_STATE;
+    if (s_camera.borrowed) {
+        XIAOTAI_LOGE("bk_cam", "camera_close rejected: frame still borrowed");
+        return XIAOTAI_ERR_INVALID_STATE;
+    }
     const xiaotai_err_t err = s_camera.cam->close(s_camera.stream, 2000U);
     if (err == XIAOTAI_OK) {
         s_camera.stream = NULL;
+        s_camera.close_failed = false;
         xiaotai_mem_free(s_camera.frame_buf);
         s_camera.frame_buf = NULL;
         s_camera.frame_cap = 0U;
+    } else {
+        s_camera.close_failed = true;
+        XIAOTAI_LOGE("bk_cam", "camera_close failed: err=%d", (int)err);
     }
     return err;
 }

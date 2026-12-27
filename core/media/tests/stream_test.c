@@ -447,7 +447,8 @@ static void prompt_audio(void)
     assert(!xiaotai_media_load_prompt(9, wav, sizeof wav));
     /* Two one-sample blocks. A failed first write must replay the first
      * sample, even when the next write succeeds. */
-    Stream trial = {.mixing = true, .prompt = 1, .gap_ms = 100};
+    media_mix_t trial = {.read = rec_speech_pcm, .mixing = true, .prompt = 1, .gap_ms = 100};
+    assert(!rec_speech_wav_parse(wav, sizeof wav, &trial.audio));
     int16_t pcm = 0;
     assert(xt_mix_block(&trial, &pcm, 1) && pcm);
     const int16_t first = pcm;
@@ -468,6 +469,11 @@ static void prompt_audio(void)
     int before = writes;
     assert(!xiaotai_media_play_prompt(9));
     assert(writes > before && opens == closes);
+    before = writes;
+    assert(!xiaotai_media_prompt_start(1, 9, &(xiaotai_media_prompt_options_t){.gap_ms = 700}));
+    for (int i = 0; i < 500 && writes == before; i++) xiaotai_delay_ms(2);
+    assert(writes > before);
+    assert(!xiaotai_media_prompt_cancel(1) && opens == closes);
     /* A prompt may use the speaker but cannot enable input. */
     xiaotai_media_config_t output = {.decode_audio = true, .playback = true};
     int inputs = mic;
@@ -550,6 +556,117 @@ static void camera_black(void)
     assert(!xiaotai_media_stop(g, 0));
     assert(camera_starts == previous && !cameras);
     puts("stream: private start never opened a camera");
+}
+
+typedef struct {
+    uint64_t g;
+    bool silence;
+    xiaotai_media_camera_gate_t gate;
+    xiaotai_media_status_t status;
+    atomic_bool done;
+} inputs_call_t;
+
+static void *run_set_inputs(void *arg)
+{
+    inputs_call_t *call = arg;
+    call->status = xiaotai_media_set_inputs(call->g, call->silence, call->gate);
+    atomic_store(&call->done, true);
+    return NULL;
+}
+
+typedef struct {
+    uint64_t g;
+    xiaotai_media_status_t status;
+    atomic_bool done;
+} stop_call_t;
+
+static void *run_stop(void *arg)
+{
+    stop_call_t *call = arg;
+    call->status = xiaotai_media_stop(call->g, 0);
+    atomic_store(&call->done, true);
+    return NULL;
+}
+
+static atomic_bool audio_sink_entered, audio_sink_hold;
+static xiaotai_frame_result_t hold_audio_sink(uint64_t g, const xiaotai_media_frame_t *frame)
+{
+    assert(g == expected_generation && frame && frame->data && frame->size);
+    atomic_store(&audio_sink_entered, true);
+    for (int i = 0; i < 1000 && atomic_load(&audio_sink_hold); ++i) xiaotai_delay_ms(2);
+    assert(!atomic_load(&audio_sink_hold));
+    return XIAOTAI_FRAME_OK;
+}
+
+static void *run_audio_take(void *arg)
+{
+    uint64_t g = *(uint64_t *)arg;
+    for (int i = 0; i < 500; ++i) {
+        xiaotai_frame_result_t rc = xiaotai_media_take(g, XIAOTAI_FRAME_AUDIO, hold_audio_sink);
+        if (rc == XIAOTAI_FRAME_OK) return NULL;
+        assert(rc == XIAOTAI_FRAME_AGAIN);
+        xiaotai_delay_ms(4);
+    }
+    assert(!"missing audio frame for hold sink");
+    return NULL;
+}
+
+/* Issue #819: stream set_inputs must guard inputs_changing so concurrent stop
+ * waits instead of freeing the session while set_inputs is paused. */
+static void inputs_stop_concurrency(void)
+{
+    /* 1. Camera off + mute concurrently with stop while camera_close blocks. */
+    uint64_t g = UINT64_C(0x100000310);
+    assert(xiaotai_media_set_output(30, false) == XIAOTAI_MEDIA_OK);
+    assert(!reserve(g, &video_cfg) && !xiaotai_media_start(g));
+    expected_generation = g;
+    (void)take(true);
+    assert(cameras == 1);
+    hold_close = 1;
+    closing_camera = 0;
+    inputs_call_t toggle = {.g = g, .silence = true, .gate = XIAOTAI_MEDIA_CAMERA_OFF};
+    stop_call_t stop_call = {.g = g};
+    pthread_t t_toggle, t_stop;
+    assert(!pthread_create(&t_toggle, NULL, run_set_inputs, &toggle));
+    for (int i = 0; i < 600 && !closing_camera; ++i) xiaotai_delay_ms(4);
+    assert(closing_camera && !atomic_load(&toggle.done));
+    assert(xiaotai_media_set_inputs(g, false, XIAOTAI_MEDIA_CAMERA_LIVE) == XIAOTAI_MEDIA_BUSY);
+    assert(!pthread_create(&t_stop, NULL, run_stop, &stop_call));
+    xiaotai_delay_ms(30);
+    assert(!atomic_load(&stop_call.done));
+    hold_close = 0;
+    assert(!pthread_join(t_toggle, NULL) && !pthread_join(t_stop, NULL));
+    assert(toggle.status == XIAOTAI_MEDIA_OK && stop_call.status == XIAOTAI_MEDIA_OK && !cameras);
+
+    /* 2. Audio-only mute concurrently with stop while audio sink is busy. */
+    g = UINT64_C(0x100000311);
+    assert(!reserve(g, &video_cfg) && !xiaotai_media_start(g));
+    expected_generation = g;
+    atomic_store(&audio_sink_entered, false);
+    atomic_store(&audio_sink_hold, true);
+    pthread_t t_take;
+    assert(!pthread_create(&t_take, NULL, run_audio_take, &g));
+    for (int i = 0; i < 600 && !atomic_load(&audio_sink_entered); ++i) xiaotai_delay_ms(4);
+    assert(atomic_load(&audio_sink_entered));
+    toggle = (inputs_call_t){.g = g, .silence = true, .gate = XIAOTAI_MEDIA_CAMERA_LIVE};
+    stop_call = (stop_call_t){.g = g};
+    assert(!pthread_create(&t_toggle, NULL, run_set_inputs, &toggle));
+    int busy_seen = 0;
+    for (int i = 0; i < 200; ++i) {
+        if (xiaotai_media_set_inputs(g, false, XIAOTAI_MEDIA_CAMERA_LIVE) == XIAOTAI_MEDIA_BUSY) {
+            busy_seen = 1;
+            break;
+        }
+        xiaotai_delay_ms(2);
+    }
+    assert(busy_seen && !atomic_load(&toggle.done));
+    assert(!pthread_create(&t_stop, NULL, run_stop, &stop_call));
+    xiaotai_delay_ms(30);
+    assert(!atomic_load(&stop_call.done));
+    atomic_store(&audio_sink_hold, false);
+    assert(!pthread_join(t_take, NULL) && !pthread_join(t_toggle, NULL) && !pthread_join(t_stop, NULL));
+    assert(toggle.status == XIAOTAI_MEDIA_OK && stop_call.status == XIAOTAI_MEDIA_OK && !cameras);
+    puts("stream: concurrent set_inputs and stop serialized without UAF");
 }
 
 int main(void)
@@ -855,6 +972,7 @@ int main(void)
     prompt_audio();
     camera_black();
     camera_geometry();
+    inputs_stop_concurrency();
     puts("stream: startup rollback, PCMA, Opus, key frames, privacy, drain and teardown passed");
     return 0;
 }

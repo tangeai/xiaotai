@@ -10,7 +10,7 @@
  *   6. Teardown order independence & task_create failure cleanup.
  *   7. Deterministic cross-generation double-stop ABA/TOCTOU isolation.
  *   8. Concurrent multi-round cross-generation stop/start stress. */
-#include "xiaotai/live_assembly.h"
+#include "xiaotai/net_api_live.h"
 #include "xiaotai/board_ops.h"
 #include "xiaotai/cloud_service.h"
 #include "xiaotai/cloud_media_bridge.h"
@@ -27,9 +27,6 @@
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
-
-/* Exact exported symbol prototype aligned with live_assembly.h */
-xiaotai_err_t xiaotai_net_live_pump_get(xiaotai_live_pump_t *out);
 
 const xiaotai_board_ops_t *xiaotai_board_selected(void) { return NULL; }
 
@@ -278,8 +275,21 @@ static xiaotai_err_t rtc_start_cb(void *self, const xiaotai_rtc_start_t *o,
     return XIAOTAI_OK;
 }
 
+static atomic_bool hold_poll;
+static _Thread_local bool waiting_control;
+void __real_xiaotai_delay_ms(uint32_t);
+void __wrap_xiaotai_delay_ms(uint32_t ms)
+{
+    assert(!waiting_control);
+    __real_xiaotai_delay_ms(ms);
+}
+
 static unsigned rtc_poll_cb(void *self)
 {
+    if (atomic_exchange(&hold_poll, false)) {
+        xiaotai_signal_give(&s_hold_entered);
+        assert(xiaotai_signal_take(&s_hold_release, 4000));
+    }
     (void)self;
     if (atomic_exchange(&s_accept_inbound, false)) {
         s_rtc_up.on_inbound(s_rtc_up.ctx, 7);
@@ -507,6 +517,12 @@ static void *stop_thread_main(void *p)
     return NULL;
 }
 
+static void *get_provider(void *out)
+{
+    assert(xiaotai_net_live_pump_get(out) == XIAOTAI_OK);
+    return NULL;
+}
+
 int main(void)
 {
     s_business_thread = pthread_self();
@@ -531,6 +547,14 @@ int main(void)
 
     /* Exported provider getter contract: NULL rejected, sentinel untouched on error, value-filled on OK */
     assert(xiaotai_net_live_pump_get(NULL) == XIAOTAI_ERR_INVALID_ARG);
+    pthread_t getters[8];
+    xiaotai_live_pump_t providers[8];
+    for (size_t i = 0; i < 8; ++i)
+        assert(!pthread_create(&getters[i], NULL, get_provider, &providers[i]));
+    for (size_t i = 0; i < 8; ++i) {
+        assert(!pthread_join(getters[i], NULL));
+        assert(providers[i].start == providers[0].start && providers[i].stop == providers[0].stop);
+    }
     xiaotai_live_pump_t pump;
     memset(&pump, 0xA5, sizeof(pump));
     assert(xiaotai_net_live_pump_get(&pump) == XIAOTAI_OK);
@@ -1112,6 +1136,39 @@ int main(void)
     expect_rtc(19, RTC(ENDED));
     expect_rtc(19, RTC(CLOSED));
     xiaotai_signal_deinit(&s_remote_sub_done);
+
+    /* Same low word as 19 after wrap. A stale stop cannot seal the new run.
+     * A queued request expires without polling and releases its control slot. */
+    const uint64_t next = (UINT64_C(1) << 32) + 19;
+    atomic_store(&s_aba_trap_gen, 19U);
+    atomic_store(&s_aba_armed, true);
+    stop_thread_arg_t stale = {.pump = pump, .gen = 19};
+    assert(!pthread_create(&th_aba, NULL, stop_thread_main, &stale));
+    assert(xiaotai_signal_take(&s_aba_entered, 3000));
+    assert(CS(rtc_start)(s, RTC(LISTEN), next) == XIAOTAI_OK);
+    expect_rtc(next, RTC(READY));
+    assert(pump.start(next, 10, 11) == XIAOTAI_OK);
+    xiaotai_signal_give(&s_aba_release);
+    assert(!pthread_join(th_aba, NULL));
+    assert(atomic_load(&stale.result) == XIAOTAI_ERR_INVALID_STATE);
+    atomic_store(&s_accept_inbound, true);
+    s_rtc_cfg.wake(s_rtc_cfg.wake_ctx);
+    expect_rtc(next, RTC(CONNECTED));
+    atomic_store(&hold_poll, true);
+    s_rtc_cfg.wake(s_rtc_cfg.wake_ctx);
+    assert(xiaotai_signal_take(&s_hold_entered, 3000));
+    const int64_t started_us = xiaotai_time_us();
+    waiting_control = true;
+    assert(CS(rtc_subscribe_audio)(s, next, 10, true) == XIAOTAI_ERR_TIMEOUT);
+    waiting_control = false;
+    const int64_t elapsed = xiaotai_time_us() - started_us;
+    assert(elapsed >= 1900000 && elapsed < 3500000);
+    xiaotai_signal_give(&s_hold_release);
+    assert(CS(rtc_subscribe_audio)(s, next, 10, true) == XIAOTAI_OK);
+    assert(pump.stop(next) == XIAOTAI_OK);
+    stop_rtc_and_drain(s, next);
+    expect_rtc(next, RTC(ENDED));
+    expect_rtc(next, RTC(CLOSED));
 
     assert(CS(session_destroy)(&s) == XIAOTAI_OK);
     xiaotai_http_host_set_responder(NULL, NULL, false);

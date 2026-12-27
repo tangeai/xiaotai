@@ -1,0 +1,131 @@
+# SPDX-License-Identifier: MIT
+add_library(live_start_fixture STATIC live_start_fixture.c)
+target_include_directories(live_start_fixture PUBLIC . PRIVATE ../src)
+target_link_libraries(live_start_fixture PUBLIC xiaotai_desk)
+
+xiaotai_host_test(desk_ota_transfer SOURCES live_ota_transfer_test.c ../src/live_ota_transfer.c
+    INCLUDE ../src INCLUDE_ONLY xiaotai_framework xiaotai_api xiaotai_port TIMEOUT 30)
+if(TEST desk_ota_transfer)
+    target_compile_definitions(desk_ota_transfer PRIVATE XIAOTAI_DESK_OTA=1)
+    target_link_options(desk_ota_transfer PRIVATE LINKER:--wrap=xiaotai_cloud_ota_download
+        LINKER:--wrap=xiaotai_delay_ms LINKER:--wrap=xiaotai_time_us)
+endif()
+
+foreach(case actions maintenance)
+    xiaotai_host_test(desk_ota_${case} SOURCES live_ota_${case}_test.c INCLUDE ../src
+        LINK xiaotai_desk xiaotai_hal TIMEOUT 30)
+    if(TEST desk_ota_${case})
+        target_link_options(desk_ota_${case} PRIVATE LINKER:--wrap=xiaotai_cloud_ota_query
+            LINKER:--wrap=xiaotai_cloud_ota_download LINKER:--wrap=xiaotai_cloud_ota_cancel)
+    endif()
+endforeach()
+if(TEST desk_ota_actions)
+    target_link_options(desk_ota_actions PRIVATE LINKER:--wrap=xiaotai_run LINKER:--wrap=xiaotai_task_create)
+endif()
+if(TEST desk_ota_maintenance)
+    target_link_options(desk_ota_maintenance PRIVATE LINKER:--wrap=xiaotai_restart_request)
+endif()
+
+set(live_business_sources live_business_test.c view_devices.c ../../media/tests/camera_fixture.c)
+set(live_business_wraps LINKER:--wrap=xiaotai_signal_init LINKER:--wrap=xiaotai_board_selected LINKER:--wrap=xiaotai_lease_request LINKER:--wrap=xiaotai_lease_confirm_return LINKER:--wrap=xiaotai_run LINKER:--wrap=xiaotai_task_create LINKER:--wrap=xiaotai_mem_has_external)
+# Exercise the real peer matcher and production invitation adapter alongside the fake media bridge.
+list(APPEND live_business_wraps LINKER:--wrap=xiaotai_cloud_service_reject_invitation
+    LINKER:--wrap=cloud_rtc_live_is_owner_thread LINKER:--wrap=cloud_rtc_live_is_connected
+    LINKER:--wrap=cloud_rtc_live_is_stopping LINKER:--wrap=cloud_rtc_live_set_notify LINKER:--wrap=cloud_rtc_live_bind)
+xiaotai_host_test(desk_live_business SOURCES ${live_business_sources} LINK xiaotai_desk xiaotai_hal INCLUDE ../src)
+if(TEST desk_live_business)
+    add_test(NAME desk_live_business_call_http COMMAND desk_live_business call_http)
+    set_tests_properties(desk_live_business_call_http PROPERTIES LABELS live TIMEOUT 30)
+    add_test(NAME desk_live_business_busy COMMAND desk_live_business busy)
+    set_tests_properties(desk_live_business_busy PROPERTIES LABELS live TIMEOUT 30)
+endif()
+
+# The contacts capacity case on the business built as for a board without
+# external RAM (core/desk/Kconfig).
+get_target_property(desk_links xiaotai_desk INTERFACE_LINK_LIBRARIES)
+xiaotai_host_test(desk_live_business_small_book SOURCES ${live_business_sources} ${desk_sources}
+    LINK ${desk_links} xiaotai_hal INCLUDE ../../desk/include ../src)
+target_compile_definitions(desk_live_business_small_book PRIVATE CONFIG_XIAOTAI_DESK_CONTACTS_MAX=16)
+
+foreach(target desk_live_business desk_live_business_small_book)
+    if(TEST ${target})
+        target_link_options(${target} PRIVATE ${live_business_wraps})
+        set_tests_properties(${target} PROPERTIES TIMEOUT 30)
+    endif()
+endforeach()
+
+# Replay the opt-in local session paths in separate processes. Their test
+# clocks and owners must not be linked into the default desk application.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING)
+    function(desk_local_case name)
+        xiaotai_host_test(desk_local_${name} SOURCES ${ARGN}
+            INCLUDE_ONLY xiaotai_desk
+            INCLUDE ../src ../../desk/companion ../../identity/include ../../identity/src
+                    ../../cloud/include ../../room/include
+            LINK xiaotai_port m)
+        target_compile_definitions(desk_local_${name} PRIVATE XIAOTAI_LIVE_LOCAL_UI=1 XIAOTAI_LIVE_PACKET_AUDIO=1)
+    endfunction()
+    # Link both local switches together without changing the default desk target.
+    xiaotai_host_require(xiaotai_identity)
+    add_library(desk_local_session STATIC ${desk_sources}
+        "${XIAOTAI_ROOT}/tests/host/terminal/local_media_fixture.c"
+        "${XIAOTAI_ROOT}/net/api/src/cloud_recognition.c"
+        "${XIAOTAI_ROOT}/net/api/src/recognition_json.c"
+        ../../identity/src/live_choices.c
+        ${xiaotai_live_local_sources} ../../desk/companion/sound_results.c
+        ../../desk/companion/sound_worker.c ../../desk/companion/vision_alarm.c ../../desk/companion/vision_rules.c
+        ../../desk/companion/scene_evidence.c)
+    target_include_directories(desk_local_session PUBLIC ../../desk/include ../src ../../desk/companion
+        ../../identity/include ../../identity/src ../../cloud/include ../../room/include)
+    target_compile_definitions(desk_local_session PUBLIC XIAOTAI_LIVE_LOCAL_UI=1 XIAOTAI_LIVE_PACKET_AUDIO=1)
+    target_compile_definitions(desk_local_session PRIVATE XIAOTAI_CLOUD_RECOGNITION=1)
+    target_compile_options(desk_local_session PRIVATE -ffunction-sections -fdata-sections)
+    target_link_libraries(desk_local_session PUBLIC ${desk_links} xiaotai_hal xiaotai_identity m)
+    # Keep the pre-media abort guard even when pipeline.c supplies the real API.
+    target_link_options(desk_local_session INTERFACE LINKER:--wrap=xiaotai_media_set_inputs)
+    xiaotai_host_test(desk_local_ai_send
+        SOURCES local_ai_reply_test.c LINK desk_local_session)
+    xiaotai_host_test(desk_local_ai_stack STACK
+        SOURCES local_ai_reply_test.c LINK desk_local_session)
+    target_compile_definitions(desk_local_ai_stack PRIVATE MEASURE_AI_REPLY=1)
+    xiaotai_host_test(desk_local_profile
+        SOURCES live_session_profile_test.c LINK desk_local_session)
+    xiaotai_host_test(desk_local_ringing
+        SOURCES "${XIAOTAI_ROOT}/tests/host/terminal/ringing_test.c" LINK desk_local_session)
+    foreach(target desk_local_profile desk_local_ringing)
+        target_link_options(${target} PRIVATE LINKER:--gc-sections
+            LINKER:--wrap=xiaotai_run LINKER:--wrap=live_ota_held_locked)
+    endforeach()
+    target_link_options(desk_local_profile PRIVATE LINKER:--wrap=xiaotai_framework_active
+        LINKER:--wrap=live_observation_reset_owner LINKER:--wrap=sound_worker_shutdown)
+    target_link_options(desk_local_ringing PRIVATE LINKER:--wrap=xiaotai_timer_start
+        LINKER:--wrap=xiaotai_timer_cancel LINKER:--wrap=xiaotai_lease_request
+        LINKER:--wrap=live_sess_add_call_notice LINKER:--wrap=live_sess_start_call_notices)
+
+    desk_local_case(inputs live_session_inputs_test.c ../src/live_session_inputs.c)
+    desk_local_case(handoff live_session_watch_test.c ../src/live_session_watch.c ../src/call_ring.c)
+    target_compile_definitions(desk_local_handoff PRIVATE TEST_CALL_RING=1)
+    target_compile_options(desk_local_handoff PRIVATE -ffunction-sections -fdata-sections)
+    target_link_options(desk_local_handoff PRIVATE LINKER:--gc-sections)
+    desk_local_case(observe live_session_observe_test.c ../src/live_session_observe.c
+        ../../desk/companion/scene_evidence.c ../../desk/companion/vision_rules.c ../../desk/companion/vision_alarm.c)
+    target_compile_definitions(desk_local_observe PRIVATE XT_WAKE_MODEL=1)
+    desk_local_case(sound live_session_sound_test.c ../src/live_session_sound.c
+        ../../desk/companion/sound_results.c ../../desk/companion/sound_worker.c)
+    foreach(target desk_local_handoff desk_local_observe desk_local_sound)
+        target_link_options(${target} PRIVATE LINKER:--wrap=xiaotai_time_us)
+    endforeach()
+    target_link_options(desk_local_sound PRIVATE LINKER:--wrap=xiaotai_task_exit)
+    desk_local_case(evidence ../../desk/companion/scene_evidence_test.c ../../desk/companion/scene_evidence.c
+        ../../desk/companion/vision_rules.c ../../desk/companion/vision_alarm.c)
+    desk_local_case(results ../../desk/companion/sound_results_test.c ../../desk/companion/sound_results.c)
+    target_compile_options(desk_local_results PRIVATE -ffunction-sections)
+    target_link_options(desk_local_results PRIVATE LINKER:--gc-sections)
+endif()
+
+xiaotai_host_test(live_call_sm SOURCES call_sm_test.c
+    INCLUDE ../src INCLUDE_ONLY xiaotai_framework xiaotai_port)
+xiaotai_host_test(live_room_sm SOURCES room_sm_test.c
+    INCLUDE ../src INCLUDE_ONLY xiaotai_framework xiaotai_port)
+
+xiaotai_host_test(desk_domain_sm SOURCES domain_sm_test.c INCLUDE ../src)

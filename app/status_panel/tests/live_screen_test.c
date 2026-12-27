@@ -12,7 +12,7 @@
 #include "key_gesture.h"
 #include "live_screen.h"
 #include "status_panel_font.h"
-#include "xiaotai/live_assembly.h"
+#include "xiaotai/ui_live.h"
 #include "xiaotai/port/log.h"
 #include "xiaotai/port/mem.h"
 #include "xiaotai/port/os.h"
@@ -2315,7 +2315,6 @@ static void test_panel_authorization(void)
         {3, 0, XIAOTAI_UI_SET_OUTPUT, W / 8},
         {3, 1, XIAOTAI_UI_SET_OUTPUT, 3 * W / 8},
         {3, 2, XIAOTAI_UI_SET_OUTPUT, 5 * W / 8},
-        {3, 3, XIAOTAI_UI_VIEW_OPEN, 7 * W / 8},
         {3, 3, XIAOTAI_UI_VIEW_CLOSE, 7 * W / 8},
     };
     for (unsigned i = 0; i < sizeof cases / sizeof *cases; ++i) {
@@ -2375,7 +2374,7 @@ static void test_panel_authorization(void)
             assert(xiaotai_live_screen_touch(&s, x, y, &hit) == XIAOTAI_ERR_INVALID_STATE);
             g_snap.muted = 0;
         }
-        if (action == XIAOTAI_UI_AI_START || action == XIAOTAI_UI_ROOM_JOIN || action == XIAOTAI_UI_VIEW_OPEN) {
+        if (action == XIAOTAI_UI_AI_START || action == XIAOTAI_UI_ROOM_JOIN) {
             g_snap.view.state = XIAOTAI_UI_SESSION_ACTIVE;
             g_snap.actions |= ALLOW(VIEW_CLOSE);
             assert(xiaotai_live_screen_touch(&s, x, y, &hit) == XIAOTAI_ERR_INVALID_STATE);
@@ -2391,7 +2390,7 @@ static void test_panel_authorization(void)
     }
     duplex = false;
     g_snap.view.state = XIAOTAI_UI_SESSION_IDLE;
-    g_snap.actions = ALLOW(SET_OUTPUT);
+    g_snap.actions = ALLOW(SET_OUTPUT) | ALLOW(VIEW_OPEN);
     g_snap.volume_percent = 0;
     assert(!xiaotai_live_screen_draw(&s, NULL) && s.shown.buttons[0].disabled && !s.shown.buttons[1].disabled);
     g_snap.volume_percent = 100;
@@ -2399,6 +2398,8 @@ static void test_panel_authorization(void)
     g_snap.muted = 1;
     assert(!xiaotai_live_screen_draw(&s, NULL) && s.shown.buttons[0].disabled && s.shown.buttons[1].disabled);
     assert(!s.shown.buttons[2].disabled && s.shown.buttons[3].disabled);
+    assert(!s.shown.buttons[3].label[0]);
+    assert(!xiaotai_live_screen_touch(&s, 7 * W / 8, y, &hit) && !hit);
 }
 
 static void test_room_touch_actions(void)
@@ -3501,7 +3502,7 @@ static void test_ota_touch(void)
     assert(!xiaotai_live_screen_touch(&s, W - 20, row, &hit) && !hit && s.shown.buttons[3].disabled);
     g_snap.actions = ALLOW(VIEW_OPEN);
     assert(!xiaotai_live_screen_draw(&s, NULL));
-    assert(!xiaotai_live_screen_touch(&s, W - 20, row, &hit) && g_last_post.action == XIAOTAI_UI_VIEW_OPEN);
+    assert(!xiaotai_live_screen_touch(&s, W - 20, row, &hit) && !hit && !s.shown.buttons[3].label[0]);
     test_ota_err = XIAOTAI_ERR_NOT_SUPPORTED;
     assert(!xiaotai_live_screen_draw(&s, NULL) && !s.shown.lines[3].text[0]);
 }
@@ -3539,6 +3540,9 @@ int main(void)
     assert(xiaotai_live_screen_draw(&screen, &painted) == XIAOTAI_OK && painted);
     for (unsigned y = 0; y < H; ++y) assert(g_covered[y] == 1U);
     assert(strstr(xiaotai_live_screen_view(&screen)->lines[0].text, "开心") != NULL);
+
+    assert(!screen.shown.buttons[0].label[0] && !strcmp(screen.shown.buttons[1].label, "结束"));
+    assert(!strstr(screen.shown.lines[5].text, "说完"));
 
     /* Every tag the platform's ten words map to is shown in Chinese. */
     static const char *const k_tags[] = {"neutral", "laughing", "relaxed", "loving", "thinking",

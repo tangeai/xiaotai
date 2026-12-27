@@ -7,13 +7,6 @@
     "remove_when": "完成 #156 迁入声明式 board.json 并删除该目录旧板级适配源码"
   },
   {
-    "rule": "CR-05",
-    "path": "boards/m5stack/cores3-lite/",
-    "issue": 158,
-    "reason": "2.x 旧板级适配源码目录存量 CR-05（原厂 SDK/RTOS 头文件或旧板级实现），按目录按规则过渡登记",
-    "remove_when": "完成 #158 迁入声明式 board.json 并删除该目录旧板级适配源码"
-  },
-  {
     "rule": "CR-01",
     "path": "hal/drivers/camera/include/xiaotai/drivers/camera_csi.h",
     "target": "xiaotai/hal.h",
@@ -115,24 +108,6 @@
   {
     "rule": "CR-05",
     "path": "hal/drivers/camera/esp-idf/camera_csi.c",
-    "target": "driver/i2c_master.h",
-    "count": 1,
-    "issue": 174,
-    "reason": "⑥ 存量 ESP-IDF 专用驱动直接引用原厂 SDK 或 RTOS 头，待迁至 ⑦ 统一总线接口",
-    "remove_when": "完成 #174 跨芯片控制面驱动改写（依赖 #173）并删除原厂头引用后删除"
-  },
-  {
-    "rule": "CR-05",
-    "path": "hal/drivers/camera/esp-idf/camera_csi.c",
-    "target": "esp_cache.h",
-    "count": 1,
-    "issue": 174,
-    "reason": "⑥ 存量 ESP-IDF 专用驱动直接引用原厂 SDK 或 RTOS 头，待迁至 ⑦ 统一总线接口",
-    "remove_when": "完成 #174 跨芯片控制面驱动改写（依赖 #173）并删除原厂头引用后删除"
-  },
-  {
-    "rule": "CR-05",
-    "path": "hal/drivers/camera/esp-idf/camera_csi.c",
     "target": "esp_heap_caps.h",
     "count": 1,
     "issue": 174,
@@ -204,15 +179,6 @@
   },
   {
     "rule": "CR-05",
-    "path": "hal/drivers/camera/esp-idf/camera_dvp.c",
-    "target": "sdkconfig.h",
-    "count": 1,
-    "issue": 174,
-    "reason": "⑥ 存量 ESP-IDF 专用驱动直接引用原厂 SDK 或 RTOS 头，待迁至 ⑦ 统一总线接口",
-    "remove_when": "完成 #174 跨芯片控制面驱动改写（依赖 #173）并删除原厂头引用后删除"
-  },
-  {
-    "rule": "CR-05",
     "path": "hal/drivers/camera/esp-idf/h264_hw.c",
     "target": "esp_cache.h",
     "count": 1,
@@ -231,15 +197,6 @@
   },
   {
     "rule": "CR-05",
-    "path": "hal/drivers/camera/esp-idf/h264_hw.c",
-    "target": "sdkconfig.h",
-    "count": 1,
-    "issue": 174,
-    "reason": "⑥ 存量 ESP-IDF 专用驱动直接引用原厂 SDK 或 RTOS 头，待迁至 ⑦ 统一总线接口",
-    "remove_when": "完成 #174 跨芯片控制面驱动改写（依赖 #173）并删除原厂头引用后删除"
-  },
-  {
-    "rule": "CR-05",
     "path": "hal/drivers/camera/esp-idf/jpeg_sw.c",
     "target": "esp_jpeg_common.h",
     "count": 1,
@@ -251,24 +208,6 @@
     "rule": "CR-05",
     "path": "hal/drivers/camera/esp-idf/jpeg_sw.c",
     "target": "esp_jpeg_enc.h",
-    "count": 1,
-    "issue": 174,
-    "reason": "⑥ 存量 ESP-IDF 专用驱动直接引用原厂 SDK 或 RTOS 头，待迁至 ⑦ 统一总线接口",
-    "remove_when": "完成 #174 跨芯片控制面驱动改写（依赖 #173）并删除原厂头引用后删除"
-  },
-  {
-    "rule": "CR-05",
-    "path": "hal/drivers/camera/esp-idf/jpeg_sw.c",
-    "target": "sdkconfig.h",
-    "count": 1,
-    "issue": 174,
-    "reason": "⑥ 存量 ESP-IDF 专用驱动直接引用原厂 SDK 或 RTOS 头，待迁至 ⑦ 统一总线接口",
-    "remove_when": "完成 #174 跨芯片控制面驱动改写（依赖 #173）并删除原厂头引用后删除"
-  },
-  {
-    "rule": "CR-05",
-    "path": "hal/drivers/esp-idf/audio_es8311.c",
-    "target": "driver/gpio.h",
     "count": 1,
     "issue": 174,
     "reason": "⑥ 存量 ESP-IDF 专用驱动直接引用原厂 SDK 或 RTOS 头，待迁至 ⑦ 统一总线接口",
@@ -304,15 +243,6 @@
   {
     "rule": "CR-05",
     "path": "hal/drivers/esp-idf/audio_es8311.c",
-    "target": "es8311_codec.h",
-    "count": 1,
-    "issue": 174,
-    "reason": "⑥ 存量 ESP-IDF 专用驱动直接引用原厂 SDK 或 RTOS 头，待迁至 ⑦ 统一总线接口",
-    "remove_when": "完成 #174 跨芯片控制面驱动改写（依赖 #173）并删除原厂头引用后删除"
-  },
-  {
-    "rule": "CR-05",
-    "path": "hal/drivers/esp-idf/audio_es8311.c",
     "target": "esp_attr.h",
     "count": 1,
     "issue": 174,
@@ -322,52 +252,7 @@
   {
     "rule": "CR-05",
     "path": "hal/drivers/esp-idf/audio_es8311.c",
-    "target": "esp_codec_dev.h",
-    "count": 1,
-    "issue": 174,
-    "reason": "⑥ 存量 ESP-IDF 专用驱动直接引用原厂 SDK 或 RTOS 头，待迁至 ⑦ 统一总线接口",
-    "remove_when": "完成 #174 跨芯片控制面驱动改写（依赖 #173）并删除原厂头引用后删除"
-  },
-  {
-    "rule": "CR-05",
-    "path": "hal/drivers/esp-idf/audio_es8311.c",
     "target": "esp_codec_dev_defaults.h",
-    "count": 1,
-    "issue": 174,
-    "reason": "⑥ 存量 ESP-IDF 专用驱动直接引用原厂 SDK 或 RTOS 头，待迁至 ⑦ 统一总线接口",
-    "remove_when": "完成 #174 跨芯片控制面驱动改写（依赖 #173）并删除原厂头引用后删除"
-  },
-  {
-    "rule": "CR-05",
-    "path": "hal/drivers/esp-idf/audio_es8311.c",
-    "target": "esp_log.h",
-    "count": 1,
-    "issue": 174,
-    "reason": "⑥ 存量 ESP-IDF 专用驱动直接引用原厂 SDK 或 RTOS 头，待迁至 ⑦ 统一总线接口",
-    "remove_when": "完成 #174 跨芯片控制面驱动改写（依赖 #173）并删除原厂头引用后删除"
-  },
-  {
-    "rule": "CR-05",
-    "path": "hal/drivers/esp-idf/audio_es8311.c",
-    "target": "freertos/FreeRTOS.h",
-    "count": 1,
-    "issue": 174,
-    "reason": "⑥ 存量 ESP-IDF 专用驱动直接引用原厂 SDK 或 RTOS 头，待迁至 ⑦ 统一总线接口",
-    "remove_when": "完成 #174 跨芯片控制面驱动改写（依赖 #173）并删除原厂头引用后删除"
-  },
-  {
-    "rule": "CR-05",
-    "path": "hal/drivers/esp-idf/audio_es8311.c",
-    "target": "freertos/task.h",
-    "count": 1,
-    "issue": 174,
-    "reason": "⑥ 存量 ESP-IDF 专用驱动直接引用原厂 SDK 或 RTOS 头，待迁至 ⑦ 统一总线接口",
-    "remove_when": "完成 #174 跨芯片控制面驱动改写（依赖 #173）并删除原厂头引用后删除"
-  },
-  {
-    "rule": "CR-05",
-    "path": "hal/drivers/esp-idf/display_co5300.c",
-    "target": "driver/i2c_master.h",
     "count": 1,
     "issue": 174,
     "reason": "⑥ 存量 ESP-IDF 专用驱动直接引用原厂 SDK 或 RTOS 头，待迁至 ⑦ 统一总线接口",
@@ -411,51 +296,6 @@
   },
   {
     "rule": "CR-05",
-    "path": "hal/drivers/esp-idf/display_co5300.c",
-    "target": "freertos/FreeRTOS.h",
-    "count": 1,
-    "issue": 174,
-    "reason": "⑥ 存量 ESP-IDF 专用驱动直接引用原厂 SDK 或 RTOS 头，待迁至 ⑦ 统一总线接口",
-    "remove_when": "完成 #174 跨芯片控制面驱动改写（依赖 #173）并删除原厂头引用后删除"
-  },
-  {
-    "rule": "CR-05",
-    "path": "hal/drivers/esp-idf/display_co5300.c",
-    "target": "freertos/semphr.h",
-    "count": 1,
-    "issue": 174,
-    "reason": "⑥ 存量 ESP-IDF 专用驱动直接引用原厂 SDK 或 RTOS 头，待迁至 ⑦ 统一总线接口",
-    "remove_when": "完成 #174 跨芯片控制面驱动改写（依赖 #173）并删除原厂头引用后删除"
-  },
-  {
-    "rule": "CR-05",
-    "path": "hal/drivers/esp-idf/display_spi_lcd.c",
-    "target": "driver/gpio.h",
-    "count": 1,
-    "issue": 174,
-    "reason": "⑥ 存量 ESP-IDF 专用驱动直接引用原厂 SDK 或 RTOS 头，待迁至 ⑦ 统一总线接口",
-    "remove_when": "完成 #174 跨芯片控制面驱动改写（依赖 #173）并删除原厂头引用后删除"
-  },
-  {
-    "rule": "CR-05",
-    "path": "hal/drivers/esp-idf/display_spi_lcd.c",
-    "target": "driver/i2c_master.h",
-    "count": 1,
-    "issue": 174,
-    "reason": "⑥ 存量 ESP-IDF 专用驱动直接引用原厂 SDK 或 RTOS 头，待迁至 ⑦ 统一总线接口",
-    "remove_when": "完成 #174 跨芯片控制面驱动改写（依赖 #173）并删除原厂头引用后删除"
-  },
-  {
-    "rule": "CR-05",
-    "path": "hal/drivers/esp-idf/display_spi_lcd.c",
-    "target": "driver/ledc.h",
-    "count": 1,
-    "issue": 174,
-    "reason": "⑥ 存量 ESP-IDF 专用驱动直接引用原厂 SDK 或 RTOS 头，待迁至 ⑦ 统一总线接口",
-    "remove_when": "完成 #174 跨芯片控制面驱动改写（依赖 #173）并删除原厂头引用后删除"
-  },
-  {
-    "rule": "CR-05",
     "path": "hal/drivers/esp-idf/display_spi_lcd.c",
     "target": "driver/spi_master.h",
     "count": 1,
@@ -476,24 +316,6 @@
     "rule": "CR-05",
     "path": "hal/drivers/esp-idf/display_spi_lcd.c",
     "target": "esp_lcd_panel_ops.h",
-    "count": 1,
-    "issue": 174,
-    "reason": "⑥ 存量 ESP-IDF 专用驱动直接引用原厂 SDK 或 RTOS 头，待迁至 ⑦ 统一总线接口",
-    "remove_when": "完成 #174 跨芯片控制面驱动改写（依赖 #173）并删除原厂头引用后删除"
-  },
-  {
-    "rule": "CR-05",
-    "path": "hal/drivers/esp-idf/display_spi_lcd.c",
-    "target": "freertos/FreeRTOS.h",
-    "count": 1,
-    "issue": 174,
-    "reason": "⑥ 存量 ESP-IDF 专用驱动直接引用原厂 SDK 或 RTOS 头，待迁至 ⑦ 统一总线接口",
-    "remove_when": "完成 #174 跨芯片控制面驱动改写（依赖 #173）并删除原厂头引用后删除"
-  },
-  {
-    "rule": "CR-05",
-    "path": "hal/drivers/esp-idf/display_spi_lcd.c",
-    "target": "freertos/semphr.h",
     "count": 1,
     "issue": 174,
     "reason": "⑥ 存量 ESP-IDF 专用驱动直接引用原厂 SDK 或 RTOS 头，待迁至 ⑦ 统一总线接口",
@@ -564,42 +386,6 @@
   },
   {
     "rule": "CR-05",
-    "path": "hal/drivers/esp-idf/power_gpio.c",
-    "target": "driver/gpio.h",
-    "count": 1,
-    "issue": 174,
-    "reason": "⑥ 存量 ESP-IDF 专用驱动直接引用原厂 SDK 或 RTOS 头，待迁至 ⑦ 统一总线接口",
-    "remove_when": "完成 #174 跨芯片控制面驱动改写（依赖 #173）并删除原厂头引用后删除"
-  },
-  {
-    "rule": "CR-05",
-    "path": "hal/drivers/esp-idf/power_gpio.c",
-    "target": "driver/ledc.h",
-    "count": 1,
-    "issue": 174,
-    "reason": "⑥ 存量 ESP-IDF 专用驱动直接引用原厂 SDK 或 RTOS 头，待迁至 ⑦ 统一总线接口",
-    "remove_when": "完成 #174 跨芯片控制面驱动改写（依赖 #173）并删除原厂头引用后删除"
-  },
-  {
-    "rule": "CR-05",
-    "path": "hal/drivers/esp-idf/power_gpio.c",
-    "target": "freertos/FreeRTOS.h",
-    "count": 1,
-    "issue": 174,
-    "reason": "⑥ 存量 ESP-IDF 专用驱动直接引用原厂 SDK 或 RTOS 头，待迁至 ⑦ 统一总线接口",
-    "remove_when": "完成 #174 跨芯片控制面驱动改写（依赖 #173）并删除原厂头引用后删除"
-  },
-  {
-    "rule": "CR-05",
-    "path": "hal/drivers/esp-idf/power_gpio.c",
-    "target": "freertos/task.h",
-    "count": 1,
-    "issue": 174,
-    "reason": "⑥ 存量 ESP-IDF 专用驱动直接引用原厂 SDK 或 RTOS 头，待迁至 ⑦ 统一总线接口",
-    "remove_when": "完成 #174 跨芯片控制面驱动改写（依赖 #173）并删除原厂头引用后删除"
-  },
-  {
-    "rule": "CR-05",
     "path": "hal/drivers/hosted/esp-idf/coprocessor_hosted.c",
     "target": "eh_host_core.h",
     "count": 1,
@@ -620,24 +406,6 @@
     "rule": "CR-05",
     "path": "hal/drivers/hosted/esp-idf/coprocessor_hosted.c",
     "target": "eh_host_sys.h",
-    "count": 1,
-    "issue": 174,
-    "reason": "⑥ 存量 ESP-IDF 专用驱动直接引用原厂 SDK 或 RTOS 头，待迁至 ⑦ 统一总线接口",
-    "remove_when": "完成 #174 跨芯片控制面驱动改写（依赖 #173）并删除原厂头引用后删除"
-  },
-  {
-    "rule": "CR-05",
-    "path": "hal/drivers/hosted/esp-idf/coprocessor_hosted.c",
-    "target": "esp_err.h",
-    "count": 1,
-    "issue": 174,
-    "reason": "⑥ 存量 ESP-IDF 专用驱动直接引用原厂 SDK 或 RTOS 头，待迁至 ⑦ 统一总线接口",
-    "remove_when": "完成 #174 跨芯片控制面驱动改写（依赖 #173）并删除原厂头引用后删除"
-  },
-  {
-    "rule": "CR-05",
-    "path": "hal/drivers/hosted/esp-idf/coprocessor_hosted.c",
-    "target": "esp_log.h",
     "count": 1,
     "issue": 174,
     "reason": "⑥ 存量 ESP-IDF 专用驱动直接引用原厂 SDK 或 RTOS 头，待迁至 ⑦ 统一总线接口",

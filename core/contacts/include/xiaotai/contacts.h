@@ -1,31 +1,17 @@
 // SPDX-License-Identifier: MIT
 #pragma once
-/* Contacts (L2): the people and devices this device may call, as a book the
- * caller owns. Two sources: other devices ("device" in the service's list)
- * and WeChat users reached through the WeChat call service ("voip"). The book
- * stores and answers; it fetches, dials and shows nothing.
- *
- * Migrated from the cache, list reading and name matching of the 2.x
- * contacts module (sdk/modules/xiaotai_mod_contacts): the same list format
- *   {"code":200,"data":{"contacts":[
- *     {"type":"device","device_id":"...","remark":"...","name":"...","online":true,"number":"8001"},
- *     {"type":"voip","device_id":"...","name":"..."}]}}
- * the same name rule (the remark, else "name", else "device_name", cut at a
- * character boundary) and the same matching of a spoken or typed name (ASCII
- * white space removed, ASCII letters lower-cased, exactly one match). New in
- * 3.0: a dial number per contact ("number": up to 20 digits, a leading '+'
- * allowed) and the lookup of a caller by id or number.
+/* Contacts (L2): a caller-owned book of devices and WeChat users.
+ * Matching removes ASCII whitespace and folds ASCII letters to lowercase.
+ * The caller decodes service data before importing the resulting list.
  *
  * Storage: an array of capacity entries the caller gives to
  * xiaotai_contacts_init(); nothing is allocated, nothing is locked. One task
  * owns a book (for the desk, the framework's business task); readers on other
- * tasks need the owner's lock. Plain C11 over common/json; no vendor or RTOS
- * types. */
+ * tasks need the owner's lock. */
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
-#include "xiaotai/json.h"
 #include "xiaotai/port/err.h"
 
 #ifdef __cplusplus
@@ -41,8 +27,8 @@ extern "C" {
 
 /* Where a contact comes from. */
 typedef enum {
-    XIAOTAI_CONTACT_DEVICE = 0, /* another device: "type":"device" */
-    XIAOTAI_CONTACT_WECHAT,     /* a WeChat user: "type":"voip" */
+    XIAOTAI_CONTACT_DEVICE = 0,
+    XIAOTAI_CONTACT_WECHAT,
 } xiaotai_contact_source_t;
 #define XIAOTAI_CONTACT_SOURCES 2U
 /* Source argument meaning "every source". */
@@ -50,15 +36,14 @@ typedef enum {
 
 typedef struct {
     xiaotai_contact_source_t source;
-    /* The contact's id ("device_id" in the list). Never empty; unique within
-     * its source. */
+    /* Nonempty id, unique within its source. */
     char id[XIAOTAI_CONTACT_ID_MAX + 1U];
     /* The remark, else the service's name, else "" (the application then
      * shows the id). UTF-8, cut at a character boundary. */
     char name[XIAOTAI_CONTACT_NAME_MAX + 1U];
     /* Dial number: digits with an optional leading '+', or "" for none. */
     char number[XIAOTAI_CONTACT_NUMBER_MAX + 1U];
-    /* Devices only, and only when the list said ("online"). */
+    /* Devices only, when online status is known. */
     bool online_known;
     bool online;
 } xiaotai_contact_t;
@@ -84,18 +69,14 @@ xiaotai_err_t xiaotai_contacts_init(xiaotai_contacts_t *book, xiaotai_contact_t 
 /* [owner] Empties the book. */
 void xiaotai_contacts_clear(xiaotai_contacts_t *book);
 
-/* [owner] Replaces the whole book with the service's list (length bytes of
- * text, not necessarily terminated), read with the caller's token table.
- * Entries are kept in the list's order; a malformed entry (no or an empty or
- * too long id, a name or number that is not text, a number that is not a dial
- * number), a second entry with the same source and id, and an entry of
- * another type are skipped and counted. On any error the book is left as it
- * was:
- * XIAOTAI_ERR_INVALID_SIZE  more values than token_capacity (or the JSON
- *                           library's limits)
- * XIAOTAI_ERR_INVALID_ARG   not JSON, no "code" 200, or no data.contacts array */
-xiaotai_err_t xiaotai_contacts_load(xiaotai_contacts_t *book, const char *text, size_t length,
-                                    xiaotai_json_token_t *tokens, size_t token_capacity);
+/* [owner] Synchronously replace the book from a decoded list (cloud_contacts.h).
+ * Copy entries in order, including source totals and skip/drop accounting.
+ * A zero list empties the book. On OK advance revision once. INVALID_ARG for
+ * an uninitialized book, NULL list, inconsistent counts or invalid entries,
+ * INVALID_SIZE if count exceeds book capacity. Errors leave the book intact.
+ * The borrowed list must not overlap book storage. */
+struct xiaotai_cloud_contacts;
+xiaotai_err_t xiaotai_contacts_import(xiaotai_contacts_t *book, const struct xiaotai_cloud_contacts *list);
 
 /* [owner] Adds one contact, or replaces the one with the same source and id
  * (its place kept). XIAOTAI_ERR_INVALID_ARG for a bad source, an empty or

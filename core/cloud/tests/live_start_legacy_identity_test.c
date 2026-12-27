@@ -16,14 +16,18 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "live_internal.h"
+#include "xiaotai/live_provider.h"
 #include "live_start.h"
 #include "xiaotai/app_start.h"
 #include "xiaotai/board_ops.h"
 #include "xiaotai/cloud_service.h"
 #include "xiaotai/framework.h"
 #include "xiaotai/identity.h"
-#include "xiaotai/live_assembly.h"
+#include "xiaotai/console_live.h"
+#include "xiaotai/hal_live.h"
+#include "xiaotai/net_api_live.h"
+#include "xiaotai/net_live.h"
+#include "xiaotai/ui_live.h"
 #include "xiaotai/live_business.h"
 #include "xiaotai/needs.h"
 #include "xiaotai/port/clock.h"

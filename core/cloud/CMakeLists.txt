@@ -3,6 +3,26 @@
 option(XIAOTAI_BIND_REQUIRE_LOCAL_CONFIRM
        "Require local physical key/touch confirmation during first binding" OFF)
 set(cloud_sources src/cloud.c src/desk_ui_selftest.c src/first_bind.c src/live_binding.c)
+set(live_sources assembly/live_start.c assembly/online.c assembly/online_worker.c
+                 assembly/binding.c assembly/contact_sync.c assembly/factory_reset.c)
+list(TRANSFORM live_sources PREPEND "${CMAKE_CURRENT_LIST_DIR}/")
+
+function(xiaotai_live_clock_config target)
+    foreach(key XIAOTAI_LIVE_NTP_PRIMARY XIAOTAI_LIVE_NTP_SECONDARY)
+        if(DEFINED ${key})
+            string(LENGTH "${${key}}" _clock_length)
+            if(_clock_length EQUAL 0)
+                message(FATAL_ERROR "${key} must not be empty")
+            endif()
+            target_compile_definitions(${target} PRIVATE "${key}=\"${${key}}\"")
+        endif()
+    endforeach()
+    # An explicit empty timezone selects UTC.
+    if(DEFINED XIAOTAI_LIVE_TIMEZONE)
+        target_compile_definitions(${target} PRIVATE "XIAOTAI_LIVE_TIMEZONE=\"${XIAOTAI_LIVE_TIMEZONE}\"")
+    endif()
+endfunction()
+
 if(ESP_PLATFORM)
     list(TRANSFORM cloud_sources PREPEND "${CMAKE_CURRENT_LIST_DIR}/")
     idf_component_register(SRCS ${cloud_sources} INCLUDE_DIRS "${CMAKE_CURRENT_LIST_DIR}/include"
@@ -12,12 +32,11 @@ if(ESP_PLATFORM)
         target_compile_definitions(${COMPONENT_LIB} PRIVATE XIAOTAI_BIND_REQUIRE_LOCAL_CONFIRM=1)
     endif()
     if(NOT CMAKE_BUILD_EARLY_EXPANSION AND TARGET idf::xiaotai_desk AND TARGET idf::xiaotai_identity AND TARGET idf::xiaotai_media AND TARGET idf::xiaotai_at)
-        add_library(xiaotai_live_start STATIC "${CMAKE_CURRENT_LIST_DIR}/assembly/live_start.c")
+        add_library(xiaotai_live_start STATIC ${live_sources})
+        xiaotai_live_clock_config(xiaotai_live_start)
         target_include_directories(xiaotai_live_start
             PUBLIC "${CMAKE_CURRENT_LIST_DIR}/assembly"
-            PRIVATE "${CMAKE_CURRENT_LIST_DIR}/src"
-                    "${CMAKE_CURRENT_LIST_DIR}/../desk/src"
-                    "${CMAKE_CURRENT_LIST_DIR}/../identity/src")
+            PRIVATE "${CMAKE_CURRENT_LIST_DIR}/src")
         target_link_libraries(xiaotai_live_start PUBLIC ${COMPONENT_LIB} idf::xiaotai_desk idf::xiaotai_identity idf::xiaotai_media idf::xiaotai_at)
         if(DEFINED XIAOTAI_BOARD_ID AND NOT "${XIAOTAI_BOARD_ID}" STREQUAL "")
             target_compile_definitions(xiaotai_live_start PRIVATE "XIAOTAI_BOARD_ID=\"${XIAOTAI_BOARD_ID}\"")
@@ -57,8 +76,9 @@ if(XIAOTAI_BIND_REQUIRE_LOCAL_CONFIRM)
     target_compile_definitions(xiaotai_cloud PRIVATE XIAOTAI_BIND_REQUIRE_LOCAL_CONFIRM=1)
 endif()
 
-add_library(xiaotai_live_start STATIC assembly/live_start.c)
-target_include_directories(xiaotai_live_start PUBLIC assembly PRIVATE src ../desk/src ../identity/src)
+add_library(xiaotai_live_start STATIC ${live_sources})
+xiaotai_live_clock_config(xiaotai_live_start)
+target_include_directories(xiaotai_live_start PUBLIC assembly PRIVATE src)
 target_link_libraries(xiaotai_live_start PUBLIC xiaotai_cloud xiaotai_desk xiaotai_identity xiaotai_media xiaotai_framework xiaotai_at)
 if(DEFINED XIAOTAI_BOARD_ID AND NOT "${XIAOTAI_BOARD_ID}" STREQUAL "")
     target_compile_definitions(xiaotai_live_start PRIVATE "XIAOTAI_BOARD_ID=\"${XIAOTAI_BOARD_ID}\"")

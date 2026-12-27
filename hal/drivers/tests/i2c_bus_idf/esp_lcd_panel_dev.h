@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 #include <stdint.h>
-#include "driver/gpio.h"
+#include "esp_err.h"
 
 typedef void *esp_lcd_panel_handle_t;
 

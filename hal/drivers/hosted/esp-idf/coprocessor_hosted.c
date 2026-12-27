@@ -13,8 +13,8 @@
 #include "eh_host_core.h"
 #include "eh_host_mcu_transport_init_event.h"
 #include "eh_host_sys.h"
-#include "esp_err.h"
-#include "esp_log.h"
+#include "xiaotai/port/err.h"
+#include "xiaotai/port/log.h"
 #include "xiaotai/port/os.h"
 
 #define LINK_TIMEOUT_MS 10000U
@@ -70,9 +70,9 @@ static xiaotai_err_t identify(hosted_t *h, xiaotai_coprocessor_info_t *info)
 {
     memset(info, 0, sizeof(*info));
     eh_host_coprocessor_fwver_t protocol = {0};
-    esp_err_t err = eh_host_sys_get_cp_fw_version(&protocol);
-    if (err != ESP_OK) {
-        ESP_LOGW(HOSTED_LOG_TAG, "failed to read coprocessor fw version (err=0x%x, expected protocol %s)",
+    xiaotai_err_t err = eh_host_sys_get_cp_fw_version(&protocol);
+    if (err != XIAOTAI_OK) {
+        XIAOTAI_LOGW(HOSTED_LOG_TAG, "failed to read coprocessor fw version (err=0x%x, expected protocol %s)",
                  (unsigned)err, EXPECTED_PROTOCOL_VERSION);
         return XIAOTAI_FAIL;
     }
@@ -80,13 +80,13 @@ static xiaotai_err_t identify(hosted_t *h, xiaotai_coprocessor_info_t *info)
              (unsigned)protocol.minor1, (unsigned)protocol.patch1);
     esp_hosted_app_desc_t app = {0};
     err = eh_host_sys_get_cp_app_desc(&app);
-    if (err != ESP_OK) {
-        ESP_LOGW(HOSTED_LOG_TAG, "failed to read coprocessor app desc (err=0x%x, got protocol %s, expected protocol %s)",
+    if (err != XIAOTAI_OK) {
+        XIAOTAI_LOGW(HOSTED_LOG_TAG, "failed to read coprocessor app desc (err=0x%x, got protocol %s, expected protocol %s)",
                  (unsigned)err, info->protocol, EXPECTED_PROTOCOL_VERSION);
         return XIAOTAI_FAIL;
     }
     if (!app.project_name[0] || !app.version[0]) {
-        ESP_LOGW(HOSTED_LOG_TAG, "empty coprocessor app desc (got protocol %s, expected protocol %s)",
+        XIAOTAI_LOGW(HOSTED_LOG_TAG, "empty coprocessor app desc (got protocol %s, expected protocol %s)",
                  info->protocol, EXPECTED_PROTOCOL_VERSION);
         return XIAOTAI_ERR_NOT_FOUND;
     }
@@ -152,10 +152,6 @@ xiaotai_err_t xiaotai_coprocessor_hosted_create(const xiaotai_coprocessor_hosted
 {
     if (!config || !network) return XIAOTAI_ERR_INVALID_ARG;
     if (s_created) return XIAOTAI_ERR_INVALID_STATE;
-    /* ESP-Hosted's Wi-Fi feature prints the network's name at info with every
-     * station configuration and disconnect; it stays off the serial line
-     * (the port's log policy keeps it there, port/esp-idf/log.c). */
-    esp_log_level_set("eh_wifi", ESP_LOG_WARN);
     hosted_t *h = &s_hosted;
     memset(h, 0, sizeof(*h));
     h->config = *config;

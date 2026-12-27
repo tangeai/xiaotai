@@ -5,6 +5,10 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#ifndef IPPROTO_UDPLITE
+#define IPPROTO_UDPLITE 136
+#endif
+
 #define LWIP_SOCKET_OFFSET 28
 #define MEMP_NUM_NETCONN 4
 #define LWIP_SELECT_MAXNFDS (LWIP_SOCKET_OFFSET + MEMP_NUM_NETCONN)

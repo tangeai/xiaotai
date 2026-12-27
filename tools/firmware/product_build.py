@@ -285,11 +285,18 @@ def configure(project, board):
 # renderer boundary. Only the startup unit binds the renderer to a sink.
 FRAME_SINK_HEADER = b"""// SPDX-License-Identifier: MIT
 #pragma once
+#include <stdbool.h>
 #include <stdint.h>
 #include "xiaotai/port/err.h"
 
+enum { MAX_STRIP_ROWS = 2 };
 typedef struct {
-    xiaotai_err_t (*begin)(uint16_t *width, uint16_t *height);
+    uint16_t width, height, strip_rows;
+    bool swap_bytes;
+} frame_config_t;
+
+typedef struct {
+    xiaotai_err_t (*begin)(frame_config_t *frame);
     xiaotai_err_t (*write)(uint16_t x, uint16_t y, uint16_t w, uint16_t h, const uint16_t *pixels);
     xiaotai_err_t (*finish)(void);
 } xiaotai_frame_sink_t;
@@ -317,18 +324,20 @@ static xiaotai_err_t present(const xiaotai_status_panel_area_t *area, const uint
 
 xiaotai_err_t xiaotai_home_start(const xiaotai_frame_sink_t *sink)
 {
-    uint16_t width, height;
-    xiaotai_err_t err = sink->begin(&width, &height);
+    frame_config_t frame;
+    xiaotai_err_t err = sink->begin(&frame);
     if (err != XIAOTAI_OK) return err;
-    static uint16_t row[XIAOTAI_SCREEN_WIDTH + XIAOTAI_SCREEN_HEIGHT];
-    if (width > sizeof(row) / sizeof(row[0])) return XIAOTAI_ERR_INVALID_ARG;
+    const uint16_t width = frame.width, height = frame.height;
+    static uint16_t row[XIAOTAI_SCREEN_WIDTH * MAX_STRIP_ROWS];
+    if (!width || width > XIAOTAI_SCREEN_WIDTH || !height || !frame.strip_rows ||
+        frame.strip_rows > MAX_STRIP_ROWS) return XIAOTAI_ERR_INVALID_ARG;
     const char *title = xiaotai_app_home();
 #if XIAOTAI_ENABLE_COLOR
     static xiaotai_ui_t ui;
     static xiaotai_ui_view_t view;
     const xiaotai_status_panel_config_t config = {
-        .width = width, .height = height, .strip = row, .strip_rows = 1,
-        .swap_bytes = true, .present = present, .ctx = (void *)sink,
+        .width = width, .height = height, .strip = row, .strip_rows = frame.strip_rows,
+        .swap_bytes = frame.swap_bytes, .present = present, .ctx = (void *)sink,
     };
     err = xiaotai_ui_init(&ui, &config);
     if (err != XIAOTAI_OK) return err;
@@ -338,15 +347,18 @@ xiaotai_err_t xiaotai_home_start(const xiaotai_frame_sink_t *sink)
     if (err != XIAOTAI_OK) return err;
 #else
     for (unsigned y = 0; y < height; ++y) {
-        for (unsigned x = 0; x < width; ++x) row[x] = 0;
+        const unsigned r = y % frame.strip_rows;
+        uint16_t *line = row + r * width;
+        for (unsigned x = 0; x < width; ++x) line[x] = 0;
         for (unsigned i = 0; y < STATUS_PANEL_GLYPH_ROWS && title[i] && i * 6 + 5 <= width; ++i) {
             unsigned c = (unsigned char)title[i];
             if (c >= 'a' && c <= 'z') c -= 'a' - 'A';
             if (c < STATUS_PANEL_FIRST_CHAR || c >= STATUS_PANEL_FIRST_CHAR + STATUS_PANEL_GLYPHS) continue;
             unsigned bits = status_panel_font[c - STATUS_PANEL_FIRST_CHAR][y];
-            for (unsigned x = 0; x < 5; ++x) row[i * 6 + x] = bits & (16u >> x) ? 0xffff : 0;
+            for (unsigned x = 0; x < 5; ++x) line[i * 6 + x] = bits & (16u >> x) ? 0xffff : 0;
         }
-        err = sink->write(0, y, width, 1, row);
+        if (r + 1 < frame.strip_rows && y + 1 < height) continue;
+        err = sink->write(0, y - r, width, r + 1, row);
         if (err != XIAOTAI_OK) return err;
     }
 #endif

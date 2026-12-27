@@ -12,7 +12,8 @@
  *   6. Concurrent writer/reader consistency stress test. */
 #include "live_network.h"
 #include "internal.h"
-#include "xiaotai/live_assembly.h"
+#include "xiaotai/net_link.h"
+#include "xiaotai/net_live.h"
 #include "xiaotai/ui_contract.h"
 #include "xiaotai/framework.h"
 #include "xiaotai/hal.h"
@@ -74,7 +75,7 @@ _Static_assert(_Generic(&xiaotai_net_profile_row, xiaotai_err_t (*)(uint64_t, ui
 _Static_assert(_Generic(&xiaotai_net_profile_submit, xiaotai_err_t (*)(const xiaotai_net_profile_request_t *): 1,
                         default: 0), "profile submission signature");
 
-/* Compile-time signature check against frozen live_assembly.h */
+/* Compile-time signature check against frozen net_live.h */
 _Static_assert(_Generic(&xiaotai_net_live_snapshot, xiaotai_live_snapshot_fn: 1, default: 0),
                "snapshot signature");
 
@@ -440,6 +441,11 @@ static void test_engine_lifecycle_contention_and_concurrency(void)
     strcpy(sentinel.setup_name, "KEEP_ME");
     strcpy(sentinel.setup_address, "KEEP_ADDR");
     xiaotai_live_network_t probe = sentinel;
+    xiaotai_net_link_info_t link, saved_link;
+    memset(&link, 0xa5, sizeof link);
+    memcpy(&saved_link, &link, sizeof link);
+    assert(xiaotai_net_link_snapshot(&link) == XIAOTAI_ERR_BUSY);
+    assert(!memcmp(&link, &saved_link, sizeof link));
     assert(xiaotai_net_live_snapshot(&probe) == XIAOTAI_ERR_BUSY);
     assert(memcmp(&probe, &sentinel, sizeof(probe)) == 0);
 

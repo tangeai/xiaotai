@@ -38,6 +38,10 @@ class ProtectedPathTests(unittest.TestCase):
             ("core/media/src/media_audio_format.c", False),
             ("common/framework/include/xiaotai/resource_lease.h", True),
             ("docs/framework/architecture/prd-framework-architecture.md", True),
+            ("tools/3_0_policy.json", True),
+            ("tools/arch_metrics.py", True),
+            ("tools/tests/test_arch_metrics.py", False),
+            ("tools/arch_metrics_thresholds.json", True),
             ("docs/framework/chip-interface.md", True),
             ("docs/framework/porting-new-chip.md", True),
             ("docs/framework/分层目录与Agent-Skill协作框架.md", True),
@@ -517,12 +521,12 @@ class CommandLineTests(unittest.TestCase):
             ),
             (
                 "common/framework/include/xiaotai/ui_contract.h",
-                "core/desk/src/ui_contract_test.c",
+                "core/desk/tests/ui_contract_test.c",
             ),
             (
                 "common/framework/include/xiaotai/live_assembly.h",
                 "common/framework/include/xiaotai/ui_contract.h",
-                "common/framework/src/live_assembly_contract_test.c",
+                "common/framework/tests/live_assembly_contract_test.c",
             ),
             (
                 "core/media/include/xiaotai/media_audio_format.h",
@@ -548,7 +552,7 @@ class CommandLineTests(unittest.TestCase):
             ),
             (
                 "common/framework/include/xiaotai/live_assembly.h",
-                "common/framework/src/live_assembly_contract_test.c",
+                "common/framework/tests/live_assembly_contract_test.c",
                 "hal/include/xiaotai/hal_video_decoder.h",
                 "hal/tests/video_decoder_contract.c",
             ),

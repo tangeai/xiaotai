@@ -30,21 +30,18 @@ static esp_err_t dma_submit(const void *color)
     return ESP_OK;
 }
 
-BaseType_t xSemaphoreTake(SemaphoreHandle_t sem, unsigned ticks)
+static bool dma_take(bool wait)
 {
-    assert(sem && ticks <= pdMS_TO_TICKS(1000));
-    if (ticks) ++dma.waits;
-    if (!dma.signalled) return pdFALSE;
+    if (wait) ++dma.waits;
+    if (!dma.signalled) return false;
     dma.signalled = false;
-    return pdTRUE;
+    return true;
 }
 
-BaseType_t xSemaphoreGiveFromISR(SemaphoreHandle_t sem, BaseType_t *woken)
+static void dma_give(void)
 {
-    assert(sem && !dma.signalled);
+    assert(!dma.signalled);
     dma.signalled = true;
-    *woken = pdFALSE;
-    return pdTRUE;
 }
 
 static void test_dma_lifetime(const xiaotai_display_t *d, bool panel_backlight)

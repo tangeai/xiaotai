@@ -1,8 +1,19 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 #include "encoder.h"
+#include "../sense/speech.h"
 #include "xiaotai/media.h"
 #include "xiaotai/port/os.h"
+
+#ifndef XIAOTAI_DEVICE_PLAYOUT
+#define XIAOTAI_DEVICE_PLAYOUT 0
+#endif
+#if XIAOTAI_DEVICE_PLAYOUT
+#include "../stream/device_playout.h"
+enum { PACKET_CLOCK_WORDS = 4 };
+#else
+enum { PACKET_CLOCK_WORDS = 0 };
+#endif
 
 enum { PLAY_DEPTH = 8, PRIME_BYTES = XIAOTAI_PCMA_RATE_HZ * 320 / 1000, PACKET_END = 256 };
 
@@ -64,6 +75,22 @@ typedef struct {
 const media_decoder_ops_t *media_decoder(void);
 
 typedef struct {
+    /* Only the device owner replaces the asset. Rendering pins the mix
+     * until a hardware write returns. */
+    uint64_t prompt, completed;
+    unsigned gap_ms;
+    uint64_t gap_left, pending_gap;
+    bool wrapped;
+    size_t position, pending_position;
+    bool mixing, mix_busy;
+    uint32_t prompt_id;
+    RecSpeechAudio audio;
+    /* Bind the resampler with the loan. A session without a prompt needs
+     * neither the WAV loader nor the embedded assets. */
+    size_t (*read)(const RecSpeechAudio *, size_t, int16_t *, size_t);
+} media_mix_t;
+
+typedef struct {
     const media_decoder_ops_t *decoder;
     uint64_t generation;
     xiaotai_media_config_t cfg;
@@ -85,6 +112,9 @@ typedef struct {
     int16_t *input, *output;
     uint8_t encoded[XIAOTAI_PCMA_UP_BYTES];
     /* One end marker per sample preserves arbitrary packet boundaries. */
+#if XIAOTAI_DEVICE_PLAYOUT
+    DevicePlayout playout;
+#endif
     uint16_t *queue;
     unsigned capacity, queued;
     int64_t prime_deadline;
@@ -98,12 +128,14 @@ typedef struct {
     bool mic_open, speaker_open, enabled;
     unsigned volume;
     bool muted, output_dirty;
+    media_mix_t mix;
 
     const xiaotai_camera_t *camera;
     const media_encoder_ops_t *ops;
     media_encoder_t *encoder;
     xiaotai_camera_mode_t mode;
     bool key, video_starting, submitting;
+    bool video_off, camera_worker, inputs_changing, inputs_io, silence;
     xiaotai_media_status_t video_status;
 } media_session_t;
 
@@ -124,3 +156,16 @@ void media_audio_close(media_session_t *s);
 xiaotai_media_status_t media_video_prepare(media_session_t *s);
 void media_camera_task(void *arg);
 xiaotai_frame_result_t media_video_submit_locked(media_session_t *s, const xiaotai_media_frame_t *frame);
+
+/* Prompt and session control share one lock. */
+xiaotai_media_status_t xt_stream_lock(media_session_t **session);
+unsigned media_gain_locked(void);
+bool media_prompt_busy_locked(void);
+void media_prompt_reserve_locked(bool reserved);
+xiaotai_media_status_t xt_pending_close(void);
+bool xt_output_terminal(void);
+xiaotai_err_t xt_output_open(const xiaotai_audio_output_t *speaker);
+xiaotai_err_t xt_output_close(const xiaotai_audio_output_t *speaker);
+bool xt_mix_block(media_mix_t *s, int16_t *pcm, unsigned count);
+void xt_mix_done(media_mix_t *s, bool ok);
+void xt_mix_stop_locked(media_mix_t *s);

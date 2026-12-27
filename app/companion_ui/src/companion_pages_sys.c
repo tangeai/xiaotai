@@ -24,80 +24,100 @@ void companion_project_settings(companion_ui_state_t *st)
     static const char *const k_sleep_opts[] = {"常亮", "1分钟", "5分钟", "10分钟", "30分钟"};
     static const char *const k_tone_opts[] = {"关闭", "女声", "男声"};
     static xiaotai_view_field_t fields[XIAOTAI_VIEW_FIELDS_MAX];
-    static xiaotai_view_action_t actions[3];
+    static xiaotai_view_action_t actions[4];
     memset(fields, 0, sizeof fields);
     memset(actions, 0, sizeof actions);
 
     size_t nf = 0U;
-    fields[nf++] = (xiaotai_view_field_t){
-        .kind = (uint8_t)XIAOTAI_FIELD_STEPPER,
-        .label = "音量",
-        .intent = COMP_INTENT_SETTING_VOLUME,
-        .value = (int32_t)sv->volume_percent,
-        .min = 0, .max = 100, .step = 10,
-        .text = "%",
-    };
-    fields[nf++] = (xiaotai_view_field_t){
-        .kind = (uint8_t)XIAOTAI_FIELD_SWITCH,
-        .label = "扬声器",
-        .intent = COMP_INTENT_SETTING_SPEAKER,
-        .value = sv->speaker_enabled ? 1 : 0,
-    };
-    fields[nf++] = (xiaotai_view_field_t){
-        .kind = (uint8_t)XIAOTAI_FIELD_SWITCH,
-        .label = "麦克风",
-        .intent = COMP_INTENT_SETTING_MIC,
-        .value = sv->mic_enabled ? 1 : 0,
-    };
-    fields[nf++] = (xiaotai_view_field_t){
-        .kind = (uint8_t)XIAOTAI_FIELD_STEPPER,
-        .label = "麦克风灵敏度",
-        .intent = COMP_INTENT_SETTING_MIC_SENS,
-        .value = (int32_t)(sv->mic_sensitivity ? sv->mic_sensitivity : 3U),
-        .min = 1, .max = 5, .step = 1,
-    };
-    fields[nf++] = (xiaotai_view_field_t){
-        .kind = (uint8_t)XIAOTAI_FIELD_SWITCH,
-        .label = "语音引导",
-        .intent = COMP_INTENT_SETTING_VOICE_GUIDE,
-        .value = sv->voice_guide ? 1 : 0,
-    };
-    fields[nf++] = (xiaotai_view_field_t){
-        .kind = (uint8_t)XIAOTAI_FIELD_SWITCH,
-        .label = "语音唤醒",
-        .intent = COMP_INTENT_SETTING_VOICE_WAKE,
-        .value = sv->voice_wake ? 1 : 0,
-    };
-    fields[nf++] = (xiaotai_view_field_t){
-        .kind = (uint8_t)XIAOTAI_FIELD_STEPPER,
-        .label = "屏幕亮度",
-        .intent = COMP_INTENT_SETTING_BRIGHTNESS,
-        .value = (int32_t)(sv->brightness_percent ? sv->brightness_percent : 80U),
-        .min = 10, .max = 100, .step = 10,
-        .text = "%",
-    };
-    fields[nf++] = (xiaotai_view_field_t){
-        .kind = (uint8_t)XIAOTAI_FIELD_CHOICE,
-        .label = "自动息屏",
-        .intent = COMP_INTENT_SETTING_AUTO_SLEEP,
-        .value = auto_sleep_to_choice(sv->auto_sleep_s),
-        .options = k_sleep_opts,
-        .option_count = sizeof(k_sleep_opts) / sizeof(k_sleep_opts[0]),
-    };
-    fields[nf++] = (xiaotai_view_field_t){
-        .kind = (uint8_t)XIAOTAI_FIELD_CHOICE,
-        .label = "提示音",
-        .intent = COMP_INTENT_SETTING_ACK_TONE,
-        .value = (sv->ack_tone <= XIAOTAI_UI_ACK_TONE_MALE) ? (int32_t)sv->ack_tone : 0,
-        .options = k_tone_opts,
-        .option_count = sizeof(k_tone_opts) / sizeof(k_tone_opts[0]),
-    };
-    fields[nf++] = (xiaotai_view_field_t){
-        .kind = (uint8_t)XIAOTAI_FIELD_SWITCH,
-        .label = "AI视觉",
-        .intent = COMP_INTENT_SETTING_AI_VISION,
-        .value = sv->ai_vision ? 1 : 0,
-    };
+    if (sv->supported_mask & (1U << XIAOTAI_UI_SETTING_VOLUME)) {
+        fields[nf++] = (xiaotai_view_field_t){
+            .kind = (uint8_t)XIAOTAI_FIELD_STEPPER,
+            .label = "音量",
+            .intent = COMP_INTENT_SETTING_VOLUME,
+            .value = (int32_t)sv->volume_percent,
+            .min = 0, .max = 100, .step = 10,
+            .text = "%",
+        };
+    }
+    if (sv->supported_mask & (1U << XIAOTAI_UI_SETTING_SPEAKER_ENABLED)) {
+        fields[nf++] = (xiaotai_view_field_t){
+            .kind = (uint8_t)XIAOTAI_FIELD_SWITCH,
+            .label = "扬声器",
+            .intent = COMP_INTENT_SETTING_SPEAKER,
+            .value = sv->speaker_enabled ? 1 : 0,
+        };
+    }
+    if (sv->supported_mask & (1U << XIAOTAI_UI_SETTING_MIC_ENABLED)) {
+        fields[nf++] = (xiaotai_view_field_t){
+            .kind = (uint8_t)XIAOTAI_FIELD_SWITCH,
+            .label = "麦克风",
+            .intent = COMP_INTENT_SETTING_MIC,
+            .value = sv->mic_enabled ? 1 : 0,
+        };
+    }
+    if (sv->supported_mask & (1U << XIAOTAI_UI_SETTING_MIC_SENSITIVITY)) {
+        fields[nf++] = (xiaotai_view_field_t){
+            .kind = (uint8_t)XIAOTAI_FIELD_STEPPER,
+            .label = "麦克风灵敏度",
+            .intent = COMP_INTENT_SETTING_MIC_SENS,
+            .value = (int32_t)(sv->mic_sensitivity ? sv->mic_sensitivity : 3U),
+            .min = 1, .max = 5, .step = 1,
+        };
+    }
+    if (sv->supported_mask & (1U << XIAOTAI_UI_SETTING_VOICE_GUIDE)) {
+        fields[nf++] = (xiaotai_view_field_t){
+            .kind = (uint8_t)XIAOTAI_FIELD_SWITCH,
+            .label = "语音引导",
+            .intent = COMP_INTENT_SETTING_VOICE_GUIDE,
+            .value = sv->voice_guide ? 1 : 0,
+        };
+    }
+    if (sv->supported_mask & (1U << XIAOTAI_UI_SETTING_VOICE_WAKE)) {
+        fields[nf++] = (xiaotai_view_field_t){
+            .kind = (uint8_t)XIAOTAI_FIELD_SWITCH,
+            .label = "语音唤醒",
+            .intent = COMP_INTENT_SETTING_VOICE_WAKE,
+            .value = sv->voice_wake ? 1 : 0,
+        };
+    }
+    if (sv->supported_mask & (1U << XIAOTAI_UI_SETTING_BRIGHTNESS)) {
+        fields[nf++] = (xiaotai_view_field_t){
+            .kind = (uint8_t)XIAOTAI_FIELD_STEPPER,
+            .label = "屏幕亮度",
+            .intent = COMP_INTENT_SETTING_BRIGHTNESS,
+            .value = (int32_t)(sv->brightness_percent ? sv->brightness_percent : 80U),
+            .min = 10, .max = 100, .step = 10,
+            .text = "%",
+        };
+    }
+    if (sv->supported_mask & (1U << XIAOTAI_UI_SETTING_AUTO_SLEEP_S)) {
+        fields[nf++] = (xiaotai_view_field_t){
+            .kind = (uint8_t)XIAOTAI_FIELD_CHOICE,
+            .label = "自动息屏",
+            .intent = COMP_INTENT_SETTING_AUTO_SLEEP,
+            .value = auto_sleep_to_choice(sv->auto_sleep_s),
+            .options = k_sleep_opts,
+            .option_count = sizeof(k_sleep_opts) / sizeof(k_sleep_opts[0]),
+        };
+    }
+    if (sv->supported_mask & (1U << XIAOTAI_UI_SETTING_ACK_TONE)) {
+        fields[nf++] = (xiaotai_view_field_t){
+            .kind = (uint8_t)XIAOTAI_FIELD_CHOICE,
+            .label = "提示音",
+            .intent = COMP_INTENT_SETTING_ACK_TONE,
+            .value = (sv->ack_tone <= XIAOTAI_UI_ACK_TONE_MALE) ? (int32_t)sv->ack_tone : 0,
+            .options = k_tone_opts,
+            .option_count = sizeof(k_tone_opts) / sizeof(k_tone_opts[0]),
+        };
+    }
+    if (sv->supported_mask & (1U << XIAOTAI_UI_SETTING_AI_VISION)) {
+        fields[nf++] = (xiaotai_view_field_t){
+            .kind = (uint8_t)XIAOTAI_FIELD_SWITCH,
+            .label = "AI视觉",
+            .intent = COMP_INTENT_SETTING_AI_VISION,
+            .value = sv->ai_vision ? 1 : 0,
+        };
+    }
 
     /* Product rule: BOTH "重新配网" (REPROVISION) and "重置设备" (FACTORY_RESET)
      * MUST coexist on Settings page at the same time. */
@@ -114,6 +134,9 @@ void companion_project_settings(companion_ui_state_t *st)
         .style = (uint8_t)XIAOTAI_STYLE_DESTRUCTIVE,
     };
     actions[2] = (xiaotai_view_action_t){
+        .label = "网络信息", .icon = XIAOTAI_ICON_WIFI, .intent = COMP_INTENT_NAV_NETWORK,
+    };
+    actions[3] = (xiaotai_view_action_t){
         .label = "返回",
         .icon = XIAOTAI_ICON_BACK,
         .intent = COMP_INTENT_NAV_BACK,
@@ -124,11 +147,12 @@ void companion_project_settings(companion_ui_state_t *st)
         .kind = XIAOTAI_VIEW_FORM,
         .id = "settings",
         .title = "系统设置",
-        .status = sv->saving_pending ? "保存中" : "已同步",
+        .status = !st->settings_rev || st->settings_rev != st->snap.settings_revision ? "待同步" :
+                  sv->saving_pending ? "保存中" : "",
         .fields = fields,
         .field_count = nf,
         .actions = actions,
-        .action_count = 3U,
+        .action_count = 4U,
         .layer = (uint8_t)XIAOTAI_LAYER_PAGE,
         .display = st->cfg.display,
     };
@@ -146,6 +170,8 @@ void companion_project_network(companion_ui_state_t *st)
     memset(items, 0, sizeof items);
     memset(actions, 0, sizeof actions);
 
+    const bool available = st->network_rev && st->network_rev == st->snap.network_revision &&
+                           (nv->connected || nv->ssid[0] || nv->mac[0] || nv->service_host[0]);
     if (nv->connected) {
         if (nv->rssi_dbm != 0) {
             snprintf(sig_buf, sizeof sig_buf, "%d dBm (信道 %u)", (int)nv->rssi_dbm, (unsigned)nv->channel);
@@ -159,7 +185,7 @@ void companion_project_network(companion_ui_state_t *st)
 
     items[0] = (xiaotai_view_item_t){
         .label = "Wi-Fi名称",
-        .detail = nv->ssid[0] ? nv->ssid : "未连接",
+        .detail = nv->ssid[0] ? nv->ssid : "暂无",
         .icon = XIAOTAI_ICON_WIFI,
     };
     items[1] = (xiaotai_view_item_t){
@@ -204,10 +230,10 @@ void companion_project_network(companion_ui_state_t *st)
         .kind = XIAOTAI_VIEW_NOTICE,
         .id = "network",
         .title = "网络信息",
-        .status = nv->connected ? "已连接" : "未连接",
-        .text = nv->cloud_connected ? "设备网络与云端通信正常。" : "当前未连接到云端服务。",
+        .status = !available ? "待同步" : nv->connected ? "已连接" : "未连接",
+        .text = !available ? "暂无网络信息" : nv->cloud_connected ? "设备网络与云端通信正常。" : "当前未连接到云端服务。",
         .items = items,
-        .item_count = 7U,
+        .item_count = available ? 7U : 0U,
         .actions = actions,
         .action_count = 2U,
         .layer = (uint8_t)XIAOTAI_LAYER_PAGE,
@@ -231,6 +257,8 @@ void companion_project_diag(companion_ui_state_t *st)
     memset(items, 0, sizeof items);
     memset(actions, 0, sizeof actions);
 
+    const bool available = st->diag_rev && st->diag_rev == st->snap.diag_revision &&
+                           (dv->uptime_s || dv->internal_free_bytes || dv->heartbeat_count || dv->online_count);
     snprintf(uptime_buf, sizeof uptime_buf, "%lu 秒", (unsigned long)dv->uptime_s);
     snprintf(int_mem_buf, sizeof int_mem_buf, "%lu KB (最低 %lu KB)",
              (unsigned long)(dv->internal_free_bytes / 1024U),
@@ -252,7 +280,7 @@ void companion_project_diag(companion_ui_state_t *st)
 
     items[0] = (xiaotai_view_item_t){
         .label = "固件版本",
-        .detail = dv->firmware_version[0] ? dv->firmware_version : "3.0.0",
+        .detail = dv->firmware_version[0] ? dv->firmware_version : "暂无",
         .icon = XIAOTAI_ICON_INFO,
     };
     items[1] = (xiaotai_view_item_t){
@@ -281,7 +309,7 @@ void companion_project_diag(companion_ui_state_t *st)
     };
     items[7] = (xiaotai_view_item_t){
         .label = "AI角色",
-        .detail = dv->ai_role[0] ? dv->ai_role : "默认助手",
+        .detail = dv->ai_role[0] ? dv->ai_role : "暂无",
     };
 
     actions[0] = (xiaotai_view_action_t){
@@ -294,11 +322,11 @@ void companion_project_diag(companion_ui_state_t *st)
     xiaotai_view_t view = {
         .kind = XIAOTAI_VIEW_NOTICE,
         .id = "diag",
-        .title = "运行诊断",
-        .status = dv->bound ? "已绑定" : "未绑定",
-        .text = "只读运行诊断信息，按版本按需刷新。",
+        .title = "运行状态",
+        .status = !available ? "待同步" : dv->bound ? "已绑定" : "未绑定",
+        .text = available ? NULL : "暂无运行数据",
         .items = items,
-        .item_count = 8U,
+        .item_count = available ? 8U : 0U,
         .actions = actions,
         .action_count = 1U,
         .layer = (uint8_t)XIAOTAI_LAYER_PAGE,
@@ -380,6 +408,10 @@ void companion_project_confirm_overlay(companion_ui_state_t *st)
         companion_show_overlay(st, &view);
         return;
 
+    case COMP_OVERLAY_CONTACT:
+        companion_project_detail(st);
+        return;
+
     case COMP_OVERLAY_WECHAT_GUIDE:
         view.kind = XIAOTAI_VIEW_CODE;
         view.id = "guide.wechat";
@@ -393,7 +425,8 @@ void companion_project_confirm_overlay(companion_ui_state_t *st)
             .role = (uint8_t)XIAOTAI_ROLE_BACK,
         };
         view.actions = actions;
-        view.action_count = 1U;
+        actions[1] = (xiaotai_view_action_t){.label = "通讯录", .intent = COMP_INTENT_NAV_CONTACTS};
+        view.action_count = 2U;
         companion_show_overlay(st, &view);
         return;
 
@@ -401,4 +434,57 @@ void companion_project_confirm_overlay(companion_ui_state_t *st)
         companion_dismiss_overlay(st);
         return;
     }
+}
+
+void companion_project_extra(companion_ui_state_t *st)
+{
+    static const char *const names[] = {
+        "平静", "开心", "大笑", "逗趣", "难过", "生气", "哭泣", "爱心", "害羞", "惊讶", "震惊",
+        "思考", "眨眼", "酷酷", "放松", "美味", "亲亲", "自信", "困倦", "调皮", "困惑"
+    };
+    static xiaotai_view_item_t items[21];
+    static xiaotai_view_action_t actions[2];
+    static char text[160];
+    actions[0] = (xiaotai_view_action_t){.label = "返回", .role = XIAOTAI_ROLE_BACK, .intent = COMP_INTENT_NAV_BACK};
+    xiaotai_view_t view = {.display = st->cfg.display, .layer = XIAOTAI_LAYER_PAGE, .actions = actions, .action_count = 1};
+    if (st->menu == MENU_ABOUT) {
+        xiaotai_ui_ota_snapshot_t ota;
+        view.id = "about";
+        view.title = "关于与固件升级";
+        view.kind = XIAOTAI_VIEW_NOTICE;
+        view.text = "升级状态暂不可用";
+        if (companion_ota_read(&ota)) {
+            companion_ota_text(&ota, text, sizeof text);
+            view.text = text;
+            st->ota_revision = ota.revision;
+            if (st->ota_generation != ota.generation) {
+                st->ota_generation = ota.generation;
+                if (st->ota_ticket <= INT32_MAX) ++st->ota_ticket;
+            }
+            st->ota_action = companion_ota_action(&ota);
+            if (st->ota_action && st->ota_ticket <= INT32_MAX)
+                actions[view.action_count++] = (xiaotai_view_action_t){
+                    .label = companion_ota_label(st->ota_action), .intent = COMP_INTENT_UPGRADE,
+                    .role = XIAOTAI_ROLE_PRIMARY, .value = (int32_t)st->ota_ticket};
+        }
+    } else if (st->menu == MENU_FACES) {
+        view.id = "faces";
+        view.kind = XIAOTAI_VIEW_LIST;
+        view.title = "表情包";
+        view.flags = XIAOTAI_VIEW_GRID;
+        view.items = items;
+        view.item_count = sizeof names / sizeof *names;
+        for (size_t i = 0; i < view.item_count; ++i)
+            items[i] = (xiaotai_view_item_t){.label = names[i], .intent = COMP_INTENT_PREVIEW,
+                .value = (int32_t)i + 1, .state = i == st->snap.home_emotion_index ? XIAOTAI_STATE_CHECKED : 0};
+    } else {
+        view.id = "face.preview";
+        view.kind = XIAOTAI_VIEW_TALK;
+        view.title = names[st->face];
+        view.emotion = companion_emotion_name(st->face);
+        view.flags = XIAOTAI_VIEW_EMOTION_PREVIEW;
+        actions[view.action_count++] = (xiaotai_view_action_t){.label = "应用到首页", .intent = COMP_INTENT_APPLY,
+            .role = XIAOTAI_ROLE_PRIMARY, .value = st->face + 1};
+    }
+    companion_show_view(st, &view, XIAOTAI_COMPANION_GROUP_STARTUP_BIND);
 }

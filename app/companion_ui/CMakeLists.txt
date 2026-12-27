@@ -14,16 +14,32 @@ set(companion_ui_sources
     src/companion_pages_sys.c)
 
 if(ESP_PLATFORM)
+    # IDF can evaluate components outside the top-level variable scope.
+    idf_build_get_property(project_dir PROJECT_DIR)
+    include("${project_dir}/generated/xiaotai_3_0.cmake")
+endif()
+
+# The host replay includes all pages. IDF consumes the resolved manifest
+# (including capability downgrades), not the raw optional feature list.
+foreach(feature ROOM LIVE_VIEW)
+    if(NOT ESP_PLATFORM OR XIAOTAI_FEATURE_${feature})
+        string(TOLOWER "${feature}" page)
+        list(APPEND companion_ui_sources "src/companion_pages_${page}.c")
+    endif()
+endforeach()
+
+if(ESP_PLATFORM)
     list(APPEND companion_ui_sources src/companion_start.c)
     list(TRANSFORM companion_ui_sources PREPEND "${CMAKE_CURRENT_LIST_DIR}/")
     idf_component_register(SRCS ${companion_ui_sources}
                            INCLUDE_DIRS "${CMAKE_CURRENT_LIST_DIR}/include"
                            PRIV_INCLUDE_DIRS "${CMAKE_CURRENT_LIST_DIR}/src"
                            REQUIRES xiaotai_framework xiaotai_port xiaotai_ui_core xiaotai_status_panel
-                           PRIV_REQUIRES xiaotai_theme_$ENV{XIAOTAI_COMPANION_THEME})
-    if("$ENV{XIAOTAI_COMPANION_THEME}" STREQUAL "lcd320")
-        target_compile_definitions(${COMPONENT_LIB} PRIVATE COMPANION_LCD320=1)
-    endif()
+                           PRIV_REQUIRES xiaotai_theme_lcd320 xiaotai_theme_lcd480)
+    foreach(feature ROOM LIVE_VIEW WECHAT VIDEO_CALL)
+        target_compile_definitions(${COMPONENT_LIB} PRIVATE
+            "COMP_HAS_${feature}=$<BOOL:${XIAOTAI_FEATURE_${feature}}>")
+    endforeach()
     return()
 endif()
 

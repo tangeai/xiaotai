@@ -9,6 +9,7 @@
  * Also verifies thread-safe xiaotai_ui_host_preview() copy-out under
  * concurrent reader + renderer + display teardown/reset cycles (ASan/UBSan/LSan).
  */
+#include "lvgl.h"
 #include "xiaotai/framework.h"
 #include "xiaotai/port/clock.h"
 #include "xiaotai/port/mem.h"
@@ -33,6 +34,8 @@ typedef struct {
     xiaotai_ui_surface_pixel_format_t pixel_format;
     xiaotai_mutex_t lock;
     uint8_t *rgb888; /* packed width * height * 3 */
+    atomic_bool check_settings, watch_ring;
+    atomic_uint settings_seen, ringing_frames;
     atomic_uint presents;
     atomic_uint out_of_bounds;
     atomic_uint total_pixels;
@@ -47,6 +50,60 @@ typedef struct {
     uint32_t fnv1a;
 } rgb888_metrics_t;
 
+static const xiaotai_view_action_t settings_actions[] = {
+    {.label = "重新配网", .icon = XIAOTAI_ICON_WIFI, .intent = "wifi.setup", .style = XIAOTAI_STYLE_DESTRUCTIVE},
+    {.label = "重置设备", .icon = XIAOTAI_ICON_REFRESH, .intent = "reset", .style = XIAOTAI_STYLE_DESTRUCTIVE},
+    {.label = "网络信息", .icon = XIAOTAI_ICON_WIFI, .intent = "network"},
+    {.label = "返回", .icon = XIAOTAI_ICON_BACK, .intent = "back", .role = XIAOTAI_ROLE_BACK},
+};
+
+/* Inspect live widgets on the rendering thread, after flex has placed them. */
+static unsigned check_settings_buttons(lv_obj_t *obj)
+{
+    if (lv_obj_has_flag(obj, LV_OBJ_FLAG_HIDDEN)) return 0;
+    unsigned seen = 0;
+    if (lv_obj_check_type(obj, &lv_label_class)) {
+        for (unsigned i = 0; i < 4; ++i) {
+            const char *text = lv_label_get_text(obj);
+            if (strcmp(text, settings_actions[i].label)) continue;
+            lv_obj_t *button = lv_obj_get_parent(obj);
+            lv_area_t content, label, bounds, screen;
+            lv_obj_get_coords(button, &bounds);
+            lv_obj_get_coords(lv_obj_get_screen(obj), &screen);
+            assert(bounds.x1 >= screen.x1 && bounds.x2 <= screen.x2);
+            assert(bounds.y1 >= screen.y1 && bounds.y2 <= screen.y2);
+            lv_obj_get_content_coords(button, &content);
+            lv_obj_get_coords(obj, &label);
+            lv_point_t size;
+            lv_text_get_size(&size, text, lv_obj_get_style_text_font(obj, 0),
+                             lv_obj_get_style_text_letter_space(obj, 0), 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+            assert(size.x <= lv_obj_get_content_width(button));
+            assert(size.x <= lv_obj_get_width(obj));
+            assert(label.x1 >= content.x1 && label.x2 <= content.x2);
+            assert(label.y1 >= content.y1 && label.y2 <= content.y2);
+            lv_obj_t *icon = lv_obj_get_child(button, 0);
+            if (icon != obj && !lv_obj_has_flag(icon, LV_OBJ_FLAG_HIDDEN)) {
+                lv_area_t glyph;
+                lv_obj_get_coords(icon, &glyph);
+                assert(glyph.x1 >= content.x1 && glyph.x2 < label.x1);
+            }
+            seen |= 1U << i;
+        }
+    }
+    for (uint32_t i = 0; i < lv_obj_get_child_count(obj); ++i)
+        seen |= check_settings_buttons(lv_obj_get_child(obj, i));
+    return seen;
+}
+
+/* Model a panel whose render + transfer takes longer than a pulse period.
+ * Count actual dirty frames, not strips or idle refresh requests. */
+static void slow_frame(lv_event_t *event)
+{
+    capture_surface_t *surf = lv_event_get_user_data(event);
+    atomic_fetch_add(&surf->ringing_frames, 1);
+    xiaotai_delay_ms(80);
+}
+
 static int surf_present(void *ctx, const xiaotai_ui_surface_rect_t *rect,
                         const xiaotai_ui_surface_buffer_t *src)
 {
@@ -57,6 +114,11 @@ static int surf_present(void *ctx, const xiaotai_ui_surface_rect_t *rect,
         atomic_fetch_add(&s->out_of_bounds, 1U);
         return XIAOTAI_UI_SURFACE_ERR_INVALID_ARG;
     }
+
+    if (atomic_exchange(&s->watch_ring, false))
+        lv_display_add_event_cb(lv_display_get_default(), slow_frame, LV_EVENT_RENDER_START, s);
+    if (atomic_load(&s->check_settings))
+        atomic_store(&s->settings_seen, check_settings_buttons(lv_screen_active()));
 
     (void)xiaotai_mutex_lock(&s->lock, XIAOTAI_WAIT_FOREVER);
     if (s->pixel_format == XIAOTAI_UI_SURFACE_PIXEL_RGB565) {
@@ -151,6 +213,8 @@ static void show_and_settle(capture_surface_t *surf, const xiaotai_view_t *view,
         const xiaotai_err_t err = xiaotai_ui_controls(0, ctls, 16, &count, 5000U);
         assert(err == XIAOTAI_OK);
         for (size_t i = 0; i < count && i < 16U; ++i) {
+            if (surf->width == 320 && (!strcmp(ctls[i].intent, "call.mute") || !strcmp(ctls[i].intent, "call.camera")))
+                assert(ctls[i].width >= 5 * 18);
             assert(ctls[i].width > 0 && ctls[i].height > 0);
             assert(ctls[i].x >= 0 && ctls[i].y >= 0);
             assert((uint32_t)ctls[i].x + ctls[i].width <= surf->width);
@@ -232,7 +296,7 @@ static void verify_resolution(uint16_t width, uint16_t height,
     };
     static const xiaotai_view_action_t home_actions[] = {
         {.role = XIAOTAI_ROLE_PRIMARY, .intent = "ai.start"},
-        {.role = XIAOTAI_ROLE_AUX, .icon = XIAOTAI_ICON_PHONE, .label = "通话", .intent = "call.quick"},
+        {.role = XIAOTAI_ROLE_AUX, .icon = XIAOTAI_ICON_PHONE, .intent = "call.quick"},
         {.role = XIAOTAI_ROLE_NONE, .icon = XIAOTAI_ICON_MENU, .label = "菜单", .intent = "menu.open"},
     };
     static const xiaotai_view_item_t items[] = {
@@ -246,12 +310,14 @@ static void verify_resolution(uint16_t width, uint16_t height,
         {.kind = XIAOTAI_FIELD_SWITCH, .label = "按键音", .intent = "tone.set", .value = 1},
     };
     static const xiaotai_view_action_t call_actions[] = {
-        {.role = XIAOTAI_ROLE_AUX, .icon = XIAOTAI_ICON_MIC, .label = "静音", .intent = "call.mute"},
+        {.role = XIAOTAI_ROLE_AUX, .icon = XIAOTAI_ICON_MIC, .label = "麦克风已开", .intent = "call.mute"},
+        {.icon = XIAOTAI_ICON_CAMERA, .label = "摄像头已开", .intent = "call.camera"},
+        {.icon = XIAOTAI_ICON_REFRESH, .label = "旋转画面", .intent = "call.rotate"},
         {.role = XIAOTAI_ROLE_BACK, .style = XIAOTAI_STYLE_DESTRUCTIVE, .icon = XIAOTAI_ICON_HANGUP, .label = "挂断", .intent = "call.hangup"},
     };
 
     const xiaotai_view_t views[] = {
-        {.kind = XIAOTAI_VIEW_HOME, .id = "home", .title = "小钛伴侣", .status = "已在线",
+        {.kind = XIAOTAI_VIEW_HOME, .id = "home", .title = "小钛", .status = "已在线",
          .emotion = "happy", .indicators = inds, .indicator_count = 2,
          .items = items, .item_count = 3,
          .actions = home_actions, .action_count = 3},
@@ -271,10 +337,24 @@ static void verify_resolution(uint16_t width, uint16_t height,
         {.kind = XIAOTAI_VIEW_CALL, .id = "call", .title = "语音通话",
          .subtitle = "家庭主机", .status = "通话中",
          .timer_mode = XIAOTAI_TIMER_ELAPSED, .timer_s = 95,
-         .actions = call_actions, .action_count = 2},
+         .actions = call_actions, .action_count = 4},
         {.kind = XIAOTAI_VIEW_NOTICE, .id = "notice", .title = "网络状态",
          .text = "无线网络已连接，当前信号良好。", .status = "192.168.1.10"},
     };
+
+    if (width == 368 && height == 448) {
+        atomic_store(&surf.check_settings, true);
+        for (unsigned first = 0; first < 3; ++first) {
+            const xiaotai_view_t settings = {
+                .kind = XIAOTAI_VIEW_FORM, .id = "settings", .title = "系统设置",
+                .actions = settings_actions + first, .action_count = 4 - first,
+                .fields = fields, .field_count = 2,
+            };
+            show_and_settle(&surf, &settings, true);
+            assert(atomic_load(&surf.settings_seen) == (0xfU & (0xfU << first)));
+        }
+        atomic_store(&surf.check_settings, false);
+    }
 
     const size_t total = (size_t)width * height;
     /* Sparse text-only notice views on 800x480 (384,000 px) draw ~2,500-4,000
@@ -334,6 +414,44 @@ static void verify_resolution(uint16_t width, uint16_t height,
     assert(info.frames >= 8U && info.present_errors == 0U);
     assert(atomic_load(&surf.out_of_bounds) == 0U);
 
+    if (width == 320 && height == 240) {
+        const xiaotai_view_action_t incoming[] = {
+            {.label = "接听", .icon = XIAOTAI_ICON_ACCEPT, .role = XIAOTAI_ROLE_PRIMARY,
+             .style = XIAOTAI_STYLE_POSITIVE, .intent = "call.answer"},
+            {.label = "拒接", .icon = XIAOTAI_ICON_HANGUP, .role = XIAOTAI_ROLE_BACK,
+             .style = XIAOTAI_STYLE_DESTRUCTIVE, .intent = "call.reject"},
+        };
+        const xiaotai_view_t ring = {
+            .kind = XIAOTAI_VIEW_CALL, .layer = XIAOTAI_LAYER_OVERLAY, .id = "call.incoming",
+            .title = "语音通话", .subtitle = "妈妈", .status = "语音来电", .emotion = "ringing",
+            .actions = incoming, .action_count = 2,
+        };
+        xiaotai_view_t talk = views[1];
+        talk.id = "ai.talk";
+        atomic_store(&surf.watch_ring, true);
+        show_and_settle(&surf, &talk, true);
+        show_and_settle(&surf, &ring, true);
+        assert(xiaotai_ui_inspect(0, &info) == XIAOTAI_OK);
+        assert(!strcmp(info.page, talk.id) && !strcmp(info.overlay, ring.id));
+        const uint32_t shown = info.shown;
+        const unsigned start = atomic_load(&surf.ringing_frames);
+        assert(start > 0);
+        xiaotai_delay_ms(560);
+        const unsigned frames = atomic_load(&surf.ringing_frames) - start;
+        printf("ringing: dirty frames in 560 ms = %u\n", frames);
+        assert(xiaotai_ui_inspect(0, &info) == XIAOTAI_OK);
+        assert(info.shown == shown && !strcmp(info.overlay, ring.id));
+        assert(frames <= 2); /* settle and at most one elapsed-time update */
+        xiaotai_ui_control_t controls[16];
+        size_t count = 0;
+        assert(xiaotai_ui_controls(0, controls, 16, &count, 5000U) == XIAOTAI_OK);
+        bool answer = false, reject = false;
+        for (size_t i = 0; i < count && i < 16; ++i) {
+            answer |= !strcmp(controls[i].intent, "call.answer");
+            reject |= !strcmp(controls[i].intent, "call.reject");
+        }
+        assert(answer && reject);
+    }
     xiaotai_ui_reset();
     xiaotai_framework_reset();
     /* After teardown, preview must cleanly report unavailable without UAF. */
@@ -460,6 +578,7 @@ int main(void)
 
     verify_resolution(320, 240, XIAOTAI_UI_SURFACE_PIXEL_RGB565, XIAOTAI_THEME_LCD320_NAME, true);
     verify_resolution(800, 480, XIAOTAI_UI_SURFACE_PIXEL_RGB565, XIAOTAI_THEME_LCD480_NAME, true);
+    verify_resolution(368, 448, XIAOTAI_UI_SURFACE_PIXEL_RGB565, XIAOTAI_THEME_COMPACT_NAME, true);
     verify_resolution(360, 360, XIAOTAI_UI_SURFACE_PIXEL_RGB565, XIAOTAI_THEME_COMPACT_NAME, true);
     verify_resolution(128, 64, XIAOTAI_UI_SURFACE_PIXEL_MONO1_VLSB, XIAOTAI_THEME_MONO128_NAME, false);
     test_host_preview_concurrent_lifecycle();

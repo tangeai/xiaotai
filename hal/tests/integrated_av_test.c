@@ -7,7 +7,7 @@
 #include "av_driver.h"
 #include "../src/panel_adapter.h"
 #include "panel_driver.h"
-#include "xiaotai/live_assembly.h"
+#include "xiaotai/hal_live.h"
 #include "xiaotai/ui_surface.h"
 #ifdef NDEBUG
 #undef NDEBUG

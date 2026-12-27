@@ -172,7 +172,7 @@ Firmware with the aquarium enabled provides `aquarium-open`, `aquarium-status`, 
 
 ## Implementation and validation entry points
 
-Command registration, argument validation, and return text live in [`desk_console.c`](../../app/desk_console/src/desk_console.c); live session coordination lives in [`live_session.c`](../../core/desk/src/live_session.c).
+Command registration, argument validation, and return text live in [`desk_console.c`](../../app/desk_console/src/desk_console.c); live session coordination lives in [`live_session.c`](../../core/live/src/live_session.c).
 
 Both BK boards link the same implementation through [`firmware/beken/app/`](../../firmware/beken/app/README.md).
 

@@ -29,14 +29,14 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING)
         SOURCES "${XIAOTAI_ROOT}/tests/host/terminal/control_replay.c"
                 ../large/src/console.c ../large/src/entry.c ../large/src/foreground.c
                 ../src/render_context.c
-        INCLUDE ../src ../large/src "${config}" INCLUDE_ONLY xiaotai_framework
+        INCLUDE ../src ../large/src "${config}" "${XIAOTAI_ROOT}/app/status_panel/include" INCLUDE_ONLY xiaotai_framework
         LINK xiaotai_port xiaotai_json)
 endif()
 
 option(XIAOTAI_HOST_COMPANION_LARGE "Replay the large panel with the pinned LVGL 9.5 source and fonts" OFF)
 if(XIAOTAI_HOST_COMPANION_LARGE)
-    if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux" OR CMAKE_CROSSCOMPILING OR NOT TARGET lvgl)
-        message(FATAL_ERROR "Large-panel replay requires Linux and XIAOTAI_HOST_LVGL9")
+    if(NOT UNIX OR CMAKE_CROSSCOMPILING OR NOT TARGET lvgl)
+        message(FATAL_ERROR "Large-panel replay requires a Unix host and XIAOTAI_HOST_LVGL9")
     endif()
     find_package(Python3 COMPONENTS Interpreter REQUIRED)
     get_target_property(LVGL lvgl SOURCE_DIR)
@@ -51,6 +51,10 @@ if(XIAOTAI_HOST_COMPANION_LARGE)
         INCLUDE ../src ../large/src "${font_dir}" INCLUDE_ONLY xiaotai_framework
         LINK xt_fonts xiaotai_port m TIMEOUT 180)
     add_dependencies(companion_large_panel xt_fonts)
+    if(APPLE)
+        # The Linux provisioning backend is stubbed in this touch replay.
+        target_compile_definitions(companion_large_panel PRIVATE EKEYREJECTED=EACCES ESHUTDOWN=ECANCELED)
+    endif()
     target_link_options(companion_large_panel PRIVATE LINKER:--wrap=time
         LINKER:--wrap=localtime_r LINKER:--wrap=ui_platform_millis)
 endif()
@@ -66,9 +70,9 @@ endif()
 xiaotai_host_test(companion_ui_e2e
     SOURCES companion_ui_e2e_test.c
     LINK ${companion_e2e_links}
-    INCLUDE "${XIAOTAI_ROOT}/core/desk/src")
+    INCLUDE ../src "${XIAOTAI_ROOT}/core/live/src")
 
-function(configure_companion_live_test target theme)
+function(configure_companion_live_test target)
     if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
         return()
     endif()
@@ -79,7 +83,7 @@ function(configure_companion_live_test target theme)
     if(TARGET lvgl::lvgl)
         target_compile_definitions(${target} PRIVATE TEST_COMPANION_START=1)
         target_include_directories(${target} PRIVATE "${XIAOTAI_ROOT}/firmware/esp-idf/common/xiaotai_esp_app/include")
-        foreach(fn xiaotai_engine_ui_init xiaotai_engine_theme_${theme}_init xiaotai_engine_ui_start)
+        foreach(fn xiaotai_engine_ui_init xiaotai_engine_theme_lcd320_init xiaotai_engine_theme_lcd480_init xiaotai_engine_ui_start)
             target_link_options(${target} PRIVATE "LINKER:--wrap=${fn}")
         endforeach()
         target_sources(${target} PRIVATE ../src/companion_start.c)
@@ -92,9 +96,48 @@ endfunction()
 
 # Keep test names literal for static discovery by pre_pr_check.py.
 xiaotai_host_test(companion_live SOURCES companion_live_test.c LINK ${companion_e2e_links})
-configure_companion_live_test(companion_live lcd480)
+configure_companion_live_test(companion_live)
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND TARGET lvgl::lvgl)
     xiaotai_host_test(companion_live_lcd320 SOURCES companion_live_test.c LINK ${companion_e2e_links})
-    configure_companion_live_test(companion_live_lcd320 lcd320)
-    target_compile_definitions(companion_live_lcd320 PRIVATE COMPANION_LCD320=1)
+    configure_companion_live_test(companion_live_lcd320)
+    target_compile_definitions(companion_live_lcd320 PRIVATE TEST_SMALL_DISPLAY=1)
+endif()
+
+xiaotai_host_test(companion_interaction
+    SOURCES companion_interaction_test.c ../src/companion_ui.c ../src/companion_actions.c
+            ../src/companion_pages_home.c ../src/companion_pages_sys.c ../src/companion_live.c
+    INCLUDE ../src
+    LINK ${companion_e2e_links})
+target_compile_definitions(companion_interaction PRIVATE
+    xiaotai_ui_snapshot=fixture_snapshot xiaotai_ui_post=fixture_post
+    xiaotai_ui_ota_snapshot=fixture_ota xiaotai_ui_room_member=fixture_member
+    xiaotai_timer_start=fixture_timer xiaotai_time_us=fixture_clock
+    xiaotai_mem_calloc=fixture_calloc xiaotai_ui_surface_register=fixture_surface
+    xiaotai_ui_contact=fixture_device xiaotai_ui_wechat_contact=fixture_wechat)
+
+# Link the reduced implementation directly, without the full companion archive.
+set(trimmed_sources ${companion_ui_sources})
+list(REMOVE_ITEM trimmed_sources src/companion_pages_room.c src/companion_pages_live_view.c)
+list(TRANSFORM trimmed_sources PREPEND "../")
+set(trimmed_links ${companion_e2e_links})
+list(REMOVE_ITEM trimmed_links xiaotai_companion_ui)
+xiaotai_host_test(companion_trimmed
+    SOURCES companion_trimmed_test.c ${trimmed_sources}
+    INCLUDE ../src ../include LINK ${trimmed_links})
+target_compile_definitions(companion_trimmed PRIVATE
+    COMP_HAS_ROOM=0 COMP_HAS_LIVE_VIEW=0 COMP_HAS_WECHAT=0 COMP_HAS_VIDEO_CALL=0
+    xiaotai_ui_snapshot=fixture_snapshot xiaotai_ui_post=fixture_post
+    xiaotai_ui_recent_call=fixture_recent)
+
+if(TARGET lvgl::lvgl)
+    xiaotai_host_test(companion_room_page
+        SOURCES room_page_test.c ../large/src/panel_state.c ../src/companion_actions.c
+        INCLUDE ../large/src ../src LINK ${companion_e2e_links})
+    target_compile_definitions(companion_room_page PRIVATE
+        xiaotai_ui_snapshot=fixture_snapshot xiaotai_ui_post=fixture_post)
+
+    xiaotai_host_test(companion_theme_selection
+        SOURCES theme_selection_test.c ../src/companion_start.c
+        INCLUDE ../src "${XIAOTAI_ROOT}/firmware/esp-idf/common/xiaotai_esp_app/include"
+        LINK ${companion_e2e_links})
 endif()

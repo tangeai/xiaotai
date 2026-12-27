@@ -176,7 +176,7 @@ typedef struct {
 static struct {
     lease_slot_t slots[LEASE_SLOTS];
     int64_t due[LEASE_BITS];
-    uint32_t cleanup; /* Legacy masks protected across nested callbacks. */
+    lease_slot_t *foreground; /* Internal holder, released by activity callbacks. */
     bool watch_idle, watch_changes;
     xiaotai_lease_event_t notices[LEASE_NOTICES];
     size_t head, count;
@@ -187,6 +187,7 @@ static atomic_bool s_lease_idle;
 static void lease_expire(int64_t now);
 static void lease_quiesce(void);
 static void lease_publish_idle(void);
+static uint32_t leased_resources(void);
 
 static fw_state_t *s_fw;
 static xiaotai_task_t s_owner;
@@ -242,7 +243,8 @@ static bool post_enter(void)
 
 static xiaotai_err_t post_leave(xiaotai_err_t result)
 {
-    atomic_fetch_sub(&s_posts, 1U);
+    if (atomic_fetch_sub(&s_posts, 1U) == POST_CLOSED + 1U)
+        xiaotai_signal_give(&s_stopped);
     return result;
 }
 
@@ -866,7 +868,7 @@ static xiaotai_err_t initialize(void)
         if (!strcmp(name, XIAOTAI_EVENT_LEASE_CHANGED)) s_leases.watch_changes = true;
     }
     atomic_store(&s_started, true);
-    atomic_store(&s_lease_idle, !xiaotai_activity_active());
+    atomic_store(&s_lease_idle, !leased_resources());
     for (size_t i = 0; i < s_fw->order_count; ++i) {
         if (s_fw->order[i]->start) s_fw->order[i]->start();
     }
@@ -1000,12 +1002,14 @@ static void teardown(void)
     if (atomic_load(&s_running)) {
         /* Allow tail posts until owner exit, then close before draining.
          * Only teardown waits, with no locks held and no owner dependency. */
-        atomic_fetch_or(&s_posts, POST_CLOSED);
+        const uint32_t admitted = atomic_fetch_or(&s_posts, POST_CLOSED) & ~POST_CLOSED;
         atomic_store(&s_running, false);
         /* The owner can no longer launch work. Join its scopes before any
          * runtime storage or borrowed module configuration can disappear. */
         fw_scopes_reset();
-        while (atomic_load(&s_posts) != POST_CLOSED) xiaotai_delay_ms(1);
+        /* Owner exit was consumed before teardown. Only the last admitted
+         * poster may signal now. Join it before reclaiming the queue. */
+        if (admitted) (void)xiaotai_signal_take(&s_stopped, XIAOTAI_WAIT_FOREVER);
         fw_msg_t leftover;
         while (xiaotai_queue_receive(&s_queue, &leftover, 0)) {
             if (leftover.kind == MSG_EVENT || leftover.kind == MSG_OWNER_TERMINAL)
@@ -1384,11 +1388,6 @@ static bool lease_mask_valid(uint32_t mask)
     return mask && !(mask & ~(uint32_t)XIAOTAI_LEASE_ALL);
 }
 
-static uint32_t activity_mask(uint32_t mask)
-{
-    return lease_mask_valid(mask) ? mask : XIAOTAI_LEASE_ALL;
-}
-
 static uint32_t leased_resources(void)
 {
     uint32_t mask = 0;
@@ -1418,7 +1417,7 @@ bool xiaotai_lease_idle(void) { return atomic_load(&s_lease_idle); }
 
 static void lease_publish_idle(void)
 {
-    const bool idle = fw_started() && !s_leases.cleanup && !xiaotai_activity_active() && !leased_resources();
+    const bool idle = fw_started() && !leased_resources();
     if (idle == xiaotai_lease_idle()) return;
     atomic_store(&s_lease_idle, idle);
     lease_notify((xiaotai_lease_key_t){.generation = 1}, idle, 0);
@@ -1459,6 +1458,7 @@ static void lease_request_returns(uint32_t mask, int64_t due)
 {
     for (size_t i = 0; i < LEASE_SLOTS; ++i) {
         lease_slot_t *slot = &s_leases.slots[i];
+        if (slot == s_leases.foreground) continue; /* Quiesce revokes this holder synchronously. */
         const uint32_t owed = slot->view.held & mask;
         const uint32_t added = owed & ~slot->view.returning;
         if (!owed) continue;
@@ -1516,6 +1516,29 @@ static void lease_grant(lease_slot_t *slot)
     lease_notify(slot->key, slot->view.held, XIAOTAI_LEASE_GRANTED);
 }
 
+/* Both entry points reserve from the same pool. A foreground handoff
+ * reuses its holder only after the activity pair policy has allowed it.
+ * Only externally keyed holders can receive asynchronous return requests. */
+static xiaotai_err_t lease_admit(const char *name, uint32_t mask, bool may_preempt,
+                                 lease_slot_t *replace, lease_slot_t **out, bool *conflict)
+{
+    if (s_fw->quiesce_ticket || xiaotai_restart_pending()) return XIAOTAI_ERR_BUSY;
+    *out = replace;
+    *conflict = false;
+    const uint8_t priority = priority_of(name);
+    for (size_t i = 0; i < LEASE_SLOTS; ++i) {
+        lease_slot_t *slot = &s_leases.slots[i];
+        if (slot == replace) continue;
+        if (!slot->name && !*out) *out = slot;
+        if (mask & (slot->view.pending | slot->view.returning | slot->view.recovering)) return XIAOTAI_ERR_BUSY;
+        if (!(mask & slot->view.held)) continue;
+        if (!may_preempt || !slot->key.id || !preempts(name, priority, slot->name, priority_of(slot->name)))
+            return XIAOTAI_ERR_BUSY;
+        *conflict = true;
+    }
+    return *out ? XIAOTAI_OK : XIAOTAI_ERR_NO_MEM;
+}
+
 xiaotai_err_t xiaotai_lease_request(const xiaotai_lease_request_t *request, xiaotai_lease_key_t *out)
 {
     if (!out) return XIAOTAI_ERR_INVALID_ARG;
@@ -1525,26 +1548,15 @@ xiaotai_err_t xiaotai_lease_request(const xiaotai_lease_request_t *request, xiao
     if (!xiaotai_on_owner() || !fw_started()) return XIAOTAI_ERR_INVALID_STATE;
     if (xiaotai_time_us() >= request->deadline_us) return XIAOTAI_ERR_TIMEOUT;
     const uint32_t mask = request->resources;
-    if (s_fw->quiesce_ticket || xiaotai_restart_pending() || (mask & s_leases.cleanup) ||
-        (s_fw->current.id && (mask & activity_mask(s_fw->current.activity.resources)))) return XIAOTAI_ERR_BUSY;
-
-    lease_slot_t *free_slot = NULL;
-    const uint8_t priority = priority_of(request->name);
-    bool conflict = false;
-    for (size_t i = 0; i < LEASE_SLOTS; ++i) {
-        lease_slot_t *slot = &s_leases.slots[i];
-        if (!slot->key.id && !free_slot) free_slot = slot;
-        if (mask & (slot->view.pending | slot->view.returning | slot->view.recovering)) return XIAOTAI_ERR_BUSY;
-        if (!(mask & slot->view.held)) continue;
-        if (!request->may_preempt || !preempts(request->name, priority, slot->name, priority_of(slot->name)))
-            return XIAOTAI_ERR_BUSY;
-        conflict = true;
-    }
+    lease_slot_t *free_slot;
+    bool conflict;
+    const xiaotai_err_t err = lease_admit(request->name, mask, request->may_preempt, NULL, &free_slot, &conflict);
+    if (err != XIAOTAI_OK) return err;
     /* Reserve each bit's longest path without another admission: request
      * return, returned, grant, quiesce return request, reclaim, recovery.
      * An old key's reclaim + recovery precludes a grant, so timeout and
      * cancellation paths are shorter. Also reserve both idle edges. */
-    if (!free_slot || s_lease_id == UINT64_MAX ||
+    if (s_lease_id == UINT64_MAX ||
         s_leases.count + 6 * LEASE_BITS + 2 > LEASE_NOTICES) return XIAOTAI_ERR_NO_MEM;
     if (xiaotai_time_us() >= request->deadline_us) return XIAOTAI_ERR_TIMEOUT;
     *out = (xiaotai_lease_key_t){++s_lease_id, request->generation};
@@ -1674,20 +1686,25 @@ xiaotai_err_t xiaotai_activity_begin(const xiaotai_activity_t *activity, uint32_
 {
     if (!activity || !activity->name || !id) return XIAOTAI_ERR_INVALID_ARG;
     if (!xiaotai_on_owner()) return XIAOTAI_ERR_INVALID_STATE;
-    if (s_fw->quiesce_ticket || atomic_load(&s_restart_pending)) return XIAOTAI_ERR_BUSY;
-    const uint32_t mask = activity_mask(activity->resources);
-    if (mask & leased_resources()) return XIAOTAI_ERR_BUSY;
-    const uint8_t priority = priority_of(activity->name);
     current_activity_t *current = &s_fw->current;
+    if (!current->id && s_leases.foreground) return XIAOTAI_ERR_BUSY; /* Inside teardown. */
+    const uint8_t priority = priority_of(activity->name);
+    if (current->id && !preempts(activity->name, priority, current->activity.name, current->priority))
+        return XIAOTAI_ERR_BUSY;
+    const uint32_t mask = lease_mask_valid(activity->resources) ? activity->resources : XIAOTAI_LEASE_ALL;
+    lease_slot_t *slot;
+    bool conflict;
+    const xiaotai_err_t err = lease_admit(activity->name, mask, false, s_leases.foreground, &slot, &conflict);
+    if (err != XIAOTAI_OK) return err;
     if (current->id) {
-        if (!preempts(activity->name, priority, current->activity.name, current->priority)) return XIAOTAI_ERR_BUSY;
         const char *previous = current->activity.name;
-        const uint32_t cleanup = s_leases.cleanup;
-        s_leases.cleanup |= mask | activity_mask(current->activity.resources);
+        /* Keep both sets of bits occupied until all callbacks have returned. */
+        slot->view.held |= mask;
         revoke_current(XIAOTAI_REVOKE_PREEMPTED);
-        s_leases.cleanup = cleanup;
         XIAOTAI_LOGI(TAG, "%s preempts %s", activity->name, previous);
     }
+    *slot = (lease_slot_t){.name = activity->name, .view.held = mask};
+    s_leases.foreground = slot;
     if (++s_fw->next_activity_id == 0) s_fw->next_activity_id = 1;
     atomic_store(&s_activity_active, 1U);
     lease_publish_idle();
@@ -1701,17 +1718,21 @@ xiaotai_err_t xiaotai_activity_begin(const xiaotai_activity_t *activity, uint32_
     return XIAOTAI_OK;
 }
 
+static void release_foreground(void)
+{
+    *s_leases.foreground = (lease_slot_t){0};
+    s_leases.foreground = NULL;
+    atomic_store(&s_activity_active, 0U);
+    lease_publish_idle();
+}
+
 void xiaotai_activity_end(uint32_t id)
 {
     if (!s_fw || !xiaotai_on_owner() || id == 0 || s_fw->current.id != id) return;
     const current_activity_t ended = s_fw->current;
     memset(&s_fw->current, 0, sizeof(s_fw->current));
-    const uint32_t cleanup = s_leases.cleanup;
-    s_leases.cleanup |= activity_mask(ended.activity.resources);
     attachments_notify(ended.activity.name, ended.id, ended.activity.generation, NOTIFY_END);
-    s_leases.cleanup = cleanup;
-    atomic_store(&s_activity_active, s_fw->current.id != 0 || cleanup != 0);
-    lease_publish_idle();
+    release_foreground();
     announce(NULL);
 }
 
@@ -1829,8 +1850,7 @@ static void quiesce_take(const char *reason)
     lease_quiesce();
     if (s_fw->current.id) {
         revoke_current(XIAOTAI_REVOKE_SYSTEM);
-        atomic_store(&s_activity_active, 0U);
-        lease_publish_idle();
+        release_foreground();
         announce(NULL);
     }
     XIAOTAI_LOGI(TAG, "quiesced: %s", reason ? reason : "");

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 #pragma once
-#include "xiaotai/live_assembly.h"
+#include "xiaotai/media_live.h"
 #include "xiaotai/media_control.h"
 
 /* Budget the three output canvases independently of board geometry.

@@ -68,10 +68,10 @@ class TerminalLayers(unittest.TestCase):
         return (ROOT / "app/companion_ui/large/src").glob("*.c")
 
     def test_shared_impl_and_private_driver_boundary(self):
-        owner = ROOT / "core/desk/src/live_business.c"
+        owner = ROOT / "core/live/src/live_business.c"
         for entry in ("xiaotai_ui_post", "xiaotai_ui_snapshot", "xiaotai_ui_post_wifi_local"):
             definition = re.compile(rf"\bxiaotai_err_t\s+{entry}\s*\([^;{{}}]*\)\s*\{{")
-            self.assertEqual([p for p, body in self.sources("core/desk") if definition.search(body)],
+            self.assertEqual([p for p, body in self.sources("core/live") if definition.search(body)],
                              [owner.relative_to(ROOT)], entry)
         for path in ("app/companion_ui/src/companion_ui.c", "app/companion_ui/large/src/app_ui.c"):
             ui = (ROOT / path).read_text("utf-8")
@@ -82,8 +82,8 @@ class TerminalLayers(unittest.TestCase):
         self.assertIn("companion_wipe(&req.invite", actions)
         for path, body in self.sources("hal/src"):
             self.assertNotRegex(body, r'\b(?:xt_port_av|xt_panel_present)\s*\(', str(path))
-        for path in ("hal/src/integrated_av.c", "hal/src/panel.c", "core/desk/src/live_business.c",
-                     "core/desk/src/live_session_local.c"):
+        for path in ("hal/src/integrated_av.c", "hal/src/panel.c", "core/live/src/live_business.c",
+                     "core/live/src/live_session_local.c"):
             body = (ROOT / path).read_text("utf-8")
             self.assertNotIn("port/kv.h", body)
             self.assertNotIn("av_driver.h", body)
@@ -151,8 +151,9 @@ class TerminalLayers(unittest.TestCase):
             self.assertNotRegex(body, r'#include\s*[<"]xiaotai/(?:panel|hal|integrated_av|wifi_manager|port/kv)\.h', str(path))
             self.assertNotRegex(body, r"/v1/|/userdata/|/dev/|\b(?:pthread_|TiRtc|mosquitto_|curl_|cJSON|RK_MPI|lv_)", str(path))
             self.assertNotRegex(body, r'\b(?:xiaotai_kv_|xiaotai_activity_)', str(path))
-        state = "\n".join(body for path, body in self.sources("core/desk/src")
-                          if path.name.startswith("live_session") and not path.name.endswith("_test.c"))
+        state = "\n".join(body for path, body in self.sources("core/live/src")
+                          if (path.name.startswith("live_session") or path.name == "session_lease.c")
+                          and not path.name.endswith("_test.c"))
         start = (ROOT / "core/cloud/assembly/live_start.c").read_text("utf-8")
         stop = (ROOT / "core/cloud/assembly/live_process.c").read_text("utf-8")
         settings = (ROOT / "common/framework/src/settings.c").read_text("utf-8")

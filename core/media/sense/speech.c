@@ -9,7 +9,7 @@ static uint32_t le32(const unsigned char *p) {
 static int supported_rate(unsigned rate) {
     return rate>=8000u && rate<=48000u;
 }
-int rec_speech_wav_parse(const unsigned char *data,size_t bytes,RecSpeechAudio *out) {
+static int parse(const unsigned char *data,size_t bytes,RecSpeechAudio *out,int prompt) {
     if(!out)return -EINVAL;
     memset(out,0,sizeof(*out));
     if(!data)return -EINVAL;
@@ -19,6 +19,7 @@ int rec_speech_wav_parse(const unsigned char *data,size_t bytes,RecSpeechAudio *
      * A normal RIFF always has to fit the fully received response exactly. */
     uint32_t riff=le32(data+4);
     int streaming=riff==UINT32_MAX||riff==2147483583u;
+    if(prompt&&streaming)return -EPROTO;
     int placeholder=0;
     if(!streaming&&riff!=bytes-8u)return -EPROTO;
     unsigned rate=0,channels=0;int have_format=0,have_data=0;
@@ -52,10 +53,16 @@ int rec_speech_wav_parse(const unsigned char *data,size_t bytes,RecSpeechAudio *
     if(streaming&&!placeholder)return -EPROTO;
     size_t samples=(size_t)(((uint64_t)frames*REC_SPEECH_RATE)/rate);
     if(!samples)return -EPROTO;
-    if(samples>REC_SPEECH_WAV_MAX/sizeof(int16_t))return -E2BIG;
+    if(!prompt&&samples>REC_SPEECH_WAV_MAX/sizeof(int16_t))return -E2BIG;
     out->pcm=pcm;out->bytes=bytes;out->frames=frames;out->rate=rate;out->channels=channels;
     out->output_samples=samples;
     return 0;
+}
+int rec_speech_wav_parse(const unsigned char *data,size_t bytes,RecSpeechAudio *out) {
+    return parse(data,bytes,out,0);
+}
+int rec_prompt_wav_parse(const unsigned char *data,size_t bytes,RecSpeechAudio *out) {
+    return parse(data,bytes,out,1);
 }
 static int32_t mono(const RecSpeechAudio *audio,size_t index) {
     if(index>=audio->frames)index=audio->frames-1u;

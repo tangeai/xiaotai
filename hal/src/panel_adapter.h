@@ -3,7 +3,7 @@
 /* Internal live assembly only. Hardware drivers work with the independent
  * display and touch descriptors, never with page or renderer state. */
 #include "xiaotai/board_ops.h"
-#include "xiaotai/live_assembly.h"
+#include "xiaotai/hal_live.h"
 #include "xiaotai/ui_surface.h"
 
 /* Touch and display remain independently selectable standard HAL parts. */
@@ -16,5 +16,3 @@ void xt_hal_panel_sync(uint8_t percent, uint64_t now_ms);
 
 /* Owned by the startup task. Return value-only descriptors, never a device. */
 int xiaotai_live_surface_size(uint16_t *width, uint16_t *height);
-int xiaotai_live_surface_open(xiaotai_ui_surface_t *out);
-void xiaotai_live_surface_close(void);

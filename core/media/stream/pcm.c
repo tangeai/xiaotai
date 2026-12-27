@@ -165,9 +165,10 @@ static bool send_block(Stream *io, const int16_t *samples, unsigned count, unsig
     const xiaotai_audio_output_t *p = io->owner->speaker;
     int16_t out[PCM_COUNT] = {0};
     if (samples) memcpy(out, samples, count * sizeof(*out));
-    bool mixed = xt_mix_block(io, out, count);
+    bool mixed = xt_mix_block(&io->owner->mix, out, count);
+    if (!stream_gain(io)) memset(out, 0, count * sizeof(*out));
     xiaotai_err_t err = xiaotai_hal_audio_write_timed(p, out, count * sizeof(*out), timeout);
-    if (mixed) xt_mix_done(io, !err);
+    if (mixed) xt_mix_done(&io->owner->mix, !err);
     if (err) {
         if (filler) {
             media_lock();
@@ -243,7 +244,7 @@ void xt_pcm_playback(void *ctx)
         }
         if (!ready) {
             media_lock();
-            bool fill = owner->speaker && (s->mixing || (continuous && !s->priming && !ended));
+            bool fill = owner->speaker && (owner->mix.mixing || (continuous && !s->priming && !ended));
             media_unlock();
             if (fill && !atomic_load(&s->draining) && (int32_t)(now - next_fill) >= 0) {
                 (void)send_block(s, NULL, limit, 100, &errors, true);

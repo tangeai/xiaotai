@@ -1,26 +1,25 @@
 // SPDX-License-Identifier: MIT
 /* Host regression tests for hal/drivers/esp-idf/display_spi_lcd.c:
- * - active-low and active-high LEDC PWM duty polarity and full-scale 0..1024 DC;
- * - close/rollback ledc_stop idle level without double inversion;
+ * - active-low and active-high PWM polarity and logical duty in ppm;
+ * - close/rollback close_at idle level without double inversion;
  * - direct fixed-level GPIO backlight mode (backlight_hz == 0);
  * - external CS hook ordering for cs_pin < 0 (after panel_reset, before panel_init)
  *   and rollback deselection before spi_bus_free;
  * - native CS (cs_pin >= 0) never invoking the external CS hook. */
 #include <assert.h>
+#include "xiaotai/port/gpio.h"
+#include "xiaotai/port/pwm.h"
+#include "output_query.h"
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
-#include "driver/gpio.h"
 #include "driver/i2c_master.h"
-#include "driver/ledc.h"
 #include "driver/spi_master.h"
 #include "esp_lcd_panel_dev.h"
 #include "esp_lcd_panel_io.h"
 #include "esp_lcd_panel_ops.h"
-#include "freertos/FreeRTOS.h"
-#include "freertos/semphr.h"
 #include "display_spi_lcd_esp.h"
 #include "xiaotai/drivers/display_ili9342c.h"
 #include "xiaotai/drivers/display_st7789.h"
@@ -34,11 +33,7 @@
 enum {
     EV_GPIO_CFG = 1,
     EV_GPIO_SET,
-    EV_LEDC_TIMER,
-    EV_LEDC_CHAN,
-    EV_LEDC_DUTY,
-    EV_LEDC_UPDATE,
-    EV_LEDC_STOP,
+    EV_PWM_SET,
     EV_SPI_INIT,
     EV_SPI_FREE,
     EV_IO_NEW,
@@ -65,10 +60,9 @@ static struct {
     int gpio_pin;
     uint32_t gpio_level;
     unsigned gpio_configs;
-    unsigned ledc_timers;
-    unsigned ledc_channels;
-    unsigned ledc_stops;
-    ledc_channel_config_t last_ledc_ch;
+    unsigned pwm_opens, pwm_closes;
+    bool fail_set, fail_close;
+    xiaotai_pwm_config_t route;
     uint32_t last_duty;
     uint32_t last_stop_idle;
     int ext_cs_calls;
@@ -82,7 +76,7 @@ static struct {
     int fail_cmd;
     uint8_t commands[20];
     size_t sent;
-    unsigned waits, draws;
+    unsigned waits, draws, reset_waits;
     int last_y;
     const void *last_pixels;
     void *strip;
@@ -137,70 +131,97 @@ void xiaotai_mem_free(void *ptr)
 uint32_t xiaotai_i2c_bus_hz(const xiaotai_i2c_bus_t *bus) { (void)bus; return 100000u; }
 void *xiaotai_i2c_bus_native(xiaotai_i2c_bus_t *bus) { return bus; }
 
-void vTaskDelay(unsigned ticks) { (void)ticks; }
-SemaphoreHandle_t xSemaphoreCreateBinary(void) { return (SemaphoreHandle_t)(uintptr_t)0x1001u; }
+static bool fail_signal;
 
-esp_err_t gpio_config(const gpio_config_t *config)
+xiaotai_err_t xiaotai_signal_init(xiaotai_signal_t *signal)
 {
-    assert(config);
-    ++s_hw.gpio_configs;
-    record(EV_GPIO_CFG);
-    return ESP_OK;
+    assert(signal);
+    return fail_signal ? XIAOTAI_FAIL : XIAOTAI_OK;
 }
 
-esp_err_t gpio_set_level(int pin, uint32_t level)
+bool xiaotai_signal_take(xiaotai_signal_t *signal, uint32_t ms)
 {
-    s_hw.gpio_pin = pin;
+    assert(signal && (ms == 0 || ms == 1000));
+    return dma_take(ms != 0);
+}
+
+void xiaotai_signal_give_from_isr(xiaotai_signal_t *signal)
+{
+    assert(signal);
+    dma_give();
+}
+
+static int pin_open(uint32_t pin, uint32_t dir, uint32_t initial, uint32_t ms, xiaotai_gpio_t **out)
+{
+    assert(dir == XIAOTAI_GPIO_OUTPUT && ms && (pin == 42 || pin == 29));
+    ++s_hw.gpio_configs;
+    s_hw.gpio_pin = (int)pin;
+    s_hw.gpio_level = initial;
+    *out = (xiaotai_gpio_t *)&s_hw;
+    record(EV_GPIO_CFG);
+    return 0;
+}
+
+static int pin_write(xiaotai_gpio_t *p, uint32_t level, uint32_t ms)
+{
+    assert(p == (xiaotai_gpio_t *)&s_hw && ms);
     s_hw.gpio_level = level;
     record(EV_GPIO_SET);
-    if (pin == 29 && level && s_hw.fail_reset_high) return ESP_FAIL;
-    return ESP_OK;
+    return s_hw.gpio_pin == 29 && level && s_hw.fail_reset_high ? XIAOTAI_FAIL : 0;
 }
 
-esp_err_t ledc_timer_config(const ledc_timer_config_t *config)
+static int pin_close(xiaotai_gpio_t *p)
 {
-    assert(config && config->freq_hz > 0);
-    ++s_hw.ledc_timers;
-    record(EV_LEDC_TIMER);
-    return ESP_OK;
+    assert(p == (xiaotai_gpio_t *)&s_hw);
+    return 0;
 }
 
-esp_err_t ledc_channel_config(const ledc_channel_config_t *config)
+static int pwm_open(uint32_t pin, const xiaotai_pwm_config_t *cfg, xiaotai_pwm_t **out)
 {
-    assert(config);
-    ++s_hw.ledc_channels;
-    s_hw.last_ledc_ch = *config;
-    s_hw.last_duty = config->duty;
-    record(EV_LEDC_CHAN);
-    return s_hw.fail_light ? ESP_ERR_TIMEOUT : ESP_OK;
+    assert((pin == 42 || pin == 28) && cfg->explicit_route && cfg->resolution_bits == 10);
+    ++s_hw.pwm_opens;
+    s_hw.route = *cfg;
+    if (s_hw.fail_light) return XIAOTAI_ERR_TIMEOUT;
+    *out = (xiaotai_pwm_t *)&s_hw;
+    return 0;
 }
 
-esp_err_t ledc_set_duty(int speed_mode, int channel, uint32_t duty)
+static int pwm_set(xiaotai_pwm_t *p, uint32_t hz, uint32_t duty, uint32_t *freq, uint32_t *ppm)
 {
-    (void)speed_mode;
-    (void)channel;
-    s_hw.last_duty = duty;
-    record(EV_LEDC_DUTY);
-    return ESP_OK;
+    assert(p == (xiaotai_pwm_t *)&s_hw && hz == 5000);
+    record(EV_PWM_SET);
+    if (s_hw.fail_set) return XIAOTAI_ERR_TIMEOUT;
+    *freq = hz;
+    *ppm = s_hw.last_duty = duty;
+    return 0;
 }
 
-esp_err_t ledc_update_duty(int speed_mode, int channel)
+static int pwm_close_at(xiaotai_pwm_t *p, uint32_t idle)
 {
-    (void)speed_mode;
-    (void)channel;
-    record(EV_LEDC_UPDATE);
-    return ESP_OK;
+    assert(p == (xiaotai_pwm_t *)&s_hw);
+    ++s_hw.pwm_closes;
+    s_hw.last_stop_idle = idle;
+    return s_hw.fail_close ? XIAOTAI_FAIL : 0;
 }
 
-esp_err_t ledc_stop(int speed_mode, int channel, uint32_t idle_level)
+static const xiaotai_chip_cap_t *query(uint32_t id)
 {
-    (void)speed_mode;
-    (void)channel;
-    ++s_hw.ledc_stops;
-    s_hw.last_stop_idle = idle_level;
-    record(EV_LEDC_STOP);
-    return ESP_OK;
+    static const xiaotai_gpio_ops_t pins = {.open = pin_open, .write = pin_write, .close = pin_close};
+    static const xiaotai_chip_cap_t gpio = {
+        .struct_size = sizeof(gpio), .id = XIAOTAI_CHIP_GPIO, .major = 1,
+        .ops_size = sizeof(pins), .ops = &pins,
+    };
+    static const xiaotai_pwm_config_ops_t pwm = {
+        .open_config = pwm_open, .base.set = pwm_set, .close_at = pwm_close_at,
+    };
+    static const xiaotai_chip_cap_t cap = {
+        .struct_size = sizeof(cap), .id = XIAOTAI_CHIP_PWM, .major = 1, .minor = 1,
+        .features = XIAOTAI_PWM_CONFIG, .limit = 100000, .ops_size = sizeof(pwm), .ops = &pwm,
+    };
+    return id == XIAOTAI_CHIP_PWM ? &cap : id == XIAOTAI_CHIP_GPIO ? &gpio : NULL;
 }
+
+const xiaotai_chip_query_t xiaotai_output_query = query;
 
 esp_err_t spi_bus_initialize(int host, const spi_bus_config_t *config, int dma_chan)
 {
@@ -255,7 +276,12 @@ esp_err_t esp_lcd_new_panel_st7789(esp_lcd_panel_io_handle_t io, const esp_lcd_p
 
 void xiaotai_delay_ms(uint32_t ms)
 {
-    assert(ms >= 120);
+    if (ms == 10 || ms == 200) {
+        assert(ms == (s_hw.reset_waits ? 200u : 10u));
+        ++s_hw.reset_waits;
+        return;
+    }
+    assert(ms == 120);
     ++s_hw.waits;
     record(EV_WAIT);
 }
@@ -436,7 +462,7 @@ static void test_active_low_gpio_and_ext_cs_sequence(void)
     assert((disp->desc.flags & XIAOTAI_DISPLAY_DIMMABLE) == 0u);
 
     assert(disp->open(disp->self, NULL) == XIAOTAI_OK);
-    assert(s_hw.ledc_timers == 0 && s_hw.ledc_channels == 0);
+    assert(!s_hw.pwm_opens);
     assert(s_hw.gpio_configs == 1 && s_hw.gpio_pin == 42 && s_hw.gpio_level == 1u);
     assert(s_hw.ext_cs_calls == 1 && s_hw.ext_cs_selected);
 
@@ -476,28 +502,35 @@ static void test_active_low_pwm_no_double_invert(void)
     assert((disp->desc.flags & XIAOTAI_DISPLAY_DIMMABLE) != 0u);
 
     assert(disp->open(disp->self, NULL) == XIAOTAI_OK);
-    assert(s_hw.ledc_timers == 1 && s_hw.ledc_channels == 1);
-    /* Software polarity inversion avoids GPIO matrix output_invert + ledc_stop double-inversion:
-     * active-low OFF = duty 1024 (100% static HIGH), output_invert = 0. */
-    assert(s_hw.last_ledc_ch.flags.output_invert == 0u);
-    assert(s_hw.last_ledc_ch.duty == 1024u);
+    assert(s_hw.pwm_opens == 1 && s_hw.route.active_low && !s_hw.route.timer && !s_hw.route.channel);
+    s_hw.fail_set = true;
+    assert(disp->set_backlight(disp->self, 50) == XIAOTAI_ERR_TIMEOUT && !s_hw.last_duty);
+    s_hw.fail_set = false;
 
     assert(disp->set_backlight(disp->self, 100u) == XIAOTAI_OK);
-    assert(s_hw.last_duty == 0u);
+    assert(s_hw.last_duty == 1000000u);
     assert(disp->set_backlight(disp->self, 50u) == XIAOTAI_OK);
-    assert(s_hw.last_duty == 512u);
+    assert(s_hw.last_duty == 500000u);
     assert(disp->set_backlight(disp->self, 0u) == XIAOTAI_OK);
-    assert(s_hw.last_duty == 1024u);
+    assert(s_hw.last_duty == 0u);
     free(disp->self);
 
-    /* Rollback on active-low PWM must stop at physical HIGH (idle_level = 1) with output_invert = 0. */
+    /* Rollback on active-low PWM must stop at physical HIGH (idle_level = 1). */
     reset_hw();
     s_hw.fail_panel_init = true;
     assert(xiaotai_display_spi_lcd_create(&cfg, "st7789", fake_new_panel, NULL, &disp) == XIAOTAI_OK);
     assert(disp->open(disp->self, NULL) == XIAOTAI_FAIL);
-    assert(s_hw.ledc_stops == 1 && s_hw.last_stop_idle == 1u);
+    assert(s_hw.pwm_closes == 1 && s_hw.last_stop_idle == 1u);
     assert(!s_hw.ext_cs_selected);
     assert(find_event(EV_EXT_CS_OFF) >= 0 && find_event(EV_EXT_CS_OFF) < find_event(EV_SPI_FREE));
+    free(disp->self);
+
+    reset_hw();
+    s_hw.fail_close = s_hw.fail_panel_init = true;
+    assert(!xiaotai_display_spi_lcd_create(&cfg, "st7789", fake_new_panel, NULL, &disp));
+    assert(disp->open(disp->self, NULL) == XIAOTAI_ERR_INVALID_STATE);
+    assert(s_hw.pwm_closes == 2 && s_hw.last_stop_idle == 1);
+    assert(disp->open(disp->self, NULL) == XIAOTAI_ERR_BUSY && s_hw.pwm_opens == 1);
     free(disp->self);
 }
 
@@ -521,13 +554,12 @@ static void test_active_high_pwm_and_native_cs(void)
     assert(disp->open(disp->self, NULL) == XIAOTAI_OK);
     assert(s_hw.ext_cs_calls == 0);
     test_dma_lifetime(disp, false);
-    assert(s_hw.last_ledc_ch.flags.output_invert == 0u);
-    assert(s_hw.last_ledc_ch.duty == 0u);
+    assert(!s_hw.route.active_low && s_hw.route.timer == 1 && s_hw.route.channel == 1);
 
     assert(disp->set_backlight(disp->self, 100u) == XIAOTAI_OK);
-    assert(s_hw.last_duty == 1024u);
+    assert(s_hw.last_duty == 1000000u);
     assert(disp->set_backlight(disp->self, 50u) == XIAOTAI_OK);
-    assert(s_hw.last_duty == 512u);
+    assert(s_hw.last_duty == 500000u);
     assert(disp->set_backlight(disp->self, 0u) == XIAOTAI_OK);
     assert(s_hw.last_duty == 0u);
     xiaotai_mem_free(s_hw.strip);
@@ -539,7 +571,7 @@ static void test_active_high_pwm_and_native_cs(void)
     assert(xiaotai_display_spi_lcd_create(&cfg, "st7796", fake_new_panel, NULL, &disp) == XIAOTAI_OK);
     assert(disp->open(disp->self, NULL) == XIAOTAI_FAIL);
     assert(s_hw.ext_cs_calls == 0);
-    assert(s_hw.ledc_stops == 1 && s_hw.last_stop_idle == 0u);
+    assert(s_hw.pwm_closes == 1 && s_hw.last_stop_idle == 0u);
     free(disp->self);
 }
 
@@ -595,7 +627,7 @@ static void test_board_switch(void)
     assert(xiaotai_display_st7789_create(&cfg, &d) == XIAOTAI_OK);
     assert(d->open(d->self, NULL) == XIAOTAI_OK);
     assert(s_hw.events[0] == EV_LIGHT_OFF && find_event(EV_PANEL_INIT) > 0 && find_event(EV_LIGHT_ON) < 0);
-    assert(!s_hw.gpio_configs && !s_hw.ledc_timers);
+    assert(!s_hw.gpio_configs && !s_hw.pwm_opens);
     /* One column on a panel with a >= 64K-pixel transfer budget. */
     const xiaotai_rect_t dot = {.width = 1, .height = 1};
     const uint16_t pixel = 0;
@@ -793,6 +825,7 @@ static void test_bound_retry(void)
     const xiaotai_display_t *d = new_touch_panel();
     s_hw.fail_touch = true;
     assert(d->open(d->self, NULL) == XIAOTAI_ERR_TIMEOUT);
+    assert(s_hw.reset_waits == 2);
     assert(s_hw.removes == 1 && find_event(EV_SPI_FREE) > 0);
     binding_t b = {.d = d, .result = XIAOTAI_FAIL, .release = true};
     for (unsigned i = 0; i < 100; ++i) {
@@ -808,7 +841,7 @@ static void test_bound_retry(void)
     s_hw.fail_light = true;
     b.touch_error = b.result = XIAOTAI_OK;
     assert(d->open_bound(d->self, bind_display, &b) == XIAOTAI_OK && s_hw.warnings);
-    assert(d->set_backlight(d->self, 70) == XIAOTAI_ERR_TIMEOUT && find_event(EV_LEDC_DUTY) < 0);
+    assert(d->set_backlight(d->self, 70) == XIAOTAI_ERR_TIMEOUT && find_event(EV_PWM_SET) < 0);
     xiaotai_display_handles_t h;
     assert(d->open(d->self, &h) == XIAOTAI_OK && !h.touch && h.touch_error == XIAOTAI_OK);
     size_t count = 0;
@@ -854,6 +887,11 @@ static void test_failed_bind_quarantine(void)
 
 int main(void)
 {
+    const xiaotai_display_spi_lcd_config_t cfg = base_config();
+    const xiaotai_display_t *display = NULL;
+    fail_signal = true;
+    assert(xiaotai_display_st7789_create(&cfg, &display) == XIAOTAI_FAIL && !display);
+    fail_signal = false;
     test_board_switch();
     test_ili9342c_degraded_bind();
     test_bound_retry();

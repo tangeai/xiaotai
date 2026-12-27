@@ -2,6 +2,7 @@
 /* The same application descriptor and value-only callbacks as the other
  * front ends. The installing main task is the only LVGL caller. */
 #include "companion_ui.h"
+#include "xiaotai/ui_live.h"
 #include "panel_private.h"
 #include <errno.h>
 #include "xiaotai_product_config.h"

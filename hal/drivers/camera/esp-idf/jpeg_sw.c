@@ -8,11 +8,10 @@
 
 #include <string.h>
 
-#include "sdkconfig.h"
 #include "xiaotai/port/mem.h"
 #include "xiaotai/port/os.h"
 
-#if CONFIG_IDF_TARGET_ESP32S3
+#ifdef XIAOTAI_CAMERA_JPEG_SW
 #include "esp_jpeg_common.h"
 #include "esp_jpeg_enc.h"
 

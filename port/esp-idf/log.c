@@ -23,24 +23,31 @@ const char xiaotai_log_gate_tag[] = "xiaotai.log";
  *                I2S is meant to be opened */
 static const char *const s_benign[] = {"wifi", "AFE_CONFIG", "i2s_common"};
 
-/* Third-party tags whose info lines carry what never goes onto a serial line:
- *   eh_wifi      ESP-Hosted's Wi-Fi feature prints the network's name with
- *                every station configuration and disconnect
- * Held at warning whatever the system threshold (the coprocessor driver sets
- * the same when it creates the link, before any of them can print). */
-static const char *const s_private[] = {"eh_wifi"};
-
 #define SYSTEM_MAX ((unsigned)CONFIG_LOG_MAXIMUM_LEVEL)
 static atomic_uint s_system = CONFIG_LOG_DEFAULT_LEVEL;
+
+/* ESP-Hosted logs station names at info. IDF warns when the RX channel
+ * joins the existing TX controller for full duplex. Keep both limits even
+ * when the system threshold is raised, without unmuting a quieter system. */
+static void apply_driver_limits(unsigned level)
+{
+    esp_log_level_set("eh_wifi", level < ESP_LOG_WARN ? (esp_log_level_t)level : ESP_LOG_WARN);
+    esp_log_level_set("i2s_platform", level < ESP_LOG_ERROR ? (esp_log_level_t)level : ESP_LOG_ERROR);
+}
+
+/* Hosted can start before application glue loads the log settings.
+ * Leave the global threshold and other components' tags alone here. */
+__attribute__((constructor)) static void init_driver_limits(void)
+{
+    apply_driver_limits(CONFIG_LOG_DEFAULT_LEVEL);
+}
 
 static void apply_system(unsigned level)
 {
     /* "*" forgets every per-tag level, so the fixed ones follow it. */
     esp_log_level_set("*", (esp_log_level_t)level);
     esp_log_level_set(xiaotai_log_gate_tag, ESP_LOG_ERROR);
-    for (size_t i = 0; i < sizeof(s_private) / sizeof(s_private[0]); ++i) {
-        esp_log_level_set(s_private[i], level < ESP_LOG_WARN ? (esp_log_level_t)level : ESP_LOG_WARN);
-    }
+    apply_driver_limits(level);
     if (level > ESP_LOG_WARN) return;
     for (size_t i = 0; i < sizeof(s_benign) / sizeof(s_benign[0]); ++i) {
         esp_log_level_set(s_benign[i], level < ESP_LOG_ERROR ? (esp_log_level_t)level : ESP_LOG_ERROR);

@@ -10,6 +10,7 @@
 #include <unistd.h>
 
 #include "internal.h"
+#include "xiaotai/net_link.h"
 #include "xiaotai/framework.h"
 #include "xiaotai/framework_config.h"
 #include "xiaotai/port/kv.h"
@@ -117,7 +118,7 @@ static void set_credentials(void)
     settle();
 }
 
-static void boot(const xiaotai_net_config_t *config)
+static void start_framework(const xiaotai_net_config_t *config)
 {
     assert(xiaotai_signal_init(&sync_owner) == XIAOTAI_OK);
     assert(xiaotai_signal_init(&hold_entered) == XIAOTAI_OK);
@@ -127,6 +128,11 @@ static void boot(const xiaotai_net_config_t *config)
     assert(xiaotai_framework_start(&framework) == XIAOTAI_OK);
     owner_sync();
     settle();
+}
+
+static void boot(const xiaotai_net_config_t *config)
+{
+    start_framework(config);
     assert(status().state == XIAOTAI_NET_UNCONFIGURED && status().generation == 0);
 }
 
@@ -171,7 +177,7 @@ static void emit(xiaotai_net_driver_event_t e)
 
 static void up(uint32_t token, uint32_t ipv4)
 {
-    emit((xiaotai_net_driver_event_t){.kind = XIAOTAI_NET_DRIVER_JOINED, .token = token, .ssid = "saved"});
+    emit((xiaotai_net_driver_event_t){.kind = XIAOTAI_NET_DRIVER_JOINED, .token = token, .ssid = "saved", .channel = 6});
     emit((xiaotai_net_driver_event_t){.kind = XIAOTAI_NET_DRIVER_ADDRESS, .token = token, .ipv4 = ipv4});
 }
 
@@ -187,11 +193,25 @@ static void step(xiaotai_net_host_call_t call, xiaotai_err_t result)
     assert(xiaotai_net_host_step(call, &scripted) == XIAOTAI_OK);
 }
 
+/* A managed station learns its name only from JOINED. */
+static void managed_station(void)
+{
+    xiaotai_net_driver_t driver = *xiaotai_net_host_driver(XIAOTAI_NETWORK_WIFI);
+    driver.capabilities = 0;
+    assert(!xiaotai_net_driver_register(&driver));
+    start_framework(NULL);
+    up(last_join(1), 123);
+    xiaotai_net_link_info_t link;
+    assert(!xiaotai_net_link_snapshot(&link) && link.up && !strcmp(link.ssid, "saved"));
+    stop();
+}
+
 static void invalidation(void)
 {
     boot(NULL);
     set_credentials();
     const uint32_t old = last_join(1);
+    xiaotai_net_host_set_mac(XIAOTAI_OK, (uint8_t[]){2, 1, 0, 0, 0, 7});
     up(old, 123);
     const uint32_t generation = xiaotai_net_generation();
     assert(generation && events.ups == 1);
@@ -200,11 +220,28 @@ static void invalidation(void)
     emit((xiaotai_net_driver_event_t){.kind = XIAOTAI_NET_DRIVER_ADDRESS, .token = old,
                                     .ipv6_valid = true, .ipv6 = {0x20, 1}});
     assert(status().ipv4 == 0 && status().ipv6_valid && xiaotai_net_generation() == generation);
+    xiaotai_net_link_info_t link;
+    assert(!xiaotai_net_link_snapshot(&link) && link.up && !link.has_ipv4 && link.generation == generation);
+    assert(link.medium == XIAOTAI_NET_LINK_MEDIUM_WIFI && link.channel == 6);
+    assert(!memcmp(link.ssid, (char[33]){"saved"}, sizeof link.ssid));
+    assert(link.mac_valid && !memcmp(link.mac, (uint8_t[]){2, 1, 0, 0, 0, 7}, 6));
+    const unsigned before = events.ups;
+    xiaotai_net_driver_event_t dual = {.kind = XIAOTAI_NET_DRIVER_ADDRESS, .token = old,
+                                       .ipv6_valid = true, .ipv6 = {0x20, 1}};
+    memcpy(&dual.ipv4, (uint8_t[]){192, 0, 2, 4}, 4);
+    emit(dual);
+    emit(dual);
+    assert(events.ups == before + 1 && events.up.generation == generation);
+    assert(!xiaotai_net_link_snapshot(&link) && link.has_ipv4 && link.generation == generation);
+    assert(!memcmp(link.ipv4, &dual.ipv4, 4));
     assert(!events.downs && !calls(XIAOTAI_NET_HOST_LEAVE, NULL));
     step(XIAOTAI_NET_HOST_LEAVE, XIAOTAI_FAIL);
     emit((xiaotai_net_driver_event_t){.kind = XIAOTAI_NET_DRIVER_ADDRESS, .token = old});
     assert(status().state == XIAOTAI_NET_WAITING && status().failures == 1 && !status().generation);
     assert(!status().ipv4 && !status().ipv6_valid && !xiaotai_net_generation());
+    assert(!xiaotai_net_link_snapshot(&link) && link.mac_valid && link.mac[5] == 7);
+    assert(!link.up && !link.generation && !link.medium && !link.ssid[0] && !link.has_ipv4 &&
+           !link.channel && !link.rssi_valid && !link.rssi_dbm && !memcmp(link.ipv4, (uint8_t[4]){0}, 4));
     assert(events.downs == 1 && events.down.state == XIAOTAI_NET_WAITING && !events.down.generation);
     assert(calls(XIAOTAI_NET_HOST_LEAVE, NULL) == 1 && diag().first.loss == XIAOTAI_NET_LOSS_ADDRESS);
     emit((xiaotai_net_driver_event_t){.kind = XIAOTAI_NET_DRIVER_ADDRESS, .token = old, .ipv4 = 333});
@@ -223,8 +260,10 @@ static void invalidation(void)
     emit((xiaotai_net_driver_event_t){.kind = XIAOTAI_NET_DRIVER_ADDRESS, .token = old, .ipv4 = 333});
     assert(!xiaotai_net_generation() && status().state == XIAOTAI_NET_CONNECTING && diag().stale_events == 3);
     up(fresh, 456);
+    assert(!xiaotai_net_link_snapshot(&link) && link.generation > generation);
     assert(status().ipv4 == 456 && xiaotai_net_generation() != generation && status().failures == 0);
     stop();
+    assert(!xiaotai_net_link_snapshot(&link) && !memcmp(&link, (char[sizeof link]){0}, sizeof link));
 }
 
 static void expect_wait_and_join(unsigned attempt, uint32_t base);
@@ -560,6 +599,8 @@ static void clock_and_mac(void)
     xiaotai_net_host_set_signal(XIAOTAI_OK, -56);
     advance(XIAOTAI_NET_SIGNAL_INTERVAL_MS);
     assert(events.signals == 2 && status().signal_dbm == -56);
+    xiaotai_net_link_info_t link;
+    assert(!xiaotai_net_link_snapshot(&link) && link.generation == gen && link.rssi_valid && link.rssi_dbm == -56);
     stop();
 }
 
@@ -921,7 +962,10 @@ static void scan_disconnect_timeout(void)
 int main(int argc, char **argv)
 {
     const char *test = argc > 1 ? argv[1] : "invalidation";
-    if (!strcmp(test, "invalidation")) invalidation();
+    if (!strcmp(test, "invalidation")) {
+        invalidation();
+        managed_station();
+    }
     else if (!strcmp(test, "backoff")) backoff();
     else if (!strcmp(test, "mixed_retry")) mixed_retry();
     else if (!strcmp(test, "retry_after_stop")) retry_after_stop(false);

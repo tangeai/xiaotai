@@ -3,6 +3,7 @@
 #include "companion_console.h"
 #include "foreground.h"
 #include "companion_ui.h"
+#include "xiaotai/ui_live.h"
 #include "panel_private.h"
 #include <assert.h>
 #include <errno.h>

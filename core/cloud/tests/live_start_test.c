@@ -18,9 +18,10 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "first_identity.h"
+#include "xiaotai/identity_provider.h"
 #include "live_binding.h"
-#include "live_internal.h"
+#include "live_start_fixture.h"
+#include "xiaotai/live_provider.h"
 #include "live_start.h"
 #include "xiaotai/app_start.h"
 #include "xiaotai/at.h"
@@ -30,7 +31,10 @@
 #include "xiaotai/hal_video_decoder.h"
 #include "xiaotai/hal_video_encoder.h"
 #include "xiaotai/identity.h"
+#include "xiaotai/media_control.h"
 #include "xiaotai/live_assembly.h"
+#include "xiaotai/net_link.h"
+#include "xiaotai_mem_host.h"
 #include "xiaotai/live_business.h"
 #include "xiaotai/needs.h"
 #include "xiaotai/port/clock.h"
@@ -110,7 +114,7 @@ static atomic_bool g_link_down;
 static atomic_bool g_snapshot_busy, g_no_ipv4;
 static atomic_uint g_busy_reads, g_snapshot_reads;
 #ifdef LIVE_CONTACT_TEST
-enum { BOOK_NORMAL, BOOK_BEFORE, BOOK_AFTER, BOOK_REPLACED, BOOK_NETWORK, BOOK_COMPLETE, BOOK_REARM, BOOK_READ };
+enum { BOOK_NORMAL, BOOK_BEFORE, BOOK_AFTER, BOOK_REPLACED, BOOK_NETWORK, BOOK_COMPLETE, BOOK_REARM, BOOK_READ, BOOK_UPDATE };
 static atomic_int book_case;
 #endif
 static atomic_int g_fail_contacts_left;
@@ -441,9 +445,95 @@ void __wrap_xiaotai_live_wipe(void *data, size_t size)
     __real_xiaotai_live_wipe(data, size);
 }
 
+#ifdef LIVE_BIND_VOICE_TEST
+static atomic_uint voice_fetches, voice_starts, voice_erases, voice_frees;
+static atomic_bool voice_block, voice_fail;
+static atomic_uintptr_t voice_buffer;
+static uint64_t voice_active, voice_last;
+static atomic_uint ring_asset;
+
+void __real_xiaotai_live_set_media(const xiaotai_live_media_ops_t *ops);
+void __wrap_xiaotai_live_set_media(const xiaotai_live_media_ops_t *ops)
+{
+    if (ops) {
+        assert(ops->set_inputs == xiaotai_media_set_inputs);
+        assert(ops->set_inputs(0, false, XIAOTAI_MEDIA_CAMERA_OFF) == XIAOTAI_MEDIA_INVALID);
+        assert(ops->mix_start == xiaotai_media_mix_start);
+        assert(ops->mix_cancel == xiaotai_media_mix_cancel);
+    }
+    __real_xiaotai_live_set_media(ops);
+}
+static uint32_t voice_asset;
+
+xiaotai_err_t __wrap_xiaotai_cloud_service_bind_fetch_tts(xiaotai_cloud_service_session *session,
+    const char *code, uint32_t timeout, xiaotai_cloud_service_bind_pcm *out)
+{
+    assert(session && !xiaotai_on_owner() && timeout && !strcmp(code, "246810"));
+    assert(out->capacity >= 4 && out->data);
+    atomic_store(&voice_buffer, (uintptr_t)out->data);
+    atomic_fetch_add(&voice_fetches, 1);
+    while (atomic_load(&voice_block)) xiaotai_delay_ms(1);
+    memcpy(out->data, "abcd", 4);
+    if (atomic_load(&voice_fail)) return XIAOTAI_ERR_TIMEOUT;
+    out->size = 4;
+    return XIAOTAI_OK;
+}
+
+xiaotai_media_status_t __wrap_xiaotai_media_load_prompt(uint32_t id, const uint8_t *wav, size_t bytes)
+{
+    assert(!voice_active);
+    if (!id) {
+        assert(!wav && !bytes && voice_asset);
+        voice_asset = 0;
+        atomic_fetch_add(&voice_erases, 1);
+        return XIAOTAI_MEDIA_OK;
+    }
+    static const uint8_t expected[] = "RIFF\050\0\0\0WAVEfmt \020\0\0\0\1\0\1\0"
+        "\100\037\0\0\200\076\0\0\2\0\020\0data\4\0\0\0abcd";
+    assert(xiaotai_on_owner() && id < XIAOTAI_MEDIA_PROMPT_BUILTIN_MIN && !voice_asset);
+    assert(bytes == sizeof expected - 1 && !memcmp(wav, expected, bytes));
+    voice_asset = id;
+    return XIAOTAI_MEDIA_OK;
+}
+
+xiaotai_media_status_t __wrap_xiaotai_media_prompt_start(uint64_t gen, uint32_t id,
+                                                        const xiaotai_media_prompt_options_t *opts)
+{
+    assert(xiaotai_on_owner() && gen > voice_last && !voice_active);
+    if (id == XIAOTAI_MEDIA_PROMPT_RINGTONE || id == XIAOTAI_MEDIA_PROMPT_RINGBACK) {
+        assert(opts && !opts->repeat_count && !opts->min_volume_pct);
+        voice_active = voice_last = gen;
+        ring_asset = id;
+        return XIAOTAI_MEDIA_OK;
+    }
+    assert(id && id == voice_asset);
+    assert(opts && opts->repeat_count == 3 && opts->gap_ms == 700);
+    assert(opts->min_volume_pct == ((g_prepare_needs & XIAOTAI_NEED_DISPLAY) ? 0 : 35));
+    voice_active = voice_last = gen;
+    atomic_fetch_add(&voice_starts, 1);
+    return XIAOTAI_MEDIA_OK;
+}
+
+xiaotai_media_status_t __wrap_xiaotai_media_prompt_cancel(uint64_t gen)
+{
+    assert(xiaotai_on_owner() || !xiaotai_framework_active());
+    assert(gen && gen == voice_active);
+    voice_active = 0;
+    ring_asset = 0;
+    return XIAOTAI_MEDIA_OK;
+}
+#endif
+
 void __real_xiaotai_mem_free(void *ptr);
 void __wrap_xiaotai_mem_free(void *ptr)
 {
+#ifdef LIVE_BIND_VOICE_TEST
+    if (ptr && (uintptr_t)ptr + 44 == atomic_load(&voice_buffer)) {
+        for (unsigned i = 0; i < 44 + XIAOTAI_CLOUD_SERVICE_BIND_TTS_MAX_BYTES; ++i) assert(!((const uint8_t *)ptr)[i]);
+        atomic_store(&voice_buffer, 0);
+        atomic_fetch_add(&voice_frees, 1);
+    }
+#endif
     if (ptr && atomic_load(&g_watch_cmd_free) && (uintptr_t)ptr == atomic_load(&g_cmd_wiped_ptr)) {
         const unsigned char *bytes = (const unsigned char *)ptr;
         bool nonzero = false;
@@ -566,7 +656,7 @@ xiaotai_err_t __wrap_xiaotai_cloud_service_online_start(xiaotai_cloud_service_se
 #ifdef LIVE_CONTACT_TEST
         /* Drain the initial presence update before arming the session, so
          * a second contacts request must come from the retry timer. */
-        if (book_case == BOOK_READ || g_snapshot_busy) {
+        if (book_case == BOOK_READ || book_case == BOOK_UPDATE || g_snapshot_busy) {
             assert(!xiaotai_run(owner_sync_barrier_cb, NULL));
             assert(xiaotai_signal_take(&g_sync_sig, 3000U));
         }
@@ -1149,6 +1239,28 @@ xiaotai_live_boot_network_t xiaotai_net_live_boot_network(void)
                         (xiaotai_live_boot_network_t)atomic_load(&fallback_source);
 }
 
+static atomic_int link_busy, link_reads, link_signal = -56;
+
+xiaotai_err_t xiaotai_net_link_snapshot(xiaotai_net_link_info_t *out)
+{
+    ++link_reads;
+    if (link_busy > 0) {
+        --link_busy;
+        return XIAOTAI_ERR_BUSY;
+    }
+    *out = (xiaotai_net_link_info_t){.mac_valid = true, .mac = {2, 1, 2, 3, 4, 5}};
+    if (!g_link_down) {
+        out->generation = 1;
+        out->medium = XIAOTAI_NET_LINK_MEDIUM_WIFI;
+        out->up = out->has_ipv4 = out->rssi_valid = true;
+        out->rssi_dbm = (int8_t)link_signal;
+        out->channel = 6;
+        memcpy(out->ssid, "fixture", 8);
+        memcpy(out->ipv4, (uint8_t[]){192, 0, 2, 9}, 4);
+    }
+    return XIAOTAI_OK;
+}
+
 xiaotai_err_t xiaotai_net_live_snapshot(xiaotai_live_network_t *out)
 {
     if (!out) return XIAOTAI_ERR_INVALID_ARG;
@@ -1514,8 +1626,49 @@ static void test_step_failure_aborts_without_advancing(void)
     assert(g_steps[g_step_count - 1] == STEP_VIDEO_UI_INSTALL && !g_installed_video_source.acquire);
 }
 
+static void expect_link(bool up, int dbm, bool online)
+{
+    const int64_t until = xiaotai_time_us() + 2000000;
+    do {
+        xiaotai_ui_snapshot_t snap = {.version = XIAOTAI_UI_CONTRACT_VERSION, .size = sizeof snap};
+        xiaotai_ui_network_view_t net;
+        if (!xiaotai_ui_snapshot(&snap) && !xiaotai_ui_network_view(snap.network_revision, &net) &&
+            net.connected == up && net.rssi_dbm == dbm && net.cloud_connected == online &&
+            !strcmp(net.mac, "02:01:02:03:04:05")) {
+            assert(net.has_ipv4 == up && net.channel == (up ? 6 : 0));
+            assert(!strcmp(net.ipv4, up ? "192.0.2.9" : ""));
+            assert(!strcmp(net.ssid, up ? "fixture" : ""));
+            return;
+        }
+        xiaotai_delay_ms(5);
+    } while (xiaotai_time_us() < until);
+    assert(0 && "network view did not converge");
+}
+
+static void expect_memory_sample(size_t bytes, uint32_t expected)
+{
+    xiaotai_ui_snapshot_t snap = {.version = XIAOTAI_UI_CONTRACT_VERSION, .size = sizeof snap};
+    assert(!xiaotai_ui_snapshot(&snap));
+    const uint64_t previous = snap.diag_revision;
+    xiaotai_mem_host_set_free(bytes, bytes);
+    assert(!xiaotai_event_emit("presence.heartbeat", NULL, NULL, 0));
+    const int64_t until = xiaotai_time_us() + 2000000;
+    do {
+        xiaotai_ui_diag_view_t diag;
+        if (!xiaotai_ui_snapshot(&snap) && snap.diag_revision != previous &&
+            !xiaotai_ui_diag_view(snap.diag_revision, &diag)) {
+            assert(diag.has_external_mem && diag.bulk_free_bytes == expected);
+            assert(diag.internal_free_bytes == expected && diag.internal_min_free_bytes == expected);
+            return;
+        }
+        xiaotai_delay_ms(5);
+    } while (xiaotai_time_us() < until);
+    assert(0 && "heartbeat did not refresh diagnostics");
+}
+
 static void test_real_framework_mount_and_cleanup_on_failure(void)
 {
+    xiaotai_mem_host_set_free(65536, 12345);
     /* 1. Full real framework_start mounts identity + net + live + ui + console */
     reset_harness();
     g_delegate_fw_start = true;
@@ -1532,9 +1685,42 @@ static void test_real_framework_mount_and_cleanup_on_failure(void)
     /* UI snapshot works: local Wi-Fi link is up, but cloud MQTT is NOT online yet! */
     xiaotai_ui_snapshot_t snap = {.version = XIAOTAI_UI_CONTRACT_VERSION, .size = sizeof(snap)};
     assert(xiaotai_ui_snapshot(&snap) == XIAOTAI_OK);
-    assert(xiaotai_live_net_connected());
+    assert(live_start_fixture.net_connected());
     assert(!xiaotai_live_cloud_online());
     assert(snap.online == 0U);
+
+    expect_link(true, -56, false);
+    xiaotai_ui_diag_view_t diag;
+    assert(!xiaotai_ui_diag_view(snap.diag_revision, &diag));
+    assert(diag.internal_free_bytes == 12345 && diag.internal_min_free_bytes == 12345);
+    assert(diag.firmware_version[0] && !diag.bulk_free_bytes);
+    g_has_external_ram = true;
+    expect_memory_sample(23456, 23456);
+#if SIZE_MAX > UINT32_MAX
+    expect_memory_sample((size_t)UINT32_MAX + 4097U, UINT32_MAX);
+#endif
+    g_has_external_ram = false;
+    xiaotai_mem_host_set_free(0, 0);
+    link_reads = 0;
+    link_busy = 2;
+    link_signal = -80;
+    const int64_t begin = xiaotai_time_us();
+    assert(!xiaotai_event_emit("net.signal", NULL, NULL, 0));
+    expect_link(true, -80, false);
+    assert(link_reads == 3 && xiaotai_time_us() - begin >= 40000);
+    link_reads = 0;
+    link_busy = 100;
+    assert(!xiaotai_event_emit("net.state", NULL, NULL, 0));
+    xiaotai_delay_ms(500);
+    assert(link_reads == 4);
+    link_busy = 0;
+    g_link_down = true;
+    assert(!xiaotai_event_emit("net.down", NULL, NULL, 0));
+    expect_link(false, 0, false);
+    g_link_down = false;
+    link_signal = -56;
+    assert(!xiaotai_event_emit("net.up", NULL, NULL, 0));
+    expect_link(true, -56, false);
 
     /* Real #152 production binding fingerprint wiring succeeds once MAC is known */
     const uint8_t mac[6] = {0xAAU, 0xBBU, 0xCCU, 0xDDU, 0xEEU, 0xFFU};
@@ -1635,6 +1821,7 @@ static void test_production_online_binding_and_presence_chain(void)
     assert(atomic_load(&g_mqtt_creates_opts) >= 1U);
     assert(atomic_load(&g_mqtt_publishes) >= 2U);
 
+    expect_link(true, -56, true);
     /* Duplicate net.up with same generation MUST be idempotent (no duplicate login/online_start). */
     assert(xiaotai_event_emit("net.up", &up_args, NULL, 0U) == XIAOTAI_OK);
     xiaotai_delay_ms(50U);
@@ -1793,6 +1980,9 @@ static void test_p0_1_online_window_first_packet_not_dropped(void)
     assert(wait_snap(snap_ringing, &snap, 5000U));
     assert(!atomic_load(&g_inject_signal_during_online_start));
     assert(wait_snap(snap_resident_with_contacts, &snap, 5000U));
+#ifdef LIVE_BIND_VOICE_TEST
+    assert(ring_asset == XIAOTAI_MEDIA_PROMPT_RINGTONE);
+#endif
 
     /* Hangup/reject first call so we return to IDLE before testing /profile & reconnect windows. */
     const xiaotai_ui_request_t reject_req = {
@@ -1809,16 +1999,21 @@ static void test_p0_1_online_window_first_packet_not_dropped(void)
         xiaotai_delay_ms(5U);
     }
 
+#ifdef LIVE_BIND_VOICE_TEST
+    while (ring_asset && xiaotai_time_us() < idle_deadline) xiaotai_delay_ms(1);
+    assert(!ring_asset);
+#endif
     /* Part 2: Reconnect window (presence.changed 0 -> 1) with signal arriving DURING /profile HTTP! */
     atomic_store(&g_inject_signal_during_profile, true);
     const xiaotai_args_t pres_down = {.value = 0};
     assert(xiaotai_event_emit("presence.changed", &pres_down, NULL, 0U) == XIAOTAI_OK);
-    xiaotai_delay_ms(20U);
+    expect_link(true, -56, false);
     atomic_store(&g_profile_signal_injected, false);
     const xiaotai_args_t pres_up = {.value = 1};
     assert(xiaotai_event_emit("presence.changed", &pres_up, NULL, 0U) == XIAOTAI_OK);
     assert(wait_snap(snap_ringing, &snap, 5000U));
     assert(atomic_load(&g_profile_signal_injected));
+    expect_link(true, -56, true);
 
     reset_harness();
 }
@@ -1894,6 +2089,41 @@ static void test_p0_3_not_sent_receipt_unblocks_production_online(void)
     reset_harness();
 }
 
+#ifdef TEST_CLOCK_CONFIG
+static atomic_bool clock_config_seen;
+static atomic_bool fail_clock_init;
+static atomic_bool awaiting_clock_retry;
+xiaotai_err_t __real_xiaotai_clock_sync(uint32_t timeout_ms);
+xiaotai_err_t __wrap_xiaotai_clock_sync(uint32_t timeout_ms)
+{
+    assert(!atomic_load(&awaiting_clock_retry));
+    return __real_xiaotai_clock_sync(timeout_ms);
+}
+
+xiaotai_err_t __real_xiaotai_clock_init(const xiaotai_clock_config_t *config);
+xiaotai_err_t __wrap_xiaotai_clock_init(const xiaotai_clock_config_t *config)
+{
+    assert(config && config->server_count == 2U && config->servers && config->timezone);
+#ifdef TEST_CLOCK_OVERRIDE
+    assert(strcmp(config->servers[0], "time.test") == 0);
+    assert(strcmp(config->servers[1], "backup.test") == 0);
+    assert(strcmp(config->timezone, "UTC0") == 0);
+#else
+    assert(strcmp(config->servers[0], "ntp.aliyun.com") == 0);
+    assert(strcmp(config->servers[1], "pool.ntp.org") == 0);
+    assert(strcmp(config->timezone, "CST-8") == 0);
+#endif
+    assert(!config->probe && !config->trust_kept_time && !config->keep_running);
+    atomic_store(&clock_config_seen, true);
+    if (atomic_exchange(&fail_clock_init, false)) {
+        atomic_store(&awaiting_clock_retry, true);
+        return XIAOTAI_ERR_NO_MEM;
+    }
+    atomic_store(&awaiting_clock_retry, false);
+    return __real_xiaotai_clock_init(config);
+}
+#endif
+
 /* P0-4: Interruptible clock sync during 15s NTP stall (no 5s timeout + UAF on reset),
  * AND persistent BUSY during reset retains s_cloud_session handle instead of losing it. */
 static void test_p0_4_clock_sync_interrupt_and_busy_handle_retention(void)
@@ -1903,6 +2133,11 @@ static void test_p0_4_clock_sync_interrupt_and_busy_handle_retention(void)
     xiaotai_http_host_set_responder(prod_http_responder, NULL, false);
     xiaotai_clock_host_reset();
     xiaotai_clock_host_hold(true);
+#ifdef TEST_CLOCK_CONFIG
+    atomic_store(&clock_config_seen, false);
+    atomic_store(&fail_clock_init, true);
+    atomic_store(&fallback_source, XIAOTAI_LIVE_BOOT_NET_PENDING);
+#endif
 
     g_delegate_fw_start = true;
     xiaotai_app_start("http://ep.example.test/services", fake_boot);
@@ -1915,7 +2150,7 @@ static void test_p0_4_clock_sync_interrupt_and_busy_handle_retention(void)
     assert(xiaotai_event_emit("net.up", &up1, NULL, 0U) == XIAOTAI_OK);
 
     /* Wait until live_online_worker enters clock synchronization (stalled by hold=true). */
-    const int64_t wait_dl = xiaotai_time_us() + 2000000LL;
+    const int64_t wait_dl = xiaotai_time_us() + 5000000LL;
     while (xiaotai_time_us() < wait_dl) {
         xiaotai_clock_stats_t cst = {0};
         xiaotai_clock_stats(&cst);
@@ -1923,6 +2158,11 @@ static void test_p0_4_clock_sync_interrupt_and_busy_handle_retention(void)
         xiaotai_delay_ms(5U);
     }
 
+#ifdef TEST_CLOCK_CONFIG
+    assert(atomic_load(&clock_config_seen));
+    assert(!atomic_load(&awaiting_clock_retry));
+    assert(xiaotai_app_ota_health() == XIAOTAI_APP_OTA_PENDING);
+#endif
     /* Reset MUST interrupt clock wait promptly (< 2s, NOT wait 5s and destroy session under UAF). */
     const int64_t t0 = xiaotai_time_us();
     xiaotai_live_start_reset();
@@ -2254,13 +2494,14 @@ xiaotai_err_t __wrap_live_contacts_commit(uint64_t refresh, const xiaotai_cloud_
 {
     if (book_case == BOOK_BEFORE || book_case == BOOK_REPLACED || book_case == BOOK_NETWORK ||
         book_case == BOOK_REARM) pause_book();
+    if (book_case == BOOK_UPDATE && g_http_contacts == 2) pause_book();
     if (book_case == BOOK_READ && g_http_contacts == 2) {
         assert(wx_count == wx_size && entries);
         if (fault_index) assert(memcmp(&entries[0].ref, &old_first, sizeof old_first));
     }
     const xiaotai_err_t result = __real_live_contacts_commit(refresh, items, count, entries, wx_count);
     /* The single commit must already contain both lists before disconnect. */
-    if (book_case == BOOK_AFTER) pause_book();
+    if (book_case == BOOK_AFTER || (book_case == BOOK_UPDATE && g_http_contacts == 3)) pause_book();
     return result;
 }
 
@@ -2332,6 +2573,48 @@ static void start_book(int window)
     assert(xiaotai_signal_take(&g_bus_entered, 5000U));
 }
 
+static void contacts_notice(uint64_t generation, size_t size)
+{
+    const xiaotai_cloud_service_contacts_updated notice = {.online_generation = generation};
+    assert(!xiaotai_event_emit(XIAOTAI_EVENT_CLOUD_SERVICE_CONTACTS_UPDATED, NULL, &notice, size));
+    assert(!xiaotai_run(owner_sync_barrier_cb, NULL));
+    assert(xiaotai_signal_take(&g_sync_sig, 3000U));
+}
+
+static void test_contacts_updated(void)
+{
+    start_book(BOOK_UPDATE);
+    const uint64_t gen = g_last_online_gen;
+    const size_t size = sizeof(xiaotai_cloud_service_contacts_updated);
+    assert(gen && g_http_contacts == 1);
+    xiaotai_signal_give(&g_bus_release);
+    assert(wait_snap(snap_resident_with_contacts, NULL, 3000U));
+    contacts_notice(gen + 1, size);
+    contacts_notice(gen, size - 1);
+    assert(!xiaotai_signal_take(&g_bus_entered, 100U));
+
+    contacts_notice(gen, size);
+    assert(xiaotai_signal_take(&g_bus_entered, 3000U));
+    assert(g_http_contacts == 2);
+    /* The second book has been fetched but not committed yet. */
+    contacts_notice(gen, size);
+    contacts_notice(gen, size);
+    xiaotai_signal_give(&g_bus_release);
+    assert(xiaotai_signal_take(&g_bus_entered, 3000U));
+    const xiaotai_ui_snapshot_t snap = book_snapshot();
+    assert(snap.device_count == 1 && snap.wechat_count == 1 && snap.wechat_contacts_revision == 3);
+    xiaotai_signal_give(&g_bus_release);
+    xiaotai_delay_ms(100);
+    assert(g_http_contacts == 3);
+    const xiaotai_args_t down = {.value = 0};
+    assert(!xiaotai_event_emit("presence.changed", &down, NULL, 0));
+    contacts_notice(gen, size);
+    xiaotai_delay_ms(100);
+    assert(!xiaotai_live_cloud_online() && g_http_contacts == 3);
+    reset_harness();
+    book_case = BOOK_NORMAL;
+}
+
 static void test_book_read(unsigned size, unsigned index, xiaotai_err_t error)
 {
     wx_size = size;
@@ -2371,7 +2654,7 @@ static void test_contact_window(int window)
             if (window == BOOK_REPLACED) {
                 const xiaotai_cloud_service_contact fresh = {
                     .source = XIAOTAI_CLOUD_SERVICE_CONTACT_DEVICE, .id = "new", .name = "New"};
-                assert(!xiaotai_live_set_contacts(&fresh, 1));
+                assert(!live_start_fixture.set_contacts(&fresh, 1));
                 replacement = book_snapshot().contacts_generation;
                 assert(replacement);
             }
@@ -2425,7 +2708,7 @@ static void test_busy_net_snapshot(void)
         xiaotai_app_start("http://ep.example.test/services", fake_boot);
         assert(!xiaotai_live_start_last_error());
         install_bound_identity();
-        assert(!xiaotai_live_net_connected());
+        assert(!live_start_fixture.net_connected());
         g_link_down = false;
         g_busy_reads = 0;
         g_snapshot_busy = true;
@@ -2435,7 +2718,7 @@ static void test_busy_net_snapshot(void)
         while ((!g_http_profiles || !book_snapshot().resident || g_busy_reads < 3U) &&
                xiaotai_time_us() < deadline) xiaotai_delay_ms(5U);
         assert(g_http_profiles && book_snapshot().resident && !g_http_contacts);
-        assert(!xiaotai_live_net_connected() && g_busy_reads >= 3U);
+        assert(!live_start_fixture.net_connected() && g_busy_reads >= 3U);
 
         if (scenario == RECOVER) {
             g_fail_xiaotai_run_non_owner = 1;
@@ -2462,11 +2745,11 @@ static void test_busy_net_snapshot(void)
         if (scenario == RECOVER) {
             xiaotai_ui_snapshot_t snap;
             assert(wait_snap(snap_resident_with_contacts, &snap, 1000U));
-            assert(xiaotai_live_net_connected() && snap.contacts_generation && snap.wechat_count == 1U);
+            assert(live_start_fixture.net_connected() && snap.contacts_generation && snap.wechat_count == 1U);
             assert(snap.wechat_contacts_revision == 1U && g_http_contacts == 1U);
         } else {
             xiaotai_delay_ms(150U);
-            assert(xiaotai_live_net_connected() == (scenario == MQTT_DOWN));
+            assert(live_start_fixture.net_connected() == (scenario == MQTT_DOWN));
             assert(!g_http_contacts && !book_snapshot().contacts_generation);
             if (scenario == REPLACED) assert(g_snapshot_reads == reads);
             else assert(!book_snapshot().online);
@@ -2480,6 +2763,7 @@ static void test_busy_net_snapshot(void)
 static void test_reg_contacts_retry_and_presence_reconnect_refetch(void)
 {
 #ifdef LIVE_CONTACT_TEST
+    test_contacts_updated();
     test_busy_net_snapshot();
 #endif
     reset_harness();
@@ -2497,7 +2781,7 @@ static void test_reg_contacts_retry_and_presence_reconnect_refetch(void)
     /* Before cloud online, Wi-Fi IP alone MUST NOT report snap.online == 1. */
     xiaotai_ui_snapshot_t snap = {.version = XIAOTAI_UI_CONTRACT_VERSION, .size = sizeof(snap)};
     assert(xiaotai_ui_snapshot(&snap) == XIAOTAI_OK);
-    assert(xiaotai_live_net_connected());
+    assert(live_start_fixture.net_connected());
     assert(!xiaotai_live_cloud_online());
     assert(snap.online == 0U);
 
@@ -2547,6 +2831,7 @@ static void test_reg_contacts_retry_and_presence_reconnect_refetch(void)
 
 static atomic_bool g_stats_reader_stop;
 static atomic_bool g_stats_reader_done;
+static atomic_uint g_stats_reads;
 
 static void stats_reader_thread(void *arg)
 {
@@ -2554,6 +2839,10 @@ static void stats_reader_thread(void *arg)
     while (!atomic_load(&g_stats_reader_stop)) {
         xiaotai_cloud_service_online_stats st = {0};
         (void)xiaotai_live_start_online_stats(&st);
+        /* Keep bursts of concurrent reads, but give contact sync a chance
+         * to enter the shared business gate between bursts. */
+        if ((atomic_fetch_add(&g_stats_reads, 1U) + 1U) % 16U == 0U)
+            xiaotai_delay_ms(1U);
     }
     atomic_store(&g_stats_reader_done, true);
     xiaotai_task_exit();
@@ -2580,6 +2869,7 @@ static void test_reg_p0_3_online_stats_concurrent_with_reset(void)
     const uint8_t mac[6] = {0xAAU, 0xBBU, 0xCCU, 0xDDU, 0xEEU, 0xFFU};
     const xiaotai_args_t up1 = {.value = 1};
     for (unsigned i = 0U; i < 6U; ++i) {
+        const unsigned before = atomic_load(&g_stats_reads);
         xiaotai_kv_host_clear();
         xiaotai_http_host_set_responder(prod_http_responder, NULL, false);
         g_delegate_fw_start = true;
@@ -2590,6 +2880,7 @@ static void test_reg_p0_3_online_stats_concurrent_with_reset(void)
         assert(xiaotai_event_emit("net.up", &up1, NULL, 0U) == XIAOTAI_OK);
         xiaotai_ui_snapshot_t snap = {0};
         assert(wait_snap(snap_resident_with_contacts, &snap, 5000U));
+        assert(atomic_load(&g_stats_reads) > before);
         /* Destroy s_cloud_session while reader hammers xiaotai_live_start_online_stats(). */
         reset_harness();
     }
@@ -2657,10 +2948,6 @@ static void test_profile_directions(void)
         const xiaotai_cloud_service_video_layout layouts[] = {
             profile.stream_layout, profile.call_layout, profile.voip_layout};
         for (unsigned i = 0; i < 3; ++i) {
-            if (i == 1) {
-                assert(!layouts[i].has_video_layout);
-                continue;
-            }
             assert(layouts[i].has_video_layout && layouts[i].up_width == 320);
             assert(layouts[i].up_height == 240 && layouts[i].camera_rotation_deg == 270);
         }
@@ -2669,11 +2956,6 @@ static void test_profile_directions(void)
             assert(scenes[i].op == XIAOTAI_CLOUD_SERVICE_PROFILE_REPLACE);
             assert(scenes[i].up_audio == XIAOTAI_CLOUD_SERVICE_CODEC_PCMA);
             assert(scenes[i].down_audio == XIAOTAI_CLOUD_SERVICE_CODEC_PCMA);
-            if (i == 1) {
-                assert(scenes[i].up_video == XIAOTAI_CLOUD_SERVICE_CODEC_NONE);
-                assert(scenes[i].down_video == XIAOTAI_CLOUD_SERVICE_CODEC_NONE);
-                continue;
-            }
             assert(scenes[i].up_video == XIAOTAI_CLOUD_SERVICE_CODEC_MJPEG);
             const uint8_t expected_down = (i == 0) ? XIAOTAI_CLOUD_SERVICE_CODEC_NONE
                                                    : (duplex ? XIAOTAI_CLOUD_SERVICE_CODEC_H264
@@ -2689,7 +2971,7 @@ static void test_profile_directions(void)
            !audio.voip_layout.has_video_layout);
 
     /* Full capability set (H264|MJPEG up, MJPEG down, duplex_mask=0x0A, screen 800x480):
-     * stream = (H264, NONE), voip = (H264, MJPEG), call = (NONE, NONE). */
+     * stream = (H264, NONE), voip = (H264, MJPEG), call = (H264, MJPEG). */
     const xiaotai_media_video_capabilities_t full_caps = {
         .up_mask = (1U << XIAOTAI_VIDEO_H264) | (1U << XIAOTAI_VIDEO_MJPEG),
         .down_mask = 1U << XIAOTAI_VIDEO_MJPEG,
@@ -2706,8 +2988,8 @@ static void test_profile_directions(void)
            full_profile.stream.down_video == XIAOTAI_CLOUD_SERVICE_CODEC_NONE);
     assert(full_profile.voip.up_video == XIAOTAI_CLOUD_SERVICE_CODEC_H264 &&
            full_profile.voip.down_video == XIAOTAI_CLOUD_SERVICE_CODEC_MJPEG);
-    assert(full_profile.call.up_video == XIAOTAI_CLOUD_SERVICE_CODEC_NONE &&
-           full_profile.call.down_video == XIAOTAI_CLOUD_SERVICE_CODEC_NONE);
+    assert(full_profile.call.up_video == XIAOTAI_CLOUD_SERVICE_CODEC_H264 &&
+           full_profile.call.down_video == XIAOTAI_CLOUD_SERVICE_CODEC_MJPEG);
 
     /* 800x480 screen + H.264 up + MJPEG down (duplex) -> VoIP screen capped to 640x480,
      * up_video=H264, down_video=MJPEG, down_video_rotation=0, mirror=false/false, fit_screen. */
@@ -2735,7 +3017,7 @@ static void test_profile_directions(void)
                XIAOTAI_CLOUD_SERVICE_VIDEO_RES_MODE_FIT_SCREEN);
     assert(duplex_profile.stream_layout.has_mirror && !duplex_profile.stream_layout.hor_mirror &&
            !duplex_profile.stream_layout.vert_mirror);
-    assert(!duplex_profile.call_layout.has_mirror && !duplex_profile.call_layout.hor_mirror &&
+    assert(duplex_profile.call_layout.has_mirror && !duplex_profile.call_layout.hor_mirror &&
            !duplex_profile.call_layout.vert_mirror);
 
     /* H.264 uplink WITHOUT downlink decode capability (including compact 320x160
@@ -2822,6 +3104,7 @@ static void run_profile_json_case(int board_mode, char *out_json, size_t cap)
     xiaotai_kv_host_clear();
     xiaotai_http_host_set_responder(prod_http_responder, NULL, false);
     memset(g_last_profile_json, 0, sizeof g_last_profile_json);
+    if (board_mode == TEST_PROFILE_BOARD_FULL) g_prepare_needs |= XIAOTAI_NEED_CAMERA;
     atomic_store(&g_test_profile_board_mode, board_mode);
     assert(xiaotai_hal_init() == XIAOTAI_OK);
 
@@ -2854,7 +3137,7 @@ static void test_issue_160_build_profile_fields_end_to_end_json(void)
     char voip_obj[512] = {0};
 
     /* 1. Full capability screen device (up=H264|MJPEG, down=MJPEG, duplex=0x0A, screen=800x480):
-     *    Device calls advertise audio only. */
+     *    Device calls advertise the same codec pair as WeChat. */
     run_profile_json_case(TEST_PROFILE_BOARD_FULL, full_json, sizeof full_json);
     assert(extract_json_object(full_json, "\"stream\":", stream_obj, sizeof stream_obj));
     assert(extract_json_object(full_json, "\"call\":", call_obj, sizeof call_obj));
@@ -2862,13 +3145,14 @@ static void test_issue_160_build_profile_fields_end_to_end_json(void)
 
     assert(strstr(stream_obj, "\"up_video_mt\":[\"h264\"]") != NULL);
     assert(strstr(stream_obj, "\"down_video_mt\"") == NULL);
-    assert(!strstr(call_obj, "video"));
+    assert(strstr(call_obj, "\"up_video_mt\":[\"h264\"]"));
+    assert(strstr(call_obj, "\"down_video_mt\":[\"mjpeg\"]"));
     assert(strstr(call_obj, "\"down_audio_mt\":[\"alaw\"]"));
     assert(strstr(voip_obj, "\"up_video_mt\":\"h264\"") != NULL);
     assert(strstr(voip_obj, "\"down_video_mt\":\"mjpeg\"") != NULL);
 
     /* 2. Camera-less recv-only screen device (up=0, down=MJPEG, screen=800x480):
-     *    Device calls advertise audio only. */
+     *    Device calls advertise only the decoder. */
     char recv_json[2048] = {0};
     run_profile_json_case(TEST_PROFILE_BOARD_RECVONLY, recv_json, sizeof recv_json);
     assert(extract_json_object(recv_json, "\"stream\":", stream_obj, sizeof stream_obj));
@@ -2877,7 +3161,8 @@ static void test_issue_160_build_profile_fields_end_to_end_json(void)
 
     assert(strstr(stream_obj, "\"up_video_mt\"") == NULL);
     assert(strstr(stream_obj, "\"down_video_mt\"") == NULL);
-    assert(!strstr(call_obj, "video"));
+    assert(!strstr(call_obj, "up_video_mt"));
+    assert(strstr(call_obj, "\"down_video_mt\":[\"mjpeg\"]"));
     assert(strstr(voip_obj, "\"up_video_mt\":\"none\"") != NULL);
     assert(strstr(voip_obj, "\"down_video_mt\":\"mjpeg\"") != NULL);
 }
@@ -2888,6 +3173,9 @@ static bool video_view_ready(const xiaotai_ui_snapshot_t *snap)
     xiaotai_ui_video_view_t video;
     if (xiaotai_ui_video_view(snap->revision, &video)) return false;
     assert(video.up_mask);
+    xiaotai_ui_settings_view_t settings;
+    if (xiaotai_ui_settings_view(snap->settings_revision, &settings)) return false;
+    assert(settings.supported_mask & (1U << XIAOTAI_UI_SETTING_AI_VISION));
     if (g_prepare_needs & XIAOTAI_NEED_DISPLAY) {
         assert(video.down_mask && video.duplex_mask);
     } else {
@@ -2932,7 +3220,8 @@ static void panel_http_responder(void *ctx, const xiaotai_http_host_request_t *q
     assert(extract_json_object(g_last_profile_json, "\"call\":", call, sizeof call));
     assert(strstr(stream, "\"up_video_mt\":[\"h264\"]"));
     assert(strstr(stream, "\"aspect_ratio\":0.75,"));
-    assert(!strstr(call, "video"));
+    assert(strstr(call, "\"up_video_mt\":[\"h264\"]"));
+    assert(!!strstr(call, "\"down_video_mt\":[\"mjpeg\"]") == !!(g_prepare_needs & XIAOTAI_NEED_DISPLAY));
     assert(strstr(voip, "\"up_video_mt\":\"h264\""));
     if (g_prepare_needs & XIAOTAI_NEED_DISPLAY) {
         assert(strstr(voip, "\"down_video_mt\":\"mjpeg\""));
@@ -2988,7 +3277,7 @@ static void test_profile_shutdown(void)
     xiaotai_kv_host_clear();
     xiaotai_http_host_set_responder(prod_http_responder, NULL, false);
     g_delegate_fw_start = true;
-    xiaotai_esp_app_start("http://ep.example.test/services", fake_boot);
+    xiaotai_app_start("http://ep.example.test/services", fake_boot);
     assert(!xiaotai_live_start_last_error());
     install_bound_identity();
     atomic_store(&fail_profile_once, true);
@@ -3018,9 +3307,15 @@ static void test_view_playback_needs_and_priorities(void)
         g_prepare_needs = XIAOTAI_NEED_NETWORK | XIAOTAI_NEED_DISPLAY | XIAOTAI_NEED_KEY |
                           (has_out ? XIAOTAI_NEED_AUDIO_OUT : 0U);
         g_delegate_fw_start = true;
-        xiaotai_esp_app_start("http://ep.example.test/services", fake_boot);
+        xiaotai_app_start("http://ep.example.test/services", fake_boot);
         assert(xiaotai_live_start_last_error() == XIAOTAI_OK);
         assert(g_fw_needs == g_prepare_needs);
+        xiaotai_ui_snapshot_t snap = {.version = XIAOTAI_UI_CONTRACT_VERSION, .size = sizeof snap};
+        xiaotai_ui_settings_view_t settings;
+        assert(!xiaotai_ui_snapshot(&snap));
+        assert(!xiaotai_ui_settings_view(snap.settings_revision, &settings));
+        assert(!!(settings.supported_mask & (1U << XIAOTAI_UI_SETTING_VOLUME)) == has_out);
+        assert(!!(snap.actions & (UINT64_C(1) << XIAOTAI_UI_SET_OUTPUT)) == has_out);
         /* On the framework owner, verify view < room < ai < call preemption order. */
         xiaotai_live_start_reset();
         reset_harness();
@@ -4244,8 +4539,157 @@ static void test_ota_health(void)
     xiaotai_kv_host_clear();
 }
 
+static void store_invalid_tone(void *ctx)
+{
+    (void)ctx;
+    assert(!xiaotai_preferences_store_int("ack_tone", 258));
+}
+
+static void test_live_preferences(void)
+{
+    reset_harness();
+    xiaotai_kv_host_clear();
+    for (unsigned boot = 0; boot < 2; ++boot) {
+        assert(!xiaotai_media_set_output(60, false));
+        g_prepare_needs = XIAOTAI_NEED_NETWORK | XIAOTAI_NEED_AUDIO_OUT | XIAOTAI_NEED_DISPLAY;
+        g_delegate_fw_start = true;
+        xiaotai_app_start("http://ep.example.test/services", fake_boot);
+        assert(!xiaotai_live_start_last_error());
+        wait_owner_settled();
+        xiaotai_ui_snapshot_t snap = {.version = XIAOTAI_UI_CONTRACT_VERSION, .size = sizeof snap};
+        xiaotai_ui_settings_view_t settings;
+        assert(!xiaotai_ui_snapshot(&snap));
+        assert(!xiaotai_ui_settings_view(snap.settings_revision, &settings));
+        if (!boot) {
+            xiaotai_ui_request_t req = {.version = XIAOTAI_UI_CONTRACT_VERSION, .size = sizeof req,
+                .action = XIAOTAI_UI_SET_OUTPUT, .value = 33, .muted = 1};
+            assert(!xiaotai_ui_post(&req));
+            wait_owner_settled();
+            req.action = XIAOTAI_UI_SETTING_SET;
+            req.muted = XIAOTAI_UI_SETTING_VOLUME;
+            req.value = 47;
+            assert(!xiaotai_ui_post(&req));
+            wait_owner_settled();
+            req.muted = XIAOTAI_UI_SETTING_AUTO_SLEEP_S;
+            req.value = 600;
+            assert(!xiaotai_ui_post(&req));
+            wait_owner_settled();
+            assert(!xiaotai_ui_snapshot(&snap));
+            assert(!xiaotai_ui_settings_view(snap.settings_revision, &settings));
+            assert(settings.auto_sleep_s == 600 && snap.volume_percent == 47 && snap.muted);
+            /* An out-of-domain value in storage cannot leak into the UI. */
+            assert(!xiaotai_run(store_invalid_tone, NULL));
+            wait_owner_settled();
+            xiaotai_framework_reset();
+            xiaotai_live_start_reset();
+            xiaotai_preferences_stats_t stats;
+            xiaotai_preferences_stats(&stats);
+            assert(!stats.stores && !xiaotai_preferences_pending());
+        } else {
+            assert(settings.ack_tone == XIAOTAI_UI_ACK_TONE_FEMALE);
+            unsigned volume;
+            bool muted;
+            assert(!xiaotai_media_get_output(&volume, &muted));
+            assert(volume == 47 && muted && snap.volume_percent == 47 && snap.muted);
+            assert(settings.volume_percent == 47 && !settings.speaker_enabled && settings.auto_sleep_s == 600);
+            assert(settings.supported_mask & (1U << XIAOTAI_UI_SETTING_VOLUME));
+            assert(!(settings.supported_mask & ((1U << XIAOTAI_UI_SETTING_MIC_ENABLED) |
+                     (1U << XIAOTAI_UI_SETTING_BRIGHTNESS) | (1U << XIAOTAI_UI_SETTING_AI_VISION))));
+        }
+        reset_harness();
+    }
+    xiaotai_kv_host_clear();
+    assert(!xiaotai_media_set_output(60, false));
+}
+
+#ifdef LIVE_BIND_VOICE_TEST
+static void voice_wait(atomic_uint *value, unsigned expected)
+{
+    const int64_t deadline = xiaotai_time_us() + 3000000;
+    while (atomic_load(value) < expected && xiaotai_time_us() < deadline) xiaotai_delay_ms(2);
+    assert(atomic_load(value) == expected);
+}
+
+static void test_bind_voice(void)
+{
+    enum { ACK, CANCEL, REPROVISION, FACTORY, REFRESH, FAILURE, LATE_ACK, RESET };
+    for (int scenario = ACK; scenario <= RESET; ++scenario) {
+        reset_harness();
+        xiaotai_kv_host_clear();
+        g_prepare_needs |= XIAOTAI_NEED_AUDIO_OUT;
+        if (scenario == CANCEL) g_prepare_needs &= ~XIAOTAI_NEED_DISPLAY;
+        if (scenario == REFRESH) atomic_store(&g_bind_budget_ms, 1500);
+        atomic_store(&voice_fail, scenario == FAILURE);
+        atomic_store(&voice_block, scenario == LATE_ACK || scenario == RESET);
+        atomic_store(&voice_fetches, 0);
+        atomic_store(&voice_frees, 0);
+        atomic_store(&voice_starts, 0);
+        atomic_store(&voice_erases, 0);
+        boot_unbound();
+        xiaotai_ui_snapshot_t snap;
+        assert(wait_snap(snap_waiting_with_code, &snap, 4000));
+        voice_wait(&voice_fetches, 1);
+        if (scenario < FAILURE) voice_wait(&voice_starts, 1);
+        if (scenario <= FAILURE) voice_wait(&voice_frees, 1);
+        if (scenario == REFRESH) {
+            const uint64_t old = snap.binding.generation;
+            assert(wait_snap(snap_bind_failed, &snap, 6000));
+            voice_wait(&voice_erases, 1);
+            assert(wait_snap(snap_waiting_with_code, &snap, 5000) && snap.binding.generation > old);
+            voice_wait(&voice_starts, 2);
+        }
+        if (scenario == ACK || scenario == LATE_ACK || scenario == FAILURE) {
+            if (scenario == ACK) atomic_store(&g_fail_xiaotai_run_non_owner, 1);
+            size_t len = strlen(k_bind_grant);
+            assert(!xiaotai_mqtt_host_message(g_guest_mqtt, g_guest_topic, k_bind_grant, len,
+                                               1, 5, false, false, &len, 1));
+            assert(wait_snap(snap_resident_with_contacts_confirmed, &snap, 5000));
+            atomic_store(&voice_block, false);
+        } else if (scenario == RESET) {
+            atomic_store(&g_reset_thread_done, false);
+            xiaotai_task_t task;
+            const xiaotai_task_config_t cfg = {.name = "voice_reset", .entry = reset_thread_entry,
+                .stack_bytes = 8192, .stack = XIAOTAI_MEM_INTERNAL, .priority = 4, .core = XIAOTAI_CORE_ANY};
+            assert(!xiaotai_task_create(&cfg, &task));
+            xiaotai_delay_ms(150);
+            assert(!atomic_load(&g_reset_thread_done) && !atomic_load(&g_session_destroy_calls));
+            atomic_store(&voice_block, false);
+            voice_wait(&g_session_destroy_calls, 1);
+            const int64_t deadline = xiaotai_time_us() + 3000000;
+            while (!atomic_load(&g_reset_thread_done) && xiaotai_time_us() < deadline) xiaotai_delay_ms(2);
+            assert(atomic_load(&g_reset_thread_done));
+        } else {
+            const xiaotai_ui_request_t req = {.version = XIAOTAI_UI_CONTRACT_VERSION, .size = sizeof req,
+                .action = scenario == FACTORY ? XIAOTAI_UI_FACTORY_RESET :
+                          scenario == REPROVISION ? XIAOTAI_UI_REPROVISION : XIAOTAI_UI_BIND_CANCEL,
+                .generation = scenario == CANCEL || scenario == REFRESH ? snap.binding.generation : 0};
+            atomic_store(&g_defer_net_reprovision_done, true);
+            assert(!xiaotai_ui_post(&req));
+        }
+        voice_wait(&voice_frees, scenario == REFRESH ? 2 : 1);
+        if (scenario < FAILURE) voice_wait(&voice_erases, scenario == REFRESH ? 2 : 1);
+        else assert(!atomic_load(&voice_starts));
+        if (scenario == ACK) {
+            /* Binding -> call -> next binding must advance one media clock. */
+            const xiaotai_cloud_service_call_signal sig = {
+                .online_generation = atomic_load(&g_last_online_gen),
+                .kind = XIAOTAI_CLOUD_SERVICE_CALL_INCOMING,
+                .room_id = "after-bind", .caller_id = "peer",
+            };
+            assert(!xiaotai_event_emit(XIAOTAI_EVENT_CLOUD_SERVICE_CALL_SIGNAL, NULL, &sig, sizeof sig));
+            voice_wait(&ring_asset, XIAOTAI_MEDIA_PROMPT_RINGTONE);
+            reset_harness();
+            assert(!ring_asset);
+        }
+    }
+}
+#endif
+
 int main(int argc, char **argv)
 {
+#ifdef LIVE_BIND_VOICE_TEST
+    if (argc == 2 && !strcmp(argv[1], "bind_voice")) { test_bind_voice(); return 0; }
+#endif
 #ifdef LIVE_CONTACT_TEST
     if (argc == 2 && !strcmp(argv[1], "contacts_before")) { test_contact_window(BOOK_BEFORE); return 0; }
     if (argc == 2 && !strcmp(argv[1], "contacts_after")) { test_contact_window(BOOK_AFTER); return 0; }
@@ -4309,6 +4753,7 @@ int main(int argc, char **argv)
     test_live_options();
     test_exact_order_and_boot_once();
     test_step_failure_aborts_without_advancing();
+    test_live_preferences();
     test_real_framework_mount_and_cleanup_on_failure();
     atomic_store(&g_has_external_ram, false);
     test_production_online_binding_and_presence_chain();

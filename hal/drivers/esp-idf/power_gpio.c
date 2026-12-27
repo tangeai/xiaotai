@@ -1,69 +1,100 @@
 // SPDX-License-Identifier: MIT
-/* ESP-IDF: xiaotai/drivers/power_gpio.h. The ramp is an LEDC PWM channel; the
- * pin goes back to the GPIO matrix at the on level before the channel stops. */
 #include "xiaotai/drivers/power_gpio.h"
+#include "output_ops.h"
+#include "xiaotai/port/mem.h"
+#include "xiaotai/port/os.h"
 
-#include "driver/gpio.h"
-#include "driver/ledc.h"
-#include "freertos/FreeRTOS.h"
-#include "freertos/task.h"
-
-#define RAMP_BITS LEDC_TIMER_8_BIT
-#define RAMP_FULL ((1u << 8) - 1u)
 #define RAMP_STEP_MS 2u
 
-static xiaotai_err_t from_esp(esp_err_t err)
+/* Board init is serialized. Keep plain outputs for the board lifetime:
+ * closing a GPIO resets the pin. Keep failed PWM handoffs for close-only retry. */
+typedef struct rail {
+    int pin;
+    xiaotai_gpio_t *output;
+    xiaotai_pwm_t *pending;
+    const xiaotai_pwm_config_ops_t *pwm;
+    uint32_t off;
+    struct rail *next;
+} rail_t;
+
+static rail_t *rails;
+
+static xiaotai_err_t ramp(rail_t *r, const xiaotai_power_gpio_config_t *c)
 {
-    switch (err) {
-    case ESP_OK: return XIAOTAI_OK;
-    case ESP_ERR_INVALID_ARG: return XIAOTAI_ERR_INVALID_ARG;
-    case ESP_ERR_INVALID_STATE: return XIAOTAI_ERR_INVALID_STATE;
-    default: return XIAOTAI_FAIL;
+    const xiaotai_pwm_config_ops_t *pwm = output_pwm(c->ramp_hz);
+    if (!pwm) return XIAOTAI_ERR_NOT_SUPPORTED;
+    if (r->output) {
+        const xiaotai_gpio_ops_t *gpio = output_gpio();
+        if (!gpio) return XIAOTAI_ERR_NOT_SUPPORTED;
+        const xiaotai_err_t err = gpio->close(r->output);
+        if (err) return err;
+        r->output = NULL;
     }
+    const xiaotai_pwm_config_t route = {
+        .active_low = c->active_low, .explicit_route = 1, .timer = c->ramp_timer,
+        .channel = c->ramp_channel, .resolution_bits = 8,
+    };
+    xiaotai_pwm_t *wave = NULL;
+    xiaotai_err_t err = pwm->open_config(c->pin, &route, &wave);
+    if (err) return err; /* A busy pin belongs to another client. */
+
+    const uint32_t steps = c->ramp_ms < RAMP_STEP_MS ? 1u : c->ramp_ms / RAMP_STEP_MS;
+    for (uint32_t i = 1; i <= steps; ++i) {
+        uint32_t hz, ppm;
+        err = pwm->base.set(wave, c->ramp_hz, (uint32_t)(UINT64_C(1000000) * i / steps), &hz, &ppm);
+        if (err) break;
+        xiaotai_delay_ms(RAMP_STEP_MS);
+    }
+    const uint32_t off = c->active_low;
+    const xiaotai_err_t close = pwm->close_at(wave, err ? off : !off);
+    if (close && pwm->close_at(wave, off)) {
+        r->pending = wave;
+        r->pwm = pwm;
+        r->off = off;
+    }
+    return err ? err : close;
 }
 
-static esp_err_t drive(const xiaotai_power_gpio_config_t *c, bool on)
+static xiaotai_err_t drive(const xiaotai_power_gpio_config_t *c, bool on)
 {
-    const gpio_config_t pin = {.pin_bit_mask = 1ull << c->pin, .mode = GPIO_MODE_OUTPUT};
-    /* The level first, so the pin comes out of the matrix already there. */
-    esp_err_t err = gpio_set_level(c->pin, on != c->active_low);
-    if (err == ESP_OK) err = gpio_config(&pin);
-    if (err == ESP_OK) err = gpio_set_level(c->pin, on != c->active_low);
-    return err;
-}
-
-static esp_err_t ramp(const xiaotai_power_gpio_config_t *c)
-{
-    const ledc_timer_config_t timer = {
-        .speed_mode = LEDC_LOW_SPEED_MODE, .duty_resolution = RAMP_BITS, .timer_num = c->ramp_timer,
-        .freq_hz = c->ramp_hz, .clk_cfg = LEDC_AUTO_CLK,
-    };
-    const ledc_channel_config_t channel = {
-        .gpio_num = c->pin, .speed_mode = LEDC_LOW_SPEED_MODE, .channel = c->ramp_channel,
-        .timer_sel = c->ramp_timer, .duty = 0, .flags.output_invert = c->active_low,
-    };
-    esp_err_t err = ledc_timer_config(&timer);
-    if (err == ESP_OK) err = ledc_channel_config(&channel);
-    const uint32_t steps = c->ramp_ms / RAMP_STEP_MS ? c->ramp_ms / RAMP_STEP_MS : 1u;
-    for (uint32_t i = 1; err == ESP_OK && i <= steps; ++i) {
-        err = ledc_set_duty(LEDC_LOW_SPEED_MODE, c->ramp_channel, RAMP_FULL * i / steps);
-        if (err == ESP_OK) err = ledc_update_duty(LEDC_LOW_SPEED_MODE, c->ramp_channel);
-        vTaskDelay(pdMS_TO_TICKS(RAMP_STEP_MS) ? pdMS_TO_TICKS(RAMP_STEP_MS) : 1);
+    if (!c || c->pin < 0 || (on && c->ramp_ms && (!c->ramp_hz || c->ramp_timer < 0 || c->ramp_channel < 0)))
+        return XIAOTAI_ERR_INVALID_ARG;
+    rail_t **slot = &rails;
+    while (*slot && (*slot)->pin != c->pin) slot = &(*slot)->next;
+    if (!*slot) {
+        *slot = xiaotai_mem_calloc(XIAOTAI_MEM_INTERNAL, 1, sizeof(rail_t));
+        if (!*slot) return XIAOTAI_ERR_NO_MEM;
+        (*slot)->pin = c->pin;
     }
-    const esp_err_t pin = drive(c, err == ESP_OK);
-    const esp_err_t stop = ledc_stop(LEDC_LOW_SPEED_MODE, c->ramp_channel, err == ESP_OK ? !c->active_low : c->active_low);
-    if (err == ESP_OK) err = pin != ESP_OK ? pin : stop;
+    rail_t *r = *slot;
+    if (r->pending) {
+        const xiaotai_err_t err = r->pwm->close_at(r->pending, r->off);
+        if (err) return err;
+        r->pending = NULL;
+    }
+    xiaotai_err_t err;
+    if (on && c->ramp_ms) {
+        err = ramp(r, c);
+    } else {
+        const xiaotai_gpio_ops_t *gpio = output_gpio();
+        const uint32_t level = on != c->active_low;
+        if (!gpio) err = XIAOTAI_ERR_NOT_SUPPORTED;
+        else if (r->output) err = gpio->write(r->output, level, OUTPUT_TIMEOUT_MS);
+        else err = gpio->open(c->pin, XIAOTAI_GPIO_OUTPUT, level, OUTPUT_TIMEOUT_MS, &r->output);
+    }
+    if (!r->pending && !r->output) {
+        *slot = r->next;
+        xiaotai_mem_free(r);
+    }
     return err;
 }
 
 xiaotai_err_t xiaotai_power_gpio_on(const xiaotai_power_gpio_config_t *config)
 {
-    if (!config || config->pin < 0 || (config->ramp_ms && !config->ramp_hz)) return XIAOTAI_ERR_INVALID_ARG;
-    return from_esp(config->ramp_ms ? ramp(config) : drive(config, true));
+    return drive(config, true);
 }
 
 xiaotai_err_t xiaotai_power_gpio_off(const xiaotai_power_gpio_config_t *config)
 {
-    if (!config || config->pin < 0) return XIAOTAI_ERR_INVALID_ARG;
-    return from_esp(drive(config, false));
+    return drive(config, false);
 }

@@ -404,14 +404,23 @@ static void udp(void)
 }
 
 /* A deterministic linker asset with a trailing non-NUL byte, not the product page. */
-__asm__(".pushsection .rodata\n"
+__asm__(
+#ifdef __APPLE__
+        ".section __TEXT,__const\n"
+#else
+        ".pushsection .rodata\n"
+#endif
         ".globl _binary_setup_html_start\n"
         "_binary_setup_html_start:\n"
         ".ascii \"A<B>\"\n"
         ".globl _binary_setup_html_end\n"
         "_binary_setup_html_end:\n"
         ".byte 127\n"
+#ifdef __APPLE__
+        ".text\n");
+#else
         ".popsection\n");
+#endif
 
 int main(void)
 {

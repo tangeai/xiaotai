@@ -12,7 +12,7 @@
 #include "store.h"
 #include "kv_backend.h"
 #include "xiaotai/framework.h"
-#include "xiaotai/live_assembly.h"
+#include "xiaotai/net_live.h"
 #include "xiaotai/port/kv.h"
 #include "xiaotai/port/os.h"
 #include "xiaotai_kv_host.h"

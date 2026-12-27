@@ -11,7 +11,7 @@
 #include "net_platform.h"
 #include "store.h"
 #include "xiaotai/framework.h"
-#include "xiaotai/live_assembly.h"
+#include "xiaotai/net_live.h"
 #include "xiaotai/hal.h"
 #include "xiaotai/port/log.h"
 #include "xiaotai/port/mem.h"
@@ -37,7 +37,6 @@ static const net_unit_t *const s_units[] = {NET_UNIT_LIST(NET_UNIT_ENTRY) NULL};
 /* Kernel objects: static, internal RAM. */
 static xiaotai_queue_t s_queue;
 static xiaotai_task_t s_worker;
-static xiaotai_signal_t s_worker_exited;
 static atomic_bool s_worker_running;
 static atomic_bool s_queue_ready;
 static atomic_bool s_initialized;
@@ -692,7 +691,7 @@ static void worker_main(void *arg)
         if ((*unit)->worker_stop) (*unit)->worker_stop();
     }
     atomic_store(&s_worker_running, false);
-    xiaotai_signal_give(&s_worker_exited);
+    xiaotai_signal_give(net_exit_signal());
     xiaotai_task_exit();
 }
 
@@ -732,7 +731,7 @@ static xiaotai_err_t init_signals(void)
         xiaotai_signal_deinit(&s_call_free);
         return result;
     }
-    result = xiaotai_signal_init(&s_worker_exited);
+    result = xiaotai_signal_init(net_exit_signal());
     if (result != XIAOTAI_OK) {
         xiaotai_signal_deinit(&s_call_done);
         xiaotai_signal_deinit(&s_call_free);
@@ -745,10 +744,11 @@ static xiaotai_err_t init_signals(void)
 static void release_objects(void)
 {
     atomic_store(&s_queue_ready, false);
+    net_state_close();
     if (s_call_ready) {
         xiaotai_signal_deinit(&s_call_free);
         xiaotai_signal_deinit(&s_call_done);
-        xiaotai_signal_deinit(&s_worker_exited);
+        xiaotai_signal_deinit(net_exit_signal());
         s_call_ready = false;
     }
     if (net_state) {
@@ -758,7 +758,6 @@ static void release_objects(void)
         net_state = NULL;
         xiaotai_mem_free(state);
     }
-    net_state_close();
 }
 
 static void reset_units(void)
@@ -842,6 +841,7 @@ xiaotai_err_t xiaotai_engine_net_init(void)
                      XIAOTAI_LIVE_BOOT_NET_PENDING : XIAOTAI_LIVE_BOOT_NET_NONE;
     }
     atomic_store(&s_boot_network, source);
+    net_state_publish();
     atomic_store(&s_initialized, true);
     return XIAOTAI_OK;
 
@@ -907,21 +907,22 @@ void xiaotai_engine_net_start(void)
 void xiaotai_net_reset(void)
 {
     atomic_store(&s_link_controls_ready, false);
+    net_state_retire();
     bool stopped = true;
     if (atomic_load(&s_worker_running)) {
         net_message_t stop;
         memset(&stop, 0, sizeof(stop));
         stop.kind = NET_MSG_STOP;
         stopped = xiaotai_queue_send(&s_queue, &stop, STOP_WAIT_MS) &&
-                  xiaotai_signal_take(&s_worker_exited, STOP_WAIT_MS);
+                  xiaotai_signal_take(net_exit_signal(), STOP_WAIT_MS);
     }
     if (!stopped) {
         /* A worker stuck in a driver call still uses the state: keep it
          * (a leak in a failed test beats a use after free). */
         XIAOTAI_LOGE(TAG, "reset: the worker did not stop; its state is kept");
         atomic_store(&s_queue_ready, false);
-        net_state = NULL;
         net_state_close();
+        net_state = NULL;
     } else {
         reset_units();
         release_objects();

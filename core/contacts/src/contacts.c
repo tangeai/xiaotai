@@ -1,13 +1,11 @@
 // SPDX-License-Identifier: MIT
 /* Contacts book: include/xiaotai/contacts.h. */
 #include "xiaotai/contacts.h"
+#include "xiaotai/cloud_contacts.h"
 
 #include <string.h>
 
 static const char *const k_sources[XIAOTAI_CONTACT_SOURCES] = {"device", "wechat"};
-/* The service's type text of each source. */
-static const char *const k_types[XIAOTAI_CONTACT_SOURCES] = {"device", "voip"};
-
 /* ------------------------------------------------------------------ helpers */
 
 static size_t utf8_width(unsigned char lead)
@@ -40,24 +38,6 @@ static bool utf8(const char *text)
         i += width;
     }
     return true;
-}
-
-/* Copies source into dest (capacity with the terminator), cut before the
- * first character that does not fit or is not well formed. */
-static void copy_utf8(char *dest, size_t capacity, const char *source)
-{
-    size_t used = 0;
-    while (*source) {
-        const size_t width = utf8_width((unsigned char)*source);
-        if (!width || used + width >= capacity) break;
-        size_t present = 1;
-        while (present < width && source[present]) ++present;
-        if (present < width || !utf8_char((const unsigned char *)source, width)) break;
-        memcpy(dest + used, source, width);
-        used += width;
-        source += width;
-    }
-    dest[used] = '\0';
 }
 
 /* A dial number: 1..XIAOTAI_CONTACT_NUMBER_MAX digits, an optional leading '+'. */
@@ -145,85 +125,58 @@ xiaotai_err_t xiaotai_contacts_remove(xiaotai_contacts_t *book, xiaotai_contact_
 
 /* --------------------------------------------------------------- the list */
 
-/* A string member: 1 when present and a well-formed text that fits, 0 when
- * absent or null, -1 otherwise (out is "" then). */
-static int member(const xiaotai_json_doc_t *doc, int object, const char *key, char *out, size_t capacity)
+static xiaotai_contact_t from_service(const xiaotai_cloud_service_contact *item)
 {
-    out[0] = '\0';
-    const int index = xiaotai_json_get(doc, object, key);
-    if (index < 0 || doc->tokens[index].type == XIAOTAI_JSON_NULL) return 0;
-    if (doc->tokens[index].type != XIAOTAI_JSON_STRING ||
-        xiaotai_json_string(doc, index, out, capacity, NULL) != XIAOTAI_OK || !utf8(out)) {
-        out[0] = '\0';
-        return -1;
-    }
-    return 1;
+    xiaotai_contact_t entry = {
+        .source = item->source == XIAOTAI_CLOUD_SERVICE_CONTACT_DEVICE ? XIAOTAI_CONTACT_DEVICE : XIAOTAI_CONTACT_WECHAT,
+        .online_known = item->online_known,
+        .online = item->online,
+    };
+    _Static_assert(sizeof entry.id == sizeof item->id && sizeof entry.name == sizeof item->name &&
+                   sizeof entry.number == sizeof item->number, "contact field capacities");
+    memcpy(entry.id, item->id, sizeof entry.id);
+    memcpy(entry.name, item->name, sizeof entry.name);
+    memcpy(entry.number, item->number, sizeof entry.number);
+    return entry;
 }
 
-/* One element of data.contacts into *c; false when it is to be skipped. */
-static bool read_entry(const xiaotai_json_doc_t *doc, int item, xiaotai_contact_t *c)
+xiaotai_err_t xiaotai_contacts_import(xiaotai_contacts_t *book, const xiaotai_cloud_contacts *list)
 {
-    if (doc->tokens[item].type != XIAOTAI_JSON_OBJECT) return false;
-    memset(c, 0, sizeof *c);
-    const int type = xiaotai_json_get(doc, item, "type");
-    if (type < 0) return false;
-    unsigned source = 0;
-    while (source < XIAOTAI_CONTACT_SOURCES && !xiaotai_json_equals(doc, type, k_types[source])) ++source;
-    if (source == XIAOTAI_CONTACT_SOURCES) return false;
-    c->source = (xiaotai_contact_source_t)source;
-    if (member(doc, item, "device_id", c->id, sizeof c->id) != 1 || !c->id[0]) return false;
-    /* The remark, else the service's name; a name that is not text or longer
-     * than a remark may be counts as absent, as in 2.x. */
-    static const char *const names[] = {"remark", "name", "device_name"};
-    char name[256 + 1] = "";
-    for (size_t i = 0; i < sizeof names / sizeof names[0] && !name[0]; ++i)
-        if (member(doc, item, names[i], name, sizeof name) != 1) name[0] = '\0';
-    copy_utf8(c->name, sizeof c->name, name);
-    const int got = member(doc, item, "number", c->number, sizeof c->number);
-    if (got < 0 || (got == 1 && !dial_number(c->number))) return false;
-    if (c->source == XIAOTAI_CONTACT_DEVICE) {
-        bool online;
-        if (xiaotai_json_bool(doc, xiaotai_json_get(doc, item, "online"), &online) == XIAOTAI_OK) {
-            c->online_known = true;
-            c->online = online;
-        }
-    }
-    return true;
-}
+    if (!book || !book->entries || !book->capacity || book->capacity > XIAOTAI_CONTACTS_CAPACITY_MAX || !list)
+        return XIAOTAI_ERR_INVALID_ARG;
+    if (list->count > book->capacity) return XIAOTAI_ERR_INVALID_SIZE;
+    if (list->count && !list->items) return XIAOTAI_ERR_INVALID_ARG;
+    const uintptr_t src = (uintptr_t)list->items, dst = (uintptr_t)book->entries;
+    if (list->count && (src >= dst ? src - dst < book->capacity * sizeof *book->entries
+                                   : dst - src < list->count * sizeof *list->items))
+        return XIAOTAI_ERR_INVALID_ARG;
 
-xiaotai_err_t xiaotai_contacts_load(xiaotai_contacts_t *book, const char *text, size_t length,
-                                    xiaotai_json_token_t *tokens, size_t token_capacity)
-{
-    if (book == NULL || book->entries == NULL || text == NULL || tokens == NULL || token_capacity == 0)
-        return XIAOTAI_ERR_INVALID_ARG;
-    xiaotai_json_doc_t doc;
-    size_t count = 0;
-    const xiaotai_err_t parsed = xiaotai_json_parse(text, length, tokens, token_capacity, &count, &doc);
-    if (parsed != XIAOTAI_OK) return parsed == XIAOTAI_ERR_INVALID_SIZE ? parsed : XIAOTAI_ERR_INVALID_ARG;
-    int64_t code = 0;
-    const int list = xiaotai_json_find(&doc, 0, "data.contacts");
-    if (doc.tokens[0].type != XIAOTAI_JSON_OBJECT ||
-        xiaotai_json_int(&doc, xiaotai_json_get(&doc, 0, "code"), &code) != XIAOTAI_OK || code != 200 || list < 0 ||
-        doc.tokens[list].type != XIAOTAI_JSON_ARRAY)
-        return XIAOTAI_ERR_INVALID_ARG;
-    book->count = 0;
-    memset(book->totals, 0, sizeof book->totals);
-    book->skipped = book->dropped = 0;
-    for (size_t i = 0;; ++i) {
-        const int item = xiaotai_json_at(&doc, list, i);
-        if (item < 0) break;
-        xiaotai_contact_t c;
-        if (!read_entry(&doc, item, &c) || index_of(book, (int)c.source, c.id) >= 0) {
-            if (book->skipped < UINT16_MAX) ++book->skipped;
-            continue;
-        }
-        if (book->totals[c.source] < UINT16_MAX) ++book->totals[c.source];
-        if (book->count < book->capacity) {
-            book->entries[book->count++] = c;
-        } else if (book->dropped < UINT16_MAX) {
-            ++book->dropped;
-        }
+    /* Validate the entire borrowed list before touching the owner's storage. */
+    unsigned devices = 0;
+    for (size_t i = 0; i < list->count; ++i) {
+        const xiaotai_cloud_service_contact *item = &list->items[i];
+        if (item->source == XIAOTAI_CLOUD_SERVICE_CONTACT_DEVICE) ++devices;
+        else if (item->source != XIAOTAI_CLOUD_SERVICE_CONTACT_WECHAT || item->online_known)
+            return XIAOTAI_ERR_INVALID_ARG;
+        const xiaotai_contact_t entry = from_service(item);
+        if (!valid_contact(&entry)) return XIAOTAI_ERR_INVALID_ARG;
+        for (size_t j = 0; j < i; ++j)
+            if (list->items[j].source == item->source && !strcmp(list->items[j].id, item->id))
+                return XIAOTAI_ERR_INVALID_ARG;
     }
+    /* A saturated counter is a lower bound. */
+    unsigned totals = (unsigned)list->devices + list->wechat;
+    unsigned accepted = (unsigned)list->count + list->dropped;
+    if (devices > list->devices || list->count - devices > list->wechat ||
+        (totals > accepted && list->dropped != UINT16_MAX) ||
+        (totals < accepted && list->devices != UINT16_MAX && list->wechat != UINT16_MAX))
+        return XIAOTAI_ERR_INVALID_ARG;
+    for (size_t i = 0; i < list->count; ++i) book->entries[i] = from_service(&list->items[i]);
+    book->count = list->count;
+    book->totals[XIAOTAI_CONTACT_DEVICE] = list->devices;
+    book->totals[XIAOTAI_CONTACT_WECHAT] = list->wechat;
+    book->skipped = list->skipped;
+    book->dropped = list->dropped;
     ++book->revision;
     return XIAOTAI_OK;
 }

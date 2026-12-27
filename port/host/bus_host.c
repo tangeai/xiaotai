@@ -122,14 +122,25 @@ int bus_pin_reset(uint32_t pin)
     levels[pin] = 0;
     return 0;
 }
+const bus_wave_limits_t bus_wave_limits = {.timers = 8, .channels = 8, .max_bits = 31};
 int bus_wave_set(xiaotai_pwm_t *d, uint32_t hz, uint32_t duty, uint32_t *freq, uint32_t *ppm)
 {
+    if (d->resolution_bits) {
+        const uint32_t scale = 1U << d->resolution_bits;
+        const uint32_t ticks = ((uint64_t)duty * scale + 499999) / 1000000;
+        if (duty && duty < 1000000 && (!ticks || ticks == scale))
+            return XIAOTAI_ERR_NOT_SUPPORTED;
+        duty = ((uint64_t)ticks * 1000000 + scale / 2) / scale;
+    }
     *freq = d->hz = hz;
     *ppm = d->duty = duty;
-    levels[d->pin] = duty == 1000000;
+    levels[d->pin] = (duty == 1000000) ^ d->active_low;
     return 0;
 }
-int bus_wave_stop(xiaotai_pwm_t *d) { return bus_pin_reset(d->pin); }
+int bus_wave_stop(xiaotai_pwm_t *d)
+{
+    return bus_pin_setup(d->pin, XIAOTAI_GPIO_OUTPUT, d->idle_level);
+}
 
 typedef struct {
     xiaotai_gpio_irq_t fn;

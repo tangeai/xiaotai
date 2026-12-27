@@ -106,7 +106,8 @@ static void test_callbacks(xiaotai_live_display_t d, const xiaotai_live_video_so
     for (unsigned i = 0; i < 9; ++i) (void)pointer.read(pointer.ctx, &p);
     assert(!p.pressed);
     xiaotai_ui_snapshot_t snap = {.binding.state = XIAOTAI_UI_BOUND,
-        .call = {.state = XIAOTAI_UI_CALL_TALKING, .generation = 9, .video = 1}};
+        .call = {.state = XIAOTAI_UI_CALL_TALKING, .generation = 9, .video = 1},
+        .call_video_dir = XIAOTAI_UI_CALL_VIDEO_RECVONLY};
     companion_live_sync(&snap);
     snap.call_video_rotation = 1;
     companion_live_sync(&snap);
@@ -164,21 +165,27 @@ xiaotai_err_t __wrap_xiaotai_engine_ui_init(void)
     return XIAOTAI_OK;
 }
 
-#ifdef COMPANION_LCD320
+#ifdef TEST_SMALL_DISPLAY
 enum { PANEL_WIDTH = 320, PANEL_HEIGHT = 240 };
-xiaotai_err_t __wrap_xiaotai_engine_theme_lcd320_init(void)
 #else
 enum { PANEL_WIDTH = 800, PANEL_HEIGHT = 480 };
-xiaotai_err_t __wrap_xiaotai_engine_theme_lcd480_init(void)
 #endif
+
+xiaotai_err_t __wrap_xiaotai_engine_theme_lcd320_init(void)
 {
     assert(engine_steps++ == 1);
     return XIAOTAI_OK;
 }
 
-void __wrap_xiaotai_engine_ui_start(void)
+xiaotai_err_t __wrap_xiaotai_engine_theme_lcd480_init(void)
 {
     assert(engine_steps++ == 2);
+    return XIAOTAI_OK;
+}
+
+void __wrap_xiaotai_engine_ui_start(void)
+{
+    assert(engine_steps++ == 3);
 }
 
 xiaotai_err_t xiaotai_live_options_install(const xiaotai_live_options_t *opts)
@@ -208,13 +215,14 @@ void xiaotai_app_start(const char *url, void (*boot)(void))
         assert(engine_steps == 0);
         return;
     }
-    assert(engine_steps == 3);
+    assert(engine_steps == 4);
     assert(selection.module_count == 2 && companion_live_installed());
     assert(strcmp(app.name, "companion_ui") == 0);
     assert(surface.width == PANEL_WIDTH && surface.height == PANEL_HEIGHT && pointer.read);
     assert(surface.pixel_format == XIAOTAI_UI_SURFACE_PIXEL_RGB565);
     xiaotai_ui_snapshot_t snap = {.binding.state = XIAOTAI_UI_BOUND,
-        .call = {.state = XIAOTAI_UI_CALL_TALKING, .generation = 9, .video = 1}};
+        .call = {.state = XIAOTAI_UI_CALL_TALKING, .generation = 9, .video = 1},
+        .call_video_dir = XIAOTAI_UI_CALL_VIDEO_RECVONLY};
     companion_live_sync(&snap);
     assert(video_sets == 1);
     video_sets = 0;

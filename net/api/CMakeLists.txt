@@ -4,7 +4,8 @@
 # picks, the port's HTTP client (src/api_http.c) or a local loopback server
 # that checks requests as the service does (src/api_loopback.c). Plain C11 on
 # the port and the common JSON library; bases come from service discovery.
-set(api_sources src/api.c src/api_loopback.c src/api_http.c src/cloud_ota.c
+set(api_sources src/cloud_ai_wire.c src/cloud_protocol.c src/cloud_contacts.c
+    src/api.c src/api_loopback.c src/api_http.c src/cloud_ota.c
     src/cloud_service.c src/cloud_requests.c src/cloud_binding.c src/cloud_rtc.c src/live_pump.c)
 if(XIAOTAI_CLOUD_OTA)
     list(APPEND api_sources src/cloud_ota_offer.c src/cloud_ota_http.c)
@@ -16,6 +17,13 @@ function(cloud_ota_options target)
     endif()
 endfunction()
 if(ESP_PLATFORM)
+    if(NOT CMAKE_BUILD_EARLY_EXPANSION)
+        idf_build_get_property(components BUILD_COMPONENTS)
+        if(NOT "xiaotai_net" IN_LIST components)
+            list(APPEND api_sources src/net_link_stub.c)
+            set(XIAOTAI_API_WITHOUT_NET ON)
+        endif()
+    endif()
     list(TRANSFORM api_sources PREPEND "${CMAKE_CURRENT_LIST_DIR}/")
     set(rtc_backend)
     if(XIAOTAI_TIRTC_DIR OR NOT "$ENV{XIAOTAI_TIRTC_DIR}" STREQUAL "")
@@ -26,6 +34,9 @@ if(ESP_PLATFORM)
                            PRIV_INCLUDE_DIRS "${CMAKE_CURRENT_LIST_DIR}/../rtc/include"
                                              "${CMAKE_CURRENT_LIST_DIR}/../../core/media/include"
                            PRIV_REQUIRES xiaotai_media ${rtc_backend})
+    if(XIAOTAI_API_WITHOUT_NET)
+        target_compile_definitions(${COMPONENT_LIB} PRIVATE XIAOTAI_API_WITHOUT_NET=1)
+    endif()
     cloud_ota_options(${COMPONENT_LIB})
     if(rtc_backend)
         target_compile_definitions(${COMPONENT_LIB} PRIVATE XIAOTAI_CLOUD_TIRTC=1)
@@ -36,6 +47,13 @@ endif()
 xiaotai_host_require(xiaotai_port xiaotai_json xiaotai_discovery xiaotai_signaling xiaotai_media)
 add_library(xiaotai_api STATIC ${api_sources})
 cloud_ota_options(xiaotai_api)
+if(XIAOTAI_API_WITHOUT_NET)
+    target_sources(xiaotai_api PRIVATE src/net_link_stub.c)
+    target_compile_definitions(xiaotai_api PRIVATE XIAOTAI_API_WITHOUT_NET=1)
+else()
+    xiaotai_host_require(xiaotai_net)
+    target_link_libraries(xiaotai_api PRIVATE xiaotai_net)
+endif()
 target_include_directories(xiaotai_api PUBLIC include PRIVATE ../rtc/include ../../core/media/include)
 target_link_libraries(xiaotai_api PUBLIC xiaotai_port xiaotai_json xiaotai_discovery xiaotai_signaling
                       PRIVATE xiaotai_media)

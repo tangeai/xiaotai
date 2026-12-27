@@ -4,6 +4,7 @@
 #include <stdint.h>
 
 typedef uint32_t pwm_chan_t;
+#define PWM_ID_MAX 12
 typedef struct {
     uint32_t period_cycle;
     uint32_t duty_cycle;

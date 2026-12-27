@@ -19,6 +19,7 @@
 #include "xiaotai/framework.h"
 #include "xiaotai/port/atomic.h"
 #include "xiaotai/port/mem.h"
+#include "xiaotai/port/log.h"
 #include "xiaotai/port/os.h"
 
 #define LIVE_BIND_STACK_BYTES 8192U
@@ -101,6 +102,174 @@ static void lock(void)
 
 static void unlock(void) { xiaotai_mutex_unlock(&s_bind.lock); }
 
+/* One allocation for the cloud PCM and its WAV prefix. Only the download
+ * task borrows the session. Owner jobs never carry a borrowed pointer:
+ * reset may discard queued jobs without running them. */
+enum { WAV_HEADER = 44, WAV_CAPACITY = WAV_HEADER + XIAOTAI_CLOUD_SERVICE_BIND_TTS_MAX_BYTES };
+typedef struct {
+    xiaotai_cloud_service_session *session;
+    xiaotai_live_bind_fetch_tts_fn bind_fetch_tts;
+    uint64_t generation;
+    uint32_t timeout_ms;
+    char code[XIAOTAI_CLOUD_SERVICE_BIND_TTS_CODE_DIGITS + 1];
+} voice_request_t;
+
+/* Protected by s_bind.lock. Keep generations across binding resets. */
+static struct {
+    uint64_t generation;
+    uint64_t playing;
+    bool stop_posted;
+    void (*stop)(uint64_t);
+    uint8_t *ready;
+    size_t bytes;
+} voice;
+
+static void free_wav(uint8_t *wav)
+{
+    if (!wav) return;
+    wipe_bytes(wav, WAV_CAPACITY);
+    xiaotai_mem_free(wav);
+}
+
+static void put_le32(uint8_t *dst, uint32_t value)
+{
+    for (unsigned i = 0; i < 4; ++i) dst[i] = (uint8_t)(value >> (8U * i));
+}
+
+static void wrap_pcm(uint8_t *wav, uint32_t bytes)
+{
+    static const uint8_t header[WAV_HEADER] = {
+        'R','I','F','F', 0,0,0,0, 'W','A','V','E', 'f','m','t',' ',
+        16,0,0,0, 1,0, 1,0, 0,0,0,0, 0,0,0,0, 2,0, 16,0, 'd','a','t','a'
+    };
+    memcpy(wav, header, sizeof header);
+    put_le32(wav + 4, bytes + 36U);
+    put_le32(wav + 24, XIAOTAI_CLOUD_SERVICE_BIND_TTS_SAMPLE_RATE_HZ);
+    put_le32(wav + 28, XIAOTAI_CLOUD_SERVICE_BIND_TTS_SAMPLE_RATE_HZ * 2U);
+    put_le32(wav + 40, bytes);
+}
+
+static void stop_retired_locked(void)
+{
+    if (voice.playing && voice.playing != voice.generation) {
+        voice.stop(voice.playing);
+        voice.playing = 0;
+        voice.stop_posted = false;
+        xiaotai_signal_give(&s_bind.workers_idle);
+    }
+}
+
+static void voice_owner(void *unused)
+{
+    (void)unused;
+    lock();
+    stop_retired_locked();
+    if (voice.ready) {
+        const bool loaded = s_bind.env.voice_load(voice.ready, voice.bytes);
+        free_wav(voice.ready);
+        voice.ready = NULL;
+        if (loaded && s_bind.env.voice_start(voice.generation, s_bind.env.headless)) {
+            voice.playing = voice.generation;
+            voice.stop = s_bind.env.voice_stop;
+        }
+    }
+    unlock();
+}
+
+static void schedule_stop_locked(void)
+{
+    if (!voice.playing || voice.playing == voice.generation) return;
+    if (xiaotai_on_owner() || !xiaotai_framework_active()) {
+        stop_retired_locked();
+    } else if (!voice.stop_posted) {
+        voice.stop_posted = xiaotai_run(voice_owner, NULL) == XIAOTAI_OK;
+    }
+}
+
+static void retire_voice_locked(void)
+{
+    ++voice.generation;
+    free_wav(voice.ready);
+    voice.ready = NULL;
+    schedule_stop_locked();
+}
+
+static void worker_finished(void)
+{
+    lock();
+    if (--s_bind.active_workers == 0U) xiaotai_signal_give(&s_bind.workers_idle);
+    unlock();
+}
+
+static void fetch_voice(void *arg)
+{
+    voice_request_t *req = arg;
+    uint8_t *wav = xiaotai_mem_alloc(XIAOTAI_MEM_BULK, WAV_CAPACITY);
+    xiaotai_cloud_service_bind_pcm pcm = {
+        .data = wav ? wav + WAV_HEADER : NULL, .capacity = WAV_CAPACITY - WAV_HEADER,
+    };
+    lock();
+    const bool current = voice.generation == req->generation;
+    unlock();
+    xiaotai_err_t err = XIAOTAI_ERR_NO_MEM;
+    if (wav && current) {
+        err = req->bind_fetch_tts(req->session, req->code, req->timeout_ms, &pcm);
+        if (!err && (!pcm.size || pcm.size > pcm.capacity || pcm.size % 2U))
+            err = XIAOTAI_ERR_INVALID_RESPONSE;
+        if (!err) wrap_pcm(wav, (uint32_t)pcm.size);
+    }
+    lock();
+    if (voice.generation == req->generation) {
+        if (!err) err = xiaotai_run(voice_owner, NULL);
+        if (!err) {
+            voice.ready = wav;
+            voice.bytes = WAV_HEADER + pcm.size;
+            wav = NULL;
+        } else {
+            XIAOTAI_LOGW("binding", "voice unavailable (%d)", (int)err);
+        }
+    }
+    unlock();
+    free_wav(wav);
+    wipe_bytes(req, sizeof *req);
+    xiaotai_mem_free(req);
+    worker_finished();
+    xiaotai_task_exit();
+}
+
+static void request_voice_locked(const char *code)
+{
+    if (!s_bind.env.bind_fetch_tts || !s_bind.env.voice_load ||
+        !s_bind.env.voice_start || !s_bind.env.voice_stop) return;
+    for (size_t i = 0; i < XIAOTAI_CLOUD_SERVICE_BIND_TTS_CODE_DIGITS; ++i) {
+        if (code[i] < '0' || code[i] > '9') return;
+    }
+    if (code[XIAOTAI_CLOUD_SERVICE_BIND_TTS_CODE_DIGITS] != '\0') return;
+    voice_request_t *req = xiaotai_mem_alloc(XIAOTAI_MEM_BULK, sizeof *req);
+    if (!req) {
+        XIAOTAI_LOGW("binding", "no memory for voice request");
+        return;
+    }
+    req->session = s_bind.env.session;
+    req->bind_fetch_tts = s_bind.env.bind_fetch_tts;
+    req->generation = voice.generation;
+    req->timeout_ms = s_bind.env.step_timeout_ms;
+    memcpy(req->code, code, sizeof req->code);
+    xiaotai_task_t task;
+    const xiaotai_task_config_t cfg = {
+        .name = "bind_voice", .entry = fetch_voice, .arg = req,
+        .stack_bytes = xiaotai_mem_has_external() ? LIVE_BIND_STACK_BYTES_EXTERNAL : LIVE_BIND_STACK_BYTES,
+        .stack = XIAOTAI_MEM_BULK, .priority = 4U, .core = XIAOTAI_CORE_ANY,
+    };
+    if (xiaotai_task_create(&cfg, &task) == XIAOTAI_OK) {
+        ++s_bind.active_workers;
+    } else {
+        wipe_bytes(req, sizeof *req);
+        xiaotai_mem_free(req);
+        XIAOTAI_LOGW("binding", "voice task unavailable");
+    }
+}
+
 static void worker_ctx_release(bind_worker_ctx_t *w)
 {
     if (!w) return;
@@ -122,6 +291,7 @@ static void notify_state_owner(void *ctx)
     xiaotai_live_binding_expiry_fn exp_cb = NULL;
     void *cb_ctx = NULL;
     lock();
+    stop_retired_locked();
     copy = s_bind.state;
     expiry = s_bind.expiry;
     bind_reason = s_bind.bind_reason;
@@ -154,6 +324,7 @@ static uint8_t map_bind_reason(first_reason_t r, uint8_t ui_state, xiaotai_err_t
 
 static void publish_state_locked(uint8_t state, uint8_t delivery, const char *code)
 {
+    retire_voice_locked();
     s_bind.state.state = state;
     s_bind.state.delivery = delivery;
     if (state == XIAOTAI_UI_BIND_WAITING && code && code[0]) {
@@ -167,6 +338,7 @@ static void publish_state_locked(uint8_t state, uint8_t delivery, const char *co
     if (s_bind.env.on_state || s_bind.env.on_expiry) {
         (void)xiaotai_run(notify_state_owner, NULL);
     }
+    if (state == XIAOTAI_UI_BIND_WAITING && code) request_voice_locked(s_bind.state.code);
 }
 
 static void worker_publish_ex(bind_worker_ctx_t *w, uint8_t state, uint8_t delivery, const char *code,
@@ -319,7 +491,12 @@ static void run_start_flow(bind_worker_ctx_t *w)
         }
         err = first_bind_receive(&w->fb, poll_ms);
         if (err == XIAOTAI_OK) break;
-        if (err == XIAOTAI_ERR_BUSY || err == XIAOTAI_ERR_TIMEOUT) continue;
+        if (err == XIAOTAI_ERR_BUSY) continue;
+        /* first_bind_receive has left FIRST_WAITING. Retire before a
+         * potentially slow close, including on credential expiry. */
+        lock();
+        if (s_bind.worker == w) retire_voice_locked();
+        unlock();
         const uint8_t br = map_bind_reason(w->fb.reason, XIAOTAI_UI_BIND_FAILED, err);
         close_attempt(&w->fb);
         worker_publish_ex(w, XIAOTAI_UI_BIND_FAILED, XIAOTAI_UI_DELIVERY_NOT_SENT, NULL, NULL, br,
@@ -336,6 +513,7 @@ static void run_start_flow(bind_worker_ctx_t *w)
         for (;;) {
             lock();
             const bool stop = w->stopping;
+            schedule_stop_locked();
             const bool cancel = w->cancel_requested;
             const bool confirm = w->confirm_requested;
             if (confirm) w->confirm_requested = false;
@@ -466,6 +644,7 @@ static void bind_worker(void *arg)
             unlock();
             break;
         }
+        schedule_stop_locked();
         work = w->pending_work;
         w->pending_work = WORK_NONE;
         if (work == WORK_NONE && !w->detached && s_bind.worker == w && s_bind.close_pending) {
@@ -535,10 +714,7 @@ static void bind_worker(void *arg)
      * the freed context immediately once wait_workers_idle() returns. */
     worker_ctx_release(w);
 
-    lock();
-    if (s_bind.active_workers > 0U) --s_bind.active_workers;
-    if (s_bind.active_workers == 0U) xiaotai_signal_give(&s_bind.workers_idle);
-    unlock();
+    worker_finished();
 
     xiaotai_task_exit();
 }
@@ -632,6 +808,7 @@ xiaotai_err_t xiaotai_live_binding_configure(const xiaotai_live_binding_env_t *e
 
 static void cancel_locked(bind_worker_ctx_t *w)
 {
+    retire_voice_locked();
     w->cancel_requested = true;
     /* Under lock: close must not block or re-enter binding. A busy receive
      * observes the close request; cleanup stays with the worker. */
@@ -653,6 +830,7 @@ void xiaotai_live_binding_reset_timeout(uint32_t wait_ms)
         cancel_locked(w);
         w->detached = true;
     }
+    if (!w) schedule_stop_locked();
     memset(&s_bind.env, 0, sizeof s_bind.env);
     wipe_bytes(s_bind.fingerprint, sizeof s_bind.fingerprint);
     wipe_bytes(&s_bind.state, sizeof s_bind.state);
@@ -696,7 +874,10 @@ xiaotai_err_t xiaotai_live_binding_wait_workers_idle(uint32_t timeout_ms)
     const int64_t deadline = xiaotai_time_us() + (int64_t)timeout_ms * 1000;
     for (;;) {
         lock();
-        const unsigned active = s_bind.active_workers;
+        /* Off-owner reset can race a full or shutting-down owner queue.
+         * Retry until the owner has erased the asset or teardown owns it. */
+        schedule_stop_locked();
+        const unsigned active = s_bind.active_workers + (voice.playing && voice.playing != voice.generation);
         unlock();
         if (active == 0U) return XIAOTAI_OK;
         if (xiaotai_time_us() >= deadline) return XIAOTAI_ERR_TIMEOUT;

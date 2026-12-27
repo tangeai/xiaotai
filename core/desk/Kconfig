@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
 # Build options of the desk business. Each symbol maps to the macro of the
-# same name without CONFIG_ in src/desk_config.h, which also holds the value
+# same name without CONFIG_ in ../live/src/desk_config.h, which also holds the value
 # used where Kconfig does not exist (the host). Keep both in step.
 menu "XiaoTai desk business"
 

@@ -249,6 +249,8 @@ static void responses(void)
             char buf[40];
             size_t n;
             assert(info.service_code == 403 && info.http_status == 200);
+            assert(xiaotai_cloud_recognition_classify(q.op, info.error, &info) ==
+                   XIAOTAI_CLOUD_SERVICE_REQUEST_PERMANENT);
             assert(!xiaotai_cloud_recognition_read_text(r, XIAOTAI_RECOGNITION_MESSAGE, 0, 0, buf, sizeof(buf), &n));
             assert(!strcmp(buf, "no access"));
         }
@@ -405,8 +407,62 @@ static void names_and_policy(void)
     body = NULL;
 }
 
+static void classification(void)
+{
+#define OUT(name) XIAOTAI_CLOUD_SERVICE_REQUEST_##name
+#define REC(name) XIAOTAI_RECOGNITION_##name
+#define CLASS(op, rc, info) xiaotai_cloud_recognition_classify(op, rc, info)
+    xiaotai_cloud_recognition_info i = {.op = REC(SUBMIT)};
+    assert(CLASS(99, XIAOTAI_FAIL, NULL) == OUT(UNKNOWN));
+    assert(CLASS(REC(STATUS), XIAOTAI_FAIL, &i) == OUT(UNKNOWN));
+    assert(CLASS(i.op, XIAOTAI_OK, NULL) == OUT(UNKNOWN));
+    assert(CLASS(i.op, XIAOTAI_OK, &i) == OUT(OK));
+    assert(CLASS(i.op, XIAOTAI_ERR_BUSY, NULL) == OUT(RETRYABLE));
+    assert(CLASS(i.op, XIAOTAI_ERR_NO_MEM, &i) == OUT(PERMANENT));
+    i.started = true;
+    i.http_status = 403;
+    assert(CLASS(i.op, XIAOTAI_FAIL, &i) == OUT(UNCONFIRMED));
+    i.error = XIAOTAI_ERR_INVALID_RESPONSE;
+    assert(CLASS(i.op, XIAOTAI_OK, &i) == OUT(UNKNOWN));
+    assert(CLASS(i.op, i.error, &i) == OUT(PERMANENT));
+    i.http_status = 200;
+    i.service_code = 403;
+    assert(CLASS(i.op, i.error, &i) == OUT(PERMANENT));
+    i.service_code = 0;
+    i.http_status = 503;
+    assert(CLASS(i.op, i.error, &i) == OUT(PERMANENT));
+    i.http_status = 408;
+    assert(CLASS(i.op, i.error, &i) == OUT(UNCONFIRMED));
+    i.http_status = 500;
+    assert(CLASS(i.op, i.error, &i) == OUT(UNCONFIRMED));
+    const xiaotai_err_t transient[] = {XIAOTAI_ERR_BUSY, XIAOTAI_ERR_TIMEOUT, XIAOTAI_ERR_NO_MEM, XIAOTAI_FAIL};
+    for (unsigned n = 0; n < sizeof transient / sizeof *transient; ++n)
+        assert(CLASS(REC(CONFIG), transient[n], NULL) == OUT(RETRYABLE));
+    assert(CLASS(REC(STATUS), XIAOTAI_ERR_NOT_FOUND, NULL) == OUT(PERMANENT));
+    i.op = REC(STATUS);
+    assert(CLASS(i.op, i.error, &i) == OUT(RETRYABLE));
+    i.http_status = 0;
+    assert(CLASS(i.op, XIAOTAI_ERR_TIMEOUT, &i) == OUT(RETRYABLE));
+    assert(CLASS(i.op, XIAOTAI_ERR_NOT_FOUND, &i) == OUT(NOT_FOUND));
+    i.http_status = 404;
+    assert(CLASS(i.op, i.error, &i) == OUT(NOT_FOUND));
+    assert(CLASS(i.op, XIAOTAI_FAIL, &i) == OUT(NOT_FOUND));
+    i.op = REC(SPEECH);
+    assert(CLASS(i.op, i.error, &i) == OUT(NOT_FOUND));
+    i.op = REC(CONFIG);
+    assert(CLASS(i.op, i.error, &i) == OUT(PERMANENT));
+    i.http_status = 429;
+    assert(CLASS(i.op, i.error, &i) == OUT(RETRYABLE));
+    i.http_status = 200;
+    assert(CLASS(i.op, i.error, &i) == OUT(PERMANENT));
+#undef CLASS
+#undef REC
+#undef OUT
+}
+
 int main(void)
 {
+    classification();
     int64_t before = xiaotai_mem_host_outstanding();
     xiaotai_http_host_set_responder(respond, NULL, true);
     http_status = 200;

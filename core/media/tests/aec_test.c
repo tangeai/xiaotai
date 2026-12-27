@@ -21,6 +21,9 @@ static size_t block = 512;
 static unsigned queries;
 static bool speaker_open;
 static int16_t playback[320];
+static bool loop_reference;
+static int16_t expected_reference;
+static xiaotai_signal_t filtered;
 static xiaotai_signal_t played;
 static unsigned opens, closes, offset;
 static int base;
@@ -55,6 +58,15 @@ xiaotai_err_t xiaotai_hal_audio_aec_open(const xiaotai_hal_audio_aec_config_t *c
 xiaotai_err_t xiaotai_hal_audio_aec_process(xiaotai_hal_audio_aec_t *handle, const int16_t *mic,
                                            const int16_t *ref, int16_t *clean, size_t count)
 {
+    if (loop_reference) {
+        assert(live && handle == &filter && count == 320);
+        for (size_t i = 0; i < count; i++) {
+            assert(ref[i] == expected_reference && mic[i] == ref[i] + 500);
+            clean[i] = mic[i] - ref[i];
+        }
+        xiaotai_signal_give(&filtered);
+        return XIAOTAI_OK;
+    }
     assert(live && handle == &filter && count == 512 && ref && mic != ref && mic != clean && clean != ref);
     for (size_t i = 0; i < count; ++i) {
         int n = filter.samples++;
@@ -98,6 +110,12 @@ static xiaotai_err_t read_pcm(void *p, void *data, size_t bytes, size_t *got)
     if (!xiaotai_signal_take(&permit, 100)) return XIAOTAI_ERR_TIMEOUT;
     int16_t *pcm = data;
     for (unsigned i = 0; i < 320; ++i) {
+        if (loop_reference) {
+            *pcm++ = playback[i];
+            *pcm++ = -1;
+            *pcm++ = playback[i] + 500;
+            continue;
+        }
         int n = offset++;
         *pcm++ = n % 997;
         *pcm++ = -1;
@@ -138,6 +156,7 @@ static xiaotai_err_t write_pcm(void *p, void *data, size_t bytes)
     assert(speaker_open && bytes == sizeof playback);
     memcpy(playback, data, bytes);
     xiaotai_signal_give(&played);
+    if (loop_reference) xiaotai_delay_ms(10);
     return XIAOTAI_OK;
 }
 
@@ -283,6 +302,37 @@ static void without_backend(xiaotai_media_config_t cfg, bool duplex)
     xiaotai_signal_deinit(&played);
 }
 
+/* Model a board with a physical speaker tap in the reference slot.
+ * Freeze the DAC block at cancellation before letting the reader sample it. */
+static void mixed_reference(xiaotai_media_config_t cfg)
+{
+    uint8_t wav[46] = {'R','I','F','F',38,0,0,0,'W','A','V','E','f','m','t',' ',
+                       16,0,0,0,1,0,1,0,0x80,0x3e,0,0,0,0x7d,0,0,
+                       2,0,16,0,'d','a','t','a',2,0,0,0,0,32};
+    loop_reference = true;
+    fail_close = false;
+    block = 320;
+    open_error = XIAOTAI_OK;
+    cfg.decode_audio = cfg.playback = true;
+    assert(!xiaotai_signal_init(&played) && !xiaotai_signal_init(&filtered));
+    assert(!xiaotai_media_load_prompt(9, wav, sizeof wav));
+    assert(!xiaotai_media_prepare(7, &cfg) && !xiaotai_media_start(7));
+    for (unsigned g = 1; g <= 3; ++g) {
+        assert(!xiaotai_media_set_output(g == 3 ? 0 : 100, g == 2));
+        expected_reference = g == 1 ? 4096 : 0;
+        assert(!xiaotai_media_mix_start(7, g, 9, 0));
+        assert(xiaotai_signal_take(&played, 3000));
+        assert(!xiaotai_media_mix_cancel(7, g));
+        (void)xiaotai_signal_take(&played, 0);
+        xiaotai_signal_give(&permit);
+        assert(xiaotai_signal_take(&filtered, 3000));
+    }
+    assert(!xiaotai_media_stop(7, 0));
+    assert(!xiaotai_media_load_prompt(0, NULL, 0));
+    xiaotai_signal_deinit(&played);
+    xiaotai_signal_deinit(&filtered);
+}
+
 int main(int argc, char **argv)
 {
     bypass = argc > 1 && !strcmp(argv[1], "bypass");
@@ -298,6 +348,7 @@ int main(int argc, char **argv)
         without_backend(cfg, !strcmp(argv[1], "duplex"));
     } else {
         exercise_filter(cfg);
+        mixed_reference(cfg);
     }
     xiaotai_signal_deinit(&waiting);
     xiaotai_signal_deinit(&permit);

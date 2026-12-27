@@ -2,6 +2,7 @@
 #pragma once
 /* The production requests and the standalone replay use identical codecs. */
 #include "cloud_internal.h"
+#include "cloud_contact_entry.h"
 #include "xiaotai/json.h"
 #include <stdio.h>
 
@@ -22,23 +23,6 @@ typedef struct {
     xiaotai_json_token_t tokens[128];
     xiaotai_json_doc_t doc;
 } Request;
-static bool utf8(const char *text)
-{
-    const unsigned char *p = (const unsigned char *)text;
-    while (*p) {
-        unsigned c = *p++;
-        if (c < 128)
-            continue;
-        if (c < 194 || c > 244 || (c == 224 && *p < 160) || (c == 237 && *p >= 160) || (c == 240 && *p < 144) ||
-            (c == 244 && *p >= 144))
-            return false;
-        for (unsigned n = c < 224 ? 1 : c < 240 ? 2 : 3; n; n--)
-            if ((*p++ & 192) != 128)
-                return false;
-    }
-    return true;
-}
-
 static bool version(char *v, unsigned *build)
 {
     char *p = v;
@@ -174,7 +158,7 @@ static xiaotai_err_t submit_profile(const xiaotai_api_t *api, const char *base, 
         xiaotai_err_t e = field(values[i], i ? 48 : 24, i < 3);
         if (e)
             return e;
-        if (!utf8(values[i]))
+        if (!cloud_utf8(values[i]))
             return XIAOTAI_ERR_INVALID_ARG;
     }
     char core[24];
@@ -218,42 +202,11 @@ typedef xiaotai_cloud_service_contact_stats ContactStats;
 
 static bool contact(const xiaotai_json_doc_t *doc, int item, Contact *c)
 {
-    int type = xiaotai_json_get(doc, item, "type");
-    if (xiaotai_json_equals(doc, type, "device"))
-        c->source = XIAOTAI_CLOUD_SERVICE_CONTACT_DEVICE;
-    else if (xiaotai_json_equals(doc, type, "voip"))
-        c->source = XIAOTAI_CLOUD_SERVICE_CONTACT_WECHAT;
-    else
-        return false;
-    if (xiaotai_json_string(doc, xiaotai_json_get(doc, item, "device_id"), c->id, sizeof c->id, NULL) ||
-        !*c->id || !utf8(c->id))
-        return false;
-    int number = xiaotai_json_get(doc, item, "number");
-    if (number >= 0) {
-        if (xiaotai_json_string(doc, number, c->number, sizeof c->number, NULL))
-            return false;
-        const char *digits = c->number + (c->number[0] == '+');
-        if (!*digits || digits[decimal_length(digits)])
-            return false;
-    }
-    const char *names[] = {"remark", "name", "device_name"};
-    for (size_t i = 0; i < 3; ++i) {
-        char name[257];
-        size_t len;
-        if (xiaotai_json_string(doc, xiaotai_json_get(doc, item, names[i]), name, sizeof name, &len) ||
-            !len || !utf8(name))
-            continue;
-        if (len >= sizeof c->name) {
-            len = sizeof c->name - 1;
-            while (((unsigned char)name[len] & 0xc0) == 0x80)
-                --len;
-        }
-        memcpy(c->name, name, len);
-        break;
-    }
-    if (c->source == XIAOTAI_CLOUD_SERVICE_CONTACT_DEVICE)
-        c->online_known = !xiaotai_json_bool(doc, xiaotai_json_get(doc, item, "online"), &c->online);
-    return true;
+    const xiaotai_json_token_t *token = &doc->tokens[item];
+    xiaotai_json_view_t view;
+    return token->type == XIAOTAI_JSON_OBJECT &&
+           !xiaotai_json_view_parse(doc->text + token->start, token->end - token->start, NULL, &view) &&
+           cloud_contact_entry(view, c);
 }
 
 static void fill_voip_contact(const xiaotai_json_doc_t *doc, int item, const Contact *c,
@@ -268,7 +221,7 @@ static void fill_voip_contact(const xiaotai_json_doc_t *doc, int item, const Con
         if (k == 2 && (index < 0 || doc->tokens[index].type == XIAOTAI_JSON_NULL ||
                        xiaotai_json_equals(doc, index, "")))
             strcpy(values[k], c->id);
-        else if (xiaotai_json_string(doc, index, values[k], 65, NULL) || !utf8(values[k]))
+        else if (xiaotai_json_string(doc, index, values[k], 65, NULL) || !cloud_utf8(values[k]))
             memset(values[k], 0, 65);
     }
 }

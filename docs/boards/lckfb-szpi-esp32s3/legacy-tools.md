@@ -12,7 +12,7 @@
 
 | 直接入口 | 旧断言与依赖 | 3.0 对照与去留依据 |
 |---|---|---|
-| `test_voice_reliability.py` | C 回放 `starter_runtime`、产品、媒体及 `platform_client`；还加载声学脚本回放日志 | [会话测试](../../../core/desk/tests/live_business_test.c)覆盖连接拒绝、抢占、挂断；[事件日志](../../../common/eventlog/tests/eventlog_events_test.c)只对应部分诊断。预录交接、应答音、MQTT 生命周期和唤醒窗口需分别核对，待迁 |
+| `test_voice_reliability.py` | C 回放 `starter_runtime`、产品、媒体及 `platform_client`；还加载声学脚本回放日志 | [会话测试](../../../core/live/tests/live_business_test.c)覆盖连接拒绝、抢占、挂断；[事件日志](../../../common/eventlog/tests/eventlog_events_test.c)只对应部分诊断。预录交接、应答音、MQTT 生命周期和唤醒窗口需分别核对，待迁 |
 | `test_release_assets.py` | 查 `product/assets` 的 WAV 格式、二维码摘要、模型与头文件副本、CMake 嵌入和禁用目录 | [大屏资源测试](../../../tools/tests/test_companion_assets.py)引用同一二维码，不证明固件嵌入。共享资源校验待迁；仅旧工程的副本检查可退役 |
 | `test_captive_portal_contract.py` | 静态查 `wifi_manager` 的 DNS 先绑定再建任务、HTTP 注册错误处理、DHCP 通告且不误发选项 114 | [DNS](../../../net/tests/captive_dns_test.c)测启动失败，[门户](../../../net/esp-idf/tests/portal_platform_test.c)测 UDP/53 绑定和注册失败，[Wi-Fi](../../../net/esp-idf/tests/wifi_driver_test.c)查 DHCP 选项。核清启动顺序和选项 114 反例后，旧文本匹配可退役 |
 | `test_station_identity.py` | C 抽取旧 `app_main.c` 的 S3 与 P4 分支，查 MAC 来源、格式、客户端 ID 和失败不改输出 | [新驱动](../../../net/esp-idf/wifi_driver.c)读 STA MAC，旧 S3 用 `esp_read_mac`；[链路](../../../net/tests/link_test.c)和[旧身份回放](../../../core/cloud/tests/live_start_legacy_identity_test.c)不证明两端取值一致。跨目标失败与兼容用例待迁 |
@@ -62,7 +62,7 @@
 
 | 文件 | 入口、依赖与去留 |
 |---|---|
-| `check_ai_connect_hil.py` | 发 `ai-start` 查连接和发出请求；待迁到 `AT+AI START`，区分[已发送与已接受](../../../core/desk/src/live_session_ai.c) |
+| `check_ai_connect_hil.py` | 发 `ai-start` 查连接和发出请求；待迁到 `AT+AI START`，区分[已发送与已接受](../../../core/live/src/live_session_ai.c) |
 | `check_voice_boot_hil.py` | 复位后查版本、MultiNet7、内存预留和联网日志；与旧 Voicute 镜像策略已不一致，固定标记可退役 |
 | `check_wake_acoustic_hil.py` | **仍用**：语音可靠性脚本通过 `runpy` 加载并模拟串口，回放 MultiNet 命中、会话匹配与负样本；不代表声学通过。脱离该依赖后旧日志解析可退役 |
 | `hitl_downlink_audio_status.py` | 通话中轮询 `status`，解析旧媒体和下行计数；待按新诊断字段迁，写入 I2S 不证明听得清 |

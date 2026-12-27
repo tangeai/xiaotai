@@ -8,6 +8,7 @@
 #include <stdatomic.h>
 #include <string.h>
 #include "internal.h"
+#include "../api/include/xiaotai/net_link.h"
 #include "xiaotai/framework.h"
 #include "xiaotai/port/log.h"
 
@@ -16,7 +17,11 @@ net_gate_t net_gate;
 xiaotai_critical_t net_gate_lock;
 
 static xiaotai_mutex_t s_snapshot_lock;
-static atomic_bool s_ready;
+/* Pin the mutex and its storage across a nonblocking read, including
+ * concurrent reset. Reuse the readiness byte instead of a second cache. */
+enum { OPEN = 1, READY = 2, READING = 4 };
+static xiaotai_signal_t s_exited;
+static atomic_uchar s_ready;
 static atomic_bool s_saved_credentials;
 static _Atomic uint32_t s_generation;
 static _Atomic uint32_t s_generation_last;
@@ -31,13 +36,25 @@ xiaotai_err_t net_state_open(void)
     if (result != XIAOTAI_OK) return result;
     xiaotai_critical_init(&net_gate_lock);
     atomic_store(&s_saved_credentials, false);
-    atomic_store(&s_ready, true);
+    atomic_store(&s_ready, OPEN);
     return XIAOTAI_OK;
+}
+
+void net_state_publish(void) { atomic_store(&s_ready, OPEN | READY); }
+
+xiaotai_signal_t *net_exit_signal(void) { return &s_exited; }
+
+void net_state_retire(void)
+{
+    /* Before STOP is sent, the exit signal is idle. Close admission and
+     * wait for the one pinned reader before reusing it for worker exit. */
+    unsigned char previous = atomic_fetch_and(&s_ready, OPEN);
+    if (previous & READING) (void)xiaotai_signal_take(&s_exited, XIAOTAI_WAIT_FOREVER);
 }
 
 void net_state_close(void)
 {
-    if (!atomic_exchange(&s_ready, false)) return;
+    if (!atomic_exchange(&s_ready, 0)) return;
     xiaotai_mutex_deinit(&s_snapshot_lock);
 }
 
@@ -294,6 +311,55 @@ void xiaotai_net_provision_status(xiaotai_net_provision_status_t *status)
     lock();
     *status = net_state->provision;
     unlock();
+}
+
+static xiaotai_net_link_medium_t link_medium(xiaotai_network_kind_t kind)
+{
+    switch (kind) {
+    case XIAOTAI_NETWORK_WIFI:
+    case XIAOTAI_NETWORK_WIFI_COPROCESSOR: return XIAOTAI_NET_LINK_MEDIUM_WIFI;
+    case XIAOTAI_NETWORK_ETHERNET: return XIAOTAI_NET_LINK_MEDIUM_ETHERNET;
+    case XIAOTAI_NETWORK_CELLULAR: return XIAOTAI_NET_LINK_MEDIUM_CELLULAR;
+    default: return XIAOTAI_NET_LINK_MEDIUM_OTHER;
+    }
+}
+
+static void copy_link(const xiaotai_net_status_t *s, xiaotai_net_link_info_t *out)
+{
+    memset(out, 0, sizeof *out);
+    if (s->state == XIAOTAI_NET_STOPPED) return;
+    out->mac_valid = s->mac_valid;
+    if (s->mac_valid) memcpy(out->mac, s->mac, sizeof out->mac);
+    if (s->state != XIAOTAI_NET_UP || !s->generation) return;
+    out->up = true;
+    out->generation = s->generation;
+    out->medium = link_medium(s->kind);
+    out->has_ipv4 = s->ipv4 != 0;
+    memcpy(out->ipv4, &s->ipv4, sizeof out->ipv4);
+    out->channel = s->channel;
+    out->rssi_valid = s->signal_valid;
+    if (s->signal_valid) out->rssi_dbm = s->signal_dbm;
+    if (out->medium == XIAOTAI_NET_LINK_MEDIUM_WIFI) {
+        for (size_t i = 0; i + 1 < sizeof out->ssid && s->ssid[i]; ++i) out->ssid[i] = s->ssid[i];
+    }
+}
+
+xiaotai_err_t xiaotai_net_link_snapshot(xiaotai_net_link_info_t *out)
+{
+    if (!out) return XIAOTAI_ERR_INVALID_ARG;
+    unsigned char expected = OPEN | READY;
+    if (!atomic_compare_exchange_strong(&s_ready, &expected, OPEN | READY | READING)) {
+        if (expected & READY) return XIAOTAI_ERR_BUSY;
+        memset(out, 0, sizeof *out);
+        return XIAOTAI_OK;
+    }
+    const bool acquired = xiaotai_mutex_lock(&s_snapshot_lock, 0U);
+    if (acquired) {
+        copy_link(&net_state->status, out);
+        unlock();
+    }
+    if (!(atomic_fetch_and(&s_ready, OPEN | READY) & READY)) xiaotai_signal_give(&s_exited);
+    return acquired ? XIAOTAI_OK : XIAOTAI_ERR_BUSY;
 }
 
 xiaotai_err_t net_snapshot_try_read(xiaotai_net_status_t *status,

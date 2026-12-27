@@ -579,6 +579,26 @@ def standalone(board, board_path, product_path, root):
         or product_path.resolve() != (root / COMPANION).resolve())
 
 
+def ui_stack(board: dict[str, Any], product: dict[str, Any], *, isolated: bool) -> str:
+    """Select a renderer family. The runtime scores themes against the installed surface."""
+    caps = set(board["capabilities"])
+    ui = product["interaction"]
+    display = board["peripherals"].get("display", {})
+    if "display" not in caps or ui["profile"] == "headless-key" or not display.get("count", 1):
+        return "none"
+    # Standalone projects use their generated home and do not link the live application.
+    if (isolated or product["home"] != "companion" or not {"ai_talk", "call"} <= set(product["features"])
+            or ui["profile"] != "touch-full" or ui.get("display_content", "full") != "full"
+            or "touch" not in caps or display.get("kind") != "color-lcd"
+            or not display.get("full_ui_capable")):
+        return "status"
+    # Only enable LVGL within the combined coverage of lcd320 and lcd480.
+    w, h = display.get("width", 0), display.get("height", 0)
+    if (320 <= w < 480 and 240 <= h < 479) or (w >= 480 and w > h >= 320):
+        return "lvgl"
+    return "status"
+
+
 def render(root: Path, board_path: Path, product_path: Path, *, tirtc=False,
            variant: str | None = None, ota_identity: tuple[str, int] | None = None) -> dict[str, bytes]:
     physical_board, product, board, report, isolated = _validate_assembly(
@@ -668,8 +688,12 @@ def render(root: Path, board_path: Path, product_path: Path, *, tirtc=False,
         values += tuple(board_codegen.capability_values(physical_board))
     if "display_content" in interaction:
         values += (("PRODUCT_DISPLAY_CONTENT", c_string(interaction["display_content"])),)
+    routing = []
     if not legacy:
         flags = {name: name in product["features"] for name in product_registry.FEATURE_CAPABILITIES}
+        routing = [("UI_STACK", c_string(ui_stack(board, product, isolated=isolated)))]
+        routing.extend(("FEATURE_" + name.upper(), str(int(enabled))) for name, enabled in flags.items())
+        values += tuple(routing)
     if isolated:
         shared = product_build.components(product)
         selected = {"xiaotai_port", "xiaotai_hal", "xiaotai_hal_hosted", "xiaotai_hal_camera", *shared}
@@ -748,6 +772,8 @@ def render(root: Path, board_path: Path, product_path: Path, *, tirtc=False,
             files["xiaotai_display_adapter.c"] = board_codegen.DISPLAY_ADAPTER
         files["budget.json"] = (json.dumps(report, indent=2) + "\n").encode()
         cmake.insert(-1, f'set(XIAOTAI_SHARED_COMPONENTS {" ".join(shared)})')
+    for key, value in routing:
+        cmake.insert(-1, f"set(XIAOTAI_{key} {value})")
     for key, enabled in flags.items():
         cmake.insert(-1, f'set(XIAOTAI_ENABLE_{key.upper()} {int(enabled)})')
     if facts.esp:
@@ -944,13 +970,14 @@ def run(root: Path, board: Path, product: Path, out: Path, check: bool, *, tirtc
     return drift
 
 
-def main(argv: list[str]) -> int:
+def utf8_output() -> None:
+    """Redirected Windows streams can use a code page narrower than valid paths."""
     for stream in (sys.stdout, sys.stderr):
-        try:
-            "中".encode(stream.encoding or "ascii")
-        except (LookupError, UnicodeEncodeError):
-            if hasattr(stream, "reconfigure"):
-                stream.reconfigure(encoding="utf-8", errors="replace")
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="backslashreplace")
+
+
+def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description="小钛 3.0 清单驱动生成器")
     parser.add_argument("--board", type=Path)
     parser.add_argument("--variant", help="选择板卡变体，省略时使用默认变体")
@@ -988,4 +1015,5 @@ def main(argv: list[str]) -> int:
 
 
 if __name__ == "__main__":
+    utf8_output()
     sys.exit(main(sys.argv[1:]))

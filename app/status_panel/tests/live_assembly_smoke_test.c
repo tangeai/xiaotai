@@ -26,7 +26,10 @@
 #include "xiaotai/framework.h"
 #include "xiaotai/hal.h"
 #include "xiaotai/identity.h"
-#include "xiaotai/live_assembly.h"
+#include "xiaotai/business_live.h"
+#include "xiaotai/hal_live.h"
+#include "xiaotai/net_live.h"
+#include "xiaotai/ui_live.h"
 #include "xiaotai/needs.h"
 #include "xiaotai/net.h"
 #include "xiaotai/port/console.h"
@@ -259,7 +262,7 @@ int main(void)
     atomic_store(&g_prepare_calls, 0U);
     atomic_store(&g_present_calls, 0U);
     atomic_store(&g_poll_calls, 0U);
-    xiaotai_esp_app_start("http://ep.example.test/services", NULL);
+    xiaotai_app_start("http://ep.example.test/services", NULL);
     assert(xiaotai_live_start_last_error() == XIAOTAI_OK);
     assert(xiaotai_framework_active() && xiaotai_at_active());
     assert(atomic_load(&g_present_calls) >= 8U && atomic_load(&g_poll_calls) > 0U);

@@ -60,18 +60,6 @@ class LinkDiagnostics(unittest.TestCase):
                 work = Path(tmp)
                 inc = work / "stubs"
                 inc.mkdir()
-                (inc / "esp_err.h").write_text(
-                    "typedef int esp_err_t;\n#define ESP_OK 0\n#define ESP_FAIL (-1)\n",
-                    encoding="ascii",
-                )
-                (inc / "esp_log.h").write_text(
-                    "#include <stdio.h>\n"
-                    "#define ESP_LOG_WARN 2\n"
-                    "extern char g_last_log[512];\n"
-                    "static inline void esp_log_level_set(const char *t, int l) { (void)t; (void)l; }\n"
-                    "#define ESP_LOGW(tag, fmt, ...) snprintf(g_last_log, sizeof(g_last_log), fmt, ##__VA_ARGS__)\n",
-                    encoding="ascii",
-                )
                 (inc / "eh_host_core.h").write_text(
                     "int eh_host_wait_auto_init_ready(unsigned timeout_ms);\n",
                     encoding="ascii",
@@ -81,12 +69,12 @@ class LinkDiagnostics(unittest.TestCase):
                     encoding="ascii",
                 )
                 (inc / "eh_host_sys.h").write_text(
-                    "#include <stdint.h>\n#include \"esp_err.h\"\n"
+                    "#include <stdint.h>\n"
                     "typedef struct { uint32_t major1, minor1, patch1; } eh_host_coprocessor_fwver_t;\n"
                     "typedef struct { char project_name[32]; char version[32]; char idf_ver[32]; "
                     "uint8_t app_elf_sha256[32]; } esp_hosted_app_desc_t;\n"
-                    "esp_err_t eh_host_sys_get_cp_fw_version(eh_host_coprocessor_fwver_t *out);\n"
-                    "esp_err_t eh_host_sys_get_cp_app_desc(esp_hosted_app_desc_t *out);\n",
+                    "int eh_host_sys_get_cp_fw_version(eh_host_coprocessor_fwver_t *out);\n"
+                    "int eh_host_sys_get_cp_app_desc(esp_hosted_app_desc_t *out);\n",
                     encoding="ascii",
                 )
                 harness = work / "harness.c"
@@ -94,21 +82,25 @@ class LinkDiagnostics(unittest.TestCase):
                     '#include <assert.h>\n'
                     '#include <stdio.h>\n'
                     '#include <string.h>\n'
-                    '#include "esp_err.h"\n'
+                    '#include "xiaotai/port/log.h"\n'
                     '#include "eh_host_sys.h"\n'
                     '#include "xiaotai/drivers/coprocessor_hosted.h"\n'
-                    'char g_last_log[512];\n'
+                    'static unsigned warnings;\n'
+                    'bool xiaotai_log_enabled(uint8_t level, const char *tag) {\n'
+                    '    assert(level == XIAOTAI_LOG_LEVEL_WARN && !strcmp(tag, "xiaotai_hosted"));\n'
+                    '    ++warnings; return true;\n'
+                    '}\n'
                     'static char g_report[512];\n'
-                    'static int g_fw_err = ESP_FAIL;\n'
+                    'static int g_fw_err = XIAOTAI_ERR_TIMEOUT, g_app_err = XIAOTAI_ERR_NO_MEM;\n'
                     'int64_t xiaotai_time_us(void) { return 1000; }\n'
                     'int eh_host_wait_auto_init_ready(unsigned timeout_ms) { (void)timeout_ms; return 0; }\n'
                     'uint16_t eh_host_mcu_transport_get_chip_id(void) { return 0x0du; }\n'
-                    'esp_err_t eh_host_sys_get_cp_fw_version(eh_host_coprocessor_fwver_t *out) {\n'
-                    '    if (g_fw_err != ESP_OK) return g_fw_err;\n'
-                    '    out->major1 = 2; out->minor1 = 13; out->patch1 = 1; return ESP_OK;\n'
+                    'int eh_host_sys_get_cp_fw_version(eh_host_coprocessor_fwver_t *out) {\n'
+                    '    if (g_fw_err != XIAOTAI_OK) return g_fw_err;\n'
+                    '    out->major1 = 2; out->minor1 = 13; out->patch1 = 1; return XIAOTAI_OK;\n'
                     '}\n'
-                    'esp_err_t eh_host_sys_get_cp_app_desc(esp_hosted_app_desc_t *out) {\n'
-                    '    (void)out; return ESP_FAIL;\n'
+                    'int eh_host_sys_get_cp_app_desc(esp_hosted_app_desc_t *out) {\n'
+                    '    memset(out, 0, sizeof(*out)); return g_app_err;\n'
                     '}\n'
                     'static void capture(void *ctx, const char *line) {\n'
                     '    (void)ctx; snprintf(g_report, sizeof(g_report), "%s", line);\n'
@@ -118,12 +110,11 @@ class LinkDiagnostics(unittest.TestCase):
                     '    const xiaotai_network_t *net = NULL;\n'
                     '    assert(xiaotai_coprocessor_hosted_create(&cfg, &net) == XIAOTAI_OK);\n'
                     '    assert(net->prepare(net->self, false, NULL, NULL) == XIAOTAI_FAIL);\n'
-                    f'    assert(strstr(g_last_log, "{expected_proto}") != NULL);\n'
-                    '    g_fw_err = ESP_OK;\n'
-                    '    g_last_log[0] = 0;\n'
+                    '    g_fw_err = XIAOTAI_OK;\n'
                     '    assert(net->prepare(net->self, false, NULL, NULL) == XIAOTAI_FAIL);\n'
-                    f'    assert(strstr(g_last_log, "{expected_proto}") != NULL);\n'
-                    '    assert(strstr(g_last_log, "2.13.1") != NULL);\n'
+                    '    g_app_err = XIAOTAI_OK;\n'
+                    '    assert(net->prepare(net->self, false, NULL, NULL) == XIAOTAI_ERR_NOT_FOUND);\n'
+                    '    assert(warnings == 3);\n'
                     '    xiaotai_coprocessor_hosted_report(net, capture, NULL);\n'
                     f'    assert(strstr(g_report, "{expected_proto}") != NULL);\n'
                     '    return 0;\n'
@@ -135,12 +126,19 @@ class LinkDiagnostics(unittest.TestCase):
                     [
                         *compiler, "-std=c11", "-Wall", "-Wextra", "-Werror",
                         *extra_defs,
-                        f"-I{inc}", "-Ihal/include", "-Ihal/drivers/hosted/include", "-Iport/include",
+                        f"-I{inc}", "-Ihal/include", "-Ihal/drivers/hosted/include", "-Iport/include", "-Iport/host/include",
                         str(driver), str(harness), "-o", str(exe),
                     ],
                     cwd=ROOT, check=True,
                 )
-                subprocess.run([str(exe)], cwd=ROOT, check=True)
+                run = subprocess.run([str(exe)], cwd=ROOT, check=True, capture_output=True, text=True)
+                lines = run.stderr.splitlines()
+                self.assertEqual(len(lines), 3)
+                self.assertIn("err=0x107", lines[0])
+                self.assertIn("err=0x101, got protocol 2.13.1", lines[1])
+                self.assertIn("empty coprocessor app desc", lines[2])
+                for line in lines:
+                    self.assertIn(f"expected protocol {expected_proto}", line)
 
 
 if __name__ == "__main__":

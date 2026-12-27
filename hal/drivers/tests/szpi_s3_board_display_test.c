@@ -6,21 +6,18 @@
  * camera and rollback leave each other's outputs alone, and active-low GPIO42
  * fixed-level backlight drive. */
 #include <assert.h>
+#include "xiaotai/port/gpio.h"
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
-#include "driver/gpio.h"
 #include "driver/i2c_master.h"
-#include "driver/ledc.h"
 #include "driver/spi_master.h"
 #include "esp_lcd_panel_dev.h"
 #include "esp_lcd_panel_io.h"
 #include "esp_lcd_panel_ops.h"
 #include "esp_lcd_panel_st7789.h"
-#include "freertos/FreeRTOS.h"
-#include "freertos/semphr.h"
 #include "i2c_bus_esp.h"
 #include "xiaotai/board_ops.h"
 #include "xiaotai/drivers/audio_es8311.h"
@@ -62,19 +59,9 @@ static struct {
     bool fail_touch;
     unsigned touch_removes, draws;
     int gpio42_level;
+    esp_lcd_panel_io_spi_config_t io;
     unsigned gpio42_configs;
-    unsigned ledc_calls;
 } s_hw;
-
-void vTaskDelay(unsigned ticks) { (void)ticks; }
-SemaphoreHandle_t xSemaphoreCreateBinary(void) { return (SemaphoreHandle_t)(uintptr_t)0x1001u; }
-BaseType_t xSemaphoreTake(SemaphoreHandle_t sem, unsigned ticks) { (void)sem; (void)ticks; return pdTRUE; }
-BaseType_t xSemaphoreGiveFromISR(SemaphoreHandle_t sem, BaseType_t *woken)
-{
-    (void)sem;
-    if (woken) *woken = pdFALSE;
-    return pdTRUE;
-}
 
 xiaotai_err_t xiaotai_i2c_bus_open(const xiaotai_i2c_bus_config_t *config, xiaotai_i2c_bus_t **out)
 {
@@ -178,25 +165,38 @@ void xiaotai_network_wifi_report(const xiaotai_network_t *network, xiaotai_hal_w
     (void)network; (void)write; (void)ctx;
 }
 
-esp_err_t gpio_config(const gpio_config_t *config)
+static int pin_open(uint32_t pin, uint32_t dir, uint32_t initial, uint32_t ms, xiaotai_gpio_t **out)
 {
-    assert(config && config->pin_bit_mask == (1ull << 42) && config->mode == GPIO_MODE_OUTPUT);
+    assert(pin == 42 && dir == XIAOTAI_GPIO_OUTPUT && ms && initial == 1);
     ++s_hw.gpio42_configs;
-    return ESP_OK;
+    s_hw.gpio42_level = (int)initial;
+    *out = (xiaotai_gpio_t *)&s_hw;
+    return 0;
 }
 
-esp_err_t gpio_set_level(int pin, uint32_t level)
+static int pin_write(xiaotai_gpio_t *p, uint32_t level, uint32_t ms)
 {
-    assert(pin == 42);
+    assert(p == (xiaotai_gpio_t *)&s_hw && ms);
     s_hw.gpio42_level = (int)level;
-    return ESP_OK;
+    return 0;
 }
 
-esp_err_t ledc_timer_config(const ledc_timer_config_t *config) { (void)config; ++s_hw.ledc_calls; return ESP_OK; }
-esp_err_t ledc_channel_config(const ledc_channel_config_t *config) { (void)config; ++s_hw.ledc_calls; return ESP_OK; }
-esp_err_t ledc_set_duty(int m, int c, uint32_t d) { (void)m; (void)c; (void)d; ++s_hw.ledc_calls; return ESP_OK; }
-esp_err_t ledc_update_duty(int m, int c) { (void)m; (void)c; ++s_hw.ledc_calls; return ESP_OK; }
-esp_err_t ledc_stop(int m, int c, uint32_t l) { (void)m; (void)c; (void)l; ++s_hw.ledc_calls; return ESP_OK; }
+static int pin_close(xiaotai_gpio_t *p)
+{
+    assert(p == (xiaotai_gpio_t *)&s_hw);
+    return 0;
+}
+
+const xiaotai_chip_cap_t *board_gpio_cap(void);
+const xiaotai_chip_cap_t *board_gpio_cap(void)
+{
+    static const xiaotai_gpio_ops_t pins = {.open = pin_open, .write = pin_write, .close = pin_close};
+    static const xiaotai_chip_cap_t cap = {
+        .struct_size = sizeof(cap), .id = XIAOTAI_CHIP_GPIO, .major = 1,
+        .ops_size = sizeof(pins), .ops = &pins,
+    };
+    return &cap;
+}
 
 esp_err_t spi_bus_initialize(int host, const spi_bus_config_t *config, int dma_chan)
 {
@@ -223,6 +223,7 @@ esp_err_t esp_lcd_new_panel_io_spi(esp_lcd_spi_bus_handle_t bus, const esp_lcd_p
            config->cs_gpio_num == -1 && config->dc_gpio_num == 39);
     assert((s_hw.pca_output & 0x01u) == 0x01u);
     *out = (esp_lcd_panel_io_handle_t)(uintptr_t)0x2001u;
+    s_hw.io = *config;
     s_hw.saw_panel_io = true;
     return ESP_OK;
 }
@@ -294,6 +295,7 @@ esp_err_t esp_lcd_panel_draw_bitmap(esp_lcd_panel_handle_t panel, int x0, int y0
     assert(panel && color && !x0 && !y0 && x1 == 1 && y1 == 1);
     assert(s_hw.saw_disp_on && s_hw.pca_output == 0x04u && s_hw.gpio42_level == 1);
     ++s_hw.draws;
+    s_hw.io.on_color_trans_done(NULL, NULL, s_hw.io.user_ctx);
     return ESP_OK;
 }
 
@@ -396,7 +398,7 @@ int main(void)
     assert(disp->open(disp->self, NULL) == XIAOTAI_FAIL);
     assert(s_hw.pca_output == 0x05u);
     assert(s_hw.gpio42_level == 1);
-    assert(s_hw.ledc_calls == 0u);
+    assert(s_hw.gpio42_configs == 1u);
 
     /* A missing FT5x06 still allows first scanout. Binder failure releases CS before retry. */
     s_hw.fail_panel_init = false;
@@ -411,7 +413,7 @@ int main(void)
     assert(disp->open(disp->self, NULL) == XIAOTAI_OK);
     assert(s_hw.saw_spi_init && s_hw.saw_panel_io && s_hw.saw_panel_reset && s_hw.saw_panel_init && s_hw.saw_disp_on);
     assert(s_hw.pca_output == 0x04u);
-    assert(s_hw.gpio42_level == 1 && s_hw.ledc_calls == 0u);
+    assert(s_hw.gpio42_level == 1 && s_hw.gpio42_configs == 1u);
 
     /* Active-low GPIO42 full ON / full OFF. */
     assert(disp->set_backlight(disp->self, 100u) == XIAOTAI_OK);

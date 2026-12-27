@@ -26,7 +26,7 @@ description: 小钛 3.0 总控把关。提 PR 前、合入前、或现场出现�
 
 | 路径 | 归属 |
 |---|---|
-| `AGENTS.md`、`**/AGENTS.md`、`skills/`、`docs/framework/architecture/`、`docs/adr/`、`README.3.0.md`、`tools/check_3_0_boundaries.py`、`tools/3_0_boundary_exceptions.json` | 规则本身（受保护） |
+| `AGENTS.md`、`**/AGENTS.md`、`skills/`、`docs/framework/architecture/`、`docs/adr/`、`README.3.0.md`、`tools/check_3_0_boundaries.py`、`tools/3_0_boundary_exceptions.json`、`tools/3_0_policy.json` | 规则本身（受保护） |
 | `app/contract/` | 界面契约（受保护） |
 | `app/`（其余目录） | ① 界面与交互 |
 | `products/` | 产品清单 |
