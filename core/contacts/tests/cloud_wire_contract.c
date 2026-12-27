@@ -2,10 +2,10 @@
 #include "xiaotai/cloud_ai_wire.h"
 #include "xiaotai/cloud_protocol.h"
 #include "xiaotai/cloud_contacts.h"
-#ifdef XIAOTAI_JSON_TEXT_MAX
-#error "Cloud contracts must not expose the parser"
-#endif
 #include "xiaotai/contacts.h"
+#ifdef XIAOTAI_JSON_TEXT_MAX
+#error "Cloud and contact contracts must not expose the parser"
+#endif
 
 #ifdef __cplusplus
 #include <type_traits>
