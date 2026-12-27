@@ -1508,6 +1508,7 @@ typedef struct {
     atomic_int connects;
     atomic_int wakes;
     atomic_int last_err_detail;
+    atomic_int protocol_errors;
     char rx_topic[64];
     uint8_t rx_data[64];
     size_t rx_total;
@@ -1530,6 +1531,7 @@ static void smp_mqtt_handler(void *ctx, const xiaotai_mqtt_event_t *ev)
         xiaotai_signal_give(&o->wake);
         break;
     case XIAOTAI_MQTT_ERROR:
+        if (ev->error == XIAOTAI_MQTT_ERROR_PROTOCOL) atomic_fetch_add(&o->protocol_errors, 1);
         atomic_store(&o->last_err_detail, (int)ev->detail);
         xiaotai_signal_give(&o->error_ev);
         break;
@@ -1564,6 +1566,8 @@ typedef struct {
     xiaotai_signal_t trigger_push;
     xiaotai_signal_t release_close;
     atomic_int pub_received;
+    atomic_int ping_received;
+    enum { PING_SILENT, PING_PUBLISH, PING_INVALID, PING_VALID } ping_mode;
 } smp_broker_t;
 
 static void *smp_mqtt_broker_thread(void *arg)
@@ -1596,6 +1600,17 @@ static void *smp_mqtt_broker_thread(void *arg)
             const uint8_t ptype = (uint8_t)(h[0] >> 4);
             const size_t rlen = h[1];
             if (rlen > 0U && recv_exact_fd(cfd, body, rlen) != 0) break;
+            if (ptype == 12U) {
+                assert(h[0] == 0xC0U && rlen == 0U);
+                atomic_fetch_add(&b->ping_received, 1);
+                if (b->ping_mode == PING_VALID || b->ping_mode == PING_INVALID) {
+                    const uint8_t resp[] = {b->ping_mode == PING_VALID ? 0xD0U : 0xD1U, 0x00U};
+                    assert(send_all_fd(cfd, resp, sizeof(resp)));
+                } else if (b->ping_mode == PING_PUBLISH) {
+                    const uint8_t pub[] = {0x30U, 0x04U, 0x00U, 0x01U, 't', 'x'};
+                    assert(send_all_fd(cfd, pub, sizeof(pub)));
+                }
+            }
             if (ptype == 3U) {
                 atomic_fetch_add(&b->pub_received, 1);
                 if (((h[0] >> 1) & 3U) == 1U) {
@@ -1632,6 +1647,80 @@ static void *smp_mqtt_broker_thread(void *arg)
     }
     close(cfd);
     return NULL;
+}
+
+/* #820: scale the 60 s keepalive and 30 s application heartbeat by 1/60.
+ * Keep TCP open across each probe until the client itself disconnects. */
+static void test_mqtt_keepalive(void)
+{
+    sock_fault_reset();
+    uint16_t port = 0U;
+    int lfd = make_listener(&port);
+    char uri[64];
+    snprintf(uri, sizeof(uri), "mqtt://127.0.0.1:%u", (unsigned)port);
+    smp_mqtt_obs_t obs = {0};
+    assert(xiaotai_signal_init(&obs.connected) == XIAOTAI_OK);
+    assert(xiaotai_signal_init(&obs.disconnected) == XIAOTAI_OK);
+    assert(xiaotai_signal_init(&obs.data_done) == XIAOTAI_OK);
+    assert(xiaotai_signal_init(&obs.error_ev) == XIAOTAI_OK);
+    assert(xiaotai_signal_init(&obs.wake) == XIAOTAI_OK);
+    const xiaotai_mqtt_config_t cfg = {
+        .uri = uri, .client_id = "xt_ping", .keepalive_s = 1U,
+        .handler = smp_mqtt_handler, .ctx = &obs,
+    };
+    xiaotai_mqtt_t *cli = NULL;
+    assert(xiaotai_mqtt_create(&cfg, &cli) == XIAOTAI_OK);
+    assert(xiaotai_mqtt_start(cli) == XIAOTAI_OK);
+
+    /* Each failure must reconnect before the next broker can send CONNACK. */
+    for (int session = PING_SILENT; session <= PING_VALID; ++session) {
+        smp_broker_t broker = {
+            .lfd = lfd, .mode = SMP_BROKER_ACCEPT_PUBLISH, .ping_mode = session,
+        };
+        pthread_t tid;
+        assert(pthread_create(&tid, NULL, smp_mqtt_broker_thread, &broker) == 0);
+        assert(xiaotai_signal_take(&obs.connected, 2000U));
+        bool disconnected = false;
+        for (int tick = 0; tick < 5; ++tick) {
+            const xiaotai_err_t rc = xiaotai_mqtt_publish(cli, "hb", "x", 1U, 0U,
+                                                          XIAOTAI_MQTT_SEND_QUEUED, NULL);
+            /* The heartbeat can race socket teardown before the callback. */
+            if (session != PING_VALID && rc == XIAOTAI_ERR_INVALID_STATE) {
+                assert(xiaotai_signal_take(&obs.disconnected, 2000U));
+                disconnected = true;
+                break;
+            }
+            assert(rc == XIAOTAI_OK);
+            if (xiaotai_signal_take(&obs.disconnected, 500U)) {
+                disconnected = true;
+                break;
+            }
+        }
+        if (session == PING_VALID) {
+            assert(!disconnected);
+            assert(xiaotai_mqtt_stop(cli) == XIAOTAI_OK);
+        } else {
+            assert(disconnected);
+        }
+        assert(pthread_join(tid, NULL) == 0);
+        assert(atomic_load(&broker.pub_received) >= (session == PING_INVALID ? 2 : 3));
+        assert(atomic_load(&obs.protocol_errors) == (session >= PING_INVALID ? 1 : 0));
+        if (session == PING_VALID) {
+            assert(atomic_load(&broker.ping_received) >= 2);
+            assert(atomic_load(&obs.connects) == 4 && atomic_load(&obs.disconnects) == 3);
+        } else {
+            assert(atomic_load(&broker.ping_received) == 1);
+            if (session == PING_PUBLISH) assert(xiaotai_signal_take(&obs.data_done, 0U));
+            if (session == PING_INVALID) assert(xiaotai_signal_take(&obs.error_ev, 0U));
+        }
+    }
+    assert(xiaotai_mqtt_destroy(cli) == XIAOTAI_OK);
+    xiaotai_signal_deinit(&obs.wake);
+    xiaotai_signal_deinit(&obs.error_ev);
+    xiaotai_signal_deinit(&obs.data_done);
+    xiaotai_signal_deinit(&obs.disconnected);
+    xiaotai_signal_deinit(&obs.connected);
+    close(lfd);
 }
 
 static void test_mqtt_smp_errno_and_idle(void)
@@ -2520,6 +2609,7 @@ int main(void)
     test_mqtt();
     assert(atomic_load(&s_setfl_ok_calls) > mqtt_setfl_before);
     assert(atomic_load(&s_setfl_enosys_calls) == 0);
+    test_mqtt_keepalive();
     test_mqtt_smp_errno_and_idle();
     test_http_smp_errno();
     test_clock_service();
