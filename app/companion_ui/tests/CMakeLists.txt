@@ -68,7 +68,7 @@ xiaotai_host_test(companion_ui_e2e
     LINK ${companion_e2e_links}
     INCLUDE ../src "${XIAOTAI_ROOT}/core/live/src")
 
-function(configure_companion_live_test target theme)
+function(configure_companion_live_test target)
     if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
         return()
     endif()
@@ -79,7 +79,7 @@ function(configure_companion_live_test target theme)
     if(TARGET lvgl::lvgl)
         target_compile_definitions(${target} PRIVATE TEST_COMPANION_START=1)
         target_include_directories(${target} PRIVATE "${XIAOTAI_ROOT}/firmware/esp-idf/common/xiaotai_esp_app/include")
-        foreach(fn xiaotai_engine_ui_init xiaotai_engine_theme_${theme}_init xiaotai_engine_ui_start)
+        foreach(fn xiaotai_engine_ui_init xiaotai_engine_theme_lcd320_init xiaotai_engine_theme_lcd480_init xiaotai_engine_ui_start)
             target_link_options(${target} PRIVATE "LINKER:--wrap=${fn}")
         endforeach()
         target_sources(${target} PRIVATE ../src/companion_start.c)
@@ -92,11 +92,11 @@ endfunction()
 
 # Keep test names literal for static discovery by pre_pr_check.py.
 xiaotai_host_test(companion_live SOURCES companion_live_test.c LINK ${companion_e2e_links})
-configure_companion_live_test(companion_live lcd480)
+configure_companion_live_test(companion_live)
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND TARGET lvgl::lvgl)
     xiaotai_host_test(companion_live_lcd320 SOURCES companion_live_test.c LINK ${companion_e2e_links})
-    configure_companion_live_test(companion_live_lcd320 lcd320)
-    target_compile_definitions(companion_live_lcd320 PRIVATE COMPANION_LCD320=1)
+    configure_companion_live_test(companion_live_lcd320)
+    target_compile_definitions(companion_live_lcd320 PRIVATE TEST_SMALL_DISPLAY=1)
 endif()
 
 xiaotai_host_test(companion_interaction
@@ -104,3 +104,16 @@ xiaotai_host_test(companion_interaction
     LINK ${companion_e2e_links})
 target_compile_definitions(companion_interaction PRIVATE
     xiaotai_ui_snapshot=fixture_snapshot xiaotai_ui_post=fixture_post)
+
+if(TARGET lvgl::lvgl)
+    xiaotai_host_test(companion_room_page
+        SOURCES room_page_test.c ../large/src/panel_state.c ../src/companion_actions.c
+        INCLUDE ../large/src ../src LINK ${companion_e2e_links})
+    target_compile_definitions(companion_room_page PRIVATE
+        xiaotai_ui_snapshot=fixture_snapshot xiaotai_ui_post=fixture_post)
+
+    xiaotai_host_test(companion_theme_selection
+        SOURCES theme_selection_test.c ../src/companion_start.c
+        INCLUDE ../src "${XIAOTAI_ROOT}/firmware/esp-idf/common/xiaotai_esp_app/include"
+        LINK ${companion_e2e_links})
+endif()

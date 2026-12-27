@@ -343,12 +343,13 @@ int panel_room_page(bool visible)
     int rc = panel_peek(&s);
     if (rc) return rc;
     if (!visible) {
-        if (!s.room.state) return 0;
-        if (s.ptt) (void)panel_action(XIAOTAI_UI_ROOM_LISTEN, s.room.generation, 0);
-        return panel_action(XIAOTAI_UI_ROOM_DISCONNECT, s.room.generation, 0);
+        /* The renderer releases media against the generation shown on screen.
+         * A fresh snapshot here may already belong to another session. */
+        if (s.room.state && s.ptt) return panel_action(XIAOTAI_UI_ROOM_LISTEN, s.room.generation, 0);
+        return 0;
     }
     if (s.room.state || !s.online) return 0;
-    return panel_action(s.room_code[0] ? XIAOTAI_UI_ROOM_JOIN_ASSIGNED : XIAOTAI_UI_ROOM_SYNC, 0, 0);
+    return panel_action(XIAOTAI_UI_ROOM_SYNC, 0, 0);
 }
 
 int panel_change_assignment(uint64_t generation, const char *code, const xiaotai_ui_room_invite_t *invite)
