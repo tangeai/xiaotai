@@ -6,7 +6,7 @@ if(XIAOTAI_HOST_SANITIZE)
         "-I${XIAOTAI_ROOT}/common/framework/include"
         "-I${XIAOTAI_ROOT}/port/include"
         "-I${XIAOTAI_ROOT}/port/host/include"
-        "${CMAKE_CURRENT_SOURCE_DIR}/../src/live_assembly_contract_test.c")
+        "${CMAKE_CURRENT_SOURCE_DIR}/live_assembly_contract_test.c")
     add_test(NAME framework_live_assembly_contract_c11
              COMMAND ${CMAKE_C_COMPILER} -std=c11 ${live_assembly_contract_flags})
     add_test(NAME framework_live_assembly_contract_cpp17
@@ -16,7 +16,7 @@ if(XIAOTAI_HOST_SANITIZE)
     # Compile ui_surface.h with ONLY common/framework/include (no port/, hal/, net/ or SDK paths).
     set(ui_surface_contract_flags -pedantic-errors -Wall -Wextra -Werror -fsyntax-only
         "-I${XIAOTAI_ROOT}/common/framework/include"
-        "${CMAKE_CURRENT_SOURCE_DIR}/../src/ui_surface_contract_test.c")
+        "${CMAKE_CURRENT_SOURCE_DIR}/ui_surface_contract_test.c")
     add_test(NAME framework_ui_surface_contract_c11
              COMMAND ${CMAKE_C_COMPILER} -std=c11 ${ui_surface_contract_flags})
     add_test(NAME framework_ui_surface_contract_cpp17

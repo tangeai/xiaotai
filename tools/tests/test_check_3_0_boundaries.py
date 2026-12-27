@@ -70,8 +70,8 @@ PROFILES = {
 HEADER_TABLE = {
     "xiaotai/ui.h": "app",
     "xiaotai/framework.h": "common",
-    "xiaotai/port/os.h": "port",
-    "xiaotai/port/http.h": "port",
+    "xiaotai/port/os.h": "port_public",
+    "xiaotai/port/http.h": "port_public",
 }
 
 
@@ -82,7 +82,25 @@ def write(root: Path, name: str, text: str = "") -> Path:
     return path
 
 
+def register(root, **entries):
+    table = json.loads((root / boundaries.HEADER_TABLE).read_text())
+    table["headers"].update({"xiaotai/" + key + ".h": value for key, value in entries.items()})
+    write(root, boundaries.HEADER_TABLE, json.dumps(table))
+
+
+def policy_fixture(root):
+    write(root, "tools/3_0_policy.json", (REPO / "tools/3_0_policy.json").read_text())
+    for args in (("init", "-q", "-b", "candidate"), ("add", "tools/3_0_policy.json"),
+                 ("commit", "-qm", "trusted policy"), ("update-ref", "refs/remotes/origin/3.0", "HEAD")):
+        subprocess.run(["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                        "-c", "commit.gpgSign=false", "-c", "core.hooksPath=/dev/null", *args],
+                       cwd=root, check=True)
+
+
 def make_tree(root: Path) -> None:
+    policy_fixture(root)
+    for header, owner in HEADER_TABLE.items():
+        write(root, f"{owner.removesuffix('_public')}/include/{header}")
     for layer in ("app", "core", "net", "hal", "port", "common", "products"):
         write(root, f"{layer}/README.md", f"# {layer}\n")
     (root / "firmware").mkdir()
@@ -91,6 +109,7 @@ def make_tree(root: Path) -> None:
     write(root, "boards/demo/board/board.json", json.dumps(BOARD))
     write(root, "product/interaction/profiles.json", json.dumps(PROFILES))
     write(root, boundaries.HEADER_TABLE, json.dumps({"headers": HEADER_TABLE}))
+    register(root, ui_contract="contract", cloud_service="net_api")
     write(root, "products/doorbell/product.json", json.dumps(PRODUCT))
     write(root, "app/contract/include/xiaotai/ui_contract.h", "#pragma once\n")
     write(root, "net/api/include/xiaotai/cloud_service.h", "#pragma once\n")
@@ -138,6 +157,7 @@ class FixedViolationAndCleanupTest(unittest.TestCase):
         self.root = Path(self.tmp.name)
         make_tree(self.root)
         write(self.root, "net/api/include/xiaotai/api.h", "#pragma once\n")
+        register(self.root, api="net_api", cloud="core")
         write(self.root, "core/cloud/include/xiaotai/cloud.h", "#pragma once\n")
 
     def tearDown(self):
@@ -704,6 +724,7 @@ class ViolationTest(unittest.TestCase):
         self.assertRejected("CR-05", "④a 音视频传输", "net/rtc/src/session.c:1")
 
     def test_tirtc_backend_may_use_tirtc_and_rtos_headers(self):
+        register(self.root, rtc_tirtc="tirtc")
         write(self.root, "net/rtc/tirtc/src/rtc_tirtc.c", '#include "tirtc/tiRTC.h"\n')
         write(self.root, "net/rtc/tirtc/esp/tirtc_abi.c", '#include "freertos/FreeRTOS.h"\n')
         write(self.root, "net/rtc/src/session.c", '#include "xiaotai/rtc_tirtc.h"\n')
@@ -874,6 +895,7 @@ class ViolationTest(unittest.TestCase):
         self.assertRejected("CR-03", "① 界面与交互", "app/weather.c:1")
 
     def test_layers_may_use_port_public_headers_and_common(self):
+        register(self.root, json="common")
         write(self.root, "core/task.c", '#include "xiaotai/port/os.h"\n#include "xiaotai/framework.h"\n')
         write(self.root, "app/page2.c", '#include "xiaotai/port/os.h"\n#include "xiaotai/framework.h"\n')
         write(self.root, "net/fetch.c", '#include "xiaotai/port/http.h"\n')
@@ -888,6 +910,7 @@ class ViolationTest(unittest.TestCase):
         self.assertEqual(code, 0, out)
 
     def test_core_allows_net_api_cloud_service_but_rejects_api_h_and_low_level_net(self):
+        register(self.root, api="net_api", net="net", presence="net", discovery="net")
         write(self.root, "net/api/include/xiaotai/cloud_service.h", "#pragma once\n")
         write(self.root, "net/api/include/xiaotai/api.h", "#pragma once\n")
         write(self.root, "net/include/xiaotai/net.h", "#pragma once\n")
@@ -907,6 +930,7 @@ class ViolationTest(unittest.TestCase):
                     p.unlink()
 
     def test_tests_skip_scope_only_matches_module_level_tests(self):
+        register(self.root, hal="hal", call="core")
         write(self.root, "hal/include/xiaotai/hal.h", "#pragma once\n")
         write(self.root, "core/call/include/xiaotai/call.h", "#pragma once\n")
 
@@ -937,7 +961,9 @@ class LedgerBootstrapGuardTest(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
         make_tree(self.root)
-        self.git("init", "-q", "-b", "candidate")
+        register(self.root, api="net_api", cloud="core")
+        write(self.root, "core/cloud/include/xiaotai/cloud.h")
+        write(self.root, "net/api/include/xiaotai/api.h")
         self.git("add", ".")
         self.git("commit", "-q", "-m", "base")
         self.git("update-ref", "refs/remotes/origin/3.0", self.git("rev-parse", "HEAD"))
@@ -962,6 +988,98 @@ class LedgerBootstrapGuardTest(unittest.TestCase):
             env=env,
             text=True,
         ).strip()
+
+    def test_header_registry_is_exact(self):
+        table = json.loads((self.root / boundaries.HEADER_TABLE).read_text())
+        for key, value in (("xiaotai/gone.h", "core"), ("xiaotai/ui.h", "core"), ("xiaotai/ui.h", None)):
+            altered = dict(table["headers"])
+            if value:
+                altered[key] = value
+            else:
+                del altered[key]
+            write(self.root, boundaries.HEADER_TABLE, json.dumps({"headers": altered}))
+            code, out = run(self.root)
+            self.assertEqual(code, 1, out)
+            self.assertIn("[HEADER]", out)
+            self.assertIn(key, out)
+
+    def test_policy_monotonic(self):
+        path = "tools/3_0_policy.json"
+        original = (self.root / path).read_text()
+        for mutate in (lambda rows: rows.append(rows[0]),
+                       lambda rows: rows[1]["scope"]["prefixes"].append("net/other/"),
+                       lambda rows: rows[2]["scope"]["exclude_headers"].pop(),
+                       lambda rows: rows[0]["scope"].pop("exclude_regex"),
+                       lambda rows: rows[3].update(issue=1)):
+            rows = json.loads(original)
+            mutate(rows)
+            write(self.root, path, json.dumps(rows))
+            code, out = run(self.root)
+            self.assertEqual(code, 1, out)
+            self.assertIn("[POLICY]", out)
+        write(self.root, "hal/include/xiaotai/hal.h")
+        write(self.root, "port/include/xiaotai/port/log.h")
+        write(self.root, "net/esp-idf/test.c", '#include "freertos/FreeRTOS.h"\n#include "xiaotai/hal.h"')
+        write(self.root, "hal/drivers/test.c", '#include "xiaotai/port/log.h"')
+        write(self.root, path, original)
+        self.assertFalse(boundaries.check_sources(self.root))
+        write(self.root, path, "[]")
+        self.assertEqual(sorted(f.rule for f in boundaries.check_sources(self.root)), ["CR-01", "CR-01", "CR-05"])
+        (self.root / path).unlink()
+        self.assertIn("[POLICY]", run(self.root)[1])
+
+    def test_private_edges_and_weak_are_counted_by_owner_and_target(self):
+        fixtures = {
+            "core/a/CMakeLists.txt": "target_include_directories(a PRIVATE ../b/src)\n",
+            "core/a/src/a.c": '#include "../../b/src/b.h"\n',
+            "core/b/src/b.h": "extern int old(void) __attribute__((weak));\n",
+            "core/identity/src/identity_internal.h": '#include "xiaotai/port/kv.h"\n',
+            "core/identity/include/xiaotai/preferences.h": '#include "xiaotai/port/kv.h"\n',
+            "hal/src/live_display.c": '#include "ppa_internal.h"\n',
+        }
+        write(self.root, "port/include/xiaotai/port/kv.h")
+        write(self.root, "port/esp-idf/ppa_internal.h")
+        write(self.root, "hal/CMakeLists.txt", """if(ESP_PLATFORM)
+idf_component_register(SRCS src/live_display.c PRIV_REQUIRES ${hal_priv_requires})
+endif()
+add_library(xiaotai_hal STATIC src/live_display.c)
+""")
+        for name, content in fixtures.items():
+            write(self.root, name, content)
+        self.git("add", ".")
+        self.git("commit", "-qm", "existing private edges")
+        self.git("update-ref", "refs/remotes/origin/3.0", "HEAD")
+        display = "hal/src/live_display.c"
+        self.assertEqual([(f.rule, f.path) for f in boundaries.check_sources(self.root)], [("PRIVATE", display)])
+        write(self.root, display, '#include "../../port/esp-idf/ppa_internal.h"\n')
+        self.assertFalse(boundaries.check_sources(self.root))
+        for name, content in fixtures.items():
+            if name != display:
+                write(self.root, name, 2 * content)
+        write(self.root, "core/b/src/b.h", fixtures["core/b/src/b.h"].replace("old", "new"))
+        findings = boundaries.check_sources(self.root)
+        self.assertCountEqual([f.path for f in findings], set(fixtures) - {display})
+        self.assertCountEqual([f.rule for f in findings], ["WEAK", "PRIVATE", "PRIVATE", "CR-01", "CR-01"])
+
+    def test_policy_applies_to_generated_and_platform_paths(self):
+        for name in ("net/esp-idf/a.c", "net/beken/b.c", "net/unknown/x.c",
+                     "net/rtc/tirtc/esp/abi.c", "firmware/demo/main/main.c",
+                     "firmware/demo/generated/xiaotai_board_gen.c"):
+            write(self.root, name, '#include "freertos/FreeRTOS.h"\n')
+        self.assertEqual({f.path for f in boundaries.check_sources(self.root) if f.rule == "CR-05"},
+                         {"net/unknown/x.c", "firmware/demo/generated/xiaotai_board_gen.c"})
+        self.git("update-ref", "-d", "refs/remotes/origin/3.0")
+        self.assertIn("[POLICY]", run(self.root, "--no-exceptions")[1])
+
+    def test_exact_ratcheted_declarations(self):
+        name = "common/framework/include/xiaotai/live_assembly.h"
+        old = "void xiaotai_hal_old(void);\n"
+        write(self.root, name, old)
+        self.git("add", name)
+        self.git("commit", "-qm", "legacy declaration")
+        self.git("update-ref", "refs/remotes/origin/3.0", "HEAD")
+        write(self.root, name, old + old + "void xiaotai_hal_new(void);")
+        self.assertEqual([f.line for f in boundaries.check_sources(self.root) if f.rule == "PREFIX"], [2, 3])
 
     def test_arbitrary_ledger_rejected_when_origin_has_none(self):
         write(self.root, "net/api/include/xiaotai/api.h", "#pragma once\n")
@@ -1010,13 +1128,13 @@ class LedgerBootstrapGuardTest(unittest.TestCase):
         self.assertIn("禁止新增、替换或重新引入", out)
 
     def test_directory_entry_matches_only_own_rule_and_rejects_dormant(self):
-        d = "firmware/esp-idf/esp32p4/waveshare-touch-lcd-43c/"
+        d = "boards/lckfb/esp32s3/"
         write(self.root, "core/call/include/xiaotai/call.h", "#pragma once\n")
         write(self.root, d + "main/a.c", '#include "xiaotai/call.h"\nvoid f(void) { TiRtcUninit(); }\n')
         cr01_only = [{
             "rule": "CR-01",
             "path": d,
-            "issue": 160,
+            "issue": 156,
             "reason": "旧工程 CR-01",
             "remove_when": "迁入共享工程",
         }]
@@ -1032,12 +1150,12 @@ class LedgerBootstrapGuardTest(unittest.TestCase):
         self.assertNotIn("[CR-01]", out)
 
         # 零发现的休眠目录条目必须判过期
-        dormant_dir = "firmware/esp-idf/esp32p4/waveshare-p4-xiaotai/"
+        dormant_dir = "boards/m5stack/cores3-lite/"
         write(self.root, dormant_dir + "main/main.c", '#include "sdkconfig.h"\n')
         dormant = [{
             "rule": "CR-01",
             "path": dormant_dir,
-            "issue": 159,
+            "issue": 158,
             "reason": "休眠条目",
             "remove_when": "删除",
         }]
@@ -1109,6 +1227,64 @@ class FastGateTests(unittest.TestCase):
 
     def findings(self, rule):
         return {f.path for f in boundaries.check_sources(self.root) if f.rule == rule}
+
+    def test_hidden_dependencies(self):
+        self.write("port/esp-idf/ppa_internal.h", "")
+        self.write("hal/src/x.c", '#include "ppa_internal.h"')
+        self.write("hal/src/ok.c", '#include "local.h"')
+        self.write("hal/src/local.h", "")
+        self.write("core/a/src/a.c", '#include "../../b/src/b.h"')
+        self.write("core/a/src/local.c", '#include "../src/local.h"')
+        self.write("core/a/CMakeLists.txt", 'target_include_directories(a PRIVATE src "${CMAKE_CURRENT_LIST_DIR}/../b/src")')
+        self.write("core/b/CMakeLists.txt", 'target_include_directories(b PRIVATE src ../a/include)')
+        self.write("core/b/src/b.h", "")
+        self.assertEqual(self.findings("PRIVATE"), {"hal/src/x.c", "core/a/src/a.c", "core/a/CMakeLists.txt"})
+
+    def test_foreign_declarations_and_weak(self):
+        self.write("common/framework/include/xiaotai/ui_contract.h", "void xiaotai_ui_render(void);")
+        self.write("common/include/xiaotai/a.h", "/* void xiaotai_ui_fake(); */\nvoid local(void);")
+        for prefix in ("hal", "net", "media", "ui"):
+            self.write("common/include/xiaotai/b.h", f"extern int\nxiaotai_{prefix}_new\n(void);")
+            self.assertEqual(self.findings("PREFIX"), {"common/include/xiaotai/b.h"})
+        self.write("core/new.c", "__attribute__ ((weak))\nvoid new_fn(void) {}")
+        self.write("core/tests/mock.c", "__attribute__((weak)) int mock(void);")
+        self.assertEqual(self.findings("WEAK"), {"core/new.c"})
+
+    def test_port_base_and_hardware(self):
+        for key in ("port/mem", "port/os", "port/err", "port/log", "port/atomic", "port/clock",
+                    "port/sys", "config", "needs", "codec", "port/kv", "port/gpio"):
+            self.write(f"port/include/xiaotai/{key}.h", "")
+        for name in ("app/view.c", "core/call/task.c", "common/framework/src/framework.c",
+                     "common/framework/include/xiaotai/resource_lease.h"):
+            self.write(name, "".join(f'#include "xiaotai/{key}.h"\n' for key in (
+                "port/mem", "port/os", "port/err", "port/log", "port/atomic", "port/clock",
+                "port/sys", "config", "needs", "codec", "port/kv", "port/gpio")))
+            self.assertEqual([f.line for f in boundaries.check_sources(self.root) if f.path == name], [11, 12])
+        self.write("core/new.c", '#include "../port/include/xiaotai/port/kv.h"')
+        self.assertIn("core/new.c", self.findings("CR-01"))
+        self.write("core/tests/mock.c", '#include "xiaotai/port/kv.h"')
+        self.assertNotIn("core/tests/mock.c", self.findings("CR-01"))
+
+    def test_linux_guard(self):
+        self.write("port/host/test.c", """#ifdef __linux__
+#ifdef FEATURE
+epoll_wait();
+#endif
+#else
+sigtimedwait();
+#endif
+#if defined(__linux__)
+pthread_condattr_setclock();
+#endif
+#ifdef __APPLE__
+#else
+sigtimedwait();
+#endif
+pthread_condattr_setclock();
+#if defined(__linux__) || OTHER
+eventfd();
+#endif""")
+        self.assertEqual([f.line for f in boundaries.check_sources(self.root) if f.rule == "POSIX"], [6, 15, 17])
 
     def test_unassigned_sources(self):
         bad = {"products/demo/a.c", "unassigned/file.cpp", "new/include/x.h", "loose.c"}

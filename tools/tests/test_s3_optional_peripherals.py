@@ -1,4 +1,5 @@
 """Exercise the S3 media startup with missing peripherals and mandatory audio."""
+import json
 import unittest
 
 from test_esp_media_init_failure import FIXTURE
@@ -424,13 +425,19 @@ int main(void) {
 """)
 
     def test_stock_boards_use_fixed_lcd_drivers(self):
-        for board, driver in (("lckfb/esp32s3", "st7789"), ("m5stack/cores3-lite", "ili9341")):
-            source = (ROOT / "boards" / board / "board_display.c").read_text()
-            start = function(source, "display_start")
-            self.assertIn(f"esp_lcd_new_panel_{driver}(", start)
-            self.assertIn(".miso_io_num = GPIO_NUM_NC", start)
-            self.assertNotIn("spi_device_polling_transmit", source)
-            self.assertNotIn("esp_lcd_panel_io_rx_param", source)
+        board, driver = "lckfb/esp32s3", "st7789"
+        source = (ROOT / "boards" / board / "board_display.c").read_text()
+        start = function(source, "display_start")
+        self.assertIn(f"esp_lcd_new_panel_{driver}(", start)
+        self.assertIn(".miso_io_num = GPIO_NUM_NC", start)
+        self.assertNotIn("spi_device_polling_transmit", source)
+        self.assertNotIn("esp_lcd_panel_io_rx_param", source)
+        board = json.loads((ROOT / "boards/m5stack/cores3-lite/board.json").read_text())
+        self.assertEqual(board["wiring"]["devices"]["display"]["driver"], "ili9342c")
+        self.assertNotIn("miso_pin", board["wiring"]["buses"]["spi"])
+        source = (ROOT / "hal/drivers/esp-idf/display_ili9342c.c").read_text()
+        self.assertIn("xiaotai_display_spi_lcd_create_dcs", source)
+        self.assertNotIn("esp_lcd_panel_io_rx_param", source)
 
 
 if __name__ == "__main__":
