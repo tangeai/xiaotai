@@ -57,12 +57,14 @@ bool live_sess_busy_again(live_busy_wait_t *wait, xiaotai_err_t err, const live_
 {
     if (err != XIAOTAI_ERR_BUSY) return false;
     live_lock_acquire();
-    const bool again = live_sess_busy_wait_locked(wait, op->rtc_gen);
+    /* Dial requests have a business generation but no RTC yet. Zero denotes an unused wait. */
+    const uint64_t gen = op->rtc_gen ? op->rtc_gen : op->biz_gen;
+    const bool again = live_sess_busy_wait_locked(wait, gen);
     live_lock_release();
     if (!again || !current(op)) return false;
     if (!live_sess_wait_progress(wait->deadline_us, LIVE_BUSY_POLL_MS)) return false;
     live_lock_acquire();
-    const bool valid = live_sess_busy_wait_locked(wait, op->rtc_gen);
+    const bool valid = live_sess_busy_wait_locked(wait, gen);
     live_lock_release();
     return valid && current(op);
 }
@@ -107,6 +109,8 @@ void live_sess_run_busy_steps_owner(void)
             const xiaotai_cloud_service_rtc_event ready = {
                 .generation = rtc_gen, .state = XIAOTAI_CLOUD_SERVICE_RTC_READY};
             live_session_on_rtc_event(&ready);
+        } else if (i == LIVE_BUSY_START) {
+            live_sess_start_target_rtc_owner(rtc_gen);
         } else if (i == LIVE_BUSY_MEMBERS) {
             live_sess_room_refresh_members_owner(rtc_gen);
         } else if (call) {

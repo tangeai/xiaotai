@@ -65,6 +65,13 @@ typedef enum {
     CALL_PEER_CONFIRMED
 } live_call_peer_t;
 
+/* CONNECTING in the UI also covers access lookup and waiting for RTC readiness. */
+typedef enum {
+    CALL_ACCESS_NONE,
+    CALL_ACCESS_READY,
+    CALL_CONNECT_SUBMITTED
+} live_call_access_t;
+
 typedef enum {
     CALL_SUB_IDLE,
     CALL_SUB_PENDING,

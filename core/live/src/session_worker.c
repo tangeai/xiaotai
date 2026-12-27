@@ -401,6 +401,8 @@ xiaotai_err_t live_sess_enqueue_ai_io(const live_ai_io_op_t *op)
     }
     --g_live.ai.io_reserving;
     const size_t tail = (g_live.ai.io_head + g_live.ai.io_count) % LIVE_AI_IO_CAP;
+    if (queued->kind == LIVE_AI_IO_INTERRUPT || queued->kind == LIVE_AI_IO_SEND_CMD)
+        queued->online_gen = g_live.online_gen;
     g_live.ai.io_queue[tail] = queued;
     ++g_live.ai.io_count;
     if (worker_live(g_live.ai.worker)) {

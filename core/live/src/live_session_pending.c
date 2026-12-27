@@ -20,8 +20,9 @@ static live_call_notice_t *next_notice_locked(unsigned lane)
     return NULL;
 }
 
-/* The platform drops the access token when it accepts a cancel or a hangup, and
- * the cloud session admits one business request at a time. A reject does neither. */
+/* Cancel and hangup invalidate access and serialize with call_info in the
+ * business slot. A decline before access lookup uses the separate reject slot
+ * but still occupies the END lane when ending the primary call. */
 bool live_sess_call_end_pending_locked(void)
 {
     return next_notice_locked(LIVE_NOTICE_END) != NULL;
