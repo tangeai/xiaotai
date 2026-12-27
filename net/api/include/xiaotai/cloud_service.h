@@ -114,7 +114,8 @@ typedef struct {
 } xiaotai_cloud_service_expiry;
 
 /* 会话操作由可阻塞工作线程按意图串行调用，禁止在回调或 ISR 调用。
- * 仅 call_reject 可与稳定登录代的普通业务并行。调用方在外层串行化指针借用与最终释放。
+ * 并行例外为稳定登录代的 call_reject 和绑定等待期的 bind_fetch_tts，见各自约定。
+ * 调用方在外层协调指针借用与最终释放。
  * 字符串容量含 NUL，逐字段有界校验，超长 INVALID_SIZE，格式错误 INVALID_ARG，不截断。
  * 输入借用至返回，异步任务不得借用调用栈。输出归调用方，出错清空本次可写业务数据，
  * reason、delivery 按下文处理。创建复制配置，失败 *out = NULL。销毁时擦除私有令牌、
@@ -210,6 +211,44 @@ xiaotai_err_t xiaotai_cloud_service_bind_code(
     char *code,
     size_t cap,
     xiaotai_cloud_service_expiry *expiry);
+
+#define XIAOTAI_CLOUD_SERVICE_BIND_TTS_CODE_DIGITS 6u
+#define XIAOTAI_CLOUD_SERVICE_BIND_TTS_SAMPLE_RATE_HZ 8000u
+#define XIAOTAI_CLOUD_SERVICE_BIND_TTS_CHANNELS 1u
+#define XIAOTAI_CLOUD_SERVICE_BIND_TTS_BITS_PER_SAMPLE 16u
+#define XIAOTAI_CLOUD_SERVICE_BIND_TTS_SAMPLE_BYTES 2u
+#define XIAOTAI_CLOUD_SERVICE_BIND_TTS_MAX_BYTES (320u * 1024u)
+
+/** 调用方独占的原始 PCM 缓冲，容量和有效长度均以字节计。 */
+typedef struct xiaotai_cloud_service_bind_pcm {
+    uint8_t *data;   /**< 调用方提供的堆或池内存，禁止在任务栈分配大缓冲。 */
+    size_t capacity; /**< 输入容量。 */
+    size_t size;     /**< 输出长度，仅成功时非零。 */
+} xiaotai_cloud_service_bind_pcm;
+
+/** 首次绑定或重绑在 bind_open 成功后按需拉取一次本代绑定码语音。
+ * 仅限独立工作线程，阻塞网络 I/O，禁止在 owner、回调或 ISR 调用。
+ * ④a 短锁核对并快照本代临时凭证，不回退到登录凭证，不持锁联网。
+ * 可与绑定接收、授权处理、确认和关闭并行，不阻塞这些步骤，不改变绑定状态。
+ * 同一会话仅一项下载在途，重复准入返回 BUSY。调用方投递及消费时核对绑定代次。
+ * 取消绑定用 bind_close，关闭或接受有效授权立即废止下载并请求中止，不等待下载。
+ * 发送前及提交结果时复核代次与截止，取消或失代返回 INVALID_STATE，迟到不交付。
+ * 调用方保持会话及缓冲有效至返回，排空前不得释放。凭证、码和音频均不得记录。
+ *
+ * @param s 当前绑定等待会话。无有效临时凭证、非等待态或码与本代不符返回 INVALID_STATE。
+ * @param code 恰好六位 ASCII 数字后接 NUL，保留前导零。长度或格式错误均返回 INVALID_ARG。
+ * @param timeout_ms 正数，沿用绑定最早截止，超时中止并返回 TIMEOUT，不延长绑定预算。
+ * @param out 借用至返回，与输入不重叠。空指针（含 data）、零容量或零超时返回 INVALID_ARG。
+ * @return OK 给出 8 kHz 单声道 16-bit 原始 PCM。空音频、长度非 2 字节整数倍或
+ * 响应类型错误返回 INVALID_RESPONSE。超过容量或 MAX_BYTES 返回 INVALID_SIZE，不截断。
+ * 分配失败 NO_MEM，其他传输失败 FAIL。失败时可写的 size 置零并安全擦除本次写入；
+ * ④a 返回前擦除私有副本，调用方用毕或丢弃结果时安全清零缓冲并释放。
+ */
+xiaotai_err_t xiaotai_cloud_service_bind_fetch_tts(
+    xiaotai_cloud_service_session *s,
+    const char *code,
+    uint32_t timeout_ms,
+    xiaotai_cloud_service_bind_pcm *out);
 
 /* open、receive、confirm、retry 必填 reason，入口置 XIAOTAI_CLOUD_SERVICE_BIND_REASON_NONE。
  * 拒订置 XIAOTAI_CLOUD_SERVICE_BIND_SUBSCRIPTION_REJECTED，授权帧或字段畸形置 XIAOTAI_CLOUD_SERVICE_BIND_MALFORMED_GRANT，
