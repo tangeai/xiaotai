@@ -18,9 +18,10 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "first_identity.h"
+#include "xiaotai/identity_provider.h"
 #include "live_binding.h"
-#include "live_internal.h"
+#include "live_start_fixture.h"
+#include "xiaotai/live_provider.h"
 #include "live_start.h"
 #include "xiaotai/app_start.h"
 #include "xiaotai/at.h"
@@ -1684,7 +1685,7 @@ static void test_real_framework_mount_and_cleanup_on_failure(void)
     /* UI snapshot works: local Wi-Fi link is up, but cloud MQTT is NOT online yet! */
     xiaotai_ui_snapshot_t snap = {.version = XIAOTAI_UI_CONTRACT_VERSION, .size = sizeof(snap)};
     assert(xiaotai_ui_snapshot(&snap) == XIAOTAI_OK);
-    assert(xiaotai_live_net_connected());
+    assert(live_start_fixture.net_connected());
     assert(!xiaotai_live_cloud_online());
     assert(snap.online == 0U);
 
@@ -2653,7 +2654,7 @@ static void test_contact_window(int window)
             if (window == BOOK_REPLACED) {
                 const xiaotai_cloud_service_contact fresh = {
                     .source = XIAOTAI_CLOUD_SERVICE_CONTACT_DEVICE, .id = "new", .name = "New"};
-                assert(!xiaotai_live_set_contacts(&fresh, 1));
+                assert(!live_start_fixture.set_contacts(&fresh, 1));
                 replacement = book_snapshot().contacts_generation;
                 assert(replacement);
             }
@@ -2707,7 +2708,7 @@ static void test_busy_net_snapshot(void)
         xiaotai_app_start("http://ep.example.test/services", fake_boot);
         assert(!xiaotai_live_start_last_error());
         install_bound_identity();
-        assert(!xiaotai_live_net_connected());
+        assert(!live_start_fixture.net_connected());
         g_link_down = false;
         g_busy_reads = 0;
         g_snapshot_busy = true;
@@ -2717,7 +2718,7 @@ static void test_busy_net_snapshot(void)
         while ((!g_http_profiles || !book_snapshot().resident || g_busy_reads < 3U) &&
                xiaotai_time_us() < deadline) xiaotai_delay_ms(5U);
         assert(g_http_profiles && book_snapshot().resident && !g_http_contacts);
-        assert(!xiaotai_live_net_connected() && g_busy_reads >= 3U);
+        assert(!live_start_fixture.net_connected() && g_busy_reads >= 3U);
 
         if (scenario == RECOVER) {
             g_fail_xiaotai_run_non_owner = 1;
@@ -2744,11 +2745,11 @@ static void test_busy_net_snapshot(void)
         if (scenario == RECOVER) {
             xiaotai_ui_snapshot_t snap;
             assert(wait_snap(snap_resident_with_contacts, &snap, 1000U));
-            assert(xiaotai_live_net_connected() && snap.contacts_generation && snap.wechat_count == 1U);
+            assert(live_start_fixture.net_connected() && snap.contacts_generation && snap.wechat_count == 1U);
             assert(snap.wechat_contacts_revision == 1U && g_http_contacts == 1U);
         } else {
             xiaotai_delay_ms(150U);
-            assert(xiaotai_live_net_connected() == (scenario == MQTT_DOWN));
+            assert(live_start_fixture.net_connected() == (scenario == MQTT_DOWN));
             assert(!g_http_contacts && !book_snapshot().contacts_generation);
             if (scenario == REPLACED) assert(g_snapshot_reads == reads);
             else assert(!book_snapshot().online);
@@ -2780,7 +2781,7 @@ static void test_reg_contacts_retry_and_presence_reconnect_refetch(void)
     /* Before cloud online, Wi-Fi IP alone MUST NOT report snap.online == 1. */
     xiaotai_ui_snapshot_t snap = {.version = XIAOTAI_UI_CONTRACT_VERSION, .size = sizeof(snap)};
     assert(xiaotai_ui_snapshot(&snap) == XIAOTAI_OK);
-    assert(xiaotai_live_net_connected());
+    assert(live_start_fixture.net_connected());
     assert(!xiaotai_live_cloud_online());
     assert(snap.online == 0U);
 

@@ -12,5 +12,6 @@ set(xiaotai_live_local_sources
     live_session_inputs.c live_session_watch.c live_session_observe.c
     live_session_local.c live_session_sound.c)
 list(TRANSFORM xiaotai_live_sources PREPEND "${CMAKE_CURRENT_LIST_DIR}/src/")
+list(APPEND xiaotai_live_sources "${CMAKE_CURRENT_LIST_DIR}/production.c")
 list(TRANSFORM xiaotai_live_local_sources PREPEND "${CMAKE_CURRENT_LIST_DIR}/src/")
 set(xiaotai_live_ota_transfer "${CMAKE_CURRENT_LIST_DIR}/src/live_ota_transfer.c")

@@ -14,7 +14,7 @@ if(XIAOTAI_CLOUD_OTA OR XIAOTAI_HOST_TESTS)
 endif()
 if(ESP_PLATFORM)
     idf_component_register(SRCS ${desk_sources}
-                           INCLUDE_DIRS "${CMAKE_CURRENT_LIST_DIR}/include"
+                           INCLUDE_DIRS "${CMAKE_CURRENT_LIST_DIR}/include" "${CMAKE_CURRENT_LIST_DIR}/../live/include"
                            REQUIRES xiaotai_framework xiaotai_port xiaotai_call xiaotai_ai_chat xiaotai_intercom xiaotai_protocol xiaotai_contacts xiaotai_media xiaotai_api)
     if(XIAOTAI_CLOUD_OTA)
         target_compile_definitions(${COMPONENT_LIB} PRIVATE XIAOTAI_DESK_OTA=1)
@@ -27,7 +27,7 @@ add_library(xiaotai_desk STATIC ${desk_sources})
 if(XIAOTAI_CLOUD_OTA OR XIAOTAI_HOST_TESTS)
     target_compile_definitions(xiaotai_desk PRIVATE XIAOTAI_DESK_OTA=1)
 endif()
-target_include_directories(xiaotai_desk PUBLIC include)
+target_include_directories(xiaotai_desk PUBLIC include ../live/include)
 target_link_libraries(xiaotai_desk PUBLIC xiaotai_framework xiaotai_call xiaotai_ai_chat xiaotai_intercom xiaotai_protocol xiaotai_contacts xiaotai_media xiaotai_api)
 if(XIAOTAI_HOST_TESTS)
     add_subdirectory(tests)

@@ -1,4 +1,8 @@
 # SPDX-License-Identifier: MIT
+add_library(live_start_fixture STATIC live_start_fixture.c)
+target_include_directories(live_start_fixture PUBLIC . PRIVATE ../src)
+target_link_libraries(live_start_fixture PUBLIC xiaotai_desk)
+
 xiaotai_host_test(desk_ota_transfer SOURCES live_ota_transfer_test.c ../src/live_ota_transfer.c
     INCLUDE ../src INCLUDE_ONLY xiaotai_framework xiaotai_api xiaotai_port TIMEOUT 30)
 if(TEST desk_ota_transfer)

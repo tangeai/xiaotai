@@ -199,9 +199,12 @@ target_compile_definitions(xt_core PRIVATE XIAOTAI_CALL_CLOUD_LINK=1
     XIAOTAI_LIVE_LEGACY_CLIENT_PREFIX=NULL
     "XIAOTAI_BOARD_ID=\"${XIAOTAI_BOARD_ID}\"")
 target_include_directories(xt_core PRIVATE
-    "${XT_ROOT}/core/desk/companion" "${XT_ROOT}/core/live/src" "${XT_ROOT}/core/ai_chat/src"
-    "${XT_ROOT}/core/identity/src" "${XT_ROOT}/core/cloud/src" "${XT_ROOT}/core/cloud/assembly")
-foreach(module desk cloud identity contacts call intercom ai_chat protocol)
+    "${XT_ROOT}/core/desk/companion" "${XT_ROOT}/core/ai_chat/src"
+    "${XT_ROOT}/core/cloud/src" "${XT_ROOT}/core/cloud/assembly")
+# Only the local observation adapter reads the legacy choice record.
+set_property(SOURCE "${XT_ROOT}/core/live/src/live_session_observe.c" APPEND PROPERTY
+    INCLUDE_DIRECTORIES "${XT_ROOT}/core/identity/src")
+foreach(module desk live cloud identity contacts call intercom ai_chat protocol)
     target_include_directories(xt_core PRIVATE "${XT_ROOT}/core/${module}/include")
 endforeach()
 target_link_libraries(xt_ui PRIVATE xt_common)

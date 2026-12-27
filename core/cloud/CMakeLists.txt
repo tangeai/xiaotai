@@ -36,9 +36,7 @@ if(ESP_PLATFORM)
         xiaotai_live_clock_config(xiaotai_live_start)
         target_include_directories(xiaotai_live_start
             PUBLIC "${CMAKE_CURRENT_LIST_DIR}/assembly"
-            PRIVATE "${CMAKE_CURRENT_LIST_DIR}/src"
-                    "${CMAKE_CURRENT_LIST_DIR}/../live/src"
-                    "${CMAKE_CURRENT_LIST_DIR}/../identity/src")
+            PRIVATE "${CMAKE_CURRENT_LIST_DIR}/src")
         target_link_libraries(xiaotai_live_start PUBLIC ${COMPONENT_LIB} idf::xiaotai_desk idf::xiaotai_identity idf::xiaotai_media idf::xiaotai_at)
         if(DEFINED XIAOTAI_BOARD_ID AND NOT "${XIAOTAI_BOARD_ID}" STREQUAL "")
             target_compile_definitions(xiaotai_live_start PRIVATE "XIAOTAI_BOARD_ID=\"${XIAOTAI_BOARD_ID}\"")
@@ -80,7 +78,7 @@ endif()
 
 add_library(xiaotai_live_start STATIC ${live_sources})
 xiaotai_live_clock_config(xiaotai_live_start)
-target_include_directories(xiaotai_live_start PUBLIC assembly PRIVATE src ../live/src ../identity/src)
+target_include_directories(xiaotai_live_start PUBLIC assembly PRIVATE src)
 target_link_libraries(xiaotai_live_start PUBLIC xiaotai_cloud xiaotai_desk xiaotai_identity xiaotai_media xiaotai_framework xiaotai_at)
 if(DEFINED XIAOTAI_BOARD_ID AND NOT "${XIAOTAI_BOARD_ID}" STREQUAL "")
     target_compile_definitions(xiaotai_live_start PRIVATE "XIAOTAI_BOARD_ID=\"${XIAOTAI_BOARD_ID}\"")
