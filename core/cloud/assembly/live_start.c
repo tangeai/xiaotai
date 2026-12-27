@@ -913,13 +913,3 @@ void xiaotai_esp_app_start(const char *url, void (*boot)(void)) {
     xiaotai_app_start(url, boot);
 }
 #endif
-
-/* The standalone surface project still enumerates only live_start.c.
- * Keep its single translation unit until its source list can migrate. */
-#if defined(XIAOTAI_LIVE_SURFACE_IO) && XIAOTAI_LIVE_SURFACE_IO
-#include "binding.c"
-#include "contact_sync.c"
-#include "factory_reset.c"
-#include "online.c"
-#include "online_worker.c"
-#endif

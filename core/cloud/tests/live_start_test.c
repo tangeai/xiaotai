@@ -2090,6 +2090,15 @@ static void test_p0_3_not_sent_receipt_unblocks_production_online(void)
 
 #ifdef TEST_CLOCK_CONFIG
 static atomic_bool clock_config_seen;
+static atomic_bool fail_clock_init;
+static atomic_bool awaiting_clock_retry;
+xiaotai_err_t __real_xiaotai_clock_sync(uint32_t timeout_ms);
+xiaotai_err_t __wrap_xiaotai_clock_sync(uint32_t timeout_ms)
+{
+    assert(!atomic_load(&awaiting_clock_retry));
+    return __real_xiaotai_clock_sync(timeout_ms);
+}
+
 xiaotai_err_t __real_xiaotai_clock_init(const xiaotai_clock_config_t *config);
 xiaotai_err_t __wrap_xiaotai_clock_init(const xiaotai_clock_config_t *config)
 {
@@ -2105,6 +2114,11 @@ xiaotai_err_t __wrap_xiaotai_clock_init(const xiaotai_clock_config_t *config)
 #endif
     assert(!config->probe && !config->trust_kept_time && !config->keep_running);
     atomic_store(&clock_config_seen, true);
+    if (atomic_exchange(&fail_clock_init, false)) {
+        atomic_store(&awaiting_clock_retry, true);
+        return XIAOTAI_ERR_NO_MEM;
+    }
+    atomic_store(&awaiting_clock_retry, false);
     return __real_xiaotai_clock_init(config);
 }
 #endif
@@ -2120,6 +2134,7 @@ static void test_p0_4_clock_sync_interrupt_and_busy_handle_retention(void)
     xiaotai_clock_host_hold(true);
 #ifdef TEST_CLOCK_CONFIG
     atomic_store(&clock_config_seen, false);
+    atomic_store(&fail_clock_init, true);
     atomic_store(&fallback_source, XIAOTAI_LIVE_BOOT_NET_PENDING);
 #endif
 
@@ -2134,7 +2149,7 @@ static void test_p0_4_clock_sync_interrupt_and_busy_handle_retention(void)
     assert(xiaotai_event_emit("net.up", &up1, NULL, 0U) == XIAOTAI_OK);
 
     /* Wait until live_online_worker enters clock synchronization (stalled by hold=true). */
-    const int64_t wait_dl = xiaotai_time_us() + 2000000LL;
+    const int64_t wait_dl = xiaotai_time_us() + 5000000LL;
     while (xiaotai_time_us() < wait_dl) {
         xiaotai_clock_stats_t cst = {0};
         xiaotai_clock_stats(&cst);
@@ -2144,6 +2159,7 @@ static void test_p0_4_clock_sync_interrupt_and_busy_handle_retention(void)
 
 #ifdef TEST_CLOCK_CONFIG
     assert(atomic_load(&clock_config_seen));
+    assert(!atomic_load(&awaiting_clock_retry));
     assert(xiaotai_app_ota_health() == XIAOTAI_APP_OTA_PENDING);
 #endif
     /* Reset MUST interrupt clock wait promptly (< 2s, NOT wait 5s and destroy session under UAF). */

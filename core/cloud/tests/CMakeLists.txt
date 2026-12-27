@@ -143,9 +143,16 @@ set(XIAOTAI_LIVE_NTP_SECONDARY "backup.test")
 set(XIAOTAI_LIVE_TIMEZONE "UTC0")
 xiaotai_live_clock_config(cloud_live_start_board_id)
 target_compile_definitions(cloud_live_start_board_id PRIVATE TEST_CLOCK_OVERRIDE=1)
-foreach(target cloud_live_start_profile_model cloud_live_start_board_id)
+foreach(variant profile_model board_id)
+    set(target cloud_live_start_${variant})
     target_compile_definitions(${target} PRIVATE TEST_CLOCK_CONFIG=1)
-    target_link_options(${target} PRIVATE LINKER:--wrap=xiaotai_clock_init)
-    add_test(NAME ${target}_clock COMMAND ${target} p0_4)
-    set_tests_properties(${target}_clock PROPERTIES LABELS cloud TIMEOUT 30)
+    target_link_options(${target} PRIVATE LINKER:--wrap=xiaotai_clock_init LINKER:--wrap=xiaotai_clock_sync)
+    add_test(NAME cloud_live_start_${variant}_clock COMMAND ${target} p0_4)
+    set_tests_properties(cloud_live_start_${variant}_clock PROPERTIES LABELS cloud TIMEOUT 30)
 endforeach()
+
+add_test(NAME cloud_clock_bounds COMMAND "${CMAKE_COMMAND}"
+    "-DCC=${CMAKE_C_COMPILER}"
+    "-DINCLUDES=$<TARGET_PROPERTY:xiaotai_live_start,INCLUDE_DIRECTORIES>"
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/clock_bounds.cmake")
+set_tests_properties(cloud_clock_bounds PROPERTIES LABELS cloud TIMEOUT 30)

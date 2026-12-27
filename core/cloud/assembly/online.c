@@ -45,6 +45,16 @@ void cloud_retry_net_refresh(void)
     }
 }
 
+/* sizeof includes the terminator stored in each clock port buffer. */
+_Static_assert(sizeof(XIAOTAI_LIVE_NTP_PRIMARY) > 1 &&
+               sizeof(XIAOTAI_LIVE_NTP_PRIMARY) <= XIAOTAI_CLOCK_NAME_MAX,
+               "XIAOTAI_LIVE_NTP_PRIMARY must be nonempty and fit the clock buffer");
+_Static_assert(sizeof(XIAOTAI_LIVE_NTP_SECONDARY) > 1 &&
+               sizeof(XIAOTAI_LIVE_NTP_SECONDARY) <= XIAOTAI_CLOCK_NAME_MAX,
+               "XIAOTAI_LIVE_NTP_SECONDARY must be nonempty and fit the clock buffer");
+_Static_assert(sizeof(XIAOTAI_LIVE_TIMEZONE) <= XIAOTAI_CLOCK_NAME_MAX,
+               "XIAOTAI_LIVE_TIMEZONE must fit the clock buffer");
+
 static bool ensure_clock_synced(void)
 {
     if (xiaotai_clock_synced()) {
@@ -58,7 +68,12 @@ static bool ensure_clock_synced(void)
         .timezone = XIAOTAI_LIVE_TIMEZONE,
         .probe = false,
     };
-    (void)xiaotai_clock_init(&k_clock_cfg);
+    /* A platform or an earlier login attempt may already own the clock. */
+    const xiaotai_err_t init = xiaotai_clock_init(&k_clock_cfg);
+    if (init != XIAOTAI_OK && init != XIAOTAI_ERR_INVALID_STATE) {
+        XIAOTAI_LOGE(TAG, "cloud online stage=clock_init failed: err=%d", (int)init);
+        return false;
+    }
     const int64_t deadline = xiaotai_time_us() + (int64_t)LIVE_START_CLOCK_TIMEOUT_MS * 1000LL;
     for (;;) {
         cloud_coord_lock();
