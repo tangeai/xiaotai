@@ -30,6 +30,28 @@ if(NOT XIAOTAI_HOST_SANITIZE)
     return()
 endif()
 
+set(live_provider_flags -pedantic-errors -Wall -Wextra -Werror -fsyntax-only
+    "-I${XIAOTAI_ROOT}/common/framework/include"
+    "-I${XIAOTAI_ROOT}/port/include"
+    "-I${XIAOTAI_ROOT}/port/host/include"
+    "-I${XIAOTAI_ROOT}/app/status_panel/include"
+    "-I${XIAOTAI_ROOT}/app/desk_console/include"
+    "-I${XIAOTAI_ROOT}/core/desk/include"
+    "-I${XIAOTAI_ROOT}/net/include"
+    "-I${XIAOTAI_ROOT}/net/api/include"
+    "-I${XIAOTAI_ROOT}/core/media/include"
+    "-I${XIAOTAI_ROOT}/hal/include"
+    "${CMAKE_CURRENT_SOURCE_DIR}/live_providers_contract_test.c"
+    "${CMAKE_CURRENT_SOURCE_DIR}/live_business_contract_test.c")
+add_test(NAME live_providers_contract_c11
+         COMMAND ${CMAKE_C_COMPILER} -std=c11 ${live_provider_flags})
+add_test(NAME live_providers_contract_cpp17
+         COMMAND ${CMAKE_CXX_COMPILER} -std=c++17 -x c++ ${live_provider_flags})
+add_test(NAME live_providers_contract_cpp20
+         COMMAND ${CMAKE_CXX_COMPILER} -std=c++20 -x c++ ${live_provider_flags})
+set_tests_properties(live_providers_contract_c11 live_providers_contract_cpp17
+                     live_providers_contract_cpp20 PROPERTIES LABELS "headers" TIMEOUT 30)
+
 # Every public header compiles as the first include of a C and a C++ unit,
 # twice in a row, and all of them together; one executable links them all, so
 # a header that defines an object fails as a duplicate symbol.
