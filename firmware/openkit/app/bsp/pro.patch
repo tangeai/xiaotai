@@ -1,10 +1,45 @@
 --- a/user_main.c
 +++ b/user_main.c
-@@ -162,5 +162,7 @@
+@@ -162,5 +162,42 @@
      return tirtc_platform_action(action);
  }
 -void user_main(void)
 +#include "xiaotai/terminal/terminal.h"
++
++static void screen_awake(bool awake)
++{
++    tirtc_port_set_brightness(awake ? 100 : 0);
++}
++
++#ifdef TIRTC_EXTERNAL_UI_ASSETS
++#include "asset_manifest.h"
++static xt_asset_state_t asset_state(void)
++{
++    if (tirtc_assets_ready()) return XT_ASSETS_READY;
++    tirtc_assets_snapshot_t snapshot;
++    tirtc_assets_get_snapshot(&snapshot);
++    if (snapshot.state == TIRTC_ASSETS_RETRY_WAIT) return XT_ASSETS_RETRY;
++    if (snapshot.state == TIRTC_ASSETS_ERROR) return XT_ASSETS_UNAVAILABLE;
++    return XT_ASSETS_LOADING;
++}
++#endif
++
++const xt_canvas_t *tirtc_ui_canvas(void)
++{
++    static const xt_canvas_t canvas = {
++        .set_awake = screen_awake,
++#ifdef TIRTC_EXTERNAL_UI_ASSETS
++        .asset_state = asset_state,
++        .glyph = tirtc_assets_glyph,
++        .background = tirtc_assets_background,
++        .commit_glyphs = tirtc_assets_font_process,
++        .font_bytes = TIRTC_FONT_BYTES,
++        .background_bytes = TIRTC_BACKGROUND_BYTES,
++#endif
++    };
++    return &canvas;
++}
++
 +
 +void xiaotai_terminal_run_services(void)
  {
@@ -1421,12 +1456,62 @@
    result=calls_audio_step(s_owner,s_generation);if(result){begin_close(result,false);return;}
 --- a/ui/tirtc_ui.c
 +++ b/ui/tirtc_ui.c
-@@ -7,4 +7,5 @@
- #include "../port/tirtc_port.h"
+@@ -5,8 +5,6 @@
+ #include "ui_face.h"
+ #include "assets/modern_icons.h"
+-#include "../port/tirtc_port.h"
  #ifdef TIRTC_EXTERNAL_UI_ASSETS
+-#include "../resource_store/assets.h"
+-#include "../resource_store/asset_manifest.h"
 +#include "font/tirtc_font_14.h"
- #include "../resource_store/assets.h"
- #include "../resource_store/asset_manifest.h"
+ #include "assets/ui_face_background.h"
+ static bool external_ui_attached;
+@@ -1033,5 +1031,5 @@
+         wake_requested = false; asleep = false; last_interaction = now;
+         if (sleep_layer) { lv_obj_del(sleep_layer); sleep_layer = NULL; }
+-        tirtc_port_set_brightness(100); ui_face_pause(qr_layer != NULL);
++        tirtc_ui_canvas()->set_awake(true); ui_face_pause(qr_layer != NULL);
+     }
+     bool active = setup_active || ui_state.ai_active || ui_state.room.connected || remote_session_active() ||
+@@ -1043,5 +1041,5 @@
+         lv_obj_set_style_bg_color(sleep_layer, lv_color_black(), 0); lv_obj_set_style_bg_opa(sleep_layer, LV_OPA_COVER, 0);
+         lv_obj_add_event_cb(sleep_layer, wake_cb, LV_EVENT_CLICKED, NULL);
+-        asleep = true; ui_face_pause(true); tirtc_port_set_brightness(0);
++        asleep = true; ui_face_pause(true); tirtc_ui_canvas()->set_awake(false);
+     }
+ }
+@@ -1073,16 +1071,16 @@
+ #ifdef TIRTC_EXTERNAL_UI_ASSETS
+     if (!external_ui_attached) {
+-        if (!tirtc_assets_ready()) {
+-            tirtc_assets_snapshot_t assets;
+-            tirtc_assets_get_snapshot(&assets);
+-            if (assets.state == TIRTC_ASSETS_RETRY_WAIT)
++        const xt_canvas_t *canvas = tirtc_ui_canvas();
++        xt_asset_state_t state = canvas->asset_state();
++        if (state != XT_ASSETS_READY) {
++            if (state == XT_ASSETS_RETRY)
+                 text_if_changed(asset_boot_label, "UI resource read failed.\nRetrying automatically...");
+-            else if (assets.state == TIRTC_ASSETS_ERROR)
+-                text_if_changed(asset_boot_label, "UI resources unavailable.\nCheck COM9 log / asset installer.");
++            else if (state == XT_ASSETS_UNAVAILABLE)
++                text_if_changed(asset_boot_label, "UI resources unavailable.\nCheck serial log / asset installer.");
+             else text_if_changed(asset_boot_label, "Loading UI resources...");
+             return;
+         }
+-        if (tirtc_font_set_reader(tirtc_assets_glyph, TIRTC_FONT_BYTES) != 0 ||
+-            ui_face_set_background(tirtc_assets_background(), TIRTC_BACKGROUND_BYTES) != 0) return;
++        if (tirtc_font_set_reader(canvas->glyph, canvas->font_bytes) != 0 ||
++            ui_face_set_background(canvas->background(), canvas->background_bytes) != 0) return;
+         external_ui_attached = true; asset_boot_label = NULL;
+         render_page(); refresh_dynamic(lv_tick_get(), true);
+@@ -1091,5 +1089,5 @@
+      * Even a static page redraws once per completed batch; misses alone never
+      * invalidate, so a slow/failed Flash read cannot cause a busy redraw loop. */
+-    if (tirtc_assets_font_process()) lv_obj_invalidate(ui_screen);
++    if (tirtc_ui_canvas()->commit_glyphs()) lv_obj_invalidate(ui_screen);
+ #endif
+     /* A failed first-page flush is never ready. Retry the whole page from
 --- a/tirtc_app.mk
 +++ b/tirtc_app.mk
 @@ -142,4 +142,6 @@

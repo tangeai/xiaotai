@@ -311,6 +311,42 @@ void tirtc_ui_video_flush_done(bool success, bool last);
 /* Report LCD flush completion before lv_disp_flush_ready(). */
 void tirtc_ui_display_flush_done(bool success, bool last);
 #endif
+/* Immutable LVGL surface, supplied by the selected product before its first
+ * draw. All pointers and metadata have application lifetime. The drawing
+ * routines see RAM snapshots only, never a device handle or filesystem. */
+#ifdef TIRTC_EXTERNAL_UI_ASSETS
+typedef enum {
+    XT_ASSETS_LOADING, XT_ASSETS_RETRY, XT_ASSETS_UNAVAILABLE, XT_ASSETS_READY
+} xt_asset_state_t;
+#endif
+#if XIAOTAI_ENABLE_VIDEO_CALL && TIRTC_CALL_MEDIA_DIAGNOSTICS
+typedef enum {
+    XT_CANVAS_REPLACED, XT_CANVAS_CONSUMED, XT_CANVAS_DIRECT_OK,
+    XT_CANVAS_DIRECT_FAIL, XT_CANVAS_LVGL_OK, XT_CANVAS_LVGL_FAIL
+} xt_canvas_event_t;
+#endif
+typedef struct {
+    void (*set_awake)(bool awake);
+#ifdef TIRTC_EXTERNAL_UI_ASSETS
+    xt_asset_state_t (*asset_state)(void);
+    const uint8_t *(*glyph)(uint32_t offset, uint32_t bytes);
+    const uint16_t *(*background)(void);
+    bool (*commit_glyphs)(void);
+    uint32_t font_bytes, background_bytes;
+#endif
+#if XIAOTAI_ENABLE_VIDEO_CALL
+    bool square_calls;
+    uint16_t size, left, top, controls;
+#if TIRTC_VIDEO_DIRECT_VIEW_ENABLE
+    bool (*present)(const uint16_t *pixels, bool square);
+#endif
+#if TIRTC_CALL_MEDIA_DIAGNOSTICS
+    void (*note)(uint32_t generation, xt_canvas_event_t event);
+#endif
+#endif
+} xt_canvas_t;
+const xt_canvas_t *tirtc_ui_canvas(void);
+
 void tirtc_ui_init(void);
 void tirtc_ui_process(void);
 #if XIAOTAI_ENABLE_VIDEO_CALL && TIRTC_VIDEO_ACTIVE_GUI_PRIORITY_ENABLE
