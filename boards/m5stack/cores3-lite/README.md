@@ -6,17 +6,17 @@
 
 ```bash
 . tools/activate_esp_idf.sh
-python3 tools/build.py --board m5stack-cores3-lite --variant ili9342c
+python3 tools/build.py --board m5stack-cores3-lite --out output/cores3
 ```
 
-仅支持 ILI9342C，省略变体时也选择该面板。板级代码负责 PMIC/扩展器、GC0308、ES7210/AW88298、LCD 与触摸，
+输出目录须为空或不存在。唯一变体是 `default`，面板固定为 ILI9342C。板级代码负责 PMIC/扩展器、GC0308、ES7210/AW88298、LCD 与触摸，
 公共产品代码负责配网、绑定、AI、通话和房间。GPIO0 是音频时钟，不是业务按键。
 当前发行与精确固件身份见下载页；本次构建验证不代表实板验收。
 验证来源和遗留事项见[验证记录](VALIDATION.md)，不能使用立创板或 CoreS3-SE 的固件与验证结论。
 
 ## 原配与可选外围设备
 
-`ili9342c` 对应 K128-Lite 原配硬件，固定 ILI9342C 驱动，逻辑 320×240 RGB565、
+`ili9342c` 是面板驱动名，对应 K128-Lite 原配硬件，固定 ILI9342C 驱动，逻辑 320×240 RGB565、
 180° 旋转。驱动按原配参数直接初始化。触控初始化失败时可退到轻量状态，显示不可用时语音继续。
 
 ES7210 麦克风与 AW88298 扬声器必需。AEC 使用 MIC1 与扬声器电气回采。
