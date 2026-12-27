@@ -1972,6 +1972,64 @@ static void opus_16k_subscription_order_and_wake_budget(void)
 #endif
 
 #if XIAOTAI_TIRTC_FIXED_AUDIO
+enum { FIXED_POOL_BYTES = 40384 };
+
+static void check_fixed_pool(bool live)
+{
+    xiaotai_mem_host_ledger_entry_t entry;
+    size_t count;
+    CHECK(xiaotai_mem_host_ledger_snapshot(&entry, 1, &count));
+    CHECK(count == (live ? 1U : 0U));
+    if (live) CHECK(entry.kind == XIAOTAI_MEM_BULK && entry.bytes == FIXED_POOL_BYTES);
+}
+
+static void fixed_start_budget(void)
+{
+    fresh(NULL);
+    xiaotai_mem_host_ledger_start();
+    const uint32_t before = xiaotai_mem_host_allocations();
+    const size_t low[] = {FIXED_POOL_BYTES - 1U, 0};
+    for (size_t i = 0; i < sizeof low / sizeof low[0]; ++i) {
+        xiaotai_mem_host_set_free(65536, low[i]);
+        CHECK(xiaotai_rtc_session_start(&s_session, &options) == XIAOTAI_ERR_NO_MEM);
+        CHECK(state() == XIAOTAI_RTC_SESSION_IDLE && !fake_tirtc.log[0]);
+        CHECK(xiaotai_mem_host_allocations() == before);
+    }
+
+    /* A sufficient snapshot permits an attempt. Init, allocation and start
+     * can each still fail. Retry on the same session after every failure. */
+    xiaotai_mem_host_set_free(65536, FIXED_POOL_BYTES);
+    fake_tirtc.init_result = TIRTC_E_LACK_OF_RESOURCE;
+    CHECK(xiaotai_rtc_session_start(&s_session, &options) == XIAOTAI_ERR_NO_MEM);
+    CHECK(strstr(fake_tirtc.log, "init") && !fake_tirtc.uninits && xiaotai_mem_host_allocations() == before);
+    fake_tirtc.init_result = 0;
+    xiaotai_mem_host_fail_nth(1);
+    CHECK(xiaotai_rtc_session_start(&s_session, &options) == XIAOTAI_ERR_NO_MEM);
+    CHECK(!xiaotai_mem_host_fail_pending() && fake_tirtc.uninits == 1 && !fake_tirtc.cbs);
+    check_fixed_pool(false);
+    fake_tirtc.start_result = TIRTC_E_LACK_OF_RESOURCE;
+    CHECK(xiaotai_rtc_session_start(&s_session, &options) == XIAOTAI_ERR_NO_MEM);
+    CHECK(fake_tirtc.uninits == 2 && state() == XIAOTAI_RTC_SESSION_IDLE);
+    check_fixed_pool(false);
+
+    fake_tirtc.start_result = 0;
+    started();
+    check_fixed_pool(true);
+    xiaotai_mem_host_set_free(65536, 0);
+    CHECK(xiaotai_rtc_session_stop(&s_session) == XIAOTAI_OK);
+    check_fixed_pool(true);
+    fake_tirtc.cbs->on_event(TIRTC_EVENT_SYS_STOPPED, NULL, 0);
+    check_fixed_pool(true);
+    CHECK(xiaotai_rtc_tirtc_poll() == 1 && state() == XIAOTAI_RTC_SESSION_IDLE);
+    CHECK(fake_tirtc.inits == 3 && fake_tirtc.uninits == 3);
+    check_fixed_pool(false);
+    CHECK(xiaotai_rtc_session_start(&s_session, &options) == XIAOTAI_ERR_NO_MEM && fake_tirtc.inits == 3);
+    xiaotai_mem_host_set_free(65536, FIXED_POOL_BYTES + 1U);
+    started();
+    stopped();
+    check_fixed_pool(false);
+}
+
 static unsigned fixed_frames;
 static void fixed_frame(void *ctx, const xiaotai_rtc_session_event_t *ev)
 {
@@ -2050,6 +2108,9 @@ static void fixed_audio_pair(void)
 
 int main(void)
 {
+#if XIAOTAI_TIRTC_FIXED_AUDIO
+    xiaotai_mem_host_set_free(65536, 65536);
+#endif
     error_codes();
     opt_in_failures();
     start_order();
@@ -2073,6 +2134,7 @@ int main(void)
     stop_admission();
 #if XIAOTAI_TIRTC_FIXED_AUDIO
     fixed_audio_pair();
+    fixed_start_budget();
 #endif
 #ifdef TIRTC_TEST_WRAP
     stop_while_reserved();
