@@ -11,51 +11,49 @@
      bool ui_ready;
 --- a/media/audio_device.c
 +++ b/media/audio_device.c
-@@ -232,4 +232,8 @@
+@@ -232,9 +232,14 @@
  }
 
-+#include "xt_audio.h"
+-int demo_ai_audio_acquire(demo_ai_audio_owner_e owner, demo_ai_audio_lease_t *lease)
++static uint32_t media_token;
++static demo_audio_return_fn media_returned;
 +
-+static uint32_t xt_audio_ticket;
-+
- int demo_ai_audio_acquire(demo_ai_audio_owner_e owner, demo_ai_audio_lease_t *lease)
++int demo_audio_claim(demo_ai_audio_owner_e owner, demo_ai_audio_lease_t *lease,
++                     uint32_t token, demo_audio_return_fn returned)
  {
-@@ -237,4 +241,6 @@
+     int result = 0;
      if (!lease || owner <= DEMO_AI_AUDIO_OWNER_NONE || owner >= DEMO_AI_AUDIO_OWNER_COUNT)
          return DEMO_AI_AUDIO_ERR_INVALID_LEASE;
-+    uint32_t ticket = xiaotai_terminal_open(XT_AUDIO, xt_audio_actor(owner));
-+    if (!ticket) return DEMO_AI_AUDIO_ERR_BUSY;
++    if (!token || !returned) return DEMO_AI_AUDIO_ERR_INVALID_LEASE;
      liot_rtos_enter_critical();
      if (s_audio_owner != DEMO_AI_AUDIO_OWNER_NONE) result = DEMO_AI_AUDIO_ERR_BUSY;
-@@ -242,4 +248,5 @@
+@@ -242,4 +247,6 @@
          if (++s_audio_generation == 0) ++s_audio_generation;
          s_audio_owner = owner;
-+        xt_audio_ticket = ticket;
++        media_token = token;
++        media_returned = returned;
          discard_capture_buffer();
          s_discarded_capture_ms = 0;
-@@ -248,4 +255,5 @@
-     }
-     liot_rtos_exit_critical();
-+    if (result) (void)xiaotai_terminal_close(XT_AUDIO, ticket);
-     if (!result) TIRTC_LOG_DEBUG("[AI-AUDIO] acquired owner=%u generation=%lu\r\n",
-                            (unsigned)owner, (unsigned long)lease->generation);
-@@ -255,4 +263,5 @@
+@@ -255,4 +262,6 @@
  int demo_ai_audio_release(demo_ai_audio_lease_t *lease)
  {
-+    uint32_t ticket = 0;
++    uint32_t token = 0;
++    demo_audio_return_fn returned = NULL;
      int result = 0;
      liot_rtos_enter_critical();
-@@ -260,4 +269,6 @@
+@@ -260,4 +269,8 @@
      else if (s_active || (s_audio_ready && !s_stopped)) result = DEMO_AI_AUDIO_ERR_BUSY;
      else {
-+        ticket = xt_audio_ticket;
-+        xt_audio_ticket = 0;
++        token = media_token;
++        returned = media_returned;
++        media_token = 0;
++        media_returned = NULL;
          s_audio_owner = DEMO_AI_AUDIO_OWNER_NONE;
          discard_capture_buffer();
-@@ -267,4 +278,5 @@
+@@ -267,4 +280,5 @@
      }
      liot_rtos_exit_critical();
-+    if (ticket) (void)xiaotai_terminal_close(XT_AUDIO, ticket);
++    if (returned) returned(token);
      if (!result) TIRTC_LOG_DEBUG("[AI-AUDIO] lease released\r\n");
      return result;
 --- a/keys/tirtc_keys.c
@@ -2015,3 +2013,15 @@
 +void tirtc_video_receive(uint32_t generation, const xt_rtc_frame_t *frame, const void *data);
  void tirtc_video_get_snapshot(tirtc_video_snapshot_t *out);
  /* Exact, complete /v1/device/profile payload: MJPEG, never simulated H.264. */
+--- a/media/audio_device.h
++++ b/media/audio_device.h
+@@ -90,4 +90,9 @@
+ #define DEMO_AI_AUDIO_ERR_PLAY_BUSY      (-42)
+
++/* Physical ownership is acknowledged only after the audio driver stops.
++ * The completion has no arguments referring to caller-owned storage. */
++typedef void (*demo_audio_return_fn)(uint32_t token);
++int demo_audio_claim(demo_ai_audio_owner_e owner, demo_ai_audio_lease_t *lease,
++                     uint32_t token, demo_audio_return_fn returned);
+ int demo_ai_audio_acquire(demo_ai_audio_owner_e owner,
+                           demo_ai_audio_lease_t *lease);

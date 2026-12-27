@@ -16,7 +16,7 @@ UNITS = {
     "port/openkit": ("os", "system", "kv"),
     "port/common": ("events_fallback", "kv_worker", "log_gate", "log_store"),
     "common/framework/src": ("framework", "commands", "settings", "task_scope"),
-    "core/terminal/src": ("start", "terminal"),
+    "core/terminal/src": ("start", "terminal", "media_session"),
     "app/terminal/src": ("input",),
     "net/rtc/tirtc": ("terminal_streams", "terminal_session"),
     f"{APP}/main": ("main",),
@@ -122,7 +122,6 @@ def assemble(root: Path, overlay: Path, board: Board, port: Port, product: Path)
         install(root, "core/media/terminal/record_ogg.c", project / "recorder/ogg.c")
     for header in ("terminal_conn.h", "terminal_transport.h", "terminal_session.h"):
         copy("net/rtc/tirtc/" + header, "include/" + header)
-    copy("core/terminal/internal/xt_audio.h", "include/xt_audio.h")
     copy("port/common/kv_backend.h", "src/kv_backend.h")
     copy("common/framework/src/internal.h", "src/internal.h")
     copy(f"{APP}/openkit.mk", "openkit.mk")

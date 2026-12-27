@@ -30,3 +30,14 @@ uint32_t xiaotai_terminal_open(xiaotai_terminal_path_t path, xiaotai_terminal_ac
 /* [worker] After actual stop, including deferred driver cleanup. Never waits
  * for an owner acknowledgment. A stale ticket cannot close a new generation. */
 bool xiaotai_terminal_close(xiaotai_terminal_path_t path, uint32_t ticket);
+
+/* Target assembly supplies the native video control operations. The business
+ * task does not see camera handles, stream identifiers or frame buffers. */
+typedef struct {
+    xiaotai_terminal_actor_t (*next)(void *job);
+    void (*process)(void *job, bool granted);
+    void (*retire)(void *job);
+} xt_video_ops_t;
+void xiaotai_terminal_video_run(const xt_video_ops_t *ops, void *job);
+bool xiaotai_terminal_capture_claim(bool (*reserve)(uint32_t));
+void xiaotai_terminal_capture_return(uint32_t (*release)(void));

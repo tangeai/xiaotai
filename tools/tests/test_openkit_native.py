@@ -98,6 +98,9 @@ class NativeTests(unittest.TestCase):
                 for filename, data in headers(ROOT, board, product).items():
                     (self.out / filename).write_bytes(data)
                 flags = [f"-DXT_TEST_VIDEO={int(port.video)}"]
+                compile_run(self.out, "media_session", [TEST + "/mock"] + includes,
+                            ["core/terminal/src/media_session.c", TEST + "/media_session_test.c"],
+                            ["-DHWDEMO_GROUP_ROOM_EN", f"-DTIRTC_RECORDER={int(port.video)}"])
                 compile_run(self.out, "progress", includes,
                             ["core/terminal/src/call_state.c", TEST + "/call_state_test.c"], flags)
                 compile_run(self.out, "terminal", includes, units("port/host", "os", "kv_memory") + framework, flags)

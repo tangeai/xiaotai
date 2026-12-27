@@ -11,51 +11,51 @@
  #ifdef HWDEMO_BINDING_EN
 --- a/src/media/audio_device.c
 +++ b/src/media/audio_device.c
-@@ -241,4 +241,8 @@
+@@ -241,6 +241,9 @@
  }
 
-+#include "xt_audio.h"
+-int demo_ai_audio_acquire(demo_ai_audio_owner_e owner,
+-                          demo_ai_audio_lease_t *lease)
++static uint32_t media_token;
++static demo_audio_return_fn media_returned;
 +
-+static uint32_t xt_audio_ticket;
-+
- int demo_ai_audio_acquire(demo_ai_audio_owner_e owner,
-                           demo_ai_audio_lease_t *lease)
-@@ -253,4 +257,6 @@
++int demo_audio_claim(demo_ai_audio_owner_e owner, demo_ai_audio_lease_t *lease,
++                     uint32_t token, demo_audio_return_fn returned)
+ {
+     int ret = 0;
+@@ -253,4 +256,5 @@
      }
 
-+    uint32_t ticket = xiaotai_terminal_open(XT_AUDIO, xt_audio_actor(owner));
-+    if (!ticket) return DEMO_AI_AUDIO_ERR_BUSY;
++    if (!token || !returned) return DEMO_AI_AUDIO_ERR_INVALID_LEASE;
      liot_rtos_enter_critical();
      if (s_audio_owner != DEMO_AI_AUDIO_OWNER_NONE)
-@@ -267,4 +273,5 @@
+@@ -267,4 +271,6 @@
          }
          s_audio_owner = owner;
-+        xt_audio_ticket = ticket;
++        media_token = token;
++        media_returned = returned;
          /* An unchanged UI level can still require another owner's gain map. */
          s_levels_dirty = true;
-@@ -273,4 +280,5 @@
-     }
-     liot_rtos_exit_critical();
-+    if (ret) (void)xiaotai_terminal_close(XT_AUDIO, ticket);
-
-     if (ret != 0)
-@@ -290,4 +298,5 @@
+@@ -290,4 +296,6 @@
  int demo_ai_audio_release(demo_ai_audio_lease_t *lease)
  {
-+    uint32_t ticket = 0;
++    uint32_t token = 0;
++    demo_audio_return_fn returned = NULL;
      demo_ai_audio_owner_e owner;
      uint32_t generation;
-@@ -321,4 +330,6 @@
+@@ -321,4 +329,8 @@
      owner = lease->owner;
      generation = lease->generation;
-+    ticket = xt_audio_ticket;
-+    xt_audio_ticket = 0;
++    token = media_token;
++    returned = media_returned;
++    media_token = 0;
++    media_returned = NULL;
      s_audio_owner = DEMO_AI_AUDIO_OWNER_NONE;
      lease->owner = DEMO_AI_AUDIO_OWNER_NONE;
-@@ -328,4 +339,5 @@
+@@ -328,4 +340,5 @@
  #endif
      liot_rtos_exit_critical();
-+    if (ticket) (void)xiaotai_terminal_close(XT_AUDIO, ticket);
++    if (returned) returned(token);
 
      AUDIO_DEBUG_LOG("[AI-AUDIO] released owner=%u generation=%u\r\n",
 --- a/src/ui/ui_controller.c
@@ -2553,3 +2553,15 @@
 +        connection = (xt_rtc_link_t)s_conn;
          generation = s_generation;
          liot_rtos_exit_critical();
+--- a/include/audio_device.h
++++ b/include/audio_device.h
+@@ -84,4 +84,9 @@
+ #define DEMO_AI_AUDIO_ERR_PLAY_BUSY      (-42)
+
++/* Physical ownership is acknowledged only after the audio driver stops.
++ * The completion has no arguments referring to caller-owned storage. */
++typedef void (*demo_audio_return_fn)(uint32_t token);
++int demo_audio_claim(demo_ai_audio_owner_e owner, demo_ai_audio_lease_t *lease,
++                     uint32_t token, demo_audio_return_fn returned);
+ int demo_ai_audio_acquire(demo_ai_audio_owner_e owner,
+                           demo_ai_audio_lease_t *lease);
