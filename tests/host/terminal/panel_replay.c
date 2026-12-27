@@ -8,6 +8,7 @@
 #include "ui_fonts.h"
 #include "lvgl.h"
 #include "ui_caption.h"
+#include "ui_expression.h"
 #include <assert.h>
 #include <stdbool.h>
 #include <errno.h>
@@ -33,6 +34,14 @@ static uint32_t screen[720][720];
 static int x,y,press;
 static unsigned draws,actions;
 static AppUiSnapshot view;
+static xiaotai_ui_ota_snapshot_t ota;
+xiaotai_err_t xiaotai_ui_ota_snapshot(xiaotai_ui_ota_snapshot_t *out)
+{
+    assert(out->size==sizeof(*out) && out->version==XIAOTAI_UI_OTA_SNAPSHOT_VERSION);
+    if(!ota.generation)return XIAOTAI_ERR_NOT_SUPPORTED;
+    *out=ota;
+    return XIAOTAI_OK;
+}
 enum { RETRY_CONNECTION = 100 };
 typedef struct {
     unsigned action;
@@ -104,7 +113,7 @@ xiaotai_err_t xiaotai_ui_contact(uint64_t gen,uint16_t index,xiaotai_ui_contact_
 xiaotai_err_t xiaotai_ui_wechat_contact(uint64_t gen,uint16_t index,xiaotai_ui_wechat_contact_t *out)
 {
     assert(gen==601 && index==4);
-    *out=(xiaotai_ui_wechat_contact_t){.name="妈妈",.video_capable=1};
+    *out=(xiaotai_ui_wechat_contact_t){.name="妈妈",.video_capable=1,.reserved={XIAOTAI_UI_CALL_VIDEO_RECVONLY}};
     return XIAOTAI_OK;
 }
 xiaotai_err_t xiaotai_ui_room_member(uint64_t rev,uint16_t index,xiaotai_ui_room_member_t *out)
@@ -172,6 +181,13 @@ xiaotai_err_t xiaotai_ui_post(const xiaotai_ui_request_t *q)
             return XIAOTAI_ERR_BUSY;
         }
         break;
+    case XIAOTAI_UI_CALL_CAMERA_TOGGLE:
+        assert(q->generation==view.live.call.generation);
+        break;
+    case XIAOTAI_UI_OTA_CONFIRM_INSTALL:
+        assert(q->generation==ota.generation);
+        break;
+    case XIAOTAI_UI_ROOM_CREATE_PROTECTED:
     case XIAOTAI_UI_ROOM_CREATE_OPEN:
     case XIAOTAI_UI_ROOM_JOIN_INVITE:
         assert(!q->generation && !q->muted && !q->value);
@@ -215,7 +231,6 @@ int panel_monitor(AppMonitorControl control,int value)
     } else if (control!=UI_MONITOR_RECOGNITION_PAGE) ++actions;
     return 0;
 }
-int panel_quick_wechat(uint64_t epoch) { (void)epoch; ++actions; return 0; }
 int panel_interrupt(const XtActionScope *scope) { (void)scope; ++actions; return 0; }
 int panel_ai_camera(const XtActionScope *scope,bool active)
 { (void)scope; (void)active; ++actions; return 0; }
@@ -419,24 +434,38 @@ static void swipe_and_dial(void)
     drag(380,315,-32,0,2);
     assert(actions==before && screen[680][340]==active);
     tap(350,310,XIAOTAI_UI_AI_START,0);
+    view.live.actions=(UINT64_C(1)<<XIAOTAI_UI_WECHAT_AUDIO_DIAL) |
+                      (UINT64_C(1)<<XIAOTAI_UI_WECHAT_VIDEO_DIAL);
     view.live.contacts_generation=601;
     view.contact_owner_epoch=81;
-    view.contact_count=2;
+    view.contact_count=1;
     view.live.wechat_contacts_revision=view.live.contacts_generation;
     ++view.live.revision;
     pump(20);
-    navigate(650,660);
-    tap(510,174,XIAOTAI_UI_CONTACTS_REFRESH,0);
+    before=actions;
+    navigate(650,560); /* sole device goes to detail even without a WeChat peer */
+    navigate(500,579);
+    assert(actions==before);
+    navigate(55,35); navigate(55,35); navigate(55,35);
+    view.contact_count=2;
+    ++view.live.revision;
+    pump(20);
+    tap(650,560,XIAOTAI_UI_CONTACTS_REFRESH,0);
     capture("contacts.bgra");
     navigate(215,224);
-    /* The full-width device button also covers the former video position. */
+    before=actions;
+    navigate(500,579); /* No permitted device action. */
+    assert(actions==before);
+    view.live.actions|=UINT64_C(1)<<XIAOTAI_UI_DIAL;
+    ++view.live.revision;
+    pump(20);
     tap(500,579,XIAOTAI_UI_DIAL,0);
     assert(last.contact_owner_epoch==81 && !last.video && last.index==2 && !strcmp(last.text,"device"));
     navigate(55,35);
     navigate(215,324);
     tap(180,572,XIAOTAI_UI_WECHAT_AUDIO_DIAL,0);
     assert(last.contact_owner_epoch==81 && !last.video && last.index==4 && !strcmp(last.text,"wx-id"));
-    tap(500,579,XIAOTAI_UI_WECHAT_VIDEO_DIAL,0);
+    tap(500,655,XIAOTAI_UI_WECHAT_VIDEO_DIAL,0);
     assert(last.contact_owner_epoch==81 && last.video && last.index==4 && !strcmp(last.text,"wx-id"));
     navigate(55,35);
     navigate(55,35);
@@ -444,25 +473,26 @@ static void swipe_and_dial(void)
 }
 static void enter_room_code(void)
 {
-    navigate(220,660); navigate(220,660); navigate(220,660);
-    navigate(82,470); navigate(220,470); navigate(364,470);
+    navigate(355,660); navigate(355,660); navigate(355,660);
+    navigate(120,470); navigate(355,470); navigate(590,470);
 }
 static void room_forms(void)
 {
     unsigned before=actions;
     navigate(340,580); /* join */
     enter_room_code();
+    navigate(590,660); /* confirm room number */
     capture("join-room.bgra");
-    tap(340,342,XIAOTAI_UI_ROOM_JOIN_INVITE,0);
+    tap(590,660,XIAOTAI_UI_ROOM_JOIN_INVITE,0);
     assert(!last.secret[0] && !strcmp(last.text,"000123") && last.room_generation==91);
     navigate(340,580);
     enter_room_code();
-    navigate(120,245); /* password */
-    navigate(220,660);
-    navigate(340,342); /* incomplete passcode must not create an open room */
+    navigate(590,660); /* password */
+    navigate(355,660);
+    navigate(590,660); /* incomplete passcode must not create an open room */
     assert(actions==before+1);
-    navigate(82,470); navigate(220,470); navigate(364,470);
-    tap(340,342,XIAOTAI_UI_ROOM_JOIN_INVITE,0);
+    navigate(120,470); navigate(355,470); navigate(590,470);
+    tap(590,660,XIAOTAI_UI_ROOM_JOIN_INVITE,0);
     assert(!strcmp(last.text,"000123") && !strcmp(last.secret,"0123"));
 }
 static void captions(void)
@@ -549,6 +579,28 @@ int main(void)
     ++view.live.revision;
     capture("home.bgra");
     swipe_and_dial();
+    assert(ui_expression_count()==21 && !strcmp(ui_expression_key_at(20),"confused"));
+    view.settings.supported_mask=1U<<XIAOTAI_UI_SETTING_HOME_EMOTION;
+    ++view.live.revision;
+    navigate(650,660);
+    navigate(500,330);
+    unsigned preview=actions;
+    navigate(340,402);
+    assert(actions==preview);
+    navigate(155,320);
+    assert(actions==preview+1);
+    ota=(xiaotai_ui_ota_snapshot_t){.generation=52,.revision=1,.stage=XIAOTAI_UI_OTA_AVAILABLE,
+        .candidate_version="3.1",.current_version="3.0",.actions=UINT64_C(1)<<XIAOTAI_UI_OTA_CONFIRM_INSTALL};
+    navigate(650,660);
+    navigate(510,475);
+    tap(355,514,XIAOTAI_UI_OTA_CONFIRM_INSTALL,0);
+    ota.stage=XIAOTAI_UI_OTA_VERIFYING;
+    ++ota.revision;
+    pump(20);
+    preview=actions;
+    navigate(355,514);
+    assert(actions==preview);
+    navigate(55,35); navigate(55,35);
     voice_settings();
     const char *peers[]={"妈妈","客厅","爸爸","书房"};
     view.session=APP_UI_WECHAT;
@@ -558,6 +610,7 @@ int main(void)
         AppRinging *r=&view.ringing[i];
         r->wechat=!(i%2);
         r->video=i/2;
+        r->video_dir=i==2?XIAOTAI_UI_CALL_VIDEO_SENDONLY:i==3?XIAOTAI_UI_CALL_VIDEO_RECVONLY:0;
         strcpy(r->peer,peers[i]);
         r->scope=(XtActionScope){.runtime_epoch=5,.ticket_generation=11u+(unsigned)i,.pending=1};
     }
@@ -611,7 +664,25 @@ int main(void)
     view.action_scope=(XtActionScope){.runtime_epoch=5,.media_generation=45,.generation=50};
     view.media_generation=45;
     ++view.live.revision;
+    view.live.call.video_dir=XIAOTAI_UI_CALL_VIDEO_RECVONLY;
+    view.live.call_video_dir=XIAOTAI_UI_CALL_VIDEO_RECVONLY;
+    view.live.actions=UINT64_C(1)<<XIAOTAI_UI_CALL_CAMERA_TOGGLE;
+    view.live.call.generation=50;
     capture("active.bgra");
+    before=actions;
+    navigate(110,650);
+    assert(actions==before);
+    view.live.call.video_dir=view.live.call_video_dir=XIAOTAI_UI_CALL_VIDEO_SENDRECV;
+    view.live.actions=0;
+    ++view.live.revision;
+    pump(20);
+    navigate(110,650);
+    assert(actions==before);
+    view.live.actions=UINT64_C(1)<<XIAOTAI_UI_CALL_CAMERA_TOGGLE;
+    ++view.live.revision;
+    pump(20);
+    tap(110,650,XIAOTAI_UI_CALL_CAMERA_TOGGLE,0);
+    view.live.call.video_dir=XIAOTAI_UI_CALL_VIDEO_NONE;
     app_ui_stop();
     view.session=APP_UI_CALL;
     view.live.call.video=0;
@@ -636,10 +707,17 @@ int main(void)
             pump(12);
             navigate(650,660);  /* menu */
             navigate(180,330);  /* rooms */
-            navigate(340,470);  /* create */
+            tap(150,470,XIAOTAI_UI_ROOM_CREATE_OPEN,0);
             capture("open-room.bgra");
-            tap(340,342,XIAOTAI_UI_ROOM_CREATE_OPEN,0);
+
             assert(!last.secret[0] && last.room_generation==91);
+            navigate(520,470);
+            unsigned before=actions;
+            navigate(355,660); navigate(590,660);
+            assert(actions==before);
+            navigate(120,470); navigate(355,470); navigate(590,470);
+            tap(590,660,XIAOTAI_UI_ROOM_CREATE_PROTECTED,0);
+            assert(!strcmp(last.secret,"0123") && !last.text[0]);
             room_forms();
         } else {
             room_reconnect();

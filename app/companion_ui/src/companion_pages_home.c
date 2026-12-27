@@ -378,8 +378,12 @@ void companion_project_home(companion_ui_state_t *st)
 
 void companion_project_menu(companion_ui_state_t *st)
 {
+    if (st->menu != MENU_ROOT) {
+        companion_project_extra(st);
+        return;
+    }
     const xiaotai_ui_snapshot_t *snap = &st->snap;
-    static xiaotai_view_item_t items[5];
+    static xiaotai_view_item_t items[7];
     static xiaotai_view_action_t actions[1];
     memset(items, 0, sizeof items);
     memset(actions, 0, sizeof actions);
@@ -405,6 +409,14 @@ void companion_project_menu(companion_ui_state_t *st)
         .intent = COMP_INTENT_NAV_DIAG, .icon = XIAOTAI_ICON_PULSE,
     };
 
+    size_t count = 5;
+    companion_ensure_settings_cache(st);
+    if (st->settings_rev && st->settings_rev == snap->settings_revision &&
+        (st->settings_cache.supported_mask & (1U << XIAOTAI_UI_SETTING_HOME_EMOTION)))
+        items[count++] = (xiaotai_view_item_t){.label = "表情包", .intent = COMP_INTENT_FACES};
+    xiaotai_ui_ota_snapshot_t ota;
+    if (companion_ota_read(&ota))
+        items[count++] = (xiaotai_view_item_t){.label = "关于与固件升级", .intent = COMP_INTENT_ABOUT};
     actions[0] = (xiaotai_view_action_t){
         .label = "返回",
         .icon = XIAOTAI_ICON_BACK,
@@ -418,7 +430,7 @@ void companion_project_menu(companion_ui_state_t *st)
         .title = "功能菜单",
         .status = snap->online ? "已在线" : "离线",
         .items = items,
-        .item_count = 5U,
+        .item_count = count,
         .actions = actions,
         .action_count = 1U,
         .layer = (uint8_t)XIAOTAI_LAYER_PAGE,

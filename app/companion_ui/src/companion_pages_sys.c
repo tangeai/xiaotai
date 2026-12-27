@@ -435,3 +435,56 @@ void companion_project_confirm_overlay(companion_ui_state_t *st)
         return;
     }
 }
+
+void companion_project_extra(companion_ui_state_t *st)
+{
+    static const char *const names[] = {
+        "平静", "开心", "大笑", "逗趣", "难过", "生气", "哭泣", "爱心", "害羞", "惊讶", "震惊",
+        "思考", "眨眼", "酷酷", "放松", "美味", "亲亲", "自信", "困倦", "调皮", "困惑"
+    };
+    static xiaotai_view_item_t items[21];
+    static xiaotai_view_action_t actions[2];
+    static char text[160];
+    actions[0] = (xiaotai_view_action_t){.label = "返回", .role = XIAOTAI_ROLE_BACK, .intent = COMP_INTENT_NAV_BACK};
+    xiaotai_view_t view = {.display = st->cfg.display, .layer = XIAOTAI_LAYER_PAGE, .actions = actions, .action_count = 1};
+    if (st->menu == MENU_ABOUT) {
+        xiaotai_ui_ota_snapshot_t ota;
+        view.id = "about";
+        view.title = "关于与固件升级";
+        view.kind = XIAOTAI_VIEW_NOTICE;
+        view.text = "升级状态暂不可用";
+        if (companion_ota_read(&ota)) {
+            companion_ota_text(&ota, text, sizeof text);
+            view.text = text;
+            st->ota_revision = ota.revision;
+            if (st->ota_generation != ota.generation) {
+                st->ota_generation = ota.generation;
+                if (st->ota_ticket <= INT32_MAX) ++st->ota_ticket;
+            }
+            st->ota_action = companion_ota_action(&ota);
+            if (st->ota_action && st->ota_ticket <= INT32_MAX)
+                actions[view.action_count++] = (xiaotai_view_action_t){
+                    .label = companion_ota_label(st->ota_action), .intent = COMP_INTENT_UPGRADE,
+                    .role = XIAOTAI_ROLE_PRIMARY, .value = (int32_t)st->ota_ticket};
+        }
+    } else if (st->menu == MENU_FACES) {
+        view.id = "faces";
+        view.kind = XIAOTAI_VIEW_LIST;
+        view.title = "表情包";
+        view.flags = XIAOTAI_VIEW_GRID;
+        view.items = items;
+        view.item_count = sizeof names / sizeof *names;
+        for (size_t i = 0; i < view.item_count; ++i)
+            items[i] = (xiaotai_view_item_t){.label = names[i], .intent = COMP_INTENT_PREVIEW,
+                .value = (int32_t)i + 1, .state = i == st->snap.home_emotion_index ? XIAOTAI_STATE_CHECKED : 0};
+    } else {
+        view.id = "face.preview";
+        view.kind = XIAOTAI_VIEW_TALK;
+        view.title = names[st->face];
+        view.emotion = companion_emotion_name(st->face);
+        view.flags = XIAOTAI_VIEW_EMOTION_PREVIEW;
+        actions[view.action_count++] = (xiaotai_view_action_t){.label = "应用到首页", .intent = COMP_INTENT_APPLY,
+            .role = XIAOTAI_ROLE_PRIMARY, .value = st->face + 1};
+    }
+    companion_show_view(st, &view, XIAOTAI_COMPANION_GROUP_STARTUP_BIND);
+}

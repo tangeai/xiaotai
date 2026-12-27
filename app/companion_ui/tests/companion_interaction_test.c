@@ -29,6 +29,22 @@ xiaotai_err_t xiaotai_ui_post(const xiaotai_ui_request_t *req)
     return XIAOTAI_OK;
 }
 
+static uint8_t peer_dir;
+xiaotai_err_t fixture_device(uint64_t book, uint16_t i, xiaotai_ui_contact_t *out)
+{
+    assert(book == snap.contacts_generation && i < snap.device_count);
+    *out = (xiaotai_ui_contact_t){.name = "客厅", .video_dir = peer_dir};
+    return XIAOTAI_OK;
+}
+
+xiaotai_err_t fixture_wechat(uint64_t rev, uint16_t i, xiaotai_ui_wechat_contact_t *out)
+{
+    assert(rev == snap.wechat_contacts_revision && i < snap.wechat_count);
+    *out = (xiaotai_ui_wechat_contact_t){.name = "妈妈", .video_capable = 1,
+        .reserved = {[XIAOTAI_UI_WECHAT_VIDEO_DIR_INDEX] = peer_dir}};
+    return XIAOTAI_OK;
+}
+
 static void capture(const xiaotai_view_t *v, void *ctx)
 {
     (void)ctx;
@@ -147,6 +163,11 @@ static void verify(void *arg)
     main_key(1, XIAOTAI_UI_ANSWER);
     main_key(2, XIAOTAI_UI_REJECT);
     gesture(XIAOTAI_LIVE_KEY_CALL_PRESSED, XIAOTAI_LIVE_KEY_CALL_RELEASED, 2, 50, XIAOTAI_UI_REJECT);
+    snap.call.video = true;
+    snap.call.video_dir = XIAOTAI_UI_CALL_VIDEO_SENDONLY;
+    sync_page();
+    CHECK(strstr(payload, "接听后对方可见画面"));
+    snap.call.video_dir = XIAOTAI_UI_CALL_VIDEO_RECVONLY;
     snap.call.state = XIAOTAI_UI_CALL_TALKING;
     main_key(1, XIAOTAI_UI_HANGUP);
     snap.actions = BIT(XIAOTAI_UI_CALL_VIDEO_ROTATE) | BIT(XIAOTAI_UI_CALL_CAMERA_TOGGLE);
@@ -158,6 +179,7 @@ static void verify(void *arg)
     sync_page();
     CHECK(!action("companion.call.rotate"));
     snap.call_is_wechat = false;
+    snap.call.video_dir = XIAOTAI_UI_CALL_VIDEO_SENDONLY;
     snap.call_video_dir = XIAOTAI_UI_CALL_VIDEO_SENDONLY;
     snap.call.video = true;
     sync_page();
@@ -170,9 +192,22 @@ static void verify(void *arg)
     CHECK(!(page.flags & XIAOTAI_VIEW_VIDEO) && !action("companion.call.rotate"));
     const xiaotai_view_action_t *camera = action("companion.call.cam_toggle");
     CHECK(camera && !strcmp(camera->label, "摄像头已关"));
+    snap.call.video_dir = XIAOTAI_UI_CALL_VIDEO_RECVONLY;
     snap.call_video_dir = XIAOTAI_UI_CALL_VIDEO_RECVONLY;
     sync_page();
     CHECK(!strcmp(payload, "单向视频（仅看对方画面）") && (page.flags & XIAOTAI_VIEW_VIDEO));
+    CHECK(!action("companion.call.cam_toggle"));
+    snap.call.video_dir = XIAOTAI_UI_CALL_VIDEO_SENDRECV;
+    sync_page();
+    CHECK(strstr(page.title, "双向视频") && action("companion.call.cam_toggle"));
+    snap.actions = 0;
+    sync_page();
+    CHECK(!action("companion.call.cam_toggle") && strstr(page.title, "摄像头已关"));
+    snap.call.video_dir = 255;
+    snap.call_video_dir = XIAOTAI_UI_CALL_VIDEO_NONE;
+    snap.call_camera_off = false;
+    sync_page();
+    CHECK(!strcmp(page.title, "视频方向待确认") && !(page.flags & XIAOTAI_VIEW_VIDEO));
     const unsigned before_end = toasts;
     snap.call.state = XIAOTAI_UI_CALL_IDLE;
     snap.call.end_reason = XIAOTAI_UI_PEER_REJECT;
@@ -189,7 +224,89 @@ static void verify(void *arg)
     assert(xiaotai_companion_ui_navigate(XIAOTAI_COMPANION_PAGE_CONTACTS) == XIAOTAI_OK);
     sync_page();
     CHECK(posts == 1 && last.action == XIAOTAI_UI_CONTACTS_REFRESH);
+    assert(!xiaotai_companion_ui_navigate(XIAOTAI_COMPANION_PAGE_ROOM_MENU));
+    CHECK(page.item_count == 2 && !strcmp(page.items[0].label, "无密码创建") &&
+          !strcmp(page.items[1].label, "有密码创建") && action("companion.nav.room_invite") &&
+          !strcmp(action("companion.nav.room_invite")->label, "加入房间"));
     xiaotai_signal_give(&done);
+}
+
+static void fence(void *arg)
+{
+    (void)arg;
+    sync_page();
+    xiaotai_signal_give(&done);
+}
+
+static void operate(const char *intent, int value)
+{
+    if (intent) assert(!xiaotai_intent_post(intent, &(xiaotai_args_t){.value = value}));
+    assert(!xiaotai_run(fence, NULL));
+    assert(xiaotai_signal_take(&done, 5000));
+}
+
+static void verify_detail(bool wechat, uint8_t dir, bool audio, bool video, const char *label)
+{
+    const uint8_t voice = wechat ? XIAOTAI_UI_WECHAT_AUDIO_DIAL : XIAOTAI_UI_DIAL;
+    const uint8_t camera = wechat ? XIAOTAI_UI_WECHAT_VIDEO_DIAL : XIAOTAI_UI_VIDEO_DIAL;
+    peer_dir = dir;
+    snap.wechat_count = wechat;
+    snap.device_count = !wechat;
+    ++snap.contacts_generation;
+    ++snap.wechat_contacts_revision;
+    snap.actions = (audio ? BIT(voice) : 0) | (video ? BIT(camera) : 0);
+    operate("companion.nav.home", 0);
+    posts = 0;
+    operate("companion.call.quick", action("companion.call.quick")->value);
+    assert(!posts && !strcmp(page.id, "contact.detail"));
+    assert(page.item_count == (audio && label ? 2U : 1U));
+    if (!audio && !label) {
+        assert(!page.items[0].intent && (page.items[0].state & XIAOTAI_STATE_DISABLED));
+        assert(strstr(page.items[0].label, "不可呼叫"));
+        return;
+    }
+    if (audio) assert(!strcmp(page.items[0].label, "语音通话"));
+    int ticket = page.items[0].value;
+    if (label) assert(!strcmp(page.items[page.item_count - 1].label, label));
+    if (!audio) operate("companion.detail.audio", ticket);
+    if (!label) operate("companion.detail.video", ticket);
+    assert(!posts);
+    operate(label ? "companion.detail.video" : "companion.detail.audio", ticket);
+    assert(posts == 1 && last.action == (label ? camera : voice) && !last.value &&
+           last.generation == snap.contacts_generation);
+}
+
+static void verify_physical_call(void *arg)
+{
+    (void)arg;
+    snap.device_count = 1;
+    snap.wechat_count = 2;
+    ++snap.contacts_generation;
+    ++snap.wechat_contacts_revision;
+    peer_dir = XIAOTAI_UI_CALL_VIDEO_RECVONLY;
+    snap.actions = BIT(XIAOTAI_UI_WECHAT_VIDEO_DIAL) | BIT(XIAOTAI_UI_WECHAT_AUDIO_DIAL);
+    sync_page();
+    gesture(XIAOTAI_LIVE_KEY_CALL_PRESSED, XIAOTAI_LIVE_KEY_CALL_RELEASED, 1, 50, XIAOTAI_UI_WECHAT_VIDEO_DIAL);
+    CHECK(!last.value && last.generation == snap.contacts_generation);
+    ++snap.contacts_generation;
+    ++snap.wechat_contacts_revision;
+    peer_dir = XIAOTAI_UI_CALL_VIDEO_NONE;
+    sync_page();
+    gesture(XIAOTAI_LIVE_KEY_CALL_PRESSED, XIAOTAI_LIVE_KEY_CALL_RELEASED, 1, 50, XIAOTAI_UI_WECHAT_AUDIO_DIAL);
+    CHECK(!last.value && last.generation == snap.contacts_generation);
+    xiaotai_signal_give(&done);
+}
+
+static void verify_modes(void)
+{
+    for (int wx = 0; wx <= 1; ++wx) {
+        verify_detail(wx, 255, false, true, NULL);
+        verify_detail(wx, XIAOTAI_UI_CALL_VIDEO_NONE, true, true, NULL);
+        verify_detail(wx, XIAOTAI_UI_CALL_VIDEO_SENDRECV, true, false, NULL);
+        verify_detail(wx, XIAOTAI_UI_CALL_VIDEO_RECVONLY, false, true, "单向视频（仅看对方画面）");
+        verify_detail(wx, XIAOTAI_UI_CALL_VIDEO_SENDONLY, true, true, "单向视频（对方可见画面）");
+        verify_detail(wx, XIAOTAI_UI_CALL_VIDEO_SENDRECV, true, true, "双向视频");
+    }
 }
 
 int main(void)
@@ -202,6 +319,9 @@ int main(void)
         .applications = apps, .application_count = 1
     }) == XIAOTAI_OK);
     assert(xiaotai_run(verify, NULL) == XIAOTAI_OK);
+    assert(xiaotai_signal_take(&done, 5000));
+    verify_modes();
+    assert(!xiaotai_run(verify_physical_call, NULL));
     assert(xiaotai_signal_take(&done, 5000));
     xiaotai_framework_reset();
     xiaotai_signal_deinit(&done);

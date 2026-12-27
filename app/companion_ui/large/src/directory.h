@@ -7,6 +7,8 @@
  * both calls so a row cannot combine the new order with the previous name. */
 typedef struct {
     int index, wechat, online;
+    uint8_t video_dir;
+    bool offline;
     uint64_t token;
     char name[96];
 } AppUiContact;
@@ -27,11 +29,14 @@ static inline int read_contact(const AppUiSnapshot *s, unsigned row, AppUiContac
         if (xiaotai_ui_wechat_contact(s->live.wechat_contacts_revision,meta.index,&wx)) return -1;
         memcpy(item.name,wx.name,sizeof(wx.name));
         item.online=meta.online;
+        item.video_dir=wx.reserved[XIAOTAI_UI_WECHAT_VIDEO_DIR_INDEX];
     } else {
         xiaotai_ui_contact_t device;
         if (xiaotai_ui_contact(generation,meta.index,&device)) return -1;
         memcpy(item.name,device.name,sizeof(device.name));
         item.online=device.online;
+        item.offline=device.online_known && !device.online;
+        item.video_dir=device.video_dir;
     }
     if (meta.long_alias[0]) memcpy(item.name,meta.long_alias,sizeof(item.name));
     *out=item;

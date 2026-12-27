@@ -107,7 +107,8 @@ xiaotai_host_test(companion_interaction
     SOURCES companion_interaction_test.c ../src/companion_ui.c ../src/companion_actions.c
     LINK ${companion_e2e_links})
 target_compile_definitions(companion_interaction PRIVATE
-    xiaotai_ui_snapshot=fixture_snapshot xiaotai_ui_post=fixture_post)
+    xiaotai_ui_snapshot=fixture_snapshot xiaotai_ui_post=fixture_post
+    xiaotai_ui_contact=fixture_device xiaotai_ui_wechat_contact=fixture_wechat)
 
 if(TARGET lvgl::lvgl)
     xiaotai_host_test(companion_room_page

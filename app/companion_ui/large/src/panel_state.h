@@ -50,6 +50,7 @@ typedef struct {
     XtActionScope scope;
     char peer[96];
     int wechat, video;
+    uint8_t video_dir;
 } AppRinging;
 typedef struct {
     xiaotai_ui_snapshot_t live;
@@ -132,8 +133,6 @@ int panel_network_known(const char *ssid, AppWifiSecurity security);
  * -EAGAIN means busy, -ESTALE means select again. No cloud command is sent
  * directly. Standard calls, settings and rooms use xiaotai_ui_post. */
 int panel_decide_other_ring(const XtActionScope *shown, bool answer);
-/* -ENOENT: confirmed empty. -ENODATA: refresh only, no delayed dial. */
-int panel_quick_wechat(uint64_t contact_epoch);
 int panel_interrupt(const XtActionScope *shown);
 int panel_ai_camera(const XtActionScope *shown, bool active);
 /* Set an exact privacy state, as distinct from toggling a call control. */

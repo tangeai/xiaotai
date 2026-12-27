@@ -656,7 +656,7 @@ static void seed_bound_online_state(void)
         {.ref = {{1U, 1001U}}, .video_capable = true, .name = "妈妈",
          .peer_video = {XIAOTAI_CLOUD_SERVICE_CODEC_H264, XIAOTAI_CLOUD_SERVICE_CODEC_H264}},
         {.ref = {{1U, 1002U}}, .video_capable = true, .name = "爸爸",
-         .peer_video = {XIAOTAI_CLOUD_SERVICE_CODEC_H264, XIAOTAI_CLOUD_SERVICE_CODEC_H264}},
+         .peer_video = {.up_video = XIAOTAI_CLOUD_SERVICE_CODEC_H264}},
     };
     assert(xiaotai_live_set_wechat_entries(wx, 2U) == XIAOTAI_OK);
 
@@ -695,6 +695,14 @@ static void capture_target(const xiaotai_view_t *view, void *ctx)
 {
     (void)ctx;
     if (!(view->flags & XIAOTAI_VIEW_DISMISS) && view->id) {
+        if (!strcmp(view->id, "faces")) {
+            assert(view->item_count == 21);
+            for (size_t i = 0; i < 21; ++i) {
+                assert(!strcmp(view->items[i].intent, "companion.face.preview"));
+                assert(view->items[i].value == (int)i + 1);
+            }
+        }
+        if (!strcmp(view->id, "face.preview")) assert(!strcmp(view->emotion, "confused"));
         if (!strcmp(view->id, "settings")) {
             settings_fields = view->field_count;
             if (settings_fields == 1) assert(!strcmp(view->fields[0].label, "麦克风"));
@@ -862,6 +870,32 @@ static void test_settings_mask(void)
     stop_capture();
 }
 
+static void test_expression_preview(void)
+{
+    start_capture("companion.nav.faces");
+    found = false;
+    assert(!xiaotai_live_set_settings(&(xiaotai_ui_settings_view_t){
+        .supported_mask = 1U << XIAOTAI_UI_SETTING_HOME_EMOTION}));
+    assert(!xiaotai_intent_post("companion.nav.menu", NULL));
+    owner_settle();
+    assert(found);
+    assert(!xiaotai_intent_post("companion.nav.faces", NULL));
+    owner_settle();
+    assert(!strcmp(last_view_id, "faces"));
+    const uint8_t original = snapshot().home_emotion_index;
+    assert(original != 20);
+    for (int apply = 0; apply < 2; ++apply) {
+        assert(!xiaotai_intent_post("companion.face.preview", &(xiaotai_args_t){.value = 21}));
+        owner_settle();
+        assert(!strcmp(last_view_id, "face.preview") && snapshot().home_emotion_index == original);
+        assert(!xiaotai_intent_post(apply ? "companion.face.apply" : "companion.nav.back",
+                                    &(xiaotai_args_t){.value = 21}));
+        owner_settle();
+        assert(snapshot().home_emotion_index == (apply ? 20 : original));
+    }
+    stop_capture();
+}
+
 static void test_home_phone(void)
 {
     start_capture("companion.call.quick");
@@ -899,8 +933,11 @@ static void test_home_phone(void)
     found = false;
     assert(xiaotai_intent_post("companion.call.quick", &projected) == XIAOTAI_OK);
     owner_settle();
-    assert(found && !strcmp(last_title, "爸爸") && projected.value != stale.value);
-    assert(!strcmp(last_choice, "双向视频呼叫"));
+    xiaotai_ui_wechat_contact_t peer;
+    assert(!xiaotai_ui_wechat_contact(snapshot().wechat_contacts_revision, 0, &peer));
+    assert(found && peer.reserved[XIAOTAI_UI_WECHAT_VIDEO_DIR_INDEX] == XIAOTAI_UI_CALL_VIDEO_SENDRECV);
+    assert(!strcmp(last_title, "爸爸") && projected.value != stale.value);
+    assert(!strcmp(last_choice, "双向视频"));
     assert(xiaotai_intent_post("companion.detail.audio", &stale) == XIAOTAI_OK);
     assert(xiaotai_intent_post(target, NULL) == XIAOTAI_OK);
     owner_settle();
@@ -921,8 +958,11 @@ static void test_home_phone(void)
         found = false;
         assert(xiaotai_intent_post("companion.call.quick", &projected) == XIAOTAI_OK);
         owner_settle();
+        assert(!xiaotai_ui_wechat_contact(snapshot().wechat_contacts_revision, 0, &peer));
+        assert(found && peer.reserved[XIAOTAI_UI_WECHAT_VIDEO_DIR_INDEX] ==
+               (up_only ? XIAOTAI_UI_CALL_VIDEO_SENDONLY : XIAOTAI_UI_CALL_VIDEO_RECVONLY));
         assert(!strcmp(last_choice, up_only ? "单向视频（对方可见画面）" : "单向视频（仅看对方画面）"));
-        assert(found == up_only && !s_mock.voip_by_ref_calls);
+        assert(!s_mock.voip_by_ref_calls);
         stop_capture();
     }
     up_only = down_only = false;
@@ -975,7 +1015,14 @@ static void test_queued_call_inputs(void)
             owner_settle();
             assert(!s_mock.voip_by_ref_calls && !s_mock.device_calls && !s_mock.answers && !s_mock.rejects);
             assert(snapshot().call.state == (i < 2 ? XIAOTAI_UI_CALL_IDLE : XIAOTAI_UI_CALL_RINGING));
-            assert(xiaotai_intent_post(target, &current) == XIAOTAI_OK);
+            if (i < 2) { target = "companion.detail.audio"; found = false; }
+            assert(xiaotai_intent_post(intents[i], &current) == XIAOTAI_OK);
+            owner_settle();
+            if (i < 2) {
+                assert(found && !strcmp(last_view_id, "contact.detail"));
+                assert(!s_mock.voip_by_ref_calls && !s_mock.device_calls);
+                assert(xiaotai_intent_post(target, &projected) == XIAOTAI_OK);
+            }
             owner_settle();
             if (i == 0) assert(s_mock.voip_by_ref_calls == 1 && s_mock.last_wx_ref.opaque[1] == 1002);
             if (i == 1) assert(s_mock.device_calls == 1 && !strcmp(s_mock.device_peer, "dev-b"));
@@ -991,7 +1038,7 @@ static void test_queued_call_inputs(void)
 }
 
 /* Seed only the private counters on the owner instead of rendering billions
- * of frames. Drive the limit transitions via mode changes and new calls. */
+ * of frames. Drive the limit transitions via manual refreshes and new calls. */
 static void seed_dial_limit(void *arg)
 {
     (void)arg;
@@ -1029,7 +1076,7 @@ static void test_ticket_limits(void)
     assert(xiaotai_run(seed_dial_limit, NULL) == XIAOTAI_OK);
     assert(xiaotai_signal_take(&s_owner_done, 5000));
     for (unsigned step = 0; step < 3; ++step) {
-        assert(xiaotai_intent_post("companion.call.mode_toggle", NULL) == XIAOTAI_OK);
+        assert(xiaotai_intent_post("companion.contacts.refresh", NULL) == XIAOTAI_OK);
         owner_settle();
         assert(projected.value == (step == 0 ? INT32_MAX - 31 : 0));
         if (step == 0) previous = projected;
@@ -1258,12 +1305,23 @@ static void verify_7_page_groups_on_resolution(uint16_t width, uint16_t height,
     assert(cinfo.wechat_contacts_fetches == 1U);
 
     /* Dial 2nd WeChat contact (index=1 -> "爸爸", opaque ref {1, 1002}). */
-    if (use_panel) {
-        assert(xiaotai_intent_post("companion.call.mode_toggle", NULL) == XIAOTAI_OK);
-        owner_settle();
-        /* The mode change replaces row values. Fence the new input epoch
-         * before selecting a row, just as a user would see the new mode. */
-        sync_and_fence(&surf, lvgl_theme, "contacts");
+    assert(xiaotai_intent_post(XIAOTAI_INTENT_UI_NEXT, NULL) == XIAOTAI_OK);
+    fire_role(XIAOTAI_INTENT_UI_CONFIRM);
+    sync_and_fence(&surf, lvgl_theme, "contacts");
+    assert(!s_mock.voip_by_ref_calls);
+    if (lvgl_theme) {
+        xiaotai_ui_control_t buttons[24];
+        size_t count;
+        assert(!xiaotai_ui_controls(0, buttons, 24, &count, 5000));
+        unsigned modes = 0;
+        for (size_t i = 0; i < count && i < 24; ++i) {
+            if (!strcmp(buttons[i].intent, "companion.detail.video")) {
+                assert(!strcmp(buttons[i].text, "单向视频（仅看对方画面）"));
+                ++modes;
+            }
+            if (!strcmp(buttons[i].intent, "companion.detail.audio")) ++modes;
+        }
+        assert(modes == 2);
     }
     assert(xiaotai_intent_post(XIAOTAI_INTENT_UI_NEXT, NULL) == XIAOTAI_OK);
     fire_role(XIAOTAI_INTENT_UI_CONFIRM);
@@ -1271,7 +1329,7 @@ static void verify_7_page_groups_on_resolution(uint16_t width, uint16_t height,
     const xiaotai_cloud_service_voip_signal ans_sig = {
         .online_gen = 1U, .attempt = s_mock.wx_attempt,
         .kind = XIAOTAI_CLOUD_SERVICE_VOIP_ANSWERED, .ref = {{1U, 77U}}, .video = true,
-        .video_dir = XIAOTAI_CLOUD_SERVICE_VOIP_SENDRECV,
+        .video_dir = XIAOTAI_CLOUD_SERVICE_VOIP_RECVONLY,
         .peer_video = {XIAOTAI_CLOUD_SERVICE_CODEC_H264, XIAOTAI_CLOUD_SERVICE_CODEC_H264},
     };
     assert(xiaotai_run(voip_sig_job, (void *)&ans_sig) == XIAOTAI_OK);
@@ -1292,6 +1350,8 @@ static void verify_7_page_groups_on_resolution(uint16_t width, uint16_t height,
         xiaotai_ui_snapshot_t cs = {.version = XIAOTAI_UI_CONTRACT_VERSION, .size = sizeof(cs)};
         assert(xiaotai_ui_snapshot(&cs) == XIAOTAI_OK);
         assert(cs.call.state == XIAOTAI_UI_CALL_TALKING);
+        assert(cs.call.video_dir == XIAOTAI_UI_CALL_VIDEO_RECVONLY);
+        assert(cs.call_video_dir == XIAOTAI_UI_CALL_VIDEO_RECVONLY);
     }
     sync_and_fence(&surf, lvgl_theme, "call.active");
 
@@ -1325,7 +1385,8 @@ static void verify_7_page_groups_on_resolution(uint16_t width, uint16_t height,
         bool found_open = false;
         int16_t mic_x = -1, mic_y = -1;
         for (size_t i = 0U; i < cnt && i < 24U; ++i) {
-            if (no_video) assert(strcmp(ctls[i].intent, "companion.call.rotate") != 0);
+            assert(strcmp(ctls[i].intent, "companion.call.cam_toggle"));
+            assert(strcmp(ctls[i].intent, "companion.call.rotate"));
             if (strcmp(ctls[i].intent, "companion.call.mic_toggle") == 0) {
                 assert(strcmp(ctls[i].text, "麦克风已开") == 0);
                 found_open = true;
@@ -1370,6 +1431,24 @@ static void verify_7_page_groups_on_resolution(uint16_t width, uint16_t height,
     owner_settle();
     assert(s_mock.room_assign_calls > assign_before);
     sync_and_fence(&surf, lvgl_theme, "room.menu");
+    if (lvgl_theme) {
+        assert(!xiaotai_intent_post("companion.room.create_prot", NULL));
+        owner_settle();
+        sync_and_fence(&surf, true, "room.create");
+        assert(!s_mock.room_create_calls);
+        if (width > height) {
+            xiaotai_ui_control_t keys[24];
+            size_t count;
+            assert(!xiaotai_ui_controls(0, keys, 24, &count, 5000));
+            unsigned digits = 0;
+            for (size_t i = 0; i < count && i < 24; ++i)
+                if (!strcmp(keys[i].intent, "companion.room.key")) ++digits;
+            assert(digits >= 11);
+        }
+        assert(!xiaotai_intent_post("companion.nav.back", NULL));
+        owner_settle();
+        sync_and_fence(&surf, true, "room.menu");
+    }
     assert(xiaotai_intent_post("companion.room.create_open", NULL) == XIAOTAI_OK);
     owner_settle();
     assert(s_mock.room_create_calls == 1U && s_mock.last_room_pw[0] == '\0');
@@ -1599,6 +1678,7 @@ int main(void)
     test_binding_controls();
     test_settings_mask();
     test_home_phone();
+    test_expression_preview();
 #if defined(CONFIG_XIAOTAI_UI_LVGL) && CONFIG_XIAOTAI_UI_LVGL
     verify_7_page_groups_on_resolution(320U, 240U, XIAOTAI_UI_SURFACE_PIXEL_RGB565, "lcd320", true, true);
     verify_7_page_groups_on_resolution(800U, 480U, XIAOTAI_UI_SURFACE_PIXEL_RGB565, "lcd480", true, true);

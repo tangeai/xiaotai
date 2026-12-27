@@ -106,7 +106,8 @@ static void test_callbacks(xiaotai_live_display_t d, const xiaotai_live_video_so
     for (unsigned i = 0; i < 9; ++i) (void)pointer.read(pointer.ctx, &p);
     assert(!p.pressed);
     xiaotai_ui_snapshot_t snap = {.binding.state = XIAOTAI_UI_BOUND,
-        .call = {.state = XIAOTAI_UI_CALL_TALKING, .generation = 9, .video = 1}};
+        .call = {.state = XIAOTAI_UI_CALL_TALKING, .generation = 9, .video = 1},
+        .call_video_dir = XIAOTAI_UI_CALL_VIDEO_RECVONLY};
     companion_live_sync(&snap);
     snap.call_video_rotation = 1;
     companion_live_sync(&snap);
@@ -220,7 +221,8 @@ void xiaotai_app_start(const char *url, void (*boot)(void))
     assert(surface.width == PANEL_WIDTH && surface.height == PANEL_HEIGHT && pointer.read);
     assert(surface.pixel_format == XIAOTAI_UI_SURFACE_PIXEL_RGB565);
     xiaotai_ui_snapshot_t snap = {.binding.state = XIAOTAI_UI_BOUND,
-        .call = {.state = XIAOTAI_UI_CALL_TALKING, .generation = 9, .video = 1}};
+        .call = {.state = XIAOTAI_UI_CALL_TALKING, .generation = 9, .video = 1},
+        .call_video_dir = XIAOTAI_UI_CALL_VIDEO_RECVONLY};
     companion_live_sync(&snap);
     assert(video_sets == 1);
     video_sets = 0;

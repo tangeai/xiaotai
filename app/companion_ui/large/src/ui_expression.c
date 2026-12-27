@@ -190,7 +190,7 @@ void ui_expression_pause(bool paused)
     }
 }
 unsigned ui_expression_count(void)
-{ return (unsigned)(sizeof(s3_face_poses) / sizeof(s3_face_poses[0])); }
+{ return 21U; } /* listening and ambient are runtime states */
 const char *ui_expression_key_at(unsigned index)
 { return index < ui_expression_count() ? s3_face_poses[index].key : NULL; }
 const char *ui_expression_name_at(unsigned index)

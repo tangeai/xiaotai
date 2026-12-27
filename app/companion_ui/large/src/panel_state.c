@@ -157,7 +157,7 @@ static int project(AppUiSnapshot *out)
             if (i && err == XIAOTAI_ERR_NOT_FOUND) break;
             if (err) return panel_status(err);
             AppRinging *r = &out->ringing[i];
-            *r = (AppRinging){.scope = *scope, .wechat = wechat, .video = call.video};
+            *r = (AppRinging){.scope = *scope, .wechat = wechat, .video = call.video, .video_dir = call.video_dir};
             r->scope.generation = r->scope.media_generation = r->scope.ticket_generation = call.generation;
             r->scope.kind = wechat ? APP_UI_WECHAT : APP_UI_CALL;
             COPY(r->peer, call.peer);
@@ -210,21 +210,6 @@ xiaotai_err_t panel_room_member_meta(uint64_t revision, uint16_t index, AppUiMem
     if (index >= s.room_members) return XIAOTAI_ERR_NOT_FOUND;
     *out = (AppUiMemberMeta){.online = 1};
     return XIAOTAI_OK;
-}
-
-int panel_quick_wechat(uint64_t epoch)
-{
-    xiaotai_ui_snapshot_t s;
-    int rc = panel_peek(&s);
-    if (rc) return rc;
-    if (s.contacts_generation != epoch) return -ESTALE;
-    if (!s.online) return -ENETDOWN;
-    if (!s.contacts_generation) {
-        rc = panel_action(XIAOTAI_UI_CONTACTS_REFRESH, 0, 0);
-        return rc ? rc : -ENODATA;
-    }
-    if (!s.wechat_count) return -ENOENT;
-    return panel_action(XIAOTAI_UI_WECHAT_VIDEO_DIAL, s.contacts_generation, 0);
 }
 
 int panel_decide_other_ring(const XtActionScope *shown, bool answer)
