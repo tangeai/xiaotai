@@ -1564,6 +1564,9 @@ typedef struct {
     xiaotai_signal_t trigger_push;
     xiaotai_signal_t release_close;
     atomic_int pub_received;
+    atomic_int ping_received;
+    bool reply_ping;
+    bool publish_instead;
 } smp_broker_t;
 
 static void *smp_mqtt_broker_thread(void *arg)
@@ -1596,6 +1599,17 @@ static void *smp_mqtt_broker_thread(void *arg)
             const uint8_t ptype = (uint8_t)(h[0] >> 4);
             const size_t rlen = h[1];
             if (rlen > 0U && recv_exact_fd(cfd, body, rlen) != 0) break;
+            if (ptype == 12U) {
+                assert(h[0] == 0xC0U && rlen == 0U);
+                atomic_fetch_add(&b->ping_received, 1);
+                if (b->reply_ping) {
+                    const uint8_t resp[] = {0xD0U, 0x00U};
+                    assert(send_all_fd(cfd, resp, sizeof(resp)));
+                } else if (b->publish_instead) {
+                    const uint8_t pub[] = {0x30U, 0x04U, 0x00U, 0x01U, 't', 'x'};
+                    assert(send_all_fd(cfd, pub, sizeof(pub)));
+                }
+            }
             if (ptype == 3U) {
                 atomic_fetch_add(&b->pub_received, 1);
                 if (((h[0] >> 1) & 3U) == 1U) {
@@ -1632,6 +1646,67 @@ static void *smp_mqtt_broker_thread(void *arg)
     }
     close(cfd);
     return NULL;
+}
+
+/* #820: scale the 60 s keepalive and 30 s application heartbeat by 1/60.
+ * Keep TCP open across each probe until the client itself disconnects. */
+static void test_mqtt_keepalive(void)
+{
+    sock_fault_reset();
+    uint16_t port = 0U;
+    int lfd = make_listener(&port);
+    char uri[64];
+    snprintf(uri, sizeof(uri), "mqtt://127.0.0.1:%u", (unsigned)port);
+    smp_mqtt_obs_t obs = {0};
+    assert(xiaotai_signal_init(&obs.connected) == XIAOTAI_OK);
+    assert(xiaotai_signal_init(&obs.disconnected) == XIAOTAI_OK);
+    assert(xiaotai_signal_init(&obs.data_done) == XIAOTAI_OK);
+    assert(xiaotai_signal_init(&obs.error_ev) == XIAOTAI_OK);
+    assert(xiaotai_signal_init(&obs.wake) == XIAOTAI_OK);
+    const xiaotai_mqtt_config_t cfg = {
+        .uri = uri, .client_id = "xt_ping", .keepalive_s = 1U,
+        .handler = smp_mqtt_handler, .ctx = &obs,
+    };
+    xiaotai_mqtt_t *cli = NULL;
+    assert(xiaotai_mqtt_create(&cfg, &cli) == XIAOTAI_OK);
+    assert(xiaotai_mqtt_start(cli) == XIAOTAI_OK);
+
+    /* Silent broker, unrelated inbound traffic, then a healthy reconnect. */
+    for (int session = 0; session < 3; ++session) {
+        smp_broker_t broker = {
+            .lfd = lfd, .mode = SMP_BROKER_ACCEPT_PUBLISH,
+            .publish_instead = session == 1, .reply_ping = session == 2,
+        };
+        pthread_t tid;
+        assert(pthread_create(&tid, NULL, smp_mqtt_broker_thread, &broker) == 0);
+        assert(xiaotai_signal_take(&obs.connected, 2000U));
+        bool disconnected = false;
+        for (int tick = 0; tick < 5; ++tick) {
+            assert(xiaotai_mqtt_publish(cli, "hb", "x", 1U, 0U, XIAOTAI_MQTT_SEND_QUEUED, NULL) == XIAOTAI_OK);
+            if (xiaotai_signal_take(&obs.disconnected, 500U)) {
+                disconnected = true;
+                break;
+            }
+        }
+        assert(atomic_load(&broker.pub_received) >= 3);
+        if (broker.reply_ping) {
+            assert(!disconnected && atomic_load(&broker.ping_received) >= 2);
+            assert(atomic_load(&obs.connects) == 3 && atomic_load(&obs.disconnects) == 2);
+            assert(xiaotai_mqtt_stop(cli) == XIAOTAI_OK);
+        } else {
+            assert(atomic_load(&broker.ping_received) == 1);
+            assert(disconnected);
+            if (broker.publish_instead) assert(xiaotai_signal_take(&obs.data_done, 0U));
+        }
+        pthread_join(tid, NULL);
+    }
+    assert(xiaotai_mqtt_destroy(cli) == XIAOTAI_OK);
+    xiaotai_signal_deinit(&obs.wake);
+    xiaotai_signal_deinit(&obs.error_ev);
+    xiaotai_signal_deinit(&obs.data_done);
+    xiaotai_signal_deinit(&obs.disconnected);
+    xiaotai_signal_deinit(&obs.connected);
+    close(lfd);
 }
 
 static void test_mqtt_smp_errno_and_idle(void)
@@ -2520,6 +2595,7 @@ int main(void)
     test_mqtt();
     assert(atomic_load(&s_setfl_ok_calls) > mqtt_setfl_before);
     assert(atomic_load(&s_setfl_enosys_calls) == 0);
+    test_mqtt_keepalive();
     test_mqtt_smp_errno_and_idle();
     test_http_smp_errno();
     test_clock_service();

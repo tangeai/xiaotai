@@ -14,7 +14,7 @@
  *     re-queued with DUP=1 on reconnect (discarded on stop).
  *   - Unsupported QoS 2 is explicitly rejected outbound (XIAOTAI_ERR_NOT_SUPPORTED)
  *     and inbound (XIAOTAI_MQTT_ERROR_PROTOCOL + disconnect).
- *   - last_tx_us is accessed strictly under c->lock (no data race). */
+ *   - Only the owner task tracks keepalive deadlines and PINGRESP. */
 #include "xiaotai/port/mqtt.h"
 #include "bk_internal.h"
 #include "bk_sock_err.h"
@@ -82,7 +82,6 @@ struct xiaotai_mqtt {
     mqtt_outbox_item_t *inflight_tail;
     size_t outbox_bytes;
     size_t outbox_limit;
-    int64_t last_tx_us; /* Protected by c->lock */
     xiaotai_mqtt_stats_t stats;
 };
 
@@ -363,9 +362,6 @@ static int mqtt_write_raw_locked(xiaotai_mqtt_t *c, const uint8_t *buf, size_t l
         }
         sent += (size_t)n;
     }
-    bk_mqtt_lock(c);
-    c->last_tx_us = xiaotai_time_us();
-    bk_mqtt_unlock(c);
     return 0;
 }
 
@@ -845,8 +841,32 @@ static void emit_protocol_error(xiaotai_mqtt_t *c, int32_t mid)
     mqtt_dispatch_event(c, &ev);
 }
 
+/* Probe periodically even when application writes keep succeeding. The next
+ * probe deadline is also the response deadline for the outstanding request. */
+typedef struct {
+    int64_t deadline_us;
+    bool awaiting_response;
+} mqtt_keepalive_t;
+
+static bool mqtt_keepalive_tick(xiaotai_mqtt_t *c, mqtt_keepalive_t *ka, int64_t interval_us)
+{
+    if (xiaotai_time_us() < ka->deadline_us) return true;
+    if (ka->awaiting_response) return false;
+
+    static const uint8_t pingreq[] = {0xC0U, 0x00U};
+    bk_mqtt_io_lock(c);
+    const int rc = mqtt_write_raw_locked(c, pingreq, sizeof(pingreq), BK_MQTT_IO_TIMEOUT_MS);
+    bk_mqtt_io_unlock(c);
+    if (rc != 0) return false;
+    ka->deadline_us = xiaotai_time_us() + interval_us;
+    ka->awaiting_response = true;
+    return true;
+}
+
+enum { MQTT_RX_PINGRESP = 2 };
+
 /* Reads and dispatches one inbound MQTT 3.1.1 packet.
- * Returns: 1 = handled ok, 0 = no packet ready yet, -1 = transport/protocol disconnect. */
+ * Returns: MQTT_RX_PINGRESP = valid response, 1 = other packet, 0 = no packet ready yet, -1 = transport/protocol disconnect. */
 static int handle_inbound_packet(xiaotai_mqtt_t *c)
 {
     bk_mqtt_io_lock(c);
@@ -1086,7 +1106,7 @@ static int handle_inbound_packet(xiaotai_mqtt_t *c)
             emit_protocol_error(c, 0);
             return -1;
         }
-        return 1;
+        return MQTT_RX_PINGRESP;
     }
 
     bk_mqtt_io_unlock(c);
@@ -1097,6 +1117,8 @@ static int handle_inbound_packet(xiaotai_mqtt_t *c)
 static void mqtt_owner_task(void *arg)
 {
     xiaotai_mqtt_t *c = (xiaotai_mqtt_t *)arg;
+    const int64_t interval_us = (int64_t)c->cfg.value.keepalive_s * 1000000LL;
+    mqtt_keepalive_t ka = {0};
     bool dialed_once = false;
     uint32_t empty_read_streak = 0U;
 
@@ -1124,6 +1146,7 @@ static void mqtt_owner_task(void *arg)
             xiaotai_mqtt_error_t ekind = XIAOTAI_MQTT_ERROR_TRANSPORT;
             int32_t edetail = 0;
             if (dial_broker(c, &ekind, &edetail)) {
+                ka = (mqtt_keepalive_t){.deadline_us = xiaotai_time_us() + interval_us};
                 const xiaotai_mqtt_event_t ev = {.kind = XIAOTAI_MQTT_CONNECTED};
                 mqtt_dispatch_event(c, &ev);
             } else {
@@ -1143,7 +1166,7 @@ static void mqtt_owner_task(void *arg)
             continue;
         }
 
-        if (!drain_outbox_once(c)) {
+        if (!mqtt_keepalive_tick(c, &ka, interval_us) || !drain_outbox_once(c)) {
             close_socket(c);
             bk_mqtt_lock(c);
             ++c->stats.disconnects;
@@ -1151,27 +1174,6 @@ static void mqtt_owner_task(void *arg)
             const xiaotai_mqtt_event_t ev = {.kind = XIAOTAI_MQTT_DISCONNECTED};
             mqtt_dispatch_event(c, &ev);
             continue;
-        }
-
-        /* Keepalive PINGREQ when idle (read last_tx_us under c->lock). */
-        const uint16_t ka_s = c->cfg.value.keepalive_s ? c->cfg.value.keepalive_s : 60U;
-        bk_mqtt_lock(c);
-        const int64_t last_tx = c->last_tx_us;
-        bk_mqtt_unlock(c);
-        if (xiaotai_time_us() - last_tx >= (int64_t)ka_s * 1000000LL) {
-            static const uint8_t pingreq[2] = {0xC0U, 0x00U};
-            bk_mqtt_io_lock(c);
-            const int prc = mqtt_write_raw_locked(c, pingreq, sizeof(pingreq), BK_MQTT_IO_TIMEOUT_MS);
-            bk_mqtt_io_unlock(c);
-            if (prc != 0) {
-                close_socket(c);
-                bk_mqtt_lock(c);
-                ++c->stats.disconnects;
-                bk_mqtt_unlock(c);
-                const xiaotai_mqtt_event_t ev = {.kind = XIAOTAI_MQTT_DISCONNECTED};
-                mqtt_dispatch_event(c, &ev);
-                continue;
-            }
         }
 
         /* Only read when TLS already holds buffered decrypted bytes or select()
@@ -1220,6 +1222,9 @@ static void mqtt_owner_task(void *arg)
         }
 
         const int pkt_rc = handle_inbound_packet(c);
+        if (pkt_rc == MQTT_RX_PINGRESP && xiaotai_time_us() < ka.deadline_us) {
+            ka.awaiting_response = false;
+        }
         if (pkt_rc < 0) {
             empty_read_streak = 0U;
             close_socket(c);
