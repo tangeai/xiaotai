@@ -1,17 +1,5 @@
 [
   {
-    "id": "activity-mask",
-    "name": "旧 activity 资源掩码",
-    "layer": "framework",
-    "markers": {
-      "common/framework/src/framework.c": "activity_mask"
-    },
-    "introduced_for": "旧活动和独立租约需双向判冲突",
-    "owner_issue": 732,
-    "remove_when": "全部活动及清理回调迁至五类租约并通过冲突回放",
-    "status": "active"
-  },
-  {
     "id": "live-accel",
     "name": "装配头加速注册桥",
     "layer": "framework",
