@@ -13,4 +13,6 @@ typedef struct {
 } RecSpeechAudio;
 /* Parsing borrows PCM from the input WAV. */
 int rec_speech_wav_parse(const unsigned char *data,size_t bytes,RecSpeechAudio *out);
+/* Complete files only. Prompt output is resampled one block at a time. */
+int rec_prompt_wav_parse(const unsigned char *data,size_t bytes,RecSpeechAudio *out);
 size_t rec_speech_pcm(const RecSpeechAudio *audio,size_t first,int16_t *out,size_t capacity);

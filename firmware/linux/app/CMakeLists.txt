@@ -126,6 +126,8 @@ xt_module(xt_media core/media/sense/listener.c core/media/sense/speech.c core/me
     core/media/src/pipeline.c core/media/stream/video_io.c core/media/stream/prompt.c
     core/media/src/g711.c core/media/src/resample.c core/media/src/mjpeg.c
     core/media/stream/ingress.c core/media/stream/canvas.c core/media/stream/stream.c core/media/stream/pcm.c core/media/stream/h264.c)
+include("${XT_ROOT}/product/assets/audio/rings/embed.cmake")
+target_include_directories(xt_media PRIVATE "${xt_ring_dir}")
 target_include_directories(xt_media PUBLIC "${XT_ROOT}/common/framework/include" "${XT_ROOT}/core/media/include" PRIVATE "${DEPS}/include")
 target_sources(xt_media PRIVATE $<TARGET_OBJECTS:xt_analysis>)
 target_include_directories(xt_media PRIVATE "${DEPS}/include/opus" "${XT_ROOT}/platforms/common/include")
@@ -195,7 +197,8 @@ target_compile_options(${XT_LINUX_PROGRAM} PRIVATE -Wall -Wextra -Werror)
 target_include_directories(${XT_LINUX_PROGRAM} PRIVATE "${XT_ROOT}/port/include" "${XT_ROOT}/port/linux"
     "${XT_ROOT}/core/cloud/assembly" "${XT_ROOT}/net/linux" "${UI}/src")
 target_link_directories(${XT_LINUX_PROGRAM} PRIVATE "${DEPS}/lib" "${MEDIA}/lib")
-target_link_options(${XT_LINUX_PROGRAM} PRIVATE "-Wl,-rpath-link,${DEPS}/lib" "-Wl,-rpath-link,${MEDIA}/lib")
+target_link_options(${XT_LINUX_PROGRAM} PRIVATE "LINKER:-u,xiaotai_media_prompt_start"
+    "-Wl,-rpath-link,${DEPS}/lib" "-Wl,-rpath-link,${MEDIA}/lib")
 target_link_libraries(${XT_LINUX_PROGRAM} PRIVATE -Wl,--start-group
     xt_ui xt_core xt_media xt_common xt_hal xt_net xt_rtc xt_platform xt_device xt_fonts xt_lvgl
     "${TIRTC}/lib/libTiRTC.a" -Wl,--end-group

@@ -77,6 +77,7 @@ xiaotai_media_status_t xt_select_camera(media_session_t *s, const xiaotai_camera
 
 xiaotai_media_status_t media_audio_prepare(media_session_t *s)
 {
+    if (s->cfg.playback && xt_output_terminal()) return XIAOTAI_MEDIA_IO;
     xiaotai_media_status_t prev = xt_pending_close();
     if (prev) return prev;
     Stream *io = s->stream = xiaotai_mem_calloc(XIAOTAI_MEM_INTERNAL, 1, sizeof(*io));
@@ -242,7 +243,7 @@ xiaotai_media_status_t media_audio_start(media_session_t *s)
     }
     if (s->speaker) {
         const xiaotai_audio_output_t *p = s->speaker;
-        xiaotai_err_t rc = p->open(p->self);
+        xiaotai_err_t rc = xt_output_open(p);
         if (rc) return media_error(rc);
         s->speaker_open = true;
         unsigned volume = stream_gain(io);
@@ -299,7 +300,6 @@ void xt_stream_stop_locked(media_session_t *s)
     atomic_store(&io->draining, true);
     atomic_store(&io->round_ended, true);
     xiaotai_signal_give(&io->rx_work);
-    xt_mix_stop_locked(io);
     if (s->deadline > 0 && s->cfg.decode_audio && s->workers) {
         while (!s->io && !xt_drained(io)) {
             if (xiaotai_time_us() >= s->deadline) {

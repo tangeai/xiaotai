@@ -80,7 +80,11 @@ static xiaotai_err_t play(void *p, void *data, size_t n)
         xiaotai_signal_give(&entered);
         assert(xiaotai_signal_take(&resume, 3000));
     }
-    assert(((int16_t *)data)[0] > 0);
+    if (volume) {
+        assert(((int16_t *)data)[0] > 0);
+    } else {
+        for (size_t i = 0; i < n / 2; ++i) assert(!((int16_t *)data)[i]);
+    }
     return XIAOTAI_OK;
 }
 static const xiaotai_audio_input_t *input(void *p, size_t i)

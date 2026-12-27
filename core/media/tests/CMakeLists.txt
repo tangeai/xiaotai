@@ -176,3 +176,6 @@ xiaotai_host_test(core_media_device_playout SOURCES device_playout_test.c ${ab_s
 target_compile_definitions(core_media_device_playout PRIVATE XIAOTAI_MEDIA_REQUIRE_HAL=1 XIAOTAI_DEVICE_PLAYOUT=1)
 target_link_options(core_media_device_playout PRIVATE "LINKER:--wrap=xiaotai_mem_alloc"
                     "LINKER:--wrap=xiaotai_event_emit")
+
+xiaotai_host_test(core_media_prompt SOURCES prompt_test.c LINK xiaotai_media xiaotai_hal xiaotai_framework)
+target_link_options(core_media_prompt PRIVATE "LINKER:--wrap=xiaotai_event_emit")
