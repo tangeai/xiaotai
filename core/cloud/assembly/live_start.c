@@ -174,7 +174,9 @@ static uint64_t s_pending_drain_gen;
 static int64_t s_online_next_retry_us;
 static uint32_t s_online_retry_net_gen;
 static bool s_profile_dirty;
-static bool s_contacts_dirty;
+/* Protected by coord_lock. A sync acknowledges only requests seen before the fetch. */
+static uint32_t s_contacts_requested;
+static uint32_t s_contacts_completed;
 static uint32_t s_contacts_retry_count;
 static int64_t s_contacts_next_retry_us;
 static uint32_t s_contacts_retry_base_ms;
@@ -570,6 +572,7 @@ static xiaotai_err_t sync_contacts(xiaotai_cloud_service_session *session)
 {
     coord_lock();
     const uint64_t online = contacts_link_locked() ? s_online_gen : 0U;
+    const uint32_t requested = s_contacts_requested;
     const bool awaiting_snapshot = online && s_net_refresh_due_us;
     coord_unlock();
     /* Keep the book dirty. The owner wakes us after applying the real link state. */
@@ -622,7 +625,7 @@ static xiaotai_err_t sync_contacts(xiaotai_cloud_service_session *session)
         xiaotai_ui_snapshot_t snap = {.version = XIAOTAI_UI_CONTRACT_VERSION, .size = sizeof(snap)};
         (void)xiaotai_ui_snapshot(&snap);
         coord_lock();
-        s_contacts_dirty = false;
+        s_contacts_completed = requested;
         s_contacts_retry_count = 0U;
         s_contacts_next_retry_us = 0;
         coord_unlock();
@@ -641,7 +644,6 @@ static xiaotai_err_t sync_contacts(xiaotai_cloud_service_session *session)
     const uint32_t delay_ms = contacts_retry_delay_ms(cerr, attempt);
     const int64_t next_us = xiaotai_time_us() + (int64_t)delay_ms * 1000LL;
     coord_lock();
-    s_contacts_dirty = true;
     s_contacts_retry_count = next_attempt;
     s_contacts_next_retry_us = next_us;
     coord_unlock();
@@ -656,7 +658,7 @@ static xiaotai_err_t stop_cloud_online_session(xiaotai_cloud_service_session *se
     const bool was_active = s_online_active;
     s_online_gen = 0U;
     s_profile_dirty = false;
-    s_contacts_dirty = false;
+    s_contacts_completed = s_contacts_requested;
     s_contacts_retry_count = 0U;
     s_contacts_next_retry_us = 0;
     s_stats_log_dirty = false;
@@ -948,7 +950,7 @@ static xiaotai_err_t bring_cloud_online(xiaotai_cloud_service_session *session,
     s_pending_drain_gen = online_gen;
     s_pending_drain_ready = true;
     s_profile_dirty = false;
-    s_contacts_dirty = true;
+    ++s_contacts_requested;
     s_contacts_retry_count = 0U;
     s_contacts_next_retry_us = 0;
     s_stats_log_dirty = false;
@@ -989,7 +991,7 @@ static void live_online_worker(void *arg)
         const int64_t online_next_retry_us = s_online_next_retry_us;
         const uint32_t online_retry_net_gen = s_online_retry_net_gen;
         const bool profile_dirty = s_profile_dirty;
-        const bool contacts_dirty = s_contacts_dirty;
+        const bool contacts_dirty = s_contacts_requested != s_contacts_completed;
         const int64_t contacts_next_us = s_contacts_next_retry_us;
         const bool stats_log_dirty = s_stats_log_dirty;
         const bool bind_started = s_bind_started;
@@ -1250,7 +1252,7 @@ static void live_online_worker(void *arg)
             s_stats_log_dirty = false;
             if (gerr == XIAOTAI_OK && online_gen != 0U) {
                 s_online_gen = online_gen;
-                s_contacts_dirty = true;
+                ++s_contacts_requested;
                 s_contacts_retry_count = 0U;
                 s_contacts_next_retry_us = 0;
             }
@@ -1326,7 +1328,7 @@ static void stop_online_worker(void)
     s_online_next_retry_us = 0;
     s_online_retry_net_gen = 0U;
     s_profile_dirty = false;
-    s_contacts_dirty = false;
+    s_contacts_completed = s_contacts_requested;
     s_contacts_retry_count = 0U;
     s_contacts_next_retry_us = 0;
     s_stats_log_dirty = false;
@@ -1546,18 +1548,33 @@ static xiaotai_err_t live_bind_action_bridge(uint8_t action, uint64_t generation
     return xiaotai_live_binding_action(action, generation, from_external);
 }
 
-static xiaotai_err_t live_contacts_refresh_bridge(void *ctx)
+static xiaotai_err_t request_contacts_refresh(uint64_t generation)
 {
-    (void)ctx;
     coord_lock();
-    const bool active = s_online_active;
+    const bool active = contacts_link_locked() && (!generation || generation == s_online_gen);
     if (active) {
-        s_contacts_dirty = true;
+        ++s_contacts_requested;
         s_contacts_next_retry_us = 0;
     }
     coord_unlock();
     if (active) wake_worker();
     return active ? XIAOTAI_OK : XIAOTAI_ERR_INVALID_STATE;
+}
+
+static xiaotai_err_t live_contacts_refresh_bridge(void *ctx)
+{
+    (void)ctx;
+    return request_contacts_refresh(0U);
+}
+
+static void on_contacts_updated(const xiaotai_event_t *event, void *ctx)
+{
+    (void)ctx;
+    xiaotai_cloud_service_contacts_updated update;
+    if (!event || !event->data || event->size != sizeof update) return;
+    memcpy(&update, event->data, sizeof update);
+    if (update.online_generation && xiaotai_live_cloud_online())
+        (void)request_contacts_refresh(update.online_generation);
 }
 
 static xiaotai_err_t live_reprovision_bridge(void *ctx)
@@ -1997,6 +2014,7 @@ static xiaotai_err_t live_module_init(void)
         err = xiaotai_event_subscribe("net.live.reprovision.done", on_net_reprovision_done_event, NULL);
     }
     if (err == XIAOTAI_OK) err = xiaotai_event_subscribe("presence.changed", on_presence_changed_event, NULL);
+    if (!err) err = xiaotai_event_subscribe(XIAOTAI_EVENT_CLOUD_SERVICE_CONTACTS_UPDATED, on_contacts_updated, NULL);
     if (err == XIAOTAI_OK) err = xiaotai_event_subscribe("presence.heartbeat", on_presence_heartbeat_event, NULL);
     if (err == XIAOTAI_OK) {
         err = xiaotai_event_subscribe(XIAOTAI_EVENT_CLOUD_SERVICE_CALL_SIGNAL, on_call_signal_event, NULL);

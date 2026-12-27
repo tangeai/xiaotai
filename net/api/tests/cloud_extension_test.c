@@ -295,6 +295,8 @@ bool __wrap_xiaotai_signal_take(xiaotai_signal_t *signal, uint32_t ms)
 }
 static CS(voip_signal) wx;
 static CS(room_signal) room_event;
+static CS(contacts_updated) update;
+static atomic_uint updates;
 static atomic_uint wx_count, wx_emitted, room_count;
 static CS(call_signal) calls[12];
 static atomic_uint signals, commands, keys, sent, received;
@@ -328,6 +330,10 @@ static void extra_event(const xiaotai_event_t *e, void *ctx)
         for (size_t i = 0; i + 6 <= sizeof wx; i++)
             assert(memcmp((uint8_t *)&wx + i, "secret", 6));
         wx_count++;
+    } else if (!strcmp(e->name, XIAOTAI_EVENT_CLOUD_SERVICE_CONTACTS_UPDATED)) {
+        assert(e->size == sizeof update);
+        memcpy(&update, e->data, sizeof update);
+        updates++;
     } else if (!strcmp(e->name, XIAOTAI_EVENT_CLOUD_SERVICE_ROOM_SIGNAL)) {
         assert(e->size == sizeof room_event);
         memcpy(&room_event, e->data, sizeof room_event);
@@ -435,6 +441,7 @@ static xiaotai_err_t subscribe(void)
     assert(!xiaotai_event_subscribe(XIAOTAI_EVENT_CLOUD_SERVICE_RTC_SIGNAL, extra_event, NULL));
     assert(!xiaotai_event_subscribe(XIAOTAI_EVENT_CLOUD_SERVICE_RTC_COMMAND, extra_event, NULL));
     assert(!xiaotai_event_subscribe(XIAOTAI_EVENT_CLOUD_SERVICE_VOIP_SIGNAL, extra_event, NULL));
+    assert(!xiaotai_event_subscribe(XIAOTAI_EVENT_CLOUD_SERVICE_CONTACTS_UPDATED, extra_event, NULL));
     assert(!xiaotai_event_subscribe(XIAOTAI_EVENT_CLOUD_SERVICE_ROOM_SIGNAL, extra_event, NULL));
     assert(!xiaotai_event_subscribe(XIAOTAI_EVENT_CLOUD_SERVICE_CALL_SIGNAL, extra_event, NULL));
     return xiaotai_event_subscribe(XIAOTAI_EVENT_CLOUD_SERVICE_RTC, event, NULL);
@@ -1206,11 +1213,38 @@ static void message(xiaotai_mqtt_t *client, bool notify, const char *json)
                                       strlen(json), 1, 5, false, false, NULL, 0));
     assert(!xiaotai_mqtt_host_flush(client, 3000));
 }
+
+static void contact_notifications(xiaotai_mqtt_t *client, uint64_t generation)
+{
+    const char *brief = "{\"type\":\"callers_update\",\"channel\":\"wx\",\"payload\":{}}";
+    message(client, false, brief);
+    message(client, true, "[]");
+    message(client, true, "{\"type\":\"callers_update\"");
+    message(client, true, "{\"type\":\"callers_update_extra\",\"channel\":\"wx\"}");
+    message(client, true, "{\"type\":\"callers_update\",\"channel\":\"012345678901234567890123456789012\"}");
+    message(client, true, "{\"type\":\"callers_update\",\"channel\":42}");
+    message(client, true, "{\"type\":\"callers_update\",\"type\":\"unknown\"}");
+    message(client, true, brief);
+    wait_count(&updates, 1);
+    assert(update.online_generation == generation && update.scope == XIAOTAI_CLOUD_SERVICE_CONTACTS_WECHAT);
+    message(client, true, "{\"type\":\"callers_update\",\"channel\":\"device\",\"payload\":"
+                          "{\"action\":\"remark\",\"contact_type\":\"device\",\"peer_id\":\"peer\"}}");
+    wait_count(&updates, 2);
+    assert(update.online_generation == generation && update.scope == XIAOTAI_CLOUD_SERVICE_CONTACTS_DEVICE);
+    message(client, true, "{\"type\":\"callers_update\",\"payload\":{}}");
+    wait_count(&updates, 3);
+    assert(update.scope == XIAOTAI_CLOUD_SERVICE_CONTACTS_ALL);
+    message(client, true, "{\"type\":\"callers_update\",\"channel\":\"future\"}");
+    wait_count(&updates, 4);
+    assert(update.scope == XIAOTAI_CLOUD_SERVICE_CONTACTS_ALL);
+}
+
 static void signal_cases(Session *s, const CS(session_options) *opt, const CS(login_fields) *login, bool full)
 {
     uint64_t first, second;
     assert(!CS(online_generation)(s, &first) && first);
     xiaotai_mqtt_t *one = online_client;
+    contact_notifications(one, first);
     Session *other;
     assert(!CS(session_create)(opt, &other) && !CS(session_login)(other, login, 500));
     assert(!CS(online_start)(other, 500));
@@ -3419,6 +3453,9 @@ void cloud_extension_test(const char *only)
     /* Re-login invalidates previous opaque wechat_ref. */
     response = NULL;
     assert(!CS(online_stop)(s));
+    const char stopped_frame[] = "{\"type\":\"callers_update\"}";
+    assert(!cloud_signal(s, PRESENCE_NOTIFY, stopped_frame, sizeof stopped_frame - 1));
+    assert(updates == 4);
     assert(!CS(session_login)(s, &login, 500));
     assert(CS(voip_call_by_ref)(s, we1.ref, XIAOTAI_CLOUD_SERVICE_VOIP_AUDIO, 203) == XIAOTAI_ERR_INVALID_STATE);
     run_split_and_oom_cases(s);

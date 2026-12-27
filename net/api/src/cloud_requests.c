@@ -1439,6 +1439,16 @@ xiaotai_err_t cloud_signal(void *ctx, presence_source_t source, const char *data
     char type[32] = {0};
     if (!signal_field(&doc, 0, "type", type, sizeof type))
         return size > XIAOTAI_PRESENCE_FRAME_MAX ? XIAOTAI_ERR_NOT_FOUND : XIAOTAI_OK;
+    if (!strcmp(type, "callers_update")) {
+        if (source != PRESENCE_NOTIFY || !event.online_generation || !atomic_load(&s->receiving))
+            return XIAOTAI_OK;
+        xiaotai_cloud_service_contacts_updated update = {.online_generation = event.online_generation,
+                                                          .scope = CLOUD(CONTACTS_ALL)};
+        if (!strcmp(channel, "wx")) update.scope = CLOUD(CONTACTS_WECHAT);
+        if (!strcmp(channel, "device")) update.scope = CLOUD(CONTACTS_DEVICE);
+        return xiaotai_event_emit(XIAOTAI_EVENT_CLOUD_SERVICE_CONTACTS_UPDATED, NULL, &update, sizeof update)
+                   ? XIAOTAI_FAIL : XIAOTAI_OK;
+    }
     bool wx = wechat(channel) || wechat(nested);
     if (wx && source == PRESENCE_RETAINED_CMD)
         return XIAOTAI_OK;

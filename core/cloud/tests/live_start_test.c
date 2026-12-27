@@ -110,7 +110,7 @@ static atomic_bool g_link_down;
 static atomic_bool g_snapshot_busy, g_no_ipv4;
 static atomic_uint g_busy_reads, g_snapshot_reads;
 #ifdef LIVE_CONTACT_TEST
-enum { BOOK_NORMAL, BOOK_BEFORE, BOOK_AFTER, BOOK_REPLACED, BOOK_NETWORK, BOOK_COMPLETE, BOOK_REARM, BOOK_READ };
+enum { BOOK_NORMAL, BOOK_BEFORE, BOOK_AFTER, BOOK_REPLACED, BOOK_NETWORK, BOOK_COMPLETE, BOOK_REARM, BOOK_READ, BOOK_UPDATE };
 static atomic_int book_case;
 #endif
 static atomic_int g_fail_contacts_left;
@@ -566,7 +566,7 @@ xiaotai_err_t __wrap_xiaotai_cloud_service_online_start(xiaotai_cloud_service_se
 #ifdef LIVE_CONTACT_TEST
         /* Drain the initial presence update before arming the session, so
          * a second contacts request must come from the retry timer. */
-        if (book_case == BOOK_READ || g_snapshot_busy) {
+        if (book_case == BOOK_READ || book_case == BOOK_UPDATE || g_snapshot_busy) {
             assert(!xiaotai_run(owner_sync_barrier_cb, NULL));
             assert(xiaotai_signal_take(&g_sync_sig, 3000U));
         }
@@ -2254,13 +2254,14 @@ xiaotai_err_t __wrap_live_contacts_commit(uint64_t refresh, const xiaotai_cloud_
 {
     if (book_case == BOOK_BEFORE || book_case == BOOK_REPLACED || book_case == BOOK_NETWORK ||
         book_case == BOOK_REARM) pause_book();
+    if (book_case == BOOK_UPDATE && g_http_contacts == 2) pause_book();
     if (book_case == BOOK_READ && g_http_contacts == 2) {
         assert(wx_count == wx_size && entries);
         if (fault_index) assert(memcmp(&entries[0].ref, &old_first, sizeof old_first));
     }
     const xiaotai_err_t result = __real_live_contacts_commit(refresh, items, count, entries, wx_count);
     /* The single commit must already contain both lists before disconnect. */
-    if (book_case == BOOK_AFTER) pause_book();
+    if (book_case == BOOK_AFTER || (book_case == BOOK_UPDATE && g_http_contacts == 3)) pause_book();
     return result;
 }
 
@@ -2330,6 +2331,48 @@ static void start_book(int window)
     assert(!xiaotai_event_emit("net.live.mac", &up, mac, sizeof mac));
     assert(!xiaotai_event_emit("net.up", &up, NULL, 0U));
     assert(xiaotai_signal_take(&g_bus_entered, 5000U));
+}
+
+static void contacts_notice(uint64_t generation, size_t size)
+{
+    const xiaotai_cloud_service_contacts_updated notice = {.online_generation = generation};
+    assert(!xiaotai_event_emit(XIAOTAI_EVENT_CLOUD_SERVICE_CONTACTS_UPDATED, NULL, &notice, size));
+    assert(!xiaotai_run(owner_sync_barrier_cb, NULL));
+    assert(xiaotai_signal_take(&g_sync_sig, 3000U));
+}
+
+static void test_contacts_updated(void)
+{
+    start_book(BOOK_UPDATE);
+    const uint64_t gen = g_last_online_gen;
+    const size_t size = sizeof(xiaotai_cloud_service_contacts_updated);
+    assert(gen && g_http_contacts == 1);
+    xiaotai_signal_give(&g_bus_release);
+    assert(wait_snap(snap_resident_with_contacts, NULL, 3000U));
+    contacts_notice(gen + 1, size);
+    contacts_notice(gen, size - 1);
+    assert(!xiaotai_signal_take(&g_bus_entered, 100U));
+
+    contacts_notice(gen, size);
+    assert(xiaotai_signal_take(&g_bus_entered, 3000U));
+    assert(g_http_contacts == 2);
+    /* The second book has been fetched but not committed yet. */
+    contacts_notice(gen, size);
+    contacts_notice(gen, size);
+    xiaotai_signal_give(&g_bus_release);
+    assert(xiaotai_signal_take(&g_bus_entered, 3000U));
+    const xiaotai_ui_snapshot_t snap = book_snapshot();
+    assert(snap.device_count == 1 && snap.wechat_count == 1 && snap.wechat_contacts_revision == 3);
+    xiaotai_signal_give(&g_bus_release);
+    xiaotai_delay_ms(100);
+    assert(g_http_contacts == 3);
+    const xiaotai_args_t down = {.value = 0};
+    assert(!xiaotai_event_emit("presence.changed", &down, NULL, 0));
+    contacts_notice(gen, size);
+    xiaotai_delay_ms(100);
+    assert(!xiaotai_live_cloud_online() && g_http_contacts == 3);
+    reset_harness();
+    book_case = BOOK_NORMAL;
 }
 
 static void test_book_read(unsigned size, unsigned index, xiaotai_err_t error)
@@ -2480,6 +2523,7 @@ static void test_busy_net_snapshot(void)
 static void test_reg_contacts_retry_and_presence_reconnect_refetch(void)
 {
 #ifdef LIVE_CONTACT_TEST
+    test_contacts_updated();
     test_busy_net_snapshot();
 #endif
     reset_harness();
