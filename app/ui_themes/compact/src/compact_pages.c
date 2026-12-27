@@ -103,9 +103,9 @@ static void actions_update(cp_layer_t *l, const xiaotai_view_t *v)
         } else if (c->badge) {
             cp_round_set(c, a->label, glyph, tone, action_enabled(a));
         } else {
-            cp_button_set(c, where == SPOT_FOOTER ? a->label : NULL, glyph, tone, action_enabled(a));
-            if (where == SPOT_FOOTER && cp_some(a->label) && glyph && l->index == XIAOTAI_LAYER_OVERLAY)
-                cp_show(c->icon, false);   /* a dialog's buttons are words */
+            const char *label = where == SPOT_FOOTER ? a->label : NULL;
+            if (cp_some(label) && l->index == XIAOTAI_LAYER_OVERLAY) glyph = NULL; /* dialogs use words */
+            cp_button_set(c, label, glyph, tone, action_enabled(a));
         }
         cp_show(c->obj, !(a->state & XIAOTAI_STATE_HIDDEN));
     }

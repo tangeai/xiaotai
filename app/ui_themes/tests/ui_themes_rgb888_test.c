@@ -9,6 +9,7 @@
  * Also verifies thread-safe xiaotai_ui_host_preview() copy-out under
  * concurrent reader + renderer + display teardown/reset cycles (ASan/UBSan/LSan).
  */
+#include "lvgl.h"
 #include "xiaotai/framework.h"
 #include "xiaotai/port/clock.h"
 #include "xiaotai/port/mem.h"
@@ -33,6 +34,8 @@ typedef struct {
     xiaotai_ui_surface_pixel_format_t pixel_format;
     xiaotai_mutex_t lock;
     uint8_t *rgb888; /* packed width * height * 3 */
+    atomic_bool check_settings;
+    atomic_uint settings_seen;
     atomic_uint presents;
     atomic_uint out_of_bounds;
     atomic_uint total_pixels;
@@ -47,6 +50,51 @@ typedef struct {
     uint32_t fnv1a;
 } rgb888_metrics_t;
 
+static const xiaotai_view_action_t settings_actions[] = {
+    {.label = "重新配网", .icon = XIAOTAI_ICON_WIFI, .intent = "wifi.setup", .style = XIAOTAI_STYLE_DESTRUCTIVE},
+    {.label = "重置设备", .icon = XIAOTAI_ICON_REFRESH, .intent = "reset", .style = XIAOTAI_STYLE_DESTRUCTIVE},
+    {.label = "网络信息", .icon = XIAOTAI_ICON_WIFI, .intent = "network"},
+    {.label = "返回", .icon = XIAOTAI_ICON_BACK, .intent = "back", .role = XIAOTAI_ROLE_BACK},
+};
+
+/* Inspect live widgets on the rendering thread, after flex has placed them. */
+static unsigned check_settings_buttons(lv_obj_t *obj)
+{
+    if (lv_obj_has_flag(obj, LV_OBJ_FLAG_HIDDEN)) return 0;
+    unsigned seen = 0;
+    if (lv_obj_check_type(obj, &lv_label_class)) {
+        for (unsigned i = 0; i < 4; ++i) {
+            const char *text = lv_label_get_text(obj);
+            if (strcmp(text, settings_actions[i].label)) continue;
+            lv_obj_t *button = lv_obj_get_parent(obj);
+            lv_area_t content, label, bounds, screen;
+            lv_obj_get_coords(button, &bounds);
+            lv_obj_get_coords(lv_obj_get_screen(obj), &screen);
+            assert(bounds.x1 >= screen.x1 && bounds.x2 <= screen.x2);
+            assert(bounds.y1 >= screen.y1 && bounds.y2 <= screen.y2);
+            lv_obj_get_content_coords(button, &content);
+            lv_obj_get_coords(obj, &label);
+            lv_point_t size;
+            lv_text_get_size(&size, text, lv_obj_get_style_text_font(obj, 0),
+                             lv_obj_get_style_text_letter_space(obj, 0), 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+            assert(size.x <= lv_obj_get_content_width(button));
+            assert(size.x <= lv_obj_get_width(obj));
+            assert(label.x1 >= content.x1 && label.x2 <= content.x2);
+            assert(label.y1 >= content.y1 && label.y2 <= content.y2);
+            lv_obj_t *icon = lv_obj_get_child(button, 0);
+            if (icon != obj && !lv_obj_has_flag(icon, LV_OBJ_FLAG_HIDDEN)) {
+                lv_area_t glyph;
+                lv_obj_get_coords(icon, &glyph);
+                assert(glyph.x1 >= content.x1 && glyph.x2 < label.x1);
+            }
+            seen |= 1U << i;
+        }
+    }
+    for (uint32_t i = 0; i < lv_obj_get_child_count(obj); ++i)
+        seen |= check_settings_buttons(lv_obj_get_child(obj, i));
+    return seen;
+}
+
 static int surf_present(void *ctx, const xiaotai_ui_surface_rect_t *rect,
                         const xiaotai_ui_surface_buffer_t *src)
 {
@@ -57,6 +105,9 @@ static int surf_present(void *ctx, const xiaotai_ui_surface_rect_t *rect,
         atomic_fetch_add(&s->out_of_bounds, 1U);
         return XIAOTAI_UI_SURFACE_ERR_INVALID_ARG;
     }
+
+    if (atomic_load(&s->check_settings))
+        atomic_store(&s->settings_seen, check_settings_buttons(lv_screen_active()));
 
     (void)xiaotai_mutex_lock(&s->lock, XIAOTAI_WAIT_FOREVER);
     if (s->pixel_format == XIAOTAI_UI_SURFACE_PIXEL_RGB565) {
@@ -280,6 +331,20 @@ static void verify_resolution(uint16_t width, uint16_t height,
          .text = "无线网络已连接，当前信号良好。", .status = "192.168.1.10"},
     };
 
+    if (width == 368 && height == 448) {
+        atomic_store(&surf.check_settings, true);
+        for (unsigned first = 0; first < 3; ++first) {
+            const xiaotai_view_t settings = {
+                .kind = XIAOTAI_VIEW_FORM, .id = "settings", .title = "系统设置",
+                .actions = settings_actions + first, .action_count = 4 - first,
+                .fields = fields, .field_count = 2,
+            };
+            show_and_settle(&surf, &settings, true);
+            assert(atomic_load(&surf.settings_seen) == (0xfU & (0xfU << first)));
+        }
+        atomic_store(&surf.check_settings, false);
+    }
+
     const size_t total = (size_t)width * height;
     /* Sparse text-only notice views on 800x480 (384,000 px) draw ~2,500-4,000
      * ink pixels (~0.7-1.0% of canvas); verify non-trivial ink on every panel. */
@@ -464,6 +529,7 @@ int main(void)
 
     verify_resolution(320, 240, XIAOTAI_UI_SURFACE_PIXEL_RGB565, XIAOTAI_THEME_LCD320_NAME, true);
     verify_resolution(800, 480, XIAOTAI_UI_SURFACE_PIXEL_RGB565, XIAOTAI_THEME_LCD480_NAME, true);
+    verify_resolution(368, 448, XIAOTAI_UI_SURFACE_PIXEL_RGB565, XIAOTAI_THEME_COMPACT_NAME, true);
     verify_resolution(360, 360, XIAOTAI_UI_SURFACE_PIXEL_RGB565, XIAOTAI_THEME_COMPACT_NAME, true);
     verify_resolution(128, 64, XIAOTAI_UI_SURFACE_PIXEL_MONO1_VLSB, XIAOTAI_THEME_MONO128_NAME, false);
     test_host_preview_concurrent_lifecycle();
