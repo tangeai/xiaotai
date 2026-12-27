@@ -799,14 +799,9 @@ static void call_info_worker(const live_ai_io_op_t *op)
     g_live.info_online_gen = op->online_gen;
     g_live.info_err = g_live.cloud_session == op->cs ? err : XIAOTAI_ERR_INVALID_STATE;
     g_live.info_ref = acc.ref;
+    const int64_t deadline = g_live.answer_deadline_us;
     live_lock_release();
-    while (xiaotai_framework_active() && xiaotai_run(call_info_done, NULL) != XIAOTAI_OK) {
-        live_lock_acquire();
-        const bool retry = info_current_locked(op) && !live_sess_deadline_expired(g_live.answer_deadline_us);
-        live_lock_release();
-        if (!retry) break;
-        xiaotai_delay_ms(5U);
-    }
+    (void)live_sess_post_until(call_info_done, NULL, deadline);
 }
 
 static void enter_call_connecting_owner(uint64_t gen)

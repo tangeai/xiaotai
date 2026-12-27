@@ -70,10 +70,16 @@ xiaotai_err_t __wrap_xiaotai_task_create(const xiaotai_task_config_t *cfg, xiaot
 }
 
 static atomic_uint s_delay_worker_run_ms;
+static _Thread_local unsigned refuse_posts, post_attempts;
 
 xiaotai_err_t __real_xiaotai_run(void (*fn)(void *), void *ctx);
 xiaotai_err_t __wrap_xiaotai_run(void (*fn)(void *), void *ctx)
 {
+    if (refuse_posts) {
+        --refuse_posts;
+        ++post_attempts;
+        return XIAOTAI_ERR_NO_MEM;
+    }
     if (atomic_load(&s_fail_worker_run) && !xiaotai_on_owner() &&
         !pthread_equal(pthread_self(), s_test_main_tid) && fn != on_settled) {
         return XIAOTAI_ERR_BUSY;
@@ -6297,6 +6303,23 @@ static void test_rel_a_closed_preempt_replay_busy(void)
     puts("  [pass] rel_a_closed_preempt_replay_busy");
 }
 
+static void test_owner_post_deadline(void)
+{
+    boot_env(500, 500);
+    settle();
+    refuse_posts = 1000;
+    post_attempts = 0;
+    const int64_t start = xiaotai_time_us();
+    assert(live_sess_post_until(on_settled, NULL, start + 90000) == XIAOTAI_ERR_TIMEOUT);
+    const int64_t elapsed = xiaotai_time_us() - start;
+    assert(elapsed >= 90000 && elapsed < 1000000);
+    assert(post_attempts && post_attempts < 12);
+    assert(!xiaotai_signal_take(&s_settled, 0));
+    refuse_posts = 1;
+    assert(!live_sess_post_until(on_settled, NULL, xiaotai_time_us() + 500000));
+    assert(xiaotai_signal_take(&s_settled, 1000));
+}
+
 static void test_rel_b_view_io_done_queue_full_delivery(void)
 {
     /* Even when xiaotai_run from ai_io_worker fails continuously (queue saturated),
@@ -10741,6 +10764,7 @@ int main(int argc, char **argv)
     if (!only || !strcmp(only, "p0_hangup")) test_p0_answer_preempt_view_busy_hangup();
     if (!only || !strcmp(only, "end_side")) test_call_end_names_the_side();
     if (!only || !strcmp(only, "rel_a")) test_rel_a_closed_preempt_replay_busy();
+    if (!only || !strcmp(only, "rel_b")) test_owner_post_deadline();
     if (!only || !strcmp(only, "rel_b")) test_rel_b_view_io_done_queue_full_delivery();
     if (!only || !strcmp(only, "call_length")) test_call_length_after_hangup();
     if (!only || !strcmp(only, "failed_dial")) test_failed_dial_target();

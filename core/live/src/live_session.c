@@ -25,18 +25,48 @@ live_sess_rt_t *live_sess_rt(void)
     return &s_sess;
 }
 
-static xiaotai_signal_t s_ai_io_idle_sig;
-static atomic_bool s_ai_io_sig_ready;
+static xiaotai_signal_t s_live_progress;
+static atomic_bool s_progress_ready;
 
-static void ensure_ai_io_sig(void)
+static void ensure_progress_signal(void)
 {
     static atomic_flag initializing = ATOMIC_FLAG_INIT;
-    if (!atomic_load(&s_ai_io_sig_ready) && !atomic_flag_test_and_set(&initializing)) {
-        if (xiaotai_signal_init(&s_ai_io_idle_sig) == XIAOTAI_OK) {
-            atomic_store(&s_ai_io_sig_ready, true);
+    if (!atomic_load(&s_progress_ready) && !atomic_flag_test_and_set(&initializing)) {
+        if (xiaotai_signal_init(&s_live_progress) == XIAOTAI_OK) {
+            atomic_store(&s_progress_ready, true);
         } else {
             atomic_flag_clear(&initializing);
         }
+    }
+}
+
+/* Wake workers on owner progress, wire completion or shutdown. Signals
+ * coalesce, so callers recheck their predicate and the original deadline.
+ * Unrelated framework jobs and external cloud clients have no live callback. */
+void live_sess_notify_progress(void)
+{
+    if (atomic_load(&s_progress_ready)) xiaotai_signal_give(&s_live_progress);
+}
+
+bool live_sess_wait_progress(int64_t deadline_us, uint32_t max_ms)
+{
+    ensure_progress_signal();
+    const int64_t left = deadline_us - xiaotai_time_us();
+    if (left <= 0 || !atomic_load(&s_progress_ready)) return false;
+    const int64_t ms = (left + 999) / 1000;
+    (void)xiaotai_signal_take(&s_live_progress, ms < max_ms ? (uint32_t)ms : max_ms);
+    return xiaotai_time_us() < deadline_us;
+}
+
+/* Only background workers and shutdown may wait for queue capacity. */
+xiaotai_err_t live_sess_post_until(void (*fn)(void *), void *ctx, int64_t deadline_us)
+{
+    uint32_t backoff = 10U;
+    for (;;) {
+        const xiaotai_err_t err = xiaotai_run(fn, ctx);
+        if (err != XIAOTAI_ERR_NO_MEM || xiaotai_on_owner()) return err;
+        if (!live_sess_wait_progress(deadline_us, backoff)) return XIAOTAI_ERR_TIMEOUT;
+        if (backoff < 80U) backoff *= 2U;
     }
 }
 
@@ -80,7 +110,7 @@ void live_session_reset_timers_locked(void)
 
 xiaotai_err_t xiaotai_live_wait_workers_idle(uint32_t timeout_ms)
 {
-    ensure_ai_io_sig();
+    ensure_progress_signal();
     const int64_t deadline = xiaotai_time_us() + (int64_t)timeout_ms * 1000LL;
     for (;;) {
         live_lock_acquire();
@@ -92,20 +122,14 @@ xiaotai_err_t xiaotai_live_wait_workers_idle(uint32_t timeout_ms)
 #else
         if (!running) return XIAOTAI_OK;
 #endif
-        const int64_t now = xiaotai_time_us();
-        if (timeout_ms == 0U || now >= deadline) return XIAOTAI_ERR_BUSY;
-        const int64_t rem_ms = (deadline - now + 999LL) / 1000LL;
-        const uint32_t step = rem_ms > 50LL ? 50U : (uint32_t)rem_ms;
-        if (atomic_load(&s_ai_io_sig_ready)) {
-            (void)xiaotai_signal_take(&s_ai_io_idle_sig, step);
-        } else {
-            xiaotai_delay_ms(step);
-        }
+        if (!timeout_ms || xiaotai_time_us() >= deadline) return XIAOTAI_ERR_BUSY;
+        if (!live_sess_wait_progress(deadline, 50U) && !atomic_load(&s_progress_ready))
+            return XIAOTAI_ERR_BUSY;
     }
 }
 
-static void drain_view_for_reset(void);
-static void drain_pending_cloud_for_reset(void);
+static bool drain_view_for_reset(void);
+static bool drain_pending_cloud_for_reset(void);
 static void on_rtc_drain_retry_timeout(void *ctx);
 
 void xiaotai_live_reset(void)
@@ -120,7 +144,11 @@ void xiaotai_live_reset(void)
         return;
     }
     live_lock_release();
-    live_session_prepare_reset();
+    live_sess_notify_progress();
+    if (!live_session_prepare_reset()) {
+        XIAOTAI_LOGW(LIVE_TAG, "reset timed out, retaining sealed session");
+        return;
+    }
     live_lock_acquire();
     live_session_reset_timers_locked();
     xiaotai_mem_free(g_live.members);
@@ -132,6 +160,7 @@ void xiaotai_live_reset(void)
 
 void live_sess_leave_view_locked(void)
 {
+    if (g_sess.view_depth == 1U) live_sess_notify_progress();
     if (--g_sess.view_depth == g_sess.wire_depth && g_sess.deferred_reset && xiaotai_on_owner()) {
         g_sess.deferred_reset = false;
         live_lock_release();
@@ -171,7 +200,7 @@ static void free_ai_io(live_ai_io_op_t *op)
     xiaotai_mem_free(op);
 }
 
-void live_session_prepare_reset(void)
+bool live_session_prepare_reset(void)
 {
 #if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
     live_local_sound_pause();
@@ -213,15 +242,14 @@ void live_session_prepare_reset(void)
     g_live.ai_io_count = 0U;
     live_lock_release();
     for (size_t i = 0U; i < count; ++i) free_ai_io(pending[i]);
-    drain_view_for_reset();
+    if (!drain_view_for_reset()) return false;
     /* Never wipe g_live or drain cloud while an in-flight async worker holds
      * BUSINESS or references g_live/cloud_session. */
-    while (xiaotai_live_wait_workers_idle(200U) != XIAOTAI_OK) {
-    }
+    if (xiaotai_live_wait_workers_idle(20000U) != XIAOTAI_OK) return false;
 #if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
     live_watch_quiesced();
 #endif
-    drain_pending_cloud_for_reset();
+    return drain_pending_cloud_for_reset();
 }
 
 /* ------------------------------------------- shared media / pump / RTC */
@@ -314,7 +342,7 @@ static bool has_pending_drain_locked(void)
 {
     return g_live.draining_rtc_gen != 0U || live_sess_has_waiting_locked() || live_sess_has_pending_room_drain_locked() || live_sess_has_busy_step_locked() ||
            live_sess_has_pending_view_io_locked() ||
-           g_live.ai_handoff_pending || g_live.ai_handoff_done_pending ||
+           g_live.ai_fail_pending || g_live.ai_handoff_pending || g_live.ai_handoff_done_pending ||
            g_live.ai_handoff_target_inflight || g_live.ai_handoff_target_done_pending ||
            g_live.voip_access_retry_pending || g_live.answer_wait_lease_retry ||
            g_live.view_passive_reconcile_needed ||
@@ -388,17 +416,11 @@ void live_sess_request_drain_retry(void)
         live_sess_arm_drain_retry_owner();
         return;
     }
-    const int64_t deadline = xiaotai_time_us() + 500000LL;
-    for (;;) {
-        if (xiaotai_run(owner_arm_rtc_drain_job, NULL) == XIAOTAI_OK) return;
-        live_lock_acquire();
-        const bool still_needed = !g_live.ai_io_stopping &&
-                                  has_pending_drain_locked() &&
-                                  g_live.drain_timer_id == 0U;
-        live_lock_release();
-        if (!still_needed || !xiaotai_framework_active() || xiaotai_time_us() >= deadline) return;
-        xiaotai_delay_ms(5U);
-    }
+    live_lock_acquire();
+    const bool need_arm = !g_live.ai_io_stopping && has_pending_drain_locked() && !g_live.drain_timer_id;
+    live_lock_release();
+    if (need_arm)
+        (void)live_sess_post_until(owner_arm_rtc_drain_job, NULL, xiaotai_time_us() + 500000LL);
 }
 
 void live_sess_request_rtc_drain_retry(uint64_t rtc_gen)
@@ -1145,39 +1167,40 @@ static void close_view_for_reset(void *ctx)
     live_lock_release();
 }
 
-static void drain_view_for_reset(void)
+static bool drain_view_for_reset(void)
 {
+    const int64_t deadline = xiaotai_time_us() + 20000000LL;
     bool queued = false;
-    for (;;) {
+    do {
         live_lock_acquire();
         const bool busy = g_sess.view_depth != 0U;
         const bool open = live_sess_session_open_locked();
         live_lock_release();
-        if (!busy && !open) break;
+        if (!busy && !open) return true;
         if (!busy && (xiaotai_on_owner() || !xiaotai_framework_active())) {
             close_view_for_reset(NULL);
-        } else if (!busy && !queued && xiaotai_run(close_view_for_reset, NULL) == XIAOTAI_OK) {
-            queued = true;
-        } else {
-            xiaotai_delay_ms(1U);
+        } else if (!busy && !queued) {
+            queued = live_sess_post_until(close_view_for_reset, NULL, deadline) == XIAOTAI_OK;
         }
-    }
+    } while (live_sess_wait_progress(deadline, 50U));
+    return false;
 }
 
-static void drain_pending_cloud_for_reset(void)
+static bool drain_pending_cloud_for_reset(void)
 {
     /* Reset disabled the retry timer and waited for owner callbacks and
      * workers to exit. Complete any outstanding room cleanup (LEFT/leave)
      * and RTC drain before the session handle disappears. */
-    for (;;) {
+    const int64_t deadline = xiaotai_time_us() + 20000000LL;
+    do {
         const bool reject_busy = live_sess_flush_voip_rejections();
         const xiaotai_err_t cancel_err = live_sess_flush_voip_cancel();
         const xiaotai_err_t room_err = live_sess_flush_pending_room_drain();
         const xiaotai_err_t rtc_err = live_sess_recheck_draining_rtc_owner();
         if (!reject_busy && cancel_err != XIAOTAI_ERR_BUSY && room_err != XIAOTAI_ERR_BUSY &&
-            rtc_err != XIAOTAI_ERR_BUSY) break;
-        xiaotai_delay_ms(5U);
-    }
+            rtc_err != XIAOTAI_ERR_BUSY) return true;
+    } while (live_sess_wait_progress(deadline, 20U));
+    return false;
 }
 
 /* Unified XIAOTAI_EVENT_LEASE_CHANGED handler on the framework owner task. */
@@ -1506,12 +1529,11 @@ void live_sess_drain_cancelled_rtc_worker(xiaotai_cloud_service_session *cs, con
             timer_requested = true;
             live_sess_request_rtc_drain_retry(rtc_gen);
         }
-        if (xiaotai_time_us() >= deadline) {
+        if (!live_sess_wait_progress(deadline, 20U)) {
             /* Re-verify owner drain timer is armed before exiting worker. */
             live_sess_request_rtc_drain_retry(rtc_gen);
             return;
         }
-        xiaotai_delay_ms(10U);
     }
 }
 
@@ -1615,16 +1637,14 @@ static void ai_io_worker(void *arg)
         }
         xiaotai_live_wipe(&op, sizeof op);
     }
-    if (atomic_load(&s_ai_io_sig_ready)) {
-        xiaotai_signal_give(&s_ai_io_idle_sig);
-    }
+    live_sess_notify_progress();
     xiaotai_task_exit();
 }
 
 xiaotai_err_t live_sess_enqueue_ai_io(const live_ai_io_op_t *op)
 {
     if (!op) return XIAOTAI_ERR_INVALID_ARG;
-    ensure_ai_io_sig();
+    ensure_progress_signal();
 
     live_lock_acquire();
     if (g_live.ai_io_stopping) {
@@ -1689,9 +1709,7 @@ xiaotai_err_t live_sess_enqueue_ai_io(const live_ai_io_op_t *op)
     live_lock_acquire();
     g_live.ai_io_starting = false;
     live_lock_release();
-    if (err != XIAOTAI_OK && atomic_load(&s_ai_io_sig_ready)) {
-        xiaotai_signal_give(&s_ai_io_idle_sig);
-    }
+    if (err != XIAOTAI_OK) live_sess_notify_progress();
     return err;
 }
 

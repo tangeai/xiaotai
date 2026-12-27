@@ -50,7 +50,7 @@ target_link_options(framework_owner_publication PRIVATE "LINKER:--wrap=xiaotai_t
     "LINKER:--wrap=xiaotai_signal_deinit")
 xiaotai_host_test(framework_tagged_queue SOURCES queue_tagged_test.c INCLUDE ../src LINK xiaotai_framework)
 target_link_options(framework_tagged_queue PRIVATE "LINKER:--wrap=xiaotai_queue_init"
-    "LINKER:--wrap=xiaotai_queue_send")
+    "LINKER:--wrap=xiaotai_queue_send" "LINKER:--wrap=xiaotai_delay_ms")
 xiaotai_host_test(framework_terminal_reserve SOURCES terminal_reserve_test.c LINK xiaotai_framework)
 target_link_options(framework_terminal_reserve PRIVATE "LINKER:--wrap=xiaotai_queue_send")
 xiaotai_host_test(framework_resource_lease SOURCES resource_lease_test.c LINK xiaotai_framework)

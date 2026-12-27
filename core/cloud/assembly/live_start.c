@@ -677,7 +677,14 @@ static xiaotai_err_t stop_cloud_online_session(xiaotai_cloud_service_session *se
     /* Online worker only, outside the owner and coordinator locks. The
      * request can still be between admission and recognition_open. */
     live_local_sound_pause();
-    while (!live_local_sound_idle()) xiaotai_delay_ms(2);
+    /* The worker already schedules stop retries on BUSY. Keep ownership
+     * until recognition has released the session, including shutdown. */
+    if (!live_local_sound_idle()) {
+        coord_lock();
+        s_online_stop_pending = true;
+        coord_unlock();
+        return XIAOTAI_ERR_BUSY;
+    }
 #endif
 
     xiaotai_err_t err = XIAOTAI_OK;
@@ -1877,10 +1884,9 @@ static xiaotai_err_t live_start_cleanup_session(void)
     live_local_sound_pause();
 #endif
     /* No worker may retain a borrowed session during destruction. */
-    while (xiaotai_live_binding_wait_workers_idle(200U) != XIAOTAI_OK) {
-    }
-    while (xiaotai_live_wait_workers_idle(200U) != XIAOTAI_OK) {
-    }
+    if (xiaotai_live_binding_wait_workers_idle(LIVE_START_BIND_BUDGET_MS) != XIAOTAI_OK ||
+        xiaotai_live_wait_workers_idle(LIVE_START_HTTP_TIMEOUT_MS + LIVE_START_CLEANUP_MARGIN_MS) != XIAOTAI_OK)
+        return XIAOTAI_ERR_BUSY;
     xiaotai_live_set_system_hooks(NULL);
     xiaotai_live_set_bind_hooks(NULL);
     xiaotai_live_set_cloud(NULL, NULL);
@@ -1903,7 +1909,7 @@ static xiaotai_err_t live_start_cleanup_session(void)
             break;
         }
         session_unlock();
-        xiaotai_delay_ms(10U);
+        (void)xiaotai_signal_take(&s_worker_sig, 10U);
     }
     session_lock();
     const bool still_busy = (s_cloud_session != NULL);

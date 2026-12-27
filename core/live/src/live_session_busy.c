@@ -34,7 +34,7 @@ bool live_sess_busy_again(live_busy_wait_t *wait, xiaotai_err_t err, const live_
     const bool again = live_sess_busy_wait_locked(wait, op->rtc_gen);
     live_lock_release();
     if (!again || !current(op)) return false;
-    xiaotai_delay_ms(LIVE_BUSY_POLL_MS);
+    if (!live_sess_wait_progress(wait->deadline_us, LIVE_BUSY_POLL_MS)) return false;
     live_lock_acquire();
     const bool valid = live_sess_busy_wait_locked(wait, op->rtc_gen);
     live_lock_release();

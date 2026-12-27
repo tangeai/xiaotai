@@ -146,7 +146,7 @@ typedef struct CloudRtc {
     Mode mode;
     xiaotai_task_t task;
     xiaotai_task_t owner_task;
-    xiaotai_signal_t wake;
+    xiaotai_signal_t wake, control_done, pins_drained;
     xiaotai_critical_t lock;
     bool owner_ready;
     bool cancel, done;
@@ -277,6 +277,7 @@ static void req_state_set(Run *r, int st)
     xiaotai_critical_enter(&r->lock);
     r->control.state = st;
     xiaotai_critical_exit(&r->lock);
+    xiaotai_signal_give(&r->wake);
 }
 
 static bool req_state_cas(Run *r, int expected, int desired)
@@ -318,19 +319,22 @@ static bool lane_try_produce(Run *r, Lane *lane)
     return ok;
 }
 
-static void lane_end_produce(Run *r, Lane *lane)
-{
-    xiaotai_critical_enter(&r->lock);
-    lane->producing = false;
-    xiaotai_critical_exit(&r->lock);
-}
-
 static void wake(void *ctx)
 {
-    /* Also called synchronously inside poll. Never dispatch work inline. */
     Run *r = ctx;
     xiaotai_signal_give(&r->wake);
 }
+
+#ifdef XIAOTAI_CLOUD_TIRTC
+static void backend_wake(void *ctx)
+{
+    /* A no-progress poll may synchronously rearm itself. Only external
+     * producers should interrupt the owner's timed wait. */
+    Run *r = ctx;
+    if (!r || (r->owner_ready && xiaotai_task_is_current(&r->owner_task))) return;
+    wake(r);
+}
+#endif
 
 static xiaotai_rtc_backend_t backend(Run *r)
 {
@@ -338,7 +342,7 @@ static xiaotai_rtc_backend_t backend(Run *r)
     /* The pool is lent by this generation through backend uninit. */
     return xiaotai_rtc_tirtc(
         &(xiaotai_rtc_tirtc_config_t){
-            .wake = wake,
+            .wake = backend_wake,
             .wake_ctx = r,
 #if defined(XIAOTAI_LIVE_PACKET_AUDIO) && XIAOTAI_LIVE_PACKET_AUDIO
             .opus_16k = true,
@@ -400,6 +404,7 @@ static void complete(Run *r, Request *q, xiaotai_err_t result)
     else
         q->state = FREE; /* abandoned */
     xiaotai_critical_exit(&r->lock);
+    xiaotai_signal_give(&r->control_done);
 }
 
 static xiaotai_err_t wait_control(Run *r);
@@ -424,11 +429,10 @@ xiaotai_err_t cloud_reject_invite(Session *s, const char *body, const char *toke
         q->stream = reason;
         q->deadline = after_ms(s->data->opts.http_ms);
         req_state_set(r, QUEUED);
-        wake(r);
         return wait_control(r);
     }
     if (!occupied_try_acquire()) return XIAOTAI_ERR_BUSY;
-    const xiaotai_rtc_backend_t b = xiaotai_rtc_tirtc(&(xiaotai_rtc_tirtc_config_t){.wake = wake});
+    const xiaotai_rtc_backend_t b = xiaotai_rtc_tirtc(&(xiaotai_rtc_tirtc_config_t){.wake = backend_wake});
     int detail = 0;
     xiaotai_err_t e = b.ops && b.ops->reject_service
                           ? mapped(b.ops->reject_service(b.self, body, token, reason, &detail))
@@ -573,6 +577,7 @@ static xiaotai_err_t wait_control(Run *r)
             xiaotai_err_t e = q->result;
             q->state = FREE;
             xiaotai_critical_exit(&r->lock);
+            wake(r);
             return e;
         }
         if (state == QUEUED && (expired || stop)) {
@@ -588,7 +593,10 @@ static xiaotai_err_t wait_control(Run *r)
             return XIAOTAI_ERR_TIMEOUT;
         }
         xiaotai_critical_exit(&r->lock);
-        xiaotai_delay_ms(1);
+        /* Completion can race timeout or a stale signal. The state under
+         * lock is authoritative and a wake never extends this request. */
+        const uint32_t remaining = left_ms(q->deadline);
+        if (remaining) (void)xiaotai_signal_take(&r->control_done, remaining);
     }
 }
 
@@ -629,7 +637,6 @@ static xiaotai_err_t control(Session *s, uint64_t gen, enum Operation op, uint8_
     if (size)
         memcpy(r->data->control_command.data, data, size);
     req_state_set(r, QUEUED);
-    wake(r);
     return cloud_leave(s, BUSINESS, wait_control(r));
 }
 
@@ -957,27 +964,22 @@ static void frame_unpin(void)
 {
     g_lock_ensure();
     xiaotai_critical_enter(&g_lock);
-    --pins;
+    Run *last = --pins == BLOCK_FRAME ? active : NULL;
     xiaotai_critical_exit(&g_lock);
+    if (last) xiaotai_signal_give(&last->pins_drained);
 }
 
-static void frame_seal(void)
+static void frame_seal(Run *r)
 {
     g_lock_ensure();
     xiaotai_critical_enter(&g_lock);
     pins |= BLOCK_FRAME;
-    bool drained = (pins == BLOCK_FRAME);
-    if (drained)
-        active = NULL;
+    const bool join = pins != BLOCK_FRAME;
     xiaotai_critical_exit(&g_lock);
-    while (!drained) {
-        xiaotai_delay_ms(1);
-        xiaotai_critical_enter(&g_lock);
-        drained = (pins == BLOCK_FRAME);
-        if (drained)
-            active = NULL;
-        xiaotai_critical_exit(&g_lock);
-    }
+    if (join) (void)xiaotai_signal_take(&r->pins_drained, XIAOTAI_WAIT_FOREVER);
+    xiaotai_critical_enter(&g_lock);
+    active = NULL;
+    xiaotai_critical_exit(&g_lock);
 }
 
 static void live_notify_call(void)
@@ -1007,8 +1009,9 @@ static void live_unpin(void)
 {
     g_lock_ensure();
     xiaotai_critical_enter(&g_lock);
-    --live_pins;
+    Run *last = --live_pins == LIVE_BLOCK ? live_run : NULL;
     xiaotai_critical_exit(&g_lock);
+    if (last) xiaotai_signal_give(&last->pins_drained);
 }
 
 static void live_publish(Run *r)
@@ -1025,18 +1028,12 @@ static void live_unpublish(Run *r)
     g_lock_ensure();
     xiaotai_critical_enter(&g_lock);
     live_pins |= LIVE_BLOCK;
-    bool drained = (live_pins == LIVE_BLOCK);
-    if (drained && live_run == r)
-        live_run = NULL;
+    const bool join = live_pins != LIVE_BLOCK;
     xiaotai_critical_exit(&g_lock);
-    while (!drained) {
-        xiaotai_delay_ms(1);
-        xiaotai_critical_enter(&g_lock);
-        drained = (live_pins == LIVE_BLOCK);
-        if (drained && live_run == r)
-            live_run = NULL;
-        xiaotai_critical_exit(&g_lock);
-    }
+    if (join) (void)xiaotai_signal_take(&r->pins_drained, XIAOTAI_WAIT_FOREVER);
+    xiaotai_critical_enter(&g_lock);
+    live_run = NULL;
+    xiaotai_critical_exit(&g_lock);
 }
 
 bool cloud_rtc_live_is_owner_thread(void)
@@ -1181,10 +1178,13 @@ static Result enqueue(Run *r, Lane *lane, const Frame *f)
     if (!audio) {
         if (!valid_video(f))
             return XIAOTAI_FRAME_INVALID;
-        if (lane->need_key && !f->key)
+        xiaotai_critical_enter(&r->lock);
+        const bool need_key = lane->need_key;
+        const bool full = lane->full;
+        xiaotai_critical_exit(&r->lock);
+        if (full || (need_key && !f->key))
             return XIAOTAI_FRAME_AGAIN;
-    }
-    if (lane_is_full(r, lane))
+    } else if (lane_is_full(r, lane))
         return XIAOTAI_FRAME_AGAIN;
     uint8_t *copy = xiaotai_mem_alloc(XIAOTAI_MEM_BULK, f->size);
     if (!copy)
@@ -1202,8 +1202,6 @@ static Result enqueue(Run *r, Lane *lane, const Frame *f)
                  f->format == XIAOTAI_FRAME_H264 ? XIAOTAI_RTC_VIDEO_H264 : XIAOTAI_RTC_VIDEO_MJPEG};
     lane->data = copy;
     lane->size = f->size;
-    lane_set_full(r, lane, true);
-    wake(r);
     return XIAOTAI_FRAME_OK;
 }
 
@@ -1228,9 +1226,15 @@ static Result uplink(uint64_t generation, const Frame *f)
             result = XIAOTAI_FRAME_AGAIN;
         else {
             result = enqueue(r, lane, f);
+            /* Publish the prediction state and payload together. The owner
+             * can now rearm a dropped IDR without waiting for a producer. */
+            xiaotai_critical_enter(&r->lock);
             if (lane == &r->video)
                 video_result(&lane->need_key, f, result);
-            lane_end_produce(r, lane);
+            if (result == XIAOTAI_FRAME_OK) lane->full = true;
+            lane->producing = false;
+            xiaotai_critical_exit(&r->lock);
+            if (result == XIAOTAI_FRAME_OK) wake(r);
         }
     }
     frame_unpin();
@@ -1509,12 +1513,9 @@ static void transmit(Run *r, xiaotai_rtc_backend_t b, Lane *lane)
     /* Subscription may lag connection. Drop this frame without stalling the next one. */
     const bool transient = err == XIAOTAI_ERR_BUSY || err == XIAOTAI_ERR_TIMEOUT;
     if (transient && lane->frame.codec == XIAOTAI_RTC_VIDEO_H264) {
-        /* The producer publishes full before committing video_result. Serialize
-         * with that commit and rearm before discard makes the lane writable. */
-        while (!lane_try_produce(r, lane))
-            xiaotai_delay_ms(1);
+        xiaotai_critical_enter(&r->lock);
         lane->need_key = true;
-        lane_end_produce(r, lane);
+        xiaotai_critical_exit(&r->lock);
     }
     int64_t *warning = lane == &r->video ? &r->next_video_warning : &r->next_send_warning;
     if (err && (!transient || !current(r, r->conn))) {
@@ -1532,7 +1533,7 @@ static void seal(Run *r)
 {
     run_bridge_set(r, BRIDGE_CLOSED);
     live_notify_call();
-    frame_seal();
+    frame_seal(r);
     discard(r, &r->audio);
     discard(r, &r->video);
     /* Wait for a worker copying, revoking or collecting a command. No
@@ -1553,7 +1554,7 @@ static void seal(Run *r)
         if (took_queued)
             complete(r, &r->control, XIAOTAI_ERR_INVALID_STATE);
         else
-            xiaotai_delay_ms(1);
+            (void)xiaotai_signal_take(&r->wake, XIAOTAI_WAIT_FOREVER);
     }
 }
 
@@ -1773,10 +1774,7 @@ static void drive(Run *r, xiaotai_rtc_backend_t b)
         }
         if (r->delivery_failed || stopping(r))
             break;
-        /* A synchronous re-arm can keep the signal permanently set while
-         * a lower priority producer still holds its pin. Block a tick. */
-        if (xiaotai_signal_take(&r->wake, 20) && !progress)
-            xiaotai_delay_ms(1);
+        if (!progress) (void)xiaotai_signal_take(&r->wake, 20);
     }
 }
 
@@ -1795,8 +1793,7 @@ static void drain(Run *r, xiaotai_rtc_backend_t b)
         if (!r->stopped) disconnect_rejected(r, b);
         if (!r->stopped) {
             /* A re-arming poll or a rejected stop must still let producers run. */
-            if (xiaotai_signal_take(&r->wake, 20))
-                xiaotai_delay_ms(1);
+            (void)xiaotai_signal_take(&r->wake, 20);
         }
     }
     /* The SDK callback ABI has no run identifier. As in the adapter, uninit
@@ -1905,6 +1902,8 @@ void cloud_rtc_collect(Session *s)
     Run *r = s->rtc;
     if (!r || !run_is_done(r))
         return;
+    xiaotai_signal_deinit(&r->pins_drained);
+    xiaotai_signal_deinit(&r->control_done);
     xiaotai_signal_deinit(&r->wake);
     if (r->roster) {
         for (unsigned i = 0; i < 3; ++i)
@@ -1969,6 +1968,17 @@ static xiaotai_err_t launch(Session *s, Mode mode, uint64_t generation)
     r->roster_pinned = 3U;
     xiaotai_err_t e = xiaotai_signal_init(&r->wake);
     if (!e) {
+        e = xiaotai_signal_init(&r->control_done);
+        if (e) xiaotai_signal_deinit(&r->wake);
+    }
+    if (!e) {
+        e = xiaotai_signal_init(&r->pins_drained);
+        if (e) {
+            xiaotai_signal_deinit(&r->control_done);
+            xiaotai_signal_deinit(&r->wake);
+        }
+    }
+    if (!e) {
         xiaotai_task_config_t cfg = {.name = "cloud_rtc",
                                      .entry = owner,
                                      .arg = r,
@@ -1987,6 +1997,8 @@ static xiaotai_err_t launch(Session *s, Mode mode, uint64_t generation)
             live_unpublish(r);
             s->rtc = NULL;
             s->last_rtc = previous_last;
+            xiaotai_signal_deinit(&r->pins_drained);
+            xiaotai_signal_deinit(&r->control_done);
             highest = previous;
             xiaotai_signal_deinit(&r->wake);
         }

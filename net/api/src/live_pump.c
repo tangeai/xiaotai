@@ -28,49 +28,47 @@ enum {
 #define LIVE_PUMP_TASK_PRIORITY 4U
 
 static struct {
-    atomic_flag ctrl_lock;
+    xiaotai_critical_t ctrl_lock;
     atomic_int state;
-    atomic_uint_least64_t active_gen;
-    atomic_uint_least64_t highest_gen;
+    /* Written under ctrl_lock before admission opens, immutable until
+     * every pin and the worker have joined. No wide atomic on the frame path. */
+    uint64_t active_gen;
+    uint64_t highest_gen;
     atomic_uint down_pins;
     atomic_uint up_pins;
-    atomic_uint wake_pins;
     atomic_uint worker_id_pins;
     atomic_bool worker_stop;
     atomic_bool worker_done;
     xiaotai_frame_sink_t rtc_uplink;
     xiaotai_task_t worker_task;
     xiaotai_task_t worker_self;
-    xiaotai_signal_t wake;
+    xiaotai_signal_t wake, drained;
 } s_pump = {
-    .ctrl_lock = ATOMIC_FLAG_INIT,
     .down_pins = ADMIT_CLOSED,
     .up_pins = ADMIT_CLOSED,
-    .wake_pins = ADMIT_CLOSED,
     .worker_id_pins = ADMIT_CLOSED,
 };
 
 static void live_pump_ctrl_lock(void)
 {
-    while (atomic_flag_test_and_set_explicit(&s_pump.ctrl_lock, memory_order_acquire)) {
-        xiaotai_delay_ms(1U);
-    }
+    xiaotai_critical_enter(&s_pump.ctrl_lock);
 }
 
 static void live_pump_ctrl_unlock(void)
 {
-    atomic_flag_clear_explicit(&s_pump.ctrl_lock, memory_order_release);
+    xiaotai_critical_exit(&s_pump.ctrl_lock);
 }
 
+/* Both signals have the lifetime of the singleton, including late notifications. */
 static void live_pump_wake(void)
 {
-    unsigned old = atomic_load(&s_pump.wake_pins);
-    do {
-        if (old & ADMIT_CLOSED)
-            return;
-    } while (!atomic_compare_exchange_weak(&s_pump.wake_pins, &old, old + 1U));
     xiaotai_signal_give(&s_pump.wake);
-    atomic_fetch_sub(&s_pump.wake_pins, 1U);
+}
+
+static void unpin(atomic_uint *pins, xiaotai_signal_t *signal)
+{
+    if (atomic_fetch_sub(pins, 1U) == ADMIT_CLOSED + 1U)
+        xiaotai_signal_give(signal);
 }
 
 static bool live_pump_is_worker_thread(void)
@@ -81,7 +79,7 @@ static bool live_pump_is_worker_thread(void)
             return false;
     } while (!atomic_compare_exchange_weak(&s_pump.worker_id_pins, &old, old + 1U));
     const bool is_self = xiaotai_task_is_current(&s_pump.worker_self);
-    atomic_fetch_sub(&s_pump.worker_id_pins, 1U);
+    unpin(&s_pump.worker_id_pins, &s_pump.wake);
     return is_self;
 }
 
@@ -97,11 +95,11 @@ static xiaotai_frame_result_t live_pump_downlink(uint64_t generation,
     } while (!atomic_compare_exchange_weak(&s_pump.down_pins, &old, old + 1U));
 
     xiaotai_frame_result_t res = XIAOTAI_FRAME_INACTIVE;
-    if (generation == atomic_load(&s_pump.active_gen)) {
+    if (generation == s_pump.active_gen) {
         res = xiaotai_media_submit(generation, frame);
     }
 
-    atomic_fetch_sub(&s_pump.down_pins, 1U);
+    unpin(&s_pump.down_pins, &s_pump.drained);
     return res;
 }
 
@@ -118,19 +116,19 @@ static xiaotai_frame_result_t live_pump_uplink(uint64_t generation,
 
     xiaotai_frame_result_t res = XIAOTAI_FRAME_INACTIVE;
     const xiaotai_frame_sink_t sink = s_pump.rtc_uplink;
-    if (sink && generation == atomic_load(&s_pump.active_gen) &&
+    if (sink && generation == s_pump.active_gen &&
         !atomic_load(&s_pump.worker_stop) && !cloud_rtc_live_is_owner_thread()) {
         res = sink(generation, frame);
     }
 
-    atomic_fetch_sub(&s_pump.up_pins, 1U);
+    unpin(&s_pump.up_pins, &s_pump.drained);
     return res;
 }
 
 static void live_pump_worker(void *arg)
 {
     (void)arg;
-    const uint64_t g = atomic_load(&s_pump.active_gen);
+    const uint64_t g = s_pump.active_gen;
     if (xiaotai_task_borrow_current(&s_pump.worker_self) == XIAOTAI_OK) {
         atomic_store(&s_pump.worker_id_pins, 0U);
     }
@@ -166,9 +164,10 @@ static void live_pump_worker(void *arg)
 
     atomic_fetch_or(&s_pump.worker_id_pins, ADMIT_CLOSED);
     while (atomic_load(&s_pump.worker_id_pins) != ADMIT_CLOSED) {
-        xiaotai_delay_ms(1U);
+        (void)xiaotai_signal_take(&s_pump.wake, XIAOTAI_WAIT_FOREVER);
     }
     atomic_store(&s_pump.worker_done, true);
+    xiaotai_signal_give(&s_pump.drained);
     xiaotai_task_exit();
 }
 
@@ -185,17 +184,12 @@ static xiaotai_err_t live_pump_try_drain(void)
 static void live_pump_release_wake(void)
 {
     cloud_rtc_live_set_notify(NULL);
-    atomic_fetch_or(&s_pump.wake_pins, ADMIT_CLOSED);
-    while (atomic_load(&s_pump.wake_pins) != ADMIT_CLOSED) {
-        xiaotai_delay_ms(1U);
-    }
-    xiaotai_signal_deinit(&s_pump.wake);
 }
 
 static void live_pump_reset_idle(void)
 {
     live_pump_ctrl_lock();
-    atomic_store(&s_pump.active_gen, 0U);
+    s_pump.active_gen = 0U;
     atomic_store(&s_pump.state, PUMP_IDLE);
     live_pump_ctrl_unlock();
 }
@@ -210,18 +204,17 @@ static xiaotai_err_t live_pump_start(uint64_t g, uint8_t audio_stream, uint8_t v
     xiaotai_err_t gate_err = XIAOTAI_OK;
     live_pump_ctrl_lock();
     const int st = atomic_load(&s_pump.state);
-    const uint64_t cur = atomic_load(&s_pump.active_gen);
-    const uint64_t hi = atomic_load(&s_pump.highest_gen);
+    const uint64_t cur = s_pump.active_gen;
+    const uint64_t hi = s_pump.highest_gen;
     if (st == PUMP_IDLE) {
         if (g <= hi) {
             gate_err = XIAOTAI_ERR_INVALID_STATE;
         } else {
-            atomic_store(&s_pump.active_gen, g);
+            s_pump.active_gen = g;
             atomic_store(&s_pump.worker_stop, false);
             atomic_store(&s_pump.worker_done, false);
             atomic_store(&s_pump.down_pins, ADMIT_CLOSED);
             atomic_store(&s_pump.up_pins, ADMIT_CLOSED);
-            atomic_store(&s_pump.wake_pins, ADMIT_CLOSED);
             atomic_store(&s_pump.worker_id_pins, ADMIT_CLOSED);
             s_pump.rtc_uplink = NULL;
             atomic_store(&s_pump.state, PUMP_STARTING);
@@ -235,27 +228,19 @@ static xiaotai_err_t live_pump_start(uint64_t g, uint8_t audio_stream, uint8_t v
     if (gate_err != XIAOTAI_OK)
         return gate_err;
 
-    xiaotai_err_t err = xiaotai_signal_init(&s_pump.wake);
-    if (err != XIAOTAI_OK) {
-        live_pump_reset_idle();
-        return err;
-    }
-
     const xiaotai_cloud_media_bridge_options opt = {
         .audio_stream = audio_stream,
         .video_stream = video_stream,
         .downlink = live_pump_downlink,
     };
     xiaotai_frame_sink_t uplink = NULL;
-    err = cloud_rtc_live_bind(g, &opt, &uplink);
+    xiaotai_err_t err = cloud_rtc_live_bind(g, &opt, &uplink);
     if (err != XIAOTAI_OK) {
-        xiaotai_signal_deinit(&s_pump.wake);
         live_pump_reset_idle();
         return err;
     }
 
     s_pump.rtc_uplink = uplink;
-    atomic_store(&s_pump.wake_pins, 0U);
     cloud_rtc_live_set_notify(live_pump_wake);
 
     const xiaotai_task_config_t cfg = {
@@ -276,7 +261,7 @@ static xiaotai_err_t live_pump_start(uint64_t g, uint8_t audio_stream, uint8_t v
     }
 
     live_pump_ctrl_lock();
-    atomic_store(&s_pump.highest_gen, g);
+    s_pump.highest_gen = g;
     atomic_store(&s_pump.up_pins, 0U);
     atomic_store(&s_pump.down_pins, 0U);
     atomic_store(&s_pump.state, PUMP_RUNNING);
@@ -300,7 +285,7 @@ static xiaotai_err_t live_pump_stop(uint64_t g)
     xiaotai_err_t gate_err = XIAOTAI_OK;
     live_pump_ctrl_lock();
     const int st = atomic_load(&s_pump.state);
-    const uint64_t cur = atomic_load(&s_pump.active_gen);
+    const uint64_t cur = s_pump.active_gen;
     if (st == PUMP_IDLE || cur != g) {
         gate_err = XIAOTAI_ERR_INVALID_STATE;
     } else if (st == PUMP_STARTING || st == PUMP_STOPPING) {
@@ -322,8 +307,7 @@ static xiaotai_err_t live_pump_stop(uint64_t g)
 
     /* Retry while BUSY until all in-flight borrows, callbacks and worker exit drain. */
     while (live_pump_try_drain() == XIAOTAI_ERR_BUSY) {
-        live_pump_wake();
-        xiaotai_delay_ms(1U);
+        (void)xiaotai_signal_take(&s_pump.drained, XIAOTAI_WAIT_FOREVER);
     }
 
     live_pump_release_wake();
@@ -336,6 +320,23 @@ xiaotai_err_t xiaotai_net_live_pump_get(xiaotai_live_pump_t *out)
 {
     if (!out)
         return XIAOTAI_ERR_INVALID_ARG;
+    static atomic_int init;
+    int expected = 0;
+    if (atomic_compare_exchange_strong(&init, &expected, 1)) {
+        xiaotai_err_t err = xiaotai_signal_init(&s_pump.wake);
+        if (!err) {
+            err = xiaotai_signal_init(&s_pump.drained);
+            if (err) xiaotai_signal_deinit(&s_pump.wake);
+        }
+        if (err) {
+            atomic_store(&init, 0);
+            return err;
+        }
+        xiaotai_critical_init(&s_pump.ctrl_lock);
+        atomic_store(&init, 2);
+    } else if (expected != 2) {
+        return XIAOTAI_ERR_BUSY;
+    }
     const xiaotai_live_pump_t local = {
         .start = live_pump_start,
         .stop = live_pump_stop,

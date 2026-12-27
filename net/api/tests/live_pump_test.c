@@ -278,8 +278,21 @@ static xiaotai_err_t rtc_start_cb(void *self, const xiaotai_rtc_start_t *o,
     return XIAOTAI_OK;
 }
 
+static atomic_bool hold_poll;
+static _Thread_local bool waiting_control;
+void __real_xiaotai_delay_ms(uint32_t);
+void __wrap_xiaotai_delay_ms(uint32_t ms)
+{
+    assert(!waiting_control);
+    __real_xiaotai_delay_ms(ms);
+}
+
 static unsigned rtc_poll_cb(void *self)
 {
+    if (atomic_exchange(&hold_poll, false)) {
+        xiaotai_signal_give(&s_hold_entered);
+        assert(xiaotai_signal_take(&s_hold_release, 4000));
+    }
     (void)self;
     if (atomic_exchange(&s_accept_inbound, false)) {
         s_rtc_up.on_inbound(s_rtc_up.ctx, 7);
@@ -1112,6 +1125,39 @@ int main(void)
     expect_rtc(19, RTC(ENDED));
     expect_rtc(19, RTC(CLOSED));
     xiaotai_signal_deinit(&s_remote_sub_done);
+
+    /* Same low word as 19 after wrap. A stale stop cannot seal the new run.
+     * A queued request expires without polling and releases its control slot. */
+    const uint64_t next = (UINT64_C(1) << 32) + 19;
+    atomic_store(&s_aba_trap_gen, 19U);
+    atomic_store(&s_aba_armed, true);
+    stop_thread_arg_t stale = {.pump = pump, .gen = 19};
+    assert(!pthread_create(&th_aba, NULL, stop_thread_main, &stale));
+    assert(xiaotai_signal_take(&s_aba_entered, 3000));
+    assert(CS(rtc_start)(s, RTC(LISTEN), next) == XIAOTAI_OK);
+    expect_rtc(next, RTC(READY));
+    assert(pump.start(next, 10, 11) == XIAOTAI_OK);
+    xiaotai_signal_give(&s_aba_release);
+    assert(!pthread_join(th_aba, NULL));
+    assert(atomic_load(&stale.result) == XIAOTAI_ERR_INVALID_STATE);
+    atomic_store(&s_accept_inbound, true);
+    s_rtc_cfg.wake(s_rtc_cfg.wake_ctx);
+    expect_rtc(next, RTC(CONNECTED));
+    atomic_store(&hold_poll, true);
+    s_rtc_cfg.wake(s_rtc_cfg.wake_ctx);
+    assert(xiaotai_signal_take(&s_hold_entered, 3000));
+    const int64_t started_us = xiaotai_time_us();
+    waiting_control = true;
+    assert(CS(rtc_subscribe_audio)(s, next, 10, true) == XIAOTAI_ERR_TIMEOUT);
+    waiting_control = false;
+    const int64_t elapsed = xiaotai_time_us() - started_us;
+    assert(elapsed >= 1900000 && elapsed < 3500000);
+    xiaotai_signal_give(&s_hold_release);
+    assert(CS(rtc_subscribe_audio)(s, next, 10, true) == XIAOTAI_OK);
+    assert(pump.stop(next) == XIAOTAI_OK);
+    stop_rtc_and_drain(s, next);
+    expect_rtc(next, RTC(ENDED));
+    expect_rtc(next, RTC(CLOSED));
 
     assert(CS(session_destroy)(&s) == XIAOTAI_OK);
     xiaotai_http_host_set_responder(NULL, NULL, false);

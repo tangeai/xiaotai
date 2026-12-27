@@ -511,4 +511,4 @@ void live_session_on_handover_complete(uint64_t generation, xiaotai_err_t result
 void live_session_on_lease_event(const xiaotai_event_t *event, void *ctx);
 void live_session_on_link_lost(void);
 void live_session_reset_timers_locked(void);
-void live_session_prepare_reset(void);
+bool live_session_prepare_reset(void);

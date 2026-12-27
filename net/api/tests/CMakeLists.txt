@@ -57,7 +57,7 @@ xiaotai_host_test(cloud_service SOURCES cloud_service_test.c cloud_extension_tes
 target_compile_definitions(cloud_service PRIVATE CLOUD_INTERLEAVING_TEST XIAOTAI_CLOUD_TIRTC=1)
 target_link_options(cloud_service PRIVATE
     LINKER:--wrap=xiaotai_json_parse
-    LINKER:--wrap=xiaotai_delay_ms LINKER:--wrap=xiaotai_time_us
+    LINKER:--wrap=xiaotai_signal_take LINKER:--wrap=xiaotai_time_us
     LINKER:--wrap=xiaotai_event_emit LINKER:--wrap=xiaotai_presence_stats
     LINKER:--wrap=xiaotai_presence_stop LINKER:--wrap=xiaotai_presence_destroy
     LINKER:--wrap=xiaotai_random LINKER:--wrap=xiaotai_clock_synced LINKER:--wrap=xiaotai_clock_unix_ms
@@ -75,6 +75,7 @@ xiaotai_host_test(net_live_pump SOURCES live_pump_test.c
     ../src/cloud_rtc.c ../src/live_pump.c LINK xiaotai_api INCLUDE_ONLY xiaotai_hal)
 target_compile_definitions(net_live_pump PRIVATE LIVE_PUMP_INTERLEAVING_TEST XIAOTAI_CLOUD_TIRTC=1)
 target_link_options(net_live_pump PRIVATE
+    LINKER:--wrap=xiaotai_delay_ms
     LINKER:--wrap=xiaotai_media_take LINKER:--wrap=xiaotai_media_submit
     LINKER:--wrap=xiaotai_task_create
     LINKER:--wrap=xiaotai_clock_synced LINKER:--wrap=xiaotai_clock_unix_ms
