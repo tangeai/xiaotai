@@ -1061,6 +1061,19 @@ add_library(xiaotai_hal STATIC src/live_display.c)
         self.assertCountEqual([f.path for f in findings], set(fixtures) - {display})
         self.assertCountEqual([f.rule for f in findings], ["WEAK", "PRIVATE", "PRIVATE", "CR-01", "CR-01"])
 
+    def test_hal_platform_include_budget(self):
+        path = "hal/CMakeLists.txt"
+        entry = 'target_include_directories(${COMPONENT_LIB} PRIVATE "${aec_dir}")\n'
+        base = 'set(aec_dir "${CMAKE_CURRENT_LIST_DIR}/../port/esp-idf")\n' + entry * 4
+        write(self.root, path, base)
+        self.git("add", ".")
+        self.git("commit", "-qm", "legacy HAL search roots")
+        self.git("update-ref", "refs/remotes/origin/3.0", "HEAD")
+        self.assertFalse(boundaries.check_sources(self.root))
+        write(self.root, path, base + entry + entry.replace("${aec_dir}", "../port/beken"))
+        self.assertCountEqual([f.message.split()[-1] for f in boundaries.check_sources(self.root)],
+                              ["port/esp-idf", "port/beken"])
+
     def test_legacy_camera_header_cannot_spread(self):
         path = "boards/lckfb/esp32s3/board_adapter.c"
         code = '#include "starter_media_camera_policy.h"\n'
@@ -1254,6 +1267,34 @@ class FastGateTests(unittest.TestCase):
                      "boards/a/b/tests/t.c", "core/media_plugins/demo/tests/x.c"):
             self.assertFalse(boundaries.is_module_test_file(path))
         self.assertFalse(self.findings("PRIVATE") | self.findings("WEAK"))
+
+    def test_relative_platform_include_roots(self):
+        self.write("hal/CMakeLists.txt", """
+target_include_directories(device PRIVATE ../port/beken ../port/esp-idf ../port/include)
+idf_component_register(PRIV_INCLUDE_DIRS ../port/host/include ./src)
+""")
+        self.write("core/a/CMakeLists.txt", "include_directories(../../hal/drivers/esp-idf)")
+        self.assertCountEqual([f.message.split()[-1] for f in boundaries.check_sources(self.root)
+                               if f.rule == "PRIVATE"],
+                              ["port/beken", "port/esp-idf", "port/host/include", "hal/drivers/esp-idf"])
+
+    def test_deep_weak_attributes(self):
+        self.write("core/new.c", """__attribute__((aligned(sizeof(int)), weak)) int x;
+int y __attribute__((aligned((4)), __weak__));
+__attribute__((aligned(sizeof(int)))) int weak;
+""")
+        self.assertEqual([f.line for f in boundaries.check_sources(self.root) if f.rule == "WEAK"], [1, 2])
+
+    def test_weak_pragma_operator_and_directive_boundary(self):
+        self.write("core/new.c", r'''_Pragma (" weak alias = f")
+const char *s = "_Pragma(\"weak ignored\")";
+#pragma weak before
+#ifdef FEATURE
+int f(void) __attribute__((weak));
+#endif''')
+        hits = [f for f in boundaries.check_sources(self.root) if f.rule == "WEAK"]
+        self.assertEqual([f.line for f in hits], [1, 3, 5])
+        self.assertTrue(hits[-1].message.endswith("int f(void) __attribute__((weak))"))
 
     def test_weak_nested_attributes_and_pragma(self):
         self.write("core/new.c", """__attribute__((aligned(4), weak)) int x;

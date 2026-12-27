@@ -1349,7 +1349,8 @@ def cmake_private(name, text):
             value = re.sub(r"\$\{(\w+)\}", lambda m: variables.get(m[1], m[0]), arg)
             value = value.replace("\\", "/").removeprefix("${CMAKE_CURRENT_SOURCE_DIR}/")
             value = re.sub(r"^\$\{\w*ROOT\}/", "", value)
-            if value.startswith("${") or include_target_dir(value):
+            relative = value.split("/", 1)[0] in (".", "..")
+            if value.startswith("${") or (not relative and include_target_dir(value)):
                 target = posixpath.normpath(value)
             else:
                 target = posixpath.normpath(posixpath.join(posixpath.dirname(name), value))
@@ -1358,9 +1359,26 @@ def cmake_private(name, text):
 
 
 FOREIGN_FUNCTION = re.compile(r"\bxiaotai_(?:hal|net|media|ui)_\w+\s*\([^;{}]*\)\s*[;{]")
-WEAK = re.compile(
-    r"\b__attribute__\s*\(\s*\((?:[^()]|\([^()]*\))*\b(?:weak|__weak__)\b"
-    r"(?:[^()]|\([^()]*\))*\)\s*\)[^;{}]*|^[ \t]*#[ \t]*pragma[ \t]+weak\b[^\n]*", re.M)
+WEAK_PRAGMA = re.compile(C_LITERAL.pattern + r'|(?P<pragma>\b_Pragma\s*\(\s*"\s*weak\b[^"]*"\s*\))', re.X)
+WEAK = re.compile(r"\b__attribute__\s*\(|^[ \t]*#[ \t]*pragma[ \t]+weak\b[^\n]*", re.M)
+
+
+def weak_declaration(body, match):
+    if match[0].lstrip().startswith("#"):
+        return match[0]
+    depth = 1
+    for pos in range(match.end(), len(body)):
+        depth += (body[pos] == "(") - (body[pos] == ")")
+        if not depth:
+            if not re.search(r"\b(?:weak|__weak__)\b", body[match.end():pos]):
+                return None
+            # Include the declarator on either side, but never a preceding directive.
+            prefix = re.split(r"[;{}]|^[ \t]*#[^\n]*", body[:match.start()], flags=re.M)[-1]
+            suffix = re.split(r"[;{}]|^[ \t]*#", body[pos + 1:], maxsplit=1, flags=re.M)[0]
+            return prefix + body[match.start():pos + 1] + suffix
+    return None
+
+
 # These common stores share a component with the lease implementation.
 EXISTING_KV = {"core/identity/src/identity_internal.h", "core/identity/include/xiaotai/preferences.h",
                "common/framework/src/framework.c", "common/framework/src/settings.c"}
@@ -1374,8 +1392,13 @@ PPA_BACKEND = "port/esp-idf/ppa_internal.h"
 
 def source_edges(name, lines, private_headers, *, baseline=False):
     public = name.startswith("common/") and "/include/" in name and Path(name).suffix.lower() in HEADER_SUFFIXES
-    if public or any("__attribute__" in code or "pragma" in code for _, code in lines):
-        body = "\n".join(C_LITERAL.sub("", code) for _, code in lines)
+    if public or any("__attribute__" in code or "pragma" in code or "_Pragma" in code for _, code in lines):
+        raw_body = "\n".join(code for _, code in lines)
+        for pragma in WEAK_PRAGMA.finditer(raw_body):
+            if pragma["pragma"]:
+                start = raw_body.count("\n", 0, pragma.start())
+                yield "WEAK", lines[start][0], " ".join(pragma[0].split())
+        body = C_LITERAL.sub("", raw_body)
         for rule, pattern in (("PREFIX", FOREIGN_FUNCTION), ("WEAK", WEAK)):
             if rule == "PREFIX" and not public:
                 continue
@@ -1384,11 +1407,9 @@ def source_edges(name, lines, private_headers, *, baseline=False):
                         and match[0].startswith("xiaotai_ui_")):
                     continue
                 start = body.count("\n", 0, match.start())
-                # Include the declarator for trailing weak attributes, e.g. f() __attribute__((weak)).
-                declaration = match[0]
-                if rule == "WEAK" and not declaration.lstrip().startswith("#"):
-                    prefix = re.split(r"[;{}#]", body[:match.start()])[-1]
-                    declaration = prefix + declaration
+                declaration = weak_declaration(body, match) if rule == "WEAK" else match[0]
+                if declaration is None:
+                    continue
                 yield rule, lines[start][0], " ".join(declaration.split())
     for lineno, code in lines:
         match = INCLUDE_RE.match(code)
