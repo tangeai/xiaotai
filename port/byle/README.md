@@ -438,3 +438,42 @@ PATH="$tc/bin:$PATH" "$tc/bin/pi32v2-lto-wrapper.exe" -r --plugin-opt=mcpu=r3 \
 ```sh
 python3 tools/run_3_0_host_tests.py -R '^(port_byle_gpio|hal_button_gpio)$'
 ```
+
+## 单麦 PCM 和 DAC 回采
+
+仅在原厂音频子系统已初始化、KWS 等其他使用者已交还 ADC、DAC 输出链独占且内部 RAM 准入通过时，
+才可在目标工程中同时编入 `gpio.c` 与 `pcm.c` 并定义 `XIAOTAI_BYLE_PCM=1`。默认不提供 PCM。
+端点 0 的采集、参考与播放共用一个设备组，首次打开启动，最后关闭停止。已开始关闭的组只做清理，
+待全部关闭后再打开。设备忙时不接管现有通路。功放使能、音量、回声消除处理器及物理就绪探测均不在此接口内。
+
+- 单声道 16 kHz S16LE。采集和参考每块 256 点，各有两个槽。时间戳以 ADC 块完成时刻估算首样本。
+  参考任务先定位 DAC 读指针，随后读取 16 kHz 或 48 kHz 的内部回采，后者每三点取一点。
+  读取不完整、回调丢失或错过 4 ms 余量时丢弃该对并重新定位。没有有效参考时，配对模式不交付音频。
+- 播放单次最多 320 点（20 ms）。只允许一个在途作业。原厂写入可能阻塞，取消不能撤销已经播放的内容。
+  等待或取消超时后保留作业及借用，关闭未成功时应重试。停止确认后，任务栈仍由平台异步回收。
+- 两个任务各申请 4096 字节内部栈，另需静态缓冲、任务控制块和原厂音频堆。原厂通道转换及重采样
+  可能动态分配内存，不能依靠打开失败来代替内存准入。
+- ADC 回调用独立临界区认领缓冲并发布完整块。在临界区外复制数据和唤醒任务。停止时先撤销代次，
+  再移除回调，等在途唤醒结束后才回收信号。双路同时开启时，任一环满都丢弃整对新块。
+- 有限等待按调度节拍轮询。每次醒来先检查数据或终态，仍未完成再判断超时。100 Hz 时请求
+  1 ms 也可能跨过 10 ms 节拍。
+
+在仓库根目录用 Git Bash 和 Windows Python 3.12 复核目标对象。设置 `BYLE_PI32_DIR` 为上述
+工具链的 pi32 目录，`BYLE_SDK_DIR` 指向本地 SDK Git 仓库。以下命令只读取固定提交并临时编译
+启用 PCM 的 `gpio.c` 和 `pcm.c`，对照 `capture` 的反汇编和重定位检查直接调用。调用者持有
+原厂中断锁，不能在这里嵌套运行库的全局原子锁。此检查范围不含最终固件的间接调用。
+
+```sh
+(
+  set -eu
+  : "${BYLE_PI32_DIR:?}" "${BYLE_SDK_DIR:?}"
+  tmp="$(mktemp -d)"
+  trap 'rm -f "$tmp/sdk.tar" && rmdir "$tmp"' EXIT
+  pin="$(python -c 'import json; print(json.load(open("third_party/byle-sdk.pin"))["commit"])')"
+  git -C "$BYLE_SDK_DIR" -c core.autocrlf=false -c tar.umask=0002 archive --format=tar "$pin" > "$tmp/sdk.tar"
+  python -B port/byle/tests/check_pcm_irq.py "$tmp/sdk.tar"
+)
+```
+
+运行 `python3 tools/run_3_0_host_tests.py -R '^(port_byle_pcm|port_byle_gpio|hal_byle_pcm)$'`
+验证模拟原厂接口下的借还、重试与时序。实际采播、时钟偏差、回采对齐、栈和堆水位待实板验证。

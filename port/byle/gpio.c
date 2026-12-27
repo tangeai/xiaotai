@@ -9,6 +9,9 @@
 #endif
 
 #include "byle_gpio.h"
+#if defined(XIAOTAI_BYLE_PCM) && XIAOTAI_BYLE_PCM
+#include "pcm_internal.h"
+#endif
 #include "bus_internal.h"
 
 _Static_assert(BYLE_GPIO_PB1 == IO_PORTB_01 && IO_GROUP_NUM == 16, "BR28 PB1 numbering");
@@ -140,5 +143,8 @@ const xiaotai_chip_cap_t *xiaotai_chip_query(uint32_t id)
         .ops_size = sizeof(ops), .ops = &ops,
     };
     if (id == XIAOTAI_CHIP_DISCOVERY) return &discovery;
+#if defined(XIAOTAI_BYLE_PCM) && XIAOTAI_BYLE_PCM
+    if (id == XIAOTAI_CHIP_PCM) return byle_pcm_cap();
+#endif
     return id == XIAOTAI_CHIP_GPIO ? &gpio : NULL;
 }
