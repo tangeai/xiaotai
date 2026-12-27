@@ -325,6 +325,9 @@ typedef enum {
     XT_CANVAS_DIRECT_FAIL, XT_CANVAS_LVGL_OK, XT_CANVAS_LVGL_FAIL
 } xt_canvas_event_t;
 #endif
+#if XIAOTAI_ENABLE_VIDEO_CALL && TIRTC_VIDEO_PERF_DIAGNOSTICS
+typedef struct { uint32_t started_ms, serial, kind, depth; } xt_blit_scope_t;
+#endif
 typedef struct {
     void (*set_awake)(bool awake);
 #ifdef TIRTC_EXTERNAL_UI_ASSETS
@@ -335,6 +338,10 @@ typedef struct {
     uint32_t font_bytes, background_bytes;
 #endif
 #if XIAOTAI_ENABLE_VIDEO_CALL
+#if TIRTC_VIDEO_PERF_DIAGNOSTICS
+    xt_blit_scope_t (*begin_blit)(void);
+    void (*end_blit)(xt_blit_scope_t scope);
+#endif
     bool square_calls;
     uint16_t size, left, top, controls;
 #if TIRTC_VIDEO_DIRECT_VIEW_ENABLE
@@ -346,6 +353,10 @@ typedef struct {
 #endif
 } xt_canvas_t;
 const xt_canvas_t *tirtc_ui_canvas(void);
+#ifdef TIRTC_EMBEDDED_UI_ASSETS
+/* Check the linked resources before handing out read-only pixel ranges. */
+bool xt_view_linked(const uint8_t **font, const uint16_t **background);
+#endif
 
 void tirtc_ui_init(void);
 void tirtc_ui_process(void);

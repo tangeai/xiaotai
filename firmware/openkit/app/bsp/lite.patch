@@ -1,6 +1,6 @@
 --- a/src/app/app_entry.c
 +++ b/src/app/app_entry.c
-@@ -66,5 +66,123 @@
+@@ -66,5 +66,136 @@
  #endif
 
 -void user_main(void)
@@ -98,6 +98,19 @@
 +/* The wake interrupt has no unregister API. Keep its process-lifetime
 + * queue and use the native ISR-safe send, never a blocking task send. */
 +static liot_queue_t key_queue;
++
++#ifdef HWDEMO_KEY_EN
++static void key_edge(unsigned index)
++{
++    static const demo_ui_key_e keys[] = {
++        DEMO_UI_KEY_NEXT, DEMO_UI_KEY_CONFIRM, DEMO_UI_KEY_BACK,
++    };
++    if (index < sizeof(keys) / sizeof(keys[0]))
++        demo_ui_post_key_from_isr(keys[index]);
++}
++
++void (*const demo_key_edge_isr)(unsigned key) = key_edge;
++#endif
 +
 +bool demo_ui_mailbox_ready(void) { return key_queue != NULL; }
 +
@@ -1101,7 +1114,13 @@
                  s_dev_page_session = 0U;
 --- a/src/ui/key_input.c
 +++ b/src/ui/key_input.c
-@@ -43,21 +43,10 @@
+@@ -20,5 +20,4 @@
+ #include "liot_log.h"
+ #include "liot_os.h"
+-#include "ui_controller.h"
+ #include "key_input.h"
+
+@@ -43,21 +42,10 @@
  #endif
 
 +#include "xiaotai/terminal/button_filter.h"
@@ -1127,6 +1146,27 @@
 +            liot_rtos_get_system_tick(), KEY_DEBOUNCE_MS);
  }
 
+@@ -67,5 +55,5 @@
+     if (key_debounce_accept(0U))
+     {
+-        demo_ui_post_key_from_isr(DEMO_UI_KEY_NEXT);
++        demo_key_edge_isr(0U);
+     }
+ }
+@@ -76,5 +64,5 @@
+     if (key_debounce_accept(1U))
+     {
+-        demo_ui_post_key_from_isr(DEMO_UI_KEY_CONFIRM);
++        demo_key_edge_isr(1U);
+     }
+ }
+@@ -85,5 +73,5 @@
+     if (key_debounce_accept(2U))
+     {
+-        demo_ui_post_key_from_isr(DEMO_UI_KEY_BACK);
++        demo_key_edge_isr(2U);
+     }
+ }
 --- a/src/core/tirtc_runtime.c
 +++ b/src/core/tirtc_runtime.c
 @@ -24,5 +24,5 @@
@@ -2688,6 +2728,19 @@
              /* The managed adapter owns stale/error handles and closes them
 --- a/tirtc_app.mk
 +++ b/tirtc_app.mk
+@@ -89,10 +89,10 @@
+
+ ifeq ($(HWDEMO_KEY_EN), y)
+-CUSTOM_COBJSTEMP += $(TIRTC_SRC_ROOT)/ui/key_input.o
++CUSTOM_COBJSTEMP += $(TIRTC_SRC_ROOT)/drivers/key_input.o
+ CFLAGS_DEFS += -DHWDEMO_KEY_EN
+ endif
+
+ ifeq ($(HWDEMO_LCD_SSD1306_EN), y)
+-CUSTOM_COBJSTEMP += $(TIRTC_SRC_ROOT)/ui/ssd1306_display.o
++CUSTOM_COBJSTEMP += $(TIRTC_SRC_ROOT)/drivers/ssd1306_display.o
+ CUSTOM_COBJSTEMP += $(TIRTC_SRC_ROOT)/ui/ui_controller.o
+ CFLAGS_DEFS += -DHWDEMO_LCD_SSD1306_EN
 @@ -256,4 +256,6 @@
  endif
 
@@ -3517,3 +3570,12 @@
 +
  int demo_ui_init(void);
  void demo_ui_deinit(void);
+--- a/include/key_input.h
++++ b/include/key_input.h
+@@ -23,4 +23,6 @@
+  * @param[in] argv  Task argument (unused)
+  */
++/* Bound once by the board. Called from interrupt context after debounce. */
++extern void (*const demo_key_edge_isr)(unsigned key);
+ void demo_key_task(void *argv);
+

@@ -55,6 +55,58 @@ class OpenKitTest(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, "terminal_session.inc"):
                         check_transport(tree, {good})
 
+    def test_overlay_rejects_private_hardware_and_reversed_resource_calls(self):
+        from firmware.openkit_project import check_transport
+
+        with tempfile.TemporaryDirectory() as scratch:
+            tree = Path(scratch)
+            bad = (
+                ("ui/tirtc_video_draw.c", '# include "../port/tirtc_video_perf.h"'),
+                ("ui/assets/frame.inc", '#include "../../resource_store/asset_io.h"'),
+                ("ui/font/font.c", "int i = tirtc_asset_read_verified(0, 0, 0, 0, 0);"),
+                ("src/ui/ui_controller.c", '#include "device_binding.h"'),
+                ("src/ui/ui_controller.c", "void poll(void) { demo_net_time_get_state(); }"),
+                ("recorder/page.c", '#include <liot_gpio.h>'),
+                ("runtime/tirtc_runtime.c", "xiaotai_terminal_open(XT_AUDIO, XT_CALL);"),
+                ("src/media/audio_device.c", "xiaotai_terminal_close(XT_AUDIO, id);"),
+                ("video/tirtc_video.c", '#include "xiaotai/terminal/terminal.h"'),
+                ("resource_store/assets.c", '#include "../ui/ui_face.h"'),
+                ("src/drivers/key_input.c", '#include "ui_controller.h"'),
+            )
+            for name, snippet in bad:
+                with self.subTest(name=name, snippet=snippet):
+                    path = tree / name
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_text(f'/* {snippet} */\n', encoding="utf-8")
+                    check_transport(tree, set())
+                    path.write_text(snippet + "\n", encoding="utf-8")
+                    with self.assertRaisesRegex(ValueError, "UI|owner"):
+                        check_transport(tree, set())
+                    path.unlink()
+
+    def test_view_resource_dimensions_do_not_import_storage(self):
+        from firmware.openkit_project import _view_sizes
+
+        keys = ("BACKGROUND", "FONT", "FONT_META", "FONT_DIGITS", "ICON_PHONE", "ICON_WECHAT", "FACE_DATA")
+        with tempfile.TemporaryDirectory() as scratch:
+            tree = Path(scratch)
+            manifest = tree / "resource_store/asset_manifest.h"
+            manifest.parent.mkdir()
+            (tree / "ui").mkdir()
+            definitions = [f"#define TIRTC_{key}_BYTES {n}U\n" for n, key in enumerate(keys, 1)]
+            manifest.write_text("".join(definitions) + '#include "asset_io.h"\n'
+                                "#define TIRTC_FONT_CRC32 123U\n", encoding="utf-8")
+            _view_sizes(tree)
+            output = (tree / "ui/view_sizes.h").read_text(encoding="utf-8")
+            self.assertNotIn("asset_io", output)
+            self.assertNotIn("CRC32", output)
+            for n, key in enumerate(keys, 1):
+                self.assertIn(f"#define XT_VIEW_{key}_BYTES {n}U\n", output)
+            for extra in ("", definitions[0] * 2, "#define TIRTC_BACKGROUND_BYTES 0U\n"):
+                manifest.write_text(extra + "".join(definitions[1:]), encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, "BACKGROUND"):
+                    _view_sizes(tree)
+
     def test_cellular_is_a_network_without_wifi(self):
         self.assertTrue(gen.BoardFacts({"platform": "rtos", "capabilities": ["cellular"]}).network)
         self.assertFalse(gen.BoardFacts({"platform": "rtos", "capabilities": ["audio"]}).network)

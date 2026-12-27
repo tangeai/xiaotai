@@ -48,6 +48,31 @@ _SDK_TOKEN = re.compile(
 )
 
 
+_UI_HW_HEADER = re.compile(
+    r'^\s*#\s*include\s*[<"](?:[^>"\n]*/)?(?:liot_\w+|ssd1306_display|key_input|'
+    r'network_manager|device_binding|audio_device|tirtc_runtime|tirtc_port\w*|'
+    r'tirtc_video_perf|asset_io|asset_manifest|assets|font_cache)\.h[>"]', re.M,
+)
+_UI_HW_TOKEN = re.compile(
+    r"\b(?:liot_\w+|demo_(?:net_time|binding|oled|key)_\w+|tirtc_(?:port|assets?|video_perf)_\w+)\b"
+)
+_OWNER_HEADER = re.compile(r'^\s*#\s*include\s*[<"](?:[^>"\n]*/)?(?:terminal|xt_audio)\.h[>"]', re.M)
+_OWNER_CALL = re.compile(r"\bxiaotai_terminal_(?:open|close|capture_claim|capture_return)\b")
+_VIEW_HEADER = re.compile(r'^\s*#\s*include\s*[<"][^>"\n]*\b(?:ui/|ui_controller\.h|tirtc_ui\.h)', re.M)
+
+
+def _check_overlay_layer(rel: Path, text: str, code: str) -> None:
+    """The pinned board services share a build tree, not unrestricted dependencies."""
+    if ("ui" in rel.parts or rel.as_posix() == "recorder/page.c") and (
+            _UI_HW_HEADER.search(text) or _UI_HW_TOKEN.search(code)):
+        raise ValueError(f"{rel}: UI must use actions and snapshots")
+    if ("drivers" in rel.parts or rel.parts[0] == "resource_store") and _VIEW_HEADER.search(text):
+        raise ValueError(f"{rel}: bind UI services at product startup")
+    if rel.name in {"audio_device.c", "tirtc_runtime.c", "tirtc_video.c"} and (
+            _OWNER_HEADER.search(text) or _OWNER_CALL.search(code)):
+        raise ValueError(f"{rel}: only the business owner may request or return media")
+
+
 def check_transport(project: Path, adapters: set[Path]) -> None:
     for path in sorted(project.rglob("*")):
         rel = path.relative_to(project)
@@ -55,9 +80,23 @@ def check_transport(project: Path, adapters: set[Path]) -> None:
             continue
         text = path.read_text(encoding="utf-8-sig").replace("\\\n", "")
         text = _C_NONCODE.sub(lambda m: " " if m[0].startswith("/") else m[0], text)
-        match = _SDK_HEADER.search(text) or _SDK_TOKEN.search(_C_NONCODE.sub(" ", text))
+        code = _C_NONCODE.sub(" ", text)
+        _check_overlay_layer(rel, text, code)
+        match = _SDK_HEADER.search(text) or _SDK_TOKEN.search(code)
         if match:
             raise ValueError(f"{rel}: move SDK reference {match[0].strip()} to net/rtc/tirtc")
+
+
+def _view_sizes(project: Path) -> None:
+    """Export immutable dimensions only, without filesystem APIs or installer arrays."""
+    manifest = (project / "resource_store/asset_manifest.h").read_text(encoding="utf-8-sig")
+    lines = ["// SPDX-License-Identifier: MIT", "#pragma once"]
+    for key in ("BACKGROUND", "FONT", "FONT_META", "FONT_DIGITS", "ICON_PHONE", "ICON_WECHAT", "FACE_DATA"):
+        values = re.findall(rf"^#define[ \t]+TIRTC_{key}_BYTES[ \t]+([1-9][0-9]*)U[ \t]*$", manifest, re.M)
+        if len(values) != 1:
+            raise ValueError(f"expected a single size for {key} in the asset manifest")
+        lines.append(f"#define XT_VIEW_{key}_BYTES {values[0]}U")
+    (project / "ui/view_sizes.h").write_bytes(("\n".join(lines) + "\n").encode("ascii"))
 
 
 def assemble(root: Path, overlay: Path, board: Board, port: Port, product: Path) -> None:
@@ -75,6 +114,12 @@ def assemble(root: Path, overlay: Path, board: Board, port: Port, product: Path)
     git(project, "apply", "--no-index", "--whitespace=error", "-",
         stdin=patch.read_bytes().replace(b"\r\n", b"\n"))
 
+    if not port.touch:
+        drivers = project / "src/drivers"
+        drivers.mkdir()
+        for name in ("key_input.c", "ssd1306_display.c"):
+            (project / "src/ui" / name).rename(drivers / name)
+
     # Replace, rather than link a second copy of, the original per-product
     # implementations. Keep the existing object names and section placement.
     for unit, folder in (("g711_codec", "media"), ("dev_playout", "calls")):
@@ -89,7 +134,9 @@ def assemble(root: Path, overlay: Path, board: Board, port: Port, product: Path)
         target = project / ("media" if port.touch else "src/media") / name
         install(root, "port/openkit/media/" + name, target)
     if port.touch:
-        for name in ("ui_face.c", "ui_face.h", "ui_pages.c", "settings_pages.c", "ui_internal.h", "view_state.h"):
+        _view_sizes(project)
+        for name in ("ui_face.c", "ui_face.h", "ui_pages.c", "settings_pages.c",
+                     "ui_internal.h", "view_state.h", "view_assets.h"):
             install(root, "app/terminal/touch/" + name, project / "ui" / name)
         # Existing view publishers consume the same snapshot and action contract.
         (project / "ui/tirtc_ui.h").write_bytes(b'#include "view_state.h"\n')

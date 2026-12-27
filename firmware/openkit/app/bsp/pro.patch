@@ -1,6 +1,6 @@
 --- a/user_main.c
 +++ b/user_main.c
-@@ -162,5 +162,42 @@
+@@ -162,5 +162,74 @@
      return tirtc_platform_action(action);
  }
 -void user_main(void)
@@ -13,6 +13,38 @@
 +
 +#ifdef TIRTC_EXTERNAL_UI_ASSETS
 +#include "asset_manifest.h"
++#include "asset_io.h"
++#include "view_assets.h"
++#include "font/tirtc_font_14.h"
++#include "font/tirtc_font_digits_48.h"
++#include "assets/modern_icons.h"
++#include "ui_face.h"
++
++static int fill_view(xt_view_part_t part, uint8_t *data, uint32_t size,
++                     void (*progress)(uint32_t))
++{
++    static const struct { const char *path; uint32_t size, crc; } files[XT_VIEW_PARTS] = {
++        [XT_VIEW_PHONE] = {"/ui-phone.bin", TIRTC_ICON_PHONE_BYTES, TIRTC_ICON_PHONE_CRC32},
++        [XT_VIEW_WECHAT] = {"/ui-wechat.bin", TIRTC_ICON_WECHAT_BYTES, TIRTC_ICON_WECHAT_CRC32},
++        [XT_VIEW_FACE] = {"/ui-face-v1.bin", TIRTC_FACE_DATA_BYTES, TIRTC_FACE_DATA_CRC32},
++        [XT_VIEW_FONT] = {"/ui14-meta.bin", TIRTC_FONT_META_BYTES, TIRTC_FONT_META_CRC32},
++        [XT_VIEW_DIGITS] = {"/ui48-digits.bin", TIRTC_FONT_DIGITS_BYTES, TIRTC_FONT_DIGITS_CRC32},
++    };
++    if ((unsigned)part >= XT_VIEW_PARTS || !data || !size || size != files[part].size)
++        return TIRTC_ASSET_E_MISMATCH;
++    return tirtc_asset_read_verified(files[part].path, data, size, files[part].crc, progress);
++}
++
++const xt_view_loader_t xt_view_loader = {
++    .fill = fill_view, .invalid = TIRTC_ASSET_E_MISMATCH,
++};
++const tirtc_asset_decoders_t tirtc_asset_decoders = {
++    .font = tirtc_font_load_external,
++    .digits = tirtc_font_digits_load_external,
++    .icons = tirtc_icons_load_external,
++    .face = ui_face_load_external,
++};
++
 +static xt_asset_state_t asset_state(void)
 +{
 +    if (tirtc_assets_ready()) return XT_ASSETS_READY;
@@ -2110,3 +2142,327 @@
 +                     uint32_t token, demo_audio_return_fn returned);
  int demo_ai_audio_acquire(demo_ai_audio_owner_e owner,
                            demo_ai_audio_lease_t *lease);
+--- a/resource_store/assets.h
++++ b/resource_store/assets.h
+@@ -3,4 +3,12 @@
+ #include <stdbool.h>
+ #include <stdint.h>
++
++/* The worker owns storage and only publishes readiness once every
++ * immutable visual resource has been checked and decoded. */
++typedef int (*tirtc_asset_decode_fn)(void (*progress)(uint32_t));
++typedef struct {
++    tirtc_asset_decode_fn font, digits, icons, face;
++} tirtc_asset_decoders_t;
++extern const tirtc_asset_decoders_t tirtc_asset_decoders;
+
+ enum {
+--- a/resource_store/assets.c
++++ b/resource_store/assets.c
+@@ -3,8 +3,4 @@
+ #include "asset_manifest.h"
+ #include "font_cache.h"
+-#include "../ui/font/tirtc_font_14.h"
+-#include "../ui/font/tirtc_font_digits_48.h"
+-#include "../ui/assets/modern_icons.h"
+-#include "../ui/ui_face.h"
+ #include "../storage/tirtc_storage.h"
+ #include "liot_log.h"
+@@ -140,11 +136,11 @@
+     /* Load immutable UI data into fixed BSS before publishing READY. No file
+      * access is added to drawing or media callbacks, and no extra heap is used. */
+-    result = tirtc_font_load_external(loaded);
+-    if (result) goto failed;
+-    result = tirtc_font_digits_load_external(loaded);
+-    if (result) goto failed;
+-    result = tirtc_icons_load_external(loaded);
+-    if (result) goto failed;
+-    result = ui_face_load_external(loaded);
++    result = tirtc_asset_decoders.font(loaded);
++    if (result) goto failed;
++    result = tirtc_asset_decoders.digits(loaded);
++    if (result) goto failed;
++    result = tirtc_asset_decoders.icons(loaded);
++    if (result) goto failed;
++    result = tirtc_asset_decoders.face(loaded);
+     if (result) goto failed;
+     tirtc_font_cache_init(font, recovery_generation);
+--- a/ui/assets/modern_icons.c
++++ b/ui/assets/modern_icons.c
+@@ -2,6 +2,5 @@
+ #include "modern_icons.h"
+ #ifdef TIRTC_EXTERNAL_UI_ASSETS
+-#include "../../resource_store/asset_io.h"
+-#include "../../resource_store/asset_manifest.h"
++#include "view_assets.h"
+ #endif
+
+@@ -11,6 +10,6 @@
+  * RGB565 (little-endian) + alpha; original bytes are kept for offline export. */
+ #ifdef TIRTC_EXTERNAL_UI_ASSETS
+-static uint8_t p4_phone_shortcut_pixels[TIRTC_ICON_PHONE_BYTES] __attribute__((aligned(4)));
+-typedef char p4_phone_shortcut_pixels_size_check[(TIRTC_ICON_PHONE_BYTES == 5292U) ? 1 : -1];
++static uint8_t p4_phone_shortcut_pixels[XT_VIEW_ICON_PHONE_BYTES] __attribute__((aligned(4)));
++typedef char p4_phone_shortcut_pixels_size_check[(XT_VIEW_ICON_PHONE_BYTES == 5292U) ? 1 : -1];
+ #else
+ static const LV_ATTRIBUTE_MEM_ALIGN LV_ATTRIBUTE_LARGE_CONST uint8_t p4_phone_shortcut_pixels[] = {
+@@ -254,6 +253,6 @@
+  * these pixels into aligned BSS before the UI becomes ready. */
+ #ifdef TIRTC_EXTERNAL_UI_ASSETS
+-static uint8_t s3_wechat_qr_pixels[TIRTC_ICON_WECHAT_BYTES] __attribute__((aligned(4)));
+-typedef char s3_wechat_qr_pixels_size_check[(TIRTC_ICON_WECHAT_BYTES == 4448U) ? 1 : -1];
++static uint8_t s3_wechat_qr_pixels[XT_VIEW_ICON_WECHAT_BYTES] __attribute__((aligned(4)));
++typedef char s3_wechat_qr_pixels_size_check[(XT_VIEW_ICON_WECHAT_BYTES == 4448U) ? 1 : -1];
+ #else
+ static const uint8_t s3_wechat_qr_pixels[] = {
+@@ -556,12 +555,12 @@
+     int result;
+     if (loaded) {
+-        if (progress) progress(TIRTC_ICON_PHONE_BYTES + TIRTC_ICON_WECHAT_BYTES);
++        if (progress) progress(XT_VIEW_ICON_PHONE_BYTES + XT_VIEW_ICON_WECHAT_BYTES);
+         return 0;
+     }
+-    result = tirtc_asset_read_verified("/ui-phone.bin", p4_phone_shortcut_pixels,
+-                                      TIRTC_ICON_PHONE_BYTES, TIRTC_ICON_PHONE_CRC32, progress);
++    result = xt_view_loader.fill(XT_VIEW_PHONE, p4_phone_shortcut_pixels,
++                                      XT_VIEW_ICON_PHONE_BYTES, progress);
+     if (result) return result;
+-    result = tirtc_asset_read_verified("/ui-wechat.bin", s3_wechat_qr_pixels,
+-                                      TIRTC_ICON_WECHAT_BYTES, TIRTC_ICON_WECHAT_CRC32, progress);
++    result = xt_view_loader.fill(XT_VIEW_WECHAT, s3_wechat_qr_pixels,
++                                      XT_VIEW_ICON_WECHAT_BYTES, progress);
+     if (!result) loaded = true;
+     return result;
+--- a/ui/assets/ui_face_engine.inc
++++ b/ui/assets/ui_face_engine.inc
+@@ -229,6 +229,5 @@
+
+ #ifdef TIRTC_EXTERNAL_UI_ASSETS
+-#include "../../resource_store/asset_io.h"
+-#include "../../resource_store/asset_manifest.h"
++#include "view_assets.h"
+ enum { S3_FACE_RESOURCE_COUNT = 23, S3_FACE_POSE_RECORD = 116,
+        S3_FACE_SEQUENCE_RECORD = 104, S3_FACE_RESOURCE_FOOTER = 16 };
+@@ -243,5 +242,5 @@
+ static union {
+     s3_face_resource_tables_t tables;
+-    uint8_t raw[TIRTC_FACE_DATA_BYTES];
++    uint8_t raw[XT_VIEW_FACE_DATA_BYTES];
+ } s3_face_resource;
+ static bool s3_face_resources_ready;
+@@ -260,5 +259,5 @@
+      sizeof(s3_face_pose_t) >= S3_FACE_POSE_RECORD &&
+      sizeof(s3_face_sequence_t) >= S3_FACE_SEQUENCE_RECORD &&
+-     TIRTC_FACE_DATA_BYTES == S3_FACE_RESOURCE_COUNT *
++     XT_VIEW_FACE_DATA_BYTES == S3_FACE_RESOURCE_COUNT *
+          (2U * S3_FACE_POSE_RECORD + S3_FACE_SEQUENCE_RECORD) +
+          S3_FACE_RESOURCE_FOOTER) ? 1 : -1];
+@@ -283,11 +282,11 @@
+     int result;
+     if (s3_face_resources_ready) {
+-        if (progress) progress(TIRTC_FACE_DATA_BYTES);
++        if (progress) progress(XT_VIEW_FACE_DATA_BYTES);
+         return 0;
+     }
+-    result = tirtc_asset_read_verified("/ui-face-v1.bin", s3_face_resource.raw,
+-                                      TIRTC_FACE_DATA_BYTES, TIRTC_FACE_DATA_CRC32, progress);
++    result = xt_view_loader.fill(XT_VIEW_FACE, s3_face_resource.raw,
++                                      XT_VIEW_FACE_DATA_BYTES, progress);
+     if (result) return result;
+-    footer = s3_face_resource.raw + TIRTC_FACE_DATA_BYTES - S3_FACE_RESOURCE_FOOTER;
++    footer = s3_face_resource.raw + XT_VIEW_FACE_DATA_BYTES - S3_FACE_RESOURCE_FOOTER;
+     if (memcmp(footer, "FACEv1\0\0", 8U) ||
+         s3_face_read_u16(footer + 8) != S3_FACE_RESOURCE_COUNT ||
+@@ -295,5 +294,5 @@
+         s3_face_read_u16(footer + 12) != S3_FACE_VARIANTS ||
+         s3_face_read_u16(footer + 14) != S3_FACE_MOTION_STEPS)
+-        return TIRTC_ASSET_E_MISMATCH;
++        return xt_view_loader.invalid;
+     for (unsigned left = S3_FACE_RESOURCE_COUNT; left; --left) {
+         unsigned i = left - 1U;
+@@ -301,5 +300,5 @@
+         memcpy(record, s3_face_resource.raw + 2U * S3_FACE_RESOURCE_COUNT *
+                S3_FACE_POSE_RECORD + i * S3_FACE_SEQUENCE_RECORD, S3_FACE_SEQUENCE_RECORD);
+-        if (s3_face_read_u32(record) != i) return TIRTC_ASSET_E_MISMATCH;
++        if (s3_face_read_u32(record) != i) return xt_view_loader.invalid;
+         memset(sequence, 0, sizeof(*sequence));
+         sequence->key = s3_face_resource_keys[i];
+@@ -311,5 +310,5 @@
+             track->end_ms = s3_face_read_u16(track_data);
+             if (absent ? track->end_ms != 0U : track->end_ms == 0U)
+-                return TIRTC_ASSET_E_MISMATCH;
++                return xt_view_loader.invalid;
+             for (unsigned frame = 0; frame < S3_FACE_MOTION_STEPS; ++frame) {
+                 const uint8_t *frame_data = track_data + 2U + frame * 12U;
+@@ -318,9 +317,9 @@
+                 if (frame_data[11] || (absent ? keyframe->at_ms != 0U :
+                     (keyframe->at_ms <= previous || keyframe->at_ms >= track->end_ms)))
+-                    return TIRTC_ASSET_E_MISMATCH;
++                    return xt_view_loader.invalid;
+                 previous = keyframe->at_ms;
+                 for (unsigned value = 0; value < S3_FACE_MOTION_VALUES; ++value) {
+                     uint8_t raw = frame_data[2U + value];
+-                    if (absent && raw) return TIRTC_ASSET_E_MISMATCH;
++                    if (absent && raw) return xt_view_loader.invalid;
+                     keyframe->value[value] = (int8_t)((int)raw - (raw & 0x80U ? 256 : 0));
+                 }
+@@ -335,14 +334,14 @@
+         memcpy(record, s3_face_resource.raw + i * S3_FACE_POSE_RECORD, S3_FACE_POSE_RECORD);
+         if (s3_face_read_u32(record) != (absent ? UINT32_MAX : index))
+-            return TIRTC_ASSET_E_MISMATCH;
++            return xt_view_loader.invalid;
+         memset(pose, 0, sizeof(*pose));
+         pose->key = absent ? NULL : s3_face_resource_keys[index];
+         for (unsigned value = 0; value < S3_FACE_POSE_VALUES; ++value) {
+             pose->value[value] = s3_face_read_s16(record + 4U + value * 2U);
+-            if (absent && pose->value[value]) return TIRTC_ASSET_E_MISMATCH;
++            if (absent && pose->value[value]) return xt_view_loader.invalid;
+         }
+         pose->transition_ms = s3_face_read_u16(record + 4U + 2U * S3_FACE_POSE_VALUES);
+         if (absent ? pose->transition_ms != 0U : pose->transition_ms == 0U)
+-            return TIRTC_ASSET_E_MISMATCH;
++            return xt_view_loader.invalid;
+     }
+     s3_face_resources_ready = true;
+--- a/ui/font/tirtc_font_14.c
++++ b/ui/font/tirtc_font_14.c
+@@ -47062,6 +47062,5 @@
+ #define TIRTC_GLYPH_DSC glyph_dsc
+ #else
+-#include "../../resource_store/asset_io.h"
+-#include "../../resource_store/asset_manifest.h"
++#include "view_assets.h"
+ #include <stddef.h>
+ #include <string.h>
+@@ -47075,5 +47074,5 @@
+ typedef char font_meta_glyph_size[(sizeof(lv_font_fmt_txt_glyph_dsc_t) == 8U && LV_FONT_FMT_TXT_LARGE == 0) ? 1 : -1];
+ typedef char font_meta_unicode_offset[(offsetof(tirtc_font_meta_storage_t, unicode) == 56088U) ? 1 : -1];
+-typedef char font_meta_wire_size[(offsetof(tirtc_font_meta_storage_t, unicode) + sizeof(font_meta.unicode) == 70108U && TIRTC_FONT_META_BYTES == 70108U) ? 1 : -1];
++typedef char font_meta_wire_size[(offsetof(tirtc_font_meta_storage_t, unicode) + sizeof(font_meta.unicode) == 70108U && XT_VIEW_FONT_META_BYTES == 70108U) ? 1 : -1];
+ #define TIRTC_GLYPH_DSC font_meta.glyphs
+ #define unicode_list_0 font_meta.unicode
+@@ -47101,6 +47100,6 @@
+     font_meta_ready = false;
+     memset(&cache, 0, sizeof(cache));
+-    int result = tirtc_asset_read_verified("/ui14-meta.bin", raw,
+-        TIRTC_FONT_META_BYTES, TIRTC_FONT_META_CRC32, progress);
++    int result = xt_view_loader.fill(XT_VIEW_FONT, raw,
++        XT_VIEW_FONT_META_BYTES, progress);
+     if (result) return result;
+     for (unsigned i = 0; i < 7011U; ++i) {
+@@ -47115,17 +47114,17 @@
+         value.ofs_y = p[7] < 128U ? (int)p[7] : (int)p[7] - 256;
+         uint32_t bytes = ((uint32_t)value.box_w * value.box_h + 1U) / 2U;
+-        if (value.bitmap_index != expected_offset || expected_offset > TIRTC_FONT_BYTES ||
+-            bytes > TIRTC_FONT_BYTES - expected_offset ||
++        if (value.bitmap_index != expected_offset || expected_offset > XT_VIEW_FONT_BYTES ||
++            bytes > XT_VIEW_FONT_BYTES - expected_offset ||
+             (!i && (word || value.box_w || value.box_h || value.ofs_x || value.ofs_y)))
+-            return TIRTC_ASSET_E_MISMATCH;
++            return xt_view_loader.invalid;
+         expected_offset += bytes;
+         TIRTC_GLYPH_DSC[i] = value;
+     }
+-    if (expected_offset != TIRTC_FONT_BYTES) return TIRTC_ASSET_E_MISMATCH;
++    if (expected_offset != XT_VIEW_FONT_BYTES) return xt_view_loader.invalid;
+     for (unsigned i = 0; i < 7010U; ++i) {
+         const uint8_t *p = raw + 56088U + i * 2U;
+         uint16_t value = (uint16_t)((uint16_t)p[0] | ((uint16_t)p[1] << 8));
+         if (value >= cmaps[0].range_length || (i && value <= unicode_list_0[i - 1U]))
+-            return TIRTC_ASSET_E_MISMATCH;
++            return xt_view_loader.invalid;
+         unicode_list_0[i] = value;
+     }
+--- a/ui/font/tirtc_font_digits_48.c
++++ b/ui/font/tirtc_font_digits_48.c
+@@ -294,16 +294,15 @@
+ #define TIRTC_DIGIT_BITMAP glyph_bitmap
+ #else
+-#include "../../resource_store/asset_io.h"
+-#include "../../resource_store/asset_manifest.h"
++#include "view_assets.h"
+ /* TIRTC_FONT_DIGITS_WIRE: aligned BSS, not a dynamic allocation. */
+ static union { uint32_t align; uint8_t bytes[4495]; } digit_pixels;
+ static bool digit_pixels_ready;
+-typedef char font_digits_wire_size[(TIRTC_FONT_DIGITS_BYTES == 4495U) ? 1 : -1];
++typedef char font_digits_wire_size[(XT_VIEW_FONT_DIGITS_BYTES == 4495U) ? 1 : -1];
+ #define TIRTC_DIGIT_BITMAP digit_pixels.bytes
+ int tirtc_font_digits_load_external(void (*progress)(uint32_t))
+ {
+     digit_pixels_ready = false;
+-    int result = tirtc_asset_read_verified("/ui48-digits.bin", digit_pixels.bytes,
+-        TIRTC_FONT_DIGITS_BYTES, TIRTC_FONT_DIGITS_CRC32, progress);
++    int result = xt_view_loader.fill(XT_VIEW_DIGITS, digit_pixels.bytes,
++        XT_VIEW_FONT_DIGITS_BYTES, progress);
+     if (!result) digit_pixels_ready = true;
+     return result;
+--- a/resource_store/font_resources.py
++++ b/resource_store/font_resources.py
+@@ -81,6 +81,5 @@
+     storage = f'''#define TIRTC_GLYPH_DSC glyph_dsc
+ #else
+-#include "../../resource_store/asset_io.h"
+-#include "../../resource_store/asset_manifest.h"
++#include "view_assets.h"
+ #include <stddef.h>
+ #include <string.h>
+@@ -94,5 +93,5 @@
+ typedef char font_meta_glyph_size[(sizeof(lv_font_fmt_txt_glyph_dsc_t) == 8U && LV_FONT_FMT_TXT_LARGE == 0) ? 1 : -1];
+ typedef char font_meta_unicode_offset[(offsetof(tirtc_font_meta_storage_t, unicode) == {glyph_count * 8}U) ? 1 : -1];
+-typedef char font_meta_wire_size[(offsetof(tirtc_font_meta_storage_t, unicode) + sizeof(font_meta.unicode) == {wire_bytes}U && TIRTC_FONT_META_BYTES == {wire_bytes}U) ? 1 : -1];
++typedef char font_meta_wire_size[(offsetof(tirtc_font_meta_storage_t, unicode) + sizeof(font_meta.unicode) == {wire_bytes}U && XT_VIEW_FONT_META_BYTES == {wire_bytes}U) ? 1 : -1];
+ #define TIRTC_GLYPH_DSC font_meta.glyphs
+ #define unicode_list_0 font_meta.unicode
+@@ -111,6 +110,6 @@
+     font_meta_ready = false;
+     memset(&cache, 0, sizeof(cache));
+-    int result = tirtc_asset_read_verified("/ui14-meta.bin", raw,
+-        TIRTC_FONT_META_BYTES, TIRTC_FONT_META_CRC32, progress);
++    int result = xt_view_loader.fill(XT_VIEW_FONT, raw,
++        XT_VIEW_FONT_META_BYTES, progress);
+     if (result) return result;
+     for (unsigned i = 0; i < {glyph_count}U; ++i) {{
+@@ -125,17 +124,17 @@
+         value.ofs_y = p[7] < 128U ? (int)p[7] : (int)p[7] - 256;
+         uint32_t bytes = ((uint32_t)value.box_w * value.box_h + 1U) / 2U;
+-        if (value.bitmap_index != expected_offset || expected_offset > TIRTC_FONT_BYTES ||
+-            bytes > TIRTC_FONT_BYTES - expected_offset ||
++        if (value.bitmap_index != expected_offset || expected_offset > XT_VIEW_FONT_BYTES ||
++            bytes > XT_VIEW_FONT_BYTES - expected_offset ||
+             (!i && (word || value.box_w || value.box_h || value.ofs_x || value.ofs_y)))
+-            return TIRTC_ASSET_E_MISMATCH;
++            return xt_view_loader.invalid;
+         expected_offset += bytes;
+         TIRTC_GLYPH_DSC[i] = value;
+     }}
+-    if (expected_offset != TIRTC_FONT_BYTES) return TIRTC_ASSET_E_MISMATCH;
++    if (expected_offset != XT_VIEW_FONT_BYTES) return xt_view_loader.invalid;
+     for (unsigned i = 0; i < {unicode_count}U; ++i) {{
+         const uint8_t *p = raw + {glyph_count * 8}U + i * 2U;
+         uint16_t value = (uint16_t)((uint16_t)p[0] | ((uint16_t)p[1] << 8));
+         if (value >= cmaps[0].range_length || (i && value <= unicode_list_0[i - 1U]))
+-            return TIRTC_ASSET_E_MISMATCH;
++            return xt_view_loader.invalid;
+         unicode_list_0[i] = value;
+     }}
+@@ -172,16 +171,15 @@
+     storage = f'''#define TIRTC_DIGIT_BITMAP glyph_bitmap
+ #else
+-#include "../../resource_store/asset_io.h"
+-#include "../../resource_store/asset_manifest.h"
++#include "view_assets.h"
+ /* TIRTC_FONT_DIGITS_WIRE: aligned BSS, not a dynamic allocation. */
+ static union {{ uint32_t align; uint8_t bytes[{count}]; }} digit_pixels;
+ static bool digit_pixels_ready;
+-typedef char font_digits_wire_size[(TIRTC_FONT_DIGITS_BYTES == {count}U) ? 1 : -1];
++typedef char font_digits_wire_size[(XT_VIEW_FONT_DIGITS_BYTES == {count}U) ? 1 : -1];
+ #define TIRTC_DIGIT_BITMAP digit_pixels.bytes
+ int tirtc_font_digits_load_external(void (*progress)(uint32_t))
+ {{
+     digit_pixels_ready = false;
+-    int result = tirtc_asset_read_verified("/ui48-digits.bin", digit_pixels.bytes,
+-        TIRTC_FONT_DIGITS_BYTES, TIRTC_FONT_DIGITS_CRC32, progress);
++    int result = xt_view_loader.fill(XT_VIEW_DIGITS, digit_pixels.bytes,
++        XT_VIEW_FONT_DIGITS_BYTES, progress);
+     if (!result) digit_pixels_ready = true;
+     return result;
