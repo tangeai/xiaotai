@@ -777,7 +777,7 @@ static int member(const xiaotai_json_doc_t *doc, int obj, const char *key)
 static bool signal_field(const xiaotai_json_doc_t *doc, int obj, const char *key, char *out, size_t cap)
 {
     int i = member(doc, obj, key);
-    return i == -1 || (i >= 0 && !xiaotai_json_string(doc, i, out, cap, NULL) && utf8(out));
+    return i == -1 || (i >= 0 && !xiaotai_json_string(doc, i, out, cap, NULL) && cloud_utf8(out));
 }
 
 #define CLOUD(name) XIAOTAI_CLOUD_SERVICE_##name
@@ -799,7 +799,7 @@ xiaotai_cloud_service_peer_match xiaotai_cloud_service_match_peer(
     if (!peer) return match;
     const char *fields[] = {peer->wx_user_openid, peer->wx_app_id, peer->wx_model_id, peer->name};
     for (unsigned i = 0; i < 4; ++i)
-        if (field(fields[i], sizeof peer->wx_user_openid, i == 0) || !utf8(fields[i])) return match;
+        if (field(fields[i], sizeof peer->wx_user_openid, i == 0) || !cloud_utf8(fields[i])) return match;
     /* Legacy calls permit empty application and model identifiers. */
     match.routable = true;
     match.matches = target && !strcmp(target, peer->wx_user_openid);
@@ -880,7 +880,7 @@ static xiaotai_err_t voip_call_entered(Session *s, const xiaotai_cloud_service_v
     for (unsigned i = 0; i < 4; i++) {
         xiaotai_err_t err = field(fields[i], 65, i == 1);
         if (err) return voip_result(path, NULL, err);
-        if (!utf8(fields[i])) return voip_result(path, NULL, XIAOTAI_ERR_INVALID_ARG);
+        if (!cloud_utf8(fields[i])) return voip_result(path, NULL, XIAOTAI_ERR_INVALID_ARG);
     }
     if (!s->online_ready || attempt == s->data->signals.last_attempt)
         return voip_result(path, NULL, XIAOTAI_ERR_INVALID_STATE);
@@ -983,7 +983,7 @@ xiaotai_err_t xiaotai_cloud_service_voip_call(Session *s, const xiaotai_cloud_se
     for (unsigned i = 0; i < 4; i++) {
         xiaotai_err_t err = field(fields[i], 65, i == 1);
         if (err) return voip_result(path, NULL, err);
-        if (!utf8(fields[i])) return voip_result(path, NULL, XIAOTAI_ERR_INVALID_ARG);
+        if (!cloud_utf8(fields[i])) return voip_result(path, NULL, XIAOTAI_ERR_INVALID_ARG);
     }
     xiaotai_err_t e = cloud_enter(s, BUSINESS);
     if (e) return voip_result(path, NULL, e);

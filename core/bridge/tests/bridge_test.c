@@ -22,7 +22,8 @@
 #include "xiaotai/desk_status.h"
 #include "xiaotai/port/os.h"
 #include "xiaotai/presence.h"
-#include "xiaotai/protocol.h"
+#include "xiaotai/cloud_protocol.h"
+#include "xiaotai/cloud_contacts.h"
 #include "xiaotai_mqtt_host.h"
 
 #define CHECK(condition)                                                                  \
@@ -87,7 +88,7 @@ static void broker_says(const char *json)
 }
 
 /* The next publication on the reply topic, parsed. */
-static void next_reply(xiaotai_protocol_frame_t *frame, char *json, size_t capacity)
+static void next_reply(xiaotai_cloud_protocol_frame *frame, char *json, size_t capacity)
 {
     xiaotai_mqtt_host_publication_t publication;
     char topic[64];
@@ -105,13 +106,13 @@ static void next_reply(xiaotai_protocol_frame_t *frame, char *json, size_t capac
     }
     CHECK(publication.qos == 1);
     printf("  [reply] %s\n", json);
-    CHECK(xiaotai_protocol_parse(json, publication.size, frame) == XIAOTAI_OK);
+    CHECK(xiaotai_cloud_protocol_parse(json, publication.size, frame) == XIAOTAI_OK);
 }
 
 static void no_reply(void)
 {
     xiaotai_mqtt_host_publication_t publication;
-    char topic[64], json[XIAOTAI_PROTOCOL_FRAME_MAX + 1U];
+    char topic[64], json[XIAOTAI_CLOUD_PROTOCOL_FRAME_MAX + 1U];
     while (xiaotai_mqtt_host_take(xiaotai_presence_client(s_presence), &publication, topic, sizeof topic, json,
                                   sizeof json) == XIAOTAI_OK)
         CHECK(strcmp(topic, REPLY) != 0);
@@ -119,20 +120,20 @@ static void no_reply(void)
 
 static void expect_profile(void)
 {
-    xiaotai_protocol_frame_t frame;
-    char json[XIAOTAI_PROTOCOL_FRAME_MAX + 1U];
+    xiaotai_cloud_protocol_frame frame;
+    char json[XIAOTAI_CLOUD_PROTOCOL_FRAME_MAX + 1U];
     next_reply(&frame, json, sizeof json);
-    const xiaotai_protocol_profile_t *p = &frame.u.profile;
-    CHECK(frame.kind == XIAOTAI_PROTOCOL_DEVICE_PROFILE);
-    CHECK(!strcmp(p->firmware_version, "3.0.0") && p->has_build && p->build_number == XIAOTAI_PROTOCOL_BUILD_DEV);
+    const xiaotai_cloud_protocol_profile *p = &frame.u.profile;
+    CHECK(frame.kind == XIAOTAI_CLOUD_PROTOCOL_DEVICE_PROFILE);
+    CHECK(!strcmp(p->firmware_version, "3.0.0") && p->has_build && p->build_number == XIAOTAI_CLOUD_PROTOCOL_BUILD_DEV);
     CHECK(!strcmp(p->chip_model, "host") && !strcmp(p->board_model, "bridge-test-v3") && !strcmp(p->hw_rev, "v3"));
     CHECK(!strcmp(p->firmware_family, "xiaotai"));
 }
 
-static void expect_call_reply(xiaotai_protocol_kind_t kind, uint32_t session, const char *reason)
+static void expect_call_reply(xiaotai_cloud_protocol_kind kind, uint32_t session, const char *reason)
 {
-    xiaotai_protocol_frame_t frame;
-    char json[XIAOTAI_PROTOCOL_FRAME_MAX + 1U];
+    xiaotai_cloud_protocol_frame frame;
+    char json[XIAOTAI_CLOUD_PROTOCOL_FRAME_MAX + 1U];
     next_reply(&frame, json, sizeof json);
     CHECK(frame.kind == kind && frame.u.call.session == session && !strcmp(frame.u.call.reason, reason));
 }
@@ -168,13 +169,15 @@ int main(void)
     /* Contacts: a device with a dial number and a WeChat user (made up). */
     static xiaotai_contact_t storage[4];
     static xiaotai_contacts_t book;
-    static xiaotai_json_token_t tokens[64];
+    xiaotai_cloud_service_contact items[4];
+    xiaotai_cloud_contacts list;
     static const char LIST[] =
         "{\"code\":200,\"data\":{\"contacts\":["
         "{\"type\":\"device\",\"device_id\":\"dev-kitchen\",\"remark\":\"Kitchen\",\"online\":true,\"number\":\"8001\"},"
         "{\"type\":\"voip\",\"device_id\":\"wx-alice\",\"name\":\"Alice\"}]}}";
     CHECK(xiaotai_contacts_init(&book, storage, 4) == XIAOTAI_OK);
-    CHECK(xiaotai_contacts_load(&book, LIST, sizeof LIST - 1U, tokens, 64) == XIAOTAI_OK && book.count == 2);
+    CHECK(!xiaotai_cloud_contacts_decode(LIST, sizeof LIST - 1U, items, 4, &list));
+    CHECK(!xiaotai_contacts_import(&book, &list) && book.count == 2);
 
     const xiaotai_presence_config_t presence = {
         .uri = "mqtt://broker.invalid", .client_id = "bridge-test", .reconnect_ms = 1000,
@@ -186,7 +189,7 @@ int main(void)
         .board = "bridge-test-v3", .hw_rev = "v3", .family = "xiaotai",
     };
     CHECK(xiaotai_bridge_configure(&config) == XIAOTAI_OK);
-    char profile[XIAOTAI_PROTOCOL_FRAME_MAX];
+    char profile[XIAOTAI_CLOUD_PROTOCOL_FRAME_MAX];
     CHECK(xiaotai_bridge_profile(profile, sizeof profile, NULL) == XIAOTAI_OK);
     CHECK(strstr(profile, "\"firmware_version\":\"3.0.0\",\"build_number\":0") != NULL);
     CHECK(strstr(profile, "\"hw_rev\":\"v3\"") != NULL);
@@ -216,14 +219,14 @@ int main(void)
     const uint32_t first = call_now().session;
     broker_says("{\"type\":\"call.accept\",\"session\":0}");
     CHECK(call_now().state == XIAOTAI_CALL_TALKING && said("已接听，通话中"));
-    expect_call_reply(XIAOTAI_PROTOCOL_CALL_ACCEPT, first, "");
+    expect_call_reply(XIAOTAI_CLOUD_PROTOCOL_CALL_ACCEPT, first, "");
     xiaotai_desk_status_get(&status);
     CHECK(status.call == XIAOTAI_CALL_TALKING);
 
     /* The service hangs up: the call ends, the device confirms with call.hangup. */
     broker_says("{\"type\":\"call.hangup\",\"session\":0}");
     CHECK(call_now().state == XIAOTAI_CALL_IDLE && said("已挂断，设备空闲"));
-    expect_call_reply(XIAOTAI_PROTOCOL_CALL_HANGUP, first, "");
+    expect_call_reply(XIAOTAI_CLOUD_PROTOCOL_CALL_HANGUP, first, "");
 
     /* The AI chat: a part of a sentence is only said; a whole one with an
      * emotion becomes the subtitle and the emotion. */
@@ -245,7 +248,7 @@ int main(void)
     const uint32_t second = call_now().session;
     broker_says("{\"type\":\"call.reject\",\"session\":0}");
     CHECK(call_now().state == XIAOTAI_CALL_IDLE && said("已拒接来电，AI 对话继续"));
-    expect_call_reply(XIAOTAI_PROTOCOL_CALL_REJECT, second, "user");
+    expect_call_reply(XIAOTAI_CLOUD_PROTOCOL_CALL_REJECT, second, "user");
     xiaotai_ai_chat_status(&chat);
     CHECK(chat.state == XIAOTAI_AI_CHAT_SPEAKING && chat.holds_audio);
 

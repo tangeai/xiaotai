@@ -144,6 +144,7 @@ xt_module(xt_net
     net/src/wifi_policy.c
     net/src/live_network.c net/src/live_profiles.c net/signaling/src/signal_scan.c net/signaling/src/presence.c
     net/discovery/src/discovery.c net/discovery/src/endpoint_url.c
+    net/api/src/cloud_ai_wire.c net/api/src/cloud_protocol.c net/api/src/cloud_contacts.c
     net/api/src/api.c net/api/src/api_http.c net/api/src/cloud_service.c net/api/src/cloud_requests.c
     net/api/src/cloud_binding.c net/api/src/cloud_rtc.c net/api/src/live_pump.c
     net/api/src/cloud_recognition.c net/api/src/recognition_json.c)

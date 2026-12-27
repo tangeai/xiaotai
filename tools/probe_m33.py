@@ -3,7 +3,7 @@
 交叉编译一遍，`ld -r` 合成一个目标文件，再用 `nm -u` 审计它向外要的每一个符号。
 
 通过条件：
-  1. common/、hal/、net/rtc（会话核心与回环后端）、core/media、core/call、core/ai_chat、core/intercom、core/protocol、core/contacts、core/cloud、net/api（请求、回环服务与实时帧泵）、core/desk、core/bridge、app/desk_console 的源码
+  1. common/、hal/、net/rtc（会话核心与回环后端）、core/media、core/call、core/ai_chat、core/intercom、core/protocol、core/contacts、core/cloud、net/api（请求、回环服务、桌面协议和联系人编解码与实时帧泵）、core/desk、core/bridge、app/desk_console 的源码
      全部编译通过（-Wall -Werror）；
   2. 外部符号里没有任何 FreeRTOS 或 C++ 运行时符号；
   3. 要移植层提供的函数与受控白名单 PORT_WHITELIST 完全一致（不多不少），且每个都声明在
@@ -38,7 +38,7 @@ LAYERS = (("hal/src", "hal/include"), ("net/rtc/src", "net/rtc/include"), ("core
           ("core/desk/src", "core/desk/include"), ("core/live/src", "core/desk/include"), ("core/bridge/src", "core/bridge/include"),
           ("app/desk_console/src", "app/desk_console/include"))
 # 单个源文件进探针的：common/at 里只读现场诊断控制台自成一体，不带完整 AT 引擎。
-# net/api 只取请求、回环服务与实时帧泵：HTTP 客户端那一个文件属于联网移植（port/http.h），探针不带。
+# net/api 只取请求、回环服务、桌面协议和联系人编解码与实时帧泵：HTTP 客户端那一个文件属于联网移植（port/http.h），探针不带。
 LIVE_SESSION_TESTS = (
     ROOT / "core/live/tests/live_session_inputs_test.c",
     ROOT / "core/live/tests/live_session_observe_test.c",
@@ -50,6 +50,8 @@ FILES = (("net/api/src/live_pump.c", "net/api/include"),
          ("common/at/src/at_diag.c", "common/at/include"),
          ("hal/tests/audio_aec_contract.c", "hal/include"),
          ("hal/tests/video_encoder_contract.c", "hal/include"),
+         ("net/api/src/cloud_protocol.c", "net/api/include"),
+         ("net/api/src/cloud_contacts.c", "net/api/include"),
          ("net/api/src/api.c", "net/api/include"), ("net/api/src/api_loopback.c", "net/api/include"))
 # 板级包提供的函数（xiaotai/board_ops.h）：每块板各自定义，不属于移植层。
 BOARD_HOOKS = {"xiaotai_board_selected"}

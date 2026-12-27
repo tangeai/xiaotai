@@ -6,14 +6,14 @@
 #include <string.h>
 
 #include "xiaotai/desk.h"
-#include "xiaotai/protocol.h"
+#include "xiaotai/cloud_protocol.h"
 
 enum { FRAMES_IN, FRAMES_REFUSED, FRAMES_OUT, PROFILES, SEND_FAILURES, COUNTERS };
 
 /* Set by the glue before start, read on the owner task. */
 static xiaotai_bridge_send_fn s_send;
 static void *s_ctx;
-static char s_profile[XIAOTAI_PROTOCOL_FRAME_MAX + 1U];
+static char s_profile[XIAOTAI_CLOUD_PROTOCOL_FRAME_MAX + 1U];
 static size_t s_profile_length;
 static atomic_uint_least32_t s_counters[COUNTERS];
 
@@ -72,12 +72,12 @@ static xiaotai_err_t bridge_init(void)
 xiaotai_err_t xiaotai_bridge_configure(const xiaotai_bridge_config_t *config)
 {
     if (config == NULL || config->send == NULL) return XIAOTAI_ERR_INVALID_ARG;
-    xiaotai_protocol_frame_t frame;
+    xiaotai_cloud_protocol_frame frame;
     char json[sizeof s_profile];
     size_t length = 0;
-    if (xiaotai_protocol_profile_fill(&frame, config->version, config->chip, config->board, config->hw_rev,
+    if (xiaotai_cloud_protocol_profile_fill(&frame, config->version, config->chip, config->board, config->hw_rev,
                                       config->family) != XIAOTAI_OK ||
-        xiaotai_protocol_write(&frame, json, sizeof json, &length) != XIAOTAI_OK)
+        xiaotai_cloud_protocol_write(&frame, json, sizeof json, &length) != XIAOTAI_OK)
         return XIAOTAI_ERR_INVALID_ARG;
     memcpy(s_profile, json, length + 1U);
     s_profile_length = length;
