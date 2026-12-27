@@ -42,12 +42,12 @@ void live_sess_lease_release_owner(live_lease_t *slot)
     }
     bool should_reconcile = false;
     live_lock_acquire();
-    should_reconcile = !g_live.ai_io_stopping &&
+    should_reconcile = !g_live.ai.io_stopping &&
                        live_snap_locked()->binding.state == XIAOTAI_UI_BOUND &&
                        g_live.cloud_online &&
-                       g_live.view_role != VIEW_STANDBY &&
-                       !(g_live.view_retry & VIEW_BACKOFF) &&
-                       g_live.view_passive_retry_timer_id == 0U &&
+                       g_live.view.role != VIEW_STANDBY &&
+                       !g_live.view.backoff_on_drain &&
+                       g_live.view.passive_retry_timer_id == 0U &&
                        !live_sess_system_busy_locked();
     live_lock_release();
     if (should_reconcile) {
@@ -67,12 +67,12 @@ bool live_sess_fg_lease_usable_owner(void)
         key = g_live.fg_lease.key;
         ok = true;
     }
-    if (ok && g_live.view_media_lease.active) {
-        if (!g_live.view_media_lease.granted || g_live.view_media_lease.returning ||
-            g_live.view_media_lease.reclaimed) {
+    if (ok && g_live.view.media_lease.active) {
+        if (!g_live.view.media_lease.granted || g_live.view.media_lease.returning ||
+            g_live.view.media_lease.reclaimed) {
             ok = false;
         } else {
-            media_key = g_live.view_media_lease.key;
+            media_key = g_live.view.media_lease.key;
             has_media = true;
         }
     }
@@ -94,9 +94,9 @@ bool live_sess_fg_lease_usable_owner(void)
         if (xiaotai_lease_snapshot(media_key, &msnap) != XIAOTAI_OK) return false;
         if (msnap.returning != 0U || msnap.recovering != 0U || msnap.held == 0U) {
             live_lock_acquire();
-            if (g_live.view_media_lease.active && lease_key_eq(g_live.view_media_lease.key, media_key)) {
-                if (msnap.returning != 0U) g_live.view_media_lease.returning = true;
-                if (msnap.recovering != 0U) g_live.view_media_lease.reclaimed = true;
+            if (g_live.view.media_lease.active && lease_key_eq(g_live.view.media_lease.key, media_key)) {
+                if (msnap.returning != 0U) g_live.view.media_lease.returning = true;
+                if (msnap.recovering != 0U) g_live.view.media_lease.reclaimed = true;
             }
             live_lock_release();
             return false;
@@ -158,8 +158,8 @@ live_sess_fg_cleanup_t live_sess_teardown_fg_activity_owner(void)
     bool has_cloud = false;
 
     live_lock_acquire();
-    if (live_snap_locked()->view.state != XIAOTAI_UI_SESSION_IDLE || g_live.view_role == VIEW_STANDBY ||
-        g_live.view_close != VIEW_OPEN) {
+    if (live_snap_locked()->view.state != XIAOTAI_UI_SESSION_IDLE || g_live.view.role == VIEW_STANDBY ||
+        g_live.view.close != VIEW_OPEN) {
         live_lock_release();
         live_sess_begin_view_teardown_owner();
         return cleanup;
@@ -167,22 +167,22 @@ live_sess_fg_cleanup_t live_sess_teardown_fg_activity_owner(void)
     cs = g_live.cloud_session;
     cops = g_live.cloud_ops;
     has_cloud = g_live.has_cloud_ops && cs != NULL;
-    stopping = g_live.ai_io_stopping;
+    stopping = g_live.ai.io_stopping;
     rtc_gen = g_live.fg_rtc_gen;
-    rtc_started = (g_live.fg_resources & LIVE_RTC);
+    rtc_started = g_live.fg_rtc_started;
     const bool guarded = live_snap_locked()->room.state != XIAOTAI_UI_SESSION_IDLE;
     if (guarded) ++g_sess.view_depth;
     g_live.fg_rtc_gen = 0U;
-    g_live.fg_resources &= ~LIVE_RTC;
+    g_live.fg_rtc_started = false;
     if (live_snap_locked()->ai.state != XIAOTAI_UI_SESSION_IDLE) {
         biz_gen = live_snap_locked()->ai.generation;
-        if (rtc_gen != 0U && rtc_started && (g_live.ai_worker & AI_RUNNING)) {
-            g_live.ai_cancel_drain_rtc_gen = rtc_gen;
+        if (rtc_gen != 0U && rtc_started && worker_live(g_live.ai.worker)) {
+            g_live.ai.cancel_drain_rtc_gen = rtc_gen;
         }
         live_view_set_ai_state_locked(XIAOTAI_UI_SESSION_IDLE);
         live_view_set_ai_elapsed_s_locked(0U);
-        g_live.ai_start_us = 0;
-        g_live.fg_resources &= ~LIVE_ACCESS;
+        g_live.ai.start_us = 0;
+        g_live.fg_has_access = false;
         live_sess_clear_ai_protocol_locked();
         live_sess_clear_ai_handoff_locked();
     } else if (live_snap_locked()->room.state != XIAOTAI_UI_SESSION_IDLE) {
@@ -200,7 +200,7 @@ live_sess_fg_cleanup_t live_sess_teardown_fg_activity_owner(void)
         (void)live_view_room_step_locked(ROOM_END);
         live_view_set_room_elapsed_s_locked(0U);
         g_live.room.start_us = 0;
-        g_live.fg_resources &= ~LIVE_ACCESS;
+        g_live.fg_has_access = false;
         live_sess_clear_room_private_locked();
         if (preserve_assignment) {
             live_view_restore_room_code_locked(saved_code);
@@ -250,14 +250,14 @@ live_sess_fg_cleanup_t live_sess_teardown_fg_activity_owner(void)
                 g_live.draining_rtc_gen = 0U;
                 live_sess_cancel_rtc_drain_timer_if_idle_locked();
             }
-            if (g_live.ai_cancel_drain_rtc_gen == rtc_gen) g_live.ai_cancel_drain_rtc_gen = 0U;
+            if (g_live.ai.cancel_drain_rtc_gen == rtc_gen) g_live.ai.cancel_drain_rtc_gen = 0U;
             if (g_live.call.handover_gen != 0U) g_live.call.handover_drain_err = rtc_err;
         } else {
             if (g_live.draining_rtc_gen == rtc_gen) {
                 g_live.draining_rtc_gen = 0U;
                 live_sess_cancel_rtc_drain_timer_if_idle_locked();
             }
-            if (g_live.ai_cancel_drain_rtc_gen == rtc_gen) g_live.ai_cancel_drain_rtc_gen = 0U;
+            if (g_live.ai.cancel_drain_rtc_gen == rtc_gen) g_live.ai.cancel_drain_rtc_gen = 0U;
         }
         live_lock_release();
     }
@@ -274,7 +274,7 @@ live_sess_fg_cleanup_t live_sess_teardown_fg_activity_owner(void)
     }
     bool check_sys = false;
     live_lock_acquire();
-    check_sys = !g_live.ai_io_stopping && g_live.sys_pending != SYS_IDLE;
+    check_sys = !g_live.ai.io_stopping && g_live.sys_pending != SYS_IDLE;
     live_lock_release();
     if (check_sys) live_sess_try_complete_pending_system_action_owner();
     return cleanup;
@@ -284,7 +284,7 @@ bool live_sess_foreground_open_locked(void)
 {
     return live_snap_locked()->ai.state != XIAOTAI_UI_SESSION_IDLE ||
            live_snap_locked()->view.state != XIAOTAI_UI_SESSION_IDLE ||
-           g_live.view_role == VIEW_STANDBY || g_live.view_close != VIEW_OPEN ||
+           g_live.view.role == VIEW_STANDBY || g_live.view.close != VIEW_OPEN ||
            live_snap_locked()->room.state != XIAOTAI_UI_SESSION_IDLE;
 }
 
@@ -292,7 +292,7 @@ bool live_sess_session_open_locked(void)
 {
     return live_sess_foreground_open_locked() || live_snap_locked()->call.state != XIAOTAI_UI_CALL_IDLE ||
            g_live.pending_fg.lease.active || g_live.call.pending_dial.active ||
-           g_live.fg_lease.active || g_live.view_media_lease.active || g_live.call.lease.active;
+           g_live.fg_lease.active || g_live.view.media_lease.active || g_live.call.lease.active;
 }
 
 /* Unified XIAOTAI_EVENT_LEASE_CHANGED handler on the framework owner task. */
@@ -347,7 +347,7 @@ void live_session_on_lease_event(const xiaotai_event_t *event, void *ctx)
                                 snap.held == pfg.lease.mask && snap.pending == 0U && snap.returning == 0U;
             bool sys_busy = false;
             live_lock_acquire();
-            sys_busy = g_live.ai_io_stopping || live_sess_system_busy_locked();
+            sys_busy = g_live.ai.io_stopping || live_sess_system_busy_locked();
             if (usable && !sys_busy) {
                 g_live.fg_lease = pfg.lease;
                 g_live.fg_lease.granted = true;
@@ -394,14 +394,14 @@ void live_session_on_lease_event(const xiaotai_event_t *event, void *ctx)
         if (g_live.fg_lease.active && lease_key_eq(g_live.fg_lease.key, ev.key)) {
             g_live.fg_lease.returning = true;
             fg_hit = true;
-            fg_is_view = live_snap_locked()->view.state != XIAOTAI_UI_SESSION_IDLE || g_live.view_role == VIEW_STANDBY ||
-                         g_live.view_close != VIEW_OPEN;
+            fg_is_view = live_snap_locked()->view.state != XIAOTAI_UI_SESSION_IDLE || g_live.view.role == VIEW_STANDBY ||
+                         g_live.view.close != VIEW_OPEN;
             fg_is_open = live_snap_locked()->ai.state != XIAOTAI_UI_SESSION_IDLE ||
                          live_snap_locked()->room.state != XIAOTAI_UI_SESSION_IDLE;
             fg_is_draining = g_live.fg_lease_draining_rtc_gen != 0U &&
                              g_live.draining_rtc_gen == g_live.fg_lease_draining_rtc_gen;
-        } else if (g_live.view_media_lease.active && lease_key_eq(g_live.view_media_lease.key, ev.key)) {
-            g_live.view_media_lease.returning = true;
+        } else if (g_live.view.media_lease.active && lease_key_eq(g_live.view.media_lease.key, ev.key)) {
+            g_live.view.media_lease.returning = true;
             fg_hit = true;
             fg_is_view = true;
         } else if (g_live.call.lease.active && lease_key_eq(g_live.call.lease.key, ev.key)) {
@@ -479,22 +479,22 @@ void live_session_on_lease_event(const xiaotai_event_t *event, void *ctx)
             g_live.fg_lease.reclaimed = true;
             g_live.fg_lease.returning = true;
             fg_hit = true;
-            fg_view = live_snap_locked()->view.state != XIAOTAI_UI_SESSION_IDLE || g_live.view_role == VIEW_STANDBY ||
-                      g_live.view_close != VIEW_OPEN;
+            fg_view = live_snap_locked()->view.state != XIAOTAI_UI_SESSION_IDLE || g_live.view.role == VIEW_STANDBY ||
+                      g_live.view.close != VIEW_OPEN;
             fg_open = live_snap_locked()->ai.state != XIAOTAI_UI_SESSION_IDLE ||
                       live_snap_locked()->room.state != XIAOTAI_UI_SESSION_IDLE;
-            fg_tearing = g_live.view_close != VIEW_OPEN ||
-                         g_live.view_io != VIEW_IO_IDLE ||
+            fg_tearing = g_live.view.close != VIEW_OPEN ||
+                         g_live.view.io != VIEW_IO_IDLE ||
                          (g_live.fg_lease_draining_rtc_gen != 0U &&
                           g_live.draining_rtc_gen == g_live.fg_lease_draining_rtc_gen) ||
                          g_sess.view_starting != 0U;
-        } else if (g_live.view_media_lease.active && lease_key_eq(g_live.view_media_lease.key, ev.key)) {
-            g_live.view_media_lease.reclaimed = true;
-            g_live.view_media_lease.returning = true;
+        } else if (g_live.view.media_lease.active && lease_key_eq(g_live.view.media_lease.key, ev.key)) {
+            g_live.view.media_lease.reclaimed = true;
+            g_live.view.media_lease.returning = true;
             fg_hit = true;
             fg_view = true;
-            fg_tearing = g_live.view_close != VIEW_OPEN ||
-                         g_live.view_io != VIEW_IO_IDLE ||
+            fg_tearing = g_live.view.close != VIEW_OPEN ||
+                         g_live.view.io != VIEW_IO_IDLE ||
                          g_sess.view_starting != 0U;
         } else if (g_live.call.lease.active && lease_key_eq(g_live.call.lease.key, ev.key)) {
             g_live.call.lease.reclaimed = true;
@@ -530,8 +530,8 @@ void live_session_on_lease_event(const xiaotai_event_t *event, void *ctx)
         bool retry_answer = false;
         bool check_sys = false;
         live_lock_acquire();
-        retry_answer = !g_live.ai_io_stopping && g_live.call.lease_retry;
-        check_sys = !g_live.ai_io_stopping && g_live.sys_pending != SYS_IDLE;
+        retry_answer = !g_live.ai.io_stopping && g_live.call.lease_retry;
+        check_sys = !g_live.ai.io_stopping && g_live.sys_pending != SYS_IDLE;
         live_lock_release();
         if (retry_answer) live_sess_retry_answer_lease_owner();
         if (check_sys) live_sess_try_complete_pending_system_action_owner();

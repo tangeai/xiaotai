@@ -29,8 +29,9 @@ xiaotai_err_t live_sess_post_until(void (*fn)(void *), void *ctx, int64_t deadli
 
 bool live_sess_has_busy_step_locked(void)
 {
+    const live_busy_wait_t *steps = g_live.busy;
     for (unsigned i = 0U; i < LIVE_BUSY_STEPS; ++i) {
-        if (g_live.busy[i].pending) return true;
+        if (steps[i].pending) return true;
     }
     return false;
 }
@@ -39,7 +40,7 @@ bool live_sess_has_busy_step_locked(void)
  * generation. Reset, system actions and going offline end the wait at once. */
 bool live_sess_busy_wait_locked(live_busy_wait_t *wait, uint64_t gen)
 {
-    if (g_live.ai_io_stopping || live_sess_system_busy_locked() || !g_live.cloud_online) return false;
+    if (g_live.ai.io_stopping || live_sess_system_busy_locked() || !g_live.cloud_online) return false;
     const int64_t now = xiaotai_time_us();
     if (wait->gen != gen) {
         const uint32_t ms = g_live.busy_wait_ms ? g_live.busy_wait_ms : LIVE_BUSY_WAIT_MS;

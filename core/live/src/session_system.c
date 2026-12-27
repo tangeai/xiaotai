@@ -46,7 +46,7 @@ void live_sess_try_complete_pending_system_action_owner(void)
     bool need_arm = false;
 
     live_lock_acquire();
-    if (g_live.ai_io_stopping || g_live.sys_pending == SYS_IDLE) {
+    if (g_live.ai.io_stopping || g_live.sys_pending == SYS_IDLE) {
         live_lock_release();
         return;
     }
@@ -62,7 +62,7 @@ void live_sess_try_complete_pending_system_action_owner(void)
             uint32_t tid = 0U;
             if (xiaotai_timer_start(LIVE_SYS_DRAIN_TIMEOUT_MS, on_sys_pending_timeout, NULL, &tid) == XIAOTAI_OK) {
                 live_lock_acquire();
-                if (!g_live.ai_io_stopping && g_live.sys_pending != SYS_IDLE &&
+                if (!g_live.ai.io_stopping && g_live.sys_pending != SYS_IDLE &&
                     g_live.sys_pending_timer_id == 0U) {
                     g_live.sys_pending_timer_id = tid;
                     tid = 0U;
@@ -86,7 +86,7 @@ void live_sess_try_complete_pending_system_action_owner(void)
 
     if (!fn) {
         live_lock_acquire();
-        if (!g_live.ai_io_stopping) {
+        if (!g_live.ai.io_stopping) {
             g_live.system_action = system_finish(g_live.system_action, kind);
             live_publish_locked();
         }
@@ -103,7 +103,7 @@ void live_sess_try_complete_pending_system_action_owner(void)
             XIAOTAI_LOGI(LIVE_TAG, "reprovision triggered");
         }
         live_lock_acquire();
-        if (!g_live.ai_io_stopping) {
+        if (!g_live.ai.io_stopping) {
             g_live.system_action = system_finish(g_live.system_action, SYS_REPROVISION);
             if (rerr != XIAOTAI_OK) live_view_count_last_failures_locked();
             live_publish_locked();
@@ -115,7 +115,7 @@ void live_sess_try_complete_pending_system_action_owner(void)
         if (ferr != XIAOTAI_OK) {
             XIAOTAI_LOGE(LIVE_TAG, "factory reset trigger failed: err=%d", (int)ferr);
             live_lock_acquire();
-            if (!g_live.ai_io_stopping) {
+            if (!g_live.ai.io_stopping) {
                 g_live.system_action = system_finish(g_live.system_action, SYS_FACTORY_RESET);
                 live_view_count_last_failures_locked();
                 live_publish_locked();
@@ -205,7 +205,7 @@ void live_sess_system_request_owner(const xiaotai_ui_request_t *req, bool extern
         live_lock_acquire();
         const bool supported = action == SYS_FACTORY_RESET ? g_live.system_hooks.factory_reset != NULL :
             g_live.system_hooks.reprovision != NULL && live_snap_locked()->call.state == XIAOTAI_UI_CALL_IDLE;
-        if (g_live.ai_io_stopping || !supported || !system_admit(g_live.system_action, action) ||
+        if (g_live.ai.io_stopping || !supported || !system_admit(g_live.system_action, action) ||
             !system_admit(g_live.sys_pending, action)) {
             live_lock_release();
             live_diag_count_stale();
@@ -220,7 +220,7 @@ void live_sess_system_request_owner(const xiaotai_ui_request_t *req, bool extern
         const uint64_t call_gen = live_snap_locked()->call.generation;
         /* Passive and draining views retain their lease until teardown finishes. */
         const bool has_view = live_snap_locked()->view.state != XIAOTAI_UI_SESSION_IDLE ||
-                              g_live.view_role == VIEW_STANDBY || g_live.view_close != VIEW_OPEN;
+                              g_live.view.role == VIEW_STANDBY || g_live.view.close != VIEW_OPEN;
         const bool has_fg = !has_view && (live_snap_locked()->ai.state != XIAOTAI_UI_SESSION_IDLE ||
                                           live_snap_locked()->room.state != XIAOTAI_UI_SESSION_IDLE ||
                                           g_live.fg_lease.active);

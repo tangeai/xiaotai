@@ -83,7 +83,7 @@ static void close_owner_locked(void)
         }
     }
     xiaotai_live_wipe(&s, sizeof s);
-    if (g_live.registered && !g_live.ai_io_stopping) live_publish_locked();
+    if (g_live.registered && !g_live.ai.io_stopping) live_publish_locked();
 }
 
 static void owner_leave_locked(void)
@@ -120,7 +120,7 @@ static void fail_locked(uint8_t why)
 
 static bool online_locked(void)
 {
-    return g_live.registered && !g_live.ai_io_stopping && g_live.cloud_online &&
+    return g_live.registered && !g_live.ai.io_stopping && g_live.cloud_online &&
            g_live.online_gen && g_live.online_gen == s.online_gen &&
            live_snap_locked()->binding.state == XIAOTAI_UI_BOUND;
 }
@@ -334,10 +334,10 @@ static void prepare_locked(void)
     else if (err || occupied_locked()) release_locked(XIAOTAI_UI_OTA_FAILURE_BUSY);
     else if (!online_locked()) release_locked(XIAOTAI_UI_OTA_FAILURE_OFFLINE);
     else if (xiaotai_time_us() >= s.drain_until) release_locked(XIAOTAI_UI_OTA_FAILURE_TIMEOUT);
-    else if (ready && !g_live.ai_io_reserving && !g_live.ai_worker &&
+    else if (ready && !g_live.ai.io_reserving && g_live.ai.worker == AI_STOPPED &&
              !g_live.call.notice_count && !g_live.call.notice_running[LIVE_NOTICE_END] &&
              !g_live.call.notice_running[LIVE_NOTICE_REJECT] && (g_live.pump_gen == 0U) &&
-             !g_live.draining_rtc_gen && g_live.view_close == VIEW_OPEN &&
+             !g_live.draining_rtc_gen && g_live.view.close == VIEW_OPEN &&
              (g_live.media_gen == 0U) && !g_live.held_start.active) {
         s.job = INSTALL;
         const bool started = launch_locked(false);

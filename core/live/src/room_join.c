@@ -76,7 +76,7 @@ static xiaotai_err_t select_room_owner(xiaotai_cloud_service_session *cs, const 
             if (room->assigned) return room->id[0] && room->code[0] ? XIAOTAI_OK : XIAOTAI_ERR_INVALID_RESPONSE;
             if (mode != LIVE_ROOM_START_ASSIGNED_OR_CREATE) {
                 live_lock_acquire();
-                if (online == g_live.online_gen && !g_live.ai_io_stopping &&
+                if (online == g_live.online_gen && !g_live.ai.io_stopping &&
                     live_snap_locked()->room.state == XIAOTAI_UI_SESSION_IDLE) {
                     const int64_t ver = room->version ? room->version : g_live.room.assignment_version;
                     if (ver >= g_live.room.assignment_version) {
@@ -118,11 +118,11 @@ static void room_join_with_lease_owner(uint64_t gen, const char *join_code, cons
     const bool create_open = mode == LIVE_ROOM_START_CREATE_OPEN;
     const bool create_protected = mode == LIVE_ROOM_START_CREATE_PROTECTED;
     live_lock_acquire();
-    if (g_live.ai_io_stopping || live_sess_system_busy_locked() ||
+    if (g_live.ai.io_stopping || live_sess_system_busy_locked() ||
         live_snap_locked()->room.state != XIAOTAI_UI_SESSION_IDLE ||
         live_snap_locked()->ai.state != XIAOTAI_UI_SESSION_IDLE ||
-        live_snap_locked()->view.state != XIAOTAI_UI_SESSION_IDLE || g_live.view_role == VIEW_STANDBY ||
-        g_live.view_close != VIEW_OPEN ||
+        live_snap_locked()->view.state != XIAOTAI_UI_SESSION_IDLE || g_live.view.role == VIEW_STANDBY ||
+        g_live.view.close != VIEW_OPEN ||
         (live_snap_locked()->call.state != XIAOTAI_UI_CALL_IDLE && live_snap_locked()->call.state != XIAOTAI_UI_CALL_RINGING)) {
         live_lock_release();
         live_sess_lease_release_owner(&g_live.fg_lease);
@@ -182,7 +182,7 @@ static void room_join_with_lease_owner(uint64_t gen, const char *join_code, cons
     live_sess_format_session_id(gen, link.session_id);
 
     live_lock_acquire();
-    if (online != g_live.online_gen || selection.room.version < g_live.room.assignment_version || g_live.ai_io_stopping ||
+    if (online != g_live.online_gen || selection.room.version < g_live.room.assignment_version || g_live.ai.io_stopping ||
         !live_view_room_step_locked(ROOM_START)) {
         live_lock_release();
         xiaotai_live_wipe(selection.password, sizeof selection.password);
@@ -191,7 +191,7 @@ static void room_join_with_lease_owner(uint64_t gen, const char *join_code, cons
     }
     const uint64_t rtc_gen = live_alloc_rtc_gen_locked(gen);
     g_live.fg_rtc_gen = rtc_gen;
-    g_live.fg_resources &= ~LIVE_RTC;
+    g_live.fg_rtc_started = false;
     g_live.room.mic_request = ROOM_JOIN_REQUEST;
     g_live.room.exit_policy = ROOM_RELEASE_ASSIGNMENT;
     live_view_set_room_generation_locked(gen);
@@ -230,8 +230,8 @@ static void room_join_with_lease_owner(uint64_t gen, const char *join_code, cons
     g_live.room.timer_id = tid;
     g_live.room.deadline_us = xiaotai_time_us() + (int64_t)timeout * 1000;
     g_live.fg_access_ref = acc.ref;
-    g_live.fg_resources |= LIVE_ACCESS;
-    g_live.fg_resources |= LIVE_RTC;
+    g_live.fg_has_access = true;
+    g_live.fg_rtc_started = true;
     live_lock_release();
     (void)live_sess_recheck_draining_rtc_owner();
     cerr = cops.rtc_start(cs, XIAOTAI_CLOUD_SERVICE_RTC_DIAL, rtc_gen);
@@ -256,7 +256,7 @@ void live_sess_start_room_owner(const xiaotai_ui_room_invite_t *invite, live_roo
     const bool need_create_op = mode == LIVE_ROOM_START_CREATE_OPEN || mode == LIVE_ROOM_START_CREATE_PROTECTED;
     const bool has_invite = invite != NULL && (explicit_join || (mode == LIVE_ROOM_START_CREATE_PROTECTED && invite->password[0] != '\0'));
     live_lock_acquire();
-    if (g_live.ai_io_stopping || live_sess_system_busy_locked() ||
+    if (g_live.ai.io_stopping || live_sess_system_busy_locked() ||
         live_snap_locked()->room.state != XIAOTAI_UI_SESSION_IDLE ||
         live_snap_locked()->ai.state != XIAOTAI_UI_SESSION_IDLE ||
         g_live.pending_fg.lease.active || g_live.call.pending_dial.active ||
@@ -348,7 +348,7 @@ void live_sess_sync_assignment(int64_t version)
     live_lock_acquire();
     if (!room.assigned && !room.version)
         room.version = version ? version : g_live.room.assignment_version;
-    if (online == g_live.online_gen && !g_live.ai_io_stopping &&
+    if (online == g_live.online_gen && !g_live.ai.io_stopping &&
         room.version >= version && room.version >= g_live.room.assignment_version) {
         g_live.room.assignment_version = room.version;
         if (live_snap_locked()->room.state == XIAOTAI_UI_SESSION_IDLE) {

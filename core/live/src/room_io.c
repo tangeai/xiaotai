@@ -23,7 +23,7 @@ static void room_wire_failed(void *ctx)
 static bool room_wire_current(const live_ai_io_op_t *op)
 {
     live_lock_acquire();
-    bool match = !g_live.ai_io_stopping &&
+    bool match = !g_live.ai.io_stopping &&
                  g_live.fg_rtc_gen == op->rtc_gen &&
                  live_snap_locked()->room.generation == op->biz_gen;
     live_lock_release();
@@ -191,7 +191,7 @@ bool live_sess_room_on_rtc_event_locked(const xiaotai_cloud_service_rtc_event *e
           g_live.fg_rtc_gen == ev->generation)) {
         return false;
     }
-    const bool ready = (g_live.fg_resources & LIVE_ACCESS) && g_live.room.phase == ROOM_CONNECTING;
+    const bool ready = g_live.fg_has_access && g_live.room.phase == ROOM_CONNECTING;
     const xiaotai_cloud_service_access_ref ref = g_live.fg_access_ref;
     xiaotai_cloud_service_session *cs = g_live.cloud_session;
     xiaotai_live_cloud_ops_t cops = g_live.cloud_ops;

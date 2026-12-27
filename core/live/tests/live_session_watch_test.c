@@ -208,7 +208,7 @@ xiaotai_media_status_t xiaotai_media_playback_progress(uint64_t g, bool end, boo
 
 int main(void)
 {
-    state.view_role = VIEW_STANDBY;
+    state.view.role = VIEW_STANDBY;
     state.fg_rtc_gen = 1000;
     state.local_media_next = 1;
     deny = true;

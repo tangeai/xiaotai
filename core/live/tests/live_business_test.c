@@ -4322,7 +4322,7 @@ static bool held_invite(void)
 static bool listening(void)
 {
     live_lock_acquire();
-    const bool standby = g_live.view_role == VIEW_STANDBY;
+    const bool standby = g_live.view.role == VIEW_STANDBY;
     live_lock_release();
     return standby;
 }

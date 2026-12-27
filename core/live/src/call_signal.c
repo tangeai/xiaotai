@@ -71,7 +71,7 @@ static void voip_incoming_locked(const xiaotai_cloud_service_voip_signal *sig)
 static void voip_owner(const xiaotai_cloud_service_voip_signal *sig)
 {
     live_lock_acquire();
-    if (g_live.ai_io_stopping || !sig->online_gen || sig->online_gen != g_live.online_gen ||
+    if (g_live.ai.io_stopping || !sig->online_gen || sig->online_gen != g_live.online_gen ||
         sig->ref.opaque[0] != sig->online_gen || !sig->ref.opaque[1]) {
         live_lock_release();
         return;
@@ -103,7 +103,7 @@ static void voip_owner(const xiaotai_cloud_service_voip_signal *sig)
         }
     }
 #endif
-    const bool inflight_wx = g_live.ai_target == AI_INFLIGHT && !live_snap_locked()->call.incoming &&
+    const bool inflight_wx = g_live.ai.target == AI_INFLIGHT && !live_snap_locked()->call.incoming &&
                              state == XIAOTAI_UI_CALL_DIALING && sig->attempt != 0U && sig->attempt == gen;
     if (!live_snap_locked()->call_is_wechat || g_live.call.online != sig->online_gen ||
         (!inflight_wx && sig->attempt != g_sess.outgoing.attempt) ||
@@ -146,7 +146,7 @@ static void voip_owner(const xiaotai_cloud_service_voip_signal *sig)
         const xiaotai_err_t drain_err = live_sess_recheck_draining_rtc_owner();
         if (drain_err == XIAOTAI_ERR_BUSY) {
             live_lock_acquire();
-            if (!g_live.ai_io_stopping && live_snap_locked()->call.generation == gen &&
+            if (!g_live.ai.io_stopping && live_snap_locked()->call.generation == gen &&
                 live_snap_locked()->call.state == XIAOTAI_UI_CALL_ANSWERING) {
                 g_live.call.access_retry_gen = gen;
             }
@@ -325,7 +325,7 @@ static void live_session_on_call_signal_impl(const xiaotai_cloud_service_call_si
                                             cancel ? XIAOTAI_UI_PEER_CANCEL : XIAOTAI_UI_PEER_HANGUP;
     if ((reject || cancel || room_cancel) && state == XIAOTAI_UI_CALL_DIALING && !live_snap_locked()->call.incoming &&
         !g_live.call_room[0] && sig->room_id[0] && g_live.call.online == sig->online_generation &&
-        g_live.ai_target != AI_EMPTY) {
+        g_live.ai.target != AI_EMPTY) {
         record_dial_end_locked(sig, reason);
         live_lock_release();
         return;

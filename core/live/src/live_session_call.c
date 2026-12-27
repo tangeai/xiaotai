@@ -25,7 +25,7 @@ static void rollback_call_media_failure_owner(uint64_t biz_gen, uint64_t rtc_gen
     live_lock_acquire();
     if (cloud_cleanup == XIAOTAI_ERR_BUSY && rtc_gen != 0U) {
         g_live.draining_rtc_gen = rtc_gen;
-        if (g_live.call.lease.active && !g_live.ai_io_stopping) {
+        if (g_live.call.lease.active && !g_live.ai.io_stopping) {
             g_live.call.lease_draining_rtc_gen = rtc_gen;
         }
     }
@@ -61,7 +61,7 @@ static void subscribe_call_owner(uint64_t gen)
 {
     live_lock_acquire();
     bool incoming = live_snap_locked()->call.incoming;
-    if (g_live.ai_io_stopping || live_snap_locked()->call.generation != gen ||
+    if (g_live.ai.io_stopping || live_snap_locked()->call.generation != gen ||
         !live_snap_locked()->call.cloud_connected || g_live.call.subscription != CALL_SUB_IDLE ||
         (!incoming && g_live.call.peer == CALL_PEER_WAITING)) {
         live_lock_release();
@@ -177,7 +177,7 @@ void live_sess_call_start_pump_owner(uint64_t rtc_gen)
 void live_call_device_answer_owner(uint64_t gen, bool confirmed)
 {
     live_lock_acquire();
-    if (g_live.ai_io_stopping || live_snap_locked()->call.generation != gen || live_snap_locked()->call_is_wechat ||
+    if (g_live.ai.io_stopping || live_snap_locked()->call.generation != gen || live_snap_locked()->call_is_wechat ||
         live_snap_locked()->call.state != XIAOTAI_UI_CALL_DIALING) {
         live_lock_release();
         return;
@@ -209,7 +209,7 @@ static void call_subscribed_owner(void *ctx)
     live_lock_acquire();
     uint64_t rtc = g_live.call.rtc_gen;
     uint64_t biz_gen = live_snap_locked()->call.generation;
-    if (!rtc || (uintptr_t)rtc != (uintptr_t)ctx || g_live.call.subscription != CALL_SUB_PENDING || g_live.ai_io_stopping) {
+    if (!rtc || (uintptr_t)rtc != (uintptr_t)ctx || g_live.call.subscription != CALL_SUB_PENDING || g_live.ai.io_stopping) {
         live_lock_release();
         return;
     }
@@ -265,7 +265,7 @@ static void call_subscribed_owner(void *ctx)
 #if defined(XIAOTAI_LIVE_SURFACE_IO) && XIAOTAI_LIVE_SURFACE_IO
         live_publish_locked(); /* The displayed generation changed, even on a same-call rebind. */
 #endif
-        bool stopping = g_live.ai_io_stopping;
+        bool stopping = g_live.ai.io_stopping;
         live_lock_release();
         /* Reset waits for this operation and owns the prepared pipeline. */
         if (stopping) return;
@@ -278,7 +278,7 @@ static void call_subscribed_owner(void *ctx)
         return;
     }
     live_lock_acquire();
-    if (g_live.ai_io_stopping) {
+    if (g_live.ai.io_stopping) {
         live_lock_release();
         return;
     }
@@ -300,7 +300,7 @@ static void call_subscribed(void *ctx)
 static bool call_wire_current(const live_ai_io_op_t *op)
 {
     live_lock_acquire();
-    bool match = !g_live.ai_io_stopping && g_live.call.rtc_gen == op->rtc_gen && g_live.call.subscription == CALL_SUB_PENDING;
+    bool match = !g_live.ai.io_stopping && g_live.call.rtc_gen == op->rtc_gen && g_live.call.subscription == CALL_SUB_PENDING;
     live_lock_release();
     return match;
 }
@@ -384,7 +384,7 @@ bool live_sess_call_on_rtc_event_locked(const xiaotai_cloud_service_rtc_event *e
         if (state == XIAOTAI_UI_CALL_CONNECTING || state == XIAOTAI_UI_CALL_DIALING) {
             bool late_expired = false, timer_failed = false;
             live_lock_acquire();
-            if (!g_live.ai_io_stopping && live_snap_locked()->call.generation == biz_gen &&
+            if (!g_live.ai.io_stopping && live_snap_locked()->call.generation == biz_gen &&
                 g_live.call.rtc_gen == ev->generation &&
                 live_snap_locked()->call.state == state) {
                 if ((incoming || live_snap_locked()->call_is_wechat) &&
@@ -440,7 +440,7 @@ static void call_peer_confirmed(const xiaotai_cloud_service_rtc_signal *ev)
 void live_sess_call_on_rtc_signal(const xiaotai_cloud_service_rtc_signal *ev)
 {
     live_lock_acquire();
-    if (g_live.ai_io_stopping) {
+    if (g_live.ai.io_stopping) {
         live_lock_release();
         return;
     }

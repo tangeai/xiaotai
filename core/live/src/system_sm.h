@@ -18,9 +18,6 @@ static inline system_action_t system_finish(system_action_t current, system_acti
     return current == completed ? SYS_IDLE : current;
 }
 
-/* A passive listener may own RTC without an access reference. */
-enum { LIVE_ACCESS = 1, LIVE_RTC = 2 };
-
 /* The deadline can release ordinary drains, but never abandon a
  * rejection already on the wire. Convergence always wins. */
 static inline bool system_wait(bool converged, bool expired, bool rejecting)

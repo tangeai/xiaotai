@@ -69,7 +69,7 @@ xiaotai_err_t xiaotai_live_wait_workers_idle(uint32_t timeout_ms)
     const int64_t deadline = xiaotai_time_us() + (int64_t)timeout_ms * 1000LL;
     for (;;) {
         live_lock_acquire();
-        const bool running = g_live.ai_io_reserving || g_live.ai_worker || live_sess_call_notice_thread_locked();
+        const bool running = g_live.ai.io_reserving || g_live.ai.worker != AI_STOPPED || live_sess_call_notice_thread_locked();
         live_lock_release();
 #if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
         if (!running && live_local_sound_idle()) return XIAOTAI_OK;
@@ -89,7 +89,7 @@ void xiaotai_live_reset(void)
 {
     live_lock_ensure();
     live_lock_acquire();
-    g_live.ai_io_stopping = true; /* seal admission before dropping the lock */
+    g_live.ai.io_stopping = true; /* seal admission before dropping the lock */
     if (xiaotai_on_owner() && g_sess.view_depth > g_sess.wire_depth) {
         /* A synchronous device callback cannot wait for its own return. */
         g_sess.deferred_reset = true;
@@ -126,7 +126,7 @@ void live_sess_leave_view_locked(void)
         return;
     }
     if (g_sess.view_depth == 0U && g_sess.wire_depth == 0U &&
-        (g_live.view_retry & VIEW_RECONCILE) && g_live.registered && !g_live.ai_io_stopping &&
+        g_live.view.reconcile_needed && g_live.registered && !g_live.ai.io_stopping &&
         xiaotai_framework_active()) {
         live_lock_release();
         live_sess_schedule_passive_view_reconcile();
@@ -137,7 +137,7 @@ void live_sess_leave_view_locked(void)
 bool live_sess_enter_operation(void)
 {
     live_lock_acquire();
-    const bool admitted = g_live.registered && !g_live.ai_io_stopping;
+    const bool admitted = g_live.registered && !g_live.ai.io_stopping;
     if (admitted) ++g_sess.view_depth;
     live_lock_release();
     return admitted;
@@ -170,29 +170,30 @@ bool live_session_prepare_reset(void)
     live_sess_cancel_rtc_drain_timer_locked();
     live_sess_cancel_sys_pending_timer_locked();
     g_live.sys_pending = SYS_IDLE;
-    g_live.view_retry = 0U;
-    g_live.view_passive_backoff_online_gen = 0U;
-    g_live.view_passive_retry_count = 0U;
-    g_live.ai_failure = AI_FAIL_NONE;
+    g_live.view.backoff_on_drain = false;
+    g_live.view.reconcile_needed = false;
+    g_live.view.passive_backoff_online_gen = 0U;
+    g_live.view.passive_retry_count = 0U;
+    g_live.ai.failure = AI_FAIL_NONE;
     live_sess_clear_ai_handoff_locked();
     live_sess_clear_ai_handoff_target_locked();
-    g_live.ai_cancel_drain_rtc_gen = 0U;
-    g_live.ai_end_stop_rtc_gen = 0U;
+    g_live.ai.cancel_drain_rtc_gen = 0U;
+    g_live.ai.end_stop_rtc_gen = 0U;
     g_live.call.lease_retry = false;
     g_live.call.access_retry_gen = 0U;
     memset(g_live.busy, 0, sizeof g_live.busy);
     live_ai_io_op_t *pending[LIVE_AI_IO_CAP];
-    const size_t count = g_live.ai_io_count;
+    const size_t count = g_live.ai.io_count;
     for (size_t i = 0U; i < count; ++i) {
-        const size_t idx = (g_live.ai_io_head + i) % LIVE_AI_IO_CAP;
-        pending[i] = g_live.ai_io_queue[idx];
-        g_live.ai_io_queue[idx] = NULL;
+        const size_t idx = (g_live.ai.io_head + i) % LIVE_AI_IO_CAP;
+        pending[i] = g_live.ai.io_queue[idx];
+        g_live.ai.io_queue[idx] = NULL;
         if (pending[i]->kind == LIVE_VIEW_SUBSCRIBE || pending[i]->kind == LIVE_VIEW_UNSUBSCRIBE) {
-            g_live.view_io = VIEW_IO_IDLE;
+            g_live.view.io = VIEW_IO_IDLE;
         }
     }
-    g_live.ai_io_head = 0U;
-    g_live.ai_io_count = 0U;
+    g_live.ai.io_head = 0U;
+    g_live.ai.io_count = 0U;
     live_lock_release();
     for (size_t i = 0U; i < count; ++i) free_ai_io(pending[i]);
     if (!drain_view_for_reset()) return false;
@@ -212,11 +213,11 @@ static void close_view_for_reset(void *ctx)
     (void)ctx;
     live_lock_acquire();
     /* An AI dial awaiting READY owns the backend needed to reject a ringing call. */
-    const bool close_view = g_live.ai_io_stopping &&
-        (live_snap_locked()->view.state != XIAOTAI_UI_SESSION_IDLE || g_live.view_role == VIEW_STANDBY ||
-         g_live.view_close != VIEW_OPEN);
-    const bool close_other = g_live.ai_io_stopping && !close_view && live_sess_foreground_open_locked();
-    const uint64_t call = g_live.ai_io_stopping && live_snap_locked()->call.state != XIAOTAI_UI_CALL_IDLE
+    const bool close_view = g_live.ai.io_stopping &&
+        (live_snap_locked()->view.state != XIAOTAI_UI_SESSION_IDLE || g_live.view.role == VIEW_STANDBY ||
+         g_live.view.close != VIEW_OPEN);
+    const bool close_other = g_live.ai.io_stopping && !close_view && live_sess_foreground_open_locked();
+    const uint64_t call = g_live.ai.io_stopping && live_snap_locked()->call.state != XIAOTAI_UI_CALL_IDLE
                               ? live_snap_locked()->call.generation : 0;
     ++g_sess.view_depth;
     live_lock_release();
@@ -227,7 +228,7 @@ static void close_view_for_reset(void *ctx)
     if (call) live_sess_finish_call_owner(call, XIAOTAI_UI_LOCAL_HANGUP, true);
     /* Guarantee zero leaked/reclaimed leases after synchronous teardown. */
     live_sess_lease_release_owner(&g_live.fg_lease);
-    live_sess_lease_release_owner(&g_live.view_media_lease);
+    live_sess_lease_release_owner(&g_live.view.media_lease);
     live_sess_lease_release_owner(&g_live.call.lease);
     live_lock_acquire();
     live_sess_leave_view_locked();
@@ -326,15 +327,15 @@ static void ai_io_worker(void *arg)
     for (;;) {
         live_ai_io_op_t op;
         live_lock_acquire();
-        if (g_live.ai_io_stopping || g_live.ai_io_count == 0U) {
-            g_live.ai_worker &= ~AI_RUNNING;
+        if (g_live.ai.io_stopping || g_live.ai.io_count == 0U) {
+            g_live.ai.worker = worker_exit(g_live.ai.worker);
             live_lock_release();
             break;
         }
-        live_ai_io_op_t *queued = g_live.ai_io_queue[g_live.ai_io_head];
-        g_live.ai_io_queue[g_live.ai_io_head] = NULL;
-        g_live.ai_io_head = (g_live.ai_io_head + 1U) % LIVE_AI_IO_CAP;
-        --g_live.ai_io_count;
+        live_ai_io_op_t *queued = g_live.ai.io_queue[g_live.ai.io_head];
+        g_live.ai.io_queue[g_live.ai.io_head] = NULL;
+        g_live.ai.io_head = (g_live.ai.io_head + 1U) % LIVE_AI_IO_CAP;
+        --g_live.ai.io_count;
         const live_ai_io_kind_t kind = queued->kind;
         const bool wire =
 #if defined(XIAOTAI_LIVE_PACKET_AUDIO) && XIAOTAI_LIVE_PACKET_AUDIO
@@ -371,41 +372,41 @@ xiaotai_err_t live_sess_enqueue_ai_io(const live_ai_io_op_t *op)
     ensure_progress_signal();
 
     live_lock_acquire();
-    if (g_live.ai_io_stopping) {
+    if (g_live.ai.io_stopping) {
         live_lock_release();
         return XIAOTAI_ERR_INVALID_STATE;
     }
-    if ((g_live.ai_worker & AI_STARTING) || g_live.ai_io_count + g_live.ai_io_reserving >= LIVE_AI_IO_CAP) {
+    if (worker_starting(g_live.ai.worker) || g_live.ai.io_count + g_live.ai.io_reserving >= LIVE_AI_IO_CAP) {
         live_lock_release();
         return XIAOTAI_ERR_BUSY;
     }
     /* Reserve capacity and keep reset from crossing this unlocked allocation. */
-    ++g_live.ai_io_reserving;
+    ++g_live.ai.io_reserving;
     live_lock_release();
     live_ai_io_op_t *queued = xiaotai_mem_alloc(XIAOTAI_MEM_BULK, sizeof *queued);
     if (queued) *queued = *op;
 
     live_lock_acquire();
-    if (g_live.ai_io_stopping || (g_live.ai_worker & AI_STARTING) || !queued) {
-        const xiaotai_err_t err = g_live.ai_io_stopping ? XIAOTAI_ERR_INVALID_STATE :
-                                  (g_live.ai_worker & AI_STARTING) ? XIAOTAI_ERR_BUSY : XIAOTAI_ERR_NO_MEM;
+    if (g_live.ai.io_stopping || worker_starting(g_live.ai.worker) || !queued) {
+        const xiaotai_err_t err = g_live.ai.io_stopping ? XIAOTAI_ERR_INVALID_STATE :
+                                  worker_starting(g_live.ai.worker) ? XIAOTAI_ERR_BUSY : XIAOTAI_ERR_NO_MEM;
         live_lock_release();
         free_ai_io(queued);
         live_lock_acquire();
-        --g_live.ai_io_reserving;
+        --g_live.ai.io_reserving;
         live_lock_release();
         return err;
     }
-    --g_live.ai_io_reserving;
-    const size_t tail = (g_live.ai_io_head + g_live.ai_io_count) % LIVE_AI_IO_CAP;
-    g_live.ai_io_queue[tail] = queued;
-    ++g_live.ai_io_count;
-    if (g_live.ai_worker & AI_RUNNING) {
+    --g_live.ai.io_reserving;
+    const size_t tail = (g_live.ai.io_head + g_live.ai.io_count) % LIVE_AI_IO_CAP;
+    g_live.ai.io_queue[tail] = queued;
+    ++g_live.ai.io_count;
+    if (worker_live(g_live.ai.worker)) {
         live_lock_release();
         return XIAOTAI_OK;
     }
     /* No other producer may rely on this worker until creation succeeds. */
-    g_live.ai_worker = AI_STARTING | AI_RUNNING;
+    g_live.ai.worker = AI_CREATING;
     live_lock_release();
 
     xiaotai_task_t task;
@@ -421,16 +422,16 @@ xiaotai_err_t live_sess_enqueue_ai_io(const live_ai_io_op_t *op)
     const xiaotai_err_t err = xiaotai_task_create(&cfg, &task);
     if (err != XIAOTAI_OK) {
         live_lock_acquire();
-        g_live.ai_worker &= ~AI_RUNNING;
+        g_live.ai.worker = worker_exit(g_live.ai.worker);
         /* The only entry is ours, unless reset already detached it. */
-        queued = g_live.ai_io_queue[tail];
-        g_live.ai_io_queue[tail] = NULL;
-        g_live.ai_io_count = 0U;
+        queued = g_live.ai.io_queue[tail];
+        g_live.ai.io_queue[tail] = NULL;
+        g_live.ai.io_count = 0U;
         live_lock_release();
         free_ai_io(queued);
     }
     live_lock_acquire();
-    g_live.ai_worker &= ~AI_STARTING;
+    g_live.ai.worker = worker_created(g_live.ai.worker);
     live_lock_release();
     if (err != XIAOTAI_OK) live_sess_notify_progress();
     return err;

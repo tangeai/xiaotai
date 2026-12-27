@@ -27,7 +27,7 @@ void live_sess_ai_post_handoff_done_job_owner(void)
 {
     bool need_post = false;
     live_lock_acquire();
-    if (!g_live.ai_io_stopping && g_live.ai_reply == AI_READY) {
+    if (!g_live.ai.io_stopping && g_live.ai.reply == AI_READY) {
         need_post = true;
     }
     live_lock_release();
@@ -37,7 +37,7 @@ void live_sess_ai_post_handoff_done_job_owner(void)
      * evaluating ai_handoff_reply_failed (Memo #2). */
     if (xiaotai_run(ai_handoff_done_job, NULL) == XIAOTAI_OK) {
         live_lock_acquire();
-        if (g_live.ai_reply >= AI_READY) g_live.ai_reply = AI_QUEUED;
+        if (ai_result_pending(g_live.ai.reply)) g_live.ai.reply = AI_QUEUED;
         live_lock_release();
     } else {
         live_sess_arm_drain_retry_owner();
@@ -48,14 +48,14 @@ void live_sess_ai_post_handoff_target_done_job_owner(void)
 {
     bool need_post = false;
     live_lock_acquire();
-    if (!g_live.ai_io_stopping && g_live.ai_target == AI_READY) {
+    if (!g_live.ai.io_stopping && g_live.ai.target == AI_READY) {
         need_post = true;
     }
     live_lock_release();
     if (!need_post) return;
     if (xiaotai_run(ai_handoff_target_done_job, NULL) == XIAOTAI_OK) {
         live_lock_acquire();
-        if (g_live.ai_target >= AI_READY) g_live.ai_target = AI_QUEUED;
+        if (ai_result_pending(g_live.ai.target)) g_live.ai.target = AI_QUEUED;
         live_lock_release();
     } else {
         live_sess_arm_drain_retry_owner();
@@ -65,13 +65,13 @@ void live_sess_ai_post_handoff_target_done_job_owner(void)
 static void post_ai_handoff_done(uint64_t biz_gen, uint64_t rtc_gen, bool reply_failed)
 {
     live_lock_acquire();
-    const bool match = !g_live.ai_io_stopping &&
+    const bool match = !g_live.ai.io_stopping &&
                        live_snap_locked()->ai.state == XIAOTAI_UI_SESSION_ENDING &&
                        live_snap_locked()->ai.generation == biz_gen &&
                        g_live.fg_rtc_gen == rtc_gen;
     if (match) {
-        g_live.ai_reply = AI_READY;
-        g_live.ai_handoff_reply_failed = reply_failed;
+        g_live.ai.reply = AI_READY;
+        g_live.ai.handoff_reply_failed = reply_failed;
     }
     live_lock_release();
 
@@ -79,7 +79,7 @@ static void post_ai_handoff_done(uint64_t biz_gen, uint64_t rtc_gen, bool reply_
 
     if (xiaotai_run(ai_handoff_done_job, NULL) == XIAOTAI_OK) {
         live_lock_acquire();
-        if (g_live.ai_reply >= AI_READY) g_live.ai_reply = AI_QUEUED;
+        if (ai_result_pending(g_live.ai.reply)) g_live.ai.reply = AI_QUEUED;
         live_lock_release();
     } else {
         live_sess_request_drain_retry();
@@ -93,24 +93,24 @@ static void post_ai_handoff_target_done(live_ai_handoff_kind_t kind, uint64_t bi
 {
     bool post = false;
     live_lock_acquire();
-    if (g_live.ai_target == AI_INFLIGHT) g_live.ai_target = AI_EMPTY;
-    if (!g_live.ai_io_stopping) {
-        g_live.ai_target = AI_READY;
-        g_live.ai_handoff_target_kind = kind;
-        g_live.ai_handoff_target_biz_gen = biz_gen;
-        g_live.ai_handoff_target_rtc_gen = rtc_gen;
-        g_live.ai_handoff_target_online_gen = online_gen;
-        g_live.ai_handoff_target_err = err;
-        g_live.ai_handoff_target_stage = stage;
+    if (g_live.ai.target == AI_INFLIGHT) g_live.ai.target = AI_EMPTY;
+    if (!g_live.ai.io_stopping) {
+        g_live.ai.target = AI_READY;
+        g_live.ai.handoff_target_kind = kind;
+        g_live.ai.handoff_target_biz_gen = biz_gen;
+        g_live.ai.handoff_target_rtc_gen = rtc_gen;
+        g_live.ai.handoff_target_online_gen = online_gen;
+        g_live.ai.handoff_target_err = err;
+        g_live.ai.handoff_target_stage = stage;
         if (call_room && call_room[0]) {
-            live_copy_utf8(g_live.ai_handoff_target_call_room, sizeof g_live.ai_handoff_target_call_room, call_room);
+            live_copy_utf8(g_live.ai.handoff_target_call_room, sizeof g_live.ai.handoff_target_call_room, call_room);
         } else {
-            g_live.ai_handoff_target_call_room[0] = '\0';
+            g_live.ai.handoff_target_call_room[0] = '\0';
         }
-        if (room) g_live.ai_handoff_target_room = *room;
-        else memset(&g_live.ai_handoff_target_room, 0, sizeof g_live.ai_handoff_target_room);
-        if (access_ref) g_live.ai_handoff_target_access_ref = *access_ref;
-        else memset(&g_live.ai_handoff_target_access_ref, 0, sizeof g_live.ai_handoff_target_access_ref);
+        if (room) g_live.ai.handoff_target_room = *room;
+        else memset(&g_live.ai.handoff_target_room, 0, sizeof g_live.ai.handoff_target_room);
+        if (access_ref) g_live.ai.handoff_target_access_ref = *access_ref;
+        else memset(&g_live.ai.handoff_target_access_ref, 0, sizeof g_live.ai.handoff_target_access_ref);
         post = true;
     }
     live_lock_release();
@@ -119,7 +119,7 @@ static void post_ai_handoff_target_done(live_ai_handoff_kind_t kind, uint64_t bi
 
     if (xiaotai_run(ai_handoff_target_done_job, NULL) == XIAOTAI_OK) {
         live_lock_acquire();
-        if (g_live.ai_target >= AI_READY) g_live.ai_target = AI_QUEUED;
+        if (ai_result_pending(g_live.ai.target)) g_live.ai.target = AI_QUEUED;
         live_lock_release();
     } else {
         live_sess_request_drain_retry();
@@ -130,16 +130,16 @@ static void post_ai_io_fail(uint64_t biz_gen, uint64_t rtc_gen, const char *stag
 {
     /* Static failure slot inside g_live: zero heap allocation (immune to OOM). */
     live_lock_acquire();
-    const bool match = !g_live.ai_io_stopping &&
+    const bool match = !g_live.ai.io_stopping &&
                        live_snap_locked()->ai.state != XIAOTAI_UI_SESSION_IDLE &&
                        live_snap_locked()->ai.generation == biz_gen &&
                        g_live.fg_rtc_gen == rtc_gen;
     if (match) {
-        g_live.ai_fail_biz_gen = biz_gen;
-        g_live.ai_fail_rtc_gen = rtc_gen;
-        g_live.ai_fail_stage = stage;
-        g_live.ai_fail_err = err;
-        g_live.ai_failure = stop_rtc ? AI_FAIL_STOP_RTC : AI_FAIL_LOCAL;
+        g_live.ai.fail_biz_gen = biz_gen;
+        g_live.ai.fail_rtc_gen = rtc_gen;
+        g_live.ai.fail_stage = stage;
+        g_live.ai.fail_err = err;
+        g_live.ai.failure = stop_rtc ? AI_FAIL_STOP_RTC : AI_FAIL_LOCAL;
     }
     live_lock_release();
 
@@ -154,7 +154,7 @@ static void post_ai_io_fail(uint64_t biz_gen, uint64_t rtc_gen, const char *stag
 static bool ai_start_current(const live_ai_io_op_t *op)
 {
     live_lock_acquire();
-    const bool match = !g_live.ai_io_stopping && live_snap_locked()->ai.state == XIAOTAI_UI_SESSION_CONNECTING &&
+    const bool match = !g_live.ai.io_stopping && live_snap_locked()->ai.state == XIAOTAI_UI_SESSION_CONNECTING &&
                        live_snap_locked()->ai.generation == op->biz_gen && g_live.fg_rtc_gen == op->rtc_gen;
     live_lock_release();
     return match;
@@ -167,7 +167,7 @@ void live_sess_ai_exec_io_op(live_ai_io_op_t *op)
     switch (op->kind) {
     case LIVE_AI_IO_CONNECT: {
         live_lock_acquire();
-        const bool still_connecting = !g_live.ai_io_stopping &&
+        const bool still_connecting = !g_live.ai.io_stopping &&
                                       live_snap_locked()->ai.state == XIAOTAI_UI_SESSION_CONNECTING &&
                                       live_snap_locked()->ai.generation == op->biz_gen &&
                                       g_live.fg_rtc_gen == op->rtc_gen;
@@ -207,15 +207,15 @@ void live_sess_ai_exec_io_op(live_ai_io_op_t *op)
 
         uint64_t older_drain_gen = 0U;
         live_lock_acquire();
-        const bool valid_before_rtc = !g_live.ai_io_stopping &&
+        const bool valid_before_rtc = !g_live.ai.io_stopping &&
                                       live_snap_locked()->ai.state == XIAOTAI_UI_SESSION_CONNECTING &&
                                       live_snap_locked()->ai.generation == op->biz_gen &&
                                       g_live.fg_rtc_gen == op->rtc_gen;
         if (valid_before_rtc) {
             g_live.fg_access_ref = acc.ref;
-            g_live.fg_resources |= LIVE_ACCESS;
-            g_live.fg_resources |= LIVE_RTC;
-            live_copy_utf8(g_live.ai_role_id, sizeof g_live.ai_role_id, role_id);
+            g_live.fg_has_access = true;
+            g_live.fg_rtc_started = true;
+            live_copy_utf8(g_live.ai.role_id, sizeof g_live.ai.role_id, role_id);
             if (g_live.draining_rtc_gen != 0U && g_live.draining_rtc_gen < op->rtc_gen) {
                 older_drain_gen = g_live.draining_rtc_gen;
             }
@@ -229,7 +229,7 @@ void live_sess_ai_exec_io_op(live_ai_io_op_t *op)
         if (older_drain_gen != 0U) {
             live_sess_drain_cancelled_rtc_worker(op->cs, &op->cops, older_drain_gen);
             live_lock_acquire();
-            const bool still_valid = !g_live.ai_io_stopping &&
+            const bool still_valid = !g_live.ai.io_stopping &&
                                      live_snap_locked()->ai.state == XIAOTAI_UI_SESSION_CONNECTING &&
                                      live_snap_locked()->ai.generation == op->biz_gen &&
                                      g_live.fg_rtc_gen == op->rtc_gen;
@@ -253,7 +253,7 @@ void live_sess_ai_exec_io_op(live_ai_io_op_t *op)
         }
 
         live_lock_acquire();
-        const bool valid_after_rtc = !g_live.ai_io_stopping &&
+        const bool valid_after_rtc = !g_live.ai.io_stopping &&
                                      live_snap_locked()->ai.state != XIAOTAI_UI_SESSION_IDLE &&
                                      live_snap_locked()->ai.generation == op->biz_gen &&
                                      g_live.fg_rtc_gen == op->rtc_gen;
@@ -273,7 +273,7 @@ void live_sess_ai_exec_io_op(live_ai_io_op_t *op)
     }
     case LIVE_AI_IO_HANDSHAKE: {
         live_lock_acquire();
-        const bool still_waiting = !g_live.ai_io_stopping &&
+        const bool still_waiting = !g_live.ai.io_stopping &&
                                    live_snap_locked()->ai.state == XIAOTAI_UI_SESSION_CONNECTING &&
                                    live_snap_locked()->ai.generation == op->biz_gen &&
                                    g_live.fg_rtc_gen == op->rtc_gen;
@@ -294,13 +294,13 @@ void live_sess_ai_exec_io_op(live_ai_io_op_t *op)
          * never send start_session for a hung-up session, and immediately issue
          * real RTC_IDLE drain so the old RTC cannot stay occupying the slot! */
         live_lock_acquire();
-        const bool valid_after_sub = !g_live.ai_io_stopping &&
+        const bool valid_after_sub = !g_live.ai.io_stopping &&
                                      live_snap_locked()->ai.state == XIAOTAI_UI_SESSION_CONNECTING &&
                                      live_snap_locked()->ai.generation == op->biz_gen &&
                                      g_live.fg_rtc_gen == op->rtc_gen;
-        if (!valid_after_sub && !g_live.ai_io_stopping) {
-            if (g_live.ai_cancel_drain_rtc_gen == op->rtc_gen) {
-                g_live.ai_cancel_drain_rtc_gen = 0U;
+        if (!valid_after_sub && !g_live.ai.io_stopping) {
+            if (g_live.ai.cancel_drain_rtc_gen == op->rtc_gen) {
+                g_live.ai.cancel_drain_rtc_gen = 0U;
             }
             if (g_live.draining_rtc_gen == 0U || g_live.draining_rtc_gen < op->rtc_gen) {
                 g_live.draining_rtc_gen = op->rtc_gen;
@@ -326,13 +326,13 @@ void live_sess_ai_exec_io_op(live_ai_io_op_t *op)
         } while (live_sess_busy_again(&wait, cerr, op, ai_start_current));
 
         live_lock_acquire();
-        const bool valid_after_cmd = !g_live.ai_io_stopping &&
+        const bool valid_after_cmd = !g_live.ai.io_stopping &&
                                      live_snap_locked()->ai.state != XIAOTAI_UI_SESSION_IDLE &&
                                      live_snap_locked()->ai.generation == op->biz_gen &&
                                      g_live.fg_rtc_gen == op->rtc_gen;
-        if (!valid_after_cmd && !g_live.ai_io_stopping) {
-            if (g_live.ai_cancel_drain_rtc_gen == op->rtc_gen) {
-                g_live.ai_cancel_drain_rtc_gen = 0U;
+        if (!valid_after_cmd && !g_live.ai.io_stopping) {
+            if (g_live.ai.cancel_drain_rtc_gen == op->rtc_gen) {
+                g_live.ai.cancel_drain_rtc_gen = 0U;
             }
             if (g_live.draining_rtc_gen == 0U || g_live.draining_rtc_gen < op->rtc_gen) {
                 g_live.draining_rtc_gen = op->rtc_gen;
@@ -353,7 +353,7 @@ void live_sess_ai_exec_io_op(live_ai_io_op_t *op)
     }
     case LIVE_AI_IO_SEND_CMD: {
         live_lock_acquire();
-        const bool still_active = !g_live.ai_io_stopping &&
+        const bool still_active = !g_live.ai.io_stopping &&
                                   live_snap_locked()->ai.state == XIAOTAI_UI_SESSION_ACTIVE &&
                                   live_snap_locked()->ai.generation == op->biz_gen &&
                                   g_live.fg_rtc_gen == op->rtc_gen;
@@ -388,8 +388,8 @@ void live_sess_ai_exec_io_op(live_ai_io_op_t *op)
             }
         }
         live_lock_acquire();
-        if (g_live.ai_end_stop_rtc_gen == op->rtc_gen) {
-            g_live.ai_end_stop_rtc_gen = 0U;
+        if (g_live.ai.end_stop_rtc_gen == op->rtc_gen) {
+            g_live.ai.end_stop_rtc_gen = 0U;
         }
         live_lock_release();
         if (op->cs && op->cops.rtc_start && op->rtc_gen != 0U) {
@@ -401,8 +401,8 @@ void live_sess_ai_exec_io_op(live_ai_io_op_t *op)
     }
     case LIVE_AI_IO_TOOL_HANDOFF: {
         live_lock_acquire();
-        const bool still_ending = !g_live.ai_io_stopping &&
-                                  g_live.ai_transfer == AI_REPLY &&
+        const bool still_ending = !g_live.ai.io_stopping &&
+                                  g_live.ai.transfer == AI_REPLY &&
                                   live_snap_locked()->ai.state == XIAOTAI_UI_SESSION_ENDING &&
                                   live_snap_locked()->ai.generation == op->biz_gen &&
                                   g_live.fg_rtc_gen == op->rtc_gen;
@@ -439,13 +439,13 @@ void live_sess_ai_exec_io_op(live_ai_io_op_t *op)
         bool valid = false;
         bool still_open_offline = false;
         live_lock_acquire();
-        const bool same_dial = !g_live.ai_io_stopping &&
+        const bool same_dial = !g_live.ai.io_stopping &&
                                live_snap_locked()->call.state == XIAOTAI_UI_CALL_DIALING &&
                                live_snap_locked()->call.generation == op->biz_gen;
         valid = same_dial && g_live.cloud_online && g_live.online_gen == op->online_gen &&
                 !live_sess_deadline_expired(g_live.call.answer_deadline_us);
         still_open_offline = same_dial && !valid;
-        if (!valid && !still_open_offline && g_live.ai_target == AI_INFLIGHT) g_live.ai_target = AI_EMPTY;
+        if (!valid && !still_open_offline && g_live.ai.target == AI_INFLIGHT) g_live.ai.target = AI_EMPTY;
         live_lock_release();
         if (!valid) {
             if (still_open_offline) {
@@ -469,7 +469,7 @@ void live_sess_ai_exec_io_op(live_ai_io_op_t *op)
                 if (err == XIAOTAI_OK) {
                     const live_sess_voip_attempt_t attempt = {op->cs, op->cops.voip_cancel, op->biz_gen};
                     live_lock_acquire();
-                    const bool same_wx = !g_live.ai_io_stopping && g_live.cloud_online &&
+                    const bool same_wx = !g_live.ai.io_stopping && g_live.cloud_online &&
                                          g_live.online_gen == op->online_gen && live_snap_locked()->call_is_wechat &&
                                          !live_snap_locked()->call.incoming && live_snap_locked()->call.generation == op->biz_gen &&
                                          (live_snap_locked()->call.state == XIAOTAI_UI_CALL_DIALING ||
@@ -494,7 +494,7 @@ void live_sess_ai_exec_io_op(live_ai_io_op_t *op)
                 err = op->cops.call_request(op->cs, op->handoff.peer_id, op->video, room, sizeof room);
                 if (err == XIAOTAI_OK && room[0] != '\0') {
                     live_lock_acquire();
-                    const bool still_dial = !g_live.ai_io_stopping && g_live.cloud_online &&
+                    const bool still_dial = !g_live.ai.io_stopping && g_live.cloud_online &&
                                             g_live.online_gen == op->online_gen &&
                                             live_snap_locked()->call.state == XIAOTAI_UI_CALL_DIALING &&
                                             live_snap_locked()->call.generation == op->biz_gen;
@@ -517,13 +517,13 @@ void live_sess_ai_exec_io_op(live_ai_io_op_t *op)
         bool valid = false;
         bool still_open_offline = false;
         live_lock_acquire();
-        const bool same_room = !g_live.ai_io_stopping &&
+        const bool same_room = !g_live.ai.io_stopping &&
                                live_snap_locked()->room.state == XIAOTAI_UI_SESSION_CONNECTING &&
                                live_snap_locked()->room.generation == op->biz_gen &&
                                g_live.fg_rtc_gen == op->rtc_gen;
         valid = same_room && g_live.cloud_online && g_live.online_gen == op->online_gen;
         still_open_offline = same_room && !valid;
-        if (!valid && !still_open_offline && g_live.ai_target == AI_INFLIGHT) g_live.ai_target = AI_EMPTY;
+        if (!valid && !still_open_offline && g_live.ai.target == AI_INFLIGHT) g_live.ai.target = AI_EMPTY;
         live_lock_release();
         if (!valid) {
             xiaotai_live_wipe(op->handoff.room_password, sizeof op->handoff.room_password);
@@ -544,13 +544,13 @@ void live_sess_ai_exec_io_op(live_ai_io_op_t *op)
 
         /* Re-verify cancellation/online_gen after room_join before calling room_assignment. */
         live_lock_acquire();
-        const bool same_after_join = !g_live.ai_io_stopping &&
+        const bool same_after_join = !g_live.ai.io_stopping &&
                                      live_snap_locked()->room.state == XIAOTAI_UI_SESSION_CONNECTING &&
                                      live_snap_locked()->room.generation == op->biz_gen &&
                                      g_live.fg_rtc_gen == op->rtc_gen;
         valid = same_after_join && g_live.cloud_online && g_live.online_gen == op->online_gen;
         still_open_offline = same_after_join && !valid;
-        if (!valid && !still_open_offline && g_live.ai_target == AI_INFLIGHT) g_live.ai_target = AI_EMPTY;
+        if (!valid && !still_open_offline && g_live.ai.target == AI_INFLIGHT) g_live.ai.target = AI_EMPTY;
         live_lock_release();
         if (!valid) {
             if (still_open_offline) {
@@ -576,7 +576,7 @@ void live_sess_ai_exec_io_op(live_ai_io_op_t *op)
          * (Memo #3). */
         bool already_closed = false;
         live_lock_acquire();
-        const bool same_after_assign = !g_live.ai_io_stopping &&
+        const bool same_after_assign = !g_live.ai.io_stopping &&
                                        live_snap_locked()->room.state == XIAOTAI_UI_SESSION_CONNECTING &&
                                        live_snap_locked()->room.generation == op->biz_gen &&
                                        g_live.fg_rtc_gen == op->rtc_gen;
@@ -585,11 +585,11 @@ void live_sess_ai_exec_io_op(live_ai_io_op_t *op)
         if (valid && err == XIAOTAI_OK) {
             already_closed = live_sess_room_id_closed_during_join_locked(op->rtc_gen, room.id);
             if (!already_closed) {
-                live_copy_utf8(g_live.ai_handoff_target_pending_room_id,
-                               sizeof g_live.ai_handoff_target_pending_room_id, room.id);
+                live_copy_utf8(g_live.ai.handoff_target_pending_room_id,
+                               sizeof g_live.ai.handoff_target_pending_room_id, room.id);
             }
         }
-        if (!valid && !still_open_offline && g_live.ai_target == AI_INFLIGHT) g_live.ai_target = AI_EMPTY;
+        if (!valid && !still_open_offline && g_live.ai.target == AI_INFLIGHT) g_live.ai.target = AI_EMPTY;
         live_lock_release();
         if (!valid) {
             if (still_open_offline) {
@@ -614,13 +614,13 @@ void live_sess_ai_exec_io_op(live_ai_io_op_t *op)
         }
 
         live_lock_acquire();
-        const bool same_after_conn = !g_live.ai_io_stopping &&
+        const bool same_after_conn = !g_live.ai.io_stopping &&
                                      live_snap_locked()->room.state == XIAOTAI_UI_SESSION_CONNECTING &&
                                      live_snap_locked()->room.generation == op->biz_gen &&
                                      g_live.fg_rtc_gen == op->rtc_gen;
         valid = same_after_conn && g_live.cloud_online && g_live.online_gen == op->online_gen;
         still_open_offline = same_after_conn && !valid;
-        if (!valid && !still_open_offline && g_live.ai_target == AI_INFLIGHT) g_live.ai_target = AI_EMPTY;
+        if (!valid && !still_open_offline && g_live.ai.target == AI_INFLIGHT) g_live.ai.target = AI_EMPTY;
         live_lock_release();
         if (!valid && !still_open_offline) return;
 

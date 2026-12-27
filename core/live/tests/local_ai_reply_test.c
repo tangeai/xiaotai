@@ -39,20 +39,20 @@ int main(void)
     live_view_set_ai_generation_locked(17);
     live_lock_release();
     g_live.fg_rtc_gen = reply.generation;
-    g_live.ai_phase = AI_WAIT_ACK;
-    strcpy(g_live.ai_request_id, "1234");
+    assert(ai_step(&g_live.ai.phase, AI_SEND));
+    strcpy(g_live.ai.request_id, "1234");
     reply.size = (uint16_t)strlen((const char *)reply.data);
     receive(&reply);
-    assert(g_live.ai_interrupt_size > 0);
+    assert(g_live.ai.interrupt_size > 0);
 #ifdef MEASURE_AI_REPLY
     /* Warm up lazy bindings first. Measure the complete second decode,
      * including the dispatch wrapper, JSON parser and interrupt builder. */
-    g_live.ai_interrupt_size = 0;
+    g_live.ai.interrupt_size = 0;
     size_t used = 0;
     assert(xiaotai_host_stack_measure(receive, &reply, &used));
     fprintf(stderr, "AI reply stack: %zu bytes\n", used);
     assert(used && used <= XIAOTAI_FRAMEWORK_HANDLER_STACK_BYTES);
-    assert(g_live.ai_interrupt_size > 0);
+    assert(g_live.ai.interrupt_size > 0);
 #endif
     live_lock_acquire();
     live_ai_io_op_t op = {.kind = LIVE_AI_IO_SEND_CMD, .biz_gen = live_snap_locked()->ai.generation,
@@ -61,14 +61,14 @@ int main(void)
     memcpy(op.payload, "{}", 2);
     op.payload_len = 2;
     live_sess_ai_exec_io_op(&op);
-    assert(attempts == 1 && g_live.ai_failure == AI_FAIL_NONE);
+    assert(attempts == 1 && g_live.ai.failure == AI_FAIL_NONE);
     op.interrupt = true;
-    op.payload_len = g_live.ai_interrupt_size;
+    op.payload_len = g_live.ai.interrupt_size;
     assert(op.payload_len <= sizeof(op.payload));
-    memcpy(op.payload, g_live.ai_interrupt_packet, op.payload_len);
+    memcpy(op.payload, g_live.ai.interrupt_packet, op.payload_len);
     live_sess_ai_exec_io_op(&op);
-    assert(attempts == 2 && g_live.ai_failure == AI_FAIL_STOP_RTC);
-    assert(g_live.ai_fail_biz_gen == 17 && g_live.ai_fail_rtc_gen == reply.generation);
-    assert(!strcmp(g_live.ai_fail_stage, "interrupt_send"));
+    assert(attempts == 2 && g_live.ai.failure == AI_FAIL_STOP_RTC);
+    assert(g_live.ai.fail_biz_gen == 17 && g_live.ai.fail_rtc_gen == reply.generation);
+    assert(!strcmp(g_live.ai.fail_stage, "interrupt_send"));
     return 0;
 }

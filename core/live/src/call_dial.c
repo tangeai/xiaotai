@@ -45,7 +45,7 @@ void live_sess_queue_dial_owner(live_ai_io_op_t *op, uint32_t timeout)
     xiaotai_err_t err = xiaotai_timer_start(timeout, live_sess_on_answer_timeout, (void *)(uintptr_t)gen, &tid);
     if (!err) {
         live_lock_acquire();
-        const bool current = !g_live.ai_io_stopping && live_snap_locked()->call.generation == gen &&
+        const bool current = !g_live.ai.io_stopping && live_snap_locked()->call.generation == gen &&
                              live_snap_locked()->call.state == XIAOTAI_UI_CALL_DIALING;
         if (current) g_live.call.answer_timer_id = tid;
         live_lock_release();
@@ -58,7 +58,7 @@ void live_sess_queue_dial_owner(live_ai_io_op_t *op, uint32_t timeout)
     xiaotai_live_wipe(op, sizeof *op);
     if (err) {
         live_lock_acquire();
-        if (g_live.ai_target == AI_INFLIGHT) g_live.ai_target = AI_EMPTY;
+        if (g_live.ai.target == AI_INFLIGHT) g_live.ai.target = AI_EMPTY;
         live_lock_release();
         live_sess_finish_call_owner(gen, XIAOTAI_UI_CLOUD_FAILED, true);
     } else {
@@ -83,13 +83,13 @@ void live_sess_continue_dial_with_lease_owner(uint64_t gen, uint64_t book_gen, u
     bool has_cloud = false;
 
     live_lock_acquire();
-    if (g_live.ai_io_stopping || live_sess_system_busy_locked() ||
-        live_snap_locked()->ai.state || live_snap_locked()->room.state || live_snap_locked()->view.state || g_live.view_role == VIEW_STANDBY ||
-        g_live.view_close != VIEW_OPEN ||
+    if (g_live.ai.io_stopping || live_sess_system_busy_locked() ||
+        live_snap_locked()->ai.state || live_snap_locked()->room.state || live_snap_locked()->view.state || g_live.view.role == VIEW_STANDBY ||
+        g_live.view.close != VIEW_OPEN ||
         live_snap_locked()->contacts_generation == 0U || book_gen != live_snap_locked()->contacts_generation ||
         (!wechat && index >= live_snap_locked()->device_count) || live_snap_locked()->call.state != XIAOTAI_UI_CALL_IDLE) {
         /* The dial waited for the old link and the contacts went away meanwhile. */
-        const bool lost_contacts = !g_live.ai_io_stopping && !live_sess_system_busy_locked() &&
+        const bool lost_contacts = !g_live.ai.io_stopping && !live_sess_system_busy_locked() &&
                                    live_snap_locked()->call.state == XIAOTAI_UI_CALL_IDLE &&
                                    book_gen != live_snap_locked()->contacts_generation;
         live_lock_release();
@@ -155,9 +155,9 @@ void live_sess_continue_dial_with_lease_owner(uint64_t gen, uint64_t book_gen, u
 
     /* Share the AI handoff dial worker and its durable owner completion slot. */
     live_lock_acquire();
-    if (!has_cloud || !cops.rtc_start || g_live.ai_io_stopping ||
+    if (!has_cloud || !cops.rtc_start || g_live.ai.io_stopping ||
         live_snap_locked()->call.state != XIAOTAI_UI_CALL_IDLE ||
-        g_live.ai_target != AI_EMPTY ||
+        g_live.ai.target != AI_EMPTY ||
         (wechat && (!online || !cops.voip_cancel ||
                     !(use_opaque_ref ? cops.voip_call_by_ref != NULL : use_legacy_contact && cops.voip_call)))) {
         live_lock_release();
@@ -181,7 +181,7 @@ void live_sess_continue_dial_with_lease_owner(uint64_t gen, uint64_t book_gen, u
     live_view_set_peer_locked(peer_name[0] ? peer_name : peer_id);
     memcpy(g_live.call.peer_id, peer_id, sizeof g_live.call.peer_id);
     g_live.call_room[0] = '\0';
-    g_live.ai_target = AI_INFLIGHT;
+    g_live.ai.target = AI_INFLIGHT;
     uint32_t timeout = g_live.config.ring_timeout_ms;
     g_live.call.answer_deadline_us = xiaotai_time_us() + (int64_t)timeout * 1000;
     live_publish_locked();
@@ -209,7 +209,7 @@ void live_sess_start_dial_owner(uint64_t book_gen, uint16_t index, uint8_t actio
     bool video = action == XIAOTAI_UI_WECHAT_VIDEO_DIAL;
 
     live_lock_acquire();
-    if (g_live.ai_io_stopping || live_sess_system_busy_locked() ||
+    if (g_live.ai.io_stopping || live_sess_system_busy_locked() ||
         live_snap_locked()->ai.state || live_snap_locked()->room.state ||
         g_live.pending_fg.lease.active || g_live.call.pending_dial.active ||
         live_snap_locked()->contacts_generation == 0U || book_gen != live_snap_locked()->contacts_generation ||

@@ -181,7 +181,7 @@ static bool acquire(const live_watch_config_t *cfg, bool playing)
     live_lock_acquire();
     uint64_t gen = 0;
     if (!live_observation_busy_locked()) {
-        if (g_live.view_role != VIEW_STANDBY)
+        if (g_live.view.role != VIEW_STANDBY)
             gen = live_alloc_rtc_gen_locked(live_alloc_gen_locked());
         else if (g_live.local_media_next && g_live.local_media_next < g_live.fg_rtc_gen)
             gen = g_live.local_media_next++;

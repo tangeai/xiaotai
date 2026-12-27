@@ -10,7 +10,7 @@ void live_sess_on_answer_timeout(void *ctx)
     const uint64_t gen = (uint64_t)(uintptr_t)ctx;
     bool expired = false;
     live_lock_acquire();
-    if (g_live.ai_io_stopping) {
+    if (g_live.ai.io_stopping) {
         live_lock_release();
         return;
     }
@@ -71,7 +71,7 @@ static void start_call_rtc_owner(uint64_t gen, uint64_t rtc, xiaotai_err_t err,
                                  xiaotai_cloud_service_access_ref ref)
 {
     live_lock_acquire();
-    if (g_live.ai_io_stopping || live_snap_locked()->call.generation != gen ||
+    if (g_live.ai.io_stopping || live_snap_locked()->call.generation != gen ||
         live_snap_locked()->call.state != XIAOTAI_UI_CALL_CONNECTING || g_live.call.rtc_gen != rtc) {
         live_lock_release();
         return;
@@ -120,7 +120,7 @@ static void call_info_done(void *ctx)
 
 static bool info_current_locked(const live_ai_io_op_t *op)
 {
-    return !g_live.ai_io_stopping && live_snap_locked()->call.generation == op->biz_gen &&
+    return !g_live.ai.io_stopping && live_snap_locked()->call.generation == op->biz_gen &&
            live_snap_locked()->call.state == XIAOTAI_UI_CALL_CONNECTING && g_live.call.rtc_gen == op->rtc_gen;
 }
 
@@ -224,7 +224,7 @@ void live_sess_retry_voip_access_owner(void)
     uint64_t gen = 0U;
     bool run = false;
     live_lock_acquire();
-    if (!g_live.ai_io_stopping && g_live.call.access_retry_gen != 0U &&
+    if (!g_live.ai.io_stopping && g_live.call.access_retry_gen != 0U &&
         live_snap_locked()->call.state == XIAOTAI_UI_CALL_ANSWERING &&
         live_snap_locked()->call.generation == g_live.call.access_retry_gen) {
         gen = g_live.call.access_retry_gen;
@@ -244,7 +244,7 @@ void live_sess_retry_voip_access_owner(void)
     const xiaotai_err_t drain_err = live_sess_recheck_draining_rtc_owner();
     if (drain_err == XIAOTAI_ERR_BUSY) {
         live_lock_acquire();
-        if (!g_live.ai_io_stopping && live_snap_locked()->call.generation == gen &&
+        if (!g_live.ai.io_stopping && live_snap_locked()->call.generation == gen &&
             live_snap_locked()->call.state == XIAOTAI_UI_CALL_ANSWERING) {
             g_live.call.access_retry_gen = gen;
         }
@@ -285,7 +285,7 @@ void live_sess_on_answer_lease_failed_owner(uint64_t gen, bool timed_out)
     bool still_answering = false;
     bool expired = timed_out;
     live_lock_acquire();
-    still_answering = !g_live.ai_io_stopping &&
+    still_answering = !g_live.ai.io_stopping &&
                       g_live.call.handover_gen != 0U &&
                       g_live.call.handover_gen == gen &&
                       live_snap_locked()->call.generation == gen &&
@@ -308,7 +308,7 @@ void live_sess_on_answer_lease_granted_owner(uint64_t gen)
     xiaotai_err_t drain_err = XIAOTAI_OK;
 
     live_lock_acquire();
-    still_answering = !g_live.ai_io_stopping &&
+    still_answering = !g_live.ai.io_stopping &&
                       !live_sess_system_busy_locked() &&
                       g_live.call.handover_gen != 0U &&
                       g_live.call.handover_gen == gen &&
@@ -384,7 +384,7 @@ static bool answer_busy_lease_returning_owner(live_lease_t *slot)
     xiaotai_lease_key_t key = {0};
 
     live_lock_acquire();
-    const bool can_wait = !g_live.ai_io_stopping &&
+    const bool can_wait = !g_live.ai.io_stopping &&
                           !xiaotai_quiesced() && !xiaotai_restart_pending();
     if (can_wait && slot->active) {
         if (slot->returning || slot->reclaimed) {
@@ -403,7 +403,7 @@ static bool answer_busy_lease_returning_owner(live_lease_t *slot)
     if (xiaotai_lease_snapshot(key, &snap) == XIAOTAI_OK &&
         (snap.returning != 0U || snap.recovering != 0U)) {
         live_lock_acquire();
-        if (!g_live.ai_io_stopping && !xiaotai_quiesced() && !xiaotai_restart_pending() &&
+        if (!g_live.ai.io_stopping && !xiaotai_quiesced() && !xiaotai_restart_pending() &&
             slot->active &&
             slot->key.id == key.id &&
             slot->key.generation == key.generation) {
@@ -430,7 +430,7 @@ void live_call_request_answer_lease_owner(uint64_t gen)
     int64_t ans_deadline = 0;
 
     live_lock_acquire();
-    still_answering = !g_live.ai_io_stopping &&
+    still_answering = !g_live.ai.io_stopping &&
                       !live_sess_system_busy_locked() &&
                       g_live.call.handover_gen != 0U &&
                       g_live.call.handover_gen == gen &&
@@ -446,7 +446,7 @@ void live_call_request_answer_lease_owner(uint64_t gen)
         g_live.call.lease_retry = false;
     }
     /* The last call keeps its lease until its RTC is out. */
-    const bool lease_draining = !g_live.ai_io_stopping && g_live.call.handover_gen != 0U && g_live.call.handover_gen == gen &&
+    const bool lease_draining = !g_live.ai.io_stopping && g_live.call.handover_gen != 0U && g_live.call.handover_gen == gen &&
                                 g_live.call.lease.active && g_live.call.lease_draining_rtc_gen != 0U;
     if (lease_draining) g_live.call.lease_retry = true;
     live_lock_release();
@@ -463,7 +463,7 @@ void live_call_request_answer_lease_owner(uint64_t gen)
         const xiaotai_err_t recheck = live_sess_recheck_draining_rtc_owner();
         if (recheck == XIAOTAI_ERR_BUSY) {
             live_lock_acquire();
-            if (!g_live.ai_io_stopping && g_live.call.handover_gen != 0U &&
+            if (!g_live.ai.io_stopping && g_live.call.handover_gen != 0U &&
                 g_live.call.handover_gen == gen && live_snap_locked()->call.state == XIAOTAI_UI_CALL_ANSWERING) {
                 g_live.call.lease_retry = true;
             }
@@ -500,7 +500,7 @@ void live_call_request_answer_lease_owner(uint64_t gen)
     }
     if (lerr == XIAOTAI_ERR_BUSY) {
         const bool fg_returning = answer_busy_lease_returning_owner(&g_live.fg_lease);
-        const bool media_returning = answer_busy_lease_returning_owner(&g_live.view_media_lease);
+        const bool media_returning = answer_busy_lease_returning_owner(&g_live.view.media_lease);
         if (fg_returning || media_returning) {
             live_sess_arm_drain_retry_owner();
             return;
@@ -536,7 +536,7 @@ void live_sess_retry_answer_lease_owner(void)
 {
     uint64_t gen = 0U;
     live_lock_acquire();
-    if (!g_live.ai_io_stopping && g_live.call.lease_retry &&
+    if (!g_live.ai.io_stopping && g_live.call.lease_retry &&
         g_live.call.handover_gen != 0U && live_snap_locked()->call.state == XIAOTAI_UI_CALL_ANSWERING &&
         g_live.call.handover_gen == live_snap_locked()->call.generation) {
         gen = live_snap_locked()->call.generation;

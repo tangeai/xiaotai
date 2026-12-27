@@ -28,17 +28,17 @@ void live_sess_view_exec_io_op(live_ai_io_op_t *op)
     if (!op) return;
     if (op->kind == LIVE_VIEW_SUBSCRIBE) {
         live_lock_acquire();
-        const bool valid = !g_live.ai_io_stopping &&
-                           g_live.view_close == VIEW_OPEN &&
-                           g_live.view_io == VIEW_SUBSCRIBE &&
+        const bool valid = !g_live.ai.io_stopping &&
+                           g_live.view.close == VIEW_OPEN &&
+                           g_live.view.io == VIEW_SUBSCRIBE &&
                            g_live.fg_rtc_gen == op->rtc_gen &&
                            live_snap_locked()->view.state == XIAOTAI_UI_SESSION_CONNECTING;
         if (!valid) {
             bool notify = false;
-            if (g_live.fg_rtc_gen == op->rtc_gen && g_live.view_io == VIEW_SUBSCRIBE) {
-                g_live.view_io = VIEW_IO_IDLE;
-                if (g_live.view_close != VIEW_OPEN && !g_live.ai_io_stopping) {
-                    g_live.view_unsub_done_rtc_gen = op->rtc_gen;
+            if (g_live.fg_rtc_gen == op->rtc_gen && g_live.view.io == VIEW_SUBSCRIBE) {
+                g_live.view.io = VIEW_IO_IDLE;
+                if (g_live.view.close != VIEW_OPEN && !g_live.ai.io_stopping) {
+                    g_live.view.unsub_done_rtc_gen = op->rtc_gen;
                     notify = true;
                 }
             }
@@ -54,7 +54,7 @@ void live_sess_view_exec_io_op(live_ai_io_op_t *op)
 
         live_lock_acquire();
         const bool need_unsub_now = (serr == XIAOTAI_OK) &&
-                                    (g_live.view_close != VIEW_OPEN || g_live.ai_io_stopping ||
+                                    (g_live.view.close != VIEW_OPEN || g_live.ai.io_stopping ||
                                      g_live.fg_rtc_gen != op->rtc_gen ||
                                      live_snap_locked()->view.state != XIAOTAI_UI_SESSION_CONNECTING);
         live_lock_release();
@@ -66,12 +66,12 @@ void live_sess_view_exec_io_op(live_ai_io_op_t *op)
         live_lock_acquire();
         const bool match = g_live.fg_rtc_gen == op->rtc_gen;
         if (match) {
-            g_live.view_io = VIEW_IO_IDLE;
-            g_live.view_sub_done_rtc_gen = op->rtc_gen;
-            g_live.view_sub_done_err = serr;
-            g_live.view_result = need_unsub_now ? VIEW_REVERTED : VIEW_RESULT;
+            g_live.view.io = VIEW_IO_IDLE;
+            g_live.view.sub_done_rtc_gen = op->rtc_gen;
+            g_live.view.sub_done_err = serr;
+            g_live.view.result = need_unsub_now ? VIEW_REVERTED : VIEW_RESULT;
         }
-        const bool should_post = match && !g_live.ai_io_stopping;
+        const bool should_post = match && !g_live.ai.io_stopping;
         live_lock_release();
 
         if (should_post) post_view_io_done(op->rtc_gen);
@@ -85,11 +85,11 @@ void live_sess_view_exec_io_op(live_ai_io_op_t *op)
         live_lock_acquire();
         const bool match = g_live.fg_rtc_gen == op->rtc_gen;
         if (match) {
-            g_live.view_io = VIEW_IO_IDLE;
-            g_live.view_audio &= ~VIEW_SUBSCRIBED;
-            g_live.view_unsub_done_rtc_gen = op->rtc_gen;
+            g_live.view.io = VIEW_IO_IDLE;
+            g_live.view.audio = VIEW_PLAYBACK;
+            g_live.view.unsub_done_rtc_gen = op->rtc_gen;
         }
-        const bool should_post = match && !g_live.ai_io_stopping;
+        const bool should_post = match && !g_live.ai.io_stopping;
         live_lock_release();
 
         if (should_post) post_view_io_done(op->rtc_gen);
