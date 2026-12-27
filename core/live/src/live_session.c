@@ -3,7 +3,7 @@
 
 #include <string.h>
 
-#include "xiaotai/ai_wire.h"
+#include "xiaotai/cloud_ai_wire.h"
 #include "xiaotai/port/mem.h"
 
 /* ------------------------------------------- owner dispatch & events */
@@ -44,6 +44,9 @@ void live_sess_dispatch_request_impl(const xiaotai_ui_request_t *req, bool exter
         if (!busy) live_sess_start_ai_owner();
         break;
     }
+    case XIAOTAI_UI_AI_INTERRUPT:
+        live_sess_ai_interrupt_action_owner(req->generation);
+        break;
     case XIAOTAI_UI_AI_SUBMIT:
         live_sess_ai_submit_action_owner(req->generation);
         break;
@@ -329,7 +332,7 @@ void live_session_on_rtc_command(const xiaotai_cloud_service_rtc_command_event *
         live_diag_count_stale();
         return;
     }
-    if (!xiaotai_ai_wire_is_command(ev->word)) {
+    if (!xiaotai_cloud_ai_is_command(ev->word)) {
         return;
     }
     live_sess_ai_on_rtc_command(ev);

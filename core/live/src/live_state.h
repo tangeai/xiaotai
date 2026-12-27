@@ -14,7 +14,7 @@
 #include "desk_config.h"
 #include "live_internal.h"
 #include "view_model.h"
-#include "xiaotai/ai_wire.h"
+#include "xiaotai/cloud_ai_wire.h"
 #include "xiaotai/framework.h"
 #include "xiaotai/live_assembly.h"
 #include "xiaotai/port/atomic.h"
@@ -125,6 +125,7 @@ typedef enum {
     LIVE_AI_IO_CONNECT,
     LIVE_AI_IO_HANDSHAKE,
     LIVE_AI_IO_SEND_CMD,
+    LIVE_AI_IO_INTERRUPT,
     LIVE_AI_IO_END_AND_STOP,
     LIVE_AI_IO_TOOL_HANDOFF,
     LIVE_CALL_DIAL,
@@ -178,14 +179,9 @@ typedef struct {
     uint64_t online_gen;
     bool wechat, subscribe_video, talk, video;
     uint8_t dir;
-#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
-    bool interrupt;
-#endif
-    uint32_t word;
-    size_t payload_len;
     union {
         xiaotai_cloud_service_rtc_request request;
-        uint8_t payload[XIAOTAI_AI_WIRE_REQUEST_MAX];
+        xiaotai_cloud_ai_packet packet;
         struct {
             char peer_id[65];
             char call_room[64];
@@ -329,14 +325,11 @@ typedef struct {
     int64_t start_us;
     /* Private AI session state (owner serialized). */
     char role_id[65];
-    char request_id[XIAOTAI_AI_WIRE_REQUEST_ID_MAX];
+    char request_id[XIAOTAI_CLOUD_AI_REQUEST_ID_MAX];
     ai_phase_t phase;
     bool round_started;
-#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
     int64_t drain_deadline;
-    size_t interrupt_size;
-    uint8_t interrupt_packet[XIAOTAI_AI_WIRE_REQUEST_MAX];
-#endif
+    xiaotai_cloud_ai_packet interrupt;
     uint32_t connect_timer_id;
     uint64_t connect_timer_gen;
     uint32_t connect_timeout_ms;

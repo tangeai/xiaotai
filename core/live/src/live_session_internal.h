@@ -14,6 +14,12 @@
 #define LIVE_AI_IO_STACK_BYTES_EXTERNAL 16384U
 #define LIVE_AI_IO_PRIORITY 4U
 
+#if defined(XIAOTAI_LIVE_PACKET_AUDIO) && XIAOTAI_LIVE_PACKET_AUDIO
+#define LIVE_AI_AUDIO_MODE XIAOTAI_CLOUD_AI_OPUS_16KHZ
+#else
+#define LIVE_AI_AUDIO_MODE XIAOTAI_CLOUD_AI_G711A_8KHZ
+#endif
+
 #define LIVE_AUDIO_STREAM_AI        1U
 #define LIVE_AUDIO_STREAM_ROOM      1U
 #define LIVE_AUDIO_STREAM_CALL      10U
@@ -271,6 +277,8 @@ void live_sess_ai_post_handoff_done_job_owner(void);
 void live_sess_ai_post_handoff_target_done_job_owner(void);
 void live_sess_continue_ai_with_lease_owner(uint64_t gen);
 void live_sess_start_ai_owner(void);
+bool live_sess_ai_can_interrupt_locked(void);
+void live_sess_ai_interrupt_action_owner(uint64_t generation);
 void live_sess_ai_submit_action_owner(uint64_t generation);
 void live_sess_ai_stop_action_owner(uint64_t generation);
 void live_sess_execute_ai_handoff_target_owner(const live_ai_handoff_t *handoff);

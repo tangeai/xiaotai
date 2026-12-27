@@ -16,13 +16,15 @@
 
 #include "live_session_internal.h"
 #include "live_state.h"
-#include "xiaotai/ai_wire.h"
+#include "xiaotai/cloud_ai_wire.h"
 #include "xiaotai/framework.h"
 #include "xiaotai/live_assembly.h"
 #include "xiaotai/port/os.h"
 #include "xiaotai/resource_lease.h"
 #include "xiaotai_mem_host.h"
 #include "xiaotai_os_host.h"
+
+static xiaotai_cloud_ai_packet ai_submit, ai_end;
 
 static xiaotai_signal_t s_settled;
 static atomic_bool s_fail_worker_run, s_fail_worker_create, s_fail_notice_create;
@@ -257,11 +259,11 @@ typedef struct {
     atomic_uint rtc_cmd_calls;
     uint32_t last_cmd_word;
     size_t last_cmd_size;
-    char last_cmd_payload[XIAOTAI_AI_WIRE_REQUEST_MAX];
+    char last_cmd_payload[XIAOTAI_CLOUD_AI_REQUEST_MAX];
     unsigned cmd_history_count;
     uint32_t cmd_words[8];
     size_t cmd_sizes[8];
-    char cmd_history[8][XIAOTAI_AI_WIRE_REQUEST_MAX];
+    char cmd_history[8][XIAOTAI_CLOUD_AI_REQUEST_MAX];
     bool block_ai_access;
     xiaotai_signal_t ai_access_entered;
     xiaotai_signal_t ai_access_release;
@@ -600,13 +602,13 @@ static xiaotai_err_t fc_rtc_subscribe_audio(xiaotai_cloud_service_session *s, ui
     return g_cloud.rtc_sub_audio_err;
 }
 
-static bool extract_json_id(const char *json, char out[XIAOTAI_AI_WIRE_REQUEST_ID_MAX])
+static bool extract_json_id(const char *json, char out[XIAOTAI_CLOUD_AI_REQUEST_ID_MAX])
 {
     const char *p = strstr(json, "\"id\":\"");
     if (!p) return false;
     p += 6;
     const char *end = strchr(p, '"');
-    if (!end || (size_t)(end - p) >= XIAOTAI_AI_WIRE_REQUEST_ID_MAX) return false;
+    if (!end || (size_t)(end - p) >= XIAOTAI_CLOUD_AI_REQUEST_ID_MAX) return false;
     const size_t n = (size_t)(end - p);
     memcpy(out, p, n);
     out[n] = '\0';
@@ -644,11 +646,11 @@ static xiaotai_err_t fc_rtc_send_command(xiaotai_cloud_service_session *s, uint6
         if (g_cloud.simulate_business_slot) atomic_store(&g_cloud.business_held, false);
     }
     if (g_cloud.rtc_cmd_err != XIAOTAI_OK) return g_cloud.rtc_cmd_err;
-    if (g_cloud.auto_ai_handshake && word == XIAOTAI_AI_WIRE_COMMAND &&
+    if (g_cloud.auto_ai_handshake && word == ai_submit.word &&
         strstr(g_cloud.last_cmd_payload, "\"start_session\"") != NULL) {
-        char req_id[XIAOTAI_AI_WIRE_REQUEST_ID_MAX];
+        char req_id[XIAOTAI_CLOUD_AI_REQUEST_ID_MAX];
         if (extract_json_id(g_cloud.last_cmd_payload, req_id)) {
-            xiaotai_cloud_service_rtc_command_event cev = {.generation = generation, .word = XIAOTAI_AI_WIRE_COMMAND};
+            xiaotai_cloud_service_rtc_command_event cev = {.generation = generation, .word = ai_submit.word};
             const int n = snprintf(
                 (char *)cev.data, sizeof cev.data,
                 "{\"jsonrpc\":\"2.0\",\"id\":\"%s\",\"result\":{\"session_id\":\"s-auto\","
@@ -2196,23 +2198,28 @@ static void feed_ai_cmd(uint64_t rtc_gen, uint32_t word, const char *json)
     assert(xiaotai_live_feed_rtc_command(&cev) == XIAOTAI_OK);
 }
 
+static void feed_ai(uint64_t rtc, const char *json)
+{
+    feed_ai_cmd(rtc, ai_submit.word, json);
+}
+
 static void caption_piece(uint64_t rtc, const char *text, const char *emotion, bool final)
 {
     char data[320];
     snprintf(data, sizeof data,
              "{\"method\":\"caption\",\"params\":{\"caption_type\":1,\"mode\":1,"
              "\"text\":\"%s\",\"emotion\":\"%s\",\"is_final\":%s}}", text, emotion, final ? "true" : "false");
-    feed_ai_cmd(rtc, XIAOTAI_AI_WIRE_COMMAND, data);
+    feed_ai(rtc, data);
     settle();
 }
 
 static void check_caption_speakers(uint64_t rtc)
 {
     const uint32_t seq = snap_now().ai_caption_seq;
-    feed_ai_cmd(rtc, XIAOTAI_AI_WIRE_COMMAND,
+    feed_ai(rtc,
                 "{\"method\":\"caption\",\"params\":{\"caption_type\":0,\"mode\":1,"
                 "\"text\":\"今天\",\"emotion\":\"happy\"}}");
-    feed_ai_cmd(rtc, XIAOTAI_AI_WIRE_COMMAND,
+    feed_ai(rtc,
                 "{\"method\":\"caption\",\"params\":{\"caption_type\":0,\"mode\":1,\"text\":\"几度\"}}");
     settle();
     xiaotai_ui_snapshot_t s = snap_now();
@@ -2222,28 +2229,65 @@ static void check_caption_speakers(uint64_t rtc)
     /* An empty final from the other speaker must not close or relabel this segment. */
     caption_piece(rtc, "", "", true);
     assert(snap_now().ai_speaker == XIAOTAI_UI_SPEAKER_USER);
-    feed_ai_cmd(rtc, XIAOTAI_AI_WIRE_COMMAND,
+    feed_ai(rtc,
                 "{\"method\":\"caption\",\"params\":{\"caption_type\":0,\"mode\":1,\"text\":\"？\"}}");
     settle();
     assert(!strcmp(snap_now().ai_text, "今天几度？"));
 
     /* Switch in both directions without waiting for a final fragment. */
+    assert(xiaotai_live_set_ai_state(s.ai_phase, s.ai_speaker, 0, 1234, false) == XIAOTAI_OK);
+    assert(snap_now().ai_caption_duration_ms == 1234);
     caption_piece(rtc, "25℃", "happy", false);
     s = snap_now();
+    assert(s.ai_caption_duration_ms == 0);
     assert(!strcmp(s.ai_text, "25℃") && s.ai_speaker == XIAOTAI_UI_SPEAKER_ASSISTANT);
     assert(s.ai_phase == XIAOTAI_UI_AI_SPEAKING && !strcmp(s.ai_emotion, "happy"));
-    feed_ai_cmd(rtc, XIAOTAI_AI_WIRE_COMMAND,
+    feed_ai(rtc,
                 "{\"method\":\"caption\",\"params\":{\"caption_type\":0,\"mode\":1,\"text\":\"明天\"}}");
     settle();
     s = snap_now();
     assert(!strcmp(s.ai_text, "明天") && s.ai_speaker == XIAOTAI_UI_SPEAKER_USER && !s.ai_emotion[0]);
-    feed_ai_cmd(rtc, XIAOTAI_AI_WIRE_COMMAND,
+    feed_ai(rtc,
                 "{\"method\":\"caption\",\"params\":{\"caption_type\":0,\"text\":\"明天呢？\",\"is_final\":true}}");
-    feed_ai_cmd(rtc, XIAOTAI_AI_WIRE_COMMAND, "{\"method\":\"round_end\"}");
+    feed_ai(rtc, "{\"method\":\"round_end\"}");
     settle();
     s = snap_now();
     assert(!strcmp(s.ai_text, "明天呢？") && s.ai_speaker == XIAOTAI_UI_SPEAKER_USER);
     assert(s.ai_phase == XIAOTAI_UI_AI_LISTENING);
+}
+
+static void check_active_interrupt(uint64_t rtc)
+{
+    caption_piece(rtc, "speaking", "happy", false);
+    xiaotai_ui_snapshot_t s = snap_now();
+    assert(s.ai_phase == XIAOTAI_UI_AI_SPEAKING);
+    const unsigned before = flush_calls;
+    xiaotai_ui_request_t cut = make_req(XIAOTAI_UI_AI_INTERRUPT, s.ai.generation);
+    assert(s.actions & (UINT64_C(1) << cut.action));
+    ++cut.generation;
+    assert(xiaotai_ui_post_external(&cut) == XIAOTAI_ERR_INVALID_STATE);
+    --cut.generation;
+    assert(xiaotai_ui_post(&cut) == XIAOTAI_OK);
+    settle();
+    assert(g_cloud.last_cmd_word == ai_submit.word);
+    assert(strstr(g_cloud.last_cmd_payload, "\"method\":\"interrupt\""));
+    assert(strstr(g_cloud.last_cmd_payload, "\"session_id\":\"s-ok\""));
+    assert(flush_calls == before + 1 && flushed_gen == rtc);
+    s = snap_now();
+    assert(s.ai.state == XIAOTAI_UI_SESSION_ACTIVE && s.ai_phase == XIAOTAI_UI_AI_LISTENING);
+    assert(!s.ai_text[0] && !s.ai_emotion[0] && s.ai_speaker == XIAOTAI_UI_SPEAKER_NONE);
+    assert(g_live.ai.phase == AI_CUT && xiaotai_ui_post(&cut) == XIAOTAI_ERR_INVALID_STATE);
+
+    feed_ai(rtc, "{\"method\":\"round_end\"}");
+    feed_ai(rtc,
+                "{\"method\":\"caption\",\"params\":{\"caption_type\":0,\"text\":\"next question\"}}");
+    caption_piece(rtc, "tail", "happy", true);
+    s = snap_now();
+    assert(!strcmp(s.ai_text, "next question") && s.ai_speaker == XIAOTAI_UI_SPEAKER_USER);
+    assert(g_live.ai.phase == AI_CUT && s.ai_phase == XIAOTAI_UI_AI_LISTENING);
+    feed_ai(rtc, "{\"method\":\"round_start\"}");
+    settle();
+    assert(g_live.ai.phase == AI_LISTENING && (snap_now().actions & (UINT64_C(1) << cut.action)));
 }
 
 static void check_caption_boundaries(uint64_t rtc)
@@ -2276,25 +2320,27 @@ static void check_caption_boundaries(uint64_t rtc)
     assert(!strcmp(s.ai_text, "B") && !s.ai_emotion[0] && s.ai_caption_seq > seq);
 
     /* Replacement captions can omit the emotion on the final update. */
-    feed_ai_cmd(rtc, XIAOTAI_AI_WIRE_COMMAND,
+    feed_ai(rtc,
                 "{\"method\":\"caption\",\"params\":{\"caption_type\":1,\"mode\":0,"
                 "\"text\":\"part\",\"emotion\":\"happy\",\"is_final\":false}}");
-    feed_ai_cmd(rtc, XIAOTAI_AI_WIRE_COMMAND,
+    feed_ai(rtc,
                 "{\"method\":\"caption\",\"params\":{\"caption_type\":1,\"mode\":0,"
                 "\"text\":\"whole\",\"is_final\":true}}");
     settle();
     s = snap_now();
     assert(!strcmp(s.ai_text, "whole") && !strcmp(s.ai_emotion, "happy"));
     caption_piece(rtc, "ok", "安慰", true);
-    feed_ai_cmd(rtc, XIAOTAI_AI_WIRE_COMMAND, "{\"method\":\"round_end\"}");
+    feed_ai(rtc, "{\"method\":\"round_end\"}");
     settle();
     s = snap_now();
     assert(s.ai_speaker == XIAOTAI_UI_SPEAKER_ASSISTANT);
     assert(!strcmp(s.ai_text, "ok") && !strcmp(s.ai_emotion, "loving"));
-    feed_ai_cmd(rtc, XIAOTAI_AI_WIRE_COMMAND, "{\"method\":\"interrupt\"}");
+    feed_ai(rtc, "{\"method\":\"interrupt\"}");
     settle();
     s = snap_now();
     assert(!s.ai_text[0] && !s.ai_emotion[0]);
+    assert(s.ai_speaker == XIAOTAI_UI_SPEAKER_NONE);
+    feed_ai(rtc, "{\"method\":\"round_start\"}");
     caption_piece(rtc, "last", "confident", true);
     assert(!strcmp(snap_now().ai_emotion, "confident"));
 }
@@ -2357,10 +2403,10 @@ static void test_reg_ai_connect_reject_ended_fail_and_0x2100(void)
                                                      .result = XIAOTAI_OK};
     assert(xiaotai_live_feed_rtc_event(&conn_ev) == XIAOTAI_OK);
     settle();
-    assert(g_cloud.rtc_sub_audio_calls == 1U && g_cloud.last_sub_audio_stream == XIAOTAI_AI_WIRE_STREAM &&
+    assert(g_cloud.rtc_sub_audio_calls == 1U && g_cloud.last_sub_audio_stream == LIVE_AUDIO_STREAM_AI &&
            g_cloud.last_sub_audio_on);
     assert(g_cloud.rtc_cmd_calls == 1U);
-    assert(g_cloud.last_cmd_word == XIAOTAI_AI_WIRE_COMMAND);
+    assert(g_cloud.last_cmd_word == ai_submit.word);
     assert(strstr(g_cloud.last_cmd_payload, "\"method\":\"start_session\"") != NULL);
     assert(strstr(g_cloud.last_cmd_payload, "\"device_id\":\"test-dev-01\"") != NULL);
     assert(strstr(g_cloud.last_cmd_payload, "\"role_id\":\"role-mentor\"") != NULL);
@@ -2370,11 +2416,11 @@ static void test_reg_ai_connect_reject_ended_fail_and_0x2100(void)
     /* Ignore interruption before the platform accepts this session. */
     const char *interrupt = "{\"method\":\"interrupt\"}";
     const unsigned before = flush_calls;
-    feed_ai_cmd(rtc_gen3, XIAOTAI_AI_WIRE_COMMAND, interrupt);
+    feed_ai(rtc_gen3, interrupt);
     settle();
     assert(flush_calls == before);
     /* Extract request id and deliver ACCEPTED reply -> transitions to ACTIVE and starts pump! */
-    char req_id[XIAOTAI_AI_WIRE_REQUEST_ID_MAX];
+    char req_id[XIAOTAI_CLOUD_AI_REQUEST_ID_MAX];
     assert(extract_json_id(g_cloud.last_cmd_payload, req_id));
     char accept_json[512];
     snprintf(accept_json, sizeof accept_json,
@@ -2382,7 +2428,7 @@ static void test_reg_ai_connect_reject_ended_fail_and_0x2100(void)
              "\"input_audio\":{\"codec\":\"g711a\",\"sample_rate\":8000,\"channels\":1},"
              "\"output_audio\":{\"codec\":\"alaw\",\"sample_rate\":8000,\"channels\":1}}}",
              req_id);
-    feed_ai_cmd(rtc_gen3, XIAOTAI_AI_WIRE_COMMAND | 1U, accept_json);
+    feed_ai_cmd(rtc_gen3, ai_submit.word | 1U, accept_json);
     settle();
     s = snap_now();
     assert(s.ai.state == XIAOTAI_UI_SESSION_ACTIVE && s.rounds == 1U);
@@ -2394,14 +2440,14 @@ static void test_reg_ai_connect_reject_ended_fail_and_0x2100(void)
     xiaotai_ui_request_t sub = make_req(XIAOTAI_UI_AI_SUBMIT, s.ai.generation);
     assert(xiaotai_ui_post(&sub) == XIAOTAI_OK);
     settle();
-    assert(g_cloud.last_cmd_word == XIAOTAI_AI_WIRE_COMMAND);
-    assert(strcmp(g_cloud.last_cmd_payload, XIAOTAI_AI_WIRE_SUBMIT) == 0);
+    assert(g_cloud.last_cmd_word == ai_submit.word);
+    assert(strcmp(g_cloud.last_cmd_payload, (const char *)ai_submit.payload) == 0);
 
     /* CAPTION (piecewise append + emotion) updates snapshot cleanly. */
-    feed_ai_cmd(rtc_gen3, XIAOTAI_AI_WIRE_COMMAND,
+    feed_ai(rtc_gen3,
                 "{\"jsonrpc\":\"2.0\",\"method\":\"caption\",\"params\":{\"caption_type\":1,"
                 "\"text\":\"你好，\",\"is_final\":false,\"mode\":1,\"emotion\":\"happy\"}}");
-    feed_ai_cmd(rtc_gen3, XIAOTAI_AI_WIRE_COMMAND,
+    feed_ai(rtc_gen3,
                 "{\"jsonrpc\":\"2.0\",\"method\":\"caption\",\"params\":{\"caption_type\":1,"
                 "\"text\":\"小钛！\",\"is_final\":true,\"mode\":1}}");
     settle();
@@ -2410,25 +2456,28 @@ static void test_reg_ai_connect_reject_ended_fail_and_0x2100(void)
     assert(strcmp(s.ai_emotion, "happy") == 0);
 
     /* Normal completion keeps the tail, a late interrupt cannot flush a newer session. */
-    feed_ai_cmd(rtc_gen3, XIAOTAI_AI_WIRE_COMMAND, "{\"method\":\"round_end\"}");
-    feed_ai_cmd(rtc_gen3 - 1U, XIAOTAI_AI_WIRE_COMMAND, interrupt);
+    feed_ai(rtc_gen3, "{\"method\":\"round_end\"}");
+    feed_ai(rtc_gen3 - 1U, interrupt);
     settle();
     assert(flush_calls == before);
-    feed_ai_cmd(rtc_gen3, XIAOTAI_AI_WIRE_COMMAND, interrupt);
+    feed_ai(rtc_gen3, interrupt);
     settle();
     assert(flush_calls == before + 1U && flushed_gen == rtc_gen3);
     assert(snap_now().ai.state == XIAOTAI_UI_SESSION_ACTIVE);
 
-    /* AI_STOP sends 0x2100 end_session and returns cleanly to IDLE without incrementing last_failures. */
+    feed_ai(rtc_gen3, "{\"method\":\"round_start\"}");
     check_caption_boundaries(rtc_gen3);
+    check_active_interrupt(rtc_gen3);
+
+    /* AI_STOP ends the session without incrementing last_failures. */
     xiaotai_ui_request_t stop = make_req(XIAOTAI_UI_AI_STOP, s.ai.generation);
     assert(xiaotai_ui_post(&stop) == XIAOTAI_OK);
     settle();
     s = snap_now();
     assert(s.ai.state == XIAOTAI_UI_SESSION_IDLE && s.last_failures == 3U);
     assert(!s.ai_text[0] && !s.ai_emotion[0]);
-    assert(g_cloud.last_cmd_word == XIAOTAI_AI_WIRE_COMMAND);
-    assert(strcmp(g_cloud.last_cmd_payload, XIAOTAI_AI_WIRE_END_SESSION) == 0);
+    assert(g_cloud.last_cmd_word == ai_submit.word);
+    assert(strcmp(g_cloud.last_cmd_payload, (const char *)ai_end.payload) == 0);
 
     /* 4. start_session REFUSED reply rolls back to IDLE and increments last_failures. */
     assert(xiaotai_ui_post(&req) == XIAOTAI_OK);
@@ -2442,7 +2491,7 @@ static void test_reg_ai_connect_reject_ended_fail_and_0x2100(void)
     assert(extract_json_id(g_cloud.last_cmd_payload, req_id));
     char refuse_json[128];
     snprintf(refuse_json, sizeof refuse_json, "{\"jsonrpc\":\"2.0\",\"id\":\"%s\",\"error\":{\"code\":-1}}", req_id);
-    feed_ai_cmd(rtc_gen4, XIAOTAI_AI_WIRE_COMMAND, refuse_json);
+    feed_ai(rtc_gen4, refuse_json);
     settle();
     s = snap_now();
     assert(s.ai.state == XIAOTAI_UI_SESSION_IDLE && s.last_failures == 4U);
@@ -2483,7 +2532,7 @@ static void test_reg_ai_connect_reject_ended_fail_and_0x2100(void)
              "\"input_audio\":{\"codec\":\"opus\",\"sample_rate\":16000,\"channels\":1},"
              "\"output_audio\":{\"codec\":\"g711a\",\"sample_rate\":8000,\"channels\":1}}}",
              req_id);
-    feed_ai_cmd(rtc_gen6, XIAOTAI_AI_WIRE_COMMAND, unsup_json);
+    feed_ai(rtc_gen6, unsup_json);
     settle();
     s = snap_now();
     assert(s.ai.state == XIAOTAI_UI_SESSION_IDLE && s.last_failures == 6U);
@@ -2516,12 +2565,12 @@ static void test_reg_ai_connect_reject_ended_fail_and_0x2100(void)
     assert(snap_now().ai.state == XIAOTAI_UI_SESSION_ACTIVE);
     /* Stale end_session for rtc_gen7 MUST be ignored! */
     caption_piece(rtc_gen8, "still speaking", "happy", false);
-    feed_ai_cmd(rtc_gen7, XIAOTAI_AI_WIRE_COMMAND, XIAOTAI_AI_WIRE_END_SESSION);
+    feed_ai(rtc_gen7, (const char *)ai_end.payload);
     settle();
     assert(snap_now().ai.state == XIAOTAI_UI_SESSION_ACTIVE);
     /* Matching remote end_session for rtc_gen8 ends cleanly with last_failures unchanged. */
     assert(!strcmp(snap_now().ai_text, "still speaking"));
-    feed_ai_cmd(rtc_gen8, XIAOTAI_AI_WIRE_COMMAND, XIAOTAI_AI_WIRE_END_SESSION);
+    feed_ai(rtc_gen8, (const char *)ai_end.payload);
     settle();
     s = snap_now();
     assert(s.ai.state == XIAOTAI_UI_SESSION_IDLE && s.last_failures == 7U);
@@ -6905,7 +6954,7 @@ static void test_issue_313_ai_voice_control(void)
     uint64_t ai_rtc = ai313_start_active_ai();
     const unsigned pumps_before = g_asm.pump_stops;
     const unsigned media_before = g_media.stop_calls;
-    feed_ai_cmd(ai_rtc, XIAOTAI_AI_WIRE_COMMAND,
+    feed_ai(ai_rtc,
                 "{\"jsonrpc\":\"2.0\",\"id\":\"wx-1\",\"method\":\"device_action\","
                 "\"params\":{\"name\":\"call_contact\",\"arguments\":{\"contact_name\":\"妈妈\"}}}");
     settle();
@@ -6923,12 +6972,12 @@ static void test_issue_313_ai_voice_control(void)
     assert(strstr(g_cloud.cmd_history[0], "\"id\":\"wx-1\"") != NULL &&
            strstr(g_cloud.cmd_history[0], "\"ok\":true") != NULL &&
            strstr(g_cloud.cmd_history[0], "\"contact_type\":\"wechat_voip\"") != NULL);
-    assert(strcmp(g_cloud.cmd_history[1], XIAOTAI_AI_WIRE_END_SESSION) == 0);
+    assert(strcmp(g_cloud.cmd_history[1], (const char *)ai_end.payload) == 0);
 
     /* 1b. AI voice call verified WeChat contact on audio-only device + explicit audio. */
     ai313_setup(false);
     ai_rtc = ai313_start_active_ai();
-    feed_ai_cmd(ai_rtc, XIAOTAI_AI_WIRE_COMMAND,
+    feed_ai(ai_rtc,
                 "{\"jsonrpc\":\"2.0\",\"id\":\"wx-2\",\"method\":\"device_action\","
                 "\"params\":{\"action\":\"call_wechat\",\"arguments\":{\"contact_name\":\"妈妈\",\"call_type\":\"audio\"}}}");
     settle();
@@ -6942,7 +6991,7 @@ static void test_issue_313_ai_voice_control(void)
     ai313_setup(false);
     ai_rtc = ai313_start_active_ai();
     g_cloud.busy_once = true;
-    feed_ai_cmd(ai_rtc, XIAOTAI_AI_WIRE_COMMAND,
+    feed_ai(ai_rtc,
                 "{\"jsonrpc\":\"2.0\",\"id\":42,\"method\":\"device_action\","
                 "\"params\":{\"name\":\"call_contact\",\"arguments\":{\"contact_name\":\"客厅\",\"call_type\":\"audio\"}}}");
     settle();
@@ -6960,23 +7009,23 @@ static void test_issue_313_ai_voice_control(void)
     assert(strstr(g_cloud.cmd_history[0], "\"id\":42") != NULL &&
            strstr(g_cloud.cmd_history[0], "\"contact_type\":\"device_call\"") != NULL &&
            strstr(g_cloud.cmd_history[0], "\"target_device_id\":\"dev-living\"") != NULL);
-    assert(strcmp(g_cloud.cmd_history[1], XIAOTAI_AI_WIRE_END_SESSION) == 0);
+    assert(strcmp(g_cloud.cmd_history[1], (const char *)ai_end.payload) == 0);
 
     /* 2b. Legacy call_intent notification (no id -> no reply, directly end_session + dial). */
     ai313_setup(false);
     ai_rtc = ai313_start_active_ai();
-    feed_ai_cmd(ai_rtc, XIAOTAI_AI_WIRE_COMMAND,
+    feed_ai(ai_rtc,
                 "{\"jsonrpc\":\"2.0\",\"method\":\"call_intent\",\"params\":{\"contact_name\":\"客厅\"}}");
     settle();
     s = snap_now();
     assert(s.ai.state == XIAOTAI_UI_SESSION_IDLE && s.call.state == XIAOTAI_UI_CALL_DIALING);
     assert(strcmp(g_cloud.last_dial_peer, "dev-living") == 0);
-    assert(g_cloud.cmd_history_count == 1U && strcmp(g_cloud.cmd_history[0], XIAOTAI_AI_WIRE_END_SESSION) == 0);
+    assert(g_cloud.cmd_history_count == 1U && strcmp(g_cloud.cmd_history[0], (const char *)ai_end.payload) == 0);
 
     ai313_setup(false);
     ai_rtc = ai313_start_active_ai();
     g_cloud.call_request_err = XIAOTAI_FAIL;
-    feed_ai_cmd(ai_rtc, XIAOTAI_AI_WIRE_COMMAND,
+    feed_ai(ai_rtc,
                 "{\"jsonrpc\":\"2.0\",\"method\":\"call_intent\",\"params\":{\"contact_name\":\"客厅\"}}");
     settle();
     s = snap_now();
@@ -6988,7 +7037,7 @@ static void test_issue_313_ai_voice_control(void)
     snprintf(g_cloud.assigned_room.id, sizeof g_cloud.assigned_room.id, "room-631578");
     snprintf(g_cloud.assigned_room.code, sizeof g_cloud.assigned_room.code, "631578");
     ai_rtc = ai313_start_active_ai();
-    feed_ai_cmd(ai_rtc, XIAOTAI_AI_WIRE_COMMAND,
+    feed_ai(ai_rtc,
                 "{\"jsonrpc\":\"2.0\",\"id\":\"rm-join-1\",\"method\":\"device_action\","
                 "\"params\":{\"name\":\"room_join_by_code\",\"arguments\":{\"room_code\":\"631578\",\"password\":\"0429\"}}}");
     settle();
@@ -7002,17 +7051,17 @@ static void test_issue_313_ai_voice_control(void)
     assert(strstr(g_cloud.cmd_history[0], "\"id\":\"rm-join-1\"") != NULL &&
            strstr(g_cloud.cmd_history[0], "\"ok\":true") != NULL);
     assert(strstr(g_cloud.cmd_history[0], "0429") == NULL); /* password never echoed in reply */
-    assert(strcmp(g_cloud.cmd_history[1], XIAOTAI_AI_WIRE_END_SESSION) == 0);
+    assert(strcmp(g_cloud.cmd_history[1], (const char *)ai_end.payload) == 0);
     /* Complete room handshake to ACTIVE! */
     const uint64_t room_rtc = g_cloud.last_rtc_gen;
     join_ack();
     assert(snap_now().room.state == XIAOTAI_UI_SESSION_ACTIVE);
 
     /* Security negative during ACTIVE ROOM: 0x2100 leave_room / exit_room MUST NOT leave room! */
-    feed_ai_cmd(room_rtc, XIAOTAI_AI_WIRE_COMMAND,
+    feed_ai(room_rtc,
                 "{\"jsonrpc\":\"2.0\",\"id\":\"forb-rm-1\",\"method\":\"device_action\","
                 "\"params\":{\"name\":\"leave_room\",\"arguments\":{}}}");
-    feed_ai_cmd(ai_rtc, XIAOTAI_AI_WIRE_COMMAND,
+    feed_ai(ai_rtc,
                 "{\"jsonrpc\":\"2.0\",\"id\":\"forb-rm-2\",\"method\":\"exit_room\",\"params\":{}}");
     settle();
     assert(snap_now().room.state == XIAOTAI_UI_SESSION_ACTIVE && g_cloud.room_leave_calls == 0U);
@@ -7024,7 +7073,7 @@ static void test_issue_313_ai_voice_control(void)
     snprintf(g_cloud.assigned_room.code, sizeof g_cloud.assigned_room.code, "007123");
     ai_rtc = ai313_start_active_ai();
     g_cloud.busy_once = true;
-    feed_ai_cmd(ai_rtc, XIAOTAI_AI_WIRE_COMMAND,
+    feed_ai(ai_rtc,
                 "{\"jsonrpc\":\"2.0\",\"id\":\"rm-open\",\"method\":\"tools/call\","
                 "\"params\":{\"name\":\"join_room\",\"arguments\":{\"room_code\":\"007123\",\"password\":\"0912\"}}}");
     settle();
@@ -7042,7 +7091,7 @@ static void test_issue_313_ai_voice_control(void)
     ai_rtc = ai313_start_active_ai();
 
     /* 4a. Non-existent contact -> error reply not_found, AI remains ACTIVE. */
-    feed_ai_cmd(ai_rtc, XIAOTAI_AI_WIRE_COMMAND,
+    feed_ai(ai_rtc,
                 "{\"jsonrpc\":\"2.0\",\"id\":\"err-nf\",\"method\":\"device_action\","
                 "\"params\":{\"name\":\"call_contact\",\"arguments\":{\"contact_name\":\"不存在的人\"}}}");
     settle();
@@ -7051,7 +7100,7 @@ static void test_issue_313_ai_voice_control(void)
            strstr(g_cloud.last_cmd_payload, "\"status\":\"not_found\"") != NULL);
 
     /* 4b. Ambiguous contact ("小明" exists as both device and WeChat) -> ambiguous_target, AI stays ACTIVE. */
-    feed_ai_cmd(ai_rtc, XIAOTAI_AI_WIRE_COMMAND,
+    feed_ai(ai_rtc,
                 "{\"jsonrpc\":\"2.0\",\"id\":\"err-amb\",\"method\":\"device_action\","
                 "\"params\":{\"name\":\"call_contact\",\"arguments\":{\"contact_name\":\"小明\"}}}");
     settle();
@@ -7060,7 +7109,7 @@ static void test_issue_313_ai_voice_control(void)
            strstr(g_cloud.last_cmd_payload, "\"status\":\"ambiguous_target\"") != NULL);
 
     /* 4c. Offline device contact ("书房") -> offline, AI stays ACTIVE. */
-    feed_ai_cmd(ai_rtc, XIAOTAI_AI_WIRE_COMMAND,
+    feed_ai(ai_rtc,
                 "{\"jsonrpc\":\"2.0\",\"id\":\"err-off\",\"method\":\"device_action\","
                 "\"params\":{\"name\":\"call_contact\",\"arguments\":{\"contact_name\":\"书房\"}}}");
     settle();
@@ -7069,7 +7118,7 @@ static void test_issue_313_ai_voice_control(void)
            strstr(g_cloud.last_cmd_payload, "\"status\":\"offline\"") != NULL);
 
     /* 4d. Illegal/overlong room code & malformed JSON -> rejected safely, AI stays ACTIVE. */
-    feed_ai_cmd(ai_rtc, XIAOTAI_AI_WIRE_COMMAND,
+    feed_ai(ai_rtc,
                 "{\"jsonrpc\":\"2.0\",\"id\":\"err-rm\",\"method\":\"device_action\","
                 "\"params\":{\"name\":\"join_room\",\"arguments\":{\"room_code\":\"1234567\"}}}");
     settle();
@@ -7077,14 +7126,14 @@ static void test_issue_313_ai_voice_control(void)
     assert(g_cloud.room_join_calls == 0U);
     assert(strstr(g_cloud.last_cmd_payload, "\"id\":\"err-rm\"") != NULL &&
            strstr(g_cloud.last_cmd_payload, "\"status\":\"invalid_params\"") != NULL);
-    feed_ai_cmd(ai_rtc, XIAOTAI_AI_WIRE_COMMAND, "{\"bad_json\":");
+    feed_ai(ai_rtc, "{\"bad_json\":");
     settle();
     assert(snap_now().ai.state == XIAOTAI_UI_SESSION_ACTIVE);
 
     /* 4e. Reply send failure MUST abort handoff and restore AI to ACTIVE (no dial, no end_session). */
     g_cloud.cmd_history_count = 0U;
     g_cloud.rtc_cmd_err = XIAOTAI_FAIL;
-    feed_ai_cmd(ai_rtc, XIAOTAI_AI_WIRE_COMMAND,
+    feed_ai(ai_rtc,
                 "{\"jsonrpc\":\"2.0\",\"id\":\"fail-tx\",\"method\":\"device_action\","
                 "\"params\":{\"name\":\"call_contact\",\"arguments\":{\"contact_name\":\"客厅\"}}}");
     settle();
@@ -7107,14 +7156,14 @@ static void test_issue_313_ai_voice_control(void)
         "{\"jsonrpc\":\"2.0\",\"id\":\"sec-10\",\"method\":\"device_action\",\"params\":{\"name\":\"factory_reset\",\"arguments\":{}}}",
     };
     for (size_t i = 0U; i < sizeof(forbidden_cmds) / sizeof(forbidden_cmds[0]); ++i) {
-        feed_ai_cmd(ai_rtc, XIAOTAI_AI_WIRE_COMMAND, forbidden_cmds[i]);
+        feed_ai(ai_rtc, forbidden_cmds[i]);
         settle();
         assert(snap_now().ai.state == XIAOTAI_UI_SESSION_ACTIVE);
         assert(strstr(g_cloud.last_cmd_payload, "\"code\":-32003") != NULL &&
                strstr(g_cloud.last_cmd_payload, "\"status\":\"forbidden\"") != NULL &&
                strstr(g_cloud.last_cmd_payload, "\"ok\":false") != NULL);
     }
-    feed_ai_cmd(ai_rtc, XIAOTAI_AI_WIRE_COMMAND,
+    feed_ai(ai_rtc,
                 "{\"jsonrpc\":\"2.0\",\"id\":\"sec-unk\",\"method\":\"device_action\","
                 "\"params\":{\"name\":\"reboot_now\",\"arguments\":{}}}");
     settle();
@@ -7135,13 +7184,13 @@ static void test_issue_313_ai_voice_control(void)
     assert(xiaotai_live_feed_call_signal(&inc) == XIAOTAI_OK);
     settle();
     assert(snap_now().call.state == XIAOTAI_UI_CALL_RINGING && snap_now().ai.state == XIAOTAI_UI_SESSION_ACTIVE);
-    feed_ai_cmd(ai_rtc, XIAOTAI_AI_WIRE_COMMAND,
+    feed_ai(ai_rtc,
                 "{\"jsonrpc\":\"2.0\",\"id\":\"busy-1\",\"method\":\"device_action\","
                 "\"params\":{\"name\":\"call_contact\",\"arguments\":{\"contact_name\":\"妈妈\"}}}");
     settle();
     assert(snap_now().call.state == XIAOTAI_UI_CALL_RINGING && snap_now().ai.state == XIAOTAI_UI_SESSION_ACTIVE);
     assert(strstr(g_cloud.last_cmd_payload, "\"status\":\"busy\"") != NULL);
-    feed_ai_cmd(ai_rtc, XIAOTAI_AI_WIRE_COMMAND,
+    feed_ai(ai_rtc,
                 "{\"jsonrpc\":\"2.0\",\"id\":\"sec-ring\",\"method\":\"device_action\","
                 "\"params\":{\"name\":\"hangup\",\"arguments\":{}}}");
     settle();
@@ -7154,10 +7203,10 @@ static void test_issue_313_ai_voice_control(void)
     settle();
     assert(snap_now().call.state == XIAOTAI_UI_CALL_TALKING);
     const uint64_t call_rtc = g_cloud.last_rtc_gen;
-    feed_ai_cmd(call_rtc, XIAOTAI_AI_WIRE_COMMAND,
+    feed_ai(call_rtc,
                 "{\"jsonrpc\":\"2.0\",\"id\":\"sec-talk-1\",\"method\":\"device_action\","
                 "\"params\":{\"name\":\"hangup\",\"arguments\":{}}}");
-    feed_ai_cmd(ai_rtc, XIAOTAI_AI_WIRE_COMMAND,
+    feed_ai(ai_rtc,
                 "{\"jsonrpc\":\"2.0\",\"id\":\"sec-talk-2\",\"method\":\"end_call\",\"params\":{}}");
     settle();
     assert(snap_now().call.state == XIAOTAI_UI_CALL_TALKING && g_cloud.call_hangup_calls == 0U);
@@ -7175,7 +7224,7 @@ static void ai161_say_call(uint64_t ai_rtc, const char *action, const char *name
              "{\"jsonrpc\":\"2.0\",\"id\":\"book\",\"method\":\"device_action\","
              "\"params\":{\"name\":\"%s\",\"arguments\":{\"contact_name\":\"%s\",\"call_type\":\"audio\"}}}",
              action, name);
-    feed_ai_cmd(ai_rtc, XIAOTAI_AI_WIRE_COMMAND, json);
+    feed_ai(ai_rtc, json);
     settle();
 }
 
@@ -7212,7 +7261,7 @@ static void test_issue_161_wechat_routes(void)
     assert(sizeof g_live.wechats[0] < sizeof stats.first_wechat);
     ai161_say_call(ai_rtc, "call_wechat", "book-2");
     assert(g_ai313_wx_calls == 0U && strstr(g_cloud.last_cmd_payload, "route_unavailable"));
-    feed_ai_cmd(ai_rtc, XIAOTAI_AI_WIRE_COMMAND,
+    feed_ai(ai_rtc,
                 "{\"jsonrpc\":\"2.0\",\"id\":\"mismatch\",\"method\":\"device_action\","
                 "\"params\":{\"name\":\"call_wechat\",\"arguments\":{\"contact_name\":\"Second\",\"target_id\":\"legacy-user\"}}}");
     settle();
@@ -7398,7 +7447,7 @@ static void test_issue_313_p0_p1_regressions(void)
     snprintf(g_cloud.assigned_room.id, sizeof g_cloud.assigned_room.id, "room-007123");
     snprintf(g_cloud.assigned_room.code, sizeof g_cloud.assigned_room.code, "007123");
     uint64_t ai_rtc = ai313_start_active_ai();
-    feed_ai_cmd(ai_rtc, XIAOTAI_AI_WIRE_COMMAND,
+    feed_ai(ai_rtc,
                 "{\"jsonrpc\":\"2.0\",\"id\":\"rm-nopw\",\"method\":\"device_action\","
                 "\"params\":{\"name\":\"join_room\",\"arguments\":{\"room_code\":\"007123\"}}}");
     settle();
@@ -7410,7 +7459,7 @@ static void test_issue_313_p0_p1_regressions(void)
 
     /* R2 (P1): 2nd WeChat contact without its own VoIP route MUST NOT borrow first_wechat's
      * wx_app_id/wx_model_id or guess openid from device_id. */
-    feed_ai_cmd(ai_rtc, XIAOTAI_AI_WIRE_COMMAND,
+    feed_ai(ai_rtc,
                 "{\"jsonrpc\":\"2.0\",\"id\":\"wx-noroute\",\"method\":\"device_action\","
                 "\"params\":{\"action\":\"call_wechat\",\"arguments\":{\"contact_name\":\"小明\"}}}");
     settle();
@@ -7420,7 +7469,7 @@ static void test_issue_313_p0_p1_regressions(void)
            strstr(g_cloud.last_cmd_payload, "\"status\":\"route_unavailable\"") != NULL);
 
     /* R3 (P1): call_device MUST NOT dial a WeChat contact ("妈妈"). */
-    feed_ai_cmd(ai_rtc, XIAOTAI_AI_WIRE_COMMAND,
+    feed_ai(ai_rtc,
                 "{\"jsonrpc\":\"2.0\",\"id\":\"cd-wx\",\"method\":\"device_action\","
                 "\"params\":{\"name\":\"call_device\",\"arguments\":{\"contact_name\":\"妈妈\"}}}");
     settle();
@@ -7433,7 +7482,7 @@ static void test_issue_313_p0_p1_regressions(void)
     ai313_setup(false);
     ai_rtc = ai313_start_active_ai();
     g_cloud.rtc_idle_err = XIAOTAI_ERR_BUSY;
-    feed_ai_cmd(ai_rtc, XIAOTAI_AI_WIRE_COMMAND,
+    feed_ai(ai_rtc,
                 "{\"jsonrpc\":\"2.0\",\"id\":\"pre-1\",\"method\":\"device_action\","
                 "\"params\":{\"name\":\"call_contact\",\"arguments\":{\"contact_name\":\"客厅\",\"call_type\":\"audio\"}}}");
     settle();
@@ -7466,7 +7515,7 @@ static void test_issue_313_p0_p1_regressions(void)
     ai313_setup(false);
     ai_rtc = ai313_start_active_ai();
     g_cloud.rtc_idle_err = XIAOTAI_ERR_BUSY;
-    feed_ai_cmd(ai_rtc, XIAOTAI_AI_WIRE_COMMAND,
+    feed_ai(ai_rtc,
                 "{\"jsonrpc\":\"2.0\",\"id\":\"off-1\",\"method\":\"device_action\","
                 "\"params\":{\"name\":\"call_contact\",\"arguments\":{\"contact_name\":\"客厅\",\"call_type\":\"audio\"}}}");
     settle();
@@ -7488,7 +7537,7 @@ static void test_issue_313_p0_p1_regressions(void)
                                                        .state = XIAOTAI_CLOUD_SERVICE_RTC_CLOSED,
                                                        .result = XIAOTAI_FAIL};
     /* Trigger handoff (enters ENDING) and immediately deliver remote RTC_CLOSED on owner. */
-    feed_ai_cmd(ai_rtc, XIAOTAI_AI_WIRE_COMMAND,
+    feed_ai(ai_rtc,
                 "{\"jsonrpc\":\"2.0\",\"id\":\"dead-1\",\"method\":\"device_action\","
                 "\"params\":{\"name\":\"call_contact\",\"arguments\":{\"contact_name\":\"客厅\"}}}");
     assert(xiaotai_live_feed_rtc_event(&ai_closed) == XIAOTAI_OK);
@@ -7504,7 +7553,7 @@ static void test_issue_313_p0_p1_regressions(void)
     snprintf(g_cloud.assigned_room.code, sizeof g_cloud.assigned_room.code, "007123");
     ai_rtc = ai313_start_active_ai();
     g_cloud.rtc_idle_err = XIAOTAI_ERR_BUSY;
-    feed_ai_cmd(ai_rtc, XIAOTAI_AI_WIRE_COMMAND,
+    feed_ai(ai_rtc,
                 "{\"jsonrpc\":\"2.0\",\"id\":\"pre-rc\",\"method\":\"device_action\","
                 "\"params\":{\"name\":\"join_room\",\"arguments\":{\"room_code\":\"007123\",\"password\":\"1234\"}}}");
     settle();
@@ -7539,7 +7588,7 @@ static void test_issue_313_p0_p1_regressions(void)
     ai313_setup(false);
     ai_rtc = ai313_start_active_ai();
     g_ai313_pause_handoff_cmd = true;
-    feed_ai_cmd(ai_rtc, XIAOTAI_AI_WIRE_COMMAND,
+    feed_ai(ai_rtc,
                 "{\"jsonrpc\":\"2.0\",\"id\":\"stop-1\",\"method\":\"device_action\","
                 "\"params\":{\"name\":\"call_contact\",\"arguments\":{\"contact_name\":\"客厅\"}}}");
     assert(xiaotai_signal_take(&g_ai313_entered, 2000U));
@@ -7556,7 +7605,7 @@ static void test_issue_313_p0_p1_regressions(void)
     ai_rtc = ai313_start_active_ai();
     s_test_main_tid = pthread_self();
     atomic_store(&s_fail_worker_run, true);
-    feed_ai_cmd(ai_rtc, XIAOTAI_AI_WIRE_COMMAND,
+    feed_ai(ai_rtc,
                 "{\"jsonrpc\":\"2.0\",\"id\":\"qfull-1\",\"method\":\"device_action\","
                 "\"params\":{\"name\":\"call_contact\",\"arguments\":{\"contact_name\":\"客厅\",\"call_type\":\"audio\"}}}");
     const int64_t dl_qf = xiaotai_time_us() + 2000000LL;
@@ -7579,13 +7628,13 @@ static void test_issue_313_p0_p1_regressions(void)
         "{\"jsonrpc\":\"2.0\",\"id\":\"fp-4\",\"method\":\"hangup\",\"params\":{\"action\":\"call_contact\",\"contact_name\":\"客厅\"}}",
     };
     for (size_t i = 0U; i < sizeof(extra_forbidden) / sizeof(extra_forbidden[0]); ++i) {
-        feed_ai_cmd(ai_rtc, XIAOTAI_AI_WIRE_COMMAND, extra_forbidden[i]);
+        feed_ai(ai_rtc, extra_forbidden[i]);
         settle();
         assert(snap_now().ai.state == XIAOTAI_UI_SESSION_ACTIVE && snap_now().call.state == XIAOTAI_UI_CALL_IDLE);
         assert(strstr(g_cloud.last_cmd_payload, "\"code\":-32003") != NULL &&
                strstr(g_cloud.last_cmd_payload, "\"status\":\"forbidden\"") != NULL);
     }
-    feed_ai_cmd(ai_rtc, XIAOTAI_AI_WIRE_COMMAND,
+    feed_ai(ai_rtc,
                 "{\"jsonrpc\":\"2.0\",\"id\":true,\"method\":\"device_action\","
                 "\"params\":{\"name\":\"call_contact\",\"arguments\":{\"contact_name\":\"客厅\"}}}");
     settle();
@@ -7619,12 +7668,12 @@ static void test_issue_313_p0_p1_regressions(void)
         ai_rtc = ai313_start_active_ai();
         if (round == 0U) {
             g_ai313_pause_call_req = true;
-            feed_ai_cmd(ai_rtc, XIAOTAI_AI_WIRE_COMMAND,
+            feed_ai(ai_rtc,
                         "{\"jsonrpc\":\"2.0\",\"id\":\"p0-call\",\"method\":\"device_action\","
                         "\"params\":{\"name\":\"call_contact\",\"arguments\":{\"contact_name\":\"客厅\"}}}");
         } else {
             g_ai313_pause_room_join = true;
-            feed_ai_cmd(ai_rtc, XIAOTAI_AI_WIRE_COMMAND,
+            feed_ai(ai_rtc,
                         "{\"jsonrpc\":\"2.0\",\"id\":\"p0-room\",\"method\":\"device_action\","
                         "\"params\":{\"name\":\"join_room\",\"arguments\":{\"room_code\":\"631578\",\"password\":\"0429\"}}}");
         }
@@ -7659,7 +7708,7 @@ static void test_issue_313_commit3_regressions(void)
     ai313_setup(false);
     uint64_t ai_rtc = ai313_start_active_ai();
     g_ai313_pause_handoff_cmd = true;
-    feed_ai_cmd(ai_rtc, XIAOTAI_AI_WIRE_COMMAND,
+    feed_ai(ai_rtc,
                 "{\"jsonrpc\":\"2.0\",\"id\":\"c3-r7\",\"method\":\"device_action\","
                 "\"params\":{\"name\":\"call_contact\",\"arguments\":{\"contact_name\":\"客厅\"}}}");
     assert(xiaotai_signal_take(&g_ai313_entered, 2000U));
@@ -7684,7 +7733,7 @@ static void test_issue_313_commit3_regressions(void)
     ai_rtc = ai313_start_active_ai();
     g_cloud.rtc_cmd_err = XIAOTAI_FAIL;
     g_ai313_pause_handoff_cmd = true;
-    feed_ai_cmd(ai_rtc, XIAOTAI_AI_WIRE_COMMAND,
+    feed_ai(ai_rtc,
                 "{\"jsonrpc\":\"2.0\",\"id\":\"c3-closed\",\"method\":\"device_action\","
                 "\"params\":{\"name\":\"call_contact\",\"arguments\":{\"contact_name\":\"客厅\"}}}");
     assert(xiaotai_signal_take(&g_ai313_entered, 2000U));
@@ -7707,7 +7756,7 @@ static void test_issue_313_commit3_regressions(void)
     ai313_setup(false);
     ai_rtc = ai313_start_active_ai();
     g_ai313_pause_handoff_cmd = true;
-    feed_ai_cmd(ai_rtc, XIAOTAI_AI_WIRE_COMMAND,
+    feed_ai(ai_rtc,
                 "{\"jsonrpc\":\"2.0\",\"id\":\"c3-1539\",\"method\":\"device_action\","
                 "\"params\":{\"name\":\"call_contact\",\"arguments\":{\"contact_name\":\"客厅\"}}}");
     assert(xiaotai_signal_take(&g_ai313_entered, 2000U));
@@ -7746,7 +7795,7 @@ static void test_issue_313_commit3_regressions(void)
     ai313_setup(false);
     ai_rtc = ai313_start_active_ai();
     g_ai313_pause_call_req = true;
-    feed_ai_cmd(ai_rtc, XIAOTAI_AI_WIRE_COMMAND,
+    feed_ai(ai_rtc,
                 "{\"jsonrpc\":\"2.0\",\"id\":\"c3-hup\",\"method\":\"device_action\","
                 "\"params\":{\"name\":\"call_contact\",\"arguments\":{\"contact_name\":\"客厅\"}}}");
     assert(xiaotai_signal_take(&g_ai313_entered, 2000U));
@@ -7766,7 +7815,7 @@ static void test_issue_313_commit3_regressions(void)
     ai313_setup(false);
     ai_rtc = ai313_start_active_ai();
     g_ai313_emit_early_wx_answer = true;
-    feed_ai_cmd(ai_rtc, XIAOTAI_AI_WIRE_COMMAND,
+    feed_ai(ai_rtc,
                 "{\"jsonrpc\":\"2.0\",\"id\":\"c3-wx-early\",\"method\":\"device_action\","
                 "\"params\":{\"action\":\"call_wechat\",\"arguments\":{\"contact_name\":\"妈妈\",\"call_type\":\"audio\"}}}");
     settle();
@@ -7785,7 +7834,7 @@ static void test_issue_313_commit3_regressions(void)
     snprintf(g_cloud.assigned_room.code, sizeof g_cloud.assigned_room.code, "631578");
     ai_rtc = ai313_start_active_ai();
     g_ai313_pause_room_join = true;
-    feed_ai_cmd(ai_rtc, XIAOTAI_AI_WIRE_COMMAND,
+    feed_ai(ai_rtc,
                 "{\"jsonrpc\":\"2.0\",\"id\":\"c3-rm-cancel\",\"method\":\"device_action\","
                 "\"params\":{\"name\":\"join_room\",\"arguments\":{\"room_code\":\"631578\",\"password\":\"0429\"}}}");
     assert(xiaotai_signal_take(&g_ai313_entered, 2000U));
@@ -7804,7 +7853,7 @@ static void test_issue_313_commit3_regressions(void)
     ai313_setup(false);
     ai_rtc = ai313_start_active_ai();
     g_ai313_pause_call_req = true;
-    feed_ai_cmd(ai_rtc, XIAOTAI_AI_WIRE_COMMAND,
+    feed_ai(ai_rtc,
                 "{\"jsonrpc\":\"2.0\",\"id\":\"c3-off-dial\",\"method\":\"device_action\","
                 "\"params\":{\"name\":\"call_contact\",\"arguments\":{\"contact_name\":\"客厅\"}}}");
     assert(xiaotai_signal_take(&g_ai313_entered, 2000U));
@@ -7819,7 +7868,7 @@ static void test_issue_313_commit3_regressions(void)
     snprintf(g_cloud.assigned_room.code, sizeof g_cloud.assigned_room.code, "631578");
     ai_rtc = ai313_start_active_ai();
     g_ai313_pause_room_join = true;
-    feed_ai_cmd(ai_rtc, XIAOTAI_AI_WIRE_COMMAND,
+    feed_ai(ai_rtc,
                 "{\"jsonrpc\":\"2.0\",\"id\":\"c3-off-room\",\"method\":\"device_action\","
                 "\"params\":{\"name\":\"join_room\",\"arguments\":{\"room_code\":\"631578\",\"password\":\"0429\"}}}");
     assert(xiaotai_signal_take(&g_ai313_entered, 2000U));
@@ -7834,7 +7883,7 @@ static void test_issue_313_commit3_regressions(void)
     ai313_setup(false);
     ai_rtc = ai313_start_active_ai();
     g_ai313_pause_call_req = true;
-    feed_ai_cmd(ai_rtc, XIAOTAI_AI_WIRE_COMMAND,
+    feed_ai(ai_rtc,
                 "{\"jsonrpc\":\"2.0\",\"id\":\"c3-dl\",\"method\":\"device_action\","
                 "\"params\":{\"name\":\"call_contact\",\"arguments\":{\"contact_name\":\"客厅\"}}}");
     assert(xiaotai_signal_take(&g_ai313_entered, 2000U));
@@ -8760,7 +8809,7 @@ static void test_b2_2_memo1_wx_early_answer_business_busy(void)
     const uint64_t ai_rtc = ai313_start_active_ai();
     g_ai313_emit_early_wx_answer = true;
     g_ai313_hold_business_on_early_wx = true;
-    feed_ai_cmd(ai_rtc, XIAOTAI_AI_WIRE_COMMAND,
+    feed_ai(ai_rtc,
                 "{\"jsonrpc\":\"2.0\",\"id\":\"memo1-wx\",\"method\":\"device_action\","
                 "\"params\":{\"action\":\"call_wechat\",\"arguments\":{\"contact_name\":\"妈妈\",\"call_type\":\"audio\"}}}");
     const int64_t dl = xiaotai_time_us() + 2000000LL;
@@ -8851,7 +8900,7 @@ static void test_b2_2_memo2_bus_backlog_gt80ms_terminal_order(void)
     const uint64_t ai_rtc = ai313_start_active_ai();
     g_cloud.rtc_cmd_err = XIAOTAI_FAIL;
     g_ai313_pause_handoff_cmd = true;
-    feed_ai_cmd(ai_rtc, XIAOTAI_AI_WIRE_COMMAND,
+    feed_ai(ai_rtc,
                 "{\"jsonrpc\":\"2.0\",\"id\":\"memo2-id\",\"method\":\"device_action\","
                 "\"params\":{\"name\":\"call_contact\",\"arguments\":{\"contact_name\":\"客厅\"}}}");
     assert(xiaotai_signal_take(&g_ai313_entered, 2000U));
@@ -8895,7 +8944,7 @@ static void test_b2_2_memo3_room_closed_or_cancel_during_token_window(void)
         const unsigned rtc_starts_before = g_cloud.rtc_start_calls;
 
         g_ai313_pause_room_connect = true;
-        feed_ai_cmd(ai_rtc, XIAOTAI_AI_WIRE_COMMAND,
+        feed_ai(ai_rtc,
                     "{\"jsonrpc\":\"2.0\",\"id\":\"memo3-rm\",\"method\":\"device_action\","
                     "\"params\":{\"name\":\"join_room\",\"arguments\":{\"room_code\":\"631578\",\"password\":\"0429\"}}}");
         assert(xiaotai_signal_take(&g_ai313_entered, 2000U));
@@ -10644,7 +10693,7 @@ static void test_device_call_audio_only(void)
     }
     sub_video = 0U;
     uint64_t ai_rtc = ai313_start_active_ai();
-    feed_ai_cmd(ai_rtc, XIAOTAI_AI_WIRE_COMMAND,
+    feed_ai(ai_rtc,
                 "{\"jsonrpc\":\"2.0\",\"id\":\"dev-vid-1\",\"method\":\"device_action\","
                 "\"params\":{\"name\":\"call_device\",\"arguments\":{\"contact_name\":\"客厅\",\"call_type\":\"video\"}}}");
     settle();
@@ -10914,6 +10963,8 @@ static void test_device_call_audio_only(void)
 
 int main(int argc, char **argv)
 {
+    assert(xiaotai_cloud_ai_submit(&ai_submit) == XIAOTAI_OK);
+    assert(xiaotai_cloud_ai_end(&ai_end) == XIAOTAI_OK);
 #ifdef CONFIG_XIAOTAI_DESK_CONTACTS_MAX
     /* No other case fills the contacts book: its capacity changes nothing there. */
     const char *only = argc > 1 ? argv[1] : "book_capacity";

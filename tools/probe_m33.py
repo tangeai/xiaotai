@@ -50,6 +50,7 @@ FILES = (("net/api/src/live_pump.c", "net/api/include"),
          ("common/at/src/at_diag.c", "common/at/include"),
          ("hal/tests/audio_aec_contract.c", "hal/include"),
          ("hal/tests/video_encoder_contract.c", "hal/include"),
+         ("net/api/src/cloud_ai_wire.c", "net/api/include"),
          ("net/api/src/cloud_protocol.c", "net/api/include"),
          ("net/api/src/cloud_contacts.c", "net/api/include"),
          ("net/api/src/api.c", "net/api/include"), ("net/api/src/api_loopback.c", "net/api/include"))

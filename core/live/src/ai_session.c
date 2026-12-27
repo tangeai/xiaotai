@@ -3,7 +3,7 @@
 
 #include <string.h>
 
-#include "xiaotai/ai_wire.h"
+#include "xiaotai/cloud_ai_wire.h"
 #if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
 #include "local.h"
 #endif
@@ -63,11 +63,8 @@ void live_sess_clear_ai_protocol_locked(void)
     (void)ai_step(&g_live.ai.phase, AI_RELEASE);
     live_view_clear_caption_locked();
     g_live.ai.round_started = false;
-#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
     g_live.ai.drain_deadline = 0;
-    g_live.ai.interrupt_size = 0;
-    xiaotai_live_wipe(g_live.ai.interrupt_packet, sizeof g_live.ai.interrupt_packet);
-#endif
+    xiaotai_live_wipe(&g_live.ai.interrupt, sizeof g_live.ai.interrupt);
     g_live.ai.failure = AI_FAIL_NONE;
     g_live.ai.fail_biz_gen = 0U;
     g_live.ai.fail_rtc_gen = 0U;
@@ -78,7 +75,7 @@ void live_sess_clear_ai_protocol_locked(void)
     live_view_set_ai_level_locked(0U);
 }
 
-static void format_ai_request_id(uint64_t rtc_gen, char out[XIAOTAI_AI_WIRE_REQUEST_ID_MAX])
+static void format_ai_request_id(uint64_t rtc_gen, char out[XIAOTAI_CLOUD_AI_REQUEST_ID_MAX])
 {
     static const char hex[] = "0123456789abcdef";
     uint64_t x = ((uint64_t)xiaotai_time_us() << 16) ^ (rtc_gen * UINT64_C(0x9E3779B97F4A7C15));
@@ -425,26 +422,27 @@ void live_sess_start_ai_owner(void)
     live_lock_release();
 }
 
-#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
-/* The desk owner is the only thread allowed to cancel a turn or retire
- * the foreground session. In particular, never send a new command after
- * end_session. At that point a local cut completes the pending close. */
-void live_local_interrupt_owner(uint64_t generation)
+bool live_sess_ai_can_interrupt_locked(void)
 {
-    if (!live_sess_enter_operation()) return;
-    live_ai_io_op_t op = {.kind = LIVE_AI_IO_SEND_CMD, .biz_gen = generation,
-                           .word = XIAOTAI_AI_WIRE_COMMAND, .interrupt = true};
+    return live_snap_locked()->ai.state == XIAOTAI_UI_SESSION_ACTIVE && ai_handshake_complete(g_live.ai.phase) &&
+           g_live.ai.interrupt.size && (g_live.ai.phase != AI_CUT || g_live.ai.drain_deadline) &&
+           g_live.ai.transfer != AI_REPLY && !g_live.ai.io_stopping && g_live.fg_rtc_gen;
+}
+
+/* The owner holds the session operation. A cut after remote end completes
+ * the pending close without sending another command. */
+void live_sess_ai_interrupt_action_owner(uint64_t generation)
+{
+    live_ai_io_op_t op = {.kind = LIVE_AI_IO_INTERRUPT, .biz_gen = generation};
     live_lock_acquire();
-    bool valid = generation && live_snap_locked()->ai.generation == generation &&
-                 live_snap_locked()->ai.state == XIAOTAI_UI_SESSION_ACTIVE && ai_handshake_complete(g_live.ai.phase) &&
-                 g_live.ai.transfer != AI_REPLY && g_live.fg_rtc_gen && !g_live.ai.io_stopping;
+    const bool valid = generation && live_snap_locked()->ai.generation == generation &&
+                       live_sess_ai_can_interrupt_locked();
     const bool ending = valid && g_live.ai.drain_deadline;
     if (valid) {
         op.rtc_gen = g_live.fg_rtc_gen;
         op.cs = g_live.cloud_session;
         op.cops = g_live.cloud_ops;
-        op.payload_len = g_live.ai.interrupt_size;
-        memcpy(op.payload, g_live.ai.interrupt_packet, op.payload_len);
+        op.packet = g_live.ai.interrupt;
         live_view_clear_caption_locked();
         (void)ai_step(&g_live.ai.phase, ending ? AI_LOCAL_FINISH : AI_INTERRUPT);
         live_view_set_ai_phase_locked(XIAOTAI_UI_AI_LISTENING);
@@ -458,15 +456,15 @@ void live_local_interrupt_owner(uint64_t generation)
         if (ending) {
             (void)live_sess_teardown_fg_activity_owner();
         } else {
-            xiaotai_err_t err = op.cs && op.cops.rtc_send_command && op.payload_len
+            xiaotai_err_t err = op.cs && op.cops.rtc_send_command && op.packet.size
                 ? live_sess_enqueue_ai_io(&op) : XIAOTAI_ERR_INVALID_STATE;
             if (err) live_sess_fail_ai_session_owner(generation, op.rtc_gen, "interrupt", err, true);
         }
     }
     xiaotai_live_wipe(&op, sizeof op);
-    live_sess_leave_operation();
 }
 
+#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
 void live_local_finish_ai_owner(void)
 {
     live_lock_acquire();
@@ -521,13 +519,11 @@ void live_sess_ai_submit_action_owner(uint64_t generation)
             .kind = LIVE_AI_IO_SEND_CMD,
             .biz_gen = biz_gen,
             .rtc_gen = rtc_gen,
-            .word = XIAOTAI_AI_WIRE_COMMAND,
-            .payload_len = sizeof(XIAOTAI_AI_WIRE_SUBMIT) - 1U,
             .cs = cs,
             .cops = cops,
         };
-        memcpy(op.payload, XIAOTAI_AI_WIRE_SUBMIT, op.payload_len);
-        const xiaotai_err_t qerr = live_sess_enqueue_ai_io(&op);
+        xiaotai_err_t qerr = xiaotai_cloud_ai_submit(&op.packet);
+        if (qerr == XIAOTAI_OK) qerr = live_sess_enqueue_ai_io(&op);
         if (qerr != XIAOTAI_OK) {
             XIAOTAI_LOGW(LIVE_TAG, "ai submit_speech enqueue failed: gen=%llu err=%d",
                          (unsigned long long)biz_gen, (int)qerr);
@@ -591,13 +587,10 @@ void live_sess_ai_stop_action_owner(uint64_t generation)
             .kind = LIVE_AI_IO_END_AND_STOP,
             .biz_gen = biz_gen,
             .rtc_gen = rtc_gen,
-            .word = XIAOTAI_AI_WIRE_COMMAND,
-            .payload_len = sizeof(XIAOTAI_AI_WIRE_END_SESSION) - 1U,
             .cs = cs,
             .cops = cops,
         };
-        memcpy(op.payload, XIAOTAI_AI_WIRE_END_SESSION, op.payload_len);
-        if (live_sess_enqueue_ai_io(&op) == XIAOTAI_OK) {
+        if (xiaotai_cloud_ai_end(&op.packet) == XIAOTAI_OK && live_sess_enqueue_ai_io(&op) == XIAOTAI_OK) {
             if (rtc_gen != 0U) {
                 live_sess_arm_rtc_drain_retry_owner(rtc_gen);
             }
@@ -680,12 +673,17 @@ bool live_sess_ai_on_rtc_event_locked(const xiaotai_cloud_service_rtc_event *ev)
                                   XIAOTAI_ERR_NOT_SUPPORTED, true);
             return true;
         }
-        char req_id[XIAOTAI_AI_WIRE_REQUEST_ID_MAX];
+        char req_id[XIAOTAI_CLOUD_AI_REQUEST_ID_MAX];
         format_ai_request_id(ev->generation, req_id);
-        char req_buf[XIAOTAI_AI_WIRE_REQUEST_MAX];
-        size_t req_len = 0U;
+        live_ai_io_op_t op = {
+            .kind = LIVE_AI_IO_HANDSHAKE,
+            .biz_gen = biz_gen,
+            .rtc_gen = ev->generation,
+            .cs = cs,
+            .cops = cops,
+        };
         const xiaotai_err_t werr =
-            xiaotai_ai_wire_start(req_buf, sizeof req_buf, req_id, device_id, role_id, &req_len);
+            xiaotai_cloud_ai_start(req_id, device_id, role_id, LIVE_AI_AUDIO_MODE, &op.packet);
         if (werr != XIAOTAI_OK) {
             live_sess_fail_ai_session_owner(biz_gen, ev->generation, "start_session_encode", werr, true);
             return true;
@@ -716,16 +714,6 @@ bool live_sess_ai_on_rtc_event_locked(const xiaotai_cloud_service_rtc_event *ev)
             xiaotai_timer_cancel(tid);
             return true;
         }
-        live_ai_io_op_t op = {
-            .kind = LIVE_AI_IO_HANDSHAKE,
-            .biz_gen = biz_gen,
-            .rtc_gen = ev->generation,
-            .word = XIAOTAI_AI_WIRE_COMMAND,
-            .payload_len = req_len,
-            .cs = cs,
-            .cops = cops,
-        };
-        memcpy(op.payload, req_buf, req_len);
         const xiaotai_err_t qerr = live_sess_enqueue_ai_io(&op);
         if (qerr != XIAOTAI_OK) {
             live_sess_fail_ai_session_owner(biz_gen, ev->generation, "start_session_enqueue", qerr, true);
