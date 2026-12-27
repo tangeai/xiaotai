@@ -494,10 +494,13 @@ def validate_contract(board):
             reserved = chip["flash"] + chip["psram"]
             if not isinstance(resources, dict) or resources.get("octal_memory") is not False:
                 reserved += chip["octal_memory"]
-    if target == "esp32c6":
+    if target in ("esp32c3", "esp32c6"):
         require(isinstance(resources, dict), "missing resources", "/resources")
         psram = resources.get("psram_bytes")
-        require(type(psram) is int and psram == 0, "no PSRAM on this target", "/resources/psram_bytes")
+        # Xmini-C3 also uses null (unknown); neither chip has external RAM.
+        require((target == "esp32c3" and psram is None) or (type(psram) is int and psram == 0),
+                "no PSRAM on this target; set psram_bytes to 0", "/resources/psram_bytes")
+    if target == "esp32c6":
         require(resources.get("octal_memory", False) is False, "no octal bus", "/resources/octal_memory")
         ram = resources.get("ram_bytes")
         require(type(ram) is int and 0 < ram <= 524288, "invalid internal RAM", "/resources/ram_bytes")

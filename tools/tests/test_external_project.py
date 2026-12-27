@@ -181,6 +181,33 @@ class ExternalProject(unittest.TestCase):
         self.assertEqual("product.json", error["file"])
         self.assertIn("video_call", error["message"])
 
+    def test_c3_psram_capacity_at_project_entry_points(self):
+        self.directory.mkdir()
+        board = json.loads((ROOT / "boards/xmini/c3-v3/board.json").read_text())
+        product = ROOT / "products/companion/product.json"
+        for size in (None, 0, 8 * MIB):
+            board["resources"]["psram_bytes"] = size
+            self.board.write_text(json.dumps(board))
+            code = 2 if size else 0
+            for action in ("validate", "build"):
+                with self.subTest(size=size, action=action):
+                    out = self.directory / f"{action}-{size}"
+                    args = ("--generate-only", "--out", out) if action == "build" else ()
+                    output = self.cli(action, self.directory, *args, code=code)
+                    if size:
+                        error, = json.loads(output)
+                        self.assertEqual(error["path"], "/resources/psram_bytes")
+                    self.assertEqual(out.exists(), action == "build" and not size)
+            with self.subTest(size=size, action="build_3_0"):
+                out = self.directory / f"direct-{size}"
+                result = subprocess.run([sys.executable, str(ROOT / "tools/build_3_0.py"),
+                                         "--board", self.board, "--product", product, "--tirtc-dir", "",
+                                         "--generate-only", "--out", out], text=True, capture_output=True)
+                self.assertEqual(result.returncode, code, result.stdout + result.stderr)
+                if size:
+                    self.assertIn("PSRAM", result.stderr)
+                self.assertEqual(out.exists(), not size)
+
     def test_budget_rejects_before_build(self):
         self.cli("init", self.directory)
         data = json.loads(self.board.read_text())
