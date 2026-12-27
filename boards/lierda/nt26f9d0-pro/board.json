@@ -12,7 +12,7 @@
   "capabilities": ["aec", "audio", "buttons", "camera-mjpeg", "cellular", "display", "touch"],
   "resources": {"flash_bytes": 8388608, "psram_bytes": null},
   "peripherals": {
-    "display": {"presence": "required", "kind": "color-lcd", "part": "ST7789", "width": 320, "height": 240, "color_bits": 16},
+    "display": {"presence": "required", "kind": "color-lcd", "part": "ST7789", "width": 320, "height": 240, "color_bits": 16, "full_ui_capable": true},
     "touch": {"presence": "required", "part": "FT6336"},
     "camera": {"presence": "required", "codec": "mjpeg", "part": "GC032A"},
     "microphone": {"presence": "required", "channels": 1},

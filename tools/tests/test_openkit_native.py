@@ -55,7 +55,7 @@ class NativeTests(unittest.TestCase):
 
     def test_recorder(self):
         compile_run(self.out, "record", [MEDIA, "app/terminal/internal", "core/terminal/internal",
-                                        "common/terminal/internal", "common/framework/include"],
+                                        "common/framework/include"],
                     [MEDIA + "/record_ogg.c", "core/terminal/src/record_actions.c",
                      "app/terminal/src/record_wave.c", TEST + "/record_test.c"])
 
@@ -77,7 +77,7 @@ class NativeTests(unittest.TestCase):
                 for filename, data in headers(ROOT, board, product).items():
                     (self.out / filename).write_bytes(data)
                 compile_run(self.out, "request", [self.out, "net/terminal/internal", "net/terminal/src",
-                                                   "common/terminal/internal", "common/framework/include", "/usr/include/cjson"],
+                                                   "common/framework/include", "/usr/include/cjson"],
                             ["net/terminal/src/call_intent.c", TEST + "/call_test.c"],
                             [f"-DXT_TEST_VIDEO={int(port.video)}"], libraries=["-lcjson"])
 
@@ -86,9 +86,9 @@ class NativeTests(unittest.TestCase):
         framework = (units("port/host", "sys", "mem", "diag")
                      + units("port/common", "kv_worker", "log_store", "log_gate")
                      + units("common/framework/src", "framework", "commands", "settings", "task_scope")
-                     + ["app/terminal/src/views.c", "core/terminal/src/terminal.c",
+                     + ["core/terminal/src/terminal.c",
                         "core/terminal/tests/terminal_test.c"])
-        includes = [self.out, "common/terminal/internal", "common/framework/include", "common/framework/internal",
+        includes = [self.out, "common/framework/include", "common/framework/internal",
                     "core/terminal/internal", "port/include", "port/host/include", "port/common", "port/host"]
         tests = TRANSPORT + "/tests/terminal"
         for name, port in PORTS.items():
@@ -106,6 +106,8 @@ class NativeTests(unittest.TestCase):
                 services = (units("port/openkit", "os", "kv") + units(PORT_TEST, "os_host", "fs")
                             + framework)
                 compile_run(self.out, "adapter", PORT_INC + includes, services, flags)
+                compile_run(self.out, "session", includes + [TRANSPORT, tests + "/mock"],
+                            [TRANSPORT + "/terminal_session.c", tests + "/session_test.c"], flags)
                 compile_run(self.out, "stream", includes + [TRANSPORT, tests + "/mock"],
                             [TRANSPORT + "/terminal_streams.c", tests + "/streams_test.c"], flags)
 

@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
-#include "xiaotai/terminal/terminal_assembly.h"
+#include "xiaotai/framework.h"
+
+typedef enum {
+    XT_IDLE, XT_AI, XT_WECHAT, XT_CALL, XT_LIVE, XT_ROOM, XT_RECORDER
+} xiaotai_terminal_actor_t;
 
 typedef enum { XT_AUDIO, XT_VIDEO, XT_CAPTURE, XT_PATH_COUNT } xiaotai_terminal_path_t;
 
@@ -9,6 +13,10 @@ typedef struct {
     xiaotai_terminal_actor_t actor;
     uint32_t paths;
 } xiaotai_terminal_state_t;
+
+/* Entry of the existing product workers. Called on the original startup task
+ * only after the framework owner and the application registry are ready. */
+void xiaotai_terminal_run_services(void);
 
 /* [startup] Exactly one launch per boot. */
 xiaotai_err_t xiaotai_terminal_launch(void);

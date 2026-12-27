@@ -2,7 +2,7 @@
 #pragma once
 #include <stdbool.h>
 #include <stdint.h>
-#include "xiaotai_product_config.h"
+#include "xiaotai_terminal_config.h"
 
 /* Keep signed deadline comparisons within a half-period of the 32-bit clock. */
 #if XIAOTAI_PRODUCT_RING_TIMEOUT_S < 1 || XIAOTAI_PRODUCT_RING_TIMEOUT_S > 2147483

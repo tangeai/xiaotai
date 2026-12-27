@@ -34,7 +34,7 @@ class LinuxBoard(unittest.TestCase):
         import build
         registered = boards.load_boards(ROOT)
         linux = next(b for b in registered if b.id == "luckfox-pico-ultra-w")
-        others = [b for b in registered if b.data["platform"] != "linux"]
+        others = [b for b in registered if b.data["platform"] not in ("linux", "openkit")]
         with patch.dict("os.environ", XIAOTAI_BUILD_PROFILE=""), \
              patch.object(sys, "argv", ["build.py", "--all", "--dry-run"]), \
              patch.object(build, "print_build", return_value=([], ROOT)) as plan, \

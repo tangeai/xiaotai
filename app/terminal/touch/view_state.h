@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 #ifndef TIRTC_UI_H
 #define TIRTC_UI_H
-#include "xiaotai_product_config.h"
+#include "xiaotai_terminal_config.h"
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>

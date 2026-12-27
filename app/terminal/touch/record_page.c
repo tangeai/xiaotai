@@ -92,7 +92,12 @@ static void duration(char *out, size_t size, unsigned seconds)
 static void update_wave(const rec_view_t *v)
 {
     xt_wave_damage_t damage;
-    if (!xt_wave_update(&history, v, &damage)) return;
+    _Static_assert(REC_VISIBLE_BARS == XT_WAVE_COLUMNS, "waveform column count");
+    const xt_wave_samples_t samples = {
+        .wave = v->wave, .count = sizeof(v->wave), .wave_tick = v->wave_tick,
+        .elapsed_ms = v->elapsed_ms, .recording = v->state == REC_CAPTURING,
+    };
+    if (!xt_wave_update(&history, &samples, &damage)) return;
     lv_area_t a;
     lv_obj_get_coords(graph, &a);
     int y = a.y1 + BAR_Y, h = 1 + (int)damage.extent;

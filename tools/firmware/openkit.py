@@ -62,7 +62,8 @@ def validate_board(data: dict) -> None:
         raise ManifestError("OpenKit requires all peripherals of the selected BSP", "/peripherals")
     display = devices["display"]
     panel = ("color-lcd", "ST7789", 320, 240, 16) if port.touch else ("text-oled", "SSD1306", 128, 64, 1)
-    if tuple(display.get(k) for k in ("kind", "part", "width", "height", "color_bits")) != panel:
+    if (tuple(display.get(k) for k in ("kind", "part", "width", "height", "color_bits")) != panel
+            or display.get("full_ui_capable", False) is not port.touch):
         raise ManifestError("OpenKit display does not match the selected BSP", "/peripherals/display")
     if port.touch and devices["touch"].get("part") != "FT6336":
         raise ManifestError("OpenKit touch controller must be FT6336")

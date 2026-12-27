@@ -72,7 +72,7 @@ def parse_args() -> argparse.Namespace:
     action.add_argument("--list-boards", action="store_true", help="list registered boards")
     action.add_argument("--validate", action="store_true", help="validate manifests")
     action.add_argument("--board", metavar="ID", help="build one registered board")
-    action.add_argument("--all", action="store_true", help="build every registered board")
+    action.add_argument("--all", action="store_true", help="build the standard batch (use --board for OpenKit)")
     parser.add_argument("--product", type=Path, help="schema 2 shared-app product ID or products/<id>/product.json")
     parser.add_argument("--out", type=Path, help="output directory for ESP-IDF or OpenKit shared-app builds")
     parser.add_argument(
@@ -325,13 +325,13 @@ def main() -> int:
             print(f"validated {len(boards)} board manifests")
             return 0
 
-        # Keep the original registry order (Linux last) for previews. Run the
-        # optional Windows SDK after existing targets in actual builds.
-        batch_order = {"linux": 1}
-        if not args.dry_run:
-            batch_order["openkit"] = 2
-        selected = (sorted(boards, key=lambda b: batch_order.get(b.data["platform"], 0))
-                    if args.all else [find_board(boards, args.board)])
+        # OpenKit installs into a dedicated Windows SDK. Only an explicit
+        # board selection may touch it. Preserve the batch and preview order.
+        if args.all:
+            selected = [b for b in boards if b.data["platform"] != "openkit"]
+            selected.sort(key=lambda b: b.data["platform"] == "linux")
+        else:
+            selected = [find_board(boards, args.board)]
         if args.all and args.variant:
             raise ManifestError("--variant can only be used with --board")
         if args.release and args.dry_run:
@@ -341,10 +341,6 @@ def main() -> int:
         effective_release = args.release or os.environ.get("XIAOTAI_BUILD_PROFILE") == "release"
         for index, board in enumerate(selected):
             linux = board.data["platform"] == "linux"
-            if board.data["platform"] == "openkit" and args.all:
-                if effective_release or (not args.dry_run and sys.platform != "win32"):
-                    print(f"Skipping {board.id}: OpenKit requires a Windows development build.")
-                    continue
             if linux and effective_release and args.all:
                 print(f"Skipping {board.id}: Linux application builds are local only.")
                 continue

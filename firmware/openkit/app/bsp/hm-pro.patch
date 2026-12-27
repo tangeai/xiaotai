@@ -4,7 +4,7 @@
      return tirtc_platform_action(action);
  }
 -void user_main(void)
-+#include "xiaotai/terminal/terminal_assembly.h"
++#include "xiaotai/terminal/terminal.h"
 +
 +void xiaotai_terminal_run_services(void)
  {
@@ -222,38 +222,6 @@
 +               (int)XT_CONTACT_WECHAT == (int)TIRTC_CONTACT_WECHAT &&
 +               (int)XT_CONTACT_DEVICE == (int)TIRTC_CONTACT_DEVICE, "contact routing");
  #endif
---- a/recorder/recorder.h
-+++ b/recorder/recorder.h
-@@ -5,28 +5,9 @@
- #include <stdint.h>
-
--#define REC_VISIBLE_BARS 44U
--#define REC_BARS (REC_VISIBLE_BARS + 4U) /* brief LCD playout history */
--typedef enum {
--    REC_IDLE, REC_PREPARE, REC_CAPTURING, REC_SAVING, REC_CONNECT,
--    REC_SENDING, REC_ACCEPTED, REC_PENDING, REC_FAILED, REC_REMOVING, REC_PAUSED,
--    REC_SAVE_FAILED, REC_DAMAGED
--} rec_state_t;
--
--typedef struct {
--    rec_state_t state;
--    uint32_t seconds, kept_seconds, wave_tick; /* seconds are playable audio */
--    uint32_t elapsed_ms; /* time with microphone open, excluding pauses */
--    uint8_t percent, wave[REC_BARS];
--    bool retry, rolled, confirm, lagging;
--    const char *detail; /* constant UI string, never server content */
--} rec_view_t;
-+#include "xiaotai/terminal/record_view.h"
-
- /* All actions return promptly. Only the recorder workers own audio and files. */
- const char *rec_open(void);
- void rec_hold(void);
--typedef enum {
--    REC_SEND, REC_BACK, REC_DISCARD, REC_DISCARD_YES, REC_DISCARD_NO,
--    REC_PAUSE, REC_RESUME, REC_FINISH
--} rec_action_t;
- void rec_choose(rec_action_t action);
- void rec_leave(void);
 --- a/recorder/internal.h
 +++ b/recorder/internal.h
 @@ -7,12 +7,6 @@
@@ -291,7 +259,7 @@
 +#include "record_level.h"
  #include "transport.h"
  #include "audio_device.h"
-@@ -77,25 +79,21 @@
+@@ -77,25 +79,42 @@
 
  /* Accept the first choice only. The key never confirms a deletion. */
 -static void choose_locked(rec_action_t action)
@@ -317,7 +285,28 @@
 -    else if ((view.retry || view.state == REC_DAMAGED) && action == REC_DISCARD) view.confirm = true;
 +static void choose_locked(rec_action_t action, bool held)
 +{
-+    switch (xt_record_action(&view, action, held, stop, leave || retry || discard || cancelled)) {
++    /* Convert the installed recorder's page contract to the small control
++     * input. No page, waveform or file state crosses this boundary. */
++    static const xt_record_phase_t phases[] = {
++        [REC_PREPARE] = XT_PHASE_PREPARE, [REC_CAPTURING] = XT_PHASE_CAPTURING,
++        [REC_PAUSED] = XT_PHASE_PAUSED, [REC_PENDING] = XT_PHASE_PENDING,
++        [REC_FAILED] = XT_PHASE_PENDING, [REC_SAVE_FAILED] = XT_PHASE_PENDING,
++        [REC_DAMAGED] = XT_PHASE_DAMAGED,
++    };
++    static const xt_record_input_t inputs[] = {
++        [REC_SEND] = XT_INPUT_SEND, [REC_BACK] = XT_INPUT_BACK,
++        [REC_DISCARD] = XT_INPUT_DISCARD, [REC_DISCARD_YES] = XT_INPUT_DISCARD_YES,
++        [REC_DISCARD_NO] = XT_INPUT_DISCARD_NO, [REC_PAUSE] = XT_INPUT_PAUSE,
++        [REC_RESUME] = XT_INPUT_RESUME, [REC_FINISH] = XT_INPUT_FINISH,
++    };
++    xt_record_control_t control = {
++        .state = (unsigned)view.state < sizeof(phases) / sizeof(phases[0])
++            ? phases[view.state] : XT_PHASE_IDLE,
++        .confirm = view.confirm, .retry = view.retry,
++    };
++    xt_record_input_t input = (unsigned)action < sizeof(inputs) / sizeof(inputs[0])
++        ? inputs[action] : XT_INPUT_NONE;
++    switch (xt_record_action(&control, input, held, stop, leave || retry || discard || cancelled)) {
 +    case XT_RECORD_PAUSE:
 +        view.elapsed_ms = elapsed_locked();
 +        (void)demo_ai_audio_recorder_seal_locked();
@@ -334,14 +323,14 @@
 +    }
  }
 
-@@ -103,5 +101,5 @@
+@@ -103,5 +122,5 @@
  {
      liot_rtos_enter_critical();
 -    choose_locked(action);
 +    choose_locked(action, false);
      liot_rtos_exit_critical();
  }
-@@ -110,8 +108,5 @@
+@@ -110,8 +129,5 @@
  {
      liot_rtos_enter_critical();
 -    if (view.state == REC_CAPTURING || view.state == REC_PAUSED || view.state == REC_PREPARE) {
@@ -351,7 +340,7 @@
 +    choose_locked(REC_FINISH, true);
      liot_rtos_exit_critical();
  }
-@@ -154,28 +149,4 @@
+@@ -154,28 +170,4 @@
      }
      liot_rtos_exit_critical();
 -}
@@ -380,14 +369,14 @@
 -    return (uint8_t)(100U*energy/(energy+1150U));
  }
 
-@@ -329,5 +300,5 @@
+@@ -329,5 +321,5 @@
          /* Two neighbouring 20 ms frames must support a peak. Reject
           * isolated ADC startup clicks without filtering the recording. */
 -        unsigned energy=wave_energy(pcm);
 +        unsigned energy=xt_wave_energy(pcm);
          unsigned sustained=energy<last_energy ? energy : last_energy;
          last_energy=energy;
-@@ -340,5 +311,5 @@
+@@ -340,5 +332,5 @@
          if (!(q->produced%5U)) {
              memmove(view.wave,view.wave+1,REC_BARS-1U);
 -            view.wave[REC_BARS-1U]=level(peak);
@@ -488,6 +477,29 @@
  static inline void tirtc_video_rate_advance(tirtc_video_rate_t *rate, uint32_t now)
 --- a/video/tirtc_video.c
 +++ b/video/tirtc_video.c
+@@ -443,5 +443,5 @@
+     return result;
+ }
+-void tirtc_video_receive(uint32_t generation,const TIRTCFRAMEINFO *frame,const void *data)
++void tirtc_video_receive(uint32_t generation,const xt_rtc_frame_t *frame,const void *data)
+ {
+     const bool valid_args=frame && data && s_rx_lock;
+@@ -467,5 +467,5 @@
+     liot_rtos_exit_critical();
+     if (!current) return;
+-    if (frame->media!=TIRTC_VIDEO_JPEG || frame->length<4 || frame->length>JPEG_MAX) {
++    if (frame->media!=XT_RTC_JPEG || frame->length<4 || frame->length>JPEG_MAX) {
+         liot_rtos_enter_critical(); s_status.dropped_frames++;
+         if (frame->length>JPEG_MAX) s_diag.oversized++; else s_diag.format_drop++;
+@@ -1111,6 +1111,6 @@
+     liot_rtos_exit_critical();
+     if (!enabled) return false;
+-    TIRTCFRAMEINFO frame={0};
+-    frame.stream_id=wechat ? 1 : 11; frame.media=TIRTC_VIDEO_JPEG; frame.flags=TIRTC_FRAME_FLAG_KEY_FRAME;
++    xt_rtc_frame_t frame={0};
++    frame.stream_id=wechat ? 1 : 11; frame.media=XT_RTC_JPEG; frame.flags=XT_RTC_KEY_FRAME;
+     frame.ts=captured_at; frame.length=length;
+ #if TIRTC_F9_CALL_AUDIO_QOS
 @@ -1360,4 +1360,6 @@
  }
 
@@ -518,7 +530,698 @@
          media_video_report(owner,generation,true);
 --- a/runtime/tirtc_runtime.c
 +++ b/runtime/tirtc_runtime.c
-@@ -2703,10 +2703,20 @@
+@@ -25,6 +25,5 @@
+ #include "liot_os.h"
+ #include "mbedtls/md.h"
+-#include "tirtc/tgtrp.h"
+-#include "tirtc/tiRTC_stat.h"
++#include "terminal_session.h"
+
+ #ifndef TIRTC_MAX_SEND_BUFFER_BYTES
+@@ -52,5 +51,5 @@
+ #if TIRTC_TRANSPORT_STATS_ENABLE
+ #define DEMO_TIRTC_TRANSPORT_LOG_FLAGS \
+-    (TIRTC_TRANSPORT_LOG_LEVEL | TGTRP_LOG_FLAG_STAT)
++    (TIRTC_TRANSPORT_LOG_LEVEL | XT_RTC_LOG_STATS)
+ #else
+ #define DEMO_TIRTC_TRANSPORT_LOG_FLAGS TIRTC_TRANSPORT_LOG_LEVEL
+@@ -83,10 +82,4 @@
+ #define DEMO_TIRTC_ERR_ROUTE          (-2006)
+
+-/* These public wire/ABI fields have explicit widths, independent of the
+- * archive's small-enum tag. Never pass a host-sized structure to the MCU. */
+-typedef char runtime_frame_abi_size[(sizeof(TIRTCFRAMEINFO) == 12U) ? 1 : -1];
+-#if UINTPTR_MAX == UINT32_MAX
+-typedef char runtime_callback_abi_size[(sizeof(TIRTCCALLBACKS) == 60U) ? 1 : -1];
+-#endif
+ static liot_task_t s_service_task;
+ static bool s_service_reserved;
+@@ -159,9 +152,10 @@
+     RUNTIME_REJECT_SUBMITTED,
+     RUNTIME_REJECT_RETRY_WAIT,
++    RUNTIME_REJECT_DURING_STOP,
+ } runtime_reject_state_e;
+
+ typedef struct
+ {
+-    tirtc_conn_t handle;
++    xt_rtc_link_t handle;
+     runtime_reject_state_e state;
+     uint8_t attempts;
+@@ -199,5 +193,5 @@
+  * tirtc_adapter.  Every field below is protected by the RTOS critical section.
+  * In particular, `closing` is a reservation rather than merely an application
+- * handle: it remains non-NULL after TiRtcDisconnect() returns and is cleared
++ * handle: it remains non-NULL after xt_rtc_disconnect() returns and is cleared
+  * only by on_disconnected (or an explicit INVALID_HANDLE result).
+  */
+@@ -218,14 +212,14 @@
+     uint32_t pending_request_generation;
+     uint32_t next_request_generation;
+-    tirtc_conn_t pending_handle;
++    xt_rtc_link_t pending_handle;
+     bool pending_handle_released;
+     int pending_error;
+
+-    tirtc_conn_t active;
++    xt_rtc_link_t active;
+     demo_tirtc_owner_e active_owner;
+     uint32_t active_generation;
+     uint32_t users;
+
+-    tirtc_conn_t closing;
++    xt_rtc_link_t closing;
+     demo_tirtc_owner_e closing_owner;
+     uint32_t closing_generation;
+@@ -245,5 +239,5 @@
+     uint32_t session_generation;
+     uint32_t request_generation;
+-    TIRTCCONNECTCALLBACK callback;
++    xt_rtc_connected_t callback;
+     void *user_data;
+     bool token_present;
+@@ -282,27 +276,5 @@
+ static uint32_t s_retired_session_generation[DEMO_TIRTC_OWNER_COUNT];
+
+-static bool runtime_dev_connect_needs_cleanup(void)
+-{
+-    const char *build = TiRtcGetBuildInfo();
+-
+-    /* These audited archives hide the failed handle without freeing it.
+-     * 9088239c retains the same native DEV connect/error/cleanup code.
+-     * Keep this narrow: an SDK that fixes ownership must not use recovery. */
+-    return build != NULL &&
+-           ((strstr(build, "v2.4.0-7f41aae1") != NULL &&
+-             strstr(build, "7750ab42") != NULL) ||
+-            (strstr(build, "v2.5.0-87c3c290") != NULL &&
+-             strstr(build, "f72f5d3c") != NULL) ||
+-            (strstr(build, "v2.5.0-9088239c") != NULL &&
+-             strstr(build, "f72f5d3c") != NULL));
+-}
+-
+-extern void __real_tgtrp_connection_set_on_error(
+-    tgtrp_connection connection,
+-    void (*callback)(tgtrp_connection, void *, int), void *context);
+-
+-void __wrap_tgtrp_connection_set_on_error(
+-    tgtrp_connection connection,
+-    void (*callback)(tgtrp_connection, void *, int), void *context)
++static void runtime_capture_pending(void *context)
+ {
+     liot_task_t task = NULL;
+@@ -311,6 +283,5 @@
+      * the error context.  Capture only this DEV request on its submit task;
+      * unrelated incoming/WHIP registrations must pass through untouched. */
+-    if (connection != NULL && callback != NULL && context != NULL &&
+-        liot_rtos_task_get_current_ref(&task) == LIOT_OSI_SUCCESS &&
++    if (liot_rtos_task_get_current_ref(&task) == LIOT_OSI_SUCCESS &&
+         task != NULL)
+     {
+@@ -331,9 +302,8 @@
+             s_connection.pending_handle == NULL)
+         {
+-            s_connection.pending_handle = (tirtc_conn_t)context;
++            s_connection.pending_handle = (xt_rtc_link_t)context;
+         }
+         liot_rtos_exit_critical();
+     }
+-    __real_tgtrp_connection_set_on_error(connection, callback, context);
+ }
+
+@@ -916,25 +886,4 @@
+ }
+
+-static bool runtime_start_error_retryable(int error)
+-{
+-    switch (error)
+-    {
+-        case TIRTC_E_SERVER_ERROR:
+-        case TIRTC_E_TIMEOUTED:
+-        case TIRTC_E_HTTP_TIMEOUT:
+-        case TIRTC_E_HTTP_RESET:
+-        case TIRTC_E_HTTP_PEER_CLOSED:
+-        case TIRTC_E_HTTP_RESOLVE:
+-        case TIRTC_E_HTTP_CONNECT:
+-        case TIRTC_E_HTTP_SSL:
+-        case TIRTC_E_HTTP_GENERIC:
+-        case TIRTC_E_HTTP_SERVER_DOWN:
+-        case TIRTC_E_HTTP_SOCKET:
+-            return true;
+-        default:
+-            return false;
+-    }
+-}
+-
+ static void runtime_signal(void)
+ {
+@@ -1003,5 +952,5 @@
+
+ static int runtime_owner_on_accepted(demo_tirtc_owner_e owner,
+-                                     tirtc_conn_t hconn)
++                                     xt_rtc_link_t hconn)
+ {
+     const demo_tirtc_listener_t *feature =
+@@ -1018,9 +967,9 @@
+         return incoming->on_conn_accepted(hconn);
+     }
+-    return TIRTC_E_INVALID_HANDLE;
++    return XT_RTC_INVALID_HANDLE;
+ }
+
+ static void runtime_owner_on_conn_error(demo_tirtc_owner_e owner,
+-                                        tirtc_conn_t hconn, int error)
++                                        xt_rtc_link_t hconn, int error)
+ {
+     const demo_tirtc_listener_t *feature =
+@@ -1040,5 +989,5 @@
+
+ static void runtime_owner_on_disconnected(demo_tirtc_owner_e owner,
+-                                          tirtc_conn_t hconn)
++                                          xt_rtc_link_t hconn)
+ {
+     const demo_tirtc_listener_t *feature =
+@@ -1058,6 +1007,6 @@
+
+ static void runtime_owner_on_audio(demo_tirtc_owner_e owner,
+-                                   tirtc_conn_t hconn,
+-                                   const TIRTCFRAMEINFO *frame, void *data)
++                                   xt_rtc_link_t hconn,
++                                   const xt_rtc_frame_t *frame, void *data)
+ {
+     const demo_tirtc_listener_t *feature =
+@@ -1077,5 +1026,5 @@
+
+ static void runtime_owner_on_command(demo_tirtc_owner_e owner,
+-                                     tirtc_conn_t hconn, uint32_t cmdw,
++                                     xt_rtc_link_t hconn, uint32_t cmdw,
+                                      const void *data, uint32_t length)
+ {
+@@ -1096,5 +1045,5 @@
+
+ static int runtime_owner_on_subscribe_audio(demo_tirtc_owner_e owner,
+-                                            tirtc_conn_t hconn,
++                                            xt_rtc_link_t hconn,
+                                             uint8_t stream_id)
+ {
+@@ -1112,9 +1061,9 @@
+         return incoming->on_subscribe_audio(hconn, stream_id);
+     }
+-    return TIRTC_E_INVALID_HANDLE;
++    return XT_RTC_INVALID_HANDLE;
+ }
+
+ static void runtime_owner_on_unsubscribe_audio(demo_tirtc_owner_e owner,
+-                                               tirtc_conn_t hconn,
++                                               xt_rtc_link_t hconn,
+                                                uint8_t stream_id)
+ {
+@@ -1137,6 +1086,6 @@
+  * handles never use the legacy audio broadcast path. */
+ static void runtime_owner_on_video(demo_tirtc_owner_e owner,
+-                                   tirtc_conn_t hconn,
+-                                   const TIRTCFRAMEINFO *frame, void *data)
++                                   xt_rtc_link_t hconn,
++                                   const xt_rtc_frame_t *frame, void *data)
+ {
+     const demo_tirtc_listener_t *feature = runtime_owner_feature_snapshot(owner);
+@@ -1149,5 +1098,5 @@
+
+ static int runtime_owner_on_subscribe_video(demo_tirtc_owner_e owner,
+-                                            tirtc_conn_t hconn, uint8_t stream_id)
++                                            xt_rtc_link_t hconn, uint8_t stream_id)
+ {
+     const demo_tirtc_listener_t *feature = runtime_owner_feature_snapshot(owner);
+@@ -1157,9 +1106,9 @@
+     if (incoming != NULL && incoming->on_subscribe_video != NULL)
+         return incoming->on_subscribe_video(hconn, stream_id);
+-    return TIRTC_E_INVALID_HANDLE;
++    return XT_RTC_INVALID_HANDLE;
+ }
+
+ static void runtime_owner_on_unsubscribe_video(demo_tirtc_owner_e owner,
+-                                               tirtc_conn_t hconn, uint8_t stream_id)
++                                               xt_rtc_link_t hconn, uint8_t stream_id)
+ {
+     const demo_tirtc_listener_t *feature = runtime_owner_feature_snapshot(owner);
+@@ -1215,5 +1164,5 @@
+ }
+
+-static bool runtime_reserve_closing_locked(tirtc_conn_t hconn,
++static bool runtime_reserve_closing_locked(xt_rtc_link_t hconn,
+                                            demo_tirtc_owner_e owner,
+                                            uint32_t generation)
+@@ -1240,8 +1189,8 @@
+ }
+
+-static tirtc_conn_t runtime_active_acquire(demo_tirtc_owner_e owner,
++static xt_rtc_link_t runtime_active_acquire(demo_tirtc_owner_e owner,
+                                            uint32_t generation)
+ {
+-    tirtc_conn_t hconn = NULL;
++    xt_rtc_link_t hconn = NULL;
+
+     liot_rtos_enter_critical();
+@@ -1259,5 +1208,5 @@
+ }
+
+-static bool runtime_active_callback_acquire(tirtc_conn_t hconn,
++static bool runtime_active_callback_acquire(xt_rtc_link_t hconn,
+                                             demo_tirtc_owner_e *owner,
+                                             bool *was_standby)
+@@ -1289,5 +1238,5 @@
+ }
+
+-static void runtime_active_release(tirtc_conn_t hconn)
++static void runtime_active_release(xt_rtc_link_t hconn)
+ {
+     bool wake = false;
+@@ -1310,10 +1259,10 @@
+ }
+
+-static void runtime_managed_connect_result(int error, tirtc_conn_t hconn,
++static void runtime_managed_connect_result(int error, xt_rtc_link_t hconn,
+                                            void *user_data)
+ {
+     runtime_connect_context_t *context =
+         (runtime_connect_context_t *)user_data;
+-    TIRTCCONNECTCALLBACK callback = NULL;
++    xt_rtc_connected_t callback = NULL;
+     void *callback_data = NULL;
+     demo_tirtc_owner_e owner = DEMO_TIRTC_OWNER_NONE;
+@@ -1356,5 +1305,5 @@
+         if (callback_error == 0 && hconn == NULL)
+         {
+-            callback_error = TIRTC_E_INVALID_HANDLE;
++            callback_error = XT_RTC_INVALID_HANDLE;
+             /* A successful result without a handle violates the SDK callback
+              * contract.  Recycle only the SDK lifetime, never the module. */
+@@ -1396,5 +1345,5 @@
+             if (callback_error == 0)
+             {
+-                callback_error = TIRTC_E_BUSY;
++                callback_error = XT_RTC_BUSY;
+             }
+         }
+@@ -1449,5 +1398,5 @@
+     {
+         demo_tirtc_require_restart(callback_error != 0 ? callback_error :
+-                                                        TIRTC_E_INTERNAL_ERROR);
++                                                        XT_RTC_INTERNAL);
+     }
+ }
+@@ -1455,5 +1404,5 @@
+ static void runtime_process_managed_disconnect(void)
+ {
+-    tirtc_conn_t hconn = NULL;
++    xt_rtc_link_t hconn = NULL;
+     demo_tirtc_owner_e owner = DEMO_TIRTC_OWNER_NONE;
+     uint32_t now = liot_rtos_get_running_time();
+@@ -1494,9 +1443,9 @@
+     liot_rtos_exit_critical();
+
+-    ret = TiRtcDisconnect(hconn);
++    ret = xt_rtc_disconnect(hconn);
+     liot_rtos_enter_critical();
+     if (s_connection.closing == hconn)
+     {
+-        if (ret == TIRTC_E_INVALID_HANDLE)
++        if (ret == XT_RTC_INVALID_HANDLE)
+         {
+             if (s_connection.pending_handle == hconn)
+@@ -1566,5 +1515,5 @@
+ }
+
+-static void runtime_reject_later(tirtc_conn_t hconn)
++static void runtime_reject_later(xt_rtc_link_t hconn)
+ {
+     uint32_t slot = DEMO_TIRTC_REJECT_QUEUE_DEPTH;
+@@ -1574,5 +1523,5 @@
+     if (hconn == NULL)
+     {
+-        demo_tirtc_require_restart(TIRTC_E_INVALID_HANDLE);
++        demo_tirtc_require_restart(XT_RTC_INVALID_HANDLE);
+         return;
+     }
+@@ -1613,5 +1562,5 @@
+         liot_trace("[TIRTC] reject ownership capacity violated handle=%p\r\n",
+                    hconn);
+-        demo_tirtc_require_restart(TIRTC_E_LACK_OF_RESOURCE);
++        demo_tirtc_require_restart(XT_RTC_NO_RESOURCE);
+         return;
+     }
+@@ -1632,10 +1581,10 @@
+         liot_trace("[TIRTC] reject queue failed handle=%p; "
+                    "runtime recovery required\r\n", hconn);
+-        demo_tirtc_require_restart(TIRTC_E_LACK_OF_RESOURCE);
++        demo_tirtc_require_restart(XT_RTC_NO_RESOURCE);
+     }
+     runtime_signal();
+ }
+
+-static bool runtime_reject_complete(tirtc_conn_t hconn)
++static bool runtime_reject_complete(xt_rtc_link_t hconn)
+ {
+     uint32_t i;
+@@ -1662,5 +1611,5 @@
+ static void runtime_process_rejects(void)
+ {
+-    tirtc_conn_t hconn;
++    xt_rtc_link_t hconn;
+     uint32_t i;
+     uint32_t slot;
+@@ -1729,10 +1678,10 @@
+         }
+
+-        ret = TiRtcDisconnect(hconn);
++        ret = xt_rtc_disconnect(hconn);
+         liot_rtos_enter_critical();
+         if (s_reject_slots[slot].handle == hconn &&
+             s_reject_slots[slot].state == RUNTIME_REJECT_SUBMITTED)
+         {
+-            if (ret == TIRTC_E_INVALID_HANDLE)
++            if (ret == XT_RTC_INVALID_HANDLE)
+             {
+                 runtime_reject_slot_clear_locked(slot);
+@@ -1780,5 +1729,5 @@
+     (void)len;
+
+-    if (event == TIRTC_EVENT_SYS_STARTED)
++    if (event == XT_RTC_STARTED)
+     {
+         liot_rtos_enter_critical();
+@@ -1792,5 +1741,5 @@
+         liot_trace("[TIRTC] SYS_STARTED\r\n");
+     }
+-    else if (event == TIRTC_EVENT_SYS_STOPPED)
++    else if (event == XT_RTC_STOPPED)
+     {
+         bool requested;
+@@ -1798,4 +1747,8 @@
+         liot_rtos_enter_critical();
+         requested = s_stop_requested;
++        /* No session ever adopted this late notification. Once stopped,
++         * no SDK operations are legal on the borrowed handle. */
++        if (s_reject_slots[0].state == RUNTIME_REJECT_DURING_STOP)
++            runtime_reject_slot_clear_locked(0U);
+         s_stopped_event = true;
+         s_start_submitted = false;
+@@ -1809,5 +1762,5 @@
+             {
+                 s_restart_required = true;
+-                s_restart_error = TIRTC_E_NOT_INITIALIZED;
++                s_restart_error = XT_RTC_NOT_INITIALIZED;
+             }
+             s_error = s_restart_error;
+@@ -1853,5 +1806,5 @@
+ }
+
+-static void runtime_on_conn_accepted(tirtc_conn_t hconn)
++static void runtime_on_conn_accepted(xt_rtc_link_t hconn)
+ {
+     const demo_tirtc_listener_t *feature[DEMO_TIRTC_FEATURE_COUNT];
+@@ -1869,4 +1822,19 @@
+
+     liot_rtos_enter_critical();
++    if (!s_start_submitted || s_stopped_event || s_stop_requested)
++    {
++        /* Stop is committed with all slots empty and the SDK is limited to
++         * one link. Quarantine an arrival until Stop succeeds or fails.
++         * An intervening disconnect can still retire it by exact identity. */
++        if (s_start_submitted && !s_stopped_event && hconn != NULL &&
++            s_reject_slots[0].handle == NULL)
++        {
++            s_reject_slots[0].handle = hconn;
++            s_reject_slots[0].state = RUNTIME_REJECT_DURING_STOP;
++            ++s_reject_pending;
++        }
++        liot_rtos_exit_critical();
++        return;
++    }
+     ++s_accept_callbacks_pending;
+     accepting = s_ready && !s_restart_required && s_reject_pending == 0U;
+@@ -1939,5 +1907,5 @@
+              * second incoming handle while the sole closing slot is owned. */
+             runtime_reject_later(hconn);
+-            demo_tirtc_require_restart(TIRTC_E_LACK_OF_RESOURCE);
++            demo_tirtc_require_restart(XT_RTC_NO_RESOURCE);
+         }
+         goto callback_done;
+@@ -1996,5 +1964,5 @@
+ }
+
+-static void runtime_on_conn_error(tirtc_conn_t hconn, int error)
++static void runtime_on_conn_error(xt_rtc_link_t hconn, int error)
+ {
+     const demo_tirtc_listener_t *feature[DEMO_TIRTC_FEATURE_COUNT];
+@@ -2094,5 +2062,5 @@
+         {
+             demo_tirtc_require_restart(error != 0 ? error :
+-                                                    TIRTC_E_INTERNAL_ERROR);
++                                                    XT_RTC_INTERNAL);
+         }
+         return;
+@@ -2122,5 +2090,5 @@
+ }
+
+-static void runtime_on_disconnected(tirtc_conn_t hconn)
++static void runtime_on_disconnected(xt_rtc_link_t hconn)
+ {
+     const demo_tirtc_listener_t *feature[DEMO_TIRTC_FEATURE_COUNT];
+@@ -2196,6 +2164,6 @@
+ }
+
+-static void runtime_on_audio(tirtc_conn_t hconn,
+-                             const TIRTCFRAMEINFO *frame,
++static void runtime_on_audio(xt_rtc_link_t hconn,
++                             const xt_rtc_frame_t *frame,
+                              void *data)
+ {
+@@ -2233,6 +2201,6 @@
+ }
+
+-static void runtime_on_video(tirtc_conn_t hconn,
+-                             const TIRTCFRAMEINFO *frame,
++static void runtime_on_video(xt_rtc_link_t hconn,
++                             const xt_rtc_frame_t *frame,
+                              void *data)
+ {
+@@ -2245,6 +2213,6 @@
+ }
+
+-static void runtime_on_message(tirtc_conn_t hconn,
+-                               const TIRTCFRAMEINFO *frame,
++static void runtime_on_message(xt_rtc_link_t hconn,
++                               const xt_rtc_frame_t *frame,
+                                void *data)
+ {
+@@ -2254,5 +2222,5 @@
+ }
+
+-static void runtime_on_command(tirtc_conn_t hconn, uint32_t cmdw,
++static void runtime_on_command(xt_rtc_link_t hconn, uint32_t cmdw,
+                                const void *data, uint32_t length)
+ {
+@@ -2290,5 +2258,5 @@
+ }
+
+-static void runtime_on_request_key_frame(tirtc_conn_t hconn,
++static void runtime_on_request_key_frame(xt_rtc_link_t hconn,
+                                          uint8_t stream_id)
+ {
+@@ -2297,5 +2265,5 @@
+ }
+
+-static int runtime_on_subscribe_video(tirtc_conn_t hconn,
++static int runtime_on_subscribe_video(xt_rtc_link_t hconn,
+                                       uint8_t stream_id)
+ {
+@@ -2312,5 +2280,5 @@
+ }
+
+-static void runtime_on_unsubscribe_video(tirtc_conn_t hconn,
++static void runtime_on_unsubscribe_video(xt_rtc_link_t hconn,
+                                          uint8_t stream_id)
+ {
+@@ -2323,5 +2291,5 @@
+ }
+
+-static int runtime_on_subscribe_audio(tirtc_conn_t hconn, uint8_t stream_id)
++static int runtime_on_subscribe_audio(xt_rtc_link_t hconn, uint8_t stream_id)
+ {
+     const demo_tirtc_listener_t *feature[DEMO_TIRTC_FEATURE_COUNT];
+@@ -2369,5 +2337,5 @@
+ }
+
+-static void runtime_on_unsubscribe_audio(tirtc_conn_t hconn,
++static void runtime_on_unsubscribe_audio(xt_rtc_link_t hconn,
+                                          uint8_t stream_id)
+ {
+@@ -2407,5 +2375,5 @@
+ }
+
+-static void runtime_on_update_bitrate(tirtc_conn_t hconn,
++static void runtime_on_update_bitrate(xt_rtc_link_t hconn,
+                                       uint8_t stream_id,
+                                       uint32_t target_bitrate_bps)
+@@ -2416,6 +2384,10 @@
+ }
+
+-/* The SDK retains this pointer for its entire lifetime. */
+-static const TIRTCCALLBACKS s_callbacks = {
++static void runtime_video_send_event(const xt_rtc_progress_t *event, void *context);
++
++const xt_rtc_events_t xt_rtc_events = {
++    .connected = runtime_managed_connect_result,
++    .pending = runtime_capture_pending,
++    .progress = runtime_video_send_event,
+     .on_event = runtime_on_event,
+     .on_conn_accepted = runtime_on_conn_accepted,
+@@ -2434,23 +2406,9 @@
+ };
+
+-static int runtime_set_option(TIRTCOPTION option, const void *data,
+-                              uint32_t length, const char *name)
+-{
+-    int ret = TiRtcSetOption(option, data, length);
+-
+-    if (ret != 0)
+-    {
+-        liot_trace("[TIRTC] option %s failed ret=%d (%s)\r\n",
+-                   name, ret, TiRtcGetErrorStr(ret));
+-    }
+-    return ret;
+-}
+-
+ static int runtime_start(const demo_binding_tirtc_identity_t *identity)
+ {
+     uint32_t send_buffer = DEMO_TIRTC_SEND_BUFFER_BYTES;
+     uint32_t deadline;
+-    int max_connections = 1;
+-    int network_type = TIRTC_NETCONN_4G;
++    const char *option = "max-send-buffer";
+     int restricted_network = DEMO_TIRTC_RESTRICTED_NETWORK;
+     int ret;
+@@ -2466,25 +2424,23 @@
+      * library level.  Production builds normally keep this below verbose
+      * transport tracing because serial output competes with media work. */
+-    TiRtcLogSetCallback(tirtc_sdk_log_callback);
+-    tgtrp_set_log_callback(tirtc_transport_log_callback);
+-    TiRtcLogSetLevel(DEMO_TIRTC_LOG_LEVEL);
+-    tgtrp_set_log_level(DEMO_TIRTC_TRANSPORT_LOG_FLAGS);
+-
+-    /* MAX_SEND_BUFFER is the only option that must precede TiRtcInit(). */
++    xt_rtc_logs(tirtc_sdk_log_callback, tirtc_transport_log_callback,
++                DEMO_TIRTC_LOG_LEVEL, DEMO_TIRTC_TRANSPORT_LOG_FLAGS);
++
+     liot_trace("[TIRTC] stage=max-send-buffer free_heap=%u\r\n",
+                (unsigned int)liot_xPortGetFreeHeapSize());
+-    ret = runtime_set_option(TIRTC_OPT_MAX_SEND_BUFFER, &send_buffer,
+-                             sizeof(send_buffer), "max-send-buffer");
++    ret = xt_rtc_set_buffer(send_buffer);
+     if (ret != 0)
+     {
++        liot_trace("[TIRTC] option %s failed ret=%d (%s)\r\n",
++                   option, ret, xt_rtc_error(ret));
+         return DEMO_TIRTC_ERR_OPTION;
+     }
+     liot_trace("[TIRTC] stage=init begin (library log level=%d)\r\n",
+                DEMO_TIRTC_LOG_LEVEL);
+-    ret = TiRtcInit();
++    ret = xt_rtc_init();
+     if (ret != 0)
+     {
+         liot_trace("[TIRTC] TiRtcInit failed ret=%d (%s)\r\n",
+-                   ret, TiRtcGetErrorStr(ret));
++                   ret, xt_rtc_error(ret));
+         return DEMO_TIRTC_ERR_INIT;
+     }
+@@ -2504,48 +2460,16 @@
+                restricted_network, DEMO_TIRTC_LOG_LEVEL,
+                DEMO_TIRTC_TRANSPORT_LOG_FLAGS);
+-    ret = runtime_set_option(TIRTC_OPT_MAX_CONNECTIONS, &max_connections,
+-                             sizeof(max_connections), "max-connections");
+-    if (ret == 0)
+-    {
+-        ret = runtime_set_option(TIRTC_OPT_NETWORK_TYPE, &network_type,
+-                                 sizeof(network_type), "network-type");
+-    }
+-    if (ret == 0)
+-    {
+-        ret = runtime_set_option(TIRTC_OPT_ICCID, identity->iccid,
+-                                 (uint32_t)strlen(identity->iccid), "iccid");
+-    }
+-    if (ret == 0)
+-    {
+-        ret = runtime_set_option(TIRTC_OPT_RESTRICTED_NETWORK,
+-                                 &restricted_network,
+-                                 sizeof(restricted_network),
+-                                 "restricted-network");
+-    }
+-    /* The official minimal adapter leaves the SDK's default endpoint unset. */
+-    if (ret == 0 &&
+-        !runtime_is_default_endpoint(identity->tirtc_endpoint))
+-    {
+-        ret = runtime_set_option(TIRTC_OPT_SERVICE_ENDPOINT,
+-                                 identity->tirtc_endpoint,
+-                                 (uint32_t)strlen(identity->tirtc_endpoint),
+-                                 "endpoint");
+-    }
+-    if (ret == 0)
+-    {
+-        ret = runtime_set_option(TIRTC_OPT_DEVICE_SECRET_KEY,
+-                                 identity->device_key,
+-                                 (uint32_t)strlen(identity->device_key),
+-                                 "device-secret");
+-    }
+-    if (ret == 0)
+-    {
+-        ret = runtime_set_option(TIRTC_OPT_CLIENT_ID, identity->client_id,
+-                                 (uint32_t)strlen(identity->client_id),
+-                                 "client-id");
+-    }
++    const xt_rtc_settings_t settings = {
++        .iccid = identity->iccid, .restricted = restricted_network,
++        .endpoint = runtime_is_default_endpoint(identity->tirtc_endpoint) ?
++                    NULL : identity->tirtc_endpoint,
++        .device_key = identity->device_key, .client_id = identity->client_id,
++    };
++    ret = xt_rtc_configure(&settings, &option);
+     if (ret != 0)
+     {
+-        TiRtcUninit();
++        liot_trace("[TIRTC] option %s failed ret=%d (%s)\r\n",
++                   option, ret, xt_rtc_error(ret));
++        if (!xt_rtc_try_uninit()) return DEMO_TIRTC_ERR_TIMEOUT;
+         liot_rtos_enter_critical();
+         s_sdk_initialized = false;
+@@ -2572,13 +2496,15 @@
+     s_start_submitted = true;
+     liot_rtos_exit_critical();
+-    ret = TiRtcStart(identity->device_id, &s_callbacks);
++    ret = xt_rtc_start(identity->device_id);
+     if (ret != 0)
+     {
+         liot_trace("[TIRTC] TiRtcStart failed ret=%d (%s)\r\n",
+-                   ret, TiRtcGetErrorStr(ret));
+-        TiRtcUninit();
++                   ret, xt_rtc_error(ret));
++        liot_rtos_enter_critical();
++        s_start_submitted = false;
++        liot_rtos_exit_critical();
++        if (!xt_rtc_try_uninit()) return DEMO_TIRTC_ERR_TIMEOUT;
+         liot_rtos_enter_critical();
+         s_sdk_initialized = false;
+-        s_start_submitted = false;
+         liot_rtos_exit_critical();
+         /* Preserve the SDK result; do not hide -40012 behind app -2004. */
+@@ -2605,5 +2531,5 @@
+     liot_rtos_exit_critical();
+     liot_trace("[TIRTC] ready version=%s free_heap=%u\r\n",
+-               TiRtcGetVersion(),
++               xt_rtc_version(),
+                (unsigned int)liot_xPortGetFreeHeapSize());
+     return 0;
+@@ -2703,10 +2629,20 @@
 
  #if TIRTC_RECORDER
 +#include "xiaotai/terminal/terminal.h"
@@ -541,7 +1244,7 @@
 +    if (!idle) (void)xiaotai_terminal_close(XT_CAPTURE, ticket);
      return idle;
  }
-@@ -2715,6 +2725,9 @@
+@@ -2715,6 +2651,9 @@
  {
      liot_rtos_enter_critical();
 +    uint32_t ticket = xt_capture_ticket;
@@ -551,7 +1254,221 @@
 +    if (ticket) (void)xiaotai_terminal_close(XT_CAPTURE, ticket);
  }
  #endif
-@@ -3187,58 +3200,14 @@
+@@ -2760,12 +2699,12 @@
+ int demo_tirtc_ai_standby_promote(uint32_t generation)
+ {
+-    int ret = TIRTC_E_BUSY;
+-    if (generation == 0U) return TIRTC_E_INVALID_PARAMETER;
++    int ret = XT_RTC_BUSY;
++    if (generation == 0U) return XT_RTC_INVALID_PARAMETER;
+     liot_rtos_enter_critical();
+     if (s_connection.owner != DEMO_TIRTC_OWNER_AI ||
+         s_connection.session_generation != generation || !s_ai_standby_owned)
+-        ret = TIRTC_E_INVALID_HANDLE;
++        ret = XT_RTC_INVALID_HANDLE;
+     else if (!s_ready || s_restart_required || !runtime_route_matches())
+-        ret = TIRTC_E_NOT_INITIALIZED;
++        ret = XT_RTC_NOT_INITIALIZED;
+     else if (runtime_standby_valid_locked(generation))
+     {
+@@ -2780,9 +2719,9 @@
+                                  uint32_t *session_generation, bool standby)
+ {
+-    int ret = TIRTC_E_BUSY;
++    int ret = XT_RTC_BUSY;
+
+     if (!runtime_owner_valid(owner) || session_generation == NULL)
+     {
+-        return TIRTC_E_INVALID_PARAMETER;
++        return XT_RTC_INVALID_PARAMETER;
+     }
+     *session_generation = 0U;
+@@ -2794,5 +2733,5 @@
+     else if (!s_ready || s_restart_required || !runtime_route_matches())
+     {
+-        ret = TIRTC_E_NOT_INITIALIZED;
++        ret = XT_RTC_NOT_INITIALIZED;
+     }
+     else if (runtime_session_idle_locked() &&
+@@ -2833,5 +2772,5 @@
+                                uint32_t session_generation)
+ {
+-    int ret = TIRTC_E_BUSY;
++    int ret = XT_RTC_BUSY;
+     transport_retry_window_t last_retry_window = {0};
+     bool retired = false;
+@@ -2839,5 +2778,5 @@
+     if (!runtime_owner_valid(owner) || session_generation == 0U)
+     {
+-        return TIRTC_E_INVALID_PARAMETER;
++        return XT_RTC_INVALID_PARAMETER;
+     }
+     liot_rtos_enter_critical();
+@@ -2854,5 +2793,5 @@
+         s_connection.session_generation != session_generation)
+     {
+-        ret = TIRTC_E_INVALID_HANDLE;
++        ret = XT_RTC_INVALID_HANDLE;
+     }
+     else if (s_connection.active == NULL && s_connection.closing == NULL &&
+@@ -2884,19 +2823,19 @@
+                                uint32_t session_generation)
+ {
+-    int ret = TIRTC_E_BUSY;
++    int ret = XT_RTC_BUSY;
+
+     if (!runtime_owner_valid(owner) || session_generation == 0U)
+     {
+-        return TIRTC_E_INVALID_PARAMETER;
++        return XT_RTC_INVALID_PARAMETER;
+     }
+     liot_rtos_enter_critical();
+     if (!s_ready || s_restart_required || !runtime_route_matches())
+     {
+-        ret = TIRTC_E_NOT_INITIALIZED;
++        ret = XT_RTC_NOT_INITIALIZED;
+     }
+     else if (s_connection.owner != owner ||
+              s_connection.session_generation != session_generation)
+     {
+-        ret = TIRTC_E_INVALID_HANDLE;
++        ret = XT_RTC_INVALID_HANDLE;
+     }
+     else if (s_connection.active == NULL && s_connection.closing == NULL &&
+@@ -2920,9 +2859,9 @@
+                                         uint32_t session_generation)
+ {
+-    int ret = TIRTC_E_INVALID_HANDLE;
++    int ret = XT_RTC_INVALID_HANDLE;
+
+     if (!runtime_owner_valid(owner) || session_generation == 0U)
+     {
+-        return TIRTC_E_INVALID_PARAMETER;
++        return XT_RTC_INVALID_PARAMETER;
+     }
+     liot_rtos_enter_critical();
+@@ -2947,13 +2886,13 @@
+
+ int demo_tirtc_adopt_incoming(demo_tirtc_owner_e owner,
+-                              tirtc_conn_t connection,
++                              xt_rtc_link_t connection,
+                               uint32_t *session_generation)
+ {
+-    int ret = TIRTC_E_BUSY;
++    int ret = XT_RTC_BUSY;
+
+     if (!runtime_owner_valid(owner) || connection == NULL ||
+         session_generation == NULL)
+     {
+-        return TIRTC_E_INVALID_PARAMETER;
++        return XT_RTC_INVALID_PARAMETER;
+     }
+     *session_generation = 0U;
+@@ -2961,5 +2900,5 @@
+     if (!s_ready || s_restart_required || !runtime_route_matches())
+     {
+-        ret = TIRTC_E_NOT_INITIALIZED;
++        ret = XT_RTC_NOT_INITIALIZED;
+     }
+     else if (s_connection.owner == owner &&
+@@ -3010,5 +2949,5 @@
+                                   const char *remote,
+                                   const char *token,
+-                                  TIRTCCONNECTCALLBACK callback,
++                                  xt_rtc_connected_t callback,
+                                   void *user_data)
+ {
+@@ -3025,5 +2964,5 @@
+          (token == NULL || token[0] == '\0')))
+     {
+-        return TIRTC_E_INVALID_PARAMETER;
++        return XT_RTC_INVALID_PARAMETER;
+     }
+     remote_length = strlen(remote);
+@@ -3035,13 +2974,13 @@
+         token_length >= sizeof(s_connect_context.token))
+     {
+-        return TIRTC_E_INVALID_PARAMETER;
++        return XT_RTC_INVALID_PARAMETER;
+     }
+     if (kind == RUNTIME_CONNECT_DEVICE &&
+         owner == DEMO_TIRTC_OWNER_DEV_CHAT &&
+-        runtime_dev_connect_needs_cleanup() &&
++        xt_rtc_needs_pending_link(true) &&
+         (liot_rtos_task_get_current_ref(&capture_task) != LIOT_OSI_SUCCESS ||
+          capture_task == NULL))
+     {
+-        return TIRTC_E_INTERNAL_ERROR;
++        return XT_RTC_INTERNAL;
+     }
+
+@@ -3050,5 +2989,5 @@
+     {
+         liot_rtos_exit_critical();
+-        return TIRTC_E_NOT_INITIALIZED;
++        return XT_RTC_NOT_INITIALIZED;
+     }
+     if (s_connection.owner != owner ||
+@@ -3056,5 +2995,5 @@
+     {
+         liot_rtos_exit_critical();
+-        return TIRTC_E_INVALID_HANDLE;
++        return XT_RTC_INVALID_HANDLE;
+     }
+     /* valid() may have succeeded before another feature revoked standby.
+@@ -3063,5 +3002,5 @@
+     {
+         liot_rtos_exit_critical();
+-        return TIRTC_E_BUSY;
++        return XT_RTC_BUSY;
+     }
+     if (s_connection.active != NULL || s_connection.closing != NULL ||
+@@ -3073,5 +3012,5 @@
+     {
+         liot_rtos_exit_critical();
+-        return TIRTC_E_BUSY;
++        return XT_RTC_BUSY;
+     }
+
+@@ -3114,19 +3053,8 @@
+     liot_rtos_exit_critical();
+
+-    if (kind == RUNTIME_CONNECT_DEVICE)
+-    {
+-        ret = TiRtcConnect(s_connect_context.remote,
+-                           s_connect_context.token_present ?
+-                               s_connect_context.token : NULL,
+-                           runtime_managed_connect_result,
+-                           &s_connect_context);
+-    }
+-    else
+-    {
+-        ret = TiRtcWhipConnect(s_connect_context.remote,
+-                               s_connect_context.token,
+-                               runtime_managed_connect_result,
+-                               &s_connect_context);
+-    }
++    ret = xt_rtc_connect(kind == RUNTIME_CONNECT_DEVICE, s_connect_context.remote,
++                         kind == RUNTIME_CONNECT_DEVICE && !s_connect_context.token_present ?
++                             NULL : s_connect_context.token,
++                         &s_connect_context);
+     if (capture_task != NULL)
+     {
+@@ -3167,5 +3095,5 @@
+                        const char *remote_id,
+                        const char *token,
+-                       TIRTCCONNECTCALLBACK callback,
++                       xt_rtc_connected_t callback,
+                        void *user_data)
+ {
+@@ -3179,5 +3107,5 @@
+                             const char *service_description,
+                             const char *token,
+-                            TIRTCCONNECTCALLBACK callback,
++                            xt_rtc_connected_t callback,
+                             void *user_data)
+ {
+@@ -3187,64 +3115,20 @@
  }
 
 -int demo_tirtc_send_command(demo_tirtc_owner_e owner,
@@ -608,19 +1525,29 @@
 -    ret = TiRtcSubscribeAudio(hconn, stream_id);
 -    runtime_active_release(hconn);
 -    return ret;
+-}
+-
+-static tirtc_conn_t runtime_video_acquire(demo_tirtc_owner_e owner,
 +#include "terminal_conn.h"
 +
-+tirtc_conn_t xt_conn_acquire(demo_tirtc_owner_e owner, uint32_t generation)
++xt_rtc_link_t xt_conn_acquire(demo_tirtc_owner_e owner, uint32_t generation)
 +{
 +    return runtime_active_acquire(owner, generation);
 +}
 +
-+void xt_conn_release(tirtc_conn_t handle)
++void xt_conn_release(xt_rtc_link_t handle)
 +{
 +    runtime_active_release(handle);
- }
-
-@@ -3255,60 +3224,7 @@
++}
++
++static xt_rtc_link_t runtime_video_acquire(demo_tirtc_owner_e owner,
+                                          uint32_t session_generation)
+ {
+-    tirtc_conn_t hconn = NULL;
++    xt_rtc_link_t hconn = NULL;
+     /* Admission and borrowing are atomic with standby promotion/revocation. */
+     liot_rtos_enter_critical();
+@@ -3255,60 +3139,7 @@
  }
 
 -int demo_tirtc_send_video(demo_tirtc_owner_e owner,
@@ -679,11 +1606,234 @@
 -    *used_bytes = TiRtcGetSendBufferUsed(hconn);
 -    runtime_active_release(hconn);
 -    return 0;
-+tirtc_conn_t xt_conn_acquire_video(demo_tirtc_owner_e owner, uint32_t generation)
++xt_rtc_link_t xt_conn_acquire_video(demo_tirtc_owner_e owner, uint32_t generation)
 +{
 +    return runtime_video_acquire(owner, generation);
  }
 
+@@ -3326,16 +3157,8 @@
+ }
+
+-static void runtime_video_send_event(const tgtrp_video_send_event_t *event,
+-                                     void *context)
+-{
+-    uint32_t now;
++static void runtime_video_send_event(const xt_rtc_progress_t *event, void *context)
++{
++    uint32_t now = liot_rtos_get_running_time();
+     const uintptr_t token = (uintptr_t)context;
+-    bool has_bwe;
+-    if (event == NULL || token == 0U ||
+-        event->struct_size < offsetof(tgtrp_video_send_event_t, target_bitrate_bps))
+-        return;
+-    now = liot_rtos_get_running_time();
+-    has_bwe = event->struct_size >=
+-        offsetof(tgtrp_video_send_event_t, bwe_state);
+     liot_rtos_enter_critical();
+     if (token == s_video_monitor.token &&
+@@ -3355,9 +3178,7 @@
+         stats->pending_wait_ms = event->pending_head_wait_ms;
+         stats->dropped_pending_frames = event->dropped_pending_frames;
+-        stats->receive_bitrate_bps = has_bwe ? event->receive_bitrate_bps : 0U;
+-        stats->loss_rate_ppm = has_bwe ? event->loss_rate_ppm : 0U;
+-        stats->loss_available = has_bwe && event->loss_rate_ppm <= 1000000U &&
+-            (event->reason == TGTRP_VIDEO_SEND_EVENT_REASON_RECEIVER_BWE ||
+-             event->reason == TGTRP_VIDEO_SEND_EVENT_REASON_RECEIVER_BWE_RECOVERY);
++        stats->receive_bitrate_bps = event->receive_bitrate_bps;
++        stats->loss_rate_ppm = event->loss_rate_ppm;
++        stats->loss_available = event->loss_available;
+     }
+     liot_rtos_exit_critical();
+@@ -3368,13 +3189,13 @@
+                                         uint8_t stream_id)
+ {
+-    tirtc_conn_t hconn;
++    xt_rtc_link_t hconn;
+     uint32_t token = 0U;
+-    int ret = TIRTC_E_INVALID_HANDLE;
++    int ret = XT_RTC_INVALID_HANDLE;
+     if ((owner != DEMO_TIRTC_OWNER_WECHAT && owner != DEMO_TIRTC_OWNER_DEV_CHAT &&
+          owner != DEMO_TIRTC_OWNER_LIVE) ||
+         session_generation == 0U || stream_id > 15U)
+-        return TIRTC_E_INVALID_PARAMETER;
++        return XT_RTC_INVALID_PARAMETER;
+     hconn = runtime_video_acquire(owner, session_generation);
+-    if (hconn == NULL) return TIRTC_E_INVALID_HANDLE;
++    if (hconn == NULL) return XT_RTC_INVALID_HANDLE;
+     liot_rtos_enter_critical();
+     /* A disconnect may detach the active handle just after the borrow. */
+@@ -3388,9 +3209,9 @@
+              * adapter deliberately monitors only its single video stream. */
+             ret = s_video_monitor.stats.stream_id == stream_id ?
+-                s_video_monitor.stats.registration_result : TIRTC_E_INVALID_PARAMETER;
++                s_video_monitor.stats.registration_result : XT_RTC_INVALID_PARAMETER;
+         }
+         else if (s_video_monitor_next_token == UINT32_MAX)
+         {
+-            ret = TIRTC_E_BUSY;
++            ret = XT_RTC_BUSY;
+         }
+         else
+@@ -3405,5 +3226,5 @@
+             s_video_monitor.stats.generation = session_generation;
+             s_video_monitor.stats.stream_id = stream_id;
+-            s_video_monitor.stats.registration_result = TIRTC_E_BUSY;
++            s_video_monitor.stats.registration_result = XT_RTC_BUSY;
+         }
+     }
+@@ -3411,6 +3232,5 @@
+     if (token != 0U)
+     {
+-        ret = TiRtcSetVideoSendMonitor(hconn, stream_id, runtime_video_send_event,
+-                                       (void *)(uintptr_t)token);
++        ret = xt_rtc_monitor(hconn, stream_id, (void *)(uintptr_t)token);
+         liot_rtos_enter_critical();
+         if (s_video_monitor.token == token)
+@@ -3435,14 +3255,14 @@
+                                    demo_tirtc_video_send_stats_t *stats)
+ {
+-    tirtc_conn_t hconn;
++    xt_rtc_link_t hconn;
+     uint32_t now;
+     int ret = 0;
+-    if (stats == NULL) return TIRTC_E_INVALID_PARAMETER;
++    if (stats == NULL) return XT_RTC_INVALID_PARAMETER;
+     memset(stats, 0, sizeof(*stats));
+     hconn = runtime_video_acquire(owner, session_generation);
+-    if (hconn == NULL) return TIRTC_E_INVALID_HANDLE;
++    if (hconn == NULL) return XT_RTC_INVALID_HANDLE;
+     liot_rtos_enter_critical();
+     if (s_connection.active != hconn || !runtime_route_matches())
+-        ret = TIRTC_E_INVALID_HANDLE;
++        ret = XT_RTC_INVALID_HANDLE;
+     else if (s_video_monitor.stats.attempted && runtime_video_monitor_current())
+         *stats = s_video_monitor.stats;
+@@ -3464,9 +3284,9 @@
+ {
+     bool wake = false;
+-    int ret = TIRTC_E_INVALID_HANDLE;
++    int ret = XT_RTC_INVALID_HANDLE;
+
+     if (!runtime_owner_valid(owner) || session_generation == 0U)
+     {
+-        return TIRTC_E_INVALID_PARAMETER;
++        return XT_RTC_INVALID_PARAMETER;
+     }
+     liot_rtos_enter_critical();
+@@ -3474,5 +3294,5 @@
+         s_connection.session_generation != session_generation)
+     {
+-        ret = TIRTC_E_INVALID_HANDLE;
++        ret = XT_RTC_INVALID_HANDLE;
+     }
+     else if (s_connection.closing != NULL &&
+@@ -3548,5 +3368,5 @@
+ typedef struct {
+     demo_binding_service_context_t context;
+-    TIRTCSERVICEREQUESTCALLBACK callback;
++    xt_rtc_response_t callback;
+     void *user;
+ } runtime_service_context_t;
+@@ -3566,5 +3386,5 @@
+
+ int demo_tirtc_service_request(const demo_binding_service_context_t *context,
+-    const char *path, const char *body, TIRTCSERVICEREQUESTCALLBACK callback,
++    const char *path, const char *body, xt_rtc_response_t callback,
+     void *user)
+ {
+@@ -3575,5 +3395,5 @@
+         strncmp(path, "/v1/", 4U) != 0 || strlen(path) > 127U ||
+         strlen(body) >= 2048U)
+-        return TIRTC_E_INVALID_PARAMETER;
++        return XT_RTC_INVALID_PARAMETER;
+     liot_rtos_enter_critical();
+     if (!s_ready || s_restart_required || !runtime_route_matches() ||
+@@ -3586,5 +3406,5 @@
+     {
+         liot_rtos_exit_critical();
+-        return TIRTC_E_BUSY;
++        return XT_RTC_BUSY;
+     }
+     ++s_service_users;
+@@ -3593,5 +3413,5 @@
+     request.user = user;
+     liot_rtos_exit_critical();
+-    result = TiRtcServiceRequest(path, body, NULL,
++    result = xt_rtc_request(path, body,
+                                 callback != NULL ? runtime_service_callback : NULL,
+                                 callback != NULL ? &request : NULL);
+@@ -3618,5 +3438,5 @@
+     {
+         s_restart_required = true;
+-        s_restart_error = error != 0 ? error : TIRTC_E_INTERNAL_ERROR;
++        s_restart_error = error != 0 ? error : XT_RTC_INTERNAL;
+         s_error = s_restart_error;
+         s_ready = false;
+@@ -3664,5 +3484,5 @@
+ /* Close admission and turn the active managed handle into a closing
+  * reservation.  Keeping the reservation until on_disconnected is the key
+- * lifecycle invariant from the official P4 adapter: TiRtcDisconnect() merely
++ * lifecycle invariant from the official P4 adapter: xt_rtc_disconnect() merely
+  * submits work; it is not the release boundary. */
+ static bool runtime_begin_graceful_shutdown(void)
+@@ -3716,5 +3536,5 @@
+     if (!runtime_begin_graceful_shutdown())
+     {
+-        return TIRTC_E_BUSY;
++        return XT_RTC_BUSY;
+     }
+
+@@ -3760,5 +3580,5 @@
+         {
+             liot_rtos_exit_critical();
+-            return TIRTC_E_BUSY;
++            return XT_RTC_BUSY;
+         }
+         s_stop_requested = true;
+@@ -3777,5 +3597,5 @@
+         {
+             liot_trace("[TIRTC] graceful TiRtcStop begin\r\n");
+-            ret = TiRtcStop();
++            ret = xt_rtc_stop();
+             if (ret != 0)
+             {
+@@ -3786,4 +3606,7 @@
+                 {
+                     s_stop_requested = false;
++                    /* Failed submission leaves the old runtime alive. */
++                    if (s_reject_slots[0].state == RUNTIME_REJECT_DURING_STOP)
++                        s_reject_slots[0].state = RUNTIME_REJECT_READY;
+                 }
+                 liot_rtos_exit_critical();
+@@ -3791,5 +3614,5 @@
+                 {
+                     liot_trace("[TIRTC] TiRtcStop failed ret=%d (%s)\r\n",
+-                               ret, TiRtcGetErrorStr(ret));
++                               ret, xt_rtc_error(ret));
+                     return ret;
+                 }
+@@ -3811,5 +3634,6 @@
+
+     liot_trace("[TIRTC] graceful TiRtcUninit begin\r\n");
+-    TiRtcUninit();
++    if (!runtime_connections_drained_for_stop() || !xt_rtc_try_uninit())
++        return XT_RTC_BUSY;
+     liot_rtos_enter_critical();
+     s_sdk_initialized = false;
+@@ -3932,5 +3756,5 @@
+             return;
+         }
+-        if (!runtime_start_error_retryable(ret))
++        if (!xt_rtc_retryable(ret))
+         {
+             s_retrying = false;
+@@ -4058,5 +3882,5 @@
+         goto init_failed;
+     }
+-    if (s_reject_queue == NULL && liot_rtos_queue_create(&s_reject_queue, sizeof(tirtc_conn_t),
++    if (s_reject_queue == NULL && liot_rtos_queue_create(&s_reject_queue, sizeof(xt_rtc_link_t),
+                                DEMO_TIRTC_REJECT_QUEUE_DEPTH) !=
+         LIOT_OSI_SUCCESS)
 --- a/calls/tirtc_calls.c
 +++ b/calls/tirtc_calls.c
 @@ -4,4 +4,5 @@
@@ -692,6 +1842,144 @@
 +#include "xiaotai/terminal/call_state.h"
  #include "calls_protocol.h"
  #include "../ai/tirtc_ai.h"
+@@ -63,7 +64,7 @@
+ #endif
+ static int s_connect_error,s_lost,s_final_error;
+-static tirtc_conn_t s_connection,s_dev_confirmed;
++static xt_rtc_link_t s_connection,s_dev_confirmed;
+ static struct {
+- tirtc_conn_t connection;
++ xt_rtc_link_t connection;
+  uint32_t session,generation,started,due;
+  uint8_t attempts;
+@@ -112,5 +113,5 @@
+  * the call lock. Keep only counters here and print from the control task. */
+ static void call_sdk_rx_observe(call_sdk_rx_t *rx, bool forwarded,
+-                                const TIRTCFRAMEINFO *frame, const void *data)
++                                const xt_rtc_frame_t *frame, const void *data)
+ {
+  uint32_t at;
+@@ -126,14 +127,14 @@
+  rx->forwarded++;
+ }
+-static void call_sdk_audio_pts(const TIRTCFRAMEINFO *frame,const void *data)
++static void call_sdk_audio_pts(const xt_rtc_frame_t *frame,const void *data)
+ {
+  uint32_t bytes_per_ms,duration_ms;
+  int32_t step;
+  if(!frame||!data||!frame->length||frame->stream_id!=(s_ui.wechat?0U:10U)||
+-    !TIRTC_IS_AUDIO(frame->media))return;
+- bytes_per_ms=frame->flags==TIRTC_AUDIOSAMPLE_8K16B1C?8U:
+-              frame->flags==TIRTC_AUDIOSAMPLE_16K16B1C?16U:0U;
+- if(frame->media==TIRTC_AUDIO_PCM)bytes_per_ms*=2U;
+- if(frame->media!=TIRTC_AUDIO_PCM&&frame->media!=TIRTC_AUDIO_ALAW)bytes_per_ms=0U;
++    !xt_rtc_is_audio(frame->media))return;
++ bytes_per_ms=frame->flags==XT_RTC_MONO_8K?8U:
++              frame->flags==XT_RTC_MONO_16K?16U:0U;
++ if(frame->media==XT_RTC_PCM)bytes_per_ms*=2U;
++ if(frame->media!=XT_RTC_PCM&&frame->media!=XT_RTC_ALAW)bytes_per_ms=0U;
+  duration_ms=(bytes_per_ms&&frame->length%bytes_per_ms==0U)?frame->length/bytes_per_ms:0U;
+  if(s_sdk_media.audio_pts_seen){
+@@ -154,8 +155,8 @@
+ /* RTP/bridge timestamps at the device SDK boundary may differ from the
+  * sender's clock. Interval counts distinguish pacing from sparse arrivals. */
+-static void call_sdk_video_pts(const TIRTCFRAMEINFO *frame,const void *data)
++static void call_sdk_video_pts(const xt_rtc_frame_t *frame,const void *data)
+ {
+  call_video_pts_t *pts=&s_sdk_media.video_pts;
+- if(!frame||!data||frame->length<4U||frame->media!=TIRTC_VIDEO_JPEG||
++ if(!frame||!data||frame->length<4U||frame->media!=XT_RTC_JPEG||
+     frame->stream_id!=(s_ui.wechat?1U:11U))return;
+  if(pts->seen){
+@@ -238,6 +239,6 @@
+ bool tirtc_calls_has_session(void){bool result;liot_rtos_enter_critical();result=s_phase!=C_IDLE||s_pending_dial;liot_rtos_exit_critical();return result;}
+ void tirtc_calls_set_audio_config(uint8_t volume,uint8_t mic,bool speaker,bool microphone){calls_audio_set_config(volume,mic,speaker,microphone);}
+-static bool callback_current(tirtc_conn_t conn){return s_callbacks&&s_owned&&conn&&conn==s_connection&&s_phase!=C_CLOSING&&s_phase!=C_BLOCKED;}
+-static void connect_callback(int error,tirtc_conn_t conn,void*arg)
++static bool callback_current(xt_rtc_link_t conn){return s_callbacks&&s_owned&&conn&&conn==s_connection&&s_phase!=C_CLOSING&&s_phase!=C_BLOCKED;}
++static void connect_callback(int error,xt_rtc_link_t conn,void*arg)
+ {
+  liot_rtos_enter_critical();
+@@ -245,5 +246,5 @@
+  liot_rtos_exit_critical();
+ }
+-static int accepted(tirtc_conn_t conn)
++static int accepted(xt_rtc_link_t conn)
+ {
+  int result=-1;liot_rtos_enter_critical();
+@@ -252,9 +253,9 @@
+  liot_rtos_exit_critical();return result;
+ }
+-static void connection_error(tirtc_conn_t conn,int error){liot_rtos_enter_critical();if(callback_current(conn))s_lost=error?error:CALL_ERROR;liot_rtos_exit_critical();}
+-static void disconnected(tirtc_conn_t conn){connection_error(conn,CALL_ERROR);}
++static void connection_error(xt_rtc_link_t conn,int error){liot_rtos_enter_critical();if(callback_current(conn))s_lost=error?error:CALL_ERROR;liot_rtos_exit_critical();}
++static void disconnected(xt_rtc_link_t conn){connection_error(conn,CALL_ERROR);}
+ /* The caller has already matched the active native connection. Ignore empty
+  * or unrelated streams and callbacks arriving after a terminal event. */
+-static void note_call_rx(const TIRTCFRAMEINFO *frame, const void *data, bool video)
++static void note_call_rx(const xt_rtc_frame_t *frame, const void *data, bool video)
+ {
+  if(s_stop_requested||s_lost||!frame||!data||!frame->length)return;
+@@ -262,13 +263,13 @@
+   /* Device voice uses the same live route as video. Only a supported
+    * nonempty Opus packet from the active device audio stream is evidence. */
+-  if(s_ui.type!=TIRTC_CALL_AUDIO||s_ui.wechat||video||frame->media!=TIRTC_AUDIO_OPUS||
+-     frame->flags!=TIRTC_AUDIOSAMPLE_16K16B1C||frame->length>1275U)return;
++  if(s_ui.type!=TIRTC_CALL_AUDIO||s_ui.wechat||video||frame->media!=XT_RTC_OPUS||
++     frame->flags!=XT_RTC_MONO_16K||frame->length>1275U)return;
+  }
+  unsigned stream=s_ui.wechat?0U:10U;
+- if(video ? (frame->stream_id==stream+1U&&frame->media==TIRTC_VIDEO_JPEG) :
+-            (frame->stream_id==stream&&TIRTC_IS_AUDIO(frame->media)))
++ if(video ? (frame->stream_id==stream+1U&&frame->media==XT_RTC_JPEG) :
++            (frame->stream_id==stream&&xt_rtc_is_audio(frame->media)))
+   tirtc_network_note_call_rx(s_context.route_generation,s_context.sim_id);
+ }
+-static void audio_received(tirtc_conn_t conn,const TIRTCFRAMEINFO*frame,void*data)
++static void audio_received(xt_rtc_link_t conn,const xt_rtc_frame_t*frame,void*data)
+ {
+  uint32_t generation=0;demo_tirtc_owner_e owner=DEMO_TIRTC_OWNER_NONE;
+@@ -284,5 +285,5 @@
+  if(generation)calls_audio_receive(owner,generation,frame,data);
+ }
+-static void video_received(tirtc_conn_t conn,const TIRTCFRAMEINFO*frame,void*data)
++static void video_received(xt_rtc_link_t conn,const xt_rtc_frame_t*frame,void*data)
+ {
+  uint32_t generation=0;
+@@ -317,5 +318,5 @@
+ #endif
+ static bool is_command(uint32_t word,uint16_t command){return word==command||(word&0xffffU)==command||(word&0x7fffU)==command;}
+-static void command_received(tirtc_conn_t conn,uint32_t word,const void*data,uint32_t length)
++static void command_received(xt_rtc_link_t conn,uint32_t word,const void*data,uint32_t length)
+ {
+  liot_rtos_enter_critical();
+@@ -332,10 +333,10 @@
+ /* The reverse RTC connection can subscribe before dial HTTP returns its room.
+  * Audio and video delivery still require C_ACTIVE and the matching handle. */
+-static bool can_subscribe_locked(tirtc_conn_t conn)
++static bool can_subscribe_locked(xt_rtc_link_t conn)
+ {
+  return callback_current(conn)&&(s_phase==C_ACTIVE||s_phase==C_CONFIRM||s_phase==C_CONNECT||
+         (s_phase==C_DIAL&&!s_ui.wechat&&!s_ui.incoming&&!s_stop_requested));
+ }
+-static int subscribe_audio(tirtc_conn_t conn,uint8_t stream)
++static int subscribe_audio(xt_rtc_link_t conn,uint8_t stream)
+ {
+  bool ok;
+@@ -348,5 +349,5 @@
+  return ok?0:-1;
+ }
+-static int subscribe_video(tirtc_conn_t conn,uint8_t stream)
++static int subscribe_video(xt_rtc_link_t conn,uint8_t stream)
+ {bool ok;liot_rtos_enter_critical();ok=can_subscribe_locked(conn)&&s_ui.type==TIRTC_CALL_VIDEO&&stream==(s_ui.wechat?1U:11U);liot_rtos_exit_critical();return ok?0:-1;}
+ static const demo_tirtc_listener_t s_listener={.on_conn_accepted=accepted,.on_conn_error=connection_error,.on_disconnected=disconnected,
+@@ -685,5 +686,5 @@
+ static void process_confirmation(void)
+ {
+- char text[sizeof(s_confirm)];bool pending;uint32_t length;tirtc_conn_t connection;
++ char text[sizeof(s_confirm)];bool pending;uint32_t length;xt_rtc_link_t connection;
+  bool dev_caller=!s_ui.wechat&&!s_ui.incoming;
+  /* Consume an early room confirmation only after successful dial HTTP. */
 @@ -833,14 +834,34 @@
    if(!result){s_owned=true;s_callbacks=true;if(s_ui.incoming)set_phase(C_RING);else request_dial();}
    else if((uint32_t)(tick()-s_phase_at)>=12000U)begin_close(result,false);
@@ -765,3 +2053,678 @@
 +include $(TOP)/$(XT_ROOT)/openkit.mk
  CUSTOM_COBJS := $(addprefix $(BUILDDIR)/,$(CUSTOM_COBJSTEMP))
  PP_FILES += $(CUSTOM_COBJS:.o=.pp)
+--- a/ai/tirtc_ai.c
++++ b/ai/tirtc_ai.c
+@@ -74,5 +74,5 @@
+ static uint32_t s_requested_credential_epoch, s_credential_epoch;
+ static int s_whip_error, s_lost_error, s_finish_error;
+-static tirtc_conn_t s_connection;
++static xt_rtc_link_t s_connection;
+ static ai_phase_t s_phase;
+ static bool s_runtime_owned, s_audio_owned, s_audio_started, s_restart_requested;
+@@ -274,9 +274,9 @@
+     liot_rtos_enter_critical(); memset(s_commands,0,sizeof(s_commands)); liot_rtos_exit_critical();
+ }
+-static bool callback_current(tirtc_conn_t conn)
++static bool callback_current(xt_rtc_link_t conn)
+ {
+     return s_callbacks && s_want && s_request == s_running && conn && conn == s_connection;
+ }
+-static void connected(int error, tirtc_conn_t conn, void *arg)
++static void connected(int error, xt_rtc_link_t conn, void *arg)
+ {
+     liot_rtos_enter_critical();
+@@ -291,5 +291,5 @@
+     signal_worker();
+ }
+-static void connection_error(tirtc_conn_t conn, int error)
++static void connection_error(xt_rtc_link_t conn, int error)
+ {
+     liot_rtos_enter_critical();
+@@ -299,5 +299,5 @@
+         /* A disconnect often follows an error callback. It must not turn an
+          * already observed transport failure into a successful remote ending. */
+-        if (!s_lost || s_lost_error==TIRTC_E_CONN_REMOTECLOSE || error!=TIRTC_E_CONN_REMOTECLOSE)
++        if (!s_lost || s_lost_error==XT_RTC_REMOTE_CLOSE || error!=XT_RTC_REMOTE_CLOSE)
+ #endif
+             s_lost_error = error ? error : AI_ERR_LOST;
+@@ -306,12 +306,12 @@
+     liot_rtos_exit_critical(); signal_worker();
+ }
+-static void disconnected(tirtc_conn_t conn) {
+-#if DEMO_AI_AUDIO_AEC_ENABLE
+-    connection_error(conn, TIRTC_E_CONN_REMOTECLOSE);
++static void disconnected(xt_rtc_link_t conn) {
++#if DEMO_AI_AUDIO_AEC_ENABLE
++    connection_error(conn, XT_RTC_REMOTE_CLOSE);
+ #else
+     connection_error(conn, 0);
+ #endif
+ }
+-static void audio_received(tirtc_conn_t conn, const TIRTCFRAMEINFO *frame, void *data)
++static void audio_received(xt_rtc_link_t conn, const xt_rtc_frame_t *frame, void *data)
+ {
+     uint32_t write, first, tail; int samples;
+@@ -324,5 +324,5 @@
+      * successful negotiation, and finish() discards failed/cancelled attempts. */
+     if (!callback_current(conn) || (s_phase!=AI_NEGOTIATE && s_phase!=AI_ACTIVE)) { liot_rtos_exit_critical(); return; }
+-    if (frame->stream_id!=1U || frame->media!=TIRTC_AUDIO_OPUS || frame->flags!=TIRTC_AUDIOSAMPLE_16K16B1C ||
++    if (frame->stream_id!=1U || frame->media!=XT_RTC_OPUS || frame->flags!=XT_RTC_MONO_16K ||
+         samples<=0 || samples>DEMO_AI_OPUS_MAX_DECODE_SAMPLES || (samples&1)) {
+         s_rx_drops++; s_rx_bad_frames++; liot_rtos_exit_critical(); return;
+@@ -361,5 +361,5 @@
+ }
+ static bool ai_command(uint32_t word) { return ((word >> 1) & 0x7fffU) == AI_CMD || (word & 0xfffeU) == AI_CMD; }
+-static void command_received(tirtc_conn_t conn, uint32_t word, const void *data, uint32_t length)
++static void command_received(xt_rtc_link_t conn, uint32_t word, const void *data, uint32_t length)
+ {
+     unsigned i;
+@@ -375,5 +375,5 @@
+     liot_rtos_exit_critical(); signal_worker();
+ }
+-static int subscribed(tirtc_conn_t conn, uint8_t stream)
++static int subscribed(xt_rtc_link_t conn, uint8_t stream)
+ {
+     bool ok; liot_rtos_enter_critical(); ok = callback_current(conn) && (s_phase == AI_NEGOTIATE || s_phase == AI_ACTIVE) && stream == 1; liot_rtos_exit_critical(); return ok ? 0 : -1;
+@@ -1213,9 +1213,9 @@
+     }
+     {
+-        TIRTCFRAMEINFO frame; size_t used=0U;
++        xt_rtc_frame_t frame; size_t used=0U;
+         int encoded=demo_ai_opus_encode_20ms(s_record,s_uplink_opus,sizeof(s_uplink_opus));
+         if(encoded<=0 || encoded>DEMO_AI_OPUS_MAX_PACKET) { finish(AI_ERR_AUDIO); return; }
+         memset(&frame,0,sizeof(frame));
+-        frame.stream_id=1; frame.media=TIRTC_AUDIO_OPUS; frame.flags=TIRTC_AUDIOSAMPLE_16K16B1C;
++        frame.stream_id=1; frame.media=XT_RTC_OPUS; frame.flags=XT_RTC_MONO_16K;
+ #if DEMO_AI_AUDIO_AEC_ENABLE
+         /* Fresh AEC capture can skip callbacks while the worker is busy. Use
+@@ -1429,5 +1429,5 @@
+     }
+     result=foreground ? demo_tirtc_session_claim(DEMO_TIRTC_OWNER_AI,&s_generation) : demo_tirtc_ai_standby_claim(&s_generation);
+-    if(result == TIRTC_E_BUSY) return; /* Preserve a user's click while another owner drains. */
++    if(result == XT_RTC_BUSY) return; /* Preserve a user's click while another owner drains. */
+     if(result) { s_resume_after_cleanup=s_standby && foreground; finish(result); return; }
+     s_runtime_owned=true;
+@@ -1619,5 +1619,5 @@
+     else if(lost
+ #if DEMO_AI_AUDIO_AEC_ENABLE
+-        && !(s_phase==AI_ACTIVE && error==TIRTC_E_CONN_REMOTECLOSE)
++        && !(s_phase==AI_ACTIVE && error==XT_RTC_REMOTE_CLOSE)
+ #endif
+         ) finish(error);
+--- a/calls/calls_audio.c
++++ b/calls/calls_audio.c
+@@ -178,5 +178,5 @@
+     uint32_t generation;
+     uint32_t revision;
+-    TIRTCFRAMEINFO frame;
++    xt_rtc_frame_t frame;
+ #if TIRTC_DEV_OPUS_ENABLE
+     uint32_t enqueue_ms;
+@@ -376,5 +376,5 @@
+ {
+     if(!audio_qos_current_locked(owner,generation))return;
+-    if(result==TIRTC_E_BUSY){
++    if(result==XT_RTC_BUSY){
+         audio_qos_hold_locked(stamp);
+         AUDIO_MEDIA_ONLY(++s_audio_qos_counts.sdk_busy;);
+@@ -459,5 +459,5 @@
+     if(duration>s_dev_diagnostic.tx_max_ms)s_dev_diagnostic.tx_max_ms=duration;
+     if(result>0)s_dev_diagnostic.tx_ok++;
+-    else if(result==TIRTC_E_BUSY)s_dev_diagnostic.tx_busy++;
++    else if(result==XT_RTC_BUSY)s_dev_diagnostic.tx_busy++;
+     else s_dev_diagnostic.tx_error++;
+ }
+@@ -501,5 +501,5 @@
+ }
+
+-static void dev_receive(uint32_t generation,const TIRTCFRAMEINFO *frame,const void *data)
++static void dev_receive(uint32_t generation,const xt_rtc_frame_t *frame,const void *data)
+ {
+     int samples=0;uint32_t i,epoch,revision,arrival=now();int slot=-1;
+@@ -508,9 +508,9 @@
+     /* Inspect packet framing only; no codec state, allocation or HAL work. */
+     if(frame&&data&&frame->stream_id==10U&&frame->length&&frame->length<=CALLS_DEV_OPUS_MAX_PACKET){
+-        if(frame->media==TIRTC_AUDIO_OPUS&&frame->flags==TIRTC_AUDIOSAMPLE_16K16B1C)
++        if(frame->media==XT_RTC_OPUS&&frame->flags==XT_RTC_MONO_16K)
+             samples=calls_dev_opus_packet_samples(data,(int)frame->length);
+-        else if(frame->media==TIRTC_AUDIO_ALAW&&frame->length<=DEV_ALAW_MAX_BYTES&&
+-                (frame->flags==TIRTC_AUDIOSAMPLE_8K16B1C||frame->flags==TIRTC_AUDIOSAMPLE_16K16B1C))
+-            samples=(int)frame->length*(frame->flags==TIRTC_AUDIOSAMPLE_8K16B1C?2:1);
++        else if(frame->media==XT_RTC_ALAW&&frame->length<=DEV_ALAW_MAX_BYTES&&
++                (frame->flags==XT_RTC_MONO_8K||frame->flags==XT_RTC_MONO_16K))
++            samples=(int)frame->length*(frame->flags==XT_RTC_MONO_8K?2:1);
+     }
+     liot_rtos_enter_critical();
+@@ -528,5 +528,5 @@
+     }
+ #if DEV_RX_VIDEO_BURST_SLOTS
+-    if(s_device_video_audio && frame->media==TIRTC_AUDIO_ALAW && samples<=DEMO_AI_AUDIO_FRAME_SAMPLES)
++    if(s_device_video_audio && frame->media==XT_RTC_ALAW && samples<=DEMO_AI_AUDIO_FRAME_SAMPLES)
+         slots=DEV_RX_SLOTS;
+ #endif
+@@ -584,9 +584,9 @@
+     if(!s_dev_pending_samples){
+         payload=dev_rx_payload((uint32_t)slot);
+-        if(packet->media==TIRTC_AUDIO_OPUS){
++        if(packet->media==XT_RTC_OPUS){
+             result=calls_dev_opus_decode(&s_dev_opus,payload,packet->length,
+                                          s_dev_pcm,CALLS_DEV_OPUS_MAX_DECODE_SAMPLES);
+             if(result!=(int)samples)goto dropped;
+-        }else if(packet->flags==TIRTC_AUDIOSAMPLE_8K16B1C){
++        }else if(packet->flags==XT_RTC_MONO_8K){
+             for(i=0;i<packet->length;i++){
+                 int16_t value=demo_g711_alaw_decode_sample(payload[i]);
+@@ -833,5 +833,5 @@
+                 }
+             }
+-            else if(result==TIRTC_E_BUSY)++s_audio_media.tx_busy;
++            else if(result==XT_RTC_BUSY)++s_audio_media.tx_busy;
+             else ++s_audio_media.tx_fail;
+             if(duration>s_audio_media.tx_max_ms)s_audio_media.tx_max_ms=duration;
+@@ -845,5 +845,5 @@
+         ++s_sent; s_sent_bytes+=job->frame.length; s_tx_failing=false;
+         if(!s_first_tx_logged){s_first_tx_logged=true;first=true;}
+-    }else if(result==TIRTC_E_BUSY){
++    }else if(result==XT_RTC_BUSY){
+         s_tx_failing=false;
+     }else{
+@@ -869,6 +869,6 @@
+ {
+     return job->owner==DEMO_TIRTC_OWNER_WECHAT && job->generation!=0U &&
+-           job->frame.stream_id==0U && job->frame.media==TIRTC_AUDIO_ALAW &&
+-           job->frame.flags==TIRTC_AUDIOSAMPLE_8K16B1C &&
++           job->frame.stream_id==0U && job->frame.media==XT_RTC_ALAW &&
++           job->frame.flags==XT_RTC_MONO_8K &&
+            job->frame.length==CALL_NETWORK_SAMPLES_8K;
+ }
+@@ -988,5 +988,5 @@
+                 int bytes;
+                 memset(&job,0,sizeof(job));job.owner=owner;job.generation=generation;job.revision=revision;
+-                job.frame.media=TIRTC_AUDIO_OPUS;
++                job.frame.media=XT_RTC_OPUS;
+ #if TIRTC_F9_DEV_VIDEO_AUDIO
+                 if(s_device_video_audio && tirtc_dev_call_alaw16_tx(generation)){
+@@ -994,5 +994,5 @@
+                         job.payload[i]=demo_g711_alaw_encode_sample(s_capture[i]);
+                     bytes=CALLS_DEV_OPUS_FRAME_SAMPLES;
+-                    job.frame.media=TIRTC_AUDIO_ALAW;
++                    job.frame.media=XT_RTC_ALAW;
+                 }else
+ #endif
+@@ -1005,5 +1005,5 @@
+                 }
+                 job.frame.stream_id=10U;
+-                job.frame.flags=TIRTC_AUDIOSAMPLE_16K16B1C;job.frame.ts=timestamp;job.frame.length=(uint32_t)bytes;
++                job.frame.flags=XT_RTC_MONO_16K;job.frame.ts=timestamp;job.frame.length=(uint32_t)bytes;
+                 job.enqueue_ms=now();
+             }else {
+@@ -1018,6 +1018,6 @@
+             memset(&job,0,sizeof(job));job.owner=owner;job.generation=generation;job.revision=revision;
+             memcpy(job.payload,s_capture_alaw,sizeof(s_capture_alaw));
+-            job.frame.stream_id=owner==DEMO_TIRTC_OWNER_WECHAT?0U:10U;job.frame.media=TIRTC_AUDIO_ALAW;
+-            job.frame.flags=TIRTC_AUDIOSAMPLE_8K16B1C;job.frame.ts=timestamp;job.frame.length=CALL_NETWORK_SAMPLES_8K;
++            job.frame.stream_id=owner==DEMO_TIRTC_OWNER_WECHAT?0U:10U;job.frame.media=XT_RTC_ALAW;
++            job.frame.flags=XT_RTC_MONO_8K;job.frame.ts=timestamp;job.frame.length=CALL_NETWORK_SAMPLES_8K;
+ #if TIRTC_DEV_OPUS_ENABLE
+             }
+@@ -1244,5 +1244,5 @@
+     return 0;
+ }
+-void calls_audio_receive(demo_tirtc_owner_e owner,uint32_t generation,const TIRTCFRAMEINFO *frame,const void *data)
++void calls_audio_receive(demo_tirtc_owner_e owner,uint32_t generation,const xt_rtc_frame_t *frame,const void *data)
+ {
+     uint32_t write,first,tail;uint8_t rate;bool new_segment;
+@@ -1260,6 +1260,6 @@
+         return;
+     }
+-    rate=frame->flags==TIRTC_AUDIOSAMPLE_8K16B1C?8:
+-         frame->flags==TIRTC_AUDIOSAMPLE_16K16B1C?16:0;
++    rate=frame->flags==XT_RTC_MONO_8K?8:
++         frame->flags==XT_RTC_MONO_16K?16:0;
+     liot_rtos_enter_critical();
+     if(!audio_session_locked(owner,generation)||!s_running){liot_rtos_exit_critical();return;}
+@@ -1269,5 +1269,5 @@
+         liot_rtos_exit_critical();return;
+     }
+-    if(frame->media!=TIRTC_AUDIO_ALAW||!rate||
++    if(frame->media!=XT_RTC_ALAW||!rate||
+        (owner==DEMO_TIRTC_OWNER_LIVE ? (frame->stream_id!=10U&&frame->stream_id!=14U) :
+         (rate!=8U||frame->stream_id!=(owner==DEMO_TIRTC_OWNER_WECHAT?0U:10U)))){
+--- a/calls/calls_audio.h
++++ b/calls/calls_audio.h
+@@ -37,5 +37,5 @@
+  * happens in step() and always feeds the shared 16 kHz local PCM device. */
+ void calls_audio_receive(demo_tirtc_owner_e owner, uint32_t generation,
+-                         const TIRTCFRAMEINFO *frame, const void *data);
++                         const xt_rtc_frame_t *frame, const void *data);
+ /* Called by control/playback owner every 5 ms during a call. */
+ int calls_audio_step(demo_tirtc_owner_e owner, uint32_t generation);
+--- a/calls/device_audio_capability.inc
++++ b/calls/device_audio_capability.inc
+@@ -4,4 +4,5 @@
+  * is acknowledged on the same live connection. Legacy peers ignore it.
+  */
++#include "terminal_command.h"
+ #define DEV_AUDIO_CAP_ID 0x6a32U
+ #define DEV_AUDIO_CAP_WINDOW_MS 4000U
+@@ -12,5 +13,5 @@
+     uint32_t generation, session, began, last_request, word, nonce;
+     uint32_t reply_word, reply_nonce, last_reply;
+-    tirtc_conn_t connection;
++    xt_rtc_link_t connection;
+     unsigned attempts, replies, accepted;
+     bool awaiting, ack, enabled, reply_pending;
+@@ -48,12 +49,12 @@
+         s_dev_audio_cap.nonce=nonce;s_dev_audio_cap.began=tick();
+         unsigned sn=(nonce^s_generation^s_session)&0xffffU;
+-        s_dev_audio_cap.word=MAKE_CMDW(DEV_AUDIO_CAP_ID,sn?sn:1U);
++        s_dev_audio_cap.word=xt_rtc_command_word(DEV_AUDIO_CAP_ID,sn?sn:1U);
+     }
+     liot_rtos_exit_critical();
+ }
+ /* Called under the command callback's existing critical section. */
+-static void dev_audio_cap_received(tirtc_conn_t conn,uint32_t word,const void *data,uint32_t length)
++static void dev_audio_cap_received(xt_rtc_link_t conn,uint32_t word,const void *data,uint32_t length)
+ {
+-    if (GET_CMD(word)!=DEV_AUDIO_CAP_ID || !GET_SN(word) || !data || length!=12U ||
++    if (xt_rtc_command_id(word)!=DEV_AUDIO_CAP_ID || !xt_rtc_sequence(word) || !data || length!=12U ||
+         !dev_audio_cap_current(s_generation) || conn!=s_dev_audio_cap.connection) return;
+     const uint8_t *p=data;
+@@ -62,6 +63,6 @@
+     for (unsigned i=0;i<4U;++i) nonce|=((uint32_t)p[8U+i])<<(8U*i);
+     if (!nonce) return;
+-    if (word&RESPONSE_BIT) {
+-        if (word==(s_dev_audio_cap.word|RESPONSE_BIT) && nonce==s_dev_audio_cap.nonce &&
++    if (word&XT_RTC_RESPONSE_BIT) {
++        if (word==(s_dev_audio_cap.word|XT_RTC_RESPONSE_BIT) && nonce==s_dev_audio_cap.nonce &&
+             (s_dev_audio_cap.awaiting || s_dev_audio_cap.accepted) && tick()-s_dev_audio_cap.began<DEV_AUDIO_CAP_WINDOW_MS) {
+             s_dev_audio_cap.ack=true;
+@@ -69,5 +70,5 @@
+         }
+     } else {
+-        s_dev_audio_cap.reply_word=word|RESPONSE_BIT;
++        s_dev_audio_cap.reply_word=word|XT_RTC_RESPONSE_BIT;
+         s_dev_audio_cap.reply_nonce=nonce;
+         s_dev_audio_cap.reply_pending=true;
+--- a/group/tirtc_group.c
++++ b/group/tirtc_group.c
+@@ -184,5 +184,5 @@
+ static demo_ai_audio_lease_t s_audio = DEMO_AI_AUDIO_LEASE_INIT;
+ /* Opaque handles are compared for callback correlation only, never called. */
+-static tirtc_conn_t s_wire_connection;
++static xt_rtc_link_t s_wire_connection;
+ static bool s_connect_pending;
+ static bool s_connect_event;
+@@ -266,11 +266,11 @@
+ /* Called before the original acceptance checks, so oversized/wrong-format
+  * packets from this connection are visible without changing admission. */
+-static void room_audio_diag_receive(tirtc_conn_t connection,const TIRTCFRAMEINFO *frame) {
++static void room_audio_diag_receive(xt_rtc_link_t connection,const xt_rtc_frame_t *frame) {
+     uint32_t now, gap;
+     liot_rtos_enter_critical();
+     if (s_audio_diag.active && connection == s_wire_connection) {
+         room_audio_diag_window_t *w=&s_audio_diag.window;
+-        bool bad_format=frame->stream_id != ROOM_STREAM || frame->media != TIRTC_AUDIO_ALAW ||
+-            frame->flags != TIRTC_AUDIOSAMPLE_8K16B1C;
++        bool bad_format=frame->stream_id != ROOM_STREAM || frame->media != XT_RTC_ALAW ||
++            frame->flags != XT_RTC_MONO_8K;
+         /* Sample inside this lock: concurrent callbacks must not commit an
+          * older sampled time after a newer one and inflate the unsigned gap. */
+@@ -500,5 +500,5 @@
+ }
+
+-static void room_connect_result(int error, tirtc_conn_t connection, void *user) {
++static void room_connect_result(int error, xt_rtc_link_t connection, void *user) {
+     liot_rtos_enter_critical();
+     if (user == &s_connect_context && s_connect_context.epoch == s_epoch) {
+@@ -512,8 +512,8 @@
+     room_wake();
+ }
+-static void room_connection_error(tirtc_conn_t connection, int error) {
++static void room_connection_error(xt_rtc_link_t connection, int error) {
+     liot_rtos_enter_critical();
+     if (!s_media_idle && (connection == s_wire_connection || s_connect_pending)) {
+-        s_callback_error = error != 0 ? error : TIRTC_E_CONN_REMOTECLOSE;
++        s_callback_error = error != 0 ? error : XT_RTC_REMOTE_CLOSE;
+         s_callback_epoch = s_epoch;
+         s_mic_gate = false;
+@@ -523,8 +523,8 @@
+     room_wake();
+ }
+-static void room_disconnected(tirtc_conn_t connection) {
+-    room_connection_error(connection, TIRTC_E_CONN_REMOTECLOSE);
+-}
+-static int room_subscribe(tirtc_conn_t connection, uint8_t stream) {
++static void room_disconnected(xt_rtc_link_t connection) {
++    room_connection_error(connection, XT_RTC_REMOTE_CLOSE);
++}
++static int room_subscribe(xt_rtc_link_t connection, uint8_t stream) {
+     bool accept;
+     liot_rtos_enter_critical();
+@@ -532,8 +532,8 @@
+              connection == s_wire_connection;
+     liot_rtos_exit_critical();
+-    return accept ? 0 : TIRTC_E_INVALID_HANDLE;
+-}
+-static void room_on_audio(tirtc_conn_t connection,
+-                          const TIRTCFRAMEINFO *frame, void *data) {
++    return accept ? 0 : XT_RTC_INVALID_HANDLE;
++}
++static void room_on_audio(xt_rtc_link_t connection,
++                          const xt_rtc_frame_t *frame, void *data) {
+     unsigned int slot;
+     uint32_t epoch;
+@@ -541,5 +541,5 @@
+         ROOM_AUDIO_DIAG(room_audio_diag_receive(connection,frame););
+     if (frame == NULL || data == NULL || frame->stream_id != ROOM_STREAM ||
+-        frame->media != TIRTC_AUDIO_ALAW || frame->flags != TIRTC_AUDIOSAMPLE_8K16B1C ||
++        frame->media != XT_RTC_ALAW || frame->flags != XT_RTC_MONO_8K ||
+         frame->length == 0U || frame->length > ROOM_RX_MAX) return;
+     liot_rtos_enter_critical();
+@@ -582,5 +582,5 @@
+     room_wake();
+ }
+-static void room_on_command(tirtc_conn_t connection, uint32_t command,
++static void room_on_command(xt_rtc_link_t connection, uint32_t command,
+                             const void *data, uint32_t length) {
+     unsigned int slot;
+@@ -708,5 +708,5 @@
+                demo_binding_service_context_current(&s_http_job.context);
+         liot_rtos_exit_critical();
+-        if (!submit) { s_http_result.code=TIRTC_E_BUSY; return; }
++        if (!submit) { s_http_result.code=XT_RTC_BUSY; return; }
+     }
+     if (s_http_job.kind == ROOM_JOB_CONNECT) {
+@@ -720,5 +720,5 @@
+         ret=submit ? demo_tirtc_whip_connect(DEMO_TIRTC_OWNER_GROUP_ROOM,
+               s_generation,s_http_job.peer,s_http_job.token,
+-              room_connect_result,&s_connect_context) : TIRTC_E_BUSY;
++              room_connect_result,&s_connect_context) : XT_RTC_BUSY;
+         liot_rtos_enter_critical();
+         s_sdk_submit_busy=false;
+@@ -1170,5 +1170,5 @@
+     size_t used;
+     int ret;
+-    TIRTCFRAMEINFO frame;
++    xt_rtc_frame_t frame;
+     room_playback_tick();
+     if (s_stopping) return;
+@@ -1215,8 +1215,8 @@
+     }
+     ret=demo_tirtc_get_send_buffer_used(DEMO_TIRTC_OWNER_GROUP_ROOM,s_generation,&used);
+-    if(ret==0 && used>ROOM_SEND_HIGH_WATER)ret=TIRTC_E_BUSY;
++    if(ret==0 && used>ROOM_SEND_HIGH_WATER)ret=XT_RTC_BUSY;
+     else if(ret==0) {
+-        memset(&frame,0,sizeof(frame));frame.stream_id=ROOM_STREAM;frame.media=TIRTC_AUDIO_ALAW;
+-        frame.flags=TIRTC_AUDIOSAMPLE_8K16B1C;frame.length=sizeof(s_alaw);frame.ts=s_tx_stamp;
++        memset(&frame,0,sizeof(frame));frame.stream_id=ROOM_STREAM;frame.media=XT_RTC_ALAW;
++        frame.flags=XT_RTC_MONO_8K;frame.length=sizeof(s_alaw);frame.ts=s_tx_stamp;
+         liot_rtos_enter_critical();on=s_mic_gate&&s_accept_audio&&epoch==s_epoch&&revision==s_ptt_revision;
+         liot_rtos_exit_critical();
+@@ -1225,5 +1225,5 @@
+     }
+     s_tx_stamp+=20U;
+-    if(ret==TIRTC_E_BUSY || ret==0) {
++    if(ret==XT_RTC_BUSY || ret==0) {
+         liot_rtos_enter_critical();++s_snapshot.tx_dropped;liot_rtos_exit_critical();
+     } else if(ret<0)room_fail(ret);
+@@ -1404,5 +1404,5 @@
+     s_token_requested=true; s_waiting_token=true;
+     room_state(DEMO_GROUP_SYNCING,0);
+-    if (!room_schedule(ROOM_JOB_TOKEN,NULL)) room_fail(TIRTC_E_BUSY);
++    if (!room_schedule(ROOM_JOB_TOKEN,NULL)) room_fail(XT_RTC_BUSY);
+     return true;
+ }
+@@ -1540,5 +1540,5 @@
+              * session is safer than renewing an uncertain media session. */
+             liot_trace("[ROOM] command queue overflow; reconnecting\r\n");
+-            room_fail(TIRTC_E_BUSY); return 0U;
++            room_fail(XT_RTC_BUSY); return 0U;
+         }
+         if (event && !s_media_idle) {
+@@ -1561,5 +1561,5 @@
+         if (!s_media_idle) {
+             if (s_lease_deadline != 0U && room_due(s_lease_deadline)) { room_fail(ROOM_ERR_LEASE); return 0U; }
+-            if (!s_joined && !s_waiting_token && room_due(s_deadline)) { room_fail(TIRTC_E_TIMEOUTED); return 0U; }
++            if (!s_joined && !s_waiting_token && room_due(s_deadline)) { room_fail(XT_RTC_TIMEOUT); return 0U; }
+             if (s_joined) {
+                 liot_rtos_enter_critical();
+@@ -1613,5 +1613,5 @@
+             } else if (!s_assignment.desired) room_state(DEMO_GROUP_NO_ROOM,s_assignment.closed ? 40400 : 0);
+             else if (!room_start_session()) {
+-                if (room_due(s_deadline)) { s_manual_error=true; room_state(DEMO_GROUP_ERROR,TIRTC_E_BUSY); }
++                if (room_due(s_deadline)) { s_manual_error=true; room_state(DEMO_GROUP_ERROR,XT_RTC_BUSY); }
+                 else room_state(DEMO_GROUP_WAIT_RESOURCE,0);
+             }
+--- a/remote/tirtc_remote.c
++++ b/remote/tirtc_remote.c
+@@ -34,5 +34,5 @@
+ static bool s_creating, s_available, s_adopting, s_owned;
+ static remote_phase_t s_phase;
+-static tirtc_conn_t s_connection;
++static xt_rtc_link_t s_connection;
+ static uint32_t s_generation, s_started, s_close_at, s_last_publish, s_rx_at, s_idle_at;
+ static bool s_stop, s_remote_end, s_audio_started, s_video_started, s_disconnect_sent;
+@@ -48,5 +48,5 @@
+ static bool page_allowed(tirtc_ui_page_t page)
+ { return page==TIRTC_PAGE_HOME || page==TIRTC_PAGE_CLOCK; }
+-static bool matches(tirtc_conn_t connection)
++static bool matches(xt_rtc_link_t connection)
+ {
+     /* Called under the same short critical section as stop/adoption. The
+@@ -112,5 +112,5 @@
+     }
+ }
+-static int accepted(tirtc_conn_t connection)
++static int accepted(xt_rtc_link_t connection)
+ {
+     demo_binding_service_context_t context;
+@@ -157,5 +157,5 @@
+     return result;
+ }
+-static void connection_error(tirtc_conn_t connection,int error)
++static void connection_error(xt_rtc_link_t connection,int error)
+ {
+     liot_rtos_enter_critical();
+@@ -163,5 +163,5 @@
+         /* H5 can close through the SDK's error callback. A close request
+          * must leave any previously latched fault intact. */
+-        if (error!=TIRTC_E_CONN_REMOTECLOSE && !s_error)
++        if (error!=XT_RTC_REMOTE_CLOSE && !s_error)
+             s_error=error ? error : REMOTE_ERROR;
+         s_remote_end=true; s_stop=true;
+@@ -170,5 +170,5 @@
+     liot_rtos_exit_critical();
+ }
+-static void disconnected(tirtc_conn_t connection)
++static void disconnected(xt_rtc_link_t connection)
+ {
+     liot_rtos_enter_critical();
+@@ -176,10 +176,10 @@
+     liot_rtos_exit_critical();
+ }
+-static void audio_received(tirtc_conn_t connection,const TIRTCFRAMEINFO *frame,void *data)
++static void audio_received(xt_rtc_link_t connection,const xt_rtc_frame_t *frame,void *data)
+ {
+     uint32_t generation=0;
+     if (!frame || !data || !frame->length || frame->length>640U ||
+-        frame->media!=TIRTC_AUDIO_ALAW || (frame->stream_id!=10U && frame->stream_id!=14U) ||
+-        (frame->flags!=TIRTC_AUDIOSAMPLE_8K16B1C && frame->flags!=TIRTC_AUDIOSAMPLE_16K16B1C)) return;
++        frame->media!=XT_RTC_ALAW || (frame->stream_id!=10U && frame->stream_id!=14U) ||
++        (frame->flags!=XT_RTC_MONO_8K && frame->flags!=XT_RTC_MONO_16K)) return;
+     liot_rtos_enter_critical();
+     if (matches(connection) && s_phase==R_ACTIVE && s_owned) {
+@@ -189,5 +189,5 @@
+     if (generation) calls_audio_receive(OWNER,generation,frame,data);
+ }
+-static int subscribe_audio(tirtc_conn_t connection,uint8_t stream)
++static int subscribe_audio(xt_rtc_link_t connection,uint8_t stream)
+ {
+     bool ok;
+@@ -197,5 +197,5 @@
+     return ok ? 0 : -1;
+ }
+-static void unsubscribe_audio(tirtc_conn_t connection,uint8_t stream)
++static void unsubscribe_audio(xt_rtc_link_t connection,uint8_t stream)
+ {
+     liot_rtos_enter_critical();
+@@ -207,5 +207,5 @@
+     liot_rtos_exit_critical();
+ }
+-static int subscribe_video(tirtc_conn_t connection,uint8_t stream)
++static int subscribe_video(xt_rtc_link_t connection,uint8_t stream)
+ {
+     bool ok;
+@@ -219,5 +219,5 @@
+     return ok ? 0 : -1;
+ }
+-static void unsubscribe_video(tirtc_conn_t connection,uint8_t stream)
++static void unsubscribe_video(xt_rtc_link_t connection,uint8_t stream)
+ {
+     liot_rtos_enter_critical();
+@@ -229,5 +229,5 @@
+     liot_rtos_exit_critical();
+ }
+-static void command_received(tirtc_conn_t connection,uint32_t word,const void *data,uint32_t length)
++static void command_received(xt_rtc_link_t connection,uint32_t word,const void *data,uint32_t length)
+ {
+     uint16_t command=(uint16_t)(word & 0x7fffU);
+@@ -276,5 +276,5 @@
+     if (!s_disconnect_sent) {
+         result=demo_tirtc_disconnect(OWNER,s_generation);
+-        if (!result || result==TIRTC_E_INVALID_HANDLE) s_disconnect_sent=true;
++        if (!result || result==XT_RTC_INVALID_HANDLE) s_disconnect_sent=true;
+     }
+     if (s_video_started) {
+--- a/runtime/tirtc_runtime.h
++++ b/runtime/tirtc_runtime.h
+@@ -18,5 +18,5 @@
+ #include <stdint.h>
+
+-#include "tirtc/tiRTC.h"
++#include "terminal_transport.h"
+ #include "../platform/device_binding.h"
+
+@@ -35,20 +35,20 @@
+      * calling uses it while the caller waits for the callee to connect back;
+      * return 0 to claim, non-zero to let the next router inspect it. */
+-    int (*on_conn_accepted)(tirtc_conn_t hconn);
+-    void (*on_conn_error)(tirtc_conn_t hconn, int error);
+-    void (*on_disconnected)(tirtc_conn_t hconn);
+-    void (*on_audio)(tirtc_conn_t hconn,
+-                     const TIRTCFRAMEINFO *frame,
++    int (*on_conn_accepted)(xt_rtc_link_t hconn);
++    void (*on_conn_error)(xt_rtc_link_t hconn, int error);
++    void (*on_disconnected)(xt_rtc_link_t hconn);
++    void (*on_audio)(xt_rtc_link_t hconn,
++                     const xt_rtc_frame_t *frame,
+                      void *data);
+-    void (*on_command)(tirtc_conn_t hconn, uint32_t cmdw,
++    void (*on_command)(xt_rtc_link_t hconn, uint32_t cmdw,
+                        const void *data, uint32_t length);
+-    int (*on_subscribe_audio)(tirtc_conn_t hconn, uint8_t stream_id);
+-    void (*on_unsubscribe_audio)(tirtc_conn_t hconn, uint8_t stream_id);
++    int (*on_subscribe_audio)(xt_rtc_link_t hconn, uint8_t stream_id);
++    void (*on_unsubscribe_audio)(xt_rtc_link_t hconn, uint8_t stream_id);
+     /* Borrowed SDK data is valid only until this callback returns. Copy into
+      * a bounded worker mailbox; do not decode or draw in the SDK callback. */
+-    void (*on_video)(tirtc_conn_t hconn,
+-                     const TIRTCFRAMEINFO *frame, void *data);
+-    int (*on_subscribe_video)(tirtc_conn_t hconn, uint8_t stream_id);
+-    void (*on_unsubscribe_video)(tirtc_conn_t hconn, uint8_t stream_id);
++    void (*on_video)(xt_rtc_link_t hconn,
++                     const xt_rtc_frame_t *frame, void *data);
++    int (*on_subscribe_video)(xt_rtc_link_t hconn, uint8_t stream_id);
++    void (*on_unsubscribe_video)(xt_rtc_link_t hconn, uint8_t stream_id);
+ } demo_tirtc_listener_t;
+
+@@ -113,18 +113,18 @@
+ typedef struct
+ {
+-    int (*on_conn_accepted)(tirtc_conn_t hconn);
+-    void (*on_conn_error)(tirtc_conn_t hconn, int error);
+-    void (*on_disconnected)(tirtc_conn_t hconn);
+-    void (*on_audio)(tirtc_conn_t hconn,
+-                     const TIRTCFRAMEINFO *frame,
++    int (*on_conn_accepted)(xt_rtc_link_t hconn);
++    void (*on_conn_error)(xt_rtc_link_t hconn, int error);
++    void (*on_disconnected)(xt_rtc_link_t hconn);
++    void (*on_audio)(xt_rtc_link_t hconn,
++                     const xt_rtc_frame_t *frame,
+                      void *data);
+-    void (*on_command)(tirtc_conn_t hconn, uint32_t cmdw,
++    void (*on_command)(xt_rtc_link_t hconn, uint32_t cmdw,
+                        const void *data, uint32_t length);
+-    int (*on_subscribe_video)(tirtc_conn_t hconn, uint8_t stream_id);
+-    void (*on_unsubscribe_video)(tirtc_conn_t hconn, uint8_t stream_id);
+-    int (*on_subscribe_audio)(tirtc_conn_t hconn, uint8_t stream_id);
+-    void (*on_unsubscribe_audio)(tirtc_conn_t hconn, uint8_t stream_id);
+-    void (*on_video)(tirtc_conn_t hconn,
+-                     const TIRTCFRAMEINFO *frame, void *data);
++    int (*on_subscribe_video)(xt_rtc_link_t hconn, uint8_t stream_id);
++    void (*on_unsubscribe_video)(xt_rtc_link_t hconn, uint8_t stream_id);
++    int (*on_subscribe_audio)(xt_rtc_link_t hconn, uint8_t stream_id);
++    void (*on_unsubscribe_audio)(xt_rtc_link_t hconn, uint8_t stream_id);
++    void (*on_video)(xt_rtc_link_t hconn,
++                     const xt_rtc_frame_t *frame, void *data);
+ } demo_tirtc_incoming_listener_t;
+
+@@ -151,5 +151,5 @@
+
+ /* Atomically acquire the sole media-session owner and a non-zero generation.
+- * Returns TIRTC_E_BUSY while another session, connect callback, handle user or
++ * Returns XT_RTC_BUSY while another session, connect callback, handle user or
+  * SDK-side disconnect is still live. */
+ int demo_tirtc_session_claim(demo_tirtc_owner_e owner,
+@@ -193,5 +193,5 @@
+  * generation and adopts the SDK-supplied handle. */
+ int demo_tirtc_adopt_incoming(demo_tirtc_owner_e owner,
+-                              tirtc_conn_t connection,
++                              xt_rtc_link_t connection,
+                               uint32_t *session_generation);
+
+@@ -202,5 +202,5 @@
+                        const char *remote_id,
+                        const char *token,
+-                       TIRTCCONNECTCALLBACK callback,
++                       xt_rtc_connected_t callback,
+                        void *user_data);
+ int demo_tirtc_whip_connect(demo_tirtc_owner_e owner,
+@@ -208,5 +208,5 @@
+                             const char *service_description,
+                             const char *token,
+-                            TIRTCCONNECTCALLBACK callback,
++                            xt_rtc_connected_t callback,
+                             void *user_data);
+
+@@ -221,5 +221,5 @@
+ int demo_tirtc_send_audio(demo_tirtc_owner_e owner,
+                           uint32_t session_generation,
+-                          const TIRTCFRAMEINFO *frame,
++                          const xt_rtc_frame_t *frame,
+                           const void *data);
+ int demo_tirtc_subscribe_audio(demo_tirtc_owner_e owner,
+@@ -231,5 +231,5 @@
+ int demo_tirtc_send_video(demo_tirtc_owner_e owner,
+                          uint32_t session_generation,
+-                         const TIRTCFRAMEINFO *frame, const void *data);
++                         const xt_rtc_frame_t *frame, const void *data);
+ int demo_tirtc_subscribe_video(demo_tirtc_owner_e owner,
+                               uint32_t session_generation, uint8_t stream_id);
+@@ -313,5 +313,5 @@
+  * A binding/route change before or during I/O returns a stale-route error. */
+ int demo_tirtc_service_request(const demo_binding_service_context_t *context,
+-    const char *path, const char *body, TIRTCSERVICEREQUESTCALLBACK callback,
++    const char *path, const char *body, xt_rtc_response_t callback,
+     void *user);
+ int demo_tirtc_wait_ready(uint32_t timeout_ms);
+--- a/video/tirtc_video.h
++++ b/video/tirtc_video.h
+@@ -25,5 +25,5 @@
+ bool tirtc_video_is_stopped(uint32_t generation);
+ int tirtc_video_set_enabled(uint32_t generation, bool enabled);
+-void tirtc_video_receive(uint32_t generation, const TIRTCFRAMEINFO *frame, const void *data);
++void tirtc_video_receive(uint32_t generation, const xt_rtc_frame_t *frame, const void *data);
+ void tirtc_video_get_snapshot(tirtc_video_snapshot_t *out);
+ #if TIRTC_CALL_MEDIA_DIAGNOSTICS

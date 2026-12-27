@@ -109,18 +109,18 @@ const char *xt_call_parse(const cJSON *root, bool video_capable, ai_call_request
         "callee","callee_device_id","peer","peer_id","nickname","query"};
     static const char *const media_keys[]={"call_type","media","mode","room_type"};
     static const char *const type_keys[]={"contact_type","target_type","contact_source","route","channel","source"};
-    static const char *const legacy_keys[]={"type"}, *const id_keys[]={"target_id"};
-    const cJSON *p,*d,*t,*m,*r,*old_type,*expected;
-    const char *version,*method,*act,*target,*media,*route,*old;
-    bool wx,legacy; size_t n,i;
+    static const char *const type_fields[]={"type"}, *const id_keys[]={"target_id"};
+    const cJSON *p,*d,*t,*m,*r,*type_field,*expected;
+    const char *version,*method,*act,*target,*media,*route,*type_text;
+    bool wx,is_call_intent; size_t n,i;
     memset(out,0,sizeof(*out));
     if (!cJSON_IsObject(root) || duplicate_keys(root)) return "invalid_params";
     if (!read_id(root,out)) return "invalid_params";
     p=cJSON_GetObjectItemCaseSensitive(root,"params"); d=payload(p); act=action(p,d);
     version=string(root,"jsonrpc"); method=string(root,"method");
-    legacy=equal(method,"call_intent") || equal(method,"ai_call_intent");
-    if (!legacy && !equal(method,"device_action")) return "invalid_params";
-    if (legacy && !cJSON_GetObjectItemCaseSensitive(p,"action") &&
+    is_call_intent=equal(method,"call_intent") || equal(method,"ai_call_intent");
+    if (!is_call_intent && !equal(method,"device_action")) return "invalid_params";
+    if (is_call_intent && !cJSON_GetObjectItemCaseSensitive(p,"action") &&
         !cJSON_GetObjectItemCaseSensitive(d,"action")) act="call_contact";
     if (!version || strcmp(version,"2.0") || !cJSON_IsObject(p) || !cJSON_IsObject(d) || !act) return "invalid_params";
     wx=equal(act,"call_wechat") || equal(act,"wechat_call") || equal(act,"call_wechat_contact") ||
@@ -129,11 +129,11 @@ const char *xt_call_parse(const cJSON *root, bool video_capable, ai_call_request
         !equal(act,"device_call") && !equal(act,"start_device_call") && !equal(act,"call")) return "unsupported";
     t=field(p,d,act,targets,sizeof(targets)/sizeof(targets[0]));
     m=field(p,d,act,media_keys,4); r=field(p,d,act,type_keys,6);
-    old_type=field(p,d,act,legacy_keys,1); old=cJSON_IsString(old_type)?old_type->valuestring:NULL;
-    if (old_type && !old) return "invalid_params";
-    /* A legacy client uses type for the contact route. Never let type=wechat override
+    type_field=field(p,d,act,type_fields,1); type_text=cJSON_IsString(type_field)?type_field->valuestring:NULL;
+    if (type_field && !type_text) return "invalid_params";
+    /* Some clients use type for the contact route. Never let type=wechat override
      * an explicit media=audio (or type=audio override media=video). */
-    if (!m && old_type && !scope(old)) m=old_type;
+    if (!m && type_field && !scope(type_text)) m=type_field;
     target=cJSON_IsString(t)?t->valuestring:NULL;
     media=cJSON_IsString(m)?m->valuestring:NULL; route=cJSON_IsString(r)?r->valuestring:NULL;
     if (!target || (m && !media) || (r && !route)) return "invalid_params";
@@ -142,7 +142,7 @@ const char *xt_call_parse(const cJSON *root, bool video_capable, ai_call_request
     if (media && *media && !out->video && !equal(media,"audio") && !equal(media,"voice") && !scope(media))
         return "unsupported_call_type";
     if ((!route || !*route) && scope(media)) route=media;
-    if ((!route || !*route) && scope(old)) route=old;
+    if ((!route || !*route) && scope(type_text)) route=type_text;
     out->scope=wx?XT_CONTACT_WECHAT:XT_CONTACT_ANY;
     if (route && *route) {
         out->scope=scope(route);

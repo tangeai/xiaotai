@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: MIT
 #include "xiaotai/app_start.h"
 #include "xiaotai/port/log.h"
-#include "xiaotai/terminal/terminal_assembly.h"
 #include "xiaotai/terminal/terminal.h"
-#include "xiaotai_product_config.h"
+#include "xiaotai_terminal_config.h"
 
 void xiaotai_app_start(const char *url, void (*boot)(void))
 {

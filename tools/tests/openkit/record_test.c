@@ -10,34 +10,34 @@
  * confirm a destructive dialog with the physical key. */
 static void controls(void)
 {
-    rec_view_t view = {.state = REC_IDLE};
-    assert(xt_record_action(&view, REC_SEND, true, false, false) == XT_RECORD_NONE);
-    view.state = REC_PREPARE;
-    assert(xt_record_action(&view, REC_FINISH, false, false, false) == XT_RECORD_NONE);
-    assert(xt_record_action(&view, REC_FINISH, true, false, false) == XT_RECORD_UPLOAD);
-    view.state = REC_CAPTURING;
-    assert(xt_record_action(&view, REC_PAUSE, false, false, false) == XT_RECORD_PAUSE);
-    assert(xt_record_action(&view, REC_RESUME, false, false, false) == XT_RECORD_NONE);
-    assert(xt_record_action(&view, REC_FINISH, true, true, false) == XT_RECORD_NONE);
-    view.state = REC_PAUSED;
-    assert(xt_record_action(&view, REC_RESUME, false, false, false) == XT_RECORD_RESUME);
-    assert(xt_record_action(&view, REC_FINISH, false, false, false) == XT_RECORD_UPLOAD);
-    view.state = REC_PENDING;
+    xt_record_control_t view = {.state = XT_PHASE_IDLE};
+    assert(xt_record_action(&view, XT_INPUT_SEND, true, false, false) == XT_RECORD_NONE);
+    view.state = XT_PHASE_PREPARE;
+    assert(xt_record_action(&view, XT_INPUT_FINISH, false, false, false) == XT_RECORD_NONE);
+    assert(xt_record_action(&view, XT_INPUT_FINISH, true, false, false) == XT_RECORD_UPLOAD);
+    view.state = XT_PHASE_CAPTURING;
+    assert(xt_record_action(&view, XT_INPUT_PAUSE, false, false, false) == XT_RECORD_PAUSE);
+    assert(xt_record_action(&view, XT_INPUT_RESUME, false, false, false) == XT_RECORD_NONE);
+    assert(xt_record_action(&view, XT_INPUT_FINISH, true, true, false) == XT_RECORD_NONE);
+    view.state = XT_PHASE_PAUSED;
+    assert(xt_record_action(&view, XT_INPUT_RESUME, false, false, false) == XT_RECORD_RESUME);
+    assert(xt_record_action(&view, XT_INPUT_FINISH, false, false, false) == XT_RECORD_UPLOAD);
+    view.state = XT_PHASE_PENDING;
     view.retry = true;
-    assert(xt_record_action(&view, REC_BACK, false, false, false) == XT_RECORD_CLOSE);
-    assert(xt_record_action(&view, REC_SEND, false, false, false) == XT_RECORD_RETRY);
-    assert(xt_record_action(&view, REC_SEND, false, false, true) == XT_RECORD_NONE);
-    assert(xt_record_action(&view, REC_DISCARD, false, false, false) == XT_RECORD_CONFIRM);
-    view.state = REC_DAMAGED;
+    assert(xt_record_action(&view, XT_INPUT_BACK, false, false, false) == XT_RECORD_CLOSE);
+    assert(xt_record_action(&view, XT_INPUT_SEND, false, false, false) == XT_RECORD_RETRY);
+    assert(xt_record_action(&view, XT_INPUT_SEND, false, false, true) == XT_RECORD_NONE);
+    assert(xt_record_action(&view, XT_INPUT_DISCARD, false, false, false) == XT_RECORD_CONFIRM);
+    view.state = XT_PHASE_DAMAGED;
     view.retry = false;
-    assert(xt_record_action(&view, REC_DISCARD, false, false, false) == XT_RECORD_CONFIRM);
+    assert(xt_record_action(&view, XT_INPUT_DISCARD, false, false, false) == XT_RECORD_CONFIRM);
     view.confirm = true;
-    assert(xt_record_action(&view, REC_DISCARD_YES, true, false, false) == XT_RECORD_NONE);
-    assert(xt_record_action(&view, REC_DISCARD_NO, false, false, false) == XT_RECORD_KEEP);
-    assert(xt_record_action(&view, REC_DISCARD_YES, false, false, false) == XT_RECORD_DELETE);
-    for (int state = REC_IDLE; state <= REC_DAMAGED; ++state) {
+    assert(xt_record_action(&view, XT_INPUT_DISCARD_YES, true, false, false) == XT_RECORD_NONE);
+    assert(xt_record_action(&view, XT_INPUT_DISCARD_NO, false, false, false) == XT_RECORD_KEEP);
+    assert(xt_record_action(&view, XT_INPUT_DISCARD_YES, false, false, false) == XT_RECORD_DELETE);
+    for (int state = XT_PHASE_IDLE; state <= XT_PHASE_DAMAGED; ++state) {
         view.state = state;
-        for (int action = REC_SEND; action <= REC_FINISH; ++action)
+        for (int action = XT_INPUT_SEND; action <= XT_INPUT_FINISH; ++action)
             assert(xt_record_action(&view, action, true, false, false) != XT_RECORD_DELETE);
     }
 }
@@ -52,33 +52,36 @@ static void graph(void)
 
     xt_wave_t g = {0};
     xt_wave_damage_t d;
-    rec_view_t v = {.state = REC_CAPTURING, .wave_tick = 1};
+    uint8_t peaks[XT_WAVE_COLUMNS + 4] = {0};
+    xt_wave_samples_t v = {.wave = peaks, .recording = true, .wave_tick = 1};
+    assert(!xt_wave_update(&g, &v, &d));
+    v.count = sizeof(peaks);
     assert(xt_wave_update(&g, &v, &d) && !d.extent);
     unsigned old = g.phase;
-    v.wave[REC_BARS - 1] = 100;
+    peaks[sizeof(peaks) - 1] = 100;
     ++v.wave_tick;
     v.elapsed_ms = 50;
     assert(!xt_wave_update(&g, &v, &d));
     v.elapsed_ms = 240;
-    assert(xt_wave_update(&g, &v, &d) && g.height[REC_VISIBLE_BARS - 1] == 24);
+    assert(xt_wave_update(&g, &v, &d) && g.height[XT_WAVE_COLUMNS - 1] == 24);
     assert(old != g.phase && d.extent == 24);
-    v.wave[REC_BARS - 1] = 0;
-    for (unsigned i = 0; i < REC_VISIBLE_BARS; ++i) {
+    peaks[sizeof(peaks) - 1] = 0;
+    for (unsigned i = 0; i < XT_WAVE_COLUMNS; ++i) {
         ++v.wave_tick;
         v.elapsed_ms += 240;
         old = g.phase;
         assert(xt_wave_update(&g, &v, &d));
         assert(g.phase != old);
-        assert(g.height[REC_VISIBLE_BARS - 1] == 0);
-        if (!i) assert(g.height[REC_VISIBLE_BARS - 2] == 24);
+        assert(g.height[XT_WAVE_COLUMNS - 1] == 0);
+        if (!i) assert(g.height[XT_WAVE_COLUMNS - 2] == 24);
     }
     assert(!g.height[0] && d.extent == 24);
     assert(!xt_wave_update(&g, &v, &d));
-    v.state = REC_PAUSED;
+    v.recording = false;
     ++v.wave_tick;
     v.elapsed_ms += 2000;
     assert(!xt_wave_update(&g, &v, &d));
-    v.state = REC_CAPTURING;
+    v.recording = true;
     assert(xt_wave_update(&g, &v, &d) && !d.extent);
 }
 

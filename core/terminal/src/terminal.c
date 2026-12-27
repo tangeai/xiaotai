@@ -4,8 +4,41 @@
 #include "xiaotai/port/atomic.h"
 #include "xiaotai/port/os.h"
 #include "xiaotai/resource_lease.h"
-#include "xiaotai_product_config.h"
+#include "xiaotai_terminal_config.h"
 #include "terminal_product.h"
+
+/* The framework owner registers and switches applications. Rendering and
+ * input handling stay in the UI and use only snapshots and actions. */
+static const char *const dependencies[] = {"terminal", NULL};
+static const xiaotai_application_t home = {
+    .name = XIAOTAI_PRODUCT_HOME, .modules = dependencies,
+    .needs = XIAOTAI_NEED_DISPLAY | XIAOTAI_NEED_KEY,
+};
+static const xiaotai_application_t communication = {
+    .name = "voice_intercom", .modules = dependencies,
+    .needs = XIAOTAI_NEED_NETWORK | XIAOTAI_NEED_AUDIO_IN | XIAOTAI_NEED_AUDIO_OUT,
+};
+#if XT_ENABLE_RECORDER
+static const xiaotai_application_t capture = {
+    .name = "recorder", .modules = dependencies,
+    .needs = XIAOTAI_NEED_TOUCH | XIAOTAI_NEED_DISPLAY | XIAOTAI_NEED_PCM_IN,
+};
+#endif
+static const xiaotai_application_t *const applications[] = {
+    &home, &communication,
+#if XT_ENABLE_RECORDER
+    &capture,
+#endif
+};
+
+static void select_application(xiaotai_terminal_actor_t actor)
+{
+    const char *name = actor == XT_IDLE || actor == XT_AI ? home.name : communication.name;
+#if XT_ENABLE_RECORDER
+    if (actor == XT_RECORDER) name = capture.name;
+#endif
+    (void)xiaotai_app_switch(name);
+}
 
 /* One mailbox per independent acquisition, never a pointer to a waiter's
  * stack. A caller can abandon a request even after the owner has dequeued it.
@@ -82,7 +115,7 @@ static void reap(void *unused)
     }
     if (!session.paths && give_back(&link, XIAOTAI_RESOURCE_LINK) && session.actor != XT_IDLE) {
         session.actor = XT_IDLE;
-        xiaotai_terminal_views.present(XT_IDLE);
+        select_application(XT_IDLE);
     }
 }
 
@@ -124,7 +157,7 @@ static bool grant(channel_t *c)
     session.paths |= bit;
     if (session.actor != actor) {
         session.actor = actor;
-        xiaotai_terminal_views.present(actor);
+        select_application(actor);
     }
     return true;
 }
@@ -226,7 +259,7 @@ xiaotai_err_t xiaotai_terminal_launch(void)
     static const xiaotai_module_t *const modules[] = {&terminal};
     const xiaotai_framework_config_t config = {
         .modules = modules, .module_count = 1,
-        .applications = xiaotai_terminal_views.apps, .application_count = xiaotai_terminal_views.count,
+        .applications = applications, .application_count = sizeof(applications) / sizeof(applications[0]),
         .home = XIAOTAI_PRODUCT_HOME, .available_needs = XT_AVAILABLE_NEEDS,
         .local_on_storage_boot_failure = true, .reserve_owner_terminal = true,
     };

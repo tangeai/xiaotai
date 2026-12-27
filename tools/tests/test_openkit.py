@@ -34,6 +34,27 @@ def product(name):
 
 
 class OpenKitTest(unittest.TestCase):
+    def test_openkit_checks_the_materialized_sources_including_inc(self):
+        from firmware.openkit_project import check_transport
+
+        with tempfile.TemporaryDirectory() as scratch:
+            tree = Path(scratch)
+            good = tree / "xt3/src/xt_terminal_session.c"
+            good.parent.mkdir(parents=True)
+            good.write_text('#include "tirtc/tiRTC.h"\n', encoding="utf-8")
+            quoted = '/* TiRtcInit() */\nconst char *msg = "TiRtcStop";\n#define TIRTC_VIDEO_CAP_W 240\n'
+            bad = tree / "terminal_session.inc"
+            bad.write_text(quoted, encoding="utf-8")
+            check_transport(tree, {good})
+            for snippet in ('#include <tirtc/tiRTC.h>', '# include "tgtrp.h"',
+                            'void run(void) { TiRtc\\\nStart(0, 0); }',
+                            'tirtc_conn_t handle;', 'TIRTCFRAMEINFO frame;',
+                            'int word = MAKE_CMDW(2, 3);', 'TGTRP_LOG_FLAG_STAT'):
+                with self.subTest(snippet=snippet):
+                    bad.write_text(quoted + snippet, encoding="utf-8")
+                    with self.assertRaisesRegex(ValueError, "terminal_session.inc"):
+                        check_transport(tree, {good})
+
     def test_cellular_is_a_network_without_wifi(self):
         self.assertTrue(gen.BoardFacts({"platform": "rtos", "capabilities": ["cellular"]}).network)
         self.assertFalse(gen.BoardFacts({"platform": "rtos", "capabilities": ["audio"]}).network)
@@ -44,7 +65,9 @@ class OpenKitTest(unittest.TestCase):
         for name, selection, *_ in PAIRS:
             with self.subTest(name=name):
                 board = registry.find_board(boards, name)
-                cfg = headers(ROOT, board, product(selection))["xiaotai_product_config.h"]
+                generated = headers(ROOT, board, product(selection))
+                self.assertNotIn("xiaotai_product_config.h", generated)
+                cfg = generated["xiaotai_terminal_config.h"]
                 self.assertRegex(cfg, rb"#define XIAOTAI_PRODUCT_RING_TIMEOUT_S +45\r?\n")
 
     def test_profiles(self):
@@ -77,6 +100,13 @@ class OpenKitTest(unittest.TestCase):
                 self.assertEqual(set(chosen["features"]), expected)
                 files = gen.render(ROOT, board.manifest_path, product(selection))
                 header = files["xiaotai_product_config.h"].decode()
+                self.assertEqual(panel.get("full_ui_capable", False), width == 320)
+                inconsistent = json.loads(json.dumps(info))
+                inconsistent["peripherals"]["display"]["full_ui_capable"] = width != 320
+                with self.assertRaisesRegex(registry.ManifestError, "display"):
+                    openkit.validate_board(inconsistent)
+                renderer = "lvgl" if width == 320 else "status"
+                self.assertIn(f'set(XIAOTAI_UI_STACK "{renderer}")', files[gen.CMAKE_NAME].decode())
                 self.assertIn("XIAOTAI_NEED_NETWORK", header)
                 self.assertEqual("XIAOTAI_NEED_CAMERA" in header, video)
                 self.assertRegex(header, rf"XIAOTAI_ENABLE_VIDEO_CALL\s+{int(video)}\b")
@@ -255,16 +285,16 @@ class OpenKitTest(unittest.TestCase):
                 build_openkit.publish(image("hm_pro", b"third"), out)
             self.assertEqual(manifest.read_bytes(), b"unrelated\n")
 
-    def test_all_preview_keeps_linux_last_and_includes_openkit(self):
+    def test_all_preview_keeps_existing_targets_and_linux_last(self):
         boards = registry.load_boards(ROOT)
-        order = [b.id for b in boards if b.data["platform"] != "linux"]
+        order = [b.id for b in boards if b.data["platform"] not in ("linux", "openkit")]
         order += [b.id for b in boards if b.data["platform"] == "linux"]
         result = subprocess.run([sys.executable, "tools/build.py", "--all", "--dry-run"],
                                 cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual([line[7:] for line in result.stdout.splitlines() if line.startswith("board: ")], order)
 
-    def test_windows_build_runs_openkit_after_existing_targets(self):
+    def test_all_does_not_require_the_optional_windows_sdk(self):
         import build
 
         boards = registry.load_boards(ROOT)
@@ -272,16 +302,18 @@ class OpenKitTest(unittest.TestCase):
         cellular = [b for b in boards if b.data["platform"] == "openkit"]
         self.assertTrue(linux)
         self.assertEqual(len(cellular), 3)
-        with patch.dict(os.environ, XIAOTAI_BUILD_PROFILE="debug"), \
-             patch.object(sys, "argv", ["build.py", "--all"]), \
-             patch.object(build.sys, "platform", "win32"), \
-             patch.object(build, "load_boards", return_value=cellular + linux), \
-             patch.object(build, "print_build", return_value=(["build"], ROOT)) as plan, \
-             patch.object(build.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)) as run, \
-             patch("builtins.print"):
-            self.assertEqual(build.main(), 0)
-        self.assertEqual([call.args[1] for call in plan.call_args_list], linux + cellular)
-        self.assertEqual(run.call_count, len(linux + cellular))
+        for host in ("win32", "linux"):
+            with self.subTest(host=host), \
+                 patch.dict(os.environ, XIAOTAI_BUILD_PROFILE="debug"), \
+                 patch.object(sys, "argv", ["build.py", "--all"]), \
+                 patch.object(build.sys, "platform", host), \
+                 patch.object(build, "load_boards", return_value=cellular + linux), \
+                 patch.object(build, "print_build", return_value=(["build"], ROOT)) as plan, \
+                 patch.object(build.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)) as run, \
+                 patch("builtins.print"):
+                self.assertEqual(build.main(), 0)
+                self.assertEqual([call.args[1] for call in plan.call_args_list], linux)
+                self.assertEqual(run.call_count, len(linux))
 
     def test_validation_batch_keeps_only_existing_image_targets(self):
         import package_validation_firmware as packages

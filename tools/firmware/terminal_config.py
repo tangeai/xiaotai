@@ -54,4 +54,4 @@ def headers(root: Path, board: Board, product: Path) -> dict[str, bytes]:
     )
     product_config = gen.render(root, board.manifest_path, root / product, tirtc=True)
     return {"terminal_product.h": terminal.encode("ascii"),
-            "xiaotai_product_config.h": product_config["xiaotai_product_config.h"]}
+            "xiaotai_terminal_config.h": product_config["xiaotai_product_config.h"]}

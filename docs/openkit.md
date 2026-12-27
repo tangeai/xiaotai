@@ -35,7 +35,7 @@ py -3 tools/build.py --board nt26f9d0-pro  --out C:\xt\hm
 
 上述命令已生成 OpenKit 完整包，无需再运行 `tools/package_validation_firmware.py`。本地构建不会自动连接、重启或烧写设备。
 
-当前三款板均处于实板验证阶段。请用 `--board` 单独构建，暂不支持 `--release`。`--all --dry-run` 保持原有预览顺序，按注册表列出板卡，Linux 板排在最后。Windows 普通批量构建最后处理 OpenKit，其他系统的实际批量构建和全部批量发布都跳过这三款板。
+三款板目前处于实板验证阶段，使用 `--board` 指定目标，暂不支持 `--release`。为避免在其他项目的构建中写入独立的 Windows SDK，`--all` 和 `--all --dry-run` 都保留原有目标与顺序。可用 `--list` 查看全部板型。
 
 - 默认在输出目录下准备专用 `sdk` 工作区。要复用已准备好的独立 SDK，可将环境变量 `XIAOTAI_OPENKIT_SDK` 指向它。构建会安装受管文件，请勿使用含有手工修改的生产工程。
 - 构建仅读取锁定提交中的板端源文件。缺少历史对象时会从公开仓库按需取回。可将 `XIAOTAI_LIERDA_SOURCE` 指向含有该提交和相关文件对象的本地 Git 仓库。未提交的旧工程改动不会进入编译。
@@ -66,8 +66,8 @@ try {
 | 目录 | 本次接入 |
 |---|---|
 | [boards/lierda](../boards/lierda)、[products](../products) | 板卡描述屏幕、按键、音频、4G 与摄像头，产品选择应用、交互和服务。构建检查二者与实际板端能力是否一致。 |
-| [app/terminal](../app/terminal) | 注册首页、对讲和录音视图。Lite 生成单色菜单，两款 Pro 共用表情与触屏页面，视频款另有录音页面与滚动波形。 |
-| [core/terminal](../core/terminal)、[common/framework](../common/framework) | 启动公共框架，管理资源租约、通话接通与超时、录音操作。仲裁与音视频工作线程分开运行。 |
+| [app/terminal](../app/terminal) | Lite 生成单色菜单，两款 Pro 继续使用原有 LVGL 表情与触屏页面，视频款另有录音页面与滚动波形。 |
+| [core/terminal](../core/terminal)、[common/framework](../common/framework) | 在框架中登记首页、对讲与可选录音应用，管理资源租约、通话接通与超时、录音操作。仲裁与音视频工作线程分开运行。 |
 | [net/terminal](../net/terminal)、[net/rtc/tirtc](../net/rtc/tirtc) | 两款触屏产品共用联系人呼叫解析，按设备能力选择语音或视频。传输层处理收发控制。 |
 | [core/media/terminal](../core/media/terminal) | 处理 G.711、设备语音播放缓冲、MJPEG 裁剪与调度、录音电平和 Ogg Opus 封装。 |
 | [hal](../hal)、[port/openkit](../port/openkit) | 按键采样和消抖，任务、队列、信号、时钟、内存、日志与键值存储。 |

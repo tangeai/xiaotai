@@ -2,7 +2,7 @@
 #pragma once
 
 #include "xiaotai/terminal/call_intent.h"
-#include "xiaotai_product_config.h"
+#include "xiaotai_terminal_config.h"
 
 /* Preserve the two existing caller signatures. The assembled product owns
  * the default media type, including a voice-only build's rejection of video. */
