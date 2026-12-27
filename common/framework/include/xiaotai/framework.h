@@ -56,6 +56,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 #include "xiaotai/framework_config.h"
 #include "xiaotai/needs.h"
 #include "xiaotai/port/err.h"
@@ -145,9 +146,182 @@ static inline xiaotai_err_t xiaotai_event_subscribe_static(const xiaotai_subscri
 #define XIAOTAI_EVENT_SUBSCRIBE_CONST(event_name, callback, context) \
     xiaotai_event_subscribe((event_name), (callback), (context))
 #endif
+#define XIAOTAI_EVENT_DATA_MAX 4096U
+
+/* Companion descriptor for event.data. Keep the dispatched aggregate unchanged.
+ * IDs and payload tags are append-only. Zero ID/version means unregistered.
+ * Version 1 denotes the original payload ABI. Bump on incompatible changes.
+ * Size is the expected byte count, not proof of a valid delivery. For variable
+ * bytes or NUL-terminated text use event.size. SETTING_REVISION may be absent
+ * on allocation failure. args is always inline, independent of payload_type. */
+typedef uint8_t xiaotai_event_payload_type_t;
+typedef struct {
+    uint16_t id;
+    xiaotai_event_payload_type_t payload_type;
+    uint8_t payload_ver;
+    uint32_t payload_size;
+} xiaotai_event_meta_t;
+
+#define XIAOTAI_EVENT_VARIABLE_SIZE UINT32_MAX
+
+/* Some ILP32 ABIs align a standalone uint64_t more strictly than a member.
+ * Measure aggregate tail padding using the v1 generation/stream layout. */
+typedef struct {
+    uint64_t generation;
+    uint8_t stream;
+} xiaotai_event_stream_key_t;
+#define XIAOTAI_EVENT_ABI_SIZE(a4, a8) (sizeof(xiaotai_event_stream_key_t) == 12 ? (a4) : (a8))
+#ifdef __cplusplus
+#define XIAOTAI_EVENT_ASSERT static_assert
+#else
+#define XIAOTAI_EVENT_ASSERT _Static_assert
+#endif
+
+/* Keep producer headers out of the framework. The contract tests compare
+ * these v1 sizes with the producer types, including both uint64_t alignments. */
+enum {
+    XIAOTAI_EVENT_PAYLOAD_NONE = 0,
+    XIAOTAI_EVENT_PAYLOAD_LEASE = 1,
+    XIAOTAI_EVENT_PAYLOAD_SETTING_REVISION = 2,
+    XIAOTAI_EVENT_PAYLOAD_BYTES = 3,
+    XIAOTAI_EVENT_PAYLOAD_TEXT = 4,
+    XIAOTAI_EVENT_PAYLOAD_NET_STATUS = 5,
+    XIAOTAI_EVENT_PAYLOAD_NET_PREPARE = 6,
+    XIAOTAI_EVENT_PAYLOAD_NET_PROVISION = 7,
+    XIAOTAI_EVENT_PAYLOAD_MAC = 8,
+    XIAOTAI_EVENT_PAYLOAD_RESULT = 9,
+    XIAOTAI_EVENT_PAYLOAD_RTC = 10,
+    XIAOTAI_EVENT_PAYLOAD_RTC_ENDED = 11,
+    XIAOTAI_EVENT_PAYLOAD_RTC_COMMAND = 12,
+    XIAOTAI_EVENT_PAYLOAD_RTC_KEY = 13,
+    XIAOTAI_EVENT_PAYLOAD_RTC_SIGNAL = 14,
+    XIAOTAI_EVENT_PAYLOAD_CALL_SIGNAL = 15,
+    XIAOTAI_EVENT_PAYLOAD_VOIP_SIGNAL = 16,
+    XIAOTAI_EVENT_PAYLOAD_CONTACTS_UPDATED = 17,
+    XIAOTAI_EVENT_PAYLOAD_ROOM_SIGNAL = 18,
+    XIAOTAI_EVENT_PAYLOAD_DESK_FRAME = 19,
+    XIAOTAI_EVENT_PAYLOAD_MEDIA_OBSERVATION = 20,
+    XIAOTAI_EVENT_PAYLOAD_GENERATION = 21,
+    XIAOTAI_EVENT_PAYLOAD_GENERATION_VALUE = 22,
+};
+#define XIAOTAI_EVENT_SIZE_NONE 0
+#define XIAOTAI_EVENT_SIZE_LEASE 24
+#define XIAOTAI_EVENT_SIZE_SETTING_REVISION sizeof(uint32_t)
+#define XIAOTAI_EVENT_SIZE_BYTES XIAOTAI_EVENT_VARIABLE_SIZE
+#define XIAOTAI_EVENT_SIZE_TEXT XIAOTAI_EVENT_VARIABLE_SIZE
+#define XIAOTAI_EVENT_SIZE_NET_STATUS 224
+#define XIAOTAI_EVENT_SIZE_NET_PREPARE 112
+#define XIAOTAI_EVENT_SIZE_NET_PROVISION 204
+#define XIAOTAI_EVENT_SIZE_MAC 6
+#define XIAOTAI_EVENT_SIZE_RESULT sizeof(int32_t)
+#define XIAOTAI_EVENT_SIZE_RTC 16
+#define XIAOTAI_EVENT_SIZE_RTC_ENDED XIAOTAI_EVENT_ABI_SIZE(20, 24)
+#define XIAOTAI_EVENT_SIZE_RTC_COMMAND 2064
+#define XIAOTAI_EVENT_SIZE_RTC_KEY sizeof(xiaotai_event_stream_key_t)
+#define XIAOTAI_EVENT_SIZE_RTC_SIGNAL XIAOTAI_EVENT_ABI_SIZE(84, 88)
+#define XIAOTAI_EVENT_SIZE_CALL_SIGNAL XIAOTAI_EVENT_ABI_SIZE(148, 152)
+#define XIAOTAI_EVENT_SIZE_VOIP_SIGNAL 104
+#define XIAOTAI_EVENT_SIZE_CONTACTS_UPDATED XIAOTAI_EVENT_ABI_SIZE(12, 16)
+#define XIAOTAI_EVENT_SIZE_ROOM_SIGNAL XIAOTAI_EVENT_ABI_SIZE(84, 88)
+#define XIAOTAI_EVENT_SIZE_DESK_FRAME 268
+#define XIAOTAI_EVENT_SIZE_MEDIA_OBSERVATION 288
+#define XIAOTAI_EVENT_SIZE_GENERATION sizeof(uint64_t)
+#define XIAOTAI_EVENT_SIZE_GENERATION_VALUE sizeof(uint64_t[2])
+
+/* X(id, routing name, payload tag suffix, major version) */
+#define XIAOTAI_EVENT_CATALOG(X) \
+    X(1, XIAOTAI_EVENT_STARTED, NONE, 1) \
+    X(2, XIAOTAI_EVENT_ACTIVITY, NONE, 1) \
+    X(3, XIAOTAI_EVENT_LEASE_CHANGED, LEASE, 1) \
+    X(4, XIAOTAI_EVENT_LEASE_IDLE, NONE, 1) \
+    X(5, XIAOTAI_EVENT_FOREGROUND, NONE, 1) \
+    X(6, XIAOTAI_EVENT_QUIESCE, NONE, 1) \
+    X(7, XIAOTAI_EVENT_RESTARTING, NONE, 1) \
+    X(8, XIAOTAI_EVENT_SETTING_NOT_SAVED, SETTING_REVISION, 1) \
+    X(9, "view.changed", NONE, 1) \
+    X(10, "ui.interaction", NONE, 1) \
+    X(11, "ui.sleep", NONE, 1) \
+    X(12, "ui.rejected", NONE, 1) \
+    X(13, "net.profiles", NONE, 1) \
+    X(14, "net.state", NET_STATUS, 1) \
+    X(15, "net.up", NET_STATUS, 1) \
+    X(16, "net.down", NET_STATUS, 1) \
+    X(17, "net.signal", NET_STATUS, 1) \
+    X(18, "net.prepare", NET_PREPARE, 1) \
+    X(19, "net.provision", NET_PROVISION, 1) \
+    X(20, "net.credentials_changed", NONE, 1) \
+    X(21, "net.trace", NONE, 1) \
+    X(22, "net.live.mac", MAC, 1) \
+    X(23, "net.live.reprovision.done", RESULT, 1) \
+    X(24, "presence.changed", NONE, 1) \
+    X(25, "presence.heartbeat", NONE, 1) \
+    X(26, "presence.signal", NONE, 1) \
+    X(27, "presence.frame", BYTES, 1) \
+    X(28, "cloud.service.rtc", RTC, 1) \
+    X(29, "cloud.service.rtc.ended_detail", RTC_ENDED, 1) \
+    X(30, "cloud.service.rtc.command", RTC_COMMAND, 1) \
+    X(31, "cloud.service.rtc.key", RTC_KEY, 1) \
+    X(32, "cloud.service.rtc.signal", RTC_SIGNAL, 1) \
+    X(33, "cloud.service.call_signal", CALL_SIGNAL, 1) \
+    X(34, "cloud.service.voip_signal", VOIP_SIGNAL, 1) \
+    X(35, "cloud.service.contacts_updated", CONTACTS_UPDATED, 1) \
+    X(36, "cloud.service.room_signal", ROOM_SIGNAL, 1) \
+    X(37, "business.cloud.link_failed", RTC, 1) \
+    X(38, "intercom.cloud.joined", RTC, 1) \
+    X(39, "intercom.state", NONE, 1) \
+    X(40, "intercom.ended", NONE, 1) \
+    X(41, "call.ringing", NONE, 1) \
+    X(42, "call.waiting", NONE, 1) \
+    X(43, "call.dialing", NONE, 1) \
+    X(44, "call.connected", NONE, 1) \
+    X(45, "call.ended", NONE, 1) \
+    X(46, "ai_chat.state", NONE, 1) \
+    X(47, "ai_chat.subtitle", TEXT, 1) \
+    X(48, "ai_chat.emotion", NONE, 1) \
+    X(49, "desk.part", NONE, 1) \
+    X(50, "desk.key", NONE, 1) \
+    X(51, "desk.touch", NONE, 1) \
+    X(52, "desk.board", NONE, 1) \
+    X(53, "desk.frame", DESK_FRAME, 1) \
+    X(54, "desk.reply", BYTES, 1) \
+    X(55, "media.observation.v1", MEDIA_OBSERVATION, 1) \
+    X(56, "media.fault", GENERATION, 1) \
+    X(57, "media.cleanup_error", GENERATION_VALUE, 1) \
+    X(58, "media.input_level", GENERATION_VALUE, 1) \
+    X(59, "media.output_level", GENERATION_VALUE, 1)
+
+#define XIAOTAI_EVENT_CHECK(id, name, tag, ver) \
+    XIAOTAI_EVENT_ASSERT((id) > 0 && (id) <= UINT16_MAX && (ver) > 0 && (ver) <= UINT8_MAX && \
+                         XIAOTAI_EVENT_PAYLOAD_##tag <= UINT8_MAX && \
+                         (XIAOTAI_EVENT_SIZE_##tag <= XIAOTAI_EVENT_DATA_MAX || \
+                          XIAOTAI_EVENT_SIZE_##tag == XIAOTAI_EVENT_VARIABLE_SIZE), "invalid event descriptor");
+XIAOTAI_EVENT_CATALOG(XIAOTAI_EVENT_CHECK)
+#undef XIAOTAI_EVENT_CHECK
+#undef XIAOTAI_EVENT_ASSERT
+
+/* [any] Opt-in lookup by routing name. No change to posting or dispatch. */
+static inline xiaotai_event_meta_t xiaotai_event_meta(const xiaotai_event_t *event)
+{
+    static const struct {
+        const char *name;
+        xiaotai_event_meta_t meta;
+    } catalog[] = {
+#define XIAOTAI_EVENT_ROW(id, name, tag, ver) \
+        {name, {id, XIAOTAI_EVENT_PAYLOAD_##tag, ver, XIAOTAI_EVENT_SIZE_##tag}},
+        XIAOTAI_EVENT_CATALOG(XIAOTAI_EVENT_ROW)
+#undef XIAOTAI_EVENT_ROW
+    };
+    if (event && event->name) {
+        for (size_t i = 0; i < sizeof catalog / sizeof catalog[0]; ++i) {
+            if (strcmp(event->name, catalog[i].name) == 0) return catalog[i].meta;
+        }
+    }
+    const xiaotai_event_meta_t unknown = {0, XIAOTAI_EVENT_PAYLOAD_NONE, 0, 0};
+    return unknown;
+}
+
 /* [any] Queued. data (up to XIAOTAI_EVENT_DATA_MAX) is copied and freed after dispatch.
  * Emitting an event nobody subscribes to is not an error. */
-#define XIAOTAI_EVENT_DATA_MAX 4096U
 xiaotai_err_t xiaotai_event_emit(const char *name, const xiaotai_args_t *args, const void *data, size_t size);
 /* [owner] Like xiaotai_event_emit, but can use the product's reserved slot.
  * Keeps FIFO order and the same payload copy. Only for a conversation's

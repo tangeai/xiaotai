@@ -2,6 +2,23 @@
 # Host tests of the event-scheduling framework (depends only on the port).
 # framework_core is in core/identity/tests: its fixture boots the identity engine (L2) as the setting store.
 if(XIAOTAI_HOST_SANITIZE)
+    foreach(std IN ITEMS c11 c++17 c++20)
+        if(std STREQUAL "c11")
+            set(compiler ${CMAKE_C_COMPILER} -x c)
+        else()
+            set(compiler ${CMAKE_CXX_COMPILER} -x c++)
+        endif()
+        string(REPLACE "++" "pp" suffix "${std}")
+        add_test(NAME framework_event_abi_${suffix}
+            COMMAND ${compiler} -std=${std} -pedantic-errors -Wall -Wextra -Werror -fsyntax-only
+                "-I${XIAOTAI_ROOT}/common/framework/include" "-I${XIAOTAI_ROOT}/port/include"
+                "-I${XIAOTAI_ROOT}/port/host/include"
+                "-I${XIAOTAI_ROOT}/hal/include" "-I${XIAOTAI_ROOT}/net/include"
+                "-I${XIAOTAI_ROOT}/net/api/include" "-I${XIAOTAI_ROOT}/core/media/include"
+                "${CMAKE_CURRENT_SOURCE_DIR}/event_abi_contract.c")
+        set_tests_properties(framework_event_abi_${suffix} PROPERTIES LABELS xiaotai_framework TIMEOUT 30)
+    endforeach()
+
     set(framework_call_modes_contract_flags -pedantic-errors -Wall -Wextra -Werror -fsyntax-only
         "-I${XIAOTAI_ROOT}/common/framework/include" "-I${XIAOTAI_ROOT}/port/include"
         "${CMAKE_CURRENT_SOURCE_DIR}/call_modes_contract_test.c")
@@ -72,3 +89,4 @@ xiaotai_host_test(framework_live_options_c11 SOURCES live_options_test.c INCLUDE
 xiaotai_host_test(framework_live_options_cpp20 SOURCES live_options_test.cpp INCLUDE_ONLY xiaotai_framework)
 xiaotai_host_test(framework_live_accel SOURCES live_accel_test.c LINK xiaotai_framework pthread)
 target_link_options(framework_live_accel PRIVATE "LINKER:--wrap=xiaotai_framework_active")
+xiaotai_host_test(framework_event_catalog SOURCES event_catalog_test.c INCLUDE_ONLY xiaotai_framework)
