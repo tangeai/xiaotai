@@ -30,6 +30,7 @@
 #include "xiaotai/hal_video_decoder.h"
 #include "xiaotai/hal_video_encoder.h"
 #include "xiaotai/identity.h"
+#include "xiaotai/media_control.h"
 #include "xiaotai/live_assembly.h"
 #include "xiaotai/net_link.h"
 #include "xiaotai_mem_host.h"
@@ -443,9 +444,74 @@ void __wrap_xiaotai_live_wipe(void *data, size_t size)
     __real_xiaotai_live_wipe(data, size);
 }
 
+#ifdef LIVE_BIND_VOICE_TEST
+static atomic_uint voice_fetches, voice_starts, voice_erases, voice_frees;
+static atomic_bool voice_block, voice_fail;
+static atomic_uintptr_t voice_buffer;
+static uint64_t voice_active, voice_last;
+static uint32_t voice_asset;
+
+xiaotai_err_t __wrap_xiaotai_cloud_service_bind_fetch_tts(xiaotai_cloud_service_session *session,
+    const char *code, uint32_t timeout, xiaotai_cloud_service_bind_pcm *out)
+{
+    assert(session && !xiaotai_on_owner() && timeout && !strcmp(code, "246810"));
+    assert(out->capacity >= 4 && out->data);
+    atomic_store(&voice_buffer, (uintptr_t)out->data);
+    atomic_fetch_add(&voice_fetches, 1);
+    while (atomic_load(&voice_block)) xiaotai_delay_ms(1);
+    memcpy(out->data, "abcd", 4);
+    if (atomic_load(&voice_fail)) return XIAOTAI_ERR_TIMEOUT;
+    out->size = 4;
+    return XIAOTAI_OK;
+}
+
+xiaotai_media_status_t __wrap_xiaotai_media_load_prompt(uint32_t id, const uint8_t *wav, size_t bytes)
+{
+    assert(!voice_active);
+    if (!id) {
+        assert(!wav && !bytes && voice_asset);
+        voice_asset = 0;
+        atomic_fetch_add(&voice_erases, 1);
+        return XIAOTAI_MEDIA_OK;
+    }
+    static const uint8_t expected[] = "RIFF\050\0\0\0WAVEfmt \020\0\0\0\1\0\1\0"
+        "\100\037\0\0\200\076\0\0\2\0\020\0data\4\0\0\0abcd";
+    assert(xiaotai_on_owner() && id < XIAOTAI_MEDIA_PROMPT_BUILTIN_MIN && !voice_asset);
+    assert(bytes == sizeof expected - 1 && !memcmp(wav, expected, bytes));
+    voice_asset = id;
+    return XIAOTAI_MEDIA_OK;
+}
+
+xiaotai_media_status_t __wrap_xiaotai_media_prompt_start(uint64_t gen, uint32_t id,
+                                                        const xiaotai_media_prompt_options_t *opts)
+{
+    assert(xiaotai_on_owner() && gen > voice_last && id && id == voice_asset);
+    assert(opts && opts->repeat_count == 3 && opts->gap_ms == 700);
+    assert(opts->min_volume_pct == ((g_prepare_needs & XIAOTAI_NEED_DISPLAY) ? 0 : 35));
+    voice_active = voice_last = gen;
+    atomic_fetch_add(&voice_starts, 1);
+    return XIAOTAI_MEDIA_OK;
+}
+
+xiaotai_media_status_t __wrap_xiaotai_media_prompt_cancel(uint64_t gen)
+{
+    assert(xiaotai_on_owner() || !xiaotai_framework_active());
+    assert(gen && gen == voice_active);
+    voice_active = 0;
+    return XIAOTAI_MEDIA_OK;
+}
+#endif
+
 void __real_xiaotai_mem_free(void *ptr);
 void __wrap_xiaotai_mem_free(void *ptr)
 {
+#ifdef LIVE_BIND_VOICE_TEST
+    if (ptr && (uintptr_t)ptr + 44 == atomic_load(&voice_buffer)) {
+        for (unsigned i = 0; i < 44 + XIAOTAI_CLOUD_SERVICE_BIND_TTS_MAX_BYTES; ++i) assert(!((const uint8_t *)ptr)[i]);
+        atomic_store(&voice_buffer, 0);
+        atomic_fetch_add(&voice_frees, 1);
+    }
+#endif
     if (ptr && atomic_load(&g_watch_cmd_free) && (uintptr_t)ptr == atomic_load(&g_cmd_wiped_ptr)) {
         const unsigned char *bytes = (const unsigned char *)ptr;
         bool nonzero = false;
@@ -4464,8 +4530,82 @@ static void test_live_preferences(void)
     assert(!xiaotai_media_set_output(60, false));
 }
 
+#ifdef LIVE_BIND_VOICE_TEST
+static void voice_wait(atomic_uint *value, unsigned expected)
+{
+    const int64_t deadline = xiaotai_time_us() + 3000000;
+    while (atomic_load(value) < expected && xiaotai_time_us() < deadline) xiaotai_delay_ms(2);
+    assert(atomic_load(value) == expected);
+}
+
+static void test_bind_voice(void)
+{
+    enum { ACK, CANCEL, REPROVISION, FACTORY, REFRESH, FAILURE, LATE_ACK, RESET };
+    for (int scenario = ACK; scenario <= RESET; ++scenario) {
+        reset_harness();
+        xiaotai_kv_host_clear();
+        g_prepare_needs |= XIAOTAI_NEED_AUDIO_OUT;
+        if (scenario == CANCEL) g_prepare_needs &= ~XIAOTAI_NEED_DISPLAY;
+        if (scenario == REFRESH) atomic_store(&g_bind_budget_ms, 1500);
+        atomic_store(&voice_fail, scenario == FAILURE);
+        atomic_store(&voice_block, scenario == LATE_ACK || scenario == RESET);
+        atomic_store(&voice_fetches, 0);
+        atomic_store(&voice_frees, 0);
+        atomic_store(&voice_starts, 0);
+        atomic_store(&voice_erases, 0);
+        boot_unbound();
+        xiaotai_ui_snapshot_t snap;
+        assert(wait_snap(snap_waiting_with_code, &snap, 4000));
+        voice_wait(&voice_fetches, 1);
+        if (scenario < FAILURE) voice_wait(&voice_starts, 1);
+        if (scenario <= FAILURE) voice_wait(&voice_frees, 1);
+        if (scenario == REFRESH) {
+            const uint64_t old = snap.binding.generation;
+            assert(wait_snap(snap_bind_failed, &snap, 6000));
+            voice_wait(&voice_erases, 1);
+            assert(wait_snap(snap_waiting_with_code, &snap, 5000) && snap.binding.generation > old);
+            voice_wait(&voice_starts, 2);
+        }
+        if (scenario == ACK || scenario == LATE_ACK || scenario == FAILURE) {
+            if (scenario == ACK) atomic_store(&g_fail_xiaotai_run_non_owner, 1);
+            size_t len = strlen(k_bind_grant);
+            assert(!xiaotai_mqtt_host_message(g_guest_mqtt, g_guest_topic, k_bind_grant, len,
+                                               1, 5, false, false, &len, 1));
+            assert(wait_snap(snap_resident_with_contacts_confirmed, &snap, 5000));
+            atomic_store(&voice_block, false);
+        } else if (scenario == RESET) {
+            atomic_store(&g_reset_thread_done, false);
+            xiaotai_task_t task;
+            const xiaotai_task_config_t cfg = {.name = "voice_reset", .entry = reset_thread_entry,
+                .stack_bytes = 8192, .stack = XIAOTAI_MEM_INTERNAL, .priority = 4, .core = XIAOTAI_CORE_ANY};
+            assert(!xiaotai_task_create(&cfg, &task));
+            xiaotai_delay_ms(150);
+            assert(!atomic_load(&g_reset_thread_done) && !atomic_load(&g_session_destroy_calls));
+            atomic_store(&voice_block, false);
+            voice_wait(&g_session_destroy_calls, 1);
+            const int64_t deadline = xiaotai_time_us() + 3000000;
+            while (!atomic_load(&g_reset_thread_done) && xiaotai_time_us() < deadline) xiaotai_delay_ms(2);
+            assert(atomic_load(&g_reset_thread_done));
+        } else {
+            const xiaotai_ui_request_t req = {.version = XIAOTAI_UI_CONTRACT_VERSION, .size = sizeof req,
+                .action = scenario == FACTORY ? XIAOTAI_UI_FACTORY_RESET :
+                          scenario == REPROVISION ? XIAOTAI_UI_REPROVISION : XIAOTAI_UI_BIND_CANCEL,
+                .generation = scenario == CANCEL || scenario == REFRESH ? snap.binding.generation : 0};
+            atomic_store(&g_defer_net_reprovision_done, true);
+            assert(!xiaotai_ui_post(&req));
+        }
+        voice_wait(&voice_frees, scenario == REFRESH ? 2 : 1);
+        if (scenario < FAILURE) voice_wait(&voice_erases, scenario == REFRESH ? 2 : 1);
+        else assert(!atomic_load(&voice_starts));
+    }
+}
+#endif
+
 int main(int argc, char **argv)
 {
+#ifdef LIVE_BIND_VOICE_TEST
+    if (argc == 2 && !strcmp(argv[1], "bind_voice")) { test_bind_voice(); return 0; }
+#endif
 #ifdef LIVE_CONTACT_TEST
     if (argc == 2 && !strcmp(argv[1], "contacts_before")) { test_contact_window(BOOK_BEFORE); return 0; }
     if (argc == 2 && !strcmp(argv[1], "contacts_after")) { test_contact_window(BOOK_AFTER); return 0; }

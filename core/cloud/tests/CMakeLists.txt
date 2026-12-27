@@ -41,8 +41,10 @@ endif()
 
 xiaotai_host_test(cloud_live_start SOURCES live_start_test.c LINK xiaotai_live_start INCLUDE_ONLY xiaotai_hal)
 target_include_directories(cloud_live_start PRIVATE ../src ../../live/src ../../identity/src)
-target_compile_definitions(cloud_live_start PRIVATE LIVE_CONTACT_TEST=1)
+target_compile_definitions(cloud_live_start PRIVATE LIVE_CONTACT_TEST=1 LIVE_BIND_VOICE_TEST=1)
 target_link_options(cloud_live_start PRIVATE
+    LINKER:--wrap=xiaotai_cloud_service_bind_fetch_tts LINKER:--wrap=xiaotai_media_load_prompt
+    LINKER:--wrap=xiaotai_media_prompt_start LINKER:--wrap=xiaotai_media_prompt_cancel
     LINKER:--wrap=live_contacts_commit LINKER:--wrap=xiaotai_live_set_resident
     LINKER:--wrap=xiaotai_cloud_service_wechat_contact_get
     LINKER:--wrap=xiaotai_hal_live_prepare LINKER:--wrap=xiaotai_net_live_pump_get
@@ -59,6 +61,8 @@ target_link_options(cloud_live_start PRIVATE
     LINKER:--wrap=xiaotai_cloud_service_session_create)
 if(TEST cloud_live_start)
     set_tests_properties(cloud_live_start PROPERTIES LABELS cloud TIMEOUT 30)
+    add_test(NAME cloud_live_start_bind_voice COMMAND cloud_live_start bind_voice)
+    set_tests_properties(cloud_live_start_bind_voice PROPERTIES LABELS cloud TIMEOUT 40)
     add_test(NAME cloud_live_start_ota_health COMMAND cloud_live_start ota_health)
     set_tests_properties(cloud_live_start_ota_health PROPERTIES LABELS cloud TIMEOUT 30)
     foreach(case contacts_before contacts_after contacts_replaced contacts_network contacts_complete

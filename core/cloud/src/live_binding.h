@@ -31,6 +31,10 @@ typedef void (*xiaotai_live_binding_expiry_fn)(const xiaotai_cloud_service_expir
                                                uint8_t bind_reason, void *ctx);
 typedef void (*xiaotai_live_binding_replay_fn)(const char *code, void *ctx);
 
+typedef xiaotai_err_t (*xiaotai_live_bind_fetch_tts_fn)(xiaotai_cloud_service_session *session,
+                                                        const char *code, uint32_t timeout_ms,
+                                                        xiaotai_cloud_service_bind_pcm *out);
+
 typedef struct {
     xiaotai_cloud_service_session *session;
     const char *fingerprint;
@@ -46,6 +50,12 @@ typedef struct {
     bool require_local_confirm;
     xiaotai_live_binding_expiry_fn on_expiry;
     xiaotai_live_binding_replay_fn on_replay_code;
+    xiaotai_live_bind_fetch_tts_fn bind_fetch_tts;
+    /* Serial prompt control supplied by the production assembly. */
+    bool headless;
+    bool (*voice_load)(const uint8_t *wav, size_t bytes);
+    bool (*voice_start)(uint64_t generation, bool headless);
+    void (*voice_stop)(uint64_t generation);
     uint32_t (*rebind_generation)(void);
     uint32_t (*identity_generation)(void);
     first_replace_fn replace;
