@@ -2,7 +2,6 @@
   "headers": {
     "starter_media_camera_policy.h": "firmware",
     "xiaotai/ai_chat.h": "core",
-    "xiaotai/ai_wire.h": "core",
     "xiaotai/api.h": "net_api",
     "xiaotai/app_start.h": "common",
     "xiaotai/at.h": "common",

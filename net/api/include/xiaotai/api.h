@@ -183,7 +183,7 @@ xiaotai_err_t xiaotai_api_profile(const xiaotai_api_t *api, const char *device_b
 
 /* [worker task, blocking] Fetches the contact list into api->body; *size gets
  * its length. Only the transport and HTTP 200 are checked here: the list's
- * envelope is checked by its reader (xiaotai_contacts_load). */
+ * envelope is checked by its reader (xiaotai_cloud_contacts_decode). */
 xiaotai_err_t xiaotai_api_contacts(const xiaotai_api_t *api, const char *call_base, const char *bearer, size_t *size,
                                    xiaotai_api_result_t *result);
 
