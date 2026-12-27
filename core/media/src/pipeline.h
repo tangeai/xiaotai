@@ -135,6 +135,7 @@ typedef struct {
     media_encoder_t *encoder;
     xiaotai_camera_mode_t mode;
     bool key, video_starting, submitting;
+    bool video_off, camera_worker, inputs_changing, silence;
     xiaotai_media_status_t video_status;
 } media_session_t;
 

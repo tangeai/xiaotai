@@ -21,6 +21,7 @@ xiaotai_host_test(core_media_detector SOURCES detector_test.c ../vision/image_mo
                   LINK test_companion_analysis xiaotai_port m INCLUDE ../include "${analysis}" INCLUDE_ONLY xiaotai_hal)
 target_compile_definitions(core_media_detector PRIVATE XT_IMAGE_MODEL_SLOT=1)
 xiaotai_host_test(core_media_pipeline SOURCES pipeline_test.c LINK xiaotai_media xiaotai_hal)
+xiaotai_host_test(core_media_inputs SOURCES inputs_test.c camera_fixture.c LINK xiaotai_media xiaotai_hal)
 xiaotai_host_test(core_media_encoder SOURCES encoder_test.c camera_fixture.c LINK xiaotai_media xiaotai_hal)
 xiaotai_host_test(core_media_jpeg SOURCES jpeg_test.c camera_fixture.c LINK xiaotai_media xiaotai_hal)
 xiaotai_host_test(core_media_native_h264 SOURCES native_h264_test.c LINK xiaotai_media xiaotai_hal xiaotai_framework)

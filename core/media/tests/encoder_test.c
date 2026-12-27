@@ -314,6 +314,21 @@ int main(void)
     assert(pictures == 2U && stamps[1] - stamps[0] >= 125000LL);
     assert(borrowed == returned && loans == releases && opens == closes);
 
+    /* A paused encoder may retain its allocation, never a frame loan or
+     * a dependency on the previous GOP. */
+    throttle_mode = true;
+    throttle_encoded_count = throttle_delivered_count = 0;
+    camera_desc.formats = XIAOTAI_CAMERA_YUV422;
+    cfg = (xiaotai_media_config_t){.video = XIAOTAI_VIDEO_H264};
+    assert(!xiaotai_media_prepare(10, &cfg) && !xiaotai_media_start(10));
+    assert(!poll_video(10, throttle_sink) && !poll_video(10, throttle_sink));
+    assert(throttle_delivered_key[0] && !throttle_delivered_key[1]);
+    assert(!xiaotai_media_set_inputs(10, false, XIAOTAI_MEDIA_CAMERA_OFF));
+    assert(!powered && loans == releases && borrowed == returned);
+    assert(!xiaotai_media_set_inputs(10, false, XIAOTAI_MEDIA_CAMERA_LIVE));
+    assert(!poll_video(10, throttle_sink) && throttle_delivered_key[2]);
+    assert(!xiaotai_media_stop(10, 0) && opens == closes && loans == releases);
+
     xiaotai_signal_deinit(&delta_ready);
     xiaotai_signal_deinit(&allow_delta);
     xiaotai_signal_deinit(&entered);
