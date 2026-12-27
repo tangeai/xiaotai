@@ -2,12 +2,15 @@
 /* xiaotai/port/os.h on POSIX threads, for host builds and tests. Same blocking
  * and timeout semantics as the ESP-IDF port; priorities and cores are ignored. */
 #define _GNU_SOURCE
+#ifdef __APPLE__
+#define _DARWIN_C_SOURCE
+#endif
+#include "monotonic_cond.h"
 #include "xiaotai/port/os.h"
 #include "xiaotai_os_host.h"
 #include "mem_ledger.h"
 
 #include <errno.h>
-#include <pthread.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -127,15 +130,6 @@ static struct timespec deadline(uint32_t ms)
     return at;
 }
 
-static void cond_init(pthread_cond_t *cond)
-{
-    pthread_condattr_t attr;
-    pthread_condattr_init(&attr);
-    pthread_condattr_setclock(&attr, CLOCK_MONOTONIC);
-    pthread_cond_init(cond, &attr);
-    pthread_condattr_destroy(&attr);
-}
-
 /* Wait until ready() holds or the timeout passes; mutex held on entry and exit. */
 #define WAIT_UNTIL(cond, mutex, ready, timeout_ms)                                 \
     do {                                                                           \
@@ -143,7 +137,7 @@ static void cond_init(pthread_cond_t *cond)
             while (!(ready)) pthread_cond_wait((cond), (mutex));                   \
         } else {                                                                   \
             struct timespec until_ = deadline(timeout_ms);                         \
-            while (!(ready) && pthread_cond_timedwait((cond), (mutex), &until_) == 0) { \
+            while (!(ready) && host_cond_wait_until((cond), (mutex), &until_) == 0) { \
             }                                                                      \
         }                                                                          \
     } while (0)
@@ -169,13 +163,17 @@ xiaotai_err_t xiaotai_task_create(const xiaotai_task_config_t *config, xiaotai_t
     snprintf(created->name, sizeof(created->name), "%s", config->name);
     created->stack_kind = config->stack;
     created->stack_external = created->stack_kind == XIAOTAI_MEM_BULK && xiaotai_mem_has_external();
-    pthread_mutex_init(&created->mutex, NULL);
-    cond_init(&created->changed);
+    if (host_monitor_init(&created->mutex, &created->changed)) {
+        free(created);
+        return XIAOTAI_ERR_NO_MEM;
+    }
     task->task = created;
     pthread_t thread;
     xiaotai_mem_host_task_open(created, config->name, config->stack, config->stack_bytes, XIAOTAI_LEDGER_CALLER);
     if (pthread_create(&thread, NULL, task_main, created) != 0) {
         xiaotai_mem_host_task_close(created);
+        pthread_cond_destroy(&created->changed);
+        pthread_mutex_destroy(&created->mutex);
         task->task = NULL;
         free(created);
         return XIAOTAI_ERR_NO_MEM;
@@ -209,8 +207,7 @@ xiaotai_err_t xiaotai_task_borrow_current(xiaotai_task_t *task_)
     if (!task) return XIAOTAI_ERR_INVALID_ARG;
     static _Thread_local struct xiaotai_host_task caller;
     if (!s_current) {
-        if (pthread_mutex_init(&caller.mutex, NULL) != 0) return XIAOTAI_FAIL;
-        cond_init(&caller.changed);
+        if (host_monitor_init(&caller.mutex, &caller.changed)) return XIAOTAI_FAIL;
         s_current = &caller;
     }
     task->task = s_current;
@@ -269,8 +266,7 @@ xiaotai_err_t xiaotai_mutex_init(xiaotai_mutex_t *mutex_)
     host_mutex_t *mutex = HOST(mutex, mutex_);
     if (!mutex) return XIAOTAI_ERR_INVALID_ARG;
     memset(mutex, 0, sizeof(*mutex));
-    pthread_mutex_init(&mutex->mutex, NULL);
-    cond_init(&mutex->changed);
+    if (host_monitor_init(&mutex->mutex, &mutex->changed)) return XIAOTAI_FAIL;
     return XIAOTAI_OK;
 }
 
@@ -310,8 +306,7 @@ xiaotai_err_t xiaotai_signal_init(xiaotai_signal_t *signal_)
     host_signal_t *signal = HOST(signal, signal_);
     if (!signal) return XIAOTAI_ERR_INVALID_ARG;
     memset(signal, 0, sizeof(*signal));
-    pthread_mutex_init(&signal->mutex, NULL);
-    cond_init(&signal->changed);
+    if (host_monitor_init(&signal->mutex, &signal->changed)) return XIAOTAI_FAIL;
     return XIAOTAI_OK;
 }
 
@@ -356,8 +351,11 @@ xiaotai_err_t xiaotai_queue_init(xiaotai_queue_t *queue_, size_t depth, size_t i
     xiaotai_mem_host_buffer_site(queue->items, XIAOTAI_LEDGER_CALLER);
     queue->depth = depth;
     queue->item_size = item_size;
-    pthread_mutex_init(&queue->mutex, NULL);
-    cond_init(&queue->changed);
+    if (host_monitor_init(&queue->mutex, &queue->changed)) {
+        xiaotai_mem_free(queue->items);
+        queue->items = NULL;
+        return XIAOTAI_FAIL;
+    }
     return XIAOTAI_OK;
 }
 
@@ -438,8 +436,7 @@ xiaotai_err_t xiaotai_events_init(xiaotai_events_t *events_)
     host_events_t *events = HOST(events, events_);
     if (!events) return XIAOTAI_ERR_INVALID_ARG;
     memset(events, 0, sizeof(*events));
-    pthread_mutex_init(&events->mutex, NULL);
-    cond_init(&events->changed);
+    if (host_monitor_init(&events->mutex, &events->changed)) return XIAOTAI_FAIL;
     return XIAOTAI_OK;
 }
 
