@@ -617,7 +617,8 @@ int lu_timeline(lua_State *L)
     lua_ui_t *ui = lu_get(L); luaL_checktype(L, 1, LUA_TTABLE); const int n = (int)lua_rawlen(L, 1); luaL_argcheck(L, n >= 1 && n <= 64, 1, "要 1 到 64 段");
     /* LVGL points into the nodes. The script may empty its table at once, so the timeline keeps them itself, in one no script can reach. */
     lu_res_t *r = res_new(L, RES_TIMELINE, ui->owner); lua_settop(L, 1); lua_createtable(L, n, 0); const int keep = lua_gettop(L); lua_pushvalue(L, keep); r->ref = luaL_ref(L, LUA_REGISTRYINDEX);
-    lv_anim_timeline_t *tl = r->timeline = lv_anim_timeline_create(); lv_anim_t *seen = lu_scratch(L); int k = 0; _Static_assert(LU_SCRATCH >= sizeof *seen * 96, "a timeline has up to 96 steps");
+    lv_anim_timeline_t *tl = r->timeline = lv_anim_timeline_create(); if (!tl) lu_fail(L, LUA_UI_MEMORY, "LVGL 内存不够"); /* r is swept with the rest, it holds no timeline */
+    lv_anim_t *seen = lu_scratch(L); int k = 0; _Static_assert(LU_SCRATCH >= sizeof *seen * 96, "a timeline has up to 96 steps");
     for (int i = 1; i <= n; ++i) {
         lua_rawgeti(L, 1, i); const int t = lua_gettop(L); luaL_checktype(L, t, LUA_TTABLE); lua_rawgeti(L, t, 1); lu_node_t *node = live_node(L, -1); lua_rawseti(L, keep, i); const uint32_t at = millis(L, t, "at", 0);
         for (lua_pushnil(L); lua_next(L, t); lua_pop(L, 1)) {
@@ -854,11 +855,12 @@ static void cells_turn(lu_node_t *n, lv_draw_task_t *t)
     const int32_t ox = t->area.x1, oy = t->area.y1; t->area = (lv_area_t){ox + a.x1, oy + a.y1, ox + a.x2, oy + a.y2}; t->_real_area = d->image_area = t->area;
     d->rotation = 0; d->scale_x = d->scale_y = LV_SCALE_NONE; d->header.w = (uint32_t)lv_area_get_width(&a); d->header.h = (uint32_t)lv_area_get_height(&a);
 }
-void lu_cells_use(bool on)
+bool lu_cells_use(bool on)
 {
-    if (!on) { if (!--cells_users) { lv_image_decoder_delete(cells_decoder); cells_decoder = NULL; } return; }
-    if (cells_users++) return;
-    cells_decoder = lv_image_decoder_create(); lv_image_decoder_set_info_cb(cells_decoder, cells_info); lv_image_decoder_set_open_cb(cells_decoder, cells_open); lv_image_decoder_set_get_area_cb(cells_decoder, cells_row); lv_image_decoder_set_close_cb(cells_decoder, cells_close);
+    if (!on) { if (!--cells_users) { lv_image_decoder_delete(cells_decoder); cells_decoder = NULL; } return true; }
+    if (cells_users) { ++cells_users; return true; }
+    cells_decoder = lv_image_decoder_create(); if (!cells_decoder) return false;
+    ++cells_users; lv_image_decoder_set_info_cb(cells_decoder, cells_info); lv_image_decoder_set_open_cb(cells_decoder, cells_open); lv_image_decoder_set_get_area_cb(cells_decoder, cells_row); lv_image_decoder_set_close_cb(cells_decoder, cells_close); return true;
 }
 static void size_cells(lu_node_t *n)
 {
@@ -1445,10 +1447,11 @@ static void slide(lu_node_t *n, int p, int32_t from, int32_t to, uint32_t ms, bo
  * open frame. While there is an old page the new one stays hidden, and the old
  * one goes on as if nothing had happened, except that its timers are gone.
  * The function may give way in the middle, then is where the work goes on;
- * without it the function runs in one go. */
+ * without it the function runs in one go. Either way page_made() comes next and
+ * takes back what lu_nest() counted. */
 static void page_made(lua_State *L) /* fn, page, its table, the owner before, line of the function, name, what it returned */
 {
-    enum { FN = 6, TABLE = 4, OWNER = 3, LINE = 2, NAME = 1 }; const int r = lua_gettop(L); lua_ui_t *ui = lu_get(L); ui->line = (int32_t)lua_tointeger(L, r - LINE);
+    enum { FN = 6, TABLE = 4, OWNER = 3, LINE = 2, NAME = 1 }; const int r = lua_gettop(L); lua_ui_t *ui = lu_get(L); --ui->nest; ui->line = (int32_t)lua_tointeger(L, r - LINE);
     if (!luaL_testudata(L, r, LU_NODE_MT)) luaL_error(L, "页面 \"%s\" 的函数要返回一个节点", lua_tostring(L, r - NAME));
     lu_owner_back(ui, lua_touserdata(L, r - OWNER)); lua_rawseti(L, r - TABLE, 1); lua_settop(L, r - TABLE); lua_remove(L, r - FN); lua_pushinteger(L, 1);
 }
@@ -1464,7 +1467,7 @@ static void open_page(lua_State *L, int pi, int name, lua_KFunction then, lua_KC
     if (old) lv_obj_add_flag(w->obj, LV_OBJ_FLAG_HIDDEN); else ui->torn = true;
     n->current = w; lua_pushvalue(L, name); if (n->page_ref == LUA_NOREF) n->page_ref = luaL_ref(L, LUA_REGISTRYINDEX); else lua_rawseti(L, LUA_REGISTRYINDEX, n->page_ref);
     lua_pushlightuserdata(L, lu_owner(ui, w)); lua_pushvalue(L, fn); const int32_t at = lu_defined_at(L); lua_pop(L, 1); lua_pushinteger(L, at); lua_pushvalue(L, name);
-    ui->line = 0; lua_pushvalue(L, fn); lua_rawgeti(L, LUA_REGISTRYINDEX, ui->ui_ref); lua_callk(L, 1, 1, line, then); page_made(L);
+    lu_nest(L); ui->line = 0; lua_pushvalue(L, fn); lua_rawgeti(L, LUA_REGISTRYINDEX, ui->ui_ref); lua_callk(L, 1, 1, line, then); page_made(L);
 }
 
 /* ---- methods ---- */

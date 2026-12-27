@@ -109,6 +109,7 @@ struct lua_ui {
     lv_timer_t *worker;    /* goes on with co, then with waits, then with next */
     bool busy;             /* co is half done and waits for its next turn */
     bool split;            /* co is running now */
+    bool cells;            /* holds the decoder of ui.sprite */
     bool torn;             /* it changed what is on the screen: show nothing until it is over */
     bool laid;             /* line breaking is half done, by the layout of its first turn */
     bool quiet;            /* styles of a new node are being set, LVGL refreshes them at the end */
@@ -168,10 +169,13 @@ static inline lua_ui_t *lu_get(lua_State *L) { return *(lua_ui_t **)lua_getextra
 #else
 #define LU_NORETURN
 #endif
-/* Around a script function called with lua_call: each one inside another takes up
- * to 1 KB of C stack, and the LVGL task on a board has a few dozen. An error
- * leaves nest as it is, the script is over then. */
+/* Around every way a script function runs inside another one: called with
+ * lua_call, the function of a page, and a callback that comes at once (invoke()
+ * counts those itself). Each takes up to 1 KB of C stack, and the LVGL task on
+ * a board has a few dozen. An error leaves nest as it is; whoever caught it
+ * puts it back, and the script is over then anyway. */
 enum { LU_NEST = 8 };
+#define LU_TOO_DEEP "函数里套函数最多 %d 层"
 void lu_nest(lua_State *L);
 int lu_fail(lua_State *L, lua_ui_err_t err, const char *fmt, ...) __attribute__((format(printf, 3, 4)));
 void lu_charge(lua_State *L, uint32_t steps); /* count C work as instructions */
@@ -233,7 +237,7 @@ void lu_heard(lua_ui_t *ui);  /* the script has dealt with a release */
 bool lu_wait(lua_ui_t *ui, int what, int a, int b, lu_node_t *n);
 void lu_next(lua_ui_t *ui);
 void lu_cut(lua_ui_t *ui);    /* forget waiting hands, but keep the releases the script is owed */
-void lu_cells_use(bool on);
+bool lu_cells_use(bool on); /* false: LVGL is out of memory, nothing to give back */
 void lu_hold_new(lua_ui_t *ui, bool hold); /* animations and timers a half done callback started */
 void lu_pause(lua_ui_t *ui, bool paused); /* timers, timelines and animations */
 

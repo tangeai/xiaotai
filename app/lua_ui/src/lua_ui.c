@@ -109,7 +109,7 @@ int lu_fail(lua_State *L, lua_ui_err_t e, const char *fmt, ...)
     char full[sizeof where + sizeof text]; snprintf(full, sizeof full, "%s%s", where, text); fault(ui, e, full);
     lua_pushnil(L); return lua_error(L); /* no allocation: the fault already holds the text */
 }
-void lu_nest(lua_State *L) { lua_ui_t *ui = lu_get(L); if (ui->nest >= LU_NEST) luaL_error(L, "函数里套函数最多 %d 层", (int)LU_NEST); ++ui->nest; }
+void lu_nest(lua_State *L) { lua_ui_t *ui = lu_get(L); if (ui->nest >= LU_NEST) luaL_error(L, LU_TOO_DEEP, (int)LU_NEST); ++ui->nest; }
 static bool stopped(const lua_ui_t *ui) { return atomic_load_explicit(&ui->abort, memory_order_relaxed) || (ui->host.stop && __atomic_load_n(ui->host.stop, __ATOMIC_RELAXED)); }
 static uint64_t clock_us(const lua_ui_t *ui) { return ui->host.now_us ? ui->host.now_us(ui->host.ctx) : 0; }
 bool lu_turn_over(const lua_ui_t *ui)
@@ -178,16 +178,22 @@ static void turn_ends(lua_ui_t *ui)
     ui->native = 0; ui->line = 0; if (ui->quiet) { ui->quiet = false; lv_obj_enable_style_refresh(true); } /* an error left it off */
     if (ui->scratch) { lu_free(ui, ui->scratch); ui->scratch = NULL; }
 }
-/* In one go: load, first page, an action name, and callbacks inside a callback. */
+/* In one go: load, first page, an action name, and callbacks inside a callback.
+ * Those sit on the C stack of the one around them and count like lu_nest(). The
+ * outermost starts at 0: a callback that gave way half done is not below it. */
 static bool invoke(lua_ui_t *ui, int args, bool gesture, uint32_t limit, uint32_t us)
 {
     lua_State *L = ui->L; const int base = lua_gettop(L) - args; /* the function */
     if (ui->fault) { lua_settop(L, base - 1); return false; }
     if (stopped(ui)) { fault(ui, LUA_UI_ABORTED, NULL); lua_settop(L, base - 1); return false; }
-    const bool outer = !ui->depth, old_gesture = ui->gesture;
+    const bool outer = !ui->depth, old_gesture = ui->gesture; const uint8_t nest = ui->nest;
+    if (!outer && nest >= LU_NEST) { /* not inside lua_pcall(): nothing may be raised here. The script around it stops at its next check */
+        const int32_t line = line_now(L); char t[sizeof ui->file + 64]; if (line) snprintf(t, sizeof t, "%s:%d: " LU_TOO_DEEP, ui->file, (int)line, (int)LU_NEST); else snprintf(t, sizeof t, LU_TOO_DEEP, (int)LU_NEST);
+        fault(ui, LUA_UI_SCRIPT, t); lua_settop(L, base - 1); return false;
+    }
     if (outer) { ui->steps = 0; ui->limit = limit; ui->budget_us = us; ui->started = ui->since = clock_us(ui); lua_sethook(L, hook, LUA_MASKCOUNT, HOOK_STEPS); }
-    ui->gesture = gesture; ++ui->depth; lua_pushcfunction(L, message); lua_insert(L, base);
-    const int s = lua_pcall(L, args, 0, base); --ui->depth; ui->gesture = old_gesture;
+    ui->gesture = gesture; ++ui->depth; ui->nest = outer ? 0 : (uint8_t)(nest + 1); lua_pushcfunction(L, message); lua_insert(L, base);
+    const int s = lua_pcall(L, args, 0, base); --ui->depth; ui->nest = nest; ui->gesture = old_gesture; /* nest: also what an error left counted */
     if (s == LUA_ERRMEM) out_of_memory(ui); else if (s) fault(ui, LUA_UI_SCRIPT, "脚本出错");
     lua_settop(L, base - 1); if (!outer) return !ui->fault;
     turn_ends(ui); if (ui->unwrapped && !ui->fault && !ui->busy) lu_settle(ui, true);
@@ -225,6 +231,7 @@ static bool turn(lua_ui_t *ui, int args)
     if (!ui->job.settle) {
         lua_State *co = ui->co; int n = 0; ui->L = co; ++ui->depth; const int s = lua_resume(co, ui->main, args, &n); --ui->depth; ui->L = ui->main;
         if (s == LUA_YIELD && !ui->fault) { ui->split = false; return rest_of_it(ui); }
+        ui->nest = 0; /* through, or an error left some counted */
         if (s == LUA_ERRMEM) out_of_memory(ui);
         else if (s > LUA_YIELD) { if (ui->fault || !lua_checkstack(co, 4)) fault(ui, LUA_UI_SCRIPT, "脚本出错"); else { lua_replace(co, 1); lua_settop(co, 1); message(co); } }
         else if (s == LUA_OK) lua_settop(co, 0);
@@ -452,9 +459,9 @@ lua_ui_err_t lua_ui_mount(lua_ui_t *ui, lv_obj_t *root, int w, int h)
     if (!ui || !root || ui->holder) return LUA_UI_SCRIPT;
     ui->root = root; ui->w = w; ui->h = h; ui->px = h >= 400 ? 24 : 16; ui->mount_tick = lv_tick_get(); ui->random = ui->host.seed ? ui->host.seed : 0x5eed1234U;
     ui->now = (xiaotai_ui_snapshot_t){.version = XIAOTAI_UI_CONTRACT_VERSION, .size = sizeof ui->now}; ui->has_now = xiaotai_ui_snapshot(&ui->now) == XIAOTAI_OK;
-    ui->worker = lv_timer_create(on_worker, 1, ui); if (ui->worker) { lv_timer_pause(ui->worker); lu_cells_use(true); }
+    ui->worker = lv_timer_create(on_worker, 1, ui); if (ui->worker) { lv_timer_pause(ui->worker); ui->cells = lu_cells_use(true); }
     if (lu_uses_clock(ui)) { ui->clock_now = read_clock(ui); ui->ticker = lv_timer_create(on_tick, CLOCK_MS, ui); }
-    ui->holder = lv_obj_create(root); if (!ui->holder || !ui->worker || (lu_uses_clock(ui) && !ui->ticker)) { fault(ui, LUA_UI_MEMORY, "LVGL 内存不够"); return ui->fault; }
+    ui->holder = lv_obj_create(root); if (!ui->holder || !ui->worker || !ui->cells || (lu_uses_clock(ui) && !ui->ticker)) { fault(ui, LUA_UI_MEMORY, "LVGL 内存不够"); return ui->fault; }
     lv_obj_remove_style_all(ui->holder); lv_obj_set_size(ui->holder, w, h); lv_obj_remove_flag(ui->holder, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE); lv_obj_add_event_cb(ui->holder, holder_gone, LV_EVENT_DELETE, ui);
     lu_protect(ui, mount, NULL, false, LUA_UI_BUILD_STEPS_MAX, LUA_UI_LOAD_US); ui->mounted = true; lu_sweep(ui); return ui->fault;
 }
@@ -544,7 +551,8 @@ bool lua_ui_close(lua_ui_t *ui)
     for (lu_res_t *r = ui->res; r; r = r->next) r->ref = r->last_ref = LUA_NOREF;
     if (ui->holder) lv_obj_delete(ui->holder); /* objects, their animations and page resources */
     lu_drop_all(ui); if (ui->poser) lv_timer_delete(ui->poser);
-    if (ui->worker) { lv_timer_delete(ui->worker); lu_cells_use(false); }
+    if (ui->worker) lv_timer_delete(ui->worker);
+    if (ui->cells) lu_cells_use(false);
     if (ui->ticker) lv_timer_delete(ui->ticker);
     if (ui->saver) on_save(ui->saver);
     quit(ui); return true;
