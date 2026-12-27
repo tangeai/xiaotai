@@ -5227,7 +5227,9 @@ static void test_drain_reset(enum view_pause point)
         install_extensions(mock_ctx);
         wx_event(XIAOTAI_CLOUD_SERVICE_VOIP_INCOMING, 0, 31);
         reject_busy = 1;
-        wx_event(XIAOTAI_CLOUD_SERVICE_VOIP_INCOMING, 0, 32);
+        static const xiaotai_cloud_service_voip_signal second = {
+            .online_gen = 1, .kind = XIAOTAI_CLOUD_SERVICE_VOIP_INCOMING, .ref = {{1, 32}}};
+        assert(!xiaotai_run(wx_job, (void *)&second));
     } else if (point == WX_DIAL || point == WX_CANCEL || point == ROOM_SYNC) {
         install_extensions(mock_ctx);
         xiaotai_ui_request_t req = make_req(20, snap_now().contacts_generation);
@@ -5262,6 +5264,12 @@ static void test_drain_reset(enum view_pause point)
         assert(!xiaotai_ui_post(&leave));
     }
     if (point != ROOM_PTT) assert(xiaotai_signal_take(&view_entered, 2000));
+    if (point == WX_REJECT) {
+        /* HTTP is paused after a BUSY retry. The owner must still dispatch jobs. */
+        assert(!xiaotai_run(on_settled, NULL));
+        assert(xiaotai_signal_take(&s_settled, 500));
+        assert(xiaotai_live_wait_workers_idle(0) == XIAOTAI_ERR_BUSY);
+    }
     if (point == ROOM_LEAVE) {
         const uint64_t mask = (UINT64_C(1) << XIAOTAI_UI_ROOM_TALK) | (UINT64_C(1) << XIAOTAI_UI_ROOM_LISTEN) |
             (UINT64_C(1) << XIAOTAI_UI_ROOM_DISCONNECT) | (UINT64_C(1) << XIAOTAI_UI_ROOM_LEAVE);

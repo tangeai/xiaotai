@@ -79,6 +79,7 @@ static bool tell_next_notice(unsigned lane)
 static void call_notice_thread(void *arg)
 {
     const unsigned lane = (unsigned)(uintptr_t)arg;
+    if (lane == LIVE_NOTICE_REJECT) live_sess_send_voip_rejections_worker();
     while (tell_next_notice(lane)) {
     }
     xiaotai_task_exit();
@@ -90,8 +91,11 @@ static void call_notice_thread(void *arg)
 static void start_telling(unsigned lane)
 {
     live_lock_acquire();
-    const bool start = !g_live.ai_io_stopping && !g_live.call.notice_running[lane] &&
-                       next_notice_locked(lane) != NULL;
+    /* Reset may itself decline a ringing invitation after sealing ordinary
+     * admission. Its drain still joins this worker before releasing the session. */
+    const bool invitation = lane == LIVE_NOTICE_REJECT && live_sess_has_voip_rejection_locked();
+    const bool start = !g_live.call.notice_running[lane] &&
+                       (invitation || (!g_live.ai_io_stopping && next_notice_locked(lane)));
     if (start) g_live.call.notice_running[lane] = true;
     live_lock_release();
     if (!start) return;
@@ -116,6 +120,17 @@ static void start_telling(unsigned lane)
     live_lock_release();
     if (expired) XIAOTAI_LOGW(LIVE_TAG, "call notice expired awaiting worker: lane=%u", lane);
     live_sess_request_drain_retry();
+}
+
+/* Owner and reset paths only schedule HTTP. BUSY and failed task creation
+ * retain the two invitations for the drain timer or the reset drain loop. */
+bool live_sess_flush_voip_rejections(void)
+{
+    start_telling(LIVE_NOTICE_REJECT);
+    live_lock_acquire();
+    const bool busy = live_sess_has_voip_rejection_locked() || g_live.call.notice_running[LIVE_NOTICE_REJECT];
+    live_lock_release();
+    return busy;
 }
 
 void live_sess_add_call_notice(live_call_notice_lane_t lane, xiaotai_cloud_service_session *cs,

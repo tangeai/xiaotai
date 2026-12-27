@@ -192,6 +192,7 @@ void live_sess_cancel_call_timers_locked(void);
 xiaotai_err_t live_sess_flush_voip_cancel(void);
 bool live_sess_has_voip_rejection_locked(void);
 bool live_sess_flush_voip_rejections(void);
+void live_sess_send_voip_rejections_worker(void);
 #if defined(XIAOTAI_LIVE_PACKET_AUDIO) && XIAOTAI_LIVE_PACKET_AUDIO
 void live_sess_inputs_worker(const live_ai_io_op_t *op);
 void live_sess_toggle_inputs_owner(uint64_t call, bool camera);

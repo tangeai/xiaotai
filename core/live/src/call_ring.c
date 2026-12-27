@@ -49,23 +49,22 @@ bool live_sess_has_voip_rejection_locked(void)
     return g_sess.reject_pending[0].session || g_sess.reject_pending[1].session;
 }
 
-bool live_sess_flush_voip_rejections(void)
+/* Only the rejection notice worker borrows the session. Keep the slot
+ * visible during HTTP so a terminal signal can retire it before a retry. */
+void live_sess_send_voip_rejections_worker(void)
 {
-    bool busy = false;
     for (unsigned i = 0; i < 2; ++i) {
         live_lock_acquire();
         const live_sess_voip_rejection_t op = g_sess.reject_pending[i];
-        if (op.session) ++g_sess.view_depth;
         live_lock_release();
-        if (!op.session) continue;
-        const xiaotai_err_t err = op.reject(op.session, op.ref, op.reason);
+        if (!op.session || op.reject(op.session, op.ref, op.reason) == XIAOTAI_ERR_BUSY) continue;
         live_lock_acquire();
-        if (err == XIAOTAI_ERR_BUSY) busy = true;
-        else g_sess.reject_pending[i] = (live_sess_voip_rejection_t){0};
-        live_sess_leave_view_locked();
+        live_sess_voip_rejection_t *slot = &g_sess.reject_pending[i];
+        /* A cancelled invitation may already have been replaced. */
+        if (slot->session == op.session && !memcmp(&slot->ref, &op.ref, sizeof op.ref))
+            *slot = (live_sess_voip_rejection_t){0};
         live_lock_release();
     }
-    return busy;
 }
 
 void live_call_reject_voip_owner(live_sess_voip_rejection_t op)
