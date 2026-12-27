@@ -84,6 +84,15 @@ xiaotai_err_t xiaotai_contacts_init(xiaotai_contacts_t *book, xiaotai_contact_t 
 /* [owner] Empties the book. */
 void xiaotai_contacts_clear(xiaotai_contacts_t *book);
 
+/* [owner] Synchronously replace the book from a decoded list (cloud_contacts.h).
+ * Copy entries in order, including source totals and skip/drop accounting.
+ * A zero list empties the book. On OK advance revision once. INVALID_ARG for
+ * an uninitialized book, NULL list, inconsistent counts or invalid entries,
+ * INVALID_SIZE if count exceeds book capacity. Errors leave the book intact.
+ * The borrowed list must not overlap book storage. */
+struct xiaotai_cloud_contacts;
+xiaotai_err_t xiaotai_contacts_import(xiaotai_contacts_t *book, const struct xiaotai_cloud_contacts *list);
+
 /* [owner] Replaces the whole book with the service's list (length bytes of
  * text, not necessarily terminated), read with the caller's token table.
  * Entries are kept in the list's order; a malformed entry (no or an empty or
