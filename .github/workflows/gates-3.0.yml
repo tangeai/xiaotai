@@ -28,6 +28,9 @@ jobs:
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before || 'origin/3.0' }}
         run: |
+          if [[ "$BASE" =~ ^0+$ ]]; then
+            BASE=origin/3.0
+          fi
           echo '## 架构指标' >> "$GITHUB_STEP_SUMMARY"
           python3 tools/arch_metrics.py --format md | sed '/^### Git history/,$d' >> "$GITHUB_STEP_SUMMARY"
           status=0

@@ -47,6 +47,57 @@ class MetricsTest(unittest.TestCase):
         self.assertEqual(result.returncode, expected, result.stderr + result.stdout)
         return result.stdout
 
+    def test_invalid_thresholds_block_clean_diff(self):
+        script = self.root / TOOL.name
+        script.write_bytes(TOOL.read_bytes())
+        config = TOOL.with_name("arch_metrics_thresholds.json")
+        path = self.root / config.name
+        valid = config.read_text(encoding="utf-8")
+        cases = [None, "{", "null", "[]", '{"red": {}, "yellow": {}}']
+        for group, rule, key in (("red", "R8", "max_growth"), ("yellow", "size", "new_file_lines"),
+                                 ("yellow", "contracts", "header_growth")):
+            data = json.loads(valid)
+            del data[group][rule][key]
+            cases.append(json.dumps(data))
+        for value in (True, -1, None, 1.5, "1", [], {}):
+            data = json.loads(valid)
+            data["red"]["R8"]["max_growth"] = value
+            cases.append(json.dumps(data))
+        for keys in ((), ("red",), ("yellow", "contracts")):
+            data = json.loads(valid)
+            section = data
+            for key in keys:
+                section = section[key]
+            section["unexpected"] = 0
+            cases.append(json.dumps(data))
+        for content in cases:
+            with self.subTest(content=content):
+                if content is not None:
+                    path.write_text(content, encoding="utf-8")
+                result = subprocess.run([sys.executable, str(script), "--diff", "HEAD"], cwd=self.root,
+                                        env=dict(os.environ, PYTHONPATH=str(TOOL.parent)),
+                                        capture_output=True, text=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("arch_metrics_thresholds.json", result.stderr)
+                self.assertNotIn("Traceback", result.stderr)
+
+    def test_pr_ready_uses_target_script(self):
+        self.write("tools/arch_metrics.py", 'print("target metrics")\nraise SystemExit(1)')
+        result = subprocess.run([sys.executable, str(TOOL.with_name("check_pr_ready.py")),
+                                 "--root", str(self.root), "--base", "HEAD", "--json"],
+                                text=True, capture_output=True)
+        check = next(c for c in json.loads(result.stdout)["checks"] if c["id"] == "arch_metrics")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("target metrics", check["details"])
+        self.assertIn("--diff HEAD", check["fix"])
+
+    def test_duplicate_and_uppercase_headers(self):
+        self.write("net/host/include/host.HPP", "int demo(void);")
+        self.write(TABLE, '{"headers":{"xiaotai/demo.h":"hal","host.HPP":"net"}}')
+        self.cli("--diff", "HEAD")
+        self.write("net/other/include/host.HPP", "int demo(void);")
+        self.assertIn("R2 duplicate", self.cli("--diff", "HEAD", expected=1))
+
     def test_repository_ledgers(self):
         for name in ("3_0_policy", "3_0_boundary_exceptions"):
             self.write(f"tools/{name}.json", TOOL.with_name(name + ".json").read_text())

@@ -43,18 +43,52 @@ C_FILES = tuple(SOURCE_SUFFIXES)
 BUILD = ("CMakeLists.txt", ".cmake")
 
 
+THRESHOLD_KEYS = {
+    "red": {
+        "R1": {"ledger_growth"}, "R2": {"new_stale_or_wrong"},
+        "R3": {"new_cross_layer"}, "R4": {"new_hardware"},
+        "R5": {"live_bool_growth"}, "R6": {"new_wire"},
+        "R7": {"new_busy_wait"}, "R8": {"hot_file_lines", "max_growth"},
+    },
+    "yellow": {
+        "size": {"new_file_lines", "function_lines"},
+        "contracts": {"header_growth", "new_unversioned_ops", "new_missing"},
+        "fan_in": {"file_growth", "new_layers"},
+    },
+}
+
+
+def check_keys(value, expected, name):
+    if not isinstance(value, dict):
+        raise ValueError(f"{name}: expected object")
+    missing = sorted(set(expected) - value.keys())
+    unknown = sorted(value.keys() - set(expected))
+    if missing or unknown:
+        raise ValueError(f"{name}: missing {missing}, unknown {unknown}")
+
+
 def thresholds():
-    config = json.loads(Path(__file__).with_name("arch_metrics_thresholds.json").read_text(encoding="utf-8"))
-    red, yellow = config["red"], config["yellow"]
-    if set(red) != {f"R{i}" for i in range(1, 9)} or set(yellow) != {"size", "contracts", "fan_in"}:
-        raise ValueError("expected eight red rules and three warning groups")
-    for rule in (*red.values(), *yellow.values()):
-        if any(type(n) is not int or n < 0 for n in rule.values()):
-            raise ValueError("expected non-negative integer thresholds")
-    return red, yellow
+    path = Path(__file__).with_name("arch_metrics_thresholds.json")
+    config = json.loads(path.read_text(encoding="utf-8"))
+    check_keys(config, THRESHOLD_KEYS, "root")
+    for group, rules in THRESHOLD_KEYS.items():
+        check_keys(config[group], rules, group)
+        for rule, keys in rules.items():
+            values = config[group][rule]
+            check_keys(values, keys, f"{group}.{rule}")
+            for key, value in values.items():
+                if type(value) is not int or value < 0:
+                    raise ValueError(f"{group}.{rule}.{key}: expected non-negative integer")
+    return config["red"], config["yellow"]
 
 
-RED, YELLOW = thresholds()
+try:
+    RED, YELLOW = thresholds()
+except (OSError, ValueError) as exc:
+    if __name__ != "__main__":
+        raise
+    sys.exit(f"arch_metrics: arch_metrics_thresholds.json: {exc}")
+
 HOT_LINES = RED["R8"]["hot_file_lines"]
 FUNCTION_LINES = YELLOW["size"]["function_lines"]
 
@@ -74,6 +108,7 @@ def relevant(path):
     if re.search(r"/(?:shards/\w+_font_\w+\.inc|ui_font_cn_\d+\.c)$", path):
         return False
     return (path in (TABLE, POLICY, DUAL, EXCEPTIONS)
+            or path.lower().endswith(tuple(HEADER_SUFFIXES))
             or path.endswith(C_FILES + BUILD + (".lua", ".py", ".sh"))
             or path.startswith("products/") and path.endswith("/product.json"))
 
@@ -150,16 +185,21 @@ def ledger_count(value, weight=quota):
 def header_errors(files):
     table = json.loads(files.get(TABLE, "{}")).get("headers", {})
     actual = {}
+    duplicates = []
     # Match header_index for both namespaced and flat public include paths.
-    for path in files:
-        if ("/include/" not in path or path.split("/")[0] not in (*LAYERS, "boards")
-                or not path.endswith(tuple(HEADER_SUFFIXES)) or path.startswith(PLUGIN_ROOT)
+    roots = {top: i for i, top in enumerate((*LAYERS, "boards"))}
+    headers = (path for path in files if "/include/" in path and path.split("/")[0] in roots)
+    for path in sorted(headers, key=lambda p: (roots[p.split("/")[0]], Path(p))):
+        if (Path(path).suffix.lower() not in HEADER_SUFFIXES or path.startswith(PLUGIN_ROOT)
                 or is_module_test_file(path)):
             continue
         owner = classify_repo_path(path)
         if owner != "port":
-            actual[path.rsplit("/include/", 1)[1]] = owner
-    return {"stale": sorted(table.keys() - actual.keys()),
+            key = path.rsplit("/include/", 1)[1]
+            if key in actual:
+                duplicates.append(f"{key} ({path})")
+            actual[key] = owner
+    return {"duplicate": duplicates, "stale": sorted(table.keys() - actual.keys()),
             "missing": sorted(actual.keys() - table.keys()),
             "wrong": sorted(k for k in actual.keys() & table.keys() if actual[k] != table[k])}
 
@@ -402,13 +442,11 @@ class Scan:
 
 def scan(files, *, unchanged=frozenset()):
     ledgers = {p: json.loads(files.get(p, "[]")) for p in (EXCEPTIONS, POLICY, DUAL)}
-    result = Scan(ledgers={p: ledger_count(v) for p, v in ledgers.items()},
-                  rows={p: ledger_count(v, lambda _: 1) for p, v in ledgers.items()},
+    rows = {p: ledger_count(v, lambda _: 1) for p, v in ledgers.items()}
+    result = Scan(ledgers={p: rows[p] if p == POLICY else ledger_count(v) for p, v in ledgers.items()},
+                  rows=rows,
                   headers=header_errors(files))
     policy = ledgers[POLICY]
-    # Each policy array element is one rule, irrespective of nested scope lists.
-    if isinstance(policy, list):
-        result.ledgers[POLICY] = len(policy)
     weak = policy.get("weak_allowlist", []) if isinstance(policy, dict) else []
     if not isinstance(weak, list):
         raise ValueError("weak_allowlist must be a list")

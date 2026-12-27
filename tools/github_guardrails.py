@@ -48,6 +48,7 @@ PROTECTED_GLOBS = (
     "tools/3_0_header_layers.json",
     "tools/3_0_boundary_exceptions.json",
     "tools/3_0_policy.json",
+    "tools/arch_metrics.py",
     "tools/arch_metrics_thresholds.json",
     "AGENTS.md",
     "**/AGENTS.md",

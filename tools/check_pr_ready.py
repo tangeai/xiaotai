@@ -1276,7 +1276,10 @@ def _missing_tool_reason(name: str) -> str:
 
 
 def check_arch_metrics(root: Path, base: str) -> CheckResult:
-    result = run_cmd([sys.executable, str(ROOT / "tools/arch_metrics.py"), "--diff", base], cwd=root)
+    script = root / "tools/arch_metrics.py"
+    if not script.is_file():
+        script = ROOT / "tools/arch_metrics.py"
+    result = run_cmd([sys.executable, str(script), "--diff", base], cwd=root)
     lines = (result.stdout + result.stderr).splitlines()
     if result.returncode:
         status, summary = STATUS_FAIL, "架构指标退步或检查执行失败"
@@ -1284,7 +1287,9 @@ def check_arch_metrics(root: Path, base: str) -> CheckResult:
         status, summary = STATUS_WARN, "架构指标有提醒，请在评审时核对"
     else:
         status, summary = STATUS_PASS, "架构指标无退步"
-    return CheckResult("arch_metrics", "架构防漂移增量检查", status, summary, lines)
+    fix = f"核对阈值和退步项后重跑 python3 tools/arch_metrics.py --diff {shlex.quote(base)}"
+    return CheckResult("arch_metrics", "架构防漂移增量检查", status, summary, lines,
+                       fix if status == STATUS_FAIL else "")
 
 
 def check_core_gates(
@@ -1530,7 +1535,7 @@ def run_pr_ready(
     checks.append(check_test_shrinkage(root, base))
     checks.append(check_schema_newline_trap(root, base, wt_files))
     checks.extend(check_board_naming_and_matrix(root, base, all_changed, full=full, quick=quick))
-    if (ROOT / "tools/arch_metrics.py").is_file():
+    if any((directory / "tools/arch_metrics.py").is_file() for directory in (root, ROOT)):
         checks.append(check_arch_metrics(root, base))
     checks.extend(check_core_gates(root, base, all_changed, full=full))
 

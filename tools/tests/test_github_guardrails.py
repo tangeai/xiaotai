@@ -39,6 +39,8 @@ class ProtectedPathTests(unittest.TestCase):
             ("common/framework/include/xiaotai/resource_lease.h", True),
             ("docs/framework/architecture/prd-framework-architecture.md", True),
             ("tools/3_0_policy.json", True),
+            ("tools/arch_metrics.py", True),
+            ("tools/tests/test_arch_metrics.py", False),
             ("tools/arch_metrics_thresholds.json", True),
             ("docs/framework/chip-interface.md", True),
             ("docs/framework/porting-new-chip.md", True),
