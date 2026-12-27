@@ -78,6 +78,17 @@ typedef struct {
     bool terminal;
 } xiaotai_cloud_recognition_info;
 
+/** 纯函数，任意线程可在执行完成后分类，不发起重试，不读取会话。
+ * @param result 本次执行返回值。
+ * @param info 同次执行的只读摘要，仅借至返回，缺失时返回 UNKNOWN。
+ * @return 成功为 OK。提交前竞争为 RETRYABLE，其他未启动提交及明确拒绝为
+ * PERMANENT。已启动且提交结果不确定为 UNCONFIRMED，先查询原任务。
+ * 查询或下载的资源缺失为 NOT_FOUND，暂时故障为 RETRYABLE，其他明确失败为
+ * PERMANENT。分类不改变旧摘要布局或诊断字段。
+ */
+xiaotai_cloud_service_request_result xiaotai_cloud_recognition_classify(
+    xiaotai_err_t result, const xiaotai_cloud_recognition_info *info);
+
 typedef struct {
     uint64_t version;
     xiaotai_cloud_recognition_mode mode;
