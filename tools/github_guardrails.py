@@ -47,6 +47,7 @@ PROTECTED_GLOBS = (
     "tools/firmware_layout_allowlist.txt",
     "tools/3_0_header_layers.json",
     "tools/3_0_boundary_exceptions.json",
+    "tools/3_0_policy.json",
     "AGENTS.md",
     "**/AGENTS.md",
     "README.3.0.md",

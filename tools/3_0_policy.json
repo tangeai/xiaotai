@@ -14,17 +14,9 @@
     "id": "vendor-net-platform",
     "category": "vendor_allowed",
     "scope": {
-      "prefix": "net/",
-      "min_parts": 3,
-      "exclude_subdirs": [
-        "include",
-        "src",
-        "api",
-        "discovery",
-        "signaling",
-        "rtc",
-        "tests",
-        "common"
+      "prefixes": [
+        "net/esp-idf/",
+        "net/beken/"
       ]
     },
     "reason": "平台网络适配需要原厂头，通用网络代码和独立裁定的传输适配不在此项范围内。",
@@ -36,10 +28,7 @@
     "category": "module_dependency",
     "scope": {
       "callers": [
-        "net",
-        "net_api",
-        "net_rtc",
-        "tirtc"
+        "net"
       ],
       "target": "hal",
       "exclude_headers": [
@@ -69,16 +58,6 @@
     "remove_when": "依赖检查按 port_base 统一处理日志头，无需逐头放行。"
   },
   {
-    "id": "legacy-firmware-156",
-    "category": "legacy_dir",
-    "scope": {
-      "path": "firmware/esp-idf/esp32s3/lckfb-esp32s3-xiaotai/"
-    },
-    "reason": "仅允许旧工程或板级适配按目录关联原迁移事项，具体例外仍受存量台账约束。",
-    "issue": 156,
-    "remove_when": "旧实现迁出且目录级例外已清零，或该目录已删除。"
-  },
-  {
     "id": "legacy-boards-156",
     "category": "legacy_dir",
     "scope": {
@@ -96,26 +75,6 @@
     },
     "reason": "仅允许旧工程或板级适配按目录关联原迁移事项，具体例外仍受存量台账约束。",
     "issue": 158,
-    "remove_when": "旧实现迁出且目录级例外已清零，或该目录已删除。"
-  },
-  {
-    "id": "legacy-boards-162",
-    "category": "legacy_dir",
-    "scope": {
-      "path": "boards/lckfb/bk7258/"
-    },
-    "reason": "仅允许旧工程或板级适配按目录关联原迁移事项，具体例外仍受存量台账约束。",
-    "issue": 162,
-    "remove_when": "旧实现迁出且目录级例外已清零，或该目录已删除。"
-  },
-  {
-    "id": "legacy-boards-163",
-    "category": "legacy_dir",
-    "scope": {
-      "path": "boards/mgkfb/bk7258/"
-    },
-    "reason": "仅允许旧工程或板级适配按目录关联原迁移事项，具体例外仍受存量台账约束。",
-    "issue": 163,
     "remove_when": "旧实现迁出且目录级例外已清零，或该目录已删除。"
   }
 ]
