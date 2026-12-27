@@ -17,7 +17,11 @@
 #define XIAOTAI_RTC_EXTENDED_SDK 0
 #endif
 
-#if XIAOTAI_RTC_EXTENDED_SDK
+#ifndef XIAOTAI_TIRTC_FIXED_AUDIO
+#define XIAOTAI_TIRTC_FIXED_AUDIO 0
+#endif
+
+#if XIAOTAI_RTC_EXTENDED_SDK || XIAOTAI_TIRTC_FIXED_AUDIO
 #include "xiaotai_mem_host.h"
 #endif
 #include "xiaotai/port/log.h"
@@ -196,6 +200,7 @@ static void start_order(void)
     CHECK(xiaotai_rtc_backend_valid(&backend) && backend.ops->cancel == NULL);
     const xiaotai_rtc_caps_t *caps = backend.ops->caps(backend.self);
     CHECK(!caps->opus_16k_duplex);
+    CHECK(caps->alaw_16k_up_opus_16k_down == XIAOTAI_TIRTC_FIXED_AUDIO);
     CHECK(strcmp(caps->name, "tirtc 2.6.3") == 0 && caps->video && !caps->cancel_pending && caps->key_requests &&
           caps->video_codecs == (XIAOTAI_RTC_VIDEO_BIT(XIAOTAI_RTC_VIDEO_H264) | XIAOTAI_RTC_VIDEO_BIT(XIAOTAI_RTC_VIDEO_MJPEG)));
 
@@ -252,7 +257,11 @@ static void one_call(void)
     other.codec = XIAOTAI_RTC_AUDIO_OPUS_16K;
     CHECK(b.ops->send(b.self, 77, &other, pcma, sizeof pcma, &detail) == XIAOTAI_ERR_NOT_SUPPORTED);
     other.codec = XIAOTAI_RTC_AUDIO_ALAW_16K;
+#if XIAOTAI_TIRTC_FIXED_AUDIO
+    CHECK(b.ops->send(b.self, 77, &other, pcma, sizeof pcma, &detail) == XIAOTAI_ERR_INVALID_ARG);
+#else
     CHECK(b.ops->send(b.self, 77, &other, pcma, sizeof pcma, &detail) == XIAOTAI_ERR_NOT_SUPPORTED);
+#endif
     CHECK(fake_tirtc.sent.media == TIRTC_MEDIA_MESSAGE);
     /* Video: H.264 and JPEG with the key flag; no codec is not carried. */
     xiaotai_rtc_tirtc_stats_t vs0;
@@ -1880,6 +1889,83 @@ static void opus_16k_subscription_order_and_wake_budget(void)
 }
 #endif
 
+#if XIAOTAI_TIRTC_FIXED_AUDIO
+static unsigned fixed_frames;
+static void fixed_frame(void *ctx, const xiaotai_rtc_session_event_t *ev)
+{
+    (void)ctx;
+    if (ev->kind != XIAOTAI_RTC_SESSION_EVENT_FRAME) return;
+    CHECK(ev->frame->media == XIAOTAI_RTC_MEDIA_AUDIO && !ev->frame->key && ev->frame->stream == 3);
+    CHECK(ev->frame->codec == XIAOTAI_RTC_AUDIO_OPUS_16K && ev->frame->timestamp_ms == 20U * fixed_frames);
+    CHECK(ev->size == XIAOTAI_RTC_TIRTC_OPUS_MAX && ev->data[ev->size - 1U] == fixed_frames);
+    ++fixed_frames;
+}
+
+static void fixed_audio_pair(void)
+{
+    fake_tirtc_reset();
+    const xiaotai_rtc_backend_t b = xiaotai_rtc_tirtc(NULL);
+    CHECK(b.ops->caps(b.self)->alaw_16k_up_opus_16k_down && !b.ops->caps(b.self)->opus_16k_duplex);
+    const xiaotai_rtc_upcalls_t up = {0};
+    int detail = 0;
+    xiaotai_mem_host_fail_nth(1);
+    CHECK(b.ops->start(b.self, &options, &up, &detail) == XIAOTAI_ERR_NO_MEM);
+    CHECK(!xiaotai_mem_host_fail_pending() && fake_tirtc.uninits == 1 && !fake_tirtc.cbs);
+
+    const xiaotai_rtc_session_config_t sc = {.backend = b, .observer = fixed_frame};
+    CHECK(xiaotai_rtc_session_init(&s_session, &sc) == XIAOTAI_OK);
+    started();
+    CHECK(xiaotai_rtc_session_dial(&s_session, "peer", "token") == XIAOTAI_OK);
+    fake_tirtc.connect_cb(0, CONN(77), fake_tirtc.connect_user);
+    CHECK(xiaotai_rtc_tirtc_poll() == 1 && state() == XIAOTAI_RTC_SESSION_TALKING);
+    uint8_t bytes[XIAOTAI_RTC_TIRTC_OPUS_MAX + 1] = {0};
+    xiaotai_rtc_frame_t f = {.media = XIAOTAI_RTC_MEDIA_AUDIO, .stream = 3, .timestamp_ms = 100,
+                             .codec = XIAOTAI_RTC_AUDIO_ALAW_16K};
+    CHECK(xiaotai_rtc_session_send(&s_session, &f, bytes, 319) == XIAOTAI_ERR_INVALID_ARG);
+    CHECK(xiaotai_rtc_session_send(&s_session, &f, bytes, 321) == XIAOTAI_ERR_INVALID_ARG);
+    f.key = true;
+    CHECK(xiaotai_rtc_session_send(&s_session, &f, bytes, 320) == XIAOTAI_ERR_INVALID_ARG);
+    f.key = false;
+    CHECK(!fake_tirtc.sends && xiaotai_rtc_session_send(&s_session, &f, bytes, 320) == XIAOTAI_OK);
+    CHECK(fake_tirtc.sent.media == TIRTC_AUDIO_ALAW && fake_tirtc.sent.flags == TIRTC_AUDIOSAMPLE_16K16B1C);
+    CHECK(fake_tirtc.sent.length == 320 && fake_tirtc.sent.stream_id == 3 && fake_tirtc.sent.ts == 100);
+    f.codec = XIAOTAI_RTC_AUDIO_OPUS_16K;
+    CHECK(xiaotai_rtc_session_send(&s_session, &f, bytes, 320) == XIAOTAI_ERR_NOT_SUPPORTED);
+    CHECK(fake_tirtc.sends == 1);
+
+    xiaotai_rtc_tirtc_stats_t before, after;
+    xiaotai_rtc_tirtc_stats(&before);
+    TIRTCFRAMEINFO fi = {.stream_id = 3, .media = TIRTC_AUDIO_ALAW, .flags = TIRTC_AUDIOSAMPLE_16K16B1C,
+                         .length = 320};
+    fake_tirtc.cbs->on_audio(CONN(77), &fi, bytes);
+    fi.media = TIRTC_AUDIO_OPUS;
+    fi.flags = TIRTC_AUDIOSAMPLE_8K16B1C;
+    fake_tirtc.cbs->on_audio(CONN(77), &fi, bytes);
+    fi.flags = TIRTC_AUDIOSAMPLE_16K16B1C;
+    fi.length = sizeof bytes;
+    fake_tirtc.cbs->on_audio(CONN(77), &fi, bytes);
+    fi.length = XIAOTAI_RTC_TIRTC_OPUS_MAX;
+    for (unsigned i = 0; i <= XIAOTAI_RTC_TIRTC_QUEUE; ++i) {
+        fi.ts = i * 20U;
+        bytes[fi.length - 1] = (uint8_t)i;
+        fake_tirtc.cbs->on_audio(CONN(77), &fi, bytes);
+    }
+    CHECK(!fixed_frames && xiaotai_rtc_tirtc_poll() == XIAOTAI_RTC_TIRTC_QUEUE);
+    CHECK(fixed_frames == XIAOTAI_RTC_TIRTC_QUEUE);
+    xiaotai_rtc_tirtc_stats(&after);
+    CHECK(after.audio_rejected == before.audio_rejected + 3U && after.dropped == before.dropped + 1U);
+    fake_tirtc.cbs->on_audio(CONN(77), &fi, bytes);
+    CHECK(xiaotai_rtc_tirtc_poll() == 1 && fixed_frames == XIAOTAI_RTC_TIRTC_QUEUE + 1U);
+    CHECK(xiaotai_rtc_tirtc_poll() == 0);
+    fake_tirtc.cbs->on_disconnected(CONN(77)); /* out of order, not a hangup */
+    CHECK(xiaotai_rtc_tirtc_poll() == 1 && state() == XIAOTAI_RTC_SESSION_TALKING);
+    CHECK(xiaotai_rtc_session_hangup(&s_session) == XIAOTAI_OK);
+    fake_tirtc.cbs->on_disconnected(CONN(77));
+    CHECK(xiaotai_rtc_tirtc_poll() == 1 && state() == XIAOTAI_RTC_SESSION_READY);
+    stopped();
+}
+#endif
+
 int main(void)
 {
     error_codes();
@@ -1901,6 +1987,9 @@ int main(void)
     stopped_when_full();
     producers_during_stop();
     late_stop_at_release();
+#if XIAOTAI_TIRTC_FIXED_AUDIO
+    fixed_audio_pair();
+#endif
 #ifdef TIRTC_TEST_WRAP
     stop_while_reserved();
 #endif
