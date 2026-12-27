@@ -12,16 +12,14 @@
 #include <string.h>
 
 #include "driver/gpio.h"
-#include "driver/i2c_master.h"
 #include "driver/ledc.h"
 #include "driver/spi_master.h"
 #include "esp_lcd_panel_io.h"
 #include "esp_lcd_panel_ops.h"
-#include "freertos/FreeRTOS.h"
-#include "freertos/semphr.h"
 #include "i2c_bus_esp.h"
 #include "xiaotai/port/log.h"
 #include "xiaotai/port/mem.h"
+#include "xiaotai/port/os.h"
 
 #define TOUCH_DEFAULT_ADDRESS 0x38
 #define TOUCH_TIMEOUT_MS 50
@@ -40,8 +38,8 @@ typedef struct {
     enum { LCD_IDLE, LCD_STARTING, LCD_BINDING, LCD_RETAINED } phase;
     esp_lcd_panel_io_handle_t io;
     esp_lcd_panel_handle_t panel;
-    i2c_master_dev_handle_t touch;
-    SemaphoreHandle_t done;
+    void *touch;
+    xiaotai_signal_t done;
     uint8_t *strip;
     uint32_t strip_pixels;
     bool pending;
@@ -66,16 +64,15 @@ static xiaotai_err_t from_esp(esp_err_t err)
 static bool on_transfer_done(esp_lcd_panel_io_handle_t io, esp_lcd_panel_io_event_data_t *event, void *ctx)
 {
     (void)io; (void)event;
-    BaseType_t woken = pdFALSE;
-    xSemaphoreGiveFromISR(((spi_lcd_t *)ctx)->done, &woken);
-    return woken == pdTRUE;
+    xiaotai_signal_give_from_isr(&((spi_lcd_t *)ctx)->done);
+    return false; /* The port requests the ISR yield when needed. */
 }
 
 /* Serialized engine, one outstanding draw. A timeout leaves its completion
  * owed; never hand out the IO or submit another strip until it arrives. */
 static bool idle(spi_lcd_t *d)
 {
-    if (d->pending && xSemaphoreTake(d->done, 0) != pdTRUE) return false;
+    if (d->pending && !xiaotai_signal_take(&d->done, 0)) return false;
     d->pending = false;
     return true;
 }
@@ -93,16 +90,14 @@ static xiaotai_err_t open_touch(spi_lcd_t *d)
         esp_err_t err = gpio_config(&pin);
         if (err == ESP_OK) err = gpio_set_level(c->touch_reset_pin, 0);
         if (err != ESP_OK) return from_esp(err);
-        vTaskDelay(pdMS_TO_TICKS(10));
+        xiaotai_delay_ms(10);
         err = gpio_set_level(c->touch_reset_pin, 1);
         if (err != ESP_OK) return from_esp(err);
-        vTaskDelay(pdMS_TO_TICKS(200));
+        xiaotai_delay_ms(200);
     }
     const uint8_t address = c->touch_address ? c->touch_address : TOUCH_DEFAULT_ADDRESS;
-    void *dev = NULL;
-    xiaotai_err_t err = xiaotai_i2c_bus_esp_add_device(c->touch_bus, address, xiaotai_i2c_bus_hz(c->touch_bus), &dev);
+    xiaotai_err_t err = xiaotai_i2c_bus_esp_add_device(c->touch_bus, address, xiaotai_i2c_bus_hz(c->touch_bus), &d->touch);
     if (err != XIAOTAI_OK) return err;
-    d->touch = (i2c_master_dev_handle_t)dev;
     err = touch_read(d, 0xA3, &d->touch_chip, 1);              /* chip id */
     if (err == XIAOTAI_OK) err = touch_read(d, 0xA8, &d->touch_vendor, 1);  /* vendor id */
     return err;
@@ -358,7 +353,7 @@ static xiaotai_err_t display_present(void *self, const xiaotai_rect_t *area, con
                                                        area->y + y + n, d->strip);
         if (err != ESP_OK) return from_esp(err);
         ++d->transfers;
-        if (xSemaphoreTake(d->done, pdMS_TO_TICKS(TRANSFER_TIMEOUT_MS)) != pdTRUE) {
+        if (!xiaotai_signal_take(&d->done, TRANSFER_TIMEOUT_MS)) {
             d->pending = true;
             ++d->timeouts;
             return XIAOTAI_ERR_TIMEOUT;
@@ -401,10 +396,10 @@ xiaotai_err_t xiaotai_display_spi_lcd_create(const xiaotai_display_spi_lcd_confi
         return XIAOTAI_ERR_INVALID_ARG;
     spi_lcd_t *d = xiaotai_mem_calloc(XIAOTAI_MEM_INTERNAL, 1, sizeof(*d));
     if (!d) return XIAOTAI_ERR_NO_MEM;
-    d->done = xSemaphoreCreateBinary();
-    if (!d->done) {
+    const xiaotai_err_t err = xiaotai_signal_init(&d->done);
+    if (err != XIAOTAI_OK) {
         xiaotai_mem_free(d);
-        return XIAOTAI_ERR_NO_MEM;
+        return err;
     }
     d->config = *config;
     d->name = name;

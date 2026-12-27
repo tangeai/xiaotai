@@ -19,8 +19,6 @@
 #include "esp_lcd_panel_io.h"
 #include "esp_lcd_panel_ops.h"
 #include "esp_lcd_panel_st7789.h"
-#include "freertos/FreeRTOS.h"
-#include "freertos/semphr.h"
 #include "i2c_bus_esp.h"
 #include "xiaotai/board_ops.h"
 #include "xiaotai/drivers/audio_es8311.h"
@@ -62,19 +60,10 @@ static struct {
     bool fail_touch;
     unsigned touch_removes, draws;
     int gpio42_level;
+    esp_lcd_panel_io_spi_config_t io;
     unsigned gpio42_configs;
     unsigned ledc_calls;
 } s_hw;
-
-void vTaskDelay(unsigned ticks) { (void)ticks; }
-SemaphoreHandle_t xSemaphoreCreateBinary(void) { return (SemaphoreHandle_t)(uintptr_t)0x1001u; }
-BaseType_t xSemaphoreTake(SemaphoreHandle_t sem, unsigned ticks) { (void)sem; (void)ticks; return pdTRUE; }
-BaseType_t xSemaphoreGiveFromISR(SemaphoreHandle_t sem, BaseType_t *woken)
-{
-    (void)sem;
-    if (woken) *woken = pdFALSE;
-    return pdTRUE;
-}
 
 xiaotai_err_t xiaotai_i2c_bus_open(const xiaotai_i2c_bus_config_t *config, xiaotai_i2c_bus_t **out)
 {
@@ -223,6 +212,7 @@ esp_err_t esp_lcd_new_panel_io_spi(esp_lcd_spi_bus_handle_t bus, const esp_lcd_p
            config->cs_gpio_num == -1 && config->dc_gpio_num == 39);
     assert((s_hw.pca_output & 0x01u) == 0x01u);
     *out = (esp_lcd_panel_io_handle_t)(uintptr_t)0x2001u;
+    s_hw.io = *config;
     s_hw.saw_panel_io = true;
     return ESP_OK;
 }
@@ -294,6 +284,7 @@ esp_err_t esp_lcd_panel_draw_bitmap(esp_lcd_panel_handle_t panel, int x0, int y0
     assert(panel && color && !x0 && !y0 && x1 == 1 && y1 == 1);
     assert(s_hw.saw_disp_on && s_hw.pca_output == 0x04u && s_hw.gpio42_level == 1);
     ++s_hw.draws;
+    s_hw.io.on_color_trans_done(NULL, NULL, s_hw.io.user_ctx);
     return ESP_OK;
 }
 

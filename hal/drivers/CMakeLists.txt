@@ -69,6 +69,8 @@ if(XIAOTAI_HOST_TESTS)
     xiaotai_host_test(hal_audio_es8311_idf SOURCES tests/audio_es8311_idf_test.c ${audio_sources}
                       INCLUDE_ONLY xiaotai_hal xiaotai_port INCLUDE include esp-idf tests/audio_es8311_idf
                       assembly tests/pcm ../../port/esp-idf/include)
+    xiaotai_host_test(hal_power_gpio_idf SOURCES tests/power_gpio_idf_test.c esp-idf/power_gpio.c
+                      INCLUDE_ONLY xiaotai_port INCLUDE include tests/display_spi_lcd_idf)
     xiaotai_host_test(hal_display_spi_lcd_idf SOURCES tests/display_spi_lcd_idf_test.c esp-idf/display_spi_lcd.c
                       esp-idf/display_st7789.c esp-idf/display_ili9342c.c
                       INCLUDE_ONLY xiaotai_hal xiaotai_port INCLUDE include esp-idf tests/display_spi_lcd_idf)
