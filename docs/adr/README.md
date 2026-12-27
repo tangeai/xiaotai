@@ -37,3 +37,4 @@
 |---|---|---|
 | [0003](0003-beken-bk7258-platform.md) | Beken BK7258 双板迁入共享工程 | 提议 |
 | [0005](0005-sifli-sf32lb52x-platform.md) | 思澈 SF32LB52x 黄山派的联网与语音接入边界 | 提议 |
+| [0006](0006-composition-root.md) | 3.0 组装根（Composition Root）与跨层装配边界 | 提议 |
