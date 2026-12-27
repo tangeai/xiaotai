@@ -89,7 +89,7 @@ try {
 
 ## 验证与上板
 
-主机可在不连接设备的情况下检查清单、互斥、退让、迟到归还及媒体处理。在 Linux 上准备 Git、Python 3、C 编译器和 cJSON 开发包（Ubuntu 的 `libcjson-dev`），运行以下命令。
+主机可在不连接设备的情况下检查清单、互斥、退让、迟到归还及媒体处理。在 Linux 上准备 Git、Python 3、GNU Make、C 编译器和 cJSON 开发包（Ubuntu 的 `libcjson-dev`），运行以下命令。
 
 ```bash
 python3 tools/tests/test_openkit.py

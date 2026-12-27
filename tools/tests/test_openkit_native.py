@@ -42,6 +42,31 @@ class NativeTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.out = Path(temporary.name)
 
+    def test_storage_diagnostics_keep_only_relative_source_paths(self):
+        # Exercise both PM Pro targets with the real per-object build rule.
+        kit = self.out / "xt3"
+        kit.mkdir()
+        (kit / "openkit.mk").write_bytes((ROOT / "firmware/openkit/app/openkit.mk").read_bytes())
+        (kit / "sources.mk").touch()
+        src = self.out / "product/storage"
+        src.mkdir(parents=True)
+        (src / "tirtc_lfs.c").write_text('#include "lfs.c"\n', encoding="ascii")
+        (src / "lfs.c").write_text("__FILE__\n", encoding="ascii")
+        rules = """TOP := $(CURDIR)
+BUILDDIR := $(TOP)/output
+XT_ROOT := xt3
+CUSTOM_COBJSTEMP := product/storage/tirtc_lfs.o
+include xt3/openkit.mk
+check: $(BUILDDIR)/product/storage/tirtc_lfs.o
+$(BUILDDIR)/%.o: $(TOP)/%.c
+\t@$(CC) $(CFLAGS) -E -P $<
+"""
+        for installer in ("n", "y"):
+            result = subprocess.run(["make", "-s", "-f", "-", "check", "TIRTC_ASSET_INSTALLER=" + installer],
+                                    cwd=self.out, input=rules, text=True, check=True, capture_output=True,
+                                    timeout=30)
+            self.assertEqual(result.stdout.strip(), '"product/storage/lfs.c"')
+
     def test_file_commit(self):
         compile_run(self.out, "file", PORT_INC, ["port/openkit/kv.c"] + units(PORT_TEST, "fs", "kv_test"))
 
