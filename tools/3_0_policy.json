@@ -1,0 +1,121 @@
+[
+  {
+    "id": "vendor-firmware",
+    "category": "vendor_allowed",
+    "scope": {
+      "prefix": "firmware/",
+      "exclude_regex": "^firmware/.+/generated/xiaotai_board_gen\\.c$"
+    },
+    "reason": "最小启动入口需要原厂 SDK 头，生成板表仍禁止引用。",
+    "issue": 722,
+    "remove_when": "启动入口改用统一契约且固件工程不再直接引用原厂头。"
+  },
+  {
+    "id": "vendor-net-platform",
+    "category": "vendor_allowed",
+    "scope": {
+      "prefix": "net/",
+      "min_parts": 3,
+      "exclude_subdirs": [
+        "include",
+        "src",
+        "api",
+        "discovery",
+        "signaling",
+        "rtc",
+        "tests",
+        "common"
+      ]
+    },
+    "reason": "平台网络适配需要原厂头，通用网络代码和独立裁定的传输适配不在此项范围内。",
+    "issue": 722,
+    "remove_when": "平台适配迁入芯片层或全部改用统一网络契约。"
+  },
+  {
+    "id": "net-hal",
+    "category": "module_dependency",
+    "scope": {
+      "callers": [
+        "net",
+        "net_api",
+        "net_rtc",
+        "tirtc"
+      ],
+      "target": "hal",
+      "exclude_headers": [
+        "hal/include/xiaotai/hal_audio_aec.h",
+        "hal/include/xiaotai/hal_tensor.h",
+        "hal/include/xiaotai/hal_video_decoder.h",
+        "hal/include/xiaotai/hal_video_encoder.h",
+        "xiaotai/hal_audio_aec.h",
+        "xiaotai/hal_tensor.h",
+        "xiaotai/hal_video_decoder.h",
+        "xiaotai/hal_video_encoder.h"
+      ]
+    },
+    "reason": "保留传输层对外设抽象公开头的现有依赖，继续禁止直接使用音频回声消除、视频编解码与张量执行接口。",
+    "issue": 722,
+    "remove_when": "传输层通过媒体帧交换口和统一芯片契约消除全部 HAL 依赖。"
+  },
+  {
+    "id": "drivers-port-log",
+    "category": "header_dependency",
+    "scope": {
+      "caller": "drivers",
+      "header": "xiaotai/port/log.h"
+    },
+    "reason": "跨芯片驱动使用统一日志入口，不依赖原厂日志实现。",
+    "issue": 722,
+    "remove_when": "依赖检查按 port_base 统一处理日志头，无需逐头放行。"
+  },
+  {
+    "id": "legacy-firmware-156",
+    "category": "legacy_dir",
+    "scope": {
+      "path": "firmware/esp-idf/esp32s3/lckfb-esp32s3-xiaotai/"
+    },
+    "reason": "仅允许旧工程或板级适配按目录关联原迁移事项，具体例外仍受存量台账约束。",
+    "issue": 156,
+    "remove_when": "旧实现迁出且目录级例外已清零，或该目录已删除。"
+  },
+  {
+    "id": "legacy-boards-156",
+    "category": "legacy_dir",
+    "scope": {
+      "path": "boards/lckfb/esp32s3/"
+    },
+    "reason": "仅允许旧工程或板级适配按目录关联原迁移事项，具体例外仍受存量台账约束。",
+    "issue": 156,
+    "remove_when": "旧实现迁出且目录级例外已清零，或该目录已删除。"
+  },
+  {
+    "id": "legacy-boards-158",
+    "category": "legacy_dir",
+    "scope": {
+      "path": "boards/m5stack/cores3-lite/"
+    },
+    "reason": "仅允许旧工程或板级适配按目录关联原迁移事项，具体例外仍受存量台账约束。",
+    "issue": 158,
+    "remove_when": "旧实现迁出且目录级例外已清零，或该目录已删除。"
+  },
+  {
+    "id": "legacy-boards-162",
+    "category": "legacy_dir",
+    "scope": {
+      "path": "boards/lckfb/bk7258/"
+    },
+    "reason": "仅允许旧工程或板级适配按目录关联原迁移事项，具体例外仍受存量台账约束。",
+    "issue": 162,
+    "remove_when": "旧实现迁出且目录级例外已清零，或该目录已删除。"
+  },
+  {
+    "id": "legacy-boards-163",
+    "category": "legacy_dir",
+    "scope": {
+      "path": "boards/mgkfb/bk7258/"
+    },
+    "reason": "仅允许旧工程或板级适配按目录关联原迁移事项，具体例外仍受存量台账约束。",
+    "issue": 163,
+    "remove_when": "旧实现迁出且目录级例外已清零，或该目录已删除。"
+  }
+]
