@@ -16,6 +16,7 @@
 
 #include "first_identity.h"
 #include "live_binding.h"
+#include "live_binding_prompt.h"
 #include "live_internal.h"
 #ifdef XIAOTAI_LIVE_OTA_BUILD
 #include "live_ota.h"
@@ -1654,6 +1655,15 @@ static void on_contacts_updated(const xiaotai_event_t *event, void *ctx)
         (void)request_contacts_refresh(update.online_generation);
 }
 
+static void cancel_pending_bind(void)
+{
+    xiaotai_ui_binding_t b = {0};
+    if (xiaotai_live_binding_state(&b) == XIAOTAI_OK && b.generation != 0U &&
+        (b.state == XIAOTAI_UI_BIND_WAITING || b.state == XIAOTAI_UI_BIND_PENDING_CONFIRM)) {
+        (void)xiaotai_live_binding_action(XIAOTAI_UI_BIND_CANCEL, b.generation, false);
+    }
+}
+
 static xiaotai_err_t live_reprovision_bridge(void *ctx)
 {
     (void)ctx;
@@ -1661,7 +1671,9 @@ static xiaotai_err_t live_reprovision_bridge(void *ctx)
      * net/src/live_network.c (forgets stored Wi-Fi credentials and enters
      * provisioning without erasing bound device identity). */
     const xiaotai_args_t args = {.value = 0};
-    return xiaotai_intent_post("net.live.reprovision", &args);
+    const xiaotai_err_t err = xiaotai_intent_post("net.live.reprovision", &args);
+    if (!err) cancel_pending_bind();
+    return err;
 }
 
 static void abort_factory_reset_owner(uint32_t gen, const char *stage, xiaotai_err_t err)
@@ -1880,11 +1892,7 @@ static xiaotai_err_t live_factory_reset_bridge(void *ctx)
 
     wake_worker();
 
-    xiaotai_ui_binding_t b = {0};
-    if (xiaotai_live_binding_state(&b) == XIAOTAI_OK && b.generation != 0U &&
-        (b.state == XIAOTAI_UI_BIND_WAITING || b.state == XIAOTAI_UI_BIND_PENDING_CONFIRM)) {
-        (void)xiaotai_live_binding_action(XIAOTAI_UI_BIND_CANCEL, b.generation, false);
-    }
+    cancel_pending_bind();
 
     uint32_t tid = 0U;
     const xiaotai_err_t terr =
@@ -2234,6 +2242,11 @@ xiaotai_err_t xiaotai_live_start_bind_fingerprint(const uint8_t mac[XIAOTAI_IDEN
     env.recover = first_identity_recover;
     env.require_local_confirm = require_local_confirm;
     env.on_expiry = live_bind_expiry_bridge;
+    env.bind_fetch_tts = xiaotai_cloud_service_bind_fetch_tts;
+    env.headless = s_has_available_needs && !(s_available_needs & XIAOTAI_NEED_DISPLAY);
+    env.voice_load = bind_voice_load;
+    env.voice_start = bind_voice_start;
+    env.voice_stop = bind_voice_stop;
     return xiaotai_live_binding_configure(&env);
 }
 
