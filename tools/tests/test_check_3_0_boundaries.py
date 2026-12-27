@@ -105,6 +105,7 @@ def make_tree(root: Path) -> None:
     for layer in ("app", "core", "net", "hal", "port", "common", "products"):
         write(root, f"{layer}/README.md", f"# {layer}\n")
     (root / "firmware").mkdir()
+    (root / "assembly").mkdir()
     write(root, "skills/layer-l2-core/SKILL.md", SKILL_TEXT)
     write(root, boundaries.SKILL_OVERVIEW, OVERVIEW_TEXT)
     write(root, "boards/demo/board/board.json", json.dumps(BOARD))

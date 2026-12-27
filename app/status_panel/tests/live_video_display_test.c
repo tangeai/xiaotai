@@ -17,7 +17,7 @@
 #include "live_screen.h"
 
 #include "xiaotai/framework.h"
-#include "xiaotai/live_assembly.h"
+#include "xiaotai/ui_live.h"
 #include "xiaotai/port/log.h"
 #include "xiaotai/port/mem.h"
 #include "xiaotai/port/os.h"

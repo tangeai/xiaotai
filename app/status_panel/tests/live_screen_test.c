@@ -12,7 +12,7 @@
 #include "key_gesture.h"
 #include "live_screen.h"
 #include "status_panel_font.h"
-#include "xiaotai/live_assembly.h"
+#include "xiaotai/ui_live.h"
 #include "xiaotai/port/log.h"
 #include "xiaotai/port/mem.h"
 #include "xiaotai/port/os.h"

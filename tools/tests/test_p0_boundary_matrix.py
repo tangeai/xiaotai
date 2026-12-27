@@ -101,6 +101,59 @@ class Fixture(unittest.TestCase):
                 file.unlink()
 
 
+class AssemblyBoundary(Fixture):
+    @unittest.skipUnless(shutil.which("cmake"), "requires CMake")
+    def test_assembly_compiles_with_public_headers_only(self):
+        build = self.root / "build"
+        subprocess.run(["cmake", "-S", REPO / "assembly", "-B", build], check=True)
+        subprocess.run(["cmake", "--build", build, "--target", "assembly_providers_test"], check=True)
+        subprocess.run(["ctest", "-R", "^assembly_providers$", "--output-on-failure"], cwd=build, check=True)
+
+    def test_public_wiring(self):
+        for key, owner in {
+            "ui_live": "app/status_panel", "console_live": "app/desk_console",
+            "business_live": "core/desk", "net_live": "net", "net_api_live": "net/api",
+            "media_live": "core/media", "hal_live": "hal", "resource_lease": "common/framework",
+        }.items():
+            write(self.root, f"{owner}/include/xiaotai/{key}.h")
+            self.probe("assembly/root.c", f'#include "xiaotai/{key}.h"', True)
+        for header in ("stdint.h", "xiaotai_product_config.h", "xiaotai/framework.h", "xiaotai/port/sys.h"):
+            self.probe("assembly/root.c", f'#include <{header}>', True)
+        self.probe(CORE, '#include "xiaotai/net_live.h"')
+        write(self.root, "assembly/private.h")
+        self.probe("assembly/root.c", '#include "private.h"', True)
+        self.probe(CORE, '#include "../../../assembly/private.h"')
+
+    def test_root_is_closed_by_default(self):
+        for key in ("drivers/button_gpio", "port/kv", "api", "net", "rtc_backend", "hal",
+                    "live_assembly", "touch_ui", "media", "board_ops"):
+            self.probe("assembly/root.c", f'#include "xiaotai/{key}.h"')
+        for code in ('#include "../net/src/store.h"', '#include "unknown.h"', '#include HEADER',
+                     'extern void hidden(void);', '__attribute__((weak)) void hidden(void) {}'):
+            self.probe("assembly/root.c", code)
+        self.probe("assembly/CMakeLists.txt", "target_include_directories(root PRIVATE ../net/src)", line=0)
+
+    def test_root_linkage(self):
+        self.probe("assembly/root.h", 'extern "C" {\n#include "xiaotai/framework.h"\n}', True)
+        self.probe("assembly/root.h", 'extern "C" void hidden(void);')
+        self.probe("core/call/CMakeLists.txt", "target_sources(call PRIVATE $<TARGET_OBJECTS:xiaotai_assembly>)", line=0)
+
+    def test_root_build_isolation(self):
+        for arg in ("../hal/drivers/include", "../port/host/include", "../core/live/src"):
+            self.probe("assembly/CMakeLists.txt", f"target_include_directories(root PRIVATE {arg})", line=0)
+        self.probe("core/call/CMakeLists.txt", "target_link_libraries(call PRIVATE xiaotai_assembly)", line=0)
+
+    def test_root_isolation(self):
+        for rule, code in (("CR-02", "esp32s3"), ("CR-02", "esp_restart();"), ("CR-02", '#include "freertos/FreeRTOS.h"'),
+                           ("CR-03", '#include "xiaotai/port/http.h"'), ("CR-03", '"/v1/data"'),
+                           ("CR-03", '"device/id/cmd"'), ("CR-03", "xiaotai_mqtt_publish();"),
+                           ("CR-04", '#include "tirtc/tiRTC.h"'), ("CR-04", "TiRtcStart();")):
+            with self.subTest(code=code):
+                write(self.root, "assembly/root.c", code)
+                self.assertIn(rule, {f.rule for f in boundaries.check_sources(self.root)
+                                     if f.path == "assembly/root.c"})
+
+
 class BoundaryMatrix(Fixture):
     def test_resource_lease_is_arbitration_not_shared_common(self):
         header = "xiaotai/resource_lease.h"

@@ -13,7 +13,7 @@
 #include "live_network.h"
 #include "internal.h"
 #include "xiaotai/net_link.h"
-#include "xiaotai/live_assembly.h"
+#include "xiaotai/net_live.h"
 #include "xiaotai/ui_contract.h"
 #include "xiaotai/framework.h"
 #include "xiaotai/hal.h"
@@ -75,7 +75,7 @@ _Static_assert(_Generic(&xiaotai_net_profile_row, xiaotai_err_t (*)(uint64_t, ui
 _Static_assert(_Generic(&xiaotai_net_profile_submit, xiaotai_err_t (*)(const xiaotai_net_profile_request_t *): 1,
                         default: 0), "profile submission signature");
 
-/* Compile-time signature check against frozen live_assembly.h */
+/* Compile-time signature check against frozen net_live.h */
 _Static_assert(_Generic(&xiaotai_net_live_snapshot, xiaotai_live_snapshot_fn: 1, default: 0),
                "snapshot signature");
 

@@ -15,7 +15,7 @@
 #include "xiaotai/at.h"
 #include "xiaotai/eventlog.h"
 #include "xiaotai/framework.h"
-#include "xiaotai/live_assembly.h"
+#include "xiaotai/console_live.h"
 #include "xiaotai/port/os.h"
 #include "xiaotai/ui_contract.h"
 #include "xiaotai_console_host.h"

@@ -11,7 +11,7 @@
 #undef NDEBUG
 #include "xiaotai/board_ops.h"
 #include "xiaotai/hal.h"
-#include "xiaotai/live_assembly.h"
+#include "xiaotai/hal_live.h"
 #include "xiaotai/port/atomic.h"
 #include "xiaotai/port/os.h"
 

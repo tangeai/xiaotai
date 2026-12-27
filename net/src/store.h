@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 #include "internal.h"
-#include "xiaotai/live_assembly.h"
+#include "xiaotai/live_types.h"
 
 /* [init] Primary read only, before any driver fallback. */
 xiaotai_err_t net_store_boot_result(void);

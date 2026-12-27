@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 /* Host regression tests for xiaotai_hal_live_prepare() and the L5 handle-less
- * display/input callbacks (xiaotai/live_assembly.h).
+ * display/input callbacks (xiaotai/hal_live.h).
  *
  * Built in multiple modes so each board profile runs in a fresh process:
  *   LIVE_DISPLAY_MODE=0  headed (display + touch + key, SWAP_BYTES, EVEN_AREAS|EVEN_ROWS)
@@ -15,7 +15,7 @@
  */
 #include "xiaotai/board_ops.h"
 #include "xiaotai/hal.h"
-#include "xiaotai/live_assembly.h"
+#include "xiaotai/hal_live.h"
 #include "xiaotai/port/atomic.h"
 #include "xiaotai/port/os.h"
 #include "xiaotai_mem_host.h"

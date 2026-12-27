@@ -16,7 +16,7 @@
 #include "view_model.h"
 #include "xiaotai/cloud_ai_wire.h"
 #include "xiaotai/framework.h"
-#include "xiaotai/live_assembly.h"
+#include "xiaotai/business_live.h"
 #include "xiaotai/port/atomic.h"
 #include "xiaotai/port/os.h"
 #include "xiaotai/resource_lease.h"

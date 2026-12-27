@@ -4,7 +4,7 @@
  * logs without blocking screen bring-up on transient prewarm errors. */
 #include "xiaotai/board_ops.h"
 #include "xiaotai/hal.h"
-#include "xiaotai/live_assembly.h"
+#include "xiaotai/hal_live.h"
 #include "video_decoder_internal.h"
 
 #include <assert.h>

@@ -12,7 +12,7 @@
 #include "live_screen.h"
 #include "live_state.h"
 #include "xiaotai/framework.h"
-#include "xiaotai/live_assembly.h"
+#include "xiaotai/ui_live.h"
 #include "xiaotai/port/os.h"
 
 static xiaotai_live_screen_t s_screen;

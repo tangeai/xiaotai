@@ -10,7 +10,7 @@
  *   6. Teardown order independence & task_create failure cleanup.
  *   7. Deterministic cross-generation double-stop ABA/TOCTOU isolation.
  *   8. Concurrent multi-round cross-generation stop/start stress. */
-#include "xiaotai/live_assembly.h"
+#include "xiaotai/net_api_live.h"
 #include "xiaotai/board_ops.h"
 #include "xiaotai/cloud_service.h"
 #include "xiaotai/cloud_media_bridge.h"
@@ -27,9 +27,6 @@
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
-
-/* Exact exported symbol prototype aligned with live_assembly.h */
-xiaotai_err_t xiaotai_net_live_pump_get(xiaotai_live_pump_t *out);
 
 const xiaotai_board_ops_t *xiaotai_board_selected(void) { return NULL; }
 
