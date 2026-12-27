@@ -172,6 +172,7 @@ xiaotai_err_t cloud_leave(Session *s, enum admission mode, xiaotai_err_t result)
 xiaotai_err_t cloud_auth(Session *s, const Identity *id, const char *fingerprint, uint32_t ms,
                          xiaotai_api_binding_t *report, CloudBindExpiry *expiry_out);
 xiaotai_err_t cloud_release_binding(Session *s);
+bool cloud_tts_drain(Session *s);
 
 static inline void invalidate_access(Session *s)
 {

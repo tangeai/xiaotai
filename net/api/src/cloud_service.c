@@ -499,6 +499,8 @@ xiaotai_err_t xiaotai_cloud_service_session_destroy(Session **ptr)
     if (!s)
         return XIAOTAI_OK;
     unsigned g = atomic_fetch_or(&s->gate, DRAINING);
+    if (!cloud_tts_drain(s))
+        return XIAOTAI_ERR_BUSY;
 #if defined(XIAOTAI_CLOUD_OTA) && XIAOTAI_CLOUD_OTA
     if (g & (OTA_REQUEST | OTA_CONTROL)) {
         cloud_ota_drain(s);

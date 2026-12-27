@@ -102,6 +102,7 @@
       "net_platform_udp_receive",
       "net_platform_udp_send",
       "net_probe_platform_start",
+      "xiaotai_http_cancel",
       "xiaotai_http_create",
       "xiaotai_http_destroy",
       "xiaotai_http_perform",

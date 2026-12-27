@@ -6,7 +6,6 @@
 #include "xiaotai/json.h"
 #include <limits.h>
 #include <stdio.h>
-#include <strings.h>
 
 #ifdef CLOUD_INTERLEAVING_TEST
 void cloud_test_probe(const char *point);
@@ -161,7 +160,7 @@ typedef struct BindDownload {
     int64_t end, unix_s;
 } BindDownload;
 
-static void revoke_tts(Session *s, xiaotai_err_t reason)
+static bool revoke_tts(Session *s, xiaotai_err_t reason)
 {
     signal_lock(s);
     s->tts.waiting = NULL;
@@ -170,7 +169,14 @@ static void revoke_tts(Session *s, xiaotai_err_t reason)
         if (s->tts.client)
             xiaotai_http_cancel(s->tts.client);
     }
+    bool drained = !s->tts.active;
     signal_unlock(s);
+    return drained;
+}
+
+bool cloud_tts_drain(Session *s)
+{
+    return revoke_tts(s, XIAOTAI_ERR_INVALID_STATE);
 }
 
 static int64_t bind_deadline(const Binding *b)
@@ -207,7 +213,9 @@ static xiaotai_err_t admit_tts(BindDownload *d, const char *code, char *authoriz
     signal_lock(s);
     Binding *b = s->tts.waiting;
     xiaotai_err_t e = XIAOTAI_OK;
-    if (s->tts.active)
+    if (atomic_load(&s->gate) & DRAINING)
+        e = XIAOTAI_ERR_INVALID_STATE;
+    else if (s->tts.active)
         e = XIAOTAI_ERR_BUSY;
     else if (!b || !b->credentials.temp_token[0] || strcmp(code, b->credentials.code))
         e = XIAOTAI_ERR_INVALID_STATE;
@@ -227,6 +235,22 @@ static xiaotai_err_t admit_tts(BindDownload *d, const char *code, char *authoriz
     }
     signal_unlock(s);
     return e;
+}
+
+static bool is_pcm_content_type(const char *value)
+{
+    while (*value == ' ' || *value == '\t')
+        ++value;
+    for (const char *p = "audio/pcm"; *p; ++p) {
+        char c = *value++;
+        if (c >= 'A' && c <= 'Z')
+            c = (char)(c + ('a' - 'A'));
+        if (c != *p)
+            return false;
+    }
+    while (*value == ' ' || *value == '\t')
+        ++value;
+    return !*value || *value == ';';
 }
 
 static xiaotai_err_t fetch_pcm(BindDownload *d, const char *url, const char *authorization,
@@ -252,14 +276,16 @@ static xiaotai_err_t fetch_pcm(BindDownload *d, const char *url, const char *aut
     d->session->tts.client = NULL;
     signal_unlock(d->session);
     xiaotai_http_destroy(client);
-    if (e == XIAOTAI_ERR_NO_MEM || e == XIAOTAI_ERR_TIMEOUT || e == XIAOTAI_ERR_INVALID_SIZE)
+    if (e == XIAOTAI_ERR_NO_MEM || e == XIAOTAI_ERR_TIMEOUT)
         return e;
-    if (e)
+    if (e && e != XIAOTAI_ERR_INVALID_SIZE)
         return XIAOTAI_FAIL;
-    if (response->size > response->capacity)
+    if (response->status != 200 || response->redirect || capture.count != 1 ||
+        capture.truncated || !is_pcm_content_type(type))
+        return XIAOTAI_ERR_INVALID_RESPONSE;
+    if (e == XIAOTAI_ERR_INVALID_SIZE || response->size > response->capacity)
         return XIAOTAI_ERR_INVALID_SIZE;
-    if (response->status != 200 || !response->size || response->size % XIAOTAI_CLOUD_SERVICE_BIND_TTS_SAMPLE_BYTES ||
-        capture.count != 1 || capture.truncated || strcasecmp(type, "audio/pcm"))
+    if (!response->size || response->size % XIAOTAI_CLOUD_SERVICE_BIND_TTS_SAMPLE_BYTES)
         return XIAOTAI_ERR_INVALID_RESPONSE;
     return XIAOTAI_OK;
 }
@@ -307,7 +333,8 @@ xiaotai_err_t xiaotai_cloud_service_bind_fetch_tts(Session *s, const char *code,
 
 static void finish(Attempt *a, xiaotai_err_t result)
 {
-    revoke_tts(a->session, result == XIAOTAI_ERR_TIMEOUT ? result : XIAOTAI_ERR_INVALID_STATE);
+    bool expired = result == XIAOTAI_ERR_TIMEOUT && !left_ms(bind_deadline(a->binding));
+    revoke_tts(a->session, expired ? XIAOTAI_ERR_TIMEOUT : XIAOTAI_ERR_INVALID_STATE);
     a->result = result;
     a->terminal = true;
     atomic_store(&a->discard, true);
