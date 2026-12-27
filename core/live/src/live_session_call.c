@@ -134,7 +134,7 @@ static void try_commit_talking_owner(uint64_t gen)
 
     const xiaotai_err_t pump_err = live_sess_busy_can_run(LIVE_BUSY_PUMP, rtc_gen)
         ? live_sess_start_pump_for_gen(rtc_gen, wechat ? 0 : LIVE_AUDIO_STREAM_CALL,
-                                       wechat && video ? 1 : LIVE_VIDEO_STREAM_NONE)
+                                       video ? (wechat ? 1 : LIVE_VIDEO_STREAM_CAMERA) : LIVE_VIDEO_STREAM_NONE)
         : XIAOTAI_ERR_INVALID_STATE;
     if (live_sess_busy_later_owner(LIVE_BUSY_PUMP, rtc_gen, pump_err)) return;
     if (pump_err != XIAOTAI_OK) {
@@ -322,10 +322,10 @@ void live_sess_call_exec_io_op(live_ai_io_op_t *op)
             ? op->cops.rtc_subscribe_audio(op->cs, op->rtc_gen, op->wechat ? 0 : LIVE_AUDIO_STREAM_CALL, true)
             : XIAOTAI_ERR_NOT_SUPPORTED;
     } while (live_sess_busy_again(&wait, e, op, call_wire_current));
-    if (!e && op->wechat && op->subscribe_video && call_wire_current(op)) {
+    if (!e && op->subscribe_video && call_wire_current(op)) {
         do {
             e = op->cops.rtc_subscribe_video
-                ? op->cops.rtc_subscribe_video(op->cs, op->rtc_gen, 1, true)
+                ? op->cops.rtc_subscribe_video(op->cs, op->rtc_gen, op->wechat ? 1 : LIVE_VIDEO_STREAM_CAMERA, true)
                 : XIAOTAI_ERR_NOT_SUPPORTED;
         } while (live_sess_busy_again(&wait, e, op, call_wire_current));
     }
@@ -428,6 +428,8 @@ static void call_peer_confirmed(const xiaotai_cloud_service_rtc_signal *ev)
     uint64_t gen = live_snap_locked()->call.generation;
     bool match = g_live.call.rtc_gen == ev->generation && live_snap_locked()->call.state == XIAOTAI_UI_CALL_DIALING &&
                  !live_snap_locked()->call_is_wechat && g_live.call.peer != CALL_PEER_CONFIRMED && room[0] && !strcmp(room, g_live.call_room);
+    /* RTC confirmation has no codec offer. Video needs the matching cloud answer first. */
+    if (live_snap_locked()->call.video && g_live.call.peer == CALL_PEER_WAITING) match = false;
     if (match) {
         if (g_live.call.confirm_timer_id) xiaotai_timer_cancel(g_live.call.confirm_timer_id);
         g_live.call.confirm_timer_id = 0;

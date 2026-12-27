@@ -99,6 +99,7 @@ void live_view_set_call_video_locked(uint8_t value);
 void live_view_set_call_camera_off_locked(uint8_t value);
 void live_view_set_call_is_wechat_locked(uint8_t value);
 void live_view_set_call_mic_muted_locked(uint8_t value);
+void live_view_agree_video_locked(uint8_t dir);
 void live_view_set_call_video_dir_locked(uint8_t value);
 void live_view_set_call_video_rotation_locked(uint8_t value);
 void live_view_set_device_count_locked(uint16_t value);

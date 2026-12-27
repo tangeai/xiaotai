@@ -106,7 +106,9 @@ xiaotai_err_t __wrap_xiaotai_lease_request(const xiaotai_lease_request_t *reques
 
 static void device(const char *room, bool cancel)
 {
-    xiaotai_cloud_service_call_signal sig = {.online_generation = 7, .caller_id = "dev", .video = true};
+    xiaotai_cloud_service_call_signal sig = {.online_generation = 7, .caller_id = "dev", .video = true,
+        .video_dir = XIAOTAI_CLOUD_SERVICE_VOIP_RECVONLY,
+        .peer_video.up_video = XIAOTAI_CLOUD_SERVICE_CODEC_H264};
     sig.kind = cancel ? XIAOTAI_CLOUD_SERVICE_CALL_CANCEL : XIAOTAI_CLOUD_SERVICE_CALL_INCOMING;
     live_copy_utf8(sig.room_id, sizeof sig.room_id, room);
     live_session_on_call_signal(&sig);
@@ -141,6 +143,8 @@ int main(void)
     g_live.cloud_ops.voip_reject = wechat_reject;
     const xiaotai_live_media_ops_t media = {.prompt_start = start_ring, .prompt_cancel = stop_ring};
     xiaotai_live_set_media(&media);
+    g_live.caps = (xiaotai_media_video_capabilities_t){
+        .down_mask = 1U << XIAOTAI_VIDEO_H264, .screen_width = 320, .screen_height = 240};
     device("first", false);
     const uint64_t original = playing;
     assert(original);
@@ -176,7 +180,8 @@ int main(void)
     for (unsigned i = 0; i < 4; ++i) {
         assert(xiaotai_ui_ringing_call(full, i, &calls[i], &kind) == XIAOTAI_OK);
         assert(calls[i].state == XIAOTAI_UI_CALL_RINGING && kind == (i == 1));
-        if (!kind) assert(!calls[i].video);
+        assert(calls[i].video == !kind);
+        assert(calls[i].video_dir == (kind ? XIAOTAI_UI_CALL_VIDEO_NONE : XIAOTAI_UI_CALL_VIDEO_RECVONLY));
         assert(!i || calls[i].generation != calls[i - 1].generation);
     }
     assert(calls[0].generation == one);

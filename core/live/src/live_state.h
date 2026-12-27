@@ -169,6 +169,7 @@ typedef struct {
     char display_name[65];
     bool legacy_first; /* Only the original first row may use first_wechat. */
     bool has_opaque_ref;
+    xiaotai_cloud_service_peer_video peer_video;
     bool video_capable;
 } live_wechat_entry_t;
 
@@ -202,6 +203,7 @@ typedef struct {
     char name[65];
     uint8_t online_known;
     uint8_t online;
+    xiaotai_cloud_service_peer_video peer_video;
 } live_device_entry_t;
 
 typedef struct {

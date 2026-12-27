@@ -653,8 +653,10 @@ static void seed_bound_online_state(void)
     assert(xiaotai_live_set_contacts(devs, 1U) == XIAOTAI_OK);
 
     const xiaotai_cloud_service_wechat_entry wx[2] = {
-        {.ref = {{1U, 1001U}}, .video_capable = true, .name = "妈妈"},
-        {.ref = {{1U, 1002U}}, .video_capable = true, .name = "爸爸"},
+        {.ref = {{1U, 1001U}}, .video_capable = true, .name = "妈妈",
+         .peer_video = {XIAOTAI_CLOUD_SERVICE_CODEC_H264, XIAOTAI_CLOUD_SERVICE_CODEC_H264}},
+        {.ref = {{1U, 1002U}}, .video_capable = true, .name = "爸爸",
+         .peer_video = {XIAOTAI_CLOUD_SERVICE_CODEC_H264, XIAOTAI_CLOUD_SERVICE_CODEC_H264}},
     };
     assert(xiaotai_live_set_wechat_entries(wx, 2U) == XIAOTAI_OK);
 
@@ -863,7 +865,9 @@ static void test_settings_mask(void)
 static void test_home_phone(void)
 {
     start_capture("companion.call.quick");
-    const xiaotai_cloud_service_wechat_entry one = {.ref = {{1, 701}}, .video_capable = true, .name = "妈妈"};
+    const xiaotai_cloud_service_wechat_entry one = {
+        .ref = {{1, 701}}, .video_capable = true, .name = "妈妈",
+        .peer_video = {XIAOTAI_CLOUD_SERVICE_CODEC_H264, XIAOTAI_CLOUD_SERVICE_CODEC_H264}};
     assert(xiaotai_live_set_wechat_entries(&one, 1) == XIAOTAI_OK);
     show_home();
     assert(snapshot().wechat_count == 1 && snapshot().device_count == 1);
@@ -886,7 +890,9 @@ static void test_home_phone(void)
     assert(found && !strcmp(last_view_id, "contact.detail") && !strcmp(last_title, "妈妈"));
     assert(!s_mock.voip_by_ref_calls && !s_mock.device_calls);
     const xiaotai_args_t stale = projected;
-    const xiaotai_cloud_service_wechat_entry other = {.ref = {{1, 702}}, .video_capable = true, .name = "爸爸"};
+    const xiaotai_cloud_service_wechat_entry other = {
+        .ref = {{1, 702}}, .video_capable = true, .name = "爸爸",
+        .peer_video = {XIAOTAI_CLOUD_SERVICE_CODEC_H264, XIAOTAI_CLOUD_SERVICE_CODEC_H264}};
     assert(xiaotai_live_set_wechat_entries(&other, 1) == XIAOTAI_OK);
     show_home();
     target = "companion.detail.video";
@@ -1265,6 +1271,8 @@ static void verify_7_page_groups_on_resolution(uint16_t width, uint16_t height,
     const xiaotai_cloud_service_voip_signal ans_sig = {
         .online_gen = 1U, .attempt = s_mock.wx_attempt,
         .kind = XIAOTAI_CLOUD_SERVICE_VOIP_ANSWERED, .ref = {{1U, 77U}}, .video = true,
+        .video_dir = XIAOTAI_CLOUD_SERVICE_VOIP_SENDRECV,
+        .peer_video = {XIAOTAI_CLOUD_SERVICE_CODEC_H264, XIAOTAI_CLOUD_SERVICE_CODEC_H264},
     };
     assert(xiaotai_run(voip_sig_job, (void *)&ans_sig) == XIAOTAI_OK);
     assert(xiaotai_signal_take(&s_owner_done, 5000U));

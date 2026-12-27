@@ -455,6 +455,8 @@ void __real_xiaotai_live_set_media(const xiaotai_live_media_ops_t *ops);
 void __wrap_xiaotai_live_set_media(const xiaotai_live_media_ops_t *ops)
 {
     if (ops) {
+        assert(ops->set_inputs == xiaotai_media_set_inputs);
+        assert(ops->set_inputs(0, false, XIAOTAI_MEDIA_CAMERA_OFF) == XIAOTAI_MEDIA_INVALID);
         assert(ops->mix_start == xiaotai_media_mix_start);
         assert(ops->mix_cancel == xiaotai_media_mix_cancel);
     }
@@ -2900,10 +2902,6 @@ static void test_profile_directions(void)
         const xiaotai_cloud_service_video_layout layouts[] = {
             profile.stream_layout, profile.call_layout, profile.voip_layout};
         for (unsigned i = 0; i < 3; ++i) {
-            if (i == 1) {
-                assert(!layouts[i].has_video_layout);
-                continue;
-            }
             assert(layouts[i].has_video_layout && layouts[i].up_width == 320);
             assert(layouts[i].up_height == 240 && layouts[i].camera_rotation_deg == 270);
         }
@@ -2912,11 +2910,6 @@ static void test_profile_directions(void)
             assert(scenes[i].op == XIAOTAI_CLOUD_SERVICE_PROFILE_REPLACE);
             assert(scenes[i].up_audio == XIAOTAI_CLOUD_SERVICE_CODEC_PCMA);
             assert(scenes[i].down_audio == XIAOTAI_CLOUD_SERVICE_CODEC_PCMA);
-            if (i == 1) {
-                assert(scenes[i].up_video == XIAOTAI_CLOUD_SERVICE_CODEC_NONE);
-                assert(scenes[i].down_video == XIAOTAI_CLOUD_SERVICE_CODEC_NONE);
-                continue;
-            }
             assert(scenes[i].up_video == XIAOTAI_CLOUD_SERVICE_CODEC_MJPEG);
             const uint8_t expected_down = (i == 0) ? XIAOTAI_CLOUD_SERVICE_CODEC_NONE
                                                    : (duplex ? XIAOTAI_CLOUD_SERVICE_CODEC_H264
@@ -2932,7 +2925,7 @@ static void test_profile_directions(void)
            !audio.voip_layout.has_video_layout);
 
     /* Full capability set (H264|MJPEG up, MJPEG down, duplex_mask=0x0A, screen 800x480):
-     * stream = (H264, NONE), voip = (H264, MJPEG), call = (NONE, NONE). */
+     * stream = (H264, NONE), voip = (H264, MJPEG), call = (H264, MJPEG). */
     const xiaotai_media_video_capabilities_t full_caps = {
         .up_mask = (1U << XIAOTAI_VIDEO_H264) | (1U << XIAOTAI_VIDEO_MJPEG),
         .down_mask = 1U << XIAOTAI_VIDEO_MJPEG,
@@ -2949,8 +2942,8 @@ static void test_profile_directions(void)
            full_profile.stream.down_video == XIAOTAI_CLOUD_SERVICE_CODEC_NONE);
     assert(full_profile.voip.up_video == XIAOTAI_CLOUD_SERVICE_CODEC_H264 &&
            full_profile.voip.down_video == XIAOTAI_CLOUD_SERVICE_CODEC_MJPEG);
-    assert(full_profile.call.up_video == XIAOTAI_CLOUD_SERVICE_CODEC_NONE &&
-           full_profile.call.down_video == XIAOTAI_CLOUD_SERVICE_CODEC_NONE);
+    assert(full_profile.call.up_video == XIAOTAI_CLOUD_SERVICE_CODEC_H264 &&
+           full_profile.call.down_video == XIAOTAI_CLOUD_SERVICE_CODEC_MJPEG);
 
     /* 800x480 screen + H.264 up + MJPEG down (duplex) -> VoIP screen capped to 640x480,
      * up_video=H264, down_video=MJPEG, down_video_rotation=0, mirror=false/false, fit_screen. */
@@ -2978,7 +2971,7 @@ static void test_profile_directions(void)
                XIAOTAI_CLOUD_SERVICE_VIDEO_RES_MODE_FIT_SCREEN);
     assert(duplex_profile.stream_layout.has_mirror && !duplex_profile.stream_layout.hor_mirror &&
            !duplex_profile.stream_layout.vert_mirror);
-    assert(!duplex_profile.call_layout.has_mirror && !duplex_profile.call_layout.hor_mirror &&
+    assert(duplex_profile.call_layout.has_mirror && !duplex_profile.call_layout.hor_mirror &&
            !duplex_profile.call_layout.vert_mirror);
 
     /* H.264 uplink WITHOUT downlink decode capability (including compact 320x160
@@ -3065,6 +3058,7 @@ static void run_profile_json_case(int board_mode, char *out_json, size_t cap)
     xiaotai_kv_host_clear();
     xiaotai_http_host_set_responder(prod_http_responder, NULL, false);
     memset(g_last_profile_json, 0, sizeof g_last_profile_json);
+    if (board_mode == TEST_PROFILE_BOARD_FULL) g_prepare_needs |= XIAOTAI_NEED_CAMERA;
     atomic_store(&g_test_profile_board_mode, board_mode);
     assert(xiaotai_hal_init() == XIAOTAI_OK);
 
@@ -3097,7 +3091,7 @@ static void test_issue_160_build_profile_fields_end_to_end_json(void)
     char voip_obj[512] = {0};
 
     /* 1. Full capability screen device (up=H264|MJPEG, down=MJPEG, duplex=0x0A, screen=800x480):
-     *    Device calls advertise audio only. */
+     *    Device calls advertise the same codec pair as WeChat. */
     run_profile_json_case(TEST_PROFILE_BOARD_FULL, full_json, sizeof full_json);
     assert(extract_json_object(full_json, "\"stream\":", stream_obj, sizeof stream_obj));
     assert(extract_json_object(full_json, "\"call\":", call_obj, sizeof call_obj));
@@ -3105,13 +3099,14 @@ static void test_issue_160_build_profile_fields_end_to_end_json(void)
 
     assert(strstr(stream_obj, "\"up_video_mt\":[\"h264\"]") != NULL);
     assert(strstr(stream_obj, "\"down_video_mt\"") == NULL);
-    assert(!strstr(call_obj, "video"));
+    assert(strstr(call_obj, "\"up_video_mt\":[\"h264\"]"));
+    assert(strstr(call_obj, "\"down_video_mt\":[\"mjpeg\"]"));
     assert(strstr(call_obj, "\"down_audio_mt\":[\"alaw\"]"));
     assert(strstr(voip_obj, "\"up_video_mt\":\"h264\"") != NULL);
     assert(strstr(voip_obj, "\"down_video_mt\":\"mjpeg\"") != NULL);
 
     /* 2. Camera-less recv-only screen device (up=0, down=MJPEG, screen=800x480):
-     *    Device calls advertise audio only. */
+     *    Device calls advertise only the decoder. */
     char recv_json[2048] = {0};
     run_profile_json_case(TEST_PROFILE_BOARD_RECVONLY, recv_json, sizeof recv_json);
     assert(extract_json_object(recv_json, "\"stream\":", stream_obj, sizeof stream_obj));
@@ -3120,7 +3115,8 @@ static void test_issue_160_build_profile_fields_end_to_end_json(void)
 
     assert(strstr(stream_obj, "\"up_video_mt\"") == NULL);
     assert(strstr(stream_obj, "\"down_video_mt\"") == NULL);
-    assert(!strstr(call_obj, "video"));
+    assert(!strstr(call_obj, "up_video_mt"));
+    assert(strstr(call_obj, "\"down_video_mt\":[\"mjpeg\"]"));
     assert(strstr(voip_obj, "\"up_video_mt\":\"none\"") != NULL);
     assert(strstr(voip_obj, "\"down_video_mt\":\"mjpeg\"") != NULL);
 }
@@ -3131,6 +3127,9 @@ static bool video_view_ready(const xiaotai_ui_snapshot_t *snap)
     xiaotai_ui_video_view_t video;
     if (xiaotai_ui_video_view(snap->revision, &video)) return false;
     assert(video.up_mask);
+    xiaotai_ui_settings_view_t settings;
+    if (xiaotai_ui_settings_view(snap->settings_revision, &settings)) return false;
+    assert(settings.supported_mask & (1U << XIAOTAI_UI_SETTING_AI_VISION));
     if (g_prepare_needs & XIAOTAI_NEED_DISPLAY) {
         assert(video.down_mask && video.duplex_mask);
     } else {
@@ -3175,7 +3174,8 @@ static void panel_http_responder(void *ctx, const xiaotai_http_host_request_t *q
     assert(extract_json_object(g_last_profile_json, "\"call\":", call, sizeof call));
     assert(strstr(stream, "\"up_video_mt\":[\"h264\"]"));
     assert(strstr(stream, "\"aspect_ratio\":0.75,"));
-    assert(!strstr(call, "video"));
+    assert(strstr(call, "\"up_video_mt\":[\"h264\"]"));
+    assert(!!strstr(call, "\"down_video_mt\":[\"mjpeg\"]") == !!(g_prepare_needs & XIAOTAI_NEED_DISPLAY));
     assert(strstr(voip, "\"up_video_mt\":\"h264\""));
     if (g_prepare_needs & XIAOTAI_NEED_DISPLAY) {
         assert(strstr(voip, "\"down_video_mt\":\"mjpeg\""));
