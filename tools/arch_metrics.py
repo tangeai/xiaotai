@@ -34,7 +34,7 @@ TABLE = "tools/3_0_header_layers.json"
 POLICY = "tools/3_0_policy.json"
 DUAL = "tools/3_0_dual_track_ledger.json"
 EXCEPTIONS = "tools/3_0_boundary_exceptions.json"
-ROOTS = {"app", "core", "common", "net", "media", "hal", "port", "boards", "firmware"}
+ROOTS = {"assembly", "app", "core", "common", "net", "media", "hal", "port", "boards", "firmware"}
 LABELS = [
     "边界例外与政策", "头层登记", "生产源码行数", "live_state_t bool",
     "①–④ 芯片条件编译", "② 线协议", "跨层暗门", "受保护头与无版本 ops",
@@ -391,7 +391,7 @@ class Scan:
         self.structures(path, code)
         if path.split("/")[0] not in ROOTS:
             return
-        upper = group in ("app", "contract", "core", "framework")
+        upper = group in ("assembly", "app", "contract", "core", "framework")
         for header in INCLUDE.findall(clean):
             if header.split("/")[-1] == "live_assembly.h":
                 self.hub.add(path)

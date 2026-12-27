@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+#undef NDEBUG
 #include <assert.h>
 #include "live_providers.h"
 #include "xiaotai/hal_live.h"
@@ -38,11 +39,12 @@ xiaotai_err_t xiaotai_net_live_pump_get(xiaotai_live_pump_t *out)
 
 int main(void)
 {
-    xiaotai_live_providers_t providers = {0};
+    xiaotai_live_providers_t providers = {.version = 42, .size = 73};
     assert(live_providers_resolve(NULL) == XIAOTAI_ERR_INVALID_ARG);
     assert(requests == 0);
     result = XIAOTAI_ERR_BUSY;
     assert(live_providers_resolve(&providers) == result);
+    assert(providers.version == 42 && providers.size == 73);
     assert(!providers.prepare && !providers.snapshot && !providers.pump.stop);
     result = XIAOTAI_OK;
     assert(live_providers_resolve(&providers) == XIAOTAI_OK);

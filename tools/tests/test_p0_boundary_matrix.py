@@ -133,6 +133,11 @@ class AssemblyBoundary(Fixture):
             self.probe("assembly/root.c", code)
         self.probe("assembly/CMakeLists.txt", "target_include_directories(root PRIVATE ../net/src)", line=0)
 
+    def test_root_linkage(self):
+        self.probe("assembly/root.h", 'extern "C" {\n#include "xiaotai/framework.h"\n}', True)
+        self.probe("assembly/root.h", 'extern "C" void hidden(void);')
+        self.probe("core/call/CMakeLists.txt", "target_sources(call PRIVATE $<TARGET_OBJECTS:xiaotai_assembly>)", line=0)
+
     def test_root_build_isolation(self):
         for arg in ("../hal/drivers/include", "../port/host/include", "../core/live/src"):
             self.probe("assembly/CMakeLists.txt", f"target_include_directories(root PRIVATE {arg})", line=0)

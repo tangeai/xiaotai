@@ -1372,8 +1372,9 @@ def cmake_private(name, text):
     for command, args in cmake_commands(text):
         if command == "set" and len(args) == 2:
             variables[args[0]] = args[1]
-        if (command == "target_link_libraries" and not name.startswith("assembly/")
-                and "xiaotai_assembly" in args[1:]):
+        if not name.startswith("assembly/") and (
+                (command == "target_link_libraries" and "xiaotai_assembly" in args[1:])
+                or any("$<TARGET_OBJECTS:xiaotai_assembly>" in arg for arg in args)):
             yield "CR-01", 0, "禁止反向链接组装根 xiaotai_assembly"
         if command not in ("target_include_directories", "include_directories", "idf_component_register"):
             continue
@@ -1436,7 +1437,7 @@ ASSEMBLY_VENDOR_API = re.compile(r"\b(?:esp_|bk_|rtos_)[a-zA-Z0-9_]+\b", re.I)
 def source_edges(name, lines, private_headers, *, baseline=False):
     if name.startswith("assembly/"):
         for lineno, code in lines:
-            tokens = C_LITERAL.sub("", code)
+            tokens = C_LITERAL.sub("", re.sub(r'^\s*extern\s+"C"\s*\{', "", code))
             if re.search(r"\bextern\b", tokens):
                 yield "CR-01", lineno, "组装根不得手写 extern 声明"
             for symbol in ASSEMBLY_VENDOR_API.findall(tokens):

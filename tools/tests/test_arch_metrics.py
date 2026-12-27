@@ -60,6 +60,24 @@ class MetricsRepo(unittest.TestCase):
 
 
 class MetricsTest(MetricsRepo):
+    def test_assembly_metrics(self):
+        path = "assembly/root.c"
+        self.write(path, "int a;\n" * 1502)
+        self.ledger(self.track(729))
+        self.commit("refactor: stage assembly")
+        self.write("assembly/private.h", '#include "xiaotai/live_assembly.h"')
+        report = json.loads(self.cli())
+        self.assertEqual(report["M3"]["largest"], path)
+        self.assertEqual(report["M10"], {"layers": 1, "names": ["assembly"], "files": 1})
+        self.write(path, "int a;\n" * 1533 + "esp_restart();\nwhile (busy) xiaotai_delay_ms(1);\nlegacy_729();")
+        self.write("assembly/CMakeLists.txt", "include_directories(../core/live/src)")
+        self.write("assembly/helper.h", '#include "../net/src/private.h"')
+        output = self.cli("--diff", "HEAD", expected=1)
+        for rule in (1, 3, 4, 7, 8):
+            self.assertIn(f"ERROR R{rule} ", output)
+        for name in ("assembly/CMakeLists.txt", "assembly/helper.h", "unregistered marker assembly/root.c"):
+            self.assertIn(name, output)
+
     def test_invalid_thresholds_block_clean_diff(self):
         script = self.root / TOOL.name
         script.write_bytes(TOOL.read_bytes())
