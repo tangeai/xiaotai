@@ -272,7 +272,7 @@ c++ -std=c++17 -x c++ "${lease_contract[@]}"
 # plus ui_contract.h v3 and cloud_service.h multi-WeChat / binding exp contracts.
 ui_surface_contract=(-I"$repo_dir/common/framework/include"
                      -Wall -Wextra -Werror -pedantic-errors -fsyntax-only
-                     "$repo_dir/common/framework/src/ui_surface_contract_test.c")
+                     "$repo_dir/common/framework/tests/ui_surface_contract_test.c")
 cc -std=c11 "${ui_surface_contract[@]}"
 c++ -std=c++17 -x c++ "${ui_surface_contract[@]}"
 ui_v3_contract=(-I"$repo_dir/common/framework/include" -I"$repo_dir/port/include"

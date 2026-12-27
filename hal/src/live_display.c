@@ -18,7 +18,7 @@
 #include "xiaotai/port/mem.h"
 #include "xiaotai/port/os.h"
 #ifdef XIAOTAI_VIDEO_PPA
-#include "ppa_internal.h"
+#include "../../port/esp-idf/ppa_internal.h"
 #endif
 
 #ifndef LIVE_DISPLAY_STRIP_ROWS_MAX

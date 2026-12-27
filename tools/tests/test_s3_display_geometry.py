@@ -3,6 +3,7 @@
 ILI9342 is native 320x240; ST7789 is native 240x320. esp_lvgl_port applies
 its rotation configuration at registration, overwriting board initialization.
 """
+import json
 import re
 import unittest
 
@@ -99,48 +100,54 @@ int main(void) {
 ''')
 
     def test_cores3_camera_at_top_rotation_survives_lvgl_registration(self):
-        self.check_registration("m5stack/cores3-lite", False, True, True)
+        board = json.loads((ROOT / "boards/m5stack/cores3-lite/board.json").read_text())
+        display = board["wiring"]["devices"]["display"]
+        self.assertEqual(display["driver"], "ili9342c")
+        self.assertFalse(display.get("swap_xy", False))
+        self.assertTrue(display["mirror_x"])
+        self.assertTrue(display["mirror_y"])
+        self.assertEqual(board["wiring"]["devices"]["camera"]["rotation"], 2)
 
     def test_lckfb_native_portrait_keeps_existing_landscape_transform(self):
         self.check_registration("lckfb/esp32s3", True, True, False)
 
     def test_cores3_rotated_touch_corners_match_display_without_overflow(self):
         board = ROOT / "boards/m5stack/cores3-lite"
-        config = re.sub(r"^#(?:include|pragma).*$", "",
-                        (board / "board_config.h").read_text(), flags=re.M)
-        source = (board / "board_display.c").read_text()
-        touch_config = re.search(
-            r"const esp_lcd_touch_config_t touch = \{.*?\n    \};",
-            function(source, "touch_start"), re.S).group(0)
-        run_c(r'''
+        manifest = json.loads((board / "board.json").read_text())
+        cfg = manifest["wiring"]["devices"]["display"]
+        panel = manifest["peripherals"]["display"]
+        self.assertTrue(cfg["touch_mirror_x"] and cfg["touch_mirror_y"])
+        self.assertFalse(cfg.get("touch_swap_xy", False))
+        source = (ROOT / "hal/drivers/esp-idf/display_spi_lcd.c").read_text()
+        run_c(f"#define WIDTH {panel['width']}\n#define HEIGHT {panel['height']}\n" + r'''
 #include <assert.h>
 #include <stdbool.h>
 #include <stdint.h>
-#define GPIO_NUM_NC -1
-typedef struct {
-    unsigned x_max,y_max;
-    int rst_gpio_num,int_gpio_num;
-    struct {int reset,interrupt;} levels;
-    struct {bool swap_xy,mirror_x,mirror_y;} flags;
-} esp_lcd_touch_config_t;
-''' + config + r'''
-/* esp_lcd_touch 1.2.1's software mirror uses max-coordinate minus raw,
- * rather than resolution minus one minus raw. No second LVGL rotation. */
-static void sdk_coordinates(const esp_lcd_touch_config_t *cfg,
-                            unsigned *x,unsigned *y){
-    if(cfg->flags.mirror_x)*x=cfg->x_max-*x;
-    if(cfg->flags.mirror_y)*y=cfg->y_max-*y;
-    if(cfg->flags.swap_xy){unsigned tmp=*x;*x=*y;*y=tmp;}
+#include <stddef.h>
+#include <string.h>
+typedef int xiaotai_err_t;
+enum {XIAOTAI_OK, XIAOTAI_ERR_INVALID_ARG, XIAOTAI_ERR_INVALID_STATE};
+typedef struct {uint16_t x,y;} xiaotai_touch_point_t;
+typedef struct {int native_width,native_height,touch_mirror_x,touch_mirror_y,touch_swap_xy;} xiaotai_display_spi_lcd_config_t;
+typedef struct {int open,touch,touch_errors; xiaotai_display_spi_lcd_config_t config;} spi_lcd_t;
+static unsigned x,y;
+static int touch_read(spi_lcd_t *d,int reg,uint8_t *raw,size_t n){
+    assert(reg==2 && n==7);
+    memcpy(raw,(uint8_t[]){1,x>>8,x,y>>8,y,0,0},n);
+    return 0;
 }
+''' + function(source, "display_read_touch") + r'''
 int main(void){
-''' + touch_config + r'''
-    const unsigned raw_x[]={0,319,319,0,160};
-    const unsigned raw_y[]={0,0,239,239,120};
-    for(unsigned i=0;i<5;++i){
-        unsigned x=raw_x[i],y=raw_y[i];
-        sdk_coordinates(&touch,&x,&y);
-        assert(x==319-raw_x[i] && y==239-raw_y[i]);
-        assert(x<LCD_H_RES && y<LCD_V_RES);
+    spi_lcd_t d={1,1,0,{WIDTH,HEIGHT,1,1,0}};
+    const unsigned raw_x[]={0,319,319,0,160,4095};
+    const unsigned raw_y[]={0,0,239,239,120,4095};
+    for(unsigned i=0;i<6;++i){
+        x=raw_x[i]; y=raw_y[i];
+        xiaotai_touch_point_t p;
+        size_t count=0;
+        assert(display_read_touch(&d,&p,1,&count)==0 && count==1);
+        assert(p.x==(x>319?0:319-x) && p.y==(y>239?0:239-y));
+        assert(p.x<WIDTH && p.y<HEIGHT);
     }
 }
 ''')

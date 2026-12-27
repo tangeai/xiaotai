@@ -4,7 +4,7 @@ import unittest
 from test_s3_product_regressions import ROOT, MEDIA, function, run_c
 
 COMMON = ROOT / 'platforms/esp-idf/components/starter_media_common/include/starter_media.h'
-BOARD = ROOT / 'boards/m5stack/cores3-lite/board_adapter.c'
+BOARD = ROOT / 'hal/drivers/esp-idf/audio_es8311.c'
 
 class AudioObservation(unittest.TestCase):
     def test_same_capture_window_and_session_boundaries(self):
@@ -126,48 +126,42 @@ int main(void){
 
     def test_board_overflow_callback_is_read_only_and_bounded(self):
         source = BOARD.read_text()
-        funcs = ''.join(function(source,n) for n in (
-            'audio_capture_overflow', 'audio_capture_probe_init', 'audio_adapter_capture_overflows'))
+        self.assertIn('.on_recv_q_ovf = on_rx_overflow', source)
+        funcs = function(source, 'on_rx_overflow') + function(source, 'input_stats')
         run_c(r'''
 #include <assert.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stddef.h>
 #define IRAM_ATTR
-#define DRAM_ATTR
-#define portMUX_TYPE int
-#define portMUX_INITIALIZER_UNLOCKED 0
-#define portENTER_CRITICAL_ISR(p) ((void)(p))
-#define portEXIT_CRITICAL_ISR(p) ((void)(p))
-#define portENTER_CRITICAL(p) ((void)(p))
-#define portEXIT_CRITICAL(p) ((void)(p))
-#define ESP_OK 0
-typedef int esp_err_t;
 typedef void *i2s_chan_handle_t;
 typedef struct {size_t size;} i2s_event_data_t;
-typedef bool(*callback_t)(i2s_chan_handle_t,i2s_event_data_t*,void*);
-typedef struct {callback_t on_recv_q_ovf;} i2s_event_callbacks_t;
-static i2s_chan_handle_t s_i2s_rx=(void*)1;
-static uint32_t s_capture_overflows;
-static portMUX_TYPE s_capture_probe_lock;
-static bool s_capture_probe_ready;
-static callback_t callback;
-static int registration_error;
-static int i2s_channel_register_event_callback(i2s_chan_handle_t ch,const i2s_event_callbacks_t *cb,void *ctx){
- assert(ch==s_i2s_rx);callback=cb->on_recv_q_ovf;return registration_error;
-}
+typedef struct {volatile uint32_t rx_overruns, rx_errors;} es8311_t;
+typedef struct {uint32_t overruns, errors;} xiaotai_audio_stats_t;
 ''' + funcs + r'''
 int main(void){
- uint32_t count=99;
- assert(!audio_adapter_capture_overflows(NULL,&count));
- registration_error=7;assert(audio_capture_probe_init()==7);
- assert(!audio_adapter_capture_overflows(NULL,&count));
- registration_error=0;assert(audio_capture_probe_init()==0 && callback);
+ es8311_t first={.rx_errors=4}, second={0};
+ xiaotai_audio_stats_t stats={0};
  i2s_event_data_t event={.size=1024};
- for(int i=0;i<3;i++)assert(!callback(s_i2s_rx,&event,NULL));
- assert(audio_adapter_capture_overflows(NULL,&count) && count==3);
- assert(audio_adapter_capture_overflows(NULL,&count) && count==3);
- assert(!audio_adapter_capture_overflows(NULL,NULL));
+ input_stats(&first,&stats);
+ assert(stats.overruns==0 && stats.errors==4);
+ for(int i=0;i<3;i++){
+   assert(!on_rx_overflow(NULL,&event,&first));
+   assert(event.size==1024);
+   assert(first.rx_overruns==(unsigned)i+1);
+ }
+ input_stats(&first,NULL);
+ for(int i=0;i<2;i++){
+   input_stats(&first,&stats);
+   assert(stats.overruns==3 && stats.errors==4);
+ }
+ input_stats(&second,&stats);
+ assert(stats.overruns==0 && stats.errors==0);
+ second.rx_overruns=UINT32_MAX;
+ assert(!on_rx_overflow(NULL,&event,&second));
+ input_stats(&second,&stats);
+ assert(stats.overruns==0);
+ assert(first.rx_overruns==3);
 }
 ''')
 
