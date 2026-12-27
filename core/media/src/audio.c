@@ -186,6 +186,7 @@ xiaotai_media_status_t media_audio_prepare(media_session_t *s)
         s->capacity = s->policy == XIAOTAI_PLAYBACK_BURST        ? burst
                       : s->policy == XIAOTAI_PLAYBACK_CONTINUOUS ? PRIME_BYTES + XIAOTAI_PCMA_DOWN_MAX
                                                                  : PLAY_DEPTH * XIAOTAI_PCMA_DOWN_MAX;
+        s->capacity += PACKET_CLOCK_WORDS * (s->capacity / XIAOTAI_MEDIA_NET_FRAME);
         s->queue = xiaotai_mem_alloc(XIAOTAI_MEM_BULK, s->capacity * sizeof *s->queue);
         if (!s->queue) return XIAOTAI_MEDIA_NO_MEMORY;
     }
@@ -474,18 +475,42 @@ static void playback(void *arg)
     media_lock();
     while (s->phase == STARTING) media_pause_locked();
     bool continuous = s->policy == XIAOTAI_PLAYBACK_CONTINUOUS;
+#if XIAOTAI_DEVICE_PLAYOUT
+    DevicePlayout *p = &s->playout;
+    playout_reset(p);
+    while (s->phase == RUNNING || s->count || p->jitter.count || p->filled) {
+#else
     bool primed = false;
     bool padded = false;
     while (s->phase == RUNNING || s->count) {
+#endif
         if (s->flush_pending) {
             /* Only this worker owns the bridge and the decoded block.
              * Acknowledge before dequeuing any post-flush samples. */
             xiaotai_media_bridge_close(&bridge);
             xiaotai_media_bridge_open(&bridge);
+#if XIAOTAI_DEVICE_PLAYOUT
+            playout_reset(p);
+#else
             primed = false;
             padded = false;
+#endif
             s->flush_pending = false;
         }
+        audio_packet_t packet;
+        packet.size = 0;
+#if XIAOTAI_DEVICE_PLAYOUT
+        if (s->park_output) {
+            media_pause_locked();
+            continue;
+        }
+        uint32_t clocks[2] = {0};
+        if (s->count && playout_can_feed(p)) {
+            for (unsigned i = 0; i < PACKET_CLOCK_WORDS; ++i) {
+                clocks[i / 2] |= (uint32_t)s->queue[s->head] << (16 * (i % 2));
+                if (++s->head == s->capacity) s->head = 0;
+            }
+#else
         if (continuous && !primed && s->count)
             primed = s->queued >= PRIME_BYTES || xiaotai_time_us() >= s->prime_deadline;
         /* Draining bypasses priming. An empty primed queue emits silence only while running. */
@@ -493,16 +518,15 @@ static void playback(void *arg)
             media_pause_locked();
             continue;
         }
-        audio_packet_t packet;
-        packet.size = 0;
         if (s->count) {
+#endif
             uint16_t sample;
             do {
                 sample = s->queue[s->head];
                 packet.data[packet.size++] = (uint8_t)sample;
                 if (++s->head == s->capacity) s->head = 0;
             } while (!(sample & PACKET_END));
-            s->queued -= packet.size;
+            s->queued -= packet.size + PACKET_CLOCK_WORDS;
             --s->count;
         }
         s->writing = true;
@@ -513,6 +537,23 @@ static void playback(void *arg)
             if (s->flush_pending) continue;
             break;
         }
+#if XIAOTAI_DEVICE_PLAYOUT
+        if (packet.size) {
+            JitterFrame frame = {.data = packet.data, .size = (unsigned)packet.size, .media_ms = clocks[0]};
+            playout_feed(p, frame, clocks[1]);
+            media_lock();
+            s->writing = false;
+            continue;
+        }
+        int16_t pcm[XIAOTAI_MEDIA_BOARD_FRAME];
+        size_t n = XIAOTAI_MEDIA_BOARD_FRAME;
+        if (!playout_render(p, (uint32_t)(xiaotai_time_us() / 1000), continuous, &bridge, pcm)) {
+            media_lock();
+            s->writing = false;
+            media_pause_locked();
+            continue;
+        }
+#else
         if (!packet.size) {
             if (s->speaker && s->speaker_open && s->enabled) {
                 bool wrote = write_samples(s, NULL, XIAOTAI_MEDIA_BOARD_FRAME);
@@ -532,6 +573,7 @@ static void playback(void *arg)
         size_t n = 0;
         xiaotai_media_bridge_downlink(&bridge, packet.data, packet.size, pcm, 2 * XIAOTAI_PCMA_DOWN_MAX, &n);
         padded = false;
+#endif
         media_lock();
         measure(&s->decoded_energy, &s->diag.decoded_samples, &s->diag.decoded_rms, pcm, n);
         if (s->speaker && !s->enabled) media_add(&s->diag.audio_drops, 1);

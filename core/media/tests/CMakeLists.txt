@@ -157,3 +157,11 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING)
         message(STATUS "Media canvas replay requires pkg-config and libjpeg with BGRA support")
     endif()
 endif()
+
+# Recompile the device pipeline with the same opt-in as the transport.
+set(ab_sources ${media_sources})
+list(TRANSFORM ab_sources PREPEND "../")
+xiaotai_host_test(core_media_device_playout SOURCES device_playout_test.c ${ab_sources}
+                  LINK xiaotai_port xiaotai_hal xiaotai_framework INCLUDE ../include)
+target_compile_definitions(core_media_device_playout PRIVATE XIAOTAI_MEDIA_REQUIRE_HAL=1 XIAOTAI_DEVICE_PLAYOUT=1)
+target_link_options(core_media_device_playout PRIVATE "LINKER:--wrap=xiaotai_mem_alloc")

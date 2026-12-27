@@ -579,16 +579,23 @@ xiaotai_frame_result_t xiaotai_media_submit(uint64_t g, const xiaotai_media_fram
     } else {
         if (f->key || f->size > XIAOTAI_PCMA_DOWN_MAX) return finish(XIAOTAI_FRAME_INVALID);
         if (!s->cfg.decode_audio) return finish(XIAOTAI_FRAME_INACTIVE);
-        if ((!s->policy && s->count == PLAY_DEPTH) || f->size > s->capacity - s->queued)
+        if ((!s->policy && s->count == PLAY_DEPTH) || f->size + PACKET_CLOCK_WORDS > s->capacity - s->queued)
             return finish(XIAOTAI_FRAME_AGAIN);
         if (!s->prime_deadline && s->policy == XIAOTAI_PLAYBACK_CONTINUOUS)
             s->prime_deadline = xiaotai_time_us() + 320000;
         unsigned tail = (s->head + s->queued) % s->capacity;
+#if XIAOTAI_DEVICE_PLAYOUT
+        const uint32_t clocks[] = {f->timestamp_ms, (uint32_t)(xiaotai_time_us() / 1000)};
+        for (unsigned i = 0; i < PACKET_CLOCK_WORDS; ++i) {
+            s->queue[tail] = (uint16_t)(clocks[i / 2] >> (16 * (i % 2)));
+            if (++tail == s->capacity) tail = 0;
+        }
+#endif
         for (size_t i = 0; i < f->size; i++) {
             s->queue[tail] = f->data[i] | (i + 1 == f->size ? PACKET_END : 0);
             if (++tail == s->capacity) tail = 0;
         }
-        s->queued += f->size;
+        s->queued += f->size + PACKET_CLOCK_WORDS;
         ++s->count;
     }
 #endif

@@ -26,6 +26,17 @@ if("$ENV{ARMINO_SOC}" STREQUAL "bk7258_ap" OR "${ARMINO_SOC}" STREQUAL "bk7258_a
    "$ENV{ARMINO_PATH}" MATCHES "/ap$")
     include("${CMAKE_CURRENT_LIST_DIR}/xiaotai_components.cmake")
     xiaotai_beken_prepare_components("${XIAOTAI_REPO_ROOT}" "${XIAOTAI_GENERATED_DIR}")
+    # Select both halves together. A normal configure leaves the SDK policy intact.
+    if("$ENV{XIAOTAI_DEVICE_PLAYOUT}" STREQUAL "1")
+        add_compile_definitions(XIAOTAI_DEVICE_PLAYOUT=1)
+        # The AP wrapper is regenerated above on each configure. Add the
+        # private nodes to the media component, never to the boot entry.
+        file(APPEND "${XIAOTAI_BEKEN_COMPONENTS_ROOT}/xiaotai_media/CMakeLists.txt"
+            "if(NOT CMAKE_BUILD_EARLY_EXPANSION)\n"
+            "    target_sources(\${COMPONENT_LIB} PRIVATE"
+            " \"${XIAOTAI_REPO_ROOT}/core/media/stream/jitter.c\""
+            " \"${XIAOTAI_REPO_ROOT}/core/media/stream/plc.c\")\nendif()\n")
+    endif()
     list(APPEND EXTRA_COMPONENTS_DIRS "${XIAOTAI_BEKEN_COMPONENTS_ROOT}")
 endif()
 
