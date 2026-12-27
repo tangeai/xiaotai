@@ -98,8 +98,8 @@ IDF Kconfig 允许这一组合，且不会因扩大缓存容量而额外扣掉 3
 
 ## 参考工程采用了什么
 
-用户提供的 `/home/workspace/xiaotai-esp32/m5stack-cores3-se-xiaotai`
-当前 `sdkconfig.defaults` 使用 `-O2`、64 KB / 64 B 数据缓存，可作为配置差异线索。
+用户提供的参考工程 `m5stack-cores3-se-xiaotai` 的
+`sdkconfig.defaults` 使用 `-O2`、64 KB / 64 B 数据缓存，可作为配置差异线索。
 它的媒体实现已使用 AFE feed/fetch、额外采集任务、不同核分配和内存分配策略，
 不是与本工程等价的 AEC 性能对照。本轮只参考其配置和任务结构，未移植代码。
 官方指南才是上述配置语义的依据；参考工程不能证明当前板实测会改善。
