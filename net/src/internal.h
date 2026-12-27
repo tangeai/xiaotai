@@ -257,6 +257,9 @@ extern net_t *net_state;
  * (zero until the state exists). Close: snapshots read as zero again.
  * Reset: generation, counters and the gate back to zero. */
 xiaotai_err_t net_state_open(void);
+void net_state_publish(void);
+void net_state_retire(void);
+xiaotai_signal_t *net_exit_signal(void);
 void net_state_close(void);
 void net_state_reset(void);
 
