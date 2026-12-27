@@ -24,7 +24,7 @@ void companion_project_settings(companion_ui_state_t *st)
     static const char *const k_sleep_opts[] = {"常亮", "1分钟", "5分钟", "10分钟", "30分钟"};
     static const char *const k_tone_opts[] = {"关闭", "女声", "男声"};
     static xiaotai_view_field_t fields[XIAOTAI_VIEW_FIELDS_MAX];
-    static xiaotai_view_action_t actions[3];
+    static xiaotai_view_action_t actions[4];
     memset(fields, 0, sizeof fields);
     memset(actions, 0, sizeof actions);
 
@@ -114,6 +114,9 @@ void companion_project_settings(companion_ui_state_t *st)
         .style = (uint8_t)XIAOTAI_STYLE_DESTRUCTIVE,
     };
     actions[2] = (xiaotai_view_action_t){
+        .label = "网络信息", .icon = XIAOTAI_ICON_WIFI, .intent = COMP_INTENT_NAV_NETWORK,
+    };
+    actions[3] = (xiaotai_view_action_t){
         .label = "返回",
         .icon = XIAOTAI_ICON_BACK,
         .intent = COMP_INTENT_NAV_BACK,
@@ -124,11 +127,12 @@ void companion_project_settings(companion_ui_state_t *st)
         .kind = XIAOTAI_VIEW_FORM,
         .id = "settings",
         .title = "系统设置",
-        .status = sv->saving_pending ? "保存中" : "已同步",
+        .status = !st->settings_rev || st->settings_rev != st->snap.settings_revision ? "待同步" :
+                  sv->saving_pending ? "保存中" : "",
         .fields = fields,
         .field_count = nf,
         .actions = actions,
-        .action_count = 3U,
+        .action_count = 4U,
         .layer = (uint8_t)XIAOTAI_LAYER_PAGE,
         .display = st->cfg.display,
     };
@@ -146,6 +150,8 @@ void companion_project_network(companion_ui_state_t *st)
     memset(items, 0, sizeof items);
     memset(actions, 0, sizeof actions);
 
+    const bool available = st->network_rev && st->network_rev == st->snap.network_revision &&
+                           (nv->connected || nv->ssid[0] || nv->mac[0] || nv->service_host[0]);
     if (nv->connected) {
         if (nv->rssi_dbm != 0) {
             snprintf(sig_buf, sizeof sig_buf, "%d dBm (信道 %u)", (int)nv->rssi_dbm, (unsigned)nv->channel);
@@ -159,7 +165,7 @@ void companion_project_network(companion_ui_state_t *st)
 
     items[0] = (xiaotai_view_item_t){
         .label = "Wi-Fi名称",
-        .detail = nv->ssid[0] ? nv->ssid : "未连接",
+        .detail = nv->ssid[0] ? nv->ssid : "暂无",
         .icon = XIAOTAI_ICON_WIFI,
     };
     items[1] = (xiaotai_view_item_t){
@@ -204,10 +210,10 @@ void companion_project_network(companion_ui_state_t *st)
         .kind = XIAOTAI_VIEW_NOTICE,
         .id = "network",
         .title = "网络信息",
-        .status = nv->connected ? "已连接" : "未连接",
-        .text = nv->cloud_connected ? "设备网络与云端通信正常。" : "当前未连接到云端服务。",
+        .status = !available ? "待同步" : nv->connected ? "已连接" : "未连接",
+        .text = !available ? "暂无网络信息" : nv->cloud_connected ? "设备网络与云端通信正常。" : "当前未连接到云端服务。",
         .items = items,
-        .item_count = 7U,
+        .item_count = available ? 7U : 0U,
         .actions = actions,
         .action_count = 2U,
         .layer = (uint8_t)XIAOTAI_LAYER_PAGE,
@@ -231,6 +237,8 @@ void companion_project_diag(companion_ui_state_t *st)
     memset(items, 0, sizeof items);
     memset(actions, 0, sizeof actions);
 
+    const bool available = st->diag_rev && st->diag_rev == st->snap.diag_revision &&
+                           (dv->uptime_s || dv->internal_free_bytes || dv->heartbeat_count || dv->online_count);
     snprintf(uptime_buf, sizeof uptime_buf, "%lu 秒", (unsigned long)dv->uptime_s);
     snprintf(int_mem_buf, sizeof int_mem_buf, "%lu KB (最低 %lu KB)",
              (unsigned long)(dv->internal_free_bytes / 1024U),
@@ -252,7 +260,7 @@ void companion_project_diag(companion_ui_state_t *st)
 
     items[0] = (xiaotai_view_item_t){
         .label = "固件版本",
-        .detail = dv->firmware_version[0] ? dv->firmware_version : "3.0.0",
+        .detail = dv->firmware_version[0] ? dv->firmware_version : "暂无",
         .icon = XIAOTAI_ICON_INFO,
     };
     items[1] = (xiaotai_view_item_t){
@@ -281,7 +289,7 @@ void companion_project_diag(companion_ui_state_t *st)
     };
     items[7] = (xiaotai_view_item_t){
         .label = "AI角色",
-        .detail = dv->ai_role[0] ? dv->ai_role : "默认助手",
+        .detail = dv->ai_role[0] ? dv->ai_role : "暂无",
     };
 
     actions[0] = (xiaotai_view_action_t){
@@ -294,11 +302,11 @@ void companion_project_diag(companion_ui_state_t *st)
     xiaotai_view_t view = {
         .kind = XIAOTAI_VIEW_NOTICE,
         .id = "diag",
-        .title = "运行诊断",
-        .status = dv->bound ? "已绑定" : "未绑定",
-        .text = "只读运行诊断信息，按版本按需刷新。",
+        .title = "运行状态",
+        .status = !available ? "待同步" : dv->bound ? "已绑定" : "未绑定",
+        .text = available ? NULL : "暂无运行数据",
         .items = items,
-        .item_count = 8U,
+        .item_count = available ? 8U : 0U,
         .actions = actions,
         .action_count = 1U,
         .layer = (uint8_t)XIAOTAI_LAYER_PAGE,
@@ -380,6 +388,10 @@ void companion_project_confirm_overlay(companion_ui_state_t *st)
         companion_show_overlay(st, &view);
         return;
 
+    case COMP_OVERLAY_CONTACT:
+        companion_project_detail(st);
+        return;
+
     case COMP_OVERLAY_WECHAT_GUIDE:
         view.kind = XIAOTAI_VIEW_CODE;
         view.id = "guide.wechat";
@@ -393,7 +405,8 @@ void companion_project_confirm_overlay(companion_ui_state_t *st)
             .role = (uint8_t)XIAOTAI_ROLE_BACK,
         };
         view.actions = actions;
-        view.action_count = 1U;
+        actions[1] = (xiaotai_view_action_t){.label = "通讯录", .intent = COMP_INTENT_NAV_CONTACTS};
+        view.action_count = 2U;
         companion_show_overlay(st, &view);
         return;
 

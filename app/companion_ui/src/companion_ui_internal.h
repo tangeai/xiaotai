@@ -47,7 +47,7 @@ static inline int32_t companion_dial_value(uint32_t serial, uint32_t row)
 
 /* Intent namespace owned by companion_ui. */
 #define COMP_INTENT_AI_START            "companion.ai.start"
-#define COMP_INTENT_AI_SUBMIT           "companion.ai.submit"
+#define COMP_INTENT_AI_INTERRUPT        "companion.ai.interrupt"
 #define COMP_INTENT_AI_STOP             "companion.ai.stop"
 #define COMP_INTENT_NAV_HOME            "companion.nav.home"
 #define COMP_INTENT_NAV_MENU            "companion.nav.menu"
@@ -82,7 +82,9 @@ static inline int32_t companion_dial_value(uint32_t serial, uint32_t row)
 #define COMP_INTENT_ROOM_DISCONNECT     "companion.room.disconnect"
 #define COMP_INTENT_ROOM_LEAVE_ASK      "companion.room.leave_ask"
 #define COMP_INTENT_ROOM_LEAVE_CONFIRM  "companion.room.leave_confirm"
-#define COMP_INTENT_VIEW_START          "companion.view.start"
+#define COMP_INTENT_DETAIL_AUDIO        "companion.detail.audio"
+#define COMP_INTENT_DETAIL_VIDEO        "companion.detail.video"
+#define COMP_INTENT_CALL_QUICK          "companion.call.quick"
 #define COMP_INTENT_VIEW_TB_STOP        "companion.view.tb_stop"
 #define COMP_INTENT_VIEW_CLOSE          "companion.view.close"
 #define COMP_INTENT_BIND_REPLAY         "companion.bind.replay"
@@ -111,6 +113,7 @@ typedef enum {
     COMP_OVERLAY_ROOM_LEAVE,
     COMP_OVERLAY_REPROVISION,
     COMP_OVERLAY_FACTORY_RESET,
+    COMP_OVERLAY_CONTACT,
     COMP_OVERLAY_WECHAT_GUIDE
 } companion_overlay_kind_t;
 
@@ -127,6 +130,10 @@ typedef struct {
     companion_overlay_kind_t overlay;
     bool dial_video_mode;
     uint32_t dial_serial;
+    uint8_t detail_video;
+    uint32_t quick_ticket;
+    uint64_t quick_book_gen, quick_revision;
+    uint64_t notified_call_gen;
     uint32_t call_ticket;
     uint64_t projected_call_gen;
     bool bind_show_qr;
@@ -205,6 +212,7 @@ void companion_project_home(companion_ui_state_t *st);
 void companion_project_menu(companion_ui_state_t *st);
 void companion_project_ai_talk(companion_ui_state_t *st);
 
+void companion_project_detail(companion_ui_state_t *st);
 void companion_project_contacts(companion_ui_state_t *st);
 void companion_project_recent_calls(companion_ui_state_t *st);
 void companion_project_call(companion_ui_state_t *st, bool as_overlay);

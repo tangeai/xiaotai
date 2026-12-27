@@ -98,3 +98,9 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND TARGET lvgl::lvgl)
     configure_companion_live_test(companion_live_lcd320 lcd320)
     target_compile_definitions(companion_live_lcd320 PRIVATE COMPANION_LCD320=1)
 endif()
+
+xiaotai_host_test(companion_interaction
+    SOURCES companion_interaction_test.c ../src/companion_ui.c ../src/companion_actions.c
+    LINK ${companion_e2e_links})
+target_compile_definitions(companion_interaction PRIVATE
+    xiaotai_ui_snapshot=fixture_snapshot xiaotai_ui_post=fixture_post)
