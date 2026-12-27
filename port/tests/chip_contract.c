@@ -455,6 +455,21 @@ static int test_controls(void)
         cap.minor--;
         REQUIRE(chip_check_cap(&cap, cap.id, 0) == XIAOTAI_ERR_NOT_SUPPORTED);
     }
+    const uint32_t sizes[] = {
+        XIAOTAI_CAMERA_ENC_1280X720, XIAOTAI_CAMERA_ENC_960X720, XIAOTAI_CAMERA_ENC_720X960,
+        XIAOTAI_CAMERA_ENC_1280X720 | XIAOTAI_CAMERA_ENC_960X720 | XIAOTAI_CAMERA_ENC_720X960,
+    };
+    for (size_t i = 0; i < sizeof(sizes) / sizeof(*sizes); ++i) {
+        xiaotai_chip_cap_t camera_cap = caps[1];
+        camera_cap.features |= sizes[i];
+        REQUIRE(chip_check_cap(&camera_cap, camera_cap.id, 0) == XIAOTAI_ERR_NOT_SUPPORTED);
+        camera_cap.minor = 3;
+        REQUIRE(chip_check_cap(&camera_cap, camera_cap.id, 0) == XIAOTAI_OK);
+        camera_cap.features = XIAOTAI_CAMERA_CAPTURE | sizes[i];
+        REQUIRE(chip_check_cap(&camera_cap, camera_cap.id, 0) == XIAOTAI_ERR_NOT_SUPPORTED);
+        camera_cap.features = XIAOTAI_CAMERA_KEYFRAME | sizes[i];
+        REQUIRE(chip_check_cap(&camera_cap, camera_cap.id, 0) == XIAOTAI_ERR_NOT_SUPPORTED);
+    }
     xiaotai_chip_cap_t cap = caps[0];
     cap.features = XIAOTAI_PCM_CAPTURE | XIAOTAI_PCM_VOLUME;
     REQUIRE(chip_check_cap(&cap, cap.id, 0) == XIAOTAI_ERR_NOT_SUPPORTED);
