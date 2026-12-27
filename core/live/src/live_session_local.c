@@ -257,16 +257,19 @@ void live_local_shutdown(void)
     live_local_sound_pause();
     if (started) {
         const unsigned ticket = xiaotai_generation_next();
-        const int64_t deadline = xiaotai_time_us() + 2000000LL;
-        if (!xiaotai_framework_active() || xiaotai_on_owner()) {
-            reset_owner((void *)(uintptr_t)ticket);
-        } else {
-            const xiaotai_err_t err = live_sess_post_until(reset_owner, (void *)(uintptr_t)ticket, deadline);
-            if (err) return;
-            while (atomic_load(&reset_ack) != ticket) {
-                if (!live_sess_wait_progress(deadline, 100U)) return;
-            }
+        /* An accepted tail job can be discarded by framework reset. Only
+         * take over once the owner has actually exited. A slow owner may
+         * still be reading the reply, so a timeout alone is not a handoff. */
+        bool queued = false;
+        while (!xiaotai_on_owner() && xiaotai_framework_active() && atomic_load(&reset_ack) != ticket) {
+            const int64_t deadline = xiaotai_time_us() + 2000000LL;
+            if (!queued)
+                queued = live_sess_post_until(reset_owner, (void *)(uintptr_t)ticket, deadline,
+                                              NULL, NULL) == XIAOTAI_OK;
+            if (xiaotai_framework_active() && atomic_load(&reset_ack) != ticket)
+                (void)live_sess_wait_progress(xiaotai_time_us() + 100000LL, 100U);
         }
+        if (atomic_load(&reset_ack) != ticket) reset_owner((void *)(uintptr_t)ticket);
     }
     sound_worker_shutdown();
 }

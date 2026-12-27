@@ -1001,7 +1001,7 @@ static void teardown(void)
     if (atomic_load(&s_running)) {
         /* Allow tail posts until owner exit, then close before draining.
          * Only teardown waits, with no locks held and no owner dependency. */
-        const uint32_t admitted = atomic_fetch_or(&s_posts, POST_CLOSED);
+        const uint32_t admitted = atomic_fetch_or(&s_posts, POST_CLOSED) & ~POST_CLOSED;
         atomic_store(&s_running, false);
         /* The owner can no longer launch work. Join its scopes before any
          * runtime storage or borrowed module configuration can disappear. */

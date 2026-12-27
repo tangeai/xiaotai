@@ -520,6 +520,12 @@ static void *stop_thread_main(void *p)
     return NULL;
 }
 
+static void *get_provider(void *out)
+{
+    assert(xiaotai_net_live_pump_get(out) == XIAOTAI_OK);
+    return NULL;
+}
+
 int main(void)
 {
     s_business_thread = pthread_self();
@@ -544,6 +550,14 @@ int main(void)
 
     /* Exported provider getter contract: NULL rejected, sentinel untouched on error, value-filled on OK */
     assert(xiaotai_net_live_pump_get(NULL) == XIAOTAI_ERR_INVALID_ARG);
+    pthread_t getters[8];
+    xiaotai_live_pump_t providers[8];
+    for (size_t i = 0; i < 8; ++i)
+        assert(!pthread_create(&getters[i], NULL, get_provider, &providers[i]));
+    for (size_t i = 0; i < 8; ++i) {
+        assert(!pthread_join(getters[i], NULL));
+        assert(providers[i].start == providers[0].start && providers[i].stop == providers[0].stop);
+    }
     xiaotai_live_pump_t pump;
     memset(&pump, 0xA5, sizeof(pump));
     assert(xiaotai_net_live_pump_get(&pump) == XIAOTAI_OK);

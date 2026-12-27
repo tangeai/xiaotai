@@ -194,6 +194,32 @@ static void live_pump_reset_idle(void)
     live_pump_ctrl_unlock();
 }
 
+/* Exporting callbacks is stateless. Only the first start constructs the
+ * process-lifetime signals. Concurrent starts may report BUSY as usual. */
+static atomic_int s_init;
+enum { INIT_EMPTY, INIT_RUNNING, INIT_READY };
+
+static xiaotai_err_t ensure_pump_ready(void)
+{
+    int expected = INIT_EMPTY;
+    if (atomic_compare_exchange_strong(&s_init, &expected, INIT_RUNNING)) {
+        xiaotai_err_t err = xiaotai_signal_init(&s_pump.wake);
+        if (!err) {
+            err = xiaotai_signal_init(&s_pump.drained);
+            if (err) xiaotai_signal_deinit(&s_pump.wake);
+        }
+        if (err) {
+            atomic_store(&s_init, INIT_EMPTY);
+            return err;
+        }
+        xiaotai_critical_init(&s_pump.ctrl_lock);
+        atomic_store(&s_init, INIT_READY);
+    } else if (expected != INIT_READY) {
+        return XIAOTAI_ERR_BUSY;
+    }
+    return XIAOTAI_OK;
+}
+
 static xiaotai_err_t live_pump_start(uint64_t g, uint8_t audio_stream, uint8_t video_stream)
 {
     if (!g)
@@ -201,7 +227,8 @@ static xiaotai_err_t live_pump_start(uint64_t g, uint8_t audio_stream, uint8_t v
     if (cloud_rtc_live_is_owner_thread() || live_pump_is_worker_thread())
         return XIAOTAI_ERR_INVALID_STATE;
 
-    xiaotai_err_t gate_err = XIAOTAI_OK;
+    xiaotai_err_t gate_err = ensure_pump_ready();
+    if (gate_err) return gate_err;
     live_pump_ctrl_lock();
     const int st = atomic_load(&s_pump.state);
     const uint64_t cur = s_pump.active_gen;
@@ -282,6 +309,7 @@ static xiaotai_err_t live_pump_stop(uint64_t g)
     live_pump_test_stop_window(g);
 #endif
 
+    if (atomic_load(&s_init) != INIT_READY) return XIAOTAI_ERR_INVALID_STATE;
     xiaotai_err_t gate_err = XIAOTAI_OK;
     live_pump_ctrl_lock();
     const int st = atomic_load(&s_pump.state);
@@ -320,23 +348,6 @@ xiaotai_err_t xiaotai_net_live_pump_get(xiaotai_live_pump_t *out)
 {
     if (!out)
         return XIAOTAI_ERR_INVALID_ARG;
-    static atomic_int init;
-    int expected = 0;
-    if (atomic_compare_exchange_strong(&init, &expected, 1)) {
-        xiaotai_err_t err = xiaotai_signal_init(&s_pump.wake);
-        if (!err) {
-            err = xiaotai_signal_init(&s_pump.drained);
-            if (err) xiaotai_signal_deinit(&s_pump.wake);
-        }
-        if (err) {
-            atomic_store(&init, 0);
-            return err;
-        }
-        xiaotai_critical_init(&s_pump.ctrl_lock);
-        atomic_store(&init, 2);
-    } else if (expected != 2) {
-        return XIAOTAI_ERR_BUSY;
-    }
     const xiaotai_live_pump_t local = {
         .start = live_pump_start,
         .stop = live_pump_stop,

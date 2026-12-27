@@ -30,14 +30,13 @@ static atomic_bool s_progress_ready;
 
 static void ensure_progress_signal(void)
 {
-    static atomic_flag initializing = ATOMIC_FLAG_INIT;
-    if (!atomic_load(&s_progress_ready) && !atomic_flag_test_and_set(&initializing)) {
-        if (xiaotai_signal_init(&s_live_progress) == XIAOTAI_OK) {
-            atomic_store(&s_progress_ready, true);
-        } else {
-            atomic_flag_clear(&initializing);
-        }
-    }
+    if (atomic_load(&s_progress_ready)) return;
+    /* All callers enter without the session mutex. Serialize construction
+     * so contenders never observe a partially initialized semaphore. */
+    live_lock_acquire();
+    if (!atomic_load(&s_progress_ready) && xiaotai_signal_init(&s_live_progress) == XIAOTAI_OK)
+        atomic_store(&s_progress_ready, true);
+    live_lock_release();
 }
 
 /* Wake workers on owner progress, wire completion or shutdown. Signals
@@ -56,18 +55,6 @@ bool live_sess_wait_progress(int64_t deadline_us, uint32_t max_ms)
     const int64_t ms = (left + 999) / 1000;
     (void)xiaotai_signal_take(&s_live_progress, ms < max_ms ? (uint32_t)ms : max_ms);
     return xiaotai_time_us() < deadline_us;
-}
-
-/* Only background workers and shutdown may wait for queue capacity. */
-xiaotai_err_t live_sess_post_until(void (*fn)(void *), void *ctx, int64_t deadline_us)
-{
-    uint32_t backoff = 10U;
-    for (;;) {
-        const xiaotai_err_t err = xiaotai_run(fn, ctx);
-        if (err != XIAOTAI_ERR_NO_MEM || xiaotai_on_owner()) return err;
-        if (!live_sess_wait_progress(deadline_us, backoff)) return XIAOTAI_ERR_TIMEOUT;
-        if (backoff < 80U) backoff *= 2U;
-    }
 }
 
 static void cancel_rtc_drain_timer_locked(void)
@@ -141,6 +128,7 @@ void xiaotai_live_reset(void)
         /* A synchronous device callback cannot wait for its own return. */
         g_sess.deferred_reset = true;
         live_lock_release();
+        live_sess_notify_progress();
         return;
     }
     live_lock_release();
@@ -409,6 +397,12 @@ static void owner_arm_rtc_drain_job(void *ctx)
     live_sess_arm_drain_retry_owner();
 }
 
+static bool need_drain_timer_locked(const live_ai_io_op_t *unused)
+{
+    (void)unused;
+    return !g_live.ai_io_stopping && !g_live.drain_timer_id && has_pending_drain_locked();
+}
+
 void live_sess_request_drain_retry(void)
 {
     if (!xiaotai_framework_active()) return;
@@ -416,11 +410,8 @@ void live_sess_request_drain_retry(void)
         live_sess_arm_drain_retry_owner();
         return;
     }
-    live_lock_acquire();
-    const bool need_arm = !g_live.ai_io_stopping && has_pending_drain_locked() && !g_live.drain_timer_id;
-    live_lock_release();
-    if (need_arm)
-        (void)live_sess_post_until(owner_arm_rtc_drain_job, NULL, xiaotai_time_us() + 500000LL);
+    (void)live_sess_post_until(owner_arm_rtc_drain_job, NULL, xiaotai_time_us() + 500000LL,
+                               need_drain_timer_locked, NULL);
 }
 
 void live_sess_request_rtc_drain_retry(uint64_t rtc_gen)
@@ -1180,10 +1171,13 @@ static bool drain_view_for_reset(void)
         if (!busy && (xiaotai_on_owner() || !xiaotai_framework_active())) {
             close_view_for_reset(NULL);
         } else if (!busy && !queued) {
-            queued = live_sess_post_until(close_view_for_reset, NULL, deadline) == XIAOTAI_OK;
+            queued = live_sess_post_until(close_view_for_reset, NULL, deadline, NULL, NULL) == XIAOTAI_OK;
         }
     } while (live_sess_wait_progress(deadline, 50U));
-    return false;
+    live_lock_acquire();
+    const bool closed = !g_sess.view_depth && !live_sess_session_open_locked();
+    live_lock_release();
+    return closed;
 }
 
 static bool drain_pending_cloud_for_reset(void)
@@ -1192,15 +1186,17 @@ static bool drain_pending_cloud_for_reset(void)
      * workers to exit. Complete any outstanding room cleanup (LEFT/leave)
      * and RTC drain before the session handle disappears. */
     const int64_t deadline = xiaotai_time_us() + 20000000LL;
-    do {
+    bool last = false;
+    for (;;) {
         const bool reject_busy = live_sess_flush_voip_rejections();
         const xiaotai_err_t cancel_err = live_sess_flush_voip_cancel();
         const xiaotai_err_t room_err = live_sess_flush_pending_room_drain();
         const xiaotai_err_t rtc_err = live_sess_recheck_draining_rtc_owner();
         if (!reject_busy && cancel_err != XIAOTAI_ERR_BUSY && room_err != XIAOTAI_ERR_BUSY &&
             rtc_err != XIAOTAI_ERR_BUSY) return true;
-    } while (live_sess_wait_progress(deadline, 20U));
-    return false;
+        if (last) return false;
+        last = !live_sess_wait_progress(deadline, 20U);
+    }
 }
 
 /* Unified XIAOTAI_EVENT_LEASE_CHANGED handler on the framework owner task. */

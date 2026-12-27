@@ -349,6 +349,7 @@ void live_sess_finish_call_owner(uint64_t gen, xiaotai_ui_call_reason_t reason, 
         live_publish_locked();
     }
     live_lock_release();
+    if (active_match) live_sess_notify_progress();
 
 #if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
     send_declines_owner(&others);
@@ -801,7 +802,7 @@ static void call_info_worker(const live_ai_io_op_t *op)
     g_live.info_ref = acc.ref;
     const int64_t deadline = g_live.answer_deadline_us;
     live_lock_release();
-    (void)live_sess_post_until(call_info_done, NULL, deadline);
+    (void)live_sess_post_until(call_info_done, NULL, deadline, info_current_locked, op);
 }
 
 static void enter_call_connecting_owner(uint64_t gen)

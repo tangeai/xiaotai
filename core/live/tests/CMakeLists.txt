@@ -23,7 +23,7 @@ if(TEST desk_ota_maintenance)
 endif()
 
 set(live_business_sources ../../call/tests/cloud_stub.c live_business_test.c view_devices.c ../../media/tests/camera_fixture.c)
-set(live_business_wraps LINKER:--wrap=xiaotai_board_selected LINKER:--wrap=xiaotai_lease_request LINKER:--wrap=xiaotai_lease_confirm_return LINKER:--wrap=xiaotai_run LINKER:--wrap=xiaotai_task_create LINKER:--wrap=xiaotai_mem_has_external)
+set(live_business_wraps LINKER:--wrap=xiaotai_signal_init LINKER:--wrap=xiaotai_board_selected LINKER:--wrap=xiaotai_lease_request LINKER:--wrap=xiaotai_lease_confirm_return LINKER:--wrap=xiaotai_run LINKER:--wrap=xiaotai_task_create LINKER:--wrap=xiaotai_mem_has_external)
 xiaotai_host_test(desk_live_business SOURCES ${live_business_sources} LINK xiaotai_desk xiaotai_hal INCLUDE ../src)
 if(TEST desk_live_business)
     add_test(NAME desk_live_business_call_http COMMAND desk_live_business call_http)
@@ -86,6 +86,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING)
         target_link_options(${target} PRIVATE LINKER:--gc-sections
             LINKER:--wrap=xiaotai_run LINKER:--wrap=live_ota_held_locked)
     endforeach()
+    target_link_options(desk_local_profile PRIVATE LINKER:--wrap=xiaotai_framework_active
+        LINKER:--wrap=live_observation_reset_owner LINKER:--wrap=sound_worker_shutdown)
     target_link_options(desk_local_ringing PRIVATE LINKER:--wrap=xiaotai_timer_start
         LINKER:--wrap=xiaotai_timer_cancel LINKER:--wrap=xiaotai_lease_request
         LINKER:--wrap=live_sess_add_call_notice LINKER:--wrap=live_sess_start_call_notices)
