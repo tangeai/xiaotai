@@ -582,14 +582,14 @@ static xiaotai_err_t begin_frame(frame_config_t *frame)
 {
     display = xiaotai_hal_display(0);
     if (!display) return XIAOTAI_ERR_INVALID_STATE;
-    xiaotai_err_t err = display->open(display->self, NULL);
-    if (err != XIAOTAI_OK) return err;
     const xiaotai_display_desc_t *d = &display->desc;
     const bool sideways = d->rotation & 1u;
     const uint16_t native_w = sideways ? d->height : d->width;
     const uint16_t native_h = sideways ? d->width : d->height;
     if (d->rotation > 3 || ((d->flags & XIAOTAI_DISPLAY_EVEN_AREAS) && (native_w & 1u)) ||
         ((d->flags & XIAOTAI_DISPLAY_EVEN_ROWS) && (native_h & 1u))) return XIAOTAI_ERR_INVALID_ARG;
+    xiaotai_err_t err = display->open(display->self, NULL);
+    if (err != XIAOTAI_OK) return err;
     const uint32_t alignment = sideways ? XIAOTAI_DISPLAY_EVEN_AREAS : XIAOTAI_DISPLAY_EVEN_ROWS;
     *frame = (frame_config_t){
         .width = d->width, .height = d->height, .strip_rows = (d->flags & alignment) ? 2 : 1,

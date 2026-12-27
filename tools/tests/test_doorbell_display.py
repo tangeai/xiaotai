@@ -7,7 +7,7 @@ import sys
 import tempfile
 import unittest
 
-ROOT = Path(__file__).resolve().parents[3]
+ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
 from generate_3_0_config import render
 
@@ -39,7 +39,7 @@ class DoorbellDisplay(unittest.TestCase):
                              "hal/drivers/esp-idf/display_co5300.c", f'-DGAP={spec.get("gap_x", 0)}',
                              f'-DTRANSFER={spec["transfer_pixels"]}']
                 elif driver == "st7701":
-                    args += ["-DST7701", "port/host/mem.c",
+                    args += ["-DST7701", "-D_POSIX_C_SOURCE=200809L", "-pthread", "port/host/mem.c",
                              "hal/adapters/display_st7701.c", "hal/drivers/st7701/st7701.c",
                              f'-DROTATION={spec["rotation"]}']
                 else:
@@ -47,3 +47,7 @@ class DoorbellDisplay(unittest.TestCase):
                 exe = Path(tmp) / "frame"
                 subprocess.run([*args, "-o", exe], cwd=ROOT, check=True)
                 subprocess.run([exe], cwd=tmp, check=True)
+
+
+if __name__ == "__main__":
+    unittest.main()

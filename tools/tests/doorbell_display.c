@@ -20,12 +20,16 @@ enum { W = XIAOTAI_SCREEN_WIDTH, H = XIAOTAI_SCREEN_HEIGHT };
 static xiaotai_display_t panel;
 static const xiaotai_display_t *driver;
 static uint16_t logical[H][W];
-static unsigned count;
+static unsigned count, opens;
 static bool recording;
 
 const char *xiaotai_app_home(void) { return "doorbell"; }
 const xiaotai_display_t *xiaotai_hal_display(size_t index) { return index ? NULL : &panel; }
-static xiaotai_err_t open_panel(void *self, xiaotai_display_handles_t *handles) { return XIAOTAI_OK; }
+static xiaotai_err_t open_panel(void *self, xiaotai_display_handles_t *handles)
+{
+    ++opens;
+    return XIAOTAI_OK;
+}
 
 static xiaotai_err_t capture(void *self, const xiaotai_rect_t *r, const void *data)
 {
@@ -39,10 +43,10 @@ static xiaotai_err_t capture(void *self, const xiaotai_rect_t *r, const void *da
     for (unsigned j = 0; j < r->height; ++j) {
         for (unsigned i = 0; i < r->width; ++i) {
             unsigned x = r->x + i, y = r->y + j;
-            if (panel.desc.rotation == 1) { unsigned t = x; x = W - 1 - y; y = t; }
-            if (panel.desc.rotation == 2) { x = W - 1 - x; y = H - 1 - y; }
-            if (panel.desc.rotation == 3) { unsigned t = x; x = y; y = H - 1 - t; }
-            assert(x < W && y < panel.desc.height);
+            if (panel.desc.rotation == 1) { unsigned t = x; x = panel.desc.width - 1 - y; y = t; }
+            if (panel.desc.rotation == 2) { x = panel.desc.width - 1 - x; y = panel.desc.height - 1 - y; }
+            if (panel.desc.rotation == 3) { unsigned t = x; x = y; y = panel.desc.height - 1 - t; }
+            assert(x < panel.desc.width && y < panel.desc.height && x < W && y < H);
             uint16_t pixel = *pixels++;
             if (panel.desc.flags & XIAOTAI_DISPLAY_SWAP_BYTES)
                 pixel = (uint16_t)((pixel >> 8) | (pixel << 8));
@@ -98,8 +102,10 @@ int main(void)
         count = 0;
         assert(xiaotai_home_start(&xiaotai_frame_sink) == XIAOTAI_OK && count == W * H);
         count = 0;
+        const unsigned before = opens;
         panel.desc.height = H - 1;
         assert(xiaotai_home_start(&xiaotai_frame_sink) == XIAOTAI_ERR_INVALID_ARG && !count);
+        assert(opens == before);
         panel.desc.height = H;
     }
     panel.desc.rotation = 0;
