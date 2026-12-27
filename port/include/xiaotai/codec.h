@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
+#include <stdint.h>
+
 /* Codec identity: the one list of encodings for audio and video. Part
  * descriptors (xiaotai/hal.h), the media engine, the transport's link
  * profiles and frames, and the video engine all name an encoding with these
@@ -33,3 +35,15 @@ typedef enum {
     ((codec) == XIAOTAI_CODEC_G711A || (codec) == XIAOTAI_CODEC_OPUS || (codec) == XIAOTAI_CODEC_PCM16 || \
      (codec) == XIAOTAI_CODEC_G711U)
 #define XIAOTAI_CODEC_IS_VIDEO(codec) ((codec) == XIAOTAI_CODEC_JPEG || (codec) == XIAOTAI_CODEC_H264)
+
+/* Shared value type for operation tables, available with port headers alone.
+ * All zero means a legacy initializer rebuilt with the current headers.
+ * Explicit versions start at 1.0. Increment major for incompatible changes,
+ * minor for appended fields. struct_size is sizeof the producer's full table
+ * in bytes. Check major and size before using extensions. The version stays
+ * at its original offset. Pre-version binaries must be rebuilt before use. */
+typedef struct xiaotai_ops_version {
+    uint16_t major;
+    uint16_t minor;
+    uint32_t struct_size;
+} xiaotai_ops_version_t;
