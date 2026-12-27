@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: MIT
+xiaotai_host_test(core_media_playout SOURCES playout_test.c LINK xiaotai_media INCLUDE ../stream)
 xiaotai_host_test(core_media SOURCES media_test.c control_contract.c frame_contract.c LINK xiaotai_media)
 # Keep the selected analyzer outside the pipeline's private include paths.
 set(analysis "${CMAKE_CURRENT_SOURCE_DIR}/../../media_plugins/companion")
