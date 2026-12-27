@@ -3172,6 +3172,12 @@ static void test_view_playback_needs_and_priorities(void)
         xiaotai_esp_app_start("http://ep.example.test/services", fake_boot);
         assert(xiaotai_live_start_last_error() == XIAOTAI_OK);
         assert(g_fw_needs == g_prepare_needs);
+        xiaotai_ui_snapshot_t snap = {.version = XIAOTAI_UI_CONTRACT_VERSION, .size = sizeof snap};
+        xiaotai_ui_settings_view_t settings;
+        assert(!xiaotai_ui_snapshot(&snap));
+        assert(!xiaotai_ui_settings_view(snap.settings_revision, &settings));
+        assert(!!(settings.supported_mask & (1U << XIAOTAI_UI_SETTING_VOLUME)) == has_out);
+        assert(!!(snap.actions & (UINT64_C(1) << XIAOTAI_UI_SET_OUTPUT)) == has_out);
         /* On the framework owner, verify view < room < ai < call preemption order. */
         xiaotai_live_start_reset();
         reset_harness();
@@ -4395,6 +4401,65 @@ static void test_ota_health(void)
     xiaotai_kv_host_clear();
 }
 
+static void store_invalid_tone(void *ctx)
+{
+    (void)ctx;
+    assert(!xiaotai_preferences_store_int("ack_tone", 258));
+}
+
+static void test_live_preferences(void)
+{
+    reset_harness();
+    xiaotai_kv_host_clear();
+    for (unsigned boot = 0; boot < 2; ++boot) {
+        assert(!xiaotai_media_set_output(60, false));
+        g_prepare_needs = XIAOTAI_NEED_NETWORK | XIAOTAI_NEED_AUDIO_OUT | XIAOTAI_NEED_DISPLAY;
+        g_delegate_fw_start = true;
+        xiaotai_app_start("http://ep.example.test/services", fake_boot);
+        assert(!xiaotai_live_start_last_error());
+        wait_owner_settled();
+        xiaotai_ui_snapshot_t snap = {.version = XIAOTAI_UI_CONTRACT_VERSION, .size = sizeof snap};
+        xiaotai_ui_settings_view_t settings;
+        assert(!xiaotai_ui_snapshot(&snap));
+        assert(!xiaotai_ui_settings_view(snap.settings_revision, &settings));
+        if (!boot) {
+            xiaotai_ui_request_t req = {.version = XIAOTAI_UI_CONTRACT_VERSION, .size = sizeof req,
+                .action = XIAOTAI_UI_SET_OUTPUT, .value = 33, .muted = 1};
+            assert(!xiaotai_ui_post(&req));
+            wait_owner_settled();
+            req.action = XIAOTAI_UI_SETTING_SET;
+            req.muted = XIAOTAI_UI_SETTING_VOLUME;
+            req.value = 47;
+            assert(!xiaotai_ui_post(&req));
+            wait_owner_settled();
+            req.muted = XIAOTAI_UI_SETTING_AUTO_SLEEP_S;
+            req.value = 600;
+            assert(!xiaotai_ui_post(&req));
+            wait_owner_settled();
+            assert(!xiaotai_ui_snapshot(&snap));
+            assert(!xiaotai_ui_settings_view(snap.settings_revision, &settings));
+            assert(settings.auto_sleep_s == 600 && snap.volume_percent == 47 && snap.muted);
+            /* An out-of-domain value in storage cannot leak into the UI. */
+            assert(!xiaotai_run(store_invalid_tone, NULL));
+            wait_owner_settled();
+            assert(!xiaotai_preferences_flush(3000));
+        } else {
+            assert(settings.ack_tone == XIAOTAI_UI_ACK_TONE_FEMALE);
+            unsigned volume;
+            bool muted;
+            assert(!xiaotai_media_get_output(&volume, &muted));
+            assert(volume == 47 && muted && snap.volume_percent == 47 && snap.muted);
+            assert(settings.volume_percent == 47 && !settings.speaker_enabled && settings.auto_sleep_s == 600);
+            assert(settings.supported_mask & (1U << XIAOTAI_UI_SETTING_VOLUME));
+            assert(!(settings.supported_mask & ((1U << XIAOTAI_UI_SETTING_MIC_ENABLED) |
+                     (1U << XIAOTAI_UI_SETTING_BRIGHTNESS) | (1U << XIAOTAI_UI_SETTING_AI_VISION))));
+        }
+        reset_harness();
+    }
+    xiaotai_kv_host_clear();
+    assert(!xiaotai_media_set_output(60, false));
+}
+
 int main(int argc, char **argv)
 {
 #ifdef LIVE_CONTACT_TEST
@@ -4460,6 +4525,7 @@ int main(int argc, char **argv)
     test_live_options();
     test_exact_order_and_boot_once();
     test_step_failure_aborts_without_advancing();
+    test_live_preferences();
     test_real_framework_mount_and_cleanup_on_failure();
     atomic_store(&g_has_external_ram, false);
     test_production_online_binding_and_presence_chain();

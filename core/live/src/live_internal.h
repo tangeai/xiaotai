@@ -148,12 +148,12 @@ typedef struct {
     xiaotai_media_status_t (*prepare_audio)(uint64_t, const xiaotai_media_config_t *,
                                              xiaotai_playback_policy_t, xiaotai_h264_profile_t,
                                              xiaotai_media_audio_pair_t);
-    xiaotai_media_status_t (*set_inputs)(uint64_t, bool, xiaotai_media_camera_gate_t);
     xiaotai_media_status_t (*progress)(uint64_t, bool, bool *, uint64_t *);
 #endif
     xiaotai_media_status_t (*prepare_profile)(uint64_t generation, const xiaotai_media_config_t *config,
                                               xiaotai_playback_policy_t policy, xiaotai_h264_profile_t profile);
     xiaotai_media_status_t (*start)(uint64_t generation);
+    xiaotai_media_status_t (*set_inputs)(uint64_t, bool, xiaotai_media_camera_gate_t);
     xiaotai_media_status_t (*set_capture)(uint64_t generation, bool transmit);
     xiaotai_media_status_t (*flush_playback)(uint64_t generation);
     xiaotai_media_status_t (*request_key)(uint64_t generation);
@@ -388,6 +388,9 @@ xiaotai_err_t xiaotai_live_set_wechat_entries(const xiaotai_cloud_service_wechat
 xiaotai_err_t xiaotai_live_set_setup(uint8_t state, const char *ap_name, const char *address);
 xiaotai_err_t xiaotai_live_set_binding(const xiaotai_ui_binding_t *binding);
 xiaotai_err_t xiaotai_live_set_binding_expiry(const xiaotai_cloud_service_expiry *expiry, uint8_t bind_reason);
+const char *live_preference_key(xiaotai_ui_setting_key_t key);
+typedef xiaotai_err_t (*live_preference_load_fn)(const char *, int32_t, int32_t *);
+xiaotai_err_t live_restore_settings(uint32_t needs, live_preference_load_fn load);
 xiaotai_err_t xiaotai_live_set_settings(const xiaotai_ui_settings_view_t *settings);
 xiaotai_err_t xiaotai_live_set_network_info(const xiaotai_ui_network_view_t *net);
 xiaotai_err_t xiaotai_live_set_wall_clock(bool synced, int64_t unix_ms);

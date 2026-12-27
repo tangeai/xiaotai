@@ -29,7 +29,6 @@ enum {
     BTN_OVERLAY_YES = 8,
     BTN_OVERLAY_NO = 9,
     BTN_AI_START = 16,
-    BTN_AI_SUBMIT,
     BTN_AI_STOP,
     BTN_CALL0,
     BTN_CALL1,
@@ -880,7 +879,6 @@ static void build_view(const xiaotai_live_screen_t *s, const xiaotai_ui_snapshot
             snprintf(text, sizeof text, "已对话 %u:%02u", (unsigned)(snap->ai.elapsed_s / 60U),
                      (unsigned)(snap->ai.elapsed_s % 60U));
             set_line(v, 4U, XIAOTAI_LIVE_INK_QUIET, text);
-            set_line(v, 5U, XIAOTAI_LIVE_INK_QUIET, "说完后点「说完」，AI 马上回答");
         } else if (!ai_busy) {
             const bool ai_failed = snap->last_failures > s->ai_ack_failures;
             if (snap->no_memory && ai_failed) {
@@ -905,7 +903,7 @@ static void build_view(const xiaotai_live_screen_t *s, const xiaotai_ui_snapshot
                 set_button(v, 2U, "微信语音", BTN_WECHAT_AUDIO, false, !allowed(snap, XIAOTAI_UI_WECHAT_AUDIO_DIAL));
             }
         } else if (ai_busy) {
-            set_button(v, 0U, "说完", BTN_AI_SUBMIT, true, snap->ai.state != XIAOTAI_UI_SESSION_ACTIVE);
+            set_button(v, 0U, "", BTN_SPACER, false, true);
             set_button(v, 1U, "结束", BTN_AI_STOP, false, false);
         } else {
             set_button(v, 0U, "忙", BTN_AI_START, false, true);
@@ -1042,9 +1040,8 @@ static void build_view(const xiaotai_live_screen_t *s, const xiaotai_ui_snapshot
         set_button(v, 0U, "音量-", BTN_VOL_DOWN, false, !output || snap->muted || snap->volume_percent == 0U);
         set_button(v, 1U, "音量+", BTN_VOL_UP, false, !output || snap->muted || snap->volume_percent >= 100U);
         set_button(v, 2U, snap->muted ? "取消静音" : "静音", BTN_MUTE, snap->muted != 0U, !output);
-        set_button(v, 3U, view_busy ? "关闭查看" : "开放查看", BTN_VIEW, view_busy,
-                   view_busy ? !snap->view.generation || !allowed(snap, XIAOTAI_UI_VIEW_CLOSE)
-                             : busy || !allowed(snap, XIAOTAI_UI_VIEW_OPEN));
+        set_button(v, 3U, view_busy ? "关闭查看" : "", view_busy ? BTN_VIEW : BTN_SPACER, view_busy,
+                   !view_busy || !snap->view.generation || !allowed(snap, XIAOTAI_UI_VIEW_CLOSE));
     }
 
     if (snap->call.ringing != 0U) {
@@ -1628,7 +1625,7 @@ static xiaotai_err_t check_panel_touch(const xiaotai_live_screen_t *s, uint16_t 
     case BTN_VOL_UP:
     case BTN_MUTE: intent = XIAOTAI_UI_SET_OUTPUT; break;
     case BTN_VIEW:
-        intent = shown->view.state == XIAOTAI_UI_SESSION_IDLE ? XIAOTAI_UI_VIEW_OPEN : XIAOTAI_UI_VIEW_CLOSE;
+        intent = XIAOTAI_UI_VIEW_CLOSE;
         break;
     default: return XIAOTAI_OK;
     }
@@ -1733,8 +1730,6 @@ xiaotai_err_t xiaotai_live_screen_touch(xiaotai_live_screen_t *screen, uint16_t 
     }
     case BTN_AI_START:
         return post_action(XIAOTAI_UI_AI_START, 0U, 0U, 0U);
-    case BTN_AI_SUBMIT:
-        return post_action(XIAOTAI_UI_AI_SUBMIT, snap->ai.generation, 0U, 0U);
     case BTN_AI_STOP:
         return end_by_user(XIAOTAI_UI_AI_STOP, snap->ai.generation, 0U, &area);
     case BTN_HANGUP:
@@ -1775,7 +1770,7 @@ xiaotai_err_t xiaotai_live_screen_touch(xiaotai_live_screen_t *screen, uint16_t 
         if (snap->view.state != XIAOTAI_UI_SESSION_IDLE) {
             return post_action(XIAOTAI_UI_VIEW_CLOSE, snap->view.generation, 0U, 0U);
         }
-        return post_action(XIAOTAI_UI_VIEW_OPEN, 0U, 0U, 0U);
+        return XIAOTAI_ERR_INVALID_STATE;
     case BTN_MORE: {
         /* The displayed contacts no longer match the next dial target, even if snapshot reads stall. */
         screen->dirty = true;

@@ -12,6 +12,7 @@
 
 #include <string.h>
 
+#include "xiaotai/needs.h"
 #include "xiaotai/port/log.h"
 #include "xiaotai/port/mem.h"
 #include "xiaotai/port/sys.h"
@@ -179,6 +180,91 @@ static bool setting_value_valid(uint8_t key, uint16_t value)
     default:
         return false;
     }
+}
+
+/* The local observation owner already persists output, brightness and wake
+ * choices together with their consent state. Never create a second writer. */
+static const char *const preference_keys[XIAOTAI_UI_SETTING_WAKE_SENSITIVITY + 1] = {
+#if !defined(XIAOTAI_LIVE_LOCAL_UI) || !XIAOTAI_LIVE_LOCAL_UI
+    [XIAOTAI_UI_SETTING_VOLUME] = "volume",
+    [XIAOTAI_UI_SETTING_SPEAKER_ENABLED] = "muted",
+    [XIAOTAI_UI_SETTING_VOICE_WAKE] = "voice_wake",
+#endif
+    [XIAOTAI_UI_SETTING_MIC_ENABLED] = "mic_enabled",
+    [XIAOTAI_UI_SETTING_MIC_SENSITIVITY] = "mic_sensitivity",
+    [XIAOTAI_UI_SETTING_VOICE_GUIDE] = "voice_guide",
+    [XIAOTAI_UI_SETTING_AUTO_SLEEP_S] = "auto_sleep_s",
+    [XIAOTAI_UI_SETTING_ACK_TONE] = "ack_tone",
+    [XIAOTAI_UI_SETTING_AI_VISION] = "ai_vision",
+    [XIAOTAI_UI_SETTING_HOME_EMOTION] = "home_emotion",
+};
+
+const char *live_preference_key(xiaotai_ui_setting_key_t key)
+{
+    return (unsigned)key <= XIAOTAI_UI_SETTING_WAKE_SENSITIVITY ? preference_keys[key] : NULL;
+}
+
+static uint32_t live_settings_mask(uint32_t needs)
+{
+    uint32_t mask = 0;
+    if (needs & XIAOTAI_NEED_AUDIO_OUT)
+        mask |= (1U << XIAOTAI_UI_SETTING_VOLUME) | (1U << XIAOTAI_UI_SETTING_SPEAKER_ENABLED) |
+                (1U << XIAOTAI_UI_SETTING_VOICE_GUIDE) | (1U << XIAOTAI_UI_SETTING_ACK_TONE);
+    if (needs & XIAOTAI_NEED_AUDIO_IN)
+        mask |= (1U << XIAOTAI_UI_SETTING_MIC_ENABLED) | (1U << XIAOTAI_UI_SETTING_MIC_SENSITIVITY);
+    if (needs & (XIAOTAI_NEED_PCM_IN | XIAOTAI_NEED_VOICE_COMMAND))
+        mask |= (1U << XIAOTAI_UI_SETTING_VOICE_WAKE) | (1U << XIAOTAI_UI_SETTING_WAKE_SENSITIVITY);
+    if (needs & XIAOTAI_NEED_CAMERA) mask |= 1U << XIAOTAI_UI_SETTING_AI_VISION;
+    if (needs & XIAOTAI_NEED_DISPLAY) {
+        mask |= (1U << XIAOTAI_UI_SETTING_AUTO_SLEEP_S) | (1U << XIAOTAI_UI_SETTING_HOME_EMOTION);
+#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
+        /* The ordinary live display contract has no backlight control. */
+        mask |= 1U << XIAOTAI_UI_SETTING_BRIGHTNESS;
+#endif
+    }
+    return mask;
+}
+
+/* Init only. Reads may wait for storage, never hold the live lock here. */
+xiaotai_err_t live_restore_settings(uint32_t needs, live_preference_load_fn load)
+{
+    live_lock_acquire();
+    const xiaotai_ui_settings_view_t initial = live_view_locked()->settings_view;
+    const xiaotai_live_media_ops_t media = *live_media_ops();
+    live_lock_release();
+    xiaotai_ui_settings_view_t settings = initial;
+    settings.supported_mask &= live_settings_mask(needs);
+    for (unsigned key = 1; key <= XIAOTAI_UI_SETTING_WAKE_SENSITIVITY; ++key) {
+        const char *name = preference_keys[key];
+        if (!name || !(settings.supported_mask & (1U << key))) continue;
+        int32_t value = 0;
+        const xiaotai_err_t err = load(name, 0, &value);
+        if (err == XIAOTAI_ERR_NOT_FOUND) continue;
+        if (err || value < 0 || value > UINT16_MAX || !setting_value_valid(key, value)) {
+            XIAOTAI_LOGW(LIVE_BIZ_TAG, "preference ignored: key=%s err=%d", name, (int)err);
+            continue;
+        }
+        switch (key) {
+        case XIAOTAI_UI_SETTING_VOLUME: settings.volume_percent = value; break;
+        case XIAOTAI_UI_SETTING_SPEAKER_ENABLED: settings.speaker_enabled = !value; break;
+        case XIAOTAI_UI_SETTING_MIC_ENABLED: settings.mic_enabled = value; break;
+        case XIAOTAI_UI_SETTING_MIC_SENSITIVITY: settings.mic_sensitivity = value; break;
+        case XIAOTAI_UI_SETTING_VOICE_GUIDE: settings.voice_guide = value; break;
+        case XIAOTAI_UI_SETTING_VOICE_WAKE: settings.voice_wake = value; break;
+        case XIAOTAI_UI_SETTING_AUTO_SLEEP_S: settings.auto_sleep_s = value; break;
+        case XIAOTAI_UI_SETTING_ACK_TONE: settings.ack_tone = value; break;
+        case XIAOTAI_UI_SETTING_AI_VISION: settings.ai_vision = value; break;
+        case XIAOTAI_UI_SETTING_HOME_EMOTION: settings.home_emotion = value; break;
+        default: break;
+        }
+    }
+    if ((settings.volume_percent != initial.volume_percent || settings.speaker_enabled != initial.speaker_enabled) &&
+        (!media.set_output || media.set_output(settings.volume_percent, !settings.speaker_enabled))) {
+        XIAOTAI_LOGW(LIVE_BIZ_TAG, "stored output rejected");
+        settings.volume_percent = initial.volume_percent;
+        settings.speaker_enabled = initial.speaker_enabled;
+    }
+    return xiaotai_live_set_settings(&settings);
 }
 
 #if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
@@ -721,7 +807,6 @@ void xiaotai_live_set_media(const xiaotai_live_media_ops_t *ops)
     if (ops && ops->get_video_capabilities) (void)ops->get_video_capabilities(&caps);
     live_lock_acquire();
     g_live.caps = caps;
-    if (g_live.registered) live_publish_locked();
     if (ops) {
         g_live.media_ops = *ops;
         g_live.has_custom_media = true;
@@ -729,6 +814,7 @@ void xiaotai_live_set_media(const xiaotai_live_media_ops_t *ops)
         memset(&g_live.media_ops, 0, sizeof g_live.media_ops);
         g_live.has_custom_media = false;
     }
+    if (g_live.registered) live_publish_locked();
     live_lock_release();
     live_sess_schedule_passive_view_reconcile();
 }

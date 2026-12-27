@@ -9241,6 +9241,9 @@ static void test_issue_160_p0_2_default_volume_60(void)
     bool muted = true;
     assert(xiaotai_media_get_output(&pct, &muted) == XIAOTAI_MEDIA_OK && pct == 60U && !muted);
 
+    /* Registration enqueues passive-view reconciliation. Let it release the
+     * live lock before exercising the nonblocking UI post. */
+    settle();
     /* Explicit 0% volume via UI contract MUST still mute output to 0%. */
     xiaotai_ui_request_t set0 = make_req(XIAOTAI_UI_SET_OUTPUT, 0U);
     set0.value = 0U;
@@ -9982,10 +9985,7 @@ static void test_v3_contract_actions_and_subviews(void)
     assert(snap_now().call_mic_muted == 0U && s_v3_last_capture_tx);
 
     if (snap_now().call.video) {
-        view_post(XIAOTAI_UI_CALL_CAMERA_TOGGLE, call_gen);
-        assert(snap_now().call_camera_off == 1U);
-        view_post(XIAOTAI_UI_CALL_CAMERA_TOGGLE, call_gen);
-        assert(snap_now().call_camera_off == 0U);
+        assert(!(snap_now().actions & (UINT64_C(1) << XIAOTAI_UI_CALL_CAMERA_TOGGLE)));
         view_post(XIAOTAI_UI_CALL_VIDEO_ROTATE, call_gen);
         assert(snap_now().call_video_rotation == 1U);
         view_post(XIAOTAI_UI_CALL_VIDEO_ROTATE, call_gen);
@@ -10267,9 +10267,15 @@ static void listen_after_second_call(bool reject)
     const uint64_t gen = listen_ring("listen-2");
     listen_close_old_call();
     assert(snap_now().call.state == XIAOTAI_UI_CALL_RINGING && g_cloud.rtc_start_calls == starts);
+    const uint64_t previous = snap_now().recent_calls_revision;
     if (reject) view_post(XIAOTAI_UI_REJECT, gen);
     assert(wait_for_call_state(gen, XIAOTAI_UI_CALL_IDLE, 2000U).call.end_reason ==
            (reject ? XIAOTAI_UI_LOCAL_REJECT : XIAOTAI_UI_RING_TIMEOUT));
+    xiaotai_ui_recent_call_t recent;
+    assert(xiaotai_ui_recent_call(previous, 0, &recent) == XIAOTAI_ERR_INVALID_STATE);
+    assert(!xiaotai_ui_recent_call(snap_now().recent_calls_revision, 0, &recent));
+    assert(recent.direction == XIAOTAI_UI_CALL_DIR_MISSED);
+    assert(recent.end_reason == (reject ? XIAOTAI_UI_LOCAL_REJECT : XIAOTAI_UI_RING_TIMEOUT));
     listen_expect_one_restart(starts);
 }
 
@@ -10292,6 +10298,46 @@ static void test_listen_restarts_once_after_answered_call(void)
     listen_close_old_call();
     listen_expect_one_restart(starts);
     puts("  [pass] listen_restarts_once_after_answered_call");
+}
+
+static unsigned gate_calls;
+static xiaotai_media_camera_gate_t last_gate;
+static xiaotai_media_status_t gate_result;
+
+static xiaotai_media_status_t record_gate(uint64_t rtc, bool silence, xiaotai_media_camera_gate_t gate)
+{
+    assert(rtc == g_cloud.last_rtc_gen && !silence);
+    last_gate = gate;
+    ++gate_calls;
+    return gate_result;
+}
+
+static void check_camera_gate(void)
+{
+    const xiaotai_ui_snapshot_t s = snap_now();
+    assert(!(s.actions & (UINT64_C(1) << XIAOTAI_UI_CALL_CAMERA_TOGGLE)));
+    xiaotai_ui_request_t req = make_req(XIAOTAI_UI_CALL_CAMERA_TOGGLE, s.call.generation);
+    assert(xiaotai_ui_post(&req) == XIAOTAI_ERR_INVALID_STATE);
+    xiaotai_live_media_ops_t media = k_fake_media_ops;
+    media.get_video_capabilities = query_caps;
+    media.set_inputs = record_gate;
+    xiaotai_live_set_media(&media);
+    gate_calls = 0;
+    gate_result = XIAOTAI_MEDIA_OK;
+    view_post(XIAOTAI_UI_CALL_MIC_TOGGLE, s.call.generation);
+    view_post(XIAOTAI_UI_CALL_CAMERA_TOGGLE, s.call.generation);
+    assert(gate_calls == 1 && last_gate == XIAOTAI_MEDIA_CAMERA_OFF);
+    assert(snap_now().call_camera_off && snap_now().call_mic_muted);
+    assert(snap_now().call_video_dir == (s.call_video_dir == XIAOTAI_UI_CALL_VIDEO_SENDRECV ?
+           XIAOTAI_UI_CALL_VIDEO_RECVONLY : XIAOTAI_UI_CALL_VIDEO_NONE));
+    gate_result = XIAOTAI_MEDIA_UNSUPPORTED;
+    view_post(XIAOTAI_UI_CALL_CAMERA_TOGGLE, s.call.generation);
+    assert(gate_calls == 2 && snap_now().call_camera_off);
+    gate_result = XIAOTAI_MEDIA_OK;
+    view_post(XIAOTAI_UI_CALL_CAMERA_TOGGLE, s.call.generation);
+    assert(gate_calls == 3 && last_gate == XIAOTAI_MEDIA_CAMERA_LIVE);
+    assert(!snap_now().call_camera_off && snap_now().call_mic_muted && snap_now().call_video_dir == s.call_video_dir);
+    view_post(XIAOTAI_UI_CALL_MIC_TOGGLE, s.call.generation);
 }
 
 static void test_wechat_video_pull_and_voip_profile(void)
@@ -10321,7 +10367,16 @@ static void test_wechat_video_pull_and_voip_profile(void)
     assert(g_media.prepared == XIAOTAI_VIDEO_H264 && g_media.down == XIAOTAI_VIDEO_MJPEG);
     assert(g_media.last_profile == XIAOTAI_H264_VOIP);
     assert(g_live_asm.last_audio_stream == 0U && g_live_asm.last_video_stream == 1U);
+    check_camera_gate();
+    const uint64_t old_recent = snap_now().recent_calls_revision;
+    assert(!xiaotai_live_set_contacts(NULL, 0));
     view_post(XIAOTAI_UI_HANGUP, snap_now().call.generation);
+    xiaotai_ui_recent_call_t recent;
+    assert(xiaotai_ui_recent_call(old_recent, 0, &recent) == XIAOTAI_ERR_INVALID_STATE);
+    assert(!xiaotai_ui_recent_call(snap_now().recent_calls_revision, 0, &recent));
+    assert(!recent.contact_index_valid && recent.peer[0]);
+    assert(!(snap_now().actions & (UINT64_C(1) << XIAOTAI_UI_CALL_CAMERA_TOGGLE)));
+    install_extensions(&g_cloud);
     closed_event(g_cloud.last_rtc_gen);
 
     /* 2. Consecutive WeChat duplex video call (no reset) also requests video. */
@@ -10357,6 +10412,11 @@ static void test_wechat_video_pull_and_voip_profile(void)
     assert(g_media.prepared == XIAOTAI_VIDEO_H264 && g_media.down == 0U);
     assert(g_media.last_profile == XIAOTAI_H264_VOIP);
     assert(g_live_asm.last_audio_stream == 0U && g_live_asm.last_video_stream == 1U);
+    check_camera_gate();
+    gate_result = XIAOTAI_MEDIA_IO;
+    view_post(XIAOTAI_UI_CALL_CAMERA_TOGGLE, snap_now().call.generation);
+    assert(snap_now().call.state == XIAOTAI_UI_CALL_IDLE);
+    assert(snap_now().call.end_reason == XIAOTAI_UI_HANDOVER_FAILED);
     closed_event(g_cloud.last_rtc_gen);
 
     /* 5. WeChat voice call: NEVER sends PULL_VIDEO, uses XIAOTAI_H264_LIVE (0), video stream 0. */
