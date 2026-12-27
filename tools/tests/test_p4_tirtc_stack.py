@@ -223,12 +223,19 @@ class P4TiRtcStackTest(unittest.TestCase):
                 # A successful IDF call now leaves inputs for the build receipt.
                 project, build = out_dir / "project", out_dir / "build"
                 (build / "partition_table").mkdir(parents=True)
+                (build / "bootloader").mkdir()
                 (project / "sdkconfig").write_bytes((project / "sdkconfig.tirtc").read_bytes())
-                for name in ("flasher_args.json", "partition_table/partition-table.bin",
-                             "xiaotai_app.bin", "xiaotai_app.elf"):
+                files = {"0x2000": "bootloader/bootloader.bin", "0x8000": "partition_table/partition-table.bin",
+                         "0x10000": "c6-updater.img", "0x200000": "xiaotai_app.bin"}
+                for name in (*files.values(), "xiaotai_app.elf"):
                     (build / name).write_bytes(b"fixture")
+                flash = {"flash_files": files, "extra_esptool_args": {"chip": "esp32p4"}}
+                for role, addr in (("bootloader", "0x2000"), ("partition-table", "0x8000"), ("app", "0x200000")):
+                    flash[role] = {"offset": addr, "file": files[addr]}
+                (build / "flasher_args.json").write_text(json.dumps(flash), encoding="utf-8")
                 (build / "project_description.json").write_text(json.dumps({
                     "project_path": str(project), "build_dir": str(build), "target": "esp32p4",
+                    "app_bin": "xiaotai_app.bin", "app_elf": "xiaotai_app.elf",
                     "project_version": build_3_0.gen.firmware_version(ROOT)[0], "git_revision": "v6.1.1",
                 }), encoding="utf-8")
                 return 0
@@ -245,6 +252,7 @@ class P4TiRtcStackTest(unittest.TestCase):
                     receipt = json.loads((out_dir / "build/xiaotai_build_receipt.json").read_bytes())
                     self.assertEqual(receipt["board_id"], "waveshare-esp32p4-touch-lcd-43c-v10")
                     self.assertEqual(receipt["chip"], "esp32p4")
+                    self.assertIn("build/c6-updater.img", receipt["files"])
                 cmd = call.call_args.args[0]
                 self.assertIn("-DXIAOTAI_TIRTC_DIR=" + fake_sdk.resolve().as_posix(), cmd)
                 self.assertTrue((out_dir / "project/sdkconfig.tirtc").is_file())

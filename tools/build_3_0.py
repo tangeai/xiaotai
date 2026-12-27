@@ -7,7 +7,7 @@ import argparse
 import hashlib
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import shutil
 import subprocess
@@ -198,7 +198,7 @@ def stage(board_path: Path, product: Path, out: Path | None, sdk: Path | None,
     if drift:
         raise gen.ConfigError("; ".join(drift))
     if not out:
-        out = Path(tempfile.mkdtemp(prefix="xiaotai-"))
+        out = Path(tempfile.mkdtemp(prefix="xiaotai-")).resolve()
         print(f"Output: {out}", flush=True)
     project = out / "project"
     generated = project / "generated"
@@ -238,10 +238,10 @@ def stage(board_path: Path, product: Path, out: Path | None, sdk: Path | None,
 
 
 RECEIPT = "xiaotai_build_receipt.json"
+RECEIPT_TARGETS = ("esp32s3", "esp32p4", "esp32c3", "esp32c6")  # S31 retains its factory system.
 STAGED_INPUTS = ("project/generated/xiaotai_product_config.h", "project/generated/xiaotai_3_0.cmake",
                  "project/generated/xiaotai_board_gen.c", "project/partitions.csv")
-BUILT_INPUTS = ("project/sdkconfig", "build/project_description.json", "build/flasher_args.json",
-                "build/partition_table/partition-table.bin", "build/xiaotai_app.bin", "build/xiaotai_app.elf")
+BUILD_METADATA = ("project/sdkconfig", "build/project_description.json", "build/flasher_args.json")
 
 
 def retire_receipt(out: Path) -> None:
@@ -252,30 +252,79 @@ def retire_receipt(out: Path) -> None:
     if build.resolve() != build or path.is_symlink():
         raise ValueError("refusing linked receipt location")
     if path.is_file():
-        history = Path(tempfile.mkdtemp(prefix=".previous-receipt-", dir=build))
+        history = Path(tempfile.mkdtemp(prefix=".previous-receipt-", dir=out.parent))
         path.replace(history / RECEIPT)
+        if not any(build.iterdir()):
+            build.rmdir()  # Only a stale receipt was present. Never remove other build outputs.
 
 
-def validation_source(root: Path, board_path: Path, product_path: Path) -> dict:
+class ProvenanceUnavailable(ValueError):
+    """Only an ordinary development build may proceed without Git evidence."""
+
+
+def _generated_file(name: str) -> bool:
+    """Only the two freshly created IDF trees, never arbitrary sibling sources."""
+    path = PurePosixPath(name)
+    if len(path.parts) < 2 or path.parts[0] not in ("project", "build"):
+        return False
+    if path.suffix.lower() not in {".c", ".h", ".cpp", ".hpp", ".s", ".py", ".cc", ".rs", ".lua"}:
+        return True
+    if name in STAGED_INPUTS or name in ("project/main/main.c", "project/main/board_hooks.c"):
+        return True
+    return (name.startswith(("project/managed_components/", "build/config/", "build/esp-idf/",
+                             "build/bootloader/config/", "build/bootloader/esp-idf/")) or
+            (path.parts[0] == "build" and "CMakeFiles" in path.parts))
+
+
+def _source_dirty(git, root, fresh_out):
+    if not fresh_out or not fresh_out.is_relative_to(root) or fresh_out == root:
+        return bool(git("status", "--porcelain", "--untracked-files=normal"))
+    prefix = fresh_out.relative_to(root).as_posix() + "/"
+    if git("--literal-pathspecs", "ls-files", "--", prefix):
+        return True
+    for record in git("status", "--porcelain=v1", "-z", "--untracked-files=all").split(b"\0"):
+        if not record:
+            continue
+        path = os.fsdecode(record[3:])
+        if not record.startswith(b"?? ") or not path.startswith(prefix) or not _generated_file(path[len(prefix):]):
+            return True
+    return False
+
+
+def validation_source(root: Path, board_path: Path, product_path: Path, *, fresh_out=None) -> dict:
     """Describe this checkout, not the IDF repository's git_revision."""
+    env = {k: v for k, v in os.environ.items() if not k.upper().startswith("GIT_")}
+
     def git(*args):
-        return subprocess.check_output(["git", *args], cwd=root, stderr=subprocess.DEVNULL)
+        return subprocess.check_output(["git", *args], cwd=root, env=env, stderr=subprocess.PIPE)
 
     root = root.resolve()
+    if not (root / ".git").exists():
+        raise ProvenanceUnavailable("no Git checkout")
     board_file, product_file = (p.resolve().relative_to(root).as_posix() for p in (board_path, product_path))
     try:
-        git("ls-files", "--error-unmatch", "--", "VERSION", board_file, product_file)
+        top = git("rev-parse", "--show-toplevel").decode("utf-8").rstrip("\r\n")
+        if Path(top).resolve() != root:
+            raise ProvenanceUnavailable("Git worktree does not match the application root")
+        git("--literal-pathspecs", "ls-files", "--error-unmatch", "--", "VERSION", board_file, product_file)
         commit = git("rev-parse", "--verify", "HEAD").decode("ascii").strip()
         if not re.fullmatch("[0-9a-f]{40}", commit):
-            raise ValueError("validation requires a full source commit")
-        dirty = bool(git("status", "--porcelain", "--untracked-files=normal"))
+            raise ProvenanceUnavailable("validation requires a full source commit")
+        dirty = _source_dirty(git, root, fresh_out)
     except subprocess.CalledProcessError as exc:
-        raise ValueError("validation requires tracked inputs and a Git commit") from exc
+        # Surface Git's reason, not its additional commands or local paths.
+        message = (exc.stderr or b"").decode("utf-8", "replace").splitlines()
+        reason = message[0].split("'")[0].strip() if message else "unreadable repository"
+        if exc.returncode == 1:
+            reason = "untracked build input"
+        raise ProvenanceUnavailable(f"Git exit {exc.returncode}: {reason}") from exc
+    except (OSError, UnicodeError) as exc:
+        raise ProvenanceUnavailable("cannot read Git source identity") from exc
     board, product = gen.read_json(board_path), gen.read_json(product_path)
     variants = board["variants"]
     if (board.get("schema_version") != 2 or board.get("platform") != "esp-idf" or
             board.get("project_dir") != gen.board_registry.GENERIC_APP or
-            board["target"] not in ("esp32s3", "esp32p4", "esp32c3", "esp32c6") or
+            board["target"] not in RECEIPT_TARGETS or
             len(variants) != 1 or variants[0].get("default") is not True):
         raise ValueError("validation requires one unambiguous supported ESP schema 2 board variant")
     version, number = gen.firmware_version(root)
@@ -284,12 +333,36 @@ def validation_source(root: Path, board_path: Path, product_path: Path) -> dict:
                 firmware_version=version, build_number=number)
 
 
+def build_source(args, board, release):
+    if (args.generate_only or not isinstance(board, dict) or
+            board.get("target") not in RECEIPT_TARGETS):
+        return None
+    try:
+        if (not args.board.resolve().is_relative_to((gen.ROOT / "boards").resolve()) or
+                not args.product.resolve().is_relative_to((gen.ROOT / "products").resolve())):
+            raise ProvenanceUnavailable("external board or product manifest")
+        return validation_source(gen.ROOT, args.board, args.product)
+    except ProvenanceUnavailable as exc:
+        if release or args.ota_validation:
+            raise
+        print(f"WARNING: {exc}; development build only, no build receipt", file=sys.stderr)
+        return None
+
+
+def _artifact(out, name):
+    if (not isinstance(name, str) or not name or "\\" in name or ":" in name
+            or name.startswith("/") or any(part in ("", ".", "..") for part in name.split("/"))):
+        raise ValueError(f"invalid validation artifact path: {name}")
+    path = out / name
+    if path.resolve(strict=True) != path or not path.is_file() or not path.stat().st_size:
+        raise ValueError(f"expected a nonempty regular validation input: {name}")
+    return path
+
+
 def validation_hashes(out: Path, names) -> dict:
     hashes = {}
     for name in names:
-        path = out / name
-        if path.resolve(strict=True) != path or not path.is_file() or not path.stat().st_size:
-            raise ValueError(f"expected a nonempty regular validation input: {name}")
+        path = _artifact(out, name)
         digest = hashlib.sha256()
         with path.open("rb") as handle:
             for chunk in iter(lambda: handle.read(1024 * 1024), b""):
@@ -298,16 +371,52 @@ def validation_hashes(out: Path, names) -> dict:
     return hashes
 
 
-def write_receipt(args, out: Path, source: dict, staged: dict) -> None:
+def validation_metadata(path: Path) -> dict:
+    def unique(pairs):
+        obj = {}
+        for key, value in pairs:
+            if key in obj:
+                raise ValueError(f"{path.name}: duplicate field {key}")
+            obj[key] = value
+        return obj
+
+    result = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique)
+    if not isinstance(result, dict):
+        raise ValueError(f"{path.name}: expected a JSON object")
+    return result
+
+
+def validation_artifacts(out: Path, target: str):
+    desc = validation_metadata(_artifact(out, "build/project_description.json"))
+    flasher = validation_metadata(_artifact(out, "build/flasher_args.json"))
+    if (desc["app_bin"] != "xiaotai_app.bin" or desc["app_elf"] != "xiaotai_app.elf"
+            or desc["app_bin"] != flasher["app"]["file"] or flasher["extra_esptool_args"]["chip"] != target):
+        raise ValueError("application files or chip differ from the generated project")
+    files = flasher["flash_files"]
+    if (not isinstance(files, dict) or len(set(files.values())) != len(files)
+            or len({int(offset, 0) for offset in files}) != len(files)):
+        raise ValueError("invalid or duplicate flash mapping")
+    for role in ("bootloader", "partition-table", "app"):
+        entry = flasher[role]
+        if files.get(entry["offset"]) != entry["file"]:
+            raise ValueError(f"mismatched flash entry: {role}")
+    if flasher["partition-table"]["file"] != "partition_table/partition-table.bin":
+        raise ValueError("unexpected partition table file")
+    names = tuple(f"build/{name}" for name in (*files.values(), desc["app_elf"]))
+    return desc, flasher, validation_hashes(out, STAGED_INPUTS + BUILD_METADATA + names)
+
+
+def write_receipt(args, out: Path, source: dict, staged: dict, *, fresh_out=None) -> None:
     build = out / "build"
-    description = gen.read_json(build / "project_description.json")
+    description, _, files = validation_artifacts(out, source["chip"])
+    override = getattr(args, "ota_validation", None)
+    version = override[0] if override else source["firmware_version"]
     if (Path(description["project_path"]).resolve() != out / "project" or
             Path(description["build_dir"]).resolve() != build or
             description["target"] != source["chip"] or
-            description["project_version"] != source["firmware_version"]):
+            description["project_version"] != version):
         raise ValueError("unexpected validation build metadata")
-    files = validation_hashes(out, STAGED_INPUTS + BUILT_INPUTS)
-    after = validation_source(gen.ROOT, args.board, args.product)
+    after = validation_source(gen.ROOT, args.board, args.product, fresh_out=fresh_out)
     if after["source_commit"] != source["source_commit"]:
         raise ValueError("source HEAD changed during compilation; no build receipt")
     dirty = after["dirty"] or source["dirty"]
@@ -315,6 +424,10 @@ def write_receipt(args, out: Path, source: dict, staged: dict) -> None:
             after != dict(source, dirty=after["dirty"])):
         raise ValueError("validation inputs changed during compilation")
     receipt = dict(source, dirty=dirty, sdk_version=description["git_revision"], files=files)
+    if fresh_out and fresh_out.is_relative_to(gen.ROOT):
+        receipt["isolated_output"] = True
+    if override:
+        receipt.update(ota_validation=True, firmware_version=version, build_number=int(override[1]))
     handle = tempfile.NamedTemporaryFile(dir=build, mode="w", encoding="utf-8", delete=False)
     try:
         with handle:
@@ -369,15 +482,8 @@ def main():
     updater = args.factory_updater.resolve() if args.factory_updater else None
     release = args.release or os.environ.get("XIAOTAI_BUILD_PROFILE") == "release"
     try:
-        source = None
-        # Source archives, external projects and isolated OTA overrides still
-        # build normally, but cannot supply repository validation provenance.
-        if (not args.generate_only and not args.ota_validation and isinstance(board_data, dict)
-                and (gen.ROOT / ".git").exists()
-                and board_data.get("target") in ("esp32s3", "esp32p4", "esp32c3", "esp32c6")
-                and args.board.resolve().is_relative_to(gen.ROOT)
-                and args.product.resolve().is_relative_to(gen.ROOT)):
-            source = validation_source(gen.ROOT, args.board, args.product)
+        source = build_source(args, board_data, release)
+        fresh = not out or not out.exists()
         target, project = stage(args.board, args.product, out, sdk, factory_updater=updater, release=release,
                                 cloud_ota=args.cloud_ota, ota_validation=args.ota_validation)
         if args.generate_only:
@@ -385,7 +491,7 @@ def main():
         staged = validation_hashes(project.parent, STAGED_INPUTS) if source else None
         result = compile_project(target, project, project.parent, sdk)
         if not result and source:
-            write_receipt(args, project.parent, source, staged)
+            write_receipt(args, project.parent, source, staged, fresh_out=project.parent if fresh else None)
         return result
     except (KeyError, TypeError, ValueError, OSError) as exc:
         parser.error(str(exc))
