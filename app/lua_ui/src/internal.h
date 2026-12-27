@@ -34,6 +34,7 @@ struct lu_node {
     bool slides;     /* scroll box: takes the finger too, but only to scroll */
     bool going;      /* page root: its successor is being built, it still shows and takes the finger */
     bool leaving;    /* page root: on the way out. pages: the next page is being built */
+    uint8_t waits;   /* entries in lua_ui.waits and running callbacks that name this node */
     uint8_t anim_key[AP_N]; /* &anim_key[p] is the LVGL animation var */
     int cb[LU_EV_N];        /* registry refs */
     int16_t lines, page_ms, page_at, sprite_px, size, thick;
@@ -44,7 +45,7 @@ struct lu_node {
     lv_timer_t *pager;
     void *data;      /* points or bitmaps, freed on delete */
     lv_image_dsc_t *images;
-    lv_grad_dsc_t *grad;
+    lv_grad_dsc_t *grad[2]; /* as it lies there, pressed */
     lv_image_dsc_t *tile; /* dithered copy of a large gradient */
     char *raw;       /* text before Chinese line breaking */
     bool unwrapped, one_line;
@@ -52,14 +53,13 @@ struct lu_node {
     int page_ref;    /* pages: registry ref of the current page name */
     lu_node_t *current;
     uint32_t charge;
+    uint32_t fresh;  /* animations started by the callback now running, one bit each */
     void *player;    /* clip */
     /* Pose inside ui.rig. The rig composes it into the image transform. */
     lu_node_t *rig;  /* parent rig */
     float rx, ry, rdx, rdy;
     int32_t rrot;    /* 0.1 deg */
     int16_t pivot_x, pivot_y; /* percent */
-    uint8_t waits;   /* entries in lua_ui.waits that name this node */
-    uint32_t fresh;  /* animations started by the callback now running, one bit each */
     lu_node_t *fresh_next;
 };
 
@@ -109,12 +109,13 @@ struct lua_ui {
     lv_timer_t *worker;    /* goes on with co, then with waits, then with next */
     bool busy;             /* co is half done and waits for its next turn */
     bool split;            /* co is running now */
+    bool cells;            /* holds the decoder of ui.sprite */
     bool torn;             /* it changed what is on the screen: show nothing until it is over */
     bool laid;             /* line breaking is half done, by the layout of its first turn */
     bool quiet;            /* styles of a new node are being set, LVGL refreshes them at the end */
     bool parting;          /* last words before closing: nothing may wait any more */
     bool due;              /* next holds a snapshot the script has not seen */
-    uint8_t wait_at, wait_n, pass;
+    uint8_t wait_at, wait_n, pass, nest; /* nest: script functions now called from inside our C functions */
     uint32_t turns, turn_nodes, first_id, last_id;
     uint64_t since;        /* the script has been working without a break from here */
     uint64_t spent;        /* earlier turns of this callback */
@@ -168,6 +169,14 @@ static inline lua_ui_t *lu_get(lua_State *L) { return *(lua_ui_t **)lua_getextra
 #else
 #define LU_NORETURN
 #endif
+/* Around every way a script function runs inside another one: called with
+ * lua_call, the function of a page, and a callback that comes at once (invoke()
+ * counts those itself). Each takes up to 1 KB of C stack, and the LVGL task on
+ * a board has a few dozen. An error leaves nest as it is; whoever caught it
+ * puts it back, and the script is over then anyway. */
+enum { LU_NEST = 8 };
+#define LU_TOO_DEEP "函数里套函数最多 %d 层"
+void lu_nest(lua_State *L);
 int lu_fail(lua_State *L, lua_ui_err_t err, const char *fmt, ...) __attribute__((format(printf, 3, 4)));
 void lu_charge(lua_State *L, uint32_t steps); /* count C work as instructions */
 void *lu_alloc(lua_State *L, size_t size);    /* graphics memory, zeroed, raises on limit */
@@ -210,12 +219,17 @@ void lu_open_libs(lua_State *L);
 void lu_strict(lua_State *L); /* from now on an unknown global raises */
 
 /* node.c */
+void lu_metatable(lua_State *L, const char *name); /* a new one on the stack, out of a script's reach */
 void lu_open_nodes(lua_State *L, int ui_table);
 int32_t lu_defined_at(lua_State *L); /* first line of the function on top of the stack */
 void lu_mount_root(lua_State *L, int node);
 int lu_refresh(lua_State *L, int status, lua_KContext at); /* watches, bindings, then update() */
 void lu_drop_owned(lua_ui_t *ui, const lu_node_t *owner);
+void lu_drop_all(lua_ui_t *ui);
 void lu_drop_node(lua_ui_t *ui, const lu_node_t *node);
+lu_node_t *lu_owner(lua_ui_t *ui, lu_node_t *now); /* returns the one before, for lu_owner_back() */
+void lu_owner_back(lua_ui_t *ui, lu_node_t *was);
+void lu_drop_picture(lu_node_t *n);
 void lu_sweep(lua_ui_t *ui);
 bool lu_settle(lua_ui_t *ui, bool whole); /* layout, then line breaking, after the script is through. Not whole: stops when the turn is over, false = more to do */
 void lu_late(lua_ui_t *ui);   /* deliver an owed release */
@@ -223,7 +237,7 @@ void lu_heard(lua_ui_t *ui);  /* the script has dealt with a release */
 bool lu_wait(lua_ui_t *ui, int what, int a, int b, lu_node_t *n);
 void lu_next(lua_ui_t *ui);
 void lu_cut(lua_ui_t *ui);    /* forget waiting hands, but keep the releases the script is owed */
-void lu_cells_use(bool on);
+bool lu_cells_use(bool on); /* false: LVGL is out of memory, nothing to give back */
 void lu_hold_new(lua_ui_t *ui, bool hold); /* animations and timers a half done callback started */
 void lu_pause(lua_ui_t *ui, bool paused); /* timers, timelines and animations */
 

@@ -7,7 +7,13 @@
 #include "internal.h"
 
 typedef struct { float x0, y0, x1, y1; } edge_t;
-typedef struct { lua_State *L; edge_t *e; int n, cap; bool stroke; float half, x, y, sx, sy, px, py; bool open; } path_t;
+typedef struct { lua_State *L; edge_t *e; int n, cap; bool stroke; float half, x, y, sx, sy; bool open; uint32_t work; } path_t;
+/* Eight points looked at cost one instruction. Paid while drawing, so that the
+ * budgets and the main key also end a picture that is half done. */
+static void spend(path_t *p, int points)
+{
+    p->work += (uint32_t)points; if (p->work >= 4096) { const uint32_t w = p->work; p->work = w % 8; lu_charge(p->L, w / 8); }
+}
 
 static void edge(path_t *p, float x0, float y0, float x1, float y1)
 {
@@ -74,18 +80,18 @@ static void parse(path_t *p, const char *s, float kx, float ky)
     }
     if (!p->stroke) close_path(p);
 }
-static float limit(float v, float hi) { return v < 0 ? 0 : v > hi ? hi : v; }
-static void row(const path_t *p, int y, float *a, int w)
+static float limit(float v, float hi) { return !(v > 0) ? 0 : v > hi ? hi : v; } /* also when v is not a number */
+static void row(path_t *p, int y, float *a, int w)
 {
     for (int i = 0; i < p->n; ++i) {
         edge_t e = p->e[i]; float dir = 1;
-        if (e.y0 == e.y1) continue;
         if (e.y0 > e.y1) { e = (edge_t){e.x1, e.y1, e.x0, e.y0}; dir = -1; }
+        if (!(e.y1 - e.y0 > 1e-6f)) continue; /* covers nothing, and its slope may be infinite */
         if (e.y1 <= (float)y || e.y0 >= (float)(y + 1)) continue;
         const float top = e.y0 > (float)y ? e.y0 : (float)y, bottom = e.y1 < (float)(y + 1) ? e.y1 : (float)(y + 1), slope = (e.x1 - e.x0) / (e.y1 - e.y0);
         float xa = limit(e.x0 + (top - e.y0) * slope, (float)w), xb = limit(e.x0 + (bottom - e.y0) * slope, (float)w);
         const float d = (bottom - top) * dir; if (xa > xb) { const float t = xa; xa = xb; xb = t; }
-        const int i0 = (int)xa, i1 = (int)ceilf(xb);
+        const int i0 = (int)xa, i1 = (int)ceilf(xb); spend(p, i1 - i0);
         if (i1 <= i0 + 1) { const float m = (xa + xb) / 2 - (float)i0; a[i0] += d * (1 - m); a[i0 + 1] += d * m; continue; }
         const float s = 1 / (xb - xa), f0 = xa - (float)i0, a0 = 0.5f * s * (1 - f0) * (1 - f0), f1 = xb - (float)i1 + 1, am = 0.5f * s * f1 * f1;
         a[i0] += d * a0;
@@ -98,46 +104,55 @@ static void row(const path_t *p, int y, float *a, int w)
         a[i1] += d * am;
     }
 }
-/* Round caps and joins fall out of the distance. Each segment only touches its own box. */
-static void stroke_segment(const edge_t *e, float r, uint8_t *px, int w, int h)
+/* Round caps and joins fall out of the distance. In each row only the points
+ * that can be near enough are looked at: those around the part of the segment
+ * that passes within r of this row. */
+static void stroke_segment(path_t *p, const edge_t *e, uint8_t *px, int w, int h)
 {
-    const float dx = e->x1 - e->x0, dy = e->y1 - e->y0, len = dx * dx + dy * dy, reach = r + 1;
-    const int xa = (int)limit(floorf((e->x0 < e->x1 ? e->x0 : e->x1) - reach), (float)w), xb = (int)limit(ceilf((e->x0 > e->x1 ? e->x0 : e->x1) + reach), (float)w);
+    const float r = p->half, dx = e->x1 - e->x0, dy = e->y1 - e->y0, len = dx * dx + dy * dy, reach = r + 1;
     const int ya = (int)limit(floorf((e->y0 < e->y1 ? e->y0 : e->y1) - reach), (float)h), yb = (int)limit(ceilf((e->y0 > e->y1 ? e->y0 : e->y1) + reach), (float)h);
-    for (int y = ya; y < yb; ++y)
+    spend(p, 64);
+    for (int y = ya; y < yb; ++y) {
+        const float ay = (float)y + 0.5f - e->y0; float t0 = 0, t1 = 1;
+        if (dy != 0) { t0 = limit((ay - reach) / dy, 1); t1 = limit((ay + reach) / dy, 1); }
+        const float a = e->x0 + t0 * dx, b = e->x0 + t1 * dx;
+        const int xa = (int)limit(floorf((a < b ? a : b) - reach), (float)w), xb = (int)limit(ceilf((a > b ? a : b) + reach), (float)w);
+        spend(p, xb - xa + 4);
         for (int x = xa; x < xb; ++x) {
-            const float ax = (float)x + 0.5f - e->x0, ay = (float)y + 0.5f - e->y0; float t = len > 0 ? (ax * dx + ay * dy) / len : 0; t = limit(t, 1);
+            const float ax = (float)x + 0.5f - e->x0, t = limit(len > 0 ? (ax * dx + ay * dy) / len : 0, 1);
             const float ox = ax - t * dx, oy = ay - t * dy, c = r + 0.5f - sqrtf(ox * ox + oy * oy);
-            if (c <= 0) continue;
+            if (!(c > 0)) continue;
             const uint8_t v = c >= 1 ? 255 : (uint8_t)(c * 255 + 0.5f); if (px[y * w + x] < v) px[y * w + x] = v;
         }
+    }
 }
+/* Everything a script can get wrong is checked before the old picture goes. It
+ * goes before the new one is allocated: two large ones do not fit. From then on
+ * an error leaves a node without a picture, never one that shows freed memory. */
 void lu_shape(lua_State *L, lu_node_t *n, const char *d, bool fill, float stroke, int w, int h, float vw, float vh)
 {
     if (w < 1 || h < 1 || w > 800 || h > 480) luaL_error(L, "图形大小 %dx%d 不对，要写 w 和 h（像素）", w, h);
     if (strlen(d) > 2048) luaL_error(L, "图形路径不能超过 2 KB");
     enum { CAP = 1200 };
     const float kx = (float)w / vw, ky = (float)h / vh;
-    lu_free(n->ui, n->data); n->data = NULL;
-    lv_image_dsc_t *im = lu_alloc(L, sizeof *im + (size_t)w * (size_t)h); n->data = im; n->images = im; n->image_count = 1;
-    uint8_t *px = (uint8_t *)(im + 1);
     path_t p = {.L = L, .cap = CAP, .stroke = !fill, .half = stroke * (kx + ky) / 4};
     _Static_assert(LU_SCRATCH >= CAP * sizeof *p.e + 802 * sizeof(float), "edges and one row of up to 800 pixels");
     p.e = lu_scratch(L);
     parse(&p, d, kx, ky);
-    if (!fill) {
-        lu_charge(L, (uint32_t)p.n * 30);
-        for (int i = 0; i < p.n; ++i) stroke_segment(&p.e[i], p.half, px, w, h);
-    } else {
-        float *a = (float *)(void *)(p.e + CAP);
-        lu_charge(L, (uint32_t)(w * h / 8 + p.n * h / 16 + p.n * 2));
+    lu_drop_picture(n);
+    lv_image_dsc_t *im = lu_alloc(L, sizeof *im + (size_t)w * (size_t)h); n->data = im;
+    uint8_t *px = (uint8_t *)(im + 1);
+    if (!fill) for (int i = 0; i < p.n; ++i) stroke_segment(&p, &p.e[i], px, w, h);
+    else {
+        float *a = (float *)(void *)(p.e + CAP); spend(&p, p.n * 16);
         for (int y = 0; y < h; ++y) {
-            memset(a, 0, (size_t)(w + 2) * sizeof *a); row(&p, y, a, w);
+            spend(&p, w + p.n / 2); memset(a, 0, (size_t)(w + 2) * sizeof *a); row(&p, y, a, w);
             float sum = 0; for (int x = 0; x < w; ++x) { sum += a[x]; const float c = fabsf(sum); px[y * w + x] = (uint8_t)(c >= 1 ? 255 : c * 255 + 0.5f); }
         }
     }
+    lu_charge(L, p.work / 8 + 1);
     im->header = (lv_image_header_t){.magic = LV_IMAGE_HEADER_MAGIC, .cf = LV_COLOR_FORMAT_A8, .w = (uint32_t)w, .h = (uint32_t)h, .stride = (uint32_t)w};
-    im->data_size = (uint32_t)(w * h); im->data = px;
+    im->data_size = (uint32_t)(w * h); im->data = px; n->images = im; n->image_count = 1;
 }
 
 /* 24x24, 2 px round strokes, drawn for this runtime. */

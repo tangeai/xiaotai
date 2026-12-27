@@ -21,10 +21,13 @@ static int no_key(lua_State *L)
     for (int i = 0; s && i < OLD; ++i) if (!strcmp(s, old[i].was)) return luaL_error(L, "按键名 \"%s\" 已经改成 \"%s\"", s, old[i].now);
     return luaL_error(L, "没有叫 \"%s\" 的键，只有 main vol_up vol_down ptt call aux1 aux2", s ? s : "?");
 }
+static int key_write(lua_State *L) { return luaL_error(L, "ui.keys 只读，不能改 \"%s\"", luaL_tolstring(L, 2, NULL)); }
 void lu_push_keys(lua_State *L)
 {
+    lua_createtable(L, 0, 0); /* always empty, so that a write is noticed; the answers are behind it */
     lua_createtable(L, 0, LUA_UI_KEYS); for (int k = 0; k < LUA_UI_KEYS; ++k) { lua_pushboolean(L, lu_has_key(lu_get(L), k)); lua_setfield(L, -2, names[k]); }
     lua_createtable(L, 0, 2); lua_pushcfunction(L, no_key); lua_setfield(L, -2, "__index"); lua_pushboolean(L, 0); lua_setfield(L, -2, "__metatable"); lua_setmetatable(L, -2);
+    lua_createtable(L, 0, 3); lua_insert(L, -2); lua_setfield(L, -2, "__index"); lua_pushcfunction(L, key_write); lua_setfield(L, -2, "__newindex"); lua_pushboolean(L, 0); lua_setfield(L, -2, "__metatable"); lua_setmetatable(L, -2);
 }
 
 /* ---- old names in a script ---- */

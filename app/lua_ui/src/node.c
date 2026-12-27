@@ -12,6 +12,12 @@
 #include "src/draw/lv_draw_image_private.h"
 #include "src/draw/lv_draw_private.h"
 #include "src/draw/lv_image_decoder_private.h"
+#if !LV_USE_FLOAT
+#error "ui.arc and ui.line need LV_USE_FLOAT 1"
+#endif
+#if LV_GRADIENT_MAX_STOPS < 4
+#error "bg gradients take up to 4 colours: LV_GRADIENT_MAX_STOPS 4 or more"
+#endif
 
 enum { P_ALIGN, P_ANIM, P_BG, P_BG_OPA, P_BORDER, P_CLIP, P_COLOR, P_D, P_DASH, P_DX, P_DY, P_FILL, P_FLEX, P_FLOAT, P_FONT, P_FPS,
        P_FRAME, P_FRAMES, P_FROM, P_GAP, P_GROW, P_H, P_HIDDEN, P_ITEMS, P_JUSTIFY, P_LETTER, P_LINE_GAP, P_LINES, P_LOOP, P_MARGIN, P_MAX_H,
@@ -110,16 +116,17 @@ static int32_t length(lua_State *L, int i, const char *key, bool place, bool fit
     if (s && end != s && !strcmp(end, "%")) { if (v < (place ? -200 : 0) || v > 200) luaL_error(L, "%s 的百分比要在 %d 到 200 之间", key, place ? -200 : 0); return LV_PCT(v); }
     return luaL_error(L, place ? "%s 要给数字或 \"50%%\"" : fit ? "%s 要给数字、\"50%%\"、\"fit\" 或 \"fill\"" : "%s 要给数字、\"50%%\" 或 \"fill\"", key);
 }
+static void resize(lu_node_t *n, lv_style_prop_t p, int32_t v, lv_style_selector_t s);
 /* Shares over 100% multiply when nested; keep the result an ordinary size. */
 static void size_of(lua_State *L, lu_node_t *n, int i, const char *key, lv_style_prop_t p, lv_style_prop_t max, lv_style_selector_t s)
 {
-    const int32_t v = length(L, i, key, false, true); st(n, p, v, s);
+    const int32_t v = length(L, i, key, false, true); resize(n, p, v, s);
     if (LV_COORD_IS_PCT(v) && LV_COORD_GET_PCT(v) > 100 && !has(n, max, 0)) st(n, max, WIDE, 0);
 }
 static void limit(lua_State *L, lu_node_t *n, int i, const char *key, lv_style_prop_t p, lv_style_selector_t s)
 {
     if (n->kind == LU_KIND_ARC) luaL_error(L, "ui.arc 不能用 %s，直接写 w 和 h", key); /* its size is capped with these, see build() */
-    st(n, p, length(L, i, key, false, false), s);
+    resize(n, p, length(L, i, key, false, false), s);
 }
 typedef struct { const char *name; int value; } word_t;
 static int word(lua_State *L, int i, const char *key, const word_t *w)
@@ -151,6 +158,7 @@ static void show_frame(lu_node_t *n, int32_t f)
     n->frame = f; f %= n->image_count; if (f < 0) f += n->image_count;
     if (lv_image_get_src(n->obj) != &n->images[f]) lv_image_set_src(n->obj, &n->images[f]);
 }
+static void move_rig(lu_node_t *n) { if (n->ui->poser) lv_timer_resume(n->ui->poser); }
 /* A turned sprite is drawn to the pixel, LVGL marks its area as dirty rounded
  * to somewhere inside: one more pixel around it, before and after. */
 static void mark(lu_node_t *n)
@@ -160,12 +168,48 @@ static void mark(lu_node_t *n)
     lv_area_t o; lv_obj_get_coords(n->obj, &o); lv_area_increase(&a, 1, 1); lv_area_move(&a, o.x1, o.y1); lv_obj_invalidate_area(n->obj, &a);
 }
 static void rotate(lu_node_t *n, int32_t v) { mark(n); lv_image_set_rotation(n->obj, v); mark(n); }
+/* LVGL turns the corners of an image object as (x * scale) * 1024 in 32 bits,
+ * from the pivot, and keeps the scale in 16. What does not fit is thousands of
+ * pixels wide: the scale stops there. */
+static int32_t most(const lu_node_t *n, int32_t x, int32_t y)
+{
+    lv_obj_t *o = n->obj; lv_obj_update_layout(o); const int32_t w = LV_MAX(lv_image_get_src_width(o), lv_obj_get_width(o)), h = LV_MAX(lv_image_get_src_height(o), lv_obj_get_height(o));
+    return LV_CLAMP(1, (1 << 21) / (LV_MAX(LV_ABS(x), LV_ABS(w - x)) + LV_MAX(LV_ABS(y), LV_ABS(h - y)) + 2), UINT16_MAX);
+}
+static void set_scale(lu_node_t *n, int32_t sx, int32_t sy)
+{
+    if (lv_image_get_scale_x(n->obj) != sx) lv_image_set_scale_x(n->obj, (uint32_t)sx);
+    if (lv_image_get_scale_y(n->obj) != sy) lv_image_set_scale_y(n->obj, (uint32_t)sy);
+}
+/* Its size is about to change: small first, LVGL multiplies the new size with the old scale. */
+static bool shrink(lu_node_t *n)
+{
+    if (!is_image(n) || (lv_image_get_scale_x(n->obj) <= 256 && lv_image_get_scale_y(n->obj) <= 256)) return false;
+    set_scale(n, 1, 1); return true;
+}
+static void fit_scale(lu_node_t *n, int32_t sx, int32_t sy)
+{
+    if (sx == lv_image_get_scale_x(n->obj) && sy == lv_image_get_scale_y(n->obj) && sx <= 256 && sy <= 256) return;
+    lv_point_t p; lv_image_get_pivot(n->obj, &p); const int32_t top = sx == 256 && sy == 256 ? 256 : most(n, p.x, p.y); set_scale(n, LV_MIN(sx, top), LV_MIN(sy, top)); /* the original size is not multiplied */
+}
+/* Before the pivot moves: the scale in use may be too much for the new one. */
+static void set_pivot(lu_node_t *n, int32_t x, int32_t y)
+{
+    lv_point_t old; lv_image_get_pivot(n->obj, &old); if (old.x == x && old.y == y) return;
+    if (LV_MAX(lv_image_get_scale_x(n->obj), lv_image_get_scale_y(n->obj)) > 256 && LV_MAX(lv_image_get_scale_x(n->obj), lv_image_get_scale_y(n->obj)) > most(n, x, y)) set_scale(n, 1, 1);
+    lv_image_set_pivot(n->obj, x, y);
+}
 static void rescale(lu_node_t *n)
 {
-    if (n->rig) return; /* the rig places it */
-    if (is_image(n)) { lv_image_set_scale_x(n->obj, (uint32_t)n->scale_x); lv_image_set_scale_y(n->obj, (uint32_t)n->scale_y); }
+    if (n->rig) { move_rig(n); return; } /* the rig places it */
+    if (is_image(n)) fit_scale(n, n->scale_x, n->scale_y);
     else { st(n, LV_STYLE_TRANSFORM_SCALE_X, n->scale_x, 0); st(n, LV_STYLE_TRANSFORM_SCALE_Y, n->scale_y, 0); }
 }
+static void show_picture(lu_node_t *n, const void *src) /* of another size maybe */
+{
+    shrink(n); lv_image_set_src(n->obj, src); rescale(n);
+}
+static void resize(lu_node_t *n, lv_style_prop_t p, int32_t v, lv_style_selector_t s) { const bool small = shrink(n); st(n, p, v, s); if (small) rescale(n); }
 static lv_style_prop_t color_prop(const lu_node_t *n) { return is_image(n) ? LV_STYLE_IMAGE_RECOLOR : n->kind == LU_KIND_LINE ? LV_STYLE_LINE_COLOR : n->kind == LU_KIND_ARC ? LV_STYLE_ARC_COLOR : LV_STYLE_TEXT_COLOR; }
 static lv_style_selector_t color_part(const lu_node_t *n) { return n->kind == LU_KIND_ARC ? LV_PART_INDICATOR : 0; }
 
@@ -173,7 +217,6 @@ static lv_style_selector_t color_part(const lu_node_t *n) { return n->kind == LU
  * image gets one composed rotation, scale and position per frame. ---- */
 typedef struct { float a, b, c, d, x, y, rot, scale; } pose_t; /* point -> (a*u + b*v + x, c*u + d*v + y) */
 static bool posed(const lu_node_t *n) { return n->rig || n->kind == LU_KIND_RIG; }
-static void move_rig(lu_node_t *n) { if (n->ui->poser) lv_timer_resume(n->ui->poser); }
 static pose_t compose(const pose_t *m, float x, float y, float px_, float py_, float rot, float sx, float sy)
 {
     /* parent * move(x, y) * move(pivot) * rotate * scale * move(-pivot) */
@@ -181,6 +224,7 @@ static pose_t compose(const pose_t *m, float x, float y, float px_, float py_, f
     const float ox = x + px_ - (a * px_ + b * py_), oy = y + py_ - (e * px_ + d * py_);
     return (pose_t){m->a * a + m->b * e, m->a * b + m->b * d, m->c * a + m->d * e, m->c * b + m->d * d, m->a * ox + m->b * oy + m->x, m->c * ox + m->d * oy + m->y, m->rot + rot, m->scale * sx};
 }
+static int32_t whole(float v, int32_t far) { return !(v > (float)-far) ? -far : v < (float)far ? (int32_t)lroundf(v) : far; } /* bones inside bones multiply: 16 to the power of 18 */
 /* LVGL draws image point q at M(q - p) + p + o with whole-pixel p and o.
  * Solve p so that the rounded o loses almost nothing: slow turns stay smooth. */
 static void place(lu_node_t *n, const pose_t *m)
@@ -193,14 +237,12 @@ static void place(lu_node_t *n, const pose_t *m)
         const float u = roundf((d * rx - b * ry) / det), v = roundf((a * ry - c * rx) / det);
         if (fabsf(u) < 400 && fabsf(v) < 400) { p0 += u; p1 += v; ox = m->x - p0 + m->a * p0 + m->b * p1; oy = m->y - p1 + m->c * p0 + m->d * p1; }
     }
-    const float sx = sqrtf(m->a * m->a + m->c * m->c), sy = sqrtf(m->b * m->b + m->d * m->d); lv_obj_t *o = n->obj; lv_point_t old; lv_image_get_pivot(o, &old);
-    if (old.x != (int32_t)p0 || old.y != (int32_t)p1) lv_image_set_pivot(o, (int32_t)p0, (int32_t)p1);
+    enum { SCALE = UINT16_MAX, AWAY = 1 << 24 }; const float sx = sqrtf(m->a * m->a + m->c * m->c), sy = sqrtf(m->b * m->b + m->d * m->d); lv_obj_t *o = n->obj;
+    set_pivot(n, (int32_t)p0, (int32_t)p1);
     int32_t r = (int32_t)lroundf(m->rot * 10) % 3600; if (r < 0) r += 3600;
     if (lv_image_get_rotation(o) != r) rotate(n, r);
-    const int32_t kx = LV_MAX(1, (int32_t)lroundf(sx * 256)), ky = LV_MAX(1, (int32_t)lroundf(sy * 256));
-    if (lv_image_get_scale_x(o) != kx) lv_image_set_scale_x(o, (uint32_t)kx);
-    if (lv_image_get_scale_y(o) != ky) lv_image_set_scale_y(o, (uint32_t)ky);
-    st(n, LV_STYLE_X, (int32_t)roundf(ox), 0); st(n, LV_STYLE_Y, (int32_t)roundf(oy), 0);
+    fit_scale(n, LV_MAX(1, whole(sx * 256, SCALE)), LV_MAX(1, whole(sy * 256, SCALE)));
+    st(n, LV_STYLE_X, whole(ox, AWAY), 0); st(n, LV_STYLE_Y, whole(oy, AWAY), 0);
 }
 static void pose_children(lu_node_t *rig, const pose_t *m)
 {
@@ -257,7 +299,7 @@ static void anim_put(lu_node_t *n, int p, int32_t v)
         [AP_DX] = LV_STYLE_TRANSLATE_X, [AP_DY] = LV_STYLE_TRANSLATE_Y, [AP_OPA] = LV_STYLE_OPA, [AP_BG_OPA] = LV_STYLE_BG_OPA};
     switch (p) {
     case AP_OPA: case AP_BG_OPA: v = v < 0 ? 0 : v > 255 ? 255 : v; st(n, direct[p], v, 0); break;
-    case AP_W: case AP_H: v = v < 0 ? 0 : v > WIDE ? WIDE : v; st(n, direct[p], v, 0); break;
+    case AP_W: case AP_H: v = v < 0 ? 0 : v > WIDE ? WIDE : v; resize(n, direct[p], v, 0); break;
     case AP_X: case AP_Y: case AP_DX: case AP_DY: st(n, direct[p], v, 0); break;
     case AP_ROTATE: /* rrot keeps the sign and full turns, LVGL folds images into 0..360 */
         if (n->rrot == v) break;
@@ -347,18 +389,30 @@ static lu_node_t *anim_node(const void *var, int *p)
 }
 static void anim_exec(void *var, int32_t v) { int p; lu_node_t *n = anim_node(var, &p); if (n->obj) anim_put(n, p, v); }
 static void anim_from_here(lv_anim_t *a) { int p; lu_node_t *n = anim_node(a->var, &p); if (n->obj) a->start_value = anim_read(n, p); }
+/* The path of LVGL multiplies in 32 bits, a hundred turns with an overshoot do
+ * not fit. Same values: ask it for the step alone and multiply here. */
+static int32_t curve(const lv_anim_t *a)
+{
+    enum { ONE = 1024 }; lv_anim_t b = *a; b.start_value = 0; b.end_value = ONE; return a->start_value + (int32_t)((int64_t)lv_anim_path_custom_bezier3(&b) * (a->end_value - a->start_value) >> 10);
+}
 static int32_t color_path(const lv_anim_t *a)
 {
     lv_anim_t b = *a; b.start_value = 0; b.end_value = 256; int32_t t = lv_anim_path_custom_bezier3(&b); t = t < 0 ? 0 : t > 256 ? 256 : t; int32_t v = 0;
     for (int s = 16; s >= 0; s -= 8) { const int32_t x = a->start_value >> s & 255, y = a->end_value >> s & 255; v = v << 8 | (x + (y - x) * t / 256); }
     return v;
 }
+/* Who owns what a callback starts. The page may be deleted while the callback
+ * runs. The one to go back to stays in memory until then, and if it is gone by
+ * that time, what follows belongs to nobody. */
+static void drop(lu_node_t *n);
+lu_node_t *lu_owner(lua_ui_t *ui, lu_node_t *now) { lu_node_t *was = ui->owner; if (was) ++was->waits; ui->owner = now; return was; }
+void lu_owner_back(lua_ui_t *ui, lu_node_t *was) { ui->owner = was && was->obj ? was : NULL; if (was) { --was->waits; drop(was); } }
 static void push_node(lua_State *L, lu_node_t *n) { lua_rawgeti(L, LUA_REGISTRYINDEX, n->ui->nodes_ref); lua_rawgetp(L, -1, n); lua_remove(L, -2); }
 static bool done_now(lu_node_t *n, int ref)
 {
     lua_ui_t *ui = n->ui; if (!lua_checkstack(ui->L, 8)) return true;
     lua_rawgeti(ui->L, LUA_REGISTRYINDEX, ref); lua_rawgeti(ui->L, LUA_REGISTRYINDEX, ui->ui_ref); push_node(ui->L, n);
-    lu_node_t *owner = ui->owner; ui->owner = n->page; const bool over = lu_run(ui, 2, false); ui->owner = owner; return over;
+    lu_node_t *owner = lu_owner(ui, n->page); const bool over = lu_run(ui, 2, false); lu_owner_back(ui, owner); return over;
 }
 static bool left(const lu_node_t *n) { return !n->obj || (n->page && (n->page->leaving || n->page->going)); } /* its page is on the way out: nothing of its own happens any more */
 static void anim_done(lv_anim_t *a)
@@ -388,7 +442,7 @@ static void set_ease(lua_State *L, int t, lv_anim_t *a, bool is_color)
         lua_pop(L, 1);
     }
     lv_anim_set_bezier3_param(a, v[0], v[1], v[2], v[3]);
-    lv_anim_set_path_cb(a, is_color ? color_path : bounce ? lv_anim_path_bounce : steps ? lv_anim_path_step : linear ? lv_anim_path_linear : lv_anim_path_custom_bezier3);
+    lv_anim_set_path_cb(a, is_color ? color_path : bounce ? lv_anim_path_bounce : steps ? lv_anim_path_step : linear ? lv_anim_path_linear : curve);
 }
 static uint32_t millis(lua_State *L, int t, const char *key, uint32_t fallback)
 {
@@ -470,6 +524,7 @@ void lu_sweep(lua_ui_t *ui)
         lu_free(ui, r);
     }
 }
+void lu_drop_all(lua_ui_t *ui) { for (lu_res_t *r = ui->res; r; r = r->next) res_kill(r); lu_sweep(ui); }
 void lu_drop_owned(lua_ui_t *ui, const lu_node_t *o) { for (lu_res_t *r = ui->res; r; r = r->next) if (r->owner == o) res_kill(r); lu_sweep(ui); }
 void lu_drop_node(lua_ui_t *ui, const lu_node_t *n) { for (lu_res_t *r = ui->res; r; r = r->next) if (r->type == RES_BIND && r->node == n) res_kill(r); lu_sweep(ui); }
 
@@ -493,15 +548,15 @@ static void on_timer(lv_timer_t *t)
         lv_timer_set_period(t, r->due - now); lv_timer_reset(t);
     }
     lua_rawgeti(ui->L, LUA_REGISTRYINDEX, r->ref); lua_rawgeti(ui->L, LUA_REGISTRYINDEX, ui->ui_ref);
-    lu_node_t *owner = ui->owner; ui->owner = r->owner; if (r->once) res_kill(r);
-    lu_run(ui, 1, false); ui->owner = owner; lu_sweep(ui);
+    lu_node_t *owner = lu_owner(ui, r->owner); if (r->once) res_kill(r);
+    lu_run(ui, 1, false); lu_owner_back(ui, owner); lu_sweep(ui);
 }
 static int add_timer(lua_State *L, bool once)
 {
     lua_ui_t *ui = lu_get(L); const double ms = num(L, 1, "毫秒"); luaL_checktype(L, 2, LUA_TFUNCTION);
     if (ui->timers >= 16) return luaL_error(L, "定时器最多 16 个");
     lu_res_t *r = res_new(L, RES_TIMER, ui->owner); r->once = once; lua_pushvalue(L, 2); r->ref = luaL_ref(L, LUA_REGISTRYINDEX);
-    r->period = (uint32_t)(ms < 50 ? 50 : ms); r->timer = lv_timer_create(on_timer, r->period, r); tempo(r); return push_ticket(L, r->id);
+    r->period = (uint32_t)(ms < 50 ? 50 : ms); r->timer = lv_timer_create(on_timer, r->period, r); if (!r->timer) lu_fail(L, LUA_UI_MEMORY, "LVGL 内存不够"); tempo(r); return push_ticket(L, r->id);
 }
 /* The end of a method that may have taken long: if the turn is over, the script
  * goes on after it in the next one. Half of its changes are made, so the screen
@@ -560,10 +615,12 @@ int lu_every(lua_State *L) { return add_timer(L, false); }
 int lu_timeline(lua_State *L)
 {
     lua_ui_t *ui = lu_get(L); luaL_checktype(L, 1, LUA_TTABLE); const int n = (int)lua_rawlen(L, 1); luaL_argcheck(L, n >= 1 && n <= 64, 1, "要 1 到 64 段");
-    lu_res_t *r = res_new(L, RES_TIMELINE, ui->owner); lua_pushvalue(L, 1); r->ref = luaL_ref(L, LUA_REGISTRYINDEX);
-    lv_anim_timeline_t *tl = r->timeline = lv_anim_timeline_create(); lv_anim_t *seen = lu_scratch(L); int k = 0; _Static_assert(LU_SCRATCH >= sizeof *seen * 96, "a timeline has up to 96 steps");
+    /* LVGL points into the nodes. The script may empty its table at once, so the timeline keeps them itself, in one no script can reach. */
+    lu_res_t *r = res_new(L, RES_TIMELINE, ui->owner); lua_settop(L, 1); lua_createtable(L, n, 0); const int keep = lua_gettop(L); lua_pushvalue(L, keep); r->ref = luaL_ref(L, LUA_REGISTRYINDEX);
+    lv_anim_timeline_t *tl = r->timeline = lv_anim_timeline_create(); if (!tl) lu_fail(L, LUA_UI_MEMORY, "LVGL 内存不够"); /* r is swept with the rest, it holds no timeline */
+    lv_anim_t *seen = lu_scratch(L); int k = 0; _Static_assert(LU_SCRATCH >= sizeof *seen * 96, "a timeline has up to 96 steps");
     for (int i = 1; i <= n; ++i) {
-        lua_rawgeti(L, 1, i); const int t = lua_gettop(L); luaL_checktype(L, t, LUA_TTABLE); lua_rawgeti(L, t, 1); lu_node_t *node = live_node(L, -1); const uint32_t at = millis(L, t, "at", 0);
+        lua_rawgeti(L, 1, i); const int t = lua_gettop(L); luaL_checktype(L, t, LUA_TTABLE); lua_rawgeti(L, t, 1); lu_node_t *node = live_node(L, -1); lua_rawseti(L, keep, i); const uint32_t at = millis(L, t, "at", 0);
         for (lua_pushnil(L); lua_next(L, t); lua_pop(L, 1)) {
             if (lua_type(L, -2) != LUA_TSTRING) continue;
             const char *key = lua_tostring(L, -2); const int p = find_anim(key);
@@ -613,7 +670,7 @@ static void bind_eval(lua_State *L, int i)
     for (int k = 0; k < b->n; ++k) lu_state_push(L, &ui->now, b->path[k]);
     /* The script's own code again: its time counts, and what it sets elsewhere must show. */
     const int32_t line = ui->line; const bool native = ui->native, still = ui->quiet; ui->line = 0; if (native) lu_native(L, false); if (still) quiet(ui, false);
-    lua_call(L, b->n, 1); ui->line = line; if (native) lu_native(L, true); if (still) quiet(ui, true);
+    lu_nest(L); lua_call(L, b->n, 1); --ui->nest; ui->line = line; if (native) lu_native(L, true); if (still) quiet(ui, true);
 }
 int lu_watch(lua_State *L)
 {
@@ -656,7 +713,7 @@ static void add_binding(lua_State *L, lu_node_t *n, int p, int v, lv_style_selec
     if (p == P_ANIM || p == P_PRESSED || (p >= P_ON_LONG && p <= P_ON_TAP) || p == P_START) luaL_error(L, "%s 不能绑定状态", prop_names[p]);
     for (lu_res_t *o = n->ui->res; o; o = o->next) if (!o->dead && o->type == RES_BIND && o->node == n && o->prop == p && o->selector == s) res_kill(o);
     lu_res_t *r = res_new(L, RES_BIND, n->page); r->node = n; r->prop = (uint8_t)p; r->selector = s; lua_pushvalue(L, v); r->ref = luaL_ref(L, LUA_REGISTRYINDEX);
-    lu_node_t *owner = n->ui->owner; n->ui->owner = n->page; bind_eval(L, v); n->ui->owner = owner; if (!n->obj) luaL_error(L, "绑定的函数把自己这个节点删掉了");
+    lu_node_t *owner = lu_owner(n->ui, n->page); bind_eval(L, v); lu_owner_back(n->ui, owner); if (!n->obj) luaL_error(L, "绑定的函数把自己这个节点删掉了");
     lua_pushvalue(L, -1); if (lua_isnil(L, -1)) { lua_pop(L, 1); lua_pushboolean(L, 0); } /* luaL_ref(nil) has no slot */
     r->last_ref = luaL_ref(L, LUA_REGISTRYINDEX); if (!lua_isnil(L, -1)) apply(L, n, p, lua_gettop(L), s); lua_pop(L, 1);
 }
@@ -739,10 +796,16 @@ static void set_font(lua_State *L, lu_node_t *n, int v, lv_style_selector_t s)
 }
 
 /* ---- bitmaps ---- */
-static void set_images(lu_node_t *n, lv_image_dsc_t *im, int count) { n->images = im; n->image_count = (uint16_t)count; lv_image_set_src(n->obj, im); }
+/* LVGL forgets the pictures before their memory goes. */
+void lu_drop_picture(lu_node_t *n)
+{
+    if (n->images) lv_image_set_src(n->obj, NULL);
+    for (int i = 0; i < n->image_count; ++i) lv_image_cache_drop(&n->images[i]);
+    n->images = NULL; n->image_count = 0; lu_free(n->ui, n->data); n->data = NULL;
+}
 static void set_shape(lua_State *L, lu_node_t *n, const char *d, bool fill, float thick, int w, int h, float vw, float vh)
 {
-    lu_shape(L, n, d, fill, thick, w, h, vw, vh); lv_image_cache_drop(n->images); set_images(n, n->images, 1); lv_obj_invalidate(n->obj);
+    lu_shape(L, n, d, fill, thick, w, h, vw, vh); show_picture(n, n->images); lv_obj_invalidate(n->obj);
 }
 /* Pixel art. LVGL scales an image with samples half a source pixel off and a
  * shorter last one: the outer cells come out half as wide as the others. So a
@@ -770,7 +833,8 @@ static lv_result_t cells_row(lv_image_decoder_t *d, lv_image_decoder_dsc_t *dsc,
         for (int32_t i = 0; i < w; ++i) { to[i] = from[y * c->w + x]; alpha[i] = solid[y * c->w + x]; if (!--left) { left = c->px; ++x; } }
         return LV_RESULT_OK;
     }
-    const float fx = (float)all->x1 + 0.5f, fy = (float)part->y1 + 0.5f; const float one = 4294967296.0f; int64_t u = llroundf((c->ox + c->ax * fx + c->bx * fy) * one), v = llroundf((c->oy + c->ay * fx + c->by * fy) * one); const int64_t du = llroundf(c->ax * one), dv = llroundf(c->ay * one);
+    const float fx = (float)all->x1 + 0.5f, fy = (float)part->y1 + 0.5f; const float one = 4294967296.0f; enum { EDGE = 1 << 20 }; /* 1/4096 of a cell: a middle right on the line between two belongs to the later one, however the compiler rounds */
+    int64_t u = llroundf((c->ox + c->ax * fx + c->bx * fy) * one) + EDGE, v = llroundf((c->oy + c->ay * fx + c->by * fy) * one) + EDGE; const int64_t du = llroundf(c->ax * one), dv = llroundf(c->ay * one);
     for (int32_t i = 0; i < w; ++i, u += du, v += dv) {
         const int64_t x = u >> 32, y = v >> 32; if (x < 0 || y < 0 || x >= c->w || y >= c->h) { alpha[i] = 0; continue; }
         to[i] = from[y * c->w + x]; alpha[i] = solid[y * c->w + x];
@@ -781,27 +845,29 @@ static lv_result_t cells_row(lv_image_decoder_t *d, lv_image_decoder_dsc_t *dsc,
  * the rows do the turning. */
 static void cells_turn(lu_node_t *n, lv_draw_task_t *t)
 {
-    cells_t *c = n->data; lv_draw_image_dsc_t *d = lv_draw_task_get_draw_dsc(t); c->turned = d->rotation || d->scale_x != LV_SCALE_NONE || d->scale_y != LV_SCALE_NONE; if (!c->turned) return;
+    cells_t *to = n->data, now = *to, *c = &now; lv_draw_image_dsc_t *d = lv_draw_task_get_draw_dsc(t); c->turned = d->rotation || d->scale_x != LV_SCALE_NONE || d->scale_y != LV_SCALE_NONE; if (!c->turned) { if (to->turned) to->turned = false; return; }
     const float r = (float)d->rotation * 0.0017453293f, cs = cosf(r), sn = sinf(r), sx = (float)d->scale_x / 256, sy = (float)d->scale_y / 256, px_ = (float)d->pivot.x, py = (float)d->pivot.y, w = (float)(c->w * c->px), h = (float)(c->h * c->px);
     float x1 = 1e9f, y1 = 1e9f, x2 = -1e9f, y2 = -1e9f;
     for (int i = 0; i < 4; ++i) { const float u = ((i & 1 ? w : 0) - px_) * sx, v = ((i & 2 ? h : 0) - py) * sy, x = cs * u - sn * v + px_, y = sn * u + cs * v + py; x1 = LV_MIN(x1, x); x2 = LV_MAX(x2, x); y1 = LV_MIN(y1, y); y2 = LV_MAX(y2, y); }
     const lv_area_t a = {(int32_t)floorf(x1), (int32_t)floorf(y1), (int32_t)ceilf(x2) - 1, (int32_t)ceilf(y2) - 1}; const float kx = 1 / (sx * (float)c->px), ky = 1 / (sy * (float)c->px), dx = (float)a.x1 - px_, dy = (float)a.y1 - py;
     c->ax = cs * kx; c->bx = sn * kx; c->ay = -sn * ky; c->by = cs * ky; c->ox = c->ax * dx + c->bx * dy + px_ / (float)c->px; c->oy = c->ay * dx + c->by * dy + py / (float)c->px;
+    if (memcmp(to, c, sizeof *c)) *to = *c; /* drawing by several threads: the same sprite in the next strip has the same values, and a row may be read right now */
     const int32_t ox = t->area.x1, oy = t->area.y1; t->area = (lv_area_t){ox + a.x1, oy + a.y1, ox + a.x2, oy + a.y2}; t->_real_area = d->image_area = t->area;
     d->rotation = 0; d->scale_x = d->scale_y = LV_SCALE_NONE; d->header.w = (uint32_t)lv_area_get_width(&a); d->header.h = (uint32_t)lv_area_get_height(&a);
 }
-void lu_cells_use(bool on)
+bool lu_cells_use(bool on)
 {
-    if (!on) { if (!--cells_users) { lv_image_decoder_delete(cells_decoder); cells_decoder = NULL; } return; }
-    if (cells_users++) return;
-    cells_decoder = lv_image_decoder_create(); lv_image_decoder_set_info_cb(cells_decoder, cells_info); lv_image_decoder_set_open_cb(cells_decoder, cells_open); lv_image_decoder_set_get_area_cb(cells_decoder, cells_row); lv_image_decoder_set_close_cb(cells_decoder, cells_close);
+    if (!on) { if (!--cells_users) { lv_image_decoder_delete(cells_decoder); cells_decoder = NULL; } return true; }
+    if (cells_users) { ++cells_users; return true; }
+    cells_decoder = lv_image_decoder_create(); if (!cells_decoder) return false;
+    ++cells_users; lv_image_decoder_set_info_cb(cells_decoder, cells_info); lv_image_decoder_set_open_cb(cells_decoder, cells_open); lv_image_decoder_set_get_area_cb(cells_decoder, cells_row); lv_image_decoder_set_close_cb(cells_decoder, cells_close); return true;
 }
 static void size_cells(lu_node_t *n)
 {
     cells_t *c = n->data; if (!c) return;
     c->px = (uint16_t)LV_MAX(1, n->sprite_px); const int32_t w = c->w * c->px, h = c->h * c->px;
     for (int f = 0; f < n->image_count; ++f) { n->images[f].header.w = (uint32_t)w; n->images[f].header.h = (uint32_t)h; n->images[f].header.stride = (uint32_t)w * 2; }
-    lv_image_set_src(n->obj, lv_image_get_src(n->obj) ? lv_image_get_src(n->obj) : n->images); if (!n->rig) { st(n, LV_STYLE_WIDTH, w, 0); st(n, LV_STYLE_HEIGHT, h, 0); } else move_rig(n->rig);
+    show_picture(n, lv_image_get_src(n->obj) ? lv_image_get_src(n->obj) : n->images); if (!n->rig) { resize(n, LV_STYLE_WIDTH, w, 0); resize(n, LV_STYLE_HEIGHT, h, 0); } else move_rig(n->rig);
 }
 static void set_sprite(lua_State *L, lu_node_t *n, int t)
 {
@@ -811,27 +877,34 @@ static void set_sprite(lua_State *L, lu_node_t *n, int t)
         const char *k = lua_type(L, -2) == LUA_TSTRING ? lua_tostring(L, -2) : ""; if (!k[0] || k[1] || (unsigned char)k[0] > 127) luaL_error(L, "pal 的键要是一个英文字符");
         c565[(int)k[0]] = lv_color_to_u16(lv_color_hex(color(L, lua_gettop(L), "pal"))); used[(int)k[0]] = true;
     }
-    const bool many = field(L, t, "frames"); const int src = many ? lua_gettop(L) : t, frames = many ? (int)lua_rawlen(L, src) : 1; luaL_argcheck(L, frames >= 1 && frames <= 32, 1, "要 1 到 32 帧");
+    const bool many = field(L, t, "frames"); const int src = many ? lua_gettop(L) : t; luaL_checktype(L, src, LUA_TTABLE); const int frames = many ? (int)lua_rawlen(L, src) : 1; luaL_argcheck(L, frames >= 1 && frames <= 32, 1, "要 1 到 32 帧");
     int w = 0, h = 0;
-    for (int f = 0; f < frames; ++f) { /* size first */
+    for (int f = 0; f < frames; ++f) { /* look at every row first: once the old picture is gone nothing may be wrong any more */
         if (many) { lua_rawgeti(L, src, f + 1); luaL_checktype(L, -1, LUA_TTABLE); } else lua_pushvalue(L, t);
         const int rows = (int)lua_rawlen(L, -1); if (rows > h) h = rows;
-        for (int y = 0; y < rows; ++y) { size_t k; lua_rawgeti(L, -1, y + 1); if (!lua_tolstring(L, -1, &k)) luaL_error(L, "sprite 的每一行要是字符串"); if ((int)k > w) w = (int)k; lua_pop(L, 1); }
+        for (int y = 0; y < rows; ++y) {
+            size_t k; lua_rawgeti(L, -1, y + 1); const char *s = lua_tolstring(L, -1, &k); if (!s) luaL_error(L, "sprite 的每一行要是字符串");
+            if (k > 128 || rows > 128) luaL_error(L, "sprite 要在 1x1 到 128x128 之间");
+            lu_charge(L, (uint32_t)k / 8);
+            if ((int)k > w) w = (int)k;
+            for (size_t x = 0; x < k; ++x) { const unsigned char c = (unsigned char)s[x]; if (c != '.' && c != ' ' && (c > 127 || !used[c])) { char what[5] = {s[x]}; if (c > 127) lu_fit(what, s + x, sizeof what); luaL_error(L, "pal 里没有 \"%s\"", what); } }
+            lua_pop(L, 1);
+        }
         lua_pop(L, 1);
     }
     if (w < 1 || h < 1 || w > 128 || h > 128) luaL_error(L, "sprite 要在 1x1 到 128x128 之间");
-    const size_t one = ((size_t)w * (size_t)h * 3 + 1) & ~(size_t)1; /* the next frame starts even */ lu_charge(L, (uint32_t)(w * h * frames / 4));
-    lu_free(n->ui, n->data); n->data = NULL; n->image_count = 0; cells_t *c = lu_alloc(L, sizeof *c + (sizeof(lv_image_dsc_t) + one) * (size_t)frames); n->data = c; *c = (cells_t){.w = (uint16_t)w, .h = (uint16_t)h}; lv_image_dsc_t *im = (lv_image_dsc_t *)(c + 1);
+    const size_t one = ((size_t)w * (size_t)h * 3 + 1) & ~(size_t)1; /* the next frame starts even */ lu_charge(L, (uint32_t)(w * h * frames / 8));
+    lu_drop_picture(n); cells_t *c = lu_alloc(L, sizeof *c + (sizeof(lv_image_dsc_t) + one) * (size_t)frames); n->data = c; *c = (cells_t){.w = (uint16_t)w, .h = (uint16_t)h}; lv_image_dsc_t *im = (lv_image_dsc_t *)(c + 1);
     for (int f = 0; f < frames; ++f) {
         uint8_t *data = (uint8_t *)(im + frames) + one * (size_t)f, *alpha = data + w * h * 2; if (many) lua_rawgeti(L, src, f + 1); else lua_pushvalue(L, t);
         for (int y = 0, rows = (int)lua_rawlen(L, -1); y < rows; ++y) {
             size_t k; lua_rawgeti(L, -1, y + 1); const char *s = lua_tolstring(L, -1, &k);
-            for (int x = 0; x < (int)k; ++x) { const unsigned char c = (unsigned char)s[x]; if (c == '.' || c == ' ') continue; if (c > 127 || !used[c]) luaL_error(L, "pal 里没有 \"%c\"", c); memcpy(data + (y * w + x) * 2, &c565[c], 2); alpha[y * w + x] = 255; }
+            for (int x = 0; x < (int)k; ++x) { const unsigned char c = (unsigned char)s[x]; if (c == '.' || c == ' ') continue; memcpy(data + (y * w + x) * 2, &c565[c], 2); alpha[y * w + x] = 255; }
             lua_pop(L, 1);
         }
         im[f].header = (lv_image_header_t){.magic = LV_IMAGE_HEADER_MAGIC, .cf = LV_COLOR_FORMAT_RGB565A8}; im[f].data = data; im[f].data_size = (uint32_t)one; im[f].reserved = c; im[f].reserved_2 = &cells_tag; lua_pop(L, 1);
     }
-    n->images = im; n->image_count = (uint16_t)frames; lv_image_set_src(n->obj, NULL); size_cells(n); lv_obj_add_flag(n->obj, LV_OBJ_FLAG_SEND_DRAW_TASK_EVENTS); /* on_draw() */
+    n->images = im; n->image_count = (uint16_t)frames; size_cells(n); lv_obj_add_flag(n->obj, LV_OBJ_FLAG_SEND_DRAW_TASK_EVENTS); /* on_draw() */
     lua_settop(L, pal - 1);
 }
 /* The main value of a node: words, an icon name, an image name or a path. */
@@ -845,7 +918,7 @@ static void content(lua_State *L, lu_node_t *n, int v)
     }
     case LU_KIND_IMAGE: {
         const char *s = luaL_checkstring(L, v); const lv_image_dsc_t *im = n->ui->host.image ? n->ui->host.image(n->ui->host.ctx, s) : NULL; if (!im) luaL_error(L, "没有图片 \"%s\"", s);
-        if (lv_image_get_src(n->obj) != im) lv_image_set_src(n->obj, im);
+        if (lv_image_get_src(n->obj) != im) show_picture(n, im);
         break;
     }
     case LU_KIND_SHAPE: {
@@ -904,13 +977,13 @@ static void apply(lua_State *L, lu_node_t *n, int p, int v, lv_style_selector_t 
     case P_BG:
         if (lua_type(L, v) == LUA_TTABLE) {
             const int c = (int)lua_rawlen(L, v); if (c < 2 || c > LV_GRADIENT_MAX_STOPS) luaL_error(L, "渐变要 2 到 %d 个颜色", LV_GRADIENT_MAX_STOPS);
-            if (!n->grad) n->grad = lu_alloc(L, sizeof *n->grad); else st(n, LV_STYLE_BG_GRAD, 0, s);
-            lv_grad_dsc_t *g = n->grad; memset(g, 0, sizeof *g); g->stops_count = (uint8_t)c; g->dir = LV_GRAD_DIR_VER; if (field(L, v, "dir")) { g->dir = (lv_grad_dir_t)word(L, lua_gettop(L), "dir", dirs); lua_pop(L, 1); }
-            const bool at = field(L, v, "stops");
+            lv_grad_dsc_t **own = &n->grad[s != 0]; if (!*own) *own = lu_alloc(L, sizeof **own); else st(n, LV_STYLE_BG_GRAD, 0, s);
+            lv_grad_dsc_t *g = *own; memset(g, 0, sizeof *g); g->stops_count = (uint8_t)c; g->dir = LV_GRAD_DIR_VER; if (field(L, v, "dir")) { g->dir = (lv_grad_dir_t)word(L, lua_gettop(L), "dir", dirs); lua_pop(L, 1); }
+            const bool at = field(L, v, "stops"); if (at) luaL_checktype(L, -1, LUA_TTABLE);
             for (int i = 0; i < c; ++i) { lua_rawgeti(L, v, i + 1); g->stops[i].color = lv_color_hex(color(L, lua_gettop(L), key)); g->stops[i].opa = 255; lua_pop(L, 1); g->stops[i].frac = (uint8_t)(255 * i / (c - 1)); if (at) { lua_rawgeti(L, -1, i + 1); g->stops[i].frac = (uint8_t)unit(L, lua_gettop(L), "stops", 255); lua_pop(L, 1); } }
             if (at) lua_pop(L, 1);
-            put(n, LV_STYLE_BG_GRAD, (lv_style_value_t){.ptr = g}, s, false); if (n->tile) { lv_obj_remove_local_style_prop(o, LV_STYLE_BG_IMAGE_SRC, 0); lv_image_cache_drop(n->tile); lu_free(n->ui, n->tile); n->tile = NULL; dither(n); } stc(n, LV_STYLE_BG_COLOR, (uint32_t)rgb(g->stops[0].color), s);
-        } else { const uint32_t c = color(L, v, key); if (n->grad && has(n, LV_STYLE_BG_GRAD, s)) { lv_obj_remove_local_style_prop(o, LV_STYLE_BG_GRAD, s); if (!s) lv_obj_remove_local_style_prop(o, LV_STYLE_BG_IMAGE_SRC, 0); }
+            put(n, LV_STYLE_BG_GRAD, (lv_style_value_t){.ptr = g}, s, false); if (n->tile && !s) { lv_obj_remove_local_style_prop(o, LV_STYLE_BG_IMAGE_SRC, 0); lv_image_cache_drop(n->tile); lu_free(n->ui, n->tile); n->tile = NULL; dither(n); } stc(n, LV_STYLE_BG_COLOR, (uint32_t)rgb(g->stops[0].color), s);
+        } else { const uint32_t c = color(L, v, key); if (n->grad[s != 0] && has(n, LV_STYLE_BG_GRAD, s)) { lv_obj_remove_local_style_prop(o, LV_STYLE_BG_GRAD, s); if (!s) lv_obj_remove_local_style_prop(o, LV_STYLE_BG_IMAGE_SRC, 0); }
             stc(n, LV_STYLE_BG_COLOR, c, s); }
         if (!has(n, LV_STYLE_BG_OPA, s) && (!s || !lv_obj_get_style_bg_opa(o, 0))) st(n, LV_STYLE_BG_OPA, 255, s);
         break;
@@ -943,8 +1016,8 @@ static void apply(lua_State *L, lu_node_t *n, int p, int v, lv_style_selector_t 
     case P_SCALE_X: anim_put(n, AP_SCALE_X, anim_value(L, v, AP_SCALE_X)); break;
     case P_SCALE_Y: anim_put(n, AP_SCALE_Y, anim_value(L, v, AP_SCALE_Y)); break;
     case P_PIVOT:
-        luaL_checktype(L, v, LUA_TTABLE); lua_rawgeti(L, v, 1); lua_rawgeti(L, v, 2); n->pivot_x = (int16_t)lround(within(L, -2, key, -10, 10) * 100); n->pivot_y = (int16_t)lround(within(L, -1, key, -10, 10) * 100); q[0] = LV_PCT(n->pivot_x); q[1] = LV_PCT(n->pivot_y); lua_pop(L, 2); if (posed(n)) { move_rig(n); break; }
-        if (is_image(n)) lv_image_set_pivot(o, q[0], q[1]); else { st(n, LV_STYLE_TRANSFORM_PIVOT_X, q[0], s); st(n, LV_STYLE_TRANSFORM_PIVOT_Y, q[1], s); }
+        luaL_checktype(L, v, LUA_TTABLE); lua_rawgeti(L, v, 1); lua_rawgeti(L, v, 2); n->pivot_x = (int16_t)lround(within(L, -2, key, -10, 10) * 100); n->pivot_y = (int16_t)lround(within(L, -1, key, -10, 10) * 100); q[0] = LV_PCT((int32_t)n->pivot_x); q[1] = LV_PCT((int32_t)n->pivot_y); lua_pop(L, 2); if (posed(n)) { move_rig(n); break; }
+        if (is_image(n)) { shrink(n); lv_image_set_pivot(o, q[0], q[1]); rescale(n); } else { st(n, LV_STYLE_TRANSFORM_PIVOT_X, q[0], s); st(n, LV_STYLE_TRANSFORM_PIVOT_Y, q[1], s); }
         break;
     case P_COLOR: stc(n, color_prop(n), color(L, v, key), s | color_part(n)); if (is_image(n)) st(n, LV_STYLE_IMAGE_RECOLOR_OPA, 255, s); break;
     case P_FILL: case P_STROKE: if (n->kind != LU_KIND_SHAPE) luaL_error(L, "%s 只有 ui.shape 能用", key); stc(n, LV_STYLE_IMAGE_RECOLOR, color(L, v, key), s); st(n, LV_STYLE_IMAGE_RECOLOR_OPA, 255, s); break;
@@ -974,8 +1047,9 @@ static void apply(lua_State *L, lu_node_t *n, int p, int v, lv_style_selector_t 
     case P_POINTS: {
         if (n->kind != LU_KIND_LINE) luaL_error(L, "points 只给 ui.line 用");
         luaL_checktype(L, v, LUA_TTABLE); const int c = (int)lua_rawlen(L, v) / 2; if (c < 2 || c > 128) luaL_error(L, "points 要 2 到 128 个点");
+        for (int i = 0; i < c * 2; ++i) { lua_rawgeti(L, v, i + 1); within(L, -1, key, -FAR, FAR); lua_pop(L, 1); }
         lv_point_precise_t *pt = lu_alloc(L, sizeof *pt * (size_t)c); void *old = n->data; n->data = pt;
-        for (int i = 0; i < c * 2; ++i) { lua_rawgeti(L, v, i + 1); const double k = within(L, -1, key, -FAR, FAR); if (i % 2) pt[i / 2].y = (lv_value_precise_t)k; else pt[i / 2].x = (lv_value_precise_t)k; lua_pop(L, 1); }
+        for (int i = 0; i < c * 2; ++i) { lua_rawgeti(L, v, i + 1); const double k = lua_tonumber(L, -1); if (i % 2) pt[i / 2].y = (lv_value_precise_t)k; else pt[i / 2].x = (lv_value_precise_t)k; lua_pop(L, 1); }
         lv_line_set_points(o, pt, (uint32_t)c); lu_free(n->ui, old); break;
     }
     case P_ON_TAP: case P_ON_LONG: case P_ON_PRESS: case P_ON_RELEASE: {
@@ -1004,13 +1078,13 @@ static void apply(lua_State *L, lu_node_t *n, int p, int v, lv_style_selector_t 
  * an 8x8 ordered dither: 16 pixels across the gradient, full size along it. */
 static void dither(lu_node_t *n)
 {
-    const int32_t w = lv_obj_get_width(n->obj), h = lv_obj_get_height(n->obj); const bool ver = n->grad->dir == LV_GRAD_DIR_VER; const int tw = ver ? 16 : w, th = ver ? h : 16, len = ver ? h : w;
+    const int32_t w = lv_obj_get_width(n->obj), h = lv_obj_get_height(n->obj); const lv_grad_dsc_t *g = n->grad[0]; const bool ver = g->dir == LV_GRAD_DIR_VER; const int tw = ver ? 16 : w, th = ver ? h : 16, len = ver ? h : w;
     if (w * h < 12000 || !has(n, LV_STYLE_BG_GRAD, 0)) { if (n->tile) lv_obj_remove_local_style_prop(n->obj, LV_STYLE_BG_IMAGE_SRC, 0); return; }
     if (n->tile && (int)n->tile->header.w == tw && (int)n->tile->header.h == th) return;
     lv_image_dsc_t *im = lu_try_alloc(n->ui, sizeof *im + (size_t)(tw * th) * 2); if (!im) return; /* keep the plain gradient */
     static const uint8_t bayer[8][8] = {{0, 32, 8, 40, 2, 34, 10, 42}, {48, 16, 56, 24, 50, 18, 58, 26}, {12, 44, 4, 36, 14, 46, 6, 38}, {60, 28, 52, 20, 62, 30, 54, 22},
         {3, 35, 11, 43, 1, 33, 9, 41}, {51, 19, 59, 27, 49, 17, 57, 25}, {15, 47, 7, 39, 13, 45, 5, 37}, {63, 31, 55, 23, 61, 29, 53, 21}};
-    uint16_t *px16 = (uint16_t *)(im + 1); const lv_grad_dsc_t *g = n->grad;
+    uint16_t *px16 = (uint16_t *)(im + 1);
     for (int i = 0; i < len; ++i) {
         const float at = 255.f * (float)i / (float)(len > 1 ? len - 1 : 1); int k = 0; while (k < g->stops_count - 2 && at > g->stops[k + 1].frac) ++k;
         const float span = (float)(g->stops[k + 1].frac - g->stops[k].frac); float t = span > 0 ? (at - (float)g->stops[k].frac) / span : 1; t = t < 0 ? 0 : t > 1 ? 1 : t;
@@ -1036,7 +1110,7 @@ static void on_delete(lu_node_t *n)
     if (n->tile) lv_image_cache_drop(n->tile);
     if (n->unwrapped && ui->unwrapped) --ui->unwrapped;
     lu_free(ui, n->tile); lu_free(ui, n->raw); n->tile = NULL; n->raw = NULL;
-    lu_free(ui, n->data); lu_free(ui, n->grad); n->data = NULL; n->grad = NULL; n->images = NULL; n->image_count = 0; ui->graphics -= n->charge; n->charge = 0; --ui->nodes;
+    lu_free(ui, n->data); lu_free(ui, n->grad[0]); lu_free(ui, n->grad[1]); n->data = NULL; n->grad[0] = n->grad[1] = NULL; n->images = NULL; n->image_count = 0; ui->graphics -= n->charge; n->charge = 0; --ui->nodes;
     if (ui->touch == n) ui->touch = NULL;
     if (ui->held == n) { ui->held = NULL; ui->late = n; }
     fresh_forget(n); if (ui->owner == n) ui->owner = NULL; if (ui->job.owner == n) ui->job.owner = NULL;
@@ -1056,10 +1130,10 @@ static bool fire(lu_node_t *n, int e)
 {
     lua_ui_t *ui = n->ui; lua_State *L = ui->L; if (n->cb[e] == LUA_NOREF || !lua_checkstack(L, 8)) return true;
     const int top = lua_gettop(L); push_node(L, n); /* keeps n alive if the callback removes it */
-    lua_rawgeti(L, LUA_REGISTRYINDEX, n->cb[e]); lu_node_t *owner = ui->owner; ui->owner = n->obj ? n->page : NULL; ui->pressed = true; bool over; /* a removed node: that page may be gone too */
+    lua_rawgeti(L, LUA_REGISTRYINDEX, n->cb[e]); lu_node_t *owner = lu_owner(ui, n->obj ? n->page : NULL); ui->pressed = true; bool over; /* a removed node: that page may be gone too */
     if (lua_type(L, -1) == LUA_TSTRING) { lua_pushcfunction(L, post_name); lua_insert(L, -2); over = lu_run(ui, 1, true); }
     else { lua_rawgeti(L, LUA_REGISTRYINDEX, ui->ui_ref); lua_pushvalue(L, top + 1); over = lu_run(ui, 2, true); }
-    ui->pressed = false; ui->owner = owner; lua_settop(L, top); return over;
+    ui->pressed = false; lu_owner_back(ui, owner); lua_settop(L, top); return over;
 }
 void lu_heard(lua_ui_t *ui) { if (!ui->held && !ui->keys && !ui->job.heard) ui->mic = 0; } /* its choice stands; another release may still be half told */
 void lu_late(lua_ui_t *ui)
@@ -1181,7 +1255,7 @@ static void on_event(lv_event_t *ev)
     switch (c) {
     case LV_EVENT_SIZE_CHANGED:
         if (n->label && n->label != n->obj && !n->unwrapped) { const int32_t w = lv_obj_get_width(n->obj); if (w != n->view_w) { n->view_w = (int16_t)w; wrap_later(n); } page_fit(n); }
-        if (n->grad) dither(n);
+        if (n->grad[0]) dither(n);
         if (n->taps) { const int32_t need = ui->h >= 400 ? 64 : 44, w = lv_obj_get_width(n->obj), h = lv_obj_get_height(n->obj), low = w < h ? w : h; lv_obj_set_ext_click_area(n->obj, low < need ? (need - low + 1) / 2 : 0); }
         return;
     case LV_EVENT_PRESSED: e = LU_EV_PRESS; break;
@@ -1221,7 +1295,7 @@ static void clip_done(void *user, const char *clip, bool completed)
     if (lua_gettop(L) < top + 4) { lua_settop(L, top); return; }
     lua_pushvalue(L, -2); lua_pushnil(L); lua_rawset(L, top + 2); /* once; clears an existing key, no allocation */
     lua_rawgeti(L, LUA_REGISTRYINDEX, ui->ui_ref); lua_pushvalue(L, top + 1); lua_pushboolean(L, completed);
-    lu_node_t *owner = ui->owner; ui->owner = n->page; lu_run(ui, 3, false); ui->owner = owner; lua_settop(L, top);
+    lu_node_t *owner = lu_owner(ui, n->page); lu_run(ui, 3, false); lu_owner_back(ui, owner); lua_settop(L, top);
 }
 static int clip_play(lua_State *L, bool queue)
 {
@@ -1252,7 +1326,7 @@ static void apply_table(lua_State *L, lu_node_t *n, int t)
         const lv_font_t *f = lv_obj_get_style_text_font(n->obj, 0); const int32_t gap = lv_obj_get_style_text_line_space(n->obj, 0);
         st(n, LV_STYLE_MAX_HEIGHT, n->lines * (lv_font_get_line_height(f) + gap) - gap, 0); lv_label_set_long_mode(n->label, LV_LABEL_LONG_MODE_DOTS);
     }
-    if (n->kind == LU_KIND_SPRITE) { lua_rawgeti(L, t, 1); const bool rows = !lua_isnil(L, -1) || field(L, t, "frames"); lua_settop(L, lua_gettop(L) - (rows && lua_type(L, -1) == LUA_TTABLE ? 2 : 1)); if (rows) set_sprite(L, n, t); }
+    if (n->kind == LU_KIND_SPRITE) { const int top = lua_gettop(L); lua_rawgeti(L, t, 1); const bool rows = !lua_isnil(L, -1) || field(L, t, "frames"); lua_settop(L, top); if (rows) set_sprite(L, n, t); }
     if (has_content(n)) { lua_rawgeti(L, t, 1); if (lua_isnil(L, -1)) { lua_pop(L, 1); lua_getfield(L, t, n->kind == LU_KIND_SHAPE ? "d" : "text"); } if (!lua_isnil(L, -1)) apply(L, n, P_TEXT, lua_gettop(L), 0); lua_pop(L, 1); }
     if (n->image_count > 1 && field(L, t, "fps")) {
         const double fps = num(L, -1, "fps"); lua_pop(L, 1); if (fps < 0.1 || fps > 30) luaL_error(L, "fps 要在 0.1 到 30 之间");
@@ -1285,6 +1359,7 @@ static void begin(lua_State *L, int ni, lu_node_t *page, lv_obj_t *parent)
         lua_pop(L, 1);
     }
     lv_obj_t *o = n->obj ? n->obj : n->kind == LU_KIND_TEXT && !paging ? lv_label_create(parent) : is_image(n) ? lv_image_create(parent) : n->kind == LU_KIND_ARC ? lv_arc_create(parent) : n->kind == LU_KIND_LINE ? lv_line_create(parent) : lv_obj_create(parent);
+    if (!o) lu_fail(L, LUA_UI_MEMORY, "LVGL 内存不够");
     lv_obj_remove_style_all(o); quiet(ui, true); lv_obj_remove_flag(o, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_PRESS_LOCK | LV_OBJ_FLAG_CLICK_FOCUSABLE | LV_OBJ_FLAG_GESTURE_BUBBLE); lv_obj_set_scrollbar_mode(o, LV_SCROLLBAR_MODE_OFF);
     n->obj = o; n->built = true; n->page = page; lv_obj_add_event_cb(o, on_event, LV_EVENT_ALL, n); lv_obj_set_user_data(o, n);
     lua_rawgeti(L, LUA_REGISTRYINDEX, ui->nodes_ref); lua_pushvalue(L, ni); lua_rawsetp(L, -2, n); lua_pop(L, 1);
@@ -1292,7 +1367,7 @@ static void begin(lua_State *L, int ni, lu_node_t *page, lv_obj_t *parent)
     switch (n->kind) {
     case LU_KIND_RIG: lv_obj_add_flag(o, LV_OBJ_FLAG_OVERFLOW_VISIBLE); if (!ui->poser) { ui->poser = lv_timer_create(on_pose, 1, ui); } if (n->rig) lv_obj_set_flag(o, LV_OBJ_FLAG_IGNORE_LAYOUT, true); break;
     case LU_KIND_TEXT:
-        n->label = paging ? lv_label_create(o) : o; lv_label_set_text(n->label, "");
+        n->label = paging ? lv_label_create(o) : o; if (!n->label) lu_fail(L, LUA_UI_MEMORY, "LVGL 内存不够"); lv_label_set_text(n->label, "");
         if (paging) { lv_obj_remove_style_all(n->label); lv_obj_set_width(n->label, LV_PCT(100)); st(n, LV_STYLE_WIDTH, LV_PCT(100), 0); if (!n->lines) n->lines = 3; }
         else if (lv_obj_get_style_width(parent, 0) != LV_SIZE_CONTENT) st(n, LV_STYLE_MAX_WIDTH, LV_PCT(100), 0);
         put(n, LV_STYLE_TEXT_FONT, (lv_style_value_t){.ptr = ui->host.font(ui->host.ctx, LUA_UI_FONT_BODY, ui->px)}, 0, false); break;
@@ -1366,18 +1441,19 @@ static void page_gone(lv_anim_t *a)
 static void slide(lu_node_t *n, int p, int32_t from, int32_t to, uint32_t ms, bool leave)
 {
     lv_anim_t a; lv_anim_init(&a); lv_anim_set_var(&a, &n->anim_key[p]); lv_anim_set_exec_cb(&a, anim_exec); lv_anim_set_values(&a, from, to); lv_anim_set_duration(&a, ms);
-    lv_anim_set_bezier3_param(&a, 225, 1024, 369, 1024); lv_anim_set_path_cb(&a, p == AP_OPA ? lv_anim_path_linear : lv_anim_path_custom_bezier3); if (leave) lv_anim_set_completed_cb(&a, page_gone); lv_anim_start(&a); fresh(n, p);
+    lv_anim_set_bezier3_param(&a, 225, 1024, 369, 1024); lv_anim_set_path_cb(&a, p == AP_OPA ? lv_anim_path_linear : curve); if (leave) lv_anim_set_completed_cb(&a, page_gone); lv_anim_start(&a); fresh(n, p);
 }
 /* Call the function of the page named at index name and leave its root as an
  * open frame. While there is an old page the new one stays hidden, and the old
  * one goes on as if nothing had happened, except that its timers are gone.
  * The function may give way in the middle, then is where the work goes on;
- * without it the function runs in one go. */
+ * without it the function runs in one go. Either way page_made() comes next and
+ * takes back what lu_nest() counted. */
 static void page_made(lua_State *L) /* fn, page, its table, the owner before, line of the function, name, what it returned */
 {
-    enum { FN = 6, TABLE = 4, OWNER = 3, LINE = 2, NAME = 1 }; const int r = lua_gettop(L); lua_ui_t *ui = lu_get(L); ui->line = (int32_t)lua_tointeger(L, r - LINE);
+    enum { FN = 6, TABLE = 4, OWNER = 3, LINE = 2, NAME = 1 }; const int r = lua_gettop(L); lua_ui_t *ui = lu_get(L); --ui->nest; ui->line = (int32_t)lua_tointeger(L, r - LINE);
     if (!luaL_testudata(L, r, LU_NODE_MT)) luaL_error(L, "页面 \"%s\" 的函数要返回一个节点", lua_tostring(L, r - NAME));
-    ui->owner = lua_touserdata(L, r - OWNER); lua_rawseti(L, r - TABLE, 1); lua_settop(L, r - TABLE); lua_remove(L, r - FN); lua_pushinteger(L, 1);
+    lu_owner_back(ui, lua_touserdata(L, r - OWNER)); lua_rawseti(L, r - TABLE, 1); lua_settop(L, r - TABLE); lua_remove(L, r - FN); lua_pushinteger(L, 1);
 }
 static void open_page(lua_State *L, int pi, int name, lua_KFunction then, lua_KContext line)
 {
@@ -1390,8 +1466,8 @@ static void open_page(lua_State *L, int pi, int name, lua_KFunction then, lua_KC
     begin(L, wi, w, n->obj); w->is_page = true; st(w, LV_STYLE_WIDTH, LV_PCT(100), 0); st(w, LV_STYLE_HEIGHT, LV_PCT(100), 0);
     if (old) lv_obj_add_flag(w->obj, LV_OBJ_FLAG_HIDDEN); else ui->torn = true;
     n->current = w; lua_pushvalue(L, name); if (n->page_ref == LUA_NOREF) n->page_ref = luaL_ref(L, LUA_REGISTRYINDEX); else lua_rawseti(L, LUA_REGISTRYINDEX, n->page_ref);
-    lua_pushlightuserdata(L, ui->owner); lua_pushvalue(L, fn); const int32_t at = lu_defined_at(L); lua_pop(L, 1); lua_pushinteger(L, at); lua_pushvalue(L, name);
-    ui->owner = w; ui->line = 0; lua_pushvalue(L, fn); lua_rawgeti(L, LUA_REGISTRYINDEX, ui->ui_ref); lua_callk(L, 1, 1, line, then); page_made(L);
+    lua_pushlightuserdata(L, lu_owner(ui, w)); lua_pushvalue(L, fn); const int32_t at = lu_defined_at(L); lua_pop(L, 1); lua_pushinteger(L, at); lua_pushvalue(L, name);
+    lu_nest(L); ui->line = 0; lua_pushvalue(L, fn); lua_rawgeti(L, LUA_REGISTRYINDEX, ui->ui_ref); lua_callk(L, 1, 1, line, then); page_made(L);
 }
 
 /* ---- methods ---- */
@@ -1466,7 +1542,7 @@ static int n_go(lua_State *L)
     if (!n->built) return luaL_error(L, "ui.pages 还没放到页面上");
     if (!n->obj) return 0;
     if (n->page_ref != LUA_NOREF) { lua_rawgeti(L, LUA_REGISTRYINDEX, n->page_ref); const bool same = lua_isstring(L, -1) && !strcmp(lua_tostring(L, -1), name); lua_pop(L, 1); if (same) return 0; }
-    const int trans = lua_isnoneornil(L, 3) ? T_FADE : word(L, 3, "转场", w); const double ms = luaL_optnumber(L, 4, 200);
+    const int trans = lua_isnoneornil(L, 3) ? T_FADE : word(L, 3, "转场", w); const double ms = luaL_optnumber(L, 4, 200); if (ms != ms) return luaL_error(L, "换页的毫秒不是一个数");
     lua_settop(L, 2); lua_pushinteger(L, trans); lua_pushinteger(L, ms < 0 ? 0 : ms > 1000 ? 1000 : (lua_Integer)ms); if (n->current) push_node(L, n->current); else lua_pushnil(L);
     const int32_t line = n->ui->line; open_page(L, 1, 2, page_opened, line); n->ui->line = line; return go_on(L, LUA_OK, 0);
 }
@@ -1479,12 +1555,13 @@ static int node_index(lua_State *L)
     return 1;
 }
 static int node_write(lua_State *L) { return luaL_error(L, "改属性用 :set{ %s=... }", luaL_tolstring(L, 2, NULL)); }
+void lu_metatable(lua_State *L, const char *name) { luaL_newmetatable(L, name); lua_pushboolean(L, 0); lua_setfield(L, -2, "__metatable"); }
 void lu_open_nodes(lua_State *L, int ui_table)
 {
     static const luaL_Reg methods[] = {{"set", n_set}, {"add", n_add}, {"clear", n_clear}, {"remove", n_remove}, {"show", n_show}, {"size", n_size}, {"to", n_to}, {"stop", n_stop}, {"go", n_go}, {"at", n_at}, {"play", n_play}, {"queue", n_queue}, {"pause", n_pause}, {NULL, NULL}};
     static const char *const kinds[] = {"box", "text", "icon", "image", "sprite", "shape", "clip", "arc", "line", "pages", "rig"};
-    luaL_newmetatable(L, LU_NODE_MT); luaL_newlib(L, methods); lua_pushcclosure(L, node_index, 1); lua_setfield(L, -2, "__index"); lua_pushcfunction(L, node_write); lua_setfield(L, -2, "__newindex"); lua_pop(L, 1);
-    luaL_newmetatable(L, LU_BIND_MT); lua_pop(L, 1);
-    luaL_newmetatable(L, LU_TICKET_MT); lua_createtable(L, 0, 2); lua_pushcfunction(L, l_stop); lua_setfield(L, -2, "stop"); lua_pushcfunction(L, l_play); lua_setfield(L, -2, "play"); lua_setfield(L, -2, "__index"); lua_pop(L, 1);
+    lu_metatable(L, LU_NODE_MT); luaL_newlib(L, methods); lua_pushcclosure(L, node_index, 1); lua_setfield(L, -2, "__index"); lua_pushcfunction(L, node_write); lua_setfield(L, -2, "__newindex"); lua_pop(L, 1);
+    lu_metatable(L, LU_BIND_MT); lua_pop(L, 1);
+    lu_metatable(L, LU_TICKET_MT); lua_createtable(L, 0, 2); lua_pushcfunction(L, l_stop); lua_setfield(L, -2, "stop"); lua_pushcfunction(L, l_play); lua_setfield(L, -2, "play"); lua_setfield(L, -2, "__index"); lua_pop(L, 1);
     for (int i = 0; i < 11; ++i) { lua_pushinteger(L, i); lua_pushcclosure(L, l_make, 1); lua_setfield(L, ui_table, kinds[i]); }
 }
