@@ -3277,7 +3277,7 @@ static void test_profile_shutdown(void)
     xiaotai_kv_host_clear();
     xiaotai_http_host_set_responder(prod_http_responder, NULL, false);
     g_delegate_fw_start = true;
-    xiaotai_esp_app_start("http://ep.example.test/services", fake_boot);
+    xiaotai_app_start("http://ep.example.test/services", fake_boot);
     assert(!xiaotai_live_start_last_error());
     install_bound_identity();
     atomic_store(&fail_profile_once, true);
@@ -3307,7 +3307,7 @@ static void test_view_playback_needs_and_priorities(void)
         g_prepare_needs = XIAOTAI_NEED_NETWORK | XIAOTAI_NEED_DISPLAY | XIAOTAI_NEED_KEY |
                           (has_out ? XIAOTAI_NEED_AUDIO_OUT : 0U);
         g_delegate_fw_start = true;
-        xiaotai_esp_app_start("http://ep.example.test/services", fake_boot);
+        xiaotai_app_start("http://ep.example.test/services", fake_boot);
         assert(xiaotai_live_start_last_error() == XIAOTAI_OK);
         assert(g_fw_needs == g_prepare_needs);
         xiaotai_ui_snapshot_t snap = {.version = XIAOTAI_UI_CONTRACT_VERSION, .size = sizeof snap};

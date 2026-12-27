@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 #pragma once
-#include "xiaotai/live_assembly.h"
+#include "xiaotai/live_types.h"
 #include "xiaotai/port/atomic.h"
 #include "xiaotai/ui.h"
 
