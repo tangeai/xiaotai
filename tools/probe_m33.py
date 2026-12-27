@@ -3,11 +3,11 @@
 交叉编译一遍，`ld -r` 合成一个目标文件，再用 `nm -u` 审计它向外要的每一个符号。
 
 通过条件：
-  1. common/、hal/、net/rtc（会话核心与回环后端）、core/media、core/call、core/ai_chat、core/intercom、core/protocol、core/contacts、core/cloud、net/api（请求与回环服务）、core/desk、core/bridge、app/desk_console 的源码
+  1. common/、hal/、net/rtc（会话核心与回环后端）、core/media、core/call、core/ai_chat、core/intercom、core/protocol、core/contacts、core/cloud、net/api（请求、回环服务与实时帧泵）、core/desk、core/bridge、app/desk_console 的源码
      全部编译通过（-Wall -Werror）；
   2. 外部符号里没有任何 FreeRTOS 或 C++ 运行时符号；
   3. 要移植层提供的函数与受控白名单 PORT_WHITELIST 完全一致（不多不少），且每个都声明在
-     port/include/ 的公开头里；其余外部符号都在 C 库白名单 LIBC_WHITELIST 里。
+     port/include/ 的公开头里；除已登记的钩子与 RTC 对端外，其余符号都在 C 库白名单 LIBC_WHITELIST 里。
 另外输出一张只读缺口表：白名单里每个移植函数，对照 2.x platforms/beken/ 里已经在用的 rtos_*。
 
 本探针只读仓库、只在临时目录产出；不写 port/beken、不下载 BK SDK、不上板。
@@ -38,7 +38,7 @@ LAYERS = (("hal/src", "hal/include"), ("net/rtc/src", "net/rtc/include"), ("core
           ("core/desk/src", "core/desk/include"), ("core/live/src", "core/desk/include"), ("core/bridge/src", "core/bridge/include"),
           ("app/desk_console/src", "app/desk_console/include"))
 # 单个源文件进探针的：common/at 里只读现场诊断控制台自成一体，不带完整 AT 引擎。
-# net/api 只取请求与回环服务：HTTP 客户端那一个文件属于联网移植（port/http.h），探针不带。
+# net/api 只取请求、回环服务与实时帧泵：HTTP 客户端那一个文件属于联网移植（port/http.h），探针不带。
 LIVE_SESSION_TESTS = (
     ROOT / "core/live/tests/live_session_inputs_test.c",
     ROOT / "core/live/tests/live_session_observe_test.c",
@@ -46,7 +46,8 @@ LIVE_SESSION_TESTS = (
     ROOT / "core/live/tests/live_session_sound_test.c",
     ROOT / "core/live/tests/live_session_watch_test.c",
 )
-FILES = (("common/at/src/at_diag.c", "common/at/include"),
+FILES = (("net/api/src/live_pump.c", "net/api/include"),
+         ("common/at/src/at_diag.c", "common/at/include"),
          ("hal/tests/audio_aec_contract.c", "hal/include"),
          ("hal/tests/video_encoder_contract.c", "hal/include"),
          ("net/api/src/api.c", "net/api/include"), ("net/api/src/api_loopback.c", "net/api/include"))
@@ -67,6 +68,9 @@ PROBE_HEADERS = {
                           "xiaotai_probe_log((level), (tag), format, ##__VA_ARGS__); } while (0)\n",
 }
 PROBE_HOOKS = {"xiaotai_probe_log"}
+# live_pump 的内部对端由全层 check_port_contract 连同 cloud_rtc.c 一起链接。
+RTC_PEERS = {"cloud_rtc_live_bind", "cloud_rtc_live_is_connected", "cloud_rtc_live_is_stopping",
+             "cloud_rtc_live_is_owner_thread", "cloud_rtc_live_set_notify"}
 
 # common/ 要移植层提供的函数，受控：common/ 多用或少用一个，都要在这里改并说明。
 PORT_WHITELIST = {
@@ -250,7 +254,7 @@ def main(argv: list[str]) -> int:
                 problems.append(f"编译失败 {source.relative_to(ROOT).as_posix()}：\n{result.stderr[-1500:]}")
             else:
                 objects.append(out)
-        print(f"编译：{len(objects)}/{len(sources)} 个 common/、hal/、net/rtc/、core/、app/ 源文件（{' '.join(CFLAGS[:4])}）")
+        print(f"编译：{len(objects)}/{len(sources)} 个 common/、hal/、net/、core/、app/ 源文件（{' '.join(CFLAGS[:4])}）")
         if problems:
             print("\n".join(problems))
             return 1
@@ -265,16 +269,18 @@ def main(argv: list[str]) -> int:
     declared = port_declarations()
     forbidden = [s for s in symbols if FORBIDDEN.match(s)]
     port_used = {s for s in symbols if s.startswith("xiaotai_") and s not in PROBE_HOOKS | BOARD_HOOKS}
-    hooks = {s for s in symbols if s in PROBE_HOOKS | BOARD_HOOKS}
+    hooks = {s for s in symbols if s in PROBE_HOOKS | BOARD_HOOKS | RTC_PEERS}
     others = sorted(set(symbols) - port_used - hooks - set(forbidden))
     libc_unknown = [s for s in others if s not in LIBC_WHITELIST]
     missing = sorted(PORT_WHITELIST - port_used)
     extra = sorted(port_used - PORT_WHITELIST)
     undeclared = sorted(port_used - declared)
 
-    print(f"外部符号共 {len(symbols)} 个：移植函数 {len(port_used)}、日志/板级钩子 {len(hooks)}、"
+    print(f"外部符号共 {len(symbols)} 个：移植函数 {len(port_used)}、日志/板级钩子及 RTC 对端 {len(hooks)}、"
           f"C 库 {len(others) - len(libc_unknown)}、FreeRTOS/C++ {len(forbidden)}、未归类 {len(libc_unknown)}")
     if args.verbose:
+        print("  实时帧泵：net/api/src/live_pump.c，64 位原子依赖："
+              + str(sum(bool(re.fullmatch(r"__atomic_.*_8", name)) for name in symbols)))
         print("  移植函数：" + " ".join(sorted(port_used)))
         print("  C 库：" + " ".join(others))
     checks = [

@@ -12,10 +12,18 @@
 static void (*queued)(void *);
 static void *argument;
 static bool fail_schedule;
-static unsigned submitted;
+static unsigned submitted, resets, joins;
+static bool owner_active, drop_tail;
+bool __wrap_xiaotai_framework_active(void) { return owner_active; }
+void __wrap_live_observation_reset_owner(void) { assert(!owner_active); ++resets; }
+void __wrap_sound_worker_shutdown(void) { assert(resets == joins + 1); ++joins; }
 
 xiaotai_err_t __wrap_xiaotai_run(void (*fn)(void *), void *ctx)
 {
+    if (owner_active) {
+        owner_active = false;
+        return drop_tail ? XIAOTAI_OK : XIAOTAI_ERR_INVALID_STATE;
+    }
     if (fail_schedule) return XIAOTAI_ERR_NO_MEM;
     assert(fn && !queued);
     queued = fn;
@@ -135,6 +143,18 @@ int main(void)
     run_pending();
     assert(submitted == 2 && !queued && !g_live.q_count);
     no_profile();
+    /* Simulate exit before admission, then exit after an accepted tail job
+     * was discarded. Both paths must retire readers before joining sound. */
+    for (unsigned i = 0; i < 2; ++i) {
+        live_lock_acquire();
+        g_live.local_stopping = false;
+        live_view_set_sound_locked(&(xiaotai_ui_sound_view_t){0});
+        live_lock_release();
+        drop_tail = i != 0;
+        owner_active = true;
+        live_local_shutdown();
+        assert(!owner_active && joins == i + 1);
+    }
     puts("wifi request queue: local input, stale list, rollback, secret lifetime and confirmation passed");
     return 0;
 }

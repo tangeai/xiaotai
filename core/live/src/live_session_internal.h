@@ -134,6 +134,12 @@ void live_sess_cancel_rtc_drain_timer_if_idle_locked(void);
 void live_sess_arm_drain_retry_owner(void);
 void live_sess_arm_rtc_drain_retry_owner(uint64_t rtc_gen);
 void live_sess_request_drain_retry(void);
+void live_sess_notify_progress(void);
+bool live_sess_wait_progress(int64_t deadline_us, uint32_t max_ms);
+/* The predicate and operation are borrowed only for the synchronous retry. */
+typedef bool (*live_post_keep_fn)(const live_ai_io_op_t *op);
+xiaotai_err_t live_sess_post_until(void (*fn)(void *), void *ctx, int64_t deadline_us,
+                                     live_post_keep_fn keep_locked, const live_ai_io_op_t *op);
 void live_sess_request_rtc_drain_retry(uint64_t rtc_gen);
 void live_sess_post_wire_drain_if_needed(void);
 /* What to do when the platform answers BUSY: one rule, a worker loop and an owner retry. */

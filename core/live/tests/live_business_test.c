@@ -35,6 +35,44 @@ static pthread_t s_test_main_tid;
 
 static void on_settled(void *ctx);
 
+static xiaotai_signal_t initializing, release_init, contender_done;
+static _Thread_local bool pause_init;
+xiaotai_err_t __real_xiaotai_signal_init(xiaotai_signal_t *);
+xiaotai_err_t __wrap_xiaotai_signal_init(xiaotai_signal_t *sig)
+{
+    if (pause_init) {
+        xiaotai_signal_give(&initializing);
+        assert(xiaotai_signal_take(&release_init, 2000));
+    }
+    return __real_xiaotai_signal_init(sig);
+}
+
+static void *first_progress_wait(void *first)
+{
+    pause_init = first != NULL;
+    assert(live_sess_wait_progress(xiaotai_time_us() + 1000000, 10));
+    if (!first) xiaotai_signal_give(&contender_done);
+    return NULL;
+}
+
+static void test_progress_init(void)
+{
+    live_lock_ensure();
+    assert(!xiaotai_signal_init(&initializing));
+    assert(!xiaotai_signal_init(&release_init));
+    assert(!xiaotai_signal_init(&contender_done));
+    pthread_t a, b;
+    assert(!pthread_create(&a, NULL, first_progress_wait, &initializing));
+    assert(xiaotai_signal_take(&initializing, 1000));
+    assert(!pthread_create(&b, NULL, first_progress_wait, NULL));
+    assert(!xiaotai_signal_take(&contender_done, 50));
+    xiaotai_signal_give(&release_init);
+    assert(!pthread_join(a, NULL) && !pthread_join(b, NULL));
+    xiaotai_signal_deinit(&initializing);
+    xiaotai_signal_deinit(&release_init);
+    xiaotai_signal_deinit(&contender_done);
+}
+
 bool __real_xiaotai_mem_has_external(void);
 bool __wrap_xiaotai_mem_has_external(void)
 {
@@ -70,10 +108,23 @@ xiaotai_err_t __wrap_xiaotai_task_create(const xiaotai_task_config_t *cfg, xiaot
 }
 
 static atomic_uint s_delay_worker_run_ms;
+static _Thread_local unsigned refuse_posts, post_attempts;
+static atomic_bool block_info_post;
+static xiaotai_signal_t info_posted;
+static _Thread_local bool posting_info;
 
 xiaotai_err_t __real_xiaotai_run(void (*fn)(void *), void *ctx);
 xiaotai_err_t __wrap_xiaotai_run(void (*fn)(void *), void *ctx)
 {
+    if (posting_info && atomic_load(&block_info_post)) {
+        xiaotai_signal_give(&info_posted);
+        return XIAOTAI_ERR_NO_MEM;
+    }
+    if (refuse_posts) {
+        --refuse_posts;
+        ++post_attempts;
+        return XIAOTAI_ERR_NO_MEM;
+    }
     if (atomic_load(&s_fail_worker_run) && !xiaotai_on_owner() &&
         !pthread_equal(pthread_self(), s_test_main_tid) && fn != on_settled) {
         return XIAOTAI_ERR_BUSY;
@@ -6297,6 +6348,23 @@ static void test_rel_a_closed_preempt_replay_busy(void)
     puts("  [pass] rel_a_closed_preempt_replay_busy");
 }
 
+static void test_owner_post_deadline(void)
+{
+    boot_env(500, 500);
+    settle();
+    refuse_posts = 1000;
+    post_attempts = 0;
+    const int64_t start = xiaotai_time_us();
+    assert(live_sess_post_until(on_settled, NULL, start + 90000, NULL, NULL) == XIAOTAI_ERR_TIMEOUT);
+    const int64_t elapsed = xiaotai_time_us() - start;
+    assert(elapsed >= 90000 && elapsed < 1000000);
+    assert(post_attempts && post_attempts < 12);
+    assert(!xiaotai_signal_take(&s_settled, 0));
+    refuse_posts = 1;
+    assert(!live_sess_post_until(on_settled, NULL, 0, NULL, NULL));
+    assert(xiaotai_signal_take(&s_settled, 1000));
+}
+
 static void test_rel_b_view_io_done_queue_full_delivery(void)
 {
     /* Even when xiaotai_run from ai_io_worker fails continuously (queue saturated),
@@ -8079,6 +8147,7 @@ static xiaotai_err_t busy_call_info(xiaotai_cloud_service_session *s, const char
 {
     assert(!xiaotai_on_owner());
     const xiaotai_err_t e = busy_at(BUSY_ACCESS);
+    posting_info = atomic_load(&block_info_post);
     if (!e) atomic_fetch_add(&busy_infos, 1U);
     return e ? e : fc_call_info(s, peer, room, out);
 }
@@ -8196,6 +8265,25 @@ static void busy_end_by_user(enum busy_flow flow)
     if (flow == BUSY_AI) busy_post(XIAOTAI_UI_AI_STOP, s.ai.generation);
     else if (flow == BUSY_ROOM) busy_post(XIAOTAI_UI_ROOM_LEAVE, s.room.generation);
     else busy_post(XIAOTAI_UI_HANGUP, s.call.generation);
+}
+
+/* Only the worker sees a full FIFO. Reset and hangup must cancel its
+ * outstanding call-info delivery well before the answer timer expires. */
+static void test_cancel_info_post(bool reset)
+{
+    busy_boot();
+    assert(!xiaotai_signal_init(&info_posted));
+    atomic_store(&block_info_post, true);
+    busy_begin(BUSY_CALL);
+    assert(xiaotai_signal_take(&info_posted, 1000));
+    const int64_t start = xiaotai_time_us();
+    if (reset) xiaotai_live_reset();
+    else busy_end_by_user(BUSY_CALL);
+    assert(!xiaotai_live_wait_workers_idle(500));
+    assert(xiaotai_time_us() - start < 1000000);
+    atomic_store(&block_info_post, false);
+    xiaotai_signal_deinit(&info_posted);
+    assert(xiaotai_lease_idle());
 }
 
 static bool busy_wait(enum busy_flow flow, bool up, uint32_t ms)
@@ -10654,6 +10742,7 @@ int main(int argc, char **argv)
 #else
     const char *only = argc > 1 ? argv[1] : NULL;
 #endif
+    if (only && !strcmp(only, "busy")) test_progress_init();
     assert(xiaotai_signal_init(&s_settled) == XIAOTAI_OK);
     if (!only || !strcmp(only, "view_enqueue")) test_view_enqueue();
     if (!only || !strcmp(only, "p0_2_vol")) test_issue_160_p0_2_default_volume_60();
@@ -10741,6 +10830,7 @@ int main(int argc, char **argv)
     if (!only || !strcmp(only, "p0_hangup")) test_p0_answer_preempt_view_busy_hangup();
     if (!only || !strcmp(only, "end_side")) test_call_end_names_the_side();
     if (!only || !strcmp(only, "rel_a")) test_rel_a_closed_preempt_replay_busy();
+    if (!only || !strcmp(only, "rel_b")) test_owner_post_deadline();
     if (!only || !strcmp(only, "rel_b")) test_rel_b_view_io_done_queue_full_delivery();
     if (!only || !strcmp(only, "call_length")) test_call_length_after_hangup();
     if (!only || !strcmp(only, "failed_dial")) test_failed_dial_target();
@@ -10787,6 +10877,8 @@ int main(int argc, char **argv)
     if (!only || !strcmp(only, "ai_voice_313_c3")) test_issue_313_commit3_regressions();
     if (!only || !strcmp(only, "actions_25_27")) test_issue_313_actions_25_26_27_full();
     if (!only || !strcmp(only, "b2_2_lease")) test_b2_2_resource_lease_arbitration();
+    if (only && (!strcmp(only, "busy") || !strcmp(only, "cancel_reset"))) test_cancel_info_post(true);
+    if (only && (!strcmp(only, "busy") || !strcmp(only, "cancel_hangup"))) test_cancel_info_post(false);
     if (only && !strcmp(only, "busy")) {
         test_busy_platform_only_delays();
         test_busy_wait_stops_with_session();

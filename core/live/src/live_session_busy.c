@@ -1,6 +1,31 @@
 // SPDX-License-Identifier: MIT
-/* Retry steps that contend for the cloud session's business slot. */
+/* Bounded retries for owner queue capacity and the cloud business slot. */
 #include "live_session_internal.h"
+
+static bool post_current(live_post_keep_fn keep_locked, const live_ai_io_op_t *op)
+{
+    if (!keep_locked) return true;
+    live_lock_acquire();
+    const bool keep = keep_locked(op);
+    live_lock_release();
+    return keep;
+}
+
+/* Only background workers and shutdown may wait for queue capacity. */
+xiaotai_err_t live_sess_post_until(void (*fn)(void *), void *ctx, int64_t deadline_us,
+                                     live_post_keep_fn keep_locked, const live_ai_io_op_t *op)
+{
+    uint32_t backoff = 10U;
+    if (deadline_us <= 0) deadline_us = xiaotai_time_us() + 500000LL;
+    for (;;) {
+        if (!post_current(keep_locked, op)) return XIAOTAI_ERR_INVALID_STATE;
+        const xiaotai_err_t err = xiaotai_run(fn, ctx);
+        if (err != XIAOTAI_ERR_NO_MEM || xiaotai_on_owner()) return err;
+        if (!post_current(keep_locked, op)) return XIAOTAI_ERR_INVALID_STATE;
+        if (!live_sess_wait_progress(deadline_us, backoff)) return XIAOTAI_ERR_TIMEOUT;
+        if (backoff < 80U) backoff *= 2U;
+    }
+}
 
 bool live_sess_has_busy_step_locked(void)
 {
@@ -34,7 +59,7 @@ bool live_sess_busy_again(live_busy_wait_t *wait, xiaotai_err_t err, const live_
     const bool again = live_sess_busy_wait_locked(wait, op->rtc_gen);
     live_lock_release();
     if (!again || !current(op)) return false;
-    xiaotai_delay_ms(LIVE_BUSY_POLL_MS);
+    if (!live_sess_wait_progress(wait->deadline_us, LIVE_BUSY_POLL_MS)) return false;
     live_lock_acquire();
     const bool valid = live_sess_busy_wait_locked(wait, op->rtc_gen);
     live_lock_release();

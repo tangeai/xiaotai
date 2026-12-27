@@ -273,23 +273,12 @@ static void post_ai_handoff_done(uint64_t biz_gen, uint64_t rtc_gen, bool reply_
 
     if (!match || !xiaotai_framework_active()) return;
 
-    const int64_t deadline = xiaotai_time_us() + 500000LL;
-    for (;;) {
-        if (xiaotai_run(ai_handoff_done_job, NULL) == XIAOTAI_OK) {
-            live_lock_acquire();
-            if (g_live.ai_handoff_done_pending) g_live.ai_handoff_done_queued = true;
-            live_lock_release();
-            return;
-        }
+    if (xiaotai_run(ai_handoff_done_job, NULL) == XIAOTAI_OK) {
         live_lock_acquire();
-        const bool still_pending = g_live.ai_handoff_done_pending && !g_live.ai_io_stopping;
+        if (g_live.ai_handoff_done_pending) g_live.ai_handoff_done_queued = true;
         live_lock_release();
-        if (!still_pending || !xiaotai_framework_active()) return;
-        if (xiaotai_time_us() >= deadline) {
-            live_sess_request_drain_retry();
-            return;
-        }
-        xiaotai_delay_ms(5U);
+    } else {
+        live_sess_request_drain_retry();
     }
 }
 
@@ -325,23 +314,12 @@ static void post_ai_handoff_target_done(live_ai_handoff_kind_t kind, uint64_t bi
 
     if (!post || !xiaotai_framework_active()) return;
 
-    const int64_t deadline = xiaotai_time_us() + 500000LL;
-    for (;;) {
-        if (xiaotai_run(ai_handoff_target_done_job, NULL) == XIAOTAI_OK) {
-            live_lock_acquire();
-            if (g_live.ai_handoff_target_done_pending) g_live.ai_handoff_target_done_queued = true;
-            live_lock_release();
-            return;
-        }
+    if (xiaotai_run(ai_handoff_target_done_job, NULL) == XIAOTAI_OK) {
         live_lock_acquire();
-        const bool still_pending = g_live.ai_handoff_target_done_pending && !g_live.ai_io_stopping;
+        if (g_live.ai_handoff_target_done_pending) g_live.ai_handoff_target_done_queued = true;
         live_lock_release();
-        if (!still_pending || !xiaotai_framework_active()) return;
-        if (xiaotai_time_us() >= deadline) {
-            live_sess_request_drain_retry();
-            return;
-        }
-        xiaotai_delay_ms(5U);
+    } else {
+        live_sess_request_drain_retry();
     }
 }
 
@@ -365,24 +343,8 @@ static void post_ai_io_fail(uint64_t biz_gen, uint64_t rtc_gen, const char *stag
 
     if (!match || !xiaotai_framework_active()) return;
 
-    const int64_t deadline = xiaotai_time_us() + 500000LL;
-    for (;;) {
-        if (xiaotai_run(ai_io_fail_job, NULL) == XIAOTAI_OK) return;
-        live_lock_acquire();
-        const bool still_pending = g_live.ai_fail_pending &&
-                                   g_live.ai_fail_biz_gen == biz_gen &&
-                                   g_live.ai_fail_rtc_gen == rtc_gen &&
-                                   !g_live.ai_io_stopping;
-        live_lock_release();
-        if (!still_pending || !xiaotai_framework_active() || xiaotai_time_us() >= deadline) {
-            if (still_pending) {
-                XIAOTAI_LOGW(LIVE_TAG, "ai %s fail owner notify deferred to watchdog: gen=%llu err=%d",
-                             stage ? stage : "unknown", (unsigned long long)biz_gen, (int)err);
-            }
-            return;
-        }
-        xiaotai_delay_ms(5U);
-    }
+    if (xiaotai_run(ai_io_fail_job, NULL) != XIAOTAI_OK)
+        live_sess_request_drain_retry();
 }
 
 /* ------------------------------------------- AI worker operations */
@@ -412,7 +374,7 @@ void live_sess_ai_exec_io_op(live_ai_io_op_t *op)
         if (!still_connecting) return;
         if (behind_call) {
             /* Access asked for now goes away with the last call. Yield to other jobs. */
-            xiaotai_delay_ms(20U);
+            (void)live_sess_wait_progress(xiaotai_time_us() + 20000LL, 20U);
             const xiaotai_err_t qerr = live_sess_enqueue_ai_io(op);
             if (qerr != XIAOTAI_OK) post_ai_io_fail(op->biz_gen, op->rtc_gen, "requeue", qerr, false);
             return;

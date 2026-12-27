@@ -242,7 +242,8 @@ static bool post_enter(void)
 
 static xiaotai_err_t post_leave(xiaotai_err_t result)
 {
-    atomic_fetch_sub(&s_posts, 1U);
+    if (atomic_fetch_sub(&s_posts, 1U) == POST_CLOSED + 1U)
+        xiaotai_signal_give(&s_stopped);
     return result;
 }
 
@@ -1000,12 +1001,14 @@ static void teardown(void)
     if (atomic_load(&s_running)) {
         /* Allow tail posts until owner exit, then close before draining.
          * Only teardown waits, with no locks held and no owner dependency. */
-        atomic_fetch_or(&s_posts, POST_CLOSED);
+        const uint32_t admitted = atomic_fetch_or(&s_posts, POST_CLOSED) & ~POST_CLOSED;
         atomic_store(&s_running, false);
         /* The owner can no longer launch work. Join its scopes before any
          * runtime storage or borrowed module configuration can disappear. */
         fw_scopes_reset();
-        while (atomic_load(&s_posts) != POST_CLOSED) xiaotai_delay_ms(1);
+        /* Owner exit was consumed before teardown. Only the last admitted
+         * poster may signal now. Join it before reclaiming the queue. */
+        if (admitted) (void)xiaotai_signal_take(&s_stopped, XIAOTAI_WAIT_FOREVER);
         fw_msg_t leftover;
         while (xiaotai_queue_receive(&s_queue, &leftover, 0)) {
             if (leftover.kind == MSG_EVENT || leftover.kind == MSG_OWNER_TERMINAL)

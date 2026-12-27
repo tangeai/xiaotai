@@ -232,10 +232,14 @@ void live_local_tick(void)
     live_lock_release();
 }
 
-static void reset_owner(void *ack)
+/* A delayed owner job must never retain the shutdown caller's stack. */
+static atomic_uint reset_ack;
+
+static void reset_owner(void *ticket)
 {
     live_observation_reset_owner();
-    atomic_store((atomic_bool *)ack, true);
+    atomic_store(&reset_ack, (unsigned)(uintptr_t)ticket);
+    live_sess_notify_progress();
 }
 
 void live_local_shutdown(void)
@@ -252,14 +256,20 @@ void live_local_shutdown(void)
      * last reply here. A failed framework start has no running owner. */
     live_local_sound_pause();
     if (started) {
-        atomic_bool ack = false;
-        xiaotai_err_t err;
-        while ((err = xiaotai_run(reset_owner, &ack)) == XIAOTAI_ERR_NO_MEM) xiaotai_delay_ms(2);
-        if (err == XIAOTAI_OK) {
-            while (!atomic_load(&ack)) xiaotai_delay_ms(2);
-        } else if (!xiaotai_framework_active()) {
-            reset_owner(&ack);
+        const unsigned ticket = xiaotai_generation_next();
+        /* An accepted tail job can be discarded by framework reset. Only
+         * take over once the owner has actually exited. A slow owner may
+         * still be reading the reply, so a timeout alone is not a handoff. */
+        bool queued = false;
+        while (!xiaotai_on_owner() && xiaotai_framework_active() && atomic_load(&reset_ack) != ticket) {
+            const int64_t deadline = xiaotai_time_us() + 2000000LL;
+            if (!queued)
+                queued = live_sess_post_until(reset_owner, (void *)(uintptr_t)ticket, deadline,
+                                              NULL, NULL) == XIAOTAI_OK;
+            if (xiaotai_framework_active() && atomic_load(&reset_ack) != ticket)
+                (void)live_sess_wait_progress(xiaotai_time_us() + 100000LL, 100U);
         }
+        if (atomic_load(&reset_ack) != ticket) reset_owner((void *)(uintptr_t)ticket);
     }
     sound_worker_shutdown();
 }

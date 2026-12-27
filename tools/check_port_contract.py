@@ -96,8 +96,6 @@ LIBC = set(probe_m33.LIBC_WHITELIST) | {
     "__aeabi_idiv", "__aeabi_uidiv", "__aeabi_idivmod", "__aeabi_uidivmod", "__aeabi_lmul", "__aeabi_llsl",
     "__aeabi_llsr", "__aeabi_lasr", "__aeabi_lcmp", "__aeabi_ulcmp", "__aeabi_memset4", "__aeabi_memset8",
     "__aeabi_memcpy8", "__aeabi_memclr8", "__aeabi_memmove4", "__aeabi_memmove8",
-    "__atomic_load_8", "__atomic_store_8", "__atomic_fetch_add_8", "__atomic_compare_exchange_8",
-    "__atomic_exchange_8", "__atomic_fetch_sub_8", "__atomic_fetch_or_8", "__atomic_fetch_and_8",
     "__sync_synchronize", "time", "gmtime_r", "localtime_r", "mktime", "strftime", "rand", "srand",
 }
 # newlib 4.4 的 <inttypes.h> 只在 __int64_t_defined 为真时给 PRId64 等 64 位格式宏，而它的

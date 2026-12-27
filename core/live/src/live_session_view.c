@@ -169,22 +169,8 @@ static void post_view_io_done(uint64_t rtc_gen)
     /* Fast-path delivery to owner. If the owner queue is transiently saturated,
      * the persistent view_*_done_pending slot and the owner-armed watchdog timer
      * (drain_timer_id) guarantee delivery without pinning ai_io_worker. */
-    const int64_t deadline = xiaotai_time_us() + 100000LL;
-    for (;;) {
-        if (xiaotai_run(view_io_done_job, NULL) == XIAOTAI_OK) return;
-        live_lock_acquire();
-        const bool still_pending = !g_live.ai_io_stopping &&
-                                   ((g_live.view_sub_done_pending && g_live.view_sub_done_rtc_gen == rtc_gen) ||
-                                    (g_live.view_unsub_done_pending && g_live.view_unsub_done_rtc_gen == rtc_gen));
-        live_lock_release();
-        if (!still_pending || !xiaotai_framework_active() || xiaotai_time_us() >= deadline) {
-            if (still_pending) {
-                XIAOTAI_LOGW(LIVE_TAG, "view io done owner notify deferred to watchdog: rtc_gen=%llu",
-                             (unsigned long long)rtc_gen);
-            }
-            return;
-        }
-        xiaotai_delay_ms(5U);
+    if (xiaotai_run(view_io_done_job, NULL) != XIAOTAI_OK) {
+        XIAOTAI_LOGW(LIVE_TAG, "view io deferred to watchdog: rtc_gen=%llu", (unsigned long long)rtc_gen);
     }
 }
 
@@ -376,17 +362,8 @@ static void finish_view_teardown_owner(void)
     /* Step ④: Drain RTC_IDLE. */
     xiaotai_err_t rtc_err = XIAOTAI_OK;
     if (rtc_gen != 0U && rtc_started) {
-        if (stopping) {
-            for (;;) {
-                rtc_err = has_cloud && cops.rtc_start
-                    ? cops.rtc_start(cs, XIAOTAI_CLOUD_SERVICE_RTC_IDLE, rtc_gen) : XIAOTAI_OK;
-                if (rtc_err != XIAOTAI_ERR_BUSY) break;
-                xiaotai_delay_ms(5U);
-            }
-        } else {
-            rtc_err = has_cloud && cops.rtc_start
-                ? cops.rtc_start(cs, XIAOTAI_CLOUD_SERVICE_RTC_IDLE, rtc_gen) : XIAOTAI_OK;
-        }
+        rtc_err = has_cloud && cops.rtc_start
+            ? cops.rtc_start(cs, XIAOTAI_CLOUD_SERVICE_RTC_IDLE, rtc_gen) : XIAOTAI_OK;
     }
 
     const xiaotai_err_t cloud_err = rtc_err != XIAOTAI_OK ? rtc_err : sub_err;
@@ -409,6 +386,9 @@ static void finish_view_teardown_owner(void)
 
     live_sess_complete_view_drain_owner(rtc_gen, rtc_err);
     live_lock_acquire();
+    /* Reset drains the retained cloud handle after the last wire worker
+     * releases BUSINESS. Keep it separate from the retired view state. */
+    if (stopping && rtc_err == XIAOTAI_ERR_BUSY) g_live.draining_rtc_gen = rtc_gen;
     live_sess_leave_view_locked();
     live_lock_release();
 }

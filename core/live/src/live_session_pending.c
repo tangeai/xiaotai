@@ -49,6 +49,7 @@ static bool tell_next_notice(unsigned lane)
     if (!next) {
         g_live.call_notice_running[lane] = false;
         live_lock_release();
+        live_sess_notify_progress();
         return false;
     }
     const live_call_notice_t notice = *next;
@@ -58,7 +59,7 @@ static bool tell_next_notice(unsigned lane)
     while (!live_sess_deadline_expired(notice.deadline_us)) {
         err = notice.tell(notice.cs, notice.room);
         if (err != XIAOTAI_ERR_BUSY) break;
-        xiaotai_delay_ms(20U);
+        if (!live_sess_wait_progress(notice.deadline_us, 20U)) break;
         live_lock_acquire();
         const bool stopping = g_live.ai_io_stopping;
         live_lock_release();
@@ -70,6 +71,7 @@ static bool tell_next_notice(unsigned lane)
     live_call_notice_t *const told = next_notice_locked(lane);
     if (told) remove_notice_locked(told);
     live_lock_release();
+    live_sess_notify_progress();
     live_sess_post_wire_drain_if_needed();
     return true;
 }

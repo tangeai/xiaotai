@@ -245,16 +245,25 @@ int64_t __wrap_xiaotai_time_us(void)
 static _Thread_local bool expire_wait;
 static atomic_bool hold_command;
 static atomic_uint calls_to_backend;
-void __real_xiaotai_delay_ms(uint32_t ms);
-void __wrap_xiaotai_delay_ms(uint32_t ms)
+static xiaotai_signal_t command_started;
+static _Thread_local bool expire_executing;
+bool __real_xiaotai_signal_take(xiaotai_signal_t *signal, uint32_t ms);
+bool __wrap_xiaotai_signal_take(xiaotai_signal_t *signal, uint32_t ms)
 {
-    if (expire_wait) {
-        expire_wait = false;
-        xiaotai_os_host_advance_us(16000000);
+    /* Advancing the simulated clock does not wake the host semaphore. */
+    if (expire_wait || expire_executing) {
+        assert(ms && ms != XIAOTAI_WAIT_FOREVER);
+        if (expire_executing)
+            assert(__real_xiaotai_signal_take(&command_started, 3000));
+        else
+            xiaotai_os_host_advance_us(16000000);
+        expire_wait = expire_executing = false;
+        return false;
     }
-    __real_xiaotai_delay_ms(ms);
-    if (owner_thread && ms && pin && spins)
+    const bool taken = __real_xiaotai_signal_take(signal, ms);
+    if (owner_thread && ms && !taken && pin && spins)
         yielded = true;
+    return taken;
 }
 static CS(voip_signal) wx;
 static CS(room_signal) room_event;
@@ -737,6 +746,7 @@ static xiaotai_err_t command(void *self, xiaotai_rtc_conn_t c, uint32_t word, co
     calls_to_backend++;
     if (hold_command) {
         xiaotai_os_host_advance_us(16000000);
+        xiaotai_signal_give(&command_started);
         assert(xiaotai_signal_take(&resume, 3000));
     }
     assert(!n || (n == 2048 && data[2047] == 42));
@@ -1960,8 +1970,11 @@ static void bridge_cases(Session *s)
     expect(36, RTC(READY));
     assert(!CS(rtc_connect)(s, 36, access.ref));
     expect(36, RTC(CONNECTED));
+    assert(!xiaotai_signal_init(&command_started));
     hold_command = true;
+    expire_executing = true;
     assert(CS(rtc_send_command)(s, 36, UINT32_MAX, data, 2048) == XIAOTAI_ERR_TIMEOUT);
+    expire_executing = false;
     data[2047] = 0; /* backend must retain its own copy */
     assert(calls_to_backend == 3 && CS(rtc_request_key)(s, 36, 9) == XIAOTAI_ERR_BUSY);
     assert(CS(rtc_start)(s, RTC(IDLE), 36) == XIAOTAI_ERR_BUSY);
@@ -1970,6 +1983,7 @@ static void bridge_cases(Session *s)
     expect(36, RTC(CLOSED));
     idle(s, 36);
     hold_command = false;
+    xiaotai_signal_deinit(&command_started);
     broken_batch = 3;
     assert(!CS(ai_access)(s, &access));
     assert(!CS(rtc_start)(s, RTC(DIAL), 37));
@@ -2802,7 +2816,7 @@ void cloud_extension_test(const char *only)
         pthread_t t;
         signal_lock(s);
         assert(!pthread_create(&t, NULL, concurrent_worker, &cancel));
-        __real_xiaotai_delay_ms(5);
+        xiaotai_delay_ms(5);
         signal_unlock(s);
         assert(!pthread_join(t, NULL));
         assert(cancel.err == XIAOTAI_OK);

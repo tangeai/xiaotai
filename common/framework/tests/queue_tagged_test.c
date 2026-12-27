@@ -12,6 +12,15 @@ static xiaotai_signal_t entered, release_owner, drained, stop_queued, app_ran;
 static unsigned received, accepted, refused;
 static size_t item_size;
 static _Thread_local bool resetting, posting;
+static xiaotai_signal_t pinned, resume, reset_done;
+static _Thread_local bool pause_post;
+void __real_xiaotai_delay_ms(uint32_t);
+void __wrap_xiaotai_delay_ms(uint32_t ms)
+{
+    assert(!resetting);
+    __real_xiaotai_delay_ms(ms);
+}
+
 static xiaotai_queue_t *queue;
 static int event_cookie, local_cookie, external_cookie, null_cookie;
 
@@ -31,6 +40,10 @@ bool __real_xiaotai_queue_send(xiaotai_queue_t *, const void *, uint32_t);
 bool __wrap_xiaotai_queue_send(xiaotai_queue_t *q, const void *msg, uint32_t timeout)
 {
     if (q != queue) return __real_xiaotai_queue_send(q, msg, timeout);
+    if (pause_post) {
+        xiaotai_signal_give(&pinned);
+        assert(xiaotai_signal_take(&resume, WAIT_MS));
+    }
     if (posting) assert(timeout == 0);
     if (resetting) assert(timeout == 100);
     const bool ok = __real_xiaotai_queue_send(q, msg, timeout);
@@ -184,11 +197,19 @@ static void run_saturation(void)
     assert(xiaotai_mem_host_outstanding() == idle);
 }
 
+static void *tail_post(void *ctx)
+{
+    pause_post = true;
+    assert(xiaotai_run(owner_work, ctx) == XIAOTAI_OK);
+    return NULL;
+}
+
 static void *reset(void *ctx)
 {
     (void)ctx;
     resetting = true;
     xiaotai_framework_reset();
+    xiaotai_signal_give(&reset_done);
     return NULL;
 }
 
@@ -200,7 +221,8 @@ int main(void)
                                                .queue_depth = DEPTH};
     assert(xiaotai_kv_init() == XIAOTAI_OK);
     const int64_t initial = xiaotai_mem_host_outstanding();
-    xiaotai_signal_t *const signals[] = {&entered, &release_owner, &drained, &stop_queued, &app_ran};
+    xiaotai_signal_t *const signals[] = {&entered, &release_owner, &drained, &stop_queued, &app_ran,
+                                         &pinned, &resume, &reset_done};
     for (size_t i = 0; i < sizeof(signals) / sizeof(signals[0]); ++i) {
         assert(xiaotai_signal_init(signals[i]) == XIAOTAI_OK);
     }
@@ -217,7 +239,16 @@ int main(void)
     unsigned trailing_job = 99;
     assert(emit(99) == XIAOTAI_OK && xiaotai_run(owner_work, &trailing_job) == XIAOTAI_OK);
     assert(xiaotai_mem_host_outstanding() == before_tail + 1);
+    pthread_t poster;
+    assert(!pthread_create(&poster, NULL, tail_post, &trailing_job));
+    assert(xiaotai_signal_take(&pinned, WAIT_MS));
     xiaotai_signal_give(&release_owner);
+    assert(!xiaotai_signal_take(&reset_done, 50));
+    assert(!xiaotai_framework_active());
+    assert(xiaotai_run(owner_work, NULL) == XIAOTAI_ERR_INVALID_STATE);
+    xiaotai_signal_give(&resume);
+    assert(!pthread_join(poster, NULL));
+    assert(xiaotai_signal_take(&reset_done, WAIT_MS));
     assert(pthread_join(thread, NULL) == 0 && received == DEPTH);
     for (size_t i = 0; i < sizeof(signals) / sizeof(signals[0]); ++i) xiaotai_signal_deinit(signals[i]);
     assert(xiaotai_mem_host_outstanding() == initial);
