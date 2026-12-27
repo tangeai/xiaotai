@@ -470,6 +470,35 @@ static void set_tone(cp_ctl_t *ctl, lv_obj_t *obj, int tone)
     ctl->tone = (int8_t)tone;
 }
 
+static int32_t button_text_width(const char *text, const lv_font_t *font)
+{
+    lv_point_t size;
+    lv_text_get_size(&size, text, font, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+    return size.x;
+}
+
+/* Flex assigns the final column width after the actions have been populated.
+ * Keep the full label, dropping a decorative icon only if both faces fail. */
+static void fit_button(cp_ctl_t *ctl)
+{
+    const int32_t width = lv_obj_get_content_width(ctl->obj);
+    const char *label = lv_label_get_text(ctl->label);
+    if (width <= 0 || !cp_some(label)) return;
+    const cp_state_t *s = ctl->layer->s;
+    const char *glyph = lv_label_get_text(ctl->icon);
+    const int32_t extra = cp_some(glyph) ? button_text_width(glyph, lv_obj_get_style_text_font(ctl->icon, 0))
+                                        + lv_obj_get_style_pad_column(ctl->obj, 0) : 0;
+    const int32_t normal = button_text_width(label, s->text);
+    const bool icon = extra && (normal + extra <= width || button_text_width(label, s->small) + extra <= width);
+    cp_show(ctl->icon, icon);
+    lv_obj_set_style_text_font(ctl->label, normal + (icon ? extra : 0) <= width ? s->text : s->small, 0);
+}
+
+static void button_resized(lv_event_t *event)
+{
+    fit_button(lv_event_get_user_data(event));
+}
+
 lv_obj_t *cp_button(cp_ctl_t *ctl, cp_layer_t *layer, lv_obj_t *parent, uint16_t index, bool round)
 {
     cp_state_t *s = layer->s;
@@ -481,7 +510,10 @@ lv_obj_t *cp_button(cp_ctl_t *ctl, cp_layer_t *layer, lv_obj_t *parent, uint16_t
     cp_bind(ctl, layer, obj, XIAOTAI_UI_ELEMENT_ACTION, index);
     ctl->icon = cp_label(obj, &s->st.icon);
     if (round) lv_obj_center(ctl->icon);
-    else ctl->label = cp_label(obj, NULL);
+    else {
+        ctl->label = cp_label(obj, NULL);
+        lv_obj_add_event_cb(obj, button_resized, LV_EVENT_SIZE_CHANGED, ctl);
+    }
     return obj;
 }
 
@@ -490,15 +522,11 @@ void cp_button_set(cp_ctl_t *ctl, const char *label, const char *glyph, int tone
     if (!ctl->obj) return;
     set_tone(ctl, ctl->obj, tone);
     cp_show(ctl->icon, glyph != NULL);
-    if (glyph) cp_text(ctl->icon, glyph);
+    cp_text(ctl->icon, glyph);
     if (ctl->label) {
         cp_show(ctl->label, cp_some(label));
         cp_text(ctl->label, label);
-        /* Long words take the small face, so two buttons still share a row. */
-        const cp_state_t *s = ctl->layer->s;
-        lv_point_t size;
-        lv_text_get_size(&size, label ? label : "", s->text, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
-        lv_obj_set_style_text_font(ctl->label, size.x > cp_px(s, 112) ? s->small : s->text, 0);
+        fit_button(ctl);
     }
     cp_enable(ctl->obj, enabled);
 }

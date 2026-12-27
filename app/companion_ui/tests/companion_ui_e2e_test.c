@@ -1602,6 +1602,7 @@ int main(void)
     for (unsigned i = 0; i < 2; ++i)
         verify_7_page_groups_on_resolution(800U, 480U, XIAOTAI_UI_SURFACE_PIXEL_RGB565, "lcd480", true, true);
     use_panel = false;
+    verify_7_page_groups_on_resolution(368U, 448U, XIAOTAI_UI_SURFACE_PIXEL_RGB565, "compact", true, false);
     verify_7_page_groups_on_resolution(360U, 360U, XIAOTAI_UI_SURFACE_PIXEL_RGB565, "compact", true, false);
 #endif
     verify_7_page_groups_on_resolution(128U, 64U, XIAOTAI_UI_SURFACE_PIXEL_MONO1_VLSB, "mono128", false, false);
