@@ -111,7 +111,8 @@ xiaotai_host_test(companion_interaction
 target_compile_definitions(companion_interaction PRIVATE
     xiaotai_ui_snapshot=fixture_snapshot xiaotai_ui_post=fixture_post
     xiaotai_ui_ota_snapshot=fixture_ota xiaotai_ui_room_member=fixture_member
-    xiaotai_timer_start=fixture_timer
+    xiaotai_timer_start=fixture_timer xiaotai_time_us=fixture_clock
+    xiaotai_mem_calloc=fixture_calloc xiaotai_ui_surface_register=fixture_surface
     xiaotai_ui_contact=fixture_device xiaotai_ui_wechat_contact=fixture_wechat)
 
 # Link the reduced implementation directly, without the full companion archive.

@@ -632,9 +632,55 @@ static bool start_ai(const xiaotai_ui_snapshot_t *snap)
     return companion_post_action(XIAOTAI_UI_AI_START, 0U, 0U, 0U, NULL) == XIAOTAI_OK;
 }
 
+/* Release belongs to the hold, even when a call takes over the controls.
+ * A queued TALK need not be visible in the snapshot yet. */
+static bool release_ptt(companion_ui_state_t *st)
+{
+    if (!st->ptt_generation) return false;
+    const xiaotai_err_t err = companion_post_action(XIAOTAI_UI_ROOM_LISTEN, st->ptt_generation, 0, 0, NULL);
+    st->listen_pending = err == XIAOTAI_ERR_BUSY;
+    if (!st->listen_pending) st->ptt_generation = 0;
+    return err == XIAOTAI_OK;
+}
+
+void companion_retry_listen(void)
+{
+    if (s_state.listen_pending) (void)release_ptt(&s_state);
+}
+
+static bool update_ptt(companion_ui_state_t *st)
+{
+    const xiaotai_ui_snapshot_t *s = &st->snap;
+    if (st->ptt_generation != s->room.generation || s->room.state != XIAOTAI_UI_SESSION_ACTIVE) {
+        st->ptt_generation = 0;
+        st->listen_pending = false;
+    }
+    /* A ringing overlay can remove a touch target before its release.
+     * Physical holds receive HOLD_END from the gesture classifier. */
+    const bool preempted = s->call.state != XIAOTAI_UI_CALL_IDLE &&
+                           !xiaotai_key_gesture_room_hold_active(&st->key_state);
+    return (st->listen_pending || preempted) && release_ptt(st);
+}
+
+static void update_end_guard(companion_ui_state_t *st, uint32_t now)
+{
+    const xiaotai_ui_snapshot_t *s = &st->snap;
+    if (!st->ended.generation) return;
+    const bool live = st->ended.ai ?
+        s->ai.state != XIAOTAI_UI_SESSION_IDLE && s->ai.generation == st->ended.generation :
+        s->call.state != XIAOTAI_UI_CALL_IDLE && s->call.generation == st->ended.generation;
+    if (live) st->ended.gone = false;
+    else if (!st->ended.gone) {
+        st->ended.gone = true;
+        st->ended.gone_ms = now;
+    } else if (now - st->ended.gone_ms >= XIAOTAI_KEY_DOUBLE_WINDOW_MS) {
+        st->ended.generation = 0;
+    }
+}
+
 /* Physical gestures and touch intents share the same session controls.
  * Touch call tickets are checked separately against the projected view. */
-static bool dispatch_control(companion_ui_state_t *st, uint8_t action)
+static bool dispatch_control(companion_ui_state_t *st, uint8_t action, uint32_t key)
 {
     const xiaotai_ui_snapshot_t *s = &st->snap;
     uint64_t generation = 0;
@@ -663,22 +709,26 @@ static bool dispatch_control(companion_ui_state_t *st, uint8_t action)
         generation = s->room.generation;
         break;
     case XIAOTAI_UI_ROOM_TALK:
-    case XIAOTAI_UI_ROOM_LISTEN:
         generation = s->room.generation;
-        if (!generation || s->room.state != XIAOTAI_UI_SESSION_ACTIVE) return false;
-        if (action == XIAOTAI_UI_ROOM_TALK) {
-            if (s->ptt || st->ptt_generation == generation || !companion_ptt_allowed(s->actions)) return false;
-        } else if (st->ptt_generation != generation) {
-            return false;
-        }
+        if (!generation || s->room.state != XIAOTAI_UI_SESSION_ACTIVE || s->call.state != XIAOTAI_UI_CALL_IDLE ||
+            s->ptt || st->ptt_generation || !companion_ptt_allowed(s->actions)) return false;
         if (companion_post_action(action, generation, 0, 0, NULL) != XIAOTAI_OK) return false;
-        st->ptt_generation = action == XIAOTAI_UI_ROOM_TALK ? generation : 0;
+        st->ptt_generation = generation;
         return true;
 #endif
     default:
         return false;
     }
-    return companion_post_action(action, generation, 0, 0, NULL) == XIAOTAI_OK;
+    if (companion_post_action(action, generation, 0, 0, NULL) != XIAOTAI_OK) return false;
+    if (action == XIAOTAI_UI_AI_STOP || action == XIAOTAI_UI_REJECT || action == XIAOTAI_UI_HANGUP) {
+        st->ended.generation = generation;
+        st->ended.ai = action == XIAOTAI_UI_AI_STOP;
+        st->ended.key = key;
+        st->ended.touch = st->touch_origin;
+        st->touch_origin.pressed = false;
+        st->ended.gone = false;
+    }
+    return true;
 }
 
 #if COMP_HAS_ROOM
@@ -751,8 +801,8 @@ static bool handle_touch_control(companion_ui_state_t *st, const char *intent, c
     };
 #if COMP_HAS_ROOM
     if (!strcmp(intent, COMP_INTENT_ROOM_PTT)) {
-        if (!strcmp(args->text, XIAOTAI_ARG_PRESS)) (void)dispatch_control(st, XIAOTAI_UI_ROOM_TALK);
-        if (!strcmp(args->text, XIAOTAI_ARG_RELEASE)) (void)dispatch_control(st, XIAOTAI_UI_ROOM_LISTEN);
+        if (!strcmp(args->text, XIAOTAI_ARG_PRESS)) (void)dispatch_control(st, XIAOTAI_UI_ROOM_TALK, 0);
+        if (!strcmp(args->text, XIAOTAI_ARG_RELEASE)) (void)release_ptt(st);
         return true;
     }
 #endif
@@ -762,7 +812,17 @@ static bool handle_touch_control(companion_ui_state_t *st, const char *intent, c
         if (routes[i].call_ticket && (args->value <= 0 || (uint32_t)args->value != st->call_ticket ||
             !st->projected_call_gen || st->projected_call_gen != st->snap.call.generation)) return true;
         if (routes[i].action == XIAOTAI_UI_CALL_CAMERA_TOGGLE && !companion_camera_control(&st->snap)) return true;
-        (void)dispatch_control(st, routes[i].action);
+        /* Injected taps can reach us without a physical pointer sample. */
+        if (routes[i].action == XIAOTAI_UI_AI_START && !st->touch_origin.pressed &&
+            st->ended.generation && !st->ended.key &&
+            st->snap.call.state == XIAOTAI_UI_CALL_IDLE) {
+            const uint32_t now = (uint32_t)(xiaotai_time_us() / 1000);
+            if (!st->ended.gone || now - st->ended.gone_ms < XIAOTAI_KEY_DOUBLE_WINDOW_MS) {
+                st->ended.gone_ms = now;
+                return true;
+            }
+        }
+        (void)dispatch_control(st, routes[i].action, 0);
         return true;
     }
     return false;
@@ -864,7 +924,7 @@ static void on_intent(const xiaotai_args_t *args, void *ctx)
     } else if (strcmp(n, COMP_INTENT_ROOM_LEAVE_CONFIRM) == 0) {
         st->overlay = COMP_OVERLAY_NONE;
         companion_dismiss_overlay(st);
-        (void)dispatch_control(st, XIAOTAI_UI_ROOM_LEAVE);
+        (void)dispatch_control(st, XIAOTAI_UI_ROOM_LEAVE, 0);
 #endif
 #if COMP_HAS_LIVE_VIEW
     } else if (strcmp(n, COMP_INTENT_VIEW_TB_STOP) == 0) {
@@ -1022,7 +1082,7 @@ static void companion_app_foreground(bool foreground)
     if (foreground) {
         (void)xiaotai_companion_ui_sync();
     } else {
-        if (s_state.ptt_generation) (void)dispatch_control(&s_state, XIAOTAI_UI_ROOM_LISTEN);
+        if (s_state.ptt_generation) (void)release_ptt(&s_state);
         xiaotai_key_gesture_cancel_room_hold(&s_state.key_state);
         clear_invite_buffers(&s_state);
     }
@@ -1067,7 +1127,6 @@ static const key_route_t key_routes[] = {
     {XIAOTAI_KEY_CTX_ROOM_ACTIVE, MAIN_KEY, XIAOTAI_KEY_GESTURE_DOUBLE, XIAOTAI_UI_ROOM_LEAVE},
     {XIAOTAI_KEY_CTX_ROOM_CONNECTING, MAIN_KEY, XIAOTAI_KEY_GESTURE_DOUBLE, XIAOTAI_UI_ROOM_LEAVE},
     {XIAOTAI_KEY_CTX_ROOM_ACTIVE, MAIN_KEY | PTT_KEY, XIAOTAI_KEY_GESTURE_HOLD_START, XIAOTAI_UI_ROOM_TALK},
-    {XIAOTAI_KEY_CTX_ROOM_ACTIVE, MAIN_KEY | PTT_KEY, XIAOTAI_KEY_GESTURE_HOLD_END, XIAOTAI_UI_ROOM_LISTEN},
 #endif
 };
 
@@ -1075,6 +1134,7 @@ static bool dispatch_key_event(companion_ui_state_t *st, const xiaotai_key_gestu
 {
     const xiaotai_ui_snapshot_t *snap = &st->snap;
 
+    if (ev->kind == XIAOTAI_KEY_GESTURE_HOLD_END) return release_ptt(st);
     if (ev->kind == XIAOTAI_KEY_GESTURE_REPROVISION) {
         return companion_post_action(XIAOTAI_UI_REPROVISION, 0U, 0U, 0U, NULL) == XIAOTAI_OK;
     }
@@ -1129,7 +1189,7 @@ static bool dispatch_key_event(companion_ui_state_t *st, const xiaotai_key_gestu
     for (size_t i = 0; i < sizeof key_routes / sizeof key_routes[0]; ++i) {
         const key_route_t *route = &key_routes[i];
         if (ctx == route->ctx && (route->keys & (1U << ev->key)) && ev->kind == route->gesture)
-            return dispatch_control(st, route->action);
+            return dispatch_control(st, route->action, main ? XIAOTAI_LIVE_KEY_PRESSED : XIAOTAI_LIVE_KEY_CALL_PRESSED);
     }
     return false;
 }
@@ -1216,6 +1276,8 @@ xiaotai_err_t xiaotai_companion_ui_sync(void)
     companion_live_sync(&snap);
     st->snap = snap;
     st->has_snap = true;
+    (void)update_ptt(st);
+    update_end_guard(st, (uint32_t)(xiaotai_time_us() / 1000));
     project_current_state(st);
     return XIAOTAI_OK;
 }
@@ -1254,9 +1316,8 @@ xiaotai_err_t xiaotai_companion_ui_poll_keys(uint32_t raw_keys, uint32_t now_ms,
     const xiaotai_err_t serr = xiaotai_ui_snapshot(&snap);
     if (serr == XIAOTAI_ERR_BUSY) {
         const uint32_t filtered = xiaotai_key_gesture_filter_keys(st->cfg.declared_keys, raw_keys);
-        if (xiaotai_key_gesture_consume_busy(&st->key_state, filtered, now_ms) && COMP_HAS_ROOM && st->has_snap &&
-            st->snap.room.state == XIAOTAI_UI_SESSION_ACTIVE) {
-            (void)dispatch_control(st, XIAOTAI_UI_ROOM_LISTEN);
+        if (xiaotai_key_gesture_consume_busy(&st->key_state, filtered, now_ms) || st->listen_pending) {
+            (void)release_ptt(st);
         }
         return XIAOTAI_ERR_BUSY;
     }
@@ -1265,11 +1326,18 @@ xiaotai_err_t xiaotai_companion_ui_poll_keys(uint32_t raw_keys, uint32_t now_ms,
     st->snap = snap;
     st->has_snap = true;
 
+    const xiaotai_key_ctx_t ctx = key_ctx_from_snapshot(&snap);
+    size_t dispatched = update_ptt(st);
+    update_end_guard(st, now_ms);
+    /* Reject the down edge before the classifier starts a delayed single click. */
+    if (st->ended.generation && ctx == XIAOTAI_KEY_CTX_IDLE &&
+        snap.view.state == XIAOTAI_UI_SESSION_IDLE && (raw_keys & st->ended.key)) {
+        raw_keys &= ~st->ended.key;
+        st->ended.gone_ms = now_ms;
+    }
     xiaotai_key_gesture_event_t events[XIAOTAI_KEY_EVENTS_MAX];
-    const size_t n = xiaotai_key_gesture_step(&st->key_state, raw_keys, now_ms,
-                                              key_ctx_from_snapshot(&st->snap),
+    const size_t n = xiaotai_key_gesture_step(&st->key_state, raw_keys, now_ms, ctx,
                                               events, XIAOTAI_KEY_EVENTS_MAX);
-    size_t dispatched = 0U;
     for (size_t i = 0U; i < n; ++i) {
         if (dispatch_key_event(st, &events[i])) ++dispatched;
     }

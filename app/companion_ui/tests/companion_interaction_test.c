@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: MIT
 /* A deterministic UI contract source. All projection and key checks run on the owner. */
+#undef xiaotai_ui_surface_register
+#undef xiaotai_mem_calloc
 #include "companion_ui_internal.h"
 #include "xiaotai/framework.h"
 #include "xiaotai/live_assembly.h"
 #include "xiaotai/port/os.h"
+#include "xiaotai/port/mem.h"
 #include "xiaotai/ui_contract.h"
 #include "xiaotai/view.h"
 
@@ -14,6 +17,7 @@
 static xiaotai_ui_snapshot_t snap;
 static xiaotai_ui_request_t last;
 static xiaotai_signal_t done;
+static bool busy_listen;
 static unsigned posts, errors, toasts;
 static char toast[96], payload[144];
 static xiaotai_view_t page;
@@ -26,6 +30,10 @@ xiaotai_err_t xiaotai_ui_post(const xiaotai_ui_request_t *req)
 {
     ++posts;
     last = *req;
+    if (busy_listen && req->action == XIAOTAI_UI_ROOM_LISTEN) {
+        busy_listen = false;
+        return XIAOTAI_ERR_BUSY;
+    }
     return XIAOTAI_OK;
 }
 
@@ -476,6 +484,206 @@ static xiaotai_err_t present(uint16_t x, uint16_t y, uint16_t w, uint16_t h, con
     return XIAOTAI_OK;
 }
 
+static uint32_t now;
+int64_t fixture_clock(void) { return (int64_t)now * 1000; }
+
+static size_t requested;
+void *fixture_calloc(xiaotai_mem_kind_t kind, size_t count, size_t size)
+{
+    if (kind == XIAOTAI_MEM_BULK) {
+        requested = count * size;
+        if (requested > 323728U) return NULL;
+    }
+    return xiaotai_mem_calloc(kind, count, size);
+}
+
+static bool acquire(void *ctx, uint32_t seq, xiaotai_live_video_frame_t *frame)
+{
+    (void)ctx; (void)seq; (void)frame;
+    assert(false);
+    return false;
+}
+
+static void release(void *ctx, const xiaotai_live_video_frame_t *frame)
+{
+    (void)ctx; (void)frame;
+    assert(false);
+}
+
+static void verify_canvas(void)
+{
+    const xiaotai_live_display_t d = {.width = 368, .height = 448, .strip_rows = 6, .present = present};
+    const xiaotai_live_video_source_t video = {.acquire = acquire, .release = release};
+    CHECK(xiaotai_companion_ui_install(&d, &video) == XIAOTAI_OK);
+    CHECK(requested == 329856U && companion_live_installed() && !companion_video_available());
+    xiaotai_application_t app;
+    CHECK(!xiaotai_companion_ui_app(&app) && !strcmp(app.name, "companion_ui"));
+    xiaotai_companion_ui_uninstall();
+}
+
+static void edge(uint32_t keys, unsigned delta)
+{
+    now += delta;
+    size_t n;
+    assert(!xiaotai_companion_ui_poll_keys(keys, now, &n));
+}
+
+static void click(unsigned delay)
+{
+    edge(XIAOTAI_LIVE_KEY_PRESSED, delay);
+    edge(XIAOTAI_LIVE_KEY_RELEASED, 50);
+}
+
+static void verify_keys(void *arg)
+{
+    (void)arg;
+    snap.room.state = XIAOTAI_UI_SESSION_ACTIVE;
+    snap.room.generation = 81;
+    snap.actions = BIT(XIAOTAI_UI_ROOM_TALK) | BIT(XIAOTAI_UI_ROOM_LISTEN);
+    posts = 0;
+    edge(XIAOTAI_LIVE_KEY_PRESSED, 500);
+    edge(0, 260);
+    CHECK(posts == 1 && last.action == XIAOTAI_UI_ROOM_TALK);
+    snap.call.state = XIAOTAI_UI_CALL_RINGING;
+    snap.call.generation = 52;
+    busy_listen = true;
+    edge(XIAOTAI_LIVE_KEY_RELEASED, 20);
+    CHECK(posts == 2 && last.action == XIAOTAI_UI_ROOM_LISTEN && last.generation == 81);
+    edge(0, 20);
+    CHECK(posts == 3 && last.action == XIAOTAI_UI_ROOM_LISTEN && last.generation == 81);
+    busy_listen = false;
+    snap.room.state = XIAOTAI_UI_SESSION_IDLE;
+    snap.actions = BIT(XIAOTAI_UI_AI_START);
+    for (unsigned i = 0; i < 3; ++i) {
+        snap.call.state = i == 0 ? XIAOTAI_UI_CALL_TALKING : i == 1 ? XIAOTAI_UI_CALL_RINGING : XIAOTAI_UI_CALL_IDLE;
+        snap.ai.state = i == 2 ? XIAOTAI_UI_SESSION_ACTIVE : XIAOTAI_UI_SESSION_IDLE;
+        snap.ai.generation = 63;
+        ++snap.call.generation;
+        posts = 0;
+        click(500);
+        if (i) click(100);
+        CHECK(posts == 1 && last.action == (i == 0 ? XIAOTAI_UI_HANGUP : i == 1 ? XIAOTAI_UI_REJECT : XIAOTAI_UI_AI_STOP));
+        snap.call.state = XIAOTAI_UI_CALL_IDLE;
+        snap.ai.state = XIAOTAI_UI_SESSION_IDLE;
+        edge(0, 500); /* The old page can linger after the end request. */
+        click(319);
+        CHECK(posts == 1);
+        click(270); /* Exactly 320 ms from the discarded down edge. */
+        edge(0, 350);
+        CHECK(posts == 2 && last.action == XIAOTAI_UI_AI_START);
+    }
+    snap.call.state = XIAOTAI_UI_CALL_TALKING;
+    click(500);
+    CHECK(last.action == XIAOTAI_UI_HANGUP);
+    ++snap.call.generation;
+    snap.call.state = XIAOTAI_UI_CALL_RINGING;
+    click(100);
+    edge(0, 350);
+    CHECK(last.action == XIAOTAI_UI_ANSWER);
+    snap.call.state = XIAOTAI_UI_CALL_TALKING;
+    click(100);
+    CHECK(last.action == XIAOTAI_UI_HANGUP);
+    snap.call.state = XIAOTAI_UI_CALL_IDLE;
+    snap.room.state = XIAOTAI_UI_SESSION_ACTIVE;
+    snap.actions = BIT(XIAOTAI_UI_ROOM_TALK) | BIT(XIAOTAI_UI_ROOM_LISTEN);
+    edge(XIAOTAI_LIVE_KEY_PRESSED, 100);
+    edge(0, 260);
+    CHECK(last.action == XIAOTAI_UI_ROOM_TALK);
+    edge(XIAOTAI_LIVE_KEY_RELEASED, 20);
+    CHECK(last.action == XIAOTAI_UI_ROOM_LISTEN);
+    xiaotai_signal_give(&done);
+}
+
+static xiaotai_ui_pointer_ops_t pointer;
+static xiaotai_live_input_t input;
+
+xiaotai_err_t fixture_surface(const xiaotai_ui_surface_t *surface,
+                              const xiaotai_ui_pointer_ops_t *ops, uint8_t *index)
+{
+    if (ops) pointer = *ops;
+    return xiaotai_ui_surface_register(surface, ops, index);
+}
+
+static xiaotai_err_t input_poll(xiaotai_live_input_t *out)
+{
+    *out = input;
+    return XIAOTAI_OK;
+}
+
+static void read_contact(void *arg)
+{
+    (void)arg;
+    poll_tick(NULL);
+    xiaotai_signal_give(&done);
+}
+
+static void contact(unsigned delta, unsigned x, bool expected)
+{
+    now += delta;
+    for (int down = 1; down >= 0; --down) {
+        input = (xiaotai_live_input_t){.down = down, .x = x, .y = 188};
+        assert(!xiaotai_run(read_contact, NULL));
+        assert(xiaotai_signal_take(&done, 5000));
+        xiaotai_ui_pointer_sample_t sample;
+        assert(!pointer.read(pointer.ctx, &sample));
+        CHECK(sample.pressed == (down && expected));
+    }
+}
+
+static void verify_repeat_touch(void)
+{
+    const char *ends[] = {COMP_INTENT_CALL_REJECT, COMP_INTENT_CALL_HANGUP, COMP_INTENT_AI_STOP};
+    for (unsigned i = 0; i < 3; ++i) {
+        snap.call.state = i == 0 ? XIAOTAI_UI_CALL_RINGING : i == 1 ? XIAOTAI_UI_CALL_TALKING : XIAOTAI_UI_CALL_IDLE;
+        snap.ai.state = i == 2 ? XIAOTAI_UI_SESSION_ACTIVE : XIAOTAI_UI_SESSION_IDLE;
+        ++snap.ai.generation;
+        ++snap.call.generation;
+        operate(NULL, 0);
+        contact(500, 210, true);
+        assert(action(ends[i]));
+        operate(ends[i], action(ends[i])->value);
+        snap.call.state = XIAOTAI_UI_CALL_IDLE;
+        snap.ai.state = XIAOTAI_UI_SESSION_IDLE;
+        operate(NULL, 0);
+        contact(100, 40, true);
+        contact(219, 212, false);
+        contact(320, 210, true);
+    }
+}
+
+static void verify_touch(void)
+{
+    snap.room.state = XIAOTAI_UI_SESSION_ACTIVE;
+    snap.actions = BIT(XIAOTAI_UI_ROOM_TALK) | BIT(XIAOTAI_UI_ROOM_LISTEN);
+    operate(NULL, 0);
+    posts = 0;
+    enter_text(COMP_INTENT_ROOM_PTT, XIAOTAI_ARG_PRESS);
+    CHECK(posts == 1 && last.action == XIAOTAI_UI_ROOM_TALK);
+    snap.call.state = XIAOTAI_UI_CALL_RINGING;
+    ++snap.call.generation;
+    busy_listen = true;
+    operate(NULL, 0);
+    enter_text(COMP_INTENT_ROOM_PTT, XIAOTAI_ARG_RELEASE);
+    operate(NULL, 0);
+    CHECK(posts == 3 && last.action == XIAOTAI_UI_ROOM_LISTEN && last.generation == 81);
+    snap.room.state = XIAOTAI_UI_SESSION_IDLE;
+    snap.actions = BIT(XIAOTAI_UI_REJECT) | BIT(XIAOTAI_UI_AI_START);
+    operate(NULL, 0);
+    posts = 0;
+    assert(action(COMP_INTENT_CALL_REJECT));
+    operate(COMP_INTENT_CALL_REJECT, action(COMP_INTENT_CALL_REJECT)->value);
+    CHECK(posts == 1 && last.action == XIAOTAI_UI_REJECT);
+    snap.call.state = XIAOTAI_UI_CALL_IDLE;
+    now += 500;
+    operate(NULL, 0);
+    now += 319;
+    operate(COMP_INTENT_AI_START, 0);
+    CHECK(posts == 1);
+    now += 320;
+    operate(COMP_INTENT_AI_START, 0);
+    CHECK(posts == 2 && last.action == XIAOTAI_UI_AI_START);
+}
+
 static void poll_about(void *arg)
 {
     (void)arg;
@@ -544,15 +752,30 @@ int main(void)
     assert(xiaotai_signal_take(&done, 5000));
     xiaotai_framework_reset();
     xiaotai_companion_ui_reset();
-    assert(!xiaotai_companion_ui_install(&(xiaotai_live_display_t){
-        .width = 320, .height = 240, .strip_rows = 6, .present = present}, NULL));
-    assert(!xiaotai_companion_ui_app(&app));
-    assert(!xiaotai_framework_start(&(xiaotai_framework_config_t){.applications = apps, .application_count = 1}));
-    assert(!xiaotai_run(attach_capture, NULL));
-    assert(xiaotai_signal_take(&done, 5000));
-    verify_about();
-    xiaotai_framework_reset();
-    xiaotai_companion_ui_uninstall();
+    verify_canvas();
+    for (unsigned width = 320; width <= 480; width += 160) {
+        const bool main_key_only = width == 320;
+        assert(!xiaotai_companion_ui_configure(&(xiaotai_companion_ui_config_t){
+            .full_ui_capable = true, .has_touch = true,
+            .declared_keys = XIAOTAI_LIVE_KEY_CAPS_EXPLICIT | (main_key_only ? XIAOTAI_LIVE_KEY_CAP_MAIN : 0)}));
+        assert(!xiaotai_companion_ui_install(&(xiaotai_live_display_t){
+            .width = width, .height = width == 320 ? 240 : 320, .strip_rows = 6,
+            .present = present, .poll = input_poll}, NULL));
+        assert(!xiaotai_companion_ui_app(&app));
+        assert(!xiaotai_framework_start(&(xiaotai_framework_config_t){.applications = apps, .application_count = 1}));
+        assert(!xiaotai_run(attach_capture, NULL));
+        assert(xiaotai_signal_take(&done, 5000));
+        if (main_key_only) {
+            verify_about();
+            operate("companion.nav.home", 0);
+            assert(!xiaotai_run(verify_keys, NULL));
+            assert(xiaotai_signal_take(&done, 5000));
+        }
+        verify_touch();
+        verify_repeat_touch();
+        xiaotai_framework_reset();
+        xiaotai_companion_ui_uninstall();
+    }
     xiaotai_signal_deinit(&done);
     return errors != 0;
 }
