@@ -90,6 +90,11 @@ xiaotai_err_t chip_check_cap(const xiaotai_chip_cap_t *cap, uint32_t id, uint32_
     case XIAOTAI_CHIP_PWM: {
         LOAD(xiaotai_pwm_ops_t);
         NEED(ops->open && ops->set && ops->close);
+        if (bits & XIAOTAI_PWM_CONFIG) {
+            NEED(cap->minor >= 1U);
+            LOAD(xiaotai_pwm_config_ops_t);
+            NEED(ops->open_config && ops->close_at);
+        }
         break;
     }
     case XIAOTAI_CHIP_GPIO: {

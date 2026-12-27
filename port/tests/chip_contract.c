@@ -58,6 +58,13 @@ CHECK_LAYOUT(XIAOTAI_GPIO_INPUT == 0U && XIAOTAI_GPIO_OUTPUT == 1U, "GPIO v1 dir
 CHECK_LAYOUT(XIAOTAI_GPIO_INPUT_NO_PULL == 2U && XIAOTAI_GPIO_INPUT_PULL_UP == 3U &&
              XIAOTAI_GPIO_INPUT_PULL_DOWN == 4U, "GPIO v1.1 directions");
 TABLE(pwm, 3);
+TABLE(pwm_config, 5);
+CHECK_LAYOUT(XIAOTAI_PWM_API_VERSION_MAJOR == 1U && XIAOTAI_PWM_API_VERSION_MINOR >= 1U &&
+             XIAOTAI_PWM_CONFIG == 1U && sizeof(xiaotai_pwm_config_t) == 20,
+             "PWM configuration v1.1");
+CHECK_LAYOUT(offsetof(xiaotai_pwm_config_ops_t, base) == 0 &&
+             offsetof(xiaotai_pwm_config_ops_t, open_config) == sizeof(xiaotai_pwm_ops_t),
+             "PWM v1.0 prefix");
 TABLE(dsi, 3);
 CHECK_LAYOUT(XIAOTAI_CHIP_DSI == 20U && XIAOTAI_DSI_API_VERSION_MAJOR == 1U, "DSI v1");
 TABLE(stream, 7);
@@ -934,6 +941,59 @@ static int test_tensor(void)
     return 0;
 }
 
+static xiaotai_err_t pwm_open(uint32_t pin, xiaotai_pwm_t **out)
+{
+    (void)pin;
+    (void)out;
+    return XIAOTAI_ERR_NOT_SUPPORTED;
+}
+static xiaotai_err_t pwm_set(xiaotai_pwm_t *d, uint32_t hz, uint32_t duty,
+                             uint32_t *actual_hz, uint32_t *actual_ppm)
+{
+    (void)d;
+    (void)hz;
+    (void)duty;
+    (void)actual_hz;
+    (void)actual_ppm;
+    return XIAOTAI_ERR_NOT_SUPPORTED;
+}
+static xiaotai_err_t pwm_close(xiaotai_pwm_t *d)
+{
+    (void)d;
+    return XIAOTAI_ERR_NOT_SUPPORTED;
+}
+static xiaotai_err_t pwm_open_config(uint32_t pin, const xiaotai_pwm_config_t *cfg, xiaotai_pwm_t **out)
+{
+    (void)cfg;
+    return pwm_open(pin, out);
+}
+static xiaotai_err_t pwm_close_at(xiaotai_pwm_t *d, uint32_t level)
+{
+    (void)level;
+    return pwm_close(d);
+}
+
+static int test_pwm_cap(void)
+{
+    const xiaotai_pwm_ops_t legacy = {pwm_open, pwm_set, pwm_close};
+    xiaotai_chip_cap_t cap = {sizeof(cap), XIAOTAI_CHIP_PWM, 1, 0, 0, 0, 40000, sizeof(legacy), &legacy};
+    REQUIRE(chip_check_cap(&cap, cap.id, 0) == XIAOTAI_OK);
+    cap.features = XIAOTAI_PWM_CONFIG;
+    REQUIRE(chip_check_cap(&cap, cap.id, 0) == XIAOTAI_ERR_NOT_SUPPORTED);
+    cap.minor = 1;
+    REQUIRE(chip_check_cap(&cap, cap.id, 1) == XIAOTAI_ERR_INVALID_SIZE);
+    xiaotai_pwm_config_ops_t ops = {legacy, pwm_open_config, pwm_close_at};
+    cap.ops = &ops;
+    cap.ops_size = sizeof(ops);
+    REQUIRE(chip_check_cap(&cap, cap.id, 1) == XIAOTAI_OK);
+    ops.open_config = NULL;
+    REQUIRE(chip_check_cap(&cap, cap.id, 1) == XIAOTAI_ERR_NOT_SUPPORTED);
+    ops.open_config = pwm_open_config;
+    ops.close_at = NULL;
+    REQUIRE(chip_check_cap(&cap, cap.id, 1) == XIAOTAI_ERR_NOT_SUPPORTED);
+    return 0;
+}
+
 int main(void)
 {
     xiaotai_chip_query_t lookup = query;
@@ -944,6 +1004,7 @@ int main(void)
     REQUIRE(lookup(XIAOTAI_CHIP_HASH) == NULL);
     REQUIRE(test_hash_cap() == 0);
     REQUIRE(test_gpio_pull() == 0);
+    REQUIRE(test_pwm_cap() == 0);
     REQUIRE(test_optional_caps() == 0);
     REQUIRE(test_ota_slot_cap() == 0);
     REQUIRE(test_ota_observe_cap() == 0);
