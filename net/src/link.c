@@ -239,7 +239,8 @@ static void publish_address(const xiaotai_net_driver_event_t *event)
         s->mac_valid = true;
         memcpy(s->mac, mac, sizeof(s->mac));
     }
-    net_status_commit_link(first, new_generation ? NET_EMIT_UP : NET_EMIT_NONE);
+    /* Late DHCP or IPv4 loss can leave the IPv6 generation unchanged. */
+    net_status_commit_link(first, (new_generation || event->ipv4 != old.ipv4) ? NET_EMIT_UP : NET_EMIT_NONE);
 
     if (new_generation) {
         xiaotai_net_diag_t *d = net_diag_edit();
@@ -681,6 +682,12 @@ static void link_joined(const xiaotai_net_driver_event_t *event)
     link->joined = true;
     link->channel = event->channel;
     link->joined_us = xiaotai_time_us();
+    /* Managed stations do not pass credentials to join(). */
+    if (!needs_credentials() && event->ssid[0]) {
+        xiaotai_net_status_t *s = net_status_edit();
+        memcpy(s->ssid, event->ssid, sizeof s->ssid);
+        net_status_commit(s->state == XIAOTAI_NET_UP ? NET_EMIT_STATE : NET_EMIT_NONE);
+    }
     xiaotai_net_diag_t *d = net_diag_edit();
     d->join_ms = elapsed_ms(link->started_us);
     net_diag_done();

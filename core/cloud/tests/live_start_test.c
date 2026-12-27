@@ -31,6 +31,8 @@
 #include "xiaotai/hal_video_encoder.h"
 #include "xiaotai/identity.h"
 #include "xiaotai/live_assembly.h"
+#include "xiaotai/net_link.h"
+#include "xiaotai_mem_host.h"
 #include "xiaotai/live_business.h"
 #include "xiaotai/needs.h"
 #include "xiaotai/port/clock.h"
@@ -1149,6 +1151,28 @@ xiaotai_live_boot_network_t xiaotai_net_live_boot_network(void)
                         (xiaotai_live_boot_network_t)atomic_load(&fallback_source);
 }
 
+static atomic_int link_busy, link_reads, link_signal = -56;
+
+xiaotai_err_t xiaotai_net_link_snapshot(xiaotai_net_link_info_t *out)
+{
+    ++link_reads;
+    if (link_busy > 0) {
+        --link_busy;
+        return XIAOTAI_ERR_BUSY;
+    }
+    *out = (xiaotai_net_link_info_t){.mac_valid = true, .mac = {2, 1, 2, 3, 4, 5}};
+    if (!g_link_down) {
+        out->generation = 1;
+        out->medium = XIAOTAI_NET_LINK_MEDIUM_WIFI;
+        out->up = out->has_ipv4 = out->rssi_valid = true;
+        out->rssi_dbm = (int8_t)link_signal;
+        out->channel = 6;
+        memcpy(out->ssid, "fixture", 8);
+        memcpy(out->ipv4, (uint8_t[]){192, 0, 2, 9}, 4);
+    }
+    return XIAOTAI_OK;
+}
+
 xiaotai_err_t xiaotai_net_live_snapshot(xiaotai_live_network_t *out)
 {
     if (!out) return XIAOTAI_ERR_INVALID_ARG;
@@ -1514,8 +1538,49 @@ static void test_step_failure_aborts_without_advancing(void)
     assert(g_steps[g_step_count - 1] == STEP_VIDEO_UI_INSTALL && !g_installed_video_source.acquire);
 }
 
+static void expect_link(bool up, int dbm, bool online)
+{
+    const int64_t until = xiaotai_time_us() + 2000000;
+    do {
+        xiaotai_ui_snapshot_t snap = {.version = XIAOTAI_UI_CONTRACT_VERSION, .size = sizeof snap};
+        xiaotai_ui_network_view_t net;
+        if (!xiaotai_ui_snapshot(&snap) && !xiaotai_ui_network_view(snap.network_revision, &net) &&
+            net.connected == up && net.rssi_dbm == dbm && net.cloud_connected == online &&
+            !strcmp(net.mac, "02:01:02:03:04:05")) {
+            assert(net.has_ipv4 == up && net.channel == (up ? 6 : 0));
+            assert(!strcmp(net.ipv4, up ? "192.0.2.9" : ""));
+            assert(!strcmp(net.ssid, up ? "fixture" : ""));
+            return;
+        }
+        xiaotai_delay_ms(5);
+    } while (xiaotai_time_us() < until);
+    assert(0 && "network view did not converge");
+}
+
+static void expect_memory_sample(size_t bytes, uint32_t expected)
+{
+    xiaotai_ui_snapshot_t snap = {.version = XIAOTAI_UI_CONTRACT_VERSION, .size = sizeof snap};
+    assert(!xiaotai_ui_snapshot(&snap));
+    const uint64_t previous = snap.diag_revision;
+    xiaotai_mem_host_set_free(bytes, bytes);
+    assert(!xiaotai_event_emit("presence.heartbeat", NULL, NULL, 0));
+    const int64_t until = xiaotai_time_us() + 2000000;
+    do {
+        xiaotai_ui_diag_view_t diag;
+        if (!xiaotai_ui_snapshot(&snap) && snap.diag_revision != previous &&
+            !xiaotai_ui_diag_view(snap.diag_revision, &diag)) {
+            assert(diag.has_external_mem && diag.bulk_free_bytes == expected);
+            assert(diag.internal_free_bytes == expected && diag.internal_min_free_bytes == expected);
+            return;
+        }
+        xiaotai_delay_ms(5);
+    } while (xiaotai_time_us() < until);
+    assert(0 && "heartbeat did not refresh diagnostics");
+}
+
 static void test_real_framework_mount_and_cleanup_on_failure(void)
 {
+    xiaotai_mem_host_set_free(65536, 12345);
     /* 1. Full real framework_start mounts identity + net + live + ui + console */
     reset_harness();
     g_delegate_fw_start = true;
@@ -1535,6 +1600,39 @@ static void test_real_framework_mount_and_cleanup_on_failure(void)
     assert(xiaotai_live_net_connected());
     assert(!xiaotai_live_cloud_online());
     assert(snap.online == 0U);
+
+    expect_link(true, -56, false);
+    xiaotai_ui_diag_view_t diag;
+    assert(!xiaotai_ui_diag_view(snap.diag_revision, &diag));
+    assert(diag.internal_free_bytes == 12345 && diag.internal_min_free_bytes == 12345);
+    assert(diag.firmware_version[0] && !diag.bulk_free_bytes);
+    g_has_external_ram = true;
+    expect_memory_sample(23456, 23456);
+#if SIZE_MAX > UINT32_MAX
+    expect_memory_sample((size_t)UINT32_MAX + 4097U, UINT32_MAX);
+#endif
+    g_has_external_ram = false;
+    xiaotai_mem_host_set_free(0, 0);
+    link_reads = 0;
+    link_busy = 2;
+    link_signal = -80;
+    const int64_t begin = xiaotai_time_us();
+    assert(!xiaotai_event_emit("net.signal", NULL, NULL, 0));
+    expect_link(true, -80, false);
+    assert(link_reads == 3 && xiaotai_time_us() - begin >= 40000);
+    link_reads = 0;
+    link_busy = 100;
+    assert(!xiaotai_event_emit("net.state", NULL, NULL, 0));
+    xiaotai_delay_ms(500);
+    assert(link_reads == 4);
+    link_busy = 0;
+    g_link_down = true;
+    assert(!xiaotai_event_emit("net.down", NULL, NULL, 0));
+    expect_link(false, 0, false);
+    g_link_down = false;
+    link_signal = -56;
+    assert(!xiaotai_event_emit("net.up", NULL, NULL, 0));
+    expect_link(true, -56, false);
 
     /* Real #152 production binding fingerprint wiring succeeds once MAC is known */
     const uint8_t mac[6] = {0xAAU, 0xBBU, 0xCCU, 0xDDU, 0xEEU, 0xFFU};
@@ -1635,6 +1733,7 @@ static void test_production_online_binding_and_presence_chain(void)
     assert(atomic_load(&g_mqtt_creates_opts) >= 1U);
     assert(atomic_load(&g_mqtt_publishes) >= 2U);
 
+    expect_link(true, -56, true);
     /* Duplicate net.up with same generation MUST be idempotent (no duplicate login/online_start). */
     assert(xiaotai_event_emit("net.up", &up_args, NULL, 0U) == XIAOTAI_OK);
     xiaotai_delay_ms(50U);
@@ -1813,12 +1912,13 @@ static void test_p0_1_online_window_first_packet_not_dropped(void)
     atomic_store(&g_inject_signal_during_profile, true);
     const xiaotai_args_t pres_down = {.value = 0};
     assert(xiaotai_event_emit("presence.changed", &pres_down, NULL, 0U) == XIAOTAI_OK);
-    xiaotai_delay_ms(20U);
+    expect_link(true, -56, false);
     atomic_store(&g_profile_signal_injected, false);
     const xiaotai_args_t pres_up = {.value = 1};
     assert(xiaotai_event_emit("presence.changed", &pres_up, NULL, 0U) == XIAOTAI_OK);
     assert(wait_snap(snap_ringing, &snap, 5000U));
     assert(atomic_load(&g_profile_signal_injected));
+    expect_link(true, -56, true);
 
     reset_harness();
 }

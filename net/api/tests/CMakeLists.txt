@@ -105,3 +105,8 @@ if(XIAOTAI_HOST_SANITIZE)
             VERBATIM)
     endforeach()
 endif()
+
+xiaotai_host_test(net_link_snapshot SOURCES net_link_snapshot_test.c LINK xiaotai_api)
+xiaotai_host_test(net_link_stub SOURCES net_link_snapshot_test.c ../src/net_link_stub.c
+                  INCLUDE_ONLY xiaotai_api xiaotai_port)
+target_compile_definitions(net_link_stub PRIVATE XIAOTAI_API_WITHOUT_NET=1)

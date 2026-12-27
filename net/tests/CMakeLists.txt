@@ -92,7 +92,7 @@ target_compile_definitions(net_trace_pattern PRIVATE CONFIG_XIAOTAI_NET_PATTERN_
 
 xiaotai_host_test(net_probe_v2 SOURCES probe_v2_test.c ../src/probe_v2.c INCLUDE ../src)
 
-xiaotai_host_test(net_link SOURCES link_test.c LINK xiaotai_net INCLUDE ../src)
+xiaotai_host_test(net_link SOURCES link_test.c LINK xiaotai_net INCLUDE ../src ../api/include)
 target_link_options(net_link PRIVATE "LINKER:--wrap=xiaotai_time_us")
 if(TEST net_link)
     add_test(NAME net_backoff COMMAND net_link backoff)
@@ -170,12 +170,12 @@ if(TEST net_serial)
     endforeach()
 endif()
 
-xiaotai_host_test(net_live_network SOURCES live_network_test.c LINK xiaotai_net INCLUDE ../src)
+xiaotai_host_test(net_live_network SOURCES live_network_test.c LINK xiaotai_net INCLUDE ../src ../api/include)
 xiaotai_host_test(net_live_profiles SOURCES live_profiles_test.c ../src/live_profiles.c
                   INCLUDE ../src LINK xiaotai_port INCLUDE_ONLY xiaotai_net xiaotai_hal xiaotai_framework)
 target_compile_definitions(net_live_profiles PRIVATE XIAOTAI_LIVE_LOCAL_UI=1)
 # The same module built for a board whose earlier firmware used another namespace.
-xiaotai_host_test(net_live_import_space SOURCES live_network_test.c ../src/live_network.c LINK xiaotai_net INCLUDE ../src)
+xiaotai_host_test(net_live_import_space SOURCES live_network_test.c ../src/live_network.c LINK xiaotai_net INCLUDE ../src ../api/include)
 target_compile_definitions(net_live_import_space PRIVATE XIAOTAI_NET_LIVE_IMPORT_SPACE="early_fw")
 net_setup_page()
 xiaotai_host_test(net_beken_platform SOURCES beken_platform_test.c ../beken/udp.c ../beken/page.c
