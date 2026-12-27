@@ -343,6 +343,7 @@ xiaotai_media_status_t xiaotai_media_start(uint64_t g)
     s->phase = STARTING;
     s->output_dirty = true;
     s->io = false;
+    s->inputs_io = false;
     media_unlock();
     xiaotai_media_status_t result = XIAOTAI_MEDIA_OK;
 #if defined(XIAOTAI_MEDIA_STREAM_IO) && XIAOTAI_MEDIA_STREAM_IO
@@ -373,7 +374,7 @@ static void set_silence_locked(media_session_t *s, bool silence)
     while (lane->busy) media_pause_locked();
     ++s->epoch;
     lane->ready = false;
-    if (silence || !s->io) s->silence = silence;
+    if (silence || !s->inputs_io) s->silence = silence;
 }
 
 xiaotai_media_status_t xiaotai_media_set_inputs(uint64_t g, bool silence, xiaotai_media_camera_gate_t target)
@@ -393,25 +394,28 @@ xiaotai_media_status_t xiaotai_media_set_inputs(uint64_t g, bool silence, xiaota
      * admitted sinks and both loans before acknowledging power-down. */
     s->inputs_changing = true;
     bool resume = s->video_off && !off;
-    s->video_off = off || s->io;
+    s->video_off = off || s->inputs_io;
     if (silence) set_silence_locked(s, true);
-    if (resume && !s->io && s->phase == RUNNING) {
+    if (resume && !s->inputs_io && s->phase == RUNNING) {
         media_unlock();
         xiaotai_media_status_t result = start_camera(s);
         media_lock();
-        if (result) s->io = true;
+        if (result) {
+            s->inputs_io = true;
+            s->io = true;
+        }
     }
     /* A failed close must not commit a simultaneous unmute. */
     if (off) {
         while (s->camera_worker) media_pause_locked();
     }
-    if (!s->io && !silence) set_silence_locked(s, false);
-    if (s->io) {
+    if (!s->inputs_io && !silence) set_silence_locked(s, false);
+    if (s->inputs_io) {
         s->video_off = true;
         while (s->camera_worker) media_pause_locked();
     }
     s->inputs_changing = false;
-    return leave(s->io ? XIAOTAI_MEDIA_IO : XIAOTAI_MEDIA_OK);
+    return leave(s->inputs_io ? XIAOTAI_MEDIA_IO : XIAOTAI_MEDIA_OK);
 }
 #endif
 

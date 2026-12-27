@@ -108,6 +108,7 @@ static xiaotai_media_status_t change(media_session_t *s, uint64_t g, bool silenc
 {
     if (!s || s->generation != g || (s->phase != PREPARED && s->phase != RUNNING) || (silence && !s->mic))
         return XIAOTAI_MEDIA_STATE;
+    if (s->inputs_changing) return XIAOTAI_MEDIA_BUSY;
     if (s->io) return XIAOTAI_MEDIA_IO;
     if (s->phase == RUNNING && target != XIAOTAI_MEDIA_CAMERA_OFF &&
         s->stream->observing != (target == XIAOTAI_MEDIA_CAMERA_OBSERVE))
@@ -140,6 +141,7 @@ static xiaotai_media_status_t change(media_session_t *s, uint64_t g, bool silenc
      * Running sessions retain the worker to allow OBSERVE after OFF. */
     if (s->phase == PREPARED && !s->cfg.video && target == XIAOTAI_MEDIA_CAMERA_OFF)
         s->camera = NULL;
+    s->inputs_changing = true;
     bool video = io->gate != target;
     unsigned mic = atomic_load(&io->audio_gate);
     bool audio = ((mic & PRIVATE) != 0) != silence;
@@ -173,6 +175,7 @@ static xiaotai_media_status_t change(media_session_t *s, uint64_t g, bool silenc
     /* No audio take can observe a tentative unmute on a failed switch. */
     if (s->io && audio && !silence) atomic_fetch_or(&io->audio_gate, PRIVATE);
     io->audio_changing = false;
+    s->inputs_changing = false;
     return s->io ? XIAOTAI_MEDIA_IO : XIAOTAI_MEDIA_OK;
 }
 

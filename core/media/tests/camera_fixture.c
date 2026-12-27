@@ -2,7 +2,7 @@
 #include "camera_fixture.h"
 
 unsigned borrowed, returned, powered, opened, closed;
-bool fail_open, terminal_open;
+bool fail_open, terminal_open, fail_close;
 void (*on_camera_borrow)(void);
 void (*on_camera_release)(void);
 xiaotai_err_t (*on_camera_fill)(xiaotai_camera_frame_t *frame);
@@ -38,7 +38,7 @@ static xiaotai_err_t stop(void *p)
     (void)p;
     assert(borrowed == returned && xiaotai_task_is_current(&owner));
     ++closed;
-    return XIAOTAI_OK;
+    return fail_close ? XIAOTAI_FAIL : XIAOTAI_OK;
 }
 static xiaotai_err_t borrow(void *p, xiaotai_camera_frame_t *frame)
 {

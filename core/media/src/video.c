@@ -712,6 +712,7 @@ typedef struct {
     uint64_t generation;
     unsigned retries;
     bool close_due;
+    bool release_failed;
 } capture_run_t;
 
 static bool can_reopen_locked(const media_session_t *s, const capture_run_t *run)
@@ -854,7 +855,10 @@ static void stream(media_session_t *s, capture_run_t *run)
             capture_error = c->release(c->self, &raw);
             if (capture_error) media_fault(s);
             media_lock();
-            if (!running) break;
+            if (!running) {
+                run->release_failed = capture_error != XIAOTAI_OK;
+                break;
+            }
             continue;
         }
         if (native_h264 && force) wait_keyframe = true;
@@ -912,6 +916,7 @@ static void stream(media_session_t *s, capture_run_t *run)
         }
         media_lock();
         if (failed || (!good && !awaiting_key)) s->key = true;
+        if (capture_error && (s->phase != RUNNING || s->video_off)) run->release_failed = true;
     }
 }
 
@@ -950,17 +955,23 @@ void media_camera_task(void *arg)
     capture_run_t run = {.generation = s->generation, .close_due = power};
     if (!err) stream(s, &run);
     media_unlock();
+    bool teardown_err = run.release_failed;
     if (power) {
         if (run.close_due) {
             const xiaotai_err_t close_err = c->close(c->self);
             if (close_err) {
                 XIAOTAI_LOGE("media", "camera close failed: err=%d", (int)close_err);
+                teardown_err = true;
                 media_fault(s);
             }
         }
-        if (c->set_power(c->self, false)) media_fault(s);
+        if (c->set_power(c->self, false)) {
+            teardown_err = true;
+            media_fault(s);
+        }
     }
     media_lock();
+    if (teardown_err) s->inputs_io = true;
     s->camera_worker = false;
     media_unlock();
     media_finished(s);
