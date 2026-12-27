@@ -26,6 +26,7 @@ typedef struct {
 typedef struct {
     uint64_t id, attempt;
     bool strict_call_id_only;
+    uint8_t video_dir;
     char call[65], openid[65], room[129], app[65], model[65];
     InvitationData *data;
 } Invitation;
@@ -59,6 +60,7 @@ enum { CLOUD_WECHAT_CACHE_CAP = 64 };
 typedef struct {
     xiaotai_cloud_service_voip_contact contact;
     bool video_capable;
+    xiaotai_cloud_service_peer_video peer_video;
 } WechatCacheEntry;
 typedef struct {
     bool known;

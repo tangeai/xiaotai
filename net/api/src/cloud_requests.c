@@ -627,6 +627,7 @@ static xiaotai_err_t keep_contacts(Session *s, const xiaotai_json_doc_t *doc, Co
         /* Same immutable token already validated by read_contacts_full. */
         contact(doc, item, &c);
         fill_voip_contact(doc, item, &c, &entries[i].contact);
+        entries[i].peer_video = c.peer_video;
         if (xiaotai_json_bool(doc, xiaotai_json_get(doc, item, "video_capable"), &entries[i].video_capable))
             entries[i].video_capable = true;
     }
@@ -700,6 +701,7 @@ xiaotai_err_t xiaotai_cloud_service_wechat_contact_get(Session *s, uint16_t inde
         memcpy(out->name, entry->contact.name, sizeof out->name);
         out->name[sizeof out->name - 1U] = '\0';
         out->video_capable = entry->video_capable;
+        out->peer_video = entry->peer_video;
     }
     return cloud_leave(s, BUSINESS, e);
 }
@@ -781,6 +783,46 @@ static bool signal_field(const xiaotai_json_doc_t *doc, int obj, const char *key
 }
 
 #define CLOUD(name) XIAOTAI_CLOUD_SERVICE_##name
+static bool sends_video(uint8_t dir)
+{
+    return dir == CLOUD(VOIP_SENDONLY) || dir == CLOUD(VOIP_SENDRECV);
+}
+
+static bool receives_video(uint8_t dir)
+{
+    return dir == CLOUD(VOIP_RECVONLY) || dir == CLOUD(VOIP_SENDRECV);
+}
+
+static bool camera_allowed(const xiaotai_json_doc_t *doc, int obj, const char *key)
+{
+    int i = member(doc, obj, key);
+    int64_t status;
+    return i == -1 || (i >= 0 && !xiaotai_json_int(doc, i, &status) && status == 0);
+}
+
+/* Keep the offer in peer order. Camera flags and the original dial intent
+ * can only narrow it. The business layer still matches local codecs. */
+static uint8_t signal_video(const xiaotai_json_doc_t *doc, int obj, bool video, bool wechat,
+                            bool outgoing, uint8_t requested, xiaotai_cloud_service_peer_video *peer)
+{
+    xiaotai_json_view_t view;
+    size_t len;
+    const char *raw = xiaotai_json_raw(doc, obj, &len);
+    if (!raw || xiaotai_json_view_parse(raw, len, NULL, &view)) return CLOUD(VOIP_AUDIO);
+    *peer = peer_profile(view, wechat);
+    if (!video) return CLOUD(VOIP_AUDIO);
+    bool send = peer->down_video >= CLOUD(CODEC_H264);
+    bool receive = peer->up_video >= CLOUD(CODEC_H264);
+    if (wechat) {
+        bool caller = camera_allowed(doc, obj, "wx_caller_camera_status");
+        bool listener = camera_allowed(doc, obj, "wx_listener_camera_status");
+        send &= outgoing ? caller && sends_video(requested) : listener;
+        receive &= outgoing ? listener && receives_video(requested) : caller;
+    }
+    if (send) return receive ? CLOUD(VOIP_SENDRECV) : CLOUD(VOIP_SENDONLY);
+    return receive ? CLOUD(VOIP_RECVONLY) : CLOUD(VOIP_AUDIO);
+}
+
 typedef xiaotai_cloud_service_voip_ref VoipRef;
 
 static Invitation *invitation(Session *s, VoipRef ref)
@@ -899,8 +941,8 @@ static xiaotai_err_t voip_call_entered(Session *s, const xiaotai_cloud_service_v
     for (unsigned i = 0; i < 3; i++)
         xiaotai_json_put_string(&w, keys[i], fields[i]);
     /* Platform camera status uses 0 for enabled and 1 for disabled. */
-    const int caller_camera_status = (dir == CLOUD(VOIP_AUDIO)) ? 1 : 0;
-    const int listener_camera_status = (dir == CLOUD(VOIP_SENDRECV)) ? 0 : 1;
+    const int caller_camera_status = !sends_video(dir);
+    const int listener_camera_status = !receives_video(dir);
     xiaotai_json_put_string(&w, "wx_room_type", dir ? "video" : "voice");
     xiaotai_json_put_int(&w, "wx_version_type", 0);
     xiaotai_json_put_int(&w, "calling_timeout_sec", 30);
@@ -919,6 +961,7 @@ static xiaotai_err_t voip_call_entered(Session *s, const xiaotai_cloud_service_v
     if (!e) {
         s->data->signals.early = early;
         v->attempt = attempt;
+        v->video_dir = dir;
         v->strict_call_id_only = ambiguous_target(s, c->wx_user_openid);
         strcpy(v->openid, c->wx_user_openid);
         s->data->signals.last_attempt = attempt;
@@ -978,7 +1021,7 @@ xiaotai_err_t xiaotai_cloud_service_voip_call(Session *s, const xiaotai_cloud_se
                                               uint64_t attempt)
 {
     static const char path[] = "/v1/voip/device/call";
-    if (!c || !attempt || dir > CLOUD(VOIP_SENDRECV)) return voip_result(path, NULL, XIAOTAI_ERR_INVALID_ARG);
+    if (!c || !attempt || dir > CLOUD(VOIP_RECVONLY)) return voip_result(path, NULL, XIAOTAI_ERR_INVALID_ARG);
     const char *fields[] = {c->wx_app_id, c->wx_user_openid, c->wx_model_id, c->name};
     for (unsigned i = 0; i < 4; i++) {
         xiaotai_err_t err = field(fields[i], 65, i == 1);
@@ -994,7 +1037,7 @@ xiaotai_err_t xiaotai_cloud_service_voip_call_by_ref(Session *s, xiaotai_cloud_s
                                                      uint64_t attempt)
 {
     static const char path[] = "/v1/voip/device/call";
-    if (!s || !attempt || dir > CLOUD(VOIP_SENDRECV) || (ref.opaque[0] == 0U && ref.opaque[1] == 0U))
+    if (!s || !attempt || dir > CLOUD(VOIP_RECVONLY) || (ref.opaque[0] == 0U && ref.opaque[1] == 0U))
         return voip_result(path, NULL, XIAOTAI_ERR_INVALID_ARG);
     xiaotai_err_t e = cloud_enter(s, BUSINESS);
     if (e) return voip_result(path, NULL, e);
@@ -1252,7 +1295,7 @@ static xiaotai_err_t wx_notice(Session *s, const xiaotai_json_doc_t *doc, int ob
                                size_t size, WxReplay *pending)
 {
     const bool replayed = pending != NULL;
-    char call[65] = {0}, openid[65] = {0}, from[65] = {0}, room[129] = {0}, mode[16] = {0};
+    char call[65] = {0}, openid[65] = {0}, from[65] = {0}, room[129] = {0};
     if (!signal_field(doc, obj, "wx_room_id", room, sizeof room)) return XIAOTAI_OK;
     /* Invalid optional values are absent, but duplicate routing keys are ambiguous. */
     if (member(doc, obj, "wx_call_id") == -2 || member(doc, obj, "call_id") == -2 ||
@@ -1263,7 +1306,6 @@ static xiaotai_err_t wx_notice(Session *s, const xiaotai_json_doc_t *doc, int ob
     if (!native_id) optional_field(doc, obj, "call_id", call, sizeof call);
     optional_field(doc, obj, "wx_user_openid", openid, sizeof openid);
     optional_field(doc, obj, "wx_from", from, sizeof from);
-    optional_field(doc, obj, "wx_room_type", mode, sizeof mode);
     if (!replayed) signal_lock(s);
     Signals *state = &s->data->signals;
     Invitation *out = &state->outgoing;
@@ -1351,7 +1393,9 @@ static xiaotai_err_t wx_notice(Session *s, const xiaotai_json_doc_t *doc, int ob
         }
     }
     event = (xiaotai_cloud_service_voip_signal){
-        .online_gen = online_generation(s), .attempt = v->attempt, .video = !strcmp(mode, "video")};
+        .online_gen = online_generation(s), .attempt = v->attempt,
+        .video = xiaotai_json_equals(doc, member(doc, obj, "wx_room_type"), "video")};
+    event.video_dir = signal_video(doc, obj, event.video, true, outgoing, v->video_dir, &event.peer_video);
     if (binding) {
         if (!*room || (v->id && !strcmp(v->room, room)) || (outgoing && *v->room)) goto done;
         if (kind == CLOUD(CALLEE_ANSWERED) && !outgoing) goto done;
@@ -1444,7 +1488,9 @@ xiaotai_err_t cloud_signal(void *ctx, presence_source_t source, const char *data
             return XIAOTAI_OK;
         xiaotai_cloud_service_contacts_updated update = {.online_generation = event.online_generation,
                                                           .scope = CLOUD(CONTACTS_ALL)};
-        if (!strcmp(channel, "wx")) update.scope = CLOUD(CONTACTS_WECHAT);
+        /* A delta is only a refresh hint. Never merge unversioned capabilities into a live book. */
+        if (!*channel && payload >= 0) optional_field(&doc, payload, "contact_type", channel, sizeof channel);
+        if (wechat(channel)) update.scope = CLOUD(CONTACTS_WECHAT);
         if (!strcmp(channel, "device")) update.scope = CLOUD(CONTACTS_DEVICE);
         return xiaotai_event_emit(XIAOTAI_EVENT_CLOUD_SERVICE_CONTACTS_UPDATED, NULL, &update, sizeof update)
                    ? XIAOTAI_FAIL : XIAOTAI_OK;
@@ -1476,6 +1522,7 @@ xiaotai_err_t cloud_signal(void *ctx, presence_source_t source, const char *data
         char mode[16] = {0};
         if (payload < 0 || !signal_field(&doc, payload, "call_type", mode, sizeof mode)) break;
         event.video = !strcmp(mode, "video");
+        event.video_dir = signal_video(&doc, payload, event.video, false, false, 0, &event.peer_video);
         event.kind = (xiaotai_cloud_service_signal_kind)i;
         if (payload < 0 || tokens[payload].type != XIAOTAI_JSON_OBJECT ||
             !signal_field(&doc, payload, "room_id", event.room_id, sizeof event.room_id) ||
