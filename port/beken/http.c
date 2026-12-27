@@ -10,6 +10,7 @@
  *   - Strict Content-Length and streaming Transfer-Encoding: chunked parsing. */
 #include "xiaotai/port/http.h"
 #include "bk_internal.h"
+#include "bk_sock_err.h"
 #include "http_rules.h"
 #include "xiaotai/port/mem.h"
 #include "xiaotai/port/os.h"
@@ -38,6 +39,9 @@ struct xiaotai_http {
     int fd;
     bool tls_active;
     bool connected;
+    uint32_t bio_spurious_rx;
+    uint32_t bio_spurious_tx;
+    int32_t last_sock_err;
     http_origin_t origin;
     /* Exclusive from http_try_acquire through http_release. Head, upload
      * and receive run sequentially and share one PSRAM buffer. */
@@ -188,30 +192,57 @@ static void drop_connection(xiaotai_http_t *c)
         c->fd = -1;
     }
     c->connected = false;
+    c->bio_spurious_rx = 0U;
+    c->bio_spurious_tx = 0U;
+    c->last_sock_err = 0;
 }
 
 static int tls_bio_send(void *ctx, const unsigned char *buf, size_t len)
 {
     xiaotai_http_t *c = (xiaotai_http_t *)ctx;
     const ssize_t n = lwip_send(c->fd, buf, len, 0);
-    if (n >= 0) return (int)n;
-    return (errno == EAGAIN || errno == EWOULDBLOCK) ? MBEDTLS_ERR_SSL_WANT_WRITE : -1;
+    const int err = errno;
+    if (n > 0) {
+        c->bio_spurious_tx = 0U;
+        return (int)n;
+    }
+    if (n == 0) return len == 0U ? 0 : -1;
+    int resolved = err;
+    if (bk_sock_send_is_would_block(c->fd, err, &c->bio_spurious_tx, &resolved)) {
+        return MBEDTLS_ERR_SSL_WANT_WRITE;
+    }
+    c->last_sock_err = resolved;
+    return -1;
 }
 
 static int tls_bio_recv(void *ctx, unsigned char *buf, size_t len)
 {
     xiaotai_http_t *c = (xiaotai_http_t *)ctx;
     const ssize_t n = lwip_recv(c->fd, buf, len, 0);
-    if (n >= 0) return (int)n;
-    return (errno == EAGAIN || errno == EWOULDBLOCK) ? MBEDTLS_ERR_SSL_WANT_READ : -1;
+    const int err = errno;
+    if (n > 0) {
+        c->bio_spurious_rx = 0U;
+        return (int)n;
+    }
+    if (n == 0) {
+        /* Peer closed TCP connection (FIN EOF): never treat as WANT_READ. */
+        return 0;
+    }
+    int resolved = err;
+    if (bk_sock_recv_is_would_block(c->fd, err, &c->bio_spurious_rx, &resolved)) {
+        return MBEDTLS_ERR_SSL_WANT_READ;
+    }
+    c->last_sock_err = resolved;
+    return -1;
 }
 
 /* Wait for socket readability/writability up to op_budget_ms while honoring
- * request cancellation and total request deadline. */
-static xiaotai_err_t wait_socket_io(xiaotai_http_t *c, bool for_write,
+ * request cancellation, total request deadline, and bounded retry backoff. */
+static xiaotai_err_t wait_socket_io(xiaotai_http_t *c, bool for_write, uint32_t spurious_cnt,
                                     const xiaotai_http_request_t *request,
                                     int64_t req_start_us, int64_t op_start_us)
 {
+    uint32_t backoff_ms = bk_sock_retry_backoff_ms(spurious_cnt);
     for (;;) {
         if (http_is_cancelled(c)) {
             return XIAOTAI_ERR_INVALID_STATE;
@@ -227,18 +258,29 @@ static xiaotai_err_t wait_socket_io(xiaotai_http_t *c, bool for_write,
             if (rem < op_left) op_left = rem;
         }
 
+        if (backoff_ms > 0U) {
+            const uint32_t nap = backoff_ms < op_left ? backoff_ms : op_left;
+            xiaotai_delay_ms(nap);
+            backoff_ms = 0U;
+            continue;
+        }
+
         const uint32_t slice = op_left < BK_HTTP_POLL_SLICE_MS ? op_left : BK_HTTP_POLL_SLICE_MS;
-        fd_set fds;
-        FD_ZERO(&fds);
-        FD_SET(c->fd, &fds);
-        struct timeval tv = {
-            .tv_sec = (time_t)(slice / 1000U),
-            .tv_usec = (suseconds_t)((slice % 1000U) * 1000U),
-        };
-        const int r = lwip_select(c->fd + 1, for_write ? NULL : &fds, for_write ? &fds : NULL, NULL, &tv);
+        int wait_err = 0;
+        const int r = bk_sock_wait_ready(c->fd, for_write, slice, &wait_err);
         if (r > 0) return XIAOTAI_OK;
-        if (r < 0 && errno != EINTR) return XIAOTAI_FAIL;
+        if (r < 0) {
+            if (wait_err != 0) c->last_sock_err = wait_err;
+            return XIAOTAI_FAIL;
+        }
     }
+}
+
+static void http_backfill_wait_error(xiaotai_http_t *c, xiaotai_err_t werr, int32_t *plat_err)
+{
+    if (werr != XIAOTAI_FAIL || !plat_err) return;
+    const int err = bk_sock_read_error(c->fd, c->last_sock_err ? (int)c->last_sock_err : ECONNRESET);
+    *plat_err = err;
 }
 
 static xiaotai_err_t transport_send_all(xiaotai_http_t *c, const uint8_t *data, size_t len,
@@ -246,6 +288,9 @@ static xiaotai_err_t transport_send_all(xiaotai_http_t *c, const uint8_t *data, 
                                         int32_t *plat_err)
 {
     size_t sent = 0U;
+    uint32_t spurious_tx = 0U;
+    c->bio_spurious_tx = 0U;
+    c->last_sock_err = 0;
     while (sent < len) {
         if (http_is_cancelled(c)) return XIAOTAI_ERR_INVALID_STATE;
         if (http_rules_io_budget(request, elapsed_ms(req_start_us)) == 0U) {
@@ -260,23 +305,42 @@ static xiaotai_err_t transport_send_all(xiaotai_http_t *c, const uint8_t *data, 
             if (c->tls_active) {
                 n = mbedtls_ssl_write(&c->ssl, data + sent, len - sent);
                 if (n == MBEDTLS_ERR_SSL_WANT_WRITE || n == MBEDTLS_ERR_SSL_WANT_READ) {
-                    const xiaotai_err_t werr = wait_socket_io(c, n == MBEDTLS_ERR_SSL_WANT_WRITE,
-                                                              request, req_start_us, op_start);
-                    if (werr != XIAOTAI_OK) return werr;
+                    const bool want_write = (n == MBEDTLS_ERR_SSL_WANT_WRITE);
+                    const uint32_t cnt = want_write ? c->bio_spurious_tx : c->bio_spurious_rx;
+                    const xiaotai_err_t werr =
+                        wait_socket_io(c, want_write, cnt, request, req_start_us, op_start);
+                    if (werr != XIAOTAI_OK) {
+                        http_backfill_wait_error(c, werr, plat_err);
+                        return werr;
+                    }
                     continue;
+                }
+                if (n <= 0) {
+                    if (plat_err) *plat_err = c->last_sock_err ? c->last_sock_err : n;
+                    return XIAOTAI_FAIL;
                 }
             } else {
                 n = (int)lwip_send(c->fd, data + sent, len - sent, 0);
-                if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
-                    const xiaotai_err_t werr =
-                        wait_socket_io(c, true, request, req_start_us, op_start);
-                    if (werr != XIAOTAI_OK) return werr;
-                    continue;
+                const int err = errno;
+                if (n < 0) {
+                    int resolved = err;
+                    if (bk_sock_send_is_would_block(c->fd, err, &spurious_tx, &resolved)) {
+                        const xiaotai_err_t werr =
+                            wait_socket_io(c, true, spurious_tx, request, req_start_us, op_start);
+                        if (werr != XIAOTAI_OK) {
+                            http_backfill_wait_error(c, werr, plat_err);
+                            return werr;
+                        }
+                        continue;
+                    }
+                    if (plat_err) *plat_err = resolved;
+                    return XIAOTAI_FAIL;
                 }
-            }
-            if (n <= 0) {
-                if (plat_err) *plat_err = c->tls_active ? n : errno;
-                return XIAOTAI_FAIL;
+                if (n == 0) {
+                    if (plat_err) *plat_err = ECONNRESET;
+                    return XIAOTAI_FAIL;
+                }
+                spurious_tx = 0U;
             }
             sent += (size_t)n;
             break;
@@ -291,6 +355,9 @@ static xiaotai_err_t transport_recv_some(xiaotai_http_t *c, uint8_t *buf, size_t
                                          size_t *got, int32_t *plat_err)
 {
     *got = 0U;
+    uint32_t spurious_rx = 0U;
+    c->bio_spurious_rx = 0U;
+    c->last_sock_err = 0;
     const int64_t op_start = xiaotai_time_us();
     for (;;) {
         if (http_is_cancelled(c)) {
@@ -306,23 +373,43 @@ static xiaotai_err_t transport_recv_some(xiaotai_http_t *c, uint8_t *buf, size_t
             n = mbedtls_ssl_read(&c->ssl, buf, cap);
             if (n == MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY) return XIAOTAI_OK;
             if (n == MBEDTLS_ERR_SSL_WANT_READ || n == MBEDTLS_ERR_SSL_WANT_WRITE) {
-                const xiaotai_err_t werr = wait_socket_io(c, n == MBEDTLS_ERR_SSL_WANT_WRITE,
-                                                          request, req_start_us, op_start);
-                if (werr != XIAOTAI_OK) return werr;
+                const bool want_write = (n == MBEDTLS_ERR_SSL_WANT_WRITE);
+                const uint32_t cnt = want_write ? c->bio_spurious_tx : c->bio_spurious_rx;
+                const xiaotai_err_t werr =
+                    wait_socket_io(c, want_write, cnt, request, req_start_us, op_start);
+                if (werr != XIAOTAI_OK) {
+                    http_backfill_wait_error(c, werr, plat_err);
+                    return werr;
+                }
                 continue;
+            }
+            if (n < 0) {
+                if (plat_err) *plat_err = c->last_sock_err ? c->last_sock_err : n;
+                return XIAOTAI_FAIL;
             }
         } else {
             n = (int)lwip_recv(c->fd, buf, cap, 0);
-            if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
-                const xiaotai_err_t werr =
-                    wait_socket_io(c, false, request, req_start_us, op_start);
-                if (werr != XIAOTAI_OK) return werr;
-                continue;
+            const int err = errno;
+            if (n == 0) {
+                /* Peer closed TCP connection (FIN EOF): never treat as EAGAIN. */
+                *got = 0U;
+                return XIAOTAI_OK;
             }
-        }
-        if (n < 0) {
-            if (plat_err) *plat_err = c->tls_active ? n : errno;
-            return XIAOTAI_FAIL;
+            if (n < 0) {
+                int resolved = err;
+                if (bk_sock_recv_is_would_block(c->fd, err, &spurious_rx, &resolved)) {
+                    const xiaotai_err_t werr =
+                        wait_socket_io(c, false, spurious_rx, request, req_start_us, op_start);
+                    if (werr != XIAOTAI_OK) {
+                        http_backfill_wait_error(c, werr, plat_err);
+                        return werr;
+                    }
+                    continue;
+                }
+                if (plat_err) *plat_err = resolved;
+                return XIAOTAI_FAIL;
+            }
+            spurious_rx = 0U;
         }
         *got = (size_t)n;
         return XIAOTAI_OK;
@@ -482,10 +569,37 @@ void xiaotai_http_destroy(xiaotai_http_t *client)
 
 bool xiaotai_http_idle_connection(xiaotai_http_t *client)
 {
-    if (!client || !client->connected || client->fd < 0) return false;
+    if (!client || !client->connected || !bk_sock_fd_valid(client->fd)) {
+        if (client && client->connected) drop_connection(client);
+        return false;
+    }
+    if (client->tls_active &&
+        (mbedtls_ssl_get_bytes_avail(&client->ssl) > 0U ||
+         mbedtls_ssl_check_pending(&client->ssl) != 0)) {
+        /* Unread decrypted or buffered TLS record/alert rules out safe reuse. */
+        drop_connection(client);
+        return false;
+    }
+    fd_set rfds;
+    fd_set efds;
+    FD_ZERO(&rfds);
+    FD_ZERO(&efds);
+    FD_SET(client->fd, &rfds);
+    FD_SET(client->fd, &efds);
+    struct timeval zero_tv = {.tv_sec = 0, .tv_usec = 0};
+    const int sr = lwip_select(client->fd + 1, &rfds, NULL, &efds, &zero_tv);
+    if (sr == 0) return true;
+    if (sr < 0 || FD_ISSET(client->fd, &efds)) {
+        drop_connection(client);
+        return false;
+    }
+    /* Socket is readable: peer closed (FIN/RST) or sent unexpected data. */
     uint8_t probe = 0U;
     const ssize_t r = lwip_recv(client->fd, &probe, 1U, MSG_PEEK | MSG_DONTWAIT);
-    if (r < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return true;
+    const int err = errno;
+    if (r < 0 && bk_sock_recv_is_would_block(client->fd, err, NULL, NULL)) {
+        return true;
+    }
     drop_connection(client);
     return false;
 }
@@ -568,23 +682,32 @@ static __attribute__((noinline)) xiaotai_err_t open_connection(
 
     const int64_t op_start = xiaotai_time_us();
     int crc = lwip_connect(c->fd, res->ai_addr, res->ai_addrlen);
-    if (crc != 0 && errno == EINPROGRESS) {
-        const xiaotai_err_t werr = wait_socket_io(c, true, request, req_start_us, op_start);
-        if (werr != XIAOTAI_OK) {
-            lwip_freeaddrinfo(res);
-            bk_tls_ca_release(ca_ref);
-            drop_connection(c);
-            return werr;
-        }
-        int so_err = 0;
-        socklen_t slen = sizeof(so_err);
-        if (lwip_getsockopt(c->fd, SOL_SOCKET, SO_ERROR, &so_err, &slen) == 0 && so_err == 0) {
-            crc = 0;
+    const int conn_err = (crc != 0) ? errno : 0;
+    if (crc != 0) {
+        int check_err = conn_err;
+        if (bk_sock_connect_in_progress(c->fd, conn_err, &check_err)) {
+            c->last_sock_err = 0;
+            const xiaotai_err_t werr = wait_socket_io(c, true, 0U, request, req_start_us, op_start);
+            if (werr != XIAOTAI_OK) {
+                if (werr == XIAOTAI_FAIL) {
+                    int so_err = (int)c->last_sock_err;
+                    if (so_err == 0) (void)bk_sock_connect_finished_ok(c->fd, &so_err);
+                    resp->platform_error = so_err ? so_err : ECONNREFUSED;
+                }
+                lwip_freeaddrinfo(res);
+                bk_tls_ca_release(ca_ref);
+                drop_connection(c);
+                return werr;
+            }
+            int so_err = 0;
+            if (bk_sock_connect_finished_ok(c->fd, &so_err)) {
+                crc = 0;
+            } else {
+                resp->platform_error = so_err;
+            }
         } else {
-            resp->platform_error = so_err;
+            resp->platform_error = check_err;
         }
-    } else if (crc != 0) {
-        resp->platform_error = errno;
     }
     lwip_freeaddrinfo(res);
     if (crc != 0) {
@@ -622,6 +745,9 @@ static __attribute__((noinline)) xiaotai_err_t open_connection(
         if (rc == 0) rc = mbedtls_ssl_set_hostname(&c->ssl, origin->host);
         if (rc == 0) {
             mbedtls_ssl_set_bio(&c->ssl, c, tls_bio_send, tls_bio_recv, NULL);
+            c->bio_spurious_rx = 0U;
+            c->bio_spurious_tx = 0U;
+            c->last_sock_err = 0;
             const int64_t hs_start = xiaotai_time_us();
             for (;;) {
                 if (http_is_cancelled(c)) {
@@ -635,9 +761,12 @@ static __attribute__((noinline)) xiaotai_err_t open_connection(
                 rc = mbedtls_ssl_handshake(&c->ssl);
                 if (rc == 0) break;
                 if (rc == MBEDTLS_ERR_SSL_WANT_READ || rc == MBEDTLS_ERR_SSL_WANT_WRITE) {
-                    const xiaotai_err_t werr = wait_socket_io(c, rc == MBEDTLS_ERR_SSL_WANT_WRITE,
-                                                              request, req_start_us, hs_start);
+                    const bool want_write = (rc == MBEDTLS_ERR_SSL_WANT_WRITE);
+                    const uint32_t cnt = want_write ? c->bio_spurious_tx : c->bio_spurious_rx;
+                    const xiaotai_err_t werr =
+                        wait_socket_io(c, want_write, cnt, request, req_start_us, hs_start);
                     if (werr != XIAOTAI_OK) {
+                        http_backfill_wait_error(c, werr, &resp->platform_error);
                         drop_connection(c);
                         return werr;
                     }
@@ -647,7 +776,7 @@ static __attribute__((noinline)) xiaotai_err_t open_connection(
             }
         }
         if (rc != 0) {
-            resp->platform_error = rc;
+            resp->platform_error = (rc == -1 && c->last_sock_err != 0) ? c->last_sock_err : rc;
             drop_connection(c);
             return XIAOTAI_FAIL;
         }

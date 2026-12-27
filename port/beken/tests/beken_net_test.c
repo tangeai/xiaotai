@@ -162,6 +162,196 @@ int bk_mock_fcntl(int fd, int cmd, ...)
     return -1;
 }
 
+/* Mock socket I/O fault-injection layer for BK7258 SMP global-errno race tests.
+ * Server/broker helper threads call POSIX send/recv directly; only code under
+ * test calls lwip_* macros mapped here. */
+static struct {
+    atomic_int recv_calls;
+    atomic_int send_calls;
+    atomic_int recv_inject_count;
+    atomic_int recv_inject_errno;
+    atomic_int recv_inject_so_error;     /* <0 disabled; >=0 arm so_error_override when recv fault fires */
+    atomic_int send_inject_count;
+    atomic_int send_inject_errno;
+    atomic_int send_inject_eintr_so_error; /* <0 disabled; >=0 arm select EINTR + SO_ERROR when send fault fires */
+    atomic_llong send_inject_until_us;   /* <=0 disabled; >0 fail send with send_inject_errno until deadline */
+    atomic_int connect_clobber_errno;    /* <0 disabled; >=0 force -1 with this errno after real connect */
+    atomic_int connect_sync_fail_errno;  /* <0 disabled; >=0 skip real connect and return -1 with this errno */
+    atomic_int so_error_override;        /* <0 passthrough; >=0 consume-on-read SO_ERROR (clears to 0) */
+    atomic_int eof_clobber_errno;        /* <0 disabled; >=0 set errno on recv()==0 */
+    atomic_bool select_force_except;     /* only efds set */
+    atomic_bool select_force_rw_except;  /* both rfds/wfds AND efds set (matches BK-AVDK err_tcp) */
+    atomic_bool select_force_rfds_only;  /* only rfds set (efds cleared) for MSG_PEEK coverage */
+    atomic_int select_eintr_count;       /* >0 force select() -> -1 / EINTR (consume-once per call) */
+    atomic_int select_eintr_so_error;    /* <0 disabled; >=0 arm so_error_override when select EINTR fires */
+    atomic_bool peername_force_enotconn; /* force lwip_getpeername() -> -1 / ENOTCONN */
+} s_sock_fault = {
+    .connect_clobber_errno = -1,
+    .connect_sync_fail_errno = -1,
+    .recv_inject_so_error = -1,
+    .send_inject_eintr_so_error = -1,
+    .so_error_override = -1,
+    .eof_clobber_errno = -1,
+    .select_eintr_so_error = -1,
+};
+
+static void sock_fault_reset(void)
+{
+    atomic_store(&s_sock_fault.recv_calls, 0);
+    atomic_store(&s_sock_fault.send_calls, 0);
+    atomic_store(&s_sock_fault.recv_inject_count, 0);
+    atomic_store(&s_sock_fault.recv_inject_errno, 0);
+    atomic_store(&s_sock_fault.recv_inject_so_error, -1);
+    atomic_store(&s_sock_fault.send_inject_count, 0);
+    atomic_store(&s_sock_fault.send_inject_errno, 0);
+    atomic_store(&s_sock_fault.send_inject_eintr_so_error, -1);
+    atomic_store(&s_sock_fault.send_inject_until_us, 0LL);
+    atomic_store(&s_sock_fault.connect_clobber_errno, -1);
+    atomic_store(&s_sock_fault.connect_sync_fail_errno, -1);
+    atomic_store(&s_sock_fault.so_error_override, -1);
+    atomic_store(&s_sock_fault.eof_clobber_errno, -1);
+    atomic_store(&s_sock_fault.select_force_except, false);
+    atomic_store(&s_sock_fault.select_force_rw_except, false);
+    atomic_store(&s_sock_fault.select_force_rfds_only, false);
+    atomic_store(&s_sock_fault.select_eintr_count, 0);
+    atomic_store(&s_sock_fault.select_eintr_so_error, -1);
+    atomic_store(&s_sock_fault.peername_force_enotconn, false);
+}
+
+int bk_mock_connect(int fd, const struct sockaddr *addr, socklen_t addrlen)
+{
+    const int sync_fail = atomic_exchange(&s_sock_fault.connect_sync_fail_errno, -1);
+    if (sync_fail >= 0) {
+        /* Simulate BK-AVDK synchronous connect failure (e.g. ERR_RTE leaving pcb==CLOSED)
+         * whose global errno was overwritten by another SMP core to sync_fail (e.g. 0). */
+        errno = sync_fail;
+        return -1;
+    }
+    const int rc = connect(fd, addr, addrlen);
+    const int saved = errno;
+    const int clobber = atomic_exchange(&s_sock_fault.connect_clobber_errno, -1);
+    if (clobber >= 0 && (rc == 0 || (rc < 0 && saved == EINPROGRESS))) {
+        /* On BK-AVDK lwIP, lwip_getpeername() already returns 0 during SYN_SENT,
+         * whereas Linux returns ENOTCONN until loopback SYN-ACK finishes. Wait
+         * briefly for loopback establishment so getpeername() matches lwIP semantics
+         * while still returning -1 with clobbered errno to the caller. */
+        if (rc < 0 && saved == EINPROGRESS) {
+            fd_set wfds;
+            FD_ZERO(&wfds);
+            FD_SET(fd, &wfds);
+            struct timeval tv = {.tv_sec = 0, .tv_usec = 50000};
+            (void)select(fd + 1, NULL, &wfds, NULL, &tv);
+        }
+        errno = clobber;
+        return -1;
+    }
+    errno = saved;
+    return rc;
+}
+
+ssize_t bk_mock_send(int fd, const void *buf, size_t len, int flags)
+{
+    atomic_fetch_add(&s_sock_fault.send_calls, 1);
+    const long long until_us = atomic_load(&s_sock_fault.send_inject_until_us);
+    if (until_us > 0LL && (long long)xiaotai_time_us() < until_us) {
+        errno = atomic_load(&s_sock_fault.send_inject_errno);
+        return -1;
+    }
+    int cur = atomic_load(&s_sock_fault.send_inject_count);
+    while (cur > 0) {
+        if (atomic_compare_exchange_weak(&s_sock_fault.send_inject_count, &cur, cur - 1)) {
+            const int arm_eintr_so = atomic_exchange(&s_sock_fault.send_inject_eintr_so_error, -1);
+            if (arm_eintr_so >= 0) {
+                atomic_store(&s_sock_fault.select_eintr_so_error, arm_eintr_so);
+                atomic_store(&s_sock_fault.select_eintr_count, 1);
+            }
+            errno = atomic_load(&s_sock_fault.send_inject_errno);
+            return -1;
+        }
+    }
+    return send(fd, buf, len, flags);
+}
+
+ssize_t bk_mock_recv(int fd, void *buf, size_t len, int flags)
+{
+    atomic_fetch_add(&s_sock_fault.recv_calls, 1);
+    int cur = atomic_load(&s_sock_fault.recv_inject_count);
+    while (cur > 0) {
+        if (atomic_compare_exchange_weak(&s_sock_fault.recv_inject_count, &cur, cur - 1)) {
+            const int arm_so = atomic_exchange(&s_sock_fault.recv_inject_so_error, -1);
+            if (arm_so >= 0) {
+                atomic_store(&s_sock_fault.so_error_override, arm_so);
+            }
+            errno = atomic_load(&s_sock_fault.recv_inject_errno);
+            return -1;
+        }
+    }
+    const ssize_t n = recv(fd, buf, len, flags);
+    if (n == 0) {
+        const int eof_err = atomic_load(&s_sock_fault.eof_clobber_errno);
+        if (eof_err >= 0) errno = eof_err;
+    }
+    return n;
+}
+
+int bk_mock_select(int nfds, fd_set *rfds, fd_set *wfds, fd_set *efds, struct timeval *tv)
+{
+    if (rfds || wfds) {
+        int eintr_cur = atomic_load(&s_sock_fault.select_eintr_count);
+        while (eintr_cur > 0) {
+            if (atomic_compare_exchange_weak(&s_sock_fault.select_eintr_count, &eintr_cur, eintr_cur - 1)) {
+                const int arm_so = atomic_exchange(&s_sock_fault.select_eintr_so_error, -1);
+                if (arm_so >= 0) {
+                    atomic_store(&s_sock_fault.so_error_override, arm_so);
+                }
+                errno = EINTR;
+                return -1;
+            }
+        }
+    }
+    if (rfds && atomic_load(&s_sock_fault.select_force_rfds_only)) {
+        if (wfds) FD_ZERO(wfds);
+        if (efds) FD_ZERO(efds);
+        return 1;
+    }
+    if (efds && atomic_load(&s_sock_fault.select_force_rw_except)) {
+        /* Mirror BK-AVDK err_tcp(): leaves rfds/wfds AND efds all set! */
+        return 1;
+    }
+    if (efds && atomic_load(&s_sock_fault.select_force_except)) {
+        if (rfds) FD_ZERO(rfds);
+        if (wfds) FD_ZERO(wfds);
+        return 1;
+    }
+    return select(nfds, rfds, wfds, efds, tv);
+}
+
+int bk_mock_getsockopt(int fd, int level, int optname, void *optval, socklen_t *optlen)
+{
+    if (level == SOL_SOCKET && optname == SO_ERROR && optval && optlen && *optlen >= sizeof(int)) {
+        int cur = atomic_load(&s_sock_fault.so_error_override);
+        if (cur >= 0) {
+            /* Mirror BK-AVDK lwIP netconn_err(): consume-on-read (clear to 0 after returning >0). */
+            if (cur > 0) {
+                cur = atomic_exchange(&s_sock_fault.so_error_override, 0);
+            }
+            *(int *)optval = cur;
+            *optlen = sizeof(int);
+            return 0;
+        }
+    }
+    return getsockopt(fd, level, optname, optval, optlen);
+}
+
+int bk_mock_getpeername(int fd, struct sockaddr *addr, socklen_t *addrlen)
+{
+    if (atomic_load(&s_sock_fault.peername_force_enotconn)) {
+        errno = ENOTCONN;
+        return -1;
+    }
+    return getpeername(fd, addr, addrlen);
+}
+
 #define MOCK_TLS_LIVE_MAGIC 0x544C534DU
 
 static struct {
@@ -176,6 +366,10 @@ static struct {
     int64_t rtc_unix_ms;
     atomic_int rtc_get_calls;
     bk_err_t rtc_get_next_err;
+    uint8_t pending_rx[64];
+    atomic_size_t pending_rx_pos;
+    atomic_size_t pending_rx_len;
+    atomic_bool check_pending_only; /* expose via mbedtls_ssl_check_pending() even when bytes_avail==0 */
 } s_tls;
 
 uint32_t xiaotai_random(void) { return 0xCAFEBABEU; }
@@ -324,9 +518,34 @@ int mbedtls_ssl_read(mbedtls_ssl_context *ssl, unsigned char *buf, size_t len)
         atomic_store(&s_tls.ssl_in_use, false);
         return -1;
     }
+    const size_t plen = atomic_load_explicit(&s_tls.pending_rx_len, memory_order_acquire);
+    const size_t ppos = atomic_load_explicit(&s_tls.pending_rx_pos, memory_order_acquire);
+    if (ppos < plen) {
+        const size_t avail = plen - ppos;
+        const size_t take = len < avail ? len : avail;
+        memcpy(buf, s_tls.pending_rx + ppos, take);
+        atomic_store_explicit(&s_tls.pending_rx_pos, ppos + take, memory_order_release);
+        atomic_store(&s_tls.ssl_in_use, false);
+        return (int)take;
+    }
     const int n = ssl->f_recv(ssl->bio_ctx, buf, len);
     atomic_store(&s_tls.ssl_in_use, false);
     return n;
+}
+size_t mbedtls_ssl_get_bytes_avail(const mbedtls_ssl_context *ssl)
+{
+    if (!ssl || ssl->magic != MOCK_TLS_LIVE_MAGIC) return 0U;
+    if (atomic_load(&s_tls.check_pending_only)) return 0U;
+    const size_t plen = atomic_load_explicit(&s_tls.pending_rx_len, memory_order_acquire);
+    const size_t ppos = atomic_load_explicit(&s_tls.pending_rx_pos, memory_order_acquire);
+    return plen > ppos ? (plen - ppos) : 0U;
+}
+int mbedtls_ssl_check_pending(const mbedtls_ssl_context *ssl)
+{
+    if (!ssl || ssl->magic != MOCK_TLS_LIVE_MAGIC) return 0;
+    const size_t plen = atomic_load_explicit(&s_tls.pending_rx_len, memory_order_acquire);
+    const size_t ppos = atomic_load_explicit(&s_tls.pending_rx_pos, memory_order_acquire);
+    return plen > ppos ? 1 : 0;
 }
 int mbedtls_ssl_write(mbedtls_ssl_context *ssl, const unsigned char *buf, size_t len)
 {
@@ -1277,6 +1496,1017 @@ static void test_clock_service(void)
     clock_bk_test_shutdown();
 }
 
+/* ------------------------------------ SMP global-errno & idle-poll regressions */
+
+typedef struct {
+    xiaotai_signal_t connected;
+    xiaotai_signal_t disconnected;
+    xiaotai_signal_t wake;
+    xiaotai_signal_t data_done;
+    xiaotai_signal_t error_ev;
+    atomic_int disconnects;
+    atomic_int connects;
+    atomic_int wakes;
+    atomic_int last_err_detail;
+    char rx_topic[64];
+    uint8_t rx_data[64];
+    size_t rx_total;
+} smp_mqtt_obs_t;
+
+static void smp_mqtt_handler(void *ctx, const xiaotai_mqtt_event_t *ev)
+{
+    smp_mqtt_obs_t *o = (smp_mqtt_obs_t *)ctx;
+    switch (ev->kind) {
+    case XIAOTAI_MQTT_CONNECTED:
+        atomic_fetch_add(&o->connects, 1);
+        xiaotai_signal_give(&o->connected);
+        break;
+    case XIAOTAI_MQTT_DISCONNECTED:
+        atomic_fetch_add(&o->disconnects, 1);
+        xiaotai_signal_give(&o->disconnected);
+        break;
+    case XIAOTAI_MQTT_WAKE:
+        atomic_fetch_add(&o->wakes, 1);
+        xiaotai_signal_give(&o->wake);
+        break;
+    case XIAOTAI_MQTT_ERROR:
+        atomic_store(&o->last_err_detail, (int)ev->detail);
+        xiaotai_signal_give(&o->error_ev);
+        break;
+    case XIAOTAI_MQTT_DATA:
+        if (ev->topic && ev->topic_size < sizeof(o->rx_topic)) {
+            memcpy(o->rx_topic, ev->topic, ev->topic_size);
+            o->rx_topic[ev->topic_size] = '\0';
+        }
+        if (ev->data && ev->offset + ev->size <= sizeof(o->rx_data)) {
+            memcpy(o->rx_data + ev->offset, ev->data, ev->size);
+        }
+        if (ev->offset + ev->size == ev->total) {
+            o->rx_total = ev->total;
+            xiaotai_signal_give(&o->data_done);
+        }
+        break;
+    default:
+        break;
+    }
+}
+
+typedef enum {
+    SMP_BROKER_IDLE_AND_PUSH = 0,
+    SMP_BROKER_SEND_FIN_EOF,
+    SMP_BROKER_ACCEPT_PUBLISH,
+    SMP_BROKER_EOF_BEFORE_CONNACK,
+} smp_broker_mode_t;
+
+typedef struct {
+    int lfd;
+    smp_broker_mode_t mode;
+    xiaotai_signal_t trigger_push;
+    xiaotai_signal_t release_close;
+    atomic_int pub_received;
+} smp_broker_t;
+
+static void *smp_mqtt_broker_thread(void *arg)
+{
+    smp_broker_t *b = (smp_broker_t *)arg;
+    int cfd = accept(b->lfd, NULL, NULL);
+    if (cfd < 0) return NULL;
+    uint8_t h[2], body[256];
+    if (recv_exact_fd(cfd, h, 2U) != 0 || h[0] != 0x10U || recv_exact_fd(cfd, body, h[1]) != 0) {
+        close(cfd);
+        return NULL;
+    }
+    if (b->mode == SMP_BROKER_EOF_BEFORE_CONNACK) {
+        close(cfd);
+        return NULL;
+    }
+    const uint8_t connack[4] = {0x20U, 0x02U, 0x00U, 0x00U};
+    (void)send_all_fd(cfd, connack, sizeof(connack));
+
+    if (b->mode == SMP_BROKER_SEND_FIN_EOF) {
+        (void)xiaotai_signal_take(&b->trigger_push, 2000U);
+        (void)shutdown(cfd, SHUT_WR);
+        (void)xiaotai_signal_take(&b->release_close, 2000U);
+        close(cfd);
+        return NULL;
+    }
+
+    if (b->mode == SMP_BROKER_ACCEPT_PUBLISH) {
+        while (recv_exact_fd(cfd, h, 2U) == 0) {
+            const uint8_t ptype = (uint8_t)(h[0] >> 4);
+            const size_t rlen = h[1];
+            if (rlen > 0U && recv_exact_fd(cfd, body, rlen) != 0) break;
+            if (ptype == 3U) {
+                atomic_fetch_add(&b->pub_received, 1);
+                if (((h[0] >> 1) & 3U) == 1U) {
+                    const size_t tlen = ((size_t)body[0] << 8) | body[1];
+                    const uint8_t puback[4] = {0x40U, 0x02U, body[2U + tlen], body[3U + tlen]};
+                    (void)send_all_fd(cfd, puback, sizeof(puback));
+                }
+            }
+        }
+        close(cfd);
+        return NULL;
+    }
+
+    /* SMP_BROKER_IDLE_AND_PUSH: stay idle (receiving any client packets) until
+     * trigger_push fires, then push a QoS0 PUBLISH and keep draining client packets. */
+    bool pushed = false;
+    for (;;) {
+        if (!pushed && xiaotai_signal_take(&b->trigger_push, 0U)) {
+            const uint8_t pub[] = {0x30U, 0x09U, 0x00U, 0x03U, 's', '/', '1', 'p', 'o', 'n', 'g'};
+            (void)send_all_fd(cfd, pub, sizeof(pub));
+            pushed = true;
+        }
+        fd_set rfds;
+        FD_ZERO(&rfds);
+        FD_SET(cfd, &rfds);
+        struct timeval tv = {.tv_sec = 0, .tv_usec = 10000};
+        const int r = select(cfd + 1, &rfds, NULL, NULL, &tv);
+        if (r < 0) break;
+        if (r == 0) continue;
+        if (recv_exact_fd(cfd, h, 2U) != 0) break;
+        const size_t rlen = h[1];
+        if (rlen > 0U && recv_exact_fd(cfd, body, rlen) != 0) break;
+        if ((h[0] >> 4) == 3U) atomic_fetch_add(&b->pub_received, 1);
+    }
+    close(cfd);
+    return NULL;
+}
+
+static void test_mqtt_smp_errno_and_idle(void)
+{
+    static const char kTestCa[] = "-----BEGIN CERTIFICATE-----\nTESTCA\n-----END CERTIFICATE-----\n";
+    assert(xiaotai_bk_tls_set_ca_pem(kTestCa, sizeof(kTestCa)) == XIAOTAI_OK);
+
+    uint16_t port = 0U;
+    int lfd = make_listener(&port);
+
+    smp_mqtt_obs_t obs = {0};
+    assert(xiaotai_signal_init(&obs.connected) == XIAOTAI_OK);
+    assert(xiaotai_signal_init(&obs.disconnected) == XIAOTAI_OK);
+    assert(xiaotai_signal_init(&obs.wake) == XIAOTAI_OK);
+    assert(xiaotai_signal_init(&obs.data_done) == XIAOTAI_OK);
+    assert(xiaotai_signal_init(&obs.error_ev) == XIAOTAI_OK);
+
+    const xiaotai_mqtt_create_options_t opts_no_reconn = {
+        .struct_size = sizeof(opts_no_reconn),
+        .reconnect = XIAOTAI_MQTT_RECONNECT_DISABLED,
+    };
+
+    /* 1. Idle MQTT (both plain mqtt:// and TLS mqtts://): select() timeout MUST NOT
+     * trigger empty 50 Hz lwip_recv() calls; wake, queued publish, and TLS buffered
+     * packets MUST still be delivered promptly. */
+    for (int use_tls = 0; use_tls <= 1; ++use_tls) {
+        sock_fault_reset();
+        atomic_store(&obs.disconnects, 0);
+        atomic_store(&obs.wakes, 0);
+        while (xiaotai_signal_take(&obs.connected, 0U)) {}
+        while (xiaotai_signal_take(&obs.disconnected, 0U)) {}
+        while (xiaotai_signal_take(&obs.wake, 0U)) {}
+        while (xiaotai_signal_take(&obs.data_done, 0U)) {}
+
+        smp_broker_t broker = {.lfd = lfd, .mode = SMP_BROKER_IDLE_AND_PUSH};
+        assert(xiaotai_signal_init(&broker.trigger_push) == XIAOTAI_OK);
+        assert(xiaotai_signal_init(&broker.release_close) == XIAOTAI_OK);
+        pthread_t btid;
+        assert(pthread_create(&btid, NULL, smp_mqtt_broker_thread, &broker) == 0);
+
+        char uri[64];
+        snprintf(uri, sizeof(uri), "%s://127.0.0.1:%u", use_tls ? "mqtts" : "mqtt", (unsigned)port);
+        const xiaotai_mqtt_config_t cfg = {
+            .uri = uri,
+            .client_id = "xt_smp_idle",
+            .keepalive_s = 30U,
+            .handler = smp_mqtt_handler,
+            .ctx = &obs,
+        };
+        xiaotai_mqtt_t *cli = NULL;
+        assert(xiaotai_mqtt_create_with_options(&cfg, &opts_no_reconn, &cli) == XIAOTAI_OK);
+        /* Also test non-blocking connect() returning -1 with clobbered errno == 0 + SO_ERROR == 0! */
+        atomic_store(&s_sock_fault.connect_clobber_errno, 0);
+        assert(xiaotai_mqtt_start(cli) == XIAOTAI_OK);
+        assert(xiaotai_signal_take(&obs.connected, 2000U));
+
+        /* Stay completely idle for 150 ms (>7 x 20 ms poll slices): 0 extra lwip_recv() calls! */
+        xiaotai_delay_ms(30U);
+        const int recv_idle_start = atomic_load(&s_sock_fault.recv_calls);
+        xiaotai_delay_ms(150U);
+        const int recv_idle_end = atomic_load(&s_sock_fault.recv_calls);
+        assert(recv_idle_end == recv_idle_start);
+        assert(atomic_load(&obs.disconnects) == 0);
+
+        /* Wake and queued publish are not starved by select(). */
+        assert(xiaotai_mqtt_wake(cli) == XIAOTAI_OK);
+        assert(xiaotai_signal_take(&obs.wake, 500U));
+        assert(xiaotai_mqtt_publish(cli, "q/1", "hi", 2U, 0U, XIAOTAI_MQTT_SEND_QUEUED, NULL) == XIAOTAI_OK);
+        for (int i = 0; i < 50 && atomic_load(&broker.pub_received) == 0; ++i) xiaotai_delay_ms(10U);
+        assert(atomic_load(&broker.pub_received) == 1);
+
+        /* TLS buffered bytes (mbedtls_ssl_get_bytes_avail > 0 AND mbedtls_ssl_check_pending != 0)
+         * MUST drain without socket readability! */
+        if (use_tls) {
+            const uint8_t buffered_pub[] = {0x30U, 0x08U, 0x00U, 0x03U, 't', '/', 'b', 'b', 'u', 'f'};
+            atomic_store(&s_tls.check_pending_only, false);
+            memcpy(s_tls.pending_rx, buffered_pub, sizeof(buffered_pub));
+            atomic_store_explicit(&s_tls.pending_rx_pos, 0U, memory_order_release);
+            atomic_store_explicit(&s_tls.pending_rx_len, sizeof(buffered_pub), memory_order_release);
+            assert(xiaotai_signal_take(&obs.data_done, 1000U));
+            assert(strcmp(obs.rx_topic, "t/b") == 0 && obs.rx_total == 3U && memcmp(obs.rx_data, "buf", 3U) == 0);
+            /* Reset len BEFORE pos so background owner task can never observe plen > ppos! */
+            atomic_store_explicit(&s_tls.pending_rx_len, 0U, memory_order_release);
+            atomic_store_explicit(&s_tls.pending_rx_pos, 0U, memory_order_release);
+
+            /* Also verify mbedtls_ssl_check_pending() != 0 drains when bytes_avail() == 0! */
+            const uint8_t pending_pub[] = {0x30U, 0x08U, 0x00U, 0x03U, 't', '/', 'p', 'p', 'n', 'd'};
+            atomic_store(&s_tls.check_pending_only, true);
+            memcpy(s_tls.pending_rx, pending_pub, sizeof(pending_pub));
+            atomic_store_explicit(&s_tls.pending_rx_pos, 0U, memory_order_release);
+            atomic_store_explicit(&s_tls.pending_rx_len, sizeof(pending_pub), memory_order_release);
+            assert(xiaotai_signal_take(&obs.data_done, 1000U));
+            assert(strcmp(obs.rx_topic, "t/p") == 0 && obs.rx_total == 3U && memcmp(obs.rx_data, "pnd", 3U) == 0);
+            atomic_store_explicit(&s_tls.pending_rx_len, 0U, memory_order_release);
+            atomic_store_explicit(&s_tls.pending_rx_pos, 0U, memory_order_release);
+            atomic_store(&s_tls.check_pending_only, false);
+        }
+
+        /* 2. Inject lwip_recv() == -1 with errno clobbered to 0 (then ENOMEM) while SO_ERROR == 0,
+         * then trigger a real inbound PUBLISH -> MUST tolerate clobbered errno and receive PUBLISH! */
+        atomic_store(&s_sock_fault.recv_inject_errno, 0);
+        atomic_store(&s_sock_fault.recv_inject_count, 3);
+        xiaotai_signal_give(&broker.trigger_push);
+        assert(xiaotai_signal_take(&obs.data_done, 2000U));
+        assert(strcmp(obs.rx_topic, "s/1") == 0 && obs.rx_total == 4U && memcmp(obs.rx_data, "pong", 4U) == 0);
+        assert(atomic_load(&s_sock_fault.recv_inject_count) == 0);
+        assert(atomic_load(&obs.disconnects) == 0);
+
+        /* 3. Inject lwip_send() == -1 with errno clobbered to 0 while SO_ERROR == 0 -> retries & succeeds! */
+        atomic_store(&s_sock_fault.send_inject_errno, 0);
+        atomic_store(&s_sock_fault.send_inject_count, 2);
+        assert(xiaotai_mqtt_publish(cli, "s/tx", "ok", 2U, 0U, XIAOTAI_MQTT_SEND_NOW, NULL) == XIAOTAI_OK);
+        assert(atomic_load(&s_sock_fault.send_inject_count) == 0);
+        assert(atomic_load(&obs.disconnects) == 0);
+
+        /* 4. Inject lwip_send() == -1 with errno clobbered to ENOMEM while SO_ERROR == 0 -> retries & succeeds! */
+        atomic_store(&s_sock_fault.send_inject_errno, ENOMEM);
+        atomic_store(&s_sock_fault.send_inject_count, 1);
+        assert(xiaotai_mqtt_publish(cli, "s/tx2", "ok", 2U, 0U, XIAOTAI_MQTT_SEND_NOW, NULL) == XIAOTAI_OK);
+        assert(atomic_load(&s_sock_fault.send_inject_count) == 0);
+
+        /* 4b. P1-1: Transient >= 25 ms send EAGAIN / ENOMEM (simulating H.264 IDR pbuf
+         * exhaustion while select(wfds) stays immediately ready) MUST recover via bounded
+         * backoff without dropping the healthy connection! */
+        const int transient_errs[2] = {EAGAIN, ENOMEM};
+        for (size_t te = 0U; te < 2U; ++te) {
+            atomic_store(&s_sock_fault.send_inject_errno, transient_errs[te]);
+            atomic_store(&s_sock_fault.send_inject_until_us, (long long)xiaotai_time_us() + 25000LL);
+            assert(xiaotai_mqtt_publish(cli, "s/idr", "ok", 2U, 0U, XIAOTAI_MQTT_SEND_NOW, NULL) == XIAOTAI_OK);
+            atomic_store(&s_sock_fault.send_inject_until_us, 0LL);
+            assert(atomic_load(&obs.disconnects) == 0);
+        }
+
+        /* 4c. P1-2: lwip_send() with SO_ERROR == 0 (valid fd, connected peer) and cross-core
+         * clobbered errno == EBADF / EINVAL MUST be tolerated after getsockopt(SO_ERROR)! */
+        const int send_clobber_errs[2] = {EBADF, EINVAL};
+        for (size_t sc = 0U; sc < 2U; ++sc) {
+            atomic_store(&s_sock_fault.send_inject_errno, send_clobber_errs[sc]);
+            atomic_store(&s_sock_fault.send_inject_count, 2);
+            assert(xiaotai_mqtt_publish(cli, "s/clb", "ok", 2U, 0U, XIAOTAI_MQTT_SEND_NOW, NULL) == XIAOTAI_OK);
+            assert(atomic_load(&s_sock_fault.send_inject_count) == 0);
+            assert(atomic_load(&obs.disconnects) == 0);
+        }
+
+        /* 5. Persistent lwip_send() == -1 with errno == 0 & SO_ERROR == 0 -> bounded retry fails cleanly (no hang)! */
+        atomic_store(&s_sock_fault.send_inject_errno, 0);
+        atomic_store(&s_sock_fault.send_inject_count, 100);
+        assert(xiaotai_mqtt_publish(cli, "s/fail", "no", 2U, 0U, XIAOTAI_MQTT_SEND_NOW, NULL) == XIAOTAI_FAIL);
+        sock_fault_reset();
+
+        /* 5b. P1-1: lwip_send() == -1 with EHOSTUNREACH (ERR_RTE) MUST fail on the FIRST call
+         * without retrying (retrying would duplicate payload into lwIP pcb->unsent!). */
+        const int send_before_rte = atomic_load(&s_sock_fault.send_calls);
+        atomic_store(&s_sock_fault.send_inject_errno, EHOSTUNREACH);
+        atomic_store(&s_sock_fault.send_inject_count, 5);
+        assert(xiaotai_mqtt_publish(cli, "s/rte", "x", 1U, 0U, XIAOTAI_MQTT_SEND_NOW, NULL) == XIAOTAI_FAIL);
+        assert(atomic_load(&s_sock_fault.send_calls) == send_before_rte + 1);
+        sock_fault_reset();
+
+        /* 5c. P1-1: Persistent lwip_send() == -1 with errno clobbered to EAGAIN while sendevent==1
+         * MUST trip bounded retry quickly (< 500 ms) via backoff (>= 40 ms, not 0 ms tight spin)! */
+        const int64_t t_eagain_start = xiaotai_time_us();
+        atomic_store(&s_sock_fault.send_inject_errno, EAGAIN);
+        atomic_store(&s_sock_fault.send_inject_count, 100);
+        assert(xiaotai_mqtt_publish(cli, "s/spin", "x", 1U, 0U, XIAOTAI_MQTT_SEND_NOW, NULL) == XIAOTAI_FAIL);
+        const int64_t eagain_dt = xiaotai_time_us() - t_eagain_start;
+        assert(eagain_dt >= 40000LL && eagain_dt < 500000LL);
+        sock_fault_reset();
+
+        /* 5d. P1-1: lwip_send() == -1 with ENOTCONN (pcb==NULL, SO_ERROR==0, errevent==0) even if
+         * errno clobbered to EAGAIN -> getpeername() fails -> fails on FIRST call! */
+        const int send_before_enotconn = atomic_load(&s_sock_fault.send_calls);
+        atomic_store(&s_sock_fault.peername_force_enotconn, true);
+        atomic_store(&s_sock_fault.send_inject_errno, EAGAIN);
+        atomic_store(&s_sock_fault.send_inject_count, 5);
+        assert(xiaotai_mqtt_publish(cli, "s/nc", "x", 1U, 0U, XIAOTAI_MQTT_SEND_NOW, NULL) == XIAOTAI_FAIL);
+        assert(atomic_load(&s_sock_fault.send_calls) == send_before_enotconn + 1);
+        sock_fault_reset();
+
+        assert(xiaotai_mqtt_stop(cli) == XIAOTAI_OK);
+        assert(xiaotai_mqtt_destroy(cli) == XIAOTAI_OK);
+        pthread_join(btid, NULL);
+        xiaotai_signal_deinit(&broker.trigger_push);
+        xiaotai_signal_deinit(&broker.release_close);
+    }
+
+    /* 6. lwip_recv() == -1 with unrelated clobbered errno (ENOMEM) & SO_ERROR == 0 stays connected! */
+    for (int use_tls = 0; use_tls <= 1; ++use_tls) {
+        sock_fault_reset();
+        atomic_store(&obs.disconnects, 0);
+        while (xiaotai_signal_take(&obs.connected, 0U)) {}
+        while (xiaotai_signal_take(&obs.disconnected, 0U)) {}
+        while (xiaotai_signal_take(&obs.data_done, 0U)) {}
+
+        smp_broker_t broker = {.lfd = lfd, .mode = SMP_BROKER_IDLE_AND_PUSH};
+        assert(xiaotai_signal_init(&broker.trigger_push) == XIAOTAI_OK);
+        assert(xiaotai_signal_init(&broker.release_close) == XIAOTAI_OK);
+        pthread_t btid;
+        assert(pthread_create(&btid, NULL, smp_mqtt_broker_thread, &broker) == 0);
+
+        char uri[64];
+        snprintf(uri, sizeof(uri), "%s://127.0.0.1:%u", use_tls ? "mqtts" : "mqtt", (unsigned)port);
+        const xiaotai_mqtt_config_t cfg = {
+            .uri = uri,
+            .client_id = "xt_smp_rst",
+            .handler = smp_mqtt_handler,
+            .ctx = &obs,
+        };
+        xiaotai_mqtt_t *cli = NULL;
+        assert(xiaotai_mqtt_create_with_options(&cfg, &opts_no_reconn, &cli) == XIAOTAI_OK);
+        assert(xiaotai_mqtt_start(cli) == XIAOTAI_OK);
+        assert(xiaotai_signal_take(&obs.connected, 2000U));
+
+        /* Unrelated clobbered errno (ENOMEM) with SO_ERROR == 0 -> tolerated, packet arrives! */
+        atomic_store(&s_sock_fault.recv_inject_errno, ENOMEM);
+        atomic_store(&s_sock_fault.recv_inject_count, 2);
+        xiaotai_signal_give(&broker.trigger_push);
+        assert(xiaotai_signal_take(&obs.data_done, 2000U));
+        assert(atomic_load(&obs.disconnects) == 0);
+
+        assert(xiaotai_mqtt_stop(cli) == XIAOTAI_OK);
+        assert(xiaotai_mqtt_destroy(cli) == XIAOTAI_OK);
+        pthread_join(btid, NULL);
+        xiaotai_signal_deinit(&broker.trigger_push);
+        xiaotai_signal_deinit(&broker.release_close);
+    }
+
+    /* 6b. Verify real SO_ERROR == ECONNRESET during recv triggers DISCONNECTED immediately. */
+    for (int use_tls = 0; use_tls <= 1; ++use_tls) {
+        sock_fault_reset();
+        atomic_store(&obs.disconnects, 0);
+        while (xiaotai_signal_take(&obs.connected, 0U)) {}
+        while (xiaotai_signal_take(&obs.disconnected, 0U)) {}
+
+        smp_broker_t broker = {.lfd = lfd, .mode = SMP_BROKER_ACCEPT_PUBLISH};
+        assert(xiaotai_signal_init(&broker.trigger_push) == XIAOTAI_OK);
+        assert(xiaotai_signal_init(&broker.release_close) == XIAOTAI_OK);
+        pthread_t btid;
+        assert(pthread_create(&btid, NULL, smp_mqtt_broker_thread, &broker) == 0);
+
+        char uri[64];
+        snprintf(uri, sizeof(uri), "%s://127.0.0.1:%u", use_tls ? "mqtts" : "mqtt", (unsigned)port);
+        const xiaotai_mqtt_config_t cfg = {
+            .uri = uri,
+            .client_id = "xt_smp_rst2",
+            .handler = smp_mqtt_handler,
+            .ctx = &obs,
+        };
+        xiaotai_mqtt_t *cli = NULL;
+        assert(xiaotai_mqtt_create_with_options(&cfg, &opts_no_reconn, &cli) == XIAOTAI_OK);
+        assert(xiaotai_mqtt_start(cli) == XIAOTAI_OK);
+        assert(xiaotai_signal_take(&obs.connected, 2000U));
+
+        /* Arm recv fault with errno == 0 and SO_ERROR == ECONNRESET, then send QoS1 so PUBACK wakes select(). */
+        /* Arm SO_ERROR == ECONNRESET at recv() time (not during connect())! */
+        atomic_store(&s_sock_fault.recv_inject_so_error, ECONNRESET);
+        atomic_store(&s_sock_fault.recv_inject_errno, 0);
+        atomic_store(&s_sock_fault.recv_inject_count, 1);
+        int32_t mid = 0;
+        assert(xiaotai_mqtt_publish(cli, "r/1", "x", 1U, 1U, XIAOTAI_MQTT_SEND_NOW, &mid) == XIAOTAI_OK);
+        assert(xiaotai_signal_take(&obs.disconnected, 2000U));
+        assert(atomic_load(&obs.disconnects) == 1);
+
+        sock_fault_reset();
+        assert(xiaotai_mqtt_stop(cli) == XIAOTAI_OK);
+        assert(xiaotai_mqtt_destroy(cli) == XIAOTAI_OK);
+        pthread_join(btid, NULL);
+        xiaotai_signal_deinit(&broker.trigger_push);
+        xiaotai_signal_deinit(&broker.release_close);
+    }
+
+    /* 6c. P1-3: Mirror BK-AVDK err_tcp() setting BOTH rfds AND efds while pending_err was
+     * already consumed (SO_ERROR == 0), covering BOTH saved_err==0 and saved_err==EAGAIN paths
+     * through lwip_recv() -> bk_sock_is_would_block() -> bk_sock_has_except_error()! */
+    for (int clobber_case = 0; clobber_case < 2; ++clobber_case) {
+        sock_fault_reset();
+        atomic_store(&obs.disconnects, 0);
+        while (xiaotai_signal_take(&obs.connected, 0U)) {}
+        while (xiaotai_signal_take(&obs.disconnected, 0U)) {}
+
+        smp_broker_t broker = {.lfd = lfd, .mode = SMP_BROKER_IDLE_AND_PUSH};
+        assert(xiaotai_signal_init(&broker.trigger_push) == XIAOTAI_OK);
+        assert(xiaotai_signal_init(&broker.release_close) == XIAOTAI_OK);
+        pthread_t btid;
+        assert(pthread_create(&btid, NULL, smp_mqtt_broker_thread, &broker) == 0);
+
+        char uri[64];
+        snprintf(uri, sizeof(uri), "mqtt://127.0.0.1:%u", (unsigned)port);
+        const xiaotai_mqtt_config_t cfg = {
+            .uri = uri,
+            .client_id = "xt_smp_except",
+            .handler = smp_mqtt_handler,
+            .ctx = &obs,
+        };
+        xiaotai_mqtt_t *cli = NULL;
+        assert(xiaotai_mqtt_create_with_options(&cfg, &opts_no_reconn, &cli) == XIAOTAI_OK);
+        assert(xiaotai_mqtt_start(cli) == XIAOTAI_OK);
+        assert(xiaotai_signal_take(&obs.connected, 2000U));
+
+        /* Arm lwip_recv() -> -1 with errno=0 (case 0) or errno=EAGAIN (case 1), SO_ERROR=0,
+         * and select() reporting BOTH rfds AND efds (so bk_sock_wait_ready returns 1 and
+         * handle_inbound_packet enters lwip_recv() -> bk_sock_is_would_block()!). */
+        const int recv_before_rst = atomic_load(&s_sock_fault.recv_calls);
+        atomic_store(&s_sock_fault.so_error_override, 0);
+        atomic_store(&s_sock_fault.recv_inject_errno, clobber_case == 0 ? 0 : EAGAIN);
+        atomic_store(&s_sock_fault.recv_inject_count, 1);
+        atomic_store(&s_sock_fault.select_force_rw_except, true);
+        assert(xiaotai_signal_take(&obs.disconnected, 2000U));
+        assert(atomic_load(&obs.disconnects) == 1);
+        assert(atomic_load(&s_sock_fault.recv_calls) > recv_before_rst);
+
+        sock_fault_reset();
+        assert(xiaotai_mqtt_stop(cli) == XIAOTAI_OK);
+        assert(xiaotai_mqtt_destroy(cli) == XIAOTAI_OK);
+        pthread_join(btid, NULL);
+        xiaotai_signal_deinit(&broker.trigger_push);
+        xiaotai_signal_deinit(&broker.release_close);
+    }
+
+    /* 7. Peer FIN EOF (lwip_recv() == 0) with SO_ERROR == 0 AND errno == EAGAIN ->
+     * MUST disconnect immediately (never spin as EAGAIN)! */
+    for (int use_tls = 0; use_tls <= 1; ++use_tls) {
+        sock_fault_reset();
+        atomic_store(&obs.disconnects, 0);
+        while (xiaotai_signal_take(&obs.connected, 0U)) {}
+        while (xiaotai_signal_take(&obs.disconnected, 0U)) {}
+
+        smp_broker_t broker = {.lfd = lfd, .mode = SMP_BROKER_SEND_FIN_EOF};
+        assert(xiaotai_signal_init(&broker.trigger_push) == XIAOTAI_OK);
+        assert(xiaotai_signal_init(&broker.release_close) == XIAOTAI_OK);
+        pthread_t btid;
+        assert(pthread_create(&btid, NULL, smp_mqtt_broker_thread, &broker) == 0);
+
+        char uri[64];
+        snprintf(uri, sizeof(uri), "%s://127.0.0.1:%u", use_tls ? "mqtts" : "mqtt", (unsigned)port);
+        const xiaotai_mqtt_config_t cfg = {
+            .uri = uri,
+            .client_id = "xt_smp_eof",
+            .handler = smp_mqtt_handler,
+            .ctx = &obs,
+        };
+        xiaotai_mqtt_t *cli = NULL;
+        assert(xiaotai_mqtt_create_with_options(&cfg, &opts_no_reconn, &cli) == XIAOTAI_OK);
+        assert(xiaotai_mqtt_start(cli) == XIAOTAI_OK);
+        assert(xiaotai_signal_take(&obs.connected, 2000U));
+
+        atomic_store(&s_sock_fault.eof_clobber_errno, EAGAIN);
+        xiaotai_signal_give(&broker.trigger_push);
+        assert(xiaotai_signal_take(&obs.disconnected, 2000U));
+        assert(atomic_load(&obs.disconnects) == 1);
+
+        xiaotai_signal_give(&broker.release_close);
+        sock_fault_reset();
+        assert(xiaotai_mqtt_stop(cli) == XIAOTAI_OK);
+        assert(xiaotai_mqtt_destroy(cli) == XIAOTAI_OK);
+        pthread_join(btid, NULL);
+        xiaotai_signal_deinit(&broker.trigger_push);
+        xiaotai_signal_deinit(&broker.release_close);
+    }
+
+    /* 8. P1-2: lwip_recv() with SO_ERROR == 0 & global errno clobbered to EHOSTUNREACH /
+     * EBADF / EINVAL / EPIPE MUST NOT disconnect healthy MQTT/MQTTS links, AND connect()
+     * in SYN_SENT with global errno clobbered to EBADF / EINVAL / EPIPE MUST NOT be killed! */
+    {
+        const int recv_clobbers[4] = {EHOSTUNREACH, EBADF, EINVAL, EPIPE};
+        const int conn_clobbers[3] = {EBADF, EINVAL, EPIPE};
+        for (size_t idx = 0U; idx < 4U; ++idx) {
+            sock_fault_reset();
+            atomic_store(&obs.disconnects, 0);
+            while (xiaotai_signal_take(&obs.connected, 0U)) {}
+            while (xiaotai_signal_take(&obs.disconnected, 0U)) {}
+            while (xiaotai_signal_take(&obs.data_done, 0U)) {}
+
+            smp_broker_t broker = {.lfd = lfd, .mode = SMP_BROKER_IDLE_AND_PUSH};
+            assert(xiaotai_signal_init(&broker.trigger_push) == XIAOTAI_OK);
+            assert(xiaotai_signal_init(&broker.release_close) == XIAOTAI_OK);
+            pthread_t btid;
+            assert(pthread_create(&btid, NULL, smp_mqtt_broker_thread, &broker) == 0);
+
+            char uri[64];
+            snprintf(uri, sizeof(uri), "%s://127.0.0.1:%u",
+                     (idx & 1U) ? "mqtts" : "mqtt", (unsigned)port);
+            const xiaotai_mqtt_config_t cfg = {
+                .uri = uri,
+                .client_id = "xt_smp_p12",
+                .handler = smp_mqtt_handler,
+                .ctx = &obs,
+            };
+            xiaotai_mqtt_t *cli = NULL;
+            assert(xiaotai_mqtt_create_with_options(&cfg, &opts_no_reconn, &cli) == XIAOTAI_OK);
+            atomic_store(&s_sock_fault.connect_clobber_errno, conn_clobbers[idx % 3U]);
+            assert(xiaotai_mqtt_start(cli) == XIAOTAI_OK);
+            assert(xiaotai_signal_take(&obs.connected, 2000U));
+
+            atomic_store(&s_sock_fault.recv_inject_errno, recv_clobbers[idx]);
+            atomic_store(&s_sock_fault.recv_inject_count, 2);
+            xiaotai_signal_give(&broker.trigger_push);
+            assert(xiaotai_signal_take(&obs.data_done, 2000U));
+            assert(atomic_load(&s_sock_fault.recv_inject_count) == 0);
+            assert(atomic_load(&obs.disconnects) == 0);
+
+            sock_fault_reset();
+            assert(xiaotai_mqtt_stop(cli) == XIAOTAI_OK);
+            assert(xiaotai_mqtt_destroy(cli) == XIAOTAI_OK);
+            pthread_join(btid, NULL);
+            xiaotai_signal_deinit(&broker.trigger_push);
+            xiaotai_signal_deinit(&broker.release_close);
+        }
+    }
+
+    /* 9. P2-3: mqtt_read_exact_locked() EOF during CONNACK MUST set last_sock_err = ECONNRESET
+     * instead of falling back to clobbered global errno (e.g. 0)! */
+    {
+        sock_fault_reset();
+        while (xiaotai_signal_take(&obs.error_ev, 0U)) {}
+        atomic_store(&obs.last_err_detail, 0);
+        atomic_store(&s_sock_fault.eof_clobber_errno, 0);
+
+        smp_broker_t broker = {.lfd = lfd, .mode = SMP_BROKER_EOF_BEFORE_CONNACK};
+        assert(xiaotai_signal_init(&broker.trigger_push) == XIAOTAI_OK);
+        assert(xiaotai_signal_init(&broker.release_close) == XIAOTAI_OK);
+        pthread_t btid;
+        assert(pthread_create(&btid, NULL, smp_mqtt_broker_thread, &broker) == 0);
+
+        char uri[64];
+        snprintf(uri, sizeof(uri), "mqtt://127.0.0.1:%u", (unsigned)port);
+        const xiaotai_mqtt_config_t cfg = {
+            .uri = uri,
+            .client_id = "xt_smp_connack_eof",
+            .handler = smp_mqtt_handler,
+            .ctx = &obs,
+        };
+        xiaotai_mqtt_t *cli = NULL;
+        assert(xiaotai_mqtt_create_with_options(&cfg, &opts_no_reconn, &cli) == XIAOTAI_OK);
+        assert(xiaotai_mqtt_start(cli) == XIAOTAI_OK);
+        assert(xiaotai_signal_take(&obs.error_ev, 2000U));
+        assert(atomic_load(&obs.last_err_detail) == ECONNRESET);
+
+        sock_fault_reset();
+        assert(xiaotai_mqtt_stop(cli) == XIAOTAI_OK);
+        assert(xiaotai_mqtt_destroy(cli) == XIAOTAI_OK);
+        pthread_join(btid, NULL);
+        xiaotai_signal_deinit(&broker.trigger_push);
+        xiaotai_signal_deinit(&broker.release_close);
+    }
+
+    xiaotai_signal_deinit(&obs.error_ev);
+    xiaotai_signal_deinit(&obs.data_done);
+    xiaotai_signal_deinit(&obs.wake);
+    xiaotai_signal_deinit(&obs.disconnected);
+    xiaotai_signal_deinit(&obs.connected);
+    close(lfd);
+    sock_fault_reset();
+}
+
+static void *smp_http_keepalive_server(void *arg)
+{
+    int lfd = *(int *)arg;
+    int cfd = accept(lfd, NULL, NULL);
+    if (cfd < 0) return NULL;
+    for (int i = 0; i < 2; ++i) {
+        char req[512];
+        ssize_t n = recv(cfd, req, sizeof(req), 0);
+        if (n <= 0) break;
+        const char *resp = (i == 0)
+            ? "HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: keep-alive\r\n\r\nping"
+            : "HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\npong";
+        if (!send_all_fd(cfd, resp, strlen(resp))) break;
+    }
+    close(cfd);
+    return NULL;
+}
+
+static void *smp_http_eof_server(void *arg)
+{
+    int lfd = *(int *)arg;
+    int cfd = accept(lfd, NULL, NULL);
+    if (cfd < 0) return NULL;
+    char req[512];
+    (void)recv(cfd, req, sizeof(req), 0);
+    const char *resp = "HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\nabcd";
+    (void)send_all_fd(cfd, resp, strlen(resp));
+    close(cfd);
+    return NULL;
+}
+
+static void test_http_smp_errno(void)
+{
+    static const char kTestCa[] = "-----BEGIN CERTIFICATE-----\nTESTCA\n-----END CERTIFICATE-----\n";
+    assert(xiaotai_bk_tls_set_ca_pem(kTestCa, sizeof(kTestCa)) == XIAOTAI_OK);
+
+    uint16_t port = 0U;
+    int lfd = make_listener(&port);
+    xiaotai_http_t *cli = NULL;
+    assert(xiaotai_http_create(NULL, &cli) == XIAOTAI_OK && cli != NULL);
+
+    /* 1. HTTP & HTTPS: connect() clobbered errno == 0, send() clobbered errno == 0/ENOMEM,
+     * recv() clobbered errno == 0/ENOMEM while SO_ERROR == 0, plus keep-alive reuse! */
+    for (int use_tls = 0; use_tls <= 1; ++use_tls) {
+        sock_fault_reset();
+        pthread_t tid;
+        assert(pthread_create(&tid, NULL, smp_http_keepalive_server, &lfd) == 0);
+
+        char url[64];
+        snprintf(url, sizeof(url), "%s://127.0.0.1:%u/ok", use_tls ? "https" : "http", (unsigned)port);
+        uint8_t body[32] = {0};
+        const xiaotai_http_request_t req = {
+            .method = XIAOTAI_HTTP_GET,
+            .url = url,
+            .timeout_ms = 2000U,
+            .keep_alive = true,
+        };
+        xiaotai_http_response_t resp = {.body = body, .capacity = sizeof(body)};
+
+        atomic_store(&s_sock_fault.connect_clobber_errno, 0);
+        atomic_store(&s_sock_fault.send_inject_errno, 0);
+        atomic_store(&s_sock_fault.send_inject_count, 2);
+        atomic_store(&s_sock_fault.recv_inject_errno, 0);
+        atomic_store(&s_sock_fault.recv_inject_count, 2);
+        assert(xiaotai_http_perform(cli, &req, &resp) == XIAOTAI_OK);
+        assert(resp.status == 200 && resp.size == 4U && memcmp(body, "ping", 4U) == 0);
+        assert(resp.kept);
+        assert(atomic_load(&s_sock_fault.send_inject_count) == 0);
+        assert(atomic_load(&s_sock_fault.recv_inject_count) == 0);
+
+        /* Second request reuses keep-alive connection with unrelated clobbered errno (ENOMEM). */
+        const int recv_before_idle = atomic_load(&s_sock_fault.recv_calls);
+        assert(xiaotai_http_idle_connection(cli));
+        assert(atomic_load(&s_sock_fault.recv_calls) == recv_before_idle); /* select()==0 avoids lwip_recv */
+
+        memset(body, 0, sizeof(body));
+        resp = (xiaotai_http_response_t){.body = body, .capacity = sizeof(body)};
+        atomic_store(&s_sock_fault.send_inject_errno, ENOMEM);
+        atomic_store(&s_sock_fault.send_inject_count, 1);
+        atomic_store(&s_sock_fault.recv_inject_errno, ENOMEM);
+        atomic_store(&s_sock_fault.recv_inject_count, 1);
+        assert(xiaotai_http_perform(cli, &req, &resp) == XIAOTAI_OK);
+        assert(resp.reused && resp.status == 200 && resp.size == 4U && memcmp(body, "pong", 4U) == 0);
+
+        pthread_join(tid, NULL);
+    }
+
+    /* 2. HTTP & HTTPS recv() == -1 with SO_ERROR == ECONNRESET (and errno == 0) MUST fail with ECONNRESET! */
+    for (int use_tls = 0; use_tls <= 1; ++use_tls) {
+        sock_fault_reset();
+        pthread_t tid;
+        assert(pthread_create(&tid, NULL, smp_http_eof_server, &lfd) == 0);
+        char url[64];
+        snprintf(url, sizeof(url), "%s://127.0.0.1:%u/rst", use_tls ? "https" : "http", (unsigned)port);
+        uint8_t body[32] = {0};
+        const xiaotai_http_request_t req = {
+            .method = XIAOTAI_HTTP_GET,
+            .url = url,
+            .timeout_ms = 2000U,
+        };
+        xiaotai_http_response_t resp = {.body = body, .capacity = sizeof(body)};
+        /* Arm SO_ERROR == ECONNRESET at recv() time (not during connect())! */
+        atomic_store(&s_sock_fault.recv_inject_so_error, ECONNRESET);
+        atomic_store(&s_sock_fault.recv_inject_errno, 0);
+        atomic_store(&s_sock_fault.recv_inject_count, 1);
+        assert(xiaotai_http_perform(cli, &req, &resp) == XIAOTAI_FAIL);
+        assert(resp.platform_error == ECONNRESET);
+        pthread_join(tid, NULL);
+    }
+
+    /* 3. HTTP & HTTPS recv() == 0 (peer FIN EOF on truncated body) with errno == EAGAIN & SO_ERROR == 0 ->
+     * MUST fail immediately as BODY_TRUNCATED (never loop as EAGAIN)! */
+    for (int use_tls = 0; use_tls <= 1; ++use_tls) {
+        sock_fault_reset();
+        pthread_t tid;
+        assert(pthread_create(&tid, NULL, smp_http_eof_server, &lfd) == 0);
+        char url[64];
+        snprintf(url, sizeof(url), "%s://127.0.0.1:%u/eof", use_tls ? "https" : "http", (unsigned)port);
+        uint8_t body[32] = {0};
+        const xiaotai_http_request_t req = {
+            .method = XIAOTAI_HTTP_GET,
+            .url = url,
+            .timeout_ms = 2000U,
+        };
+        xiaotai_http_response_t resp = {.body = body, .capacity = sizeof(body)};
+        atomic_store(&s_sock_fault.eof_clobber_errno, EAGAIN);
+        assert(xiaotai_http_perform(cli, &req, &resp) == XIAOTAI_FAIL);
+        assert(resp.receive_fault == XIAOTAI_HTTP_RECEIVE_FAULT_BODY_TRUNCATED);
+        pthread_join(tid, NULL);
+    }
+
+    /* 4. Persistent HTTP send() == -1 with errno == 0 & SO_ERROR == 0 -> bounded retry fails cleanly! */
+    {
+        sock_fault_reset();
+        pthread_t tid;
+        assert(pthread_create(&tid, NULL, smp_http_eof_server, &lfd) == 0);
+        char url[64];
+        snprintf(url, sizeof(url), "http://127.0.0.1:%u/sendfail", (unsigned)port);
+        uint8_t body[32] = {0};
+        const xiaotai_http_request_t req = {
+            .method = XIAOTAI_HTTP_GET,
+            .url = url,
+            .timeout_ms = 500U,
+        };
+        xiaotai_http_response_t resp = {.body = body, .capacity = sizeof(body)};
+        atomic_store(&s_sock_fault.send_inject_errno, 0);
+        atomic_store(&s_sock_fault.send_inject_count, 100);
+        assert(xiaotai_http_perform(cli, &req, &resp) == XIAOTAI_FAIL);
+        sock_fault_reset();
+        pthread_join(tid, NULL);
+    }
+
+    /* 5. P1-1: HTTP send() == -1 with EHOSTUNREACH (ERR_RTE) MUST fail on FIRST attempt
+     * (never duplicate writes into lwIP pcb->unsent) and report EHOSTUNREACH! */
+    {
+        sock_fault_reset();
+        pthread_t tid;
+        assert(pthread_create(&tid, NULL, smp_http_eof_server, &lfd) == 0);
+        char url[64];
+        snprintf(url, sizeof(url), "http://127.0.0.1:%u/rte", (unsigned)port);
+        uint8_t body[32] = {0};
+        const xiaotai_http_request_t req = {
+            .method = XIAOTAI_HTTP_GET,
+            .url = url,
+            .timeout_ms = 2000U,
+        };
+        xiaotai_http_response_t resp = {.body = body, .capacity = sizeof(body)};
+        const int send_before = atomic_load(&s_sock_fault.send_calls);
+        atomic_store(&s_sock_fault.send_inject_errno, EHOSTUNREACH);
+        atomic_store(&s_sock_fault.send_inject_count, 5);
+        assert(xiaotai_http_perform(cli, &req, &resp) == XIAOTAI_FAIL);
+        assert(resp.platform_error == EHOSTUNREACH);
+        assert(atomic_load(&s_sock_fault.send_calls) == send_before + 1);
+        sock_fault_reset();
+        pthread_join(tid, NULL);
+    }
+
+    /* 6. P1-1: HTTP/HTTPS send() transient >= 25 ms EAGAIN / ENOMEM while select(wfds)
+     * stays immediately ready MUST recover via bounded backoff, while persistent EAGAIN
+     * MUST trip circuit breaker in >= 40 ms and < 500 ms (no 0 ms tight spin, no 2000 ms hang)! */
+    for (int use_tls = 0; use_tls <= 1; ++use_tls) {
+        const int transient_errs[2] = {EAGAIN, ENOMEM};
+        for (size_t te = 0U; te < 2U; ++te) {
+            sock_fault_reset();
+            pthread_t tid;
+            assert(pthread_create(&tid, NULL, smp_http_keepalive_server, &lfd) == 0);
+            char url[64];
+            snprintf(url, sizeof(url), "%s://127.0.0.1:%u/idr_tx",
+                     use_tls ? "https" : "http", (unsigned)port);
+            uint8_t body[32] = {0};
+            const xiaotai_http_request_t req = {
+                .method = XIAOTAI_HTTP_GET,
+                .url = url,
+                .timeout_ms = 2000U,
+            };
+            xiaotai_http_response_t resp = {.body = body, .capacity = sizeof(body)};
+            atomic_store(&s_sock_fault.send_inject_errno, transient_errs[te]);
+            atomic_store(&s_sock_fault.send_inject_until_us, (long long)xiaotai_time_us() + 25000LL);
+            assert(xiaotai_http_perform(cli, &req, &resp) == XIAOTAI_OK);
+            assert(resp.status == 200 && resp.size == 4U && memcmp(body, "ping", 4U) == 0);
+            sock_fault_reset();
+            pthread_join(tid, NULL);
+        }
+    }
+    {
+        sock_fault_reset();
+        pthread_t tid;
+        assert(pthread_create(&tid, NULL, smp_http_eof_server, &lfd) == 0);
+        char url[64];
+        snprintf(url, sizeof(url), "http://127.0.0.1:%u/eagainspin", (unsigned)port);
+        uint8_t body[32] = {0};
+        const xiaotai_http_request_t req = {
+            .method = XIAOTAI_HTTP_GET,
+            .url = url,
+            .timeout_ms = 2000U,
+        };
+        xiaotai_http_response_t resp = {.body = body, .capacity = sizeof(body)};
+        const int64_t t0 = xiaotai_time_us();
+        atomic_store(&s_sock_fault.send_inject_errno, EAGAIN);
+        atomic_store(&s_sock_fault.send_inject_count, 100);
+        assert(xiaotai_http_perform(cli, &req, &resp) == XIAOTAI_FAIL);
+        const int64_t dt = xiaotai_time_us() - t0;
+        assert(dt >= 40000LL && dt < 500000LL);
+        sock_fault_reset();
+        pthread_join(tid, NULL);
+    }
+
+    /* 6b. P1-2: HTTP/HTTPS lwip_recv() with SO_ERROR == 0 and global errno clobbered to
+     * EHOSTUNREACH / EBADF / EINVAL / EPIPE, plus lwip_connect() SYN_SENT with errno
+     * clobbered to EBADF / EINVAL / EPIPE, and lwip_send() with errno clobbered to
+     * EBADF / EINVAL MUST all survive without false disconnects! */
+    {
+        const int recv_clobbers[4] = {EHOSTUNREACH, EBADF, EINVAL, EPIPE};
+        const int conn_clobbers[3] = {EBADF, EINVAL, EPIPE};
+        const int send_clobbers[2] = {EBADF, EINVAL};
+        for (size_t idx = 0U; idx < 4U; ++idx) {
+            sock_fault_reset();
+            pthread_t tid;
+            assert(pthread_create(&tid, NULL, smp_http_keepalive_server, &lfd) == 0);
+            char url[64];
+            snprintf(url, sizeof(url), "%s://127.0.0.1:%u/p12",
+                     (idx & 1U) ? "https" : "http", (unsigned)port);
+            uint8_t body[32] = {0};
+            const xiaotai_http_request_t req = {
+                .method = XIAOTAI_HTTP_GET,
+                .url = url,
+                .timeout_ms = 2000U,
+            };
+            xiaotai_http_response_t resp = {.body = body, .capacity = sizeof(body)};
+            atomic_store(&s_sock_fault.connect_clobber_errno, conn_clobbers[idx % 3U]);
+            atomic_store(&s_sock_fault.send_inject_errno, send_clobbers[idx % 2U]);
+            atomic_store(&s_sock_fault.send_inject_count, 2);
+            atomic_store(&s_sock_fault.recv_inject_errno, recv_clobbers[idx]);
+            atomic_store(&s_sock_fault.recv_inject_count, 2);
+            assert(xiaotai_http_perform(cli, &req, &resp) == XIAOTAI_OK);
+            assert(resp.status == 200 && resp.size == 4U && memcmp(body, "ping", 4U) == 0);
+            assert(atomic_load(&s_sock_fault.send_inject_count) == 0);
+            assert(atomic_load(&s_sock_fault.recv_inject_count) == 0);
+            sock_fault_reset();
+            pthread_join(tid, NULL);
+        }
+    }
+
+    /* 6c. P2-1: bk_sock_wait_ready() consuming non-zero SO_ERROR on select() EINTR MUST
+     * propagate the exact SO_ERROR (e.g. ECONNABORTED) to platform_error instead of losing it! */
+    {
+        sock_fault_reset();
+        pthread_t tid;
+        assert(pthread_create(&tid, NULL, smp_http_eof_server, &lfd) == 0);
+        char url[64];
+        snprintf(url, sizeof(url), "http://127.0.0.1:%u/eintr_soerr", (unsigned)port);
+        uint8_t body[32] = {0};
+        const xiaotai_http_request_t req = {
+            .method = XIAOTAI_HTTP_GET,
+            .url = url,
+            .timeout_ms = 2000U,
+        };
+        xiaotai_http_response_t resp = {.body = body, .capacity = sizeof(body)};
+        /* Trigger one EAGAIN on send() to enter wait_socket_io() -> bk_sock_wait_ready(),
+         * then inject select() == -1 / EINTR with consume-on-read SO_ERROR == ECONNABORTED! */
+        atomic_store(&s_sock_fault.send_inject_errno, EAGAIN);
+        atomic_store(&s_sock_fault.send_inject_eintr_so_error, ECONNABORTED);
+        atomic_store(&s_sock_fault.send_inject_count, 1);
+        assert(xiaotai_http_perform(cli, &req, &resp) == XIAOTAI_FAIL);
+        assert(resp.platform_error == ECONNABORTED);
+        assert(atomic_load(&s_sock_fault.select_eintr_count) == 0);
+        sock_fault_reset();
+        pthread_join(tid, NULL);
+
+        /* And verify select() == -1 / EINTR with SO_ERROR == 0 retries cleanly! */
+        assert(pthread_create(&tid, NULL, smp_http_keepalive_server, &lfd) == 0);
+        resp = (xiaotai_http_response_t){.body = body, .capacity = sizeof(body)};
+        atomic_store(&s_sock_fault.send_inject_errno, EAGAIN);
+        atomic_store(&s_sock_fault.send_inject_eintr_so_error, 0);
+        atomic_store(&s_sock_fault.send_inject_count, 1);
+        assert(xiaotai_http_perform(cli, &req, &resp) == XIAOTAI_OK);
+        assert(resp.status == 200 && resp.size == 4U && memcmp(body, "ping", 4U) == 0);
+        assert(atomic_load(&s_sock_fault.select_eintr_count) == 0);
+        sock_fault_reset();
+        pthread_join(tid, NULL);
+    }
+
+    /* 7. P1-2: Non-blocking connect() real ECONNREFUSED (closed port) MUST fail immediately
+     * with ECONNREFUSED, and synchronous connect() failure (unconnected PCB + errno clobbered
+     * to 0 or EAGAIN) MUST fail immediately (< 300 ms, NOT 2000 ms timeout)! */
+    {
+        sock_fault_reset();
+        uint16_t dead_port = 0U;
+        int dead_lfd = make_listener(&dead_port);
+        close(dead_lfd); /* Unbound/closed port -> ECONNREFUSED */
+
+        char url[64];
+        snprintf(url, sizeof(url), "http://127.0.0.1:%u/refused", (unsigned)dead_port);
+        uint8_t body[32] = {0};
+        const xiaotai_http_request_t req = {
+            .method = XIAOTAI_HTTP_GET,
+            .url = url,
+            .timeout_ms = 2000U,
+        };
+        xiaotai_http_response_t resp = {.body = body, .capacity = sizeof(body)};
+        const int64_t t0 = xiaotai_time_us();
+        assert(xiaotai_http_perform(cli, &req, &resp) == XIAOTAI_FAIL);
+        assert(resp.platform_error == ECONNREFUSED);
+        assert(xiaotai_time_us() - t0 < 300000LL);
+
+        /* Synchronous lwip_connect() failure (pcb stays CLOSED -> getpeername() == -1)
+         * with global errno clobbered to 0 -> MUST fail immediately with non-zero error! */
+        resp = (xiaotai_http_response_t){.body = body, .capacity = sizeof(body)};
+        atomic_store(&s_sock_fault.connect_sync_fail_errno, 0);
+        const int64_t t1 = xiaotai_time_us();
+        assert(xiaotai_http_perform(cli, &req, &resp) == XIAOTAI_FAIL);
+        assert(resp.platform_error != 0);
+        assert(xiaotai_time_us() - t1 < 300000LL);
+    }
+
+    /* 8. P2-1 & P2-3: xiaotai_http_idle_connection() coverage:
+     *   8a. select() returning rfds+efds drops immediately.
+     *   8b. select() returning rfds ONLY enters real lwip_recv(MSG_PEEK):
+     *       - spurious EAGAIN / 0 / EBADF with SO_ERROR==0 keeps connection alive (and consumes fault);
+     *       - real SO_ERROR==ECONNRESET drops connection (and consumes fault).
+     *   8c. HTTPS with buffered TLS bytes (bytes_avail > 0 or check_pending != 0) drops connection! */
+    {
+        sock_fault_reset();
+        pthread_t tid;
+        assert(pthread_create(&tid, NULL, smp_http_keepalive_server, &lfd) == 0);
+        char url[64];
+        snprintf(url, sizeof(url), "http://127.0.0.1:%u/idle_rst", (unsigned)port);
+        uint8_t body[32] = {0};
+        const xiaotai_http_request_t req = {
+            .method = XIAOTAI_HTTP_GET,
+            .url = url,
+            .timeout_ms = 2000U,
+            .keep_alive = true,
+        };
+        xiaotai_http_response_t resp = {.body = body, .capacity = sizeof(body)};
+        assert(xiaotai_http_perform(cli, &req, &resp) == XIAOTAI_OK && resp.kept);
+
+        /* 8b-1: rfds ONLY + recv(MSG_PEEK) -> -1 with EAGAIN / 0 / EBADF & SO_ERROR==0 stays idle! */
+        const int peek_ok_errs[3] = {EAGAIN, 0, EBADF};
+        for (size_t pe = 0U; pe < 3U; ++pe) {
+            atomic_store(&s_sock_fault.select_force_rfds_only, true);
+            atomic_store(&s_sock_fault.recv_inject_errno, peek_ok_errs[pe]);
+            atomic_store(&s_sock_fault.recv_inject_count, 1);
+            assert(xiaotai_http_idle_connection(cli));
+            assert(atomic_load(&s_sock_fault.recv_inject_count) == 0);
+            atomic_store(&s_sock_fault.select_force_rfds_only, false);
+        }
+
+        /* 8b-2: rfds ONLY + recv(MSG_PEEK) -> -1 with real SO_ERROR==ECONNRESET drops! */
+        atomic_store(&s_sock_fault.select_force_rfds_only, true);
+        atomic_store(&s_sock_fault.recv_inject_so_error, ECONNRESET);
+        atomic_store(&s_sock_fault.recv_inject_errno, 0);
+        atomic_store(&s_sock_fault.recv_inject_count, 1);
+        assert(!xiaotai_http_idle_connection(cli));
+        assert(atomic_load(&s_sock_fault.recv_inject_count) == 0);
+        sock_fault_reset();
+        pthread_join(tid, NULL);
+
+        /* 8a: select() returning rfds+efds drops immediately. */
+        assert(pthread_create(&tid, NULL, smp_http_keepalive_server, &lfd) == 0);
+        resp = (xiaotai_http_response_t){.body = body, .capacity = sizeof(body)};
+        assert(xiaotai_http_perform(cli, &req, &resp) == XIAOTAI_OK && resp.kept);
+        atomic_store(&s_sock_fault.select_force_rw_except, true);
+        assert(!xiaotai_http_idle_connection(cli));
+        sock_fault_reset();
+        pthread_join(tid, NULL);
+
+        /* 8c: HTTPS idle check MUST drop when mbedTLS has unread bytes_avail or check_pending! */
+        for (int pending_only = 0; pending_only <= 1; ++pending_only) {
+            sock_fault_reset();
+            assert(pthread_create(&tid, NULL, smp_http_keepalive_server, &lfd) == 0);
+            snprintf(url, sizeof(url), "https://127.0.0.1:%u/idle_tls", (unsigned)port);
+            const xiaotai_http_request_t tls_req = {
+                .method = XIAOTAI_HTTP_GET,
+                .url = url,
+                .timeout_ms = 2000U,
+                .keep_alive = true,
+            };
+            resp = (xiaotai_http_response_t){.body = body, .capacity = sizeof(body)};
+            assert(xiaotai_http_perform(cli, &tls_req, &resp) == XIAOTAI_OK && resp.kept);
+
+            const uint8_t junk[4] = {'!', '!', '!', '!'};
+            atomic_store(&s_tls.check_pending_only, pending_only != 0);
+            memcpy(s_tls.pending_rx, junk, sizeof(junk));
+            atomic_store_explicit(&s_tls.pending_rx_pos, 0U, memory_order_release);
+            atomic_store_explicit(&s_tls.pending_rx_len, sizeof(junk), memory_order_release);
+            assert(!xiaotai_http_idle_connection(cli));
+            atomic_store_explicit(&s_tls.pending_rx_len, 0U, memory_order_release);
+            atomic_store_explicit(&s_tls.pending_rx_pos, 0U, memory_order_release);
+            atomic_store(&s_tls.check_pending_only, false);
+
+            pthread_join(tid, NULL);
+        }
+    }
+
+    sock_fault_reset();
+    xiaotai_http_destroy(cli);
+    close(lfd);
+}
+
 int main(void)
 {
     signal(SIGPIPE, SIG_IGN);
@@ -1290,6 +2520,8 @@ int main(void)
     test_mqtt();
     assert(atomic_load(&s_setfl_ok_calls) > mqtt_setfl_before);
     assert(atomic_load(&s_setfl_enosys_calls) == 0);
+    test_mqtt_smp_errno_and_idle();
+    test_http_smp_errno();
     test_clock_service();
     assert(atomic_load(&s_setfl_enosys_calls) == 0);
     assert(atomic_load(&s_mqtt_task_bulk) >= 1U && atomic_load(&s_mqtt_task_internal) == 0U);
