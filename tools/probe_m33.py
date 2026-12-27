@@ -35,11 +35,18 @@ LAYERS = (("hal/src", "hal/include"), ("net/rtc/src", "net/rtc/include"), ("core
           ("core/intercom/src", "core/intercom/include"),
           ("core/protocol/src", "core/protocol/include"), ("core/contacts/src", "core/contacts/include"),
           ("core/cloud/src", "core/cloud/include"),
-          ("core/desk/src", "core/desk/include"), ("core/bridge/src", "core/bridge/include"),
+          ("core/desk/src", "core/desk/include"), ("core/live/src", "core/desk/include"), ("core/bridge/src", "core/bridge/include"),
           ("app/desk_console/src", "app/desk_console/include"))
 # 单个源文件进探针的：common/at 里只读现场诊断控制台自成一体，不带完整 AT 引擎。
 # net/api 只取请求与回环服务：HTTP 客户端那一个文件属于联网移植（port/http.h），探针不带。
-FILES = (("common/at/src/at_diag.c", "common/at/include"),
+FILES = (("core/desk/tests/ui_contract_test.c", "core/live/src"),
+         ("core/live/tests/live_session_inputs_test.c", "core/live/src"),
+         ("core/live/tests/live_session_observe_test.c", "core/live/src"),
+         ("core/live/tests/live_session_profile_test.c", "core/live/src"),
+         ("core/live/tests/live_session_sound_test.c", "core/live/src"),
+         ("core/live/tests/live_session_watch_test.c", "core/live/src"),
+         ("core/live/tests/live_business_contract_test.c", "core/live/src"),
+         ("common/at/src/at_diag.c", "common/at/include"),
          ("hal/tests/audio_aec_contract.c", "hal/include"),
          ("hal/tests/video_encoder_contract.c", "hal/include"),
          ("net/api/src/api.c", "net/api/include"), ("net/api/src/api_loopback.c", "net/api/include"))

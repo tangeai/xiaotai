@@ -72,7 +72,7 @@ endif()
 
 xiaotai_host_test(live_assembly_smoke SOURCES live_assembly_smoke_test.c
                   LINK xiaotai_live_start xiaotai_status_panel xiaotai_desk_console xiaotai_net xiaotai_at xiaotai_eventlog
-                  INCLUDE ../src ../../desk_console/src ../../../core/desk/src)
+                  INCLUDE ../src ../../desk_console/src ../../../core/live/src)
 target_link_options(live_assembly_smoke PRIVATE
     LINKER:--wrap=xiaotai_hal_live_prepare
     LINKER:--wrap=xiaotai_hal_network_count
@@ -84,7 +84,7 @@ endif()
 
 # Touch and keys through the real business: hanging up an answered call before it talks.
 xiaotai_host_test(app_live_call_hangup SOURCES live_call_hangup_test.c LINK xiaotai_status_panel xiaotai_desk
-                  INCLUDE ../src ../../../core/desk/src)
+                  INCLUDE ../src ../../../core/live/src)
 if(TEST app_live_call_hangup)
     set_tests_properties(app_live_call_hangup PROPERTIES TIMEOUT 60)
     # A hasty double press on 挂断, 拒接 or 结束: touch, keys and a talk with 小钛, each long enough for its own run.

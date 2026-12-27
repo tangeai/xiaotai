@@ -277,7 +277,7 @@ cc -std=c11 "${ui_surface_contract[@]}"
 c++ -std=c++17 -x c++ "${ui_surface_contract[@]}"
 ui_v3_contract=(-I"$repo_dir/common/framework/include" -I"$repo_dir/port/include"
                 -Wall -Wextra -Werror -pedantic-errors -fsyntax-only
-                "$repo_dir/core/desk/src/ui_contract_test.c")
+                "$repo_dir/core/desk/tests/ui_contract_test.c")
 cc -std=c11 "${ui_v3_contract[@]}"
 c++ -std=c++17 -x c++ "${ui_v3_contract[@]}"
 cloud_service_contract=(-I"$repo_dir/net/api/include" -I"$repo_dir/port/include"

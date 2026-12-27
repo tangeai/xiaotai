@@ -66,7 +66,7 @@ endif()
 xiaotai_host_test(companion_ui_e2e
     SOURCES companion_ui_e2e_test.c
     LINK ${companion_e2e_links}
-    INCLUDE "${XIAOTAI_ROOT}/core/desk/src")
+    INCLUDE "${XIAOTAI_ROOT}/core/live/src")
 
 function(configure_companion_live_test target theme)
     if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")

@@ -40,7 +40,7 @@ SOURCE_DIRS = (
     "hal/src",
     "net/src", "net/discovery/src", "net/api/src", "net/signaling/src", "net/rtc/src",
     "core/identity/src", "core/media/src", "core/call/src", "core/ai_chat/src", "core/intercom/src", "core/protocol/src",
-    "core/contacts/src", "core/cloud/src", "core/desk/src", "core/bridge/src",
+    "core/contacts/src", "core/cloud/src", "core/desk/src", "core/live/src", "core/bridge/src",
     "app/desk_console/src", "app/status_panel/src", "app/ui_core/src",
 )
 # 公开头目录：上面每个组件的 include/，加框架的内部头。
@@ -49,7 +49,7 @@ INCLUDE_DIRS = (
     "common/framework/include", "common/json/include", "common/eventlog/include", "common/at/include",
     "hal/include", "net/include", "net/discovery/include", "net/api/include", "net/signaling/include", "net/rtc/include",
     "core/identity/include", "core/media/include", "core/call/include", "core/ai_chat/include", "core/intercom/include",
-    "core/protocol/include", "core/contacts/include", "core/cloud/include", "core/desk/include", "core/bridge/include",
+    "core/protocol/include", "core/contacts/include", "core/cloud/include", "core/desk/include", "core/live/src", "core/bridge/include",
     "app/desk_console/include", "app/status_panel/include", "app/ui_core/include",
 )
 # 允许尚未落地的目录：目录不存在时跳过，一旦落地即自动纳管。
@@ -123,7 +123,11 @@ def declarations() -> dict[str, str]:
 
 def collect_sources(root: Path = ROOT) -> list[Path]:
     """收集待审计的纯 C 源文件；尚未落地的可选目录跳过，存在即自动纳管。"""
-    sources: list[Path] = []
+    sources: list[Path] = [
+        *root.glob("core/desk/tests/ui_contract_test.c"),
+        *root.glob("core/live/tests/live_business_contract_test.c"),
+        *sorted(root.glob("core/live/tests/live_session_*_test.c")),
+    ]
     for folder in SOURCE_DIRS:
         directory = root / folder
         if not directory.is_dir():

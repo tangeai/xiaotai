@@ -693,7 +693,7 @@ class WiringTests(unittest.TestCase):
         self.assertEqual(both["flash_bytes"], room["flash_bytes"] + ai["flash_bytes"] - base["flash_bytes"])
 
     def test_call_notification_stacks_on_internal_ram_targets(self):
-        header = (REPO / "core/desk/src/live_session_internal.h").read_text(encoding="utf-8")
+        header = (REPO / "core/live/src/live_session_internal.h").read_text(encoding="utf-8")
         stack = int(re.search(r"^#define LIVE_AI_IO_STACK_BYTES\s+(\d+)U", header, re.M)[1])
         for path in (REPO / "boards/xmini/c3-v3/board.json",
                      REPO / "boards/waveshare/esp32-c6-touch-amoled-1-8-v2/board.json", P4_BOARD):

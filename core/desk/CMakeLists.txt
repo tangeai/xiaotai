@@ -5,15 +5,14 @@
 # (core/protocol), naming callers from the contacts book (core/contacts), with
 # the offline cloud simulator and the PCMA
 # bridge of core/media.
-set(desk_sources
-    src/desk.c src/desk_status.c src/live_business.c src/live_diagnostics.c src/live_ota.c
-    src/live_session.c src/live_session_view.c src/live_session_call.c src/live_session_busy.c
-    src/live_session_room.c src/live_session_ai.c src/live_session_pending.c src/desk_ui.c)
+include("${CMAKE_CURRENT_LIST_DIR}/../live/CMakeLists.txt")
+set(desk_sources src/desk.c src/desk_status.c src/desk_ui.c)
+list(TRANSFORM desk_sources PREPEND "${CMAKE_CURRENT_LIST_DIR}/")
+list(APPEND desk_sources ${xiaotai_live_sources})
 if(XIAOTAI_CLOUD_OTA OR XIAOTAI_HOST_TESTS)
-    list(APPEND desk_sources src/live_ota_transfer.c)
+    list(APPEND desk_sources ${xiaotai_live_ota_transfer})
 endif()
 if(ESP_PLATFORM)
-    list(TRANSFORM desk_sources PREPEND "${CMAKE_CURRENT_LIST_DIR}/")
     idf_component_register(SRCS ${desk_sources}
                            INCLUDE_DIRS "${CMAKE_CURRENT_LIST_DIR}/include"
                            REQUIRES xiaotai_framework xiaotai_port xiaotai_call xiaotai_ai_chat xiaotai_intercom xiaotai_protocol xiaotai_contacts xiaotai_media xiaotai_api)
@@ -32,4 +31,5 @@ target_include_directories(xiaotai_desk PUBLIC include)
 target_link_libraries(xiaotai_desk PUBLIC xiaotai_framework xiaotai_call xiaotai_ai_chat xiaotai_intercom xiaotai_protocol xiaotai_contacts xiaotai_media xiaotai_api)
 if(XIAOTAI_HOST_TESTS)
     add_subdirectory(tests)
+    add_subdirectory(../live/tests ${CMAKE_CURRENT_BINARY_DIR}/live_tests)
 endif()
