@@ -764,7 +764,7 @@ void xiaotai_live_notify_system_reset_failed(void)
 void xiaotai_live_set_handover_defer(bool defer)
 {
     live_lock_acquire();
-    g_live.handover_defer = defer;
+    g_live.call.handover_defer = defer;
     live_lock_release();
 }
 
@@ -856,7 +856,7 @@ static void drop_online_data_locked(void)
 /* Wi-Fi and the cloud login come back in either order, and a ringing call needs both. */
 static void note_link_back_locked(void)
 {
-    if (g_live.net_connected && g_live.cloud_online) g_live.link_deadline_us = 0;
+    if (g_live.net_connected && g_live.cloud_online) g_live.call.link_deadline_us = 0;
 }
 
 xiaotai_err_t xiaotai_live_set_online(bool online, uint64_t online_generation)

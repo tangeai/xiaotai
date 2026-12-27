@@ -16,8 +16,8 @@
 
 static live_call_notice_t *next_notice_locked(unsigned lane)
 {
-    for (size_t i = 0U; i < g_live.call_notice_count; ++i) {
-        if (g_live.call_notices[i].lane == lane) return &g_live.call_notices[i];
+    for (size_t i = 0U; i < g_live.call.notice_count; ++i) {
+        if (g_live.call.notices[i].lane == lane) return &g_live.call.notices[i];
     }
     return NULL;
 }
@@ -31,14 +31,14 @@ bool live_sess_call_end_pending_locked(void)
 
 bool live_sess_call_notice_thread_locked(void)
 {
-    return g_live.call_notice_running[LIVE_NOTICE_END] || g_live.call_notice_running[LIVE_NOTICE_REJECT];
+    return g_live.call.notice_running[LIVE_NOTICE_END] || g_live.call.notice_running[LIVE_NOTICE_REJECT];
 }
 
 static void remove_notice_locked(live_call_notice_t *notice)
 {
-    const size_t left = g_live.call_notice_count - 1U - (size_t)(notice - g_live.call_notices);
+    const size_t left = g_live.call.notice_count - 1U - (size_t)(notice - g_live.call.notices);
     memmove(notice, notice + 1, left * sizeof *notice);
-    xiaotai_live_wipe(&g_live.call_notices[--g_live.call_notice_count], sizeof *notice);
+    xiaotai_live_wipe(&g_live.call.notices[--g_live.call.notice_count], sizeof *notice);
 }
 
 /* A lane has exactly one consumer. Keep its head visible until HTTP returns. */
@@ -47,7 +47,7 @@ static bool tell_next_notice(unsigned lane)
     live_lock_acquire();
     live_call_notice_t *const next = g_live.ai_io_stopping ? NULL : next_notice_locked(lane);
     if (!next) {
-        g_live.call_notice_running[lane] = false;
+        g_live.call.notice_running[lane] = false;
         live_lock_release();
         live_sess_notify_progress();
         return false;
@@ -90,9 +90,9 @@ static void call_notice_thread(void *arg)
 static void start_telling(unsigned lane)
 {
     live_lock_acquire();
-    const bool start = !g_live.ai_io_stopping && !g_live.call_notice_running[lane] &&
+    const bool start = !g_live.ai_io_stopping && !g_live.call.notice_running[lane] &&
                        next_notice_locked(lane) != NULL;
-    if (start) g_live.call_notice_running[lane] = true;
+    if (start) g_live.call.notice_running[lane] = true;
     live_lock_release();
     if (!start) return;
 
@@ -109,7 +109,7 @@ static void start_telling(unsigned lane)
     if (xiaotai_task_create(&cfg, &task) == XIAOTAI_OK) return;
 
     live_lock_acquire();
-    g_live.call_notice_running[lane] = false;
+    g_live.call.notice_running[lane] = false;
     live_call_notice_t *const next = next_notice_locked(lane);
     const bool expired = next && live_sess_deadline_expired(next->deadline_us);
     if (expired) remove_notice_locked(next);
@@ -126,9 +126,9 @@ void live_sess_add_call_notice(live_call_notice_lane_t lane, xiaotai_cloud_servi
     live_lock_acquire();
     /* A burst of incoming calls must leave space to end the primary call. */
     const unsigned limit = LIVE_CALL_NOTICE_CAP - (lane == LIVE_NOTICE_REJECT ? 1U : 0U);
-    const bool taken = !g_live.ai_io_stopping && g_live.call_notice_count < limit;
+    const bool taken = !g_live.ai_io_stopping && g_live.call.notice_count < limit;
     if (taken) {
-        live_call_notice_t *const notice = &g_live.call_notices[g_live.call_notice_count++];
+        live_call_notice_t *const notice = &g_live.call.notices[g_live.call.notice_count++];
         *notice = (live_call_notice_t){.cs = cs, .tell = tell, .lane = (uint8_t)lane};
         notice->deadline_us = xiaotai_time_us() + CALL_NOTICE_BUSY_US;
         live_copy_utf8(notice->room, sizeof notice->room, room);
@@ -146,7 +146,7 @@ void live_sess_start_call_notices(void)
 void live_sess_warn_call_notices(const char *when)
 {
     live_lock_acquire();
-    const unsigned left = g_live.call_notice_count;
+    const unsigned left = g_live.call.notice_count;
     live_lock_release();
     if (left) XIAOTAI_LOGW(LIVE_TAG, "%s before the platform confirmed %u ended calls", when, left);
 }
@@ -155,8 +155,8 @@ void live_sess_drop_call_notices(void)
 {
     live_sess_warn_call_notices("reset");
     live_lock_acquire();
-    xiaotai_live_wipe(g_live.call_notices, sizeof g_live.call_notices);
-    g_live.call_notice_count = 0U;
+    xiaotai_live_wipe(g_live.call.notices, sizeof g_live.call.notices);
+    g_live.call.notice_count = 0U;
     live_lock_release();
 }
 
@@ -187,7 +187,7 @@ static bool is_start(uint8_t action)
  * worker, so it only has to wait here for the link. */
 static bool start_blocked_locked(uint8_t action)
 {
-    if (g_live.call_lease.active && g_live.call_lease_draining_rtc_gen != 0U) return true;
+    if (g_live.call.lease.active && g_live.call.lease_draining_rtc_gen != 0U) return true;
     return action != XIAOTAI_UI_AI_START && live_sess_call_end_pending_locked();
 }
 
@@ -264,8 +264,8 @@ static void replay_held_start_owner(void)
 bool live_sess_has_waiting_locked(void)
 {
     if (g_live.held_start.active) return true;
-    for (size_t i = 0U; i < g_live.call_notice_count; ++i) {
-        if (!g_live.call_notice_running[g_live.call_notices[i].lane]) return true;
+    for (size_t i = 0U; i < g_live.call.notice_count; ++i) {
+        if (!g_live.call.notice_running[g_live.call.notices[i].lane]) return true;
     }
     return false;
 }

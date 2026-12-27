@@ -335,8 +335,8 @@ static void prepare_locked(void)
     else if (!online_locked()) release_locked(XIAOTAI_UI_OTA_FAILURE_OFFLINE);
     else if (xiaotai_time_us() >= s.drain_until) release_locked(XIAOTAI_UI_OTA_FAILURE_TIMEOUT);
     else if (ready && !g_live.ai_io_reserving && !g_live.ai_io_starting && !g_live.ai_io_running &&
-             !g_live.call_notice_count && !g_live.call_notice_running[LIVE_NOTICE_END] &&
-             !g_live.call_notice_running[LIVE_NOTICE_REJECT] && !g_live.pump_running &&
+             !g_live.call.notice_count && !g_live.call.notice_running[LIVE_NOTICE_END] &&
+             !g_live.call.notice_running[LIVE_NOTICE_REJECT] && !g_live.pump_running &&
              !g_live.draining_rtc_gen && !g_live.view_closing && !g_live.view_waiting_drain &&
              !g_live.media_started && !g_live.held_start.active) {
         s.job = INSTALL;

@@ -294,7 +294,7 @@ void live_sess_complete_view_drain_owner(uint64_t rtc_gen, xiaotai_err_t drain_e
     live_view_set_view_talkback_locked(0U);
     g_live.view_start_us = 0;
     if (had_visible_view) live_publish_locked();
-    retry_answer = !g_live.ai_io_stopping && g_live.answer_wait_lease_retry;
+    retry_answer = !g_live.ai_io_stopping && g_live.call.lease_retry;
     check_sys = !g_live.ai_io_stopping && g_live.sys_pending != LIVE_SYS_PENDING_NONE;
     live_lock_release();
 
@@ -376,7 +376,7 @@ static void finish_view_teardown_owner(void)
         live_lock_acquire();
         g_live.fg_rtc_started = false;
         g_live.draining_rtc_gen = rtc_gen;
-        g_live.handover_drain_err = XIAOTAI_OK;
+        g_live.call.handover_drain_err = XIAOTAI_OK;
         g_live.view_waiting_drain = true;
         live_sess_leave_view_locked();
         live_lock_release();
@@ -948,7 +948,7 @@ void live_sess_start_view_owner(void)
         g_live.view_closing || g_live.view_waiting_drain ||
         live_snap_locked()->ai.state != XIAOTAI_UI_SESSION_IDLE ||
         live_snap_locked()->room.state != XIAOTAI_UI_SESSION_IDLE ||
-        g_live.pending_fg.lease.active || g_live.pending_dial.active ||
+        g_live.pending_fg.lease.active || g_live.call.pending_dial.active ||
         (!can_promote_passive && g_live.fg_lease.active) ||
         (live_snap_locked()->call.state != XIAOTAI_UI_CALL_IDLE && live_snap_locked()->call.state != XIAOTAI_UI_CALL_RINGING)) {
         const bool offered = !g_live.ai_io_stopping && (live_snap_locked()->actions & (UINT64_C(1) << XIAOTAI_UI_VIEW_OPEN));

@@ -142,7 +142,7 @@ static void fail_ai_session_owner(uint64_t biz_gen, uint64_t rtc_gen, const char
             live_lock_acquire();
             if (rtc_err == XIAOTAI_ERR_BUSY) {
                 g_live.draining_rtc_gen = rtc_gen;
-                g_live.handover_drain_err = XIAOTAI_OK;
+                g_live.call.handover_drain_err = XIAOTAI_OK;
                 if (g_live.fg_lease.active && !g_live.ai_io_stopping) {
                     g_live.fg_lease_draining_rtc_gen = rtc_gen;
                     hold_lease_for_drain = true;
@@ -641,7 +641,7 @@ void live_sess_ai_exec_io_op(live_ai_io_op_t *op)
                                live_snap_locked()->call.state == XIAOTAI_UI_CALL_DIALING &&
                                live_snap_locked()->call.generation == op->biz_gen;
         valid = same_dial && g_live.cloud_online && g_live.online_gen == op->online_gen &&
-                !live_sess_deadline_expired(g_live.answer_deadline_us);
+                !live_sess_deadline_expired(g_live.call.answer_deadline_us);
         still_open_offline = same_dial && !valid;
         if (!valid && !still_open_offline) g_live.ai_handoff_target_inflight = false;
         live_lock_release();
@@ -668,7 +668,7 @@ void live_sess_ai_exec_io_op(live_ai_io_op_t *op)
                     const live_sess_voip_attempt_t attempt = {op->cs, op->cops.voip_cancel, op->biz_gen};
                     live_lock_acquire();
                     const bool same_wx = !g_live.ai_io_stopping && g_live.cloud_online &&
-                                         g_live.online_gen == op->online_gen && g_live.wechat &&
+                                         g_live.online_gen == op->online_gen && live_snap_locked()->call_is_wechat &&
                                          !live_snap_locked()->call.incoming && live_snap_locked()->call.generation == op->biz_gen &&
                                          (live_snap_locked()->call.state == XIAOTAI_UI_CALL_DIALING ||
                                           live_snap_locked()->call.state == XIAOTAI_UI_CALL_ANSWERING ||
@@ -1022,7 +1022,7 @@ void live_sess_start_ai_owner(void)
     if (g_live.ai_io_stopping || live_sess_system_busy_locked() ||
         live_snap_locked()->ai.state != XIAOTAI_UI_SESSION_IDLE ||
         live_snap_locked()->room.state != XIAOTAI_UI_SESSION_IDLE ||
-        g_live.pending_fg.lease.active || g_live.pending_dial.active ||
+        g_live.pending_fg.lease.active || g_live.call.pending_dial.active ||
         (live_snap_locked()->call.state != XIAOTAI_UI_CALL_IDLE && live_snap_locked()->call.state != XIAOTAI_UI_CALL_RINGING)) {
         live_lock_release();
         return;
@@ -1312,7 +1312,7 @@ void live_sess_execute_ai_handoff_target_owner(const live_ai_handoff_t *handoff)
             !g_live.ai_handoff_target_inflight && !g_live.ai_handoff_target_done_pending &&
             g_live.online_gen == handoff->online_gen &&
             g_live.has_cloud_ops && g_live.cloud_session != NULL &&
-            !live_sess_foreground_open_locked() && !g_live.call_lease.active &&
+            !live_sess_foreground_open_locked() && !g_live.call.lease.active &&
             live_snap_locked()->call.state == XIAOTAI_UI_CALL_IDLE &&
             live_snap_locked()->contacts_generation != 0U && live_snap_locked()->contacts_generation == handoff->book_gen &&
             (!wechat ? (handoff->device_index < live_snap_locked()->device_count && g_live.cloud_ops.call_request != NULL)
@@ -1394,30 +1394,27 @@ void live_sess_execute_ai_handoff_target_owner(const live_ai_handoff_t *handoff)
         /* Write call state and deadline BEFORE starting the one-shot timer so
          * on_answer_timeout can never fire prematurely and drop the timeout. */
         g_sess.outgoing = (live_sess_voip_attempt_t){0};
-        g_live.confirmed = false;
-        g_live.voip_ref = (xiaotai_cloud_service_voip_ref){0};
-        g_live.wechat = wechat;
-        g_live.call_online = online;
-        g_live.call_down = down;
-        g_live.call_video_mode = mode;
-        g_live.call_lease = (live_lease_t){.key = key, .mask = mask, .active = true, .granted = true};
-        g_live.call_lease_draining_rtc_gen = 0U;
-        g_live.call_rtc_gen = 0U;
-        g_live.answer_timer_id = 0U;
-        g_live.answer_deadline_us = xiaotai_time_us() + (int64_t)timeout * 1000;
+        g_live.call.voip_ref = (xiaotai_cloud_service_voip_ref){0};
+        g_live.call.online = online;
+        g_live.call.down = down;
+        g_live.call.video_mode = mode;
+        g_live.call.lease = (live_lease_t){.key = key, .mask = mask, .active = true, .granted = true};
+        g_live.call.lease_draining_rtc_gen = 0U;
+        g_live.call.rtc_gen = 0U;
+        g_live.call.answer_timer_id = 0U;
+        g_live.call.answer_deadline_us = xiaotai_time_us() + (int64_t)timeout * 1000;
         live_view_set_no_memory_locked(0U);
         live_view_dial_locked(gen, video, wechat);
-        g_live.call_orig_video_dir =
+        g_live.call.orig_video_dir =
             (video && down) ? XIAOTAI_UI_CALL_VIDEO_SENDRECV
             : video ? XIAOTAI_UI_CALL_VIDEO_SENDONLY
             : down ? XIAOTAI_UI_CALL_VIDEO_RECVONLY
                    : XIAOTAI_UI_CALL_VIDEO_NONE;
-        live_view_set_call_video_dir_locked(g_live.call_orig_video_dir);
-        g_live.call_talked = false;
-        g_live.call_contact_index_valid = !wechat;
-        g_live.call_contact_index = !wechat ? handoff->device_index : 0U;
+        live_view_set_call_video_dir_locked(g_live.call.orig_video_dir);
+        g_live.call.contact_index_valid = !wechat;
+        g_live.call.contact_index = !wechat ? handoff->device_index : 0U;
         live_view_set_peer_locked(peer_name[0] ? peer_name : peer_id);
-        memcpy(g_live.call_peer_id, peer_id, sizeof g_live.call_peer_id);
+        memcpy(g_live.call.peer_id, peer_id, sizeof g_live.call.peer_id);
         g_live.call_room[0] = '\0';
         g_live.ai_handoff_target_inflight = true;
         live_publish_locked();
@@ -1644,7 +1641,7 @@ void live_sess_flush_pending_ai_handoff_target_owner(void)
         cops = g_live.cloud_ops;
         const bool same_call_open = !g_live.ai_io_stopping && live_snap_locked()->call.generation == biz_gen &&
                                     live_snap_locked()->call.state != XIAOTAI_UI_CALL_IDLE;
-        const bool same_wx_live = wechat && same_call_open && g_live.wechat && !live_snap_locked()->call.incoming &&
+        const bool same_wx_live = wechat && same_call_open && live_snap_locked()->call_is_wechat && !live_snap_locked()->call.incoming &&
                                   g_live.cloud_online && g_live.online_gen == online_gen &&
                                   g_live.has_cloud_ops && cs != NULL &&
                                   (live_snap_locked()->call.state == XIAOTAI_UI_CALL_DIALING ||
@@ -1656,7 +1653,7 @@ void live_sess_flush_pending_ai_handoff_target_owner(void)
                                 g_live.cloud_online && g_live.online_gen == online_gen &&
                                 g_live.has_cloud_ops && cs != NULL);
         const bool expired = same_call_open && live_snap_locked()->call.state == XIAOTAI_UI_CALL_DIALING &&
-                             live_sess_deadline_expired(g_live.answer_deadline_us);
+                             live_sess_deadline_expired(g_live.call.answer_deadline_us);
         if (expired) still_valid = false;
         if (!still_valid) {
             /* If the call is still holding its pre-acquired ③ lease (e.g. offline or
@@ -1680,7 +1677,7 @@ void live_sess_flush_pending_ai_handoff_target_owner(void)
             } else if (call_room[0] && cops.rtc_start) {
                 /* Resolve early peer signals before allocating or starting a call RTC. */
                 for (unsigned i = 0; i < LIVE_DIAL_END_CAP; ++i) {
-                    const live_dial_end_t *end = &g_live.dial_ends[i];
+                    const live_dial_end_t *end = &g_live.call.dial_ends[i];
                     if (end->generation != biz_gen || end->online_gen != online_gen ||
                         strcmp(end->room, call_room)) continue;
                     const xiaotai_ui_call_reason_t reason = end->reason;
@@ -1690,7 +1687,7 @@ void live_sess_flush_pending_ai_handoff_target_owner(void)
                     return;
                 }
                 call_rtc = live_alloc_rtc_gen_locked(biz_gen);
-                g_live.call_rtc_gen = call_rtc;
+                g_live.call.rtc_gen = call_rtc;
                 live_copy_utf8(g_live.call_room, sizeof g_live.call_room, call_room);
                 live_publish_locked();
             } else {
@@ -1883,7 +1880,7 @@ void live_sess_flush_pending_ai_handoff_owner(void)
                 g_live.draining_rtc_gen = old_rtc_gen;
                 g_live.fg_lease_draining_rtc_gen = old_rtc_gen;
                 if (run_target && g_live.cloud_online && g_live.online_gen == handoff.online_gen &&
-                    !g_live.handover_pending && live_snap_locked()->call.state == XIAOTAI_UI_CALL_IDLE) {
+                    g_live.call.handover_gen == 0U && live_snap_locked()->call.state == XIAOTAI_UI_CALL_IDLE) {
                     g_live.ai_handoff = handoff;
                     g_live.ai_handoff_wait_drain = true;
                 }
