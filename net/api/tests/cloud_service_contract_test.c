@@ -78,6 +78,18 @@ CHECK_FIELD_TYPE(xiaotai_cloud_service_expiry, expires_at_unix_s, int64_t);
 CHECK_FIELD_TYPE(xiaotai_cloud_service_expiry, remaining_s, uint32_t);
 CHECK(sizeof(xiaotai_cloud_service_expiry) <= 32U, "expiry struct compact");
 
+/* A change hint identifies the online session and scope, without contact data. */
+typedef xiaotai_cloud_service_contacts_updated contacts_updated;
+CHECK(sizeof(XIAOTAI_EVENT_CLOUD_SERVICE_CONTACTS_UPDATED "") > 1U, "contacts event topic");
+CHECK(XIAOTAI_CLOUD_SERVICE_CONTACTS_ALL == 0 &&
+      XIAOTAI_CLOUD_SERVICE_CONTACTS_WECHAT == 1 &&
+      XIAOTAI_CLOUD_SERVICE_CONTACTS_DEVICE == 2, "stable contact scopes, default to all");
+CHECK_FIELD_TYPE(contacts_updated, online_generation, uint64_t);
+CHECK_FIELD_TYPE(contacts_updated, scope, xiaotai_cloud_service_contacts_scope);
+CHECK(offsetof(contacts_updated, online_generation) == 0U &&
+      offsetof(contacts_updated, scope) == sizeof(uint64_t) &&
+      sizeof(contacts_updated) <= 16U, "compact contacts event layout");
+
 /* Multi-WeChat routing: opaque handle + display entry with zero wx_* credential fields. */
 CHECK(sizeof(xiaotai_cloud_service_wechat_ref) == 16U, "opaque wechat ref matches handle family");
 CHECK(sizeof(((xiaotai_cloud_service_wechat_ref *)0)->opaque) == 16U, "opaque[2] uint64_t");

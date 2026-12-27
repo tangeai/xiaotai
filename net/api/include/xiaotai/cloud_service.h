@@ -634,6 +634,29 @@ xiaotai_err_t xiaotai_cloud_service_voip_reject(
 xiaotai_err_t xiaotai_cloud_service_voip_cancel(
     xiaotai_cloud_service_session *s, uint64_t attempt);
 
+/** 云端联系人变更范围。范围仅作提示，未知值按 ALL 处理。 */
+typedef enum {
+    XIAOTAI_CLOUD_SERVICE_CONTACTS_ALL = 0, /**< 全部或来源未指定。 */
+    XIAOTAI_CLOUD_SERVICE_CONTACTS_WECHAT = 1, /**< 微信联系人。 */
+    XIAOTAI_CLOUD_SERVICE_CONTACTS_DEVICE = 2 /**< 设备联系人。 */
+} xiaotai_cloud_service_contacts_scope;
+
+/** 云端联系人变更提示。事件总线按值复制，data 仅在回调期间有效。 */
+typedef struct {
+    uint64_t online_generation; /**< 收到变更时的非零在线代，停止后失效。 */
+    xiaotai_cloud_service_contacts_scope scope; /**< 本次变更可能影响的范围。 */
+} xiaotai_cloud_service_contacts_updated;
+
+/**
+ * @brief 云端通讯录有变更，本地快照可能已过期。
+ *
+ * 载荷为 xiaotai_cloud_service_contacts_updated。订阅者在回调内校验载荷长度和
+ * 当前在线代，忽略离线或旧代通知，只唤醒工作线程异步刷新完整通讯录。
+ * 通知可重复，刷新期间收到的变更合并为一次后续刷新。
+ * 本地联系人及拨号引用以刷新成功后的结果为准。
+ */
+#define XIAOTAI_EVENT_CLOUD_SERVICE_CONTACTS_UPDATED "cloud.service.contacts_updated"
+
 #define XIAOTAI_EVENT_CLOUD_SERVICE_ROOM_SIGNAL "cloud.service.room_signal"
 typedef enum {
     XIAOTAI_CLOUD_SERVICE_ROOM_ASSIGNMENT_CHANGED = 1,
