@@ -41,7 +41,8 @@ py -3 tools/build.py --board nt26f9d0-pro  --out C:\xt\hm
 - 构建仅读取锁定提交中的板端源文件。缺少历史对象时会从公开仓库按需取回。可将 `XIAOTAI_LIERDA_SOURCE` 指向含有该提交和相关文件对象的本地 Git 仓库。未提交的旧工程改动不会进入编译。
 - HM Pro 使用 TiRTC 2.5.0 mini。可附加 `--tirtc-dir C:\xt\hm-sdk` 指向与原工程相符的本地 TiRTC SDK 目录。PM 两款沿用各自配套库。
 - 首次下载因网络中断时，网络恢复后重试原命令。已有本地 SDK 时，可使用上面的 `XIAOTAI_OPENKIT_SDK`，脚本仍会检查提交和底包。
-- 收到 SDK 版本、内容或在用锁提示时，请先核对 SDK 路径及构建进程。保留原目录，用新的空输出目录重试。切勿关闭底包、分区、镜像或资源校验。
+- Windows 手工克隆原厂 SDK 时，Git 若把 Makefile 从 LF 转为 CRLF，即使 `git status` 干净，原厂文件校验也可能提示 `Local SDK/application changes`。建议让上面的构建命令自动准备 SDK。
+- 遇到版本、内容或占用提示时，先核对 SDK 路径和构建进程。保留原目录。若设置过 `XIAOTAI_OPENKIT_SDK`，先在当前 PowerShell 执行 `Remove-Item Env:XIAOTAI_OPENKIT_SDK`，再用新的空 `--out` 目录重试。切勿关闭底包、分区、镜像或资源校验。
 
 ### 沿用已有分区配置
 
