@@ -6,6 +6,7 @@
 #include "xiaotai/json.h"
 #include <limits.h>
 #include <stdio.h>
+#include <strings.h>
 
 #ifdef CLOUD_INTERLEAVING_TEST
 void cloud_test_probe(const char *point);
@@ -52,6 +53,7 @@ typedef struct {
 // Control header stays in XIAOTAI_MEM_INTERNAL so kernel sync primitives
 // (worker, lock, changed, work) never reside in PSRAM.
 struct Attempt {
+    Session *session;
     AttemptData *data;
     Binding *binding;
     const char *uri;
@@ -151,8 +153,161 @@ static void owner(void *ctx, const xiaotai_mqtt_event_t *in)
     xiaotai_signal_give(&a->work);
 }
 
+/* signal_lock protects the publication and the client's lifetime. Never
+ * acquire the attempt lock under it or retain a Binding across HTTP I/O.
+ * Revocation stays latched on the old request even if the same code returns. */
+typedef struct BindDownload {
+    Session *session;
+    int64_t end, unix_s;
+} BindDownload;
+
+static void revoke_tts(Session *s, xiaotai_err_t reason)
+{
+    signal_lock(s);
+    s->tts.waiting = NULL;
+    if (s->tts.active && !s->tts.revoked) {
+        s->tts.revoked = reason;
+        if (s->tts.client)
+            xiaotai_http_cancel(s->tts.client);
+    }
+    signal_unlock(s);
+}
+
+static int64_t bind_deadline(const Binding *b)
+{
+    if (b->expires_at_unix_s > 0 && xiaotai_clock_synced()) {
+        const int64_t now = xiaotai_time_us();
+        const int64_t remaining = b->expires_at_unix_s * 1000LL - xiaotai_clock_unix_ms();
+        if (remaining <= 0)
+            return now;
+        if (remaining < left_ms(b->expires))
+            return now + remaining * 1000LL;
+    }
+    return b->expires;
+}
+
+static bool tts_expired(const BindDownload *d)
+{
+    return !left_ms(d->end) || (d->unix_s > 0 && xiaotai_clock_synced() &&
+                                xiaotai_clock_unix_ms() >= d->unix_s * 1000LL);
+}
+
+static bool tts_cancelled(void *ctx)
+{
+    BindDownload *d = ctx;
+    signal_lock(d->session);
+    bool stop = d->session->tts.revoked || tts_expired(d);
+    signal_unlock(d->session);
+    return stop;
+}
+
+static xiaotai_err_t admit_tts(BindDownload *d, const char *code, char *authorization)
+{
+    Session *s = d->session;
+    signal_lock(s);
+    Binding *b = s->tts.waiting;
+    xiaotai_err_t e = XIAOTAI_OK;
+    if (s->tts.active)
+        e = XIAOTAI_ERR_BUSY;
+    else if (!b || !b->credentials.temp_token[0] || strcmp(code, b->credentials.code))
+        e = XIAOTAI_ERR_INVALID_STATE;
+    else {
+        const int64_t deadline = bind_deadline(b);
+        if (deadline < d->end)
+            d->end = deadline;
+        d->unix_s = b->expires_at_unix_s;
+        if (!left_ms(deadline))
+            e = XIAOTAI_ERR_INVALID_STATE;
+        else {
+            strcpy(authorization, "Bearer ");
+            strcpy(authorization + sizeof("Bearer ") - 1, b->credentials.temp_token);
+            s->tts.active = true;
+            s->tts.revoked = XIAOTAI_OK;
+        }
+    }
+    signal_unlock(s);
+    return e;
+}
+
+static xiaotai_err_t fetch_pcm(BindDownload *d, const char *url, const char *authorization,
+                               xiaotai_http_response_t *response)
+{
+    char type[96] = {0};
+    xiaotai_http_capture_t capture = {.name = "Content-Type", .value = type, .capacity = sizeof type};
+    response->captures = &capture;
+    response->capture_count = 1;
+    xiaotai_http_header_t header = {"Authorization", authorization};
+    xiaotai_http_request_t req = {.method = XIAOTAI_HTTP_GET, .url = url, .headers = &header,
+                                  .header_count = 1, .cancelled = tts_cancelled, .cancel_ctx = d};
+    xiaotai_http_t *client = NULL;
+    xiaotai_err_t e = xiaotai_http_create(NULL, &client);
+    if (e)
+        return e == XIAOTAI_ERR_NO_MEM ? e : XIAOTAI_FAIL;
+    signal_lock(d->session);
+    d->session->tts.client = client;
+    signal_unlock(d->session);
+    req.timeout_ms = left_ms(d->end);
+    e = req.timeout_ms ? xiaotai_http_perform(client, &req, response) : XIAOTAI_ERR_TIMEOUT;
+    signal_lock(d->session);
+    d->session->tts.client = NULL;
+    signal_unlock(d->session);
+    xiaotai_http_destroy(client);
+    if (e == XIAOTAI_ERR_NO_MEM || e == XIAOTAI_ERR_TIMEOUT || e == XIAOTAI_ERR_INVALID_SIZE)
+        return e;
+    if (e)
+        return XIAOTAI_FAIL;
+    if (response->size > response->capacity)
+        return XIAOTAI_ERR_INVALID_SIZE;
+    if (response->status != 200 || !response->size || response->size % XIAOTAI_CLOUD_SERVICE_BIND_TTS_SAMPLE_BYTES ||
+        capture.count != 1 || capture.truncated || strcasecmp(type, "audio/pcm"))
+        return XIAOTAI_ERR_INVALID_RESPONSE;
+    return XIAOTAI_OK;
+}
+
+xiaotai_err_t xiaotai_cloud_service_bind_fetch_tts(Session *s, const char *code, uint32_t ms,
+                                                   xiaotai_cloud_service_bind_pcm *out)
+{
+    if (out)
+        out->size = 0;
+    if (!s || !code || !ms || !out || !out->data || !out->capacity)
+        return XIAOTAI_ERR_INVALID_ARG;
+    for (size_t i = 0; i < XIAOTAI_CLOUD_SERVICE_BIND_TTS_CODE_DIGITS; ++i)
+        if (code[i] < '0' || code[i] > '9')
+            return XIAOTAI_ERR_INVALID_ARG;
+    if (code[XIAOTAI_CLOUD_SERVICE_BIND_TTS_CODE_DIGITS])
+        return XIAOTAI_ERR_INVALID_ARG;
+
+    BindDownload d = {.session = s, .end = after_ms(ms > 600000U ? 600000U : ms)};
+    char authorization[XIAOTAI_API_TOKEN_MAX + sizeof("Bearer ")];
+    xiaotai_err_t e = admit_tts(&d, code, authorization);
+    if (e)
+        return e;
+    char url[XIAOTAI_ENDPOINT_URL_MAX + sizeof("/v1/device/tts?code=000000")];
+    snprintf(url, sizeof url, "%s/v1/device/tts?code=%s", service(s, "device"), code);
+    xiaotai_http_response_t response = {.body = out->data, .capacity = out->capacity};
+    if (response.capacity > XIAOTAI_CLOUD_SERVICE_BIND_TTS_MAX_BYTES)
+        response.capacity = XIAOTAI_CLOUD_SERVICE_BIND_TTS_MAX_BYTES;
+    e = fetch_pcm(&d, url, authorization, &response);
+    erase(authorization, sizeof authorization);
+    erase(url, sizeof url);
+
+    signal_lock(s);
+    if (s->tts.revoked)
+        e = s->tts.revoked;
+    else if (tts_expired(&d))
+        e = XIAOTAI_ERR_TIMEOUT;
+    if (!e)
+        out->size = response.size;
+    s->tts.active = false;
+    signal_unlock(s);
+    if (e)
+        erase(out->data, response.size > response.capacity ? response.capacity : response.size);
+    return e;
+}
+
 static void finish(Attempt *a, xiaotai_err_t result)
 {
+    revoke_tts(a->session, result == XIAOTAI_ERR_TIMEOUT ? result : XIAOTAI_ERR_INVALID_STATE);
     a->result = result;
     a->terminal = true;
     atomic_store(&a->discard, true);
@@ -203,6 +358,7 @@ static void grant(Attempt *a)
     if (b->baseline.device_id[0] && !equal(&b->baseline, &id)) {
         reject(a, XIAOTAI_CLOUD_SERVICE_BIND_IDENTITY_MISMATCH);
     } else {
+        revoke_tts(a->session, XIAOTAI_ERR_INVALID_STATE);
         if (!b->baseline.device_id[0])
             b->baseline = id;
         a->received = true;
@@ -527,6 +683,7 @@ static xiaotai_err_t launch(Session *s, int64_t end)
     if (!a->data)
         goto fail;
     a->binding = b;
+    a->session = s;
     a->deadline = end;
     a->uri = service(s, "mqtt");
     uint64_t interval = (uint64_t)s->data->opts.bind_budget_ms + s->data->opts.cleanup_margin_ms;
@@ -588,7 +745,7 @@ static xiaotai_err_t operate(Session *s, Action op, Grant ref, Grant *out, const
         return XIAOTAI_ERR_INVALID_ARG;
     int64_t end = after_ms(ms);
     // Snapshot before admission: a competing receive must never clear a pending close.
-    unsigned epoch = s && op == RECEIVE ? atomic_load(&s->bind_close_epoch) : 0;
+    unsigned epoch = s ? atomic_load(&s->bind_close_epoch) : 0;
     xiaotai_err_t e = cloud_enter(s, EXCLUSIVE);
     if (e)
         return e;
@@ -658,8 +815,13 @@ static xiaotai_err_t operate(Session *s, Action op, Grant ref, Grant *out, const
             e = a->result;
             break;
         }
-        if (op == OPEN && a->ready)
+        if (op == OPEN && a->ready) {
+            signal_lock(s);
+            if (!a->received && atomic_load(&s->bind_close_epoch) == epoch)
+                s->tts.waiting = b;
+            signal_unlock(s);
             break;
+        }
         if (op == RECEIVE) {
             if (atomic_load(&s->bind_close_epoch) != epoch) {
                 finish(a, XIAOTAI_ERR_INVALID_STATE);
@@ -708,6 +870,7 @@ xiaotai_err_t cloud_release_binding(Session *s)
     Binding *b = s->binding;
     if (!b)
         return 0;
+    revoke_tts(s, XIAOTAI_ERR_INVALID_STATE);
     b->closed = true;
     if (!reap(b)) {
         Attempt *a = b->current;
@@ -726,8 +889,10 @@ xiaotai_err_t cloud_release_binding(Session *s)
 xiaotai_err_t xiaotai_cloud_service_bind_close(Session *s)
 {
     xiaotai_err_t e = cloud_enter(s, EXCLUSIVE);
-    if (e == XIAOTAI_ERR_BUSY)
+    if (e == XIAOTAI_ERR_BUSY) {
         atomic_fetch_add(&s->bind_close_epoch, 1);
+        revoke_tts(s, XIAOTAI_ERR_INVALID_STATE);
+    }
     if (e)
         return e;
     return cloud_leave(s, EXCLUSIVE, cloud_release_binding(s));
@@ -820,14 +985,7 @@ xiaotai_err_t xiaotai_cloud_service_bind_code(Session *s, char *code, size_t cap
     if (e)
         return e;
     Binding *b = s->binding;
-    uint32_t rem_ms = (b && !b->closed) ? left_ms(b->expires) : 0U;
-    if (b && !b->closed && b->expiry_known && b->expires_at_unix_s > 0 && xiaotai_clock_synced()) {
-        const int64_t wall_rem = b->expires_at_unix_s * 1000LL - xiaotai_clock_unix_ms();
-        if (wall_rem <= 0)
-            rem_ms = 0U;
-        else if ((uint64_t)wall_rem < (uint64_t)rem_ms)
-            rem_ms = (uint32_t)wall_rem;
-    }
+    uint32_t rem_ms = (b && !b->closed) ? left_ms(bind_deadline(b)) : 0U;
     if (!b || b->closed || !rem_ms)
         e = XIAOTAI_ERR_INVALID_STATE;
     else if (cap <= strlen(b->credentials.code))

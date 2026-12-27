@@ -5,6 +5,7 @@
 #include "../../discovery/include/xiaotai/discovery.h"
 #include "../../signaling/internal/presence_frame.h"
 #include "xiaotai/port/os.h"
+#include "xiaotai/port/http.h"
 #include "xiaotai/port/mem.h"
 #include "xiaotai/port/atomic.h"
 #include <string.h>
@@ -110,6 +111,13 @@ struct xiaotai_cloud_service_session {
     xiaotai_signal_t tick;
     atomic_bool quit, finished;
     Binding *binding;
+    /* Guarded by signal_lock. Only a listening binding is published. */
+    struct {
+        Binding *waiting;
+        xiaotai_http_t *client;
+        xiaotai_err_t revoked;
+        bool active;
+    } tts;
     struct CloudOta *ota;
 };
 static inline void erase(void *p, size_t n)
