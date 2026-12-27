@@ -1061,6 +1061,20 @@ add_library(xiaotai_hal STATIC src/live_display.c)
         self.assertCountEqual([f.path for f in findings], set(fixtures) - {display})
         self.assertCountEqual([f.rule for f in findings], ["WEAK", "PRIVATE", "PRIVATE", "CR-01", "CR-01"])
 
+    def test_legacy_camera_header_cannot_spread(self):
+        path = "boards/lckfb/esp32s3/board_adapter.c"
+        code = '#include "starter_media_camera_policy.h"\n'
+        write(self.root, "firmware/demo/include/starter_media_camera_policy.h")
+        write(self.root, path, code)
+        self.git("add", ".")
+        self.git("commit", "-qm", "legacy camera contract")
+        self.git("update-ref", "refs/remotes/origin/3.0", "HEAD")
+        self.assertFalse(boundaries.check_sources(self.root))
+        write(self.root, path, code * 2)
+        write(self.root, "boards/demo/board/other.c", code)
+        self.assertCountEqual([(f.path, f.line) for f in boundaries.check_sources(self.root)],
+                              [(path, 2), ("boards/demo/board/other.c", 1)])
+
     def test_policy_applies_to_generated_and_platform_paths(self):
         for name in ("net/esp-idf/a.c", "net/beken/b.c", "net/unknown/x.c",
                      "net/rtc/tirtc/esp/abi.c", "firmware/demo/main/main.c",
@@ -1150,12 +1164,13 @@ add_library(xiaotai_hal STATIC src/live_display.c)
         self.assertNotIn("[CR-01]", out)
 
         # 零发现的休眠目录条目必须判过期
-        dormant_dir = "boards/m5stack/cores3-lite/"
+        (self.root / d / "main/a.c").unlink()
+        dormant_dir = d
         write(self.root, dormant_dir + "main/main.c", '#include "sdkconfig.h"\n')
         dormant = [{
             "rule": "CR-01",
             "path": dormant_dir,
-            "issue": 158,
+            "issue": 156,
             "reason": "休眠条目",
             "remove_when": "删除",
         }]
@@ -1227,6 +1242,65 @@ class FastGateTests(unittest.TestCase):
 
     def findings(self, rule):
         return {f.path for f in boundaries.check_sources(self.root) if f.rule == rule}
+
+    def test_nested_module_tests_keep_production_boundaries(self):
+        self.write("port/host/include/bus_host.h", "")
+        for path in ("hal/drivers/button/tests/bus.c", "app/ui_themes/lcd/tests/view.c",
+                     "net/rtc/backend/tests/probe.c", "hal/drivers/camera/jpeg/tests/mock.c"):
+            self.write(path, '#include "bus_host.h"\n#pragma weak mock')
+            self.assertTrue(boundaries.is_module_test_file(path))
+        for path in ("hal/drivers/button/src/tests/bus.c", "core/a/include/tests/x.h",
+                     "app/ui_themes/internal/tests/x.c", "firmware/a/tests/t.c",
+                     "boards/a/b/tests/t.c", "core/media_plugins/demo/tests/x.c"):
+            self.assertFalse(boundaries.is_module_test_file(path))
+        self.assertFalse(self.findings("PRIVATE") | self.findings("WEAK"))
+
+    def test_weak_nested_attributes_and_pragma(self):
+        self.write("core/new.c", """__attribute__((aligned(4), weak)) int x;
+int f(void) __attribute__((weak, aligned(8)));
+# pragma weak alias = f
+__attribute__((aligned(8))) int ordinary;
+const char *s = "#pragma weak ignored";""")
+        self.assertEqual([f.line for f in boundaries.check_sources(self.root) if f.rule == "WEAK"], [1, 2, 3])
+
+    def test_private_platform_search_and_windows_paths(self):
+        self.write("port/esp-idf/ppa_internal.h", "")
+        self.write("hal/CMakeLists.txt", "target_include_directories(device PRIVATE ../port ../port/include)")
+        self.write("hal/x.c", '#include "esp-idf/ppa_internal.h"')
+        self.write("core/a/src/x.c", r'#include "..\..\b\src\b.h"')
+        self.write("core/b/src/b.h", "")
+        hits = [f.path for f in boundaries.check_sources(self.root) if f.rule == "PRIVATE"]
+        self.assertCountEqual(hits, ["hal/CMakeLists.txt", "hal/x.c", "core/a/src/x.c"])
+
+    def test_ui_contract_exempts_only_ui(self):
+        name = "common/framework/include/xiaotai/ui_contract.h"
+        self.write(name, """void xiaotai_ui_allowed(void);
+static inline int xiaotai_hal_bad(void) { return 1; }
+void xiaotai_media_bad(void);
+void xiaotai_net_bad(void);""")
+        self.write("common/json/include/x.h", "static inline void xiaotai_ui_bad(void) {}")
+        self.assertCountEqual([f.line for f in boundaries.check_sources(self.root) if f.rule == "PREFIX"],
+                              [1, 2, 3, 4])
+
+    def test_public_names_and_port_scope(self):
+        self.write("net/host/include/xiaotai_net_host.h", "")
+        self.write("firmware/demo/include/starter_media_camera_policy.h", "")
+        self.write("app/a.c", '#include "xiaotai_net_host.h"\n#include "starter_media_camera_policy.h"')
+        self.write("net/host/n.c", '#include "xiaotai_net_host.h"')
+        for key in ("gpio", "console", "kv", "sleep", "mem"):
+            self.write(f"port/include/xiaotai/port/{key}.h", "")
+        for path in ("common/json/src/a.c", "common/at/src/b.c", "core/media/src/x.c"):
+            self.write(path, "".join(f'#include "xiaotai/port/{key}.h"\n'
+                                     for key in ("gpio", "console", "kv", "sleep", "mem")))
+        hits = [(f.path, f.line) for f in boundaries.check_sources(self.root) if f.rule == "CR-01"]
+        self.assertCountEqual(hits, [("app/a.c", 1), ("app/a.c", 2), ("common/json/src/a.c", 1),
+                                     ("common/at/src/b.c", 1)] + [("core/media/src/x.c", i) for i in range(1, 5)])
+
+    def test_host_api_outside_host_port(self):
+        for name in ("core/a.c", "net/tests/task.c", "common/os.c"):
+            self.write(name, "sigtimedwait();\n#ifdef __linux__\npthread_condattr_setclock();\n#endif")
+        self.assertCountEqual([(f.path, f.line) for f in boundaries.check_sources(self.root) if f.rule == "POSIX"],
+                              [("core/a.c", 1), ("net/tests/task.c", 1), ("common/os.c", 1)])
 
     def test_hidden_dependencies(self):
         self.write("port/esp-idf/ppa_internal.h", "")

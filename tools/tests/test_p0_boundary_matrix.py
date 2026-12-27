@@ -665,8 +665,15 @@ class ExceptionPolicy(Fixture):
         write(self.root, path + "src/adapter.c", '#include "xiaotai/call.h"')
         self.rejected(entries)
 
+    def test_retired_cores3_directory(self):
+        entries = [dict(rule="CR-05", path="boards/m5stack/cores3-lite/", issue=158,
+                        reason="旧板级适配", remove_when="迁入共享工程")]
+        self.baseline(entries)
+        write(self.root, entries[0]["path"] + "board_audio.c", '#include "driver/gpio.h"')
+        self.rejected(entries)
+
     def test_legacy_directories(self):
-        directories = [(156, "boards/lckfb/esp32s3/"), (158, "boards/m5stack/cores3-lite/")]
+        directories = [(156, "boards/lckfb/esp32s3/")]
         entries = [dict(rule="CR-05" if path.startswith("boards/") else "CR-01",
                         path=path, issue=i, reason="旧工程或板级适配", remove_when="迁入共享工程")
                    for i, path in directories]

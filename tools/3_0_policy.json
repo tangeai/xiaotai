@@ -66,15 +66,5 @@
     "reason": "仅允许旧工程或板级适配按目录关联原迁移事项，具体例外仍受存量台账约束。",
     "issue": 156,
     "remove_when": "旧实现迁出且目录级例外已清零，或该目录已删除。"
-  },
-  {
-    "id": "legacy-boards-158",
-    "category": "legacy_dir",
-    "scope": {
-      "path": "boards/m5stack/cores3-lite/"
-    },
-    "reason": "仅允许旧工程或板级适配按目录关联原迁移事项，具体例外仍受存量台账约束。",
-    "issue": 158,
-    "remove_when": "旧实现迁出且目录级例外已清零，或该目录已删除。"
   }
 ]

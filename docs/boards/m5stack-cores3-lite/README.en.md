@@ -141,11 +141,10 @@ The current official page's audio GPIO13/14 directions conflict with the schemat
 
 ## Development
 
-This section and the next describe the legacy project. For 3.0, see [Build and flash from source](#build-and-flash-from-source).
+For 3.0, see [Build and flash from source](#build-and-flash-from-source).
 
-Board code is in `boards/m5stack/cores3-lite/`: `board_power.c` handles power/reset, `board_adapter.c` audio/camera, and `board_display.c` display/touch. `hardware-ir.json` stores sources, pins, and evidence grades.
-
-S3 media orchestration is in `platforms/esp-idf/components/starter_media_s3/`; runtime, UI, setup, and other features use shared components directly.
+In `boards/m5stack/cores3-lite/`, `board.json` describes wiring and device selection. `board_hooks.c` controls power sequencing, the backlight and camera power.
+Audio, camera, display and touch use the shared drivers in `hal/drivers/`. `hardware-ir.json` stores sources, pins and evidence grades.
 
 The old `m5stack-cores3-se-xiaotai` supplies reference power sequencing, codec initialization, AW88298 clock readback, and ILI9342C/FT6336 initialization because sources confirmed matching parts/wiring. Its business state machine, UI, AGC, and ISR queues were not ported.
 

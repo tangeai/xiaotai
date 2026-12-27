@@ -153,6 +153,7 @@ BOOTSTRAP_LEDGER_SHA256 = "12b878f278029d652b07ca08abbc7185b5e130e0e924d87747bb9
 
 VALID_LEDGER_RULES = frozenset({"CR-01", "CR-02", "CR-03", "CR-04", "CR-05", "CR-06", "FR-HAL-03"})
 
+COMMON_PORT_SERVICES = {"xiaotai/port/kv.h", "xiaotai/port/console.h", "xiaotai/port/sleep.h"}
 POLICY_FILE = "tools/3_0_policy.json"
 PORT_BASE = frozenset(
     f"xiaotai/{stem}.h" for stem in (
@@ -424,17 +425,15 @@ MODULE_TEST_TOP_DIRS = frozenset({"app", "core", "net", "hal", "port", "common"}
 
 
 def is_module_test_file(rel_path: str) -> bool:
-    """仅跳过模块级测试目录（<顶层>/tests/ 或 <顶层>/<模块>/tests/），不适用于 firmware/、boards/ 及 src/tests/ 等子目录。"""
+    """模块可多级嵌套，但生产目录下的 tests 和插件组件不享受豁免。"""
     parts = rel_path.replace("\\", "/").split("/")
-    # A component is never a test exemption, including a reserved name.
-    if parts[:2] == ["core", "media_plugins"]:
+    if parts[0] not in MODULE_TEST_TOP_DIRS or parts[:2] == ["core", "media_plugins"]:
         return False
-    if not parts or parts[0] not in MODULE_TEST_TOP_DIRS:
-        return False
-    if len(parts) >= 3 and parts[1] == "tests":
-        return True
-    if len(parts) >= 4 and parts[2] == "tests" and parts[1] not in ("src", "include", "internal", "tests"):
-        return True
+    for part in parts[1:-1]:
+        if part in ("src", "include", "internal", "private"):
+            return False
+        if part == "tests":
+            return True
     return False
 
 
@@ -988,7 +987,7 @@ def check_include(
 
     if top_dir is not None:
         target_mod = classify_repo_path(header)
-    elif header.startswith("xiaotai/"):
+    elif header.startswith("xiaotai/") or (header in index and index[header].public):
         owner = index.get(header)
         if owner is None:
             return ("CR-01", f"{header} 没有登记归层：请在对应层提供公开头并登记到 {HEADER_TABLE}")
@@ -1048,9 +1047,11 @@ def check_include(
         return ("CR-01", f"{header} 是 ⑦ 的内部实现，只能使用 port/include/ 的公开头")
 
     canonical = header.removeprefix("port/include/")
-    base_only = caller_mod in ("app", "contract", "core", "arb") or rel_path.startswith("common/framework/")
-    if target_mod == "port_public" and base_only and canonical not in PORT_BASE:
-        return ("CR-01", f"{header} 属于 port_hw_net，仅允许 port_base")
+    if target_mod == "port_public" and canonical not in PORT_BASE:
+        if caller_mod in ("app", "contract", "core", "arb", "media") or rel_path.startswith("common/framework/"):
+            return ("CR-01", f"{header} 属于 port_hw_net，仅允许 port_base")
+        if caller_mod == "common" and canonical not in COMMON_PORT_SERVICES:
+            return ("CR-01", f"公共基础不能引用 {header}，仅允许 port_base、KV、控制台和休眠契约")
 
     for scope in policy_scopes(policy, "module_dependency"):
         if (caller_mod in scope["callers"] and target_mod == scope["target"]
@@ -1135,7 +1136,7 @@ def portability_hits(name, lines):
             continue
         clean = C_LITERAL.sub("", code)
         match = LINUX_API.search(clean)
-        if not match and name.startswith("port/host/") and "non_apple" not in active:
+        if not match and "non_apple" not in active:
             match = HOST_API.search(clean)
         if match:
             yield lineno, code.strip(), match[0]
@@ -1317,6 +1318,12 @@ def check_growth(root, ref, name, layer, hits, scan_old, found):
 
 def foreign_private(name, target):
     parts = target.split("/")
+    # An include root exposing a whole module or platform is private too.
+    if name.endswith("/CMakeLists.txt") and parts[0] in (*LAYERS, "boards"):
+        component = posixpath.dirname(name)
+        external = target != component and not target.startswith(component + "/")
+        if external and ("include" not in parts or classify_repo_path(target) == "port"):
+            return True
     for i, part in enumerate(parts):
         if part in ("src", "internal", "private"):
             return i > 0 and not name.startswith("/".join(parts[:i]) + "/")
@@ -1332,13 +1339,16 @@ def cmake_private(name, text):
             continue
         enabled = command != "idf_component_register"
         owner = args[0] if command == "target_include_directories" and args else ""
-        for arg in args:
+        for arg in args[1:] if owner else args:
+            if arg in ("PRIVATE", "INTERFACE", "PUBLIC", "SYSTEM", "BEFORE", "AFTER"):
+                continue
             if command == "idf_component_register" and arg.isupper() and arg.isidentifier():
                 enabled = arg in ("INCLUDE_DIRS", "PRIV_INCLUDE_DIRS")
             if not enabled:
                 continue
             value = re.sub(r"\$\{(\w+)\}", lambda m: variables.get(m[1], m[0]), arg)
-            value = value.removeprefix("${CMAKE_CURRENT_SOURCE_DIR}/")
+            value = value.replace("\\", "/").removeprefix("${CMAKE_CURRENT_SOURCE_DIR}/")
+            value = re.sub(r"^\$\{\w*ROOT\}/", "", value)
             if value.startswith("${") or include_target_dir(value):
                 target = posixpath.normpath(value)
             else:
@@ -1347,26 +1357,36 @@ def cmake_private(name, text):
                 yield "PRIVATE", 0, f"{command} {owner} {target}"
 
 
-FOREIGN_FUNCTION = re.compile(r"\bxiaotai_(?:hal|net|media|ui)_\w+\s*\([^;{}]*\)\s*;")
-WEAK = re.compile(r"\b__attribute__\s*\(\([^)]*\b(?:weak|__weak__)\b[^)]*\)\)[^;{}]*")
+FOREIGN_FUNCTION = re.compile(r"\bxiaotai_(?:hal|net|media|ui)_\w+\s*\([^;{}]*\)\s*[;{]")
+WEAK = re.compile(
+    r"\b__attribute__\s*\(\s*\((?:[^()]|\([^()]*\))*\b(?:weak|__weak__)\b"
+    r"(?:[^()]|\([^()]*\))*\)\s*\)[^;{}]*|^[ \t]*#[ \t]*pragma[ \t]+weak\b[^\n]*", re.M)
 # These common stores share a component with the lease implementation.
 EXISTING_KV = {"core/identity/src/identity_internal.h", "core/identity/include/xiaotai/preferences.h",
                "common/framework/src/framework.c", "common/framework/src/settings.c"}
+# #156 has two consumers of a legacy firmware header. Count only their original includes.
+LEGACY_CAMERA_USERS = {
+    "boards/lckfb/esp32s3/board_adapter.c",
+    "firmware/esp-idf/esp32s3/lckfb-esp32s3-xiaotai/tools/test_camera_sensor_policy.c",
+}
 PPA_BACKEND = "port/esp-idf/ppa_internal.h"
 
 
 def source_edges(name, lines, private_headers, *, baseline=False):
     public = name.startswith("common/") and "/include/" in name and Path(name).suffix.lower() in HEADER_SUFFIXES
-    if public or any("__attribute__" in code for _, code in lines):
+    if public or any("__attribute__" in code or "pragma" in code for _, code in lines):
         body = "\n".join(C_LITERAL.sub("", code) for _, code in lines)
         for rule, pattern in (("PREFIX", FOREIGN_FUNCTION), ("WEAK", WEAK)):
-            if rule == "PREFIX" and (not public or name == "common/framework/include/xiaotai/ui_contract.h"):
+            if rule == "PREFIX" and not public:
                 continue
             for match in pattern.finditer(body):
+                if (rule == "PREFIX" and name == "common/framework/include/xiaotai/ui_contract.h"
+                        and match[0].startswith("xiaotai_ui_")):
+                    continue
                 start = body.count("\n", 0, match.start())
                 # Include the declarator for trailing weak attributes, e.g. f() __attribute__((weak)).
                 declaration = match[0]
-                if rule == "WEAK":
+                if rule == "WEAK" and not declaration.lstrip().startswith("#"):
                     prefix = re.split(r"[;{}#]", body[:match.start()])[-1]
                     declaration = prefix + declaration
                 yield rule, lines[start][0], " ".join(declaration.split())
@@ -1374,9 +1394,11 @@ def source_edges(name, lines, private_headers, *, baseline=False):
         match = INCLUDE_RE.match(code)
         if not match:
             continue
-        raw = match[1]
+        raw = match[1].replace("\\", "/")
         target = posixpath.normpath(posixpath.join(posixpath.dirname(name), raw))
-        if name in EXISTING_KV and raw == "xiaotai/port/kv.h":
+        if name in LEGACY_CAMERA_USERS and raw == "starter_media_camera_policy.h":
+            yield "CR-01", lineno, raw
+        elif name in EXISTING_KV and raw == "xiaotai/port/kv.h":
             yield "CR-01", lineno, raw
         elif name == "hal/src/live_display.c" and (raw == "../../" + PPA_BACKEND or
                                                    (baseline and raw == "ppa_internal.h")):
@@ -1426,7 +1448,9 @@ def check_sources(root: Path, *, policy=None, index=None, baseline_ref: str = LE
             # Plugins have isolated include roots, checked separately by analysis_include.
             if (not name.startswith(PLUGIN_ROOT) and path.suffix.lower() in HEADER_SUFFIXES
                     and ("include" not in parts or classify_repo_path(name) == "port")):
-                private_headers[path.name].add(name)
+                # A private search root can expose any suffix, e.g. esp-idf/ppa_internal.h.
+                for offset in range(1, len(parts)):
+                    private_headers["/".join(parts[offset:])].add(name)
         if parts[:2] == ("core", "media_plugins") and len(parts) >= 4:
             if plugin_shadow(path.as_posix(), index):
                 shadows[parts[2]].update("/".join(parts[i:]) for i in range(3, len(parts)))
@@ -1496,7 +1520,7 @@ def check_sources(root: Path, *, policy=None, index=None, baseline_ref: str = LE
                     if plugin and re.match(r"^\s*#\s*include(?:_next)?\b", line):
                         found.append(Finding("CR-01", layer_label, name, lineno, "插件需要可解析的直接头文件路径"))
                     continue
-                raw_header = match.group(1)
+                raw_header = match.group(1).replace("\\", "/")
                 header = analysis_include(root, path, raw_header, not match[0].endswith(">"),
                                           resolve_relative(root, path, raw_header), index, plugin,
                                           linked_roots, shadows)
@@ -1513,6 +1537,9 @@ def check_sources(root: Path, *, policy=None, index=None, baseline_ref: str = LE
                     continue
 
                 # CR-01 / CR-03：依赖矩阵与启动装配检查
+                if (name in LEGACY_CAMERA_USERS and header == raw_header == "starter_media_camera_policy.h"
+                        and header in index and index[header].module == "firmware"):
+                    continue  # counted by source_edges against the trusted branch
                 if (name in EXISTING_KV and header == raw_header == "xiaotai/port/kv.h") or (
                     name == "hal/src/live_display.c" and header == PPA_BACKEND and raw_header == "../../" + PPA_BACKEND
                 ):

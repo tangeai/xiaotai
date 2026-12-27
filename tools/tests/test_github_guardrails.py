@@ -523,7 +523,7 @@ class CommandLineTests(unittest.TestCase):
             (
                 "common/framework/include/xiaotai/live_assembly.h",
                 "common/framework/include/xiaotai/ui_contract.h",
-                "common/framework/src/live_assembly_contract_test.c",
+                "common/framework/tests/live_assembly_contract_test.c",
             ),
             (
                 "core/media/include/xiaotai/media_audio_format.h",
@@ -549,7 +549,7 @@ class CommandLineTests(unittest.TestCase):
             ),
             (
                 "common/framework/include/xiaotai/live_assembly.h",
-                "common/framework/src/live_assembly_contract_test.c",
+                "common/framework/tests/live_assembly_contract_test.c",
                 "hal/include/xiaotai/hal_video_decoder.h",
                 "hal/tests/video_decoder_contract.c",
             ),
