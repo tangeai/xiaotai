@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -119,9 +120,14 @@ def make_tree(root: Path) -> None:
     write(root, "port/esp-idf/task.c", '#include "freertos/FreeRTOS.h"\n')
 
 
-def run(root: Path, *extra: str):
+def run(root: Path, *extra: str, env=None):
     out = io.StringIO()
-    with contextlib.redirect_stdout(out):
+    with contextlib.redirect_stdout(out), patch.dict(os.environ):
+        if root != REPO:
+            for key in ("GITHUB_REF", "GITHUB_BASE_REF", "GITHUB_HEAD_REF", "GITHUB_EVENT_NAME"):
+                os.environ.pop(key, None)
+        if env:
+            os.environ.update(env)
         code = boundaries.main(["--root", str(root), *extra])
     return code, out.getvalue()
 
@@ -1097,6 +1103,20 @@ add_library(xiaotai_hal STATIC src/live_display.c)
                          {"net/unknown/x.c", "firmware/demo/generated/xiaotai_board_gen.c"})
         self.git("update-ref", "-d", "refs/remotes/origin/3.0")
         self.assertIn("[POLICY]", run(self.root, "--no-exceptions")[1])
+
+    def test_push_to_3_0_uses_head_policy_without_origin(self):
+        self.git("update-ref", "-d", "refs/remotes/origin/3.0")
+        env = {"GITHUB_REF": "refs/heads/3.0", "GITHUB_EVENT_NAME": "push"}
+        code, out = run(self.root, "--no-exceptions", env=env)
+        self.assertEqual(code, 0, out)
+
+        policy = json.loads((self.root / boundaries.POLICY_FILE).read_text())
+        policy[0]["id"] = "untrusted-grant"
+        write(self.root, boundaries.POLICY_FILE, json.dumps(policy))
+        code, out = run(self.root, "--no-exceptions", env=env)
+        self.assertNotEqual(code, 0, out)
+        self.assertIn("[POLICY]", out)
+        self.assertIn("untrusted-grant", out)
 
     def test_exact_ratcheted_declarations(self):
         name = "common/framework/include/xiaotai/live_assembly.h"
