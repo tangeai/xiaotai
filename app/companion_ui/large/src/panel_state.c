@@ -215,7 +215,7 @@ xiaotai_err_t panel_room_member_meta(uint64_t revision, uint16_t index, AppUiMem
 int panel_decide_other_ring(const XtActionScope *shown, bool answer)
 {
     if (!shown || !shown->ticket_generation) return -EINVAL;
-    return panel_action(answer ? XIAOTAI_UI_ANSWER : XIAOTAI_UI_REJECT, shown->ticket_generation, 0);
+    return panel_action(companion_ring_action(answer), shown->ticket_generation, 0);
 }
 
 int panel_interrupt(const XtActionScope *shown)

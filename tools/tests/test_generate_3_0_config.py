@@ -62,6 +62,30 @@ def quiet_main(argv):
 
 
 class UiRoutingTests(unittest.TestCase):
+    def test_companion_optional_sources_follow_resolved_product(self):
+        component = REPO / "app/companion_ui/CMakeLists.txt"
+        for features in ([], ["room"], ["live_view"], ["room", "live_view", "wechat", "video_call"]):
+            with self.subTest(features=features), tempfile.TemporaryDirectory() as tmp:
+                data = gen.read_json(P4_PRODUCT)
+                data["optional_features"] = features
+                with mock.patch.object(gen, "read_json", side_effect=[gen.read_json(SZPI_BOARD), data]):
+                    config = gen.render(REPO, SZPI_BOARD, P4_PRODUCT)[gen.CMAKE_NAME].decode()
+                self.assertIn('set(XIAOTAI_UI_STACK "lvgl")', config)
+                generated = Path(tmp) / "generated"
+                generated.mkdir()
+                (generated / gen.CMAKE_NAME).write_text(config)
+                fixture = component.parent / "tests/feature_build"
+                subprocess.run(["cmake", "-S", fixture, "-B", tmp], check=True, stdout=subprocess.DEVNULL)
+                if not features:
+                    subprocess.run(["cmake", "--build", tmp], check=True, stdout=subprocess.DEVNULL)
+                sources = [Path(name).name for name in (Path(tmp) / "sources.txt").read_text().split(";")]
+                definitions = (Path(tmp) / "definitions.txt").read_text().split(";")
+                for key in ("room", "live_view", "wechat", "video_call"):
+                    self.assertIn(f"COMP_HAS_{key.upper()}={int(key in features)}", definitions)
+                self.assertIn("companion_pages_comms.c", sources)
+                for feature in ("room", "live_view"):
+                    self.assertEqual(f"companion_pages_{feature}.c" in sources, feature in features)
+
     def test_capabilities_drive_stack_and_resolved_feature_flags(self):
         for board, stack, video in (
             (SZPI_BOARD, "lvgl", 1), (P4_BOARD, "lvgl", 1),

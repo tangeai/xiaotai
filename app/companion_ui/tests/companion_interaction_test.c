@@ -180,6 +180,9 @@ static void verify(void *arg)
     snap.room.state = XIAOTAI_UI_SESSION_CONNECTING;
     main_key(2, XIAOTAI_UI_ROOM_LEAVE);
     snap.room.state = XIAOTAI_UI_SESSION_ACTIVE;
+    snap.actions = BIT(XIAOTAI_UI_ROOM_TALK);
+    gesture(XIAOTAI_LIVE_KEY_PTT_PRESSED, XIAOTAI_LIVE_KEY_PTT_RELEASED, 1, 50, 0);
+    snap.actions |= BIT(XIAOTAI_UI_ROOM_LISTEN);
     main_key(2, XIAOTAI_UI_ROOM_LEAVE);
     snap.room.state = XIAOTAI_UI_SESSION_IDLE;
     snap.view.state = XIAOTAI_UI_SESSION_ACTIVE;
@@ -427,7 +430,29 @@ static void verify_room_inputs(void)
 
 static void verify_members(void)
 {
+    posts = 0;
+    enter_text(COMP_INTENT_ROOM_PTT, XIAOTAI_ARG_PRESS);
+    CHECK(!posts);
     snap.room.state = XIAOTAI_UI_SESSION_ACTIVE;
+    snap.room.generation = 73;
+    snap.actions = BIT(XIAOTAI_UI_ROOM_TALK);
+    operate(NULL, 0);
+    enter_text(COMP_INTENT_ROOM_PTT, XIAOTAI_ARG_PRESS);
+    CHECK(!posts);
+    snap.actions |= BIT(XIAOTAI_UI_ROOM_LISTEN);
+    operate(NULL, 0);
+    enter_text(COMP_INTENT_ROOM_PTT, XIAOTAI_ARG_PRESS);
+    CHECK(posts == 1 && last.action == XIAOTAI_UI_ROOM_TALK && last.generation == 73);
+    enter_text(COMP_INTENT_ROOM_PTT, XIAOTAI_ARG_PRESS);
+    CHECK(posts == 1);
+    enter_text(COMP_INTENT_ROOM_PTT, XIAOTAI_ARG_RELEASE);
+    CHECK(posts == 2 && last.action == XIAOTAI_UI_ROOM_LISTEN && last.generation == 73);
+    enter_text(COMP_INTENT_ROOM_PTT, XIAOTAI_ARG_PRESS);
+    CHECK(posts == 3 && last.action == XIAOTAI_UI_ROOM_TALK);
+    ++snap.room.generation;
+    operate(NULL, 0);
+    enter_text(COMP_INTENT_ROOM_PTT, XIAOTAI_ARG_RELEASE);
+    CHECK(posts == 3);
     snap.room_members = 7;
     operate(NULL, 0);
     CHECK(strstr(page.title, "1/3") && (action("companion.room.prev")->state & XIAOTAI_STATE_DISABLED));
