@@ -6,7 +6,7 @@
 // Registry protects reservations only. Never block on a controller under it.
 // Controller locks live for the lifetime of the port, even across last close.
 // Rollback and close can release reservations without a second fallible lock.
-static atomic_bool pins[BUS_PINS], timers[4];
+static atomic_bool pins[BUS_PINS], timers[BUS_PINS], channels[BUS_PINS];
 typedef struct {
     xiaotai_mutex_t lock;
     bool initialized, exclusive;
@@ -431,27 +431,55 @@ static int g_close(xiaotai_gpio_t *d)
 }
 const xiaotai_gpio_ops_t bus_gpio = {g_open, g_read, g_write, g_sub, g_unsub, g_close, g_bind, g_unbind};
 
-static int p_open(uint32_t pin, xiaotai_pwm_t **out)
+static int p_open_config(uint32_t pin, const xiaotai_pwm_config_t *cfg, xiaotai_pwm_t **out)
 {
-    if (!out)
+    if (!out || !cfg || cfg->active_low > 1 || cfg->explicit_route > 1 ||
+        cfg->resolution_bits > 31 ||
+        (!cfg->explicit_route && (cfg->timer || cfg->channel)))
         return XIAOTAI_ERR_INVALID_ARG;
     if (pin >= BUS_PINS)
         return XIAOTAI_ERR_NOT_FOUND;
+    const bus_wave_limits_t *limits = &bus_wave_limits;
+    if (cfg->timer >= limits->timers || cfg->channel >= limits->channels)
+        return XIAOTAI_ERR_NOT_FOUND;
+    if (limits->timers > BUS_PINS || limits->channels > BUS_PINS ||
+        (limits->fixed_pins && !limits->channels_per_timer) ||
+        cfg->resolution_bits > limits->max_bits ||
+        (cfg->explicit_route && limits->channels_per_timer &&
+         cfg->timer != cfg->channel / limits->channels_per_timer))
+        return XIAOTAI_ERR_NOT_SUPPORTED;
+    uint32_t timer = cfg->timer, channel = cfg->channel;
+    if (limits->fixed_pins) {
+        if (!cfg->explicit_route) {
+            while (channel < limits->channels && limits->fixed_pins[channel] != pin)
+                channel++;
+            timer = channel / limits->channels_per_timer;
+        }
+        if (channel >= limits->channels || limits->fixed_pins[channel] != pin)
+            return XIAOTAI_ERR_NOT_FOUND;
+    }
     int err = bus_registry_lock();
     if (err)
         return err;
-    uint32_t i = 0;
-    while (i < 4 && timers[i])
-        i++;
-    if (i == 4 || pins[pin]) {
+    if (!cfg->explicit_route && !limits->fixed_pins) {
+        while (timer < limits->timers && timers[timer])
+            timer++;
+        while (channel < limits->channels && channels[channel])
+            channel++;
+    }
+    if (timer >= limits->timers || channel >= limits->channels ||
+        timers[timer] || channels[channel] || pins[pin]) {
         bus_registry_unlock();
         return XIAOTAI_ERR_BUSY;
     }
     xiaotai_pwm_t *d = calloc(1, sizeof(*d));
-    int e = d ? bus_pin_setup(pin, 1, 0) : XIAOTAI_ERR_NO_MEM;
+    int e = d ? bus_pin_setup(pin, XIAOTAI_GPIO_OUTPUT, cfg->active_low) : XIAOTAI_ERR_NO_MEM;
     if (!e) {
-        timers[i] = pins[pin] = true;
-        d->index = i;
+        timers[timer] = channels[channel] = pins[pin] = true;
+        d->timer = timer;
+        d->channel = channel;
+        d->resolution_bits = cfg->resolution_bits;
+        d->active_low = cfg->active_low;
         d->pin = pin;
         *out = d;
     } else
@@ -459,21 +487,35 @@ static int p_open(uint32_t pin, xiaotai_pwm_t **out)
     bus_registry_unlock();
     return e;
 }
+static int p_open(uint32_t pin, xiaotai_pwm_t **out)
+{
+    return p_open_config(pin, &(xiaotai_pwm_config_t){0}, out);
+}
 static int p_set(xiaotai_pwm_t *d, uint32_t hz, uint32_t duty, uint32_t *freq, uint32_t *ppm)
 {
     if (!d || !freq || !ppm || ppm == freq || !hz || hz > PWM_LIMIT || duty > 1000000)
         return XIAOTAI_ERR_INVALID_ARG;
+    if (d->closing)
+        return XIAOTAI_ERR_INVALID_STATE;
     return bus_wave_set(d, hz, duty, freq, ppm);
 }
-static int p_close(xiaotai_pwm_t *d)
+static int p_close_at(xiaotai_pwm_t *d, uint32_t level)
 {
-    if (!d)
+    if (!d || level > 1)
         return XIAOTAI_ERR_INVALID_ARG;
+    d->closing = true;
+    d->idle_level = level;
     int e = bus_wave_stop(d);
     if (!e) {
-        timers[d->index] = pins[d->pin] = false;
+        timers[d->timer] = channels[d->channel] = pins[d->pin] = false;
         free(d);
     }
     return e;
 }
-const xiaotai_pwm_ops_t bus_pwm = {p_open, p_set, p_close};
+static int p_close(xiaotai_pwm_t *d)
+{
+    return p_close_at(d, d ? d->active_low : 0);
+}
+const xiaotai_pwm_config_ops_t bus_pwm = {
+    .base = {p_open, p_set, p_close}, .open_config = p_open_config, .close_at = p_close_at,
+};

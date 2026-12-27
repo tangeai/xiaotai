@@ -312,8 +312,17 @@ int bus_unwatch(uint32_t pin, bus_budget b)
     }
 }
 
-/* PWM backend: active-high quantized frequency & duty cycle on Armino PWM. */
-int bus_wave_set(xiaotai_pwm_t *d, uint32_t hz, uint32_t duty, uint32_t *freq, uint32_t *ppm)
+/* Each pair of channels shares one timer. Armino derives ticks from Hz. */
+// BK7258 default GPIO routes selected by bk_pwm_init, in PWM ID order.
+static const uint8_t pwm_pins[] = {18, 19, 8, 9, 24, 25, 32, 33, 34, 35, 36, 37};
+_Static_assert(sizeof(pwm_pins) == PWM_ID_MAX, "check PWM pin routes for this SDK");
+const bus_wave_limits_t bus_wave_limits = {
+    .timers = PWM_ID_MAX / 2, .channels = PWM_ID_MAX, .channels_per_timer = 2,
+    .fixed_pins = pwm_pins,
+};
+
+static int program_wave(xiaotai_pwm_t *d, uint32_t hz, uint32_t duty,
+                        uint32_t *freq, uint32_t *ppm, bool *attempted)
 {
     if (!d || !freq || !ppm || hz == 0U || hz > PWM_LIMIT || duty > 1000000U) {
         return XIAOTAI_ERR_INVALID_ARG;
@@ -327,12 +336,15 @@ int bus_wave_set(xiaotai_pwm_t *d, uint32_t hz, uint32_t duty, uint32_t *freq, u
 
     const pwm_init_config_t cfg = {
         .period_cycle = period,
-        .duty_cycle = duty_ticks,
+        .duty_cycle = d->active_low ? period - duty_ticks : duty_ticks,
         .duty2_cycle = 0U,
         .duty3_cycle = 0U,
     };
-    bk_err_t rc = bk_pwm_init((pwm_chan_t)d->index, &cfg);
-    if (rc == BK_OK) rc = bk_pwm_start((pwm_chan_t)d->index);
+    *attempted = true;
+    bk_err_t rc = bk_pwm_init((pwm_chan_t)d->channel, &cfg);
+    if (rc != BK_OK) return bk_err_to_xiaotai(rc);
+    d->channel_ready = true;
+    rc = bk_pwm_start((pwm_chan_t)d->channel);
     if (rc != BK_OK) return bk_err_to_xiaotai(rc);
 
     d->hz = hz;
@@ -342,16 +354,44 @@ int bus_wave_set(xiaotai_pwm_t *d, uint32_t hz, uint32_t duty, uint32_t *freq, u
     return XIAOTAI_OK;
 }
 
+int bus_wave_set(xiaotai_pwm_t *d, uint32_t hz, uint32_t duty, uint32_t *freq, uint32_t *ppm)
+{
+    bool attempted = false;
+    int e = program_wave(d, hz, duty, freq, ppm, &attempted);
+    if (e && attempted) {
+        if (d->hz) {
+            uint32_t old_hz, old_ppm;
+            (void)program_wave(d, d->hz, d->duty, &old_hz, &old_ppm, &attempted);
+        } else {
+            d->idle_level = d->active_low;
+            (void)bus_wave_stop(d);
+        }
+    }
+    return e;
+}
+
 int bus_wave_stop(xiaotai_pwm_t *d)
 {
     if (!d) return XIAOTAI_ERR_INVALID_ARG;
+    // Prepare the output latch before switching the mux away from PWM.
+    const gpio_id_t pin = (gpio_id_t)d->pin;
+    bk_err_t gpio_rc = bk_gpio_enable_output(pin);
+    if (gpio_rc != BK_OK) return gpio_err_to_xiaotai(gpio_rc);
+    int e = bus_pin_write(d->pin, d->idle_level);
+    if (e) return e;
+    gpio_rc = gpio_dev_unmap(pin);
+    if (gpio_rc != BK_OK) return gpio_err_to_xiaotai(gpio_rc);
     if (d->hz != 0U) {
-        bk_err_t rc = bk_pwm_stop((pwm_chan_t)d->index);
-        if (rc == BK_OK) rc = bk_pwm_deinit((pwm_chan_t)d->index);
+        bk_err_t rc = bk_pwm_stop((pwm_chan_t)d->channel);
         if (rc != BK_OK) return bk_err_to_xiaotai(rc);
         d->hz = 0U;
     }
-    return bus_pin_setup(d->pin, XIAOTAI_GPIO_OUTPUT, 0U);
+    if (d->channel_ready) {
+        bk_err_t rc = bk_pwm_deinit((pwm_chan_t)d->channel);
+        if (rc != BK_OK) return bk_err_to_xiaotai(rc);
+        d->channel_ready = false;
+    }
+    return XIAOTAI_OK;
 }
 
 #ifdef XIAOTAI_BEKEN_HOST_TEST

@@ -5,6 +5,8 @@
 #include "esp_err.h"
 
 #define CONFIG_XTAL_FREQ 40
+#define LEDC_TIMER_MAX 4
+#define LEDC_CHANNEL_MAX 8
 #define SOC_LEDC_TIMER_BIT_WIDTH 14
 
 typedef enum {
@@ -30,6 +32,7 @@ typedef struct {
     uint32_t channel;
     int gpio_num;
     uint32_t duty;
+    struct { unsigned output_invert : 1; } flags;
     bool deconfigure;
 } ledc_channel_config_t;
 
