@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 #if defined(XIAOTAI_HAL_INTEGRATED_AV) && XIAOTAI_HAL_INTEGRATED_AV
-#include "xiaotai/live_assembly.h"
+#include "xiaotai/hal_live.h"
 #include "xiaotai/hal.h"
 #if defined(XIAOTAI_HAL_PANEL) && XIAOTAI_HAL_PANEL
 #include "panel_adapter.h"

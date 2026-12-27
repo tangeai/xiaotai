@@ -9,7 +9,7 @@
 #include <stdint.h>
 
 #include "xiaotai/framework.h"
-#include "xiaotai/live_assembly.h"
+#include "xiaotai/console_live.h"
 #include "xiaotai/ui_contract.h"
 
 #ifdef __cplusplus
@@ -27,9 +27,6 @@ bool xiaotai_live_commands_exec(const char *line, xiaotai_live_commands_write_fn
 
 /* Registers the 5 business AT commands on the framework command registry. */
 xiaotai_err_t xiaotai_live_commands_register(void);
-
-/* L1 production console application descriptor provider (live_assembly.h). */
-xiaotai_err_t xiaotai_live_console_app(xiaotai_application_t *out);
 
 /* Stops and resets the AT console engine state owned by live_console. */
 void xiaotai_live_console_reset(void);

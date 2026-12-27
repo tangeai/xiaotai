@@ -13,7 +13,7 @@
 #include "byle_gpio.h"
 #include "xiaotai/board_ops.h"
 #include "xiaotai/drivers/button_gpio.h"
-#include "xiaotai/live_assembly.h"
+#include "xiaotai/hal_live.h"
 #include "xiaotai/port/os.h"
 #include "byle_input.h"
 

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-#include "xiaotai/live_assembly.h"
+#include "xiaotai/net_api_live.h"
 #include "xiaotai/cloud_media_bridge.h"
 #include "xiaotai/media_frame.h"
 #include "xiaotai/port/atomic.h"
@@ -8,9 +8,6 @@
 
 #include <stdbool.h>
 #include <stdint.h>
-
-/* Exact exported provider prototype aligned with live_assembly.h. */
-xiaotai_err_t xiaotai_net_live_pump_get(xiaotai_live_pump_t *out);
 
 typedef xiaotai_err_t (*live_pump_get_fn)(xiaotai_live_pump_t *);
 _Static_assert(_Generic(&xiaotai_net_live_pump_get, live_pump_get_fn: 1, default: 0),

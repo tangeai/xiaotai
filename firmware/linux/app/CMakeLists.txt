@@ -81,7 +81,8 @@ xt_module(xt_ui app/desk_console/assembly/live_console_app.c app/desk_console/sr
     app/companion_ui/large/src/panel_local.c app/companion_ui/large/src/foreground.c
     app/companion_ui/large/src/console.c app/companion_ui/large/src/app_ui.c
     app/companion_ui/large/src/ui_caption.c app/companion_ui/large/src/ui_expression.c app/companion_ui/large/src/ui_platform.c)
-target_include_directories(xt_ui PRIVATE "${XT_ROOT}/app/desk_console/src" "${XT_ROOT}/app/companion_ui/src" "${font_dir}" "${XT_ROOT}/common/json/include" "${UI}/src"
+target_include_directories(xt_ui PRIVATE "${XT_ROOT}/app/desk_console/include"
+    "${XT_ROOT}/app/desk_console/src" "${XT_ROOT}/app/companion_ui/src" "${font_dir}" "${XT_ROOT}/common/json/include" "${UI}/src"
     "${XT_ROOT}/common/framework/include")
 add_dependencies(xt_ui xt_fonts)
 target_link_libraries(xt_ui PUBLIC xt_fonts)

@@ -10,7 +10,7 @@
 #include "live_commands.h"
 #include "xiaotai/at.h"
 #include "xiaotai/eventlog.h"
-#include "xiaotai/live_assembly.h"
+#include "xiaotai/console_live.h"
 #include "xiaotai/port/log.h"
 #include "xiaotai/ui_contract.h"
 

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "pipeline.h"
-#include "xiaotai/live_assembly.h"
+#include "xiaotai/media_live.h"
 #include "xiaotai/mjpeg.h"
 #include "xiaotai/port/atomic.h"
 #include "xiaotai/port/log.h"

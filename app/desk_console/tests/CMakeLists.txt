@@ -21,7 +21,7 @@ if(XIAOTAI_HOST_SANITIZE)
 endif()
 
 xiaotai_host_test(live_commands SOURCES live_commands_test.c ../src/live_commands.c ../assembly/live_console_app.c
-                  INCLUDE_ONLY xiaotai_framework xiaotai_port xiaotai_at xiaotai_eventlog INCLUDE ../src)
+                  INCLUDE_ONLY xiaotai_framework xiaotai_port xiaotai_at xiaotai_eventlog INCLUDE ../include ../src)
 if(XIAOTAI_HOST_SANITIZE)
     add_test(NAME app_live_commands_headers_c11
              COMMAND ${CMAKE_C_COMPILER} -std=c11 -pedantic-errors -Wall -Wextra -Werror -fsyntax-only
@@ -30,6 +30,7 @@ if(XIAOTAI_HOST_SANITIZE)
              "-I${XIAOTAI_ROOT}/common/at/include"
              "-I${XIAOTAI_ROOT}/common/eventlog/include"
              "-I${CMAKE_CURRENT_SOURCE_DIR}/../src"
+             "-I${CMAKE_CURRENT_SOURCE_DIR}/../include"
              "${CMAKE_CURRENT_SOURCE_DIR}/../src/live_commands.c"
              "${CMAKE_CURRENT_SOURCE_DIR}/../assembly/live_console_app.c")
 endif()

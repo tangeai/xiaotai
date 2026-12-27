@@ -11,7 +11,7 @@
 #include "net_platform.h"
 #include "store.h"
 #include "xiaotai/framework.h"
-#include "xiaotai/live_assembly.h"
+#include "xiaotai/net_live.h"
 #include "xiaotai/hal.h"
 #include "xiaotai/port/log.h"
 #include "xiaotai/port/mem.h"

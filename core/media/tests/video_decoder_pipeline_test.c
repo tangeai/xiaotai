@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 /* Host regression suite for the L4b downlink MJPEG decoder pipeline
  * (core/media/src/video.c + core/media/src/pipeline.c +
- * hal/src/video_decoder.c + live_assembly.h borrowed video frame source):
+ * hal/src/video_decoder.c + media_live.h borrowed video frame source):
  *   1. Real down_mask / duplex_mask capability reporting & graceful degradation
  *      to uplink-only when hardware decoder query/open returns NOT_SUPPORTED.
  *   2. End-to-end MJPEG submit -> hal decode -> acquire -> release lifecycle,
@@ -16,7 +16,7 @@
  *      decoder (0 UAF, 0 deadlock, 0 leak). */
 #include "xiaotai/board_ops.h"
 #include "xiaotai/hal_video_decoder.h"
-#include "xiaotai/live_assembly.h"
+#include "xiaotai/media_live.h"
 #include "xiaotai/media_control.h"
 #include "xiaotai/media_frame.h"
 #include "xiaotai/port/os.h"
