@@ -10,7 +10,7 @@
   WEAK       禁止新增弱符号
   LAYOUT     七层对应目录与公共基础目录存在，每个目录有 README.md
   CR-01      模块依赖矩阵（头文件判层、相对路径解析、取消 firmware/ 整体豁免、混合头裁定）
-  CR-02      ①②③ 源码与 product.json 严禁出现芯片名、器件型号、RTOS 名或原厂 API
+  CR-02      组装根、①②③ 源码与 product.json 严禁出现芯片名、器件型号、RTOS 名或原厂 API
   CR-03      ④a 之外严禁引用 port/http、port/mqtt、云端 REST 路径、MQTT Topic 与裸透传符号
   CR-04      全仓仅 net/rtc/tirtc/ 可引用 TiRTC 头与 TiRtc* 符号；预编译包须为官网来源且哈希一致
   CR-05      ⑥ hal/drivers/ 任意子目录严禁原厂 SDK/RTOS 头；boards/ 严禁手写整板 board.c
@@ -61,6 +61,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # 3.0 顶层目录与七层对应显示标签（①②③④a④b⑤⑥⑦ + 公共基础）
 LAYERS = {
     "app": "① 界面与交互",
+    "assembly": "组装根",
     "core": "② 业务",
     "net": "④a 云服务与传输",
     "hal": "⑤ 外设抽象",
@@ -69,6 +70,7 @@ LAYERS = {
     "common": "公共基础",
 }
 MODULE_LABELS = {
+    "assembly": "组装根",
     "contract": "界面契约",
     "app": "① 界面与交互",
     "core": "② 业务",
@@ -99,6 +101,7 @@ LEGACY_DIRS = ("product", "platforms")
 #   xiaotai/api.h（属 net/api/）按头级裁定禁止 ② 使用。
 NET_MODULES = frozenset({"net", "net_api", "net_rtc", "tirtc"})
 ALLOWED_MODULE_DEPS: dict[str, set[str]] = {
+    "assembly": {"common", "contract", "port_public", "app", "core", "arb", "net", "net_api", "media", "hal"},
     "contract": {"common", "port_public"},
     "app": {"contract", "common", "port_public"},
     "arb": {"common", "port_public"},
@@ -384,6 +387,8 @@ def classify_repo_path(rel_path: str) -> str | None:
     if not parts:
         return None
     top = parts[0]
+    if top == "assembly":
+        return top
     if top == "app":
         if len(parts) >= 2 and parts[1] == "contract":
             return "contract"
@@ -912,6 +917,8 @@ def analysis_include(root: Path, path: Path, raw: str, quoted: bool, header: str
     key = posixpath.normpath(raw)
     local = actual_header(root, path.parent / raw) if quoted else None
     owner = index.get(key)
+    if local and path.relative_to(root).parts[0] == "assembly":
+        return local
     if not plugin:
         if local:
             return local if local.startswith(PLUGIN_ROOT) or local == ANALYSIS_HEADER else header
@@ -968,6 +975,20 @@ def analysis_include(root: Path, path: Path, raw: str, quoted: bool, header: str
     return "<unresolved>/" + raw
 
 
+# ADR 0006: ownership alone does not make a runtime API a wiring contract.
+ASSEMBLY_HEADERS = {
+    "app": {"xiaotai/ui_live.h", "xiaotai/console_live.h"},
+    "core": {"xiaotai/business_live.h"},
+    "arb": {"xiaotai/resource_lease.h"},
+    "net": {"xiaotai/net_live.h"},
+    "net_api": {"xiaotai/net_api_live.h"},
+    "media": {"xiaotai/media_live.h"},
+    "hal": {"xiaotai/hal_live.h"},
+    "port_public": PORT_BASE,
+}
+ASSEMBLY_STD = PLUGIN_STD | {"signal.h", "threads.h"}
+
+
 def check_include(
     caller_mod: str,
     rel_path: str,
@@ -997,6 +1018,19 @@ def check_include(
     if (header in PORT_NET_ONLY or header.endswith("/xiaotai/port/http.h") or header.endswith("/xiaotai/port/mqtt.h")):
         if caller_mod not in NET_MODULES and caller_mod not in ("port", "port_public"):
             return ("CR-03", f"{header} 是底层网络协议接口，仅限 ④a 云服务与传输使用")
+
+    if caller_mod == "assembly":
+        if header in ASSEMBLY_STD or header == "xiaotai_product_config.h":
+            return None
+        if target_mod == "assembly":
+            return None
+        if owner and owner.public and target_mod in ALLOWED_MODULE_DEPS["assembly"]:
+            if target_mod in ("common", "contract") and header not in (
+                    "xiaotai/live_assembly.h", "xiaotai/desk_assembly.h"):
+                return None
+            if header in ASSEMBLY_HEADERS.get(target_mod, ()):
+                return None
+        return ("CR-01", f"组装根只允许公开装配契约和基础原语，禁止引用 {header}")
 
     # 图像和模型输出只在 ④b 内同步借用。② 仍只订阅数值观测事件。
     actual = owner.where if owner else header
@@ -1322,6 +1356,9 @@ def foreign_private(name, target):
     if name.endswith("/CMakeLists.txt") and parts[0] in (*LAYERS, "boards"):
         component = posixpath.dirname(name)
         external = target != component and not target.startswith(component + "/")
+        if name.startswith("assembly/") and classify_repo_path(target) in (
+                "drivers", "firmware", "boards", "net_rtc", "tirtc", "media_plugin"):
+            return True
         if external and ("include" not in parts or classify_repo_path(target) == "port"):
             return True
     for i, part in enumerate(parts):
@@ -1335,6 +1372,9 @@ def cmake_private(name, text):
     for command, args in cmake_commands(text):
         if command == "set" and len(args) == 2:
             variables[args[0]] = args[1]
+        if (command == "target_link_libraries" and not name.startswith("assembly/")
+                and "xiaotai_assembly" in args[1:]):
+            yield "CR-01", 0, "禁止反向链接组装根 xiaotai_assembly"
         if command not in ("target_include_directories", "include_directories", "idf_component_register"):
             continue
         enabled = command != "idf_component_register"
@@ -1390,7 +1430,17 @@ LEGACY_CAMERA_USERS = {
 PPA_BACKEND = "port/esp-idf/ppa_internal.h"
 
 
+ASSEMBLY_VENDOR_API = re.compile(r"\b(?:esp_|bk_|rtos_)[a-zA-Z0-9_]+\b", re.I)
+
+
 def source_edges(name, lines, private_headers, *, baseline=False):
+    if name.startswith("assembly/"):
+        for lineno, code in lines:
+            tokens = C_LITERAL.sub("", code)
+            if re.search(r"\bextern\b", tokens):
+                yield "CR-01", lineno, "组装根不得手写 extern 声明"
+            for symbol in ASSEMBLY_VENDOR_API.findall(tokens):
+                yield "CR-02", lineno, symbol
     public = name.startswith("common/") and "/include/" in name and Path(name).suffix.lower() in HEADER_SUFFIXES
     if public or any("__attribute__" in code or "pragma" in code or "_Pragma" in code for _, code in lines):
         raw_body = "\n".join(code for _, code in lines)
@@ -1538,8 +1588,8 @@ def check_sources(root: Path, *, policy=None, index=None, baseline_ref: str = LE
             for lineno, line in lines:
                 match = INCLUDE_RE.match(line)
                 if not match:
-                    if plugin and re.match(r"^\s*#\s*include(?:_next)?\b", line):
-                        found.append(Finding("CR-01", layer_label, name, lineno, "插件需要可解析的直接头文件路径"))
+                    if (plugin or caller_mod == "assembly") and re.match(r"^\s*#\s*include(?:_next)?\b", line):
+                        found.append(Finding("CR-01", layer_label, name, lineno, "需要可解析的直接头文件路径"))
                     continue
                 raw_header = match.group(1).replace("\\", "/")
                 header = analysis_include(root, path, raw_header, not match[0].endswith(">"),
@@ -1603,7 +1653,7 @@ def check_sources(root: Path, *, policy=None, index=None, baseline_ref: str = LE
                             target=raw_header,
                         ))
                     elif not vendor_allowed(name, policy):
-                        rule = "CR-02" if caller_mod in ("app", "core") or name.startswith("common/framework/") else "CR-05"
+                        rule = "CR-02" if caller_mod in ("assembly", "app", "core") or name.startswith("common/framework/") else "CR-05"
                         found.append(Finding(
                             rule, layer_label, name, lineno,
                             f"公开层禁止引用原厂头文件 {raw_header}：放到按芯片实现的子目录",
@@ -1625,7 +1675,7 @@ def check_sources(root: Path, *, policy=None, index=None, baseline_ref: str = LE
                     ))
 
             # 2) 剥离注释后逐行扫描符号与字面量（CR-02 / CR-03 / CR-04 / CR-06 / FR-HAL-03）
-            in_cr02_scope = caller_mod in ("app", "core", "media_plugin") or name.startswith("common/framework/")
+            in_cr02_scope = caller_mod in ("assembly", "app", "core", "media_plugin") or name.startswith("common/framework/")
             in_cr03_scope = caller_mod not in NET_MODULES and caller_mod not in ("port", "port_public")
             in_hal_port_public = (
                 path.suffix.lower() == ".h"
@@ -1642,7 +1692,7 @@ def check_sources(root: Path, *, policy=None, index=None, baseline_ref: str = LE
                 if scan_hardware:
                     for match in L1_HARDWARE.finditer(code):
                         found.append(Finding("CR-02", layer_label, name, lineno,
-                                             f"①②③ 禁止硬件私有词：{match[1]}", target=match[1]))
+                                             f"禁止硬件私有词：{match[1]}", target=match[1]))
                 if not code.strip():
                     continue
                 is_include_line = INCLUDE_RE.match(code) is not None
@@ -1663,7 +1713,7 @@ def check_sources(root: Path, *, policy=None, index=None, baseline_ref: str = LE
                         tok = m.group(1)
                         found.append(Finding(
                             "CR-02", layer_label, name, lineno,
-                            f"①②③ 源码严禁出现芯片、器件型号、RTOS 或原厂 API：{tok}",
+                            f"源码严禁出现芯片、器件型号、RTOS 或原厂 API：{tok}",
                             target=tok,
                         ))
 
