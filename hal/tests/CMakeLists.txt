@@ -131,6 +131,36 @@ xiaotai_host_test(hal_byle_pcm
     INCLUDE "${CMAKE_CURRENT_BINARY_DIR}/byle" ../src ../adapters)
 add_dependencies(hal_byle_pcm hal_byle_sample)
 
+# Exercise the real port query both with and without its PCM provider.
+xiaotai_host_test(hal_byle_audio
+    SOURCES byle_audio_test.c ../../port/byle/gpio.c
+    TIMEOUT 15 LINK xiaotai_hal INCLUDE_ONLY xiaotai_framework
+    INCLUDE "${CMAKE_CURRENT_BINARY_DIR}/byle" ../src ../adapters
+            ../../port/byle/include ../../port/byle/tests ../../port/common)
+xiaotai_host_test(hal_byle_audio_off
+    SOURCES byle_audio_test.c ../../port/byle/gpio.c
+    TIMEOUT 15 LINK xiaotai_hal INCLUDE_ONLY xiaotai_framework
+    INCLUDE "${CMAKE_CURRENT_BINARY_DIR}/byle" ../src ../adapters
+            ../../port/byle/include ../../port/byle/tests ../../port/common)
+foreach(target hal_byle_audio hal_byle_audio_off)
+    target_compile_definitions(${target} PRIVATE XIAOTAI_BYLE_GPIO_SDK_HEADER="mock_gpio.h")
+    add_dependencies(${target} hal_byle_sample)
+endforeach()
+target_sources(hal_byle_audio PRIVATE ../../port/byle/pcm.c)
+target_compile_definitions(hal_byle_audio PRIVATE XIAOTAI_BYLE_PCM=1
+    XIAOTAI_BYLE_PCM_SDK_HEADER="mock_pcm.h"
+    xiaotai_signal_take=test_signal_take xiaotai_time_us=test_time_us)
+if(TEST hal_byle_audio)
+    add_test(NAME hal_byle_audio_unadmitted COMMAND hal_byle_audio denied)
+    add_test(NAME hal_byle_audio_retry COMMAND hal_byle_audio retry)
+    add_test(NAME hal_byle_audio_error COMMAND hal_byle_audio error)
+    add_test(NAME hal_byle_audio_small COMMAND hal_byle_audio small)
+    add_test(NAME hal_byle_audio_gap COMMAND hal_byle_audio gap)
+    add_test(NAME hal_byle_audio_reopen COMMAND hal_byle_audio reopen)
+    set_tests_properties(hal_byle_audio_unadmitted hal_byle_audio_retry hal_byle_audio_error
+        hal_byle_audio_small hal_byle_audio_gap hal_byle_audio_reopen PROPERTIES LABELS hal TIMEOUT 15)
+endif()
+
 if(TEST hal_byle_input)
     foreach(start held timeout busy)
         add_test(NAME hal_byle_input_${start} COMMAND hal_byle_input ${start})
