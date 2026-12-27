@@ -51,6 +51,7 @@ python3 "$repo_dir/skills/first-use/scripts/test_first_use.py"
 python3 "$repo_dir/boards/schema/test_br28.py"
 python3 "$repo_dir/boards/schema/test_bk7258.py"
 python3 "$repo_dir/tools/tests/test_external_project.py"
+python3 "$repo_dir/tools/tests/test_doorbell_display.py"
 python3 "$repo_dir/tools/tests/test_companion_assets.py"
 if [[ -f "$repo_dir/core/media/stream/stream.c" ]]; then
     python3 "$repo_dir/tools/tests/test_stream_profile.py"
