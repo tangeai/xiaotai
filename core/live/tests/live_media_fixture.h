@@ -5,6 +5,22 @@
 static uint64_t last_tone;
 static _Atomic uint64_t tone, mixed_into;
 static atomic_uint tone_asset;
+static atomic_uint unsupported_prompts, unsupported_mixes;
+
+static xiaotai_media_status_t unsupported_prompt(uint64_t gen, uint32_t id, const xiaotai_media_prompt_options_t *opts)
+{
+    assert(gen && id == XIAOTAI_MEDIA_PROMPT_RINGTONE && opts);
+    ++unsupported_prompts;
+    return XIAOTAI_MEDIA_UNSUPPORTED;
+}
+
+static xiaotai_media_status_t unsupported_mix(uint64_t session, uint64_t gen, uint32_t id, uint32_t gap)
+{
+    (void)gap;
+    assert(session && gen && id == XIAOTAI_MEDIA_PROMPT_RINGTONE);
+    ++unsupported_mixes;
+    return XIAOTAI_MEDIA_UNSUPPORTED;
+}
 
 static xiaotai_media_status_t fm_prompt(uint64_t gen, uint32_t id, const xiaotai_media_prompt_options_t *opts)
 {
@@ -26,7 +42,7 @@ static xiaotai_media_status_t fm_mix(uint64_t session, uint64_t gen, uint32_t id
 {
     (void)gap;
     assert(xiaotai_on_owner() && session && gen > last_tone && !tone && !mixed_into);
-    assert(id == XIAOTAI_MEDIA_PROMPT_RINGTONE);
+    assert(id == XIAOTAI_MEDIA_PROMPT_RINGTONE && g_media.start_status == XIAOTAI_MEDIA_OK);
     mixed_into = session;
     tone = last_tone = gen;
     return XIAOTAI_MEDIA_OK;

@@ -47,7 +47,34 @@ uint64_t live_alloc_rtc_gen_locked(uint64_t floor)
     assert(floor >= state.next_rtc_gen);
     return ++state.next_rtc_gen;
 }
-void live_local_tick(void) {}
+static unsigned ticks;
+void live_local_tick(void)
+{
+    assert(!locked);
+    ++ticks;
+}
+#ifdef TEST_CALL_RING
+static xiaotai_ui_snapshot_t snap;
+static uint64_t prompt;
+const xiaotai_ui_snapshot_t *live_snap_locked(void) { return &snap; }
+const xiaotai_live_media_ops_t *live_media_ops(void) { return &state.media_ops; }
+static xiaotai_media_status_t start_ring(uint64_t gen, uint32_t id, const xiaotai_media_prompt_options_t *opts)
+{
+    assert(!locked && !queued && !hardware && !current.id && !prompt);
+    assert(gen && id == XIAOTAI_MEDIA_PROMPT_RINGTONE && opts && !opts->repeat_count);
+    prompt = gen;
+    return XIAOTAI_MEDIA_OK;
+}
+static xiaotai_media_status_t stop_ring(uint64_t gen)
+{
+    assert(prompt && gen == prompt);
+    prompt = 0;
+    return XIAOTAI_MEDIA_OK;
+}
+#else
+/* The standalone firmware replay links only the watch controller. */
+void live_ring_start_owner(void) { assert(!locked && !hardware && !current.id); }
+#endif
 bool live_observation_busy_locked(void)
 {
     assert(locked);
@@ -268,6 +295,32 @@ int main(void)
     complete();
     live_watch_quiesced();
     assert(!hardware && closed == 3);
+#ifdef TEST_CALL_RING
+    current = (xiaotai_lease_key_t){0}; /* Framework reset discarded its lease. */
+    state.media_ops.prompt_start = start_ring;
+    state.media_ops.prompt_cancel = stop_ring;
+    for (unsigned withdrawn = 0; withdrawn < 2; ++withdrawn) {
+        tick();
+        complete();
+        tick();
+        assert(active && current.id);
+        const unsigned before = ticks;
+        snap.call.state = XIAOTAI_UI_CALL_RINGING;
+        web = true; /* Foreground activity prevents local reacquisition. */
+        live_ring_start_owner();
+        assert(ticks == before + 1 && !prompt);
+        tick();
+        assert(queued && active && !prompt);
+        if (withdrawn) snap.call.state = XIAOTAI_UI_CALL_IDLE;
+        complete();
+        assert(!active && current.id && !prompt);
+        tick();
+        assert(!current.id && !queued && (withdrawn ? !prompt : !!prompt));
+        live_ring_stop_owner();
+        snap.call.state = XIAOTAI_UI_CALL_IDLE;
+        web = false;
+    }
+#endif
     puts("sensor handoff passed");
     return 0;
 }

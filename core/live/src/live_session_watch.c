@@ -216,6 +216,7 @@ static void release_path(void)
     live_sess_lease_release_owner(&path.lease);
     path.job = (watch_job_t){0};
     path.returning = false;
+    live_ring_start_owner(); /* Recheck the current invitation after asynchronous close. */
 }
 
 static bool unchanged(const live_watch_config_t *p)

@@ -97,7 +97,10 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING)
         LINKER:--wrap=live_sess_add_call_notice LINKER:--wrap=live_sess_start_call_notices)
 
     desk_local_case(inputs live_session_inputs_test.c ../src/live_session_inputs.c)
-    desk_local_case(handoff live_session_watch_test.c ../src/live_session_watch.c)
+    desk_local_case(handoff live_session_watch_test.c ../src/live_session_watch.c ../src/call_ring.c)
+    target_compile_definitions(desk_local_handoff PRIVATE TEST_CALL_RING=1)
+    target_compile_options(desk_local_handoff PRIVATE -ffunction-sections -fdata-sections)
+    target_link_options(desk_local_handoff PRIVATE LINKER:--gc-sections)
     desk_local_case(observe live_session_observe_test.c ../src/live_session_observe.c
         ../../desk/companion/scene_evidence.c ../../desk/companion/vision_rules.c ../../desk/companion/vision_alarm.c)
     target_compile_definitions(desk_local_observe PRIVATE XT_WAKE_MODEL=1)

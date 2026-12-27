@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: MIT
 /* Incoming offers, waiting queue, acceptance and terminal cleanup. */
 #include "call_internal.h"
+#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
+#include "live_watch.h"
+#include "local.h"
+#endif
 
 #include <string.h>
 #include "xiaotai/port/log.h"
@@ -33,6 +37,20 @@ void live_ring_start_owner(void)
                           g_live.call.peer == CALL_PEER_WAITING && g_live.call.lease.granted;
     const bool start = !g_live.ai.io_stopping && !g_live.call.ring.prompt &&
                        (state == XIAOTAI_UI_CALL_RINGING || outgoing);
+    if (!start) {
+        live_lock_release();
+        return;
+    }
+#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
+    /* The local worker owns the pipeline through its final close, including
+     * in-flight prepare and BUSY retries. Resume only after lease release. */
+    if (!session && live_watch_owned_locked()) {
+        live_watch_relinquish_owner();
+        live_lock_release();
+        live_local_tick();
+        return;
+    }
+#endif
     const xiaotai_live_media_ops_t *media = live_media_ops();
     live_ring_t ring = {.session = session};
     if (session) ring.mix_cancel = media->mix_cancel;
@@ -41,7 +59,6 @@ void live_ring_start_owner(void)
     xiaotai_media_status_t (*prompt_start)(uint64_t, uint32_t, const xiaotai_media_prompt_options_t *) =
         media->prompt_start;
     live_lock_release();
-    if (!start) return;
 
     ring.prompt = live_next_prompt_generation();
     xiaotai_media_status_t rc;

@@ -4363,9 +4363,37 @@ static void finish_call_end(void)
 
 static void test_media_ringtone(void)
 {
+    /* A failed start owns no generation. Both cancel doubles reject an unowned ID. */
+    for (unsigned mix = 0; mix < 2; ++mix) {
+        boot_env(5000, 5000);
+        xiaotai_live_media_ops_t media = k_fake_media_ops;
+        media.prompt_start = unsupported_prompt;
+        media.mix_start = unsupported_mix;
+        xiaotai_live_set_media(&media);
+        if (mix) view_post(XIAOTAI_UI_AI_START, 0);
+        const uint64_t gen = talk_with("silent-ring");
+        assert(!tone && unsupported_prompts == 1 && unsupported_mixes == mix);
+        view_post(XIAOTAI_UI_HANGUP, gen);
+        assert(call_idle());
+    }
+
+    boot_env(5000, 5000);
+    const uint64_t pending = ring_from("failed-start");
+    g_media.start_status = XIAOTAI_MEDIA_IO;
+    view_post(XIAOTAI_UI_AI_START, 0);
+    assert(tone && !mixed_into && g_media.stop_calls == 1);
+    view_post(XIAOTAI_UI_REJECT, pending);
+    assert(!tone);
+
     boot_env(150, 500);
     const xiaotai_cloud_service_contact peer = {.source = XIAOTAI_CLOUD_SERVICE_CONTACT_DEVICE, .id = "peer"};
     assert(!xiaotai_live_set_contacts(&peer, 1));
+    const uint64_t before = last_tone;
+    atomic_store(&s_fail_worker_create, true);
+    view_post(XIAOTAI_UI_DIAL, snap_now().contacts_generation);
+    atomic_store(&s_fail_worker_create, false);
+    assert(call_idle() && dial_failed() && last_tone == before);
+
     view_post(XIAOTAI_UI_DIAL, snap_now().contacts_generation);
     assert(tone_asset == XIAOTAI_MEDIA_PROMPT_RINGBACK);
     const uint64_t dial = snap_now().call.generation;

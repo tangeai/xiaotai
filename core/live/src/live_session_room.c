@@ -195,13 +195,14 @@ static void activate_room(uint64_t rtc_gen)
 #else
     if (mops->prepare_profile) mst = mops->prepare_profile(rtc_gen, &mcfg, XIAOTAI_PLAYBACK_CONTINUOUS, XIAOTAI_H264_LIVE);
 #endif
-    if (mst == XIAOTAI_MEDIA_OK) {
+    const bool prepared = mst == XIAOTAI_MEDIA_OK;
+    if (prepared) {
         live_lock_acquire();
         g_live.media_gen = rtc_gen;
         live_lock_release();
         if (mops->start) mst = mops->start(rtc_gen);
     }
-    live_ring_start_owner();
+    if (!prepared || mst == XIAOTAI_MEDIA_OK) live_ring_start_owner();
     live_sess_room_log("media", mst);
     if (mst != XIAOTAI_MEDIA_OK) {
         live_sess_fail_room_owner(rtc_gen, "media", mst);

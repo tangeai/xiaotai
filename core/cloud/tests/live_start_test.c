@@ -450,6 +450,16 @@ static atomic_bool voice_block, voice_fail;
 static atomic_uintptr_t voice_buffer;
 static uint64_t voice_active, voice_last;
 static atomic_uint ring_asset;
+
+void __real_xiaotai_live_set_media(const xiaotai_live_media_ops_t *ops);
+void __wrap_xiaotai_live_set_media(const xiaotai_live_media_ops_t *ops)
+{
+    if (ops) {
+        assert(ops->mix_start == xiaotai_media_mix_start);
+        assert(ops->mix_cancel == xiaotai_media_mix_cancel);
+    }
+    __real_xiaotai_live_set_media(ops);
+}
 static uint32_t voice_asset;
 
 xiaotai_err_t __wrap_xiaotai_cloud_service_bind_fetch_tts(xiaotai_cloud_service_session *session,
