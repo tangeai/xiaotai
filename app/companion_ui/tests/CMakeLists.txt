@@ -29,7 +29,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING)
         SOURCES "${XIAOTAI_ROOT}/tests/host/terminal/control_replay.c"
                 ../large/src/console.c ../large/src/entry.c ../large/src/foreground.c
                 ../src/render_context.c
-        INCLUDE ../src ../large/src "${config}" INCLUDE_ONLY xiaotai_framework
+        INCLUDE ../src ../large/src "${config}" "${XIAOTAI_ROOT}/app/status_panel/include" INCLUDE_ONLY xiaotai_framework
         LINK xiaotai_port xiaotai_json)
 endif()
 

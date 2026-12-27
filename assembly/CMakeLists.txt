@@ -5,7 +5,7 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     project(xiaotai_assembly C)
 endif()
 
-add_library(xiaotai_assembly OBJECT live_providers.c)
+add_library(xiaotai_assembly OBJECT live_providers.c live_surface.c)
 target_compile_features(xiaotai_assembly PRIVATE c_std_11)
 get_filename_component(XIAOTAI_ROOT "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
 target_include_directories(xiaotai_assembly PRIVATE
@@ -13,6 +13,9 @@ target_include_directories(xiaotai_assembly PRIVATE
     "${XIAOTAI_ROOT}/port/include"
     "${XIAOTAI_ROOT}/net/include"
     "${XIAOTAI_ROOT}/net/api/include"
+    "${XIAOTAI_ROOT}/app/status_panel/include"
+    "${XIAOTAI_ROOT}/core/desk/include"
+    "${XIAOTAI_ROOT}/core/media/include"
     "${XIAOTAI_ROOT}/hal/include")
 
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)

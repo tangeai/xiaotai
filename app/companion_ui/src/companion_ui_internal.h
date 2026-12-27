@@ -2,7 +2,7 @@
 #pragma once
 /* Private internal header shared exclusively among app/companion_ui sources.
  * Strictly Layer-1: consumes only ui_contract.h, view.h, framework.h, ui.h,
- * key_gesture.h, live_assembly.h, and standard C11 headers. */
+ * key_gesture.h, live_types.h, and standard C11 headers. */
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -13,7 +13,7 @@
 #include "xiaotai/companion_ui.h"
 #include "xiaotai/framework.h"
 #include "xiaotai/key_gesture.h"
-#include "xiaotai/live_assembly.h"
+#include "xiaotai/live_types.h"
 #include "xiaotai/port/err.h"
 #include "xiaotai/ui.h"
 #include "xiaotai/ui_contract.h"
