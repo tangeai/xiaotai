@@ -134,6 +134,9 @@ void xiaotai_live_reset(void)
     live_lock_release();
     live_sess_notify_progress();
     if (!live_session_prepare_reset()) {
+        /* A timed-out drain retains the sealed session, but the caller may
+         * retire its binding on return. Join the bounded HTTP worker first. */
+        live_sess_join_reject_worker();
         XIAOTAI_LOGW(LIVE_TAG, "reset timed out, retaining sealed session");
         return;
     }
@@ -333,8 +336,9 @@ static bool has_pending_drain_locked(void)
            g_live.ai_handoff_target_inflight || g_live.ai_handoff_target_done_pending ||
            g_live.call.access_retry_gen != 0U || g_live.call.lease_retry ||
            g_live.view_passive_reconcile_needed ||
-           g_live.sys_pending != LIVE_SYS_PENDING_NONE ||
-           g_sess.cancel_pending.attempt || live_sess_has_voip_rejection_locked();
+           (g_live.sys_pending != LIVE_SYS_PENDING_NONE && !g_live.call.notice_running[LIVE_NOTICE_REJECT]) ||
+           g_sess.cancel_pending.attempt ||
+           (!g_live.call.notice_running[LIVE_NOTICE_REJECT] && live_sess_has_voip_rejection_locked());
 }
 
 void live_sess_cancel_rtc_drain_timer_if_idle_locked(void)
@@ -449,7 +453,7 @@ static void run_pending_drain_owner(void)
         drain_gen = g_live.draining_rtc_gen;
         if (live_sess_has_pending_room_drain_locked()) due |= DRAIN_ROOM;
         if (g_sess.cancel_pending.attempt != 0) due |= DRAIN_CANCEL;
-        if (live_sess_has_voip_rejection_locked()) due |= DRAIN_REJECT;
+        if (!g_live.call.notice_running[LIVE_NOTICE_REJECT] && live_sess_has_voip_rejection_locked()) due |= DRAIN_REJECT;
         if (live_sess_has_pending_view_io_locked()) due |= DRAIN_VIEW;
         has_ai_handoff = g_live.ai_handoff_pending || g_live.ai_handoff_done_pending ||
                          g_live.ai_handoff_target_inflight || g_live.ai_handoff_target_done_pending;
@@ -1028,6 +1032,7 @@ static bool system_drain_converged_locked(void)
 {
     return !live_sess_session_open_locked() && !live_sess_has_pending_view_io_locked() &&
            g_live.draining_rtc_gen == 0U && g_live.call.notice_count == 0U &&
+           !live_sess_has_voip_rejection_locked() && !g_live.call.notice_running[LIVE_NOTICE_REJECT] &&
            (!xiaotai_framework_active() || xiaotai_lease_idle());
 }
 
@@ -1057,7 +1062,8 @@ void live_sess_try_complete_pending_system_action_owner(void)
     const bool converged = system_drain_converged_locked();
     const bool expired = g_live.sys_pending_deadline_us > 0 &&
                          live_sess_deadline_expired(g_live.sys_pending_deadline_us);
-    if (!converged && !expired) {
+    if (!converged && (!expired || g_live.call.notice_running[LIVE_NOTICE_REJECT] ||
+                       live_sess_has_voip_rejection_locked())) {
         need_arm = (g_live.sys_pending_timer_id == 0U);
         live_lock_release();
         if (need_arm) {
@@ -1190,7 +1196,12 @@ static bool drain_pending_cloud_for_reset(void)
     const int64_t deadline = xiaotai_time_us() + 20000000LL;
     bool last = false;
     for (;;) {
-        const bool reject_busy = live_sess_flush_voip_rejections();
+        live_lock_acquire();
+        const bool running = g_live.call.notice_running[LIVE_NOTICE_REJECT];
+        if (last && !running) live_sess_expire_rejections_locked();
+        bool reject_busy = running || live_sess_has_voip_rejection_locked();
+        live_lock_release();
+        if (!last && reject_busy) reject_busy = live_sess_flush_voip_rejections();
         const xiaotai_err_t cancel_err = live_sess_flush_voip_cancel();
         const xiaotai_err_t room_err = live_sess_flush_pending_room_drain();
         const xiaotai_err_t rtc_err = live_sess_recheck_draining_rtc_owner();
@@ -2140,6 +2151,24 @@ void live_session_on_rtc_event(const xiaotai_cloud_service_rtc_event *ev)
     live_sess_leave_operation();
 }
 
+/* Framework subscribers run on the business owner. Only AI still uses raw commands. */
+void live_session_on_rtc_signal(const xiaotai_event_t *event, void *ctx)
+{
+    (void)ctx;
+    xiaotai_cloud_service_rtc_signal signal;
+    if (!event || !event->data || event->size != sizeof signal) return;
+    memcpy(&signal, event->data, sizeof signal);
+    if (!signal.generation) return;
+    if (signal.kind == XIAOTAI_CLOUD_SERVICE_RTC_CALL_CONFIRMED) {
+        if (!signal.result && memchr(signal.room_id, 0, sizeof signal.room_id))
+            live_sess_call_on_rtc_signal(&signal);
+    } else if (signal.kind == XIAOTAI_CLOUD_SERVICE_RTC_JOIN_RESULT ||
+               signal.kind == XIAOTAI_CLOUD_SERVICE_RTC_MIC_RESULT ||
+               signal.kind == XIAOTAI_CLOUD_SERVICE_RTC_MEMBERS_CHANGED) {
+        live_sess_room_on_rtc_signal(&signal);
+    }
+}
+
 void live_session_on_rtc_command(const xiaotai_cloud_service_rtc_command_event *ev)
 {
     live_sess_flush_pending_ai_fail_owner();
@@ -2148,14 +2177,6 @@ void live_session_on_rtc_command(const xiaotai_cloud_service_rtc_command_event *
     live_sess_flush_pending_view_io_owner();
     if (!ev || ev->generation == 0U) {
         live_diag_count_stale();
-        return;
-    }
-    if (ev->word == CALL_COMMAND) {
-        live_sess_call_on_rtc_command(ev);
-        return;
-    }
-    if ((ev->word & ~1U) == ROOM_COMMAND) {
-        live_sess_room_on_rtc_command(ev);
         return;
     }
     if (!xiaotai_ai_wire_is_command(ev->word)) {

@@ -388,23 +388,10 @@ static xiaotai_err_t mock_rtc_cmd(xiaotai_cloud_service_session *cs, uint64_t ge
     }
     return XIAOTAI_OK;
 }
-static xiaotai_err_t mock_room_rtc_join(xiaotai_cloud_service_session *cs, uint64_t gen)
+static xiaotai_err_t mock_rtc_send(xiaotai_cloud_service_session *cs, const xiaotai_cloud_service_rtc_request *q)
 {
     (void)cs;
-    (void)gen;
-    return XIAOTAI_OK;
-}
-static xiaotai_err_t mock_room_rtc_mic(xiaotai_cloud_service_session *cs, uint64_t gen, bool spk)
-{
-    (void)cs;
-    (void)gen;
-    (void)spk;
-    return XIAOTAI_OK;
-}
-static xiaotai_err_t mock_room_rtc_leave(xiaotai_cloud_service_session *cs, uint64_t gen)
-{
-    (void)cs;
-    (void)gen;
+    assert(q && q->generation == s_mock.last_rtc_gen);
     return XIAOTAI_OK;
 }
 static xiaotai_err_t mock_ai_access(xiaotai_cloud_service_session *cs, xiaotai_cloud_service_access *out)
@@ -611,9 +598,7 @@ static xiaotai_err_t init_desk_mod(void)
         .voip_access = mock_voip_access,
         .voip_reject = mock_voip_reject,
         .voip_cancel = mock_voip_cancel,
-        .room_rtc_join = mock_room_rtc_join,
-        .room_rtc_mic = mock_room_rtc_mic,
-        .room_rtc_leave = mock_room_rtc_leave,
+        .rtc_send = mock_rtc_send,
     };
     static const xiaotai_live_media_ops_t mops = {
         .prepare_profile = mock_prepare,
@@ -692,13 +677,6 @@ static void seed_bound_online_state(void)
 static void voip_sig_job(void *arg)
 {
     live_voip_signal((const xiaotai_cloud_service_voip_signal *)arg);
-    xiaotai_signal_give(&s_owner_done);
-}
-
-static void wire_cmd_job(void *arg)
-{
-    const xiaotai_cloud_service_rtc_command_event *ev = (const xiaotai_cloud_service_rtc_command_event *)arg;
-    (void)xiaotai_live_feed_rtc_command(ev);
     xiaotai_signal_give(&s_owner_done);
 }
 
@@ -1274,11 +1252,10 @@ static void verify_7_page_groups_on_resolution(uint16_t width, uint16_t height,
     assert(xiaotai_run(voip_sig_job, (void *)&ans_sig) == XIAOTAI_OK);
     assert(xiaotai_signal_take(&s_owner_done, 5000U));
     owner_settle();
-    xiaotai_cloud_service_rtc_command_event cmd2000 = {
-        .generation = s_mock.last_rtc_gen, .word = 0x2000U, .size = 2U, .data = "{}"
+    const xiaotai_cloud_service_rtc_signal confirmed = {
+        .generation = s_mock.last_rtc_gen, .kind = XIAOTAI_CLOUD_SERVICE_RTC_CALL_CONFIRMED
     };
-    assert(xiaotai_run(wire_cmd_job, &cmd2000) == XIAOTAI_OK);
-    assert(xiaotai_signal_take(&s_owner_done, 5000U));
+    assert(xiaotai_event_emit(XIAOTAI_EVENT_CLOUD_SERVICE_RTC_SIGNAL, NULL, &confirmed, sizeof confirmed) == XIAOTAI_OK);
     for (unsigned wait_i = 0U; wait_i < 200U; ++wait_i) {
         xiaotai_ui_snapshot_t cs = {.version = XIAOTAI_UI_CONTRACT_VERSION, .size = sizeof(cs)};
         assert(xiaotai_ui_snapshot(&cs) == XIAOTAI_OK);

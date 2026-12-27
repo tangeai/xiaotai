@@ -192,7 +192,7 @@ static void room_join_with_lease_owner(uint64_t gen, const char *join_code, cons
     const uint64_t rtc_gen = live_alloc_rtc_gen_locked(gen);
     g_live.fg_rtc_gen = rtc_gen;
     g_live.fg_rtc_started = false;
-    g_live.room.mic_request = 1;
+    g_live.room.mic_request = ROOM_JOIN_REQUEST;
     g_live.room.exit_policy = ROOM_RELEASE_ASSIGNMENT;
     live_view_set_room_generation_locked(gen);
     live_view_set_room_elapsed_s_locked(0U);

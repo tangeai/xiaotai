@@ -173,6 +173,7 @@ int main(void)
     assert(timers[wx_timer].active);
     timers[wx_timer].active = false;
     timers[wx_timer].handler(timers[wx_timer].ctx);
+    assert(xiaotai_live_wait_workers_idle(2000U) == XIAOTAI_OK);
     assert(rejected_wechat == 1 && last_wechat == 16);
     assert(xiaotai_ui_ringing_call(live_snap_locked()->revision, 1, &unchanged, &kind) == XIAOTAI_OK);
     assert(unchanged.generation == calls[3].generation && !kind);

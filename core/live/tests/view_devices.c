@@ -80,12 +80,12 @@ void view_assert_inactive(uint64_t generation)
     assert(xiaotai_media_take(generation, XIAOTAI_FRAME_VIDEO, send_frame) == XIAOTAI_FRAME_INACTIVE);
 }
 
-bool cloud_rtc_live_is_owner_thread(void) { return false; }
-bool cloud_rtc_live_is_connected(uint64_t g) { return g == bound; }
-bool cloud_rtc_live_is_stopping(uint64_t g) { return g != bound; }
-void cloud_rtc_live_set_notify(void (*notify)(void)) { (void)notify; }
+bool __wrap_cloud_rtc_live_is_owner_thread(void) { return false; }
+bool __wrap_cloud_rtc_live_is_connected(uint64_t g) { return g == bound; }
+bool __wrap_cloud_rtc_live_is_stopping(uint64_t g) { return g != bound; }
+void __wrap_cloud_rtc_live_set_notify(void (*notify)(void)) { (void)notify; }
 
-xiaotai_err_t cloud_rtc_live_bind(uint64_t g, const xiaotai_cloud_media_bridge_options *options,
+xiaotai_err_t __wrap_cloud_rtc_live_bind(uint64_t g, const xiaotai_cloud_media_bridge_options *options,
                                   xiaotai_frame_sink_t *uplink)
 {
     assert(options->audio_stream == 10 && options->video_stream == 11);

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-/* AI chat (0x2100 protocol) and AI voice intent handoff domain for core/desk live session. */
+/* AI chat and AI voice intent handoff domain for core/desk live session. */
 #include "live_session_internal.h"
 
 #include <stdio.h>
@@ -1525,7 +1525,7 @@ void live_sess_execute_ai_handoff_target_owner(const live_ai_handoff_t *handoff)
         g_live.fg_rtc_gen = rtc_gen;
         g_live.fg_rtc_started = false;
         g_live.fg_has_access = false;
-        g_live.room.mic_request = 1U;
+        g_live.room.mic_request = ROOM_JOIN_REQUEST;
         g_live.room.timer_id = 0U;
         g_live.room.deadline_us = xiaotai_time_us() + (int64_t)timeout * 1000;
         live_view_set_room_generation_locked(gen);
@@ -1916,7 +1916,7 @@ void live_sess_flush_pending_ai_handoff_owner(void)
     live_sess_leave_operation();
 }
 
-/* ------------------------------------------- AI RTC events & 0x2100 wire */
+/* ------------------------------------------- AI RTC events & signaling */
 
 bool live_sess_ai_on_rtc_event_locked(const xiaotai_cloud_service_rtc_event *ev)
 {
@@ -2171,6 +2171,7 @@ static void handle_ai_tool_command_owner(uint64_t biz_gen, uint64_t rtc_gen, con
             bool matched_wechat = false;
             bool matched_by_name = false; /* not by an ID given as the name */
             uint16_t matched_idx = 0U;
+            xiaotai_cloud_service_peer_match first = {0};
 
             if (msg->channel != XIAOTAI_AI_WIRE_CHANNEL_WECHAT) {
                 for (uint16_t i = 0U; i < live_snap_locked()->device_count; ++i) {
@@ -2197,11 +2198,11 @@ static void handle_ai_tool_command_owner(uint64_t biz_gen, uint64_t rtc_gen, con
                 }
             }
             if (msg->channel != XIAOTAI_AI_WIRE_CHANNEL_DEVICE) {
+                const char *id = has_id ? msg->target_id : msg->target_name;
+                if (g_live.cloud_ops.match_peer) first = g_live.cloud_ops.match_peer(&g_live.first_wechat, id);
                 for (uint16_t j = 0U; j < g_live.wechat_entry_count; ++j) {
                     const live_wechat_entry_t *w = &g_live.wechats[j];
-                    const char *id = has_id ? msg->target_id : msg->target_name;
-                    const bool id_match = strcmp(w->id, id) == 0 ||
-                                          (w->legacy_first && strcmp(g_live.first_wechat.wx_user_openid, id) == 0);
+                    const bool id_match = strcmp(w->id, id) == 0 || (w->legacy_first && first.matches);
                     bool hit = id_match;
                     bool by_name = false;
                     if (has_name) {
@@ -2238,8 +2239,7 @@ static void handle_ai_tool_command_owner(uint64_t biz_gen, uint64_t rtc_gen, con
             } else if (matched_wechat) {
                 const live_wechat_entry_t *w = &g_live.wechats[matched_idx];
                 const bool can_opaque = w->has_opaque_ref && g_live.cloud_ops.voip_call_by_ref != NULL;
-                const bool can_legacy = w->legacy_first && g_live.first_wechat.wx_user_openid[0] != '\0' &&
-                                        g_live.cloud_ops.voip_call != NULL;
+                const bool can_legacy = w->legacy_first && first.routable && g_live.cloud_ops.voip_call;
                 if (!g_live.cloud_ops.voip_cancel || (!g_live.cloud_ops.voip_call && !g_live.cloud_ops.voip_call_by_ref)) {
                     err_status = "unsupported";
                     err_message = "当前不支持微信通话";
@@ -2581,7 +2581,7 @@ void live_sess_ai_on_rtc_command(const xiaotai_cloud_service_rtc_command_event *
         (void)live_sess_teardown_fg_activity_owner();
         break;
     case XIAOTAI_AI_WIRE_INVALID:
-        XIAOTAI_LOGW(LIVE_TAG, "ai invalid 0x2100 command: gen=%llu rtc_gen=%llu size=%u",
+        XIAOTAI_LOGW(LIVE_TAG, "ai invalid command: gen=%llu rtc_gen=%llu size=%u",
                      (unsigned long long)biz_gen, (unsigned long long)ev->generation, (unsigned)size);
         break;
     case XIAOTAI_AI_WIRE_METHOD:

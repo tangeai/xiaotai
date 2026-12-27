@@ -77,6 +77,22 @@ void __wrap_xiaotai_task_exit(void)
     __real_xiaotai_task_exit();
 }
 
+/* Script domain decisions like the other recognition operations. The
+ * standalone terminal replay links no cloud implementation. */
+static unsigned classifications;
+xiaotai_cloud_service_request_result xiaotai_cloud_recognition_classify(
+    xiaotai_cloud_recognition_op op, xiaotai_err_t result, const xiaotai_cloud_recognition_info *reply_info)
+{
+    assert(reply_info && reply_info->op == op && reply_info->error == result);
+    ++classifications;
+    if (op == XIAOTAI_RECOGNITION_SUBMIT) {
+        assert(result == XIAOTAI_ERR_TIMEOUT);
+        return XIAOTAI_CLOUD_SERVICE_REQUEST_UNCONFIRMED;
+    }
+    assert(op == XIAOTAI_RECOGNITION_STATUS && result == XIAOTAI_ERR_NOT_FOUND);
+    return XIAOTAI_CLOUD_SERVICE_REQUEST_NOT_FOUND;
+}
+
 xiaotai_err_t xiaotai_cloud_recognition_open(xiaotai_cloud_service_session *cs,
                                              const xiaotai_cloud_recognition_query *q,
                                              xiaotai_cloud_recognition_request **handle)
@@ -201,6 +217,7 @@ static void expect(xiaotai_cloud_recognition_op op)
 static void answer(xiaotai_cloud_recognition_info result)
 {
     info = result;
+    info.op = request.op;
     atomic_store(&reply, true);
     await_count(&finished, step);
     tick(true);
@@ -239,13 +256,13 @@ int main(void)
         tick(true);
         expect(XIAOTAI_RECOGNITION_STATUS);
         answer(
-            (xiaotai_cloud_recognition_info){.started = true, .http_status = 404, .error = XIAOTAI_ERR_NOT_FOUND});
+            (xiaotai_cloud_recognition_info){.started = true, .error = XIAOTAI_ERR_NOT_FOUND});
         assert(posts == 1);
     }
     now += 3100000;
     tick(true);
     expect(XIAOTAI_RECOGNITION_SUBMIT);
-    assert(posts == 2);
+    assert(posts == 2 && classifications == 3);
     answer((xiaotai_cloud_recognition_info){.started = true, .status_revision = 11, .result_count = 2});
     uint64_t revision = s_view.sound.results_revision;
     assert(revision && s_view.sound.count == 2 && s_view.sound.pending == 0);

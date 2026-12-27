@@ -78,7 +78,7 @@ static void voip_owner(const xiaotai_cloud_service_voip_signal *sig)
     }
     /* A peer terminal event also frees its cloud slot. Do not carry that
      * retry into the next invitation while BUSINESS remains occupied. */
-    for (unsigned i = 0; i < 2; ++i) {
+    for (unsigned i = 0; i < LIVE_REJECT_CAP; ++i) {
         live_sess_voip_rejection_t *pending = &g_sess.reject_pending[i];
         if (!pending->session) continue;
         if (pending->ref.opaque[0] != sig->online_gen ||

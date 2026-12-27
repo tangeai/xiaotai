@@ -772,6 +772,7 @@ static xiaotai_err_t key(void *self, xiaotai_rtc_conn_t c, uint8_t stream, int *
         up.on_key_request(up.ctx, c, stream);
     return XIAOTAI_OK;
 }
+static unsigned pulls;
 static xiaotai_err_t command(void *self, xiaotai_rtc_conn_t c, uint32_t word, const uint8_t *data,
                              size_t n, int *d)
 {
@@ -784,8 +785,8 @@ static xiaotai_err_t command(void *self, xiaotai_rtc_conn_t c, uint32_t word, co
         return XIAOTAI_OK;
     }
     if ((word & 0xffff) == 0x1105) {
-        assert((word >> 16) && n == 1 && *data == 1);
-        up.on_command(up.ctx, c, 0x2000, NULL, 0);
+        assert((word >> 16) == 1U + pulls % UINT16_MAX && n == 1 && *data == 1);
+        if (++pulls == 1) up.on_command(up.ctx, c, 0x2000, NULL, 0);
         return XIAOTAI_OK;
     }
     if (word == 0x2200) {
@@ -984,6 +985,7 @@ static xiaotai_err_t reject_invite(void *self, const char *body, const char *tok
     }
     return strstr(body, "offline-A") ? XIAOTAI_FAIL : XIAOTAI_OK;
 }
+static bool transport_only;
 xiaotai_rtc_backend_t xiaotai_rtc_tirtc(const xiaotai_rtc_tirtc_config_t *config)
 {
     static const xiaotai_rtc_backend_ops_t ops = {.caps = profile_caps, .start = start,
@@ -1004,7 +1006,8 @@ xiaotai_rtc_backend_t xiaotai_rtc_tirtc(const xiaotai_rtc_tirtc_config_t *config
      * an owner task. Keep its caller on the scheduler's real host clock. */
     owner_thread = cfg.wake_ctx != NULL;
     assert(cfg.wake);
-    return (xiaotai_rtc_backend_t){.ops = &ops};
+    static const xiaotai_rtc_backend_ops_t no_rejection = {0};
+    return (xiaotai_rtc_backend_t){.ops = transport_only ? &no_rejection : &ops};
 }
 static void idle(Session *s, uint64_t gen)
 {
@@ -1508,10 +1511,15 @@ static void signal_cases(Session *s, const CS(session_options) *opt, const CS(lo
         expect(40, RTC(READY));
         assert(!CS(rtc_connect)(s, 40, access.ref)); /* connect_service checks both credentials. */
         expect(40, RTC(CONNECTED));
+        pulls = 0;
         unsigned before_pull = signal_count;
         assert(!CS(rtc_send)(s, &(CS(rtc_request)){.generation = 40, .action = RTC(PULL_VIDEO)}));
         wait_count(&signal_count, before_pull + 1);
         assert(domain_event.kind == RTC(CALL_CONFIRMED) && !domain_event.room_id[0]);
+        /* Exercise the real counter in one generation through 65535 -> 1. */
+        for (unsigned i = 1; i <= UINT16_MAX + 1U; ++i)
+            assert(!CS(rtc_send)(s, &(CS(rtc_request)){.generation = 40, .action = RTC(PULL_VIDEO)}));
+        assert(pulls == UINT16_MAX + 2U); /* End generation 40 at sequence 2. */
         expected_id = NULL;
     }
     message(one, false,
@@ -1536,6 +1544,11 @@ static void signal_cases(Session *s, const CS(session_options) *opt, const CS(lo
         expect(41, RTC(READY));
         assert(!CS(rtc_connect)(s, 41, access.ref));
         expect(41, RTC(CONNECTED));
+        pulls = 0;
+        unsigned before_pull = signal_count;
+        assert(!CS(rtc_send)(s, &(CS(rtc_request)){.generation = 41, .action = RTC(PULL_VIDEO)}));
+        wait_count(&signal_count, before_pull + 1);
+        assert(pulls == 1U); /* The backend asserted a fresh sequence 1. */
         message(one, false,
                 "{\"channel\":\"wx\",\"type\":\"call_incoming\",\"payload\":{\"wx_room_id\":\"busy-room-2\","
                 "\"peer_id\":\"third\",\"token\":\"secret\"}}");
@@ -1551,7 +1564,11 @@ static void signal_cases(Session *s, const CS(session_options) *opt, const CS(lo
             "id\":\"m\"}}");
     wait_count(&wx_count, full ? 7 : 4);
     assert(!wx.attempt && !strcmp(wx.name, "Alice"));
-    assert(!CS(voip_reject)(s, wx.ref, 1));
+    /* The legacy API consumes the invitation but has no transport hook
+     * on the current adapter. Production uses reject_invitation over HTTP. */
+    transport_only = true;
+    assert(CS(voip_reject)(s, wx.ref, 1) == XIAOTAI_ERR_NOT_SUPPORTED);
+    transport_only = false;
     assert(!owner_thread);
     assert(CS(voip_access)(s, wx.ref, &access) == XIAOTAI_ERR_INVALID_STATE);
     CS(voip_contact) fallback = {.wx_user_openid = "fallback"};

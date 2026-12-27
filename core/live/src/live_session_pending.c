@@ -8,8 +8,6 @@
 
 #include "xiaotai/port/log.h"
 
-/* One HTTP request can take 15 s, and another one may hold the slot. */
-#define CALL_NOTICE_BUSY_US 20000000LL
 #define HELD_START_US 5000000LL
 
 /* ------------------------------------------- telling the platform */
@@ -47,9 +45,16 @@ static bool tell_next_notice(unsigned lane)
     live_lock_acquire();
     live_call_notice_t *const next = g_live.ai_io_stopping ? NULL : next_notice_locked(lane);
     if (!next) {
+        /* Test for arrivals and relinquish the lane under the same lock. */
+        if (lane == LIVE_NOTICE_REJECT && live_sess_has_voip_rejection_locked()) {
+            live_lock_release();
+            return true;
+        }
+        const bool wake_system = lane == LIVE_NOTICE_REJECT && g_live.sys_pending != LIVE_SYS_PENDING_NONE;
         g_live.call.notice_running[lane] = false;
         live_lock_release();
         live_sess_notify_progress();
+        if (wake_system) live_sess_post_wire_drain_if_needed();
         return false;
     }
     const live_call_notice_t notice = *next;
@@ -76,11 +81,21 @@ static bool tell_next_notice(unsigned lane)
     return true;
 }
 
+static void live_sess_send_voip_rejections_worker(void)
+{
+    bool busy = false;
+    for (unsigned i = 0; i < LIVE_REJECT_CAP; ++i)
+        if (live_sess_retry_rejection_worker(i)) busy = true;
+    /* A coalesced progress signal cannot guarantee a minimum backoff. */
+    if (busy) xiaotai_delay_ms(20U);
+}
+
 static void call_notice_thread(void *arg)
 {
     const unsigned lane = (unsigned)(uintptr_t)arg;
-    while (tell_next_notice(lane)) {
-    }
+    do {
+        if (lane == LIVE_NOTICE_REJECT) live_sess_send_voip_rejections_worker();
+    } while (tell_next_notice(lane));
     xiaotai_task_exit();
 }
 
@@ -90,8 +105,11 @@ static void call_notice_thread(void *arg)
 static void start_telling(unsigned lane)
 {
     live_lock_acquire();
-    const bool start = !g_live.ai_io_stopping && !g_live.call.notice_running[lane] &&
-                       next_notice_locked(lane) != NULL;
+    /* Reset may itself decline a ringing invitation after sealing ordinary
+     * admission. Its drain still joins this worker before releasing the session. */
+    const bool invitation = lane == LIVE_NOTICE_REJECT && live_sess_has_voip_rejection_locked();
+    const bool start = !g_live.call.notice_running[lane] &&
+                       (invitation || (!g_live.ai_io_stopping && next_notice_locked(lane)));
     if (start) g_live.call.notice_running[lane] = true;
     live_lock_release();
     if (!start) return;
@@ -113,9 +131,32 @@ static void start_telling(unsigned lane)
     live_call_notice_t *const next = next_notice_locked(lane);
     const bool expired = next && live_sess_deadline_expired(next->deadline_us);
     if (expired) remove_notice_locked(next);
+    if (lane == LIVE_NOTICE_REJECT) live_sess_expire_rejections_locked();
     live_lock_release();
     if (expired) XIAOTAI_LOGW(LIVE_TAG, "call notice expired awaiting worker: lane=%u", lane);
     live_sess_request_drain_retry();
+}
+
+void live_sess_join_reject_worker(void)
+{
+    for (;;) {
+        live_lock_acquire();
+        const bool running = g_live.call.notice_running[LIVE_NOTICE_REJECT];
+        live_lock_release();
+        if (!running) return;
+        if (!live_sess_wait_progress(xiaotai_time_us() + 1000000LL, 50U))
+            (void)xiaotai_task_wait_notify(20U); /* Signal allocation failed. */
+    }
+}
+
+/* Only task creation failure needs the drain timer or reset loop to retry. */
+bool live_sess_flush_voip_rejections(void)
+{
+    start_telling(LIVE_NOTICE_REJECT);
+    live_lock_acquire();
+    const bool busy = live_sess_has_voip_rejection_locked() || g_live.call.notice_running[LIVE_NOTICE_REJECT];
+    live_lock_release();
+    return busy;
 }
 
 void live_sess_add_call_notice(live_call_notice_lane_t lane, xiaotai_cloud_service_session *cs,
