@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 /* A deterministic UI contract source. All projection and key checks run on the owner. */
-#include "xiaotai/companion_ui.h"
+#include "companion_ui_internal.h"
 #include "xiaotai/framework.h"
 #include "xiaotai/live_assembly.h"
 #include "xiaotai/port/os.h"
@@ -26,6 +26,49 @@ xiaotai_err_t xiaotai_ui_post(const xiaotai_ui_request_t *req)
 {
     ++posts;
     last = *req;
+    return XIAOTAI_OK;
+}
+
+static xiaotai_ui_ota_snapshot_t ota;
+static xiaotai_timer_fn_t poll_tick;
+
+xiaotai_err_t fixture_timer(uint32_t delay, xiaotai_timer_fn_t fn, void *ctx, uint32_t *id)
+{
+    assert(delay && !ctx);
+    *id = 1;
+    poll_tick = fn;
+    return XIAOTAI_OK;
+}
+
+xiaotai_err_t fixture_ota(xiaotai_ui_ota_snapshot_t *out)
+{
+    assert(out->version == XIAOTAI_UI_OTA_SNAPSHOT_VERSION && out->size == sizeof(*out));
+    if (!ota.generation) return XIAOTAI_ERR_NOT_SUPPORTED;
+    *out = ota;
+    return XIAOTAI_OK;
+}
+
+xiaotai_err_t fixture_member(uint64_t rev, uint16_t i, xiaotai_ui_room_member_t *out)
+{
+    assert(rev == snap.revision && i < snap.room_members);
+    *out = (xiaotai_ui_room_member_t){0};
+    snprintf(out->name, sizeof out->name, "member-%u", (unsigned)i);
+    return XIAOTAI_OK;
+}
+
+static uint8_t peer_dir;
+xiaotai_err_t fixture_device(uint64_t book, uint16_t i, xiaotai_ui_contact_t *out)
+{
+    assert(book == snap.contacts_generation && i < snap.device_count);
+    *out = (xiaotai_ui_contact_t){.name = "客厅", .video_dir = peer_dir};
+    return XIAOTAI_OK;
+}
+
+xiaotai_err_t fixture_wechat(uint64_t rev, uint16_t i, xiaotai_ui_wechat_contact_t *out)
+{
+    assert(rev == snap.wechat_contacts_revision && i < snap.wechat_count);
+    *out = (xiaotai_ui_wechat_contact_t){.name = "妈妈", .video_capable = 1,
+        .reserved = {[XIAOTAI_UI_WECHAT_VIDEO_DIR_INDEX] = peer_dir}};
     return XIAOTAI_OK;
 }
 
@@ -147,6 +190,11 @@ static void verify(void *arg)
     main_key(1, XIAOTAI_UI_ANSWER);
     main_key(2, XIAOTAI_UI_REJECT);
     gesture(XIAOTAI_LIVE_KEY_CALL_PRESSED, XIAOTAI_LIVE_KEY_CALL_RELEASED, 2, 50, XIAOTAI_UI_REJECT);
+    snap.call.video = true;
+    snap.call.video_dir = XIAOTAI_UI_CALL_VIDEO_SENDONLY;
+    sync_page();
+    CHECK(strstr(payload, "接听后对方可见画面"));
+    snap.call.video_dir = XIAOTAI_UI_CALL_VIDEO_RECVONLY;
     snap.call.state = XIAOTAI_UI_CALL_TALKING;
     main_key(1, XIAOTAI_UI_HANGUP);
     snap.actions = BIT(XIAOTAI_UI_CALL_VIDEO_ROTATE) | BIT(XIAOTAI_UI_CALL_CAMERA_TOGGLE);
@@ -158,6 +206,7 @@ static void verify(void *arg)
     sync_page();
     CHECK(!action("companion.call.rotate"));
     snap.call_is_wechat = false;
+    snap.call.video_dir = XIAOTAI_UI_CALL_VIDEO_SENDONLY;
     snap.call_video_dir = XIAOTAI_UI_CALL_VIDEO_SENDONLY;
     snap.call.video = true;
     sync_page();
@@ -170,9 +219,22 @@ static void verify(void *arg)
     CHECK(!(page.flags & XIAOTAI_VIEW_VIDEO) && !action("companion.call.rotate"));
     const xiaotai_view_action_t *camera = action("companion.call.cam_toggle");
     CHECK(camera && !strcmp(camera->label, "摄像头已关"));
+    snap.call.video_dir = XIAOTAI_UI_CALL_VIDEO_RECVONLY;
     snap.call_video_dir = XIAOTAI_UI_CALL_VIDEO_RECVONLY;
     sync_page();
     CHECK(!strcmp(payload, "单向视频（仅看对方画面）") && (page.flags & XIAOTAI_VIEW_VIDEO));
+    CHECK(!action("companion.call.cam_toggle"));
+    snap.call.video_dir = XIAOTAI_UI_CALL_VIDEO_SENDRECV;
+    sync_page();
+    CHECK(strstr(page.title, "双向视频") && action("companion.call.cam_toggle"));
+    snap.actions = 0;
+    sync_page();
+    CHECK(!action("companion.call.cam_toggle") && strstr(page.title, "摄像头已关"));
+    snap.call.video_dir = 255;
+    snap.call_video_dir = XIAOTAI_UI_CALL_VIDEO_NONE;
+    snap.call_camera_off = false;
+    sync_page();
+    CHECK(!strcmp(page.title, "视频方向待确认") && !(page.flags & XIAOTAI_VIEW_VIDEO));
     const unsigned before_end = toasts;
     snap.call.state = XIAOTAI_UI_CALL_IDLE;
     snap.call.end_reason = XIAOTAI_UI_PEER_REJECT;
@@ -189,7 +251,253 @@ static void verify(void *arg)
     assert(xiaotai_companion_ui_navigate(XIAOTAI_COMPANION_PAGE_CONTACTS) == XIAOTAI_OK);
     sync_page();
     CHECK(posts == 1 && last.action == XIAOTAI_UI_CONTACTS_REFRESH);
+    assert(!xiaotai_companion_ui_navigate(XIAOTAI_COMPANION_PAGE_ROOM_MENU));
+    CHECK(page.item_count == 2 && !strcmp(page.items[0].label, "无密码创建") &&
+          !strcmp(page.items[1].label, "有密码创建") && action("companion.nav.room_invite") &&
+          !strcmp(action("companion.nav.room_invite")->label, "加入房间"));
     xiaotai_signal_give(&done);
+}
+
+static void fence(void *arg)
+{
+    (void)arg;
+    sync_page();
+    xiaotai_signal_give(&done);
+}
+
+static void operate(const char *intent, int value)
+{
+    if (intent) assert(!xiaotai_intent_post(intent, &(xiaotai_args_t){.value = value}));
+    assert(!xiaotai_run(fence, NULL));
+    assert(xiaotai_signal_take(&done, 5000));
+}
+
+static void verify_detail(bool wechat, uint8_t dir, bool audio, bool video, const char *label)
+{
+    const uint8_t voice = wechat ? XIAOTAI_UI_WECHAT_AUDIO_DIAL : XIAOTAI_UI_DIAL;
+    const uint8_t camera = wechat ? XIAOTAI_UI_WECHAT_VIDEO_DIAL : XIAOTAI_UI_VIDEO_DIAL;
+    peer_dir = dir;
+    snap.wechat_count = wechat;
+    snap.device_count = !wechat;
+    ++snap.contacts_generation;
+    ++snap.wechat_contacts_revision;
+    snap.actions = (audio ? BIT(voice) : 0) | (video ? BIT(camera) : 0);
+    operate("companion.nav.home", 0);
+    posts = 0;
+    operate("companion.call.quick", action("companion.call.quick")->value);
+    assert(!posts && !strcmp(page.id, "contact.detail"));
+    assert(page.item_count == (audio && label ? 2U : 1U));
+    if (!audio && !label) {
+        assert(!page.items[0].intent && (page.items[0].state & XIAOTAI_STATE_DISABLED));
+        assert(strstr(page.items[0].label, "不可呼叫"));
+        return;
+    }
+    if (audio) assert(!strcmp(page.items[0].label, "语音通话"));
+    int ticket = page.items[0].value;
+    if (label) assert(!strcmp(page.items[page.item_count - 1].label, label));
+    if (!audio) operate("companion.detail.audio", ticket);
+    if (!label) operate("companion.detail.video", ticket);
+    assert(!posts);
+    operate(label ? "companion.detail.video" : "companion.detail.audio", ticket);
+    assert(posts == 1 && last.action == (label ? camera : voice) && !last.value &&
+           last.generation == snap.contacts_generation);
+}
+
+static void verify_physical_call(void *arg)
+{
+    (void)arg;
+    snap.device_count = 1;
+    snap.wechat_count = 2;
+    ++snap.contacts_generation;
+    ++snap.wechat_contacts_revision;
+    peer_dir = XIAOTAI_UI_CALL_VIDEO_RECVONLY;
+    snap.actions = BIT(XIAOTAI_UI_WECHAT_VIDEO_DIAL) | BIT(XIAOTAI_UI_WECHAT_AUDIO_DIAL);
+    sync_page();
+    gesture(XIAOTAI_LIVE_KEY_CALL_PRESSED, XIAOTAI_LIVE_KEY_CALL_RELEASED, 1, 50, XIAOTAI_UI_WECHAT_VIDEO_DIAL);
+    CHECK(!last.value && last.generation == snap.contacts_generation);
+    ++snap.contacts_generation;
+    ++snap.wechat_contacts_revision;
+    peer_dir = XIAOTAI_UI_CALL_VIDEO_NONE;
+    sync_page();
+    gesture(XIAOTAI_LIVE_KEY_CALL_PRESSED, XIAOTAI_LIVE_KEY_CALL_RELEASED, 1, 50, XIAOTAI_UI_WECHAT_AUDIO_DIAL);
+    CHECK(!last.value && last.generation == snap.contacts_generation);
+    snap.wechat_count = 0;
+    ++snap.contacts_generation;
+    snap.actions = BIT(XIAOTAI_UI_DIAL);
+    sync_page();
+    gesture(XIAOTAI_LIVE_KEY_CALL_PRESSED, XIAOTAI_LIVE_KEY_CALL_RELEASED, 1, 50, 0);
+    CHECK(!strcmp(page.id, "guide.wechat"));
+    xiaotai_signal_give(&done);
+}
+
+static void verify_modes(void)
+{
+    for (int wx = 0; wx <= 1; ++wx) {
+        verify_detail(wx, 255, false, true, NULL);
+        verify_detail(wx, XIAOTAI_UI_CALL_VIDEO_NONE, true, true, NULL);
+        verify_detail(wx, XIAOTAI_UI_CALL_VIDEO_SENDRECV, true, false, NULL);
+        verify_detail(wx, XIAOTAI_UI_CALL_VIDEO_RECVONLY, false, true, "单向视频（仅看对方画面）");
+        verify_detail(wx, XIAOTAI_UI_CALL_VIDEO_SENDONLY, true, true, "单向视频（对方可见画面）");
+        verify_detail(wx, XIAOTAI_UI_CALL_VIDEO_SENDRECV, true, true, "双向视频");
+    }
+}
+
+static void verify_camera_denied(void)
+{
+    snap.call = (xiaotai_ui_call_t){.state = XIAOTAI_UI_CALL_TALKING, .generation = 88,
+        .video = 1, .video_dir = XIAOTAI_UI_CALL_VIDEO_RECVONLY};
+    snap.call_video_dir = XIAOTAI_UI_CALL_VIDEO_RECVONLY;
+    snap.actions = BIT(XIAOTAI_UI_CALL_CAMERA_TOGGLE);
+    operate(NULL, 0);
+    const int ticket = action("companion.call.hangup")->value;
+    assert(ticket > 0);
+    posts = 0;
+    operate("companion.call.cam_toggle", ticket);
+    CHECK(!posts);
+    snap.call.video_dir = snap.call_video_dir = XIAOTAI_UI_CALL_VIDEO_SENDONLY;
+    snap.actions = 0;
+    operate(NULL, 0);
+    operate("companion.call.cam_toggle", ticket);
+    CHECK(!posts);
+    snap.actions = BIT(XIAOTAI_UI_CALL_CAMERA_TOGGLE);
+    operate(NULL, 0);
+    operate("companion.call.cam_toggle", ticket);
+    CHECK(posts == 1 && last.action == XIAOTAI_UI_CALL_CAMERA_TOGGLE && last.generation == 88);
+    snap.call = (xiaotai_ui_call_t){0};
+    snap.call_video_dir = 0;
+    operate(NULL, 0);
+}
+
+static void enter_text(const char *intent, const char *text)
+{
+    xiaotai_args_t args = {0};
+    snprintf(args.text, sizeof args.text, "%s", text);
+    assert(!xiaotai_intent_post(intent, &args));
+    operate(NULL, 0);
+}
+
+static void verify_room_inputs(void)
+{
+    const char *submit = "companion.room.invite_submit";
+    const char *key = "companion.room.key";
+    operate("companion.room.create_prot", 0);
+    posts = 0;
+    static const char *const invalid[] = {"", "0", "01", "012", "012x"};
+    for (size_t i = 0; i < sizeof invalid / sizeof *invalid; ++i) {
+        enter_text("companion.room.invite_pass", invalid[i]);
+        unsigned before = toasts;
+        operate(submit, 0);
+        CHECK(!posts && toasts == before + 1 && strstr(toast, "密码"));
+    }
+    enter_text("companion.room.invite_pass", "0124");
+    operate(key, 32 + 10);
+    operate(key, 32 + 3);
+    operate(submit, 0);
+    CHECK(posts == 1 && last.action == XIAOTAI_UI_ROOM_CREATE_PROTECTED && !last.invite.code[0] &&
+          !strcmp(last.invite.password, "0123"));
+    operate("companion.nav.room_invite", 0);
+    posts = 0;
+    enter_text("companion.room.invite_code", "12345x");
+    unsigned before = toasts;
+    operate(submit, 0);
+    CHECK(!posts && toasts == before + 1 && strstr(toast, "房号"));
+    enter_text("companion.room.invite_code", "001234");
+    operate(key, 12);
+    CHECK(!strcmp(page.id, "room.password"));
+    operate(key, 12);
+    CHECK(!posts);
+    operate(key, 16 + 1);
+    operate(submit, 0);
+    CHECK(!posts);
+    operate(key, 16 + 10);
+    operate(key, 16 + 12);
+    CHECK(posts == 1 && last.action == XIAOTAI_UI_ROOM_JOIN_INVITE &&
+          !strcmp(last.invite.code, "001234") && !last.invite.password[0]);
+    const char *exits[] = {"companion.nav.back", "companion.nav.settings", "companion.nav.contacts"};
+    for (size_t i = 0; i < sizeof exits / sizeof *exits; ++i) {
+        operate("companion.nav.room_invite", 0);
+        enter_text("companion.room.invite_code", "000123");
+        operate(submit, 0);
+        enter_text("companion.room.invite_pass", "0123");
+        operate(exits[i], 0);
+        const companion_ui_state_t *st = companion_ui_state();
+        CHECK(!st->invite_code[0] && !st->invite_password[0] && st->room_input == ROOM_NUMBER);
+    }
+}
+
+static void verify_members(void)
+{
+    snap.room.state = XIAOTAI_UI_SESSION_ACTIVE;
+    snap.room_members = 7;
+    operate(NULL, 0);
+    CHECK(strstr(page.title, "1/3") && (action("companion.room.prev")->state & XIAOTAI_STATE_DISABLED));
+    operate("companion.room.page_next", 0);
+    CHECK(!strcmp(page.items[0].label, "member-3"));
+    operate("companion.room.prev", 0);
+    CHECK(!strcmp(page.items[0].label, "member-0"));
+    operate("companion.room.page_next", 0);
+    operate("companion.room.page_next", 0);
+    CHECK(page.item_count == 1 && !strcmp(page.items[0].label, "member-6"));
+    snap.room_members = 4;
+    operate(NULL, 0);
+    CHECK(strstr(page.title, "1/2") && !strcmp(page.items[0].label, "member-0"));
+    snap.room.state = XIAOTAI_UI_SESSION_IDLE;
+    operate("companion.nav.home", 0);
+}
+
+static xiaotai_err_t present(uint16_t x, uint16_t y, uint16_t w, uint16_t h, const uint16_t *data)
+{
+    (void)x; (void)y; (void)w; (void)h; (void)data;
+    return XIAOTAI_OK;
+}
+
+static void poll_about(void *arg)
+{
+    (void)arg;
+    const uint64_t hot = snap.revision;
+    ota.stage = XIAOTAI_UI_OTA_DOWNLOADING;
+    ota.progress_percent = 47;
+    ota.actions = BIT(XIAOTAI_UI_OTA_CANCEL);
+    ++ota.generation;
+    ++ota.revision;
+    assert(poll_tick);
+    poll_tick(NULL);
+    CHECK(snap.revision == hot && strstr(payload, "47%"));
+    CHECK(action("companion.ota.submit") && !strcmp(action("companion.ota.submit")->label, "取消下载"));
+    assert(!xiaotai_companion_ui_navigate(XIAOTAI_COMPANION_PAGE_MENU));
+    CHECK(!strcmp(page.id, "menu"));
+    xiaotai_signal_give(&done);
+}
+
+static void attach_capture(void *arg)
+{
+    (void)arg;
+    xiaotai_view_set_sink(capture, NULL);
+    xiaotai_signal_give(&done);
+}
+
+static void verify_about(void)
+{
+    ota = (xiaotai_ui_ota_snapshot_t){.revision = 1, .generation = UINT64_C(1) << 35,
+        .stage = XIAOTAI_UI_OTA_AVAILABLE, .actions = BIT(XIAOTAI_UI_OTA_CONFIRM_INSTALL),
+        .current_version = "3.0", .candidate_version = "3.1"};
+    operate("companion.nav.menu", 0);
+    operate("companion.nav.about", 0);
+    assert(!strcmp(page.id, "about") && strstr(payload, "3.1"));
+    const char *submit = "companion.ota.submit";
+    int old = action(submit)->value;
+    posts = 0;
+    ++ota.generation;
+    ++ota.revision;
+    operate(submit, old);
+    CHECK(!posts && action(submit)->value != old);
+    operate(submit, old);
+    operate(submit, 0);
+    CHECK(!posts);
+    operate(submit, action(submit)->value);
+    CHECK(posts == 1 && last.generation == ota.generation && last.action == XIAOTAI_UI_OTA_CONFIRM_INSTALL);
+    assert(!xiaotai_run(poll_about, NULL));
+    assert(xiaotai_signal_take(&done, 5000));
 }
 
 int main(void)
@@ -203,7 +511,23 @@ int main(void)
     }) == XIAOTAI_OK);
     assert(xiaotai_run(verify, NULL) == XIAOTAI_OK);
     assert(xiaotai_signal_take(&done, 5000));
+    verify_camera_denied();
+    verify_room_inputs();
+    verify_members();
+    verify_modes();
+    assert(!xiaotai_run(verify_physical_call, NULL));
+    assert(xiaotai_signal_take(&done, 5000));
     xiaotai_framework_reset();
+    xiaotai_companion_ui_reset();
+    assert(!xiaotai_companion_ui_install(&(xiaotai_live_display_t){
+        .width = 320, .height = 240, .strip_rows = 6, .present = present}, NULL));
+    assert(!xiaotai_companion_ui_app(&app));
+    assert(!xiaotai_framework_start(&(xiaotai_framework_config_t){.applications = apps, .application_count = 1}));
+    assert(!xiaotai_run(attach_capture, NULL));
+    assert(xiaotai_signal_take(&done, 5000));
+    verify_about();
+    xiaotai_framework_reset();
+    xiaotai_companion_ui_uninstall();
     xiaotai_signal_deinit(&done);
     return errors != 0;
 }

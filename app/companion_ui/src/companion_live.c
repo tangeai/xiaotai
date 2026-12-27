@@ -165,9 +165,7 @@ void companion_live_sync(const xiaotai_ui_snapshot_t *s)
     const bool view = s->call.state == XIAOTAI_UI_CALL_IDLE && s->view_video &&
                       s->view.state == XIAOTAI_UI_SESSION_ACTIVE;
     const bool call = s->call.state == XIAOTAI_UI_CALL_TALKING && !s->call.ringing &&
-                      (s->call_video_dir == XIAOTAI_UI_CALL_VIDEO_RECVONLY ||
-                       s->call_video_dir == XIAOTAI_UI_CALL_VIDEO_SENDRECV ||
-                       (s->call_video_dir == XIAOTAI_UI_CALL_VIDEO_NONE && s->call.video));
+                      companion_downlink(s);
     const uint64_t session = view ? s->view.generation : s->call.generation;
     if ((!view && !call) || !session || s->binding.state != XIAOTAI_UI_BOUND ||
         s->provisioning != XIAOTAI_UI_SETUP_OFF) {
@@ -232,7 +230,11 @@ static void tick(void *ctx)
     if (err != XIAOTAI_OK) XIAOTAI_LOGW(COMPANION_TAG, "input timer failed: err=%d", (int)err);
     if (!live.foreground) return;
     xiaotai_ui_snapshot_t s = {.version = XIAOTAI_UI_CONTRACT_VERSION, .size = sizeof(s)};
-    if (xiaotai_ui_snapshot(&s) == XIAOTAI_OK && s.revision != live.revision)
+    const companion_ui_state_t *ui = companion_ui_state();
+    xiaotai_ui_ota_snapshot_t ota;
+    const bool ota_changed = ui->active_page == XIAOTAI_COMPANION_PAGE_MENU && ui->menu == MENU_ABOUT &&
+                             companion_ota_read(&ota) && ota.revision != ui->ota_revision;
+    if (ota_changed || (xiaotai_ui_snapshot(&s) == XIAOTAI_OK && s.revision != live.revision))
         (void)xiaotai_companion_ui_sync();
     if (!live.display.poll) return;
     for (unsigned i = 0; i < SAMPLES; ++i) {

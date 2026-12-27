@@ -8,6 +8,8 @@
 #include <stdint.h>
 
 #include "companion_actions.h"
+#include "companion_modes.h"
+#include "companion_ota.h"
 #include "xiaotai/companion_ui.h"
 #include "xiaotai/framework.h"
 #include "xiaotai/key_gesture.h"
@@ -49,6 +51,11 @@ static inline int32_t companion_dial_value(uint32_t serial, uint32_t row)
 #define COMP_INTENT_AI_START            "companion.ai.start"
 #define COMP_INTENT_AI_INTERRUPT        "companion.ai.interrupt"
 #define COMP_INTENT_AI_STOP             "companion.ai.stop"
+#define COMP_INTENT_ABOUT "companion.nav.about"
+#define COMP_INTENT_UPGRADE "companion.ota.submit"
+#define COMP_INTENT_FACES "companion.nav.faces"
+#define COMP_INTENT_PREVIEW "companion.face.preview"
+#define COMP_INTENT_APPLY "companion.face.apply"
 #define COMP_INTENT_NAV_HOME            "companion.nav.home"
 #define COMP_INTENT_NAV_MENU            "companion.nav.menu"
 #define COMP_INTENT_NAV_CONTACTS        "companion.nav.contacts"
@@ -62,7 +69,6 @@ static inline int32_t companion_dial_value(uint32_t serial, uint32_t row)
 #define COMP_INTENT_CALL_WECHAT         "companion.call.wechat"
 #define COMP_INTENT_CALL_DEVICE         "companion.call.device"
 #define COMP_INTENT_CALL_REDIAL         "companion.call.redial"
-#define COMP_INTENT_CALL_MODE_TOGGLE    "companion.call.mode_toggle"
 #define COMP_INTENT_CALL_WECHAT_GUIDE   "companion.call.wx_guide"
 #define COMP_INTENT_CALL_ANSWER         "companion.call.answer"
 #define COMP_INTENT_CALL_REJECT         "companion.call.reject"
@@ -78,6 +84,8 @@ static inline int32_t companion_dial_value(uint32_t serial, uint32_t row)
 #define COMP_INTENT_ROOM_INVITE_PASS    "companion.room.invite_pass"
 #define COMP_INTENT_ROOM_INVITE_SUBMIT  "companion.room.invite_submit"
 #define COMP_INTENT_ROOM_PTT            "companion.room.ptt"
+#define COMP_INTENT_ROOM_PREV "companion.room.prev"
+#define COMP_INTENT_ROOM_KEY "companion.room.key"
 #define COMP_INTENT_ROOM_PAGE_NEXT      "companion.room.page_next"
 #define COMP_INTENT_ROOM_DISCONNECT     "companion.room.disconnect"
 #define COMP_INTENT_ROOM_LEAVE_ASK      "companion.room.leave_ask"
@@ -128,17 +136,24 @@ typedef struct {
     /* Owner-only transient UI navigation state (never authoritative business state). */
     xiaotai_companion_ui_page_t user_page;
     companion_overlay_kind_t overlay;
-    bool dial_video_mode;
+    bool detail_wechat;
+    uint16_t detail_index;
     uint32_t dial_serial;
-    uint8_t detail_video;
+    uint8_t detail_dir;
+    uint64_t detail_book, detail_revision;
     uint32_t quick_ticket;
     uint64_t quick_book_gen, quick_revision;
     uint64_t notified_call_gen;
     uint32_t call_ticket;
     uint64_t projected_call_gen;
+    enum { MENU_ROOT, MENU_ABOUT, MENU_FACES, MENU_PREVIEW } menu;
+    uint8_t face, ota_action;
+    uint32_t ota_ticket;
+    uint64_t ota_generation, ota_revision;
     bool bind_show_qr;
     uint16_t room_page_offset;
     uint64_t room_page_gen;
+    enum { ROOM_NUMBER, ROOM_SECRET, ROOM_NEW_SECRET } room_input;
     char invite_code[XIAOTAI_UI_ROOM_CODE_DIGITS + 1U];
     char invite_password[XIAOTAI_UI_ROOM_PASSWORD_DIGITS + 1U];
 
@@ -233,3 +248,5 @@ bool companion_video_available(void);
 void companion_live_start(void);
 void companion_live_foreground(bool active);
 void companion_live_sync(const xiaotai_ui_snapshot_t *snap);
+
+void companion_project_extra(companion_ui_state_t *st);

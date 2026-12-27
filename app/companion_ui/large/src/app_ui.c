@@ -9,6 +9,9 @@
 #include "panel_state.h"
 #include "panel_private.h"
 #include "directory.h"
+#include "call_icons.h"
+#include "companion_modes.h"
+#include "companion_ota.h"
 #include "render_context.h"
 #include "companion_actions.h"
 #include "companion_ui.h"
@@ -69,6 +72,12 @@ typedef struct {
     uint64_t shown_contact_epoch, shown_book;
     size_t shown_ap_count;
     Page page, return_page;
+    unsigned preview_index;
+    int preview_variant;
+    uint64_t ota_generation, ota_revision;
+    uint8_t ota_action;
+    bool room_password_step;
+    lv_obj_t *room_open;
     bool manual_ssid, room_create, room_switch, ptt;
     bool contacts_dirty, aps_dirty, room_dirty;
     uint64_t last_snapshot, ptt_generation, ptt_retry_at, notice_until;
@@ -77,6 +86,7 @@ typedef struct {
     AppUiSession call_session;
     XtActionScope call_scope,ring_shown[APP_UI_INCOMING_MAX];
     unsigned ring_count;
+    uint8_t ring_dir[APP_UI_INCOMING_MAX];
     uint64_t room_action_generation;
     char room_action_code[7];
     bool room_context_bound;
@@ -326,23 +336,6 @@ static void ai_vision_cb(lv_event_t *e)
     if(u.app.session!=APP_UI_AI || !u.app.connected)return;
     report(panel_ai_camera(&u.app.action_scope,!u.app.ai_vision_enabled));
 }
-static void draw_segment(lv_layer_t *ctx, lv_draw_line_dsc_t *line, lv_point_t a, lv_point_t b)
-{
-    line->p1 = (lv_point_precise_t){a.x, a.y};
-    line->p2 = (lv_point_precise_t){b.x, b.y};
-    lv_draw_line(ctx, line);
-}
-
-static void draw_arc(lv_layer_t *ctx, lv_draw_arc_dsc_t *arc, lv_point_t center,
-                     unsigned radius, unsigned start, unsigned end)
-{
-    arc->center = center;
-    arc->radius = radius;
-    arc->start_angle = start;
-    arc->end_angle = end;
-    lv_draw_arc(ctx, arc);
-}
-
 static void icon_draw(lv_event_t *event)
 {
     int kind=(int)(intptr_t)lv_event_get_user_data(event);lv_obj_t *obj=lv_event_get_target(event);
@@ -366,16 +359,7 @@ static void icon_draw(lv_event_t *event)
         lv_area_t d={c.x-2,c.y-2,c.x+2,c.y+2};lv_draw_rect(ctx,&dot,&d);
         if(!u.net.has_ip){lv_point_t a={r.x1+13,r.y1+14},b={r.x1+43,r.y1+44};line.color=color(MUTED);line.width=2;draw_segment(ctx,&line,a,b);}
     }else if(kind==2){
-        lv_draw_rect_dsc_t disc;lv_draw_rect_dsc_init(&disc);disc.bg_opa=LV_OPA_COVER;
-        disc.bg_color=color(0xF4FFF8);disc.radius=LV_RADIUS_CIRCLE;
-        lv_area_t circle={r.x1+17,r.y1+17,r.x1+67,r.y1+67};lv_draw_rect(ctx,&disc,&circle);
-        /* Telephone handset inside the existing green shortcut. */
-        line.color=color(0x168D50);line.width=5;
-        static const lv_point_t handset[]={{29,27},{26,33},{29,43},{41,55},{51,58},{57,54},{52,46},{46,48},{36,38},{38,32},{32,26},{29,27}};
-        for(unsigned i=1;i<sizeof(handset)/sizeof(handset[0]);i++){
-            lv_point_t a={r.x1+handset[i-1].x,r.y1+handset[i-1].y},b={r.x1+handset[i].x,r.y1+handset[i].y};
-            draw_segment(ctx,&line,a,b);
-        }
+        draw_handset(ctx,r,line);
     }else if(kind==3){
         lv_draw_rect_dsc_t dot;lv_draw_rect_dsc_init(&dot);dot.bg_opa=LV_OPA_COVER;dot.bg_color=color(ACCENT);dot.radius=LV_RADIUS_CIRCLE;
         for(int i=0;i<3;i++){lv_area_t d={r.x1+20+i*14,r.y1+34,r.x1+25+i*14,r.y1+39};lv_draw_rect(ctx,&dot,&d);}
@@ -391,7 +375,7 @@ static void icon_draw(lv_event_t *event)
 }
 static lv_obj_t *icon_button(lv_obj_t *parent,int kind,int x,int y,int w,int h,uint32_t bg,lv_event_cb_t cb,intptr_t value)
 {
-    lv_obj_t *o=lv_btn_create(parent);geometry(o,x,y,w,h);style_box(o,bg,kind==2?24:18);
+    lv_obj_t *o=lv_btn_create(parent);geometry(o,x,y,w,h);style_box(o,bg,kind==2?LV_RADIUS_CIRCLE:18);
     if(bg==BG){lv_obj_set_style_bg_opa(o,LV_OPA_TRANSP,0);lv_obj_set_style_border_width(o,0,0);}
     lv_obj_set_style_bg_color(o,color(0x155371),LV_STATE_PRESSED);
     lv_obj_clear_flag(o,LV_OBJ_FLAG_GESTURE_BUBBLE);lv_obj_add_event_cb(o,input_guard,LV_EVENT_ALL,NULL);
@@ -521,15 +505,16 @@ static void home_contacts_cb(lv_event_t *e)
 static void quick_wechat_cb(lv_event_t *e)
 {
     (void)e;
-    int result=panel_quick_wechat(u.app.contact_owner_epoch);
-    if(result==-ENOENT){
-        u.shown_contact_epoch=u.app.contact_owner_epoch;
+    u.shown_contact_epoch=u.app.contact_owner_epoch;
+    u.shown_book=u.app.live.contacts_generation;
+    if(u.app.contacts_loading){notify("正在同步联系人…");return;}
+    if(!u.app.contact_count){
         u.contacts_dirty=false;
         render(WECHAT_GUIDE);
-        return;
-    }
-    notify(!result?"呼叫请求已提交":result==-ENODATA?"正在同步微信联系人，请稍后重试":
-           result==-EBUSY?"设备忙，请稍后重试":"操作未受理，请检查连接状态");
+    }else if(u.app.contact_count==1){
+        u.selected=u.contacts[0];
+        render(CONTACT);
+    }else home_contacts_cb(e);
 }
 static void resume_wechat_guide(void)
 {
@@ -648,7 +633,7 @@ static void render_menu(void)
     button(u.screen,"AI 聊天",38,108,310,132,BUTTON,menu_ai_cb,0);
     button(u.screen,"通讯录",372,108,310,132,BUTTON,home_contacts_cb,0);
     button(u.screen,"多人对讲",38,262,310,132,BUTTON,navigate_cb,ROOM);
-    button(u.screen,"表情包",372,262,310,132,BUTTON,navigate_cb,EXPRESSIONS);
+    if(u.app.settings.supported_mask & (1U<<XIAOTAI_UI_SETTING_HOME_EMOTION))button(u.screen,"表情包",372,262,310,132,BUTTON,navigate_cb,EXPRESSIONS);
     button(u.screen,"设备设置",38,416,310,132,BUTTON,navigate_cb,SETTINGS);
     button(u.screen,"运行状态",372,416,310,132,BUTTON,navigate_cb,STATUS);
     button(u.screen,"声音监测",38,570,310,132,BUTTON,navigate_cb,SOUND_MONITOR);
@@ -657,13 +642,12 @@ static void render_menu(void)
 static void refresh_expression_selection(void)
 {
     if(!u.expression_title || !u.body)return;
-    const char *key=u.app.expression_key[0]?u.app.expression_key:"neutral";
-    int variant=u.app.expression_variant;
+    const char *key=ui_expression_key_at(u.preview_index);
+    int variant=u.preview_variant;
     if(!strcmp(u.expression_shown_key,key) && u.expression_shown_variant==variant)return;
     copy_text(u.expression_shown_key,sizeof(u.expression_shown_key),key);u.expression_shown_variant=variant;
-    unsigned selected=0;
-    for(unsigned i=0;i<ui_expression_count();i++)if(!strcmp(ui_expression_key_at(i),key)){selected=i;break;}
-    const char *shown_key=ui_expression_key_at(selected);
+    unsigned selected=u.preview_index;
+    const char *shown_key=key;
     unsigned shape=ui_expression_variant_count(shown_key)>1 && variant?1u:0u;
     char title[128];snprintf(title,sizeof(title),"%s · %c",ui_expression_name_at(selected),'A'+(int)shape);
     text_if_changed(u.expression_title,title);
@@ -678,27 +662,34 @@ static void refresh_expression_selection(void)
 static void select_expression_cb(lv_event_t *event)
 {
     unsigned n=(unsigned)(uintptr_t)lv_event_get_user_data(event);
-    const char *key=ui_expression_key_at(n);if(!key)return;
-    if(!report(panel_expression(key,0))){
-        copy_text(u.app.expression_key,sizeof(u.app.expression_key),key);u.app.expression_variant=0;
-        refresh_expression_selection();u.notice_until=0;visible(u.toast,false);
-    }
+    if(n>=ui_expression_count())return;
+    u.preview_index=n;
+    u.preview_variant=0;
+    refresh_expression_selection();
 }
 static void expression_variant_cb(lv_event_t *event)
 {
-    (void)event;if(ui_expression_variant_count(u.app.expression_key)<=1)return;
-    int variant=u.app.expression_variant?0:1;
-    if(!report(panel_expression(u.app.expression_key,variant))){
-        u.app.expression_variant=variant;
-        refresh_expression_selection();u.notice_until=0;visible(u.toast,false);
-    }
+    (void)event;
+    if(ui_expression_variant_count(ui_expression_key_at(u.preview_index))<=1)return;
+    u.preview_variant=!u.preview_variant;
+    refresh_expression_selection();
+}
+static void apply_expression_cb(lv_event_t *event)
+{
+    (void)event;
+    if(!(u.app.settings.supported_mask & (1U<<XIAOTAI_UI_SETTING_HOME_EMOTION)))return;
+    if(!report(panel_expression(ui_expression_key_at(u.preview_index),u.preview_variant)))render(HOME);
 }
 static void render_expressions(void)
 {
+    u.preview_index=0;
+    for(unsigned i=0;i<ui_expression_count();++i)
+        if(!strcmp(ui_expression_key_at(i),u.app.expression_key))u.preview_index=i;
+    u.preview_variant=u.app.expression_variant;
     header("表情包",true);
     u.expression=ui_expression_create(u.screen,220,110,280,138);
     u.expression_title=label(u.screen,"",24,244,672,38,&ui_font_24,ACCENT);centered(u.expression_title);
-    button(u.screen,"返回表情首页",32,290,316,56,BUTTON,navigate_cb,HOME);
+    button(u.screen,"应用到首页",32,290,316,56,BUTTON,apply_expression_cb,0);
     u.expression_variant_button=button(u.screen,"切换形态",372,290,316,56,BUTTON,expression_variant_cb,0);
     u.body=panel(u.screen,24,366,672,324,BG);lv_obj_add_flag(u.body,LV_OBJ_FLAG_SCROLLABLE);lv_obj_set_scroll_dir(u.body,LV_DIR_VER);
     for(unsigned i=0;i<ui_expression_count();i++){
@@ -709,12 +700,34 @@ static void render_expressions(void)
     }
     refresh_expression_selection();
 }
+static void ota_cb(lv_event_t *e)
+{
+    (void)e;
+    if(u.page!=STATUS)return;
+    if(!companion_ota_submit(u.ota_generation,u.ota_action))notify("请重新检查升级状态");
+}
 static void render_status(void)
 {
     header("运行状态",true);
     lv_obj_t *card=panel(u.screen,24,124,672,432,SURFACE);
     label(card,"设备与服务",24,24,624,44,&ui_font_36,TEXT);
     u.detail=label(card,"",24,98,624,280,&ui_font_24,MUTED);
+    xiaotai_ui_ota_snapshot_t ota;
+    u.ota_revision=u.ota_generation=0;
+    u.ota_action=0;
+    if(companion_ota_read(&ota)){
+        char text[160];
+        companion_ota_text(&ota,text,sizeof text);
+        u.ota_revision=ota.revision;
+        u.ota_generation=ota.generation;
+        u.ota_action=companion_ota_action(&ota);
+        lv_obj_set_height(card,230);
+        geometry(u.detail,24,78,624,280);
+        lv_obj_add_flag(card,LV_OBJ_FLAG_SCROLLABLE);
+        label(u.screen,"关于与固件升级",28,362,256,46,&ui_font_28,ACCENT);
+        label(u.screen,text,288,362,408,118,&ui_font_24,TEXT);
+        if(u.ota_action)button(u.screen,companion_ota_label(u.ota_action),24,484,672,60,ACCEPT,ota_cb,0);
+    }
     button(u.screen,"Wi-Fi 网络",24,588,324,70,BUTTON,navigate_cb,WIFI);
     button(u.screen,"设备绑定",372,588,324,70,BUTTON,navigate_cb,BIND);
 }
@@ -726,13 +739,19 @@ static void select_contact_cb(lv_event_t *e)
     if(index<0 || index>=u.shown_contact_count || index>=APP_UI_CONTACTS_MAX)return;
     u.selected=u.shown_contacts[index]; render(CONTACT);
 }
+static uint8_t selected_action(bool video)
+{
+    if(!u.shown_book || u.shown_book!=u.app.live.contacts_generation || u.selected.offline ||
+       u.app.contacts_loading || u.shown_contact_epoch!=u.app.contact_owner_epoch)return 0;
+    const uint8_t action=companion_dial_action(u.app.live.actions,u.selected.wechat,video,u.selected.video_dir);
+    /* A video selection must never dispatch audio or target the other directory. */
+    if(video && action!=(u.selected.wechat?XIAOTAI_UI_WECHAT_VIDEO_DIAL:XIAOTAI_UI_VIDEO_DIAL))return 0;
+    return action;
+}
 static void dial_cb(lv_event_t *e)
 {
-    int video=(int)(intptr_t)lv_event_get_user_data(e);
-    if (u.selected.index>=APP_UI_CONTACTS_MAX) return;
-    uint8_t action=u.selected.wechat?
-        (video?XIAOTAI_UI_WECHAT_VIDEO_DIAL:XIAOTAI_UI_WECHAT_AUDIO_DIAL):
-        XIAOTAI_UI_DIAL;
+    uint8_t action=selected_action((intptr_t)lv_event_get_user_data(e)!=0);
+    if(u.page!=CONTACT || !action || (unsigned)u.selected.index>=APP_UI_CONTACTS_MAX)return;
     if(!submit(action,u.shown_book,(uint16_t)u.selected.index,0)) notify("呼叫请求已提交");
 }
 static void render_contacts(void)
@@ -754,7 +773,7 @@ static void render_contacts(void)
         lv_obj_clear_flag(avatar,LV_OBJ_FLAG_CLICKABLE);
         lv_obj_t *glyph=label(avatar,c->wechat?"微":"友",0,10,56,38,&ui_font_28,TEXT);centered(glyph);
         label(b,c->name[0]?c->name:"未命名联系人",92,12,500,36,&ui_font_24,TEXT);
-        label(b,c->wechat?"微信联系人":c->online?"设备 · 在线":"设备 · 离线",92,50,500,30,&ui_font_24,c->online?ACCENT:MUTED);
+        label(b,c->wechat?"微信联系人":c->online?"设备 · 在线":c->offline?"设备 · 离线":"设备 · 状态未知",92,50,500,30,&ui_font_24,c->online?ACCENT:MUTED);
         ++row;
     }
     if(!row){
@@ -768,9 +787,11 @@ static void render_contact(void)
     lv_obj_t *card=panel(u.screen,24,125,672,350,SURFACE);
     centered(label(card,u.selected.wechat?"微信联系人":"设备联系人",24,40,624,40,&ui_font_24,ACCENT));
     centered(label(card,u.selected.name[0]?u.selected.name:"未命名联系人",40,120,592,100,&ui_font_36,TEXT));
-    centered(label(card,u.selected.wechat?"通话前请确认对方已授权":u.selected.online?"当前在线":"当前离线",24,267,624,40,&ui_font_24,MUTED));
-    button(u.screen,"语音呼叫",24,535,u.selected.wechat?324:672,90,ACCEPT,dial_cb,0);
-    if (u.selected.wechat) button(u.screen,"视频呼叫",372,535,324,90,BUTTON,dial_cb,1);
+    centered(label(card,u.selected.wechat?"通话前请确认对方已授权":u.selected.online?"当前在线":u.selected.offline?"当前离线":"状态未知",24,267,624,40,&ui_font_24,MUTED));
+    bool audio=selected_action(false),video=selected_action(true);
+    if(audio)button(u.screen,"语音通话",24,535,672,76,ACCEPT,dial_cb,0);
+    if(video)button(u.screen,companion_mode_label(u.selected.video_dir,true),24,audio?622:535,672,76,BUTTON,dial_cb,1);
+    if(!audio && !video)enabled(button(u.screen,"暂不可呼叫",24,535,672,76,SURFACE,NULL,0),false);
 }
 static const AppUiContact *selected_contact(const AppUiSnapshot *app)
 {
@@ -1278,22 +1299,17 @@ static void refresh_call_video(uint64_t now)
 }
 static bool call_downlink(void)
 {
-    return u.app.session==APP_UI_WECHAT &&
-           (u.app.live.call_video_dir==XIAOTAI_UI_CALL_VIDEO_SENDRECV ||
-            u.app.live.call_video_dir==XIAOTAI_UI_CALL_VIDEO_RECVONLY);
+    return companion_downlink(&u.app.live);
 }
 static bool call_camera_control(void)
 {
-    /* Muting the local camera changes SENDRECV to RECVONLY. Keep the
-     * existing control then, but never offer it on a receive-only call. */
-    return u.app.session==APP_UI_WECHAT && u.app.live.call.video &&
-           (u.app.camera_muted || u.app.live.call_video_dir==XIAOTAI_UI_CALL_VIDEO_SENDONLY ||
-            u.app.live.call_video_dir==XIAOTAI_UI_CALL_VIDEO_SENDRECV);
+    return companion_camera_control(&u.app.live);
 }
 static int current_call_layout(void)
 {
-    if(!u.app.connected)return u.app.incoming?1:u.app.answering?3:0;
-    return 2 | (call_downlink()?4:0) | (call_camera_control()?8:0);
+    int mode=((int)u.app.live.call.video_dir<<4) | (u.app.live.call.video?4096:0) | (u.app.live.call_camera_off?8192:0);
+    if(!u.app.connected)return mode | (u.app.incoming?1:u.app.answering?3:0);
+    return mode | 2 | (call_downlink()?4:0) | (call_camera_control()?8:0);
 }
 static bool call_layout_changed(void)
 {
@@ -1301,7 +1317,7 @@ static bool call_layout_changed(void)
        u.call_session!=u.app.session || !same_action_scope(&u.call_scope,&u.app.action_scope) ||
        u.ring_count!=u.app.incoming_count)return true;
     for(unsigned i=0;i<u.ring_count;i++)
-        if(!same_action_scope(&u.ring_shown[i],&u.app.ringing[i].scope))return true;
+        if(u.ring_dir[i]!=u.app.ringing[i].video_dir || !same_action_scope(&u.ring_shown[i],&u.app.ringing[i].scope))return true;
     return false;
 }
 static lv_obj_t *call_end_button(int y)
@@ -1319,38 +1335,7 @@ static void call_media_cb(lv_event_t *e)
     uint8_t action=(uint8_t)(uintptr_t)lv_event_get_user_data(e);
     /* An accepted command is not confirmation that hardware has changed. The
      * next model snapshot owns the icon, label and selected state. */
-    submit(action,u.app.live.call.generation,0,0);
-}
-static void call_control_draw(lv_event_t *event)
-{
-    lv_obj_t *obj=lv_event_get_target(event);int kind=(int)(intptr_t)lv_event_get_user_data(event);
-    lv_layer_t *ctx=lv_event_get_layer(event);lv_area_t r;lv_obj_get_coords(obj,&r);
-    int cx=r.x1+lv_obj_get_width(obj)/2,cy=r.y1+24;
-    bool muted=lv_obj_has_state(obj,LV_STATE_CHECKED);uint32_t ink=kind==2 || muted?0xFFC1C7:TEXT;
-    lv_draw_line_dsc_t line;lv_draw_line_dsc_init(&line);line.color=color(ink);line.width=2;line.round_start=line.round_end=1;
-    lv_draw_rect_dsc_t rect;lv_draw_rect_dsc_init(&rect);rect.bg_opa=LV_OPA_TRANSP;
-    rect.border_color=color(ink);rect.border_width=2;rect.radius=4;
-    if(kind==0){
-        lv_area_t body={cx-16,cy-10,cx+6,cy+10};lv_draw_rect(ctx,&rect,&body);
-        rect.bg_opa=LV_OPA_COVER;rect.bg_color=color(ink);rect.border_width=0;
-        lv_draw_triangle_dsc_t lens;lv_draw_triangle_dsc_init(&lens);
-        lens.color=rect.bg_color;lens.opa=LV_OPA_COVER;
-        lens.p[0]=(lv_point_precise_t){cx+8,cy-5};lens.p[1]=(lv_point_precise_t){cx+18,cy-11};
-        lens.p[2]=(lv_point_precise_t){cx+18,cy+11};lv_draw_triangle(ctx,&lens);
-    }else if(kind==1){
-        rect.radius=6;lv_area_t capsule={cx-6,cy-14,cx+6,cy+4};lv_draw_rect(ctx,&rect,&capsule);
-        lv_draw_arc_dsc_t arc;lv_draw_arc_dsc_init(&arc);arc.color=color(ink);arc.width=2;arc.rounded=1;
-        lv_point_t center={cx,cy-1};draw_arc(ctx,&arc,center,11,0,180);
-        lv_point_t a={cx,cy+11},b={cx,cy+16};draw_segment(ctx,&line,a,b);
-        a=(lv_point_t){cx-7,cy+16};b=(lv_point_t){cx+7,cy+16};draw_segment(ctx,&line,a,b);
-    }else{
-        lv_draw_arc_dsc_t arc;lv_draw_arc_dsc_init(&arc);arc.color=color(ink);arc.width=5;arc.rounded=1;
-        lv_point_t center={cx,cy+8};draw_arc(ctx,&arc,center,16,215,325);
-        rect.border_width=0;rect.bg_opa=LV_OPA_COVER;rect.bg_color=color(ink);rect.radius=3;
-        lv_area_t left={cx-18,cy-2,cx-10,cy+6},right={cx+10,cy-2,cx+18,cy+6};
-        lv_draw_rect(ctx,&rect,&left);lv_draw_rect(ctx,&rect,&right);
-    }
-    if(muted){line.width=3;lv_point_t a={cx-20,cy-18},b={cx+20,cy+18};draw_segment(ctx,&line,a,b);}
+    if(action!=XIAOTAI_UI_CALL_CAMERA_TOGGLE || call_camera_control())submit(action,u.app.live.call.generation,0,0);
 }
 static lv_obj_t *call_control(lv_obj_t *bar,const char *title,int kind,int x,lv_event_cb_t cb,intptr_t data)
 {
@@ -1378,7 +1363,10 @@ static void render_call(void)
     u.call_generation=u.app.media_generation;u.call_session=u.app.session;
     u.call_scope=u.app.action_scope;
     u.ring_count=u.app.incoming_count;
-    for(unsigned i=0;i<u.ring_count;i++)u.ring_shown[i]=u.app.ringing[i].scope;
+    for(unsigned i=0;i<u.ring_count;i++){
+        u.ring_shown[i]=u.app.ringing[i].scope;
+        u.ring_dir[i]=u.app.ringing[i].video_dir;
+    }
     if(u.ring_count>1){
         header("来电",false);
         for(unsigned i=0;i<u.ring_count;i++){
@@ -1386,8 +1374,9 @@ static void render_call(void)
             lv_obj_t *card=panel(u.screen,20,101+(int)i*150,680,134,SURFACE);
             lv_obj_t *name=label(card,r->peer[0]?r->peer:"联系人",20,18,332,44,&ui_font_28,TEXT);
             lv_label_set_long_mode(name,LV_LABEL_LONG_DOT);
-            const char *kind=r->wechat?(r->video?"微信视频":"微信语音"):"设备语音";
-            label(card,kind,20,74,320,40,&ui_font_24,MUTED);
+            const char *kind=companion_mode_label(r->video_dir,r->video);
+            label(card,kind,20,58,338,35,&ui_font_24,MUTED);
+            if(companion_sends(r->video_dir))label(card,"接听后对方可见画面",20,91,338,35,&ui_font_24,ACCENT);
             button(card,"拒绝",366,27,132,78,DANGER,reject_cb,i);
             button(card,"接听",522,27,132,78,ACCEPT,accept_cb,i);
         }
@@ -1403,7 +1392,7 @@ static void render_call(void)
             u.message=label(u.screen,"",24,320,672,60,&ui_font_28,MUTED);
             centered(u.message);
         }
-        header(u.app.session==APP_UI_WECHAT?"微信通话中":"设备通话中",false);
+        header(companion_call_label(&u.app.live),false);
         lv_obj_t *controls=panel(u.screen,0,CALL_CONTROLS_TOP,PAGE_W,PAGE_H-CALL_CONTROLS_TOP,0x071D28);
         lv_obj_set_style_radius(controls,0,0);lv_obj_set_style_border_width(controls,0,0);
         bool camera=call_camera_control();
@@ -1411,9 +1400,9 @@ static void render_call(void)
         u.call_microphone=call_control(controls,"麦克风",1,camera?284:164,call_media_cb,XIAOTAI_UI_CALL_MIC_TOGGLE);
         u.call_hangup=call_control(controls,"结束",2,camera?484:404,end_cb,0);
     }else{
-        header(u.app.session==APP_UI_WECHAT?"微信通话":"设备通话",false);
+        header(companion_call_label(&u.app.live),false);
         lv_obj_t *card=panel(u.screen,24,123,672,402,SURFACE);
-        centered(label(card,u.app.incoming?"来电":u.app.answering?"正在接听":"正在呼叫",24,37,624,44,&ui_font_28,ACCENT));
+        centered(label(card,u.app.incoming?(companion_sends(u.app.live.call.video_dir)?"接听后对方可见画面":"来电"):u.app.answering?"正在接听":"正在呼叫",24,37,624,44,&ui_font_28,ACCENT));
         u.detail=label(card,u.app.peer[0]?u.app.peer:"联系人",30,128,612,110,&ui_font_36,TEXT);centered(u.detail);
         u.message=label(card,"",24,280,624,78,&ui_font_28,MUTED);centered(u.message);
         u.call_reject=button(u.screen,"拒绝",24,568,324,96,DANGER,reject_cb,0);
@@ -1446,7 +1435,11 @@ static void room_form_cb(lv_event_t *e)
 {
     if(u.room_leave_sheet || !room_action_ready())return;
     intptr_t mode=(intptr_t)lv_event_get_user_data(e);
-    u.room_create=mode==1;u.room_switch=mode==2;render(ROOM_FORM);
+    u.room_create=mode==1 || mode==3;
+    u.room_switch=mode==2;
+    u.room_password_step=u.room_create;
+    if(mode==3){if(!submit_room("",""))notify("正在处理房间请求");return;}
+    render(ROOM_FORM);
 }
 static void room_leave_confirm_cb(lv_event_t *e)
 {
@@ -1577,7 +1570,8 @@ static void refresh_room(void)
         enabled(u.room_form_submit,current && u.app.room.foreground && !u.app.room.pending);
         const char *waiting=u.app.room.error_code?"请返回后重新进入对讲":room_state_text();
         text_if_changed(u.message,!u.app.room.known?waiting:!current?"房间状态已更新，请返回后重试":
-            !u.app.room.foreground?"正在准备房间，请稍候":u.app.room.pending?"正在处理房间请求":"");
+            !u.app.room.foreground?"正在准备房间，请稍候":u.app.room.pending?"正在处理房间请求":
+            u.app.room.error[0]?u.app.room.error:u.room_password_step && !u.room_create?"无密码直接点击确定":"");
         return;
     }
     if(u.page!=ROOM)return;
@@ -1589,6 +1583,7 @@ static void refresh_room(void)
     else copy_text(text,sizeof(text),state);
     text_if_changed(u.message,text);
     enabled(u.room_leave,r->assigned && r->foreground && !r->pending && room_context_current());
+    enabled(u.room_open,r->known && r->foreground && !r->pending && room_context_current());
     enabled(u.room_change,r->known && r->foreground && !r->pending && room_context_current());
     enabled(u.room_refresh,!r->pending && (r->assigned || (r->known && r->foreground && room_context_current())));
     if(u.ptt_button){
@@ -1636,7 +1631,8 @@ static void render_room(void)
         centered(label(u.screen,"和家人朋友一起说话",24,152,672,56,&ui_font_36,TEXT));
         centered(label(u.screen,"创建一个房间，或输入房间号加入\n按住讲话，松开收听",40,244,640,100,&ui_font_24,MUTED));
         u.message=label(u.screen,"",24,354,672,54,&ui_font_24,ACCENT);centered(u.message);
-        u.room_change=button(u.screen,"创建房间",24,428,672,84,ACCEPT,room_form_cb,1);
+        u.room_open=button(u.screen,"无密码创建",24,428,324,84,ACCEPT,room_form_cb,3);
+        u.room_change=button(u.screen,"有密码创建",372,428,324,84,ACCEPT,room_form_cb,1);
         u.room_refresh=button(u.screen,"加入房间",24,539,672,84,BUTTON,room_form_cb,0);
     }else{
         lv_obj_t *card=panel(u.screen,24,110,672,132,SURFACE);
@@ -1672,32 +1668,45 @@ static void room_submit_cb(lv_event_t *e)
     const char *secret=u.password?lv_textarea_get_text(u.password):NULL;
     if(!secret)return;
     if(!u.room_create && strlen(id)!=6){notify("请输入 6 位房间号");return;}
-    if(secret[0] && strlen(secret)!=4){notify("房间密码留空或输入 4 位数字");return;}
+    if(!u.room_password_step){
+        u.room_password_step=true;
+        enabled(u.ssid,false);
+        visible(u.password,true);
+        refresh_room();
+        return;
+    }
+    if((u.room_create || secret[0]) && strlen(secret)!=4){notify("请输入4位密码");return;}
     if(!submit_room(id,secret)){
         clear_password();render(ROOM);notify("正在处理房间请求");
     }
 }
-static void room_keyboard_cb(lv_event_t *e)
-{if(lv_event_get_code(e)==LV_EVENT_READY)room_submit_cb(e);else if(lv_event_get_code(e)==LV_EVENT_CANCEL)render(ROOM);}
+static void room_digit_cb(lv_event_t *e)
+{
+    int key=(int)(intptr_t)lv_event_get_user_data(e);
+    lv_obj_t *field=u.room_password_step?u.password:u.ssid;
+    if(!field)return;
+    if(key==10)lv_textarea_delete_char(field);
+    else lv_textarea_add_char(field,key==11?'0':'0'+key);
+}
 static void render_room_form(void)
 {
     if(!u.room_context_bound)bind_room_context();
-    header(u.room_switch?"更换房间":u.room_create?"创建房间":"加入房间",true);
-    u.ssid=input(u.screen,24,119,672,68,u.room_create?"创建后自动生成房间号":"6 位房间号",false,6);
-    lv_textarea_set_accepted_chars(u.ssid,"0123456789");if(u.room_create)enabled(u.ssid,false);
-    u.password=input(u.screen,24,212,672,68,"4 位密码（可留空）",true,4);
+    header(u.room_switch?"更换房间":u.room_create?"设置4位密码":"加入房间",true);
+    if(!u.room_create){
+        u.ssid=input(u.screen,24,119,672,68,"6 位房间号",false,6);
+        lv_textarea_set_accepted_chars(u.ssid,"0123456789");
+    }
+    u.password=input(u.screen,24,212,672,68,u.room_create?"设置4位密码":"4 位密码（可留空）",true,4);
     lv_textarea_set_accepted_chars(u.password,"0123456789");
-    u.room_form_submit=button(u.screen,u.room_switch?"退出当前房间并加入":u.room_create?"创建":"加入",24,309,672,64,ACCEPT,room_submit_cb,0);
+    visible(u.password,u.room_password_step);
+    if(u.room_switch)centered(label(u.screen,"确定后退出当前房间并加入",24,307,672,48,&ui_font_24,TEXT));
     u.message=label(u.screen,"",24,380,672,42,&ui_font_24,MUTED);centered(u.message);
-    u.keyboard=lv_keyboard_create(u.screen);geometry(u.keyboard,8,432,704,266);
-    lv_keyboard_set_mode(u.keyboard,LV_KEYBOARD_MODE_NUMBER);
-    lv_obj_set_style_bg_color(u.keyboard,color(BG),0);lv_obj_set_style_bg_color(u.keyboard,color(SURFACE),LV_PART_ITEMS);
-    lv_obj_set_style_text_color(u.keyboard,color(TEXT),LV_PART_ITEMS);lv_obj_set_style_text_font(u.keyboard,&ui_font_24,LV_PART_ITEMS);
-    lv_obj_set_style_bg_color(u.keyboard,color(0x23566D),LV_PART_ITEMS|LV_STATE_CHECKED);
-    lv_obj_set_style_text_color(u.keyboard,color(TEXT),LV_PART_ITEMS|LV_STATE_CHECKED);
-    lv_obj_set_style_bg_color(u.keyboard,color(0x1B789D),LV_PART_ITEMS|LV_STATE_PRESSED);
-    lv_obj_add_event_cb(u.keyboard,room_keyboard_cb,LV_EVENT_READY,NULL);lv_obj_add_event_cb(u.keyboard,room_keyboard_cb,LV_EVENT_CANCEL,NULL);
-    lv_keyboard_set_textarea(u.keyboard,u.room_create?u.password:u.ssid);
+    static const char *const keys[]={"1","2","3","4","5","6","7","8","9","删除","0","确定"};
+    for(int i=0;i<12;++i){
+        lv_obj_t *key=button(u.screen,keys[i],12+(i%3)*234,440+(i/3)*64,226,56,
+                             i==11?ACCEPT:BUTTON,i==11?room_submit_cb:room_digit_cb,i+1);
+        if(i==11)u.room_form_submit=key;
+    }
 }
 static void slider_cb(lv_event_t *e)
 {
@@ -2414,7 +2423,7 @@ static void render(Page page)
     memset(u.room_member_state,0,sizeof(u.room_member_state));
     memset(u.room_member_row,0,sizeof(u.room_member_row));
     u.room_count=u.room_page_label=u.room_previous=u.room_next=u.room_refresh=u.room_connect=NULL;
-    u.room_leave=u.room_change=u.room_leave_sheet=u.room_form_submit=NULL;
+    u.room_open=u.room_leave=u.room_change=u.room_leave_sheet=u.room_form_submit=NULL;
     memset(u.wakeword_levels,0,sizeof(u.wakeword_levels));u.wakeword_note=NULL;
     u.call_accept=u.call_reject=u.call_hangup=u.call_camera=u.call_microphone=NULL;
     u.wifi_status=u.wifi_scan=u.wifi_current_icon=u.wifi_empty=NULL;
@@ -2524,7 +2533,7 @@ static void refresh(bool force)
     }
     if(u.page==EXPRESSIONS && u.expression_variant_button){
         refresh_expression_selection();
-        bool variants=ui_expression_variant_count(u.app.expression_key)>1;
+        bool variants=ui_expression_variant_count(ui_expression_key_at(u.preview_index))>1;
         enabled(u.expression_variant_button,variants);
         text_if_changed(lv_obj_get_child(u.expression_variant_button,0),variants?"切换形态 A/B":"仅有形态 A");
     }
@@ -2587,8 +2596,8 @@ static void refresh(bool force)
         text_if_changed(u.message,s);
         bool ring=u.app.incoming&&!u.app.connected;
         visible(u.call_accept,ring);visible(u.call_reject,ring);visible(u.call_hangup,!ring);
-        refresh_call_control(u.call_camera,u.app.camera_muted!=0,u.app.camera_muted?"摄像头已关":"摄像头");
-        refresh_call_control(u.call_microphone,u.app.microphone_muted!=0,u.app.microphone_muted?"麦克风已关":"麦克风");
+        refresh_call_control(u.call_camera,u.app.camera_muted!=0,u.app.camera_muted?"摄像头已关":"摄像头已开");
+        refresh_call_control(u.call_microphone,u.app.microphone_muted!=0,u.app.microphone_muted?"麦克风已关":"麦克风已开");
     }
     refresh_recognition(force);
     refresh_vision_monitor();
@@ -2634,6 +2643,7 @@ static void update_snapshot(void)
         app.contact_count=0;
         app.contacts_loading=1;
     }
+    bool permissions_changed=app.live.actions!=u.app.live.actions || app.contacts_loading!=u.app.contacts_loading;
     bool recheck_contact=contacts_changed || (app.live.online&&!u.app.live.online);
     bool aps_changed=net.list_revision!=u.net.list_revision || net.ap_count!=u.net.ap_count || memcmp(net.aps,u.net.aps,sizeof(net.aps)) ||
         net.has_ip!=u.net.has_ip || net.current_security!=u.net.current_security ||
@@ -2699,6 +2709,11 @@ static void update_snapshot(void)
         if(!current){memset(&u.selected,0,sizeof(u.selected));render(CONTACTS);return;}
         u.shown_book=app.live.contacts_generation;
         if(memcmp(&u.selected,current,sizeof(*current))){u.selected=*current;render(CONTACT);return;}
+    }
+    if(u.page==CONTACT && permissions_changed){render(CONTACT);return;}
+    if(u.page==STATUS){
+        xiaotai_ui_ota_snapshot_t ota;
+        if(companion_ota_read(&ota) && ota.revision!=u.ota_revision){render(STATUS);return;}
     }
     if(pointer_busy())return;
     if(u.page==WECHAT_GUIDE){resume_wechat_guide();return;}
