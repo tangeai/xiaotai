@@ -458,6 +458,8 @@ def package_boards(root: Path, destinations: list[tuple[Board, Path]],
     for board, output_dir in destinations:
         if board.data["platform"] == "linux":
             raise ValueError(f"{board.id}: package the Linux application with tools/build_linux.py --package")
+        if board.data["platform"] == "openkit":
+            raise ValueError(f"{board.id}: build the OpenKit .binpkg with tools/build.py --board {board.id}")
         output_dir.mkdir(parents=True, exist_ok=True)
         if board.data["platform"] == "esp-idf":
             package = package_board(root, board.project_path(root), output_dir, board.id,
@@ -555,7 +557,7 @@ def main() -> int:
     )
     parser.add_argument(
         "--board",
-        help="package one firmware image or all image targets (Linux application bundles are separate)",
+        help="package ESP-IDF and Beken firmware images (Linux and OpenKit use separate build commands)",
     )
     parser.add_argument(
         '--variant', help='package one explicit board variant; defaults to its manifest default',
@@ -591,9 +593,11 @@ def main() -> int:
         target = find_board(boards, args.board)
         if target.data["platform"] == "linux":
             parser.error(f"{target.id}: package the Linux application with tools/build_linux.py --package")
+        if target.data["platform"] == "openkit":
+            parser.error(f"{target.id}: build the OpenKit .binpkg with tools/build.py --board {target.id}")
         selected = [target]
     else:
-        selected = [board for board in boards if board.data["platform"] != "linux"]
+        selected = [board for board in boards if board.data["platform"] not in ("linux", "openkit")]
     try:
         if args.output:
             output = (root / args.output).resolve()

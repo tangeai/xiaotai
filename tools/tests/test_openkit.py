@@ -265,6 +265,38 @@ class OpenKitTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual([line[7:] for line in result.stdout.splitlines() if line.startswith("board: ")], order)
 
+    def test_validation_batch_keeps_only_existing_image_targets(self):
+        import package_validation_firmware as packages
+
+        with patch.object(sys, "argv", ["package_validation_firmware.py"]), \
+                patch.object(packages, "package_candidates", return_value=[]) as package:
+            self.assertEqual(packages.main(), 0)
+        package.assert_called_once()
+        _, boards, selected, _ = package.call_args.args
+        self.assertEqual(selected, [b for b in boards if b.data["platform"] in ("esp-idf", "beken")])
+
+    def test_validation_packager_rejects_openkit_before_writing(self):
+        import io
+        import package_validation_firmware as packages
+
+        boards = registry.load_boards(ROOT)
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, *_ in PAIRS:
+                with self.subTest(name=name):
+                    board = registry.find_board(boards, name)
+                    out = Path(tmp) / name
+                    hint = f"tools/build.py --board {name}"
+                    with self.assertRaisesRegex(ValueError, hint):
+                        packages.package_boards(ROOT, [(board, out)], None)
+                    self.assertFalse(out.exists())
+                    argv = ["package_validation_firmware.py", "--board", name, "--output", str(out)]
+                    with patch.object(sys, "argv", argv), patch.object(sys, "stderr", io.StringIO()) as err:
+                        with self.assertRaises(SystemExit) as error:
+                            packages.main()
+                    self.assertEqual(error.exception.code, 2)
+                    self.assertIn(hint, err.getvalue())
+                    self.assertFalse(out.exists())
+
     def test_release_batch_skips_local_images(self):
         import build
 

@@ -31,7 +31,9 @@ py -3 tools/build.py --board nt26f6d0-pro  --out C:\xt\pro
 py -3 tools/build.py --board nt26f9d0-pro  --out C:\xt\hm
 ```
 
-构建入口自动匹配产品并生成配置，准备和检查 [OpenKit 1.7.0](https://github.com/lierda-iot/CAT1.bis_OpenCPU/tree/59f1250c4b8caad4bbf4f74167b7b39c79097f8c)，调用配套 Arm GNU 10.2.1 工具链和原厂打包流程。成功后在输出目录查找本次打印的 `.binpkg`，对照 `SHA256SUMS.txt`。例如在 PowerShell 中执行 `Get-FileHash C:\xt\lite\*.binpkg -Algorithm SHA256`。本地构建不会自动连接、重启或烧写设备。
+构建入口自动匹配产品并生成配置，准备和检查 [OpenKit 1.7.0](https://github.com/lierda-iot/CAT1.bis_OpenCPU/tree/59f1250c4b8caad4bbf4f74167b7b39c79097f8c)，调用配套 Arm GNU 10.2.1 工具链和原厂打包流程。成功后在输出目录查找本次打印的 `.binpkg`，对照 `SHA256SUMS.txt`。例如在 PowerShell 中执行 `Get-FileHash C:\xt\lite\*.binpkg -Algorithm SHA256`。
+
+上述命令已生成 OpenKit 完整包，无需再运行 `tools/package_validation_firmware.py`。本地构建不会自动连接、重启或烧写设备。
 
 当前三款板均处于实板验证阶段。请用 `--board` 单独构建，暂不支持 `--release`。`--all --dry-run` 会列出所有板卡。Windows 普通批量构建最后处理 OpenKit，其他系统的实际批量构建和全部批量发布都跳过这三款板。
 
