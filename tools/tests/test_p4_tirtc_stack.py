@@ -218,14 +218,43 @@ class P4TiRtcStackTest(unittest.TestCase):
                 "build_3_0.py", "--board", str(manifest), "--product", str(product),
                 "--out", str(out_dir),
             ]
+
+            def compile_fixture(*args, **kwargs):
+                # A successful IDF call now leaves inputs for the build receipt.
+                project, build = out_dir / "project", out_dir / "build"
+                (build / "partition_table").mkdir(parents=True)
+                (build / "bootloader").mkdir()
+                (project / "sdkconfig").write_bytes((project / "sdkconfig.tirtc").read_bytes())
+                files = {"0x2000": "bootloader/bootloader.bin", "0x8000": "partition_table/partition-table.bin",
+                         "0xd000": "ota_data_ota0_initial.bin", "0x200000": "xiaotai_app.bin"}
+                for name in (*files.values(), "xiaotai_app.elf"):
+                    (build / name).write_bytes(b"fixture")
+                flash = {"flash_files": files, "extra_esptool_args": {"chip": "esp32p4"}}
+                for role, addr in (("bootloader", "0x2000"), ("partition-table", "0x8000"),
+                                   ("otadata", "0xd000"), ("app", "0x200000")):
+                    flash[role] = {"offset": addr, "file": files[addr]}
+                (build / "flash_args").write_text("".join(f"{k} {v}\n" for k, v in files.items()), encoding="utf-8")
+                (build / "flasher_args.json").write_text(json.dumps(flash), encoding="utf-8")
+                (build / "project_description.json").write_text(json.dumps({
+                    "project_path": str(project), "build_dir": str(build), "target": "esp32p4",
+                    "app_bin": "xiaotai_app.bin", "app_elf": "xiaotai_app.elf",
+                    "project_version": build_3_0.gen.firmware_version(ROOT)[0], "git_revision": "v6.1.1",
+                }), encoding="utf-8")
+                return 0
+
             with mock.patch.dict(os.environ, {"IDF_PATH": str(fake_idf)}, clear=False), \
                  mock.patch.object(sys, "argv", argv), \
                  mock.patch.object(
                      build_3_0.tirtc_policy, "resolve_tirtc_dir",
                      return_value=(fake_sdk.resolve(), {"id": "esp32p4-idf6.1"}, "auto"),
                  ), \
-                 mock.patch.object(build_3_0.subprocess, "call", return_value=0) as call:
+                 mock.patch.object(build_3_0.subprocess, "call", side_effect=compile_fixture) as call:
                 self.assertEqual(build_3_0.main(), 0)
+                if (ROOT / ".git").exists():
+                    receipt = json.loads((out_dir / "build/xiaotai_build_receipt.json").read_bytes())
+                    self.assertEqual(receipt["board_id"], "waveshare-esp32p4-touch-lcd-43c-v10")
+                    self.assertEqual(receipt["chip"], "esp32p4")
+                    self.assertIn("build/ota_data_ota0_initial.bin", receipt["files"])
                 cmd = call.call_args.args[0]
                 self.assertIn("-DXIAOTAI_TIRTC_DIR=" + fake_sdk.resolve().as_posix(), cmd)
                 self.assertTrue((out_dir / "project/sdkconfig.tirtc").is_file())
