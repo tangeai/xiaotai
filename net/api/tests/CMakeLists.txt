@@ -1,5 +1,17 @@
 # SPDX-License-Identifier: MIT
 if(XIAOTAI_HOST_SANITIZE)
+    set(net_call_modes_contract_flags -pedantic-errors -Wall -Wextra -Werror -fsyntax-only
+        "-I${XIAOTAI_ROOT}/net/api/include" "-I${XIAOTAI_ROOT}/port/include"
+        "${CMAKE_CURRENT_SOURCE_DIR}/call_modes_contract_test.c")
+    add_test(NAME net_call_modes_contract_c11
+             COMMAND ${CMAKE_C_COMPILER} -std=c11 ${net_call_modes_contract_flags})
+    add_test(NAME net_call_modes_contract_cpp17
+             COMMAND ${CMAKE_CXX_COMPILER} -std=c++17 -x c++ ${net_call_modes_contract_flags})
+    add_test(NAME net_call_modes_contract_cpp20
+             COMMAND ${CMAKE_CXX_COMPILER} -std=c++20 -x c++ ${net_call_modes_contract_flags})
+    set_tests_properties(net_call_modes_contract_c11 net_call_modes_contract_cpp17
+                         net_call_modes_contract_cpp20 PROPERTIES LABELS "xiaotai_api" TIMEOUT 30)
+
     set(cloud_service_contract_flags -pedantic-errors -Wall -Wextra -Werror -fsyntax-only
         "-I${XIAOTAI_ROOT}/net/api/include" "-I${XIAOTAI_ROOT}/port/include"
         "${CMAKE_CURRENT_SOURCE_DIR}/cloud_service_contract_test.c")

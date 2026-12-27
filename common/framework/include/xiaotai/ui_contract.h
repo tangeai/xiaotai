@@ -173,6 +173,11 @@ typedef enum {
     XIAOTAI_UI_BUSY_REJECT
 } xiaotai_ui_call_reason_t;
 
+/* Local perspective. Only SENDONLY, SENDRECV and RECVONLY authorize a
+ * video option. NONE and unknown values never do. The owner intersects
+ * local and peer codecs per direction and rechecks on VIDEO_DIAL and
+ * WECHAT_VIDEO_DIAL. Reject unavailable video, never silently dial voice.
+ * A legacy video flag alone proves neither direction nor permission. */
 typedef enum {
     XIAOTAI_UI_CALL_VIDEO_NONE = 0,
     XIAOTAI_UI_CALL_VIDEO_SENDONLY,
@@ -189,6 +194,10 @@ typedef struct {
     uint8_t incoming, ringing, video; /* ringing stays set through incoming setup */
     uint8_t previous_released, cloud_connected, media_ready;
     char peer[65]; /* display name */
+    /* Per invitation/session, including secondary ringing calls. Unlike
+     * snapshot.call_video_dir (active streams), retained during camera mute.
+     * video set with NONE/unknown means unresolved video, not a voice call. */
+    uint8_t video_dir; /* xiaotai_ui_call_video_dir_t, in existing tail padding */
 } xiaotai_ui_call_t;
 
 typedef enum {
@@ -261,6 +270,7 @@ typedef struct {
 typedef struct {
     uint8_t online_known, online;
     char name[65];
+    uint8_t video_dir; /* available xiaotai_ui_call_video_dir_t for this book generation */
 } xiaotai_ui_contact_t;
 
 typedef struct {
@@ -536,9 +546,12 @@ typedef struct {
     char ai_role[65];         /* active AI role display name, empty if unset */
 } xiaotai_ui_diag_view_t;
 
+/* Same available direction as device contacts, for this WeChat revision.
+ * Keep the 69-byte layout and the legacy member names. */
+#define XIAOTAI_UI_WECHAT_VIDEO_DIR_INDEX 0U
 typedef struct {
-    uint8_t video_capable; /* 0/1 */
-    uint8_t reserved[3];   /* must be zero */
+    uint8_t video_capable; /* legacy 0/1 hint only */
+    uint8_t reserved[3];   /* [XIAOTAI_UI_WECHAT_VIDEO_DIR_INDEX] = xiaotai_ui_call_video_dir_t, rest zero */
     char name[65];         /* UTF-8 display name, NUL-terminated; never carries wx_* credentials */
 } xiaotai_ui_wechat_contact_t;
 
