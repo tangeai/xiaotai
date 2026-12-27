@@ -55,16 +55,16 @@ flowchart TB
 - 调整亮度时，① 提交设置动作，② 更新只读状态，⑤ 从主循环读取目标亮度并驱动背光。写入失败后限频重试。
 - AI 字幕保留原始 UTF-8，① 在显示时查找本产品的补充字库和原字库。字符替代只影响屏幕，语音流、会话和消息内容保持原样。
 
-- 默认界面与大屏共用[命令构造](../../../app/companion_ui/src/companion_actions.h)和[界面契约 v3](../../../common/framework/include/xiaotai/ui_contract.h)。[业务模块](../../../core/desk/src/live_business.c) 再次校验动作权限及会话代次。[大屏](../../../app/companion_ui/large/src/panel_state.c) 只把快照与子视图转换为显示内容。
+- 默认界面与大屏共用[命令构造](../../../app/companion_ui/src/companion_actions.h)和[界面契约 v3](../../../common/framework/include/xiaotai/ui_contract.h)。[业务模块](../../../core/live/src/live_business.c) 再次校验动作权限及会话代次。[大屏](../../../app/companion_ui/large/src/panel_state.c) 只把快照与子视图转换为显示内容。
 - 使用通讯录版本和联系人序号拨号。设置、联系人和最近通话均按子视图版本读取。已失效的页面不能操作新一轮通话。
-- [来电仲裁](../../../skills/guide-call-arbitration/SKILL.md)由 [core/desk](../../../core/desk/src/live_session_call.c) 处理。收到来电时先提示，用户接听后再申请音视频资源。
+- [来电仲裁](../../../skills/guide-call-arbitration/SKILL.md)由 [core/live](../../../core/live/src/live_session_call.c) 处理。收到来电时先提示，用户接听后再申请音视频资源。
 - 处理多人对讲时，按下和松开操作都绑定当前房间代次。松开遇到队列忙会重试。切换房间后，旧按键不能控制新房间的麦克风。
 - 监听使用全双工采播链路及回声参考，同时申请音频输入和输出。终止通话后，只有已授权且仍满足条件的监听会恢复。停止全部功能后才检查全部租约归零。
 
 ## 运行边界
 
 - 产品选择、交互档位与来电超时来自 [product.json](../../../products/companion/product.json)。[board.json](../../../boards/luckfox/pico-ultra-w/board.json) 描述硬件与 SDK。构建生成头文件并在启动核对 HAL 能力。
-- [本机交互](../../../core/desk/src/live_session_local.c) 接收选网和监测请求。[配网适配](../../../net/src/live_profiles.c) 通过已有的网络配置接口提交选择。网络列表更新会使旧选择失效，请刷新后重新选择。
+- [本机交互](../../../core/live/src/live_session_local.c) 接收选网和监测请求。[配网适配](../../../net/src/live_profiles.c) 通过已有的网络配置接口提交选择。网络列表更新会使旧选择失效，请刷新后重新选择。
 - 业务模块处理状态变化。网络、编解码、识别和存储操作由各自的工作线程执行。
 - Linux 按线程调度。采集、播放和监听为最高档，音视频上行和实时通信次之，业务、显示和普通网络用常规档，存储和本机命令走后台档。系统允许时各档 nice 值依次为 -6、-3、0、8。系统拒绝提升时保留继承值，仍能启动。在目标机用 /proc 下的线程信息核对，负载下再测丢帧和卡音。
 - 房间分配和在线续报分开处理。重连恢复设备、联系人和会话状态。仅对讲页显式进入、主动刷新或 MQTT 通知请求分配。请求失败后等用户重试或新通知，其他房间的关闭消息不影响本次连接。

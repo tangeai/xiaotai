@@ -40,7 +40,7 @@ SOURCE_DIRS = (
     "hal/src",
     "net/src", "net/discovery/src", "net/api/src", "net/signaling/src", "net/rtc/src",
     "core/identity/src", "core/media/src", "core/call/src", "core/ai_chat/src", "core/intercom/src", "core/protocol/src",
-    "core/contacts/src", "core/cloud/src", "core/desk/src", "core/bridge/src",
+    "core/contacts/src", "core/cloud/src", "core/desk/src", "core/live/src", "core/bridge/src",
     "app/desk_console/src", "app/status_panel/src", "app/ui_core/src",
 )
 # 公开头目录：上面每个组件的 include/，加框架的内部头。
@@ -123,7 +123,11 @@ def declarations() -> dict[str, str]:
 
 def collect_sources(root: Path = ROOT) -> list[Path]:
     """收集待审计的纯 C 源文件；尚未落地的可选目录跳过，存在即自动纳管。"""
-    sources: list[Path] = []
+    sources: list[Path] = [
+        *root.glob("core/desk/tests/ui_contract_test.c"),
+        *root.glob("core/live/tests/live_business_contract_test.c"),
+        *sorted(root.glob("core/live/tests/live_session_*_test.c")),
+    ]
     for folder in SOURCE_DIRS:
         directory = root / folder
         if not directory.is_dir():
@@ -160,7 +164,8 @@ def compile_layers(gcc: Path) -> tuple[list[str], list[str], int]:
         objects = []
         for index, source in enumerate(sources):
             out = work / f"{index:03d}_{source.stem}.o"
-            result = subprocess.run([str(gcc), *flags, f"-I{source.parent}", "-c", str(source), "-o", str(out)],
+            local = probe_m33.source_include_flags(source)
+            result = subprocess.run([str(gcc), *flags, *local, "-c", str(source), "-o", str(out)],
                                     capture_output=True, text=True, encoding="utf-8", errors="replace")
             if result.returncode != 0:
                 problems.append(f"编译失败 {source.relative_to(ROOT).as_posix()}：\n{result.stderr[-1500:]}")

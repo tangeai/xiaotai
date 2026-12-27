@@ -155,6 +155,7 @@ target_include_directories(xt_net PUBLIC "${XT_ROOT}/net/api/include" "${XT_ROOT
     "${XT_ROOT}/net/src" "${XT_ROOT}/net/signaling/include" "${XT_ROOT}/net/discovery/include" "${DEPS}/include")
 target_link_libraries(xt_net PRIVATE xt_rtc xt_common xt_hal)
 
+include("${XT_ROOT}/core/live/CMakeLists.txt")
 xt_module(xt_core
     core/cloud/assembly/live_process.c
     core/cloud/assembly/live_start.c core/cloud/src/cloud.c core/cloud/src/first_bind.c core/cloud/src/live_binding.c
@@ -164,14 +165,10 @@ xt_module(xt_core
     core/contacts/src/contacts.c core/intercom/src/intercom.c
     core/call/src/call.c core/call/src/cloud_link.c core/call/src/cloud_sim.c
     core/ai_chat/src/ai_chat.c core/ai_chat/src/ai_wire.c core/protocol/src/protocol.c
-    core/desk/src/live_business.c core/desk/src/live_diagnostics.c core/desk/src/live_session.c
-    core/desk/src/live_ota.c
+    ${xiaotai_live_sources} ${xiaotai_live_local_sources}
     core/desk/companion/vision_alarm.c core/desk/companion/vision_rules.c core/desk/companion/scene_evidence.c
-    core/desk/src/live_session_watch.c core/desk/src/live_session_observe.c core/desk/src/live_session_sound.c
     core/desk/companion/sound_results.c core/desk/companion/sound_worker.c
-    core/desk/src/live_session_local.c core/desk/src/live_session_inputs.c core/cloud/assembly/live_station.c
-    core/desk/src/live_session_ai.c core/desk/src/live_session_call.c
-    core/desk/src/live_session_pending.c core/desk/src/live_session_busy.c core/desk/src/live_session_room.c core/desk/src/live_session_view.c)
+    core/cloud/assembly/live_station.c)
 option(XIAOTAI_BIND_REQUIRE_LOCAL_CONFIRM "Require device-side approval of a valid cloud grant" OFF)
 if(XIAOTAI_BIND_REQUIRE_LOCAL_CONFIRM)
     target_compile_definitions(xt_core PRIVATE XIAOTAI_BIND_REQUIRE_LOCAL_CONFIRM=1)
@@ -183,7 +180,7 @@ target_compile_definitions(xt_core PRIVATE XIAOTAI_CALL_CLOUD_LINK=1
     XIAOTAI_LIVE_LEGACY_CLIENT_PREFIX=NULL
     "XIAOTAI_BOARD_ID=\"${XIAOTAI_BOARD_ID}\"")
 target_include_directories(xt_core PRIVATE
-    "${XT_ROOT}/core/desk/companion" "${XT_ROOT}/core/desk/src" "${XT_ROOT}/core/ai_chat/src"
+    "${XT_ROOT}/core/desk/companion" "${XT_ROOT}/core/live/src" "${XT_ROOT}/core/ai_chat/src"
     "${XT_ROOT}/core/identity/src" "${XT_ROOT}/core/cloud/src" "${XT_ROOT}/core/cloud/assembly")
 foreach(module desk cloud identity contacts call intercom ai_chat protocol)
     target_include_directories(xt_core PRIVATE "${XT_ROOT}/core/${module}/include")
@@ -299,14 +296,14 @@ function(xt_desk_replay name test)
         target_sources(${target} PRIVATE "${XT_ROOT}/${file}")
     endforeach()
     target_include_directories(${target} PRIVATE
-        "${XT_ROOT}/core/desk/include" "${XT_ROOT}/core/desk/src" "${XT_ROOT}/core/desk/companion"
+        "${XT_ROOT}/core/desk/include" "${XT_ROOT}/core/live/src" "${XT_ROOT}/core/desk/companion"
         "${XT_ROOT}/core/ai_chat/src" "${XT_ROOT}/core/ai_chat/include" "${XT_ROOT}/core/identity/src"
         "${XT_ROOT}/core/identity/include" "${XT_ROOT}/core/cloud/include" "${XT_ROOT}/core/room/include"
         "${XT_ROOT}/net/api/src" "${XT_ROOT}/net/include" "${XT_ROOT}/net/rtc/include")
     target_compile_definitions(${target} PRIVATE XIAOTAI_LIVE_PACKET_AUDIO=1 XIAOTAI_LIVE_LOCAL_UI=1)
 endfunction()
 xt_desk_replay(ai_turn tests/host/terminal/turn_test.c core/ai_chat/src/ai_wire.c)
-xt_desk_replay(local_profile core/desk/src/live_session_profile_test.c)
+xt_desk_replay(local_profile core/live/tests/live_session_profile_test.c)
 xt_desk_replay(ringing tests/host/terminal/ringing_test.c)
 foreach(replay xt_test_local_profile xt_test_ringing)
     target_compile_definitions(${replay} PRIVATE $<TARGET_PROPERTY:xt_core,COMPILE_DEFINITIONS>)
@@ -319,15 +316,15 @@ foreach(replay xt_test_local_profile xt_test_ringing)
 endforeach()
 target_link_options(xt_test_ringing PRIVATE -Wl,--wrap=xiaotai_timer_start -Wl,--wrap=xiaotai_timer_cancel
     -Wl,--wrap=xiaotai_lease_request -Wl,--wrap=live_sess_add_call_notice -Wl,--wrap=live_sess_start_call_notices)
-xt_desk_replay(call_inputs core/desk/src/live_session_inputs_test.c core/desk/src/live_session_inputs.c)
-xt_desk_replay(observation core/desk/src/live_session_observe_test.c
-    core/desk/src/live_session_observe.c core/desk/companion/vision_alarm.c
+xt_desk_replay(call_inputs core/live/tests/live_session_inputs_test.c core/live/src/live_session_inputs.c)
+xt_desk_replay(observation core/live/tests/live_session_observe_test.c
+    core/live/src/live_session_observe.c core/desk/companion/vision_alarm.c
     core/desk/companion/scene_evidence.c core/desk/companion/vision_rules.c)
 target_compile_definitions(xt_test_observation PRIVATE XT_WAKE_MODEL=1)
-xt_desk_replay(sound_worker core/desk/src/live_session_sound_test.c
-    core/desk/src/live_session_sound.c core/desk/companion/sound_results.c core/desk/companion/sound_worker.c)
+xt_desk_replay(sound_worker core/live/tests/live_session_sound_test.c
+    core/live/src/live_session_sound.c core/desk/companion/sound_results.c core/desk/companion/sound_worker.c)
 target_link_options(xt_test_sound_worker PRIVATE -Wl,--wrap=xiaotai_task_exit)
-xt_desk_replay(local_handoff core/desk/src/live_session_watch_test.c core/desk/src/live_session_watch.c)
+xt_desk_replay(local_handoff core/live/tests/live_session_watch_test.c core/live/src/live_session_watch.c)
 foreach(fixture xt_test_observation xt_test_sound_worker xt_test_local_handoff)
     target_link_options(${fixture} PRIVATE -Wl,--wrap=xiaotai_time_us)
 endforeach()

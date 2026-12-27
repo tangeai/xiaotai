@@ -2,7 +2,7 @@
 """Windows 原生最小样例：先用 tools/generate_3_0_config.py 从样例的虚拟板和共享产品
 （products/companion/product.json）生成配置头，再用 zig cc 把 3.0 的
 port/host + port/win32 + common/framework、common/json、离线云服务回环、core/media、core/call、
-core/ai_chat、core/protocol、core/contacts、core/desk、core/bridge、app/desk_console 和样例编成一个 exe，按固定脚本核对输出：
+core/ai_chat、core/protocol、core/contacts、core/desk、core/live、core/bridge、app/desk_console 和样例编成一个 exe，按固定脚本核对输出：
 开头核对清单生成的产品、板和需求位，
 前 20 步和板子开机跑的 app/desk_console 自测相同，由真实 JSON 协议帧驱动（AI 字幕帧带情绪词与整句标记；
 来电、接听、拒接、挂断信令帧：AI 播报时来电转提醒、拒接 AI 照常、接听让 AI 交出音频的会话仲裁；
@@ -33,6 +33,7 @@ PORT = ROOT / "port"
 FRAMEWORK = ROOT / "common" / "framework"
 SAMPLE = ROOT / "firmware" / "win32" / "xiaotai-win32-sample"
 DESK = ROOT / "core" / "desk"
+LIVE_SOURCES = sorted((ROOT / "core" / "live" / "src").glob("*.c"))
 CALL = ROOT / "core" / "call"
 AI_CHAT = ROOT / "core" / "ai_chat"
 INTERCOM = ROOT / "core" / "intercom"
@@ -164,6 +165,7 @@ def sources() -> list[Path]:
     files += sorted((INTERCOM / "src").glob("*.c"))
     files += sorted((PROTOCOL / "src").glob("*.c")) + sorted((CONTACTS / "src").glob("*.c"))
     files += API_SOURCES + sorted((CLOUD / "src").glob("*.c"))
+    files += LIVE_SOURCES
     files += sorted((DESK / "src").glob("*.c")) + sorted((BRIDGE / "src").glob("*.c"))
     files += sorted((CONSOLE / "src").glob("*.c")) + [AT_DIAG] + DESK_APP
     files.append(SAMPLE / "main" / "main.c")

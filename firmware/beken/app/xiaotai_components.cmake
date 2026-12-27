@@ -328,10 +328,9 @@ endif()")
     REQUIRES xiaotai_framework xiaotai_port xiaotai_api xiaotai_call xiaotai_media
 )")
 
+    include("${repo_root}/core/live/CMakeLists.txt")
     _xt_prefix(_srcs "${repo_root}/core/desk"
-        src/desk.c src/desk_status.c src/live_business.c src/live_diagnostics.c src/live_ota.c
-        src/live_session.c src/live_session_view.c src/live_session_call.c src/live_session_busy.c
-        src/live_session_room.c src/live_session_ai.c src/live_session_pending.c src/desk_ui.c)
+        src/desk.c src/desk_status.c src/desk_ui.c ${xiaotai_live_sources})
     _xt_prefix(_incs "${repo_root}/core/desk" include)
     _xt_write_component("${comp_root}" "xiaotai_desk"
         "armino_component_register(
@@ -354,7 +353,7 @@ endif()")
     _xt_prefix(_srcs "${repo_root}/core/cloud"
         src/cloud.c src/desk_ui_selftest.c src/first_bind.c src/live_binding.c assembly/live_start.c)
     _xt_prefix(_incs "${repo_root}/core/cloud" include assembly)
-    _xt_prefix(_priv "${repo_root}/core/cloud" src "${repo_root}/core/desk/src" "${repo_root}/core/identity/src")
+    _xt_prefix(_priv "${repo_root}/core/cloud" src "${repo_root}/core/live/src" "${repo_root}/core/identity/src")
     _xt_write_component("${comp_root}" "xiaotai_cloud"
         "armino_component_register(
     SRCS ${_srcs}
