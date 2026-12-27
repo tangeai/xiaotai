@@ -221,7 +221,7 @@ void live_sess_drop_online_rings_locked(void)
 
 bool live_call_wait_for_answer_locked(const xiaotai_cloud_service_call_signal *device,
                                       const live_sess_voip_rejection_t *wx,
-                                      const char *name, bool video)
+                                      const char *name, bool video, live_call_video_t pair)
 {
     if (live_snap_locked()->call.state != XIAOTAI_UI_CALL_RINGING || g_sess.waiting_count == LIVE_WAITING_CALLS)
         return false;
@@ -229,7 +229,9 @@ bool live_call_wait_for_answer_locked(const xiaotai_cloud_service_call_signal *d
     const uint64_t gen = live_alloc_gen_locked();
     const uint32_t ms = g_live.config.ring_timeout_ms;
     live_waiting_call_t item = {
-        .call = {.state = XIAOTAI_UI_CALL_RINGING, .generation = gen, .incoming = 1, .ringing = 1, .video = video},
+        .call = {.state = XIAOTAI_UI_CALL_RINGING, .generation = gen, .incoming = 1, .ringing = 1,
+                 .video = video, .video_dir = live_video_direction(pair)},
+        .up = pair.up, .down = pair.down,
         .deadline = xiaotai_time_us() + (int64_t)ms * 1000,
         .wechat = wx != NULL,
     };
@@ -261,7 +263,9 @@ static void show_ring_locked(const live_waiting_call_t *item)
     g_sess.incoming = item->voip;
     memcpy(g_live.call_room, item->room, sizeof g_live.call_room);
     memcpy(g_live.call.peer_id, item->peer, sizeof g_live.call.peer_id);
-    g_live.call.orig_video_dir = item->call.video ? XIAOTAI_UI_CALL_VIDEO_SENDRECV : XIAOTAI_UI_CALL_VIDEO_NONE;
+    g_live.call.video_mode = item->up;
+    g_live.call.down = item->down;
+    g_live.call.orig_video_dir = item->call.video_dir;
     live_view_set_call_video_dir_locked(g_live.call.orig_video_dir);
     live_view_set_no_memory_locked(0U);
 }
@@ -269,6 +273,7 @@ static void show_ring_locked(const live_waiting_call_t *item)
 static void select_ring_locked(unsigned slot)
 {
     live_waiting_call_t first = {
+        .up = g_live.call.video_mode, .down = g_live.call.down,
         .call = live_snap_locked()->call, .deadline = g_live.call.ring_deadline_us,
         .timer = g_live.call.ring_timer_id, .voip = g_sess.incoming, .wechat = live_snap_locked()->call_is_wechat,
     };
@@ -315,14 +320,6 @@ static void send_declines_owner(const waiting_rejections_t *list)
     if (list->count) live_sess_start_call_notices();
 }
 #endif
-
-uint8_t live_call_video_dir(bool up_video, uint8_t down_video)
-{
-    if (up_video && down_video != 0U) return XIAOTAI_UI_CALL_VIDEO_SENDRECV;
-    if (up_video) return XIAOTAI_UI_CALL_VIDEO_SENDONLY;
-    if (down_video != 0U) return XIAOTAI_UI_CALL_VIDEO_RECVONLY;
-    return XIAOTAI_UI_CALL_VIDEO_NONE;
-}
 
 static void record_recent_call_locked(xiaotai_ui_call_reason_t reason)
 {
@@ -593,10 +590,11 @@ void live_sess_start_answer_owner(uint64_t gen)
         return;
     }
     sys_busy = live_sess_system_busy_locked();
-    const bool requested = live_snap_locked()->call_is_wechat && live_snap_locked()->call.video;
-    const bool use_caps = live_media_ops()->get_video_capabilities != NULL;
-    const xiaotai_media_video_capabilities_t caps = g_live.caps;
-    const live_sess_video_query_t query = requested ? live_media_ops()->get_preferred_video_mode : NULL;
+    uint8_t up, down;
+    live_call_profile(g_live.caps, &up, &down);
+    const bool unavailable = live_snap_locked()->call.video &&
+        (!live_snap_locked()->call.video_dir || (g_live.call.video_mode && g_live.call.video_mode != up) ||
+         (g_live.call.down && g_live.call.down != down));
     if (!sys_busy) {
         if (live_sess_deadline_expired(g_live.call.ring_deadline_us)) {
             ring_expired = true;
@@ -606,7 +604,7 @@ void live_sess_start_answer_owner(uint64_t gen)
     }
     live_lock_release();
 
-    if (sys_busy) {
+    if (sys_busy || unavailable) {
         live_sess_call_reject_action_owner(gen);
         return;
     }
@@ -615,16 +613,6 @@ void live_sess_start_answer_owner(uint64_t gen)
         return;
     }
 
-    uint8_t up = 0, down = 0;
-    if (requested) {
-        live_video_pair(caps, true, &up, &down);
-        if (!up && caps.down_mask && caps.screen_width && caps.screen_height) {
-            down = (caps.down_mask & (1U << XIAOTAI_VIDEO_H264))
-                       ? XIAOTAI_VIDEO_H264
-                       : ((caps.down_mask & (1U << XIAOTAI_VIDEO_MJPEG)) ? XIAOTAI_VIDEO_MJPEG : 0U);
-        }
-    }
-    const xiaotai_video_mode_t mode = use_caps ? up : live_sess_preferred_video(query);
     /* Arm independent answer deadline timer BEFORE revoking existing activity
      * or entering ANSWERING. Refusing to proceed when timer allocation fails
      * ensures TALKING can never be committed without an active deadline. */
@@ -650,11 +638,6 @@ void live_sess_start_answer_owner(uint64_t gen)
     g_live.call.ring_deadline_us = 0;
     g_live.call.answer_timer_id = tid;
     g_live.call.answer_deadline_us = ans_deadline;
-    g_live.call.down = down;
-    g_live.call.video_mode = mode;
-    live_view_set_call_video_locked(mode != XIAOTAI_VIDEO_OFF);
-    g_live.call.orig_video_dir = live_call_video_dir(mode != XIAOTAI_VIDEO_OFF, down);
-    live_view_set_call_video_dir_locked(g_live.call.orig_video_dir);
     live_view_set_call_mic_muted_locked(0U);
     live_view_set_call_camera_off_locked(0U);
     live_view_set_call_video_rotation_locked(0U);

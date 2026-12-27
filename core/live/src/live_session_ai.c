@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "live_session_internal.h"
+#include "call_video.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -64,6 +65,16 @@ static bool is_four_ascii_digits(const char *s)
         if (s[i] < '0' || s[i] > '9') return false;
     }
     return s[XIAOTAI_UI_ROOM_PASSWORD_DIGITS] == '\0';
+}
+
+static bool device_matches(const live_device_entry_t *device, const xiaotai_cloud_ai_method *msg,
+                           const char *wanted_name, bool *by_name)
+{
+    if (!wanted_name) return !strcmp(device->id, msg->target_id);
+    if (msg->target_id[0] && strcmp(device->id, msg->target_id)) return false;
+    char norm[65] = {0};
+    *by_name = live_normalize_contact_name(device->name, norm, sizeof norm) && !strcmp(norm, wanted_name);
+    return *by_name || (!msg->target_id[0] && !strcmp(device->id, msg->target_name));
 }
 
 static void handle_ai_tool_command_owner(uint64_t biz_gen, uint64_t rtc_gen, const xiaotai_cloud_ai_message *request)
@@ -139,19 +150,8 @@ static void handle_ai_tool_command_owner(uint64_t biz_gen, uint64_t rtc_gen, con
 
             if (msg->channel != XIAOTAI_CLOUD_AI_CHANNEL_WECHAT) {
                 for (uint16_t i = 0U; i < live_snap_locked()->device_count; ++i) {
-                    const live_device_entry_t *d = &g_live.devices[i];
-                    bool hit = false;
                     bool by_name = false;
-                    if (has_name) {
-                        char norm[65] = {0};
-                        by_name = live_normalize_contact_name(d->name, norm, sizeof norm) &&
-                                  strcmp(norm, wanted_name) == 0;
-                        hit = by_name || (!has_id && strcmp(d->id, msg->target_name) == 0);
-                        if (hit && has_id && strcmp(d->id, msg->target_id) != 0) hit = false;
-                    } else {
-                        hit = strcmp(d->id, msg->target_id) == 0;
-                    }
-                    if (hit) {
+                    if (device_matches(&g_live.devices[i], msg, has_name ? wanted_name : NULL, &by_name)) {
                         ++matches;
                         if (matches == 1U) {
                             matched_wechat = false;
@@ -200,6 +200,11 @@ static void handle_ai_tool_command_owner(uint64_t biz_gen, uint64_t rtc_gen, con
             } else if (matches > 1U || left_out) {
                 err_status = "ambiguous_target";
                 err_message = "找到多个同名联系人，请说明设备或微信联系人";
+            } else if (msg->media == XIAOTAI_CLOUD_AI_MEDIA_VIDEO &&
+                       !live_video_direction(live_dial_video_locked(
+                           matched_wechat ? XIAOTAI_UI_WECHAT_VIDEO_DIAL : XIAOTAI_UI_VIDEO_DIAL, matched_idx))) {
+                err_status = "unsupported";
+                err_message = "双方没有匹配的视频能力";
             } else if (matched_wechat) {
                 const live_wechat_entry_t *w = &g_live.wechats[matched_idx];
                 const bool can_opaque = w->has_opaque_ref && g_live.cloud_ops.voip_call_by_ref != NULL;
@@ -224,7 +229,9 @@ static void handle_ai_tool_command_owner(uint64_t biz_gen, uint64_t rtc_gen, con
                         handoff.wechat_contact = g_live.first_wechat;
                     }
                     live_copy_utf8(handoff.wechat_name, sizeof handoff.wechat_name, wname);
-                    handoff.video = msg->media != XIAOTAI_CLOUD_AI_MEDIA_AUDIO;
+                    handoff.device_index = matched_idx;
+                    handoff.video = msg->media != XIAOTAI_CLOUD_AI_MEDIA_AUDIO &&
+                        live_video_direction(live_dial_video_locked(XIAOTAI_UI_WECHAT_VIDEO_DIAL, matched_idx));
                     reply_channel = XIAOTAI_CLOUD_AI_CHANNEL_WECHAT;
                     live_copy_utf8(reply_matched_name, sizeof reply_matched_name, wname);
                     snprintf(reply_message, sizeof reply_message, "正在呼叫%s",
@@ -245,7 +252,7 @@ static void handle_ai_tool_command_owner(uint64_t biz_gen, uint64_t rtc_gen, con
                     handoff.book_gen = live_snap_locked()->contacts_generation;
                     handoff.online_gen = g_live.online_gen;
                     handoff.device_index = matched_idx;
-                    handoff.video = false;
+                    handoff.video = msg->media == XIAOTAI_CLOUD_AI_MEDIA_VIDEO;
                     reply_channel = XIAOTAI_CLOUD_AI_CHANNEL_DEVICE;
                     live_copy_utf8(reply_target_id, sizeof reply_target_id, d->id);
                     live_copy_utf8(reply_matched_name, sizeof reply_matched_name,

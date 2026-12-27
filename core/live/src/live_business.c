@@ -4,6 +4,7 @@
  * local-only room password projection, strict request validation with local
  * vs external origin separation, and A0 callback-slot injection. */
 #include "live_session_internal.h"
+#include "call_video.h"
 #include "../../call/src/cloud_link.h"
 #include "live_ota.h"
 #if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
@@ -399,6 +400,9 @@ static xiaotai_err_t check_target_locked(const xiaotai_ui_request_t *req)
             if (req->value != 0U) return XIAOTAI_ERR_NOT_FOUND;
         } else if (req->value >= live_snap_locked()->wechat_count) {
             return XIAOTAI_ERR_NOT_FOUND;
+        } else if (req->action == XIAOTAI_UI_WECHAT_VIDEO_DIAL &&
+                   !live_video_direction(live_dial_video_locked(req->action, req->value))) {
+            return XIAOTAI_ERR_NOT_SUPPORTED;
         }
         break;
     case XIAOTAI_UI_DEVICE_VIDEO_SENDONLY:
@@ -408,6 +412,8 @@ static xiaotai_err_t check_target_locked(const xiaotai_ui_request_t *req)
         if (live_snap_locked()->contacts_generation == 0U || req->generation != live_snap_locked()->contacts_generation)
             return XIAOTAI_ERR_INVALID_STATE;
         if (req->value >= live_snap_locked()->device_count) return XIAOTAI_ERR_NOT_FOUND;
+        if (req->action != XIAOTAI_UI_DIAL && !live_video_direction(live_dial_video_locked(req->action, req->value)))
+            return XIAOTAI_ERR_NOT_SUPPORTED;
         break;
     case XIAOTAI_UI_AI_INTERRUPT:
     case XIAOTAI_UI_AI_SUBMIT:
@@ -563,6 +569,13 @@ static xiaotai_err_t post_impl(const xiaotai_ui_request_t *request, bool externa
         return result;
     }
     xiaotai_err_t err = check_target_locked(request);
+    if (err == XIAOTAI_ERR_NOT_SUPPORTED &&
+        (request->action == XIAOTAI_UI_VIDEO_DIAL || request->action == XIAOTAI_UI_WECHAT_VIDEO_DIAL ||
+         request->action == XIAOTAI_UI_DEVICE_VIDEO_SENDONLY || request->action == XIAOTAI_UI_DEVICE_VIDEO_SENDRECV)) {
+        live_lock_release();
+        XIAOTAI_LOGW(LIVE_BIZ_TAG, "无法发起视频通话，双方没有匹配的视频能力");
+        return err;
+    }
 #if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
     if (err == XIAOTAI_OK && is_local_ui_action(request->action)) {
         /* A local action must not queue credentials after OTA takes the desk. */
@@ -693,6 +706,7 @@ xiaotai_err_t xiaotai_ui_contact(uint64_t generation, uint16_t index, xiaotai_ui
         return XIAOTAI_ERR_NOT_FOUND;
     }
     xiaotai_ui_contact_t copy = {0};
+    copy.video_dir = live_video_direction(live_dial_video_locked(XIAOTAI_UI_VIDEO_DIAL, index));
     copy.online_known = g_live.devices[index].online_known;
     copy.online = g_live.devices[index].online;
     memcpy(copy.name, g_live.devices[index].name, sizeof(copy.name));
@@ -1087,6 +1101,7 @@ static xiaotai_err_t set_book(const xiaotai_cloud_service_contact *items, size_t
                 }
                 live_copy_utf8(dst->display_name, sizeof dst->display_name,
                                dst->legacy_first ? g_live.first_wechat.name : items[i].name);
+                dst->peer_video = items[i].peer_video;
                 dst->video_capable = true;
                 ++wechat_entries;
             }
@@ -1101,6 +1116,7 @@ static xiaotai_err_t set_book(const xiaotai_cloud_service_contact *items, size_t
             if (devices < LIVE_MAX_DEVICES) {
                 memcpy(g_live.devices[devices].id, items[i].id, id_len + 1U);
                 live_copy_utf8(g_live.devices[devices].name, sizeof(g_live.devices[devices].name), items[i].name);
+                g_live.devices[devices].peer_video = items[i].peer_video;
                 g_live.devices[devices].online_known = items[i].online_known ? 1U : 0U;
                 g_live.devices[devices].online = (items[i].online_known && items[i].online) ? 1U : 0U;
                 ++devices;
@@ -1168,6 +1184,7 @@ static void copy_wechat_locked(const xiaotai_cloud_service_wechat_entry *entries
         dst->opaque_ref = entries[i].ref;
         live_copy_utf8(dst->display_name, sizeof dst->display_name, entries[i].name);
         dst->has_opaque_ref = (entries[i].ref.opaque[0] != 0U || entries[i].ref.opaque[1] != 0U);
+        dst->peer_video = entries[i].peer_video;
         dst->video_capable = entries[i].video_capable;
         ++n;
     }

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "live_session_internal.h"
+#include "call_video.h"
 #include "live_ota.h"
 #if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
 #include "local.h"
@@ -137,7 +138,7 @@ void live_recompute_actions_locked(void)
         break;
     case XIAOTAI_UI_CALL_TALKING:
         mask |= (UINT64_C(1) << XIAOTAI_UI_CALL_MIC_TOGGLE);
-        if (s_view.snap.call.video != 0U && live_media_ops()->set_inputs) {
+        if (g_live.call.video_mode != XIAOTAI_VIDEO_OFF && live_media_ops()->set_inputs) {
             mask |= (UINT64_C(1) << XIAOTAI_UI_CALL_CAMERA_TOGGLE);
         }
         if (s_view.snap.call.video != 0U || g_live.call.down != 0U) {
@@ -552,7 +553,7 @@ xiaotai_err_t xiaotai_ui_video_view(uint64_t revision, xiaotai_ui_video_view_t *
     if (e) return e;
     *out = (xiaotai_ui_video_view_t){g_live.caps.up_mask, g_live.caps.down_mask, g_live.caps.duplex_mask, 0, 0};
     if (s_view.snap.call.state >= XIAOTAI_UI_CALL_DIALING) {
-        out->up_video = g_live.call.video_mode;
+        out->up_video = s_view.snap.call_camera_off ? XIAOTAI_VIDEO_OFF : g_live.call.video_mode;
         out->down_video = g_live.call.down;
     } else if (s_view.snap.view.state == XIAOTAI_UI_SESSION_ACTIVE) {
         out->up_video = g_live.view.video_mode;
@@ -644,6 +645,8 @@ xiaotai_err_t xiaotai_ui_wechat_contact(uint64_t revision, uint16_t index, xiaot
         return XIAOTAI_ERR_NOT_FOUND;
     }
     xiaotai_ui_wechat_contact_t copy = {0};
+    copy.reserved[XIAOTAI_UI_WECHAT_VIDEO_DIR_INDEX] =
+        live_video_direction(live_dial_video_locked(XIAOTAI_UI_WECHAT_VIDEO_DIAL, index));
     copy.video_capable = g_live.wechats[index].video_capable ? 1U : 0U;
     live_copy_utf8(copy.name, sizeof copy.name, g_live.wechats[index].display_name);
     live_lock_release();
@@ -912,7 +915,13 @@ void live_view_ring_locked(uint64_t generation, uint8_t video, bool wechat)
     s_view.snap.call_mic_muted = 0U;
     s_view.snap.call_camera_off = 0U;
     s_view.snap.call_video_rotation = 0U;
-    s_view.snap.call_video_dir = video ? XIAOTAI_UI_CALL_VIDEO_SENDRECV : XIAOTAI_UI_CALL_VIDEO_NONE;
+    s_view.snap.call_video_dir = XIAOTAI_UI_CALL_VIDEO_NONE;
+}
+
+void live_view_agree_video_locked(uint8_t dir)
+{
+    s_view.snap.call.video_dir = dir;
+    s_view.snap.call_video_dir = dir;
 }
 
 void live_view_dial_failed_locked(uint64_t generation)

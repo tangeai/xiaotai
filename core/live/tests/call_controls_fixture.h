@@ -49,15 +49,20 @@ static void check_camera_gate(void)
     view_post(XIAOTAI_UI_CALL_MIC_TOGGLE, s.call.generation);
     view_post(XIAOTAI_UI_CALL_CAMERA_TOGGLE, s.call.generation);
     assert(gate_calls == 1 && last_gate == XIAOTAI_MEDIA_CAMERA_OFF);
+    assert(s.call.video_dir == s.call_video_dir && snap_now().call.video_dir == s.call.video_dir);
     assert(snap_now().call_camera_off && snap_now().call_mic_muted);
     assert(snap_now().call_video_dir == (s.call_video_dir == XIAOTAI_UI_CALL_VIDEO_SENDRECV ?
            XIAOTAI_UI_CALL_VIDEO_RECVONLY : XIAOTAI_UI_CALL_VIDEO_NONE));
+    xiaotai_ui_video_view_t video;
+    assert(!xiaotai_ui_video_view(snap_now().revision, &video) && video.up_video == XIAOTAI_VIDEO_OFF);
     gate_result = XIAOTAI_MEDIA_UNSUPPORTED;
     view_post(XIAOTAI_UI_CALL_CAMERA_TOGGLE, s.call.generation);
     assert(gate_calls == 2 && snap_now().call_camera_off);
     gate_result = XIAOTAI_MEDIA_OK;
     view_post(XIAOTAI_UI_CALL_CAMERA_TOGGLE, s.call.generation);
     assert(gate_calls == 3 && last_gate == XIAOTAI_MEDIA_CAMERA_LIVE);
+    assert(!xiaotai_ui_video_view(snap_now().revision, &video) && video.up_video != XIAOTAI_VIDEO_OFF);
+    assert(snap_now().call.video_dir == s.call.video_dir);
     assert(!snap_now().call_camera_off && snap_now().call_mic_muted && snap_now().call_video_dir == s.call_video_dir);
     view_post(XIAOTAI_UI_CALL_MIC_TOGGLE, s.call.generation);
 }

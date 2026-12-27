@@ -417,6 +417,9 @@ static xiaotai_media_video_capabilities_t s_video;
 static xiaotai_media_status_t live_video_capabilities(xiaotai_media_video_capabilities_t *out)
 {
     const xiaotai_media_status_t status = xiaotai_media_get_video_capabilities(out);
+    if (status == XIAOTAI_MEDIA_OK && s_has_available_needs && !(s_available_needs & XIAOTAI_NEED_CAMERA)) {
+        out->up_mask = out->duplex_mask = 0U;
+    }
     if (status == XIAOTAI_MEDIA_OK && s_has_available_needs && !(s_available_needs & XIAOTAI_NEED_DISPLAY)) {
         out->screen_width = out->screen_height = 0U;
         out->down_mask = out->duplex_mask = 0U;
@@ -2068,6 +2071,7 @@ static xiaotai_err_t live_module_init(void)
     }
 
     xiaotai_live_media_ops_t media_ops = xiaotai_live_media_ops_production();
+    media_ops.set_inputs = xiaotai_media_set_inputs;
     media_ops.get_video_capabilities = live_video_capabilities;
     media_ops.prompt_start = xiaotai_media_prompt_start;
     media_ops.prompt_cancel = xiaotai_media_prompt_cancel;
