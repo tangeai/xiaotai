@@ -109,12 +109,12 @@ void live_recompute_actions_locked(void)
         mask |= (UINT64_C(1) << XIAOTAI_UI_AI_STOP);
     }
 
-    if (!g_live.leaving && s_view.snap.room.state == XIAOTAI_UI_SESSION_ACTIVE) {
+    if (g_live.room.phase != ROOM_LEAVING && s_view.snap.room.state == XIAOTAI_UI_SESSION_ACTIVE) {
         mask |= (UINT64_C(1) << XIAOTAI_UI_ROOM_TALK);
         mask |= (UINT64_C(1) << XIAOTAI_UI_ROOM_LISTEN);
         mask |= (UINT64_C(1) << XIAOTAI_UI_ROOM_LEAVE);
         mask |= (UINT64_C(1) << XIAOTAI_UI_ROOM_DISCONNECT);
-    } else if (!g_live.leaving && s_view.snap.room.state == XIAOTAI_UI_SESSION_CONNECTING) {
+    } else if (g_live.room.phase != ROOM_LEAVING && s_view.snap.room.state == XIAOTAI_UI_SESSION_CONNECTING) {
         mask |= (UINT64_C(1) << XIAOTAI_UI_ROOM_LEAVE);
         mask |= (UINT64_C(1) << XIAOTAI_UI_ROOM_DISCONNECT);
     }
@@ -285,8 +285,8 @@ void live_view_build_locked(xiaotai_ui_snapshot_t *copy)
     if (copy->ai.state == XIAOTAI_UI_SESSION_ACTIVE && g_live.ai_start_us > 0 && now_us >= g_live.ai_start_us) {
         copy->ai.elapsed_s = (uint32_t)((now_us - g_live.ai_start_us) / 1000000);
     }
-    if (copy->room.state == XIAOTAI_UI_SESSION_ACTIVE && g_live.room_start_us > 0 && now_us >= g_live.room_start_us) {
-        copy->room.elapsed_s = (uint32_t)((now_us - g_live.room_start_us) / 1000000);
+    if (copy->room.state == XIAOTAI_UI_SESSION_ACTIVE && g_live.room.start_us > 0 && now_us >= g_live.room.start_us) {
+        copy->room.elapsed_s = (uint32_t)((now_us - g_live.room.start_us) / 1000000);
     }
     if (copy->view.state == XIAOTAI_UI_SESSION_ACTIVE && g_live.view_start_us > 0 && now_us >= g_live.view_start_us) {
         copy->view.elapsed_s = (uint32_t)((now_us - g_live.view_start_us) / 1000000);
@@ -563,8 +563,8 @@ xiaotai_err_t xiaotai_ui_room_member(uint64_t revision, uint16_t index, xiaotai_
 {
     xiaotai_err_t e = lock_revision(revision, out);
     if (e) return e;
-    if (index >= g_live.member_count || index >= s_view.snap.room_members) e = XIAOTAI_ERR_NOT_FOUND;
-    else *out = g_live.members[index];
+    if (index >= g_live.room.member_count || index >= s_view.snap.room_members) e = XIAOTAI_ERR_NOT_FOUND;
+    else *out = g_live.room.members[index];
     live_lock_release();
     return e;
 }
@@ -995,7 +995,23 @@ void live_view_set_ptt_locked(uint8_t value) { s_view.snap.ptt = value; }
 void live_view_set_resident_locked(uint8_t value) { s_view.snap.resident = value; }
 void live_view_set_room_elapsed_s_locked(uint32_t value) { s_view.snap.room.elapsed_s = value; }
 void live_view_set_room_generation_locked(uint64_t value) { s_view.snap.room.generation = value; }
-void live_view_set_room_state_locked(uint8_t value) { s_view.snap.room.state = value; }
+
+/* Joining still projects as connecting. Keep the active view until leave
+ * completes, with actions disabled by the private leaving phase. */
+bool live_view_room_step_locked(live_room_event_t event)
+{
+    static const uint8_t projection[ROOM_PHASE_COUNT] = {
+        [ROOM_IDLE] = XIAOTAI_UI_SESSION_IDLE,
+        [ROOM_CONNECTING] = XIAOTAI_UI_SESSION_CONNECTING,
+        [ROOM_JOINING] = XIAOTAI_UI_SESSION_CONNECTING,
+        [ROOM_ACTIVE] = XIAOTAI_UI_SESSION_ACTIVE,
+        [ROOM_LEAVING] = XIAOTAI_UI_SESSION_ACTIVE,
+    };
+    if (!live_room_step(&g_live.room.phase, event)) return false;
+    s_view.snap.room.state = projection[g_live.room.phase];
+    return true;
+}
+
 void live_view_set_room_created_locally_locked(uint8_t value) { s_view.snap.room_created_locally = value; }
 void live_view_set_room_error_locked(uint8_t value) { s_view.snap.room_error = value; }
 void live_view_set_room_has_password_locked(uint8_t value) { s_view.snap.room_has_password = value; }

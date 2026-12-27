@@ -644,11 +644,11 @@ xiaotai_err_t xiaotai_ui_room_password_local(uint64_t room_generation, xiaotai_u
         live_lock_release();
         return XIAOTAI_ERR_INVALID_STATE;
     }
-    if (!g_live.room_created_locally || g_live.room_local_password[0] == '\0') {
+    if (!live_snap_locked()->room_created_locally || g_live.room.local_password[0] == '\0') {
         live_lock_release();
         return XIAOTAI_ERR_NOT_FOUND;
     }
-    memcpy(out->digits, g_live.room_local_password, sizeof(out->digits));
+    memcpy(out->digits, g_live.room.local_password, sizeof(out->digits));
     live_lock_release();
     return XIAOTAI_OK;
 }
@@ -843,7 +843,7 @@ static void drop_online_data_locked(void)
     live_sess_drop_online_rings_locked();
 #endif
     g_live.contacts_refresh = 0U;
-    g_live.assignment_version = 0;
+    g_live.room.assignment_version = 0;
     live_view_clear_book_locked();
     g_live.wechat_entry_count = 0U;
     wipe_wechat_routes_locked();

@@ -343,8 +343,8 @@ static void live_session_on_call_signal_impl(const xiaotai_cloud_service_call_si
 
     if (room_cancel) {
         bool match = live_snap_locked()->room.state != XIAOTAI_UI_SESSION_IDLE &&
-                     g_live.active_room.id[0] != '\0' &&
-                     strcmp(g_live.active_room.id, sig->room_id) == 0;
+                     g_live.room.active.id[0] != '\0' &&
+                     strcmp(g_live.room.active.id, sig->room_id) == 0;
         bool recorded = false;
         if (!match && sig->room_id[0] != '\0') {
             bool teardown_now = false;
