@@ -2088,6 +2088,27 @@ static void test_p0_3_not_sent_receipt_unblocks_production_online(void)
     reset_harness();
 }
 
+#ifdef TEST_CLOCK_CONFIG
+static atomic_bool clock_config_seen;
+xiaotai_err_t __real_xiaotai_clock_init(const xiaotai_clock_config_t *config);
+xiaotai_err_t __wrap_xiaotai_clock_init(const xiaotai_clock_config_t *config)
+{
+    assert(config && config->server_count == 2U && config->servers && config->timezone);
+#ifdef TEST_CLOCK_OVERRIDE
+    assert(strcmp(config->servers[0], "time.test") == 0);
+    assert(strcmp(config->servers[1], "backup.test") == 0);
+    assert(strcmp(config->timezone, "UTC0") == 0);
+#else
+    assert(strcmp(config->servers[0], "ntp.aliyun.com") == 0);
+    assert(strcmp(config->servers[1], "pool.ntp.org") == 0);
+    assert(strcmp(config->timezone, "CST-8") == 0);
+#endif
+    assert(!config->probe && !config->trust_kept_time && !config->keep_running);
+    atomic_store(&clock_config_seen, true);
+    return __real_xiaotai_clock_init(config);
+}
+#endif
+
 /* P0-4: Interruptible clock sync during 15s NTP stall (no 5s timeout + UAF on reset),
  * AND persistent BUSY during reset retains s_cloud_session handle instead of losing it. */
 static void test_p0_4_clock_sync_interrupt_and_busy_handle_retention(void)
@@ -2097,6 +2118,10 @@ static void test_p0_4_clock_sync_interrupt_and_busy_handle_retention(void)
     xiaotai_http_host_set_responder(prod_http_responder, NULL, false);
     xiaotai_clock_host_reset();
     xiaotai_clock_host_hold(true);
+#ifdef TEST_CLOCK_CONFIG
+    atomic_store(&clock_config_seen, false);
+    atomic_store(&fallback_source, XIAOTAI_LIVE_BOOT_NET_PENDING);
+#endif
 
     g_delegate_fw_start = true;
     xiaotai_app_start("http://ep.example.test/services", fake_boot);
@@ -2117,6 +2142,10 @@ static void test_p0_4_clock_sync_interrupt_and_busy_handle_retention(void)
         xiaotai_delay_ms(5U);
     }
 
+#ifdef TEST_CLOCK_CONFIG
+    assert(atomic_load(&clock_config_seen));
+    assert(xiaotai_app_ota_health() == XIAOTAI_APP_OTA_PENDING);
+#endif
     /* Reset MUST interrupt clock wait promptly (< 2s, NOT wait 5s and destroy session under UAF). */
     const int64_t t0 = xiaotai_time_us();
     xiaotai_live_start_reset();
