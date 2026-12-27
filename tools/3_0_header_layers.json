@@ -78,6 +78,7 @@
     "xiaotai/net.h": "net",
     "xiaotai/net_config.h": "net",
     "xiaotai/net_driver.h": "net",
+    "xiaotai/net_link.h": "net_api",
     "xiaotai/net_rtc.h": "net_rtc",
     "xiaotai/ota_writer.h": "common",
     "xiaotai/port/atomic.h": "port_public",
