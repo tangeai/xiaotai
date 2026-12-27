@@ -3,6 +3,11 @@
 #include "xiaotai/port/os.h"
 #include <stdbool.h>
 #include <stddef.h>
+#include <sys/time.h>
+
+#if defined(BUS_CAMERA_DVP) && defined(BUS_CAMERA_CSI)
+#error "Select only one camera backend: DVP or CSI"
+#endif
 #ifdef BUS_CAMERA_DVP
 #include "esp_camera.h"
 static camera_fb_t *frame;
@@ -24,6 +29,10 @@ int bus_route_camera(const bus_camera_route_t *r)
     if (active) return XIAOTAI_ERR_BUSY;
     if (!r) {
         route = (bus_camera_route_t){0};
+        image_bytes = 0;
+#ifndef BUS_CAMERA_DVP
+        index_held = 0;
+#endif
         return XIAOTAI_OK;
     }
     if (!r->width || !r->height) return XIAOTAI_ERR_INVALID_ARG;
@@ -69,6 +78,25 @@ static int camera_open(const xiaotai_stream_config_t *c, xiaotai_stream_t **out,
     return XIAOTAI_OK;
 }
 
+static uint64_t timestamp_us(struct timeval stamp)
+{
+    if (stamp.tv_sec < 0 || stamp.tv_usec < 0 || stamp.tv_usec >= 1000000) return 0;
+    return (uint64_t)stamp.tv_sec * 1000000 + stamp.tv_usec;
+}
+
+#ifndef BUS_CAMERA_DVP
+static int camera_ioctl(unsigned long request, struct v4l2_buffer *b)
+{
+    /* Bound retries so repeated signals cannot stall a nonblocking poll. */
+    int rc;
+    unsigned attempts = 4;
+    do {
+        rc = ioctl(route.fd, request, b);
+    } while (rc < 0 && errno == EINTR && --attempts);
+    return rc;
+}
+#endif
+
 static int put_frame(void)
 {
 #ifdef BUS_CAMERA_DVP
@@ -78,7 +106,7 @@ static int put_frame(void)
     struct v4l2_buffer b = {.type = V4L2_BUF_TYPE_VIDEO_CAPTURE, .memory = V4L2_MEMORY_USERPTR,
                             .index = index_held, .length = route.capacity,
                             .m.userptr = (unsigned long)(uintptr_t)route.pool[index_held]};
-    if (ioctl(route.fd, VIDIOC_QBUF, &b)) return XIAOTAI_FAIL;
+    if (camera_ioctl(VIDIOC_QBUF, &b)) return XIAOTAI_FAIL;
 #endif
     held = false;
     return XIAOTAI_OK;
@@ -96,11 +124,11 @@ static int poll_frame(const uint8_t **data, xiaotai_buffer_t *info)
         !frame->len || frame->len > IDF_CAMERA_LIMIT || (image_bytes && frame->len != image_bytes))
         return XIAOTAI_ERR_INVALID_RESPONSE;
     info->capacity = info->bytes = frame->len;
-    info->timestamp_us = (uint64_t)frame->timestamp.tv_sec * 1000000 + frame->timestamp.tv_usec;
+    info->timestamp_us = timestamp_us(frame->timestamp);
     *data = frame->buf;
 #else
     struct v4l2_buffer b = {.type = V4L2_BUF_TYPE_VIDEO_CAPTURE, .memory = V4L2_MEMORY_USERPTR};
-    if (ioctl(route.fd, VIDIOC_DQBUF, &b))
+    if (camera_ioctl(VIDIOC_DQBUF, &b))
         return errno == EAGAIN || errno == ETIMEDOUT ? XIAOTAI_ERR_TIMEOUT : XIAOTAI_FAIL;
     if (b.index >= route.count) return XIAOTAI_ERR_INVALID_RESPONSE;
     held = true;
@@ -109,7 +137,7 @@ static int poll_frame(const uint8_t **data, xiaotai_buffer_t *info)
     if ((b.flags & V4L2_BUF_FLAG_ERROR) || !info->bytes || info->bytes > route.capacity ||
         (image_bytes && info->bytes != image_bytes)) return XIAOTAI_ERR_INVALID_RESPONSE;
     info->capacity = route.capacity;
-    info->timestamp_us = (uint64_t)b.timestamp.tv_sec * 1000000 + b.timestamp.tv_usec;
+    info->timestamp_us = timestamp_us(b.timestamp);
     *data = route.pool[b.index];
 #endif
     return XIAOTAI_OK;

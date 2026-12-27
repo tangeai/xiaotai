@@ -114,34 +114,39 @@ static int test_pcm(void)
 static uint8_t pixels[8];
 static uint32_t returns;
 static bool bad;
+static int seconds, micros = 123;
 #ifdef BUS_CAMERA_DVP
 #include "esp_camera.h"
-static camera_fb_t fb = {.buf = pixels, .width = 2, .height = 2, .format = PIXFORMAT_YUV422,
-                         .timestamp.tv_usec = 123};
+static camera_fb_t fb = {.buf = pixels, .width = 2, .height = 2, .format = PIXFORMAT_YUV422};
 bool esp_camera_available_frames(void) { return ready; }
 camera_fb_t *esp_camera_fb_get(void)
 {
     fb.len = bad ? 7 : 8;
+    fb.timestamp.tv_sec = seconds;
+    fb.timestamp.tv_usec = micros;
     return &fb;
 }
 void esp_camera_fb_return(camera_fb_t *f) { assert(f == &fb); ++returns; }
 #else
 #include "linux/videodev2.h"
 #include <errno.h>
-static bool fail_return;
+static bool fail_return, interrupt_get, interrupt_put;
 int mock_camera_ioctl(int fd, int request, struct v4l2_buffer *b)
 {
     assert(fd == 3 && b->memory == V4L2_MEMORY_USERPTR && b->type == V4L2_BUF_TYPE_VIDEO_CAPTURE);
     if (request == VIDIOC_QBUF) {
         assert(!b->index && b->m.userptr == (uintptr_t)pixels && b->length == sizeof(pixels));
-        if (fail_return) return -1;
+        if (interrupt_put) { interrupt_put = false; errno = EINTR; return -1; }
+        if (fail_return) { errno = EIO; return -1; }
         ++returns;
         return 0;
     }
     assert(request == VIDIOC_DQBUF);
+    if (interrupt_get) { interrupt_get = false; errno = EINTR; return -1; }
     if (!ready) { errno = EAGAIN; return -1; }
     b->bytesused = bad ? 7 : 8;
-    b->timestamp.tv_usec = 123;
+    b->timestamp.tv_sec = seconds;
+    b->timestamp.tv_usec = micros;
     return 0;
 }
 #endif
@@ -187,6 +192,22 @@ static int test_camera(void)
     fail_return = false;
 #endif
     assert(!ops->release(loan) && returns == 3);
+    assert(!ops->close(s, 0));
+    assert(!bus_route_camera(NULL));
+    s = NULL;
+    assert(ops->open(&fixture.config, &s, &alignment) == XIAOTAI_ERR_NOT_FOUND && !s);
+    assert(!bus_route_camera(&route));
+    assert(!ops->open(&fixture.config, &s, &alignment));
+#ifdef BUS_CAMERA_CSI
+    interrupt_get = interrupt_put = true;
+#endif
+    seconds = -1;
+    assert(!ops->acquire(s, &loan, &data, &b, 0) && b.timestamp_us == 0);
+    assert(!ops->release(loan) && returns == 4);
+    seconds = 1;
+    micros = -1;
+    assert(!ops->acquire(s, &loan, &data, &b, 0) && b.timestamp_us == 0);
+    assert(!ops->release(loan) && returns == 5);
     assert(!ops->close(s, 0));
     assert(!bus_route_camera(NULL));
     return 0;

@@ -175,13 +175,18 @@ xiaotai_host_test(port_conformance_beken
 target_compile_definitions(port_conformance_beken PRIVATE
     XIAOTAI_BEKEN_HOST_TEST=1 XIAOTAI_BK_DISABLE_DEFAULT_CA=1)
 
-foreach(camera DVP CSI NONE)
-    set(test port_conformance_idf_${camera})
-    xiaotai_host_test(${test} SOURCES idf_stream_test.c ../common/chip.c ../esp-idf/pcm_idf.c
-        INCLUDE idf_mock ../esp-idf/include LINK port_conformance_suite xiaotai_port)
-    target_compile_definitions(${test} PRIVATE BUS_I2S=1)
-    if(NOT camera STREQUAL "NONE")
-        target_sources(${test} PRIVATE ../esp-idf/camera_idf.c)
-        target_compile_definitions(${test} PRIVATE BUS_CAMERA_${camera}=1 SOC_I2S_SUPPORTS_TDM=1)
-    endif()
-endforeach()
+set(idf_stream_sources idf_stream_test.c ../common/chip.c ../esp-idf/pcm_idf.c)
+xiaotai_host_test(port_conformance_idf_DVP
+    SOURCES ${idf_stream_sources} ../esp-idf/camera_idf.c
+    INCLUDE idf_mock ../esp-idf/include LINK port_conformance_suite xiaotai_port)
+target_compile_definitions(port_conformance_idf_DVP PRIVATE BUS_I2S=1 BUS_CAMERA_DVP=1 SOC_I2S_SUPPORTS_TDM=1)
+
+xiaotai_host_test(port_conformance_idf_CSI
+    SOURCES ${idf_stream_sources} ../esp-idf/camera_idf.c
+    INCLUDE idf_mock ../esp-idf/include LINK port_conformance_suite xiaotai_port)
+target_compile_definitions(port_conformance_idf_CSI PRIVATE BUS_I2S=1 BUS_CAMERA_CSI=1 SOC_I2S_SUPPORTS_TDM=1)
+
+xiaotai_host_test(port_conformance_idf_NONE
+    SOURCES ${idf_stream_sources}
+    INCLUDE idf_mock ../esp-idf/include LINK port_conformance_suite xiaotai_port)
+target_compile_definitions(port_conformance_idf_NONE PRIVATE BUS_I2S=1)
