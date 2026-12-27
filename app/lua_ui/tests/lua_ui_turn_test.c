@@ -11,9 +11,11 @@ static int bad, checks; static const char *now_case = "";
 #define OK(x) do { ++checks; if (!(x)) { ++bad; printf("  不对 %s:%d  %s\n", now_case, __LINE__, #x); } } while (0)
 
 /* ---- 假耗时 ---- */
-static uint64_t us; static uint32_t c_obj, c_text, c_lay, c_tick, fresh_objs; static uint64_t longest; static bool no_clock;
+static uint64_t us; static uint32_t c_obj, c_text, c_lay, c_tick, fresh_objs; static uint64_t longest; static bool no_clock; static int no_object, no_timer; /* 数到第几个就建不出来，像 LVGL 的堆满了 */
 lv_obj_t *__real_lv_obj_class_create_obj(const lv_obj_class_t *c, lv_obj_t *p); void __real_lv_label_set_text(lv_obj_t *o, const char *s); void __real_lv_obj_update_layout(const lv_obj_t *o);
 lv_obj_t *__wrap_lv_obj_class_create_obj(const lv_obj_class_t *c, lv_obj_t *p) { us += c_obj; ++fresh_objs; return __real_lv_obj_class_create_obj(c, p); }
+lv_obj_t *__real_lv_obj_create(lv_obj_t *p); lv_obj_t *__wrap_lv_obj_create(lv_obj_t *p) { return no_object && !--no_object ? NULL : __real_lv_obj_create(p); } /* LV_USE_ASSERT_NULL 开着时 LVGL 自己就停在里面，这里模拟关掉它的板子 */
+lv_timer_t *__real_lv_timer_create(lv_timer_cb_t f, uint32_t ms, void *d); lv_timer_t *__wrap_lv_timer_create(lv_timer_cb_t f, uint32_t ms, void *d) { return no_timer && !--no_timer ? NULL : __real_lv_timer_create(f, ms, d); }
 void __wrap_lv_label_set_text(lv_obj_t *o, const char *s) { us += c_text; __real_lv_label_set_text(o, s); }
 void __wrap_lv_obj_update_layout(const lv_obj_t *o) { us += (uint64_t)fresh_objs * c_lay; fresh_objs = 0; __real_lv_obj_update_layout(o); }
 static uint64_t now_us(void *c) { (void)c; return us += c_tick; }
@@ -346,11 +348,25 @@ static void t_slide_midway(void) /* 回调分拍做到一半时：滑进来的�
         const char *p = strstr(logs, "a|"), *l = strstr(logs, "|b|"), *r = strstr(logs, "|c|"); OK((p != NULL) == (r != NULL)); OK(!l || p); OK(!strstr(logs, "A|") && !strstr(logs, "B|") && !strstr(logs, "C|")); close_ui();
     }
 }
+static void t_no_object(void) /* LVGL 一时建不出对象：不崩，也不丢，留在原处，下一拍再试 */
+{
+    static const char good[] = "return { api=1, id='s', name='s', uses={}, mount=function(ui) ui.after(100, function() error('坏了') end) return ui.box{ w=50, h=50 } end }";
+    before(); const lua_ui_host_t h = host(); no_object = 1; OK(!ui_switch_create(root, 320, 240, &p_face)); OK(p_up == 0); ui_switch_t *w = ui_switch_create(root, 320, 240, &p_face); OK(w && p_up == 1);
+    no_object = 1; OK(ui_switch_to_lua(w, &h, good, sizeof good - 1, "t.lua") == LUA_UI_MEMORY); OK(ui_switch_report(w).message[0]); OK(p_up == 1 && !ui_switch_lua_active(w)); OK(ui_switch_to_lua(w, &h, good, sizeof good - 1, "t.lua") == LUA_UI_OK); OK(p_up == 0);
+    kit_state(KIT_INCOMING); no_object = 1; ui_switch_tick(w); OK(p_up == 0 && ui_switch_lua_active(w) && ui_switch_report(w).cover == UI_COVER_NONE); ui_switch_tick(w); OK(p_up == 1 && ui_switch_report(w).cover == UI_COVER_CALL); kit_state(KIT_IDLE); ui_switch_tick(w); OK(p_up == 0); /* 来电页 */
+    for (int k = 0; k < 60 && ui_switch_lua(w) && !lua_ui_fault(ui_switch_lua(w), NULL); ++k) step(1);
+    no_object = 1; ui_switch_tick(w); OK(p_up == 0 && !ui_switch_lua_active(w)); step(1); ui_switch_key(w, LUA_UI_KEY_CALL, LUA_UI_KEY_TAP); ui_switch_tick(w); OK(p_up == 1); OK(ui_switch_report(w).fallbacks == 1 && ui_switch_report(w).reason == LUA_UI_SCRIPT); step(3); /* 出错退回 */
+    static const char many[] = "return { api=1, id='s', name='s', uses={states={'clock.minute'}}, mount=function(ui) local b = ui.box{ w=50, h=50, ui.box{ w=9, h=9 } } ui.every(100, function() end) ui.after(100, function() b:add(ui.box{ w=9, h=9 }) end) return b end }";
+    for (int k = 1; k <= 4; ++k) { no_object = k; OK(ui_switch_to_lua(w, &h, many, sizeof many - 1, "t.lua") == LUA_UI_MEMORY); OK(!no_object); OK(p_up == 1 && !ui_switch_lua_active(w)); OK(ui_switch_report(w).message[0]); step(1); } /* 外框、底板、每一个节点 */
+    for (int k = 1; k <= 4; ++k) { no_timer = k; OK(ui_switch_to_lua(w, &h, many, sizeof many - 1, "t.lua") == LUA_UI_MEMORY); OK(!no_timer); OK(p_up == 1 && !ui_switch_lua_active(w)); step(1); } /* 分拍、时钟、脚本的两个 */
+    OK(ui_switch_to_lua(w, &h, many, sizeof many - 1, "t.lua") == LUA_UI_OK); no_object = 1; for (int k = 0; k < 40 && ui_switch_lua_active(w); ++k) { step(1); ui_switch_tick(w); } OK(!no_object); OK(!ui_switch_lua_active(w) && p_up == 1 && ui_switch_report(w).reason == LUA_UI_MEMORY); /* 上屏以后才不够 */
+    ui_switch_destroy(w); OK(p_up == 0); OK(!no_object); close_ui();
+}
 
 int main(int argc, char **argv)
 {
     static const struct { const char *name; void (*fn)(void); } all[] = {{"go_everywhere", t_go_everywhere}, {"add", t_add}, {"old_page_lives", t_old_page_lives}, {"lines_last", t_lines_last}, {"call_midway", t_call_midway}, {"keys_midway", t_keys_midway}, {"release_midway", t_release_midway}, {"press_midway", t_press_midway}, {"tap_midway", t_tap_midway}, {"go_again_midway", t_go_again_midway},
-        {"slide_midway", t_slide_midway}, {"timers_midway", t_timers_midway}, {"close_midway", t_close_midway}, {"cover_midway", t_cover_midway}, {"still_limited", t_still_limited}, {"open_slowly", t_open_slowly}, {"long_to_write", t_long_to_write}, {"small_is_whole", t_small_is_whole}, {"no_clock", t_no_clock}, {"first_update", t_first_update}, {"random", t_random}, {"no_leak", t_no_leak}};
+        {"slide_midway", t_slide_midway}, {"timers_midway", t_timers_midway}, {"close_midway", t_close_midway}, {"cover_midway", t_cover_midway}, {"still_limited", t_still_limited}, {"open_slowly", t_open_slowly}, {"long_to_write", t_long_to_write}, {"small_is_whole", t_small_is_whole}, {"no_clock", t_no_clock}, {"first_update", t_first_update}, {"random", t_random}, {"no_leak", t_no_leak}, {"no_object", t_no_object}};
     setvbuf(stdout, NULL, _IOLBF, 0); kit_open(320, 240); int ran = 0, part = 0, parts = 1; if (getenv("PART")) sscanf(getenv("PART"), "%d/%d", &part, &parts);
     for (unsigned i = 0; i < sizeof all / sizeof *all; ++i) { if ((argc > 1 && strncmp(all[i].name, argv[1], strlen(argv[1]))) || (int)(i % (unsigned)parts) != part) continue; now_case = all[i].name; const int was = bad; all[i].fn(); printf("%s %s\n", bad == was ? "通过" : "失败", now_case); ++ran; }
     printf("%d 个用例，%d 项检查，%d 项不对\n", ran, checks, bad); return bad ? 1 : ran ? 0 : 2;

@@ -61,15 +61,15 @@ static void drag(int x0, int y0, int x1, int y1, bool lift) { kit_touch(x0, y0, 
 /* ---- 像素画放大：每格一样大，不管重画哪一块 ---- */
 enum { CW = 7, CH = 5 }; static const uint16_t cell_565[] = {0xffff, 0xf800, 0x07e0, 0x001f};
 static int cell(int x, int y, int f) { return (x * 7 + y * 3 + f + (x == 0 || x == CW - 1 || y == 0 || y == CH - 1)) % 4; } /* 0 是透明 */
-static void cells(char *out, int f) { char *q = out; for (int y = 0; y < CH; ++y) { *q++ = '"'; for (int x = 0; x < CW; ++x) *q++ = ".rgb"[cell(x, y, f)]; q += sprintf(q, "\", "); } }
-/* 屏上每一点和「像素中心落在哪一格」比。离格线不到 0.02 像素的点两边都算对，只有转过的图才会有。返回不对的点数 */
+static void cells(char *out, int f) { char *q = out; for (int y = 0; y < CH; ++y) { *q++ = '"'; for (int x = 0; x < CW; ++x) *q++ = ".rgb"[cell(x, y, f)]; memcpy(q, "\", ", 4); q += 3; } }
+/* 屏上每一点和「像素中心落在哪一格」比。离格线不到 0.02 像素的点两边都算对，落在格角上的四格都算对，只有转过或缩放过的图才会有。返回不对的点数 */
 static int cells_off(int px, int ox, int oy, double sx, double sy, double deg, double pivx, double pivy, int f, uint16_t tint)
 {
     const double r = deg * 3.14159265358979 / 180, c = cos(r), s = sin(r), e = 0.02; int off = 0;
     for (int y = 0; y < 240; ++y) for (int x = 0; x < 320; ++x) {
         const uint16_t got = kit_pixel(x, y); bool ok = false;
-        for (int k = 0; k < 5 && !ok; ++k) {
-            const double dx = x + 0.5 - ox - pivx + (k == 1 ? e : k == 2 ? -e : 0), dy = y + 0.5 - oy - pivy + (k == 3 ? e : k == 4 ? -e : 0), qx = ((c * dx + s * dy) / sx + pivx) / px, qy = ((c * dy - s * dx) / sy + pivy) / px;
+        for (int k = 0; k < 9 && !ok; ++k) {
+            const double dx = x + 0.5 - ox - pivx + ((k + 1) % 3 - 1) * e, dy = y + 0.5 - oy - pivy + ((k / 3 + 1) % 3 - 1) * e, qx = ((c * dx + s * dy) / sx + pivx) / px, qy = ((c * dy - s * dx) / sy + pivy) / px;
             const int v = qx >= 0 && qy >= 0 && qx < CW && qy < CH ? cell((int)qx, (int)qy, f) : 0; ok = got == (v && tint ? tint : cell_565[v]); if (deg == 0 && sx == 1 && sy == 1) break;
         }
         off += !ok;
@@ -376,6 +376,10 @@ static void t_keys_declared(void)
     /* 读错名字：当场说清楚，不给 nil */
     static const struct { const char *read, *a, *b; } wrong[] = {{"ui.keys.volume_up", "volume_up", "vol_up"}, {"ui.keys.volume_down", "volume_down", "vol_down"}, {"ui.keys.contact", "contact", "call"}, {"ui.keys.mian", "mian", "main vol_up vol_down ptt call aux1 aux2"}};
     for (unsigned i = 0; i < sizeof wrong / sizeof *wrong; ++i) { char s[200]; snprintf(s, sizeof s, "mount=function(ui) if %s then print('x') end return ui.box{} end", wrong[i].read); before(); OK(run_on(0xff, LUA_UI_FULL_YES, true, s) == LUA_UI_SCRIPT); OK(says(wrong[i].a) && says(wrong[i].b) && says("t.lua:1")); close_ui(); }
+    /* 只读：改不了，也绕不过去；照样能用 pairs 数一遍 */
+    static const char *const writes[] = {"ui.keys.aux2 = false", "ui.keys.mine = true", "local _, t = pairs(ui.keys) t.aux2 = false if ui.keys.aux2 then ui.keys[1] = 1 end"};
+    for (unsigned i = 0; i < sizeof writes / sizeof *writes; ++i) { char s[200]; snprintf(s, sizeof s, "mount=function(ui) %s return ui.box{} end", writes[i]); before(); OK(run_on(0xff, LUA_UI_FULL_YES, true, s) == LUA_UI_SCRIPT); OK(says("只读") && says("t.lua:1")); close_ui(); }
+    before(); OK(run_on(0xff & ~LUA_UI_KEY_BIT(LUA_UI_KEY_PTT), LUA_UI_FULL_YES, true, "mount=function(ui) local n, yes = 0, 0 for k, v in pairs(ui.keys) do n = n + 1 if v then yes = yes + 1 end end print(n, yes) return ui.box{} end") == LUA_UI_OK); OK(!strcmp(last_log, "7  6")); close_ui();
 }
 /* 旧键名：打开时就报，带行号和新名；别的地方写 contact 不能误伤 */
 static void t_key_old_names(void)
@@ -397,8 +401,8 @@ static void t_key_old_names(void)
         "local p return { api=1, id='t', name='t', mount=function(ui) p = ui.pages{ start='main', main=function() return ui.box{} end, contact=function() return ui.box{} end } return p end, key=function(ui, k, e) if k == 'main' then p:go('contact') end end }",
         TOP("local volume_up, contact = 1, 2") "key=function(ui, k, e) print(volume_up + contact) end }", TOP("local t = { main=1, ptt=2, { contact=3 } }") "key=function(ui, k, e) print(t[k]) end }"};
     for (unsigned i = 0; i < sizeof fine / sizeof *fine; ++i) { before(); const lua_ui_err_t e = open_text(fine[i]); if (e) printf("  第 %u 段误伤：%s\n", i, why); OK(e == LUA_UI_OK); close_ui(); }
-    before(); char *deep = malloc(60000); size_t n = (size_t)sprintf(deep, "local t = "); for (int i = 0; i < 40; ++i) deep[n++] = '{'; n += (size_t)sprintf(deep + n, " main=1, contact=2 "); for (int i = 0; i < 40; ++i) deep[n++] = '}'; /* 套得再深也不越界 */
-    sprintf(deep + n, " %s", TOP("") "key=function() end }"); const lua_ui_err_t e = open_text(deep); OK(e == LUA_UI_BAD_MANIFEST || e == LUA_UI_OK || e == LUA_UI_BAD_SOURCE); free(deep); close_ui();
+    before(); enum { ROOM = 60000 }; char *deep = malloc(ROOM); size_t n = (size_t)snprintf(deep, ROOM, "local t = "); for (int i = 0; i < 40; ++i) deep[n++] = '{'; n += (size_t)snprintf(deep + n, ROOM - n, " main=1, contact=2 "); for (int i = 0; i < 40; ++i) deep[n++] = '}'; /* 套得再深也不越界 */
+    snprintf(deep + n, ROOM - n, " %s", TOP("") "key=function() end }"); const lua_ui_err_t e = open_text(deep); OK(e == LUA_UI_BAD_MANIFEST || e == LUA_UI_OK || e == LUA_UI_BAD_SOURCE); free(deep); close_ui();
 }
 
 /* ---- 出错与清理 ---- */
@@ -577,6 +581,30 @@ static void t_rescue_thread(void)
     int n = 0; while (ui_switch_lua_active(s) && n < 100000) { spin(s, 16); ++n; } clock_gettime(CLOCK_MONOTONIC, &b); pthread_join(t, NULL); OK(!ui_switch_lua_active(s)); OK((b.tv_sec - a.tv_sec) * 1000 + (b.tv_nsec - a.tv_nsec) / 1000000 < 1000); ui_switch_destroy(s); close_ui();
 }
 
+/* 没给全的参数只能得到「不行」，不能崩 */
+static void t_switch_nulls(void)
+{
+    before(); const lua_ui_host_t h = host(); ui_face_t half = c_face; half.mount = NULL; OK(!ui_switch_create(root, 320, 240, &half)); half = c_face; half.update = NULL; OK(!ui_switch_create(root, 320, 240, &half)); half = c_face; half.unmount = NULL; OK(!ui_switch_create(root, 320, 240, &half));
+    OK(!ui_switch_create(NULL, 320, 240, &c_face)); OK(!ui_switch_create(root, 320, 240, NULL)); OK(c_up == 0);
+    ui_switch_destroy(NULL); ui_switch_to_c(NULL, NULL); ui_switch_tick(NULL); ui_switch_key(NULL, LUA_UI_KEY_MAIN, LUA_UI_KEY_LONG); ui_switch_key(NULL, LUA_UI_KEY_CALL, LUA_UI_KEY_TAP); ui_switch_rescue(NULL); OK(!ui_switch_lua_active(NULL)); OK(!ui_switch_lua(NULL)); OK(ui_switch_report(NULL).switches == 0); OK(ui_switch_to_lua(NULL, &h, "x", 1, "x") == LUA_UI_BAD_SOURCE);
+    OK(!lua_ui_uses(NULL, "muted")); OK(!lua_ui_id(NULL)[0] && !lua_ui_name(NULL)[0]); OK(lua_ui_stats(NULL).memory == 0); OK(lua_ui_fault(NULL, NULL) == LUA_UI_OK); OK(lua_ui_close(NULL));
+    ui_switch_t *s = ui_switch_create(root, 320, 240, &c_face); OK(s && c_up == 1); lua_ui_host_t bare = {0}; OK(ui_switch_to_lua(s, NULL, "x", 1, "x") == LUA_UI_BAD_SOURCE); OK(ui_switch_report(s).message[0]); OK(ui_switch_to_lua(s, &bare, "x", 1, "x") == LUA_UI_BAD_SOURCE); OK(ui_switch_to_lua(s, &h, NULL, 0, NULL) == LUA_UI_BAD_SOURCE); OK(ui_switch_report(s).message[0]);
+    OK(!lua_ui_uses(ui_switch_lua(s), "muted")); OK(show(s, &h, "mount=function(ui) return ui.box{} end") == LUA_UI_OK); OK(!lua_ui_uses(ui_switch_lua(s), NULL)); half = c_face; half.update = NULL; ui_switch_to_c(s, &half); OK(c_up == 1 && !ui_switch_lua_active(s)); spin(s, 48); ui_switch_destroy(s); OK(c_up == 0); close_ui(); /* 不全的页面换成内置的 */
+}
+/* 一个脚本的回调还没完，宿主换上另一个，它又在自己的回调里被换掉：两个都要收干净 */
+static ui_switch_t *nested; static int nested_step;
+static void nested_log(void *c, const char *text)
+{
+    (void)c; const lua_ui_host_t h = {.font = font, .alloc = count_alloc, .log = nested_log, .touch = true};
+    if (!strcmp(text, "甲") && nested_step == 0) { nested_step = 1; OK(show(nested, &h, "mount=function(ui) return ui.box{ bg='#0f0', w=50, h=50 } end, update=function() print('乙') end") == LUA_UI_OK); }
+    else if (!strcmp(text, "乙") && nested_step == 1) { nested_step = 2; ui_switch_to_c(nested, NULL); }
+}
+static void t_switch_nested(void)
+{
+    before(); nested_step = 0; lua_ui_host_t h = host(); h.log = nested_log; ui_switch_t *s = nested = ui_switch_create(root, 320, 240, &c_face);
+    OK(show(s, &h, "mount=function(ui) ui.after(60, function() print('甲') end) return ui.box{} end") == LUA_UI_OK); spin(s, 400); OK(nested_step == 2); OK(!ui_switch_lua_active(s) && c_up == 1); OK(show(s, &h, "mount=function(ui) return ui.box{} end") == LUA_UI_OK); spin(s, 48); OK(ui_switch_lua_active(s)); ui_switch_destroy(s); OK(c_up == 0); close_ui();
+}
+
 /* ---- 插件没管的状态由内置界面接管 ---- */
 static int p_up; static xiaotai_ui_snapshot_t p_now;
 static void p_tap(lv_event_t *e)
@@ -683,17 +711,19 @@ static void t_rotate_sign(void) /* -16 度读回来还是 -16；从 -16 转到 1
 
 /* ---- 极端值：只能报错带行号，或者正常显示 ---- */
 static const char *crash_text = ""; static void on_crash(int sig) { char b[64]; const int n = snprintf(b, sizeof b, "\n  信号 %d，脚本是：", sig); (void)!write(1, b, (size_t)n); (void)!write(1, crash_text, strlen(crash_text)); (void)!write(1, "\n", 1); _exit(99); }
-/* 单独的进程里跑，崩了或卡死都算没通过，不连累别的用例 */
-static bool survives(const char *body, bool must_load)
+/* 单独的进程里跑，崩了或卡死都算没通过，不连累别的用例。want 是该有的结局，ANY 是正常或者报错带行号；报错时话里要有 say */
+enum { ANY = -1 };
+static bool trial(const char *body, int want, const char *say)
 {
     fflush(stdout); const pid_t id = fork();
     if (!id) {
         crash_text = body; signal(SIGSEGV, on_crash); signal(SIGABRT, on_crash); signal(SIGALRM, on_crash); signal(SIGBUS, on_crash); alarm(6); before(); lua_ui_err_t e = run_text(body); if (!e) { feed(); kit_run(400); kit_touch(100, 100, true); kit_run(200); kit_touch(100, 100, false); kit_run(200); e = fault(); }
-        const bool ok = e == LUA_UI_OK || (!must_load && strstr(why, "t.lua:1")); if (!ok || getenv("SAY")) printf("  %s：%s\n", lua_ui_err_name(e), why);
+        const bool ok = want == ANY ? e == LUA_UI_OK || strstr(why, "t.lua:1") : (int)e == want && (!e || strstr(why, say)); if (!ok || getenv("SAY")) printf("  %s：%s\n", lua_ui_err_name(e), why);
         const int was = bad; close_ui(); fflush(stdout); _exit(ok && bad == was ? 0 : 1);
     }
     int st = 1; waitpid(id, &st, 0); if (!WIFEXITED(st) || WEXITSTATUS(st)) printf("  没撑住（%s %d）：%.300s\n", WIFEXITED(st) ? "退出码" : "信号", WIFEXITED(st) ? WEXITSTATUS(st) : WTERMSIG(st), body); return st == 0;
 }
+static bool survives(const char *body, bool must_load) { return trial(body, must_load ? LUA_UI_OK : ANY, ""); }
 static void t_radius_huge(void) /* LVGL 的圆角表在实际半径 922 起会越界，900 以内没有坏值 */
 {
     static const struct { const char *s; bool load; } c[] = {{"ui.box{ x=-900, y=20, w=1844, h=1844, radius=922, bg='#22aa66' }", true}, {"ui.box{ x=-900, y=20, w=1844, h=1844, radius='full', bg='#22aa66' }", true}, {"ui.box{ x=-900, y=20, w=1844, h=1844, radius=922, border={ width=4, color='#f00' } }", true},
@@ -754,6 +784,170 @@ static void t_out_of_range(void) /* 超一点就要拒绝，不能悄悄绕回�
     before(); OK(run_text("mount=function(ui) local b = ui.box{} for i = 1, 19 do b = ui.box{ b } end return b end") == LUA_UI_OK); close_ui(); before(); OK(run_text("mount=function(ui) local b = ui.box{} for i = 1, 20 do b = ui.box{ b } end return b end") == LUA_UI_SCRIPT); OK(says("最多 20 层")); close_ui();
     before(); OK(run_text("mount=function(ui) local p = ui.box{} local r, b = ui.box{ p }, p ui.every(50, function() local n = ui.box{} b:add(n) b = n end) return r end") == LUA_UI_OK); kit_run(1500); OK(fault() == LUA_UI_SCRIPT); OK(says("最多 20 层")); close_ui(); /* 分多次往下加也算 */
 }
+/* ---- 脚本给的表和数不可信：每一条都曾经让 C 这边出错 ---- */
+/* 页面一直有东西在动，出错以后 LVGL 也还在画：画到放掉的图会被内存检查抓住 */
+#define MOVING "ui.box{ x=0, y=0, w=60, h=60, bg='#eee', anim={ dx=90, ms=120, loop=true, back=true } }"
+#define SHOW(name, node, later) "mount=function(ui) local " name " = " node " ui.after(50, function() " later " end) return ui.box{ w='fill', h='fill', bg='#fff', " MOVING ", " name " } end"
+typedef struct { const char *body; int want; const char *say; } trial_t;
+#define TRIALS(c) for (unsigned i = 0; i < sizeof c / sizeof *c; ++i) OK(trial(c[i].body, c[i].want, c[i].say))
+static void t_timeline_keeps(void) /* 时间线自己留住要动的节点，脚本改掉或扔掉那张表都不要紧 */
+{
+#define CHURN "ui.every(50, function() local g = {} for i = 1, 300 do g[i] = { i, i, i } end end) "
+    static const trial_t c[] = {
+        {"mount=function(ui) local a = ui.box{ w=9, h=9 } " CHURN "ui.after(50, function() local step = { at=0, a, dx=40, ms=200 } local spec = { loop=true, step } ui.timeline(spec) step[1] = nil spec[1] = nil a:remove() a = nil end) return ui.box{ w='fill', h='fill', a } end", LUA_UI_OK, ""},
+        {"mount=function(ui) local a, b = ui.box{ w=9, h=9 }, ui.box{ w=9, h=9 } " CHURN "ui.after(50, function() local spec = { loop=true, { a, dx=40, ms=90 }, { b, at=50, dy=40, ms=90 } } ui.timeline(spec) spec[1][1], spec[2][1] = 1, {} a:remove() b:remove() a, b, spec = nil end) return ui.box{ w='fill', h='fill', a, b } end", LUA_UI_OK, ""},
+        {"mount=function(ui) local p p = ui.pages{ start='a', a=function() local a = ui.box{ w=9, h=9 } ui.after(50, function() local spec = { loop=true, { a, dx=40, ms=90 } } ui.timeline(spec) spec[1] = nil a = nil end) return ui.box{ a } end, b=function() return ui.box{} end } " CHURN "ui.after(150, function() p:go('b', 'none') end) return p end", LUA_UI_OK, ""}};
+    TRIALS(c);
+    /* 停掉以后不再占着 */
+    before(); OK(run_text("mount=function(ui) local n = ui.box{ w=9, h=9 } ui.every(50, function() local t = ui.timeline{ { n, dx=9, ms=30 } } t:stop() end) return ui.box{ n } end") == LUA_UI_OK); kit_run(1000); const uint32_t was = lua_ui_stats(ui).graphics; kit_run(3000); OK(lua_ui_stats(ui).graphics == was); OK(!fault()); close_ui();
+}
+static void t_not_a_table(void) /* 该是列表的地方给了别的东西 */
+{
+    static const trial_t c[] = {
+        {"mount=function(ui) return ui.box{ w=40, h=40, bg={ '#fff', '#000', stops=123 } } end", LUA_UI_SCRIPT, "table expected"}, {"mount=function(ui) return ui.box{ w=40, h=40, bg={ '#fff', '#000', stops='ab' } } end", LUA_UI_SCRIPT, "table expected"},
+        {"mount=function(ui) return ui.box{ w=40, h=40, bg={ '#fff', '#000', stops=true } } end", LUA_UI_SCRIPT, "table expected"}, {"mount=function(ui) return ui.box{ w=40, h=40, bg={ '#fff', '#000', stops=ui.bind('muted') } } end", LUA_UI_SCRIPT, "table expected"},
+        {"mount=function(ui) return ui.sprite{ pal={ ['#']='#f00' }, frames='hello' } end", LUA_UI_SCRIPT, "table expected"}, {"mount=function(ui) return ui.sprite{ pal={ ['#']='#f00' }, frames=7 } end", LUA_UI_SCRIPT, "table expected"},
+        {"mount=function(ui) return ui.sprite{ pal={ ['#']='#f00' }, frames=ui.bind('contacts', function() return {} end) } end", LUA_UI_SCRIPT, "t.lua:1"}, {"mount=function(ui) return ui.sprite{ pal={ ['#']='#f00' }, frames={ 'ab', 'cd' } } end", LUA_UI_SCRIPT, "table expected"},
+        {"mount=function(ui) return ui.sprite{ pal='#', '#' } end", LUA_UI_SCRIPT, "table expected"}};
+    TRIALS(c);
+}
+static void t_picture_swap(void) /* 换图失败时，屏上那张不能已经放掉 */
+{
+#define SH "ui.shape{ x=20, y=20, w=40, h=40, fill='#f00', d='M0 0H40V40Z' }"
+#define SP "ui.sprite{ x=20, y=20, px=4, pal={ ['#']='#f00' }, '##', '##' }"
+    static const trial_t c[] = {
+        {SHOW("s", SH, "s:set{ w=700, h=400, d='M0 0H40V40Z' }"), LUA_UI_MEMORY, "256 KB"}, {SHOW("s", SH, "s:set{ d='BAD' }"), LUA_UI_SCRIPT, "不认识"}, {SHOW("s", SH, "s:set{ d='M0 0L9' }"), LUA_UI_SCRIPT, "少一个数字"},
+        {SHOW("s", SH, "s:set{ d='M0 0' .. ('L9 9'):rep(500) .. 'L' }"), LUA_UI_SCRIPT, "少一个数字"}, {SHOW("s", SH, "s:set{ w=900, d='M0 0H9V9Z' }"), LUA_UI_SCRIPT, "图形大小"},
+        {SHOW("s", SP, "s:set{ x=5, pal={ ['#']='#f00' }, 'XX', 'XX' }"), LUA_UI_SCRIPT, "pal 里没有"}, {SHOW("s", SP, "s:set{ pal={ ['#']='#f00' }, '##', {} }"), LUA_UI_SCRIPT, "每一行要是字符串"},
+        {SHOW("s", SP, "s:set{ pal={ ['#']='#f00' }, frames={ { '##' }, { '#?' } } }"), LUA_UI_SCRIPT, "pal 里没有"}, {SHOW("s", SP, "local r, f = ('#'):rep(128), {} for i = 1, 128 do r = r f[i] = r end s:set{ pal={ ['#']='#f00' }, frames={ f, f, f, f, f, f } }"), LUA_UI_MEMORY, "256 KB"},
+        {SHOW("s", "ui.icon{ 'heart', x=20, y=20 }", "s:set{ 'nothing' }"), LUA_UI_SCRIPT, "没有图标"},
+        {SHOW("s", "ui.line{ points={ 0, 0, 50, 50 }, color='#00f' }", "s:set{ points={ 0, 0, 50, {} } }"), LUA_UI_SCRIPT, "points 要给数字"}};
+    TRIALS(c);
+    /* 好好换：一直换也不漏；大图换大图不要两份内存 */
+    before(); OK(run_text("mount=function(ui) local n, s, p = 0, " SH ", " SP " ui.every(50, function() n = n + 1 s:set{ w=20 + n % 3, d=n % 2 == 0 and 'M0 0H9V9Z' or 'M9 9H0V0Z' } p:set{ pal={ a='#0f0' }, n % 2 == 0 and 'aa' or 'aaa' } end) return ui.box{ s, p } end") == LUA_UI_OK);
+    kit_run(1000); const uint32_t was = lua_ui_stats(ui).graphics; kit_run(3000); const uint32_t now = lua_ui_stats(ui).graphics; OK(now < was + 200 && was < now + 200); OK(!fault()); close_ui();
+    before(); OK(run_text("mount=function(ui) local s = ui.shape{ w=400, h=400, d='M0 0H400V400Z' } ui.after(50, function() s:set{ d='M0 0H400V200Z' } end) ui.after(90, function() s:set{ h=399, d='M0 0H400V200Z' } end) return ui.box{ s } end") == LUA_UI_OK); kit_run(300); OK(!fault()); close_ui();
+}
+static void t_steep_edges(void) /* 几乎水平的边：斜率除到无穷大 */
+{
+#define EDGE(d) "mount=function(ui) return ui.box{ w='fill', h='fill', bg='#fff', ui.shape{ x=0, y=0, w=40, h=40, view={ 1, 1 }, fill='#f00', d='" d "' } } end"
+    static const char *const c[] = {EDGE("M0 0 L99999 1e-35 L0 40 Z"), EDGE("M0 1e-38L-99999 0L9 9Z"), EDGE("M99999 3.0000001L-99999 3L0 1Z"), EDGE("M0 0L99999 1e-30L99999 0L0 1e-30Z"), EDGE("M-99999 -99999L99999 99999L-99999 99999Z"), EDGE("M1 1l99999 1e-9l-99999 1e-9l99999 99999z"), EDGE("O0 0 99999 M0 0C99999 1e-20 -99999 1e-20 1 1Z")};
+    for (unsigned i = 0; i < sizeof c / sizeof *c; ++i) OK(trial(c[i], LUA_UI_OK, ""));
+    before(); OK(run_text(EDGE("M0 0H1V1e-30L0 0.5Z")) == LUA_UI_OK); feed(); kit_run(48); OK(kit_pixel(5, 8) == 0xf800); OK(kit_pixel(5, 30) == 0xffff); OK(kit_pixel(38, 30) == 0xffff); close_ui(); /* 去掉平边，别的照画 */
+}
+/* 画粗线也算在限额里，画到一半也停得下来 */
+static uint32_t stop_now; static int asks, stop_after; static uint64_t clock_stop(void *c) { (void)c; if (asks++ == stop_after) stop_now = 1; return 1; }
+static void t_stroke_budget(void)
+{
+#define WIDE_LINE(size) "ui.shape{ " size ", view={ 1, 1 }, thick=200, stroke='#f00', d='M0 0' .. ('L1 1L0 0'):rep(200) }"
+    struct timespec a, b; clock_gettime(CLOCK_MONOTONIC, &a); before(); OK(run_text("mount=function(ui) local s = " SH " ui.after(50, function() s:set{ w=400, h=300, view={ 1, 1 }, thick=200, d='M0 0' .. ('L1 1L0 0'):rep(200) } end) return ui.box{ s } end") == LUA_UI_OK); kit_run(200); OK(fault() == LUA_UI_STEPS); close_ui();
+    before(); OK(run_text("mount=function(ui) return ui.box{ " WIDE_LINE("w=400, h=300") " } end") == LUA_UI_STEPS); close_ui(); clock_gettime(CLOCK_MONOTONIC, &b); const long ms = (b.tv_sec - a.tv_sec) * 1000 + (b.tv_nsec - a.tv_nsec) / 1000000; if (ms >= 200) printf("  用了 %ld 毫秒\n", ms); OK(ms < 200);
+    /* 主键救援：一条线就铺满全图时，也在画的半路上停 */
+    for (int fill = 0; fill < 2; ++fill) {
+        lua_ui_host_t h = host(); h.now_us = clock_stop; h.stop = &stop_now; stop_now = 0; asks = 0; stop_after = 1 << 30; char s[2048]; snprintf(s, sizeof s, HEAD "mount=function(ui) local s = ui.shape{ w=9, h=9, d='M0 0H9V9Z' } ui.after(50, function() s:set{ w=500, h=300, view={ 1, 1 }, %s } end) return ui.box{ s } end }", fill ? "d='M0 0H1V1Z'" : "thick=200, d='M0 0L1 1'");
+        before(); OK(lua_ui_open(&ui, &h, s, strlen(s), "t.lua", why, sizeof why) == LUA_UI_OK); OK(lua_ui_mount(ui, root, 320, 240) == LUA_UI_OK); kit_run(16); asks = 0; kit_run(100); OK(!fault()); const int all = asks; close_ui(); if (all < 20) printf("  画一张只问了 %d 次\n", all); OK(all >= 20);
+        before(); stop_now = 0; asks = 0; stop_after = 1 << 30; OK(lua_ui_open(&ui, &h, s, strlen(s), "t.lua", why, sizeof why) == LUA_UI_OK); OK(lua_ui_mount(ui, root, 320, 240) == LUA_UI_OK); kit_run(16); asks = 0; stop_after = all / 2; kit_run(100); OK(fault() == LUA_UI_ABORTED); OK(asks <= stop_after + 4); close_ui();
+    }
+    /* 平常的图不能变贵：满屏对角线、一页图标 */
+    before(); OK(run_text("mount=function(ui) local s = ui.shape{ w=320, h=240, thick=3, d='M0 0L320 240M0 240L320 0' } ui.after(50, function() s:set{ d='M0 0L320 240M0 240L320 0M0 120H320M160 0V240' } end) return ui.box{ s } end") == LUA_UI_OK); kit_run(200); OK(!fault()); OK(lua_ui_stats(ui).steps_last < 6000); close_ui();
+    before(); OK(run_text("mount=function(ui) local b = ui.box{ flex='row_wrap' } ui.after(50, function() for _, k in ipairs{ 'mic', 'video', 'volume', 'user', 'home', 'wifi', 'bell', 'chat', 'settings', 'sun' } do b:add(ui.icon{ k, size=36 }) end end) return b end") == LUA_UI_OK); kit_run(400); OK(!fault()); printf("  十个图标 %u 步\n", lua_ui_stats(ui).steps_last); OK(lua_ui_stats(ui).steps_last < 36000); close_ui();
+}
+static void t_sprite_rows(void) /* 第一项不是一行字：要说清楚，参数表还在原处 */
+{
+    static const trial_t c[] = {{"mount=function(ui) return ui.sprite{ { 'a' }, pal={ a='#f00' } } end", LUA_UI_SCRIPT, "每一行要是字符串"}, {"mount=function(ui) return ui.sprite{ {}, {}, pal={ a='#f00' }, fps=5 } end", LUA_UI_SCRIPT, "每一行要是字符串"},
+        {"mount=function(ui) return ui.sprite{ pal={ a='#f00' }, frames=ui.box{} } end", LUA_UI_SCRIPT, "table expected"}, {"mount=function(ui) local s = ui.sprite{ px=4, pal={ a='#f00' }, 'a' } ui.after(50, function() for i = 1, 300 do s:set{ x=i } end s:set{ px=5 } s:set{ frame=0 } end) return ui.box{ s } end", LUA_UI_OK, ""}};
+    TRIALS(c);
+}
+static void t_print_nothing(void) /* 不带参数的 print 不能把栈里的旧东西写进日志 */
+{
+    before(); OK(run_text("mount=function(ui) print(('A'):rep(150)) print() return ui.box{} end") == LUA_UI_OK); if (last_log[0]) printf("  日志里是「%s」\n", last_log); OK(!last_log[0]); close_ui();
+    before(); OK(run_text("mount=function(ui) print(('字'):rep(100)) return ui.box{} end") == LUA_UI_OK); OK(whole(last_log)); OK(strlen(last_log) > 150); close_ui(); /* 太长就截，不留半个字 */
+}
+static void t_number_edges(void) /* 不是数、无穷大和整数两头：说参数不对，或者照数学算 */
+{
+    static const trial_t c[] = {
+        {"mount=function(ui) math.random(-0x4000000000000000, 0x4000000000000000) return ui.box{} end", LUA_UI_SCRIPT, "范围不对"}, {"mount=function(ui) ui.random(-0x7fffffffffffffff, 0x7fffffffffffffff) return ui.box{} end", LUA_UI_SCRIPT, "范围不对"}, {"mount=function(ui) math.random(5, 4) return ui.box{} end", LUA_UI_SCRIPT, "范围不对"},
+        {"mount=function(ui) for i = 1, 200 do local r = math.random(0x7ffffffffffffff0, 0x7fffffffffffffff) assert(r >= 0x7ffffffffffffff0) r = math.random(-3, 3) assert(r >= -3 and r <= 3) end return ui.box{} end", LUA_UI_OK, ""},
+        {"mount=function(ui) ui.dp(0/0) return ui.box{} end", LUA_UI_SCRIPT, "ui.dp"}, {"mount=function(ui) ui.dp(1/0) return ui.box{} end", LUA_UI_SCRIPT, "ui.dp"}, {"mount=function(ui) ui.dp(-1e300) return ui.box{} end", LUA_UI_SCRIPT, "ui.dp"},
+        {"mount=function(ui) assert(ui.dp(3) == 3 and ui.dp(-3) == -3 and ui.dp(0) == 0 and ui.dp(2.6) == 3 and ui.dp(-2.6) == -3, 'dp') return ui.box{} end", LUA_UI_OK, ""},
+        {"mount=function(ui) return ui.box{ w=320, h=240, on_tap=function() ui.post('set_output', { volume=0/0 }) end } end", LUA_UI_SCRIPT, "volume"},
+        {"mount=function(ui) local p p = ui.pages{ start='a', a=function() return ui.box{} end, b=function() return ui.box{} end } ui.after(50, function() p:go('b', 'left', 0/0) end) return p end", LUA_UI_SCRIPT, "毫秒"},
+        {"mount=function(ui) local p p = ui.pages{ start='a', a=function() return ui.box{} end, b=function() return ui.box{} end } ui.after(50, function() p:go('b', 'left', 1/0) end) ui.after(100, function() p:go('a', 'left', -1/0) end) return p end", LUA_UI_OK, ""},
+        {"mount=function(ui) local f, t = ipairs({}) assert(f(t, 0x7fffffffffffffff) == nil) return ui.box{} end", LUA_UI_OK, ""}, {"mount=function(ui) assert(select('#', table.unpack({}, 0x7fffffffffffffff, 0x7fffffffffffffff)) == 1) return ui.box{} end", LUA_UI_OK, ""},
+        {"mount=function(ui) return ui.box{ w=9, h=9, anim={ rotate=36000, from={ rotate=-36000 }, ease={ 0, 4, 1, 4 }, ms=200, back=true } } end", LUA_UI_OK, ""}, {"mount=function(ui) return ui.box{ ui.text{ 'a', letter_gap=0, anim={ dx=8000, from={ dx=-8000 }, ease={ 1, -4, 0, 4 }, ms=200, loop=true } } } end", LUA_UI_OK, ""}};
+    TRIALS(c);
+}
+/* 板上界面任务的栈只有几十 KB：脚本不能让 C 函数一层层套下去，源码里的括号也不能 */
+static void t_nesting(void)
+{
+    static const trial_t c[] = {
+        {"mount=function(ui) local function f() table.sort({ 1, 2 }, f) return false end f() return ui.box{} end", LUA_UI_SCRIPT, "函数里套函数最多 8 层"},
+        {"mount=function(ui) local t = ui.text{ '' } local function f() t:set{ ui.bind({ 'muted' }, function() f() return '' end) } end ui.after(50, f) return ui.box{ t } end", LUA_UI_SCRIPT, "函数里套函数最多 8 层"},
+        {"mount=function(ui) local b = ui.box{} local function f() b:add(ui.text{ ui.bind({ 'muted' }, function() table.sort({ 1, 2 }, function() f() return false end) return '' end) }) end ui.after(50, f) return b end", LUA_UI_SCRIPT, "函数里套函数最多 8 层"},
+        /* 正好 8 层可以，用完要还：反复来也不会越攒越多 */
+        {"mount=function(ui) local n, most = 0, 0 local function f() n = n + 1 if n > most then most = n end if n < 9 then table.sort({ 1, 2 }, f) end n = n - 1 return false end for i = 1, 40 do f() end assert(most == 9 and n == 0, 'depth') return ui.box{} end", LUA_UI_OK, ""},
+        {"mount=function(ui) local t = ui.text{ '' } local n = 0 local function f() n = n + 1 if n < 9 then t:set{ ui.bind({ 'muted' }, function() f() return '' end) } end n = n - 1 end ui.after(50, function() for i = 1, 10 do f() end end) return ui.box{ t } end", LUA_UI_OK, ""}};
+    TRIALS(c);
+    static const struct { const char *open, *close; } deep[] = {{"(", ")"}, {"{", "}"}, {"f{ a=", " }"}, {"f(function() return ", " end)"}, {"- ", ""}, {"'' .. ", ""}};
+    for (unsigned i = 0; i < sizeof deep / sizeof *deep; ++i) for (int n = 8; n <= 300; n += 292) { /* 8 层是平常写法，300 层要说清楚，不能是一句看不懂的话 */
+        static char src[8192]; char *q = src + snprintf(src, sizeof src, "local f = function(t) return t end local x = function() return ");
+        for (int k = 0; k < n; ++k) { memcpy(q, deep[i].open, strlen(deep[i].open)); q += strlen(deep[i].open); }
+        *q++ = '1'; for (int k = 0; k < n; ++k) { memcpy(q, deep[i].close, strlen(deep[i].close)); q += strlen(deep[i].close); }
+        strcpy(q, " end return { api=1, id='t', name='t', mount=function(ui) return ui.box{} end }"); before(); const lua_ui_err_t e = open_text(src);
+        if (n == 8) OK(e == LUA_UI_OK); else { OK(e == LUA_UI_BAD_SOURCE); OK(says("套得太深")); }
+        close_ui();
+    }
+}
+static void t_format_strict(void) /* 只放行 C 里写明了意思的格式 */
+{
+    static const struct { const char *call, *say; } wrong[] = {{"'%..d', 1", "格式"}, {"'%1-2d', 1", "格式"}, {"'%#s', 'a'", "格式"}, {"'%9999f', 1", "格式"}, {"'%100d', 1", "格式"}, {"'%.100f', 1", "格式"}, {"'%1.2.3f', 1", "格式"}, {"'%#d', 1", "格式"}, {"'%0s', 'a'", "格式"}, {"'%+x', 1", "格式"}, {"'% s', 'a'", "格式"}, {"'%------d', 1", "格式"},
+        {"'%'", "格式"}, {"'%5'", "格式"}, {"'%n', 1", "格式"}, {"'%5\\0d', 1", "格式"}, {"'%c', 1", "格式"}, {"'%s'", "缺"}, {"'%d %d', 1", "缺"}, {"('%s'):rep(50)", "缺"}, {"'%5s'", "缺"}, {"'%d', 1.5", "integer"}, {"'%d', 'x'", "number expected"}};
+    for (unsigned i = 0; i < sizeof wrong / sizeof *wrong; ++i) { char s[300]; snprintf(s, sizeof s, "mount=function(ui) string.format(%s) return ui.box{} end", wrong[i].call); OK(trial(s, LUA_UI_SCRIPT, wrong[i].say)); }
+    static const struct { const char *call, *want; } right[] = {{"'%02d:%02d', 7, 5", "07:05"}, {"'%5.1f|%-6s|%s', 3.14159, 'ab', true", "  3.1|ab    |true"}, {"'%+d % d %-4d|', 3, 4, 5", "+3  4 5   |"}, {"'%#x %X %08x', 255, 255, 255", "0xff FF 000000ff"}, {"'%x', -1", "ffffffffffffffff"}, {"'%.3s', 'abcdef'", "abc"}, {"'%g %.2g %%', 0.5, 1234", "0.5 1.2e+03 %"}, {"'%i', 3.0", "3"}, {"'%s %s', nil, 1.5", "nil 1.5"}, {"'%5.2d|%-08.3f|', 7, 1.5", "   07|1.500   |"}};
+    for (unsigned i = 0; i < sizeof right / sizeof *right; ++i) { char s[300]; snprintf(s, sizeof s, "mount=function(ui) print(string.format(%s)) return ui.box{} end", right[i].call); before(); OK(run_text(s) == LUA_UI_OK); if (strcmp(last_log, right[i].want)) printf("  %s 得「%s」\n", right[i].call, last_log); OK(!strcmp(last_log, right[i].want)); close_ui(); }
+    before(); OK(run_text("mount=function(ui) local n = string.format('%99.99f', -1.7976931348623157e308) assert(#n == 410, #n) return ui.box{} end") == LUA_UI_OK); close_ui(); /* 最长的一个数，一位不少 */
+    before(); OK(run_text("mount=function(ui) return ui.box{} end, update=function() for i = 1, 2000 do string.format('%.99f%.99f%.99f', 1e300, 1e300, 1e300) end end") == LUA_UI_OK); feed(); OK(fault() == LUA_UI_STEPS); close_ui(); /* 排版也算工作量 */
+}
+/* 字窄得不像话的字体：收窄行宽的那一步不能是 0 */
+static bool thin_glyph(const lv_font_t *f, lv_font_glyph_dsc_t *g, uint32_t c, uint32_t n) { (void)f; (void)c; (void)n; memset(g, 0, sizeof *g); g->adv_w = 1; return true; }
+static const void *thin_bitmap(lv_font_glyph_dsc_t *g, lv_draw_buf_t *b) { (void)g; (void)b; return NULL; }
+static const lv_font_t *thin_font(void *c, lua_ui_font_t k, int px) { (void)c; (void)k; (void)px; static const lv_font_t f = {.get_glyph_dsc = thin_glyph, .get_glyph_bitmap = thin_bitmap, .line_height = 10}; return &f; }
+static void t_thin_font(void)
+{
+    fflush(stdout); const pid_t id = fork();
+    if (!id) { alarm(5); before(); lua_ui_host_t h = host(); h.font = thin_font; const char *s = HEAD "mount=function(ui) return ui.box{ w=60, h=100, ui.text{ ('字'):rep(152), w=50 } } end }"; const bool ok = lua_ui_open(&ui, &h, s, strlen(s), "t.lua", why, sizeof why) == LUA_UI_OK && lua_ui_mount(ui, root, 320, 240) == LUA_UI_OK; kit_run(100); close_ui(); fflush(stdout); _exit(ok ? 0 : 1); }
+    int st = 1; waitpid(id, &st, 0); OK(WIFEXITED(st) && !WEXITSTATUS(st));
+}
+/* 回调跑到一半，它所在的页没了：之后再建的定时器不能认到放掉的那一页头上 */
+static void t_owner_gone(void)
+{
+#define GARBAGE "for k = 1, 60 do local g = {} for i = 1, 60 do g[i] = { i } end end "
+#define AWAY(first, then) "mount=function(ui) local n, top, p = 0, ui.box{} p = ui.pages{ start='a', a=function() " first " return ui.box{ w='fill', h='fill', on_tap=function() " then " end } end, b=function() return ui.box{ w='fill', h='fill' } end } return ui.box{ w='fill', h='fill', p, top } end"
+#define LEAVE "top:add(ui.text{ ui.bind('muted', function() p:go('b', 'none') return 'x' end) }) "
+#define AFTERWARDS GARBAGE "ui.every(50, function() n = n + 1 end) ui.watch('muted', function() end) ui.after(50, function() end) "
+    static const trial_t c[] = {{AWAY("ui.after(50, function() " LEAVE AFTERWARDS "end)", ""), LUA_UI_OK, ""}, {AWAY("", LEAVE AFTERWARDS), LUA_UI_OK, ""}, {AWAY("ui.watch('revision', function() " LEAVE AFTERWARDS "end)", ""), LUA_UI_OK, ""}};
+    TRIALS(c);
+    before(); OK(run_text(AWAY("", LEAVE AFTERWARDS)) == LUA_UI_OK); feed(); kit_run(48); kit_tap(100, 100); kit_run(300); OK(!fault()); if (lua_ui_stats(ui).timers != 1) printf("  还有 %u 个定时器\n", lua_ui_stats(ui).timers); OK(lua_ui_stats(ui).timers == 1); lv_obj_delete(root); root = NULL; close_ui(); /* 宿主先删了画面也一样收得干净 */
+}
+static void t_scale_far(void) /* 骨架套骨架、放大加远处的支点：LVGL 用 32 位算，超出去的先封住 */
+{
+    static const trial_t c[] = {
+        {"mount=function(ui) local n = ui.sprite{ x=50, y=30, px=8, pal={ ['#']='#f00' }, '####' } for i = 1, 17 do n = ui.rig{ w=300, h=200, x=i, scale=16, rotate=i * 7, n } end return ui.box{ n } end", LUA_UI_OK, ""},
+        {"mount=function(ui) local n = ui.sprite{ x=8000, y=-8000, scale=16, px=32, pal={ ['#']='#f00' }, ('#'):rep(128) } for i = 1, 3 do n = ui.rig{ w=300, h=200, x=8000, scale=16, rotate=i * 7, pivot={ 10, -10 }, n } end return ui.box{ n } end", LUA_UI_OK, ""},
+        {"mount=function(ui) return ui.box{ ui.shape{ w=400, h=400, d='M0 0H400V400Z', scale=16, rotate=45, pivot={ 10, -10 } } } end", LUA_UI_OK, ""}, {"mount=function(ui) return ui.box{ ui.shape{ w=800, h=100, d='M0 0H800V100Z', anim={ rotate=360, scale=16, ms=300 } } } end", LUA_UI_OK, ""},
+        {"mount=function(ui) local s = ui.sprite{ px=2, pal={ ['#']='#f00' }, scale=16, rotate=30, ('#'):rep(128), '#', '#' } ui.after(50, function() s:set{ px=32 } end) ui.after(90, function() s:set{ pivot={ 10, 10 } } end) return ui.box{ s } end", LUA_UI_OK, ""},
+        {"mount=function(ui) local s = ui.shape{ w=40, h=40, d='M0 0H40V40Z', scale=16, rotate=45 } ui.after(50, function() s:set{ w=700, h=300 } end) ui.after(90, function() s:to{ w=4000, h=4000, ms=100 } end) return ui.box{ s } end", LUA_UI_OK, ""}};
+    before(); OK(run_text("mount=function(ui) return ui.box{ w='fill', h='fill', ui.shape{ x=150, y=100, w=20, h=20, d='M0 0H20V20H0Z', fill='#f00', scale=4 }, ui.shape{ x=10, y=10, w=20, h=20, d='M0 0H20V20H0Z', fill='#f00', pivot={ 10, 10 } } } end") == LUA_UI_OK); feed(); kit_run(48);
+    OK(kit_pixel(125, 75) == 0xf800 && kit_pixel(195, 145) == 0xf800 && kit_pixel(115, 100) != 0xf800); OK(kit_pixel(11, 11) == 0xf800 && kit_pixel(28, 28) == 0xf800); close_ui(); /* 平常的放大照旧；没放大的不因为支点远就变小 */
+    for (int k = 0; k < 5; ++k) TRIALS(c); /* 属性表的次序每次开都不一样 */
+}
+static void t_grad_pair(void) /* 平时和按下各有一份渐变，互不相干 */
+{
+    before(); OK(run_text("mount=function(ui) return ui.box{ x=0, y=0, w=100, h=100, bg={ '#f00', '#f00' }, pressed={ bg={ '#00f', '#00f' } } } end") == LUA_UI_OK); feed(); kit_run(48);
+    OK(kit_pixel(50, 50) == 0xf800); kit_touch(50, 50, true); kit_run(400); OK(kit_pixel(50, 50) == 0x001f); kit_touch(50, 50, false); kit_run(400); OK(kit_pixel(50, 50) == 0xf800); close_ui();
+    static const trial_t c[] = {{"mount=function(ui) local b = ui.box{ w=300, h=200, bg={ '#f00', '#0f0' } } ui.after(50, function() b:set{ pressed={ bg={ '#00f', '#zzz' } } } end) return ui.box{ " MOVING ", b } end", LUA_UI_SCRIPT, "不是颜色"}};
+    TRIALS(c);
+}
 static void t_extreme_shapes(void)
 {
     static char s[70000]; static const char *const c[] = {"local s = ('字'):rep(300) return ui.box{ w='fill', h='fill', ui.text{ s, color='#000', w=200 } }", "local s = ('x'):rep(20000) return ui.box{ w='fill', h='fill', ui.text{ s, color='#000', w=200 } }", "local s = ('字'):rep(20000) return ui.text{ s, w=1 }",
@@ -778,6 +972,89 @@ static void t_clip(void)
     before(); OK(clip_text("mount=function(ui) local n = ui.clip{ 'pet', play='idle' } ui.after(50, function() n:play('a', { done=function(ui, n) n:remove() end }) n:play('b') end) return ui.box{ n } end") == LUA_UI_OK); kit_run(120); OK(fault() == LUA_UI_OK); close_ui(); /* 回调里删自己 */
     before(); clip_held = 0; OK(clip_text("mount=function(ui) local n = ui.clip{ 'pet', play='idle' } ui.after(400, function() n:pause(true) end) return ui.box{ n } end") == LUA_UI_OK); lua_ui_pause(ui, true); OK(clip_held == 1); lua_ui_pause(ui, false); OK(clip_held == 0); /* 被接管时片段也停 */
     kit_run(500); OK(clip_held == 1); lua_ui_pause(ui, true); lua_ui_pause(ui, false); OK(clip_held == 1); /* 脚本自己停的，回来后还是停着 */ close_ui();
+}
+
+/* ---- 四套样板：照常用、存档、坏了退回 ---- */
+static const char *const examples[] = {"hello", "rig", "tour", "water"};
+#define EXAMPLES (sizeof examples / sizeof *examples)
+static size_t example(const char *name, char *out, size_t room) /* 和 hello.lua 放在一起 */
+{
+#ifdef LUA_UI_FUZZ_FILE
+    char path[600]; snprintf(path, sizeof path, "%s", LUA_UI_FUZZ_FILE); char *cut = strrchr(path, '/'); if (!cut) return 0;
+    snprintf(cut + 1, sizeof path - (size_t)(cut + 1 - path), "%s.lua", name); FILE *f = fopen(path, "rb"); if (!f) { printf("  打不开 %s\n", path); return 0; }
+    const size_t n = fread(out, 1, room - 1, f); fclose(f); out[n] = 0; return n;
+#else
+    (void)name; (void)out; (void)room; return 0;
+#endif
+}
+static struct { char key[16]; int32_t v; } store[16]; static int64_t wall; static bool wall_ok; static int chimes[3], stops;
+static bool store_load(void *c, const char *k, int32_t *v) { (void)c; for (int i = 0; i < 16; ++i) if (!strcmp(store[i].key, k)) { *v = store[i].v; return true; } return false; }
+static void store_save(void *c, const char *k, int32_t v) { (void)c; for (int i = 0; i < 16; ++i) if (!store[i].key[0] || !strcmp(store[i].key, k)) { snprintf(store[i].key, sizeof store[i].key, "%s", k); store[i].v = v; return; } }
+static int32_t stored(const char *k) { int32_t v = -1; store_load(NULL, k, &v); return v; }
+static bool wall_read(void *c, int64_t *s) { (void)c; *s = wall; return wall_ok; }
+static lua_ui_chime_result_t ring_it(void *c, lua_ui_chime_t k) { (void)c; ++chimes[k]; return LUA_UI_CHIME_OK; } static void ring_off(void *c) { (void)c; ++stops; }
+static lua_ui_host_t full_host(void) { lua_ui_host_t h = host(); h.load = store_load; h.save = store_save; h.clock = wall_read; h.chime = ring_it; h.chime_stop = ring_off; return h; }
+static int timer_count(void) { int n = 0; for (lv_timer_t *t = lv_timer_get_next(NULL); t; t = lv_timer_get_next(t)) ++n; return n; }
+static lv_obj_t *showing(lv_obj_t *o, const char *part) /* 屏上写着这几个字的那个标签；=3 是整个标签只有一个 3 */
+{
+    if (!o || lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN)) return NULL;
+    if (lv_obj_check_type(o, &lv_label_class) && (*part == '=' ? !strcmp(lv_label_get_text(o), part + 1) : strstr(lv_label_get_text(o), part) != NULL)) return o;
+    for (uint32_t i = 0; i < lv_obj_get_child_count(o); ++i) { lv_obj_t *f = showing(lv_obj_get_child(o, (int32_t)i), part); if (f) return f; }
+    return NULL;
+}
+static void press(ui_switch_t *s, const char *part) { lv_obj_t *o = showing(root, part); OK(o); if (!o) return; lv_area_t a; lv_obj_get_coords(o, &a); kit_tap((a.x1 + a.x2) / 2, (a.y1 + a.y2) / 2); spin(s, 400); }
+static void t_examples(void) /* 每套都走一遍全部场景，乱点乱按，不出错、不漏 */
+{
+    static char src[65536];
+    for (unsigned i = 0; i < EXAMPLES; ++i) {
+        before(); kit_state(KIT_IDLE); memset(store, 0, sizeof store); wall_ok = true; wall = 20000LL * 86400 + 9 * 3600; const size_t n = example(examples[i], src, sizeof src); OK(n > 0); if (!n) { close_ui(); continue; }
+        const lua_ui_host_t h = full_host(); ui_switch_t *s = ui_switch_create(root, 320, 240, &c_face); const size_t base = live; const lua_ui_err_t e = ui_switch_to_lua(s, &h, src, n, examples[i]); if (e) printf("  %s：%s\n", examples[i], ui_switch_report(s).message);
+        OK(e == LUA_UI_OK); spin(s, 200); kit_stats_reset(); spin(s, 3000); if (strcmp(examples[i], "tour")) OK(kit_stats().refreshes > 0); /* 真的在画 */
+        for (int k = 0; k < KIT_STATES; ++k) {
+            kit_state((kit_state_t)k); spin(s, 400); for (int y = 20; y < 240; y += 50) { kit_tap(40 + (y * 7 + k * 31) % 240, y); spin(s, 32); }
+            for (int b = 0; b < LUA_UI_KEYS; ++b) { ui_switch_key(s, (lua_ui_key_t)b, LUA_UI_KEY_TAP); spin(s, 16); } ui_switch_key(s, LUA_UI_KEY_MAIN, LUA_UI_KEY_DOUBLE); spin(s, 48);
+        }
+        kit_state(KIT_IDLE); spin(s, 2500); if (!ui_switch_lua_active(s)) printf("  %s：%s\n", examples[i], ui_switch_report(s).message);
+        OK(ui_switch_lua_active(s) && !ui_switch_report(s).fallbacks); OK(!ui_switch_report(s).cover && c_up == 0); OK(lua_ui_stats(ui_switch_lua(s)).memory_peak < LUA_UI_MEMORY_MAX);
+        printf("  %s：内存最多 %u 字节，指令最多 %u，节点最多 %u\n", examples[i], lua_ui_stats(ui_switch_lua(s)).memory_peak, lua_ui_stats(ui_switch_lua(s)).steps_peak, lua_ui_stats(ui_switch_lua(s)).nodes_peak);
+        ui_switch_to_c(s, NULL); OK(c_up == 1 && live == base); ui_switch_destroy(s); OK(c_up == 0); close_ui();
+    }
+}
+static void t_example_water(void) /* 存档、跨日、倒计时、按键 */
+{
+    static char src[65536]; const size_t n = example("water", src, sizeof src); before(); memset(store, 0, sizeof store); memset(chimes, 0, sizeof chimes); wall_ok = true; wall = 20000LL * 86400 + 9 * 3600; lua_ui_host_t h = full_host();
+    ui_switch_t *s = ui_switch_create(root, 320, 240, &c_face); OK(ui_switch_to_lua(s, &h, src, n, "water") == LUA_UI_OK); spin(s, 1200); OK(showing(root, "09:00")); press(s, "=0"); spin(s, 200); press(s, "=1"); press(s, "=2"); OK(showing(root, "=3")); OK(chimes[LUA_UI_CHIME_TAP] == 3);
+    OK(showing(root, "下一杯 4")); char was[64]; snprintf(was, sizeof was, "%s", lv_label_get_text(showing(root, "下一杯"))); spin(s, 2100); OK(showing(root, "下一杯") && strcmp(was, lv_label_get_text(showing(root, "下一杯")))); /* 每秒在走 */
+    press(s, "撤回一杯"); OK(showing(root, "=2")); press(s, "=2"); ui_switch_destroy(s); OK(stored("cups") == 3 && stored("day") == 20000); /* 卸载时也写了下去 */
+    s = ui_switch_create(root, 320, 240, &c_face); OK(ui_switch_to_lua(s, &h, src, n, "water") == LUA_UI_OK); spin(s, 200); OK(showing(root, "=3")); /* 重新打开，接着上次 */
+    kit_state(KIT_INCOMING); spin(s, 200); OK(ui_switch_report(s).cover == UI_COVER_CALL && c_up == 1); kit_state(KIT_IDLE); spin(s, 2600); OK(ui_switch_report(s).cover == UI_COVER_NONE && showing(root, "=3")); /* 来电盖住再回来 */
+    kit_skip(46 * 60 * 1000); spin(s, 2200); OK(showing(root, "该喝水了")); OK(chimes[LUA_UI_CHIME_ALERT] == 1); spin(s, 5000); OK(chimes[LUA_UI_CHIME_ALERT] == 1); /* 只提醒一次 */
+    wall += 86400; spin(s, 2200); OK(!showing(root, "=3") && showing(root, "=0")); wall_ok = false; spin(s, 2200); OK(showing(root, "--:--")); press(s, "=0"); OK(showing(root, "=1")); ui_switch_destroy(s); OK(stored("cups") == 1 && stored("day") == 20001);
+    s = ui_switch_create(root, 320, 240, &c_face); h.touch = false; OK(ui_switch_to_lua(s, &h, src, n, "water") == LUA_UI_OK); spin(s, 200); OK(showing(root, "=1") && !showing(root, "撤回一杯")); /* 没校时：先记着，不清零 */
+    for (int k = 0; k < 7; ++k) { ui_switch_key(s, LUA_UI_KEY_MAIN, LUA_UI_KEY_TAP); spin(s, 900); } OK(showing(root, "=8") && showing(root, "今天喝够了")); OK(chimes[LUA_UI_CHIME_DONE] == 1); ui_switch_key(s, LUA_UI_KEY_MAIN, LUA_UI_KEY_DOUBLE); spin(s, 400); OK(showing(root, "=7")); ui_switch_destroy(s); wall_ok = false; close_ui();
+}
+static void t_example_faults(void) /* 四套各注入一遍：语法错、运行错、死循环、一帧太久、内存用光。都要停下、退回、收干净，内置界面照常走 */
+{
+    static const struct { const char *name, *code; lua_ui_err_t why; uint32_t step; } bads[] = {{"运行错", "local t = nil t.x = 1", LUA_UI_SCRIPT, 0}, {"指令超限", "while true do end", LUA_UI_STEPS, 0}, {"一帧太久", "while true do end", LUA_UI_TIME, 1000}, {"内存超限", "local t = {} while true do t[#t + 1] = { 1, 2, 3, 4, 5, 6, 7, 8 } end", LUA_UI_MEMORY, 0}};
+    static char src[65536], t[66000]; const char *const at = "mount = function(ui)"; double worst = 0; int worst_ticks = 0; uint32_t heap = 0; int trips = 0;
+    for (int round = 0; round < 3; ++round) for (unsigned i = 0; i < EXAMPLES; ++i) {
+        const size_t n = example(examples[i], src, sizeof src); const char *in = n ? strstr(src, at) : NULL; OK(in); if (!in) continue; const int cut = (int)(in - src + (ptrdiff_t)strlen(at));
+        before(); us_step = 0; const lua_ui_host_t plain = full_host(); lua_ui_host_t h = plain; h.now_us = clock_us; ui_switch_t *s = ui_switch_create(root, 320, 240, &c_face); spin(s, 64); const size_t base = live; const uint32_t anims = lv_anim_count_running(); const int timers = timer_count();
+        OK(ui_switch_to_lua(s, &h, src, n * 2 / 3, examples[i]) == LUA_UI_BAD_SOURCE); OK(ui_switch_report(s).message[0] && c_up == 1 && !ui_switch_lua_active(s) && live == base); ++trips; /* 语法错：文件只传到一半 */
+        for (unsigned b = 0; b < sizeof bads / sizeof *bads; ++b) for (int late = 0; late < 2; ++late) {
+            const int m = snprintf(t, sizeof t, late ? "%.*s ui.after(60, function() %s end) %s" : "%.*s do %s end %s", cut, src, bads[b].code, src + cut); us_step = late ? 0 : bads[b].step * 50; lua_ui_err_t e = ui_switch_to_lua(s, &h, t, (size_t)m, examples[i]);
+            if (late) { OK(e == LUA_UI_OK && c_up == 0); us_step = bads[b].step; int ticks = 0;
+                while (ui_switch_lua_active(s) && ticks < 40) { struct timespec x, y; clock_gettime(CLOCK_THREAD_CPUTIME_ID, &x); spin(s, 16); clock_gettime(CLOCK_THREAD_CPUTIME_ID, &y); const double ms = (double)(y.tv_sec - x.tv_sec) * 1e3 + (double)(y.tv_nsec - x.tv_nsec) / 1e6; if (ms > worst) worst = ms; ++ticks; }
+                if (ticks > worst_ticks) worst_ticks = ticks;
+                e = ui_switch_report(s).reason; }
+            us_step = 0; ++trips; if (e != bads[b].why) printf("  %s %s：%s，%s\n", examples[i], bads[b].name, lua_ui_err_name(e), ui_switch_report(s).message);
+            OK(e == bads[b].why); OK(ui_switch_report(s).message[0]); OK(!ui_switch_lua_active(s) && c_up == 1); OK(live == base); OK(lv_anim_count_running() == anims); OK(timer_count() == timers);
+            const int seen = c_updates; kit_bump(); spin(s, 32); OK(c_updates > seen); /* 内置界面活着 */
+        }
+        OK(ui_switch_report(s).fallbacks == sizeof bads / sizeof *bads); OK(ui_switch_to_lua(s, &plain, src, n, examples[i]) == LUA_UI_OK); spin(s, 300); OK(ui_switch_lua_active(s)); /* 换回好的照样能开 */ ui_switch_destroy(s); close_ui();
+        if (i == EXAMPLES - 1) { const uint32_t now = kit_stats().mem_used; if (round == 1) heap = now; if (round == 2) { if (now != heap) printf("  LVGL 堆 %u → %u\n", heap, now); OK(now == heap); } }
+    }
+    OK(worst < 1000); printf("  注入 %d 次；从出错到退回最多 %d 拍，单拍最久 %.1f 毫秒处理器时间\n", trips, worst_ticks, worst);
 }
 
 /* ---- 随机变异：怎么改都不能崩、不能漏 ---- */
@@ -889,7 +1166,7 @@ int main(int argc, char **argv)
 {
     static const struct { const char *name; void (*fn)(void); } all[] = {{"sandbox_names", t_sandbox_names}, {"sandbox_io_open", t_sandbox_io_open}, {"sandbox_bytecode", t_sandbox_bytecode}, {"sandbox_c_loops", t_sandbox_c_loops}, {"sandbox_recursion", t_sandbox_recursion}, {"manifest", t_manifest}, {"undeclared", t_undeclared},
         {"loop_everywhere", t_loop_everywhere}, {"time_limit", t_time_limit}, {"memory", t_memory}, {"memory_slow_leak", t_memory_slow_leak}, {"nodes", t_nodes}, {"charge_covers_lvgl", t_charge_covers_lvgl}, {"action_needs_hand", t_action_needs_hand}, {"action_tap", t_action_tap}, {"stale_generation", t_stale_generation}, {"keys", t_keys}, {"key_declared", t_keys_declared}, {"key_old_names", t_key_old_names},
-        {"slide_in", t_slide_in}, {"slide_scroll", t_slide_scroll}, {"slide_gone", t_slide_gone}, {"key_owner", t_key_owner}, {"errors", t_errors}, {"unmount_midway", t_unmount_midway}, {"remove_in_callback", t_remove_in_callback}, {"no_idle_redraw", t_no_idle_redraw}, {"save", t_save}, {"rig_pose", t_rig_pose}, {"uptime_and_at", t_uptime_and_at}, {"switch_in_call", t_switch_in_call}, {"switch_faults", t_switch_faults}, {"rescue", t_rescue}, {"rescue_thread", t_rescue_thread}, {"clip", t_clip}, {"cover_call", t_cover_call}, {"cover_setup", t_cover_setup}, {"globals", t_globals}, {"shape_memory", t_shape_memory}, {"release_owed", t_release_owed}, {"release_unload", t_release_unload}, {"release_ai", t_release_ai}, {"release_busy", t_release_busy}, {"rotate_sign", t_rotate_sign}, {"radius_huge", t_radius_huge}, {"default_heap", t_default_heap}, {"layer_memory", t_layer_memory}, {"from_percent", t_from_percent}, {"extremes", t_extremes}, {"out_of_range", t_out_of_range}, {"extreme_shapes", t_extreme_shapes}, {"fuzz", t_fuzz}, {"scroll", t_scroll}, {"sprite_cells", t_sprite_cells}, {"release_plain", t_release_plain}, {"no_return", t_no_return}, {"encoding", t_encoding}, {"unknown_member", t_unknown_member}, {"long_names", t_long_names}, {"every_steady", t_every_steady}, {"every_late", t_every_late}, {"every_stop", t_every_stop}, {"seconds", t_seconds}};
+        {"examples", t_examples}, {"example_water", t_example_water}, {"example_faults", t_example_faults}, {"slide_in", t_slide_in}, {"slide_scroll", t_slide_scroll}, {"slide_gone", t_slide_gone}, {"key_owner", t_key_owner}, {"errors", t_errors}, {"unmount_midway", t_unmount_midway}, {"remove_in_callback", t_remove_in_callback}, {"no_idle_redraw", t_no_idle_redraw}, {"save", t_save}, {"rig_pose", t_rig_pose}, {"uptime_and_at", t_uptime_and_at}, {"switch_in_call", t_switch_in_call}, {"switch_faults", t_switch_faults}, {"rescue", t_rescue}, {"rescue_thread", t_rescue_thread}, {"clip", t_clip}, {"cover_call", t_cover_call}, {"cover_setup", t_cover_setup}, {"globals", t_globals}, {"shape_memory", t_shape_memory}, {"release_owed", t_release_owed}, {"release_unload", t_release_unload}, {"release_ai", t_release_ai}, {"release_busy", t_release_busy}, {"rotate_sign", t_rotate_sign}, {"radius_huge", t_radius_huge}, {"default_heap", t_default_heap}, {"layer_memory", t_layer_memory}, {"from_percent", t_from_percent}, {"extremes", t_extremes}, {"out_of_range", t_out_of_range}, {"extreme_shapes", t_extreme_shapes}, {"timeline_keeps", t_timeline_keeps}, {"not_a_table", t_not_a_table}, {"picture_swap", t_picture_swap}, {"steep_edges", t_steep_edges}, {"stroke_budget", t_stroke_budget}, {"sprite_rows", t_sprite_rows}, {"print_nothing", t_print_nothing}, {"number_edges", t_number_edges}, {"nesting", t_nesting}, {"format_strict", t_format_strict}, {"owner_gone", t_owner_gone}, {"scale_far", t_scale_far}, {"grad_pair", t_grad_pair}, {"thin_font", t_thin_font}, {"switch_nulls", t_switch_nulls}, {"switch_nested", t_switch_nested}, {"fuzz", t_fuzz}, {"scroll", t_scroll}, {"sprite_cells", t_sprite_cells}, {"release_plain", t_release_plain}, {"no_return", t_no_return}, {"encoding", t_encoding}, {"unknown_member", t_unknown_member}, {"long_names", t_long_names}, {"every_steady", t_every_steady}, {"every_late", t_every_late}, {"every_stop", t_every_stop}, {"seconds", t_seconds}};
     setvbuf(stdout, NULL, _IOLBF, 0); kit_open(320, 240); int ran = 0, part = 0, parts = 1; if (getenv("PART")) sscanf(getenv("PART"), "%d/%d", &part, &parts); /* PART=0/6：只跑其中一份，几份可以同时跑 */
     for (unsigned i = 0; i < sizeof all / sizeof *all; ++i) { if ((argc > 1 && strncmp(all[i].name, argv[1], strlen(argv[1]))) || (int)(i % (unsigned)parts) != part) continue; now_case = all[i].name; const int was = bad; kit_state(KIT_IDLE); all[i].fn(); printf("%s %s\n", bad == was ? "通过" : "失败", now_case); ++ran; }
     printf("%d 个用例，%d 项检查，%d 项不对\n", ran, checks, bad); return bad ? 1 : ran ? 0 : 2;

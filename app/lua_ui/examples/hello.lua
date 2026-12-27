@@ -1,3 +1,4 @@
+-- SPDX-License-Identifier: MIT
 -- 最小范本：一个会呼吸的圆跟着状态换字和颜色；来电、通话、绑定时换页，按钮随状态变化
 local pages
 return {
@@ -23,7 +24,7 @@ return {
       return ui.box{ hidden=hidden, on_tap=action, radius="full", bg=color or "#7c2d12", pad={ d(6), d(18), d(6), d(18) }, ui.text{ words, color="#ffffff" } }
     end
 
-    -- 主页一句话：按重要程度挑一条。固件不说 AI 在听、在想还是在说，只有接通没有、字幕变没变；
+    -- 主页一句话：按重要程度挑一条。第 1 版 Lua 接口暂未开放 AI 在听、在想还是在说，只拿得到接通没有、字幕变没变；
     -- 「想一想」只在用户自己刚点过「说完了」时写（asked）。ptt 只管多人对讲，和 AI 说话时一直是 false
     local function line(net, online, room, talker, ai, ptt, asked, text, reason, muted)
       if net ~= "off" then return setup[net] end

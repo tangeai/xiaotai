@@ -8,6 +8,7 @@
  * node.c yields and the LVGL task draws and reads the finger before the next
  * turn; the script never knows. Until the callback is over nothing else of the
  * script runs: what happens meanwhile waits in order and none of it is lost. */
+#include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include "internal.h"
@@ -108,6 +109,7 @@ int lu_fail(lua_State *L, lua_ui_err_t e, const char *fmt, ...)
     char full[sizeof where + sizeof text]; snprintf(full, sizeof full, "%s%s", where, text); fault(ui, e, full);
     lua_pushnil(L); return lua_error(L); /* no allocation: the fault already holds the text */
 }
+void lu_nest(lua_State *L) { lua_ui_t *ui = lu_get(L); if (ui->nest >= LU_NEST) luaL_error(L, "函数里套函数最多 %d 层", (int)LU_NEST); ++ui->nest; }
 static bool stopped(const lua_ui_t *ui) { return atomic_load_explicit(&ui->abort, memory_order_relaxed) || (ui->host.stop && __atomic_load_n(ui->host.stop, __ATOMIC_RELAXED)); }
 static uint64_t clock_us(const lua_ui_t *ui) { return ui->host.now_us ? ui->host.now_us(ui->host.ctx) : 0; }
 bool lu_turn_over(const lua_ui_t *ui)
@@ -153,6 +155,7 @@ static int message(lua_State *L)
 {
     lua_ui_t *ui = lu_get(L); if (ui->fault) return 1;
     const char *s = lua_type(L, 1) == LUA_TSTRING ? lua_tostring(L, 1) : NULL;
+    if (s && ui->app_ref == LUA_NOREF && !line_now(L) && strstr(s, "C stack overflow")) { fault(ui, LUA_UI_BAD_SOURCE, "源码里括号、表或函数套得太深"); return 1; } /* the parser; its other errors do not come here */
     char text[256]; const size_t n = strlen(ui->file); /* raised while a node was being built: say which one */
     if (s && ui->line && !(n && !strncmp(s, ui->file, n) && s[n] == ':')) { snprintf(text, sizeof text, "%s:%d: %.200s", ui->file, (int)ui->line, s); s = text; }
     const lu_miss_t *m = &ui->miss; char named[256], what[80], field[40];
@@ -243,9 +246,9 @@ static bool split(lua_ui_t *ui, int args, bool gesture, bool refresh)
 }
 static void go_on(lua_ui_t *ui)
 {
-    lu_node_t *owner = ui->owner; const bool gesture = ui->gesture, pressed = ui->pressed;
-    ui->owner = ui->job.owner; ui->gesture = ui->job.gesture; ui->pressed = ui->job.pressed; ui->steps = ui->job.steps; ui->limit = ui->host.steps_max; ui->budget_us = LUA_UI_CALLBACK_US;
-    turn(ui, 0); ui->owner = owner; ui->gesture = gesture; ui->pressed = pressed;
+    lu_node_t *owner = lu_owner(ui, ui->job.owner); const bool gesture = ui->gesture, pressed = ui->pressed;
+    ui->gesture = ui->job.gesture; ui->pressed = ui->job.pressed; ui->steps = ui->job.steps; ui->limit = ui->host.steps_max; ui->budget_us = LUA_UI_CALLBACK_US;
+    turn(ui, 0); lu_owner_back(ui, owner); ui->gesture = gesture; ui->pressed = pressed;
 }
 bool lu_run(lua_ui_t *ui, int args, bool gesture)
 {
@@ -279,7 +282,11 @@ static int l_uptime(lua_State *L)
     last = t; lua_pushinteger(L, (lua_Integer)(((uint64_t)wraps << 32 | t) / 1000)); return 1;
 }
 static int l_mmss(lua_State *L) { const lua_Integer s = luaL_checkinteger(L, 1); char b[32]; snprintf(b, sizeof b, "%02d:%02d", (int)(s / 60 % 1000), (int)(s % 60)); lua_pushstring(L, b); return 1; }
-static int l_dp(lua_State *L) { const lua_ui_t *ui = lu_get(L); lua_pushinteger(L, (lua_Integer)(luaL_checknumber(L, 1) * (ui->px == 24 ? 2 : 1) + 0.5)); return 1; }
+static int l_dp(lua_State *L)
+{
+    const lua_Number v = luaL_checknumber(L, 1); if (!(v >= -1000000 && v <= 1000000)) return luaL_error(L, "ui.dp 的数太大，或者不是一个数"); /* also inf and nan */
+    lua_pushinteger(L, (lua_Integer)floor(v * (lu_get(L)->px == 24 ? 2 : 1) + 0.5)); return 1;
+}
 static int l_post(lua_State *L) { return lu_post(L, 1); }
 static void on_save(lv_timer_t *t)
 {
@@ -445,9 +452,10 @@ lua_ui_err_t lua_ui_mount(lua_ui_t *ui, lv_obj_t *root, int w, int h)
     if (!ui || !root || ui->holder) return LUA_UI_SCRIPT;
     ui->root = root; ui->w = w; ui->h = h; ui->px = h >= 400 ? 24 : 16; ui->mount_tick = lv_tick_get(); ui->random = ui->host.seed ? ui->host.seed : 0x5eed1234U;
     ui->now = (xiaotai_ui_snapshot_t){.version = XIAOTAI_UI_CONTRACT_VERSION, .size = sizeof ui->now}; ui->has_now = xiaotai_ui_snapshot(&ui->now) == XIAOTAI_OK;
-    ui->worker = lv_timer_create(on_worker, 1, ui); lv_timer_pause(ui->worker); lu_cells_use(true);
+    ui->worker = lv_timer_create(on_worker, 1, ui); if (ui->worker) { lv_timer_pause(ui->worker); lu_cells_use(true); }
     if (lu_uses_clock(ui)) { ui->clock_now = read_clock(ui); ui->ticker = lv_timer_create(on_tick, CLOCK_MS, ui); }
-    ui->holder = lv_obj_create(root); lv_obj_remove_style_all(ui->holder); lv_obj_set_size(ui->holder, w, h); lv_obj_remove_flag(ui->holder, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE); lv_obj_add_event_cb(ui->holder, holder_gone, LV_EVENT_DELETE, ui);
+    ui->holder = lv_obj_create(root); if (!ui->holder || !ui->worker || (lu_uses_clock(ui) && !ui->ticker)) { fault(ui, LUA_UI_MEMORY, "LVGL 内存不够"); return ui->fault; }
+    lv_obj_remove_style_all(ui->holder); lv_obj_set_size(ui->holder, w, h); lv_obj_remove_flag(ui->holder, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE); lv_obj_add_event_cb(ui->holder, holder_gone, LV_EVENT_DELETE, ui);
     lu_protect(ui, mount, NULL, false, LUA_UI_BUILD_STEPS_MAX, LUA_UI_LOAD_US); ui->mounted = true; lu_sweep(ui); return ui->fault;
 }
 static int done(lua_State *L, int status, lua_KContext nothing) { (void)L; (void)status; (void)nothing; return 0; }
@@ -483,9 +491,9 @@ void lu_key(lua_ui_t *ui, int k, int e)
 {
     if (e == LUA_UI_KEY_PRESS) { if (!ui->held && !ui->keys) ui->press = lu_gens(&ui->now); ui->keys |= (uint8_t)(1U << k); } else if (e == LUA_UI_KEY_RELEASE) ui->keys &= (uint8_t)~(1U << k);
     lua_State *L = ui->L; if (!lua_checkstack(L, 4)) return;
-    lua_pushcfunction(L, key); lua_pushinteger(L, k); lua_pushinteger(L, e); int tops = 0; lu_node_t *owner = ui->owner, *top = ui->holder ? top_pages(ui->holder, NULL, &tops) : NULL; ui->owner = tops == 1 ? top : NULL;
+    lua_pushcfunction(L, key); lua_pushinteger(L, k); lua_pushinteger(L, e); int tops = 0; lu_node_t *top = ui->holder ? top_pages(ui->holder, NULL, &tops) : NULL, *owner = lu_owner(ui, tops == 1 ? top : NULL);
     if (ui->parting) invoke(ui, 2, true, ui->host.steps_max, LUA_UI_CALLBACK_US); else split(ui, 2, true, false);
-    ui->owner = owner;
+    lu_owner_back(ui, owner);
 }
 void lua_ui_key(lua_ui_t *ui, lua_ui_key_t k, lua_ui_key_event_t e)
 {
@@ -515,15 +523,17 @@ void lua_ui_pause(lua_ui_t *ui, bool paused)
 }
 bool lua_ui_uses(const lua_ui_t *ui, const char *name)
 {
+    if (!ui || !name) return false;
     int i = lu_action_find(name); if (i >= 0) return ui->use_actions >> i & 1;
     i = lu_state_find(name); return i >= 0 && (ui->use_states >> i & 1);
 }
 lua_ui_err_t lua_ui_fault(const lua_ui_t *ui, const char **text) { if (text) *text = ui && ui->fault ? ui->message : ""; return ui ? ui->fault : LUA_UI_OK; }
 void lua_ui_abort(lua_ui_t *ui) { if (ui) atomic_store(&ui->abort, true); }
-const char *lua_ui_id(const lua_ui_t *ui) { return ui->id; }
-const char *lua_ui_name(const lua_ui_t *ui) { return ui->name; }
+const char *lua_ui_id(const lua_ui_t *ui) { return ui ? ui->id : ""; }
+const char *lua_ui_name(const lua_ui_t *ui) { return ui ? ui->name : ""; }
 lua_ui_stats_t lua_ui_stats(const lua_ui_t *ui)
 {
+    if (!ui) return (lua_ui_stats_t){0};
     lua_ui_stats_t s = ui->stats; s.memory = (uint32_t)(ui->heap + ui->graphics); s.graphics = (uint32_t)ui->graphics; s.memory_peak = (uint32_t)ui->peak; s.nodes = ui->nodes; s.timers = ui->timers; s.binds = ui->binds; return s;
 }
 bool lua_ui_close(lua_ui_t *ui)
@@ -533,7 +543,7 @@ bool lua_ui_close(lua_ui_t *ui)
     ui->parting = true; let_go(ui); chime_stop(ui); ui->closing = true; ui->walking = 0;
     for (lu_res_t *r = ui->res; r; r = r->next) r->ref = r->last_ref = LUA_NOREF;
     if (ui->holder) lv_obj_delete(ui->holder); /* objects, their animations and page resources */
-    lu_drop_owned(ui, NULL); if (ui->poser) lv_timer_delete(ui->poser);
+    lu_drop_all(ui); if (ui->poser) lv_timer_delete(ui->poser);
     if (ui->worker) { lv_timer_delete(ui->worker); lu_cells_use(false); }
     if (ui->ticker) lv_timer_delete(ui->ticker);
     if (ui->saver) on_save(ui->saver);

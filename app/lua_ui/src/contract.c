@@ -138,7 +138,7 @@ bool lu_uses_clock(const lua_ui_t *ui)
 }
 void lu_state_check(lua_State *L, int i, const char *name)
 {
-    if (i < 0) lu_fail(L, LUA_UI_DENIED, "契约里没有状态 \"%s\"", name);
+    if (i < 0) lu_fail(L, LUA_UI_DENIED, "第 1 版 Lua 接口没有状态 \"%s\"", name);
     if (!(lu_get(L)->use_states >> i & 1)) lu_fail(L, LUA_UI_DENIED, "状态 \"%s\" 没写进 uses.states", name);
 }
 
@@ -182,7 +182,7 @@ static int make_view(lua_State *L, bool old)
 void lu_views(lua_State *L)
 {
     lua_ui_t *ui = lu_get(L);
-    luaL_newmetatable(L, LU_VIEW_MT);
+    lu_metatable(L, LU_VIEW_MT);
     lua_pushcfunction(L, view_index); lua_setfield(L, -2, "__index");
     lua_pushcfunction(L, view_write); lua_setfield(L, -2, "__newindex");
     lua_pop(L, 1);
@@ -205,7 +205,7 @@ static int find_declared(lua_State *L, int arg)
 {
     const char *name = luaL_checkstring(L, arg);
     const int i = lu_action_find(name);
-    if (i < 0) return lu_fail(L, LUA_UI_DENIED, "契约里没有动作 \"%s\"", name);
+    if (i < 0) return lu_fail(L, LUA_UI_DENIED, "第 1 版 Lua 接口没有动作 \"%s\"", name);
     if (!(lu_get(L)->use_actions >> i & 1)) return lu_fail(L, LUA_UI_DENIED, "动作 \"%s\" 没写进 uses.actions", name);
     return i;
 }
@@ -289,6 +289,7 @@ int lu_post(lua_State *L, int arg)
         if (lua_type(L, payload) != LUA_TTABLE) return luaL_error(L, "set_output 要带 { volume=, muted= }");
         if (lua_getfield(L, payload, "volume") != LUA_TNIL) {
             const lua_Number v = luaL_checknumber(L, -1);
+            if (v != v) return luaL_error(L, "volume 不是一个数");
             r.value = (uint16_t)(v < 0 ? 0 : v > 100 ? 100 : v + 0.5);
         }
         if (lua_getfield(L, payload, "muted") != LUA_TNIL) r.muted = (uint8_t)lua_toboolean(L, -1);

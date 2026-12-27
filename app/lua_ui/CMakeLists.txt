@@ -7,8 +7,10 @@ set(lua_ui_core_dir "${lua_ui_repo}/product/third_party/lua")
 include("${lua_ui_core_dir}/core.cmake")
 set(lua_ui_sources src/lua_ui.c src/node.c src/contract.c src/keys.c src/lib.c src/shape.c src/ui_switch.c)
 list(TRANSFORM lua_ui_sources PREPEND "${CMAKE_CURRENT_LIST_DIR}/")
-# C recursion of the core. Nested pages need more than the 24 of the 2.x app.
-set(lua_ui_core_definitions LUAI_MAXCCALLS=48)
+# C recursion of the core, in effect how deep a source may nest: 450 bytes of
+# stack each on the ESP32-S3. Nested pages need more than the 24 of the 2.x app.
+# A multiple of 10, or the core has nothing left to report the overflow with.
+set(lua_ui_core_definitions LUAI_MAXCCALLS=40)
 
 if(ESP_PLATFORM)
     # NFR-02: no external RAM, no Lua pages. The product generator refuses this

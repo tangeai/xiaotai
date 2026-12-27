@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: MIT -->
 # 小钛 Lua 界面接口 · 第 1 版（api = 1）
 
 一个 `.lua` 文件就是一套界面，要存成 UTF-8（带不带 BOM 都行，别的编码会被拒绝）。脚本**描述**页面、**绑定**状态、**响应**触摸和按键；动画交给 LVGL，脚本不逐帧画。
@@ -114,11 +115,11 @@ ui.watch("call.state", function(now, old) pages:go(now == "ringing" and "call" o
 `call.state call.peer call.incoming call.ringing call.video call.talking_s call.end_reason call.second_reason call.busy_rejects call.cloud_connected call.media_ready call.previous_released call.generation`
 `binding.state binding.code binding.delivery` · `clock.valid clock.hour clock.minute clock.weekday clock.day`（见「时钟」）· 列表：`contacts` `members`（见下）
 
-- `muted` 是**扬声器静音**。契约里没有麦克风状态，也没有开关麦克风的动作，界面上不要画「麦克风已关」，也不要自己造。
+- `muted` 是**扬声器静音**，不是麦克风。第 1 版 Lua 接口暂未开放麦克风状态（`mic_muted`）和开关麦克风的动作，界面上不要画「麦克风已关」，也不要自己造。
 - 通话和会话的秒数（`call.talking_s` `ai.elapsed_s` `room.elapsed_s` `view.elapsed_s`）每秒会变，但**不涨 `revision`**。要显示计时，直接绑定或 `watch` 这个字段；只看 `revision` 的计时会停住。`uses.states` 里列了它，`update` 也每秒来一次；没列就不会为它来。换一通电话或重连时，秒数会变小。
 - `ui.watch` 在值变化时来，挂上那一刻不会补一次；一进页面就要用的值，用 `ui.state` 读。`mount` 里挂的 `watch`，打开后第一次送状态时会各来一次，那次 `old` 是 `nil`。
 - **`ptt` 只管多人对讲**：你在对讲里说话时是 `true`。和 AI 说话时它一直是 `false`，别拿它判断 AI「在听」。
-- **固件不说 AI 此刻在听、在想还是在说**，见「和 AI 说话怎么显示」。
+- **第 1 版 Lua 接口暂未开放 AI 此刻在听、在想还是在说**（`ai_phase`、`ai_speaker`），见「和 AI 说话怎么显示」。
 - 当前状态随时可读：`ui.state.call.state`、`ui.state.ai_text`（同样要先在 `uses.states` 里列出）。
 - 开关类是 `true/false`；计数是整数；文字是字符串，没有就是 `""`。
 - `*.state` 会话：`idle connecting active ending`。
@@ -131,7 +132,7 @@ ui.watch("call.state", function(now, old) pages:go(now == "ringing" and "call" o
 
 ### 和 AI 说话怎么显示
 
-拿得到的只有三样：接通没有（`ai.state`）、字幕变没变（`ai_text`）、用户自己按没按过「说完了」。措辞别比这三样多：
+第 1 版拿得到的只有三样：接通没有（`ai.state`）、字幕变没变（`ai_text`）、用户自己按没按过「说完了」。措辞别比这三样多：
 
 | 情形 | 写什么 |
 |---|---|
@@ -303,6 +304,8 @@ if not ok then hint:show() end       -- 没响时要在画面上看得出来
 | 一次回调 | 脚本自己跑 20 ms，或 40000 条虚拟机指令；建节点另算，全部加起来 1 秒 | 回到内置界面 |
 | 加载；搭首页（`mount` 和 `start` 那一页） | 各 400000 条指令、1.5 秒，建节点算在内 | 不切过去 |
 | 节点 | 400 个；套 20 层；列表套列表 8 层 | 回到内置界面 |
+| 函数套函数 | `table.sort` 的比较函数、`ui.bind` 的函数里再套，合计 8 层 | 回到内置界面 |
+| 源码嵌套 | 括号和表约 30 层，函数约 10 层 | 打不开，说明套得太深 |
 | 数值 | `w h` 0~4000，`x y dx dy` ±8000，百分比最大 200%，`pad` 0~1000，`border` 0~200，`shadow.size` 0~100，`scale` 0~16，其余见报错 | 报错带行号，并写出允许的范围 |
 | 整块转动、缩放（图片除外）、`clip` 圆角裁剪 | 要一块和节点一样大的画面内存（宽×高×4 字节，按变换前算），缩得再小也一样 | 放不下就先不画这个节点，日志带行号 |
 | 一段文字 | 4096 字节 | 报错 |
@@ -327,7 +330,7 @@ if not ok then hint:show() end       -- 没响时要在画面上看得出来
 
 ## 示例
 
-`examples/hello.lua`（范本，15 个场景都处理了）、`examples/tour.lua`（能力一览）、`examples/rig.lua`（骨架组）。
+`examples/hello.lua`（范本，15 个场景都处理了）、`examples/tour.lua`（能力一览）、`examples/rig.lua`（骨架组）、`examples/water.lua`（喝水打卡：存档、跨日清零、倒计时、按键）。
 
 ## C 侧怎么接
 

@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 /* 中文断行：标点不落行首，开括号不留行尾，英文和数字不拆开，末行不剩一两个字。
  * 只依赖 LVGL，候选位置 app/ 公共件。用法：把结果当普通文本交给 label（宽度 >= width）。
  * 返回行数；out 放不下时在完整字符处截断。 */
@@ -40,7 +41,7 @@ static inline int cjk_fill(char *out, size_t size, const char *in, const lv_font
 static inline int cjk_wrap(char *out, size_t size, const char *in, const lv_font_t *f, int width, int gap)
 {
     int n = cjk_fill(out, size, in, f, width, gap); if (n < 2) return n;
-    const int em = lv_font_get_glyph_width(f, 0x4E2D, 0); int best = width;
+    const int em = lv_font_get_glyph_width(f, 0x4E2D, 0); int best = width; if (em < 2) return n; /* 下面每次收窄半个字，不能是 0 */
     for (int w = width - em / 2; w > width / 2; w -= em / 2) {
         const char *l = strrchr(out, '\n'); uint32_t i = 0; int c = 0; if (l) for (++l; l[i];) { cjk_next(l, &i); ++c; }
         if (c >= 4) break;

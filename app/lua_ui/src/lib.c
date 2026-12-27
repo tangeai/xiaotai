@@ -17,11 +17,19 @@ static int l_tonumber(lua_State *L)
     lua_pushnil(L); return 1;
 }
 static int l_next(lua_State *L) { luaL_checktype(L, 1, LUA_TTABLE); lua_settop(L, 2); if (lua_next(L, 1)) return 2; lua_pushnil(L); return 1; }
-static int l_pairs(lua_State *L) { luaL_checktype(L, 1, LUA_TTABLE); lua_pushcfunction(L, l_next); lua_pushvalue(L, 1); lua_pushnil(L); return 3; }
+static int l_pairs(lua_State *L)
+{
+    luaL_checktype(L, 1, LUA_TTABLE); lua_settop(L, 1);
+    if (luaL_getmetafield(L, 1, "__index") == LUA_TTABLE) { /* ui.keys: a script walks a copy, the table behind stays out of reach */
+        lua_newtable(L); lua_pushnil(L); while (lua_next(L, 2)) { lua_pushvalue(L, -2); lua_insert(L, -2); lua_rawset(L, 3); }
+        lua_replace(L, 1);
+    }
+    lua_pushcfunction(L, l_next); lua_pushvalue(L, 1); lua_pushnil(L); return 3;
+}
 static int ipairs_next(lua_State *L)
 {
-    const lua_Integer i = luaL_checkinteger(L, 2) + 1;
-    lua_pushinteger(L, i);
+    const lua_Integer last = luaL_checkinteger(L, 2); if (last == LUA_MAXINTEGER) { lua_pushnil(L); return 1; } /* nothing after it */
+    const lua_Integer i = last + 1; lua_pushinteger(L, i);
     return lua_geti(L, 1, i) == LUA_TNIL ? 1 : 2;
 }
 static int l_ipairs(lua_State *L) { luaL_checktype(L, 1, LUA_TTABLE); lua_pushcfunction(L, ipairs_next); lua_pushvalue(L, 1); lua_pushinteger(L, 0); return 3; }
@@ -43,12 +51,12 @@ static int l_assert(lua_State *L)
 static int l_print(lua_State *L)
 {
     lua_ui_t *ui = lu_get(L);
-    char line[200]; size_t at = 0;
+    char line[200] = ""; size_t at = 0;
     for (int i = 1, n = lua_gettop(L); i <= n; ++i) {
-        const char *s = luaL_tolstring(L, i, NULL);
-        const int w = snprintf(line + at, sizeof line - at, "%s%s", i > 1 ? "  " : "", s);
-        at += w < 0 ? 0 : (size_t)w; lua_pop(L, 1);
-        if (at >= sizeof line) break;
+        size_t all; const char *s = luaL_tolstring(L, i, &all);
+        if (i > 1) { lu_fit(line + at, "  ", sizeof line - at); at += strlen(line + at); }
+        lu_fit(line + at, s, sizeof line - at); const size_t put = strlen(line + at); at += put; lua_pop(L, 1);
+        if (put < all) break; /* full, or a zero byte */
     }
     lu_charge(L, 100);
     if (ui->host.log) ui->host.log(ui->host.ctx, line);
@@ -87,8 +95,8 @@ int lu_random(lua_State *L)
     if (lua_gettop(L) == 0) { lua_pushnumber(L, x / 4294967296.0); return 1; }
     lua_Integer a = 1, b = luaL_checkinteger(L, 1);
     if (lua_gettop(L) > 1) { a = b; b = luaL_checkinteger(L, 2); }
-    luaL_argcheck(L, a <= b && b - a < 0x7fffffff && b - a >= 0, 1, "范围不对");
-    lua_pushinteger(L, a + (lua_Integer)(x % (uint32_t)(b - a + 1))); return 1;
+    const lua_Unsigned span = (lua_Unsigned)b - (lua_Unsigned)a; luaL_argcheck(L, a <= b && span < 0x7fffffff, 1, "范围不对");
+    lua_pushinteger(L, a + (lua_Integer)(x % (uint32_t)(span + 1))); return 1;
 }
 
 static size_t clip(lua_Integer i, size_t n) { return i > 0 ? (size_t)i : i == 0 ? 1 : i < -(lua_Integer)n ? 1 : n + (size_t)i + 1; }
@@ -132,26 +140,36 @@ static int change_case(lua_State *L, char from, int delta)
 }
 static int s_upper(lua_State *L) { return change_case(L, 'a', 'A' - 'a'); }
 static int s_lower(lua_State *L) { return change_case(L, 'A', 'a' - 'A'); }
-/* %d %x %f %g %s %% with flags, width and precision of at most two digits. */
+/* %[flags][width][.precision]letter as C defines it, nothing beyond: width and
+ * precision have at most two digits, and a letter takes only the flags it knows.
+ * The longest result is "%99.99f" of the largest negative number, 410 bytes. */
+static const char *spec_end(const char *f, const char *end)
+{
+    static const struct { char letter; const char *flags; } known[] = {{'d', "-+ 0"}, {'i', "-+ 0"}, {'x', "-0#"}, {'X', "-0#"}, {'f', "-+ 0#"}, {'g', "-+ 0#"}, {'s', "-"}};
+    const char *const flags = f; while (f < end && *f && strchr("-+ 0#", *f)) ++f;
+    const size_t n = (size_t)(f - flags); for (int k = 0; k < 2 && f < end && *f >= '0' && *f <= '9'; ++k) ++f;
+    if (f < end && *f == '.') { ++f; for (int k = 0; k < 2 && f < end && *f >= '0' && *f <= '9'; ++k) ++f; }
+    if (f >= end || n > 5) return NULL;
+    for (unsigned i = 0; i < sizeof known / sizeof *known; ++i) if (known[i].letter == *f) return strspn(flags, known[i].flags) >= n ? f + 1 : NULL;
+    return NULL;
+}
 static int s_format(lua_State *L)
 {
-    size_t n; const char *f = luaL_checklstring(L, 1, &n); const char *end = f + n; int arg = 1;
-    luaL_Buffer b; luaL_buffinit(L, &b);
+    size_t n; const char *f = luaL_checklstring(L, 1, &n); const char *end = f + n; const int last = lua_gettop(L); int arg = 1;
+    lu_charge(L, (uint32_t)(n / 8)); luaL_Buffer b; luaL_buffinit(L, &b);
     while (f < end) {
         if (*f != '%') { luaL_addchar(&b, *f++); continue; }
-        if (*++f == '%') { luaL_addchar(&b, *f++); continue; }
-        char spec[16] = "%"; size_t k = 1; unsigned digits = 0;
-        while (f < end && strchr("-+ 0#.123456789", *f) && *f) { if (*f >= '0' && *f <= '9') { if (++digits > 4) return luaL_error(L, "格式太长"); } else if (*f == '.') digits = digits > 2 ? 5 : 2; if (k > 9) return luaL_error(L, "格式太长"); spec[k++] = *f++; }
-        char out[420]; int w; ++arg;
-        if (f >= end) return luaL_error(L, "格式不完整");
-        const char c = *f++;
-        if (c == 'd' || c == 'i' || c == 'x' || c == 'X') { spec[k++] = 'l'; spec[k++] = 'l'; spec[k++] = c; spec[k] = 0; w = snprintf(out, sizeof out, spec, (long long)luaL_checkinteger(L, arg)); }
-        else if (c == 'f' || c == 'g') { spec[k++] = c; spec[k] = 0; w = snprintf(out, sizeof out, spec, (double)luaL_checknumber(L, arg)); }
-        else if (c == 's') {
-            if (k == 1) { luaL_tolstring(L, arg, NULL); luaL_addvalue(&b); continue; }
-            spec[k++] = 's'; spec[k] = 0; w = snprintf(out, sizeof out, spec, luaL_checkstring(L, arg));
-        } else return luaL_error(L, "string.format 不支持 %%%c", c);
-        luaL_addlstring(&b, out, w < 0 ? 0 : (size_t)w >= sizeof out ? sizeof out - 1 : (size_t)w);
+        if (++f < end && *f == '%') { luaL_addchar(&b, *f++); continue; }
+        const char *next = spec_end(f, end); if (!next) { char near[10]; lu_fit(near, f, sizeof near); return luaL_error(L, "格式 \"%%%s\" 不对：只有 %%d %%i %%x %%X %%f %%g %%s %%%%，宽度和小数位最多两位", near); }
+        if (++arg > last) return luaL_error(L, "string.format 缺第 %d 个值", arg - 1);
+        const char c = next[-1]; char spec[16] = "%", out[420]; size_t k = (size_t)(next - f) - 1, w; memcpy(spec + 1, f, k); ++k; f = next; int r;
+        if (c == 's' && k == 1) { luaL_tolstring(L, arg, &w); lu_charge(L, (uint32_t)(4 + w / 16)); luaL_addvalue(&b); continue; }
+        if (c == 'f' || c == 'g' || c == 's') spec[k] = c; else { spec[k] = spec[k + 1] = 'l'; spec[k + 2] = c; }
+        if (c == 's') r = snprintf(out, sizeof out, spec, luaL_checkstring(L, arg));
+        else if (c == 'f' || c == 'g') r = snprintf(out, sizeof out, spec, (double)luaL_checknumber(L, arg));
+        else if (c == 'x' || c == 'X') r = snprintf(out, sizeof out, spec, (unsigned long long)luaL_checkinteger(L, arg));
+        else r = snprintf(out, sizeof out, spec, (long long)luaL_checkinteger(L, arg));
+        w = r < 0 ? 0 : (size_t)r >= sizeof out ? sizeof out - 1 : (size_t)r; lu_charge(L, (uint32_t)(8 + w / 4)); luaL_addlstring(&b, out, w);
     }
     luaL_pushresult(&b); return 1;
 }
@@ -213,7 +231,7 @@ static int t_unpack(lua_State *L)
     luaL_checktype(L, 1, LUA_TTABLE); const lua_Integer a = luaL_optinteger(L, 2, 1), n = luaL_optinteger(L, 3, (lua_Integer)lua_rawlen(L, 1));
     if (a > n) return 0;
     luaL_argcheck(L, a >= 1 && n - a < 64, 3, "最多 64 项"); luaL_checkstack(L, (int)(n - a + 1), NULL);
-    for (lua_Integer i = a; i <= n; ++i) lua_rawgeti(L, 1, i);
+    for (lua_Integer i = 0; i <= n - a; ++i) lua_rawgeti(L, 1, a + i);
     return (int)(n - a + 1);
 }
 static bool less(lua_State *L, int a, int b)
@@ -226,7 +244,7 @@ static bool less(lua_State *L, int a, int b)
 static int t_sort(lua_State *L)
 {
     luaL_checktype(L, 1, LUA_TTABLE); lua_settop(L, 2); const lua_Integer n = (lua_Integer)lua_rawlen(L, 1);
-    luaL_argcheck(L, n <= 256, 1, "最多排 256 项");
+    luaL_argcheck(L, n <= 256, 1, "最多排 256 项"); lu_nest(L);
     for (lua_Integer i = 2; i <= n; ++i) {
         lua_rawgeti(L, 1, i); lua_Integer j = i - 1;
         for (; j >= 1; --j) {
@@ -236,7 +254,7 @@ static int t_sort(lua_State *L)
         }
         lua_rawseti(L, 1, j + 1);
     }
-    return 0;
+    --lu_get(L)->nest; return 0;
 }
 
 static void lib(lua_State *L, const char *name, const luaL_Reg *f, int n)

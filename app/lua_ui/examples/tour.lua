@@ -1,3 +1,4 @@
+-- SPDX-License-Identifier: MIT
 -- 自检页：把每种节点和属性都用一遍，专门用来看运行时画得对不对
 return {
   api = 1, id = "tour", name = "能力一览",

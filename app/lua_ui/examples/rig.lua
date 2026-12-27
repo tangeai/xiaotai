@@ -1,3 +1,4 @@
+-- SPDX-License-Identifier: MIT
 -- 骨架组示例：头转动时，眼睛、耳朵、刘海一起走；耳朵和刘海各自慢半拍
 return {
   api = 1, id = "rig", name = "会歪头的小家伙",

@@ -9,5 +9,5 @@ set_tests_properties(lua_ui_needs_external_ram PROPERTIES LABELS lua_ui TIMEOUT 
 # LVGL object, text and layout, so it needs a linker with --wrap.
 if(NOT APPLE)
     xiaotai_host_test(lua_ui_turn SOURCES lua_ui_turn_test.c kit.c LINK xiaotai_lua_ui TIMEOUT 120)
-    target_link_options(lua_ui_turn PRIVATE "LINKER:--wrap=lv_obj_class_create_obj,--wrap=lv_label_set_text,--wrap=lv_obj_update_layout")
+    target_link_options(lua_ui_turn PRIVATE "LINKER:--wrap=lv_obj_create,--wrap=lv_timer_create,--wrap=lv_obj_class_create_obj,--wrap=lv_label_set_text,--wrap=lv_obj_update_layout")
 endif()

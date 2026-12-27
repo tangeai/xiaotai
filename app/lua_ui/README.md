@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: MIT -->
 # app/lua_ui · 受限 Lua 界面运行时
 
 ① 层模块。让一个 `.lua` 文件描述一套界面：脚本只搭页面、绑定状态、响应触摸和按键，动画交给 LVGL，脚本不逐帧画。写界面看 [API.md](API.md)，示例在 `examples/`。
@@ -19,8 +20,8 @@
 
 - 公共基础：只用 `xiaotai/ui_contract.h` 的快照与 `xiaotai_ui_post()`。
 - LVGL 9.5。软件绘制需要 `LV_USE_FLOAT`、`LV_DRAW_SW_COMPLEX`、`LV_GRADIENT_MAX_STOPS` 不小于 4。
-- LVGL 私有头，升级 LVGL 时要重看：`draw/lv_draw_private.h`、`draw/lv_draw_image_private.h`、`draw/lv_image_decoder_private.h`（像素画）。`tests/lua_ui_turn_test.c` 还用链接器的 `--wrap` 给三个 LVGL 函数加假耗时，macOS 的链接器不支持，那里不登记这一组。
-- Lua 5.4 核心：从 `product/third_party/lua/core.cmake` 引用源码清单，不改第三方文件，也不链接它的标准库。编译定义 `LUAI_MAXCCALLS=48`（2.x 应用是 24，嵌套页面不够用）；两者分属不同组件，互不影响。同一固件不要同时链接两份核心。
+- LVGL 私有头，升级 LVGL 时要重看：`draw/lv_draw_private.h`、`draw/lv_draw_image_private.h`、`draw/lv_image_decoder_private.h`（像素画）。`tests/lua_ui_turn_test.c` 还用链接器的 `--wrap` 给三个 LVGL 函数加假耗时，并让对象和定时器按次数建不出来，macOS 的链接器不支持，那里不登记这一组。
+- Lua 5.4 核心：从 `product/third_party/lua/core.cmake` 引用源码清单，不改第三方文件，也不链接它的标准库。编译定义 `LUAI_MAXCCALLS=40`（2.x 应用是 24，嵌套页面不够用；要取 10 的倍数，否则 Lua 没有余量报出超限）；两者分属不同组件，互不影响。同一固件不要同时链接两份核心。
 
 ## 规则与边界
 
@@ -44,7 +45,9 @@
 | `ui.every` | 按原定节拍走，来晚不往后推，漏掉的不补 |
 | 救援 | `ui_switch_rescue()` 只写一个原子标志，任何任务都能调，不等锁 |
 
-LVGL 的 `LV_USE_ASSERT_MALLOC` 打开时，LVGL 自己的堆耗尽会停在断言里（默认是死循环），脚本预算救不了。运行时已经把脚本能引出的大块申请封住，但别处用光了 LVGL 堆时仍会遇到。上板时 LVGL 堆要留出 256 KB 以上的余量，或关掉这个断言并补分配失败测试。
+调用 `ui_switch_*` 和 `lua_ui_*` 的任务，栈不要小于 32 KB，可以放在外部 RAM。最费栈的是源码嵌套：按 ESP32-S3 的栈帧算，编译一份套到上限的坏脚本约用 18 KB，还要加上 LVGL 和任务自己的部分；3.0 主题默认的 16 KB 不够。脚本函数套脚本函数（`table.sort` 的比较函数、`ui.bind` 的函数）最多 8 层，约 7 KB。这些是按目标编译结果估算的，实板余量还没有量过。
+
+LVGL 的 `LV_USE_ASSERT_MALLOC` 打开时，LVGL 自己的堆耗尽会停在断言里（默认是死循环），脚本预算救不了。运行时已经把脚本能引出的大块申请封住，但别处用光了 LVGL 堆时仍会遇到。上板时 LVGL 堆要留出 256 KB 以上的余量，或关掉 `LV_USE_ASSERT_NULL` 和 `LV_USE_ASSERT_MALLOC`：运行时和切换器建不出页面、节点、定时器时报 `LUA_UI_MEMORY` 并退回，内置界面一时也建不出来就每拍再试（`lua_ui_turn` 的 `no_object` 用例）。样式、绑定这些更小的申请失败时 LVGL 自己怎样处理，还没有逐个核对。
 
 ## 一次建很多节点时怎么分拍
 
@@ -76,7 +79,7 @@ XIAOTAI_HOST_LVGL9=/path/to/lvgl-9.5.0 python3 tools/run_3_0_host_tests.py --job
 
 | 测试 | 看什么 |
 |---|---|
-| `lua_ui` | 沙箱、预算、绑定、动作、松手、滑进滑出、热切换、滚动框、像素画逐像素核对 |
+| `lua_ui` | 沙箱、预算、绑定、动作、松手、滑进滑出、热切换、滚动框、像素画逐像素核对；`examples/` 四套样板走遍全部场景，再各注入语法错、运行错、指令超限、一帧太久、内存超限，核对退回和回收 |
 | `lua_ui_turn` | 分拍：每拍封顶、不露半成品、排队次序、半路来电、半路卸载、死循环照停 |
 | `lua_ui_needs_external_ram` | 没有外部内存的目标要在配置阶段停下 |
 
