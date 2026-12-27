@@ -39,6 +39,7 @@ class ProtectedPathTests(unittest.TestCase):
             ("common/framework/include/xiaotai/resource_lease.h", True),
             ("docs/framework/architecture/prd-framework-architecture.md", True),
             ("tools/3_0_policy.json", True),
+            ("tools/arch_metrics_thresholds.json", True),
             ("docs/framework/chip-interface.md", True),
             ("docs/framework/porting-new-chip.md", True),
             ("docs/framework/分层目录与Agent-Skill协作框架.md", True),

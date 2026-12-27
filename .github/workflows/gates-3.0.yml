@@ -15,6 +15,28 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  arch-metrics:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check architecture metrics
+        shell: bash
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before || 'origin/3.0' }}
+        run: |
+          echo '## 架构指标' >> "$GITHUB_STEP_SUMMARY"
+          python3 tools/arch_metrics.py --format md | sed '/^### Git history/,$d' >> "$GITHUB_STEP_SUMMARY"
+          status=0
+          python3 tools/arch_metrics.py --diff "$BASE" | tee "$RUNNER_TEMP/metrics.diff" || status=$?
+          sed 's/^/    /' "$RUNNER_TEMP/metrics.diff" >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+      - name: Test architecture rules
+        run: python3 tools/tests/test_arch_metrics.py
+
   boundaries:
     runs-on: ubuntu-24.04
     timeout-minutes: 10

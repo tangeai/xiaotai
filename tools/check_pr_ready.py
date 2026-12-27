@@ -1275,6 +1275,18 @@ def _missing_tool_reason(name: str) -> str:
     return ""
 
 
+def check_arch_metrics(root: Path, base: str) -> CheckResult:
+    result = run_cmd([sys.executable, str(ROOT / "tools/arch_metrics.py"), "--diff", base], cwd=root)
+    lines = (result.stdout + result.stderr).splitlines()
+    if result.returncode:
+        status, summary = STATUS_FAIL, "架构指标退步或检查执行失败"
+    elif any(line.startswith("WARNING ") for line in lines):
+        status, summary = STATUS_WARN, "架构指标有提醒，请在评审时核对"
+    else:
+        status, summary = STATUS_PASS, "架构指标无退步"
+    return CheckResult("arch_metrics", "架构防漂移增量检查", status, summary, lines)
+
+
 def check_core_gates(
     root: Path, base: str, all_changed: list[str], *, full: bool
 ) -> list[CheckResult]:
@@ -1518,6 +1530,8 @@ def run_pr_ready(
     checks.append(check_test_shrinkage(root, base))
     checks.append(check_schema_newline_trap(root, base, wt_files))
     checks.extend(check_board_naming_and_matrix(root, base, all_changed, full=full, quick=quick))
+    if (ROOT / "tools/arch_metrics.py").is_file():
+        checks.append(check_arch_metrics(root, base))
     checks.extend(check_core_gates(root, base, all_changed, full=full))
 
     summary = {
