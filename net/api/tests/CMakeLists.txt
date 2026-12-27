@@ -123,3 +123,6 @@ foreach(target net_bind_tts_c11 net_bind_tts_cpp17 net_bind_tts_cpp20)
 endforeach()
 
 xiaotai_host_test(net_cloud_ai_wire SOURCES cloud_ai_wire_test.c LINK xiaotai_api pthread)
+
+xiaotai_host_test(net_bind_tts SOURCES bind_tts_test.c LINK xiaotai_api pthread)
+target_link_options(net_bind_tts PRIVATE LINKER:--wrap=xiaotai_mqtt_subscribe)
