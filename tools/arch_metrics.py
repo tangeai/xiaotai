@@ -440,6 +440,96 @@ class Scan:
                 self.hit(6, path, "wechat", word)
 
 
+def has_marker(files, path, marker):
+    text = files.get(path, "")
+    if path.endswith(".py"):
+        text = re.sub(r"(?m)^\s*#.*$", "", text)
+    else:
+        text = strip_comments(text)
+    return re.search(r"(?<!\w)" + re.escape(marker) + r"(?!\w)", text) is not None
+
+
+def dual_tracks(files):
+    entries = json.loads(files.get(DUAL, "[]"))
+    if not isinstance(entries, list):
+        raise ValueError("expected a list")
+    tracks = {}
+    seen = set()
+    fields = {"id", "name", "layer", "introduced_for", "remove_when", "status"}
+    for index, row in enumerate(entries):
+        check_keys(row, fields | {"owner_issue", "markers"}, f"entry {index}")
+        for key in fields:
+            if not isinstance(row[key], str) or not row[key].strip():
+                raise ValueError(f"entry {index}: invalid {key}")
+        name = row["id"]
+        if not re.fullmatch(r"[a-z][a-z0-9-]*", name) or name in tracks:
+            raise ValueError(f"invalid or duplicate id {name}")
+        if type(row["owner_issue"]) is not int or row["owner_issue"] <= 0:
+            raise ValueError(f"{name}: invalid owner_issue")
+        if row["status"] != "active":
+            raise ValueError(f"{name}: expected active status")
+        markers = row["markers"]
+        if not isinstance(markers, dict) or not markers:
+            raise ValueError(f"{name}: expected markers")
+        for path, marker in markers.items():
+            if (path == DUAL or path not in files or layer(path) != row["layer"]
+                    or not isinstance(marker, str) or not marker.strip()
+                    or not has_marker(files, path, marker)):
+                raise ValueError(f"{name}: stale or invalid marker {path} {marker}")
+            if (path, marker) in seen:
+                raise ValueError(f"{name}: duplicate marker {path} {marker}")
+            seen.add((path, marker))
+        tracks[name] = markers
+    return tracks
+
+
+# Detect new legacy identifiers even when the ledger itself was not touched.
+COMPAT_SYMBOL = re.compile(r"\b(?:\w+_)?legacy_\w+\b", re.I)
+
+
+def compat_symbols(path, text):
+    if path.endswith(".py"):
+        text = re.sub(r"(?m)^\s*#.*$", "", text)
+    else:
+        text = TOKEN.sub(" ", text)
+    return set(COMPAT_SYMBOL.findall(text))
+
+
+def check_dual_diff(old, files, unchanged):
+    before, after = dual_tracks(old), dual_tracks(files)
+    if DUAL in old and DUAL not in files:
+        raise ValueError("retain the ledger even when empty")
+    if DUAL not in old and DUAL in files:
+        # Bootstrap only paths independently verified in the merge base.
+        # R1 then compares the same inventory on both sides.
+        dual_tracks({**old, DUAL: files[DUAL]})
+        old[DUAL] = files[DUAL]
+    else:
+        for name, markers in after.items():
+            if before.get(name) != markers:
+                raise ValueError(f"new or replaced track {name}")
+        for name in before.keys() - after.keys():
+            for path, marker in before[name].items():
+                if has_marker(files, path, marker):
+                    raise ValueError(f"{name}: unregistered marker {path} {marker}")
+    watched = {(path.endswith(".py"), marker)
+               for markers in (before or after).values() for path, marker in markers.items()}
+    for path in sorted(files.keys() - unchanged):
+        if files[path] == old.get(path):
+            continue
+        if (path.split("/")[0] not in ROOTS | {"tools"} or is_module_test_file(path)
+                or path.startswith("tools/tests/")
+                or not path.endswith(C_FILES + tuple(HEADER_SUFFIXES) + (".py",))):
+            continue
+        for python, marker in sorted(watched):
+            if (path.endswith(".py") == python and marker in files[path]
+                    and has_marker(files, path, marker) and not has_marker(old, path, marker)):
+                raise ValueError(f"unregistered marker {path} {marker}")
+        added = compat_symbols(path, files[path]) - compat_symbols(path, old.get(path, ""))
+        if added:
+            raise ValueError(f"unregistered legacy symbols {path} {sorted(added)}")
+
+
 def scan(files, *, unchanged=frozenset()):
     ledgers = {p: json.loads(files.get(p, "[]")) for p in (EXCEPTIONS, POLICY, DUAL)}
     rows = {p: ledger_count(v, lambda _: 1) for p, v in ledgers.items()}
@@ -603,7 +693,7 @@ def issue_numbers(value):
         for item in value:
             yield from issue_numbers(item)
     elif isinstance(value, dict):
-        number = value.get("issue")
+        number = value.get("issue", value.get("owner_issue"))
         if type(number) is int and number > 0:
             yield number
         for item in value.values():
@@ -667,7 +757,13 @@ def main():
         unchanged = set()
         if old.get(POLICY) == files.get(POLICY):
             unchanged = {p for p in files if files[p] == old.get(p)}
+        try:
+            check_dual_diff(old, files, unchanged)
+        except ValueError as exc:
+            print(f"ERROR R1 {DUAL} {exc}\n1 regression(s)")
+            return 1
         return compare(scan(old, unchanged=unchanged), scan(files, unchanged=unchanged))
+    dual_tracks(files)
     report = summarize(scan(files))
     if args.weekly_dir:
         report["issues"] = issue_states(files)
