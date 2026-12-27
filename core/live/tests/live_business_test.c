@@ -4319,7 +4319,13 @@ static bool held_invite(void)
     live_lock_release();
     return there;
 }
-static bool listening(void) { return live_flag(&g_live.view_passive); }
+static bool listening(void)
+{
+    live_lock_acquire();
+    const bool standby = g_live.view_role == VIEW_STANDBY;
+    live_lock_release();
+    return standby;
+}
 static bool guide_shown(void)
 {
     live_lock_acquire();

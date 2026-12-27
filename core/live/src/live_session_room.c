@@ -115,7 +115,7 @@ bool live_sess_record_room_closed_if_inflight_locked(const char *room_id, bool *
     if (out_teardown_now) *out_teardown_now = false;
     if (!room_id || !room_id[0]) return false;
     if (live_snap_locked()->room.state != XIAOTAI_UI_SESSION_CONNECTING || g_live.room.active.id[0] != '\0' ||
-        g_live.fg_rtc_gen == 0U || (!g_live.ai_handoff_target_inflight && !g_live.ai_handoff_target_done_pending)) {
+        g_live.fg_rtc_gen == 0U || g_live.ai_target == AI_EMPTY) {
         return false;
     }
     if (g_live.ai_handoff_target_pending_room_id[0] != '\0') {
@@ -196,7 +196,6 @@ static void activate_room(uint64_t rtc_gen)
 #endif
     if (mst == XIAOTAI_MEDIA_OK) {
         live_lock_acquire();
-        g_live.media_started = true;
         g_live.media_gen = rtc_gen;
         live_lock_release();
         if (mops->start) mst = mops->start(rtc_gen);

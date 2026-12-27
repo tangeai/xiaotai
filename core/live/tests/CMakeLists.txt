@@ -118,3 +118,5 @@ xiaotai_host_test(live_call_sm SOURCES call_sm_test.c
     INCLUDE ../src INCLUDE_ONLY xiaotai_framework xiaotai_port)
 xiaotai_host_test(live_room_sm SOURCES room_sm_test.c
     INCLUDE ../src INCLUDE_ONLY xiaotai_framework xiaotai_port)
+
+xiaotai_host_test(desk_domain_sm SOURCES domain_sm_test.c INCLUDE ../src)

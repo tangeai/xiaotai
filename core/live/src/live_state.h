@@ -6,6 +6,9 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "ai_sm.h"
+#include "system_sm.h"
+#include "view_sm.h"
 #include "call_sm.h"
 #include "room_sm.h"
 #include "desk_config.h"
@@ -97,12 +100,6 @@ typedef struct {
     uint16_t index;
     uint8_t action;
 } live_pending_dial_t;
-
-typedef enum {
-    LIVE_SYS_PENDING_NONE = 0,
-    LIVE_SYS_PENDING_REPROVISION,
-    LIVE_SYS_PENDING_FACTORY_RESET,
-} live_sys_pending_t;
 
 #if defined(XIAOTAI_LIVE_PACKET_AUDIO) && XIAOTAI_LIVE_PACKET_AUDIO
 typedef struct {
@@ -342,13 +339,16 @@ typedef struct {
     bool has_custom_media;
     xiaotai_live_bind_hooks_t bind_hooks;
     xiaotai_live_system_hooks_t system_hooks;
-    bool reprovision_in_progress;
-    bool system_resetting;
+    /* Admission stays closed while the hook runs. Only the owner consumes
+     * sys_pending, before dropping the lock to call the hook. */
+    system_action_t system_action;
+    system_action_t sys_pending;
 
     uint64_t next_gen;
     uint64_t next_rtc_gen;
     uint64_t online_gen;
     uint64_t contacts_refresh;
+    /* Independent notifications may arrive in either order. */
     bool net_connected;
     bool cloud_online;
     char device_id[65];
@@ -382,20 +382,14 @@ typedef struct {
     live_busy_wait_t busy[LIVE_BUSY_STEPS];
     live_pending_fg_t pending_fg;
     uint32_t busy_wait_ms;
-    live_sys_pending_t sys_pending;
     int64_t sys_pending_deadline_us;
     uint32_t sys_pending_timer_id;
     xiaotai_video_mode_t view_video_mode;
-    bool view_playback_disabled;
-    bool view_audio_playback;
-    bool view_audio_subscribed;
-    bool view_subscribing;
-    bool view_unsubscribing;
-    bool view_closing;
-    bool view_waiting_drain;
-    bool view_passive;
-    bool view_passive_backoff_on_drain;
-    bool view_passive_reconcile_needed;
+    unsigned view_audio;
+    view_io_t view_io;
+    view_close_t view_close;
+    view_role_t view_role;
+    unsigned view_retry;
     uint64_t view_passive_online_gen;
     uint64_t view_passive_backoff_online_gen;
     uint32_t view_passive_retry_timer_id;
@@ -408,11 +402,10 @@ typedef struct {
     xiaotai_media_status_t view_teardown_orig_media;
     xiaotai_err_t view_teardown_sub_err;
     xiaotai_err_t view_teardown_pump_err;
-    bool view_sub_done_pending;
+    view_result_t view_result;
     uint64_t view_sub_done_rtc_gen;
     xiaotai_err_t view_sub_done_err;
-    bool view_sub_done_unsubscribed;
-    bool view_unsub_done_pending;
+    /* Zero means no unsubscribe completion awaits the owner. */
     uint64_t view_unsub_done_rtc_gen;
     uint64_t fg_rtc_gen;
     uint64_t draining_rtc_gen;
@@ -421,24 +414,20 @@ typedef struct {
     uint64_t drain_timer_seq;
     int64_t ai_start_us;
     int64_t view_start_us;
-    bool pump_running;
+    /* A nonzero generation is the sole owner of each running resource. */
     uint64_t pump_gen;
-    bool media_started;
     uint64_t media_gen;
 
     xiaotai_cloud_service_access_ref fg_access_ref;
-    bool fg_has_access;
-    bool fg_rtc_started;
+    unsigned fg_resources;
 
     /* Private AI session state (owner serialized). */
     char ai_role_id[65];
     char ai_request_id[XIAOTAI_AI_WIRE_REQUEST_ID_MAX];
-    bool ai_handshake_sent;
-    bool ai_handshake_acked;
+    ai_phase_t ai_phase;
     bool ai_round_started;
 #if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
     int64_t ai_drain_deadline;
-    bool ai_await_begin;
     size_t ai_interrupt_size;
     uint8_t ai_interrupt_packet[XIAOTAI_AI_WIRE_REQUEST_MAX];
 #endif
@@ -454,34 +443,28 @@ typedef struct {
     size_t ai_io_head;
     size_t ai_io_count;
     uint8_t ai_io_reserving;
-    bool ai_io_starting;
-    bool ai_io_running;
+    unsigned ai_worker;
     bool ai_io_stopping;
     live_held_start_t held_start;
     uint64_t ai_cancel_drain_rtc_gen;
     uint64_t ai_end_stop_rtc_gen;
-    bool ai_fail_pending;
+    ai_failure_t ai_failure;
     uint64_t ai_fail_biz_gen;
     uint64_t ai_fail_rtc_gen;
     const char *ai_fail_stage;
     xiaotai_err_t ai_fail_err;
-    bool ai_fail_stop_rtc;
 
     /* Private AI voice tool handoff state (guarded by live_lock). */
     live_ai_handoff_t ai_handoff;
-    bool ai_handoff_pending;
-    bool ai_handoff_done_pending;
-    bool ai_handoff_done_queued;
+    ai_handoff_phase_t ai_transfer;
+    ai_delivery_t ai_reply;
     bool ai_handoff_reply_failed;
-    bool ai_handoff_wait_drain;
     bool ai_handoff_remote_ended;
     uint64_t ai_handoff_cancel_biz_gen;
     uint64_t ai_handoff_remote_end_rtc_gen;
 
     /* Off-owner async target dial/room HTTP completion slot (guarded by live_lock). */
-    bool ai_handoff_target_inflight;
-    bool ai_handoff_target_done_pending;
-    bool ai_handoff_target_done_queued;
+    ai_delivery_t ai_target;
     live_ai_handoff_kind_t ai_handoff_target_kind;
     uint64_t ai_handoff_target_biz_gen;
     uint64_t ai_handoff_target_rtc_gen;

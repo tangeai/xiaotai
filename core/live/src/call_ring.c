@@ -401,7 +401,7 @@ void live_sess_finish_call_owner(uint64_t gen, xiaotai_ui_call_reason_t reason, 
     }
     if (active_match) {
         live_lock_acquire();
-        check_sys = !g_live.ai_io_stopping && g_live.sys_pending != LIVE_SYS_PENDING_NONE;
+        check_sys = !g_live.ai_io_stopping && g_live.sys_pending != SYS_IDLE;
         live_sess_leave_view_locked();
         live_lock_release();
         if (check_sys) live_sess_try_complete_pending_system_action_owner();

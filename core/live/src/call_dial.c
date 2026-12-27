@@ -58,7 +58,7 @@ void live_sess_queue_dial_owner(live_ai_io_op_t *op, uint32_t timeout)
     xiaotai_live_wipe(op, sizeof *op);
     if (err) {
         live_lock_acquire();
-        g_live.ai_handoff_target_inflight = false;
+        if (g_live.ai_target == AI_INFLIGHT) g_live.ai_target = AI_EMPTY;
         live_lock_release();
         live_sess_finish_call_owner(gen, XIAOTAI_UI_CLOUD_FAILED, true);
     } else {
@@ -84,8 +84,8 @@ void live_sess_continue_dial_with_lease_owner(uint64_t gen, uint64_t book_gen, u
 
     live_lock_acquire();
     if (g_live.ai_io_stopping || live_sess_system_busy_locked() ||
-        live_snap_locked()->ai.state || live_snap_locked()->room.state || live_snap_locked()->view.state || g_live.view_passive ||
-        g_live.view_closing || g_live.view_waiting_drain ||
+        live_snap_locked()->ai.state || live_snap_locked()->room.state || live_snap_locked()->view.state || g_live.view_role == VIEW_STANDBY ||
+        g_live.view_close != VIEW_OPEN ||
         live_snap_locked()->contacts_generation == 0U || book_gen != live_snap_locked()->contacts_generation ||
         (!wechat && index >= live_snap_locked()->device_count) || live_snap_locked()->call.state != XIAOTAI_UI_CALL_IDLE) {
         /* The dial waited for the old link and the contacts went away meanwhile. */
@@ -157,7 +157,7 @@ void live_sess_continue_dial_with_lease_owner(uint64_t gen, uint64_t book_gen, u
     live_lock_acquire();
     if (!has_cloud || !cops.rtc_start || g_live.ai_io_stopping ||
         live_snap_locked()->call.state != XIAOTAI_UI_CALL_IDLE ||
-        g_live.ai_handoff_target_inflight || g_live.ai_handoff_target_done_pending ||
+        g_live.ai_target != AI_EMPTY ||
         (wechat && (!online || !cops.voip_cancel ||
                     !(use_opaque_ref ? cops.voip_call_by_ref != NULL : use_legacy_contact && cops.voip_call)))) {
         live_lock_release();
@@ -181,7 +181,7 @@ void live_sess_continue_dial_with_lease_owner(uint64_t gen, uint64_t book_gen, u
     live_view_set_peer_locked(peer_name[0] ? peer_name : peer_id);
     memcpy(g_live.call.peer_id, peer_id, sizeof g_live.call.peer_id);
     g_live.call_room[0] = '\0';
-    g_live.ai_handoff_target_inflight = true;
+    g_live.ai_target = AI_INFLIGHT;
     uint32_t timeout = g_live.config.ring_timeout_ms;
     g_live.call.answer_deadline_us = xiaotai_time_us() + (int64_t)timeout * 1000;
     live_publish_locked();

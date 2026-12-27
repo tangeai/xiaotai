@@ -39,7 +39,7 @@ int main(void)
     live_view_set_ai_generation_locked(17);
     live_lock_release();
     g_live.fg_rtc_gen = reply.generation;
-    g_live.ai_handshake_sent = true;
+    g_live.ai_phase = AI_WAIT_ACK;
     strcpy(g_live.ai_request_id, "1234");
     reply.size = (uint16_t)strlen((const char *)reply.data);
     receive(&reply);
@@ -61,13 +61,13 @@ int main(void)
     memcpy(op.payload, "{}", 2);
     op.payload_len = 2;
     live_sess_ai_exec_io_op(&op);
-    assert(attempts == 1 && !g_live.ai_fail_pending);
+    assert(attempts == 1 && g_live.ai_failure == AI_FAIL_NONE);
     op.interrupt = true;
     op.payload_len = g_live.ai_interrupt_size;
     assert(op.payload_len <= sizeof(op.payload));
     memcpy(op.payload, g_live.ai_interrupt_packet, op.payload_len);
     live_sess_ai_exec_io_op(&op);
-    assert(attempts == 2 && g_live.ai_fail_pending && g_live.ai_fail_stop_rtc);
+    assert(attempts == 2 && g_live.ai_failure == AI_FAIL_STOP_RTC);
     assert(g_live.ai_fail_biz_gen == 17 && g_live.ai_fail_rtc_gen == reply.generation);
     assert(!strcmp(g_live.ai_fail_stage, "interrupt_send"));
     return 0;

@@ -70,7 +70,7 @@ static void save_owner(bool now)
 static bool authorized_locked(void)
 {
     return live_snap_locked()->binding.state == XIAOTAI_UI_BOUND && observer.epoch == xiaotai_identity_generation() &&
-           !g_live.system_resetting && !g_live.local_stopping;
+           g_live.system_action != SYS_FACTORY_RESET && !g_live.local_stopping;
 }
 
 static bool recipient_locked(uint64_t book, uint16_t n)
@@ -88,10 +88,10 @@ bool live_observation_busy_locked(void)
 {
     return !g_live.registered || g_live.local_stopping || g_live.ai_io_stopping || live_sess_system_busy_locked() ||
            g_live.pending_fg.lease.active || g_live.call.pending_dial.active || g_live.call.lease.active ||
-           g_live.view_media_lease.active || (g_live.fg_lease.active && !g_live.view_passive) ||
+           g_live.view_media_lease.active || (g_live.fg_lease.active && g_live.view_role != VIEW_STANDBY) ||
            live_snap_locked()->call.state != XIAOTAI_UI_CALL_IDLE || live_snap_locked()->room.state || live_snap_locked()->ai.state ||
-           live_snap_locked()->view.state || g_live.view_closing || g_live.view_waiting_drain || g_live.media_started ||
-           g_live.draining_rtc_gen || g_live.ai_handoff_pending || g_live.held_start.active;
+           live_snap_locked()->view.state || g_live.view_close != VIEW_OPEN || (g_live.media_gen != 0U) ||
+           g_live.draining_rtc_gen || g_live.ai_transfer == AI_REPLY || g_live.held_start.active;
 }
 
 uint64_t live_observation_actions_locked(bool foreground)

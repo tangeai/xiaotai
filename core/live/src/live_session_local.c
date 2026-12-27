@@ -101,9 +101,9 @@ uint64_t live_local_actions_locked(bool foreground)
         if (live_view_locked()->station.list_revision)
             mask |= (UINT64_C(1) << XIAOTAI_UI_WIFI_SCAN) | (UINT64_C(1) << XIAOTAI_UI_WIFI_PROFILE);
     }
-    if (live_snap_locked()->ai.state == XIAOTAI_UI_SESSION_ACTIVE && g_live.ai_handshake_acked &&
-        g_live.ai_interrupt_size && (!g_live.ai_await_begin || g_live.ai_drain_deadline) &&
-        !g_live.ai_handoff_pending && !g_live.ai_io_stopping && g_live.fg_rtc_gen)
+    if (live_snap_locked()->ai.state == XIAOTAI_UI_SESSION_ACTIVE && g_live.ai_phase >= AI_LISTENING &&
+        g_live.ai_interrupt_size && (g_live.ai_phase != AI_CUT || g_live.ai_drain_deadline) &&
+        g_live.ai_transfer != AI_REPLY && !g_live.ai_io_stopping && g_live.fg_rtc_gen)
         mask |= UINT64_C(1) << XIAOTAI_UI_AI_INTERRUPT;
     return mask;
 }

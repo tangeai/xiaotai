@@ -38,7 +38,7 @@ static bool fg_non_view_busy_locked(void)
 static bool view_open_locked(void)
 {
     return s_view.snap.view.state != XIAOTAI_UI_SESSION_IDLE ||
-           g_live.view_closing || g_live.view_waiting_drain;
+           g_live.view_close != VIEW_OPEN;
 }
 
 void live_view_set_actions_locked(uint64_t actions)
@@ -57,8 +57,8 @@ void live_recompute_actions_locked(void)
 
     const bool busy = fg_non_view_busy_locked();
     const bool view_open = view_open_locked();
-    const bool sys_busy = g_live.system_resetting || g_live.reprovision_in_progress ||
-                          g_live.sys_pending != LIVE_SYS_PENDING_NONE;
+    const bool sys_busy = g_live.system_action != SYS_IDLE ||
+                          g_live.sys_pending != SYS_IDLE;
     mask |= UINT64_C(1) << XIAOTAI_UI_ROOM_SYNC;
     if (!sys_busy) {
         mask |= (UINT64_C(1) << XIAOTAI_UI_SETTING_SET);
@@ -89,10 +89,10 @@ void live_recompute_actions_locked(void)
         }
     }
 
-    if (!g_live.system_resetting && g_live.sys_pending != LIVE_SYS_PENDING_FACTORY_RESET) {
+    if (g_live.system_action != SYS_FACTORY_RESET && g_live.sys_pending != SYS_FACTORY_RESET) {
         if (g_live.system_hooks.reprovision != NULL &&
-            !g_live.reprovision_in_progress &&
-            g_live.sys_pending == LIVE_SYS_PENDING_NONE &&
+            g_live.system_action != SYS_REPROVISION &&
+            g_live.sys_pending == SYS_IDLE &&
             s_view.snap.call.state == XIAOTAI_UI_CALL_IDLE) {
             mask |= (UINT64_C(1) << XIAOTAI_UI_REPROVISION);
         }
@@ -121,7 +121,7 @@ void live_recompute_actions_locked(void)
 
     if ((s_view.snap.view.state == XIAOTAI_UI_SESSION_ACTIVE ||
          s_view.snap.view.state == XIAOTAI_UI_SESSION_CONNECTING) &&
-        !g_live.view_closing && !g_live.view_waiting_drain) {
+        g_live.view_close == VIEW_OPEN) {
         mask |= (UINT64_C(1) << XIAOTAI_UI_VIEW_CLOSE);
         mask |= (UINT64_C(1) << XIAOTAI_UI_VIEW_TALKBACK_STOP);
     }
@@ -525,7 +525,7 @@ xiaotai_err_t xiaotai_live_business_video_generation(uint64_t revision, bool vie
     if (err) return err;
     /* A view currently publishes the local camera only. Only a negotiated
      * receive direction of the primary call owns a remote picture. */
-    bool active = !view && !g_live.ai_io_stopping && g_live.media_started && g_live.media_gen &&
+    bool active = !view && !g_live.ai_io_stopping && g_live.media_gen &&
                   g_live.call.rtc_gen == g_live.media_gen && g_live.call.down &&
                   s_view.snap.call.generation == business_generation &&
                   s_view.snap.call.state == XIAOTAI_UI_CALL_TALKING && s_view.snap.call.media_ready;

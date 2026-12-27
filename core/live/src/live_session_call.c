@@ -261,7 +261,6 @@ static void call_subscribed_owner(void *ctx)
                              (unsigned long long)rtc, (unsigned)video, (int)mst);
     if (mst == XIAOTAI_MEDIA_OK) {
         live_lock_acquire();
-        g_live.media_started = true;
         g_live.media_gen = rtc;
 #if defined(XIAOTAI_LIVE_SURFACE_IO) && XIAOTAI_LIVE_SURFACE_IO
         live_publish_locked(); /* The displayed generation changed, even on a same-call rebind. */

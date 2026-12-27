@@ -121,8 +121,8 @@ static void room_join_with_lease_owner(uint64_t gen, const char *join_code, cons
     if (g_live.ai_io_stopping || live_sess_system_busy_locked() ||
         live_snap_locked()->room.state != XIAOTAI_UI_SESSION_IDLE ||
         live_snap_locked()->ai.state != XIAOTAI_UI_SESSION_IDLE ||
-        live_snap_locked()->view.state != XIAOTAI_UI_SESSION_IDLE || g_live.view_passive ||
-        g_live.view_closing || g_live.view_waiting_drain ||
+        live_snap_locked()->view.state != XIAOTAI_UI_SESSION_IDLE || g_live.view_role == VIEW_STANDBY ||
+        g_live.view_close != VIEW_OPEN ||
         (live_snap_locked()->call.state != XIAOTAI_UI_CALL_IDLE && live_snap_locked()->call.state != XIAOTAI_UI_CALL_RINGING)) {
         live_lock_release();
         live_sess_lease_release_owner(&g_live.fg_lease);
@@ -191,7 +191,7 @@ static void room_join_with_lease_owner(uint64_t gen, const char *join_code, cons
     }
     const uint64_t rtc_gen = live_alloc_rtc_gen_locked(gen);
     g_live.fg_rtc_gen = rtc_gen;
-    g_live.fg_rtc_started = false;
+    g_live.fg_resources &= ~LIVE_RTC;
     g_live.room.mic_request = ROOM_JOIN_REQUEST;
     g_live.room.exit_policy = ROOM_RELEASE_ASSIGNMENT;
     live_view_set_room_generation_locked(gen);
@@ -230,8 +230,8 @@ static void room_join_with_lease_owner(uint64_t gen, const char *join_code, cons
     g_live.room.timer_id = tid;
     g_live.room.deadline_us = xiaotai_time_us() + (int64_t)timeout * 1000;
     g_live.fg_access_ref = acc.ref;
-    g_live.fg_has_access = true;
-    g_live.fg_rtc_started = true;
+    g_live.fg_resources |= LIVE_ACCESS;
+    g_live.fg_resources |= LIVE_RTC;
     live_lock_release();
     (void)live_sess_recheck_draining_rtc_owner();
     cerr = cops.rtc_start(cs, XIAOTAI_CLOUD_SERVICE_RTC_DIAL, rtc_gen);

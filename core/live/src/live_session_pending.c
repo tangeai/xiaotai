@@ -50,7 +50,7 @@ static bool tell_next_notice(unsigned lane)
             live_lock_release();
             return true;
         }
-        const bool wake_system = lane == LIVE_NOTICE_REJECT && g_live.sys_pending != LIVE_SYS_PENDING_NONE;
+        const bool wake_system = lane == LIVE_NOTICE_REJECT && g_live.sys_pending != SYS_IDLE;
         g_live.call.notice_running[lane] = false;
         live_lock_release();
         live_sess_notify_progress();

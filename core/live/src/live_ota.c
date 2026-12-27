@@ -127,8 +127,8 @@ static bool online_locked(void)
 
 static bool occupied_locked(void)
 {
-    return g_live.system_resetting || g_live.reprovision_in_progress ||
-           g_live.sys_pending != LIVE_SYS_PENDING_NONE ||
+    return g_live.system_action != SYS_IDLE ||
+           g_live.sys_pending != SYS_IDLE ||
            live_snap_locked()->provisioning != XIAOTAI_UI_SETUP_OFF ||
            live_snap_locked()->binding.state == XIAOTAI_UI_BIND_SAVING ||
            live_snap_locked()->binding.delivery == XIAOTAI_UI_DELIVERY_UNKNOWN;
@@ -334,11 +334,11 @@ static void prepare_locked(void)
     else if (err || occupied_locked()) release_locked(XIAOTAI_UI_OTA_FAILURE_BUSY);
     else if (!online_locked()) release_locked(XIAOTAI_UI_OTA_FAILURE_OFFLINE);
     else if (xiaotai_time_us() >= s.drain_until) release_locked(XIAOTAI_UI_OTA_FAILURE_TIMEOUT);
-    else if (ready && !g_live.ai_io_reserving && !g_live.ai_io_starting && !g_live.ai_io_running &&
+    else if (ready && !g_live.ai_io_reserving && !g_live.ai_worker &&
              !g_live.call.notice_count && !g_live.call.notice_running[LIVE_NOTICE_END] &&
-             !g_live.call.notice_running[LIVE_NOTICE_REJECT] && !g_live.pump_running &&
-             !g_live.draining_rtc_gen && !g_live.view_closing && !g_live.view_waiting_drain &&
-             !g_live.media_started && !g_live.held_start.active) {
+             !g_live.call.notice_running[LIVE_NOTICE_REJECT] && (g_live.pump_gen == 0U) &&
+             !g_live.draining_rtc_gen && g_live.view_close == VIEW_OPEN &&
+             (g_live.media_gen == 0U) && !g_live.held_start.active) {
         s.job = INSTALL;
         const bool started = launch_locked(false);
         if (!current_locked(epoch)) return;
