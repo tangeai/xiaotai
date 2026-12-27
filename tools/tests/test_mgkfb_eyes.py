@@ -264,7 +264,7 @@ cp_release_config="$project_dir/cp/config/bk7258/release.config"
         self.assertIn(str((ROOT/'boards/mgkfb/bk7258/board.json').resolve()), command)
         for obsolete in ('eyes','headless'):
             result=subprocess.run([sys.executable,str(ROOT/'tools/build.py'),
-                '--board',board.id,'--variant',obsolete,'--dry-run'],capture_output=True,text=True)
+                '--board',board.id,'--variant',obsolete,'--dry-run'],capture_output=True,encoding='utf-8')
             self.assertNotEqual(result.returncode,0)
         project=ROOT/'firmware/beken/app'
         sys.path.insert(0, str(project/'tools'))

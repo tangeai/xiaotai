@@ -390,10 +390,10 @@ int main(void) {
                          (ROOT / 'VERSION').read_text(encoding='utf-8').strip())
         result = subprocess.run([sys.executable, str(ROOT/'tools/build.py'),
             '--board', board.id, '--product', 'products/companion/product.json', '--dry-run'],
-            capture_output=True, text=True)
+            capture_output=True, encoding='utf-8')
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn('firmware/beken/app', result.stdout)
-        self.assertIn('boards/mgkfb/bk7258/board.json', result.stdout)
+        self.assertIn(str(Path('firmware/beken/app')), result.stdout)
+        self.assertIn(str(BOARD_MANIFEST.resolve()), result.stdout)
 
     def test_native_configuration_does_not_claim_lckfb_pins_or_screen(self):
         sys.path.insert(0, str(PROJECT / 'tools'))
