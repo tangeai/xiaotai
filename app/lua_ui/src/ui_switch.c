@@ -42,8 +42,10 @@ static bool take_down(ui_switch_t *s, lv_obj_t *page, const ui_face_t *face, lua
     if (page) lv_obj_delete(page);
     return true;
 }
-/* The page under the finger is about to change. Nothing reacts until the finger is lifted. */
-static void hands_off(void) { for (lv_indev_t *i = lv_indev_get_next(NULL); i; i = lv_indev_get_next(i)) { lv_indev_reset(i, NULL); lv_indev_wait_release(i); } }
+/* The page under the finger is about to change. Nothing reacts until the finger
+ * is lifted. Without a finger there is nothing to wait for: a host that reads
+ * the panel only while it is touched would lose the whole next touch. */
+static void hands_off(void) { for (lv_indev_t *i = lv_indev_get_next(NULL); i; i = lv_indev_get_next(i)) { lv_indev_reset(i, NULL); if (lv_indev_get_state(i) == LV_INDEV_STATE_PRESSED) lv_indev_wait_release(i); } }
 static void uncover(ui_switch_t *s) { if (!s->cover) return; s->fallback->unmount(); lv_obj_delete(s->cover); s->cover = NULL; s->over = false; s->report.cover = UI_COVER_NONE; }
 static ui_cover_t missed(const ui_switch_t *s)
 {
