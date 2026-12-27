@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import ast
 from collections import Counter
+from contextlib import redirect_stdout
 from dataclasses import dataclass, field
 from functools import lru_cache
 import io
@@ -22,7 +23,10 @@ import sys
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from check_3_0_boundaries import CR02_SOURCE_RE, SOURCE_SUFFIXES, VENDOR_RE, classify_repo_path
+from check_3_0_boundaries import (
+    CR02_SOURCE_RE, HEADER_SUFFIXES, LAYERS, PLUGIN_ROOT, SOURCE_SUFFIXES,
+    VENDOR_RE, classify_repo_path, is_module_test_file,
+)
 from github_guardrails import is_protected_path
 
 TABLE = "tools/3_0_header_layers.json"
@@ -37,6 +41,56 @@ LABELS = [
 ]
 C_FILES = tuple(SOURCE_SUFFIXES)
 BUILD = ("CMakeLists.txt", ".cmake")
+
+
+THRESHOLD_KEYS = {
+    "red": {
+        "R1": {"ledger_growth"}, "R2": {"new_stale_or_wrong"},
+        "R3": {"new_cross_layer"}, "R4": {"new_hardware"},
+        "R5": {"live_bool_growth"}, "R6": {"new_wire"},
+        "R7": {"new_busy_wait"}, "R8": {"hot_file_lines", "max_growth"},
+    },
+    "yellow": {
+        "size": {"new_file_lines", "function_lines"},
+        "contracts": {"header_growth", "new_unversioned_ops", "new_missing"},
+        "fan_in": {"file_growth", "new_layers"},
+    },
+}
+
+
+def check_keys(value, expected, name):
+    if not isinstance(value, dict):
+        raise ValueError(f"{name}: expected object")
+    missing = sorted(set(expected) - value.keys())
+    unknown = sorted(value.keys() - set(expected))
+    if missing or unknown:
+        raise ValueError(f"{name}: missing {missing}, unknown {unknown}")
+
+
+def thresholds():
+    path = Path(__file__).with_name("arch_metrics_thresholds.json")
+    config = json.loads(path.read_text(encoding="utf-8"))
+    check_keys(config, THRESHOLD_KEYS, "root")
+    for group, rules in THRESHOLD_KEYS.items():
+        check_keys(config[group], rules, group)
+        for rule, keys in rules.items():
+            values = config[group][rule]
+            check_keys(values, keys, f"{group}.{rule}")
+            for key, value in values.items():
+                if type(value) is not int or value < 0:
+                    raise ValueError(f"{group}.{rule}.{key}: expected non-negative integer")
+    return config["red"], config["yellow"]
+
+
+try:
+    RED, YELLOW = thresholds()
+except (OSError, ValueError) as exc:
+    if __name__ != "__main__":
+        raise
+    sys.exit(f"arch_metrics: arch_metrics_thresholds.json: {exc}")
+
+HOT_LINES = RED["R8"]["hot_file_lines"]
+FUNCTION_LINES = YELLOW["size"]["function_lines"]
 
 
 @lru_cache(maxsize=1)
@@ -54,6 +108,7 @@ def relevant(path):
     if re.search(r"/(?:shards/\w+_font_\w+\.inc|ui_font_cn_\d+\.c)$", path):
         return False
     return (path in (TABLE, POLICY, DUAL, EXCEPTIONS)
+            or path.lower().endswith(tuple(HEADER_SUFFIXES))
             or path.endswith(C_FILES + BUILD + (".lua", ".py", ".sh"))
             or path.startswith("products/") and path.endswith("/product.json"))
 
@@ -130,17 +185,21 @@ def ledger_count(value, weight=quota):
 def header_errors(files):
     table = json.loads(files.get(TABLE, "{}")).get("headers", {})
     actual = {}
-    for path in files:
-        if (path.split("/")[0] in ROOTS and "/include/xiaotai/" in path
-                and path.endswith(".h") and "/tests/" not in path):
-            key = path.split("/include/")[-1]
-            actual[key] = classify_repo_path(path) or layer(path)
-    # The legacy table uses broad layer names for public port and net headers.
-    for key in table.keys() & actual.keys():
-        if (table[key], actual[key]) in {("port", "port_public"), ("net", "net_api"),
-                                        ("net", "net_rtc"), ("common", "arb")}:
-            actual[key] = table[key]
-    return {"stale": sorted(table.keys() - actual.keys()),
+    duplicates = []
+    # Match header_index for both namespaced and flat public include paths.
+    roots = {top: i for i, top in enumerate((*LAYERS, "boards"))}
+    headers = (path for path in files if "/include/" in path and path.split("/")[0] in roots)
+    for path in sorted(headers, key=lambda p: (roots[p.split("/")[0]], Path(p))):
+        if (Path(path).suffix.lower() not in HEADER_SUFFIXES or path.startswith(PLUGIN_ROOT)
+                or is_module_test_file(path)):
+            continue
+        owner = classify_repo_path(path)
+        if owner != "port":
+            key = path.rsplit("/include/", 1)[1]
+            if key in actual:
+                duplicates.append(f"{key} ({path})")
+            actual[key] = owner
+    return {"duplicate": duplicates, "stale": sorted(table.keys() - actual.keys()),
             "missing": sorted(actual.keys() - table.keys()),
             "wrong": sorted(k for k in actual.keys() & table.keys() if actual[k] != table[k])}
 
@@ -295,7 +354,7 @@ class Scan:
         for node in ast.walk(tree):
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 size = node.end_lineno - node.lineno + 1
-                if size > 150:
+                if size > FUNCTION_LINES:
                     self.functions[path, node.name] = size
 
     def structures(self, path, code):
@@ -314,12 +373,12 @@ class Scan:
                         and not re.match(r"\s*uint16_t\s+major\s*(?:,|;\s*uint16_t)\s*"
                                          r"minor\s*;\s*uint32_t\s+size\s*;", body)):
                     self.ops.add((path, name[1]))
-            elif end - start > 150:
+            elif end - start > FUNCTION_LINES:
                 func = FUNCTION.search(prefix)
                 if func:
                     signature = prefix[func.start():]
                     lines = code.count("\n", start, end) + 1 + signature.count("\n")
-                    if lines > 150:
+                    if lines > FUNCTION_LINES:
                         self.functions[path, func[1]] = lines
 
     def source(self, path, text, allowed):
@@ -381,10 +440,11 @@ class Scan:
                 self.hit(6, path, "wechat", word)
 
 
-def scan(files):
+def scan(files, *, unchanged=frozenset()):
     ledgers = {p: json.loads(files.get(p, "[]")) for p in (EXCEPTIONS, POLICY, DUAL)}
-    result = Scan(ledgers={p: ledger_count(v) for p, v in ledgers.items()},
-                  rows={p: ledger_count(v, lambda _: 1) for p, v in ledgers.items()},
+    rows = {p: ledger_count(v, lambda _: 1) for p, v in ledgers.items()}
+    result = Scan(ledgers={p: rows[p] if p == POLICY else ledger_count(v) for p, v in ledgers.items()},
+                  rows=rows,
                   headers=header_errors(files))
     policy = ledgers[POLICY]
     weak = policy.get("weak_allowlist", []) if isinstance(policy, dict) else []
@@ -397,6 +457,10 @@ def scan(files):
             raise ValueError("weak_allowlist requires a non-empty path")
         allowed.add(path)
     for path, text in files.items():
+        # Equal per-file counts cancel. Keep all paths for header_errors above and
+        # all hub consumers for the set of layers, including unchanged ones.
+        if path in unchanged and "live_assembly.h" not in text and "live_state_t" not in text:
+            continue
         parts = path.split("/")
         if path.endswith("_test.c") and "src" in parts:
             result.hit(3, path, "src-test")
@@ -413,7 +477,7 @@ def scan(files):
             result.sizes[path] = len(text.splitlines())
             if path.endswith(C_FILES):
                 result.source(path, text, allowed)
-            elif path.endswith(".py") and result.sizes[path] > 150:
+            elif path.endswith(".py") and result.sizes[path] > FUNCTION_LINES:
                 result.python_functions(path, text)
         elif path.endswith("/product.json"):
             for match in CR02_SOURCE_RE.finditer(text):
@@ -439,7 +503,7 @@ def history(sizes):
                     commits[d][kind[1].lower()] += 1
         elif line and line[0].isdigit():
             added, deleted, path = line.split("\t", 2)
-            if sizes.get(path, 0) > 1500:
+            if sizes.get(path, 0) > HOT_LINES:
                 for d in windows:
                     churn[d][path] += int(added) + int(deleted)
     result = {}
@@ -466,9 +530,10 @@ def summarize(scan):
     live = sum(n for p, n in sizes.items() if p.startswith("core/live/"))
     hub = sorted({layer(p) for p in scan.hub})
     return {
-        "M1": dict(exceptions=scan.ledgers[EXCEPTIONS], policy=scan.ledgers[POLICY]),
+        "M1": dict(exceptions=scan.ledgers[EXCEPTIONS], exception_rows=scan.rows[EXCEPTIONS],
+                   policy=scan.rows[POLICY]),
         "M2": {k: len(v) for k, v in scan.headers.items()},
-        "M3": dict(over_1500=sum(n > 1500 for n in sizes.values()),
+        "M3": dict(over_1500=sum(n > HOT_LINES for n in sizes.values()),
                    max_lines=max(sizes.values(), default=0),
                    largest=max(sizes, key=sizes.get, default=None)),
         "M4": scan.flags, "M5": scan.guards, "M6": totals(6), "M7": totals(3),
@@ -484,37 +549,47 @@ def summarize(scan):
 
 def compare(old, new):
     errors = []
+    growth = RED["R1"]["ledger_growth"]
+    contracts = YELLOW["contracts"]
+    fan_in = YELLOW["fan_in"]
     for path, count in new.ledgers.items():
-        if count > old.ledgers[path]:
+        if count > old.ledgers[path] + growth:
             errors.append(f"R1 {path} {old.ledgers[path]} -> {count}")
-        elif new.rows[path] > old.rows[path]:
+        elif new.rows[path] > old.rows[path] + growth:
             errors.append(f"R1 {path} rows {old.rows[path]} -> {new.rows[path]}")
     for kind, names in new.headers.items():
         added = sorted(set(names) - set(old.headers[kind]))
-        if added and kind == "missing":
-            print("WARNING missing", added)
-        elif added:
+        if kind == "missing":
+            if len(added) > contracts["new_missing"]:
+                print("WARNING missing", added)
+        elif len(added) > RED["R2"]["new_stale_or_wrong"]:
             errors.append(f"R2 {kind} {added}")
+    limit = {3: RED["R3"]["new_cross_layer"], 4: RED["R4"]["new_hardware"],
+             6: RED["R6"]["new_wire"], 7: RED["R7"]["new_busy_wait"]}
     for (rule, path, kind, detail), n in sorted((new.hits - old.hits).items()):
+        if n <= limit[rule]:
+            continue
         errors.append(f"R{rule} {path} {kind} {detail} +{n}")
-    if new.flags > old.flags:
+    if new.flags > old.flags + RED["R5"]["live_bool_growth"]:
         errors.append(f"R5 live_state_t bool {old.flags} -> {new.flags}")
     production = new.production()
     for path, size in new.sizes.items():
         before = old.sizes.get(path, 0)
-        if path in production and before > 1500 and size > before + 30:
+        if path in production and before > HOT_LINES and size > before + RED["R8"]["max_growth"]:
             errors.append(f"R8 {path} {before} -> {size}")
-        if path not in old.sizes and size > 800:
+        if path not in old.sizes and size > YELLOW["size"]["new_file_lines"]:
             print(f"WARNING new-file {path} {size}")
     for key, value in new.functions.items():
         if value > old.functions.get(key, 0):
             print("WARNING function", *key, value)
     for path, size in new.protected.items():
-        if size > old.protected.get(path, 0):
+        if size > old.protected.get(path, 0) + contracts["header_growth"]:
             print("WARNING protected", path, size)
-    for item in sorted(new.ops - old.ops):
-        print("WARNING ops", *item)
-    if len(new.hub) > len(old.hub) or {layer(p) for p in new.hub} - {layer(p) for p in old.hub}:
+    if len(new.ops - old.ops) > contracts["new_unversioned_ops"]:
+        for item in sorted(new.ops - old.ops):
+            print("WARNING ops", *item)
+    layers = {layer(p) for p in new.hub} - {layer(p) for p in old.hub}
+    if len(new.hub) > len(old.hub) + fan_in["file_growth"] or len(layers) > fan_in["new_layers"]:
         print("WARNING fan-in live_assembly.h", len(old.hub), "->", len(new.hub),
               sorted(new.hub ^ old.hub))
     for error in errors:
@@ -523,35 +598,93 @@ def compare(old, new):
     return int(bool(errors))
 
 
+def issue_numbers(value):
+    if isinstance(value, list):
+        for item in value:
+            yield from issue_numbers(item)
+    elif isinstance(value, dict):
+        number = value.get("issue")
+        if type(number) is int and number > 0:
+            yield number
+        for item in value.values():
+            yield from issue_numbers(item)
+
+
+def issue_states(files):
+    numbers = {n for path in (POLICY, EXCEPTIONS, DUAL)
+               for n in issue_numbers(json.loads(files.get(path, "[]")))}
+    states = {}
+    for number in sorted(numbers):
+        try:
+            state = subprocess.check_output(
+                ["gh", "api", "repos/{owner}/{repo}/issues/" + str(number), "--jq", ".state"],
+                text=True, timeout=10, stderr=subprocess.DEVNULL).strip()
+        except (OSError, subprocess.SubprocessError):
+            state = "unknown"
+        states[number] = state if state in ("closed", "open") else "unknown"
+    return states
+
+
+def markdown(report):
+    print("| 指标 | 名称 | 值 |\n|---|---|---|")
+    for i, label in enumerate(LABELS, 1):
+        print(f"| M{i} | {label} | {json.dumps(report[f'M{i}'], ensure_ascii=False)} |")
+    print("\n### Git history\n")
+    if report["history"]["shallow"]:
+        print("浅克隆，仅统计本地可见的非合并提交。\n")
+    for key in ("7d", "30d"):
+        window = report["history"][key]
+        ratio = window["fix_refactor"]
+        print(f"#### {key} · fix / refactor = {window['fix']} / {window['refactor']}"
+              f" ({ratio if ratio is not None else 'N/A'})\n")
+        print("| 热点文件 | 改写倍数（增删行数 / 当前行数） |\n|---|---:|")
+        for path, factor in window["rewrite"].items():
+            print(f"| {path} | {factor} |")
+        print()
+
+    if "issues" in report:
+        print("### 台账关联 Issue\n")
+        for number, state in report["issues"].items():
+            if state == "closed":
+                print(f"- 🔴 #{number} 已关闭，台账仍有引用，请核查清理条件。")
+            elif state == "unknown":
+                print(f"- 🟡 #{number} 查询失败，状态待核实。")
+            else:
+                print(f"- #{number} 仍开放。")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--format", choices=("json", "md", "json,md"), default="json")
-    parser.add_argument("--diff", metavar="REF")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--diff", metavar="REF")
+    mode.add_argument("--weekly-dir", type=Path, help="Write metrics.json and metrics.md with issue status")
     args = parser.parse_args()
-    current = scan(worktree())
+    files = worktree()
     if args.diff:
-        return compare(scan(baseline(merge_base(args.diff))), current)
-    report = summarize(current)
+        old = baseline(merge_base(args.diff))
+        # Policy changes can affect weak symbols even in untouched files.
+        unchanged = set()
+        if old.get(POLICY) == files.get(POLICY):
+            unchanged = {p for p in files if files[p] == old.get(p)}
+        return compare(scan(old, unchanged=unchanged), scan(files, unchanged=unchanged))
+    report = summarize(scan(files))
+    if args.weekly_dir:
+        report["issues"] = issue_states(files)
+        report["commit"] = git("rev-parse", "HEAD").decode().strip()
+        args.weekly_dir.mkdir(parents=True, exist_ok=True)
+        (args.weekly_dir / "metrics.json").write_text(
+            json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        with (args.weekly_dir / "metrics.md").open("w", encoding="utf-8") as out, redirect_stdout(out):
+            print(f"## 架构健康周报 · {report['commit'][:12]}\n")
+            markdown(report)
+        return 0
     if "json" in args.format:
         print(json.dumps(report, ensure_ascii=False, indent=2))
     if args.format == "json,md":
         print()
     if "md" in args.format:
-        print("| 指标 | 名称 | 值 |\n|---|---|---|")
-        for i, label in enumerate(LABELS, 1):
-            print(f"| M{i} | {label} | {json.dumps(report[f'M{i}'], ensure_ascii=False)} |")
-        print("\n### Git history\n")
-        if report["history"]["shallow"]:
-            print("浅克隆，仅统计本地可见的非合并提交。\n")
-        for key in ("7d", "30d"):
-            window = report["history"][key]
-            ratio = window["fix_refactor"]
-            print(f"#### {key} · fix / refactor = {window['fix']} / {window['refactor']}"
-                  f" ({ratio if ratio is not None else 'N/A'})\n")
-            print("| 热点文件 | 改写倍数（增删行数 / 当前行数） |\n|---|---:|")
-            for path, factor in window["rewrite"].items():
-                print(f"| {path} | {factor} |")
-            print()
+        markdown(report)
     return 0
 
 

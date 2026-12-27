@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: MIT
 """Exercise arch_metrics through the CLI against a disposable Git worktree."""
 import json
+import os
+from unittest.mock import patch
 from pathlib import Path
 import subprocess
 import sys
@@ -44,6 +46,109 @@ class MetricsTest(unittest.TestCase):
                                 text=True, capture_output=True)
         self.assertEqual(result.returncode, expected, result.stderr + result.stdout)
         return result.stdout
+
+    def test_invalid_thresholds_block_clean_diff(self):
+        script = self.root / TOOL.name
+        script.write_bytes(TOOL.read_bytes())
+        config = TOOL.with_name("arch_metrics_thresholds.json")
+        path = self.root / config.name
+        valid = config.read_text(encoding="utf-8")
+        cases = [None, "{", "null", "[]", '{"red": {}, "yellow": {}}']
+        for group, rule, key in (("red", "R8", "max_growth"), ("yellow", "size", "new_file_lines"),
+                                 ("yellow", "contracts", "header_growth")):
+            data = json.loads(valid)
+            del data[group][rule][key]
+            cases.append(json.dumps(data))
+        for value in (True, -1, None, 1.5, "1", [], {}):
+            data = json.loads(valid)
+            data["red"]["R8"]["max_growth"] = value
+            cases.append(json.dumps(data))
+        for keys in ((), ("red",), ("yellow", "contracts")):
+            data = json.loads(valid)
+            section = data
+            for key in keys:
+                section = section[key]
+            section["unexpected"] = 0
+            cases.append(json.dumps(data))
+        for content in cases:
+            with self.subTest(content=content):
+                if content is not None:
+                    path.write_text(content, encoding="utf-8")
+                result = subprocess.run([sys.executable, str(script), "--diff", "HEAD"], cwd=self.root,
+                                        env=dict(os.environ, PYTHONPATH=str(TOOL.parent)),
+                                        capture_output=True, text=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("arch_metrics_thresholds.json", result.stderr)
+                self.assertNotIn("Traceback", result.stderr)
+
+    def test_pr_ready_uses_target_script(self):
+        self.write("tools/arch_metrics.py", 'print("target metrics")\nraise SystemExit(1)')
+        result = subprocess.run([sys.executable, str(TOOL.with_name("check_pr_ready.py")),
+                                 "--root", str(self.root), "--base", "HEAD", "--json"],
+                                text=True, capture_output=True)
+        check = next(c for c in json.loads(result.stdout)["checks"] if c["id"] == "arch_metrics")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("target metrics", check["details"])
+        self.assertIn("--diff HEAD", check["fix"])
+
+    def test_duplicate_and_uppercase_headers(self):
+        self.write("net/host/include/host.HPP", "int demo(void);")
+        self.write(TABLE, '{"headers":{"xiaotai/demo.h":"hal","host.HPP":"net"}}')
+        self.cli("--diff", "HEAD")
+        self.write("net/other/include/host.HPP", "int demo(void);")
+        self.assertIn("R2 duplicate", self.cli("--diff", "HEAD", expected=1))
+
+    def test_repository_ledgers(self):
+        for name in ("3_0_policy", "3_0_boundary_exceptions"):
+            self.write(f"tools/{name}.json", TOOL.with_name(name + ".json").read_text())
+        policy = json.loads(TOOL.with_name("3_0_policy.json").read_text())
+        exceptions = json.loads(TOOL.with_name("3_0_boundary_exceptions.json").read_text())
+        report = json.loads(self.cli())
+        self.assertGreater(len(policy), 0)
+        self.assertEqual(report["M1"]["policy"], len(policy))
+        self.assertEqual(report["M1"]["exception_rows"], len(exceptions))
+        self.assertEqual(report["M1"]["exceptions"], sum(r.get("count", 1) for r in exceptions))
+        self.commit("fix: real policy")
+        self.write("tools/3_0_policy.json", json.dumps(policy + [dict(policy[0], id="new")]))
+        self.assertIn("ERROR R1 tools/3_0_policy.json", self.cli("--diff", "HEAD", expected=1))
+
+    def test_pr_ready_status(self):
+        for content, status, code in [("int x;", "PASS", 0), ("int x;\n" * 850, "WARN", 0),
+                                      ("int wx_user;", "FAIL", 1)]:
+            self.write("core/new.c", content)
+            result = subprocess.run([sys.executable, str(TOOL.with_name("check_pr_ready.py")),
+                                     "--root", str(self.root), "--base", "HEAD", "--json"],
+                                    text=True, capture_output=True)
+            checks = {c["id"]: c for c in json.loads(result.stdout)["checks"]}
+            self.assertEqual(checks["arch_metrics"]["status"], status)
+            self.assertEqual(result.returncode, code, result.stdout)
+
+    def test_unchanged_hub_and_policy_change(self):
+        self.write("app/a.c", '#include "live_assembly.h"')
+        self.write("app/b.c", '#include "live_assembly.h"')
+        self.write("hal/src/a.c", "__attribute__((weak)) void f(void) {}")
+        self.write("tools/3_0_policy.json", '{"weak_allowlist":["hal/src/a.c"]}')
+        self.commit("fix: consumers")
+        (self.root / "app/b.c").unlink()
+        self.write("app/c.c", '#include "live_assembly.h"')
+        self.assertNotIn("WARNING", self.cli("--diff", "HEAD"))
+        self.write("tools/3_0_policy.json", "[]")
+        self.assertIn("ERROR R3 hal/src/a.c weak", self.cli("--diff", "HEAD", expected=1))
+
+    def test_weekly_issues(self):
+        self.write("tools/3_0_policy.json", '[{"issue":1},{"issue":2}]')
+        self.write("tools/3_0_boundary_exceptions.json", '[{"issue":1}]')
+        self.write("tools/3_0_dual_track_ledger.json", '{"entries":[{"issue":3}]}')
+        self.write("gh", "#!/bin/sh\ncase $2 in */1) echo closed;; */2) echo open;; *) exit 1;; esac\n")
+        (self.root / "gh").chmod(0o755)
+        with patch.dict(os.environ, PATH=str(self.root) + os.pathsep + os.environ["PATH"]):
+            self.cli("--weekly-dir", "reports")
+        report = json.loads((self.root / "reports/metrics.json").read_text())
+        self.assertEqual(report["issues"], {"1": "closed", "2": "open", "3": "unknown"})
+        md = (self.root / "reports/metrics.md").read_text()
+        self.assertEqual(md.count("🔴 #1"), 1)
+        self.assertNotIn("🔴 #2", md)
+        self.assertIn("🟡 #3", md)
 
     def test_red_rules(self):
         for rule, path, content in [
@@ -127,6 +232,15 @@ class MetricsTest(unittest.TestCase):
                 self.cli("--diff", "HEAD")
         self.write("app/a.c", "while (busy) if (cond) { step(); } else { xiaotai_delay_ms(1); }")
         self.assertIn("ERROR R7", self.cli("--diff", "HEAD", expected=1))
+
+    def test_public_header_without_namespace(self):
+        path = "net/host/include/demo_host.h"
+        self.write(path, "int demo(void);")
+        self.write(TABLE, '{"headers":{"xiaotai/demo.h":"hal","demo_host.h":"net"}}')
+        self.commit("fix: public host header")
+        self.assertEqual(json.loads(self.cli())["M2"]["stale"], 0)
+        (self.root / path).unlink()
+        self.assertIn("R2 stale", self.cli("--diff", "HEAD", expected=1))
 
     def test_header_sets(self):
         self.write(TABLE, '{"headers":{"xiaotai/demo.h":"hal","xiaotai/old.h":"net"}}')

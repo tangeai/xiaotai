@@ -1,0 +1,17 @@
+{
+  "red": {
+    "R1": {"ledger_growth": 0},
+    "R2": {"new_stale_or_wrong": 0},
+    "R3": {"new_cross_layer": 0},
+    "R4": {"new_hardware": 0},
+    "R5": {"live_bool_growth": 0},
+    "R6": {"new_wire": 0},
+    "R7": {"new_busy_wait": 0},
+    "R8": {"hot_file_lines": 1500, "max_growth": 30}
+  },
+  "yellow": {
+    "size": {"new_file_lines": 800, "function_lines": 150},
+    "contracts": {"header_growth": 0, "new_unversioned_ops": 0, "new_missing": 0},
+    "fan_in": {"file_growth": 0, "new_layers": 0}
+  }
+}
