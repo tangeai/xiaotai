@@ -4,7 +4,6 @@
 
 #include <string.h>
 
-#include "xiaotai/json.h"
 #include "xiaotai/port/log.h"
 #include "xiaotai/port/mem.h"
 
@@ -86,7 +85,7 @@ void live_sess_clear_room_private_locked(void)
 {
     live_sess_cancel_room_timer_locked();
     g_live.room.mic = 0U;
-    g_live.room.mic_request = 1;
+    g_live.room.mic_request = ROOM_JOIN_REQUEST;
     xiaotai_live_wipe(g_live.room.local_password, sizeof g_live.room.local_password);
     memset(&g_live.room.active, 0, sizeof g_live.room.active);
     memset(g_live.room.session_id, 0, sizeof g_live.room.session_id);
@@ -278,74 +277,35 @@ void live_sess_room_refresh_members_owner(uint64_t rtc_gen)
     (void)live_sess_busy_later_owner(LIVE_BUSY_MEMBERS, rtc_gen, err);
 }
 
-static bool room_audio(const xiaotai_json_doc_t *doc, int result, const char *name)
-{
-#if defined(XIAOTAI_LIVE_PACKET_AUDIO) && XIAOTAI_LIVE_PACKET_AUDIO
-    const bool packet = !strcmp(name, "output_audio");
-#else
-    const bool packet = false;
-#endif
-    int audio = xiaotai_json_get(doc, result, name);
-    int64_t n;
-    char codec[12];
-    return !xiaotai_json_string(doc, xiaotai_json_get(doc, audio, "codec"), codec, sizeof codec, NULL) &&
-           !strcmp(codec, packet ? "opus" : "g711a") &&
-           !xiaotai_json_int(doc, xiaotai_json_get(doc, audio, "channels"), &n) && n == 1 &&
-           !xiaotai_json_int(doc, xiaotai_json_get(doc, audio, "sample_rate"), &n) && n == (packet ? 16000 : 8000);
-}
-
-static void room_peer_command(const xiaotai_cloud_service_rtc_command_event *ev)
-{
-    xiaotai_json_doc_t doc;
-    xiaotai_json_token_t tokens[48];
-    size_t count;
-    if (ev->size > sizeof ev->data ||
-        xiaotai_json_parse((const char *)ev->data, ev->size, tokens, 48, &count, &doc)) return;
-    char room[65];
-    int64_t id;
-    if (xiaotai_json_int(&doc, xiaotai_json_get(&doc, 0, "id"), &id)) return;
-    int result = xiaotai_json_get(&doc, 0, "result");
-    int rid = xiaotai_json_get(&doc, result, "room_id");
-    live_lock_acquire();
-    bool current = !g_live.ai_io_stopping && g_live.fg_rtc_gen == ev->generation;
-    bool joining = current && id == 1 && g_live.room.phase == ROOM_JOINING;
-    bool mic = current && (g_live.room.mic & ROOM_MIC_PENDING) && id == g_live.room.mic_request &&
-               g_live.room.phase == ROOM_ACTIVE;
-    if (mic) g_live.room.mic &= ~ROOM_MIC_PENDING;
-    /* Older servers return only session_id and audio. The request is bound
-     * to one room per RTC generation. Check an echoed room whenever present. */
-    bool valid = result >= 0 && tokens[result].type == XIAOTAI_JSON_OBJECT && xiaotai_json_get(&doc, 0, "error") < 0 &&
-                 (rid < 0 || (!xiaotai_json_string(&doc, rid, room, sizeof room, NULL) &&
-                              !strcmp(room, g_live.room.active.id)));
-    if (joining && live_sess_deadline_expired(g_live.room.deadline_us)) valid = false;
-    live_lock_release();
-    if (!joining && !mic) return;
-    if (joining) {
-        char session[65];
-        valid = valid && !xiaotai_json_string(&doc, xiaotai_json_get(&doc, result, "session_id"),
-                                              session, sizeof session, NULL) && session[0] &&
-                room_audio(&doc, result, "input_audio") && room_audio(&doc, result, "output_audio");
-    }
-    if (!valid) {
-        live_sess_fail_room_owner(ev->generation, joining ? "join_room" : "set_mic_state",
-                                  XIAOTAI_ERR_INVALID_RESPONSE);
-    } else if (joining) {
-        activate_room(ev->generation);
-    }
-}
-
-void live_sess_room_on_rtc_command(const xiaotai_cloud_service_rtc_command_event *ev)
+void live_sess_room_on_rtc_signal(const xiaotai_cloud_service_rtc_signal *ev)
 {
     live_lock_acquire();
-    if (g_live.ai_io_stopping) {
+    if (g_live.ai_io_stopping || g_live.fg_rtc_gen != ev->generation) {
+        live_lock_release();
+        return;
+    }
+    const bool joining = ev->kind == XIAOTAI_CLOUD_SERVICE_RTC_JOIN_RESULT &&
+                         ev->request_id == ROOM_JOIN_REQUEST && g_live.room.phase == ROOM_JOINING;
+    const bool mic = ev->kind == XIAOTAI_CLOUD_SERVICE_RTC_MIC_RESULT &&
+                     (g_live.room.mic & ROOM_MIC_PENDING) && ev->request_id == g_live.room.mic_request &&
+                     g_live.room.phase == ROOM_ACTIVE;
+    const bool members = ev->kind == XIAOTAI_CLOUD_SERVICE_RTC_MEMBERS_CHANGED;
+    if (!joining && !mic && !members) {
         live_lock_release();
         return;
     }
     ++g_sess.view_depth;
+    if (mic) g_live.room.mic &= ~ROOM_MIC_PENDING;
+    const bool expired = joining && live_sess_deadline_expired(g_live.room.deadline_us);
     live_lock_release();
 
-    room_peer_command(ev);
-    live_sess_room_refresh_members_owner(ev->generation);
+    if ((joining || mic) && (expired || ev->result)) {
+        live_sess_fail_room_owner(ev->generation, joining ? "join" : "microphone",
+                                  expired ? XIAOTAI_ERR_TIMEOUT : ev->result);
+    } else if (joining || members) {
+        if (joining) activate_room(ev->generation);
+        live_sess_room_refresh_members_owner(ev->generation);
+    }
 
     live_lock_acquire();
     live_sess_leave_view_locked();

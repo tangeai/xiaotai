@@ -346,12 +346,12 @@ static void completed_segment(sound_reply_t *r, int64_t now)
     s->due = now + 3000000;
     if (r->rc) {
         sound.view.error = r->rc;
+        const xiaotai_cloud_service_request_result result =
+            xiaotai_cloud_recognition_classify(r->query.op, r->rc, info->started ? info : NULL);
         if (upload) {
-            if (r->rc == XIAOTAI_ERR_BUSY && !info->started && s->posts < 3)
+            if (result == XIAOTAI_CLOUD_SERVICE_REQUEST_RETRYABLE && s->posts < 3)
                 s->upload = true;
-            else if (!info->started ||
-                     (info->http_status >= 400 && info->http_status < 500 && info->http_status != 408) ||
-                     info->http_status == 503) {
+            else if (result != XIAOTAI_CLOUD_SERVICE_REQUEST_UNCONFIRMED) {
                 s->active = false;
                 sound.view.allowed = false;
                 sound.refresh_at = now + 10000000;
@@ -359,7 +359,7 @@ static void completed_segment(sound_reply_t *r, int64_t now)
             }
             s->pcm = r->pcm;
             r->pcm = (sound_bytes_t){0};
-        } else if (info->http_status == 404 && s->pcm.data && ++s->missing >= 2 && s->posts < 3 &&
+        } else if (result == XIAOTAI_CLOUD_SERVICE_REQUEST_NOT_FOUND && s->pcm.data && ++s->missing >= 2 && s->posts < 3 &&
                    s->config == sound.view.config_revision && selected()) {
             /* Same request ID, only after two negative lookups. */
             s->upload = true;

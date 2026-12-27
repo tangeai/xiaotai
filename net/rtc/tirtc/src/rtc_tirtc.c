@@ -142,9 +142,6 @@ static struct {
     bool polling;
     unsigned run; /* owner only: a STOPPED upcall may release and restart inline */
     bool inited, started, stopping;
-#if XIAOTAI_RTC_EXTENDED_SDK
-    bool service_ready; /* under lock, never read owner-only flags from the service task */
-#endif
     size_t send_buffer_limit;
     xiaotai_rtc_tirtc_jitter_t jitter;
     int jitter_detail;
@@ -974,21 +971,6 @@ static int set_text(TIRTCOPTION option, const char *text)
     return TiRtcSetOption(option, text, (uint32_t)strlen(text));
 }
 
-/* The optional service task must not sample owner-only lifecycle flags.
- * Only open admission after Start succeeds. A failed Stop reopens it. */
-static void service_admit(bool ready)
-{
-#if XIAOTAI_RTC_EXTENDED_SDK
-    if (s.config.opus_16k) {
-        xiaotai_critical_enter(&s.lock);
-        s.service_ready = ready;
-        xiaotai_critical_exit(&s.lock);
-    }
-#else
-    (void)ready;
-#endif
-}
-
 static xiaotai_err_t op_start(void *self, const xiaotai_rtc_start_t *options, const xiaotai_rtc_upcalls_t *upcalls,
                               int *detail)
 {
@@ -1073,9 +1055,6 @@ static xiaotai_err_t op_start(void *self, const xiaotai_rtc_start_t *options, co
     }
     xiaotai_critical_enter(&s.lock);
     s.admission = GATE_OPEN;
-#if XIAOTAI_RTC_EXTENDED_SDK
-    s.service_ready = false;
-#endif
     xiaotai_critical_exit(&s.lock);
     s.inited = true;
     s.send_buffer_limit = send_limit;
@@ -1096,7 +1075,6 @@ static xiaotai_err_t op_start(void *self, const xiaotai_rtc_start_t *options, co
         *detail = code;
         return xiaotai_rtc_tirtc_err(code);
     }
-    service_admit(true);
     return XIAOTAI_OK;
 }
 
@@ -1105,12 +1083,10 @@ static xiaotai_err_t op_stop(void *self, int *detail)
     (void)self;
     *detail = 0;
     if (!s.started || s.stopping || !(admission_get() & GATE_OPEN)) return XIAOTAI_ERR_INVALID_STATE;
-    service_admit(false);
     s.stopping = true;
     const int code = TiRtcStop();
     if (code < 0) {
         s.stopping = false;
-        service_admit(true);
         *detail = code;
         return xiaotai_rtc_tirtc_err(code);
     }
@@ -1239,33 +1215,6 @@ static xiaotai_err_t op_subscribe_video(void *self, xiaotai_rtc_conn_t conn, uin
     return XIAOTAI_OK;
 }
 
-static void ignored_reply(const char *body, void *ctx)
-{
-    (void)body;
-    (void)ctx;
-}
-
-/* The service layer supplies the complete escaped rejection object. */
-static xiaotai_err_t op_reject(void *self, const char *service, const char *token, uint8_t reason, int *detail)
-{
-    (void)self;
-    *detail = 0;
-    if (!service || !*service || !token || !*token || !reason) return XIAOTAI_ERR_INVALID_ARG;
-#if XIAOTAI_RTC_EXTENDED_SDK
-    if (s.config.opus_16k) {
-        xiaotai_critical_enter(&s.lock);
-        const bool allowed = s.service_ready && (s.admission & GATE_OPEN);
-        xiaotai_critical_exit(&s.lock);
-        if (!allowed) return XIAOTAI_ERR_INVALID_STATE;
-    }
-#endif
-    /* Device authentication is implicit. Never send the WHIP token to the service endpoint. */
-    int code = TiRtcServiceRequest("/v1/wxvoip/reject", service, NULL, ignored_reply, NULL);
-    if (code > 0) return XIAOTAI_FAIL;
-    if (code < 0) *detail = code;
-    return xiaotai_rtc_tirtc_err(code);
-}
-
 static xiaotai_err_t op_disconnect(void *self, xiaotai_rtc_conn_t conn, int *detail)
 {
     (void)self;
@@ -1381,7 +1330,6 @@ static const xiaotai_rtc_backend_ops_t ops = {
     .command = op_command,
     .subscribe_audio = op_subscribe_audio,
     .subscribe_video = op_subscribe_video,
-    .reject_service = op_reject,
 };
 
 xiaotai_rtc_backend_t xiaotai_rtc_tirtc(const xiaotai_rtc_tirtc_config_t *config)

@@ -3,7 +3,6 @@
 #include "call_internal.h"
 
 #include <string.h>
-#include "xiaotai/json.h"
 #include "xiaotai/port/log.h"
 #if defined(XIAOTAI_LIVE_PACKET_AUDIO) && XIAOTAI_LIVE_PACKET_AUDIO
 #include "local.h"
@@ -87,20 +86,18 @@ static void subscribe_call_owner(uint64_t gen)
     }
     g_live.call.subscription = CALL_SUB_PENDING;
     live_ai_io_op_t op = {.kind = LIVE_CALL_SUBSCRIBE, .biz_gen = gen, .rtc_gen = g_live.call.rtc_gen,
-                          .cs = g_live.cloud_session, .cops = g_live.cloud_ops, .word = CALL_COMMAND};
-    xiaotai_err_t err = XIAOTAI_OK;
+                          .cs = g_live.cloud_session, .cops = g_live.cloud_ops};
     op.wechat = live_snap_locked()->call_is_wechat;
     op.subscribe_video = g_live.call.down != 0;
     if (incoming && !op.wechat) {
-        xiaotai_json_writer_t w;
-        xiaotai_json_writer_init(&w, (char *)op.payload, sizeof op.payload);
-        xiaotai_json_object_begin(&w, NULL);
-        xiaotai_json_put_string(&w, "room_id", g_live.call_room);
-        xiaotai_json_object_end(&w);
-        err = xiaotai_json_writer_end(&w, &op.payload_len);
+        op.request.action = XIAOTAI_CLOUD_SERVICE_RTC_CONFIRM_CALL;
+        memcpy(op.request.room_id, g_live.call_room, sizeof op.request.room_id);
+    } else if (op.wechat && op.subscribe_video) {
+        op.request.action = XIAOTAI_CLOUD_SERVICE_RTC_PULL_VIDEO;
     }
+    op.request.generation = op.rtc_gen;
     live_lock_release();
-    if (err || live_sess_enqueue_ai_io(&op)) live_sess_finish_call_owner(gen, XIAOTAI_UI_CLOUD_FAILED, true);
+    if (live_sess_enqueue_ai_io(&op)) live_sess_finish_call_owner(gen, XIAOTAI_UI_CLOUD_FAILED, true);
 }
 
 static void try_commit_talking_owner(uint64_t gen)
@@ -309,16 +306,6 @@ static bool call_wire_current(const live_ai_io_op_t *op)
     return match;
 }
 
-static uint16_t next_voip_video_pull_seq(void)
-{
-    live_lock_acquire();
-    uint16_t seq = (uint16_t)(g_live.call.voip_video_pull_seq + 1U);
-    if (seq == 0U) seq = 1U;
-    g_live.call.voip_video_pull_seq = seq;
-    live_lock_release();
-    return seq;
-}
-
 void live_sess_call_exec_io_op(live_ai_io_op_t *op)
 {
     if (!op) return;
@@ -340,28 +327,14 @@ void live_sess_call_exec_io_op(live_ai_io_op_t *op)
                 ? op->cops.rtc_subscribe_video(op->cs, op->rtc_gen, 1, true)
                 : XIAOTAI_ERR_NOT_SUPPORTED;
         } while (live_sess_busy_again(&wait, e, op, call_wire_current));
-        if (!e && call_wire_current(op)) {
-            const uint16_t seq = next_voip_video_pull_seq();
-            const uint8_t enabled = 1U;
-            const uint32_t word = ((uint32_t)seq << 16) | VOIP_VIDEO_PULL_COMMAND;
-            do {
-                e = op->cops.rtc_send_command
-                    ? op->cops.rtc_send_command(op->cs, op->rtc_gen, word, &enabled, sizeof enabled)
-                    : XIAOTAI_ERR_NOT_SUPPORTED;
-            } while (live_sess_busy_again(&wait, e, op, call_wire_current));
-            XIAOTAI_LOGI(LIVE_TAG, "wx tx 0x1105 seq=%u err=%d", (unsigned)seq, (int)e);
-        }
     }
-    if (!e && op->payload_len && call_wire_current(op)) {
+    if (!e && op->request.action && call_wire_current(op)) {
         do {
-            e = op->cops.rtc_send_command
-                ? op->cops.rtc_send_command(op->cs, op->rtc_gen, op->word, op->payload, op->payload_len)
-                : XIAOTAI_ERR_NOT_SUPPORTED;
+            e = op->cops.rtc_send ? op->cops.rtc_send(op->cs, &op->request) : XIAOTAI_ERR_NOT_SUPPORTED;
         } while (live_sess_busy_again(&wait, e, op, call_wire_current));
-        XIAOTAI_LOGI(LIVE_TAG, "call tx 0x2000 err=%d", (int)e);
     }
     if (call_wire_current(op)) {
-        if (e) XIAOTAI_LOGW(LIVE_TAG, "wire word=%u err=%d", (unsigned)op->word, (int)e);
+        if (e) XIAOTAI_LOGW(LIVE_TAG, "call action=%u err=%d", (unsigned)op->request.action, (int)e);
         (void)xiaotai_run(e ? call_wire_failed : call_subscribed, (void *)(uintptr_t)op->rtc_gen);
     }
     if (!call_wire_current(op)) {
@@ -447,15 +420,9 @@ bool live_sess_call_on_rtc_event_locked(const xiaotai_cloud_service_rtc_event *e
     return true;
 }
 
-static void call_peer_command(const xiaotai_cloud_service_rtc_command_event *ev)
+static void call_peer_confirmed(const xiaotai_cloud_service_rtc_signal *ev)
 {
-    xiaotai_json_doc_t doc;
-    xiaotai_json_token_t tokens[48];
-    size_t count;
-    if (ev->size > sizeof ev->data ||
-        xiaotai_json_parse((const char *)ev->data, ev->size, tokens, 48, &count, &doc)) return;
-    char room[65];
-    if (xiaotai_json_string(&doc, xiaotai_json_get(&doc, 0, "room_id"), room, sizeof room, NULL)) return;
+    const char *room = ev->room_id;
     live_lock_acquire();
     uint64_t gen = live_snap_locked()->call.generation;
     bool match = g_live.call.rtc_gen == ev->generation && live_snap_locked()->call.state == XIAOTAI_UI_CALL_DIALING &&
@@ -466,12 +433,12 @@ static void call_peer_command(const xiaotai_cloud_service_rtc_command_event *ev)
     }
     live_lock_release();
     if (match) {
-        XIAOTAI_LOGI(LIVE_TAG, "call rx 0x2000");
+        XIAOTAI_LOGI(LIVE_TAG, "device call confirmed");
         live_call_device_answer_owner(gen, true);
     }
 }
 
-void live_sess_call_on_rtc_command(const xiaotai_cloud_service_rtc_command_event *ev)
+void live_sess_call_on_rtc_signal(const xiaotai_cloud_service_rtc_signal *ev)
 {
     live_lock_acquire();
     if (g_live.ai_io_stopping) {
@@ -487,10 +454,10 @@ void live_sess_call_on_rtc_command(const xiaotai_cloud_service_rtc_command_event
     live_lock_release();
 
     if (confirm) {
-        XIAOTAI_LOGI(LIVE_TAG, "wx rx 0x2000 rtc=%llu", (unsigned long long)ev->generation);
+        XIAOTAI_LOGI(LIVE_TAG, "wechat call confirmed rtc=%llu", (unsigned long long)ev->generation);
         try_commit_talking_owner(gen);
     }
-    if (!wx) call_peer_command(ev);
+    if (!wx) call_peer_confirmed(ev);
 
     live_lock_acquire();
     live_sess_leave_view_locked();

@@ -91,17 +91,20 @@ typedef struct {
         xiaotai_cloud_service_session *s, uint64_t attempt);
     xiaotai_err_t (*rtc_subscribe_video)(
         xiaotai_cloud_service_session *s, uint64_t generation, uint8_t stream, bool on);
-    xiaotai_err_t (*room_rtc_join)(
-        xiaotai_cloud_service_session *s, uint64_t generation);
-    xiaotai_err_t (*room_rtc_mic)(
-        xiaotai_cloud_service_session *s, uint64_t generation, bool speaking);
-    xiaotai_err_t (*room_rtc_leave)(
-        xiaotai_cloud_service_session *s, uint64_t generation);
+    xiaotai_cloud_service_peer_match (*match_peer)(const xiaotai_cloud_service_voip_contact *, const char *);
+    xiaotai_err_t (*rtc_send)(xiaotai_cloud_service_session *s, const xiaotai_cloud_service_rtc_request *request);
     xiaotai_err_t (*room_member_read)(
         xiaotai_cloud_service_session *s, uint64_t generation, uint64_t revision,
         uint16_t index, xiaotai_cloud_service_room_member *out);
     xiaotai_err_t (*online_generation)(xiaotai_cloud_service_session *s, uint64_t *out_generation);
 } xiaotai_live_cloud_ops_t;
+
+static inline xiaotai_err_t live_reject_invitation(xiaotai_cloud_service_session *s,
+                                                    xiaotai_cloud_service_voip_ref ref, uint8_t reason)
+{
+    const xiaotai_cloud_service_reject_request request = {.invitation = ref, .reason = reason};
+    return xiaotai_cloud_service_reject_invitation(s, &request);
+}
 
 /* Production cloud table initializer (inline so bare M33 probes that omit
  * net/api/src/cloud_service.c do not pull unresolved cloud symbols). */
@@ -129,12 +132,11 @@ static inline xiaotai_live_cloud_ops_t xiaotai_live_cloud_ops_production(void)
         .wechat_contact_get = xiaotai_cloud_service_wechat_contact_get,
         .voip_call_by_ref = xiaotai_cloud_service_voip_call_by_ref,
         .voip_access = xiaotai_cloud_service_voip_access,
-        .voip_reject = xiaotai_cloud_service_voip_reject,
+        .voip_reject = live_reject_invitation,
         .voip_cancel = xiaotai_cloud_service_voip_cancel,
         .rtc_subscribe_video = xiaotai_cloud_service_rtc_subscribe_video,
-        .room_rtc_join = xiaotai_cloud_service_room_rtc_join,
-        .room_rtc_mic = xiaotai_cloud_service_room_rtc_mic,
-        .room_rtc_leave = xiaotai_cloud_service_room_rtc_leave,
+        .match_peer = xiaotai_cloud_service_match_peer,
+        .rtc_send = xiaotai_cloud_service_rtc_send,
         .room_member_read = xiaotai_cloud_service_room_member_read,
         .online_generation = xiaotai_cloud_service_online_generation,
     };

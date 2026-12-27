@@ -2140,6 +2140,24 @@ void live_session_on_rtc_event(const xiaotai_cloud_service_rtc_event *ev)
     live_sess_leave_operation();
 }
 
+/* Framework subscribers run on the business owner. Only AI still uses raw commands. */
+void live_session_on_rtc_signal(const xiaotai_event_t *event, void *ctx)
+{
+    (void)ctx;
+    xiaotai_cloud_service_rtc_signal signal;
+    if (!event || !event->data || event->size != sizeof signal) return;
+    memcpy(&signal, event->data, sizeof signal);
+    if (!signal.generation) return;
+    if (signal.kind == XIAOTAI_CLOUD_SERVICE_RTC_CALL_CONFIRMED) {
+        if (!signal.result && memchr(signal.room_id, 0, sizeof signal.room_id))
+            live_sess_call_on_rtc_signal(&signal);
+    } else if (signal.kind == XIAOTAI_CLOUD_SERVICE_RTC_JOIN_RESULT ||
+               signal.kind == XIAOTAI_CLOUD_SERVICE_RTC_MIC_RESULT ||
+               signal.kind == XIAOTAI_CLOUD_SERVICE_RTC_MEMBERS_CHANGED) {
+        live_sess_room_on_rtc_signal(&signal);
+    }
+}
+
 void live_session_on_rtc_command(const xiaotai_cloud_service_rtc_command_event *ev)
 {
     live_sess_flush_pending_ai_fail_owner();
@@ -2148,14 +2166,6 @@ void live_session_on_rtc_command(const xiaotai_cloud_service_rtc_command_event *
     live_sess_flush_pending_view_io_owner();
     if (!ev || ev->generation == 0U) {
         live_diag_count_stale();
-        return;
-    }
-    if (ev->word == CALL_COMMAND) {
-        live_sess_call_on_rtc_command(ev);
-        return;
-    }
-    if ((ev->word & ~1U) == ROOM_COMMAND) {
-        live_sess_room_on_rtc_command(ev);
         return;
     }
     if (!xiaotai_ai_wire_is_command(ev->word)) {

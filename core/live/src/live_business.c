@@ -551,8 +551,9 @@ xiaotai_err_t xiaotai_live_register(const xiaotai_live_config_t *config)
     }
     live_lock_release();
 
-    const xiaotai_err_t sub_err =
-        xiaotai_event_subscribe(XIAOTAI_EVENT_LEASE_CHANGED, live_session_on_lease_event, NULL);
+    xiaotai_err_t sub_err = xiaotai_event_subscribe(XIAOTAI_EVENT_LEASE_CHANGED, live_session_on_lease_event, NULL);
+    if (!sub_err)
+        sub_err = xiaotai_event_subscribe(XIAOTAI_EVENT_CLOUD_SERVICE_RTC_SIGNAL, live_session_on_rtc_signal, NULL);
     if (sub_err != XIAOTAI_OK && sub_err != XIAOTAI_ERR_INVALID_STATE) {
         return sub_err;
     }

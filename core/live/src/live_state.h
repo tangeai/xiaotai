@@ -179,7 +179,7 @@ typedef struct {
     uint64_t biz_gen;
     uint64_t rtc_gen;
     uint64_t online_gen;
-    bool wechat, subscribe_video, join, talk, video;
+    bool wechat, subscribe_video, talk, video;
     uint8_t dir;
 #if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
     bool interrupt;
@@ -187,6 +187,7 @@ typedef struct {
     uint32_t word;
     size_t payload_len;
     union {
+        xiaotai_cloud_service_rtc_request request;
         uint8_t payload[XIAOTAI_AI_WIRE_REQUEST_MAX];
         struct {
             char peer_id[65];
@@ -252,7 +253,6 @@ typedef struct {
     uint8_t down, orig_video_dir;
     bool contact_index_valid;
     uint16_t contact_index;
-    uint16_t voip_video_pull_seq;
     xiaotai_cloud_service_voip_ref voip_ref, last_incoming;
     uint64_t online;
     char peer_id[65];
@@ -430,7 +430,7 @@ typedef struct {
     bool fg_has_access;
     bool fg_rtc_started;
 
-    /* Private AI 0x2100 protocol state (owner serialized). */
+    /* Private AI session state (owner serialized). */
     char ai_role_id[65];
     char ai_request_id[XIAOTAI_AI_WIRE_REQUEST_ID_MAX];
     bool ai_handshake_sent;
@@ -526,6 +526,7 @@ const xiaotai_live_media_ops_t *live_media_ops(void);
 void live_session_dispatch_request(const xiaotai_ui_request_t *req, bool external);
 void live_session_on_call_signal(const xiaotai_cloud_service_call_signal *sig);
 void live_session_on_rtc_event(const xiaotai_cloud_service_rtc_event *ev);
+void live_session_on_rtc_signal(const xiaotai_event_t *event, void *ctx);
 void live_session_on_rtc_command(const xiaotai_cloud_service_rtc_command_event *ev);
 void live_session_on_handover_complete(uint64_t generation, xiaotai_err_t result);
 void live_session_on_lease_event(const xiaotai_event_t *event, void *ctx);

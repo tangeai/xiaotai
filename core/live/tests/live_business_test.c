@@ -614,7 +614,6 @@ static xiaotai_err_t fc_rtc_send_command(xiaotai_cloud_service_session *s, uint6
                                          uint32_t word, const uint8_t *data, size_t size)
 {
     (void)s;
-    if (word == 0x2200) pause_view(ROOM_HANDSHAKE);
     ++g_cloud.rtc_cmd_calls;
     g_cloud.last_cmd_word = word;
     g_cloud.last_cmd_size = size;
@@ -662,22 +661,37 @@ static xiaotai_err_t fc_rtc_send_command(xiaotai_cloud_service_session *s, uint6
     return XIAOTAI_OK;
 }
 
-static xiaotai_err_t fc_room_rtc_join(xiaotai_cloud_service_session *cs, uint64_t rtc)
+static xiaotai_err_t fc_rtc_send(xiaotai_cloud_service_session *cs, const xiaotai_cloud_service_rtc_request *q)
 {
-    static const uint8_t join[] = "join_room";
-    return fc_rtc_send_command(cs, rtc, 0x2200, join, sizeof join - 1);
-}
-
-static xiaotai_err_t fc_room_rtc_mic(xiaotai_cloud_service_session *cs, uint64_t rtc, bool speaking)
-{
-    const char *mic = speaking ? "set_mic_state speaking" : "set_mic_state off";
-    return fc_rtc_send_command(cs, rtc, 0x2200, (const uint8_t *)mic, strlen(mic));
-}
-
-static xiaotai_err_t fc_room_rtc_leave(xiaotai_cloud_service_session *cs, uint64_t rtc)
-{
-    static const uint8_t leave[] = "leave_room";
-    return fc_rtc_send_command(cs, rtc, 0x2200, leave, sizeof leave - 1);
+    assert(q->generation && q->generation == g_cloud.last_rtc_gen);
+    const char *label = NULL;
+    switch (q->action) {
+    case XIAOTAI_CLOUD_SERVICE_RTC_CONFIRM_CALL:
+        assert(*q->room_id && !q->request_id);
+        label = q->room_id;
+        break;
+    case XIAOTAI_CLOUD_SERVICE_RTC_PULL_VIDEO:
+        assert(!*q->room_id && !q->request_id && !q->speaking);
+        label = "pull_video";
+        break;
+    case XIAOTAI_CLOUD_SERVICE_RTC_JOIN_ROOM:
+        assert(q->request_id == 1 && !q->speaking);
+        pause_view(ROOM_HANDSHAKE);
+        label = "join_room";
+        break;
+    case XIAOTAI_CLOUD_SERVICE_RTC_SET_MIC:
+        assert(q->request_id > 1);
+        label = q->speaking ? "set_mic_state speaking" : "set_mic_state off";
+        break;
+    case XIAOTAI_CLOUD_SERVICE_RTC_LEAVE_ROOM:
+        assert(!q->request_id);
+        label = "leave_room";
+        break;
+    default:
+        assert(false);
+        return XIAOTAI_ERR_INVALID_ARG;
+    }
+    return fc_rtc_send_command(cs, q->generation, q->action, (const uint8_t *)label, strlen(label));
 }
 
 static xiaotai_err_t fc_online_gen(xiaotai_cloud_service_session *s, uint64_t *out_generation)
@@ -690,9 +704,8 @@ static xiaotai_err_t fc_online_gen(xiaotai_cloud_service_session *s, uint64_t *o
 static const xiaotai_live_cloud_ops_t k_fake_cloud_ops = {
     .ai_access = fc_ai_access,
     .ai_role_id = fc_ai_role_id,
-    .room_rtc_join = fc_room_rtc_join,
-    .room_rtc_mic = fc_room_rtc_mic,
-    .room_rtc_leave = fc_room_rtc_leave,
+    .match_peer = xiaotai_cloud_service_match_peer,
+    .rtc_send = fc_rtc_send,
     .room_join = fc_room_join,
     .room_assignment = fc_room_assignment,
     .room_create = fc_room_create,
@@ -781,7 +794,7 @@ static xiaotai_media_status_t fm_prepare(uint64_t generation, const xiaotai_medi
     g_media.last_playback = config->playback;
     ++g_media.prepare_calls;
     if (pause_at == CALL_PREPARE) {
-        assert(g_cloud.rtc_sub_audio_calls == 1 && g_cloud.last_cmd_word == 0x2000);
+        assert(g_cloud.rtc_sub_audio_calls == 1 && g_cloud.last_cmd_word == XIAOTAI_CLOUD_SERVICE_RTC_CONFIRM_CALL);
         pause_view(CALL_PREPARE);
     }
     pause_view(VIEW_PREPARE);
@@ -1348,27 +1361,23 @@ static void test_issue_144_media_failure_rollback_and_cleanup_errors(void)
     puts("  [pass] issue_144_media_failure_rollback_and_cleanup_errors");
 }
 
-static void feed_wire(uint64_t rtc, uint32_t word, const char *json)
+static void feed_signal(uint64_t rtc, xiaotai_cloud_service_rtc_signal_kind kind, uint32_t id,
+                        xiaotai_err_t result, const char *room)
 {
-    xiaotai_cloud_service_rtc_command_event e = {.generation = rtc, .word = word};
-    e.size = strlen(json);
-    assert(e.size <= sizeof e.data);
-    memcpy(e.data, json, e.size);
-    assert(!xiaotai_live_feed_rtc_command(&e));
+    xiaotai_cloud_service_rtc_signal e = {.generation = rtc, .kind = kind, .request_id = id, .result = result};
+    if (room) snprintf(e.room_id, sizeof e.room_id, "%s", room);
+    assert(!xiaotai_event_emit(XIAOTAI_EVENT_CLOUD_SERVICE_RTC_SIGNAL, NULL, &e, sizeof e));
     settle();
 }
 
-static void join_ack(const char *room)
+static void join_ack(void)
 {
     assert(snap_now().room.state == XIAOTAI_UI_SESSION_CONNECTING);
-    assert(g_cloud.last_cmd_word == 0x2200 && strstr(g_cloud.last_cmd_payload, "join_room"));
-    char buf[400];
-    snprintf(buf, sizeof buf, "{\"id\":1,\"result\":{\"session_id\":\"session\",\"room_id\":\"%s\","
-        "\"input_audio\":{\"codec\":\"g711a\",\"sample_rate\":8000,\"channels\":1},"
-        "\"output_audio\":{\"codec\":\"g711a\",\"sample_rate\":8000,\"channels\":1}}}", room);
-    feed_wire(g_cloud.last_rtc_gen + 1, 0x2200, buf);
+    assert(strstr(g_cloud.last_cmd_payload, "join_room"));
+    feed_signal(g_cloud.last_rtc_gen + 1, XIAOTAI_CLOUD_SERVICE_RTC_JOIN_RESULT, 1, XIAOTAI_OK, NULL);
+    feed_signal(g_cloud.last_rtc_gen, XIAOTAI_CLOUD_SERVICE_RTC_JOIN_RESULT, 2, XIAOTAI_OK, NULL);
     assert(snap_now().room.state == XIAOTAI_UI_SESSION_CONNECTING);
-    feed_wire(g_cloud.last_rtc_gen, 0x2201, buf);
+    feed_signal(g_cloud.last_rtc_gen, XIAOTAI_CLOUD_SERVICE_RTC_JOIN_RESULT, 1, XIAOTAI_OK, NULL);
 }
 
 static void test_room_invite_and_local_password_projection(void)
@@ -1409,7 +1418,7 @@ static void test_room_invite_and_local_password_projection(void)
     g_cloud.assigned_room = (xiaotai_cloud_service_room){.assigned = true, .id = "r-inv", .code = "007123"};
     assert(xiaotai_ui_post_external(&inv) == XIAOTAI_OK);
     settle();
-    join_ack("r-inv");
+    join_ack();
     xiaotai_ui_snapshot_t s = snap_now();
     assert(s.room.state == XIAOTAI_UI_SESSION_ACTIVE && !strcmp(s.room_code, "007123"));
     xiaotai_ui_room_password_t pw = {.digits = "9999"};
@@ -1420,12 +1429,15 @@ static void test_room_invite_and_local_password_projection(void)
     assert(!xiaotai_ui_post(&mic));
     settle();
     assert(snap_now().ptt && strstr(g_cloud.last_cmd_payload, "speaking"));
-    feed_wire(g_cloud.last_rtc_gen, 0x2201, "{\"id\":2,\"result\":{}}");
+    feed_signal(g_cloud.last_rtc_gen, XIAOTAI_CLOUD_SERVICE_RTC_MIC_RESULT, 2, XIAOTAI_OK, NULL);
     assert(snap_now().ptt);
     mic.action = XIAOTAI_UI_ROOM_LISTEN;
     assert(!xiaotai_ui_post(&mic));
     settle();
     assert(!snap_now().ptt && strstr(g_cloud.last_cmd_payload, "off"));
+    feed_signal(g_cloud.last_rtc_gen, XIAOTAI_CLOUD_SERVICE_RTC_MIC_RESULT, 2, XIAOTAI_ERR_INVALID_RESPONSE, NULL);
+    assert(snap_now().room.state == XIAOTAI_UI_SESSION_ACTIVE && !snap_now().ptt);
+    feed_signal(g_cloud.last_rtc_gen, XIAOTAI_CLOUD_SERVICE_RTC_MIC_RESULT, 3, XIAOTAI_OK, NULL);
     /* Leave invite room. */
     xiaotai_ui_request_t leave = make_req(XIAOTAI_UI_ROOM_LEAVE, s.room.generation);
     assert(xiaotai_ui_post(&leave) == XIAOTAI_OK);
@@ -1440,7 +1452,7 @@ static void test_room_invite_and_local_password_projection(void)
     xiaotai_ui_request_t join = make_req(XIAOTAI_UI_ROOM_JOIN, 0);
     assert(xiaotai_ui_post(&join) == XIAOTAI_OK);
     settle();
-    join_ack("room-local-1");
+    join_ack();
     s = snap_now();
     assert(g_cloud.room_create_calls == 1);
     assert(s.room.state == XIAOTAI_UI_SESSION_ACTIVE && !strcmp(s.room_code, "654321"));
@@ -2645,7 +2657,7 @@ static void test_wifi_loss_keeps_open_room(void)
     const xiaotai_ui_request_t join = make_req(XIAOTAI_UI_ROOM_JOIN, 0U);
     assert(xiaotai_ui_post(&join) == XIAOTAI_OK);
     settle();
-    join_ack("room-local-1");
+    join_ack();
     settle();
     const xiaotai_ui_snapshot_t open = snap_now();
     assert(open.room.state == XIAOTAI_UI_SESSION_ACTIVE && open.room_code[0]);
@@ -3158,12 +3170,12 @@ static void test_handshake_abort(void)
         uint64_t rtc = g_cloud.last_rtc_gen;
         assert(!g_media.prepare_calls && snap_now().room.state == XIAOTAI_UI_SESSION_CONNECTING);
         if (i == 6) {
-            join_ack("room-local-1");
+            join_ack();
             view_post(XIAOTAI_UI_ROOM_TALK, snap_now().room.generation);
-            feed_wire(rtc, 0x2201, "{\"id\":2,\"error\":{\"code\":403}}");
+            feed_signal(rtc, XIAOTAI_CLOUD_SERVICE_RTC_MIC_RESULT, 2, XIAOTAI_ERR_INVALID_RESPONSE, NULL);
             assert(!snap_now().ptt);
         }
-        if (i == 0) feed_wire(rtc, 0x2200, "{\"id\":1,\"error\":{\"code\":403}}");
+        if (i == 0) feed_signal(rtc, XIAOTAI_CLOUD_SERVICE_RTC_JOIN_RESULT, 1, XIAOTAI_ERR_INVALID_RESPONSE, NULL);
         if (i == 1) view_post(XIAOTAI_UI_ROOM_LEAVE, snap_now().room.generation);
         if (i == 2) {
             xiaotai_cloud_service_rtc_event closed = {.generation = rtc, .state = XIAOTAI_CLOUD_SERVICE_RTC_CLOSED};
@@ -3204,7 +3216,7 @@ static void test_handshake_abort(void)
                 .kind = XIAOTAI_CLOUD_SERVICE_CALLEE_ANSWERED, .room_id = "out-room-1"};
             assert(!xiaotai_live_feed_call_signal(&sig));
             assert(!xiaotai_live_feed_call_signal(&sig));
-            feed_wire(g_cloud.last_rtc_gen, 0x2000, "{\"room_id\":\"wrong\"}");
+            feed_signal(g_cloud.last_rtc_gen, XIAOTAI_CLOUD_SERVICE_RTC_CALL_CONFIRMED, 0, XIAOTAI_OK, "wrong");
             assert(!g_cloud.rtc_sub_audio_calls);
             if (i == 2) {
                 const xiaotai_cloud_service_rtc_event closed = {.generation = g_cloud.last_rtc_gen,
@@ -3230,8 +3242,9 @@ static void test_device_answer(bool mqtt)
     g_cloud.auto_rtc_connect = false;
     view_post(XIAOTAI_UI_DIAL, snap_now().contacts_generation);
     uint64_t rtc = g_cloud.last_rtc_gen;
-    feed_wire(rtc + 1, 0x2000, "{\"room_id\":\"out-room-1\"}");
-    feed_wire(rtc, 0x2000, "{\"room_id\":\"wrong\"}");
+    feed_signal(rtc + 1, XIAOTAI_CLOUD_SERVICE_RTC_CALL_CONFIRMED, 0, XIAOTAI_OK, "out-room-1");
+    feed_signal(rtc, XIAOTAI_CLOUD_SERVICE_RTC_CALL_CONFIRMED, 0, XIAOTAI_ERR_INVALID_RESPONSE, "out-room-1");
+    feed_signal(rtc, XIAOTAI_CLOUD_SERVICE_RTC_CALL_CONFIRMED, 0, XIAOTAI_OK, "wrong");
     if (mqtt) {
         const xiaotai_cloud_service_call_signal answer = {.online_generation = 1,
             .kind = XIAOTAI_CLOUD_SERVICE_CALLEE_ANSWERED, .room_id = "out-room-1"};
@@ -3245,7 +3258,7 @@ static void test_device_answer(bool mqtt)
         view_connected(rtc);
         assert(!g_cloud.rtc_sub_audio_calls);
     }
-    feed_wire(rtc, 0x2000, "{\"room_id\":\"out-room-1\"}");
+    feed_signal(rtc, XIAOTAI_CLOUD_SERVICE_RTC_CALL_CONFIRMED, 0, XIAOTAI_OK, "out-room-1");
     assert(snap_now().call.state == XIAOTAI_UI_CALL_TALKING && g_cloud.rtc_sub_audio_calls == 1);
     view_post(XIAOTAI_UI_HANGUP, snap_now().call.generation);
 }
@@ -3298,7 +3311,7 @@ static void test_video_modes(void)
             assert(!g_media.prepare_calls);
             answer.online_generation = 1;
             assert(!xiaotai_live_feed_call_signal(&answer));
-            feed_wire(g_cloud.last_rtc_gen, 0x2000, "{\"room_id\":\"out-room-1\"}");
+            feed_signal(g_cloud.last_rtc_gen, XIAOTAI_CLOUD_SERVICE_RTC_CALL_CONFIRMED, 0, XIAOTAI_OK, "out-room-1");
             assert(g_cloud.last_sub_audio_stream == 10 && g_cloud.last_sub_audio_on);
         }
         assert(call_resources && !(call_resources & XIAOTAI_RESOURCE_CAMERA));
@@ -3309,7 +3322,7 @@ static void test_video_modes(void)
         } else {
             assert(snap_now().call.state == XIAOTAI_UI_CALL_TALKING && !snap_now().call.video);
             assert(g_cloud.rtc_sub_audio_calls == 1 && g_cloud.last_sub_audio_stream == 10);
-            if (cases[i].incoming) assert(g_cloud.last_cmd_word == 0x2000 && strstr(g_cloud.last_cmd_payload, "room_id"));
+            if (cases[i].incoming) assert(g_cloud.last_cmd_word == XIAOTAI_CLOUD_SERVICE_RTC_CONFIRM_CALL);
             assert(g_live_asm.pump_starts == 1 && g_live_asm.last_audio_stream == 10);
             assert(g_live_asm.last_video_stream == 0);
             view_post(XIAOTAI_UI_HANGUP, snap_now().call.generation);
@@ -3464,9 +3477,14 @@ static xiaotai_err_t wx_cancel(xiaotai_cloud_service_session *cs, uint64_t attem
     return XIAOTAI_OK;
 }
 
-static xiaotai_err_t wx_reject(xiaotai_cloud_service_session *cs, xiaotai_cloud_service_voip_ref ref, uint8_t reason)
+xiaotai_err_t __wrap_xiaotai_cloud_service_reject_invitation(
+    xiaotai_cloud_service_session *cs, const xiaotai_cloud_service_reject_request *request)
 {
-    assert(cs && ref.opaque[1] && reason);
+    assert(cs && request);
+    const xiaotai_cloud_service_voip_ref ref = request->invitation;
+    const xiaotai_cloud_service_voip_reason reason = request->reason;
+    assert(ref.opaque[1] && (reason == XIAOTAI_CLOUD_SERVICE_VOIP_DECLINED ||
+                             reason == XIAOTAI_CLOUD_SERVICE_VOIP_BUSY));
     /* READY has not been consumed. Only RTC_IDLE frees this backend. */
     if (g_cloud.simulate_business_slot && atomic_load(&g_cloud.slot_occupied)) return XIAOTAI_ERR_BUSY;
     if (ref.opaque[1] == 25) assert((void *)cs == &g_cloud);
@@ -3510,7 +3528,7 @@ static void install_extensions(void *ctx)
     ops.voip_call = wx_call;
     ops.voip_access = wx_access;
     ops.voip_cancel = wx_cancel;
-    ops.voip_reject = wx_reject;
+    ops.voip_reject = xiaotai_live_cloud_ops_production().voip_reject;
     ops.rtc_subscribe_video = video_sub;
     ops.room_member_read = read_member;
     ops.room_assignment = sync_room;
@@ -3597,11 +3615,11 @@ static void test_room_member_storage(void)
         xiaotai_live_set_cloud((xiaotai_cloud_service_session *)(uintptr_t)1, &ops);
         member_reply = MEMBERS_OLD;
         view_post(XIAOTAI_UI_ROOM_JOIN, 0);
-        join_ack("room-local-1");
+        join_ack();
         const uint64_t rtc = g_cloud.last_rtc_gen;
         xiaotai_ui_room_member_t m;
         for (member_reply = MEMBERS_OOM; member_reply <= MEMBERS_CHANGED; ++member_reply) {
-            feed_wire(rtc, 0x2200, "{\"method\":\"participant_joined\"}");
+            feed_signal(rtc, XIAOTAI_CLOUD_SERVICE_RTC_MEMBERS_CHANGED, 0, XIAOTAI_OK, NULL);
             assert(snap_now().room_members == 2U);
             assert(!xiaotai_ui_room_member(snap_now().revision, 0, &m) && !strcmp(m.name, "A") && m.speaking);
             assert(!xiaotai_mem_host_fail_pending());
@@ -3609,13 +3627,13 @@ static void test_room_member_storage(void)
         }
         if (!end) {
             member_reply = MEMBERS_EMPTY;
-            feed_wire(rtc, 0x2200, "{\"method\":\"participant_left\"}");
+            feed_signal(rtc, XIAOTAI_CLOUD_SERVICE_RTC_MEMBERS_CHANGED, 0, XIAOTAI_OK, NULL);
             assert(!snap_now().room_members);
             assert(xiaotai_ui_room_member(snap_now().revision, 0, &m) == XIAOTAI_ERR_NOT_FOUND);
             check_member_storage(0U);
         }
         member_reply = MEMBERS_NEW;
-        feed_wire(rtc, 0x2200, "{\"method\":\"participant_joined\"}");
+        feed_signal(rtc, XIAOTAI_CLOUD_SERVICE_RTC_MEMBERS_CHANGED, 0, XIAOTAI_OK, NULL);
         assert(snap_now().room_members == 3U);
         assert(!xiaotai_ui_room_member(snap_now().revision, 2, &m) && !strcmp(m.name, "new"));
         check_member_storage(3U);
@@ -3837,7 +3855,7 @@ static void test_revoked_confirmation(void)
     deny_call = false;
     view_post(20, snap_now().contacts_generation);
     wx_event(XIAOTAI_CLOUD_SERVICE_VOIP_ANSWERED, wx_attempt, 17);
-    feed_wire(g_cloud.last_rtc_gen, 0x2000, "{}");
+    feed_signal(g_cloud.last_rtc_gen, XIAOTAI_CLOUD_SERVICE_RTC_CALL_CONFIRMED, 0, XIAOTAI_OK, "");
     assert(snap_now().call.state == XIAOTAI_UI_CALL_TALKING);
     assert(!xiaotai_run(quiesce_call, NULL));
     settle();
@@ -3846,7 +3864,7 @@ static void test_revoked_confirmation(void)
     view_post(XIAOTAI_UI_ANSWER, snap_now().call.generation);
     assert(g_asm.pump_starts == 1 && snap_now().call.state == XIAOTAI_UI_CALL_CONNECTING);
     assert(g_media.prepare_calls == 1 && g_media.start_calls == 1);
-    feed_wire(g_cloud.last_rtc_gen, 0x2000, "{}");
+    feed_signal(g_cloud.last_rtc_gen, XIAOTAI_CLOUD_SERVICE_RTC_CALL_CONFIRMED, 0, XIAOTAI_OK, "");
     assert(g_asm.pump_starts == 2);
     closed_event(g_cloud.last_rtc_gen);
 }
@@ -3913,7 +3931,7 @@ static void test_offline_reject(void)
         assert(!xiaotai_live_set_online(true, 1));
         wx_event(XIAOTAI_CLOUD_SERVICE_VOIP_INCOMING, 0, 22);
         view_post(XIAOTAI_UI_ANSWER, snap_now().call.generation);
-        feed_wire(g_cloud.last_rtc_gen, 0x2000, "{}");
+        feed_signal(g_cloud.last_rtc_gen, XIAOTAI_CLOUD_SERVICE_RTC_CALL_CONFIRMED, 0, XIAOTAI_OK, "");
         assert(snap_now().call.state == XIAOTAI_UI_CALL_TALKING);
         wx_event(XIAOTAI_CLOUD_SERVICE_VOIP_INCOMING, 0, 23);
         assert(wx_reject_count == 2);
@@ -3956,9 +3974,9 @@ static void test_wechat_redial_during_cancel(void)
     const uint64_t first = wx_attempt;
     wx_reply(XIAOTAI_CLOUD_SERVICE_VOIP_ANSWERED, first, 17, true);
     assert(snap_now().call.video);
-    const xiaotai_cloud_service_rtc_command_event cmd = {
-        .generation = g_cloud.last_rtc_gen, .word = 0x2000, .size = 2, .data = "{}"};
-    assert(!xiaotai_live_feed_rtc_command(&cmd));
+    const xiaotai_cloud_service_rtc_signal signal = {
+        .generation = g_cloud.last_rtc_gen, .kind = XIAOTAI_CLOUD_SERVICE_RTC_CALL_CONFIRMED};
+    assert(!xiaotai_event_emit(XIAOTAI_EVENT_CLOUD_SERVICE_RTC_SIGNAL, NULL, &signal, sizeof signal));
     assert(xiaotai_signal_take(&g_cloud.sub_audio_entered, 1500));
     post_while_subscribing(XIAOTAI_UI_HANGUP, first);
     assert(snap_now().call.state == XIAOTAI_UI_CALL_IDLE && occupied_attempt == first);
@@ -4097,12 +4115,12 @@ static void test_extensions(void)
             wx_event(XIAOTAI_CLOUD_SERVICE_VOIP_ENDED, wx_attempt, 18);
             assert(g_cloud.rtc_connect_calls == 1 && !g_live_asm.pump_starts);
             assert(!g_media.prepare_calls && !g_media.start_calls && !g_cloud.rtc_sub_audio_calls);
-            feed_wire(g_cloud.last_rtc_gen, 0x2000, "{}");
+            feed_signal(g_cloud.last_rtc_gen, XIAOTAI_CLOUD_SERVICE_RTC_CALL_CONFIRMED, 0, XIAOTAI_OK, "");
         } else {
             xiaotai_cloud_service_call_signal answer = {.online_generation = 1,
                 .kind = XIAOTAI_CLOUD_SERVICE_CALLEE_ANSWERED, .room_id = "out-room-1"};
             assert(!xiaotai_live_feed_call_signal(&answer));
-            feed_wire(g_cloud.last_rtc_gen, 0x2000, "{\"room_id\":\"out-room-1\"}");
+            feed_signal(g_cloud.last_rtc_gen, XIAOTAI_CLOUD_SERVICE_RTC_CALL_CONFIRMED, 0, XIAOTAI_OK, "out-room-1");
         }
         assert(snap_now().call.state == XIAOTAI_UI_CALL_TALKING && g_live_asm.pump_starts == 1);
         if (wx) {
@@ -4124,7 +4142,7 @@ static void test_extensions(void)
     assert(snap_now().call.video);
     wx_event(XIAOTAI_CLOUD_SERVICE_VOIP_ANSWERED, wx_attempt, 17);
     assert(!snap_now().call.video && !g_media.prepare_calls);
-    feed_wire(g_cloud.last_rtc_gen, 0x2000, "{}");
+    feed_signal(g_cloud.last_rtc_gen, XIAOTAI_CLOUD_SERVICE_RTC_CALL_CONFIRMED, 0, XIAOTAI_OK, "");
     assert(snap_now().call.state == XIAOTAI_UI_CALL_TALKING && !g_media.prepared && !g_media.down && !sub_video);
     closed_event(g_cloud.last_rtc_gen);
     /* A failed stream-0 subscription must never reach camera preparation. */
@@ -4134,7 +4152,7 @@ static void test_extensions(void)
     view_post(XIAOTAI_UI_ANSWER, snap_now().call.generation);
     assert(snap_now().call.video && !g_media.prepare_calls && !g_media.start_calls);
     g_cloud.rtc_sub_audio_err = XIAOTAI_FAIL;
-    feed_wire(g_cloud.last_rtc_gen, 0x2000, "{}");
+    feed_signal(g_cloud.last_rtc_gen, XIAOTAI_CLOUD_SERVICE_RTC_CALL_CONFIRMED, 0, XIAOTAI_OK, "");
     assert(g_cloud.rtc_sub_audio_calls == 1 && !g_cloud.last_sub_audio_stream);
     assert(!g_media.prepare_calls && !g_media.start_calls && snap_now().call.state == XIAOTAI_UI_CALL_IDLE);
     boot_env(120, 600);
@@ -4158,7 +4176,7 @@ static void test_extensions(void)
     assert(wx_reject_count == 2);
     view_post(XIAOTAI_UI_ANSWER, snap_now().call.generation);
     assert(!g_asm.pump_starts);
-    feed_wire(g_cloud.last_rtc_gen, 0x2000, "{}");
+    feed_signal(g_cloud.last_rtc_gen, XIAOTAI_CLOUD_SERVICE_RTC_CALL_CONFIRMED, 0, XIAOTAI_OK, "");
     assert(snap_now().call.state == XIAOTAI_UI_CALL_TALKING);
     wx_event(XIAOTAI_CLOUD_SERVICE_VOIP_ENDED, 0, 17);
     assert(xiaotai_lease_idle());
@@ -4188,7 +4206,7 @@ static void test_extensions(void)
     settle();
     assert(!strcmp(snap_now().room_code, "111111"));
     view_post(XIAOTAI_UI_ROOM_JOIN, 0);
-    join_ack("room");
+    join_ack();
     xiaotai_ui_room_member_t m;
     assert(snap_now().room_members == 2 && !xiaotai_ui_room_member(snap_now().revision, 1, &m));
     assert(m.speaking && !strcmp(m.name, "B"));
@@ -4209,7 +4227,7 @@ static void test_extensions(void)
     for (unsigned active = 0; active < 2; ++active) {
         boot_env(500, 500);
         view_post(XIAOTAI_UI_ROOM_JOIN, 0);
-        if (active) join_ack("room-local-1");
+        if (active) join_ack();
         closed_event(g_cloud.last_rtc_gen);
         assert(snap_now().room.state == XIAOTAI_UI_SESSION_IDLE);
     }
@@ -4368,7 +4386,7 @@ static void test_device_terminals(void)
                 answer.kind = XIAOTAI_CLOUD_SERVICE_CALLEE_ANSWERED;
                 assert(!xiaotai_live_feed_call_signal(&answer));
                 if (state == XIAOTAI_UI_CALL_TALKING)
-                    feed_wire(g_cloud.last_rtc_gen, 0x2000, "{\"room_id\":\"out-room-1\"}");
+                    feed_signal(g_cloud.last_rtc_gen, XIAOTAI_CLOUD_SERVICE_RTC_CALL_CONFIRMED, 0, XIAOTAI_OK, "out-room-1");
             }
         } else {
             const uint64_t gen = ring_from(sig.room_id);
@@ -4733,7 +4751,7 @@ static void test_call_end_slow_reject(void)
 
     /* Intercom: push to talk. */
     view_post(XIAOTAI_UI_ROOM_JOIN, 0U);
-    join_ack("room-local-1");
+    join_ack();
     assert(snap_now().room.state == XIAOTAI_UI_SESSION_ACTIVE);
     turn_away_slowly("room-caller");
     g_cloud.rtc_cmd_calls = 0U;
@@ -5232,7 +5250,7 @@ static void test_drain_reset(enum view_pause point)
     } else {
         g_cloud.simulate_business_slot = true;
         view_post(XIAOTAI_UI_ROOM_JOIN, 0);
-        join_ack("room-local-1");
+        join_ack();
         assert(g_cloud.renewing && atomic_load(&g_cloud.slot_occupied));
         uint64_t gen = snap_now().room.generation;
         if (point == ROOM_PTT) {
@@ -5315,7 +5333,7 @@ static void test_room_busy_retry_without_reset(enum view_pause point)
     assert(xiaotai_signal_init(&view_resume) == XIAOTAI_OK);
     g_cloud.simulate_business_slot = true;
     view_post(XIAOTAI_UI_ROOM_JOIN, 0);
-    join_ack("room-local-1");
+    join_ack();
     assert(g_cloud.renewing && atomic_load(&g_cloud.slot_occupied));
     const uint64_t gen = snap_now().room.generation;
     if (point == ROOM_PTT) {
@@ -5347,7 +5365,7 @@ static void test_room_busy_retry_without_reset(enum view_pause point)
     /* Subsequent room join must succeed cleanly once drained. */
     pause_at = VIEW_NONE;
     view_post(XIAOTAI_UI_ROOM_JOIN, 0);
-    join_ack("room-local-1");
+    join_ack();
     assert(snap_now().room.state == XIAOTAI_UI_SESSION_ACTIVE && g_cloud.renewing);
     view_post(XIAOTAI_UI_ROOM_LEAVE, snap_now().room.generation);
     assert(snap_now().room.state == XIAOTAI_UI_SESSION_IDLE && !g_cloud.renewing);
@@ -5795,7 +5813,7 @@ static void test_view_downlink_intercom(void)
     assert(snap_now().call.state == XIAOTAI_UI_CALL_CONNECTING);
     assert(g_media.stop_calls >= 1U && g_asm.pump_stops >= 1U);
     assert(g_cloud.last_sub_audio_stream == 14U && !g_cloud.last_sub_audio_on);
-    feed_wire(g_cloud.last_rtc_gen, 0x2000, "{}");
+    feed_signal(g_cloud.last_rtc_gen, XIAOTAI_CLOUD_SERVICE_RTC_CALL_CONFIRMED, 0, XIAOTAI_OK, "");
     assert(xiaotai_live_wait_workers_idle(2000U) == XIAOTAI_OK);
     settle();
     assert(snap_now().call.state == XIAOTAI_UI_CALL_TALKING);
@@ -6021,7 +6039,7 @@ static void test_p1_3_real_entry_preemption(void)
     view_post(XIAOTAI_UI_ROOM_JOIN, 0);
     assert(snap_now().view.state == XIAOTAI_UI_SESSION_IDLE);
     assert(snap_now().room.state == XIAOTAI_UI_SESSION_CONNECTING);
-    join_ack("room-p1-3");
+    join_ack();
     assert(snap_now().room.state == XIAOTAI_UI_SESSION_ACTIVE);
     /* Lower-priority VIEW_OPEN must NOT preempt active room. */
     assert((snap_now().actions & (UINT64_C(1) << XIAOTAI_UI_VIEW_OPEN)) == 0U);
@@ -6347,7 +6365,7 @@ static void test_rel_a_closed_preempt_replay_busy(void)
     settle();
     assert(snap_now().view.state == XIAOTAI_UI_SESSION_IDLE);
     assert(snap_now().room.state == XIAOTAI_UI_SESSION_CONNECTING);
-    join_ack("room-rel-a");
+    join_ack();
     assert(snap_now().room.state == XIAOTAI_UI_SESSION_ACTIVE);
     view_post(XIAOTAI_UI_ROOM_LEAVE, snap_now().room.generation);
     assert(snap_now().room.state == XIAOTAI_UI_SESSION_IDLE && xiaotai_lease_idle());
@@ -6621,7 +6639,7 @@ static void ai313_setup(bool with_video_caps)
     ops.voip_call = ai313_wx_call;
     ops.voip_access = wx_access;
     ops.voip_cancel = ai313_wx_cancel;
-    ops.voip_reject = wx_reject;
+    ops.voip_reject = xiaotai_live_cloud_ops_production().voip_reject;
     ops.call_request = ai313_call_request;
     ops.room_join = ai313_room_join;
     ops.room_assignment = ai313_room_assignment;
@@ -6816,7 +6834,7 @@ static void test_issue_313_ai_voice_control(void)
     assert(strcmp(g_cloud.cmd_history[1], XIAOTAI_AI_WIRE_END_SESSION) == 0);
     /* Complete room handshake to ACTIVE! */
     const uint64_t room_rtc = g_cloud.last_rtc_gen;
-    join_ack("room-631578");
+    join_ack();
     assert(snap_now().room.state == XIAOTAI_UI_SESSION_ACTIVE);
 
     /* Security negative during ACTIVE ROOM: 0x2100 leave_room / exit_room MUST NOT leave room! */
@@ -7007,6 +7025,12 @@ static void test_issue_161_wechat_routes(void)
         .first_wechat = {.wx_app_id = "legacy-app", .wx_model_id = "legacy-model", .wx_user_openid = "legacy-user"},
     };
     ai313_setup(false);
+    xiaotai_cloud_service_contact_stats invalid = stats;
+    invalid.first_wechat.wx_app_id[0] = (char)0xff;
+    assert(!xiaotai_live_set_book(items, 2U, &invalid));
+    const uint64_t ai_rtc = ai313_start_active_ai();
+    ai161_say_call(ai_rtc, "call_wechat", "book-1");
+    assert(!g_ai313_wx_calls && strstr(g_cloud.last_cmd_payload, "route_unavailable"));
     assert(xiaotai_live_set_book(items, 2U, &stats) == XIAOTAI_OK);
     /* Routing rows must not keep another copy of the legacy credentials. */
     const unsigned char *rows = (const unsigned char *)&g_live.wechats;
@@ -7015,7 +7039,6 @@ static void test_issue_161_wechat_routes(void)
         assert(memcmp(rows + i, "legacy-", marker_len) != 0);
     }
     assert(sizeof g_live.wechats[0] < sizeof stats.first_wechat);
-    const uint64_t ai_rtc = ai313_start_active_ai();
     ai161_say_call(ai_rtc, "call_wechat", "book-2");
     assert(g_ai313_wx_calls == 0U && strstr(g_cloud.last_cmd_payload, "route_unavailable"));
     feed_ai_cmd(ai_rtc, XIAOTAI_AI_WIRE_COMMAND,
@@ -7414,7 +7437,7 @@ static void test_issue_313_p0_p1_regressions(void)
         ops.voip_call = ai313_wx_call;
         ops.voip_access = wx_access;
         ops.voip_cancel = ai313_wx_cancel;
-        ops.voip_reject = wx_reject;
+        ops.voip_reject = xiaotai_live_cloud_ops_production().voip_reject;
         ops.call_request = ai313_call_request;
         ops.room_join = ai313_room_join;
         ops.rtc_send_command = ai313_rtc_send_cmd;
@@ -7579,7 +7602,7 @@ static void test_issue_313_commit3_regressions(void)
     assert(g_ai313_wx_calls == 1U);
     assert(g_ai313_wx_cancels == 0U);
     assert(snap_now().call.state == XIAOTAI_UI_CALL_CONNECTING);
-    feed_wire(g_cloud.last_rtc_gen, 0x2000, "{}");
+    feed_signal(g_cloud.last_rtc_gen, XIAOTAI_CLOUD_SERVICE_RTC_CALL_CONFIRMED, 0, XIAOTAI_OK, "");
     settle();
     assert(snap_now().call.state == XIAOTAI_UI_CALL_TALKING && g_ai313_wx_cancels == 0U);
 
@@ -8192,16 +8215,10 @@ static xiaotai_err_t busy_command(xiaotai_cloud_service_session *s, uint64_t rtc
     return e ? e : fc_rtc_send_command(s, rtc, word, data, size);
 }
 
-static xiaotai_err_t busy_room_join(xiaotai_cloud_service_session *s, uint64_t rtc)
+static xiaotai_err_t busy_rtc_send(xiaotai_cloud_service_session *s, const xiaotai_cloud_service_rtc_request *q)
 {
     const xiaotai_err_t e = busy_at(BUSY_COMMAND);
-    return e ? e : fc_room_rtc_join(s, rtc);
-}
-
-static xiaotai_err_t busy_room_mic(xiaotai_cloud_service_session *s, uint64_t rtc, bool speaking)
-{
-    const xiaotai_err_t e = busy_at(BUSY_COMMAND);
-    return e ? e : fc_room_rtc_mic(s, rtc, speaking);
+    return e ? e : fc_rtc_send(s, q);
 }
 
 static xiaotai_err_t busy_member(xiaotai_cloud_service_session *s, uint64_t rtc, uint64_t revision,
@@ -8231,8 +8248,7 @@ static void busy_boot(void)
     ops.rtc_connect = busy_rtc_connect;
     ops.rtc_subscribe_audio = busy_subscribe;
     ops.rtc_send_command = busy_command;
-    ops.room_rtc_join = busy_room_join;
-    ops.room_rtc_mic = busy_room_mic;
+    ops.rtc_send = busy_rtc_send;
     ops.room_member_read = busy_member;
     xiaotai_live_set_cloud((xiaotai_cloud_service_session *)(uintptr_t)0x1, &ops);
     xiaotai_live_set_assembly(&hooks);
@@ -8323,7 +8339,7 @@ static void busy_open_room(void)
         xiaotai_delay_ms(10U);
         settle();
     }
-    join_ack("busy-room");
+    join_ack();
 }
 
 /* Sends the talk command and reports whether the platform heard it. */
@@ -8336,9 +8352,10 @@ static bool busy_talk_heard(void)
 }
 
 /* The platform says BUSY only after the test lets it. */
-static xiaotai_err_t busy_late_mic(xiaotai_cloud_service_session *s, uint64_t rtc, bool speaking)
+static xiaotai_err_t busy_late_mic(xiaotai_cloud_service_session *s, const xiaotai_cloud_service_rtc_request *q)
 {
-    if (atomic_load(&busy_step) != BUSY_COMMAND) return fc_room_rtc_mic(s, rtc, speaking);
+    if (q->action != XIAOTAI_CLOUD_SERVICE_RTC_SET_MIC || atomic_load(&busy_step) != BUSY_COMMAND)
+        return fc_rtc_send(s, q);
     xiaotai_signal_give(&view_entered);
     assert(xiaotai_signal_take(&view_resume, 5000U));
     return XIAOTAI_ERR_BUSY;
@@ -8514,7 +8531,7 @@ static void test_busy_talk_key_in_next_room(void)
     /* The room drops first, and the platform says BUSY only after that. */
     busy_boot();
     live_lock_acquire();
-    g_live.cloud_ops.room_rtc_mic = busy_late_mic;
+    g_live.cloud_ops.rtc_send = busy_late_mic;
     live_lock_release();
     assert(xiaotai_signal_init(&view_entered) == XIAOTAI_OK && xiaotai_signal_init(&view_resume) == XIAOTAI_OK);
     busy_open_room();
@@ -8547,13 +8564,13 @@ static void test_busy_members_are_read_again(void)
         live_view_set_room_members_locked(0U);
         live_lock_release();
         busy_arm(BUSY_MEMBERS, 2U, XIAOTAI_OK);
-        feed_wire(rtc, 0x2200, "{\"method\":\"participant_joined\"}");
+        feed_signal(rtc, XIAOTAI_CLOUD_SERVICE_RTC_MEMBERS_CHANGED, 0, XIAOTAI_OK, NULL);
         assert(atomic_load(&busy_hits) == 1U && snap_now().room_members == 0U);
         for (unsigned i = 0U; i < 200U && snap_now().room_members != 2U; ++i) xiaotai_delay_ms(5U);
         assert(snap_now().room_members == 2U && atomic_load(&busy_hits) == 2U);
     }
     busy_arm(BUSY_MEMBERS, BUSY_FOREVER, XIAOTAI_OK);
-    feed_wire(rtc, 0x2200, "{\"method\":\"participant_joined\"}");
+    feed_signal(rtc, XIAOTAI_CLOUD_SERVICE_RTC_MEMBERS_CHANGED, 0, XIAOTAI_OK, NULL);
     busy_wait_hits(2U);
     busy_end_by_user(BUSY_ROOM);
     assert(busy_wait(BUSY_ROOM, false, 1000U));
@@ -8583,7 +8600,7 @@ static void test_b2_2_memo1_wx_early_answer_business_busy(void)
     assert(g_ai313_wx_calls == 1U);
     assert(g_ai313_wx_cancels == 0U);
     assert(snap_now().call.state == XIAOTAI_UI_CALL_CONNECTING);
-    feed_wire(g_cloud.last_rtc_gen, 0x2000, "{}");
+    feed_signal(g_cloud.last_rtc_gen, XIAOTAI_CLOUD_SERVICE_RTC_CALL_CONFIRMED, 0, XIAOTAI_OK, "");
     settle();
     assert(snap_now().call.state == XIAOTAI_UI_CALL_TALKING && g_ai313_wx_cancels == 0U);
     view_post(XIAOTAI_UI_HANGUP, snap_now().call.generation);
@@ -9752,7 +9769,7 @@ static void test_v3_contract_actions_and_subviews(void)
     ops.voip_call_by_ref = v3_voip_call_by_ref;
     ops.voip_access = wx_access;
     ops.voip_cancel = wx_cancel;
-    ops.voip_reject = wx_reject;
+    ops.voip_reject = xiaotai_live_cloud_ops_production().voip_reject;
     ops.rtc_subscribe_video = video_sub;
     ops.room_create = v3_room_create;
     ops.room_join = v3_room_join;
@@ -9807,7 +9824,7 @@ static void test_v3_contract_actions_and_subviews(void)
 
     /* Complete WeChat call to TALKING and verify CALL_MIC_TOGGLE / CALL_CAMERA_TOGGLE / CALL_VIDEO_ROTATE. */
     wx_reply(XIAOTAI_CLOUD_SERVICE_VOIP_ANSWERED, wx_attempt, 41U, true);
-    feed_wire(g_cloud.last_rtc_gen, 0x2000, "{}");
+    feed_signal(g_cloud.last_rtc_gen, XIAOTAI_CLOUD_SERVICE_RTC_CALL_CONFIRMED, 0, XIAOTAI_OK, "");
     snap = snap_now();
     assert(snap.call.state == XIAOTAI_UI_CALL_TALKING && snap.call_mic_muted == 0U && snap.call_camera_off == 0U);
     const uint64_t call_gen = snap.call.generation;
@@ -9845,14 +9862,7 @@ static void test_v3_contract_actions_and_subviews(void)
     assert(s_v3_room_create_calls == 1U && s_v3_last_room_create_pw[0] == '\0');
     assert(snap.room.state == XIAOTAI_UI_SESSION_CONNECTING && snap.room_created_locally == 1U &&
            snap.room_has_password == 0U && !strcmp(snap.room_code, "778899"));
-    {
-        char ack[256];
-        snprintf(ack, sizeof ack, "{\"id\":1,\"result\":{\"session_id\":\"s1\",\"room_id\":\"%s\","
-                 "\"input_audio\":{\"codec\":\"g711a\",\"sample_rate\":8000,\"channels\":1},"
-                 "\"output_audio\":{\"codec\":\"g711a\",\"sample_rate\":8000,\"channels\":1}}}",
-                 g_cloud.assigned_room.id);
-        feed_wire(g_cloud.last_rtc_gen, 0x2200, ack);
-    }
+    join_ack();
     snap = snap_now();
     assert(snap.room.state == XIAOTAI_UI_SESSION_ACTIVE);
     xiaotai_ui_room_password_t pw = {0};
@@ -9870,14 +9880,7 @@ static void test_v3_contract_actions_and_subviews(void)
     assert(s_v3_room_create_calls == 2U && strlen(s_v3_last_room_create_pw) == 4U);
     assert(snap.room.state == XIAOTAI_UI_SESSION_CONNECTING && snap.room_created_locally == 1U &&
            snap.room_has_password == 1U);
-    {
-        char ack[256];
-        snprintf(ack, sizeof ack, "{\"id\":1,\"result\":{\"session_id\":\"s2\",\"room_id\":\"%s\","
-                 "\"input_audio\":{\"codec\":\"g711a\",\"sample_rate\":8000,\"channels\":1},"
-                 "\"output_audio\":{\"codec\":\"g711a\",\"sample_rate\":8000,\"channels\":1}}}",
-                 g_cloud.assigned_room.id);
-        feed_wire(g_cloud.last_rtc_gen, 0x2200, ack);
-    }
+    join_ack();
     snap = snap_now();
     assert(snap.room.state == XIAOTAI_UI_SESSION_ACTIVE);
     assert(xiaotai_ui_room_password_local(snap.room.generation, &pw) == XIAOTAI_OK &&
@@ -10144,12 +10147,12 @@ static void test_listen_restarts_once_after_answered_call(void)
     puts("  [pass] listen_restarts_once_after_answered_call");
 }
 
-static void test_wechat_video_0x1105_and_voip_profile(void)
+static void test_wechat_video_pull_and_voip_profile(void)
 {
     const xiaotai_live_pump_t pump = {.start = asm_pump_start_cb, .stop = asm_pump_stop_cb};
 
     /* 1. WeChat duplex video (H.264 up + MJPEG down): subscribes video stream 1,
-     * sends (1 << 16) | 0x1105 with 1B {1}, prepares XIAOTAI_H264_VOIP, binds video stream 1. */
+     * requests video, prepares XIAOTAI_H264_VOIP, binds video stream 1. */
     memset(&g_live_asm, 0, sizeof g_live_asm);
     boot_with_pump(600, 600, &pump);
     test_caps = (xiaotai_media_video_capabilities_t){
@@ -10163,55 +10166,31 @@ static void test_wechat_video_0x1105_and_voip_profile(void)
     view_post(XIAOTAI_UI_WECHAT_VIDEO_DIAL, snap_now().contacts_generation);
     assert(wx_dir == XIAOTAI_CLOUD_SERVICE_VOIP_SENDRECV);
     wx_reply(XIAOTAI_CLOUD_SERVICE_VOIP_ANSWERED, wx_attempt, 51U, true);
-    feed_wire(g_cloud.last_rtc_gen, 0x2000, "{}");
+    feed_signal(g_cloud.last_rtc_gen, XIAOTAI_CLOUD_SERVICE_RTC_CALL_CONFIRMED, 0, XIAOTAI_OK, "");
     assert(snap_now().call.state == XIAOTAI_UI_CALL_TALKING);
     assert(sub_video == 1U);
     assert(g_cloud.rtc_cmd_calls == 1U);
-    assert(g_cloud.last_cmd_word == ((1U << 16) | 0x1105U));
-    assert(g_cloud.last_cmd_size == 1U && (uint8_t)g_cloud.last_cmd_payload[0] == 1U);
+    assert(g_cloud.last_cmd_word == XIAOTAI_CLOUD_SERVICE_RTC_PULL_VIDEO);
     assert(g_media.prepared == XIAOTAI_VIDEO_H264 && g_media.down == XIAOTAI_VIDEO_MJPEG);
     assert(g_media.last_profile == XIAOTAI_H264_VOIP);
     assert(g_live_asm.last_audio_stream == 0U && g_live_asm.last_video_stream == 1U);
     view_post(XIAOTAI_UI_HANGUP, snap_now().call.generation);
     closed_event(g_cloud.last_rtc_gen);
 
-    /* 2. Consecutive WeChat duplex video call (no reset) increments seq monotonically -> 2. */
+    /* 2. Consecutive WeChat duplex video call (no reset) also requests video. */
     sub_video = 0U;
     g_cloud.rtc_cmd_calls = 0U;
     g_cloud.last_cmd_word = 0U;
     view_post(XIAOTAI_UI_WECHAT_VIDEO_DIAL, snap_now().contacts_generation);
     wx_reply(XIAOTAI_CLOUD_SERVICE_VOIP_ANSWERED, wx_attempt, 52U, true);
-    feed_wire(g_cloud.last_rtc_gen, 0x2000, "{}");
+    feed_signal(g_cloud.last_rtc_gen, XIAOTAI_CLOUD_SERVICE_RTC_CALL_CONFIRMED, 0, XIAOTAI_OK, "");
     assert(snap_now().call.state == XIAOTAI_UI_CALL_TALKING);
-    assert(g_cloud.rtc_cmd_calls == 1U && g_cloud.last_cmd_word == ((2U << 16) | 0x1105U));
-    assert(g_cloud.last_cmd_size == 1U && (uint8_t)g_cloud.last_cmd_payload[0] == 1U);
-    view_post(XIAOTAI_UI_HANGUP, snap_now().call.generation);
-    closed_event(g_cloud.last_rtc_gen);
-
-    /* 3. 16-bit sequence wrap-around skips 0: 0xFFFF -> 0x0001 (never 0x00001105). */
-    live_lock_acquire();
-    g_live.call.voip_video_pull_seq = 0xFFFEU;
-    live_lock_release();
-    g_cloud.rtc_cmd_calls = 0U;
-    view_post(XIAOTAI_UI_WECHAT_VIDEO_DIAL, snap_now().contacts_generation);
-    wx_reply(XIAOTAI_CLOUD_SERVICE_VOIP_ANSWERED, wx_attempt, 53U, true);
-    feed_wire(g_cloud.last_rtc_gen, 0x2000, "{}");
-    assert(snap_now().call.state == XIAOTAI_UI_CALL_TALKING);
-    assert(g_cloud.last_cmd_word == ((0xFFFFU << 16) | 0x1105U));
-    view_post(XIAOTAI_UI_HANGUP, snap_now().call.generation);
-    closed_event(g_cloud.last_rtc_gen);
-
-    g_cloud.rtc_cmd_calls = 0U;
-    view_post(XIAOTAI_UI_WECHAT_VIDEO_DIAL, snap_now().contacts_generation);
-    wx_reply(XIAOTAI_CLOUD_SERVICE_VOIP_ANSWERED, wx_attempt, 54U, true);
-    feed_wire(g_cloud.last_rtc_gen, 0x2000, "{}");
-    assert(snap_now().call.state == XIAOTAI_UI_CALL_TALKING);
-    assert(g_cloud.last_cmd_word == ((1U << 16) | 0x1105U));
+    assert(g_cloud.rtc_cmd_calls == 1U && g_cloud.last_cmd_word == XIAOTAI_CLOUD_SERVICE_RTC_PULL_VIDEO);
     view_post(XIAOTAI_UI_HANGUP, snap_now().call.generation);
     closed_event(g_cloud.last_rtc_gen);
 
     /* 4. Uplink H.264 WITHOUT downlink decode capability (SENDONLY):
-     * dials VOIP_SENDONLY, prepares XIAOTAI_H264_VOIP, and NEVER sends 0x1105. */
+     * dials VOIP_SENDONLY, prepares XIAOTAI_H264_VOIP, and NEVER sends PULL_VIDEO. */
     memset(&g_live_asm, 0, sizeof g_live_asm);
     boot_with_pump(600, 600, &pump);
     test_caps = (xiaotai_media_video_capabilities_t){
@@ -10225,7 +10204,7 @@ static void test_wechat_video_0x1105_and_voip_profile(void)
     view_post(XIAOTAI_UI_WECHAT_VIDEO_DIAL, snap_now().contacts_generation);
     assert(wx_dir == XIAOTAI_CLOUD_SERVICE_VOIP_SENDONLY);
     wx_reply(XIAOTAI_CLOUD_SERVICE_VOIP_ANSWERED, wx_attempt, 55U, true);
-    feed_wire(g_cloud.last_rtc_gen, 0x2000, "{}");
+    feed_signal(g_cloud.last_rtc_gen, XIAOTAI_CLOUD_SERVICE_RTC_CALL_CONFIRMED, 0, XIAOTAI_OK, "");
     assert(snap_now().call.state == XIAOTAI_UI_CALL_TALKING);
     assert(sub_video == 0U && g_cloud.rtc_cmd_calls == 0U);
     assert(g_media.prepared == XIAOTAI_VIDEO_H264 && g_media.down == 0U);
@@ -10233,7 +10212,7 @@ static void test_wechat_video_0x1105_and_voip_profile(void)
     assert(g_live_asm.last_audio_stream == 0U && g_live_asm.last_video_stream == 1U);
     closed_event(g_cloud.last_rtc_gen);
 
-    /* 5. WeChat voice call: NEVER sends 0x1105, uses XIAOTAI_H264_LIVE (0), video stream 0. */
+    /* 5. WeChat voice call: NEVER sends PULL_VIDEO, uses XIAOTAI_H264_LIVE (0), video stream 0. */
     memset(&g_live_asm, 0, sizeof g_live_asm);
     boot_with_pump(600, 600, &pump);
     test_caps = (xiaotai_media_video_capabilities_t){
@@ -10247,7 +10226,7 @@ static void test_wechat_video_0x1105_and_voip_profile(void)
     view_post(XIAOTAI_UI_WECHAT_AUDIO_DIAL, snap_now().contacts_generation);
     assert(wx_dir == XIAOTAI_CLOUD_SERVICE_VOIP_AUDIO);
     wx_reply(XIAOTAI_CLOUD_SERVICE_VOIP_ANSWERED, wx_attempt, 56U, false);
-    feed_wire(g_cloud.last_rtc_gen, 0x2000, "{}");
+    feed_signal(g_cloud.last_rtc_gen, XIAOTAI_CLOUD_SERVICE_RTC_CALL_CONFIRMED, 0, XIAOTAI_OK, "");
     assert(snap_now().call.state == XIAOTAI_UI_CALL_TALKING);
     assert(sub_video == 0U && g_cloud.rtc_cmd_calls == 0U && g_media.last_profile == XIAOTAI_H264_LIVE);
     assert(g_live_asm.last_video_stream == 0U);
@@ -10261,26 +10240,26 @@ static void test_wechat_video_0x1105_and_voip_profile(void)
     const xiaotai_cloud_service_call_signal ans = {
         .online_generation = 1U, .kind = XIAOTAI_CLOUD_SERVICE_CALLEE_ANSWERED, .room_id = "out-room-1"};
     assert(xiaotai_live_feed_call_signal(&ans) == XIAOTAI_OK);
-    feed_wire(g_cloud.last_rtc_gen, 0x2000, "{\"room_id\":\"out-room-1\"}");
+    feed_signal(g_cloud.last_rtc_gen, XIAOTAI_CLOUD_SERVICE_RTC_CALL_CONFIRMED, 0, XIAOTAI_OK, "out-room-1");
     assert(snap_now().call.state == XIAOTAI_UI_CALL_TALKING);
     assert(sub_video == 0U && g_cloud.rtc_cmd_calls == 0U);
     assert(g_media.last_profile == XIAOTAI_H264_LIVE);
     closed_event(g_cloud.last_rtc_gen);
 
-    /* 7. rtc_subscribe_video failure on WeChat duplex video: MUST NOT send 0x1105. */
+    /* 7. rtc_subscribe_video failure on WeChat duplex video: MUST NOT send PULL_VIDEO. */
     memset(&g_live_asm, 0, sizeof g_live_asm);
     boot_with_pump(600, 600, &pump);
     install_extensions(&g_cloud);
     g_cloud.rtc_sub_video_err = XIAOTAI_FAIL;
     view_post(XIAOTAI_UI_WECHAT_VIDEO_DIAL, snap_now().contacts_generation);
     wx_reply(XIAOTAI_CLOUD_SERVICE_VOIP_ANSWERED, wx_attempt, 57U, true);
-    feed_wire(g_cloud.last_rtc_gen, 0x2000, "{}");
+    feed_signal(g_cloud.last_rtc_gen, XIAOTAI_CLOUD_SERVICE_RTC_CALL_CONFIRMED, 0, XIAOTAI_OK, "");
     assert(snap_now().call.state == XIAOTAI_UI_CALL_IDLE);
     assert(sub_video == 1U && g_cloud.rtc_cmd_calls == 0U && g_media.prepare_calls == 0U);
     closed_event(g_cloud.last_rtc_gen);
 
     /* 8. Incoming WeChat recv-only video (up_mask=0, down_mask=MJPEG):
-     * binds live_pump video_stream=1 (video || down), sends 0x1105, profile stays XIAOTAI_H264_LIVE. */
+     * binds live_pump video_stream=1 (video || down), sends PULL_VIDEO, profile stays XIAOTAI_H264_LIVE. */
     memset(&g_live_asm, 0, sizeof g_live_asm);
     boot_with_pump(600, 600, &pump);
     test_caps = (xiaotai_media_video_capabilities_t){
@@ -10293,11 +10272,11 @@ static void test_wechat_video_0x1105_and_voip_profile(void)
     install_extensions(&g_cloud);
     wx_reply(XIAOTAI_CLOUD_SERVICE_VOIP_INCOMING, 0U, 58U, true);
     view_post(XIAOTAI_UI_ANSWER, snap_now().call.generation);
-    feed_wire(g_cloud.last_rtc_gen, 0x2000, "{}");
+    feed_signal(g_cloud.last_rtc_gen, XIAOTAI_CLOUD_SERVICE_RTC_CALL_CONFIRMED, 0, XIAOTAI_OK, "");
     assert(snap_now().call.state == XIAOTAI_UI_CALL_TALKING);
     assert(snap_now().call.video == 0U && snap_now().call_video_dir == XIAOTAI_UI_CALL_VIDEO_RECVONLY);
     assert(sub_video == 1U && g_cloud.rtc_cmd_calls == 1U);
-    assert(g_cloud.last_cmd_word == ((1U << 16) | 0x1105U));
+    assert(g_cloud.last_cmd_word == XIAOTAI_CLOUD_SERVICE_RTC_PULL_VIDEO);
     assert(g_media.prepared == XIAOTAI_VIDEO_OFF && g_media.down == XIAOTAI_VIDEO_MJPEG);
     assert(g_media.last_profile == XIAOTAI_H264_LIVE);
     assert(g_live_asm.last_audio_stream == 0U && g_live_asm.last_video_stream == 1U);
@@ -10305,7 +10284,7 @@ static void test_wechat_video_0x1105_and_voip_profile(void)
 
     /* 9. Headless board WITH hardware decoder (screen_width=0 or screen_height=0):
      * live_video_pair() MUST gate down_mask consistently with live_profile_scenes(),
-     * preventing profile="none" vs call sending 0x1105 split-brain across all call paths. */
+     * preventing profile="none" vs call sending PULL_VIDEO split-brain across all call paths. */
     for (unsigned mode = 0U; mode < 2U; ++mode) {
         const xiaotai_media_video_capabilities_t headless_caps = {
             .up_mask = 1U << XIAOTAI_VIDEO_H264,
@@ -10319,7 +10298,7 @@ static void test_wechat_video_0x1105_and_voip_profile(void)
         assert(pf.voip.up_video == XIAOTAI_CLOUD_SERVICE_CODEC_H264);
         assert(pf.voip.down_video == XIAOTAI_CLOUD_SERVICE_CODEC_NONE);
 
-        /* 9a. Outgoing WeChat video call on headless+decoder board -> SENDONLY, no 0x1105. */
+        /* 9a. Outgoing WeChat video call on headless+decoder board -> SENDONLY, no PULL_VIDEO. */
         memset(&g_live_asm, 0, sizeof g_live_asm);
         boot_with_pump(600, 600, &pump);
         test_caps = headless_caps;
@@ -10327,21 +10306,21 @@ static void test_wechat_video_0x1105_and_voip_profile(void)
         view_post(XIAOTAI_UI_WECHAT_VIDEO_DIAL, snap_now().contacts_generation);
         assert(wx_dir == XIAOTAI_CLOUD_SERVICE_VOIP_SENDONLY);
         wx_reply(XIAOTAI_CLOUD_SERVICE_VOIP_ANSWERED, wx_attempt, 60U + mode, true);
-        feed_wire(g_cloud.last_rtc_gen, 0x2000, "{}");
+        feed_signal(g_cloud.last_rtc_gen, XIAOTAI_CLOUD_SERVICE_RTC_CALL_CONFIRMED, 0, XIAOTAI_OK, "");
         assert(snap_now().call.state == XIAOTAI_UI_CALL_TALKING);
         assert(snap_now().call_video_dir == XIAOTAI_UI_CALL_VIDEO_SENDONLY);
         assert(sub_video == 0U && g_cloud.rtc_cmd_calls == 0U);
         assert(g_media.prepared == XIAOTAI_VIDEO_H264 && g_media.down == 0U);
         closed_event(g_cloud.last_rtc_gen);
 
-        /* 9b. Incoming WeChat video call on headless+decoder board -> down=0, no 0x1105. */
+        /* 9b. Incoming WeChat video call on headless+decoder board -> down=0, no PULL_VIDEO. */
         memset(&g_live_asm, 0, sizeof g_live_asm);
         boot_with_pump(600, 600, &pump);
         test_caps = headless_caps;
         install_extensions(&g_cloud);
         wx_reply(XIAOTAI_CLOUD_SERVICE_VOIP_INCOMING, 0U, 62U + mode, true);
         view_post(XIAOTAI_UI_ANSWER, snap_now().call.generation);
-        feed_wire(g_cloud.last_rtc_gen, 0x2000, "{}");
+        feed_signal(g_cloud.last_rtc_gen, XIAOTAI_CLOUD_SERVICE_RTC_CALL_CONFIRMED, 0, XIAOTAI_OK, "");
         assert(snap_now().call.state == XIAOTAI_UI_CALL_TALKING);
         assert(snap_now().call_video_dir == XIAOTAI_UI_CALL_VIDEO_SENDONLY);
         assert(sub_video == 0U && g_cloud.rtc_cmd_calls == 0U);
@@ -10357,7 +10336,7 @@ static void test_wechat_video_0x1105_and_voip_profile(void)
         const xiaotai_cloud_service_call_signal ans2 = {
             .online_generation = 1U, .kind = XIAOTAI_CLOUD_SERVICE_CALLEE_ANSWERED, .room_id = "out-room-1"};
         assert(xiaotai_live_feed_call_signal(&ans2) == XIAOTAI_OK);
-        feed_wire(g_cloud.last_rtc_gen, 0x2000, "{\"room_id\":\"out-room-1\"}");
+        feed_signal(g_cloud.last_rtc_gen, XIAOTAI_CLOUD_SERVICE_RTC_CALL_CONFIRMED, 0, XIAOTAI_OK, "out-room-1");
         assert(snap_now().call.state == XIAOTAI_UI_CALL_TALKING);
         assert(snap_now().call_video_dir == XIAOTAI_UI_CALL_VIDEO_NONE);
         assert(sub_video == 0U && g_cloud.rtc_cmd_calls == 0U && g_media.down == 0U);
@@ -10411,7 +10390,7 @@ static void test_device_call_audio_only(void)
     const xiaotai_cloud_service_call_signal ans = {
         .online_generation = 1U, .kind = XIAOTAI_CLOUD_SERVICE_CALLEE_ANSWERED, .room_id = "out-room-1"};
     assert(xiaotai_live_feed_call_signal(&ans) == XIAOTAI_OK);
-    feed_wire(g_cloud.last_rtc_gen, 0x2000, "{\"room_id\":\"out-room-1\"}");
+    feed_signal(g_cloud.last_rtc_gen, XIAOTAI_CLOUD_SERVICE_RTC_CALL_CONFIRMED, 0, XIAOTAI_OK, "out-room-1");
     assert(snap_now().call.state == XIAOTAI_UI_CALL_TALKING);
     assert(snap_now().call_video_dir == XIAOTAI_UI_CALL_VIDEO_NONE);
     assert(g_media.prepared == XIAOTAI_VIDEO_OFF && g_media.down == XIAOTAI_VIDEO_OFF);
@@ -10428,7 +10407,7 @@ static void test_device_call_audio_only(void)
     install_extensions(&g_cloud);
     view_post(XIAOTAI_UI_DEVICE_VIDEO_SENDONLY, snap_now().contacts_generation);
     assert(xiaotai_live_feed_call_signal(&ans) == XIAOTAI_OK);
-    feed_wire(g_cloud.last_rtc_gen, 0x2000, "{\"room_id\":\"out-room-1\"}");
+    feed_signal(g_cloud.last_rtc_gen, XIAOTAI_CLOUD_SERVICE_RTC_CALL_CONFIRMED, 0, XIAOTAI_OK, "out-room-1");
     assert(snap_now().call.state == XIAOTAI_UI_CALL_TALKING);
     assert(snap_now().call_video_dir == XIAOTAI_UI_CALL_VIDEO_NONE);
     assert(g_media.prepared == XIAOTAI_VIDEO_OFF && g_media.down == XIAOTAI_VIDEO_OFF);
@@ -10452,13 +10431,13 @@ static void test_device_call_audio_only(void)
     settle();
     assert(snap_now().call.state == XIAOTAI_UI_CALL_RINGING);
     view_post(XIAOTAI_UI_ANSWER, snap_now().call.generation);
-    feed_wire(g_cloud.last_rtc_gen, 0x2000, "{\"room_id\":\"in-room-mjpeg\"}");
+    feed_signal(g_cloud.last_rtc_gen, XIAOTAI_CLOUD_SERVICE_RTC_CALL_CONFIRMED, 0, XIAOTAI_OK, "in-room-mjpeg");
     assert(snap_now().call.state == XIAOTAI_UI_CALL_TALKING);
     assert(snap_now().call_video_dir == XIAOTAI_UI_CALL_VIDEO_NONE);
     assert(g_media.prepared == XIAOTAI_VIDEO_OFF && g_media.down == XIAOTAI_VIDEO_OFF);
     assert(g_media.last_profile == XIAOTAI_H264_LIVE);
     assert(sub_video == 0U);
-    assert(g_cloud.rtc_cmd_calls == 1U && g_cloud.last_cmd_word == 0x2000U);
+    assert(g_cloud.rtc_cmd_calls == 1U && g_cloud.last_cmd_word == XIAOTAI_CLOUD_SERVICE_RTC_CONFIRM_CALL);
     assert(g_live_asm.last_audio_stream == 10U && !g_live_asm.last_video_stream);
     closed_event(g_cloud.last_rtc_gen);
 
@@ -10482,15 +10461,15 @@ static void test_device_call_audio_only(void)
     const xiaotai_cloud_service_call_signal ai_ans = {
         .online_generation = 1U, .kind = XIAOTAI_CLOUD_SERVICE_CALLEE_ANSWERED, .room_id = "out-room-1"};
     assert(xiaotai_live_feed_call_signal(&ai_ans) == XIAOTAI_OK);
-    feed_wire(g_cloud.last_rtc_gen, 0x2000, "{\"room_id\":\"out-room-1\"}");
+    feed_signal(g_cloud.last_rtc_gen, XIAOTAI_CLOUD_SERVICE_RTC_CALL_CONFIRMED, 0, XIAOTAI_OK, "out-room-1");
     assert(snap_now().call.state == XIAOTAI_UI_CALL_TALKING);
     assert(g_media.prepared == XIAOTAI_VIDEO_OFF && g_media.down == XIAOTAI_VIDEO_OFF);
     assert(g_media.last_profile == XIAOTAI_H264_LIVE);
     assert(sub_video == 0U);
-    assert(g_cloud.rtc_cmd_calls == cmds_before_call); /* 0x1105 never sent for device call */
+    assert(g_cloud.rtc_cmd_calls == cmds_before_call); /* PULL_VIDEO never sent for device call */
     closed_event(g_cloud.last_rtc_gen);
 
-    /* 6. Regression: WeChat video call on the exact same full_caps keeps (H264, MJPEG) + stream 1 + VOIP + 0x1105. */
+    /* 6. Regression: WeChat video call on the exact same full_caps keeps (H264, MJPEG) + stream 1 + VOIP + PULL_VIDEO. */
     memset(&g_live_asm, 0, sizeof g_live_asm);
     boot_with_pump(600, 600, &pump);
     test_caps = full_caps;
@@ -10498,11 +10477,11 @@ static void test_device_call_audio_only(void)
     view_post(XIAOTAI_UI_WECHAT_VIDEO_DIAL, snap_now().contacts_generation);
     assert(wx_dir == XIAOTAI_CLOUD_SERVICE_VOIP_SENDRECV);
     wx_reply(XIAOTAI_CLOUD_SERVICE_VOIP_ANSWERED, wx_attempt, 71U, true);
-    feed_wire(g_cloud.last_rtc_gen, 0x2000, "{}");
+    feed_signal(g_cloud.last_rtc_gen, XIAOTAI_CLOUD_SERVICE_RTC_CALL_CONFIRMED, 0, XIAOTAI_OK, "");
     assert(snap_now().call.state == XIAOTAI_UI_CALL_TALKING);
     assert(g_media.prepared == XIAOTAI_VIDEO_H264 && g_media.down == XIAOTAI_VIDEO_MJPEG);
     assert(g_media.last_profile == XIAOTAI_H264_VOIP);
-    assert(sub_video == 1U && g_cloud.rtc_cmd_calls == 1U && g_cloud.last_cmd_word == ((1U << 16) | 0x1105U));
+    assert(sub_video == 1U && g_cloud.rtc_cmd_calls == 1U && g_cloud.last_cmd_word == XIAOTAI_CLOUD_SERVICE_RTC_PULL_VIDEO);
     closed_event(g_cloud.last_rtc_gen);
 
     memset(&g_live_asm, 0, sizeof g_live_asm);
@@ -10511,11 +10490,11 @@ static void test_device_call_audio_only(void)
     install_extensions(&g_cloud);
     wx_reply(XIAOTAI_CLOUD_SERVICE_VOIP_INCOMING, 0U, 72U, true);
     view_post(XIAOTAI_UI_ANSWER, snap_now().call.generation);
-    feed_wire(g_cloud.last_rtc_gen, 0x2000, "{}");
+    feed_signal(g_cloud.last_rtc_gen, XIAOTAI_CLOUD_SERVICE_RTC_CALL_CONFIRMED, 0, XIAOTAI_OK, "");
     assert(snap_now().call.state == XIAOTAI_UI_CALL_TALKING);
     assert(g_media.prepared == XIAOTAI_VIDEO_H264 && g_media.down == XIAOTAI_VIDEO_MJPEG);
     assert(g_media.last_profile == XIAOTAI_H264_VOIP);
-    assert(sub_video == 1U && g_cloud.rtc_cmd_calls == 1U && g_cloud.last_cmd_word == ((1U << 16) | 0x1105U));
+    assert(sub_video == 1U && g_cloud.rtc_cmd_calls == 1U && g_cloud.last_cmd_word == XIAOTAI_CLOUD_SERVICE_RTC_PULL_VIDEO);
     closed_event(g_cloud.last_rtc_gen);
 
     /* 7. Degradation matrix:
@@ -10542,7 +10521,7 @@ static void test_device_call_audio_only(void)
     install_extensions(&g_cloud);
     view_post(XIAOTAI_UI_DEVICE_VIDEO_SENDRECV, snap_now().contacts_generation);
     assert(xiaotai_live_feed_call_signal(&ans) == XIAOTAI_OK);
-    feed_wire(g_cloud.last_rtc_gen, 0x2000, "{\"room_id\":\"out-room-1\"}");
+    feed_signal(g_cloud.last_rtc_gen, XIAOTAI_CLOUD_SERVICE_RTC_CALL_CONFIRMED, 0, XIAOTAI_OK, "out-room-1");
     assert(snap_now().call.state == XIAOTAI_UI_CALL_TALKING);
     assert(g_media.prepared == XIAOTAI_VIDEO_OFF && g_media.down == XIAOTAI_VIDEO_OFF);
     assert(g_media.last_profile == XIAOTAI_H264_LIVE && sub_video == 0U && g_cloud.rtc_cmd_calls == 0U);
@@ -10567,7 +10546,7 @@ static void test_device_call_audio_only(void)
     install_extensions(&g_cloud);
     view_post(XIAOTAI_UI_DEVICE_VIDEO_SENDRECV, snap_now().contacts_generation);
     assert(xiaotai_live_feed_call_signal(&ans) == XIAOTAI_OK);
-    feed_wire(g_cloud.last_rtc_gen, 0x2000, "{\"room_id\":\"out-room-1\"}");
+    feed_signal(g_cloud.last_rtc_gen, XIAOTAI_CLOUD_SERVICE_RTC_CALL_CONFIRMED, 0, XIAOTAI_OK, "out-room-1");
     assert(snap_now().call.state == XIAOTAI_UI_CALL_TALKING);
     assert(g_media.prepared == XIAOTAI_VIDEO_OFF && g_media.down == XIAOTAI_VIDEO_OFF);
     assert(sub_video == 0U && g_cloud.rtc_cmd_calls == 0U);
@@ -10590,7 +10569,7 @@ static void test_device_call_audio_only(void)
     install_extensions(&g_cloud);
     view_post(XIAOTAI_UI_DEVICE_VIDEO_SENDRECV, snap_now().contacts_generation);
     assert(xiaotai_live_feed_call_signal(&ans) == XIAOTAI_OK);
-    feed_wire(g_cloud.last_rtc_gen, 0x2000, "{\"room_id\":\"out-room-1\"}");
+    feed_signal(g_cloud.last_rtc_gen, XIAOTAI_CLOUD_SERVICE_RTC_CALL_CONFIRMED, 0, XIAOTAI_OK, "out-room-1");
     assert(snap_now().call.state == XIAOTAI_UI_CALL_TALKING);
     assert(g_media.prepared == XIAOTAI_VIDEO_OFF && g_media.down == XIAOTAI_VIDEO_OFF);
     assert(sub_video == 0U && g_cloud.rtc_cmd_calls == 0U);
@@ -10640,7 +10619,7 @@ static void test_device_call_audio_only(void)
         settle();
         assert(snap_now().call.state == XIAOTAI_UI_CALL_DIALING);
         assert(xiaotai_live_feed_call_signal(&ans) == XIAOTAI_OK);
-        feed_wire(g_cloud.last_rtc_gen, 0x2000, "{\"room_id\":\"out-room-1\"}");
+        feed_signal(g_cloud.last_rtc_gen, XIAOTAI_CLOUD_SERVICE_RTC_CALL_CONFIRMED, 0, XIAOTAI_OK, "out-room-1");
         assert(snap_now().call.state == XIAOTAI_UI_CALL_TALKING);
         assert(g_media.prepared == XIAOTAI_VIDEO_OFF && g_media.down == XIAOTAI_VIDEO_OFF);
         assert(g_media.last_profile == XIAOTAI_H264_LIVE);
@@ -10648,7 +10627,7 @@ static void test_device_call_audio_only(void)
         view_post(XIAOTAI_UI_HANGUP, snap_now().call.generation);
         xiaotai_live_reset();
 
-        /* 8b. WeChat call pending_dial retry -> (H264, MJPEG) + stream 1 + H264_VOIP + 0x1105. */
+        /* 8b. WeChat call pending_dial retry -> (H264, MJPEG) + stream 1 + H264_VOIP + PULL_VIDEO. */
         memset(&g_live_asm, 0, sizeof g_live_asm);
         boot_with_pump(2000U, 2000U, &pump);
         test_caps = full_caps;
@@ -10678,12 +10657,12 @@ static void test_device_call_audio_only(void)
         assert(snap_now().call.state == XIAOTAI_UI_CALL_DIALING);
         assert(wx_dir == XIAOTAI_CLOUD_SERVICE_VOIP_SENDRECV);
         wx_reply(XIAOTAI_CLOUD_SERVICE_VOIP_ANSWERED, wx_attempt, 73U, true);
-        feed_wire(g_cloud.last_rtc_gen, 0x2000, "{}");
+        feed_signal(g_cloud.last_rtc_gen, XIAOTAI_CLOUD_SERVICE_RTC_CALL_CONFIRMED, 0, XIAOTAI_OK, "");
         assert(snap_now().call.state == XIAOTAI_UI_CALL_TALKING);
         assert(g_media.prepared == XIAOTAI_VIDEO_H264 && g_media.down == XIAOTAI_VIDEO_MJPEG);
         assert(g_media.last_profile == XIAOTAI_H264_VOIP);
         assert(sub_video == 1U && g_cloud.rtc_cmd_calls == 1U &&
-               g_cloud.last_cmd_word == ((1U << 16) | 0x1105U));
+               g_cloud.last_cmd_word == XIAOTAI_CLOUD_SERVICE_RTC_PULL_VIDEO);
         view_post(XIAOTAI_UI_HANGUP, snap_now().call.generation);
         xiaotai_live_reset();
     }
@@ -10706,19 +10685,19 @@ static void test_device_call_audio_only(void)
     assert(pf.call.up_video == XIAOTAI_CLOUD_SERVICE_CODEC_NONE &&
            pf.call.down_video == XIAOTAI_CLOUD_SERVICE_CODEC_NONE);
 
-    /* 9a. Incoming WeChat video on recv-only screen board -> down=H264 + stream 1 + 0x1105. */
+    /* 9a. Incoming WeChat video on recv-only screen board -> down=H264 + stream 1 + PULL_VIDEO. */
     memset(&g_live_asm, 0, sizeof g_live_asm);
     boot_with_pump(600, 600, &pump);
     test_caps = recv_both;
     install_extensions(&g_cloud);
     wx_reply(XIAOTAI_CLOUD_SERVICE_VOIP_INCOMING, 0U, 74U, true);
     view_post(XIAOTAI_UI_ANSWER, snap_now().call.generation);
-    feed_wire(g_cloud.last_rtc_gen, 0x2000, "{}");
+    feed_signal(g_cloud.last_rtc_gen, XIAOTAI_CLOUD_SERVICE_RTC_CALL_CONFIRMED, 0, XIAOTAI_OK, "");
     assert(snap_now().call.state == XIAOTAI_UI_CALL_TALKING);
     assert(snap_now().call.video == 0U && snap_now().call_video_dir == XIAOTAI_UI_CALL_VIDEO_RECVONLY);
     assert(g_media.prepared == XIAOTAI_VIDEO_OFF && g_media.down == XIAOTAI_VIDEO_H264);
     assert(g_media.last_profile == XIAOTAI_H264_LIVE);
-    assert(sub_video == 1U && g_cloud.rtc_cmd_calls == 1U && g_cloud.last_cmd_word == ((1U << 16) | 0x1105U));
+    assert(sub_video == 1U && g_cloud.rtc_cmd_calls == 1U && g_cloud.last_cmd_word == XIAOTAI_CLOUD_SERVICE_RTC_PULL_VIDEO);
     closed_event(g_cloud.last_rtc_gen);
 
     /* 9b. Incoming device video on recv-only screen board -> audio only. */
@@ -10730,13 +10709,13 @@ static void test_device_call_audio_only(void)
     settle();
     assert(snap_now().call.state == XIAOTAI_UI_CALL_RINGING);
     view_post(XIAOTAI_UI_ANSWER, snap_now().call.generation);
-    feed_wire(g_cloud.last_rtc_gen, 0x2000, "{\"room_id\":\"in-room-mjpeg\"}");
+    feed_signal(g_cloud.last_rtc_gen, XIAOTAI_CLOUD_SERVICE_RTC_CALL_CONFIRMED, 0, XIAOTAI_OK, "in-room-mjpeg");
     assert(snap_now().call.state == XIAOTAI_UI_CALL_TALKING);
     assert(snap_now().call.video == 0U && snap_now().call_video_dir == XIAOTAI_UI_CALL_VIDEO_NONE);
     assert(g_media.prepared == XIAOTAI_VIDEO_OFF && g_media.down == XIAOTAI_VIDEO_OFF);
     assert(g_media.last_profile == XIAOTAI_H264_LIVE);
     assert(sub_video == 0U);
-    assert(g_cloud.rtc_cmd_calls == 1U && g_cloud.last_cmd_word == 0x2000U);
+    assert(g_cloud.rtc_cmd_calls == 1U && g_cloud.last_cmd_word == XIAOTAI_CLOUD_SERVICE_RTC_CONFIRM_CALL);
     closed_event(g_cloud.last_rtc_gen);
 }
 
@@ -10901,7 +10880,7 @@ int main(int argc, char **argv)
     if (!only || !strcmp(only, "b2_2_c2_p1_1")) test_b2_2_c2_p1_1_answer_reads_authoritative_returning_snapshot();
     if (!only || !strcmp(only, "b2_2_c2_p1_2")) test_b2_2_c2_p1_2_ai_stop_holds_lease_until_end_and_idle();
     if (!only || !strcmp(only, "v3_contract")) test_v3_contract_actions_and_subviews();
-    if (!only || !strcmp(only, "wx_0x1105")) test_wechat_video_0x1105_and_voip_profile();
+    if (!only || !strcmp(only, "wx_0x1105")) test_wechat_video_pull_and_voip_profile();
     if (!only || !strcmp(only, "duplex_mjpeg")) test_device_call_audio_only();
     if (!only || !strcmp(only, "room_members")) test_room_member_storage();
     if (!only) {

@@ -62,7 +62,7 @@ void xiaotai_identity_wipe(void *p, size_t n)
 {
     memset(p, 0, n);
 }
-uint32_t xiaotai_random(void)
+uint32_t __wrap_xiaotai_random(void)
 {
     return clip.ticket;
 }
@@ -201,6 +201,7 @@ static void expect(xiaotai_cloud_recognition_op op)
 static void answer(xiaotai_cloud_recognition_info result)
 {
     info = result;
+    info.op = request.op;
     atomic_store(&reply, true);
     await_count(&finished, step);
     tick(true);
@@ -239,7 +240,7 @@ int main(void)
         tick(true);
         expect(XIAOTAI_RECOGNITION_STATUS);
         answer(
-            (xiaotai_cloud_recognition_info){.started = true, .http_status = 404, .error = XIAOTAI_ERR_NOT_FOUND});
+            (xiaotai_cloud_recognition_info){.started = true, .error = XIAOTAI_ERR_NOT_FOUND});
         assert(posts == 1);
     }
     now += 3100000;

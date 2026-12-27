@@ -5,9 +5,7 @@
 #include "live_state.h"
 
 #define LIVE_TAG "live_session"
-#define CALL_COMMAND 0x2000U
-#define VOIP_VIDEO_PULL_COMMAND 0x1105U
-#define ROOM_COMMAND 0x2200U
+#define ROOM_JOIN_REQUEST 1U
 #define CALL_SETTLE_MS 300U
 #define WECHAT_STAGE_MS 35000U
 #define LIVE_AI_IO_STACK_BYTES 8192U
@@ -223,7 +221,7 @@ void live_sess_call_exec_io_op(live_ai_io_op_t *op);
 /* Called with live_lock held: if matched, releases live_lock and returns true;
  * otherwise leaves live_lock held and returns false. */
 bool live_sess_call_on_rtc_event_locked(const xiaotai_cloud_service_rtc_event *ev);
-void live_sess_call_on_rtc_command(const xiaotai_cloud_service_rtc_command_event *ev);
+void live_sess_call_on_rtc_signal(const xiaotai_cloud_service_rtc_signal *ev);
 
 /* Multi-party room / PTT / mic / pre-assigned join domain (live_session_room.c, room_join.c, room_io.c). */
 void live_sess_cancel_room_timer_locked(void);
@@ -248,7 +246,7 @@ void live_sess_room_exec_io_op(live_ai_io_op_t *op);
 /* Called with live_lock held: if matched, releases live_lock and returns true;
  * otherwise leaves live_lock held and returns false. */
 bool live_sess_room_on_rtc_event_locked(const xiaotai_cloud_service_rtc_event *ev);
-void live_sess_room_on_rtc_command(const xiaotai_cloud_service_rtc_command_event *ev);
+void live_sess_room_on_rtc_signal(const xiaotai_cloud_service_rtc_signal *ev);
 
 /* AI chat & AI voice intent handoff domain (live_session_ai.c). */
 void live_sess_cancel_ai_connect_timer_locked(void);

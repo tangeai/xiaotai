@@ -22,8 +22,12 @@ if(TEST desk_ota_maintenance)
     target_link_options(desk_ota_maintenance PRIVATE LINKER:--wrap=xiaotai_restart_request)
 endif()
 
-set(live_business_sources ../../call/tests/cloud_stub.c live_business_test.c view_devices.c ../../media/tests/camera_fixture.c)
+set(live_business_sources live_business_test.c view_devices.c ../../media/tests/camera_fixture.c)
 set(live_business_wraps LINKER:--wrap=xiaotai_signal_init LINKER:--wrap=xiaotai_board_selected LINKER:--wrap=xiaotai_lease_request LINKER:--wrap=xiaotai_lease_confirm_return LINKER:--wrap=xiaotai_run LINKER:--wrap=xiaotai_task_create LINKER:--wrap=xiaotai_mem_has_external)
+# Exercise the real peer matcher and production invitation adapter alongside the fake media bridge.
+list(APPEND live_business_wraps LINKER:--wrap=xiaotai_cloud_service_reject_invitation
+    LINKER:--wrap=cloud_rtc_live_is_owner_thread LINKER:--wrap=cloud_rtc_live_is_connected
+    LINKER:--wrap=cloud_rtc_live_is_stopping LINKER:--wrap=cloud_rtc_live_set_notify LINKER:--wrap=cloud_rtc_live_bind)
 xiaotai_host_test(desk_live_business SOURCES ${live_business_sources} LINK xiaotai_desk xiaotai_hal INCLUDE ../src)
 if(TEST desk_live_business)
     add_test(NAME desk_live_business_call_http COMMAND desk_live_business call_http)
@@ -102,7 +106,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING)
     foreach(target desk_local_handoff desk_local_observe desk_local_sound)
         target_link_options(${target} PRIVATE LINKER:--wrap=xiaotai_time_us)
     endforeach()
-    target_link_options(desk_local_sound PRIVATE LINKER:--wrap=xiaotai_task_exit)
+    target_link_libraries(desk_local_sound PRIVATE xiaotai_api)
+    target_link_options(desk_local_sound PRIVATE LINKER:--wrap=xiaotai_random LINKER:--wrap=xiaotai_task_exit)
     desk_local_case(evidence ../../desk/companion/scene_evidence_test.c ../../desk/companion/scene_evidence.c
         ../../desk/companion/vision_rules.c ../../desk/companion/vision_alarm.c)
     desk_local_case(results ../../desk/companion/sound_results_test.c ../../desk/companion/sound_results.c)
