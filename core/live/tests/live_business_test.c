@@ -236,7 +236,7 @@ typedef struct {
     atomic_uint call_hangup_calls;
     atomic_uint call_cancel_calls;
     atomic_uint call_info_calls;
-    atomic_bool call_info_busy_once;
+    atomic_bool call_info_busy_once, info_inflight, hangup_waiting;
     atomic_uint hangup_busy;
     atomic_bool ending;      /* a cancel or a hangup is in the business slot */
     atomic_uint end_clashes; /* and something else asked for it */
@@ -424,16 +424,20 @@ static xiaotai_err_t fc_call_info(xiaotai_cloud_service_session *s, const char *
                                   xiaotai_cloud_service_access *out)
 {
     assert(!xiaotai_on_owner());
+    g_cloud.info_inflight = true;
     pause_view(CALL_INFO);
     (void)s;
     (void)peer;
     (void)room;
-    if (fc_ending()) return XIAOTAI_ERR_BUSY;
-    ++g_cloud.call_info_calls;
-    if (atomic_exchange(&g_cloud.call_info_busy_once, false)) return XIAOTAI_ERR_BUSY;
-    if (g_cloud.call_info_err != XIAOTAI_OK) return g_cloud.call_info_err;
-    if (out) *out = (xiaotai_cloud_service_access){.ref = {.opaque = {3U, 1U}}, .heartbeat_s = 0U};
-    return XIAOTAI_OK;
+    xiaotai_err_t err = g_cloud.call_info_err;
+    if (fc_ending()) err = XIAOTAI_ERR_BUSY;
+    else {
+        ++g_cloud.call_info_calls;
+        if (atomic_exchange(&g_cloud.call_info_busy_once, false)) err = XIAOTAI_ERR_BUSY;
+        if (!err && out) *out = (xiaotai_cloud_service_access){.ref = {.opaque = {3U, 1U}}, .heartbeat_s = 0U};
+    }
+    g_cloud.info_inflight = false;
+    return err;
 }
 
 static xiaotai_err_t fc_call_request(xiaotai_cloud_service_session *s, const char *peer, bool video,
@@ -477,6 +481,11 @@ static xiaotai_err_t fc_call_hangup(xiaotai_cloud_service_session *s, const char
 {
     (void)s;
     assert(!xiaotai_on_owner());
+    /* Only admission can fail while call_info holds BUSINESS. No hangup goes on the wire. */
+    if (g_cloud.info_inflight) {
+        g_cloud.hangup_waiting = true;
+        return XIAOTAI_ERR_BUSY;
+    }
     snprintf(g_cloud.last_hangup_room, sizeof g_cloud.last_hangup_room, "%s", room);
     if (g_cloud.hangup_busy) {
         --g_cloud.hangup_busy;
@@ -4671,13 +4680,19 @@ static void test_call_http_races(void)
         assert(wait_until(call_idle, 1000U) && snap_now().call.end_reason == reason);
         const uint64_t next = ring_from("next");
         assert(next != old);
+        if (i == 0U) {
+            for (unsigned n = 0; n < 500 && !g_cloud.hangup_waiting && !g_cloud.call_reject_calls; ++n)
+                xiaotai_delay_ms(2U);
+            assert(g_cloud.info_inflight && g_cloud.hangup_waiting);
+            assert(!g_cloud.call_hangup_calls && !g_cloud.call_reject_calls);
+        }
         platform_answers();
         settle();
         assert(!g_cloud.rtc_idle_calls);
         assert(!g_cloud.rtc_start_calls && g_cloud.call_cancel_calls == (incoming ? 0U : 1U));
         if (!timeout) {
-            assert(!g_cloud.call_hangup_calls && g_cloud.call_reject_calls == (i == 0U ? 1U : 0U));
-            if (i == 0U) assert(!strcmp(g_cloud.last_rejected_room, "old"));
+            assert(!g_cloud.call_reject_calls && g_cloud.call_hangup_calls == (i == 0U ? 1U : 0U));
+            if (i == 0U) assert(g_cloud.call_info_calls == 1U && !strcmp(g_cloud.last_hangup_room, "old"));
         }
         assert(snap_now().call.generation == next && snap_now().call.state == XIAOTAI_UI_CALL_RINGING);
         finish_call_end();
@@ -4717,8 +4732,8 @@ static void test_answer_hangup_before_connected(void)
     assert(!g_cloud.rtc_connect_calls);
     view_post(XIAOTAI_UI_HANGUP, gen);
     assert(call_idle() && snap_now().call.end_reason == XIAOTAI_UI_LOCAL_HANGUP);
-    assert(g_cloud.call_reject_calls == 1U && !strcmp(g_cloud.last_rejected_room, "connecting"));
-    assert(!g_cloud.call_hangup_calls && !g_cloud.call_cancel_calls && g_cloud.rtc_idle_calls == 1U);
+    assert(g_cloud.call_hangup_calls == 1U && !strcmp(g_cloud.last_hangup_room, "connecting"));
+    assert(!g_cloud.call_reject_calls && !g_cloud.call_cancel_calls && g_cloud.rtc_idle_calls == 1U);
     finish_call_end();
 
     /* #822: the platform accepted connect, but CONNECTED has not reached the owner. */
