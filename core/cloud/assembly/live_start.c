@@ -159,6 +159,7 @@ static uint32_t s_contacts_retry_count;
 static int64_t s_contacts_next_retry_us;
 static uint32_t s_contacts_retry_base_ms;
 static bool s_stats_log_dirty;
+static xiaotai_cloud_service_online_stats s_last_cloud; /* owner only, retained across busy reads */
 static bool s_bind_started;
 static bool s_bind_auto_retried;
 static uint32_t s_bind_retry_ms;      /* wait before the last scheduled code request */
@@ -308,6 +309,11 @@ static void copy_bounded(char *dst, size_t cap, const char *src)
     dst[n] = '\0';
 }
 
+static uint32_t sat_u32(size_t bytes)
+{
+    return bytes >= UINT32_MAX ? UINT32_MAX : (uint32_t)bytes;
+}
+
 /* Owner only. The live view supplies the current device ID, binding, role
  * and monotonic uptime at read time so they cannot outlive an identity. */
 static void refresh_diagnostics(void)
@@ -325,24 +331,22 @@ static void refresh_diagnostics(void)
     copy_bounded(diag.firmware_version, sizeof diag.firmware_version, fw.version);
     xiaotai_mem_stats_t stats = {0};
     xiaotai_mem_stats(XIAOTAI_MEM_INTERNAL, &stats);
-    diag.internal_free_bytes = stats.free;
-    diag.internal_min_free_bytes = stats.minimum_free;
+    diag.internal_free_bytes = sat_u32(stats.free);
+    diag.internal_min_free_bytes = sat_u32(stats.minimum_free);
     if (diag.has_external_mem) {
         xiaotai_mem_stats(XIAOTAI_MEM_BULK, &stats);
-        diag.bulk_free_bytes = stats.free;
+        diag.bulk_free_bytes = sat_u32(stats.free);
     }
-    xiaotai_cloud_service_online_stats cloud;
-    bool sampled = false;
-    if (xiaotai_mutex_lock(&s_session_lock, 0U)) {
-        sampled = s_cloud_session && !xiaotai_cloud_service_online_snapshot(s_cloud_session, &cloud);
+    if (atomic_load(&s_sync_ready) && xiaotai_mutex_lock(&s_session_lock, 0U)) {
+        xiaotai_cloud_service_online_stats sample = {0};
+        if (!s_cloud_session || xiaotai_cloud_service_online_snapshot(s_cloud_session, &sample) != XIAOTAI_ERR_BUSY)
+            s_last_cloud = sample;
         session_unlock();
     }
-    if (sampled) {
-        diag.online_count = cloud.online;
-        diag.offline_count = cloud.offline;
-        diag.heartbeat_count = cloud.heartbeats;
-        diag.publish_failures = cloud.publish_failures;
-    }
+    diag.online_count = s_last_cloud.online;
+    diag.offline_count = s_last_cloud.offline;
+    diag.heartbeat_count = s_last_cloud.heartbeats;
+    diag.publish_failures = s_last_cloud.publish_failures;
     (void)xiaotai_live_set_diag_info(&diag);
 }
 
@@ -2133,6 +2137,7 @@ static xiaotai_err_t live_module_init(void)
 static void live_module_start(void)
 {
     s_link_timer = 0;
+    s_last_cloud = (xiaotai_cloud_service_online_stats){0};
     refresh_views(NULL);
     const xiaotai_err_t snapshot = xiaotai_live_refresh_net_snapshot();
     if (!s_cloud_session || !atomic_load(&s_sync_ready)) return;

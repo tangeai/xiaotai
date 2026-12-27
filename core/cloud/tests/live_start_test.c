@@ -1557,6 +1557,27 @@ static void expect_link(bool up, int dbm, bool online)
     assert(0 && "network view did not converge");
 }
 
+static void expect_memory_sample(size_t bytes, uint32_t expected)
+{
+    xiaotai_ui_snapshot_t snap = {.version = XIAOTAI_UI_CONTRACT_VERSION, .size = sizeof snap};
+    assert(!xiaotai_ui_snapshot(&snap));
+    const uint64_t previous = snap.diag_revision;
+    xiaotai_mem_host_set_free(bytes, bytes);
+    assert(!xiaotai_event_emit("presence.heartbeat", NULL, NULL, 0));
+    const int64_t until = xiaotai_time_us() + 2000000;
+    do {
+        xiaotai_ui_diag_view_t diag;
+        if (!xiaotai_ui_snapshot(&snap) && snap.diag_revision != previous &&
+            !xiaotai_ui_diag_view(snap.diag_revision, &diag)) {
+            assert(diag.has_external_mem && diag.bulk_free_bytes == expected);
+            assert(diag.internal_free_bytes == expected && diag.internal_min_free_bytes == expected);
+            return;
+        }
+        xiaotai_delay_ms(5);
+    } while (xiaotai_time_us() < until);
+    assert(0 && "heartbeat did not refresh diagnostics");
+}
+
 static void test_real_framework_mount_and_cleanup_on_failure(void)
 {
     xiaotai_mem_host_set_free(65536, 12345);
@@ -1586,15 +1607,10 @@ static void test_real_framework_mount_and_cleanup_on_failure(void)
     assert(diag.internal_free_bytes == 12345 && diag.internal_min_free_bytes == 12345);
     assert(diag.firmware_version[0] && !diag.bulk_free_bytes);
     g_has_external_ram = true;
-    xiaotai_mem_host_set_free(65536, 23456);
-    assert(!xiaotai_event_emit("presence.heartbeat", NULL, NULL, 0));
-    const int64_t until = xiaotai_time_us() + 2000000;
-    do {
-        xiaotai_delay_ms(5);
-        if (!xiaotai_ui_snapshot(&snap) && !xiaotai_ui_diag_view(snap.diag_revision, &diag) &&
-            diag.bulk_free_bytes == 23456) break;
-    } while (xiaotai_time_us() < until);
-    assert(diag.has_external_mem && diag.bulk_free_bytes == 23456 && diag.internal_free_bytes == 23456);
+    expect_memory_sample(23456, 23456);
+#if SIZE_MAX > UINT32_MAX
+    expect_memory_sample((size_t)UINT32_MAX + 4097U, UINT32_MAX);
+#endif
     g_has_external_ram = false;
     xiaotai_mem_host_set_free(0, 0);
     link_reads = 0;
