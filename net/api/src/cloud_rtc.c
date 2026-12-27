@@ -765,13 +765,14 @@ static void publish_signal(Run *r, Signal signal)
 static void call_signal(Run *r, const uint8_t *data, size_t size)
 {
     Signal signal = {.kind = RTC(CALL_CONFIRMED)};
-    if (r->device) {
+    if (r->device || r->mode == RTC(LISTEN)) {
         xiaotai_json_doc_t doc;
         xiaotai_json_token_t tokens[48];
         size_t n;
         if (xiaotai_json_parse((const char *)data, size, tokens, 48, &n, &doc) ||
             !read_room(&doc, xiaotai_json_get(&doc, 0, "room_id"), signal.room_id)) return;
-        if (strcmp(signal.room_id, r->data->room)) signal.result = XIAOTAI_ERR_INVALID_RESPONSE;
+        if (*r->data->room && strcmp(signal.room_id, r->data->room))
+            signal.result = XIAOTAI_ERR_INVALID_RESPONSE;
     } else if (!r->invitation) return;
     publish_signal(r, signal);
 }

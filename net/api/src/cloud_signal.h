@@ -19,6 +19,7 @@ typedef struct {
 
 static xiaotai_err_t reserve_request(Requests *set, uint32_t id)
 {
+    if (set->sequence == UINT32_MAX) return XIAOTAI_ERR_NO_MEM;
     if (set->count == set->capacity) {
         if (set->capacity > SIZE_MAX / sizeof(Correlation) / 2) return XIAOTAI_ERR_NO_MEM;
         size_t capacity = set->capacity ? set->capacity * 2 : 16;
@@ -29,7 +30,6 @@ static xiaotai_err_t reserve_request(Requests *set, uint32_t id)
         set->items = items;
         set->capacity = capacity;
     }
-    if (set->sequence == UINT32_MAX) return XIAOTAI_ERR_NO_MEM;
     set->items[set->count++] = (Correlation){id, ++set->sequence};
     return XIAOTAI_OK;
 }

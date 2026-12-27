@@ -1103,6 +1103,8 @@ static xiaotai_err_t reject_http(Session *s, Request *r, size_t len)
     default:
         break;
     }
+    /* The caller's invitation and reason were validated before HTTP admission. */
+    if (e == XIAOTAI_ERR_INVALID_ARG) return XIAOTAI_FAIL;
     if (e == XIAOTAI_ERR_INVALID_SIZE) return XIAOTAI_ERR_INVALID_RESPONSE;
     return business_result(e, &r->result);
 }
