@@ -254,6 +254,7 @@ endif()")
     # 7. L4a cloud API & media bridge (with TiRTC enabled)
     _xt_prefix(_srcs "${repo_root}/net/api"
         src/api.c src/api_loopback.c src/api_http.c
+        src/cloud_ai_wire.c src/cloud_protocol.c src/cloud_contacts.c
         src/cloud_service.c src/cloud_requests.c src/cloud_binding.c
         src/cloud_rtc.c src/live_pump.c)
     _xt_prefix(_incs "${repo_root}/net/api" include)
@@ -290,7 +291,7 @@ endif()")
         "armino_component_register(
     SRCS ${_srcs}
     INCLUDE_DIRS ${_incs}
-    REQUIRES xiaotai_json xiaotai_port
+    REQUIRES xiaotai_json xiaotai_port xiaotai_api
 )")
 
     _xt_prefix(_srcs "${repo_root}/core/contacts" src/contacts.c)
@@ -299,7 +300,7 @@ endif()")
         "armino_component_register(
     SRCS ${_srcs}
     INCLUDE_DIRS ${_incs}
-    REQUIRES xiaotai_json xiaotai_port
+    REQUIRES xiaotai_json xiaotai_port xiaotai_api
 )")
 
     _xt_prefix(_srcs "${repo_root}/core/call" src/call.c src/cloud_link.c src/cloud_sim.c)
@@ -351,7 +352,7 @@ endif()")
         "armino_component_register(
     SRCS ${_srcs}
     INCLUDE_DIRS ${_incs}
-    REQUIRES xiaotai_framework xiaotai_port xiaotai_desk xiaotai_protocol
+    REQUIRES xiaotai_framework xiaotai_port xiaotai_desk xiaotai_protocol xiaotai_api
 )")
 
     _xt_prefix(_srcs "${repo_root}/core/cloud"

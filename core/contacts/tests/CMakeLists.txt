@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-xiaotai_host_test(core_contacts SOURCES contacts_test.c LINK xiaotai_contacts)
+xiaotai_host_test(core_contacts SOURCES contacts_test.c LINK xiaotai_contacts xiaotai_api)
 
 xiaotai_host_test(cloud_wire_contract SOURCES cloud_wire_contract.c
     INCLUDE_ONLY xiaotai_contacts xiaotai_json xiaotai_port INCLUDE "${XIAOTAI_ROOT}/net/api/include")

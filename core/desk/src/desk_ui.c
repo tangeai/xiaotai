@@ -7,6 +7,7 @@
 #include "xiaotai/ai_chat.h"
 #include "xiaotai/call.h"
 #include "xiaotai/contacts.h"
+#include "xiaotai/cloud_contacts.h"
 #include "xiaotai/desk.h"
 #include "xiaotai/intercom.h"
 
@@ -38,18 +39,18 @@ void xiaotai_desk_ui_names(const xiaotai_desk_status_t *status, xiaotai_desk_ui_
 
 xiaotai_err_t xiaotai_desk_ui_sample_contacts(xiaotai_desk_ui_contacts_t *out)
 {
-    static const char list[] =
-        "{\"code\":200,\"data\":{\"contacts\":["
-        "{\"type\":\"device\",\"device_id\":\"dev-kitchen\",\"remark\":\"Kitchen\",\"online\":true,"
-        "\"number\":\"8001\"},"
-        "{\"type\":\"voip\",\"device_id\":\"wx-alice\",\"name\":\"Alice\"},"
-        "{\"type\":\"device\",\"device_id\":\"dev-study\",\"device_name\":\"Study\",\"online\":false},"
-        "{\"type\":\"voip\",\"device_id\":\"wx-bob\",\"name\":\"Bob\"}]}}";
+    static const xiaotai_cloud_service_contact items[] = {
+        {.source = XIAOTAI_CLOUD_SERVICE_CONTACT_DEVICE, .id = "dev-kitchen", .name = "Kitchen",
+         .online_known = true, .online = true, .number = "8001"},
+        {.source = XIAOTAI_CLOUD_SERVICE_CONTACT_WECHAT, .id = "wx-alice", .name = "Alice"},
+        {.source = XIAOTAI_CLOUD_SERVICE_CONTACT_DEVICE, .id = "dev-study", .name = "Study", .online_known = true},
+        {.source = XIAOTAI_CLOUD_SERVICE_CONTACT_WECHAT, .id = "wx-bob", .name = "Bob"},
+    };
+    const xiaotai_cloud_contacts list = {.items = items, .count = 4, .devices = 2, .wechat = 2};
     static xiaotai_contact_t storage[4];
     static xiaotai_contacts_t book;
-    static xiaotai_json_token_t tokens[48];
     xiaotai_err_t err = xiaotai_contacts_init(&book, storage, sizeof storage / sizeof storage[0]);
-    if (err == XIAOTAI_OK) err = xiaotai_contacts_load(&book, list, sizeof list - 1U, tokens, 48);
+    if (err == XIAOTAI_OK) err = xiaotai_contacts_import(&book, &list);
     if (err == XIAOTAI_OK) err = xiaotai_desk_contacts(&book);
     if (err != XIAOTAI_OK) return err;
     if (out) {
