@@ -6,6 +6,9 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "ai_sm.h"
+#include "system_sm.h"
+#include "view_sm.h"
 #include "call_sm.h"
 #include "room_sm.h"
 #include "desk_config.h"
@@ -97,12 +100,6 @@ typedef struct {
     uint16_t index;
     uint8_t action;
 } live_pending_dial_t;
-
-typedef enum {
-    LIVE_SYS_PENDING_NONE = 0,
-    LIVE_SYS_PENDING_REPROVISION,
-    LIVE_SYS_PENDING_FACTORY_RESET,
-} live_sys_pending_t;
 
 #if defined(XIAOTAI_LIVE_PACKET_AUDIO) && XIAOTAI_LIVE_PACKET_AUDIO
 typedef struct {
@@ -329,6 +326,94 @@ typedef struct {
 } live_room_domain_t;
 
 typedef struct {
+    int64_t start_us;
+    /* Private AI session state (owner serialized). */
+    char role_id[65];
+    char request_id[XIAOTAI_AI_WIRE_REQUEST_ID_MAX];
+    ai_phase_t phase;
+    bool round_started;
+#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
+    int64_t drain_deadline;
+    size_t interrupt_size;
+    uint8_t interrupt_packet[XIAOTAI_AI_WIRE_REQUEST_MAX];
+#endif
+    uint32_t connect_timer_id;
+    uint64_t connect_timer_gen;
+    uint32_t connect_timeout_ms;
+    uint32_t handshake_timer_id;
+    uint64_t handshake_timer_gen;
+    uint32_t handshake_timeout_ms;
+
+    /* Serialized async AI I/O queue and static failure slot (guarded by live_lock). */
+    live_ai_io_op_t *io_queue[LIVE_AI_IO_CAP];
+    size_t io_head;
+    size_t io_count;
+    uint8_t io_reserving;
+    ai_worker_t worker;
+    bool io_stopping;
+    uint64_t cancel_drain_rtc_gen;
+    uint64_t end_stop_rtc_gen;
+    ai_failure_t failure;
+    uint64_t fail_biz_gen;
+    uint64_t fail_rtc_gen;
+    const char *fail_stage;
+    xiaotai_err_t fail_err;
+
+    /* Private AI voice tool handoff state (guarded by live_lock). */
+    live_ai_handoff_t handoff;
+    ai_handoff_phase_t transfer;
+    ai_delivery_t reply;
+    bool handoff_reply_failed;
+    bool handoff_remote_ended;
+    uint64_t handoff_cancel_biz_gen;
+    uint64_t handoff_remote_end_rtc_gen;
+
+    /* Off-owner async target dial/room HTTP completion slot (guarded by live_lock). */
+    ai_delivery_t target;
+    live_ai_handoff_kind_t handoff_target_kind;
+    uint64_t handoff_target_biz_gen;
+    uint64_t handoff_target_rtc_gen;
+    uint64_t handoff_target_online_gen;
+    xiaotai_err_t handoff_target_err;
+    const char *handoff_target_stage;
+    char handoff_target_call_room[64];
+
+    char handoff_target_pending_room_id[65];
+    xiaotai_cloud_service_room handoff_target_room;
+    xiaotai_cloud_service_access_ref handoff_target_access_ref;
+} live_ai_domain_t;
+
+typedef struct {
+    int64_t start_us;
+    live_lease_t media_lease;
+    xiaotai_video_mode_t video_mode;
+    bool playback_disabled;
+    view_audio_t audio;
+    view_io_t io;
+    view_close_t close;
+    view_role_t role;
+    bool backoff_on_drain;
+    bool reconcile_needed;
+    uint64_t passive_online_gen;
+    uint64_t passive_backoff_online_gen;
+    uint32_t passive_retry_timer_id;
+    uint64_t passive_retry_timer_gen;
+    uint64_t passive_retry_timer_seq;
+    uint32_t passive_retry_count;
+    xiaotai_err_t passive_last_err;
+    bool teardown_has_diag;
+    uint64_t teardown_biz_gen;
+    xiaotai_media_status_t teardown_orig_media;
+    xiaotai_err_t teardown_sub_err;
+    xiaotai_err_t teardown_pump_err;
+    view_result_t result;
+    uint64_t sub_done_rtc_gen;
+    xiaotai_err_t sub_done_err;
+    /* Zero means no unsubscribe completion awaits the owner. */
+    uint64_t unsub_done_rtc_gen;
+} live_view_domain_t;
+
+typedef struct {
     bool registered;
     bool business_installed;
     xiaotai_live_config_t config;
@@ -342,13 +427,16 @@ typedef struct {
     bool has_custom_media;
     xiaotai_live_bind_hooks_t bind_hooks;
     xiaotai_live_system_hooks_t system_hooks;
-    bool reprovision_in_progress;
-    bool system_resetting;
+    /* Admission stays closed while the hook runs. Only the owner consumes
+     * sys_pending, before dropping the lock to call the hook. */
+    system_action_t system_action;
+    system_action_t sys_pending;
 
     uint64_t next_gen;
     uint64_t next_rtc_gen;
     uint64_t online_gen;
     uint64_t contacts_refresh;
+    /* Independent notifications may arrive in either order. */
     bool net_connected;
     bool cloud_online;
     char device_id[65];
@@ -377,124 +465,30 @@ typedef struct {
     bool has_wechat;
     uint8_t guide;
     live_lease_t fg_lease;
-    live_lease_t view_media_lease;
     uint64_t fg_lease_draining_rtc_gen;
     live_busy_wait_t busy[LIVE_BUSY_STEPS];
     live_pending_fg_t pending_fg;
     uint32_t busy_wait_ms;
-    live_sys_pending_t sys_pending;
     int64_t sys_pending_deadline_us;
     uint32_t sys_pending_timer_id;
-    xiaotai_video_mode_t view_video_mode;
-    bool view_playback_disabled;
-    bool view_audio_playback;
-    bool view_audio_subscribed;
-    bool view_subscribing;
-    bool view_unsubscribing;
-    bool view_closing;
-    bool view_waiting_drain;
-    bool view_passive;
-    bool view_passive_backoff_on_drain;
-    bool view_passive_reconcile_needed;
-    uint64_t view_passive_online_gen;
-    uint64_t view_passive_backoff_online_gen;
-    uint32_t view_passive_retry_timer_id;
-    uint64_t view_passive_retry_timer_gen;
-    uint64_t view_passive_retry_timer_seq;
-    uint32_t view_passive_retry_count;
-    xiaotai_err_t view_passive_last_err;
-    bool view_teardown_has_diag;
-    uint64_t view_teardown_biz_gen;
-    xiaotai_media_status_t view_teardown_orig_media;
-    xiaotai_err_t view_teardown_sub_err;
-    xiaotai_err_t view_teardown_pump_err;
-    bool view_sub_done_pending;
-    uint64_t view_sub_done_rtc_gen;
-    xiaotai_err_t view_sub_done_err;
-    bool view_sub_done_unsubscribed;
-    bool view_unsub_done_pending;
-    uint64_t view_unsub_done_rtc_gen;
+    live_view_domain_t view;
     uint64_t fg_rtc_gen;
     uint64_t draining_rtc_gen;
     uint32_t drain_timer_id;
     uint64_t drain_timer_gen;
     uint64_t drain_timer_seq;
-    int64_t ai_start_us;
-    int64_t view_start_us;
-    bool pump_running;
+    /* A nonzero generation is the sole owner of each running resource. */
     uint64_t pump_gen;
-    bool media_started;
     uint64_t media_gen;
 
     xiaotai_cloud_service_access_ref fg_access_ref;
+    /* Passive viewing starts RTC without acquiring an access reference. */
     bool fg_has_access;
     bool fg_rtc_started;
 
-    /* Private AI session state (owner serialized). */
-    char ai_role_id[65];
-    char ai_request_id[XIAOTAI_AI_WIRE_REQUEST_ID_MAX];
-    bool ai_handshake_sent;
-    bool ai_handshake_acked;
-    bool ai_round_started;
-#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
-    int64_t ai_drain_deadline;
-    bool ai_await_begin;
-    size_t ai_interrupt_size;
-    uint8_t ai_interrupt_packet[XIAOTAI_AI_WIRE_REQUEST_MAX];
-#endif
-    uint32_t ai_connect_timer_id;
-    uint64_t ai_connect_timer_gen;
-    uint32_t ai_connect_timeout_ms;
-    uint32_t ai_handshake_timer_id;
-    uint64_t ai_handshake_timer_gen;
-    uint32_t ai_handshake_timeout_ms;
-
-    /* Serialized async AI I/O queue and static failure slot (guarded by live_lock). */
-    live_ai_io_op_t *ai_io_queue[LIVE_AI_IO_CAP];
-    size_t ai_io_head;
-    size_t ai_io_count;
-    uint8_t ai_io_reserving;
-    bool ai_io_starting;
-    bool ai_io_running;
-    bool ai_io_stopping;
     live_held_start_t held_start;
-    uint64_t ai_cancel_drain_rtc_gen;
-    uint64_t ai_end_stop_rtc_gen;
-    bool ai_fail_pending;
-    uint64_t ai_fail_biz_gen;
-    uint64_t ai_fail_rtc_gen;
-    const char *ai_fail_stage;
-    xiaotai_err_t ai_fail_err;
-    bool ai_fail_stop_rtc;
-
-    /* Private AI voice tool handoff state (guarded by live_lock). */
-    live_ai_handoff_t ai_handoff;
-    bool ai_handoff_pending;
-    bool ai_handoff_done_pending;
-    bool ai_handoff_done_queued;
-    bool ai_handoff_reply_failed;
-    bool ai_handoff_wait_drain;
-    bool ai_handoff_remote_ended;
-    uint64_t ai_handoff_cancel_biz_gen;
-    uint64_t ai_handoff_remote_end_rtc_gen;
-
-    /* Off-owner async target dial/room HTTP completion slot (guarded by live_lock). */
-    bool ai_handoff_target_inflight;
-    bool ai_handoff_target_done_pending;
-    bool ai_handoff_target_done_queued;
-    live_ai_handoff_kind_t ai_handoff_target_kind;
-    uint64_t ai_handoff_target_biz_gen;
-    uint64_t ai_handoff_target_rtc_gen;
-    uint64_t ai_handoff_target_online_gen;
-    xiaotai_err_t ai_handoff_target_err;
-    const char *ai_handoff_target_stage;
-    char ai_handoff_target_call_room[64];
-
-    /* Room lifecycle and pending handoff result. */
+    live_ai_domain_t ai;
     live_room_domain_t room;
-    char ai_handoff_target_pending_room_id[65];
-    xiaotai_cloud_service_room ai_handoff_target_room;
-    xiaotai_cloud_service_access_ref ai_handoff_target_access_ref;
 
     /* Bounded nonblocking UI action queue (guarded by s_lock). */
     live_queued_req_t queue[LIVE_QUEUE_CAP];

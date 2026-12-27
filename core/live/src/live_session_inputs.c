@@ -8,7 +8,7 @@
 
 static bool current_locked(uint64_t call, uint64_t rtc)
 {
-    return call && rtc && !g_live.ai_io_stopping && live_snap_locked()->call.generation == call &&
+    return call && rtc && !g_live.ai.io_stopping && live_snap_locked()->call.generation == call &&
            g_live.call.rtc_gen == rtc && live_snap_locked()->call.state == XIAOTAI_UI_CALL_TALKING;
 }
 

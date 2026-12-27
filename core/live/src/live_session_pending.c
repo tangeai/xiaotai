@@ -43,14 +43,14 @@ static void remove_notice_locked(live_call_notice_t *notice)
 static bool tell_next_notice(unsigned lane)
 {
     live_lock_acquire();
-    live_call_notice_t *const next = g_live.ai_io_stopping ? NULL : next_notice_locked(lane);
+    live_call_notice_t *const next = g_live.ai.io_stopping ? NULL : next_notice_locked(lane);
     if (!next) {
         /* Test for arrivals and relinquish the lane under the same lock. */
         if (lane == LIVE_NOTICE_REJECT && live_sess_has_voip_rejection_locked()) {
             live_lock_release();
             return true;
         }
-        const bool wake_system = lane == LIVE_NOTICE_REJECT && g_live.sys_pending != LIVE_SYS_PENDING_NONE;
+        const bool wake_system = lane == LIVE_NOTICE_REJECT && g_live.sys_pending != SYS_IDLE;
         g_live.call.notice_running[lane] = false;
         live_lock_release();
         live_sess_notify_progress();
@@ -66,7 +66,7 @@ static bool tell_next_notice(unsigned lane)
         if (err != XIAOTAI_ERR_BUSY) break;
         if (!live_sess_wait_progress(notice.deadline_us, 20U)) break;
         live_lock_acquire();
-        const bool stopping = g_live.ai_io_stopping;
+        const bool stopping = g_live.ai.io_stopping;
         live_lock_release();
         if (stopping) break;
     }
@@ -109,7 +109,7 @@ static void start_telling(unsigned lane)
      * admission. Its drain still joins this worker before releasing the session. */
     const bool invitation = lane == LIVE_NOTICE_REJECT && live_sess_has_voip_rejection_locked();
     const bool start = !g_live.call.notice_running[lane] &&
-                       (invitation || (!g_live.ai_io_stopping && next_notice_locked(lane)));
+                       (invitation || (!g_live.ai.io_stopping && next_notice_locked(lane)));
     if (start) g_live.call.notice_running[lane] = true;
     live_lock_release();
     if (!start) return;
@@ -167,7 +167,7 @@ void live_sess_add_call_notice(live_call_notice_lane_t lane, xiaotai_cloud_servi
     live_lock_acquire();
     /* A burst of incoming calls must leave space to end the primary call. */
     const unsigned limit = LIVE_CALL_NOTICE_CAP - (lane == LIVE_NOTICE_REJECT ? 1U : 0U);
-    const bool taken = !g_live.ai_io_stopping && g_live.call.notice_count < limit;
+    const bool taken = !g_live.ai.io_stopping && g_live.call.notice_count < limit;
     if (taken) {
         live_call_notice_t *const notice = &g_live.call.notices[g_live.call.notice_count++];
         *notice = (live_call_notice_t){.cs = cs, .tell = tell, .lane = (uint8_t)lane};
@@ -249,7 +249,7 @@ bool live_sess_hold_start_owner(const xiaotai_ui_request_t *req, bool external)
     /* Without a WeChat contact the dial only shows how to add one. */
     const bool guide = is_wechat_dial(action) && !g_live.has_wechat && live_snap_locked()->wechat_count == 0U &&
                        g_live.wechat_entry_count == 0U;
-    const bool hold = is_start(action) && !guide && !told_busy && !g_live.ai_io_stopping &&
+    const bool hold = is_start(action) && !guide && !told_busy && !g_live.ai.io_stopping &&
                       !live_sess_system_busy_locked() && start_blocked_locked(action);
     if (hold) {
         g_live.held_start = (live_held_start_t){
@@ -276,7 +276,7 @@ static void replay_held_start_owner(void)
     }
     const uint8_t action = held.item.req.action;
     /* A call or a reset came in between. */
-    const bool stale = g_live.ai_io_stopping || live_sess_system_busy_locked() ||
+    const bool stale = g_live.ai.io_stopping || live_sess_system_busy_locked() ||
                        held.call_gen != live_snap_locked()->call.generation || held.call_state != live_snap_locked()->call.state;
     const bool late = !stale && live_sess_deadline_expired(held.deadline_us); /* offline ends the wait too */
     /* A view does not open inside another operation. */

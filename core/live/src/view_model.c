@@ -38,7 +38,7 @@ static bool fg_non_view_busy_locked(void)
 static bool view_open_locked(void)
 {
     return s_view.snap.view.state != XIAOTAI_UI_SESSION_IDLE ||
-           g_live.view_closing || g_live.view_waiting_drain;
+           g_live.view.close != VIEW_OPEN;
 }
 
 void live_view_set_actions_locked(uint64_t actions)
@@ -57,8 +57,8 @@ void live_recompute_actions_locked(void)
 
     const bool busy = fg_non_view_busy_locked();
     const bool view_open = view_open_locked();
-    const bool sys_busy = g_live.system_resetting || g_live.reprovision_in_progress ||
-                          g_live.sys_pending != LIVE_SYS_PENDING_NONE;
+    const bool sys_busy = g_live.system_action != SYS_IDLE ||
+                          g_live.sys_pending != SYS_IDLE;
     mask |= UINT64_C(1) << XIAOTAI_UI_ROOM_SYNC;
     if (!sys_busy) {
         mask |= (UINT64_C(1) << XIAOTAI_UI_SETTING_SET);
@@ -89,10 +89,10 @@ void live_recompute_actions_locked(void)
         }
     }
 
-    if (!g_live.system_resetting && g_live.sys_pending != LIVE_SYS_PENDING_FACTORY_RESET) {
+    if (g_live.system_action != SYS_FACTORY_RESET && g_live.sys_pending != SYS_FACTORY_RESET) {
         if (g_live.system_hooks.reprovision != NULL &&
-            !g_live.reprovision_in_progress &&
-            g_live.sys_pending == LIVE_SYS_PENDING_NONE &&
+            g_live.system_action != SYS_REPROVISION &&
+            g_live.sys_pending == SYS_IDLE &&
             s_view.snap.call.state == XIAOTAI_UI_CALL_IDLE) {
             mask |= (UINT64_C(1) << XIAOTAI_UI_REPROVISION);
         }
@@ -121,7 +121,7 @@ void live_recompute_actions_locked(void)
 
     if ((s_view.snap.view.state == XIAOTAI_UI_SESSION_ACTIVE ||
          s_view.snap.view.state == XIAOTAI_UI_SESSION_CONNECTING) &&
-        !g_live.view_closing && !g_live.view_waiting_drain) {
+        g_live.view.close == VIEW_OPEN) {
         mask |= (UINT64_C(1) << XIAOTAI_UI_VIEW_CLOSE);
         mask |= (UINT64_C(1) << XIAOTAI_UI_VIEW_TALKBACK_STOP);
     }
@@ -282,14 +282,14 @@ void live_view_build_locked(xiaotai_ui_snapshot_t *copy)
     if (copy->call.state == XIAOTAI_UI_CALL_TALKING && g_live.call.talk_start_us > 0 && now_us >= g_live.call.talk_start_us) {
         copy->call.talking_s = (uint32_t)((now_us - g_live.call.talk_start_us) / 1000000);
     }
-    if (copy->ai.state == XIAOTAI_UI_SESSION_ACTIVE && g_live.ai_start_us > 0 && now_us >= g_live.ai_start_us) {
-        copy->ai.elapsed_s = (uint32_t)((now_us - g_live.ai_start_us) / 1000000);
+    if (copy->ai.state == XIAOTAI_UI_SESSION_ACTIVE && g_live.ai.start_us > 0 && now_us >= g_live.ai.start_us) {
+        copy->ai.elapsed_s = (uint32_t)((now_us - g_live.ai.start_us) / 1000000);
     }
     if (copy->room.state == XIAOTAI_UI_SESSION_ACTIVE && g_live.room.start_us > 0 && now_us >= g_live.room.start_us) {
         copy->room.elapsed_s = (uint32_t)((now_us - g_live.room.start_us) / 1000000);
     }
-    if (copy->view.state == XIAOTAI_UI_SESSION_ACTIVE && g_live.view_start_us > 0 && now_us >= g_live.view_start_us) {
-        copy->view.elapsed_s = (uint32_t)((now_us - g_live.view_start_us) / 1000000);
+    if (copy->view.state == XIAOTAI_UI_SESSION_ACTIVE && g_live.view.start_us > 0 && now_us >= g_live.view.start_us) {
+        copy->view.elapsed_s = (uint32_t)((now_us - g_live.view.start_us) / 1000000);
     }
     /* Cache the last visible seconds. A read after several ticks publishes
      * just one revision, without changing the available actions. */
@@ -525,7 +525,7 @@ xiaotai_err_t xiaotai_live_business_video_generation(uint64_t revision, bool vie
     if (err) return err;
     /* A view currently publishes the local camera only. Only a negotiated
      * receive direction of the primary call owns a remote picture. */
-    bool active = !view && !g_live.ai_io_stopping && g_live.media_started && g_live.media_gen &&
+    bool active = !view && !g_live.ai.io_stopping && g_live.media_gen &&
                   g_live.call.rtc_gen == g_live.media_gen && g_live.call.down &&
                   s_view.snap.call.generation == business_generation &&
                   s_view.snap.call.state == XIAOTAI_UI_CALL_TALKING && s_view.snap.call.media_ready;
@@ -553,7 +553,7 @@ xiaotai_err_t xiaotai_ui_video_view(uint64_t revision, xiaotai_ui_video_view_t *
         out->up_video = g_live.call.video_mode;
         out->down_video = g_live.call.down;
     } else if (s_view.snap.view.state == XIAOTAI_UI_SESSION_ACTIVE) {
-        out->up_video = g_live.view_video_mode;
+        out->up_video = g_live.view.video_mode;
     }
     live_lock_release();
     return XIAOTAI_OK;
@@ -618,8 +618,8 @@ xiaotai_err_t xiaotai_ui_diag_view(uint64_t revision, xiaotai_ui_diag_view_t *ou
     if (!copy.device_id[0] && g_live.device_id[0]) {
         live_copy_utf8(copy.device_id, sizeof copy.device_id, g_live.device_id);
     }
-    if (!copy.ai_role[0] && g_live.ai_role_id[0]) {
-        live_copy_utf8(copy.ai_role, sizeof copy.ai_role, g_live.ai_role_id);
+    if (!copy.ai_role[0] && g_live.ai.role_id[0]) {
+        live_copy_utf8(copy.ai_role, sizeof copy.ai_role, g_live.ai.role_id);
     }
     copy.bound = s_view.snap.binding.state == XIAOTAI_UI_BOUND ? 1U : copy.bound;
     copy.has_external_mem = xiaotai_mem_has_external() ? 1U : 0U;

@@ -352,9 +352,9 @@ void live_sess_finish_call_owner(uint64_t gen, xiaotai_ui_call_reason_t reason, 
         g_live.call.talk_start_us = 0;
         hold_lease_for_drain = g_live.call.lease.active && g_live.call.lease_draining_rtc_gen != 0U &&
                                g_live.draining_rtc_gen == g_live.call.lease_draining_rtc_gen &&
-                               !g_live.ai_io_stopping;
+                               !g_live.ai.io_stopping;
 #if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
-        if (g_live.ai_io_stopping) {
+        if (g_live.ai.io_stopping) {
             live_sess_cancel_waiting_locked();
         } else if (live_sess_system_busy_locked() || (reason == XIAOTAI_UI_CLOUD_FAILED && !offline_wechat && !g_live.net_connected)) {
             while (g_sess.waiting_count) decline_locked(&others, 0);
@@ -383,7 +383,7 @@ void live_sess_finish_call_owner(uint64_t gen, xiaotai_ui_call_reason_t reason, 
             if (live_sess_stop_cloud_rtc(rtc_gen) == XIAOTAI_ERR_BUSY) {
                 live_lock_acquire();
                 g_live.draining_rtc_gen = rtc_gen;
-                if (g_live.call.lease.active && !g_live.ai_io_stopping) {
+                if (g_live.call.lease.active && !g_live.ai.io_stopping) {
                     g_live.call.lease_draining_rtc_gen = rtc_gen;
                     hold_lease_for_drain = true;
                 }
@@ -401,7 +401,7 @@ void live_sess_finish_call_owner(uint64_t gen, xiaotai_ui_call_reason_t reason, 
     }
     if (active_match) {
         live_lock_acquire();
-        check_sys = !g_live.ai_io_stopping && g_live.sys_pending != LIVE_SYS_PENDING_NONE;
+        check_sys = !g_live.ai.io_stopping && g_live.sys_pending != SYS_IDLE;
         live_sess_leave_view_locked();
         live_lock_release();
         if (check_sys) live_sess_try_complete_pending_system_action_owner();
@@ -595,7 +595,7 @@ void live_sess_start_answer_owner(uint64_t gen)
     const bool ai_was_ending = live_snap_locked()->ai.state == XIAOTAI_UI_SESSION_ENDING;
     const uint64_t ai_ending_gen = live_snap_locked()->ai.generation;
     live_sess_clear_ai_handoff_locked();
-    if (ai_was_ending) g_live.ai_handoff_cancel_biz_gen = ai_ending_gen;
+    if (ai_was_ending) g_live.ai.handoff_cancel_biz_gen = ai_ending_gen;
 #if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
     waiting_rejections_t others = {0};
     while (g_sess.waiting_count) decline_locked(&others, 0);

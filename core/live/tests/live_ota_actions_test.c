@@ -384,7 +384,7 @@ int main(void)
     r = req(XIAOTAI_UI_OTA_CONFIRM_INSTALL, refused);
     assert(v.generation != refused && xiaotai_ui_post(&r) == XIAOTAI_ERR_INVALID_STATE);
     live_lock_acquire();
-    g_live.ai_io_reserving = 1;
+    g_live.ai.io_reserving = 1;
     live_lock_release();
     fail_install = true;
     submit(v, XIAOTAI_UI_OTA_CONFIRM_INSTALL);
@@ -392,7 +392,7 @@ int main(void)
     xiaotai_delay_ms(100);
     assert(fail_install && !downloads);
     live_lock_acquire();
-    g_live.ai_io_reserving = 0;
+    g_live.ai.io_reserving = 0;
     live_lock_release();
     v = wait_stage(XIAOTAI_UI_OTA_FAILED);
     assert(!fail_install && v.failure == XIAOTAI_UI_OTA_FAILURE_BUSY && !xiaotai_quiesced());

@@ -23,7 +23,7 @@ static void room_wire_failed(void *ctx)
 static bool room_wire_current(const live_ai_io_op_t *op)
 {
     live_lock_acquire();
-    bool match = !g_live.ai_io_stopping &&
+    bool match = !g_live.ai.io_stopping &&
                  g_live.fg_rtc_gen == op->rtc_gen &&
                  live_snap_locked()->room.generation == op->biz_gen;
     live_lock_release();

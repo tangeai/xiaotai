@@ -89,7 +89,7 @@ void live_sess_clear_room_private_locked(void)
     xiaotai_live_wipe(g_live.room.local_password, sizeof g_live.room.local_password);
     memset(&g_live.room.active, 0, sizeof g_live.room.active);
     memset(g_live.room.session_id, 0, sizeof g_live.room.session_id);
-    g_live.ai_handoff_target_pending_room_id[0] = '\0';
+    g_live.ai.handoff_target_pending_room_id[0] = '\0';
     g_live.room.closed_during_join_count = 0U;
     g_live.room.closed_during_join_gen = 0U;
     memset(g_live.room.closed_during_join, 0, sizeof g_live.room.closed_during_join);
@@ -115,11 +115,11 @@ bool live_sess_record_room_closed_if_inflight_locked(const char *room_id, bool *
     if (out_teardown_now) *out_teardown_now = false;
     if (!room_id || !room_id[0]) return false;
     if (live_snap_locked()->room.state != XIAOTAI_UI_SESSION_CONNECTING || g_live.room.active.id[0] != '\0' ||
-        g_live.fg_rtc_gen == 0U || (!g_live.ai_handoff_target_inflight && !g_live.ai_handoff_target_done_pending)) {
+        g_live.fg_rtc_gen == 0U || g_live.ai.target == AI_EMPTY) {
         return false;
     }
-    if (g_live.ai_handoff_target_pending_room_id[0] != '\0') {
-        if (strcmp(g_live.ai_handoff_target_pending_room_id, room_id) == 0) {
+    if (g_live.ai.handoff_target_pending_room_id[0] != '\0') {
+        if (strcmp(g_live.ai.handoff_target_pending_room_id, room_id) == 0) {
             if (out_teardown_now) *out_teardown_now = true;
             return true;
         }
@@ -196,7 +196,6 @@ static void activate_room(uint64_t rtc_gen)
 #endif
     if (mst == XIAOTAI_MEDIA_OK) {
         live_lock_acquire();
-        g_live.media_started = true;
         g_live.media_gen = rtc_gen;
         live_lock_release();
         if (mops->start) mst = mops->start(rtc_gen);
@@ -212,7 +211,7 @@ static void activate_room(uint64_t rtc_gen)
     live_lock_acquire();
     if (g_live.fg_rtc_gen == rtc_gen && live_snap_locked()->room.state == XIAOTAI_UI_SESSION_CONNECTING) {
         if (live_sess_deadline_expired(g_live.room.deadline_us)) err = XIAOTAI_ERR_TIMEOUT;
-        if (!err && !g_live.ai_io_stopping && live_view_room_step_locked(ROOM_MEDIA_READY)) {
+        if (!err && !g_live.ai.io_stopping && live_view_room_step_locked(ROOM_MEDIA_READY)) {
             live_sess_cancel_room_timer_locked();
             g_live.room.start_us = xiaotai_time_us();
             live_publish_locked();
@@ -229,7 +228,7 @@ static xiaotai_err_t read_members(uint64_t rtc)
     xiaotai_cloud_service_session *cs = g_live.cloud_session;
     const xiaotai_live_cloud_ops_t ops = g_live.cloud_ops;
     const bool active = rtc == g_live.fg_rtc_gen && live_snap_locked()->room.state == XIAOTAI_UI_SESSION_ACTIVE &&
-                        g_live.room.phase != ROOM_LEAVING && !g_live.ai_io_stopping;
+                        g_live.room.phase != ROOM_LEAVING && !g_live.ai.io_stopping;
     live_lock_release();
     if (!active || !cs || !ops.room_member_read) return XIAOTAI_OK;
     /* Keep the published table until every row of the new revision is available. */
@@ -257,7 +256,7 @@ static xiaotai_err_t read_members(uint64_t rtc)
     }
     live_lock_acquire();
     if (rtc == g_live.fg_rtc_gen && live_snap_locked()->room.state == XIAOTAI_UI_SESSION_ACTIVE &&
-        g_live.room.phase != ROOM_LEAVING && !g_live.ai_io_stopping) {
+        g_live.room.phase != ROOM_LEAVING && !g_live.ai.io_stopping) {
         xiaotai_ui_room_member_t *old = g_live.room.members;
         g_live.room.members = next;
         next = old;
@@ -280,7 +279,7 @@ void live_sess_room_refresh_members_owner(uint64_t rtc_gen)
 void live_sess_room_on_rtc_signal(const xiaotai_cloud_service_rtc_signal *ev)
 {
     live_lock_acquire();
-    if (g_live.ai_io_stopping || g_live.fg_rtc_gen != ev->generation) {
+    if (g_live.ai.io_stopping || g_live.fg_rtc_gen != ev->generation) {
         live_lock_release();
         return;
     }

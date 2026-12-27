@@ -512,13 +512,13 @@ static xiaotai_err_t post_impl(const xiaotai_ui_request_t *request, bool externa
                 live_publish_locked();
 #endif
             } else if (request->action == XIAOTAI_UI_AI_STOP &&
-                       g_live.ai_handoff_pending &&
-                       g_live.ai_handoff.biz_gen == request->generation) {
+                       g_live.ai.transfer == AI_REPLY &&
+                       g_live.ai.handoff.biz_gen == request->generation) {
                 /* Atomically mark cancellation at enqueue time so an already-finishing
                  * ai_io_worker completion cannot beat the queued AI_STOP on owner. */
-                g_live.ai_handoff_cancel_biz_gen = request->generation;
-                g_live.ai_handoff.kind = LIVE_AI_HANDOFF_NONE;
-                xiaotai_live_wipe(g_live.ai_handoff.room_password, sizeof g_live.ai_handoff.room_password);
+                g_live.ai.handoff_cancel_biz_gen = request->generation;
+                g_live.ai.handoff.kind = LIVE_AI_HANDOFF_NONE;
+                xiaotai_live_wipe(g_live.ai.handoff.room_password, sizeof g_live.ai.handoff.room_password);
             }
         }
     }
@@ -711,7 +711,7 @@ void live_set_video_caps(xiaotai_media_video_capabilities_t caps)
 void live_set_view_playback_capable(bool capable)
 {
     live_lock_acquire();
-    g_live.view_playback_disabled = !capable;
+    g_live.view.playback_disabled = !capable;
     live_lock_release();
 }
 
@@ -753,8 +753,8 @@ void xiaotai_live_set_system_hooks(const xiaotai_live_system_hooks_t *hooks)
 void xiaotai_live_notify_system_reset_failed(void)
 {
     live_lock_acquire();
-    if (g_live.registered && !g_live.ai_io_stopping && g_live.system_resetting) {
-        g_live.system_resetting = false;
+    if (g_live.registered && !g_live.ai.io_stopping && g_live.system_action == SYS_FACTORY_RESET) {
+        g_live.system_action = system_finish(g_live.system_action, SYS_FACTORY_RESET);
         live_view_count_last_failures_locked();
         live_publish_locked();
     }
@@ -772,14 +772,14 @@ void xiaotai_live_set_handover_defer(bool defer)
 void xiaotai_live_set_ai_connect_timeout_ms(uint32_t timeout_ms)
 {
     live_lock_acquire();
-    g_live.ai_connect_timeout_ms = timeout_ms;
+    g_live.ai.connect_timeout_ms = timeout_ms;
     live_lock_release();
 }
 
 void xiaotai_live_set_ai_handshake_timeout_ms(uint32_t timeout_ms)
 {
     live_lock_acquire();
-    g_live.ai_handshake_timeout_ms = timeout_ms;
+    g_live.ai.handshake_timeout_ms = timeout_ms;
     live_lock_release();
 }
 
@@ -816,16 +816,16 @@ static void cancel_ai_handoff_on_offline_locked(void)
     /* A held start fails; the drain timer says so. Its invite code goes at once. */
     xiaotai_live_wipe(&g_live.held_start.item.req.invite, sizeof g_live.held_start.item.req.invite);
     g_live.held_start.deadline_us = 1;
-    if (g_live.ai_handoff_wait_drain) {
-        g_live.ai_handoff_wait_drain = false;
-        xiaotai_live_wipe(&g_live.ai_handoff, sizeof g_live.ai_handoff);
+    if (g_live.ai.transfer == AI_DRAIN) {
+        g_live.ai.transfer = AI_FREE;
+        xiaotai_live_wipe(&g_live.ai.handoff, sizeof g_live.ai.handoff);
     }
-    if (g_live.ai_handoff_pending) {
-        g_live.ai_handoff_remote_ended = true;
-        g_live.ai_handoff.kind = LIVE_AI_HANDOFF_NONE;
-        xiaotai_live_wipe(&g_live.ai_handoff.wechat_contact, sizeof g_live.ai_handoff.wechat_contact);
-        xiaotai_live_wipe(g_live.ai_handoff.room_code, sizeof g_live.ai_handoff.room_code);
-        xiaotai_live_wipe(g_live.ai_handoff.room_password, sizeof g_live.ai_handoff.room_password);
+    if (g_live.ai.transfer == AI_REPLY) {
+        g_live.ai.handoff_remote_ended = true;
+        g_live.ai.handoff.kind = LIVE_AI_HANDOFF_NONE;
+        xiaotai_live_wipe(&g_live.ai.handoff.wechat_contact, sizeof g_live.ai.handoff.wechat_contact);
+        xiaotai_live_wipe(g_live.ai.handoff.room_code, sizeof g_live.ai.handoff.room_code);
+        xiaotai_live_wipe(g_live.ai.handoff.room_password, sizeof g_live.ai.handoff.room_password);
     }
 }
 
@@ -867,9 +867,9 @@ xiaotai_err_t xiaotai_live_set_online(bool online, uint64_t online_generation)
     const bool changed = g_live.cloud_online != cloud_ok || g_live.online_gen != (cloud_ok ? online_generation : 0U);
     if (changed) {
         drop_online_data_locked();
-        g_live.view_passive_retry_count = 0U;
-        g_live.view_passive_backoff_on_drain = false;
-        g_live.view_passive_backoff_online_gen = 0U;
+        g_live.view.passive_retry_count = 0U;
+        g_live.view.backoff_on_drain = false;
+        g_live.view.passive_backoff_online_gen = 0U;
         cancel_ai_handoff_on_offline_locked();
     }
     g_live.cloud_online = cloud_ok;
@@ -927,7 +927,7 @@ bool live_name_left_out(const live_left_out_t *list, const char *normalized)
 
 static bool contacts_online_locked(void)
 {
-    return g_live.registered && !g_live.ai_io_stopping && !g_live.system_resetting &&
+    return g_live.registered && !g_live.ai.io_stopping && g_live.system_action != SYS_FACTORY_RESET &&
            g_live.net_connected && g_live.cloud_online && g_live.online_gen;
 }
 

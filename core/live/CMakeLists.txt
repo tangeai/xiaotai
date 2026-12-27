@@ -5,6 +5,8 @@ set(xiaotai_live_sources
     live_session.c live_session_view.c live_session_call.c live_session_busy.c
     call_ring.c call_answer.c call_dial.c call_signal.c
     live_session_room.c room_join.c room_io.c
+    session_worker.c session_drain.c session_lease.c session_system.c
+    ai_worker.c ai_handoff.c ai_session.c view_io.c
     live_session_ai.c live_session_pending.c)
 set(xiaotai_live_local_sources
     live_session_inputs.c live_session_watch.c live_session_observe.c

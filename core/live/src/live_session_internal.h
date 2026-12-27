@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MIT
 #pragma once
-/* Private internal contract shared exclusively among core/desk/src/live_session*.c.
- * Never placed under any include/ directory and never included outside core/desk/src/. */
+/* Private contract for the live session coordinator and its domain handlers. */
 #include "live_state.h"
 
 #define LIVE_TAG "live_session"
@@ -115,7 +114,11 @@ static inline xiaotai_video_mode_t live_sess_preferred_video(live_sess_video_que
     return mode == XIAOTAI_VIDEO_H264 || mode == XIAOTAI_VIDEO_MJPEG ? mode : XIAOTAI_VIDEO_OFF;
 }
 
-/* Coordinator & shared infrastructure (live_session.c). */
+/* Coordinator & shared infrastructure (live_session.c, session_*.c). */
+void live_sess_cancel_rtc_drain_timer_locked(void);
+void live_sess_cancel_sys_pending_timer_locked(void);
+bool live_sess_answer_handover_ready_locked(void);
+void live_sess_system_request_owner(const xiaotai_ui_request_t *req, bool external);
 bool live_sess_system_busy_locked(void);
 void live_sess_leave_view_locked(void);
 bool live_sess_enter_operation(void);
@@ -255,7 +258,9 @@ void live_sess_room_exec_io_op(live_ai_io_op_t *op);
 bool live_sess_room_on_rtc_event_locked(const xiaotai_cloud_service_rtc_event *ev);
 void live_sess_room_on_rtc_signal(const xiaotai_cloud_service_rtc_signal *ev);
 
-/* AI chat & AI voice intent handoff domain (live_session_ai.c). */
+/* AI chat & AI voice intent handoff domain (live_session_ai.c, ai_*.c). */
+void live_sess_fail_ai_session_owner(uint64_t biz_gen, uint64_t rtc_gen, const char *stage, xiaotai_err_t err,
+                                     bool stop_rtc);
 void live_sess_cancel_ai_connect_timer_locked(void);
 void live_sess_cancel_ai_handshake_timer_locked(void);
 void live_sess_clear_ai_handoff_locked(void);
