@@ -108,10 +108,13 @@ static xiaotai_err_t busy_pump_start(uint64_t rtc, bool video, void *ctx)
     return e ? e : fa_pump_start(rtc, video, ctx);
 }
 
+static atomic_uint dial_attempts;
+
 static xiaotai_err_t busy_dial(xiaotai_cloud_service_session *s, const char *peer, bool video,
                                char *room, size_t cap)
 {
     assert(!xiaotai_on_owner());
+    ++dial_attempts;
     const xiaotai_err_t e = busy_at(BUSY_ACCESS);
     return e ? e : fc_call_request(s, peer, video, room, cap);
 }
@@ -122,6 +125,7 @@ static void busy_boot(void)
         .net_snapshot = fa_net_snapshot, .pump_start = busy_pump_start, .pump_stop = fa_pump_stop};
     busy_arm(BUSY_NONE, 0U, XIAOTAI_OK);
     boot_env(3000U, 3000U);
+    dial_attempts = 0U;
     xiaotai_live_cloud_ops_t ops = k_fake_cloud_ops;
     ops.ai_access = busy_ai_access;
     ops.ai_role_id = busy_ai_role;

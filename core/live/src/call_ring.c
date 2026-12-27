@@ -397,7 +397,7 @@ void live_sess_finish_call_owner(uint64_t gen, xiaotai_ui_call_reason_t reason, 
         /* An access request reserves a generation before opening any RTC. */
         const bool awaiting_access = live_snap_locked()->call.incoming &&
                                      live_snap_locked()->call.state == XIAOTAI_UI_CALL_CONNECTING &&
-                                     !g_live.call.has_access;
+                                     g_live.call.access == CALL_ACCESS_NONE;
         rtc_gen = awaiting_access ? 0U : g_live.call.rtc_gen;
         g_live.call.info_ready_rtc = 0U;
         g_live.call.rtc_gen = 0U;
@@ -413,7 +413,7 @@ void live_sess_finish_call_owner(uint64_t gen, xiaotai_ui_call_reason_t reason, 
         live_view_set_call_video_rotation_locked(0U);
         live_view_set_call_video_dir_locked(XIAOTAI_UI_CALL_VIDEO_NONE);
         live_view_set_call_is_wechat_locked(0U);
-        g_live.call.has_access = false;
+        g_live.call.access = CALL_ACCESS_NONE;
         g_live.call.handover_gen = 0U;
         g_live.call.handover_drain_err = XIAOTAI_OK;
         g_live.call.lease_retry = false;

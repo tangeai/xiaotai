@@ -82,7 +82,7 @@ static void start_call_rtc_owner(uint64_t gen, uint64_t rtc, xiaotai_err_t err,
     if (!expired && !err) {
         g_live.call.access_retry_gen = 0U;
         g_live.call.access_ref = ref;
-        g_live.call.has_access = true;
+        g_live.call.access = CALL_ACCESS_READY;
     }
     live_lock_release();
     if (expired) {
@@ -196,7 +196,7 @@ void live_call_connect_owner(uint64_t gen)
     const xiaotai_cloud_service_voip_ref ref = g_live.call.voip_ref;
     const uint64_t online = g_live.online_gen;
     /* Already there when only rtc_start was busy last time. */
-    const bool has_access = g_live.call.has_access;
+    const bool has_access = g_live.call.access != CALL_ACCESS_NONE;
     const xiaotai_cloud_service_access_ref access = g_live.call.access_ref;
     cs = g_live.cloud_session;
     cops = g_live.cloud_ops;

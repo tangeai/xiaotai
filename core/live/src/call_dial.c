@@ -290,9 +290,10 @@ void live_sess_call_hangup_action_owner(uint64_t generation)
         if (state == XIAOTAI_UI_CALL_DIALING) {
             tell = g_live.cloud_ops.call_cancel;
         } else if (!live_snap_locked()->call_is_wechat && live_snap_locked()->call.incoming &&
-                   state == XIAOTAI_UI_CALL_ANSWERING && !g_live.call.has_access) {
-            /* Still waiting for a lease or admission. Once call_info is in flight,
-             * hangup must serialize behind it even before RTC reports connected. */
+                   (state == XIAOTAI_UI_CALL_ANSWERING || state == XIAOTAI_UI_CALL_CONNECTING) &&
+                   !live_snap_locked()->call.cloud_connected && g_live.call.access != CALL_CONNECT_SUBMITTED) {
+            /* Before rtc_connect accepts the answer the invitation is still pending.
+             * Once submitted, use hangup even if CONNECTED has not arrived yet. */
             tell = g_live.cloud_ops.call_reject;
         } else {
             tell = g_live.cloud_ops.call_hangup;

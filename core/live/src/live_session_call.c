@@ -355,7 +355,7 @@ bool live_sess_call_on_rtc_event_locked(const xiaotai_cloud_service_rtc_event *e
     const bool incoming = live_snap_locked()->call.incoming != 0U;
     const bool expired = (incoming || live_snap_locked()->call_is_wechat) && state == XIAOTAI_UI_CALL_CONNECTING &&
                          (g_live.call.answer_deadline_us <= 0 || live_sess_deadline_expired(g_live.call.answer_deadline_us));
-    const bool has_acc = g_live.call.has_access;
+    const bool has_acc = g_live.call.access == CALL_ACCESS_READY;
     const xiaotai_cloud_service_access_ref ref = g_live.call.access_ref;
     xiaotai_cloud_service_session *cs = g_live.cloud_session;
     xiaotai_live_cloud_ops_t cops = g_live.cloud_ops;
@@ -376,7 +376,10 @@ bool live_sess_call_on_rtc_event_locked(const xiaotai_cloud_service_rtc_event *e
             } else {
                 /* rtc_connect transferred the invitation to RTC teardown. */
                 live_lock_acquire();
-                if (g_live.call.rtc_gen == ev->generation) g_sess.incoming = (live_sess_voip_rejection_t){0};
+                if (g_live.call.rtc_gen == ev->generation) {
+                    g_live.call.access = CALL_CONNECT_SUBMITTED;
+                    g_sess.incoming = (live_sess_voip_rejection_t){0};
+                }
                 live_lock_release();
             }
         }

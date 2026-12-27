@@ -4672,8 +4672,8 @@ static void test_call_http_races(void)
         assert(!g_cloud.rtc_idle_calls);
         assert(!g_cloud.rtc_start_calls && g_cloud.call_cancel_calls == (incoming ? 0U : 1U));
         if (!timeout) {
-            assert(!g_cloud.call_reject_calls && g_cloud.call_hangup_calls == (i == 0U ? 1U : 0U));
-            if (i == 0U) assert(!strcmp(g_cloud.last_hangup_room, "old"));
+            assert(!g_cloud.call_hangup_calls && g_cloud.call_reject_calls == (i == 0U ? 1U : 0U));
+            if (i == 0U) assert(!strcmp(g_cloud.last_rejected_room, "old"));
         }
         assert(snap_now().call.generation == next && snap_now().call.state == XIAOTAI_UI_CALL_RINGING);
         finish_call_end();
@@ -4710,13 +4710,32 @@ static void test_answer_hangup_before_connected(void)
     view_post(XIAOTAI_UI_ANSWER, gen);
     assert(snap_now().call.state == XIAOTAI_UI_CALL_CONNECTING && !snap_now().call.cloud_connected);
     assert(g_cloud.call_info_calls == 1U && g_cloud.rtc_start_calls == 1U);
+    assert(!g_cloud.rtc_connect_calls);
+    view_post(XIAOTAI_UI_HANGUP, gen);
+    assert(call_idle() && snap_now().call.end_reason == XIAOTAI_UI_LOCAL_HANGUP);
+    assert(g_cloud.call_reject_calls == 1U && !strcmp(g_cloud.last_rejected_room, "connecting"));
+    assert(!g_cloud.call_hangup_calls && !g_cloud.call_cancel_calls && g_cloud.rtc_idle_calls == 1U);
+    finish_call_end();
+
+    /* #822: the platform accepted connect, but CONNECTED has not reached the owner. */
+    boot_call_end(5000U);
+    g_cloud.auto_rtc_connect = false;
+    const uint64_t fast = ring_from("fast");
+    view_post(XIAOTAI_UI_ANSWER, fast);
+    const xiaotai_cloud_service_rtc_event ready = {
+        .generation = g_cloud.last_rtc_gen, .state = XIAOTAI_CLOUD_SERVICE_RTC_READY};
+    assert(!xiaotai_live_feed_rtc_event(&ready));
+    assert(!xiaotai_live_feed_rtc_event(&ready)); /* Duplicate readiness cannot submit a second answer. */
+    settle();
+    assert(g_cloud.rtc_connect_calls == 1U && !snap_now().call.cloud_connected);
+    assert(snap_now().call.state == XIAOTAI_UI_CALL_CONNECTING);
     g_cloud.hangup_busy = 2U;
-    post_owner(XIAOTAI_UI_HANGUP, gen);
+    post_owner(XIAOTAI_UI_HANGUP, fast);
     assert(call_idle() && snap_now().call.end_reason == XIAOTAI_UI_LOCAL_HANGUP);
     assert(wait_until(hung_up, 1000U) && !g_cloud.hangup_busy);
     settle();
     assert(g_cloud.call_hangup_calls == 1U && !g_cloud.call_reject_calls);
-    assert(!strcmp(g_cloud.last_hangup_room, "connecting"));
+    assert(!strcmp(g_cloud.last_hangup_room, "fast"));
     assert(!g_cloud.call_cancel_calls && g_cloud.rtc_idle_calls == 1U);
     finish_call_end();
 
@@ -8436,8 +8455,19 @@ static void test_busy_dial_and_commands(void)
         assert(wait_until(dial_completed, 1000U));
         settle();
         assert(call_dialing() && g_cloud.rtc_start_calls == 1U && busy_hits == 2U);
+        assert(dial_attempts == (i ? 1U : 3U));
         view_post(XIAOTAI_UI_HANGUP, snap_now().call.generation);
     }
+
+    /* A platform failure is final, even when the same entry point can return BUSY. */
+    busy_boot();
+    assert(!xiaotai_live_set_contacts(&peer, 1U));
+    settle();
+    busy_arm(BUSY_ACCESS, 0U, XIAOTAI_FAIL);
+    view_post(XIAOTAI_UI_DIAL, snap_now().contacts_generation);
+    assert(call_idle() && snap_now().call.end_reason == XIAOTAI_UI_CLOUD_FAILED);
+    assert(dial_attempts == 1U && !g_cloud.rtc_start_calls);
+
     busy_boot();
     assert(!xiaotai_live_set_contacts(&peer, 1U));
     settle();

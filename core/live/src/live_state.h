@@ -265,7 +265,7 @@ typedef struct {
     live_dial_end_t dial_ends[LIVE_DIAL_END_CAP];
     uint8_t next_dial_end;
     xiaotai_cloud_service_access_ref access_ref;
-    bool has_access;
+    live_call_access_t access;
     uint32_t confirm_timer_id;
     uint32_t ring_timer_id;
     live_ring_t ring;
