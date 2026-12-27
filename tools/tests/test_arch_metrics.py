@@ -16,7 +16,7 @@ STATE = "core/desk/src/live_state.h"
 HEADER = "hal/include/xiaotai/demo.h"
 
 
-class MetricsTest(unittest.TestCase):
+class MetricsRepo(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -47,6 +47,19 @@ class MetricsTest(unittest.TestCase):
         self.assertEqual(result.returncode, expected, result.stderr + result.stdout)
         return result.stdout
 
+    def track(self, issue):
+        symbol = f"legacy_{issue}"
+        path = f"core/old{issue}.c"
+        self.write(path, f"void {symbol}(void) {{}}")
+        return dict(id=f"old-{issue}", name="Old API", layer="core", owner_issue=issue,
+                    status="active", introduced_for="migration", remove_when="last caller migrates",
+                    markers={path: symbol})
+
+    def ledger(self, *entries):
+        self.write("tools/3_0_dual_track_ledger.json", json.dumps(list(entries)))
+
+
+class MetricsTest(MetricsRepo):
     def test_invalid_thresholds_block_clean_diff(self):
         script = self.root / TOOL.name
         script.write_bytes(TOOL.read_bytes())
@@ -138,7 +151,7 @@ class MetricsTest(unittest.TestCase):
     def test_weekly_issues(self):
         self.write("tools/3_0_policy.json", '[{"issue":1},{"issue":2}]')
         self.write("tools/3_0_boundary_exceptions.json", '[{"issue":1}]')
-        self.write("tools/3_0_dual_track_ledger.json", '{"entries":[{"issue":3}]}')
+        self.ledger(self.track(3))
         self.write("gh", "#!/bin/sh\ncase $2 in */1) echo closed;; */2) echo open;; *) exit 1;; esac\n")
         (self.root / "gh").chmod(0o755)
         with patch.dict(os.environ, PATH=str(self.root) + os.pathsep + os.environ["PATH"]):
@@ -362,7 +375,7 @@ class MetricsTest(unittest.TestCase):
         self.write("net/a.c", "#ifdef ESP_PLATFORM\n#endif\n")
         self.write("core/desk/src/a.c", '#include "xiaotai/live_assembly.h"\n')
         self.write("core/media/src/b.c", '#include "xiaotai/live_assembly.h"\n')
-        self.write("tools/3_0_dual_track_ledger.json", '[{"issue":7},{"issue":8}]')
+        self.ledger(self.track(7), self.track(8))
         self.write("tools/3_0_boundary_exceptions.json", '[{"count":4}]')
         self.write("app/a.c", "while (busy()) xiaotai_delay_ms(10);")
         report = json.loads(self.cli("--format", "json"))
