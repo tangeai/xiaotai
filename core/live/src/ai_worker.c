@@ -160,6 +160,46 @@ static bool ai_start_current(const live_ai_io_op_t *op)
     return match;
 }
 
+static bool command_current(const live_ai_io_op_t *op)
+{
+    live_lock_acquire();
+    const bool handoff = op->kind == LIVE_AI_IO_TOOL_HANDOFF;
+    const bool match = !g_live.ai.io_stopping && g_live.cloud_session == op->cs &&
+                       live_snap_locked()->ai.generation == op->biz_gen && g_live.fg_rtc_gen == op->rtc_gen &&
+                       (handoff ? live_snap_locked()->ai.state == XIAOTAI_UI_SESSION_ENDING &&
+                                  g_live.ai.transfer == AI_REPLY && g_live.ai.handoff_cancel_biz_gen != op->biz_gen &&
+                                  !g_live.ai.handoff_remote_ended && g_live.ai.handoff_remote_end_rtc_gen != op->rtc_gen &&
+                                  g_live.online_gen == g_live.ai.handoff.online_gen
+                                : live_snap_locked()->ai.state == XIAOTAI_UI_SESSION_ACTIVE &&
+                                  g_live.online_gen == op->online_gen);
+    live_lock_release();
+    return match;
+}
+
+static xiaotai_err_t send_command(const live_ai_io_op_t *op, live_busy_wait_t *wait)
+{
+    if (!op->cops.rtc_send_command) return XIAOTAI_ERR_NOT_SUPPORTED;
+    xiaotai_err_t err;
+    do {
+        err = op->cops.rtc_send_command(op->cs, op->rtc_gen, op->packet.word, op->packet.payload, op->packet.size);
+    } while (live_sess_busy_again(wait, err, op, command_current));
+    return err;
+}
+
+static bool target_current(const live_ai_io_op_t *op)
+{
+    live_lock_acquire();
+    const bool valid = g_live.cloud_session == op->cs && g_live.online_gen == op->online_gen &&
+                       (op->kind == LIVE_CALL_DIAL
+                            ? live_snap_locked()->call.state == XIAOTAI_UI_CALL_DIALING &&
+                              live_snap_locked()->call.generation == op->biz_gen &&
+                              !live_sess_deadline_expired(g_live.call.answer_deadline_us)
+                            : live_snap_locked()->room.state == XIAOTAI_UI_SESSION_CONNECTING &&
+                              live_snap_locked()->room.generation == op->biz_gen && g_live.fg_rtc_gen == op->rtc_gen);
+    live_lock_release();
+    return valid;
+}
+
 void live_sess_ai_exec_io_op(live_ai_io_op_t *op)
 {
     if (!op) return;
@@ -353,22 +393,10 @@ void live_sess_ai_exec_io_op(live_ai_io_op_t *op)
     }
     case LIVE_AI_IO_INTERRUPT:
     case LIVE_AI_IO_SEND_CMD: {
-        live_lock_acquire();
-        const bool still_active = !g_live.ai.io_stopping &&
-                                  live_snap_locked()->ai.state == XIAOTAI_UI_SESSION_ACTIVE &&
-                                  live_snap_locked()->ai.generation == op->biz_gen &&
-                                  g_live.fg_rtc_gen == op->rtc_gen;
-        live_lock_release();
-        if (!still_active) {
-            live_sess_post_op_drain_if_needed(op->cs, &op->cops, op->rtc_gen);
-            return;
-        }
-
-        if (op->cops.rtc_send_command) {
-            const xiaotai_err_t cerr =
-                op->cops.rtc_send_command(op->cs, op->rtc_gen, op->packet.word, op->packet.payload, op->packet.size);
+        if (command_current(op)) {
+            const xiaotai_err_t cerr = send_command(op, &wait);
             if (cerr != XIAOTAI_OK) {
-                if (op->kind == LIVE_AI_IO_INTERRUPT)
+                if (op->kind == LIVE_AI_IO_INTERRUPT && command_current(op))
                     post_ai_io_fail(op->biz_gen, op->rtc_gen, "interrupt_send", cerr, true);
                 XIAOTAI_LOGW(LIVE_TAG, "ai command send failed: gen=%llu rtc_gen=%llu word=0x%lx err=%d",
                              (unsigned long long)op->biz_gen, (unsigned long long)op->rtc_gen,
@@ -411,22 +439,19 @@ void live_sess_ai_exec_io_op(live_ai_io_op_t *op)
             live_sess_post_op_drain_if_needed(op->cs, &op->cops, op->rtc_gen);
             return;
         }
-        bool reply_failed = false;
-        if (op->packet.size > 0U) {
-            const xiaotai_err_t rerr =
-                (op->cs && op->cops.rtc_send_command)
-                    ? op->cops.rtc_send_command(op->cs, op->rtc_gen, op->packet.word, op->packet.payload, op->packet.size)
-                    : XIAOTAI_ERR_NOT_SUPPORTED;
+        bool reply_failed = !command_current(op);
+        if (!reply_failed && op->packet.size > 0U) {
+            const xiaotai_err_t rerr = send_command(op, &wait);
             if (rerr != XIAOTAI_OK) {
                 XIAOTAI_LOGW(LIVE_TAG, "ai tool reply send failed: gen=%llu rtc_gen=%llu err=%d",
                              (unsigned long long)op->biz_gen, (unsigned long long)op->rtc_gen, (int)rerr);
                 reply_failed = true;
             }
         }
-        if (!reply_failed && op->cs && op->cops.rtc_send_command) {
+        if (!reply_failed && op->cs && op->cops.rtc_send_command && command_current(op)) {
             xiaotai_err_t eerr = xiaotai_cloud_ai_end(&op->packet);
             if (eerr == XIAOTAI_OK)
-                eerr = op->cops.rtc_send_command(op->cs, op->rtc_gen, op->packet.word, op->packet.payload, op->packet.size);
+                eerr = send_command(op, &wait);
             if (eerr != XIAOTAI_OK) {
                 XIAOTAI_LOGW(LIVE_TAG, "ai handoff end_session send failed: gen=%llu rtc_gen=%llu err=%d",
                              (unsigned long long)op->biz_gen, (unsigned long long)op->rtc_gen, (int)eerr);
@@ -461,11 +486,13 @@ void live_sess_ai_exec_io_op(live_ai_io_op_t *op)
             XIAOTAI_LOGI(LIVE_TAG, "wx dial gen=%llu %s", (unsigned long long)op->biz_gen,
                          op->video ? "video" : "audio");
             if (op->cs && op->cops.voip_cancel) {
-                if (op->handoff.has_opaque_ref && op->cops.voip_call_by_ref) {
-                    err = op->cops.voip_call_by_ref(op->cs, op->handoff.opaque_ref, op->dir, op->biz_gen);
-                } else if (op->cops.voip_call) {
-                    err = op->cops.voip_call(op->cs, &op->handoff.wechat_contact, op->dir, op->biz_gen);
-                }
+                do {
+                    if (op->handoff.has_opaque_ref && op->cops.voip_call_by_ref) {
+                        err = op->cops.voip_call_by_ref(op->cs, op->handoff.opaque_ref, op->dir, op->biz_gen);
+                    } else if (op->cops.voip_call) {
+                        err = op->cops.voip_call(op->cs, &op->handoff.wechat_contact, op->dir, op->biz_gen);
+                    }
+                } while (live_sess_busy_again(&wait, err, op, target_current));
                 if (err == XIAOTAI_OK) {
                     const live_sess_voip_attempt_t attempt = {op->cs, op->cops.voip_cancel, op->biz_gen};
                     live_lock_acquire();
@@ -491,7 +518,9 @@ void live_sess_ai_exec_io_op(live_ai_io_op_t *op)
             }
         } else {
             if (op->cs && op->cops.call_request) {
-                err = op->cops.call_request(op->cs, op->handoff.peer_id, op->video, room, sizeof room);
+                do {
+                    err = op->cops.call_request(op->cs, op->handoff.peer_id, op->video, room, sizeof room);
+                } while (live_sess_busy_again(&wait, err, op, target_current));
                 if (err == XIAOTAI_OK && room[0] != '\0') {
                     live_lock_acquire();
                     const bool still_dial = !g_live.ai.io_stopping && g_live.cloud_online &&
@@ -536,9 +565,12 @@ void live_sess_ai_exec_io_op(live_ai_io_op_t *op)
         xiaotai_cloud_service_room room = {0};
         xiaotai_cloud_service_access acc = {0};
         const char *stage = "join";
-        xiaotai_err_t err = (op->cs && op->cops.room_join)
-                                ? op->cops.room_join(op->cs, op->handoff.room_code, op->handoff.room_password)
-                                : XIAOTAI_ERR_NOT_SUPPORTED;
+        xiaotai_err_t err;
+        do {
+            err = (op->cs && op->cops.room_join)
+                      ? op->cops.room_join(op->cs, op->handoff.room_code, op->handoff.room_password)
+                      : XIAOTAI_ERR_NOT_SUPPORTED;
+        } while (live_sess_busy_again(&wait, err, op, target_current));
         xiaotai_live_wipe(op->handoff.room_password, sizeof op->handoff.room_password);
         live_sess_room_log(stage, err);
 
@@ -562,8 +594,10 @@ void live_sess_ai_exec_io_op(live_ai_io_op_t *op)
 
         if (err == XIAOTAI_OK) {
             stage = "assignment";
-            err = (op->cs && op->cops.room_assignment) ? op->cops.room_assignment(op->cs, &room)
-                                                       : XIAOTAI_ERR_NOT_SUPPORTED;
+            do {
+                err = (op->cs && op->cops.room_assignment) ? op->cops.room_assignment(op->cs, &room)
+                                                           : XIAOTAI_ERR_NOT_SUPPORTED;
+            } while (live_sess_busy_again(&wait, err, op, target_current));
             live_sess_room_log(stage, err);
         }
         if (err == XIAOTAI_OK && (!room.assigned || !room.id[0] || strcmp(room.code, op->handoff.room_code) != 0)) {
@@ -608,8 +642,10 @@ void live_sess_ai_exec_io_op(live_ai_io_op_t *op)
             xiaotai_cloud_service_link link = {.room = room};
             memcpy(link.session_id, op->handoff.room_session_id, sizeof link.session_id);
             stage = "token";
-            err = (op->cs && op->cops.room_connect) ? op->cops.room_connect(op->cs, &link, &acc)
-                                                    : XIAOTAI_ERR_NOT_SUPPORTED;
+            do {
+                err = (op->cs && op->cops.room_connect) ? op->cops.room_connect(op->cs, &link, &acc)
+                                                        : XIAOTAI_ERR_NOT_SUPPORTED;
+            } while (live_sess_busy_again(&wait, err, op, target_current));
             live_sess_room_log(stage, err);
         }
 

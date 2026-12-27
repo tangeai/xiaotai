@@ -359,7 +359,7 @@ void live_sess_finish_call_owner(uint64_t gen, xiaotai_ui_call_reason_t reason, 
     bool active_match = false;
     bool cancel = false;
     bool check_sys = false;
-    bool hold_lease_for_drain = false;
+    bool keep_lease = false;
     live_sess_voip_rejection_t decline = {0};
     uint64_t rtc_gen = 0U;
 #if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
@@ -419,9 +419,11 @@ void live_sess_finish_call_owner(uint64_t gen, xiaotai_ui_call_reason_t reason, 
         g_live.call.lease_retry = false;
         g_live.call.access_retry_gen = 0U;
         g_live.call.talk_start_us = 0;
-        hold_lease_for_drain = g_live.call.lease.active && g_live.call.lease_draining_rtc_gen != 0U &&
-                               g_live.draining_rtc_gen == g_live.call.lease_draining_rtc_gen &&
-                               !g_live.ai.io_stopping;
+        /* A ringing invitation borrows the call view, never the pending dial's lease. */
+        keep_lease = g_live.call.pending_dial.active ||
+                     (g_live.call.lease.active && g_live.call.lease_draining_rtc_gen != 0U &&
+                      g_live.draining_rtc_gen == g_live.call.lease_draining_rtc_gen &&
+                      !g_live.ai.io_stopping);
 #if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
         if (g_live.ai.io_stopping) {
             live_sess_cancel_waiting_locked();
@@ -458,7 +460,7 @@ void live_sess_finish_call_owner(uint64_t gen, xiaotai_ui_call_reason_t reason, 
                 g_live.draining_rtc_gen = rtc_gen;
                 if (g_live.call.lease.active && !g_live.ai.io_stopping) {
                     g_live.call.lease_draining_rtc_gen = rtc_gen;
-                    hold_lease_for_drain = true;
+                    keep_lease = true;
                 }
                 live_lock_release();
                 live_sess_arm_rtc_drain_retry_owner(rtc_gen);
@@ -469,7 +471,7 @@ void live_sess_finish_call_owner(uint64_t gen, xiaotai_ui_call_reason_t reason, 
             (void)live_sess_recheck_draining_rtc_owner();
         }
     }
-    if (active_match && !hold_lease_for_drain) {
+    if (active_match && !keep_lease) {
         live_sess_lease_release_owner(&g_live.call.lease);
     }
     if (active_match) {

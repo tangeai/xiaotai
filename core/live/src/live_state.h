@@ -66,6 +66,7 @@ typedef enum {
     LIVE_BUSY_CONNECT = 0,
     LIVE_BUSY_PUMP,
     LIVE_BUSY_MEMBERS,
+    LIVE_BUSY_START,
     LIVE_BUSY_STEPS,
 } live_busy_step_t;
 

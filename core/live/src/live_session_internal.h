@@ -161,6 +161,7 @@ bool live_sess_busy_wait_locked(live_busy_wait_t *wait, uint64_t gen);
 bool live_sess_busy_again(live_busy_wait_t *wait, xiaotai_err_t err, const live_ai_io_op_t *op,
                           bool (*current)(const live_ai_io_op_t *op));
 bool live_sess_busy_can_run(live_busy_step_t step, uint64_t rtc_gen);
+void live_sess_start_target_rtc_owner(uint64_t rtc_gen);
 bool live_sess_busy_later_owner(live_busy_step_t step, uint64_t rtc_gen, xiaotai_err_t err);
 xiaotai_err_t live_sess_recheck_draining_rtc_owner(void);
 void live_sess_clear_older_draining_locked(uint64_t started_rtc_gen);
