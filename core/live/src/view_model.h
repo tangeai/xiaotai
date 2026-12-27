@@ -38,7 +38,8 @@ typedef struct {
 const live_view_model_t *live_view_locked(void);
 const xiaotai_ui_snapshot_t *live_snap_locked(void);
 
-void live_view_model_reset(void);
+/* Caller holds the live lock through both view and business state wipes. */
+void live_view_reset_locked(void);
 void live_view_init_locked(void);
 void live_view_build_locked(xiaotai_ui_snapshot_t *copy);
 void live_view_output_locked(xiaotai_media_status_t status, unsigned volume, bool muted);

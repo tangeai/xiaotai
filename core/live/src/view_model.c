@@ -21,7 +21,7 @@ const xiaotai_ui_snapshot_t *live_snap_locked(void)
     return &s_view.snap;
 }
 
-void live_view_model_reset(void)
+void live_view_reset_locked(void)
 {
     xiaotai_live_wipe(&s_view, sizeof s_view);
 }

@@ -124,7 +124,7 @@ void xiaotai_live_reset(void)
     live_lock_acquire();
     live_session_reset_timers_locked();
     xiaotai_mem_free(g_live.members);
-    live_view_model_reset();
+    live_view_reset_locked();
     xiaotai_live_wipe(&g_live, sizeof g_live);
     live_lock_release();
     live_diag_reset();

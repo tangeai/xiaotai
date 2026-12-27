@@ -65,7 +65,6 @@ int main(void)
     op.interrupt = true;
     op.payload_len = g_live.ai_interrupt_size;
     assert(op.payload_len <= sizeof(op.payload));
-    live_lock_release();
     memcpy(op.payload, g_live.ai_interrupt_packet, op.payload_len);
     live_sess_ai_exec_io_op(&op);
     assert(attempts == 2 && g_live.ai_fail_pending && g_live.ai_fail_stop_rtc);
