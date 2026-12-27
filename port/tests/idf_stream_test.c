@@ -2,16 +2,20 @@
 #include "bus_host.h"
 #include "port_conformance.h"
 #include "streams_idf.h"
+#include <assert.h>
+#include <stdbool.h>
+#include <string.h>
+
+static bool ready;
+
+#ifdef BUS_I2S
 #include "driver/i2s_common.h"
 #include "soc/soc_caps.h"
-#include <assert.h>
-#include <string.h>
 
 static i2s_chan_info_t rx = {.dir = I2S_DIR_RX, .mode = I2S_COMM_MODE_TDM, .total_dma_buf_size = 64};
 static i2s_chan_info_t tx = {.dir = I2S_DIR_TX, .mode = I2S_COMM_MODE_STD, .total_dma_buf_size = 64};
 static uint16_t samples[] = {1, 2, 3, 4};
 static size_t written;
-static bool ready;
 
 int i2s_channel_get_info(i2s_chan_handle_t channel, i2s_chan_info_t *info)
 {
@@ -109,6 +113,8 @@ static int test_pcm(void)
     assert(!ops->close(out, 0) && !tx.is_enabled);
     return 0;
 }
+
+#endif
 
 #if defined(BUS_CAMERA_CSI) || defined(BUS_CAMERA_DVP)
 static uint8_t pixels[8];
@@ -217,11 +223,16 @@ static int test_camera(void)
 int main(void)
 {
     const port_requirement_t required[] = {
+#ifdef BUS_I2S
         {XIAOTAI_CHIP_PCM, 0, XIAOTAI_PCM_CAPTURE | XIAOTAI_PCM_PLAYBACK, test_pcm},
+#endif
 #if defined(BUS_CAMERA_CSI) || defined(BUS_CAMERA_DVP)
         {XIAOTAI_CHIP_CAMERA, 0, XIAOTAI_CAMERA_CAPTURE, test_camera},
 #endif
     };
+#ifndef BUS_I2S
+    assert(!xiaotai_chip_query(XIAOTAI_CHIP_PCM));
+#endif
 #if !defined(BUS_CAMERA_CSI) && !defined(BUS_CAMERA_DVP)
     assert(!xiaotai_chip_query(XIAOTAI_CHIP_CAMERA));
 #endif
