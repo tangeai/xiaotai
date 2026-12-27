@@ -361,7 +361,7 @@ void live_sess_arm_drain_retry_owner(void)
         if (seq == 0U) seq = ++g_live.drain_timer_seq;
     }
     live_lock_release();
-    if (!need_arm) return;
+    if (!seq) return; /* Only an armed request receives a nonzero sequence. */
 
     uint32_t tid = 0U;
     const xiaotai_err_t terr = xiaotai_timer_start(

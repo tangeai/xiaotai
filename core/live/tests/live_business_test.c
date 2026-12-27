@@ -8878,7 +8878,7 @@ static void test_b2_2_c2_p0_worker_drain_keeps_fg_lease_and_gates_call_lease(voi
      *   1) It MUST NOT clear draining_rtc_gen without owner releasing fg_lease (otherwise
      *      fg_lease is reclaimed after 3s and permanently wedged in recovering!).
      *   2) It MUST NOT call xiaotai_live_complete_handover() while call_lease is still
-     *      ungranted (and live_session_call.c:904 MUST reject ungranted handover complete). */
+     *      ungranted (and live_session_on_handover_complete MUST reject ungranted handover complete). */
     boot_env(500U, 500U);
     g_cloud.auto_ai_handshake = true;
     g_cloud.simulate_business_slot = true;

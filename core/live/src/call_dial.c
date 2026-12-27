@@ -8,9 +8,10 @@
 /* The contact book may change while a dial waits for the previous lease. */
 void live_sess_remember_dial_locked(uint64_t gen, const char *peer, bool video)
 {
-    g_live.call.dial_target.generation = gen;
-    g_live.call.dial_target.video = video;
-    live_copy_utf8(g_live.call.dial_target.peer, sizeof g_live.call.dial_target.peer, peer);
+    live_call_domain_t *call = &g_live.call;
+    call->dial_target.generation = gen;
+    call->dial_target.video = video;
+    live_copy_utf8(call->dial_target.peer, sizeof call->dial_target.peer, peer);
 }
 
 void live_sess_update_dial_video(uint64_t gen, bool video)
