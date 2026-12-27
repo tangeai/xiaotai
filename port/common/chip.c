@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MIT
 #include "bus_internal.h"
 #include "xiaotai/port/mqtt.h"
+#if defined(BUS_I2S) || defined(BUS_CAMERA_DVP) || defined(BUS_CAMERA_CSI)
+#include "streams_idf.h"
+#endif
 #ifdef BUS_HASH
 #include "hash_internal.h"
 #endif
@@ -37,6 +40,12 @@ static const xiaotai_chip_cap_t caps[] = {
     BUS(KV_RO, 0, BUS_KV_RO_LIMIT, bus_kv_ro),
 #ifdef BUS_HASH
     BUS(HASH, XIAOTAI_HASH_SHA256, HASH_UPDATE_LIMIT, bus_hash),
+#endif
+#ifdef BUS_I2S
+    BUS(PCM, XIAOTAI_PCM_CAPTURE | XIAOTAI_PCM_PLAYBACK, IDF_PCM_LIMIT, bus_pcm),
+#endif
+#if defined(BUS_CAMERA_DVP) || defined(BUS_CAMERA_CSI)
+    BUS(CAMERA, XIAOTAI_CAMERA_CAPTURE, IDF_CAMERA_LIMIT, bus_camera),
 #endif
     BUS(I2C, 0, BUS_BYTES, bus_i2c),
     BUS(SPI, 0, BUS_BYTES, bus_spi),

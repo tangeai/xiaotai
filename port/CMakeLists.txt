@@ -34,7 +34,7 @@ if(ESP_PLATFORM)
         INCLUDE_DIRS "${dir}/include" "${dir}/esp-idf/include"
         PRIV_INCLUDE_DIRS "${dir}/common"
         REQUIRES freertos heap log
-        PRIV_REQUIRES esp_driver_i2c esp_driver_spi esp_driver_gpio esp_driver_ledc pthread
+        PRIV_REQUIRES esp_driver_i2s esp_driver_i2c esp_driver_spi esp_driver_gpio esp_driver_ledc pthread
                       esp_timer esp_hw_support esp_system esp_app_format nvs_flash mbedtls lwip spi_flash
                       http_parser esp_partition app_update bootloader_support esp_driver_uart esp_driver_usb_serial_jtag esp_http_client
                       ${dsi_priv_requires})
@@ -49,6 +49,19 @@ if(ESP_PLATFORM)
                 target_compile_definitions(${COMPONENT_LIB} PRIVATE BUS_HASH=1)
             endif()
         endif()
+    endif()
+    if(CONFIG_SOC_I2S_SUPPORTED)
+        target_sources(${COMPONENT_LIB} PRIVATE "${dir}/esp-idf/pcm_idf.c")
+        target_compile_definitions(${COMPONENT_LIB} PRIVATE BUS_I2S=1)
+    endif()
+    if(IDF_TARGET STREQUAL "esp32s3" AND "espressif__esp32-camera" IN_LIST build_components)
+        target_sources(${COMPONENT_LIB} PRIVATE "${dir}/esp-idf/camera_idf.c")
+        target_compile_definitions(${COMPONENT_LIB} PRIVATE BUS_CAMERA_DVP=1)
+        idf_component_optional_requires(PRIVATE espressif__esp32-camera)
+    elseif(IDF_TARGET STREQUAL "esp32p4" AND "espressif__esp_video" IN_LIST build_components)
+        target_sources(${COMPONENT_LIB} PRIVATE "${dir}/esp-idf/camera_idf.c")
+        target_compile_definitions(${COMPONENT_LIB} PRIVATE BUS_CAMERA_CSI=1)
+        idf_component_optional_requires(PRIVATE espressif__esp_video)
     endif()
     if(CONFIG_SOC_MIPI_DSI_SUPPORTED)
         target_sources(${COMPONENT_LIB} PRIVATE "${dir}/esp-idf/dsi_idf.c")
