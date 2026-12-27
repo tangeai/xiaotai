@@ -944,13 +944,14 @@ def run(root: Path, board: Path, product: Path, out: Path, check: bool, *, tirtc
     return drift
 
 
-def main(argv: list[str]) -> int:
+def utf8_output() -> None:
+    """Redirected Windows streams can use a code page narrower than valid paths."""
     for stream in (sys.stdout, sys.stderr):
-        try:
-            "中".encode(stream.encoding or "ascii")
-        except (LookupError, UnicodeEncodeError):
-            if hasattr(stream, "reconfigure"):
-                stream.reconfigure(encoding="utf-8", errors="replace")
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="backslashreplace")
+
+
+def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description="小钛 3.0 清单驱动生成器")
     parser.add_argument("--board", type=Path)
     parser.add_argument("--variant", help="选择板卡变体，省略时使用默认变体")
@@ -988,4 +989,5 @@ def main(argv: list[str]) -> int:
 
 
 if __name__ == "__main__":
+    utf8_output()
     sys.exit(main(sys.argv[1:]))

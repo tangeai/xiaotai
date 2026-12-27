@@ -490,4 +490,7 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    from generate_3_0_config import utf8_output
+
+    utf8_output()
     raise SystemExit(main())

@@ -35,7 +35,7 @@ class EmbeddedRegistry(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
-        self.root = Path(folder.name).resolve()
+        self.root = Path(folder.name).resolve() / "project \u5f20"
         for name in (gen.VERSION_FILE, gen.NEEDS_HEADER, gen.COMPANION, "product/interaction/profiles.json"):
             target = self.root / name
             target.parent.mkdir(exist_ok=True, parents=True)
@@ -132,7 +132,7 @@ class EmbeddedRegistry(unittest.TestCase):
         def build(*args, profile=""):
             env = dict(os.environ, PYTHONPATH=str(ROOT / "tools"), XIAOTAI_BUILD_PROFILE=profile)
             return subprocess.run([sys.executable, str(script), *args], cwd=self.root, env=env,
-                                  capture_output=True, text=True, timeout=30)
+                                  capture_output=True, encoding="utf-8", timeout=30)
 
         for args, profile in ((["--release"], ""), (["--dry-run"], "release"), ([], "release")):
             with self.subTest(args=args, profile=profile):
@@ -145,6 +145,8 @@ class EmbeddedRegistry(unittest.TestCase):
         self.assertFalse(dispatched.exists())
         result = build("--board", board["id"])
         self.assertEqual(result.returncode, 0, result.stderr)
+        # A zero exit code alone misses decoding failures on pipe reader threads.
+        self.assertIn(self.root.name, result.stdout)
         self.assertTrue(dispatched.exists())
 
     def test_strict_and_registry_gates_agree(self):

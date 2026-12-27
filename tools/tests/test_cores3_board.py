@@ -27,7 +27,7 @@ class CoreS3BoardTest(unittest.TestCase):
         result = subprocess.run(
             [sys.executable, str(ROOT / "tools/build.py"), "--board", board.id,
              "--variant", "default", "--dry-run"],
-            capture_output=True, text=True)
+            capture_output=True, encoding="utf-8")
         self.assertEqual(result.returncode, 0, result.stderr)
         files = gen.render(ROOT, board.manifest_path, ROOT / "products/companion/product.json")
         self.assertIn(b"touch-full", files[gen.HEADER_NAME])
@@ -45,11 +45,11 @@ class CoreS3BoardTest(unittest.TestCase):
     def test_default_build_selects_supported_panel_and_rejects_removed_panel(self):
         base = [sys.executable, str(ROOT / "tools/build.py"),
                 "--board", "m5stack-cores3-lite", "--dry-run"]
-        default = subprocess.run(base, capture_output=True, text=True)
+        default = subprocess.run(base, capture_output=True, encoding="utf-8")
         self.assertEqual(default.returncode, 0, default.stderr)
         self.assertIn("build_3_0.py", default.stdout)
         rejected = subprocess.run(base + ["--variant", "ili9342e"],
-                                  capture_output=True, text=True)
+                                  capture_output=True, encoding="utf-8")
         self.assertNotEqual(rejected.returncode, 0)
         self.assertIn("variant", rejected.stderr.lower())
 
