@@ -354,7 +354,7 @@ class FactoryRecovery(unittest.TestCase):
                     "--factory-updater", str(valid_img),
                     "--dry-run",
                 ],
-                capture_output=True, text=True, check=False,
+                capture_output=True, encoding="utf-8", check=False,
             )
             self.assertEqual(res.returncode, 0, res.stderr)
             self.assertIn("--factory-updater", res.stdout)
@@ -368,7 +368,7 @@ class FactoryRecovery(unittest.TestCase):
                     "--factory-updater", str(valid_img),
                     "--generate-only",
                 ],
-                capture_output=True, text=True, check=False,
+                capture_output=True, encoding="utf-8", check=False,
             )
             self.assertEqual(gen_res.returncode, 0, gen_res.stderr)
             self.assertEqual(

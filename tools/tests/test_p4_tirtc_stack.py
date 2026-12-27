@@ -272,7 +272,7 @@ class P4TiRtcStackTest(unittest.TestCase):
                     "--tirtc-dir", str(fake_sdk),
                     "--dry-run",
                 ],
-                capture_output=True, text=True, check=False,
+                capture_output=True, encoding="utf-8", check=False,
             )
             self.assertEqual(res.returncode, 0, res.stderr)
             self.assertIn("--tirtc-dir", res.stdout)
@@ -286,7 +286,7 @@ class P4TiRtcStackTest(unittest.TestCase):
                     "--tirtc-dir", str(Path(tmp) / "missing-sdk"),
                     "--dry-run",
                 ],
-                capture_output=True, text=True, check=False,
+                capture_output=True, encoding="utf-8", check=False,
             )
             self.assertEqual(bad.returncode, 2)
             self.assertIn("tirtc_sources.py fetch esp32p4-idf6.1", bad.stderr)
@@ -302,7 +302,7 @@ class P4TiRtcStackTest(unittest.TestCase):
                     "--tirtc-dir", "",
                     "--dry-run",
                 ],
-                capture_output=True, text=True, env=env, check=False,
+                capture_output=True, encoding="utf-8", env=env, check=False,
             )
             self.assertEqual(blocked.returncode, 2)
             self.assertIn("python3 tools/tirtc_sources.py fetch esp32p4-idf6.1", blocked.stderr)

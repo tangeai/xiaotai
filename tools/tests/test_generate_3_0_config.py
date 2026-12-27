@@ -8,6 +8,7 @@ import io
 from importlib.util import find_spec
 import json
 import math
+import os
 from pathlib import Path
 import re
 import shutil
@@ -58,6 +59,31 @@ def quiet_main(argv):
     with contextlib.redirect_stdout(io.StringIO()) as out:
         code = gen.main(argv)
     return code, out.getvalue()
+
+
+class BuilderOutputTests(unittest.TestCase):
+    def test_redirected_output_preserves_unicode_paths(self):
+        # GBK can represent Chinese, but not every valid Windows filename.
+        with tempfile.TemporaryDirectory() as tmp:
+            for encoding in ("gbk", "cp1252"):
+                path = Path(tmp) / encoding / "工程 \u2713"
+                path.mkdir(parents=True)
+                product = path / "product.json"
+                shutil.copyfile(P4_PRODUCT, product)
+                pair = ["--board", C3_BOARD, "--product", product]
+                env = dict(os.environ, PYTHONIOENCODING=encoding, XIAOTAI_BUILD_PROFILE="dev")
+                for script, args, out in (
+                    ("build.py", ["--board", "xmini-c3-v3", "--dry-run", "--tirtc-dir="], path / "dry"),
+                    ("build_3_0.py", [*pair, "--generate-only", "--tirtc-dir="], path / "stage"),
+                    ("generate_3_0_config.py", pair, path / "generated"),
+                ):
+                    with self.subTest(encoding=encoding, script=script):
+                        result = subprocess.run([sys.executable, REPO / "tools" / script, *args, "--out", out],
+                                                cwd=REPO, env=env, capture_output=True)
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        self.assertIn(path.name, result.stdout.decode("utf-8"))
+                        self.assertNotIn("Traceback", result.stderr.decode("utf-8"))
+                self.assertFalse((path / "dry").exists())
 
 
 class BoardCapabilityTests(unittest.TestCase):

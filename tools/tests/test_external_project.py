@@ -32,7 +32,7 @@ class ExternalProject(unittest.TestCase):
 
     def cli(self, *args, code=0):
         result = subprocess.run([sys.executable, str(ROOT / "tools/build.py"), *args],
-                                cwd=self.directory.parent, text=True, capture_output=True)
+                                cwd=self.directory.parent, encoding="utf-8", capture_output=True)
         self.assertEqual(result.returncode, code, result.stdout + result.stderr)
         return result.stdout
 
@@ -51,7 +51,7 @@ class ExternalProject(unittest.TestCase):
                     env["IDF_PATH"] = value
                 result = subprocess.run([sys.executable, str(ROOT / "tools/build.py"), "build", ".",
                                          "--out", f"build-{index}"], cwd=self.directory, env=env,
-                                        text=True, capture_output=True)
+                                        encoding="utf-8", capture_output=True)
                 self.assertFalse(marker.exists(), "executed project-local tools/idf.py")
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("IDF_PATH", result.stderr + result.stdout)

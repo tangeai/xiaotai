@@ -306,4 +306,5 @@ def compile_project(target, project, out, sdk):
 
 
 if __name__ == "__main__":
+    gen.utf8_output()
     sys.exit(main())
