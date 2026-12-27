@@ -162,6 +162,8 @@ unsigned media_gain_locked(void);
 bool media_prompt_busy_locked(void);
 void media_prompt_reserve_locked(bool reserved);
 xiaotai_media_status_t xt_pending_close(void);
+bool xt_output_terminal(void);
+xiaotai_err_t xt_output_open(const xiaotai_audio_output_t *speaker);
 xiaotai_err_t xt_output_close(const xiaotai_audio_output_t *speaker);
 bool xt_mix_block(media_mix_t *s, int16_t *pcm, unsigned count);
 void xt_mix_done(media_mix_t *s, bool ok);

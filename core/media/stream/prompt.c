@@ -187,7 +187,7 @@ static xiaotai_media_status_t setup(void)
         p->desc.rate_hz != REC_SPEECH_RATE || p->desc.encoding != XIAOTAI_AUDIO_PCM16 ||
         !p->desc.channels || p->desc.channels > XIAOTAI_AUDIO_CHANNELS_MAX)
         return XIAOTAI_MEDIA_UNSUPPORTED;
-    xiaotai_err_t err = p->open(p->self);
+    xiaotai_err_t err = xt_output_open(p);
     if (err) return err == XIAOTAI_ERR_TIMEOUT ? XIAOTAI_MEDIA_IO : media_error(err);
     idle.speaker = p;
     idle.gain = UINT32_MAX;
@@ -246,7 +246,7 @@ static xiaotai_media_status_t render(void)
         if (canceled()) break;
         size_t bytes = n * channels * sizeof(*pcm);
 #if defined(XIAOTAI_MEDIA_STREAM_IO) && XIAOTAI_MEDIA_STREAM_IO
-        if (xiaotai_hal_audio_write_timed(p, pcm, bytes, 20)) return XIAOTAI_MEDIA_IO;
+        if (xiaotai_hal_audio_write_timed(p, pcm, bytes, 100)) return XIAOTAI_MEDIA_IO;
 #else
         if (p->write(p->self, pcm, bytes)) return XIAOTAI_MEDIA_IO;
 #endif

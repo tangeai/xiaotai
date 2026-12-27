@@ -16,6 +16,22 @@ static uint64_t attempted, stopped;
 static unsigned level = 60U;
 static bool mute;
 static bool prompt_reserved;
+static bool output_terminal;
+
+/* All opens are serialized by the controller. A half-started output
+ * cannot be retried by a different playback path before reboot. */
+bool xt_output_terminal(void)
+{
+    return output_terminal;
+}
+
+xiaotai_err_t xt_output_open(const xiaotai_audio_output_t *p)
+{
+    if (output_terminal) return XIAOTAI_ERR_INVALID_STATE;
+    xiaotai_err_t err = p->open(p->self);
+    if (err == XIAOTAI_ERR_INVALID_STATE) output_terminal = true;
+    return err;
+}
 
 void media_prompt_reserve_locked(bool reserved)
 {

@@ -12,6 +12,8 @@
 
 static atomic_uint writes, frames, audible, faults, volume, last_gain;
 static atomic_int last_sample, close_error;
+static xiaotai_err_t open_error;
+static unsigned open_attempts;
 static atomic_bool fail, disable_error, reenter, in_flight;
 static const xiaotai_media_config_t playback = {.decode_audio = true, .playback = true};
 static uint8_t wav[48] = {'R','I','F','F',40,0,0,0,'W','A','V','E','f','m','t',' ',
@@ -27,7 +29,8 @@ xiaotai_err_t __wrap_xiaotai_event_emit(const char *name, const xiaotai_args_t *
 static xiaotai_err_t open_part(void *p)
 {
     (void)p;
-    return XIAOTAI_OK;
+    ++open_attempts;
+    return open_error;
 }
 static xiaotai_err_t close_part(void *p)
 {
@@ -233,11 +236,35 @@ static void mix(void)
     assert(!xiaotai_media_stop(8, 0));
     assert(!xiaotai_media_load_prompt(0, NULL, 0));
 }
+static void setup_failures(void)
+{
+    const uint32_t id = XIAOTAI_MEDIA_PROMPT_RINGBACK;
+    open_error = XIAOTAI_FAIL;
+    assert(xiaotai_media_prompt_start(10, id, NULL) == XIAOTAI_MEDIA_IO);
+    assert(xiaotai_media_prompt_cancel(10) == XIAOTAI_MEDIA_INVALID);
+    assert(!xiaotai_media_load_prompt(0, NULL, 0));
+    open_error = XIAOTAI_OK;
+    assert(!xiaotai_media_prompt_start(10, id, NULL));
+    assert(!xiaotai_media_prompt_cancel(10));
+
+    /* A failed hardware rollback is final for every output path until reboot. */
+    open_error = XIAOTAI_ERR_INVALID_STATE;
+    assert(xiaotai_media_prompt_start(11, id, NULL) == XIAOTAI_MEDIA_IO);
+    assert(xiaotai_media_prompt_cancel(11) == XIAOTAI_MEDIA_INVALID);
+    unsigned attempts = open_attempts;
+    open_error = XIAOTAI_OK;
+    assert(xiaotai_media_prompt_start(11, id, NULL) == XIAOTAI_MEDIA_IO);
+    assert(xiaotai_media_play_prompt(id) == XIAOTAI_MEDIA_IO);
+    assert(xiaotai_media_prepare(9, &playback) == XIAOTAI_MEDIA_IO);
+    assert(open_attempts == attempts);
+}
+
 int main(void)
 {
     assert(!xiaotai_hal_init());
     idle();
     bounds_and_cancel();
     mix();
+    setup_failures();
     return 0;
 }

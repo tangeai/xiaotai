@@ -7,7 +7,7 @@
 
 /* Device 0 is immutable for the boot. Only the serialized controller
  * opens devices. A failed rollback in one direction never poisons the other. */
-static bool input_terminal, output_terminal;
+static bool input_terminal;
 static const xiaotai_audio_output_t *pending;
 
 xiaotai_err_t xt_output_close(const xiaotai_audio_output_t *p)
@@ -19,7 +19,7 @@ xiaotai_err_t xt_output_close(const xiaotai_audio_output_t *p)
 
 xiaotai_media_status_t xt_pending_close(void)
 {
-    if (output_terminal) return XIAOTAI_MEDIA_IO;
+    if (xt_output_terminal()) return XIAOTAI_MEDIA_IO;
     if (!pending) return XIAOTAI_MEDIA_OK;
     xiaotai_err_t err = pending->close(pending->self);
     if (err == XIAOTAI_ERR_BUSY) return XIAOTAI_MEDIA_BUSY;
@@ -176,7 +176,7 @@ xiaotai_media_status_t media_audio_prepare(media_session_t *s)
 {
     xiaotai_media_status_t prev = s->cfg.playback ? xt_pending_close() : XIAOTAI_MEDIA_OK;
     if (prev) return prev;
-    if ((s->cfg.capture && input_terminal) || (s->cfg.playback && output_terminal)) return XIAOTAI_MEDIA_IO;
+    if (s->cfg.capture && input_terminal) return XIAOTAI_MEDIA_IO;
     if (s->cfg.capture) {
         const xiaotai_audio_input_t *m = s->mic = MEDIA_HAS_DEVICES ? xiaotai_hal_audio_input(0) : NULL;
         /* An unbounded read cannot be joined safely on stop. */
@@ -582,7 +582,7 @@ static void playback(void *arg)
         JitterResult result = playout_render(p, (uint32_t)(xiaotai_time_us() / 1000), continuous, &bridge, pcm);
         if (result == XT_JITTER_WAIT) {
             media_lock();
-            bool fill = s->mix.mixing;
+            bool fill = s->mix.mixing && s->speaker && s->speaker_open && s->enabled;
             if (fill) {
                 media_unlock();
                 write_samples(s, NULL, XIAOTAI_MEDIA_BOARD_FRAME, false);
@@ -652,10 +652,8 @@ static xiaotai_media_status_t open_input(media_session_t *s)
 
 static xiaotai_media_status_t open_output(media_session_t *s)
 {
-    if (output_terminal) return XIAOTAI_MEDIA_IO;
     const xiaotai_audio_output_t *p = s->speaker;
-    xiaotai_err_t err = p->open(p->self);
-    if (err == XIAOTAI_ERR_INVALID_STATE) output_terminal = true;
+    xiaotai_err_t err = xt_output_open(p);
     if (err) return media_error(err);
     s->speaker_open = true;
     output_enable_attempted = false;
@@ -720,7 +718,7 @@ static xiaotai_media_status_t start_reader(media_session_t *s)
 xiaotai_media_status_t media_refresh_capture_locked(media_session_t *s)
 {
     bool shared = s->speaker && s->mic->info.group && s->mic->info.group == s->speaker->info.group;
-    if (input_terminal || (shared && output_terminal)) return XIAOTAI_MEDIA_IO;
+    if (input_terminal || (shared && xt_output_terminal())) return XIAOTAI_MEDIA_IO;
     s->park_input = true;
     s->park_output = shared;
     while (s->capturing || (shared && s->writing)) media_pause_locked();
@@ -773,7 +771,7 @@ xiaotai_media_status_t media_refresh_capture_locked(media_session_t *s)
 
 xiaotai_media_status_t media_audio_start(media_session_t *s)
 {
-    if ((s->mic && input_terminal) || (s->speaker && output_terminal)) return XIAOTAI_MEDIA_IO;
+    if ((s->mic && input_terminal) || (s->speaker && xt_output_terminal())) return XIAOTAI_MEDIA_IO;
     xiaotai_media_status_t opened = s->mic ? open_input(s) : XIAOTAI_MEDIA_OK;
     if (!opened && s->speaker) opened = open_output(s);
     if (opened) return opened;
