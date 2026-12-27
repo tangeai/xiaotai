@@ -67,7 +67,9 @@ def _prepare_beken_components(
         f'xiaotai_beken_prepare_components("{ROOT}" "{gen_dir}")\n',
         encoding="utf-8",
     )
-    subprocess.run(["cmake", "-P", str(script)], check=True, capture_output=True, text=True)
+    result = subprocess.run(["cmake", "-P", str(script)], capture_output=True, text=True)
+    if result.returncode:
+        raise AssertionError(f"Component generation failed ({result.returncode}):\n{result.stderr}")
     return build_dir / "xiaotai_components"
 
 
@@ -215,6 +217,13 @@ class Bk7258ComponentsCmakeTests(unittest.TestCase):
                 cloud = (components / "xiaotai_cloud/CMakeLists.txt").read_text(encoding="utf-8")
                 for key, value in values.items():
                     self.assertIn(fr'"{key}=\"{value}\""', cloud)
+
+    def test_cloud_rejects_empty_ntp_servers(self) -> None:
+        for key in ("XIAOTAI_LIVE_NTP_PRIMARY", "XIAOTAI_LIVE_NTP_SECONDARY"):
+            with self.subTest(key=key), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                with self.assertRaisesRegex(AssertionError, f"{key} must not be empty"):
+                    _prepare_beken_components(root, root, extra_cmake=f'set({key} "")')
 
     def test_bk7258_aec_wiring_lwip_psram_and_camera_boot_reservation(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

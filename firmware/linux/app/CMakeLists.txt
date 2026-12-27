@@ -175,14 +175,19 @@ xt_module(xt_core
     core/desk/companion/vision_alarm.c core/desk/companion/vision_rules.c core/desk/companion/scene_evidence.c
     core/desk/companion/sound_results.c core/desk/companion/sound_worker.c
     core/cloud/assembly/live_station.c)
-foreach(key XIAOTAI_LIVE_NTP_PRIMARY XIAOTAI_LIVE_NTP_SECONDARY XIAOTAI_LIVE_TIMEZONE)
+foreach(key XIAOTAI_LIVE_NTP_PRIMARY XIAOTAI_LIVE_NTP_SECONDARY)
     if(DEFINED ${key})
-        if(NOT key STREQUAL "XIAOTAI_LIVE_TIMEZONE" AND "${${key}}" STREQUAL "")
+        string(LENGTH "${${key}}" _clock_length)
+        if(_clock_length EQUAL 0)
             message(FATAL_ERROR "${key} must not be empty")
         endif()
         target_compile_definitions(xt_core PRIVATE "${key}=\"${${key}}\"")
     endif()
 endforeach()
+# An explicit empty timezone selects UTC.
+if(DEFINED XIAOTAI_LIVE_TIMEZONE)
+    target_compile_definitions(xt_core PRIVATE "XIAOTAI_LIVE_TIMEZONE=\"${XIAOTAI_LIVE_TIMEZONE}\"")
+endif()
 option(XIAOTAI_BIND_REQUIRE_LOCAL_CONFIRM "Require device-side approval of a valid cloud grant" OFF)
 if(XIAOTAI_BIND_REQUIRE_LOCAL_CONFIRM)
     target_compile_definitions(xt_core PRIVATE XIAOTAI_BIND_REQUIRE_LOCAL_CONFIRM=1)

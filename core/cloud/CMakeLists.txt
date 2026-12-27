@@ -8,14 +8,19 @@ set(live_sources assembly/live_start.c assembly/online.c assembly/online_worker.
 list(TRANSFORM live_sources PREPEND "${CMAKE_CURRENT_LIST_DIR}/")
 
 function(xiaotai_live_clock_config target)
-    foreach(key XIAOTAI_LIVE_NTP_PRIMARY XIAOTAI_LIVE_NTP_SECONDARY XIAOTAI_LIVE_TIMEZONE)
+    foreach(key XIAOTAI_LIVE_NTP_PRIMARY XIAOTAI_LIVE_NTP_SECONDARY)
         if(DEFINED ${key})
-            if(NOT key STREQUAL "XIAOTAI_LIVE_TIMEZONE" AND "${${key}}" STREQUAL "")
+            string(LENGTH "${${key}}" _clock_length)
+            if(_clock_length EQUAL 0)
                 message(FATAL_ERROR "${key} must not be empty")
             endif()
             target_compile_definitions(${target} PRIVATE "${key}=\"${${key}}\"")
         endif()
     endforeach()
+    # An explicit empty timezone selects UTC.
+    if(DEFINED XIAOTAI_LIVE_TIMEZONE)
+        target_compile_definitions(${target} PRIVATE "XIAOTAI_LIVE_TIMEZONE=\"${XIAOTAI_LIVE_TIMEZONE}\"")
+    endif()
 endfunction()
 
 if(ESP_PLATFORM)
