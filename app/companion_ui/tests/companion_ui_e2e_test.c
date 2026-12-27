@@ -688,10 +688,15 @@ static char projected_label[32];
 static bool found;
 static char last_view_id[40], last_title[80], last_payload[144], last_choice[64];
 
+static size_t settings_fields;
 static void capture_target(const xiaotai_view_t *view, void *ctx)
 {
     (void)ctx;
     if (!(view->flags & XIAOTAI_VIEW_DISMISS) && view->id) {
+        if (!strcmp(view->id, "settings")) {
+            settings_fields = view->field_count;
+            if (settings_fields == 1) assert(!strcmp(view->fields[0].label, "麦克风"));
+        }
         snprintf(last_view_id, sizeof last_view_id, "%s", view->id);
         snprintf(last_title, sizeof last_title, "%s", view->title ? view->title : "");
         snprintf(last_payload, sizeof last_payload, "%s", view->text ? view->text : "");
@@ -840,6 +845,18 @@ static void test_binding_controls(void)
     assert(xiaotai_intent_post(target, &projected) == XIAOTAI_OK);
     owner_settle();
     assert(s_mock.bind_retry_calls == 1);
+    stop_capture();
+}
+
+static void test_settings_mask(void)
+{
+    start_capture("companion.sys.reset_ask");
+    assert(!xiaotai_live_set_settings(&(xiaotai_ui_settings_view_t){
+        .supported_mask = 1U << XIAOTAI_UI_SETTING_MIC_ENABLED}));
+    assert(!xiaotai_run(owner_nav_cb, (void *)(uintptr_t)XIAOTAI_COMPANION_PAGE_SETTINGS));
+    assert(xiaotai_signal_take(&s_owner_done, 5000));
+    owner_settle();
+    assert(settings_fields == 1);
     stop_capture();
 }
 
@@ -1572,6 +1589,7 @@ int main(void)
     test_queued_call_inputs();
     test_ticket_limits();
     test_binding_controls();
+    test_settings_mask();
     test_home_phone();
 #if defined(CONFIG_XIAOTAI_UI_LVGL) && CONFIG_XIAOTAI_UI_LVGL
     verify_7_page_groups_on_resolution(320U, 240U, XIAOTAI_UI_SURFACE_PIXEL_RGB565, "lcd320", true, true);

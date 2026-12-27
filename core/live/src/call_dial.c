@@ -173,7 +173,7 @@ void live_sess_continue_dial_with_lease_owner(uint64_t gen, uint64_t book_gen, u
     g_live.call.video_mode = mode;
     g_live.call.orig_video_dir = live_call_video_dir(video, down);
     g_live.call.contact_index = index;
-    g_live.call.contact_index_valid = true;
+    g_live.call.contact_index_valid = book_gen == live_snap_locked()->contacts_generation;
     g_live.call.rtc_gen = 0U;
     live_view_set_no_memory_locked(0U);
     live_view_dial_locked(gen, video, wechat);
@@ -387,6 +387,27 @@ void live_sess_call_camera_toggle_action_owner(uint64_t generation)
         return;
     }
     const bool next_off = live_snap_locked()->call_camera_off == 0U;
+    const uint64_t rtc = g_live.call.rtc_gen;
+    const xiaotai_live_media_ops_t media = *live_media_ops();
+    live_lock_release();
+    if (!rtc || !media.set_inputs) return;
+    /* Microphone publication is independently gated by set_capture on this path. */
+    const xiaotai_media_status_t status = media.set_inputs(
+        rtc, false, next_off ? XIAOTAI_MEDIA_CAMERA_OFF : XIAOTAI_MEDIA_CAMERA_LIVE);
+    live_lock_acquire();
+    if (g_live.ai.io_stopping || g_live.call.rtc_gen != rtc ||
+        live_snap_locked()->call.generation != generation ||
+        live_snap_locked()->call.state != XIAOTAI_UI_CALL_TALKING) {
+        live_lock_release();
+        return;
+    }
+    if (status != XIAOTAI_MEDIA_OK) {
+        live_lock_release();
+        XIAOTAI_LOGW(LIVE_TAG, "camera toggle failed: status=%d", (int)status);
+        if (status == XIAOTAI_MEDIA_IO || status == XIAOTAI_MEDIA_BUSY)
+            live_sess_finish_call_owner(generation, XIAOTAI_UI_HANDOVER_FAILED, true);
+        return;
+    }
     live_view_set_call_camera_off_locked(next_off ? 1U : 0U);
     if (next_off) {
         live_view_set_call_video_dir_locked(

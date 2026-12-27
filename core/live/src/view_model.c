@@ -53,7 +53,8 @@ void live_recompute_actions_locked(void)
         s_view.snap.actions = 0U;
         return;
     }
-    mask |= (UINT64_C(1) << XIAOTAI_UI_SET_OUTPUT);
+    if (s_view.settings_view.supported_mask & (1U << XIAOTAI_UI_SETTING_VOLUME))
+        mask |= (UINT64_C(1) << XIAOTAI_UI_SET_OUTPUT);
 
     const bool busy = fg_non_view_busy_locked();
     const bool view_open = view_open_locked();
@@ -135,7 +136,7 @@ void live_recompute_actions_locked(void)
         break;
     case XIAOTAI_UI_CALL_TALKING:
         mask |= (UINT64_C(1) << XIAOTAI_UI_CALL_MIC_TOGGLE);
-        if (s_view.snap.call.video != 0U) {
+        if (s_view.snap.call.video != 0U && live_media_ops()->set_inputs) {
             mask |= (UINT64_C(1) << XIAOTAI_UI_CALL_CAMERA_TOGGLE);
         }
         if (s_view.snap.call.video != 0U || g_live.call.down != 0U) {
@@ -671,6 +672,9 @@ xiaotai_err_t xiaotai_ui_recent_call(uint64_t revision, uint16_t index, xiaotai_
 
 void live_view_invalidate_recent_locked(void)
 {
+    /* A later hangup must not reintroduce an index from the previous book. */
+    g_live.call.contact_index_valid = false;
+    g_live.call.contact_index = 0U;
     bool changed = false;
     for (uint8_t i = 0U; i < s_view.snap.recent_calls_count && i < LIVE_MAX_RECENT_CALLS; ++i) {
         if (s_view.recent_calls[i].contact_index_valid != 0U || s_view.recent_calls[i].contact_index != 0U) {
@@ -729,7 +733,7 @@ void live_view_record_locked(const xiaotai_ui_recent_call_t *entry)
     }
     s_view.recent_calls[0] = *entry;
     s_view.snap.recent_calls_count = (uint8_t)(keep + 1U);
-    ++s_view.snap.recent_calls_revision;
+    if (!++s_view.snap.recent_calls_revision) ++s_view.snap.recent_calls_revision;
 }
 
 void live_view_finish_caption_locked(void)

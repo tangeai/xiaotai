@@ -111,8 +111,7 @@ void live_sess_execute_ai_handoff_target_owner(const live_ai_handoff_t *handoff)
             live_sess_leave_operation();
             return;
         }
-        /* Write call state and deadline BEFORE starting the one-shot timer so
-         * on_answer_timeout can never fire prematurely and drop the timeout. */
+        /* Publish state and deadline before arming the timer so an early timeout cannot be lost. */
         g_sess.outgoing = (live_sess_voip_attempt_t){0};
         g_live.call.voip_ref = (xiaotai_cloud_service_voip_ref){0};
         g_live.call.online = online;
@@ -131,8 +130,9 @@ void live_sess_execute_ai_handoff_target_owner(const live_ai_handoff_t *handoff)
             : down ? XIAOTAI_UI_CALL_VIDEO_RECVONLY
                    : XIAOTAI_UI_CALL_VIDEO_NONE;
         live_view_set_call_video_dir_locked(g_live.call.orig_video_dir);
-        g_live.call.contact_index_valid = !wechat;
-        g_live.call.contact_index = !wechat ? handoff->device_index : 0U;
+        const bool index_valid = !wechat && handoff->book_gen == live_snap_locked()->contacts_generation;
+        g_live.call.contact_index_valid = index_valid;
+        g_live.call.contact_index = index_valid ? handoff->device_index : 0U;
         live_view_set_peer_locked(peer_name[0] ? peer_name : peer_id);
         memcpy(g_live.call.peer_id, peer_id, sizeof g_live.call.peer_id);
         g_live.call_room[0] = '\0';

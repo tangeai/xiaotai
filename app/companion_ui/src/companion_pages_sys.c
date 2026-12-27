@@ -29,75 +29,95 @@ void companion_project_settings(companion_ui_state_t *st)
     memset(actions, 0, sizeof actions);
 
     size_t nf = 0U;
-    fields[nf++] = (xiaotai_view_field_t){
-        .kind = (uint8_t)XIAOTAI_FIELD_STEPPER,
-        .label = "音量",
-        .intent = COMP_INTENT_SETTING_VOLUME,
-        .value = (int32_t)sv->volume_percent,
-        .min = 0, .max = 100, .step = 10,
-        .text = "%",
-    };
-    fields[nf++] = (xiaotai_view_field_t){
-        .kind = (uint8_t)XIAOTAI_FIELD_SWITCH,
-        .label = "扬声器",
-        .intent = COMP_INTENT_SETTING_SPEAKER,
-        .value = sv->speaker_enabled ? 1 : 0,
-    };
-    fields[nf++] = (xiaotai_view_field_t){
-        .kind = (uint8_t)XIAOTAI_FIELD_SWITCH,
-        .label = "麦克风",
-        .intent = COMP_INTENT_SETTING_MIC,
-        .value = sv->mic_enabled ? 1 : 0,
-    };
-    fields[nf++] = (xiaotai_view_field_t){
-        .kind = (uint8_t)XIAOTAI_FIELD_STEPPER,
-        .label = "麦克风灵敏度",
-        .intent = COMP_INTENT_SETTING_MIC_SENS,
-        .value = (int32_t)(sv->mic_sensitivity ? sv->mic_sensitivity : 3U),
-        .min = 1, .max = 5, .step = 1,
-    };
-    fields[nf++] = (xiaotai_view_field_t){
-        .kind = (uint8_t)XIAOTAI_FIELD_SWITCH,
-        .label = "语音引导",
-        .intent = COMP_INTENT_SETTING_VOICE_GUIDE,
-        .value = sv->voice_guide ? 1 : 0,
-    };
-    fields[nf++] = (xiaotai_view_field_t){
-        .kind = (uint8_t)XIAOTAI_FIELD_SWITCH,
-        .label = "语音唤醒",
-        .intent = COMP_INTENT_SETTING_VOICE_WAKE,
-        .value = sv->voice_wake ? 1 : 0,
-    };
-    fields[nf++] = (xiaotai_view_field_t){
-        .kind = (uint8_t)XIAOTAI_FIELD_STEPPER,
-        .label = "屏幕亮度",
-        .intent = COMP_INTENT_SETTING_BRIGHTNESS,
-        .value = (int32_t)(sv->brightness_percent ? sv->brightness_percent : 80U),
-        .min = 10, .max = 100, .step = 10,
-        .text = "%",
-    };
-    fields[nf++] = (xiaotai_view_field_t){
-        .kind = (uint8_t)XIAOTAI_FIELD_CHOICE,
-        .label = "自动息屏",
-        .intent = COMP_INTENT_SETTING_AUTO_SLEEP,
-        .value = auto_sleep_to_choice(sv->auto_sleep_s),
-        .options = k_sleep_opts,
-        .option_count = sizeof(k_sleep_opts) / sizeof(k_sleep_opts[0]),
-    };
-    fields[nf++] = (xiaotai_view_field_t){
-        .kind = (uint8_t)XIAOTAI_FIELD_CHOICE,
-        .label = "提示音",
-        .intent = COMP_INTENT_SETTING_ACK_TONE,
-        .value = (sv->ack_tone <= XIAOTAI_UI_ACK_TONE_MALE) ? (int32_t)sv->ack_tone : 0,
-        .options = k_tone_opts,
-        .option_count = sizeof(k_tone_opts) / sizeof(k_tone_opts[0]),
-    };
-    fields[nf++] = (xiaotai_view_field_t){
-        .kind = (uint8_t)XIAOTAI_FIELD_SWITCH,
-        .label = "AI视觉",
-        .intent = COMP_INTENT_SETTING_AI_VISION,
-        .value = sv->ai_vision ? 1 : 0,
-    };
+    if (sv->supported_mask & (1U << XIAOTAI_UI_SETTING_VOLUME)) {
+        fields[nf++] = (xiaotai_view_field_t){
+            .kind = (uint8_t)XIAOTAI_FIELD_STEPPER,
+            .label = "音量",
+            .intent = COMP_INTENT_SETTING_VOLUME,
+            .value = (int32_t)sv->volume_percent,
+            .min = 0, .max = 100, .step = 10,
+            .text = "%",
+        };
+    }
+    if (sv->supported_mask & (1U << XIAOTAI_UI_SETTING_SPEAKER_ENABLED)) {
+        fields[nf++] = (xiaotai_view_field_t){
+            .kind = (uint8_t)XIAOTAI_FIELD_SWITCH,
+            .label = "扬声器",
+            .intent = COMP_INTENT_SETTING_SPEAKER,
+            .value = sv->speaker_enabled ? 1 : 0,
+        };
+    }
+    if (sv->supported_mask & (1U << XIAOTAI_UI_SETTING_MIC_ENABLED)) {
+        fields[nf++] = (xiaotai_view_field_t){
+            .kind = (uint8_t)XIAOTAI_FIELD_SWITCH,
+            .label = "麦克风",
+            .intent = COMP_INTENT_SETTING_MIC,
+            .value = sv->mic_enabled ? 1 : 0,
+        };
+    }
+    if (sv->supported_mask & (1U << XIAOTAI_UI_SETTING_MIC_SENSITIVITY)) {
+        fields[nf++] = (xiaotai_view_field_t){
+            .kind = (uint8_t)XIAOTAI_FIELD_STEPPER,
+            .label = "麦克风灵敏度",
+            .intent = COMP_INTENT_SETTING_MIC_SENS,
+            .value = (int32_t)(sv->mic_sensitivity ? sv->mic_sensitivity : 3U),
+            .min = 1, .max = 5, .step = 1,
+        };
+    }
+    if (sv->supported_mask & (1U << XIAOTAI_UI_SETTING_VOICE_GUIDE)) {
+        fields[nf++] = (xiaotai_view_field_t){
+            .kind = (uint8_t)XIAOTAI_FIELD_SWITCH,
+            .label = "语音引导",
+            .intent = COMP_INTENT_SETTING_VOICE_GUIDE,
+            .value = sv->voice_guide ? 1 : 0,
+        };
+    }
+    if (sv->supported_mask & (1U << XIAOTAI_UI_SETTING_VOICE_WAKE)) {
+        fields[nf++] = (xiaotai_view_field_t){
+            .kind = (uint8_t)XIAOTAI_FIELD_SWITCH,
+            .label = "语音唤醒",
+            .intent = COMP_INTENT_SETTING_VOICE_WAKE,
+            .value = sv->voice_wake ? 1 : 0,
+        };
+    }
+    if (sv->supported_mask & (1U << XIAOTAI_UI_SETTING_BRIGHTNESS)) {
+        fields[nf++] = (xiaotai_view_field_t){
+            .kind = (uint8_t)XIAOTAI_FIELD_STEPPER,
+            .label = "屏幕亮度",
+            .intent = COMP_INTENT_SETTING_BRIGHTNESS,
+            .value = (int32_t)(sv->brightness_percent ? sv->brightness_percent : 80U),
+            .min = 10, .max = 100, .step = 10,
+            .text = "%",
+        };
+    }
+    if (sv->supported_mask & (1U << XIAOTAI_UI_SETTING_AUTO_SLEEP_S)) {
+        fields[nf++] = (xiaotai_view_field_t){
+            .kind = (uint8_t)XIAOTAI_FIELD_CHOICE,
+            .label = "自动息屏",
+            .intent = COMP_INTENT_SETTING_AUTO_SLEEP,
+            .value = auto_sleep_to_choice(sv->auto_sleep_s),
+            .options = k_sleep_opts,
+            .option_count = sizeof(k_sleep_opts) / sizeof(k_sleep_opts[0]),
+        };
+    }
+    if (sv->supported_mask & (1U << XIAOTAI_UI_SETTING_ACK_TONE)) {
+        fields[nf++] = (xiaotai_view_field_t){
+            .kind = (uint8_t)XIAOTAI_FIELD_CHOICE,
+            .label = "提示音",
+            .intent = COMP_INTENT_SETTING_ACK_TONE,
+            .value = (sv->ack_tone <= XIAOTAI_UI_ACK_TONE_MALE) ? (int32_t)sv->ack_tone : 0,
+            .options = k_tone_opts,
+            .option_count = sizeof(k_tone_opts) / sizeof(k_tone_opts[0]),
+        };
+    }
+    if (sv->supported_mask & (1U << XIAOTAI_UI_SETTING_AI_VISION)) {
+        fields[nf++] = (xiaotai_view_field_t){
+            .kind = (uint8_t)XIAOTAI_FIELD_SWITCH,
+            .label = "AI视觉",
+            .intent = COMP_INTENT_SETTING_AI_VISION,
+            .value = sv->ai_vision ? 1 : 0,
+        };
+    }
 
     /* Product rule: BOTH "重新配网" (REPROVISION) and "重置设备" (FACTORY_RESET)
      * MUST coexist on Settings page at the same time. */

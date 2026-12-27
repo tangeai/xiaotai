@@ -30,6 +30,7 @@
 #include "xiaotai/cloud_service.h"
 #include "xiaotai/framework.h"
 #include "xiaotai/identity.h"
+#include "xiaotai/preferences.h"
 #include "xiaotai/live_assembly.h"
 #include "xiaotai/live_business.h"
 #include "xiaotai/media_control.h"
@@ -2015,6 +2016,17 @@ static xiaotai_err_t live_start_cleanup_session(void)
     return XIAOTAI_OK;
 }
 
+static xiaotai_err_t live_setting_changed(xiaotai_ui_setting_key_t key, uint16_t value, void *ctx)
+{
+    (void)ctx;
+    const char *name = live_preference_key(key);
+    if (!name) return XIAOTAI_OK;
+    const xiaotai_err_t err = xiaotai_preferences_store_int(
+        name, key == XIAOTAI_UI_SETTING_SPEAKER_ENABLED ? !value : value);
+    if (err) XIAOTAI_LOGW(TAG, "preference queue failed: key=%s err=%d", name, (int)err);
+    return err;
+}
+
 static xiaotai_err_t live_module_init(void)
 {
     ensure_sync();
@@ -2058,6 +2070,7 @@ static xiaotai_err_t live_module_init(void)
         .reprovision = live_reprovision_bridge,
         .factory_reset = live_factory_reset_bridge,
         .contacts_refresh = live_contacts_refresh_bridge,
+        .on_setting_changed = live_setting_changed,
         .ctx = NULL,
     };
     xiaotai_live_set_media(&media_ops);
@@ -2082,6 +2095,7 @@ static xiaotai_err_t live_module_init(void)
     if (!err) err = live_station_subscribe();
     if (!err) err = live_observation_init();
 #endif
+    if (!err && s_has_available_needs) err = live_restore_settings(s_available_needs, xiaotai_preferences_load_int);
     if (!err) err = xiaotai_event_subscribe("net.state", on_link_event, NULL);
     if (!err) err = xiaotai_event_subscribe("net.signal", on_link_event, NULL);
     if (err == XIAOTAI_OK) err = xiaotai_event_subscribe("net.up", on_net_up_event, NULL);
@@ -2322,13 +2336,11 @@ void xiaotai_live_start_reset(void)
     atomic_store(&s_boot_health, 0U);
     xiaotai_live_reset();
     (void)live_start_cleanup_session();
-#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
-    /* Finalize local settings after the last session writer has stopped. */
+    /* Finalize settings after the last session writer has stopped. */
     if (!xiaotai_framework_active()) {
         (void)xiaotai_preferences_flush(3000);
         xiaotai_preferences_reset();
     }
-#endif
     coord_lock();
     s_contacts_retry_base_ms = 0U;
     s_factory_reset_timeout_ms = 0U;

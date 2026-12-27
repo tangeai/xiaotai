@@ -134,7 +134,13 @@ void live_sess_system_request_owner(const xiaotai_ui_request_t *req, bool extern
     case XIAOTAI_UI_SET_OUTPUT: {
         const unsigned pct = req->value > 100U ? 100U : req->value;
         const bool muted = req->muted != 0U;
-        (void)live_apply_output_owner(pct, muted);
+        live_lock_acquire();
+        const xiaotai_live_system_hooks_t hooks = g_live.system_hooks;
+        live_lock_release();
+        if (live_apply_output_owner(pct, muted) && hooks.on_setting_changed) {
+            (void)hooks.on_setting_changed(XIAOTAI_UI_SETTING_VOLUME, pct, hooks.ctx);
+            (void)hooks.on_setting_changed(XIAOTAI_UI_SETTING_SPEAKER_ENABLED, !muted, hooks.ctx);
+        }
         break;
     }
     case XIAOTAI_UI_SETTING_SET: {
