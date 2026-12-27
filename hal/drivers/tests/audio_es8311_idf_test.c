@@ -19,6 +19,7 @@
 #include "streams_idf.h"
 #include "xiaotai/drivers/audio_aw88298.h"
 #include "xiaotai/port/mem.h"
+#include "xiaotai/port/gpio.h"
 
 enum { AMP_PIN = 10, ENABLE_MS = 120, ADC_SETTLE_MS = 30 };
 static struct xiaotai_i2c_bus { int port; } bus;
@@ -27,7 +28,7 @@ static unsigned handles;
 static struct {
     unsigned writes, delays, adc_settle_delays, configs;
     bool level, applied;
-    esp_err_t gpio_error;
+    xiaotai_err_t gpio_error;
     xiaotai_err_t board_error;
 } amp;
 
@@ -421,20 +422,24 @@ esp_err_t i2s_del_channel(i2s_chan_handle_t channel)
     return ESP_OK;
 }
 
-esp_err_t gpio_config(const gpio_config_t *config)
+static xiaotai_err_t amp_write(xiaotai_gpio_t *pin, uint32_t level, uint32_t timeout)
 {
-    assert(config->pin_bit_mask == (1ULL << AMP_PIN) && config->mode == GPIO_MODE_OUTPUT);
-    ++amp.configs;
-    return ESP_OK;
-}
-
-esp_err_t gpio_set_level(int pin, uint32_t level)
-{
-    assert(pin == AMP_PIN && amp.configs == 1);
+    assert(pin == (xiaotai_gpio_t *)&amp && amp.configs == 1 && timeout);
     ++amp.writes;
     amp.level = level;
-    if (amp.gpio_error == ESP_OK) amp.applied = level;
+    if (amp.gpio_error == XIAOTAI_OK) amp.applied = level;
     return amp.gpio_error;
+}
+
+static xiaotai_err_t amp_open(uint32_t pin, uint32_t mode, uint32_t initial, uint32_t timeout,
+                              xiaotai_gpio_t **out)
+{
+    assert(pin == AMP_PIN && mode == XIAOTAI_GPIO_OUTPUT && !amp.configs);
+    ++amp.configs;
+    xiaotai_err_t err = amp_write((xiaotai_gpio_t *)&amp, initial, timeout);
+    if (err) --amp.configs;
+    else *out = (xiaotai_gpio_t *)&amp;
+    return err;
 }
 
 static xiaotai_err_t board_amp(void *ctx, bool on)
@@ -471,6 +476,13 @@ static int test_cancel(xiaotai_job_t *job, uint32_t timeout)
 
 static const xiaotai_chip_cap_t *test_query(uint32_t id)
 {
+    static const xiaotai_gpio_ops_t gpio = {.open = amp_open, .write = amp_write};
+    static const xiaotai_chip_cap_t pins = {
+        .struct_size = sizeof(pins), .id = XIAOTAI_CHIP_GPIO, .major = XIAOTAI_GPIO_API_VERSION_MAJOR,
+        .ops = &gpio, .ops_size = sizeof(gpio),
+    };
+    if (id == XIAOTAI_CHIP_GPIO) return &pins;
+    assert(id == XIAOTAI_CHIP_PCM);
     static xiaotai_pcm_ops_t ops;
     static xiaotai_chip_cap_t cap;
     cap = *xiaotai_chip_query(id);
@@ -489,6 +501,9 @@ static void create(int pin, bool active_low, bool use_board)
     };
     assert(xiaotai_audio_es8311_create(&cfg, &in, &out) == XIAOTAI_OK);
     assert(in->open(in->self) == XIAOTAI_ERR_INVALID_STATE);
+    if (pin >= 0)
+        assert(xiaotai_audio_bind_pcm(in, (audio_pcm_binding_t){xiaotai_chip_query, bus_route_pcm}) ==
+               XIAOTAI_ERR_NOT_SUPPORTED);
     assert(!xiaotai_audio_bind_pcm(in, (audio_pcm_binding_t){test_query, bus_route_pcm}));
     assert(xiaotai_audio_bind_pcm(in, (audio_pcm_binding_t){test_query, bus_route_pcm}) == XIAOTAI_ERR_INVALID_STATE);
     assert(!handles && !amp.writes);
@@ -556,7 +571,7 @@ static void portable_codec(void)
     finish();
 }
 
-static void enable_retry(bool board, bool active_low, esp_err_t gpio_error, xiaotai_err_t expected)
+static void enable_retry(bool board, bool active_low, xiaotai_err_t gpio_error, xiaotai_err_t expected)
 {
     create(board ? -1 : AMP_PIN, active_low, board);
     assert(out->open(out->self) == XIAOTAI_OK);
@@ -567,7 +582,7 @@ static void enable_retry(bool board, bool active_low, esp_err_t gpio_error, xiao
     assert(amp.writes == 2 && amp.level != active_low && !amp.delays);
     check_error(expected);
 
-    amp.gpio_error = ESP_OK;
+    amp.gpio_error = XIAOTAI_OK;
     amp.board_error = XIAOTAI_OK;
     assert(out->set_enabled(out->self, true) == XIAOTAI_OK);
     assert(amp.writes == 3 && amp.level != active_low && amp.delays == 1);
@@ -597,7 +612,7 @@ static void failed_open_and_close(bool board)
 {
     create(board ? -1 : AMP_PIN, false, board);
     amp.board_error = XIAOTAI_ERR_NOT_FOUND;
-    amp.gpio_error = ESP_ERR_TIMEOUT;
+    amp.gpio_error = XIAOTAI_ERR_TIMEOUT;
     const xiaotai_err_t expected = board ? XIAOTAI_ERR_NOT_FOUND : XIAOTAI_ERR_TIMEOUT;
     assert(out->open(out->self) == expected);
     assert(amp.writes == 1 && !amp.level && !handles);
@@ -608,19 +623,19 @@ static void failed_open_and_close(bool board)
     for (unsigned i = 0; i < 100; ++i) {
         unsigned before = amp.writes;
         amp.board_error = XIAOTAI_OK;
-        amp.gpio_error = ESP_OK;
+        amp.gpio_error = XIAOTAI_OK;
         assert(out->open(out->self) == XIAOTAI_OK);
         assert(amp.writes == before + 1 && !amp.level && handles);
         assert(out->set_enabled(out->self, true) == XIAOTAI_OK);
         amp.board_error = XIAOTAI_ERR_NOT_FOUND;
-        amp.gpio_error = ESP_ERR_TIMEOUT;
+        amp.gpio_error = XIAOTAI_ERR_TIMEOUT;
         assert(out->close(out->self) == expected);
         assert(amp.writes == before + 3 && !amp.level && !handles);
         assert(out->set_enabled(out->self, true) == XIAOTAI_ERR_INVALID_STATE);
         check_error(expected);
     }
     amp.board_error = XIAOTAI_OK;
-    amp.gpio_error = ESP_OK;
+    amp.gpio_error = XIAOTAI_OK;
     assert(out->open(out->self) == XIAOTAI_OK);
     finish();
 }
@@ -640,12 +655,12 @@ static void close_while_capturing(bool board)
     assert(amp.writes == 2 && amp.level && amp.delays == 1);
 
     amp.board_error = XIAOTAI_ERR_TIMEOUT;
-    amp.gpio_error = ESP_ERR_TIMEOUT;
+    amp.gpio_error = XIAOTAI_ERR_TIMEOUT;
     assert(out->close(out->self) == XIAOTAI_ERR_TIMEOUT);
     assert(handles == active_handles && amp.writes == 3 && !amp.level);
 
     amp.board_error = XIAOTAI_ERR_NOT_FOUND;
-    amp.gpio_error = ESP_FAIL;
+    amp.gpio_error = XIAOTAI_FAIL;
     const xiaotai_err_t expected = board ? XIAOTAI_ERR_NOT_FOUND : XIAOTAI_FAIL;
     assert(out->open(out->self) == expected);
     check_error(expected);
@@ -660,7 +675,7 @@ static void close_while_capturing(bool board)
     assert(size == 0);
 
     amp.board_error = XIAOTAI_OK;
-    amp.gpio_error = ESP_OK;
+    amp.gpio_error = XIAOTAI_OK;
     assert(out->open(out->self) == XIAOTAI_OK);
     assert(amp.writes == 5 && !amp.level && amp.delays == 1);
     assert(out->set_enabled(out->self, false) == XIAOTAI_OK);
@@ -1035,7 +1050,7 @@ static void capture_amp_retry(bool board)
     assert(out->set_enabled(out->self, true) == XIAOTAI_OK && amp.applied);
 
     amp.board_error = XIAOTAI_ERR_TIMEOUT;
-    amp.gpio_error = ESP_ERR_TIMEOUT;
+    amp.gpio_error = XIAOTAI_ERR_TIMEOUT;
     assert(out->close(out->self) == XIAOTAI_ERR_TIMEOUT && handles && amp.writes == 3);
     assert(in->close(in->self) == XIAOTAI_ERR_TIMEOUT && !handles && amp.writes == 4);
     assert(in->close(in->self) == XIAOTAI_ERR_TIMEOUT && amp.writes == 5);
@@ -1043,7 +1058,7 @@ static void capture_amp_retry(bool board)
     check_error(XIAOTAI_ERR_TIMEOUT);
 
     amp.board_error = XIAOTAI_OK;
-    amp.gpio_error = ESP_OK;
+    amp.gpio_error = XIAOTAI_OK;
     assert(in->close(in->self) == XIAOTAI_OK && amp.writes == 6 && !amp.applied);
     assert(in->close(in->self) == XIAOTAI_OK && amp.writes == 6);
     assert(fault.closes == 1 && fault.rx.deletes == 1 && fault.tx.deletes == 1);
@@ -1209,10 +1224,10 @@ int main(void)
     failed_start_retry();
     direct_close_retry();
     aw_pair();
-    enable_retry(false, false, ESP_FAIL, XIAOTAI_FAIL);
-    enable_retry(false, true, ESP_ERR_TIMEOUT, XIAOTAI_ERR_TIMEOUT);
-    enable_retry(true, false, ESP_OK, XIAOTAI_ERR_NOT_FOUND);
-    enable_retry(true, false, ESP_OK, XIAOTAI_ERR_TIMEOUT);
+    enable_retry(false, false, XIAOTAI_FAIL, XIAOTAI_FAIL);
+    enable_retry(false, true, XIAOTAI_ERR_TIMEOUT, XIAOTAI_ERR_TIMEOUT);
+    enable_retry(true, false, XIAOTAI_OK, XIAOTAI_ERR_NOT_FOUND);
+    enable_retry(true, false, XIAOTAI_OK, XIAOTAI_ERR_TIMEOUT);
     disable_retry(false);
     disable_retry(true);
     failed_open_and_close(true);

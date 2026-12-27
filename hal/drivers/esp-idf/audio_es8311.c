@@ -6,6 +6,7 @@
 #include "../es7210/es7210.h"
 #include "i2c_bus_esp.h"
 #include "audio_pcm.h"
+#include "xiaotai/port/gpio.h"
 #include "xiaotai/port/os.h"
 #include "xiaotai/port/mem.h"
 #include "xiaotai/drivers/audio_es8311.h"
@@ -14,13 +15,11 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "driver/gpio.h"
 #include "esp_attr.h"
 #include "esp_log.h"
 #include "driver/i2s_std.h"
 #include "driver/i2s_tdm.h"
 #include "es7210_adc.h"
-#include "esp_codec_dev.h"
 #include "esp_codec_dev_defaults.h"
 
 #define AUDIO_LOG_TAG "audio_codec"
@@ -79,7 +78,9 @@ typedef struct {
     bool amp_known, amp_on;
     bool aw88298, muted;
     uint8_t amp_gain_db;
-    bool amp_configured; /* the amplifier pin is set up once: configuring it again makes IDF warn */
+    /* Keep the pin driven off between streams. GPIO close would reset it. */
+    const xiaotai_gpio_ops_t *gpio;
+    xiaotai_gpio_t *amp_pin;
     uint8_t resolved_adc_address;
     xiaotai_err_t last_error;
     volatile uint32_t rx_overruns, tx_underruns;
@@ -119,9 +120,14 @@ static xiaotai_err_t set_amp(audio_pair_t *a, bool on)
     if (a->aw88298) {
         if (a->codec && a->codec->mute(a->codec, !on || a->muted) != ESP_CODEC_DEV_OK)
             err = XIAOTAI_FAIL;
-    } else if (a->config.amp_pin >= 0)
-        err = from_esp(gpio_set_level(a->config.amp_pin, on != a->config.amp_active_low));
-    else if (a->config.amp)
+    } else if (a->config.amp_pin >= 0) {
+        const uint32_t level = on != a->config.amp_active_low;
+        if (!a->gpio) return XIAOTAI_ERR_INVALID_STATE;
+        if (a->amp_pin)
+            err = a->gpio->write(a->amp_pin, level, UINT32_MAX);
+        else
+            err = a->gpio->open(a->config.amp_pin, XIAOTAI_GPIO_OUTPUT, level, UINT32_MAX, &a->amp_pin);
+    } else if (a->config.amp)
         err = a->config.amp(a->config.amp_ctx, on);
 
     /* A failed write leaves even the previously confirmed level uncertain. */
@@ -577,11 +583,6 @@ static xiaotai_err_t start(audio_pair_t *a)
         if (pending != XIAOTAI_OK) return pending;
     }
     const xiaotai_audio_es8311_config_t *c = &a->config;
-    if (c->amp_pin >= 0) {
-        const gpio_config_t pin = {.pin_bit_mask = 1ull << c->amp_pin, .mode = GPIO_MODE_OUTPUT};
-        if (!a->amp_configured && gpio_config(&pin) != ESP_OK) return XIAOTAI_FAIL;
-        a->amp_configured = true;
-    }
     /* Confirm silence before allocating any I2S or codec handles. */
     const xiaotai_err_t amp_err = set_amp(a, false);
     if (amp_err != XIAOTAI_OK) return amp_err;
@@ -903,6 +904,15 @@ xiaotai_err_t xiaotai_audio_bind_pcm(const xiaotai_audio_input_t *input, audio_p
     const xiaotai_pcm_ops_t *pcm = cap->ops;
     if (!pcm->open || !pcm->acquire || !pcm->release || !pcm->submit || !pcm->wait || !pcm->cancel || !pcm->close)
         return XIAOTAI_ERR_NOT_SUPPORTED;
+    if (a->config.amp_pin >= 0) {
+        const xiaotai_chip_cap_t *pins = binding.query(XIAOTAI_CHIP_GPIO);
+        if (!pins || pins->struct_size < sizeof(*pins) || pins->id != XIAOTAI_CHIP_GPIO ||
+            pins->major != XIAOTAI_GPIO_API_VERSION_MAJOR || !pins->ops || pins->ops_size < sizeof(xiaotai_gpio_ops_t))
+            return XIAOTAI_ERR_NOT_SUPPORTED;
+        const xiaotai_gpio_ops_t *gpio = pins->ops;
+        if (!gpio->open || !gpio->write) return XIAOTAI_ERR_NOT_SUPPORTED;
+        a->gpio = gpio;
+    }
     a->pcm = pcm;
     a->route = binding.route;
     if (a->output.info.max_write_frames > cap->limit / 4)
