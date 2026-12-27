@@ -3,6 +3,7 @@
 #include "xiaotai/cloud_contacts.h"
 #include "xiaotai/json_view.h"
 #include "cloud_utf8.h"
+#include "cloud_peer_video.h"
 #include <string.h>
 
 /* Shared by the stateless decoder and the service's route-aware reader. */
@@ -43,5 +44,6 @@ static inline bool cloud_contact_entry(xiaotai_json_view_t item, xiaotai_cloud_s
     }
     if (c->source == XIAOTAI_CLOUD_SERVICE_CONTACT_DEVICE && xiaotai_json_view_get(&item, "online", &value))
         c->online_known = !xiaotai_json_view_bool(&value, &c->online);
+    c->peer_video = peer_profile(item, c->source == XIAOTAI_CLOUD_SERVICE_CONTACT_WECHAT);
     return true;
 }

@@ -1217,6 +1217,82 @@ static void message(xiaotai_mqtt_t *client, bool notify, const char *json)
     assert(!xiaotai_mqtt_host_flush(client, 3000));
 }
 
+#define CODEC(name) XIAOTAI_CLOUD_SERVICE_CODEC_##name
+#define VOIP(name) XIAOTAI_CLOUD_SERVICE_VOIP_##name
+
+static void peer_profiles(Session *s, xiaotai_mqtt_t *client)
+{
+    CS(contact) items[6];
+    CS(contact_stats) stats;
+    response = "{\"code\":200,\"data\":{\"contacts\":["
+               "{\"type\":\"device\",\"device_id\":\"a\",\"up_video_mt\":[],\"down_video_mt\":[]},"
+               "{\"type\":\"device\",\"device_id\":\"b\",\"profiles\":{\"call\":{\"up_video_mt\":[\"h264\"]}}},"
+               "{\"type\":\"device\",\"device_id\":\"c\",\"up_video_mt\":[\"mjpeg\",\"h264\"],"
+               "\"down_video_mt\":[\"h264\",\"mjpeg\"]},"
+               "{\"type\":\"device\",\"device_id\":\"d\",\"up_video_mt\":[\"h264\",\"future\"],\"down_video_mt\":3},"
+               "{\"type\":\"device\",\"device_id\":\"e\",\"up_video_mt\":[\"h264\"],\"up_video_mt\":[]},"
+               "{\"type\":\"voip\",\"device_id\":\"w\",\"profiles\":{\"voip\":{\"up_video_mt\":\"mjpeg\","
+               "\"down_video_mt\":\"none\"}}}]}}";
+    assert(!CS(contacts)(s, items, 6, &stats) && stats.count == 6);
+    assert(items[0].peer_video.up_video == CODEC(NONE) && items[0].peer_video.down_video == CODEC(NONE));
+    assert(items[1].peer_video.up_video == CODEC(H264) && !items[1].peer_video.down_video);
+    assert(items[2].peer_video.up_video == CODEC(MJPEG_THEN_H264));
+    assert(items[2].peer_video.down_video == CODEC(H264_THEN_MJPEG));
+    for (unsigned i = 3; i <= 4; ++i)
+        assert(!items[i].peer_video.up_video && !items[i].peer_video.down_video);
+    CS(wechat_entry) entry;
+    assert(!CS(wechat_contact_get)(s, 0, &entry));
+    assert(entry.peer_video.up_video == CODEC(MJPEG) && entry.peer_video.down_video == CODEC(NONE));
+    assert(items[5].peer_video.up_video == entry.peer_video.up_video);
+
+    /* The notification only invalidates the book. Read the new generation on the worker. */
+    message(client, true, "{\"type\":\"callers_update\",\"payload\":{\"contact_type\":\"device\","
+                          "\"peer_id\":\"b\",\"up_video_mt\":[\"h264\"]}}");
+    wait_count(&updates, 5);
+    assert(update.scope == XIAOTAI_CLOUD_SERVICE_CONTACTS_DEVICE);
+    response = "{\"code\":200,\"data\":{\"contacts\":[{\"type\":\"device\",\"device_id\":\"b\","
+               "\"down_video_mt\":[\"mjpeg\"]},{\"type\":\"voip\",\"device_id\":\"w\",\"video_capable\":true}]}}";
+    assert(!CS(contacts)(s, items, 6, &stats) && stats.count == 2);
+    assert(!items[0].peer_video.up_video && items[0].peer_video.down_video == CODEC(MJPEG));
+    assert(!CS(wechat_contact_get)(s, 0, &entry) && entry.video_capable);
+    assert(!entry.peer_video.up_video && !entry.peer_video.down_video);
+    response = NULL;
+}
+
+static void incoming_modes(xiaotai_mqtt_t *client)
+{
+    static const struct {
+        const char *mode;
+        unsigned dir;
+    } cases[] = {
+        {"", VOIP(AUDIO)}, {"\"wx_room_type\":\"future\",", VOIP(AUDIO)},
+        {"\"wx_room_type\":\"voice\",", VOIP(AUDIO)},
+        {"\"wx_room_type\":\"video\",\"wx_room_type\":\"voice\",", VOIP(AUDIO)},
+        {"\"wx_room_type\":42,", VOIP(AUDIO)},
+        {"\"wx_room_type\":\"video\",\"wx_listener_camera_status\":1,", VOIP(RECVONLY)},
+        {"\"wx_room_type\":\"video\",", VOIP(SENDRECV)},
+        {"\"wx_room_type\":\"video\",\"wx_caller_camera_status\":1,", VOIP(SENDONLY)},
+    };
+    unsigned count = wx_count;
+    for (unsigned i = 0; i < sizeof cases / sizeof *cases; ++i) {
+        char frame_text[384];
+        int n = snprintf(frame_text, sizeof frame_text,
+                         "{\"channel\":\"wx\",\"type\":\"call_incoming\",\"payload\":{%s"
+                         "\"wx_room_id\":\"cap-%u\",\"peer_id\":\"agent\",\"token\":\"access\","
+                         "\"up_video_mt\":\"h264\",\"down_video_mt\":\"mjpeg\"}}", cases[i].mode, i);
+        assert(n > 0 && (size_t)n < sizeof frame_text);
+        message(client, false, frame_text);
+        wait_count(&wx_count, ++count);
+        assert(wx.kind == VOIP(INCOMING) && wx.video == (cases[i].dir != VOIP(AUDIO)));
+        assert(wx.video_dir == cases[i].dir && wx.peer_video.up_video == CODEC(H264));
+        assert(wx.peer_video.down_video == CODEC(MJPEG));
+        snprintf(frame_text, sizeof frame_text,
+                 "{\"channel\":\"wx\",\"type\":\"room_cancel\",\"payload\":{\"wx_room_id\":\"cap-%u\"}}", i);
+        message(client, false, frame_text);
+        wait_count(&wx_count, ++count);
+    }
+}
+
 static void contact_notifications(xiaotai_mqtt_t *client, uint64_t generation)
 {
     const char *brief = "{\"type\":\"callers_update\",\"channel\":\"wx\",\"payload\":{}}";
@@ -1248,6 +1324,7 @@ static void signal_cases(Session *s, const CS(session_options) *opt, const CS(lo
     assert(!CS(online_generation)(s, &first) && first);
     xiaotai_mqtt_t *one = online_client;
     contact_notifications(one, first);
+    peer_profiles(s, one);
     Session *other;
     assert(!CS(session_create)(opt, &other) && !CS(session_login)(other, login, 500));
     assert(!CS(online_start)(other, 500));
@@ -1481,6 +1558,7 @@ static void signal_cases(Session *s, const CS(session_options) *opt, const CS(lo
             "\"wx_room_id\":\"r\",\"peer_id\":\"secret\",\"token\":\"secret\",\"wx_room_type\":\"video\"}}");
     wait_count(&wx_count, 1);
     assert(wx.online_gen == first && wx.attempt == 42 && wx.kind == XIAOTAI_CLOUD_SERVICE_VOIP_ANSWERED && wx.video);
+    assert(wx.video_dir == VOIP(AUDIO) && !wx.peer_video.up_video && !wx.peer_video.down_video);
     Access access;
     assert(!CS(voip_access)(s, wx.ref, &access) && !access.heartbeat_s);
     assert(CS(voip_cancel)(s, 41) == XIAOTAI_ERR_INVALID_STATE && !CS(voip_cancel)(s, 42));
@@ -1664,15 +1742,17 @@ static void signal_cases(Session *s, const CS(session_options) *opt, const CS(lo
                                             1, 5, false, false, NULL, 0));
     assert(!xiaotai_mqtt_host_flush(one, 3000));
     for (unsigned i = 0; i < 5; i++) {
-        char json[160];
+        char json[256];
         int n =
             snprintf(json, sizeof json,
-                     "{\"type\":\"%s\",\"payload\":{\"room_id\":\"abc\",\"caller_id\":\"me\",\"call_type\":\"video\"}}",
+                     "{\"type\":\"%s\",\"payload\":{\"room_id\":\"abc\",\"caller_id\":\"me\","
+                     "\"call_type\":\"video\",\"up_video_mt\":[\"h264\"]}}",
                      types[i]);
         assert(!xiaotai_mqtt_host_message(i % 2 ? online_client : one, "device/sn_fixture/cmd", json,
                                             n, 1, 5, false, false, NULL, 0));
         wait_count(&signals, i + 1);
-        assert(calls[i].video);
+        assert(calls[i].video && calls[i].peer_video.up_video == CODEC(H264));
+        assert(calls[i].video_dir == VOIP(RECVONLY));
         assert(calls[i].online_generation == (i % 2 ? second : first) && calls[i].kind == i);
         assert(!strcmp(calls[i].room_id, "abc") && !strcmp(calls[i].caller_id, "me"));
     }
@@ -3448,6 +3528,29 @@ void cloud_extension_test(const char *only)
     assert(strstr(http_voip_call, "\"wx_app_id\":\"wxappB\"") != NULL);
     assert(!CS(voip_cancel)(s, 201));
 
+    incoming_modes(online_client);
+    assert(CS(voip_call)(s, &retry, 4, 205) == XIAOTAI_ERR_INVALID_ARG);
+    response = "{\"code\":200,\"data\":{\"call_id\":\"direct\"}}";
+    assert(!CS(voip_call)(s, &retry, VOIP(RECVONLY), 205));
+    assert(strstr(http_voip_call, "\"wx_caller_camera_status\":1") &&
+           strstr(http_voip_call, "\"wx_listener_camera_status\":0"));
+    assert(!CS(voip_cancel)(s, 205));
+    response = "{\"code\":200,\"data\":{\"call_id\":\"receive\"}}";
+    assert(CS(voip_call_by_ref)(s, we0.ref, 4, 204) == XIAOTAI_ERR_INVALID_ARG);
+    assert(!CS(voip_call_by_ref)(s, we0.ref, VOIP(RECVONLY), 204));
+    assert(strstr(http_voip_call, "\"wx_room_type\":\"video\"") &&
+           strstr(http_voip_call, "\"wx_caller_camera_status\":1") &&
+           strstr(http_voip_call, "\"wx_listener_camera_status\":0"));
+    unsigned before_answer = wx_count;
+    message(online_client, false,
+            "{\"channel\":\"wx\",\"type\":\"callee_answered\",\"payload\":{\"wx_from\":\"fixture\","
+            "\"wx_call_id\":\"receive\",\"wx_room_id\":\"receive-room\",\"wx_room_type\":\"video\","
+            "\"up_video_mt\":\"h264\",\"down_video_mt\":\"mjpeg\",\"peer_id\":\"agent\",\"token\":\"access\"}}");
+    wait_count(&wx_count, before_answer + 1);
+    assert(wx.kind == VOIP(ANSWERED) && wx.video && wx.video_dir == VOIP(RECVONLY));
+    assert(wx.peer_video.up_video == CODEC(H264) && wx.peer_video.down_video == CODEC(MJPEG));
+    assert(!CS(voip_cancel)(s, 204));
+
     /* Reject zero ref and mutated/stale ref. */
     const xiaotai_cloud_service_wechat_ref zero_ref = {0};
     assert(CS(voip_call_by_ref)(s, zero_ref, XIAOTAI_CLOUD_SERVICE_VOIP_AUDIO, 202) == XIAOTAI_ERR_INVALID_ARG);
@@ -3472,7 +3575,7 @@ void cloud_extension_test(const char *only)
     assert(!CS(online_stop)(s));
     const char stopped_frame[] = "{\"type\":\"callers_update\"}";
     assert(!cloud_signal(s, PRESENCE_NOTIFY, stopped_frame, sizeof stopped_frame - 1));
-    assert(updates == 4);
+    assert(updates == 5);
     assert(!CS(session_login)(s, &login, 500));
     assert(CS(voip_call_by_ref)(s, we1.ref, XIAOTAI_CLOUD_SERVICE_VOIP_AUDIO, 203) == XIAOTAI_ERR_INVALID_STATE);
     run_split_and_oom_cases(s);
