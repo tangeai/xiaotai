@@ -52,7 +52,12 @@ static xiaotai_stream_t mic = {.mode = MIC}, ref = {.mode = REF}, dac = {.mode =
 static xiaotai_loan_t adc, echo;
 static xiaotai_job_t job;
 static xiaotai_task_t worker;
-static unsigned admin, opened, retired, live, epoch, next_epoch, in_irq;
+static unsigned admin, opened, retired, live, next_epoch;
+/* Initialized under admin, survives every hw reset. Never nest a task
+ * atomic (BR28 lockset), SDK call or wake inside this critical section. */
+static xiaotai_critical_t capture_lock;
+static bool lock_ready, in_irq;
+static unsigned epoch;
 static struct {
     struct adc_mic_ch channel;
     struct audio_adc_output_hdl output;
@@ -82,18 +87,32 @@ static void publish(xiaotai_loan_t *q, const s16 *data, uint64_t first)
  * and pointer errors, so it must run on a different task. */
 static void capture(void *token, s16 *samples, int bytes)
 {
-    if (!token || __atomic_exchange_n(&in_irq, 1, __ATOMIC_SEQ_CST)) return;
-    if ((uintptr_t)token == LOAD(epoch)) {
-        ++hw.sequence;
-        if (samples && bytes == BLOCK && !LOAD(hw.pending)) {
-            hw.end = xiaotai_time_us();
-            hw.number = hw.sequence;
-            memcpy(hw.samples, samples, BLOCK);
-            STORE(hw.pending, 1);
-            xiaotai_signal_give_from_isr(&hw.wake);
-        }
+    if (!token) return;
+    xiaotai_critical_enter(&capture_lock);
+    if ((uintptr_t)token != epoch) {
+        xiaotai_critical_exit(&capture_lock);
+        return;
     }
-    STORE(in_irq, 0);
+    ++hw.sequence;
+    if (in_irq || hw.pending || !samples || bytes != BLOCK) {
+        xiaotai_critical_exit(&capture_lock);
+        return;
+    }
+    in_irq = true;
+    hw.number = hw.sequence;
+    xiaotai_critical_exit(&capture_lock);
+
+    /* One writer until pending publishes the entire block. Keep the
+     * lifetime pin through the wake, even if the reader finishes first. */
+    hw.end = xiaotai_time_us();
+    memcpy(hw.samples, samples, BLOCK);
+    xiaotai_critical_enter(&capture_lock);
+    hw.pending = 1;
+    xiaotai_critical_exit(&capture_lock);
+    xiaotai_signal_give_from_isr(&hw.wake);
+    xiaotai_critical_enter(&capture_lock);
+    in_irq = false;
+    xiaotai_critical_exit(&capture_lock);
 }
 
 /* Pinned audio_dac_dma: reset invalidates the read position, the next
@@ -112,7 +131,12 @@ static void input_task(void *unused)
     for (;;) {
         xiaotai_signal_take(&hw.wake, XIAOTAI_WAIT_FOREVER);
         if (LOAD(hw.stop)) break;
-        if (!LOAD(hw.pending)) continue;
+        /* pending reserves end, number and samples for this reader
+         * through consumed, including the potentially slow DAC read. */
+        xiaotai_critical_enter(&capture_lock);
+        bool pending = hw.pending;
+        xiaotai_critical_exit(&capture_lock);
+        if (!pending) continue;
         unsigned mask = LOAD(live);
         int64_t first = hw.end - PERIOD_US;
         if (first < 0) goto consumed;
@@ -133,7 +157,9 @@ static void input_task(void *unused)
                 lag = xiaotai_time_us() - hw.end;
                 if (lag < 0 || lag >= MARGIN_US) goto consumed;
                 offset = (s16)(lag * hw.ratio * PCM_RATE / 1000000);
-                if (!audio_dac_read(0, hw.reference, need, 1)) next = hw.end;
+                if (audio_dac_read(0, hw.reference, need, 1)) goto consumed;
+                lag = xiaotai_time_us() - hw.end;
+                if (lag >= 0 && lag < MARGIN_US) next = hw.end;
                 goto consumed;
             }
             if (audio_dac_read(offset, hw.reference, need, 1) != need ||
@@ -146,12 +172,16 @@ static void input_task(void *unused)
             if (hw.ratio == 3) {
                 for (unsigned i = 1; i < POINTS; ++i) hw.reference[i] = hw.reference[3 * i];
             }
-            if (!full(&echo)) publish(&echo, hw.reference, first);
+            /* The sole producer advances both rings or neither. */
+            if (full(&echo) || ((mask & MIC) && full(&adc))) goto consumed;
+            publish(&echo, hw.reference, first);
         }
         if ((mask & MIC) && !full(&adc)) publish(&adc, hw.samples, first);
 consumed:
         previous = hw.number;
-        STORE(hw.pending, 0);
+        xiaotai_critical_enter(&capture_lock);
+        hw.pending = 0;
+        xiaotai_critical_exit(&capture_lock);
     }
     STORE(hw.exited, 1);
 }
@@ -160,12 +190,20 @@ consumed:
  * ownership has been published. Leave a failed step intact for retry. */
 static xiaotai_err_t shutdown_audio(void)
 {
-    STORE(epoch, 0);
+    xiaotai_critical_enter(&capture_lock);
+    epoch = 0;
+    xiaotai_critical_exit(&capture_lock);
     if (hw.handler) {
         audio_adc_del_output_handler(&adc_hdl, &hw.output);
         hw.handler = false;
     }
-    while (LOAD(in_irq)) xiaotai_delay_ms(1);
+    for (;;) {
+        xiaotai_critical_enter(&capture_lock);
+        bool active = in_irq;
+        xiaotai_critical_exit(&capture_lock);
+        if (!active) break;
+        xiaotai_delay_ms(1);
+    }
     if (hw.reader) {
         STORE(hw.stop, 1);
         xiaotai_signal_give(&hw.wake);
@@ -290,7 +328,12 @@ static xiaotai_err_t open_stream(const xiaotai_stream_config_t *cfg, xiaotai_str
     if (__atomic_exchange_n(&admin, 1, __ATOMIC_SEQ_CST)) return XIAOTAI_ERR_BUSY;
     xiaotai_err_t rc = XIAOTAI_ERR_BUSY;
     if ((opened & cfg->mode) || retired) goto done;
-    if (!opened) {
+    bool first = !opened;
+    if (first) {
+        if (!lock_ready) {
+            xiaotai_critical_init(&capture_lock);
+            lock_ready = true;
+        }
         /* A failed rollback retains static hardware ownership, not a handle. */
         rc = shutdown_audio();
         if (rc) goto done;
@@ -301,12 +344,16 @@ static xiaotai_err_t open_stream(const xiaotai_stream_config_t *cfg, xiaotai_str
         }
         memset(&adc, 0, sizeof(adc));
         memset(&echo, 0, sizeof(echo));
-        STORE(epoch, next_epoch);
     }
     xiaotai_stream_t *s = cfg->mode == MIC ? &mic : cfg->mode == REF ? &ref : &dac;
     s->closing = false;
     opened |= s->mode;
     STORE(live, opened);
+    if (first) {
+        xiaotai_critical_enter(&capture_lock);
+        epoch = next_epoch;
+        xiaotai_critical_exit(&capture_lock);
+    }
     *out = s;
     *align = sizeof(s16);
     rc = XIAOTAI_OK;
@@ -331,9 +378,8 @@ static xiaotai_err_t acquire(xiaotai_stream_t *s, xiaotai_loan_t **loan, const u
     int64_t start = xiaotai_time_us();
     unsigned pos = LOAD(q->tail);
     while (pos == LOAD(q->head)) {
-        if (!ms) return XIAOTAI_ERR_TIMEOUT;
+        if (!ms || expired(start, ms)) return XIAOTAI_ERR_TIMEOUT;
         xiaotai_delay_ms(1);
-        if (expired(start, ms)) return XIAOTAI_ERR_TIMEOUT;
     }
     pos %= DEPTH;
     *info = (xiaotai_buffer_t){.struct_size = info->struct_size, .capacity = BLOCK, .bytes = BLOCK,
@@ -378,14 +424,13 @@ static xiaotai_err_t finish(xiaotai_job_t *j, uint32_t ms, xiaotai_err_t *result
     if (j != &job) return XIAOTAI_ERR_INVALID_ARG;
     if (xiaotai_in_isr()) return XIAOTAI_ERR_INVALID_STATE;
     int64_t start = xiaotai_time_us();
-    if (!result) STORE(job.cancel, 1);
     for (;;) {
         unsigned state = LOAD(job.state);
         if (state == COMPLETE) break;
         if (state != WRITE) return XIAOTAI_ERR_INVALID_STATE;
-        if (!ms) return XIAOTAI_ERR_TIMEOUT;
+        if (!result) STORE(job.cancel, 1);
+        if (!ms || expired(start, ms)) return XIAOTAI_ERR_TIMEOUT;
         xiaotai_delay_ms(1);
-        if (expired(start, ms)) return XIAOTAI_ERR_TIMEOUT;
     }
     if (result) {
         *result = job.result;
@@ -426,17 +471,13 @@ static xiaotai_err_t close_stream(xiaotai_stream_t *s, uint32_t ms)
         }
         for (;;) {
             unsigned state = LOAD(job.state);
-            if (ms && expired(start, ms)) {
-                rc = XIAOTAI_ERR_TIMEOUT;
-                goto done;
-            }
             if (state == STOPPED) break;
             if (state == STOP_FAILED) {
                 s->closing = false;
                 rc = XIAOTAI_FAIL;
                 goto done;
             }
-            if (!ms) {
+            if (!ms || expired(start, ms)) {
                 rc = XIAOTAI_ERR_TIMEOUT;
                 goto done;
             }
