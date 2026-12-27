@@ -1,0 +1,31 @@
+// SPDX-License-Identifier: MIT
+#include "xiaotai/live_provider.h"
+#include "xiaotai/identity_provider.h"
+
+/* Storage records, locked helpers and diagnostics stay private. */
+enum { first_identity_check, live_choices_t, live_ota_post_locked, xiaotai_live_diagnostics_t };
+
+#ifdef __cplusplus
+#include <type_traits>
+#define CHECK_TYPE(fn, type) static_assert(std::is_same<decltype(&fn), type>::value, #fn)
+#else
+#define CHECK_TYPE(fn, type) _Static_assert(_Generic(&fn, type: 1, default: 0), #fn)
+#endif
+
+CHECK_TYPE(first_identity_read, xiaotai_err_t (*)(char *, size_t, char *, size_t));
+CHECK_TYPE(first_identity_install, xiaotai_err_t (*)(const char *, const char *));
+CHECK_TYPE(first_identity_replace, xiaotai_err_t (*)(uint32_t, const char *, const char *));
+CHECK_TYPE(first_identity_recover, xiaotai_err_t (*)(void));
+CHECK_TYPE(first_identity_hold, xiaotai_err_t (*)(const char *, const char *));
+CHECK_TYPE(first_identity_release, void (*)(void));
+CHECK_TYPE(live_choices_configure, xiaotai_err_t (*)(void));
+CHECK_TYPE(live_contacts_begin, uint64_t (*)(uint64_t));
+CHECK_TYPE(live_contacts_cancel, void (*)(void));
+CHECK_TYPE(live_contacts_commit, xiaotai_err_t (*)(uint64_t, const xiaotai_cloud_service_contact *, size_t,
+                                                 const xiaotai_cloud_service_wechat_entry *, size_t));
+CHECK_TYPE(xiaotai_live_cloud_ops_production, xiaotai_live_cloud_ops_t (*)(void));
+CHECK_TYPE(xiaotai_live_media_ops_production, xiaotai_live_media_ops_t (*)(void));
+CHECK_TYPE(live_profile_scenes, void (*)(xiaotai_cloud_service_profile_fields *, xiaotai_media_video_capabilities_t));
+CHECK_TYPE(live_ota_start, void (*)(xiaotai_cloud_service_session *, const xiaotai_ota_writer_t *,
+                                  const xiaotai_ota_observer_t *, const xiaotai_cloud_ota_query_fields *));
+CHECK_TYPE(live_ota_stop, void (*)(void));
