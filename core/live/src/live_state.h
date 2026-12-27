@@ -7,6 +7,7 @@
 #include <stdint.h>
 
 #include "call_sm.h"
+#include "room_sm.h"
 #include "desk_config.h"
 #include "live_internal.h"
 #include "view_model.h"
@@ -297,6 +298,36 @@ typedef struct {
     bool notice_running[LIVE_NOTICE_LANES];
 } live_call_domain_t;
 
+typedef enum { ROOM_RELEASE_ASSIGNMENT, ROOM_KEEP_ASSIGNMENT } live_room_exit_t;
+
+/* Queue ownership and reply ownership can overlap during a busy retry. */
+enum { ROOM_MIC_QUEUED = 1U, ROOM_MIC_PENDING = 2U };
+enum { ROOM_DRAIN_LEFT = 1U, ROOM_DRAIN_LEAVE = 2U };
+
+/* Guarded by live_lock. Only the public projection goes into the snapshot. */
+typedef struct {
+    live_room_phase_t phase;
+    live_room_exit_t exit_policy;
+    uint64_t online;
+    int64_t assignment_version;
+    int64_t start_us;
+    int64_t deadline_us;
+    uint32_t timer_id;
+    uint32_t mic_request;
+    uint8_t mic;
+    xiaotai_cloud_service_room active;
+    char session_id[33];
+    char local_password[XIAOTAI_UI_ROOM_PASSWORD_DIGITS + 1U];
+    xiaotai_ui_room_member_t *members;
+    uint16_t member_count;
+    char closed_during_join[LIVE_ROOM_CLOSED_TRACK_CAP][65];
+    uint8_t closed_during_join_count;
+    uint64_t closed_during_join_gen;
+    /* Both cleanup operations can outlive the foreground session. */
+    uint8_t drain;
+    xiaotai_cloud_service_link drain_link;
+} live_room_domain_t;
+
 typedef struct {
     bool registered;
     bool business_installed;
@@ -345,21 +376,12 @@ typedef struct {
     xiaotai_cloud_service_voip_contact first_wechat;
     bool has_wechat;
     uint8_t guide;
-    uint64_t room_online;
-    int64_t assignment_version;
-    xiaotai_ui_room_member_t *members; /* Owned snapshot, copied out under the live lock. */
-    uint16_t member_count;
-    uint32_t room_timer_id;
-    int64_t room_deadline_us;
-    bool join_sent, leaving, mic_pending;
-    uint32_t mic_request;
     live_lease_t fg_lease;
     live_lease_t view_media_lease;
     uint64_t fg_lease_draining_rtc_gen;
-    live_pending_fg_t pending_fg;
     live_busy_wait_t busy[LIVE_BUSY_STEPS];
+    live_pending_fg_t pending_fg;
     uint32_t busy_wait_ms;
-    bool mic_queued; /* a talk command is queued or waits for the platform */
     live_sys_pending_t sys_pending;
     int64_t sys_pending_deadline_us;
     uint32_t sys_pending_timer_id;
@@ -397,23 +419,13 @@ typedef struct {
     uint32_t drain_timer_id;
     uint64_t drain_timer_gen;
     uint64_t drain_timer_seq;
-    bool room_drain_left;
-    bool room_drain_leave;
-    xiaotai_cloud_service_link room_drain_link;
     int64_t ai_start_us;
-    int64_t room_start_us;
     int64_t view_start_us;
     bool pump_running;
     uint64_t pump_gen;
     bool media_started;
     uint64_t media_gen;
 
-    /* Private room state (password NEVER placed in snap). */
-    xiaotai_cloud_service_room active_room;
-    char room_session_id[33];
-    bool room_created_locally;
-    bool room_preserve_assignment;
-    char room_local_password[XIAOTAI_UI_ROOM_PASSWORD_DIGITS + 1U];
     xiaotai_cloud_service_access_ref fg_access_ref;
     bool fg_has_access;
     bool fg_rtc_started;
@@ -477,10 +489,10 @@ typedef struct {
     xiaotai_err_t ai_handoff_target_err;
     const char *ai_handoff_target_stage;
     char ai_handoff_target_call_room[64];
+
+    /* Room lifecycle and pending handoff result. */
+    live_room_domain_t room;
     char ai_handoff_target_pending_room_id[65];
-    char room_closed_during_join[LIVE_ROOM_CLOSED_TRACK_CAP][65];
-    uint8_t room_closed_during_join_count;
-    uint64_t room_closed_during_join_gen;
     xiaotai_cloud_service_room ai_handoff_target_room;
     xiaotai_cloud_service_access_ref ai_handoff_target_access_ref;
 

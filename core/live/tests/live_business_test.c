@@ -8739,7 +8739,7 @@ static void test_b2_2_memo3_room_closed_or_cancel_during_token_window(void)
         settle();
 
         assert(snap_now().room.state == XIAOTAI_UI_SESSION_IDLE);
-        assert(g_live.active_room.id[0] == '\0');
+        assert(g_live.room.active.id[0] == '\0');
         assert(g_cloud.rtc_start_calls == rtc_starts_before);
         assert(xiaotai_lease_idle());
     }

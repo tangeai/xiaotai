@@ -225,7 +225,7 @@ void live_sess_call_exec_io_op(live_ai_io_op_t *op);
 bool live_sess_call_on_rtc_event_locked(const xiaotai_cloud_service_rtc_event *ev);
 void live_sess_call_on_rtc_command(const xiaotai_cloud_service_rtc_command_event *ev);
 
-/* Multi-party room / PTT / mic / pre-assigned join domain (live_session_room.c). */
+/* Multi-party room / PTT / mic / pre-assigned join domain (live_session_room.c, room_join.c, room_io.c). */
 void live_sess_cancel_room_timer_locked(void);
 bool live_sess_has_pending_room_drain_locked(void);
 xiaotai_err_t live_sess_flush_pending_room_drain(void);

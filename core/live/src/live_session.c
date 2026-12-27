@@ -139,7 +139,7 @@ void xiaotai_live_reset(void)
     }
     live_lock_acquire();
     live_session_reset_timers_locked();
-    xiaotai_mem_free(g_live.members);
+    xiaotai_mem_free(g_live.room.members);
     live_view_reset_locked();
     xiaotai_live_wipe(&g_live, sizeof g_live);
     live_lock_release();
@@ -917,18 +917,18 @@ live_sess_fg_cleanup_t live_sess_teardown_fg_activity_owner(void)
     } else if (live_snap_locked()->room.state != XIAOTAI_UI_SESSION_IDLE) {
         biz_gen = live_snap_locked()->room.generation;
         was_room = true;
-        preserve_assignment = g_live.room_preserve_assignment;
-        g_live.room_preserve_assignment = false;
+        preserve_assignment = g_live.room.exit_policy == ROOM_KEEP_ASSIGNMENT;
+        g_live.room.exit_policy = ROOM_RELEASE_ASSIGNMENT;
         char saved_code[8] = {0};
         if (preserve_assignment) {
             memcpy(saved_code, live_snap_locked()->room_code, sizeof saved_code);
         }
-        room_copy = g_live.active_room;
-        link_copy.room = g_live.active_room;
-        memcpy(link_copy.session_id, g_live.room_session_id, sizeof link_copy.session_id);
-        live_view_set_room_state_locked(XIAOTAI_UI_SESSION_IDLE);
+        room_copy = g_live.room.active;
+        link_copy.room = g_live.room.active;
+        memcpy(link_copy.session_id, g_live.room.session_id, sizeof link_copy.session_id);
+        (void)live_view_room_step_locked(ROOM_END);
         live_view_set_room_elapsed_s_locked(0U);
-        g_live.room_start_us = 0;
+        g_live.room.start_us = 0;
         g_live.fg_has_access = false;
         live_sess_clear_room_private_locked();
         if (preserve_assignment) {
@@ -954,9 +954,9 @@ live_sess_fg_cleanup_t live_sess_teardown_fg_activity_owner(void)
     const bool need_leave = !preserve_assignment && was_room && has_cloud && leave_err == XIAOTAI_ERR_BUSY;
     if (need_left || need_leave) {
         live_lock_acquire();
-        g_live.room_drain_left = need_left;
-        g_live.room_drain_leave = need_leave;
-        g_live.room_drain_link = link_copy;
+        g_live.room.drain = (need_left ? ROOM_DRAIN_LEFT : 0U) |
+                            (need_leave ? ROOM_DRAIN_LEAVE : 0U);
+        g_live.room.drain_link = link_copy;
         live_lock_release();
     }
     bool arm_retry = need_left || need_leave;

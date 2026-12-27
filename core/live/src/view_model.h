@@ -2,6 +2,7 @@
 #pragma once
 
 #include "call_sm.h"
+#include "room_sm.h"
 #include "live_internal.h"
 #include "xiaotai/ai_wire.h"
 
@@ -107,7 +108,25 @@ void live_view_set_ptt_locked(uint8_t value);
 void live_view_set_resident_locked(uint8_t value);
 void live_view_set_room_elapsed_s_locked(uint32_t value);
 void live_view_set_room_generation_locked(uint64_t value);
-void live_view_set_room_state_locked(uint8_t value);
+bool live_view_room_step_locked(live_room_event_t event);
+
+/* The key replay seeds an active room without a transport. Use the same
+ * transitions so a later teardown also returns the snapshot to idle. */
+static inline void live_view_set_room_state_locked(uint8_t value)
+{
+    if (value == XIAOTAI_UI_SESSION_IDLE) {
+        (void)live_view_room_step_locked(ROOM_END);
+        return;
+    }
+    if (value != XIAOTAI_UI_SESSION_CONNECTING && value != XIAOTAI_UI_SESSION_ACTIVE) return;
+    if (live_snap_locked()->room.state == XIAOTAI_UI_SESSION_IDLE)
+        (void)live_view_room_step_locked(ROOM_START);
+    if (value == XIAOTAI_UI_SESSION_ACTIVE && live_snap_locked()->room.state == XIAOTAI_UI_SESSION_CONNECTING) {
+        (void)live_view_room_step_locked(ROOM_SEND_JOIN);
+        (void)live_view_room_step_locked(ROOM_MEDIA_READY);
+    }
+}
+
 void live_view_set_room_created_locally_locked(uint8_t value);
 void live_view_set_room_error_locked(uint8_t value);
 void live_view_set_room_has_password_locked(uint8_t value);
