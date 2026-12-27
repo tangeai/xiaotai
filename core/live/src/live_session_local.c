@@ -98,10 +98,10 @@ uint64_t live_local_actions_locked(bool foreground)
     uint64_t mask = live_observation_actions_locked(foreground);
     if (!foreground) {
         mask |= UINT64_C(1) << XIAOTAI_UI_NETWORK_RETRY;
-        if (g_live.station.list_revision)
+        if (live_view_locked()->station.list_revision)
             mask |= (UINT64_C(1) << XIAOTAI_UI_WIFI_SCAN) | (UINT64_C(1) << XIAOTAI_UI_WIFI_PROFILE);
     }
-    if (g_live.snap.ai.state == XIAOTAI_UI_SESSION_ACTIVE && g_live.ai_handshake_acked &&
+    if (live_snap_locked()->ai.state == XIAOTAI_UI_SESSION_ACTIVE && g_live.ai_handshake_acked &&
         g_live.ai_interrupt_size && (!g_live.ai_await_begin || g_live.ai_drain_deadline) &&
         !g_live.ai_handoff_pending && !g_live.ai_io_stopping && g_live.fg_rtc_gen)
         mask |= UINT64_C(1) << XIAOTAI_UI_AI_INTERRUPT;
@@ -111,28 +111,22 @@ uint64_t live_local_actions_locked(bool foreground)
 xiaotai_err_t live_local_target_locked(const xiaotai_ui_request_t *q, const xiaotai_ui_wifi_profile_t *p)
 {
     if (q->action == XIAOTAI_UI_AI_INTERRUPT)
-        return q->generation == g_live.snap.ai.generation ? XIAOTAI_OK : XIAOTAI_ERR_INVALID_STATE;
+        return q->generation == live_snap_locked()->ai.generation ? XIAOTAI_OK : XIAOTAI_ERR_INVALID_STATE;
     if (q->action == XIAOTAI_UI_NETWORK_RETRY || q->action == XIAOTAI_UI_WIFI_SCAN) return XIAOTAI_OK;
     if (q->action != XIAOTAI_UI_WIFI_PROFILE) return live_observation_target_locked(q);
-    if (!p || (q->generation && q->generation != g_live.station.list_revision)) return XIAOTAI_ERR_INVALID_STATE;
+    if (!p || (q->generation && q->generation != live_view_locked()->station.list_revision)) return XIAOTAI_ERR_INVALID_STATE;
     if (q->value == XIAOTAI_UI_WIFI_FORGET && !p->confirm_current &&
-        p->security == g_live.station.current_security && !strcmp(p->ssid, g_live.network_view.ssid))
+        p->security == live_view_locked()->station.current_security && !strcmp(p->ssid, live_view_locked()->network_view.ssid))
         return XIAOTAI_ERR_NOT_ALLOWED;
-    if (g_live.station.connecting && (!g_live.station.automatic || q->value == XIAOTAI_UI_WIFI_FORGET))
+    if (live_view_locked()->station.connecting && (!live_view_locked()->station.automatic || q->value == XIAOTAI_UI_WIFI_FORGET))
         return XIAOTAI_ERR_BUSY;
     return XIAOTAI_OK;
-}
-
-static void advance_station_locked(void)
-{
-    if (!++g_live.snap.network_revision) ++g_live.snap.network_revision;
-    live_publish_locked();
 }
 
 void live_local_station_changed(void)
 {
     live_lock_acquire();
-    g_live.station_dirty = true;
+    live_view_station_dirty_locked();
     live_lock_release();
     live_local_tick();
 }
@@ -140,8 +134,8 @@ void live_local_station_changed(void)
 static void refresh_station_owner(void)
 {
     live_lock_acquire();
-    bool needed = g_live.station_dirty || !g_live.station.list_revision ||
-                  g_live.network_view.cloud_connected != g_live.snap.online;
+    bool needed = live_view_locked()->station_dirty || !live_view_locked()->station.list_revision ||
+                  live_view_locked()->network_view.cloud_connected != live_snap_locked()->online;
     xiaotai_live_system_hooks_t hooks = g_live.system_hooks;
     live_lock_release();
     if (!needed || !hooks.station_read) return;
@@ -149,16 +143,7 @@ static void refresh_station_owner(void)
     if (hooks.station_read(&p)) return;
     live_lock_acquire();
     if (g_live.registered && !g_live.local_stopping) {
-        g_live.station_dirty = false;
-        if (g_live.station.list_revision == p.wifi.list_revision)
-            p.wifi.submission_error = g_live.station.submission_error;
-        g_live.station = p.wifi;
-        p.link.cloud_connected = g_live.snap.online;
-        p.link.time_synced = g_live.network_view.time_synced;
-        memcpy(p.link.service_host, g_live.network_view.service_host, sizeof p.link.service_host);
-        g_live.network_view = p.link;
-        g_live.snap.wifi_signal_bars = p.link.signal_bars;
-        advance_station_locked();
+        live_view_station_locked(&p);
     }
     live_lock_release();
 }
@@ -183,8 +168,7 @@ void live_local_dispatch_owner(const xiaotai_ui_request_t *q, const xiaotai_ui_w
         return;
     }
     live_lock_acquire();
-    g_live.station.submission_error = result;
-    advance_station_locked();
+    live_view_station_result_locked(result);
     live_lock_release();
 }
 
@@ -193,12 +177,12 @@ xiaotai_err_t xiaotai_ui_wifi_view(uint64_t revision, xiaotai_ui_wifi_view_t *ou
     if (!revision || !out) return XIAOTAI_ERR_INVALID_ARG;
     if (!live_lock_try_acquire()) return XIAOTAI_ERR_BUSY;
     xiaotai_err_t err = XIAOTAI_OK;
-    if (!g_live.registered || g_live.snap.network_revision != revision)
+    if (!g_live.registered || live_snap_locked()->network_revision != revision)
         err = XIAOTAI_ERR_INVALID_STATE;
-    else if (!g_live.station.list_revision)
+    else if (!live_view_locked()->station.list_revision)
         err = XIAOTAI_ERR_NOT_SUPPORTED;
     else
-        *out = g_live.station;
+        *out = live_view_locked()->station;
     live_lock_release();
     return err;
 }
@@ -207,7 +191,7 @@ xiaotai_err_t xiaotai_ui_wifi_row(uint64_t revision, uint16_t index, xiaotai_ui_
 {
     if (!revision || !out) return XIAOTAI_ERR_INVALID_ARG;
     if (!live_lock_try_acquire()) return XIAOTAI_ERR_BUSY;
-    const bool valid = g_live.registered && g_live.station.list_revision == revision && !g_live.local_stopping;
+    const bool valid = g_live.registered && live_view_locked()->station.list_revision == revision && !g_live.local_stopping;
     xiaotai_live_system_hooks_t hooks = g_live.system_hooks;
     live_lock_release();
     if (!valid) return XIAOTAI_ERR_INVALID_STATE;
@@ -257,7 +241,7 @@ static void reset_owner(void *ack)
 void live_local_shutdown(void)
 {
     live_lock_acquire();
-    bool started = g_live.registered && !g_live.local_stopping && g_live.local_revisions.sound;
+    bool started = g_live.registered && !g_live.local_stopping && live_view_locked()->local_revisions.sound;
     g_live.local_stopping = true;
     xiaotai_live_wipe(&g_live.station_profile, sizeof g_live.station_profile);
     g_live.profile_pending = false;

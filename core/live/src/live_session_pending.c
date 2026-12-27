@@ -204,16 +204,16 @@ bool live_sess_hold_start_owner(const xiaotai_ui_request_t *req, bool external)
     const bool told_busy = is_wechat_dial(action) && g_sess.cancel_pending.attempt != 0U;
     xiaotai_live_wipe(&g_live.held_start, sizeof g_live.held_start);
     /* Without a WeChat contact the dial only shows how to add one. */
-    const bool guide = is_wechat_dial(action) && !g_live.has_wechat && g_live.snap.wechat_count == 0U &&
+    const bool guide = is_wechat_dial(action) && !g_live.has_wechat && live_snap_locked()->wechat_count == 0U &&
                        g_live.wechat_entry_count == 0U;
     const bool hold = is_start(action) && !guide && !told_busy && !g_live.ai_io_stopping &&
                       !live_sess_system_busy_locked() && start_blocked_locked(action);
     if (hold) {
         g_live.held_start = (live_held_start_t){
             .item = {.req = *req, .external = external},
-            .call_gen = g_live.snap.call.generation,
+            .call_gen = live_snap_locked()->call.generation,
             .deadline_us = xiaotai_time_us() + HELD_START_US,
-            .call_state = g_live.snap.call.state,
+            .call_state = live_snap_locked()->call.state,
             .active = true,
         };
     }
@@ -234,7 +234,7 @@ static void replay_held_start_owner(void)
     const uint8_t action = held.item.req.action;
     /* A call or a reset came in between. */
     const bool stale = g_live.ai_io_stopping || live_sess_system_busy_locked() ||
-                       held.call_gen != g_live.snap.call.generation || held.call_state != g_live.snap.call.state;
+                       held.call_gen != live_snap_locked()->call.generation || held.call_state != live_snap_locked()->call.state;
     const bool late = !stale && live_sess_deadline_expired(held.deadline_us); /* offline ends the wait too */
     /* A view does not open inside another operation. */
     const bool wait = !stale && !late && (start_blocked_locked(action) ||
@@ -246,7 +246,7 @@ static void replay_held_start_owner(void)
     if (late && is_dial(action) && held.call_state == XIAOTAI_UI_CALL_IDLE) {
         failed = live_alloc_gen_locked();
     } else if (late) {
-        ++g_live.snap.last_failures;
+        live_view_count_last_failures_locked();
         live_publish_locked();
     }
     live_lock_release();

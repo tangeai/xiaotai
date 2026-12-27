@@ -25,11 +25,6 @@ static struct {
     bool enabled;
 } observer;
 
-static void advance(uint64_t *n)
-{
-    if (!++*n) ++*n;
-}
-
 static unsigned position(unsigned sensitivity)
 {
     return sensitivity >= 75 ? 1 : sensitivity <= 25 ? 3 : 2;
@@ -44,12 +39,12 @@ static uint16_t threshold(unsigned sensitivity)
 static void save_owner(bool now)
 {
     live_lock_acquire();
-    const unsigned sensitivity = g_live.wake.sensitivity;
-    live_choices_t p = {.volume = g_live.snap.volume_percent,
-                        .muted = g_live.snap.muted,
-                        .brightness = g_live.settings_view.brightness_percent,
+    const unsigned sensitivity = live_view_locked()->wake.sensitivity;
+    live_choices_t p = {.volume = live_snap_locked()->volume_percent,
+                        .muted = live_snap_locked()->muted,
+                        .brightness = live_view_locked()->settings_view.brightness_percent,
                         .sensitivity = sensitivity,
-                        .level = g_live.settings_view.voice_wake ? position(sensitivity) : 0};
+                        .level = live_view_locked()->settings_view.voice_wake ? position(sensitivity) : 0};
     live_sound_options_locked(&p.monitor, &p.speech, &p.cooldown);
     live_lock_release();
     const live_choices_t *v = &observer.saved;
@@ -74,14 +69,14 @@ static void save_owner(bool now)
 
 static bool authorized_locked(void)
 {
-    return g_live.snap.binding.state == XIAOTAI_UI_BOUND && observer.epoch == xiaotai_identity_generation() &&
+    return live_snap_locked()->binding.state == XIAOTAI_UI_BOUND && observer.epoch == xiaotai_identity_generation() &&
            !g_live.system_resetting && !g_live.local_stopping;
 }
 
 static bool recipient_locked(uint64_t book, uint16_t n)
 {
-    if (!authorized_locked() || !g_live.snap.online || !book || book != g_live.snap.contacts_generation ||
-        n >= g_live.snap.wechat_count || n >= g_live.wechat_entry_count)
+    if (!authorized_locked() || !live_snap_locked()->online || !book || book != live_snap_locked()->contacts_generation ||
+        n >= live_snap_locked()->wechat_count || n >= g_live.wechat_entry_count)
         return false;
     const live_wechat_entry_t *w = &g_live.wechats[n];
     /* Match the route selected by the shared dial path. A legacy
@@ -94,17 +89,17 @@ bool live_observation_busy_locked(void)
     return !g_live.registered || g_live.local_stopping || g_live.ai_io_stopping || live_sess_system_busy_locked() ||
            g_live.pending_fg.lease.active || g_live.pending_dial.active || g_live.call_lease.active ||
            g_live.view_media_lease.active || (g_live.fg_lease.active && !g_live.view_passive) ||
-           g_live.snap.call.state != XIAOTAI_UI_CALL_IDLE || g_live.snap.room.state || g_live.snap.ai.state ||
-           g_live.snap.view.state || g_live.view_closing || g_live.view_waiting_drain || g_live.media_started ||
+           live_snap_locked()->call.state != XIAOTAI_UI_CALL_IDLE || live_snap_locked()->room.state || live_snap_locked()->ai.state ||
+           live_snap_locked()->view.state || g_live.view_closing || g_live.view_waiting_drain || g_live.media_started ||
            g_live.draining_rtc_gen || g_live.ai_handoff_pending || g_live.held_start.active;
 }
 
 uint64_t live_observation_actions_locked(bool foreground)
 {
     uint64_t mask = (UINT64_C(1) << XIAOTAI_UI_ALERT_DISARM) | (UINT64_C(1) << XIAOTAI_UI_SOUND_CONTROL);
-    if (!foreground || g_live.observation.enabled) mask |= UINT64_C(1) << XIAOTAI_UI_OBSERVE;
-    if (!foreground && !g_live.observation.armed && g_live.snap.online && g_live.snap.wechat_count &&
-        g_live.snap.contacts_generation && authorized_locked())
+    if (!foreground || live_view_locked()->observation.enabled) mask |= UINT64_C(1) << XIAOTAI_UI_OBSERVE;
+    if (!foreground && !live_view_locked()->observation.armed && live_snap_locked()->online && live_snap_locked()->wechat_count &&
+        live_snap_locked()->contacts_generation && authorized_locked())
         mask |= UINT64_C(1) << XIAOTAI_UI_ALERT_ARM;
     return mask;
 }
@@ -113,7 +108,7 @@ xiaotai_err_t live_observation_target_locked(const xiaotai_ui_request_t *q)
 {
     switch (q->action) {
     case XIAOTAI_UI_ALERT_ARM:
-        return recipient_locked(q->generation, q->value) && !g_live.observation.armed ? XIAOTAI_OK
+        return recipient_locked(q->generation, q->value) && !live_view_locked()->observation.armed ? XIAOTAI_OK
                                                                                       : XIAOTAI_ERR_INVALID_STATE;
     case XIAOTAI_UI_OBSERVE:
         return q->value && live_observation_busy_locked() ? XIAOTAI_ERR_BUSY : XIAOTAI_OK;
@@ -161,10 +156,9 @@ static void picture_locked(const live_watch_status_t *s)
     }
     if (a->armed && recipient_locked(observer.book, observer.recipient))
         live_copy_utf8(next.name, sizeof next.name, g_live.wechats[observer.recipient].display_name);
-    if (memcmp(&next, &g_live.observation, sizeof next)) {
-        const bool changed = next.armed != g_live.observation.armed || next.enabled != g_live.observation.enabled;
-        g_live.observation = next;
-        advance(&g_live.local_revisions.observation);
+    if (memcmp(&next, &live_view_locked()->observation, sizeof next)) {
+        const bool changed = next.armed != live_view_locked()->observation.armed || next.enabled != live_view_locked()->observation.enabled;
+        live_view_set_observation_locked(&next);
         if (changed) live_publish_locked();
     }
 }
@@ -181,11 +175,11 @@ static void sample(const xiaotai_event_t *event, void *ctx)
 
 static void wake_locked(const live_watch_status_t *s, bool admitted, uint64_t now)
 {
-    xiaotai_ui_wake_view_t v = g_live.wake;
+    xiaotai_ui_wake_view_t v = live_view_locked()->wake;
     const xiaotai_media_local_status_t *l = &s->local;
     v.threshold_milli = threshold(v.sensitivity);
     v.subscribed = s->config.threshold != 0 && admitted;
-    bool requested = g_live.settings_view.voice_wake;
+    bool requested = live_view_locked()->settings_view.voice_wake;
     v.error = requested ? s->error : 0;
     v.ready = v.subscribed && !v.error;
     v.state = !requested                              ? WAKE_OFF
@@ -207,7 +201,7 @@ static void wake_locked(const live_watch_status_t *s, bool admitted, uint64_t no
         if (l->detections > observer.detections) {
             observer.detections = l->detections;
             if (!observer.wake_deadline && !observer.alert && !g_live.q_count &&
-                (g_live.snap.actions & (UINT64_C(1) << XIAOTAI_UI_AI_START))) {
+                (live_snap_locked()->actions & (UINT64_C(1) << XIAOTAI_UI_AI_START))) {
                 observer.wake_deadline = now + 3000;
                 ++v.triggered;
                 live_watch_relinquish_owner();
@@ -216,9 +210,8 @@ static void wake_locked(const live_watch_status_t *s, bool admitted, uint64_t no
         }
     } else
         v.score_milli = 0;
-    if (memcmp(&v, &g_live.wake, sizeof v)) {
-        g_live.wake = v;
-        advance(&g_live.local_revisions.wake);
+    if (memcmp(&v, &live_view_locked()->wake, sizeof v)) {
+        live_view_set_wake_locked(&v);
     }
 }
 
@@ -272,9 +265,9 @@ static void dispatch_trigger_owner(uint64_t now)
         }
     }
     if (observer.wake_deadline) {
-        if (busy || dial || now > observer.wake_deadline || !authorized_locked() || !g_live.snap.online ||
-            !g_live.settings_view.voice_wake || g_live.snap.mic_muted ||
-            !(g_live.snap.actions & (UINT64_C(1) << XIAOTAI_UI_AI_START)))
+        if (busy || dial || now > observer.wake_deadline || !authorized_locked() || !live_snap_locked()->online ||
+            !live_view_locked()->settings_view.voice_wake || live_snap_locked()->mic_muted ||
+            !(live_snap_locked()->actions & (UINT64_C(1) << XIAOTAI_UI_AI_START)))
             observer.wake_deadline = 0;
         else if (released) {
             wake = true;
@@ -324,17 +317,10 @@ static void reset_consent_owner(void)
     observer.wake_deadline = 0;
     observer.wake_source = observer.detections = observer.camera = 0;
     observer.scene = (VisionEvidence){0};
-    g_live.observation = (xiaotai_ui_observation_view_t){0};
-    g_live.wake = (xiaotai_ui_wake_view_t){.sensitivity = g_live.wake.sensitivity};
-    advance(&g_live.local_revisions.observation);
-    advance(&g_live.local_revisions.wake);
-    advance(&g_live.local_revisions.sound);
+    live_view_revoke_locked();
     observer.enabled = false;
     disarm(VISION_ALARM_AUTH_LOST);
-    if (g_live.settings_view.voice_wake) {
-        g_live.settings_view.voice_wake = 0;
-        advance(&g_live.snap.settings_revision);
-    }
+    live_view_disable_wake_locked();
     live_publish_locked();
     live_lock_release();
     live_sound_revoke_owner();
@@ -349,10 +335,10 @@ void live_observation_tick_owner(void)
     reset_consent_owner();
     live_lock_acquire();
     bool idle = !live_observation_busy_locked() && !observer.wake_deadline && !observer.alert;
-    bool admitted = idle && authorized_locked() && g_live.snap.online && !g_live.snap.mic_muted;
+    bool admitted = idle && authorized_locked() && live_snap_locked()->online && !live_snap_locked()->mic_muted;
     live_watch_config_t config = {
         .camera = observer.enabled && idle,
-        .threshold = admitted && g_live.settings_view.voice_wake ? threshold(g_live.wake.sensitivity) * 1000U : 0};
+        .threshold = admitted && live_view_locked()->settings_view.voice_wake ? threshold(live_view_locked()->wake.sensitivity) * 1000U : 0};
     live_lock_release();
     live_sound_tick_owner(admitted, &config);
     if (!idle) live_watch_relinquish_owner();
@@ -386,17 +372,12 @@ xiaotai_err_t live_observation_init(void)
     observer.saved = p;
     live_lock_acquire();
     observer.epoch = epoch;
-    g_live.settings_view.brightness_percent = p.brightness;
 #ifdef XT_WAKE_MODEL
-    g_live.settings_view.voice_wake = p.level != 0;
+    const int level = p.level;
 #else
-    g_live.settings_view.voice_wake = 0;
-    g_live.settings_view.supported_mask &=
-        ~((1U << XIAOTAI_UI_SETTING_VOICE_WAKE) | (1U << XIAOTAI_UI_SETTING_WAKE_SENSITIVITY));
+    const int level = -1;
 #endif
-    g_live.wake.sensitivity = p.sensitivity;
-    g_live.wake.threshold_milli = threshold(p.sensitivity);
-    g_live.local_revisions = (xiaotai_ui_local_revisions_t){.wake = 1, .observation = 1, .sound = 1};
+    live_view_init_local_locked(p.brightness, level, p.sensitivity, threshold(p.sensitivity));
     live_lock_release();
     live_sound_init_owner(p.monitor, p.speech, p.cooldown);
     (void)live_apply_output_owner(p.volume, p.muted);
@@ -419,34 +400,54 @@ xiaotai_err_t xiaotai_ui_local_revisions(xiaotai_ui_local_revisions_t *out)
     if (!out) return XIAOTAI_ERR_INVALID_ARG;
     if (!live_lock_try_acquire()) return XIAOTAI_ERR_BUSY;
     bool valid = g_live.registered && !g_live.local_stopping && observer.epoch == xiaotai_identity_generation();
-    if (valid) *out = g_live.local_revisions;
+    if (valid) *out = live_view_locked()->local_revisions;
     live_lock_release();
     return valid ? XIAOTAI_OK : XIAOTAI_ERR_INVALID_STATE;
 }
 
-static xiaotai_err_t read_view(uint64_t revision, void *out, const uint64_t *current, const void *src, size_t n)
+static xiaotai_err_t lock_local_view(uint64_t revision, const void *out)
 {
     if (!revision || !out) return XIAOTAI_ERR_INVALID_ARG;
     if (!live_lock_try_acquire()) return XIAOTAI_ERR_BUSY;
-    bool valid = g_live.registered && !g_live.local_stopping && *current == revision &&
-                 observer.epoch == xiaotai_identity_generation();
-    if (valid) memcpy(out, src, n);
+    if (g_live.registered && !g_live.local_stopping) return XIAOTAI_OK;
     live_lock_release();
-    return valid ? XIAOTAI_OK : XIAOTAI_ERR_INVALID_STATE;
+    return XIAOTAI_ERR_INVALID_STATE;
 }
 
 xiaotai_err_t xiaotai_ui_wake_view(uint64_t revision, xiaotai_ui_wake_view_t *out)
 {
-    return read_view(revision, out, &g_live.local_revisions.wake, &g_live.wake, sizeof(*out));
+    xiaotai_err_t err = lock_local_view(revision, out);
+    if (err) return err;
+    const live_view_model_t *view = live_view_locked();
+    if (revision == view->local_revisions.wake && observer.epoch == xiaotai_identity_generation())
+        memcpy(out, &view->wake, sizeof *out);
+    else err = XIAOTAI_ERR_INVALID_STATE;
+    live_lock_release();
+    return err;
 }
 
 xiaotai_err_t xiaotai_ui_observation_view(uint64_t revision, xiaotai_ui_observation_view_t *out)
 {
-    return read_view(revision, out, &g_live.local_revisions.observation, &g_live.observation, sizeof(*out));
+    xiaotai_err_t err = lock_local_view(revision, out);
+    if (err) return err;
+    const live_view_model_t *view = live_view_locked();
+    if (revision == view->local_revisions.observation && observer.epoch == xiaotai_identity_generation())
+        memcpy(out, &view->observation, sizeof *out);
+    else err = XIAOTAI_ERR_INVALID_STATE;
+    live_lock_release();
+    return err;
 }
 
 xiaotai_err_t xiaotai_ui_sound_view(uint64_t revision, xiaotai_ui_sound_view_t *out)
 {
-    return read_view(revision, out, &g_live.local_revisions.sound, &g_live.sound, sizeof(*out));
+    xiaotai_err_t err = lock_local_view(revision, out);
+    if (err) return err;
+    const live_view_model_t *view = live_view_locked();
+    if (revision == view->local_revisions.sound && observer.epoch == xiaotai_identity_generation())
+        memcpy(out, &view->sound, sizeof *out);
+    else err = XIAOTAI_ERR_INVALID_STATE;
+    live_lock_release();
+    return err;
 }
+
 #endif /* XIAOTAI_LIVE_LOCAL_UI */

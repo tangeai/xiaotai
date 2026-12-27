@@ -74,7 +74,7 @@ void live_sess_run_busy_steps_owner(void)
         g_live.busy[i].pending = false;
         const bool call = rtc_gen != 0U && rtc_gen == g_live.call_rtc_gen;
         const bool fg = rtc_gen != 0U && rtc_gen == g_live.fg_rtc_gen;
-        const bool ai = fg && g_live.snap.ai.state != XIAOTAI_UI_SESSION_IDLE;
+        const bool ai = fg && live_snap_locked()->ai.state != XIAOTAI_UI_SESSION_IDLE;
         live_lock_release();
         if (!call && !fg) continue; /* The session ended while it waited. */
         if (i == LIVE_BUSY_CONNECT) {

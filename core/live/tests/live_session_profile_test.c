@@ -41,7 +41,9 @@ static void no_profile(void)
 static xiaotai_err_t station(const xiaotai_ui_request_t *req, const xiaotai_ui_wifi_profile_t *p)
 {
     no_profile();
-    assert(req->action == XIAOTAI_UI_WIFI_PROFILE && req->generation == g_live.station.list_revision);
+    live_lock_acquire();
+    assert(req->action == XIAOTAI_UI_WIFI_PROFILE && req->generation == live_view_locked()->station.list_revision);
+    live_lock_release();
     assert(p && p->security == XIAOTAI_UI_WIFI_WPA2_PSK && !strcmp(p->ssid, "实验室"));
     if (!submitted) {
         assert(req->value == XIAOTAI_UI_WIFI_JOIN && !strcmp(p->password, "本地输入"));
@@ -59,10 +61,12 @@ int main(void)
 {
     g_live.registered = true;
     g_live.system_hooks.station_submit = station;
-    g_live.snap.actions = UINT64_MAX; /* Invalid IDs must fail even before looking at the mask. */
-    g_live.station.list_revision = 7;
-    g_live.station.current_security = XIAOTAI_UI_WIFI_WPA2_PSK;
-    strcpy(g_live.network_view.ssid, "实验室");
+    live_station_t initial = {.wifi = {.list_revision = 7, .current_security = XIAOTAI_UI_WIFI_WPA2_PSK},
+                              .link = {.ssid = "实验室"}};
+    live_lock_acquire();
+    live_view_station_locked(&initial);
+    live_view_set_actions_locked(UINT64_MAX); /* Invalid IDs must fail even before looking at the mask. */
+    live_lock_release();
     xiaotai_ui_request_t req = {.version = XIAOTAI_UI_CONTRACT_VERSION, .size = sizeof req,
                                 .action = XIAOTAI_UI_WIFI_PROFILE, .generation = 7,
                                 .value = XIAOTAI_UI_WIFI_JOIN};
@@ -82,7 +86,9 @@ int main(void)
     assert(xiaotai_ui_post_wifi_local(&req, &p) == XIAOTAI_ERR_INVALID_ARG);
     req.action = XIAOTAI_UI_AI_INTERRUPT;
     req.generation = 4;
-    g_live.snap.ai.generation = 5;
+    live_lock_acquire();
+    live_view_set_ai_generation_locked(5);
+    live_lock_release();
     assert(xiaotai_ui_post_external(&req) == XIAOTAI_ERR_INVALID_STATE);
     req.action = XIAOTAI_UI_WIFI_PROFILE;
     req.value = XIAOTAI_UI_WIFI_JOIN;
@@ -96,11 +102,14 @@ int main(void)
     fail_schedule = false;
     assert(!xiaotai_ui_post_wifi_local(&req, &p));
     assert(xiaotai_ui_post_wifi_local(&req, &p) == XIAOTAI_ERR_BUSY);
-    ++g_live.station.list_revision;
+    ++initial.wifi.list_revision;
+    live_lock_acquire();
+    live_view_station_locked(&initial);
+    live_lock_release();
     run_pending();
     assert(!submitted && !g_live.q_count);
     no_profile();
-    req.generation = g_live.station.list_revision;
+    req.generation = initial.wifi.list_revision;
     /* A queued credential must be wiped when an update takes ownership
      * before dispatch. There must be no stale attempt after the hold. */
     assert(!xiaotai_ui_post_wifi_local(&req, &p));
