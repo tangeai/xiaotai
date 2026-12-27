@@ -299,7 +299,6 @@ void xt_stream_stop_locked(media_session_t *s)
     atomic_store(&io->draining, true);
     atomic_store(&io->round_ended, true);
     xiaotai_signal_give(&io->rx_work);
-    xt_mix_stop_locked(io);
     if (s->deadline > 0 && s->cfg.decode_audio && s->workers) {
         while (!s->io && !xt_drained(io)) {
             if (xiaotai_time_us() >= s->deadline) {

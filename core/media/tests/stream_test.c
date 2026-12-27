@@ -447,7 +447,8 @@ static void prompt_audio(void)
     assert(!xiaotai_media_load_prompt(9, wav, sizeof wav));
     /* Two one-sample blocks. A failed first write must replay the first
      * sample, even when the next write succeeds. */
-    Stream trial = {.mixing = true, .prompt = 1, .gap_ms = 100};
+    media_mix_t trial = {.read = rec_speech_pcm, .mixing = true, .prompt = 1, .gap_ms = 100};
+    assert(!rec_speech_wav_parse(wav, sizeof wav, &trial.audio));
     int16_t pcm = 0;
     assert(xt_mix_block(&trial, &pcm, 1) && pcm);
     const int16_t first = pcm;
@@ -468,6 +469,11 @@ static void prompt_audio(void)
     int before = writes;
     assert(!xiaotai_media_play_prompt(9));
     assert(writes > before && opens == closes);
+    before = writes;
+    assert(!xiaotai_media_prompt_start(1, 9, &(xiaotai_media_prompt_options_t){.gap_ms = 700}));
+    for (int i = 0; i < 500 && writes == before; i++) xiaotai_delay_ms(2);
+    assert(writes > before);
+    assert(!xiaotai_media_prompt_cancel(1) && opens == closes);
     /* A prompt may use the speaker but cannot enable input. */
     xiaotai_media_config_t output = {.decode_audio = true, .playback = true};
     int inputs = mic;

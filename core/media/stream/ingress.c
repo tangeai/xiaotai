@@ -145,7 +145,7 @@ xiaotai_media_status_t xiaotai_media_playback_progress(uint64_t generation, bool
             xiaotai_signal_give(&io->rx_work);
         }
         *drained = atomic_load(&io->round_ended) && xt_drained(io);
-        *completed = io->completed;
+        *completed = s->mix.completed;
     }
     media_unlock();
     return rc;

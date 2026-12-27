@@ -47,15 +47,6 @@ typedef struct stream_io {
     atomic_bool round_ended, playing, draining;
     xiaotai_signal_t rx_work, camera_work;
     bool camera_signal, audio_changing;
-    /* Only the device owner replaces the asset. Rendering pins the mix
-     * until a hardware write returns. */
-    uint64_t prompt, completed;
-    unsigned gap_ms;
-    uint64_t gap_left, pending_gap;
-    bool wrapped;
-    size_t position, pending_position;
-    bool mixing, mix_busy;
-    uint32_t prompt_id;
     xiaotai_media_camera_gate_t gate;
     bool observing;
     uint64_t sequence;
@@ -83,9 +74,6 @@ static inline void stream_fail(Stream *s, int rc)
 
 void xt_pcm_capture(void *ctx);
 void xt_pcm_playback(void *ctx);
-bool xt_mix_block(Stream *s, int16_t *pcm, unsigned count);
-void xt_mix_done(Stream *s, bool ok);
-void xt_mix_stop_locked(Stream *s);
 bool xt_drained(const Stream *s);
 /* Owned by the camera task. A failed operation retains its exact
  * descriptor and the outstanding steps, including on start rollback. */
@@ -102,5 +90,3 @@ xiaotai_media_status_t xt_select_camera(media_session_t *s, const xiaotai_camera
 void xt_camera_ack(Stream *s, unsigned gate);
 bool xt_observer_available(const xiaotai_camera_t *cam);
 xiaotai_media_status_t xt_observe(Stream *s, unsigned gate, CameraLease *lease);
-xiaotai_media_status_t xt_pending_close(void);
-xiaotai_err_t xt_output_close(const xiaotai_audio_output_t *speaker);

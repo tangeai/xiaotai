@@ -238,7 +238,7 @@ include(\"${repo_root}/net/rtc/tirtc/CMakeLists.txt\")")
     endif()
     _xt_prefix(_srcs "${repo_root}/core/media"
         src/g711.c src/resample.c src/bridge.c src/mjpeg.c
-        src/pipeline.c src/audio.c src/video.c src/encoder.c ${_playout_sources})
+        stream/prompt.c sense/speech.c src/pipeline.c src/audio.c src/video.c src/encoder.c ${_playout_sources})
     _xt_prefix(_incs "${repo_root}/core/media" include)
     _xt_write_component("${comp_root}" "xiaotai_media"
         "armino_component_register(
@@ -248,6 +248,9 @@ include(\"${repo_root}/net/rtc/tirtc/CMakeLists.txt\")")
     PRIV_REQUIRES xiaotai_hal xiaotai_framework
 )
 if(NOT CMAKE_BUILD_EARLY_EXPANSION)
+    include(\"${repo_root}/product/assets/audio/rings/embed.cmake\")
+    target_include_directories(\${COMPONENT_LIB} PRIVATE \"\${xt_ring_dir}\")
+    target_link_options(\${COMPONENT_LIB} INTERFACE \"LINKER:-u,xiaotai_media_prompt_start\")
     target_compile_definitions(\${COMPONENT_LIB} PRIVATE XIAOTAI_MEDIA_REQUIRE_HAL=1)
 endif()")
 

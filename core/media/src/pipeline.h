@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 #include "encoder.h"
+#include "../sense/speech.h"
 #include "xiaotai/media.h"
 #include "xiaotai/port/os.h"
 
@@ -74,6 +75,22 @@ typedef struct {
 const media_decoder_ops_t *media_decoder(void);
 
 typedef struct {
+    /* Only the device owner replaces the asset. Rendering pins the mix
+     * until a hardware write returns. */
+    uint64_t prompt, completed;
+    unsigned gap_ms;
+    uint64_t gap_left, pending_gap;
+    bool wrapped;
+    size_t position, pending_position;
+    bool mixing, mix_busy;
+    uint32_t prompt_id;
+    RecSpeechAudio audio;
+    /* Bind the resampler with the loan. A session without a prompt needs
+     * neither the WAV loader nor the embedded assets. */
+    size_t (*read)(const RecSpeechAudio *, size_t, int16_t *, size_t);
+} media_mix_t;
+
+typedef struct {
     const media_decoder_ops_t *decoder;
     uint64_t generation;
     xiaotai_media_config_t cfg;
@@ -111,6 +128,7 @@ typedef struct {
     bool mic_open, speaker_open, enabled;
     unsigned volume;
     bool muted, output_dirty;
+    media_mix_t mix;
 
     const xiaotai_camera_t *camera;
     const media_encoder_ops_t *ops;
@@ -137,3 +155,14 @@ void media_audio_close(media_session_t *s);
 xiaotai_media_status_t media_video_prepare(media_session_t *s);
 void media_camera_task(void *arg);
 xiaotai_frame_result_t media_video_submit_locked(media_session_t *s, const xiaotai_media_frame_t *frame);
+
+/* Prompt and session control share one lock. */
+xiaotai_media_status_t xt_stream_lock(media_session_t **session);
+unsigned media_gain_locked(void);
+bool media_prompt_busy_locked(void);
+void media_prompt_reserve_locked(bool reserved);
+xiaotai_media_status_t xt_pending_close(void);
+xiaotai_err_t xt_output_close(const xiaotai_audio_output_t *speaker);
+bool xt_mix_block(media_mix_t *s, int16_t *pcm, unsigned count);
+void xt_mix_done(media_mix_t *s, bool ok);
+void xt_mix_stop_locked(media_mix_t *s);
