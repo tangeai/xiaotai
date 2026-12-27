@@ -53,7 +53,7 @@ void live_view_invalidate_recent_locked(void);
 void live_view_record_locked(const xiaotai_ui_recent_call_t *entry);
 void live_view_finish_caption_locked(void);
 void live_view_clear_caption_locked(void);
-void live_view_caption_locked(const xiaotai_ai_wire_message_t *msg);
+bool live_view_caption_locked(const xiaotai_ai_wire_message_t *msg);
 void live_view_setting_locked(xiaotai_ui_setting_key_t key, uint16_t val);
 #if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
 void live_view_station_dirty_locked(void);
