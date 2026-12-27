@@ -32,15 +32,15 @@ class MetricsTest(unittest.TestCase):
     def commit(self, message):
         self.git("add", ".")
         self.git("-c", "user.name=Test", "-c", "user.email=test@example.org",
-                 "commit", "-qm", message)
+                 "-c", "commit.gpgsign=false", "commit", "-qm", message)
 
     def write(self, name, content):
         path = self.root / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(content, encoding="utf-8")
 
-    def cli(self, *args, expected=0):
-        result = subprocess.run([sys.executable, str(TOOL), *args], cwd=self.root,
+    def cli(self, *args, expected=0, subdir="."):
+        result = subprocess.run([sys.executable, str(TOOL), *args], cwd=self.root / subdir,
                                 text=True, capture_output=True)
         self.assertEqual(result.returncode, expected, result.stderr + result.stdout)
         return result.stdout
@@ -51,7 +51,6 @@ class MetricsTest(unittest.TestCase):
             (1, "tools/3_0_policy.json", '{"allow":[{"path":"core/a"}]}'),
             (1, "tools/3_0_dual_track_ledger.json", '{"entries":[{"issue":1}]}'),
             (2, TABLE, '{"headers":{"xiaotai/demo.h":"core"}}'),
-            (2, TABLE, '{"headers":{}}'),
             (2, TABLE, '{"headers":{"xiaotai/demo.h":"hal","xiaotai/gone.h":"net"}}'),
             (3, "common/a/include/xiaotai/demo2.h", "extern int xiaotai_hal_get(void);"),
             (3, "core/a/src/a.c", '#include "../../b/src/b.h"'),
@@ -76,6 +75,105 @@ class MetricsTest(unittest.TestCase):
                 self.assertIn(f"ERROR R{rule} ", output)
                 (self.root / path).unlink()
                 self.git("restore", ".")
+
+    def test_contract_and_extern(self):
+        base = "common/framework/include/xiaotai/"
+        for name in ("ui_contract.h", "desk_ui_contract.h"):
+            self.write(base + name, "xiaotai_err_t xiaotai_ui_ringing_call(uint64_t revision,\n int *out);")
+        self.write("hal/src/local.c", "extern void xiaotai_hal_local(void);")
+        self.cli("--diff", "HEAD")
+        self.write(base + "ui_contract.h", "void xiaotai_hal_secret(void);")
+        self.write("app/src/a.c", "extern void xiaotai_hal_hidden(void);")
+        self.write("core/src/b.c", "void f(void) { extern int xiaotai_net_hidden(void); }")
+        out = self.cli("--diff", "HEAD", expected=1)
+        for symbol in ("hal_secret", "hal_hidden", "net_hidden"):
+            self.assertIn(symbol, out)
+
+    def test_wire_semantics(self):
+        self.write("core/a.c", "#define MASK_16BIT 0xFFFFU\n#define CRC16_POLY 0x1021U\n"
+                   "int wx_count, same_wx_live; ++wx_count;")
+        self.cli("--diff", "HEAD")
+        for sample in ('#include "cJSON.h"', 'enum { WIRE_CMD = 0x2100 };',
+                       '#define CMD ((uint16_t)0x2200U)', 'int wx_id;', 'read("wx_token");'):
+            with self.subTest(sample=sample):
+                self.write("core/a.c", sample)
+                self.assertIn("ERROR R6", self.cli("--diff", "HEAD", expected=1))
+
+    def test_loop_bodies(self):
+        path = "net/a.c"
+        self.write(path, "while (busy) xiaotai_delay_ms(1);")
+        self.commit("fix: baseline loop")
+        self.write(path, "while (busy && n++ < 10) xiaotai_delay_ms(1);")
+        self.cli("--diff", "HEAD")
+        self.write(path, "while (busy) { step(); } xiaotai_delay_ms(2);")
+        self.assertEqual(json.loads(self.cli("--format", "json"))["M12"], 0)
+        self.write(path, "while (busy) { step(); xiaotai_delay_ms(5); }\n"
+                   "for (;;) { if (ok()) { break; } xiaotai_delay_ms(5); }\n"
+                   "do { xiaotai_delay_ms(5); } while (busy);")
+        self.assertEqual(json.loads(self.cli("--format", "json"))["M12"], 3)
+        self.assertIn("ERROR R7", self.cli("--diff", "HEAD", expected=1))
+
+    def test_header_sets(self):
+        self.write(TABLE, '{"headers":{"xiaotai/demo.h":"hal","xiaotai/old.h":"net"}}')
+        self.commit("fix: stale")
+        self.write(TABLE, '{"headers":{"xiaotai/demo.h":"hal","xiaotai/new.h":"net"}}')
+        self.assertIn("R2 stale", self.cli("--diff", "HEAD", expected=1))
+        self.write("hal/drivers/a/include/xiaotai/d.h", "int d(void);")
+        self.write(TABLE, '{"headers":{"xiaotai/d.h":"drivers"}}')
+        self.assertIn("WARNING missing", self.cli("--diff", "HEAD"))
+
+    def test_subdirectory_and_divergent_base(self):
+        self.write("core/a.c", "int wx_user;")
+        self.commit("fix: old debt")
+        self.git("branch", "topic")
+        self.write("core/a.c", "")
+        self.commit("fix: upstream cleanup")
+        self.git("branch", "upstream")
+        self.git("checkout", "topic")
+        self.cli("--diff", "upstream", subdir="tools")
+        self.write("app/new.c", "esp_restart();")
+        self.assertIn("ERROR R4", self.cli("--diff", "upstream", subdir="tools", expected=1))
+
+    def test_scope(self):
+        for folder in ("platforms", "product", "tools"):
+            self.write(folder + "/old.c", "\n" * 2000)
+        self.commit("fix: old sources")
+        self.write("product/old.c", "\n" * 2100)
+        self.write("core/media/a.c", "\n" * 100)
+        self.write("core/media_plugins/a.c", "\n" * 100)
+        self.cli("--diff", "HEAD")
+        report = json.loads(self.cli("--format", "json,md").split("\n\n| 指标")[0])
+        self.assertEqual(report["M3"]["max_lines"], 1501)
+        self.assertEqual(report["M11"]["ratio"], 1)
+
+    def test_flag_declarators(self):
+        self.write(STATE, "typedef struct { _Bool a; bool (*callback)(int); } live_state_t;")
+        self.cli("--diff", "HEAD")
+        self.write(STATE, "typedef struct { _Bool a; _Atomic(bool) b; bool c[MAX(1,2)], d; } live_state_t;")
+        self.assertIn("R5 live_state_t bool 1 -> 4", self.cli("--diff", "HEAD", expected=1))
+
+    def test_quota_and_invalid_allowlist(self):
+        ledger = "tools/3_0_boundary_exceptions.json"
+        self.write(ledger, '[{"count":1}]')
+        self.commit("fix: quota")
+        self.write(ledger, '[{"count":2}]')
+        self.assertIn("ERROR R1", self.cli("--diff", "HEAD", expected=1))
+        self.commit("fix: weighted entry")
+        self.write(ledger, '[{"count":1},{"count":1}]')
+        self.assertIn("ERROR R1", self.cli("--diff", "HEAD", expected=1))
+        self.write("tools/3_0_policy.json", '{"weak_allowlist":[{"issue":1}]}')
+        result = subprocess.run([sys.executable, str(TOOL)], cwd=self.root, text=True, capture_output=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("weak_allowlist", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+
+    def test_reductions_are_quiet(self):
+        self.write("app/a.c", '#include "xiaotai/live_assembly.h"')
+        self.write("app/b.c", "void f(void) {\n" + "x++;\n" * 160 + "}\n")
+        self.commit("fix: large function")
+        self.write("app/a.c", "")
+        self.write("app/b.c", "void f(void) {\n" + "x++;\n" * 155 + "}\n")
+        self.assertNotIn("WARNING", self.cli("--diff", "HEAD"))
 
     def test_yellow_only(self):
         self.write("core/new.c", "int x;\n" * 850)
@@ -120,7 +218,7 @@ class MetricsTest(unittest.TestCase):
         self.write("tools/3_0_boundary_exceptions.json", '[{"count":4}]')
         self.write("app/a.c", "while (busy()) xiaotai_delay_ms(10);")
         report = json.loads(self.cli("--format", "json"))
-        self.assertEqual(report["M1"]["exceptions"], 1)
+        self.assertEqual(report["M1"]["exceptions"], 4)
         self.assertEqual(report["M5"], 1)
         self.assertEqual(report["M9"], 2)
         self.assertEqual(report["M10"]["layers"], 2)

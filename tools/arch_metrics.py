@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""3.0 architecture metrics. Run at repo root. --diff compares a Git tree
+"""3.0 architecture metrics. --diff compares the Git merge base
 with the current worktree (including untracked, non-ignored sources).
 Counts are lexical, without preprocessing. History uses available non-merge
 commits. Rewrite factor = added + deleted lines divided by current LOC.
@@ -11,6 +11,7 @@ import argparse
 import ast
 from collections import Counter
 from dataclasses import dataclass, field
+from functools import lru_cache
 import io
 import json
 from pathlib import Path
@@ -20,7 +21,8 @@ import subprocess
 import sys
 import time
 
-from check_3_0_boundaries import CR02_SOURCE_RE, SOURCE_SUFFIXES, VENDOR_RE
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from check_3_0_boundaries import CR02_SOURCE_RE, SOURCE_SUFFIXES, VENDOR_RE, classify_repo_path
 from github_guardrails import is_protected_path
 
 TABLE = "tools/3_0_header_layers.json"
@@ -37,8 +39,14 @@ C_FILES = tuple(SOURCE_SUFFIXES)
 BUILD = ("CMakeLists.txt", ".cmake")
 
 
+@lru_cache(maxsize=1)
+def repo_root():
+    return Path(subprocess.check_output(["git", "-C", ".", "rev-parse", "--show-toplevel"],
+                                        text=True).rstrip("\n"))
+
+
 def git(*args, data=None):
-    return subprocess.run(["git", *args], input=data, stdout=subprocess.PIPE,
+    return subprocess.run(["git", "-C", repo_root(), *args], input=data, stdout=subprocess.PIPE,
                           check=True).stdout
 
 
@@ -51,14 +59,26 @@ def relevant(path):
 
 
 def worktree():
+    root = repo_root()
     files = {}
     for raw in git("ls-files", "-z", "--cached", "--others", "--exclude-standard").split(b"\0"):
         name = raw.decode()
         if relevant(name):
-            path = Path(name)
+            path = root / name
             if not path.is_symlink() and path.is_file():
                 files[name] = path.read_text(encoding="utf-8", errors="replace")
     return files
+
+
+def merge_base(ref):
+    commit = git("rev-parse", "--verify", "--end-of-options", ref + "^{commit}").strip()
+    try:
+        return git("merge-base", commit, "HEAD").decode().strip()
+    except subprocess.CalledProcessError as exc:
+        if exc.returncode != 1 or git("rev-parse", "--is-shallow-repository").strip() != b"true":
+            raise
+        print("WARNING shallow history, comparing against", ref, file=sys.stderr)
+        return commit.decode()
 
 
 def baseline(ref):
@@ -84,17 +104,26 @@ def layer(path):
         return "media"
     if path.startswith("common/framework/"):
         return "framework"
-    return path.split("/")[0]
+    if path.startswith("net/"):
+        return "net"
+    return classify_repo_path(path) or path.split("/")[0]
 
 
-def ledger_count(value):
+def quota(row):
+    count = row.get("count", 1) if isinstance(row, dict) else 1
+    if type(count) is not int or count < 0:
+        raise ValueError(f"invalid ledger count: {count!r}")
+    return count
+
+
+def ledger_count(value, weight=quota):
     """Lists are row collections. Nested policy sections may group multiple lists."""
     if isinstance(value, list):
-        return len(value)
+        return sum(weight(row) for row in value)
     if isinstance(value, dict):
-        if "path" in value or "issue" in value:
-            return 1
-        return sum(ledger_count(v) for k, v in value.items() if not k.startswith("_"))
+        if "path" in value or "issue" in value or "count" in value:
+            return weight(value)
+        return sum(ledger_count(v, weight) for k, v in value.items() if not k.startswith("_"))
     return 0
 
 
@@ -105,7 +134,12 @@ def header_errors(files):
         if (path.split("/")[0] in ROOTS and "/include/xiaotai/" in path
                 and path.endswith(".h") and "/tests/" not in path):
             key = path.split("/include/")[-1]
-            actual[key] = "common" if layer(path) == "framework" else layer(path)
+            actual[key] = classify_repo_path(path) or layer(path)
+    # The legacy table uses broad layer names for public port and net headers.
+    for key in table.keys() & actual.keys():
+        if (table[key], actual[key]) in {("port", "port_public"), ("net", "net_api"),
+                                        ("net", "net_rtc"), ("common", "arb")}:
+            actual[key] = table[key]
     return {"stale": sorted(table.keys() - actual.keys()),
             "missing": sorted(actual.keys() - table.keys()),
             "wrong": sorted(k for k in actual.keys() & table.keys() if actual[k] != table[k])}
@@ -117,7 +151,14 @@ INCLUDE = re.compile(r'^\s*#\s*include\s*[<"]([^>"]+)[>"]', re.M)
 CHIP = re.compile(r"(?i)(?:^|_)(?:esp32\w*|esp_platform|esp_idf\w*|bk7\d{3}\w*|"
                   r"beken|armino|freertos|sf32\w*|rv11\d\d|xtensa)(?:_|$)")
 GUARD = re.compile(r"^\s*#\s*(?:if|ifdef|ifndef|elif)\b(.*)", re.M)
-COMMAND = re.compile(r"^\s*#\s*define\s+(\w+)\s+\(*\s*(0x[\da-f]{4})[ul]*\b", re.M | re.I)
+COMMAND = re.compile(
+    r"(?:^\s*#\s*define\s+(\w+)[ \t]+|\b(\w+)\s*=(?!=)\s*)"
+    r"(?:\(\s*(?:\w+\s*\)\s*)?)*(0x[\da-f]{4})[ul]*\b", re.M | re.I)
+COMMAND_NAME = re.compile(r"(?:^|_)(?:CMD|COMMAND|OPCODE|WIRE|PROTO(?:COL)?|MSG_ID)(?:_|$)", re.I)
+WECHAT = re.compile(r'\b(?:\w*openid\w*|wx_(?:user|id)\w*)\b|"wx_\w+"', re.I)
+UI_CONTRACTS = {"common/framework/include/xiaotai/" + name
+                for name in ("ui_contract.h", "desk_ui_contract.h", "ui_surface.h")}
+EXTERN = re.compile(r"\bextern\s+(?:\w+[\s*]+)+xiaotai_(hal|net|media|ui)_(\w+)\s*\([^;{}]*\)\s*;")
 CROSS = re.compile(r"(?:^|(?<=[;}]))\s*(?!return\b)(?:\w+[\s*]+)+"
                    r"(xiaotai_(?:hal|net|media|ui)_\w+)\s*\([^;{}]*\)\s*;", re.M)
 WEAK = re.compile(r"__attribute__\s*\(\s*\(\s*(?:__)?weak(?:__)?\s*\)\s*\)")
@@ -143,6 +184,47 @@ def blocks(code):
                 yield start, token.end()
 
 
+def busy_loops(code):
+    """Match balanced loop headers and bodies, ignoring the trailing while of do."""
+    if "xiaotai_delay_ms" not in code:
+        return
+    tokens = re.findall(r"\w+|[^\s]", code)
+    pairs, stack = {}, []
+    for i, token in enumerate(tokens):
+        if token in ("(", "{"):
+            stack.append(i)
+        elif token in (")", "}") and stack:
+            pairs[stack.pop()] = i
+    for i, token in enumerate(tokens):
+        if token not in ("while", "for", "do"):
+            continue
+        start = i + 1
+        if token != "do":
+            if start not in pairs or tokens[start] != "(":
+                continue
+            start = pairs[start] + 1
+        if start >= len(tokens) or tokens[start] == ";":
+            continue
+        if tokens[start] == "{":
+            end = pairs.get(start, start)
+        else:
+            end = start
+            while end < len(tokens) and tokens[end] != ";":
+                end = pairs.get(end, end) + 1
+        if any(tokens[j] == "xiaotai_delay_ms" and tokens[j + 1] == "("
+               for j in range(start, min(end, len(tokens) - 1))):
+            yield token
+
+
+def bool_fields(body):
+    body = re.sub(r"\[[^;{}]*?\]", "[]", body)
+    pattern = r"\b(?:_Atomic\s*\(\s*(?:bool|_Bool)\s*\)|(?:bool|_Bool)\b)\s*([^;{}]+);"
+    for declaration in re.findall(pattern, body):
+        for field_name in declaration.split(","):
+            if re.fullmatch(r"\s*(?:\w+\s+)*\w+\s*(?:\[\]\s*)*(?::[^,]+)?", field_name):
+                yield field_name
+
+
 def module(path):
     parts = path.split("/")
     return parts[:1] if len(parts) < 2 or parts[1] in ("src", "include", "internal") else parts[:2]
@@ -159,6 +241,7 @@ def private_import(path, target):
 class Scan:
     ledgers: dict
     headers: dict
+    rows: dict
     sizes: dict = field(default_factory=dict)
     protected: dict = field(default_factory=dict)
     ops: set = field(default_factory=set)
@@ -168,6 +251,10 @@ class Scan:
     flags: int = 0
     guards: int = 0
 
+    def production(self):
+        return {p: n for p, n in self.sizes.items()
+                if p.split("/")[0] in ROOTS and p.endswith(C_FILES + (".lua",))}
+
     def hit(self, rule, path, kind, detail=""):
         self.hits[rule, path, kind, detail] += 1
 
@@ -176,14 +263,13 @@ class Scan:
             tree = ast.parse(text)
         except SyntaxError:
             return  # Syntax is checked separately, never turn a warning into a failure.
-        lines = text.splitlines()
         for node in ast.walk(tree):
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 size = node.end_lineno - node.lineno + 1
                 if size > 150:
-                    self.functions[path, node.name] = (size, lines[node.lineno - 1:node.end_lineno])
+                    self.functions[path, node.name] = size
 
-    def structures(self, path, code, text):
+    def structures(self, path, code):
         previous = 0
         for start, end in blocks(code):
             prefix = code[previous:start].rsplit(";", 1)[-1]
@@ -194,8 +280,7 @@ class Scan:
                     continue
                 body = code[start + 1:end - 1]
                 if name[1] == "live_state_t":
-                    for fields in re.findall(r"\bbool\s+([^;(){}]+);", body):
-                        self.flags += 1 + fields.count(",")
+                    self.flags += sum(1 for _ in bool_fields(body))
                 if (path in self.protected and name[1].endswith("_ops_t")
                         and not re.match(r"\s*uint16_t\s+major\s*(?:,|;\s*uint16_t)\s*"
                                          r"minor\s*;\s*uint32_t\s+size\s*;", body)):
@@ -206,8 +291,7 @@ class Scan:
                     signature = prefix[func.start():]
                     lines = code.count("\n", start, end) + 1 + signature.count("\n")
                     if lines > 150:
-                        first = code.count("\n", 0, start) - signature.count("\n")
-                        self.functions[path, func[1]] = (lines, text.splitlines()[first:first + lines])
+                        self.functions[path, func[1]] = lines
 
     def source(self, path, text, allowed):
         group = layer(path)
@@ -215,10 +299,10 @@ class Scan:
         code = TOKEN.sub(lambda m: " " + "\n" * m[0].count("\n"), clean)
         if is_protected_path(path) and path.endswith((".h", ".hpp")):
             self.protected[path] = self.sizes[path]
-        self.structures(path, code, text)
+        self.structures(path, code)
         if path.split("/")[0] not in ROOTS:
             return
-        upper = group in ("app", "core", "framework")
+        upper = group in ("app", "contract", "core", "framework")
         for header in INCLUDE.findall(clean):
             if header.split("/")[-1] == "live_assembly.h":
                 self.hub.add(path)
@@ -226,11 +310,21 @@ class Scan:
                 self.hit(3, path, "private-include", header)
             if upper and (VENDOR_RE.match(header) or CR02_SOURCE_RE.search(header)):
                 self.hit(4, path, "vendor", header)
-            if group == "core" and re.search(r"(^|/)json[^/]*\.h$", header, re.I):
+            if group == "core" and re.search(r"(^|/)c?json[^/]*\.h$", header, re.I):
                 self.hit(6, path, "json", header)
         if path.startswith("common/") and "/include/" in path:
             for match in CROSS.finditer(code):
+                if path in UI_CONTRACTS and match[1].startswith("xiaotai_ui_"):
+                    continue
+                if (path == "common/framework/include/xiaotai/ota_writer.h"
+                        and match[1] in {"xiaotai_hal_ota_writer", "xiaotai_hal_ota_observer"}):
+                    continue
                 self.hit(3, path, "common", match[1])
+        if path.endswith((".c", ".cc", ".cpp", ".cxx")):
+            owner = "ui" if group in ("app", "contract") else group.split("_")[0]
+            for prefix, name in EXTERN.findall(code):
+                if prefix != owner:
+                    self.hit(3, path, "extern", f"xiaotai_{prefix}_{name}")
         if path not in allowed:
             for _ in WEAK.finditer(code):
                 self.hit(3, path, "weak")
@@ -242,26 +336,37 @@ class Scan:
                         if upper:
                             self.hit(4, path, "chip", word)
                         break
-            for loop in re.finditer(r"\bwhile\s*\(([^;{}]*)\)\s*\{?\s*xiaotai_delay_ms\s*\(", code):
-                self.hit(7, path, "busy-wait", "".join(loop[1].split()))
+            for _ in busy_loops(code):
+                self.hit(7, path, "busy-wait")
         if upper:
             for match in CR02_SOURCE_RE.finditer(code):
                 self.hit(4, path, "hardware", match[0])
             for call in re.findall(r"\b((?:esp|bk)_\w+)\s*\(", code):
                 self.hit(4, path, "sdk", call)
         if group == "core":
-            for name, value in COMMAND.findall(code):
-                self.hit(6, path, "command", name + "=" + value)
-            for word in re.findall(r"\b(?:wx_\w*|\w*openid\w*|\w+_wx_\w*)", clean, re.I):
+            for macro, enum, value in COMMAND.findall(code):
+                name = macro or enum
+                if COMMAND_NAME.search(name):
+                    self.hit(6, path, "command", name + "=" + value.lower())
+            for word in WECHAT.findall(clean):
                 self.hit(6, path, "wechat", word)
 
 
 def scan(files):
     ledgers = {p: json.loads(files.get(p, "[]")) for p in (EXCEPTIONS, POLICY, DUAL)}
-    result = Scan({p: ledger_count(v) for p, v in ledgers.items()}, header_errors(files))
+    result = Scan(ledgers={p: ledger_count(v) for p, v in ledgers.items()},
+                  rows={p: ledger_count(v, lambda _: 1) for p, v in ledgers.items()},
+                  headers=header_errors(files))
     policy = ledgers[POLICY]
     weak = policy.get("weak_allowlist", []) if isinstance(policy, dict) else []
-    allowed = {item if isinstance(item, str) else item["path"] for item in weak}
+    if not isinstance(weak, list):
+        raise ValueError("weak_allowlist must be a list")
+    allowed = set()
+    for item in weak:
+        path = item.get("path") if isinstance(item, dict) else item
+        if not isinstance(path, str) or not path.strip():
+            raise ValueError("weak_allowlist requires a non-empty path")
+        allowed.add(path)
     for path, text in files.items():
         parts = path.split("/")
         if path.endswith("_test.c") and "src" in parts:
@@ -292,7 +397,7 @@ def history(sizes):
     days = (7, 30)
     commits = {d: Counter() for d in days}
     churn = {d: Counter() for d in days}
-    log = git("log", "--no-merges", "--no-renames", "--since=30 days ago",
+    log = git("-c", "core.quotepath=false", "log", "--no-merges", "--no-renames", "--since=30 days ago",
               "--format=@%ct %s", "--numstat").decode(errors="replace")
     windows = []
     for line in log.splitlines():
@@ -326,24 +431,23 @@ def summarize(scan):
                 counts[kind] += n
         return dict(counts)
 
-    def lines(prefix):
-        return sum(n for p, n in scan.sizes.items() if p.startswith(prefix))
-
-    core, desk = lines("core/"), lines("core/desk/")
+    sizes = scan.production()
+    core = sum(n for p, n in sizes.items() if layer(p) == "core")
+    desk = sum(n for p, n in sizes.items() if p.startswith("core/desk/"))
     hub = sorted({layer(p) for p in scan.hub})
     return {
         "M1": dict(exceptions=scan.ledgers[EXCEPTIONS], policy=scan.ledgers[POLICY]),
         "M2": {k: len(v) for k, v in scan.headers.items()},
-        "M3": dict(over_1500=sum(n > 1500 for n in scan.sizes.values()),
-                   max_lines=max(scan.sizes.values(), default=0),
-                   largest=max(scan.sizes, key=scan.sizes.get, default=None)),
+        "M3": dict(over_1500=sum(n > 1500 for n in sizes.values()),
+                   max_lines=max(sizes.values(), default=0),
+                   largest=max(sizes, key=sizes.get, default=None)),
         "M4": scan.flags, "M5": scan.guards, "M6": totals(6), "M7": totals(3),
         "M8": dict(headers=len(scan.protected), lines=sum(scan.protected.values()),
                    unversioned_ops=len(scan.ops)),
         "M9": scan.ledgers[DUAL],
         "M10": dict(layers=len(hub), names=hub, files=len(scan.hub)),
         "M11": dict(desk=desk, core=core, ratio=round(desk / core, 4) if core else None),
-        "M12": sum(totals(7).values()), "history": history(scan.sizes),
+        "M12": sum(totals(7).values()), "history": history(sizes),
     }
 
 
@@ -352,28 +456,34 @@ def compare(old, new):
     for path, count in new.ledgers.items():
         if count > old.ledgers[path]:
             errors.append(f"R1 {path} {old.ledgers[path]} -> {count}")
+        elif new.rows[path] > old.rows[path]:
+            errors.append(f"R1 {path} rows {old.rows[path]} -> {new.rows[path]}")
     for kind, names in new.headers.items():
-        if len(names) > len(old.headers[kind]):
-            errors.append(f"R2 {kind} {sorted(set(names) - set(old.headers[kind]))}")
+        added = sorted(set(names) - set(old.headers[kind]))
+        if added and kind == "missing":
+            print("WARNING missing", added)
+        elif added:
+            errors.append(f"R2 {kind} {added}")
     for (rule, path, kind, detail), n in sorted((new.hits - old.hits).items()):
         errors.append(f"R{rule} {path} {kind} {detail} +{n}")
     if new.flags > old.flags:
         errors.append(f"R5 live_state_t bool {old.flags} -> {new.flags}")
+    production = new.production()
     for path, size in new.sizes.items():
         before = old.sizes.get(path, 0)
-        if before > 1500 and size > before + 30:
+        if path in production and before > 1500 and size > before + 30:
             errors.append(f"R8 {path} {before} -> {size}")
         if path not in old.sizes and size > 800:
             print(f"WARNING new-file {path} {size}")
     for key, value in new.functions.items():
-        if value != old.functions.get(key):
-            print("WARNING function", *key, value[0])
+        if value > old.functions.get(key, 0):
+            print("WARNING function", *key, value)
     for path, size in new.protected.items():
         if size > old.protected.get(path, 0):
             print("WARNING protected", path, size)
     for item in sorted(new.ops - old.ops):
         print("WARNING ops", *item)
-    if new.hub != old.hub:
+    if len(new.hub) > len(old.hub) or {layer(p) for p in new.hub} - {layer(p) for p in old.hub}:
         print("WARNING fan-in live_assembly.h", len(old.hub), "->", len(new.hub),
               sorted(new.hub ^ old.hub))
     for error in errors:
@@ -389,10 +499,12 @@ def main():
     args = parser.parse_args()
     current = scan(worktree())
     if args.diff:
-        return compare(scan(baseline(args.diff)), current)
+        return compare(scan(baseline(merge_base(args.diff))), current)
     report = summarize(current)
     if "json" in args.format:
         print(json.dumps(report, ensure_ascii=False, indent=2))
+    if args.format == "json,md":
+        print()
     if "md" in args.format:
         print("| 指标 | 名称 | 值 |\n|---|---|---|")
         for i, label in enumerate(LABELS, 1):
