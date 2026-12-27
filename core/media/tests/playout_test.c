@@ -65,8 +65,8 @@ static void edges(void)
     CHECK(xt_jitter_push(&q, packet(0), 0));
     JitterFrame bad = packet(1);
     ++bad.media_ms;
-    CHECK(!xt_jitter_push(&q, bad, 19));
-    CHECK(xt_jitter_push(&q, packet(1), 20));
+    CHECK(xt_jitter_push(&q, bad, 20));
+    CHECK(!xt_jitter_push(&q, packet(1), 20) && q.stats.duplicates == 1);
     CHECK(xt_jitter_pop(&q, 40, &out) == XT_JITTER_PLAY);
     CHECK(xt_jitter_pop(&q, 60, &out) == XT_JITTER_PLAY);
     xt_jitter_init(&q, false);
@@ -139,8 +139,138 @@ static void sync_clock(void)
     CHECK(s.rendered == 3 && s.waited == 1 && s.dropped == 1);
 }
 
+static void accounted(const Jitter *q)
+{
+    const JitterStats *s = &q->stats;
+    CHECK(s->received == s->played + q->count + s->duplicates + s->late_drop + s->overflow_drop);
+}
+
+/* Push in actual arrival order, polling independently every millisecond. */
+static void network(unsigned step, bool burst, bool timestamps)
+{
+    Jitter q;
+    xt_jitter_init(&q, timestamps);
+    unsigned total = step ? 200 : 4000;
+    unsigned peak = 0, tail = 0, first = total;
+    for (unsigned t = 0; t < total * 20 + 500; ++t) {
+        for (unsigned lag = 0; lag <= 11 && lag <= t / 20; ++lag) {
+            unsigned i = t / 20 - lag;
+            unsigned delay = step ? (i >= 10 && (!burst || i < 13) ? step : 0) : i / 20;
+            if (i >= total || t != i * 20 + delay) continue;
+            JitterFrame f = packet(i % 100);
+            f.seq = (uint16_t)(65530u + i);
+            f.media_ms = timestamps ? i * 20 - 300u : 0;
+            xt_jitter_push(&q, f, t);
+            if (q.stats.target_ms > peak) peak = q.stats.target_ms;
+        }
+        JitterFrame out;
+        if (xt_jitter_pop(&q, t, &out) == XT_JITTER_PLAY) {
+            unsigned index = (uint16_t)(out.seq - 65530u);
+            if (index >= 10 && first == total) {
+                first = index;
+                if (step && !burst) CHECK(t <= 200 + step + 40);
+            }
+            if (index >= total - 100) ++tail;
+        }
+    }
+    CHECK(tail == 100 && !q.count);
+    CHECK(!step || peak >= 40 + step);
+    CHECK(first <= 12 || (burst && first == 13));
+    CHECK(q.stats.played >= total - 3);
+    if (!step) CHECK(q.stats.played == total);
+    accounted(&q);
+}
+
+static void talkspurts(bool timestamps)
+{
+    Jitter q;
+    xt_jitter_init(&q, timestamps);
+    for (unsigned t = 0; t < 1400; ++t) {
+        if (t % 20 == 0 && (t < 400 || (t >= 900 && t < 1300))) {
+            unsigned i = t < 400 ? t / 20 : (t - 500) / 20;
+            JitterFrame f = packet(i);
+            f.media_ms = timestamps ? t - 200u + (i % 2 ? 1u : UINT32_MAX) + (i >= 20 ? 5u : 0u) : 0;
+            CHECK(xt_jitter_push(&q, f, t));
+            CHECK(q.stats.target_ms == 40);
+        }
+        JitterFrame out;
+        if (xt_jitter_pop(&q, t, &out) == XT_JITTER_PLAY) CHECK(*out.data == q.stats.played - 1);
+    }
+    CHECK(q.stats.played == 40);
+    accounted(&q);
+}
+
+static void no_sender_clock(void)
+{
+    Jitter q;
+    xt_jitter_init(&q, false);
+    for (unsigned i = 0; i < 102; ++i) {
+        if (i < 100 && !lost(i, 5)) {
+            JitterFrame f = packet(i);
+            f.media_ms = 0;
+            CHECK(xt_jitter_push(&q, f, i * 20));
+            CHECK(q.stats.target_ms == 40);
+        }
+        JitterFrame out;
+        xt_jitter_pop(&q, i * 20, &out);
+    }
+    CHECK(q.stats.played == 95 && q.stats.underrun == 5);
+    accounted(&q);
+}
+
+static void invalid_inputs(void)
+{
+    Jitter q = {0};
+    JitterFrame f = packet(0);
+    xt_jitter_init(NULL, false);
+    CHECK(!xt_jitter_push(NULL, f, 0) && !xt_jitter_push(&q, f, 0));
+    CHECK(xt_jitter_pop(NULL, 0, &f) == XT_JITTER_WAIT);
+    xt_jitter_init(&q, false);
+    CHECK(xt_jitter_push(&q, f, 0));
+    CHECK(xt_jitter_pop(&q, 40, NULL) == XT_JITTER_WAIT && q.count == 1);
+    CHECK(!xt_alaw_slice(NULL, &f) && !xt_alaw_slice(&f, NULL) && !xt_alaw_slice(&f, &f));
+    Plc p = {0};
+    int16_t sample = 123;
+    CHECK(!xt_plc_init(NULL, 160));
+    xt_plc_frame(NULL, NULL, NULL, &sample);
+    xt_plc_frame(&p, NULL, NULL, &sample);
+    p.samples = 321;
+    xt_plc_frame(&p, NULL, NULL, &sample);
+    CHECK(xt_plc_init(&p, 320));
+    xt_plc_frame(&p, NULL, NULL, NULL);
+    CHECK(!xt_plc_init(&p, 0) && !p.samples && sample == 123);
+    CHECK(xt_av_sync(NULL, 0, 100).action == XT_AV_RENDER);
+    AvSync empty = {0};
+    CHECK(xt_av_sync(&empty, 0, 100).action == XT_AV_RENDER);
+}
+
+static void jumps(void)
+{
+    AvSync s = {.early_ms = 10, .late_ms = 60};
+    CHECK(xt_av_sync(&s, 0, INT32_MAX).action == XT_AV_RENDER);
+    CHECK(xt_av_sync(&s, 0, 0x80000000u).action == XT_AV_RENDER);
+    CHECK(xt_av_sync(&s, 0, 50000).action == XT_AV_RENDER);
+    AvDecision d = xt_av_sync(&s, 1, 401);
+    CHECK(d.action == XT_AV_WAIT && d.wait_ms <= 100);
+    for (unsigned i = 0; i < 5; ++i) d = xt_av_sync(&s, 1, 401);
+    CHECK(d.action == XT_AV_RENDER && !d.wait_ms);
+    CHECK(xt_av_sync(&s, 2, 401).action == XT_AV_WAIT);
+}
+
 int main(void)
 {
+    for (unsigned mode = 0; mode < 2; ++mode) {
+        network(60, false, mode != 0);
+        network(100, false, mode != 0);
+        network(120, false, mode != 0);
+        network(60, true, mode != 0);
+        network(100, true, mode != 0);
+        network(0, false, mode != 0);
+        talkspurts(mode != 0);
+    }
+    no_sender_clock();
+    jumps();
+    invalid_inputs();
     const unsigned rates[] = {0, 5, 10, 20};
     for (unsigned i = 0; i < 4; ++i) {
         replay(rates[i], false);

@@ -3,6 +3,8 @@
 
 bool xt_plc_init(Plc *p, unsigned samples)
 {
+    if (!p) return false;
+    p->samples = 0;
     if (samples != XIAOTAI_MEDIA_NET_FRAME && samples != XIAOTAI_MEDIA_BOARD_FRAME) return false;
     p->samples = samples;
     p->losses = 0;
@@ -13,6 +15,8 @@ bool xt_plc_init(Plc *p, unsigned samples)
 
 void xt_plc_frame(Plc *p, const int16_t *pcm, const uint8_t *alaw, int16_t *out)
 {
+    if (!p || !out || (pcm && alaw) ||
+        (p->samples != XIAOTAI_MEDIA_NET_FRAME && p->samples != XIAOTAI_MEDIA_BOARD_FRAME)) return;
     enum { FADE_FRAMES = 5 };
     const unsigned count = p->samples;
     const int32_t ramp = (int32_t)count / 4; /* 5 ms at either rate */
