@@ -41,7 +41,7 @@
 #include "esp_lcd_panel_io.h"
 #include "esp_lcd_panel_ops.h"
 #include "esp_lcd_panel_st7789.h"
-#include "esp_log.h"
+#include "xiaotai/port/log.h"
 #include "i2c_bus_esp.h"
 #include "xiaotai/board_ops.h"
 #include "xiaotai/drivers/audio_es8311.h"
@@ -77,12 +77,13 @@ typedef struct {
 } fake_i2c_dev_t;
 
 static fake_i2c_bus_t *s_buses[4];
-static atomic_uint s_esp_error_logs = 0;
+static atomic_uint s_audio_errors = 0;
 
-void test_esp_log_error_note(const char *tag)
+bool xiaotai_log_enabled(uint8_t level, const char *tag)
 {
-    (void)tag;
-    atomic_fetch_add(&s_esp_error_logs, 1u);
+    if (level == XIAOTAI_LOG_LEVEL_ERROR && !strcmp(tag, "audio_codec"))
+        atomic_fetch_add(&s_audio_errors, 1u);
+    return false;
 }
 
 static void tiny_pause_us(unsigned us)
@@ -509,13 +510,13 @@ int main(void)
     assert(mic1->open(mic1->self) == XIAOTAI_OK);
     assert(atomic_load(&bus1->add_count[0x19]) == 41u);
     assert(atomic_load(&bus1->rm_count[0x19]) == 40u);
-    const unsigned logs_before = atomic_load(&s_esp_error_logs);
+    const unsigned logs_before = atomic_load(&s_audio_errors);
     atomic_store(&bus1->fail_next_rm, 1);
     assert(mic1->close(mic1->self) == XIAOTAI_OK);
     char report_line[256] = {0};
     xiaotai_audio_es8311_report(mic1, capture_report, report_line);
     assert(strstr(report_line, "last 0x0)") == NULL);
-    assert(atomic_load(&s_esp_error_logs) > logs_before);
+    assert(atomic_load(&s_audio_errors) > logs_before);
     /* Failed rm_device did not delete the device yet; next bus op retries and reclaims it. */
     assert(atomic_load(&bus1->rm_count[0x19]) == 40u);
     assert(xiaotai_i2c_bus_probe(bus1_obj, 0x38) == XIAOTAI_OK);

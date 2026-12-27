@@ -100,6 +100,8 @@ if(ESP_PLATFORM)
         target_include_directories(${COMPONENT_LIB} PRIVATE "${mqtt_dir}/lib/include")
         target_link_options(${COMPONENT_LIB} INTERFACE "LINKER:--wrap=outbox_delete_expired")
     endif()
+    # Retain early driver log limits even if every app log is compiled out.
+    target_link_options(${COMPONENT_LIB} INTERFACE "LINKER:-u,xiaotai_log_start")
     # Nothing calls into esp-idf/cache_arbiter.c; keep its start-up constructor.
     target_link_options(${COMPONENT_LIB} INTERFACE "LINKER:-u,xiaotai_port_cache_arbiter_link")
     # Native projects own their boot contract. Only the shared board needs this constructor.
