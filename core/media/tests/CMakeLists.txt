@@ -1,6 +1,16 @@
 # SPDX-License-Identifier: MIT
 xiaotai_host_test(core_media_playout SOURCES playout_test.c LINK xiaotai_media INCLUDE ../stream)
 xiaotai_host_test(core_media SOURCES media_test.c control_contract.c frame_contract.c LINK xiaotai_media)
+configure_file(prompt_contract.c prompt_contract.cpp COPYONLY)
+xiaotai_host_test(core_media_prompt_c11 SOURCES prompt_contract.c INCLUDE ../include)
+xiaotai_host_test(core_media_prompt_cpp17 SOURCES "${CMAKE_CURRENT_BINARY_DIR}/prompt_contract.cpp" INCLUDE ../include)
+xiaotai_host_test(core_media_prompt_cpp20 SOURCES "${CMAKE_CURRENT_BINARY_DIR}/prompt_contract.cpp" INCLUDE ../include)
+set_target_properties(core_media_prompt_c11 PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED YES C_EXTENSIONS OFF)
+set_target_properties(core_media_prompt_cpp17 PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED YES CXX_EXTENSIONS OFF)
+set_target_properties(core_media_prompt_cpp20 PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED YES CXX_EXTENSIONS OFF)
+set_property(TARGET core_media_prompt_c11 core_media_prompt_cpp17 core_media_prompt_cpp20
+             APPEND PROPERTY COMPILE_OPTIONS -Wall -Wextra -Werror -pedantic-errors)
+
 # Keep the selected analyzer outside the pipeline's private include paths.
 set(analysis "${CMAKE_CURRENT_SOURCE_DIR}/../../media_plugins/companion")
 add_library(test_companion_analysis OBJECT "${analysis}/analyzer.c" "${analysis}/detector.c"
