@@ -556,7 +556,7 @@ static bool enqueue_frame(tirtc_conn_t hconn, xiaotai_rtc_media_t media, uint8_t
 {
     if (!fi || (fi->length && !data)) return false;
     const xiaotai_rtc_tirtc_video_pool_t *pool = &s.config.video_pool;
-    const bool audio = AUDIO_SLOTS && media == XIAOTAI_RTC_MEDIA_AUDIO &&
+    const bool audio = AUDIO_SLOTS != 0 && media == XIAOTAI_RTC_MEDIA_AUDIO &&
                        codec == XIAOTAI_RTC_AUDIO_OPUS_16K && s.config.opus_16k;
     const bool video = media == XIAOTAI_RTC_MEDIA_VIDEO && pool->slots;
     const unsigned slots = audio ? AUDIO_SLOTS : video ? pool->slots : 0U;

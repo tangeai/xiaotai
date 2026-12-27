@@ -26,7 +26,7 @@ static const char check_url[] = "https://device.test/v1/device/ota/check";
 static const char image_url[] = "https://download.test/image.bin";
 static uint8_t image[4099], digest[32];
 static char offer[512];
-static unsigned checks, gets;
+static unsigned checks, get_count;
 static bool logging_in, untrusted_device;
 static const char *discovery;
 static unsigned error_status;
@@ -87,7 +87,7 @@ static void respond(void *ctx, const xiaotai_http_host_request_t *q, xiaotai_htt
         json = mode == CURRENT ? "{\"code\":200,\"data\":{\"has_update\":false}}" : offer;
     } else {
         static uint8_t extended[sizeof image + 1];
-        ++gets;
+        ++get_count;
         assert(q->method == XIAOTAI_HTTP_GET && !strcmp(q->url, image_url) && !q->body_size);
         for (size_t i = 0; i < q->header_count; ++i) {
             const char *name = q->headers[i].name;
@@ -212,10 +212,10 @@ static void *download(void *arg)
 
 static void refused(Session *s, Candidate c, Result expected)
 {
-    unsigned before = gets;
+    unsigned before = get_count;
     Transfer t = {.s = s, .c = c};
     download(&t);
-    assert(t.result == expected && !t.calls && gets == before);
+    assert(t.result == expected && !t.calls && get_count == before);
 }
 
 static void ownership(Session *s)
@@ -257,9 +257,9 @@ static void ownership(Session *s)
         refused(s, bad, XIAOTAI_CLOUD_OTA_MISMATCH);
     }
     Transfer t = {.s = s, .c = c};
-    unsigned before = gets;
+    unsigned before = get_count;
     download(&t);
-    assert(t.result == XIAOTAI_CLOUD_OTA_OK && t.calls > 1 && t.bytes == sizeof image && gets == before + 1);
+    assert(t.result == XIAOTAI_CLOUD_OTA_OK && t.calls > 1 && t.bytes == sizeof image && get_count == before + 1);
     refused(s, c, XIAOTAI_CLOUD_OTA_INVALID_STATE);
     c = query(s, 6);
     login(s);
@@ -270,11 +270,11 @@ static void failures(Session *s)
 {
     for (mode = SHORT_BODY; mode <= REDIRECT; ++mode) {
         Transfer t = {.s = s, .c = query(s, 10 + mode)};
-        unsigned before = gets;
+        unsigned before = get_count;
         if (mode == CORRUPT) image[100] ^= 1;
         download(&t);
         if (mode == CORRUPT) image[100] ^= 1;
-        assert(gets == before + 1);
+        assert(get_count == before + 1);
         Result expected = mode == LATE_ERROR ? XIAOTAI_CLOUD_OTA_TRANSFER_FAILED :
                           mode == REDIRECT ? XIAOTAI_CLOUD_OTA_NOT_ALLOWED : XIAOTAI_CLOUD_OTA_MISMATCH;
         assert(t.result == expected);
@@ -350,7 +350,7 @@ int main(void)
 #ifdef TEST_OTA_NO_CONFIG
     Session *disabled = open_session();
     empty_query(disabled, 1, XIAOTAI_CLOUD_OTA_NOT_SUPPORTED);
-    assert(!checks && !gets);
+    assert(!checks && !get_count);
     assert(!xiaotai_cloud_service_session_destroy(&disabled));
     assert(xiaotai_mem_host_outstanding() == before);
     xiaotai_http_host_set_responder(NULL, NULL, false);

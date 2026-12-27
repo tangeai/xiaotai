@@ -2,6 +2,7 @@
 // Replaces legacy: tests/regression/test_companion_maintenance.py
 // Replaces legacy: tests/regression/test_native_wifi_maintenance.py
 #define _POSIX_C_SOURCE 200809L
+#include "host_barrier.h"
 #include <assert.h>
 #include <pthread.h>
 #include <stdatomic.h>
@@ -133,12 +134,12 @@ static void boot(void)
 }
 
 typedef enum {MAINTENANCE, CONFIGURE, COPROCESSOR} operation_t;
-typedef struct { operation_t operation; pthread_barrier_t *barrier; bool acquired; } racer_t;
+typedef struct { operation_t operation; host_barrier_t *barrier; bool acquired; } racer_t;
 
-static void barrier(pthread_barrier_t *bar)
+static void barrier(host_barrier_t *bar)
 {
-    const int rc = pthread_barrier_wait(bar);
-    assert(rc == 0 || rc == PTHREAD_BARRIER_SERIAL_THREAD);
+    const int rc = host_barrier_wait(bar);
+    assert(rc == 0 || rc == HOST_BARRIER_SERIAL_THREAD);
 }
 
 static void *race(void *ctx)
@@ -165,8 +166,8 @@ static void *race(void *ctx)
 
 static void race_pair(operation_t first, operation_t second)
 {
-    pthread_barrier_t bar;
-    assert(pthread_barrier_init(&bar, NULL, 3) == 0);
+    host_barrier_t bar;
+    assert(host_barrier_init(&bar, 3) == 0);
     racer_t racers[] = {{.operation = first, .barrier = &bar}, {.operation = second, .barrier = &bar}};
     pthread_t tasks[2];
     for (size_t i = 0; i < 2; ++i) assert(pthread_create(&tasks[i], NULL, race, &racers[i]) == 0);
@@ -180,7 +181,7 @@ static void race_pair(operation_t first, operation_t second)
         if (first == MAINTENANCE) assert(xiaotai_net_host_sync(WAIT_MS) == XIAOTAI_OK);
     }
     for (size_t i = 0; i < 2; ++i) assert(pthread_join(tasks[i], NULL) == 0);
-    assert(pthread_barrier_destroy(&bar) == 0);
+    assert(host_barrier_destroy(&bar) == 0);
 }
 
 static void worker_hold(const net_message_t *message)

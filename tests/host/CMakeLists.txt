@@ -11,6 +11,12 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 option(XIAOTAI_HOST_TESTS "Build and register each module's tests/ directory" ON)
 
 include("${CMAKE_CURRENT_LIST_DIR}/xiaotai_host.cmake")
+if(APPLE)
+    find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    # Do not pass GNU --wrap flags to Apple ld or change shared libraries.
+    set(wrapper "${CMAKE_CURRENT_LIST_DIR}/support/darwin_link.py")
+    set(CMAKE_C_LINK_EXECUTABLE "\"${Python3_EXECUTABLE}\" \"${wrapper}\" ${CMAKE_C_LINK_EXECUTABLE}")
+endif()
 enable_testing()
 file(REMOVE "${CMAKE_BINARY_DIR}/host-stack-tests.txt")
 add_compile_options(${XIAOTAI_HOST_COMPILE_OPTIONS})

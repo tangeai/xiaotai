@@ -61,7 +61,7 @@ static void completed(xiaotai_err_t err, void *ctx)
     xiaotai_signal_give(&result->done);
 }
 
-static void wait(result_t *out, xiaotai_err_t err, bool reload)
+static void wait_for_job(result_t *out, xiaotai_err_t err, bool reload)
 {
     CHECK(xiaotai_signal_take(&out->done, WAIT_MS));
     CHECK(out->result == err && out->on_reload == reload && out->on_kv != reload);
@@ -95,7 +95,7 @@ static void save(result_t *a, result_t *b)
     CHECK(xiaotai_identity_save(&two, completed, b) == XIAOTAI_ERR_NO_MEM);
     CHECK(!xiaotai_signal_take(&b->done, 0));
     xiaotai_kv_host_gate(true);
-    wait(a, XIAOTAI_OK, false);
+    wait_for_job(a, XIAOTAI_OK, false);
     CHECK(a->state == XIAOTAI_IDENTITY_VALID && a->generation != generation && !strcmp(a->id, one.device_id));
     CHECK(xiaotai_mem_host_outstanding() == before && atomic_load(&s_reload_count) == 0);
     char text[70];
@@ -104,7 +104,7 @@ static void save(result_t *a, result_t *b)
     CHECK(xiaotai_kv_get_str("tirtc_cfg", "endpoint", text, sizeof(text), WAIT_MS) == XIAOTAI_ERR_NOT_FOUND);
     xiaotai_kv_host_fail_key("secret", XIAOTAI_FAIL);
     CHECK(xiaotai_identity_save(&two, completed, a) == XIAOTAI_OK);
-    wait(a, XIAOTAI_FAIL, false);
+    wait_for_job(a, XIAOTAI_FAIL, false);
     CHECK(a->state == XIAOTAI_IDENTITY_VALID && !strcmp(a->id, one.device_id) && stats().save_failures == 1);
     xiaotai_kv_host_fail_key(NULL, XIAOTAI_OK);
     const uint32_t rejected = stats().rejected_jobs;
@@ -125,7 +125,7 @@ static void reset_record(result_t *a)
 {
     CHECK(test_load(&record_cfg) == XIAOTAI_IDENTITY_ABSENT);
     CHECK(xiaotai_identity_save(&one, completed, a) == XIAOTAI_OK);
-    wait(a, XIAOTAI_OK, false);
+    wait_for_job(a, XIAOTAI_OK, false);
     uint8_t written[322], expected[322] = {0};
     size_t size = sizeof(written);
     memcpy(expected, one.device_id, strlen(one.device_id));
@@ -135,7 +135,7 @@ static void reset_record(result_t *a)
     test_set_str("fixture", "wifi", "keep");
     const uint32_t gen = a->generation;
     CHECK(xiaotai_identity_erase(completed, a) == XIAOTAI_OK);
-    wait(a, XIAOTAI_OK, false);
+    wait_for_job(a, XIAOTAI_OK, false);
     CHECK(a->state == XIAOTAI_IDENTITY_ABSENT && a->generation != gen && stats().erases == 1);
     CHECK(xiaotai_kv_get_str("fixture", "wifi", (char *)written, sizeof(written), WAIT_MS) == XIAOTAI_OK);
     CHECK(!strcmp((char *)written, "keep") && atomic_load(&s_reload_count) == 0);
@@ -144,17 +144,17 @@ static void reset_record(result_t *a)
     CHECK(xiaotai_identity_save(&one, completed, a) == XIAOTAI_ERR_INVALID_STATE);
     CHECK(!xiaotai_signal_take(&a->done, 0));
     CHECK(xiaotai_identity_erase(completed, a) == XIAOTAI_OK);
-    wait(a, XIAOTAI_OK, false);
+    wait_for_job(a, XIAOTAI_OK, false);
     size = sizeof(written);
     CHECK(xiaotai_kv_get("fixture", "identity", written, &size, WAIT_MS) == XIAOTAI_ERR_NOT_FOUND);
 
     CHECK(test_load(NULL) == XIAOTAI_IDENTITY_ABSENT);
     CHECK(xiaotai_identity_save(&one, completed, a) == XIAOTAI_OK);
-    wait(a, XIAOTAI_OK, false);
+    wait_for_job(a, XIAOTAI_OK, false);
     test_set_str("tirtc_cfg", "endpoint", "legacy");
     test_set_str("tirtc_cfg", "unrelated", "keep");
     CHECK(xiaotai_identity_erase(completed, a) == XIAOTAI_OK);
-    wait(a, XIAOTAI_OK, false);
+    wait_for_job(a, XIAOTAI_OK, false);
     static const char *const erased[] = {"device_id", "secret", "client_id", "endpoint"};
     for (size_t i = 0; i < sizeof(erased) / sizeof(erased[0]); ++i) {
         CHECK(xiaotai_kv_get_str("tirtc_cfg", erased[i], (char *)written, sizeof(written), WAIT_MS)
@@ -180,21 +180,21 @@ static void reload(result_t *a, result_t *b)
     CHECK(xiaotai_identity_erase(NULL, NULL) == XIAOTAI_ERR_NO_MEM);
     CHECK(atomic_load(&s_reload_count) == 1 && stats().rejected_jobs == 4);
     xiaotai_kv_host_gate(true);
-    wait(a, XIAOTAI_OK, false);
-    wait(b, XIAOTAI_OK, true);
+    wait_for_job(a, XIAOTAI_OK, false);
+    wait_for_job(b, XIAOTAI_OK, true);
     CHECK(b->state == XIAOTAI_IDENTITY_VALID && !strcmp(b->id, one.device_id) && b->generation == a->generation);
     xiaotai_kv_host_fail(XIAOTAI_ERR_TIMEOUT);
     CHECK(xiaotai_identity_reload(completed, a) == XIAOTAI_OK);
-    wait(a, XIAOTAI_ERR_TIMEOUT, true);
+    wait_for_job(a, XIAOTAI_ERR_TIMEOUT, true);
     CHECK(a->state == XIAOTAI_IDENTITY_VALID && a->generation == b->generation && stats().load_failures == 1);
     xiaotai_kv_host_fail(XIAOTAI_OK);
     CHECK(xiaotai_kv_erase("tirtc_cfg", "secret", WAIT_MS) == XIAOTAI_OK);
     CHECK(xiaotai_identity_reload(completed, a) == XIAOTAI_OK);
-    wait(a, XIAOTAI_OK, true);
+    wait_for_job(a, XIAOTAI_OK, true);
     CHECK(a->state == XIAOTAI_IDENTITY_INCOMPLETE && a->generation != b->generation);
     CHECK(xiaotai_kv_erase("tirtc_cfg", "device_id", WAIT_MS) == XIAOTAI_OK);
     CHECK(xiaotai_identity_reload(completed, a) == XIAOTAI_OK);
-    wait(a, XIAOTAI_OK, true);
+    wait_for_job(a, XIAOTAI_OK, true);
     CHECK(a->state == XIAOTAI_IDENTITY_ABSENT);
 
     /* A failed RECORD overwrite requires proof of durability. Do not
@@ -210,10 +210,10 @@ static void reload(result_t *a, result_t *b)
     CHECK(xiaotai_identity_reload(completed, b) == XIAOTAI_ERR_NO_MEM);
     CHECK(first_identity_recover() == XIAOTAI_ERR_BUSY);
     xiaotai_kv_host_gate(true);
-    wait(a, XIAOTAI_OK, false);
+    wait_for_job(a, XIAOTAI_OK, false);
     CHECK(!xiaotai_signal_take(&b->done, 0));
     CHECK(!xiaotai_identity_reload(completed, b));
-    wait(b, XIAOTAI_OK, true);
+    wait_for_job(b, XIAOTAI_OK, true);
     CHECK(b->state == XIAOTAI_IDENTITY_ABSENT);
 
     /* Failed handover releases the exclusive slot. Reset during the next
@@ -244,7 +244,7 @@ static void erase_for_restart(result_t *a)
     static const xiaotai_identity_config_t cfg = {.layout = XIAOTAI_IDENTITY_LAYOUT_RECORD, .space = "voip_demo"};
     CHECK(test_load(&cfg) == XIAOTAI_IDENTITY_ABSENT);
     CHECK(xiaotai_identity_save(&one, completed, a) == XIAOTAI_OK);
-    wait(a, XIAOTAI_OK, false);
+    wait_for_job(a, XIAOTAI_OK, false);
     const uint32_t generation = a->generation;
     uint8_t wifi[98] = {0};
     memcpy(wifi, "fixture-net", sizeof("fixture-net"));
@@ -253,7 +253,7 @@ static void erase_for_restart(result_t *a)
 
     xiaotai_kv_host_fail_key("identity", XIAOTAI_FAIL);
     CHECK(xiaotai_identity_erase_for_restart(completed, a) == XIAOTAI_OK);
-    wait(a, XIAOTAI_FAIL, false);
+    wait_for_job(a, XIAOTAI_FAIL, false);
     CHECK(a->state == XIAOTAI_IDENTITY_VALID && a->generation == generation && stats().erases == 0);
     xiaotai_kv_host_fail_key(NULL, XIAOTAI_OK);
     uint8_t bytes[322];
@@ -271,7 +271,7 @@ static void erase_for_restart(result_t *a)
     CHECK(xiaotai_identity_erase(NULL, NULL) == XIAOTAI_ERR_NO_MEM);
     CHECK(xiaotai_identity_generation() == generation && xiaotai_identity_state() == XIAOTAI_IDENTITY_VALID);
     xiaotai_kv_host_gate(true);
-    wait(a, XIAOTAI_OK, false);
+    wait_for_job(a, XIAOTAI_OK, false);
     CHECK(a->state == XIAOTAI_IDENTITY_VALID && a->generation == generation && !strcmp(a->id, one.device_id));
     size = sizeof(bytes);
     CHECK(xiaotai_kv_get("voip_demo", "identity", bytes, &size, WAIT_MS) == XIAOTAI_ERR_NOT_FOUND);
@@ -288,9 +288,9 @@ static void erase_for_restart(result_t *a)
     xiaotai_identity_publish_restart_erase();
     CHECK(xiaotai_identity_generation() == cleared && stats().erases == 1);
     CHECK(xiaotai_identity_save(&one, completed, a) == XIAOTAI_OK);
-    wait(a, XIAOTAI_OK, false);
+    wait_for_job(a, XIAOTAI_OK, false);
     CHECK(xiaotai_identity_erase_for_restart(completed, a) == XIAOTAI_OK);
-    wait(a, XIAOTAI_OK, false);
+    wait_for_job(a, XIAOTAI_OK, false);
     // Simulate a successful reboot from the same host KV image.
     CHECK(test_load(&cfg) == XIAOTAI_IDENTITY_ABSENT);
 }
