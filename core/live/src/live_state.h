@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 /* Internal shared state between live_business.c, live_session.c, and
- * live_diagnostics.c inside core/desk/src/. */
+ * live_diagnostics.c inside core/live/src/. */
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
 #include "desk_config.h"
 #include "live_internal.h"
+#include "view_model.h"
 #include "xiaotai/ai_wire.h"
 #include "xiaotai/framework.h"
 #include "xiaotai/live_assembly.h"
@@ -17,7 +18,6 @@
 
 #define LIVE_MAX_DEVICES XIAOTAI_DESK_CONTACTS_MAX
 #define LIVE_MAX_WECHATS XIAOTAI_DESK_CONTACTS_MAX
-#define LIVE_MAX_RECENT_CALLS 16U
 #define LIVE_QUEUE_CAP 32U
 #define LIVE_AI_IO_CAP 6U
 #if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
@@ -267,32 +267,17 @@ typedef struct {
     bool cloud_online;
     char device_id[65];
 
-    /* Active session tracking (owner serialized). */
-    xiaotai_ui_snapshot_t snap;
-    xiaotai_ui_settings_view_t settings_view;
-    xiaotai_ui_network_view_t network_view;
+    /* Session inputs and pending work (owner serialized). */
 #if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
 #if defined(XIAOTAI_LIVE_PACKET_AUDIO) && XIAOTAI_LIVE_PACKET_AUDIO
     live_inputs_t inputs;
     uint64_t queued_mic, queued_camera;
 #endif
-    xiaotai_ui_wifi_view_t station;
-    xiaotai_ui_local_revisions_t local_revisions;
     uint64_t local_media_next;
-    bool station_dirty;
-    xiaotai_ui_wake_view_t wake;
-    xiaotai_ui_observation_view_t observation;
-    xiaotai_ui_sound_view_t sound;
     /* One secret slot per station, not one password per normal queue item. */
     bool profile_pending, local_stopping, local_tick_pending;
     xiaotai_ui_wifi_profile_t station_profile;
 #endif
-    xiaotai_ui_diag_view_t diag_view;
-    xiaotai_ui_recent_call_t recent_calls[LIVE_MAX_RECENT_CALLS];
-    int64_t bind_deadline_us;
-    uint16_t bind_total_s;
-    bool bind_expiry_known;
-    int64_t reg_boot_us;
     live_device_entry_t devices[LIVE_MAX_DEVICES];
     live_wechat_entry_t wechats[LIVE_MAX_WECHATS];
     uint16_t wechat_entry_count;
@@ -426,8 +411,6 @@ typedef struct {
     char ai_request_id[XIAOTAI_AI_WIRE_REQUEST_ID_MAX];
     bool ai_handshake_sent;
     bool ai_handshake_acked;
-    bool ai_caption_open;
-    bool ai_caption_cut;
     bool ai_round_started;
 #if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
     int64_t ai_drain_deadline;
@@ -497,11 +480,6 @@ typedef struct {
     live_queued_req_t queue[LIVE_QUEUE_CAP];
     size_t q_head;
     size_t q_count;
-
-    /* Monotonic wall-clock anchor synced from assembly/cloud layer (zero port/clock.h dependency in core/desk). */
-    bool wall_clock_synced;
-    int64_t wall_clock_anchor_unix_s;
-    int64_t wall_clock_anchor_mono_us;
 } live_state_t;
 
 live_state_t *live_state_ptr(void);

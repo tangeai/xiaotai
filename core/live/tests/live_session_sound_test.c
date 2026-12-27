@@ -16,6 +16,8 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "view_model_fixture.h"
+
 static live_state_t state;
 static uint32_t epoch = 7;
 static int64_t now = 1000000;
@@ -208,19 +210,19 @@ static void policy(void)
     expect(XIAOTAI_RECOGNITION_CONFIG);
     answer((xiaotai_cloud_recognition_info){
         .config_revision = 9, .cap_samples = 64000, .effective_enabled = true, .monthly_limit = 6, .used = 2});
-    assert(state.sound.remaining == 4 && state.sound.enabled && path.config.samples == 64000);
+    assert(s_view.sound.remaining == 4 && s_view.sound.enabled && path.config.samples == 64000);
 }
 
 int main(void)
 {
     state.registered = true;
-    state.snap.binding.state = XIAOTAI_UI_BOUND;
-    state.snap.online = true;
+    s_view.snap.binding.state = XIAOTAI_UI_BOUND;
+    s_view.snap.online = true;
     state.cloud_session = (void *)&fixture;
     live_local_sound_resume();
     live_sound_init_owner(false, false, 30);
     tick(true);
-    assert(!path.config.samples && !state.sound.enabled && !state.sound.requested);
+    assert(!path.config.samples && !s_view.sound.enabled && !s_view.sound.requested);
     xiaotai_ui_request_t control = {
         .action = XIAOTAI_UI_SOUND_CONTROL, .muted = XIAOTAI_UI_SOUND_ENABLE, .value = 1};
     live_sound_control_owner(&control);
@@ -231,7 +233,7 @@ int main(void)
     tick(true);
     expect(XIAOTAI_RECOGNITION_SUBMIT);
     answer((xiaotai_cloud_recognition_info){.started = true, .error = XIAOTAI_ERR_TIMEOUT});
-    assert(posts == 1 && state.sound.pending == 1);
+    assert(posts == 1 && s_view.sound.pending == 1);
     for (unsigned i = 0; i < 2; i++) {
         now += 3100000;
         tick(true);
@@ -245,8 +247,8 @@ int main(void)
     expect(XIAOTAI_RECOGNITION_SUBMIT);
     assert(posts == 2);
     answer((xiaotai_cloud_recognition_info){.started = true, .status_revision = 11, .result_count = 2});
-    uint64_t revision = state.sound.results_revision;
-    assert(revision && state.sound.count == 2 && state.sound.pending == 0);
+    uint64_t revision = s_view.sound.results_revision;
+    assert(revision && s_view.sound.count == 2 && s_view.sound.pending == 0);
     xiaotai_ui_sound_text_t text;
     assert(!xiaotai_ui_sound_text(revision, 1, XIAOTAI_UI_SOUND_SUMMARY, 0, 0, &text) && !strcmp(text.text, "wind"));
     control.muted = XIAOTAI_UI_SOUND_REPLAY;
@@ -269,7 +271,7 @@ int main(void)
     tick(true);
     expect(XIAOTAI_RECOGNITION_STATUS);
     answer((xiaotai_cloud_recognition_info){.started = true, .status_revision = 12, .result_count = 2});
-    assert(state.sound.results_revision != revision &&
+    assert(s_view.sound.results_revision != revision &&
            live_sound_check_locked(&control) == XIAOTAI_ERR_INVALID_STATE);
     expect(XIAOTAI_RECOGNITION_SPEECH);
     assert(!strcmp(request.item_id, "first"));
@@ -278,7 +280,7 @@ int main(void)
     live_sound_control_owner(&control);
     await_count(&finished, step);
     tick(true);
-    assert(!state.sound.enabled && !state.sound.count && !state.sound.active && !state.sound.pending);
+    assert(!s_view.sound.enabled && !s_view.sound.count && !s_view.sound.active && !s_view.sound.pending);
     assert(!live_sound_playback_owner() && cancels == 1);
 
     control.value = 1;
@@ -289,12 +291,12 @@ int main(void)
     live_sound_submit_owner(&clip);
     tick(true);
     expect(XIAOTAI_RECOGNITION_SUBMIT);
-    state.snap.online = false;
+    s_view.snap.online = false;
     tick(true);
     await_count(&finished, step);
     tick(true);
-    assert(!state.sound.active && !state.sound.pending && !state.sound.results_revision && cancels == 2);
-    state.snap.online = true;
+    assert(!s_view.sound.active && !s_view.sound.pending && !s_view.sound.results_revision && cancels == 2);
+    s_view.snap.online = true;
     tick(true);
     policy();
     ++clip.ticket;
@@ -305,13 +307,13 @@ int main(void)
     atomic_store(&defer_cancel, true);
     live_sound_revoke_owner();
     tick(true);
-    assert(!state.sound.count && !state.sound.requested && !state.sound.pending);
+    assert(!s_view.sound.count && !s_view.sound.requested && !s_view.sound.pending);
     assert(atomic_load(&finished) == step - 1 && !path.config.samples);
     atomic_store(&defer_cancel, false);
     await_count(&finished, step);
     tick(true);
-    assert(cancels == 3 && !state.sound.enabled && !state.sound.count && !state.sound.pending);
-    assert(!path.config.samples && !state.sound.requested && !state.sound.results_revision);
+    assert(cancels == 3 && !s_view.sound.enabled && !s_view.sound.count && !s_view.sound.pending);
+    assert(!path.config.samples && !s_view.sound.requested && !s_view.sound.results_revision);
     live_sound_reset_owner();
     assert(!locked && opens == closed && opens == step);
     /* Failed listener, logout and restart share the same session barrier.

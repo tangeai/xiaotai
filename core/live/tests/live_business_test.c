@@ -2525,8 +2525,7 @@ static void test_wifi_loss_drops_contacts(void)
         assert((s.actions & dial) == dial);
         const uint64_t book = s.contacts_generation;
         live_lock_acquire(); /* one past call that can be dialled back */
-        g_live.snap.recent_calls_count = 1U;
-        g_live.recent_calls[0].contact_index_valid = 1U;
+        live_view_record_locked(&(xiaotai_ui_recent_call_t){.contact_index_valid = 1U});
         live_lock_release();
 
         g_asm.net.online = g_live_asm.net.up = false;
@@ -2534,7 +2533,9 @@ static void test_wifi_loss_drops_contacts(void)
         assert(xiaotai_live_set_online(false, 0U) == XIAOTAI_OK); /* the platform's own notice comes later */
         s = snap_now();
         assert(!s.online && !s.contacts_generation && !s.device_count && !s.wechat_count && !s.room_code[0]);
-        assert(s.wechat_contacts_revision == 0U && g_live.recent_calls[0].contact_index_valid == 0U);
+        xiaotai_ui_recent_call_t recent;
+        assert(xiaotai_ui_recent_call(s.recent_calls_revision, 0U, &recent) == XIAOTAI_OK);
+        assert(s.wechat_contacts_revision == 0U && recent.contact_index_valid == 0U);
         assert(!(s.actions & dial));
         const xiaotai_ui_request_t req = make_req(XIAOTAI_UI_DIAL, book);
         assert(xiaotai_ui_post(&req) == XIAOTAI_ERR_INVALID_STATE);
@@ -8449,7 +8450,7 @@ static void test_busy_members_are_read_again(void)
         if (round) xiaotai_delay_ms(400U);
         live_lock_acquire();
         g_live.busy_wait_ms = 400U;
-        g_live.snap.room_members = 0U;
+        live_view_set_room_members_locked(0U);
         live_lock_release();
         busy_arm(BUSY_MEMBERS, 2U, XIAOTAI_OK);
         feed_wire(rtc, 0x2200, "{\"method\":\"participant_joined\"}");

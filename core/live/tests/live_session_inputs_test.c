@@ -7,6 +7,8 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "view_model_fixture.h"
+
 static live_state_t state;
 static bool locked, busy, failed, mic_silent;
 static int requests, gates, finished, stale;
@@ -51,54 +53,54 @@ xiaotai_err_t xiaotai_run(void (*fn)(void *), void *ctx)
 
 void live_sess_finish_call_owner(uint64_t generation, xiaotai_ui_call_reason_t reason, bool teardown)
 {
-    assert(!locked && generation == state.snap.call.generation);
+    assert(!locked && generation == s_view.snap.call.generation);
     assert(teardown && reason == XIAOTAI_UI_HANDOVER_FAILED);
     ++finished;
-    state.snap.call.state = 0;
+    s_view.snap.call.state = 0;
 }
 
 static void begin(uint64_t call, uint64_t rtc, bool video)
 {
-    state.snap.call.generation = call;
+    s_view.snap.call.generation = call;
     state.call_rtc_gen = rtc;
-    state.snap.call.state = XIAOTAI_UI_CALL_TALKING;
-    state.snap.call.video = video;
+    s_view.snap.call.state = XIAOTAI_UI_CALL_TALKING;
+    s_view.snap.call.video = video;
     state.call_video_mode = video ? XIAOTAI_VIDEO_H264 : XIAOTAI_VIDEO_OFF;
-    state.snap.call_video_dir = state.call_orig_video_dir =
+    s_view.snap.call_video_dir = state.call_orig_video_dir =
         video ? XIAOTAI_UI_CALL_VIDEO_SENDRECV : XIAOTAI_UI_CALL_VIDEO_NONE;
-    state.snap.call_mic_muted = state.snap.call_camera_off = 0;
+    s_view.snap.call_mic_muted = s_view.snap.call_camera_off = 0;
 }
 
 int main(void)
 {
     begin(1, UINT64_C(0x100000012), true);
     live_sess_toggle_inputs_owner(1, true);
-    assert(requests == 1 && !state.snap.call_camera_off);
+    assert(requests == 1 && !s_view.snap.call_camera_off);
     live_sess_toggle_inputs_owner(1, true);
     assert(requests == 1 && state.inputs.off);
     live_sess_toggle_inputs_owner(1, false);
     assert(requests == 1);
     live_sess_inputs_worker(&queued);
-    assert(camera == XIAOTAI_MEDIA_CAMERA_BLACK && !mic_silent && !state.snap.call_camera_off);
+    assert(camera == XIAOTAI_MEDIA_CAMERA_BLACK && !mic_silent && !s_view.snap.call_camera_off);
     live_sess_inputs_done_owner(NULL);
-    assert(state.snap.call_camera_off && state.snap.call_video_dir == XIAOTAI_UI_CALL_VIDEO_RECVONLY);
-    assert(requests == 2 && !state.snap.call_mic_muted);
+    assert(s_view.snap.call_camera_off && s_view.snap.call_video_dir == XIAOTAI_UI_CALL_VIDEO_RECVONLY);
+    assert(requests == 2 && !s_view.snap.call_mic_muted);
     live_sess_toggle_inputs_owner(1, false);
     assert(requests == 2 && state.inputs.muted);
     live_sess_inputs_worker(&queued);
     live_sess_inputs_done_owner(NULL);
-    assert(mic_silent && state.snap.call_mic_muted && camera == XIAOTAI_MEDIA_CAMERA_BLACK);
+    assert(mic_silent && s_view.snap.call_mic_muted && camera == XIAOTAI_MEDIA_CAMERA_BLACK);
     assert(requests == 2 && !state.inputs.busy);
     live_sess_toggle_inputs_owner(1, true);
     live_sess_inputs_worker(&queued);
     live_sess_inputs_done_owner(NULL);
-    assert(mic_silent && !state.snap.call_camera_off && camera == XIAOTAI_MEDIA_CAMERA_LIVE);
+    assert(mic_silent && !s_view.snap.call_camera_off && camera == XIAOTAI_MEDIA_CAMERA_LIVE);
     live_sess_toggle_inputs_owner(1, true);
     live_ai_io_op_t old = queued;
     live_sess_inputs_worker(&old);
     begin(2, UINT64_C(0x200000012), false);
     live_sess_inputs_done_owner(NULL);
-    assert(!state.snap.call_camera_off && !state.snap.call_mic_muted);
+    assert(!s_view.snap.call_camera_off && !s_view.snap.call_mic_muted);
     live_sess_inputs_worker(&old);
     assert(gates == 4);
     live_sess_toggle_inputs_owner(1, true);
@@ -107,17 +109,17 @@ int main(void)
     live_sess_toggle_inputs_owner(2, false);
     live_sess_inputs_worker(&queued);
     live_sess_inputs_done_owner(NULL);
-    assert(state.snap.call_mic_muted && mic_silent && camera == XIAOTAI_MEDIA_CAMERA_OFF);
+    assert(s_view.snap.call_mic_muted && mic_silent && camera == XIAOTAI_MEDIA_CAMERA_OFF);
     begin(3, 777, true);
     failed = true;
     live_sess_toggle_inputs_owner(3, true);
     live_sess_inputs_worker(&queued);
     live_sess_inputs_done_owner(NULL);
-    assert(finished == 1 && !state.snap.call_camera_off);
+    assert(finished == 1 && !s_view.snap.call_camera_off);
     begin(4, 778, true);
     busy = true;
     live_sess_toggle_inputs_owner(4, false);
-    assert(finished == 2 && !state.snap.call_mic_muted);
+    assert(finished == 2 && !s_view.snap.call_mic_muted);
     puts("call inputs: ordered gates, late completion, redial, audio only and fail-closed passed");
 }
 #endif /* XIAOTAI_LIVE_LOCAL_UI */

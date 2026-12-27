@@ -578,8 +578,8 @@ static void room_key_talks_after_reject(void)
 {
     boot(320U, 240U, XIAOTAI_LIVE_KEY_CAPS_EXPLICIT | XIAOTAI_LIVE_KEY_CAP_MAIN, ANSWER_MS);
     live_lock_acquire();
-    g_live.snap.room.state = XIAOTAI_UI_SESSION_ACTIVE;
-    g_live.snap.room.generation = 77U;
+    live_view_set_room_state_locked(XIAOTAI_UI_SESSION_ACTIVE);
+    live_view_set_room_generation_locked(77U);
     live_publish_locked();
     live_lock_release();
     signal_call(XIAOTAI_CLOUD_SERVICE_CALL_INCOMING, "room-a");

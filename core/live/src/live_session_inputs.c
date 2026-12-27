@@ -8,8 +8,8 @@
 
 static bool current_locked(uint64_t call, uint64_t rtc)
 {
-    return call && rtc && !g_live.ai_io_stopping && g_live.snap.call.generation == call &&
-           g_live.call_rtc_gen == rtc && g_live.snap.call.state == XIAOTAI_UI_CALL_TALKING;
+    return call && rtc && !g_live.ai_io_stopping && live_snap_locked()->call.generation == call &&
+           g_live.call_rtc_gen == rtc && live_snap_locked()->call.state == XIAOTAI_UI_CALL_TALKING;
 }
 
 static void queue_inputs_owner(void)
@@ -22,7 +22,7 @@ static void queue_inputs_owner(void)
     }
     const bool muted = g_live.inputs.muted;
     const bool off = g_live.inputs.off;
-    if (muted == !!g_live.snap.call_mic_muted && off == !!g_live.snap.call_camera_off) {
+    if (muted == !!live_snap_locked()->call_mic_muted && off == !!live_snap_locked()->call_camera_off) {
         live_lock_release();
         return;
     }
@@ -46,20 +46,20 @@ void live_sess_toggle_inputs_owner(uint64_t call, bool camera)
     live_lock_acquire();
     const uint64_t rtc = g_live.call_rtc_gen;
     if (!current_locked(call, rtc) ||
-        (camera && (!g_live.snap.call.video || g_live.call_video_mode == XIAOTAI_VIDEO_OFF))) {
+        (camera && (!live_snap_locked()->call.video || g_live.call_video_mode == XIAOTAI_VIDEO_OFF))) {
         live_lock_release();
         live_diag_count_stale();
         return;
     }
     if (g_live.inputs.call != call || g_live.inputs.rtc != rtc || !g_live.inputs.busy) {
         g_live.inputs = (live_inputs_t){.call = call, .rtc = rtc,
-                                        .muted = g_live.snap.call_mic_muted != 0,
-                                        .off = g_live.snap.call_camera_off != 0};
+                                        .muted = live_snap_locked()->call_mic_muted != 0,
+                                        .off = live_snap_locked()->call_camera_off != 0};
     }
     /* UI actions toggle the last acknowledged value. A repeat before
      * the hardware fence requests the same target, never its inverse. */
-    if (camera) g_live.inputs.off = !g_live.snap.call_camera_off;
-    else g_live.inputs.muted = !g_live.snap.call_mic_muted;
+    if (camera) g_live.inputs.off = !live_snap_locked()->call_camera_off;
+    else g_live.inputs.muted = !live_snap_locked()->call_mic_muted;
     live_publish_locked();
     live_lock_release();
     queue_inputs_owner();
@@ -84,13 +84,13 @@ void live_sess_inputs_done_owner(void *unused)
         live_sess_finish_call_owner(a.call, XIAOTAI_UI_HANDOVER_FAILED, true);
         return;
     }
-    g_live.snap.call_mic_muted = a.sent_muted;
-    g_live.snap.call_camera_off = a.sent_off;
+    live_view_set_call_mic_muted_locked(a.sent_muted);
+    live_view_set_call_camera_off_locked(a.sent_off);
     if (a.sent_off)
-        g_live.snap.call_video_dir = g_live.call_orig_video_dir == XIAOTAI_UI_CALL_VIDEO_SENDRECV
-                                         ? XIAOTAI_UI_CALL_VIDEO_RECVONLY : XIAOTAI_UI_CALL_VIDEO_NONE;
+        live_view_set_call_video_dir_locked(g_live.call_orig_video_dir == XIAOTAI_UI_CALL_VIDEO_SENDRECV
+                                         ? XIAOTAI_UI_CALL_VIDEO_RECVONLY : XIAOTAI_UI_CALL_VIDEO_NONE);
     else
-        g_live.snap.call_video_dir = g_live.call_orig_video_dir;
+        live_view_set_call_video_dir_locked(g_live.call_orig_video_dir);
     live_publish_locked();
     live_lock_release();
     queue_inputs_owner(); /* A different input may have changed while busy. */

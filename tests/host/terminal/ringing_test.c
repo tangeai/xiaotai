@@ -122,31 +122,31 @@ int main(void)
     g_live.has_cloud_ops = true;
     g_live.cloud_ops.voip_reject = wechat_reject;
     device("first", false);
-    const uint64_t first = g_live.snap.call.generation;
-    assert(first && g_live.snap.call.state == XIAOTAI_UI_CALL_RINGING);
+    const uint64_t first = live_snap_locked()->call.generation;
+    assert(first && live_snap_locked()->call.state == XIAOTAI_UI_CALL_RINGING);
     wechat(15, false);
-    assert(rejected_wechat == 0 && g_live.snap.call.generation == first);
+    assert(rejected_wechat == 0 && live_snap_locked()->call.generation == first);
     assert(decide(first, XIAOTAI_UI_REJECT) == XIAOTAI_OK);
     pump();
     assert(rejected_devices == 1 && !strcmp(last_room, "first"));
-    assert(g_live.snap.call.state == XIAOTAI_UI_CALL_RINGING && g_live.snap.call_is_wechat);
+    assert(live_snap_locked()->call.state == XIAOTAI_UI_CALL_RINGING && live_snap_locked()->call_is_wechat);
     assert(decide(first, XIAOTAI_UI_ANSWER) == XIAOTAI_ERR_INVALID_STATE);
     wechat(15, true);
-    assert(g_live.snap.call.state == XIAOTAI_UI_CALL_IDLE && !answers);
+    assert(live_snap_locked()->call.state == XIAOTAI_UI_CALL_IDLE && !answers);
 
     /* A replacement may never inherit the previous row's tap. */
     device("one", false);
-    const uint64_t one = g_live.snap.call.generation;
-    const uint64_t before = g_live.snap.revision;
+    const uint64_t one = live_snap_locked()->call.generation;
+    const uint64_t before = live_snap_locked()->revision;
     wechat(16, false);
     const unsigned wx_timer = ntimers;
     device("two", false);
     device("three", false);
-    const uint64_t full = g_live.snap.revision;
+    const uint64_t full = live_snap_locked()->revision;
     assert(full != before);
     wechat(16, false);
     device("two", false);
-    assert(full == g_live.snap.revision);
+    assert(full == live_snap_locked()->revision);
     xiaotai_ui_call_t calls[4] = {0};
     uint8_t kind = 0;
     for (unsigned i = 0; i < 4; ++i) {
@@ -168,28 +168,28 @@ int main(void)
     assert(rejected_devices == 2 && !strcmp(last_room, "overflow"));
     assert(decide(calls[2].generation, XIAOTAI_UI_ANSWER) == XIAOTAI_OK);
     device("two", true);
-    assert(!answers && g_live.snap.call.generation == one);
+    assert(!answers && live_snap_locked()->call.generation == one);
     assert(decide(calls[2].generation, XIAOTAI_UI_REJECT) == XIAOTAI_ERR_INVALID_STATE);
     assert(timers[wx_timer].active);
     timers[wx_timer].active = false;
     timers[wx_timer].handler(timers[wx_timer].ctx);
     assert(rejected_wechat == 1 && last_wechat == 16);
-    assert(xiaotai_ui_ringing_call(g_live.snap.revision, 1, &unchanged, &kind) == XIAOTAI_OK);
+    assert(xiaotai_ui_ringing_call(live_snap_locked()->revision, 1, &unchanged, &kind) == XIAOTAI_OK);
     assert(unchanged.generation == calls[3].generation && !kind);
     assert(decide(unchanged.generation, XIAOTAI_UI_REJECT) == XIAOTAI_OK);
     pump();
-    assert(rejected_devices == 3 && !strcmp(last_room, "three") && g_live.snap.call.generation == one);
+    assert(rejected_devices == 3 && !strcmp(last_room, "three") && live_snap_locked()->call.generation == one);
 
     /* Select a later invitation. All other offers must be rejected before
      * exactly one resource request, even if that request ultimately fails. */
     wechat(17, false);
     device("four", false);
-    assert(xiaotai_ui_ringing_call(g_live.snap.revision, 1, &unchanged, &kind) == XIAOTAI_OK && kind);
+    assert(xiaotai_ui_ringing_call(live_snap_locked()->revision, 1, &unchanged, &kind) == XIAOTAI_OK && kind);
     assert(decide(unchanged.generation, XIAOTAI_UI_ANSWER) == XIAOTAI_OK);
     pump();
     assert(answers == 1 && selected == unchanged.generation);
     assert(rejected_devices == 5 && !strcmp(last_room, "four"));
-    assert(g_live.snap.call.state == XIAOTAI_UI_CALL_IDLE);
+    assert(live_snap_locked()->call.state == XIAOTAI_UI_CALL_IDLE);
     assert(decide(one, XIAOTAI_UI_ANSWER) == XIAOTAI_ERR_INVALID_STATE);
 
     wechat(18, false);
@@ -197,8 +197,8 @@ int main(void)
     device("last", false);
     wechat(19, true);
     wechat(18, true);
-    assert(!g_live.snap.call_is_wechat && !strcmp(g_live.call_room, "last"));
-    assert(xiaotai_ui_ringing_call(g_live.snap.revision, 1, &unchanged, &kind) == XIAOTAI_ERR_NOT_FOUND);
+    assert(!live_snap_locked()->call_is_wechat && !strcmp(g_live.call_room, "last"));
+    assert(xiaotai_ui_ringing_call(live_snap_locked()->revision, 1, &unchanged, &kind) == XIAOTAI_ERR_NOT_FOUND);
     wechat(20, false);
     const unsigned last = ntimers;
     live_lock_acquire();

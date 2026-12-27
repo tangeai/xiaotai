@@ -48,14 +48,13 @@ static void bump(uint64_t *n)
 static bool current_locked(void)
 {
     return g_live.registered && !g_live.local_stopping && !g_live.system_resetting &&
-           g_live.snap.binding.state == XIAOTAI_UI_BOUND && sound.binding == xiaotai_identity_generation();
+           live_snap_locked()->binding.state == XIAOTAI_UI_BOUND && sound.binding == xiaotai_identity_generation();
 }
 
 static void publish_locked(void)
 {
-    if (memcmp(&g_live.sound, &sound.view, sizeof sound.view)) {
-        g_live.sound = sound.view;
-        bump(&g_live.local_revisions.sound);
+    if (memcmp(&live_view_locked()->sound, &sound.view, sizeof sound.view)) {
+        live_view_set_sound_locked(&sound.view);
     }
 }
 
@@ -95,7 +94,7 @@ static void replace_rows(sound_rows_t *next)
 static xiaotai_err_t validate_row_locked(uint64_t id, uint16_t index)
 {
     if (!id) return XIAOTAI_ERR_INVALID_ARG;
-    if (!current_locked() || id != g_live.sound.results_revision) return XIAOTAI_ERR_INVALID_STATE;
+    if (!current_locked() || id != live_view_locked()->sound.results_revision) return XIAOTAI_ERR_INVALID_STATE;
     if (!sound.rows || index >= sound.rows->count) return XIAOTAI_ERR_NOT_FOUND;
     return XIAOTAI_OK;
 }
@@ -124,20 +123,20 @@ xiaotai_err_t xiaotai_ui_sound_text(uint64_t id, uint16_t index, uint8_t field, 
 
 void live_sound_options_locked(bool *request, bool *speech, uint16_t *cooldown)
 {
-    *request = g_live.sound.requested;
-    *speech = g_live.sound.speech_enabled;
-    *cooldown = g_live.sound.cooldown_s;
+    *request = live_view_locked()->sound.requested;
+    *speech = live_view_locked()->sound.speech_enabled;
+    *cooldown = live_view_locked()->sound.cooldown_s;
 }
 
 xiaotai_err_t live_sound_check_locked(const xiaotai_ui_request_t *q)
 {
-    const xiaotai_ui_sound_view_t *v = &g_live.sound;
+    const xiaotai_ui_sound_view_t *v = &live_view_locked()->sound;
     if (q->muted >= 16 || !(v->controls & (1U << q->muted))) return XIAOTAI_ERR_NOT_SUPPORTED;
     if (q->muted == XIAOTAI_UI_SOUND_REPLAY) {
         xiaotai_err_t rc = validate_row_locked(q->generation, q->value);
         if (rc) return rc;
         if (!sound.rows->rows[q->value].view.speech_ready) return XIAOTAI_ERR_NOT_SUPPORTED;
-        if (!v->speech_enabled || !v->requested || !g_live.snap.online) return XIAOTAI_ERR_NOT_ALLOWED;
+        if (!v->speech_enabled || !v->requested || !live_snap_locked()->online) return XIAOTAI_ERR_NOT_ALLOWED;
     }
     if (q->muted == XIAOTAI_UI_SOUND_COOLDOWN) {
         for (unsigned i = 0; i < v->option_count; i++)
@@ -409,7 +408,7 @@ static void complete_owner(int64_t now)
 static bool start(xiaotai_cloud_recognition_query *q, unsigned slot, sound_bytes_t *pcm)
 {
     live_lock_acquire();
-    xiaotai_cloud_service_session *cs = current_locked() && g_live.snap.online ? g_live.cloud_session : NULL;
+    xiaotai_cloud_service_session *cs = current_locked() && live_snap_locked()->online ? g_live.cloud_session : NULL;
     live_lock_release();
     if (!cs || serial == UINT32_MAX || sound.busy) return false;
     q->id = (xiaotai_cloud_recognition_id){sound.binding, ++serial};
@@ -478,7 +477,7 @@ static void schedule(int64_t now, bool admitted)
 void live_sound_tick_owner(bool admitted, live_watch_config_t *cfg)
 {
     live_lock_acquire();
-    const bool online = current_locked() && g_live.snap.online;
+    const bool online = current_locked() && live_snap_locked()->online;
     live_lock_release();
     if (!online && sound.online) {
         forget_tasks();

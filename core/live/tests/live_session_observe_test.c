@@ -15,6 +15,8 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "view_model_fixture.h"
+
 static live_state_t state;
 static uint32_t epoch = 1;
 static uint64_t generation = 10, detections;
@@ -69,8 +71,8 @@ xiaotai_err_t live_choices_write(const live_choices_t *p, uint32_t auth)
 }
 bool live_apply_output_owner(unsigned v, bool muted)
 {
-    state.snap.volume_percent = v;
-    state.snap.muted = muted;
+    s_view.snap.volume_percent = v;
+    s_view.snap.muted = muted;
     return true;
 }
 bool live_sess_system_busy_locked(void)
@@ -84,13 +86,13 @@ void live_copy_utf8(char *out, size_t size, const char *s)
 }
 void live_sess_start_dial_owner(uint64_t book, uint16_t index, uint8_t type)
 {
-    assert(!locked && !held && state.snap.online && state.snap.binding.state == XIAOTAI_UI_BOUND);
-    assert(book == state.snap.contacts_generation && index == 0 && type == XIAOTAI_UI_WECHAT_VIDEO_DIAL);
+    assert(!locked && !held && s_view.snap.online && s_view.snap.binding.state == XIAOTAI_UI_BOUND);
+    assert(book == s_view.snap.contacts_generation && index == 0 && type == XIAOTAI_UI_WECHAT_VIDEO_DIAL);
     ++calls;
 }
 void live_sess_start_ai_owner(void)
 {
-    assert(!locked && !held && state.snap.online && !state.snap.mic_muted && state.settings_view.voice_wake);
+    assert(!locked && !held && s_view.snap.online && !s_view.snap.mic_muted && s_view.settings_view.voice_wake);
     ++wakes;
 }
 xiaotai_err_t xiaotai_event_subscribe(const char *name, xiaotai_event_fn_t fn, void *ctx)
@@ -102,7 +104,7 @@ xiaotai_err_t xiaotai_event_subscribe(const char *name, xiaotai_event_fn_t fn, v
 void live_sound_init_owner(bool a, bool b, uint16_t cd)
 {
     assert(!a && !b);
-    state.sound.cooldown_s = cd;
+    s_view.sound.cooldown_s = cd;
 }
 void live_sound_revoke_owner(void)
 {
@@ -132,7 +134,7 @@ xiaotai_err_t live_sound_check_locked(const xiaotai_ui_request_t *q)
 void live_sound_options_locked(bool *a, bool *b, uint16_t *cd)
 {
     *a = *b = false;
-    *cd = state.sound.cooldown_s;
+    *cd = s_view.sound.cooldown_s;
 }
 bool live_watch_owned_locked(void)
 {
@@ -179,9 +181,9 @@ static xiaotai_err_t submit(uint8_t action, uint16_t value, uint64_t revision)
 static void arm(void)
 {
     now += 100000;
-    assert(!submit(XIAOTAI_UI_ALERT_ARM, 0, state.snap.contacts_generation));
-    assert(state.observation.enabled && state.observation.armed && held && !releasing);
-    assert(!strcmp(state.observation.name, "fixture"));
+    assert(!submit(XIAOTAI_UI_ALERT_ARM, 0, s_view.snap.contacts_generation));
+    assert(s_view.observation.enabled && s_view.observation.armed && held && !releasing);
+    assert(!strcmp(s_view.observation.name, "fixture"));
 }
 /* Exercise the real evidence and alarm path, including the last frame
  * already in transit when the camera owner relinquishes its lease. */
@@ -211,31 +213,31 @@ static void trigger(uint64_t gen)
 int main(void)
 {
     state.registered = true;
-    state.snap.online = true;
-    state.snap.binding.state = XIAOTAI_UI_BOUND;
-    state.snap.wechat_count = state.wechat_entry_count = 1;
-    state.snap.contacts_generation = 123;
-    state.snap.actions = UINT64_C(1) << XIAOTAI_UI_AI_START;
+    s_view.snap.online = true;
+    s_view.snap.binding.state = XIAOTAI_UI_BOUND;
+    s_view.snap.wechat_count = state.wechat_entry_count = 1;
+    s_view.snap.contacts_generation = 123;
+    s_view.snap.actions = UINT64_C(1) << XIAOTAI_UI_AI_START;
     strcpy(state.wechats[0].display_name, "fixture");
     state.has_wechat = true;
     assert(!live_observation_init());
     live_observation_tick_owner();
-    assert(!held && !writes && !state.observation.enabled && !state.settings_view.voice_wake);
-    assert(state.snap.volume_percent == 37 && state.settings_view.brightness_percent == 24);
+    assert(!held && !writes && !s_view.observation.enabled && !s_view.settings_view.voice_wake);
+    assert(s_view.snap.volume_percent == 37 && s_view.settings_view.brightness_percent == 24);
     assert(submit(XIAOTAI_UI_ALERT_ARM, 0, 122) == XIAOTAI_ERR_INVALID_STATE);
     assert(submit(XIAOTAI_UI_ALERT_ARM, 1, 123) == XIAOTAI_ERR_INVALID_STATE);
     /* No fallback based solely on an index or the presence of a book. */
     assert(submit(XIAOTAI_UI_ALERT_ARM, 0, 123) == XIAOTAI_ERR_INVALID_STATE);
-    assert(!state.observation.armed && !held && !calls);
+    assert(!s_view.observation.armed && !held && !calls);
     state.wechats[0].legacy_first = true;
     arm();
     trigger(generation - 1);
     assert(!releasing);
     trigger(generation);
     assert(releasing && !calls);
-    ++state.snap.contacts_generation;
+    ++s_view.snap.contacts_generation;
     release();
-    assert(!calls && !state.observation.armed && !*state.observation.name);
+    assert(!calls && !s_view.observation.armed && !*s_view.observation.name);
     state.wechats[0].legacy_first = false;
     state.wechats[0].has_opaque_ref = true;
     state.wechats[0].opaque_ref.opaque[0] = 1U;
@@ -244,7 +246,7 @@ int main(void)
     assert(releasing);
     assert(!submit(XIAOTAI_UI_ALERT_DISARM, 0, 0));
     release();
-    assert(!calls && !state.observation.armed);
+    assert(!calls && !s_view.observation.armed);
     arm();
     trigger(generation);
     assert(releasing);
@@ -285,16 +287,16 @@ int main(void)
         live_watch_relinquish_owner();
         release();
     }
-    assert(!state.observation.armed && !state.observation.enabled);
+    assert(!s_view.observation.armed && !s_view.observation.enabled);
 
-    state.settings_view.voice_wake = 1;
+    s_view.settings_view.voice_wake = 1;
     ++detections;
     live_observation_tick_owner();
     assert(releasing && !wakes);
-    state.snap.mic_muted = 1;
+    s_view.snap.mic_muted = 1;
     release();
-    assert(!wakes && !state.wake.subscribed);
-    state.snap.mic_muted = 0;
+    assert(!wakes && !s_view.wake.subscribed);
+    s_view.snap.mic_muted = 0;
     ++detections;
     live_observation_tick_owner();
     assert(releasing && !wakes);
@@ -308,15 +310,15 @@ int main(void)
     assert(!xiaotai_ui_local_revisions(&prev));
     xiaotai_ui_observation_view_t out;
     assert(!xiaotai_ui_observation_view(prev.observation, &out));
-    assert(state.wake.triggered);
+    assert(s_view.wake.triggered);
     ++epoch;
     assert(xiaotai_ui_observation_view(prev.observation, &out) == XIAOTAI_ERR_INVALID_STATE);
     release();
     xiaotai_ui_wake_view_t w;
-    assert(!state.wake.triggered && !state.wake.subscribed && !state.wake.valid_samples);
+    assert(!s_view.wake.triggered && !s_view.wake.subscribed && !s_view.wake.valid_samples);
     assert(xiaotai_ui_wake_view(prev.wake, &w) == XIAOTAI_ERR_INVALID_STATE);
-    assert(!state.settings_view.voice_wake && !state.observation.armed && !state.observation.enabled);
-    assert(!*state.observation.name && revoked == 1 && calls == 1 && wakes == 1);
+    assert(!s_view.settings_view.voice_wake && !s_view.observation.armed && !s_view.observation.enabled);
+    assert(!*s_view.observation.name && revoked == 1 && calls == 1 && wakes == 1);
     assert(xiaotai_ui_observation_view(prev.observation, &out) == XIAOTAI_ERR_INVALID_STATE);
     live_observation_reset_owner();
     assert(!locked && !held && !saved.level);

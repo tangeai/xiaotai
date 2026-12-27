@@ -122,16 +122,16 @@ static bool online_locked(void)
 {
     return g_live.registered && !g_live.ai_io_stopping && g_live.cloud_online &&
            g_live.online_gen && g_live.online_gen == s.online_gen &&
-           g_live.snap.binding.state == XIAOTAI_UI_BOUND;
+           live_snap_locked()->binding.state == XIAOTAI_UI_BOUND;
 }
 
 static bool occupied_locked(void)
 {
     return g_live.system_resetting || g_live.reprovision_in_progress ||
            g_live.sys_pending != LIVE_SYS_PENDING_NONE ||
-           g_live.snap.provisioning != XIAOTAI_UI_SETUP_OFF ||
-           g_live.snap.binding.state == XIAOTAI_UI_BIND_SAVING ||
-           g_live.snap.binding.delivery == XIAOTAI_UI_DELIVERY_UNKNOWN;
+           live_snap_locked()->provisioning != XIAOTAI_UI_SETUP_OFF ||
+           live_snap_locked()->binding.state == XIAOTAI_UI_BIND_SAVING ||
+           live_snap_locked()->binding.delivery == XIAOTAI_UI_DELIVERY_UNKNOWN;
 }
 
 bool live_ota_held_locked(void) { return s.ticket != 0; }
@@ -506,7 +506,7 @@ static void request_owner(void *ctx)
         fail_locked(XIAOTAI_UI_OTA_FAILURE_BUSY);
     } else if (action == XIAOTAI_UI_OTA_CONFIRM_INSTALL) {
         if (!online_locked()) fail_locked(XIAOTAI_UI_OTA_FAILURE_OFFLINE);
-        else if (g_live.snap.call.state == XIAOTAI_UI_CALL_RINGING)
+        else if (live_snap_locked()->call.state == XIAOTAI_UI_CALL_RINGING)
             fail_locked(XIAOTAI_UI_OTA_FAILURE_BUSY);
         else {
             uint32_t ticket = 0;
