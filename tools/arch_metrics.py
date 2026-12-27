@@ -33,7 +33,7 @@ ROOTS = {"app", "core", "common", "net", "media", "hal", "port", "boards", "firm
 LABELS = [
     "边界例外与政策", "头层登记", "生产源码行数", "live_state_t bool",
     "①–④ 芯片条件编译", "② 线协议", "跨层暗门", "受保护头与无版本 ops",
-    "双轨台账", "live_assembly.h 扇入", "core/desk 占 core 生产源码行数", "①–④ 忙等",
+    "双轨台账", "live_assembly.h 扇入", "core/live 与 core/desk 占②层源码行数", "①–④ 忙等",
 ]
 C_FILES = tuple(SOURCE_SUFFIXES)
 BUILD = ("CMakeLists.txt", ".cmake")
@@ -184,6 +184,30 @@ def blocks(code):
                 yield start, token.end()
 
 
+def stmt_end(tokens, pairs, start):
+    """Return the first token after one C statement, including an attached else."""
+    if start >= len(tokens):
+        return start
+    head = tokens[start]
+    if head == "{":
+        return pairs.get(start, start) + 1
+    if head in ("if", "while", "for", "switch") and start + 1 in pairs:
+        end = stmt_end(tokens, pairs, pairs[start + 1] + 1)
+        if head == "if" and tokens[end:end + 1] == ["else"]:
+            return stmt_end(tokens, pairs, end + 1)
+        return end
+    if head == "do":
+        end = stmt_end(tokens, pairs, start + 1)
+        if tokens[end:end + 2] == ["while", "("] and end + 1 in pairs:
+            end = pairs[end + 1] + 1
+            end += int(tokens[end:end + 1] == [";"])
+        return end
+    end = start
+    while end < len(tokens) and tokens[end] not in (";", "}"):
+        end = pairs.get(end, end) + 1
+    return end + int(tokens[end:end + 1] == [";"])
+
+
 def busy_loops(code):
     """Match balanced loop headers and bodies, ignoring the trailing while of do."""
     if "xiaotai_delay_ms" not in code:
@@ -193,10 +217,11 @@ def busy_loops(code):
     for i, token in enumerate(tokens):
         if token in ("(", "{"):
             stack.append(i)
-        elif token in (")", "}") and stack:
+        elif stack and (tokens[stack[-1]], token) in (("(", ")"), ("{", "}")):
             pairs[stack.pop()] = i
+    tails = set()
     for i, token in enumerate(tokens):
-        if token not in ("while", "for", "do"):
+        if token not in ("while", "for", "do") or i in tails:
             continue
         start = i + 1
         if token != "do":
@@ -205,23 +230,27 @@ def busy_loops(code):
             start = pairs[start] + 1
         if start >= len(tokens) or tokens[start] == ";":
             continue
-        if tokens[start] == "{":
-            end = pairs.get(start, start)
-        else:
-            end = start
-            while end < len(tokens) and tokens[end] != ";":
-                end = pairs.get(end, end) + 1
+        end = stmt_end(tokens, pairs, start)
+        if token == "do" and tokens[end:end + 2] == ["while", "("] and end + 1 in pairs:
+            tails.add(end)  # Macro definitions often omit the final semicolon.
+            if tokens[end + 2:pairs[end + 1]] in (["0"], ["false"]):
+                continue
         if any(tokens[j] == "xiaotai_delay_ms" and tokens[j + 1] == "("
                for j in range(start, min(end, len(tokens) - 1))):
             yield token
 
 
 def bool_fields(body):
+    body = re.sub(r"(?m)^[ \t]*#.*$", "", body)
+    body = re.sub(r"\b_Atomic\s*\(\s*(?:bool|_Bool)\s*\)", "_Atomic_bool", body)
     body = re.sub(r"\[[^;{}]*?\]", "[]", body)
-    pattern = r"\b(?:_Atomic\s*\(\s*(?:bool|_Bool)\s*\)|(?:bool|_Bool)\b)\s*([^;{}]+);"
-    for declaration in re.findall(pattern, body):
-        for field_name in declaration.split(","):
-            if re.fullmatch(r"\s*(?:\w+\s+)*\w+\s*(?:\[\]\s*)*(?::[^,]+)?", field_name):
+    pattern = r"\s*(?:(?:const|volatile|_Atomic)\s+)*(?:bool|_Bool|_Atomic_bool)\b"
+    for declaration in re.split(r"[;{}]", body):
+        prefix = re.match(pattern, declaration)
+        if not prefix or "(" in declaration:
+            continue
+        for field_name in declaration[prefix.end():].split(","):
+            if re.fullmatch(r"\s*(?:(?:const|volatile)\s+)*\w+\s*(?:\[\]\s*)*(?::[^,]+)?", field_name):
                 yield field_name
 
 
@@ -434,6 +463,7 @@ def summarize(scan):
     sizes = scan.production()
     core = sum(n for p, n in sizes.items() if layer(p) == "core")
     desk = sum(n for p, n in sizes.items() if p.startswith("core/desk/"))
+    live = sum(n for p, n in sizes.items() if p.startswith("core/live/"))
     hub = sorted({layer(p) for p in scan.hub})
     return {
         "M1": dict(exceptions=scan.ledgers[EXCEPTIONS], policy=scan.ledgers[POLICY]),
@@ -446,7 +476,8 @@ def summarize(scan):
                    unversioned_ops=len(scan.ops)),
         "M9": scan.ledgers[DUAL],
         "M10": dict(layers=len(hub), names=hub, files=len(scan.hub)),
-        "M11": dict(desk=desk, core=core, ratio=round(desk / core, 4) if core else None),
+        "M11": dict(live=live, live_ratio=round(live / core, 4) if core else None,
+                    desk=desk, ratio=round(desk / core, 4) if core else None, core=core),
         "M12": sum(totals(7).values()), "history": history(sizes),
     }
 

@@ -113,6 +113,21 @@ class MetricsTest(unittest.TestCase):
         self.assertEqual(json.loads(self.cli("--format", "json"))["M12"], 3)
         self.assertIn("ERROR R7", self.cli("--diff", "HEAD", expected=1))
 
+    def test_single_pass_and_loop_boundaries(self):
+        for sample in (
+            "#define LOG_ERR(x) do { log_err(x); } while (0)\n"
+            "void f(void) {} void g(void) { xiaotai_delay_ms(5); }",
+            "do { xiaotai_delay_ms(5); } while (0);",
+            "do { xiaotai_delay_ms(5); } while (false);",
+            "while (busy) if (cond) { step(); } xiaotai_delay_ms(5);",
+            "for (;;) if (cond) { step(); } else { break; } xiaotai_delay_ms(5);",
+        ):
+            with self.subTest(sample=sample):
+                self.write("app/a.c", sample)
+                self.cli("--diff", "HEAD")
+        self.write("app/a.c", "while (busy) if (cond) { step(); } else { xiaotai_delay_ms(1); }")
+        self.assertIn("ERROR R7", self.cli("--diff", "HEAD", expected=1))
+
     def test_header_sets(self):
         self.write(TABLE, '{"headers":{"xiaotai/demo.h":"hal","xiaotai/old.h":"net"}}')
         self.commit("fix: stale")
@@ -151,6 +166,25 @@ class MetricsTest(unittest.TestCase):
         self.cli("--diff", "HEAD")
         self.write(STATE, "typedef struct { _Bool a; _Atomic(bool) b; bool c[MAX(1,2)], d; } live_state_t;")
         self.assertIn("R5 live_state_t bool 1 -> 4", self.cli("--diff", "HEAD", expected=1))
+
+    def test_callback_parameters_are_not_fields(self):
+        for callback in ("void (*cb)(bool ok, int err);", "void (*cb)(bool ok, int err, int n);",
+                         "bool (*cb)(int x, int y, int z);"):
+            with self.subTest(callback=callback):
+                self.write(STATE, "typedef struct { bool a; " + callback + " } live_state_t;")
+                self.cli("--diff", "HEAD")
+
+    def test_live_migration(self):
+        path = "core/live/src/live_state.h"
+        (self.root / STATE).unlink()
+        self.write(path, "typedef struct {\n#if FEATURE(x)\n const _Atomic(_Bool) a;\n#endif\n} live_state_t;")
+        self.cli("--diff", "HEAD")
+        self.write(path, "typedef struct {\n#if FEATURE(x)\n volatile _Atomic_bool a;\n#endif\n"
+                   "bool b[MAX(1,2)];\n} live_state_t;")
+        self.assertIn("R5 live_state_t bool 1 -> 2", self.cli("--diff", "HEAD", expected=1))
+        metric = json.loads(self.cli("--format", "json"))["M11"]
+        self.assertEqual((metric["live"], metric["desk"], metric["core"]), (6, 1501, 1507))
+        self.assertEqual(metric["live_ratio"], round(6 / 1507, 4))
 
     def test_quota_and_invalid_allowlist(self):
         ledger = "tools/3_0_boundary_exceptions.json"
