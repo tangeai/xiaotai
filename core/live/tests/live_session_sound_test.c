@@ -62,7 +62,7 @@ void xiaotai_identity_wipe(void *p, size_t n)
 {
     memset(p, 0, n);
 }
-uint32_t __wrap_xiaotai_random(void)
+uint32_t xiaotai_random(void)
 {
     return clip.ticket;
 }
@@ -75,6 +75,22 @@ void __wrap_xiaotai_task_exit(void)
 {
     atomic_fetch_add(&finished, 1);
     __real_xiaotai_task_exit();
+}
+
+/* Script domain decisions like the other recognition operations. The
+ * standalone terminal replay links no cloud implementation. */
+static unsigned classifications;
+xiaotai_cloud_service_request_result xiaotai_cloud_recognition_classify(
+    xiaotai_cloud_recognition_op op, xiaotai_err_t result, const xiaotai_cloud_recognition_info *reply_info)
+{
+    assert(reply_info && reply_info->op == op && reply_info->error == result);
+    ++classifications;
+    if (op == XIAOTAI_RECOGNITION_SUBMIT) {
+        assert(result == XIAOTAI_ERR_TIMEOUT);
+        return XIAOTAI_CLOUD_SERVICE_REQUEST_UNCONFIRMED;
+    }
+    assert(op == XIAOTAI_RECOGNITION_STATUS && result == XIAOTAI_ERR_NOT_FOUND);
+    return XIAOTAI_CLOUD_SERVICE_REQUEST_NOT_FOUND;
 }
 
 xiaotai_err_t xiaotai_cloud_recognition_open(xiaotai_cloud_service_session *cs,
@@ -246,7 +262,7 @@ int main(void)
     now += 3100000;
     tick(true);
     expect(XIAOTAI_RECOGNITION_SUBMIT);
-    assert(posts == 2);
+    assert(posts == 2 && classifications == 3);
     answer((xiaotai_cloud_recognition_info){.started = true, .status_revision = 11, .result_count = 2});
     uint64_t revision = s_view.sound.results_revision;
     assert(revision && s_view.sound.count == 2 && s_view.sound.pending == 0);
