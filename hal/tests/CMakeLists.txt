@@ -157,6 +157,8 @@ if(TEST hal_byle_audio)
     add_test(NAME hal_byle_audio_small COMMAND hal_byle_audio small)
     add_test(NAME hal_byle_audio_gap COMMAND hal_byle_audio gap)
     add_test(NAME hal_byle_audio_reopen COMMAND hal_byle_audio reopen)
+    add_test(NAME hal_byle_audio_reference48 COMMAND hal_byle_audio reference48)
+    set_tests_properties(hal_byle_audio_reference48 PROPERTIES LABELS hal TIMEOUT 15)
     set_tests_properties(hal_byle_audio_unadmitted hal_byle_audio_retry hal_byle_audio_error
         hal_byle_audio_small hal_byle_audio_gap hal_byle_audio_reopen PROPERTIES LABELS hal TIMEOUT 15)
 endif()
