@@ -92,3 +92,16 @@ target_link_options(net_cloud_packet PRIVATE
     LINKER:--wrap=xiaotai_clock_synced LINKER:--wrap=xiaotai_clock_unix_ms LINKER:--wrap=xiaotai_random)
 add_test(NAME net_cloud_packet_inline COMMAND net_cloud_packet inline)
 set_tests_properties(net_cloud_packet_inline PROPERTIES LABELS "xiaotai_api" TIMEOUT 30)
+
+xiaotai_host_test(net_link_contract SOURCES net_link_contract_test.c INCLUDE_ONLY xiaotai_api xiaotai_port)
+set_target_properties(net_link_contract PROPERTIES C_STANDARD 11 C_EXTENSIONS OFF)
+target_compile_options(net_link_contract PRIVATE -pedantic-errors -Wall -Wextra -Werror)
+if(XIAOTAI_HOST_SANITIZE)
+    foreach(std c++17 c++20)
+        add_custom_command(TARGET net_link_contract PRE_LINK
+            COMMAND ${CMAKE_CXX_COMPILER} -std=${std} -x c++ -pedantic-errors -Wall -Wextra -Werror
+                    -fsyntax-only "-I${XIAOTAI_ROOT}/net/api/include" "-I${XIAOTAI_ROOT}/port/include"
+                    "${CMAKE_CURRENT_SOURCE_DIR}/net_link_contract_test.c"
+            VERBATIM)
+    endforeach()
+endif()
