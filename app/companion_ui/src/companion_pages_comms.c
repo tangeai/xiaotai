@@ -235,16 +235,23 @@ void companion_project_call(companion_ui_state_t *st, bool as_overlay)
     memset(actions, 0, sizeof actions);
 
     const bool recv = snap->call_video_dir == XIAOTAI_UI_CALL_VIDEO_RECVONLY;
-    const bool send = snap->call_video_dir == XIAOTAI_UI_CALL_VIDEO_SENDONLY;
+    /* Muting the only video stream leaves no active direction. */
+    const bool send = snap->call_video_dir == XIAOTAI_UI_CALL_VIDEO_SENDONLY ||
+                      (snap->call_video_dir == XIAOTAI_UI_CALL_VIDEO_NONE && snap->call_camera_off);
     const bool duplex = snap->call_video_dir == XIAOTAI_UI_CALL_VIDEO_SENDRECV ||
                         (snap->call_video_dir == XIAOTAI_UI_CALL_VIDEO_NONE && snap->call.video && !snap->call_camera_off);
     const bool video = recv || send || duplex;
     const bool downlink = (recv || duplex) && companion_video_available();
+    const bool paused = send && snap->call_camera_off;
     const char *direction = recv ? "单向视频（仅看对方画面）" :
                             send ? "单向视频（对方可见画面）" : NULL;
     const char *title = snap->call_is_wechat
                             ? (video ? "微信视频通话" : "微信语音通话")
                             : (video ? "设备视频通话" : "设备语音通话");
+    if (paused) {
+        title = "单向视频（摄像头已关）";
+        direction = NULL;
+    }
     const char *peer = snap->call.peer[0] ? snap->call.peer : "对方";
     const char *state_text = "通话中";
     const char *emotion = XIAOTAI_EMOTION_NEUTRAL;

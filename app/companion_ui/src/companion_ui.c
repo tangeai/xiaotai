@@ -584,6 +584,15 @@ static bool handle_navigation(companion_ui_state_t *st, const char *n)
     return true;
 }
 
+static bool start_ai(const xiaotai_ui_snapshot_t *snap)
+{
+    if (snap->mic_muted) {
+        xiaotai_view_toast("麦克风已关闭，请在设置中开启", 0U);
+        return true;
+    }
+    return companion_post_action(XIAOTAI_UI_AI_START, 0U, 0U, 0U, NULL) == XIAOTAI_OK;
+}
+
 static void on_intent(const xiaotai_args_t *args, void *ctx)
 {
     if (!ctx) return;
@@ -611,11 +620,7 @@ static void on_intent(const xiaotai_args_t *args, void *ctx)
         return;
     }
     if (strcmp(n, COMP_INTENT_AI_START) == 0) {
-        if (snap->mic_muted) {
-            xiaotai_view_toast("麦克风已关闭，请在设置中开启", 0U);
-        } else {
-            (void)companion_post_action(XIAOTAI_UI_AI_START, 0U, 0U, 0U, NULL);
-        }
+        (void)start_ai(snap);
     } else if (strcmp(n, COMP_INTENT_AI_INTERRUPT) == 0) {
         if (snap->actions & (UINT64_C(1) << XIAOTAI_UI_AI_INTERRUPT))
             (void)companion_post_action(XIAOTAI_UI_AI_INTERRUPT, snap->ai.generation, 0U, 0U, NULL);
@@ -961,8 +966,7 @@ static bool dispatch_key_event(companion_ui_state_t *st, const xiaotai_key_gestu
         if (st->overlay == COMP_OVERLAY_WECHAT_GUIDE) project_current_state(st);
         return handled;
     }
-    return main && short_press && !snap->mic_muted &&
-           companion_post_action(XIAOTAI_UI_AI_START, 0U, 0U, 0U, NULL) == XIAOTAI_OK;
+    return main && short_press && start_ai(snap);
 }
 
 /* ----------------------------------------------------------- Public API */

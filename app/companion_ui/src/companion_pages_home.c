@@ -266,6 +266,13 @@ void companion_project_binding(companion_ui_state_t *st)
             };
             view.actions = actions;
             view.action_count = 1U;
+            if (snap->actions & (UINT64_C(1) << XIAOTAI_UI_REPROVISION)) {
+                actions[1] = (xiaotai_view_action_t){
+                    .label = "重新配网", .intent = COMP_INTENT_SYS_REPROVISION_ASK,
+                    .icon = XIAOTAI_ICON_WIFI, .role = XIAOTAI_ROLE_BACK,
+                };
+                view.action_count = 2U;
+            }
             companion_show_view(st, &view, XIAOTAI_COMPANION_GROUP_STARTUP_BIND);
             return;
         }

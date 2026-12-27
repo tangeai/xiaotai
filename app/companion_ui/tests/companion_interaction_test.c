@@ -86,6 +86,12 @@ static void verify(void *arg)
     snap.actions = BIT(XIAOTAI_UI_BIND_RETRY);
     sync_page();
     CHECK(action("companion.bind.retry"));
+    CHECK(!action("companion.sys.reprov_ask"));
+    snap.actions |= BIT(XIAOTAI_UI_REPROVISION);
+    sync_page();
+    CHECK(!strcmp(page.id, "bind.cancelled") && action("companion.bind.retry"));
+    const xiaotai_view_action_t *reprovision = action("companion.sys.reprov_ask");
+    CHECK(reprovision && !strcmp(reprovision->label, "重新配网"));
     snap.binding.state = XIAOTAI_UI_BIND_WAITING;
     strcpy(snap.binding.code, "012345");
     snap.bind_expiry_known = true;
@@ -111,6 +117,10 @@ static void verify(void *arg)
         }
         assert(xiaotai_companion_ui_navigate(XIAOTAI_COMPANION_PAGE_MENU) == XIAOTAI_OK);
     }
+    snap.mic_muted = true;
+    main_key(1, 0);
+    CHECK(toasts == 1 && strstr(toast, "麦克风已关闭") && strstr(toast, "设置"));
+    snap.mic_muted = false;
     main_key(1, XIAOTAI_UI_AI_START);
     main_key(2, XIAOTAI_UI_ROOM_JOIN_ASSIGNED);
     gesture(XIAOTAI_LIVE_KEY_PTT_PRESSED, XIAOTAI_LIVE_KEY_PTT_RELEASED, 1, 50, XIAOTAI_UI_ROOM_JOIN_ASSIGNED);
@@ -153,11 +163,22 @@ static void verify(void *arg)
     sync_page();
     CHECK(!strcmp(payload, "单向视频（对方可见画面）") && !(page.flags & XIAOTAI_VIEW_VIDEO));
     CHECK(!action("companion.call.rotate") && action("companion.call.cam_toggle"));
+    snap.call_camera_off = true;
+    snap.call_video_dir = XIAOTAI_UI_CALL_VIDEO_NONE;
+    sync_page();
+    CHECK(!strcmp(page.title, "单向视频（摄像头已关）"));
+    CHECK(!(page.flags & XIAOTAI_VIEW_VIDEO) && !action("companion.call.rotate"));
+    const xiaotai_view_action_t *camera = action("companion.call.cam_toggle");
+    CHECK(camera && !strcmp(camera->label, "摄像头已关"));
+    snap.call_video_dir = XIAOTAI_UI_CALL_VIDEO_RECVONLY;
+    sync_page();
+    CHECK(!strcmp(payload, "单向视频（仅看对方画面）") && (page.flags & XIAOTAI_VIEW_VIDEO));
+    const unsigned before_end = toasts;
     snap.call.state = XIAOTAI_UI_CALL_IDLE;
     snap.call.end_reason = XIAOTAI_UI_PEER_REJECT;
     sync_page();
     sync_page();
-    CHECK(toasts == 1 && strstr(toast, "拒接"));
+    CHECK(toasts == before_end + 1 && strstr(toast, "拒接"));
     assert(xiaotai_companion_ui_navigate(XIAOTAI_COMPANION_PAGE_SETTINGS) == XIAOTAI_OK);
     CHECK(action("companion.nav.network") && strcmp(page.status, "已同步"));
     assert(xiaotai_companion_ui_navigate(XIAOTAI_COMPANION_PAGE_NETWORK) == XIAOTAI_OK);
