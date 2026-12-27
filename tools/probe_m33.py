@@ -39,14 +39,14 @@ LAYERS = (("hal/src", "hal/include"), ("net/rtc/src", "net/rtc/include"), ("core
           ("app/desk_console/src", "app/desk_console/include"))
 # 单个源文件进探针的：common/at 里只读现场诊断控制台自成一体，不带完整 AT 引擎。
 # net/api 只取请求与回环服务：HTTP 客户端那一个文件属于联网移植（port/http.h），探针不带。
-FILES = (("core/desk/tests/ui_contract_test.c", "core/live/src"),
-         ("core/live/tests/live_session_inputs_test.c", "core/live/src"),
-         ("core/live/tests/live_session_observe_test.c", "core/live/src"),
-         ("core/live/tests/live_session_profile_test.c", "core/live/src"),
-         ("core/live/tests/live_session_sound_test.c", "core/live/src"),
-         ("core/live/tests/live_session_watch_test.c", "core/live/src"),
-         ("core/live/tests/live_business_contract_test.c", "core/live/src"),
-         ("common/at/src/at_diag.c", "common/at/include"),
+LIVE_SESSION_TESTS = (
+    ROOT / "core/live/tests/live_session_inputs_test.c",
+    ROOT / "core/live/tests/live_session_observe_test.c",
+    ROOT / "core/live/tests/live_session_profile_test.c",
+    ROOT / "core/live/tests/live_session_sound_test.c",
+    ROOT / "core/live/tests/live_session_watch_test.c",
+)
+FILES = (("common/at/src/at_diag.c", "common/at/include"),
          ("hal/tests/audio_aec_contract.c", "hal/include"),
          ("hal/tests/video_encoder_contract.c", "hal/include"),
          ("net/api/src/api.c", "net/api/include"), ("net/api/src/api_loopback.c", "net/api/include"))
@@ -151,6 +151,13 @@ WORD_RE = re.compile(r"\b[A-Za-z_][A-Za-z0-9_]*\b")
 DECL_RE = re.compile(r"\b(xiaotai_[a-z0-9_]+)\s*\(")
 
 
+def source_include_flags(source: Path) -> list[str]:
+    flags = [f"-I{source.parent}"]
+    if source in LIVE_SESSION_TESTS:
+        flags.append(f"-I{ROOT}/core/live/src")
+    return flags
+
+
 def find_gcc(option: str | None) -> Path | None:
     for candidate in (option, os.environ.get("XIAOTAI_ARM_GCC"), shutil.which("arm-none-eabi-gcc")):
         if candidate and Path(candidate).is_file():
@@ -220,6 +227,8 @@ def main(argv: list[str]) -> int:
 
     sources = [path for module in MODULES for path in sorted((ROOT / "common" / module / "src").glob("*.c"))]
     sources += [path for source, _ in LAYERS for path in sorted((ROOT / source).glob("*.c"))]
+    sources += [ROOT / "core/desk/tests/ui_contract_test.c", ROOT / "core/live/tests/live_business_contract_test.c"]
+    sources += LIVE_SESSION_TESTS
     sources += [ROOT / source for source, _ in FILES]
     includes = [ROOT / "port" / "include", ROOT / "common" / "framework" / "internal"]
     includes += [ROOT / "common" / module / "include" for module in MODULES]
@@ -234,7 +243,7 @@ def main(argv: list[str]) -> int:
         objects = []
         for index, source in enumerate(sources):
             out = work / f"{index:02d}_{source.parent.parent.name}_{source.stem}.o"
-            local = [f"-I{source.parent}"]
+            local = source_include_flags(source)
             result = subprocess.run([str(gcc), *flags, *local, "-c", str(source), "-o", str(out)],
                                     capture_output=True, text=True, encoding="utf-8", errors="replace")
             if result.returncode != 0:

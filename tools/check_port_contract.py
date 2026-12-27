@@ -49,7 +49,7 @@ INCLUDE_DIRS = (
     "common/framework/include", "common/json/include", "common/eventlog/include", "common/at/include",
     "hal/include", "net/include", "net/discovery/include", "net/api/include", "net/signaling/include", "net/rtc/include",
     "core/identity/include", "core/media/include", "core/call/include", "core/ai_chat/include", "core/intercom/include",
-    "core/protocol/include", "core/contacts/include", "core/cloud/include", "core/desk/include", "core/live/src", "core/bridge/include",
+    "core/protocol/include", "core/contacts/include", "core/cloud/include", "core/desk/include", "core/bridge/include",
     "app/desk_console/include", "app/status_panel/include", "app/ui_core/include",
 )
 # 允许尚未落地的目录：目录不存在时跳过，一旦落地即自动纳管。
@@ -164,7 +164,8 @@ def compile_layers(gcc: Path) -> tuple[list[str], list[str], int]:
         objects = []
         for index, source in enumerate(sources):
             out = work / f"{index:03d}_{source.stem}.o"
-            result = subprocess.run([str(gcc), *flags, f"-I{source.parent}", "-c", str(source), "-o", str(out)],
+            local = probe_m33.source_include_flags(source)
+            result = subprocess.run([str(gcc), *flags, *local, "-c", str(source), "-o", str(out)],
                                     capture_output=True, text=True, encoding="utf-8", errors="replace")
             if result.returncode != 0:
                 problems.append(f"编译失败 {source.relative_to(ROOT).as_posix()}：\n{result.stderr[-1500:]}")

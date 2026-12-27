@@ -27,9 +27,9 @@ set(live_business_wraps LINKER:--wrap=xiaotai_board_selected LINKER:--wrap=xiaot
 xiaotai_host_test(desk_live_business SOURCES ${live_business_sources} LINK xiaotai_desk xiaotai_hal INCLUDE ../src)
 if(TEST desk_live_business)
     add_test(NAME desk_live_business_call_http COMMAND desk_live_business call_http)
-    set_tests_properties(desk_live_business_call_http PROPERTIES LABELS desk TIMEOUT 30)
+    set_tests_properties(desk_live_business_call_http PROPERTIES LABELS live TIMEOUT 30)
     add_test(NAME desk_live_business_busy COMMAND desk_live_business busy)
-    set_tests_properties(desk_live_business_busy PROPERTIES LABELS desk TIMEOUT 30)
+    set_tests_properties(desk_live_business_busy PROPERTIES LABELS live TIMEOUT 30)
 endif()
 
 # The contacts capacity case on the business built as for a board without

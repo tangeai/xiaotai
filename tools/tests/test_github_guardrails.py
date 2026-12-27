@@ -518,7 +518,7 @@ class CommandLineTests(unittest.TestCase):
             ),
             (
                 "common/framework/include/xiaotai/ui_contract.h",
-                "core/desk/src/ui_contract_test.c",
+                "core/desk/tests/ui_contract_test.c",
             ),
             (
                 "common/framework/include/xiaotai/live_assembly.h",
