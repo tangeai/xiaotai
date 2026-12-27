@@ -312,24 +312,24 @@ void companion_project_home(companion_ui_state_t *st)
         inds[n_ind++] = (xiaotai_view_indicator_t){.icon = XIAOTAI_ICON_MIC_OFF, .level = 0};
     }
 
-    /* Key-only non-touch boards keep call and room entries enabled (never closed). */
     items[0] = (xiaotai_view_item_t){
         .label = "AI对话", .detail = snap->mic_muted ? "麦已关" : "语音助手",
         .intent = COMP_INTENT_AI_START, .icon = XIAOTAI_ICON_FACE,
     };
     items[1] = (xiaotai_view_item_t){
-        .label = "联系人通话", .detail = "微信/设备",
+        .label = "联系人通话", .detail = COMP_HAS_WECHAT ? "微信/设备" : "设备",
         .intent = COMP_INTENT_NAV_CONTACTS, .icon = XIAOTAI_ICON_CONTACTS,
     };
-    items[2] = (xiaotai_view_item_t){
+    size_t count = 2;
+    if (COMP_HAS_ROOM) items[count++] = (xiaotai_view_item_t){
         .label = "群组对讲", .detail = snap->room_code[0] ? snap->room_code : "对讲房",
         .intent = COMP_INTENT_NAV_ROOM_MENU, .icon = XIAOTAI_ICON_GROUP,
     };
-    items[3] = (xiaotai_view_item_t){
+    items[count++] = (xiaotai_view_item_t){
         .label = "系统设置", .detail = "音量/配网/重置",
         .intent = COMP_INTENT_NAV_SETTINGS, .icon = XIAOTAI_ICON_SETTINGS,
     };
-    items[4] = (xiaotai_view_item_t){
+    items[count++] = (xiaotai_view_item_t){
         .label = "运行状态", .detail = "设备状态",
         .intent = COMP_INTENT_NAV_DIAG, .icon = XIAOTAI_ICON_PULSE,
     };
@@ -364,7 +364,7 @@ void companion_project_home(companion_ui_state_t *st)
         .text = hint,
         .emotion = emotion,
         .items = items,
-        .item_count = 5U,
+        .item_count = count,
         .actions = actions,
         .action_count = 3U,
         .indicators = inds,
@@ -390,27 +390,27 @@ void companion_project_menu(companion_ui_state_t *st)
     memset(actions, 0, sizeof actions);
 
     items[0] = (xiaotai_view_item_t){
-        .label = "联系人通话", .detail = "微信与设备",
+        .label = "联系人通话", .detail = COMP_HAS_WECHAT ? "微信与设备" : "设备",
         .intent = COMP_INTENT_NAV_CONTACTS, .icon = XIAOTAI_ICON_CONTACTS,
     };
     items[1] = (xiaotai_view_item_t){
         .label = "最近通话", .detail = "通话记录",
         .intent = COMP_INTENT_NAV_RECENT, .icon = XIAOTAI_ICON_PHONE,
     };
-    items[2] = (xiaotai_view_item_t){
+    size_t count = 2;
+    if (COMP_HAS_ROOM) items[count++] = (xiaotai_view_item_t){
         .label = "群组对讲", .detail = snap->room_code[0] ? snap->room_code : "创建或加入",
         .intent = COMP_INTENT_NAV_ROOM_MENU, .icon = XIAOTAI_ICON_GROUP,
     };
-    items[3] = (xiaotai_view_item_t){
+    items[count++] = (xiaotai_view_item_t){
         .label = "系统设置", .detail = "音视频/配网/重置",
         .intent = COMP_INTENT_NAV_SETTINGS, .icon = XIAOTAI_ICON_SETTINGS,
     };
-    items[4] = (xiaotai_view_item_t){
+    items[count++] = (xiaotai_view_item_t){
         .label = "运行状态", .detail = "状态与内存",
         .intent = COMP_INTENT_NAV_DIAG, .icon = XIAOTAI_ICON_PULSE,
     };
 
-    size_t count = 5;
     if (st->settings_rev && st->settings_rev == snap->settings_revision &&
         (st->settings_cache.supported_mask & (1U << XIAOTAI_UI_SETTING_HOME_EMOTION)))
         items[count++] = (xiaotai_view_item_t){.label = "表情包", .intent = COMP_INTENT_FACES};

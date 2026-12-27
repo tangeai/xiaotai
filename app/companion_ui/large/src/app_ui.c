@@ -1501,7 +1501,7 @@ static int room_target(uint64_t generation,uint8_t action)
          fresh.room.state==XIAOTAI_UI_SESSION_CONNECTING))return -ESTALE;
     if(!(fresh.actions&(UINT64_C(1)<<action)))return -EPERM;
     if(action==XIAOTAI_UI_ROOM_TALK &&
-       (fresh.ptt || !(fresh.actions&(UINT64_C(1)<<XIAOTAI_UI_ROOM_LISTEN))))return -EPERM;
+       (fresh.ptt || !companion_ptt_allowed(fresh.actions)))return -EPERM;
     return 0;
 }
 
@@ -1528,8 +1528,7 @@ static bool room_can_talk(void)
     return u.app.session==APP_UI_ROOM && u.app.connected && u.app.room.connected &&
         u.app.room.foreground && !u.app.room.pending && !u.room_leave_sheet && room_context_current() &&
         u.app.action_scope.generation==u.room_action_generation && u.room_action_generation &&
-        (u.app.live.actions&(UINT64_C(1)<<XIAOTAI_UI_ROOM_TALK)) &&
-        (u.app.live.actions&(UINT64_C(1)<<XIAOTAI_UI_ROOM_LISTEN));
+        companion_ptt_allowed(u.app.live.actions);
 }
 static void ptt_cb(lv_event_t *e)
 {

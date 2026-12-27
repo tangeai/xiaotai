@@ -151,6 +151,7 @@ typedef struct {
     uint32_t ota_ticket;
     uint64_t ota_generation, ota_revision;
     bool bind_show_qr;
+    uint64_t ptt_generation;
     uint16_t room_page_offset;
     uint64_t room_page_gen;
     enum { ROOM_NUMBER, ROOM_SECRET, ROOM_NEW_SECRET } room_input;

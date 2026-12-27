@@ -114,6 +114,20 @@ target_compile_definitions(companion_interaction PRIVATE
     xiaotai_timer_start=fixture_timer
     xiaotai_ui_contact=fixture_device xiaotai_ui_wechat_contact=fixture_wechat)
 
+# Link the reduced implementation directly, without the full companion archive.
+set(trimmed_sources ${companion_ui_sources})
+list(REMOVE_ITEM trimmed_sources src/companion_pages_room.c src/companion_pages_live_view.c)
+list(TRANSFORM trimmed_sources PREPEND "../")
+set(trimmed_links ${companion_e2e_links})
+list(REMOVE_ITEM trimmed_links xiaotai_companion_ui)
+xiaotai_host_test(companion_trimmed
+    SOURCES companion_trimmed_test.c ${trimmed_sources}
+    INCLUDE ../src ../include LINK ${trimmed_links})
+target_compile_definitions(companion_trimmed PRIVATE
+    COMP_HAS_ROOM=0 COMP_HAS_LIVE_VIEW=0 COMP_HAS_WECHAT=0 COMP_HAS_VIDEO_CALL=0
+    xiaotai_ui_snapshot=fixture_snapshot xiaotai_ui_post=fixture_post
+    xiaotai_ui_recent_call=fixture_recent)
+
 if(TARGET lvgl::lvgl)
     xiaotai_host_test(companion_room_page
         SOURCES room_page_test.c ../large/src/panel_state.c ../src/companion_actions.c

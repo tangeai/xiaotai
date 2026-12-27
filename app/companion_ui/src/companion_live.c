@@ -162,7 +162,7 @@ void companion_live_sync(const xiaotai_ui_snapshot_t *s)
     if (!live.display.present || !live.foreground) return;
     live.revision = s->revision;
     if (!live.video.pixels) return;
-    const bool view = s->call.state == XIAOTAI_UI_CALL_IDLE && s->view_video &&
+    const bool view = COMP_HAS_LIVE_VIEW && s->call.state == XIAOTAI_UI_CALL_IDLE && s->view_video &&
                       s->view.state == XIAOTAI_UI_SESSION_ACTIVE;
     const bool call = s->call.state == XIAOTAI_UI_CALL_TALKING && !s->call.ringing &&
                       companion_downlink(s);

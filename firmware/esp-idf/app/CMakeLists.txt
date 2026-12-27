@@ -48,7 +48,7 @@ if(XIAOTAI_PRODUCT_TIER STREQUAL "T1" AND NOT "TOUCH" IN_LIST XIAOTAI_PRODUCT_NE
     set(XIAOTAI_STATUS_PANEL_CJK OFF)
 endif()
 set(COMPONENTS main)
-if(XIAOTAI_UI_STACK STREQUAL "lvgl")
+if(XIAOTAI_UI_STACK STREQUAL "lvgl" AND XIAOTAI_FEATURE_AI_TALK AND XIAOTAI_FEATURE_CALL)
     list(APPEND COMPONENTS xiaotai_companion_ui)
     list(APPEND XIAOTAI_COMPONENTS xiaotai_ui_core xiaotai_theme_lcd_kit
          xiaotai_theme_lcd320 xiaotai_theme_lcd480 xiaotai_companion_ui)
