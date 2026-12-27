@@ -24,6 +24,18 @@ include("${XIAOTAI_GENERATED_DIR}/xiaotai_3_0.cmake")
 # Only the AP subsystem links the 3.0 application stack; CP stays minimal.
 if("$ENV{ARMINO_SOC}" STREQUAL "bk7258_ap" OR "${ARMINO_SOC}" STREQUAL "bk7258_ap" OR
    "$ENV{ARMINO_PATH}" MATCHES "/ap$")
+    # A build environment override applies only to this configure. An unset
+    # environment falls back to the explicit cache setting (default SDK path).
+    set(XIAOTAI_DEVICE_PLAYOUT "0" CACHE STRING "Device PCMA jitter buffer and PLC (0 or 1)")
+    if(DEFINED ENV{XIAOTAI_DEVICE_PLAYOUT})
+        set(XIAOTAI_DEVICE_PLAYOUT "$ENV{XIAOTAI_DEVICE_PLAYOUT}")
+    endif()
+    if(NOT "${XIAOTAI_DEVICE_PLAYOUT}" MATCHES "^[01]$")
+        message(FATAL_ERROR "XIAOTAI_DEVICE_PLAYOUT must be 0 or 1")
+    endif()
+    if(XIAOTAI_DEVICE_PLAYOUT STREQUAL "1")
+        add_compile_definitions(XIAOTAI_DEVICE_PLAYOUT=1)
+    endif()
     include("${CMAKE_CURRENT_LIST_DIR}/xiaotai_components.cmake")
     xiaotai_beken_prepare_components("${XIAOTAI_REPO_ROOT}" "${XIAOTAI_GENERATED_DIR}")
     list(APPEND EXTRA_COMPONENTS_DIRS "${XIAOTAI_BEKEN_COMPONENTS_ROOT}")

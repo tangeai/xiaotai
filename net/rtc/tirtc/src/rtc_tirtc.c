@@ -930,15 +930,29 @@ static const xiaotai_rtc_caps_t *op_caps(void *self)
     return &caps;
 }
 
-static void enable_jitter(void)
+#ifndef XIAOTAI_DEVICE_PLAYOUT
+#define XIAOTAI_DEVICE_PLAYOUT 0
+#endif
+#if XIAOTAI_DEVICE_PLAYOUT == 1
+/* No OFF value in the public telemetry contract. Never report ON when disabled. */
+#define SDK_JITTER 0
+#define SDK_SUCCESS XIAOTAI_RTC_TIRTC_JITTER_UNKNOWN
+#elif XIAOTAI_DEVICE_PLAYOUT == 0
+#define SDK_JITTER 1
+#define SDK_SUCCESS XIAOTAI_RTC_TIRTC_JITTER_ON
+#else
+#error "XIAOTAI_DEVICE_PLAYOUT must be 0 or 1"
+#endif
+
+static void configure_jitter(void)
 {
 #if defined(XIAOTAI_TIRTC_HAS_JITTER)
 #if (XIAOTAI_TIRTC_HAS_JITTER == 0)
     s.jitter = XIAOTAI_RTC_TIRTC_JITTER_ABSENT;
     s.jitter_detail = 0;
 #elif (XIAOTAI_TIRTC_HAS_JITTER == 1)
-    s.jitter_detail = TiRtcEnableAudioJitterBuffer(1);
-    s.jitter = s.jitter_detail == 0 ? XIAOTAI_RTC_TIRTC_JITTER_ON : XIAOTAI_RTC_TIRTC_JITTER_FAILED;
+    s.jitter_detail = TiRtcEnableAudioJitterBuffer(SDK_JITTER);
+    s.jitter = s.jitter_detail == 0 ? SDK_SUCCESS : XIAOTAI_RTC_TIRTC_JITTER_FAILED;
 #endif
 #else
     int (*const call)(int) = JITTER_CALL;
@@ -947,8 +961,8 @@ static void enable_jitter(void)
         s.jitter_detail = 0;
         return;
     }
-    s.jitter_detail = call(1);
-    s.jitter = s.jitter_detail == 0 ? XIAOTAI_RTC_TIRTC_JITTER_ON : XIAOTAI_RTC_TIRTC_JITTER_FAILED;
+    s.jitter_detail = call(SDK_JITTER);
+    s.jitter = s.jitter_detail == 0 ? SDK_SUCCESS : XIAOTAI_RTC_TIRTC_JITTER_FAILED;
 #endif
 }
 
@@ -1027,9 +1041,9 @@ static xiaotai_err_t op_start(void *self, const xiaotai_rtc_start_t *options, co
         *detail = code;
         return xiaotai_rtc_tirtc_err(code);
     }
-    enable_jitter();
-    if (s.jitter != XIAOTAI_RTC_TIRTC_JITTER_ON && (s.config.require_jitter_buffer ||
-                                                    s.jitter == XIAOTAI_RTC_TIRTC_JITTER_FAILED)) {
+    configure_jitter();
+    if (s.jitter == XIAOTAI_RTC_TIRTC_JITTER_FAILED ||
+        (SDK_JITTER && s.config.require_jitter_buffer && s.jitter != XIAOTAI_RTC_TIRTC_JITTER_ON)) {
         *detail = s.jitter_detail;
         TiRtcUninit();
         return s.jitter == XIAOTAI_RTC_TIRTC_JITTER_ABSENT ? XIAOTAI_ERR_NOT_SUPPORTED
@@ -1430,7 +1444,7 @@ xiaotai_err_t xiaotai_rtc_tirtc_probe(xiaotai_rtc_tirtc_probe_t *out)
     install_sdk_log();
     out->init_detail = TiRtcInit();
     if (out->init_detail < 0) return xiaotai_rtc_tirtc_err(out->init_detail);
-    enable_jitter();
+    configure_jitter();
     out->jitter = s.jitter;
     out->jitter_detail = s.jitter_detail;
     TiRtcUninit();

@@ -4,6 +4,16 @@
 #include "xiaotai/media.h"
 #include "xiaotai/port/os.h"
 
+#ifndef XIAOTAI_DEVICE_PLAYOUT
+#define XIAOTAI_DEVICE_PLAYOUT 0
+#endif
+#if XIAOTAI_DEVICE_PLAYOUT
+#include "../stream/device_playout.h"
+enum { PACKET_CLOCK_WORDS = 4 };
+#else
+enum { PACKET_CLOCK_WORDS = 0 };
+#endif
+
 enum { PLAY_DEPTH = 8, PRIME_BYTES = XIAOTAI_PCMA_RATE_HZ * 320 / 1000, PACKET_END = 256 };
 
 /* Burst playback queue, in PCMA bytes; each takes a 16-bit slot. Without
@@ -85,6 +95,9 @@ typedef struct {
     int16_t *input, *output;
     uint8_t encoded[XIAOTAI_PCMA_UP_BYTES];
     /* One end marker per sample preserves arbitrary packet boundaries. */
+#if XIAOTAI_DEVICE_PLAYOUT
+    DevicePlayout playout;
+#endif
     uint16_t *queue;
     unsigned capacity, queued;
     int64_t prime_deadline;
