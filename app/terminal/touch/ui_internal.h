@@ -36,6 +36,14 @@ void ui_enabled(lv_obj_t *obj, bool enabled);
 void ui_note_interaction(void);
 bool ui_pointer_busy(void);
 /* Secondary product pages: settings, network, diagnostics, room/form. */
+void ui_page_text(lv_obj_t *label, const char *text);
+void ui_page_button_text(lv_obj_t *button, const char *text);
+lv_obj_t *ui_page_icon(lv_obj_t *parent, const char *symbol, int x, int y,
+                      int width, lv_event_cb_t cb, uintptr_t action);
+bool ui_settings_render(tirtc_ui_page_t page);
+void ui_settings_reset(void);
+void ui_settings_process(bool changed, uint32_t now);
+
 bool ui_pages_render(tirtc_ui_page_t page);
 void ui_pages_reset(void);
 void ui_pages_process(bool changed, uint32_t now);

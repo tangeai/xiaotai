@@ -292,6 +292,23 @@ def check_wiring(data, chip, devices, report):
                 check_entry(group, prefix, spec)
 
 
+def selected_boards(boards: list[board_registry.Board], args: argparse.Namespace,
+                    effective_release: bool) -> list[board_registry.Board]:
+    """OpenKit installs into a dedicated SDK. Keep it out of the standard batch."""
+    if args.all:
+        selected = sorted((b for b in boards if b.data["platform"] != "openkit"),
+                          key=lambda b: b.data["platform"] == "linux")
+        if args.variant:
+            raise ManifestError("--variant can only be used with --board")
+    else:
+        selected = [find_board(boards, args.board)]
+    if args.release and args.dry_run:
+        raise ManifestError("--release cannot be combined with --dry-run")
+    if effective_release and any(b.data["platform"] == "openkit" for b in selected):
+        raise ManifestError("OpenKit boards are in bring-up, release builds are disabled")
+    return selected
+
+
 def main() -> int:
     if len(sys.argv) > 1 and sys.argv[1] in ("init", "validate", "build", "sim"):
         from firmware.external_project import main as project_main
@@ -325,20 +342,9 @@ def main() -> int:
             print(f"validated {len(boards)} board manifests")
             return 0
 
-        # OpenKit installs into a dedicated Windows SDK. Only an explicit
-        # board selection may touch it. Preserve the batch and preview order.
-        if args.all:
-            selected = [b for b in boards if b.data["platform"] != "openkit"]
-            selected.sort(key=lambda b: b.data["platform"] == "linux")
-        else:
-            selected = [find_board(boards, args.board)]
-        if args.all and args.variant:
-            raise ManifestError("--variant can only be used with --board")
-        if args.release and args.dry_run:
-            raise ManifestError("--release cannot be combined with --dry-run")
-
-        failures: list[tuple[str, int]] = []
         effective_release = args.release or os.environ.get("XIAOTAI_BUILD_PROFILE") == "release"
+        selected = selected_boards(boards, args, effective_release)
+        failures: list[tuple[str, int]] = []
         for index, board in enumerate(selected):
             linux = board.data["platform"] == "linux"
             if linux and effective_release and args.all:
@@ -396,8 +402,6 @@ def main() -> int:
                     )
                     tirtc_warned = bool(warned_features)
             elif board.data.get("platform") == "openkit":
-                if effective_release:
-                    raise ManifestError("OpenKit boards are in bring-up, release builds are disabled")
                 tirtc_sdk = cli_tirtc
             elif cli_tirtc is not None and str(cli_tirtc) != "":
                 raise ManifestError(f"--tirtc-dir requires a schema 2 ESP-IDF board (got {board.id})")

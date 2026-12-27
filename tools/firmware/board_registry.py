@@ -455,6 +455,30 @@ def _validate_legacy_storage(storage: Any) -> None:
                 raise ManifestError(f"legacy_storage.{part}.{field} is invalid", f"{base}/{part}/{field}")
 
 
+def _validate_modem_platform(data: dict[str, Any]) -> None:
+    """Only a registered modem port supplies cellular service."""
+    platform = data["platform"]
+    if (platform == "openkit") != (data["project_dir"] == OPENKIT_APP):
+        raise ManifestError(f"{OPENKIT_APP} requires an OpenKit board and vice versa")
+    if platform == "openkit":
+        from . import openkit
+        openkit.validate_board(data)
+    elif "cellular" in data["capabilities"]:
+        raise ManifestError("cellular requires a registered modem platform")
+
+
+def _validate_project_entry(root: Path, data: dict[str, Any]) -> None:
+    platform = data["platform"]
+    project_dir = root / data["project_dir"]
+    if not project_dir.is_dir():
+        raise ManifestError(f"project_dir does not exist: {data['project_dir']}")
+    entry = "openkit.mk" if platform == "openkit" else "CMakeLists.txt"
+    if not (project_dir / entry).is_file():
+        raise ManifestError(f"project_dir is missing {entry}")
+    if platform == "beken" and not (project_dir / "tools" / "build.sh").is_file():
+        raise ManifestError("Beken project is missing tools/build.sh")
+
+
 def validate_manifest(
     root: Path,
     path: Path,
@@ -541,13 +565,7 @@ def validate_manifest(
         raise ManifestError(f"unsupported platform: {platform}")
     if target not in PLATFORM_TARGETS[platform]:
         raise ManifestError(f"target {target} does not belong to platform {platform}")
-    if (platform == "openkit") != (data["project_dir"] == OPENKIT_APP):
-        raise ManifestError(f"{OPENKIT_APP} requires an OpenKit board and vice versa")
-    if platform == "openkit":
-        from . import openkit
-        openkit.validate_board(data)
-    elif "cellular" in capabilities:
-        raise ManifestError("cellular requires a registered modem platform")
+    _validate_modem_platform(data)
     if managed != (data["project_dir"] == BEKEN_APP):
         raise ManifestError(f"{BEKEN_APP} requires a schema 2 Beken board and vice versa")
     if target == "esp32c6" and (version != 2 or "wiring" not in data):
@@ -635,14 +653,7 @@ def validate_manifest(
         _validate_legacy_storage(migration["legacy_storage"])
 
     if check_project:
-        project_dir = root / data["project_dir"]
-        if not project_dir.is_dir():
-            raise ManifestError(f"project_dir does not exist: {data['project_dir']}")
-        entry = "openkit.mk" if platform == "openkit" else "CMakeLists.txt"
-        if not (project_dir / entry).is_file():
-            raise ManifestError(f"project_dir is missing {entry}")
-        if platform == "beken" and not (project_dir / "tools" / "build.sh").is_file():
-            raise ManifestError("Beken project is missing tools/build.sh")
+        _validate_project_entry(root, data)
     if data["project_dir"] == GENERIC_APP:
         if "wiring" not in data:
             raise ManifestError("generic app requires wiring")

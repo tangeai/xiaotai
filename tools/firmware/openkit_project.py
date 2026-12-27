@@ -89,7 +89,7 @@ def assemble(root: Path, overlay: Path, board: Board, port: Port, product: Path)
         target = project / ("media" if port.touch else "src/media") / name
         install(root, "port/openkit/media/" + name, target)
     if port.touch:
-        for name in ("ui_face.c", "ui_face.h", "ui_pages.c", "ui_internal.h", "view_state.h"):
+        for name in ("ui_face.c", "ui_face.h", "ui_pages.c", "settings_pages.c", "ui_internal.h", "view_state.h"):
             install(root, "app/terminal/touch/" + name, project / "ui" / name)
         # Existing view publishers consume the same snapshot and action contract.
         (project / "ui/tirtc_ui.h").write_bytes(b'#include "view_state.h"\n')
