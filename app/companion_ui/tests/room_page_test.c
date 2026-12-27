@@ -2,12 +2,14 @@
 #include "panel_private.h"
 #include "ui_expression.h"
 #include <assert.h>
+#include <errno.h>
 
 static xiaotai_ui_snapshot_t snap;
 static unsigned posts;
+static xiaotai_err_t snapshot_result;
 static xiaotai_ui_request_t last;
 
-xiaotai_err_t xiaotai_ui_snapshot(xiaotai_ui_snapshot_t *out) { *out = snap; return XIAOTAI_OK; }
+xiaotai_err_t xiaotai_ui_snapshot(xiaotai_ui_snapshot_t *out) { *out = snap; return snapshot_result; }
 xiaotai_err_t xiaotai_ui_post(const xiaotai_ui_request_t *req)
 {
     ++posts;
@@ -30,6 +32,14 @@ xiaotai_err_t xiaotai_ui_ringing_call(uint64_t revision, uint16_t index, xiaotai
 
 int main(void)
 {
+    snapshot_result = XIAOTAI_ERR_BUSY;
+    assert(panel_room_page(true) == -EAGAIN && !posts);
+    assert(panel_room_page(false) == -EAGAIN && !posts);
+    snapshot_result = XIAOTAI_OK;
+    snap.room.state = XIAOTAI_UI_SESSION_IDLE;
+    snap.ptt = 1;
+    assert(panel_room_page(false) == 0 && !posts);
+    snap.ptt = 0;
     assert(panel_room_page(true) == 0 && !posts);
     snap.online = 1;
     assert(panel_room_page(true) == 0 && posts == 1 && last.action == XIAOTAI_UI_ROOM_SYNC);

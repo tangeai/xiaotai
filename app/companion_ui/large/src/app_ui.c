@@ -82,7 +82,7 @@ typedef struct {
     bool room_context_bound;
     int room_member_page;
     lv_obj_t *room_member_name[3], *room_member_state[3], *room_member_row[3];
-    lv_obj_t *room_count, *room_page_label, *room_previous, *room_next, *room_refresh;
+    lv_obj_t *room_count, *room_page_label, *room_previous, *room_next, *room_refresh, *room_connect;
     lv_obj_t *room_leave, *room_change;
     lv_obj_t *room_leave_sheet, *room_form_submit;
     int swipe_target, header_wifi_key;
@@ -1472,6 +1472,22 @@ static void room_leave_cb(lv_event_t *e)
     button(u.room_leave_sheet,"确认退出",324,186,276,62,DANGER,room_leave_confirm_cb,1);
     lv_obj_move_foreground(u.room_leave_sheet);
 }
+static bool room_can_connect(const xiaotai_ui_snapshot_t *s)
+{
+    return s->online && s->room.state==XIAOTAI_UI_SESSION_IDLE &&
+        (s->actions & (UINT64_C(1)<<XIAOTAI_UI_ROOM_JOIN_ASSIGNED)) &&
+        s->room.generation==u.room_action_generation && s->room_code[0] &&
+        !strcmp(s->room_code,u.room_action_code);
+}
+static void room_connect_cb(lv_event_t *e)
+{
+    (void)e;
+    if(u.room_leave_sheet || !room_context_current() || !room_can_connect(&u.app.live))return;
+    xiaotai_ui_snapshot_t fresh;
+    if(report(panel_peek(&fresh)))return;
+    if(!room_can_connect(&fresh)){notify("房间状态已更新，请返回后重试");return;}
+    submit(XIAOTAI_UI_ROOM_JOIN_ASSIGNED,0,0,0);
+}
 static void room_refresh_cb(lv_event_t *e)
 {(void)e;submit(XIAOTAI_UI_ROOM_SYNC,0,0,0);}
 static void room_member_page_cb(lv_event_t *e)
@@ -1549,7 +1565,7 @@ static const char *room_state_text(void)
     case APP_UI_ROOM_PAUSED:return "收听已暂停";
     case APP_UI_ROOM_RECOVERING:return "连接中断，正在恢复";
     case APP_UI_ROOM_ERROR:return "房间暂不可用";
-    case APP_UI_ROOM_ASSIGNED:return "已加入，等待连接";
+    case APP_UI_ROOM_ASSIGNED:return "点击下方按钮连接房间";
     default:return r->assigned?"等待房间连接":"尚未加入房间";
     }
 }
@@ -1576,6 +1592,10 @@ static void refresh_room(void)
     enabled(u.room_change,r->known && r->foreground && !r->pending && room_context_current());
     enabled(u.room_refresh,!r->pending && (r->assigned || (r->known && r->foreground && room_context_current())));
     if(u.ptt_button){
+        bool connect=r->assigned && u.app.live.room.state==XIAOTAI_UI_SESSION_IDLE;
+        visible(u.room_connect,connect);
+        enabled(u.room_connect,connect && room_context_current() && room_can_connect(&u.app.live));
+        visible(u.ptt_button,!connect);
         enabled(u.ptt_button,room_can_talk());
         text_if_changed(lv_obj_get_child(u.ptt_button,0),u.ptt?"松开结束讲话":"按住讲话");
     }
@@ -1637,6 +1657,7 @@ static void render_room(void)
         u.room_page_label=label(u.screen,"",186,510,348,36,&ui_font_24,MUTED);centered(u.room_page_label);
         u.room_leave=button(u.screen,"退出房间",24,566,324,56,BUTTON,room_leave_cb,0);
         u.room_change=button(u.screen,"更换房间",372,566,324,56,BUTTON,room_form_cb,2);
+        u.room_connect=button(u.screen,"连接房间",24,638,672,64,ACCEPT,room_connect_cb,0);
         u.ptt_button=button(u.screen,"按住讲话",24,638,672,64,ACCEPT,NULL,0);
         lv_obj_add_event_cb(u.ptt_button,ptt_cb,LV_EVENT_ALL,NULL);
     }
@@ -2392,7 +2413,7 @@ static void render(Page page)
     memset(u.room_member_name,0,sizeof(u.room_member_name));
     memset(u.room_member_state,0,sizeof(u.room_member_state));
     memset(u.room_member_row,0,sizeof(u.room_member_row));
-    u.room_count=u.room_page_label=u.room_previous=u.room_next=u.room_refresh=NULL;
+    u.room_count=u.room_page_label=u.room_previous=u.room_next=u.room_refresh=u.room_connect=NULL;
     u.room_leave=u.room_change=u.room_leave_sheet=u.room_form_submit=NULL;
     memset(u.wakeword_levels,0,sizeof(u.wakeword_levels));u.wakeword_note=NULL;
     u.call_accept=u.call_reject=u.call_hangup=u.call_camera=u.call_microphone=NULL;

@@ -35,24 +35,35 @@ endif()
 
 option(XIAOTAI_HOST_COMPANION_LARGE "Replay the large panel with the pinned LVGL 9.5 source and fonts" OFF)
 if(XIAOTAI_HOST_COMPANION_LARGE)
-    if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux" OR CMAKE_CROSSCOMPILING OR NOT TARGET lvgl)
-        message(FATAL_ERROR "Large-panel replay requires Linux and XIAOTAI_HOST_LVGL9")
+    if(NOT UNIX OR CMAKE_CROSSCOMPILING OR NOT TARGET lvgl)
+        message(FATAL_ERROR "Large-panel replay requires a Unix host and XIAOTAI_HOST_LVGL9")
     endif()
     find_package(Python3 COMPONENTS Interpreter REQUIRED)
     get_target_property(LVGL lvgl SOURCE_DIR)
     set(XT_ROOT "${XIAOTAI_ROOT}")
     set(UI "${XT_ROOT}/app/companion_ui/large")
     include("${UI}/renderer.cmake")
-    xiaotai_host_test(companion_large_panel
-        SOURCES "${XT_ROOT}/tests/host/terminal/panel_replay.c"
-                ../src/render_context.c ../src/companion_actions.c
-                ../large/src/app_ui.c ../large/src/ui_caption.c
-                ../large/src/ui_expression.c ../large/src/ui_platform.c
-        INCLUDE ../src ../large/src "${font_dir}" INCLUDE_ONLY xiaotai_framework
-        LINK xt_fonts xiaotai_port m TIMEOUT 180)
-    add_dependencies(companion_large_panel xt_fonts)
-    target_link_options(companion_large_panel PRIVATE LINKER:--wrap=time
-        LINKER:--wrap=localtime_r LINKER:--wrap=ui_platform_millis)
+    set(panel_sources ../src/render_context.c ../src/companion_actions.c
+        ../large/src/app_ui.c ../large/src/ui_caption.c
+        ../large/src/ui_expression.c ../large/src/ui_platform.c)
+    xiaotai_host_test(companion_large_room
+        SOURCES large_room_test.c ../large/src/panel_state.c ${panel_sources}
+        INCLUDE ../src ../large/src "${font_dir}"
+        LINK xt_fonts xiaotai_framework xiaotai_port m)
+    add_dependencies(companion_large_room xt_fonts)
+    if(APPLE)
+        # The Linux provisioning backend is stubbed in this touch replay.
+        target_compile_definitions(companion_large_room PRIVATE EKEYREJECTED=EACCES ESHUTDOWN=ECANCELED)
+    endif()
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        xiaotai_host_test(companion_large_panel
+            SOURCES "${XT_ROOT}/tests/host/terminal/panel_replay.c" ${panel_sources}
+            INCLUDE ../src ../large/src "${font_dir}" INCLUDE_ONLY xiaotai_framework
+            LINK xt_fonts xiaotai_port m TIMEOUT 180)
+        add_dependencies(companion_large_panel xt_fonts)
+        target_link_options(companion_large_panel PRIVATE LINKER:--wrap=time
+            LINKER:--wrap=localtime_r LINKER:--wrap=ui_platform_millis)
+    endif()
 endif()
 
 set(companion_e2e_links

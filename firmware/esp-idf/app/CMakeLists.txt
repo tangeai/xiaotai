@@ -49,8 +49,6 @@ if(XIAOTAI_PRODUCT_TIER STREQUAL "T1" AND NOT "TOUCH" IN_LIST XIAOTAI_PRODUCT_NE
 endif()
 set(COMPONENTS main)
 if(XIAOTAI_UI_STACK STREQUAL "lvgl")
-    # The component prefixes its unquoted dependency list with xiaotai_theme_.
-    set(ENV{XIAOTAI_COMPANION_THEME} "lcd320;xiaotai_theme_lcd480")
     list(APPEND COMPONENTS xiaotai_companion_ui)
     list(APPEND XIAOTAI_COMPONENTS xiaotai_ui_core xiaotai_theme_lcd_kit
          xiaotai_theme_lcd320 xiaotai_theme_lcd480 xiaotai_companion_ui)
