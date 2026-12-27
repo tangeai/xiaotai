@@ -34,8 +34,8 @@ typedef struct {
     xiaotai_ui_surface_pixel_format_t pixel_format;
     xiaotai_mutex_t lock;
     uint8_t *rgb888; /* packed width * height * 3 */
-    atomic_bool check_settings;
-    atomic_uint settings_seen;
+    atomic_bool check_settings, watch_ring;
+    atomic_uint settings_seen, ringing_frames;
     atomic_uint presents;
     atomic_uint out_of_bounds;
     atomic_uint total_pixels;
@@ -95,6 +95,15 @@ static unsigned check_settings_buttons(lv_obj_t *obj)
     return seen;
 }
 
+/* Model a panel whose render + transfer takes longer than a pulse period.
+ * Count actual dirty frames, not strips or idle refresh requests. */
+static void slow_frame(lv_event_t *event)
+{
+    capture_surface_t *surf = lv_event_get_user_data(event);
+    atomic_fetch_add(&surf->ringing_frames, 1);
+    xiaotai_delay_ms(80);
+}
+
 static int surf_present(void *ctx, const xiaotai_ui_surface_rect_t *rect,
                         const xiaotai_ui_surface_buffer_t *src)
 {
@@ -106,6 +115,8 @@ static int surf_present(void *ctx, const xiaotai_ui_surface_rect_t *rect,
         return XIAOTAI_UI_SURFACE_ERR_INVALID_ARG;
     }
 
+    if (atomic_exchange(&s->watch_ring, false))
+        lv_display_add_event_cb(lv_display_get_default(), slow_frame, LV_EVENT_RENDER_START, s);
     if (atomic_load(&s->check_settings))
         atomic_store(&s->settings_seen, check_settings_buttons(lv_screen_active()));
 
@@ -403,6 +414,44 @@ static void verify_resolution(uint16_t width, uint16_t height,
     assert(info.frames >= 8U && info.present_errors == 0U);
     assert(atomic_load(&surf.out_of_bounds) == 0U);
 
+    if (width == 320 && height == 240) {
+        const xiaotai_view_action_t incoming[] = {
+            {.label = "接听", .icon = XIAOTAI_ICON_ACCEPT, .role = XIAOTAI_ROLE_PRIMARY,
+             .style = XIAOTAI_STYLE_POSITIVE, .intent = "call.answer"},
+            {.label = "拒接", .icon = XIAOTAI_ICON_HANGUP, .role = XIAOTAI_ROLE_BACK,
+             .style = XIAOTAI_STYLE_DESTRUCTIVE, .intent = "call.reject"},
+        };
+        const xiaotai_view_t ring = {
+            .kind = XIAOTAI_VIEW_CALL, .layer = XIAOTAI_LAYER_OVERLAY, .id = "call.incoming",
+            .title = "语音通话", .subtitle = "妈妈", .status = "语音来电", .emotion = "ringing",
+            .actions = incoming, .action_count = 2,
+        };
+        xiaotai_view_t talk = views[1];
+        talk.id = "ai.talk";
+        atomic_store(&surf.watch_ring, true);
+        show_and_settle(&surf, &talk, true);
+        show_and_settle(&surf, &ring, true);
+        assert(xiaotai_ui_inspect(0, &info) == XIAOTAI_OK);
+        assert(!strcmp(info.page, talk.id) && !strcmp(info.overlay, ring.id));
+        const uint32_t shown = info.shown;
+        const unsigned start = atomic_load(&surf.ringing_frames);
+        assert(start > 0);
+        xiaotai_delay_ms(560);
+        const unsigned frames = atomic_load(&surf.ringing_frames) - start;
+        printf("ringing: dirty frames in 560 ms = %u\n", frames);
+        assert(xiaotai_ui_inspect(0, &info) == XIAOTAI_OK);
+        assert(info.shown == shown && !strcmp(info.overlay, ring.id));
+        assert(frames <= 2); /* settle and at most one elapsed-time update */
+        xiaotai_ui_control_t controls[16];
+        size_t count = 0;
+        assert(xiaotai_ui_controls(0, controls, 16, &count, 5000U) == XIAOTAI_OK);
+        bool answer = false, reject = false;
+        for (size_t i = 0; i < count && i < 16; ++i) {
+            answer |= !strcmp(controls[i].intent, "call.answer");
+            reject |= !strcmp(controls[i].intent, "call.reject");
+        }
+        assert(answer && reject);
+    }
     xiaotai_ui_reset();
     xiaotai_framework_reset();
     /* After teardown, preview must cleanly report unavailable without UAF. */
