@@ -23,9 +23,16 @@ extern "C" {
 #define XIAOTAI_CLOUD_AI_ROOM_CODE_MAX 7U    /* 6 ASCII digits and the terminator */
 #define XIAOTAI_CLOUD_AI_ROOM_PASS_MAX 5U    /* 4 ASCII digits and the terminator */
 
+/* Mono in both directions. Select per handshake, independently of the
+ * library build. The zero value preserves the default audio mode. */
+typedef enum xiaotai_cloud_ai_audio {
+    XIAOTAI_CLOUD_AI_G711A_8KHZ = 0,
+    XIAOTAI_CLOUD_AI_OPUS_16KHZ
+} xiaotai_cloud_ai_audio_t;
+
 typedef enum {
     XIAOTAI_CLOUD_AI_INVALID = 0,   /* not one JSON object, or too many values */
-    XIAOTAI_CLOUD_AI_ACCEPTED,      /* the reply to request_id with a session and G.711 both ways */
+    XIAOTAI_CLOUD_AI_ACCEPTED,      /* the reply to request_id with a session and matching audio both ways */
     XIAOTAI_CLOUD_AI_REFUSED,       /* the reply to request_id with an error */
     XIAOTAI_CLOUD_AI_UNSUPPORTED,   /* the reply to request_id without a session or with other audio */
     XIAOTAI_CLOUD_AI_OTHER_REPLY,   /* a reply to something else */
@@ -63,16 +70,16 @@ typedef enum {
     XIAOTAI_CLOUD_AI_ID_INT,
 } xiaotai_cloud_ai_id_kind;
 
-typedef struct xiaotai_cloud_ai_message {
-    xiaotai_cloud_ai_kind kind;
-    /* CAPTION */
+typedef struct xiaotai_cloud_ai_caption {
     bool from_ai;       /* caption_type 1 */
     bool final;         /* is_final */
     bool pieces;        /* mode 1: a piece of a sentence to append */
     char text[XIAOTAI_CLOUD_AI_TEXT_MAX];      /* UTF-8 */
     bool truncated;     /* the text did not fit: text is "" */
     char emotion[XIAOTAI_CLOUD_AI_EMOTION_MAX]; /* "" when none */
-    /* METHOD (tool call) */
+} xiaotai_cloud_ai_caption;
+
+typedef struct xiaotai_cloud_ai_method {
     xiaotai_cloud_ai_tool_kind tool_kind;
     bool reply_required; /* true for requests carrying a valid id */
     xiaotai_cloud_ai_id_kind id_kind;
@@ -84,7 +91,26 @@ typedef struct xiaotai_cloud_ai_message {
     char target_id[XIAOTAI_CLOUD_AI_NAME_MAX];
     char room_code[XIAOTAI_CLOUD_AI_ROOM_CODE_MAX];
     char room_password[XIAOTAI_CLOUD_AI_ROOM_PASS_MAX];
+} xiaotai_cloud_ai_method;
+
+typedef union xiaotai_cloud_ai_payload {
+    xiaotai_cloud_ai_caption caption;
+    xiaotai_cloud_ai_method method;
+} xiaotai_cloud_ai_payload;
+
+/* Only CAPTION and METHOD have a payload. Read the matching member only. */
+typedef struct xiaotai_cloud_ai_message {
+    xiaotai_cloud_ai_kind kind;
+    xiaotai_cloud_ai_payload u;
 } xiaotai_cloud_ai_message;
+
+/* Opaque caller storage for decoding and interrupt construction. Keep this
+ * and both outputs in owner storage off the 3072-byte handler stack. No
+ * initialization required. Reuse only after return, never across concurrent
+ * reads. The codec retains no pointer and uses no shared mutable scratch. */
+typedef struct xiaotai_cloud_ai_scratch {
+    uint64_t reserved[288];
+} xiaotai_cloud_ai_scratch_t;
 
 /* Only the first size bytes are sent using word. */
 typedef struct xiaotai_cloud_ai_packet {
@@ -96,23 +122,29 @@ typedef struct xiaotai_cloud_ai_packet {
 /* [any] Recognizes both directions, including shifted and reply forms. */
 bool xiaotai_cloud_ai_is_command(uint32_t word);
 
-/* [any] Read exactly size bytes. request_id is the pending handshake id
- * or NULL/empty after acceptance. Clear non-NULL outputs on entry. Missing
- * input, malformed data or missing message output yields INVALID and no
- * packet. Optional interrupt receives a ready-to-send packet only when an
- * accepted session supplies a usable id that fits. Otherwise size stays zero. */
-void xiaotai_cloud_ai_read(const char *text, size_t size, const char *request_id,
-                           xiaotai_cloud_ai_message *out, xiaotai_cloud_ai_packet *interrupt);
+/* [any] Read size bytes. Pass the same audio mode used at start and the
+ * pending request_id (NULL or empty after acceptance). A matching reply
+ * with missing session or mismatched audio yields OK with kind UNSUPPORTED.
+ * Optional interrupt receives a complete packet only on ACCEPTED with a
+ * usable session id that fits. Otherwise its size is zero.
+ * INVALID_ARG for NULL text, scratch or out, or an unknown audio mode.
+ * INVALID_RESPONSE for malformed data, INVALID_SIZE for decoder limits.
+ * Clear supplied outputs on error (INVALID message and empty packet). */
+xiaotai_err_t xiaotai_cloud_ai_read(const char *text, size_t size, const char *request_id,
+                                    xiaotai_cloud_ai_audio_t audio, xiaotai_cloud_ai_scratch_t *scratch,
+                                    xiaotai_cloud_ai_message *out, xiaotai_cloud_ai_packet *interrupt);
 
 /* [any] Encoders return OK with a complete packet. INVALID_ARG for missing
- * required values, invalid reply id or channel. INVALID_SIZE for overflow.
- * On error clear the supplied packet. Start requires all three strings. */
-xiaotai_err_t xiaotai_cloud_ai_start(const char *request_id, const char *device_id, const char *role,
-                                     xiaotai_cloud_ai_packet *out);
+ * required values, invalid audio mode, reply id or channel. INVALID_SIZE
+ * for overflow. On error clear the supplied packet.
+ * Start requires nonempty request_id and device_id. NULL and empty role_id
+ * both select the default role and encode as the empty string. */
+xiaotai_err_t xiaotai_cloud_ai_start(const char *request_id, const char *device_id, const char *role_id,
+                                     xiaotai_cloud_ai_audio_t audio, xiaotai_cloud_ai_packet *out);
 xiaotai_err_t xiaotai_cloud_ai_submit(xiaotai_cloud_ai_packet *out);
 xiaotai_err_t xiaotai_cloud_ai_end(xiaotai_cloud_ai_packet *out);
 
-/* [any] Reply only to a request with reply_required. status and message are
+/* [any] Reply only to METHOD with u.method.reply_required. status and message are
  * required. On success AUTO omits the channel, target_id and matched_name
  * are optional. On failure use error_code and ignore contact details. */
 xiaotai_err_t xiaotai_cloud_ai_tool_reply(const xiaotai_cloud_ai_message *request, bool ok,

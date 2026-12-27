@@ -21,9 +21,11 @@ typedef xiaotai_err_t (*decode_fn)(const char *, size_t, xiaotai_cloud_service_c
 typedef xiaotai_err_t (*import_fn)(xiaotai_contacts_t *, const struct xiaotai_cloud_contacts *);
 typedef xiaotai_err_t (*parse_fn)(const char *, size_t, struct xiaotai_cloud_protocol_frame *);
 typedef xiaotai_err_t (*write_fn)(const struct xiaotai_cloud_protocol_frame *, char *, size_t, size_t *);
-typedef void (*read_fn)(const char *, size_t, const char *, struct xiaotai_cloud_ai_message *,
-                        struct xiaotai_cloud_ai_packet *);
-typedef xiaotai_err_t (*start_fn)(const char *, const char *, const char *, xiaotai_cloud_ai_packet *);
+typedef xiaotai_err_t (*read_fn)(const char *, size_t, const char *, enum xiaotai_cloud_ai_audio,
+                                 struct xiaotai_cloud_ai_scratch *, struct xiaotai_cloud_ai_message *,
+                                 struct xiaotai_cloud_ai_packet *);
+typedef xiaotai_err_t (*start_fn)(const char *, const char *, const char *, xiaotai_cloud_ai_audio_t,
+                                  xiaotai_cloud_ai_packet *);
 typedef xiaotai_err_t (*control_fn)(xiaotai_cloud_ai_packet *);
 typedef xiaotai_err_t (*reply_fn)(const xiaotai_cloud_ai_message *, bool, int32_t, const char *, const char *,
                                   xiaotai_cloud_ai_channel, const char *, const char *, xiaotai_cloud_ai_packet *);
@@ -43,7 +45,20 @@ CHECK(offsetof(xiaotai_cloud_ai_message, kind) == 0);
 CHECK(offsetof(xiaotai_cloud_protocol_frame, kind) == 0);
 CHECK(offsetof(xiaotai_cloud_contacts, items) == 0);
 CHECK(sizeof(((xiaotai_cloud_ai_packet *)0)->payload) == 768);
-CHECK(sizeof(((xiaotai_cloud_ai_message *)0)->text) == 1024);
+CHECK(XIAOTAI_CLOUD_AI_G711A_8KHZ == 0 && XIAOTAI_CLOUD_AI_OPUS_16KHZ != 0);
+/* Unevaluated calls keep the contract test independent of the future codec. */
+CHECK(sizeof(xiaotai_cloud_ai_start("1", "dev", "", XIAOTAI_CLOUD_AI_G711A_8KHZ,
+                                    (xiaotai_cloud_ai_packet *)0)) == sizeof(xiaotai_err_t));
+CHECK(sizeof(xiaotai_cloud_ai_start("1", "dev", NULL, XIAOTAI_CLOUD_AI_OPUS_16KHZ,
+                                    (xiaotai_cloud_ai_packet *)0)) == sizeof(xiaotai_err_t));
+CHECK(sizeof(((xiaotai_cloud_ai_message *)0)->u.caption.text) == 1024);
+CHECK(offsetof(union xiaotai_cloud_ai_payload, caption) == offsetof(union xiaotai_cloud_ai_payload, method));
+CHECK(sizeof(xiaotai_cloud_ai_message) <= 1072);
+/* Owner-resident scratch, never a local on the 3072-byte handler stack. */
+CHECK(sizeof(xiaotai_cloud_ai_scratch_t) == 2304);
+CHECK(sizeof(xiaotai_cloud_ai_scratch_t) +
+      sizeof(((xiaotai_cloud_ai_packet *)0)->payload) <= 3072);
+CHECK(sizeof(((xiaotai_cloud_ai_message *)0)->u.method) == sizeof(xiaotai_cloud_ai_method));
 CHECK(sizeof(((xiaotai_cloud_protocol_frame *)0)->u.caption.text) == 256);
 CHECK(sizeof(((xiaotai_cloud_service_contact *)0)->id) == sizeof(((xiaotai_contact_t *)0)->id));
 
@@ -51,6 +66,8 @@ int main(void)
 {
 #ifdef __cplusplus
     constexpr xiaotai_cloud_ai_message msg{};
+    constexpr xiaotai_cloud_ai_method method{};
+    static_assert(!method.reply_required && method.id_kind == XIAOTAI_CLOUD_AI_ID_NONE);
     constexpr xiaotai_cloud_ai_packet packet{};
     constexpr xiaotai_cloud_protocol_frame frame{};
     constexpr xiaotai_cloud_contacts list{};
@@ -58,10 +75,11 @@ int main(void)
                   frame.kind == XIAOTAI_CLOUD_PROTOCOL_NONE && !list.items);
 #else
     static const xiaotai_cloud_ai_message msg;
+    static const xiaotai_cloud_ai_method method;
     static const xiaotai_cloud_ai_packet packet;
     static const xiaotai_cloud_protocol_frame frame;
     static const xiaotai_cloud_contacts list;
 #endif
-    return msg.kind != XIAOTAI_CLOUD_AI_INVALID || msg.reply_required || packet.size || packet.word ||
+    return msg.kind != XIAOTAI_CLOUD_AI_INVALID || method.reply_required || packet.size || packet.word ||
            frame.kind != XIAOTAI_CLOUD_PROTOCOL_NONE || list.items || list.count || list.skipped || list.dropped;
 }
