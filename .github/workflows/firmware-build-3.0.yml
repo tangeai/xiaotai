@@ -1,0 +1,159 @@
+name: ESP-IDF firmware 3.0
+
+on:
+  pull_request:
+    branches: ['3.0']
+    paths:
+      - 'app/**'
+      - 'core/**'
+      - 'common/**'
+      - 'hal/**'
+      - 'net/**'
+      - 'VERSION'
+      - 'port/CMakeLists.txt'
+      - 'port/Kconfig'
+      - 'port/esp-idf/**'
+      - 'port/common/**'
+      - 'port/include/**'
+      - 'firmware/esp-idf/**'
+      - 'boards/**'
+      - 'products/**'
+      - 'tools/build*.py'
+      - 'tools/generate_3_0_config.py'
+      - 'tools/firmware/**'
+      - '.github/workflows/firmware-build-3.0.yml'
+      - '!net/linux/**'
+      - '!**/tests/**'
+      - '!**/*.md'
+      - '!**/docs/**'
+      - '!boards/byle/**'
+      - '!boards/luckfox/**'
+      - '!boards/*/bk7258/**'
+  schedule:
+    - cron: '0 19 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  firmware:
+    name: Firmware (${{ matrix.board }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    container: espressif/idf:v6.1.1
+    strategy:
+      fail-fast: false
+      matrix:
+        board:
+          - m5stack-cores3-lite
+          - waveshare-esp32p4-touch-lcd-43c-v10
+          - xmini-c3-v3
+          - waveshare-esp32-c6-touch-amoled-1-8-v2
+    env:
+      BOARD: ${{ matrix.board }}
+      IDF_CCACHE_ENABLE: '1'
+      CCACHE_DIR: /tmp/ccache
+      CCACHE_MAXSIZE: 300M
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/cache@v6
+        with:
+          path: /tmp/ccache
+          key: idf-6.1.1-${{ matrix.board }}-${{ github.sha }}
+          restore-keys: |
+            idf-6.1.1-${{ matrix.board }}-
+
+      - name: Build development firmware without TiRTC and measure size
+        shell: bash
+        run: |
+          source "$IDF_PATH/export.sh"
+          python3 tools/build.py --board "$BOARD" --tirtc-dir '' --out /tmp/firmware
+          ccache --show-stats
+          mkdir report
+          cd /tmp/firmware/build
+          cp xiaotai_app.bin "$GITHUB_WORKSPACE/report/"
+          python3 -m esp_idf_size --format json2 xiaotai_app.map > size.json
+          python3 - <<'PY'
+          import csv
+          import json
+          import os
+          import re
+          from pathlib import Path
+
+          report = Path(os.environ["GITHUB_WORKSPACE"]) / "report"
+          size = json.loads(Path("size.json").read_text())
+          flash = json.loads(Path("flasher_args.json").read_text())
+
+          def byte_count(value):
+              match = re.fullmatch(r"(0x[0-9a-f]+|[0-9]+)\s*([km]?)b?", str(value).strip().lower())
+              if not match:
+                  return None
+              number, unit = match.groups()
+              return int(number, 16 if number.startswith("0x") else 10) * {"": 1, "k": 1024, "m": 1024**2}[unit]
+
+          def app_partition(offset):
+              # P4 reserves factory for the updater. Match the actual app flash address.
+              slots = {}
+              for path in sorted(Path("../project").glob("partitions*.csv")):
+                  with path.open(newline="") as table:
+                      for row in csv.reader(table):
+                          if len(row) < 5 or row[0].lstrip().startswith("#"):
+                              continue
+                          kind, slot, start, length = (field.strip().lower() for field in row[1:5])
+                          if kind != "app" or slot not in ("ota_0", "factory") or not byte_count(length):
+                              continue
+                          if offset is not None and start:
+                              if byte_count(start) == offset:
+                                  return slot, byte_count(length)
+                              continue
+                          slots[slot] = byte_count(length)
+              for slot in ("ota_0", "factory"):
+                  if slot in slots:
+                      return slot, slots[slot]
+              return None, None
+
+          chip = byte_count(flash["flash_settings"]["flash_size"])
+          offset = next((byte_count(addr) for addr, file in flash.get("flash_files", {}).items()
+                         if Path(file).name == "xiaotai_app.bin"), None)
+          slot, partition = app_partition(offset)
+          capacity = partition or chip
+          basis = f"App partition ({slot})" if slot else "Chip Flash (fallback)"
+          binary = Path("xiaotai_app.bin").stat().st_size
+          size.update(board=os.environ["BOARD"], bin_bytes=binary, flash_bytes=chip,
+                      app_partition=slot, app_partition_bytes=partition, flash_usage_basis=basis)
+          chip_label = f"{chip:,} bytes" if chip else "unknown"
+          lines = [
+              f"## {size['board']} ({flash['extra_esptool_args']['chip']}) · TiRTC disabled",
+              "",
+              f"Chip Flash capacity: {chip_label}",
+              "",
+              "| Region | Used (bytes) | Capacity (bytes) | Usage |",
+              "| --- | ---: | ---: | ---: |",
+          ]
+          regions = [dict(name=basis, used=binary, total=capacity), *size["layout"]]
+          for region in regions:
+              used, total = region["used"], region["total"]
+              percent = f"{used / total:.2%}" if total else "—"
+              region["usage_percent"] = round(100 * used / total, 2) if total else None
+              limit = f"{total:,}" if total else "—"
+              lines.append(f"| {region['name']} | {used:,} | {limit} | {percent} |")
+          size["flash_usage_percent"] = regions[0]["usage_percent"]
+          (report / "size.json").write_text(json.dumps(size, indent=2) + "\n")
+          (report / "size.md").write_text("\n".join(lines) + "\n")
+          PY
+          cat "$GITHUB_WORKSPACE/report/size.md" >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: firmware-${{ matrix.board }}
+          path: report/
+          if-no-files-found: error
+          retention-days: 14
