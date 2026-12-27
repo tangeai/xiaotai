@@ -385,6 +385,20 @@ void live_sess_ai_start_pump_owner(uint64_t rtc_gen)
     }
 }
 
+static void handle_caption_locked(const xiaotai_ai_wire_message_t *msg)
+{
+#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
+    if ((msg->from_ai && g_live.ai.phase == AI_CUT) || g_live.ai.drain_deadline) return;
+#endif
+    if (!live_view_caption_locked(msg)) return;
+    /* Recognition updates the transcript independently of playback. */
+    if (msg->from_ai) {
+        (void)ai_step(&g_live.ai.phase, AI_CAPTION);
+        live_view_set_ai_phase_locked(XIAOTAI_UI_AI_SPEAKING);
+    }
+    live_publish_locked();
+}
+
 void live_sess_ai_on_rtc_command(const xiaotai_cloud_service_rtc_command_event *ev)
 {
     if (!live_sess_enter_operation()) return;
@@ -457,20 +471,10 @@ void live_sess_ai_on_rtc_command(const xiaotai_cloud_service_rtc_command_event *
                               XIAOTAI_ERR_NOT_SUPPORTED, true);
         break;
     case XIAOTAI_AI_WIRE_CAPTION:
-        if (!handshake_acked || !s_wire_msg.from_ai) break;
+        if (!handshake_acked) break;
         live_lock_acquire();
         if (live_snap_locked()->ai.generation == biz_gen && g_live.fg_rtc_gen == ev->generation) {
-#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
-            if (g_live.ai.phase == AI_CUT || g_live.ai.drain_deadline) {
-                live_lock_release();
-                break;
-            }
-#endif
-            (void)ai_step(&g_live.ai.phase, AI_CAPTION);
-            live_view_caption_locked(&s_wire_msg);
-            live_view_set_ai_phase_locked(XIAOTAI_UI_AI_SPEAKING);
-            live_view_set_ai_speaker_locked(XIAOTAI_UI_SPEAKER_ASSISTANT);
-            live_publish_locked();
+            handle_caption_locked(&s_wire_msg);
         }
         live_lock_release();
         break;
@@ -524,10 +528,13 @@ void live_sess_ai_on_rtc_command(const xiaotai_cloud_service_rtc_command_event *
             else
 #endif
                 (void)ai_step(&g_live.ai.phase, AI_END_ROUND);
-            if (s_wire_msg.kind == XIAOTAI_AI_WIRE_INTERRUPT) live_view_clear_caption_locked();
-            else live_view_finish_caption_locked();
+            if (s_wire_msg.kind == XIAOTAI_AI_WIRE_INTERRUPT) {
+                live_view_clear_caption_locked();
+                live_view_set_ai_speaker_locked(XIAOTAI_UI_SPEAKER_NONE);
+            } else {
+                live_view_finish_caption_locked();
+            }
             live_view_set_ai_phase_locked(XIAOTAI_UI_AI_LISTENING);
-            live_view_set_ai_speaker_locked(XIAOTAI_UI_SPEAKER_NONE);
             live_publish_locked();
         }
         live_lock_release();

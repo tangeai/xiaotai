@@ -2206,6 +2206,46 @@ static void caption_piece(uint64_t rtc, const char *text, const char *emotion, b
     settle();
 }
 
+static void check_caption_speakers(uint64_t rtc)
+{
+    const uint32_t seq = snap_now().ai_caption_seq;
+    feed_ai_cmd(rtc, XIAOTAI_AI_WIRE_COMMAND,
+                "{\"method\":\"caption\",\"params\":{\"caption_type\":0,\"mode\":1,"
+                "\"text\":\"今天\",\"emotion\":\"happy\"}}");
+    feed_ai_cmd(rtc, XIAOTAI_AI_WIRE_COMMAND,
+                "{\"method\":\"caption\",\"params\":{\"caption_type\":0,\"mode\":1,\"text\":\"几度\"}}");
+    settle();
+    xiaotai_ui_snapshot_t s = snap_now();
+    assert(!strcmp(s.ai_text, "今天几度") && s.ai_speaker == XIAOTAI_UI_SPEAKER_USER);
+    assert(s.ai_caption_seq > seq && !s.ai_emotion[0] && s.ai_phase == XIAOTAI_UI_AI_LISTENING);
+
+    /* An empty final from the other speaker must not close or relabel this segment. */
+    caption_piece(rtc, "", "", true);
+    assert(snap_now().ai_speaker == XIAOTAI_UI_SPEAKER_USER);
+    feed_ai_cmd(rtc, XIAOTAI_AI_WIRE_COMMAND,
+                "{\"method\":\"caption\",\"params\":{\"caption_type\":0,\"mode\":1,\"text\":\"？\"}}");
+    settle();
+    assert(!strcmp(snap_now().ai_text, "今天几度？"));
+
+    /* Switch in both directions without waiting for a final fragment. */
+    caption_piece(rtc, "25℃", "happy", false);
+    s = snap_now();
+    assert(!strcmp(s.ai_text, "25℃") && s.ai_speaker == XIAOTAI_UI_SPEAKER_ASSISTANT);
+    assert(s.ai_phase == XIAOTAI_UI_AI_SPEAKING && !strcmp(s.ai_emotion, "happy"));
+    feed_ai_cmd(rtc, XIAOTAI_AI_WIRE_COMMAND,
+                "{\"method\":\"caption\",\"params\":{\"caption_type\":0,\"mode\":1,\"text\":\"明天\"}}");
+    settle();
+    s = snap_now();
+    assert(!strcmp(s.ai_text, "明天") && s.ai_speaker == XIAOTAI_UI_SPEAKER_USER && !s.ai_emotion[0]);
+    feed_ai_cmd(rtc, XIAOTAI_AI_WIRE_COMMAND,
+                "{\"method\":\"caption\",\"params\":{\"caption_type\":0,\"text\":\"明天呢？\",\"is_final\":true}}");
+    feed_ai_cmd(rtc, XIAOTAI_AI_WIRE_COMMAND, "{\"method\":\"round_end\"}");
+    settle();
+    s = snap_now();
+    assert(!strcmp(s.ai_text, "明天呢？") && s.ai_speaker == XIAOTAI_UI_SPEAKER_USER);
+    assert(s.ai_phase == XIAOTAI_UI_AI_LISTENING);
+}
+
 static void check_caption_boundaries(uint64_t rtc)
 {
     char prefix[95];
@@ -2249,6 +2289,7 @@ static void check_caption_boundaries(uint64_t rtc)
     feed_ai_cmd(rtc, XIAOTAI_AI_WIRE_COMMAND, "{\"method\":\"round_end\"}");
     settle();
     s = snap_now();
+    assert(s.ai_speaker == XIAOTAI_UI_SPEAKER_ASSISTANT);
     assert(!strcmp(s.ai_text, "ok") && !strcmp(s.ai_emotion, "loving"));
     feed_ai_cmd(rtc, XIAOTAI_AI_WIRE_COMMAND, "{\"method\":\"interrupt\"}");
     settle();
@@ -2346,6 +2387,8 @@ static void test_reg_ai_connect_reject_ended_fail_and_0x2100(void)
     s = snap_now();
     assert(s.ai.state == XIAOTAI_UI_SESSION_ACTIVE && s.rounds == 1U);
     assert(g_asm.pump_starts >= 1U && g_asm.last_pump_gen == rtc_gen3);
+
+    check_caption_speakers(rtc_gen3);
 
     /* AI_SUBMIT sends 0x2100 {"jsonrpc":"2.0","method":"submit_speech"}. */
     xiaotai_ui_request_t sub = make_req(XIAOTAI_UI_AI_SUBMIT, s.ai.generation);

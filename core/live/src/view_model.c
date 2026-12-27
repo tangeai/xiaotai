@@ -764,12 +764,19 @@ static const char *caption_emotion(const char *word)
     return NULL;
 }
 
-void live_view_caption_locked(const xiaotai_ai_wire_message_t *msg)
+bool live_view_caption_locked(const xiaotai_ai_wire_message_t *msg)
 {
-    const char *tag = caption_emotion(msg->emotion);
+    const uint8_t speaker = msg->from_ai ? XIAOTAI_UI_SPEAKER_ASSISTANT : XIAOTAI_UI_SPEAKER_USER;
+    const char *tag = msg->from_ai ? caption_emotion(msg->emotion) : NULL;
     if (!msg->text[0] && !msg->truncated && !tag) {
-        if (msg->final) live_view_finish_caption_locked();
-        return;
+        if (msg->final && speaker == s_view.snap.ai_speaker) live_view_finish_caption_locked();
+        return false;
+    }
+    /* A new speaker may start before the previous segment's final marker. */
+    if (speaker != s_view.snap.ai_speaker) {
+        live_view_finish_caption_locked();
+        s_view.snap.ai_speaker = speaker;
+        s_view.snap.ai_caption_duration_ms = 0U;
     }
     /* An unfinished replacement shares the sentence's emotion, not its text. */
     if (!s_view.ai_caption_open) s_view.snap.ai_emotion[0] = '\0';
@@ -792,6 +799,7 @@ void live_view_caption_locked(const xiaotai_ai_wire_message_t *msg)
     }
     if (msg->final) live_view_finish_caption_locked();
     if (!ignored) ++s_view.snap.ai_caption_seq;
+    return !ignored;
 }
 
 void live_view_setting_locked(xiaotai_ui_setting_key_t key, uint16_t val)
