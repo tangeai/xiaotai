@@ -431,8 +431,11 @@ int main(int argc, char **argv)
     }
     if (argc == 2) {
         synced = true;
-        if (!strcmp(argv[1], "extension")) cloud_extension_test(NULL);
-        else if (!strcmp(argv[1], "bulk_heap")) bulk_heap_allocations();
+        if (!strcmp(argv[1], "extension")) {
+            mem_audit_reset(true);
+            cloud_extension_test(NULL);
+            atomic_store(&mem_audit_active, false);
+        } else if (!strcmp(argv[1], "bulk_heap")) bulk_heap_allocations();
         else if (!strcmp(argv[1], "wechat_cache")) wechat_cache_follows_contacts();
         else regression(argv[1]);
         return 0;

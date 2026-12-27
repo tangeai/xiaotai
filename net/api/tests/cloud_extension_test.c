@@ -122,10 +122,38 @@ static void stale_ring(xiaotai_mqtt_t *client)
     }
 }
 xiaotai_mqtt_t *online_client;
+static xiaotai_err_t reject_fault;
+static unsigned reject_posts;
+static bool replace_invitation;
 static void http(void *ctx, const xiaotai_http_host_request_t *q, xiaotai_http_host_reply_t *r)
 {
     (void)ctx;
     const char *body = response;
+    if (strstr(q->url, "/v1/wxvoip/reject")) {
+        assert(!strcmp(q->url, "http://rtc.test/v1/wxvoip/reject") && q->method == XIAOTAI_HTTP_POST);
+        bool auth = false;
+        for (size_t h = 0; h < q->header_count; ++h)
+            if (!strcmp(q->headers[h].name, "Authorization"))
+                auth = !strcmp(q->headers[h].value, "Bearer test");
+        char json[1024] = {0};
+        assert(auth && q->body_size < sizeof json);
+        memcpy(json, q->body, q->body_size);
+        assert(strstr(json, "\"wx_room_id\":\"domain-") && !strstr(json, "secret"));
+        assert(strstr(json, "\"hangup_reason\":7") || strstr(json, "\"hangup_reason\":8"));
+        ++reject_posts;
+        if (replace_invitation) {
+            replace_invitation = false;
+            message(online_client, false,
+                    "{\"channel\":\"wx\",\"type\":\"room_cancel\",\"payload\":{\"wx_room_id\":\"domain-old\"}}");
+            message(online_client, false,
+                    "{\"channel\":\"wx\",\"type\":\"call_incoming\",\"payload\":{\"wx_room_id\":\"domain-new\","
+                    "\"peer_id\":\"agent\",\"token\":\"secret\"}}");
+        }
+        if (reject_fault) {
+            r->fail_stage = XIAOTAI_HTTP_STAGE_SEND;
+            r->error = reject_fault;
+        }
+    }
     if ((strstr(q->url, "/group/device/join") || strstr(q->url, "/group/device/create")) &&
         q->body && q->body_size < sizeof http_room_body) {
         memcpy(http_room_body, q->body, q->body_size);
@@ -272,7 +300,12 @@ static CS(call_signal) calls[12];
 static atomic_uint signals, commands, keys, sent, received;
 static bool final_command_seen;
 static _Atomic(const char *) room_update;
-static atomic_uint room_commands;
+static atomic_uint room_commands, signal_count, call_commands;
+static _Atomic(const char *) call_update;
+static CS(rtc_signal) domain_event;
+static bool domain_room;
+static unsigned rpc_id;
+static xiaotai_err_t rpc_fault;
 static atomic_uint_fast64_t last_key_gen;
 static atomic_uint last_key_stream;
 static atomic_bool inject_sub_nonkey, inject_sub_video_on, inject_sub_early_video;
@@ -303,10 +336,20 @@ static void extra_event(const xiaotai_event_t *e, void *ctx)
         assert(signals < 12 && e->size == sizeof calls[0]);
         memcpy(&calls[signals], e->data, e->size);
         signals++;
+    } else if (!strcmp(e->name, XIAOTAI_EVENT_CLOUD_SERVICE_RTC_SIGNAL)) {
+        assert(e->size == sizeof domain_event && published && events[published - 1].state == RTC(CONNECTED));
+        memcpy(&domain_event, e->data, sizeof domain_event);
+        signal_count++;
+        xiaotai_signal_give(&changed);
     } else if (!strcmp(e->name, XIAOTAI_EVENT_CLOUD_SERVICE_RTC_COMMAND)) {
         CS(rtc_command_event) c;
         assert(e->size == sizeof c && published && events[published - 1].state == RTC(CONNECTED));
         memcpy(&c, e->data, sizeof c);
+        if (c.word == 0x2000) {
+            call_commands++;
+            xiaotai_signal_give(&changed);
+            return;
+        }
         if (c.generation == 37U) {
             assert(!final_command_seen && c.word == 31U && c.size == 1 && c.data[0] == 42);
             final_command_seen = true;
@@ -389,6 +432,7 @@ static xiaotai_err_t subscribe(void)
 {
     assert(!xiaotai_event_subscribe(XIAOTAI_EVENT_PRESENCE_FRAME, event, NULL));
     assert(!xiaotai_event_subscribe(XIAOTAI_EVENT_CLOUD_SERVICE_RTC_KEY, extra_event, NULL));
+    assert(!xiaotai_event_subscribe(XIAOTAI_EVENT_CLOUD_SERVICE_RTC_SIGNAL, extra_event, NULL));
     assert(!xiaotai_event_subscribe(XIAOTAI_EVENT_CLOUD_SERVICE_RTC_COMMAND, extra_event, NULL));
     assert(!xiaotai_event_subscribe(XIAOTAI_EVENT_CLOUD_SERVICE_VOIP_SIGNAL, extra_event, NULL));
     assert(!xiaotai_event_subscribe(XIAOTAI_EVENT_CLOUD_SERVICE_ROOM_SIGNAL, extra_event, NULL));
@@ -496,6 +540,9 @@ static unsigned poll_backend(void *self)
      * barrier. Only the next poll may acknowledge it, after disconnects. */
     if (atomic_exchange(&poll_barrier, false))
         xiaotai_signal_give(&dialing);
+    const char *call = atomic_exchange(&call_update, NULL);
+    if (call)
+        up.on_command(up.ctx, cfg.accept_inbound ? 8 : 7, 0x2000, (const uint8_t *)call, strlen(call));
     const char *update = atomic_exchange(&room_update, NULL);
     if (update)
         up.on_command(up.ctx, 7, 0x2200, (const uint8_t *)update, strlen(update));
@@ -723,11 +770,30 @@ static xiaotai_err_t command(void *self, xiaotai_rtc_conn_t c, uint32_t word, co
 {
     (void)self;
     (void)d;
+    if (word == 0x2000) {
+        const char expected[] = "{\"room_id\":\"abc\"}";
+        assert(n == sizeof expected - 1 && !memcmp(data, expected, n));
+        up.on_command(up.ctx, c, word, data, n);
+        return XIAOTAI_OK;
+    }
+    if ((word & 0xffff) == 0x1105) {
+        assert((word >> 16) && n == 1 && *data == 1);
+        up.on_command(up.ctx, c, 0x2000, NULL, 0);
+        return XIAOTAI_OK;
+    }
     if (word == 0x2200) {
         char json[1024] = {0};
         assert(n < sizeof json);
         memcpy(json, data, n);
         const char *reply;
+        if (domain_room && !strstr(json, "leave_room")) {
+            const char *id = strstr(json, "\"id\":");
+            assert(id && sscanf(id, "\"id\":%u", &rpc_id) == 1 && rpc_id && rpc_id < 100);
+            if (strstr(json, "join_room"))
+                assert(strstr(json, "\"mic_state\":\"off\"") && strstr(json, "\"room_id\":\"abc\""));
+            else assert(strstr(json, "set_mic_state") && strstr(json, "\"mic_state\":\"speaking\""));
+            return rpc_fault;
+        }
         if (strstr(json, "join_room")) {
             assert(strstr(json, "\"id\":1") && strstr(json, "\"room_id\":\"abc\""));
             reply = "{\"method\":\"room_snapshot\",\"params\":{\"participants\":[{\"participant_id\":\"a\",\"mic_"
@@ -1408,6 +1474,10 @@ static void signal_cases(Session *s, const CS(session_options) *opt, const CS(lo
         expect(40, RTC(READY));
         assert(!CS(rtc_connect)(s, 40, access.ref)); /* connect_service checks both credentials. */
         expect(40, RTC(CONNECTED));
+        unsigned before_pull = signal_count;
+        assert(!CS(rtc_send)(s, &(CS(rtc_request)){.generation = 40, .action = RTC(PULL_VIDEO)}));
+        wait_count(&signal_count, before_pull + 1);
+        assert(domain_event.kind == RTC(CALL_CONFIRMED) && !domain_event.room_id[0]);
         expected_id = NULL;
     }
     message(one, false,
@@ -1612,6 +1682,184 @@ static unsigned room_push_async(const char *json)
 static void room_push(const char *json)
 {
     wait_count(&room_commands, room_push_async(json));
+}
+
+/* The legacy command follows any typed signal in the same event queue. */
+static void call_push(const char *json)
+{
+    unsigned expected = call_commands + 1;
+    call_update = json;
+    cfg.wake(cfg.wake_ctx);
+    wait_count(&call_commands, expected);
+}
+
+static void domain_room_cases(Session *s)
+{
+    CS(link) l = {.room = {.id = "abc", .assigned = true, .version = 999},
+                  .session_id = "0123456789abcdef0123456789abcdef"};
+    Access a;
+    CS(rtc_request) q = {.generation = 90, .action = RTC(JOIN_ROOM), .request_id = 101};
+    assert(CS(rtc_send)(NULL, &q) == XIAOTAI_ERR_INVALID_ARG);
+    assert(CS(rtc_send)(s, NULL) == XIAOTAI_ERR_INVALID_ARG);
+    const CS(rtc_request) invalid[] = {
+        {.action = RTC(PULL_VIDEO)},
+        {.generation = 90},
+        {.generation = 90, .action = RTC(LEAVE_ROOM) + 1},
+        {.generation = 90, .action = RTC(JOIN_ROOM)},
+        {.generation = 90, .action = RTC(SET_MIC)},
+        {.generation = 90, .action = RTC(LEAVE_ROOM), .request_id = 123},
+        {.generation = 90, .action = RTC(PULL_VIDEO), .room_id = "unexpected"},
+    };
+    for (size_t i = 0; i < sizeof invalid / sizeof *invalid; ++i)
+        assert(CS(rtc_send)(s, &invalid[i]) == XIAOTAI_ERR_INVALID_ARG);
+    assert(CS(rtc_send)(s, &q) == XIAOTAI_ERR_INVALID_STATE);
+    assert(!CS(room_connect)(s, &l, &a));
+    assert(!CS(rtc_start)(s, RTC(DIAL), 90));
+    expect(90, RTC(READY));
+    assert(CS(rtc_send)(s, &q) == XIAOTAI_ERR_INVALID_STATE);
+    assert(!CS(rtc_connect)(s, 90, a.ref));
+    expect(90, RTC(CONNECTED));
+    domain_room = true;
+    assert(CS(rtc_send)(s, &(CS(rtc_request)){.generation = 89, .action = RTC(PULL_VIDEO)}) ==
+           XIAOTAI_ERR_INVALID_STATE);
+    assert(CS(rtc_send)(s, &(CS(rtc_request)){.generation = 90, .action = RTC(LEAVE_ROOM)}) ==
+           XIAOTAI_ERR_INVALID_STATE);
+    q.action = RTC(SET_MIC);
+    assert(CS(rtc_send)(s, &q) == XIAOTAI_ERR_INVALID_STATE);
+    q.action = RTC(JOIN_ROOM);
+    q.speaking = true;
+    assert(CS(rtc_send)(s, &q) == XIAOTAI_ERR_INVALID_ARG);
+    q.speaking = false;
+    assert(!cloud_enter(s, BUSINESS));
+    assert(CS(rtc_send)(s, &q) == XIAOTAI_ERR_BUSY);
+    cloud_leave(s, BUSINESS, 0);
+    xiaotai_mem_host_fail_nth(1);
+    assert(CS(rtc_send)(s, &q) == XIAOTAI_ERR_NO_MEM);
+    unsigned count = signal_count;
+    const xiaotai_err_t faults[] = {XIAOTAI_ERR_BUSY, XIAOTAI_ERR_NOT_SUPPORTED, XIAOTAI_FAIL};
+    for (unsigned i = 0; i < sizeof faults / sizeof *faults; ++i) {
+        rpc_fault = faults[i];
+        assert(CS(rtc_send)(s, &q) == rpc_fault);
+    }
+    rpc_fault = 0;
+    assert(!CS(rtc_send)(s, &q));
+    assert(CS(rtc_send)(s, &q) == XIAOTAI_ERR_INVALID_ARG);
+    room_push("{\"id\":101,\"result\":{}}");
+    assert(signal_count == count);
+    char reply[384];
+    snprintf(reply, sizeof reply, "{\"id\":%u,\"result\":{\"room_id\":\"wrong\"}}", rpc_id);
+    room_push(reply);
+    wait_count(&signal_count, ++count);
+    assert(domain_event.kind == RTC(JOIN_RESULT) && domain_event.request_id == 101 &&
+           domain_event.generation == 90 && domain_event.result == XIAOTAI_ERR_INVALID_RESPONSE);
+    room_push(reply);
+    assert(signal_count == count);
+    q.request_id = 200;
+    assert(!CS(rtc_send)(s, &q));
+    snprintf(reply, sizeof reply, "{\"id\":%u,\"result\":{\"room_id\":\"abc\",\"session_id\":\"s\","
+             "\"input_audio\":{\"codec\":\"g711a\",\"channels\":1,\"sample_rate\":8000},"
+             "\"output_audio\":{\"codec\":\"g711a\",\"channels\":2,\"sample_rate\":8000}}}", rpc_id);
+    room_push(reply);
+    wait_count(&signal_count, ++count);
+    assert(domain_event.request_id == 200 && domain_event.result == XIAOTAI_ERR_INVALID_RESPONSE);
+    q.request_id = 102;
+    assert(!CS(rtc_send)(s, &q));
+    snprintf(reply, sizeof reply, "{\"id\":%u,\"result\":{\"session_id\":\"s\","
+             "\"input_audio\":{\"codec\":\"g711a\",\"channels\":1,\"sample_rate\":8000},"
+             "\"output_audio\":{\"codec\":\"g711a\",\"channels\":1,\"sample_rate\":8000}}}", rpc_id);
+    room_push(reply);
+    wait_count(&signal_count, ++count);
+    assert(domain_event.kind == RTC(JOIN_RESULT) && domain_event.request_id == 102 && !domain_event.result);
+    q.request_id++;
+    assert(CS(rtc_send)(s, &q) == XIAOTAI_ERR_INVALID_STATE);
+    q.action = RTC(SET_MIC);
+    q.speaking = true;
+    assert(!CS(rtc_send)(s, &q));
+    snprintf(reply, sizeof reply, "{\"id\":%u,\"result\":{\"room_id\":\"abc\"}}", rpc_id);
+    room_push(reply);
+    wait_count(&signal_count, ++count);
+    assert(domain_event.kind == RTC(MIC_RESULT) && domain_event.request_id == 103 && !domain_event.result);
+    q.request_id = 101;
+    assert(CS(rtc_send)(s, &q) == XIAOTAI_ERR_INVALID_ARG);
+    q.request_id = UINT32_MAX;
+    assert(!CS(rtc_send)(s, &q));
+    snprintf(reply, sizeof reply, "{\"id\":%u,\"error\":{\"code\":403}}", rpc_id);
+    room_push(reply);
+    wait_count(&signal_count, ++count);
+    assert(domain_event.kind == RTC(MIC_RESULT) && domain_event.request_id == UINT32_MAX &&
+           domain_event.result == XIAOTAI_ERR_INVALID_RESPONSE);
+    room_push("{\"method\":\"room_snapshot\",\"params\":{\"room_id\":\"other\","
+              "\"participants\":[{\"device_id\":\"p\"}]}}");
+    assert(signal_count == count);
+    room_push("{\"method\":\"room_snapshot\",\"params\":{\"participants\":[{\"device_id\":\"p\"}]}}");
+    wait_count(&signal_count, ++count);
+    assert(domain_event.kind == RTC(MEMBERS_CHANGED) && !domain_event.request_id);
+    q = (CS(rtc_request)){.generation = 90, .action = RTC(LEAVE_ROOM)};
+    assert(!CS(rtc_send)(s, &q));
+    assert(CS(rtc_send)(s, &q) == XIAOTAI_ERR_INVALID_STATE);
+    finish(s, 90);
+    domain_room = false;
+}
+
+static void reject_cases(Session *s, unsigned *arrivals)
+{
+    CS(reject_request) q = {.reason = XIAOTAI_CLOUD_SERVICE_VOIP_BUSY};
+    assert(CS(reject_invitation)(s, NULL) == XIAOTAI_ERR_INVALID_ARG);
+    assert(CS(reject_invitation)(s, &q) == XIAOTAI_ERR_INVALID_ARG);
+    assert(CS(reject_invitation)(NULL, &q) == XIAOTAI_ERR_INVALID_ARG);
+    q.invitation.opaque[1] = 1;
+    assert(CS(reject_invitation)(s, &q) == XIAOTAI_ERR_INVALID_STATE);
+    q.invitation = (CS(voip_ref)){{1, 0}};
+    assert(CS(reject_invitation)(s, &q) == XIAOTAI_ERR_INVALID_STATE);
+    const xiaotai_err_t errors[] = {0, XIAOTAI_ERR_NOT_SUPPORTED, XIAOTAI_ERR_TIMEOUT, XIAOTAI_FAIL,
+                                    XIAOTAI_ERR_INVALID_RESPONSE, XIAOTAI_ERR_NOT_FOUND, XIAOTAI_ERR_NO_MEM};
+    for (unsigned i = 0; i < sizeof errors / sizeof *errors; i++) {
+        char json[256];
+        snprintf(json, sizeof json, "{\"channel\":\"wx\",\"type\":\"call_incoming\",\"payload\":{"
+                 "\"wx_room_id\":\"domain-%u\",\"peer_id\":\"agent\",\"token\":\"secret\"}}", i);
+        message(online_client, false, json);
+        wait_count(&wx_count, ++*arrivals);
+        q.invitation = wx.ref;
+        q.reason = 257;
+        assert(CS(reject_invitation)(s, &q) == XIAOTAI_ERR_INVALID_ARG);
+        q.reason = i ? XIAOTAI_CLOUD_SERVICE_VOIP_DECLINED : XIAOTAI_CLOUD_SERVICE_VOIP_BUSY;
+        response = i == 4 ? "{}" : "{\"code\":200}";
+        reject_fault = i < 4 ? errors[i] : 0;
+        size_t saved = s->data->services.count;
+        if (!i) {
+            reject_fault = XIAOTAI_ERR_BUSY;
+            assert(CS(reject_invitation)(s, &q) == XIAOTAI_ERR_BUSY);
+            reject_fault = 0;
+        }
+        if (i == 5) s->data->services.count = 0;
+        if (i == 6) xiaotai_mem_host_fail_nth(1);
+        assert(CS(reject_invitation)(s, &q) == errors[i]);
+        s->data->services.count = saved;
+        assert(CS(reject_invitation)(s, &q) == XIAOTAI_ERR_INVALID_STATE);
+    }
+    assert(reject_posts == 6);
+    message(online_client, false,
+            "{\"channel\":\"wx\",\"type\":\"call_incoming\",\"payload\":{\"wx_room_id\":\"domain-old\","
+            "\"peer_id\":\"agent\",\"token\":\"secret\"}}");
+    wait_count(&wx_count, ++*arrivals);
+    q.invitation = wx.ref;
+    replace_invitation = true;
+    assert(!CS(reject_invitation)(s, &q));
+    *arrivals += 2;
+    wait_count(&wx_count, *arrivals);
+    assert(!replace_invitation && wx.ref.opaque[1] != q.invitation.opaque[1]);
+    assert(CS(reject_invitation)(s, &q) == XIAOTAI_ERR_INVALID_STATE);
+    q.invitation = wx.ref;
+    Access access;
+    assert(!CS(voip_access)(s, q.invitation, &access));
+    /* A malformed internal bearer must not be reported as a caller error. */
+    char saved = s->data->token[0];
+    s->data->token[0] = '\n';
+    assert(CS(reject_invitation)(s, &q) == XIAOTAI_FAIL);
+    s->data->token[0] = saved;
+    assert(CS(voip_access)(s, q.invitation, &access) == XIAOTAI_ERR_INVALID_STATE);
+    assert(reject_posts == 7);
+    response = NULL;
 }
 
 static void room_roster_cases(Session *s, uint64_t revision)
@@ -2050,6 +2298,17 @@ void cloud_extension_test(const char *only)
         "{\"type\":\"device\",\"device_id\":\"a\"},null,{\"type\":\"device\",\"device_id\":\"b\"}]}}";
     assert(!CS(contacts)(s, items, 2, &stats));
     assert(!strcmp(stats.first_wechat.wx_user_openid, "a"));
+    CS(voip_contact) peer = stats.first_wechat;
+    assert(CS(match_peer)(&peer, "a").matches && CS(match_peer)(&peer, NULL).routable);
+    assert(!CS(match_peer)(&peer, "A").matches && !CS(match_peer)(&peer, "").matches);
+    assert(!CS(match_peer)(NULL, "a").routable);
+    assert(!CS(match_peer)(&(CS(voip_contact)){0}, NULL).routable);
+    assert(CS(match_peer)(&peer, "other").routable && !CS(match_peer)(&peer, "other").matches);
+    assert(!CS(match_peer)(&peer, peer.name).matches && CS(match_peer)(&peer, peer.name).routable);
+    peer.wx_model_id[0] = (char)0xff;
+    assert(!CS(match_peer)(&peer, "a").matches && !CS(match_peer)(&peer, NULL).routable);
+    memset(peer.wx_model_id, 'x', sizeof peer.wx_model_id);
+    assert(!CS(match_peer)(&peer, "a").matches && !CS(match_peer)(&peer, NULL).routable);
     assert(stats.has_first_wechat && !strcmp(stats.first_wechat.name, "A"));
     assert(stats.count == 2 && stats.devices == 2 && stats.wechat == 1 && stats.dropped == 1 &&
            stats.skipped == 2);
@@ -2116,6 +2375,22 @@ void cloud_extension_test(const char *only)
     assert(CS(rtc_connect)(s, 2, pinned.ref) == XIAOTAI_ERR_INVALID_STATE);
     assert(!CS(rtc_connect)(s, 2, current.ref));
     expect(2, RTC(CONNECTED));
+    CS(rtc_request) confirm = {.generation = 2, .action = RTC(CONFIRM_CALL)};
+    assert(CS(rtc_send)(s, &confirm) == XIAOTAI_ERR_INVALID_ARG);
+    memset(confirm.room_id, 'a', sizeof confirm.room_id);
+    assert(CS(rtc_send)(s, &confirm) == XIAOTAI_ERR_INVALID_SIZE);
+    strcpy(confirm.room_id, "other");
+    assert(CS(rtc_send)(s, &confirm) == XIAOTAI_ERR_INVALID_STATE);
+    strcpy(confirm.room_id, "abc");
+    assert(!CS(rtc_send)(s, &confirm));
+    wait_count(&signal_count, 1);
+    assert(domain_event.kind == RTC(CALL_CONFIRMED) && !strcmp(domain_event.room_id, "abc"));
+    wait_count(&call_commands, 1);
+    call_push("{\"room_id\":\"wrong\"}");
+    assert(signal_count == 2 && domain_event.generation == 2 && domain_event.kind == RTC(CALL_CONFIRMED) &&
+           domain_event.result == XIAOTAI_ERR_INVALID_RESPONSE);
+    confirm = (CS(rtc_request)){.generation = 2, .action = RTC(PULL_VIDEO)};
+    assert(CS(rtc_send)(s, &confirm) == XIAOTAI_ERR_INVALID_STATE);
     finish(s, 2);
     CS(link)
     l = {.room = {.id = "abc", .assigned = true, .version = 1},
@@ -2161,6 +2436,16 @@ void cloud_extension_test(const char *only)
     listening = true;
     cfg.wake(cfg.wake_ctx);
     expect(4, RTC(CONNECTED));
+    const unsigned confirmations = signal_count;
+    call_push("{");
+    call_push("{}");
+    call_push("{\"room_id\":\"\"}");
+    call_push("{\"room_id\":123}");
+    assert(signal_count == confirmations);
+    call_push("{\"room_id\":\"caller-room\"}");
+    assert(signal_count == confirmations + 1 && domain_event.generation == 4 &&
+           domain_event.kind == RTC(CALL_CONFIRMED) && domain_event.result == XIAOTAI_OK &&
+           !strcmp(domain_event.room_id, "caller-room"));
     /* Duplicate inbound connection while RTC(LISTEN) already holds conn=8:
      * MUST NOT be silently dropped; must explicitly disconnect conn=9 outside poll
      * without disturbing the active conn=8, and subsequent callbacks for conn=9
@@ -2414,7 +2699,10 @@ void cloud_extension_test(const char *only)
             "{\"channel\":\"wx\",\"type\":\"call_incoming\",\"payload\":{\"wx_from\":\"fixture\","
             "\"wx_user_openid\":\"fallback\",\"wx_room_id\":\"new\",\"peer_id\":\"agent\",\"token\":\"access\"}}");
     wait_count(&wx_count, ++arrivals);
+    CS(reject_request) outgoing = {wx.ref, XIAOTAI_CLOUD_SERVICE_VOIP_BUSY};
+    assert(CS(reject_invitation)(s, &outgoing) == XIAOTAI_ERR_INVALID_STATE);
     assert(wx.attempt == 50 && !CS(voip_cancel)(s, 50));
+    reject_cases(s, &arrivals);
     response = NULL;
     message(online_client, false,
             "{\"channel\":\"wx\",\"type\":\"call_incoming\",\"payload\":{\"wx_room_id\":\"offline-A\","
@@ -3135,6 +3423,7 @@ void cloud_extension_test(const char *only)
     assert(CS(voip_call_by_ref)(s, we1.ref, XIAOTAI_CLOUD_SERVICE_VOIP_AUDIO, 203) == XIAOTAI_ERR_INVALID_STATE);
     run_split_and_oom_cases(s);
     profile_cases(s);
+    domain_room_cases(s);
 
     /* Server binding code exp passthrough (expires_in + 40901 reuse without reset + expired rejection). */
     Session *bs = NULL;

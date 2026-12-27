@@ -228,9 +228,8 @@ static xiaotai_err_t decode(Session *s, const Input *a, Request *r)
             if (group)
                 s->heartbeat_s = hb > 0 && hb <= 300 ? (uint32_t)hb : 30;
             s->voip_access_id = 0;
-            s->data->access_room[0] = 0;
+            strcpy(s->data->access_room, group ? a->link->room.id : a->room);
             if (group) {
-                strcpy(s->data->access_room, a->link->room.id);
                 signal_lock(s);
                 if (a->link->room.version >= s->data->signals.room.version) s->data->signals.room = a->link->room;
                 signal_unlock(s);
@@ -793,7 +792,20 @@ static Invitation *invitation(Session *s, VoipRef ref)
     return NULL;
 }
 
-/* Access and cancellation are local, rejection uses RTC. Only call has HTTP metadata. */
+xiaotai_cloud_service_peer_match xiaotai_cloud_service_match_peer(
+    const xiaotai_cloud_service_voip_contact *peer, const char *target)
+{
+    xiaotai_cloud_service_peer_match match = {0};
+    if (!peer) return match;
+    const char *fields[] = {peer->wx_user_openid, peer->wx_app_id, peer->wx_model_id, peer->name};
+    for (unsigned i = 0; i < 4; ++i)
+        if (field(fields[i], sizeof peer->wx_user_openid, i == 0) || !utf8(fields[i])) return match;
+    /* Legacy calls permit empty application and model identifiers. */
+    match.routable = true;
+    match.matches = target && !strcmp(target, peer->wx_user_openid);
+    return match;
+}
+
 static xiaotai_err_t voip_result(const char *path, Request *r, xiaotai_err_t err)
 {
     if (err) {
@@ -1069,13 +1081,42 @@ xiaotai_err_t xiaotai_cloud_service_voip_cancel(Session *s, uint64_t attempt)
     return cloud_leave(s, BUSINESS, voip_result(path, NULL, e));
 }
 
-xiaotai_err_t xiaotai_cloud_service_voip_reject(Session *s, VoipRef ref, uint8_t reason)
+static const char reject_path[] = "/v1/wxvoip/reject";
+
+static xiaotai_err_t reject_http(Session *s, Request *r, size_t len)
 {
-    static const char path[] = "/v1/voip/device/reject";
+    const char *base = service(s, "tirtc");
+    if (!base) return XIAOTAI_ERR_NOT_FOUND;
+    /* The device bearer authenticates this request. Never forward the media token. */
+    xiaotai_api_t api = {.transport = xiaotai_api_http_transport, .body = r->json,
+                         .capacity = sizeof r->json, .timeout_ms = s->data->opts.http_ms};
+    size_t n;
+    xiaotai_err_t e = xiaotai_api_session(&api, base, reject_path, s->data->token,
+                                         r->body, len, &n, &r->result);
+    switch (r->result.transport) {
+    case XIAOTAI_ERR_BUSY:
+    case XIAOTAI_ERR_NOT_SUPPORTED:
+    case XIAOTAI_ERR_NO_MEM:
+    case XIAOTAI_ERR_TIMEOUT:
+    case XIAOTAI_ERR_INVALID_RESPONSE:
+        return r->result.transport;
+    default:
+        break;
+    }
+    /* The caller's invitation and reason were validated before HTTP admission. */
+    if (e == XIAOTAI_ERR_INVALID_ARG) return XIAOTAI_FAIL;
+    if (e == XIAOTAI_ERR_INVALID_SIZE) return XIAOTAI_ERR_INVALID_RESPONSE;
+    return business_result(e, &r->result);
+}
+
+static xiaotai_err_t reject(Session *s, VoipRef ref, uint8_t reason, bool http)
+{
+    const char *path = http ? reject_path : "/v1/voip/device/reject";
     if (reason != CLOUD(VOIP_DECLINED) && reason != CLOUD(VOIP_BUSY)) return voip_result(path, NULL, XIAOTAI_ERR_INVALID_ARG);
     xiaotai_err_t e = cloud_enter(s, BUSINESS);
     if (e) return voip_result(path, NULL, e);
     Request *r = xiaotai_mem_calloc(XIAOTAI_MEM_BULK, 1, sizeof *r);
+    size_t len = 0;
     signal_lock(s);
     Invitation *v = invitation(s, ref);
     if (!v || v->attempt || !v->data)
@@ -1093,12 +1134,11 @@ xiaotai_err_t xiaotai_cloud_service_voip_reject(Session *s, VoipRef ref, uint8_t
         xiaotai_json_put_string(&w, "wx_payload", v->data->payload);
         xiaotai_json_put_int(&w, "hangup_reason", reason == CLOUD(VOIP_DECLINED) ? 7 : 8);
         xiaotai_json_object_end(&w);
-        size_t len;
         e = xiaotai_json_writer_end(&w, &len);
-        strcpy(r->json, v->data->access.token);
+        if (!http) strcpy(r->json, v->data->access.token);
     }
     signal_unlock(s);
-    if (!e) e = cloud_reject_invite(s, r->body, r->json, reason);
+    if (!e) e = http ? reject_http(s, r, len) : cloud_reject_invite(s, r->body, r->json, reason);
     /* Only contention allows the caller to retry. A failed notification
      * still terminates the local invitation, including on allocation failure. */
     if (e != XIAOTAI_ERR_BUSY) {
@@ -1115,6 +1155,22 @@ xiaotai_err_t xiaotai_cloud_service_voip_reject(Session *s, VoipRef ref, uint8_t
         xiaotai_mem_free(r);
     }
     return cloud_leave(s, BUSINESS, voip_result(path, NULL, e));
+}
+
+xiaotai_err_t xiaotai_cloud_service_voip_reject(Session *s, VoipRef ref, uint8_t reason)
+{
+    return reject(s, ref, reason, false);
+}
+
+xiaotai_err_t xiaotai_cloud_service_reject_invitation(
+    Session *s, const xiaotai_cloud_service_reject_request *request)
+{
+    if (!s || !request || (request->reason != CLOUD(VOIP_DECLINED) && request->reason != CLOUD(VOIP_BUSY)))
+        return XIAOTAI_ERR_INVALID_ARG;
+    const VoipRef ref = request->invitation;
+    if (!ref.opaque[0] && !ref.opaque[1]) return XIAOTAI_ERR_INVALID_ARG;
+    if (!ref.opaque[0] || !ref.opaque[1]) return XIAOTAI_ERR_INVALID_STATE;
+    return reject(s, ref, (uint8_t)request->reason, true);
 }
 
 static xiaotai_err_t room_notice(Session *s, const xiaotai_json_doc_t *doc, bool close)
