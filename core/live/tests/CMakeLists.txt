@@ -77,6 +77,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING)
     target_compile_definitions(desk_local_session PRIVATE XIAOTAI_CLOUD_RECOGNITION=1)
     target_compile_options(desk_local_session PRIVATE -ffunction-sections -fdata-sections)
     target_link_libraries(desk_local_session PUBLIC ${desk_links} xiaotai_hal xiaotai_identity m)
+    # Keep the pre-media abort guard even when pipeline.c supplies the real API.
+    target_link_options(desk_local_session INTERFACE LINKER:--wrap=xiaotai_media_set_inputs)
     xiaotai_host_test(desk_local_ai_send
         SOURCES local_ai_reply_test.c LINK desk_local_session)
     xiaotai_host_test(desk_local_ai_stack STACK

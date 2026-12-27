@@ -36,7 +36,8 @@ xiaotai_media_status_t xiaotai_media_return_local_clip(uint64_t generation, xiao
     abort();
 }
 
-xiaotai_media_status_t xiaotai_media_set_inputs(uint64_t generation, bool silence, xiaotai_media_camera_gate_t camera)
+xiaotai_media_status_t __wrap_xiaotai_media_set_inputs(uint64_t generation, bool silence,
+                                                      xiaotai_media_camera_gate_t camera)
 {
     (void)generation; (void)silence; (void)camera;
     abort();
