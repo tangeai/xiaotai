@@ -283,6 +283,7 @@ void live_sess_continue_ai_with_lease_owner(uint64_t gen)
         .playback = true,
         .video = XIAOTAI_VIDEO_OFF,
     };
+    live_ring_stop_owner();
     xiaotai_media_status_t mst = XIAOTAI_MEDIA_OK;
 #if defined(XIAOTAI_LIVE_PACKET_AUDIO) && XIAOTAI_LIVE_PACKET_AUDIO
     const xiaotai_media_audio_pair_t formats = {XIAOTAI_AUDIO_UP_OPUS_16K, XIAOTAI_AUDIO_DOWN_OPUS_16K_PACKET};
@@ -297,6 +298,7 @@ void live_sess_continue_ai_with_lease_owner(uint64_t gen)
         live_lock_release();
         if (mops->start) mst = mops->start(rtc_gen);
     }
+    live_ring_start_owner();
     if (mst != XIAOTAI_MEDIA_OK) {
         XIAOTAI_LOGW(LIVE_TAG, "ai media start failed: gen=%llu rtc_gen=%llu status=%d",
                      (unsigned long long)gen, (unsigned long long)rtc_gen, (int)mst);

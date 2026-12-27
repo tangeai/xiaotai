@@ -2069,6 +2069,10 @@ static xiaotai_err_t live_module_init(void)
 
     xiaotai_live_media_ops_t media_ops = xiaotai_live_media_ops_production();
     media_ops.get_video_capabilities = live_video_capabilities;
+    media_ops.prompt_start = xiaotai_media_prompt_start;
+    media_ops.prompt_cancel = xiaotai_media_prompt_cancel;
+    media_ops.mix_start = xiaotai_media_mix_start;
+    media_ops.mix_cancel = xiaotai_media_mix_cancel;
     const xiaotai_live_cloud_ops_t cloud_ops = xiaotai_live_cloud_ops_production();
     const xiaotai_live_bind_hooks_t bind_hooks = {
         .on_action = live_bind_action_bridge,
@@ -2212,6 +2216,26 @@ static void live_module_start(void)
 #endif
 }
 
+/* Binding has its own request IDs. Only the owner maps its single active
+ * request to the same monotonically increasing media IDs as call tones. */
+static uint64_t s_voice_request, s_voice_prompt;
+
+static bool live_voice_start(uint64_t request, bool headless)
+{
+    const uint64_t prompt = live_next_prompt_generation();
+    if (!bind_voice_start(prompt, headless)) return false;
+    s_voice_request = request;
+    s_voice_prompt = prompt;
+    return true;
+}
+
+static void live_voice_stop(uint64_t request)
+{
+    if (!s_voice_prompt || request != s_voice_request) return;
+    bind_voice_stop(s_voice_prompt);
+    s_voice_prompt = s_voice_request = 0;
+}
+
 xiaotai_err_t xiaotai_live_start_bind_fingerprint(const uint8_t mac[XIAOTAI_IDENTITY_MAC_BYTES])
 {
     if (!mac) return XIAOTAI_ERR_INVALID_ARG;
@@ -2245,8 +2269,8 @@ xiaotai_err_t xiaotai_live_start_bind_fingerprint(const uint8_t mac[XIAOTAI_IDEN
     env.bind_fetch_tts = xiaotai_cloud_service_bind_fetch_tts;
     env.headless = s_has_available_needs && !(s_available_needs & XIAOTAI_NEED_DISPLAY);
     env.voice_load = bind_voice_load;
-    env.voice_start = bind_voice_start;
-    env.voice_stop = bind_voice_stop;
+    env.voice_start = live_voice_start;
+    env.voice_stop = live_voice_stop;
     return xiaotai_live_binding_configure(&env);
 }
 

@@ -189,6 +189,7 @@ void live_call_device_answer_owner(uint64_t gen, bool confirmed)
     }
     if (confirmed) g_live.call.peer = CALL_PEER_CONFIRMED;
     live_lock_release();
+    live_ring_stop_owner();
     if (err) live_sess_finish_call_owner(gen, XIAOTAI_UI_CLOUD_FAILED, true);
     else try_commit_talking_owner(gen);
 }
@@ -234,6 +235,7 @@ static void call_subscribed_owner(void *ctx)
     const xiaotai_live_media_ops_t *mops = live_media_ops();
     live_publish_locked();
     live_lock_release();
+    live_ring_stop_owner();
     const xiaotai_media_config_t mcfg = {
         .capture = true, .transmit = true, .decode_audio = true, .playback = true,
         .video = video, .down_video = down,

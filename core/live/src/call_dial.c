@@ -41,6 +41,7 @@ void live_sess_publish_dial_failure(uint64_t gen)
 void live_sess_queue_dial_owner(live_ai_io_op_t *op, uint32_t timeout)
 {
     const uint64_t gen = op->biz_gen;
+    live_ring_start_owner();
     uint32_t tid;
     xiaotai_err_t err = xiaotai_timer_start(timeout, live_sess_on_answer_timeout, (void *)(uintptr_t)gen, &tid);
     if (!err) {

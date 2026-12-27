@@ -186,6 +186,7 @@ static void activate_room(uint64_t rtc_gen)
         .playback = true,
         .video = XIAOTAI_VIDEO_OFF,
     };
+    live_ring_stop_owner();
     xiaotai_media_status_t mst = XIAOTAI_MEDIA_OK;
 #if defined(XIAOTAI_LIVE_PACKET_AUDIO) && XIAOTAI_LIVE_PACKET_AUDIO
     const xiaotai_media_audio_pair_t formats = {XIAOTAI_AUDIO_UP_PCMA_8K, XIAOTAI_AUDIO_DOWN_OPUS_16K_PACKET};
@@ -200,6 +201,7 @@ static void activate_room(uint64_t rtc_gen)
         live_lock_release();
         if (mops->start) mst = mops->start(rtc_gen);
     }
+    live_ring_start_owner();
     live_sess_room_log("media", mst);
     if (mst != XIAOTAI_MEDIA_OK) {
         live_sess_fail_room_owner(rtc_gen, "media", mst);

@@ -782,129 +782,7 @@ static xiaotai_err_t attach_view(void)
 static fake_media_t g_media;
 static xiaotai_ui_snapshot_t snap_now(void);
 
-static xiaotai_media_status_t fm_prepare(uint64_t generation, const xiaotai_media_config_t *config,
-                                         xiaotai_playback_policy_t policy, xiaotai_h264_profile_t profile)
-{
-    if (g_media.check_view) {
-        assert(snap_now().view.state == XIAOTAI_UI_SESSION_CONNECTING && generation == g_cloud.last_rtc_gen);
-        assert(config->capture && config->transmit && config->decode_audio && config->playback);
-        assert(config->video == XIAOTAI_VIDEO_H264 && policy == XIAOTAI_PLAYBACK_DEFAULT && profile == XIAOTAI_H264_LIVE);
-        const xiaotai_cloud_service_rtc_event ev = {.generation = generation, .state = XIAOTAI_CLOUD_SERVICE_RTC_CONNECTED};
-        assert(xiaotai_live_feed_rtc_event(&ev) == XIAOTAI_OK);
-    }
-    g_media.down = config->down_video;
-    g_media.prepared = config->video;
-    g_media.last_profile = profile;
-    g_media.last_decode_audio = config->decode_audio;
-    g_media.last_playback = config->playback;
-    ++g_media.prepare_calls;
-    if (pause_at == CALL_PREPARE) {
-        assert(g_cloud.rtc_sub_audio_calls == 1 && g_cloud.last_cmd_word == XIAOTAI_CLOUD_SERVICE_RTC_CONFIRM_CALL);
-        pause_view(CALL_PREPARE);
-    }
-    pause_view(VIEW_PREPARE);
-    if (g_media.enforce_monotonic_media_gen) {
-        if (generation == 0U || generation <= g_media.highest_media_gen) {
-            return XIAOTAI_MEDIA_STATE;
-        }
-        g_media.highest_media_gen = generation;
-    }
-    g_media.last_gen = generation;
-    return g_media.prepare_status;
-}
-
-static xiaotai_media_status_t fm_start(uint64_t generation)
-{
-    if (g_media.check_view) {
-        assert(snap_now().view.state == XIAOTAI_UI_SESSION_CONNECTING && generation == g_media.last_gen);
-        assert(g_media.prepare_calls == g_media.start_calls + 1);
-    }
-    if (g_media.revoke_in_start) {
-        const xiaotai_lease_request_t call = {
-            .name = "call",
-            .generation = 1U,
-            .resources = XIAOTAI_RESOURCE_LINK,
-            .may_preempt = true,
-            .deadline_us = xiaotai_time_us() + 3000000LL,
-        };
-        xiaotai_lease_key_t key = {0};
-        assert(xiaotai_lease_request(&call, &key) == XIAOTAI_OK);
-        assert(g_media.stop_calls == 0); /* STARTING cannot be stopped until start returns. */
-        xiaotai_lease_snapshot_t lsnap = {0};
-        if (xiaotai_lease_snapshot(key, &lsnap) == XIAOTAI_OK) {
-            if (lsnap.pending != 0U) assert(xiaotai_lease_cancel(key) == XIAOTAI_OK);
-            else if (lsnap.held != 0U) assert(xiaotai_lease_confirm_return(key, lsnap.held) == XIAOTAI_OK);
-        }
-    }
-    ++g_media.start_calls;
-    pause_view(VIEW_MEDIA);
-    g_media.last_gen = generation;
-    if (g_media.start_delay_ms > 0U) {
-        xiaotai_delay_ms(g_media.start_delay_ms);
-    }
-    return g_media.start_status;
-}
-
-static uint64_t flushed_gen;
-static unsigned flush_calls;
-
-static xiaotai_media_status_t fm_flush_playback(uint64_t generation)
-{
-    ++flush_calls;
-    flushed_gen = generation;
-    return XIAOTAI_MEDIA_OK;
-}
-
-static xiaotai_media_status_t fm_set_capture(uint64_t generation, bool transmit)
-{
-    (void)generation;
-    ++g_media.capture_calls;
-    g_media.last_transmit = transmit;
-    return XIAOTAI_MEDIA_OK;
-}
-
-static xiaotai_media_status_t fm_request_key(uint64_t generation)
-{
-    (void)generation;
-    return XIAOTAI_MEDIA_OK;
-}
-
-static xiaotai_media_status_t fm_set_output(unsigned percent, bool muted)
-{
-    g_media.volume = percent > 100U ? 100U : percent;
-    g_media.muted = muted;
-    return XIAOTAI_MEDIA_OK;
-}
-
-static xiaotai_media_status_t fm_get_output(unsigned *percent, bool *muted)
-{
-    if (percent) *percent = g_media.volume;
-    if (muted) *muted = g_media.muted;
-    return XIAOTAI_MEDIA_OK;
-}
-
-static xiaotai_media_status_t fm_stop(uint64_t generation, uint32_t drain_ms)
-{
-    (void)generation;
-    (void)drain_ms;
-    vt_push(VT_MEDIA_STOP);
-    ++g_media.stop_calls;
-    return g_media.stop_status;
-}
-
-static xiaotai_video_mode_t fm_preferred(void) { return g_media.preferred; }
-
-static const xiaotai_live_media_ops_t k_fake_media_ops = {
-    .get_preferred_video_mode = fm_preferred,
-    .prepare_profile = fm_prepare,
-    .start = fm_start,
-    .set_capture = fm_set_capture,
-    .flush_playback = fm_flush_playback,
-    .request_key = fm_request_key,
-    .set_output = fm_set_output,
-    .get_output = fm_get_output,
-    .stop = fm_stop,
-};
+#include "live_media_fixture.h"
 
 typedef struct {
     xiaotai_live_net_snapshot_t net;
@@ -1268,10 +1146,12 @@ static void test_dual_timeouts_and_stale_rejection(void)
     s = snap_now();
     assert(s.call.state == XIAOTAI_UI_CALL_RINGING && s.call.ringing == 1);
     const uint64_t ring_gen = s.call.generation;
+    assert(tone && mixed_into == g_cloud.last_rtc_gen);
 
     s = wait_for_call_state(ring_gen, XIAOTAI_UI_CALL_IDLE, 2000U);
     assert(s.call.state == XIAOTAI_UI_CALL_IDLE && s.call.ringing == 0);
     assert(s.call.end_reason == XIAOTAI_UI_RING_TIMEOUT && s.call.generation == ring_gen);
+    assert(!tone && !g_media.stop_calls);
     assert(s.ai.state == XIAOTAI_UI_SESSION_ACTIVE);
 
     /* Stale ANSWER for expired ring_gen is rejected. */
@@ -1782,6 +1662,7 @@ static void test_p0_2_ai_during_ringing_monotonic_rtc_generation(void)
     xiaotai_ui_snapshot_t s = snap_now();
     assert(s.call.state == XIAOTAI_UI_CALL_RINGING);
     const uint64_t call_gen = s.call.generation;
+    assert(tone_asset == XIAOTAI_MEDIA_PROMPT_RINGTONE && xiaotai_lease_idle());
 
     /* 2. While call is ringing, AI starts and consumes a HIGHER RTC generation. */
     xiaotai_ui_request_t req = make_req(XIAOTAI_UI_AI_START, 0);
@@ -1797,6 +1678,7 @@ static void test_p0_2_ai_during_ringing_monotonic_rtc_generation(void)
     assert(xiaotai_live_feed_rtc_event(&ev) == XIAOTAI_OK);
     settle();
     assert(snap_now().ai.state == XIAOTAI_UI_SESSION_ACTIVE);
+    assert(mixed_into == ai_rtc_gen && tone && !tone_asset);
 
     /* 3. Answering the ringing call MUST allocate a strictly higher RTC gen
      *    than ai_rtc_gen while preserving business call_gen in UI snapshot. */
@@ -3821,11 +3703,13 @@ static void test_wechat_ringing_ends_with_link(void)
     install_extensions(&g_cloud);
     set_link(true);
     wx_event(XIAOTAI_CLOUD_SERVICE_VOIP_INCOMING, 0, 41);
+    assert(tone_asset == XIAOTAI_MEDIA_PROMPT_RINGTONE);
     assert(snap_now().call.state == XIAOTAI_UI_CALL_RINGING);
     const unsigned rejected = (unsigned)wx_reject_count;
     set_link(true); /* a provisioning refresh with the link still up changes nothing */
     assert(snap_now().call.state == XIAOTAI_UI_CALL_RINGING);
     set_link(false);
+    assert(!tone);
     const xiaotai_ui_snapshot_t s = snap_now();
     assert(s.call.state == XIAOTAI_UI_CALL_IDLE && !s.call.ringing && s.call.end_reason == XIAOTAI_UI_CLOUD_FAILED);
     assert(wx_reject_count == rejected); /* nothing is sent without a link */
@@ -4015,6 +3899,7 @@ static void test_reset_ringing_with_ai_before_ready(void)
     const int64_t deadline = xiaotai_time_us() + 2000000;
     while (!atomic_load(&g_p0_3_reset_done) && xiaotai_time_us() < deadline) xiaotai_delay_ms(1);
     assert(atomic_load(&g_p0_3_reset_done));
+    assert(!tone);
     assert(g_cloud.rtc_idle_calls == 1 && g_cloud.last_rtc_gen == rtc && !atomic_load(&g_cloud.slot_occupied));
     assert(wx_reject_count == 1 && !valid_invite && xiaotai_lease_idle());
 }
@@ -4127,6 +4012,7 @@ static void test_offline_cancel(void)
         install_extensions(&g_cloud);
         view_post(20, snap_now().contacts_generation);
         assert(occupied_attempt && !g_cloud.rtc_start_calls);
+        assert(tone_asset == XIAOTAI_MEDIA_PROMPT_RINGBACK);
         assert(!xiaotai_live_set_online(false, 0));
         cancel_busy = 1;
         if (timeout) (void)wait_for_call_state(wx_attempt, XIAOTAI_UI_CALL_IDLE, 1000);
@@ -4137,6 +4023,7 @@ static void test_offline_cancel(void)
             settle();
         } while (!wx_cancel_count && xiaotai_time_us() < deadline);
         assert(wx_cancel_count == 1 && !occupied_attempt);
+        assert(!tone);
         assert(!xiaotai_live_set_online(true, 2));
         const xiaotai_cloud_service_contact_stats stats = {.has_first_wechat = true, .first_wechat.name = "First"};
         assert(!xiaotai_live_set_book(NULL, 0, &stats));
@@ -4148,6 +4035,7 @@ static void test_offline_cancel(void)
         xiaotai_live_set_cloud(NULL, NULL);
         cancel_busy = 2;
         xiaotai_live_reset();
+        assert(!tone);
         assert(wx_cancel_count == 2 && !occupied_attempt);
     }
 }
@@ -4279,13 +4167,17 @@ static void test_extensions(void)
     closed_event(g_cloud.last_rtc_gen);
     assert(!g_asm.pump_starts && snap_now().call.state == XIAOTAI_UI_CALL_IDLE);
     wx_event(XIAOTAI_CLOUD_SERVICE_VOIP_INCOMING, 0, 16);
+    assert(tone_asset == XIAOTAI_MEDIA_PROMPT_RINGTONE);
     view_post(XIAOTAI_UI_REJECT, snap_now().call.generation);
+    assert(!tone);
     assert(wx_reject_count == 1 && snap_now().call.state == XIAOTAI_UI_CALL_IDLE);
     wx_event(XIAOTAI_CLOUD_SERVICE_VOIP_INCOMING, 0, 17);
     wx_event(XIAOTAI_CLOUD_SERVICE_VOIP_INCOMING, 0, 17);
     wx_event(XIAOTAI_CLOUD_SERVICE_VOIP_INCOMING, 0, 18);
     assert(wx_reject_count == 2);
+    assert(tone_asset == XIAOTAI_MEDIA_PROMPT_RINGTONE);
     view_post(XIAOTAI_UI_ANSWER, snap_now().call.generation);
+    assert(!tone);
     assert(!g_asm.pump_starts);
     feed_signal(g_cloud.last_rtc_gen, XIAOTAI_CLOUD_SERVICE_RTC_CALL_CONFIRMED, 0, XIAOTAI_OK, "");
     assert(snap_now().call.state == XIAOTAI_UI_CALL_TALKING);
@@ -4293,10 +4185,12 @@ static void test_extensions(void)
     assert(xiaotai_lease_idle());
     wx_event(XIAOTAI_CLOUD_SERVICE_VOIP_INCOMING, 0, 19);
     wx_event(XIAOTAI_CLOUD_SERVICE_VOIP_CANCELLED, 0, 19);
+    assert(!tone);
     assert(snap_now().call.end_reason == XIAOTAI_UI_PEER_CANCEL);
     wx_event(XIAOTAI_CLOUD_SERVICE_VOIP_INCOMING, 0, 20);
     assert(wait_for_call_state(snap_now().call.generation, XIAOTAI_UI_CALL_IDLE, 1000).call.end_reason ==
            XIAOTAI_UI_RING_TIMEOUT);
+    assert(!tone);
     const xiaotai_cloud_service_contact device = {.id = "device"};
     assert(!xiaotai_live_set_contacts(&device, 1));
     view_post(21, snap_now().contacts_generation);
@@ -4467,6 +4361,52 @@ static void finish_call_end(void)
     xiaotai_signal_deinit(&view_resume);
 }
 
+static void test_media_ringtone(void)
+{
+    boot_env(150, 500);
+    const xiaotai_cloud_service_contact peer = {.source = XIAOTAI_CLOUD_SERVICE_CONTACT_DEVICE, .id = "peer"};
+    assert(!xiaotai_live_set_contacts(&peer, 1));
+    view_post(XIAOTAI_UI_DIAL, snap_now().contacts_generation);
+    assert(tone_asset == XIAOTAI_MEDIA_PROMPT_RINGBACK);
+    const uint64_t dial = snap_now().call.generation;
+    assert(wait_for_call_state(dial, XIAOTAI_UI_CALL_IDLE, 2000).call.end_reason == XIAOTAI_UI_ANSWER_TIMEOUT);
+    settle();
+    assert(!tone);
+
+    boot_env(5000, 5000);
+    view_post(XIAOTAI_UI_ROOM_JOIN, 0);
+    join_ack();
+    settle();
+    assert(snap_now().room.state == XIAOTAI_UI_SESSION_ACTIVE);
+    const uint64_t room = g_cloud.last_rtc_gen;
+    const uint64_t call = ring_from("room-ring");
+    assert(tone && mixed_into == room);
+    view_post(XIAOTAI_UI_REJECT, call);
+    assert(!tone && !g_media.stop_calls && snap_now().room.state == XIAOTAI_UI_SESSION_ACTIVE);
+    xiaotai_live_reset();
+
+    boot_env(5000, 5000);
+    view_post(XIAOTAI_UI_VIEW_OPEN, 0);
+    assert(snap_now().view.state == XIAOTAI_UI_SESSION_ACTIVE);
+    const uint64_t view = g_cloud.last_rtc_gen;
+    (void)ring_from("view-ring");
+    assert(tone && mixed_into == view);
+    const xiaotai_cloud_service_call_signal cancel = {
+        .online_generation = 1, .kind = XIAOTAI_CLOUD_SERVICE_CALL_CANCEL, .room_id = "view-ring"};
+    assert(!xiaotai_live_feed_call_signal(&cancel));
+    settle();
+    assert(!tone && !g_media.stop_calls && snap_now().view.state == XIAOTAI_UI_SESSION_ACTIVE);
+    const uint64_t next = ring_from("next-ring");
+    assert(tone && mixed_into == view);
+    closed_event(view);
+    settle();
+    assert(!mixed_into && tone_asset == XIAOTAI_MEDIA_PROMPT_RINGTONE);
+    assert(snap_now().call.generation == next && snap_now().call.state == XIAOTAI_UI_CALL_RINGING);
+    xiaotai_live_set_media(NULL); /* Cleanup can detach the assembly before reset. */
+    xiaotai_live_reset();
+    assert(!tone);
+}
+
 static void test_device_terminals(void)
 {
     static const struct {
@@ -4496,6 +4436,7 @@ static void test_device_terminals(void)
             assert(!xiaotai_live_set_contacts(&peer, 1U));
             settle();
             view_post(XIAOTAI_UI_DIAL, snap_now().contacts_generation);
+            assert(tone_asset == XIAOTAI_MEDIA_PROMPT_RINGBACK);
             assert(!xiaotai_live_feed_call_signal(&sig)); /* previous online generation */
             sig.online_generation = 2U;
             if (state == XIAOTAI_UI_CALL_TALKING || sig.kind == XIAOTAI_CLOUD_SERVICE_ROOM_CANCEL) {
@@ -4507,6 +4448,7 @@ static void test_device_terminals(void)
             }
         } else {
             const uint64_t gen = ring_from(sig.room_id);
+            assert(tone_asset == XIAOTAI_MEDIA_PROMPT_RINGTONE);
             if (state != XIAOTAI_UI_CALL_RINGING) view_post(XIAOTAI_UI_ANSWER, gen);
         }
         if (state != XIAOTAI_UI_CALL_DIALING) {
@@ -4528,6 +4470,7 @@ static void test_device_terminals(void)
         assert(!xiaotai_live_feed_call_signal(&sig));
         settle();
         const xiaotai_ui_snapshot_t end = snap_now();
+        assert(!tone);
         assert(end.call.state == XIAOTAI_UI_CALL_IDLE && end.call.end_reason == cases[i].reason);
         assert(end.recent_calls_count == 1U && xiaotai_lease_idle());
         assert(g_cloud.rtc_idle_calls == (state == XIAOTAI_UI_CALL_RINGING ? 0U : 1U));
@@ -10393,7 +10336,9 @@ static void test_wechat_video_pull_and_voip_profile(void)
     install_extensions(&g_cloud);
     view_post(XIAOTAI_UI_WECHAT_VIDEO_DIAL, snap_now().contacts_generation);
     assert(wx_dir == XIAOTAI_CLOUD_SERVICE_VOIP_SENDRECV);
+    assert(tone_asset == XIAOTAI_MEDIA_PROMPT_RINGBACK);
     wx_reply(XIAOTAI_CLOUD_SERVICE_VOIP_ANSWERED, wx_attempt, 51U, true);
+    assert(!tone);
     feed_signal(g_cloud.last_rtc_gen, XIAOTAI_CLOUD_SERVICE_RTC_CALL_CONFIRMED, 0, XIAOTAI_OK, "");
     assert(snap_now().call.state == XIAOTAI_UI_CALL_TALKING);
     assert(sub_video == 1U);
@@ -10978,6 +10923,7 @@ int main(int argc, char **argv)
     if (!only || !strcmp(only, "p0_3_passive")) test_issue_160_p0_3_passive_view_listen();
     if (!only || !strcmp(only, "r2_p0_1")) test_issue_160_r2_p0_1_and_p2_1_passive_reconcile();
     if (!only || !strcmp(only, "r2_p1_1")) test_issue_160_r2_p1_1_answer_busy_view_media_lease();
+    if (!only || !strcmp(only, "ringtone")) test_media_ringtone();
     if (!only || !strcmp(only, "listen_rejected")) test_listen_after_rejected_call();
     if (!only || !strcmp(only, "listen_missed")) test_listen_after_missed_call();
     if (!only || !strcmp(only, "listen_answered")) test_listen_restarts_once_after_answered_call();

@@ -92,7 +92,10 @@ xiaotai_media_status_t live_sess_stop_media_for_gen(uint64_t generation)
     stop = live_media_ops()->stop;
     live_lock_release();
     if (!started || !stop || generation == 0U) return XIAOTAI_MEDIA_OK;
-    return stop(generation, 0U);
+    live_ring_stop_owner();
+    const xiaotai_media_status_t rc = stop(generation, 0U);
+    live_ring_start_owner();
+    return rc;
 }
 
 /* ------------------------------------------- drain retry & activity mgmt */

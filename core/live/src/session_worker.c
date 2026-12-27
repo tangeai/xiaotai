@@ -221,6 +221,7 @@ static void close_view_for_reset(void *ctx)
                               ? live_snap_locked()->call.generation : 0;
     ++g_sess.view_depth;
     live_lock_release();
+    live_ring_stop_owner();
     live_sess_cancel_pending_fg_owner(false);
     live_sess_cancel_pending_dial_owner(false);
     if (close_view) live_sess_begin_view_teardown_owner();
