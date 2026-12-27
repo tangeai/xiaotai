@@ -48,14 +48,23 @@ static inline xiaotai_err_t xt_byle_pcm_release_input(xt_byle_pcm_t *p, unsigned
     return rc;
 }
 
+/* Group owner only. A timeout keeps both the job and the payload live. */
+static inline xiaotai_err_t xt_byle_pcm_cancel(xt_byle_pcm_t *p)
+{
+    if (!p->job) return XIAOTAI_OK;
+    const xiaotai_pcm_ops_t *io = p->cap->ops;
+    xiaotai_err_t rc = io->cancel(p->job, 0);
+    if (!rc) p->job = NULL;
+    return rc;
+}
+
 /* Owner holds busy, including during provider calls and open rollback.
  * Keep every failed return/close reachable. Never replay a successful one. */
 static inline xiaotai_err_t xt_byle_pcm_drain(xt_byle_pcm_t *p)
 {
     const xiaotai_pcm_ops_t *io = p->cap->ops;
     p->running = false;
-    xiaotai_err_t pending = p->job ? io->cancel(p->job, 0) : XIAOTAI_OK;
-    if (!pending) p->job = NULL;
+    xiaotai_err_t pending = xt_byle_pcm_cancel(p);
     for (unsigned i = 0; i < XT_BYLE_DAC; ++i) {
         xiaotai_err_t rc = xt_byle_pcm_release_input(p, i);
         if (!pending) pending = rc;
@@ -82,18 +91,26 @@ static inline xiaotai_err_t xt_byle_pcm_stop(xt_byle_pcm_t *p)
     return rc;
 }
 
-static inline xiaotai_err_t xt_byle_pcm_start(xt_byle_pcm_t *p, void *ctx,
-                                               uint32_t endpoint)
+/* Discovery is side-effect free. Do not open streams during board init. */
+static inline const xiaotai_chip_cap_t *xt_byle_pcm_cap(void *ctx)
 {
     if (strcmp(XIAOTAI_SDK_AUDIO_INPUT, "adc") || strcmp(XIAOTAI_SDK_AUDIO_OUTPUT, "dac") ||
-        strcmp(XIAOTAI_SDK_AUDIO_AEC_REFERENCE, "dac")) return XIAOTAI_ERR_NOT_SUPPORTED;
+        strcmp(XIAOTAI_SDK_AUDIO_AEC_REFERENCE, "dac")) return NULL;
     const xiaotai_chip_cap_t *cap = integrated_cap(ctx, XIAOTAI_CHIP_PCM,
         XIAOTAI_PCM_API_VERSION_MAJOR, 0, XIAOTAI_PCM_CAPTURE | XIAOTAI_PCM_REFERENCE |
         XIAOTAI_PCM_PLAYBACK, sizeof(xiaotai_pcm_ops_t));
-    if (!cap || cap->limit < sizeof(p->playback)) return XIAOTAI_ERR_NOT_SUPPORTED;
+    if (!cap || cap->limit < XT_BYLE_PCM_MAX * sizeof(int16_t)) return NULL;
     const xiaotai_pcm_ops_t *io = cap->ops;
-    if (!usable_stream(io, false) || !usable_stream(io, true)) return XIAOTAI_ERR_NOT_SUPPORTED;
+    if (!usable_stream(io, false) || !usable_stream(io, true)) return NULL;
+    return cap;
+}
 
+static inline xiaotai_err_t xt_byle_pcm_start(xt_byle_pcm_t *p, void *ctx,
+                                               uint32_t endpoint)
+{
+    const xiaotai_chip_cap_t *cap = xt_byle_pcm_cap(ctx);
+    if (!cap) return XIAOTAI_ERR_NOT_SUPPORTED;
+    const xiaotai_pcm_ops_t *io = cap->ops;
     p->cap = cap;
     static const uint32_t modes[] = {XIAOTAI_PCM_CAPTURE, XIAOTAI_PCM_REFERENCE, XIAOTAI_PCM_PLAYBACK};
     for (unsigned i = 0; i <= XT_BYLE_DAC; ++i) {
@@ -179,10 +196,12 @@ static inline xiaotai_err_t xt_byle_pcm_read(xt_byle_pcm_t *p, xt_byle_pair_t *o
 }
 
 /* Copies samples. One submission at a time. Finish it with wait or stop. */
-static inline xiaotai_err_t xt_byle_pcm_submit(xt_byle_pcm_t *p, const int16_t *data,
-                                                size_t samples, uint64_t timestamp_us)
+static inline xiaotai_err_t xt_byle_pcm_submit_gain(xt_byle_pcm_t *p, const void *data,
+                                                    size_t samples, uint64_t timestamp_us,
+                                                    uint8_t percent)
 {
     if (!p || !data) return XIAOTAI_ERR_INVALID_ARG;
+    if (percent > 100) return XIAOTAI_ERR_INVALID_ARG;
     if (!samples || samples > XT_BYLE_PCM_MAX) return XIAOTAI_ERR_INVALID_SIZE;
     if (p->busy) return XIAOTAI_ERR_BUSY;
     if (!p->running) return XIAOTAI_ERR_INVALID_STATE;
@@ -190,9 +209,13 @@ static inline xiaotai_err_t xt_byle_pcm_submit(xt_byle_pcm_t *p, const int16_t *
     const xiaotai_pcm_ops_t *io = p->cap->ops;
     const xiaotai_buffer_t info = {
         .struct_size = sizeof(info), .timestamp_us = timestamp_us,
-        .bytes = (uint32_t)(samples * sizeof(*data)), .capacity = sizeof(p->playback),
+        .bytes = (uint32_t)(samples * sizeof(int16_t)), .capacity = sizeof(p->playback),
     };
     memcpy(p->playback, data, info.bytes);
+    if (percent != 100) {
+        for (size_t i = 0; i < samples; ++i)
+            p->playback[i] = (int16_t)((int32_t)p->playback[i] * percent / 100);
+    }
     p->busy = true;
     xiaotai_err_t rc = io->submit(p->stream[XT_BYLE_DAC], (const uint8_t *)p->playback, &info,
                                   NULL, NULL, 0, &p->job);
@@ -202,6 +225,12 @@ static inline xiaotai_err_t xt_byle_pcm_submit(xt_byle_pcm_t *p, const int16_t *
     }
     p->busy = false;
     return rc;
+}
+
+static inline xiaotai_err_t xt_byle_pcm_submit(xt_byle_pcm_t *p, const int16_t *data,
+                                                size_t samples, uint64_t timestamp_us)
+{
+    return xt_byle_pcm_submit_gain(p, data, samples, timestamp_us, 100);
 }
 
 /* Only OK consumes the job. Its separate result includes device errors. */
