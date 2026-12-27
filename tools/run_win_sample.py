@@ -44,7 +44,7 @@ CLOUD = ROOT / "core" / "cloud"
 # Linux 和 Windows 离线样例共用请求、回环服务、桌面信令及联系人解码，不带 HTTP 客户端。
 API = ROOT / "net" / "api"
 API_SOURCES = [API / "src" / name for name in
-               ("api.c", "api_loopback.c", "cloud_protocol.c", "cloud_contacts.c")]
+               ("api.c", "api_loopback.c", "cloud_ai_wire.c", "cloud_protocol.c", "cloud_contacts.c")]
 # 两个离线样例保留旧公开头的搜索路径，云连接入口直接返回不支持。
 OFFLINE_FLAG = "-DXIAOTAI_DESK_OFFLINE=1"
 BRIDGE = ROOT / "core" / "bridge"

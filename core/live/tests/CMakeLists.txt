@@ -67,12 +67,12 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING)
         "${XIAOTAI_ROOT}/tests/host/terminal/local_media_fixture.c"
         "${XIAOTAI_ROOT}/net/api/src/cloud_recognition.c"
         "${XIAOTAI_ROOT}/net/api/src/recognition_json.c"
-        ../../ai_chat/src/ai_wire.c ../../identity/src/live_choices.c
+        ../../identity/src/live_choices.c
         ${xiaotai_live_local_sources} ../../desk/companion/sound_results.c
         ../../desk/companion/sound_worker.c ../../desk/companion/vision_alarm.c ../../desk/companion/vision_rules.c
         ../../desk/companion/scene_evidence.c)
     target_include_directories(desk_local_session PUBLIC ../../desk/include ../src ../../desk/companion
-        ../../identity/include ../../identity/src ../../cloud/include ../../ai_chat/src ../../room/include)
+        ../../identity/include ../../identity/src ../../cloud/include ../../room/include)
     target_compile_definitions(desk_local_session PUBLIC XIAOTAI_LIVE_LOCAL_UI=1 XIAOTAI_LIVE_PACKET_AUDIO=1)
     target_compile_definitions(desk_local_session PRIVATE XIAOTAI_CLOUD_RECOGNITION=1)
     target_compile_options(desk_local_session PRIVATE -ffunction-sections -fdata-sections)

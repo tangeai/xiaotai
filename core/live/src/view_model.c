@@ -103,6 +103,7 @@ void live_recompute_actions_locked(void)
     }
 
     if (s_view.snap.ai.state == XIAOTAI_UI_SESSION_ACTIVE) {
+        if (live_sess_ai_can_interrupt_locked()) mask |= UINT64_C(1) << XIAOTAI_UI_AI_INTERRUPT;
         mask |= (UINT64_C(1) << XIAOTAI_UI_AI_SUBMIT);
         mask |= (UINT64_C(1) << XIAOTAI_UI_AI_STOP);
     } else if (s_view.snap.ai.state == XIAOTAI_UI_SESSION_CONNECTING ||
@@ -768,7 +769,7 @@ static const char *caption_emotion(const char *word)
     return NULL;
 }
 
-bool live_view_caption_locked(const xiaotai_ai_wire_message_t *msg)
+bool live_view_caption_locked(const xiaotai_cloud_ai_caption *msg)
 {
     const uint8_t speaker = msg->from_ai ? XIAOTAI_UI_SPEAKER_ASSISTANT : XIAOTAI_UI_SPEAKER_USER;
     const char *tag = msg->from_ai ? caption_emotion(msg->emotion) : NULL;

@@ -286,7 +286,7 @@ void live_sess_ai_exec_io_op(live_ai_io_op_t *op)
         xiaotai_err_t serr = XIAOTAI_OK;
         if (op->cops.rtc_subscribe_audio) {
             do {
-                serr = op->cops.rtc_subscribe_audio(op->cs, op->rtc_gen, XIAOTAI_AI_WIRE_STREAM, true);
+                serr = op->cops.rtc_subscribe_audio(op->cs, op->rtc_gen, LIVE_AUDIO_STREAM_AI, true);
             } while (live_sess_busy_again(&wait, serr, op, ai_start_current));
         }
 
@@ -321,7 +321,7 @@ void live_sess_ai_exec_io_op(live_ai_io_op_t *op)
         xiaotai_err_t cerr;
         do {
             cerr = op->cops.rtc_send_command
-                       ? op->cops.rtc_send_command(op->cs, op->rtc_gen, op->word, op->payload, op->payload_len)
+                       ? op->cops.rtc_send_command(op->cs, op->rtc_gen, op->packet.word, op->packet.payload, op->packet.size)
                        : XIAOTAI_ERR_NOT_SUPPORTED;
         } while (live_sess_busy_again(&wait, cerr, op, ai_start_current));
 
@@ -351,6 +351,7 @@ void live_sess_ai_exec_io_op(live_ai_io_op_t *op)
                      (unsigned long long)op->biz_gen, (unsigned long long)op->rtc_gen);
         break;
     }
+    case LIVE_AI_IO_INTERRUPT:
     case LIVE_AI_IO_SEND_CMD: {
         live_lock_acquire();
         const bool still_active = !g_live.ai.io_stopping &&
@@ -365,23 +366,22 @@ void live_sess_ai_exec_io_op(live_ai_io_op_t *op)
 
         if (op->cops.rtc_send_command) {
             const xiaotai_err_t cerr =
-                op->cops.rtc_send_command(op->cs, op->rtc_gen, op->word, op->payload, op->payload_len);
+                op->cops.rtc_send_command(op->cs, op->rtc_gen, op->packet.word, op->packet.payload, op->packet.size);
             if (cerr != XIAOTAI_OK) {
-#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
-                if (op->interrupt) post_ai_io_fail(op->biz_gen, op->rtc_gen, "interrupt_send", cerr, true);
-#endif
+                if (op->kind == LIVE_AI_IO_INTERRUPT)
+                    post_ai_io_fail(op->biz_gen, op->rtc_gen, "interrupt_send", cerr, true);
                 XIAOTAI_LOGW(LIVE_TAG, "ai command send failed: gen=%llu rtc_gen=%llu word=0x%lx err=%d",
                              (unsigned long long)op->biz_gen, (unsigned long long)op->rtc_gen,
-                             (unsigned long)op->word, (int)cerr);
+                             (unsigned long)op->packet.word, (int)cerr);
             }
         }
         live_sess_post_op_drain_if_needed(op->cs, &op->cops, op->rtc_gen);
         break;
     }
     case LIVE_AI_IO_END_AND_STOP: {
-        if (op->cs && op->cops.rtc_send_command && op->payload_len > 0U) {
+        if (op->cs && op->cops.rtc_send_command && op->packet.size > 0U) {
             const xiaotai_err_t cerr =
-                op->cops.rtc_send_command(op->cs, op->rtc_gen, op->word, op->payload, op->payload_len);
+                op->cops.rtc_send_command(op->cs, op->rtc_gen, op->packet.word, op->packet.payload, op->packet.size);
             if (cerr != XIAOTAI_OK) {
                 XIAOTAI_LOGW(LIVE_TAG, "ai end_session send failed: gen=%llu rtc_gen=%llu err=%d",
                              (unsigned long long)op->biz_gen, (unsigned long long)op->rtc_gen, (int)cerr);
@@ -412,10 +412,10 @@ void live_sess_ai_exec_io_op(live_ai_io_op_t *op)
             return;
         }
         bool reply_failed = false;
-        if (op->payload_len > 0U) {
+        if (op->packet.size > 0U) {
             const xiaotai_err_t rerr =
                 (op->cs && op->cops.rtc_send_command)
-                    ? op->cops.rtc_send_command(op->cs, op->rtc_gen, op->word, op->payload, op->payload_len)
+                    ? op->cops.rtc_send_command(op->cs, op->rtc_gen, op->packet.word, op->packet.payload, op->packet.size)
                     : XIAOTAI_ERR_NOT_SUPPORTED;
             if (rerr != XIAOTAI_OK) {
                 XIAOTAI_LOGW(LIVE_TAG, "ai tool reply send failed: gen=%llu rtc_gen=%llu err=%d",
@@ -424,9 +424,9 @@ void live_sess_ai_exec_io_op(live_ai_io_op_t *op)
             }
         }
         if (!reply_failed && op->cs && op->cops.rtc_send_command) {
-            const xiaotai_err_t eerr = op->cops.rtc_send_command(
-                op->cs, op->rtc_gen, XIAOTAI_AI_WIRE_COMMAND,
-                (const uint8_t *)XIAOTAI_AI_WIRE_END_SESSION, sizeof(XIAOTAI_AI_WIRE_END_SESSION) - 1U);
+            xiaotai_err_t eerr = xiaotai_cloud_ai_end(&op->packet);
+            if (eerr == XIAOTAI_OK)
+                eerr = op->cops.rtc_send_command(op->cs, op->rtc_gen, op->packet.word, op->packet.payload, op->packet.size);
             if (eerr != XIAOTAI_OK) {
                 XIAOTAI_LOGW(LIVE_TAG, "ai handoff end_session send failed: gen=%llu rtc_gen=%llu err=%d",
                              (unsigned long long)op->biz_gen, (unsigned long long)op->rtc_gen, (int)eerr);

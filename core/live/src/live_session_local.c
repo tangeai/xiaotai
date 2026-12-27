@@ -50,9 +50,6 @@ xiaotai_err_t live_local_validate(const xiaotai_ui_request_t *q)
 {
     bool valid = false;
     switch (q->action) {
-    case XIAOTAI_UI_AI_INTERRUPT:
-        valid = q->generation && !q->value;
-        break;
     case XIAOTAI_UI_ALERT_ARM:
         valid = q->generation != 0;
         break;
@@ -101,17 +98,11 @@ uint64_t live_local_actions_locked(bool foreground)
         if (live_view_locked()->station.list_revision)
             mask |= (UINT64_C(1) << XIAOTAI_UI_WIFI_SCAN) | (UINT64_C(1) << XIAOTAI_UI_WIFI_PROFILE);
     }
-    if (live_snap_locked()->ai.state == XIAOTAI_UI_SESSION_ACTIVE && ai_handshake_complete(g_live.ai.phase) &&
-        g_live.ai.interrupt_size && (g_live.ai.phase != AI_CUT || g_live.ai.drain_deadline) &&
-        g_live.ai.transfer != AI_REPLY && !g_live.ai.io_stopping && g_live.fg_rtc_gen)
-        mask |= UINT64_C(1) << XIAOTAI_UI_AI_INTERRUPT;
     return mask;
 }
 
 xiaotai_err_t live_local_target_locked(const xiaotai_ui_request_t *q, const xiaotai_ui_wifi_profile_t *p)
 {
-    if (q->action == XIAOTAI_UI_AI_INTERRUPT)
-        return q->generation == live_snap_locked()->ai.generation ? XIAOTAI_OK : XIAOTAI_ERR_INVALID_STATE;
     if (q->action == XIAOTAI_UI_NETWORK_RETRY || q->action == XIAOTAI_UI_WIFI_SCAN) return XIAOTAI_OK;
     if (q->action != XIAOTAI_UI_WIFI_PROFILE) return live_observation_target_locked(q);
     if (!p || (q->generation && q->generation != live_view_locked()->station.list_revision)) return XIAOTAI_ERR_INVALID_STATE;
@@ -152,9 +143,6 @@ void live_local_dispatch_owner(const xiaotai_ui_request_t *q, const xiaotai_ui_w
 {
     xiaotai_err_t result;
     switch (q->action) {
-    case XIAOTAI_UI_AI_INTERRUPT:
-        live_local_interrupt_owner(q->generation);
-        return;
     case XIAOTAI_UI_NETWORK_RETRY:
     case XIAOTAI_UI_WIFI_SCAN:
     case XIAOTAI_UI_WIFI_PROFILE:

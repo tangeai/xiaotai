@@ -309,6 +309,7 @@ static void execute_ai_io_op(live_ai_io_op_t *op)
         break;
     case LIVE_AI_IO_CONNECT:
     case LIVE_AI_IO_HANDSHAKE:
+    case LIVE_AI_IO_INTERRUPT:
     case LIVE_AI_IO_SEND_CMD:
     case LIVE_AI_IO_END_AND_STOP:
     case LIVE_AI_IO_TOOL_HANDOFF:

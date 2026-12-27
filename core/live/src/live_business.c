@@ -271,14 +271,14 @@ xiaotai_err_t live_restore_settings(uint32_t needs, live_preference_load_fn load
 #if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
 static bool is_local_ui_action(uint8_t action)
 {
-    return action >= XIAOTAI_UI_AI_INTERRUPT && action <= XIAOTAI_UI_ALERT_DISARM;
+    return action >= XIAOTAI_UI_NETWORK_RETRY && action <= XIAOTAI_UI_ALERT_DISARM;
 }
 #endif
 
 static bool action_is_local_only(uint8_t action)
 {
 #if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
-    if (is_local_ui_action(action)) return action != XIAOTAI_UI_AI_INTERRUPT;
+    if (is_local_ui_action(action)) return true;
 #endif
     return action == XIAOTAI_UI_BIND_CONFIRM ||
            action == XIAOTAI_UI_BIND_RETRY ||
@@ -300,7 +300,7 @@ static xiaotai_err_t validate_payload(const xiaotai_ui_request_t *req)
         return live_local_validate(req);
     }
 #endif
-    if (req->action < XIAOTAI_UI_AI_START || req->action > XIAOTAI_UI_OTA_RECHECK) {
+    if (req->action < XIAOTAI_UI_AI_START || req->action > XIAOTAI_UI_AI_INTERRUPT) {
         return XIAOTAI_ERR_INVALID_ARG;
     }
     switch (req->action) {
@@ -360,6 +360,7 @@ static xiaotai_err_t validate_payload(const xiaotai_ui_request_t *req)
         if (req->generation == 0U || req->muted != 0U || !invite_is_zero(&req->invite))
             return XIAOTAI_ERR_INVALID_ARG;
         break;
+    case XIAOTAI_UI_AI_INTERRUPT:
     case XIAOTAI_UI_AI_SUBMIT:
     case XIAOTAI_UI_AI_STOP:
     case XIAOTAI_UI_ANSWER:
@@ -408,6 +409,7 @@ static xiaotai_err_t check_target_locked(const xiaotai_ui_request_t *req)
             return XIAOTAI_ERR_INVALID_STATE;
         if (req->value >= live_snap_locked()->device_count) return XIAOTAI_ERR_NOT_FOUND;
         break;
+    case XIAOTAI_UI_AI_INTERRUPT:
     case XIAOTAI_UI_AI_SUBMIT:
     case XIAOTAI_UI_AI_STOP:
         if (req->generation != live_snap_locked()->ai.generation) return XIAOTAI_ERR_INVALID_STATE;
