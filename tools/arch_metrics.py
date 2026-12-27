@@ -1,0 +1,419 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""3.0 architecture metrics. Run at repo root. --diff compares a Git tree
+with the current worktree (including untracked, non-ignored sources).
+Counts are lexical, without preprocessing. History uses available non-merge
+commits. Rewrite factor = added + deleted lines divided by current LOC.
+"""
+from __future__ import annotations
+
+import argparse
+import ast
+from collections import Counter
+from dataclasses import dataclass, field
+import io
+import json
+from pathlib import Path
+import posixpath
+import re
+import subprocess
+import sys
+import time
+
+from check_3_0_boundaries import CR02_SOURCE_RE, SOURCE_SUFFIXES, VENDOR_RE
+from github_guardrails import is_protected_path
+
+TABLE = "tools/3_0_header_layers.json"
+POLICY = "tools/3_0_policy.json"
+DUAL = "tools/3_0_dual_track_ledger.json"
+EXCEPTIONS = "tools/3_0_boundary_exceptions.json"
+ROOTS = {"app", "core", "common", "net", "media", "hal", "port", "boards", "firmware"}
+LABELS = [
+    "边界例外与政策", "头层登记", "生产源码行数", "live_state_t bool",
+    "①–④ 芯片条件编译", "② 线协议", "跨层暗门", "受保护头与无版本 ops",
+    "双轨台账", "live_assembly.h 扇入", "core/desk 占 core 生产源码行数", "①–④ 忙等",
+]
+C_FILES = tuple(SOURCE_SUFFIXES)
+BUILD = ("CMakeLists.txt", ".cmake")
+
+
+def git(*args, data=None):
+    return subprocess.run(["git", *args], input=data, stdout=subprocess.PIPE,
+                          check=True).stdout
+
+
+def relevant(path):
+    if re.search(r"/(?:shards/\w+_font_\w+\.inc|ui_font_cn_\d+\.c)$", path):
+        return False
+    return (path in (TABLE, POLICY, DUAL, EXCEPTIONS)
+            or path.endswith(C_FILES + BUILD + (".lua", ".py", ".sh"))
+            or path.startswith("products/") and path.endswith("/product.json"))
+
+
+def worktree():
+    files = {}
+    for raw in git("ls-files", "-z", "--cached", "--others", "--exclude-standard").split(b"\0"):
+        name = raw.decode()
+        if relevant(name):
+            path = Path(name)
+            if not path.is_symlink() and path.is_file():
+                files[name] = path.read_text(encoding="utf-8", errors="replace")
+    return files
+
+
+def baseline(ref):
+    """Batch-read blobs without checking out or executing code from ref."""
+    tree = git("rev-parse", "--verify", "--end-of-options", ref + "^{tree}").strip()
+    blobs = {}
+    for row in git("ls-tree", "-rz", tree).split(b"\0"):
+        if row.startswith(b"100"):
+            meta, name = row.split(b"\t", 1)
+            if relevant(name.decode()):
+                blobs[name.decode()] = meta.split()[-1]
+    stream = io.BytesIO(git("cat-file", "--batch", data=b"".join(v + b"\n" for v in blobs.values())))
+    files = {}
+    for name in blobs:
+        size = int(stream.readline().split()[2])
+        files[name] = stream.read(size).decode(errors="replace")
+        stream.read(1)
+    return files
+
+
+def layer(path):
+    if path.startswith(("core/media/", "core/media_plugins/")):
+        return "media"
+    if path.startswith("common/framework/"):
+        return "framework"
+    return path.split("/")[0]
+
+
+def ledger_count(value):
+    """Lists are row collections. Nested policy sections may group multiple lists."""
+    if isinstance(value, list):
+        return len(value)
+    if isinstance(value, dict):
+        if "path" in value or "issue" in value:
+            return 1
+        return sum(ledger_count(v) for k, v in value.items() if not k.startswith("_"))
+    return 0
+
+
+def header_errors(files):
+    table = json.loads(files.get(TABLE, "{}")).get("headers", {})
+    actual = {}
+    for path in files:
+        if (path.split("/")[0] in ROOTS and "/include/xiaotai/" in path
+                and path.endswith(".h") and "/tests/" not in path):
+            key = path.split("/include/")[-1]
+            actual[key] = "common" if layer(path) == "framework" else layer(path)
+    return {"stale": sorted(table.keys() - actual.keys()),
+            "missing": sorted(actual.keys() - table.keys()),
+            "wrong": sorted(k for k in actual.keys() & table.keys() if actual[k] != table[k])}
+
+
+# Preserve newlines for LOC and preserve literals only for include/JSON checks.
+TOKEN = re.compile(r"""//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'""", re.S)
+INCLUDE = re.compile(r'^\s*#\s*include\s*[<"]([^>"]+)[>"]', re.M)
+CHIP = re.compile(r"(?i)(?:^|_)(?:esp32\w*|esp_platform|esp_idf\w*|bk7\d{3}\w*|"
+                  r"beken|armino|freertos|sf32\w*|rv11\d\d|xtensa)(?:_|$)")
+GUARD = re.compile(r"^\s*#\s*(?:if|ifdef|ifndef|elif)\b(.*)", re.M)
+COMMAND = re.compile(r"^\s*#\s*define\s+(\w+)\s+\(*\s*(0x[\da-f]{4})[ul]*\b", re.M | re.I)
+CROSS = re.compile(r"(?:^|(?<=[;}]))\s*(?!return\b)(?:\w+[\s*]+)+"
+                   r"(xiaotai_(?:hal|net|media|ui)_\w+)\s*\([^;{}]*\)\s*;", re.M)
+WEAK = re.compile(r"__attribute__\s*\(\s*\(\s*(?:__)?weak(?:__)?\s*\)\s*\)")
+FUNCTION = re.compile(r"(\w+)\s*\([^;{}]*\)\s*$")
+STRUCT = re.compile(r"typedef\s+struct(?:\s+\w+)?\s*$")
+
+
+def strip_comments(text):
+    return TOKEN.sub(lambda m: " " + "\n" * m[0].count("\n") if m[0][0] == "/" else m[0], text)
+
+
+def blocks(code):
+    """Yield top-level brace pairs, including nested structs in their parent."""
+    depth = 0
+    for token in re.finditer(r"[{}]", code):
+        if token[0] == "{":
+            if depth == 0:
+                start = token.start()
+            depth += 1
+        elif depth:
+            depth -= 1
+            if depth == 0:
+                yield start, token.end()
+
+
+def module(path):
+    parts = path.split("/")
+    return parts[:1] if len(parts) < 2 or parts[1] in ("src", "include", "internal") else parts[:2]
+
+
+def private_import(path, target):
+    if "../" not in target or "src" not in target.split("/"):
+        return False
+    dest = posixpath.normpath(posixpath.join(posixpath.dirname(path), target))
+    return module(path) != module(dest)
+
+
+@dataclass
+class Scan:
+    ledgers: dict
+    headers: dict
+    sizes: dict = field(default_factory=dict)
+    protected: dict = field(default_factory=dict)
+    ops: set = field(default_factory=set)
+    functions: dict = field(default_factory=dict)
+    hub: set = field(default_factory=set)
+    hits: Counter = field(default_factory=Counter)
+    flags: int = 0
+    guards: int = 0
+
+    def hit(self, rule, path, kind, detail=""):
+        self.hits[rule, path, kind, detail] += 1
+
+    def python_functions(self, path, text):
+        try:
+            tree = ast.parse(text)
+        except SyntaxError:
+            return  # Syntax is checked separately, never turn a warning into a failure.
+        lines = text.splitlines()
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                size = node.end_lineno - node.lineno + 1
+                if size > 150:
+                    self.functions[path, node.name] = (size, lines[node.lineno - 1:node.end_lineno])
+
+    def structures(self, path, code, text):
+        previous = 0
+        for start, end in blocks(code):
+            prefix = code[previous:start].rsplit(";", 1)[-1]
+            previous = end
+            if STRUCT.search(prefix):
+                name = re.match(r"\s*(\w+)\s*;", code[end:end + 200])
+                if not name:
+                    continue
+                body = code[start + 1:end - 1]
+                if name[1] == "live_state_t":
+                    for fields in re.findall(r"\bbool\s+([^;(){}]+);", body):
+                        self.flags += 1 + fields.count(",")
+                if (path in self.protected and name[1].endswith("_ops_t")
+                        and not re.match(r"\s*uint16_t\s+major\s*(?:,|;\s*uint16_t)\s*"
+                                         r"minor\s*;\s*uint32_t\s+size\s*;", body)):
+                    self.ops.add((path, name[1]))
+            elif end - start > 150:
+                func = FUNCTION.search(prefix)
+                if func:
+                    signature = prefix[func.start():]
+                    lines = code.count("\n", start, end) + 1 + signature.count("\n")
+                    if lines > 150:
+                        first = code.count("\n", 0, start) - signature.count("\n")
+                        self.functions[path, func[1]] = (lines, text.splitlines()[first:first + lines])
+
+    def source(self, path, text, allowed):
+        group = layer(path)
+        clean = re.sub(r'extern\s+"C"\s*\{', ' ', strip_comments(text))
+        code = TOKEN.sub(lambda m: " " + "\n" * m[0].count("\n"), clean)
+        if is_protected_path(path) and path.endswith((".h", ".hpp")):
+            self.protected[path] = self.sizes[path]
+        self.structures(path, code, text)
+        if path.split("/")[0] not in ROOTS:
+            return
+        upper = group in ("app", "core", "framework")
+        for header in INCLUDE.findall(clean):
+            if header.split("/")[-1] == "live_assembly.h":
+                self.hub.add(path)
+            if private_import(path, header):
+                self.hit(3, path, "private-include", header)
+            if upper and (VENDOR_RE.match(header) or CR02_SOURCE_RE.search(header)):
+                self.hit(4, path, "vendor", header)
+            if group == "core" and re.search(r"(^|/)json[^/]*\.h$", header, re.I):
+                self.hit(6, path, "json", header)
+        if path.startswith("common/") and "/include/" in path:
+            for match in CROSS.finditer(code):
+                self.hit(3, path, "common", match[1])
+        if path not in allowed:
+            for _ in WEAK.finditer(code):
+                self.hit(3, path, "weak")
+        if upper or group in ("net", "media"):
+            for condition in GUARD.findall(code):
+                for word in re.findall(r"\w+", condition):
+                    if CHIP.search(word):
+                        self.guards += 1
+                        if upper:
+                            self.hit(4, path, "chip", word)
+                        break
+            for loop in re.finditer(r"\bwhile\s*\(([^;{}]*)\)\s*\{?\s*xiaotai_delay_ms\s*\(", code):
+                self.hit(7, path, "busy-wait", "".join(loop[1].split()))
+        if upper:
+            for match in CR02_SOURCE_RE.finditer(code):
+                self.hit(4, path, "hardware", match[0])
+            for call in re.findall(r"\b((?:esp|bk)_\w+)\s*\(", code):
+                self.hit(4, path, "sdk", call)
+        if group == "core":
+            for name, value in COMMAND.findall(code):
+                self.hit(6, path, "command", name + "=" + value)
+            for word in re.findall(r"\b(?:wx_\w*|\w*openid\w*|\w+_wx_\w*)", clean, re.I):
+                self.hit(6, path, "wechat", word)
+
+
+def scan(files):
+    ledgers = {p: json.loads(files.get(p, "[]")) for p in (EXCEPTIONS, POLICY, DUAL)}
+    result = Scan({p: ledger_count(v) for p, v in ledgers.items()}, header_errors(files))
+    policy = ledgers[POLICY]
+    weak = policy.get("weak_allowlist", []) if isinstance(policy, dict) else []
+    allowed = {item if isinstance(item, str) else item["path"] for item in weak}
+    for path, text in files.items():
+        parts = path.split("/")
+        if path.endswith("_test.c") and "src" in parts:
+            result.hit(3, path, "src-test")
+        if {"tests", "test", "generated", "third_party", "vendor"} & set(parts):
+            continue
+        if (parts[-1].startswith("test_") or path.endswith(("_test.c", "_test.h", "_test.cpp"))
+                or re.search(r"(?i)auto.generated|generated by|@generated|do not edit", text[:300])):
+            continue
+        if path.endswith(BUILD):
+            for target in re.findall(r'(?:\.\./)+[\w./-]*?/src/?(?=["\s)]|$)', re.sub(r"#.*", "", text)):
+                if private_import(path, target):
+                    result.hit(3, path, "cmake", target)
+        elif path.endswith(C_FILES + (".lua", ".py", ".sh")):
+            result.sizes[path] = len(text.splitlines())
+            if path.endswith(C_FILES):
+                result.source(path, text, allowed)
+            elif path.endswith(".py") and result.sizes[path] > 150:
+                result.python_functions(path, text)
+        elif path.endswith("/product.json"):
+            for match in CR02_SOURCE_RE.finditer(text):
+                result.hit(4, path, "product", match[0])
+    return result
+
+
+def history(sizes):
+    now = time.time()
+    days = (7, 30)
+    commits = {d: Counter() for d in days}
+    churn = {d: Counter() for d in days}
+    log = git("log", "--no-merges", "--no-renames", "--since=30 days ago",
+              "--format=@%ct %s", "--numstat").decode(errors="replace")
+    windows = []
+    for line in log.splitlines():
+        if line.startswith("@"):
+            stamp, _, subject = line[1:].partition(" ")
+            windows = [d for d in days if now - int(stamp) <= d * 86400]
+            kind = re.match(r"^(fix|refactor)(?:\([^)]*\))?!?[:：]", subject, re.I)
+            if kind:
+                for d in windows:
+                    commits[d][kind[1].lower()] += 1
+        elif line and line[0].isdigit():
+            added, deleted, path = line.split("\t", 2)
+            if sizes.get(path, 0) > 1500:
+                for d in windows:
+                    churn[d][path] += int(added) + int(deleted)
+    result = {}
+    for d, counts in commits.items():
+        fix, refactor = counts["fix"], counts["refactor"]
+        result[f"{d}d"] = dict(fix=fix, refactor=refactor,
+                               fix_refactor=round(fix / refactor, 3) if refactor else None,
+                               rewrite={p: round(n / sizes[p], 3) for p, n in churn[d].most_common()})
+    result["shallow"] = git("rev-parse", "--is-shallow-repository").strip() == b"true"
+    return result
+
+
+def summarize(scan):
+    def totals(rule):
+        counts = Counter()
+        for (number, _, kind, _), n in scan.hits.items():
+            if number == rule:
+                counts[kind] += n
+        return dict(counts)
+
+    def lines(prefix):
+        return sum(n for p, n in scan.sizes.items() if p.startswith(prefix))
+
+    core, desk = lines("core/"), lines("core/desk/")
+    hub = sorted({layer(p) for p in scan.hub})
+    return {
+        "M1": dict(exceptions=scan.ledgers[EXCEPTIONS], policy=scan.ledgers[POLICY]),
+        "M2": {k: len(v) for k, v in scan.headers.items()},
+        "M3": dict(over_1500=sum(n > 1500 for n in scan.sizes.values()),
+                   max_lines=max(scan.sizes.values(), default=0),
+                   largest=max(scan.sizes, key=scan.sizes.get, default=None)),
+        "M4": scan.flags, "M5": scan.guards, "M6": totals(6), "M7": totals(3),
+        "M8": dict(headers=len(scan.protected), lines=sum(scan.protected.values()),
+                   unversioned_ops=len(scan.ops)),
+        "M9": scan.ledgers[DUAL],
+        "M10": dict(layers=len(hub), names=hub, files=len(scan.hub)),
+        "M11": dict(desk=desk, core=core, ratio=round(desk / core, 4) if core else None),
+        "M12": sum(totals(7).values()), "history": history(scan.sizes),
+    }
+
+
+def compare(old, new):
+    errors = []
+    for path, count in new.ledgers.items():
+        if count > old.ledgers[path]:
+            errors.append(f"R1 {path} {old.ledgers[path]} -> {count}")
+    for kind, names in new.headers.items():
+        if len(names) > len(old.headers[kind]):
+            errors.append(f"R2 {kind} {sorted(set(names) - set(old.headers[kind]))}")
+    for (rule, path, kind, detail), n in sorted((new.hits - old.hits).items()):
+        errors.append(f"R{rule} {path} {kind} {detail} +{n}")
+    if new.flags > old.flags:
+        errors.append(f"R5 live_state_t bool {old.flags} -> {new.flags}")
+    for path, size in new.sizes.items():
+        before = old.sizes.get(path, 0)
+        if before > 1500 and size > before + 30:
+            errors.append(f"R8 {path} {before} -> {size}")
+        if path not in old.sizes and size > 800:
+            print(f"WARNING new-file {path} {size}")
+    for key, value in new.functions.items():
+        if value != old.functions.get(key):
+            print("WARNING function", *key, value[0])
+    for path, size in new.protected.items():
+        if size > old.protected.get(path, 0):
+            print("WARNING protected", path, size)
+    for item in sorted(new.ops - old.ops):
+        print("WARNING ops", *item)
+    if new.hub != old.hub:
+        print("WARNING fan-in live_assembly.h", len(old.hub), "->", len(new.hub),
+              sorted(new.hub ^ old.hub))
+    for error in errors:
+        print("ERROR", error)
+    print(f"{len(errors)} regression(s)")
+    return int(bool(errors))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--format", choices=("json", "md", "json,md"), default="json")
+    parser.add_argument("--diff", metavar="REF")
+    args = parser.parse_args()
+    current = scan(worktree())
+    if args.diff:
+        return compare(scan(baseline(args.diff)), current)
+    report = summarize(current)
+    if "json" in args.format:
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+    if "md" in args.format:
+        print("| 指标 | 名称 | 值 |\n|---|---|---|")
+        for i, label in enumerate(LABELS, 1):
+            print(f"| M{i} | {label} | {json.dumps(report[f'M{i}'], ensure_ascii=False)} |")
+        print("\n### Git history\n")
+        if report["history"]["shallow"]:
+            print("浅克隆，仅统计本地可见的非合并提交。\n")
+        for key in ("7d", "30d"):
+            window = report["history"][key]
+            ratio = window["fix_refactor"]
+            print(f"#### {key} · fix / refactor = {window['fix']} / {window['refactor']}"
+                  f" ({ratio if ratio is not None else 'N/A'})\n")
+            print("| 热点文件 | 改写倍数（增删行数 / 当前行数） |\n|---|---:|")
+            for path, factor in window["rewrite"].items():
+                print(f"| {path} | {factor} |")
+            print()
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except (OSError, ValueError, subprocess.CalledProcessError) as exc:
+        sys.exit(f"arch_metrics: {exc}")
