@@ -572,25 +572,54 @@ def render(board, quote):
 # same pixel sink without linking HAL. Only the adapter owns the display.
 DISPLAY_ADAPTER = b"""// SPDX-License-Identifier: MIT
 #include "xiaotai_frame_sink.h"
+#include "xiaotai_product_config.h"
 #ifdef ESP_PLATFORM
 #include "xiaotai/hal.h"
 
 static const xiaotai_display_t *display;
 
-static xiaotai_err_t begin_frame(uint16_t *width, uint16_t *height)
+static xiaotai_err_t begin_frame(frame_config_t *frame)
 {
     display = xiaotai_hal_display(0);
     if (!display) return XIAOTAI_ERR_INVALID_STATE;
     xiaotai_err_t err = display->open(display->self, NULL);
     if (err != XIAOTAI_OK) return err;
-    *width = display->desc.width;
-    *height = display->desc.height;
+    const xiaotai_display_desc_t *d = &display->desc;
+    const bool sideways = d->rotation & 1u;
+    const uint16_t native_w = sideways ? d->height : d->width;
+    const uint16_t native_h = sideways ? d->width : d->height;
+    if (d->rotation > 3 || ((d->flags & XIAOTAI_DISPLAY_EVEN_AREAS) && (native_w & 1u)) ||
+        ((d->flags & XIAOTAI_DISPLAY_EVEN_ROWS) && (native_h & 1u))) return XIAOTAI_ERR_INVALID_ARG;
+    const uint32_t alignment = sideways ? XIAOTAI_DISPLAY_EVEN_AREAS : XIAOTAI_DISPLAY_EVEN_ROWS;
+    *frame = (frame_config_t){
+        .width = d->width, .height = d->height, .strip_rows = (d->flags & alignment) ? 2 : 1,
+        .swap_bytes = (d->flags & XIAOTAI_DISPLAY_SWAP_BYTES) != 0,
+    };
     return XIAOTAI_OK;
 }
 
 static xiaotai_err_t write_pixels(uint16_t x, uint16_t y, uint16_t w, uint16_t h, const uint16_t *pixels)
 {
-    const xiaotai_rect_t area = {x, y, w, h};
+    const xiaotai_display_desc_t *d = &display->desc;
+    if (!pixels || !w || !h || w > XIAOTAI_SCREEN_WIDTH || h > MAX_STRIP_ROWS ||
+        x + w > d->width || y + h > d->height) return XIAOTAI_ERR_INVALID_ARG;
+    xiaotai_rect_t area = {x, y, w, h};
+    if (d->rotation) {
+        /* Match HAL live_display: map both the window and its packed RGB565 pixels. */
+        static uint16_t rotated[XIAOTAI_SCREEN_WIDTH * MAX_STRIP_ROWS];
+        if (d->rotation == 1) area = (xiaotai_rect_t){y, d->width - x - w, h, w};
+        if (d->rotation == 2) area = (xiaotai_rect_t){d->width - x - w, d->height - y - h, w, h};
+        if (d->rotation == 3) area = (xiaotai_rect_t){d->height - y - h, x, h, w};
+        for (unsigned j = 0; j < h; ++j) {
+            for (unsigned i = 0; i < w; ++i) {
+                unsigned dst = (w - 1 - i) * h + j;
+                if (d->rotation == 2) dst = (h - 1 - j) * w + w - 1 - i;
+                if (d->rotation == 3) dst = i * h + h - 1 - j;
+                rotated[dst] = pixels[j * w + i];
+            }
+        }
+        pixels = rotated;
+    }
     return display->present(display->self, &area, pixels);
 }
 
@@ -599,12 +628,9 @@ static xiaotai_err_t finish_frame(void)
     return display->set_backlight ? display->set_backlight(display->self, 100) : XIAOTAI_OK;
 }
 #else
-#include "xiaotai_product_config.h"
-
-static xiaotai_err_t begin_frame(uint16_t *width, uint16_t *height)
+static xiaotai_err_t begin_frame(frame_config_t *frame)
 {
-    *width = XIAOTAI_SCREEN_WIDTH;
-    *height = XIAOTAI_SCREEN_HEIGHT;
+    *frame = (frame_config_t){.width = XIAOTAI_SCREEN_WIDTH, .height = XIAOTAI_SCREEN_HEIGHT, .strip_rows = 1};
     return XIAOTAI_OK;
 }
 
