@@ -50,7 +50,7 @@ static const xiaotai_chip_cap_t caps[] = {
     BUS(I2C, 0, BUS_BYTES, bus_i2c),
     BUS(SPI, 0, BUS_BYTES, bus_spi),
     BUS(GPIO, XIAOTAI_GPIO_TASK | XIAOTAI_GPIO_VIRTUAL | XIAOTAI_GPIO_PULL, BUS_VIRTUAL, bus_gpio),
-    BUS(PWM, 0, PWM_LIMIT, bus_pwm),
+    BUS(PWM, XIAOTAI_PWM_CONFIG, PWM_LIMIT, bus_pwm),
 #ifdef BUS_OTA
     BUS(OTA, XIAOTAI_OTA_ROLLBACK | XIAOTAI_OTA_SLOT_BYTES | XIAOTAI_OTA_OBSERVE, 4096U, bus_ota),
 #endif

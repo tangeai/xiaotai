@@ -124,6 +124,8 @@ static struct {
 
     int pwm_init_calls;
     int pwm_stop_calls;
+    bk_err_t next_pwm_start_err;
+    uint32_t pwm_last_channel;
     uint32_t pwm_last_period;
     uint32_t pwm_last_duty;
 
@@ -410,13 +412,19 @@ bk_err_t bk_gpio_disable_interrupt(gpio_id_t id)
 
 bk_err_t bk_pwm_init(pwm_chan_t ch, const pwm_init_config_t *cfg)
 {
-    (void)ch;
+    m.pwm_last_channel = ch;
     ++m.pwm_init_calls;
     m.pwm_last_period = cfg->period_cycle;
     m.pwm_last_duty = cfg->duty_cycle;
     return BK_OK;
 }
-bk_err_t bk_pwm_start(pwm_chan_t ch) { (void)ch; return BK_OK; }
+bk_err_t bk_pwm_start(pwm_chan_t ch)
+{
+    (void)ch;
+    bk_err_t rc = m.next_pwm_start_err;
+    m.next_pwm_start_err = BK_OK;
+    return rc;
+}
 bk_err_t bk_pwm_stop(pwm_chan_t ch) { (void)ch; ++m.pwm_stop_calls; return BK_OK; }
 bk_err_t bk_pwm_deinit(pwm_chan_t ch) { (void)ch; return BK_OK; }
 
@@ -1163,10 +1171,39 @@ static void test_gpio_dual_edge_pwm_display_pcm_codec(void)
     uint32_t actual_hz = 0U, actual_ppm = 0U;
     assert(pwm->set(ch, 1000U, 500000U, &actual_hz, &actual_ppm) == XIAOTAI_OK);
     assert(actual_hz == 1000U && actual_ppm == 500000U);
+    assert(m.pwm_last_channel == 5);
+    xiaotai_pwm_t *second = NULL;
+    assert(pwm->open(24, &second) == XIAOTAI_ERR_BUSY);
     assert(pwm->set(ch, 40000U, 1U, &actual_hz, &actual_ppm) == XIAOTAI_ERR_NOT_SUPPORTED);
     m.gpio_levels[25] = 1U;
     assert(pwm->close(ch) == XIAOTAI_OK);
     assert(m.gpio_levels[25] == 0U); /* bus_wave_stop drives LOW per chip-interface.md:105 */
+    const xiaotai_pwm_config_ops_t *ext = xiaotai_chip_query(XIAOTAI_CHIP_PWM)->ops;
+    xiaotai_pwm_config_t config = {.active_low = 1, .explicit_route = 1, .channel = 2};
+    assert(ext->open_config(25, &config, &ch) == XIAOTAI_ERR_NOT_SUPPORTED);
+    config.channel = 12;
+    assert(ext->open_config(25, &config, &ch) == XIAOTAI_ERR_NOT_FOUND);
+    config.timer = 5;
+    config.channel = 11;
+    assert(ext->open_config(25, &config, &ch) == XIAOTAI_ERR_NOT_FOUND);
+    assert(!ext->open_config(37, &config, &ch));
+    assert(!pwm->set(ch, 1000, 0, &actual_hz, &actual_ppm) && m.pwm_last_channel == 11);
+    assert(!ext->close_at(ch, 0));
+    config.timer = 2;
+    config.channel = 5;
+    assert(!ext->open_config(25, &config, &ch) && m.gpio_levels[25] == 1);
+    assert(!pwm->set(ch, 1000, 250000, &actual_hz, &actual_ppm));
+    assert(actual_ppm == 250000 && m.pwm_last_duty == 19500);
+    m.next_pwm_start_err = BK_FAIL;
+    assert(pwm->set(ch, 2000, 500000, &actual_hz, &actual_ppm) != XIAOTAI_OK);
+    assert(actual_hz == 1000 && actual_ppm == 250000);
+    assert(m.pwm_last_period == 26000 && m.pwm_last_duty == 19500);
+    assert(!pwm->set(ch, 1000, 0, &actual_hz, &actual_ppm) && m.pwm_last_duty == 26000);
+    assert(!pwm->set(ch, 1000, 1000000, &actual_hz, &actual_ppm) && !m.pwm_last_duty);
+    m.gpio_unmap_next_err = BK_FAIL;
+    int stops = m.pwm_stop_calls;
+    assert(ext->close_at(ch, 1) != XIAOTAI_OK && m.pwm_stop_calls == stops);
+    assert(!pwm->close(ch) && m.gpio_levels[25] == 1);
 
     /* Display: overflow rejection, stride rejection, and strided REGION packing
      * with reusable per-stream XIAOTAI_MEM_DMA buffer (grow + OOM rollback + close free). */

@@ -15,7 +15,7 @@
 /* Unrelated entries referenced by the real chip registry. */
 const xiaotai_gpio_ops_t bus_gpio = {0};
 const xiaotai_kv_ro_ops_t bus_kv_ro = {0};
-const xiaotai_pwm_ops_t bus_pwm = {0};
+const xiaotai_pwm_config_ops_t bus_pwm = {0};
 const xiaotai_i2c_ops_t bus_i2c = {0};
 const xiaotai_spi_ops_t bus_spi = {0};
 

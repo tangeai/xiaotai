@@ -13,7 +13,7 @@ enum {
     BUS_PINS = 96,
     BUS_PORTS = 4,
     BUS_VIRTUAL = 64,
-    PWM_LIMIT = 40000,
+    PWM_LIMIT = 100000,
     BUS_KV_RO_LIMIT = XIAOTAI_KV_VALUE_MAX,
 };
 typedef struct {
@@ -30,7 +30,8 @@ static inline uint32_t remaining(bus_budget b)
 }
 static inline bool expired(bus_budget b) { return b.ms && !remaining(b); }
 struct xiaotai_pwm {
-    uint32_t pin, index, hz, duty;
+    uint32_t pin, timer, channel, hz, duty, resolution_bits, active_low, idle_level;
+    bool timer_ready, channel_ready, pin_held, closing;
 };
 struct xiaotai_spi {
     uint32_t port, cs, hz, mode;
@@ -69,10 +70,17 @@ int bus_pin_write(uint32_t pin, uint32_t level);
 int bus_pin_reset(uint32_t pin);
 int bus_watch(uint32_t pin, uint32_t edges, xiaotai_gpio_irq_t, void *);
 int bus_unwatch(uint32_t pin, bus_budget);
+typedef struct {
+    uint32_t timers, channels, max_bits;
+    // Nonzero when each timer owns a fixed group of consecutive channels.
+    uint32_t channels_per_timer;
+    const uint8_t *fixed_pins;
+} bus_wave_limits_t;
+extern const bus_wave_limits_t bus_wave_limits;
 int bus_wave_set(xiaotai_pwm_t *, uint32_t, uint32_t, uint32_t *, uint32_t *);
 int bus_wave_stop(xiaotai_pwm_t *);
 extern const xiaotai_gpio_ops_t bus_gpio;
 extern const xiaotai_kv_ro_ops_t bus_kv_ro;
-extern const xiaotai_pwm_ops_t bus_pwm;
+extern const xiaotai_pwm_config_ops_t bus_pwm;
 extern const xiaotai_i2c_ops_t bus_i2c;
 extern const xiaotai_spi_ops_t bus_spi;
