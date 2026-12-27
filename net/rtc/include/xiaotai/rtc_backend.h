@@ -22,6 +22,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "xiaotai/codec.h"
 #include "xiaotai/port/err.h"
 
 #ifdef __cplusplus
@@ -222,6 +223,7 @@ typedef struct {
     /* Internal to ④a only. Reject the specified service invitation without
      * opening a connection. Borrow strings until return, never log them. */
     xiaotai_err_t (*reject_service)(void *self, const char *service, const char *token, uint8_t reason, int *detail);
+    xiaotai_ops_version_t ops_version;
 } xiaotai_rtc_backend_ops_t;
 
 /* A backend: its ops and its state. */

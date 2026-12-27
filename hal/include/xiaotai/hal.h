@@ -29,7 +29,7 @@
  *     - a removable part satisfies no need (xiaotai/needs.h), so no build or
  *       start check relies on a device being plugged in.
  * - self is passed back unchanged as the first argument of every function.
- * - Functions return xiaotai_err_t (ESP-IDF codes). A NULL function pointer
+ * - Functions return xiaotai_err_t. A NULL function pointer
  *   means the part lacks that capability; pointers marked "required" are never
  *   NULL. Callers own every buffer they pass; a part keeps no pointer to it
  *   after the call returns.
@@ -39,9 +39,9 @@
  * - Memory a part allocates is requested by purpose (xiaotai/port/mem.h).
  * - No part function except creation ([board]) and functions tagged [flash]
  *   calls the flash driver or anything else that disables the cache (flash or
- *   partition reads and writes, NVS, OTA): the caller's stack, and the
+ *   partition reads and writes, persistent storage, updates): the caller's stack, and the
  *   buffers it passes, may be in external RAM, which cannot be reached while
- *   the cache is off (ESP-IDF asserts). Persistent values go through the kv
+ *   the cache is off. Persistent values go through the kv
  *   port (xiaotai/port/kv.h), whose worker runs the flash work on its own
  *   internal stack; reading data the build placed in flash (constants, a
  *   memory-mapped image) is plain memory access and allowed. The owning
@@ -163,6 +163,7 @@ typedef struct xiaotai_audio_input {
     /* [any] Never blocks. */
     void (*stats)(void *self, xiaotai_audio_stats_t *stats);
     void *self;
+    xiaotai_ops_version_t ops_version;
 } xiaotai_audio_input_t;
 
 enum {
@@ -213,6 +214,7 @@ typedef struct xiaotai_audio_output {
     /* [any] Never blocks. */
     void (*stats)(void *self, xiaotai_audio_stats_t *stats);
     void *self;
+    xiaotai_ops_version_t ops_version;
 } xiaotai_audio_output_t;
 
 /* Optional PCM timing operations. Only engines and providers built together
@@ -263,7 +265,7 @@ typedef enum {
     XIAOTAI_PIXEL_RGB888,
     /* 1 bit per pixel in vertical bytes: each byte is 8 rows of one column,
      * least significant bit on top; bytes run left to right, then page by page
-     * downwards (the native layout of SSD1306-class panels). */
+     * downwards. */
     XIAOTAI_PIXEL_MONO1_VLSB,
     XIAOTAI_PIXEL_XRGB8888,   /* 32 bits per pixel in memory: blue, green, red, unused */
 } xiaotai_pixel_t;
@@ -330,13 +332,12 @@ typedef struct {
 } xiaotai_display_desc_t;
 
 /* What a platform renderer may use instead of present(): the port's own
- * handles. On ESP-IDF: esp_lcd_panel_handle_t, esp_lcd_panel_io_handle_t and
- * esp_lcd_touch_handle_t; on the host all NULL. The part owns them; the
+ * opaque handles. On the host all are NULL. The part owns them; the
  * renderer borrows them for the life of the display. */
 enum {
     XIAOTAI_SCANOUT_UNSPECIFIED = 0,
-    XIAOTAI_SCANOUT_DPI,        /* ESP-IDF MIPI DSI's DPI framebuffer engine */
-    XIAOTAI_SCANOUT_RGB,        /* ESP-IDF's RGB (parallel) LCD framebuffer engine */
+    XIAOTAI_SCANOUT_DPI,        /* DPI framebuffer engine */
+    XIAOTAI_SCANOUT_RGB,        /* RGB (parallel) LCD framebuffer engine */
 };
 
 typedef struct xiaotai_display_handles {
@@ -400,9 +401,9 @@ typedef struct xiaotai_display {
      * buffer is shown by switching to it, any other source is copied. */
     xiaotai_err_t (*present)(void *self, const xiaotai_rect_t *area, const void *pixels);
     /* [engine] Polled by the renderer. *count: touched points written, at most
-     * capacity; 0 when released. At most one bus transfer per poll except
-     * GT911, which needs up to three (status, optional data, acknowledge).
-     * GT911 uses finite waits for each transfer, not one wall-clock
+     * capacity; 0 when released. At most one bus transfer per poll unless
+     * separate status, data and acknowledge transfers are required (up to
+     * three). Each transfer has a finite wait without a shared wall-clock
      * deadline for the whole poll. */
     xiaotai_err_t (*read_touch)(void *self, xiaotai_touch_point_t *points, size_t capacity, size_t *count);
     void *self;
@@ -417,6 +418,7 @@ typedef struct xiaotai_display {
      * resources and refuses another open. A second open during startup is
      * rejected with BUSY. Ordinary open() stays idempotent when not starting. */
     xiaotai_err_t (*open_bound)(void *self, xiaotai_display_bind_fn bind, void *ctx);
+    xiaotai_ops_version_t ops_version;
 } xiaotai_display_t;
 
 /* ------------------------------------------------------------------- touch */
@@ -442,6 +444,7 @@ typedef struct xiaotai_touch {
      * controller; open() restarts it. */
     xiaotai_err_t (*close)(void *self);
     void *self;
+    xiaotai_ops_version_t ops_version;
 } xiaotai_touch_t;
 
 /* ------------------------------------------------------------------- input */
@@ -503,7 +506,7 @@ enum {
 
 typedef struct {
     xiaotai_input_kind_t kind;
-    const char *role;              /* "main", "volume_up", "volume_down", "doorbell", "voice", "door_contact", ... */
+    const char *role;              /* logical role assigned by the board */
     uint32_t events;               /* XIAOTAI_INPUT_* bits this part can report */
     int32_t level_min, level_max;  /* XIAOTAI_INPUT_LEVEL: range of read_level(); otherwise 0 */
 } xiaotai_input_desc_t;
@@ -528,6 +531,7 @@ typedef struct xiaotai_input {
      * poll()). XIAOTAI_ERR_NOT_FOUND before the first LEVEL. */
     xiaotai_err_t (*read_level)(void *self, int32_t *level);
     void *self;
+    xiaotai_ops_version_t ops_version;
 } xiaotai_input_t;
 
 /* ------------------------------------------------------------------ output */
@@ -541,7 +545,7 @@ typedef enum {
 
 typedef struct {
     xiaotai_output_kind_t kind;
-    /* "status", "door", "door.gate", ...: a family name, optionally followed
+    /* A family name, optionally followed
      * by "." and a name of its own (see "Output ownership"). */
     const char *role;
     uint16_t pixels;               /* individually set elements (LED strip); 1 for a single element */
@@ -556,11 +560,12 @@ typedef struct xiaotai_output {
      * the board needs (total brightness) are applied by the part. */
     xiaotai_err_t (*write)(void *self, const uint8_t *rgb, size_t count);
     void *self;
+    xiaotai_ops_version_t ops_version;
 } xiaotai_output_t;
 
 /* Output ownership. The role family of an output is its role up to the first
- * "." ("door.gate" is in family "door"). A component that drives the outputs
- * of a family itself (the lock module: "door") claims the family in its
+ * ".". A component that drives the outputs
+ * of a family itself claims the family in its
  * init(); from then on only the claimant calls those parts. Every output of an
  * unclaimed family belongs to the feedback engine, which drives the kinds it
  * renders and leaves the others untouched. Ownership is thus decided by the
@@ -690,6 +695,7 @@ typedef struct xiaotai_camera {
      * frames or cannot force a keyframe. Requests the next encoded frame
      * (e.g. XIAOTAI_CAMERA_H264) to be an IDR keyframe. */
     xiaotai_err_t (*request_keyframe)(void *self);
+    xiaotai_ops_version_t ops_version;
 } xiaotai_camera_t;
 
 /* ----------------------------------------------------------------- network */
@@ -831,6 +837,7 @@ typedef struct xiaotai_network {
         = nullptr
 #endif
         ;
+    xiaotai_ops_version_t ops_version;
 } xiaotai_network_t;
 
 /* ------------------------------------------------------------- measurement */
@@ -868,6 +875,7 @@ typedef struct xiaotai_measurement {
      * any other error: the sensor did not answer, read again later. */
     xiaotai_err_t (*read)(void *self, int32_t *value);
     void *self;
+    xiaotai_ops_version_t ops_version;
 } xiaotai_measurement_t;
 
 /* ------------------------------------------------------------- board query */

@@ -54,6 +54,7 @@
     "xiaotai/esp_app.h": "firmware",
     "xiaotai/eventlog.h": "common",
     "xiaotai/eventlog_config.h": "common",
+    "xiaotai/format.h": "common",
     "xiaotai/framework.h": "common",
     "xiaotai/framework_config.h": "common",
     "xiaotai/hal.h": "hal",

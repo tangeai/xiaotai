@@ -52,6 +52,7 @@ typedef struct {
     /* [any] Optional independent touch part by index (FR-HAL-02); NULL when
      * the board has no standalone touch part or uses legacy display->read_touch. */
     const xiaotai_touch_t *(*touch)(void *ctx, size_t index);
+    xiaotai_ops_version_t ops_version;
 } xiaotai_board_ops_t;
 
 /* The selected board. Defined by exactly one board package of the build. */
