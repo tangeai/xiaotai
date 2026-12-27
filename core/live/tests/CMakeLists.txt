@@ -109,3 +109,6 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING)
     target_compile_options(desk_local_results PRIVATE -ffunction-sections)
     target_link_options(desk_local_results PRIVATE LINKER:--gc-sections)
 endif()
+
+xiaotai_host_test(live_call_sm SOURCES call_sm_test.c
+    INCLUDE ../src INCLUDE_ONLY xiaotai_framework xiaotai_port)

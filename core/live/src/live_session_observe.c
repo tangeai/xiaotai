@@ -87,7 +87,7 @@ static bool recipient_locked(uint64_t book, uint16_t n)
 bool live_observation_busy_locked(void)
 {
     return !g_live.registered || g_live.local_stopping || g_live.ai_io_stopping || live_sess_system_busy_locked() ||
-           g_live.pending_fg.lease.active || g_live.pending_dial.active || g_live.call_lease.active ||
+           g_live.pending_fg.lease.active || g_live.call.pending_dial.active || g_live.call.lease.active ||
            g_live.view_media_lease.active || (g_live.fg_lease.active && !g_live.view_passive) ||
            live_snap_locked()->call.state != XIAOTAI_UI_CALL_IDLE || live_snap_locked()->room.state || live_snap_locked()->ai.state ||
            live_snap_locked()->view.state || g_live.view_closing || g_live.view_waiting_drain || g_live.media_started ||

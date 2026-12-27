@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
+#include "call_sm.h"
 #include "live_internal.h"
 #include "xiaotai/ai_wire.h"
 
@@ -91,7 +92,7 @@ void live_view_set_call_media_ready_locked(uint8_t value);
 void live_view_set_call_previous_released_locked(uint8_t value);
 void live_view_set_call_ringing_locked(uint8_t value);
 void live_view_set_call_second_reason_locked(uint8_t value);
-void live_view_set_call_state_locked(uint8_t value);
+bool live_view_call_step_locked(live_call_event_t event);
 void live_view_set_call_talking_s_locked(uint32_t value);
 void live_view_set_call_video_locked(uint8_t value);
 void live_view_set_call_camera_off_locked(uint8_t value);

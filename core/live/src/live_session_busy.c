@@ -97,7 +97,7 @@ void live_sess_run_busy_steps_owner(void)
         live_lock_acquire();
         const uint64_t rtc_gen = g_live.busy[i].pending ? g_live.busy[i].gen : 0U;
         g_live.busy[i].pending = false;
-        const bool call = rtc_gen != 0U && rtc_gen == g_live.call_rtc_gen;
+        const bool call = rtc_gen != 0U && rtc_gen == g_live.call.rtc_gen;
         const bool fg = rtc_gen != 0U && rtc_gen == g_live.fg_rtc_gen;
         const bool ai = fg && live_snap_locked()->ai.state != XIAOTAI_UI_SESSION_IDLE;
         live_lock_release();

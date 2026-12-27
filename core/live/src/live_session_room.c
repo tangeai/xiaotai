@@ -601,7 +601,7 @@ void live_sess_start_room_owner(const xiaotai_ui_room_invite_t *invite, live_roo
     if (g_live.ai_io_stopping || live_sess_system_busy_locked() ||
         live_snap_locked()->room.state != XIAOTAI_UI_SESSION_IDLE ||
         live_snap_locked()->ai.state != XIAOTAI_UI_SESSION_IDLE ||
-        g_live.pending_fg.lease.active || g_live.pending_dial.active ||
+        g_live.pending_fg.lease.active || g_live.call.pending_dial.active ||
         (live_snap_locked()->call.state != XIAOTAI_UI_CALL_IDLE && live_snap_locked()->call.state != XIAOTAI_UI_CALL_RINGING)) {
         live_lock_release();
         return;

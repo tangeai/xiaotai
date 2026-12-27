@@ -2620,7 +2620,7 @@ static void test_wifi_loss_fails_waiting_dial(void)
     for (unsigned i = 0U; !waiting && i < 100U; ++i) {
         xiaotai_delay_ms(1U);
         live_lock_acquire();
-        waiting = g_live.pending_dial.active;
+        waiting = g_live.call.pending_dial.active;
         live_lock_release();
     }
     assert(waiting);
@@ -4268,7 +4268,13 @@ static bool ai_active(void) { return snap_now().ai.state == XIAOTAI_UI_SESSION_A
 static bool view_active(void) { return snap_now().view.state == XIAOTAI_UI_SESSION_ACTIVE; }
 static bool view_open(void) { return snap_now().view.state != XIAOTAI_UI_SESSION_IDLE; }
 static bool room_open(void) { return snap_now().room.state != XIAOTAI_UI_SESSION_IDLE; }
-static bool answer_waits(void) { return live_flag(&g_live.voip_access_retry_pending); }
+static bool answer_waits(void)
+{
+    live_lock_acquire();
+    const bool waiting = g_live.call.access_retry_gen != 0U;
+    live_lock_release();
+    return waiting;
+}
 static bool start_held(void) { return live_flag(&g_live.held_start.active); }
 static bool nothing_held(void) { return !start_held(); }
 static bool held_invite(void)
@@ -4537,12 +4543,12 @@ static void test_answer_hangup_before_connected(void)
     end_while_platform_waits(CALL_HANGUP, XIAOTAI_UI_HANGUP, old, XIAOTAI_UI_LOCAL_HANGUP);
     const uint64_t next = ring_from("waiting");
     post_owner(XIAOTAI_UI_ANSWER, next);
-    assert(snap_now().call.state == XIAOTAI_UI_CALL_ANSWERING && live_flag(&g_live.answer_wait_lease_retry));
+    assert(snap_now().call.state == XIAOTAI_UI_CALL_ANSWERING && live_flag(&g_live.call.lease_retry));
     post_owner(XIAOTAI_UI_HANGUP, next);
     assert(call_idle() && snap_now().call.end_reason == XIAOTAI_UI_LOCAL_HANGUP);
     live_lock_acquire();
-    assert(g_live.call_notice_count == 2U && g_live.call_notices[1].lane == LIVE_NOTICE_END);
-    assert(!strcmp(g_live.call_notices[1].room, "waiting"));
+    assert(g_live.call.notice_count == 2U && g_live.call.notices[1].lane == LIVE_NOTICE_END);
+    assert(!strcmp(g_live.call.notices[1].room, "waiting"));
     live_lock_release();
     g_cloud.rtc_idle_err = XIAOTAI_OK;
     platform_answers();
@@ -8872,7 +8878,7 @@ static void test_b2_2_c2_p0_worker_drain_keeps_fg_lease_and_gates_call_lease(voi
      *   1) It MUST NOT clear draining_rtc_gen without owner releasing fg_lease (otherwise
      *      fg_lease is reclaimed after 3s and permanently wedged in recovering!).
      *   2) It MUST NOT call xiaotai_live_complete_handover() while call_lease is still
-     *      ungranted (and live_session_call.c:904 MUST reject ungranted handover complete). */
+     *      ungranted (and live_session_on_handover_complete MUST reject ungranted handover complete). */
     boot_env(500U, 500U);
     g_cloud.auto_ai_handshake = true;
     g_cloud.simulate_business_slot = true;
@@ -10184,7 +10190,7 @@ static void test_wechat_video_0x1105_and_voip_profile(void)
 
     /* 3. 16-bit sequence wrap-around skips 0: 0xFFFF -> 0x0001 (never 0x00001105). */
     live_lock_acquire();
-    g_live.voip_video_pull_seq = 0xFFFEU;
+    g_live.call.voip_video_pull_seq = 0xFFFEU;
     live_lock_release();
     g_cloud.rtc_cmd_calls = 0U;
     view_post(XIAOTAI_UI_WECHAT_VIDEO_DIAL, snap_now().contacts_generation);
@@ -10622,7 +10628,7 @@ static void test_device_call_audio_only(void)
         for (unsigned i = 0U; !waiting && i < 200U; ++i) {
             xiaotai_delay_ms(1U);
             live_lock_acquire();
-            waiting = g_live.pending_dial.active;
+            waiting = g_live.call.pending_dial.active;
             live_lock_release();
         }
         assert(waiting);
@@ -10659,7 +10665,7 @@ static void test_device_call_audio_only(void)
         for (unsigned i = 0U; !waiting && i < 200U; ++i) {
             xiaotai_delay_ms(1U);
             live_lock_acquire();
-            waiting = g_live.pending_dial.active;
+            waiting = g_live.call.pending_dial.active;
             live_lock_release();
         }
         assert(waiting);

@@ -9,7 +9,7 @@
 static bool current_locked(uint64_t call, uint64_t rtc)
 {
     return call && rtc && !g_live.ai_io_stopping && live_snap_locked()->call.generation == call &&
-           g_live.call_rtc_gen == rtc && live_snap_locked()->call.state == XIAOTAI_UI_CALL_TALKING;
+           g_live.call.rtc_gen == rtc && live_snap_locked()->call.state == XIAOTAI_UI_CALL_TALKING;
 }
 
 static void queue_inputs_owner(void)
@@ -27,7 +27,7 @@ static void queue_inputs_owner(void)
         return;
     }
     g_live.inputs.busy = true;
-    const bool video = g_live.call_video_mode != XIAOTAI_VIDEO_OFF;
+    const bool video = g_live.call.video_mode != XIAOTAI_VIDEO_OFF;
     live_lock_release();
     const live_ai_io_op_t op = {
         .kind = LIVE_CALL_INPUTS,
@@ -44,9 +44,9 @@ static void queue_inputs_owner(void)
 void live_sess_toggle_inputs_owner(uint64_t call, bool camera)
 {
     live_lock_acquire();
-    const uint64_t rtc = g_live.call_rtc_gen;
+    const uint64_t rtc = g_live.call.rtc_gen;
     if (!current_locked(call, rtc) ||
-        (camera && (!live_snap_locked()->call.video || g_live.call_video_mode == XIAOTAI_VIDEO_OFF))) {
+        (camera && (!live_snap_locked()->call.video || g_live.call.video_mode == XIAOTAI_VIDEO_OFF))) {
         live_lock_release();
         live_diag_count_stale();
         return;
@@ -87,10 +87,10 @@ void live_sess_inputs_done_owner(void *unused)
     live_view_set_call_mic_muted_locked(a.sent_muted);
     live_view_set_call_camera_off_locked(a.sent_off);
     if (a.sent_off)
-        live_view_set_call_video_dir_locked(g_live.call_orig_video_dir == XIAOTAI_UI_CALL_VIDEO_SENDRECV
+        live_view_set_call_video_dir_locked(g_live.call.orig_video_dir == XIAOTAI_UI_CALL_VIDEO_SENDRECV
                                          ? XIAOTAI_UI_CALL_VIDEO_RECVONLY : XIAOTAI_UI_CALL_VIDEO_NONE);
     else
-        live_view_set_call_video_dir_locked(g_live.call_orig_video_dir);
+        live_view_set_call_video_dir_locked(g_live.call.orig_video_dir);
     live_publish_locked();
     live_lock_release();
     queue_inputs_owner(); /* A different input may have changed while busy. */

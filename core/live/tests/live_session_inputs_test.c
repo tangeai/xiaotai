@@ -23,7 +23,7 @@ void live_publish_locked(void) { assert(locked); }
 
 static xiaotai_media_status_t apply(uint64_t g, bool muted, xiaotai_media_camera_gate_t mode)
 {
-    assert(!locked && state.call_rtc_gen == g);
+    assert(!locked && state.call.rtc_gen == g);
     gates++;
     camera = mode;
     mic_silent = muted;
@@ -62,11 +62,11 @@ void live_sess_finish_call_owner(uint64_t generation, xiaotai_ui_call_reason_t r
 static void begin(uint64_t call, uint64_t rtc, bool video)
 {
     s_view.snap.call.generation = call;
-    state.call_rtc_gen = rtc;
+    state.call.rtc_gen = rtc;
     s_view.snap.call.state = XIAOTAI_UI_CALL_TALKING;
     s_view.snap.call.video = video;
-    state.call_video_mode = video ? XIAOTAI_VIDEO_H264 : XIAOTAI_VIDEO_OFF;
-    s_view.snap.call_video_dir = state.call_orig_video_dir =
+    state.call.video_mode = video ? XIAOTAI_VIDEO_H264 : XIAOTAI_VIDEO_OFF;
+    s_view.snap.call_video_dir = state.call.orig_video_dir =
         video ? XIAOTAI_UI_CALL_VIDEO_SENDRECV : XIAOTAI_UI_CALL_VIDEO_NONE;
     s_view.snap.call_mic_muted = s_view.snap.call_camera_off = 0;
 }

@@ -6,6 +6,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "call_sm.h"
 #include "desk_config.h"
 #include "live_internal.h"
 #include "view_model.h"
@@ -242,6 +243,60 @@ typedef struct {
     bool active;
 } live_held_start_t;
 
+/* Call owner state. Worker completion and notice slots share live_lock.
+ * A nonzero handover or access retry generation identifies the pending call. */
+typedef struct {
+    live_call_peer_t peer;
+    live_call_subscription_t subscription;
+    uint8_t down, orig_video_dir;
+    bool contact_index_valid;
+    uint16_t contact_index;
+    uint16_t voip_video_pull_seq;
+    xiaotai_cloud_service_voip_ref voip_ref, last_incoming;
+    uint64_t online;
+    char peer_id[65];
+    live_dial_end_t dial_ends[LIVE_DIAL_END_CAP];
+    uint8_t next_dial_end;
+    xiaotai_cloud_service_access_ref access_ref;
+    bool has_access;
+    uint32_t confirm_timer_id;
+    uint32_t ring_timer_id;
+    /* Wi-Fi went away while a device call was ringing. The deadline is 0 once
+     * the cloud is online again. */
+    uint32_t link_timer_id;
+    int64_t link_deadline_us;
+    uint32_t answer_timer_id;
+    int64_t ring_deadline_us;
+    int64_t answer_deadline_us;
+    live_lease_t lease;
+    uint64_t lease_draining_rtc_gen;
+    live_pending_dial_t pending_dial;
+    struct {
+        uint64_t generation;
+        char peer[65];
+        bool video;
+    } dial_target;
+    bool lease_retry;
+    uint64_t access_retry_gen;
+    live_busy_wait_t access_wait;
+    xiaotai_video_mode_t video_mode;
+    uint64_t rtc_gen;
+    /* Worker completion slot, consumed once on the owner under live_lock. */
+    uint64_t info_ready_rtc;
+    uint64_t info_biz_gen;
+    uint64_t info_online_gen;
+    xiaotai_err_t info_err;
+    xiaotai_cloud_service_access_ref info_ref;
+    xiaotai_err_t handover_drain_err;
+    int64_t talk_start_us;
+    bool handover_defer;
+    uint64_t handover_gen;
+    /* live_session_pending.c, oldest notice first. */
+    live_call_notice_t notices[LIVE_CALL_NOTICE_CAP];
+    uint8_t notice_count;
+    bool notice_running[LIVE_NOTICE_LANES];
+} live_call_domain_t;
+
 typedef struct {
     bool registered;
     bool business_installed;
@@ -283,62 +338,31 @@ typedef struct {
     uint16_t wechat_entry_count;
     live_left_out_t left_out_devices, left_out_wechats;
 
-    /* Call private state (owner serialized). */
+    live_call_domain_t call;
+    char call_room[64];
+
     xiaotai_media_video_capabilities_t caps;
     xiaotai_cloud_service_voip_contact first_wechat;
-    bool has_wechat, wechat, confirmed;
-    uint8_t guide, call_down, call_orig_video_dir;
-    bool call_talked, call_contact_index_valid;
-    uint16_t call_contact_index;
-    uint16_t voip_video_pull_seq;
-    xiaotai_cloud_service_voip_ref voip_ref, last_incoming;
-    uint64_t call_online, room_online;
+    bool has_wechat;
+    uint8_t guide;
+    uint64_t room_online;
     int64_t assignment_version;
     xiaotai_ui_room_member_t *members; /* Owned snapshot, copied out under the live lock. */
     uint16_t member_count;
-    char call_room[64];
-    char call_peer_id[65];
-    live_dial_end_t dial_ends[LIVE_DIAL_END_CAP];
-    uint8_t next_dial_end;
-    xiaotai_cloud_service_access_ref call_access_ref;
-    bool call_has_access;
-    bool peer_answered, peer_confirmed, subscribing, subscribed;
-    uint32_t confirm_timer_id;
     uint32_t room_timer_id;
     int64_t room_deadline_us;
     bool join_sent, leaving, mic_pending;
     uint32_t mic_request;
-    uint32_t ring_timer_id;
-    /* Wi-Fi went away while a device call was ringing. The deadline is 0 once
-     * the cloud is online again. */
-    uint32_t link_timer_id;
-    int64_t link_deadline_us;
-    uint32_t answer_timer_id;
-    int64_t ring_deadline_us;
-    int64_t answer_deadline_us;
-    live_lease_t call_lease;
     live_lease_t fg_lease;
     live_lease_t view_media_lease;
-    uint64_t call_lease_draining_rtc_gen;
     uint64_t fg_lease_draining_rtc_gen;
     live_pending_fg_t pending_fg;
-    live_pending_dial_t pending_dial;
-    struct {
-        uint64_t generation;
-        char peer[65];
-        bool video;
-    } dial_target;
-    bool answer_wait_lease_retry;
-    bool voip_access_retry_pending;
-    uint64_t voip_access_retry_gen;
-    live_busy_wait_t call_access_wait;
     live_busy_wait_t busy[LIVE_BUSY_STEPS];
     uint32_t busy_wait_ms;
     bool mic_queued; /* a talk command is queued or waits for the platform */
     live_sys_pending_t sys_pending;
     int64_t sys_pending_deadline_us;
     uint32_t sys_pending_timer_id;
-    xiaotai_video_mode_t call_video_mode;
     xiaotai_video_mode_t view_video_mode;
     bool view_playback_disabled;
     bool view_audio_playback;
@@ -368,13 +392,6 @@ typedef struct {
     bool view_sub_done_unsubscribed;
     bool view_unsub_done_pending;
     uint64_t view_unsub_done_rtc_gen;
-    uint64_t call_rtc_gen;
-    /* Worker completion slot, consumed once on the owner under live_lock. */
-    uint64_t info_ready_rtc;
-    uint64_t info_biz_gen;
-    uint64_t info_online_gen;
-    xiaotai_err_t info_err;
-    xiaotai_cloud_service_access_ref info_ref;
     uint64_t fg_rtc_gen;
     uint64_t draining_rtc_gen;
     uint32_t drain_timer_id;
@@ -383,16 +400,11 @@ typedef struct {
     bool room_drain_left;
     bool room_drain_leave;
     xiaotai_cloud_service_link room_drain_link;
-    xiaotai_err_t handover_drain_err;
-    int64_t call_talk_start_us;
     int64_t ai_start_us;
     int64_t room_start_us;
     int64_t view_start_us;
     bool pump_running;
     uint64_t pump_gen;
-    bool handover_defer;
-    bool handover_pending;
-    uint64_t handover_gen;
     bool media_started;
     uint64_t media_gen;
 
@@ -433,10 +445,6 @@ typedef struct {
     bool ai_io_starting;
     bool ai_io_running;
     bool ai_io_stopping;
-    /* live_session_pending.c, oldest notice first. */
-    live_call_notice_t call_notices[LIVE_CALL_NOTICE_CAP];
-    uint8_t call_notice_count;
-    bool call_notice_running[LIVE_NOTICE_LANES];
     live_held_start_t held_start;
     uint64_t ai_cancel_drain_rtc_gen;
     uint64_t ai_end_stop_rtc_gen;

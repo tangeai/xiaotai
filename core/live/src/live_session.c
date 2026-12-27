@@ -210,9 +210,8 @@ bool live_session_prepare_reset(void)
     live_sess_clear_ai_handoff_target_locked();
     g_live.ai_cancel_drain_rtc_gen = 0U;
     g_live.ai_end_stop_rtc_gen = 0U;
-    g_live.answer_wait_lease_retry = false;
-    g_live.voip_access_retry_pending = false;
-    g_live.voip_access_retry_gen = 0U;
+    g_live.call.lease_retry = false;
+    g_live.call.access_retry_gen = 0U;
     memset(g_live.busy, 0, sizeof g_live.busy);
     live_ai_io_op_t *pending[LIVE_AI_IO_CAP];
     const size_t count = g_live.ai_io_count;
@@ -332,7 +331,7 @@ static bool has_pending_drain_locked(void)
            live_sess_has_pending_view_io_locked() ||
            g_live.ai_fail_pending || g_live.ai_handoff_pending || g_live.ai_handoff_done_pending ||
            g_live.ai_handoff_target_inflight || g_live.ai_handoff_target_done_pending ||
-           g_live.voip_access_retry_pending || g_live.answer_wait_lease_retry ||
+           g_live.call.access_retry_gen != 0U || g_live.call.lease_retry ||
            g_live.view_passive_reconcile_needed ||
            g_live.sys_pending != LIVE_SYS_PENDING_NONE ||
            g_sess.cancel_pending.attempt || live_sess_has_voip_rejection_locked();
@@ -362,7 +361,7 @@ void live_sess_arm_drain_retry_owner(void)
         if (seq == 0U) seq = ++g_live.drain_timer_seq;
     }
     live_lock_release();
-    if (!need_arm) return;
+    if (!seq) return; /* Only an armed request receives a nonzero sequence. */
 
     uint32_t tid = 0U;
     const xiaotai_err_t terr = xiaotai_timer_start(
@@ -420,11 +419,26 @@ void live_sess_request_rtc_drain_retry(uint64_t rtc_gen)
     live_sess_request_drain_retry();
 }
 
+static bool answer_handover_ready_locked(void)
+{
+    const live_call_domain_t *call = &g_live.call;
+    return call->handover_gen != 0U && !call->handover_defer &&
+           call->lease.active && call->lease.granted &&
+           live_snap_locked()->call.state == XIAOTAI_UI_CALL_ANSWERING &&
+           call->handover_gen == live_snap_locked()->call.generation;
+}
+
 static void run_pending_drain_owner(void)
 {
     uint64_t drain_gen = 0U;
-    bool has_room = false, has_cancel = false, has_reject = false, has_view_io = false, has_ai_handoff = false;
-    bool has_voip_retry = false, has_answer_retry = false, has_sys = false, has_busy = false;
+    /* Snapshot the work due at entry. Owner callbacks can schedule more work
+     * while the lock is released. Leave those requests for the next pass. */
+    enum {
+        DRAIN_ROOM = 1U, DRAIN_CANCEL = 2U, DRAIN_REJECT = 4U, DRAIN_VIEW = 8U,
+        DRAIN_ACCESS = 16U, DRAIN_ANSWER = 32U, DRAIN_SYSTEM = 64U, DRAIN_BUSY = 128U,
+    };
+    unsigned due = 0;
+    bool has_ai_handoff = false;
 
     live_lock_acquire();
     /* Never clear draining_rtc_gen merely because a newer fg_rtc_gen/call_rtc_gen
@@ -433,34 +447,30 @@ static void run_pending_drain_owner(void)
      * rtc_start(DIAL/LISTEN) succeeds via live_sess_clear_older_draining_locked(). */
     if (!g_live.ai_io_stopping && has_pending_drain_locked()) {
         drain_gen = g_live.draining_rtc_gen;
-        has_room = live_sess_has_pending_room_drain_locked();
-        has_cancel = g_sess.cancel_pending.attempt != 0;
-        has_reject = live_sess_has_voip_rejection_locked();
-        has_view_io = live_sess_has_pending_view_io_locked();
+        if (live_sess_has_pending_room_drain_locked()) due |= DRAIN_ROOM;
+        if (g_sess.cancel_pending.attempt != 0) due |= DRAIN_CANCEL;
+        if (live_sess_has_voip_rejection_locked()) due |= DRAIN_REJECT;
+        if (live_sess_has_pending_view_io_locked()) due |= DRAIN_VIEW;
         has_ai_handoff = g_live.ai_handoff_pending || g_live.ai_handoff_done_pending ||
                          g_live.ai_handoff_target_inflight || g_live.ai_handoff_target_done_pending;
-        has_voip_retry = g_live.voip_access_retry_pending;
-        has_answer_retry = g_live.answer_wait_lease_retry;
-        has_sys = g_live.sys_pending != LIVE_SYS_PENDING_NONE;
-        has_busy = live_sess_has_busy_step_locked();
-        if (drain_gen || has_room || has_cancel || has_reject || has_view_io ||
-            has_voip_retry || has_answer_retry || has_sys || has_busy) {
-            ++g_sess.view_depth;
-        }
+        if (g_live.call.access_retry_gen != 0U) due |= DRAIN_ACCESS;
+        if (g_live.call.lease_retry) due |= DRAIN_ANSWER;
+        if (g_live.sys_pending != LIVE_SYS_PENDING_NONE) due |= DRAIN_SYSTEM;
+        if (live_sess_has_busy_step_locked()) due |= DRAIN_BUSY;
+        if (drain_gen || due) ++g_sess.view_depth;
     }
     live_lock_release();
 
-    if (!drain_gen && !has_room && !has_cancel && !has_reject && !has_view_io &&
-        !has_voip_retry && !has_answer_retry && !has_sys && !has_busy) {
+    if (!drain_gen && !due) {
         if (has_ai_handoff) {
             live_sess_arm_drain_retry_owner();
         }
         return;
     }
-    if (has_reject) (void)live_sess_flush_voip_rejections();
-    if (has_cancel) (void)live_sess_flush_voip_cancel();
+    if (due & DRAIN_REJECT) (void)live_sess_flush_voip_rejections();
+    if (due & DRAIN_CANCEL) (void)live_sess_flush_voip_cancel();
 
-    if (has_room) {
+    if (due & DRAIN_ROOM) {
         (void)live_sess_flush_pending_room_drain();
     }
 
@@ -491,22 +501,17 @@ static void run_pending_drain_owner(void)
                 if (g_live.fg_lease.active && g_live.fg_lease_draining_rtc_gen == drain_gen) {
                     release_fg_lease = true;
                 }
-                if (g_live.call_lease.active && g_live.call_lease_draining_rtc_gen == drain_gen) {
+                if (g_live.call.lease.active && g_live.call.lease_draining_rtc_gen == drain_gen) {
                     release_call_lease = true;
                 }
-                if (!g_live.ai_io_stopping &&
-                    g_live.handover_pending &&
-                    !g_live.handover_defer &&
-                    g_live.call_lease.active && g_live.call_lease.granted &&
-                    live_snap_locked()->call.state == XIAOTAI_UI_CALL_ANSWERING &&
-                    g_live.handover_gen == live_snap_locked()->call.generation) {
+                if (!g_live.ai_io_stopping && answer_handover_ready_locked()) {
                     /* Incoming answer preemption always takes priority over any stale AI handoff. */
                     live_sess_clear_ai_handoff_locked();
                     complete_handover = true;
-                    hgen = g_live.handover_gen;
+                    hgen = g_live.call.handover_gen;
                 } else if (!g_live.ai_io_stopping && g_live.ai_handoff_wait_drain &&
                            g_live.ai_handoff.rtc_gen == drain_gen) {
-                    if (g_live.handover_pending || live_snap_locked()->call.state != XIAOTAI_UI_CALL_IDLE ||
+                    if (g_live.call.handover_gen != 0U || live_snap_locked()->call.state != XIAOTAI_UI_CALL_IDLE ||
                         !g_live.cloud_online || g_live.online_gen != g_live.ai_handoff.online_gen) {
                         live_sess_clear_ai_handoff_locked();
                     } else {
@@ -525,20 +530,17 @@ static void run_pending_drain_owner(void)
                 if (g_live.fg_lease.active && g_live.fg_lease_draining_rtc_gen == drain_gen) {
                     release_fg_lease = true;
                 }
-                if (g_live.call_lease.active && g_live.call_lease_draining_rtc_gen == drain_gen) {
+                if (g_live.call.lease.active && g_live.call.lease_draining_rtc_gen == drain_gen) {
                     release_call_lease = true;
                 }
-                if (g_live.handover_pending) {
+                if (g_live.call.handover_gen != 0U) {
                     live_sess_clear_ai_handoff_locked();
                     if (rtc_err == XIAOTAI_ERR_INVALID_STATE && !g_live.ai_io_stopping &&
-                        !g_live.handover_defer &&
-                        g_live.call_lease.active && g_live.call_lease.granted &&
-                        live_snap_locked()->call.state == XIAOTAI_UI_CALL_ANSWERING &&
-                        g_live.handover_gen == live_snap_locked()->call.generation) {
+                        answer_handover_ready_locked()) {
                         complete_handover = true;
-                        hgen = g_live.handover_gen;
+                        hgen = g_live.call.handover_gen;
                     } else if (rtc_err != XIAOTAI_ERR_INVALID_STATE) {
-                        g_live.handover_drain_err = rtc_err;
+                        g_live.call.handover_drain_err = rtc_err;
                     }
                 } else if (g_live.ai_handoff_wait_drain && g_live.ai_handoff.rtc_gen == drain_gen) {
                     if (!g_live.ai_io_stopping && rtc_err == XIAOTAI_ERR_INVALID_STATE &&
@@ -562,15 +564,15 @@ static void run_pending_drain_owner(void)
         live_sess_lease_release_owner(&g_live.fg_lease);
     }
     if (release_call_lease) {
-        live_sess_lease_release_owner(&g_live.call_lease);
+        live_sess_lease_release_owner(&g_live.call.lease);
     }
-    if (has_answer_retry || release_fg_lease) {
+    if ((due & DRAIN_ANSWER) || release_fg_lease) {
         live_sess_retry_answer_lease_owner();
     }
-    if (has_voip_retry) {
+    if (due & DRAIN_ACCESS) {
         live_sess_retry_voip_access_owner();
     }
-    if (has_busy) {
+    if (due & DRAIN_BUSY) {
         live_sess_run_busy_steps_owner();
     }
     /* Execute AI handoff target while STILL holding g_sess.view_depth so concurrent
@@ -579,7 +581,7 @@ static void run_pending_drain_owner(void)
         live_sess_execute_ai_handoff_target_owner(&ai_handoff);
         xiaotai_live_wipe(&ai_handoff, sizeof ai_handoff);
     }
-    if (has_sys) {
+    if (due & DRAIN_SYSTEM) {
         live_sess_try_complete_pending_system_action_owner();
     }
     live_lock_acquire();
@@ -676,7 +678,7 @@ xiaotai_err_t live_sess_recheck_draining_rtc_owner(void)
             finish_view = g_live.view_waiting_drain && g_live.fg_rtc_gen == drain_gen;
             if (!finish_view) {
                 release_fg = g_live.fg_lease.active && g_live.fg_lease_draining_rtc_gen == drain_gen;
-                release_call = g_live.call_lease.active && g_live.call_lease_draining_rtc_gen == drain_gen;
+                release_call = g_live.call.lease.active && g_live.call.lease_draining_rtc_gen == drain_gen;
             }
         }
         live_lock_release();
@@ -687,7 +689,7 @@ xiaotai_err_t live_sess_recheck_draining_rtc_owner(void)
             live_sess_lease_release_owner(&g_live.fg_lease);
         }
         if (release_call && xiaotai_on_owner()) {
-            live_sess_lease_release_owner(&g_live.call_lease);
+            live_sess_lease_release_owner(&g_live.call.lease);
         }
     } else if (err == XIAOTAI_ERR_BUSY) {
         live_sess_arm_drain_retry_owner();
@@ -706,7 +708,7 @@ xiaotai_err_t live_sess_recheck_draining_rtc_owner(void)
                 finish_view = true;
             } else {
                 release_fg = g_live.fg_lease.active && g_live.fg_lease_draining_rtc_gen == drain_gen;
-                release_call = g_live.call_lease.active && g_live.call_lease_draining_rtc_gen == drain_gen;
+                release_call = g_live.call.lease.active && g_live.call.lease_draining_rtc_gen == drain_gen;
             }
         }
         live_lock_release();
@@ -717,7 +719,7 @@ xiaotai_err_t live_sess_recheck_draining_rtc_owner(void)
             live_sess_lease_release_owner(&g_live.fg_lease);
         }
         if (release_call && xiaotai_on_owner()) {
-            live_sess_lease_release_owner(&g_live.call_lease);
+            live_sess_lease_release_owner(&g_live.call.lease);
         }
     }
     return err;
@@ -750,7 +752,7 @@ void live_sess_lease_release_owner(live_lease_t *slot)
     }
     *slot = (live_lease_t){0};
     if (slot == &g_live.fg_lease) g_live.fg_lease_draining_rtc_gen = 0U;
-    else if (slot == &g_live.call_lease) g_live.call_lease_draining_rtc_gen = 0U;
+    else if (slot == &g_live.call.lease) g_live.call.lease_draining_rtc_gen = 0U;
     live_lock_release();
     if (!active || !xiaotai_framework_active() || !xiaotai_on_owner()) return;
 
@@ -855,15 +857,15 @@ void live_sess_cancel_pending_dial_owner(bool publish_failure)
     uint64_t gen = 0U;
     bool had = false;
     live_lock_acquire();
-    if (g_live.pending_dial.active) {
-        gen = g_live.pending_dial.biz_gen;
-        g_live.pending_dial = (live_pending_dial_t){0};
+    if (g_live.call.pending_dial.active) {
+        gen = g_live.call.pending_dial.biz_gen;
+        g_live.call.pending_dial = (live_pending_dial_t){0};
         had = true;
         live_publish_locked();
     }
     live_lock_release();
     if (had) {
-        live_sess_lease_release_owner(&g_live.call_lease);
+        live_sess_lease_release_owner(&g_live.call.lease);
         if (publish_failure && gen != 0U) live_sess_publish_dial_failure(gen);
     }
 }
@@ -966,7 +968,7 @@ live_sess_fg_cleanup_t live_sess_teardown_fg_activity_owner(void)
         live_lock_acquire();
         if (rtc_err == XIAOTAI_ERR_BUSY) {
             g_live.draining_rtc_gen = rtc_gen;
-            g_live.handover_drain_err = XIAOTAI_OK;
+            g_live.call.handover_drain_err = XIAOTAI_OK;
             if (g_live.fg_lease.active && !stopping) {
                 g_live.fg_lease_draining_rtc_gen = rtc_gen;
                 hold_lease_for_drain = true;
@@ -978,7 +980,7 @@ live_sess_fg_cleanup_t live_sess_teardown_fg_activity_owner(void)
                 live_sess_cancel_rtc_drain_timer_if_idle_locked();
             }
             if (g_live.ai_cancel_drain_rtc_gen == rtc_gen) g_live.ai_cancel_drain_rtc_gen = 0U;
-            if (g_live.handover_pending) g_live.handover_drain_err = rtc_err;
+            if (g_live.call.handover_gen != 0U) g_live.call.handover_drain_err = rtc_err;
         } else {
             if (g_live.draining_rtc_gen == rtc_gen) {
                 g_live.draining_rtc_gen = 0U;
@@ -1018,14 +1020,14 @@ bool live_sess_foreground_open_locked(void)
 bool live_sess_session_open_locked(void)
 {
     return live_sess_foreground_open_locked() || live_snap_locked()->call.state != XIAOTAI_UI_CALL_IDLE ||
-           g_live.pending_fg.lease.active || g_live.pending_dial.active ||
-           g_live.fg_lease.active || g_live.view_media_lease.active || g_live.call_lease.active;
+           g_live.pending_fg.lease.active || g_live.call.pending_dial.active ||
+           g_live.fg_lease.active || g_live.view_media_lease.active || g_live.call.lease.active;
 }
 
 static bool system_drain_converged_locked(void)
 {
     return !live_sess_session_open_locked() && !live_sess_has_pending_view_io_locked() &&
-           g_live.draining_rtc_gen == 0U && g_live.call_notice_count == 0U &&
+           g_live.draining_rtc_gen == 0U && g_live.call.notice_count == 0U &&
            (!xiaotai_framework_active() || xiaotai_lease_idle());
 }
 
@@ -1152,7 +1154,7 @@ static void close_view_for_reset(void *ctx)
     /* Guarantee zero leaked/reclaimed leases after synchronous teardown. */
     live_sess_lease_release_owner(&g_live.fg_lease);
     live_sess_lease_release_owner(&g_live.view_media_lease);
-    live_sess_lease_release_owner(&g_live.call_lease);
+    live_sess_lease_release_owner(&g_live.call.lease);
     live_lock_acquire();
     live_sess_leave_view_locked();
     live_lock_release();
@@ -1228,15 +1230,15 @@ void live_session_on_lease_event(const xiaotai_event_t *event, void *ctx)
             pfg = g_live.pending_fg;
             xiaotai_live_wipe(&g_live.pending_fg, sizeof g_live.pending_fg);
             promote_fg = true;
-        } else if (g_live.call_lease.active && !g_live.call_lease.granted &&
-                   lease_key_eq(g_live.call_lease.key, ev.key)) {
-            g_live.call_lease.granted = true;
-            if (g_live.pending_dial.active) {
-                pdial = g_live.pending_dial;
-                dial_mask = g_live.call_lease.mask;
-                g_live.pending_dial = (live_pending_dial_t){0};
+        } else if (g_live.call.lease.active && !g_live.call.lease.granted &&
+                   lease_key_eq(g_live.call.lease.key, ev.key)) {
+            g_live.call.lease.granted = true;
+            if (g_live.call.pending_dial.active) {
+                pdial = g_live.call.pending_dial;
+                dial_mask = g_live.call.lease.mask;
+                g_live.call.pending_dial = (live_pending_dial_t){0};
                 promote_dial = true;
-            } else if (g_live.handover_pending && live_snap_locked()->call.state == XIAOTAI_UI_CALL_ANSWERING) {
+            } else if (g_live.call.handover_gen != 0U && live_snap_locked()->call.state == XIAOTAI_UI_CALL_ANSWERING) {
                 ans_gen = live_snap_locked()->call.generation;
                 promote_answer = true;
             } else {
@@ -1272,7 +1274,7 @@ void live_session_on_lease_event(const xiaotai_event_t *event, void *ctx)
             const bool usable = xiaotai_lease_snapshot(ev.key, &snap) == XIAOTAI_OK &&
                                 snap.held == dial_mask && snap.pending == 0U && snap.returning == 0U;
             if (!usable) {
-                live_sess_lease_release_owner(&g_live.call_lease);
+                live_sess_lease_release_owner(&g_live.call.lease);
                 live_sess_publish_dial_failure(pdial.biz_gen);
             } else {
                 live_sess_continue_dial_with_lease_owner(pdial.biz_gen, pdial.book_gen, pdial.index, pdial.action);
@@ -1280,7 +1282,7 @@ void live_session_on_lease_event(const xiaotai_event_t *event, void *ctx)
         } else if (promote_answer) {
             live_sess_on_answer_lease_granted_owner(ans_gen);
         } else if (release_orphan_call) {
-            live_sess_lease_release_owner(&g_live.call_lease);
+            live_sess_lease_release_owner(&g_live.call.lease);
         }
         break;
     }
@@ -1308,13 +1310,13 @@ void live_session_on_lease_event(const xiaotai_event_t *event, void *ctx)
             g_live.view_media_lease.returning = true;
             fg_hit = true;
             fg_is_view = true;
-        } else if (g_live.call_lease.active && lease_key_eq(g_live.call_lease.key, ev.key)) {
-            g_live.call_lease.returning = true;
+        } else if (g_live.call.lease.active && lease_key_eq(g_live.call.lease.key, ev.key)) {
+            g_live.call.lease.returning = true;
             call_hit = true;
             call_is_open = live_snap_locked()->call.state != XIAOTAI_UI_CALL_IDLE;
             call_gen = live_snap_locked()->call.generation;
-            call_is_draining = g_live.call_lease_draining_rtc_gen != 0U &&
-                               g_live.draining_rtc_gen == g_live.call_lease_draining_rtc_gen;
+            call_is_draining = g_live.call.lease_draining_rtc_gen != 0U &&
+                               g_live.draining_rtc_gen == g_live.call.lease_draining_rtc_gen;
         }
         live_lock_release();
 
@@ -1326,7 +1328,7 @@ void live_session_on_lease_event(const xiaotai_event_t *event, void *ctx)
         } else if (call_hit) {
             if (call_is_open) live_sess_finish_call_owner(call_gen, XIAOTAI_UI_LOCAL_HANGUP, true);
             else if (call_is_draining) live_sess_arm_drain_retry_owner();
-            else live_sess_lease_release_owner(&g_live.call_lease);
+            else live_sess_lease_release_owner(&g_live.call.lease);
         }
         break;
     }
@@ -1343,14 +1345,14 @@ void live_session_on_lease_event(const xiaotai_event_t *event, void *ctx)
             xiaotai_live_wipe(&g_live.pending_fg, sizeof g_live.pending_fg);
             live_view_count_last_failures_locked();
             live_publish_locked();
-        } else if (g_live.call_lease.active && !g_live.call_lease.granted &&
-                   lease_key_eq(g_live.call_lease.key, ev.key)) {
-            g_live.call_lease = (live_lease_t){0};
-            if (g_live.pending_dial.active) {
-                dial_gen = g_live.pending_dial.biz_gen;
-                g_live.pending_dial = (live_pending_dial_t){0};
+        } else if (g_live.call.lease.active && !g_live.call.lease.granted &&
+                   lease_key_eq(g_live.call.lease.key, ev.key)) {
+            g_live.call.lease = (live_lease_t){0};
+            if (g_live.call.pending_dial.active) {
+                dial_gen = g_live.call.pending_dial.biz_gen;
+                g_live.call.pending_dial = (live_pending_dial_t){0};
                 fail_dial = true;
-            } else if (g_live.handover_pending && live_snap_locked()->call.state == XIAOTAI_UI_CALL_ANSWERING) {
+            } else if (g_live.call.handover_gen != 0U && live_snap_locked()->call.state == XIAOTAI_UI_CALL_ANSWERING) {
                 ans_gen = live_snap_locked()->call.generation;
                 fail_answer = true;
             }
@@ -1400,14 +1402,14 @@ void live_session_on_lease_event(const xiaotai_event_t *event, void *ctx)
             fg_tearing = g_live.view_closing || g_live.view_waiting_drain ||
                          g_live.view_subscribing || g_live.view_unsubscribing ||
                          g_sess.view_starting != 0U;
-        } else if (g_live.call_lease.active && lease_key_eq(g_live.call_lease.key, ev.key)) {
-            g_live.call_lease.reclaimed = true;
-            g_live.call_lease.returning = true;
+        } else if (g_live.call.lease.active && lease_key_eq(g_live.call.lease.key, ev.key)) {
+            g_live.call.lease.reclaimed = true;
+            g_live.call.lease.returning = true;
             call_hit = true;
             call_open = live_snap_locked()->call.state != XIAOTAI_UI_CALL_IDLE;
             call_gen = live_snap_locked()->call.generation;
-            call_tearing = g_live.call_lease_draining_rtc_gen != 0U &&
-                           g_live.draining_rtc_gen == g_live.call_lease_draining_rtc_gen;
+            call_tearing = g_live.call.lease_draining_rtc_gen != 0U &&
+                           g_live.draining_rtc_gen == g_live.call.lease_draining_rtc_gen;
         }
         live_lock_release();
 
@@ -1422,7 +1424,7 @@ void live_session_on_lease_event(const xiaotai_event_t *event, void *ctx)
         } else if (call_hit) {
             if (!call_tearing) {
                 if (call_open) live_sess_finish_call_owner(call_gen, XIAOTAI_UI_LOCAL_HANGUP, true);
-                else live_sess_lease_release_owner(&g_live.call_lease);
+                else live_sess_lease_release_owner(&g_live.call.lease);
             } else {
                 live_sess_arm_drain_retry_owner();
             }
@@ -1434,7 +1436,7 @@ void live_session_on_lease_event(const xiaotai_event_t *event, void *ctx)
         bool retry_answer = false;
         bool check_sys = false;
         live_lock_acquire();
-        retry_answer = !g_live.ai_io_stopping && g_live.answer_wait_lease_retry;
+        retry_answer = !g_live.ai_io_stopping && g_live.call.lease_retry;
         check_sys = !g_live.ai_io_stopping && g_live.sys_pending != LIVE_SYS_PENDING_NONE;
         live_lock_release();
         if (retry_answer) live_sess_retry_answer_lease_owner();
@@ -1472,19 +1474,15 @@ void live_sess_drain_cancelled_rtc_worker(xiaotai_cloud_service_session *cs, con
             const bool owner_handoff_needed =
                 (g_live.view_waiting_drain && g_live.fg_rtc_gen == rtc_gen) ||
                 (g_live.fg_lease.active && g_live.fg_lease_draining_rtc_gen == rtc_gen) ||
-                (g_live.call_lease.active && g_live.call_lease_draining_rtc_gen == rtc_gen) ||
+                (g_live.call.lease.active && g_live.call.lease_draining_rtc_gen == rtc_gen) ||
                 (g_live.ai_handoff_wait_drain && g_live.ai_handoff.rtc_gen == rtc_gen);
             if (owner_handoff_needed) {
                 if (g_live.draining_rtc_gen == 0U) g_live.draining_rtc_gen = rtc_gen;
                 post_owner_drain = !g_live.ai_io_stopping;
             } else if (g_live.draining_rtc_gen == rtc_gen) {
                 g_live.draining_rtc_gen = 0U;
-                complete_handover = g_live.handover_pending &&
-                                    !g_live.handover_defer &&
-                                    g_live.call_lease.active && g_live.call_lease.granted &&
-                                    live_snap_locked()->call.state == XIAOTAI_UI_CALL_ANSWERING &&
-                                    g_live.handover_gen == live_snap_locked()->call.generation;
-                hgen = g_live.handover_gen;
+                complete_handover = answer_handover_ready_locked();
+                hgen = g_live.call.handover_gen;
             }
             stop_retry = true;
         } else if (rtc_err != XIAOTAI_ERR_BUSY) {
@@ -1492,7 +1490,7 @@ void live_sess_drain_cancelled_rtc_worker(xiaotai_cloud_service_session *cs, con
             const bool owner_handoff_needed =
                 (g_live.view_waiting_drain && g_live.fg_rtc_gen == rtc_gen) ||
                 (g_live.fg_lease.active && g_live.fg_lease_draining_rtc_gen == rtc_gen) ||
-                (g_live.call_lease.active && g_live.call_lease_draining_rtc_gen == rtc_gen) ||
+                (g_live.call.lease.active && g_live.call.lease_draining_rtc_gen == rtc_gen) ||
                 (g_live.ai_handoff_wait_drain && g_live.ai_handoff.rtc_gen == rtc_gen);
             if (owner_handoff_needed) {
                 if (g_live.draining_rtc_gen == 0U) g_live.draining_rtc_gen = rtc_gen;
@@ -1500,14 +1498,14 @@ void live_sess_drain_cancelled_rtc_worker(xiaotai_cloud_service_session *cs, con
             } else if (g_live.draining_rtc_gen == rtc_gen) {
                 g_live.draining_rtc_gen = 0U;
             }
-            if (g_live.handover_pending && rtc_err != XIAOTAI_ERR_INVALID_STATE) {
-                g_live.handover_drain_err = rtc_err;
+            if (g_live.call.handover_gen != 0U && rtc_err != XIAOTAI_ERR_INVALID_STATE) {
+                g_live.call.handover_drain_err = rtc_err;
             }
             stop_retry = true;
         } else {
             if (g_live.draining_rtc_gen == 0U || g_live.draining_rtc_gen < rtc_gen) {
                 g_live.draining_rtc_gen = rtc_gen;
-                g_live.handover_drain_err = XIAOTAI_OK;
+                g_live.call.handover_drain_err = XIAOTAI_OK;
             }
             arm_early = !timer_requested && !g_live.ai_io_stopping && g_live.draining_rtc_gen == rtc_gen &&
                         g_live.drain_timer_id == 0U;
@@ -2027,27 +2025,23 @@ static void live_session_on_rtc_event_impl(const xiaotai_cloud_service_rtc_event
         const bool finish_view = g_live.view_waiting_drain && g_live.fg_rtc_gen == ev->generation;
         const bool release_fg = !finish_view && g_live.fg_lease.active &&
                                 g_live.fg_lease_draining_rtc_gen == ev->generation;
-        const bool release_call = !finish_view && g_live.call_lease.active &&
-                                  g_live.call_lease_draining_rtc_gen == ev->generation;
+        const bool release_call = !finish_view && g_live.call.lease.active &&
+                                  g_live.call.lease_draining_rtc_gen == ev->generation;
         const bool answer_priority = !finish_view &&
-                                     g_live.handover_pending &&
-                                     !g_live.handover_defer &&
-                                     g_live.call_lease.active && g_live.call_lease.granted &&
-                                     live_snap_locked()->call.state == XIAOTAI_UI_CALL_ANSWERING &&
-                                     g_live.handover_gen == live_snap_locked()->call.generation;
+                                     answer_handover_ready_locked();
         if (answer_priority && g_live.ai_handoff_wait_drain) {
             live_sess_clear_ai_handoff_locked();
         }
         const bool wait_ai_handoff = !finish_view && !answer_priority && !g_live.ai_io_stopping &&
                                      g_live.ai_handoff_wait_drain &&
                                      g_live.ai_handoff.rtc_gen == ev->generation;
-        const bool retry_answer = !finish_view && g_live.answer_wait_lease_retry;
+        const bool retry_answer = !finish_view && g_live.call.lease_retry;
         const bool check_sys = !finish_view && !g_live.ai_io_stopping && g_live.sys_pending != LIVE_SYS_PENDING_NONE;
         if (!finish_view && !wait_ai_handoff) {
             g_live.draining_rtc_gen = 0U;
             live_sess_cancel_rtc_drain_timer_if_idle_locked();
         }
-        const uint64_t hgen = g_live.handover_gen;
+        const uint64_t hgen = g_live.call.handover_gen;
         const xiaotai_err_t hres = (ev->result == XIAOTAI_OK) ? XIAOTAI_OK : ev->result;
         live_lock_release();
         if (finish_view) {
@@ -2086,13 +2080,13 @@ static void live_session_on_rtc_event_impl(const xiaotai_cloud_service_rtc_event
                 g_live.draining_rtc_gen = 0U;
                 live_sess_cancel_rtc_drain_timer_if_idle_locked();
             }
-            if (!g_live.ai_io_stopping && g_live.handover_pending && !g_live.handover_defer &&
+            if (!g_live.ai_io_stopping && g_live.call.handover_gen != 0U && !g_live.call.handover_defer &&
                 live_snap_locked()->call.state == XIAOTAI_UI_CALL_ANSWERING &&
-                g_live.handover_gen == live_snap_locked()->call.generation) {
+                g_live.call.handover_gen == live_snap_locked()->call.generation) {
                 live_sess_clear_ai_handoff_locked();
-                if (g_live.call_lease.active && g_live.call_lease.granted) {
+                if (g_live.call.lease.active && g_live.call.lease.granted) {
                     complete_ans = true;
-                    ans_gen = g_live.handover_gen;
+                    ans_gen = g_live.call.handover_gen;
                 } else {
                     need_retry_ans = true;
                 }
@@ -2119,7 +2113,7 @@ static void live_session_on_rtc_event_impl(const xiaotai_cloud_service_rtc_event
             if (check_sys) live_sess_try_complete_pending_system_action_owner();
         } else {
             if (release_fg) live_sess_lease_release_owner(&g_live.fg_lease);
-            if (release_call) live_sess_lease_release_owner(&g_live.call_lease);
+            if (release_call) live_sess_lease_release_owner(&g_live.call.lease);
             if (answer_priority) {
                 live_session_on_handover_complete(hgen, hres);
             } else if (retry_answer) {

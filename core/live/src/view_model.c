@@ -31,7 +31,7 @@ static bool fg_non_view_busy_locked(void)
     return s_view.snap.ai.state != XIAOTAI_UI_SESSION_IDLE ||
            s_view.snap.room.state != XIAOTAI_UI_SESSION_IDLE ||
            g_live.pending_fg.lease.active ||
-           g_live.pending_dial.active ||
+           g_live.call.pending_dial.active ||
            (s_view.snap.call.state != XIAOTAI_UI_CALL_IDLE && s_view.snap.call.state != XIAOTAI_UI_CALL_RINGING);
 }
 
@@ -138,7 +138,7 @@ void live_recompute_actions_locked(void)
         if (s_view.snap.call.video != 0U) {
             mask |= (UINT64_C(1) << XIAOTAI_UI_CALL_CAMERA_TOGGLE);
         }
-        if (s_view.snap.call.video != 0U || g_live.call_down != 0U) {
+        if (s_view.snap.call.video != 0U || g_live.call.down != 0U) {
             mask |= (UINT64_C(1) << XIAOTAI_UI_CALL_VIDEO_ROTATE);
         }
         mask |= (UINT64_C(1) << XIAOTAI_UI_HANGUP);
@@ -185,7 +185,7 @@ void live_recompute_actions_locked(void)
 #if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
     if (!sys_busy && !g_live.local_stopping) mask |= live_local_actions_locked(busy || view_open);
     const uint64_t gen = s_view.snap.call.generation;
-    const bool current = gen && g_live.inputs.call == gen && g_live.inputs.rtc == g_live.call_rtc_gen;
+    const bool current = gen && g_live.inputs.call == gen && g_live.inputs.rtc == g_live.call.rtc_gen;
     if (gen && (g_live.queued_mic == gen || (current && g_live.inputs.muted != !!s_view.snap.call_mic_muted)))
         mask &= ~(UINT64_C(1) << XIAOTAI_UI_CALL_MIC_TOGGLE);
     if (gen && (g_live.queued_camera == gen || (current && g_live.inputs.off != !!s_view.snap.call_camera_off)))
@@ -279,8 +279,8 @@ void live_view_build_locked(xiaotai_ui_snapshot_t *copy)
 {
     *copy = s_view.snap;
     const int64_t now_us = xiaotai_time_us();
-    if (copy->call.state == XIAOTAI_UI_CALL_TALKING && g_live.call_talk_start_us > 0 && now_us >= g_live.call_talk_start_us) {
-        copy->call.talking_s = (uint32_t)((now_us - g_live.call_talk_start_us) / 1000000);
+    if (copy->call.state == XIAOTAI_UI_CALL_TALKING && g_live.call.talk_start_us > 0 && now_us >= g_live.call.talk_start_us) {
+        copy->call.talking_s = (uint32_t)((now_us - g_live.call.talk_start_us) / 1000000);
     }
     if (copy->ai.state == XIAOTAI_UI_SESSION_ACTIVE && g_live.ai_start_us > 0 && now_us >= g_live.ai_start_us) {
         copy->ai.elapsed_s = (uint32_t)((now_us - g_live.ai_start_us) / 1000000);
@@ -508,7 +508,7 @@ xiaotai_err_t xiaotai_ui_ringing_call(uint64_t revision, uint16_t index,
     }
     const live_waiting_call_t *other = index ? &g_sess.waiting[index - 1U] : NULL;
     const xiaotai_ui_call_t call = other ? other->call : s_view.snap.call;
-    const uint8_t wechat = other ? other->wechat : g_live.wechat;
+    const uint8_t wechat = other ? other->wechat : live_snap_locked()->call_is_wechat;
     live_lock_release();
     *out = call;
     *is_wechat = wechat;
@@ -526,7 +526,7 @@ xiaotai_err_t xiaotai_live_business_video_generation(uint64_t revision, bool vie
     /* A view currently publishes the local camera only. Only a negotiated
      * receive direction of the primary call owns a remote picture. */
     bool active = !view && !g_live.ai_io_stopping && g_live.media_started && g_live.media_gen &&
-                  g_live.call_rtc_gen == g_live.media_gen && g_live.call_down &&
+                  g_live.call.rtc_gen == g_live.media_gen && g_live.call.down &&
                   s_view.snap.call.generation == business_generation &&
                   s_view.snap.call.state == XIAOTAI_UI_CALL_TALKING && s_view.snap.call.media_ready;
     if (active) *out = g_live.media_gen;
@@ -550,8 +550,8 @@ xiaotai_err_t xiaotai_ui_video_view(uint64_t revision, xiaotai_ui_video_view_t *
     if (e) return e;
     *out = (xiaotai_ui_video_view_t){g_live.caps.up_mask, g_live.caps.down_mask, g_live.caps.duplex_mask, 0, 0};
     if (s_view.snap.call.state >= XIAOTAI_UI_CALL_DIALING) {
-        out->up_video = g_live.call_video_mode;
-        out->down_video = g_live.call_down;
+        out->up_video = g_live.call.video_mode;
+        out->down_video = g_live.call.down;
     } else if (s_view.snap.view.state == XIAOTAI_UI_SESSION_ACTIVE) {
         out->up_video = g_live.view_video_mode;
     }
@@ -877,10 +877,11 @@ void live_view_station_result_locked(xiaotai_err_t result)
 
 void live_view_dial_locked(uint64_t generation, bool video, bool wechat)
 {
-    s_view.snap.call = (xiaotai_ui_call_t){
-        .generation = generation, .state = XIAOTAI_UI_CALL_DIALING, .video = video, .previous_released = 1U,
-    };
+    if (!live_call_step(&s_view.snap.call.state, CALL_DIAL)) return;
     s_view.snap.call_is_wechat = wechat;
+    s_view.snap.call = (xiaotai_ui_call_t){
+        .generation = generation, .state = s_view.snap.call.state, .video = video, .previous_released = 1U,
+    };
     s_view.snap.call_mic_muted = 0U;
     s_view.snap.call_camera_off = 0U;
     s_view.snap.call_video_rotation = 0U;
@@ -888,12 +889,13 @@ void live_view_dial_locked(uint64_t generation, bool video, bool wechat)
 
 void live_view_ring_locked(uint64_t generation, uint8_t video, bool wechat)
 {
+    if (!live_call_step(&s_view.snap.call.state, CALL_RING)) return;
+    s_view.snap.call_is_wechat = wechat;
     s_view.snap.call = (xiaotai_ui_call_t){
-        .generation = generation, .state = XIAOTAI_UI_CALL_RINGING, .incoming = 1U, .ringing = 1U,
+        .generation = generation, .state = s_view.snap.call.state, .incoming = 1U, .ringing = 1U,
         .video = video, .end_reason = XIAOTAI_UI_REASON_NONE, .second_reason = XIAOTAI_UI_REASON_NONE,
     };
     s_view.snap.no_memory = 0U;
-    s_view.snap.call_is_wechat = wechat;
     s_view.snap.call_mic_muted = 0U;
     s_view.snap.call_camera_off = 0U;
     s_view.snap.call_video_rotation = 0U;
@@ -978,7 +980,10 @@ void live_view_set_call_media_ready_locked(uint8_t value) { s_view.snap.call.med
 void live_view_set_call_previous_released_locked(uint8_t value) { s_view.snap.call.previous_released = value; }
 void live_view_set_call_ringing_locked(uint8_t value) { s_view.snap.call.ringing = value; }
 void live_view_set_call_second_reason_locked(uint8_t value) { s_view.snap.call.second_reason = value; }
-void live_view_set_call_state_locked(uint8_t value) { s_view.snap.call.state = value; }
+bool live_view_call_step_locked(live_call_event_t event)
+{
+    return live_call_step(&s_view.snap.call.state, event);
+}
 void live_view_set_call_talking_s_locked(uint32_t value) { s_view.snap.call.talking_s = value; }
 void live_view_set_call_video_locked(uint8_t value) { s_view.snap.call.video = value; }
 void live_view_set_call_is_wechat_locked(uint8_t value) { s_view.snap.call_is_wechat = value; }
