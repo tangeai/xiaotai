@@ -968,6 +968,7 @@ class WiringTests(unittest.TestCase):
         for selected in (P4_PRODUCT, REPO / "products/doorbell/product.json", headless):
             with self.subTest(product=selected):
                 code = gen.render(REPO, path, selected)["xiaotai_board_gen.c"].decode()
+                self.assertIn("const xiaotai_chip_query_t xiaotai_output_query = xiaotai_chip_query;", code)
                 self.assertNotIn("es8311", code)
                 for token in ("xiaotai_audio_aw88298_create(&audio, &s_audio_input, &s_audio_output)",
                               "xiaotai_audio_aw88298_report(s_audio_input,", ".amp_gain_db = 15,",
@@ -1636,6 +1637,9 @@ class RepositoryTargets(unittest.TestCase):
         self.assertIn('"\\344\\271\\220\\351\\221\\253 ESP-Mosaico"', header)
         self.assertIn('#define XIAOTAI_BOARD_TITLE            "Espressif S31"', header)
         self.assertIn("XIAOTAI_PRODUCT_NEEDS_MASK     0x0000023Du", header)
+        code = files["xiaotai_board_gen.c"].decode()
+        self.assertLess(code.index("const xiaotai_chip_query_t xiaotai_output_query = xiaotai_chip_query;"),
+                        code.index("xiaotai_board_hook_init(s_i2c)"))
         cmake = files[gen.CMAKE_NAME].decode("ascii")
         self.assertNotIn("xiaotai_hal_camera", cmake)
         self.assertNotIn("xiaotai_hal_hosted", cmake)

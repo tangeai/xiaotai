@@ -28,11 +28,9 @@
 #include <string.h>
 #include <time.h>
 
-#include "driver/gpio.h"
 #include "driver/i2c_master.h"
 #include "driver/i2s_std.h"
 #include "driver/i2s_tdm.h"
-#include "driver/ledc.h"
 #include "driver/spi_master.h"
 #include "es7210_adc.h"
 #include "esp_codec_dev.h"
@@ -226,13 +224,6 @@ static board_power_fn_t s_cam_power_fn;
 static void *s_cam_power_ctx;
 static xiaotai_i2c_bus_t *s_board_i2c;
 
-esp_err_t gpio_config(const gpio_config_t *config) { (void)config; return ESP_OK; }
-esp_err_t gpio_set_level(int pin, uint32_t level) { (void)pin; (void)level; return ESP_OK; }
-esp_err_t ledc_timer_config(const ledc_timer_config_t *config) { (void)config; return ESP_OK; }
-esp_err_t ledc_channel_config(const ledc_channel_config_t *config) { (void)config; return ESP_OK; }
-esp_err_t ledc_set_duty(int m, int c, uint32_t d) { (void)m; (void)c; (void)d; return ESP_OK; }
-esp_err_t ledc_update_duty(int m, int c) { (void)m; (void)c; return ESP_OK; }
-esp_err_t ledc_stop(int m, int c, uint32_t l) { (void)m; (void)c; (void)l; return ESP_OK; }
 esp_err_t spi_bus_initialize(int h, const spi_bus_config_t *c, int d) { (void)h; (void)c; (void)d; return ESP_OK; }
 esp_err_t spi_bus_free(int h) { (void)h; return ESP_OK; }
 esp_err_t esp_lcd_new_panel_io_spi(esp_lcd_spi_bus_handle_t b, const esp_lcd_panel_io_spi_config_t *c,

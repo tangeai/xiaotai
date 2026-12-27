@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 #pragma once
-#include "driver/gpio.h"
+#include "esp_err.h"
 
 enum { SPI_DMA_CH_AUTO = 3 };
 

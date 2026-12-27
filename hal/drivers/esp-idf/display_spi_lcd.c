@@ -3,16 +3,15 @@
  * ST7789 and ILI9342C drivers (display_spi_lcd_esp.h). The panel goes through esp_lcd's SPI
  * panel IO and the controller's esp_lcd driver the caller names (its own
  * power-on sequence); the touch controller is read directly over I2C (FT5x06 register
- * map: 0x02 number of points, then 6 bytes a point); the backlight is an
- * GPIO, LEDC PWM channel or board switch. DMA reads only a private strip,
+ * map: 0x02 number of points, then 6 bytes a point); the backlight is a
+ * GPIO, PWM channel or board switch. DMA reads only a private strip,
  * so even on timeout the caller may reuse its buffer. */
 #include "display_spi_lcd_esp.h"
 
 #include <stdio.h>
 #include <string.h>
 
-#include "driver/gpio.h"
-#include "driver/ledc.h"
+#include "output_ops.h"
 #include "driver/spi_master.h"
 #include "esp_lcd_panel_io.h"
 #include "esp_lcd_panel_ops.h"
@@ -25,8 +24,6 @@
 #define TOUCH_TIMEOUT_MS 50
 #define TRANSFER_TIMEOUT_MS 1000
 #define STRIP_PIXELS 2048u  /* 4 KiB, or one row if wider */
-#define BACKLIGHT_BITS LEDC_TIMER_10_BIT
-#define BACKLIGHT_FULL (1u << 10)
 
 typedef struct {
     xiaotai_display_t part;
@@ -39,6 +36,10 @@ typedef struct {
     esp_lcd_panel_io_handle_t io;
     esp_lcd_panel_handle_t panel;
     void *touch;
+    const xiaotai_gpio_ops_t *gpio;
+    xiaotai_gpio_t *reset_pin, *light_pin;
+    const xiaotai_pwm_config_ops_t *pwm;
+    xiaotai_pwm_t *wave;
     xiaotai_signal_t done;
     uint8_t *strip;
     uint32_t strip_pixels;
@@ -86,13 +87,14 @@ static xiaotai_err_t open_touch(spi_lcd_t *d)
 {
     const xiaotai_display_spi_lcd_config_t *c = &d->config;
     if (c->touch_reset_pin >= 0) {
-        const gpio_config_t pin = {.pin_bit_mask = 1ull << c->touch_reset_pin, .mode = GPIO_MODE_OUTPUT};
-        esp_err_t err = gpio_config(&pin);
-        if (err == ESP_OK) err = gpio_set_level(c->touch_reset_pin, 0);
-        if (err != ESP_OK) return from_esp(err);
+        d->gpio = output_gpio();
+        if (!d->gpio) return XIAOTAI_ERR_NOT_SUPPORTED;
+        xiaotai_err_t err = d->gpio->open(c->touch_reset_pin, XIAOTAI_GPIO_OUTPUT, 0,
+                                           OUTPUT_TIMEOUT_MS, &d->reset_pin);
+        if (err) return err;
         xiaotai_delay_ms(10);
-        err = gpio_set_level(c->touch_reset_pin, 1);
-        if (err != ESP_OK) return from_esp(err);
+        err = d->gpio->write(d->reset_pin, 1, OUTPUT_TIMEOUT_MS);
+        if (err) return err;
         xiaotai_delay_ms(200);
     }
     const uint8_t address = c->touch_address ? c->touch_address : TOUCH_DEFAULT_ADDRESS;
@@ -105,12 +107,17 @@ static xiaotai_err_t open_touch(spi_lcd_t *d)
 
 static bool release_touch(spi_lcd_t *d)
 {
-    if (!d->touch) return true;
+    bool released = true;
+    if (d->reset_pin) {
+        released = d->gpio->close(d->reset_pin) == XIAOTAI_OK;
+        if (released) d->reset_pin = NULL;
+    }
+    if (!d->touch) return released;
     /* The bus owns retirement even on failure. Never try this handle twice. */
     const xiaotai_err_t err = xiaotai_i2c_bus_esp_rm_device(d->config.touch_bus, d->touch);
     d->touch = NULL;
     if (err != XIAOTAI_OK) XIAOTAI_LOGE("display", "%s touch rollback failed: 0x%x", d->name, (unsigned)err);
-    return err == XIAOTAI_OK;
+    return released && err == XIAOTAI_OK;
 }
 
 xiaotai_err_t xiaotai_board_spi_lcd_select(bool selected);
@@ -121,12 +128,6 @@ __attribute__((weak)) xiaotai_err_t xiaotai_board_spi_lcd_select(bool selected)
 {
     (void)selected;
     return XIAOTAI_OK;
-}
-
-static uint32_t backlight_pwm_duty(uint8_t percent, bool active_low)
-{
-    const uint32_t on_duty = (BACKLIGHT_FULL * percent + 50u) / 100u;
-    return active_low ? (BACKLIGHT_FULL - on_duty) : on_duty;
 }
 
 /* Called only for a new start with no binder or DMA access outstanding. */
@@ -151,10 +152,13 @@ static bool close_all(spi_lcd_t *d)
         light = d->config.backlight(d->config.backlight_ctx, false);
     } else if (d->backlight_ready) {
         const uint32_t off_level = d->config.backlight_active_low ? 1u : 0u;
-        if (d->config.backlight_hz == 0u) {
-            light = from_esp(gpio_set_level(d->config.backlight_pin, off_level));
-        } else {
-            light = from_esp(ledc_stop(LEDC_LOW_SPEED_MODE, d->config.backlight_channel, off_level));
+        if (d->light_pin) {
+            /* GPIO close resets the pin. Hold OFF across panel retries. */
+            light = d->gpio->write(d->light_pin, off_level, OUTPUT_TIMEOUT_MS);
+        } else if (d->wave) {
+            light = d->pwm->close_at(d->wave, off_level);
+            if (light) light = d->pwm->close_at(d->wave, off_level);
+            if (!light) d->wave = NULL;
         }
     }
     if (light != XIAOTAI_OK) XIAOTAI_LOGW("display", "%s backlight off failed: 0x%x", d->name, (unsigned)light);
@@ -173,28 +177,28 @@ static xiaotai_err_t open_backlight(spi_lcd_t *d)
         return err;
     }
     if (c->backlight_pin < 0) return XIAOTAI_OK;
-    if (c->backlight_hz == 0u) {
-        const uint32_t off_level = c->backlight_active_low ? 1u : 0u;
-        const gpio_config_t pin = {.pin_bit_mask = 1ull << c->backlight_pin, .mode = GPIO_MODE_OUTPUT};
-        esp_err_t err = gpio_set_level(c->backlight_pin, off_level);
-        if (err == ESP_OK) err = gpio_config(&pin);
-        if (err == ESP_OK) err = gpio_set_level(c->backlight_pin, off_level);
-        d->backlight_ready = err == ESP_OK;
-        return from_esp(err);
+    xiaotai_err_t err;
+    if (!c->backlight_hz) {
+        d->gpio = output_gpio();
+        if (!d->gpio) return XIAOTAI_ERR_NOT_SUPPORTED;
+        if (d->light_pin) {
+            err = d->gpio->write(d->light_pin, c->backlight_active_low, OUTPUT_TIMEOUT_MS);
+        } else {
+            err = d->gpio->open(c->backlight_pin, XIAOTAI_GPIO_OUTPUT, c->backlight_active_low,
+                                OUTPUT_TIMEOUT_MS, &d->light_pin);
+        }
+    } else {
+        if (c->backlight_timer < 0 || c->backlight_channel < 0) return XIAOTAI_ERR_INVALID_ARG;
+        d->pwm = output_pwm(c->backlight_hz);
+        if (!d->pwm) return XIAOTAI_ERR_NOT_SUPPORTED;
+        const xiaotai_pwm_config_t route = {
+            .active_low = c->backlight_active_low, .explicit_route = 1, .timer = c->backlight_timer,
+            .channel = c->backlight_channel, .resolution_bits = 10,
+        };
+        err = d->pwm->open_config(c->backlight_pin, &route, &d->wave);
     }
-    const ledc_timer_config_t timer = {
-        .speed_mode = LEDC_LOW_SPEED_MODE, .duty_resolution = BACKLIGHT_BITS, .timer_num = c->backlight_timer,
-        .freq_hz = c->backlight_hz, .clk_cfg = LEDC_AUTO_CLK,
-    };
-    const ledc_channel_config_t channel = {
-        .gpio_num = c->backlight_pin, .speed_mode = LEDC_LOW_SPEED_MODE, .channel = c->backlight_channel,
-        .timer_sel = c->backlight_timer, .duty = backlight_pwm_duty(0u, c->backlight_active_low),
-        .flags.output_invert = 0,
-    };
-    esp_err_t err = ledc_timer_config(&timer);
-    if (err == ESP_OK) err = ledc_channel_config(&channel);
-    d->backlight_ready = err == ESP_OK;
-    return from_esp(err);
+    d->backlight_ready = err == XIAOTAI_OK;
+    return err;
 }
 
 static xiaotai_err_t open_panel(spi_lcd_t *d)
@@ -320,12 +324,10 @@ static xiaotai_err_t display_set_backlight(void *self, uint8_t percent)
     if (c->backlight) return c->backlight(c->backlight_ctx, percent != 0u);
     if (c->backlight_hz == 0u) {
         const uint32_t level = ((percent > 0u) != c->backlight_active_low) ? 1u : 0u;
-        return from_esp(gpio_set_level(c->backlight_pin, level));
+        return d->gpio->write(d->light_pin, level, OUTPUT_TIMEOUT_MS);
     }
-    const uint32_t duty = backlight_pwm_duty(percent, c->backlight_active_low);
-    esp_err_t err = ledc_set_duty(LEDC_LOW_SPEED_MODE, c->backlight_channel, duty);
-    if (err == ESP_OK) err = ledc_update_duty(LEDC_LOW_SPEED_MODE, c->backlight_channel);
-    return from_esp(err);
+    uint32_t hz, ppm;
+    return d->pwm->base.set(d->wave, c->backlight_hz, percent * 10000u, &hz, &ppm);
 }
 
 static xiaotai_err_t display_present(void *self, const xiaotai_rect_t *area, const void *pixels)
