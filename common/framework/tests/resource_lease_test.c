@@ -268,6 +268,12 @@ static void cleanup(uint32_t id, xiaotai_revoke_t reason, void *ctx)
     assert(xiaotai_activity_active() && !xiaotai_lease_idle());
     reject((xiaotai_lease_request_t){"high", 1, MIC, true, INT64_MAX}, XIAOTAI_ERR_BUSY);
     reject((xiaotai_lease_request_t){"high", 1, LINK, true, INT64_MAX}, XIAOTAI_ERR_BUSY);
+    /* A nested begin must not steal the handoff and then lose its activity id. */
+    uint32_t nested;
+    const xiaotai_activity_t retry = {.name = "low", .resources = MIC};
+    assert(xiaotai_activity_begin(&retry, &nested) == XIAOTAI_ERR_BUSY);
+    const lease_key_t camera = take("low", CAMERA, INT64_MAX);
+    assert(xiaotai_lease_confirm_return(camera, CAMERA) == XIAOTAI_OK);
 }
 
 static void legacy(void *ctx)
@@ -306,9 +312,15 @@ static void quiesce(void *ctx)
     frozen = xiaotai_time_us();
     old = take("low", MIC | SPEAKER | CAMERA, INT64_MAX);
     incoming = take("high", MIC | SCREEN, xiaotai_time_us() + 100000);
+    /* The fifth bit belongs to a synchronous holder. Quiesce must release
+     * it without scheduling a return deadline for an unaddressable key. */
+    uint32_t id;
+    const xiaotai_activity_t activity = {.name = "low", .resources = LINK};
+    assert(xiaotai_activity_begin(&activity, &id) == XIAOTAI_OK);
     uint32_t ticket;
     bool ready = true;
     assert(xiaotai_quiesce_begin("test", &ticket) == XIAOTAI_OK);
+    assert(!xiaotai_activity_active() && !xiaotai_lease_idle());
     invalid(incoming, XIAOTAI_ERR_INVALID_STATE);
     state(old, 0, MIC | SPEAKER | CAMERA, MIC | SPEAKER | CAMERA, 0);
     assert(xiaotai_quiesce_check(ticket, &ready) == XIAOTAI_OK && !ready);
