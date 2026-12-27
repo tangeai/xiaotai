@@ -4442,7 +4442,11 @@ static void test_live_preferences(void)
             /* An out-of-domain value in storage cannot leak into the UI. */
             assert(!xiaotai_run(store_invalid_tone, NULL));
             wait_owner_settled();
-            assert(!xiaotai_preferences_flush(3000));
+            xiaotai_framework_reset();
+            xiaotai_live_start_reset();
+            xiaotai_preferences_stats_t stats;
+            xiaotai_preferences_stats(&stats);
+            assert(!stats.stores && !xiaotai_preferences_pending());
         } else {
             assert(settings.ack_tone == XIAOTAI_UI_ACK_TONE_FEMALE);
             unsigned volume;

@@ -3164,7 +3164,7 @@ static void view_connected(uint64_t rtc)
 static uint32_t call_resources, view_resources;
 static bool deny_call;
 xiaotai_err_t __real_xiaotai_lease_request(const xiaotai_lease_request_t *, xiaotai_lease_key_t *);
-static atomic_bool refuse_foreground;
+static atomic_bool refuse_foreground, refresh_book_on_call_lease;
 
 xiaotai_err_t __wrap_xiaotai_lease_request(const xiaotai_lease_request_t *req, xiaotai_lease_key_t *out)
 {
@@ -3172,6 +3172,8 @@ xiaotai_err_t __wrap_xiaotai_lease_request(const xiaotai_lease_request_t *req, x
         if (atomic_load(&refuse_foreground) && (!strcmp(req->name, "room") || !strcmp(req->name, "view")))
             return XIAOTAI_ERR_BUSY;
         if (!strcmp(req->name, "call")) {
+            if (atomic_exchange(&refresh_book_on_call_lease, false))
+                assert(!xiaotai_live_set_contacts(NULL, 0));
             call_resources = req->resources;
             if (deny_call) {
                 if (out) *out = (xiaotai_lease_key_t){0};
@@ -5702,11 +5704,23 @@ static void test_call_memory_flag(void)
     }
 }
 
+static unsigned rejected_outputs;
+
 static xiaotai_media_status_t reject_output(unsigned percent, bool muted)
 {
+    ++rejected_outputs;
     (void)percent;
     (void)muted;
     return XIAOTAI_MEDIA_IO;
+}
+
+static xiaotai_err_t load_output(const char *key, int32_t fallback, int32_t *value)
+{
+    (void)fallback;
+    if (!strcmp(key, "volume")) *value = 17;
+    else if (!strcmp(key, "muted")) *value = 1;
+    else return XIAOTAI_ERR_NOT_FOUND;
+    return XIAOTAI_OK;
 }
 
 static void test_rejected_output(void)
@@ -5715,6 +5729,16 @@ static void test_rejected_output(void)
     xiaotai_live_media_ops_t media = k_fake_media_ops;
     media.set_output = reject_output;
     xiaotai_live_set_media(&media);
+    const xiaotai_ui_snapshot_t initial = snap_now();
+    rejected_outputs = 0;
+    assert(live_restore_settings(XIAOTAI_NEED_AUDIO_OUT, NULL) == XIAOTAI_ERR_INVALID_ARG);
+    assert(!live_restore_settings(XIAOTAI_NEED_AUDIO_OUT, load_output));
+    assert(rejected_outputs == 1);
+    const xiaotai_ui_snapshot_t restored = snap_now();
+    xiaotai_ui_settings_view_t settings;
+    assert(!xiaotai_ui_settings_view(restored.settings_revision, &settings));
+    assert(restored.volume_percent == initial.volume_percent && restored.muted == initial.muted);
+    assert(settings.volume_percent == initial.volume_percent && settings.speaker_enabled == !initial.muted);
     const uint8_t keys[] = {0U, XIAOTAI_UI_SETTING_VOLUME, XIAOTAI_UI_SETTING_SPEAKER_ENABLED};
     for (unsigned i = 0; i < sizeof keys; ++i) {
         const xiaotai_ui_snapshot_t before = snap_now();
@@ -10300,45 +10324,7 @@ static void test_listen_restarts_once_after_answered_call(void)
     puts("  [pass] listen_restarts_once_after_answered_call");
 }
 
-static unsigned gate_calls;
-static xiaotai_media_camera_gate_t last_gate;
-static xiaotai_media_status_t gate_result;
-
-static xiaotai_media_status_t record_gate(uint64_t rtc, bool silence, xiaotai_media_camera_gate_t gate)
-{
-    assert(rtc == g_cloud.last_rtc_gen && !silence);
-    last_gate = gate;
-    ++gate_calls;
-    return gate_result;
-}
-
-static void check_camera_gate(void)
-{
-    const xiaotai_ui_snapshot_t s = snap_now();
-    assert(!(s.actions & (UINT64_C(1) << XIAOTAI_UI_CALL_CAMERA_TOGGLE)));
-    xiaotai_ui_request_t req = make_req(XIAOTAI_UI_CALL_CAMERA_TOGGLE, s.call.generation);
-    assert(xiaotai_ui_post(&req) == XIAOTAI_ERR_INVALID_STATE);
-    xiaotai_live_media_ops_t media = k_fake_media_ops;
-    media.get_video_capabilities = query_caps;
-    media.set_inputs = record_gate;
-    xiaotai_live_set_media(&media);
-    gate_calls = 0;
-    gate_result = XIAOTAI_MEDIA_OK;
-    view_post(XIAOTAI_UI_CALL_MIC_TOGGLE, s.call.generation);
-    view_post(XIAOTAI_UI_CALL_CAMERA_TOGGLE, s.call.generation);
-    assert(gate_calls == 1 && last_gate == XIAOTAI_MEDIA_CAMERA_OFF);
-    assert(snap_now().call_camera_off && snap_now().call_mic_muted);
-    assert(snap_now().call_video_dir == (s.call_video_dir == XIAOTAI_UI_CALL_VIDEO_SENDRECV ?
-           XIAOTAI_UI_CALL_VIDEO_RECVONLY : XIAOTAI_UI_CALL_VIDEO_NONE));
-    gate_result = XIAOTAI_MEDIA_UNSUPPORTED;
-    view_post(XIAOTAI_UI_CALL_CAMERA_TOGGLE, s.call.generation);
-    assert(gate_calls == 2 && snap_now().call_camera_off);
-    gate_result = XIAOTAI_MEDIA_OK;
-    view_post(XIAOTAI_UI_CALL_CAMERA_TOGGLE, s.call.generation);
-    assert(gate_calls == 3 && last_gate == XIAOTAI_MEDIA_CAMERA_LIVE);
-    assert(!snap_now().call_camera_off && snap_now().call_mic_muted && snap_now().call_video_dir == s.call_video_dir);
-    view_post(XIAOTAI_UI_CALL_MIC_TOGGLE, s.call.generation);
-}
+#include "call_controls_fixture.h"
 
 static void test_wechat_video_pull_and_voip_profile(void)
 {
@@ -11067,6 +11053,7 @@ int main(int argc, char **argv)
     if (!only || !strcmp(only, "ai_io")) test_ai_io_admission();
     if (!only || !strcmp(only, "ai_voice_313")) test_issue_313_ai_voice_control();
     if (!only || !strcmp(only, "book_capacity")) test_issue_161_book_capacity();
+    if (!only || !strcmp(only, "handoff_book")) test_handoff_book_refresh();
     if (!only || !strcmp(only, "wechat_routes")) test_issue_161_wechat_routes();
     if (!only || !strcmp(only, "ai_voice_313_reg")) test_issue_313_p0_p1_regressions();
     if (!only || !strcmp(only, "ai_voice_313_c3")) test_issue_313_commit3_regressions();

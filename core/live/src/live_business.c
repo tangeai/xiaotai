@@ -228,6 +228,7 @@ static uint32_t live_settings_mask(uint32_t needs)
 /* Init only. Reads may wait for storage, never hold the live lock here. */
 xiaotai_err_t live_restore_settings(uint32_t needs, live_preference_load_fn load)
 {
+    if (!load) return XIAOTAI_ERR_INVALID_ARG;
     live_lock_acquire();
     const xiaotai_ui_settings_view_t initial = live_view_locked()->settings_view;
     const xiaotai_live_media_ops_t media = *live_media_ops();
