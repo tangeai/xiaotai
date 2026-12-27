@@ -54,7 +54,7 @@ void companion_project_contacts(companion_ui_state_t *st)
             .intent = COMP_INTENT_CALL_WECHAT_GUIDE,
             .icon = XIAOTAI_ICON_PHONE,
         };
-    } else {
+    } else if (COMP_HAS_WECHAT) {
         for (uint16_t i = 0U; i < st->wechat_cache_count && count < XIAOTAI_VIEW_ITEMS_MAX; ++i) {
             const xiaotai_ui_wechat_contact_t *wc = &st->wechat_cache[i];
             items[count++] = (xiaotai_view_item_t){
@@ -79,6 +79,10 @@ void companion_project_contacts(companion_ui_state_t *st)
             .icon = XIAOTAI_ICON_CONTACTS,
             .state = (dc->online_known && !dc->online) ? (uint8_t)XIAOTAI_STATE_DISABLED : 0U,
         };
+    }
+
+    if (count == 0U) {
+        items[count++] = (xiaotai_view_item_t){.label = "暂无联系人"};
     }
 
     size_t n_act = 0U;
@@ -123,39 +127,38 @@ void companion_project_recent_calls(companion_ui_state_t *st)
     memset(actions, 0, sizeof actions);
 
     size_t count = 0U;
-    if (st->recent_cache_count == 0U) {
+    for (uint16_t i = 0U; i < st->recent_cache_count && count < COMPANION_MAX_RECENT; ++i) {
+        const xiaotai_ui_recent_call_t *rc = &st->recent_cache[i];
+        if (!COMP_HAS_WECHAT && rc->is_wechat) continue;
+        const char *icon = XIAOTAI_ICON_CALL_OUT;
+        const char *dir = "去电";
+        if (rc->direction == XIAOTAI_UI_CALL_DIR_INCOMING) {
+            icon = XIAOTAI_ICON_CALL_IN;
+            dir = "来电";
+        } else if (rc->direction == XIAOTAI_UI_CALL_DIR_MISSED) {
+            icon = XIAOTAI_ICON_CALL_MISSED;
+            dir = "未接";
+        }
+        if (rc->duration_s > 0U) {
+            snprintf(details[i], sizeof details[i], "%s %s %lu秒",
+                     rc->is_wechat ? "微信" : "设备", dir, (unsigned long)rc->duration_s);
+        } else {
+            snprintf(details[i], sizeof details[i], "%s %s",
+                     rc->is_wechat ? "微信" : "设备", dir);
+        }
+        items[count++] = (xiaotai_view_item_t){
+            .label = rc->peer[0] ? rc->peer : "未知联系人",
+            .detail = details[i],
+            .intent = rc->contact_index_valid ? COMP_INTENT_CALL_REDIAL : NULL,
+            .value = companion_dial_value(st->dial_serial, i),
+            .icon = icon,
+        };
+    }
+    if (count == 0U) {
         items[count++] = (xiaotai_view_item_t){
             .label = "暂无通话记录",
             .detail = "通话结束后将显示在此处",
         };
-    } else {
-        for (uint16_t i = 0U; i < st->recent_cache_count && count < COMPANION_MAX_RECENT; ++i) {
-            const xiaotai_ui_recent_call_t *rc = &st->recent_cache[i];
-            if (!COMP_HAS_WECHAT && rc->is_wechat) continue;
-            const char *icon = XIAOTAI_ICON_CALL_OUT;
-            const char *dir = "去电";
-            if (rc->direction == XIAOTAI_UI_CALL_DIR_INCOMING) {
-                icon = XIAOTAI_ICON_CALL_IN;
-                dir = "来电";
-            } else if (rc->direction == XIAOTAI_UI_CALL_DIR_MISSED) {
-                icon = XIAOTAI_ICON_CALL_MISSED;
-                dir = "未接";
-            }
-            if (rc->duration_s > 0U) {
-                snprintf(details[i], sizeof details[i], "%s %s %lu秒",
-                         rc->is_wechat ? "微信" : "设备", dir, (unsigned long)rc->duration_s);
-            } else {
-                snprintf(details[i], sizeof details[i], "%s %s",
-                         rc->is_wechat ? "微信" : "设备", dir);
-            }
-            items[count++] = (xiaotai_view_item_t){
-                .label = rc->peer[0] ? rc->peer : "未知联系人",
-                .detail = details[i],
-                .intent = rc->contact_index_valid ? COMP_INTENT_CALL_REDIAL : NULL,
-                .value = companion_dial_value(st->dial_serial, i),
-                .icon = icon,
-            };
-        }
     }
 
     actions[0] = (xiaotai_view_action_t){

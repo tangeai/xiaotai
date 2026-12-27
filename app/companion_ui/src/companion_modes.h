@@ -6,8 +6,14 @@
 /* Standalone host renderers exercise the full companion profile. */
 #ifndef COMP_HAS_ROOM
 #define COMP_HAS_ROOM 1
+#endif
+#ifndef COMP_HAS_LIVE_VIEW
 #define COMP_HAS_LIVE_VIEW 1
+#endif
+#ifndef COMP_HAS_WECHAT
 #define COMP_HAS_WECHAT 1
+#endif
+#ifndef COMP_HAS_VIDEO_CALL
 #define COMP_HAS_VIDEO_CALL 1
 #endif
 

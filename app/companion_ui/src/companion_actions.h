@@ -16,8 +16,3 @@ static inline bool companion_ptt_allowed(uint64_t actions)
     const uint64_t pair = (UINT64_C(1) << XIAOTAI_UI_ROOM_TALK) | (UINT64_C(1) << XIAOTAI_UI_ROOM_LISTEN);
     return (actions & pair) == pair;
 }
-
-static inline uint8_t companion_ring_action(bool answer)
-{
-    return answer ? XIAOTAI_UI_ANSWER : XIAOTAI_UI_REJECT;
-}

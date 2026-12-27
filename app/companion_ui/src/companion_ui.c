@@ -334,6 +334,8 @@ static const char *call_result(uint8_t reason)
 static void project_current_state(companion_ui_state_t *st)
 {
     const xiaotai_ui_snapshot_t *snap = &st->snap;
+    const bool room_active = COMP_HAS_ROOM && snap->room.state != XIAOTAI_UI_SESSION_IDLE;
+    const bool view_active = COMP_HAS_LIVE_VIEW && snap->view.state != XIAOTAI_UI_SESSION_IDLE;
     if (snap->call.generation != st->projected_call_gen) {
         st->call_ticket = next_ticket(st->call_ticket, (uint32_t)INT32_MAX);
         st->projected_call_gen = snap->call.generation;
@@ -348,7 +350,7 @@ static void project_current_state(companion_ui_state_t *st)
     if (st->overlay == COMP_OVERLAY_CONTACT &&
         (snap->provisioning != XIAOTAI_UI_SETUP_OFF || snap->binding.state != XIAOTAI_UI_BOUND ||
          snap->call.state != XIAOTAI_UI_CALL_IDLE || snap->ai.state != XIAOTAI_UI_SESSION_IDLE ||
-         snap->room.state != XIAOTAI_UI_SESSION_IDLE || snap->view.state != XIAOTAI_UI_SESSION_IDLE ||
+         room_active || view_active ||
          (st->user_page != XIAOTAI_COMPANION_PAGE_HOME && st->user_page != XIAOTAI_COMPANION_PAGE_AUTO &&
           st->user_page != XIAOTAI_COMPANION_PAGE_CONTACTS))) {
         st->overlay = COMP_OVERLAY_NONE;
@@ -382,9 +384,7 @@ static void project_current_state(companion_ui_state_t *st)
     }
 
     /* Priority 4: Active foreground session (AI / Room / Live View). */
-    const bool has_fg = (snap->ai.state != XIAOTAI_UI_SESSION_IDLE) ||
-                        (snap->room.state != XIAOTAI_UI_SESSION_IDLE) ||
-                        (snap->view.state != XIAOTAI_UI_SESSION_IDLE);
+    const bool has_fg = snap->ai.state != XIAOTAI_UI_SESSION_IDLE || room_active || view_active;
 
     if (snap->call.state == XIAOTAI_UI_CALL_RINGING && !has_fg &&
         st->user_page == XIAOTAI_COMPANION_PAGE_AUTO) {
@@ -398,12 +398,12 @@ static void project_current_state(companion_ui_state_t *st)
         st->active_page = (uint8_t)XIAOTAI_COMPANION_PAGE_AUTO;
         companion_project_ai_talk(st);
 #if COMP_HAS_ROOM
-    } else if (snap->room.state != XIAOTAI_UI_SESSION_IDLE) {
+    } else if (room_active) {
         st->active_page = (uint8_t)XIAOTAI_COMPANION_PAGE_AUTO;
         companion_project_room_active(st);
 #endif
 #if COMP_HAS_LIVE_VIEW
-    } else if (snap->view.state != XIAOTAI_UI_SESSION_IDLE) {
+    } else if (view_active) {
         st->active_page = (uint8_t)XIAOTAI_COMPANION_PAGE_AUTO;
         companion_project_live_view(st);
 #endif
@@ -599,6 +599,7 @@ static bool handle_navigation(companion_ui_state_t *st, const char *n)
         st->user_page = XIAOTAI_COMPANION_PAGE_CONTACTS;
     } else if (strcmp(n, COMP_INTENT_NAV_RECENT) == 0) {
         st->user_page = XIAOTAI_COMPANION_PAGE_RECENT_CALLS;
+#if COMP_HAS_ROOM
     } else if (strcmp(n, COMP_INTENT_NAV_ROOM_MENU) == 0) {
         st->user_page = XIAOTAI_COMPANION_PAGE_ROOM_MENU;
         /* Profile §6.4: explicit entry into Room page refreshes room assignment. */
@@ -606,6 +607,7 @@ static bool handle_navigation(companion_ui_state_t *st, const char *n)
     } else if (strcmp(n, COMP_INTENT_NAV_ROOM_INVITE) == 0) {
         clear_invite_buffers(st);
         st->user_page = XIAOTAI_COMPANION_PAGE_ROOM_INVITE;
+#endif
     } else if (strcmp(n, COMP_INTENT_NAV_SETTINGS) == 0) {
         st->user_page = XIAOTAI_COMPANION_PAGE_SETTINGS;
     } else if (strcmp(n, COMP_INTENT_NAV_NETWORK) == 0) {
@@ -1034,8 +1036,8 @@ static xiaotai_key_ctx_t key_ctx_from_snapshot(const xiaotai_ui_snapshot_t *snap
     if (snap->binding.state == XIAOTAI_UI_BIND_PENDING_CONFIRM) return XIAOTAI_KEY_CTX_BIND_CONFIRM;
     if (snap->call.state == XIAOTAI_UI_CALL_RINGING) return XIAOTAI_KEY_CTX_RINGING;
     if (snap->call.state != XIAOTAI_UI_CALL_IDLE) return XIAOTAI_KEY_CTX_IN_CALL;
-    if (snap->room.state == XIAOTAI_UI_SESSION_ACTIVE) return XIAOTAI_KEY_CTX_ROOM_ACTIVE;
-    if (snap->room.state != XIAOTAI_UI_SESSION_IDLE) return XIAOTAI_KEY_CTX_ROOM_CONNECTING;
+    if (COMP_HAS_ROOM && snap->room.state == XIAOTAI_UI_SESSION_ACTIVE) return XIAOTAI_KEY_CTX_ROOM_ACTIVE;
+    if (COMP_HAS_ROOM && snap->room.state != XIAOTAI_UI_SESSION_IDLE) return XIAOTAI_KEY_CTX_ROOM_CONNECTING;
     if (snap->ai.state != XIAOTAI_UI_SESSION_IDLE) return XIAOTAI_KEY_CTX_AI;
     return XIAOTAI_KEY_CTX_IDLE;
 }
@@ -1112,8 +1114,8 @@ static bool dispatch_key_event(companion_ui_state_t *st, const xiaotai_key_gestu
         return false;
     }
     const xiaotai_key_ctx_t ctx = key_ctx_from_snapshot(snap);
-    if (ctx == XIAOTAI_KEY_CTX_IDLE && snap->view.state != XIAOTAI_UI_SESSION_IDLE) {
-        return COMP_HAS_LIVE_VIEW && main && short_press &&
+    if (COMP_HAS_LIVE_VIEW && ctx == XIAOTAI_KEY_CTX_IDLE && snap->view.state != XIAOTAI_UI_SESSION_IDLE) {
+        return main && short_press &&
                companion_post_action(snap->view_talkback ? XIAOTAI_UI_VIEW_TALKBACK_STOP : XIAOTAI_UI_VIEW_CLOSE,
                                      snap->view.generation, 0U, 0U, NULL) == XIAOTAI_OK;
     }
@@ -1232,7 +1234,7 @@ xiaotai_err_t xiaotai_companion_ui_navigate(xiaotai_companion_ui_page_t page)
     st->overlay = COMP_OVERLAY_NONE;
     if (page == XIAOTAI_COMPANION_PAGE_MENU) st->menu = MENU_ROOT;
     st->user_page = page;
-    if (page == XIAOTAI_COMPANION_PAGE_ROOM_MENU) {
+    if (COMP_HAS_ROOM && page == XIAOTAI_COMPANION_PAGE_ROOM_MENU) {
         (void)companion_post_action(XIAOTAI_UI_ROOM_SYNC, 0U, 0U, 0U, NULL);
     }
     return xiaotai_companion_ui_sync();
@@ -1252,7 +1254,7 @@ xiaotai_err_t xiaotai_companion_ui_poll_keys(uint32_t raw_keys, uint32_t now_ms,
     const xiaotai_err_t serr = xiaotai_ui_snapshot(&snap);
     if (serr == XIAOTAI_ERR_BUSY) {
         const uint32_t filtered = xiaotai_key_gesture_filter_keys(st->cfg.declared_keys, raw_keys);
-        if (xiaotai_key_gesture_consume_busy(&st->key_state, filtered, now_ms) && st->has_snap &&
+        if (xiaotai_key_gesture_consume_busy(&st->key_state, filtered, now_ms) && COMP_HAS_ROOM && st->has_snap &&
             st->snap.room.state == XIAOTAI_UI_SESSION_ACTIVE) {
             (void)dispatch_control(st, XIAOTAI_UI_ROOM_LISTEN);
         }

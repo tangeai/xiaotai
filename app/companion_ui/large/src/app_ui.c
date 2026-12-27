@@ -1220,7 +1220,7 @@ static void decision(lv_event_t *e,bool answer)
     unsigned index=(unsigned)(uintptr_t)lv_event_get_user_data(e);
     if(index>=u.ring_count)return;
     const XtActionScope *shown=&u.ring_shown[index];
-    int rc=index==0?companion_post_action(companion_ring_action(answer),
+    int rc=index==0?companion_post_action(answer?XIAOTAI_UI_ANSWER:XIAOTAI_UI_REJECT,
                                          shown->ticket_generation,0,0,NULL)
                    :panel_decide_other_ring(shown,answer);
     if(rc)notify("设备忙，请稍后重试");

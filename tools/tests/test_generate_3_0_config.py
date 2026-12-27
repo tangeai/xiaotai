@@ -62,29 +62,49 @@ def quiet_main(argv):
 
 
 class UiRoutingTests(unittest.TestCase):
+    def build_companion_fixture(self, fixture, tmp, compile_sources):
+        configure = ["cmake", "-S", fixture, "-B", tmp]
+        # Keep explicit toolchain choices. On Windows prefer Ninja + clang
+        # when installed, otherwise let CMake discover Visual Studio.
+        if not os.getenv("CC") and not os.getenv("CMAKE_GENERATOR"):
+            if os.name == "nt":
+                if shutil.which("ninja") and (cc := shutil.which("clang")):
+                    configure.extend(["-G", "Ninja", f"-DCMAKE_C_COMPILER={cc}"])
+            elif cc := shutil.which("cc") or shutil.which("gcc") or shutil.which("clang"):
+                configure.append(f"-DCMAKE_C_COMPILER={cc}")
+        commands = [configure]
+        if compile_sources:
+            commands.append(["cmake", "--build", tmp, "--verbose"])
+        for command in commands:
+            result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                    encoding="utf-8", errors="replace")
+            self.assertEqual(result.returncode, 0, f"{command!r}\n{result.stdout}")
+
     def test_companion_optional_sources_follow_resolved_product(self):
         component = REPO / "app/companion_ui/CMakeLists.txt"
-        for features in ([], ["room"], ["live_view"], ["room", "live_view", "wechat", "video_call"]):
-            with self.subTest(features=features), tempfile.TemporaryDirectory() as tmp:
+        camera_less = REPO / "boards/waveshare/esp32-c6-touch-amoled-1-8-v2/board.json"
+        full = ["room", "live_view", "wechat", "video_call"]
+        for board, features in ((SZPI_BOARD, []), (SZPI_BOARD, ["room"]), (SZPI_BOARD, ["live_view"]),
+                                (SZPI_BOARD, full), (camera_less, full)):
+            expected = ["room", "wechat"] if board == camera_less else features
+            with self.subTest(board=board, features=features), tempfile.TemporaryDirectory() as tmp:
                 data = gen.read_json(P4_PRODUCT)
                 data["optional_features"] = features
-                with mock.patch.object(gen, "read_json", side_effect=[gen.read_json(SZPI_BOARD), data]):
-                    config = gen.render(REPO, SZPI_BOARD, P4_PRODUCT)[gen.CMAKE_NAME].decode()
+                with mock.patch.object(gen, "read_json", side_effect=[gen.read_json(board), data]):
+                    config = gen.render(REPO, board, P4_PRODUCT)[gen.CMAKE_NAME].decode()
                 self.assertIn('set(XIAOTAI_UI_STACK "lvgl")', config)
                 generated = Path(tmp) / "generated"
                 generated.mkdir()
                 (generated / gen.CMAKE_NAME).write_text(config)
                 fixture = component.parent / "tests/feature_build"
-                subprocess.run(["cmake", "-S", fixture, "-B", tmp], check=True, stdout=subprocess.DEVNULL)
-                if not features:
-                    subprocess.run(["cmake", "--build", tmp], check=True, stdout=subprocess.DEVNULL)
+                self.build_companion_fixture(fixture, tmp, not features)
                 sources = [Path(name).name for name in (Path(tmp) / "sources.txt").read_text().split(";")]
                 definitions = (Path(tmp) / "definitions.txt").read_text().split(";")
                 for key in ("room", "live_view", "wechat", "video_call"):
-                    self.assertIn(f"COMP_HAS_{key.upper()}={int(key in features)}", definitions)
+                    self.assertIn(f"COMP_HAS_{key.upper()}={int(key in expected)}", definitions)
                 self.assertIn("companion_pages_comms.c", sources)
                 for feature in ("room", "live_view"):
-                    self.assertEqual(f"companion_pages_{feature}.c" in sources, feature in features)
+                    self.assertEqual(f"companion_pages_{feature}.c" in sources, feature in expected)
 
     def test_capabilities_drive_stack_and_resolved_feature_flags(self):
         for board, stack, video in (
