@@ -128,10 +128,14 @@ void *__wrap_xiaotai_mem_calloc(xiaotai_mem_kind_t kind, size_t count, size_t si
 
 atomic_bool mock_has_external;
 atomic_bool mock_fail_large_pool_once;
+atomic_uint mock_video_pool_attempts;
 
 void *__real_xiaotai_mem_alloc(xiaotai_mem_kind_t kind, size_t size);
 void *__wrap_xiaotai_mem_alloc(xiaotai_mem_kind_t kind, size_t size)
 {
+    /* Count attempts before failure injection, including fallback. */
+    if (kind == XIAOTAI_MEM_BULK && (size == 2U * 65536U || size == 2U * 131072U))
+        atomic_fetch_add(&mock_video_pool_attempts, 1U);
     if (kind == XIAOTAI_MEM_BULK && size == 2U * 131072U &&
         atomic_exchange(&mock_fail_large_pool_once, false)) {
         return NULL;

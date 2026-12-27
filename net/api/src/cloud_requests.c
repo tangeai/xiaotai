@@ -14,6 +14,15 @@ static xiaotai_err_t business_result(xiaotai_err_t err, const xiaotai_api_result
                ? XIAOTAI_OK : err;
 }
 
+static bool scene_without_video(xiaotai_cloud_service_profile_scene scene, bool previous)
+{
+    if (scene.op == XIAOTAI_CLOUD_SERVICE_PROFILE_OMIT)
+        return previous;
+    return scene.op == XIAOTAI_CLOUD_SERVICE_PROFILE_REPLACE &&
+           scene.up_video == XIAOTAI_CLOUD_SERVICE_CODEC_NONE &&
+           scene.down_video == XIAOTAI_CLOUD_SERVICE_CODEC_NONE;
+}
+
 static xiaotai_err_t profile(Session *s, const xiaotai_cloud_service_profile_fields *f, Request *r)
 {
     xiaotai_api_t api = {.transport = xiaotai_api_http_transport,
@@ -39,6 +48,12 @@ static xiaotai_err_t profile(Session *s, const xiaotai_cloud_service_profile_fie
             r->result.body_bytes = 0; /* The staging buffer no longer contains the HTTP response. */
             return sent;
         }
+    }
+    if (err == XIAOTAI_OK) {
+        CloudNoVideo *v = &s->data->no_video;
+        v->stream = scene_without_video(f->stream, v->stream);
+        v->call = scene_without_video(f->call, v->call);
+        v->voip = scene_without_video(f->voip, v->voip);
     }
     return err;
 }
