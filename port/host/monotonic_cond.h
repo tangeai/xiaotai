@@ -2,6 +2,8 @@
 #ifndef XIAOTAI_HOST_MONOTONIC_COND_H
 #define XIAOTAI_HOST_MONOTONIC_COND_H
 
+/* On Darwin, callers must define _DARWIN_C_SOURCE before any system header
+ * to expose pthread_cond_timedwait_relative_np alongside _POSIX_C_SOURCE. */
 #include <errno.h>
 #include <pthread.h>
 #include <time.h>
@@ -33,13 +35,14 @@ static inline int host_cond_wait_until(pthread_cond_t *cond, pthread_mutex_t *mu
 #ifdef __APPLE__
     struct timespec now;
     if (clock_gettime(CLOCK_MONOTONIC, &now)) return errno;
+    if (deadline->tv_sec < now.tv_sec ||
+        (deadline->tv_sec == now.tv_sec && deadline->tv_nsec <= now.tv_nsec)) return ETIMEDOUT;
     struct timespec left = {.tv_sec = deadline->tv_sec - now.tv_sec,
                             .tv_nsec = deadline->tv_nsec - now.tv_nsec};
     if (left.tv_nsec < 0) {
         --left.tv_sec;
         left.tv_nsec += 1000000000L;
     }
-    if (left.tv_sec < 0) return ETIMEDOUT;
     return pthread_cond_timedwait_relative_np(cond, mutex, &left);
 #else
     return pthread_cond_timedwait(cond, mutex, deadline);

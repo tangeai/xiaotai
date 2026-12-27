@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT
 // Run separately because stdout is redirected to a pipe with no readers.
-// cc -pthread -fsanitize=address,undefined -Iport/include port/host/tests/console_sigpipe_test.c
-//    "$BUILD_DIR/sanitized/components/port/libxiaotai_port.a" -o "$BUILD_DIR/sigpipe"
 #define _POSIX_C_SOURCE 200809L
 #include "xiaotai/port/console.h"
 #include <assert.h>
@@ -28,19 +26,32 @@ int main(void)
     close(fd[1]);
     assert(setvbuf(stdout, NULL, _IOFBF, BUFSIZ) == 0);
     assert(xiaotai_console_open(NULL) == XIAOTAI_OK);
-    sigset_t mask, pending;
-    sigemptyset(&mask);
-    sigaddset(&mask, SIGPIPE);
-    assert(signal(SIGPIPE, SIG_DFL) != SIG_ERR);
-    assert(pthread_sigmask(SIG_UNBLOCK, &mask, NULL) == 0);
+    sigset_t pipes, original_mask, previous_mask, pending;
+    sigemptyset(&pipes);
+    sigaddset(&pipes, SIGPIPE);
+    void (*original_handler)(int) = signal(SIGPIPE, SIG_DFL);
+    assert(original_handler != SIG_ERR);
+    assert(pthread_sigmask(SIG_UNBLOCK, &pipes, &original_mask) == 0);
     broken_flush();
-    assert(pthread_sigmask(SIG_BLOCK, &mask, &pending) == 0);
-    assert(!sigismember(&pending, SIGPIPE));
+    assert(pthread_sigmask(SIG_BLOCK, &pipes, &previous_mask) == 0);
+    assert(sigismember(&previous_mask, SIGPIPE) == 0);
+
     assert(raise(SIGPIPE) == 0);
     broken_flush();
-    assert(sigpending(&pending) == 0 && sigismember(&pending, SIGPIPE));
-    assert(signal(SIGPIPE, SIG_IGN) != SIG_ERR);
-    assert(pthread_sigmask(SIG_UNBLOCK, &mask, NULL) == 0);
+    assert(sigpending(&pending) == 0 && sigismember(&pending, SIGPIPE) == 1);
+    int signo;
+    assert(sigwait(&pipes, &signo) == 0 && signo == SIGPIPE);
+    assert(sigpending(&pending) == 0 && sigismember(&pending, SIGPIPE) == 0);
+
+    assert(signal(SIGPIPE, SIG_IGN) == SIG_DFL);
+    assert(pthread_sigmask(SIG_UNBLOCK, &pipes, &previous_mask) == 0);
+    assert(sigismember(&previous_mask, SIGPIPE) == 1);
     broken_flush();
+    /* Some stdio implementations retry buffered bytes on close. Finish that
+     * retry here, before restoring the process's original disposition. */
+    (void)fclose(stdout);
+    assert(sigpending(&pending) == 0 && sigismember(&pending, SIGPIPE) == 0);
+    assert(signal(SIGPIPE, original_handler) == SIG_IGN);
+    assert(pthread_sigmask(SIG_SETMASK, &original_mask, NULL) == 0);
     return 0;
 }

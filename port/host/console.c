@@ -111,16 +111,16 @@ static ssize_t write_without_sigpipe(const char *data, size_t size)
     const ssize_t sent = data ? write(STDOUT_FILENO, data, size) : fflush(stdout);
     const int saved_errno = errno;
     if (sent < 0 && saved_errno == EPIPE && !was_pending) {
-#ifdef __linux__
-        const struct timespec immediate = {0};
-        while (sigtimedwait(&blocked, NULL, &immediate) < 0 && errno == EINTR) {}
-#else
+#ifdef __APPLE__
         /* A broken write directs SIGPIPE to this thread. Ignored signals may
          * be discarded, so never wait unless the blocked signal is pending. */
         if (sigpending(&pending) == 0 && sigismember(&pending, SIGPIPE) == 1) {
             int signo;
             (void)sigwait(&blocked, &signo);
         }
+#else
+        const struct timespec immediate = {0};
+        while (sigtimedwait(&blocked, NULL, &immediate) < 0 && errno == EINTR) {}
 #endif
     }
     (void)pthread_sigmask(SIG_SETMASK, &restore, NULL);
