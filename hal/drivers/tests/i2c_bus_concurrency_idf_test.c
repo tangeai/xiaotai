@@ -47,6 +47,9 @@
 #include "i2c_bus_esp.h"
 #include "xiaotai/board_ops.h"
 #include "xiaotai/drivers/audio_es8311.h"
+#include "audio_pcm.h"
+#include "bus_idf.h"
+#include "streams_idf.h"
 #include "xiaotai/drivers/button_gpio.h"
 #include "xiaotai/drivers/camera_dvp.h"
 #include "xiaotai/drivers/i2c_bus.h"
@@ -490,6 +493,7 @@ int main(void)
     const xiaotai_audio_input_t *mic1 = NULL;
     const xiaotai_audio_output_t *spk1 = NULL;
     assert(xiaotai_audio_es8311_create(&audio1_cfg, &mic1, &spk1) == XIAOTAI_OK);
+    assert(!xiaotai_audio_bind_pcm(mic1, (audio_pcm_binding_t){xiaotai_chip_query, bus_route_pcm}));
 
     for (unsigned i = 0; i < 10; ++i) {
         const uint8_t oled_cmd[2] = {0x00, 0xaf};

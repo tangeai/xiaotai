@@ -274,7 +274,8 @@ def render(board, quote):
     lines = [
         *BOARD_PREAMBLE,
         "#include <stdio.h>",
-        *(['#include "bus_idf.h"'] if panel == "st7701" else []),
+        *(['#include "bus_idf.h"'] if panel == "st7701" or "audio" in devices else []),
+        *(['#include "streams_idf.h"', '#include "audio_pcm.h"'] if "audio" in devices else []),
         '#include "xiaotai/board_ops.h"',
         *(['#include "xiaotai/drivers/gpio_expander_pca9557.h"'] if expander else []),
         '#include "xiaotai/drivers/i2c_bus.h"',
@@ -515,6 +516,9 @@ def render(board, quote):
                 spec["power"] = "switch_camera"
         config(name, role, spec)
         check(f"xiaotai_{name}_create(&{role}, " + ", ".join("&s_" + g for g in outputs) + ")")
+        if role == "audio":
+            check("xiaotai_audio_bind_pcm(s_audio_input, (audio_pcm_binding_t){"
+                  ".query = xiaotai_chip_query, .route = bus_route_pcm})")
         if role == "display" and ("count" in parts[role] or "full_ui_capable" in parts[role]):
             lines.extend(_display_init(parts[role], "s_display"))
     lines.extend(["    return XIAOTAI_OK;", "}"])

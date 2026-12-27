@@ -14,6 +14,9 @@
 #include "esp_codec_dev.h"
 #include "i2c_bus_esp.h"
 #include "xiaotai/drivers/audio_es8311.h"
+#include "audio_pcm.h"
+#include "bus_idf.h"
+#include "streams_idf.h"
 #include "xiaotai/drivers/audio_aw88298.h"
 #include "xiaotai/port/mem.h"
 
@@ -123,7 +126,7 @@ static uint8_t dac_regs[256], adc_regs[256];
 static bool wrong_id;
 static int64_t now;
 static unsigned read_count, write_count;
-static bool pcm_data;
+static bool pcm_data, last_block;
 
 int64_t xiaotai_time_us(void) { return now; }
 void *xiaotai_mem_alloc(xiaotai_mem_kind_t kind, size_t bytes)
@@ -137,6 +140,10 @@ int i2s_channel_read(void *channel, void *data, size_t size, size_t *done, unsig
 {
     assert(channel == fault.rx.handle && fault.rx.enabled && size >= 8 && !timeout);
     if (!pcm_data) return XIAOTAI_ERR_TIMEOUT;
+    if (last_block) {
+        now += 60000;
+        pcm_data = last_block = false;
+    }
     ++read_count;
     memcpy(data, "abcdefgh", 8);
     *done = 8;
@@ -455,6 +462,24 @@ void xiaotai_delay_ms(uint32_t ticks)
 static const xiaotai_audio_input_t *in;
 static const xiaotai_audio_output_t *out;
 
+static bool cancel_error;
+
+static int test_cancel(xiaotai_job_t *job, uint32_t timeout)
+{
+    return cancel_error ? XIAOTAI_FAIL : bus_pcm.cancel(job, timeout);
+}
+
+static const xiaotai_chip_cap_t *test_query(uint32_t id)
+{
+    static xiaotai_pcm_ops_t ops;
+    static xiaotai_chip_cap_t cap;
+    cap = *xiaotai_chip_query(id);
+    ops = bus_pcm;
+    ops.cancel = test_cancel;
+    cap.ops = &ops;
+    return &cap;
+}
+
 static void create(int pin, bool active_low, bool use_board)
 {
     memset(&amp, 0, sizeof(amp));
@@ -463,6 +488,9 @@ static void create(int pin, bool active_low, bool use_board)
         .amp = use_board ? board_amp : NULL, .amp_ctx = &amp, .amp_enable_ms = ENABLE_MS,
     };
     assert(xiaotai_audio_es8311_create(&cfg, &in, &out) == XIAOTAI_OK);
+    assert(in->open(in->self) == XIAOTAI_ERR_INVALID_STATE);
+    assert(!xiaotai_audio_bind_pcm(in, (audio_pcm_binding_t){test_query, bus_route_pcm}));
+    assert(xiaotai_audio_bind_pcm(in, (audio_pcm_binding_t){test_query, bus_route_pcm}) == XIAOTAI_ERR_INVALID_STATE);
     assert(!handles && !amp.writes);
 }
 
@@ -497,13 +525,16 @@ static void portable_codec(void)
     assert(dac_regs[0x44] == 0x58 && !(dac_regs[0x0a] & 0x40));
     assert(out->open(out->self) == 0);
     assert(out->set_volume(out->self, 70) == 0 && dac_regs[0x32] == 168);
-    uint16_t buffer[4];
+    uint16_t buffer[8];
     size_t size;
     pcm_data = true;
     assert(!in->read(in->self, buffer, 4, &size) && size == 4);
     assert(!in->read(in->self, buffer + 2, 4, &size) && size == 4);
     assert(read_count == 1 && !memcmp(buffer, "abcdefgh", 8));
     pcm_data = false;
+    cancel_error = true;
+    assert(out->write(out->self, buffer, 8) == XIAOTAI_FAIL);
+    cancel_error = false;
     assert(out->write(out->self, buffer, 8) == XIAOTAI_ERR_TIMEOUT);
     pcm_data = true;
     assert(!out->write(out->self, buffer, 8) && write_count == 2);
@@ -511,6 +542,15 @@ static void portable_codec(void)
     assert(!in->close(in->self) && !in->open(in->self));
     assert(!in->read(in->self, buffer, 4, &size) && !memcmp(buffer, "abcd", 4));
     assert(read_count == 3);
+    last_block = true;
+    int64_t started = now;
+    assert(in->read(in->self, buffer, 16, &size) == XIAOTAI_ERR_TIMEOUT && !size);
+    assert(now - started == 1000LL * in->info.read_timeout_ms);
+    memset(buffer, 0, sizeof(buffer));
+    assert(in->read(in->self, buffer, 16, &size) == XIAOTAI_ERR_TIMEOUT && !size);
+    assert(!in->read(in->self, buffer, 4, &size) && size == 4 && !memcmp(buffer, "efgh", 4));
+    pcm_data = true;
+    assert(!in->read(in->self, buffer, 16, &size) && size == 16 && !memcmp(buffer, "abcdefghabcdefgh", 16));
     pcm_data = false;
     assert(in->close(in->self) == 0);
     finish();
@@ -642,6 +682,7 @@ static void es7210_reference_gain(void)
         .amp_pin = -1, .mic_gain_db = 24,
     };
     assert(xiaotai_audio_es8311_create(&cfg, &in, &out) == XIAOTAI_OK);
+    assert(!xiaotai_audio_bind_pcm(in, (audio_pcm_binding_t){xiaotai_chip_query, bus_route_pcm}));
     assert(in->desc.channels == 4);
     assert(in->desc.roles[0] == XIAOTAI_CHANNEL_MIC);
     assert(in->desc.roles[1] == XIAOTAI_CHANNEL_REFERENCE);
@@ -716,6 +757,7 @@ static void es7210_probe_list_validation(void)
     cfg.mic_slot = 9;
     cfg.reference_slot = 9;
     assert(xiaotai_audio_es8311_create(&cfg, &in, &out) == XIAOTAI_OK);
+    assert(!xiaotai_audio_bind_pcm(in, (audio_pcm_binding_t){xiaotai_chip_query, bus_route_pcm}));
     assert(in->desc.channels == 2);
     assert(in->desc.roles[0] == XIAOTAI_CHANNEL_MIC && in->desc.roles[1] == XIAOTAI_CHANNEL_REFERENCE);
     assert(in->open(in->self) == XIAOTAI_OK);
@@ -740,6 +782,7 @@ static void es7210_probe_and_tdm4_slots(void)
         .mic_slot = 2, .reference_slot = 1,
     };
     assert(xiaotai_audio_es8311_create(&p4_cfg, &in, &out) == XIAOTAI_OK);
+    assert(!xiaotai_audio_bind_pcm(in, (audio_pcm_binding_t){xiaotai_chip_query, bus_route_pcm}));
     /* create() does not touch the I2C bus. */
     assert(i2c_stub.probe_calls == 0u && i2c_stub.add_calls == 0u);
     assert(in->desc.channels == 4);
@@ -836,6 +879,7 @@ static void es7210_probe_and_tdm4_slots(void)
         .mic_slot = 0, .reference_slot = 3,
     };
     assert(xiaotai_audio_es8311_create(&custom_cfg, &in, &out) == XIAOTAI_OK);
+    assert(!xiaotai_audio_bind_pcm(in, (audio_pcm_binding_t){xiaotai_chip_query, bus_route_pcm}));
     assert(in->desc.roles[0] == XIAOTAI_CHANNEL_MIC);
     assert(in->desc.roles[1] == XIAOTAI_CHANNEL_UNUSED);
     assert(in->desc.roles[2] == XIAOTAI_CHANNEL_UNUSED);
@@ -913,6 +957,7 @@ static void aw_pair(void)
         c.rate_hz = (uint32_t)rate;
         reset_aw();
         assert(xiaotai_audio_aw88298_create(&c, &in, &out) == XIAOTAI_OK);
+        assert(!xiaotai_audio_bind_pcm(in, (audio_pcm_binding_t){xiaotai_chip_query, bus_route_pcm}));
         c.adc_addresses[1] = 0x43;
         assert(!i2c_stub.add_calls && !i2c_stub.probe_calls && !handles);
         assert(in->info.group == 2 && out->info.group == 2 && in->desc.channels == 4 && out->desc.channels == 2);
@@ -1011,6 +1056,7 @@ static void aw_capture_amp_retry(bool fail_stop)
     reset_aw();
     const xiaotai_audio_aw88298_config_t c = speaker_config();
     assert(xiaotai_audio_aw88298_create(&c, &in, &out) == XIAOTAI_OK);
+    assert(!xiaotai_audio_bind_pcm(in, (audio_pcm_binding_t){xiaotai_chip_query, bus_route_pcm}));
     assert(in->open(in->self) == XIAOTAI_OK);
     assert(out->open(out->self) == XIAOTAI_OK);
     assert(out->set_enabled(out->self, true) == XIAOTAI_OK && !aw.muted);
@@ -1120,6 +1166,7 @@ static void direct_close_retry(void)
     reset_aw();
     const xiaotai_audio_aw88298_config_t c = speaker_config();
     assert(xiaotai_audio_aw88298_create(&c, &in, &out) == XIAOTAI_OK);
+    assert(!xiaotai_audio_bind_pcm(in, (audio_pcm_binding_t){xiaotai_chip_query, bus_route_pcm}));
     assert(out->open(out->self) == XIAOTAI_OK);
     assert(out->set_enabled(out->self, true) == XIAOTAI_OK && !aw.muted);
     fault.fail_adc_stop = true;

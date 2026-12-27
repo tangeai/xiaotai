@@ -142,6 +142,7 @@ int main(void)
     assert(start() == XIAOTAI_ERR_BUSY);
     assert(es8311_gain(&chip, 25, 500) == XIAOTAI_ERR_INVALID_ARG);
     assert(es8311_gain(&chip, 48, 500) == XIAOTAI_ERR_INVALID_ARG);
+    assert(!es8311_gain(&chip, 36, 0) && budget == 0 && regs[22] == 0xe6);
     assert(!es8311_gain(&chip, 42, 500) && regs[22] == 0xe7);
     assert(!es8311_adc_mute(&chip, false, 500) && regs[10] == 12);
     assert(!es8311_adc_mute(&chip, true, 500) && regs[10] == 76);
@@ -227,8 +228,10 @@ int main(void)
     stop();
     cfg.address = 25;
     cfg.active_low = true;
+    regs[0x44] = 0;
     cfg.mode = ES8311_DAC;
     assert(!start() && level && regs[1] == 0x35 && (regs[7] & 16));
+    assert(!regs[0x44]);
     assert(es8311_gain(&chip, 0, 500) == XIAOTAI_ERR_NOT_SUPPORTED);
     assert(!es8311_dac_mute(&chip, false, 500) && !level);
     n = 0;

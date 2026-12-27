@@ -5,7 +5,7 @@
 #include "../es8311/es8311.h"
 #include "../es7210/es7210.h"
 #include "i2c_bus_esp.h"
-#include "xiaotai/port/pcm.h"
+#include "audio_pcm.h"
 #include "xiaotai/port/os.h"
 #include "xiaotai/port/mem.h"
 #include "xiaotai/drivers/audio_es8311.h"
@@ -22,11 +22,6 @@
 #include "es7210_adc.h"
 #include "esp_codec_dev.h"
 #include "esp_codec_dev_defaults.h"
-
-/* Existing ESP-IDF assembly entry points. Only the platform glue binds
- * native channels, the audio path consumes the public PCM vtable. */
-extern const xiaotai_chip_cap_t *xiaotai_chip_query(uint32_t id);
-extern int bus_route_pcm(uint32_t mode, void *channel, uint32_t rate_hz, uint32_t channels);
 
 #define AUDIO_LOG_TAG "audio_codec"
 #define CODEC_I2C_TIMEOUT_MS 100
@@ -66,10 +61,16 @@ typedef struct {
     es8311_t dac;
     es7210_t capture;
     const xiaotai_pcm_ops_t *pcm;
+    audio_pcm_route_t route;
     xiaotai_stream_t *playback, *record;
     xiaotai_loan_t *loan;
     const uint8_t *samples;
     uint32_t available;
+    /* A timed-out read must survive caller buffer reuse. Reserve one maximum
+     * IDF PCM block up front because the RT reader cannot allocate. */
+    uint8_t prefix[4096];
+    size_t saved;
+    xiaotai_job_t *pending;
     bool tx_bound, rx_bound;
     bool input_open, output_open, running;
     bool codec_needs_stop, adc_needs_stop;
@@ -83,6 +84,7 @@ typedef struct {
     xiaotai_err_t last_error;
     volatile uint32_t rx_overruns, tx_underruns;
     uint32_t rx_errors, tx_errors, opens;
+    uint8_t tx_data[]; /* retained until wait or cancel succeeds */
 } audio_pair_t;
 
 static xiaotai_err_t from_esp(esp_err_t err)
@@ -461,7 +463,7 @@ static int open_pcm(audio_pair_t *a, bool rx)
     };
     bool *bound = rx ? &a->rx_bound : &a->tx_bound;
     if (!*bound) {
-        int err = bus_route_pcm(cfg.mode, rx ? a->rx : a->tx, cfg.rate_hz, cfg.channels);
+        int err = a->route(cfg.mode, rx ? a->rx : a->tx, cfg.rate_hz, cfg.channels);
         if (err) return err;
         *bound = true;
     }
@@ -489,6 +491,14 @@ static int close_capture(audio_pair_t *a)
     return err;
 }
 
+static int cancel_pending(audio_pair_t *a)
+{
+    if (!a->pending) return XIAOTAI_OK;
+    int err = a->pcm->cancel(a->pending, 0);
+    if (!err) a->pending = NULL;
+    return err;
+}
+
 static int release_channel(audio_pair_t *a, bool rx)
 {
     i2s_chan_handle_t *channel = rx ? &a->rx : &a->tx;
@@ -498,12 +508,14 @@ static int release_channel(audio_pair_t *a, bool rx)
         int err = close_capture(a);
         if (err) return err;
     } else if (a->playback) {
-        int err = a->pcm->close(a->playback, READ_TIMEOUT_MS);
+        int err = cancel_pending(a);
+        if (err) return err;
+        err = a->pcm->close(a->playback, READ_TIMEOUT_MS);
         if (err) return err;
         a->playback = NULL;
     }
     if (*bound) {
-        int err = bus_route_pcm(rx ? XIAOTAI_PCM_CAPTURE : XIAOTAI_PCM_PLAYBACK, NULL, 0, 0);
+        int err = a->route(rx ? XIAOTAI_PCM_CAPTURE : XIAOTAI_PCM_PLAYBACK, NULL, 0, 0);
         if (err) return err;
         *bound = false;
     }
@@ -558,6 +570,7 @@ static xiaotai_err_t stop_if_idle(audio_pair_t *a, xiaotai_err_t first)
 /* Starts the codec and both directions; the amplifier stays off. */
 static xiaotai_err_t start(audio_pair_t *a)
 {
+    if (!a->pcm) return XIAOTAI_ERR_INVALID_STATE;
     if (a->running) return XIAOTAI_OK;
     if (a->tx || a->rx) {
         const xiaotai_err_t pending = stop_if_idle(a, XIAOTAI_OK);
@@ -666,6 +679,8 @@ static xiaotai_err_t input_read(void *self, void *data, size_t capacity, size_t 
     if (size) *size = 0;
     if (!a->input_open) return XIAOTAI_ERR_INVALID_STATE;
     if (!data || !size || !capacity || capacity % (capture_slots(a) * sizeof(int16_t))) return XIAOTAI_ERR_INVALID_ARG;
+    if (capacity > sizeof(a->prefix)) return XIAOTAI_ERR_INVALID_SIZE;
+    const int64_t deadline = xiaotai_time_us() + 1000LL * a->input.info.read_timeout_ms;
     if (a->rx_first_read) {
         a->rx_first_read = false;
         /* If RX DMA overflowed during PA power-up or camera startup before the
@@ -687,11 +702,22 @@ static xiaotai_err_t input_read(void *self, void *data, size_t capacity, size_t 
     }
     /* A port loan may span several caller blocks. Hold the unconsumed tail
      * until the next read, releasing it before a restart or final close. */
-    size_t done = 0;
+    size_t done = a->saved < capacity ? a->saved : capacity;
+    if (done) {
+        memcpy(data, a->prefix, done);
+        a->saved -= done;
+        if (a->saved) memmove(a->prefix, a->prefix + done, a->saved);
+    }
     while (done < capacity) {
         if (!a->loan) {
             xiaotai_buffer_t b = {.struct_size = sizeof(b)};
-            int err = a->pcm->acquire(a->record, &a->loan, &a->samples, &b, READ_TIMEOUT_MS);
+            const int64_t left = deadline - xiaotai_time_us();
+            int err = left <= 0 ? XIAOTAI_ERR_TIMEOUT :
+                      a->pcm->acquire(a->record, &a->loan, &a->samples, &b, (uint32_t)(left / 1000));
+            if (err == XIAOTAI_ERR_TIMEOUT && done) {
+                memcpy(a->prefix, data, done);
+                a->saved = done;
+            }
             if (err) {
                 if (err != XIAOTAI_ERR_TIMEOUT) ++a->rx_errors;
                 return err;
@@ -716,6 +742,7 @@ static xiaotai_err_t input_read(void *self, void *data, size_t capacity, size_t 
 static xiaotai_err_t input_close(void *self)
 {
     audio_pair_t *a = self;
+    a->saved = 0;
     a->input_open = false;
     a->rx_first_read = false;
     a->rx_open_overruns = a->rx_overruns;
@@ -772,14 +799,24 @@ static xiaotai_err_t output_write(void *self, void *data, size_t size)
     if (!a->output_open) return XIAOTAI_ERR_INVALID_STATE;
     if (!data || !size || size % 4u || size / 4u > a->output.info.max_write_frames) return XIAOTAI_ERR_INVALID_ARG;
     const xiaotai_buffer_t b = {.struct_size = sizeof(b), .capacity = size, .bytes = size};
-    xiaotai_job_t *job;
-    int err = a->pcm->submit(a->playback, data, &b, NULL, NULL, 0, &job);
+    int err = cancel_pending(a);
+    if (!err) {
+        memcpy(a->tx_data, data, size);
+        xiaotai_job_t *job;
+        err = a->pcm->submit(a->playback, a->tx_data, &b, NULL, NULL, 0, &job);
+        if (!err) a->pending = job;
+    }
     if (!err) {
         int result;
         uint32_t produced;
-        err = a->pcm->wait(job, READ_TIMEOUT_MS, &result, &produced);
-        if (err) a->pcm->cancel(job, 0);
-        else err = result;
+        err = a->pcm->wait(a->pending, READ_TIMEOUT_MS, &result, &produced);
+        if (err) {
+            int cancelled = cancel_pending(a);
+            if (cancelled) err = cancelled;
+        } else {
+            a->pending = NULL;
+            err = result;
+        }
     }
     if (err) ++a->tx_errors;
     return err;
@@ -851,6 +888,28 @@ static void output_stats(void *self, xiaotai_audio_stats_t *stats)
     if (stats) *stats = (xiaotai_audio_stats_t){.overruns = a->tx_underruns, .errors = a->tx_errors};
 }
 
+xiaotai_err_t xiaotai_audio_bind_pcm(const xiaotai_audio_input_t *input, audio_pcm_binding_t binding)
+{
+    if (!input || input->open != input_open || !input->self || !binding.query || !binding.route)
+        return XIAOTAI_ERR_INVALID_ARG;
+    audio_pair_t *a = input->self;
+    if (a->pcm) return XIAOTAI_ERR_INVALID_STATE;
+    const xiaotai_chip_cap_t *cap = binding.query(XIAOTAI_CHIP_PCM);
+    const uint32_t duplex = XIAOTAI_PCM_CAPTURE | XIAOTAI_PCM_PLAYBACK;
+    if (!cap || cap->struct_size < sizeof(*cap) || cap->id != XIAOTAI_CHIP_PCM ||
+        cap->major != XIAOTAI_PCM_API_VERSION_MAJOR || (cap->features & duplex) != duplex ||
+        cap->limit < 4 || !cap->ops || cap->ops_size < sizeof(xiaotai_pcm_ops_t))
+        return XIAOTAI_ERR_NOT_SUPPORTED;
+    const xiaotai_pcm_ops_t *pcm = cap->ops;
+    if (!pcm->open || !pcm->acquire || !pcm->release || !pcm->submit || !pcm->wait || !pcm->cancel || !pcm->close)
+        return XIAOTAI_ERR_NOT_SUPPORTED;
+    a->pcm = pcm;
+    a->route = binding.route;
+    if (a->output.info.max_write_frames > cap->limit / 4)
+        a->output.info.max_write_frames = cap->limit / 4;
+    return XIAOTAI_OK;
+}
+
 static xiaotai_err_t create_pair(const xiaotai_audio_es8311_config_t *config, bool aw88298, uint8_t amp_gain_db,
                                  const xiaotai_audio_input_t **input, const xiaotai_audio_output_t **output)
 {
@@ -882,25 +941,15 @@ static xiaotai_err_t create_pair(const xiaotai_audio_es8311_config_t *config, bo
 #ifndef CONFIG_CODEC_AW88298_SUPPORT
     if (aw88298) return XIAOTAI_ERR_NOT_SUPPORTED;
 #endif
-    const xiaotai_chip_cap_t *cap = xiaotai_chip_query(XIAOTAI_CHIP_PCM);
-    const uint32_t duplex = XIAOTAI_PCM_CAPTURE | XIAOTAI_PCM_PLAYBACK;
-    if (!cap || cap->struct_size < sizeof(*cap) || cap->id != XIAOTAI_CHIP_PCM ||
-        cap->major != XIAOTAI_PCM_API_VERSION_MAJOR || (cap->features & duplex) != duplex ||
-        cap->limit < 4 || !cap->ops || cap->ops_size < sizeof(xiaotai_pcm_ops_t))
-        return XIAOTAI_ERR_NOT_SUPPORTED;
-    const xiaotai_pcm_ops_t *pcm = cap->ops;
-    if (!pcm->open || !pcm->acquire || !pcm->release || !pcm->submit || !pcm->wait || !pcm->cancel || !pcm->close)
-        return XIAOTAI_ERR_NOT_SUPPORTED;
-    audio_pair_t *a = xiaotai_mem_calloc(XIAOTAI_MEM_INTERNAL, 1, sizeof(*a));
+    const uint16_t block = config->dma_frames ? config->dma_frames : 240;
+    audio_pair_t *a = xiaotai_mem_calloc(XIAOTAI_MEM_INTERNAL, 1, sizeof(*a) + 4u * block);
     if (!a) return XIAOTAI_ERR_NO_MEM;
-    a->pcm = pcm;
     a->config = *config;
     a->aw88298 = aw88298;
     a->amp_gain_db = amp_gain_db;
     if (!a->config.mclk_multiple) a->config.mclk_multiple = 256;
     if (!a->config.dma_descriptors) a->config.dma_descriptors = 6;
-    if (!a->config.dma_frames) a->config.dma_frames = 240;
-    const uint16_t block = a->config.dma_frames;
+    a->config.dma_frames = block;
     a->input = (xiaotai_audio_input_t){
         .desc = {.encoding = XIAOTAI_CODEC_PCM16, .rate_hz = config->rate_hz, .channels = 2,
                  .roles = {XIAOTAI_CHANNEL_MIC, XIAOTAI_CHANNEL_REFERENCE}},
@@ -914,7 +963,7 @@ static xiaotai_err_t create_pair(const xiaotai_audio_es8311_config_t *config, bo
         .desc = {.encoding = XIAOTAI_CODEC_PCM16, .rate_hz = config->rate_hz, .channels = 2,
                  .roles = {XIAOTAI_CHANNEL_LEFT, XIAOTAI_CHANNEL_RIGHT}},
         .info = {.latency_ms = (uint16_t)((uint32_t)a->config.dma_descriptors * block * 1000u / config->rate_hz),
-                 .enable_ms = config->amp_enable_ms, .max_write_frames = block > cap->limit / 4 ? cap->limit / 4 : block, .group = config->group,
+                 .enable_ms = config->amp_enable_ms, .max_write_frames = block, .group = config->group,
                  .flags = XIAOTAI_AUDIO_OUTPUT_PACED},
         .open = output_open, .write = output_write, .set_volume = output_set_volume,
         .set_muted = output_set_muted, .set_enabled = output_set_enabled, .flush_frames = output_flush_frames,

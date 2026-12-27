@@ -194,11 +194,12 @@ class ExpanderContract(unittest.TestCase):
             source.write_text(RECORDER, encoding="ascii")
             cc = shutil.which("cc") or shutil.which("gcc") or shutil.which("clang")
             program = work / "recorder.exe"
-            includes = ["hal/include", "hal/drivers/include", "hal/drivers/camera/include", "port/include"]
+            includes = ["hal/include", "hal/drivers/include", "hal/drivers/camera/include", "port/include",
+                        "hal/drivers/assembly", "port/esp-idf/include"]
             subprocess.run([*([cc] if cc else [sys.executable, "-m", "ziglang", "cc"]), "-std=c11", "-Wall", "-Wextra",
                             "-Werror", *["-I" + str(ROOT / path) for path in includes], "-I" + str(work),
                             *["-DHAS_" + role.upper() for role, _, _ in SWITCHED if role in board["wiring"]["devices"]],
-                            "-o", str(program), str(source)], check=True)
+                            "-o", str(program), str(source), str(ROOT / "hal/drivers/tests/pcm/board_stub.c")], check=True)
             return subprocess.run([str(program)], check=True, capture_output=True, text=True).stdout.splitlines()
 
     def test_switches_reach_their_lines(self):

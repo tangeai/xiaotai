@@ -2469,9 +2469,9 @@ int main(void) {{
         subprocess.run([
             *compiler, "-std=c11", "-Wall", "-Wextra", "-Werror",
             "-DXIAOTAI_HAL_LIVE_TEST=1",
-            "-Ihal/include", "-Ihal/drivers/include", "-Ihal/drivers/camera/include",
+            "-Ihal/include", "-Ihal/drivers/include", "-Ihal/drivers/assembly", "-Ihal/drivers/camera/include",
             "-Ihal/drivers/hosted/include", "-Iport/include", "-Iport/host/include",
-            "-Icommon/framework/include",
+            "-Icommon/framework/include", "-Iport/esp-idf/include", "hal/drivers/tests/pcm/board_stub.c",
             str(gen_c), str(harness_c), "hal/src/hal.c", "hal/src/video_decoder.c", "hal/src/live_display.c",
             "-o", str(exe),
         ], cwd=REPO, check=True)
