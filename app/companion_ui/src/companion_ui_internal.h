@@ -215,6 +215,15 @@ typedef struct {
 
 companion_ui_state_t *companion_ui_state(void);
 
+/* Keep the guard through asynchronous teardown, but never block a new caller. */
+static inline bool companion_guard_touch(const companion_ui_state_t *st, uint32_t now)
+{
+    const bool new_call = st->snap.call.state != XIAOTAI_UI_CALL_IDLE &&
+                          (st->ended.ai || st->snap.call.generation != st->ended.generation);
+    return st->ended.generation && !st->ended.key && !new_call &&
+           (!st->ended.gone || now - st->ended.gone_ms < XIAOTAI_KEY_DOUBLE_WINDOW_MS);
+}
+
 /* Helpers in companion_ui.c */
 void companion_copy(char *dst, size_t cap, const char *src);
 const char *companion_emotion_name(uint8_t index);

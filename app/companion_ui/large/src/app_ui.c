@@ -2695,9 +2695,10 @@ static void update_snapshot(void)
     u.contacts_dirty|=contacts_changed || owner_changed;u.aps_dirty|=aps_changed;u.room_dirty|=room_ticket_changed;
     if(u.page==VIDEO_ALARM && app.live.online!=u.app.live.online)u.contacts_dirty=true;
     bool wrong_key=net.manual_wrong_key_generation>u.net.manual_wrong_key_generation;
-    if(u.waiting_for_exit && app.session!=u.app.session){
+    bool replaced=has_call && scope_changed && app.live.call.generation!=u.app.live.call.generation;
+    if(u.waiting_for_exit && (app.session!=u.app.session || replaced)){
         u.waiting_for_exit=false;
-        u.guard_until=ui_platform_millis()+END_GUARD_MS;
+        u.guard_until=has_call?0:ui_platform_millis()+END_GUARD_MS;
     }
     u.app=app;u.net=net;
     if(u.wifi_requested_ssid[0]){

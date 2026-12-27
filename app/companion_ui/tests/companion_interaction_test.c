@@ -568,6 +568,8 @@ static void verify_keys(void *arg)
         edge(0, 500); /* The old page can linger after the end request. */
         click(319);
         CHECK(posts == 1);
+        click(269); /* 50 ms held + 269 ms up, still inside the renewed window. */
+        CHECK(posts == 1);
         click(270); /* Exactly 320 ms from the discarded down edge. */
         edge(0, 350);
         CHECK(posts == 2 && last.action == XIAOTAI_UI_AI_START);
@@ -642,11 +644,20 @@ static void verify_repeat_touch(void)
         contact(500, 210, true);
         assert(action(ends[i]));
         operate(ends[i], action(ends[i])->value);
+        const unsigned ended_posts = posts;
+        /* The owner accepted the end request but still shows the old session. */
+        contact(80, 212, false);
+        operate(COMP_INTENT_AI_START, 0);
+        CHECK(posts == ended_posts);
         snap.call.state = XIAOTAI_UI_CALL_IDLE;
         snap.ai.state = XIAOTAI_UI_SESSION_IDLE;
         operate(NULL, 0);
+        /* A delayed tap intent must not open the mic on the new home page. */
+        operate(COMP_INTENT_AI_START, 0);
+        CHECK(posts == ended_posts);
         contact(100, 40, true);
         contact(219, 212, false);
+        contact(319, 210, false);
         contact(320, 210, true);
     }
 }
@@ -679,9 +690,29 @@ static void verify_touch(void)
     now += 319;
     operate(COMP_INTENT_AI_START, 0);
     CHECK(posts == 1);
+    now += 319;
+    operate(COMP_INTENT_AI_START, 0);
+    CHECK(posts == 1);
     now += 320;
     operate(COMP_INTENT_AI_START, 0);
     CHECK(posts == 2 && last.action == XIAOTAI_UI_AI_START);
+}
+
+static void verify_replacement_call(void)
+{
+    snap.call.state = XIAOTAI_UI_CALL_RINGING;
+    ++snap.call.generation;
+    operate(NULL, 0);
+    contact(500, 210, true);
+    operate(COMP_INTENT_CALL_REJECT, action(COMP_INTENT_CALL_REJECT)->value);
+    CHECK(last.action == XIAOTAI_UI_REJECT);
+    ++snap.call.generation; /* No intervening idle snapshot. */
+    operate(NULL, 0);
+    contact(100, 210, true);
+    operate(COMP_INTENT_CALL_ANSWER, action(COMP_INTENT_CALL_ANSWER)->value);
+    CHECK(last.action == XIAOTAI_UI_ANSWER && last.generation == snap.call.generation);
+    snap.call.state = XIAOTAI_UI_CALL_IDLE;
+    operate(NULL, 0);
 }
 
 static void poll_about(void *arg)
@@ -773,6 +804,7 @@ int main(void)
         }
         verify_touch();
         verify_repeat_touch();
+        verify_replacement_call();
         xiaotai_framework_reset();
         xiaotai_companion_ui_uninstall();
     }

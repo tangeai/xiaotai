@@ -201,6 +201,7 @@ void companion_live_foreground(bool active)
     if (!active) {
         clear_video();
         if (live.touch) {
+            live.ignore_contact = false;
             live.last_sent.pressed = false;
             atomic_store(&cancel_touch, true);
         }
@@ -218,9 +219,7 @@ static bool ignore_touch(const xiaotai_live_input_t *input)
     const int dx = (int)input->x - st->ended.touch.x;
     const int dy = (int)input->y - st->ended.touch.y;
     const int radius = (live.display.width < live.display.height ? live.display.width : live.display.height) / 8;
-    if (st->ended.generation && !st->ended.key && st->ended.touch.pressed &&
-        st->snap.call.state == XIAOTAI_UI_CALL_IDLE &&
-        (!st->ended.gone || now - st->ended.gone_ms < XIAOTAI_KEY_DOUBLE_WINDOW_MS) &&
+    if (st->ended.touch.pressed && companion_guard_touch(st, now) &&
         dx >= -radius && dx <= radius && dy >= -radius && dy <= radius) {
         st->ended.gone_ms = now;
         live.ignore_contact = true;
@@ -256,16 +255,21 @@ static void tick(void *ctx)
     uint32_t id;
     const xiaotai_err_t err = xiaotai_timer_start(POLL_MS, tick, NULL, &id);
     if (err != XIAOTAI_OK) XIAOTAI_LOGW(COMPANION_TAG, "input timer failed: err=%d", (int)err);
-    if (!live.foreground || !live.display.poll) companion_retry_listen();
-    if (!live.foreground) return;
+    if (!live.foreground) {
+        companion_retry_listen();
+        return;
+    }
     xiaotai_ui_snapshot_t s = {.version = XIAOTAI_UI_CONTRACT_VERSION, .size = sizeof(s)};
     const companion_ui_state_t *ui = companion_ui_state();
     xiaotai_ui_ota_snapshot_t ota;
     const bool ota_changed = ui->active_page == XIAOTAI_COMPANION_PAGE_MENU && ui->menu == MENU_ABOUT &&
                              companion_ota_read(&ota) && ota.revision != ui->ota_revision;
-    if (ota_changed || (xiaotai_ui_snapshot(&s) == XIAOTAI_OK && s.revision != live.revision))
-        (void)xiaotai_companion_ui_sync();
-    if (!live.display.poll) return;
+    const bool changed = ota_changed || (xiaotai_ui_snapshot(&s) == XIAOTAI_OK && s.revision != live.revision);
+    const bool synced = changed && xiaotai_companion_ui_sync() == XIAOTAI_OK;
+    if (!live.display.poll) {
+        if (!synced) companion_retry_listen();
+        return;
+    }
     for (unsigned i = 0; i < SAMPLES; ++i) {
         xiaotai_live_input_t input = {0};
         const bool failed = live.display.poll(&input) != XIAOTAI_OK;

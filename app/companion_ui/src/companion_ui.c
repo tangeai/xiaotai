@@ -813,11 +813,9 @@ static bool handle_touch_control(companion_ui_state_t *st, const char *intent, c
             !st->projected_call_gen || st->projected_call_gen != st->snap.call.generation)) return true;
         if (routes[i].action == XIAOTAI_UI_CALL_CAMERA_TOGGLE && !companion_camera_control(&st->snap)) return true;
         /* Injected taps can reach us without a physical pointer sample. */
-        if (routes[i].action == XIAOTAI_UI_AI_START && !st->touch_origin.pressed &&
-            st->ended.generation && !st->ended.key &&
-            st->snap.call.state == XIAOTAI_UI_CALL_IDLE) {
+        if (routes[i].action == XIAOTAI_UI_AI_START && !st->touch_origin.pressed) {
             const uint32_t now = (uint32_t)(xiaotai_time_us() / 1000);
-            if (!st->ended.gone || now - st->ended.gone_ms < XIAOTAI_KEY_DOUBLE_WINDOW_MS) {
+            if (companion_guard_touch(st, now)) {
                 st->ended.gone_ms = now;
                 return true;
             }
