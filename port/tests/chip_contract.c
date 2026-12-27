@@ -62,8 +62,15 @@ TABLE(pwm_config, 5);
 CHECK_LAYOUT(XIAOTAI_PWM_API_VERSION_MAJOR == 1U && XIAOTAI_PWM_API_VERSION_MINOR >= 1U &&
              XIAOTAI_PWM_CONFIG == 1U && sizeof(xiaotai_pwm_config_t) == 20,
              "PWM configuration v1.1");
+CHECK_LAYOUT(ALIGN(xiaotai_pwm_config_t) == ALIGN(uint32_t) &&
+             offsetof(xiaotai_pwm_config_t, active_low) == 0 &&
+             offsetof(xiaotai_pwm_config_t, explicit_route) == 4 &&
+             offsetof(xiaotai_pwm_config_t, timer) == 8 &&
+             offsetof(xiaotai_pwm_config_t, channel) == 12 &&
+             offsetof(xiaotai_pwm_config_t, resolution_bits) == 16, "PWM configuration layout");
 CHECK_LAYOUT(offsetof(xiaotai_pwm_config_ops_t, base) == 0 &&
-             offsetof(xiaotai_pwm_config_ops_t, open_config) == sizeof(xiaotai_pwm_ops_t),
+             offsetof(xiaotai_pwm_config_ops_t, open_config) == sizeof(xiaotai_pwm_ops_t) &&
+             offsetof(xiaotai_pwm_config_ops_t, close_at) == sizeof(xiaotai_pwm_ops_t) + sizeof(void *),
              "PWM v1.0 prefix");
 TABLE(dsi, 3);
 CHECK_LAYOUT(XIAOTAI_CHIP_DSI == 20U && XIAOTAI_DSI_API_VERSION_MAJOR == 1U, "DSI v1");
@@ -978,14 +985,33 @@ static int test_pwm_cap(void)
     const xiaotai_pwm_ops_t legacy = {pwm_open, pwm_set, pwm_close};
     xiaotai_chip_cap_t cap = {sizeof(cap), XIAOTAI_CHIP_PWM, 1, 0, 0, 0, 40000, sizeof(legacy), &legacy};
     REQUIRE(chip_check_cap(&cap, cap.id, 0) == XIAOTAI_OK);
+    cap.minor = 1;
+    REQUIRE(chip_check_cap(&cap, cap.id, 1) == XIAOTAI_OK);
+    cap.minor = 0;
     cap.features = XIAOTAI_PWM_CONFIG;
     REQUIRE(chip_check_cap(&cap, cap.id, 0) == XIAOTAI_ERR_NOT_SUPPORTED);
     cap.minor = 1;
     REQUIRE(chip_check_cap(&cap, cap.id, 1) == XIAOTAI_ERR_INVALID_SIZE);
     xiaotai_pwm_config_ops_t ops = {legacy, pwm_open_config, pwm_close_at};
     cap.ops = &ops;
+    cap.ops_size = sizeof(legacy) + sizeof(void *);
+    REQUIRE(chip_check_cap(&cap, cap.id, 1) == XIAOTAI_ERR_INVALID_SIZE);
+    cap.ops_size = sizeof(ops) - 1;
+    REQUIRE(chip_check_cap(&cap, cap.id, 1) == XIAOTAI_ERR_INVALID_SIZE);
     cap.ops_size = sizeof(ops);
     REQUIRE(chip_check_cap(&cap, cap.id, 1) == XIAOTAI_OK);
+    cap.limit = 0;
+    REQUIRE(chip_check_cap(&cap, cap.id, 1) == XIAOTAI_ERR_NOT_SUPPORTED);
+    cap.limit = 40000;
+    ops.base.open = NULL;
+    REQUIRE(chip_check_cap(&cap, cap.id, 1) == XIAOTAI_ERR_NOT_SUPPORTED);
+    ops.base.open = pwm_open;
+    ops.base.set = NULL;
+    REQUIRE(chip_check_cap(&cap, cap.id, 1) == XIAOTAI_ERR_NOT_SUPPORTED);
+    ops.base.set = pwm_set;
+    ops.base.close = NULL;
+    REQUIRE(chip_check_cap(&cap, cap.id, 1) == XIAOTAI_ERR_NOT_SUPPORTED);
+    ops.base.close = pwm_close;
     ops.open_config = NULL;
     REQUIRE(chip_check_cap(&cap, cap.id, 1) == XIAOTAI_ERR_NOT_SUPPORTED);
     ops.open_config = pwm_open_config;
