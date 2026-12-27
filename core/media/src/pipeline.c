@@ -322,6 +322,19 @@ xiaotai_media_status_t xiaotai_media_get_diagnostics(uint64_t g, xiaotai_media_d
     return leave(XIAOTAI_MEDIA_OK);
 }
 
+static xiaotai_media_status_t start_camera(media_session_t *s)
+{
+    s->video_starting = true;
+    xiaotai_media_status_t result = media_spawn(s, "media_camera", media_camera_task);
+    if (result) {
+        s->video_starting = false;
+        return result;
+    }
+    media_lock();
+    while (s->video_starting) media_pause_locked();
+    return leave(s->video_status);
+}
+
 xiaotai_media_status_t xiaotai_media_start(uint64_t g)
 {
     CONTROL();
@@ -335,16 +348,7 @@ xiaotai_media_status_t xiaotai_media_start(uint64_t g)
 #if defined(XIAOTAI_MEDIA_STREAM_IO) && XIAOTAI_MEDIA_STREAM_IO
     result = xt_stream_begin(s);
 #endif
-    if (!result && s->camera) {
-        s->video_starting = true;
-        result = media_spawn(s, "media_camera", media_camera_task);
-        if (!result) {
-            media_lock();
-            while (s->video_starting) media_pause_locked();
-            result = s->video_status;
-            media_unlock();
-        }
-    }
+    if (!result && s->camera && !s->video_off) result = start_camera(s);
     if (!result) result = media_audio_start(s);
     media_lock();
     if (!result) s->diag = (xiaotai_media_diagnostics_t){.generation = g};
@@ -360,6 +364,56 @@ xiaotai_media_status_t xiaotai_media_start(uint64_t g)
     }
     return leave(result);
 }
+
+#if !defined(XIAOTAI_MEDIA_STREAM_IO) || !XIAOTAI_MEDIA_STREAM_IO
+static void set_silence_locked(media_session_t *s, bool silence)
+{
+    if (s->silence == silence) return;
+    media_lane_t *lane = &s->lanes[XIAOTAI_FRAME_AUDIO];
+    while (lane->busy) media_pause_locked();
+    ++s->epoch;
+    lane->ready = false;
+    if (silence || !s->io) s->silence = silence;
+}
+
+xiaotai_media_status_t xiaotai_media_set_inputs(uint64_t g, bool silence, xiaotai_media_camera_gate_t target)
+{
+    if (!g || (unsigned)target > XIAOTAI_MEDIA_CAMERA_OBSERVE) return XIAOTAI_MEDIA_INVALID;
+    CONTROL();
+    media_session_t *s = active;
+    if (!s || s->generation != g || (s->phase != PREPARED && s->phase != RUNNING) || (silence && !s->mic))
+        return leave(XIAOTAI_MEDIA_STATE);
+    if (s->inputs_changing) return leave(XIAOTAI_MEDIA_BUSY);
+    bool off = target == XIAOTAI_MEDIA_CAMERA_OFF;
+    if (!off && (!s->cfg.video || (target == XIAOTAI_MEDIA_CAMERA_OBSERVE && s->phase == RUNNING)))
+        return leave(XIAOTAI_MEDIA_STATE);
+    if (!off && (!s->camera || target != XIAOTAI_MEDIA_CAMERA_LIVE)) return leave(XIAOTAI_MEDIA_UNSUPPORTED);
+
+    /* Fence publication before dropping the lock. The camera owner drains
+     * admitted sinks and both loans before acknowledging power-down. */
+    s->inputs_changing = true;
+    bool resume = s->video_off && !off;
+    s->video_off = off || s->io;
+    if (silence) set_silence_locked(s, true);
+    if (resume && !s->io && s->phase == RUNNING) {
+        media_unlock();
+        xiaotai_media_status_t result = start_camera(s);
+        media_lock();
+        if (result) s->io = true;
+    }
+    /* A failed close must not commit a simultaneous unmute. */
+    if (off) {
+        while (s->camera_worker) media_pause_locked();
+    }
+    if (!s->io && !silence) set_silence_locked(s, false);
+    if (s->io) {
+        s->video_off = true;
+        while (s->camera_worker) media_pause_locked();
+    }
+    s->inputs_changing = false;
+    return leave(s->io ? XIAOTAI_MEDIA_IO : XIAOTAI_MEDIA_OK);
+}
+#endif
 
 xiaotai_media_status_t xiaotai_media_set_capture(uint64_t g, bool transmit)
 {
@@ -516,6 +570,10 @@ xiaotai_media_status_t xiaotai_media_stop(uint64_t g, uint32_t ms)
     media_session_t *s = active;
     if (!s) return leave(g && g == stopped ? XIAOTAI_MEDIA_OK : XIAOTAI_MEDIA_STATE);
     if (g != s->generation || (s->phase != PREPARED && s->phase != RUNNING)) return leave(XIAOTAI_MEDIA_STATE);
+    while (s->inputs_changing) {
+        media_pause_locked();
+        if (active != s || s->generation != g || s->phase == STOPPING) return leave(XIAOTAI_MEDIA_STATE);
+    }
     s->phase = STOPPING;
     xt_mix_stop_locked(&s->mix);
     while (s->lanes[0].busy || s->lanes[1].busy || s->submitting) media_pause_locked();
@@ -614,11 +672,19 @@ xiaotai_frame_result_t xiaotai_media_take(uint64_t g, xiaotai_frame_kind_t kind,
 #if defined(XIAOTAI_MEDIA_STREAM_IO) && XIAOTAI_MEDIA_STREAM_IO
     if (kind == XIAOTAI_FRAME_VIDEO && !xt_stream_publishing(s)) return finish(XIAOTAI_FRAME_INACTIVE);
     if (!lane->busy && !lane->ready) xt_stream_peek(s, kind);
+#else
+    if (kind == XIAOTAI_FRAME_VIDEO && (s->video_off || s->inputs_changing))
+        return finish(XIAOTAI_FRAME_INACTIVE);
 #endif
     if (!lane->ready || lane->busy) return finish(XIAOTAI_FRAME_AGAIN);
     if (xiaotai_task_borrow_current(&lane->caller)) return finish(XIAOTAI_FRAME_FAILED);
     lane->busy = true;
     lane->ready = false;
+#if !defined(XIAOTAI_MEDIA_STREAM_IO) || !XIAOTAI_MEDIA_STREAM_IO
+    /* Only the admitted uplink copy is silenced. Keep capture and AEC live. */
+    if (kind == XIAOTAI_FRAME_AUDIO && s->silence)
+        memset(s->encoded, xiaotai_media_alaw_encode_sample(0), lane->frame.size);
+#endif
     expect_locked(s, kind);
     media_unlock();
     xiaotai_frame_result_t result = sink(g, &lane->frame);

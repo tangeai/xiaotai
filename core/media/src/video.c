@@ -717,7 +717,7 @@ typedef struct {
 static bool can_reopen_locked(const media_session_t *s, const capture_run_t *run)
 {
     const media_lane_t *lane = &s->lanes[XIAOTAI_FRAME_VIDEO];
-    return s->phase == RUNNING && s->generation == run->generation &&
+    return s->phase == RUNNING && !s->video_off && s->generation == run->generation &&
            !lane->ready && !lane->busy && !lane->copying;
 }
 
@@ -754,7 +754,7 @@ static bool reopen_locked(media_session_t *s, capture_run_t *run, xiaotai_err_t 
         }
         if (!err) return can_reopen_locked(s, run);
     }
-    if (s->phase == RUNNING) {
+    if (s->phase == RUNNING && !s->video_off) {
         media_unlock();
         XIAOTAI_LOGE("media", "camera uplink stopped: retries=%u err=%d", run->retries, (int)err);
         media_lock();
@@ -779,7 +779,7 @@ static void stream(media_session_t *s, capture_run_t *run)
     uint64_t last_key_req_us = 0;
     xiaotai_err_t capture_error = XIAOTAI_OK;
     s->key = true;
-    while (s->phase == RUNNING) {
+    while (s->phase == RUNNING && !s->video_off) {
         if (capture_error) {
             if (!reopen_locked(s, run, capture_error)) break;
             capture_error = XIAOTAI_OK;
@@ -843,7 +843,7 @@ static void stream(media_session_t *s, capture_run_t *run)
         d->raw_height = raw.height;
         d->raw_bytes = raw.size > UINT32_MAX ? UINT32_MAX : (uint32_t)raw.size;
         d->raw_wait_us = wait;
-        bool running = s->phase == RUNNING;
+        bool running = s->phase == RUNNING && !s->video_off;
         bool force = false;
         if (running && !throttled) {
             force = s->key;
@@ -891,10 +891,10 @@ static void stream(media_session_t *s, capture_run_t *run)
         media_lock();
         if (loan) d->encode_us = duration;
         if (!good) media_add(&d->video_drops, 1);
-        if (good && s->phase == RUNNING) {
+        if (good && s->phase == RUNNING && !s->video_off) {
             lane->frame = packet;
             lane->ready = true;
-            while ((lane->ready && s->phase == RUNNING) || lane->busy) {
+            while ((lane->ready && s->phase == RUNNING && !s->video_off) || lane->busy) {
                 media_pause_locked();
             }
             lane->ready = false;
@@ -943,6 +943,7 @@ void media_camera_task(void *arg)
         }
     }
     media_lock();
+    s->camera_worker = true;
     s->video_status = media_error(err);
     s->video_starting = false;
     while (s->phase == STARTING) media_pause_locked();
@@ -959,5 +960,8 @@ void media_camera_task(void *arg)
         }
         if (c->set_power(c->self, false)) media_fault(s);
     }
+    media_lock();
+    s->camera_worker = false;
+    media_unlock();
     media_finished(s);
 }
