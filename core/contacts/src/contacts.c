@@ -2,7 +2,6 @@
 /* Contacts book: include/xiaotai/contacts.h. */
 #include "xiaotai/contacts.h"
 #include "xiaotai/cloud_contacts.h"
-#include "xiaotai/port/mem.h"
 
 #include <string.h>
 
@@ -180,26 +179,6 @@ xiaotai_err_t xiaotai_contacts_import(xiaotai_contacts_t *book, const xiaotai_cl
     book->dropped = list->dropped;
     ++book->revision;
     return XIAOTAI_OK;
-}
-
-/* Temporary compatibility for the caller-supplied token budget in contacts.h.
- * New callers decode into their own storage and import directly. */
-xiaotai_err_t xiaotai_contacts_load(xiaotai_contacts_t *book, const char *text, size_t length,
-                                    xiaotai_json_token_t *tokens, size_t token_capacity)
-{
-    if (!book || !book->entries || !book->capacity || book->capacity > XIAOTAI_CONTACTS_CAPACITY_MAX ||
-        !text || !tokens || !token_capacity)
-        return XIAOTAI_ERR_INVALID_ARG;
-    size_t count;
-    xiaotai_err_t err = xiaotai_json_parse(text, length, tokens, token_capacity, &count, NULL);
-    if (err) return err;
-    xiaotai_cloud_service_contact *items = xiaotai_mem_alloc(XIAOTAI_MEM_BULK, book->capacity * sizeof *items);
-    if (!items) return XIAOTAI_ERR_NO_MEM;
-    xiaotai_cloud_contacts list;
-    err = xiaotai_cloud_contacts_decode(text, length, items, book->capacity, &list);
-    if (!err) err = xiaotai_contacts_import(book, &list);
-    xiaotai_mem_free(items);
-    return err == XIAOTAI_ERR_INVALID_RESPONSE ? XIAOTAI_ERR_INVALID_ARG : err;
 }
 
 /* ------------------------------------------------------------------ lookups */

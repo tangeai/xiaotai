@@ -3,10 +3,9 @@
  * contacts (names by remark, name or device_name; dial numbers; online state
  * of devices); filtering by source; lookups by id, dial number, caller and
  * name; adding, replacing and removing. Refused or skipped: lists that are
- * not JSON, without code 200 or data.contacts, with more values than the
- * token table; entries of an unknown type, without an id, with a duplicate
- * id or a number that is not a dial number; a full book. All ids and names
- * are made up. */
+ * not JSON, without code 200 or data.contacts; entries of an unknown type,
+ * without an id, with a duplicate id or an invalid dial number; a full
+ * book. All ids and names are made up. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -21,8 +20,6 @@
             exit(1);                                                                      \
         }                                                                                 \
     } while (0)
-
-static xiaotai_json_token_t s_tokens[160];
 
 /* Loads text from an exact-size heap copy, so a read past its end is caught. */
 static xiaotai_err_t load(xiaotai_contacts_t *book, const char *text)
@@ -153,15 +150,17 @@ static void refused_lists(void)
             exit(1);
         }
     }
-    /* More values than the token table: the book is left as it was. */
-    CHECK(xiaotai_contacts_load(&book, LIST, sizeof LIST - 1, s_tokens, 20) == XIAOTAI_ERR_INVALID_SIZE);
     CHECK(book.count == 4 && book.revision == revision);
-    CHECK(xiaotai_contacts_load(&book, NULL, 0, s_tokens, 160) == XIAOTAI_ERR_INVALID_ARG);
-    CHECK(xiaotai_contacts_load(&book, "{}", 2, NULL, 0) == XIAOTAI_ERR_INVALID_ARG);
+    xiaotai_cloud_service_contact items[4];
+    xiaotai_cloud_contacts list;
+    CHECK(xiaotai_cloud_contacts_decode(NULL, 0, items, 4, &list) == XIAOTAI_ERR_INVALID_ARG);
+    CHECK(!xiaotai_cloud_contacts_decode(LIST, sizeof LIST - 1, items, 4, &list));
     xiaotai_contacts_t oversized = book;
     oversized.capacity = XIAOTAI_CONTACTS_CAPACITY_MAX + 1;
-    CHECK(xiaotai_contacts_load(&oversized, LIST, sizeof LIST - 1, s_tokens, 1) == XIAOTAI_ERR_INVALID_ARG);
-    CHECK(!xiaotai_contacts_load(&book, LIST, sizeof LIST - 1, s_tokens, 160) && book.count == 4);
+    CHECK(xiaotai_contacts_import(&oversized, &list) == XIAOTAI_ERR_INVALID_ARG);
+    CHECK(xiaotai_contacts_import(&book, NULL) == XIAOTAI_ERR_INVALID_ARG);
+    CHECK(book.count == 4 && book.revision == revision);
+    CHECK(!xiaotai_contacts_import(&book, &list) && book.count == 4 && book.revision == revision + 1);
     /* An empty list empties the book. */
     CHECK(load(&book, "{\"code\":200,\"data\":{\"contacts\":[]}}") == XIAOTAI_OK && book.count == 0);
 }

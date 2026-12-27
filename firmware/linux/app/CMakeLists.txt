@@ -167,7 +167,7 @@ xt_module(xt_core
     core/identity/src/live_choices.c core/identity/src/preferences_record.c core/identity/src/setting_store.c
     core/contacts/src/contacts.c core/intercom/src/intercom.c
     core/call/src/call.c core/call/src/cloud_link.c core/call/src/cloud_sim.c
-    core/ai_chat/src/ai_chat.c core/ai_chat/src/ai_wire.c core/protocol/src/protocol.c
+    core/ai_chat/src/ai_chat.c core/protocol/src/protocol.c
     ${xiaotai_live_sources} ${xiaotai_live_local_sources}
     core/desk/companion/vision_alarm.c core/desk/companion/vision_rules.c core/desk/companion/scene_evidence.c
     core/desk/companion/sound_results.c core/desk/companion/sound_worker.c
@@ -306,7 +306,7 @@ function(xt_desk_replay name test)
         "${XT_ROOT}/net/api/src" "${XT_ROOT}/net/include" "${XT_ROOT}/net/rtc/include")
     target_compile_definitions(${target} PRIVATE XIAOTAI_LIVE_PACKET_AUDIO=1 XIAOTAI_LIVE_LOCAL_UI=1)
 endfunction()
-xt_desk_replay(ai_turn tests/host/terminal/turn_test.c core/ai_chat/src/ai_wire.c)
+xt_desk_replay(ai_turn tests/host/terminal/turn_test.c)
 xt_desk_replay(local_profile core/live/tests/live_session_profile_test.c)
 xt_desk_replay(ringing tests/host/terminal/ringing_test.c)
 foreach(replay xt_test_local_profile xt_test_ringing)

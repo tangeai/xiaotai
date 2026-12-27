@@ -67,8 +67,8 @@ TESTS = {
                       "-Wl,--wrap=xiaotai_time_us", []),
     "sound_results": ("core/desk/companion/sound_results_test.c core/desk/companion/sound_results.c "
                       "-Icore/desk/companion -ffunction-sections -Wl,--gc-sections", []),
-    "ai_turn": (f"tests/host/terminal/turn_test.c core/ai_chat/src/ai_wire.c {JSON} "
-                "-Icore/ai_chat/src -Icore/ai_chat/include -Inet/api/src -DXIAOTAI_LIVE_PACKET_AUDIO=1", []),
+    "ai_turn": (f"tests/host/terminal/turn_test.c net/api/src/cloud_ai_wire.c {JSON} "
+                "-Inet/api/src -DXIAOTAI_LIVE_PACKET_AUDIO=1", []),
     "call_inputs": ("core/live/tests/live_session_inputs_test.c core/live/src/live_session_inputs.c "
                     "-DXIAOTAI_LIVE_PACKET_AUDIO=1 -DXIAOTAI_LIVE_LOCAL_UI=1 -Icore/live/src "
                     "-Icore/ai_chat/include -Icore/cloud/include -Icore/room/include", []),
