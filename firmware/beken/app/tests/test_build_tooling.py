@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 APP_DIR = Path(__file__).resolve().parents[1]
@@ -17,6 +18,19 @@ import render_kconfig  # noqa: E402
 
 
 class BekenSharedBuildToolingTests(unittest.TestCase):
+    def test_playout_invalidates_cached_build(self) -> None:
+        def signature(mode: str) -> str:
+            with patch.dict("os.environ", {"XIAOTAI_DEVICE_PLAYOUT": mode}):
+                return render_kconfig.compute_build_signature(Path(__file__), Path(__file__), "default")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            (out / render_kconfig.SIG_FILE).write_text(signature("0"))
+            self.assertFalse(render_kconfig.is_stale_dir(out, signature("0")))
+            self.assertTrue(render_kconfig.is_stale_dir(out, signature("1")))
+            with self.assertRaises(ValueError):
+                signature("ON")
+
     def test_render_kconfig_single_panel_touch_and_bssid(self) -> None:
         board = REPO_DIR / "boards/schema/fixtures/lckfb-bk7258-v3.json"
         with tempfile.TemporaryDirectory() as tmp:

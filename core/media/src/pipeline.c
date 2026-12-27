@@ -579,7 +579,11 @@ xiaotai_frame_result_t xiaotai_media_submit(uint64_t g, const xiaotai_media_fram
     } else {
         if (f->key || f->size > XIAOTAI_PCMA_DOWN_MAX) return finish(XIAOTAI_FRAME_INVALID);
         if (!s->cfg.decode_audio) return finish(XIAOTAI_FRAME_INACTIVE);
+#if XIAOTAI_DEVICE_PLAYOUT
         if ((!s->policy && s->count == PLAY_DEPTH) || f->size + PACKET_CLOCK_WORDS > s->capacity - s->queued)
+#else
+        if ((!s->policy && s->count == PLAY_DEPTH) || f->size > s->capacity - s->queued)
+#endif
             return finish(XIAOTAI_FRAME_AGAIN);
         if (!s->prime_deadline && s->policy == XIAOTAI_PLAYBACK_CONTINUOUS)
             s->prime_deadline = xiaotai_time_us() + 320000;

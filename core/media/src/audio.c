@@ -432,7 +432,7 @@ static bool expired(media_session_t *s)
 }
 
 /* A later failure cannot undo a block already accepted by the speaker. */
-static bool write_samples(media_session_t *s, const int16_t *samples, size_t n)
+static bool write_samples(media_session_t *s, const int16_t *samples, size_t n, bool decoded)
 {
     bool wrote = false;
     const xiaotai_audio_output_t *p = s->speaker;
@@ -447,7 +447,7 @@ static bool write_samples(media_session_t *s, const int16_t *samples, size_t n)
         if (setup_failed || p->write(p->self, s->output, block * p->desc.channels * sizeof(int16_t))) {
             media_lock();
             if (!setup_failed) media_add(&s->diag.playback_write_errors, 1);
-            if (samples) media_add(&s->diag.audio_drops, 1);
+            if (decoded) media_add(&s->diag.audio_drops, 1);
             media_unlock();
             media_fault(s);
             if (!samples) xiaotai_delay_ms(1);
@@ -547,16 +547,19 @@ static void playback(void *arg)
         }
         int16_t pcm[XIAOTAI_MEDIA_BOARD_FRAME];
         size_t n = XIAOTAI_MEDIA_BOARD_FRAME;
-        if (!playout_render(p, (uint32_t)(xiaotai_time_us() / 1000), continuous, &bridge, pcm)) {
+        JitterResult result = playout_render(p, (uint32_t)(xiaotai_time_us() / 1000), continuous, &bridge, pcm);
+        if (result == XT_JITTER_WAIT) {
             media_lock();
             s->writing = false;
             media_pause_locked();
             continue;
         }
+        const bool decoded = result == XT_JITTER_PLAY;
 #else
+        const bool decoded = true;
         if (!packet.size) {
             if (s->speaker && s->speaker_open && s->enabled) {
-                bool wrote = write_samples(s, NULL, XIAOTAI_MEDIA_BOARD_FRAME);
+                bool wrote = write_samples(s, NULL, XIAOTAI_MEDIA_BOARD_FRAME, false);
                 if (continuous && wrote && !padded) {
                     /* Silence bypasses up2. Clear only its delay line, not clipping or priming. */
                     memset(bridge.up.history, 0, sizeof bridge.up.history);
@@ -574,18 +577,21 @@ static void playback(void *arg)
         xiaotai_media_bridge_downlink(&bridge, packet.data, packet.size, pcm, 2 * XIAOTAI_PCMA_DOWN_MAX, &n);
         padded = false;
 #endif
-        media_lock();
-        measure(&s->decoded_energy, &s->diag.decoded_samples, &s->diag.decoded_rms, pcm, n);
-        if (s->speaker && !s->enabled) media_add(&s->diag.audio_drops, 1);
-        media_unlock();
-        report_level(s, pcm, n, false);
-        if (s->speaker && s->speaker_open && s->enabled) write_samples(s, pcm, n);
+        /* Concealment keeps the DAC running without reporting received audio. */
+        if (decoded) {
+            media_lock();
+            measure(&s->decoded_energy, &s->diag.decoded_samples, &s->diag.decoded_rms, pcm, n);
+            if (s->speaker && !s->enabled) media_add(&s->diag.audio_drops, 1);
+            media_unlock();
+            report_level(s, pcm, n, false);
+        }
+        if (s->speaker && s->speaker_open && s->enabled) write_samples(s, pcm, n, decoded);
         media_lock();
         s->writing = false;
     }
     media_unlock();
     if (bridge.stats.frames_down && s->speaker && s->speaker_open && s->enabled && s->speaker->flush_frames)
-        write_samples(s, NULL, s->speaker->flush_frames(s->speaker->self));
+        write_samples(s, NULL, s->speaker->flush_frames(s->speaker->self), false);
     xiaotai_media_bridge_close(&bridge);
     media_finished(s);
 }

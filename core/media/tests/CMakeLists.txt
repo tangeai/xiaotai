@@ -164,4 +164,5 @@ list(TRANSFORM ab_sources PREPEND "../")
 xiaotai_host_test(core_media_device_playout SOURCES device_playout_test.c ${ab_sources}
                   LINK xiaotai_port xiaotai_hal xiaotai_framework INCLUDE ../include)
 target_compile_definitions(core_media_device_playout PRIVATE XIAOTAI_MEDIA_REQUIRE_HAL=1 XIAOTAI_DEVICE_PLAYOUT=1)
-target_link_options(core_media_device_playout PRIVATE "LINKER:--wrap=xiaotai_mem_alloc")
+target_link_options(core_media_device_playout PRIVATE "LINKER:--wrap=xiaotai_mem_alloc"
+                    "LINKER:--wrap=xiaotai_event_emit")

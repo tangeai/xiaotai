@@ -43,9 +43,10 @@ static inline void playout_feed(DevicePlayout *p, JitterFrame packet, uint32_t a
 {
     /* A source restart is not a multi-second loss. Compare modulo the
      * sender clock so natural wrap and bounded reordering remain intact. */
-    uint32_t delta = packet.media_ms - p->jitter.last_id;
-    if (p->jitter.started && delta > 1000 && 0u - delta > 1000) playout_reset(p);
-    if (p->filled && packet.media_ms != p->start + p->filled / 8) playout_commit(p);
+    uint32_t reference = p->filled ? p->start + p->filled / 8 : p->jitter.last_id;
+    uint32_t delta = packet.media_ms - reference;
+    if ((p->filled || p->jitter.started) && delta > 1000 && 0u - delta > 1000) playout_reset(p);
+    if (p->filled && packet.media_ms != reference) playout_commit(p);
     JitterFrame slice;
     while (xt_alaw_slice(&packet, &slice)) {
         unsigned at = 0;
@@ -68,16 +69,16 @@ static inline void playout_feed(DevicePlayout *p, JitterFrame packet, uint32_t a
     }
 }
 
-static inline bool playout_render(DevicePlayout *p, uint32_t now, bool continuous,
-                                  xiaotai_media_bridge_t *bridge, int16_t *pcm)
+static inline JitterResult playout_render(DevicePlayout *p, uint32_t now, bool continuous,
+                                          xiaotai_media_bridge_t *bridge, int16_t *pcm)
 {
     Jitter *q = &p->jitter;
     if (p->filled && now - p->arrival >= 40) playout_commit(p);
-    if (!q->count && !continuous && q->empty_losses >= 5) return false;
+    if (!q->count && !continuous && q->empty_losses >= 5) return XT_JITTER_WAIT;
     JitterFrame frame;
     JitterResult result = xt_jitter_pop(q, now, &frame);
-    if (result == XT_JITTER_WAIT) return false;
-    const uint8_t *data = result == XT_JITTER_PLAY ? frame.data : NULL;
+    if (result == XT_JITTER_WAIT) return XT_JITTER_WAIT;
+    const uint8_t *data = result == XT_JITTER_MISSING ? NULL : frame.data;
     int16_t narrow[XIAOTAI_MEDIA_NET_FRAME];
     xt_plc_frame(&p->plc, NULL, data, narrow);
     if (data) {
@@ -89,6 +90,6 @@ static inline bool playout_render(DevicePlayout *p, uint32_t now, bool continuou
         bridge->down_primed = true;
     }
     xiaotai_media_up2_process(&bridge->up, narrow, XIAOTAI_MEDIA_NET_FRAME, pcm, XIAOTAI_MEDIA_BOARD_FRAME);
-    ++bridge->stats.frames_down;
-    return true;
+    if (result == XT_JITTER_PLAY) ++bridge->stats.frames_down;
+    return result;
 }

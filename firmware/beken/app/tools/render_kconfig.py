@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import re
 import shutil
 import sys
@@ -148,10 +149,14 @@ def compute_build_signature(
     cp_cfg: Path | None = None,
     discovery_url: str = "",
 ) -> str:
+    playout = os.environ.get("XIAOTAI_DEVICE_PLAYOUT", "0")
+    if playout not in ("0", "1"):
+        raise ValueError("XIAOTAI_DEVICE_PLAYOUT must be 0 or 1")
     h = hashlib.sha256()
     for label, payload in (
         ("board", board_path.read_bytes()),
         ("product", product_path.read_bytes()),
+        ("device_playout", playout.encode("ascii")),
         ("variant", variant.encode("utf-8")),
         ("discovery_url", discovery_url.encode("utf-8")),
     ):

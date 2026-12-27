@@ -232,9 +232,13 @@ set(XIAOTAI_PLATFORM_BEKEN ON)
 include(\"${repo_root}/net/rtc/tirtc/CMakeLists.txt\")")
 
     # 6. L4b media pipeline
+    set(_playout_sources)
+    if(XIAOTAI_DEVICE_PLAYOUT STREQUAL "1")
+        list(APPEND _playout_sources stream/jitter.c stream/plc.c)
+    endif()
     _xt_prefix(_srcs "${repo_root}/core/media"
         src/g711.c src/resample.c src/bridge.c src/mjpeg.c
-        src/pipeline.c src/audio.c src/video.c src/encoder.c)
+        src/pipeline.c src/audio.c src/video.c src/encoder.c ${_playout_sources})
     _xt_prefix(_incs "${repo_root}/core/media" include)
     _xt_write_component("${comp_root}" "xiaotai_media"
         "armino_component_register(

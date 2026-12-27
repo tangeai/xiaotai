@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: MIT
+#include "../stream/device_playout.h"
+#include "xiaotai/framework.h"
 #include "xiaotai/board_ops.h"
 #include "xiaotai/media.h"
 #include "xiaotai/media_control.h"
@@ -11,7 +13,17 @@
 #include <string.h>
 
 static unsigned generation;
-static atomic_uint written, allocations;
+static bool fail_concealment;
+static atomic_uint written, allocations, levels;
+
+xiaotai_err_t __wrap_xiaotai_event_emit(const char *name, const xiaotai_args_t *args, const void *data, size_t size)
+{
+    (void)args;
+    (void)data;
+    (void)size;
+    if (!strcmp(name, "media.output_level")) ++levels;
+    return XIAOTAI_OK;
+}
 static int16_t output[64][320];
 
 void *__real_xiaotai_mem_alloc(xiaotai_mem_kind_t kind, size_t size);
@@ -30,7 +42,7 @@ static xiaotai_err_t play(void *p, void *data, size_t bytes)
     assert(n < 64 && bytes == sizeof output[n]);
     memcpy(output[n], data, bytes);
     ++written;
-    return XIAOTAI_OK;
+    return fail_concealment && n == 1 ? XIAOTAI_FAIL : XIAOTAI_OK;
 }
 
 static const xiaotai_audio_output_t *speaker(void *p, size_t index)
@@ -98,9 +110,55 @@ static void replay(unsigned losses, xiaotai_playback_policy_t policy)
     assert(output[written - 1][200] < -20000);
 }
 
+static void short_clocks(void)
+{
+    DevicePlayout p = {0};
+    uint8_t data[160] = {0};
+    JitterFrame f = {.data = data, .size = 80};
+    playout_reset(&p);
+    playout_feed(&p, f, 0);
+    f.media_ms = 3600000;
+    f.size = 160;
+    playout_feed(&p, f, 10);
+    assert(p.jitter.count == 1 && p.jitter.slots[0].media_ms == f.media_ms);
+
+    playout_reset(&p);
+    f.media_ms = 0;
+    playout_feed(&p, f, 0);
+    f.size = 80;
+    f.media_ms = 1000;
+    playout_feed(&p, f, 1);
+    f.media_ms += 10;
+    playout_feed(&p, f, 2);
+    assert(!p.filled && p.jitter.count == 2 && p.jitter.slots[1].media_ms == 1000);
+}
+
+static void continuous_metrics(void)
+{
+    const xiaotai_media_config_t cfg = {.decode_audio = true, .playback = true};
+    ++generation;
+    written = levels = 0;
+    fail_concealment = true;
+    assert(!xiaotai_media_prepare_profile(generation, &cfg, XIAOTAI_PLAYBACK_CONTINUOUS, XIAOTAI_H264_LIVE));
+    assert(!xiaotai_media_start(generation));
+    submit(0, 160, 0);
+    await_frames(1);
+    xiaotai_media_diagnostics_t first, end;
+    assert(!xiaotai_media_get_diagnostics(generation, &first));
+    await_frames(9);
+    assert(!xiaotai_media_get_diagnostics(generation, &end));
+    assert(end.decoded_samples == 320 && first.decoded_rms == end.decoded_rms);
+    assert(end.playback_write_errors == 1 && !end.audio_drops && levels == 1);
+    assert(output[1][200] && !output[8][200]);
+    assert(xiaotai_media_stop(generation, 1000) == XIAOTAI_MEDIA_IO);
+    fail_concealment = false;
+}
+
 int main(void)
 {
     assert(!xiaotai_hal_init());
+    short_clocks();
+    continuous_metrics();
     replay(0, XIAOTAI_PLAYBACK_DEFAULT);
     replay(1, XIAOTAI_PLAYBACK_DEFAULT);
     replay(2, XIAOTAI_PLAYBACK_CONTINUOUS);

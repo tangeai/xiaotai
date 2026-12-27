@@ -29,9 +29,12 @@ xiaotai_host_test(net_rtc_tirtc_terminal SOURCES ${tirtc_sources} LINK xiaotai_r
 target_compile_definitions(net_rtc_tirtc_terminal PRIVATE XIAOTAI_RTC_EXTENDED_SDK=1)
 target_link_options(net_rtc_tirtc_terminal PRIVATE "LINKER:--wrap=xiaotai_mem_has_external")
 
+xiaotai_host_test(net_rtc_tirtc_playout_strong SOURCES ${tirtc_sources} LINK xiaotai_rtc INCLUDE ${tirtc_include})
+xiaotai_host_test(net_rtc_tirtc_playout_weak SOURCES ${tirtc_sources} LINK xiaotai_rtc INCLUDE ${tirtc_include})
+xiaotai_host_test(net_rtc_tirtc_playout_absent SOURCES ${tirtc_sources} LINK xiaotai_rtc INCLUDE ${tirtc_include})
+xiaotai_host_test(net_rtc_tirtc_playout_omitted SOURCES ${tirtc_sources} LINK xiaotai_rtc INCLUDE ${tirtc_include})
 foreach(mode IN ITEMS strong weak absent omitted)
     set(test net_rtc_tirtc_playout_${mode})
-    xiaotai_host_test(${test} SOURCES ${tirtc_sources} LINK xiaotai_rtc INCLUDE ${tirtc_include})
     target_compile_definitions(${test} PRIVATE XIAOTAI_DEVICE_PLAYOUT=1)
     target_link_options(${test} PRIVATE "LINKER:--wrap=xiaotai_mem_has_external")
     if(mode STREQUAL "strong")
