@@ -720,7 +720,7 @@ static bool dial_broker(xiaotai_mqtt_t *c, xiaotai_mqtt_error_t *err_kind, int32
     pos += sizeof(proto);
     pkt[pos++] = MQTT_PORT_VERSION;
     pkt[pos++] = cflags;
-    const uint16_t ka = c->cfg.value.keepalive_s ? c->cfg.value.keepalive_s : 60U;
+    const uint16_t ka = c->cfg.value.keepalive_s;
     pkt[pos++] = (uint8_t)(ka >> 8);
     pkt[pos++] = (uint8_t)(ka & 0xFFU);
     pkt[pos++] = (uint8_t)(cid_len >> 8);
@@ -1167,6 +1167,7 @@ static void mqtt_owner_task(void *arg)
         }
 
         if (!mqtt_keepalive_tick(c, &ka, interval_us) || !drain_outbox_once(c)) {
+            empty_read_streak = 0U;
             close_socket(c);
             bk_mqtt_lock(c);
             ++c->stats.disconnects;
