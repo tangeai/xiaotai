@@ -49,7 +49,7 @@ void companion_project_contacts(companion_ui_state_t *st)
                 .label = wc->name[0] ? wc->name : "微信联系人",
                 .detail = wechat_details[i],
                 .intent = COMP_INTENT_CALL_WECHAT,
-                .value = (int32_t)i, /* opaque multi-WeChat index */
+                .value = companion_dial_value(st->dial_serial, i),
                 .icon = want_video ? XIAOTAI_ICON_VIDEO : XIAOTAI_ICON_PHONE,
             };
         }
@@ -63,7 +63,7 @@ void companion_project_contacts(companion_ui_state_t *st)
             .label = dc->name[0] ? dc->name : "设备联系人",
             .detail = device_details[i],
             .intent = COMP_INTENT_CALL_DEVICE,
-            .value = (int32_t)i,
+            .value = companion_dial_value(st->dial_serial, i),
             .icon = st->dial_video_mode ? XIAOTAI_ICON_VIDEO : XIAOTAI_ICON_CONTACTS,
             .state = (dc->online_known && !dc->online) ? (uint8_t)XIAOTAI_STATE_DISABLED : 0U,
         };
@@ -145,7 +145,7 @@ void companion_project_recent_calls(companion_ui_state_t *st)
                 .label = rc->peer[0] ? rc->peer : "未知联系人",
                 .detail = details[i],
                 .intent = rc->contact_index_valid ? COMP_INTENT_CALL_REDIAL : NULL,
-                .value = (int32_t)i,
+                .value = companion_dial_value(st->dial_serial, i),
                 .icon = icon,
             };
         }
@@ -256,6 +256,7 @@ void companion_project_call(companion_ui_state_t *st, bool as_overlay)
         };
     }
 
+    for (size_t i = 0; i < n_act; ++i) actions[i].value = companion_ticket_value(st->call_ticket);
     xiaotai_view_t view = {
         .kind = XIAOTAI_VIEW_CALL,
         .id = as_overlay ? "call.incoming" : "call.active",

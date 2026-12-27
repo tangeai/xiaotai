@@ -20,6 +20,26 @@
 #define COMPANION_TAG "companion_ui"
 #define COMPANION_MAX_CONTACTS 24U
 #define COMPANION_MAX_RECENT 16U
+
+/* Nonnegative int32_t view values. Dial: 26-bit serial + 5-bit cache
+ * index (intent selects the cache). Call: 31-bit local serial, never a
+ * truncated generation. Zero is inert, including missing intent args. */
+#define COMP_DIAL_ROWS 32U
+#define COMP_DIAL_SERIAL_MAX ((uint32_t)INT32_MAX / COMP_DIAL_ROWS)
+_Static_assert(COMPANION_MAX_CONTACTS <= COMP_DIAL_ROWS && COMPANION_MAX_RECENT <= COMP_DIAL_ROWS,
+               "dial rows must fit in five bits");
+
+static inline int32_t companion_ticket_value(uint32_t ticket)
+{
+    return ticket <= (uint32_t)INT32_MAX ? (int32_t)ticket : 0;
+}
+
+static inline int32_t companion_dial_value(uint32_t serial, uint32_t row)
+{
+    if (!serial || serial > COMP_DIAL_SERIAL_MAX || row >= COMP_DIAL_ROWS) return 0;
+    return companion_ticket_value(serial * COMP_DIAL_ROWS + row);
+}
+
 #define COMPANION_MAX_ROOM_MEMBERS 32U
 #define COMPANION_ROOM_PAGE_SIZE 3U
 #define COMPANION_BIND_URL_DEFAULT "https://xiaotai.chat"
@@ -106,6 +126,9 @@ typedef struct {
     xiaotai_companion_ui_page_t user_page;
     companion_overlay_kind_t overlay;
     bool dial_video_mode;
+    uint32_t dial_serial;
+    uint32_t call_ticket;
+    uint64_t projected_call_gen;
     bool bind_show_qr;
     uint16_t room_page_offset;
     uint64_t room_page_gen;
