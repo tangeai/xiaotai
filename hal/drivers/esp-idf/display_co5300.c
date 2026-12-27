@@ -10,15 +10,13 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "driver/i2c_master.h"
 #include "driver/spi_master.h"
 #include "esp_lcd_co5300.h"
 #include "esp_lcd_panel_io.h"
 #include "esp_lcd_panel_ops.h"
-#include "freertos/FreeRTOS.h"
-#include "freertos/semphr.h"
 #include "i2c_bus_esp.h"
 #include "xiaotai/port/mem.h"
+#include "xiaotai/port/os.h"
 
 #define TOUCH_DEFAULT_ADDRESS 0x5a
 #define TOUCH_TIMEOUT_MS 50
@@ -39,8 +37,8 @@ typedef struct {
     uint16_t rows;                         /* rows per transfer, even */
     esp_lcd_panel_io_handle_t io;
     esp_lcd_panel_handle_t panel;
-    i2c_master_dev_handle_t touch;
-    SemaphoreHandle_t done;
+    void *touch;
+    xiaotai_signal_t done;
     uint8_t *strip;
     bool pending;
     xiaotai_err_t touch_error;
@@ -63,16 +61,15 @@ static xiaotai_err_t from_esp(esp_err_t err)
 static bool on_transfer_done(esp_lcd_panel_io_handle_t io, esp_lcd_panel_io_event_data_t *event, void *ctx)
 {
     (void)io; (void)event;
-    BaseType_t woken = pdFALSE;
-    xSemaphoreGiveFromISR(((co5300_t *)ctx)->done, &woken);
-    return woken == pdTRUE;
+    xiaotai_signal_give_from_isr(&((co5300_t *)ctx)->done);
+    return false; /* The port requests the ISR yield when needed. */
 }
 
 /* Panel commands and IO deletion can wait indefinitely for queued SPI.
  * A timed-out draw owns the strip and IO until its one completion arrives. */
 static bool idle(co5300_t *d)
 {
-    if (d->pending && xSemaphoreTake(d->done, 0) != pdTRUE) return false;
+    if (d->pending && !xiaotai_signal_take(&d->done, 0)) return false;
     d->pending = false;
     return true;
 }
@@ -116,7 +113,7 @@ static xiaotai_err_t draw(co5300_t *d, const xiaotai_rect_t *area, const uint8_t
                                                        area->y + y + n, d->strip);
         if (err != ESP_OK) return from_esp(err);
         ++d->transfers;
-        if (xSemaphoreTake(d->done, pdMS_TO_TICKS(TRANSFER_TIMEOUT_MS)) != pdTRUE) {
+        if (!xiaotai_signal_take(&d->done, TRANSFER_TIMEOUT_MS)) {
             d->pending = true;
             ++d->timeouts;
             return XIAOTAI_ERR_TIMEOUT;
@@ -170,7 +167,7 @@ static xiaotai_err_t open_touch(co5300_t *d)
     void *dev = NULL;
     err = xiaotai_i2c_bus_esp_add_device(c->touch_bus, address,
                                          c->touch_hz ? c->touch_hz : xiaotai_i2c_bus_hz(c->touch_bus), &dev);
-    if (err == XIAOTAI_OK) d->touch = (i2c_master_dev_handle_t)dev;
+    if (err == XIAOTAI_OK) d->touch = dev;
     if (err == XIAOTAI_OK && c->touch_cst820) {
         /* A sleeping controller does not answer until it is touched. */
         static const uint8_t awake[] = {CST820_AUTO_SLEEP, 1};
@@ -345,9 +342,7 @@ xiaotai_err_t xiaotai_display_co5300_create(const xiaotai_display_co5300_config_
     co5300_t *d = xiaotai_mem_calloc(XIAOTAI_MEM_INTERNAL, 1, sizeof(*d));
     if (!d) return XIAOTAI_ERR_NO_MEM;
     d->init = config->init_count ? xiaotai_mem_calloc(XIAOTAI_MEM_INTERNAL, config->init_count, sizeof(*d->init)) : NULL;
-    d->done = xSemaphoreCreateBinary();
-    if ((config->init_count && !d->init) || !d->done) {
-        if (d->done) vSemaphoreDelete(d->done);
+    if ((config->init_count && !d->init) || xiaotai_signal_init(&d->done) != XIAOTAI_OK) {
         xiaotai_mem_free(d->init);
         xiaotai_mem_free(d);
         return XIAOTAI_ERR_NO_MEM;

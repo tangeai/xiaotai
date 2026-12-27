@@ -23,10 +23,16 @@ if(ESP_PLATFORM)
     set(srcs "${dir}/esp-idf/h264_hw.c" "${dir}/esp-idf/camera_dvp.c" "${dir}/esp-idf/jpeg_sw.c"
              "${dir}/src/h264_scan.c")
     set(native)
+    set(backends)
     if(IDF_TARGET STREQUAL "esp32p4")
+        set(backends XIAOTAI_CAMERA_H264_HW)
         list(APPEND srcs "${dir}/esp-idf/camera_csi.c")
         set(native espressif__esp_video esp_driver_i2c esp_driver_dma esp_mm espressif__esp_h264)
     elseif(IDF_TARGET STREQUAL "esp32s3")
+        if(CONFIG_CAMERA_PSRAM_DMA)
+            message(FATAL_ERROR "The DVP camera requires internal DMA staging: disable CONFIG_CAMERA_PSRAM_DMA")
+        endif()
+        set(backends XIAOTAI_CAMERA_DVP XIAOTAI_CAMERA_JPEG_SW)
         set(native espressif__esp32-camera espressif__esp_new_jpeg)
     endif()
     idf_component_register(
@@ -34,5 +40,6 @@ if(ESP_PLATFORM)
         INCLUDE_DIRS "${dir}/include"
         REQUIRES xiaotai_hal xiaotai_port xiaotai_hal_drivers
         PRIV_REQUIRES ${native})
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE ${backends})
     return()
 endif()
