@@ -18,13 +18,21 @@
 #include "bus_idf.h"
 #include "streams_idf.h"
 #include "xiaotai/drivers/audio_aw88298.h"
+#include "xiaotai/port/log.h"
 #include "xiaotai/port/mem.h"
 #include "xiaotai/port/gpio.h"
 
 enum { AMP_PIN = 10, ENABLE_MS = 120, ADC_SETTLE_MS = 30 };
 static struct xiaotai_i2c_bus { int port; } bus;
 static void *part;
-static unsigned handles;
+static unsigned handles, audio_errors;
+bool xiaotai_log_enabled(uint8_t level, const char *tag)
+{
+    assert(level == XIAOTAI_LOG_LEVEL_ERROR && !strcmp(tag, "audio_codec"));
+    ++audio_errors;
+    return false;
+}
+
 static struct {
     unsigned writes, delays, adc_settle_delays, configs;
     bool level, applied;
@@ -43,7 +51,7 @@ typedef struct {
 
 static struct {
     channel_t tx, rx;
-    bool fail_gain, fail_close, fail_adc_stop, fail_codec_stop, fail_codec_delete;
+    bool fail_remove, fail_gain, fail_close, fail_adc_stop, fail_codec_stop, fail_codec_delete;
     unsigned closes, adc_stops, codec_stops;
 } fault;
 
@@ -113,7 +121,7 @@ xiaotai_err_t xiaotai_i2c_bus_esp_rm_device(xiaotai_i2c_bus_t *b, void *dev)
 {
     (void)b;
     fake_handle_delete(dev);
-    return XIAOTAI_OK;
+    return fault.fail_remove ? XIAOTAI_FAIL : XIAOTAI_OK;
 }
 
 static struct {
@@ -1106,7 +1114,11 @@ static void device_close_retry(void)
     assert(out->set_volume(out->self, 50) == XIAOTAI_ERR_INVALID_STATE);
     assert(out->open(out->self) == XIAOTAI_FAIL && fault.closes == 2 && handles == live);
     fault.fail_close = false;
+    fault.fail_remove = true;
+    const unsigned before = audio_errors;
     assert(in->close(in->self) == XIAOTAI_OK && !handles && fault.closes == 3);
+    assert(audio_errors > before);
+    fault.fail_remove = false;
     assert(fault.tx.disables == 1 && fault.rx.disables == 1);
     assert(out->open(out->self) == XIAOTAI_OK);
     fault.fail_codec_stop = true;

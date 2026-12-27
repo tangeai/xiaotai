@@ -7,6 +7,7 @@
 #include "i2c_bus_esp.h"
 #include "audio_pcm.h"
 #include "xiaotai/port/gpio.h"
+#include "xiaotai/port/log.h"
 #include "xiaotai/port/os.h"
 #include "xiaotai/port/mem.h"
 #include "xiaotai/drivers/audio_es8311.h"
@@ -16,7 +17,6 @@
 #include <string.h>
 
 #include "esp_attr.h"
-#include "esp_log.h"
 #include "driver/i2s_std.h"
 #include "driver/i2s_tdm.h"
 #include "es7210_adc.h"
@@ -228,7 +228,7 @@ static int locked_ctrl_read_reg(const audio_codec_ctrl_if_t *ctrl, int reg, int 
                                                                    (uint8_t *)data, (size_t)data_len,
                                                                    CODEC_I2C_TIMEOUT_MS);
     if (err != XIAOTAI_OK) {
-        ESP_LOGE(AUDIO_LOG_TAG, "i2c read_reg dev 0x%02x reg 0x%x failed (0x%x)", (unsigned)c->addr, (unsigned)reg,
+        XIAOTAI_LOGE(AUDIO_LOG_TAG, "i2c read_reg dev 0x%02x reg 0x%x failed (0x%x)", (unsigned)c->addr, (unsigned)reg,
                  (unsigned)err);
         return ESP_CODEC_DEV_READ_FAIL;
     }
@@ -263,7 +263,7 @@ static int locked_ctrl_write_reg(const audio_codec_ctrl_if_t *ctrl, int reg, int
     const xiaotai_err_t err = xiaotai_i2c_bus_esp_transmit(c->bus, c->dev, write_data, (size_t)len,
                                                            CODEC_I2C_TIMEOUT_MS);
     if (err != XIAOTAI_OK) {
-        ESP_LOGE(AUDIO_LOG_TAG, "i2c write_reg dev 0x%02x reg 0x%x failed (0x%x)", (unsigned)c->addr, (unsigned)reg,
+        XIAOTAI_LOGE(AUDIO_LOG_TAG, "i2c write_reg dev 0x%02x reg 0x%x failed (0x%x)", (unsigned)c->addr, (unsigned)reg,
                  (unsigned)err);
         return ESP_CODEC_DEV_WRITE_FAIL;
     }
@@ -544,7 +544,7 @@ static xiaotai_err_t teardown(audio_pair_t *a)
     if (a->adc_ctrl) {
         const int rc = locked_ctrl_close(a->adc_ctrl);
         if (rc != ESP_CODEC_DEV_OK) {
-            ESP_LOGE(AUDIO_LOG_TAG, "close adc i2c ctrl failed (%d)", rc);
+            XIAOTAI_LOGE(AUDIO_LOG_TAG, "close adc i2c ctrl failed (%d)", rc);
             if (a->last_error == XIAOTAI_OK) a->last_error = XIAOTAI_FAIL;
         }
     }
@@ -552,7 +552,7 @@ static xiaotai_err_t teardown(audio_pair_t *a)
     if (a->ctrl) {
         const int rc = locked_ctrl_close(a->ctrl);
         if (rc != ESP_CODEC_DEV_OK) {
-            ESP_LOGE(AUDIO_LOG_TAG, "close codec i2c ctrl failed (%d)", rc);
+            XIAOTAI_LOGE(AUDIO_LOG_TAG, "close codec i2c ctrl failed (%d)", rc);
             if (a->last_error == XIAOTAI_OK) a->last_error = XIAOTAI_FAIL;
         }
     }
@@ -588,22 +588,15 @@ static xiaotai_err_t start(audio_pair_t *a)
     if (amp_err != XIAOTAI_OK) return amp_err;
     /* Playback drives the clocks (master); capture shares them as the slave of
      * the same controller, which the driver joins into full duplex. Adding the
-     * second channel to a controller this driver already holds makes IDF 6.1
-     * warn that the controller is occupied (by the I2S driver itself), so that
-     * notice is held back for this one call. A controller held by another
-     * component still fails here with an error from i2s_common. */
+     * second channel triggers an expected i2s_platform warning. The port
+     * filters it without changing log levels around the allocation. */
     i2s_chan_config_t chan = I2S_CHANNEL_DEFAULT_CONFIG(c->i2s_port, I2S_ROLE_MASTER);
     chan.dma_desc_num = c->dma_descriptors;
     chan.dma_frame_num = c->dma_frames;
     chan.auto_clear = true;
     esp_err_t err = i2s_new_channel(&chan, &a->tx, NULL);
     chan.role = I2S_ROLE_SLAVE;
-    if (err == ESP_OK) {
-        const esp_log_level_t level = esp_log_level_get("i2s_platform");
-        esp_log_level_set("i2s_platform", ESP_LOG_ERROR);
-        err = i2s_new_channel(&chan, NULL, &a->rx);
-        esp_log_level_set("i2s_platform", level);
-    }
+    if (err == ESP_OK) err = i2s_new_channel(&chan, NULL, &a->rx);
     i2s_std_config_t std = {
         .clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(c->rate_hz),
         .slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_16BIT, I2S_SLOT_MODE_STEREO),

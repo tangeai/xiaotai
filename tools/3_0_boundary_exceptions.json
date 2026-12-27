@@ -260,15 +260,6 @@
   },
   {
     "rule": "CR-05",
-    "path": "hal/drivers/esp-idf/audio_es8311.c",
-    "target": "esp_log.h",
-    "count": 1,
-    "issue": 174,
-    "reason": "⑥ 存量 ESP-IDF 专用驱动直接引用原厂 SDK 或 RTOS 头，待迁至 ⑦ 统一总线接口",
-    "remove_when": "完成 #174 跨芯片控制面驱动改写（依赖 #173）并删除原厂头引用后删除"
-  },
-  {
-    "rule": "CR-05",
     "path": "hal/drivers/esp-idf/display_co5300.c",
     "target": "driver/spi_master.h",
     "count": 1,
@@ -451,24 +442,6 @@
     "rule": "CR-05",
     "path": "hal/drivers/hosted/esp-idf/coprocessor_hosted.c",
     "target": "eh_host_sys.h",
-    "count": 1,
-    "issue": 174,
-    "reason": "⑥ 存量 ESP-IDF 专用驱动直接引用原厂 SDK 或 RTOS 头，待迁至 ⑦ 统一总线接口",
-    "remove_when": "完成 #174 跨芯片控制面驱动改写（依赖 #173）并删除原厂头引用后删除"
-  },
-  {
-    "rule": "CR-05",
-    "path": "hal/drivers/hosted/esp-idf/coprocessor_hosted.c",
-    "target": "esp_err.h",
-    "count": 1,
-    "issue": 174,
-    "reason": "⑥ 存量 ESP-IDF 专用驱动直接引用原厂 SDK 或 RTOS 头，待迁至 ⑦ 统一总线接口",
-    "remove_when": "完成 #174 跨芯片控制面驱动改写（依赖 #173）并删除原厂头引用后删除"
-  },
-  {
-    "rule": "CR-05",
-    "path": "hal/drivers/hosted/esp-idf/coprocessor_hosted.c",
-    "target": "esp_log.h",
     "count": 1,
     "issue": 174,
     "reason": "⑥ 存量 ESP-IDF 专用驱动直接引用原厂 SDK 或 RTOS 头，待迁至 ⑦ 统一总线接口",
