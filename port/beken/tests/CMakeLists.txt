@@ -109,6 +109,7 @@ if(UNIX)
     target_compile_definitions(port_beken_net PRIVATE
         XIAOTAI_BEKEN_HOST_TEST=1
         XIAOTAI_BK_MOCK_FCNTL=1
+        XIAOTAI_BK_MOCK_SOCK_IO=1
         XIAOTAI_BK_DISABLE_DEFAULT_CA=1)
     target_link_options(port_beken_net PRIVATE
         "LINKER:--wrap=xiaotai_mem_alloc"

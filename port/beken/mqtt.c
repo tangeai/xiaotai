@@ -17,6 +17,7 @@
  *   - last_tx_us is accessed strictly under c->lock (no data race). */
 #include "xiaotai/port/mqtt.h"
 #include "bk_internal.h"
+#include "bk_sock_err.h"
 #include "mqtt_config.h"
 #include "mqtt_stop.h"
 #include "xiaotai/port/mem.h"
@@ -40,6 +41,7 @@ _Static_assert(O_NONBLOCK == 1, "lwIP O_NONBLOCK must be 1; do not include <fcnt
 #define BK_MQTT_DEFAULT_OUTBOX 8192U
 #define BK_MQTT_IO_TIMEOUT_MS 5000U
 #define BK_MQTT_POLL_SLICE_MS 20U
+#define BK_MQTT_MAX_EMPTY_READY_STREAK BK_SOCK_MAX_SPURIOUS_RETRIES
 
 typedef struct mqtt_outbox_item {
     struct mqtt_outbox_item *next;
@@ -62,6 +64,10 @@ struct xiaotai_mqtt {
     bool wake_pending;
     int fd;
     bool tls_active;
+    uint32_t bio_spurious_rx;
+    uint32_t bio_spurious_tx;
+    uint32_t rx_progress;
+    int32_t last_sock_err;
     mbedtls_ssl_context ssl;
     mbedtls_ssl_config ssl_conf;
     mbedtls_x509_crt cacert;
@@ -252,45 +258,109 @@ static void close_socket(xiaotai_mqtt_t *c)
         lwip_close(c->fd);
         c->fd = -1;
     }
+    c->bio_spurious_rx = 0U;
+    c->bio_spurious_tx = 0U;
+    c->last_sock_err = 0;
     bk_mqtt_io_unlock(c);
 }
 
-static bool socket_wait_ready(int fd, bool for_write, uint32_t timeout_ms)
+/* Wait until c->fd is ready for I/O, stop is requested, or deadline expires.
+ * Caller MUST hold io_lock (and NOT hold c->lock); checks c->stop_requested
+ * on every <=20 ms slice (and around bounded retry backoff) so
+ * xiaotai_mqtt_stop() never stalls up to 5 s.
+ * Returns: 1 = ready, 0 = timed out, -1 = socket error / invalid fd, -2 = stopped. */
+static int mqtt_wait_io_until(xiaotai_mqtt_t *c, bool for_write, uint32_t spurious_cnt,
+                              int64_t deadline)
 {
-    fd_set fds;
-    FD_ZERO(&fds);
-    FD_SET(fd, &fds);
-    struct timeval tv = {
-        .tv_sec = (time_t)(timeout_ms / 1000U),
-        .tv_usec = (suseconds_t)((timeout_ms % 1000U) * 1000U),
-    };
-    const int r = lwip_select(fd + 1, for_write ? NULL : &fds, for_write ? &fds : NULL, NULL, &tv);
-    return r > 0;
+    uint32_t backoff_ms = bk_sock_retry_backoff_ms(spurious_cnt);
+    for (;;) {
+        bk_mqtt_lock(c);
+        const bool stopping = c->stop_requested;
+        bk_mqtt_unlock(c);
+        if (stopping) return -2;
+
+        const int64_t left_us = deadline - xiaotai_time_us();
+        if (left_us <= 0) return 0;
+        const uint32_t wait_ms = left_us > (int64_t)BK_MQTT_POLL_SLICE_MS * 1000LL
+                                     ? BK_MQTT_POLL_SLICE_MS
+                                     : (uint32_t)((left_us + 999) / 1000);
+        if (backoff_ms > 0U) {
+            const uint32_t nap = backoff_ms < wait_ms ? backoff_ms : wait_ms;
+            xiaotai_delay_ms(nap);
+            backoff_ms = 0U;
+            continue;
+        }
+        int wait_err = 0;
+        const int r = bk_sock_wait_ready(c->fd, for_write, wait_ms, &wait_err);
+        if (r != 0) {
+            if (r < 0 && wait_err != 0) c->last_sock_err = wait_err;
+            return r;
+        }
+    }
 }
 
 /* Caller MUST hold io_lock (and NOT hold c->lock). */
 static int mqtt_write_raw_locked(xiaotai_mqtt_t *c, const uint8_t *buf, size_t len, uint32_t timeout_ms)
 {
-    if (c->fd < 0) return -1;
+    if (c->fd < 0) {
+        c->last_sock_err = EBADF;
+        return -1;
+    }
     const int64_t deadline = xiaotai_time_us() + (int64_t)timeout_ms * 1000LL;
     size_t sent = 0U;
+    uint32_t spurious_tx = 0U;
+    c->bio_spurious_tx = 0U;
+    c->last_sock_err = 0;
     while (sent < len) {
-        if (xiaotai_time_us() >= deadline) return -1;
+        if (xiaotai_time_us() >= deadline) {
+            c->last_sock_err = ETIMEDOUT;
+            return -1;
+        }
         int n;
         if (c->tls_active) {
             n = mbedtls_ssl_write(&c->ssl, buf + sent, len - sent);
             if (n == MBEDTLS_ERR_SSL_WANT_WRITE || n == MBEDTLS_ERR_SSL_WANT_READ) {
-                (void)socket_wait_ready(c->fd, n == MBEDTLS_ERR_SSL_WANT_WRITE, BK_MQTT_POLL_SLICE_MS);
-                continue;
+                const bool want_write = (n == MBEDTLS_ERR_SSL_WANT_WRITE);
+                const uint32_t cnt = want_write ? c->bio_spurious_tx : c->bio_spurious_rx;
+                const int wr = mqtt_wait_io_until(c, want_write, cnt, deadline);
+                if (wr > 0) continue;
+                c->last_sock_err =
+                    (wr == 0) ? ETIMEDOUT
+                              : (wr == -2) ? EINTR
+                                           : bk_sock_read_error(c->fd, c->last_sock_err
+                                                                           ? (int)c->last_sock_err
+                                                                           : ECONNRESET);
+                return -1;
+            }
+            if (n <= 0) {
+                if (c->last_sock_err == 0) c->last_sock_err = n;
+                return -1;
             }
         } else {
             n = (int)lwip_send(c->fd, buf + sent, len - sent, 0);
-            if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
-                (void)socket_wait_ready(c->fd, true, BK_MQTT_POLL_SLICE_MS);
-                continue;
+            const int err = errno;
+            if (n < 0) {
+                int resolved = err;
+                if (bk_sock_send_is_would_block(c->fd, err, &spurious_tx, &resolved)) {
+                    const int wr = mqtt_wait_io_until(c, true, spurious_tx, deadline);
+                    if (wr > 0) continue;
+                    c->last_sock_err =
+                        (wr == 0) ? ETIMEDOUT
+                                  : (wr == -2) ? EINTR
+                                               : bk_sock_read_error(c->fd, c->last_sock_err
+                                                                               ? (int)c->last_sock_err
+                                                                               : ECONNRESET);
+                    return -1;
+                }
+                c->last_sock_err = resolved;
+                return -1;
             }
+            if (n == 0) {
+                c->last_sock_err = ECONNRESET;
+                return -1;
+            }
+            spurious_tx = 0U;
         }
-        if (n <= 0) return -1;
         sent += (size_t)n;
     }
     bk_mqtt_lock(c);
@@ -302,35 +372,65 @@ static int mqtt_write_raw_locked(xiaotai_mqtt_t *c, const uint8_t *buf, size_t l
 /* Caller MUST hold io_lock. Returns >0 bytes read, 0 on EOF, -1 on error, -2 on timeout. */
 static int mqtt_read_some_locked(xiaotai_mqtt_t *c, uint8_t *buf, size_t len, uint32_t timeout_ms)
 {
-    if (c->fd < 0) return -1;
+    if (c->fd < 0) {
+        c->last_sock_err = EBADF;
+        return -1;
+    }
     const int64_t deadline = xiaotai_time_us() + (int64_t)timeout_ms * 1000LL;
+    uint32_t spurious_rx = 0U;
+    c->bio_spurious_rx = 0U;
+    c->last_sock_err = 0;
     for (;;) {
         int n;
         if (c->tls_active) {
             n = mbedtls_ssl_read(&c->ssl, buf, len);
             if (n == MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY) return 0;
             if (n == MBEDTLS_ERR_SSL_WANT_READ || n == MBEDTLS_ERR_SSL_WANT_WRITE) {
-                const int64_t left_us = deadline - xiaotai_time_us();
-                if (left_us <= 0) return -2;
-                const uint32_t wait_ms = left_us > (int64_t)BK_MQTT_POLL_SLICE_MS * 1000LL
-                                             ? BK_MQTT_POLL_SLICE_MS
-                                             : (uint32_t)((left_us + 999) / 1000);
-                (void)socket_wait_ready(c->fd, n == MBEDTLS_ERR_SSL_WANT_WRITE, wait_ms);
-                continue;
+                if (timeout_ms == 0U) return -2;
+                const bool want_write = (n == MBEDTLS_ERR_SSL_WANT_WRITE);
+                const uint32_t cnt = want_write ? c->bio_spurious_tx : c->bio_spurious_rx;
+                const int wr = mqtt_wait_io_until(c, want_write, cnt, deadline);
+                if (wr > 0) continue;
+                if (wr == 0) return -2;
+                c->last_sock_err =
+                    (wr == -2) ? EINTR
+                               : bk_sock_read_error(c->fd, c->last_sock_err ? (int)c->last_sock_err
+                                                                            : ECONNRESET);
+                return -1;
             }
+            if (n <= 0) {
+                if (n < 0 && c->last_sock_err == 0) c->last_sock_err = n;
+                return n;
+            }
+            ++c->rx_progress;
+            return n;
         } else {
             n = (int)lwip_recv(c->fd, buf, len, 0);
-            if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
-                const int64_t left_us = deadline - xiaotai_time_us();
-                if (left_us <= 0) return -2;
-                const uint32_t wait_ms = left_us > (int64_t)BK_MQTT_POLL_SLICE_MS * 1000LL
-                                             ? BK_MQTT_POLL_SLICE_MS
-                                             : (uint32_t)((left_us + 999) / 1000);
-                (void)socket_wait_ready(c->fd, false, wait_ms);
-                continue;
+            const int err = errno;
+            if (n == 0) {
+                /* Peer closed TCP connection (FIN EOF): never treat as EAGAIN. */
+                return 0;
             }
+            if (n < 0) {
+                int resolved = err;
+                if (bk_sock_recv_is_would_block(c->fd, err, &spurious_rx, &resolved)) {
+                    if (timeout_ms == 0U) return -2;
+                    const int wr = mqtt_wait_io_until(c, false, spurious_rx, deadline);
+                    if (wr > 0) continue;
+                    if (wr == 0) return -2;
+                    c->last_sock_err =
+                        (wr == -2) ? EINTR
+                                   : bk_sock_read_error(c->fd, c->last_sock_err ? (int)c->last_sock_err
+                                                                                : ECONNRESET);
+                    return -1;
+                }
+                c->last_sock_err = resolved;
+                return -1;
+            }
+            spurious_rx = 0U;
+            ++c->rx_progress;
+            return n;
         }
-        return n;
     }
 }
 
@@ -341,10 +441,22 @@ static int mqtt_read_exact_locked(xiaotai_mqtt_t *c, uint8_t *buf, size_t len, u
     const int64_t deadline = xiaotai_time_us() + (int64_t)timeout_ms * 1000LL;
     while (got < len) {
         const int64_t left_us = deadline - xiaotai_time_us();
-        if (left_us <= 0) return -1;
+        if (left_us <= 0) {
+            c->last_sock_err = ETIMEDOUT;
+            return -1;
+        }
         const uint32_t rem_ms = (uint32_t)((left_us + 999) / 1000);
         const int n = mqtt_read_some_locked(c, buf + got, len - got, rem_ms);
-        if (n <= 0) return -1;
+        if (n <= 0) {
+            if (n == -2) {
+                c->last_sock_err = ETIMEDOUT;
+            } else if (n == 0) {
+                c->last_sock_err = ECONNRESET;
+            } else if (c->last_sock_err == 0) {
+                c->last_sock_err = ECONNRESET;
+            }
+            return -1;
+        }
         got += (size_t)n;
     }
     return 0;
@@ -394,16 +506,40 @@ static int mqtt_bio_send(void *ctx, const unsigned char *buf, size_t len)
 {
     xiaotai_mqtt_t *c = (xiaotai_mqtt_t *)ctx;
     const ssize_t n = lwip_send(c->fd, buf, len, 0);
-    if (n >= 0) return (int)n;
-    return (errno == EAGAIN || errno == EWOULDBLOCK) ? MBEDTLS_ERR_SSL_WANT_WRITE : -1;
+    const int err = errno;
+    if (n > 0) {
+        c->bio_spurious_tx = 0U;
+        return (int)n;
+    }
+    if (n == 0) return len == 0U ? 0 : -1;
+    int resolved = err;
+    if (bk_sock_send_is_would_block(c->fd, err, &c->bio_spurious_tx, &resolved)) {
+        return MBEDTLS_ERR_SSL_WANT_WRITE;
+    }
+    c->last_sock_err = resolved;
+    return -1;
 }
 
 static int mqtt_bio_recv(void *ctx, unsigned char *buf, size_t len)
 {
     xiaotai_mqtt_t *c = (xiaotai_mqtt_t *)ctx;
     const ssize_t n = lwip_recv(c->fd, buf, len, 0);
-    if (n >= 0) return (int)n;
-    return (errno == EAGAIN || errno == EWOULDBLOCK) ? MBEDTLS_ERR_SSL_WANT_READ : -1;
+    const int err = errno;
+    if (n > 0) {
+        c->bio_spurious_rx = 0U;
+        ++c->rx_progress;
+        return (int)n;
+    }
+    if (n == 0) {
+        /* Peer closed TCP connection (FIN EOF): never treat as WANT_READ. */
+        return 0;
+    }
+    int resolved = err;
+    if (bk_sock_recv_is_would_block(c->fd, err, &c->bio_spurious_rx, &resolved)) {
+        return MBEDTLS_ERR_SSL_WANT_READ;
+    }
+    c->last_sock_err = resolved;
+    return -1;
 }
 
 static bool dial_broker(xiaotai_mqtt_t *c, xiaotai_mqtt_error_t *err_kind, int32_t *err_detail)
@@ -457,20 +593,32 @@ static bool dial_broker(xiaotai_mqtt_t *c, xiaotai_mqtt_error_t *err_kind, int32
     }
 
     int crc = lwip_connect(c->fd, res->ai_addr, res->ai_addrlen);
-    if (crc != 0 && errno == EINPROGRESS) {
-        if (socket_wait_ready(c->fd, true, BK_MQTT_IO_TIMEOUT_MS)) {
-            int so_err = 0;
-            socklen_t slen = sizeof(so_err);
-            if (lwip_getsockopt(c->fd, SOL_SOCKET, SO_ERROR, &so_err, &slen) == 0 && so_err == 0) {
-                crc = 0;
+    const int conn_err = (crc != 0) ? errno : 0;
+    if (crc != 0) {
+        int check_err = conn_err;
+        if (bk_sock_connect_in_progress(c->fd, conn_err, &check_err)) {
+            const int64_t conn_deadline = xiaotai_time_us() + (int64_t)BK_MQTT_IO_TIMEOUT_MS * 1000LL;
+            c->last_sock_err = 0;
+            const int wr = mqtt_wait_io_until(c, true, 0U, conn_deadline);
+            if (wr > 0) {
+                int so_err = 0;
+                if (bk_sock_connect_finished_ok(c->fd, &so_err)) {
+                    crc = 0;
+                } else {
+                    *err_detail = so_err;
+                }
+            } else if (wr == 0) {
+                *err_detail = ETIMEDOUT;
+            } else if (wr == -2) {
+                *err_detail = EINTR;
             } else {
-                *err_detail = so_err;
+                int so_err = (int)c->last_sock_err;
+                if (so_err == 0) (void)bk_sock_connect_finished_ok(c->fd, &so_err);
+                *err_detail = so_err ? so_err : ECONNREFUSED;
             }
         } else {
-            *err_detail = ETIMEDOUT;
+            *err_detail = check_err;
         }
-    } else if (crc != 0) {
-        *err_detail = errno;
     }
     lwip_freeaddrinfo(res);
     if (crc != 0) {
@@ -509,21 +657,35 @@ static bool dial_broker(xiaotai_mqtt_t *c, xiaotai_mqtt_error_t *err_kind, int32
         if (rc == 0) rc = mbedtls_ssl_set_hostname(&c->ssl, host);
         if (rc == 0) {
             mbedtls_ssl_set_bio(&c->ssl, c, mqtt_bio_send, mqtt_bio_recv, NULL);
+            c->bio_spurious_rx = 0U;
+            c->bio_spurious_tx = 0U;
+            c->last_sock_err = 0;
             const int64_t hs_deadline = xiaotai_time_us() + (int64_t)BK_MQTT_IO_TIMEOUT_MS * 1000LL;
             do {
                 rc = mbedtls_ssl_handshake(&c->ssl);
                 if (rc == MBEDTLS_ERR_SSL_WANT_READ || rc == MBEDTLS_ERR_SSL_WANT_WRITE) {
-                    if (xiaotai_time_us() >= hs_deadline) {
+                    const bool want_write = (rc == MBEDTLS_ERR_SSL_WANT_WRITE);
+                    const uint32_t cnt = want_write ? c->bio_spurious_tx : c->bio_spurious_rx;
+                    const int wr = mqtt_wait_io_until(c, want_write, cnt, hs_deadline);
+                    if (wr == 0) {
                         rc = MBEDTLS_ERR_SSL_TIMEOUT;
                         break;
                     }
-                    (void)socket_wait_ready(c->fd, rc == MBEDTLS_ERR_SSL_WANT_WRITE, BK_MQTT_POLL_SLICE_MS);
+                    if (wr < 0) {
+                        c->last_sock_err =
+                            (wr == -2) ? EINTR
+                                       : bk_sock_read_error(c->fd, c->last_sock_err
+                                                                       ? (int)c->last_sock_err
+                                                                       : ECONNRESET);
+                        rc = -1;
+                        break;
+                    }
                 }
             } while (rc == MBEDTLS_ERR_SSL_WANT_READ || rc == MBEDTLS_ERR_SSL_WANT_WRITE);
         }
         if (rc != 0) {
             *err_kind = XIAOTAI_MQTT_ERROR_TLS;
-            *err_detail = rc;
+            *err_detail = (rc == -1 && c->last_sock_err != 0) ? c->last_sock_err : rc;
             bk_mqtt_io_unlock(c);
             close_socket(c);
             return false;
@@ -585,7 +747,7 @@ static bool dial_broker(xiaotai_mqtt_t *c, xiaotai_mqtt_error_t *err_kind, int32
     const int wrc = mqtt_write_raw_locked(c, pkt, pos, BK_MQTT_IO_TIMEOUT_MS);
     xiaotai_mem_free(pkt);
     if (wrc != 0) {
-        *err_detail = errno;
+        *err_detail = c->last_sock_err ? c->last_sock_err : ECONNRESET;
         bk_mqtt_io_unlock(c);
         close_socket(c);
         return false;
@@ -593,7 +755,7 @@ static bool dial_broker(xiaotai_mqtt_t *c, xiaotai_mqtt_error_t *err_kind, int32
 
     uint8_t connack[4] = {0};
     if (mqtt_read_exact_locked(c, connack, sizeof(connack), BK_MQTT_IO_TIMEOUT_MS) != 0) {
-        *err_detail = errno;
+        *err_detail = c->last_sock_err ? c->last_sock_err : ECONNRESET;
         bk_mqtt_io_unlock(c);
         close_socket(c);
         return false;
@@ -936,6 +1098,7 @@ static void mqtt_owner_task(void *arg)
 {
     xiaotai_mqtt_t *c = (xiaotai_mqtt_t *)arg;
     bool dialed_once = false;
+    uint32_t empty_read_streak = 0U;
 
     for (;;) {
         bk_mqtt_lock(c);
@@ -1011,8 +1174,54 @@ static void mqtt_owner_task(void *arg)
             }
         }
 
+        /* Only read when TLS already holds buffered decrypted bytes or select()
+         * reports the socket readable, eliminating 50 Hz empty lwip_recv() calls
+         * while idle (which exposed bk_mqtt to BK7258 SMP global-errno races). */
+        bk_mqtt_io_lock(c);
+        const int fd = c->fd;
+        const bool tls_pending =
+            (fd >= 0 && c->tls_active &&
+             (mbedtls_ssl_get_bytes_avail(&c->ssl) > 0U || mbedtls_ssl_check_pending(&c->ssl) != 0));
+        const uint32_t rx_before = c->rx_progress;
+        bk_mqtt_io_unlock(c);
+
+        if (fd < 0) {
+            empty_read_streak = 0U;
+            close_socket(c);
+            bk_mqtt_lock(c);
+            ++c->stats.disconnects;
+            bk_mqtt_unlock(c);
+            const xiaotai_mqtt_event_t ev = {.kind = XIAOTAI_MQTT_DISCONNECTED};
+            mqtt_dispatch_event(c, &ev);
+            continue;
+        }
+
+        int ready = 1;
+        if (!tls_pending) {
+            bk_mqtt_lock(c);
+            const bool urgent = c->stop_requested || c->wake_pending || c->outbox_head != NULL;
+            bk_mqtt_unlock(c);
+            ready = bk_sock_wait_ready(fd, false, urgent ? 0U : BK_MQTT_POLL_SLICE_MS, NULL);
+        }
+
+        if (ready < 0) {
+            empty_read_streak = 0U;
+            close_socket(c);
+            bk_mqtt_lock(c);
+            ++c->stats.disconnects;
+            bk_mqtt_unlock(c);
+            const xiaotai_mqtt_event_t ev = {.kind = XIAOTAI_MQTT_DISCONNECTED};
+            mqtt_dispatch_event(c, &ev);
+            continue;
+        }
+        if (ready == 0) {
+            empty_read_streak = 0U;
+            continue;
+        }
+
         const int pkt_rc = handle_inbound_packet(c);
         if (pkt_rc < 0) {
+            empty_read_streak = 0U;
             close_socket(c);
             bk_mqtt_lock(c);
             ++c->stats.disconnects;
@@ -1022,12 +1231,26 @@ static void mqtt_owner_task(void *arg)
             continue;
         }
         if (pkt_rc == 0) {
-            const int fd = c->fd;
-            if (fd >= 0) {
-                (void)socket_wait_ready(fd, false, BK_MQTT_POLL_SLICE_MS);
+            bk_mqtt_io_lock(c);
+            const bool progressed = (c->rx_progress != rx_before);
+            bk_mqtt_io_unlock(c);
+            if (progressed) {
+                empty_read_streak = 0U;
+            } else if (++empty_read_streak >= BK_MQTT_MAX_EMPTY_READY_STREAK) {
+                empty_read_streak = 0U;
+                close_socket(c);
+                bk_mqtt_lock(c);
+                ++c->stats.disconnects;
+                bk_mqtt_unlock(c);
+                const xiaotai_mqtt_event_t ev = {.kind = XIAOTAI_MQTT_DISCONNECTED};
+                mqtt_dispatch_event(c, &ev);
+                continue;
             } else {
-                (void)xiaotai_task_wait_notify(BK_MQTT_POLL_SLICE_MS);
+                const uint32_t backoff = bk_sock_retry_backoff_ms(empty_read_streak);
+                (void)xiaotai_task_wait_notify(backoff > 0U ? backoff : 1U);
             }
+        } else {
+            empty_read_streak = 0U;
         }
     }
 

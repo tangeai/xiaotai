@@ -51,4 +51,6 @@ void mbedtls_ssl_set_bio(mbedtls_ssl_context *ssl, void *p_bio, mbedtls_ssl_send
 int mbedtls_ssl_handshake(mbedtls_ssl_context *ssl);
 int mbedtls_ssl_read(mbedtls_ssl_context *ssl, unsigned char *buf, size_t len);
 int mbedtls_ssl_write(mbedtls_ssl_context *ssl, const unsigned char *buf, size_t len);
+size_t mbedtls_ssl_get_bytes_avail(const mbedtls_ssl_context *ssl);
+int mbedtls_ssl_check_pending(const mbedtls_ssl_context *ssl);
 int mbedtls_ssl_close_notify(mbedtls_ssl_context *ssl);

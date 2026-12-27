@@ -24,12 +24,28 @@
 #define O_NDELAY O_NONBLOCK
 #endif
 
+#ifdef XIAOTAI_BK_MOCK_SOCK_IO
+int bk_mock_connect(int fd, const struct sockaddr *addr, socklen_t addrlen);
+ssize_t bk_mock_send(int fd, const void *buf, size_t len, int flags);
+ssize_t bk_mock_recv(int fd, void *buf, size_t len, int flags);
+int bk_mock_select(int nfds, fd_set *rfds, fd_set *wfds, fd_set *efds, struct timeval *tv);
+int bk_mock_getsockopt(int fd, int level, int optname, void *optval, socklen_t *optlen);
+int bk_mock_getpeername(int fd, struct sockaddr *addr, socklen_t *addrlen);
+#define lwip_connect bk_mock_connect
+#define lwip_send bk_mock_send
+#define lwip_recv bk_mock_recv
+#define lwip_select bk_mock_select
+#define lwip_getsockopt bk_mock_getsockopt
+#define lwip_getpeername bk_mock_getpeername
+#else
 #define lwip_connect connect
 #define lwip_send send
 #define lwip_recv recv
 #define lwip_select select
-#define lwip_setsockopt setsockopt
 #define lwip_getsockopt getsockopt
+#define lwip_getpeername getpeername
+#endif
+#define lwip_setsockopt setsockopt
 #ifdef XIAOTAI_BK_MOCK_FCNTL
 int bk_mock_socket(int domain, int type, int protocol);
 int bk_mock_close(int fd);
