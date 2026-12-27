@@ -46,35 +46,67 @@ xiaotai_err_t live_sess_flush_voip_cancel(void)
 
 bool live_sess_has_voip_rejection_locked(void)
 {
-    return g_sess.reject_pending[0].session || g_sess.reject_pending[1].session;
+    for (unsigned i = 0; i < LIVE_REJECT_CAP; ++i)
+        if (g_sess.reject_pending[i].session) return true;
+    return false;
 }
 
-/* Only the rejection notice worker borrows the session. Keep the slot
- * visible during HTTP so a terminal signal can retire it before a retry. */
-void live_sess_send_voip_rejections_worker(void)
+static bool same_rejection(const live_sess_voip_rejection_t *a, const live_sess_voip_rejection_t *b)
 {
-    for (unsigned i = 0; i < 2; ++i) {
-        live_lock_acquire();
-        const live_sess_voip_rejection_t op = g_sess.reject_pending[i];
-        live_lock_release();
-        if (!op.session || op.reject(op.session, op.ref, op.reason) == XIAOTAI_ERR_BUSY) continue;
-        live_lock_acquire();
-        live_sess_voip_rejection_t *slot = &g_sess.reject_pending[i];
-        /* A cancelled invitation may already have been replaced. */
-        if (slot->session == op.session && !memcmp(&slot->ref, &op.ref, sizeof op.ref))
-            *slot = (live_sess_voip_rejection_t){0};
-        live_lock_release();
+    return a->session == b->session && a->reason == b->reason &&
+           !memcmp(&a->ref, &b->ref, sizeof a->ref);
+}
+
+void live_sess_expire_rejections_locked(void)
+{
+    for (unsigned i = 0; i < LIVE_REJECT_CAP; ++i) {
+        if (g_sess.reject_pending[i].session && live_sess_deadline_expired(g_sess.reject_deadline_us[i])) {
+            g_sess.reject_pending[i] = (live_sess_voip_rejection_t){0};
+            XIAOTAI_LOGW(LIVE_TAG, "invitation rejection expired");
+        }
     }
+}
+
+/* A cancelled slot can be reused during HTTP. An old completion must never
+ * retire its replacement. Only BUSY needs another pass on the same worker. */
+bool live_sess_retry_rejection_worker(unsigned i)
+{
+    live_lock_acquire();
+    live_sess_expire_rejections_locked();
+    const live_sess_voip_rejection_t op = g_sess.reject_pending[i];
+    live_lock_release();
+    if (!op.session) return false;
+    if (op.reject(op.session, op.ref, op.reason) == XIAOTAI_ERR_BUSY) return true;
+    live_lock_acquire();
+    live_sess_voip_rejection_t *slot = &g_sess.reject_pending[i];
+    if (same_rejection(slot, &op)) *slot = (live_sess_voip_rejection_t){0};
+    live_lock_release();
+    return false;
+}
+
+static void queue_rejection_locked(const live_sess_voip_rejection_t *op)
+{
+    unsigned free_slot = LIVE_REJECT_CAP;
+    for (unsigned i = 0; i < LIVE_REJECT_CAP; ++i) {
+        const live_sess_voip_rejection_t *slot = &g_sess.reject_pending[i];
+        if (same_rejection(slot, op)) return;
+        if (!slot->session && free_slot == LIVE_REJECT_CAP) free_slot = i;
+    }
+    if (free_slot == LIVE_REJECT_CAP) {
+        XIAOTAI_LOGW(LIVE_TAG, "invitation rejection queue full");
+        return;
+    }
+    g_sess.reject_pending[free_slot] = *op;
+    g_sess.reject_deadline_us[free_slot] = xiaotai_time_us() + CALL_NOTICE_BUSY_US;
 }
 
 void live_call_reject_voip_owner(live_sess_voip_rejection_t op)
 {
     if (!op.session || !op.reject) return;
     live_lock_acquire();
-    /* The cloud retains both references until rejection or peer expiry. */
-    g_sess.reject_pending[g_sess.reject_pending[0].session ? 1 : 0] = op;
+    queue_rejection_locked(&op);
     live_lock_release();
-    if (live_sess_flush_voip_rejections()) live_sess_arm_drain_retry_owner();
+    (void)live_sess_flush_voip_rejections();
 }
 
 /* -------------------------------------------------------- call lifecycle */

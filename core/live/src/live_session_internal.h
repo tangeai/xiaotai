@@ -6,6 +6,9 @@
 
 #define LIVE_TAG "live_session"
 #define ROOM_JOIN_REQUEST 1U
+#define CALL_NOTICE_BUSY_US 20000000LL
+/* Two cloud slots plus the completed HTTP request awaiting the live lock. */
+#define LIVE_REJECT_CAP 3U
 #define CALL_SETTLE_MS 300U
 #define WECHAT_STAGE_MS 35000U
 #define LIVE_AI_IO_STACK_BYTES 8192U
@@ -78,7 +81,8 @@ typedef struct {
     live_sess_voip_attempt_t outgoing;
     live_sess_voip_attempt_t cancel_pending;
     live_sess_voip_rejection_t incoming;
-    live_sess_voip_rejection_t reject_pending[2];
+    live_sess_voip_rejection_t reject_pending[LIVE_REJECT_CAP];
+    int64_t reject_deadline_us[LIVE_REJECT_CAP];
 #if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
     live_waiting_call_t waiting[LIVE_WAITING_CALLS];
     unsigned waiting_count;
@@ -191,8 +195,10 @@ bool live_sess_view_on_rtc_event_locked(const xiaotai_cloud_service_rtc_event *e
 void live_sess_cancel_call_timers_locked(void);
 xiaotai_err_t live_sess_flush_voip_cancel(void);
 bool live_sess_has_voip_rejection_locked(void);
+void live_sess_join_reject_worker(void);
 bool live_sess_flush_voip_rejections(void);
-void live_sess_send_voip_rejections_worker(void);
+void live_sess_expire_rejections_locked(void);
+bool live_sess_retry_rejection_worker(unsigned i);
 #if defined(XIAOTAI_LIVE_PACKET_AUDIO) && XIAOTAI_LIVE_PACKET_AUDIO
 void live_sess_inputs_worker(const live_ai_io_op_t *op);
 void live_sess_toggle_inputs_owner(uint64_t call, bool camera);

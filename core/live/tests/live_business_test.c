@@ -80,10 +80,13 @@ bool __wrap_xiaotai_mem_has_external(void)
 }
 
 xiaotai_err_t __real_xiaotai_task_create(const xiaotai_task_config_t *cfg, xiaotai_task_t *task);
+static atomic_uint notice_creates;
+
 xiaotai_err_t __wrap_xiaotai_task_create(const xiaotai_task_config_t *cfg, xiaotai_task_t *task)
 {
     if (cfg && cfg->name && strcmp(cfg->name, "live_notice") == 0) {
         assert(cfg->stack == XIAOTAI_MEM_BULK && cfg->stack_bytes >= (atomic_load(&s_has_external_ram) ? 16384U : 8192U));
+        ++notice_creates;
         if (atomic_load(&s_fail_notice_create)) return XIAOTAI_ERR_NO_MEM;
     }
     if (cfg && cfg->name && strcmp(cfg->name, "live_ai_io") == 0) {
@@ -3428,6 +3431,7 @@ static unsigned cancel_busy, wx_calls;
 static atomic_uint wx_cancel_count;
 static atomic_uint wx_reject_count;
 static unsigned reject_busy;
+static atomic_uint rejected_refs;
 static xiaotai_media_video_capabilities_t test_caps;
 
 static xiaotai_media_status_t query_caps(xiaotai_media_video_capabilities_t *out)
@@ -3480,6 +3484,7 @@ static xiaotai_err_t wx_cancel(xiaotai_cloud_service_session *cs, uint64_t attem
 xiaotai_err_t __wrap_xiaotai_cloud_service_reject_invitation(
     xiaotai_cloud_service_session *cs, const xiaotai_cloud_service_reject_request *request)
 {
+    assert(!xiaotai_on_owner());
     assert(cs && request);
     const xiaotai_cloud_service_voip_ref ref = request->invitation;
     const xiaotai_cloud_service_voip_reason reason = request->reason;
@@ -3492,6 +3497,12 @@ xiaotai_err_t __wrap_xiaotai_cloud_service_reject_invitation(
         --reject_busy;
         return XIAOTAI_ERR_BUSY;
     }
+    if (ref.opaque[1] == 71U) {
+        xiaotai_signal_give(&view_entered);
+        assert(xiaotai_signal_take(&view_resume, 2000));
+    }
+    if (ref.opaque[1] >= 71U && ref.opaque[1] <= 73U)
+        atomic_fetch_or(&rejected_refs, 1U << (ref.opaque[1] - 71U));
     if (reason == XIAOTAI_CLOUD_SERVICE_VOIP_BUSY) pause_view(WX_REJECT);
     if (pause_at == WX_REJECT) assert(*(uint32_t *)cs == 0xC10D5E55U);
     if (valid_invite == ref.opaque[1]) valid_invite = 0;
@@ -3948,7 +3959,13 @@ static void test_offline_reject(void)
     assert(!xiaotai_live_set_online(false, 0));
     xiaotai_live_set_cloud(NULL, NULL);
     reject_busy = 2;
+    const unsigned before = notice_creates;
+    const int64_t start = xiaotai_time_us();
     xiaotai_live_reset();
+    assert(notice_creates == before + 1U && xiaotai_time_us() - start >= 30000);
+    live_lock_acquire();
+    assert(!g_live.call.notice_running[LIVE_NOTICE_REJECT]);
+    live_lock_release();
     assert(wx_reject_count == 2 && !valid_invite);
 }
 
@@ -5142,6 +5159,79 @@ static void boot_system_action(void)
     boot_call_end(5000U);
     xiaotai_live_set_system_hooks(&hooks);
     atomic_store(&s_system_runs, 0U);
+}
+
+static void owner_timer(void *ctx)
+{
+    uint32_t timer;
+    assert(!xiaotai_timer_start(10U, on_settled, ctx, &timer));
+}
+
+static void wx_during_http(uint8_t kind, uint64_t ref)
+{
+    xiaotai_cloud_service_voip_signal sig = {.online_gen = 1, .kind = kind, .ref = {{1, ref}}};
+    assert(!xiaotai_run(wx_job, &sig));
+    assert(!xiaotai_run(on_settled, NULL) && xiaotai_signal_take(&s_settled, 500));
+}
+
+static void test_reject_overlap(void)
+{
+    for (unsigned cancel = 0; cancel < 2; ++cancel) {
+        boot_system_action();
+        install_extensions(&g_cloud);
+        rejected_refs = 0U;
+        wx_event(XIAOTAI_CLOUD_SERVICE_VOIP_INCOMING, 0, 70);
+        wx_during_http(XIAOTAI_CLOUD_SERVICE_VOIP_INCOMING, 71);
+        assert(xiaotai_signal_take(&view_entered, 1000));
+        wx_during_http(XIAOTAI_CLOUD_SERVICE_VOIP_INCOMING, 72);
+        /* Cloud releases A before HTTP returns to live, with or without a terminal signal. */
+        if (cancel) wx_during_http(XIAOTAI_CLOUD_SERVICE_VOIP_CANCELLED, 71);
+        wx_during_http(XIAOTAI_CLOUD_SERVICE_VOIP_INCOMING, 73);
+        xiaotai_signal_give(&view_resume);
+        settle();
+        assert(rejected_refs == 7U && wx_reject_count == 3U);
+        finish_call_end();
+    }
+}
+
+static void test_reject_deadline(void)
+{
+    boot_system_action();
+    install_extensions(&g_cloud);
+    wx_event(XIAOTAI_CLOUD_SERVICE_VOIP_INCOMING, 0, 70);
+    reject_busy = 10000U;
+    wx_during_http(XIAOTAI_CLOUD_SERVICE_VOIP_INCOMING, 72);
+    live_lock_acquire();
+    assert(g_live.call.notice_running[LIVE_NOTICE_REJECT] && !g_live.drain_timer_id);
+    assert(g_sess.reject_pending[0].session && g_sess.reject_deadline_us[0] > xiaotai_time_us());
+    g_sess.reject_deadline_us[0] = xiaotai_time_us() - 1;
+    live_lock_release();
+    assert(!xiaotai_live_wait_workers_idle(1000U));
+    live_lock_acquire();
+    assert(!live_sess_has_voip_rejection_locked() && !wx_reject_count);
+    live_lock_release();
+    reject_busy = 0;
+    finish_call_end();
+}
+
+static void test_reject_system(void)
+{
+    static const uint8_t actions[] = {XIAOTAI_UI_FACTORY_RESET, XIAOTAI_UI_REPROVISION};
+    for (unsigned i = 0; i < sizeof actions; ++i) {
+        boot_system_action();
+        install_extensions(&g_cloud);
+        wx_event(XIAOTAI_CLOUD_SERVICE_VOIP_INCOMING, 0, 71);
+        /* Reprovision becomes available once the local ring has closed. */
+        if (actions[i] == XIAOTAI_UI_REPROVISION)
+            post_owner(XIAOTAI_UI_REJECT, snap_now().call.generation);
+        post_owner(actions[i], 0U);
+        assert(xiaotai_signal_take(&view_entered, 1000));
+        assert(!xiaotai_run(owner_timer, NULL) && xiaotai_signal_take(&s_settled, 500));
+        assert(!system_ran());
+        xiaotai_signal_give(&view_resume);
+        assert(wait_until(system_ran, 1000U) && wx_reject_count == 1U);
+        finish_call_end();
+    }
 }
 
 /* Setting up the network again and a factory reset let the platform hear first,
@@ -10749,6 +10839,9 @@ int main(int argc, char **argv)
     if (!only || !strcmp(only, "duplex_in")) test_incoming_duplex();
     if (!only || !strcmp(only, "ai_wx_reset")) test_reset_ringing_with_ai_before_ready();
     if (!only || !strcmp(only, "reject_wx")) test_offline_reject();
+    if (!only || !strcmp(only, "reject_overlap")) test_reject_overlap();
+    if (!only || !strcmp(only, "reject_deadline")) test_reject_deadline();
+    if (!only || !strcmp(only, "reject_system")) test_reject_system();
     if (!only || !strcmp(only, "busy_wx")) test_drain_reset(WX_REJECT);
     if (!only || !strcmp(only, "redial_wx")) test_wechat_redial_during_cancel();
     if (!only || !strcmp(only, "offline_wx")) test_offline_cancel();

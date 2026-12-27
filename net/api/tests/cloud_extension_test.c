@@ -1517,9 +1517,9 @@ static void signal_cases(Session *s, const CS(session_options) *opt, const CS(lo
         wait_count(&signal_count, before_pull + 1);
         assert(domain_event.kind == RTC(CALL_CONFIRMED) && !domain_event.room_id[0]);
         /* Exercise the real counter in one generation through 65535 -> 1. */
-        for (unsigned i = 1; i <= UINT16_MAX; ++i)
+        for (unsigned i = 1; i <= UINT16_MAX + 1U; ++i)
             assert(!CS(rtc_send)(s, &(CS(rtc_request)){.generation = 40, .action = RTC(PULL_VIDEO)}));
-        assert(pulls == UINT16_MAX + 1U);
+        assert(pulls == UINT16_MAX + 2U); /* End generation 40 at sequence 2. */
         expected_id = NULL;
     }
     message(one, false,
@@ -1544,6 +1544,11 @@ static void signal_cases(Session *s, const CS(session_options) *opt, const CS(lo
         expect(41, RTC(READY));
         assert(!CS(rtc_connect)(s, 41, access.ref));
         expect(41, RTC(CONNECTED));
+        pulls = 0;
+        unsigned before_pull = signal_count;
+        assert(!CS(rtc_send)(s, &(CS(rtc_request)){.generation = 41, .action = RTC(PULL_VIDEO)}));
+        wait_count(&signal_count, before_pull + 1);
+        assert(pulls == 1U); /* The backend asserted a fresh sequence 1. */
         message(one, false,
                 "{\"channel\":\"wx\",\"type\":\"call_incoming\",\"payload\":{\"wx_room_id\":\"busy-room-2\","
                 "\"peer_id\":\"third\",\"token\":\"secret\"}}");
