@@ -2,6 +2,18 @@
 # Host tests of the event-scheduling framework (depends only on the port).
 # framework_core is in core/identity/tests: its fixture boots the identity engine (L2) as the setting store.
 if(XIAOTAI_HOST_SANITIZE)
+    set(framework_call_modes_contract_flags -pedantic-errors -Wall -Wextra -Werror -fsyntax-only
+        "-I${XIAOTAI_ROOT}/common/framework/include" "-I${XIAOTAI_ROOT}/port/include"
+        "${CMAKE_CURRENT_SOURCE_DIR}/call_modes_contract_test.c")
+    add_test(NAME framework_call_modes_contract_c11
+             COMMAND ${CMAKE_C_COMPILER} -std=c11 ${framework_call_modes_contract_flags})
+    add_test(NAME framework_call_modes_contract_cpp17
+             COMMAND ${CMAKE_CXX_COMPILER} -std=c++17 -x c++ ${framework_call_modes_contract_flags})
+    add_test(NAME framework_call_modes_contract_cpp20
+             COMMAND ${CMAKE_CXX_COMPILER} -std=c++20 -x c++ ${framework_call_modes_contract_flags})
+    set_tests_properties(framework_call_modes_contract_c11 framework_call_modes_contract_cpp17
+                         framework_call_modes_contract_cpp20 PROPERTIES LABELS "xiaotai_framework" TIMEOUT 30)
+
     set(live_assembly_contract_flags -pedantic-errors -Wall -Wextra -Werror -fsyntax-only
         "-I${XIAOTAI_ROOT}/common/framework/include"
         "-I${XIAOTAI_ROOT}/port/include"

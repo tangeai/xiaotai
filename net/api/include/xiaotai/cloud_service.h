@@ -416,6 +416,8 @@ xiaotai_err_t xiaotai_cloud_service_call_info(
     const char *peer,
     const char *room,
     xiaotai_cloud_service_access *out);
+/* video 只表达呼叫意图。显式语音不开视频，显式视频须有匹配方向，
+ * 不可用时拒绝请求，禁止静默改拨语音。 */
 xiaotai_err_t xiaotai_cloud_service_call_request(
     xiaotai_cloud_service_session *s,
     const char *peer,
@@ -446,10 +448,19 @@ typedef enum {
     XIAOTAI_CLOUD_SERVICE_CONTACT_DEVICE,
     XIAOTAI_CLOUD_SERVICE_CONTACT_WECHAT
 } xiaotai_cloud_service_contact_source;
+
+/* 对端视角的已上报视频编码，取 xiaotai_cloud_service_codec 视频值。
+ * 本端上行与对端下行、本端下行与对端上行分别求交集。UNKNOWN（零）、
+ * NONE 和非法值均不提供该方向能力。联系人按刷新代使用，信令按本次呼叫使用。 */
+typedef struct xiaotai_cloud_service_peer_video {
+    uint8_t up_video, down_video;
+} xiaotai_cloud_service_peer_video;
+
 typedef struct {
     xiaotai_cloud_service_contact_source source;
     char id[65], name[65], number[21];
     bool online_known, online;
+    xiaotai_cloud_service_peer_video peer_video;
 } xiaotai_cloud_service_contact;
 typedef struct {
     char wx_app_id[65], wx_model_id[65], wx_user_openid[65], name[65];
@@ -462,6 +473,7 @@ typedef struct {
     xiaotai_cloud_service_wechat_ref ref;
     char name[65];
     bool video_capable;
+    xiaotai_cloud_service_peer_video peer_video; /* video_capable 不能单独授权视频 */
 } xiaotai_cloud_service_wechat_entry;
 typedef struct {
     size_t count, skipped, dropped;
@@ -606,6 +618,8 @@ typedef struct {
     char room_id[64];
     char caller_id[65];
     bool video; /* 来电请求视频，缺省为语音 */
+    xiaotai_cloud_service_peer_video peer_video;
+    uint8_t video_dir; /* xiaotai_cloud_service_voip_direction，本端视角 */
 } xiaotai_cloud_service_call_signal;
 
 #define XIAOTAI_EVENT_CLOUD_SERVICE_VOIP_SIGNAL "cloud.service.voip_signal"
@@ -616,10 +630,15 @@ typedef enum {
     XIAOTAI_CLOUD_SERVICE_VOIP_REJECTED,
     XIAOTAI_CLOUD_SERVICE_VOIP_ENDED
 } xiaotai_cloud_service_voip_kind;
+/* 设备与微信来电、呼出回推均用本端视角。仅 video 为真且 video_dir
+ * 为以下三种视频方向之一时才可按匹配能力启用相应方向。零或越界值
+ * 不授权视频。旧 video 为真但方向未定时不可推断双向或误标语音。
+ * 显式视频与双方能力不匹配时拒绝，不可静默降级为语音。 */
 typedef enum {
     XIAOTAI_CLOUD_SERVICE_VOIP_AUDIO = 0,
     XIAOTAI_CLOUD_SERVICE_VOIP_SENDONLY,
-    XIAOTAI_CLOUD_SERVICE_VOIP_SENDRECV
+    XIAOTAI_CLOUD_SERVICE_VOIP_SENDRECV,
+    XIAOTAI_CLOUD_SERVICE_VOIP_RECVONLY = 3
 } xiaotai_cloud_service_voip_direction;
 typedef enum {
     XIAOTAI_CLOUD_SERVICE_VOIP_DECLINED = 1,
@@ -633,6 +652,10 @@ typedef struct {
     uint8_t kind; /* xiaotai_cloud_service_voip_kind */
     bool video;
     char name[65];
+    xiaotai_cloud_service_peer_video peer_video;
+    /* 微信仅显式视频类型可请求视频。语音、缺失或未知类型一律
+     * video=false、video_dir=AUDIO，不因联系人具备视频能力而开启视频。 */
+    uint8_t video_dir; /* xiaotai_cloud_service_voip_direction */
 } xiaotai_cloud_service_voip_signal;
 
 /* 微信信令单独投递，不重复发设备来电。凭据仅存④a，不交给①②。
