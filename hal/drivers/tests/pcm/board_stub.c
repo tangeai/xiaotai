@@ -6,6 +6,10 @@
 
 const xiaotai_chip_cap_t *xiaotai_chip_query(uint32_t id)
 {
+#ifdef TEST_BOARD_GPIO
+    extern const xiaotai_chip_cap_t *board_gpio_cap(void);
+    if (id == XIAOTAI_CHIP_GPIO) return board_gpio_cap();
+#endif
     (void)id;
     return NULL;
 }

@@ -2,7 +2,7 @@
 #pragma once
 #include <stdbool.h>
 #include <stdint.h>
-#include "driver/gpio.h"
+#include "esp_err.h"
 
 enum {
     ESP_CODEC_DEV_OK = 0,

@@ -2,7 +2,7 @@
 #pragma once
 #include <stdbool.h>
 #include <stddef.h>
-#include "driver/gpio.h"
+#include "esp_err.h"
 
 typedef void *i2s_chan_handle_t;
 typedef int i2s_event_data_t;
