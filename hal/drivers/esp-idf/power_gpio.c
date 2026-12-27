@@ -5,8 +5,7 @@
 
 #include "driver/gpio.h"
 #include "driver/ledc.h"
-#include "freertos/FreeRTOS.h"
-#include "freertos/task.h"
+#include "xiaotai/port/os.h"
 
 #define RAMP_BITS LEDC_TIMER_8_BIT
 #define RAMP_FULL ((1u << 8) - 1u)
@@ -48,7 +47,7 @@ static esp_err_t ramp(const xiaotai_power_gpio_config_t *c)
     for (uint32_t i = 1; err == ESP_OK && i <= steps; ++i) {
         err = ledc_set_duty(LEDC_LOW_SPEED_MODE, c->ramp_channel, RAMP_FULL * i / steps);
         if (err == ESP_OK) err = ledc_update_duty(LEDC_LOW_SPEED_MODE, c->ramp_channel);
-        vTaskDelay(pdMS_TO_TICKS(RAMP_STEP_MS) ? pdMS_TO_TICKS(RAMP_STEP_MS) : 1);
+        xiaotai_delay_ms(RAMP_STEP_MS);
     }
     const esp_err_t pin = drive(c, err == ESP_OK);
     const esp_err_t stop = ledc_stop(LEDC_LOW_SPEED_MODE, c->ramp_channel, err == ESP_OK ? !c->active_low : c->active_low);

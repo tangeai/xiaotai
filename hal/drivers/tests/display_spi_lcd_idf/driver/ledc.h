@@ -5,6 +5,7 @@
 
 enum {
     LEDC_LOW_SPEED_MODE = 0,
+    LEDC_TIMER_8_BIT = 8,
     LEDC_TIMER_10_BIT = 10,
     LEDC_AUTO_CLK = 0,
 };

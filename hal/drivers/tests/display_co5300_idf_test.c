@@ -15,6 +15,20 @@
 #include "xiaotai/port/mem.h"
 #include "display_dma_idf.h"
 
+BaseType_t xSemaphoreTake(SemaphoreHandle_t sem, unsigned ticks)
+{
+    assert(sem && ticks <= pdMS_TO_TICKS(1000));
+    return dma_take(ticks != 0) ? pdTRUE : pdFALSE;
+}
+
+BaseType_t xSemaphoreGiveFromISR(SemaphoreHandle_t sem, BaseType_t *woken)
+{
+    assert(sem);
+    dma_give();
+    *woken = pdFALSE;
+    return pdTRUE;
+}
+
 static int s_token;
 static xiaotai_i2c_bus_t *const s_bus = (xiaotai_i2c_bus_t *)(void *)&s_token;
 

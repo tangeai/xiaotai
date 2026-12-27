@@ -42,8 +42,6 @@
 #include "esp_lcd_panel_ops.h"
 #include "esp_lcd_panel_st7789.h"
 #include "esp_log.h"
-#include "freertos/FreeRTOS.h"
-#include "freertos/semphr.h"
 #include "i2c_bus_esp.h"
 #include "xiaotai/board_ops.h"
 #include "xiaotai/drivers/audio_es8311.h"
@@ -226,16 +224,6 @@ typedef xiaotai_err_t (*board_power_fn_t)(void *ctx, bool on);
 static board_power_fn_t s_cam_power_fn;
 static void *s_cam_power_ctx;
 static xiaotai_i2c_bus_t *s_board_i2c;
-
-void vTaskDelay(unsigned ticks) { (void)ticks; sched_yield(); }
-SemaphoreHandle_t xSemaphoreCreateBinary(void) { return (SemaphoreHandle_t)(uintptr_t)0x1001u; }
-BaseType_t xSemaphoreTake(SemaphoreHandle_t sem, unsigned ticks) { (void)sem; (void)ticks; return pdTRUE; }
-BaseType_t xSemaphoreGiveFromISR(SemaphoreHandle_t sem, BaseType_t *woken)
-{
-    (void)sem;
-    if (woken) *woken = pdFALSE;
-    return pdTRUE;
-}
 
 esp_err_t gpio_config(const gpio_config_t *config) { (void)config; return ESP_OK; }
 esp_err_t gpio_set_level(int pin, uint32_t level) { (void)pin; (void)level; return ESP_OK; }

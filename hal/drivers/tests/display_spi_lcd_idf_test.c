@@ -19,8 +19,6 @@
 #include "esp_lcd_panel_dev.h"
 #include "esp_lcd_panel_io.h"
 #include "esp_lcd_panel_ops.h"
-#include "freertos/FreeRTOS.h"
-#include "freertos/semphr.h"
 #include "display_spi_lcd_esp.h"
 #include "xiaotai/drivers/display_ili9342c.h"
 #include "xiaotai/drivers/display_st7789.h"
@@ -82,7 +80,7 @@ static struct {
     int fail_cmd;
     uint8_t commands[20];
     size_t sent;
-    unsigned waits, draws;
+    unsigned waits, draws, reset_waits;
     int last_y;
     const void *last_pixels;
     void *strip;
@@ -137,8 +135,25 @@ void xiaotai_mem_free(void *ptr)
 uint32_t xiaotai_i2c_bus_hz(const xiaotai_i2c_bus_t *bus) { (void)bus; return 100000u; }
 void *xiaotai_i2c_bus_native(xiaotai_i2c_bus_t *bus) { return bus; }
 
-void vTaskDelay(unsigned ticks) { (void)ticks; }
-SemaphoreHandle_t xSemaphoreCreateBinary(void) { return (SemaphoreHandle_t)(uintptr_t)0x1001u; }
+static bool fail_signal;
+
+xiaotai_err_t xiaotai_signal_init(xiaotai_signal_t *signal)
+{
+    assert(signal);
+    return fail_signal ? XIAOTAI_FAIL : XIAOTAI_OK;
+}
+
+bool xiaotai_signal_take(xiaotai_signal_t *signal, uint32_t ms)
+{
+    assert(signal && (ms == 0 || ms == 1000));
+    return dma_take(ms != 0);
+}
+
+void xiaotai_signal_give_from_isr(xiaotai_signal_t *signal)
+{
+    assert(signal);
+    dma_give();
+}
 
 esp_err_t gpio_config(const gpio_config_t *config)
 {
@@ -255,7 +270,12 @@ esp_err_t esp_lcd_new_panel_st7789(esp_lcd_panel_io_handle_t io, const esp_lcd_p
 
 void xiaotai_delay_ms(uint32_t ms)
 {
-    assert(ms >= 120);
+    if (ms == 10 || ms == 200) {
+        assert(ms == (s_hw.reset_waits ? 200u : 10u));
+        ++s_hw.reset_waits;
+        return;
+    }
+    assert(ms == 120);
     ++s_hw.waits;
     record(EV_WAIT);
 }
@@ -793,6 +813,7 @@ static void test_bound_retry(void)
     const xiaotai_display_t *d = new_touch_panel();
     s_hw.fail_touch = true;
     assert(d->open(d->self, NULL) == XIAOTAI_ERR_TIMEOUT);
+    assert(s_hw.reset_waits == 2);
     assert(s_hw.removes == 1 && find_event(EV_SPI_FREE) > 0);
     binding_t b = {.d = d, .result = XIAOTAI_FAIL, .release = true};
     for (unsigned i = 0; i < 100; ++i) {
@@ -854,6 +875,11 @@ static void test_failed_bind_quarantine(void)
 
 int main(void)
 {
+    const xiaotai_display_spi_lcd_config_t cfg = base_config();
+    const xiaotai_display_t *display = NULL;
+    fail_signal = true;
+    assert(xiaotai_display_st7789_create(&cfg, &display) == XIAOTAI_FAIL && !display);
+    fail_signal = false;
     test_board_switch();
     test_ili9342c_degraded_bind();
     test_bound_retry();
