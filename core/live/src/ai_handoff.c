@@ -496,10 +496,12 @@ void live_sess_start_target_rtc_owner(uint64_t rtc_gen)
     const uint64_t gen = live_snap_locked()->call.generation;
     xiaotai_cloud_service_session *cs = g_live.cloud_session;
     const xiaotai_live_cloud_ops_t ops = g_live.cloud_ops;
+    char call_room[sizeof g_live.call_room] = {0};
+    if (call) memcpy(call_room, g_live.call_room, sizeof call_room);
+    const bool expired = call && live_sess_deadline_expired(g_live.call.answer_deadline_us);
     const bool valid = !g_live.ai.io_stopping && !live_sess_system_busy_locked() && g_live.cloud_online &&
-                       g_live.has_cloud_ops && cs && ops.rtc_start &&
-                       (!call || (g_live.call.online == g_live.online_gen &&
-                                  !live_sess_deadline_expired(g_live.call.answer_deadline_us)));
+                       g_live.has_cloud_ops && cs && ops.rtc_start && !expired &&
+                       (!call || g_live.call.online == g_live.online_gen);
     live_lock_release();
     if (!call && !room) return;
 
@@ -515,8 +517,8 @@ void live_sess_start_target_rtc_owner(uint64_t rtc_gen)
         live_sess_clear_older_draining_locked(rtc_gen);
         live_lock_release();
     } else if (call) {
-        live_sess_add_call_notice(LIVE_NOTICE_END, cs, ops.call_cancel, g_live.call_room);
-        live_sess_finish_call_owner(gen, XIAOTAI_UI_CLOUD_FAILED, true);
+        live_sess_add_call_notice(LIVE_NOTICE_END, cs, ops.call_cancel, call_room);
+        live_sess_finish_call_owner(gen, expired ? XIAOTAI_UI_ANSWER_TIMEOUT : XIAOTAI_UI_CLOUD_FAILED, true);
         live_sess_start_call_notices();
     } else {
         live_sess_fail_room_owner(rtc_gen, "rtc", err);

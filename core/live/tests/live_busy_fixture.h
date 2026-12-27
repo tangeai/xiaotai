@@ -175,3 +175,27 @@ static void busy_end_by_user(enum busy_flow flow)
     else if (flow == BUSY_ROOM) busy_post(XIAOTAI_UI_ROOM_LEAVE, s.room.generation);
     else busy_post(XIAOTAI_UI_HANGUP, s.call.generation);
 }
+
+/* Hold the RTC start past the ring deadline without firing the ring timer first. */
+static void test_dial_start_failure(void)
+{
+    const xiaotai_cloud_service_contact peer = {.source = XIAOTAI_CLOUD_SERVICE_CONTACT_DEVICE, .id = "peer"};
+    for (unsigned expired = 0; expired < 2U; ++expired) {
+        busy_boot();
+        assert(!xiaotai_live_set_contacts(&peer, 1U));
+        settle();
+        busy_arm(BUSY_RTC_START, expired ? BUSY_FOREVER : 1U, XIAOTAI_FAIL);
+        post_owner(XIAOTAI_UI_DIAL, snap_now().contacts_generation);
+        for (unsigned i = 0; i < 200 && !busy_hits; ++i) xiaotai_delay_ms(5U);
+        assert(busy_hits);
+        if (expired) {
+            live_lock_acquire();
+            g_live.call.answer_deadline_us = xiaotai_time_us() - 1;
+            live_lock_release();
+        }
+        assert(wait_until(call_idle, 1000U));
+        settle();
+        assert(snap_now().call.end_reason == (expired ? XIAOTAI_UI_ANSWER_TIMEOUT : XIAOTAI_UI_CLOUD_FAILED));
+        assert(dial_attempts == 1U && g_cloud.call_cancel_calls == 1U && !g_cloud.call_hangup_calls);
+    }
+}

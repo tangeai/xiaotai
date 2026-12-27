@@ -240,7 +240,7 @@ typedef struct {
     atomic_uint hangup_busy;
     atomic_bool ending;      /* a cancel or a hangup is in the business slot */
     atomic_uint end_clashes; /* and something else asked for it */
-    atomic_uint rtc_start_calls;
+    atomic_uint rtc_start_calls, rtc_start_busy;
     unsigned rtc_idle_calls;
     atomic_uint idle_seq;
     unsigned rtc_connect_calls;
@@ -517,6 +517,10 @@ static xiaotai_err_t fc_rtc_start(xiaotai_cloud_service_session *s, xiaotai_clou
         return g_cloud.rtc_idle_err;
     }
     if (fc_ending()) return XIAOTAI_ERR_BUSY;
+    if (g_cloud.rtc_start_busy) {
+        --g_cloud.rtc_start_busy;
+        return XIAOTAI_ERR_BUSY;
+    }
     ++g_cloud.rtc_start_calls;
     if (g_cloud.simulate_business_slot) {
         if (atomic_load(&g_cloud.business_held) || atomic_load(&g_cloud.slot_occupied)) {
@@ -7090,10 +7094,14 @@ static void test_issue_313_ai_voice_control(void)
     snprintf(g_cloud.assigned_room.id, sizeof g_cloud.assigned_room.id, "room-631578");
     snprintf(g_cloud.assigned_room.code, sizeof g_cloud.assigned_room.code, "631578");
     ai_rtc = ai313_start_active_ai();
+    const unsigned starts = g_cloud.rtc_start_calls;
+    g_cloud.rtc_start_busy = 2U;
     join_busy = assignment_busy = connect_busy = 2U;
     feed_ai(ai_rtc,
                 "{\"jsonrpc\":\"2.0\",\"id\":\"rm-join-1\",\"method\":\"device_action\","
                 "\"params\":{\"name\":\"room_join_by_code\",\"arguments\":{\"room_code\":\"631578\",\"password\":\"0429\"}}}");
+    for (unsigned i = 0; i < 400 && g_cloud.rtc_start_calls == starts; ++i) xiaotai_delay_ms(5U);
+    assert(g_cloud.rtc_start_calls == starts + 1U && !g_cloud.rtc_start_busy);
     settle();
     s = snap_now();
     assert(s.ai.state == XIAOTAI_UI_SESSION_IDLE);
@@ -11040,6 +11048,7 @@ int main(int argc, char **argv)
     if (only && (!strcmp(only, "busy") || !strcmp(only, "cancel_reset"))) test_cancel_info_post(true);
     if (only && (!strcmp(only, "busy") || !strcmp(only, "cancel_hangup"))) test_cancel_info_post(false);
     if (only && !strcmp(only, "busy")) {
+        test_dial_start_failure();
         test_busy_dial_and_commands();
         test_busy_platform_only_delays();
         test_busy_wait_stops_with_session();
