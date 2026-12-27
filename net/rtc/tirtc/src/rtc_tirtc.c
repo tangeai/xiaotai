@@ -15,6 +15,16 @@ extern size_t TiRtcGetSendBufferUsed(tirtc_conn_t conn);
 #define XIAOTAI_RTC_EXTENDED_SDK 0
 #endif
 
+/* A fixed A-law/Opus pair needs the same bounded, ordered receive path
+ * as duplex Opus. It never opts a caller into an Opus uplink. */
+#ifndef XIAOTAI_TIRTC_FIXED_AUDIO
+#define XIAOTAI_TIRTC_FIXED_AUDIO 0
+#endif
+#if XIAOTAI_TIRTC_FIXED_AUDIO != 0 && XIAOTAI_TIRTC_FIXED_AUDIO != 1
+#error "XIAOTAI_TIRTC_FIXED_AUDIO must be 0 or 1"
+#endif
+#define TIRTC_OPUS_RX (XIAOTAI_RTC_EXTENDED_SDK || XIAOTAI_TIRTC_FIXED_AUDIO)
+
 /* Enables TiRTC's audio jitter buffer. Not every package has it (2.6.3 does
  * not). A build may pin XIAOTAI_TIRTC_HAS_JITTER to 0 (omit any declaration
  * or symbol reference) or 1 (strong reference); otherwise ELF GCC/Clang falls
@@ -42,7 +52,7 @@ _Static_assert((XIAOTAI_RTC_TIRTC_COMMAND_QUEUE & (XIAOTAI_RTC_TIRTC_COMMAND_QUE
  * with the other callback state. Standard SDK builds reserve no extra slots. */
 enum {
     VIDEO_SLOTS = XIAOTAI_RTC_TIRTC_VIDEO_SLOTS_MAX,
-#if XIAOTAI_RTC_EXTENDED_SDK
+#if TIRTC_OPUS_RX
     AUDIO_SLOTS = XIAOTAI_RTC_TIRTC_QUEUE,
 #else
     AUDIO_SLOTS = 0,
@@ -106,7 +116,7 @@ typedef struct {
     uintptr_t conn;
     uint32_t word;
     uint16_t size;
-#if XIAOTAI_RTC_EXTENDED_SDK
+#if TIRTC_OPUS_RX
     unsigned events_before;
 #endif
 } command_cell_t;
@@ -227,7 +237,13 @@ static const xiaotai_rtc_caps_t caps = {
     .key_requests = true,
     .video_codecs = XIAOTAI_RTC_VIDEO_BIT(XIAOTAI_RTC_VIDEO_H264) | XIAOTAI_RTC_VIDEO_BIT(XIAOTAI_RTC_VIDEO_MJPEG),
     .services = true,
+    .alaw_16k_up_opus_16k_down = XIAOTAI_TIRTC_FIXED_AUDIO,
 };
+
+static bool opus_rx_enabled(void)
+{
+    return XIAOTAI_TIRTC_FIXED_AUDIO || s.config.opus_16k;
+}
 
 static void ring_reset(void)
 {
@@ -397,7 +413,7 @@ static bool push_command(uintptr_t conn, uint32_t word, const void *data, uint32
         xiaotai_critical_exit(&s.lock);
         return false;
     }
-#if XIAOTAI_RTC_EXTENDED_SDK
+#if TIRTC_OPUS_RX
     /* Pin the packet boundary at reservation, before either queue can advance. */
     cell->events_before = s.head;
 #endif
@@ -542,7 +558,7 @@ static void on_disconnected(tirtc_conn_t hconn)
 static uint8_t *frame_bytes(unsigned index)
 {
     const xiaotai_rtc_tirtc_video_pool_t *pool = &s.config.video_pool;
-#if XIAOTAI_RTC_EXTENDED_SDK
+#if TIRTC_OPUS_RX
     if (index >= VIDEO_SLOTS) return s.command_bytes + COMMAND_BYTES + (index - VIDEO_SLOTS) * AUDIO_MAX;
 #endif
     return pool->storage + index * pool->frame_bytes;
@@ -554,7 +570,7 @@ static bool enqueue_frame(tirtc_conn_t hconn, xiaotai_rtc_media_t media, uint8_t
     if (!fi || (fi->length && !data)) return false;
     const xiaotai_rtc_tirtc_video_pool_t *pool = &s.config.video_pool;
     const bool audio = AUDIO_SLOTS != 0 && media == XIAOTAI_RTC_MEDIA_AUDIO &&
-                       codec == XIAOTAI_RTC_AUDIO_OPUS_16K && s.config.opus_16k;
+                       codec == XIAOTAI_RTC_AUDIO_OPUS_16K && opus_rx_enabled();
     const bool video = media == XIAOTAI_RTC_MEDIA_VIDEO && pool->slots;
     const unsigned slots = audio ? AUDIO_SLOTS : video ? pool->slots : 0U;
     const unsigned first = audio ? VIDEO_SLOTS : 0U;
@@ -606,8 +622,8 @@ static void on_audio(tirtc_conn_t hconn, const TIRTCFRAMEINFO *fi, void *data)
 {
     if (!enter_callback(false)) return;
     uint8_t codec = XIAOTAI_RTC_AUDIO_PCMA_8K;
-#if XIAOTAI_RTC_EXTENDED_SDK
-    if (fi && s.config.opus_16k && fi->media == TIRTC_AUDIO_OPUS && fi->flags == TIRTC_AUDIOSAMPLE_16K16B1C)
+#if TIRTC_OPUS_RX
+    if (fi && opus_rx_enabled() && fi->media == TIRTC_AUDIO_OPUS && fi->flags == TIRTC_AUDIOSAMPLE_16K16B1C)
         codec = XIAOTAI_RTC_AUDIO_OPUS_16K;
 #endif
     const bool opus = codec == XIAOTAI_RTC_AUDIO_OPUS_16K;
@@ -776,7 +792,7 @@ static void deliver(const event_t *e)
     }
     case EV_FRAME: {
         const uint8_t *bytes = e->slot ? frame_bytes(e->slot - 1U) : e->data;
-        if (up->on_frame && (!s.config.opus_16k || !refused(e->conn)))
+        if (up->on_frame && (!opus_rx_enabled() || !refused(e->conn)))
             up->on_frame(up->ctx, e->conn, &e->frame, bytes, e->size);
         if (e->slot) {
             xiaotai_critical_enter(&s.lock);
@@ -804,7 +820,7 @@ static void deliver(const event_t *e)
     }
 }
 
-#if XIAOTAI_RTC_EXTENDED_SDK
+#if TIRTC_OPUS_RX
 /* One reservation order across both rings. Never call user code, copy
  * payloads or wait for a producer with the critical section held. */
 static unsigned poll_ordered(event_t *e, unsigned *subs_delivered)
@@ -851,9 +867,9 @@ unsigned xiaotai_rtc_tirtc_poll(void)
     unsigned n = 0;
     event_t e;
     for (;;) {
-#if XIAOTAI_RTC_EXTENDED_SDK
+#if TIRTC_OPUS_RX
         unsigned ordered = 0;
-        if (s.config.opus_16k) {
+        if (opus_rx_enabled()) {
             unsigned subs = 0;
             ordered = poll_ordered(&e, &subs);
             n += ordered + subs;
@@ -887,10 +903,10 @@ unsigned xiaotai_rtc_tirtc_poll(void)
         const unsigned cmd_head = s.command_head;
         xiaotai_critical_exit(&s.lock);
         if (!(gate & GATE_STOPPED)) {
-#if XIAOTAI_RTC_EXTENDED_SDK
+#if TIRTC_OPUS_RX
             /* A reserved but unpublished cell will wake us on publication.
              * Re-arm here only when the consumer exhausted its budget. */
-            if (s.config.opus_16k && ordered == XIAOTAI_RTC_TIRTC_QUEUE + XIAOTAI_RTC_TIRTC_COMMAND_QUEUE &&
+            if (opus_rx_enabled() && ordered == XIAOTAI_RTC_TIRTC_QUEUE + XIAOTAI_RTC_TIRTC_COMMAND_QUEUE &&
                 (s.tail != head || s.sub_tail != sub_head || s.command_tail != cmd_head)) wake_owner();
 #endif
             break;
@@ -1046,11 +1062,11 @@ static xiaotai_err_t op_start(void *self, const xiaotai_rtc_start_t *options, co
     ring_reset();
     sub_ring_reset();
     command_ring_reset();
-    const size_t audio_bytes = s.config.opus_16k ? (size_t)AUDIO_SLOTS * AUDIO_MAX : 0;
+    const size_t audio_bytes = opus_rx_enabled() ? (size_t)AUDIO_SLOTS * AUDIO_MAX : 0;
     s.command_bytes = xiaotai_mem_alloc(XIAOTAI_MEM_BULK, COMMAND_BYTES + audio_bytes);
     if (!s.command_bytes && audio_bytes) {
         TiRtcUninit();
-        s.upcalls = (xiaotai_rtc_upcalls_t){0};
+        s.upcalls = (xiaotai_rtc_upcalls_t){.ctx = NULL};
         return XIAOTAI_ERR_NO_MEM;
     }
     xiaotai_critical_enter(&s.lock);
@@ -1069,7 +1085,7 @@ static xiaotai_err_t op_start(void *self, const xiaotai_rtc_start_t *options, co
         s.inited = false;
         s.started = false;
         s.send_buffer_limit = 0;
-        s.upcalls = (xiaotai_rtc_upcalls_t){0};
+        s.upcalls = (xiaotai_rtc_upcalls_t){.ctx = NULL};
         xiaotai_mem_free(s.command_bytes);
         s.command_bytes = NULL;
         *detail = code;
@@ -1125,7 +1141,7 @@ static void op_uninit(void *self)
     s.started = false;
     s.stopping = false;
     s.send_buffer_limit = 0;
-    s.upcalls = (xiaotai_rtc_upcalls_t){0};
+    s.upcalls = (xiaotai_rtc_upcalls_t){.ctx = NULL};
 }
 
 static xiaotai_err_t op_connect(void *self, const char *peer, const char *token, uint32_t request, int *detail)
@@ -1244,6 +1260,12 @@ static xiaotai_err_t op_send(void *self, xiaotai_rtc_conn_t conn, const xiaotai_
         if (frame->codec == XIAOTAI_RTC_AUDIO_PCMA_8K) {
             fi.media = TIRTC_AUDIO_ALAW;
             fi.flags = TIRTC_AUDIOSAMPLE_8K16B1C;
+#if XIAOTAI_TIRTC_FIXED_AUDIO
+        } else if (frame->codec == XIAOTAI_RTC_AUDIO_ALAW_16K) {
+            if (size != 320U) return XIAOTAI_ERR_INVALID_ARG; /* 20 ms, mono, one byte/sample */
+            fi.media = TIRTC_AUDIO_ALAW;
+            fi.flags = TIRTC_AUDIOSAMPLE_16K16B1C;
+#endif
 #if XIAOTAI_RTC_EXTENDED_SDK
         } else if (frame->codec == XIAOTAI_RTC_AUDIO_OPUS_16K && s.config.opus_16k) {
             fi.media = TIRTC_AUDIO_OPUS;
@@ -1336,7 +1358,7 @@ xiaotai_rtc_backend_t xiaotai_rtc_tirtc(const xiaotai_rtc_tirtc_config_t *config
 {
     lock_ensure();
     if (!s.inited) {
-        s.config = config ? *config : (xiaotai_rtc_tirtc_config_t){0};
+        s.config = config ? *config : (xiaotai_rtc_tirtc_config_t){.wake = NULL};
 #if XIAOTAI_RTC_EXTENDED_SDK
         s.terminal_caps = caps;
         s.terminal_caps.opus_16k_duplex = s.config.opus_16k;
