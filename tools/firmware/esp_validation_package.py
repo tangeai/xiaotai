@@ -14,7 +14,9 @@ from firmware import p4_factory
 from datetime import datetime, timezone
 from pathlib import Path
 
-from firmware.esp_image_identity import check_s3_slots, validate_application
+from firmware.esp_image_identity import (check_generated_layout, check_s3_slots, validate_application,
+                                        validate_generated_application)
+from firmware.firmware_version import require_build_identity
 
 VERIFICATION_STATUSES = (
     "BUILD_VERIFIED_HIL_PENDING",
@@ -66,6 +68,92 @@ def add_file(
             "sha256": sha256(source),
         }
     )
+
+
+def _verify_receipt(root, board, product, variant, build):
+    import build_3_0 as builder
+
+    path = build / builder.RECEIPT
+    if path.is_symlink() or not path.is_file():
+        raise ValueError(f"missing regular {builder.RECEIPT}; rebuild the selected board")
+    receipt = builder.validation_metadata(path)
+    if "ota_validation" in receipt:
+        raise ValueError("isolated OTA validation is not a packaging identity")
+    if not product.resolve().is_relative_to((root / "products").resolve()):
+        raise ValueError("expected a repository product manifest")
+    fresh = build.parent if receipt.get("isolated_output") is True else None
+    expected = builder.validation_source(root, board.manifest_path, product, fresh_out=fresh,
+                                         staged=builder._staged_paths(fresh) if fresh else ())
+    if expected["dirty"] or receipt.get("dirty") is not False:
+        raise ValueError("dirty source or build receipt")
+    for key, value in expected.items():
+        if type(receipt.get(key)) is not type(value) or receipt[key] != value:
+            raise ValueError(f"stale or mismatched build receipt: {key}")
+    if receipt["board_id"] != board.id or receipt["chip"] != board.data["target"]:
+        raise ValueError("board/target mismatch")
+    if receipt["variant"] != variant:
+        raise ValueError("variant mismatch")
+    version = receipt["firmware_version"]
+    if not version.startswith("3.") or receipt["build_number"] <= 0:
+        raise ValueError("expected a 3.x release with an allocated +build.N")
+    identity = f"{version}+build.{receipt['build_number']}"
+    require_build_identity(identity)
+    if (receipt.get("sdk_version") != "v6.1.1" or
+            board.data["sdk"]["version"] not in ("6.1", "6.1.1")):
+        raise ValueError("unexpected SDK version")
+    description, flasher, files = builder.validation_artifacts(build.parent, receipt["chip"])
+    if files != receipt.get("files"):
+        raise ValueError("stale artifact: receipt hashes differ")
+    return receipt, identity, description, flasher
+
+
+def package_generated(root, board, product, variant, build_dir, output_dir, verification_status):
+    """Schema 2 is validation only. Never export a full flash plan or cloud OTA candidate."""
+    import build_3_0 as builder
+
+    status = verification_readme_status(verification_status)
+    build = build_dir.resolve()
+    if build.name != "build" or build_dir.is_symlink():
+        raise ValueError("--build-dir must name the selected --out/build directory")
+    project = build.parent / "project"
+    receipt, version, description, flasher = _verify_receipt(root, board, product, variant, build)
+    identity = validate_generated_application(project, build, description, receipt)
+    app = build / description["app_bin"]
+    elf = build / description["app_elf"]
+    standalone = builder.gen.standalone(board.data, board.manifest_path, product, root)
+    profile = root / "firmware/esp-idf" / builder.PROFILES[receipt["chip"]]
+    slot = check_generated_layout(project, build, board.data, profile, standalone, flasher, app.stat().st_size)
+    manifest = {
+        "schema_version": 2, "board_id": board.id, "product_id": receipt["product"],
+        "variant": variant, "project_version": version, "build_number": receipt["build_number"],
+        "image_identity": identity, "sdk_version": receipt["sdk_version"],
+        "source_commit": receipt["source_commit"], "source_worktree_dirty": receipt["dirty"],
+        "verification_status": verification_status, "delivery": "application-only",
+        "build_slot": slot, "build_inputs": receipt["files"], "files": [],
+    }
+    output_dir.mkdir(exist_ok=True, parents=True)
+    target = output_dir / f"{board.id}-{version}-validation.zip"
+    with tempfile.TemporaryDirectory(dir=output_dir) as tmp:
+        candidate = Path(tmp) / target.name
+        with zipfile.ZipFile(candidate, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+            for path in (app, elf):
+                payload = path.read_bytes()
+                digest = hashlib.sha256(payload).hexdigest()
+                if digest != receipt["files"]["build/" + path.name]:
+                    raise ValueError("artifact changed during packaging")
+                archive.writestr(path.name, payload)
+                manifest["files"].append(dict(path=path.name, size_bytes=len(payload), sha256=digest))
+            archive.writestr("MANIFEST.json", json.dumps(manifest, indent=2) + "\n")
+            archive.writestr("README.txt",
+                f"Internal validation only: {board.id} {variant} {version}\nStatus: {status}\n"
+                "Application and symbols only. Not a merged image or an OTA release.\n"
+                "Never flash at 0x0. Check the actual board partition table and active slot first.\n")
+        if target.exists():
+            with zipfile.ZipFile(target) as old:
+                if json.loads(old.read("MANIFEST.json")) != manifest:
+                    raise ValueError("validation identity already exists with different content")
+        candidate.replace(target)
+    return target
 
 
 def package_board(
