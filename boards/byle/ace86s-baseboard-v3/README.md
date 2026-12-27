@@ -35,3 +35,21 @@ python3 tools/build.py --list-boards
 | 存储与分级 | SDK 的 `0x400000` 是配置值。旧指南记载无外接 PSRAM。未独立核实实物容量，两项均填 `null`。不从 VM 地址推断容量、保留脚或可擦写区域。`T1` 沿用 [BR28 草稿](../../schema/README.md)的校验分级，实际资源余量待测。 |
 
 板表校验不启动硬件。有关 GPIO 访问范围和 SDK 环境，请参阅[百里端口说明](../../../port/byle/README.md)。
+
+## 回声参考与回声消除
+
+样本中的 `aec` 是板级能力声明，`aec_reference` 表示 DAC 回读路径。
+
+[历史采集代码](https://github.com/tangeai/xiaotai/blob/1b5d8cefb90e9c3064be84edc9a9bdaea62d8fb5/platforms/byle/src/xiaotai_ans194.inc#L281-L389)
+将 16 kHz 单麦和参考各 256 点交给独占的原厂 SSP 任务。旧工程与唤醒通路共享算法实例。
+
+[历史构建配置](https://github.com/tangeai/xiaotai/blob/1b5d8cefb90e9c3064be84edc9a9bdaea62d8fb5/third_party/patches/0006-build-system.patch.in#L209-L216)
+使用 SDK 的 `ACE86SV02` 板型宏。宏名不能用来推断实物底板版次。
+
+在 3.0 中，只有显式启用 PCM 并通过板级准入的装配才会提供采播部件。
+[百里端口](../../../port/byle/README.md)从 DAC 获取回声参考，回读不完整时舍弃整对采样。
+参考可用时仍需单独查询[回声消除接口](../../../hal/include/xiaotai/hal_audio_aec.h)。
+当前百里装配未提供算法后端，初始化后查询或打开 16 kHz、16 位 AEC 均返回 `XIAOTAI_ERR_NOT_SUPPORTED`。
+
+运行 `python3 tools/run_3_0_host_tests.py -R '^hal_byle_audio_reference48$'` 可用独立模拟的
+48 kHz DAC 回读信号检查参考采样位置和跨块连续性。物理时延、双讲效果及运行内存仍待实板验证。

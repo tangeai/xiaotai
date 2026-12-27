@@ -60,6 +60,8 @@ static struct audio_adc_output_hdl *irq;
 static bool playing, priming, broken;
 static int16_t captured[256], played[320];
 static int wrote;
+static bool reference48;
+static int dac_cursor;
 static atomic_uint waits;
 static atomic_bool stall, entered, expire;
 static atomic_int_fast64_t stamp, bias;
@@ -110,7 +112,11 @@ int audio_adc_mic_close(struct adc_mic_ch *m) { assert(m && !irq); return 0; }
 int audio_way_open(uint32_t way) { assert(way == 1 && !playing); ++opens; return 0; }
 int audio_way_set_channel_num(uint32_t way, uint8_t n) { assert(way == 1); return n; }
 int audio_way_set_sample_rate(uint32_t way, uint32_t hz) { assert(way == 1); return hz; }
-int audio_way_get_sample_rate(uint32_t way) { assert(way == 1); return 16000; }
+int audio_way_get_sample_rate(uint32_t way)
+{
+    assert(way == 1);
+    return reference48 ? 48000 : 16000;
+}
 int audio_way_ioctrl(uint32_t way, uint32_t cmd, void *arg)
 {
     assert(way == 1 && cmd == SNDCTL_IOCTL_POWER_ON && !arg);
@@ -134,9 +140,14 @@ int audio_way_output_write(s16 *src, int bytes)
 int audio_dac_read_reset(void) { priming = true; return 0; }
 int audio_dac_read(s16 offset, void *data, int n, uint8_t channel)
 {
-    assert(playing && !offset && n == 512 && channel == 1);
+    assert(playing && !offset && n == (reference48 ? 1536 : 512) && channel == 1);
     if (priming) { priming = false; return 0; }
-    for (int i = 0; i < 256; ++i) ((s16 *)data)[i] = -captured[i] - 7;
+    if (reference48) {
+        /* Independent of the ADC and the submitted playback payload. */
+        for (int i = 0; i < 768; ++i) ((s16 *)data)[i] = dac_cursor++;
+    } else {
+        for (int i = 0; i < 256; ++i) ((s16 *)data)[i] = -captured[i] - 7;
+    }
     return broken ? n - 2 : n;
 }
 
@@ -246,6 +257,48 @@ static void retry_read(const xiaotai_audio_input_t *m, const xiaotai_audio_outpu
     assert(!m->close(m->self) && !p->close(p->self) && !playing && !irq);
 }
 
+static void reference_input(const xiaotai_audio_input_t *m, const xiaotai_audio_output_t *p)
+{
+    assert(m->info.block_frames == 256 && m->desc.rate_hz == 16000 && m->desc.channels == 2);
+    assert(m->desc.roles[0] == XIAOTAI_CHANNEL_MIC && m->desc.roles[1] == XIAOTAI_CHANNEL_REFERENCE);
+    assert(!m->open(m->self) && !p->open(p->self));
+    while (!waits) xiaotai_delay_ms(1);
+    int16_t output[320] = {29000}, data[2 * 512];
+    assert(!p->set_volume(p->self, 100) && !p->write(p->self, output, sizeof(output)));
+    assert(wrote == (int)sizeof(output) && played[0] == 29000);
+
+    /* A short DAC read invalidates the entire pair. Even a full MIC
+     * block must not escape with a padded, stale or looped-back reference. */
+    size_t n = sizeof(data);
+    stamp = test_time_us();
+    feed(100);
+    broken = true;
+    feed(500);
+    broken = false;
+    resume_clock();
+    assert(m->read(m->self, data, 256 * 4, &n) == XIAOTAI_ERR_TIMEOUT && !n);
+
+    stamp = test_time_us();
+    feed(900); /* reposition, no samples */
+    feed(3000);
+    feed(3256);
+    resume_clock();
+    /* Two 16 ms pairs. The 20 ms read must cross the native boundary
+     * without skipping a sample or shifting the DAC decimation phase. */
+    assert(!m->read(m->self, data, 320 * 4, &n) && n == 320 * 4);
+    assert(!m->read(m->self, data + 2 * 320, 192 * 4, &n) && n == 192 * 4);
+    for (int i = 0; i < 512; ++i) {
+        assert(data[2 * i] == 3000 + i);
+        assert(data[2 * i + 1] == 768 + 3 * i);
+    }
+    const xiaotai_hal_audio_aec_config_t fmt = {.rate_hz = 16000, .sample_bits = 16};
+    xiaotai_hal_audio_aec_caps_t caps;
+    xiaotai_hal_audio_aec_t *aec = (void *)&caps;
+    assert(xiaotai_hal_audio_aec_query(&fmt, &caps) == XIAOTAI_ERR_NOT_SUPPORTED);
+    assert(xiaotai_hal_audio_aec_open(&fmt, &aec) == XIAOTAI_ERR_NOT_SUPPORTED && !aec);
+    assert(!m->close(m->self) && !p->close(p->self) && !playing && !irq);
+}
+
 static void *concurrent_write(void *arg)
 {
     const xiaotai_audio_output_t *p = arg;
@@ -350,7 +403,8 @@ int main(int argc, char **argv)
 {
     admitted = argc == 1 || strcmp(argv[1], "denied") != 0;
 #ifdef XIAOTAI_BYLE_PCM
-    if (argc > 1 && admitted) board_query = retry_query;
+    reference48 = argc > 1 && !strcmp(argv[1], "reference48");
+    if (argc > 1 && admitted && !reference48) board_query = retry_query;
 #endif
     const uint32_t audio = XIAOTAI_NEED_AUDIO_IN | XIAOTAI_NEED_PCM_IN | XIAOTAI_NEED_AUDIO_OUT;
     const xiaotai_hal_audio_aec_config_t fmt = {.rate_hz = 16000, .sample_bits = 16};
@@ -372,6 +426,7 @@ int main(int argc, char **argv)
         assert(m && p && !opens);
         assert(!xiaotai_hal_require(audio, &missing) && !missing);
         if (argc == 1) exercise(m, p);
+        else if (reference48) reference_input(m, p);
         else retry_read(m, p, argv[1]);
         assert(xiaotai_hal_audio_aec_query(&fmt, &caps) == XIAOTAI_ERR_NOT_SUPPORTED);
         assert(m == xiaotai_hal_audio_input(0) && p == xiaotai_hal_audio_output(0));
