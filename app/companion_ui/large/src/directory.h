@@ -34,7 +34,7 @@ static inline int read_contact(const AppUiSnapshot *s, unsigned row, AppUiContac
         xiaotai_ui_contact_t device;
         if (xiaotai_ui_contact(generation,meta.index,&device)) return -1;
         memcpy(item.name,device.name,sizeof(device.name));
-        item.online=device.online;
+        item.online=device.online_known && device.online;
         item.offline=device.online_known && !device.online;
         item.video_dir=device.video_dir;
     }

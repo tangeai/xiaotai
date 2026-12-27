@@ -888,6 +888,14 @@ static void test_expression_preview(void)
         assert(!xiaotai_intent_post("companion.face.preview", &(xiaotai_args_t){.value = 21}));
         owner_settle();
         assert(!strcmp(last_view_id, "face.preview") && snapshot().home_emotion_index == original);
+        const uint64_t rev = snapshot().settings_revision;
+        assert(!xiaotai_live_set_settings(&(xiaotai_ui_settings_view_t){
+            .supported_mask = 1U << XIAOTAI_UI_SETTING_HOME_EMOTION, .volume_percent = 42 + apply}));
+        owner_settle();
+        assert(snapshot().settings_revision != rev);
+        assert(!xiaotai_run(owner_sync_cb, NULL));
+        assert(xiaotai_signal_take(&s_owner_done, 5000));
+        assert(!strcmp(last_view_id, "face.preview"));
         assert(!xiaotai_intent_post(apply ? "companion.face.apply" : "companion.nav.back",
                                     &(xiaotai_args_t){.value = 21}));
         owner_settle();

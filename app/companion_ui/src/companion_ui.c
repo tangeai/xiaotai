@@ -582,15 +582,14 @@ static bool quick_call(companion_ui_state_t *st)
 
 static bool handle_navigation(companion_ui_state_t *st, const char *n)
 {
+    const bool leaving_form = st->user_page == XIAOTAI_COMPANION_PAGE_ROOM_INVITE;
     if (!strcmp(n, COMP_INTENT_ABOUT) || !strcmp(n, COMP_INTENT_FACES)) {
         if (st->active_page != XIAOTAI_COMPANION_PAGE_MENU) return true;
         st->menu = !strcmp(n, COMP_INTENT_ABOUT) ? MENU_ABOUT : MENU_FACES;
     } else if (strcmp(n, COMP_INTENT_NAV_HOME) == 0) {
-        clear_invite_buffers(st);
         st->overlay = COMP_OVERLAY_NONE;
         st->user_page = XIAOTAI_COMPANION_PAGE_HOME;
     } else if (strcmp(n, COMP_INTENT_NAV_MENU) == 0) {
-        clear_invite_buffers(st);
         st->menu = MENU_ROOT;
         st->user_page = XIAOTAI_COMPANION_PAGE_MENU;
     } else if (strcmp(n, COMP_INTENT_NAV_CONTACTS) == 0) {
@@ -599,7 +598,6 @@ static bool handle_navigation(companion_ui_state_t *st, const char *n)
     } else if (strcmp(n, COMP_INTENT_NAV_RECENT) == 0) {
         st->user_page = XIAOTAI_COMPANION_PAGE_RECENT_CALLS;
     } else if (strcmp(n, COMP_INTENT_NAV_ROOM_MENU) == 0) {
-        clear_invite_buffers(st);
         st->user_page = XIAOTAI_COMPANION_PAGE_ROOM_MENU;
         /* Profile §6.4: explicit entry into Room page refreshes room assignment. */
         (void)companion_post_action(XIAOTAI_UI_ROOM_SYNC, 0U, 0U, 0U, NULL);
@@ -617,6 +615,7 @@ static bool handle_navigation(companion_ui_state_t *st, const char *n)
     } else {
         return false;
     }
+    if (leaving_form && st->user_page != XIAOTAI_COMPANION_PAGE_ROOM_INVITE) clear_invite_buffers(st);
     return true;
 }
 
@@ -633,13 +632,19 @@ static void room_submit(companion_ui_state_t *st)
 {
     if (st->active_page != XIAOTAI_COMPANION_PAGE_ROOM_INVITE) return;
     const bool create = st->room_input == ROOM_NEW_SECRET;
-    if (!create && (strlen(st->invite_code) != 6 || strspn(st->invite_code, "0123456789") != 6)) return;
+    if (!create && (strlen(st->invite_code) != 6 || strspn(st->invite_code, "0123456789") != 6)) {
+        xiaotai_view_toast("请输入6位数字房号", 2000);
+        return;
+    }
     if (st->room_input == ROOM_NUMBER) {
         st->room_input = ROOM_SECRET;
         return;
     }
     if ((create || st->invite_password[0]) &&
-        (strlen(st->invite_password) != 4 || strspn(st->invite_password, "0123456789") != 4)) return;
+        (strlen(st->invite_password) != 4 || strspn(st->invite_password, "0123456789") != 4)) {
+        xiaotai_view_toast(create ? "请设置4位数字密码" : "密码应为4位数字或留空", 2000);
+        return;
+    }
     xiaotai_ui_room_invite_t invite = {0};
     if (!create) companion_copy(invite.code, sizeof invite.code, st->invite_code);
     companion_copy(invite.password, sizeof invite.password, st->invite_password);
@@ -704,6 +709,7 @@ static void on_intent(const xiaotai_args_t *args, void *ctx)
             st->menu = MENU_PREVIEW;
         }
     } else if (st->active_page == XIAOTAI_COMPANION_PAGE_MENU && !strcmp(n, COMP_INTENT_APPLY)) {
+        companion_ensure_settings_cache(st);
         if (st->menu == MENU_PREVIEW && a->value == st->face + 1 &&
             st->settings_rev == snap->settings_revision &&
             (st->settings_cache.supported_mask & (1U << XIAOTAI_UI_SETTING_HOME_EMOTION)) &&
@@ -1137,6 +1143,7 @@ xiaotai_err_t xiaotai_companion_ui_navigate(xiaotai_companion_ui_page_t page)
         clear_invite_buffers(st);
     }
     st->overlay = COMP_OVERLAY_NONE;
+    if (page == XIAOTAI_COMPANION_PAGE_MENU) st->menu = MENU_ROOT;
     st->user_page = page;
     if (page == XIAOTAI_COMPANION_PAGE_ROOM_MENU) {
         (void)companion_post_action(XIAOTAI_UI_ROOM_SYNC, 0U, 0U, 0U, NULL);

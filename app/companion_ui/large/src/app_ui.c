@@ -713,7 +713,8 @@ static void render_status(void)
     label(card,"设备与服务",24,24,624,44,&ui_font_36,TEXT);
     u.detail=label(card,"",24,98,624,280,&ui_font_24,MUTED);
     xiaotai_ui_ota_snapshot_t ota;
-    u.ota_revision=0;
+    u.ota_revision=u.ota_generation=0;
+    u.ota_action=0;
     if(companion_ota_read(&ota)){
         char text[160];
         companion_ota_text(&ota,text,sizeof text);
@@ -742,7 +743,10 @@ static uint8_t selected_action(bool video)
 {
     if(!u.shown_book || u.shown_book!=u.app.live.contacts_generation || u.selected.offline ||
        u.app.contacts_loading || u.shown_contact_epoch!=u.app.contact_owner_epoch)return 0;
-    return companion_dial_action(u.app.live.actions,u.selected.wechat,video,u.selected.video_dir);
+    const uint8_t action=companion_dial_action(u.app.live.actions,u.selected.wechat,video,u.selected.video_dir);
+    /* A video selection must never dispatch audio or target the other directory. */
+    if(video && action!=(u.selected.wechat?XIAOTAI_UI_WECHAT_VIDEO_DIAL:XIAOTAI_UI_VIDEO_DIAL))return 0;
+    return action;
 }
 static void dial_cb(lv_event_t *e)
 {
@@ -769,7 +773,7 @@ static void render_contacts(void)
         lv_obj_clear_flag(avatar,LV_OBJ_FLAG_CLICKABLE);
         lv_obj_t *glyph=label(avatar,c->wechat?"微":"友",0,10,56,38,&ui_font_28,TEXT);centered(glyph);
         label(b,c->name[0]?c->name:"未命名联系人",92,12,500,36,&ui_font_24,TEXT);
-        label(b,c->wechat?"微信联系人":c->online?"设备 · 在线":"设备 · 离线",92,50,500,30,&ui_font_24,c->online?ACCENT:MUTED);
+        label(b,c->wechat?"微信联系人":c->online?"设备 · 在线":c->offline?"设备 · 离线":"设备 · 状态未知",92,50,500,30,&ui_font_24,c->online?ACCENT:MUTED);
         ++row;
     }
     if(!row){
@@ -1680,6 +1684,7 @@ static void room_digit_cb(lv_event_t *e)
 {
     int key=(int)(intptr_t)lv_event_get_user_data(e);
     lv_obj_t *field=u.room_password_step?u.password:u.ssid;
+    if(!field)return;
     if(key==10)lv_textarea_delete_char(field);
     else lv_textarea_add_char(field,key==11?'0':'0'+key);
 }

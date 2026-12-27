@@ -378,6 +378,7 @@ void companion_project_home(companion_ui_state_t *st)
 
 void companion_project_menu(companion_ui_state_t *st)
 {
+    companion_ensure_settings_cache(st);
     if (st->menu != MENU_ROOT) {
         companion_project_extra(st);
         return;
@@ -410,7 +411,6 @@ void companion_project_menu(companion_ui_state_t *st)
     };
 
     size_t count = 5;
-    companion_ensure_settings_cache(st);
     if (st->settings_rev && st->settings_rev == snap->settings_revision &&
         (st->settings_cache.supported_mask & (1U << XIAOTAI_UI_SETTING_HOME_EMOTION)))
         items[count++] = (xiaotai_view_item_t){.label = "表情包", .intent = COMP_INTENT_FACES};
