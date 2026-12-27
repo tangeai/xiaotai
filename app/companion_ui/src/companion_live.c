@@ -13,7 +13,7 @@ enum { SAMPLES = 8, POLL_MS = 20 };
 static struct {
     xiaotai_live_display_t display;
     companion_video_t video;
-    bool foreground, touch;
+    bool foreground, touch, ignore_contact;
     uint8_t display_index;
     uint64_t session, revision;
     uint32_t epoch;
@@ -114,17 +114,21 @@ xiaotai_err_t companion_live_install(const xiaotai_live_display_t *d,
         if (aligned_bytes > UINT32_MAX || aligned_bytes > SIZE_MAX - VIDEO_CANVAS_ALIGN) {
             return XIAOTAI_ERR_INVALID_SIZE;
         }
-        canvas.source = *video;
         canvas.pixels_raw = xiaotai_mem_calloc(XIAOTAI_MEM_BULK, 1U, aligned_bytes + VIDEO_CANVAS_ALIGN);
-        if (!canvas.pixels_raw) return XIAOTAI_ERR_NO_MEM;
-        const uintptr_t aligned_ptr =
-            ((uintptr_t)canvas.pixels_raw + (uintptr_t)(VIDEO_CANVAS_ALIGN - 1U)) &
-            ~(uintptr_t)(VIDEO_CANVAS_ALIGN - 1U);
-        canvas.pixels = (uint16_t *)aligned_ptr;
-        canvas.pixels_capacity = (uint32_t)aligned_bytes;
-        (void)xiaotai_live_accel_get(&canvas.accel, &canvas.accel_ctx);
-        canvas.flush_strips = &s_flush_strips;
-        canvas.flush_us_sum = &s_flush_us_sum;
+        if (!canvas.pixels_raw) {
+            XIAOTAI_LOGW(COMPANION_TAG, "video canvas unavailable (%zu bytes), keeping base UI",
+                         aligned_bytes + VIDEO_CANVAS_ALIGN);
+        } else {
+            canvas.source = *video;
+            const uintptr_t aligned_ptr =
+                ((uintptr_t)canvas.pixels_raw + (uintptr_t)(VIDEO_CANVAS_ALIGN - 1U)) &
+                ~(uintptr_t)(VIDEO_CANVAS_ALIGN - 1U);
+            canvas.pixels = (uint16_t *)aligned_ptr;
+            canvas.pixels_capacity = (uint32_t)aligned_bytes;
+            (void)xiaotai_live_accel_get(&canvas.accel, &canvas.accel_ctx);
+            canvas.flush_strips = &s_flush_strips;
+            canvas.flush_us_sum = &s_flush_us_sum;
+        }
     }
     const xiaotai_err_t err = xiaotai_ui_surface_register(&surface, touch ? &pointer : NULL, &live.display_index);
     if (err != XIAOTAI_OK) {
@@ -197,10 +201,32 @@ void companion_live_foreground(bool active)
     if (!active) {
         clear_video();
         if (live.touch) {
+            live.ignore_contact = false;
             live.last_sent.pressed = false;
             atomic_store(&cancel_touch, true);
         }
     }
+}
+
+/* Filter at contact start, before a tap can outlive the window in the
+ * renderer queue. Use the original down point with finger drift allowance. */
+static bool ignore_touch(const xiaotai_live_input_t *input)
+{
+    if (!input->down) live.ignore_contact = false;
+    if (live.ignore_contact || !input->down || live.last_sent.pressed) return live.ignore_contact;
+    companion_ui_state_t *st = companion_ui_state();
+    const uint32_t now = (uint32_t)(xiaotai_time_us() / 1000);
+    const int dx = (int)input->x - st->ended.touch.x;
+    const int dy = (int)input->y - st->ended.touch.y;
+    const int radius = (live.display.width < live.display.height ? live.display.width : live.display.height) / 8;
+    if (st->ended.touch.pressed && companion_guard_touch(st, now) &&
+        dx >= -radius && dx <= radius && dy >= -radius && dy <= radius) {
+        st->ended.gone_ms = now;
+        live.ignore_contact = true;
+        return true;
+    }
+    st->touch_origin = (xiaotai_ui_pointer_sample_t){.pressed = true, .x = input->x, .y = input->y};
+    return false;
 }
 
 static void publish_touch(const xiaotai_live_input_t *input, bool failed)
@@ -212,6 +238,7 @@ static void publish_touch(const xiaotai_live_input_t *input, bool failed)
         atomic_store(&cancel_touch, true);
         return;
     }
+    if (ignore_touch(input)) return;
     if (live.last_sent.pressed == input->down &&
         (!input->down || (live.last_sent.x == input->x && live.last_sent.y == input->y))) return;
     live.last_sent = (xiaotai_ui_pointer_sample_t){
@@ -228,15 +255,21 @@ static void tick(void *ctx)
     uint32_t id;
     const xiaotai_err_t err = xiaotai_timer_start(POLL_MS, tick, NULL, &id);
     if (err != XIAOTAI_OK) XIAOTAI_LOGW(COMPANION_TAG, "input timer failed: err=%d", (int)err);
-    if (!live.foreground) return;
+    if (!live.foreground) {
+        companion_retry_listen();
+        return;
+    }
     xiaotai_ui_snapshot_t s = {.version = XIAOTAI_UI_CONTRACT_VERSION, .size = sizeof(s)};
     const companion_ui_state_t *ui = companion_ui_state();
     xiaotai_ui_ota_snapshot_t ota;
     const bool ota_changed = ui->active_page == XIAOTAI_COMPANION_PAGE_MENU && ui->menu == MENU_ABOUT &&
                              companion_ota_read(&ota) && ota.revision != ui->ota_revision;
-    if (ota_changed || (xiaotai_ui_snapshot(&s) == XIAOTAI_OK && s.revision != live.revision))
-        (void)xiaotai_companion_ui_sync();
-    if (!live.display.poll) return;
+    const bool changed = ota_changed || (xiaotai_ui_snapshot(&s) == XIAOTAI_OK && s.revision != live.revision);
+    const bool synced = changed && xiaotai_companion_ui_sync() == XIAOTAI_OK;
+    if (!live.display.poll) {
+        if (!synced) companion_retry_listen();
+        return;
+    }
     for (unsigned i = 0; i < SAMPLES; ++i) {
         xiaotai_live_input_t input = {0};
         const bool failed = live.display.poll(&input) != XIAOTAI_OK;

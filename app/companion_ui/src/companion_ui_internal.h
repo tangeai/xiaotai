@@ -152,6 +152,14 @@ typedef struct {
     uint64_t ota_generation, ota_revision;
     bool bind_show_qr;
     uint64_t ptt_generation;
+    bool listen_pending;
+    xiaotai_ui_pointer_sample_t touch_origin;
+    struct {
+        uint64_t generation;
+        uint32_t key, gone_ms;
+        bool ai, gone;
+        xiaotai_ui_pointer_sample_t touch;
+    } ended;
     uint16_t room_page_offset;
     uint64_t room_page_gen;
     enum { ROOM_NUMBER, ROOM_SECRET, ROOM_NEW_SECRET } room_input;
@@ -207,6 +215,15 @@ typedef struct {
 
 companion_ui_state_t *companion_ui_state(void);
 
+/* Keep the guard through asynchronous teardown, but never block a new caller. */
+static inline bool companion_guard_touch(const companion_ui_state_t *st, uint32_t now)
+{
+    const bool new_call = st->snap.call.state != XIAOTAI_UI_CALL_IDLE &&
+                          (st->ended.ai || st->snap.call.generation != st->ended.generation);
+    return st->ended.generation && !st->ended.key && !new_call &&
+           (!st->ended.gone || now - st->ended.gone_ms < XIAOTAI_KEY_DOUBLE_WINDOW_MS);
+}
+
 /* Helpers in companion_ui.c */
 void companion_copy(char *dst, size_t cap, const char *src);
 const char *companion_emotion_name(uint8_t index);
@@ -247,6 +264,7 @@ xiaotai_err_t companion_live_install(const xiaotai_live_display_t *display,
 bool companion_live_installed(void);
 bool companion_video_available(void);
 void companion_live_start(void);
+void companion_retry_listen(void);
 void companion_live_foreground(bool active);
 void companion_live_sync(const xiaotai_ui_snapshot_t *snap);
 

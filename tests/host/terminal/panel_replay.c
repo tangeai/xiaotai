@@ -658,6 +658,12 @@ int main(void)
     assert(actions==before);
     tap(650,672,XIAOTAI_UI_HANGUP,11);
     view.answering=0;
+    view.session=APP_UI_IDLE;
+    ++view.live.revision;
+    pump(6);
+    navigate(650,672); /* The menu now sits under the old hangup button. */
+    tap(350,310,XIAOTAI_UI_AI_START,0); /* Still on home; other positions work. */
+    view.session=APP_UI_WECHAT;
     view.connected=1;
     view.live.call.video=1;
     view.live.call_video_dir=XIAOTAI_UI_CALL_VIDEO_SENDRECV;

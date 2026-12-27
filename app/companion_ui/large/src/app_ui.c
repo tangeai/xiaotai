@@ -97,6 +97,9 @@ typedef struct {
     lv_obj_t *room_leave_sheet, *room_form_submit;
     int swipe_target, header_wifi_key;
     bool swipe_pending, drag_consumed;
+    lv_area_t ended_button;
+    bool waiting_for_exit;
+    uint64_t guard_until;
     bool ai_active, ai_was_connected, ai_ready_seen, ai_had_text;
     uint64_t ai_ready_until, ai_epoch, header_ai_started;
     lv_point_t press_origin;
@@ -154,12 +157,28 @@ static void refresh_recognition(bool force);
 static int recognition_icon_key(void);
 static void refresh_ai_vision(void);
 static void refresh_room(void);
+enum { END_GUARD_MS = 320 };
+static void remember_end(lv_event_t *e)
+{
+    lv_obj_get_coords(lv_event_get_current_target(e),&u.ended_button);
+    u.waiting_for_exit=true;
+}
 static void input_guard(lv_event_t *e)
 {
     lv_event_code_t code=lv_event_get_code(e);
     lv_indev_t *in=lv_indev_get_act();lv_point_t point={0,0};
     if(in)lv_indev_get_point(in,&point);
-    if(code==LV_EVENT_PRESSED){u.press_origin=point;u.drag_consumed=false;}
+    if(code==LV_EVENT_PRESSED){
+        u.press_origin=point;u.drag_consumed=false;
+        uint64_t now=ui_platform_millis();
+        if(in && u.app.session==APP_UI_IDLE && now<u.guard_until &&
+           point.x>=u.ended_button.x1 && point.x<=u.ended_button.x2 &&
+           point.y>=u.ended_button.y1 && point.y<=u.ended_button.y2){
+            u.guard_until=now+END_GUARD_MS;
+            lv_indev_wait_release(in);
+            lv_event_stop_processing(e);
+        }
+    }
     else if(code==LV_EVENT_PRESSING && in &&
             (abs(point.x-u.press_origin.x)>18 || abs(point.y-u.press_origin.y)>18))u.drag_consumed=true;
     else if(code==LV_EVENT_GESTURE){u.drag_consumed=true;if(in)lv_indev_wait_release(in);}
@@ -487,11 +506,12 @@ static void ai_cb(lv_event_t *e)
 }
 static void end_cb(lv_event_t *e)
 {
-    (void)e;
     /* Use the generation this button displayed, never the latest session. */
     switch (u.app.session) {
-    case APP_UI_CALL: case APP_UI_WECHAT: submit(XIAOTAI_UI_HANGUP,u.app.live.call.generation,0,0); break;
-    case APP_UI_AI: submit(XIAOTAI_UI_AI_STOP,u.app.action_scope.generation,0,0); break;
+    case APP_UI_CALL: case APP_UI_WECHAT:
+        if(!submit(XIAOTAI_UI_HANGUP,u.app.live.call.generation,0,0))remember_end(e);
+        break;
+    case APP_UI_AI: if(!submit(XIAOTAI_UI_AI_STOP,u.app.action_scope.generation,0,0))remember_end(e); break;
     case APP_UI_STREAM: submit(XIAOTAI_UI_VIEW_CLOSE,u.app.action_scope.generation,0,0); break;
     case APP_UI_ROOM: submit(XIAOTAI_UI_ROOM_DISCONNECT,u.app.action_scope.generation,0,0); break;
     default: break;
@@ -1223,6 +1243,7 @@ static void decision(lv_event_t *e,bool answer)
     int rc=index==0?companion_post_action(answer?XIAOTAI_UI_ANSWER:XIAOTAI_UI_REJECT,
                                          shown->ticket_generation,0,0,NULL)
                    :panel_decide_other_ring(shown,answer);
+    if(!rc && !answer)remember_end(e);
     if(rc)notify("设备忙，请稍后重试");
 }
 static void accept_cb(lv_event_t *e){decision(e,true);}
@@ -2674,6 +2695,11 @@ static void update_snapshot(void)
     u.contacts_dirty|=contacts_changed || owner_changed;u.aps_dirty|=aps_changed;u.room_dirty|=room_ticket_changed;
     if(u.page==VIDEO_ALARM && app.live.online!=u.app.live.online)u.contacts_dirty=true;
     bool wrong_key=net.manual_wrong_key_generation>u.net.manual_wrong_key_generation;
+    bool replaced=has_call && scope_changed && app.live.call.generation!=u.app.live.call.generation;
+    if(u.waiting_for_exit && (app.session!=u.app.session || replaced)){
+        u.waiting_for_exit=false;
+        u.guard_until=has_call?0:ui_platform_millis()+END_GUARD_MS;
+    }
     u.app=app;u.net=net;
     if(u.wifi_requested_ssid[0]){
         bool joined=net.has_ip && !net.connecting && net.current_security==u.wifi_requested_security &&
