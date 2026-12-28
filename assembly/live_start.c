@@ -74,6 +74,11 @@ xiaotai_err_t xiaotai_live_options_install(const xiaotai_live_options_t *options
         if (options->size != sizeof(resolved)) return XIAOTAI_ERR_INVALID_SIZE;
         if (options->module_count > XIAOTAI_FRAMEWORK_MAX_MODULES) return XIAOTAI_ERR_INVALID_SIZE;
         if ((!options->modules) != (!options->module_count)) return XIAOTAI_ERR_INVALID_ARG;
+        /* Resolve malformed descriptors before adding the built-in modules. */
+        for (size_t i = 0; i < options->module_count; ++i) {
+            const xiaotai_module_t *module = options->modules[i];
+            if (!module || !module->name || !*module->name) return XIAOTAI_ERR_INVALID_ARG;
+        }
         resolved = *options;
     }
     if (!resolved.ui_app) resolved.ui_app = xiaotai_live_ui_app;
@@ -83,7 +88,7 @@ xiaotai_err_t xiaotai_live_options_install(const xiaotai_live_options_t *options
     /* Reserve the default network name and check the actual provider at startup. */
     for (size_t i = 0; i < resolved.module_count; ++i) {
         const xiaotai_module_t *module = resolved.modules[i];
-        if (!module || module_conflicts(module, resolved.modules, i) || !strcmp(module->name, "net")) {
+        if (!strcmp(module->name, "net") || module_conflicts(module, resolved.modules, i)) {
             return XIAOTAI_ERR_INVALID_ARG;
         }
     }

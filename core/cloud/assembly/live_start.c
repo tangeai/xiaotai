@@ -373,12 +373,19 @@ static xiaotai_err_t live_start_cleanup_session(void)
         xiaotai_live_set_media(NULL);
         resources = RETAINED;
     }
-    session_lock();
-    if (s_cloud_session && cloud_link.stop_pending && !xiaotai_cloud_service_online_stop(s_cloud_session))
-        cloud_link.stop_pending = false;
-    if (s_cloud_session) (void)xiaotai_cloud_service_session_destroy(&s_cloud_session);
-    const bool busy = s_cloud_session != NULL;
-    session_unlock();
+    /* Service drains can require multiple polls. Do not hold the session
+     * lock while waiting, or repeat the worker and hook teardown above. */
+    bool busy = false;
+    for (unsigned tries = 0U; tries < 50U; ++tries) {
+        session_lock();
+        if (s_cloud_session && cloud_link.stop_pending && !xiaotai_cloud_service_online_stop(s_cloud_session))
+            cloud_link.stop_pending = false;
+        if (s_cloud_session) (void)xiaotai_cloud_service_session_destroy(&s_cloud_session);
+        busy = s_cloud_session != NULL;
+        session_unlock();
+        if (!busy) break;
+        (void)xiaotai_signal_take(&cloud_worker.sig, 10U);
+    }
     if (busy) return XIAOTAI_ERR_BUSY;
     cloud_link.stop_pending = false;
     resources = CLEAN;

@@ -68,6 +68,7 @@ if(TEST cloud_live_start)
     add_test(NAME cloud_live_start_ota_health COMMAND cloud_live_start ota_health)
     set_tests_properties(cloud_live_start_ota_health PROPERTIES LABELS cloud TIMEOUT 30)
     add_test(NAME assembly_cloud_lifecycle COMMAND cloud_live_start lifecycle)
+    set_tests_properties(assembly_cloud_lifecycle PROPERTIES LABELS cloud TIMEOUT 30)
     foreach(case contacts_before contacts_after contacts_replaced contacts_network contacts_complete
                  contacts_rearm contacts_first_busy contacts_mid_busy contacts_read_error contacts_empty contacts_full
                  bind_fetch_retry bind_cancel_now bind_expiry bind_cancel bind_reconnect bind_task_retry

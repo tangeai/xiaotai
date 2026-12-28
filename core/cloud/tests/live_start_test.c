@@ -129,6 +129,7 @@ static atomic_uint g_online_stop_ok;
 static atomic_int g_fail_online_stop_busy;
 static atomic_bool g_hold_session_destroy_busy;
 static atomic_uint g_session_destroy_calls;
+static atomic_uint g_destroy_busy_polls;
 static atomic_bool g_inject_signal_during_online_start;
 static atomic_bool g_inject_fifo_incoming_then_cancel;
 static atomic_bool g_inject_gen_busy_and_incoming;
@@ -750,7 +751,8 @@ xiaotai_err_t __wrap_xiaotai_cloud_service_online_stop(xiaotai_cloud_service_ses
 xiaotai_err_t __real_xiaotai_cloud_service_session_destroy(xiaotai_cloud_service_session **s);
 xiaotai_err_t __wrap_xiaotai_cloud_service_session_destroy(xiaotai_cloud_service_session **s)
 {
-    atomic_fetch_add(&g_session_destroy_calls, 1U);
+    const unsigned poll = atomic_fetch_add(&g_session_destroy_calls, 1U);
+    if (poll < atomic_load(&g_destroy_busy_polls)) return XIAOTAI_ERR_BUSY;
     if (atomic_load(&g_hold_session_destroy_busy)) {
         return XIAOTAI_ERR_BUSY;
     }
@@ -850,6 +852,7 @@ static void reset_harness(void)
     atomic_store(&g_fail_online_stop_busy, 0);
     atomic_store(&g_hold_session_destroy_busy, false);
     atomic_store(&g_session_destroy_calls, 0U);
+    atomic_store(&g_destroy_busy_polls, 0U);
     atomic_store(&g_inject_signal_during_online_start, false);
     atomic_store(&g_inject_fifo_incoming_then_cancel, false);
     atomic_store(&g_inject_gen_busy_and_incoming, false);
@@ -1415,6 +1418,9 @@ static void test_live_options(void)
         modules[i] = &extras[i];
     }
     opts.module_count = XIAOTAI_FRAMEWORK_MAX_MODULES - 2;
+    modules[2] = NULL;
+    assert(xiaotai_live_options_install(&opts) == XIAOTAI_ERR_INVALID_ARG);
+    modules[2] = &extras[2];
     assert(xiaotai_live_options_install(&opts) == XIAOTAI_ERR_INVALID_SIZE);
     assert(g_step_count == 0);
     opts.module_count = XIAOTAI_FRAMEWORK_MAX_MODULES - 3;
@@ -4534,26 +4540,42 @@ static void test_cloud_lifecycle(void)
     assert(xiaotai_cloud_live_prepare(&input, &identity, &live) == XIAOTAI_ERR_INVALID_STATE);
     assert(!xiaotai_cloud_live_finish(XIAOTAI_FAIL));
 
+    /* The process exits after one reset. A transient drain must finish there. */
+    reset_harness();
+    g_delegate_fw_start = true;
+    xiaotai_app_start("http://ep.example.test/services", fake_boot);
+    assert(!xiaotai_live_start_last_error());
+    xiaotai_framework_reset();
+    atomic_store(&g_destroy_busy_polls, 3U);
+    xiaotai_live_start_reset();
+    assert(atomic_load(&g_session_destroy_calls) == 4U);
+    xiaotai_cloud_service_online_stats stats;
+    assert(xiaotai_live_start_online_stats(&stats) == XIAOTAI_ERR_INVALID_STATE);
+    assert(!xiaotai_cloud_live_reset());
+    assert(atomic_load(&g_session_destroy_calls) == 4U);
+
+    /* A persistent BUSY consumes one bounded drain per eligible attempt. */
+    const unsigned limit = 50U;
     reset_harness();
     g_delegate_fw_start = true;
     g_fail_ui_app_init = true;
     atomic_store(&g_hold_session_destroy_busy, true);
     xiaotai_app_start("http://ep.example.test/services", fake_boot);
     assert(xiaotai_live_start_last_error() == XIAOTAI_FAIL);
-    assert(atomic_load(&g_session_destroy_calls) == 1);
+    assert(atomic_load(&g_session_destroy_calls) == limit);
     assert(xiaotai_cloud_live_finish(XIAOTAI_FAIL) == XIAOTAI_ERR_INVALID_STATE);
     assert(xiaotai_cloud_live_begin(&incomplete) == XIAOTAI_ERR_INVALID_ARG);
-    assert(atomic_load(&g_session_destroy_calls) == 1);
+    assert(atomic_load(&g_session_destroy_calls) == limit);
     xiaotai_app_start(NULL, fake_boot);
     assert(g_boot_calls == 1 && xiaotai_live_start_last_error() == XIAOTAI_ERR_BUSY);
     assert(xiaotai_app_ota_health() == XIAOTAI_APP_OTA_START_FAILED);
-    assert(atomic_load(&g_session_destroy_calls) == 2);
+    assert(atomic_load(&g_session_destroy_calls) == 2U * limit);
     atomic_store(&g_hold_session_destroy_busy, false);
     assert(!xiaotai_cloud_live_begin(NULL));
-    assert(atomic_load(&g_session_destroy_calls) == 3);
+    assert(atomic_load(&g_session_destroy_calls) == 2U * limit + 1U);
     assert(!xiaotai_cloud_live_finish(XIAOTAI_FAIL));
     xiaotai_live_start_reset();
-    assert(atomic_load(&g_session_destroy_calls) == 3);
+    assert(atomic_load(&g_session_destroy_calls) == 2U * limit + 1U);
     assert(!xiaotai_cloud_live_reset());
     assert(xiaotai_cloud_live_health().startup == XIAOTAI_CLOUD_LIVE_PENDING);
 }
