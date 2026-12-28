@@ -29,18 +29,12 @@
 #include <time.h>
 
 #include "driver/i2c_master.h"
-#include "driver/i2s_std.h"
-#include "driver/i2s_tdm.h"
-#include "es7210_adc.h"
-#include "esp_codec_dev.h"
-#include "esp_codec_dev_defaults.h"
 #include "xiaotai/port/log.h"
 #include "i2c_bus_esp.h"
 #include "xiaotai/board_ops.h"
 #include "xiaotai/drivers/audio_es8311.h"
 #include "audio_pcm.h"
 #include "bus_idf.h"
-#include "streams_idf.h"
 #include "xiaotai/drivers/button_gpio.h"
 #include "xiaotai/drivers/camera_dvp.h"
 #include "xiaotai/drivers/i2c_bus.h"
@@ -208,10 +202,6 @@ esp_err_t i2c_master_transmit_receive(i2c_master_dev_handle_t handle, const uint
     return ESP_OK;
 }
 
-/* Neither board uses the non-16 kHz compatibility codec. */
-const audio_codec_if_t *es7210_codec_new(es7210_codec_cfg_t *cfg) { (void)cfg; abort(); }
-int audio_codec_delete_codec_if(const audio_codec_if_t *h) { (void)h; abort(); }
-
 /* ---------------- minimal board / peripheral stubs ---------------- */
 
 typedef xiaotai_err_t (*board_power_fn_t)(void *ctx, bool on);
@@ -222,18 +212,6 @@ static xiaotai_i2c_bus_t *s_board_i2c;
 #include "panel_fake.h"
 const xiaotai_chip_cap_t *board_panel_query(uint32_t id);
 const xiaotai_chip_cap_t *board_panel_query(uint32_t id) { return panel_query(id); }
-
-esp_err_t i2s_new_channel(const i2s_chan_config_t *cfg, i2s_chan_handle_t *tx, i2s_chan_handle_t *rx)
-{
-    (void)cfg;
-    i2s_chan_info_t *info = calloc(1, sizeof(*info));
-    info->total_dma_buf_size = 4096;
-    info->dir = tx ? I2S_DIR_TX : I2S_DIR_RX;
-    info->mode = I2S_COMM_MODE_STD;
-    *(tx ? tx : rx) = info;
-    return ESP_OK;
-}
-esp_err_t i2s_del_channel(i2s_chan_handle_t ch) { free(ch); return ESP_OK; }
 
 xiaotai_err_t xiaotai_button_gpio_create(const xiaotai_button_gpio_config_t *c, const xiaotai_input_t **o)
 {
@@ -442,13 +420,14 @@ int main(void)
 
     const xiaotai_audio_es8311_config_t audio1_cfg = {
         .bus = bus1_obj, .address = 0x19, .i2c_hz = 100000,
+        .mclk_pin = 0, .ws_pin = 1, .bclk_pin = 2, .din_pin = 3, .dout_pin = 4,
         .i2s_port = 1, .rate_hz = 16000, .mclk_multiple = 256,
         .amp_pin = -1, .mic_gain_db = 24, .group = 1,
     };
     const xiaotai_audio_input_t *mic1 = NULL;
     const xiaotai_audio_output_t *spk1 = NULL;
     assert(xiaotai_audio_es8311_create(&audio1_cfg, &mic1, &spk1) == XIAOTAI_OK);
-    assert(!xiaotai_audio_bind_pcm(mic1, (audio_pcm_binding_t){xiaotai_chip_query, bus_route_pcm}));
+    assert(!xiaotai_audio_bind_pcm(mic1, (audio_pcm_binding_t){xiaotai_chip_query}));
 
     for (unsigned i = 0; i < 10; ++i) {
         const uint8_t oled_cmd[2] = {0x00, 0xaf};

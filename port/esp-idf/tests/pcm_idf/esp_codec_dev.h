@@ -4,17 +4,6 @@
 #include <stdint.h>
 #include "esp_err.h"
 
-enum {
-    ESP_CODEC_DEV_OK = 0,
-    ESP_CODEC_DEV_DRV_ERR = ESP_FAIL,
-    ESP_CODEC_DEV_INVALID_ARG = ESP_ERR_INVALID_ARG,
-    ESP_CODEC_DEV_NO_MEM = ESP_ERR_NO_MEM,
-    ESP_CODEC_DEV_NOT_SUPPORT = ESP_ERR_NOT_SUPPORTED,
-    ESP_CODEC_DEV_WRONG_STATE = ESP_ERR_INVALID_STATE,
-    ESP_CODEC_DEV_WRITE_FAIL = 0x10D,
-    ESP_CODEC_DEV_READ_FAIL = 0x10E,
-};
-
 typedef enum {
     AUDIO_CODEC_CTRL_NONE = 0,
     AUDIO_CODEC_CTRL_I2C,
@@ -44,10 +33,7 @@ struct audio_codec_ctrl_if_t {
     int (*close)(const audio_codec_ctrl_if_t *ctrl);
 };
 
-typedef struct {
-    int bits_per_sample, channel, sample_rate, mclk_multiple;
-} esp_codec_dev_sample_info_t;
-
+typedef struct { int bits_per_sample, channel, sample_rate, mclk_multiple; } esp_codec_dev_sample_info_t;
 typedef struct audio_codec_if audio_codec_if_t;
 struct audio_codec_if {
     int (*mute)(const audio_codec_if_t *, bool);
@@ -55,5 +41,14 @@ struct audio_codec_if {
     int (*set_fs)(const audio_codec_if_t *, esp_codec_dev_sample_info_t *);
     int (*set_mic_channel_gain)(const audio_codec_if_t *, int, float);
     int (*set_vol)(const audio_codec_if_t *, float);
-    int (*close)(const audio_codec_if_t *);
+};
+enum {
+    ESP_CODEC_DEV_OK = 0,
+    ESP_CODEC_DEV_NO_MEM = ESP_ERR_NO_MEM,
+    ESP_CODEC_DEV_DRV_ERR = ESP_FAIL,
+    ESP_CODEC_DEV_INVALID_ARG = ESP_ERR_INVALID_ARG,
+    ESP_CODEC_DEV_NOT_SUPPORT = ESP_ERR_NOT_SUPPORTED,
+    ESP_CODEC_DEV_WRONG_STATE = ESP_ERR_INVALID_STATE,
+    ESP_CODEC_DEV_WRITE_FAIL = 0x10D,
+    ESP_CODEC_DEV_READ_FAIL = 0x10E,
 };

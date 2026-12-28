@@ -3,12 +3,7 @@
 #include <stdbool.h>
 #include "driver/i2s_std.h"
 
-#define SOC_I2S_SUPPORTS_TDM 1
-
 enum {
-    I2S_DATA_BIT_WIDTH_16BIT = 16,
-    I2S_SLOT_BIT_WIDTH_16BIT = 16,
-    I2S_SLOT_MODE_STEREO = 2,
     I2S_TDM_SLOT0 = 1 << 0,
     I2S_TDM_SLOT1 = 1 << 1,
     I2S_TDM_SLOT2 = 1 << 2,
@@ -20,7 +15,7 @@ typedef struct {
         int mclk_multiple;
     } clk_cfg;
     struct {
-        int slot_bit_width;
+        int slot_bit_width, slot_mask;
         unsigned total_slot;
         unsigned ws_width;
         bool left_align;
@@ -31,5 +26,5 @@ typedef struct {
 } i2s_tdm_config_t;
 
 #define I2S_TDM_CLK_DEFAULT_CONFIG(rate) { .mclk_multiple = 256 }
-#define I2S_TDM_PHILIPS_SLOT_DEFAULT_CONFIG(bits, mode, mask) { .slot_bit_width = (bits) }
-#define i2s_channel_init_tdm_mode(channel, cfg) (((i2s_chan_info_t *)(channel))->mode = I2S_COMM_MODE_TDM, (void)(cfg), ESP_OK)
+#define I2S_TDM_PHILIPS_SLOT_DEFAULT_CONFIG(bits, mode, mask) { .slot_bit_width = (bits), .slot_mask = (mask) }
+esp_err_t i2s_channel_init_tdm_mode(i2s_chan_handle_t channel, const i2s_tdm_config_t *cfg);

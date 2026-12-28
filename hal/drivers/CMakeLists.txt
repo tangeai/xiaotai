@@ -1,10 +1,8 @@
 # SPDX-License-Identifier: MIT
 # L4 device drivers reused across boards: plain C headers in include/ (no
 # platform types), one directory per platform. Registered as the IDF component
-# xiaotai_hal_drivers by firmware/esp-idf/xiaotai_components.cmake. The AW88298
-# codec driver comes from Espressif's component registry
-# (espressif/esp_codec_dev), pinned by the firmware project that uses these
-# drivers. Panel protocols are selected through the optional SPI 1.1 table.
+# xiaotai_hal_drivers by firmware/esp-idf/xiaotai_components.cmake.
+# Panel protocols are selected through the optional SPI 1.1 table.
 if(ESP_PLATFORM)
     set(dir "${CMAKE_CURRENT_LIST_DIR}")
     idf_component_register(
@@ -23,8 +21,7 @@ if(ESP_PLATFORM)
              "${dir}/../adapters/touch_gt911.c" "${dir}/../adapters/gpio_expander_pca9557.c"
         INCLUDE_DIRS "${dir}/include" "${dir}/assembly"
         REQUIRES xiaotai_hal xiaotai_port
-        PRIV_REQUIRES esp_driver_i2c esp_driver_i2s freertos
-                      espressif__esp_codec_dev)
+        PRIV_REQUIRES esp_driver_i2c freertos)
     target_sources(${COMPONENT_LIB} PRIVATE "${dir}/../adapters/echo_canceller.c")
     return()
 endif()
@@ -45,10 +42,9 @@ if(XIAOTAI_HOST_TESTS)
     endforeach()
     xiaotai_host_test(hal_es7210 SOURCES es7210/tests/contract.c es7210/es7210.c LINK xiaotai_port)
     xiaotai_host_test(hal_gt911 SOURCES gt911/tests/contract.c gt911/gt911.c LINK xiaotai_port)
-    set(audio_sources tests/pcm/query.c esp-idf/audio_es8311.c es8311/es8311.c es7210/es7210.c ../../port/esp-idf/pcm_idf.c)
+    set(audio_sources esp-idf/audio_es8311.c es8311/es8311.c es7210/es7210.c)
     xiaotai_host_test(hal_audio_es8311_idf SOURCES tests/audio_es8311_idf_test.c ${audio_sources}
-                      INCLUDE_ONLY xiaotai_hal xiaotai_port INCLUDE include esp-idf tests/audio_es8311_idf
-                      assembly tests/pcm ../../port/esp-idf/include)
+                      INCLUDE_ONLY xiaotai_hal xiaotai_port INCLUDE include esp-idf assembly LINK pthread)
     xiaotai_host_test(hal_power_gpio_idf SOURCES tests/power_gpio_idf_test.c esp-idf/power_gpio.c
                       ../../boards/espressif/esp-mosaico-v3/board_hooks.c
                       INCLUDE_ONLY xiaotai_port INCLUDE include assembly)
@@ -91,12 +87,12 @@ if(XIAOTAI_HOST_TESTS)
                       LINK xiaotai_port INCLUDE_ONLY xiaotai_hal
                       INCLUDE include esp-idf camera/include tests/i2c_bus_idf assembly ../../port/esp-idf/include)
     target_compile_definitions(hal_szpi_s3_board_display PRIVATE TEST_BOARD_GPIO)
-    xiaotai_host_test(hal_i2c_bus_concurrency_idf SOURCES tests/i2c_bus_concurrency_idf_test.c
+    xiaotai_host_test(hal_i2c_bus_concurrency_idf SOURCES tests/i2c_bus_concurrency_idf_test.c tests/pcm/query.c
                       "${szpi_gen}/xiaotai_board_gen.c"
                       ../adapters/gpio_expander_pca9557.c pca9557/pca9557.c
                       esp-idf/i2c_bus.c esp-idf/display_st7789.c esp-idf/display_spi_lcd.c ${audio_sources}
                       LINK xiaotai_port pthread INCLUDE_ONLY xiaotai_hal
                       INCLUDE include esp-idf camera/include tests/i2c_bus_idf
-                      assembly tests/pcm ../../port/esp-idf/include)
-    target_compile_definitions(hal_i2c_bus_concurrency_idf PRIVATE TEST_BOARD_PANEL)
+                      assembly ../../port/esp-idf/include)
+    target_link_options(hal_i2c_bus_concurrency_idf PRIVATE "LINKER:--wrap=xiaotai_chip_query")
 endif()

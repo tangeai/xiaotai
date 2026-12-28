@@ -1,0 +1,399 @@
+// SPDX-License-Identifier: MIT
+#ifdef HOSTED_FORCED_HEADER
+#error "PCM SDK forced include leaked to a consumer"
+#endif
+#include "pcm_channels.h"
+#include "pcm_internal.h"
+#include "xiaotai_mem_host.h"
+#include <pthread.h>
+#include <sched.h>
+#include <stdatomic.h>
+#include "bus_host.h"
+#include "streams_idf.h"
+#include <assert.h>
+#include <string.h>
+#define AMP XIAOTAI_PCM_EXTERNAL_AMP
+#define ADC XIAOTAI_PCM_EXTERNAL_ADC
+#define tx tx_channel
+#define rx rx_channel
+
+static int read_error, write_error, slow_disable;
+static size_t offset;
+static const uint16_t samples[4] = {1, 3, 2, 4};
+static unsigned delays;
+
+static atomic_int restart;
+static int64_t now;
+int64_t xiaotai_time_us(void) { return now; }
+
+void xiaotai_delay_ms(uint32_t ms)
+{
+    assert(ms == 30 && tx.info.is_enabled && !rx.info.is_enabled);
+    ++delays;
+}
+
+int i2s_channel_enable(i2s_chan_handle_t ch)
+{
+    channel_t *p = (channel_t *)ch;
+    assert(p->live && !ch->is_enabled);
+    ++p->enables;
+    if (!p->enable_error) ch->is_enabled = true;
+    return p->enable_error;
+}
+
+int i2s_channel_disable(i2s_chan_handle_t ch)
+{
+    channel_t *p = (channel_t *)ch;
+    assert(p->live && ch->is_enabled);
+    ++p->disables;
+    if (p == &rx && atomic_load(&restart) == 1) {
+        atomic_store(&restart, 2);
+        while (atomic_load(&restart) == 2) sched_yield();
+    }
+    if (slow_disable) now += 1500;
+    if (!p->disable_error) ch->is_enabled = false;
+    return p->disable_error;
+}
+
+int i2s_channel_get_info(i2s_chan_handle_t ch, i2s_chan_info_t *info)
+{
+    *info = *ch;
+    return 0;
+}
+
+int i2s_channel_read(i2s_chan_handle_t ch, void *data, size_t size, size_t *done, uint32_t ms)
+{
+    assert(ch == &rx.info && ch->is_enabled && size >= 8 && !ms);
+    if (read_error) return read_error;
+    memcpy(data, samples, 8);
+    *done = 8;
+    return ESP_ERR_TIMEOUT;
+}
+
+int i2s_channel_write(i2s_chan_handle_t ch, const void *data, size_t size, size_t *done, uint32_t ms)
+{
+    assert(ch == &tx.info && ch->is_enabled && !ms);
+    assert(data == (const uint8_t *)samples + offset && size == 8 - offset);
+    *done = write_error && offset ? 0 : 4;
+    offset += *done;
+    return write_error;
+}
+
+static const xiaotai_pcm_duplex_ops_t *p;
+static const xiaotai_pcm_ops_t *io;
+static xiaotai_stream_t *out, *in;
+static uint32_t align;
+static xiaotai_pcm_duplex_config_t c = {
+    sizeof(c), 0, 1, 0, 1, 2, 3, 4, 16000, 256, 16, 2, 3, 1, 2, 6, 240, 0, 0
+};
+
+static void *writer(void *unused)
+{
+    (void)unused;
+    while (atomic_load(&restart) < 2) sched_yield();
+    /* Closing RX cannot shorten the TX control transfer budget. */
+    assert(pcm_transfer_timeout() == 100);
+    const xiaotai_buffer_t b = {.struct_size = sizeof(b), .bytes = 8, .capacity = 8};
+    for (;;) {
+        xiaotai_job_t *job = NULL;
+        offset = 0;
+        int err = io->submit(out, (const uint8_t *)samples, &b, NULL, NULL, 0, &job);
+        if (err == XIAOTAI_ERR_INVALID_STATE) break;
+        assert(!err);
+        int result;
+        uint32_t produced;
+        assert(!io->wait(job, 1, &result, &produced) && !result && !produced);
+        atomic_store(&restart, 3);
+    }
+    return NULL;
+}
+
+static void restart_during_playback(void)
+{
+    assert(!p->open_duplex(&c, &out, &align) && !p->open_capture(out, &in, &align));
+    write_error = 0;
+    atomic_store(&restart, 1);
+    pthread_t thread;
+    assert(!pthread_create(&thread, NULL, writer, NULL));
+    for (int n = 0; n < 64; ++n) {
+        assert(!io->close(in, 1));
+        assert(!p->open_capture(out, &in, &align));
+    }
+    assert(!io->close(in, 1));
+    rx.enable_error = ESP_ERR_NO_MEM;
+    assert(p->open_capture(out, &in, &align) == XIAOTAI_ERR_NO_MEM);
+    assert(!pthread_join(thread, NULL));
+    assert(tx.info.is_enabled && !rx.info.is_enabled);
+    rx.enable_error = 0;
+    assert(!io->close(out, 1));
+}
+
+static void invalid_before_allocation(void)
+{
+    xiaotai_pcm_duplex_config_t bad = c;
+    xiaotai_mem_host_fail_nth(1);
+    bad.controller = 2;
+    assert(p->open_duplex(&bad, &out, &align) == XIAOTAI_ERR_NOT_FOUND);
+    bad = c;
+    bad.dma_descriptors = 1;
+    assert(p->open_duplex(&bad, &out, &align) == XIAOTAI_ERR_NOT_SUPPORTED);
+    assert(xiaotai_mem_host_fail_pending());
+    assert(p->open_duplex(&c, &out, &align) == XIAOTAI_ERR_NO_MEM);
+}
+
+static void channels(void)
+{
+    rx.create_error = ESP_ERR_NO_MEM;
+    tx.delete_error = ESP_ERR_TIMEOUT;
+    assert(p->open_duplex(&c, &out, &align) == XIAOTAI_ERR_NO_MEM && !out && tx.live);
+    assert(p->open_duplex(&c, &out, &align) == XIAOTAI_ERR_BUSY && !out);
+    rx.create_error = tx.delete_error = 0;
+    rx.init_error = 937;
+    assert(p->open_duplex(&c, &out, &align) == XIAOTAI_FAIL && !tx.live && !rx.live);
+    rx.init_error = 0;
+    assert(!p->open_duplex(&c, &out, &align));
+    assert(tx.config.id == 1 && tx.config.role == I2S_ROLE_MASTER && tx.config.auto_clear);
+    assert(rx.config.role == I2S_ROLE_SLAVE && rx.config.dma_desc_num == 6 && rx.config.dma_frame_num == 240);
+    assert(tx.std.slot_cfg.bits == 16 && tx.std.slot_cfg.slots == 2 && tx.std.slot_cfg.ws_width == 16);
+    assert(rx.std.slot_cfg.slot_bit_width == 16 && rx.std.gpio_cfg.mclk == -1 && rx.std.gpio_cfg.din == 3);
+    assert(tx.std.gpio_cfg.dout == 4 && tx.std.gpio_cfg.din == -1 && !rx.info.is_enabled);
+    rx.info.bclk_hz++;
+    assert(p->open_capture(out, &in, &align) == XIAOTAI_ERR_INVALID_RESPONSE && !in);
+    assert(!io->close(out, 1));
+    assert(!p->open_duplex(&c, &out, &align));
+    rx.enable_error = ESP_ERR_NO_MEM;
+    assert(p->open_capture(out, &in, &align) == XIAOTAI_ERR_NO_MEM && !in);
+    rx.enable_error = 0;
+    assert(!io->close(out, 1));
+    for (int i = 0; i < 2; ++i) {
+        assert(!p->open_duplex(&c, &out, &align) && !p->open_capture(out, &in, &align));
+        xiaotai_buffer_t b = {.struct_size = sizeof(b)};
+        xiaotai_loan_t *loan = NULL;
+        const uint8_t *data = NULL;
+        assert(!io->acquire(in, &loan, &data, &b, 1) && b.bytes == 8 && !memcmp(data, samples, 8));
+        assert(!io->release(loan));
+        xiaotai_job_t *job = NULL;
+        offset = 0;
+        write_error = ESP_ERR_TIMEOUT;
+        int result = 99;
+        uint32_t produced = 99;
+        assert(!io->submit(out, (const uint8_t *)samples, &b, NULL, NULL, 0, &job));
+        assert(io->wait(job, 0, &result, &produced) == XIAOTAI_ERR_TIMEOUT && offset == 4 && result == 99);
+        write_error = i ? 999 : 0;
+        assert(!io->wait(job, 1, &result, &produced) && result == (i ? XIAOTAI_FAIL : 0) && !produced);
+        if (!i) {
+            read_error = 999;
+            assert(io->acquire(in, &loan, &data, &b, 1) == XIAOTAI_FAIL);
+            read_error = 0;
+        }
+        assert(io->acquire(in, &loan, &data, &b, 1) == XIAOTAI_ERR_INVALID_STATE);
+        assert(io->submit(out, (const uint8_t *)samples, &b, NULL, NULL, 0, &job) == XIAOTAI_ERR_INVALID_STATE);
+        rx.disable_error = ESP_ERR_TIMEOUT;
+        assert(io->close(in, 1) == XIAOTAI_ERR_TIMEOUT);
+        rx.disable_error = 0;
+        slow_disable = 1;
+        assert(io->close(in, 1) == XIAOTAI_ERR_TIMEOUT && !rx.info.is_enabled);
+        slow_disable = 0;
+        assert(!io->close(in, 1));
+        rx.delete_error = ESP_ERR_NO_MEM;
+        assert(io->close(out, 1) == XIAOTAI_ERR_NO_MEM && tx.info.is_enabled);
+        rx.delete_error = 0;
+        tx.disable_error = ESP_ERR_TIMEOUT;
+        assert(io->close(out, 1) == XIAOTAI_ERR_TIMEOUT && !rx.live);
+        tx.disable_error = 0;
+        tx.delete_error = ESP_ERR_TIMEOUT;
+        assert(io->close(out, 1) == XIAOTAI_ERR_TIMEOUT && !tx.info.is_enabled);
+        tx.delete_error = 0;
+        assert(!io->close(out, 1) && !tx.live);
+    }
+}
+
+#ifdef CONFIG_CODEC_ES7210_SUPPORT
+#include "es7210_adc.h"
+#include "esp_codec_dev_defaults.h"
+static unsigned deletes, stops, mutes, gains;
+static int fail_stop, fail_delete, fail_mute, fail_gain, fail_reg, fail_fs, fail_enable;
+static bool muted, corrupt;
+static float db;
+static uint8_t reg06[2];
+static int transfer(xiaotai_i2c_t *bus, uint32_t address, const uint8_t *data, uint32_t n,
+                    uint8_t *dst, uint32_t count, uint32_t ms)
+{
+    assert(bus && address == 54 && data && ms && tx.info.is_enabled);
+    if (*data == fail_reg) return XIAOTAI_ERR_TIMEOUT;
+    if (*data == 4) assert(n == 3 && (data[2] & 3) == 3);
+    else if (*data == 5) assert(n == 3 && (data[2] & 0x10));
+    else {
+        assert(*data == 6 && muted && gains >= 2);
+        if (count) {
+            assert(n == 1 && count == 2);
+            memcpy(dst, reg06, 2);
+            if (corrupt && (reg06[1] & 0x20)) dst[1] ^= 1;
+        } else {
+            assert(n == 3 && data[1] == 0x3c && data[2] == 0x23);
+            memcpy(reg06, data + 1, 2);
+        }
+    }
+    return 0;
+}
+static int mute(const audio_codec_if_t *h, bool value)
+{
+    assert(h);
+    ++mutes;
+    if (!fail_mute) muted = value;
+    return fail_mute;
+}
+static int enable(const audio_codec_if_t *h, bool value)
+{
+    assert(h && tx.info.is_enabled && !rx.info.is_enabled);
+    if (!value) ++stops;
+    return value ? fail_enable : fail_stop;
+}
+static int set_fs(const audio_codec_if_t *h, esp_codec_dev_sample_info_t *fs)
+{
+    assert(h && fs->bits_per_sample == 16 && fs->sample_rate == 8000 && fs->mclk_multiple == 256);
+    if (fs->channel == 2) {
+        assert(muted);
+        reg06[0] = 0x3c;
+        reg06[1] = 3;
+    } else assert(fs->channel == 4);
+    return fail_fs;
+}
+static int gain(const audio_codec_if_t *h, int mask, float value)
+{
+    assert(h);
+    if (mask == ES7210_SEL_MIC3) assert(value == 0);
+    else assert(mask == (ES7210_SEL_MIC1 | ES7210_SEL_MIC2) && (value == 27 || value == 24));
+    ++gains;
+    return fail_gain;
+}
+static int volume(const audio_codec_if_t *h, float value) { assert(h); db = value; return 0; }
+static const audio_codec_if_t dac = {mute, enable, set_fs, gain, volume};
+static const audio_codec_if_t mic = {mute, enable, set_fs, gain, volume};
+
+const audio_codec_if_t *es7210_codec_new(es7210_codec_cfg_t *cfg)
+{
+    assert(cfg->mic_selected == 15 && cfg->mclk_src == ES7210_MCLK_FROM_PAD && cfg->mclk_div == 256);
+    return &mic;
+}
+const audio_codec_if_t *aw88298_codec_new(aw88298_codec_cfg_t *cfg)
+{
+    const audio_codec_ctrl_if_t *ctrl = cfg->ctrl_if;
+    audio_codec_ctrl_info_t info;
+    assert(ctrl->is_open(ctrl) && !ctrl->get_info(ctrl, &info) && info.i2c.addr == 108);
+    assert(cfg->hw_gain.pa_gain == 15 && cfg->reset_pin == -1);
+    assert(cfg->hw_gain.pa_voltage > 0 && cfg->hw_gain.pa_voltage == cfg->hw_gain.codec_dac_voltage);
+    uint8_t data[2] = {0};
+    if (ctrl->write_reg(ctrl, 4, 1, data, 2) || ctrl->write_reg(ctrl, 5, 1, data, 2)) return NULL;
+    return &dac;
+}
+int audio_codec_delete_codec_if(const audio_codec_if_t *h)
+{
+    assert(h == &mic || h == &dac);
+    ++deletes;
+    return fail_delete;
+}
+
+static int start(void)
+{
+    static const xiaotai_i2c_ops_t ops = {.transfer = transfer};
+    xiaotai_pcm_device_t d = {sizeof(d), AMP, 0, 54, 100000, 15, (xiaotai_i2c_t *)&ops, &ops};
+    assert(!p->open_duplex(&c, &out, &align));
+    assert(tx.std.slot_cfg.ws_width == 32 && tx.std.slot_cfg.slot_bit_width == 32);
+    assert(tdm.slot_cfg.total_slot == 4 && tdm.slot_cfg.ws_width == 32 && tdm.slot_cfg.slot_bit_width == 16);
+    assert(tdm.slot_cfg.left_align && tdm.slot_cfg.slot_mask == 15 && tdm.gpio_cfg.din == 3);
+    if (c.external & AMP) {
+        assert(!p->bind_device(out, &d));
+        int err = p->start_device(out, AMP);
+        if (err) return err;
+    }
+    d.role = ADC;
+    d.address = 64;
+    d.gain_db = 29;
+    assert(!p->bind_device(out, &d));
+    int err = p->start_device(out, ADC);
+    return err ? err : p->open_capture(out, &in, &align);
+}
+static void devices(void)
+{
+    c.external = ADC;
+#ifdef CONFIG_CODEC_AW88298_SUPPORT
+    c.external |= AMP;
+    fail_reg = 5;
+    assert(start() == XIAOTAI_ERR_TIMEOUT && !io->close(out, 1));
+    fail_reg = 0;
+    corrupt = true;
+    assert(start() == XIAOTAI_ERR_INVALID_RESPONSE && !io->close(out, 1));
+    corrupt = false;
+#endif
+    fail_fs = ESP_CODEC_DEV_WRITE_FAIL;
+    assert(start() == XIAOTAI_FAIL && !io->close(out, 1));
+    fail_fs = 0;
+    fail_enable = ESP_CODEC_DEV_WRITE_FAIL;
+    assert(start() == XIAOTAI_FAIL && !io->close(out, 1));
+    fail_enable = 0;
+    fail_gain = ESP_CODEC_DEV_WRITE_FAIL;
+    assert(start() == XIAOTAI_FAIL && !io->close(out, 1));
+    fail_gain = 0;
+    assert(!start() && delays == 1);
+    xiaotai_pcm_status_t st = {.struct_size = sizeof(st)};
+    assert(!p->status(out, &st) && st.mic_gain_db == 27);
+    assert(!p->set_gain(out, 25) && !p->status(out, &st) && st.mic_gain_db == 24);
+#ifdef CONFIG_CODEC_AW88298_SUPPORT
+    assert(!p->base.set_volume(out, 0) && db == -96);
+    assert(!p->base.set_volume(out, 71) && db == -14.5f);
+    assert(!p->set_amp(out, 1, 0) && !muted);
+    unsigned before = mutes;
+    assert(!p->set_amp(out, 1, 0) && mutes == before);
+    fail_mute = ESP_CODEC_DEV_WRITE_FAIL;
+    assert(p->set_amp(out, 1, 1) == XIAOTAI_FAIL && !p->status(out, &st) && !(st.known & AMP));
+#endif
+    assert(!tx.event(&tx.info, NULL, tx.ctx));
+    *(uint32_t *)rx.ctx = UINT32_MAX;
+    assert(!rx.event(&rx.info, NULL, rx.ctx) && !p->status(out, &st) && !st.rx_overruns);
+    assert(!rx.event(&rx.info, NULL, rx.ctx));
+    unsigned clocks = tx.enables;
+    assert(!io->close(in, 1) && !p->open_capture(out, &in, &align));
+    assert(!p->status(out, &st) && st.rx_overruns == 1 && st.tx_underruns == 1);
+    assert(delays == 1 && tx.enables == clocks);
+    assert(!io->close(in, 1));
+#ifdef CONFIG_CODEC_AW88298_SUPPORT
+    assert(io->close(out, 1) == XIAOTAI_FAIL && tx.info.is_enabled);
+    fail_mute = 0;
+#endif
+    fail_stop = ESP_CODEC_DEV_WRITE_FAIL;
+    assert(io->close(out, 1) == XIAOTAI_FAIL && tx.info.is_enabled);
+    fail_stop = 0;
+    fail_delete = ESP_CODEC_DEV_WRITE_FAIL;
+    unsigned base = deletes;
+    assert(io->close(out, 1) == XIAOTAI_FAIL && tx.info.is_enabled && deletes == base + 1);
+    fail_delete = 0;
+    assert(!io->close(out, 1) && deletes == base + ((c.external & AMP) ? 2U : 1U));
+}
+#endif
+
+int main(void)
+{
+    const xiaotai_chip_cap_t *cap = xiaotai_chip_query(XIAOTAI_CHIP_PCM);
+    assert(cap && cap->minor >= 2 && (cap->features & XIAOTAI_PCM_DUPLEX));
+    p = cap->ops;
+    io = &p->base.stream;
+    channels();
+    restart_during_playback();
+    invalid_before_allocation();
+    c.rx_slots = 4;
+    c.rate_hz = 8000;
+    c.rx_mask = 15;
+    c.mic_mask = 5;
+    c.settle_ms = 30;
+#ifndef CONFIG_CODEC_AW88298_SUPPORT
+    assert(!(cap->features & (AMP | XIAOTAI_PCM_VOLUME)));
+#endif
+#ifdef CONFIG_CODEC_ES7210_SUPPORT
+    devices();
+#else
+    assert(!(cap->features & (ADC | XIAOTAI_PCM_TDM4)));
+    assert(p->open_duplex(&c, &out, &align) == XIAOTAI_ERR_NOT_SUPPORTED);
+#endif
+    return 0;
+}

@@ -154,3 +154,36 @@ foreach(target port_camera_csi_idf port_camera_csi_idf_unicore)
 endforeach()
 target_compile_definitions(port_camera_csi_idf_unicore PRIVATE portNUM_PROCESSORS=1)
 target_compile_definitions(backend_port_camera_csi_idf_unicore PRIVATE portNUM_PROCESSORS=1)
+
+# Exercise discovery through the production archive boundary. Compiling all
+# sources into the executable hides backwards references on single-pass linkers.
+include(../pcm.cmake)
+set(pcm_clock xiaotai_time_us=pcm_test_time xiaotai_delay_ms=pcm_test_delay)
+set(pcm_devices SOC_I2S_SUPPORTS_TDM=1 CONFIG_CODEC_ES7210_SUPPORT=1 CONFIG_CODEC_AW88298_SUPPORT=1)
+add_library(pcm_native_usage INTERFACE)
+target_include_directories(pcm_native_usage INTERFACE "${CMAKE_CURRENT_SOURCE_DIR}/pcm_idf"
+                           "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/idf_mock")
+target_compile_definitions(pcm_native_usage INTERFACE ${pcm_devices})
+add_library(pcm_idf_port STATIC ../../common/chip.c)
+add_library(xiaotai_pcm_backend STATIC ${pcm_sources})
+xiaotai_attach_pcm_stream(xiaotai_pcm_backend)
+target_link_libraries(xiaotai_pcm_backend PRIVATE pcm_native_usage hosted_usage)
+target_compile_definitions(xiaotai_pcm_backend PRIVATE PCM_CODEC_DEV=1)
+target_compile_definitions(pcm_idf_port PRIVATE BUS_PCM=1)
+target_link_libraries(pcm_idf_port PRIVATE xiaotai_pcm_backend xiaotai_port)
+foreach(target pcm_idf_port xiaotai_pcm_stream xiaotai_pcm_backend)
+    target_compile_options(${target} PRIVATE ${XIAOTAI_HOST_COMPILE_OPTIONS})
+    target_compile_definitions(${target} PRIVATE ${pcm_clock})
+endforeach()
+xiaotai_host_test(port_pcm_idf SOURCES pcm_native_test.c pcm_channels.c
+                  INCLUDE_ONLY xiaotai_port INCLUDE ../include ../../common LINK pcm_idf_port pcm_native_usage pthread)
+target_compile_definitions(port_pcm_idf PRIVATE ${pcm_clock})
+
+foreach(target port_pcm_idf_std port_pcm_idf_adc)
+    xiaotai_host_test(${target} SOURCES pcm_native_test.c pcm_channels.c ../pcm_idf.c ../pcm_device.c
+                      ../../common/pcm_stream.c ../../common/chip.c
+                      INCLUDE pcm_idf ../../tests/idf_mock ../include ../../common LINK xiaotai_port pthread)
+    target_compile_definitions(${target} PRIVATE BUS_PCM=1 ${pcm_clock})
+endforeach()
+target_compile_definitions(port_pcm_idf_adc PRIVATE SOC_I2S_SUPPORTS_TDM=1 PCM_CODEC_DEV=1
+                           CONFIG_CODEC_ES7210_SUPPORT=1)
