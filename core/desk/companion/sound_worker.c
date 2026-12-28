@@ -5,7 +5,7 @@
 #include "local.h"
 #include "xiaotai/identity.h"
 #include "xiaotai/port/os.h"
-#include <stdatomic.h>
+#include "xiaotai/port/atomic.h"
 #include <string.h>
 
 /* Reserve a session borrow BEFORE creating the task. A seal racing
@@ -13,6 +13,10 @@
  * The owner alone reaps work.reply. Lifecycle callers only touch atomics. */
 enum { BORROWED = 1, SEALED = 2 };
 static atomic_uint gate = SEALED;
+/* Owner initializes once, before opening admission. A pause may finish
+ * after the owner has reaped a reply, so the signals outlive all jobs. */
+static atomic_bool signals_ready;
+static xiaotai_signal_t cancel_returned, completed;
 static struct {
     xiaotai_cloud_service_session *session;
     sound_reply_t reply;
@@ -46,7 +50,8 @@ static void run(void *unused)
         /* Unpublish before reading or destroying the request. If the owner
          * has already observed this handle, let its cancel finish first. */
         atomic_store(&work.handle, NULL);
-        while (atomic_load(&work.canceling)) xiaotai_delay_ms(1);
+        while (atomic_load(&work.canceling))
+            (void)xiaotai_signal_take(&cancel_returned, XIAOTAI_WAIT_FOREVER);
         xiaotai_err_t status = xiaotai_cloud_recognition_read(r, &p->info);
         if (!rc) rc = status ? status : p->info.error;
         if (!rc && !atomic_load(&work.cancel)) {
@@ -62,6 +67,7 @@ static void run(void *unused)
     work.session = NULL;
     atomic_store(&work.done, true);
     atomic_fetch_and(&gate, ~(unsigned)BORROWED);
+    xiaotai_signal_give(&completed);
     xiaotai_task_exit();
 }
 
@@ -70,6 +76,16 @@ xiaotai_err_t sound_worker_start(xiaotai_cloud_service_session *session,
 {
     if (work.busy) return XIAOTAI_ERR_BUSY;
     if (!session || !query || !query->id.serial || !query->id.epoch) return XIAOTAI_ERR_INVALID_ARG;
+    if (!atomic_load(&signals_ready)) {
+        xiaotai_err_t err = xiaotai_signal_init(&cancel_returned);
+        if (err) return err;
+        err = xiaotai_signal_init(&completed);
+        if (err) {
+            xiaotai_signal_deinit(&cancel_returned);
+            return err;
+        }
+        atomic_store(&signals_ready, true);
+    }
     work.reply = (sound_reply_t){.query = *query, .slot = slot};
     if (pcm) work.reply.pcm = *pcm;
     work.session = session;
@@ -104,7 +120,8 @@ static void cancel_request(void)
     atomic_store(&work.cancel, true);
     atomic_fetch_add(&work.canceling, 1U);
     cancel_once(atomic_load(&work.handle));
-    atomic_fetch_sub(&work.canceling, 1U);
+    if (atomic_fetch_sub(&work.canceling, 1U) == 1U && atomic_load(&signals_ready))
+        xiaotai_signal_give(&cancel_returned);
 }
 
 void sound_worker_cancel(void)
@@ -155,6 +172,7 @@ void sound_worker_shutdown(void)
     live_local_sound_pause();
     if (!work.busy) return;
     sound_reply_t reply;
-    while (!sound_worker_take(&reply)) xiaotai_delay_ms(2);
+    while (!sound_worker_take(&reply))
+        (void)xiaotai_signal_take(&completed, XIAOTAI_WAIT_FOREVER);
     sound_reply_dispose(&reply);
 }

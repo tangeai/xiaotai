@@ -34,7 +34,7 @@ static xiaotai_lease_key_t key;
 static uint32_t old_ticket, handed;
 static unsigned fault;
 static atomic_uint checks, releases, begins, aborts, stages, refusals, restarts;
-static atomic_bool allow, approved;
+static atomic_bool allow, approved, stop_during_abort;
 static enum stop_point { NORMAL, IN_GUARD, IN_CHECK, IN_RELEASE, IN_RESTART } stop_at;
 
 static xiaotai_err_t post_retry(const xiaotai_ui_request_t *request)
@@ -185,6 +185,10 @@ static xiaotai_err_t stage(xiaotai_ota_txn_t *t)
 
 static xiaotai_err_t discard(xiaotai_ota_txn_t *t)
 {
+    if (stop_during_abort) {
+        assert(t == &txn && xiaotai_quiesced() && !releases);
+        return ++aborts == 1 ? XIAOTAI_ERR_BUSY : XIAOTAI_OK;
+    }
     assert(t == &txn && xiaotai_quiesced() && !releases && ++aborts == 1);
     return XIAOTAI_OK;
 }
@@ -316,12 +320,46 @@ static void barrier(void *ctx)
     xiaotai_signal_give(&done);
 }
 
+static _Thread_local bool in_stop;
+static atomic_uint interrupted;
+
+xiaotai_err_t __real_xiaotai_signal_init(xiaotai_signal_t *);
+xiaotai_err_t __wrap_xiaotai_signal_init(xiaotai_signal_t *sig)
+{
+    if (in_stop) return XIAOTAI_ERR_NO_MEM;
+    return __real_xiaotai_signal_init(sig);
+}
+
+void __real_xiaotai_delay_ms(uint32_t);
+void __wrap_xiaotai_delay_ms(uint32_t ms)
+{
+    assert(!in_stop || ms != 5);
+    __real_xiaotai_delay_ms(ms);
+}
+
+bool __real_xiaotai_task_wait_notify(uint32_t);
+bool __wrap_xiaotai_task_wait_notify(uint32_t ms)
+{
+    assert(!in_stop);
+    if (!stop_during_abort || !aborts || ms != 100) return __real_xiaotai_task_wait_notify(ms);
+    xiaotai_signal_give(&done);
+    assert(__real_xiaotai_task_wait_notify(2000));
+    ++interrupted;
+    return true;
+}
+
 static void replay_stop(enum stop_point point)
 {
     stop_at = point;
     install(NULL, NULL, point == IN_RELEASE ? XIAOTAI_UI_OTA_FAILURE_TIMEOUT : 0);
     assert(xiaotai_signal_take(&done, 3000));
+    xiaotai_task_t self;
+    assert(!xiaotai_task_borrow_current(&self));
+    xiaotai_task_notify(&self);
+    in_stop = true;
     if (point == IN_GUARD || point == IN_CHECK) live_ota_stop();
+    in_stop = false;
+    assert(xiaotai_task_wait_notify(0));
     assert(xiaotai_run(barrier, NULL) == XIAOTAI_OK && xiaotai_signal_take(&done, 3000));
     expect_closed();
     assert(!aborts);
@@ -385,6 +423,13 @@ int main(void)
     replay_stop(IN_CHECK);
     replay_stop(IN_RELEASE);
     replay_stop(IN_RESTART);
+    stop_during_abort = true;
+    install(NULL, NULL, XIAOTAI_UI_OTA_FAILURE_VERIFY);
+    assert(xiaotai_signal_take(&done, 3000));
+    live_ota_stop();
+    assert(aborts == 2 && interrupted == 1 && releases == 1 && !xiaotai_quiesced());
+    xiaotai_framework_reset();
+    xiaotai_live_reset();
     xiaotai_signal_deinit(&done);
     return 0;
 }

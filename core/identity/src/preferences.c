@@ -90,29 +90,101 @@ static struct {
 } s;
 
 static xiaotai_critical_t s_lock;
-static atomic_uint s_lock_state;
+static xiaotai_mutex_t state_mutex;
+static bool use_mutex;
 static atomic_uint s_pending;
 static atomic_bool s_pumping;
 static atomic_uint s_epoch;
 static uint32_t s_timer;
 static int64_t s_timer_due;
 
+/* Publish an initialized latch before entering the one-time setup. The
+ * winner opens it, then each cold caller passes the token to the next.
+ * Only simultaneous construction of the latch itself needs a second
+ * candidate. Never publish a caller's stack or wait on its notification. */
+static bool ensure_lock(void)
+{
+    static atomic_bool ready, claimed;
+    static xiaotai_signal_t storage;
+    static _Atomic(xiaotai_signal_t *) gate;
+    if (atomic_load(&ready)) return true;
+    xiaotai_signal_t *signal = atomic_load(&gate);
+    if (!signal) {
+        xiaotai_signal_t *candidate = !atomic_exchange(&claimed, true) ? &storage :
+                                      xiaotai_mem_alloc(XIAOTAI_MEM_INTERNAL, sizeof *candidate);
+        if (candidate && !xiaotai_signal_init(candidate)) {
+            if (atomic_compare_exchange_strong(&gate, &signal, candidate)) {
+                xiaotai_critical_init(&s_lock);
+                use_mutex = !xiaotai_mutex_init(&state_mutex);
+                atomic_store(&ready, true);
+                xiaotai_signal_give(candidate);
+                return true;
+            }
+            xiaotai_signal_deinit(candidate);
+        }
+        if (candidate == &storage) atomic_store(&claimed, false);
+        else xiaotai_mem_free(candidate);
+        signal = atomic_load(&gate);
+        if (!signal) return false;
+    }
+    (void)xiaotai_signal_take(signal, XIAOTAI_WAIT_FOREVER);
+    xiaotai_signal_give(signal);
+    return true;
+}
+
 /* The lock protects only in-memory state, never calls into KV or the framework. */
 static void enter(void)
 {
-    if (atomic_load(&s_lock_state) != 2U) {
-        unsigned expected = 0;
-        if (atomic_compare_exchange_strong(&s_lock_state, &expected, 1U)) {
-            xiaotai_critical_init(&s_lock);
-            atomic_store(&s_lock_state, 2U);
-        } else {
-            while (atomic_load(&s_lock_state) != 2U) xiaotai_delay_ms(1);
-        }
-    }
-    xiaotai_critical_enter(&s_lock);
+    if (use_mutex) (void)xiaotai_mutex_lock(&state_mutex, XIAOTAI_WAIT_FOREVER);
+    else xiaotai_critical_enter(&s_lock);
 }
 
-static void leave(void) { xiaotai_critical_exit(&s_lock); }
+static void leave(void)
+{
+    if (use_mutex) xiaotai_mutex_unlock(&state_mutex);
+    else xiaotai_critical_exit(&s_lock);
+}
+
+/* Per-caller signals broadcast completion to all concurrent readers and
+ * flushers. Registration, predicate checks and removal share the state
+ * mutex. In particular a timeout cannot destroy a signal during give. */
+typedef struct waiter {
+    struct waiter *next;
+    const void *condition; /* record, pump, or write completion */
+    xiaotai_signal_t wake;
+} waiter_t;
+static waiter_t *waiters;
+
+static void notify_locked(const void *condition)
+{
+    for (waiter_t *w = waiters; w; w = w->next)
+        if (w->condition == condition) xiaotai_signal_give(&w->wake);
+}
+
+static xiaotai_err_t wait_locked(const void *condition, int64_t until)
+{
+    if (!use_mutex) return XIAOTAI_ERR_NO_MEM;
+    waiter_t *w = xiaotai_mem_alloc(XIAOTAI_MEM_INTERNAL, sizeof *w);
+    if (!w) return XIAOTAI_ERR_NO_MEM;
+    const xiaotai_err_t err = xiaotai_signal_init(&w->wake);
+    if (err) {
+        xiaotai_mem_free(w);
+        return err;
+    }
+    w->condition = condition;
+    w->next = waiters;
+    waiters = w;
+    leave();
+    const int64_t left = until - xiaotai_time_us();
+    if (left > 0) (void)xiaotai_signal_take(&w->wake, (uint32_t)((left + 999) / 1000));
+    enter();
+    waiter_t **link = &waiters;
+    while (*link != w) link = &(*link)->next;
+    *link = w->next;
+    xiaotai_signal_deinit(&w->wake);
+    xiaotai_mem_free(w);
+    return XIAOTAI_OK;
+}
 
 static const xiaotai_preference_binding_t *binding(const char *name)
 {
@@ -133,6 +205,7 @@ static record_t *record_for(const xiaotai_preference_record_t *layout)
 
 xiaotai_err_t xiaotai_preferences_configure(const xiaotai_preferences_config_t *config)
 {
+    if (!ensure_lock()) return XIAOTAI_ERR_NO_MEM;
     if (config && !pref_bindings_valid(config)) return XIAOTAI_ERR_INVALID_ARG;
     snapshot_t *image = NULL;
     for (size_t i = 0; config && i < config->binding_count; ++i) {
@@ -173,6 +246,7 @@ static bool listener_taken(void)
 
 xiaotai_err_t xiaotai_preferences_set_listener(xiaotai_preferences_written_fn_t listener, void *ctx)
 {
+    if (!ensure_lock()) return XIAOTAI_ERR_NO_MEM;
     enter();
     const bool taken = listener && listener_taken();
     if (!taken) {
@@ -186,6 +260,7 @@ xiaotai_err_t xiaotai_preferences_set_listener(xiaotai_preferences_written_fn_t 
 
 xiaotai_err_t pref_setting_listener(pref_setting_written_fn listener)
 {
+    if (!ensure_lock()) return XIAOTAI_ERR_NO_MEM;
     enter();
     const bool taken = listener && listener_taken();
     if (!taken) {
@@ -225,12 +300,12 @@ static xiaotai_err_t load_field(const xiaotai_preference_binding_t *b, int32_t f
     xiaotai_err_t err = XIAOTAI_ERR_NOT_FOUND;
     if (record->state == RECORD_UNREAD && record->reading) {
         const int64_t deadline = xiaotai_time_us() + (int64_t)PREF_READ_TIMEOUT_MS * 1000;
-        do {
-            leave();
-            if (xiaotai_time_us() >= deadline) return XIAOTAI_ERR_TIMEOUT;
-            xiaotai_delay_ms(1);
-            enter();
-        } while (record->reading);
+        const unsigned epoch = atomic_load(&s_epoch);
+        while (record->reading) {
+            err = xiaotai_time_us() >= deadline ? XIAOTAI_ERR_TIMEOUT : wait_locked(record, deadline);
+            if (epoch != atomic_load(&s_epoch)) err = XIAOTAI_ERR_INVALID_STATE;
+            if (err) { leave(); return err; }
+        }
         err = record->read_result;
     } else if (record->state == RECORD_UNREAD) {
         record->reading = true;
@@ -240,6 +315,7 @@ static xiaotai_err_t load_field(const xiaotai_preference_binding_t *b, int32_t f
         enter();
         record->read_result = err;
         record->reading = false;
+        notify_locked(record);
         if (err == XIAOTAI_OK) {
             memcpy(record->raw, raw, b->record->size);
             record->state = RECORD_VALID;
@@ -287,6 +363,7 @@ static void note_cold_namespace(xiaotai_kv_read_stage_t stage, xiaotai_err_t res
 
 static xiaotai_err_t load_int(const char *key, int32_t fallback, int32_t *value, bool registering)
 {
+    if (!ensure_lock()) return XIAOTAI_ERR_NO_MEM;
     if (!pref_name_valid(key) || !value) return XIAOTAI_ERR_INVALID_ARG;
     enter();
     s.used = true;
@@ -308,6 +385,7 @@ static xiaotai_err_t load_int(const char *key, int32_t fallback, int32_t *value,
 
 static xiaotai_err_t load_text(const char *key, char *out, size_t capacity, bool registering)
 {
+    if (!ensure_lock()) return XIAOTAI_ERR_NO_MEM;
     if (!pref_name_valid(key) || !out || !capacity) return XIAOTAI_ERR_INVALID_ARG;
     enter();
     s.used = true;
@@ -333,6 +411,7 @@ xiaotai_err_t xiaotai_preferences_load_int(const char *key, int32_t fallback, in
 
 xiaotai_err_t xiaotai_preferences_packed_load_error(void)
 {
+    if (!ensure_lock()) return XIAOTAI_ERR_NO_MEM;
     xiaotai_err_t result = XIAOTAI_OK;
     enter();
     if (s.config.report_invalid_packed_load) {
@@ -473,6 +552,7 @@ static xiaotai_err_t remember_snapshot(const xiaotai_preference_binding_t *bindi
     group->next_retry = now;
     group->waiting_until = now + SNAPSHOT_ENQUEUE_US;
     ++s.stats.stores;
+    notify_locked(NULL);
     leave();
     arm(0);
     return XIAOTAI_OK;
@@ -480,6 +560,7 @@ static xiaotai_err_t remember_snapshot(const xiaotai_preference_binding_t *bindi
 
 static xiaotai_err_t remember(const char *key, int32_t value, const char *text, uint32_t revision)
 {
+    if (!ensure_lock()) return XIAOTAI_ERR_NO_MEM;
     if (!xiaotai_on_owner()) return XIAOTAI_ERR_INVALID_STATE;
     size_t length = 0;
     if (text) {
@@ -557,6 +638,7 @@ static xiaotai_err_t remember(const char *key, int32_t value, const char *text, 
                 }
             }
             s.waiting |= SLOT(index);
+            notify_locked(NULL);
         }
     }
     leave();
@@ -749,11 +831,13 @@ static void complete_packed_retry(xiaotai_err_t result, void *ctx)
     record->committing = false;
     s.packed_retry = false;
     atomic_fetch_sub(&s_pending, 1U);
+    notify_locked(NULL);
     leave();
 }
 
 xiaotai_err_t xiaotai_preferences_packed_maintenance(bool retry)
 {
+    if (!ensure_lock()) return XIAOTAI_ERR_NO_MEM;
     if (!xiaotai_on_owner() || !xiaotai_quiesced()) return XIAOTAI_ERR_INVALID_STATE;
     enter();
     if (atomic_load(&s_pending)) {
@@ -788,6 +872,7 @@ xiaotai_err_t xiaotai_preferences_packed_maintenance(bool retry)
         record->committing = false;
         s.packed_retry = false;
         atomic_fetch_sub(&s_pending, 1U);
+        notify_locked(NULL);
     }
     leave();
     return result;
@@ -824,6 +909,7 @@ static void complete_snapshot(xiaotai_err_t result, bool worker)
     group->active_edits.mask = 0;
     group->in_flight = false;
     atomic_fetch_sub(&s_pending, 1U);
+    notify_locked(NULL);
     leave();
 }
 
@@ -878,6 +964,7 @@ static void complete(xiaotai_err_t result, void *ctx)
         clear_slot(i);
     }
     s.in_flight &= ~finished;
+    notify_locked(NULL);
     leave();
 }
 
@@ -985,7 +1072,11 @@ static xiaotai_err_t pump(bool force, int64_t deadline)
         if (snapshot_rejected) complete_snapshot(err, false);
         if (err != XIAOTAI_OK) break;
     }
+    enter();
     atomic_store(&s_pumping, false);
+    notify_locked(&s_pumping);
+    if (!xiaotai_preferences_pending()) notify_locked(NULL);
+    leave();
     return err;
 }
 
@@ -1003,7 +1094,9 @@ bool xiaotai_preferences_pending(void) { return atomic_load(&s_pending) != 0U; }
 static xiaotai_err_t drain(uint32_t timeout_ms)
 {
     const int64_t deadline = xiaotai_time_us() + (int64_t)timeout_ms * 1000;
+    bool drained = false;
     while (xiaotai_preferences_pending()) {
+        drained = true;
         if (xiaotai_time_us() >= deadline) return XIAOTAI_ERR_TIMEOUT;
         const xiaotai_err_t err = pump(true, deadline);
         if (err != XIAOTAI_OK && err != XIAOTAI_ERR_NO_MEM && err != XIAOTAI_ERR_BUSY && err != XIAOTAI_ERR_TIMEOUT)
@@ -1011,24 +1104,29 @@ static xiaotai_err_t drain(uint32_t timeout_ms)
         const int64_t now = xiaotai_time_us();
         enter();
         const bool queued = s.waiting != 0;
-        const bool snapshot_queued = s.snapshot && s.snapshot->edits.mask;
-        const int64_t retry = !snapshot_queued ? 0 :
-            s.snapshot->in_flight ? now + SNAPSHOT_RETRY_US : s.snapshot->next_retry;
+        const bool snapshot = s.snapshot && s.snapshot->edits.mask;
+        const bool committing = s.in_flight || s.packed_retry || (s.snapshot && s.snapshot->in_flight);
+        const bool pumping = atomic_load(&s_pumping);
+        int64_t until = deadline;
+        /* Only storage admission has no completion callback of its own.
+         * Preserve the snapshot retry clock and the bounded ordinary
+         * admission backoff. An edit or completion wakes either early. */
+        if (!pumping && snapshot && !s.snapshot->in_flight && s.snapshot->next_retry < until)
+            until = s.snapshot->next_retry;
+        if (queued && !pumping && now + PREF_FLUSH_POLL_MS * 1000 < until)
+            until = now + PREF_FLUSH_POLL_MS * 1000;
+        xiaotai_err_t wait = XIAOTAI_OK;
+        if (xiaotai_preferences_pending() && (queued || snapshot || committing || pumping) && until > now)
+            wait = wait_locked(pumping ? &s_pumping : NULL, until);
         leave();
-        const int64_t left = deadline - now;
-        if (left <= 0 && xiaotai_preferences_pending()) return XIAOTAI_ERR_TIMEOUT;
-        if (snapshot_queued && !queued && left > 0) {
-            /* The forced barrier honors the same retry clock as the owner:
-             * no busy loop, and no repeated attempts between retry points. */
-            const int64_t until_retry = retry > now ? retry - now : 1000;
-            const int64_t pause = until_retry < left ? until_retry : left;
-            xiaotai_delay_ms((uint32_t)((pause + 999) / 1000));
-        } else if (queued || err == XIAOTAI_ERR_BUSY) {
-            if (left >= 1000) xiaotai_delay_ms(left >= PREF_FLUSH_POLL_MS * 1000U ? PREF_FLUSH_POLL_MS : 1U);
-        } else {
-            const xiaotai_err_t wait = xiaotai_kv_flush(left > 0 ? (uint32_t)(left / 1000) : 0);
-            if (wait != XIAOTAI_OK) return wait;
-        }
+        if (wait) return wait;
+    }
+    /* A timer-submitted job can clear pending before we sample in_flight.
+     * KV retires its slot only after the completion callback returns. */
+    if (drained) {
+        const int64_t left = deadline - xiaotai_time_us();
+        const xiaotai_err_t err = xiaotai_kv_flush(left > 0 ? (uint32_t)((left + 999) / 1000) : 0);
+        if (err) return err;
     }
     if (xiaotai_on_owner()) arm(0);
     return XIAOTAI_OK;
@@ -1036,6 +1134,7 @@ static xiaotai_err_t drain(uint32_t timeout_ms)
 
 static xiaotai_err_t flush(uint32_t timeout_ms, bool maintenance)
 {
+    if (!ensure_lock()) return XIAOTAI_ERR_NO_MEM;
     if (maintenance) {
         enter();
         const xiaotai_err_t cold = s.snapshot ? s.snapshot->cold_load_error :
@@ -1072,6 +1171,10 @@ xiaotai_err_t xiaotai_preferences_maintenance_flush(uint32_t timeout_ms) { retur
 void xiaotai_preferences_stats(xiaotai_preferences_stats_t *stats)
 {
     if (!stats) return;
+    if (!ensure_lock()) {
+        *stats = (xiaotai_preferences_stats_t){0};
+        return;
+    }
     enter();
     *stats = s.stats;
     if (s.snapshot && s.snapshot->edits.mask) ++stats->pending;
@@ -1082,6 +1185,7 @@ void xiaotai_preferences_stats(xiaotai_preferences_stats_t *stats)
 
 void xiaotai_preferences_reset(void)
 {
+    if (!ensure_lock()) return;
     /* Host reboot fixtures stop the framework and drain KV before dropping
      * static state. An old timer cannot act on the next boot's configuration. */
     atomic_fetch_add(&s_epoch, 1U);
@@ -1090,7 +1194,14 @@ void xiaotai_preferences_reset(void)
     enter();
     snapshot_t *image = NULL;
     maintenance_t *maintenance = NULL;
-    if (!s.in_flight && !s.packed_retry && !(s.snapshot && s.snapshot->in_flight) && !atomic_load(&s_pumping)) {
+    bool reading = false;
+    for (unsigned i = 0; i < PREF_RECORD_SLOTS; ++i) {
+        reading |= s.records[i].reading;
+        notify_locked(&s.records[i]);
+    }
+    notify_locked(NULL);
+    notify_locked(&s_pumping);
+    if (!reading && !s.in_flight && !s.packed_retry && !(s.snapshot && s.snapshot->in_flight) && !atomic_load(&s_pumping)) {
         image = s.snapshot;
         maintenance = s.maintenance;
         memset(&s, 0, sizeof(s));

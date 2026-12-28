@@ -14,7 +14,7 @@ static char trace[64];
 static unsigned count;
 static int64_t now;
 static xiaotai_err_t startup;
-static enum { NORMAL, SOFTWARE, OPEN_FAIL, INSTALL_FAIL, START_FAIL, SNAP_FAIL, TIMEOUT, LOOP_FAIL } mode;
+static enum { NORMAL, SOFTWARE, OPEN_FAIL, INSTALL_FAIL, START_FAIL, SNAP_FAIL, BUSY_ONCE, UNPUBLISHED, TIMEOUT, LOOP_FAIL } mode;
 static void record(char c) { assert(count + 1 < sizeof(trace)); trace[count++] = c; trace[count] = 0; }
 static int fill(void *ctx, const xiaotai_ui_surface_buffer_t *dst,
                 const xiaotai_ui_surface_rect_t *rect, uint32_t color)
@@ -90,11 +90,32 @@ void xiaotai_app_start(const char *url, void (*boot)(void))
 }
 xiaotai_err_t xiaotai_live_start_last_error(void) { return startup; }
 int64_t xiaotai_time_us(void) { return now; }
-void xiaotai_delay_ms(uint32_t ms) { assert(ms == 2); now += 2000000; }
+void xiaotai_delay_ms(uint32_t ms) { (void)ms; assert(false); }
+static bool signaled;
+xiaotai_err_t xiaotai_signal_init(xiaotai_signal_t *sig) { assert(sig); return XIAOTAI_OK; }
+void xiaotai_signal_deinit(xiaotai_signal_t *sig) { assert(sig && trace[count - 1] == 'F'); }
+void xiaotai_signal_give(xiaotai_signal_t *sig) { assert(sig); signaled = true; }
+bool xiaotai_signal_take(xiaotai_signal_t *sig, uint32_t ms)
+{
+    assert(sig);
+    const bool received = signaled;
+    signaled = false;
+    if (!received) now += ms * 1000;
+    return received;
+}
+xiaotai_err_t xiaotai_run(void (*fn)(void *), void *ctx)
+{
+    if (mode != TIMEOUT) fn(ctx);
+    return XIAOTAI_OK;
+}
 xiaotai_err_t xiaotai_ui_snapshot(xiaotai_ui_snapshot_t *out)
 {
     record('S');
-    if (mode == TIMEOUT) return XIAOTAI_ERR_BUSY;
+    if (mode == UNPUBLISHED) {
+        if (count <= 6) return XIAOTAI_OK;
+        assert(now >= 1000);
+    }
+    if (mode == TIMEOUT || (mode == BUSY_ONCE && count == 5)) return XIAOTAI_ERR_BUSY;
     if (mode == SNAP_FAIL) return XIAOTAI_FAIL;
     out->revision = 1;
     return XIAOTAI_OK;
@@ -150,6 +171,11 @@ int main(void)
     check(hooks, 75, "LAOIQUCFRNX");
     mode = SNAP_FAIL;
     check(hooks, 75, "LAOISQUCFRNX");
+    mode = BUSY_ONCE;
+    check(hooks, 0, "LAOISSTQUCFRNX");
+    mode = UNPUBLISHED;
+    now = 0;
+    check(hooks, 0, "LAOISSSTQUCFRNX");
     mode = TIMEOUT;
     check(hooks, 75, "LAOISQUCFRNX");
     mode = LOOP_FAIL;

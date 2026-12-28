@@ -46,8 +46,15 @@ int64_t __wrap_xiaotai_time_us(void) { return f.now; }
 
 void __wrap_xiaotai_delay_ms(uint32_t ms)
 {
-    assert(ms && f.txn.active && f.cleanup && f.sleeps < f.aborts);
+    (void)ms;
+    assert(0 && "abort backoff must be interruptible");
+}
+
+bool xiaotai_task_wait_notify(uint32_t ms)
+{
+    assert(ms == 100 && f.txn.active && f.cleanup && f.sleeps < f.aborts);
     ++f.sleeps;
+    return f.sleeps == 1; /* interrupted once, then a real retry deadline */
 }
 
 static bool notify(live_ota_step_t step, uint8_t percent, void *ctx)

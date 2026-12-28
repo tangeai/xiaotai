@@ -34,6 +34,27 @@ static atomic_uint g_live_bind_task_creates;
 static atomic_bool g_drop_puback, g_reject_commit, g_bad_readback, g_send_grant, g_block_report;
 static atomic_bool g_hold_bind_close_busy;
 static atomic_uint g_bind_close_calls;
+static _Thread_local bool closing;
+static atomic_bool stretch_close;
+static xiaotai_signal_t backoff;
+void __real_xiaotai_delay_ms(uint32_t);
+void __wrap_xiaotai_delay_ms(uint32_t ms)
+{
+    assert(!closing || ms != 10);
+    __real_xiaotai_delay_ms(ms);
+}
+
+bool __real_xiaotai_signal_take(xiaotai_signal_t *, uint32_t);
+bool __wrap_xiaotai_signal_take(xiaotai_signal_t *sig, uint32_t ms)
+{
+    if (closing && atomic_exchange(&stretch_close, false)) {
+        (void)__real_xiaotai_signal_take(sig, 0);
+        xiaotai_signal_give(&backoff);
+        assert(__real_xiaotai_signal_take(sig, 3000));
+        return true;
+    }
+    return __real_xiaotai_signal_take(sig, ms);
+}
 static atomic_int g_publish_err;
 static atomic_bool g_saw_pending_confirm, g_saw_saving;
 static xiaotai_signal_t g_settled, g_report_entered, g_report_release;
@@ -72,6 +93,21 @@ static void respond(void *ctx, const xiaotai_http_host_request_t *q, xiaotai_htt
 }
 
 static _Thread_local unsigned g_in_port_mqtt_create;
+static _Thread_local uintptr_t bulk_start, bulk_end;
+
+void __real_xiaotai_mem_free(void *);
+void __wrap_xiaotai_mem_free(void *p)
+{
+    if ((uintptr_t)p == bulk_start) bulk_start = bulk_end = 0;
+    __real_xiaotai_mem_free(p);
+}
+
+xiaotai_err_t __real_xiaotai_signal_init(xiaotai_signal_t *);
+xiaotai_err_t __wrap_xiaotai_signal_init(xiaotai_signal_t *sig)
+{
+    assert((uintptr_t)sig < bulk_start || (uintptr_t)sig >= bulk_end);
+    return __real_xiaotai_signal_init(sig);
+}
 static atomic_uint g_bulk_large_callocs;
 static atomic_uint g_internal_header_callocs;
 static atomic_bool g_has_external_ram;
@@ -99,7 +135,12 @@ void *__wrap_xiaotai_mem_calloc(xiaotai_mem_kind_t kind, size_t count, size_t si
             atomic_fetch_add(&g_internal_header_callocs, 1U);
         }
     }
-    return __real_xiaotai_mem_calloc(kind, count, size);
+    void *p = __real_xiaotai_mem_calloc(kind, count, size);
+    if (p && kind == XIAOTAI_MEM_BULK) {
+        bulk_start = (uintptr_t)p;
+        bulk_end = bulk_start + total;
+    }
+    return p;
 }
 
 xiaotai_err_t __real_xiaotai_mqtt_create_with_options(const xiaotai_mqtt_config_t *,
@@ -159,7 +200,8 @@ xiaotai_err_t __real_xiaotai_cloud_service_bind_close(Session *s);
 xiaotai_err_t __wrap_xiaotai_cloud_service_bind_close(Session *s)
 {
     atomic_fetch_add(&g_bind_close_calls, 1U);
-    if (atomic_load(&g_hold_bind_close_busy)) return XIAOTAI_ERR_BUSY;
+    closing = atomic_load(&g_hold_bind_close_busy);
+    if (closing) return XIAOTAI_ERR_BUSY;
     return __real_xiaotai_cloud_service_bind_close(s);
 }
 
@@ -761,6 +803,27 @@ static void test_cancel_during_report_never_exposes_late_code(void)
     assert(xiaotai_cloud_service_session_destroy(&s) == XIAOTAI_OK);
 }
 
+static void test_reset_interrupts_close(void)
+{
+    Session *s = NULL;
+    g_send_grant = false;
+    g_block_report = true;
+    boot(true, false, false, &s);
+    uint64_t gen = 1;
+    assert(run_on_owner(start_cb, &gen) == XIAOTAI_OK);
+    assert(xiaotai_signal_take(&g_report_entered, 3000));
+    action_arg_t cancel = {.action = XIAOTAI_UI_BIND_CANCEL, .generation = gen};
+    assert(run_on_owner(action_cb, &cancel) == XIAOTAI_OK);
+    g_hold_bind_close_busy = stretch_close = true;
+    g_block_report = false;
+    xiaotai_signal_give(&g_report_release);
+    assert(xiaotai_signal_take(&backoff, 2000));
+    g_hold_bind_close_busy = false;
+    xiaotai_live_binding_reset_timeout(500);
+    assert(!xiaotai_live_binding_wait_workers_idle(500));
+    assert(!xiaotai_cloud_service_session_destroy(&s));
+}
+
 static void test_p0_5_reset_timeout_while_worker_blocked_in_slow_call(void)
 {
     Session *s = NULL;
@@ -949,7 +1012,10 @@ int main(void)
     test_default_auto_bind_without_local_confirm();
     test_default_auto_bind_save_failed_retry_and_waiting_cancel();
     test_cancel_ends_a_blocked_receive();
+    assert(!xiaotai_signal_init(&backoff));
     test_cancel_during_report_never_exposes_late_code();
+    test_reset_interrupts_close();
+    xiaotai_signal_deinit(&backoff);
     test_default_auto_bind_unknown_delivery_not_sent_and_reboot_login();
     atomic_store(&g_has_external_ram, true);
     test_optin_local_confirm_happy_path_and_external_rejection();

@@ -23,7 +23,8 @@ if(TEST desk_ota_actions)
     target_link_options(desk_ota_actions PRIVATE LINKER:--wrap=xiaotai_run LINKER:--wrap=xiaotai_task_create)
 endif()
 if(TEST desk_ota_maintenance)
-    target_link_options(desk_ota_maintenance PRIVATE LINKER:--wrap=xiaotai_restart_request)
+    target_link_options(desk_ota_maintenance PRIVATE LINKER:--wrap=xiaotai_restart_request
+        LINKER:--wrap=xiaotai_delay_ms LINKER:--wrap=xiaotai_task_wait_notify LINKER:--wrap=xiaotai_signal_init)
 endif()
 
 set(live_business_sources live_business_test.c view_devices.c ../../media/tests/camera_fixture.c)
@@ -59,6 +60,15 @@ foreach(target desk_live_business desk_live_business_small_book)
         set_tests_properties(${target} PROPERTIES TIMEOUT 30)
     endif()
 endforeach()
+
+xiaotai_host_test(desk_local_sound SOURCES live_session_sound_test.c ../src/live_session_sound.c
+    ../../desk/companion/sound_results.c ../../desk/companion/sound_worker.c
+    INCLUDE_ONLY xiaotai_desk INCLUDE ../src ../../desk/companion ../../identity/include
+    ../../identity/src ../../cloud/include ../../room/include LINK xiaotai_port m TIMEOUT 20)
+target_compile_definitions(desk_local_sound PRIVATE XIAOTAI_LIVE_LOCAL_UI=1 XIAOTAI_LIVE_PACKET_AUDIO=1
+    SOUND_TEST_WRAP_WAITS=1)
+target_link_options(desk_local_sound PRIVATE LINKER:--wrap=xiaotai_time_us LINKER:--wrap=xiaotai_task_exit
+    LINKER:--wrap=xiaotai_delay_ms LINKER:--wrap=xiaotai_signal_take)
 
 # Replay the opt-in local session paths in separate processes. Their test
 # clocks and owners must not be linked into the default desk application.
@@ -116,12 +126,9 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING)
     desk_local_case(observe live_session_observe_test.c ../src/live_session_observe.c
         ../../desk/companion/scene_evidence.c ../../desk/companion/vision_rules.c ../../desk/companion/vision_alarm.c)
     target_compile_definitions(desk_local_observe PRIVATE XT_WAKE_MODEL=1)
-    desk_local_case(sound live_session_sound_test.c ../src/live_session_sound.c
-        ../../desk/companion/sound_results.c ../../desk/companion/sound_worker.c)
-    foreach(target desk_local_handoff desk_local_observe desk_local_sound)
+    foreach(target desk_local_handoff desk_local_observe)
         target_link_options(${target} PRIVATE LINKER:--wrap=xiaotai_time_us)
     endforeach()
-    target_link_options(desk_local_sound PRIVATE LINKER:--wrap=xiaotai_task_exit)
     desk_local_case(evidence ../../desk/companion/scene_evidence_test.c ../../desk/companion/scene_evidence.c
         ../../desk/companion/vision_rules.c ../../desk/companion/vision_alarm.c)
     desk_local_case(results ../../desk/companion/sound_results_test.c ../../desk/companion/sound_results.c)
