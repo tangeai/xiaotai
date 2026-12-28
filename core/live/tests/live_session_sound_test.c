@@ -27,6 +27,43 @@ static atomic_uint entered, finished;
 static atomic_bool reply, canceled, defer_cancel, hold_open;
 static atomic_uint opening;
 static uint32_t opens, posts, cancels, closed;
+static atomic_bool hold_cancel;
+static xiaotai_signal_t closing, shutdown_wait, paused;
+
+/* CMake can observe both waits directly. The standalone terminal replay
+ * synchronizes at the service return and shutdown entry instead. */
+#if defined(SOUND_TEST_WRAP_WAITS)
+static _Thread_local bool joining, finishing, announced;
+
+void __real_xiaotai_delay_ms(uint32_t);
+void __wrap_xiaotai_delay_ms(uint32_t ms)
+{
+    assert(!joining && !finishing);
+    __real_xiaotai_delay_ms(ms);
+}
+
+bool __real_xiaotai_signal_take(xiaotai_signal_t *, uint32_t);
+bool __wrap_xiaotai_signal_take(xiaotai_signal_t *sig, uint32_t ms)
+{
+    if (joining && !announced) {
+        announced = true;
+        xiaotai_signal_give(&shutdown_wait);
+    }
+    if (finishing) {
+        finishing = false;
+        xiaotai_signal_give(&closing);
+    }
+    return __real_xiaotai_signal_take(sig, ms);
+}
+#endif
+
+static void pause_session(void *ctx)
+{
+    (void)ctx;
+    live_local_sound_pause();
+    xiaotai_signal_give(&paused);
+    xiaotai_task_exit();
+}
 static char fixture, request_id[65];
 static xiaotai_cloud_recognition_query request;
 static xiaotai_cloud_recognition_info info;
@@ -147,6 +184,11 @@ xiaotai_err_t xiaotai_cloud_recognition_execute(xiaotai_cloud_recognition_reques
         xiaotai_delay_ms(1);
     }
     atomic_store(&reply, false);
+#if defined(SOUND_TEST_WRAP_WAITS)
+    finishing = atomic_load(&hold_cancel);
+#else
+    if (hold_cancel) xiaotai_signal_give(&closing);
+#endif
     return atomic_load(&canceled) ? XIAOTAI_ERR_INVALID_STATE : XIAOTAI_OK;
 }
 xiaotai_err_t xiaotai_cloud_recognition_cancel(xiaotai_cloud_recognition_request *r, xiaotai_cloud_recognition_id id)
@@ -154,12 +196,17 @@ xiaotai_err_t xiaotai_cloud_recognition_cancel(xiaotai_cloud_recognition_request
     assert((void *)r == &fixture && id.epoch == request.id.epoch && id.serial == request.id.serial);
     ++cancels;
     atomic_store(&canceled, true);
+    if (hold_cancel) {
+        assert(xiaotai_signal_take(&shutdown_wait, 2000));
+        hold_cancel = false;
+    }
     return XIAOTAI_OK;
 }
 xiaotai_err_t xiaotai_cloud_recognition_read(const xiaotai_cloud_recognition_request *r,
                                              xiaotai_cloud_recognition_info *v)
 {
     assert((const void *)r == &fixture);
+    assert(!hold_cancel);
     *v = info;
     return XIAOTAI_OK;
 }
@@ -196,6 +243,7 @@ xiaotai_err_t xiaotai_cloud_recognition_take_audio(xiaotai_cloud_recognition_req
 xiaotai_err_t xiaotai_cloud_recognition_close(xiaotai_cloud_recognition_request **r)
 {
     assert((void *)*r == &fixture);
+    assert(!hold_cancel);
     ++closed;
     *r = NULL;
     return XIAOTAI_OK;
@@ -374,6 +422,38 @@ int main(void)
     }
     sound_worker_shutdown();
     assert(cancels == 6);
+    assert(!xiaotai_signal_init(&closing) && !xiaotai_signal_init(&shutdown_wait));
+    assert(!xiaotai_signal_init(&paused));
+    for (unsigned i = 0; i < 32; ++i) {
+        live_local_sound_resume();
+        xiaotai_cloud_recognition_query q = {
+            .op = XIAOTAI_RECOGNITION_CONFIG, .id = {epoch, request.id.serial + 1U}};
+        hold_cancel = true;
+        assert(!sound_worker_start(state.cloud_session, &q, 0, NULL));
+        await_count(&entered, ++step);
+        xiaotai_task_t task;
+        assert(!xiaotai_task_create(&(xiaotai_task_config_t){
+            .name = "pause", .entry = pause_session, .stack_bytes = 65536,
+            .stack = XIAOTAI_MEM_INTERNAL, .priority = 3, .core = XIAOTAI_CORE_ANY}, &task));
+        assert(xiaotai_signal_take(&closing, 2000));
+        assert(hold_cancel && !live_local_sound_idle());
+#if defined(SOUND_TEST_WRAP_WAITS)
+        announced = false;
+        joining = true;
+#else
+        xiaotai_signal_give(&shutdown_wait);
+#endif
+        sound_worker_shutdown();
+#if defined(SOUND_TEST_WRAP_WAITS)
+        joining = false;
+#endif
+        assert(xiaotai_signal_take(&paused, 2000));
+        assert(live_local_sound_idle() && closed == step && opens == closed && cancels == i + 7);
+        await_count(&finished, step + i + 1U);
+    }
+    xiaotai_signal_deinit(&closing);
+    xiaotai_signal_deinit(&shutdown_wait);
+    xiaotai_signal_deinit(&paused);
     puts("sound owner, worker cancellation and idempotent status recovery passed");
     return 0;
 }

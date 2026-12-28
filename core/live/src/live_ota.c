@@ -15,7 +15,8 @@ enum { PROBE_FIRST_MS = 250, PROBE_MAX_MS = 4000 };
 typedef enum { PROBE, OBSERVE, QUERY, PREPARE, INSTALL } job_t;
 
 typedef struct {
-    bool running, cancelling, cancelled;
+    bool running, cancelling, cancelled, listening;
+    xiaotai_task_t listener;
     live_ota_step_t step;
     uint8_t percent;
     xiaotai_ota_boot_result_t boot;
@@ -45,6 +46,35 @@ static struct {
 /* Never reuse a gesture, even across a framework stop/start in one boot. */
 static uint64_t s_generation;
 static uintptr_t s_epoch;
+/* A stopping owner must not compete with external callers for its wake.
+ * Both latches outlive all epochs. External joiners pass completion on
+ * before leaving, including when reset has already wiped the mailbox. */
+static xiaotai_signal_t owner_progress, stop_progress;
+static bool stop_sync_ready;
+enum { RESET_WATCHDOG_MS = 100 };
+
+static bool prepare_stops_locked(void)
+{
+    if (stop_sync_ready) return true;
+    if (xiaotai_signal_init(&owner_progress)) return false;
+    if (xiaotai_signal_init(&stop_progress)) {
+        xiaotai_signal_deinit(&owner_progress);
+        return false;
+    }
+    stop_sync_ready = true;
+    return true;
+}
+
+static void wake_stops_locked(void)
+{
+    xiaotai_signal_give(&owner_progress);
+    xiaotai_signal_give(&stop_progress);
+}
+
+static void wake_transfer_locked(void)
+{
+    if (s.io.listening) xiaotai_task_notify(&s.io.listener);
+}
 
 static void poll_owner(void *ctx);
 static void retry_probe_owner(void *ctx);
@@ -79,17 +109,22 @@ static void close_owner_locked(void)
         if (err) {
             /* The stage is irreversible. Retry only the restart handoff. */
             s.stop_queued = !xiaotai_timer_start(RESTART_RETRY_MS, stop_owner, (void *)epoch, &s.timer);
+            wake_stops_locked();
             return;
         }
     }
     xiaotai_live_wipe(&s, sizeof s);
+    wake_stops_locked();
     if (g_live.registered && !g_live.ai.io_stopping) live_publish_locked();
 }
 
 static void owner_leave_locked(void)
 {
     --s.owner_busy;
-    if (s.stopping) close_owner_locked();
+    if (s.stopping) {
+        close_owner_locked();
+        wake_stops_locked();
+    }
 }
 
 static void publish_locked(uint8_t stage, uint8_t failure, uint8_t action)
@@ -158,6 +193,7 @@ xiaotai_err_t live_ota_post_locked(const xiaotai_ui_request_t *req)
     if (err) return err == XIAOTAI_ERR_NO_MEM ? XIAOTAI_ERR_BUSY : err;
     /* The owner must take this same lock. No failed enqueue consumes an opportunity. */
     s.pending = req->action;
+    if (s.pending == XIAOTAI_UI_OTA_CANCEL) wake_transfer_locked();
     s.pending_gen = req->generation;
     s.pending_stage = s.view.stage;
     s.view.actions = 0;
@@ -181,7 +217,8 @@ static bool report(live_ota_step_t step, uint8_t percent, void *ctx)
         live_lock_release();
         if (!proceed || !wait) return proceed;
         if (!xiaotai_framework_active()) return false;
-        xiaotai_delay_ms(2);
+        /* Reset can discard the owner timer without running a stop job. */
+        (void)xiaotai_task_wait_notify(RESET_WATCHDOG_MS);
     }
 }
 
@@ -192,7 +229,11 @@ static void worker(void *ctx)
     live_ota_result_t outcome = LIVE_OTA_TRANSFER_ERROR;
     xiaotai_ota_boot_result_t boot = XIAOTAI_OTA_BOOT_UNSUPPORTED;
     if (s.job == INSTALL) {
-        outcome = live_ota_transfer(s.session, &s.offer, s.writer, s.observer, report, NULL);
+        live_lock_acquire();
+        s.io.listening = !xiaotai_task_borrow_current(&s.io.listener);
+        const bool start = s.io.listening && !s.stopping && !s.io.cancelled;
+        live_lock_release();
+        if (start) outcome = live_ota_transfer(s.session, &s.offer, s.writer, s.observer, report, NULL);
     } else if (s.job != OBSERVE) {
         xiaotai_ota_writer_caps_t caps = {0};
         const xiaotai_err_t err = s.writer->query(&caps);
@@ -214,7 +255,9 @@ static void worker(void *ctx)
     s.io.boot = boot;
     s.io.query_result = result;
     s.io.transfer_result = outcome;
+    s.io.listening = false;
     s.io.running = false;
+    if (s.stopping) wake_stops_locked();
     live_lock_release();
     xiaotai_task_exit();
 }
@@ -225,6 +268,7 @@ static void cancel_worker(void *ctx)
     (void)xiaotai_cloud_ota_cancel(s.session, s.query_gen);
     live_lock_acquire();
     s.io.cancelling = false;
+    if (s.stopping) wake_stops_locked();
     live_lock_release();
     xiaotai_task_exit();
 }
@@ -487,7 +531,11 @@ static void poll_owner(void *ctx)
                 s.timer = 0;
             }
         } else if (!s.pending && s.job == INSTALL) {
+            const uint8_t previous = s.view.stage;
             progress_locked();
+            if (s.view.stage != previous &&
+                (s.io.step == LIVE_OTA_VERIFYING || s.io.step == LIVE_OTA_COMMITTING))
+                wake_transfer_locked();
         }
     } else if (s.job == PROBE || s.job == OBSERVE) finish_probe_locked();
     else if (s.job == QUERY) finish_query_locked();
@@ -564,7 +612,7 @@ void live_ota_start(xiaotai_cloud_service_session *session, const xiaotai_ota_wr
         !writer->verify || !writer->stage || !writer->abort || !local || !local->build_number ||
         !valid_version(local->firmware_version, sizeof local->firmware_version)) return;
     live_lock_acquire();
-    if (!s.session && s_epoch < UINTPTR_MAX) {
+    if (!s.session && s_epoch < UINTPTR_MAX && prepare_stops_locked()) {
         s.epoch = ++s_epoch;
         s.session = session;
         s.writer = writer;
@@ -602,12 +650,15 @@ void live_ota_stop(void)
     }
     const bool first = !s.stopping;
     s.stopping = true;
+    wake_transfer_locked();
     if (owner && s.owner_busy) {
         /* Reentrant guard/release: the enclosing frame runs cleanup. */
         live_lock_release();
         return;
     }
-    if (first && s.io.running && !s.io.cancelling && s.query_gen && !owner) {
+    if (first && s.io.running && !s.io.cancelling && s.query_gen && owner) {
+        (void)launch_locked(true);
+    } else if (first && s.io.running && !s.io.cancelling && s.query_gen) {
         xiaotai_cloud_service_session *session = s.session;
         const uint64_t generation = s.query_gen;
         s.io.cancelling = true;
@@ -615,11 +666,13 @@ void live_ota_stop(void)
         (void)xiaotai_cloud_ota_cancel(session, generation);
         live_lock_acquire();
         s.io.cancelling = false;
+        wake_stops_locked();
     }
     while (s.epoch == epoch) {
         if (!s.owner_busy && !s.io.running && !s.io.cancelling) {
             if (!xiaotai_framework_active() || (!s.ticket && !s.timer)) {
                 xiaotai_live_wipe(&s, sizeof s);
+                wake_stops_locked();
                 break;
             }
             if (owner) {
@@ -628,10 +681,15 @@ void live_ota_stop(void)
             }
             if (!s.stop_queued) s.stop_queued = !xiaotai_run(stop_owner, (void *)epoch);
         }
+        /* Queue pressure has no space notification. A successful enqueue
+         * is acknowledged by close_owner_locked, unless reset drops it. */
+        const uint32_t wait_ms = (live_ota_borrowed_locked() || s.stop_queued) ?
+                                 RESET_WATCHDOG_MS : POLL_MS;
         live_lock_release();
-        xiaotai_delay_ms(5);
+        (void)xiaotai_signal_take(owner ? &owner_progress : &stop_progress, wait_ms);
         live_lock_acquire();
     }
+    if (!owner) xiaotai_signal_give(&stop_progress);
     live_lock_release();
 }
 

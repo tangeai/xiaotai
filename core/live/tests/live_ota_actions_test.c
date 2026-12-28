@@ -95,6 +95,7 @@ xiaotai_cloud_ota_result __wrap_xiaotai_cloud_ota_cancel(xiaotai_cloud_service_s
 {
     assert(s == session && gen == last_generation && !xiaotai_on_owner());
     cancel_seen = true;
+    hold_query = false;
     return XIAOTAI_CLOUD_OTA_OK;
 }
 
@@ -300,6 +301,30 @@ static void boot_results(const xiaotai_framework_config_t *fw)
     xiaotai_live_reset();
 }
 
+static void shutdown_owner(void *ctx)
+{
+    (void)ctx;
+    live_ota_stop();
+    xiaotai_signal_give(&paused);
+}
+
+static void stop_blocked_query(const xiaotai_framework_config_t *fw)
+{
+    observed_at = 0;
+    boot_result = XIAOTAI_OTA_BOOT_NORMAL;
+    hold_query = true;
+    cancel_seen = false;
+    const unsigned before = queries;
+    assert(!xiaotai_framework_start(fw));
+    submit(wait_stage(XIAOTAI_UI_OTA_IDLE), XIAOTAI_UI_OTA_CHECK);
+    for (unsigned i = 0; i < 1000 && queries == before; ++i) xiaotai_delay_ms(1);
+    assert(queries == before + 1 && !xiaotai_run(shutdown_owner, NULL));
+    /* Only the cancel callback releases the blocked query. */
+    assert(xiaotai_signal_take(&paused, 2000) && cancel_seen && !hold_query);
+    xiaotai_framework_reset();
+    xiaotai_live_reset();
+}
+
 int main(void)
 {
     xiaotai_ui_ota_snapshot_t prefix = {.version = 99, .size = 0, .generation = 88};
@@ -429,6 +454,7 @@ int main(void)
     no_slot = false;
     probe_retries(&fw);
     boot_results(&fw);
+    stop_blocked_query(&fw);
     xiaotai_signal_deinit(&wake);
     xiaotai_signal_deinit(&paused);
     return 0;

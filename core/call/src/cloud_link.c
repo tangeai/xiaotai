@@ -5,23 +5,45 @@
 #include "xiaotai/task_scope.h"
 #include "xiaotai/port/atomic.h"
 
+static xiaotai_critical_t generation_lock;
+
+/* Publish an initialized latch before entering the one-time setup. The
+ * winner opens it, then each cold caller passes the token to the next.
+ * Only simultaneous construction of the latch itself needs a second
+ * candidate. Never publish a caller's stack or wait on its notification. */
+static bool ensure_lock(void)
+{
+    static atomic_bool ready, claimed;
+    static xiaotai_signal_t storage;
+    static _Atomic(xiaotai_signal_t *) gate;
+    if (atomic_load(&ready)) return true;
+    xiaotai_signal_t *signal = atomic_load(&gate);
+    if (!signal) {
+        xiaotai_signal_t *candidate = !atomic_exchange(&claimed, true) ? &storage :
+                                      xiaotai_mem_alloc(XIAOTAI_MEM_INTERNAL, sizeof *candidate);
+        if (candidate && !xiaotai_signal_init(candidate)) {
+            if (atomic_compare_exchange_strong(&gate, &signal, candidate)) {
+                xiaotai_critical_init(&generation_lock);
+                atomic_store(&ready, true);
+                xiaotai_signal_give(candidate);
+                return true;
+            }
+            xiaotai_signal_deinit(candidate);
+        }
+        if (candidate == &storage) atomic_store(&claimed, false);
+        else xiaotai_mem_free(candidate);
+        signal = atomic_load(&gate);
+        if (!signal) return false;
+    }
+    (void)xiaotai_signal_take(signal, XIAOTAI_WAIT_FOREVER);
+    xiaotai_signal_give(signal);
+    return true;
+}
+
 uint64_t business_generation(uint64_t floor)
 {
-    /* Shared by the framework owner and live workers across resets. Only
-     * initialization uses a word-sized atomic on 32-bit targets. */
-    static xiaotai_critical_t generation_lock;
-    static atomic_uint init_state;
     static uint64_t last;
-    enum { UNINITIALIZED, INITIALIZING, READY };
-    if (atomic_load(&init_state) != READY) {
-        unsigned expected = UNINITIALIZED;
-        if (atomic_compare_exchange_strong(&init_state, &expected, INITIALIZING)) {
-            xiaotai_critical_init(&generation_lock);
-            atomic_store(&init_state, READY);
-        } else {
-            while (atomic_load(&init_state) != READY) xiaotai_delay_ms(1);
-        }
-    }
+    if (!ensure_lock()) return 0;
     xiaotai_critical_enter(&generation_lock);
     const uint64_t next = last < floor ? floor : last + 1;
     last = next;
@@ -42,6 +64,10 @@ void cloud_link_end(cloud_link *link) { *link = (cloud_link){0}; }
 #else
 #define RTC(x) XIAOTAI_CLOUD_SERVICE_RTC_##x
 static xiaotai_critical_t lock;
+/* The owner creates this once. Framework reset joins the scope but
+ * supplies no shutdown callback, so idle waits also check liveness. */
+static xiaotai_signal_t changed;
+enum { RESET_CHECK_MS = 20, BUSY_RETRY_MS = 10 };
 static bool initialized;
 static xiaotai_task_scope_t *scope;
 static cloud_link desired;
@@ -59,7 +85,7 @@ static void report(const char *name, uint64_t gen, xiaotai_err_t err)
     const xiaotai_cloud_service_rtc_event ev = {gen, err ? RTC(ENDED) : RTC(CONNECTED), err};
     while (snapshot().generation == gen && xiaotai_framework_active() &&
            xiaotai_event_emit(name, NULL, &ev, sizeof ev) != XIAOTAI_OK)
-        xiaotai_delay_ms(10);
+        (void)xiaotai_signal_take(&changed, BUSY_RETRY_MS);
 }
 
 static void serve(cloud_link link)
@@ -90,16 +116,18 @@ static void serve(cloud_link link)
             if (desired.generation == gen) desired.key = false;
             xiaotai_critical_exit(&lock);
             (void)xiaotai_cloud_service_rtc_request_key(session, gen, 1);
+        } else {
+            (void)xiaotai_signal_take(&changed, RESET_CHECK_MS);
+            continue;
         }
         if (err) {
             report(LINK_FAILED, gen, err);
             break;
         }
-        xiaotai_delay_ms(10);
     }
     if (joined) (void)xiaotai_cloud_service_room_rtc_leave(session, gen);
     while (xiaotai_cloud_service_rtc_start(session, RTC(IDLE), gen) == XIAOTAI_ERR_BUSY)
-        xiaotai_delay_ms(10);
+        (void)xiaotai_signal_take(&changed, BUSY_RETRY_MS);
 }
 
 static void worker(void *arg)
@@ -108,7 +136,7 @@ static void worker(void *arg)
     while (xiaotai_framework_active()) {
         const cloud_link link = snapshot();
         if (!link.generation) {
-            xiaotai_delay_ms(20);
+            (void)xiaotai_signal_take(&changed, RESET_CHECK_MS);
             continue;
         }
         serve(link);
@@ -125,6 +153,8 @@ static void worker(void *arg)
 xiaotai_err_t cloud_link_begin(cloud_link *link)
 {
     if (!initialized) {
+        const xiaotai_err_t err = xiaotai_signal_init(&changed);
+        if (err) return err;
         xiaotai_critical_init(&lock);
         initialized = true;
     }
@@ -135,34 +165,44 @@ xiaotai_err_t cloud_link_begin(cloud_link *link)
     }
     desired = *link;
     xiaotai_critical_exit(&lock);
-    if (scope) return XIAOTAI_OK;
+    if (scope) {
+        xiaotai_signal_give(&changed);
+        return XIAOTAI_OK;
+    }
     const xiaotai_task_config_t cfg = {.name = "cloud_link", .entry = worker, .priority = 4,
         .core = XIAOTAI_CORE_ANY, .stack_bytes = 8192, .stack = XIAOTAI_MEM_INTERNAL};
     xiaotai_err_t err = xiaotai_scope_start(&scope, &cfg);
     if (err) {
+        xiaotai_critical_enter(&lock);
         desired = (cloud_link){0};
+        xiaotai_critical_exit(&lock);
     }
     return err;
 }
 
 void cloud_link_update(const cloud_link *link)
 {
+    if (!initialized) return;
     xiaotai_critical_enter(&lock);
-    if (desired.generation == link->generation) {
+    const bool current = desired.generation == link->generation;
+    if (current) {
         desired.ready = link->ready;
         desired.connected = link->connected;
         desired.mic = link->mic;
         desired.key |= link->key;
     }
     xiaotai_critical_exit(&lock);
+    if (current) xiaotai_signal_give(&changed);
 }
 
 void cloud_link_end(cloud_link *link)
 {
-    if (link->generation && link->session) {
+    if (initialized && link->generation && link->session) {
         xiaotai_critical_enter(&lock);
-        if (desired.generation == link->generation) desired = (cloud_link){0};
+        const bool current = desired.generation == link->generation;
+        if (current) desired = (cloud_link){0};
         xiaotai_critical_exit(&lock);
+        if (current) xiaotai_signal_give(&changed);
     }
     *link = (cloud_link){0};
 }

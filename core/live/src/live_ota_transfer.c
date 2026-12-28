@@ -151,7 +151,8 @@ live_ota_result_t live_ota_transfer(xiaotai_cloud_service_session *session,
         /* The transaction and grant outlive the deadline until abort succeeds. */
         while (writer->abort(t.txn) != XIAOTAI_OK) {
             notify(LIVE_OTA_CLEANUP, progress(&t), ctx);
-            xiaotai_delay_ms(ABORT_RETRY_MS);
+            /* A stop can expedite the next attempt, never skip cleanup. */
+            (void)xiaotai_task_wait_notify(ABORT_RETRY_MS);
         }
     }
     return result;

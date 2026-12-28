@@ -600,6 +600,8 @@ xiaotai_err_t __wrap_xiaotai_cloud_service_bind_fetch_tts(xiaotai_cloud_service_
 
 xiaotai_media_status_t __wrap_xiaotai_media_load_prompt(uint32_t id, const uint8_t *wav, size_t bytes)
 {
+    xiaotai_ui_binding_t binding;
+    assert(!xiaotai_live_binding_state(&binding)); /* callbacks may read the snapshot */
     assert(!voice_active);
     if (!id) {
         assert(!wav && !bytes && voice_asset);

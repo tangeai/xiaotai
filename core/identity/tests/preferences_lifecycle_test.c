@@ -6,10 +6,19 @@
 #include <stdatomic.h>
 
 #include "preferences_test.h"
+#include "xiaotai_os_host.h"
 #include "xiaotai/framework_config.h"
 #include "xiaotai/port_config.h"
 
 static atomic_uint s_tasks;
+static _Thread_local bool flushing;
+
+void __real_xiaotai_delay_ms(uint32_t ms);
+void __wrap_xiaotai_delay_ms(uint32_t ms)
+{
+    CHECK(!flushing);
+    __real_xiaotai_delay_ms(ms);
+}
 static xiaotai_task_t s_worker;
 
 xiaotai_err_t __real_xiaotai_task_create(const xiaotai_task_config_t *cfg, xiaotai_task_t *task);
@@ -142,6 +151,97 @@ static void schedule_gate_open(void *ctx)
     CHECK(xiaotai_timer_start(70, open_gate, NULL, &timer) == XIAOTAI_OK);
 }
 
+/* Hold the actual KV job after the preference callback, before slot
+ * retirement. Admission returns only once pending has already fallen. */
+static xiaotai_signal_t completed, retire;
+static xiaotai_kv_done_fn_t original_done;
+static _Thread_local bool fast, barrier;
+static atomic_bool timer_write;
+
+static void before_retirement(xiaotai_err_t result, void *ctx)
+{
+    original_done(result, ctx);
+    xiaotai_signal_give(&completed);
+    CHECK(xiaotai_signal_take(&retire, WAIT_MS));
+}
+
+xiaotai_err_t __real_xiaotai_kv_commit_async(const char *, const xiaotai_kv_op_t *, size_t,
+                                              xiaotai_kv_done_fn_t, void *);
+xiaotai_err_t __wrap_xiaotai_kv_commit_async(const char *space, const xiaotai_kv_op_t *ops, size_t n,
+                                              xiaotai_kv_done_fn_t done, void *ctx)
+{
+    if (!fast && !timer_write) return __real_xiaotai_kv_commit_async(space, ops, n, done, ctx);
+    if (timer_write && fast) {
+        /* The timer already submitted level. Finish it inside drain's pump,
+         * but reject the probe so drain submits no job of its own. */
+        CHECK(original_done && n == 1 && !strcmp(space, "snapshot"));
+        xiaotai_kv_host_gate(true);
+        CHECK(xiaotai_signal_take(&completed, WAIT_MS));
+        return XIAOTAI_ERR_NO_MEM;
+    }
+    CHECK(done && !original_done);
+    original_done = done;
+    CHECK(!__real_xiaotai_kv_commit_async(space, ops, n, before_retirement, ctx));
+    if (fast) CHECK(xiaotai_signal_take(&completed, WAIT_MS) && !xiaotai_preferences_pending());
+    return XIAOTAI_OK;
+}
+
+xiaotai_err_t __real_xiaotai_kv_flush(uint32_t);
+xiaotai_err_t __wrap_xiaotai_kv_flush(uint32_t ms)
+{
+    if (fast) {
+        CHECK(original_done && !barrier && ms && ms <= WAIT_MS);
+        CHECK(__real_xiaotai_kv_flush(0) == XIAOTAI_ERR_TIMEOUT);
+        barrier = true;
+        xiaotai_signal_give(&retire);
+    }
+    return __real_xiaotai_kv_flush(ms);
+}
+
+static void drain_timer_write(void *ctx)
+{
+    (void)ctx;
+    CHECK(!barrier && xiaotai_preferences_pending());
+    CHECK(!xiaotai_preferences_store_int("probe", 1));
+    /* Expire snapshot admission so a rejection cannot schedule a retry. */
+    xiaotai_os_host_advance_us(2000000);
+    fast = true;
+    CHECK(xiaotai_preferences_flush(WAIT_MS) == XIAOTAI_ERR_NO_MEM);
+    CHECK(!xiaotai_preferences_pending());
+    CHECK(barrier);
+    CHECK(!xiaotai_preferences_flush(WAIT_MS)); /* no pending, no second barrier */
+    fast = false;
+}
+
+static void fast_completion(void)
+{
+    boot(NULL, 0, 5000, NULL);
+    CHECK(!xiaotai_signal_init(&completed) && !xiaotai_signal_init(&retire));
+    set_int("level", 39, XIAOTAI_OK);
+    fast = true;
+    CHECK(!xiaotai_preferences_flush(WAIT_MS) && barrier);
+    fast = false;
+    CHECK(!__real_xiaotai_kv_flush(0));
+    expect_number("level", 39);
+
+    test_reset();
+    static const xiaotai_preference_binding_t probe = {
+        .setting = "probe", .space = "snapshot", .key = "probe", .raw_max = 1, .snapshot = true,
+    };
+    boot(&probe, 1, 10, NULL);
+    original_done = NULL;
+    xiaotai_kv_host_gate(false);
+    timer_write = true;
+    set_int("level", 40, XIAOTAI_OK);
+    CHECK(xiaotai_kv_host_wait_held(WAIT_MS));
+    owner_call(drain_timer_write, NULL);
+    timer_write = false;
+    CHECK(!__real_xiaotai_kv_flush(0));
+    expect_number("level", 40);
+    xiaotai_signal_deinit(&completed);
+    xiaotai_signal_deinit(&retire);
+}
+
 static void flush(void)
 {
     /* Hold the real worker and exhaust all slots. A timed-out flush leaves
@@ -149,7 +249,9 @@ static void flush(void)
     boot(NULL, 0, 5000, NULL);
     fill_slots();
     set_int("level", 40, XIAOTAI_OK);
+    flushing = true;
     CHECK(xiaotai_preferences_flush(20) == XIAOTAI_ERR_TIMEOUT);
+    flushing = false;
     CHECK(xiaotai_preferences_pending() && pref_stats().pending == 1);
     owner_call(schedule_gate_open, NULL);
     CHECK(xiaotai_preferences_flush(WAIT_MS) == XIAOTAI_OK);
@@ -392,7 +494,7 @@ int main(int argc, char **argv)
 {
     static const struct {const char *name; void (*run)(void);} cases[] = {
         {"pending", pending}, {"coalesce", coalesce}, {"no_task", no_task}, {"owner_only", owner_only},
-        {"flush", flush}, {"listener", listener}, {"setting_store", setting_store},
+        {"fast_completion", fast_completion}, {"flush", flush}, {"listener", listener}, {"setting_store", setting_store},
         {"maintenance_failure", maintenance_failure},
     };
     const char *name = argc == 2 ? argv[1] : "pending";

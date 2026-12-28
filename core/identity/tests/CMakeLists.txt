@@ -31,7 +31,10 @@ foreach(case int string record record_malformed record_recovery record_maintenan
     set_tests_properties(preferences_${case} PROPERTIES LABELS xiaotai_identity TIMEOUT 10)
 endforeach()
 xiaotai_host_test(preferences_pending SOURCES preferences_lifecycle_test.c LINK xiaotai_identity INCLUDE ../src)
-target_link_options(preferences_pending PRIVATE "LINKER:--wrap=xiaotai_task_create")
+target_link_options(preferences_pending PRIVATE LINKER:--wrap=xiaotai_delay_ms LINKER:--wrap=xiaotai_task_create
+    LINKER:--wrap=xiaotai_kv_commit_async LINKER:--wrap=xiaotai_kv_flush)
+add_test(NAME preferences_fast_completion COMMAND preferences_pending fast_completion)
+set_tests_properties(preferences_fast_completion PROPERTIES LABELS xiaotai_identity TIMEOUT 10)
 foreach(case coalesce no_task owner_only flush listener setting_store maintenance_failure)
     add_test(NAME preferences_${case} COMMAND preferences_pending ${case})
     set_tests_properties(preferences_${case} PROPERTIES LABELS xiaotai_identity TIMEOUT 10)
@@ -55,3 +58,8 @@ target_link_options(framework_core PRIVATE "LINKER:--wrap=xiaotai_task_create")
 add_library(identity_binding_fixture STATIC identity_binding_fixture.c)
 target_include_directories(identity_binding_fixture PUBLIC . PRIVATE ../src)
 target_link_libraries(identity_binding_fixture PUBLIC xiaotai_identity)
+
+xiaotai_host_test(preferences_concurrent_read SOURCES preferences_concurrent_read_test.c
+    LINK xiaotai_identity INCLUDE ../src TIMEOUT 15)
+target_link_options(preferences_concurrent_read PRIVATE LINKER:--wrap=xiaotai_delay_ms
+    LINKER:--wrap=xiaotai_kv_get_blob_strict LINKER:--wrap=xiaotai_signal_take LINKER:--wrap=xiaotai_mem_alloc)
