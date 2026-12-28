@@ -211,6 +211,19 @@ xiaotai_err_t chip_check_cap(const xiaotai_chip_cap_t *cap, uint32_t id, uint32_
             if (bits & XIAOTAI_PCM_DISCARD) NEED(submit && ops->discard);
             if (bits & XIAOTAI_PCM_OBSERVATION) NEED((bits & XIAOTAI_PCM_CAPTURE) && ops->observe);
         }
+        if (id == XIAOTAI_CHIP_PCM &&
+            (bits & (XIAOTAI_PCM_DUPLEX | XIAOTAI_PCM_TDM4 |
+                     XIAOTAI_PCM_EXTERNAL_ADC | XIAOTAI_PCM_EXTERNAL_AMP))) {
+            const uint32_t required = XIAOTAI_PCM_CAPTURE | XIAOTAI_PCM_PLAYBACK | XIAOTAI_PCM_DUPLEX;
+            NEED(cap->minor >= 2U && (bits & required) == required);
+            NEED(cap->limit >= ((bits & XIAOTAI_PCM_TDM4) ? 8U : 4U));
+            LOAD(xiaotai_pcm_duplex_ops_t);
+            NEED(ops->open_duplex && ops->open_capture && ops->status);
+            if (bits & (XIAOTAI_PCM_EXTERNAL_ADC | XIAOTAI_PCM_EXTERNAL_AMP))
+                NEED((bits & XIAOTAI_PCM_TDM4) && ops->bind_device && ops->start_device);
+            if (bits & XIAOTAI_PCM_EXTERNAL_ADC) NEED(ops->set_gain);
+            if (bits & XIAOTAI_PCM_EXTERNAL_AMP) NEED((bits & XIAOTAI_PCM_VOLUME) && ops->set_amp);
+        }
         /* Exact encoder sizes require capture (checked above) and keyframe control. */
         if (id == XIAOTAI_CHIP_CAMERA &&
             (bits & (XIAOTAI_CAMERA_ENC_1280X720 | XIAOTAI_CAMERA_ENC_960X720 |
