@@ -725,7 +725,8 @@ static void room_submit(companion_ui_state_t *st)
 {
     if (st->active_page != XIAOTAI_COMPANION_PAGE_ROOM_INVITE) return;
     const bool create = st->room_input == ROOM_NEW_SECRET;
-    if (!create && (strlen(st->invite_code) != 6 || strspn(st->invite_code, "0123456789") != 6)) {
+    if (!create && (!companion_room_length_ok(ROOM_NUMBER, strlen(st->invite_code)) ||
+                    strspn(st->invite_code, "0123456789") != XIAOTAI_UI_ROOM_CODE_DIGITS)) {
         xiaotai_view_toast("请输入6位数字房号", 2000);
         return;
     }
@@ -733,8 +734,9 @@ static void room_submit(companion_ui_state_t *st)
         st->room_input = ROOM_SECRET;
         return;
     }
-    if ((create || st->invite_password[0]) &&
-        (strlen(st->invite_password) != 4 || strspn(st->invite_password, "0123456789") != 4)) {
+    const size_t length = strlen(st->invite_password);
+    if (!companion_room_length_ok(st->room_input, length) ||
+        strspn(st->invite_password, "0123456789") != length) {
         xiaotai_view_toast(create ? "请设置4位数字密码" : "密码应为4位数字或留空", 2000);
         return;
     }
@@ -759,10 +761,11 @@ static void room_key(companion_ui_state_t *st, int32_t value)
     const bool number = st->room_input == ROOM_NUMBER;
     char *digits = number ? st->invite_code : st->invite_password;
     const size_t length = strlen(digits);
-    if (key == 12) room_submit(st);
-    else if (key == 10 && length) digits[length - 1] = 0;
-    else if (((key >= 1 && key <= 9) || key == 11) && length < (number ? 6U : 4U)) {
-        digits[length] = (char)(key == 11 ? '0' : '0' + key);
+    const char digit = companion_room_digit(key);
+    if (key == ROOM_KEY_SUBMIT) room_submit(st);
+    else if (key == ROOM_KEY_DELETE && length) digits[length - 1] = 0;
+    else if (digit && length < (number ? XIAOTAI_UI_ROOM_CODE_DIGITS : XIAOTAI_UI_ROOM_PASSWORD_DIGITS)) {
+        digits[length] = digit;
         digits[length + 1] = 0;
     }
 }

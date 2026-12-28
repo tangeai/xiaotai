@@ -15,6 +15,7 @@
 #include "render_context.h"
 #include "companion_actions.h"
 #include "companion_room.h"
+#include "companion_room_input.h"
 #include "companion_ui.h"
 #include "ui_platform.h"
 #include "ui_fonts.h"
@@ -1687,7 +1688,7 @@ static void room_submit_cb(lv_event_t *e)
     const char *id=u.ssid?lv_textarea_get_text(u.ssid):"";
     const char *secret=u.password?lv_textarea_get_text(u.password):NULL;
     if(!secret)return;
-    if(!u.room_create && strlen(id)!=6){notify("请输入 6 位房间号");return;}
+    if(!u.room_create && !companion_room_length_ok(ROOM_NUMBER,strlen(id))){notify("请输入 6 位房间号");return;}
     if(!u.room_password_step){
         u.room_password_step=true;
         enabled(u.ssid,false);
@@ -1695,7 +1696,7 @@ static void room_submit_cb(lv_event_t *e)
         refresh_room();
         return;
     }
-    if((u.room_create || secret[0]) && strlen(secret)!=4){notify("请输入4位密码");return;}
+    if(!companion_room_length_ok(u.room_create?ROOM_NEW_SECRET:ROOM_SECRET,strlen(secret))){notify("请输入4位密码");return;}
     if(!submit_room(id,secret)){
         clear_password();render(ROOM);notify("正在处理房间请求");
     }
@@ -1705,27 +1706,28 @@ static void room_digit_cb(lv_event_t *e)
     int key=(int)(intptr_t)lv_event_get_user_data(e);
     lv_obj_t *field=u.room_password_step?u.password:u.ssid;
     if(!field)return;
-    if(key==10)lv_textarea_delete_char(field);
-    else lv_textarea_add_char(field,key==11?'0':'0'+key);
+    const char digit=companion_room_digit(key);
+    if(key==ROOM_KEY_DELETE)lv_textarea_delete_char(field);
+    else if(digit)lv_textarea_add_char(field,digit);
 }
 static void render_room_form(void)
 {
     if(!u.room_context_bound)bind_room_context();
     header(u.room_switch?"更换房间":u.room_create?"设置4位密码":"加入房间",true);
     if(!u.room_create){
-        u.ssid=input(u.screen,24,119,672,68,"6 位房间号",false,6);
+        u.ssid=input(u.screen,24,119,672,68,"6 位房间号",false,XIAOTAI_UI_ROOM_CODE_DIGITS);
         lv_textarea_set_accepted_chars(u.ssid,"0123456789");
     }
-    u.password=input(u.screen,24,212,672,68,u.room_create?"设置4位密码":"4 位密码（可留空）",true,4);
+    u.password=input(u.screen,24,212,672,68,u.room_create?"设置4位密码":"4 位密码（可留空）",true,XIAOTAI_UI_ROOM_PASSWORD_DIGITS);
     lv_textarea_set_accepted_chars(u.password,"0123456789");
     visible(u.password,u.room_password_step);
     if(u.room_switch)centered(label(u.screen,"确定后退出当前房间并加入",24,307,672,48,&ui_font_24,TEXT));
     u.message=label(u.screen,"",24,380,672,42,&ui_font_24,MUTED);centered(u.message);
-    static const char *const keys[]={"1","2","3","4","5","6","7","8","9","删除","0","确定"};
-    for(int i=0;i<12;++i){
-        lv_obj_t *key=button(u.screen,keys[i],12+(i%3)*234,440+(i/3)*64,226,56,
-                             i==11?ACCEPT:BUTTON,i==11?room_submit_cb:room_digit_cb,i+1);
-        if(i==11)u.room_form_submit=key;
+    for(int i=0;i<ROOM_KEY_COUNT;++i){
+        const bool submit=i+1==ROOM_KEY_SUBMIT;
+        lv_obj_t *key=button(u.screen,companion_room_keys[i],12+(i%3)*234,440+(i/3)*64,226,56,
+                             submit?ACCEPT:BUTTON,submit?room_submit_cb:room_digit_cb,i+1);
+        if(submit)u.room_form_submit=key;
     }
 }
 static void slider_cb(lv_event_t *e)

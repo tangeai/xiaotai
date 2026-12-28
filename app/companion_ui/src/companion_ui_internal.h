@@ -10,6 +10,7 @@
 #include "companion_actions.h"
 #include "companion_modes.h"
 #include "companion_ota.h"
+#include "companion_room_input.h"
 #include "xiaotai/companion_ui.h"
 #include "xiaotai/framework.h"
 #include "xiaotai/key_gesture.h"
@@ -162,7 +163,7 @@ typedef struct {
     } ended;
     uint16_t room_page_offset;
     uint64_t room_page_gen;
-    enum { ROOM_NUMBER, ROOM_SECRET, ROOM_NEW_SECRET } room_input;
+    companion_room_input_t room_input;
     char invite_code[XIAOTAI_UI_ROOM_CODE_DIGITS + 1U];
     char invite_password[XIAOTAI_UI_ROOM_PASSWORD_DIGITS + 1U];
 
