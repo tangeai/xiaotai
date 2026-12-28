@@ -131,6 +131,17 @@ CHECK_LAYOUT(XIAOTAI_CAMERA_API_VERSION_MINOR >= 3U && XIAOTAI_CAMERA_CAPTURE ==
 TABLE(display, 7);
 TABLE(codec, 7);
 TABLE(codec_jpeg, 8);
+TABLE(codec_aec, 9);
+CHECK_LAYOUT(XIAOTAI_CODEC_API_VERSION_MINOR >= 3U && XIAOTAI_CODEC_AEC_CONFIG == 256U &&
+             XIAOTAI_CODEC_AEC == 16U && offsetof(xiaotai_codec_aec_ops_t, base) == 0 &&
+             offsetof(xiaotai_codec_aec_ops_t, open_aec) == sizeof(xiaotai_codec_jpeg_ops_t),
+             "codec 1.3 preserves the complete JPEG prefix");
+CHECK_LAYOUT(sizeof(xiaotai_codec_aec_config_t) == 16 &&
+             ALIGN(xiaotai_codec_aec_config_t) == ALIGN(uint32_t) &&
+             offsetof(xiaotai_codec_aec_config_t, struct_size) == 0 &&
+             offsetof(xiaotai_codec_aec_config_t, filter_blocks) == 4 &&
+             offsetof(xiaotai_codec_aec_config_t, high_performance) == 8 &&
+             offsetof(xiaotai_codec_aec_config_t, suppression) == 12, "AEC options v1");
 CHECK_LAYOUT(XIAOTAI_CHIP_CODEC == 35U && XIAOTAI_CODEC_API_VERSION_MINOR >= 2U &&
              XIAOTAI_CODEC_JPEG_QUALITY == 128U &&
              offsetof(xiaotai_codec_jpeg_ops_t, stream) == 0 &&
@@ -607,6 +618,110 @@ static int test_jpeg_quality(void)
     REQUIRE(result == XIAOTAI_ERR_INVALID_RESPONSE && !produced);
     REQUIRE(ops.stream.close(stream, 0) == XIAOTAI_OK);
     fault = NORMAL;
+    return 0;
+}
+
+enum { AEC_TEST_SAMPLES = 32, AEC_TEST_BYTES = 2 * AEC_TEST_SAMPLES };
+
+static xiaotai_err_t submit_aec(xiaotai_stream_t *stream, const uint8_t *input,
+                                const xiaotai_buffer_t *info, const uint8_t *reference,
+                                uint8_t *output, uint32_t capacity, xiaotai_job_t **job)
+{
+    static xiaotai_job_t token;
+    if (!input || !reference || !output || !info || !job) return XIAOTAI_ERR_INVALID_ARG;
+    if (info->struct_size < sizeof(*info) || info->bytes != AEC_TEST_BYTES ||
+        info->capacity < info->bytes || capacity < info->bytes) return XIAOTAI_ERR_INVALID_SIZE;
+    if (stream->held) return XIAOTAI_ERR_BUSY;
+    stream->held = 1;
+    token.owner = stream;
+    *job = &token;
+    return XIAOTAI_OK;
+}
+
+static xiaotai_err_t wait_aec(xiaotai_job_t *job, uint32_t timeout_ms,
+                              xiaotai_err_t *result, uint32_t *produced)
+{
+    const xiaotai_err_t err = wait_job(job, timeout_ms, result, produced);
+    if (err == XIAOTAI_OK && *result == XIAOTAI_OK) *produced = AEC_TEST_BYTES;
+    return err;
+}
+
+static xiaotai_err_t open_aec(const xiaotai_stream_config_t *c, const xiaotai_codec_aec_config_t *a,
+                              xiaotai_stream_t **out, uint32_t *alignment, uint32_t *samples)
+{
+    if (!c || !a || !out || !alignment || !samples) return XIAOTAI_ERR_INVALID_ARG;
+    if (c->struct_size < sizeof(*c) || a->struct_size < sizeof(*a)) return XIAOTAI_ERR_INVALID_SIZE;
+    if (c->mode != XIAOTAI_CODEC_AEC || c->width || c->height || !c->rate_hz || !c->channels ||
+        !a->filter_blocks || a->high_performance > 1 || a->suppression > 2)
+        return XIAOTAI_ERR_INVALID_ARG;
+    if (c->format != XIAOTAI_FORMAT_S16LE || c->channels != 1 || c->rate_hz != 16000 ||
+        a->filter_blocks > 8) return XIAOTAI_ERR_NOT_SUPPORTED;
+    *samples = AEC_TEST_SAMPLES;
+    return stream_open(c, out, alignment);
+}
+
+static int test_aec_config(void)
+{
+    xiaotai_codec_aec_ops_t ops = {
+        {{stream_open, NULL, NULL, submit_aec, wait_aec, cancel_job, stream_close}, NULL}, open_aec
+    };
+    const uint32_t id = XIAOTAI_CHIP_CODEC;
+    xiaotai_chip_cap_t cap = {sizeof(cap), id, 1, 2, 0, XIAOTAI_CODEC_AEC,
+                              1024, sizeof(ops.base.stream), &ops};
+    REQUIRE(chip_check_cap(&cap, id, 0) == XIAOTAI_OK);
+    cap.features |= XIAOTAI_CODEC_AEC_CONFIG;
+    REQUIRE(chip_check_cap(&cap, id, 0) == XIAOTAI_ERR_NOT_SUPPORTED);
+    cap.minor = 3;
+    cap.ops_size = sizeof(ops) - 1;
+    REQUIRE(chip_check_cap(&cap, id, 3) == XIAOTAI_ERR_INVALID_SIZE);
+    cap.ops_size = sizeof(ops);
+    cap.features = XIAOTAI_CODEC_AEC_CONFIG | XIAOTAI_CODEC_DENOISE;
+    REQUIRE(chip_check_cap(&cap, id, 3) == XIAOTAI_ERR_NOT_SUPPORTED);
+    cap.features = XIAOTAI_CODEC_AEC_CONFIG | XIAOTAI_CODEC_AEC;
+    ops.open_aec = NULL;
+    REQUIRE(chip_check_cap(&cap, id, 3) == XIAOTAI_ERR_NOT_SUPPORTED);
+    ops.open_aec = open_aec;
+    REQUIRE(chip_check_cap(&cap, id, 3) == XIAOTAI_OK);
+    cap.features |= XIAOTAI_CODEC_JPEG_ENCODE | XIAOTAI_CODEC_JPEG_QUALITY;
+    REQUIRE(chip_check_cap(&cap, id, 3) == XIAOTAI_ERR_NOT_SUPPORTED);
+    ops.base.open_jpeg = open_jpeg;
+    REQUIRE(chip_check_cap(&cap, id, 3) == XIAOTAI_OK);
+
+    xiaotai_stream_config_t c = {sizeof(c), 0, XIAOTAI_CODEC_AEC, XIAOTAI_FORMAT_S16LE, 0, 0, 16000, 1};
+    xiaotai_codec_aec_config_t a = {sizeof(a) - 1, 4, 1, 2};
+    xiaotai_stream_t *stream = NULL;
+    uint32_t alignment = 7, samples = 9;
+    REQUIRE(ops.open_aec(&c, &a, &stream, &alignment, &samples) == XIAOTAI_ERR_INVALID_SIZE);
+    a.struct_size++;
+    a.suppression = 3;
+    REQUIRE(ops.open_aec(&c, &a, &stream, &alignment, &samples) == XIAOTAI_ERR_INVALID_ARG);
+    a.suppression = 1;
+    a.filter_blocks = 9;
+    REQUIRE(ops.open_aec(&c, &a, &stream, &alignment, &samples) == XIAOTAI_ERR_NOT_SUPPORTED);
+    REQUIRE(!stream && alignment == 7 && samples == 9);
+    a.filter_blocks = 4;
+    REQUIRE(ops.open_aec(&c, &a, &stream, &alignment, &samples) == XIAOTAI_OK);
+    REQUIRE(stream && alignment == 1 && samples == AEC_TEST_SAMPLES);
+    uint8_t mic[AEC_TEST_BYTES] = {0}, ref[AEC_TEST_BYTES] = {0}, clean[AEC_TEST_BYTES] = {0};
+    xiaotai_buffer_t info = {sizeof(info), sizeof(mic), 0, 2 * samples, 0, 0, 0, 0, 0};
+    xiaotai_job_t *job = NULL;
+    const xiaotai_stream_ops_t *io = &ops.base.stream;
+    REQUIRE(io->submit(stream, mic, &info, NULL, clean, sizeof(clean), &job) == XIAOTAI_ERR_INVALID_ARG);
+    info.bytes -= 2;
+    REQUIRE(io->submit(stream, mic, &info, ref, clean, sizeof(clean), &job) == XIAOTAI_ERR_INVALID_SIZE);
+    REQUIRE(!job && !stream->held);
+    info.bytes += 2;
+    REQUIRE(io->submit(stream, mic, &info, ref, clean, sizeof(clean), &job) == XIAOTAI_OK);
+    REQUIRE(io->close(stream, 0) == XIAOTAI_ERR_BUSY);
+    uint32_t produced = 0;
+    xiaotai_err_t result = XIAOTAI_FAIL;
+    REQUIRE(io->wait(job, 0, &result, &produced) == XIAOTAI_ERR_TIMEOUT);
+    REQUIRE(io->cancel(job, 0) == XIAOTAI_ERR_TIMEOUT);
+    REQUIRE(stream->held && !produced && result == XIAOTAI_FAIL);
+    complete(NULL);
+    REQUIRE(io->wait(job, 0, &result, &produced) == XIAOTAI_OK);
+    REQUIRE(result == XIAOTAI_OK && produced == sizeof(clean) && !stream->held);
+    REQUIRE(ops.base.stream.close(stream, 0) == XIAOTAI_OK);
     return 0;
 }
 
@@ -1186,6 +1301,7 @@ int main(void)
     REQUIRE(test_i2c() == 0);
     REQUIRE(test_spi() == 0);
     REQUIRE(test_jpeg_quality() == 0);
+    REQUIRE(test_aec_config() == 0);
     REQUIRE(test_stream() == 0);
     REQUIRE(test_controls() == 0);
     REQUIRE(test_tensor() == 0);

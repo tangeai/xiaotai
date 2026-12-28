@@ -228,7 +228,7 @@ NOT_SUPPORTED，调用方可改用原格式重试，不能用旧格式解释新�
 
 ### 可选的 JPEG 编码质量
 
-沿用发现协议 1.8.0 的 codec（ID 35），`codec.h` 的族版本升至 1.2.0。
+沿用发现协议 1.8.0 的 codec（ID 35），`codec.h` 的族版本自 1.2.0 起支持此扩展。
 `XIAOTAI_CODEC_JPEG_QUALITY`（128）是控制位，不能传入 mode。⑤ 先检查描述长度、
 族主版本 1、次版本至少 2、正的单缓冲字节上限、JPEG_ENCODE（1）及质量位，
 再检查非空操作表的 ops_size 覆盖 `xiaotai_codec_jpeg_ops_t`（八个函数指针）。
@@ -249,6 +249,32 @@ NOT_SUPPORTED 处理，不读取不存在的尾项。原 open 的默认行为不
   输入和输出，按下文的流规则在同一实例上串行提交、回收和关闭，禁止与关闭竞争。
   reference 为空，输出不足时作业结果为 INVALID_SIZE，produced 为零。即使同步编码，
   也须 wait 或 cancel 成功后才归还缓冲区，超时仍持有借用，有未收回作业时关闭返回 BUSY。
+
+### 可选的全双工回声消除配置
+
+codec 1.3.0 沿用 ID 35。⑤ 先检查描述长度、主版本 1、次版本至少 3、正的 limit、
+AEC（16）与 `XIAOTAI_CODEC_AEC_CONFIG`（256）两位，再检查非空表的 ops_size
+覆盖 `xiaotai_codec_aec_ops_t` 的九个函数指针。base 保留完整的 1.2 前缀，
+包括 open、submit、wait、cancel、close 和按能力提供的 open_jpeg 槽位。
+未声明 JPEG 质量位时该槽留空。第九项 open_aec 仅在配置位置位时必需。
+描述或非空表过短返回 INVALID_SIZE，缺少版本、能力或必需入口返回 NOT_SUPPORTED。
+配置位不能传入 mode。原 open 默认行为不变，旧表无需扩展或链接新符号。
+
+- `open_aec(config, options, out, alignment, samples_per_block)` 由所属任务串行调用。
+  config 沿用 32 字节前缀，mode 仅为 AEC，format 为 S16LE，宽高为零，
+  rate_hz 为正，channels 为 1。options 的 16 字节前缀依次为 struct_size、
+  filter_blocks（正的回声尾长，以处理块计）、high_performance（0 低开销、1 高性能）、
+  suppression（0 常规、1 强、2 极强）。调用方显式传入滤波长度，端口不得替换参数。
+- 空指针、错误模式、非零几何、零采样率、零通道数、零滤波长度或枚举越界返回
+  INVALID_ARG。配置过短、块字节数溢出或超过 limit 返回 INVALID_SIZE。
+  不支持的格式、非单声道或无法满足的参数组合返回 NOT_SUPPORTED。资源冲突返回
+  BUSY，分配失败返回 NO_MEM。失败回收部分资源，三个输出均不变。成功前复制
+  两份配置并预留暂存区，返回唯一流、三块缓冲共用的字节对齐和固定的每块正采样数。
+- 每次 submit 提交一块麦克风输入和一块采样对齐的回采参考。两者与输出相互独立，
+  各块有效字节数为 2 × samples_per_block。缺参考返回 INVALID_ARG，输入块长度不符
+  返回 INVALID_SIZE，均不借用。成功作业的 produced 等于块字节数。沿用下文作业规则，
+  wait 或 cancel 失败仍借用三块缓冲。尚有作业时 close 返回 BUSY，任何关闭失败都
+  保留句柄和未归还的缓冲，只允许回收作业与重试关闭。仅关闭成功后释放实例。
 
 ### 可选的流控制和独立触摸
 
