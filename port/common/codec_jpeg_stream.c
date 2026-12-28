@@ -85,8 +85,9 @@ static xiaotai_err_t finish(xiaotai_stream_t *stream, uint32_t timeout_ms)
     e->closing = true;
     if (e->pending) return XIAOTAI_ERR_BUSY;
     xiaotai_err_t err = codec_jpeg_destroy(e->backend);
+    if (err) return err;
     xiaotai_mem_free(e);
-    return err;
+    return XIAOTAI_OK;
 }
 
 const xiaotai_chip_cap_t *codec_jpeg_query(void)

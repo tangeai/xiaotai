@@ -2,6 +2,7 @@
 /* Packed camera frames use the chip codec. Keep the legacy packet lifetime
  * here, above the driver layer, by owning the output until the next encode. */
 #include "xiaotai/drivers/jpeg_encoder.h"
+#include "xiaotai/port/atomic.h"
 #include "xiaotai/port/codec.h"
 #include "xiaotai/port/mem.h"
 #include "xiaotai/port/os.h"
@@ -12,6 +13,8 @@ extern const xiaotai_chip_cap_t *xiaotai_chip_query(uint32_t id);
 struct xiaotai_jpeg_encoder {
     const xiaotai_stream_ops_t *ops;
     xiaotai_stream_t *stream;
+    xiaotai_job_t *pending;
+    xiaotai_jpeg_encoder_t *next;
     xiaotai_buffer_t info;
     uint8_t *output, *staging;
     uint32_t capacity, alignment;
@@ -45,13 +48,48 @@ bool xiaotai_jpeg_available(void)
     return discover(&ops, &limit) == XIAOTAI_OK;
 }
 
+/* HAL close consumes the public handle even on error. Keep failed streams
+ * and their buffers reachable for another cleanup pass before reopening. */
+static _Atomic(xiaotai_jpeg_encoder_t *) deferred;
+enum { JPEG_WAIT_MS = 100 };
+
+static void retire_job(xiaotai_jpeg_encoder_t *e)
+{
+    xiaotai_err_t result;
+    uint32_t n;
+    if (!e->ops->cancel(e->pending, JPEG_WAIT_MS) ||
+        !e->ops->wait(e->pending, JPEG_WAIT_MS, &result, &n))
+        e->pending = NULL;
+}
+
 xiaotai_err_t xiaotai_jpeg_finish(xiaotai_jpeg_encoder_t *e)
 {
     if (!e) return XIAOTAI_OK;
-    xiaotai_err_t err = e->stream ? e->ops->close(e->stream, UINT32_MAX) : XIAOTAI_OK;
+    if (e->stream) {
+        if (e->pending) retire_job(e);
+        xiaotai_err_t err = e->ops->close(e->stream, JPEG_WAIT_MS);
+        if (err) {
+            e->next = atomic_load(&deferred);
+            while (!atomic_compare_exchange_weak(&deferred, &e->next, e)) {
+            }
+            return err;
+        }
+    }
     xiaotai_mem_free(e->output);
     xiaotai_mem_free(e->staging);
     xiaotai_mem_free(e);
+    return XIAOTAI_OK;
+}
+
+static xiaotai_err_t retry_deferred(void)
+{
+    xiaotai_jpeg_encoder_t *e = atomic_exchange(&deferred, NULL);
+    xiaotai_err_t err = XIAOTAI_OK;
+    while (e) {
+        xiaotai_jpeg_encoder_t *next = e->next;
+        if (xiaotai_jpeg_finish(e)) err = XIAOTAI_ERR_BUSY;
+        e = next;
+    }
     return err;
 }
 
@@ -60,6 +98,7 @@ xiaotai_err_t xiaotai_jpeg_open_reserved(const xiaotai_jpeg_config_t *c, size_t 
 {
     if (!out) return XIAOTAI_ERR_INVALID_ARG;
     *out = NULL;
+    if (retry_deferred()) return XIAOTAI_ERR_BUSY;
     const xiaotai_codec_jpeg_ops_t *ops;
     uint32_t limit;
     xiaotai_err_t err = discover(&ops, &limit);
@@ -81,8 +120,8 @@ xiaotai_err_t xiaotai_jpeg_open_reserved(const xiaotai_jpeg_config_t *c, size_t 
     if (!err) {
         size_t align = e->alignment < sizeof(void *) ? sizeof(void *) : e->alignment;
         e->output = xiaotai_mem_aligned(XIAOTAI_MEM_BULK, align, e->capacity);
-        if (e->alignment > 1) e->staging = xiaotai_mem_aligned(XIAOTAI_MEM_BULK, align, bytes);
-        if (!e->output || (e->alignment > 1 && !e->staging)) err = XIAOTAI_ERR_NO_MEM;
+        e->staging = xiaotai_mem_aligned(XIAOTAI_MEM_BULK, align, bytes);
+        if (!e->output || !e->staging) err = XIAOTAI_ERR_NO_MEM;
     }
     if (err) return xiaotai_jpeg_finish(e) ? XIAOTAI_ERR_INVALID_STATE : err;
     *out = e;
@@ -96,27 +135,22 @@ xiaotai_err_t xiaotai_jpeg_encode(xiaotai_jpeg_encoder_t *e, const xiaotai_camer
     *packet = (xiaotai_jpeg_packet_t){0};
     if (f->format != XIAOTAI_CAMERA_YUV422 || f->width != e->info.width || f->height != e->info.height ||
         f->size < e->info.bytes) return XIAOTAI_ERR_INVALID_ARG;
-    const uint8_t *input = f->data;
-    if ((uintptr_t)input % e->alignment) {
-        memcpy(e->staging, input, e->info.bytes);
-        input = e->staging;
-    }
+    /* A failed wait and cancel can outlive this call. Never lend the
+     * caller's camera frame, even when its address is already aligned. */
+    if (e->pending) return XIAOTAI_ERR_INVALID_STATE;
+    memcpy(e->staging, f->data, e->info.bytes);
     const int64_t start = xiaotai_time_us();
     e->info.timestamp_us = f->captured_us > 0 ? f->captured_us : start;
     xiaotai_job_t *job = NULL;
-    xiaotai_err_t err = e->ops->submit(e->stream, input, &e->info, NULL, e->output, e->capacity, &job);
+    xiaotai_err_t err = e->ops->submit(e->stream, e->staging, &e->info, NULL, e->output, e->capacity, &job);
     if (err) return err;
     if (!job) return XIAOTAI_FAIL;
     xiaotai_err_t result;
     uint32_t n;
-    err = e->ops->wait(job, UINT32_MAX, &result, &n);
+    err = e->ops->wait(job, JPEG_WAIT_MS, &result, &n);
     if (err) {
-        /* A failed wait still owns the frame. Only a successful completion
-         * or cancellation permits the caller to return its camera loan. */
-        while (e->ops->cancel(job, UINT32_MAX) != XIAOTAI_OK) {
-            if (!e->ops->wait(job, UINT32_MAX, &result, &n)) break;
-            xiaotai_delay_ms(1);
-        }
+        e->pending = job;
+        retire_job(e);
         return err;
     }
     if (result) return result;

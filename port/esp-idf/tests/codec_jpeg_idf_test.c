@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "esp_jpeg_enc.h"
 #include <assert.h>
+#include "xiaotai_mem_host.h"
 #include <string.h>
 
 static _Alignas(16) uint8_t staging[512];
@@ -42,7 +43,7 @@ jpeg_error_t jpeg_enc_process(jpeg_enc_handle_t h, const uint8_t *in, int n, uin
 jpeg_error_t jpeg_enc_close(jpeg_enc_handle_t h)
 {
     assert(live && h == &live);
-    live = false;
+    if (!closing) live = false;
     return closing;
 }
 
@@ -50,6 +51,7 @@ jpeg_error_t jpeg_enc_close(jpeg_enc_handle_t h)
 
 int main(void)
 {
+    xiaotai_mem_host_clear();
     exercise();
     assert(!live && !allocated && quality == 85);
     fail_alloc = true;
@@ -66,6 +68,12 @@ int main(void)
     processing = JPEG_ERR_FAIL;
     encode(sizeof output, XIAOTAI_FAIL);
     closing = JPEG_ERR_FAIL;
-    assert(ops->stream.close(stream, 0) == XIAOTAI_FAIL && !live && !allocated);
+    assert(ops->stream.close(stream, 0) == XIAOTAI_FAIL && live && allocated);
+    xiaotai_job_t *job = NULL;
+    assert(ops->stream.submit(stream, storage + 1, &info, NULL, output, sizeof output, &job)
+           == XIAOTAI_ERR_INVALID_STATE && !job);
+    closing = JPEG_ERR_OK;
+    assert(ops->stream.close(stream, 0) == XIAOTAI_OK && !live && !allocated);
+    assert(xiaotai_mem_host_outstanding() == 0);
     return 0;
 }

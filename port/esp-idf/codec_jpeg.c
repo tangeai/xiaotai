@@ -28,9 +28,11 @@ static xiaotai_err_t from_jpeg(jpeg_error_t err)
 xiaotai_err_t codec_jpeg_destroy(jpeg_backend_t *e)
 {
     xiaotai_err_t err = e->handle ? from_jpeg(jpeg_enc_close(e->handle)) : XIAOTAI_OK;
+    if (err) return err;
+    e->handle = NULL;
     if (e->staging) jpeg_free_align(e->staging);
     xiaotai_mem_free(e);
-    return err;
+    return XIAOTAI_OK;
 }
 
 xiaotai_err_t codec_jpeg_create(uint32_t width, uint32_t height, uint32_t quality, jpeg_backend_t **out)

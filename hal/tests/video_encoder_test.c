@@ -103,7 +103,8 @@ xiaotai_err_t xiaotai_h264_finish(xiaotai_h264_encoder_t *e)
 #ifndef XIAOTAI_VIDEO_ENCODER_JPEG_HW
 static int jdev;
 static unsigned cancels;
-static bool waiting;
+static bool waiting, stuck;
+static unsigned close_failures;
 static xiaotai_err_t open_quality(const xiaotai_stream_config_t *c, uint32_t q, xiaotai_stream_t **out,
                                    uint32_t *align)
 {
@@ -127,6 +128,7 @@ static xiaotai_err_t submit(xiaotai_stream_t *s, const uint8_t *data, const xiao
     assert(!waiting && (void *)s == &jdev && !ref && !((uintptr_t)data % 16) && !((uintptr_t)out % 16));
     assert(b->stride == 640 && b->bytes == 153600 && b->capacity == b->bytes && capacity == 1024);
     assert(!memcmp(data, frame.data, b->bytes));
+    if (stuck) assert(data != frame.data);
     memcpy(out, jpeg, sizeof jpeg);
     *job = (void *)&jdev;
     waiting = true;
@@ -146,14 +148,20 @@ static xiaotai_err_t cancel(xiaotai_job_t *job, uint32_t ms)
 {
     (void)ms;
     assert(waiting && (void *)job == &jdev);
-    waiting = false;
     ++cancels;
+    assert(cancels < 10);
+    if (stuck) return XIAOTAI_ERR_TIMEOUT;
+    waiting = false;
     return XIAOTAI_OK;
 }
 static xiaotai_err_t finish(xiaotai_stream_t *s, uint32_t ms)
 {
     (void)ms;
     assert(!waiting && (void *)s == &jdev);
+    if (close_failures) {
+        --close_failures;
+        return XIAOTAI_FAIL;
+    }
     ++closes;
     return XIAOTAI_OK;
 }
@@ -345,8 +353,20 @@ int main(void)
     assert(xiaotai_hal_video_encoder_encode(handle, &frame, false, &packet) == XIAOTAI_ERR_BUSY);
     assert(!memcmp(packet.data, jpeg, sizeof jpeg));
     retire();
-    assert(xiaotai_hal_video_encoder_close(handle) == XIAOTAI_OK);
+    stuck = true;
+    error = XIAOTAI_ERR_TIMEOUT;
+    frame.data = raw;
+    assert(xiaotai_hal_video_encoder_encode(handle, &frame, false, &packet) == error && waiting);
+    assert(xiaotai_hal_video_encoder_encode(handle, &frame, false, &packet) == XIAOTAI_ERR_INVALID_STATE);
+    stuck = false;
+    error = 0;
+    close_failures = 10;
+    assert(xiaotai_hal_video_encoder_close(handle) == XIAOTAI_FAIL && !waiting && close_failures);
     assert(xiaotai_hal_video_encoder_close(handle) == XIAOTAI_ERR_INVALID_STATE);
+    assert(xiaotai_hal_video_encoder_open(&jc, &handle) == XIAOTAI_ERR_BUSY && !handle);
+    close_failures = 0;
+    assert(xiaotai_hal_video_encoder_open(&jc, &handle) == XIAOTAI_OK);
+    assert(xiaotai_hal_video_encoder_close(handle) == XIAOTAI_OK);
     error = XIAOTAI_ERR_INVALID_STATE;
     assert(xiaotai_hal_video_encoder_open(&c, &handle) == error && !handle);
     error = 0;
