@@ -17,6 +17,51 @@ extern "C" {
 #define XIAOTAI_LIVE_SETUP_NAME_MAX 33U    /* includes NUL */
 #define XIAOTAI_LIVE_SETUP_ADDRESS_MAX 48U /* includes NUL */
 
+/* Optional startup selection, independent of xiaotai_live_providers_t.
+ * [glue] Call the selected provider once after input/video binding and
+ * before framework start, under the same output contract as live_ui_app.
+ * Propagate errors without retrying another provider. The console stays
+ * separate. No registration or a NULL ui_app selects xiaotai_live_ui_app. */
+#define XIAOTAI_LIVE_OPTIONS_VERSION 1U
+typedef xiaotai_err_t (*xiaotai_live_ui_app_fn)(xiaotai_application_t *out);
+
+typedef struct xiaotai_live_options {
+    uint16_t version; /* XIAOTAI_LIVE_OPTIONS_VERSION */
+    uint16_t size;    /* sizeof(xiaotai_live_options_t) */
+    xiaotai_live_ui_app_fn ui_app;
+    /* Append in array order after the built-in modules. Framework dependency
+     * ordering still applies. Each entry requires a nonempty name. The array
+     * is NULL iff count is zero. */
+    const xiaotai_module_t *const *modules;
+    size_t module_count;
+} xiaotai_live_options_t;
+
+/* [glue] A UI provider returns this value before startup. Keep the v1
+ * options layout unchanged. The selected modules and their pointer array
+ * remain immutable through shutdown. After accepting the selection, the
+ * root calls the optional cleanup once on the installing task after the
+ * renderer has stopped, including on later startup failure. */
+typedef struct {
+    xiaotai_live_options_t options;
+    void (*cleanup)(void);
+} xiaotai_live_ui_provider_t;
+
+/* [glue] Fetch the selection once. NULL out: INVALID_ARG. On error leave
+ * the output untouched and release any resources acquired by the provider. */
+typedef xiaotai_err_t (*xiaotai_live_ui_provider_fn)(xiaotai_live_ui_provider_t *out);
+
+/* [main] Process UI lifecycle. All four callbacks must be non-NULL.
+ * Apply layout before startup, wait for the
+ * first snapshot after successful startup (also for probes), then lend
+ * tick to the foreground loop. Propagate snapshot errors or TIMEOUT.
+ * Shutdown must stop ticks before surface uninstall even on failure. */
+typedef struct {
+    void (*layout)(bool portrait);
+    xiaotai_err_t (*await_snapshot)(void);
+    void (*tick)(void);
+    void (*shutdown)(void);
+} xiaotai_live_foreground_t;
+
 /* --------------------------------------------------------- display & input */
 
 /* Neutral key edge bits carried in xiaotai_live_input_t.keys (0: no key event).

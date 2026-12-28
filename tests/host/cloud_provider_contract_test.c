@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: MIT
+#include "xiaotai/app_start.h"
+#include "xiaotai/cloud_live.h"
 #include "xiaotai/live_provider.h"
 #include "xiaotai/identity_provider.h"
 
@@ -29,3 +31,20 @@ CHECK_TYPE(live_profile_scenes, void (*)(xiaotai_cloud_service_profile_fields *,
 CHECK_TYPE(live_ota_start, void (*)(xiaotai_cloud_service_session *, const xiaotai_ota_writer_t *,
                                   const xiaotai_ota_observer_t *, const xiaotai_cloud_ota_query_fields *));
 CHECK_TYPE(live_ota_stop, void (*)(void));
+
+CHECK_TYPE(xiaotai_app_run_process, int (*)(const xiaotai_app_process_t *));
+CHECK_TYPE(xiaotai_live_station_bind, xiaotai_err_t (*)(const xiaotai_station_service_t *));
+CHECK_TYPE(xiaotai_live_start_last_error, xiaotai_err_t (*)(void));
+CHECK_TYPE(xiaotai_live_start_reset, void (*)(void));
+
+/* Exercise the process ABI without depending on a private process header. */
+void check_process_hooks(const xiaotai_live_foreground_t *ui,
+                         int (*foreground)(const void *, void (*)(void)),
+                         const void *context, void (*close_station)(void))
+{
+    const xiaotai_app_process_t hooks = {NULL, true, false, true, foreground, context, close_station};
+    ui->layout(hooks.portrait);
+    if (ui->await_snapshot() == XIAOTAI_OK) hooks.foreground(hooks.context, ui->tick);
+    ui->shutdown();
+    hooks.station_close();
+}

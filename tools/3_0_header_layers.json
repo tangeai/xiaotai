@@ -15,6 +15,7 @@
     "xiaotai/cloud.h": "core",
     "xiaotai/cloud_ai_wire.h": "net_api",
     "xiaotai/cloud_contacts.h": "net_api",
+    "xiaotai/cloud_live.h": "core",
     "xiaotai/cloud_media_bridge.h": "net_api",
     "xiaotai/cloud_ota.h": "net_api",
     "xiaotai/cloud_protocol.h": "net_api",

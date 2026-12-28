@@ -27,6 +27,10 @@ xiaotai_err_t xiaotai_hal_live_prepare(uint32_t *available_needs,
  *
  * [glue] After successful hardware prepare, on the rendering task. Open once
  * before installing the UI. OK (0) returns a value copy of the surface.
+ * Pass the returned surface unchanged to the UI installer. Its optional
+ * accel.fill and accel.blit use the same borrowed ctx as the surface ops.
+ * A NULL operation selects software fallback for that operation. The HAL
+ * owns ctx until close. Quiesce and uninstall the UI before closing.
  * NULL, absent, busy or failed devices return a negative surface status and
  * leave *out untouched. Only a successful opener closes it, on the same
  * task after quiescing the renderer (also on later startup failure). Close
