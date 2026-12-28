@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 /* Presence over the in-process MQTT broker (xiaotai_mqtt_host.h): online,
- * heartbeat, signal, frame and offline events reach a module subscribed through the
+ * heartbeat, frame and offline events reach a module subscribed through the
  * framework's event queue (standing in for L2), across a broken connection, a
  * refused reconnect and a stop. */
 #include <stdio.h>
@@ -221,7 +221,7 @@ static void lifecycle(void)
     expect_record(p, "{\"type\":\"heartbeat\",\"seq\":2}", 0);
 
     /* Signals: a fragmented unbind, a plain envelope, a refused one, and one on
-     * a topic presence does not own. Only the valid two reach L2. */
+     * a topic presence does not own. No legacy raw signal may reach L2. */
     static const char UNBIND[] = "{\"type\":\"unbind\",\"channel\":\"c1\"}";
     const size_t cuts[] = {0, 9, 3, sizeof(UNBIND) - 1U - 12U};
     message(p, SIGNAL, UNBIND, cuts, 4);
@@ -229,25 +229,23 @@ static void lifecycle(void)
     message(p, SIGNAL, "{\"type\":5}", NULL, 0);
     message(p, "dev/other", "{\"type\":\"unbind\"}", NULL, 0);
     drain(p);
-    CHECK(s_count == 5);
-    expect_event(3, XIAOTAI_EVENT_PRESENCE_SIGNAL, (int32_t)(sizeof(UNBIND) - 1U), "unbind");
-    expect_event(4, XIAOTAI_EVENT_PRESENCE_SIGNAL, (int32_t)strlen("{\"type\":\"call\"}"), "");
+    CHECK(s_count == 3);
 
     /* The broker drops the connection: offline once, heartbeats skipped. */
     CHECK(xiaotai_mqtt_host_disconnect(client) == XIAOTAI_OK);
     drain(p);
-    CHECK(s_count == 6);
-    expect_event(5, XIAOTAI_EVENT_PRESENCE_CHANGED, 0, "");
+    CHECK(s_count == 4);
+    expect_event(3, XIAOTAI_EVENT_PRESENCE_CHANGED, 0, "");
     CHECK(xiaotai_presence_heartbeat(p) == XIAOTAI_OK);
     drain(p);
-    CHECK(s_count == 6);
+    CHECK(s_count == 4);
     expect_no_record(p);
 
     /* The first reconnect is refused: an error, still offline. */
     xiaotai_mqtt_host_connack(client, XIAOTAI_MQTT_ERROR_REFUSED, 5);
     xiaotai_mqtt_host_advance_ms(client, RECONNECT_MS);
     drain(p);
-    CHECK(s_count == 6);
+    CHECK(s_count == 4);
     xiaotai_presence_stats_t stats;
     xiaotai_presence_stats(p, &stats);
     CHECK(!stats.connected && stats.errors == 1);
@@ -256,13 +254,13 @@ static void lifecycle(void)
     xiaotai_mqtt_host_connack(client, XIAOTAI_MQTT_ERROR_NONE, 0);
     xiaotai_mqtt_host_advance_ms(client, RECONNECT_MS);
     drain(p);
-    CHECK(s_count == 7);
-    expect_event(6, XIAOTAI_EVENT_PRESENCE_CHANGED, 1, "");
+    CHECK(s_count == 5);
+    expect_event(4, XIAOTAI_EVENT_PRESENCE_CHANGED, 1, "");
     CHECK(xiaotai_mqtt_host_subscriptions(client) == 1);
     expect_record(p, "{\"type\":\"online\",\"seq\":2}", 1);
     CHECK(xiaotai_presence_heartbeat(p) == XIAOTAI_OK);
     drain(p);
-    expect_event(7, XIAOTAI_EVENT_PRESENCE_HEARTBEAT, 3, "");
+    expect_event(5, XIAOTAI_EVENT_PRESENCE_HEARTBEAT, 3, "");
     expect_record(p, "{\"type\":\"heartbeat\",\"seq\":3}", 0);
 
     /* A refused subscription is counted; presence stays online. */
@@ -272,20 +270,20 @@ static void lifecycle(void)
     CHECK(xiaotai_mqtt_host_suback(client, true, refused, 1) == XIAOTAI_OK);
     xiaotai_mqtt_host_advance_ms(client, RECONNECT_MS);
     drain(p);
-    CHECK(s_count == 10);
-    expect_event(8, XIAOTAI_EVENT_PRESENCE_CHANGED, 0, "");
-    expect_event(9, XIAOTAI_EVENT_PRESENCE_CHANGED, 1, "");
+    CHECK(s_count == 8);
+    expect_event(6, XIAOTAI_EVENT_PRESENCE_CHANGED, 0, "");
+    expect_event(7, XIAOTAI_EVENT_PRESENCE_CHANGED, 1, "");
     expect_record(p, "{\"type\":\"online\",\"seq\":3}", 1);
 
     /* Stop while online: offline once; destroy refuses nothing afterwards. */
     CHECK(xiaotai_presence_stop(p) == XIAOTAI_OK);
     drain(NULL);
-    CHECK(s_count == 11);
-    expect_event(10, XIAOTAI_EVENT_PRESENCE_CHANGED, 0, "");
+    CHECK(s_count == 9);
+    expect_event(8, XIAOTAI_EVENT_PRESENCE_CHANGED, 0, "");
     CHECK(xiaotai_presence_heartbeat(p) == XIAOTAI_ERR_INVALID_STATE);
     CHECK(xiaotai_presence_stop(p) == XIAOTAI_OK);
     drain(NULL);
-    CHECK(s_count == 11);
+    CHECK(s_count == 9);
 
     xiaotai_presence_stats(p, &stats);
     CHECK(!stats.connected);
@@ -308,8 +306,15 @@ xiaotai_err_t __wrap_xiaotai_mqtt_create(const xiaotai_mqtt_config_t *config, xi
     return __real_xiaotai_mqtt_create(config, out);
 }
 
-static xiaotai_err_t receive_notice(void *ctx, presence_source_t source, const char *data, size_t n)
+static xiaotai_err_t receive_notice(void *ctx, presence_source_t source, presence_origin_t origin,
+                                    const char *data, size_t n)
 {
+    CHECK(origin.online == 23 && origin.connection);
+    if (source == PRESENCE_UNBIND) {
+        CHECK(!data && !n);
+        ++*(unsigned *)ctx;
+        return XIAOTAI_OK;
+    }
     if (source == PRESENCE_CMD) {
         CHECK(n == XIAOTAI_PRESENCE_FRAME_MAX + 1U);
         return XIAOTAI_ERR_NOT_FOUND;
@@ -362,14 +367,14 @@ static void frames(void)
     /* A signal next to it still goes its own way. */
     message(p, SIGNAL, "{\"type\":\"call\"}", NULL, 0);
     drain(p);
-    CHECK(s_count == 5);
+    CHECK(s_count == 4);
     expect_event(1, XIAOTAI_EVENT_PRESENCE_FRAME, (int32_t)(sizeof INCOMING - 1U), "");
     CHECK(s_records[1].size == sizeof INCOMING - 1U && !strcmp(s_records[1].data, INCOMING));
     expect_event(2, XIAOTAI_EVENT_PRESENCE_FRAME, (int32_t)(sizeof HELLO - 1U), "");
     CHECK(!strcmp(s_records[2].data, HELLO));
     expect_event(3, XIAOTAI_EVENT_PRESENCE_FRAME, (int32_t)XIAOTAI_PRESENCE_FRAME_MAX, "");
     CHECK(s_records[3].size == XIAOTAI_PRESENCE_FRAME_MAX);
-    expect_event(4, XIAOTAI_EVENT_PRESENCE_SIGNAL, (int32_t)strlen("{\"type\":\"call\"}"), "");
+    CHECK(!strcmp(s_records[3].data, longer));
 
     /* L2's frame goes to the reply topic with QoS 1. */
     CHECK(xiaotai_presence_publish(p, HELLO, sizeof HELLO - 1U) == XIAOTAI_OK);
@@ -403,7 +408,7 @@ static void frames(void)
     CHECK(xiaotai_presence_destroy(p) == XIAOTAI_OK);
 
     unsigned received = 0;
-    CHECK(!presence_create_receiver(&config, &p, receive_notice, &received));
+    CHECK(!presence_create_receiver(&config, &p, receive_notice, &received, 23));
     CHECK(!xiaotai_presence_start(p));
     drain(p);
     /* An orphaned continuation fragment on cmd (joined in the middle without
@@ -445,7 +450,7 @@ static void frames(void)
     message(p, SIGNAL, "{\"type\":\"call_incoming\"}", NULL, 0);
     drain(p);
     xiaotai_presence_stats(p, &stats);
-    CHECK(received == 2 && stats.unbinds == 1 && stats.signals == 3);
+    CHECK(received == 3 && stats.unbinds == 1 && stats.signals == 3);
     CHECK(!xiaotai_presence_stop(p));
     drain(NULL);
     CHECK(!xiaotai_presence_destroy(p));
@@ -468,6 +473,6 @@ int main(void)
     frames();
     xiaotai_framework_reset();
     xiaotai_signal_deinit(&s_sync);
-    puts("presence: stop failure and retry, online, heartbeat, signal, frames, offline and reconnect reach L2 in order");
+    puts("presence: stop failure and retry, online, heartbeat, frames, offline and reconnect reach L2 in order");
     return 0;
 }

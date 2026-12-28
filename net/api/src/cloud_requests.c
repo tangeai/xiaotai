@@ -32,7 +32,10 @@ static xiaotai_err_t profile(Session *s, const xiaotai_cloud_service_profile_fie
                          .capacity = sizeof r->body,
                          .timeout_ms = s->data->opts.http_ms};
     size_t len = 0;
-    xiaotai_err_t err = submit_profile(&api, service(s, "device"), s->data->token, f, r, &len);
+    int64_t deadline = after_ms(api.timeout_ms);
+    uint64_t version = cloud_token_copy(s, api.body);
+    xiaotai_err_t err = submit_profile(&api, service(s, "device"), api.body, f, r, &len);
+    err = cloud_session_result(s, version, deadline, err, &r->result, NULL);
     err = business_result(err, &r->result);
     if (err)
         return err;
@@ -269,7 +272,7 @@ static xiaotai_err_t request(Session *s, const Input *a, Request *r)
         return profile(s, a->profile, r);
     if (!service(s, "call"))
         return XIAOTAI_ERR_NOT_FOUND;
-    size_t len = 0, size = 0;
+    size_t len = 0;
     xiaotai_err_t e = payload(a, r, &len);
     if (e)
         return e;
@@ -282,8 +285,8 @@ static xiaotai_err_t request(Session *s, const Input *a, Request *r)
                          .capacity = sizeof r->body,
                          .timeout_ms = s->data->opts.http_ms};
     bool get = a->op == ASSIGN;
-    e = xiaotai_api_session(&api, service(s, "call"), paths[a->op], s->data->token, get ? NULL : r->json,
-                            get ? 0 : len, &size, &r->result);
+    e = cloud_session_request(s, &api, service(s, "call"), paths[a->op], get ? NULL : r->json,
+                              get ? 0 : len, &r->result);
     e = business_result(e, &r->result);
     // This transport buffer is internal. A remote body that cannot fit
     // cannot be repaired by increasing a caller's output capacity.
@@ -374,7 +377,7 @@ typedef struct Renewal {
     Session *session;
     Request request;
     char base[XIAOTAI_ENDPOINT_URL_MAX], token[1024];
-    uint64_t login, room;
+    uint64_t login, room, ticket_version;
     uint32_t timeout_ms;
     size_t len;
     xiaotai_task_t task;
@@ -425,9 +428,11 @@ static void renew(void *arg)
                          .body = r->body,
                          .capacity = sizeof r->body,
                          .timeout_ms = job->timeout_ms};
+    int64_t deadline = after_ms(api.timeout_ms);
     size_t size;
     job->result =
         xiaotai_api_session(&api, job->base, paths[PRESENCE], job->token, r->json, job->len, &size, &r->result);
+    job->result = cloud_session_result(job->session, job->ticket_version, deadline, job->result, &r->result, NULL);
     job->result = business_result(job->result, &r->result);
     erase(job->token, sizeof job->token);
     erase(r, sizeof *r);
@@ -469,7 +474,7 @@ void cloud_repeat_room(Session *s)
         return;
     }
     strcpy(job->base, base);
-    strcpy(job->token, s->data->token);
+    job->ticket_version = cloud_token_copy(s, job->token);
     Input input = {.op = PRESENCE, .link = &s->data->joined, .state = XIAOTAI_CLOUD_SERVICE_JOINED};
     xiaotai_task_config_t cfg = {.name = "room_renew",
                                  .entry = renew,
@@ -601,6 +606,7 @@ static xiaotai_err_t book_transport(void *ctx, const xiaotai_api_request_t *q, x
     BookReply *book = ctx;
     if (q->method != XIAOTAI_API_GET || q->header_count != 1)
         return XIAOTAI_ERR_INVALID_ARG;
+    erase(book->api.body, XIAOTAI_API_TOKEN_MAX);
     xiaotai_http_header_t header = {q->headers[0].name, q->headers[0].value};
     xiaotai_http_request_t req = {.method = XIAOTAI_HTTP_GET, .url = q->url, .headers = &header,
                                   .header_count = 1, .timeout_ms = q->timeout_ms};
@@ -675,7 +681,20 @@ xiaotai_err_t xiaotai_cloud_service_contacts(Session *s, Contact *items, size_t 
         return cloud_leave(s, BUSINESS, XIAOTAI_ERR_NO_MEM);
     size_t n = 0, count = 0;
     xiaotai_api_result_t r = {.path = NULL};
-    e = xiaotai_api_contacts(&book.api, service(s, "call"), s->data->token, &n, &r);
+    const int64_t deadline = after_ms(book.api.timeout_ms);
+    bool retry = false;
+    uint64_t version = cloud_token_copy(s, book.api.body);
+    e = xiaotai_api_contacts(&book.api, service(s, "call"), book.api.body, &n, &r);
+    e = cloud_session_result(s, version, deadline, e, &r, &retry);
+    if (retry) {
+        erase(book.api.body, book.used);
+        book.used = 0;
+        book.api.timeout_ms = left_ms(deadline);
+        cloud_token_copy(s, book.api.body);
+        e = book.api.timeout_ms ? xiaotai_api_contacts(&book.api, service(s, "call"), book.api.body, &n, &r)
+                                : XIAOTAI_ERR_TIMEOUT;
+        e = revocation_result(e, &r);
+    }
     e = response_error(e, &r);
     char *body = book.api.body;
     if (!e && (xiaotai_json_parse(body, n, NULL, 0, &count, NULL) || !count || count > BOOK_TOKENS))
@@ -692,7 +711,7 @@ xiaotai_err_t xiaotai_cloud_service_contacts(Session *s, Contact *items, size_t 
         if (tokens)
             xiaotai_mem_free(tokens);
     }
-    erase(body, book.used);
+    erase(body, book.used < XIAOTAI_API_TOKEN_MAX ? XIAOTAI_API_TOKEN_MAX : book.used);
     xiaotai_mem_free(body);
     return cloud_leave(s, BUSINESS, e);
 }
@@ -742,7 +761,10 @@ xiaotai_err_t xiaotai_cloud_service_ai_access(Session *s, xiaotai_cloud_service_
                          .capacity = sizeof w->body,
                          .timeout_ms = s->data->opts.http_ms};
     xiaotai_api_result_t r = {.path = NULL};
-    e = xiaotai_api_ai_token(&api, service(s, "ai"), s->data->token, &w->access, &r);
+    int64_t deadline = after_ms(api.timeout_ms);
+    uint64_t version = cloud_token_copy(s, api.body);
+    e = xiaotai_api_ai_token(&api, service(s, "ai"), api.body, &w->access, &r);
+    e = cloud_session_result(s, version, deadline, e, &r, NULL);
     if (e != XIAOTAI_OK && business_result(e, &r) == XIAOTAI_OK)
         e = cloud_decode_ai(w->body, r.body_bytes, &w->access);
     e = response_error(e, &r);
@@ -966,7 +988,7 @@ static xiaotai_err_t voip_call_entered(Session *s, const xiaotai_cloud_service_v
     xiaotai_json_put_int(&w, "wx_caller_camera_status", caller_camera_status);
     xiaotai_json_put_int(&w, "wx_listener_camera_status", listener_camera_status);
     xiaotai_json_object_end(&w);
-    size_t len, n, count;
+    size_t len, count;
     xiaotai_err_t e = xiaotai_json_writer_end(&w, &len);
     xiaotai_api_t api = {.transport = xiaotai_api_http_transport,
                          .body = r->body,
@@ -985,7 +1007,7 @@ static xiaotai_err_t voip_call_entered(Session *s, const xiaotai_cloud_service_v
     }
     signal_unlock(s);
     if (!e) {
-        e = xiaotai_api_session(&api, service(s, "voip"), path, s->data->token, r->json, len, &n, &r->result);
+        e = cloud_session_request(s, &api, service(s, "voip"), path, r->json, len, &r->result);
         e = business_result(e, &r->result);
         char id[65] = {0};
         if (!e) {
@@ -1150,9 +1172,7 @@ static xiaotai_err_t reject_http(Session *s, Request *r, size_t len)
     /* The device bearer authenticates this request. Never forward the media token. */
     xiaotai_api_t api = {.transport = xiaotai_api_http_transport, .body = r->json,
                          .capacity = sizeof r->json, .timeout_ms = s->data->opts.http_ms};
-    size_t n;
-    xiaotai_err_t e = xiaotai_api_session(&api, base, reject_path, s->data->token,
-                                         r->body, len, &n, &r->result);
+    xiaotai_err_t e = cloud_session_request(s, &api, base, reject_path, r->body, len, &r->result);
     switch (r->result.transport) {
     case XIAOTAI_ERR_BUSY:
     case XIAOTAI_ERR_NOT_SUPPORTED:

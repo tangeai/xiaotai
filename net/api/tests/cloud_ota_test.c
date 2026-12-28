@@ -29,7 +29,7 @@ static char offer[512];
 static unsigned checks, get_count;
 static bool logging_in, untrusted_device;
 static const char *discovery;
-static unsigned error_status;
+static unsigned error_status, renewals;
 static enum { GOOD, CURRENT, SHORT_BODY, LONG_BODY, WRONG_LENGTH, CORRUPT, LATE_ERROR, REDIRECT } mode;
 enum { BUDGET = 10000 };
 
@@ -69,7 +69,11 @@ static void respond(void *ctx, const xiaotai_http_host_request_t *q, xiaotai_htt
                                   "{\"device-srv\":\"https://device.test\"}";
     else if (logging_in && strstr(q->url, "/device/token"))
         json = "{\"code\":200,\"data\":{\"mqtt_token\":\"fixture-token\"}}";
-    else if (!strcmp(q->url, check_url)) {
+    else if (!strcmp(q->url, "https://device.test/v1/device/token")) {
+        ++renewals;
+        r->status = 410;
+        json = "{\"code\":6006}";
+    } else if (!strcmp(q->url, check_url)) {
         ++checks;
         assert(q->method == XIAOTAI_HTTP_POST && q->body_size && q->header_count);
         bool authorised = false;
@@ -77,6 +81,13 @@ static void respond(void *ctx, const xiaotai_http_host_request_t *q, xiaotai_htt
             if (!strcasecmp(q->headers[i].name, "Authorization"))
                 authorised = !strcmp(q->headers[i].value, "Bearer fixture-token");
         assert(authorised);
+        if (error_status == 410 || error_status == 401) {
+            r->status = error_status;
+            json = "{\"code\":6006}";
+            r->body = (const uint8_t *)json;
+            r->body_size = strlen(json);
+            return;
+        }
         if (error_status) {
             static const uint8_t large[5000] = {0};
             r->status = error_status;
@@ -159,7 +170,8 @@ static void empty_query(Session *s, uint64_t gen, Result expected)
     assert(!memcmp(&c, zero, sizeof c));
     assert(checks == before + (expected == XIAOTAI_CLOUD_OTA_NO_UPDATE ||
                               expected == XIAOTAI_CLOUD_OTA_MISMATCH ||
-                              expected == XIAOTAI_CLOUD_OTA_TRANSFER_FAILED));
+                              expected == XIAOTAI_CLOUD_OTA_TRANSFER_FAILED ||
+                              expected == (Result)XIAOTAI_CLOUD_SERVICE_ERR_UNBOUND));
 }
 
 static void pause_ms(long ms)
@@ -367,6 +379,11 @@ int main(void)
     empty_query(gateway, 1, XIAOTAI_CLOUD_OTA_TRANSFER_FAILED);
     error_status = 200;
     empty_query(gateway, 2, XIAOTAI_CLOUD_OTA_MISMATCH);
+    error_status = 410;
+    empty_query(gateway, 3, (Result)XIAOTAI_CLOUD_SERVICE_ERR_UNBOUND);
+    error_status = 401;
+    empty_query(gateway, 4, (Result)XIAOTAI_CLOUD_SERVICE_ERR_UNBOUND);
+    assert(renewals == 1);
     error_status = 0;
     assert(!xiaotai_cloud_service_session_destroy(&gateway));
     char extended[1024] = "\xEF\xBB\xBF{\"extra\":[";

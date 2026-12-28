@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 /* Streaming envelope classifier (include/xiaotai/signal_scan.h): matches the
  * top-level fields and the unbind type without storing the payload or decoding
- * nested values. Behaviour is unchanged from 2.x. */
-#include "xiaotai/signal_scan.h"
+ * nested values. The public classifier retains first-key semantics. */
+#include "../internal/presence_frame.h"
 #include <string.h>
 #include "xiaotai/json.h"
 
@@ -11,7 +11,7 @@ enum {
     TEXT, STRING, ESCAPE, HEX, ZERO, SIGN, INTEGER, DOT, FRACTION,
     EXP, EXP_SIGN, EXP_DIGITS, TRUE_WORD, FALSE_WORD, NULL_WORD
 };
-enum { TYPE = 1U, CHANNEL = 2U, UNBIND = 4U };
+enum { TYPE = 1U, CHANNEL = 2U, UNBIND = 4U, STRICT = 8U };
 
 static bool blank(uint8_t c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r'; }
 static bool digit(uint8_t c) { return c >= '0' && c <= '9'; }
@@ -57,6 +57,7 @@ static void string_unit(xiaotai_signal_scan_t *s, uint16_t c)
 static void start_string(xiaotai_signal_scan_t *s, bool top_key, bool selected)
 {
     s->lex = STRING;
+    s->literal_at = 0;
     s->top_key = top_key;
     s->selected_string = selected;
     s->key_length = 0;
@@ -71,6 +72,10 @@ static void end_string(xiaotai_signal_scan_t *s)
             uint8_t field = 0;
             if ((s->key_candidates & TYPE) && s->key_length == sizeof("type") - 1U) field = TYPE;
             if ((s->key_candidates & CHANNEL) && s->key_length == sizeof("channel") - 1U) field = CHANNEL;
+            if (field == TYPE && (s->seen & STRICT) && (s->seen & TYPE)) {
+                s->grammar = BAD;
+                return;
+            }
             s->field = field & (uint8_t)~s->seen;
             s->seen |= field;
         }
@@ -85,6 +90,24 @@ static void end_string(xiaotai_signal_scan_t *s)
     s->lex = TEXT;
 }
 
+/* While lexing raw string bytes, literal_at and code_unit are otherwise
+ * idle. Keep the remaining continuation count and lead byte across cuts. */
+static bool utf8_byte(xiaotai_signal_scan_t *s, uint8_t c)
+{
+    if (s->literal_at) {
+        uint16_t lead = s->code_unit;
+        if ((c & 0xc0U) != 0x80U || (lead == 0xe0 && c < 0xa0) || (lead == 0xed && c >= 0xa0) ||
+            (lead == 0xf0 && c < 0x90) || (lead == 0xf4 && c >= 0x90)) return false;
+        s->code_unit = 0;
+        --s->literal_at;
+    } else if (c >= 0x80U) {
+        if (c < 0xc2U || c > 0xf4U) return false;
+        s->code_unit = c;
+        s->literal_at = c < 0xe0U ? 1 : c < 0xf0U ? 2 : 3;
+    }
+    return true;
+}
+
 static bool string_byte(xiaotai_signal_scan_t *s, uint8_t c)
 {
     if (s->lex == HEX) {
@@ -93,9 +116,9 @@ static bool string_byte(xiaotai_signal_scan_t *s, uint8_t c)
         s->code_unit = (uint16_t)((s->code_unit << 4) | (unsigned)v);
         if (--s->hex_left != 0) return true;
         const uint16_t unit = s->code_unit;
-        if (s->selected_string) {
+        if (s->selected_string || (s->seen & STRICT)) {
             const bool low = unit >= 0xdc00 && unit <= 0xdfff;
-            if (!unit || low != s->pair_required) return false;
+            if ((!unit && s->selected_string) || low != s->pair_required) return false;
             s->high_surrogate = unit >= 0xd800 && unit <= 0xdbff;
             s->pair_required = false;
         }
@@ -116,7 +139,7 @@ static bool string_byte(xiaotai_signal_scan_t *s, uint8_t c)
         }
         return true;
     }
-    if (c < 0x20U) return false;
+    if (c < 0x20U || ((s->seen & STRICT) && !utf8_byte(s, c))) return false;
     if (s->high_surrogate && c != '\\') return false;
     if (c == '"') end_string(s);
     else if (c == '\\') {
@@ -216,7 +239,7 @@ void xiaotai_signal_scan_feed(xiaotai_signal_scan_t *s, const void *bytes, size_
     for (size_t i = 0; i < size && s->grammar != BAD; ++i) {
         const uint8_t c = data[i];
         bool used = false;
-        if (!c || (s->lex != TEXT && !lex_byte(s, c, &used)) ||
+        if (!c || ((s->seen & STRICT) && c < 0x20U && !blank(c)) || (s->lex != TEXT && !lex_byte(s, c, &used)) ||
             (!used && !grammar_byte(s, c))) s->grammar = BAD;
     }
 }
@@ -229,4 +252,9 @@ bool xiaotai_signal_scan_valid(const xiaotai_signal_scan_t *s)
 bool xiaotai_signal_scan_unbind(const xiaotai_signal_scan_t *s)
 {
     return xiaotai_signal_scan_valid(s) && (s->seen & UNBIND);
+}
+
+void presence_scan_begin(xiaotai_signal_scan_t *s)
+{
+    *s = (xiaotai_signal_scan_t){.seen = STRICT};
 }

@@ -32,6 +32,11 @@ if(XIAOTAI_HOST_SANITIZE)
                          PROPERTIES LABELS "xiaotai_api" TIMEOUT 30)
 endif()
 xiaotai_host_test(api SOURCES api_test.c LINK xiaotai_api)
+xiaotai_host_test(net_cloud_unbind SOURCES cloud_unbind_test.c ../src/cloud_recognition.c
+    ../src/recognition_json.c LINK xiaotai_api)
+target_compile_definitions(net_cloud_unbind PRIVATE XIAOTAI_CLOUD_RECOGNITION=1)
+target_link_options(net_cloud_unbind PRIVATE LINKER:--wrap=xiaotai_mqtt_create LINKER:--wrap=presence_create_receiver
+    LINKER:--wrap=xiaotai_event_emit LINKER:--wrap=xiaotai_clock_synced)
 xiaotai_host_test(api_stack STACK SOURCES api_stack_test.c LINK xiaotai_api)
 target_compile_definitions(api_stack PRIVATE API_STACK=1)
 xiaotai_host_test(api_scratch SOURCES api_stack_test.c LINK xiaotai_api)

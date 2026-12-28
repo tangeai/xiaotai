@@ -87,11 +87,21 @@ typedef struct {
     WechatCacheEntry *wechat_cache;
     uint16_t wechat_cache_count;
 } SessionData;
+/* Authentication shared by parallel requests. A detached operation borrows
+ * only this cell until joined. Never hold its mutex across HTTP. */
+typedef struct {
+    xiaotai_mutex_t mutex;
+    uint64_t version;
+    const char *base, *device, *key;
+    char fingerprint[XIAOTAI_API_FINGERPRINT_MAX];
+    char *token;
+} CloudTicket;
 struct xiaotai_cloud_service_session {
     /* Control header in XIAOTAI_MEM_INTERNAL: keeps kernel sync primitives
      * (timer, tick) and hot atomics in internal RAM while pure-data buffers
      * live in *data (XIAOTAI_MEM_BULK). */
     SessionData *data;
+    CloudTicket ticket;
     int64_t overflow_until;
     atomic_bool signal_busy;
     uint64_t voip_access_id;
@@ -175,6 +185,24 @@ static inline const char *service(Session *s, const char *name)
 }
 xiaotai_err_t cloud_enter(Session *s, enum admission mode);
 xiaotai_err_t cloud_leave(Session *s, enum admission mode, xiaotai_err_t result);
+static inline xiaotai_err_t revocation_result(xiaotai_err_t e, const xiaotai_api_result_t *r)
+{
+    return e == XIAOTAI_ERR_NOT_FOUND && !r->transport && r->status == 410 && r->has_code &&
+           r->code == XIAOTAI_API_CODE_UNBOUND ? XIAOTAI_CLOUD_SERVICE_ERR_UNBOUND : e;
+}
+uint64_t cloud_token_copy(Session *s, char out[XIAOTAI_API_TOKEN_MAX]);
+typedef struct {
+    xiaotai_http_t *client;
+    const char *token_url;
+    bool (*cancelled)(void *ctx);
+    void *ctx;
+} CloudRefreshHttp;
+xiaotai_err_t cloud_http_auth_result(CloudTicket *ticket, uint64_t version, int64_t deadline,
+                                      const xiaotai_http_response_t *reply, CloudRefreshHttp *http);
+xiaotai_err_t cloud_session_result(Session *s, uint64_t version, int64_t deadline, xiaotai_err_t e,
+                                    const xiaotai_api_result_t *r, bool *retry);
+xiaotai_err_t cloud_session_request(Session *s, xiaotai_api_t *api, const char *base, const char *path,
+                                     const char *json, size_t len, xiaotai_api_result_t *result);
 xiaotai_err_t cloud_auth(Session *s, const Identity *id, const char *fingerprint, uint32_t ms,
                          xiaotai_api_binding_t *report, CloudBindExpiry *expiry_out);
 xiaotai_err_t cloud_release_binding(Session *s);
