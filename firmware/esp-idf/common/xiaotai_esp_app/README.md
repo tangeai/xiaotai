@@ -1,8 +1,19 @@
-# xiaotai_esp_app · ESP-IDF 各板共用的 3.0 基础应用（L6）
+# xiaotai_esp_app · ESP-IDF 3.0 共享工程入口
 
-ESP-IDF 板卡工程（共享工程 `firmware/esp-idf/app`，和还没迁完的 `firmware/esp-idf/<芯片>/<板>`）共用的一份 `app_main` 流程，头文件 [`include/xiaotai/esp_app.h`](include/xiaotai/esp_app.h)。板卡工程只留三样：板表（`boards/` 下的板包）、`sdkconfig` 和几处板级钩子；其余都在这里，改一处，各板一起生效。
+本组件的 [CMake 配置](CMakeLists.txt)负责链接启动入口。[共享工程](../../app/CMakeLists.txt)构建仓内 `companion` 产品时，根据板卡显示与触摸能力选择界面。可在输出目录的 `project/generated/xiaotai_3_0.cmake` 中核对 `XIAOTAI_UI_STACK`：
 
-做的事，按顺序：
+| 默认值 | 板卡 |
+|---|---|
+| `lvgl` | 立创实战派 S3、CoreS3-Lite、微雪 P4 3.5 寸和 4.3 寸、微雪 C6 AMOLED 1.8 V2 |
+| `status` | Xmini-C3 V3（单色屏和按键）、ESP-Mosaico V3（480×480 方屏） |
+
+`lvgl` 构建引入 LVGL 9.5.0 和[伴侣入口](../../../../app/companion_ui/src/companion_start.c)，运行时再匹配主题。显示面安装不成功时回退到状态面板；仅视频画布内存不足时保留伴侣界面。界面选择与是否链接 TiRTC 是两件事，取库和验证包要求见[芯片配置](../chips/README.md#单板构建与验证包)。
+
+核对伴侣界面时，设备和微信联系人按双方能力提供语音、单向或双向视频选项。分别检查呼出回铃和来电振铃；群组对讲按住发言，来电时释放发言。表情预览和“关于与固件升级”按可用动作展示，出现升级页不代表已启用云端 OTA。
+
+## 早期基础应用流程
+
+以下为早期自检与三页签状态屏的记录，不是上述共享工程的默认启动步骤：
 
 1. 板子的 `boot` 钩子（如 ESP32-S31 Mosaico 的启动契约）；
 2. `xiaotai_hal_init()` 启动板表，对照产品需求位打印缺什么；

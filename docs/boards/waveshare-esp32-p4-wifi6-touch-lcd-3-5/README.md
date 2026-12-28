@@ -31,13 +31,13 @@ python3 tools/firmware/app_only_flash.py <构建输出目录>/build --project <�
 
 ## 首次使用
 
-板上没存过 Wi-Fi 时，屏幕显示“第 1 步：连接 Wi-Fi”。网页配网和串口配网都能用，任选一种。板上 `nvs` 里已有 2.x 固件存的 Wi-Fi 时直接用它联网，不用再配。
+板上没存过 Wi-Fi 时，默认的 LVGL 伴侣界面显示“设备配网”。网页配网和串口配网都能用，任选一种。板上 `nvs` 里已有 2.x 固件存的 Wi-Fi 时直接用它联网，不用再配。
 
 **网页配网**
 
 1. 手机连接屏幕上显示的热点 `XiaoTai-XXXX`，没有密码。
 2. 用手机浏览器打开 `http://192.168.6.1`，填好 Wi-Fi 名称和密码后提交。
-3. 屏幕显示“已保存，马上重启连网”，设备自动重启并联网。
+3. 设备验证并保存网络后自动重启联网。
 
 **串口配网**
 
@@ -57,7 +57,7 @@ wifi-set "<Wi-Fi 名称>" "<密码>"
 
 发 `AT+NET` 可以随时查网络，`connected=1` 表示已连上。已经联网的板想换 Wi-Fi，也用 `wifi-set`。
 
-联网后没绑定的设备进入第 2 步，屏幕显示绑定码，按屏幕提示完成绑定。绑定过的设备直接进入首页。默认构建不含 TiRTC，能配网、绑定、登录和同步联系人，不能对话和通话。
+联网后，尚未绑定的设备显示绑定码，按屏幕提示完成绑定。已绑定的设备进入首页。AI 对话和通话需要构建时带上 TiRTC。
 
 ## 规格
 
@@ -108,12 +108,10 @@ python3 tools/build.py --board waveshare-esp32-p4-wifi6-touch-lcd-3-5 --out <构
 
 `<构建输出目录>` 须为空或不存在。工程生成在它的 `project/`，编译产物在 `build/`，应用文件是 `build/xiaotai_app.bin`。
 
-默认不含 TiRTC。要带 TiRTC，先取官方库，再把目录交给构建（会叠加 `sdkconfig.tirtc`，换成官方库要求的 newlib 和 1000 Hz 节拍）：
+要带 TiRTC，先取官方库，再执行上面的构建命令。构建会自动探测 `tirtc-sdk/esp32p4-idf6.1`，叠加 `sdkconfig.tirtc`，选择 newlib 和 1000 Hz 节拍。只编本地功能时加 `--tirtc-dir=`。
 
 ```sh
 python3 tools/tirtc_sources.py fetch esp32p4-idf6.1
-XIAOTAI_TIRTC_DIR="$PWD/tirtc-sdk/esp32p4-idf6.1" \
-    python3 tools/build.py --board waveshare-esp32-p4-wifi6-touch-lcd-3-5 --out <构建输出目录>
 ```
 
 ## 测试
@@ -147,7 +145,7 @@ ESP32-C6 还是出厂固件时，3.0 读不到它的版本，就不联网，也�
 ## 验证状态与已知限制
 
 - 板卡清单 `status` 为 `bring-up`：不进下载页和发布资产。
-- TiRTC：默认构建不含；可选构建见第十四版一条。
+- TiRTC：构建时的选库规则见[编译](#编译)，第十四版的记录仅对应当时的构建。
 
 ### 已实板验证
 

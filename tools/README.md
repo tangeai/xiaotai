@@ -7,6 +7,10 @@ python3 tools/build.py --list-boards
 python3 tools/build.py --board <board-id>
 ```
 
+3.0 ESP-IDF 共享工程的应用验证包与完整烧录包不同。S3、P4、C3、C6 按板构建后，须同时指定 `--board` 和 `--build-dir <输出目录>/build`，不能只给板名。版本、收据与命令示例见[单板构建与验证包](../firmware/esp-idf/common/chips/README.md#单板构建与验证包)。
+
+### 完整烧录包
+
 打包时选择已经编译的板卡。当前 Python 缺少 `esptool` 时，脚本会加载与固件版本
 匹配的本机 ESP-IDF 环境。
 
@@ -15,7 +19,7 @@ python3 tools/package_validation_firmware.py --board <board-id>
 bash tools/check.sh
 ```
 
-打包命令目前只支持这三块板，要用 `--board` 写明是哪一块：
+上述完整烧录包的打包命令目前只支持这三块板，要用 `--board` 写明是哪一块：
 
 - `lckfb-esp32s3`
 - `lckfb-bk7258`
@@ -30,14 +34,11 @@ bash tools/check.sh
 
 ### 打包命令不支持的板
 
-其余板的版本号取自仓库根的 `VERSION`，打包脚本还读不出来，会报错退出：
+ESP-Mosaico V3 不走上述验证包流程，只写 [`main_app` 应用槽](../docs/boards/espressif-esp-mosaico-v3/README.md#烧录)，保留出厂系统。
 
-```text
-ValueError: invalid firmware version '${XIAOTAI_FIRMWARE_VERSION}'; expected x.y.z
-```
+### 共享工程开发烧录
 
-这些板不用打包。先按板卡指南编译，再用 `tools/firmware/app_only_flash.py` 只写应用：它核对板上的分区表，
-通过后打印要执行的烧录命令。板上的设置、Wi-Fi 和绑定都保留。下面三块板的命令可以直接照抄：
+以下三块板可以直接使用编译产物，不要求先打包。按各板指南读回分区信息后，`tools/firmware/app_only_flash.py` 核对布局并打印烧录命令，不直接写板。
 
 | 板卡 | 编译 | 烧录 | 应用文件 |
 | --- | --- | --- | --- |
@@ -56,7 +57,7 @@ ValueError: invalid firmware version '${XIAOTAI_FIRMWARE_VERSION}'; expected x.y
 | [setup_esp_idf.sh](setup_esp_idf.sh) | 首次配置 ESP-IDF 6.1.1 和编译工具链。 |
 | [activate_esp_idf.sh](activate_esp_idf.sh) | 在当前终端加载项目所需的 ESP-IDF 环境，用 `. tools/activate_esp_idf.sh` 执行。 |
 | [build.py](build.py) | 统一编译入口。可列出、校验和预览板卡构建命令，也可以实际编译。 |
-| [package_validation_firmware.py](package_validation_firmware.py) | 读取原生构建结果，生成验证 ZIP、完整烧录 BIN 和校验值。2.0.0 起同时导出 OTA BIN。 |
+| [package_validation_firmware.py](package_validation_firmware.py) | 3.0 ESP-IDF 共享工程按收据导出应用验证 ZIP；完整烧录包流程另含完整 BIN 和校验值，2.0.0 起同时导出 OTA BIN。 |
 
 ## 检查与发布验证
 

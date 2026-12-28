@@ -14,7 +14,7 @@ USB 口接芯片的 USB Serial/JTAG，下载和看日志走同一个口。先按
 idf.py -C <输出目录>/project -B <输出目录>/build -p <串口> flash monitor
 ```
 
-这条命令会写引导程序、分区表和应用，不擦除 `nvs`。分区位置与 2.x 固件相同，但旧配置能否直接沿用还没验证。连不上时，按住 BOOT 再插 USB，进入下载模式。
+这条命令会写引导程序、分区表和应用，不擦除 `nvs`。[分区表](../../../firmware/esp-idf/common/chips/esp32c6/partitions.csv)只有一个应用槽 `factory`（`0x10000`），没有 OTA 备用槽。分区位置与 2.x 固件相同，但旧配置能否直接沿用还没验证。连不上时，按住 BOOT 再插 USB，进入下载模式。
 
 ## 首次使用
 
@@ -27,7 +27,7 @@ idf.py -C <输出目录>/project -B <输出目录>/build -p <串口> flash monit
 | 项 | 内容 |
 |---|---|
 | 芯片 | ESP32-C6，16 MB Flash，内部内存 512 KB，没有 PSRAM |
-| 屏幕 | 1.8 寸 AMOLED，CO5300（QSPI），竖屏 368×448，`compact` 布局，16 像素字 |
+| 屏幕 | 1.8 寸 AMOLED，CO5300（QSPI），竖屏 368×448，LVGL 伴侣界面 |
 | 触摸 | CST820（I2C `0x15`），轮询 |
 | 音频 | ES8311（I2C `0x18`），单麦、单扬声器，功放由扩展口控制 |
 | 按键 | BOOT（兼任主键）；PWR 由电源芯片管理，软件不读 |
@@ -61,7 +61,7 @@ TiRTC 用官方组件仓的 ESP-IDF 6.1 库 2.6.3（[`net/rtc/sources.json`](../
 
 ## 开发
 
-硬件改动改板级清单；复位和功放时序改 `board_hooks.c`；ESP32-C6 的内存、分区和组件版本改[芯片配置](../../../firmware/esp-idf/common/chips/esp32c6/)。产品选择在 [`products/companion/product.json`](../../../products/companion/product.json)，按这块板自动选触摸界面和紧凑布局。
+硬件改动改板级清单；复位和功放时序改 `board_hooks.c`；ESP32-C6 的内存、分区和组件版本改[芯片配置](../../../firmware/esp-idf/common/chips/esp32c6/)。产品选择在 [`products/companion/product.json`](../../../products/companion/product.json)，默认选用 [LVGL 伴侣入口](../../../firmware/esp-idf/common/xiaotai_esp_app/README.md)。本板没有 PSRAM，视频画布为可选资源，内存不足时保留基础交互。
 
 ## 编译
 

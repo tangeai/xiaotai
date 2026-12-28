@@ -19,8 +19,9 @@ python3 tools/build.py --board waveshare-esp32p4-touch-lcd-43c-v10 --out <构建
 ```
 
 本板采用 `factory-dual-ota` 分区布局（`factory` 位于 `0x10000`，`ota_0` 位于 `0x200000`，`ota_1` 位于 `0x930000`）。
-`idf.py flash` / `app-flash` 会自动将主应用 `xiaotai_app.bin` 写入 `ota_0 (0x200000)`，保留出厂 `factory` 分区不被覆盖。
-如需随首刷一并烧录外部准备好的 ESP32-C6 更新器镜像，可在构建时追加 `--factory-updater <c6-updater.img 路径>`。
+`idf.py flash` / `app-flash` 将主应用 `xiaotai_app.bin` 写入 `ota_0 (0x200000)`。不带更新器的开发构建完整烧录时保留 `factory`，初始化 `otadata` 指向 `ota_0`。
+
+发布构建必须用 `--factory-updater <c6-updater.img 路径>` 或板目录的 `factory/c6-updater.img` 提供 ESP32-C6 更新器；完整烧录会将它写入 `factory`。
 
 构建完成后，在生成的 `<构建输出目录>/project` 中烧录并查看日志：
 

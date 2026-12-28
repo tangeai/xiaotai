@@ -56,8 +56,18 @@ Wi-Fi 和绑定凭证保存在 NVS，源码不带账号或密码。
 ### 从源码编译后烧录
 
 3.0 通过[板表](../../../boards/m5stack/cores3-lite/board.json)和板级钩子使用共享工程 `firmware/esp-idf/app`。
-在已准备好依赖的仓库根目录运行 `python3 tools/build.py --board m5stack-cores3-lite --out output/cores3`，
-输出目录必须为空或不存在。核对 `output/cores3/build/flasher_args.json` 和目标板分区布局，不要沿用旧工程的烧录地址。
+在仓库根目录激活工具链，取官方 TiRTC 库后构建。输出目录须为空或不存在：
+
+```bash
+. tools/activate_esp_idf.sh
+python3 tools/tirtc_sources.py fetch esp32s3-idf6.1
+python3 tools/build.py --board m5stack-cores3-lite --out output/cores3
+```
+
+3.0 的唯一变体是 `default`，面板固定为 ILI9342C，默认使用 LVGL 伴侣界面。应用与符号文件为
+`output/cores3/build/xiaotai_app.bin` 和 `xiaotai_app.elf`。本板使用 `legacy-dual-ota`，
+`ota_0` 和 `ota_1` 分别位于 `0x20000` 和 `0x720000`。烧录前核对本板分区表、运行槽和
+`output/cores3/build/flasher_args.json`，不要沿用旧工程的烧录地址。
 
 **以下命令和截图仅用于对应的 2.x 源码，3.0 已移除该按板目录。**
 
@@ -146,7 +156,7 @@ H5 和通话仍使用原有 8 kHz 路径。
 应用组件锁定相同版本。
 
 旧工程的 TiRTC SDK 2.6.3 使用公共目录 `platforms/esp-idf/third_party/tirtc/esp32s3`，受其 ABI 构建合同约束。
-LVGL 8.3.11、esp_lvgl_port 2.7.2、esp32-camera 2.1.7、esp-sr 2.4.7、
+旧工程依赖 LVGL 8.3.11、esp_lvgl_port 2.7.2、esp32-camera 2.1.7、esp-sr 2.4.7、
 esp_audio_codec 2.4.0、esp_lcd_ili9341 2.1.0；全部实际解析版本及哈希见 `dependencies.lock`。
 编译不读取 `.references` 或用户提供的旧工程。
 
@@ -173,11 +183,15 @@ UI、AGC 或 ISR 队列；具体文件和采用原因见[参考说明](../../../
 GPIO0 用作音频 MCLK，不作为业务按键。电源键/RST 保留硬件功能，业务由触摸发出意图。
 房间分配仅由 MQTT 通知和进入多人对讲页刷新，不增加启动或定时查询。
 
-显示方向由板级 `LCD_SWAP_XY`、`LCD_MIRROR_X/Y` 定义。按摄像头位于顶部的握持方向，
-CoreS3 设置 swap=false、mirror_x=true、mirror_y=true，原生横屏旋转 180°。
-面板、触摸与共享 LVGL 注册使用同一组值，避免 UI 初始化覆盖原生 320×240 地址方向。
+3.0 的屏幕和触摸方向由 `board.json` 的 `wiring.devices.display` 指定。
+按摄像头位于顶部的握持方向，显示和触摸均镜像 X、Y 两轴，原生横屏旋转 180°。
 
 ## 编译
+
+3.0 使用[上面的共享工程命令](#从源码编译后烧录)，版本取自仓库根目录 `VERSION`。
+构建收据和应用验证包见[单板构建与验证包](../../../firmware/esp-idf/common/chips/README.md#单板构建与验证包)。
+
+### 仅适用于 2.x 的独立工程
 
 M5 工程通过组件私有定义 `XIAOTAI_UI_TEXT_PSRAM=1`，将 AI 字幕历史（2048 字节）
 和显示文本（2304 字节）放入 PSRAM 的静态 BSS，减少 4352 字节内部静态占用。

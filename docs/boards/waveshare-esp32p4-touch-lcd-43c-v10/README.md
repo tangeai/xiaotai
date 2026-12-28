@@ -71,9 +71,9 @@ python3 tools/build.py --board waveshare-esp32p4-touch-lcd-43c-v10 --out <构建
 idf.py -C <构建输出目录>/project -B <构建输出目录>/build -p <串口> flash monitor
 ```
 
-本板使用 `factory-dual-ota` 分区布局：`factory` 保留在 `0x10000`，主应用 `xiaotai_app.bin`
-默认重定向写入 `ota_0 (0x200000)`，避免覆盖出厂 C6 更新器。如需随完整首刷写入外部准备的
-C6 更新器镜像，可在构建命令后追加 `--factory-updater <c6-updater.img 路径>`。
+3.0 使用 `factory-dual-ota`：主应用 `xiaotai_app.bin` 写入 `ota_0`（`0x200000`），`ota_1` 位于 `0x930000`。
+开发构建不带更新器时，完整烧录保留 `factory`（`0x10000`），初始化 `otadata` 指向 `ota_0`。
+发布构建必须通过 `--factory-updater <c6-updater.img 路径>` 或板目录的 `factory/c6-updater.img` 提供 C6 更新器，完整烧录会将它写入 `factory`。
 
 `<串口>` 换成本机实际端口；`idf.py` 会使用工程烧录清单和正确地址。
 普通升级不执行 `erase-flash`。示例命令截图不代表已在当前硬件执行：
@@ -97,6 +97,8 @@ C6 更新器镜像，可在构建命令后追加 `--factory-updater <c6-updater.
 本板只能使用与 `waveshare-esp32p4-touch-lcd-43c-v10` 对应的配置和固件包。
 
 ## 音视频参数
+
+以下参数和工程路径对应 2.x 发布固件。
 
 音频参数如下。音频均为单声道，每包 20 毫秒。
 
@@ -137,6 +139,10 @@ TODO：下一次实板回归时，重新保存主叫、被叫、上行首包和�
 
 ## 固件配置与布局
 
+3.0 共享工程的完整烧录见[从源码编译后烧录](#从源码编译后烧录)。[单板验证包](../../../firmware/esp-idf/common/chips/README.md#单板构建与验证包)只含应用、符号和说明文件，不含出厂更新器。
+
+### 2.x 发布固件
+
 微雪 P4 的紧凑首刷包从 `0x0` 烧录。首次启动由独立 factory 升级器核验板载 C6，再启动 `ota_0` 中的小钛。线上升级只下发 `xiaotai_esp32p4.bin`。同型号旧布局设备保留原分区表，两种布局都可在各自的两个 0x730000 字节应用槽之间切换。
 
 串口修改服务发现基址：`ep-show` 查看覆盖项，`ep-set http://ep-open.tangeopen.com/pre`
@@ -146,7 +152,9 @@ TODO：下一次实板回归时，重新保存主叫、被叫、上行首包和�
 
 ## 屏幕布局与字体约束
 
-本板当前屏幕适配为 **800×480 横屏**，variant 选择 **`large`** 布局，产品正文、
+3.0 的 [companion 产品](../../../products/companion/product.json)默认使用 LVGL 伴侣界面，按实际显示面匹配主题，布局不由板卡变体选择。
+
+2.x 的屏幕适配为 **800×480 横屏**，variant 选择 **`large`** 布局，产品正文、
 按钮、设置值、联系人与动态字幕统一使用 **24 像素**字库。每个固件只链接所选字号，
 不允许缺字后回退到另一字号。字号由 `product/interaction/profiles.json` 的
 `font_size_px` 约束，不按芯片类型自行推断。
@@ -162,24 +170,18 @@ TODO：下一次实板回归时，重新保存主叫、被叫、上行首包和�
 | 主机环境 | Linux/WSL2、Git、Python 3 | [Git](https://git-scm.com/downloads)、[Python](https://www.python.org/downloads/) | 无 |
 | ESP-IDF | `v6.1.1`，提交 `051e4c4eb20346e043cdd47bc388fde75ff8af63` | [Espressif 官方仓库](https://github.com/espressif/esp-idf/tree/051e4c4eb20346e043cdd47bc388fde75ff8af63) | 无 |
 | C/C++ 编译器 | `riscv32-esp-elf-gcc 15.2.0`，构建标识 `esp-15.2.0_20251204` | [ESP-IDF 工具清单](https://github.com/espressif/esp-idf/blob/051e4c4eb20346e043cdd47bc388fde75ff8af63/tools/tools.json) | 无，安装器按工具清单校验下载文件 |
+| TiRTC（3.0） | 2.6.3，`lib/libTiRTC.a` | [官方来源清单](../../../net/rtc/sources.json) 的 `esp32p4-idf6.1` | `b2340c660f902667acebda28b0f9216f7ae4482ca7f1d8019b14e8b6bbd2fff5` |
+| ESP-IDF 组件（3.0） | `esp_wifi_remote` 1.6.5、`esp_hosted` 3.0.7 | [P4 依赖](../../../firmware/esp-idf/common/chips/esp32p4/main/idf_component.yml) | [锁定文件](../../../firmware/esp-idf/common/chips/esp32p4/dependencies.lock) |
+
+3.0 按[板卡清单](../../../boards/waveshare/esp32p4-touch-lcd-43c/board.json)选择 C6 协议 3.0.7（`eh_cp_wifi_sta`）。TiRTC 使用上面的官方组件和 `sdkconfig.tirtc`（newlib、1000 Hz），不从旧工程按芯片修订分目录取库。
+
+2.x 工程的库和 C6 从机固件：
+
+| 依赖项 | 固定版本或文件 | 来源或下载链接 | SHA-256 |
+| --- | --- | --- | --- |
 | TiRTC | 2.6.3，`lib/libTiRTC.a` | [rev < 3 SDK 说明](../../../platforms/esp-idf/third_party/tirtc/esp32p4/rev-lt3-idf6.1.1/README.md) | `6e3f319e83681be976d3bbb626f3a394878b6161af3a99be8a54f2011059523d` |
 | TiRTC | 2.6.3，`lib/libTiRTC.a` | [rev ≥ 3.1 SDK 说明](../../../platforms/esp-idf/third_party/tirtc/esp32p4/rev-ge3-idf6.1.1/README.md) | `a69998af384df2a8037c5b01ab46639ab47def42ca737007444bcfb393cbe68a` |
-| ESP-IDF 组件 | esp_wifi_remote / ESP-Hosted 2.13.1、ESP-SR、`esp_h264`、`esp_codec_dev`、ST7701/GT911 驱动 | 由共享工程 `firmware/esp-idf/app/` 统一管理 | 无 |
 | C6 从机固件 | 2.13.1，SDIO streaming，4 MB；rev v1.3 实测旧 C6 升级、版本读回、配网和绑定通过。build.73 在绑定后触发 TiRTC 非法指令异常 | [上游从机源码](https://github.com/espressif/esp-hosted-mcu/tree/v2.13.1/slave) | 应用 BIN：`37646ad5cd708ff207afc9012de964bfffce1cffc68c5e68dae3e89c70410c8b` |
-
-Hardware IR 指定的 SDK 路径必须与构建配置一致。本板芯片 rev 1.3 启用 `CONFIG_ESP32P4_SELECTS_REV_LESS_V3`，使用 `rev-lt3-idf6.1.1`。关闭该选项时，CMake 要求使用 `rev-ge3-idf6.1.1`，且配置的最低芯片修订至少为 3.1。
-
-当前使用用户提供的 P4 SDK，内嵌版本 `v2.6.3-22271f54`，要求 lwIP socket 数量为 10。
-身份和构建契约见 `platforms/esp-idf/third_party/tirtc/esp32p4/rev-lt3-idf6.1.1/manifest/build-info.env` 及随包 manifest。
-旧本地修复批次的实板结果不能作为新库的验证结论。
-
-组件的完整解析版本以工程依赖锁定文件和 TiRTC
-[校验清单](../../../platforms/esp-idf/third_party/tirtc/esp32p4/rev-lt3-idf6.1.1/SHA256SUMS.txt)为准。
-
-P4 的 TiRTC SDK 统一存放在平台目录：`platforms/esp-idf/third_party/tirtc/esp32p4/` 存放厂商库、
-头文件、版本和编译契约；`components/tirtc_sdk/CMakeLists.txt` 保留项目的
-ABI 校验和链接配置。升级时仅替换前者，并核对后者锁定的库 SHA-256、
-目标芯片和 ABI 要求；不要用 SDK 包覆盖整个 component。P4 与 S3 的库不能混用。
 
 ## 原理图与硬件资料
 
