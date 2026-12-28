@@ -4,6 +4,9 @@
 
 enum { MIN_MS = 40, MAX_MS = 160 };
 
+_Static_assert(XT_JITTER_SLOTS >= MAX_MS / XIAOTAI_MEDIA_FRAME_MS + 3,
+               "jitter capacity must cover maximum delay and device slices");
+
 void xt_jitter_init(Jitter *q, bool timestamps)
 {
     if (!q) return;
@@ -55,6 +58,24 @@ static bool initialized(const Jitter *q)
 {
     return q && q->stats.target_ms >= MIN_MS && q->stats.target_ms <= MAX_MS &&
            q->count <= XT_JITTER_SLOTS;
+}
+
+JitterSnapshot xt_jitter_snapshot(const Jitter *q)
+{
+    if (!initialized(q)) return (JitterSnapshot){0};
+    const JitterStats *s = &q->stats;
+    /* Every accepted borrow stays queued until played or reset. */
+    return (JitterSnapshot){
+        .enqueued = s->played + q->count,
+        .popped = s->played,
+        .reordered = s->reordered,
+        .duplicate = s->duplicates,
+        .late_drop = s->late_drop,
+        .overflow_drop = s->overflow_drop,
+        .plc_needed = s->underrun,
+        .current_depth = q->count,
+        .target_depth = (s->target_ms + XIAOTAI_MEDIA_FRAME_MS - 1) / XIAOTAI_MEDIA_FRAME_MS,
+    };
 }
 
 bool xt_jitter_push(Jitter *q, JitterFrame f, uint32_t arrival)
