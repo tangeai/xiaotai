@@ -10,13 +10,9 @@ from .. import board_codegen, board_registry
 from ._common import ConfigError, PlatformConfig
 from .esp_idf import P4_REVISION_CPU_MHZ
 
-# Chip profiles of the shared ESP-IDF app, relative to firmware/esp-idf; tools/build_3_0.py stages them.
+# Only registered targets can select a profile. A board never supplies a filesystem path.
 ESP_IDF_PROFILES = {
-    "esp32c3": "common/chips/esp32c3",
-    "esp32c6": "common/chips/esp32c6",
-    "esp32p4": "common/chips/esp32p4",
-    "esp32s3": "common/chips/esp32s3",
-    "esp32s31": "common/chips/esp32s31",
+    target: f"common/chips/{target}" for target in sorted(board_registry.PLATFORM_TARGETS["esp-idf"])
 }
 HOSTED_BUS_KCONFIG = {
     "sdio": "CONFIG_ESP_HOSTED_HOST_TRANSPORT_BUS_SDIO=y\n",
