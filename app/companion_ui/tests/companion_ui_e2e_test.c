@@ -702,7 +702,10 @@ static void capture_target(const xiaotai_view_t *view, void *ctx)
                 assert(view->items[i].value == (int)i + 1);
             }
         }
-        if (!strcmp(view->id, "face.preview")) assert(!strcmp(view->emotion, "confused"));
+        if (!strcmp(view->id, "face.preview")) {
+            assert(!strcmp(view->title, "困惑"));
+            assert(!strcmp(view->emotion, "confused"));
+        }
         if (!strcmp(view->id, "settings")) {
             settings_fields = view->field_count;
             if (settings_fields == 1) assert(!strcmp(view->fields[0].label, "麦克风"));
@@ -884,6 +887,10 @@ static void test_expression_preview(void)
     assert(!strcmp(last_view_id, "faces"));
     const uint8_t original = snapshot().home_emotion_index;
     assert(original != 20);
+    assert(!xiaotai_intent_post("companion.face.preview", &(xiaotai_args_t){.value = 0}));
+    assert(!xiaotai_intent_post("companion.face.preview", &(xiaotai_args_t){.value = 22}));
+    owner_settle();
+    assert(!strcmp(last_view_id, "faces") && snapshot().home_emotion_index == original);
     for (int apply = 0; apply < 2; ++apply) {
         assert(!xiaotai_intent_post("companion.face.preview", &(xiaotai_args_t){.value = 21}));
         owner_settle();

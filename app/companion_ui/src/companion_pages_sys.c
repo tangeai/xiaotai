@@ -3,6 +3,7 @@
  * 7 (Network & Diagnostics on-demand revision-gated subviews) plus confirmation
  * overlays for Layer-1 stateless app/companion_ui. Pure C11, zero raw heap. */
 #include "companion_ui_internal.h"
+#include "companion_faces.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -436,13 +437,18 @@ void companion_project_confirm_overlay(companion_ui_state_t *st)
     }
 }
 
+const char *companion_emotion_name(uint8_t index)
+{
+    /* The home snapshot also carries two non-selectable runtime states. */
+    if (index == 21) return XIAOTAI_EMOTION_LISTENING;
+    if (index == 22) return XIAOTAI_EMOTION_AMBIENT;
+    const companion_face_t *face = companion_face_at(index);
+    return face ? face->key : XIAOTAI_EMOTION_NEUTRAL;
+}
+
 void companion_project_extra(companion_ui_state_t *st)
 {
-    static const char *const names[] = {
-        "平静", "开心", "大笑", "逗趣", "难过", "生气", "哭泣", "爱心", "害羞", "惊讶", "震惊",
-        "思考", "眨眼", "酷酷", "放松", "美味", "亲亲", "自信", "困倦", "调皮", "困惑"
-    };
-    static xiaotai_view_item_t items[21];
+    static xiaotai_view_item_t items[COMPANION_FACE_COUNT];
     static xiaotai_view_action_t actions[2];
     static char text[160];
     actions[0] = (xiaotai_view_action_t){.label = "返回", .role = XIAOTAI_ROLE_BACK, .intent = COMP_INTENT_NAV_BACK};
@@ -473,15 +479,15 @@ void companion_project_extra(companion_ui_state_t *st)
         view.title = "表情包";
         view.flags = XIAOTAI_VIEW_GRID;
         view.items = items;
-        view.item_count = sizeof names / sizeof *names;
+        view.item_count = COMPANION_FACE_COUNT;
         for (size_t i = 0; i < view.item_count; ++i)
-            items[i] = (xiaotai_view_item_t){.label = names[i], .intent = COMP_INTENT_PREVIEW,
+            items[i] = (xiaotai_view_item_t){.label = companion_faces[i].label, .intent = COMP_INTENT_PREVIEW,
                 .value = (int32_t)i + 1, .state = i == st->snap.home_emotion_index ? XIAOTAI_STATE_CHECKED : 0};
     } else {
         view.id = "face.preview";
         view.kind = XIAOTAI_VIEW_TALK;
-        view.title = names[st->face];
-        view.emotion = companion_emotion_name(st->face);
+        view.title = companion_faces[st->face].label;
+        view.emotion = companion_faces[st->face].key;
         view.flags = XIAOTAI_VIEW_EMOTION_PREVIEW;
         actions[view.action_count++] = (xiaotai_view_action_t){.label = "应用到首页", .intent = COMP_INTENT_APPLY,
             .role = XIAOTAI_ROLE_PRIMARY, .value = st->face + 1};

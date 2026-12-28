@@ -5,6 +5,7 @@
  */
 #define _POSIX_C_SOURCE 200809L
 #include "ui_expression.h"
+#include "companion_faces.h"
 #include "render_context.h"
 #include <stdlib.h>
 #include <string.h>
@@ -86,14 +87,8 @@ static void ui_face_present(void)
     }
 }
 
-static const char *const expression_names[] = {
-    "平静", "开心", "大笑", "逗趣", "难过", "生气", "哭泣", "爱心",
-    "害羞", "惊讶", "震惊", "思考", "眨眼", "酷酷", "放松", "美味",
-    "亲亲", "自信", "困倦", "调皮", "困惑", "聆听", "陪伴"
-};
-typedef char expression_name_count_matches[
-    sizeof(expression_names) / sizeof(expression_names[0]) ==
-    sizeof(s3_face_poses) / sizeof(s3_face_poses[0]) ? 1 : -1];
+_Static_assert(COMPANION_FACE_COUNT + 2 == sizeof s3_face_poses / sizeof s3_face_poses[0],
+               "Expected selectable expressions plus listening and ambient");
 
 static void expression_stop_timer(void)
 {
@@ -190,10 +185,16 @@ void ui_expression_pause(bool paused)
     }
 }
 unsigned ui_expression_count(void)
-{ return 21U; } /* listening and ambient are runtime states */
+{ return COMPANION_FACE_COUNT; }
 const char *ui_expression_key_at(unsigned index)
-{ return index < ui_expression_count() ? s3_face_poses[index].key : NULL; }
+{
+    const companion_face_t *face = companion_face_at(index);
+    return face ? face->key : NULL;
+}
 const char *ui_expression_name_at(unsigned index)
-{ return index < ui_expression_count() ? expression_names[index] : NULL; }
+{
+    const companion_face_t *face = companion_face_at(index);
+    return face ? face->label : NULL;
+}
 unsigned ui_expression_variant_count(const char *key)
 { return s3_face_variant_count(s3_face_pose_index(key ? key : "neutral")); }
