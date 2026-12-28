@@ -36,6 +36,37 @@ typedef struct {
     char url[XIAOTAI_CLOUD_LIVE_URL_MAX]; /* empty for NULL/empty discovery URL */
 } xiaotai_cloud_live_input_t;
 
+/* Process builds only. Providers stay callable through foreground shutdown
+ * and surface teardown. The process copies callbacks, never the table pointer. */
+typedef struct {
+    int (*open)(xiaotai_ui_surface_t *);
+    xiaotai_err_t (*install)(const xiaotai_ui_surface_t *, xiaotai_live_video_generation_fn,
+                             xiaotai_live_video_copy_fn);
+    void (*uninstall)(void);
+    void (*close)(void);
+    xiaotai_live_video_generation_fn generation;
+    xiaotai_live_video_copy_fn copy;
+} xiaotai_cloud_live_surface_t;
+
+/* [main] Optional, serialized with startup and reset. Validate first:
+ * NULL table, missing open/install/uninstall/close or only one video callback
+ * returns INVALID_ARG. Outside an interactive run (including probe/offline)
+ * a valid table is an OK no-op. During interactive xiaotai_app_run_process
+ * the caller installs UI input first. Accept once between successful begin
+ * and the first prepare or finish. Outside this window, on reentry, repeat
+ * (even after provider failure) or active framework return INVALID_STATE.
+ * Rejections make no calls and preserve any lease.
+ *
+ * Call open then install synchronously on this thread. Nonzero open returns
+ * NOT_SUPPORTED without a lease. Otherwise forward both video callbacks to
+ * install and return its result unchanged. On every exit, including startup
+ * failure, the process first stops and joins rendering, then calls uninstall
+ * once if installed and close once if opened, on this thread before framework
+ * reset. Clear the selection before the next run. No manual unregister.
+ * No lifecycle reentry from providers. No last_error or health change here.
+ * The root reports the first startup failure through finish. */
+xiaotai_err_t xiaotai_cloud_live_surface(const xiaotai_cloud_live_surface_t *io);
+
 /* [glue] Once after capabilities are known and before framework start.
  * Copy input, configure legacy identity if selected, then local choices if
  * enabled. Return identity and live descriptors by value for registration
@@ -84,6 +115,23 @@ xiaotai_cloud_live_health_t xiaotai_cloud_live_health(void);
 
 /* [glue] Read after startup returns, before reset. OK indicates success. */
 xiaotai_err_t xiaotai_live_start_last_error(void);
+
+/* [glue] Cloud phase of live_start_reset. Serialize on the teardown thread
+ * with begin/prepare/finish and framework reset, never from a callback or
+ * worker. An unfinished attempt or outstanding process surface lease
+ * returns INVALID_STATE without mutation. Never race foreground teardown.
+ * After foreground and surface teardown, stop and join cloud workers, detach
+ * hooks and drain session users before destruction. Clear last_error to OK
+ * and publish zero health even on BUSY. Concurrent health readers see whole
+ * snapshots. Late completions cannot restore cleared state.
+ *
+ * OK if drained (also on repeat), BUSY retains outstanding ownership for
+ * reset or begin. Never destroy an already released session. For an early
+ * stop while the framework is active, quiesce callers first and retain
+ * station bindings and borrowed tables. Repeat after framework reset to
+ * release station bindings. Only the root releases its tables and video
+ * binding, after OK or BUSY with the framework inactive. */
+xiaotai_err_t xiaotai_cloud_live_reset(void);
 
 /* [glue] After stopping the foreground loop and resetting the framework,
  * release remaining startup bindings and clear health and last_error.
