@@ -11,7 +11,7 @@
 ```sh
 python3 -m esptool --chip esp32s31 -p <串口> --before no-reset --after no-reset --no-stub read-flash 0x8000 0xc00 board_pt.bin
 python3 tools/firmware/app_only_flash.py output/mosaico/build --project output/mosaico/project \
-    --port <串口> --board-partition-table board_pt.bin
+    --port <串口> --before no-reset --after watchdog-reset --board-partition-table board_pt.bin
 ```
 
 不要整片擦除，也不要用 `idf.py flash` 或 `write-flash @flash_args`：前者抹掉出厂系统，后两者会改写出厂的引导程序、分区表和 otadata。
@@ -22,7 +22,7 @@ python3 tools/firmware/app_only_flash.py output/mosaico/build --project output/m
 
 ## 首次使用
 
-本机已有网络配置时优先使用；未保存配置且允许导入时，从 Vibe Mode 的 `sysmeta` 分区只读获取网络。默认配置未启用门户或串行配网。开放网络的空密码键、触摸、按键和音频仍需上板验证。
+S31 的[默认构建配置](../../../firmware/esp-idf/common/chips/esp32s31/sdkconfig.defaults)未启用热点网页和串口配网。本机已有网络配置时优先使用；未保存配置且允许导入时，从 Vibe Mode 的 `sysmeta` 分区只读获取网络。480×480 方屏默认使用[状态面板](../../../firmware/esp-idf/common/xiaotai_esp_app/README.md)，不走 LVGL 伴侣入口。开放网络的空密码键、触摸、按键和音频仍需上板验证。
 
 ## 规格
 
@@ -107,5 +107,5 @@ python3 tools/run_3_0_host_tests.py
   - ELF 核对：BBPLL 修复构造函数在 `.flash.init_array`；OTA 确认任务等 10000 ms 后调用 `esp_ota_mark_app_valid_cancel_rollback`；CO5300、ES8311、原生 Wi-Fi（`esp_wifi_init`）、网络引擎、现场诊断、状态面板、对讲媒体的符号都链接进来。
   - 分区：`app_only_flash.py --board-partition-table` 读本地留存的板上分区表核对，默认构建写进 `main_app @ 0x210000`（板上 0x770000，余 0x5fa750 字节），不碰其他分区。
   - 没做的：没有烧到板上，屏、触摸、音频、Wi-Fi 都还没有实板证据。
-- TiRTC：默认构建不含；可选构建见上两条。
+- TiRTC：共享工程可自动探测 `tirtc-sdk/esp32s31-idf6.1`，也可以按[编译](#编译)显式指定。S31 不生成[单板验证包收据](../../../firmware/esp-idf/common/chips/README.md#单板构建与验证包)。
 - 拼接模块（摄像头等）暂不使用。

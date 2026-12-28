@@ -37,13 +37,13 @@ python3 -m esptool --chip esp32s3 -p <串口> write-flash @flash_args
 
 ## 首次使用
 
-正常上电或复位时请松开 BOOT，以免进入下载模式。应用启动后有约 0.2 秒的按键检查，期间误按 BOOT 不会中断启动。没有存过 Wi-Fi 时，屏幕亮起后显示“初次设置”：
+正常上电或复位时请松开 BOOT，以免进入下载模式。应用启动后有约 0.2 秒的按键检查，期间误按 BOOT 不会中断启动。没有存过 Wi-Fi 时，屏幕亮起后显示“设备配网”：
 
 1. 用手机连接屏上显示的热点 `XiaoTai-XXXX`，没有密码。手机提示“无互联网”是正常的。
 2. 配网页没有自动弹出时，用浏览器打开 `http://192.168.6.1`。选择 2.4 GHz 的 Wi-Fi，填好密码后提交。
 3. 联网后，按屏上的提示绑定设备。
 
-已存的 Wi-Fi 连续 5 次连不上时，热点也会打开，原来存的设置保留。连上网并完成绑定后，屏幕显示 3.0 实时状态，用 BOOT 键或触摸操作。开机时只初始化屏、背光和按键，音频和摄像头到用时才打开，没有开机自检。
+已存的 Wi-Fi 连续 5 次连不上时，热点也会打开，原来存的设置保留。连上网并完成绑定后，默认进入 [LVGL 伴侣界面](../../../firmware/esp-idf/common/xiaotai_esp_app/README.md)，用 BOOT 键或触摸操作。开机时只初始化屏、背光和按键，音频和摄像头到用时才打开，没有开机自检。
 
 ## 规格
 
@@ -82,7 +82,7 @@ ESP-IDF 6.1（Xtensa 工具链 esp-15.2.0_20251204）。依赖组件由 [`idf_co
 
 工程是各板共用的 [`firmware/esp-idf/app`](../../../firmware/esp-idf/app/CMakeLists.txt)，S3 的依赖版本和 `sdkconfig` 默认值在 [`firmware/esp-idf/common/chips/esp32s3`](../../../firmware/esp-idf/common/chips/esp32s3)。
 
-开机流程、检查项和诊断控制台命令见[共用应用说明](../../../firmware/esp-idf/common/xiaotai_esp_app/README.md)。
+默认界面和启动入口见[共用应用说明](../../../firmware/esp-idf/common/xiaotai_esp_app/README.md)。
 
 改了 `board.json` 不用手工重新生成：每次构建都从清单生成板表和引脚，放在构建输出目录的 `project/generated/`。
 

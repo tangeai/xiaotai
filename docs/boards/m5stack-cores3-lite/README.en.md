@@ -48,9 +48,17 @@ Wi-Fi and binding credentials are stored in NVS; source code contains no account
 
 3.0 uses the [board manifest](../../../boards/m5stack/cores3-lite/board.json), board hooks and the shared `firmware/esp-idf/app` project.
 
-With dependencies installed, run `python3 tools/build.py --board m5stack-cores3-lite --out output/cores3` from the repository root.
+From the repository root, fetch the official TiRTC component and build in a new or empty output directory:
 
-Use a new or empty output directory. Check `output/cores3/build/flasher_args.json` against the target partition layout rather than reusing old flash addresses.
+```bash
+. tools/activate_esp_idf.sh
+python3 tools/tirtc_sources.py fetch esp32s3-idf6.1
+python3 tools/build.py --board m5stack-cores3-lite --out output/cores3
+```
+
+The only 3.0 variant is `default`, with a fixed ILI9342C panel and the LVGL companion UI. The application and symbols are `output/cores3/build/xiaotai_app.bin` and `xiaotai_app.elf`.
+
+The `legacy-dual-ota` layout places `ota_0` at `0x20000` and `ota_1` at `0x720000`. Before flashing, check the actual partition table, active slot and `output/cores3/build/flasher_args.json` rather than reusing old flash addresses.
 
 **The commands and screenshot below apply only to matching 2.x sources. The per-board project was removed in 3.0.**
 
@@ -127,7 +135,7 @@ The application toolchain is **ESP-IDF v6.1.1**, commit `051e4c4eb20346e043cdd47
 
 The legacy project's TiRTC SDK 2.6.3 comes from shared `platforms/esp-idf/third_party/tirtc/esp32s3` and follows its ABI build contract.
 
-Dependencies include LVGL 8.3.11, esp_lvgl_port 2.7.2, esp32-camera 2.1.7, esp-sr 2.4.7, esp_audio_codec 2.4.0, and esp_lcd_ili9341 2.1.0. `dependencies.lock` records resolved versions and hashes.
+Legacy dependencies include LVGL 8.3.11, esp_lvgl_port 2.7.2, esp32-camera 2.1.7, esp-sr 2.4.7, esp_audio_codec 2.4.0, and esp_lcd_ili9341 2.1.0. `dependencies.lock` records resolved versions and hashes.
 
 Builds do not read `.references` or user-supplied old projects.
 
@@ -152,9 +160,13 @@ See [Reference notes (Chinese)](../../../boards/m5stack/cores3-lite/SOURCES.md) 
 
 GPIO0 is audio MCLK, not a product button. Power/RST retains hardware functions; touch emits business intents. Only MQTT notifications and entry to the group-intercom page refresh room assignment; no startup or periodic queries are added.
 
-Board `LCD_SWAP_XY` and `LCD_MIRROR_X/Y` define orientation. With the camera at the top, CoreS3 uses swap=false, mirror_x=true, mirror_y=true, rotating native landscape 180°. Panel, touch, and shared LVGL registration use the same values so UI initialization does not overwrite native 320×240 addressing.
+In 3.0, `wiring.devices.display` in `board.json` mirrors both axes for the display and touch, rotating native landscape by 180° with the camera at the top.
 
 ## Building
+
+For 3.0, use the [shared project commands](#build-and-flash-from-source). The version comes from the repository's `VERSION` file. See [build receipts and application validation packages (Chinese)](../../../firmware/esp-idf/common/chips/README.md#单板构建与验证包).
+
+### Legacy standalone project (2.x only)
 
 Private component definition `XIAOTAI_UI_TEXT_PSRAM=1` places AI caption history (2048 bytes) and display text (2304 bytes) in static PSRAM BSS, reducing internal static allocation by 4352 bytes.
 

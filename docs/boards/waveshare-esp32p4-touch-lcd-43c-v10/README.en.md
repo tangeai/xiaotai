@@ -65,9 +65,9 @@ python3 tools/build.py --board waveshare-esp32p4-touch-lcd-43c-v10 --out <build-
 idf.py -C <build-output-dir>/project -B <build-output-dir>/build -p <serial-port> flash monitor
 ```
 
-This board uses the `factory-dual-ota` partition layout: `factory` stays at `0x10000`, and the main application `xiaotai_app.bin` is redirected to `ota_0 (0x200000)` so the C6 updater slot is preserved.
+The 3.0 `factory-dual-ota` layout places `xiaotai_app.bin` in `ota_0` (`0x200000`), with `ota_1` at `0x930000`. For a development build without an updater, a full flash preserves `factory` (`0x10000`) and initializes `otadata` to boot `ota_0`.
 
-To bundle an externally prepared C6 updater image on initial flashing, pass `--factory-updater <path-to-c6-updater.img>`.
+Release builds require a C6 updater via `--factory-updater <path-to-c6-updater.img>` or `factory/c6-updater.img` in the board directory. A full flash then writes the updater to `factory`.
 
 Replace `<serial-port>` with the actual port. `idf.py` uses the project manifest and correct addresses. Ordinary upgrades do not use `erase-flash`. The screenshot is an example, not proof of execution on current hardware:
 
@@ -89,6 +89,8 @@ Replace `<serial-port>` with the actual port. `idf.py` uses the project manifest
 Match the full model, product number 33875, and PCB V1.0 markings. Use only configuration and firmware for `waveshare-esp32p4-touch-lcd-43c-v10`.
 
 ## Audio and video parameters
+
+The parameters and project paths below describe the 2.x release.
 
 All audio is mono, with 20 ms packets.
 
@@ -123,6 +125,10 @@ TODO: capture fresh outgoing/incoming call, first-uplink-packet, and bidirection
 
 ## Firmware configuration and layout
 
+For 3.0, see [Build and flash from source](#build-and-flash-from-source). The [application validation package (Chinese)](../../../firmware/esp-idf/common/chips/README.md#单板构建与验证包) does not contain the factory updater.
+
+### 2.x releases
+
 Flash the compact Waveshare P4 factory image at `0x0`. On first boot the dedicated factory updater verifies the on-board C6 and starts XiaoTai from `ota_0`.
 
 For online updates, distribute only `xiaotai_esp32p4.bin`. Devices of the same model with the earlier layout retain their partition table. Both layouts alternate between two 0x730000-byte application slots.
@@ -131,7 +137,9 @@ Serial `ep-show` displays discovery overrides. `ep-set http://ep-open.tangeopen.
 
 ## Display layout and font constraints
 
-The board uses **800×480 landscape**, **`large`** layout, and a **24-pixel** font for body text, buttons, settings, contacts, and dynamic captions. Each firmware links only its selected size, with no different-size fallback for missing glyphs.
+The 3.0 [companion product](../../../products/companion/product.json) defaults to the LVGL companion UI. The runtime matches a theme to the display rather than selecting a layout by board variant.
+
+The 2.x firmware uses **800×480 landscape**, **`large`** layout, and a **24-pixel** font for body text, buttons, settings, contacts, and dynamic captions. Each firmware links only its selected size, with no different-size fallback for missing glyphs.
 
 `font_size_px` in `product/interaction/profiles.json` defines size, not the chip.
 
@@ -144,25 +152,18 @@ Screen changes require registered resolution, orientation, and layout plus font,
 | Host | Linux/WSL2, Git, Python 3 | [Git](https://git-scm.com/downloads), [Python](https://www.python.org/downloads/) | — |
 | ESP-IDF | `v6.1.1`, commit `051e4c4eb20346e043cdd47bc388fde75ff8af63` | [Official repository](https://github.com/espressif/esp-idf/tree/051e4c4eb20346e043cdd47bc388fde75ff8af63) | — |
 | C/C++ compiler | `riscv32-esp-elf-gcc 15.2.0`, build `esp-15.2.0_20251204` | [ESP-IDF tools manifest](https://github.com/espressif/esp-idf/blob/051e4c4eb20346e043cdd47bc388fde75ff8af63/tools/tools.json) | Installer checks downloads against manifest |
+| TiRTC (3.0) | 2.6.3, `lib/libTiRTC.a` | `esp32p4-idf6.1` in the [official source manifest](../../../net/rtc/sources.json) | `b2340c660f902667acebda28b0f9216f7ae4482ca7f1d8019b14e8b6bbd2fff5` |
+| ESP-IDF components (3.0) | `esp_wifi_remote` 1.6.5, `esp_hosted` 3.0.7 | [P4 dependencies](../../../firmware/esp-idf/common/chips/esp32p4/main/idf_component.yml) | [Lockfile](../../../firmware/esp-idf/common/chips/esp32p4/dependencies.lock) |
+
+The 3.0 [board manifest](../../../boards/waveshare/esp32p4-touch-lcd-43c/board.json) specifies C6 protocol 3.0.7 (`eh_cp_wifi_sta`). The shared project uses the official TiRTC component above with `sdkconfig.tirtc` (newlib, 1000 Hz), not the legacy silicon-specific SDK directories.
+
+Legacy 2.x libraries and C6 firmware:
+
+| Dependency | Pinned version or file | Source | SHA-256 |
+| --- | --- | --- | --- |
 | TiRTC | 2.6.3, `lib/libTiRTC.a` | [rev < 3 SDK notes](../../../platforms/esp-idf/third_party/tirtc/esp32p4/rev-lt3-idf6.1.1/README.md) | `6e3f319e83681be976d3bbb626f3a394878b6161af3a99be8a54f2011059523d` |
 | TiRTC | 2.6.3, `lib/libTiRTC.a` | [rev ≥ 3.1 SDK notes](../../../platforms/esp-idf/third_party/tirtc/esp32p4/rev-ge3-idf6.1.1/README.md) | `a69998af384df2a8037c5b01ab46639ab47def42ca737007444bcfb393cbe68a` |
-| ESP-IDF components | esp_wifi_remote / ESP-Hosted 2.13.1, ESP-SR, `esp_h264`, `esp_codec_dev`, ST7701/GT911 drivers | Managed by shared project `firmware/esp-idf/app/` | — |
 | C6 slave firmware | 2.13.1, SDIO streaming, 4 MB. Rev v1.3 verified legacy C6 upgrade, version readback, provisioning and binding. Build.73 halts on an illegal instruction in TiRTC after binding | [Upstream firmware](https://github.com/espressif/esp-hosted-mcu/tree/v2.13.1/slave) | Application BIN: `37646ad5cd708ff207afc9012de964bfffce1cffc68c5e68dae3e89c70410c8b` |
-
-The SDK path in Hardware IR must match the build configuration. With `CONFIG_ESP32P4_SELECTS_REV_LESS_V3` enabled, this rev 1.3 board uses `rev-lt3-idf6.1.1`. Otherwise CMake requires `rev-ge3-idf6.1.1` and a configured minimum silicon revision of at least 3.1.
-
-The user-supplied P4 SDK reports `v2.6.3-22271f54` and requires 10 lwIP sockets.
-Identity and ABI requirements are recorded in
-`platforms/esp-idf/third_party/tirtc/esp32p4/rev-lt3-idf6.1.1/manifest/build-info.env` and its manifest.
-Earlier local-patch hardware results do not validate this replacement.
-
-Full resolved versions come from the lockfile and TiRTC [checksum manifest](../../../platforms/esp-idf/third_party/tirtc/esp32p4/rev-lt3-idf6.1.1/SHA256SUMS.txt).
-
-The P4 project uses the platform SDK directory: `platforms/esp-idf/third_party/tirtc/esp32p4/` holds vendor libraries, headers, versions, and build contracts; `components/tirtc_sdk/CMakeLists.txt` retains project ABI checks and linking.
-
-Upgrade only the former and verify the latter's library SHA-256, target, and ABI requirements.
-
-Do not overwrite the entire component with an SDK package. P4 and S3 libraries are not interchangeable.
 
 ## Schematics and hardware sources
 
