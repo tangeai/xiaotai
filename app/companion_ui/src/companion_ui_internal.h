@@ -21,15 +21,16 @@
 #include "xiaotai/view.h"
 
 #define COMPANION_TAG "companion_ui"
-#define COMPANION_MAX_CONTACTS 24U
+/* Leave room for full UTF-8 names and navigation in the small display arena. */
+#define COMPANION_CONTACT_PAGE_SIZE 6U
 #define COMPANION_MAX_RECENT 16U
 
 /* Nonnegative int32_t view values. Dial: 26-bit serial + 5-bit cache
- * index (intent selects the cache). Call: 31-bit local serial, never a
+ * index (local to the visible page). Call: 31-bit local serial, never a
  * truncated generation. Zero is inert, including missing intent args. */
 #define COMP_DIAL_ROWS 32U
 #define COMP_DIAL_SERIAL_MAX ((uint32_t)INT32_MAX / COMP_DIAL_ROWS)
-_Static_assert(COMPANION_MAX_CONTACTS <= COMP_DIAL_ROWS && COMPANION_MAX_RECENT <= COMP_DIAL_ROWS,
+_Static_assert(COMPANION_CONTACT_PAGE_SIZE <= COMP_DIAL_ROWS && COMPANION_MAX_RECENT <= COMP_DIAL_ROWS,
                "dial rows must fit in five bits");
 
 static inline int32_t companion_ticket_value(uint32_t ticket)
@@ -78,6 +79,8 @@ static inline int32_t companion_dial_value(uint32_t serial, uint32_t row)
 #define COMP_INTENT_CALL_MIC_TOGGLE     "companion.call.mic_toggle"
 #define COMP_INTENT_CALL_CAM_TOGGLE     "companion.call.cam_toggle"
 #define COMP_INTENT_CALL_ROTATE         "companion.call.rotate"
+#define COMP_INTENT_CONTACTS_PREV       "companion.contacts.prev"
+#define COMP_INTENT_CONTACTS_NEXT       "companion.contacts.next"
 #define COMP_INTENT_CONTACTS_REFRESH    "companion.contacts.refresh"
 #define COMP_INTENT_ROOM_CREATE_OPEN    "companion.room.create_open"
 #define COMP_INTENT_ROOM_CREATE_PROT    "companion.room.create_prot"
@@ -124,8 +127,25 @@ typedef enum {
     COMP_OVERLAY_REPROVISION,
     COMP_OVERLAY_FACTORY_RESET,
     COMP_OVERLAY_CONTACT,
-    COMP_OVERLAY_WECHAT_GUIDE
+    COMP_OVERLAY_WECHAT_OPEN,
+    COMP_OVERLAY_WECHAT_GUIDE,
+    COMP_OVERLAY_WECHAT_WAITING
 } companion_overlay_kind_t;
+
+typedef struct {
+    char name[sizeof(((xiaotai_ui_contact_t *)0)->name)];
+    uint16_t index; /* channel-local index in the book, never a ticket row */
+    bool wechat;
+    uint8_t dir;
+    companion_presence_t presence;
+} companion_contact_t;
+
+typedef struct {
+    companion_contact_t rows[COMPANION_CONTACT_PAGE_SIZE];
+    uint32_t offset, total; /* combined counts can exceed UINT16_MAX */
+    uint16_t count;
+    uint64_t generation, revision;
+} companion_contacts_t;
 
 typedef struct {
     xiaotai_companion_ui_config_t cfg;
@@ -138,11 +158,9 @@ typedef struct {
     /* Owner-only transient UI navigation state (never authoritative business state). */
     xiaotai_companion_ui_page_t user_page;
     companion_overlay_kind_t overlay;
-    bool detail_wechat;
-    uint16_t detail_index;
+    uint16_t detail_row;
     uint32_t dial_serial;
-    uint8_t detail_dir;
-    uint64_t detail_book, detail_revision;
+    uint64_t detail_book;
     uint32_t quick_ticket;
     uint64_t quick_book_gen, quick_revision;
     uint64_t notified_call_gen;
@@ -187,15 +205,8 @@ typedef struct {
     uint64_t diag_rev;
     uint32_t diag_fetches;
 
-    xiaotai_ui_wechat_contact_t wechat_cache[COMPANION_MAX_CONTACTS];
-    uint16_t wechat_cache_count;
-    uint64_t wechat_contacts_rev;
-    uint64_t wechat_book_gen;
+    companion_contacts_t contacts;
     uint32_t wechat_contacts_fetches;
-
-    xiaotai_ui_contact_t device_cache[COMPANION_MAX_CONTACTS];
-    uint16_t device_cache_count;
-    uint64_t device_book_gen;
 
     xiaotai_ui_recent_call_t recent_cache[COMPANION_MAX_RECENT];
     uint16_t recent_cache_count;
@@ -235,7 +246,7 @@ const char *companion_emotion_name(uint8_t index);
 void companion_ensure_settings_cache(companion_ui_state_t *st);
 void companion_ensure_network_cache(companion_ui_state_t *st);
 void companion_ensure_diag_cache(companion_ui_state_t *st);
-void companion_ensure_contacts_cache(companion_ui_state_t *st);
+bool companion_ensure_contacts_cache(companion_ui_state_t *st, uint32_t offset);
 void companion_ensure_recent_cache(companion_ui_state_t *st);
 void companion_ensure_members_cache(companion_ui_state_t *st);
 void companion_show_view(companion_ui_state_t *st, const xiaotai_view_t *view,

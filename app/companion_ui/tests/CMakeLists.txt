@@ -156,3 +156,11 @@ if(TARGET lvgl::lvgl)
     target_sources(companion_large_panel PRIVATE ${replay_pages})
     target_compile_definitions(companion_large_panel PRIVATE XT_TERMINAL_NEEDS=0)
 endif()
+
+xiaotai_host_test(companion_contacts
+    SOURCES companion_contacts_test.c ../src/companion_ui.c ../src/companion_actions.c
+    INCLUDE ../src LINK ${companion_e2e_links})
+target_compile_definitions(companion_contacts PRIVATE
+    xiaotai_ui_snapshot=fixture_snapshot xiaotai_ui_post=fixture_post
+    xiaotai_ui_contact=fixture_device xiaotai_ui_wechat_contact=fixture_wechat
+    xiaotai_ui_recent_call=fixture_recent)
