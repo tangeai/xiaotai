@@ -7,7 +7,7 @@
 static const uint8_t key[] = {0, 0, 0, 1, 0x67, 1, 0, 0, 1, 0x68, 1, 0, 0, 1, 0x65, 9};
 static const uint8_t delta[] = {0, 0, 1, 0x41, 7};
 static unsigned loans, releases, opens, closes, attempts;
-enum { PACED_FRAMES = 20 };
+enum { LATE_FRAME = 19, PACED_FRAMES = LATE_FRAME + 1004 + 1 };
 static int64_t stamps[PACED_FRAMES];
 static unsigned pictures;
 
@@ -15,6 +15,8 @@ static void late_camera(void)
 {
     /* Miss two live deadlines while waiting for a camera buffer. */
     if (pictures == 16) xiaotai_delay_ms(178);
+    /* Three periods later, miss the exact 250 ms boundary by 20 ms. */
+    if (pictures == LATE_FRAME) xiaotai_delay_ms(20);
 }
 
 static bool fail_init = true, stop_in_encode;
@@ -389,10 +391,16 @@ int main(void)
     assert(stamps[14] - stamps[13] == 84000);
     assert(stamps[16] - stamps[13] == 250000 + 178000);
     assert(stamps[17] - stamps[16] == 84000);
-    assert(stamps[19] - stamps[16] == 250000);
+    assert(stamps[LATE_FRAME] - stamps[16] == 250000 + 20000);
+    /* Rebase instead of shortening the next interval to 64 ms. */
+    assert(stamps[LATE_FRAME + 1] - stamps[LATE_FRAME] == 84000);
+    /* At 1003 intervals truncation rounds to 83583 ms instead of 83584.
+     * At 1004 both round to 83667 ms, so check both sides of the drift. */
+    assert(stamps[LATE_FRAME + 1003] - stamps[LATE_FRAME] == 83584000);
+    assert(stamps[LATE_FRAME + 1004] - stamps[LATE_FRAME] == 83667000);
 #else
     for (unsigned i = 1; i < PACED_FRAMES; ++i)
-        assert(stamps[i] - stamps[i - 1] == 125000 + (i == 16 ? 178000 : 0));
+        assert(stamps[i] - stamps[i - 1] == 125000 + (i == 16 ? 178000 : i == LATE_FRAME ? 20000 : 0));
 #endif
     assert(borrowed == returned && loans == releases);
 
