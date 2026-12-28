@@ -635,29 +635,44 @@ xiaotai_err_t xiaotai_ui_recent_call(uint64_t revision, uint16_t index, xiaotai_
         live_lock_release();
         return XIAOTAI_ERR_NOT_FOUND;
     }
-    xiaotai_ui_recent_call_t copy = s_view.recent_calls[index];
+    xiaotai_ui_recent_call_t copy = s_view.recent_calls[index].row;
     copy.reserved = 0U;
     live_lock_release();
     *out = copy;
     return XIAOTAI_OK;
 }
 
-void live_view_invalidate_recent_locked(void)
+static bool rebind_recent_locked(live_recent_call_t *recent)
 {
-    /* A later hangup must not reintroduce an index from the previous book. */
+    xiaotai_ui_recent_call_t *row = &recent->row;
+    const uint16_t count = row->is_wechat ? g_live.wechat_entry_count : s_view.snap.device_count;
+    for (uint16_t i = 0U; recent->id[0] && i < count; ++i) {
+        const char *id = row->is_wechat ? g_live.wechats[i].id : g_live.devices[i].id;
+        if (strcmp(recent->id, id)) continue;
+        const char *name = row->is_wechat ? g_live.wechats[i].display_name : g_live.devices[i].name;
+        if (!row->is_wechat && !name[0]) name = id;
+        if (row->contact_index_valid && row->contact_index == i && !strcmp(row->peer, name)) return false;
+        row->contact_index_valid = 1U;
+        row->contact_index = i;
+        live_copy_utf8(row->peer, sizeof row->peer, name);
+        return true;
+    }
+    /* Keep the historical name and identity if the contact disappeared. */
+    if (!row->contact_index_valid && !row->contact_index) return false;
+    row->contact_index_valid = 0U;
+    row->contact_index = 0U;
+    return true;
+}
+
+void live_view_rebind_recent_locked(void)
+{
+    /* Hangup resolves the captured peer ID against the then-current book. */
     g_live.call.contact_index_valid = false;
     g_live.call.contact_index = 0U;
     bool changed = false;
-    for (uint8_t i = 0U; i < s_view.snap.recent_calls_count && i < LIVE_MAX_RECENT_CALLS; ++i) {
-        if (s_view.recent_calls[i].contact_index_valid != 0U || s_view.recent_calls[i].contact_index != 0U) {
-            s_view.recent_calls[i].contact_index_valid = 0U;
-            s_view.recent_calls[i].contact_index = 0U;
-            changed = true;
-        }
-    }
-    if (changed) {
-        if (++s_view.snap.recent_calls_revision == 0U) s_view.snap.recent_calls_revision = 1U;
-    }
+    for (uint8_t i = 0U; i < s_view.snap.recent_calls_count; ++i)
+        changed |= rebind_recent_locked(&s_view.recent_calls[i]);
+    if (changed && !++s_view.snap.recent_calls_revision) ++s_view.snap.recent_calls_revision;
 }
 
 void live_view_clear_book_locked(void)
@@ -672,7 +687,7 @@ void live_view_refresh_book_locked(void)
 {
     s_view.snap.contacts_generation = live_alloc_gen_locked();
     if (++s_view.snap.wechat_contacts_revision == 0U) s_view.snap.wechat_contacts_revision = 1U;
-    live_view_invalidate_recent_locked();
+    live_view_rebind_recent_locked();
 }
 
 void live_view_cloud_locked(bool cloud_ok)
@@ -696,14 +711,17 @@ void live_view_setup_locked(uint8_t state, const char *ap_name, const char *addr
     }
 }
 
-void live_view_record_locked(const xiaotai_ui_recent_call_t *entry)
+void live_view_record_locked(const xiaotai_ui_recent_call_t *entry, const char *id)
 {
     const uint8_t prev_count = s_view.snap.recent_calls_count;
     const size_t keep = prev_count < LIVE_MAX_RECENT_CALLS ? (size_t)prev_count : (size_t)(LIVE_MAX_RECENT_CALLS - 1U);
     if (keep > 0U) {
         memmove(&s_view.recent_calls[1], &s_view.recent_calls[0], keep * sizeof s_view.recent_calls[0]);
     }
-    s_view.recent_calls[0] = *entry;
+    live_recent_call_t *recent = &s_view.recent_calls[0];
+    *recent = (live_recent_call_t){.row = *entry};
+    live_copy_utf8(recent->id, sizeof recent->id, id);
+    if (recent->id[0]) rebind_recent_locked(recent);
     s_view.snap.recent_calls_count = (uint8_t)(keep + 1U);
     if (!++s_view.snap.recent_calls_revision) ++s_view.snap.recent_calls_revision;
 }

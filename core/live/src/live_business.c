@@ -872,7 +872,7 @@ static void drop_online_data_locked(void)
     g_live.left_out_devices.count = 0U;
     g_live.has_wechat = false;
     g_live.guide = 0;
-    live_view_invalidate_recent_locked();
+    live_view_rebind_recent_locked();
 }
 
 /* Wi-Fi and the cloud login come back in either order, and a ringing call needs both. */
@@ -971,14 +971,85 @@ void live_contacts_cancel(void)
     live_lock_release();
 }
 
-static void copy_wechat_locked(const xiaotai_cloud_service_wechat_entry *entries, size_t count);
-
-static uint64_t publish_book_locked(void)
+static bool same_video(xiaotai_cloud_service_peer_video a, xiaotai_cloud_service_peer_video b)
 {
+    return a.up_video == b.up_video && a.down_video == b.down_video;
+}
+
+/* Compare one normalized row at a time under the live lock. A successful
+ * refresh rotates opaque routes even when the same people occupy every slot. */
+static bool replace_wechat_locked(uint16_t index, const live_wechat_entry_t *next)
+{
+    live_wechat_entry_t *old = &g_live.wechats[index];
+    const bool changed = strcmp(old->id, next->id) || strcmp(old->display_name, next->display_name) ||
+                         old->video_capable != next->video_capable || !same_video(old->peer_video, next->peer_video) ||
+                         old->legacy_first != next->legacy_first || old->has_opaque_ref != next->has_opaque_ref ||
+                         (!next->id[0] && memcmp(&old->opaque_ref, &next->opaque_ref, sizeof next->opaque_ref));
+    *old = *next;
+    return changed;
+}
+
+static bool replace_device_locked(uint16_t index, const xiaotai_cloud_service_contact *item)
+{
+    live_device_entry_t *old = &g_live.devices[index];
+    live_device_entry_t next = {
+        .peer_video = item->peer_video, .online_known = item->online_known,
+        .online = item->online_known && item->online,
+    };
+    strcpy(next.id, item->id);
+    live_copy_utf8(next.name, sizeof next.name, item->name);
+    const bool changed = strcmp(old->id, next.id) || strcmp(old->name, next.name) ||
+                         old->online_known != next.online_known || old->online != next.online ||
+                         !same_video(old->peer_video, next.peer_video);
+    *old = next;
+    return changed;
+}
+
+static uint64_t publish_book_locked(bool changed, uint16_t n, uint16_t total, bool has_wechat)
+{
+    changed |= n != g_live.wechat_entry_count || total != live_snap_locked()->wechat_count ||
+               has_wechat != g_live.has_wechat;
+    if (n < g_live.wechat_entry_count)
+        xiaotai_live_wipe(g_live.wechats + n, (g_live.wechat_entry_count - n) * sizeof g_live.wechats[0]);
+    g_live.wechat_entry_count = n;
+    live_view_set_wechat_count_locked(total);
+    g_live.has_wechat = has_wechat;
     g_live.contacts_refresh = 0U;
-    live_view_refresh_book_locked();
+    g_live.guide = 0U;
+    if (changed || !live_snap_locked()->contacts_generation) live_view_refresh_book_locked();
     live_publish_locked();
     return live_snap_locked()->contacts_generation;
+}
+
+/* The two provider arrays share platform order. The mixed list can end
+ * before the route list. Never infer a missing ID from a name or a slot. */
+static uint64_t publish_routes_locked(const xiaotai_cloud_service_contact *items, size_t count,
+                                      const xiaotai_cloud_service_wechat_entry *entries, size_t routes,
+                                      bool changed)
+{
+    size_t row = 0U;
+    uint16_t n = 0U;
+    g_live.left_out_wechats.count = 0U;
+    xiaotai_live_wipe(&g_live.first_wechat, sizeof g_live.first_wechat);
+    for (size_t i = 0U; i < routes; ++i) {
+        if (n >= LIVE_MAX_WECHATS) {
+            leave_out(&g_live.left_out_wechats, entries[i].name);
+            continue;
+        }
+        live_wechat_entry_t next = {
+            .opaque_ref = entries[i].ref, .peer_video = entries[i].peer_video,
+            .has_opaque_ref = entries[i].ref.opaque[0] || entries[i].ref.opaque[1],
+            .video_capable = entries[i].video_capable,
+        };
+        while (row < count && items[row].source != XIAOTAI_CLOUD_SERVICE_CONTACT_WECHAT) ++row;
+        if (row < count) {
+            if (memchr(items[row].id, 0, sizeof items[row].id)) strcpy(next.id, items[row].id);
+            ++row;
+        }
+        live_copy_utf8(next.display_name, sizeof next.display_name, entries[i].name);
+        changed |= replace_wechat_locked(n++, &next);
+    }
+    return publish_book_locked(changed, n, n, n > 0U);
 }
 
 static xiaotai_err_t set_book(const xiaotai_cloud_service_contact *items, size_t count,
@@ -991,53 +1062,49 @@ static xiaotai_err_t set_book(const xiaotai_cloud_service_contact *items, size_t
         live_lock_release();
         return XIAOTAI_ERR_INVALID_STATE;
     }
-    memset(g_live.devices, 0, sizeof g_live.devices);
-    wipe_wechat_routes_locked();
     g_live.left_out_devices.count = 0U;
+    g_live.left_out_wechats.count = 0U;
     uint16_t devices = 0U;
     uint16_t wechat = 0U;
     uint16_t wechat_entries = 0U;
     uint16_t skipped = 0U;
     uint16_t dropped = 0U;
+    bool changed = false;
     const bool has_first_wx = stats && stats->has_first_wechat;
-    if (has_first_wx) g_live.first_wechat = stats->first_wechat;
+    if (!refresh) {
+        if (has_first_wx) {
+            /* Compare the private route separately from the display name,
+             * which can fall back to the first row below. */
+            changed = memcmp(&g_live.first_wechat, &stats->first_wechat,
+                             offsetof(xiaotai_cloud_service_voip_contact, name)) != 0;
+            g_live.first_wechat = stats->first_wechat;
+        } else {
+            xiaotai_live_wipe(&g_live.first_wechat, sizeof g_live.first_wechat);
+        }
+    }
     for (size_t i = 0U; i < count; ++i) {
+        const bool id_ok = items[i].id[0] && memchr(items[i].id, 0, sizeof items[i].id);
         if (items[i].source == XIAOTAI_CLOUD_SERVICE_CONTACT_WECHAT) {
             ++wechat;
-            if (refresh) continue; /* Only use the opaque entries in the online book. */
-            const size_t id_len = strnlen(items[i].id, sizeof(items[i].id));
-            const bool id_ok = id_len > 0U && id_len < sizeof(items[i].id);
+            if (refresh) continue;
             if (id_ok && wechat_entries >= LIVE_MAX_WECHATS) {
                 leave_out(&g_live.left_out_wechats, items[i].name);
                 ++dropped;
             } else if (id_ok) {
-                live_wechat_entry_t *dst = &g_live.wechats[wechat_entries];
-                memcpy(dst->id, items[i].id, id_len + 1U);
-                dst->legacy_first = wechat == 1U && has_first_wx;
-                if (dst->legacy_first && !g_live.first_wechat.name[0]) {
+                live_wechat_entry_t next = {
+                    .legacy_first = wechat == 1U && has_first_wx,
+                    .peer_video = items[i].peer_video, .video_capable = true,
+                };
+                strcpy(next.id, items[i].id);
+                if (next.legacy_first && !g_live.first_wechat.name[0])
                     live_copy_utf8(g_live.first_wechat.name, sizeof g_live.first_wechat.name, items[i].name);
-                }
-                live_copy_utf8(dst->display_name, sizeof dst->display_name,
-                               dst->legacy_first ? g_live.first_wechat.name : items[i].name);
-                dst->peer_video = items[i].peer_video;
-                dst->video_capable = true;
-                ++wechat_entries;
+                live_copy_utf8(next.display_name, sizeof next.display_name,
+                               next.legacy_first ? g_live.first_wechat.name : items[i].name);
+                changed |= replace_wechat_locked(wechat_entries++, &next);
             }
-            continue;
-        }
-        if (items[i].source == XIAOTAI_CLOUD_SERVICE_CONTACT_DEVICE) {
-            const size_t id_len = strnlen(items[i].id, sizeof(items[i].id));
-            if (id_len == 0U || id_len == sizeof(items[i].id)) {
-                ++skipped;
-                continue;
-            }
+        } else if (items[i].source == XIAOTAI_CLOUD_SERVICE_CONTACT_DEVICE && id_ok) {
             if (devices < LIVE_MAX_DEVICES) {
-                memcpy(g_live.devices[devices].id, items[i].id, id_len + 1U);
-                live_copy_utf8(g_live.devices[devices].name, sizeof(g_live.devices[devices].name), items[i].name);
-                g_live.devices[devices].peer_video = items[i].peer_video;
-                g_live.devices[devices].online_known = items[i].online_known ? 1U : 0U;
-                g_live.devices[devices].online = (items[i].online_known && items[i].online) ? 1U : 0U;
-                ++devices;
+                changed |= replace_device_locked(devices++, &items[i]);
             } else {
                 leave_out(&g_live.left_out_devices, items[i].name);
                 ++dropped;
@@ -1047,19 +1114,17 @@ static xiaotai_err_t set_book(const xiaotai_cloud_service_contact *items, size_t
         }
     }
     if (wechat_entries == 0U && has_first_wx) {
-        g_live.wechats[0].legacy_first = true;
-        live_copy_utf8(g_live.wechats[0].display_name, sizeof g_live.wechats[0].display_name,
-                       stats->first_wechat.name);
-        g_live.wechats[0].video_capable = true;
-        wechat_entries = 1U;
+        live_wechat_entry_t first = {.legacy_first = true, .video_capable = true};
+        live_copy_utf8(first.display_name, sizeof first.display_name, stats->first_wechat.name);
+        changed |= replace_wechat_locked(wechat_entries++, &first);
     }
-    g_live.wechat_entry_count = wechat_entries;
+    const uint16_t previous = live_snap_locked()->device_count;
+    changed |= devices != previous;
+    if (devices < previous) memset(g_live.devices + devices, 0, (previous - devices) * sizeof g_live.devices[0]);
     live_view_set_device_count_locked(devices);
-    g_live.has_wechat = has_first_wx;
-    g_live.guide = 0;
-    live_view_set_wechat_count_locked(stats ? (uint16_t)stats->wechat : wechat);
-    if (refresh) copy_wechat_locked(entries, wx_count);
-    const uint64_t book_gen = publish_book_locked();
+    const uint64_t book_gen = refresh ? publish_routes_locked(items, count, entries, wx_count, changed)
+                                      : publish_book_locked(changed, wechat_entries,
+                                                            stats ? (uint16_t)stats->wechat : wechat, has_first_wx);
     live_lock_release();
     XIAOTAI_LOGI(LIVE_BIZ_TAG, "contacts updated: gen=%llu devices=%u wechat=%u skipped=%u dropped=%u",
                  (unsigned long long)book_gen, (unsigned)devices, (unsigned)wechat, (unsigned)skipped,
@@ -1090,35 +1155,11 @@ xiaotai_err_t xiaotai_live_set_setup(uint8_t state, const char *ap_name, const c
     return XIAOTAI_OK;
 }
 
-static void copy_wechat_locked(const xiaotai_cloud_service_wechat_entry *entries, size_t count)
-{
-    uint16_t n = 0U;
-    for (size_t i = 0U; i < count; ++i) {
-        if (n >= LIVE_MAX_WECHATS) {
-            leave_out(&g_live.left_out_wechats, entries[i].name);
-            continue;
-        }
-        live_wechat_entry_t *dst = &g_live.wechats[n];
-        dst->opaque_ref = entries[i].ref;
-        live_copy_utf8(dst->display_name, sizeof dst->display_name, entries[i].name);
-        dst->has_opaque_ref = (entries[i].ref.opaque[0] != 0U || entries[i].ref.opaque[1] != 0U);
-        dst->peer_video = entries[i].peer_video;
-        dst->video_capable = entries[i].video_capable;
-        ++n;
-    }
-    g_live.wechat_entry_count = n;
-    live_view_set_wechat_count_locked(n);
-    g_live.has_wechat = (n > 0U);
-    g_live.guide = 0U;
-}
-
 xiaotai_err_t xiaotai_live_set_wechat_entries(const xiaotai_cloud_service_wechat_entry *entries, size_t count)
 {
     if (count > 0U && !entries) return XIAOTAI_ERR_INVALID_ARG;
     live_lock_acquire();
-    wipe_wechat_routes_locked();
-    copy_wechat_locked(entries, count);
-    publish_book_locked();
+    publish_routes_locked(NULL, 0U, entries, count, false);
     live_lock_release();
     return XIAOTAI_OK;
 }

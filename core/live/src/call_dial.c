@@ -161,7 +161,9 @@ void live_sess_continue_dial_with_lease_owner(uint64_t gen, uint64_t book_gen, u
     live_view_dial_locked(gen, video, wechat);
     live_agree_video_locked(pair);
     live_view_set_peer_locked(peer_name[0] ? peer_name : peer_id);
-    memcpy(g_live.call.peer_id, peer_id, sizeof g_live.call.peer_id);
+    /* Keep the stable ID private even when the display name is empty. */
+    memcpy(g_live.call.peer_id, wechat && index < g_live.wechat_entry_count ? g_live.wechats[index].id : peer_id,
+           sizeof g_live.call.peer_id);
     g_live.call_room[0] = '\0';
     g_live.ai.target = AI_INFLIGHT;
     uint32_t timeout = g_live.config.ring_timeout_ms;

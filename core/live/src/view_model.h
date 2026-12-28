@@ -8,6 +8,11 @@
 
 #define LIVE_MAX_RECENT_CALLS 16U
 
+typedef struct {
+    xiaotai_ui_recent_call_t row;
+    char id[65]; /* Private, scoped by row.is_wechat. Never part of the UI copy. */
+} live_recent_call_t;
+
 /* One projection per live runtime. Credentials, requests and session ownership
  * stay in business storage. The live lock covers all objects in the same epoch. */
 typedef struct {
@@ -23,7 +28,7 @@ typedef struct {
     xiaotai_ui_sound_view_t sound;
 #endif
     xiaotai_ui_diag_view_t diag_view;
-    xiaotai_ui_recent_call_t recent_calls[LIVE_MAX_RECENT_CALLS];
+    live_recent_call_t recent_calls[LIVE_MAX_RECENT_CALLS];
     int64_t bind_deadline_us;
     uint16_t bind_total_s;
     bool bind_expiry_known;
@@ -49,8 +54,8 @@ void live_view_clear_book_locked(void);
 void live_view_refresh_book_locked(void);
 void live_view_cloud_locked(bool cloud_ok);
 void live_view_setup_locked(uint8_t state, const char *ap_name, const char *address);
-void live_view_invalidate_recent_locked(void);
-void live_view_record_locked(const xiaotai_ui_recent_call_t *entry);
+void live_view_rebind_recent_locked(void);
+void live_view_record_locked(const xiaotai_ui_recent_call_t *entry, const char *id);
 void live_view_finish_caption_locked(void);
 void live_view_clear_caption_locked(void);
 bool live_view_caption_locked(const xiaotai_cloud_ai_caption *msg);

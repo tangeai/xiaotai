@@ -2765,6 +2765,8 @@ static void test_contacts_updated(void)
     assert(gen && g_http_contacts == 1);
     xiaotai_signal_give(&g_bus_release);
     assert(wait_snap(snap_resident_with_contacts, NULL, 3000U));
+    const xiaotai_ui_snapshot_t first = book_snapshot();
+    assert(first.contacts_generation && first.wechat_contacts_revision);
     contacts_notice(gen + 1, size);
     contacts_notice(gen, size - 1);
     assert(!xiaotai_signal_take(&g_bus_entered, 100U));
@@ -2778,7 +2780,9 @@ static void test_contacts_updated(void)
     xiaotai_signal_give(&g_bus_release);
     assert(xiaotai_signal_take(&g_bus_entered, 3000U));
     const xiaotai_ui_snapshot_t snap = book_snapshot();
-    assert(snap.device_count == 1 && snap.wechat_count == 1 && snap.wechat_contacts_revision == 3);
+    assert(snap.device_count == 1 && snap.wechat_count == 1);
+    assert(snap.contacts_generation == first.contacts_generation &&
+           snap.wechat_contacts_revision == first.wechat_contacts_revision);
     xiaotai_signal_give(&g_bus_release);
     xiaotai_delay_ms(100);
     assert(g_http_contacts == 3);
