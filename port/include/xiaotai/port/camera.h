@@ -8,7 +8,7 @@ extern "C" {
 #endif
 
 #define XIAOTAI_CAMERA_API_VERSION_MAJOR 1U
-#define XIAOTAI_CAMERA_API_VERSION_MINOR 3U
+#define XIAOTAI_CAMERA_API_VERSION_MINOR 4U
 #define XIAOTAI_CAMERA_API_VERSION_PATCH 0U
 
 /* Select one advertised mode bit per stream. From 1.1, a capture endpoint
@@ -39,6 +39,58 @@ typedef struct {
     xiaotai_err_t (*request_keyframe)(xiaotai_stream_t *);
     xiaotai_err_t (*is_keyframe)(xiaotai_loan_t *, uint32_t *out);
 } xiaotai_camera_control_ops_t;
+
+/* Optional 1.4 feature, never a mode. Requires CAPTURE, the full extended
+ * table and all four tail functions. KEYFRAME is independent. */
+#define XIAOTAI_CAMERA_CSI_QUEUE 32U
+
+#define XIAOTAI_CAMERA_KEEP 0U
+#define XIAOTAI_CAMERA_OFF 1U
+#define XIAOTAI_CAMERA_ON 2U
+#define XIAOTAI_CAMERA_EXPOSURE_AUTO UINT32_MAX
+
+typedef struct {
+    uint32_t struct_size;
+    uint32_t fps;          /* Exact integer frames/s, 1..1000000. */
+    uint32_t buffers;      /* Requested maximum 1..4, zero selects 3. */
+    uint32_t exposure_us;  /* KEEP, EXPOSURE_AUTO, or 1..floor(1000000/fps). */
+    uint32_t flip;         /* Vertical: KEEP, OFF or ON. */
+    uint32_t mirror;       /* Horizontal: KEEP, OFF or ON. */
+} xiaotai_camera_csi_options_t;
+
+typedef struct {
+    uint32_t struct_size;
+    uint32_t sequence;     /* Source frame number modulo 2^32. */
+    uint32_t skipped;      /* Older valid frames returned during this acquire. */
+    uint32_t errors;       /* Bad frames discarded since the previous delivery. */
+    uint32_t buffers;      /* Actual number of slots granted. */
+} xiaotai_camera_csi_info_t;
+
+/* [any] Serialize per endpoint, including its loans. Only acquire(0),
+ * csi_info and release are also [rt]: no allocation or control bus waits.
+ * See docs/framework/chip-interface.md for validation order and draining.
+ * Failed calls leave outputs unchanged. Base open keeps its old semantics. */
+typedef struct {
+    xiaotai_camera_control_ops_t base; /* Keep both KEYFRAME slots even if NULL. */
+    /* Prepare before sensor identification. Unknown endpoint or controller:
+     * NOT_FOUND. Known but unopened controller: INVALID_STATE. The caller
+     * keeps it open until endpoint unbind, including between streams.
+     * Zero sccb_hz selects 100000 Hz. Same idle binding is idempotent. */
+    xiaotai_err_t (*prepare_csi)(uint32_t endpoint, uint32_t controller, uint32_t sccb_hz);
+    /* Copy both configs and reserve an aligned, port-owned DMA pool.
+     * CAPTURE, tightly packed YUV420_PAIRED, positive even dimensions.
+     * Return a stopped stream so sensor setup can follow format selection. */
+    xiaotai_err_t (*open_csi)(const xiaotai_stream_config_t *config,
+                              const xiaotai_camera_csi_options_t *options,
+                              xiaotai_stream_t **out, uint32_t *alignment);
+    /* Apply explicit controls and start once. On start failure close the
+     * stream. Use base.stream.acquire/release/close, never job cancellation.
+     * One latest read-only loan. Only successful release ends access.
+     * Failed close retains the handle for outstanding release and retry. */
+    xiaotai_err_t (*start_csi)(xiaotai_stream_t *);
+    /* Snapshot the live loan without consuming it or resetting counters. */
+    xiaotai_err_t (*csi_info)(xiaotai_loan_t *, xiaotai_camera_csi_info_t *out);
+} xiaotai_camera_csi_ops_t;
 
 #ifdef __cplusplus
 }

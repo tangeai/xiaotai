@@ -221,6 +221,11 @@ xiaotai_err_t chip_check_cap(const xiaotai_chip_cap_t *cap, uint32_t id, uint32_
             LOAD(xiaotai_camera_control_ops_t);
             NEED(ops->request_keyframe && ops->is_keyframe);
         }
+        if (id == XIAOTAI_CHIP_CAMERA && (bits & XIAOTAI_CAMERA_CSI_QUEUE)) {
+            NEED(cap->minor >= 4U && (bits & XIAOTAI_CAMERA_CAPTURE));
+            LOAD(xiaotai_camera_csi_ops_t);
+            NEED(ops->prepare_csi && ops->open_csi && ops->start_csi && ops->csi_info);
+        }
         if (id == XIAOTAI_CHIP_DISPLAY && (bits & XIAOTAI_DISPLAY_BACKLIGHT)) {
             NEED(cap->minor >= 2U);
             LOAD(xiaotai_display_control_ops_t);
