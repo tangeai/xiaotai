@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MIT
-"""Shared checks for physical pin ownership and coprocessor references."""
+"""Shared types and checks for board wiring and configuration plugins."""
 
+from dataclasses import dataclass, field
 from pathlib import Path
 import re
 
@@ -18,6 +19,19 @@ COPROCESSOR_BUSES = frozenset({"sdio", "spi", "spi-hd", "uart", "usb"})
 COPROCESSOR_MODES = frozenset({"streaming", "packet"})
 COPROCESSOR_STACKS = frozenset({"esp-hosted", "esp-at", "at-modem", "custom-rpc"})
 COPROCESSOR_PROVISIONINGS = frozenset({"factory-updater", "partition-ota", "http-ota", "manual"})
+
+
+class ConfigError(ValueError):
+    """Manifest or SDK configuration cannot be generated."""
+
+
+@dataclass
+class PlatformConfig:
+    """Preserve the board and SDK sections around shared CMake metadata."""
+
+    files: dict[str, bytes] = field(default_factory=dict)
+    board_cmake: list[str] = field(default_factory=list)
+    sdk_cmake: list[str] = field(default_factory=list)
 
 
 class WiringError(ValueError):
