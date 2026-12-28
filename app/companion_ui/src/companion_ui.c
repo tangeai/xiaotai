@@ -544,9 +544,9 @@ static void open_phone(companion_ui_state_t *st)
 static bool dial_peer(companion_ui_state_t *st, bool wechat, uint16_t i, bool video)
 {
     uint8_t dir;
-    if (!contact_direction(st, wechat, i, &dir) ||
-        (!wechat && st->device_cache[i].online_known && !st->device_cache[i].online)) return false;
-    const uint8_t action = companion_dial_action(st->snap.actions, wechat, video, dir);
+    if (!contact_direction(st, wechat, i, &dir)) return false;
+    const companion_presence_t presence = wechat ? COMP_PRESENCE_UNKNOWN : companion_device_presence(&st->device_cache[i]);
+    const uint8_t action = companion_dial_action(st->snap.actions, wechat, presence, video, dir);
     return action && companion_post_action(action, st->snap.contacts_generation, i, 0, NULL) == XIAOTAI_OK;
 }
 
@@ -569,7 +569,8 @@ static bool quick_call(companion_ui_state_t *st)
     companion_ensure_contacts_cache(st);
     uint8_t dir;
     if (!contact_direction(st, true, 0, &dir)) return false;
-    return dial_peer(st, true, 0, companion_dial_action(st->snap.actions, true, true, dir) != 0);
+    const bool video = companion_dial_action(st->snap.actions, true, COMP_PRESENCE_UNKNOWN, true, dir) != 0;
+    return dial_peer(st, true, 0, video);
 }
 
 static bool handle_navigation(companion_ui_state_t *st, const char *n)

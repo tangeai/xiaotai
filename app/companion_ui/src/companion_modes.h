@@ -27,9 +27,24 @@ static inline bool companion_receives(uint8_t dir)
     return dir == XIAOTAI_UI_CALL_VIDEO_RECVONLY || dir == XIAOTAI_UI_CALL_VIDEO_SENDRECV;
 }
 
-/* Direction is the owner's intersection for this peer, never inferred from local hardware. */
-static inline uint8_t companion_dial_action(uint64_t mask, bool wechat, bool video, uint8_t dir)
+typedef enum {
+    COMP_PRESENCE_UNKNOWN,
+    COMP_PRESENCE_ONLINE,
+    COMP_PRESENCE_OFFLINE,
+} companion_presence_t;
+
+static inline companion_presence_t companion_device_presence(const xiaotai_ui_contact_t *device)
 {
+    if (!device->online_known) return COMP_PRESENCE_UNKNOWN;
+    return device->online ? COMP_PRESENCE_ONLINE : COMP_PRESENCE_OFFLINE;
+}
+
+/* Direction is the owner's intersection for this peer, never inferred from local hardware. */
+static inline uint8_t companion_dial_action(uint64_t mask, bool wechat, companion_presence_t presence,
+                                            bool video, uint8_t dir)
+{
+    /* Only a confirmed offline device blocks dialing. */
+    if (!wechat && presence == COMP_PRESENCE_OFFLINE) return 0;
     if (wechat && !COMP_HAS_WECHAT) return 0;
     /* Camera-less displays can still receive one-way video. */
     if (video && !COMP_HAS_VIDEO_CALL && companion_sends(dir)) return 0;

@@ -424,6 +424,28 @@ static void enter_text(const char *intent, const char *text)
     operate(NULL, 0);
 }
 
+static void verify_contact_presence(void)
+{
+    const uint64_t mask = BIT(XIAOTAI_UI_DIAL) | BIT(XIAOTAI_UI_VIDEO_DIAL) | BIT(XIAOTAI_UI_WECHAT_AUDIO_DIAL);
+    const uint8_t dir = XIAOTAI_UI_CALL_VIDEO_RECVONLY;
+    xiaotai_ui_contact_t device = {0};
+    CHECK(companion_device_presence(&device) == COMP_PRESENCE_UNKNOWN);
+    device.online = 1;
+    CHECK(companion_device_presence(&device) == COMP_PRESENCE_UNKNOWN);
+    device.online_known = 1;
+    CHECK(companion_device_presence(&device) == COMP_PRESENCE_ONLINE);
+    device.online = 0;
+    CHECK(companion_device_presence(&device) == COMP_PRESENCE_OFFLINE);
+
+    CHECK(!companion_dial_action(mask, false, COMP_PRESENCE_OFFLINE, false, dir));
+    CHECK(!companion_dial_action(mask, false, COMP_PRESENCE_OFFLINE, true, dir));
+    CHECK(companion_dial_action(mask, false, COMP_PRESENCE_UNKNOWN, false, dir) == XIAOTAI_UI_DIAL);
+    CHECK(companion_dial_action(mask, false, COMP_PRESENCE_UNKNOWN, true, dir) == XIAOTAI_UI_VIDEO_DIAL);
+    CHECK(!companion_dial_action(0, false, COMP_PRESENCE_ONLINE, false, dir));
+    CHECK(!companion_dial_action(mask, false, COMP_PRESENCE_ONLINE, true, 0));
+    CHECK(companion_dial_action(mask, true, COMP_PRESENCE_OFFLINE, false, dir) == XIAOTAI_UI_WECHAT_AUDIO_DIAL);
+}
+
 static void verify_room_inputs(void)
 {
     const char *submit = "companion.room.invite_submit";
@@ -818,6 +840,7 @@ int main(void)
     assert(xiaotai_run(verify, NULL) == XIAOTAI_OK);
     assert(xiaotai_signal_take(&done, 5000));
     verify_camera_denied();
+    verify_contact_presence();
     verify_room_inputs();
     verify_members();
     verify_modes();
