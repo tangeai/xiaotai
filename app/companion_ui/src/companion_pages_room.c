@@ -66,7 +66,8 @@ void companion_project_room_invite(companion_ui_state_t *st)
         .kind = XIAOTAI_FIELD_DIGITS, .label = number ? "房间号" : "密码",
         .intent = number ? COMP_INTENT_ROOM_INVITE_CODE : COMP_INTENT_ROOM_INVITE_PASS,
         .flags = number ? 0 : XIAOTAI_FIELD_MASKED | (create ? 0 : XIAOTAI_FIELD_ALLOW_EMPTY),
-        .max = number ? 6 : 4, .text = number ? st->invite_code : st->invite_password,
+        .max = number ? XIAOTAI_UI_ROOM_CODE_DIGITS : XIAOTAI_UI_ROOM_PASSWORD_DIGITS,
+        .text = number ? st->invite_code : st->invite_password,
     };
     xiaotai_view_t view = {
         .kind = XIAOTAI_VIEW_FORM, .id = number ? "room.code" : create ? "room.create" : "room.password",
@@ -78,8 +79,7 @@ void companion_project_room_invite(companion_ui_state_t *st)
      * three equal columns, while portrait forms already use a 3 x 4 pad. */
     xiaotai_ui_info_t info;
     if (!xiaotai_ui_inspect(st->cfg.display, &info) && info.width > info.height) {
-        static const char *const keys[] = {"1","2","3","4","5","6","7","8","9","删除","0","确定"};
-        static xiaotai_view_item_t pad[12];
+        static xiaotai_view_item_t pad[ROOM_KEY_COUNT];
         static char heading[64];
         const size_t n = strlen(field.text);
         snprintf(heading, sizeof heading, "%s %.*s", number ? "房号" : create ? "设置4位密码" : "密码",
@@ -91,12 +91,12 @@ void companion_project_room_invite(companion_ui_state_t *st)
         view.field_count = 0;
         view.action_count = 1;
         view.items = pad;
-        view.item_count = 12;
-        for (int i = 0; i < 12; ++i)
-            pad[i] = (xiaotai_view_item_t){.label = keys[i], .intent = COMP_INTENT_ROOM_KEY,
+        view.item_count = ROOM_KEY_COUNT;
+        for (int i = 0; i < ROOM_KEY_COUNT; ++i)
+            pad[i] = (xiaotai_view_item_t){.label = companion_room_keys[i], .intent = COMP_INTENT_ROOM_KEY,
                 .value = 16 * st->room_input + i + 1};
-        if (n != (size_t)field.max && !(st->room_input == ROOM_SECRET && !n))
-            pad[11].state = XIAOTAI_STATE_DISABLED;
+        if (!companion_room_length_ok(st->room_input, n))
+            pad[ROOM_KEY_SUBMIT - 1].state = XIAOTAI_STATE_DISABLED;
     }
     companion_show_view(st, &view, XIAOTAI_COMPANION_GROUP_ROOM);
 }
