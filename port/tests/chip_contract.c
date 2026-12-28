@@ -656,8 +656,9 @@ static xiaotai_err_t open_aec(const xiaotai_stream_config_t *c, const xiaotai_co
         return XIAOTAI_ERR_INVALID_ARG;
     if (c->format != XIAOTAI_FORMAT_S16LE || c->channels != 1 || c->rate_hz != 16000 ||
         a->filter_blocks > 8) return XIAOTAI_ERR_NOT_SUPPORTED;
-    *samples = AEC_TEST_SAMPLES;
-    return stream_open(c, out, alignment);
+    xiaotai_err_t err = stream_open(c, out, alignment);
+    if (!err) *samples = AEC_TEST_SAMPLES;
+    return err;
 }
 
 static int test_aec_config(void)
@@ -672,6 +673,14 @@ static int test_aec_config(void)
     cap.features |= XIAOTAI_CODEC_AEC_CONFIG;
     REQUIRE(chip_check_cap(&cap, id, 0) == XIAOTAI_ERR_NOT_SUPPORTED);
     cap.minor = 3;
+    const xiaotai_codec_ops_t seven = ops.base.stream;
+    const xiaotai_codec_jpeg_ops_t eight = ops.base;
+    cap.ops = &seven;
+    REQUIRE(chip_check_cap(&cap, id, 3) == XIAOTAI_ERR_INVALID_SIZE);
+    cap.ops = &eight;
+    cap.ops_size = sizeof(eight);
+    REQUIRE(chip_check_cap(&cap, id, 3) == XIAOTAI_ERR_INVALID_SIZE);
+    cap.ops = &ops;
     cap.ops_size = sizeof(ops) - 1;
     REQUIRE(chip_check_cap(&cap, id, 3) == XIAOTAI_ERR_INVALID_SIZE);
     cap.ops_size = sizeof(ops);
@@ -696,6 +705,12 @@ static int test_aec_config(void)
     a.suppression = 3;
     REQUIRE(ops.open_aec(&c, &a, &stream, &alignment, &samples) == XIAOTAI_ERR_INVALID_ARG);
     a.suppression = 1;
+    a.filter_blocks = 0;
+    REQUIRE(ops.open_aec(&c, &a, &stream, &alignment, &samples) == XIAOTAI_ERR_INVALID_ARG);
+    a.filter_blocks = 4;
+    a.high_performance = 2;
+    REQUIRE(ops.open_aec(&c, &a, &stream, &alignment, &samples) == XIAOTAI_ERR_INVALID_ARG);
+    a.high_performance = 1;
     a.filter_blocks = 9;
     REQUIRE(ops.open_aec(&c, &a, &stream, &alignment, &samples) == XIAOTAI_ERR_NOT_SUPPORTED);
     REQUIRE(!stream && alignment == 7 && samples == 9);

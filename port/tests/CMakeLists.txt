@@ -202,3 +202,8 @@ target_compile_definitions(port_cache_idf PRIVATE BUS_CACHE=1 TEST_CACHE_IDF=1)
 if(JPEG_FOUND)
     xiaotai_host_test(port_codec_jpeg_host SOURCES codec_jpeg_host.c LINK xiaotai_port)
 endif()
+
+xiaotai_host_test(port_codec_aec_host SOURCES codec_aec_test.c LINK xiaotai_port)
+xiaotai_host_test(port_codec_aec_failure SOURCES codec_aec_failure.c ../common/codec_stream.c
+                  INCLUDE ../common LINK xiaotai_port)
+target_compile_definitions(port_codec_aec_failure PRIVATE BUS_CODEC_AEC=1)

@@ -87,6 +87,15 @@ xiaotai_host_test(port_coprocessor_idf_disabled SOURCES coprocessor_idf_test.c .
                   INCLUDE_ONLY xiaotai_port INCLUDE ../../common)
 
 xiaotai_host_test(port_codec_jpeg_idf SOURCES codec_jpeg_idf_test.c ../../common/chip.c
-                  ../../common/codec_jpeg_stream.c ../codec_jpeg.c
+                  ../../common/codec_stream.c ../codec_jpeg.c
                   INCLUDE codec_jpeg_idf ../../common ../../tests LINK xiaotai_port)
 target_compile_definitions(port_codec_jpeg_idf PRIVATE BUS_CODEC_JPEG=1)
+
+xiaotai_host_test(port_codec_aec_idf SOURCES ../../tests/codec_aec_test.c ../../common/chip.c
+                  ../../common/codec_stream.c ../codec_aec.c aec_stub.c
+                  INCLUDE codec_aec_idf ../../common LINK xiaotai_port)
+target_compile_definitions(port_codec_aec_idf PRIVATE BUS_CODEC_AEC=1 TEST_AEC_IDF=1)
+xiaotai_host_test(port_codec_combined_idf SOURCES codec_jpeg_idf_test.c ../../common/chip.c
+                  ../../common/codec_stream.c ../codec_jpeg.c ../codec_aec.c aec_stub.c
+                  INCLUDE codec_jpeg_idf codec_aec_idf ../../common ../../tests LINK xiaotai_port)
+target_compile_definitions(port_codec_combined_idf PRIVATE BUS_CODEC_AEC=1 BUS_CODEC_JPEG=1)
