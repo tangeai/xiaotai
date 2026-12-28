@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: MIT
 #include "bus_internal.h"
+#ifdef BUS_COPROCESSOR
+#include "coprocessor_internal.h"
+#endif
 #ifdef BUS_CACHE
 #include "cache_internal.h"
 #endif
@@ -66,6 +69,9 @@ const xiaotai_chip_cap_t *xiaotai_chip_query(uint32_t id)
 {
 #ifdef BUS_CACHE
     if (id == XIAOTAI_CHIP_CACHE) return bus_cache_query();
+#endif
+#ifdef BUS_COPROCESSOR
+    if (id == XIAOTAI_CHIP_COPROCESSOR) return bus_coprocessor_query();
 #endif
     for (uint32_t i = 0; i < sizeof(caps) / sizeof(*caps); ++i)
         if (caps[i].id == id)

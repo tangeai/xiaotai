@@ -207,3 +207,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING)
         XIAOTAI_HAL_INTEGRATED_AV=1 XIAOTAI_HAL_AUDIO_TIMING=1 XIAOTAI_HAL_PANEL=1
         XIAOTAI_PORT_DISPLAY=1 XIAOTAI_PORT_TOUCH=1)
 endif()
+
+xiaotai_host_test(hal_coprocessor_hosted SOURCES coprocessor_hosted_test.c
+                  ../adapters/coprocessor_hosted.c LINK xiaotai_hal
+                  INCLUDE ../drivers/hosted/include)

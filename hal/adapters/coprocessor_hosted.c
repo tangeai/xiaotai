@@ -1,18 +1,10 @@
 // SPDX-License-Identifier: MIT
-/* ESP-IDF: xiaotai/drivers/coprocessor_hosted.h on ESP-Hosted 3.0.7. Hosted
- * brings the link up by itself at boot (coprocessor reset, bus handshake);
- * prepare() waits for that and then asks the coprocessor who it is. The
- * application descriptor comes from Req_AppGetDesc, which the overlay patch
- * esp-hosted-3.0.7-app-desc.patch adds: pristine 3.0.7 synthesizes it from
- * the protocol version and leaves the project empty, which is no identity. */
 #include "xiaotai/drivers/coprocessor_hosted.h"
 
 #include <stdio.h>
 #include <string.h>
 
-#include "eh_host_core.h"
-#include "eh_host_mcu_transport_init_event.h"
-#include "eh_host_sys.h"
+#include "xiaotai/port/coprocessor.h"
 #include "xiaotai/port/err.h"
 #include "xiaotai/port/log.h"
 #include "xiaotai/port/os.h"
@@ -31,7 +23,8 @@ typedef struct {
     xiaotai_coprocessor_hosted_config_t config;
     xiaotai_coprocessor_info_t info;
     bool linked, identified;
-    uint16_t chip;
+    uint32_t chip;
+    const xiaotai_coprocessor_ops_t *ops;
     uint32_t prepares, link_ms;
     xiaotai_err_t last_error;
 } hosted_t;
@@ -55,46 +48,46 @@ static void hex(char *out, size_t capacity, const uint8_t *bytes, size_t count)
     out[n] = '\0';
 }
 
-static void copy_text(char *out, size_t capacity, const char *text, size_t text_capacity)
+extern const xiaotai_chip_cap_t *xiaotai_chip_query(uint32_t id);
+
+static xiaotai_err_t discover(const xiaotai_coprocessor_ops_t **out)
 {
-    size_t n = 0;
-    while (n < text_capacity && text[n] && n + 1 < capacity) {
-        out[n] = text[n];
-        ++n;
-    }
-    out[n] = '\0';
+    const xiaotai_chip_cap_t *api = xiaotai_chip_query(XIAOTAI_CHIP_DISCOVERY);
+    if (!api) return XIAOTAI_ERR_NOT_SUPPORTED;
+    if (api->struct_size < sizeof(*api)) return XIAOTAI_ERR_INVALID_SIZE;
+    if (api->id != XIAOTAI_CHIP_DISCOVERY || api->major != XIAOTAI_CHIP_API_VERSION_MAJOR ||
+        api->minor < 8) return XIAOTAI_ERR_NOT_SUPPORTED;
+    const xiaotai_chip_cap_t *cap = xiaotai_chip_query(XIAOTAI_CHIP_COPROCESSOR);
+    if (!cap) return XIAOTAI_ERR_NOT_SUPPORTED;
+    if (cap->struct_size < sizeof(*cap)) return XIAOTAI_ERR_INVALID_SIZE;
+    if (cap->id != XIAOTAI_CHIP_COPROCESSOR || cap->major != XIAOTAI_COPROCESSOR_API_VERSION_MAJOR ||
+        !(cap->features & XIAOTAI_COPROCESSOR_IDENTITY) || !cap->limit || !cap->ops)
+        return XIAOTAI_ERR_NOT_SUPPORTED;
+    if (cap->ops_size < sizeof(**out)) return XIAOTAI_ERR_INVALID_SIZE;
+    const xiaotai_coprocessor_ops_t *ops = cap->ops;
+    if (!ops->wait_ready || !ops->identify) return XIAOTAI_ERR_NOT_SUPPORTED;
+    *out = ops;
+    return XIAOTAI_OK;
 }
 
-/* Reads the identity from the coprocessor (remote calls). */
 static xiaotai_err_t identify(hosted_t *h, xiaotai_coprocessor_info_t *info)
 {
+    _Static_assert(sizeof(info->project) == sizeof(info->version) &&
+                   sizeof(info->project) == sizeof(info->platform) &&
+                   sizeof(info->project) == sizeof(info->protocol),
+                   "coprocessor identity uses one capacity for all text fields");
     memset(info, 0, sizeof(*info));
-    eh_host_coprocessor_fwver_t protocol = {0};
-    xiaotai_err_t err = eh_host_sys_get_cp_fw_version(&protocol);
+    xiaotai_coprocessor_identity_t id = {
+        sizeof(id), sizeof(info->project), info->project, info->version, info->platform, info->protocol, {0}
+    };
+    xiaotai_err_t err = h->ops->identify(&id);
     if (err != XIAOTAI_OK) {
-        XIAOTAI_LOGW(HOSTED_LOG_TAG, "failed to read coprocessor fw version (err=0x%x, expected protocol %s)",
-                 (unsigned)err, EXPECTED_PROTOCOL_VERSION);
-        return XIAOTAI_FAIL;
+        if (err == XIAOTAI_ERR_INVALID_STATE) h->linked = false;
+        XIAOTAI_LOGW(HOSTED_LOG_TAG, "failed to read coprocessor identity (err=0x%x, expected protocol %s)",
+                     (unsigned)err, EXPECTED_PROTOCOL_VERSION);
+        return err;
     }
-    snprintf(info->protocol, sizeof(info->protocol), "%u.%u.%u", (unsigned)protocol.major1,
-             (unsigned)protocol.minor1, (unsigned)protocol.patch1);
-    esp_hosted_app_desc_t app = {0};
-    err = eh_host_sys_get_cp_app_desc(&app);
-    if (err != XIAOTAI_OK) {
-        XIAOTAI_LOGW(HOSTED_LOG_TAG, "failed to read coprocessor app desc (err=0x%x, got protocol %s, expected protocol %s)",
-                 (unsigned)err, info->protocol, EXPECTED_PROTOCOL_VERSION);
-        return XIAOTAI_FAIL;
-    }
-    if (!app.project_name[0] || !app.version[0]) {
-        XIAOTAI_LOGW(HOSTED_LOG_TAG, "empty coprocessor app desc (got protocol %s, expected protocol %s)",
-                 info->protocol, EXPECTED_PROTOCOL_VERSION);
-        return XIAOTAI_ERR_NOT_FOUND;
-    }
-    copy_text(info->project, sizeof(info->project), app.project_name, sizeof(app.project_name));
-    copy_text(info->version, sizeof(info->version), app.version, sizeof(app.version));
-    copy_text(info->platform, sizeof(info->platform), app.idf_ver, sizeof(app.idf_ver));
-    hex(info->elf_sha256, sizeof(info->elf_sha256), app.app_elf_sha256, sizeof(app.app_elf_sha256));
-    (void)h;
+    hex(info->elf_sha256, sizeof(info->elf_sha256), id.elf_sha256, sizeof(id.elf_sha256));
     return XIAOTAI_OK;
 }
 
@@ -107,21 +100,18 @@ static xiaotai_err_t prepare(void *self, bool manual_retry, xiaotai_network_prog
     const uint32_t timeout = h->config.link_timeout_ms ? h->config.link_timeout_ms : LINK_TIMEOUT_MS;
     const int64_t began = xiaotai_time_us();
     if (!h->linked) {
-        if (eh_host_wait_auto_init_ready(timeout) != 0) {
-            h->last_error = XIAOTAI_ERR_TIMEOUT;
+        h->last_error = h->ops->wait_ready(timeout, &h->chip);
+        if (h->last_error != XIAOTAI_OK) {
             stage(progress, ctx, XIAOTAI_NETWORK_NO_LINK, 0);
             return h->last_error;
         }
         h->linked = true;
         h->link_ms = (uint32_t)((xiaotai_time_us() - began) / 1000);
-        h->chip = eh_host_mcu_transport_get_chip_id();
     }
     xiaotai_coprocessor_info_t info;
     h->last_error = identify(h, &info);
     if (h->last_error != XIAOTAI_OK) {
-        /* The link answers but the firmware gives no identity this part can
-         * work with (no application descriptor). */
-        stage(progress, ctx, XIAOTAI_NETWORK_UNSUPPORTED, 0);
+        stage(progress, ctx, h->linked ? XIAOTAI_NETWORK_UNSUPPORTED : XIAOTAI_NETWORK_NO_LINK, 0);
         return h->last_error;
     }
     h->info = info;
@@ -138,7 +128,7 @@ static xiaotai_err_t coprocessor_info(void *self, bool live, xiaotai_coprocessor
         if (!h->linked) return XIAOTAI_ERR_NOT_FOUND;
         xiaotai_coprocessor_info_t fresh;
         const xiaotai_err_t err = identify(h, &fresh);
-        if (err != XIAOTAI_OK) return err == XIAOTAI_ERR_NOT_FOUND ? err : XIAOTAI_ERR_NOT_FOUND;
+        if (err != XIAOTAI_OK) return XIAOTAI_ERR_NOT_FOUND;
         h->info = fresh;
         h->identified = true;
     }
@@ -154,6 +144,8 @@ xiaotai_err_t xiaotai_coprocessor_hosted_create(const xiaotai_coprocessor_hosted
     if (s_created) return XIAOTAI_ERR_INVALID_STATE;
     hosted_t *h = &s_hosted;
     memset(h, 0, sizeof(*h));
+    xiaotai_err_t err = discover(&h->ops);
+    if (err) return err;
     h->config = *config;
     h->wifi.tx_buffers_on_demand = config->tx_buffers_on_demand;
     h->part = (xiaotai_network_t){
