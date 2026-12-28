@@ -166,6 +166,23 @@ class MetricsTest(MetricsRepo):
         self.write("tools/3_0_policy.json", "[]")
         self.assertIn("ERROR R3 hal/src/a.c weak", self.cli("--diff", "HEAD", expected=1))
 
+    def test_orphan_gate(self):
+        self.write("tools/3_0_policy.json", '[{"id":"grant","issue":1}]')
+        self.write("tools/3_0_boundary_exceptions.json", '[{"path":"core/a.c","issue":2}]')
+        self.ledger(self.track(3))
+        with patch.dict(os.environ, PATH=str(self.root) + os.pathsep + os.environ["PATH"]):
+            for response, status in (("echo open", 0), ("echo closed", 1), ("exit 1", 2),
+                                     ("echo pull_request", 1)):
+                self.write("gh", f"#!/bin/sh\n{response}\n")
+                (self.root / "gh").chmod(0o755)
+                out = self.cli("--check-orphan-issues", expected=status)
+                if status == 1:
+                    for label in ("#1", "grant", "#2", "core/a.c", "#3", "old-3"):
+                        self.assertIn(label, out)
+                if status == 2:
+                    self.assertIn("unknown", out)
+                    self.assertNotIn("closed", out)
+
     def test_weekly_issues(self):
         self.write("tools/3_0_policy.json", '[{"issue":1},{"issue":2}]')
         self.write("tools/3_0_boundary_exceptions.json", '[{"issue":1}]')

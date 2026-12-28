@@ -717,12 +717,33 @@ def issue_states(files):
     for number in sorted(numbers):
         try:
             state = subprocess.check_output(
-                ["gh", "api", "repos/{owner}/{repo}/issues/" + str(number), "--jq", ".state"],
+                ["gh", "api", "repos/{owner}/{repo}/issues/" + str(number), "--jq",
+                 'if .pull_request then "pull_request" else .state end'],
                 text=True, timeout=10, stderr=subprocess.DEVNULL).strip()
         except (OSError, subprocess.SubprocessError):
             state = "unknown"
-        states[number] = state if state in ("closed", "open") else "unknown"
+        states[number] = state if state in ("closed", "open", "pull_request") else "unknown"
     return states
+
+
+def check_orphan_issues(files):
+    states = issue_states(files)
+    for path in (POLICY, EXCEPTIONS, DUAL):
+        field = "owner_issue" if path == DUAL else "issue"
+        for index, row in enumerate(json.loads(files.get(path, "[]")), 1):
+            number = row.get(field)
+            if type(number) is not int or number <= 0:
+                raise ValueError(f"{path} entry {index}: invalid {field}")
+            if states[number] != "open":
+                label = row.get("id") or row.get("path") or index
+                print(f"{path} entry {index} ({label}): #{number} {states[number]}")
+    if any(state in ("closed", "pull_request") for state in states.values()):
+        return 1
+    if "unknown" in states.values():
+        print("Issue lookup failed. Check GitHub access or rate limits and retry.")
+        return 2
+    print(f"Verified {len(states)} open issues")
+    return 0
 
 
 def markdown(report):
@@ -747,6 +768,8 @@ def markdown(report):
         for number, state in report["issues"].items():
             if state == "closed":
                 print(f"- 🔴 #{number} 已关闭，台账仍有引用，请核查清理条件。")
+            elif state == "pull_request":
+                print(f"- 🔴 #{number} 为拉取请求，请转挂至开放的 Issue。")
             elif state == "unknown":
                 print(f"- 🟡 #{number} 查询失败，状态待核实。")
             else:
@@ -758,9 +781,13 @@ def main():
     parser.add_argument("--format", choices=("json", "md", "json,md"), default="json")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--diff", metavar="REF")
+    mode.add_argument("--check-orphan-issues", action="store_true",
+                      help="Require open GitHub issues (online, exit 2 on lookup failure)")
     mode.add_argument("--weekly-dir", type=Path, help="Write metrics.json and metrics.md with issue status")
     args = parser.parse_args()
     files = worktree()
+    if args.check_orphan_issues:
+        return check_orphan_issues(files)
     if args.diff:
         old = baseline(merge_base(args.diff))
         # Policy changes can affect weak symbols even in untouched files.

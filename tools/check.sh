@@ -288,6 +288,8 @@ cc -std=c11 "${cloud_service_contract[@]}"
 c++ -std=c++17 -x c++ "${cloud_service_contract[@]}"
 fi
 # 3.0 layer boundaries: layout, dependency matrix, iron rules, ledger, manifests, skills and public docs.
+python3 "$repo_dir/tools/diagnostics/thread_inventory.py"
+python3 "$repo_dir/tools/tests/test_check_threads.py"
 python3 "$repo_dir/tools/check_3_0_boundaries.py"
 python3 "$repo_dir/tools/tests/test_check_3_0_boundaries.py"
 python3 "$repo_dir/tools/tests/test_p0_boundary_matrix.py"

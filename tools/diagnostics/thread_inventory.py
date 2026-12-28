@@ -240,6 +240,32 @@ def scan(root):
                                  entry=entry, stack_bytes=stack, priority=priority)
 
 
+def priority_errors(rows):
+    # port/os.h: higher runs first. Compare logical tasks, not native OS
+    # forwarding calls, GPIO interrupt dispatch, panel DMA or cloud requests.
+    ui = []
+    media = []
+    for row in rows:
+        source = row["source"]
+        if row["layer"] == "1" or source == "hal/src/live_display.c":
+            group = ui
+        elif row["layer"] == "4b" or re.fullmatch(r"port/[^/]+/pcm(?:_\w+)?\.c", source):
+            group = media
+        else:
+            continue
+        priority = row["priority"]
+        label = f"{source} ({row['name']})"
+        if type(priority) is not int:
+            yield f"{label}: unresolved priority {priority!r}"
+        else:
+            group.append((priority, label))
+    if ui and media:
+        highest, task = max(ui)
+        lowest, pipeline = min(media)
+        if highest >= lowest:
+            yield f"priority inversion: UI/input {task} {highest} >= media {pipeline} {lowest}"
+
+
 def check(root):
     rows = json.loads((root / "common/threads.json").read_text(encoding="utf-8"))["threads"]
     if not isinstance(rows, list):
@@ -270,6 +296,7 @@ def check(root):
             registered = expected[site].get(field)
             if type(registered) is not type(value) or value != registered:
                 errors.append(f"{location}: {actual['name']} {field}: registered {registered!r}, source {value!r}")
+    errors.extend(priority_errors(rows))
     errors.extend(f"stale registration {site}" for site in sorted(expected.keys() - seen))
     if errors:
         raise ValueError("\n".join(errors))

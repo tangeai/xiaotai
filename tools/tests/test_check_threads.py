@@ -42,6 +42,25 @@ class ThreadRegistry(unittest.TestCase):
         self.assertEqual(result.returncode, status, result.stdout + result.stderr)
         return result.stderr
 
+    def test_ui_and_input_must_run_below_media(self):
+        for ui, layer, audio, media_layer in (
+                ("app/ui.c", "1", "core/media/pipeline.c", "4b"),
+                ("hal/src/live_display.c", "5", "port/beken/pcm.c", "7")):
+            for priority in (3, 4, 5):
+                records = []
+                for path, group, value in ((ui, layer, priority), (audio, media_layer, 4)):
+                    target = self.root / path
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_text(SOURCE.replace("BASE + 1U", str(value)))
+                    records.append(dict(self.record, source=path, layer=group, priority=value))
+                errors = self.check([self.record, *records], int(priority >= 4))
+                if priority >= 4:
+                    self.assertIn("priority inversion", errors)
+                    self.assertIn(ui, errors)
+                    self.assertIn(audio, errors)
+            for row in records:
+                (self.root / row["source"]).unlink()
+
     def test_production_registry(self):
         subprocess.run([sys.executable, CHECK], check=True)
 

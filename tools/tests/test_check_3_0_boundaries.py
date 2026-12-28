@@ -1017,7 +1017,11 @@ class LedgerBootstrapGuardTest(unittest.TestCase):
                        lambda rows: rows[1]["scope"]["prefixes"].append("net/other/"),
                        lambda rows: rows[2]["scope"]["exclude_headers"].pop(),
                        lambda rows: rows[0]["scope"].pop("exclude_regex"),
-                       lambda rows: rows[3].update(issue=1)):
+                       lambda rows: rows[3].update(issue=True),
+                       lambda rows: rows[3].update(issue=0),
+                       lambda rows: rows[3].update(issue=1, reason="改理由"),
+                       lambda rows: rows[3].update(issue=1, remove_when="改条件"),
+                       lambda rows: rows[3].update(issue=1, count=2)):
             rows = json.loads(original)
             mutate(rows)
             write(self.root, path, json.dumps(rows))
@@ -1028,7 +1032,9 @@ class LedgerBootstrapGuardTest(unittest.TestCase):
         write(self.root, "port/include/xiaotai/port/log.h")
         write(self.root, "net/esp-idf/test.c", '#include "freertos/FreeRTOS.h"\n#include "xiaotai/hal.h"')
         write(self.root, "hal/drivers/test.c", '#include "xiaotai/port/log.h"')
-        write(self.root, path, original)
+        rows = json.loads(original)
+        rows[3]["issue"] = 1
+        write(self.root, path, json.dumps(rows))
         self.assertFalse(boundaries.check_sources(self.root))
         write(self.root, path, "[]")
         self.assertEqual(sorted(f.rule for f in boundaries.check_sources(self.root)), ["CR-01", "CR-01", "CR-05"])
@@ -1237,7 +1243,7 @@ add_library(xiaotai_hal STATIC src/live_display.c)
         self.assertEqual(code, 1, out)
         self.assertIn("非引导台账禁止使用“待建”", out)
 
-        # 非删除类修改（篡改 issue / reason / remove_when）必须判失败
+        # 转挂不能同时改动许可范围或退役条件
         base_entry = [{
             "rule": "CR-01",
             "path": "core/cloud/include/xiaotai/cloud.h",
@@ -1254,13 +1260,21 @@ add_library(xiaotai_hal STATIC src/live_display.c)
         code, out = run(self.root)
         self.assertEqual(code, 0, out)
 
-        for field, value in (("issue", 171), ("reason", "改理由"), ("remove_when", "改条件")):
+        base_entry[0]["issue"] = 171
+        write(self.root, boundaries.EXCEPTION_LEDGER, json.dumps(base_entry))
+        code, out = run(self.root)
+        self.assertEqual(code, 0, out)
+        for field, value in (("id", "new"), ("reason", "改理由"), ("remove_when", "改条件"),
+                             ("count", 2), ("issue", True), ("issue", 0)):
             with self.subTest(mutated=field):
                 mutated = [dict(base_entry[0], **{field: value})]
                 write(self.root, boundaries.EXCEPTION_LEDGER, json.dumps(mutated))
                 code, out = run(self.root)
                 self.assertEqual(code, 1, out)
-                self.assertIn(f"禁止修改基线台账条目的 {field}", out)
+                self.assertIn("[LEDGER]", out)
+                self.assertIn("[CR-01]", out)
+                if field in ("reason", "remove_when", "id"):
+                    self.assertIn(f"禁止修改基线台账条目的 {field}", out)
 
 
 class FastGateTests(unittest.TestCase):
