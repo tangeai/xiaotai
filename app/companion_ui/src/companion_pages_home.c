@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#if XIAOTAI_FEATURE_AI_TALK
 static uint8_t map_talk_phase(uint8_t p)
 {
     switch (p) {
@@ -24,6 +25,7 @@ static uint8_t map_speaker(uint8_t s)
     default:                           return (uint8_t)XIAOTAI_SPEAKER_NONE;
     }
 }
+#endif
 
 static const char *bind_reason_text(uint8_t reason)
 {
@@ -323,19 +325,25 @@ void companion_project_home(companion_ui_state_t *st)
         inds[n_ind++] = (xiaotai_view_indicator_t){.icon = XIAOTAI_ICON_MIC_OFF, .level = 0};
     }
 
-    items[0] = (xiaotai_view_item_t){
+    size_t count = 0;
+#if XIAOTAI_FEATURE_AI_TALK
+    items[count++] = (xiaotai_view_item_t){
         .label = "AI对话", .detail = snap->mic_muted ? "麦已关" : "语音助手",
         .intent = COMP_INTENT_AI_START, .icon = XIAOTAI_ICON_FACE,
     };
-    items[1] = (xiaotai_view_item_t){
-        .label = "联系人通话", .detail = COMP_HAS_WECHAT ? "微信/设备" : "设备",
+#endif
+#if COMPANION_PHONE
+    items[count++] = (xiaotai_view_item_t){
+        .label = "联系人通话", .detail = !COMPANION_DEVICE_CALL ? "微信" : XIAOTAI_FEATURE_WECHAT ? "微信/设备" : "设备",
         .intent = COMP_INTENT_NAV_CONTACTS, .icon = XIAOTAI_ICON_CONTACTS,
     };
-    size_t count = 2;
-    if (COMP_HAS_ROOM) items[count++] = (xiaotai_view_item_t){
+#endif
+#if XIAOTAI_FEATURE_ROOM
+    items[count++] = (xiaotai_view_item_t){
         .label = "群组对讲", .detail = snap->room_code[0] ? snap->room_code : "对讲房",
         .intent = COMP_INTENT_NAV_ROOM_MENU, .icon = XIAOTAI_ICON_GROUP,
     };
+#endif
     items[count++] = (xiaotai_view_item_t){
         .label = "系统设置", .detail = "音量/配网/重置",
         .intent = COMP_INTENT_NAV_SETTINGS, .icon = XIAOTAI_ICON_SETTINGS,
@@ -345,18 +353,23 @@ void companion_project_home(companion_ui_state_t *st)
         .intent = COMP_INTENT_NAV_DIAG, .icon = XIAOTAI_ICON_PULSE,
     };
 
-    actions[0] = (xiaotai_view_action_t){
+    size_t n_actions = 0;
+#if XIAOTAI_FEATURE_AI_TALK
+    actions[n_actions++] = (xiaotai_view_action_t){
         .intent = COMP_INTENT_AI_START,
         .role = (uint8_t)XIAOTAI_ROLE_PRIMARY,
     };
-    actions[1] = (xiaotai_view_action_t){
+#endif
+#if COMPANION_PHONE
+    actions[n_actions++] = (xiaotai_view_action_t){
         .icon = XIAOTAI_ICON_PHONE,
         .intent = COMP_INTENT_CALL_QUICK,
         .value = companion_ticket_value(st->quick_ticket),
         .style = XIAOTAI_STYLE_POSITIVE,
         .role = (uint8_t)XIAOTAI_ROLE_AUX,
     };
-    actions[2] = (xiaotai_view_action_t){
+#endif
+    actions[n_actions++] = (xiaotai_view_action_t){
         .label = "菜单",
         .icon = XIAOTAI_ICON_MENU,
         .intent = COMP_INTENT_NAV_MENU,
@@ -366,7 +379,8 @@ void companion_project_home(companion_ui_state_t *st)
     const bool pager = st->cfg.has_touch && !xiaotai_ui_inspect(st->cfg.display, &display) &&
                        display.width >= 480 && display.height >= 320 && display.width > display.height;
     const bool clock = pager && st->home == HOME_CLOCK;
-    if (pager) actions[3] = (xiaotai_view_action_t){
+    const size_t skip = clock && XIAOTAI_FEATURE_AI_TALK ? 1U : 0U;
+    if (pager) actions[n_actions++] = (xiaotai_view_action_t){
         .trigger = clock ? XIAOTAI_TRIGGER_SWIPE_RIGHT : XIAOTAI_TRIGGER_SWIPE_LEFT,
         .intent = clock ? COMP_INTENT_NAV_HOME : COMP_INTENT_CLOCK,
     };
@@ -374,7 +388,7 @@ void companion_project_home(companion_ui_state_t *st)
     const char *emotion = snap->online ? companion_emotion_name(snap->home_emotion_index)
                                        : XIAOTAI_EMOTION_OFFLINE;
     const char *hint = snap->mic_muted ? "麦克风已关闭，请在设置中开启"
-                                       : (snap->online ? "点击开始对话" : "网络离线");
+                                       : (snap->online ? (XIAOTAI_FEATURE_AI_TALK ? "点击开始对话" : NULL) : "网络离线");
 
     xiaotai_view_t view = {
         .kind = clock ? XIAOTAI_VIEW_CLOCK : XIAOTAI_VIEW_HOME,
@@ -385,8 +399,8 @@ void companion_project_home(companion_ui_state_t *st)
         .emotion = clock ? NULL : emotion,
         .items = clock ? NULL : items,
         .item_count = clock ? 0 : count,
-        .actions = actions + (clock ? 1 : 0),
-        .action_count = (pager ? 4U : 3U) - (clock ? 1U : 0U),
+        .actions = actions + skip,
+        .action_count = n_actions - skip,
         .indicators = inds,
         .indicator_count = n_ind,
         .flags = XIAOTAI_VIEW_MAY_SLEEP | XIAOTAI_VIEW_TIME,
@@ -409,19 +423,23 @@ void companion_project_menu(companion_ui_state_t *st)
     memset(items, 0, sizeof items);
     memset(actions, 0, sizeof actions);
 
-    items[0] = (xiaotai_view_item_t){
-        .label = "联系人通话", .detail = COMP_HAS_WECHAT ? "微信与设备" : "设备",
+    size_t count = 0;
+#if COMPANION_PHONE
+    items[count++] = (xiaotai_view_item_t){
+        .label = "联系人通话", .detail = !COMPANION_DEVICE_CALL ? "微信" : XIAOTAI_FEATURE_WECHAT ? "微信与设备" : "设备",
         .intent = COMP_INTENT_NAV_CONTACTS, .icon = XIAOTAI_ICON_CONTACTS,
     };
-    items[1] = (xiaotai_view_item_t){
+    items[count++] = (xiaotai_view_item_t){
         .label = "最近通话", .detail = "通话记录",
         .intent = COMP_INTENT_NAV_RECENT, .icon = XIAOTAI_ICON_PHONE,
     };
-    size_t count = 2;
-    if (COMP_HAS_ROOM) items[count++] = (xiaotai_view_item_t){
+#endif
+#if XIAOTAI_FEATURE_ROOM
+    items[count++] = (xiaotai_view_item_t){
         .label = "群组对讲", .detail = snap->room_code[0] ? snap->room_code : "创建或加入",
         .intent = COMP_INTENT_NAV_ROOM_MENU, .icon = XIAOTAI_ICON_GROUP,
     };
+#endif
     items[count++] = (xiaotai_view_item_t){
         .label = "系统设置", .detail = "音视频/配网/重置",
         .intent = COMP_INTENT_NAV_SETTINGS, .icon = XIAOTAI_ICON_SETTINGS,
@@ -459,6 +477,7 @@ void companion_project_menu(companion_ui_state_t *st)
     companion_show_view(st, &view, XIAOTAI_COMPANION_GROUP_STARTUP_BIND);
 }
 
+#if XIAOTAI_FEATURE_AI_TALK
 void companion_project_ai_talk(companion_ui_state_t *st)
 {
     const xiaotai_ui_snapshot_t *snap = &st->snap;
@@ -532,3 +551,4 @@ void companion_project_ai_talk(companion_ui_state_t *st)
     };
     companion_show_view(st, &view, XIAOTAI_COMPANION_GROUP_AI_CHAT);
 }
+#endif

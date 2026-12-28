@@ -71,7 +71,7 @@ static void verify(void *ctx)
     assert(!strcmp(page.id, "call.active"));
     const uint64_t dial = UINT64_C(1) << XIAOTAI_UI_VIDEO_DIAL;
     assert(!companion_dial_action(dial, false, COMP_PRESENCE_UNKNOWN, true, XIAOTAI_UI_CALL_VIDEO_SENDONLY));
-    assert(companion_dial_action(dial, false, COMP_PRESENCE_UNKNOWN, true, XIAOTAI_UI_CALL_VIDEO_RECVONLY) == XIAOTAI_UI_VIDEO_DIAL);
+    assert(!companion_dial_action(dial, false, COMP_PRESENCE_UNKNOWN, true, XIAOTAI_UI_CALL_VIDEO_RECVONLY));
     xiaotai_signal_give(&done);
 }
 

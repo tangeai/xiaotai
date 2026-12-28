@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: MIT
 #include "companion_video.h"
+#include "companion_modes.h"
 #include "xiaotai/port/log.h"
 #include "xiaotai/port/os.h"
 #include <string.h>
+
+#if COMPANION_VIDEO
 
 enum {
     COMPANION_VIDEO_STAT_INTERVAL_US = 2000000U,
@@ -355,3 +358,4 @@ bool companion_video_paint(void *ctx, const xiaotai_ui_draw_target_t *t,
     }
     return true;
 }
+#endif

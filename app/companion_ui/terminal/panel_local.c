@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "panel_private.h"
 #include "companion_actions.h"
+#include "companion_modes.h"
 #include <errno.h>
 #include <stdio.h>
 #include <string.h>
@@ -101,10 +102,14 @@ int panel_recognition_result(uint64_t revision, unsigned row, AppRecognitionResu
 
 int panel_sensors(const xiaotai_ui_snapshot_t *s, const AppUiRead *read)
 {
+#if !XIAOTAI_FEATURE_AI_TALK
+    if (read->wake) return -ENOTSUP;
+#endif
     if (!read->wake && !read->vision && !read->recognition) return 0;
     xiaotai_ui_local_revisions_t versions;
     int status = panel_status(xiaotai_ui_local_revisions(&versions));
     if (status) return status;
+#if XIAOTAI_FEATURE_AI_TALK
     if (read->wake) {
         xiaotai_ui_settings_view_t settings = {0};
         if (s->settings_revision) {
@@ -138,6 +143,7 @@ int panel_sensors(const xiaotai_ui_snapshot_t *s, const AppUiRead *read)
                                             .max_score = v.max_score_milli / 1000.f,
                                             .threshold = v.threshold_milli / 1000.f};
     }
+#endif
     if (read->vision) {
         xiaotai_ui_observation_view_t v;
         int rc =
@@ -180,6 +186,7 @@ static int sound_control(uint8_t sub, uint16_t value, uint64_t revision)
     return panel_status(companion_post_action(XIAOTAI_UI_SOUND_CONTROL, revision, value, sub, NULL));
 }
 
+#if XIAOTAI_FEATURE_AI_TALK
 static int set_wake(uint16_t level)
 {
     xiaotai_ui_snapshot_t s;
@@ -200,13 +207,16 @@ static int set_wake(uint16_t level)
     return panel_status(
         companion_post_action(XIAOTAI_UI_SETTING_SET, 0, !!level, XIAOTAI_UI_SETTING_VOICE_WAKE, NULL));
 }
+#endif
 
 int panel_monitor(AppMonitorControl op, int value)
 {
     if ((unsigned)value > UINT16_MAX) return -EINVAL;
     switch (op) {
+#if XIAOTAI_FEATURE_AI_TALK
     case UI_MONITOR_WAKEWORD:
         return set_wake((uint16_t)value);
+#endif
     case UI_MONITOR_RECOGNITION_REFRESH:
         return sound_control(XIAOTAI_UI_SOUND_REFRESH, 0, 0);
     case UI_MONITOR_SOUND:

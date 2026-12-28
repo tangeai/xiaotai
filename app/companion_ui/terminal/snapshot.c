@@ -3,6 +3,7 @@
  * session, a book, hardware, a password store or a media frame here. */
 #include "panel_state.h"
 #include "companion_actions.h"
+#include "companion_modes.h"
 #include "companion_room.h"
 #include "companion_faces.h"
 #include "panel_private.h"
@@ -45,7 +46,7 @@ int panel_action(uint8_t action, uint64_t generation, uint16_t value)
 int panel_peek(xiaotai_ui_snapshot_t *s)
 {
     *s = (xiaotai_ui_snapshot_t){.version = XIAOTAI_UI_CONTRACT_VERSION, .size = sizeof(*s)};
-    return panel_status(xiaotai_ui_snapshot(s));
+    return panel_status(companion_snapshot(s));
 }
 
 static void text(char *dst, size_t n, const char *src)
@@ -61,6 +62,7 @@ static void text(char *dst, size_t n, const char *src)
 }
 #define COPY(dst, src) text((dst), sizeof(dst), (src))
 
+#if XIAOTAI_FEATURE_ROOM
 static void room_view(AppUiSnapshot *out)
 {
     const xiaotai_ui_snapshot_t *s = &out->live;
@@ -87,6 +89,7 @@ static void room_view(AppUiSnapshot *out)
                                : APP_UI_ROOM_IDLE;
     COPY(r->error, companion_room_error(s->room_error, true));
 }
+#endif
 
 static int project(AppUiSnapshot *out)
 {
@@ -97,19 +100,29 @@ static int project(AppUiSnapshot *out)
     out->phase = out->bound                               ? (s->online ? APP_UI_ONLINE : APP_UI_CONNECTING)
                  : s->binding.state || s->binding.code[0] ? APP_UI_BINDING
                                                           : APP_UI_OFFLINE;
+#if XIAOTAI_FEATURE_AI_TALK
     out->ai_session_epoch = s->ai.generation;
     out->ai_vision_enabled = s->ai_vision_active;
+#endif
+#if COMPANION_PHONE
     unsigned total = (unsigned)s->device_count + s->wechat_count;
     out->contact_count = total > APP_UI_CONTACTS_MAX ? APP_UI_CONTACTS_MAX : (int)total;
+#endif
     out->microphone_muted = s->mic_muted || s->call_mic_muted;
+#if XIAOTAI_FEATURE_VIDEO_CALL
     out->camera_muted = s->call_camera_off;
+#endif
+#if XIAOTAI_FEATURE_AI_TALK
     COPY(out->ai_text, s->ai_text);
+#endif
     unsigned face = s->home_emotion_index;
     const char *key = face < COMPANION_FACE_COUNT ? companion_faces[face].key : NULL;
     COPY(out->expression_key, key ? key : "neutral");
     unsigned selected = panel_expression_id();
     out->expression_variant = (selected >> 1) == face ? (selected & 1u) : 0;
+#if XIAOTAI_FEATURE_ROOM
     room_view(out);
+#endif
     XtActionScope *scope = &out->action_scope;
     const xiaotai_ui_session_t *session = NULL;
     if (s->call.state != XIAOTAI_UI_CALL_IDLE) {
@@ -134,6 +147,7 @@ static int project(AppUiSnapshot *out)
     scope->kind = out->session;
     /* Local privacy commands are scoped to the displayed call. */
     out->media_generation = scope->media_generation = scope->generation;
+#if COMPANION_PHONE
     if (out->incoming) {
         for (uint16_t i = 0; i < sizeof out->ringing / sizeof out->ringing[0]; ++i) {
             xiaotai_ui_call_t call;
@@ -141,7 +155,8 @@ static int project(AppUiSnapshot *out)
             xiaotai_err_t err = xiaotai_ui_ringing_call(s->revision, i, &call, &wechat);
             if (i && err == XIAOTAI_ERR_NOT_FOUND) break;
             if (err) return panel_status(err);
-            AppRinging *r = &out->ringing[i];
+            if (!companion_call_enabled(wechat, call.video || call.video_dir)) continue;
+            AppRinging *r = &out->ringing[out->incoming_count];
             *r = (AppRinging){.scope = *scope, .wechat = wechat, .video = call.video};
             r->scope.generation = r->scope.media_generation = r->scope.ticket_generation = call.generation;
             r->scope.kind = wechat ? APP_UI_WECHAT : APP_UI_CALL;
@@ -149,6 +164,7 @@ static int project(AppUiSnapshot *out)
             ++out->incoming_count;
         }
     }
+#endif
     return 0;
 }
 
@@ -191,6 +207,7 @@ int panel_companion_read(const AppUiRead *read)
     return panel_sensors(&s, read);
 }
 
+#if COMPANION_PHONE
 xiaotai_err_t panel_contact_meta(uint64_t generation, uint16_t row, AppUiContactMeta *out)
 {
     xiaotai_ui_snapshot_t s;
@@ -203,6 +220,8 @@ xiaotai_err_t panel_contact_meta(uint64_t generation, uint16_t row, AppUiContact
         .index = wx ? row : row - s.wechat_count, .wechat = wx, .online = wx, .token = (uint64_t)row + 1};
     return XIAOTAI_OK;
 }
+#endif
+#if XIAOTAI_FEATURE_ROOM
 
 xiaotai_err_t panel_room_member_meta(uint64_t revision, uint16_t index, AppUiMemberMeta *out)
 {
@@ -213,13 +232,17 @@ xiaotai_err_t panel_room_member_meta(uint64_t revision, uint16_t index, AppUiMem
     *out = (AppUiMemberMeta){.online = 1};
     return XIAOTAI_OK;
 }
+#endif
 
+#if COMPANION_PHONE
 int panel_decide_other_ring(const XtActionScope *shown, bool answer)
 {
     if (!shown || !shown->ticket_generation) return -EINVAL;
     return panel_action(answer ? XIAOTAI_UI_ANSWER : XIAOTAI_UI_REJECT, shown->ticket_generation, 0);
 }
+#endif
 
+#if XIAOTAI_FEATURE_AI_TALK
 int panel_interrupt(const XtActionScope *shown)
 {
     if (!shown || shown->kind != APP_UI_AI || !shown->generation) return -ESTALE;
@@ -235,7 +258,9 @@ int panel_ai_camera(const XtActionScope *shown, bool active)
     return panel_status(
         companion_post_action(XIAOTAI_UI_SETTING_SET, 0, active, XIAOTAI_UI_SETTING_AI_VISION, NULL));
 }
+#endif
 
+#if COMPANION_PHONE
 int panel_set_privacy(const XtActionScope *shown, uint64_t generation, bool camera, bool muted)
 {
     xiaotai_ui_snapshot_t s;
@@ -243,11 +268,12 @@ int panel_set_privacy(const XtActionScope *shown, uint64_t generation, bool came
         s.call.state != XIAOTAI_UI_CALL_TALKING || s.call.generation != shown->generation)
         return -ESTALE;
     const uint8_t action = camera ? XIAOTAI_UI_CALL_CAMERA_TOGGLE : XIAOTAI_UI_CALL_MIC_TOGGLE;
-    if (camera && !s.call.video) return -ENOTSUP;
+    if (camera && (!XIAOTAI_FEATURE_VIDEO_CALL || !s.call.video)) return -ENOTSUP;
     if (!(s.actions & (UINT64_C(1) << action))) return -EBUSY;
     if ((camera ? s.call_camera_off : s.call_mic_muted) == muted) return 0;
     return panel_action(action, s.call.generation, 0);
 }
+#endif
 
 int panel_reconnect(void)
 {
@@ -262,6 +288,7 @@ bool xt_live_ui_exit_requested(void)
     return atomic_load(&exiting);
 }
 
+#if XIAOTAI_FEATURE_ROOM
 int panel_room_page(bool visible)
 {
     xiaotai_ui_snapshot_t s;
@@ -282,3 +309,4 @@ int panel_change_assignment(uint64_t generation, const char *code, const xiaotai
     if (!invite) return panel_action(XIAOTAI_UI_ROOM_LEAVE, generation, 0);
     return panel_status(companion_post_action(XIAOTAI_UI_ROOM_JOIN_INVITE, 0, 0, 0, invite));
 }
+#endif

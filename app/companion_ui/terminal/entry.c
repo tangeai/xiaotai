@@ -3,6 +3,7 @@
  * front ends. The installing main task is the only LVGL caller. */
 #include "render_context.h"
 #include "xiaotai/ui_live.h"
+#include "companion_modes.h"
 #include "companion_terminal.h"
 #include <errno.h>
 #include <string.h>
@@ -95,8 +96,10 @@ xiaotai_err_t xiaotai_live_ui_surface_install(const xiaotai_ui_surface_t *surfac
     if ((uint64_t)surface->width * surface->strip_rows * sizeof(uint32_t) > UINT32_MAX)
         return XIAOTAI_ERR_INVALID_SIZE;
     if (!xt_render_bind()) return XIAOTAI_ERR_INVALID_STATE;
+#if COMPANION_VIDEO
     view.generation = generation;
     view.copy = copy;
+#endif
     view.surface = *surface;
     view.surface_ready = true;
     return XIAOTAI_OK;
@@ -151,6 +154,7 @@ void xiaotai_live_ui_surface_uninstall(void)
     memset(&view, 0, sizeof(view));
 }
 
+#if COMPANION_VIDEO
 int panel_video(const xiaotai_ui_snapshot_t *s, terminal_video_t *frame)
 {
     if (!s || !frame) return -EINVAL;
@@ -158,7 +162,8 @@ int panel_video(const xiaotai_ui_snapshot_t *s, terminal_video_t *frame)
     uint64_t business = viewing ? s->view.generation : s->call.generation;
     uint64_t generation = 0;
     uint8_t rotation = viewing ? 0 : s->call_video_rotation;
-    bool current = rotation <= 3 && business && frame->generation == business &&
+    bool current = (viewing ? XIAOTAI_FEATURE_LIVE_VIEW : XIAOTAI_FEATURE_VIDEO_CALL) &&
+                   rotation <= 3 && business && frame->generation == business &&
                    (viewing ? s->view.state == XIAOTAI_UI_SESSION_ACTIVE : s->call.state == XIAOTAI_UI_CALL_TALKING);
     int rc = current && view.generation && view.copy ? view.generation(s->revision, viewing, business, &generation)
                                                      : XIAOTAI_ERR_INVALID_STATE;
@@ -186,3 +191,4 @@ int panel_video(const xiaotai_ui_snapshot_t *s, terminal_video_t *frame)
     frame->sequence = sequence;
     return 0;
 }
+#endif

@@ -12,7 +12,9 @@
 enum { SAMPLES = 8, POLL_MS = 20 };
 static struct {
     xiaotai_live_display_t display;
+#if COMPANION_VIDEO
     companion_video_t video;
+#endif
     bool foreground, touch, ignore_contact;
     uint8_t display_index;
     uint64_t session, revision;
@@ -21,19 +23,23 @@ static struct {
 } live;
 static atomic_uint head, tail;
 static atomic_bool cancel_touch;
+#if COMPANION_VIDEO
 static atomic_uint s_flush_strips, s_flush_us_sum;
+#endif
 
 bool companion_live_installed(void)
 {
     return live.display.present != NULL;
 }
 
+#if COMPANION_VIDEO
 /* Standalone previews can supply their own video source. Live pages only
  * reserve the video background after the renderer accepts a session. */
 bool companion_video_available(void)
 {
     return !companion_live_installed() || live.session != 0;
 }
+#endif
 
 static xiaotai_err_t pointer_read(void *ctx, xiaotai_ui_pointer_sample_t *out)
 {
@@ -68,14 +74,18 @@ static int present(void *ctx, const xiaotai_ui_surface_rect_t *r, const xiaotai_
         (uintptr_t)src->pixels % _Alignof(uint16_t)) return XIAOTAI_UI_SURFACE_ERR_INVALID_ARG;
 
     if (r->height > d->strip_rows) return XIAOTAI_UI_SURFACE_ERR_INVALID_ARG;
+#if COMPANION_VIDEO
     const int64_t t0 = xiaotai_time_us();
+#endif
     const xiaotai_err_t err = d->present(r->x, r->y, r->width, r->height, src->pixels);
+#if COMPANION_VIDEO
     const int64_t dt = xiaotai_time_us() - t0;
     if (err == XIAOTAI_OK && dt > 0) {
         atomic_fetch_add_explicit(&s_flush_strips, 1U, memory_order_relaxed);
         atomic_fetch_add_explicit(&s_flush_us_sum, (unsigned)(dt > UINT32_MAX ? UINT32_MAX : dt),
                                   memory_order_relaxed);
     }
+#endif
     if (err == XIAOTAI_ERR_BUSY) return XIAOTAI_UI_SURFACE_ERR_BUSY;
     return err == XIAOTAI_OK ? XIAOTAI_UI_SURFACE_OK : XIAOTAI_UI_SURFACE_ERR_FAIL;
 }
@@ -107,6 +117,7 @@ xiaotai_err_t companion_live_install(const xiaotai_live_display_t *d,
                  ((d->height | rows) % 2 ? 0U : XIAOTAI_UI_SURFACE_EVEN_ROWS),
         .ops = {.present = present},
     };
+#if COMPANION_VIDEO
     companion_video_t canvas = {.width = d->width, .height = d->height};
     if (video && video->acquire) {
         enum { VIDEO_CANVAS_ALIGN = 128U };
@@ -131,19 +142,28 @@ xiaotai_err_t companion_live_install(const xiaotai_live_display_t *d,
             canvas.flush_us_sum = &s_flush_us_sum;
         }
     }
+#else
+    (void)accel;
+    (void)accel_ctx;
+#endif
     const xiaotai_err_t err = xiaotai_ui_surface_register(&surface, touch ? &pointer : NULL, &live.display_index);
     if (err != XIAOTAI_OK) {
+#if COMPANION_VIDEO
         xiaotai_mem_free(canvas.pixels_raw);
+#endif
         return err;
     }
     live.display = *d;
     live.display.strip_rows = rows;
     live.touch = touch;
+#if COMPANION_VIDEO
     live.video = canvas;
+#endif
     live.foreground = true;
     return XIAOTAI_OK;
 }
 
+#if COMPANION_VIDEO
 static void clear_video(void)
 {
     if (!live.session) return;
@@ -161,13 +181,15 @@ static void clear_video(void)
     live.video.stat_hw_us_sum = 0ULL;
     live.video.stat_sw_us_sum = 0ULL;
 }
+#endif
 
 void companion_live_sync(const xiaotai_ui_snapshot_t *s)
 {
     if (!live.display.present || !live.foreground) return;
     live.revision = s->revision;
+#if COMPANION_VIDEO
     if (!live.video.pixels) return;
-    const bool view = COMP_HAS_LIVE_VIEW && s->call.state == XIAOTAI_UI_CALL_IDLE && s->view_video &&
+    const bool view = XIAOTAI_FEATURE_LIVE_VIEW && s->call.state == XIAOTAI_UI_CALL_IDLE && s->view_video &&
                       s->view.state == XIAOTAI_UI_SESSION_ACTIVE;
     const bool call = s->call.state == XIAOTAI_UI_CALL_TALKING && !s->call.ringing &&
                       companion_downlink(s);
@@ -194,13 +216,16 @@ void companion_live_sync(const xiaotai_ui_snapshot_t *s)
     if (xiaotai_ui_video_set(live.display_index, &source, live.epoch) == XIAOTAI_OK) {
         live.session = session;
     }
+#endif
 }
 
 void companion_live_foreground(bool active)
 {
     live.foreground = active;
     if (!active) {
+#if COMPANION_VIDEO
         clear_video();
+#endif
         if (live.touch) {
             live.ignore_contact = false;
             live.last_sent.pressed = false;
@@ -297,12 +322,16 @@ void xiaotai_companion_ui_uninstall(void)
 {
     if (!live.display.present || xiaotai_framework_active()) return;
     xiaotai_ui_reset();
+#if COMPANION_VIDEO
     xiaotai_mem_free(live.video.pixels_raw);
+#endif
     memset(&live, 0, sizeof live);
     atomic_store(&cancel_touch, false);
     atomic_store(&head, 0);
     atomic_store(&tail, 0);
+#if COMPANION_VIDEO
     atomic_store(&s_flush_strips, 0U);
     atomic_store(&s_flush_us_sum, 0U);
+#endif
     xiaotai_companion_ui_reset();
 }

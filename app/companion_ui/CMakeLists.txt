@@ -6,6 +6,7 @@
 # raw heap allocations.
 set(companion_ui_sources
     src/companion_actions.c
+    src/companion_contacts.c
     src/companion_ui.c
     src/companion_live.c
     src/companion_video.c
@@ -19,8 +20,16 @@ if(ESP_PLATFORM)
     include("${project_dir}/generated/xiaotai_3_0.cmake")
 endif()
 
-# The host replay includes all pages. IDF consumes the resolved manifest
-# (including capability downgrades), not the raw optional feature list.
+# An omitted manifest keeps direct host builds fully enabled. Preserve explicit OFF/0.
+set(ui_feature_names CALL WECHAT AI_TALK ROOM LIVE_VIEW VIDEO_CALL)
+set(ui_features "")
+foreach(feature IN LISTS ui_feature_names)
+    if(NOT DEFINED XIAOTAI_FEATURE_${feature})
+        set(XIAOTAI_FEATURE_${feature} 1)
+    endif()
+    list(APPEND ui_features "XIAOTAI_FEATURE_${feature}=$<BOOL:${XIAOTAI_FEATURE_${feature}}>")
+endforeach()
+
 foreach(feature ROOM LIVE_VIEW)
     if(NOT ESP_PLATFORM OR XIAOTAI_FEATURE_${feature})
         string(TOLOWER "${feature}" page)
@@ -35,8 +44,9 @@ if(XIAOTAI_TERMINAL)
     list(TRANSFORM terminal_sources PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/")
     xt_module(xt_companion ${terminal_sources})
     target_include_directories(xt_companion PRIVATE include src)
-    target_compile_definitions(xt_companion PRIVATE XT_TERMINAL_NEEDS=${XIAOTAI_PRODUCT_NEEDS_MASK})
+    target_compile_definitions(xt_companion PRIVATE ${ui_features} XT_TERMINAL_NEEDS=${XIAOTAI_PRODUCT_NEEDS_MASK})
     target_link_libraries(xt_companion PRIVATE xt_ui_core)
+    target_compile_definitions(xt_panel_replay PRIVATE ${ui_features})
     target_include_directories(xt_panel_replay PRIVATE src)
     target_sources(xt_panel_replay PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/tests/square_contact_fixture.c")
     if(TARGET "${XT_LINUX_PROGRAM}")
@@ -55,6 +65,8 @@ if(ESP_PLATFORM)
                            PRIV_INCLUDE_DIRS "${CMAKE_CURRENT_LIST_DIR}/src"
                            REQUIRES xiaotai_framework xiaotai_port xiaotai_ui_core xiaotai_status_panel
                            PRIV_REQUIRES xiaotai_theme_lcd320 xiaotai_theme_lcd480)
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE ${ui_features})
+    # Preserve the generated component metadata consumed by config checks.
     foreach(feature ROOM LIVE_VIEW WECHAT VIDEO_CALL)
         target_compile_definitions(${COMPONENT_LIB} PRIVATE
             "COMP_HAS_${feature}=$<BOOL:${XIAOTAI_FEATURE_${feature}}>")
@@ -64,6 +76,7 @@ endif()
 
 xiaotai_host_require(xiaotai_framework xiaotai_port xiaotai_ui_core xiaotai_status_panel)
 add_library(xiaotai_companion_ui STATIC ${companion_ui_sources})
+target_compile_definitions(xiaotai_companion_ui PRIVATE ${ui_features})
 target_include_directories(xiaotai_companion_ui PUBLIC include PRIVATE src)
 target_link_libraries(xiaotai_companion_ui
     PUBLIC xiaotai_framework xiaotai_port xiaotai_ui_core xiaotai_status_panel
