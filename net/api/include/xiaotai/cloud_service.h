@@ -139,6 +139,19 @@ xiaotai_err_t xiaotai_cloud_service_session_create(
     const xiaotai_cloud_service_session_options *options,
     xiaotai_cloud_service_session **out);
 
+/* HTTP 撤销判定：④a 仅在当前身份签名的 POST /v1/device/token 或持有效正式令牌的请求
+ * （含 /v1/device/profile）收到完整、无重定向的 HTTP 410 且业务码为整数 6006
+ * 时确认远端解绑。两项缺一不可。正式令牌业务调用（含内部换票）统一返回
+ * XIAOTAI_CLOUD_SERVICE_ERR_UNBOUND。仅直接调用下列两个登录入口时沿用 NOT_FOUND
+ * 表示同一撤销结果。其他接口的 NOT_FOUND 只表示资源缺失，绝不能据此清理账号。
+ *
+ * 业务 HTTP 401 可能是 JWT 过期或时钟偏差，④a 必须先用长期签名身份调用
+ * POST /v1/device/token 换票。成功（HTTP 200、业务码 200 且令牌有效）则更新令牌
+ * 并保持在线，不盲重放有副作用的请求。换票成功本身不代表原业务请求成功。
+ * 换票本身的 401 不递归刷新。401、403、5xx、断网、超时、单次 MQTT 断连和
+ * 联系人刷新均不构成撤销。②只消费语义结果，不解析状态码、报文或私有事件。 */
+#define XIAOTAI_CLOUD_SERVICE_ERR_UNBOUND 0x7301
+
 /* 登录必有完整身份，设备号、密钥、指纹有效长度上限分别为 64、256、17 字节。
  * 签名由云服务先检查 xiaotai_clock_synced，未同步返回 INVALID_STATE，Unix 毫秒整除
  * 1000 取秒，经系统接口取两次随机数生成 nonce。业务不提供时钟或随机数，不持有令牌。
@@ -192,9 +205,10 @@ xiaotai_err_t xiaotai_cloud_service_bind_report(
     const xiaotai_cloud_service_report_fields *in,
     uint32_t timeout_ms);
 
-/* 仅当登录同时返回 HTTP 410 和业务码 6006，业务才停止登录重试、保留旧身份，
- * 由串行工作线程显式调用本入口签名重绑。调用方核实失效登录的环境、指纹、旧身份
- * 和独立身份代次仍匹配；不得以网络错误、在线解绑通知或仅持有身份推断失效。
+/* 仅在收到上述明确撤销结果或核验通过的 XIAOTAI_EVENT_CLOUD_SERVICE_UNBIND 后，
+ * ②串行核实来源环境、指纹、旧身份和独立身份代次仍匹配，丢弃迟到结果。
+ * 同一绑定的重复、跨通道及并发撤销只触发一次重绑。停止登录重试，保留旧身份，
+ * 关闭正式会话后显式调用本入口签名取码。首次联网登录和仅 MQTT 重连均须复核绑定。
  * in->identity 必须是完整旧身份，identity_generation 是该身份的非零代次快照，
  * 不得用登录、连接或授权代次代替；缺身份或零代次返回 INVALID_ARG，不降级为首次。
  * 签名、预算、错误和后续步骤沿用普通 Report，读取改用 rebind_read_identity。
@@ -390,7 +404,8 @@ xiaotai_err_t xiaotai_cloud_service_bind_close(
     xiaotai_cloud_service_session *s);
 
 /* 版本沿用 major.minor.patch、-dev、-rc.N 及构建号推导规则。校验 UTF-8，chip、board
- * 必填，hw_rev、family 可空。配置提供字段，云服务编码。 */
+ * 必填，hw_rev、family 可空。配置提供字段，云服务编码。正式令牌续期及
+ * XIAOTAI_CLOUD_SERVICE_ERR_UNBOUND 见登录契约。 */
 xiaotai_err_t xiaotai_cloud_service_profile(
     xiaotai_cloud_service_session *s,
     const xiaotai_cloud_service_profile_fields *fields);
@@ -729,6 +744,30 @@ typedef struct {
  * 本地联系人及拨号引用以刷新成功后的结果为准。
  */
 #define XIAOTAI_EVENT_CLOUD_SERVICE_CONTACTS_UPDATED "cloud.service.contacts_updated"
+
+/* 正式连接的只读标识。在线代沿用 online_generation，自动重连不变。
+ * 每次成功连接（含重连）分配本在线代内不复用的非零连接代，断线立即失效。
+ * 两者均非零才有效，不得以可回绕的在线统计计数或身份代次替代。 */
+typedef struct {
+    uint64_t online_generation;
+    uint64_t connection_generation;
+} xiaotai_cloud_service_connection;
+
+/* 串行工作线程读取当前连接的一致快照，无 I/O。空指针 INVALID_ARG，
+ * 未连接或已停止 INVALID_STATE，竞争 BUSY，失败清零可写输出。 */
+xiaotai_err_t xiaotai_cloud_service_connection_snapshot(
+    xiaotai_cloud_service_session *s,
+    xiaotai_cloud_service_connection *out);
+
+/* ④a 将正式连接 device/sn_{device_id}/cmd 与 device/sn_{device_id}/notify 上
+ * 完整、非保留、顶层 type 唯一且为 "unbind" 的消息统一投递到本主题。
+ * 首片固定来源，拒绝跨连接组帧及旧代回调。同一连接重复通知合并，队列满时
+ * 保留待投递状态，仅在本连接仍有效时重试。data 按值复制完整的
+ * xiaotai_cloud_service_connection，不携带原文或凭据。
+ * ②不订阅 presence.signal。回调只校验载荷长度、复制并唤醒串行工作线程，
+ * 后者与 connection_snapshot 核对两代，离线、零代、错代均丢弃，BUSY 稍后重验。
+ * 匹配即按 rebind_report 契约撤销，无需等待下一次登录。 */
+#define XIAOTAI_EVENT_CLOUD_SERVICE_UNBIND "cloud.service.unbind"
 
 #define XIAOTAI_EVENT_CLOUD_SERVICE_ROOM_SIGNAL "cloud.service.room_signal"
 typedef enum {

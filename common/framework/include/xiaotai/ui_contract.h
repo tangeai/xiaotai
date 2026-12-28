@@ -216,7 +216,8 @@ typedef enum {
     XIAOTAI_UI_BIND_REASON_MALFORMED_GRANT,
     XIAOTAI_UI_BIND_REASON_SUBSCRIPTION_REJECTED,
     XIAOTAI_UI_BIND_REASON_EXPIRED,
-    XIAOTAI_UI_BIND_REASON_NETWORK
+    XIAOTAI_UI_BIND_REASON_NETWORK,
+    XIAOTAI_UI_BIND_REASON_REMOTE_UNBIND = 6
 } xiaotai_ui_bind_reason_t;
 
 typedef enum {
@@ -321,7 +322,7 @@ typedef struct {
     uint16_t recent_calls_count;       /* readable entries in xiaotai_ui_recent_call() */
     uint16_t bind_total_s;             /* server validity window in seconds; 0 unknown */
     uint8_t bind_expiry_known;         /* 0/1: 1 when bind_remaining_s comes from server exp */
-    uint8_t bind_reason;               /* xiaotai_ui_bind_reason_t */
+    uint8_t bind_reason;               /* xiaotai_ui_bind_reason_t, see UNBOUND below */
     uint8_t call_mic_muted;            /* 0/1: active call microphone muted */
     uint8_t call_camera_off;           /* 0/1: active video call local camera off */
     uint8_t call_video_rotation;       /* 0..3 clockwise 90-degree steps */
@@ -341,6 +342,13 @@ typedef struct {
     uint8_t home_emotion_index;        /* 0..22: selected idle home expression index */
     uint8_t reserved_v3[5];            /* must be zero */
 } xiaotai_ui_snapshot_t;
+
+/* On entry to UNBOUND, dismiss all confirmations and reset secondary pages
+ * and QR selection. For remote unbinding, ② publishes REMOTE_UNBIND with
+ * an empty code and zero countdown, then clears the reason on leaving this
+ * transition. Show “设备已解绑，正在获取绑定码” immediately, even with
+ * generation zero or a retry action. Reserve “已取消绑定” for local cancel.
+ * Headless devices may announce the transition before code playback. */
 
 /* [any task] Caller initializes version and size to XIAOTAI_UI_CONTRACT_VERSION and
  * sizeof(struct) for post and snapshot. INVALID_ARG for null or malformed

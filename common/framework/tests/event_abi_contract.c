@@ -51,6 +51,7 @@ SIZE(xiaotai_cloud_service_rtc_signal, XIAOTAI_EVENT_SIZE_RTC_SIGNAL);
 SIZE(xiaotai_cloud_service_call_signal, XIAOTAI_EVENT_SIZE_CALL_SIGNAL);
 SIZE(xiaotai_cloud_service_voip_signal, XIAOTAI_EVENT_SIZE_VOIP_SIGNAL);
 SIZE(xiaotai_cloud_service_contacts_updated, XIAOTAI_EVENT_SIZE_CONTACTS_UPDATED);
+SIZE(xiaotai_cloud_service_connection, XIAOTAI_EVENT_SIZE_CLOUD_CONNECTION);
 SIZE(xiaotai_cloud_service_room_signal, XIAOTAI_EVENT_SIZE_ROOM_SIGNAL);
 SIZE(xiaotai_cloud_protocol_frame, XIAOTAI_EVENT_SIZE_DESK_FRAME);
 SIZE(xiaotai_media_observation_t, XIAOTAI_EVENT_SIZE_MEDIA_OBSERVATION);
