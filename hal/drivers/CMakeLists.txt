@@ -4,12 +4,7 @@
 # xiaotai_hal_drivers by firmware/esp-idf/xiaotai_components.cmake. The AW88298
 # codec driver comes from Espressif's component registry
 # (espressif/esp_codec_dev), pinned by the firmware project that uses these
-# drivers. The SPI LCD part, the ST7789 driver (esp_lcd's own) and the
-# SSD1306 OLED part (the repository's own, on the I2C bus API) are always
-# built; each registry panel driver only when its controller driver from the
-# registry is in the build, that is when the firmware project pins it
-# (espressif/esp_lcd_st7796, espressif/esp_lcd_co5300): a registry version
-# need not exist for every chip.
+# drivers. Panel protocols are selected through the optional SPI 1.1 table.
 if(ESP_PLATFORM)
     set(dir "${CMAKE_CURRENT_LIST_DIR}")
     idf_component_register(
@@ -24,20 +19,13 @@ if(ESP_PLATFORM)
              "${dir}/esp-idf/power_gpio.c" "${dir}/../adapters/network_wifi.c" "${dir}/esp-idf/display_spi_lcd.c"
              "${dir}/esp-idf/display_st7789.c" "${dir}/esp-idf/display_ssd1306.c"
              "${dir}/esp-idf/display_ili9342c.c"
+             "${dir}/esp-idf/display_st7796.c" "${dir}/esp-idf/display_co5300.c"
              "${dir}/../adapters/touch_gt911.c" "${dir}/../adapters/gpio_expander_pca9557.c"
         INCLUDE_DIRS "${dir}/include" "${dir}/assembly"
         REQUIRES xiaotai_hal xiaotai_port
-        PRIV_REQUIRES esp_lcd esp_driver_i2c esp_driver_spi esp_driver_i2s freertos
+        PRIV_REQUIRES esp_driver_i2c esp_driver_i2s freertos
                       espressif__esp_codec_dev)
-    idf_build_get_property(build_components BUILD_COMPONENTS)
     target_sources(${COMPONENT_LIB} PRIVATE "${dir}/../adapters/echo_canceller.c")
-    foreach(panel st7796 co5300)
-        if("espressif__esp_lcd_${panel}" IN_LIST build_components)
-            target_sources(${COMPONENT_LIB} PRIVATE "${dir}/esp-idf/display_${panel}.c")
-            idf_component_get_property(lib "espressif__esp_lcd_${panel}" COMPONENT_LIB)
-            target_link_libraries(${COMPONENT_LIB} PRIVATE ${lib})
-        endif()
-    endforeach()
     return()
 endif()
 
@@ -65,10 +53,10 @@ if(XIAOTAI_HOST_TESTS)
                       ../../boards/espressif/esp-mosaico-v3/board_hooks.c
                       INCLUDE_ONLY xiaotai_port INCLUDE include assembly)
     xiaotai_host_test(hal_display_spi_lcd_idf SOURCES tests/display_spi_lcd_idf_test.c esp-idf/display_spi_lcd.c
-                      esp-idf/display_st7789.c esp-idf/display_ili9342c.c
-                      INCLUDE_ONLY xiaotai_hal xiaotai_port INCLUDE include esp-idf assembly tests/display_spi_lcd_idf)
+                      esp-idf/display_st7789.c esp-idf/display_st7796.c esp-idf/display_ili9342c.c
+                      INCLUDE_ONLY xiaotai_hal xiaotai_port INCLUDE include esp-idf assembly tests/i2c_bus_idf)
     xiaotai_host_test(hal_display_co5300_idf SOURCES tests/display_co5300_idf_test.c esp-idf/display_co5300.c
-                      INCLUDE_ONLY xiaotai_hal xiaotai_port INCLUDE include esp-idf tests/i2c_bus_idf)
+                      INCLUDE_ONLY xiaotai_hal xiaotai_port INCLUDE include esp-idf assembly)
     xiaotai_host_test(hal_display_ssd1306_idf SOURCES tests/display_ssd1306_idf_test.c esp-idf/display_ssd1306.c
                       LINK xiaotai_port INCLUDE_ONLY xiaotai_hal INCLUDE include)
     if(TEST hal_display_ssd1306_idf)
@@ -106,7 +94,7 @@ if(XIAOTAI_HOST_TESTS)
                       ../adapters/gpio_expander_pca9557.c pca9557/pca9557.c
                       esp-idf/display_st7789.c esp-idf/display_spi_lcd.c
                       LINK xiaotai_port INCLUDE_ONLY xiaotai_hal
-                      INCLUDE include esp-idf camera/include tests/display_spi_lcd_idf assembly ../../port/esp-idf/include)
+                      INCLUDE include esp-idf camera/include tests/i2c_bus_idf assembly ../../port/esp-idf/include)
     target_compile_definitions(hal_szpi_s3_board_display PRIVATE TEST_BOARD_GPIO)
     xiaotai_host_test(hal_i2c_bus_concurrency_idf SOURCES tests/i2c_bus_concurrency_idf_test.c
                       "${szpi_gen}/xiaotai_board_gen.c"
@@ -115,4 +103,5 @@ if(XIAOTAI_HOST_TESTS)
                       LINK xiaotai_port pthread INCLUDE_ONLY xiaotai_hal
                       INCLUDE include esp-idf camera/include tests/i2c_bus_idf
                       assembly tests/pcm ../../port/esp-idf/include)
+    target_compile_definitions(hal_i2c_bus_concurrency_idf PRIVATE TEST_BOARD_PANEL)
 endif()

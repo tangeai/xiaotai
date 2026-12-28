@@ -31,14 +31,9 @@
 #include "driver/i2c_master.h"
 #include "driver/i2s_std.h"
 #include "driver/i2s_tdm.h"
-#include "driver/spi_master.h"
 #include "es7210_adc.h"
 #include "esp_codec_dev.h"
 #include "esp_codec_dev_defaults.h"
-#include "esp_lcd_panel_dev.h"
-#include "esp_lcd_panel_io.h"
-#include "esp_lcd_panel_ops.h"
-#include "esp_lcd_panel_st7789.h"
 #include "xiaotai/port/log.h"
 #include "i2c_bus_esp.h"
 #include "xiaotai/board_ops.h"
@@ -224,30 +219,10 @@ static board_power_fn_t s_cam_power_fn;
 static void *s_cam_power_ctx;
 static xiaotai_i2c_bus_t *s_board_i2c;
 
-esp_err_t spi_bus_initialize(int h, const spi_bus_config_t *c, int d) { (void)h; (void)c; (void)d; return ESP_OK; }
-esp_err_t spi_bus_free(int h) { (void)h; return ESP_OK; }
-esp_err_t esp_lcd_new_panel_io_spi(esp_lcd_spi_bus_handle_t b, const esp_lcd_panel_io_spi_config_t *c,
-                                   esp_lcd_panel_io_handle_t *o)
-{
-    (void)b; (void)c; *o = (esp_lcd_panel_io_handle_t)(uintptr_t)0x2001u; return ESP_OK;
-}
-esp_err_t esp_lcd_panel_io_del(esp_lcd_panel_io_handle_t io) { (void)io; return ESP_OK; }
-esp_err_t esp_lcd_new_panel_st7789(const esp_lcd_panel_io_handle_t io, const esp_lcd_panel_dev_config_t *c,
-                                   esp_lcd_panel_handle_t *p)
-{
-    (void)io; (void)c; *p = (esp_lcd_panel_handle_t)(uintptr_t)0x3001u; return ESP_OK;
-}
-esp_err_t esp_lcd_panel_del(esp_lcd_panel_handle_t p) { (void)p; return ESP_OK; }
-esp_err_t esp_lcd_panel_reset(esp_lcd_panel_handle_t p) { (void)p; return ESP_OK; }
-esp_err_t esp_lcd_panel_init(esp_lcd_panel_handle_t p) { (void)p; return ESP_OK; }
-esp_err_t esp_lcd_panel_invert_color(esp_lcd_panel_handle_t p, bool i) { (void)p; (void)i; return ESP_OK; }
-esp_err_t esp_lcd_panel_swap_xy(esp_lcd_panel_handle_t p, bool s) { (void)p; (void)s; return ESP_OK; }
-esp_err_t esp_lcd_panel_mirror(esp_lcd_panel_handle_t p, bool x, bool y) { (void)p; (void)x; (void)y; return ESP_OK; }
-esp_err_t esp_lcd_panel_disp_on_off(esp_lcd_panel_handle_t p, bool o) { (void)p; (void)o; return ESP_OK; }
-esp_err_t esp_lcd_panel_draw_bitmap(esp_lcd_panel_handle_t p, int x0, int y0, int x1, int y1, const void *c)
-{
-    (void)p; (void)x0; (void)y0; (void)x1; (void)y1; (void)c; return ESP_OK;
-}
+#include "panel_fake.h"
+const xiaotai_chip_cap_t *board_panel_query(uint32_t id);
+const xiaotai_chip_cap_t *board_panel_query(uint32_t id) { return panel_query(id); }
+
 esp_err_t i2s_new_channel(const i2s_chan_config_t *cfg, i2s_chan_handle_t *tx, i2s_chan_handle_t *rx)
 {
     (void)cfg;

@@ -228,3 +228,5 @@ target_compile_definitions(port_codec_aec_failure PRIVATE BUS_CODEC_AEC=1)
 if(X264_FOUND)
     xiaotai_host_test(port_codec_h264_host SOURCES codec_h264_test.c LINK xiaotai_port)
 endif()
+
+xiaotai_host_test(port_spi_panel SOURCES spi_panel_test.c LINK xiaotai_port)

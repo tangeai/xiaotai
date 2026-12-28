@@ -245,7 +245,7 @@ def render(board, quote):
     hooks = wiring.get("hooks", [])
     panel = devices.get("display", {}).get("driver", "")
     camera_query = devices.get("camera", {}).get("driver") == "csi"
-    outputs_needed = panel in ("st7789", "st7796", "ili9342c") or "init" in hooks
+    outputs_needed = panel in ("st7789", "st7796", "ili9342c", "co5300") or "init" in hooks
     network = devices.get("network", {}).get("driver", "")
     explicit_roles = _readable_key_roles(board)
     wired_buttons = []

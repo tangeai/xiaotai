@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 #include <stdbool.h>
-#include <stdint.h>
 #include <stddef.h>
+#include <stdint.h>
 #include "esp_err.h"
 
 typedef void *esp_lcd_panel_io_handle_t;
@@ -21,9 +21,12 @@ typedef struct {
     void *user_ctx;
     int lcd_cmd_bits;
     int lcd_param_bits;
+    struct {
+        bool quad_mode;
+    } flags;
 } esp_lcd_panel_io_spi_config_t;
 
 esp_err_t esp_lcd_new_panel_io_spi(esp_lcd_spi_bus_handle_t bus, const esp_lcd_panel_io_spi_config_t *config,
                                    esp_lcd_panel_io_handle_t *out);
 esp_err_t esp_lcd_panel_io_del(esp_lcd_panel_io_handle_t io);
-esp_err_t esp_lcd_panel_io_tx_param(esp_lcd_panel_io_handle_t io, int cmd, const void *data, size_t bytes);
+esp_err_t esp_lcd_panel_io_tx_param(esp_lcd_panel_io_handle_t io, int command, const void *data, size_t size);
