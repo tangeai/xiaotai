@@ -5,11 +5,60 @@
 #include <stdio.h>
 #include <string.h>
 
+void companion_clear_detail(companion_ui_state_t *st)
+{
+    companion_wipe(&st->detail_id, sizeof st->detail_id);
+    st->detail_id_valid = st->detail_pending = false;
+    st->detail_row = st->detail_channel = 0;
+}
+
+static void capture_detail_id(companion_ui_state_t *st)
+{
+    const uint16_t index = st->contacts.rows[st->detail_row].index;
+    xiaotai_ui_contact_id_t id = {0};
+    const xiaotai_ui_contact_id_t empty = {0};
+    if (xiaotai_ui_contact_id(st->contacts.generation, st->detail_channel, index, &id) == XIAOTAI_OK &&
+        memcmp(id.opaque, empty.opaque, sizeof id.opaque)) {
+        st->detail_id = id;
+        st->detail_id_valid = true;
+    }
+}
+
+bool companion_detail_retryable(const companion_ui_state_t *st)
+{
+    if (st->detail_pending) return st->detail_id_valid && st->snap.contacts_generation;
+    return !st->detail_id_valid && companion_current_contacts(st);
+}
+
+/* While the detail is open it owns the page cache. Publish the new row
+ * and its entire page together, or retry against the next snapshot. */
+xiaotai_err_t companion_refresh_detail(companion_ui_state_t *st)
+{
+    if (companion_current_contacts(st)) {
+        st->detail_pending = false;
+        if (!st->detail_id_valid) capture_detail_id(st);
+        return XIAOTAI_OK;
+    }
+    const xiaotai_ui_snapshot_t *snap = &st->snap;
+    st->detail_pending = true;
+    /* Once the original snapshot is gone, never take an ID from its old slot. */
+    if (!st->detail_id_valid || !snap->contacts_generation) return XIAOTAI_ERR_INVALID_STATE;
+    uint16_t index;
+    const xiaotai_err_t err = xiaotai_ui_find_contact(snap->contacts_generation, st->detail_channel,
+                                                      &st->detail_id, &index);
+    if (err != XIAOTAI_OK) return err;
+    const bool wechat = st->detail_channel == XIAOTAI_UI_CONTACT_WECHAT;
+    if (index >= (wechat ? snap->wechat_count : snap->device_count)) return XIAOTAI_ERR_INVALID_STATE;
+    const uint32_t pos = (uint32_t)index + (!wechat && COMP_HAS_WECHAT ? snap->wechat_count : 0U);
+    if (!companion_ensure_contacts_cache(st, pos)) return XIAOTAI_ERR_INVALID_STATE;
+    st->detail_row = (uint16_t)(pos - st->contacts.offset);
+    st->detail_pending = false;
+    return XIAOTAI_OK;
+}
+
 void companion_project_detail(companion_ui_state_t *st)
 {
     const companion_contacts_t *page = &st->contacts;
-    if (st->active_page != XIAOTAI_COMPANION_PAGE_CONTACTS)
-        (void)companion_ensure_contacts_cache(st, page->offset);
     if (st->detail_row >= page->count) {
         st->overlay = COMP_OVERLAY_NONE;
         companion_dismiss_overlay(st);
@@ -24,11 +73,16 @@ void companion_project_detail(companion_ui_state_t *st)
         .label = "返回", .icon = XIAOTAI_ICON_BACK, .intent = COMP_INTENT_OVERLAY_DISMISS, .role = XIAOTAI_ROLE_BACK,
     };
     size_t count = 0;
-    if (companion_dial_action(st->snap.actions, wechat, presence, false, 0))
+    if (st->detail_pending)
+        items[count++] = (xiaotai_view_item_t){
+            .label = st->detail_id_valid ? "联系人更新中…" : "联系人已更新，请重新选择",
+            .state = XIAOTAI_STATE_DISABLED,
+        };
+    if (!st->detail_pending && companion_dial_action(st->snap.actions, wechat, presence, false, 0))
         items[count++] = (xiaotai_view_item_t){
             .label = "语音通话", .intent = COMP_INTENT_DETAIL_AUDIO, .value = ticket,
         };
-    if (companion_dial_action(st->snap.actions, wechat, presence, true, row->dir))
+    if (!st->detail_pending && companion_dial_action(st->snap.actions, wechat, presence, true, row->dir))
         items[count++] = (xiaotai_view_item_t){
             .label = companion_mode_label(row->dir, true), .intent = COMP_INTENT_DETAIL_VIDEO, .value = ticket,
         };
@@ -46,7 +100,7 @@ void companion_project_detail(companion_ui_state_t *st)
 void companion_project_contacts(companion_ui_state_t *st)
 {
     const companion_contacts_t *page = &st->contacts;
-    const bool ready = companion_ensure_contacts_cache(st, page->offset);
+    const bool ready = st->overlay == COMP_OVERLAY_CONTACT || companion_ensure_contacts_cache(st, page->offset);
     static xiaotai_view_item_t items[COMPANION_CONTACT_PAGE_SIZE + 3U];
     _Static_assert(sizeof items / sizeof items[0] <= XIAOTAI_VIEW_ITEMS_MAX, "contact rows and navigation");
     static const xiaotai_view_action_t actions[] = {

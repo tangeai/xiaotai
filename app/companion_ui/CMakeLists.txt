@@ -38,6 +38,7 @@ if(XIAOTAI_TERMINAL)
     target_compile_definitions(xt_companion PRIVATE XT_TERMINAL_NEEDS=${XIAOTAI_PRODUCT_NEEDS_MASK})
     target_link_libraries(xt_companion PRIVATE xt_ui_core)
     target_include_directories(xt_panel_replay PRIVATE src)
+    target_sources(xt_panel_replay PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/tests/square_contact_fixture.c")
     if(TARGET "${XT_LINUX_PROGRAM}")
         # Only main and foreground share the launcher's hook record.
         target_sources(${XT_LINUX_PROGRAM} PRIVATE terminal/foreground.c)

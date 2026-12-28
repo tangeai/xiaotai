@@ -159,8 +159,10 @@ typedef struct {
     xiaotai_companion_ui_page_t user_page;
     companion_overlay_kind_t overlay;
     uint16_t detail_row;
+    uint8_t detail_channel;
+    bool detail_id_valid, detail_pending;
+    xiaotai_ui_contact_id_t detail_id;
     uint32_t dial_serial;
-    uint64_t detail_book;
     uint32_t quick_ticket;
     uint64_t quick_book_gen, quick_revision;
     uint64_t notified_call_gen;
@@ -247,7 +249,8 @@ const char *companion_emotion_name(uint8_t index);
 void companion_ensure_settings_cache(companion_ui_state_t *st);
 void companion_ensure_network_cache(companion_ui_state_t *st);
 void companion_ensure_diag_cache(companion_ui_state_t *st);
-bool companion_ensure_contacts_cache(companion_ui_state_t *st, uint32_t offset);
+bool companion_current_contacts(const companion_ui_state_t *st);
+bool companion_ensure_contacts_cache(companion_ui_state_t *st, uint32_t position);
 void companion_ensure_recent_cache(companion_ui_state_t *st);
 void companion_ensure_members_cache(companion_ui_state_t *st);
 void companion_show_view(companion_ui_state_t *st, const xiaotai_view_t *view,
@@ -262,6 +265,9 @@ void companion_project_home(companion_ui_state_t *st);
 void companion_project_menu(companion_ui_state_t *st);
 void companion_project_ai_talk(companion_ui_state_t *st);
 
+void companion_clear_detail(companion_ui_state_t *st);
+bool companion_detail_retryable(const companion_ui_state_t *st);
+xiaotai_err_t companion_refresh_detail(companion_ui_state_t *st);
 void companion_project_detail(companion_ui_state_t *st);
 void companion_project_contacts(companion_ui_state_t *st);
 void companion_project_recent_calls(companion_ui_state_t *st);
@@ -287,6 +293,7 @@ bool companion_live_installed(void);
 bool companion_video_available(void);
 void companion_live_start(void);
 void companion_retry_listen(void);
+void companion_retry_contacts(void);
 void companion_live_foreground(bool active);
 void companion_live_sync(const xiaotai_ui_snapshot_t *snap);
 

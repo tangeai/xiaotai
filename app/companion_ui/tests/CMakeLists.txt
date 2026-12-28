@@ -149,7 +149,7 @@ if(TARGET lvgl::lvgl)
 
     xiaotai_host_test(companion_large_panel
         SOURCES "${XIAOTAI_ROOT}/tests/host/terminal/square_replay.c"
-                ../terminal/entry.c ../terminal/projector.c ../src/render_context.c
+                square_contact_fixture.c ../terminal/entry.c ../terminal/projector.c ../src/render_context.c
         INCLUDE ../src
         LINK xiaotai_ui_core xiaotai_theme_lcd480 xiaotai_framework xiaotai_port
         INCLUDE_ONLY xiaotai_status_panel xiaotai_companion_ui)
@@ -159,8 +159,11 @@ endif()
 
 xiaotai_host_test(companion_contacts
     SOURCES companion_contacts_test.c ../src/companion_ui.c ../src/companion_actions.c
+            ../src/companion_pages_comms.c ../src/companion_live.c
     INCLUDE ../src LINK ${companion_e2e_links})
 target_compile_definitions(companion_contacts PRIVATE
+    xiaotai_timer_start=fixture_timer
     xiaotai_ui_snapshot=fixture_snapshot xiaotai_ui_post=fixture_post
     xiaotai_ui_contact=fixture_device xiaotai_ui_wechat_contact=fixture_wechat
+    xiaotai_ui_contact_id=fixture_id xiaotai_ui_find_contact=fixture_find
     xiaotai_ui_recent_call=fixture_recent)

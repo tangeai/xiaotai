@@ -469,7 +469,7 @@ static void apply_row(lcd_pages_t *p, row_t *row, const xiaotai_view_item_t *ite
     const bool detail = text_some(item->detail);
     const bool list = p->kind == XIAOTAI_VIEW_LIST || item->intent;
     const bool enabled = item->intent && !(item->state & INERT);
-    const bool selected = (item->state & XIAOTAI_STATE_CHECKED) || (focused && grid && enabled);
+    const bool selected = (item->state & XIAOTAI_STATE_CHECKED) || (focused && enabled);
     row->selectable = item->intent != NULL;
     lcd_visible(c->obj, true);
     lcd_place(c->obj, area);
@@ -534,14 +534,16 @@ static void apply_row(lcd_pages_t *p, row_t *row, const xiaotai_view_item_t *ite
     lv_obj_invalidate(c->obj);
 }
 
-/* Lays the rows out below `body_px` and returns the display pixels they end at. */
-static int32_t rows(lcd_pages_t *p, const xiaotai_ui_layer_t *layer, int32_t body_px)
+/* Lay out all rows before scrolling the keyboard focus into view. */
+static lv_obj_t *rows(lcd_pages_t *p, const xiaotai_ui_layer_t *layer, int32_t body_px)
 {
     const xiaotai_view_t *v = &layer->view;
     const bool list = p->kind == XIAOTAI_VIEW_LIST;
     const bool grid = list && (v->flags & XIAOTAI_VIEW_GRID);
+    const bool keys = list && !(xiaotai_ui_host_display(p->owner->host)->flags & XIAOTAI_UI_SURFACE_HAS_TOUCH);
+    lv_obj_t *target = NULL;
     const int width = p->w - 2 * MARGIN;
-    int y = 0, col = 0, last = 0;
+    int y = 0, col = 0;
     /* "label   value" rows share one value column. */
     p->label_column = 0;
     for (size_t i = 0; !list && i < v->item_count && i < XIAOTAI_VIEW_ITEMS_MAX; ++i) {
@@ -564,13 +566,16 @@ static int32_t rows(lcd_pages_t *p, const xiaotai_ui_layer_t *layer, int32_t bod
         const int stride = row_h + (tall ? ROW_GAP : 0);
         if (!cell && col) { col = 0; y += stride; }
         const int cell_w = (width + ROW_GAP) / 3;
-        lcd_box_t a = box(p, cell ? col * cell_w : 0, y, cell ? cell_w - ROW_GAP : width, row_h);
-        a.y += body_px;
-        apply_row(p, row, item, i, a, cell, layer->focus_kind == XIAOTAI_UI_FOCUS_ITEM && layer->focus == i);
-        last = y + row_h;
+        /* The canvas clips square displays at its bottom edge. Scrolling
+         * content extends beyond that edge and is clipped by the viewport. */
+        lcd_box_t a = box(p, cell ? col * cell_w : 0, 0, cell ? cell_w - ROW_GAP : width, row_h);
+        a.y = body_px + y * p->layout.height / PAGE_H;
+        const bool focused = layer->focus_kind == XIAOTAI_UI_FOCUS_ITEM && layer->focus == i;
+        apply_row(p, row, item, i, a, cell, focused && (cell || keys));
+        if (keys && focused) target = row->control.obj;
         if (!cell || ++col == 3) { col = 0; y += stride; }
     }
-    return body_px + box(p, 0, last, 0, 0).y;
+    return target;
 }
 
 static void timer_text(char *out, size_t capacity, int32_t seconds)
@@ -1067,11 +1072,12 @@ void lcd_pages_update(lcd_pages_t *p, const xiaotai_ui_layer_t *layer, uint32_t 
     lv_obj_set_style_text_align(p->body, message && !p->overlay ? LV_TEXT_ALIGN_CENTER : LV_TEXT_ALIGN_LEFT, 0);
     lv_obj_set_y(p->body, message && !p->overlay ? (body.height - text_h) * 2 / 5 : used);
     if (text_some(text)) used += text_h + gap;
-    (void)rows(p, layer, used);
+    lv_obj_t *target = rows(p, layer, used);
     if (p->checked_tab != a.checked) {
         p->checked_tab = a.checked;
         lv_obj_scroll_to_y(p->scroller, 0, LV_ANIM_OFF);
     }
+    if (target) lv_obj_scroll_to_view(target, LV_ANIM_OFF);
 }
 
 uint32_t lcd_pages_tick(lcd_pages_t *p, uint32_t now_ms)
