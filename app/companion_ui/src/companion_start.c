@@ -1,64 +1,60 @@
 // SPDX-License-Identifier: MIT
-#include "xiaotai/app_start.h"
 #include "companion_ui_internal.h"
-#include "xiaotai/port/log.h"
 #include "xiaotai/theme_lcd320.h"
 #include "xiaotai/theme_lcd480.h"
 #include "xiaotai/ui.h"
-#include "../../status_panel/src/live_screen.h"
+#include "xiaotai/ui_live.h"
 
-/* The live entry has populated the value tables by the time it asks for
- * the application. Only this application may poll and present. */
+/* Serialized with panel install and framework startup on the glue task. */
+static enum { UNBOUND, BOUND, FACTORY_CALLED } binding;
+
 static xiaotai_err_t companion_app(xiaotai_application_t *out)
 {
     if (!out) return XIAOTAI_ERR_INVALID_ARG;
-    xiaotai_live_display_t display;
-    xiaotai_live_video_source_t video;
-    if (!xiaotai_live_ui_installed(&display)) return XIAOTAI_ERR_INVALID_STATE;
-    if (!display.present) return xiaotai_live_ui_app(out);
-    const bool has_video = xiaotai_live_video_ui_installed(&video);
-    const xiaotai_err_t err = xiaotai_companion_ui_install(&display, has_video ? &video : NULL);
-    if (err != XIAOTAI_OK) {
-        XIAOTAI_LOGW(COMPANION_TAG, "display install failed (%d), using status panel", (int)err);
-        return xiaotai_live_ui_app(out);
-    }
+    if (binding != BOUND || !companion_live_installed() || xiaotai_framework_active())
+        return XIAOTAI_ERR_INVALID_STATE;
+    binding = FACTORY_CALLED;
     return xiaotai_companion_ui_app(out);
 }
 
-/* The options retain the same modules even when the factory selects the panel.
- * A fallback must not allocate a renderer or register a second input path. */
-static xiaotai_err_t engine_init(void)
+static void cleanup(void)
 {
-    return companion_live_installed() ? xiaotai_engine_ui_init() : XIAOTAI_OK;
-}
-
-static void engine_start(void)
-{
-    if (companion_live_installed()) xiaotai_engine_ui_start();
+    if (binding == UNBOUND || xiaotai_framework_active()) return;
+    xiaotai_companion_ui_uninstall();
+    binding = UNBOUND;
 }
 
 static xiaotai_err_t theme_init(void)
 {
-    if (!companion_live_installed()) return XIAOTAI_OK;
     const xiaotai_err_t err = xiaotai_engine_theme_lcd320_init();
     return err == XIAOTAI_OK ? xiaotai_engine_theme_lcd480_init() : err;
 }
 
-void xiaotai_esp_app_start(const char *url, void (*boot)(void))
+xiaotai_err_t xiaotai_live_ui_companion_bind(
+    const xiaotai_ui_surface_accel_t *accel, void *accel_ctx, xiaotai_live_ui_provider_t *out)
 {
+    if (!out || (accel_ctx && (!accel || (!accel->fill && !accel->blit)))) return XIAOTAI_ERR_INVALID_ARG;
+    xiaotai_live_display_t display;
+    if (xiaotai_framework_active() || binding != UNBOUND || companion_live_installed() ||
+        !xiaotai_live_ui_installed(&display)) return XIAOTAI_ERR_INVALID_STATE;
+    if (!display.present) return XIAOTAI_ERR_NOT_SUPPORTED;
+    xiaotai_live_video_source_t video;
+    const bool has_video = xiaotai_live_video_ui_installed(&video);
+    const xiaotai_err_t err = companion_ui_install(&display, has_video ? &video : NULL, accel, accel_ctx);
+    if (err) return err;
+
     static const xiaotai_module_t engine = {
-        .name = "ui", .init = engine_init, .start = engine_start,
+        .name = "ui", .init = xiaotai_engine_ui_init, .start = xiaotai_engine_ui_start,
     };
     static const xiaotai_module_t theme = {.name = "lcd_themes", .init = theme_init};
     static const xiaotai_module_t *const modules[] = {&engine, &theme};
-    const xiaotai_live_options_t options = {
-        .version = XIAOTAI_LIVE_OPTIONS_VERSION, .size = sizeof(options),
-        .ui_app = companion_app, .modules = modules, .module_count = sizeof(modules) / sizeof(modules[0]),
+    binding = BOUND;
+    *out = (xiaotai_live_ui_provider_t){
+        .options = {
+            .version = XIAOTAI_LIVE_OPTIONS_VERSION, .size = sizeof(out->options),
+            .ui_app = companion_app, .modules = modules, .module_count = sizeof(modules) / sizeof(modules[0]),
+        },
+        .cleanup = cleanup,
     };
-    const xiaotai_err_t err = xiaotai_live_options_install(&options);
-    if (err != XIAOTAI_OK) {
-        XIAOTAI_LOGW(COMPANION_TAG, "options rejected (%d), keeping current startup selection", (int)err);
-    }
-    xiaotai_app_start(url, boot);
-    if (!xiaotai_framework_active()) xiaotai_companion_ui_uninstall();
+    return XIAOTAI_OK;
 }

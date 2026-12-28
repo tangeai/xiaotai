@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-/* Compile-only assembly contract. Exercise both public headers without
+/* Compile and runtime assembly contract. Exercise both public headers without
  * pulling in a companion implementation or the compatibility registry. */
 #include "xiaotai/hal_live.h"
 #include "xiaotai/hal_live.h"
@@ -44,7 +44,7 @@ static_assert(!empty_loan.ops.fill && !empty_loan.ops.blit && !empty_loan.ctx, "
 #endif
 
 /* Fixture for a fresh RGB565 target with a paired video source and
- * optional acceleration. Bind real providers when implementations land. */
+ * optional acceleration. The host replay links the real providers. */
 void check_live_accel_contract(const xiaotai_live_video_source_t *video)
 {
     loan_t loan = {{NULL, NULL}, NULL};

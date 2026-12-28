@@ -27,8 +27,8 @@ if(NOT CMAKE_BUILD_EARLY_EXPANSION)
         message(FATAL_ERROR "xiaotai_esp_app: xiaotai_live_start target missing (check xiaotai_cloud evaluation order)")
     endif()
     if(CONFIG_XIAOTAI_COMPANION_START)
-        target_compile_definitions(xiaotai_live_start PRIVATE XIAOTAI_CUSTOM_LIVE_ENTRY=1)
-        target_link_libraries(${COMPONENT_LIB} INTERFACE idf::xiaotai_companion_ui)
+        target_compile_definitions(xiaotai_live_start PRIVATE XIAOTAI_LIVE_COMPANION=1)
+        target_link_libraries(xiaotai_live_start INTERFACE idf::xiaotai_companion_ui)
     endif()
     set(live_link_deps
         idf::xiaotai_hal

@@ -239,6 +239,11 @@ static void rebind(void)
     assert(!panel_video(&state, &f) && f.visible && seen == 0);
     xiaotai_live_ui_surface_uninstall();
     assert(!panel_video(&state, &f) && !f.visible && !f.sequence && stops == 1);
+    xiaotai_live_ui_reset();
+    xiaotai_live_ui_reset();
+    assert(xiaotai_live_ui_surface_install(&s, query, copy) == XIAOTAI_ERR_INVALID_STATE);
+    assert(!xiaotai_live_ui_install(&(xiaotai_live_display_t){0}));
+    xiaotai_live_ui_reset();
 }
 static unsigned ticks, disconnects;
 static int listen_error;

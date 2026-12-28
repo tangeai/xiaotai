@@ -61,6 +61,13 @@ target_link_options(cloud_live_start PRIVATE
     LINKER:--wrap=xiaotai_task_create LINKER:--wrap=xiaotai_mem_has_external
     LINKER:--wrap=xiaotai_kv_backend_commit LINKER:--wrap=xiaotai_media_request_key
     LINKER:--wrap=xiaotai_cloud_service_session_create)
+# Exercise product selection at the composition root without changing the default live entry.
+xiaotai_host_test(assembly_companion_lifecycle SOURCES live_start_test.c "${live_entry}"
+    LINK xiaotai_live_start live_start_fixture INCLUDE_ONLY xiaotai_hal INCLUDE ../src)
+target_compile_definitions(assembly_companion_lifecycle PRIVATE XIAOTAI_LIVE_COMPANION=1
+    LIVE_CONTACT_TEST=1 LIVE_BIND_VOICE_TEST=1)
+target_link_options(assembly_companion_lifecycle PRIVATE "$<TARGET_PROPERTY:cloud_live_start,LINK_OPTIONS>")
+
 # Same application entry point, with the real cloud receive-pool path enabled.
 xiaotai_host_test(cloud_live_start_rx_pool SOURCES live_start_test.c
     LINK xiaotai_live_start live_start_fixture cloud_rx_fixture INCLUDE_ONLY xiaotai_hal)

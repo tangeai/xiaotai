@@ -12,7 +12,7 @@ if(XIAOTAI_HOST_SANITIZE)
     set_tests_properties(app_companion_ui_headers_c11 PROPERTIES LABELS "companion_ui" TIMEOUT 30)
 endif()
 
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING)
+if((APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux") AND NOT CMAKE_CROSSCOMPILING)
     xiaotai_host_test(companion_render_context
         SOURCES render_context_test.c ../src/render_context.c
         INCLUDE ../src INCLUDE_ONLY xiaotai_framework LINK xiaotai_port)
@@ -73,7 +73,10 @@ xiaotai_host_test(companion_ui_e2e
     INCLUDE ../src "${XIAOTAI_ROOT}/core/live/src")
 
 function(configure_companion_live_test target)
-    if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    if(APPLE)
+        # The native host wrapper redirects references at the C link step.
+        set_property(TARGET ${target} PROPERTY LINKER_LANGUAGE C)
+    elseif(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
         return()
     endif()
 
@@ -82,7 +85,6 @@ function(configure_companion_live_test target)
     target_compile_definitions(${target} PRIVATE COMPANION_WRAP_INPUT=1)
     if(TARGET lvgl::lvgl)
         target_compile_definitions(${target} PRIVATE TEST_COMPANION_START=1)
-        target_include_directories(${target} PRIVATE "${XIAOTAI_ROOT}/firmware/esp-idf/common/xiaotai_esp_app/include")
         foreach(fn xiaotai_engine_ui_init xiaotai_engine_theme_lcd320_init xiaotai_engine_theme_lcd480_init xiaotai_engine_ui_start)
             target_link_options(${target} PRIVATE "LINKER:--wrap=${fn}")
         endforeach()
@@ -97,7 +99,7 @@ endfunction()
 # Keep test names literal for static discovery by pre_pr_check.py.
 xiaotai_host_test(companion_live SOURCES companion_live_test.c LINK ${companion_e2e_links})
 configure_companion_live_test(companion_live)
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND TARGET lvgl::lvgl)
+if((APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux") AND TARGET lvgl::lvgl)
     xiaotai_host_test(companion_live_lcd320 SOURCES companion_live_test.c LINK ${companion_e2e_links})
     configure_companion_live_test(companion_live_lcd320)
     target_compile_definitions(companion_live_lcd320 PRIVATE TEST_SMALL_DISPLAY=1)
@@ -138,7 +140,7 @@ if(TARGET lvgl::lvgl)
 
     xiaotai_host_test(companion_theme_selection
         SOURCES theme_selection_test.c ../src/companion_start.c
-        INCLUDE ../src "${XIAOTAI_ROOT}/firmware/esp-idf/common/xiaotai_esp_app/include"
+        INCLUDE ../src
         LINK ${companion_e2e_links})
 endif()
 

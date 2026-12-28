@@ -30,6 +30,11 @@ if(NOT XIAOTAI_HOST_SANITIZE)
     return()
 endif()
 
+# Replay the same public contract with the real display and companion providers.
+xiaotai_host_test(framework_live_accel
+    SOURCES live_accel_test.c live_accel_contract_test.c
+            "${XIAOTAI_ROOT}/app/companion_ui/src/companion_start.c"
+    LINK xiaotai_hal xiaotai_companion_ui xiaotai_theme_lcd320 xiaotai_theme_lcd480)
 set(live_provider_flags -pedantic-errors -Wall -Wextra -Werror -fsyntax-only
     "-I${XIAOTAI_ROOT}/common/framework/include"
     "-I${XIAOTAI_ROOT}/port/include"

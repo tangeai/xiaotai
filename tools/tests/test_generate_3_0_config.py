@@ -2467,6 +2467,9 @@ static int s_i2c_dummy;
 
 const xiaotai_board_ops_t xiaotai_beken_sdk_ops = {{0}};
 
+/* This standalone board harness runs entirely before framework startup. */
+bool xiaotai_framework_active(void) {{ return false; }}
+
 static xiaotai_err_t btn_open(void *self) {{ (void)self; return XIAOTAI_OK; }}
 static uint32_t btn_poll(void *self) {{
     stub_btn_t *b = (stub_btn_t *)self;

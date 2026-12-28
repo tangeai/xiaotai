@@ -29,6 +29,7 @@
 #include "xiaotai/cloud_service.h"
 #include "xiaotai/cloud_live.h"
 #include "xiaotai/framework.h"
+#include "xiaotai/hal_live.h"
 #include "xiaotai/hal_video_decoder.h"
 #include "xiaotai/hal_video_encoder.h"
 #include "xiaotai/identity.h"
@@ -57,6 +58,7 @@ enum {
     STEP_PUMP_GET,
     STEP_UI_INSTALL,
     STEP_VIDEO_UI_INSTALL,
+    STEP_UI_RESET,
     STEP_BIZ_INSTALL,
     STEP_NET_MODULE,
     STEP_UI_APP,
@@ -824,6 +826,7 @@ static void reset_harness(void)
 {
     xiaotai_live_start_reset();
     xiaotai_framework_reset();
+    xiaotai_live_start_reset();
     xiaotai_live_reset();
     xiaotai_preferences_reset();
     xiaotai_identity_reset();
@@ -1361,6 +1364,14 @@ xiaotai_err_t xiaotai_live_video_ui_install(const xiaotai_live_video_source_t *s
     return XIAOTAI_OK;
 }
 
+void xiaotai_live_ui_reset(void)
+{
+    assert(!xiaotai_framework_active());
+    record_step(STEP_UI_RESET);
+    g_installed_display = (xiaotai_live_display_t){0};
+    g_installed_video_source = (xiaotai_live_video_source_t){0};
+}
+
 xiaotai_err_t xiaotai_live_ui_app(xiaotai_application_t *out)
 {
     record_step(STEP_UI_APP);
@@ -1408,6 +1419,127 @@ static xiaotai_err_t custom_ui(xiaotai_application_t *out)
     *out = (xiaotai_application_t){.name = custom_name, .init = fake_ui_init};
     return g_ui_app_err;
 }
+
+#ifdef XIAOTAI_LIVE_COMPANION
+static xiaotai_hal_live_accel_t *owner;
+static xiaotai_err_t borrow_error, bind_error;
+static unsigned cleanups, returns, binds;
+static bool bad_options, bound;
+
+static int unused_fill(void *ctx, const xiaotai_ui_surface_buffer_t *b,
+                       const xiaotai_ui_surface_rect_t *r, uint32_t color)
+{
+    (void)ctx; (void)b; (void)r; (void)color;
+    assert(false);
+    return -1;
+}
+
+xiaotai_err_t xiaotai_hal_live_accel_borrow(xiaotai_hal_live_accel_t *out)
+{
+    assert(g_installed_video_source.acquire && !owner && !out->ops.fill && !out->ctx);
+    if (borrow_error) return borrow_error;
+    owner = out;
+    out->ops.fill = unused_fill;
+    out->ctx = &binds;
+    return XIAOTAI_OK;
+}
+
+xiaotai_err_t xiaotai_hal_live_accel_release(xiaotai_hal_live_accel_t *loan)
+{
+    if (!loan->ops.fill && !loan->ctx) return XIAOTAI_OK;
+    assert(!xiaotai_framework_active() && !bound && owner == loan && g_installed_display.present);
+    ++returns;
+    *loan = (xiaotai_hal_live_accel_t){0};
+    owner = NULL;
+    return XIAOTAI_OK;
+}
+
+static void cleanup_companion(void)
+{
+    assert(bound && !xiaotai_framework_active() && g_installed_video_source.acquire);
+    assert(owner || borrow_error == XIAOTAI_ERR_NOT_SUPPORTED);
+    bound = false;
+    ++cleanups;
+}
+
+xiaotai_err_t xiaotai_live_ui_companion_bind(const xiaotai_ui_surface_accel_t *ops, void *ctx,
+                                              xiaotai_live_ui_provider_t *out)
+{
+    ++binds;
+    assert(!bound && g_installed_display.present && g_installed_video_source.acquire);
+    if (borrow_error) assert(!ctx && (!ops || (!ops->fill && !ops->blit)));
+    else assert(ops && ops->fill == unused_fill && ctx == &binds);
+    if (bind_error) return bind_error;
+    bound = true;
+    *out = (xiaotai_live_ui_provider_t){
+        .cleanup = cleanup_companion,
+        .options = {.version = XIAOTAI_LIVE_OPTIONS_VERSION, .size = bad_options ? 0 : sizeof(out->options),
+                    .ui_app = custom_ui},
+    };
+    return XIAOTAI_OK;
+}
+
+static void test_companion_lifecycle(void)
+{
+    const xiaotai_err_t fallback[] = {XIAOTAI_ERR_NOT_SUPPORTED, XIAOTAI_ERR_INVALID_SIZE, XIAOTAI_ERR_NO_MEM};
+    for (size_t i = 0; i < sizeof fallback / sizeof fallback[0]; ++i) {
+        reset_harness();
+        bind_error = fallback[i];
+        xiaotai_app_start(NULL, NULL);
+        assert(!xiaotai_live_start_last_error() && !strcmp(g_fw_app_names[0], "live_ui"));
+        assert(!owner && !bound && !cleanups && returns == i + 1 && !custom_calls);
+    }
+    reset_harness();
+    bind_error = XIAOTAI_ERR_INVALID_STATE;
+    xiaotai_app_start(NULL, NULL);
+    assert(xiaotai_live_start_last_error() == bind_error && !g_fw_module_count && returns == 4);
+    assert(!g_installed_display.present && !cleanups);
+    reset_harness();
+    bind_error = XIAOTAI_OK;
+    borrow_error = XIAOTAI_ERR_BUSY;
+    xiaotai_app_start(NULL, NULL);
+    assert(xiaotai_live_start_last_error() == borrow_error && binds == 4 && !g_fw_module_count);
+    reset_harness();
+    borrow_error = XIAOTAI_OK;
+    bad_options = true;
+    xiaotai_app_start(NULL, NULL);
+    assert(xiaotai_live_start_last_error() == XIAOTAI_ERR_INVALID_SIZE && !custom_calls);
+    assert(!g_fw_module_count && cleanups == 1 && returns == 5 && !g_installed_display.present);
+    reset_harness();
+    bad_options = false;
+    g_ui_app_err = XIAOTAI_ERR_NO_MEM;
+    xiaotai_app_start(NULL, NULL);
+    assert(xiaotai_live_start_last_error() == g_ui_app_err && custom_calls == 1 && !g_fw_module_count);
+    assert(cleanups == 2 && returns == 6 && !g_installed_display.present);
+    reset_harness();
+    g_fw_start_err = XIAOTAI_FAIL;
+    xiaotai_app_start(NULL, NULL);
+    assert(xiaotai_live_start_last_error() == g_fw_start_err && custom_calls == 1);
+    assert(cleanups == 3 && returns == 7 && !g_installed_display.present);
+    for (unsigned i = 0; i < 2; ++i) {
+        reset_harness();
+        borrow_error = i ? XIAOTAI_ERR_NOT_SUPPORTED : XIAOTAI_OK;
+        g_delegate_fw_start = true;
+        xiaotai_app_start("http://ep.example.test/services", NULL);
+        assert(!xiaotai_live_start_last_error() && custom_calls == 1 && bound && xiaotai_framework_active());
+        xiaotai_live_start_reset();
+        assert(bound && cleanups == 3 + i && g_installed_video_source.acquire);
+        xiaotai_framework_reset();
+        xiaotai_live_start_reset();
+        xiaotai_live_start_reset();
+        assert(!owner && !bound && !g_installed_display.present && cleanups == 4 + i && returns == 8);
+    }
+
+    /* A preinstalled explicit default must bypass product selection. */
+    reset_harness();
+    const unsigned before = binds;
+    assert(!xiaotai_live_options_install(NULL));
+    xiaotai_app_start(NULL, NULL);
+    assert(!xiaotai_live_start_last_error() && !strcmp(g_fw_app_names[0], "live_ui"));
+    assert(binds == before && !owner && !bound);
+    xiaotai_live_start_reset();
+}
+#endif
 
 static void reject_late_options(void)
 {
@@ -1533,7 +1665,7 @@ static void test_live_options(void)
     xiaotai_app_start(NULL, NULL);
     assert(xiaotai_live_start_last_error() == XIAOTAI_ERR_BUSY);
     assert(custom_calls == 1 && !g_fw_module_count && !g_installed_video_source.acquire);
-    assert(g_step_count == 7 && g_steps[6] == STEP_VIDEO_UI_INSTALL);
+    assert(g_step_count == 7 && g_steps[6] == STEP_UI_RESET);
     assert(xiaotai_live_options_install(NULL) == XIAOTAI_ERR_INVALID_STATE);
 
     const struct { const char *ui; const char *console; } bad_apps[] = {
@@ -1549,7 +1681,7 @@ static void test_live_options(void)
         assert(xiaotai_live_start_last_error() == XIAOTAI_ERR_INVALID_ARG);
         assert(custom_calls == 1 && !g_fw_module_count && !g_installed_video_source.acquire);
         assert(g_step_count == (custom_name && *custom_name ? 8U : 7U));
-        assert(g_steps[g_step_count - 1] == STEP_VIDEO_UI_INSTALL);
+        assert(g_steps[g_step_count - 1] == STEP_UI_RESET);
         assert(xiaotai_live_options_install(NULL) == XIAOTAI_ERR_INVALID_STATE);
     }
     reset_harness();
@@ -1627,7 +1759,7 @@ static void test_step_failure_aborts_without_advancing(void)
     g_video_ui_install_err = XIAOTAI_ERR_INVALID_STATE;
     xiaotai_app_start("http://ep.example.test/services", fake_boot);
     assert(xiaotai_live_start_last_error() == XIAOTAI_ERR_INVALID_STATE);
-    assert(g_step_count == 5U && g_steps[4] == STEP_VIDEO_UI_INSTALL);
+    assert(g_step_count == 6U && g_steps[4] == STEP_VIDEO_UI_INSTALL && g_steps[5] == STEP_UI_RESET);
 
     /* Fail at step 5: live_business_install */
     reset_harness();
@@ -1635,7 +1767,7 @@ static void test_step_failure_aborts_without_advancing(void)
     xiaotai_app_start("http://ep.example.test/services", fake_boot);
     assert(xiaotai_live_start_last_error() == XIAOTAI_ERR_INVALID_STATE);
     assert(g_step_count == 7U && g_steps[5] == STEP_BIZ_INSTALL);
-    assert(g_steps[g_step_count - 1] == STEP_VIDEO_UI_INSTALL && !g_installed_video_source.acquire);
+    assert(g_steps[g_step_count - 1] == STEP_UI_RESET && !g_installed_video_source.acquire);
 
     /* Fail at step 6a: net_live_module */
     reset_harness();
@@ -1643,7 +1775,7 @@ static void test_step_failure_aborts_without_advancing(void)
     xiaotai_app_start("http://ep.example.test/services", fake_boot);
     assert(xiaotai_live_start_last_error() == XIAOTAI_ERR_INVALID_ARG);
     assert(g_step_count == 8U && g_steps[6] == STEP_NET_MODULE);
-    assert(g_steps[g_step_count - 1] == STEP_VIDEO_UI_INSTALL && !g_installed_video_source.acquire);
+    assert(g_steps[g_step_count - 1] == STEP_UI_RESET && !g_installed_video_source.acquire);
 
     /* Fail at step 6b: live_ui_app */
     reset_harness();
@@ -1651,7 +1783,7 @@ static void test_step_failure_aborts_without_advancing(void)
     xiaotai_app_start("http://ep.example.test/services", fake_boot);
     assert(xiaotai_live_start_last_error() == XIAOTAI_ERR_INVALID_STATE);
     assert(g_step_count == 9U && g_steps[7] == STEP_UI_APP);
-    assert(g_steps[g_step_count - 1] == STEP_VIDEO_UI_INSTALL && !g_installed_video_source.acquire);
+    assert(g_steps[g_step_count - 1] == STEP_UI_RESET && !g_installed_video_source.acquire);
 
     /* Fail at step 6c: live_console_app */
     reset_harness();
@@ -1659,7 +1791,7 @@ static void test_step_failure_aborts_without_advancing(void)
     xiaotai_app_start("http://ep.example.test/services", fake_boot);
     assert(xiaotai_live_start_last_error() == XIAOTAI_ERR_INVALID_STATE);
     assert(g_step_count == 10U && g_steps[8] == STEP_CONSOLE_APP);
-    assert(g_steps[g_step_count - 1] == STEP_VIDEO_UI_INSTALL && !g_installed_video_source.acquire);
+    assert(g_steps[g_step_count - 1] == STEP_UI_RESET && !g_installed_video_source.acquire);
 
     /* Fail at step 6d: framework_start */
     reset_harness();
@@ -1667,7 +1799,7 @@ static void test_step_failure_aborts_without_advancing(void)
     xiaotai_app_start("http://ep.example.test/services", fake_boot);
     assert(xiaotai_live_start_last_error() == XIAOTAI_ERR_NO_MEM);
     assert(g_step_count == 11U && g_steps[9] == STEP_FW_START);
-    assert(g_steps[g_step_count - 1] == STEP_VIDEO_UI_INSTALL && !g_installed_video_source.acquire);
+    assert(g_steps[g_step_count - 1] == STEP_UI_RESET && !g_installed_video_source.acquire);
 }
 
 static void expect_link(bool up, int dbm, bool online)
@@ -3627,6 +3759,7 @@ static void test_issue_313_production_actions_25_26_27_wiring(void)
      * (without clearing xiaotai_kv_host) MUST load XIAOTAI_IDENTITY_ABSENT! */
     xiaotai_live_start_reset();
     xiaotai_framework_reset();
+    xiaotai_live_start_reset();
     xiaotai_restart_release();
     xiaotai_preferences_reset();
     xiaotai_identity_reset();
@@ -3756,6 +3889,7 @@ static void test_b2_2_memo6_factory_reset_online_stop_and_queue_exhaust(void)
     atomic_store(&g_defer_net_reprovision_done, false);
     xiaotai_live_start_reset();
     xiaotai_framework_reset();
+    xiaotai_live_start_reset();
     xiaotai_restart_release();
     xiaotai_preferences_reset();
     xiaotai_identity_reset();
@@ -3804,6 +3938,7 @@ static void test_b2_2_memo6_factory_reset_online_stop_and_queue_exhaust(void)
     atomic_store(&g_defer_net_reprovision_done, false);
     xiaotai_live_start_reset();
     xiaotai_framework_reset();
+    xiaotai_live_start_reset();
     xiaotai_restart_release();
     xiaotai_preferences_reset();
     xiaotai_identity_reset();
@@ -3871,6 +4006,7 @@ static void test_b2_2_c2_p1_3_fallback_restart_returns_exits_worker(void)
     atomic_store(&g_defer_net_reprovision_done, false);
     xiaotai_live_start_reset();
     xiaotai_framework_reset();
+    xiaotai_live_start_reset();
     xiaotai_restart_release();
     xiaotai_preferences_reset();
     xiaotai_identity_reset();
@@ -4878,6 +5014,10 @@ static void test_bind_voice(void)
 
 int main(int argc, char **argv)
 {
+#ifdef XIAOTAI_LIVE_COMPANION
+    test_companion_lifecycle();
+    return 0;
+#endif
 #ifdef LIVE_RX_POOL_TEST
     {
         const char *scenario = argc == 1 ? "audio" : argv[1];

@@ -3,7 +3,10 @@
 import json
 import unittest
 
-from test_arch_metrics import MetricsRepo, TOOL
+if __package__:
+    from .test_arch_metrics import MetricsRepo, TOOL
+else:
+    from test_arch_metrics import MetricsRepo, TOOL
 
 
 class DualTrackTest(MetricsRepo):
@@ -137,7 +140,12 @@ class DualTrackTest(MetricsRepo):
     def test_real_anchors(self):
         rows = {r["id"]: r for r in json.loads(TOOL.with_name("3_0_dual_track_ledger.json").read_text())}
         with self.subTest(track="live-accel"):
-            self.assertEqual(set(rows["live-accel"]["markers"]), {"common/framework/src/live_accel.c"})
+            self.assertNotIn("live-accel", rows)
+            root = TOOL.parents[1]
+            self.assertFalse((root / "common/framework/src/live_accel.c").exists())
+            for directory in ("hal/src", "app/companion_ui/src", "common/framework/src", "assembly"):
+                for source in (root / directory).rglob("*.c"):
+                    self.assertNotRegex(source.read_text(), r"\bxiaotai_live_accel_(?:register|get)\b", str(source))
         row = rows["result-zero"]
         path = "net/api/src/cloud_requests.c"
         self.write(path, (TOOL.parents[1] / path).read_text())
