@@ -16,7 +16,10 @@
 #include "cache_internal.h"
 #endif
 #include "xiaotai/port/mqtt.h"
-#if defined(BUS_I2S) || defined(BUS_CAMERA_DVP) || defined(BUS_CAMERA_CSI)
+#if defined(BUS_PCM) || defined(BUS_I2S)
+#include "pcm_internal.h"
+#endif
+#if defined(BUS_CAMERA_DVP) || defined(BUS_CAMERA_CSI)
 #include "streams_idf.h"
 #endif
 #ifdef BUS_HASH
@@ -56,9 +59,6 @@ static const xiaotai_chip_cap_t caps[] = {
 #ifdef BUS_HASH
     BUS(HASH, XIAOTAI_HASH_SHA256, HASH_UPDATE_LIMIT, bus_hash),
 #endif
-#ifdef BUS_I2S
-    BUS(PCM, XIAOTAI_PCM_CAPTURE | XIAOTAI_PCM_PLAYBACK, IDF_PCM_LIMIT, bus_pcm),
-#endif
 #ifdef BUS_CSI_QUEUE
     BUS(CAMERA, XIAOTAI_CAMERA_CAPTURE | XIAOTAI_CAMERA_CSI_QUEUE, CSI_LIMIT, bus_camera_csi),
 #elif defined(BUS_CAMERA_DVP) || defined(BUS_CAMERA_CSI)
@@ -82,6 +82,9 @@ static const xiaotai_chip_cap_t caps[] = {
 };
 const xiaotai_chip_cap_t *xiaotai_chip_query(uint32_t id)
 {
+#if defined(BUS_PCM) || defined(BUS_I2S)
+    if (id == XIAOTAI_CHIP_PCM) return pcm_query();
+#endif
 #if defined(BUS_CODEC_JPEG) || defined(BUS_CODEC_AEC) || defined(BUS_CODEC_H264)
     if (id == XIAOTAI_CHIP_CODEC) return codec_query();
 #endif

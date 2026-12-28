@@ -124,45 +124,58 @@ int main(void){
 }
 ''')
 
-    def test_board_overflow_callback_is_read_only_and_bounded(self):
+    def test_board_overflow_snapshot_is_read_only_and_bounded(self):
         source = BOARD.read_text()
-        self.assertIn('.on_recv_q_ovf = on_rx_overflow', source)
-        funcs = function(source, 'on_rx_overflow') + function(source, 'input_stats')
+        funcs = function(source, 'counters') + function(source, 'refresh') + function(source, 'input_stats')
         run_c(r'''
 #include <assert.h>
 #include <stdbool.h>
-#include <stdint.h>
 #include <stddef.h>
-#define IRAM_ATTR
-typedef void *i2s_chan_handle_t;
-typedef struct {size_t size;} i2s_event_data_t;
-typedef struct {volatile uint32_t rx_overruns, rx_errors;} audio_pair_t;
+#include "xiaotai/port/pcm.h"
+#include "xiaotai/port/atomic.h"
+enum { PAIR_RUNNING = 1 };
+typedef struct {
+    xiaotai_stream_t *playback;
+    const xiaotai_pcm_duplex_ops_t *duplex;
+    atomic_uint rx_overruns, tx_underruns, rx_errors, phase;
+    atomic_bool managing;
+} audio_pair_t;
 typedef struct {uint32_t overruns, errors;} xiaotai_audio_stats_t;
+static uint32_t count;
+static int snapshot(xiaotai_stream_t *tx, xiaotai_pcm_status_t *s) {
+    assert(tx && s->struct_size == sizeof(*s));
+    s->rx_overruns = count;
+    s->tx_underruns = 42;
+    return 0;
+}
 ''' + funcs + r'''
 int main(void){
- audio_pair_t first={.rx_errors=4}, second={0};
+ const xiaotai_pcm_duplex_ops_t ops={.status=snapshot};
+ audio_pair_t first={.rx_errors=4,.phase=PAIR_RUNNING,.duplex=&ops}, second={0};
+ first.playback=(xiaotai_stream_t *)&first;
  xiaotai_audio_stats_t stats={0};
- i2s_event_data_t event={.size=1024};
  input_stats(&first,&stats);
  assert(stats.overruns==0 && stats.errors==4);
- for(int i=0;i<3;i++){
-   assert(!on_rx_overflow(NULL,&event,&first));
-   assert(event.size==1024);
-   assert(first.rx_overruns==(unsigned)i+1);
- }
+ count=3;
  input_stats(&first,NULL);
  for(int i=0;i<2;i++){
    input_stats(&first,&stats);
-   assert(stats.overruns==3 && stats.errors==4);
+   assert(stats.overruns==3 && stats.errors==4 && first.tx_underruns==42);
  }
+ first.managing=true;
+ count=5;
+ input_stats(&first,&stats);
+ assert(stats.overruns==3 && first.managing);
+ first.managing=false;
  input_stats(&second,&stats);
  assert(stats.overruns==0 && stats.errors==0);
- second.rx_overruns=UINT32_MAX;
- assert(!on_rx_overflow(NULL,&event,&second));
- input_stats(&second,&stats);
- assert(stats.overruns==0);
- assert(first.rx_overruns==3);
+ count=UINT32_MAX;
+ input_stats(&first,&stats);
+ assert(stats.overruns==UINT32_MAX);
+ ++count;
+ input_stats(&first,&stats);
+ assert(stats.overruns==0 && stats.errors==4);
 }
-''')
+''', [ROOT / 'port/include'])
 
 if __name__=='__main__': unittest.main()

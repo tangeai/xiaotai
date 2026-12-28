@@ -7,7 +7,7 @@ enum { I2S_DIR_RX, I2S_DIR_TX, I2S_COMM_MODE_STD, I2S_COMM_MODE_TDM };
 typedef struct {
     int dir, mode;
     bool is_enabled;
-    uint32_t total_dma_buf_size;
+    uint32_t total_dma_buf_size, bclk_hz, mclk_hz;
 } i2s_chan_info_t;
 typedef i2s_chan_info_t *i2s_chan_handle_t;
 int i2s_channel_get_info(i2s_chan_handle_t channel, i2s_chan_info_t *info);

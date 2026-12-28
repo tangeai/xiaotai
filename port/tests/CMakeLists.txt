@@ -202,10 +202,12 @@ target_compile_definitions(port_conformance_beken PRIVATE
     XIAOTAI_BEKEN_HOST_TEST=1 XIAOTAI_BK_DISABLE_DEFAULT_CA=1)
 
 set(idf_stream_sources idf_stream_test.c ../common/chip.c)
+set(idf_pcm_sources ../common/pcm_stream.c ../esp-idf/pcm_idf.c ../esp-idf/pcm_device.c
+    ../esp-idf/tests/pcm_channels.c)
 foreach(camera DVP CSI)
     xiaotai_host_test(port_conformance_idf_${camera}
-        SOURCES ${idf_stream_sources} ../esp-idf/pcm_idf.c ../esp-idf/camera_idf.c
-        INCLUDE idf_mock ../esp-idf/include LINK port_conformance_suite xiaotai_port)
+        SOURCES ${idf_stream_sources} ${idf_pcm_sources} ../esp-idf/camera_idf.c
+        INCLUDE idf_mock ../esp-idf/include ../esp-idf/tests/pcm_idf ../common LINK port_conformance_suite xiaotai_port)
     target_compile_definitions(port_conformance_idf_${camera} PRIVATE BUS_I2S=1 BUS_CAMERA_${camera}=1 SOC_I2S_SUPPORTS_TDM=1)
 
     xiaotai_host_test(port_conformance_idf_${camera}_only
@@ -215,8 +217,8 @@ foreach(camera DVP CSI)
 endforeach()
 
 xiaotai_host_test(port_conformance_idf_NONE
-    SOURCES ${idf_stream_sources} ../esp-idf/pcm_idf.c
-    INCLUDE idf_mock ../esp-idf/include LINK port_conformance_suite xiaotai_port)
+    SOURCES ${idf_stream_sources} ${idf_pcm_sources}
+    INCLUDE idf_mock ../esp-idf/include ../esp-idf/tests/pcm_idf ../common LINK port_conformance_suite xiaotai_port)
 target_compile_definitions(port_conformance_idf_NONE PRIVATE BUS_I2S=1)
 
 xiaotai_host_test(port_cache SOURCES cache_test.c LINK xiaotai_port)
@@ -239,3 +241,5 @@ endif()
 
 xiaotai_host_test(port_spi_panel SOURCES spi_panel_test.c LINK xiaotai_port)
 xiaotai_host_test(port_camera_csi SOURCES camera_csi_test.c LINK xiaotai_port)
+
+xiaotai_host_test(port_pcm_duplex SOURCES pcm_duplex_test.c LINK xiaotai_port)

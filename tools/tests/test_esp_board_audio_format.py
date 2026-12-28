@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import shutil
+import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -25,6 +28,41 @@ P4_PROJECTS = tuple(
 
 
 class BoardAudioFormatTest(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("cmake"), "requires CMake")
+    def test_pcm_private_dependencies_without_codec(self) -> None:
+        # IDF discovers component requirements before sdkconfig is available.
+        # Do not let an unrelated display or codec supply the I2S edge.
+        with tempfile.TemporaryDirectory() as work:
+            script = Path(work) / "pcm.cmake"
+            script.write_text(r"""
+cmake_minimum_required(VERSION 3.22)
+include("${root}/firmware/esp-idf/xiaotai_components.cmake")
+xiaotai_components(xiaotai_port)
+set(ESP_PLATFORM ON)
+set(CMAKE_BUILD_EARLY_EXPANSION ON)
+macro(idf_component_register)
+    cmake_parse_arguments(req "" "" "SRCS;INCLUDE_DIRS;PRIV_INCLUDE_DIRS;REQUIRES;PRIV_REQUIRES" ${ARGN})
+    set(${COMPONENT_NAME}_private ${req_PRIV_REQUIRES})
+    set(${COMPONENT_NAME}_public ${req_REQUIRES})
+    return()
+endmacro()
+foreach(dir IN LISTS XIAOTAI_COMPONENT_DIRS)
+    get_filename_component(COMPONENT_NAME "${dir}" NAME)
+    if(COMPONENT_NAME MATCHES "^xiaotai_(port|pcm_backend)$")
+        include("${dir}/CMakeLists.txt")
+    endif()
+endforeach()
+if(NOT "xiaotai_pcm_backend" IN_LIST xiaotai_port_private OR
+   NOT "esp_driver_i2s" IN_LIST xiaotai_pcm_backend_private OR
+   "espressif__esp_codec_dev" IN_LIST xiaotai_pcm_backend_private OR
+   "esp_driver_i2s" IN_LIST xiaotai_port_private OR
+   "esp_driver_i2s" IN_LIST xiaotai_pcm_backend_public OR
+   "esp_driver_i2s" IN_LIST xiaotai_port_public)
+    message(FATAL_ERROR "PCM needs a private I2S dependency independent of the optional codec")
+endif()
+""", encoding="utf-8")
+            subprocess.run(["cmake", f"-Droot={ROOT}", "-P", script], cwd=work, check=True)
+
     def test_format_contract_is_platform_neutral(self) -> None:
         contract = (
             ROOT / "platforms/common/include/xiaotai_board_audio.h"
@@ -56,7 +94,7 @@ class BoardAudioFormatTest(unittest.TestCase):
         self.assertEqual(audio["driver"], "es8311")
         driver = (ROOT / "hal/drivers/esp-idf/audio_es8311.c").read_text()
         self.assertIn("xiaotai_audio_es8311_create", driver)
-        self.assertIn("ES7210_SEL_MIC3", driver)
+        self.assertIn(".reference_mask = reference_slot(a)", driver)
 
     def test_s3_camera_contract_hides_esp_camera_frame_type(self) -> None:
         contract = (

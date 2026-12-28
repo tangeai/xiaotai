@@ -1,197 +1,232 @@
 // SPDX-License-Identifier: MIT
+#include "pcm_device.h"
 #include "streams_idf.h"
-#include "driver/i2s_common.h"
-#include "soc/soc_caps.h"
 #include "xiaotai/port/os.h"
-#include "xiaotai/port/mem.h"
+#include "esp_attr.h"
+#include "freertos/FreeRTOS.h"
+#include "driver/i2s_std.h"
+#include "hal/i2s_ll.h"
+#if SOC_I2S_SUPPORTS_TDM
+#include "driver/i2s_tdm.h"
+#endif
 
-/* One loan or job per direction. IDF copies into its own DMA buffers.
- * Pump TX on submit and wait, retaining the offset across partial writes. */
 typedef struct {
-    i2s_chan_handle_t channel;
+    i2s_chan_handle_t handle;
     uint32_t rate, channels;
-    bool open, stopping, pending;
-    uint8_t *rx;
-    const uint8_t *tx;
-    size_t remaining;
-    int result;
-} pcm_t;
-static pcm_t capture, playback;
+    bool enabled;
+} channel_t;
 
-static pcm_t *direction(uint32_t mode)
+/* Basic routes remain owned by their original provider. Only the duplex
+ * channels below are allocated and deleted by this backend. */
+static channel_t basic_tx, basic_rx, tx, rx;
+const xiaotai_pcm_duplex_config_t *pcm_config;
+static DRAM_ATTR portMUX_TYPE mux = portMUX_INITIALIZER_UNLOCKED;
+static DRAM_ATTR uint32_t rx_overruns, tx_underruns;
+
+const xiaotai_chip_cap_t *pcm_query(void)
 {
-    if (mode == XIAOTAI_PCM_CAPTURE) return &capture;
-    if (mode == XIAOTAI_PCM_PLAYBACK) return &playback;
-    return NULL;
+    static const xiaotai_chip_cap_t cap = {
+        sizeof(cap), XIAOTAI_CHIP_PCM, XIAOTAI_PCM_API_VERSION_MAJOR, XIAOTAI_PCM_API_VERSION_MINOR,
+        XIAOTAI_PCM_API_VERSION_PATCH, PCM_MODES
+#if SOC_I2S_SUPPORTS_TDM
+        | XIAOTAI_PCM_TDM4
+#endif
+#ifdef PCM_HAS_ADC
+        | PCM_ADC
+#endif
+#ifdef PCM_HAS_AMP
+        | PCM_AMP | XIAOTAI_PCM_VOLUME
+#endif
+        , PCM_LIMIT, sizeof(pcm_duplex), &pcm_duplex
+    };
+    return &cap;
+}
+
+static int mapped(esp_err_t err)
+{
+    switch (err) {
+    case ESP_OK:
+    case ESP_ERR_NO_MEM:
+    case ESP_ERR_INVALID_ARG:
+    case ESP_ERR_INVALID_STATE:
+    case ESP_ERR_NOT_SUPPORTED:
+    case ESP_ERR_TIMEOUT:
+    case ESP_ERR_NOT_FOUND:
+        return err;
+    default: return XIAOTAI_FAIL;
+    }
 }
 
 int bus_route_pcm(uint32_t mode, void *channel, uint32_t rate, uint32_t channels)
 {
-    pcm_t *p = direction(mode);
-    if (!p) return XIAOTAI_ERR_NOT_SUPPORTED;
-    if (p->open) return XIAOTAI_ERR_BUSY;
+    if (mode != XIAOTAI_PCM_CAPTURE && mode != XIAOTAI_PCM_PLAYBACK) return XIAOTAI_ERR_NOT_SUPPORTED;
+    if (pcm_reserved(mode)) return XIAOTAI_ERR_BUSY;
+    channel_t *p = mode == XIAOTAI_PCM_CAPTURE ? &basic_rx : &basic_tx;
     if (channel) {
         i2s_chan_info_t info = {0};
         int err = i2s_channel_get_info(channel, &info);
-        if (err) return err;
+        if (err) return mapped(err);
         if (info.is_enabled) return XIAOTAI_ERR_BUSY;
         if (!rate || !channels || !info.total_dma_buf_size ||
-            info.dir != (p == &capture ? I2S_DIR_RX : I2S_DIR_TX)) return XIAOTAI_ERR_INVALID_ARG;
+            info.dir != (p == &basic_rx ? I2S_DIR_RX : I2S_DIR_TX)) return XIAOTAI_ERR_INVALID_ARG;
         bool supported = info.mode == I2S_COMM_MODE_STD && channels <= 2;
 #if SOC_I2S_SUPPORTS_TDM
-        supported |= info.mode == I2S_COMM_MODE_TDM && channels == 4 && p == &capture;
+        supported |= info.mode == I2S_COMM_MODE_TDM && channels == 4 && p == &basic_rx;
 #endif
         if (!supported) return XIAOTAI_ERR_NOT_SUPPORTED;
     }
-    *p = (pcm_t){.channel = channel, .rate = rate, .channels = channels};
-    return XIAOTAI_OK;
+    *p = (channel_t){.handle = channel, .rate = rate, .channels = channels};
+    return 0;
 }
 
-static int pcm_open(const xiaotai_stream_config_t *c, xiaotai_stream_t **out, uint32_t *alignment)
+static int enable(channel_t *channel)
 {
-    if (!c || !out || !alignment) return XIAOTAI_ERR_INVALID_ARG;
-    if (c->struct_size < sizeof(*c)) return XIAOTAI_ERR_INVALID_SIZE;
-    if (c->endpoint) return XIAOTAI_ERR_NOT_FOUND;
-    pcm_t *p = direction(c->mode);
-    if (!p || c->format != XIAOTAI_FORMAT_S16LE) return XIAOTAI_ERR_NOT_SUPPORTED;
-    if (!c->rate_hz || !c->channels || c->width || c->height) return XIAOTAI_ERR_INVALID_ARG;
-    if (!p->channel) return XIAOTAI_ERR_NOT_FOUND;
+    int err = i2s_channel_enable(channel->handle);
+    if (!err) channel->enabled = true;
+    return mapped(err);
+}
+
+static int disable(channel_t *channel)
+{
+    if (!channel->enabled) return 0;
+    int err = i2s_channel_disable(channel->handle);
+    if (!err) channel->enabled = false;
+    return mapped(err);
+}
+
+int pcm_hw_basic(const xiaotai_stream_config_t *c)
+{
+    channel_t *p = c->mode == XIAOTAI_PCM_CAPTURE ? &basic_rx : &basic_tx;
+    if (!p->handle) return XIAOTAI_ERR_NOT_FOUND;
     if (p->rate != c->rate_hz || p->channels != c->channels) return XIAOTAI_ERR_NOT_SUPPORTED;
-    if (p->open) return XIAOTAI_ERR_BUSY;
-    if (p == &capture) {
-        p->rx = xiaotai_mem_alloc(XIAOTAI_MEM_INTERNAL, IDF_PCM_LIMIT);
-        if (!p->rx) return XIAOTAI_ERR_NO_MEM;
+    return enable(p);
+}
+
+static bool IRAM_ATTR overflow(i2s_chan_handle_t handle, i2s_event_data_t *event, void *ctx)
+{
+    (void)handle;
+    (void)event;
+    portENTER_CRITICAL_ISR(&mux);
+    ++*(uint32_t *)ctx;
+    portEXIT_CRITICAL_ISR(&mux);
+    return false;
+}
+
+void pcm_hw_counters(xiaotai_pcm_status_t *status)
+{
+    portENTER_CRITICAL(&mux);
+    status->rx_overruns = rx_overruns;
+    status->tx_underruns = tx_underruns;
+    portEXIT_CRITICAL(&mux);
+}
+
+static int init_rx(const xiaotai_pcm_duplex_config_t *c, i2s_std_config_t std)
+{
+#if SOC_I2S_SUPPORTS_TDM
+    if (c->rx_slots == 4) {
+        i2s_tdm_config_t tdm = {
+            .clk_cfg = I2S_TDM_CLK_DEFAULT_CONFIG(c->rate_hz),
+            .slot_cfg = I2S_TDM_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_16BIT, I2S_SLOT_MODE_STEREO,
+                          I2S_TDM_SLOT0 | I2S_TDM_SLOT1 | I2S_TDM_SLOT2 | I2S_TDM_SLOT3),
+            .gpio_cfg = {.mclk = I2S_GPIO_UNUSED, .bclk = c->bclk_pin, .ws = c->ws_pin,
+                         .dout = I2S_GPIO_UNUSED, .din = c->din_pin},
+        };
+        tdm.slot_cfg.slot_bit_width = I2S_SLOT_BIT_WIDTH_16BIT;
+        tdm.slot_cfg.total_slot = 4;
+        tdm.slot_cfg.ws_width = 32;
+        tdm.slot_cfg.left_align = true;
+        tdm.clk_cfg.mclk_multiple = (i2s_mclk_multiple_t)c->mclk_multiple;
+        return i2s_channel_init_tdm_mode(rx.handle, &tdm);
     }
-    int err = i2s_channel_enable(p->channel);
-    if (err) {
-        if (p->rx) xiaotai_mem_free(p->rx);
-        p->rx = NULL;
-        return err;
+#endif
+    std.gpio_cfg.mclk = std.gpio_cfg.dout = I2S_GPIO_UNUSED;
+    std.gpio_cfg.din = c->din_pin;
+    return i2s_channel_init_std_mode(rx.handle, &std);
+}
+
+int pcm_hw_validate(const xiaotai_pcm_duplex_config_t *c)
+{
+    if (c->controller >= I2S_LL_GET(INST_NUM)) return XIAOTAI_ERR_NOT_FOUND;
+    if (c->dma_descriptors < 2 || c->dma_frames > 4092 / (2 * c->rx_slots))
+        return XIAOTAI_ERR_NOT_SUPPORTED;
+    return 0;
+}
+
+int pcm_hw_open(const xiaotai_pcm_duplex_config_t *c)
+{
+    pcm_config = c;
+    rx_overruns = tx_underruns = 0;
+    i2s_chan_config_t chan = I2S_CHANNEL_DEFAULT_CONFIG(c->controller, I2S_ROLE_MASTER);
+    chan.dma_desc_num = c->dma_descriptors;
+    chan.dma_frame_num = c->dma_frames;
+    chan.auto_clear = true;
+    int err = i2s_new_channel(&chan, &tx.handle, NULL);
+    chan.role = I2S_ROLE_SLAVE;
+    if (!err) err = i2s_new_channel(&chan, NULL, &rx.handle);
+    if (err == ESP_ERR_INVALID_ARG) return XIAOTAI_ERR_NOT_FOUND;
+    if (err == ESP_ERR_NOT_FOUND || err == ESP_ERR_INVALID_STATE) return XIAOTAI_ERR_BUSY;
+    if (err) return mapped(err);
+    i2s_std_config_t std = {
+        .clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(c->rate_hz),
+        .slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_16BIT, I2S_SLOT_MODE_STEREO),
+        .gpio_cfg = {.mclk = c->mclk_pin, .bclk = c->bclk_pin, .ws = c->ws_pin,
+                     .dout = c->dout_pin, .din = I2S_GPIO_UNUSED},
+    };
+    std.clk_cfg.mclk_multiple = (i2s_mclk_multiple_t)c->mclk_multiple;
+    std.slot_cfg.slot_bit_width = c->rx_slots == 4 ? I2S_SLOT_BIT_WIDTH_32BIT : I2S_SLOT_BIT_WIDTH_16BIT;
+    std.slot_cfg.ws_width = c->rx_slots * 8;
+    err = i2s_channel_init_std_mode(tx.handle, &std);
+    if (!err) err = init_rx(c, std);
+    const i2s_event_callbacks_t r = {.on_recv_q_ovf = overflow}, t = {.on_send_q_ovf = overflow};
+    if (!err) err = i2s_channel_register_event_callback(rx.handle, &r, &rx_overruns);
+    if (!err) err = i2s_channel_register_event_callback(tx.handle, &t, &tx_underruns);
+    return err ? mapped(err) : enable(&tx);
+}
+
+int pcm_hw_capture(bool first)
+{
+    if (first) {
+        i2s_chan_info_t t = {0}, r = {0};
+        int err = i2s_channel_get_info(tx.handle, &t);
+        if (!err) err = i2s_channel_get_info(rx.handle, &r);
+        if (err) return mapped(err);
+        const uint32_t bclk = pcm_config->rate_hz * 16 * pcm_config->rx_slots;
+        if (!t.is_enabled || r.is_enabled || t.bclk_hz != bclk || r.bclk_hz != bclk ||
+            t.mclk_hz != pcm_config->rate_hz * pcm_config->mclk_multiple)
+            return XIAOTAI_ERR_INVALID_RESPONSE;
+        err = pcm_device_clock();
+        if (err) return err;
+        if (pcm_config->settle_ms) xiaotai_delay_ms(pcm_config->settle_ms);
     }
-    p->open = true;
-    *out = (xiaotai_stream_t *)p;
-    *alignment = 2;
-    return XIAOTAI_OK;
+    return enable(&rx);
 }
 
-static bool expired(int64_t start, uint32_t timeout)
+int pcm_hw_read(void *dst, size_t size, size_t *done)
 {
-    return timeout != UINT32_MAX && xiaotai_time_us() - start >= (int64_t)timeout * 1000;
+    return mapped(i2s_channel_read(pcm_config ? rx.handle : basic_rx.handle, dst, size, done, 0));
 }
 
-static int acquire(xiaotai_stream_t *s, xiaotai_loan_t **loan, const uint8_t **data,
-                   xiaotai_buffer_t *info, uint32_t timeout)
+int pcm_hw_write(const void *src, size_t size, size_t *done)
 {
-    pcm_t *p = &capture;
-    if (s != (xiaotai_stream_t *)p || !loan || !data || !info) return XIAOTAI_ERR_INVALID_ARG;
-    if (info->struct_size < sizeof(*info)) return XIAOTAI_ERR_INVALID_SIZE;
-    if (!p->open || p->stopping) return XIAOTAI_ERR_INVALID_STATE;
-    if (p->pending) return XIAOTAI_ERR_BUSY;
-    const int64_t start = xiaotai_time_us();
-    size_t bytes = 0;
-    for (;;) {
-        int err = i2s_channel_read(p->channel, p->rx, IDF_PCM_LIMIT, &bytes, 0);
-        if (err && err != XIAOTAI_ERR_TIMEOUT) return err;
-        if (bytes) break;
-        if (expired(start, timeout)) return XIAOTAI_ERR_TIMEOUT;
-        xiaotai_delay_ms(1);
-    }
-    if (bytes > IDF_PCM_LIMIT || bytes % (2 * p->channels)) return XIAOTAI_ERR_INVALID_RESPONSE;
-    int64_t first = xiaotai_time_us() - (int64_t)bytes * 500000 / p->channels / p->rate;
-    *info = (xiaotai_buffer_t){.struct_size = info->struct_size, .capacity = IDF_PCM_LIMIT,
-                              .bytes = bytes, .timestamp_us = first > 0 ? first : 0};
-    p->pending = true;
-    *data = p->rx;
-    *loan = (xiaotai_loan_t *)p;
-    return XIAOTAI_OK;
+    return mapped(i2s_channel_write(pcm_config ? tx.handle : basic_tx.handle, src, size, done, 0));
 }
 
-static int release(xiaotai_loan_t *loan)
+static int retire(channel_t *p)
 {
-    if (loan != (xiaotai_loan_t *)&capture) return XIAOTAI_ERR_INVALID_ARG;
-    if (!capture.pending) return XIAOTAI_ERR_INVALID_STATE;
-    capture.pending = false;
-    return XIAOTAI_OK;
+    if (!p->handle) return 0;
+    int err = disable(p);
+    if (!err) err = mapped(i2s_del_channel(p->handle));
+    if (!err) p->handle = NULL;
+    return err;
 }
 
-static void pump(pcm_t *p)
+int pcm_hw_close(bool input, bool duplex)
 {
-    size_t done = 0;
-    int err = i2s_channel_write(p->channel, p->tx, p->remaining, &done, 0);
-    if (err && err != XIAOTAI_ERR_TIMEOUT) {
-        p->result = err;
-        return;
-    }
-    if (done > p->remaining) {
-        p->result = XIAOTAI_ERR_INVALID_RESPONSE;
-        return;
-    }
-    p->tx += done;
-    p->remaining -= done;
-    p->result = p->remaining ? XIAOTAI_ERR_TIMEOUT : XIAOTAI_OK;
+    if (!duplex) return disable(input ? &basic_rx : &basic_tx);
+    if (input) return disable(&rx);
+    int err = pcm_device_stop();
+    if (!err) err = retire(&rx);
+    if (!err) err = retire(&tx);
+    if (!err) pcm_config = NULL;
+    return err;
 }
-
-static int submit(xiaotai_stream_t *s, const uint8_t *input, const xiaotai_buffer_t *b,
-                  const uint8_t *ref, uint8_t *out, uint32_t capacity, xiaotai_job_t **job)
-{
-    pcm_t *p = &playback;
-    if (s != (xiaotai_stream_t *)p || !input || !b || !job || ref || out || capacity ||
-        (uintptr_t)input % 2) return XIAOTAI_ERR_INVALID_ARG;
-    if (b->struct_size < sizeof(*b)) return XIAOTAI_ERR_INVALID_SIZE;
-    if (!p->open || p->stopping) return XIAOTAI_ERR_INVALID_STATE;
-    if (p->pending) return XIAOTAI_ERR_BUSY;
-    if (b->stride || b->width || b->height || b->x || b->y) return XIAOTAI_ERR_INVALID_ARG;
-    if (!b->bytes || b->bytes > b->capacity || b->capacity > IDF_PCM_LIMIT ||
-        b->bytes % (2 * p->channels)) return XIAOTAI_ERR_INVALID_SIZE;
-    p->tx = input;
-    p->remaining = b->bytes;
-    p->pending = true;
-    pump(p);
-    *job = (xiaotai_job_t *)p;
-    return XIAOTAI_OK;
-}
-
-static int cancel(xiaotai_job_t *job, uint32_t timeout)
-{
-    (void)timeout;
-    if (job != (xiaotai_job_t *)&playback) return XIAOTAI_ERR_INVALID_ARG;
-    if (!playback.pending) return XIAOTAI_ERR_INVALID_STATE;
-    playback.pending = false;
-    playback.tx = NULL;
-    return XIAOTAI_OK;
-}
-
-static int pcm_wait(xiaotai_job_t *job, uint32_t timeout, int *result, uint32_t *produced)
-{
-    pcm_t *p = &playback;
-    if (job != (xiaotai_job_t *)p || !result || !produced) return XIAOTAI_ERR_INVALID_ARG;
-    if (!p->pending) return XIAOTAI_ERR_INVALID_STATE;
-    const int64_t start = xiaotai_time_us();
-    while (p->result == XIAOTAI_ERR_TIMEOUT) {
-        pump(p);
-        if (p->result != XIAOTAI_ERR_TIMEOUT) break;
-        if (expired(start, timeout)) return XIAOTAI_ERR_TIMEOUT;
-        xiaotai_delay_ms(1);
-    }
-    *result = p->result;
-    *produced = 0;
-    return cancel(job, 0);
-}
-
-static int pcm_close(xiaotai_stream_t *s, uint32_t timeout)
-{
-    (void)timeout;
-    pcm_t *p = (pcm_t *)s;
-    if (p != &capture && p != &playback) return XIAOTAI_ERR_INVALID_ARG;
-    if (!p->open) return XIAOTAI_ERR_INVALID_STATE;
-    p->stopping = true;
-    if (p->pending) return XIAOTAI_ERR_BUSY;
-    int err = i2s_channel_disable(p->channel);
-    if (err) return err;
-    if (p->rx) xiaotai_mem_free(p->rx);
-    p->rx = NULL;
-    p->open = p->stopping = false;
-    return XIAOTAI_OK;
-}
-
-const xiaotai_pcm_ops_t bus_pcm = {pcm_open, acquire, release, submit, pcm_wait, cancel, pcm_close};

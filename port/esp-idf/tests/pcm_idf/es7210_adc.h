@@ -7,5 +7,4 @@ typedef struct {
     const audio_codec_ctrl_if_t *ctrl_if;
     int mic_selected, mclk_src, mclk_div;
 } es7210_codec_cfg_t;
-const audio_codec_if_t *fake_es7210_new(es7210_codec_cfg_t *cfg);
-#define es7210_codec_new(cfg) fake_es7210_new(cfg)
+const audio_codec_if_t *es7210_codec_new(es7210_codec_cfg_t *cfg);
