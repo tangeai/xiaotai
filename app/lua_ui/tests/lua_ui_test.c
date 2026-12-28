@@ -1045,7 +1045,19 @@ static void t_examples(void) /* 每套都走一遍全部场景，乱点乱按，
         const lua_ui_host_t h = full_host(); ui_switch_t *s = ui_switch_create(root, 320, 240, &c_face); const size_t base = live; const lua_ui_err_t e = ui_switch_to_lua(s, &h, src, n, examples[i]); if (e) printf("  %s：%s\n", examples[i], ui_switch_report(s).message);
         OK(e == LUA_UI_OK); spin(s, 200); kit_stats_reset(); spin(s, 3000); if (strcmp(examples[i], "tour")) OK(kit_stats().refreshes > 0); /* 真的在画 */
         for (int k = 0; k < KIT_STATES; ++k) {
-            kit_state((kit_state_t)k); spin(s, 400); for (int y = 20; y < 240; y += 50) { kit_tap(40 + (y * 7 + k * 31) % 240, y); spin(s, 32); }
+            kit_state((kit_state_t)k); spin(s, 400);
+            if (!strcmp(examples[i], "hello") && kit_snap()->ai.state == XIAOTAI_UI_SESSION_ACTIVE) {
+                OK(!showing(root, "说完"));
+                OK(showing(root, "=结束"));
+                if (k == KIT_SPEAKING) {
+                    OK(showing(root, "今天多云"));
+                    const unsigned posts = kit_posts();
+                    press(s, "=结束");
+                    OK(kit_posts() == posts + 1 && kit_last_post().action == XIAOTAI_UI_AI_STOP &&
+                       kit_last_post().generation == kit_snap()->ai.generation);
+                }
+            }
+            for (int y = 20; y < 240; y += 50) { kit_tap(40 + (y * 7 + k * 31) % 240, y); spin(s, 32); }
             for (int b = 0; b < LUA_UI_KEYS; ++b) { ui_switch_key(s, (lua_ui_key_t)b, LUA_UI_KEY_TAP); spin(s, 16); } ui_switch_key(s, LUA_UI_KEY_MAIN, LUA_UI_KEY_DOUBLE); spin(s, 48);
         }
         kit_state(KIT_IDLE); spin(s, 2500); if (!ui_switch_lua_active(s)) printf("  %s：%s\n", examples[i], ui_switch_report(s).message);

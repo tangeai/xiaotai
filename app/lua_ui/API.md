@@ -132,16 +132,15 @@ ui.watch("call.state", function(now, old) pages:go(now == "ringing" and "call" o
 
 ### 和 AI 说话怎么显示
 
-第 1 版拿得到的只有三样：接通没有（`ai.state`）、字幕变没变（`ai_text`）、用户自己按没按过「说完了」。措辞别比这三样多：
+第 1 版用接通状态（`ai.state`）和字幕（`ai_text`）来显示对话，不据此推断 AI 正在听、想还是说：
 
 | 情形 | 写什么 |
 |---|---|
 | `connecting` | 正在接通 |
 | `active`，`ai_text` 是空的 | 说吧 |
 | `active`，有字幕 | 显示字幕。它会留到下一句来才换，不代表还在说 |
-| 用户刚按过「说完了」，字幕还没变 | 想一想。自己记一个变量，字幕变了、对话结束了或过了几秒就清掉 |
 
-- `ai_submit`（说完了）和 `ai_stop`（结束）在 `active` 时一直都能发，两个按钮都要一直找得到；`connecting` 时只有 `ai_stop`。
+- 云端自动断句，不展示手工提交按钮。`connecting` 和 `active` 时都要保留「结束」（`ai_stop`）按钮。
 - `ai_text` 只有 AI 说的话，没有用户说的。它和 `ai_emotion` 在对话开始时清空，结束后还留着最后一句，要连同 `ai.state` 一起判断。
 - `ai_emotion` 原样来自平台：可能是中文（开心、安慰……），可能是英文，也可能一直是空。只拿来换换表情，不认识的当没有，要紧的事别只靠它说。
 - 完整写法见 `examples/hello.lua`。
