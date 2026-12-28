@@ -120,6 +120,14 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING)
 endif()
 
 xiaotai_host_test(port_chip_contract SOURCES chip_contract.c chip_suite.c INCLUDE_ONLY xiaotai_port)
+configure_file(dvp_contract.c dvp_contract.cpp COPYONLY)
+xiaotai_host_test(port_dvp_contract SOURCES dvp_contract.c chip_suite.c INCLUDE_ONLY xiaotai_port)
+xiaotai_host_test(port_dvp_contract_cpp17 SOURCES "${CMAKE_CURRENT_BINARY_DIR}/dvp_contract.cpp" chip_suite.c
+                  INCLUDE . INCLUDE_ONLY xiaotai_port)
+set_target_properties(port_dvp_contract port_dvp_contract_cpp17 PROPERTIES
+    C_STANDARD 11 C_STANDARD_REQUIRED YES C_EXTENSIONS OFF CXX_STANDARD 17 CXX_EXTENSIONS OFF)
+target_compile_options(port_dvp_contract PRIVATE -Wpedantic)
+target_compile_options(port_dvp_contract_cpp17 PRIVATE -Wpedantic)
 xiaotai_host_test(port_pcm_contract SOURCES pcm_contract.c chip_suite.c INCLUDE_ONLY xiaotai_port)
 set_target_properties(port_pcm_contract PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED YES C_EXTENSIONS OFF)
 target_compile_options(port_pcm_contract PRIVATE -Wpedantic)
