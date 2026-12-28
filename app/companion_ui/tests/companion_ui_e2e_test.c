@@ -706,6 +706,10 @@ static void capture_target(const xiaotai_view_t *view, void *ctx)
             assert(!strcmp(view->title, "困惑"));
             assert(!strcmp(view->emotion, "confused"));
         }
+        if (!strcmp(view->id, "guide.wechat")) {
+            assert(view->kind == XIAOTAI_VIEW_CODE && (view->flags & XIAOTAI_VIEW_QR));
+            assert(!view->image);
+        }
         if (!strcmp(view->id, "settings")) {
             settings_fields = view->field_count;
             if (settings_fields == 1) assert(!strcmp(view->fields[0].label, "麦克风"));
@@ -929,7 +933,9 @@ static void test_home_phone(void)
     show_home();
     assert(xiaotai_intent_post(target, &projected) == XIAOTAI_OK);
     owner_settle();
-    assert(!strcmp(last_view_id, "guide.wechat") && strstr(last_payload, "/wechat-bind"));
+    assert(!strcmp(last_view_id, "guide.wechat"));
+    /* Decoded payload of product/assets/qr/wx_xiaotai.png. */
+    assert(!strcmp(last_payload, "https://mp.weixin.qq.com/a/~qe5WPpw0XeKHTgYHErGQtw~~"));
     assert(xiaotai_live_set_wechat_entries(&one, 1) == XIAOTAI_OK);
     show_home();
     target = "companion.detail.audio";
@@ -1148,6 +1154,28 @@ static void fire_role(const char *nav)
     wait_for_input(info.posted);
 }
 
+/* A QR finder has a dark outer square, a white ring and a dark centre. */
+static bool has_qr_finder(const capture_surface_t *surf)
+{
+    const unsigned w = surf->width, h = surf->height;
+    for (unsigned k = 1; k <= h / 21; ++k) {
+        for (unsigned y = 0; y + 7 * k <= h; ++y) {
+            for (unsigned x = 0; x + 7 * k <= w / 2; ++x) {
+                unsigned i = 0;
+                for (; i < 49; ++i) {
+                    const unsigned row = i / 7, col = i % 7;
+                    const bool white = row && row < 6 && col && col < 6 &&
+                                       (row == 1 || row == 5 || col == 1 || col == 5);
+                    const uint8_t pixel = surf->rgb888[3 * ((y + row * k) * w + x + col * k)];
+                    if (white ? pixel < 240 : pixel > 15) break;
+                }
+                if (i == 49) return true;
+            }
+        }
+    }
+    return false;
+}
+
 static void verify_7_page_groups_on_resolution(uint16_t width, uint16_t height,
                                                xiaotai_ui_surface_pixel_format_t fmt,
                                                const char *expected_theme, bool lvgl_theme,
@@ -1292,6 +1320,14 @@ static void verify_7_page_groups_on_resolution(uint16_t width, uint16_t height,
         }
         assert(phone);
     }
+
+    assert(xiaotai_intent_post("companion.call.wx_guide", NULL) == XIAOTAI_OK);
+    sync_and_fence(&surf, lvgl_theme, "home");
+    (void)xiaotai_mutex_lock(&surf.lock, XIAOTAI_WAIT_FOREVER);
+    assert(has_qr_finder(&surf));
+    xiaotai_mutex_unlock(&surf.lock);
+    assert(xiaotai_intent_post("companion.overlay.dismiss", NULL) == XIAOTAI_OK);
+    owner_settle();
 
     /* Group 2: AI Chat (streaming caption, phase, level, emotion). */
     assert(xiaotai_intent_post("companion.ai.start", NULL) == XIAOTAI_OK);
