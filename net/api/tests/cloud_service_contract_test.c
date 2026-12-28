@@ -39,6 +39,18 @@ struct xiaotai_cs_same_type<A, A> {
     _Static_assert(_Generic((expr), expected_type: 1, default: 0), #expr " type")
 #endif
 
+CHECK(XIAOTAI_CLOUD_SERVICE_RTC_VIDEO_RX_POOL_DEFAULT == 0, "zero keeps the profile policy");
+CHECK(XIAOTAI_CLOUD_SERVICE_RTC_VIDEO_RX_POOL_DISABLED == 1, "explicit local receive opt-out");
+CHECK_FIELD_TYPE(xiaotai_cloud_service_session_options, rtc_video_rx_pool, uint8_t);
+CHECK(offsetof(xiaotai_cloud_service_session_options, rtc_video_rx_pool) ==
+          offsetof(xiaotai_cloud_service_session_options, cleanup_margin_ms) + sizeof(uint32_t),
+      "append the local pool policy after the existing options");
+#ifdef __cplusplus
+constexpr xiaotai_cloud_service_session_options default_session_options{};
+CHECK(default_session_options.rtc_video_rx_pool == XIAOTAI_CLOUD_SERVICE_RTC_VIDEO_RX_POOL_DEFAULT,
+      "zero-initialized callers keep existing video receive behavior");
+#endif
+
 /* Existing subscribers require the exact v5 payload size. */
 typedef struct {
     uint64_t generation;

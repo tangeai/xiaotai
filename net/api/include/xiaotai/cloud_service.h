@@ -14,9 +14,20 @@ extern "C" {
 
 typedef struct xiaotai_cloud_service_session xiaotai_cloud_service_session;
 typedef struct { char device_id[65], device_key[257]; } xiaotai_cloud_service_identity;
+
+/* 会话创建时指定本地 RTC 视频接收池策略。只影响本地接收缓冲，
+ * 不改变视频上行能力、设备 profile 的编解码声明或线上字段。
+ * DEFAULT 沿用场景判断，三个场景均明确无视频时才省略接收池。
+ * DISABLED 仅供明确不接收视频的会话使用，即使场景编码为 UNKNOWN
+ * 也不分配接收池。其余值按 DEFAULT 处理。 */
+enum {
+    XIAOTAI_CLOUD_SERVICE_RTC_VIDEO_RX_POOL_DEFAULT = 0,
+    XIAOTAI_CLOUD_SERVICE_RTC_VIDEO_RX_POOL_DISABLED = 1
+};
 typedef struct {
     char override_base[247], builtin_url[256];
     uint32_t http_ms, bind_budget_ms, cleanup_margin_ms;
+    uint8_t rtc_video_rx_pool; /* XIAOTAI_CLOUD_SERVICE_RTC_VIDEO_RX_POOL_* */
 } xiaotai_cloud_service_session_options;
 typedef struct { xiaotai_cloud_service_identity identity; char fingerprint[18]; } xiaotai_cloud_service_login_fields;
 typedef struct { char fingerprint[18]; const xiaotai_cloud_service_identity *identity; } xiaotai_cloud_service_report_fields;
