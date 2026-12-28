@@ -1,0 +1,104 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Run directly with Python 3 and CMake, without either vendor SDK."""
+
+import json
+import os
+from pathlib import Path
+import shlex
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[3]
+FEATURES = "CALL WECHAT AI_TALK ROOM LIVE_VIEW VIDEO_CALL".split()
+COMPONENTS = ("api identity media call ai_chat intercom protocol contacts desk bridge "
+              "cloud desk_console status_panel rtc hal").split()
+
+
+class PlatformFeatures(unittest.TestCase):
+    def configure(self, sdk, bits, zero="0"):
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp).resolve()
+            gen = work / "generated"
+            gen.mkdir()
+            (gen / "xiaotai_board_gen.c").touch()
+            config = ["set(XIAOTAI_GENERATED_BOARD ON)", "set(XIAOTAI_UI_STACK lvgl)",
+                      "set(XIAOTAI_COMPONENTS " + " ".join("xiaotai_" + c for c in COMPONENTS) + ")"]
+            for name, bit in zip(FEATURES, bits):
+                config.append(f"set(XIAOTAI_FEATURE_{name} {zero if bit == '0' else bit})")
+            (gen / "xiaotai_3_0.cmake").write_text("\n".join(config) + "\n")
+            env = dict(os.environ, IDF_PATH=str(work), ARMINO_TOOLS_PATH=str(work),
+                       ARMINO_SOC="bk7258_ap", XIAOTAI_TIRTC_DIR="", XIAOTAI_DEVICE_PLAYOUT="0")
+            if sdk == "esp-idf":
+                source = work
+                shutil.copy(HERE.parent / "CMakeLists.txt", source)
+                project = work / "tools/cmake"
+            else:
+                source = ROOT / "firmware/beken/app"
+                project = work / "build_tools/cmake"
+            project.mkdir(parents=True)
+            shutil.copy(HERE / "project.cmake", project)
+            build = work / "build"
+            result = subprocess.run(
+                ["cmake", "-S", source, "-B", build, "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON",
+                 f"-DXIAOTAI_ROOT={ROOT}", f"-DXIAOTAI_GENERATED_DIR={gen}",
+                 f"-DFETCHCONTENT_SOURCE_DIR_LVGL={work}", f"-DEXPECTED_BITS={bits or '111111'}"],
+                env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            self.assertEqual(result.returncode, 0, result.stdout)
+            commands = json.loads((build / "compile_commands.json").read_text())
+            expected = {f"-DXIAOTAI_FEATURE_{name}={bit}" for name, bit in zip(FEATURES, bits or "111111")}
+            sources = set()
+            for item in commands:
+                path = Path(item["file"])
+                if not path.is_relative_to(ROOT):
+                    continue
+                src = path.relative_to(ROOT).as_posix()
+                sources.add(src)
+                args = shlex.split(item["command"])
+                flags = {arg for arg in args if arg.startswith("-DXIAOTAI_FEATURE_")}
+                if src.startswith(("core/", "app/", "net/api/", "assembly/")):
+                    self.assertEqual(flags, expected, src)
+                else:
+                    self.assertFalse(flags, src)
+                if src.startswith("core/"):
+                    self.assertNotIn(str(gen), item["command"], src)
+                    self.assertNotIn("-include", args, src)
+                if sdk == "esp-idf" and src == "core/cloud/assembly/live_start.c":
+                    self.assertIn("xiaotai_live_start.dir", item["command"])
+            self.assertIn("assembly/live_start.c", sources)
+            self.assertIn("net/rtc/src/rtc_session.c", sources)
+            self.assertIn("hal/src/hal.c", sources)
+            self.assertTrue({"net/api/src/cloud_ai_wire.c", "net/api/src/cloud_rtc.c",
+                             "core/cloud/assembly/live_start.c", "core/live/src/ai_worker.c",
+                             "core/call/src/call.c", "core/intercom/src/intercom.c",
+                             "app/status_panel/src/live_screen.c"} <= sources)
+            call, wechat, ai, room, view, video = bits or "111111"
+            if sdk == "esp-idf":
+                self.assertIn("net/rtc/src/rtc_loopback.c", sources)
+                companion = call == ai == "1"
+                self.assertEqual("app/companion_ui/src/companion_ui.c" in sources, companion)
+                for page, enabled in (("room", room), ("live_view", view)):
+                    self.assertEqual(f"app/companion_ui/src/companion_pages_{page}.c" in sources,
+                                     companion and enabled == "1")
+            else:
+                self.assertEqual("net/rtc/src/rtc_loopback.c" in sources, "1" in (call, wechat, video))
+            return sources
+
+    def test_platforms(self):
+        for sdk in ("esp-idf", "beken"):
+            for bits in ("111111", "001000", "111100", "100010", "101010",
+                         "010000", "000100", "000001", "000000"):
+                with self.subTest(sdk=sdk, bits=bits):
+                    sources = self.configure(sdk, bits)
+                    if bits == "111111":
+                        self.assertEqual(sources, self.configure(sdk, ""))
+                    if bits == "100010":
+                        self.assertEqual(sources, self.configure(sdk, bits, zero="OFF"))
+
+
+if __name__ == "__main__":
+    unittest.main()

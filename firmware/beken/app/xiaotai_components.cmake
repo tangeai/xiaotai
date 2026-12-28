@@ -28,6 +28,14 @@ function(_xt_write_component root name body)
          @ONLY)
 endfunction()
 
+function(_xt_write_product_component root name body)
+    _xt_write_component("${root}" "${name}"
+"${body}
+if(NOT CMAKE_BUILD_EARLY_EXPANSION)
+    target_compile_definitions(\${COMPONENT_LIB} PRIVATE ${_feature_defs})
+endif()")
+endfunction()
+
 function(_xt_link_component root name target_dir)
     set(dir "${root}/${name}")
     if(EXISTS "${dir}" AND NOT IS_SYMLINK "${dir}")
@@ -41,6 +49,19 @@ endfunction()
 function(xiaotai_beken_prepare_components repo_root gen_dir)
     set(comp_root "${CMAKE_BINARY_DIR}/xiaotai_components")
     file(MAKE_DIRECTORY "${comp_root}")
+
+    # The AP compiles these layers directly, bypassing their own CMake targets.
+    set(_feature_defs "")
+    foreach(feature CALL WECHAT AI_TALK ROOM LIVE_VIEW VIDEO_CALL)
+        if(NOT DEFINED XIAOTAI_FEATURE_${feature})
+            set(XIAOTAI_FEATURE_${feature} 1)
+        elseif(XIAOTAI_FEATURE_${feature})
+            set(XIAOTAI_FEATURE_${feature} 1)
+        else()
+            set(XIAOTAI_FEATURE_${feature} 0)
+        endif()
+        list(APPEND _feature_defs "XIAOTAI_FEATURE_${feature}=${XIAOTAI_FEATURE_${feature}}")
+    endforeach()
 
     # Detect dual-eye display geometry strictly from generated board facts
     # (xiaotai_sdk_managed.h) — never from product or interaction profile names.
@@ -185,8 +206,8 @@ endif()")
         adapters/button_gpio.c adapters/network_wifi.c
         beken/beken_sdk_ops.c beken/dual_eye_split.c beken/audio_aec_bk.c
         "${gen_dir}/xiaotai_board_gen.c")
-    _xt_prefix(_incs "${repo_root}/hal" include "${gen_dir}")
-    _xt_prefix(_priv "${repo_root}/hal" beken)
+    _xt_prefix(_incs "${repo_root}/hal" include)
+    _xt_prefix(_priv "${repo_root}/hal" beken "${gen_dir}")
     _xt_write_component("${comp_root}" "xiaotai_hal"
         "armino_component_register(
     SRCS ${_srcs}
@@ -222,7 +243,12 @@ endif()")
     REQUIRES xiaotai_port xiaotai_json xiaotai_framework
 )")
 
-    _xt_prefix(_srcs "${repo_root}/net/rtc" src/rtc_session.c src/rtc_loopback.c)
+    # The peer loopback backend is independent of shared RTC and the live pump.
+    set(_rtc_sources src/rtc_session.c)
+    if(XIAOTAI_FEATURE_CALL OR XIAOTAI_FEATURE_WECHAT OR XIAOTAI_FEATURE_VIDEO_CALL)
+        list(APPEND _rtc_sources src/rtc_loopback.c)
+    endif()
+    _xt_prefix(_srcs "${repo_root}/net/rtc" ${_rtc_sources})
     _xt_prefix(_incs "${repo_root}/net/rtc" include)
     _xt_write_component("${comp_root}" "xiaotai_rtc"
         "armino_component_register(
@@ -253,7 +279,7 @@ include(\"${repo_root}/net/rtc/tirtc/CMakeLists.txt\")")
         src/g711.c src/resample.c src/bridge.c src/mjpeg.c
         stream/prompt.c sense/speech.c src/pipeline.c src/audio.c src/video.c src/encoder.c ${_playout_sources})
     _xt_prefix(_incs "${repo_root}/core/media" include)
-    _xt_write_component("${comp_root}" "xiaotai_media"
+    _xt_write_product_component("${comp_root}" "xiaotai_media"
         "armino_component_register(
     SRCS ${_srcs}
     INCLUDE_DIRS ${_incs}
@@ -275,7 +301,7 @@ endif()")
         src/cloud_rtc.c src/live_pump.c)
     _xt_prefix(_incs "${repo_root}/net/api" include)
     _xt_prefix(_priv "${repo_root}/net/api" "${repo_root}/net/rtc/include" "${repo_root}/core/media/include")
-    _xt_write_component("${comp_root}" "xiaotai_api"
+    _xt_write_product_component("${comp_root}" "xiaotai_api"
         "armino_component_register(
     SRCS ${_srcs}
     INCLUDE_DIRS ${_incs}
@@ -293,7 +319,7 @@ endif()")
         src/preferences.c src/preferences_record.c src/setting_store.c)
     _xt_prefix(_incs "${repo_root}/core/identity" include)
     _xt_prefix(_priv "${repo_root}/core/identity" src)
-    _xt_write_component("${comp_root}" "xiaotai_identity"
+    _xt_write_product_component("${comp_root}" "xiaotai_identity"
         "armino_component_register(
     SRCS ${_srcs}
     INCLUDE_DIRS ${_incs}
@@ -303,7 +329,7 @@ endif()")
 
     _xt_prefix(_srcs "${repo_root}/core/protocol" src/protocol.c)
     _xt_prefix(_incs "${repo_root}/core/protocol" include)
-    _xt_write_component("${comp_root}" "xiaotai_protocol"
+    _xt_write_product_component("${comp_root}" "xiaotai_protocol"
         "armino_component_register(
     SRCS ${_srcs}
     INCLUDE_DIRS ${_incs}
@@ -312,7 +338,7 @@ endif()")
 
     _xt_prefix(_srcs "${repo_root}/core/contacts" src/contacts.c)
     _xt_prefix(_incs "${repo_root}/core/contacts" include)
-    _xt_write_component("${comp_root}" "xiaotai_contacts"
+    _xt_write_product_component("${comp_root}" "xiaotai_contacts"
         "armino_component_register(
     SRCS ${_srcs}
     INCLUDE_DIRS ${_incs}
@@ -321,7 +347,7 @@ endif()")
 
     _xt_prefix(_srcs "${repo_root}/core/call" src/call.c src/cloud_link.c src/cloud_sim.c)
     _xt_prefix(_incs "${repo_root}/core/call" include)
-    _xt_write_component("${comp_root}" "xiaotai_call"
+    _xt_write_product_component("${comp_root}" "xiaotai_call"
         "armino_component_register(
     SRCS ${_srcs}
     INCLUDE_DIRS ${_incs}
@@ -333,7 +359,7 @@ endif()")
 
     _xt_prefix(_srcs "${repo_root}/core/ai_chat" src/ai_chat.c)
     _xt_prefix(_incs "${repo_root}/core/ai_chat" include)
-    _xt_write_component("${comp_root}" "xiaotai_ai_chat"
+    _xt_write_product_component("${comp_root}" "xiaotai_ai_chat"
         "armino_component_register(
     SRCS ${_srcs}
     INCLUDE_DIRS ${_incs}
@@ -342,7 +368,7 @@ endif()")
 
     _xt_prefix(_srcs "${repo_root}/core/intercom" src/intercom.c)
     _xt_prefix(_incs "${repo_root}/core/intercom" include)
-    _xt_write_component("${comp_root}" "xiaotai_intercom"
+    _xt_write_product_component("${comp_root}" "xiaotai_intercom"
         "armino_component_register(
     SRCS ${_srcs}
     INCLUDE_DIRS ${_incs}
@@ -353,7 +379,7 @@ endif()")
     _xt_prefix(_srcs "${repo_root}/core/desk"
         src/desk.c src/desk_status.c src/desk_ui.c ${xiaotai_live_sources})
     _xt_prefix(_incs "${repo_root}/core/desk" include "${repo_root}/core/live/include")
-    _xt_write_component("${comp_root}" "xiaotai_desk"
+    _xt_write_product_component("${comp_root}" "xiaotai_desk"
         "armino_component_register(
     SRCS ${_srcs}
     INCLUDE_DIRS ${_incs}
@@ -364,7 +390,7 @@ endif()")
 
     _xt_prefix(_srcs "${repo_root}/core/bridge" src/bridge.c)
     _xt_prefix(_incs "${repo_root}/core/bridge" include)
-    _xt_write_component("${comp_root}" "xiaotai_bridge"
+    _xt_write_product_component("${comp_root}" "xiaotai_bridge"
         "armino_component_register(
     SRCS ${_srcs}
     INCLUDE_DIRS ${_incs}
@@ -378,7 +404,7 @@ endif()")
         "${repo_root}/assembly/live_start.c")
     _xt_prefix(_incs "${repo_root}/core/cloud" include assembly)
     _xt_prefix(_priv "${repo_root}/core/cloud" src)
-    _xt_write_component("${comp_root}" "xiaotai_cloud"
+    _xt_write_product_component("${comp_root}" "xiaotai_cloud"
         "armino_component_register(
     SRCS ${_srcs}
     INCLUDE_DIRS ${_incs}
@@ -399,7 +425,7 @@ ${_cloud_defs_block}")
     endif()
     _xt_prefix(_srcs "${repo_root}/app/status_panel" ${_panel_rel})
     _xt_prefix(_incs "${repo_root}/app/status_panel" include "${repo_root}/app/ui_core/include")
-    _xt_write_component("${comp_root}" "xiaotai_status_panel"
+    _xt_write_product_component("${comp_root}" "xiaotai_status_panel"
         "armino_component_register(
     SRCS ${_srcs}
     INCLUDE_DIRS ${_incs}
@@ -416,7 +442,7 @@ endif()")
         src/desk_console.c src/live_commands.c assembly/live_console_app.c)
     _xt_prefix(_incs "${repo_root}/app/desk_console" include)
     _xt_prefix(_priv "${repo_root}/app/desk_console" src)
-    _xt_write_component("${comp_root}" "xiaotai_desk_console"
+    _xt_write_product_component("${comp_root}" "xiaotai_desk_console"
         "armino_component_register(
     SRCS ${_srcs}
     INCLUDE_DIRS ${_incs}

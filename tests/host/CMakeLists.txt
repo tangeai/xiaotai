@@ -11,8 +11,10 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 option(XIAOTAI_HOST_TESTS "Build and register each module's tests/ directory" ON)
 
 include("${CMAKE_CURRENT_LIST_DIR}/xiaotai_host.cmake")
-if(APPLE)
+if(APPLE OR (UNIX AND XIAOTAI_HOST_SANITIZE))
     find_package(Python3 REQUIRED COMPONENTS Interpreter)
+endif()
+if(APPLE)
     # Do not pass GNU --wrap flags to Apple ld or change shared libraries.
     set(wrapper "${CMAKE_CURRENT_LIST_DIR}/support/darwin_link.py")
     set(CMAKE_C_LINK_EXECUTABLE "\"${Python3_EXECUTABLE}\" \"${wrapper}\" ${CMAKE_C_LINK_EXECUTABLE}")
@@ -28,6 +30,12 @@ if(XIAOTAI_HOST_TESTS AND EXISTS "${XIAOTAI_ROOT}/app/ui_themes/tests/CMakeLists
 endif()
 if(NOT XIAOTAI_HOST_SANITIZE)
     return()
+endif()
+
+if(UNIX AND XIAOTAI_HOST_TESTS)
+    add_test(NAME platform_features
+        COMMAND "${Python3_EXECUTABLE}" "${XIAOTAI_ROOT}/firmware/esp-idf/app/tests/test_platform_features.py")
+    set_tests_properties(platform_features PROPERTIES TIMEOUT 120 LABELS host)
 endif()
 
 # Replay the same public contract with the real display and companion providers.
@@ -110,7 +118,6 @@ xiaotai_host_test(bk_rtc_mutex_guard
     INCLUDE
         "${XIAOTAI_ROOT}/firmware/beken/app/ap")
 if(UNIX AND NOT APPLE)
-    find_package(Python3 REQUIRED COMPONENTS Interpreter)
     add_test(NAME bk_rtc_mutex_guard_wrap
         COMMAND "${Python3_EXECUTABLE}" "${XIAOTAI_ROOT}/tools/tests/test_bk_rtc_mutex_guard.py")
     set_tests_properties(bk_rtc_mutex_guard_wrap PROPERTIES TIMEOUT 120 LABELS host)
