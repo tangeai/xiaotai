@@ -27,6 +27,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include "xiaotai/codec.h"
 #include "xiaotai/framework.h"
 #include "xiaotai/ui_surface.h"
 #include "xiaotai/port/err.h"
@@ -74,6 +75,7 @@ typedef struct {
 typedef struct {
     xiaotai_err_t (*read)(void *ctx, xiaotai_ui_pointer_sample_t *out);
     void *ctx;
+    xiaotai_ops_version_t ops_version;
 } xiaotai_ui_pointer_ops_t;
 
 /* [glue, init] Automatic mode. Pure-value surface and optional pointer callbacks

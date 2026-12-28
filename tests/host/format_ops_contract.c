@@ -1,10 +1,34 @@
 // SPDX-License-Identifier: MIT
 #include "xiaotai/format.h"
 #include "xiaotai/board_ops.h"
+#include "xiaotai/live_provider.h"
 #include "xiaotai/media_frame.h"
 #include "xiaotai/net_driver.h"
+#include "xiaotai/port/audio_ready.h"
+#include "xiaotai/port/ble_provision.h"
+#include "xiaotai/port/camera.h"
+#include "xiaotai/port/chip.h"
+#include "xiaotai/port/codec.h"
+#include "xiaotai/port/coprocessor.h"
+#include "xiaotai/port/display.h"
+#include "xiaotai/port/dsi.h"
+#include "xiaotai/port/gpio.h"
+#include "xiaotai/port/hash.h"
+#include "xiaotai/port/i2c.h"
+#include "xiaotai/port/kv_ro.h"
+#include "xiaotai/port/kws.h"
+#include "xiaotai/port/mem.h"
+#include "xiaotai/port/ota.h"
+#include "xiaotai/port/pcm.h"
+#include "xiaotai/port/pwm.h"
+#include "xiaotai/port/sleep.h"
+#include "xiaotai/port/spi.h"
 #include "xiaotai/port/stream.h"
+#include "xiaotai/port/tensor.h"
+#include "xiaotai/port/touch.h"
 #include "xiaotai/rtc_backend.h"
+#include "xiaotai/ui.h"
+#include "xiaotai/ui_surface.h"
 
 #ifdef __cplusplus
 #define CHECK(expr) static_assert((expr), #expr)
@@ -201,10 +225,139 @@ FIELD(rtc_backend_ops, subscribe_video, 52, 104);
 FIELD(rtc_backend_ops, reject_service, 56, 112);
 TAIL(rtc_backend_ops, 60, 120);
 
+/* Discovery owns the version and byte count for each chip table, including
+ * stream prefixes shared by camera, codec, display and PCM. */
+FIELD(chip_cap, struct_size, 0, 0);
+FIELD(chip_cap, id, 4, 4);
+FIELD(chip_cap, major, 8, 8);
+FIELD(chip_cap, minor, 12, 12);
+FIELD(chip_cap, patch, 16, 16);
+FIELD(chip_cap, ops_size, 28, 28);
+FIELD(chip_cap, ops, 32, 32);
+CHECK(sizeof(xiaotai_chip_cap_t) == ABI(36, 40));
+
+#define CHIP_OPS(type, first, last, slots) \
+    CHECK(offsetof(xiaotai_##type##_ops_t, first) == 0); \
+    CHECK(offsetof(xiaotai_##type##_ops_t, last) == ((slots) - 1) * sizeof(void *)); \
+    CHECK(sizeof(xiaotai_##type##_ops_t) == (slots) * sizeof(void *))
+CHIP_OPS(audio_ready, snapshot, unwatch, 3);
+CHIP_OPS(ble_provision, open, close, 4);
+CHIP_OPS(camera_control, stream, is_keyframe, 9);
+CHIP_OPS(camera_csi, base, csi_info, 13);
+CHIP_OPS(camera_dvp, base, open_dvp, 14);
+CHIP_OPS(codec_aec, base, open_aec, 9);
+CHIP_OPS(codec_h264, base, submit_h264, 11);
+CHIP_OPS(codec_jpeg, stream, open_jpeg, 8);
+CHIP_OPS(coprocessor, wait_ready, identify, 2);
+CHIP_OPS(display_control, stream, set_backlight, 8);
+CHIP_OPS(dsi, open, close, 3);
+CHIP_OPS(gpio, open, unbind, 8);
+CHIP_OPS(hash, begin, abort, 4);
+CHIP_OPS(i2c, open, close, 3);
+CHIP_OPS(i2c_shared, base, recover, 8);
+CHIP_OPS(kv_ro, get_str, get_str, 1);
+CHIP_OPS(kws, start, stop, 2);
+CHIP_OPS(cache, clean, invalidate, 2);
+CHIP_OPS(ota_observe, slot, observe, 10);
+CHIP_OPS(ota, begin, rollback, 8);
+CHIP_OPS(ota_slot, ota, slot_bytes, 9);
+CHIP_OPS(pcm_control, stream, observe, 10);
+CHIP_OPS(pcm_duplex, base, set_amp, 17);
+CHIP_OPS(pwm_config, base, close_at, 5);
+CHIP_OPS(pwm, open, close, 3);
+CHIP_OPS(sleep, query, configure, 2);
+CHIP_OPS(spi, open, close, 3);
+CHIP_OPS(spi_panel, base, close_panel, 11);
+CHIP_OPS(stream, open, close, 7);
+CHIP_OPS(tensor, open, close, 3);
+CHIP_OPS(touch, poll, poll, 1);
+
+FIELD(ui_pointer_ops, read, 0, 0);
+FIELD(ui_pointer_ops, ctx, 4, 8);
+TAIL(ui_pointer_ops, 8, 16);
+
+FIELD(ui_surface_ops, present, 0, 0);
+FIELD(ui_surface_ops, flush, 4, 8);
+FIELD(ui_surface_ops, wait_vsync, 8, 16);
+FIELD(ui_surface_ops, acquire_buffer, 12, 24);
+FIELD(ui_surface_ops, set_backlight, 16, 32);
+FIELD(ui_surface_ops, struct_size, 20, 40);
+CHECK(sizeof(xiaotai_ui_surface_ops_t) == ABI(24, 48));
+FIELD(ui_surface, ops, 68, 80);
+FIELD(ui_surface, accel, 92, 128);
+FIELD(ui_surface, ctx, 100, 144);
+CHECK(sizeof(xiaotai_ui_surface_t) == ABI(104, 152));
+
+FIELD(live_cloud_ops, ai_access, 0, 0);
+FIELD(live_cloud_ops, ai_role_id, 4, 8);
+FIELD(live_cloud_ops, room_join, 8, 16);
+FIELD(live_cloud_ops, room_assignment, 12, 24);
+FIELD(live_cloud_ops, room_create, 16, 32);
+FIELD(live_cloud_ops, room_connect, 20, 40);
+FIELD(live_cloud_ops, room_presence, 24, 48);
+FIELD(live_cloud_ops, room_leave, 28, 56);
+FIELD(live_cloud_ops, call_info, 32, 64);
+FIELD(live_cloud_ops, call_request, 36, 72);
+FIELD(live_cloud_ops, call_reject, 40, 80);
+FIELD(live_cloud_ops, call_cancel, 44, 88);
+FIELD(live_cloud_ops, call_hangup, 48, 96);
+FIELD(live_cloud_ops, rtc_start, 52, 104);
+FIELD(live_cloud_ops, rtc_connect, 56, 112);
+FIELD(live_cloud_ops, rtc_subscribe_audio, 60, 120);
+FIELD(live_cloud_ops, rtc_send_command, 64, 128);
+FIELD(live_cloud_ops, voip_call, 68, 136);
+FIELD(live_cloud_ops, wechat_contact_get, 72, 144);
+FIELD(live_cloud_ops, voip_call_by_ref, 76, 152);
+FIELD(live_cloud_ops, voip_access, 80, 160);
+FIELD(live_cloud_ops, voip_reject, 84, 168);
+FIELD(live_cloud_ops, voip_cancel, 88, 176);
+FIELD(live_cloud_ops, rtc_subscribe_video, 92, 184);
+FIELD(live_cloud_ops, match_peer, 96, 192);
+FIELD(live_cloud_ops, rtc_send, 100, 200);
+FIELD(live_cloud_ops, room_member_read, 104, 208);
+FIELD(live_cloud_ops, online_generation, 108, 216);
+TAIL(live_cloud_ops, 112, 224);
+
+#if defined(XIAOTAI_LIVE_PACKET_AUDIO) && XIAOTAI_LIVE_PACKET_AUDIO
+FIELD(live_media_ops, prepare_audio, 0, 0);
+FIELD(live_media_ops, progress, 4, 8);
+#define MEDIA_PREFIX 2
+#else
+#define MEDIA_PREFIX 0
+#endif
+#define MEDIA_FIELD(member, slot) \
+    CHECK(offsetof(xiaotai_live_media_ops_t, member) == (MEDIA_PREFIX + (slot)) * sizeof(void *))
+MEDIA_FIELD(prepare_profile, 0);
+MEDIA_FIELD(start, 1);
+MEDIA_FIELD(set_inputs, 2);
+MEDIA_FIELD(set_capture, 3);
+MEDIA_FIELD(flush_playback, 4);
+MEDIA_FIELD(request_key, 5);
+MEDIA_FIELD(set_output, 6);
+MEDIA_FIELD(get_output, 7);
+MEDIA_FIELD(stop, 8);
+MEDIA_FIELD(prompt_start, 9);
+MEDIA_FIELD(prompt_cancel, 10);
+MEDIA_FIELD(mix_start, 11);
+MEDIA_FIELD(mix_cancel, 12);
+MEDIA_FIELD(get_video_capabilities, 13);
+MEDIA_FIELD(get_preferred_video_mode, 14);
+TAIL(live_media_ops, 60 + MEDIA_PREFIX * 4, 120 + MEDIA_PREFIX * 8);
+
 int main(void)
 {
     const xiaotai_board_ops_t legacy = ZERO;
     const xiaotai_ops_version_t current = {1, 0, sizeof(xiaotai_board_ops_t)};
+#ifndef __cplusplus
+    /* Existing designated initializers leave the new suffix zeroed. */
+    const xiaotai_ui_pointer_ops_t pointer = {.read = NULL, .ctx = NULL};
+    const xiaotai_ui_surface_ops_t surface = {.present = NULL};
+    const xiaotai_live_cloud_ops_t cloud = {.ai_access = NULL};
+    const xiaotai_live_media_ops_t media = {.prepare_profile = NULL};
+    if (pointer.ops_version.struct_size || surface.struct_size ||
+        cloud.ops_version.struct_size || media.ops_version.struct_size)
+        return 1;
+#endif
     return (legacy.ops_version.major | legacy.ops_version.minor | legacy.ops_version.struct_size) != 0 ||
            current.struct_size != sizeof(legacy);
 }
