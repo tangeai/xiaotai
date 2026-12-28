@@ -130,7 +130,8 @@ void ui_pointer_step(ui_display_t *d, uint32_t now, bool poll_real)
         const size_t n = ui_touch_feed(&t->filter, &samples[i], contacts);
         if (samples[i].failed) {
             ++t->failed_reads;
-            ui_input_cancel_press(d);
+            /* LVGL cancels in contact order, after any earlier release. */
+            if (d->theme->backend != XIAOTAI_UI_BACKEND_LVGL) ui_input_cancel_press(d);
         }
         for (size_t k = 0; k < n; ++k) {
             const ui_contact_t *c = &contacts[k];

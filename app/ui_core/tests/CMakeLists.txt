@@ -4,6 +4,8 @@ xiaotai_host_test(ui_pixels SOURCES ui_pixels_test.c LINK xiaotai_ui_core)
 target_include_directories(ui_pixels PRIVATE "../src")
 
 if(_xt_have_lvgl9)
+    xiaotai_host_test(lcd480_replay SOURCES lcd480_replay_test.c
+                      INCLUDE ../src LINK xiaotai_theme_lcd480)
     xiaotai_host_test(ui_lvgl_step SOURCES ui_lvgl_step_test.c LINK xiaotai_ui_core)
     target_include_directories(ui_lvgl_step PRIVATE "../src")
     xiaotai_host_test(ui_lvgl_step_async_present
