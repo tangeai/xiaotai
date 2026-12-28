@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
+typedef struct { unsigned width, height, fps; } esp_cam_sensor_format_t;
+#define VIDIOC_G_SENSOR_FMT 0x56002UL
 #define VIDIOC_S_DQBUF_TIMEOUT 0x56001UL
 
 int camera_csi_test_open(const char *path, int flags, ...);

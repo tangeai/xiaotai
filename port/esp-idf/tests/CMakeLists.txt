@@ -141,3 +141,16 @@ target_compile_definitions(port_h264_native PRIVATE BUS_CODEC_H264=1 xiaotai_mem
 xiaotai_host_test(port_spi_panel_idf SOURCES panel_idf_test.c ../panel_idf.c
                   INCLUDE panel_idf ../../common LINK xiaotai_port)
 target_compile_definitions(port_spi_panel_idf PRIVATE PANEL_CO5300=1 PANEL_ST7796=1)
+
+include(../camera_csi.cmake)
+add_library(csi_native_usage INTERFACE)
+target_compile_definitions(csi_native_usage INTERFACE CSI_PRIVATE_VIDEO_FLAGS=1)
+target_include_directories(csi_native_usage INTERFACE "${CMAKE_CURRENT_SOURCE_DIR}/camera_idf")
+foreach(target port_camera_csi_idf port_camera_csi_idf_unicore)
+    xiaotai_host_test(${target} SOURCES camera_csi_idf_test.c ../bus_idf.c ../../common/chip.c
+                      INCLUDE_ONLY xiaotai_port INCLUDE camera_idf dsi_idf ../include ../../common LINK pthread)
+    target_compile_definitions(${target} PRIVATE BUS_CAMERA_CSI=1 BUS_CSI_QUEUE=1 BUS_CACHE=1)
+    xiaotai_attach_csi(${target} backend_${target} csi_native_usage)
+endforeach()
+target_compile_definitions(port_camera_csi_idf_unicore PRIVATE portNUM_PROCESSORS=1)
+target_compile_definitions(backend_port_camera_csi_idf_unicore PRIVATE portNUM_PROCESSORS=1)

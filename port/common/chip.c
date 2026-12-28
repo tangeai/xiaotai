@@ -3,6 +3,9 @@
 #ifdef BUS_SPI_PANEL
 #include "panel_internal.h"
 #endif
+#ifdef BUS_CSI_QUEUE
+#include "csi_internal.h"
+#endif
 #if defined(BUS_CODEC_JPEG) || defined(BUS_CODEC_AEC) || defined(BUS_CODEC_H264)
 #include "codec_internal.h"
 #endif
@@ -56,7 +59,9 @@ static const xiaotai_chip_cap_t caps[] = {
 #ifdef BUS_I2S
     BUS(PCM, XIAOTAI_PCM_CAPTURE | XIAOTAI_PCM_PLAYBACK, IDF_PCM_LIMIT, bus_pcm),
 #endif
-#if defined(BUS_CAMERA_DVP) || defined(BUS_CAMERA_CSI)
+#ifdef BUS_CSI_QUEUE
+    BUS(CAMERA, XIAOTAI_CAMERA_CAPTURE | XIAOTAI_CAMERA_CSI_QUEUE, CSI_LIMIT, bus_camera_csi),
+#elif defined(BUS_CAMERA_DVP) || defined(BUS_CAMERA_CSI)
     BUS(CAMERA, XIAOTAI_CAMERA_CAPTURE, IDF_CAMERA_LIMIT, bus_camera),
 #endif
     BUS(I2C, 0, BUS_BYTES, bus_i2c),

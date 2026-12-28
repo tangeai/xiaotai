@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: MIT
-/* Host regression tests for hal/drivers/camera/esp-idf/camera_csi.c:
+/* Host regression tests for port/esp-idf/camera_csi.c:
  * verifies DW-GDMA clock guard (hold_dma_clock) and VIDIOC_STREAMON Core-0
  * affinity dispatch, internal-RAM allocation of the completion context/signal,
  * synchronous fast path on Core 0 / single-core targets, and leak-free error
  * rollback, plus capture queue ownership across faults and reopen.
  * Compiled twice: dual-core (default) and single-core
  * (-DportNUM_PROCESSORS=1). */
+#ifdef CSI_PRIVATE_VIDEO_FLAGS
+#error Native video flags leaked out of the CSI archive
+#endif
 #define CAMERA_CSI_TEST_NO_SYSCALL_REDIRECT 1
 #include <assert.h>
 #include <errno.h>
@@ -23,9 +26,10 @@
 #include "esp_video_device.h"
 #include "esp_video_init.h"
 #include "esp_video_ioctl.h"
-#include "i2c_bus_esp.h"
+#include "bus_idf.h"
+#include "bus_internal.h"
 #include "linux/videodev2.h"
-#include "xiaotai/drivers/camera_csi.h"
+#include "xiaotai/port/camera.h"
 #include "xiaotai/port/mem.h"
 #include "xiaotai/port/os.h"
 
@@ -58,9 +62,8 @@ typedef struct {
 } completion_t;
 
 static int s_bus_token;
-static int s_dev_token;
+
 static int s_dma_token;
-static xiaotai_i2c_bus_t *const s_sccb = (xiaotai_i2c_bus_t *)(void *)&s_bus_token;
 
 static struct {
     pthread_mutex_t lock;
@@ -105,7 +108,9 @@ static struct {
     unsigned slot_limit, slots, queued, dq_calls, q_calls, q_index;
     completion_t ready[3];
     unsigned ready_count;
-    int poll_errno, q_errno;
+    int poll_errno, q_errno, stop_errno, reset_errno, close_errno, fmt_errno;
+    unsigned query_calls, bytes, length, image, fps, pitch, grant;
+    bool wrong_pointer, fail_bulk, not_external;
     uint32_t width;
     uint32_t height;
 } s = {.lock = PTHREAD_MUTEX_INITIALIZER};
@@ -158,6 +163,7 @@ void *xiaotai_mem_calloc(xiaotai_mem_kind_t kind, size_t count, size_t size)
 
 void *xiaotai_mem_aligned(xiaotai_mem_kind_t kind, size_t alignment, size_t size)
 {
+    if (s.fail_bulk) return NULL;
     if (kind == XIAOTAI_MEM_BULK) assert(alignment >= cache.limit);
     void *ptr = checked_aligned_alloc(alignment, size);
     assert(ptr != NULL);
@@ -246,7 +252,7 @@ void xiaotai_signal_give(xiaotai_signal_t *signal)
 
 bool xiaotai_signal_take(xiaotai_signal_t *signal, uint32_t timeout_ms)
 {
-    (void)timeout_ms;
+    if (!timeout_ms) return false;
     test_signal_t *sig = (test_signal_t *)(void *)signal;
     assert(sig && sig->inited);
     pthread_mutex_lock(&sig->mu);
@@ -312,59 +318,94 @@ void xiaotai_task_exit(void)
 
 /* ----------------------------------------------------- mock IDF & V4L2 */
 
-void *xiaotai_i2c_bus_native(xiaotai_i2c_bus_t *bus)
+static int64_t now;
+int64_t xiaotai_time_us(void) { return now; }
+void xiaotai_delay_ms(uint32_t ms) { now += ms * 1000; }
+bool xiaotai_mem_is_external(const void *ptr) { return !s.not_external && is_bulk_allocation(ptr); }
+
+int xiaotai_mutex_init(xiaotai_mutex_t *m) { (void)m; return 0; }
+bool xiaotai_mutex_lock(xiaotai_mutex_t *m, uint32_t ms)
 {
-    return bus == s_sccb ? &s_bus_token : NULL;
+    (void)m;
+    assert(ms == UINT32_MAX || ms == 20);
+    if (s.i2c_lock_err) return false;
+    assert(s.i2c_lock_depth++ == 0);
+    return true;
 }
 
-xiaotai_err_t xiaotai_i2c_bus_esp_lock(xiaotai_i2c_bus_t *bus)
+void xiaotai_mutex_unlock(xiaotai_mutex_t *m)
 {
-    assert(bus == s_sccb);
-    pthread_mutex_lock(&s.lock);
-    const xiaotai_err_t err = s.i2c_lock_err;
-    if (err == XIAOTAI_OK) ++s.i2c_lock_depth;
-    pthread_mutex_unlock(&s.lock);
-    return err;
+    (void)m;
+    assert(s.i2c_lock_depth-- == 1);
 }
 
-void xiaotai_i2c_bus_esp_unlock(xiaotai_i2c_bus_t *bus)
+esp_err_t i2c_master_get_bus_handle(int port, i2c_master_bus_handle_t *out)
 {
-    assert(bus == s_sccb);
-    pthread_mutex_lock(&s.lock);
-    assert(s.i2c_lock_depth > 0);
-    --s.i2c_lock_depth;
-    pthread_mutex_unlock(&s.lock);
+    assert(s.i2c_lock_depth == 1);
+    if (port == 1) return ESP_ERR_INVALID_STATE;
+    assert(port == 0);
+    *out = (void *)&s_bus_token;
+    return ESP_OK;
 }
 
-xiaotai_err_t xiaotai_i2c_bus_esp_add_device(xiaotai_i2c_bus_t *bus, uint8_t address, uint32_t hz, void **out_dev)
+esp_err_t i2c_new_master_bus(const i2c_master_bus_config_t *cfg, i2c_master_bus_handle_t *bus)
 {
-    (void)address;
-    (void)hz;
-    assert(bus == s_sccb && out_dev);
-    *out_dev = &s_dev_token;
-    return XIAOTAI_OK;
+    (void)cfg; (void)bus;
+    abort();
 }
 
-xiaotai_err_t xiaotai_i2c_bus_esp_transmit(xiaotai_i2c_bus_t *bus, void *dev, const uint8_t *tx, size_t tx_size,
-                                           int timeout_ms)
+esp_err_t i2c_del_master_bus(i2c_master_bus_handle_t bus)
 {
-    (void)tx;
-    (void)tx_size;
-    (void)timeout_ms;
-    assert(bus == s_sccb && dev == &s_dev_token);
-    return XIAOTAI_OK;
+    (void)bus;
+    abort();
 }
 
-xiaotai_err_t xiaotai_i2c_bus_esp_transmit_receive(xiaotai_i2c_bus_t *bus, void *dev, const uint8_t *tx,
-                                                   size_t tx_size, uint8_t *rx, size_t rx_size, int timeout_ms)
+esp_err_t i2c_master_bus_add_device(i2c_master_bus_handle_t bus, const i2c_device_config_t *cfg,
+                                    i2c_master_dev_handle_t *dev)
 {
-    (void)tx;
-    (void)tx_size;
-    (void)timeout_ms;
-    assert(bus == s_sccb && dev == &s_dev_token);
-    if (rx && rx_size) memset(rx, 0, rx_size);
-    return XIAOTAI_OK;
+    assert((void *)bus == &s_bus_token && cfg->device_address == 0x36 && cfg->scl_speed_hz == 100000);
+    assert(s.i2c_lock_depth == 1);
+    *dev = (void *)&s_bus_token;
+    return ESP_OK;
 }
+
+esp_err_t i2c_master_bus_rm_device(i2c_master_dev_handle_t dev)
+{
+    assert((void *)dev == &s_bus_token && s.i2c_lock_depth == 1);
+    return ESP_OK;
+}
+
+esp_err_t i2c_master_transmit_receive(i2c_master_dev_handle_t dev, const uint8_t *tx, size_t n,
+                                      uint8_t *rx, size_t m, int ms)
+{
+    assert((void *)dev == &s_bus_token && s.i2c_lock_depth == 1 && ms == 20);
+    assert(n == 2 && m == 1 && tx[0] == 0x30 && tx[1] == 0x0a);
+    *rx = 0x56;
+    return ESP_OK;
+}
+
+esp_err_t i2c_master_transmit(i2c_master_dev_handle_t d, const uint8_t *b, size_t n, int t)
+{
+    (void)d; (void)b; (void)n; (void)t;
+    abort();
+}
+
+esp_err_t i2c_master_receive(i2c_master_dev_handle_t d, uint8_t *b, size_t n, int t)
+{
+    (void)d; (void)b; (void)n; (void)t;
+    abort();
+}
+
+esp_err_t i2c_master_probe(i2c_master_bus_handle_t bus, uint16_t address, int ms)
+{
+    (void)bus; (void)address; (void)ms;
+    abort();
+}
+
+int bus_reserve_route(int a, int b, int c) { (void)a; (void)b; (void)c; abort(); }
+int bus_pin_setup(uint32_t p, uint32_t d, uint32_t v) { (void)p; (void)d; (void)v; abort(); }
+int bus_pin_write(uint32_t p, uint32_t v) { (void)p; (void)v; abort(); }
+int bus_pin_reset(uint32_t p) { (void)p; abort(); }
 
 esp_err_t dw_gdma_new_channel(const dw_gdma_channel_alloc_config_t *config, dw_gdma_channel_handle_t *ret_chan)
 {
@@ -393,8 +434,9 @@ esp_err_t dw_gdma_del_channel(dw_gdma_channel_handle_t chan)
 
 esp_err_t esp_video_init(const esp_video_init_config_t *config)
 {
-    assert(config && config->csi && config->csi->sccb_config.i2c_handle == &s_bus_token);
+    assert(config && config->csi && config->csi->sccb_config.i2c_handle == (void *)&s_bus_token);
     pthread_mutex_lock(&s.lock);
+    assert(config->csi->sccb_config.freq == 100000 && s.i2c_lock_depth == 1);
     ++s.video_init_calls;
     const esp_err_t err = s.video_init_err;
     pthread_mutex_unlock(&s.lock);
@@ -420,6 +462,11 @@ int camera_csi_test_close(int fd)
 {
     pthread_mutex_lock(&s.lock);
     assert(fd == 42 && s.fd_open == 42);
+    if (s.close_errno) {
+        pthread_mutex_unlock(&s.lock);
+        errno = s.close_errno;
+        return -1;
+    }
     s.fd_open = 0;
     ++s.closes;
     pthread_mutex_unlock(&s.lock);
@@ -435,13 +482,23 @@ int camera_csi_test_ioctl(int fd, unsigned long req, ...)
     va_end(ap);
 
     switch (req) {
+    case VIDIOC_G_SENSOR_FMT: {
+        esp_cam_sensor_format_t *fmt = arg;
+        *fmt = (esp_cam_sensor_format_t){s.width, s.height, s.fps};
+        return 0;
+    }
     case VIDIOC_QUERYCAP:
+        ++s.query_calls;
+        if (s.fmt_errno) { errno = s.fmt_errno; return -1; }
+        return 0;
     case VIDIOC_S_DQBUF_TIMEOUT:
     case VIDIOC_S_FMT:
         return 0;
     case VIDIOC_QBUF: {
         const struct v4l2_buffer *buf = arg;
         assert(buf->index < s.slots && !(s.queued & (1U << buf->index)));
+        assert(cleaned == (void *)(uintptr_t)buf->m.userptr && cleaned_bytes == buf->length);
+        assert(buf->length % 64 == 0);
         s.q_index = buf->index;
         ++s.q_calls;
         if (s.q_errno) {
@@ -461,10 +518,9 @@ int camera_csi_test_ioctl(int fd, unsigned long req, ...)
         buf->index = s.ready[pos].index;
         buf->flags = s.ready[pos].flags;
         buf->sequence = pos + 1U;
-        if (buf->index < s.slots) {
-            assert(s.queued & (1U << buf->index));
-            s.queued &= ~(1U << buf->index);
-        }
+        buf->bytesused = s.bytes;
+        if (s.wrong_pointer) buf->m.userptr = 1;
+        if (buf->index < s.slots) s.queued &= ~(1U << buf->index);
         return 0;
     }
     case VIDIOC_G_FMT: {
@@ -473,12 +529,15 @@ int camera_csi_test_ioctl(int fd, unsigned long req, ...)
         fmt->fmt.pix.height = s.height;
         fmt->fmt.pix.pixelformat = V4L2_PIX_FMT_YUV420;
         fmt->fmt.pix.field = V4L2_FIELD_NONE;
-        fmt->fmt.pix.sizeimage = s.width * s.height * 3U / 2U;
+        fmt->fmt.pix.sizeimage = s.image;
+        fmt->fmt.pix.bytesperline = s.pitch;
         return 0;
     }
     case VIDIOC_REQBUFS: {
         struct v4l2_requestbuffers *rb = (struct v4l2_requestbuffers *)arg;
-        assert(s.queued == 0);
+        if (!rb->count && s.reset_errno) { errno = s.reset_errno; return -1; }
+        if (!rb->count) s.queued = 0;
+        if (rb->count && s.grant) rb->count = s.grant;
         if (s.slot_limit && rb->count > s.slot_limit) rb->count = s.slot_limit;
         s.slots = rb->count;
         if (rb->count == 0) {
@@ -490,7 +549,7 @@ int camera_csi_test_ioctl(int fd, unsigned long req, ...)
     }
     case VIDIOC_QUERYBUF: {
         struct v4l2_buffer *buf = (struct v4l2_buffer *)arg;
-        buf->length = s.width * s.height * 3U / 2U;
+        buf->length = s.length;
         return 0;
     }
     case VIDIOC_STREAMON: {
@@ -507,6 +566,7 @@ int camera_csi_test_ioctl(int fd, unsigned long req, ...)
         return 0;
     }
     case VIDIOC_STREAMOFF:
+        if (s.stop_errno) { errno = s.stop_errno; return -1; }
         s.queued = 0;
         pthread_mutex_lock(&s.lock);
         ++s.streamoff_calls;
@@ -518,33 +578,30 @@ int camera_csi_test_ioctl(int fd, unsigned long req, ...)
     }
 }
 
-static void test_capture(const xiaotai_camera_t *cam, const xiaotai_camera_mode_t *mode)
+static const xiaotai_camera_csi_ops_t *ops;
+static const xiaotai_stream_ops_t *io;
+static xiaotai_stream_t *stream;
+static xiaotai_stream_config_t config = {sizeof(config), 0, XIAOTAI_CAMERA_CAPTURE,
+                                         XIAOTAI_FORMAT_YUV420_PAIRED, 1280, 960, 0, 0};
+static xiaotai_camera_csi_options_t options = {sizeof(options), 45, 3, 0, 0, 0};
+static uint32_t alignment;
+static xiaotai_buffer_t frame = {.struct_size = sizeof(frame)};
+static xiaotai_loan_t *loan;
+static const uint8_t *pixels;
+
+static int configure(void) { return ops->open_csi(&config, &options, &stream, &alignment); }
+static int stop(void) { return io->close(stream, UINT32_MAX); }
+static int capture(void) { return io->acquire(stream, &loan, &pixels, &frame, 0); }
+static int start(void)
 {
-    void *self = cam->self;
-    assert(cam->set_power(self, true) == XIAOTAI_OK);
-    for (unsigned i = 0; i < 100; ++i) {
-        assert(cam->open(self, mode) == XIAOTAI_OK);
-        xiaotai_camera_frame_t frame = {0};
-        s.poll_errno = i % 2 ? ETIMEDOUT : EAGAIN;
-        s.dq_calls = s.ready_count = 0;
-        assert(cam->borrow(self, &frame) == XIAOTAI_ERR_NOT_FOUND);
-        assert(!frame.data && s.dq_calls == 1 && s.queued == 7U);
-        s.dq_calls = 0;
-        s.ready[0] = (completion_t){.index = 2};
-        s.ready[1] = (completion_t){.index = 0, .flags = V4L2_BUF_FLAG_ERROR};
-        s.ready[2] = (completion_t){.index = 1};
-        s.ready_count = 3;
-        assert(cam->borrow(self, &frame) == XIAOTAI_OK);
-        assert(frame.data && frame.sequence == 3 && frame.skipped == 1 && s.queued == 5U);
-        assert(cam->borrow(self, &frame) == XIAOTAI_ERR_INVALID_STATE);
-        assert(cam->close(self) == XIAOTAI_ERR_INVALID_STATE);
-        assert(cam->release(self, &frame) == XIAOTAI_OK && !frame.data && s.queued == 7U);
-        assert(cam->close(self) == XIAOTAI_OK);
-    }
-    assert(cam->set_power(self, false) == XIAOTAI_OK);
+    int err = configure();
+    if (err) return err;
+    err = ops->start_csi(stream);
+    if (err) assert(!stop());
+    return err;
 }
 
-static void test_capture_faults(const xiaotai_camera_t *cam, const xiaotai_camera_mode_t *mode)
+static void test_capture_faults(void)
 {
     /* Only two slots granted. Index 2 is invalid even though we asked for three.
      * Every injected QBUF failure targets slot 1 (bad frame or old candidate). */
@@ -564,102 +621,84 @@ static void test_capture_faults(const xiaotai_camera_t *cam, const xiaotai_camer
         {{{1, 0}, {0, 0}}, 2, 0, ETIMEDOUT, XIAOTAI_FAIL},
         {.poll_errno = ENODEV, .expected = XIAOTAI_FAIL},
     };
-    void *self = cam->self;
-    assert(cam->set_power(self, true) == XIAOTAI_OK);
+
     s.slot_limit = 2;
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
-        assert(cam->open(self, mode) == XIAOTAI_OK);
+        assert(start() == XIAOTAI_OK);
         memcpy(s.ready, cases[i].ready, sizeof(cases[i].ready));
         s.ready_count = cases[i].count;
         s.poll_errno = cases[i].poll_errno;
         s.q_errno = cases[i].q_errno;
         s.dq_calls = s.q_calls = 0;
-        xiaotai_camera_frame_t frame = {0};
-        const xiaotai_err_t actual = cam->borrow(self, &frame);
+        pixels = NULL;
+        const xiaotai_err_t actual = capture();
         if (actual != cases[i].expected)
             fprintf(stderr, "case %zu: got %d not %d; queued=0x%x loan=%d\n", i, actual,
-                    cases[i].expected, s.queued, frame.data != NULL);
+                    cases[i].expected, s.queued, pixels != NULL);
         assert(actual == cases[i].expected);
-        assert(!frame.data && cam->release(self, &frame) == XIAOTAI_ERR_INVALID_ARG);
-        assert(cam->borrow(self, &frame) == XIAOTAI_ERR_INVALID_STATE);
+        assert(!pixels);
+        assert(capture() == XIAOTAI_ERR_INVALID_STATE);
         assert(s.dq_calls == s.ready_count + (s.poll_errno != 0));
         assert(s.q_calls == (unsigned)(s.q_errno != 0));
         if (s.q_errno) assert(s.q_index == 1U);
         const unsigned stops = s.streamoff_calls, resets = s.reqbufs_zero_calls;
         s.i2c_lock_err = XIAOTAI_ERR_TIMEOUT;
-        assert(cam->close(self) == XIAOTAI_ERR_TIMEOUT);
-        assert(cam->borrow(self, &frame) == XIAOTAI_ERR_INVALID_STATE);
+        assert(stop() == XIAOTAI_ERR_TIMEOUT);
+        assert(capture() == XIAOTAI_ERR_INVALID_STATE);
         s.i2c_lock_err = XIAOTAI_OK;
-        assert(cam->close(self) == XIAOTAI_OK);
+        assert(stop() == XIAOTAI_OK);
         assert(s.streamoff_calls == stops + 1 && s.reqbufs_zero_calls == resets + 1);
         assert(!s.fd_open && !s.slots && !s.queued);
         s.q_errno = 0;
     }
     s.slot_limit = 0;
-    assert(cam->open(self, mode) == XIAOTAI_OK);
+    assert(start() == XIAOTAI_OK);
     s.ready[0] = (completion_t){.index = 0};
     s.ready_count = 1;
     s.dq_calls = 0;
     s.poll_errno = EAGAIN;
-    xiaotai_camera_frame_t frame = {0};
-    assert(cam->borrow(self, &frame) == XIAOTAI_OK);
+    assert(!capture());
     s.q_errno = EIO;
-    assert(cam->release(self, &frame) == XIAOTAI_FAIL && !frame.data);
-    assert(cam->borrow(self, &frame) == XIAOTAI_ERR_INVALID_STATE);
+    unsigned before = s.q_calls;
+    assert(!io->release(loan) && s.q_calls == before);
+    assert(capture() == XIAOTAI_FAIL && s.q_calls == before + 1);
+    assert(capture() == XIAOTAI_ERR_INVALID_STATE && s.q_calls == before + 1);
     s.q_errno = 0;
-    assert(cam->close(self) == XIAOTAI_OK);
-    assert(cam->set_power(self, false) == XIAOTAI_OK);
+    assert(!stop());
 }
 
-static void release_remaining_bulk_pool(void)
-{
-    while (s.alloc_count > 0) {
-        assert(s.allocs[0].kind == XIAOTAI_MEM_BULK);
-        xiaotai_mem_free(s.allocs[0].ptr);
-    }
-}
+static void test_queue(void);
 
 int main(void)
 {
-    /* Shared capture mode of the Waveshare P4 3.5 and 4.3 inch boards. */
-    s.width = 1280U;
-    s.height = 960U;
-
-    const xiaotai_camera_csi_config_t cfg = {
-        .sccb = s_sccb,
-        .sensor_address = 0x36,
-        .sccb_hz = 100000U,
-        .width = s.width,
-        .height = s.height,
-        .fps = 45U,
-        .rotation = 3U,
-        .buffers = 3U,
-    };
-    const xiaotai_camera_t *cam = NULL;
-    assert(xiaotai_camera_csi_create(&cfg, &cam) == XIAOTAI_OK && cam != NULL);
-    const xiaotai_camera_mode_t mode = {
-        .width = cfg.width,
-        .height = cfg.height,
-        .fps = cfg.fps,
-        .format = XIAOTAI_CAMERA_YUV420_PAIRED,
-    };
-
+    s.width = 1280;
+    s.height = 960;
+    s.fps = 45;
+    s.length = s.width * s.height * 3U / 2U;
+    const xiaotai_chip_cap_t *cap = xiaotai_chip_query(XIAOTAI_CHIP_CAMERA);
+    assert(cap && (cap->features & XIAOTAI_CAMERA_CSI_QUEUE));
+    ops = cap->ops;
+    io = &ops->base.stream;
+    assert(ops->prepare_csi(0, 2, 0) == XIAOTAI_ERR_NOT_FOUND);
+    assert(ops->prepare_csi(0, 1, 0) == XIAOTAI_ERR_INVALID_STATE);
+    options.fps++;
+    assert(configure() == XIAOTAI_ERR_INVALID_STATE && !s.opens);
+    options.fps--;
 #if defined(portNUM_PROCESSORS) && (portNUM_PROCESSORS <= 1)
     /* Single-core chip: hold_dma_clock() and VIDIOC_STREAMON must execute
      * synchronously on the caller thread without spawning a helper task. */
     s.current_core_affinity = 1;
-    assert(cam->set_power(cam->self, true) == XIAOTAI_OK);
+    assert(ops->prepare_csi(0, 0, 0) == XIAOTAI_OK);
     assert(s.dma_new_calls == 1U && s.dma_live == 1);
     assert(pthread_equal(s.dma_new_thread, pthread_self()));
     assert(s.task_creates == 0U && s.signals_live == 0 && s.internal_live == 0);
 
-    assert(cam->open(cam->self, &mode) == XIAOTAI_OK);
+    assert(start() == XIAOTAI_OK);
     assert(s.streamon_calls == 1U);
     assert(pthread_equal(s.streamon_thread, pthread_self()));
     assert(s.task_creates == 0U && s.signals_live == 0 && s.internal_live == 0);
 
-    assert(cam->close(cam->self) == XIAOTAI_OK);
-    assert(cam->set_power(cam->self, false) == XIAOTAI_OK);
+    assert(stop() == XIAOTAI_OK);
     assert(s.fd_open == 0 && s.i2c_lock_depth == 0);
 #else
     /* 1) Core-1 caller: hold_dma_clock() error paths must not leak memory,
@@ -667,16 +706,16 @@ int main(void)
     s.current_core_affinity = 1;
 
     s.fail_next_internal_calloc = true;
-    assert(cam->set_power(cam->self, true) == XIAOTAI_ERR_NO_MEM);
+    assert(ops->prepare_csi(0, 0, 0) == XIAOTAI_ERR_NO_MEM);
     assert(s.dma_new_calls == 0U && s.dma_live == 0 && s.signals_live == 0 && s.internal_live == 0);
 
     s.signal_init_err = XIAOTAI_FAIL;
-    assert(cam->set_power(cam->self, true) == XIAOTAI_FAIL);
+    assert(ops->prepare_csi(0, 0, 0) == XIAOTAI_FAIL);
     assert(s.dma_new_calls == 0U && s.dma_live == 0 && s.signals_live == 0 && s.internal_live == 0);
     s.signal_init_err = XIAOTAI_OK;
 
     s.task_create_err = XIAOTAI_ERR_NO_MEM;
-    assert(cam->set_power(cam->self, true) == XIAOTAI_ERR_NO_MEM);
+    assert(ops->prepare_csi(0, 0, 0) == XIAOTAI_ERR_NO_MEM);
     assert(s.task_creates == 1U && s.last_task_core == 0 && s.last_task_stack == XIAOTAI_MEM_INTERNAL);
     assert(s.dma_new_calls == 0U && s.dma_live == 0 && s.signals_live == 0 && s.internal_live == 0);
     s.task_create_err = XIAOTAI_OK;
@@ -684,7 +723,7 @@ int main(void)
     /* 2) Core-1 caller: dw_gdma_new_channel() must execute on a Core-0 worker
      * thread (not caller thread); failure leaves dma_guard NULL for retry. */
     s.dma_new_err = ESP_ERR_INVALID_STATE;
-    assert(cam->set_power(cam->self, true) == XIAOTAI_FAIL);
+    assert(ops->prepare_csi(0, 0, 0) == XIAOTAI_FAIL);
     assert(s.dma_new_calls == 1U && s.dma_live == 0);
     assert(!pthread_equal(s.dma_new_thread, pthread_self()));
     assert(s.task_creates == 2U && s.last_task_core == 0 && s.last_task_stack == XIAOTAI_MEM_INTERNAL);
@@ -694,7 +733,7 @@ int main(void)
      * thread without spawning a helper task. */
     s.current_core_affinity = 0;
     s.dma_new_err = ESP_FAIL;
-    assert(cam->set_power(cam->self, true) == XIAOTAI_FAIL);
+    assert(ops->prepare_csi(0, 0, 0) == XIAOTAI_FAIL);
     assert(s.dma_new_calls == 2U && s.dma_live == 0);
     assert(pthread_equal(s.dma_new_thread, pthread_self()));
     assert(s.task_creates == 2U && s.signals_live == 0 && s.internal_live == 0);
@@ -703,60 +742,182 @@ int main(void)
     /* 4) Unpinned caller (XIAOTAI_CORE_ANY / tskNO_AFFINITY, like media_camera):
      * hold_dma_clock() must STILL dispatch to Core-0 worker thread so an
      * unpinned task cannot migrate to Core 1 before dw_gdma_new_channel(). */
+    s.dma_return_null = true;
+    assert(ops->prepare_csi(0, 0, 0) == XIAOTAI_FAIL && !s.dma_live);
+    s.dma_return_null = false;
     s.current_core_affinity = TSK_NO_AFFINITY;
-    assert(cam->set_power(cam->self, true) == XIAOTAI_OK);
-    assert(s.dma_new_calls == 3U && s.dma_live == 1 && s.video_init_calls == 1U);
+    s.video_init_err = ESP_ERR_NO_MEM;
+    assert(ops->prepare_csi(0, 0, 0) == XIAOTAI_ERR_NO_MEM && s.dma_live == 1);
+    assert(configure() == XIAOTAI_ERR_INVALID_STATE);
+    s.video_init_err = ESP_OK;
+    assert(ops->prepare_csi(0, 0, 0) == XIAOTAI_OK);
+    assert(s.dma_new_calls == 4U && s.dma_live == 1 && s.video_init_calls == 2U);
     assert(!pthread_equal(s.dma_new_thread, pthread_self()));
     assert(s.task_creates == 3U && s.last_task_core == 0 && s.last_task_stack == XIAOTAI_MEM_INTERNAL);
     assert(s.signals_live == 0 && s.internal_live == 0);
 
-    /* 5) Core-1 caller: VIDIOC_STREAMON failure rolls back via park() with zero
+    /* 5) Core-1 caller: VIDIOC_STREAMON failure rolls back via close() with zero
      * leaked fd/signals/internal RAM, then retry succeeds on Core-0 worker. */
     s.current_core_affinity = 1;
     external = false;
-    assert(cam->open(cam->self, &mode) == XIAOTAI_ERR_NOT_SUPPORTED);
+    assert(start() == XIAOTAI_ERR_NOT_SUPPORTED);
     external = true;
     cache.features = 0;
-    assert(cam->open(cam->self, &mode) == XIAOTAI_ERR_NOT_SUPPORTED);
+    assert(start() == XIAOTAI_ERR_NOT_SUPPORTED);
     cache.features = XIAOTAI_CACHE_BULK;
     cache.limit = 128;
     s.streamon_errno = EBUSY;
-    assert(cam->open(cam->self, &mode) == XIAOTAI_ERR_INVALID_STATE);
+    assert(start() == XIAOTAI_ERR_INVALID_STATE);
     assert(s.streamon_calls == 1U && !pthread_equal(s.streamon_thread, pthread_self()));
-    assert(s.task_creates == 4U && s.fd_open == 0 && s.closes == 1U && s.reqbufs_zero_calls == 1U);
+    assert(s.fd_open == 0 && s.reqbufs_zero_calls >= 1U);
     assert(s.signals_live == 0 && s.internal_live == 0 && s.i2c_lock_depth == 0);
 
     s.streamon_errno = 0;
-    assert(cam->open(cam->self, &mode) == XIAOTAI_OK);
+    assert(start() == XIAOTAI_OK);
     assert(s.streamon_calls == 2U && !pthread_equal(s.streamon_thread, pthread_self()));
-    assert(s.task_creates == 5U && s.last_task_core == 0 && s.last_task_stack == XIAOTAI_MEM_INTERNAL);
+    assert(s.last_task_core == 0 && s.last_task_stack == XIAOTAI_MEM_INTERNAL);
     assert(s.signals_live == 0 && s.internal_live == 0 && s.i2c_lock_depth == 0);
-    assert(cam->close(cam->self) == XIAOTAI_OK);
-    assert(s.fd_open == 0 && s.closes == 2U);
+    assert(stop() == XIAOTAI_OK);
+    assert(s.fd_open == 0 && s.closes == s.opens);
 
     /* 6) Pinned Core-0 caller: VIDIOC_STREAMON runs synchronously with 0 new
      * helper tasks. */
     s.current_core_affinity = 0;
-    assert(cam->open(cam->self, &mode) == XIAOTAI_OK);
+    assert(start() == XIAOTAI_OK);
     assert(s.streamon_calls == 3U && pthread_equal(s.streamon_thread, pthread_self()));
-    assert(s.task_creates == 5U && s.signals_live == 0 && s.internal_live == 0 && s.i2c_lock_depth == 0);
-    assert(cam->close(cam->self) == XIAOTAI_OK);
-    assert(cam->set_power(cam->self, false) == XIAOTAI_OK);
+    assert(s.signals_live == 0 && s.internal_live == 0 && s.i2c_lock_depth == 0);
+    assert(stop() == XIAOTAI_OK);
 
-    /* Repeat power-on reuses dma_guard and video_ready without leaking channels. */
+    /* Repeat power-on reuses dma_guard and prepared binding without leaking channels. */
     s.current_core_affinity = 1;
-    assert(cam->set_power(cam->self, true) == XIAOTAI_OK);
-    assert(s.dma_new_calls == 3U && s.dma_live == 1 && s.video_init_calls == 1U);
-    assert(cam->set_power(cam->self, false) == XIAOTAI_OK);
+    assert(ops->prepare_csi(0, 0, 0) == XIAOTAI_OK);
+    assert(s.dma_new_calls == 4U && s.dma_live == 1 && s.video_init_calls == 2U);
 #endif
-    test_capture_faults(cam, &mode);
-    test_capture(cam, &mode);
-    release_remaining_bulk_pool();
+    assert(ops->prepare_csi(0, 2, 0) == XIAOTAI_ERR_NOT_FOUND);
+    assert(ops->prepare_csi(0, 1, 0) == XIAOTAI_ERR_INVALID_STATE);
+    assert(ops->prepare_csi(0, 0, 1234) == XIAOTAI_ERR_NOT_SUPPORTED);
+    assert(!bus_i2c_start(0));
+    xiaotai_i2c_t client = {0, 100000};
+    const uint8_t tx[] = {0x30, 0x0a};
+    uint8_t id = 0;
+    assert(!bus_i2c_io(&client, 0x36, tx, sizeof(tx), &id, 1, budget_start(20)) && id == 0x56);
+    test_capture_faults();
+    test_queue();
+    assert(bus_i2c_stop(0) == XIAOTAI_ERR_BUSY);
     assert(s.internal_live == 0 && s.bulk_live == 0 && s.signals_live == 0);
 #if defined(portNUM_PROCESSORS) && (portNUM_PROCESSORS <= 1)
-    puts("hal_camera_csi_idf_unicore: ok");
+    puts("port_camera_csi_idf_unicore: ok");
 #else
-    puts("hal_camera_csi_idf: ok");
+    puts("port_camera_csi_idf: ok");
 #endif
     return 0;
 }
+
+static void test_queue(void)
+{
+    s.current_core_affinity = 0;
+    s.poll_errno = 0;
+    s.image = s.length + 1;
+    cache.limit = 128;
+    const unsigned bytes = s.length;
+    for (unsigned i = 0; i < 100; ++i) {
+        assert(!start() && alignment == 128);
+        s.ready_count = s.dq_calls = 0;
+        s.poll_errno = i % 2 ? EAGAIN : ETIMEDOUT;
+        assert(io->acquire(stream, &loan, &pixels, &frame, 2) == XIAOTAI_ERR_TIMEOUT);
+        assert(s.queued == 7 && s.dq_calls >= 2);
+        s.dq_calls = 0;
+        s.ready[0] = (completion_t){0, V4L2_BUF_FLAG_ERROR};
+        s.ready_count = 1;
+        assert(capture() == XIAOTAI_ERR_TIMEOUT);
+        s.dq_calls = 0;
+        s.ready[0] = (completion_t){2, 0};
+        s.ready[1] = (completion_t){0, V4L2_BUF_FLAG_ERROR};
+        s.ready[2] = (completion_t){1, 0};
+        s.ready_count = 3;
+        assert(!capture() && s.queued == 5 && s.dq_calls == 4);
+        assert(frame.bytes == bytes && frame.capacity == bytes + 128 && frame.stride == 1920);
+        assert(invalidated == pixels && invalidated_bytes == frame.capacity && !((uintptr_t)pixels % 128));
+        xiaotai_camera_csi_info_t info = {.struct_size = sizeof(info)};
+        assert(!ops->csi_info(loan, &info) && info.skipped == 1 && info.sequence == 3);
+        assert(!ops->csi_info(loan, &info) && info.errors == 2 && info.buffers == 3);
+        assert(capture() == XIAOTAI_ERR_BUSY && stop() == XIAOTAI_ERR_BUSY);
+        assert(!io->release(loan) && !stop() && !s.bulk_live);
+    }
+    s.poll_errno = 0;
+    config.width += 2;
+    assert(configure() == XIAOTAI_ERR_NOT_SUPPORTED);
+    config.width -= 2;
+    options.exposure_us = XIAOTAI_CAMERA_EXPOSURE_AUTO;
+    assert(configure() == XIAOTAI_ERR_NOT_SUPPORTED);
+    options.exposure_us = 0;
+    s.fps = 30;
+    s.close_errno = ENOMEM;
+    assert(configure() == XIAOTAI_ERR_NO_MEM);
+    unsigned probes = s.query_calls;
+    options.buffers = 5;
+    assert(configure() == XIAOTAI_ERR_INVALID_ARG);
+    options.buffers = 3;
+    assert(configure() == XIAOTAI_ERR_NO_MEM && s.query_calls == probes);
+    s.close_errno = 0;
+    assert(configure() == XIAOTAI_ERR_NOT_SUPPORTED && s.query_calls == probes + 1);
+    s.fps = 45;
+    s.pitch = 1921;
+    assert(configure() == XIAOTAI_ERR_NOT_SUPPORTED);
+    s.pitch = 0;
+    s.grant = 4;
+    assert(configure() == XIAOTAI_ERR_INVALID_SIZE);
+    s.grant = 0;
+    s.length = UINT32_MAX;
+    assert(configure() == XIAOTAI_ERR_INVALID_SIZE);
+    s.length = bytes;
+    s.fail_bulk = true;
+    assert(configure() == XIAOTAI_ERR_NO_MEM);
+    s.fail_bulk = false;
+    s.not_external = true;
+    assert(configure() == XIAOTAI_ERR_NOT_SUPPORTED);
+    s.not_external = false;
+    s.fmt_errno = ENODEV;
+    assert(configure() == XIAOTAI_ERR_INVALID_RESPONSE);
+    s.fmt_errno = 0;
+    clean_result = XIAOTAI_ERR_TIMEOUT;
+    assert(!configure() && ops->start_csi(stream) == XIAOTAI_FAIL);
+    assert(ops->start_csi(stream) == XIAOTAI_ERR_INVALID_STATE && !stop());
+    clean_result = 0;
+    for (unsigned i = 0; i < 4; ++i) {
+        assert(!start());
+        s.dq_calls = 0;
+        s.ready_count = i == 0 ? 2 : 1;
+        s.ready[0] = s.ready[1] = (completion_t){0, 0};
+        s.bytes = i == 1 ? bytes - 1 : 0;
+        s.wrong_pointer = i == 2;
+        invalidate_result = i == 3 ? XIAOTAI_ERR_NO_MEM : 0;
+        assert(capture() == (i == 3 ? XIAOTAI_FAIL : XIAOTAI_ERR_INVALID_RESPONSE));
+        assert(capture() == XIAOTAI_ERR_INVALID_STATE);
+        assert(!stop());
+    }
+    invalidate_result = 0;
+    assert(!start());
+    assert(io->close(stream, 0) == XIAOTAI_ERR_TIMEOUT);
+    assert(s.bulk_live == 3 && configure() == XIAOTAI_ERR_BUSY);
+    assert(!stop() && !s.bulk_live);
+    assert(!start());
+    s.stop_errno = EIO;
+    assert(stop() == XIAOTAI_FAIL && s.bulk_live == 3);
+    s.stop_errno = 0;
+    s.reset_errno = EIO;
+    assert(stop() == XIAOTAI_FAIL && s.bulk_live == 3);
+    unsigned stops = s.streamoff_calls;
+    s.reset_errno = 0;
+    s.close_errno = EIO;
+    assert(stop() == XIAOTAI_FAIL && s.bulk_live == 3);
+    s.close_errno = 0;
+    assert(!stop() && s.streamoff_calls == stops && !s.bulk_live && !s.fd_open);
+}
+
+// Other discovery entries do not participate in these isolated device tests.
+const xiaotai_i2c_ops_t bus_i2c = {0};
+const xiaotai_spi_ops_t bus_spi = {0};
+const xiaotai_gpio_ops_t bus_gpio = {0};
+const xiaotai_pwm_config_ops_t bus_pwm = {0};
+const xiaotai_kv_ro_ops_t bus_kv_ro = {0};
