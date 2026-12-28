@@ -1,13 +1,17 @@
 // SPDX-License-Identifier: MIT
 #include "xiaotai/cloud_ai_wire.h"
+#include "feature_defaults.h"
+#include <string.h>
+
+typedef xiaotai_cloud_ai_packet Packet;
+
+#if XIAOTAI_FEATURE_AI_TALK
 #include "xiaotai/json_view.h"
 #include "cloud_utf8.h"
-#include <string.h>
 
 enum { AI_COMMAND = 0x2100U, AI_VALUES = 96 };
 _Static_assert(sizeof(xiaotai_cloud_ai_scratch_t) >= XIAOTAI_CLOUD_AI_REQUEST_MAX, "session storage");
 typedef xiaotai_json_view_t View;
-typedef xiaotai_cloud_ai_packet Packet;
 
 static View field(View object, const char *key)
 {
@@ -158,6 +162,7 @@ static bool ascii_istarts_with(const char *s, const char *prefix)
     return true;
 }
 
+#if CLOUD_CONTACTS || XIAOTAI_FEATURE_ROOM
 static bool in_list_ieq(const char *val, const char *const *list, size_t count)
 {
     for (size_t i = 0U; i < count; ++i) {
@@ -165,6 +170,7 @@ static bool in_list_ieq(const char *val, const char *const *list, size_t count)
     }
     return false;
 }
+#endif
 
 static void trim_ascii(char *s)
 {
@@ -181,6 +187,7 @@ static void trim_ascii(char *s)
     s[len] = '\0';
 }
 
+#if XIAOTAI_FEATURE_ROOM
 static bool is_exact_digits(const char *s, size_t digits)
 {
     if (!s) return false;
@@ -189,6 +196,7 @@ static bool is_exact_digits(const char *s, size_t digits)
     }
     return s[digits] == '\0';
 }
+#endif
 
 static View pick_tool_payload(View params)
 {
@@ -226,26 +234,36 @@ static int read_first_string(View primary, View fallback,
     return 0;
 }
 
+#if CLOUD_CONTACTS
 static int parse_channel_text(const char *text, xiaotai_cloud_ai_channel *out)
 {
+#if CLOUD_DEVICE_CALL
     static const char *const device_aliases[] = {"device", "call", "device_call", "tirtc"};
+#endif
+#if XIAOTAI_FEATURE_WECHAT
     static const char *const wechat_aliases[] = {"wx", "wechat", "wechat_voip", "voip"};
+#endif
     if (!text || !text[0]) {
         *out = XIAOTAI_CLOUD_AI_CHANNEL_AUTO;
         return 0;
     }
+#if CLOUD_DEVICE_CALL
     if (in_list_ieq(text, device_aliases, sizeof(device_aliases) / sizeof(device_aliases[0])) ||
         strcmp(text, "设备") == 0 || strcmp(text, "设备联系人") == 0) {
         *out = XIAOTAI_CLOUD_AI_CHANNEL_DEVICE;
         return 1;
     }
+#endif
+#if XIAOTAI_FEATURE_WECHAT
     if (in_list_ieq(text, wechat_aliases, sizeof(wechat_aliases) / sizeof(wechat_aliases[0])) ||
         strcmp(text, "微信") == 0 || strcmp(text, "微信联系人") == 0) {
         *out = XIAOTAI_CLOUD_AI_CHANNEL_WECHAT;
         return 1;
     }
+#endif
     return -1;
 }
+#endif
 
 static bool is_forbidden_action(const char *action)
 {
@@ -271,21 +289,32 @@ static bool is_forbidden_action(const char *action)
     return false;
 }
 
+#if CLOUD_CONTACTS
 static bool is_wechat_call_action(const char *action)
 {
+#if XIAOTAI_FEATURE_WECHAT
     static const char *const actions[] = {
         "call_wechat", "wechat_call", "call_wechat_contact", "call_voip_contact",
         "voip_call",   "start_voip_call",
     };
     return in_list_ieq(action, actions, sizeof(actions) / sizeof(actions[0]));
+#else
+    (void)action;
+    return false;
+#endif
 }
 
 static bool is_device_call_action(const char *action)
 {
+#if CLOUD_DEVICE_CALL
     static const char *const actions[] = {
         "call_device", "device_call", "start_device_call",
     };
     return in_list_ieq(action, actions, sizeof(actions) / sizeof(actions[0]));
+#else
+    (void)action;
+    return false;
+#endif
 }
 
 static bool is_call_action(const char *action)
@@ -294,7 +323,9 @@ static bool is_call_action(const char *action)
     return is_wechat_call_action(action) || is_device_call_action(action) ||
            in_list_ieq(action, actions, sizeof(actions) / sizeof(actions[0]));
 }
+#endif
 
+#if XIAOTAI_FEATURE_ROOM
 static bool is_join_room_action(const char *action)
 {
     static const char *const actions[] = {
@@ -303,6 +334,7 @@ static bool is_join_room_action(const char *action)
     };
     return in_list_ieq(action, actions, sizeof(actions) / sizeof(actions[0]));
 }
+#endif
 
 /* Returns: 1 valid id parsed, 0 id absent (notification), -1 invalid id type/value. */
 static int parse_jsonrpc_id(View root, xiaotai_cloud_ai_method *out)
@@ -345,6 +377,7 @@ static bool has_forbidden_action_in_object(View obj,
     return false;
 }
 
+#if CLOUD_CONTACTS
 static void parse_call_tool(View params, View payload,
                             bool envelope, xiaotai_cloud_ai_channel required_channel,
                             xiaotai_cloud_ai_method *out)
@@ -355,7 +388,10 @@ static void parse_call_tool(View params, View payload,
     };
     static const char *const id_keys[] = {
         "target_id", "target_device_id", "device_id", "callee_device_id",
-        "peer_id", "open_id", "wx_user_openid",
+        "peer_id",
+#if XIAOTAI_FEATURE_WECHAT
+        "open_id", "wx_user_openid",
+#endif
     };
     static const char *const channel_keys[] = {
         "channel", "contact_type", "target_type", "contact_source", "route", "source",
@@ -423,7 +459,9 @@ static void parse_call_tool(View params, View payload,
     out->media = media;
     out->tool_kind = XIAOTAI_CLOUD_AI_TOOL_CALL_CONTACT;
 }
+#endif
 
+#if XIAOTAI_FEATURE_ROOM
 static void parse_join_room_tool(View params, View payload,
                                  xiaotai_cloud_ai_method *out)
 {
@@ -462,6 +500,7 @@ static void parse_join_room_tool(View params, View payload,
     secure_wipe(pass_buf, sizeof pass_buf);
     out->tool_kind = XIAOTAI_CLOUD_AI_TOOL_JOIN_ROOM;
 }
+#endif
 
 static void parse_method_tool(View root, View method, xiaotai_cloud_ai_method *out)
 {
@@ -472,8 +511,10 @@ static void parse_method_tool(View root, View method, xiaotai_cloud_ai_method *o
     char method_name[48];
     if (string(method, method_name, sizeof method_name) || !method_name[0]) return;
 
+#if CLOUD_CONTACTS
     const bool legacy_call = strcmp(method_name, "call_intent") == 0 ||
                              strcmp(method_name, "ai_call_intent") == 0;
+#endif
     const bool envelope = strcmp(method_name, "device_action") == 0 ||
                           strcmp(method_name, "tools/call") == 0;
 
@@ -505,6 +546,7 @@ static void parse_method_tool(View root, View method, xiaotai_cloud_ai_method *o
         return;
     }
 
+#if CLOUD_CONTACTS
     if (legacy_call) {
         if (params.type != XIAOTAI_JSON_OBJECT) {
             out->tool_kind = XIAOTAI_CLOUD_AI_TOOL_INVALID;
@@ -513,6 +555,7 @@ static void parse_method_tool(View root, View method, xiaotai_cloud_ai_method *o
         parse_call_tool(params, payload, false, XIAOTAI_CLOUD_AI_CHANNEL_AUTO, out);
         return;
     }
+#endif
 
     char action_buf[48] = {0};
     const char *action = method_name;
@@ -534,6 +577,7 @@ static void parse_method_tool(View root, View method, xiaotai_cloud_ai_method *o
         out->tool_kind = XIAOTAI_CLOUD_AI_TOOL_FORBIDDEN;
         return;
     }
+#if CLOUD_CONTACTS
     if (is_call_action(action)) {
         if (params.type != XIAOTAI_JSON_OBJECT) {
             out->tool_kind = XIAOTAI_CLOUD_AI_TOOL_INVALID;
@@ -546,6 +590,8 @@ static void parse_method_tool(View root, View method, xiaotai_cloud_ai_method *o
         parse_call_tool(params, payload, envelope, req_ch, out);
         return;
     }
+#endif
+#if XIAOTAI_FEATURE_ROOM
     if (is_join_room_action(action)) {
         if (params.type != XIAOTAI_JSON_OBJECT) {
             out->tool_kind = XIAOTAI_CLOUD_AI_TOOL_INVALID;
@@ -554,6 +600,7 @@ static void parse_method_tool(View root, View method, xiaotai_cloud_ai_method *o
         parse_join_room_tool(params, payload, out);
         return;
     }
+#endif
 }
 
 xiaotai_err_t xiaotai_cloud_ai_tool_reply(const xiaotai_cloud_ai_message *request, bool ok,
@@ -561,8 +608,14 @@ xiaotai_err_t xiaotai_cloud_ai_tool_reply(const xiaotai_cloud_ai_message *reques
                                           xiaotai_cloud_ai_channel channel, const char *target_id,
                                           const char *matched_name, Packet *out)
 {
+    if (out) memset(out, 0, sizeof *out);
+#if !CLOUD_DEVICE_CALL
+    if (channel == XIAOTAI_CLOUD_AI_CHANNEL_DEVICE) return XIAOTAI_ERR_NOT_SUPPORTED;
+#endif
+#if !XIAOTAI_FEATURE_WECHAT
+    if (channel == XIAOTAI_CLOUD_AI_CHANNEL_WECHAT) return XIAOTAI_ERR_NOT_SUPPORTED;
+#endif
     if (!out) return XIAOTAI_ERR_INVALID_ARG;
-    memset(out, 0, sizeof *out);
     if (!request || request->kind != XIAOTAI_CLOUD_AI_METHOD || !request->u.method.reply_required ||
         !status || !*status || !message || !*message || !cloud_utf8(status) || !cloud_utf8(message) ||
         (unsigned)channel > XIAOTAI_CLOUD_AI_CHANNEL_WECHAT ||
@@ -575,8 +628,13 @@ xiaotai_err_t xiaotai_cloud_ai_tool_reply(const xiaotai_cloud_ai_message *reques
     } else if (msg->id_kind != XIAOTAI_CLOUD_AI_ID_INT ||
                msg->id_int < -XIAOTAI_JSON_INT_MAX || msg->id_int > XIAOTAI_JSON_INT_MAX)
         return XIAOTAI_ERR_INVALID_ARG;
-    const char *contact_type = channel == XIAOTAI_CLOUD_AI_CHANNEL_DEVICE ? "device_call" :
-                               channel == XIAOTAI_CLOUD_AI_CHANNEL_WECHAT ? "wechat_voip" : NULL;
+    const char *contact_type = NULL;
+#if CLOUD_DEVICE_CALL
+    if (channel == XIAOTAI_CLOUD_AI_CHANNEL_DEVICE) contact_type = "device_call";
+#endif
+#if XIAOTAI_FEATURE_WECHAT
+    if (channel == XIAOTAI_CLOUD_AI_CHANNEL_WECHAT) contact_type = "wechat_voip";
+#endif
     xiaotai_json_writer_t w;
     xiaotai_json_writer_init(&w, (char *)out->payload, XIAOTAI_CLOUD_AI_RESPONSE_MAX);
     xiaotai_json_object_begin(&w, NULL);
@@ -664,3 +722,63 @@ xiaotai_err_t xiaotai_cloud_ai_read(const char *text, size_t size, const char *r
     }
     return XIAOTAI_OK;
 }
+#else
+bool xiaotai_cloud_ai_is_command(uint32_t word)
+{
+    (void)word;
+    return false;
+}
+
+xiaotai_err_t xiaotai_cloud_ai_submit(Packet *out)
+{
+    if (out) memset(out, 0, sizeof *out);
+    return XIAOTAI_ERR_NOT_SUPPORTED;
+}
+
+xiaotai_err_t xiaotai_cloud_ai_end(Packet *out)
+{
+    return xiaotai_cloud_ai_submit(out);
+}
+
+xiaotai_err_t xiaotai_cloud_ai_start(const char *request_id, const char *device_id, const char *role,
+                                     xiaotai_cloud_ai_audio_t audio, Packet *out)
+{
+    (void)request_id;
+    (void)device_id;
+    (void)role;
+    (void)audio;
+    if (out) memset(out, 0, sizeof *out);
+    return XIAOTAI_ERR_NOT_SUPPORTED;
+}
+
+xiaotai_err_t xiaotai_cloud_ai_tool_reply(const xiaotai_cloud_ai_message *request, bool ok,
+                                          int32_t error_code, const char *status, const char *message,
+                                          xiaotai_cloud_ai_channel channel, const char *target_id,
+                                          const char *matched_name, Packet *out)
+{
+    (void)request;
+    (void)ok;
+    (void)error_code;
+    (void)status;
+    (void)message;
+    (void)channel;
+    (void)target_id;
+    (void)matched_name;
+    if (out) memset(out, 0, sizeof *out);
+    return XIAOTAI_ERR_NOT_SUPPORTED;
+}
+
+xiaotai_err_t xiaotai_cloud_ai_read(const char *text, size_t size, const char *request_id,
+                                    xiaotai_cloud_ai_audio_t audio, xiaotai_cloud_ai_scratch_t *scratch,
+                                    xiaotai_cloud_ai_message *out, Packet *interrupt)
+{
+    (void)text;
+    (void)size;
+    (void)request_id;
+    (void)audio;
+    (void)scratch;
+    if (out) memset(out, 0, sizeof *out);
+    if (interrupt) memset(interrupt, 0, sizeof *interrupt);
+    return XIAOTAI_ERR_NOT_SUPPORTED;
+}
+#endif

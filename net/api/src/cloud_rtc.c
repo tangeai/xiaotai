@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: MIT
 #include "cloud_rtc_run.h"
+#if XIAOTAI_FEATURE_ROOM
 #include "cloud_roster.h"
+#else
+#include "cloud_signal.h"
+#endif
 #ifdef XIAOTAI_CLOUD_TIRTC
 #include "xiaotai/rtc_tirtc.h"
 enum {
@@ -129,11 +133,15 @@ static xiaotai_err_t mapped(xiaotai_err_t e)
  * can revoke an unclaimed copy, but only the owner can release one in use. */
 static void release_request(Run *r, Request *q)
 {
+#if XIAOTAI_FEATURE_WECHAT
     if (q->rejection) {
         erase(q->rejection, q->rejection_size);
         xiaotai_mem_free(q->rejection);
         q->rejection = NULL;
     }
+#else
+    (void)q;
+#endif
     erase(&r->data->control_command, sizeof r->data->control_command);
 }
 
@@ -150,6 +158,7 @@ static void complete(Run *r, Request *q, xiaotai_err_t result)
     xiaotai_signal_give(&r->control_done);
 }
 
+#if XIAOTAI_FEATURE_WECHAT
 static xiaotai_err_t wait_control(Run *r);
 xiaotai_err_t cloud_reject_invite(Session *s, const char *body, const char *token, uint8_t reason)
 {
@@ -190,7 +199,9 @@ xiaotai_err_t cloud_reject_invite(Session *s, const char *body, const char *toke
     return XIAOTAI_ERR_NOT_SUPPORTED;
 #endif
 }
+#endif
 
+#if XIAOTAI_FEATURE_ROOM
 static xiaotai_err_t room_control(Run *r, xiaotai_rtc_backend_t b, int *detail,
                                   enum Operation op, bool speaking, uint32_t wire)
 {
@@ -240,12 +251,15 @@ static xiaotai_err_t room_control(Run *r, xiaotai_rtc_backend_t b, int *detail,
     }
     return e;
 }
+#endif
 
+#if CLOUD_DEVICE_CALL || XIAOTAI_FEATURE_ROOM
 static xiaotai_err_t domain_control(Run *r, xiaotai_rtc_backend_t b, int *detail)
 {
     Command *cmd = &r->data->control_command;
     Action a;
     memcpy(&a, cmd->data, sizeof a);
+#if XIAOTAI_FEATURE_WECHAT && XIAOTAI_FEATURE_VIDEO_CALL
     if (a.action == RTC(PULL_VIDEO)) {
         if (!r->invitation) return XIAOTAI_ERR_INVALID_STATE;
         if (!++r->data->pull_sequence) ++r->data->pull_sequence;
@@ -253,6 +267,8 @@ static xiaotai_err_t domain_control(Run *r, xiaotai_rtc_backend_t b, int *detail
         const uint8_t enabled = 1;
         return b.ops->command(b.self, r->conn, word, &enabled, 1, detail);
     }
+#endif
+#if CLOUD_DEVICE_CALL
     if (a.action == RTC(CONFIRM_CALL)) {
         if (!r->device || strcmp(a.room_id, r->data->room)) return XIAOTAI_ERR_INVALID_STATE;
         xiaotai_json_writer_t w;
@@ -264,6 +280,8 @@ static xiaotai_err_t domain_control(Run *r, xiaotai_rtc_backend_t b, int *detail
         if (xiaotai_json_writer_end(&w, &n)) return XIAOTAI_ERR_INVALID_ARG;
         return b.ops->command(b.self, r->conn, CALL_WORD, cmd->data, n, detail);
     }
+#endif
+#if XIAOTAI_FEATURE_ROOM
     if (!r->roster) return XIAOTAI_ERR_INVALID_STATE;
     Requests *set = &r->roster->requests;
     for (size_t i = 0; i < set->count; ++i)
@@ -284,7 +302,11 @@ static xiaotai_err_t domain_control(Run *r, xiaotai_rtc_backend_t b, int *detail
         if (join) set->joining = 0;
     }
     return e;
+#else
+    return XIAOTAI_ERR_NOT_SUPPORTED;
+#endif
 }
+#endif
 
 static void execute(Run *r, xiaotai_rtc_backend_t b)
 {
@@ -299,22 +321,32 @@ static void execute(Run *r, xiaotai_rtc_backend_t b)
         e = XIAOTAI_ERR_INVALID_STATE;
     else if (!left_ms(q->deadline))
         e = XIAOTAI_ERR_TIMEOUT;
+#if XIAOTAI_FEATURE_WECHAT
     else if (q->op == REJECT_INVITE && b.ops->reject_service)
         e = b.ops->reject_service(b.self, q->rejection, q->rejection + strlen(q->rejection) + 1, q->stream, &detail);
+#endif
     else if (caps && !(q->op == KEY ? caps->key_requests : q->op == VIDEO ? caps->video : caps->services))
         e = XIAOTAI_ERR_NOT_SUPPORTED;
+#if CLOUD_VIDEO
     else if (q->op == VIDEO && b.ops->subscribe_video)
         e = b.ops->subscribe_video(b.self, r->conn, q->stream, q->on, &detail);
+#endif
     else if (q->op == AUDIO && b.ops->subscribe_audio)
         e = b.ops->subscribe_audio(b.self, r->conn, q->stream, q->on, &detail);
+#if CLOUD_VIDEO
     else if (q->op == KEY && b.ops->request_key)
         e = b.ops->request_key(b.self, r->conn, q->stream, &detail);
+#endif
+#if CLOUD_DEVICE_CALL || XIAOTAI_FEATURE_ROOM
     else if (domain && b.ops->command)
         e = domain_control(r, b, &detail);
+#endif
+#if XIAOTAI_FEATURE_ROOM
     else if (q->op >= JOIN_ROOM && b.ops->command)
         e = room_control(r, b, &detail, q->op, q->on, 0);
+#endif
     else if (q->op == COMMAND && b.ops->command) {
-#if defined(XIAOTAI_LIVE_PACKET_AUDIO) && XIAOTAI_LIVE_PACKET_AUDIO
+#if defined(XIAOTAI_LIVE_PACKET_AUDIO) && XIAOTAI_LIVE_PACKET_AUDIO && XIAOTAI_FEATURE_AI_TALK
         const Command *out = &r->data->control_command;
         const bool cut = r->turn && !r->turn->closed &&
                          turn_method(out->word, out->data, out->size) == TURN_CUT;
@@ -322,7 +354,7 @@ static void execute(Run *r, xiaotai_rtc_backend_t b)
 #endif
         e = b.ops->command(b.self, r->conn, r->data->control_command.word,
                            r->data->control_command.data, r->data->control_command.size, &detail);
-#if defined(XIAOTAI_LIVE_PACKET_AUDIO) && XIAOTAI_LIVE_PACKET_AUDIO
+#if defined(XIAOTAI_LIVE_PACKET_AUDIO) && XIAOTAI_LIVE_PACKET_AUDIO && XIAOTAI_FEATURE_AI_TALK
         if (e && cut) r->delivery_failed = true;
 #endif
     }
@@ -434,11 +466,27 @@ xiaotai_err_t xiaotai_cloud_service_rtc_subscribe_audio(Session *s, uint64_t gen
 }
 xiaotai_err_t xiaotai_cloud_service_rtc_subscribe_video(Session *s, uint64_t gen, uint8_t stream, bool on)
 {
+#if CLOUD_VIDEO
     return control(s, gen, VIDEO, stream, on, 0, NULL, 0);
+#else
+    (void)s;
+    (void)gen;
+    (void)stream;
+    (void)on;
+    return XIAOTAI_ERR_NOT_SUPPORTED;
+#endif
 }
+
 xiaotai_err_t xiaotai_cloud_service_rtc_request_key(Session *s, uint64_t gen, uint8_t stream)
 {
+#if CLOUD_VIDEO
     return control(s, gen, KEY, stream, false, 0, NULL, 0);
+#else
+    (void)s;
+    (void)gen;
+    (void)stream;
+    return XIAOTAI_ERR_NOT_SUPPORTED;
+#endif
 }
 xiaotai_err_t xiaotai_cloud_service_rtc_send_command(Session *s, uint64_t gen, uint32_t word,
                                                      const uint8_t *data, size_t size)
@@ -448,6 +496,15 @@ xiaotai_err_t xiaotai_cloud_service_rtc_send_command(Session *s, uint64_t gen, u
 
 xiaotai_err_t xiaotai_cloud_service_rtc_send(Session *s, const Action *a)
 {
+#if !CLOUD_DEVICE_CALL
+    if (a && a->action == RTC(CONFIRM_CALL)) return XIAOTAI_ERR_NOT_SUPPORTED;
+#endif
+#if !XIAOTAI_FEATURE_WECHAT || !XIAOTAI_FEATURE_VIDEO_CALL
+    if (a && a->action == RTC(PULL_VIDEO)) return XIAOTAI_ERR_NOT_SUPPORTED;
+#endif
+#if !XIAOTAI_FEATURE_ROOM
+    if (a && a->action >= RTC(JOIN_ROOM) && a->action <= RTC(LEAVE_ROOM)) return XIAOTAI_ERR_NOT_SUPPORTED;
+#endif
     if (!s || !a || !a->generation || a->action < RTC(CONFIRM_CALL) || a->action > RTC(LEAVE_ROOM))
         return XIAOTAI_ERR_INVALID_ARG;
     xiaotai_err_t e = field(a->room_id, sizeof a->room_id, a->action == RTC(CONFIRM_CALL));
@@ -461,20 +518,42 @@ xiaotai_err_t xiaotai_cloud_service_rtc_send(Session *s, const Action *a)
 
 xiaotai_err_t xiaotai_cloud_service_room_rtc_join(Session *s, uint64_t gen)
 {
+#if XIAOTAI_FEATURE_ROOM
     return control(s, gen, JOIN_ROOM, 0, false, 0, NULL, 0);
+#else
+    (void)s;
+    (void)gen;
+    return XIAOTAI_ERR_NOT_SUPPORTED;
+#endif
 }
+
 xiaotai_err_t xiaotai_cloud_service_room_rtc_mic(Session *s, uint64_t gen, bool on)
 {
+#if XIAOTAI_FEATURE_ROOM
     return control(s, gen, MIC, 0, on, 0, NULL, 0);
+#else
+    (void)s;
+    (void)gen;
+    (void)on;
+    return XIAOTAI_ERR_NOT_SUPPORTED;
+#endif
 }
+
 xiaotai_err_t xiaotai_cloud_service_room_rtc_leave(Session *s, uint64_t gen)
 {
+#if XIAOTAI_FEATURE_ROOM
     return control(s, gen, LEAVE_ROOM, 0, false, 0, NULL, 0);
+#else
+    (void)s;
+    (void)gen;
+    return XIAOTAI_ERR_NOT_SUPPORTED;
+#endif
 }
 
 xiaotai_err_t xiaotai_cloud_service_room_member_read(Session *s, uint64_t gen, uint64_t revision, uint16_t index,
                                                      xiaotai_cloud_service_room_member *out)
 {
+#if XIAOTAI_FEATURE_ROOM
     if (!out) return XIAOTAI_ERR_INVALID_ARG;
     *out = (xiaotai_cloud_service_room_member){.revision = 0};
     if (!gen) return XIAOTAI_ERR_INVALID_ARG;
@@ -510,18 +589,30 @@ xiaotai_err_t xiaotai_cloud_service_room_member_read(Session *s, uint64_t gen, u
         xiaotai_critical_exit(&r->lock);
     }
     return cloud_leave(s, BUSINESS, e);
+#else
+    (void)s;
+    (void)gen;
+    (void)revision;
+    (void)index;
+    if (out) memset(out, 0, sizeof *out);
+    return XIAOTAI_ERR_NOT_SUPPORTED;
+#endif
 }
 
+#if CLOUD_CONTACTS || XIAOTAI_FEATURE_ROOM
 static void publish_signal(Run *r, Signal signal)
 {
     signal.generation = r->generation;
     if (xiaotai_event_emit(XIAOTAI_EVENT_CLOUD_SERVICE_RTC_SIGNAL, NULL, &signal, sizeof signal))
         r->delivery_failed = true;
 }
+#endif
 
+#if CLOUD_CONTACTS
 static void call_signal(Run *r, const uint8_t *data, size_t size)
 {
     Signal signal = {.kind = RTC(CALL_CONFIRMED)};
+#if CLOUD_DEVICE_CALL
     if (r->device || r->mode == RTC(LISTEN)) {
         xiaotai_json_doc_t doc;
         xiaotai_json_token_t tokens[48];
@@ -530,10 +621,20 @@ static void call_signal(Run *r, const uint8_t *data, size_t size)
             !read_room(&doc, xiaotai_json_get(&doc, 0, "room_id"), signal.room_id)) return;
         if (*r->data->room && strcmp(signal.room_id, r->data->room))
             signal.result = XIAOTAI_ERR_INVALID_RESPONSE;
-    } else if (!r->invitation) return;
-    publish_signal(r, signal);
+        publish_signal(r, signal);
+        return;
+    }
+#else
+    (void)data;
+    (void)size;
+#endif
+#if XIAOTAI_FEATURE_WECHAT
+    if (r->invitation) publish_signal(r, signal);
+#endif
 }
+#endif
 
+#if XIAOTAI_FEATURE_ROOM
 static void room_signal(Run *r, const uint8_t *data, size_t size)
 {
     xiaotai_json_doc_t doc;
@@ -570,6 +671,7 @@ static void room_signal(Run *r, const uint8_t *data, size_t size)
             release_members(&book->slots[i]);
     publish_signal(r, (Signal){.kind = RTC(MEMBERS_CHANGED)});
 }
+#endif
 
 static xiaotai_err_t emit_command(Run *r, uint32_t word, const uint8_t *data, uint16_t size)
 {
@@ -585,8 +687,12 @@ static void post(Run *r, bool key, uint8_t stream, uint32_t word, const uint8_t 
         const Key request = {r->generation, stream};
         e = xiaotai_event_emit(XIAOTAI_EVENT_CLOUD_SERVICE_RTC_KEY, NULL, &request, sizeof request);
     } else {
+#if XIAOTAI_FEATURE_ROOM
         if (word == ROOM_WORD && r->roster && *r->data->room) room_signal(r, data, size);
+#endif
+#if CLOUD_CONTACTS
         if (word == CALL_WORD) call_signal(r, data, size);
+#endif
         e = emit_command(r, word, data, size);
     }
     if (e) r->delivery_failed = true;
@@ -642,7 +748,7 @@ void cloud_rtc_notify(Run *r, xiaotai_rtc_conn_t conn, bool key, uint8_t stream,
 
 static void on_command(void *ctx, xiaotai_rtc_conn_t conn, uint32_t word, const uint8_t *data, size_t size)
 {
-#if defined(XIAOTAI_LIVE_PACKET_AUDIO) && XIAOTAI_LIVE_PACKET_AUDIO
+#if defined(XIAOTAI_LIVE_PACKET_AUDIO) && XIAOTAI_LIVE_PACKET_AUDIO && XIAOTAI_FEATURE_AI_TALK
     Run *r = ctx;
     /* A backend can publish a connection and its first batch from the same
      * call. Stage that batch, but expose no events before CONNECTED. */
@@ -660,10 +766,12 @@ static void on_command(void *ctx, xiaotai_rtc_conn_t conn, uint32_t word, const 
 #endif
     cloud_rtc_notify(ctx, conn, false, 0, word, data, size);
 }
+#if CLOUD_VIDEO
 static void on_key(void *ctx, xiaotai_rtc_conn_t conn, uint8_t stream)
 {
     cloud_rtc_notify(ctx, conn, true, stream, 0, NULL, 0);
 }
+#endif
 
 static void seal(Run *r)
 {
@@ -872,7 +980,9 @@ static void drive(Run *r, xiaotai_rtc_backend_t b)
             continue;
         }
         if (phase == PENDING) {
+#if XIAOTAI_FEATURE_WECHAT
             if (r->invitation) XIAOTAI_LOGI("rtc", "WHIP READY rtc=%llu", (unsigned long long)r->generation);
+#endif
             run_phase_set(r, DIALING);
             r->deadline = after_ms(r->session->data->opts.http_ms);
             xiaotai_err_t (*dial)(void *, const char *, const char *, uint32_t, int *) =
@@ -886,9 +996,13 @@ static void drive(Run *r, xiaotai_rtc_backend_t b)
             continue;
         }
         if (r->conn && (phase == DIALING || (phase == READY && r->mode == RTC(LISTEN)))) {
+#if XIAOTAI_FEATURE_ROOM
             r->join_deadline = after_ms(10000);
+#endif
             run_phase_set(r, CONNECTED);
+#if XIAOTAI_FEATURE_WECHAT
             if (r->invitation) XIAOTAI_LOGI("rtc", "WHIP CONNECTED rtc=%llu", (unsigned long long)r->generation);
+#endif
             if ((r->result = emit(r, RTC(CONNECTED))))
                 break;
             cloud_rtc_live_notify();
@@ -942,7 +1056,7 @@ static void owner(void *arg)
     /* Login owns this identity copy. Login replacement and session release
      * both require done, so the owner can borrow it without taking the gate. */
     Session *s = r->session;
-#ifdef XIAOTAI_CLOUD_TIRTC
+#if defined(XIAOTAI_CLOUD_TIRTC) && CLOUD_VIDEO
     if (r->pool_frame_bytes)
         r->pool = xiaotai_mem_alloc(XIAOTAI_MEM_BULK,
                                     (size_t)CLOUD_RTC_VIDEO_POOL_SLOTS * r->pool_frame_bytes);
@@ -966,7 +1080,9 @@ static void owner(void *arg)
                                 .on_frame = cloud_rtc_on_frame,
                                 .on_subscription = cloud_rtc_on_subscription,
                                 .on_command = on_command,
+#if CLOUD_VIDEO
                                 .on_key_request = on_key,
+#endif
                                 .on_ended = ended};
     int detail = 0;
     cloud_rtc_frame_publish(r);
@@ -1003,6 +1119,7 @@ static void owner(void *arg)
     emit(r, RTC(ENDED));
     if (!e)
         drain(r, b);
+#if XIAOTAI_FEATURE_WECHAT
     if (r->invitation) {
         signal_lock(s);
         Invitation *slots[] = {&s->data->signals.incoming, &s->data->signals.outgoing};
@@ -1011,6 +1128,7 @@ static void owner(void *arg)
                 cloud_clear_invitation(slots[i]);
         signal_unlock(s);
     }
+#endif
     const uint64_t closed_gen = r->generation;
     erase(&r->data->access, sizeof r->data->access);
     cloud_rtc_live_unpublish(r);
@@ -1033,14 +1151,16 @@ void cloud_rtc_collect(Session *s)
     xiaotai_signal_deinit(&r->pins_drained);
     xiaotai_signal_deinit(&r->control_done);
     xiaotai_signal_deinit(&r->wake);
+#if XIAOTAI_FEATURE_ROOM
     if (r->roster) {
         for (unsigned i = 0; i < 3; ++i)
             release_members(&r->roster->slots[i]);
         xiaotai_mem_free(r->roster->requests.items);
         xiaotai_mem_free(r->roster);
     }
+#endif
     xiaotai_mem_free(r->pool);
-#if defined(XIAOTAI_LIVE_PACKET_AUDIO) && XIAOTAI_LIVE_PACKET_AUDIO
+#if defined(XIAOTAI_LIVE_PACKET_AUDIO) && XIAOTAI_LIVE_PACKET_AUDIO && XIAOTAI_FEATURE_AI_TALK
     if (r->turn) {
         erase(r->turn, sizeof *r->turn);
         xiaotai_mem_free(r->turn);
@@ -1086,7 +1206,7 @@ static xiaotai_err_t launch(Session *s, Mode mode, uint64_t generation)
     r->session = s;
     r->generation = generation;
     r->mode = mode;
-#ifdef XIAOTAI_CLOUD_TIRTC
+#if defined(XIAOTAI_CLOUD_TIRTC) && CLOUD_VIDEO
     /* Snapshot under BUSINESS before publishing the run. A later profile
      * must not change the video storage borrowed by this owner. */
     const CloudNoVideo v = s->data->no_video;
@@ -1103,8 +1223,10 @@ static xiaotai_err_t launch(Session *s, Mode mode, uint64_t generation)
     r->control.state = FREE;
     r->bridge_state = BRIDGE_OPEN;
     r->phase = STARTING;
+#if XIAOTAI_FEATURE_ROOM
     r->roster_published = 3U;
     r->roster_pinned = 3U;
+#endif
     xiaotai_err_t e = xiaotai_signal_init(&r->wake);
     if (!e) {
         e = xiaotai_signal_init(&r->control_done);
@@ -1192,16 +1314,25 @@ xiaotai_err_t xiaotai_cloud_service_rtc_connect(Session *s, uint64_t generation,
              !run_phase_cas(r, READY, WRITING))
         e = XIAOTAI_ERR_INVALID_STATE;
     else {
+#if XIAOTAI_FEATURE_WECHAT || XIAOTAI_FEATURE_ROOM
         signal_lock(s);
-        bool stale = (s->voip_access_id && s->voip_access_id != s->data->signals.outgoing.id &&
-                      s->voip_access_id != s->data->signals.incoming.id) ||
-                     (!s->device_access && *s->data->access_room && strcmp(s->data->access_room, s->data->signals.room.id));
+        bool stale = false;
+#if XIAOTAI_FEATURE_WECHAT
+        stale = s->voip_access_id && s->voip_access_id != s->data->signals.outgoing.id &&
+                s->voip_access_id != s->data->signals.incoming.id;
+#endif
+#if XIAOTAI_FEATURE_ROOM
+        stale = stale || (!s->device_access && *s->data->access_room &&
+                          strcmp(s->data->access_room, s->data->signals.room.id));
+#endif
         signal_unlock(s);
         if (stale) {
             invalidate_access(s);
             run_phase_set(r, READY);
             return cloud_leave(s, BUSINESS, XIAOTAI_ERR_INVALID_STATE);
         }
+#endif
+#if XIAOTAI_FEATURE_ROOM
         if (!s->device_access && *s->data->access_room) {
             r->roster = xiaotai_mem_calloc(XIAOTAI_MEM_BULK, 1, sizeof *r->roster);
             if (!r->roster) {
@@ -1213,10 +1344,15 @@ xiaotai_err_t xiaotai_cloud_service_rtc_connect(Session *s, uint64_t generation,
             r->roster_pinned = 3U;
             xiaotai_critical_exit(&r->lock);
         }
+#endif
+#if XIAOTAI_FEATURE_WECHAT
         r->invitation = s->voip_access_id;
         r->invitation_epoch = online_generation(s);
+#endif
         strcpy(r->data->room, s->data->access_room);
+#if CLOUD_DEVICE_CALL
         r->device = s->device_access;
+#endif
 #if defined(XIAOTAI_LIVE_PACKET_AUDIO) && XIAOTAI_LIVE_PACKET_AUDIO
         /* Access distinguishes a dialled call, an invitation, a room and
          * an assistant. The latter two share stream 1. Never infer a codec
@@ -1227,6 +1363,7 @@ xiaotai_err_t xiaotai_cloud_service_rtc_connect(Session *s, uint64_t generation,
                 formats.down = XIAOTAI_AUDIO_DOWN_TAGGED_PCMA_OR_OPUS;
             else {
                 formats.down = XIAOTAI_AUDIO_DOWN_OPUS_16K_PACKET;
+#if XIAOTAI_FEATURE_AI_TALK
                 if (!r->data->room[0]) {
                     r->turn = xiaotai_mem_calloc(XIAOTAI_MEM_BULK, 1, sizeof *r->turn);
                     if (!r->turn) {
@@ -1235,6 +1372,7 @@ xiaotai_err_t xiaotai_cloud_service_rtc_connect(Session *s, uint64_t generation,
                     }
                     formats.up = XIAOTAI_AUDIO_UP_OPUS_16K;
                 }
+#endif
             }
         }
         xiaotai_critical_enter(&r->lock);

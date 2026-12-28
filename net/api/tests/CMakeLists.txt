@@ -103,16 +103,19 @@ target_include_directories(cloud_service PRIVATE ../../rtc/include ../../rtc/tir
 
 set_source_files_properties(live_pump_test.c ../src/live_pump.c PROPERTIES
     INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}/../../../core/media/include")
-xiaotai_host_test(net_live_pump SOURCES live_pump_test.c
-    ${rtc_sources} ../src/live_pump.c LINK xiaotai_api INCLUDE_ONLY xiaotai_hal)
-target_compile_definitions(net_live_pump PRIVATE LIVE_PUMP_INTERLEAVING_TEST XIAOTAI_CLOUD_TIRTC=1)
-target_link_options(net_live_pump PRIVATE
-    LINKER:--wrap=xiaotai_delay_ms
-    LINKER:--wrap=xiaotai_media_take LINKER:--wrap=xiaotai_media_submit
-    LINKER:--wrap=xiaotai_task_create
-    LINKER:--wrap=xiaotai_clock_synced LINKER:--wrap=xiaotai_clock_unix_ms
-    LINKER:--wrap=xiaotai_random)
-target_include_directories(net_live_pump PRIVATE ../src ../../rtc/include ../../rtc/tirtc/include)
+function(test_live_pump target api)
+    xiaotai_host_test(${target} SOURCES live_pump_test.c
+        ${rtc_sources} ../src/live_pump.c LINK ${api} INCLUDE_ONLY xiaotai_hal)
+    target_compile_definitions(${target} PRIVATE LIVE_PUMP_INTERLEAVING_TEST XIAOTAI_CLOUD_TIRTC=1)
+    target_link_options(${target} PRIVATE
+        LINKER:--wrap=xiaotai_delay_ms
+        LINKER:--wrap=xiaotai_media_take LINKER:--wrap=xiaotai_media_submit
+        LINKER:--wrap=xiaotai_task_create
+        LINKER:--wrap=xiaotai_clock_synced LINKER:--wrap=xiaotai_clock_unix_ms
+        LINKER:--wrap=xiaotai_random)
+    target_include_directories(${target} PRIVATE ../src ../../rtc/include ../../rtc/tirtc/include)
+endfunction()
+test_live_pump(net_live_pump xiaotai_api)
 
 # Opt in only for this replay. The cloud_service and net_live_pump targets
 # continue to exercise the default bridge without any extra staging.
@@ -158,3 +161,49 @@ xiaotai_host_test(net_cloud_ai_wire SOURCES cloud_ai_wire_test.c LINK xiaotai_ap
 
 xiaotai_host_test(net_bind_tts SOURCES bind_tts_test.c LINK xiaotai_api pthread)
 target_link_options(net_bind_tts PRIVATE LINKER:--wrap=xiaotai_mqtt_subscribe)
+
+# Compile the actual component sources in isolation. Linking xiaotai_api as a
+# fallback here would hide missing definitions in a pruned variant.
+if(XIAOTAI_HOST_SANITIZE)
+    set(feature_sources ${api_sources})
+    list(TRANSFORM feature_sources PREPEND "../")
+    get_target_property(feature_deps xiaotai_api LINK_LIBRARIES)
+    get_target_property(feature_dirs xiaotai_api INCLUDE_DIRECTORIES)
+    # CALL, WECHAT, AI_TALK, ROOM, VIDEO_CALL, LIVE_VIEW
+    function(test_api_features bits)
+        set(target net_api_features_${bits})
+        add_library(${target}_lib STATIC ${feature_sources})
+        target_link_libraries(${target}_lib PUBLIC ${feature_deps})
+        target_include_directories(${target}_lib PUBLIC ../include PRIVATE ${feature_dirs})
+        target_compile_definitions(${target}_lib PRIVATE XIAOTAI_RTC_SEPARATE_BRIDGE=1 XIAOTAI_LIVE_PACKET_AUDIO=1)
+        xiaotai_host_test(${target} SOURCES feature_test.c LINK ${target}_lib)
+        if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+            # The RTC replay also includes the session's inline strnlen validation.
+            target_compile_definitions(${target}_lib PRIVATE _POSIX_C_SOURCE=200809L)
+            target_compile_definitions(${target} PRIVATE _POSIX_C_SOURCE=200809L)
+        endif()
+        set_target_properties(${target} ${target}_lib PROPERTIES C_STANDARD 11 C_EXTENSIONS OFF)
+        target_link_options(${target} PRIVATE LINKER:--wrap=xiaotai_clock_synced LINKER:--wrap=xiaotai_clock_unix_ms)
+        set(index 0)
+        foreach(feature CALL WECHAT AI_TALK ROOM VIDEO_CALL LIVE_VIEW)
+            string(SUBSTRING "${bits}" ${index} 1 bit)
+            set(XIAOTAI_FEATURE_${feature} ${bit})
+            target_compile_definitions(${target} PRIVATE XIAOTAI_FEATURE_${feature}=${bit})
+            math(EXPR index "${index} + 1")
+        endforeach()
+        cloud_feature_options(${target}_lib)
+        if(bits STREQUAL "010000")
+            target_include_directories(${target} PRIVATE ../src ${feature_dirs})
+            target_compile_definitions(${target} PRIVATE WECHAT_RTC_REPLAY=1 XIAOTAI_LIVE_PACKET_AUDIO=1)
+            target_link_options(${target} PRIVATE LINKER:--wrap=xiaotai_event_emit)
+        endif()
+        if(bits STREQUAL "001001")
+            # LISTEN video uplink and AI DIAL without device or video calls.
+            test_live_pump(net_live_pump_view ${target}_lib)
+            cloud_feature_options(net_live_pump_view)
+        endif()
+    endfunction()
+    foreach(bits 001000 111100 100010 111111 000001 000000 010000 000100 000010 101000 001001)
+        test_api_features(${bits})
+    endforeach()
+endif()

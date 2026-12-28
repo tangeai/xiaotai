@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #pragma once
+#include "feature_defaults.h"
 #include "xiaotai/cloud_contacts.h"
 #include "xiaotai/json_view.h"
 #include "cloud_utf8.h"
@@ -13,8 +14,10 @@ static inline bool cloud_contact_entry(xiaotai_json_view_t item, xiaotai_cloud_s
     if (!xiaotai_json_view_get(&item, "type", &value)) return false;
     if (xiaotai_json_view_equals(&value, "device"))
         c->source = XIAOTAI_CLOUD_SERVICE_CONTACT_DEVICE;
+#if XIAOTAI_FEATURE_WECHAT
     else if (xiaotai_json_view_equals(&value, "voip"))
         c->source = XIAOTAI_CLOUD_SERVICE_CONTACT_WECHAT;
+#endif
     else
         return false;
     if (!xiaotai_json_view_get(&item, "device_id", &value) ||

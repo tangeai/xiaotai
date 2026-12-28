@@ -14,13 +14,20 @@
 #define TEMP_TOKEN "loop-temp-token"
 #define TEMP_CLIENT "loop-guest"
 
+#if CLOUD_CONTACTS
 static const char CONTACTS[] =
     "{\"code\":200,\"data\":{\"contacts\":["
     "{\"type\":\"device\",\"device_id\":\"dev-kitchen\",\"remark\":\"Kitchen\",\"online\":true,"
     "\"number\":\"8001\"},"
+#if XIAOTAI_FEATURE_WECHAT
     "{\"type\":\"voip\",\"device_id\":\"wx-alice\",\"name\":\"Alice\"},"
-    "{\"type\":\"device\",\"device_id\":\"dev-study\",\"device_name\":\"Study\",\"online\":false},"
-    "{\"type\":\"voip\",\"device_id\":\"wx-bob\",\"name\":\"Bob\"}]}}";
+#endif
+    "{\"type\":\"device\",\"device_id\":\"dev-study\",\"device_name\":\"Study\",\"online\":false}"
+#if XIAOTAI_FEATURE_WECHAT
+    ",{\"type\":\"voip\",\"device_id\":\"wx-bob\",\"name\":\"Bob\"}"
+#endif
+    "]}}";
+#endif
 
 static const char *header(const xiaotai_api_request_t *request, const char *name)
 {
@@ -140,6 +147,7 @@ xiaotai_err_t xiaotai_api_loopback_transport(void *ctx, const xiaotai_api_reques
     const char *path = request->path;
     const bool post = request->method == XIAOTAI_API_POST;
     bool known = true, accepted = false, unsigned_report = false;
+    good[0] = 0;
     if (post && !strcmp(path, XIAOTAI_API_PATH_TOKEN)) {
         accepted = signed_by(lb, request) && equal(header(request, "X-Mac"), lb->fingerprint) && lb->session;
         if (accepted) snprintf(good, sizeof good, "{\"code\":200,\"data\":{\"mqtt_token\":\"%s\"}}", lb->session);
@@ -153,18 +161,26 @@ xiaotai_err_t xiaotai_api_loopback_transport(void *ctx, const xiaotai_api_reques
     } else if (post && !strcmp(path, XIAOTAI_API_PATH_PROFILE)) {
         accepted = bearer_ok(lb, request) && json_object(request->body, request->body_size);
         snprintf(good, sizeof good, "{\"code\":200,\"data\":{}}");
+#if XIAOTAI_FEATURE_AI_TALK
     } else if (!post && !strcmp(path, XIAOTAI_API_PATH_AI_TOKEN)) {
         accepted = bearer_ok(lb, request);
         snprintf(good, sizeof good,
                  "{\"code\":200,\"data\":{\"peer_id\":\"agent-loopback\",\"token\":\"ai-loopback\","
                  "\"role_id\":\"role-loopback\"}}");
+#endif
+#if CLOUD_CONTACTS
     } else if (!post && !strcmp(path, XIAOTAI_API_PATH_CONTACTS)) {
         accepted = bearer_ok(lb, request);
         good[0] = '\0';
+#endif
     } else {
         known = false;
     }
+#if CLOUD_CONTACTS
     const char *body = good[0] ? good : CONTACTS;
+#else
+    const char *body = good;
+#endif
     const xiaotai_api_fault_t kind = lb->fault;
     lb->fault = XIAOTAI_API_FAULT_NONE;
     xiaotai_err_t err;
@@ -214,7 +230,9 @@ typedef struct {
     xiaotai_api_binding_t binding;
     Identity identity;
     char token[64];
+#if CLOUD_CONTACTS
     DemoBook book, saved;
+#endif
 } Replay;
 
 /* Native samples link no discovery client. Match endpoint_url.c's HTTP
@@ -318,6 +336,7 @@ static bool replay_addresses(Replay *w, const Session *s, const xiaotai_cloud_se
     return true;
 }
 
+#if CLOUD_CONTACTS
 static xiaotai_err_t replay_contacts(Replay *w)
 {
     size_t n, count;
@@ -333,6 +352,7 @@ static xiaotai_err_t replay_contacts(Replay *w)
         w->book.stats = stats;
     return e;
 }
+#endif
 
 static bool replay_faults(Replay *w, const xiaotai_api_auth_t *auth, Diagnostic *out)
 {
@@ -349,10 +369,14 @@ static bool replay_faults(Replay *w, const xiaotai_api_auth_t *auth, Diagnostic 
         {XIAOTAI_API_FAULT_OVERSIZE, XIAOTAI_ERR_INVALID_SIZE},
         {XIAOTAI_API_FAULT_CODE, XIAOTAI_FAIL},
     };
+#if CLOUD_CONTACTS
     memcpy(&w->saved, &w->book, sizeof w->book);
+#endif
     for (size_t i = 0; i < sizeof cases / sizeof *cases; ++i) {
+        xiaotai_err_t e;
+#if CLOUD_CONTACTS
         w->server.fault = cases[i].fault;
-        xiaotai_err_t e = replay_contacts(w);
+        e = replay_contacts(w);
         // The contact decoder rejects a non-200 business code as an invalid envelope.
         xiaotai_err_t expected = cases[i].fault == XIAOTAI_API_FAULT_CODE
                                      ? XIAOTAI_ERR_INVALID_RESPONSE : cases[i].expected;
@@ -361,6 +385,7 @@ static bool replay_faults(Replay *w, const xiaotai_api_auth_t *auth, Diagnostic 
             if (e == expected && !memcmp(&w->saved, &w->book, sizeof w->book))
                 ++out->faults_safe;
         }
+#endif
         // Distinguish an erroneous successful write from the original token.
         strcpy(w->token, "kept");
         w->server.fault = cases[i].fault;
@@ -372,7 +397,8 @@ static bool replay_faults(Replay *w, const xiaotai_api_auth_t *auth, Diagnostic 
         }
         strcpy(w->token, w->server.session);
     }
-    return out->faults_total == 16 && out->faults_safe == 16;
+    const size_t expected = (CLOUD_CONTACTS ? 2U : 1U) * (sizeof cases / sizeof *cases);
+    return out->faults_total == expected && out->faults_safe == expected;
 }
 
 static bool replay(Replay *w, const xiaotai_cloud_service_profile_fields *f, Diagnostic *out)
@@ -413,12 +439,16 @@ static bool replay(Replay *w, const xiaotai_cloud_service_profile_fields *f, Dia
     if (submit_profile(&w->api, w->device, w->token, f, &w->request, NULL))
         return false;
     out->profiled = true;
+#if CLOUD_CONTACTS
     if (!*w->call || replay_contacts(w))
         return false;
     out->contacts = w->book.stats.count;
     out->devices = w->book.stats.devices;
     out->wechat = w->book.stats.wechat;
-    return out->contacts == 4 && out->devices == 2 && out->wechat == 2 && replay_faults(w, &auth, out);
+    if (out->devices != 2 || out->wechat != (XIAOTAI_FEATURE_WECHAT ? 2 : 0) ||
+        out->contacts != out->devices + out->wechat) return false;
+#endif
+    return replay_faults(w, &auth, out);
 }
 
 xiaotai_err_t xiaotai_cloud_service_selftest(const Session *s, const xiaotai_cloud_service_session_options *opts,

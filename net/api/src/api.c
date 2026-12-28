@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+#include "feature_defaults.h"
 /* The device's HTTP business API (xiaotai/api.h): signature, envelopes, the
  * requests and the grant. Request scratch is wiped before release. */
 #include "xiaotai/api.h"
@@ -306,6 +307,7 @@ xiaotai_err_t xiaotai_api_profile(const xiaotai_api_t *api, const char *device_b
 xiaotai_err_t xiaotai_api_contacts(const xiaotai_api_t *api, const char *call_base, const char *bearer, size_t *size,
                                    xiaotai_api_result_t *result)
 {
+#if CLOUD_CONTACTS
     xiaotai_api_result_t local;
     if (!result) result = &local;
     result_reset(result, XIAOTAI_API_PATH_CONTACTS);
@@ -316,8 +318,17 @@ xiaotai_err_t xiaotai_api_contacts(const xiaotai_api_t *api, const char *call_ba
     if (result->status != 200) return XIAOTAI_FAIL;
     *size = result->body_bytes;
     return XIAOTAI_OK;
+#else
+    (void)api;
+    (void)call_base;
+    (void)bearer;
+    if (size) *size = 0;
+    if (result) memset(result, 0, sizeof *result);
+    return XIAOTAI_ERR_NOT_SUPPORTED;
+#endif
 }
 
+#if XIAOTAI_FEATURE_AI_TALK
 xiaotai_err_t cloud_decode_ai(const char *body, size_t size, xiaotai_api_ai_t *out)
 {
     reply_doc_t r;
@@ -337,10 +348,12 @@ xiaotai_err_t cloud_decode_ai(const char *body, size_t size, xiaotai_api_ai_t *o
     wipe(&value, sizeof value);
     return ok ? XIAOTAI_OK : XIAOTAI_ERR_INVALID_RESPONSE;
 }
+#endif
 
 xiaotai_err_t xiaotai_api_ai_token(const xiaotai_api_t *api, const char *ai_base, const char *bearer,
                                    xiaotai_api_ai_t *out, xiaotai_api_result_t *result)
 {
+#if XIAOTAI_FEATURE_AI_TALK
     xiaotai_api_result_t local;
     if (!result) result = &local;
     result_reset(result, XIAOTAI_API_PATH_AI_TOKEN);
@@ -350,6 +363,14 @@ xiaotai_err_t xiaotai_api_ai_token(const xiaotai_api_t *api, const char *ai_base
     err = envelope_ok(result);
     if (err != XIAOTAI_OK) return err;
     return cloud_decode_ai(api->body, result->body_bytes, out);
+#else
+    (void)api;
+    (void)ai_base;
+    (void)bearer;
+    if (out) memset(out, 0, sizeof *out);
+    if (result) memset(result, 0, sizeof *result);
+    return XIAOTAI_ERR_NOT_SUPPORTED;
+#endif
 }
 
 xiaotai_err_t xiaotai_api_session(const xiaotai_api_t *api, const char *base, const char *path, const char *bearer,

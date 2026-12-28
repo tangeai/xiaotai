@@ -114,10 +114,12 @@ xiaotai_err_t cloud_enter(Session *s, enum admission mode)
     return admit(s, mode, 0, ORDINARY);
 }
 
+#if XIAOTAI_FEATURE_ROOM
 xiaotai_err_t cloud_enter_renewal(Session *s, int64_t deadline)
 {
     return admit(s, TICK, deadline, ORDINARY);
 }
+#endif
 
 xiaotai_err_t cloud_leave(Session *s, enum admission mode, xiaotai_err_t result)
 {
@@ -431,11 +433,15 @@ xiaotai_err_t cloud_auth(Session *s, const Identity *id, const char *fingerprint
                 ++s->ticket.version;
                 ticket_unlock(&s->ticket);
                 invalidate_access(s);
+#if XIAOTAI_FEATURE_WECHAT
                 cloud_set_wechat_cache(s, NULL, 0);
                 s->wechat_cache_gen = 0;
+#endif
                 ++s->login_generation;
+#if XIAOTAI_FEATURE_ROOM
                 s->heartbeat_s = 0;
                 s->next_room = 0;
+#endif
             }
             erase(token, sizeof token);
         }
@@ -447,9 +453,11 @@ xiaotai_err_t cloud_auth(Session *s, const Identity *id, const char *fingerprint
 
 static void clear_signals(Signals *state)
 {
+#if XIAOTAI_FEATURE_WECHAT
     cloud_clear_invitation(&state->incoming);
     cloud_clear_invitation(&state->secondary);
     cloud_clear_invitation(&state->outgoing);
+#endif
     erase(state, sizeof *state);
 }
 
@@ -510,7 +518,9 @@ static void scheduler(void *ctx)
                     s->next_online = after_ms(30000);
                 }
             }
+#if XIAOTAI_FEATURE_ROOM || XIAOTAI_FEATURE_WECHAT
             if (s->online_ready && signal_try_lock(s)) {
+#if XIAOTAI_FEATURE_ROOM
                 if (*s->data->signals.closed_room && !strcmp(s->data->signals.closed_room, s->data->joined.room.id) &&
                     s->data->signals.version >= s->data->joined.room.version) {
                     s->next_room = 0;
@@ -518,14 +528,22 @@ static void scheduler(void *ctx)
                     erase(&s->data->joined, sizeof s->data->joined);
                     s->data->signals.closed_room[0] = 0;
                 }
+#endif
+#if XIAOTAI_FEATURE_WECHAT
                 if (s->voip_access_id && s->voip_access_id != s->data->signals.incoming.id &&
                     s->voip_access_id != s->data->signals.outgoing.id)
                     invalidate_access(s);
+#endif
                 signal_unlock(s);
             }
+#endif
+#if XIAOTAI_FEATURE_ROOM
             if (cloud_collect_room(s) && s->next_room && !left_ms(s->next_room))
                 cloud_repeat_room(s);
             if (!s->online && !s->next_room && !s->renewal)
+#else
+            if (!s->online)
+#endif
                 delay = XIAOTAI_WAIT_FOREVER;
             cloud_leave(s, TICK, 0);
         }
@@ -645,9 +663,13 @@ static xiaotai_err_t stop_online(Session *s)
     if (!e) {
         if (s->voip_access_id) invalidate_access(s);
         signal_lock(s);
+#if XIAOTAI_FEATURE_ROOM
         xiaotai_cloud_service_room assignment = s->data->signals.room;
+#endif
         clear_signals(&s->data->signals);
+#if XIAOTAI_FEATURE_ROOM
         s->data->signals.room = assignment;
+#endif
         signal_unlock(s);
         s->online = NULL;
         s->online_stopped = false;
@@ -805,7 +827,9 @@ xiaotai_err_t xiaotai_cloud_service_session_destroy(Session **ptr)
     gate_lock(s);
     gate_unlock(s);
     invalidate_access(s);
+#if XIAOTAI_FEATURE_WECHAT
     cloud_set_wechat_cache(s, NULL, 0);
+#endif
 #if defined(XIAOTAI_CLOUD_OTA) && XIAOTAI_CLOUD_OTA
     cloud_ota_reset(s, true);
 #endif
