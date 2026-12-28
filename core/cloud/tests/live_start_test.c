@@ -19,6 +19,7 @@
 #include <string.h>
 
 #include "xiaotai/identity_provider.h"
+#include "../../live/feature_defaults.h"
 #include "live_binding.h"
 #include "live_start_fixture.h"
 #include "xiaotai/live_provider.h"
@@ -283,9 +284,9 @@ static void prod_http_responder(void *ctx, const xiaotai_http_host_request_t *q,
             memcpy(json, q->body, q->body_size);
             memcpy(g_last_profile_json, json, sizeof g_last_profile_json);
             assert(!strstr(json, "\"up_video_mt\":[]") && !strstr(json, "\"down_video_mt\":[]"));
-            assert(strstr(json, "\"stream\":{\"up_audio_mt\":[\"alaw\"]"));
-            assert(strstr(json, "\"call\":{\"up_audio_mt\":[\"alaw\"]"));
-            assert(strstr(json, "\"voip\":{\"up_audio_mt\":\"alaw\""));
+            assert(!!strstr(json, "\"stream\":{\"up_audio_mt\":[\"alaw\"]") == TEST_PROFILE_LIVE_VIEW);
+            assert(!!strstr(json, "\"call\":{\"up_audio_mt\":[\"alaw\"]") == (TEST_PROFILE_CALL || TEST_PROFILE_VIDEO_CALL));
+            assert(!!strstr(json, "\"voip\":{\"up_audio_mt\":\"alaw\"") == TEST_PROFILE_WECHAT);
             atomic_fetch_add(&g_http_profiles, 1U);
             if (service_fault(&profile_status, r)) return;
             if (atomic_exchange(&fail_profile_once, false) || atomic_load(&reject_profile)) {
@@ -2034,7 +2035,7 @@ static bool snap_pending_confirm(const xiaotai_ui_snapshot_t *s)
 
 static bool snap_resident_with_contacts(const xiaotai_ui_snapshot_t *s)
 {
-    return s->binding.state == XIAOTAI_UI_BOUND && s->online == 1U && s->resident == 1U && s->device_count == 1U;
+    return s->binding.state == XIAOTAI_UI_BOUND && s->online == 1U && s->resident == 1U && s->device_count == CORE_ANY_CALL;
 }
 
 static bool snap_resident_with_contacts_confirmed(const xiaotai_ui_snapshot_t *s)
@@ -5254,6 +5255,14 @@ static void test_bind_voice(void)
         voice_wait(&voice_fetches, 1);
         if (scenario < FAILURE) voice_wait(&voice_starts, 1);
         if (scenario <= FAILURE) voice_wait(&voice_frees, 1);
+        if (scenario == CANCEL) {
+            const xiaotai_ui_request_t replay = {.version = XIAOTAI_UI_CONTRACT_VERSION, .size = sizeof replay,
+                .action = XIAOTAI_UI_BIND_REPLAY_CODE, .generation = snap.binding.generation};
+            assert(xiaotai_ui_post_external(&replay) == XIAOTAI_ERR_NOT_ALLOWED);
+            assert(!xiaotai_ui_post(&replay));
+            voice_wait(&voice_starts, 2);
+            assert(atomic_load(&voice_fetches) == 1);
+        }
         if (scenario == REFRESH) {
             const uint64_t old = snap.binding.generation;
             assert(wait_snap(snap_bind_failed, &snap, 6000));
@@ -5267,6 +5276,7 @@ static void test_bind_voice(void)
             assert(!xiaotai_mqtt_host_message(g_guest_mqtt, g_guest_topic, k_bind_grant, len,
                                                1, 5, false, false, &len, 1));
             assert(wait_snap(snap_resident_with_contacts_confirmed, &snap, 5000));
+            assert(!!atomic_load(&g_http_contacts) == CORE_ANY_CALL);
             atomic_store(&voice_block, false);
         } else if (scenario == RESET) {
             atomic_store(&g_reset_thread_done, false);
@@ -5300,7 +5310,8 @@ static void test_bind_voice(void)
                 .room_id = "after-bind", .caller_id = "peer",
             };
             assert(!xiaotai_event_emit(XIAOTAI_EVENT_CLOUD_SERVICE_CALL_SIGNAL, NULL, &sig, sizeof sig));
-            voice_wait(&ring_asset, XIAOTAI_MEDIA_PROMPT_RINGTONE);
+            if (XIAOTAI_FEATURE_CALL) voice_wait(&ring_asset, XIAOTAI_MEDIA_PROMPT_RINGTONE);
+            else assert(!ring_asset);
             reset_harness();
             assert(!ring_asset);
         }

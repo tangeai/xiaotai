@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "online_runtime.h"
+#include "../../live/feature_defaults.h"
 
 typedef struct {
     /* Protected by cloud_coord_lock. A sync acknowledges only requests seen before the fetch. */
@@ -79,6 +80,9 @@ static xiaotai_err_t fetch_book(xiaotai_cloud_service_session *session, uint64_t
     pending.requested = requested;
     pending.refresh = cloud_business.begin_contacts(online);
     if (!pending.refresh) return XIAOTAI_ERR_INVALID_STATE;
+    /* With no call route the service has no address book. Complete the
+     * ticket with an empty snapshot instead of retrying NOT_SUPPORTED. */
+    if (!CORE_ANY_CALL) return XIAOTAI_OK;
     pending.items = xiaotai_mem_calloc(XIAOTAI_MEM_BULK, LIVE_START_CONTACTS_CAP, sizeof *pending.items);
     if (!pending.items) return XIAOTAI_ERR_NO_MEM;
 
@@ -89,6 +93,7 @@ static xiaotai_err_t fetch_book(xiaotai_cloud_service_session *session, uint64_t
     pending.count = stats.count;
     pending.skipped = stats.skipped;
     pending.dropped = stats.dropped;
+#if XIAOTAI_FEATURE_WECHAT
     if (err || !stats.wechat) return err;
 
     pending.routes = xiaotai_mem_calloc(XIAOTAI_MEM_BULK, LIVE_START_CONTACTS_CAP, sizeof *pending.routes);
@@ -101,7 +106,8 @@ static xiaotai_err_t fetch_book(xiaotai_cloud_service_session *session, uint64_t
         if (read) return read;
         ++pending.route_count;
     }
-    return XIAOTAI_OK;
+#endif
+    return err;
 }
 
 /* The GET already rotated the route cache. Retry this exact pair on the
@@ -204,6 +210,9 @@ void cloud_on_contacts_updated(const xiaotai_event_t *event, void *ctx)
     xiaotai_cloud_service_contacts_updated update;
     if (!event || !event->data || event->size != sizeof update) return;
     memcpy(&update, event->data, sizeof update);
+#if !XIAOTAI_FEATURE_WECHAT
+    if (update.scope == XIAOTAI_CLOUD_SERVICE_CONTACTS_WECHAT) return;
+#endif
     if (update.online_generation && cloud_business.online())
         (void)request_contacts_refresh(update.online_generation);
 }

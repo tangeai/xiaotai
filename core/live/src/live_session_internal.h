@@ -2,6 +2,8 @@
 #pragma once
 /* Private contract for the live session coordinator and its domain handlers. */
 #include "live_state.h"
+#include "../feature_defaults.h"
+#include "feature_actions.h"
 
 #define LIVE_TAG "live_session"
 #define ROOM_JOIN_REQUEST 1U
@@ -181,6 +183,15 @@ bool live_sess_answer_handover_ready_locked(void);
 void live_sess_system_request_owner(const xiaotai_ui_request_t *req, bool external);
 bool live_sess_system_busy_locked(void);
 void live_sess_leave_view_locked(void);
+
+/* The service and owner may deliver signals independently. Terminal
+ * notifications must still reach the session that owns them. */
+static inline bool live_call_signal_enabled(const xiaotai_cloud_service_call_signal *signal)
+{
+    return signal->kind != XIAOTAI_CLOUD_SERVICE_CALL_INCOMING ||
+           (signal->video ? XIAOTAI_FEATURE_VIDEO_CALL : XIAOTAI_FEATURE_CALL);
+}
+
 bool live_sess_enter_operation(void);
 void live_sess_leave_operation(void);
 xiaotai_err_t live_sess_stop_pump_if_running(uint64_t generation);

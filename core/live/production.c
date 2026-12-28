@@ -3,6 +3,7 @@
  * bindings outside src/ so offline samples and bare probes omit them. */
 #include "src/live_session_internal.h"
 
+#if CORE_ANY_CALL || XIAOTAI_FEATURE_AI_TALK || XIAOTAI_FEATURE_ROOM
 /* Capture the issuing login before entering a blocking service call.
  * The caller still receives the original result, including on renewal. */
 static uint64_t issuing_login(xiaotai_cloud_service_session *s)
@@ -18,13 +19,15 @@ static xiaotai_err_t completed(uint64_t login, xiaotai_err_t result)
     if (result == XIAOTAI_CLOUD_SERVICE_ERR_UNBOUND) live_report_revocation(login);
     return result;
 }
-
+#endif
+#if XIAOTAI_FEATURE_AI_TALK
 static xiaotai_err_t live_ai_access(xiaotai_cloud_service_session *s, xiaotai_cloud_service_access *out)
 {
     const uint64_t login = issuing_login(s);
     return completed(login, xiaotai_cloud_service_ai_access(s, out));
 }
-
+#endif
+#if XIAOTAI_FEATURE_ROOM
 static xiaotai_err_t live_room_join(xiaotai_cloud_service_session *s, const char *code, const char *password)
 {
     const uint64_t login = issuing_login(s);
@@ -62,7 +65,8 @@ static xiaotai_err_t live_room_leave(xiaotai_cloud_service_session *s, const xia
     const uint64_t login = issuing_login(s);
     return completed(login, xiaotai_cloud_service_room_leave(s, room));
 }
-
+#endif
+#if CORE_DEVICE_CALL
 static xiaotai_err_t live_call_info(xiaotai_cloud_service_session *s,
     const char *peer, const char *room, xiaotai_cloud_service_access *out)
 {
@@ -94,7 +98,8 @@ static xiaotai_err_t live_call_hangup(xiaotai_cloud_service_session *s, const ch
     const uint64_t login = issuing_login(s);
     return completed(login, xiaotai_cloud_service_call_hangup(s, room));
 }
-
+#endif
+#if XIAOTAI_FEATURE_WECHAT
 static xiaotai_err_t live_voip_call(xiaotai_cloud_service_session *s,
     const xiaotai_cloud_service_voip_contact *contact, uint8_t dir, uint64_t attempt)
 {
@@ -116,37 +121,56 @@ static xiaotai_err_t live_reject_invitation(xiaotai_cloud_service_session *s,
     const uint64_t login = issuing_login(s);
     return completed(login, xiaotai_cloud_service_reject_invitation(s, &request));
 }
+#endif
 
 xiaotai_live_cloud_ops_t xiaotai_live_cloud_ops_production(void)
 {
     return (xiaotai_live_cloud_ops_t){
+#if XIAOTAI_FEATURE_AI_TALK
         .ai_access = live_ai_access,
         .ai_role_id = xiaotai_cloud_service_ai_role_id,
+#endif
+#if XIAOTAI_FEATURE_ROOM
         .room_join = live_room_join,
         .room_assignment = live_room_assignment,
         .room_create = live_room_create,
         .room_connect = live_room_connect,
         .room_presence = live_room_presence,
         .room_leave = live_room_leave,
+#endif
+#if CORE_DEVICE_CALL
         .call_info = live_call_info,
         .call_request = live_call_request,
         .call_reject = live_call_reject,
         .call_cancel = live_call_cancel,
         .call_hangup = live_call_hangup,
+#endif
+#if CORE_RTC
         .rtc_start = xiaotai_cloud_service_rtc_start,
         .rtc_connect = xiaotai_cloud_service_rtc_connect,
         .rtc_subscribe_audio = xiaotai_cloud_service_rtc_subscribe_audio,
+#endif
+#if XIAOTAI_FEATURE_AI_TALK
         .rtc_send_command = xiaotai_cloud_service_rtc_send_command,
+#endif
+#if XIAOTAI_FEATURE_WECHAT
         .voip_call = live_voip_call,
         .wechat_contact_get = xiaotai_cloud_service_wechat_contact_get,
         .voip_call_by_ref = live_voip_call_by_ref,
         .voip_access = xiaotai_cloud_service_voip_access,
         .voip_reject = live_reject_invitation,
         .voip_cancel = xiaotai_cloud_service_voip_cancel,
-        .rtc_subscribe_video = xiaotai_cloud_service_rtc_subscribe_video,
         .match_peer = xiaotai_cloud_service_match_peer,
+#endif
+#if CORE_VIDEO
+        .rtc_subscribe_video = xiaotai_cloud_service_rtc_subscribe_video,
+#endif
+#if CORE_ANY_CALL || XIAOTAI_FEATURE_ROOM
         .rtc_send = xiaotai_cloud_service_rtc_send,
+#endif
+#if XIAOTAI_FEATURE_ROOM
         .room_member_read = xiaotai_cloud_service_room_member_read,
+#endif
         .online_generation = xiaotai_cloud_service_online_generation,
     };
 }
@@ -175,9 +199,11 @@ xiaotai_live_media_ops_t xiaotai_live_media_ops_production(void)
 void live_profile_scenes(xiaotai_cloud_service_profile_fields *out,
                          xiaotai_media_video_capabilities_t caps)
 {
-    const uint8_t stream_up = live_preferred_codec(caps.up_mask);
-    uint8_t voip_up, voip_down;
+    const uint8_t stream_up = XIAOTAI_FEATURE_LIVE_VIEW ? live_preferred_codec(caps.up_mask) : 0;
+    uint8_t voip_up = 0, voip_down = 0;
+#if XIAOTAI_FEATURE_VIDEO_CALL
     live_call_profile(caps, &voip_up, &voip_down);
+#endif
 
     out->stream = (xiaotai_cloud_service_profile_scene){
         .op = XIAOTAI_CLOUD_SERVICE_PROFILE_REPLACE,

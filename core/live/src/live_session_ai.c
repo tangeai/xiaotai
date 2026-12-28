@@ -9,21 +9,7 @@
 #include "live_local_runtime.h"
 #include "xiaotai/port/log.h"
 
-bool live_normalize_contact_name(const char *src, char *dst, size_t cap)
-{
-    if (!src || !dst || cap == 0U) return false;
-    size_t used = 0U;
-    for (; *src != '\0'; ++src) {
-        unsigned char c = (unsigned char)*src;
-        if (c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\v' || c == '\f') continue;
-        if (used + 1U >= cap) return false;
-        if (c >= 'A' && c <= 'Z') c = (unsigned char)(c + 32U);
-        dst[used++] = (char)c;
-    }
-    dst[used] = '\0';
-    return used > 0U;
-}
-
+#if XIAOTAI_FEATURE_AI_TALK
 static void send_ai_tool_error_owner(uint64_t biz_gen, uint64_t rtc_gen, const xiaotai_cloud_ai_message *msg,
                                      int32_t error_code, const char *status, const char *message)
 {
@@ -56,6 +42,7 @@ static void send_ai_tool_error_owner(uint64_t biz_gen, uint64_t rtc_gen, const x
     (void)live_sess_enqueue_ai_io(&op);
 }
 
+#if XIAOTAI_FEATURE_ROOM
 static bool is_four_ascii_digits(const char *s)
 {
     if (!s) return false;
@@ -64,7 +51,9 @@ static bool is_four_ascii_digits(const char *s)
     }
     return s[XIAOTAI_UI_ROOM_PASSWORD_DIGITS] == '\0';
 }
+#endif
 
+#if CORE_ANY_CALL
 static bool device_matches(const live_device_entry_t *device, const xiaotai_cloud_ai_method *msg,
                            const char *wanted_name, bool *by_name)
 {
@@ -74,6 +63,163 @@ static bool device_matches(const live_device_entry_t *device, const xiaotai_clou
     *by_name = live_normalize_contact_name(device->name, norm, sizeof norm) && !strcmp(norm, wanted_name);
     return *by_name || (!msg->target_id[0] && !strcmp(device->id, msg->target_name));
 }
+#endif
+
+typedef struct {
+    const char *err_status;
+    const char *err_message;
+    int32_t err_code;
+    xiaotai_cloud_ai_channel channel;
+    char target_id[65];
+    char matched_name[65];
+    char message[96];
+} tool_reply_t;
+
+#if CORE_ANY_CALL
+typedef struct {
+    size_t matches;
+    bool matched_wechat;
+    bool matched_by_name;
+    bool left_out;
+    uint16_t matched_idx;
+    xiaotai_cloud_service_peer_match first;
+} contact_match_t;
+
+static contact_match_t match_contact_locked(const xiaotai_cloud_ai_method *msg,
+                                            const char *wanted_name, bool has_id)
+{
+    contact_match_t result = {0};
+    const bool devices = msg->channel != XIAOTAI_CLOUD_AI_CHANNEL_WECHAT &&
+                         (msg->media == XIAOTAI_CLOUD_AI_MEDIA_VIDEO ? XIAOTAI_FEATURE_VIDEO_CALL : XIAOTAI_FEATURE_CALL);
+    const bool wechat = XIAOTAI_FEATURE_WECHAT && msg->channel != XIAOTAI_CLOUD_AI_CHANNEL_DEVICE;
+    if (devices) {
+        for (uint16_t i = 0U; i < live_snap_locked()->device_count; ++i) {
+            bool by_name = false;
+            if (device_matches(&g_live.devices[i], msg, wanted_name, &by_name)) {
+                ++result.matches;
+                if (result.matches == 1U) {
+                    result.matched_wechat = false;
+                    result.matched_by_name = by_name;
+                    result.matched_idx = i;
+                }
+            }
+        }
+    }
+    if (wechat) {
+        const char *id = has_id ? msg->target_id : msg->target_name;
+        if (g_live.cloud_ops.match_peer) result.first = g_live.cloud_ops.match_peer(&g_live.first_wechat, id);
+        for (uint16_t j = 0U; j < g_live.wechat_entry_count; ++j) {
+            const live_wechat_entry_t *w = &g_live.wechats[j];
+            const bool id_match = strcmp(w->id, id) == 0 || (w->legacy_first && result.first.matches);
+            bool hit = id_match;
+            bool by_name = false;
+            if (wanted_name) {
+                char norm[65] = {0};
+                by_name = live_normalize_contact_name(w->display_name, norm, sizeof norm) &&
+                          strcmp(norm, wanted_name) == 0;
+                hit = has_id ? (by_name && id_match) : (by_name || id_match);
+            }
+            if (hit) {
+                ++result.matches;
+                if (result.matches == 1U) {
+                    result.matched_wechat = true;
+                    result.matched_by_name = by_name;
+                    result.matched_idx = j;
+                }
+            }
+        }
+    }
+
+    /* The book may hold more contacts than are kept here. */
+    result.left_out =
+        result.matches == 1U && result.matched_by_name && !has_id &&
+        ((devices && live_name_left_out(&g_live.left_out_devices, wanted_name)) ||
+         (wechat && live_name_left_out(&g_live.left_out_wechats, wanted_name)));
+    return result;
+}
+
+static void resolve_call_locked(const xiaotai_cloud_ai_method *msg, live_ai_handoff_t *handoff, tool_reply_t *reply)
+{
+    char wanted_name[65] = {0};
+    const bool has_name = msg->target_name[0] != '\0' &&
+                          live_normalize_contact_name(msg->target_name, wanted_name, sizeof wanted_name);
+    const bool has_id = msg->target_id[0] != '\0';
+    if (!has_name && !has_id) {
+        reply->err_code = -32602;
+        reply->err_status = "invalid_params";
+        reply->err_message = "缺少呼叫目标联系人";
+    } else if (live_snap_locked()->contacts_generation == 0U) {
+        reply->err_status = "not_found";
+        reply->err_message = "联系人列表尚未同步";
+    } else {
+        const contact_match_t match = match_contact_locked(msg, has_name ? wanted_name : NULL, has_id);
+        const uint16_t matched_idx = match.matched_idx;
+        const bool matched_wechat = match.matched_wechat;
+        if (match.matches == 0U) {
+            reply->err_status = "not_found";
+            reply->err_message = "未找到这个联系人";
+        } else if (match.matches > 1U || match.left_out) {
+            reply->err_status = "ambiguous_target";
+            reply->err_message = "找到多个同名联系人，请说明设备或微信联系人";
+        } else if (msg->media == XIAOTAI_CLOUD_AI_MEDIA_VIDEO &&
+                   !live_video_direction(live_dial_video_locked(
+                       matched_wechat ? XIAOTAI_UI_WECHAT_VIDEO_DIAL : XIAOTAI_UI_VIDEO_DIAL, matched_idx))) {
+            reply->err_status = "unsupported";
+            reply->err_message = "双方没有匹配的视频能力";
+        } else if (matched_wechat) {
+            const live_wechat_entry_t *w = &g_live.wechats[matched_idx];
+            const bool can_opaque = w->has_opaque_ref && g_live.cloud_ops.voip_call_by_ref != NULL;
+            const bool can_legacy = w->legacy_first && match.first.routable && g_live.cloud_ops.voip_call;
+            if (!g_live.cloud_ops.voip_cancel || (!g_live.cloud_ops.voip_call && !g_live.cloud_ops.voip_call_by_ref)) {
+                reply->err_status = "unsupported";
+                reply->err_message = "当前不支持微信通话";
+            } else if (!can_opaque && !can_legacy) {
+                reply->err_status = "route_unavailable";
+                reply->err_message = "该微信联系人缺少完整呼叫路由信息";
+            } else {
+                const char *wname = w->display_name;
+                handoff->kind = LIVE_AI_HANDOFF_WECHAT_CALL;
+                handoff->book_gen = live_snap_locked()->contacts_generation;
+                handoff->online_gen = g_live.online_gen;
+                handoff->has_opaque_ref = can_opaque;
+                if (can_opaque) {
+                    handoff->opaque_ref = w->opaque_ref;
+                } else {
+                    handoff->wechat_contact = g_live.first_wechat;
+                }
+                live_copy_utf8(handoff->wechat_name, sizeof handoff->wechat_name, wname);
+                handoff->device_index = matched_idx;
+                handoff->video = XIAOTAI_FEATURE_VIDEO_CALL && msg->media != XIAOTAI_CLOUD_AI_MEDIA_AUDIO &&
+                    live_video_direction(live_dial_video_locked(XIAOTAI_UI_WECHAT_VIDEO_DIAL, matched_idx));
+                reply->channel = XIAOTAI_CLOUD_AI_CHANNEL_WECHAT;
+                live_copy_utf8(reply->matched_name, sizeof reply->matched_name, wname);
+                snprintf(reply->message, sizeof reply->message, "正在呼叫%s",
+                         reply->matched_name[0] ? reply->matched_name : "微信联系人");
+            }
+        } else {
+            const live_device_entry_t *d = &g_live.devices[matched_idx];
+            if (d->online_known && !d->online) {
+                reply->err_status = "offline";
+                reply->err_message = "该设备联系人当前不在线";
+            } else if (!g_live.cloud_ops.call_request || !g_live.cloud_ops.rtc_start) {
+                reply->err_status = "unsupported";
+                reply->err_message = "当前不支持设备通话";
+            } else {
+                handoff->kind = LIVE_AI_HANDOFF_DEVICE_CALL;
+                handoff->book_gen = live_snap_locked()->contacts_generation;
+                handoff->online_gen = g_live.online_gen;
+                handoff->device_index = matched_idx;
+                handoff->video = msg->media == XIAOTAI_CLOUD_AI_MEDIA_VIDEO;
+                reply->channel = XIAOTAI_CLOUD_AI_CHANNEL_DEVICE;
+                live_copy_utf8(reply->target_id, sizeof reply->target_id, d->id);
+                live_copy_utf8(reply->matched_name, sizeof reply->matched_name,
+                               d->name[0] ? d->name : d->id);
+                snprintf(reply->message, sizeof reply->message, "正在呼叫%s", reply->matched_name);
+            }
+        }
+    }
+}
+#endif
 
 static void handle_ai_tool_command_owner(uint64_t biz_gen, uint64_t rtc_gen, const xiaotai_cloud_ai_message *request)
 {
@@ -101,14 +247,15 @@ static void handle_ai_tool_command_owner(uint64_t biz_gen, uint64_t rtc_gen, con
         return;
     }
 
-    live_ai_handoff_t handoff = {0};
-    const char *err_status = NULL;
-    const char *err_message = NULL;
-    int32_t err_code = -32012;
-    xiaotai_cloud_ai_channel reply_channel = XIAOTAI_CLOUD_AI_CHANNEL_AUTO;
-    char reply_target_id[65] = {0};
-    char reply_matched_name[65] = {0};
-    char reply_message[96] = {0};
+    if ((msg->tool_kind == XIAOTAI_CLOUD_AI_TOOL_JOIN_ROOM && !XIAOTAI_FEATURE_ROOM) ||
+        (msg->tool_kind == XIAOTAI_CLOUD_AI_TOOL_CALL_CONTACT &&
+         (!CORE_ANY_CALL || (msg->media == XIAOTAI_CLOUD_AI_MEDIA_VIDEO && !XIAOTAI_FEATURE_VIDEO_CALL)))) {
+        send_ai_tool_error_owner(biz_gen, rtc_gen, request, -32601, "unsupported", "不支持的设备动作");
+        return;
+    }
+
+    live_ai_handoff_t handoff = {.biz_gen = biz_gen, .rtc_gen = rtc_gen};
+    tool_reply_t reply = {.err_code = -32012, .channel = XIAOTAI_CLOUD_AI_CHANNEL_AUTO};
 
     live_lock_acquire();
     const bool ai_ready = !g_live.ai.io_stopping &&
@@ -122,169 +269,41 @@ static void handle_ai_tool_command_owner(uint64_t biz_gen, uint64_t rtc_gen, con
     }
     if (g_live.ai.transfer == AI_REPLY || !ai_can_handoff(g_live.ai.phase,
             live_snap_locked()->call.state != XIAOTAI_UI_CALL_IDLE)) {
-        err_status = "busy";
-        err_message = "设备当前正忙，无法执行语音控制";
+        reply.err_status = "busy";
+        reply.err_message = "设备当前正忙，无法执行语音控制";
     } else if (!g_live.cloud_online || !g_live.has_cloud_ops || !g_live.cloud_session) {
-        err_status = "offline";
-        err_message = "设备当前未在线";
+        reply.err_status = "offline";
+        reply.err_message = "设备当前未在线";
     } else if (msg->tool_kind == XIAOTAI_CLOUD_AI_TOOL_CALL_CONTACT) {
-        char wanted_name[65] = {0};
-        const bool has_name = msg->target_name[0] != '\0' &&
-                              live_normalize_contact_name(msg->target_name, wanted_name, sizeof wanted_name);
-        const bool has_id = msg->target_id[0] != '\0';
-        if (!has_name && !has_id) {
-            err_code = -32602;
-            err_status = "invalid_params";
-            err_message = "缺少呼叫目标联系人";
-        } else if (live_snap_locked()->contacts_generation == 0U) {
-            err_status = "not_found";
-            err_message = "联系人列表尚未同步";
-        } else {
-            size_t matches = 0U;
-            bool matched_wechat = false;
-            bool matched_by_name = false; /* not by an ID given as the name */
-            uint16_t matched_idx = 0U;
-            xiaotai_cloud_service_peer_match first = {0};
-
-            if (msg->channel != XIAOTAI_CLOUD_AI_CHANNEL_WECHAT) {
-                for (uint16_t i = 0U; i < live_snap_locked()->device_count; ++i) {
-                    bool by_name = false;
-                    if (device_matches(&g_live.devices[i], msg, has_name ? wanted_name : NULL, &by_name)) {
-                        ++matches;
-                        if (matches == 1U) {
-                            matched_wechat = false;
-                            matched_by_name = by_name;
-                            matched_idx = i;
-                        }
-                    }
-                }
-            }
-            if (msg->channel != XIAOTAI_CLOUD_AI_CHANNEL_DEVICE) {
-                const char *id = has_id ? msg->target_id : msg->target_name;
-                if (g_live.cloud_ops.match_peer) first = g_live.cloud_ops.match_peer(&g_live.first_wechat, id);
-                for (uint16_t j = 0U; j < g_live.wechat_entry_count; ++j) {
-                    const live_wechat_entry_t *w = &g_live.wechats[j];
-                    const bool id_match = strcmp(w->id, id) == 0 || (w->legacy_first && first.matches);
-                    bool hit = id_match;
-                    bool by_name = false;
-                    if (has_name) {
-                        char norm[65] = {0};
-                        by_name = live_normalize_contact_name(w->display_name, norm, sizeof norm) &&
-                                  strcmp(norm, wanted_name) == 0;
-                        hit = has_id ? (by_name && id_match) : (by_name || id_match);
-                    }
-                    if (hit) {
-                        ++matches;
-                        if (matches == 1U) {
-                            matched_wechat = true;
-                            matched_by_name = by_name;
-                            matched_idx = j;
-                        }
-                    }
-                }
-            }
-
-            /* The book may hold more contacts than are kept here. */
-            const bool left_out =
-                matches == 1U && matched_by_name && !has_id &&
-                ((msg->channel != XIAOTAI_CLOUD_AI_CHANNEL_WECHAT &&
-                  live_name_left_out(&g_live.left_out_devices, wanted_name)) ||
-                 (msg->channel != XIAOTAI_CLOUD_AI_CHANNEL_DEVICE &&
-                  live_name_left_out(&g_live.left_out_wechats, wanted_name)));
-
-            if (matches == 0U) {
-                err_status = "not_found";
-                err_message = "未找到这个联系人";
-            } else if (matches > 1U || left_out) {
-                err_status = "ambiguous_target";
-                err_message = "找到多个同名联系人，请说明设备或微信联系人";
-            } else if (msg->media == XIAOTAI_CLOUD_AI_MEDIA_VIDEO &&
-                       !live_video_direction(live_dial_video_locked(
-                           matched_wechat ? XIAOTAI_UI_WECHAT_VIDEO_DIAL : XIAOTAI_UI_VIDEO_DIAL, matched_idx))) {
-                err_status = "unsupported";
-                err_message = "双方没有匹配的视频能力";
-            } else if (matched_wechat) {
-                const live_wechat_entry_t *w = &g_live.wechats[matched_idx];
-                const bool can_opaque = w->has_opaque_ref && g_live.cloud_ops.voip_call_by_ref != NULL;
-                const bool can_legacy = w->legacy_first && first.routable && g_live.cloud_ops.voip_call;
-                if (!g_live.cloud_ops.voip_cancel || (!g_live.cloud_ops.voip_call && !g_live.cloud_ops.voip_call_by_ref)) {
-                    err_status = "unsupported";
-                    err_message = "当前不支持微信通话";
-                } else if (!can_opaque && !can_legacy) {
-                    err_status = "route_unavailable";
-                    err_message = "该微信联系人缺少完整呼叫路由信息";
-                } else {
-                    const char *wname = w->display_name;
-                    handoff.kind = LIVE_AI_HANDOFF_WECHAT_CALL;
-                    handoff.biz_gen = biz_gen;
-                    handoff.rtc_gen = rtc_gen;
-                    handoff.book_gen = live_snap_locked()->contacts_generation;
-                    handoff.online_gen = g_live.online_gen;
-                    handoff.has_opaque_ref = can_opaque;
-                    if (can_opaque) {
-                        handoff.opaque_ref = w->opaque_ref;
-                    } else {
-                        handoff.wechat_contact = g_live.first_wechat;
-                    }
-                    live_copy_utf8(handoff.wechat_name, sizeof handoff.wechat_name, wname);
-                    handoff.device_index = matched_idx;
-                    handoff.video = msg->media != XIAOTAI_CLOUD_AI_MEDIA_AUDIO &&
-                        live_video_direction(live_dial_video_locked(XIAOTAI_UI_WECHAT_VIDEO_DIAL, matched_idx));
-                    reply_channel = XIAOTAI_CLOUD_AI_CHANNEL_WECHAT;
-                    live_copy_utf8(reply_matched_name, sizeof reply_matched_name, wname);
-                    snprintf(reply_message, sizeof reply_message, "正在呼叫%s",
-                             reply_matched_name[0] ? reply_matched_name : "微信联系人");
-                }
-            } else {
-                const live_device_entry_t *d = &g_live.devices[matched_idx];
-                if (d->online_known && !d->online) {
-                    err_status = "offline";
-                    err_message = "该设备联系人当前不在线";
-                } else if (!g_live.cloud_ops.call_request || !g_live.cloud_ops.rtc_start) {
-                    err_status = "unsupported";
-                    err_message = "当前不支持设备通话";
-                } else {
-                    handoff.kind = LIVE_AI_HANDOFF_DEVICE_CALL;
-                    handoff.biz_gen = biz_gen;
-                    handoff.rtc_gen = rtc_gen;
-                    handoff.book_gen = live_snap_locked()->contacts_generation;
-                    handoff.online_gen = g_live.online_gen;
-                    handoff.device_index = matched_idx;
-                    handoff.video = msg->media == XIAOTAI_CLOUD_AI_MEDIA_VIDEO;
-                    reply_channel = XIAOTAI_CLOUD_AI_CHANNEL_DEVICE;
-                    live_copy_utf8(reply_target_id, sizeof reply_target_id, d->id);
-                    live_copy_utf8(reply_matched_name, sizeof reply_matched_name,
-                                   d->name[0] ? d->name : d->id);
-                    snprintf(reply_message, sizeof reply_message, "正在呼叫%s", reply_matched_name);
-                }
-            }
-        }
+#if CORE_ANY_CALL
+        resolve_call_locked(msg, &handoff, &reply);
+#endif
     } else {
+#if XIAOTAI_FEATURE_ROOM
         /* XIAOTAI_CLOUD_AI_TOOL_JOIN_ROOM: align strictly with ④a cloud_requests.c
          * contract which currently requires a 4-digit room password. Reject missing
          * password up front rather than replying ok and failing downstream. */
         if (!is_four_ascii_digits(msg->room_password)) {
-            err_code = -32602;
-            err_status = "password_required";
-            err_message = "请提供 4 位数字房间密码";
+            reply.err_code = -32602;
+            reply.err_status = "password_required";
+            reply.err_message = "请提供 4 位数字房间密码";
         } else if (!g_live.cloud_ops.room_join || !g_live.cloud_ops.room_assignment ||
                    !g_live.cloud_ops.room_connect || !g_live.cloud_ops.rtc_start) {
-            err_status = "unsupported";
-            err_message = "当前不支持语音加入房间";
+            reply.err_status = "unsupported";
+            reply.err_message = "当前不支持语音加入房间";
         } else {
             handoff.kind = LIVE_AI_HANDOFF_ROOM_JOIN;
-            handoff.biz_gen = biz_gen;
-            handoff.rtc_gen = rtc_gen;
             handoff.online_gen = g_live.online_gen;
             memcpy(handoff.room_code, msg->room_code, sizeof handoff.room_code);
             memcpy(handoff.room_password, msg->room_password, sizeof handoff.room_password);
-            snprintf(reply_message, sizeof reply_message, "正在加入房间%s", handoff.room_code);
+            snprintf(reply.message, sizeof reply.message, "正在加入房间%s", handoff.room_code);
         }
+#endif
     }
 
-    if (err_status) {
+    if (reply.err_status) {
         live_lock_release();
-        send_ai_tool_error_owner(biz_gen, rtc_gen, request, err_code, err_status, err_message);
+        send_ai_tool_error_owner(biz_gen, rtc_gen, request, reply.err_code, reply.err_status, reply.err_message);
         xiaotai_live_wipe(&handoff, sizeof handoff);
         return;
     }
@@ -298,9 +317,9 @@ static void handle_ai_tool_command_owner(uint64_t biz_gen, uint64_t rtc_gen, con
     };
 
     if (msg->reply_required) {
-        if (xiaotai_cloud_ai_tool_reply(request, true, 0, "ok", reply_message, reply_channel,
-                                        reply_target_id[0] ? reply_target_id : NULL,
-                                        reply_matched_name[0] ? reply_matched_name : NULL, &op.packet) != XIAOTAI_OK) {
+        if (xiaotai_cloud_ai_tool_reply(request, true, 0, "ok", reply.message, reply.channel,
+                                        reply.target_id[0] ? reply.target_id : NULL,
+                                        reply.matched_name[0] ? reply.matched_name : NULL, &op.packet) != XIAOTAI_OK) {
             live_lock_release();
             xiaotai_live_wipe(&handoff, sizeof handoff);
             return;
@@ -533,3 +552,4 @@ void live_sess_ai_on_rtc_command(const xiaotai_cloud_service_rtc_command_event *
     xiaotai_live_wipe(&scratch, sizeof scratch);
     live_sess_leave_operation();
 }
+#endif

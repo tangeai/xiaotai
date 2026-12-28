@@ -170,6 +170,7 @@ void live_sess_room_timeout(void *ctx)
     if (match) live_sess_fail_room_owner(rtc, "handshake", XIAOTAI_ERR_TIMEOUT);
 }
 
+#if XIAOTAI_FEATURE_ROOM
 static void activate_room(uint64_t rtc_gen)
 {
     live_lock_acquire();
@@ -313,3 +314,4 @@ void live_sess_room_on_rtc_signal(const xiaotai_cloud_service_rtc_signal *ev)
     live_sess_leave_view_locked();
     live_lock_release();
 }
+#endif

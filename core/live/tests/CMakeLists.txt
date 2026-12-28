@@ -70,6 +70,16 @@ target_compile_definitions(desk_local_sound PRIVATE XIAOTAI_LIVE_LOCAL_UI=1 XIAO
 target_link_options(desk_local_sound PRIVATE LINKER:--wrap=xiaotai_time_us LINKER:--wrap=xiaotai_task_exit
     LINKER:--wrap=xiaotai_delay_ms LINKER:--wrap=xiaotai_signal_take)
 
+foreach(target desk_local_observe desk_local_observe_audio)
+    xiaotai_host_test(${target} SOURCES live_session_observe_test.c ../src/live_session_observe.c
+        ../../desk/companion/scene_evidence.c ../../desk/companion/vision_rules.c ../../desk/companion/vision_alarm.c
+        INCLUDE_ONLY xiaotai_desk INCLUDE ../src ../../desk/companion ../../identity/include
+        ../../identity/src ../../cloud/include ../../room/include LINK xiaotai_port m)
+    target_compile_definitions(${target} PRIVATE XIAOTAI_LIVE_LOCAL_UI=1 XIAOTAI_LIVE_PACKET_AUDIO=1 XT_WAKE_MODEL=1)
+    target_link_options(${target} PRIVATE LINKER:--wrap=xiaotai_time_us)
+endforeach()
+target_compile_definitions(desk_local_observe_audio PRIVATE XIAOTAI_FEATURE_WECHAT=1 XIAOTAI_FEATURE_VIDEO_CALL=0)
+
 # Replay the opt-in local session paths in separate processes. Their test
 # clocks and owners must not be linked into the default desk application.
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING)
@@ -123,12 +133,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING)
     target_compile_definitions(desk_local_handoff PRIVATE TEST_CALL_RING=1)
     target_compile_options(desk_local_handoff PRIVATE -ffunction-sections -fdata-sections)
     target_link_options(desk_local_handoff PRIVATE LINKER:--gc-sections)
-    desk_local_case(observe live_session_observe_test.c ../src/live_session_observe.c
-        ../../desk/companion/scene_evidence.c ../../desk/companion/vision_rules.c ../../desk/companion/vision_alarm.c)
-    target_compile_definitions(desk_local_observe PRIVATE XT_WAKE_MODEL=1)
-    foreach(target desk_local_handoff desk_local_observe)
-        target_link_options(${target} PRIVATE LINKER:--wrap=xiaotai_time_us)
-    endforeach()
+    target_link_options(desk_local_handoff PRIVATE LINKER:--wrap=xiaotai_time_us)
     desk_local_case(evidence ../../desk/companion/scene_evidence_test.c ../../desk/companion/scene_evidence.c
         ../../desk/companion/vision_rules.c ../../desk/companion/vision_alarm.c)
     desk_local_case(results ../../desk/companion/sound_results_test.c ../../desk/companion/sound_results.c)
@@ -152,3 +157,28 @@ set_source_files_properties(live_state_layout_local.c PROPERTIES
     COMPILE_DEFINITIONS "XIAOTAI_LIVE_LOCAL_UI=1;XIAOTAI_LIVE_PACKET_AUDIO=1")
 
 xiaotai_host_test(live_headless_profile SOURCES live_headless_profile_test.c LINK xiaotai_desk xiaotai_hal)
+
+# Compile the actual providers and state machines together for each product.
+foreach(bits default 111111 001000 111100 100010 010000 000100 000001 000000)
+    set(target core_live_features_${bits})
+    xiaotai_host_test(${target} SOURCES feature_pruning_test.c ${xiaotai_live_sources}
+        ../../call/src/call.c ../../ai_chat/src/ai_chat.c ../../intercom/src/intercom.c
+        ../../call/src/cloud_link.c ../../call/src/cloud_sim.c
+        INCLUDE ../src ../include ../../desk/include ../../call/include ../../ai_chat/include ../../intercom/include
+        LINK xiaotai_framework xiaotai_api xiaotai_media xiaotai_hal)
+    set_property(TARGET ${target} PROPERTY C_EXTENSIONS OFF)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        target_compile_definitions(${target} PRIVATE _POSIX_C_SOURCE=200809L) # strnlen
+    endif()
+    target_compile_definitions(${target} PRIVATE XIAOTAI_CALL_CLOUD_LINK=1)
+    if(NOT bits STREQUAL "default")
+        set(index 0)
+        foreach(feature CALL WECHAT AI_TALK ROOM LIVE_VIEW VIDEO_CALL)
+            string(SUBSTRING "${bits}" ${index} 1 value)
+            target_compile_definitions(${target} PRIVATE XIAOTAI_FEATURE_${feature}=${value})
+            math(EXPR index "${index} + 1")
+        endforeach()
+    endif()
+    target_link_options(${target} PRIVATE LINKER:--wrap=xiaotai_run LINKER:--wrap=xiaotai_task_create
+        LINKER:--wrap=xiaotai_timer_start LINKER:--wrap=xiaotai_lease_request)
+endforeach()

@@ -284,24 +284,32 @@ static void execute_ai_io_op(live_ai_io_op_t *op)
 {
     if (!op) return;
     switch (op->kind) {
+#if XIAOTAI_FEATURE_LIVE_VIEW
     case LIVE_VIEW_SUBSCRIBE:
     case LIVE_VIEW_UNSUBSCRIBE:
         live_sess_view_exec_io_op(op);
         break;
+#endif
+
     case LIVE_CALL_INPUTS:
         live_sess_inputs_worker(op);
         break;
     case LIVE_LOCAL_MEDIA:
         live_watch_worker();
         break;
+#if CORE_ANY_CALL
     case LIVE_CALL_INFO:
     case LIVE_CALL_SUBSCRIBE:
         live_sess_call_exec_io_op(op);
         break;
+#endif
+#if XIAOTAI_FEATURE_ROOM
     case LIVE_ROOM_LEAVE:
     case LIVE_ROOM_COMMAND:
         live_sess_room_exec_io_op(op);
         break;
+#endif
+
     case LIVE_AI_IO_CONNECT:
     case LIVE_AI_IO_HANDSHAKE:
     case LIVE_AI_IO_INTERRUPT:
@@ -433,4 +441,16 @@ xiaotai_err_t live_sess_enqueue_ai_io(const live_ai_io_op_t *op)
     live_lock_release();
     if (err != XIAOTAI_OK) live_sess_notify_progress();
     return err;
+}
+
+void live_sess_format_session_id(uint64_t gen, char out[33])
+{
+    static const char hex[] = "0123456789abcdef";
+    uint64_t hi = (uint64_t)xiaotai_time_us() ^ UINT64_C(0xA5A55A5A12345678);
+    uint64_t lo = gen ^ UINT64_C(0x0F0F1E1E2D2D3C3C);
+    for (unsigned i = 0U; i < 16U; ++i) {
+        out[i] = hex[(hi >> ((15U - i) * 4U)) & 0xFU];
+        out[16U + i] = hex[(lo >> ((15U - i) * 4U)) & 0xFU];
+    }
+    out[32] = '\0';
 }

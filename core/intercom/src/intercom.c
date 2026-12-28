@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 /* Intercom room (xiaotai/intercom.h): the floor, the "room" lease, the
  * outbox of its events and the room's media link. Business state belongs to the framework owner. */
+#include "../../live/feature_defaults.h"
 #include "xiaotai/intercom.h"
 
 #include <stdio.h>
@@ -15,6 +16,7 @@
 
 #define RETRY_MS 20U
 
+#if XIAOTAI_FEATURE_ROOM
 typedef struct {
     const char *name; /* one of the XIAOTAI_INTERCOM_EVENT_* literals */
     xiaotai_args_t args;
@@ -158,9 +160,11 @@ static void link_room(const xiaotai_cloud_service_access_ref *ref)
         }
     }
 }
+#endif
 
 xiaotai_err_t xiaotai_intercom_send_audio(const int16_t *pcm, size_t samples)
 {
+#if XIAOTAI_FEATURE_ROOM
     if (!pcm) return XIAOTAI_ERR_INVALID_ARG;
     if (s.status.state != XIAOTAI_INTERCOM_TALKING || !xiaotai_media_bridge_is_open(&s.media))
         return XIAOTAI_ERR_INVALID_STATE;
@@ -179,10 +183,16 @@ xiaotai_err_t xiaotai_intercom_send_audio(const int16_t *pcm, size_t samples)
     if (err == XIAOTAI_OK) ++s.status.frames_sent;
     else ++s.status.frames_dropped;
     return err;
+#else
+    (void)pcm;
+    (void)samples;
+    return XIAOTAI_ERR_NOT_SUPPORTED;
+#endif
 }
 
 /* ------------------------------------------------------------------ states */
 
+#if XIAOTAI_FEATURE_ROOM
 static void enter(xiaotai_intercom_state_t state)
 {
     s.status.state = state;
@@ -288,34 +298,55 @@ static xiaotai_err_t join(const char *room, const xiaotai_cloud_service_access_r
     link_room(ref);
     return XIAOTAI_OK;
 }
+#endif
 
 xiaotai_err_t xiaotai_intercom_join(const char *room)
 {
+#if XIAOTAI_FEATURE_ROOM
     return join(room, NULL);
+#else
+    (void)room;
+    return XIAOTAI_ERR_NOT_SUPPORTED;
+#endif
 }
 
 xiaotai_err_t xiaotai_intercom_join_ref(const char *room, const xiaotai_cloud_service_access_ref *ref)
 {
+#if XIAOTAI_FEATURE_ROOM
     if (!ref) return XIAOTAI_ERR_INVALID_ARG;
     return join(room, ref);
+#else
+    (void)room;
+    (void)ref;
+    return XIAOTAI_ERR_NOT_SUPPORTED;
+#endif
 }
 
 xiaotai_err_t xiaotai_intercom_leave(void)
 {
+#if XIAOTAI_FEATURE_ROOM
     if (!in_room()) return XIAOTAI_ERR_INVALID_STATE;
     finish(XIAOTAI_INTERCOM_END_LEFT);
     return XIAOTAI_OK;
+#else
+    return XIAOTAI_ERR_NOT_SUPPORTED;
+#endif
 }
 
 xiaotai_err_t xiaotai_intercom_closed(void)
 {
+#if XIAOTAI_FEATURE_ROOM
     if (!in_room()) return XIAOTAI_ERR_INVALID_STATE;
     finish(XIAOTAI_INTERCOM_END_CLOSED);
     return XIAOTAI_OK;
+#else
+    return XIAOTAI_ERR_NOT_SUPPORTED;
+#endif
 }
 
 xiaotai_err_t xiaotai_intercom_press(void)
 {
+#if XIAOTAI_FEATURE_ROOM
     switch (s.status.state) {
     case XIAOTAI_INTERCOM_LISTENING:
         ++s.status.talks;
@@ -326,17 +357,25 @@ xiaotai_err_t xiaotai_intercom_press(void)
     case XIAOTAI_INTERCOM_RECEIVING: ++s.status.floor_denied; return XIAOTAI_ERR_BUSY;
     default: return XIAOTAI_ERR_INVALID_STATE;
     }
+#else
+    return XIAOTAI_ERR_NOT_SUPPORTED;
+#endif
 }
 
 xiaotai_err_t xiaotai_intercom_release(void)
 {
+#if XIAOTAI_FEATURE_ROOM
     if (s.status.state != XIAOTAI_INTERCOM_TALKING) return XIAOTAI_ERR_INVALID_STATE;
     enter(XIAOTAI_INTERCOM_LISTENING);
     return XIAOTAI_OK;
+#else
+    return XIAOTAI_ERR_NOT_SUPPORTED;
+#endif
 }
 
 xiaotai_err_t xiaotai_intercom_member(const char *member, bool joined)
 {
+#if XIAOTAI_FEATURE_ROOM
     if (!name_ok(member, XIAOTAI_INTERCOM_MEMBER_MAX)) return XIAOTAI_ERR_INVALID_ARG;
     if (!in_room()) return XIAOTAI_ERR_INVALID_STATE;
     const int at = find_member(member);
@@ -365,10 +404,16 @@ xiaotai_err_t xiaotai_intercom_member(const char *member, bool joined)
     }
     enter(s.status.state); /* the member count changed */
     return XIAOTAI_OK;
+#else
+    (void)member;
+    (void)joined;
+    return XIAOTAI_ERR_NOT_SUPPORTED;
+#endif
 }
 
 xiaotai_err_t xiaotai_intercom_remote_talk(const char *member, bool talking)
 {
+#if XIAOTAI_FEATURE_ROOM
     if (!name_ok(member, XIAOTAI_INTERCOM_MEMBER_MAX)) return XIAOTAI_ERR_INVALID_ARG;
     if (!in_room()) return XIAOTAI_ERR_INVALID_STATE;
     if (find_member(member) < 0) return XIAOTAI_ERR_NOT_FOUND;
@@ -387,8 +432,14 @@ xiaotai_err_t xiaotai_intercom_remote_talk(const char *member, bool talking)
     s.status.talker[0] = '\0';
     if (s.status.state == XIAOTAI_INTERCOM_RECEIVING) enter(XIAOTAI_INTERCOM_LISTENING);
     return XIAOTAI_OK;
+#else
+    (void)member;
+    (void)talking;
+    return XIAOTAI_ERR_NOT_SUPPORTED;
+#endif
 }
 
+#if XIAOTAI_FEATURE_ROOM
 /* The call that took the audio ended: listen again (or keep waiting when the
  * audio is still not given). */
 static void on_call_ended(const xiaotai_event_t *event, void *ctx)
@@ -400,10 +451,15 @@ static void on_call_ended(const xiaotai_event_t *event, void *ctx)
     ++s.status.resumed;
     enter(s.status.talker[0] ? XIAOTAI_INTERCOM_RECEIVING : XIAOTAI_INTERCOM_LISTENING);
 }
+#endif
 
 void xiaotai_intercom_status(xiaotai_intercom_status_t *status)
 {
+#if XIAOTAI_FEATURE_ROOM
     if (status) *status = s.status;
+#else
+    if (status) *status = (xiaotai_intercom_status_t){0};
+#endif
 }
 
 const char *xiaotai_intercom_state_name(xiaotai_intercom_state_t state)
@@ -430,6 +486,7 @@ const char *xiaotai_intercom_end_name(xiaotai_intercom_end_t reason)
 
 static xiaotai_err_t intercom_init(void)
 {
+#if XIAOTAI_FEATURE_ROOM
     memset(&s, 0, sizeof s);
     xiaotai_media_bridge_init(&s.media);
     s.running = true;
@@ -440,15 +497,23 @@ static xiaotai_err_t intercom_init(void)
         if (err) return err;
     }
     return xiaotai_event_subscribe(XIAOTAI_INTERCOM_CALL_ENDED, on_call_ended, NULL);
+#else
+    return XIAOTAI_OK;
+#endif
 }
 
 void intercom_use_sim(cloud_sim *sim)
 {
+#if XIAOTAI_FEATURE_ROOM
     g.sim = sim;
+#else
+    (void)sim;
+#endif
 }
 
 xiaotai_err_t xiaotai_intercom_configure_cloud(const xiaotai_intercom_cloud_config_t *config)
 {
+#if XIAOTAI_FEATURE_ROOM
     if (!config || !config->session) return XIAOTAI_ERR_INVALID_ARG;
     if ((s.running && xiaotai_framework_active()) || (!s.running && (g.configured || g.cloud)))
         return XIAOTAI_ERR_INVALID_STATE;
@@ -458,10 +523,15 @@ xiaotai_err_t xiaotai_intercom_configure_cloud(const xiaotai_intercom_cloud_conf
     g.sim = NULL;
     g.audio_out = NULL;
     return XIAOTAI_OK;
+#else
+    (void)config;
+    return XIAOTAI_ERR_NOT_SUPPORTED;
+#endif
 }
 
 xiaotai_err_t xiaotai_intercom_configure(const xiaotai_intercom_config_t *config)
 {
+#if XIAOTAI_FEATURE_ROOM
     if ((s.running && xiaotai_framework_active()) || (!s.running && g.cloud)) return XIAOTAI_ERR_INVALID_STATE;
     const xiaotai_intercom_config_t none = {0};
     s.running = false;
@@ -472,6 +542,10 @@ xiaotai_err_t xiaotai_intercom_configure(const xiaotai_intercom_config_t *config
     g.audio_out = config->audio_out;
     g.audio_ctx = config->audio_ctx;
     return XIAOTAI_OK;
+#else
+    (void)config;
+    return XIAOTAI_ERR_NOT_SUPPORTED;
+#endif
 }
 
 const xiaotai_module_t *xiaotai_intercom_module(void)

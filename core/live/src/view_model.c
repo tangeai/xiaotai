@@ -52,7 +52,7 @@ static bool view_open_locked(void)
 
 void live_view_set_actions_locked(uint64_t actions)
 {
-    s_view.snap.actions = actions;
+    s_view.snap.actions = actions & ~live_disabled_actions();
 }
 
 void live_recompute_actions_locked(void)
@@ -632,7 +632,7 @@ xiaotai_err_t xiaotai_ui_wechat_contact(uint64_t revision, uint16_t index, xiaot
     xiaotai_ui_wechat_contact_t copy = {0};
     copy.reserved[XIAOTAI_UI_WECHAT_VIDEO_DIR_INDEX] =
         live_video_direction(live_dial_video_locked(XIAOTAI_UI_WECHAT_VIDEO_DIAL, index));
-    copy.video_capable = g_live.wechats[index].video_capable ? 1U : 0U;
+    copy.video_capable = XIAOTAI_FEATURE_VIDEO_CALL && g_live.wechats[index].video_capable;
     live_copy_utf8(copy.name, sizeof copy.name, g_live.wechats[index].display_name);
     live_lock_release();
     *out = copy;

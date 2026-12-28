@@ -8,34 +8,10 @@
 
 /* ------------------------------------------- owner dispatch & events */
 
-void live_sess_dispatch_request_impl(const xiaotai_ui_request_t *req, bool external)
+static void dispatch_action(const xiaotai_ui_request_t *req, bool external)
 {
-    if (req && req->action == XIAOTAI_UI_AI_STOP) {
-        live_lock_acquire();
-        if (g_live.ai.transfer == AI_REPLY && g_live.ai.handoff.biz_gen == req->generation) {
-            g_live.ai.handoff_cancel_biz_gen = req->generation;
-            g_live.ai.handoff.kind = LIVE_AI_HANDOFF_NONE;
-            xiaotai_live_wipe(g_live.ai.handoff.room_password, sizeof g_live.ai.handoff.room_password);
-        }
-        live_lock_release();
-    }
-    live_sess_flush_pending_ai_fail_owner();
-    live_sess_flush_pending_ai_handoff_owner();
-    live_sess_flush_pending_ai_handoff_target_owner();
-    live_sess_flush_pending_view_io_owner();
-    if (!req) return;
-    /* Recheck origin gate on owner dispatch (defense in depth). */
-    if (external && (req->action == XIAOTAI_UI_BIND_CONFIRM ||
-                     req->action == XIAOTAI_UI_BIND_RETRY ||
-                     req->action == XIAOTAI_UI_BIND_CANCEL ||
-                     req->action == XIAOTAI_UI_BIND_REPLAY_CODE ||
-                     req->action == XIAOTAI_UI_REPROVISION ||
-                     req->action == XIAOTAI_UI_FACTORY_RESET)) {
-        return;
-    }
-    if (live_sess_hold_start_owner(req, external)) return;
-
     switch (req->action) {
+#if XIAOTAI_FEATURE_AI_TALK
     case XIAOTAI_UI_AI_START: {
         live_lock_acquire();
         const bool busy = live_sess_system_busy_locked() || live_snap_locked()->mic_muted != 0U;
@@ -53,6 +29,8 @@ void live_sess_dispatch_request_impl(const xiaotai_ui_request_t *req, bool exter
     case XIAOTAI_UI_AI_STOP:
         live_sess_ai_stop_action_owner(req->generation);
         break;
+#endif
+#if CORE_ANY_CALL
     case XIAOTAI_UI_DIAL:
     case XIAOTAI_UI_VIDEO_DIAL:
     case XIAOTAI_UI_DEVICE_VIDEO_SENDONLY:
@@ -64,6 +42,8 @@ void live_sess_dispatch_request_impl(const xiaotai_ui_request_t *req, bool exter
         live_lock_release();
         live_sess_start_dial_owner(req->generation, req->value, req->action);
         break;
+#endif
+#if XIAOTAI_FEATURE_ROOM
     case XIAOTAI_UI_ROOM_SYNC:
         live_sess_sync_assignment(0);
         break;
@@ -87,6 +67,8 @@ void live_sess_dispatch_request_impl(const xiaotai_ui_request_t *req, bool exter
         live_sess_start_room_owner(inv_ptr, rmode);
         break;
     }
+#endif
+#if CORE_ANY_CALL
     case XIAOTAI_UI_ANSWER:
         live_sess_start_answer_owner(req->generation);
         break;
@@ -99,12 +81,16 @@ void live_sess_dispatch_request_impl(const xiaotai_ui_request_t *req, bool exter
     case XIAOTAI_UI_CALL_MIC_TOGGLE:
         live_sess_call_mic_toggle_action_owner(req->generation);
         break;
+#endif
+#if XIAOTAI_FEATURE_VIDEO_CALL
     case XIAOTAI_UI_CALL_CAMERA_TOGGLE:
         live_sess_call_camera_toggle_action_owner(req->generation);
         break;
     case XIAOTAI_UI_CALL_VIDEO_ROTATE:
         live_sess_call_video_rotate_action_owner(req->generation);
         break;
+#endif
+#if XIAOTAI_FEATURE_ROOM
     case XIAOTAI_UI_ROOM_TALK:
     case XIAOTAI_UI_ROOM_LISTEN:
         live_sess_room_ptt_action_owner(req->generation, req->action == XIAOTAI_UI_ROOM_TALK);
@@ -115,6 +101,8 @@ void live_sess_dispatch_request_impl(const xiaotai_ui_request_t *req, bool exter
     case XIAOTAI_UI_ROOM_DISCONNECT:
         live_sess_room_disconnect_action_owner(req->generation);
         break;
+#endif
+#if XIAOTAI_FEATURE_LIVE_VIEW
     case XIAOTAI_UI_VIEW_OPEN: {
         live_lock_acquire();
         const bool view_busy = live_sess_system_busy_locked();
@@ -138,14 +126,51 @@ void live_sess_dispatch_request_impl(const xiaotai_ui_request_t *req, bool exter
     case XIAOTAI_UI_VIEW_TALKBACK_STOP:
         live_sess_view_talkback_stop_action_owner(req->generation);
         break;
+#endif
+
     default:
         live_sess_system_request_owner(req, external);
         break;
     }
 }
 
+void live_sess_dispatch_request_impl(const xiaotai_ui_request_t *req, bool external)
+{
+    if (req && live_action_disabled(req->action)) return;
+#if XIAOTAI_FEATURE_AI_TALK
+    if (req && req->action == XIAOTAI_UI_AI_STOP) {
+        live_lock_acquire();
+        if (g_live.ai.transfer == AI_REPLY && g_live.ai.handoff.biz_gen == req->generation) {
+            g_live.ai.handoff_cancel_biz_gen = req->generation;
+            g_live.ai.handoff.kind = LIVE_AI_HANDOFF_NONE;
+            xiaotai_live_wipe(g_live.ai.handoff.room_password, sizeof g_live.ai.handoff.room_password);
+        }
+        live_lock_release();
+    }
+#endif
+
+    live_sess_flush_pending_ai_fail_owner();
+    live_sess_flush_pending_ai_handoff_owner();
+    live_sess_flush_pending_ai_handoff_target_owner();
+    live_sess_flush_pending_view_io_owner();
+    if (!req) return;
+    /* Recheck origin gate on owner dispatch (defense in depth). */
+    if (external && (req->action == XIAOTAI_UI_BIND_CONFIRM ||
+                     req->action == XIAOTAI_UI_BIND_RETRY ||
+                     req->action == XIAOTAI_UI_BIND_CANCEL ||
+                     req->action == XIAOTAI_UI_BIND_REPLAY_CODE ||
+                     req->action == XIAOTAI_UI_REPROVISION ||
+                     req->action == XIAOTAI_UI_FACTORY_RESET)) {
+        return;
+    }
+    if (live_sess_hold_start_owner(req, external)) return;
+
+    dispatch_action(req, external);
+}
+
 void live_session_dispatch_request(const xiaotai_ui_request_t *req, bool external)
 {
+    if (req && live_action_disabled(req->action)) return;
     /* View startup owns its own outer admission check and rejects nesting. */
     if (req && req->action == XIAOTAI_UI_VIEW_OPEN) {
         live_sess_dispatch_request_impl(req, external);
@@ -288,10 +313,18 @@ static void live_session_on_rtc_event_impl(const xiaotai_cloud_service_rtc_event
         return;
     }
 
+#if CORE_ANY_CALL
     if (live_sess_call_on_rtc_event_locked(ev)) return;
+#endif
+#if XIAOTAI_FEATURE_AI_TALK
     if (live_sess_ai_on_rtc_event_locked(ev)) return;
+#endif
+#if XIAOTAI_FEATURE_ROOM
     if (live_sess_room_on_rtc_event_locked(ev)) return;
+#endif
+#if XIAOTAI_FEATURE_LIVE_VIEW
     if (live_sess_view_on_rtc_event_locked(ev)) return;
+#endif
 
     live_lock_release();
     live_diag_count_stale();
@@ -312,18 +345,24 @@ void live_session_on_rtc_signal(const xiaotai_event_t *event, void *ctx)
     if (!event || !event->data || event->size != sizeof signal) return;
     memcpy(&signal, event->data, sizeof signal);
     if (!signal.generation) return;
+#if CORE_ANY_CALL
     if (signal.kind == XIAOTAI_CLOUD_SERVICE_RTC_CALL_CONFIRMED) {
         if (!signal.result && memchr(signal.room_id, 0, sizeof signal.room_id))
             live_sess_call_on_rtc_signal(&signal);
-    } else if (signal.kind == XIAOTAI_CLOUD_SERVICE_RTC_JOIN_RESULT ||
-               signal.kind == XIAOTAI_CLOUD_SERVICE_RTC_MIC_RESULT ||
-               signal.kind == XIAOTAI_CLOUD_SERVICE_RTC_MEMBERS_CHANGED) {
+    }
+#endif
+#if XIAOTAI_FEATURE_ROOM
+    if (signal.kind == XIAOTAI_CLOUD_SERVICE_RTC_JOIN_RESULT ||
+        signal.kind == XIAOTAI_CLOUD_SERVICE_RTC_MIC_RESULT ||
+        signal.kind == XIAOTAI_CLOUD_SERVICE_RTC_MEMBERS_CHANGED) {
         live_sess_room_on_rtc_signal(&signal);
     }
+#endif
 }
 
 void live_session_on_rtc_command(const xiaotai_cloud_service_rtc_command_event *ev)
 {
+#if XIAOTAI_FEATURE_AI_TALK
     live_sess_flush_pending_ai_fail_owner();
     live_sess_flush_pending_ai_handoff_owner();
     live_sess_flush_pending_ai_handoff_target_owner();
@@ -336,24 +375,30 @@ void live_session_on_rtc_command(const xiaotai_cloud_service_rtc_command_event *
         return;
     }
     live_sess_ai_on_rtc_command(ev);
+#else
+    (void)ev;
+#endif
 }
 
 /* --------------------------------- async owner posting for event injection */
 
+#if CORE_DEVICE_CALL
 static void call_signal_job(void *ctx)
 {
     xiaotai_cloud_service_call_signal *copy = (xiaotai_cloud_service_call_signal *)ctx;
     live_session_on_call_signal(copy);
     xiaotai_mem_free(copy);
 }
-
+#endif
+#if CORE_RTC
 static void rtc_event_job(void *ctx)
 {
     xiaotai_cloud_service_rtc_event *copy = (xiaotai_cloud_service_rtc_event *)ctx;
     live_session_on_rtc_event(copy);
     xiaotai_mem_free(copy);
 }
-
+#endif
+#if XIAOTAI_FEATURE_AI_TALK
 static void rtc_command_job(void *ctx)
 {
     xiaotai_cloud_service_rtc_command_event *copy = (xiaotai_cloud_service_rtc_command_event *)ctx;
@@ -361,10 +406,13 @@ static void rtc_command_job(void *ctx)
     xiaotai_live_wipe(copy, sizeof(*copy));
     xiaotai_mem_free(copy);
 }
+#endif
 
 xiaotai_err_t xiaotai_live_feed_call_signal(const xiaotai_cloud_service_call_signal *signal)
 {
     if (!signal) return XIAOTAI_ERR_INVALID_ARG;
+#if CORE_DEVICE_CALL
+    if (!live_call_signal_enabled(signal)) return XIAOTAI_ERR_NOT_SUPPORTED;
     if (xiaotai_on_owner()) {
         live_session_on_call_signal(signal);
         return XIAOTAI_OK;
@@ -376,11 +424,15 @@ xiaotai_err_t xiaotai_live_feed_call_signal(const xiaotai_cloud_service_call_sig
     const xiaotai_err_t err = xiaotai_run(call_signal_job, copy);
     if (err != XIAOTAI_OK) xiaotai_mem_free(copy);
     return err;
+#else
+    return XIAOTAI_ERR_NOT_SUPPORTED;
+#endif
 }
 
 xiaotai_err_t xiaotai_live_feed_rtc_event(const xiaotai_cloud_service_rtc_event *event)
 {
     if (!event) return XIAOTAI_ERR_INVALID_ARG;
+#if CORE_RTC
     if (event->generation != 0U &&
         (event->state == XIAOTAI_CLOUD_SERVICE_RTC_ENDED || event->state == XIAOTAI_CLOUD_SERVICE_RTC_CLOSED)) {
         live_lock_acquire();
@@ -402,11 +454,15 @@ xiaotai_err_t xiaotai_live_feed_rtc_event(const xiaotai_cloud_service_rtc_event 
     const xiaotai_err_t err = xiaotai_run(rtc_event_job, copy);
     if (err != XIAOTAI_OK) xiaotai_mem_free(copy);
     return err;
+#else
+    return XIAOTAI_ERR_NOT_SUPPORTED;
+#endif
 }
 
 xiaotai_err_t xiaotai_live_feed_rtc_command(const xiaotai_cloud_service_rtc_command_event *event)
 {
     if (!event) return XIAOTAI_ERR_INVALID_ARG;
+#if XIAOTAI_FEATURE_AI_TALK
     if (xiaotai_on_owner()) {
         live_session_on_rtc_command(event);
         return XIAOTAI_OK;
@@ -421,11 +477,15 @@ xiaotai_err_t xiaotai_live_feed_rtc_command(const xiaotai_cloud_service_rtc_comm
         xiaotai_mem_free(copy);
     }
     return err;
+#else
+    return XIAOTAI_ERR_NOT_SUPPORTED;
+#endif
 }
 
 xiaotai_err_t xiaotai_live_complete_handover(uint64_t generation, xiaotai_err_t result)
 {
     if (generation == 0U) return XIAOTAI_ERR_INVALID_ARG;
+#if CORE_ANY_CALL
     if (xiaotai_on_owner()) {
         live_session_on_handover_complete(generation, result);
         return XIAOTAI_OK;
@@ -438,4 +498,8 @@ xiaotai_err_t xiaotai_live_complete_handover(uint64_t generation, xiaotai_err_t 
     const xiaotai_err_t err = xiaotai_run(live_sess_handover_complete_job, msg);
     if (err != XIAOTAI_OK) xiaotai_mem_free(msg);
     return err;
+#else
+    (void)result;
+    return XIAOTAI_ERR_NOT_SUPPORTED;
+#endif
 }

@@ -1041,6 +1041,8 @@ xiaotai_err_t xiaotai_live_binding_action(uint8_t action, uint64_t generation, b
         const xiaotai_live_binding_replay_fn replay_cb = s_bind.env.on_replay_code;
         void *cb_ctx = s_bind.env.on_state_ctx;
         unlock();
+        /* A previous code may still have a queued stop on this owner. */
+        stop_retired();
         if (replay_cb) replay_cb(code_copy, cb_ctx);
         wipe_bytes(code_copy, sizeof code_copy);
         return XIAOTAI_OK;

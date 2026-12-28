@@ -5,6 +5,7 @@
 
 #include "xiaotai/port/log.h"
 
+#if XIAOTAI_FEATURE_AI_TALK
 static void ai_io_fail_job(void *ctx)
 {
     (void)ctx;
@@ -16,6 +17,7 @@ static void ai_handoff_done_job(void *ctx)
     (void)ctx;
     live_sess_flush_pending_ai_handoff_owner();
 }
+#endif
 
 static void ai_handoff_target_done_job(void *ctx)
 {
@@ -25,6 +27,7 @@ static void ai_handoff_target_done_job(void *ctx)
 
 void live_sess_ai_post_handoff_done_job_owner(void)
 {
+#if XIAOTAI_FEATURE_AI_TALK
     bool need_post = false;
     live_lock_acquire();
     if (!g_live.ai.io_stopping && g_live.ai.reply == AI_READY) {
@@ -42,6 +45,7 @@ void live_sess_ai_post_handoff_done_job_owner(void)
     } else {
         live_sess_arm_drain_retry_owner();
     }
+#endif
 }
 
 void live_sess_ai_post_handoff_target_done_job_owner(void)
@@ -62,6 +66,7 @@ void live_sess_ai_post_handoff_target_done_job_owner(void)
     }
 }
 
+#if XIAOTAI_FEATURE_AI_TALK
 static void post_ai_handoff_done(uint64_t biz_gen, uint64_t rtc_gen, bool reply_failed)
 {
     live_lock_acquire();
@@ -85,7 +90,8 @@ static void post_ai_handoff_done(uint64_t biz_gen, uint64_t rtc_gen, bool reply_
         live_sess_request_drain_retry();
     }
 }
-
+#endif
+#if CORE_ANY_CALL || XIAOTAI_FEATURE_ROOM
 static void post_ai_handoff_target_done(live_ai_handoff_kind_t kind, uint64_t biz_gen, uint64_t rtc_gen,
                                         uint64_t online_gen, xiaotai_err_t err, const char *stage,
                                         const char *call_room, const xiaotai_cloud_service_room *room,
@@ -125,7 +131,8 @@ static void post_ai_handoff_target_done(live_ai_handoff_kind_t kind, uint64_t bi
         live_sess_request_drain_retry();
     }
 }
-
+#endif
+#if XIAOTAI_FEATURE_AI_TALK
 static void post_ai_io_fail(uint64_t biz_gen, uint64_t rtc_gen, const char *stage, xiaotai_err_t err, bool stop_rtc)
 {
     /* Static failure slot inside g_live: zero heap allocation (immune to OOM). */
@@ -197,7 +204,8 @@ static xiaotai_err_t send_command(const live_ai_io_op_t *op, live_busy_wait_t *w
     } while (live_sess_busy_again(wait, err, op, command_current));
     return err;
 }
-
+#endif
+#if CORE_ANY_CALL || XIAOTAI_FEATURE_ROOM
 static bool target_current(const live_ai_io_op_t *op)
 {
     live_lock_acquire();
@@ -211,7 +219,8 @@ static bool target_current(const live_ai_io_op_t *op)
     live_lock_release();
     return valid;
 }
-
+#endif
+#if XIAOTAI_FEATURE_AI_TALK
 static void connect_ai_worker(const live_ai_io_op_t *op)
 {
     live_busy_wait_t wait = {0};
@@ -444,7 +453,8 @@ static void reply_to_handoff_worker(live_ai_io_op_t *op)
     }
     post_ai_handoff_done(op->biz_gen, op->rtc_gen, reply_failed);
 }
-
+#endif
+#if XIAOTAI_FEATURE_WECHAT
 static void record_voip_attempt(const live_ai_io_op_t *op)
 {
     const live_sess_voip_attempt_t attempt = {op->cs, op->cops.voip_cancel, op->biz_gen};
@@ -467,7 +477,8 @@ static void record_voip_attempt(const live_ai_io_op_t *op)
     }
     live_lock_release();
 }
-
+#endif
+#if CORE_DEVICE_CALL
 static bool device_dial_needs_cancel(const live_ai_io_op_t *op)
 {
     live_lock_acquire();
@@ -479,7 +490,8 @@ static bool device_dial_needs_cancel(const live_ai_io_op_t *op)
     live_lock_release();
     return compensate;
 }
-
+#endif
+#if CORE_ANY_CALL
 static void dial_call_worker(const live_ai_io_op_t *op)
 {
     live_busy_wait_t wait = {0};
@@ -502,6 +514,7 @@ static void dial_call_worker(const live_ai_io_op_t *op)
     }
     char room[64] = {0};
     xiaotai_err_t err = XIAOTAI_ERR_NOT_SUPPORTED;
+#if XIAOTAI_FEATURE_WECHAT
     if (op->wechat) {
         XIAOTAI_LOGI(LIVE_TAG, "wx dial gen=%llu %s", (unsigned long long)op->biz_gen,
                      op->video ? "video" : "audio");
@@ -515,7 +528,10 @@ static void dial_call_worker(const live_ai_io_op_t *op)
             } while (live_sess_busy_again(&wait, err, op, target_current));
             if (err == XIAOTAI_OK) record_voip_attempt(op);
         }
-    } else if (op->cs && op->cops.call_request) {
+    }
+#endif
+#if CORE_DEVICE_CALL
+    if (!op->wechat && op->cs && op->cops.call_request) {
         do {
             err = op->cops.call_request(op->cs, op->handoff.peer_id, op->video, room, sizeof room);
         } while (live_sess_busy_again(&wait, err, op, target_current));
@@ -527,10 +543,12 @@ static void dial_call_worker(const live_ai_io_op_t *op)
             err = XIAOTAI_ERR_INVALID_STATE;
         }
     }
+#endif
     post_ai_handoff_target_done(op->wechat ? LIVE_AI_HANDOFF_WECHAT_CALL : LIVE_AI_HANDOFF_DEVICE_CALL,
                                 op->biz_gen, op->rtc_gen, op->online_gen, err, "dial", room, NULL, NULL);
 }
-
+#endif
+#if XIAOTAI_FEATURE_ROOM
 /* Recheck at every cloud boundary. A stale generation has no owner
  * result; an offline but still open room needs a terminal result. */
 typedef enum { JOIN_CURRENT, JOIN_STALE, JOIN_OFFLINE, JOIN_CLOSED } join_status_t;
@@ -633,11 +651,13 @@ static void join_room_worker(live_ai_io_op_t *op)
                                 valid ? err : XIAOTAI_ERR_INVALID_STATE, valid ? stage : "offline", NULL, &room,
                                 &acc.ref);
 }
+#endif
 
 void live_sess_ai_exec_io_op(live_ai_io_op_t *op)
 {
     if (!op) return;
     switch (op->kind) {
+#if XIAOTAI_FEATURE_AI_TALK
     case LIVE_AI_IO_CONNECT:
         connect_ai_worker(op);
         break;
@@ -654,12 +674,18 @@ void live_sess_ai_exec_io_op(live_ai_io_op_t *op)
     case LIVE_AI_IO_TOOL_HANDOFF:
         reply_to_handoff_worker(op);
         break;
+#endif
+#if CORE_ANY_CALL
     case LIVE_CALL_DIAL:
         dial_call_worker(op);
         break;
+#endif
+#if XIAOTAI_FEATURE_ROOM
     case LIVE_AI_IO_HANDOFF_ROOM:
         join_room_worker(op);
         break;
+#endif
+
     default:
         break;
     }

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+#include "../../live/feature_defaults.h"
 #include "xiaotai/ai_chat.h"
 
 #include <stdio.h>
@@ -6,6 +7,7 @@
 
 #include "xiaotai/needs.h"
 
+#if XIAOTAI_FEATURE_AI_TALK
 /* Owner task only. */
 static struct {
     xiaotai_ai_chat_status_t status;
@@ -73,9 +75,11 @@ static xiaotai_err_t take_audio(void)
     s.status.holds_audio = true;
     return XIAOTAI_OK;
 }
+#endif
 
 xiaotai_err_t xiaotai_ai_chat_listen(void)
 {
+#if XIAOTAI_FEATURE_AI_TALK
     switch (s.status.state) {
     case XIAOTAI_AI_CHAT_IDLE: {
         const xiaotai_err_t err = take_audio();
@@ -90,19 +94,27 @@ xiaotai_err_t xiaotai_ai_chat_listen(void)
     s.status.turn_sentences = 0;
     enter(XIAOTAI_AI_CHAT_LISTENING, XIAOTAI_AI_CHAT_PAUSE_NONE);
     return XIAOTAI_OK;
+#else
+    return XIAOTAI_ERR_NOT_SUPPORTED;
+#endif
 }
 
 xiaotai_err_t xiaotai_ai_chat_think(void)
 {
+#if XIAOTAI_FEATURE_AI_TALK
     if (s.status.state != XIAOTAI_AI_CHAT_LISTENING) return XIAOTAI_ERR_INVALID_STATE;
     ++s.status.turns;
     s.status.turn_sentences = 0;
     enter(XIAOTAI_AI_CHAT_THINKING, XIAOTAI_AI_CHAT_PAUSE_NONE);
     return XIAOTAI_OK;
+#else
+    return XIAOTAI_ERR_NOT_SUPPORTED;
+#endif
 }
 
 xiaotai_err_t xiaotai_ai_chat_say(const char *sentence, const char *emotion)
 {
+#if XIAOTAI_FEATURE_AI_TALK
     if (!sentence || !*sentence) return XIAOTAI_ERR_INVALID_ARG;
     const size_t length = strlen(sentence);
     if (length >= XIAOTAI_AI_CHAT_SUBTITLE_MAX) return XIAOTAI_ERR_INVALID_ARG;
@@ -120,36 +132,55 @@ xiaotai_err_t xiaotai_ai_chat_say(const char *sentence, const char *emotion)
     ++s.status.turn_sentences;
     emit(XIAOTAI_AI_CHAT_EVENT_SUBTITLE, (int32_t)s.status.turn_sentences, sentence, sentence, length + 1U);
     return XIAOTAI_OK;
+#else
+    (void)sentence;
+    (void)emotion;
+    return XIAOTAI_ERR_NOT_SUPPORTED;
+#endif
 }
 
 xiaotai_err_t xiaotai_ai_chat_pause(void)
 {
+#if XIAOTAI_FEATURE_AI_TALK
     const xiaotai_ai_chat_state_t state = s.status.state;
     if (state == XIAOTAI_AI_CHAT_IDLE || state == XIAOTAI_AI_CHAT_PAUSED) return XIAOTAI_ERR_INVALID_STATE;
     release();
     enter(XIAOTAI_AI_CHAT_PAUSED, XIAOTAI_AI_CHAT_PAUSE_USER);
     return XIAOTAI_OK;
+#else
+    return XIAOTAI_ERR_NOT_SUPPORTED;
+#endif
 }
 
 xiaotai_err_t xiaotai_ai_chat_resume(void)
 {
+#if XIAOTAI_FEATURE_AI_TALK
     if (s.status.state != XIAOTAI_AI_CHAT_PAUSED) return XIAOTAI_ERR_INVALID_STATE;
     const xiaotai_err_t err = take_audio();
     if (err != XIAOTAI_OK) return err;
     s.status.turn_sentences = 0;
     enter(XIAOTAI_AI_CHAT_LISTENING, XIAOTAI_AI_CHAT_PAUSE_NONE);
     return XIAOTAI_OK;
+#else
+    return XIAOTAI_ERR_NOT_SUPPORTED;
+#endif
 }
 
 void xiaotai_ai_chat_stop(void)
 {
+#if XIAOTAI_FEATURE_AI_TALK
     release();
     if (s.status.state != XIAOTAI_AI_CHAT_IDLE) enter(XIAOTAI_AI_CHAT_IDLE, XIAOTAI_AI_CHAT_PAUSE_NONE);
+#endif
 }
 
 void xiaotai_ai_chat_status(xiaotai_ai_chat_status_t *status)
 {
+#if XIAOTAI_FEATURE_AI_TALK
     if (status) *status = s.status;
+#else
+    if (status) *status = (xiaotai_ai_chat_status_t){0};
+#endif
 }
 
 const char *xiaotai_ai_chat_state_name(xiaotai_ai_chat_state_t state)
@@ -166,7 +197,9 @@ const char *xiaotai_ai_chat_state_name(xiaotai_ai_chat_state_t state)
 
 static xiaotai_err_t ai_chat_init(void)
 {
+#if XIAOTAI_FEATURE_AI_TALK
     memset(&s, 0, sizeof s);
+#endif
     return XIAOTAI_OK;
 }
 
@@ -183,7 +216,7 @@ const xiaotai_module_t *xiaotai_ai_chat_module(void)
 
 xiaotai_ai_chat_interaction_t xiaotai_ai_chat_interaction(uint32_t needs)
 {
-    const bool audio = (needs & (XIAOTAI_NEED_AUDIO_IN | XIAOTAI_NEED_AUDIO_OUT)) ==
+    const bool audio = XIAOTAI_FEATURE_AI_TALK && (needs & (XIAOTAI_NEED_AUDIO_IN | XIAOTAI_NEED_AUDIO_OUT)) ==
                        (XIAOTAI_NEED_AUDIO_IN | XIAOTAI_NEED_AUDIO_OUT);
     const bool screen = needs & XIAOTAI_NEED_DISPLAY;
     const bool touch = screen && (needs & XIAOTAI_NEED_TOUCH);

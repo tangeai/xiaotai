@@ -200,3 +200,18 @@ xiaotai_err_t xiaotai_ui_find_contact(uint64_t generation, uint8_t channel,
     live_lock_release();
     return err;
 }
+
+bool live_normalize_contact_name(const char *src, char *dst, size_t cap)
+{
+    if (!src || !dst || cap == 0U) return false;
+    size_t used = 0U;
+    for (; *src != '\0'; ++src) {
+        unsigned char c = (unsigned char)*src;
+        if (c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\v' || c == '\f') continue;
+        if (used + 1U >= cap) return false;
+        if (c >= 'A' && c <= 'Z') c = (unsigned char)(c + 32U);
+        dst[used++] = (char)c;
+    }
+    dst[used] = '\0';
+    return used > 0U;
+}

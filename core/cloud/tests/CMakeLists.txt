@@ -44,7 +44,11 @@ endif()
 
 xiaotai_host_test(cloud_live_start SOURCES live_start_test.c LINK xiaotai_live_start live_start_fixture INCLUDE_ONLY xiaotai_hal)
 target_include_directories(cloud_live_start PRIVATE ../src)
-target_compile_definitions(cloud_live_start PRIVATE LIVE_CONTACT_TEST=1 LIVE_BIND_VOICE_TEST=1)
+# Profiles come from the configured API library, even when the test builds
+# an independent all-off assembly against it.
+string(REPLACE "XIAOTAI_FEATURE_" "TEST_PROFILE_" profile_features "${core_feature_definitions}")
+set_property(SOURCE live_start_test.c APPEND PROPERTY COMPILE_DEFINITIONS ${profile_features})
+target_compile_definitions(cloud_live_start PRIVATE LIVE_CONTACT_TEST=1 LIVE_BIND_VOICE_TEST=1 ${core_feature_definitions})
 target_link_options(cloud_live_start PRIVATE
     LINKER:--wrap=xiaotai_live_set_cloud LINKER:--wrap=xiaotai_live_wait_workers_idle
     LINKER:--wrap=xiaotai_cloud_service_connection_snapshot LINKER:--wrap=xiaotai_cloud_service_reject_invitation
@@ -72,6 +76,23 @@ xiaotai_host_test(assembly_companion_lifecycle SOURCES live_start_test.c "${live
 target_compile_definitions(assembly_companion_lifecycle PRIVATE XIAOTAI_LIVE_COMPANION=1
     LIVE_CONTACT_TEST=1 LIVE_BIND_VOICE_TEST=1)
 target_link_options(assembly_companion_lifecycle PRIVATE "$<TARGET_PROPERTY:cloud_live_start,LINK_OPTIONS>")
+
+# A product without sessions must still boot, bind and drain. Compile the
+# actual assembly here so disabled static adapters are checked under -Werror.
+add_executable(cloud_features_off ${live_sources} live_start_test.c feature_subscriptions.c)
+target_include_directories(cloud_features_off PRIVATE ../assembly ../src
+    $<TARGET_PROPERTY:xiaotai_hal,INTERFACE_INCLUDE_DIRECTORIES>)
+target_compile_definitions(cloud_features_off PRIVATE LIVE_CONTACT_TEST=1 LIVE_BIND_VOICE_TEST=1
+    XIAOTAI_FEATURE_CALL=0 XIAOTAI_FEATURE_WECHAT=0 XIAOTAI_FEATURE_AI_TALK=0
+    XIAOTAI_FEATURE_ROOM=0 XIAOTAI_FEATURE_LIVE_VIEW=0 XIAOTAI_FEATURE_VIDEO_CALL=0)
+target_link_libraries(cloud_features_off PRIVATE live_start_fixture xiaotai_cloud xiaotai_desk
+    xiaotai_identity xiaotai_media xiaotai_framework xiaotai_at)
+target_link_options(cloud_features_off PRIVATE "$<TARGET_PROPERTY:cloud_live_start,LINK_OPTIONS>"
+    LINKER:--wrap=xiaotai_event_subscribe)
+add_test(NAME cloud_features_off COMMAND cloud_features_off lifecycle)
+set_tests_properties(cloud_features_off PROPERTIES LABELS cloud TIMEOUT 30)
+add_test(NAME cloud_features_off_bind_voice COMMAND cloud_features_off bind_voice)
+set_tests_properties(cloud_features_off_bind_voice PROPERTIES LABELS cloud TIMEOUT 40)
 
 # Same application entry point, with the real cloud receive-pool path enabled.
 xiaotai_host_test(cloud_live_start_rx_pool SOURCES live_start_test.c

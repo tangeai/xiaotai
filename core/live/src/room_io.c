@@ -4,6 +4,7 @@
 
 #include "xiaotai/port/log.h"
 
+#if XIAOTAI_FEATURE_ROOM
 static void room_left(void *ctx)
 {
     live_lock_acquire();
@@ -208,3 +209,4 @@ bool live_sess_room_on_rtc_event_locked(const xiaotai_cloud_service_rtc_event *e
     }
     return true;
 }
+#endif

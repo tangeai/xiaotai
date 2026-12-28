@@ -4,6 +4,7 @@
 
 #include "xiaotai/port/log.h"
 
+#if XIAOTAI_FEATURE_LIVE_VIEW
 static void view_io_done_job(void *ctx)
 {
     (void)ctx;
@@ -95,3 +96,4 @@ void live_sess_view_exec_io_op(live_ai_io_op_t *op)
         if (should_post) post_view_io_done(op->rtc_gen);
     }
 }
+#endif
