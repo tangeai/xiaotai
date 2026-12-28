@@ -361,7 +361,7 @@ static void grant(Attempt *a)
     xiaotai_json_token_t tokens[XIAOTAI_API_REPLY_TOKENS];
     xiaotai_json_doc_t doc;
     size_t n;
-    Identity id = {0};
+    Identity id = {.device_id = ""};
     if (memchr(a->data->message, 0, a->used) ||
         xiaotai_json_parse(a->data->message, a->used, tokens, XIAOTAI_API_REPLY_TOKENS, &n, &doc) ||
         tokens[0].type != XIAOTAI_JSON_OBJECT || duplicate(&doc, n, 0, "type"))
@@ -767,7 +767,7 @@ static xiaotai_err_t operate(Session *s, Action op, Grant ref, Grant *out, const
     if (delivery)
         *delivery = XIAOTAI_CLOUD_SERVICE_NOT_SENT;
     if (out)
-        *out = (Grant){0};
+        *out = (Grant){.opaque = {0}};
     if (!reason || !ms || (op == RECEIVE && !out) || (op >= CONFIRM && !delivery))
         return XIAOTAI_ERR_INVALID_ARG;
     int64_t end = after_ms(ms);
@@ -954,7 +954,7 @@ static xiaotai_err_t report_binding(Session *s, const xiaotai_cloud_service_repo
     Binding *b = xiaotai_mem_calloc(XIAOTAI_MEM_BULK, 1, sizeof *b);
     if (!b)
         return cloud_leave(s, EXCLUSIVE, XIAOTAI_ERR_NO_MEM);
-    CloudBindExpiry exp = {0};
+    CloudBindExpiry exp = {.known = false};
     e = cloud_auth(s, in->identity, in->fingerprint, ms, &b->credentials, &exp);
     bool keep = e == XIAOTAI_ERR_BUSY && old && !old->closed && !old->consumed && left_ms(old->expires) &&
                 old->identity_generation == generation &&
@@ -1003,7 +1003,7 @@ xiaotai_err_t xiaotai_cloud_service_bind_code(Session *s, char *code, size_t cap
                                               xiaotai_cloud_service_expiry *expiry)
 {
     if (expiry)
-        *expiry = (xiaotai_cloud_service_expiry){0};
+        *expiry = (xiaotai_cloud_service_expiry){.known = false};
     if (code && cap)
         *code = 0;
     if (!code || !expiry)
@@ -1030,11 +1030,11 @@ xiaotai_err_t xiaotai_cloud_service_bind_code(Session *s, char *code, size_t cap
 }
 xiaotai_err_t xiaotai_cloud_service_bind_open(Session *s, uint32_t ms, Reason *reason)
 {
-    return operate(s, OPEN, (Grant){0}, NULL, NULL, XIAOTAI_CLOUD_SERVICE_SAVE_PENDING, ms, NULL, reason);
+    return operate(s, OPEN, (Grant){.opaque = {0}}, NULL, NULL, XIAOTAI_CLOUD_SERVICE_SAVE_PENDING, ms, NULL, reason);
 }
 xiaotai_err_t xiaotai_cloud_service_bind_receive(Session *s, uint32_t ms, Grant *out, Reason *reason)
 {
-    return operate(s, RECEIVE, (Grant){0}, out, NULL, XIAOTAI_CLOUD_SERVICE_SAVE_PENDING, ms, NULL, reason);
+    return operate(s, RECEIVE, (Grant){.opaque = {0}}, out, NULL, XIAOTAI_CLOUD_SERVICE_SAVE_PENDING, ms, NULL, reason);
 }
 xiaotai_err_t xiaotai_cloud_service_bind_read_identity(Session *s, Grant ref, Identity *out)
 {
