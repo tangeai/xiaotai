@@ -22,6 +22,20 @@ if(_xt_have_lvgl9)
 endif()
 
 if(XIAOTAI_HOST_SANITIZE)
+    set(external_contract_flags -pedantic-errors -Wall -Wextra -Werror -fsyntax-only
+        "-I${CMAKE_CURRENT_SOURCE_DIR}/../include"
+        "-I${XIAOTAI_ROOT}/common/framework/include"
+        "-I${XIAOTAI_ROOT}/port/include"
+        "-I${XIAOTAI_ROOT}/port/host/include")
+    add_test(NAME app_ui_core_external_contract_c11
+             COMMAND ${CMAKE_C_COMPILER} -std=c11 ${external_contract_flags}
+                     "${CMAKE_CURRENT_SOURCE_DIR}/external_contract.c")
+    add_test(NAME app_ui_core_external_contract_cpp17
+             COMMAND ${CMAKE_CXX_COMPILER} -std=c++17 ${external_contract_flags}
+                     "${CMAKE_CURRENT_SOURCE_DIR}/external_contract.cpp")
+    set_tests_properties(app_ui_core_external_contract_c11 app_ui_core_external_contract_cpp17
+                         PROPERTIES LABELS ui_core)
+
     add_test(NAME app_ui_core_headers_c11
              COMMAND ${CMAKE_C_COMPILER} -std=c11 -pedantic-errors -Wall -Wextra -Werror -fsyntax-only
              "-I${XIAOTAI_ROOT}/common/framework/include"

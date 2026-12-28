@@ -9,10 +9,12 @@
  * This header is what applications, the product glue and other engines use.
  * Themes and custom templates implement xiaotai/ui_theme.h.
  *
- * Threading: one UI task per display draws, reads the pointer and runs theme
- * code; nothing else touches a theme or the display. Where the build option
- * XIAOTAI_UI_TASK is 0 (the default without external RAM), a display drawn
- * by the FRAME backend has no task: owner-task timers (xiaotai_timer_start)
+ * Threading: one UI task per display drives drawing, pointer input and theme
+ * callbacks, except for the owner-only report(). In external mode the caller
+ * supplies that UI task (a non-owner task with the selected theme's stack
+ * budget). See xiaotai_ui_external_register(). In automatic mode, when
+ * XIAOTAI_UI_TASK is 0 (the default without external RAM), eligible FRAME
+ * displays have no dedicated task. Owner-task timers (xiaotai_timer_start)
  * do that work, one bounded step per timer, and "the UI task" of that display
  * is the owner task (xiaotai/ui_config.h has the rule and its cost). A
  * function tagged [any, not the UI task] waits for the UI task, so it is not
@@ -46,15 +48,16 @@ extern "C" {
  * never waits for a UI task: AT+UI ACTIONS and AT+SCREEN hand over a stream
  * (xiaotai/at_command.h) whose next() runs on the console task, calls
  * xiaotai_ui_controls() or xiaotai_ui_capture() there and writes the picture
- * with xiaotai_at_blob_write(). AT+UI SLEEP is
+ * with xiaotai_at_blob_write(). In automatic mode AT+UI SLEEP is
  * admitted under the conditions of the automatic sleep (the page carries
  * XIAOTAI_VIEW_MAY_SLEEP, no overlay shows, no pointer is down; a sleeping
  * screen answers OK), otherwise ERROR: INVALID_STATE: which pages may go dark
- * is the application's decision, also for the test bench. start (after every engine,
- * module and application initialized, so every theme, template and image is
- * registered) opens each
- * display part, picks its theme and starts its UI task (or, see
- * XIAOTAI_UI_TASK, arms its owner-task timer). A display no theme
+ * is the application's decision, also for the test bench. In external mode
+ * the owner cannot put the display to sleep (see xiaotai_ui_sleep()).
+ * After every engine, module and application has initialized and registered
+ * its themes, templates and images, start opens each display and picks its
+ * theme. Automatic displays get a UI task or an owner-task timer (see
+ * XIAOTAI_UI_TASK). External start runs on the bound task. A display no theme
  * matches is left closed and counted; views for it are dropped. Views shown
  * between init and start are kept and drawn at start. */
 typedef struct {
@@ -73,13 +76,14 @@ typedef struct {
     void *ctx;
 } xiaotai_ui_pointer_ops_t;
 
-/* [glue, init] Pure-value display surface and optional pointer callbacks
+/* [glue, init] Automatic mode. Pure-value surface and optional pointer callbacks
  * injected by lower assembly layers or host test harnesses before
  * xiaotai_engine_ui_init(). Surfaces are copied by value and cleared on
  * xiaotai_ui_reset(). Zero HAL or vendor SDK handles cross this boundary.
  * XIAOTAI_ERR_INVALID_ARG: NULL surface, wrong version/size, zero logical
  * dimension, unknown format/mode, rotation > 3 or missing present.
- * XIAOTAI_ERR_INVALID_STATE after init, XIAOTAI_ERR_NO_MEM if full.
+ * XIAOTAI_ERR_INVALID_STATE after init or with an external registration.
+ * XIAOTAI_ERR_NO_MEM if full.
  * Only success writes the optional index. Registration does not imply a
  * matching theme or validate any later strip.
  *
@@ -97,6 +101,85 @@ xiaotai_err_t xiaotai_ui_surface_register(const xiaotai_ui_surface_t *surface,
                                           const xiaotai_ui_pointer_ops_t *pointer,
                                           uint8_t *out_index);
 
+#define XIAOTAI_UI_EXTERNAL_MAX_READS 8U
+
+/* [glue, before engine init] Register a single externally driven display
+ * at index 0 while the framework is inactive. Call on the non-owner task
+ * that opened the surface. It must outlive xiaotai_ui_external_close() and
+ * supply the selected theme's stack budget. Copy surface and optional
+ * pointer (may be NULL) by value, borrowing their contexts through close.
+ * Registration invokes no provider callbacks.
+ *
+ * Apply the xiaotai_ui_surface_register() descriptor checks first.
+ * XIAOTAI_ERR_INVALID_ARG for malformed arguments (including missing
+ * present) or XIAOTAI_UI_SURFACE_HAS_TOUCH without pointer->read.
+ * XIAOTAI_ERR_NOT_SUPPORTED for an otherwise valid surface unless it is
+ * synchronous XIAOTAI_UI_SURFACE_PARTIAL with present and no flush.
+ * XIAOTAI_ERR_INVALID_STATE after engine init, while the framework is
+ * active, on the owner or if any display is already registered (automatic
+ * or external). XIAOTAI_ERR_NO_MEM on allocation failure. Propagate the
+ * port error if binding the task identity fails. Roll back every failure,
+ * leaving registrations and bindings unchanged. XIAOTAI_OK binds this task.
+ *
+ * Engine and theme init still run on the framework owner. After init and
+ * before the first step, call xiaotai_engine_ui_start() once on the bound
+ * task. It opens display 0 synchronously without a worker, pointer sampler,
+ * asynchronous presenter or owner render timer. Wrong-task, recursive and
+ * repeated starts have no effect. Check ready with xiaotai_ui_inspect().
+ * Close is required even if init or start fails. Only the bound task may
+ * poll, render, paint, present, set the backlight or destroy the theme.
+ * The theme's report() remains owner-only. */
+xiaotai_err_t xiaotai_ui_external_register(const xiaotai_ui_surface_t *surface,
+                                           const xiaotai_ui_pointer_ops_t *pointer);
+
+/* [bound UI task] Run one bounded synchronous iteration on the engine clock
+ * for pending input, view updates, due timers, video and presentation.
+ * Never wait for the owner or force a redraw. First take exactly
+ * pointer_reads real samples in order via pointer.read, then process the
+ * batch. No extra automatic reads. Zero reads still advances the display.
+ * Use display pixels on unrotated displays. A read failure or an out-of-range
+ * press cancels contact without synthesizing a release. A normal lift uses
+ * the last valid point.
+ *
+ * XIAOTAI_ERR_INVALID_ARG above XIAOTAI_UI_EXTERNAL_MAX_READS or for nonzero
+ * reads without an enabled pointer (HAS_TOUCH and pointer.read required).
+ * XIAOTAI_ERR_INVALID_STATE if not ready, on another task, on callback
+ * reentry or while closing. Reject before any callback.
+ * XIAOTAI_OK means the iteration ran. Present errors follow normal display
+ * fault reporting. Serialize lifecycle calls outside all UI callbacks.
+ *
+ * Only the bound task outside UI callbacks may sleep, wake or set brightness
+ * (see screen power below). Controls and capture on other non-owner tasks
+ * retain their timeout rules. Never write caller buffers after timeout.
+ * Neither the owner nor the bound task may block waiting for a step. Reentry
+ * from a UI callback must never wait on itself. AT+UI PERF may use only a
+ * pinned live report or a copied snapshot. For AT+UI ACTIONS and AT+SCREEN
+ * the owner only hands off streams for the console task to read. Never hold
+ * a lock across an external callback. */
+xiaotai_err_t xiaotai_ui_external_step(size_t pointer_reads);
+
+/* [bound UI task] Stop new steps first. Serialize close with start and
+ * framework reset. Close works before init, after partial failure, while
+ * the framework runs and after it stops. XIAOTAI_ERR_INVALID_STATE on a
+ * different task, on callback reentry or for an automatic display.
+ * XIAOTAI_OK if already closed.
+ *
+ * First close admission and clear ready. Reject new access to live state.
+ * Public operations that change state return XIAOTAI_ERR_INVALID_STATE or
+ * do nothing where their contract so specifies. Detach the view sink and,
+ * while the framework is active, cross an owner dispatch barrier. Cancel waiters
+ * (queued diagnostic requests return XIAOTAI_ERR_INVALID_STATE, with no
+ * writes to caller buffers after timeout). Drain all admitted view,
+ * diagnostic (including PERF/report and console streams), video and provider
+ * accesses without holding locks readers need. Only then destroy widgets
+ * and theme state on the bound task and clear registration and task binding.
+ *
+ * Close requires no future step, free queue slot or surface, pointer or
+ * video callback. Do not set the backlight, close the device or release
+ * caller-owned storage. After XIAOTAI_OK no task may dereference retired
+ * state or provider contexts. Register again only with an inactive framework. */
+xiaotai_err_t xiaotai_ui_external_close(void);
+
 /* [any] Set local timezone offset in minutes relative to UTC (default 0) used
  * when deriving wall-clock display fields from xiaotai_clock_unix_ms(). */
 void xiaotai_ui_set_tz_offset_min(int16_t minutes);
@@ -109,6 +192,8 @@ bool xiaotai_ui_host_preview(uint8_t display, uint16_t *width, uint16_t *height,
                              uint8_t *out_rgb888, size_t capacity);
 
 xiaotai_err_t xiaotai_engine_ui_init(void);
+/* [owner] Automatic start. With an external registration only the bound
+ * UI task starts the display, as described in xiaotai_ui_external_register(). */
 void xiaotai_engine_ui_start(void);
 
 typedef struct {
@@ -229,8 +314,11 @@ xiaotai_err_t xiaotai_ui_set_sleep_timeout(uint32_t timeout_ms);   /* [any] 0: n
 /* [any] Something the user would call activity happened outside the UI (a
  * voice command, a call ended): restart the timeout and wake every display. */
 void xiaotai_ui_activity(void);
-/* [any] Sleep now / wake now. The display owner performs the operation;
- * a caller on another task waits for that step and may already have a frame
+/* [any] Sleep now / wake now. The display owner performs the operation.
+ * In external mode, calls outside the bound UI task (including AT+UI SLEEP
+ * on the framework owner) or from any UI callback return
+ * XIAOTAI_ERR_INVALID_STATE without invoking any provider or theme callback.
+ * In automatic mode a caller on another task waits and may have a frame
  * in flight. A request not picked up in time returns XIAOTAI_ERR_TIMEOUT;
  * a second pending request returns XIAOTAI_ERR_BUSY. XIAOTAI_ERR_NOT_FOUND:
  * no such display;
@@ -241,7 +329,8 @@ xiaotai_err_t xiaotai_ui_sleep(uint8_t display);
 xiaotai_err_t xiaotai_ui_wake(uint8_t display);
 bool xiaotai_ui_awake(uint8_t display);                            /* [any] */
 /* [any] Backlight level while awake, 1..100; kept across sleep. Same
- * display-owner completion rule as xiaotai_ui_sleep()/wake(). */
+ * completion and external-mode rejection rules as xiaotai_ui_sleep() and
+ * xiaotai_ui_wake(), including rejection without callbacks. */
 xiaotai_err_t xiaotai_ui_set_brightness(uint8_t display, uint8_t percent);
 
 /* ------------------------------------------------------------------ images */
