@@ -78,7 +78,7 @@ if(ESP_PLATFORM)
     endforeach()
     idf_component_register(SRCS "${tirtc_root}/src/rtc_tirtc.c" "${tirtc_root}/esp/tirtc_abi.c"
                            INCLUDE_DIRS "${tirtc_root}/include"
-                           PRIV_INCLUDE_DIRS "${XIAOTAI_TIRTC_DIR}/include"
+                           PRIV_INCLUDE_DIRS "${XIAOTAI_TIRTC_DIR}/include" "${tirtc_root}/../../../core/media/include"
                            REQUIRES xiaotai_port xiaotai_rtc
                            PRIV_REQUIRES ${tirtc_requires})
     target_compile_definitions(${COMPONENT_LIB} PRIVATE ${abi})
@@ -277,7 +277,7 @@ if(COMMAND armino_component_register OR XIAOTAI_PLATFORM STREQUAL "beken"
     if(COMMAND armino_component_register)
         armino_component_register(SRCS "${tirtc_root}/src/rtc_tirtc.c" "${abi_guard}"
                                   INCLUDE_DIRS "${tirtc_root}/include"
-                                  PRIV_INCLUDE_DIRS "${tirtc_dir}/include"
+                                  PRIV_INCLUDE_DIRS "${tirtc_dir}/include" "${repo_root}/core/media/include"
                                   REQUIRES xiaotai_port xiaotai_rtc
                                   PRIV_REQUIRES ${beken_priv_requires})
         target_compile_definitions(${COMPONENT_LIB} PRIVATE XIAOTAI_TIRTC_HAS_JITTER=${tirtc_has_jitter})
@@ -289,7 +289,7 @@ if(COMMAND armino_component_register OR XIAOTAI_PLATFORM STREQUAL "beken"
     else()
         add_library(xiaotai_rtc_tirtc STATIC "${tirtc_root}/src/rtc_tirtc.c" "${abi_guard}")
         target_include_directories(xiaotai_rtc_tirtc PUBLIC "${tirtc_root}/include"
-                                   PRIVATE "${tirtc_dir}/include")
+                                   PRIVATE "${tirtc_dir}/include" "${repo_root}/core/media/include")
         target_link_libraries(xiaotai_rtc_tirtc PUBLIC xiaotai_port xiaotai_rtc)
         target_link_libraries(xiaotai_rtc_tirtc INTERFACE "${tirtc_dir}/lib/libTiRTC.a")
         target_compile_definitions(xiaotai_rtc_tirtc PRIVATE XIAOTAI_TIRTC_HAS_JITTER=${tirtc_has_jitter})

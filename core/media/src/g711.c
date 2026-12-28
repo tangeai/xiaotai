@@ -5,6 +5,8 @@
  * magnitude in a 128-entry table and takes the four mantissa bits below the
  * segment's leading one. Test core_media checks the reference values. */
 #include "xiaotai/media.h"
+#include "xiaotai/media_frame.h"
+#include "../stream/alaw_framer.h"
 
 /* Interval centre of every code, already XOR-ed with the even-bit mask 0x55
  * of the line format. */
@@ -79,4 +81,31 @@ void xiaotai_media_alaw_encode(const int16_t *pcm, size_t samples, uint8_t *alaw
 void xiaotai_media_alaw_decode(const uint8_t *alaw, size_t size, int16_t *pcm)
 {
     for (size_t i = 0; i < size; ++i) pcm[i] = s_alaw_to_linear[alaw[i]];
+}
+
+typedef struct {
+    xiaotai_pcma_slice_sink_t sink;
+    void *context;
+    xiaotai_frame_result_t result;
+} PcmaPacket;
+
+static bool deliver_slice(void *context, const uint8_t *bytes, size_t size, uint32_t ms)
+{
+    PcmaPacket *packet = context;
+    const xiaotai_media_frame_t slice = {
+        .format = XIAOTAI_FRAME_PCMA, .data = bytes, .size = size, .timestamp_ms = ms};
+    packet->result = packet->sink(packet->context, &slice);
+    return packet->result == XIAOTAI_FRAME_OK;
+}
+
+xiaotai_frame_result_t xiaotai_media_split_pcma_downlink(const uint8_t *data, size_t size,
+                                                         uint32_t timestamp_ms,
+                                                         xiaotai_pcma_slice_sink_t sink, void *context)
+{
+    _Static_assert(XT_ALAW_PACKET_MAX == XIAOTAI_PCMA_DOWN_PACKET_MAX &&
+                   XT_ALAW_FRAME_MAX == XIAOTAI_PCMA_DOWN_MAX, "PCMA framer bounds");
+    if (!sink) return XIAOTAI_FRAME_INVALID;
+    PcmaPacket packet = {.sink = sink, .context = context, .result = XIAOTAI_FRAME_INVALID};
+    xt_alaw_packet(data, size, XIAOTAI_PCMA_DOWN_MAX, timestamp_ms, deliver_slice, &packet);
+    return packet.result;
 }

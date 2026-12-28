@@ -24,3 +24,18 @@ typedef bool (*AlawSink)(void *context, const uint8_t *bytes, size_t size, uint3
 bool xt_alaw_reset(AlawFramer *f, size_t frame, uint32_t start_ms);
 bool xt_alaw_push(AlawFramer *f, const uint8_t *bytes, size_t size, AlawSink sink, void *context);
 bool xt_alaw_flush(AlawFramer *f, AlawSink sink, void *context);
+
+/* Independent packets have no carry. Borrow the final short slice directly
+ * instead of reserving a streaming tail on the receiver's stack. */
+static inline bool xt_alaw_packet(const uint8_t *bytes, size_t size, size_t frame, uint32_t start_ms,
+                                  AlawSink sink, void *context)
+{
+    if (!bytes || !size || size > XT_ALAW_PACKET_MAX || !frame || frame > XT_ALAW_FRAME_MAX || !sink)
+        return false;
+    for (size_t offset = 0; offset < size; offset += frame) {
+        size_t n = size - offset;
+        if (!sink(context, bytes + offset, n < frame ? n : frame, start_ms + (uint32_t)(offset / 8)))
+            return false;
+    }
+    return true;
+}

@@ -499,6 +499,18 @@ static bool write_samples(media_session_t *s, const int16_t *samples, size_t n, 
     return wrote;
 }
 
+#if XIAOTAI_DEVICE_PLAYOUT
+/* Read on the playback owner only, outside the media lock. Depth in 20 ms frames. */
+static void log_playout(const media_session_t *s)
+{
+    JitterSnapshot j = xt_jitter_snapshot(&s->playout.jitter);
+    XIAOTAI_LOGI("media", "gen=%lu playout depth=%u target=%u played=%lu plc=%lu reordered=%lu late=%lu overflow=%lu",
+                 (unsigned long)s->generation, j.current_depth, j.target_depth, (unsigned long)j.popped,
+                 (unsigned long)j.plc_needed, (unsigned long)j.reordered, (unsigned long)j.late_drop,
+                 (unsigned long)j.overflow_drop);
+}
+#endif
+
 static void playback(void *arg)
 {
     media_session_t *s = arg;
@@ -509,6 +521,7 @@ static void playback(void *arg)
     bool continuous = s->policy == XIAOTAI_PLAYBACK_CONTINUOUS;
 #if XIAOTAI_DEVICE_PLAYOUT
     DevicePlayout *p = &s->playout;
+    unsigned ticks = 0;
     playout_reset(p);
     while (s->phase == RUNNING || s->count || p->jitter.count || p->filled) {
 #else
@@ -592,6 +605,7 @@ static void playback(void *arg)
             if (!fill) media_pause_locked();
             continue;
         }
+        if (ticks++ % 250 == 0) log_playout(s);
         const bool decoded = result == XT_JITTER_PLAY;
 #else
         const bool decoded = true;
@@ -628,6 +642,9 @@ static void playback(void *arg)
         s->writing = false;
     }
     media_unlock();
+#if XIAOTAI_DEVICE_PLAYOUT
+    log_playout(s);
+#endif
     if (bridge.stats.frames_down && s->speaker && s->speaker_open && s->enabled && s->speaker->flush_frames)
         write_samples(s, NULL, s->speaker->flush_frames(s->speaker->self), false);
     xiaotai_media_bridge_close(&bridge);

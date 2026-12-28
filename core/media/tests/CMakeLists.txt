@@ -173,9 +173,12 @@ endif()
 # Recompile the device pipeline with the same opt-in as the transport.
 set(ab_sources ${media_sources})
 list(TRANSFORM ab_sources PREPEND "../")
-xiaotai_host_test(core_media_device_playout SOURCES device_playout_test.c ${ab_sources}
-                  LINK xiaotai_port xiaotai_hal xiaotai_framework INCLUDE ../include)
-target_compile_definitions(core_media_device_playout PRIVATE XIAOTAI_MEDIA_REQUIRE_HAL=1 XIAOTAI_DEVICE_PLAYOUT=1)
+add_library(test_device_media STATIC EXCLUDE_FROM_ALL ${ab_sources})
+target_compile_options(test_device_media PRIVATE ${XIAOTAI_HOST_COMPILE_OPTIONS})
+target_link_libraries(test_device_media PUBLIC xiaotai_port xiaotai_hal xiaotai_framework)
+target_include_directories(test_device_media PUBLIC ../include)
+target_compile_definitions(test_device_media PUBLIC XIAOTAI_MEDIA_REQUIRE_HAL=1 XIAOTAI_DEVICE_PLAYOUT=1)
+xiaotai_host_test(core_media_device_playout SOURCES device_playout_test.c LINK test_device_media)
 target_link_options(core_media_device_playout PRIVATE "LINKER:--wrap=xiaotai_mem_alloc"
                     "LINKER:--wrap=xiaotai_event_emit")
 

@@ -35,12 +35,14 @@ xiaotai_host_test(net_rtc_tirtc_terminal SOURCES ${tirtc_sources} LINK xiaotai_r
 target_compile_definitions(net_rtc_tirtc_terminal PRIVATE XIAOTAI_RTC_EXTENDED_SDK=1)
 target_link_options(net_rtc_tirtc_terminal PRIVATE "LINKER:--wrap=xiaotai_mem_has_external")
 
+xiaotai_host_require(xiaotai_media)
 xiaotai_host_test(net_rtc_tirtc_playout_strong SOURCES ${tirtc_sources} LINK xiaotai_rtc INCLUDE ${tirtc_include})
 xiaotai_host_test(net_rtc_tirtc_playout_weak SOURCES ${tirtc_sources} LINK xiaotai_rtc INCLUDE ${tirtc_include})
 xiaotai_host_test(net_rtc_tirtc_playout_absent SOURCES ${tirtc_sources} LINK xiaotai_rtc INCLUDE ${tirtc_include})
 xiaotai_host_test(net_rtc_tirtc_playout_omitted SOURCES ${tirtc_sources} LINK xiaotai_rtc INCLUDE ${tirtc_include})
 foreach(mode IN ITEMS strong weak absent omitted)
     set(test net_rtc_tirtc_playout_${mode})
+    target_link_libraries(${test} PRIVATE xiaotai_media)
     target_compile_definitions(${test} PRIVATE XIAOTAI_DEVICE_PLAYOUT=1)
     target_link_options(${test} PRIVATE "LINKER:--wrap=xiaotai_mem_has_external")
     if(mode STREQUAL "strong")
@@ -54,3 +56,12 @@ foreach(mode IN ITEMS strong weak absent omitted)
         endif()
     endif()
 endforeach()
+
+xiaotai_host_test(net_rtc_tirtc_playout_replay
+    SOURCES ../src/rtc_tirtc.c fake/fake_tirtc.c playout_replay.c
+            "${XIAOTAI_ROOT}/core/media/tests/device_playout_test.c"
+    INCLUDE ${tirtc_include} LINK xiaotai_rtc test_device_media)
+target_compile_definitions(net_rtc_tirtc_playout_replay PRIVATE XT_TRANSPORT_REPLAY=1)
+target_link_options(net_rtc_tirtc_playout_replay PRIVATE "LINKER:--wrap=xiaotai_mem_alloc"
+    "LINKER:--wrap=xiaotai_event_emit" "LINKER:--wrap=xt_jitter_snapshot"
+    "LINKER:--wrap=xiaotai_media_split_pcma_downlink")
