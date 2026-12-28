@@ -4,7 +4,7 @@
  * Never replay an ambiguous upload before checking its server-side status. */
 #include "live_session_internal.h"
 
-#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
+#if LIVE_LOCAL_WORKERS
 #include "live_watch.h"
 #include "sound_results.h"
 #include "local.h"
@@ -524,4 +524,4 @@ void live_sound_publish_owner(const live_watch_status_t *path, bool admitted)
     publish_locked();
     live_lock_release();
 }
-#endif /* XIAOTAI_LIVE_LOCAL_UI */
+#endif

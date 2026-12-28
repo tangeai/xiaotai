@@ -12,3 +12,4 @@ static const size_t layout[] = {
 
 const size_t *local_layout(void);
 size_t local_variant_size(void);
+bool local_waiting_matches(void);

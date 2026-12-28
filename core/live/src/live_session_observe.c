@@ -3,7 +3,7 @@
  * Views copy values only and never hold a contact route, a model or PCM. */
 #include "live_session_internal.h"
 
-#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
+#if LIVE_LOCAL_WORKERS
 #include "live_watch.h"
 #include "live_choices.h"
 #include "local.h"
@@ -450,4 +450,4 @@ xiaotai_err_t xiaotai_ui_sound_view(uint64_t revision, xiaotai_ui_sound_view_t *
     return err;
 }
 
-#endif /* XIAOTAI_LIVE_LOCAL_UI */
+#endif

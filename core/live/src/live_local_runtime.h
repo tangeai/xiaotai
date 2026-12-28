@@ -3,7 +3,7 @@
 #include "live_session_internal.h"
 
 /* Headless sessions never own or defer media and have no sound work to drain. */
-#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
+#if LIVE_LOCAL_WORKERS
 #include "live_watch.h"
 #include "local.h"
 
