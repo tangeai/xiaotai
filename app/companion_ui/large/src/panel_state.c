@@ -4,8 +4,9 @@
 #include "panel_state.h"
 #include "companion_actions.h"
 #include "companion_room.h"
-#include "ui_expression.h"
+#include "companion_faces.h"
 #include "panel_private.h"
+#include "render_context.h"
 #include "xiaotai/framework.h"
 #include <errno.h>
 #include <stdatomic.h>
@@ -13,7 +14,6 @@
 #include <time.h>
 
 static atomic_bool exiting;
-static atomic_uint shape;
 
 int panel_status(xiaotai_err_t rc)
 {
@@ -108,9 +108,9 @@ static int project(AppUiSnapshot *out)
     out->camera_muted = s->call_camera_off;
     COPY(out->ai_text, s->ai_text);
     unsigned face = s->home_emotion_index;
-    const char *key = ui_expression_key_at(face);
+    const char *key = face < COMPANION_FACE_COUNT ? companion_faces[face].key : NULL;
     COPY(out->expression_key, key ? key : "neutral");
-    unsigned selected = atomic_load(&shape);
+    unsigned selected = panel_expression_id();
     out->expression_variant = (selected >> 1) == face ? (selected & 1u) : 0;
     room_view(out);
     XtActionScope *scope = &out->action_scope;
@@ -182,7 +182,6 @@ int panel_companion_read(const AppUiRead *read)
         *read->state = out;
     }
     if (read->network && (rc = panel_network(&s, read->network))) return rc;
-    if (read->video && (rc = panel_video(&s, read->video))) return rc;
     return panel_sensors(&s, read);
 }
 
@@ -242,60 +241,6 @@ int panel_set_privacy(const XtActionScope *shown, uint64_t generation, bool came
     if (!(s.actions & (UINT64_C(1) << action))) return -EBUSY;
     if ((camera ? s.call_camera_off : s.call_mic_muted) == muted) return 0;
     return panel_action(action, s.call.generation, 0);
-}
-
-/* Only the presentation knows the names of the installed expressions.
- * Retain deployed textual keys when a different theme reorders its table. */
-#define FACE_NAME "companion.expression"
-#define FACE_VARIANT "companion.variant"
-
-xiaotai_err_t panel_choices_init(void)
-{
-    const xiaotai_setting_t face = {
-        .name = FACE_NAME, .key = "expression", .kind = XIAOTAI_SETTING_TEXT, .default_text = "neutral"};
-    const xiaotai_setting_t variant = {
-        .name = FACE_VARIANT, .key = "variant", .kind = XIAOTAI_SETTING_BOOL, .max = 1};
-    atomic_store(&shape, 0);
-    xiaotai_err_t err = xiaotai_setting_register_text(&face, XIAOTAI_SETTING_TEXT_MAX - 1);
-    return err ? err : xiaotai_setting_register(&variant);
-}
-
-void panel_choices_start(void)
-{
-    char name[XIAOTAI_SETTING_TEXT_MAX] = {0};
-    int32_t variant = 0;
-    if (xiaotai_setting_get_text(FACE_NAME, name, sizeof name)) return;
-    (void)xiaotai_setting_get_int(FACE_VARIANT, &variant);
-    for (unsigned i = 0; i < ui_expression_count(); ++i) {
-        if (strcmp(name, ui_expression_key_at(i))) continue;
-        if (!i || !companion_post_action(XIAOTAI_UI_SETTING_SET, 0, i, XIAOTAI_UI_SETTING_HOME_EMOTION, NULL))
-            atomic_store(&shape, (i << 1) | (variant == 1));
-        return;
-    }
-}
-
-static void save_expression_owner(void *unused)
-{
-    (void)unused;
-    unsigned id = atomic_load(&shape);
-    const char *key = ui_expression_key_at(id >> 1);
-    if (key && !xiaotai_setting_set_text(FACE_NAME, key)) (void)xiaotai_setting_set_int(FACE_VARIANT, id & 1U);
-}
-
-int panel_expression(const char *key, int variant)
-{
-    if (!key || (unsigned)variant > 1) return -EINVAL;
-    for (unsigned i = 0; i < ui_expression_count(); ++i) {
-        if (strcmp(key, ui_expression_key_at(i))) continue;
-        int rc =
-            panel_status(companion_post_action(XIAOTAI_UI_SETTING_SET, 0, i, XIAOTAI_UI_SETTING_HOME_EMOTION, NULL));
-        if (!rc) {
-            atomic_store(&shape, (i << 1) | (unsigned)variant);
-            rc = panel_status(xiaotai_run(save_expression_owner, NULL));
-        }
-        return rc;
-    }
-    return -ENOENT;
 }
 
 int panel_reconnect(void)

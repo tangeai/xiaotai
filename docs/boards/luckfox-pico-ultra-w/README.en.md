@@ -14,18 +14,11 @@ The board ID is [`luckfox-pico-ultra-w`](../../../boards/luckfox/pico-ultra-w/bo
 
 [Prepare the Luckfox SDK](#prepare-the-luckfox-sdk) once on Linux. If you have a matching build at `~/luckfox-pico`, use it directly. For a different location, set `export SDK_ROOT=/path/to/sdk`. The first build needs internet access.
 
-Select **Code → Download ZIP** on GitHub and extract the source, or use your existing checkout. In the repository root, set up the font renderer once. This uses the pinned Pillow wheel for Ubuntu x86_64 with Python 3.10 or 3.12.
+Run the following command from the repository root. The lcd480 theme uses the [built-in LCD fonts](../../../app/ui_themes/lcd_kit/assets).
 
 ```bash
-python3 -m venv --system-site-packages build/rv1106-venv
-. build/rv1106-venv/bin/activate
-python3 -m pip install --only-binary=:all: --require-hashes -r app/companion_ui/large/tools/requirements.txt
 python3 tools/build_rv1106.py
 ```
-
-In a new shell, activate the environment and repeat the last two commands. The builder checks the [Noto Sans SC source](../../../app/companion_ui/large/assets/fonts/manifest.json) and glyph coverage. Set `XIAOTAI_UI_FONT` to use a matching local TTF.
-
-With the pinned renderer, the builder verifies all five generated files against their SHA-256 hashes. Other versions can render different pixels. The build reports any differences and records the actual hashes in `fonts/rendered.json`.
 
 Xiaotai uses the board’s system trust store. [Check the system CA file before installation](../../../boards/luckfox/pico-ultra-w/flash.en.md). The stock 250607 image may require separate provisioning.
 
@@ -193,7 +186,7 @@ The kit contains `update.img`, `SHA256SUMS.txt`, build information and the [flas
 
 ## Test and troubleshoot
 
-For a caption check, try “欸，我在呢。诶，你好呀！😊”. The 28 px font distinguishes 欸 and 诶. The display uses labels for unsupported emoji and Unicode codes for missing ideographs. The original message stays intact. See [font sources and generation](../../../app/companion_ui/large/third_party/ui-notices.md).
+Check punctuation, missing glyphs and emoji with “欸，我在呢。诶，你好呀！😊” on the device.
 
 The [terminal test workflow](../../../.github/workflows/rv1106-terminal.yml) requires a C compiler, Python 3, pkg-config, jsonschema and development packages for cJSON, curl, JPEG, Mosquitto and Opus.
 

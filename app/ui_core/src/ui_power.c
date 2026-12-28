@@ -255,7 +255,7 @@ void ui_power_step(ui_display_t *d, uint32_t now)
     backlight_step(d, now);
 }
 
-static xiaotai_err_t submit(uint8_t index, ui_power_op_t op, uint8_t brightness)
+static xiaotai_err_t submit_power(uint8_t index, ui_power_op_t op, uint8_t brightness)
 {
     ui_display_t *d = ui_display_at(index);
     if (!d) return XIAOTAI_ERR_NOT_FOUND;
@@ -263,6 +263,12 @@ static xiaotai_err_t submit(uint8_t index, ui_power_op_t op, uint8_t brightness)
     const bool ready = d->state == UI_DISPLAY_READY && !d->driver.stop;
     unlock();
     if (!ready) return XIAOTAI_ERR_INVALID_STATE;
+    if (d->driver.external) {
+        if (!ui_external_enter()) return XIAOTAI_ERR_INVALID_STATE;
+        const xiaotai_err_t err = apply(d, op, brightness, ui_now_ms());
+        ui_external_leave();
+        return err;
+    }
     if (ui_driver_context(d)) {
         const xiaotai_err_t err = apply(d, op, brightness, ui_now_ms());
         if (err == XIAOTAI_OK) (void)ui_driver_kick(d);
@@ -303,6 +309,14 @@ static xiaotai_err_t submit(uint8_t index, ui_power_op_t op, uint8_t brightness)
     return r.result;
 }
 
+static xiaotai_err_t submit(uint8_t index, ui_power_op_t op, uint8_t brightness)
+{
+    if (!ui_access_begin()) return XIAOTAI_ERR_INVALID_STATE;
+    xiaotai_err_t result = submit_power(index, op, brightness);
+    ui_access_end();
+    return result;
+}
+
 xiaotai_err_t xiaotai_ui_sleep(uint8_t display) { return submit(display, POWER_SLEEP, 0); }
 xiaotai_err_t ui_power_sleep_guarded(uint8_t display) { return submit(display, POWER_SLEEP_GUARDED, 0); }
 xiaotai_err_t xiaotai_ui_wake(uint8_t display) { return submit(display, POWER_WAKE, 0); }
@@ -312,7 +326,7 @@ xiaotai_err_t xiaotai_ui_set_brightness(uint8_t display, uint8_t percent)
     return submit(display, POWER_BRIGHTNESS, percent);
 }
 
-bool xiaotai_ui_awake(uint8_t display)
+static bool awake(uint8_t display)
 {
     ui_display_t *d = ui_display_at(display);
     if (!d) return false;
@@ -322,7 +336,15 @@ bool xiaotai_ui_awake(uint8_t display)
     return awake;
 }
 
-xiaotai_err_t xiaotai_ui_set_sleep_timeout(uint32_t timeout_ms)
+bool xiaotai_ui_awake(uint8_t display)
+{
+    if (!ui_access_begin()) return false;
+    bool result = awake(display);
+    ui_access_end();
+    return result;
+}
+
+static xiaotai_err_t set_timeout(uint32_t timeout_ms)
 {
     if (!g_ui.initialized) return XIAOTAI_ERR_INVALID_STATE;
     lock();
@@ -332,7 +354,15 @@ xiaotai_err_t xiaotai_ui_set_sleep_timeout(uint32_t timeout_ms)
     return XIAOTAI_OK;
 }
 
-void xiaotai_ui_activity(void)
+xiaotai_err_t xiaotai_ui_set_sleep_timeout(uint32_t timeout_ms)
+{
+    if (!ui_access_begin()) return XIAOTAI_ERR_INVALID_STATE;
+    xiaotai_err_t result = set_timeout(timeout_ms);
+    ui_access_end();
+    return result;
+}
+
+static void activity(void)
 {
     if (!g_ui.initialized) return;
     for (size_t i = 0; i < g_ui.display_count; ++i) {
@@ -342,4 +372,11 @@ void xiaotai_ui_activity(void)
         unlock();
         (void)ui_driver_kick(d);
     }
+}
+
+void xiaotai_ui_activity(void)
+{
+    if (!ui_access_begin()) return;
+    activity();
+    ui_access_end();
 }

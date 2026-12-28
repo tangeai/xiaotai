@@ -68,7 +68,7 @@ static void publish_rejected(ui_display_t *display, uint32_t now)
     xiaotai_mutex_unlock(&g_ui.lock);
 }
 
-bool xiaotai_ui_rejection_current(const xiaotai_args_t *args)
+static bool rejection_current(const xiaotai_args_t *args)
 {
     if (!args || !g_ui.initialized || !xiaotai_on_owner()) return false;
     if (args->value == 0) return true;
@@ -89,6 +89,14 @@ bool xiaotai_ui_rejection_current(const xiaotai_args_t *args)
     }
     xiaotai_mutex_unlock(&g_ui.lock);
     return current;
+}
+
+bool xiaotai_ui_rejection_current(const xiaotai_args_t *args)
+{
+    if (!ui_access_begin()) return false;
+    bool result = rejection_current(args);
+    ui_access_end();
+    return result;
 }
 
 void ui_input_ignored(ui_display_t *display)
@@ -431,7 +439,7 @@ static void navigate(ui_display_t *display, ui_nav_t nav, uint32_t now)
     }
 }
 
-static void queue_nav(const xiaotai_args_t *args, void *ctx)
+static void enqueue_nav(const xiaotai_args_t *args, void *ctx)
 {
     const ui_nav_t nav = *(const ui_nav_t *)ctx;
     ui_display_t *display = args->value >= 0 ? ui_display_at((size_t)args->value) : NULL;
@@ -451,6 +459,13 @@ static void queue_nav(const xiaotai_args_t *args, void *ctx)
     }
     xiaotai_mutex_unlock(&g_ui.lock);
     (void)ui_driver_kick(display);
+}
+
+static void queue_nav(const xiaotai_args_t *args, void *ctx)
+{
+    if (!ui_access_begin()) return;
+    enqueue_nav(args, ctx);
+    ui_access_end();
 }
 
 xiaotai_err_t ui_input_register(void)

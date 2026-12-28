@@ -329,7 +329,8 @@ bool companion_video_paint(void *ctx, const xiaotai_ui_draw_target_t *t,
                            uint16_t x, uint16_t y, uint16_t width, uint16_t height)
 {
     const companion_video_t *v = ctx;
-    if (!v->valid || !t->pixels || t->pixel != XIAOTAI_UI_SURFACE_PIXEL_RGB565 ||
+    if (!v || !v->valid || !v->pixels || !t || !t->pixels || (uintptr_t)t->pixels % 2U ||
+        t->stride % 2U || t->pixel != XIAOTAI_UI_SURFACE_PIXEL_RGB565 ||
         t->stride < t->width * 2U || (uint64_t)t->stride * t->height > SIZE_MAX) return false;
     const uint32_t left = x > t->x ? x : t->x, top = y > t->y ? y : t->y;
     uint32_t right = x + width, bottom = y + height;

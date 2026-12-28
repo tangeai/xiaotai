@@ -63,7 +63,7 @@ static xiaotai_err_t perf(const xiaotai_reply_t *reply, uint8_t index)
     const uint32_t slow = d->slow_frames, longest = d->max_frame_ms;
     const uint64_t pixels = d->flush_pixels, ms = d->render_ms, bytes = d->flush_bytes, us = d->flush_us;
     const xiaotai_theme_t *theme = d->state == UI_DISPLAY_READY ? d->theme : NULL;
-    void *state = d->theme_state;
+    void *state = theme ? d->theme_state : NULL;
     unlock();
     xiaotai_at_printf(reply, "+UI-PERF: refresh=%" PRIu32 " pixels=%" PRIu64 " ms=%" PRIu64 " flush=%" PRIu32
         " bytes=%" PRIu64 " wait=%" PRIu32 " us=%" PRIu64 " errors=%" PRIu32 " slow=%" PRIu32 " max_ms=%" PRIu32,
@@ -71,7 +71,7 @@ static xiaotai_err_t perf(const xiaotai_reply_t *reply, uint8_t index)
     ui_trace_t trace = {0};
     uint32_t stack = 0, failed_reads = 0, splits_empty = 0, splits_failed = 0;
     lock();
-    const bool touch = d->touch != NULL;
+    const bool touch = d->state == UI_DISPLAY_READY && d->touch != NULL;
     if (touch) {
         trace = d->touch->trace;
         stack = d->touch->stack_free;
@@ -92,7 +92,7 @@ static xiaotai_err_t perf(const xiaotai_reply_t *reply, uint8_t index)
     /* count/total us/longest us */
     if (touch) xiaotai_at_printf(reply, "+UI-TOUCH: %s stack_free=%" PRIu32 " failed_reads=%" PRIu32
                                  " splits=%" PRIu32 "/%" PRIu32, spans, stack, failed_reads, splits_empty, splits_failed);
-    if (theme && theme->report) {
+    if (theme && theme->report && xiaotai_on_owner()) {
         char words[320] = {0};
         theme->report(state, words, sizeof(words));
         words[sizeof(words) - 1U] = '\0';
@@ -113,26 +113,36 @@ static xiaotai_err_t perf(const xiaotai_reply_t *reply, uint8_t index)
 
 static void report_ui(const xiaotai_reply_t *reply)
 {
+    if (!ui_access_begin()) return;
     for (size_t i = 0; i < g_ui.display_count; ++i) (void)show(reply, (uint8_t)i);
+    ui_access_end();
 }
 
 static void report_display(const xiaotai_reply_t *reply)
 {
+    if (!ui_access_begin()) return;
     for (size_t i = 0; i < g_ui.display_count; ++i) (void)perf(reply, (uint8_t)i);
+    ui_access_end();
 }
 
 static xiaotai_err_t state_verb(int argc, const char *const *argv, const xiaotai_reply_t *reply)
 {
     (void)argc;
     (void)argv;
-    return show(reply, 0);
+    if (!ui_access_begin()) return XIAOTAI_ERR_INVALID_STATE;
+    const xiaotai_err_t err = show(reply, 0);
+    ui_access_end();
+    return err;
 }
 
 static xiaotai_err_t perf_verb(int argc, const char *const *argv, const xiaotai_reply_t *reply)
 {
     (void)argc;
     (void)argv;
-    return perf(reply, 0);
+    if (!ui_access_begin()) return XIAOTAI_ERR_INVALID_STATE;
+    const xiaotai_err_t err = perf(reply, 0);
+    ui_access_end();
+    return err;
 }
 
 /* ACCEL <0|1>: hardware drawing off or on, to tell its share of a frame or to rule it out. */
@@ -143,7 +153,11 @@ static xiaotai_err_t accel_verb(int argc, const char *const *argv, const xiaotai
     uint32_t on = 0;
     if (!xiaotai_at_parse_u32(argv[0], 0, 1, &on)) return XIAOTAI_ERR_INVALID_ARG;
 #if XIAOTAI_UI_LVGL
-    return ui_lvgl_accelerate(on != 0);
+    if (!ui_access_begin()) return XIAOTAI_ERR_INVALID_STATE;
+    const ui_display_t *d = ui_display_at(0);
+    const xiaotai_err_t err = d && !d->driver.external ? ui_lvgl_accelerate(on != 0) : XIAOTAI_ERR_INVALID_STATE;
+    ui_access_end();
+    return err;
 #else
     return XIAOTAI_ERR_NOT_SUPPORTED;
 #endif
@@ -161,7 +175,7 @@ static xiaotai_err_t handover(const xiaotai_reply_t *reply, bool (*next)(void *,
     return err == XIAOTAI_ERR_NOT_SUPPORTED ? XIAOTAI_ERR_NOT_ALLOWED : err;
 }
 
-static bool actions_next(void *ctx, const xiaotai_reply_t *reply)
+static bool stream_actions_next(void *ctx, const xiaotai_reply_t *reply)
 {
     (void)ctx;
     size_t count = 0;
@@ -192,6 +206,17 @@ static bool actions_next(void *ctx, const xiaotai_reply_t *reply)
     return false;
 }
 
+static bool actions_next(void *ctx, const xiaotai_reply_t *reply)
+{
+    if (!ui_access_begin()) {
+        xiaotai_at_fail(reply, XIAOTAI_ERR_INVALID_STATE, NULL);
+        return false;
+    }
+    bool result = stream_actions_next(ctx, reply);
+    ui_access_end();
+    return result;
+}
+
 static xiaotai_err_t actions_verb(int argc, const char *const *argv, const xiaotai_reply_t *reply)
 {
     (void)argc;
@@ -210,7 +235,11 @@ static xiaotai_err_t sleep_verb(int argc, const char *const *argv, const xiaotai
 {
     (void)argc;
     (void)argv;
-    return handover(reply, sleep_next, NULL);
+    if (!ui_access_begin()) return XIAOTAI_ERR_INVALID_STATE;
+    const ui_display_t *d = ui_display_at(0);
+    const bool automatic = d && !d->driver.external;
+    ui_access_end();
+    return automatic ? handover(reply, sleep_next, NULL) : XIAOTAI_ERR_INVALID_STATE;
 }
 
 static xiaotai_err_t redraw_verb(int argc, const char *const *argv, const xiaotai_reply_t *reply)
@@ -267,7 +296,7 @@ typedef struct {
 } screen_ask_t;
 static screen_ask_t screen_ask;
 
-static bool xiaotai_ui_at_screen_next(void *ctx, const xiaotai_reply_t *reply)
+static bool stream_screen_next(void *ctx, const xiaotai_reply_t *reply)
 {
     const screen_ask_t *ask = ctx;
     xiaotai_ui_capture_t frame;
@@ -290,6 +319,17 @@ static bool xiaotai_ui_at_screen_next(void *ctx, const xiaotai_reply_t *reply)
     return false;
 }
 
+static bool xiaotai_ui_at_screen_next(void *ctx, const xiaotai_reply_t *reply)
+{
+    if (!ui_access_begin()) {
+        xiaotai_at_fail(reply, XIAOTAI_ERR_INVALID_STATE, NULL);
+        return false;
+    }
+    bool result = stream_screen_next(ctx, reply);
+    ui_access_end();
+    return result;
+}
+
 /* AT+SCREEN [<display> [HALF | <x> <y> <width> <height>]]: all of it, all of it at half size, or a part at full size.
  * The last two hold far less memory than a whole frame. */
 static xiaotai_err_t xiaotai_ui_at_screen_run(int argc, const char *const *argv, const xiaotai_reply_t *reply)
@@ -300,11 +340,10 @@ static xiaotai_err_t xiaotai_ui_at_screen_run(int argc, const char *const *argv,
     screen_ask_t ask = {.display = (uint8_t)display};
     if (argc == 2) {
         if (strcmp(argv[1], "HALF")) return XIAOTAI_ERR_INVALID_ARG;
-        const ui_display_t *d = ui_display_at((uint8_t)display);
-        if (!d) return XIAOTAI_ERR_NOT_FOUND;
-        const xiaotai_ui_surface_t *desc = &d->surface;
+        xiaotai_ui_info_t info;
+        if (xiaotai_ui_inspect((uint8_t)display, &info)) return XIAOTAI_ERR_NOT_FOUND;
         ask.part = true;
-        ask.area = (xiaotai_ui_capture_area_t){.width = (uint16_t)(desc->width & ~1U), .height = (uint16_t)(desc->height & ~1U),
+        ask.area = (xiaotai_ui_capture_area_t){.width = (uint16_t)(info.width & ~1U), .height = (uint16_t)(info.height & ~1U),
                                                .step = 2};
     } else if (argc == 5) {
         for (int i = 0; i < 4; ++i)

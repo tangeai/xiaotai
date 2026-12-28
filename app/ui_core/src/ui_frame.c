@@ -268,7 +268,7 @@ void xiaotai_ui_host_invalidate(const xiaotai_ui_host_t *host)
     xiaotai_mutex_unlock(&g_ui.lock);
 }
 
-xiaotai_err_t xiaotai_ui_refresh(uint8_t index)
+static xiaotai_err_t refresh(uint8_t index)
 {
     ui_display_t *display = ui_display_at(index);
     if (!display) return XIAOTAI_ERR_NOT_FOUND;
@@ -281,4 +281,12 @@ xiaotai_err_t xiaotai_ui_refresh(uint8_t index)
     display->power.redraw = true;
     xiaotai_mutex_unlock(&g_ui.lock);
     return ui_driver_kick(display);
+}
+
+xiaotai_err_t xiaotai_ui_refresh(uint8_t index)
+{
+    if (!ui_access_begin()) return XIAOTAI_ERR_INVALID_STATE;
+    xiaotai_err_t result = refresh(index);
+    ui_access_end();
+    return result;
 }

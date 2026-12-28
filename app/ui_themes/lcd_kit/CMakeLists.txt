@@ -28,6 +28,16 @@ set(lcd_kit_views
     assets/ui_font_cn_18_supplement.c
     assets/lcd_font_cn_26.c)
 
+if(XIAOTAI_TERMINAL)
+    set(terminal_sources ${lcd_kit_core} ${lcd_kit_views})
+    list(TRANSFORM terminal_sources PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/")
+    xt_module(xt_lcd_kit ${terminal_sources})
+    target_include_directories(xt_lcd_kit PUBLIC include PRIVATE src assets)
+    target_link_libraries(xt_lcd_kit PUBLIC xt_ui_core)
+    set_target_properties(xt_lcd_kit PROPERTIES JOB_POOL_COMPILE large_source)
+    return()
+endif()
+
 if(ESP_PLATFORM)
     set(idf_srcs ${lcd_kit_core} ${lcd_kit_views})
     list(TRANSFORM idf_srcs PREPEND "${CMAKE_CURRENT_LIST_DIR}/")

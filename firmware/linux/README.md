@@ -40,15 +40,9 @@ git clone https://github.com/LuckfoxTECH/luckfox-pico.git "$SDK_ROOT"
 )
 ```
 
-在小钛仓库根目录准备字体生成环境。首次构建会校验[官方字体与许可证](../../app/companion_ui/large/assets/fonts/manifest.json)，已有对应 TTF 可设置 `XIAOTAI_UI_FONT`。
+方屏由 [lcd480](../../app/ui_themes/lcd480) 绘制，直接编译 [LCD 组件字库](../../app/ui_themes/lcd_kit/assets)。
 
-```bash
-python3 -m venv --system-site-packages build/rv1106-venv
-. build/rv1106-venv/bin/activate
-python3 -m pip install --only-binary=:all: --require-hashes -r app/companion_ui/large/tools/requirements.txt
-```
-
-随后[准备 TiRTC 及应用依赖](../../port/linux/rv1106/README.md#准备应用依赖)。在应用仓库根目录运行下列命令。
+请[准备 TiRTC 及应用依赖](../../port/linux/rv1106/README.md#准备应用依赖)。在应用仓库根目录运行下列命令。
 
 ## 从仓库根目录开始
 

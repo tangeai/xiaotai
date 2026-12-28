@@ -9,6 +9,7 @@ xiaotai_host_test(ui_pixels SOURCES ui_pixels_test.c LINK xiaotai_ui_core)
 target_include_directories(ui_pixels PRIVATE "../src")
 
 if(_xt_have_lvgl9)
+    xiaotai_host_test(lcd480_strips SOURCES lcd480_strips_test.c INCLUDE ../src LINK xiaotai_ui_core)
     xiaotai_host_test(lcd480_replay SOURCES lcd480_replay_test.c
                       INCLUDE ../src LINK xiaotai_theme_lcd480)
     xiaotai_host_test(ui_lvgl_step SOURCES ui_lvgl_step_test.c LINK xiaotai_ui_core)
@@ -62,4 +63,14 @@ if(XIAOTAI_HOST_SANITIZE)
              "${CMAKE_CURRENT_SOURCE_DIR}/../src/ui_video.c"
              "${CMAKE_CURRENT_SOURCE_DIR}/../src/ui_no_lvgl.c")
     set_tests_properties(app_ui_core_headers_c11 PROPERTIES LABELS ui_core)
+endif()
+
+if(UNIX AND NOT CMAKE_CROSSCOMPILING)
+    xiaotai_host_test(ui_external SOURCES ui_external_test.c INCLUDE ../src LINK xiaotai_ui_core pthread)
+    if(_xt_have_lvgl9)
+        target_link_options(ui_external PRIVATE LINKER:--wrap=xiaotai_task_borrow_current)
+        if(APPLE)
+            set_target_properties(ui_external PROPERTIES LINKER_LANGUAGE C)
+        endif()
+    endif()
 endif()

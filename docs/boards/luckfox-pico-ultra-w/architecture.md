@@ -27,7 +27,7 @@ flowchart TB
 
 | 入口 | 责任 | 禁止跨越的边界 |
 | --- | --- | --- |
-| [app/companion_ui/large](../../../app/companion_ui/large) | 复用大屏页面和表情，CLI 与触摸共用动作 | 不持有媒体句柄，不做连接与身份决策 |
+| [app/companion_ui/terminal](../../../app/companion_ui/terminal) | 使用 ui_core 和 lcd480 渲染方屏，CLI 与触摸共用动作 | 不持有媒体句柄，不做连接与身份决策 |
 | [core/desk](../../../core/desk/src) | 处理来电、AI 对话、对讲和设置，按需启用本地监测 | 不解析 SDK 回调，不拼网络路径 |
 | [common/framework](../../../common/framework) | 注册意图、所有者线程、定时器和资源租约 | 不持有业务对象 |
 | [net/api](../../../net/api/src) | 登录、信令、通知和实时帧转交 | 不处理编解码或设备选择 |
@@ -55,7 +55,7 @@ flowchart TB
 - 调整亮度时，① 提交设置动作，② 更新只读状态，⑤ 从主循环读取目标亮度并驱动背光。写入失败后限频重试。
 - AI 字幕保留原始 UTF-8，① 在显示时查找本产品的补充字库和原字库。字符替代只影响屏幕，语音流、会话和消息内容保持原样。
 
-- 默认界面与大屏共用[命令构造](../../../app/companion_ui/src/companion_actions.h)和[界面契约 v3](../../../common/framework/include/xiaotai/ui_contract.h)。[业务模块](../../../core/live/src/live_business.c) 再次校验动作权限及会话代次。[大屏](../../../app/companion_ui/large/src/panel_state.c) 只把快照与子视图转换为显示内容。
+- 默认界面与大屏共用[命令构造](../../../app/companion_ui/src/companion_actions.h)和[界面契约 v3](../../../common/framework/include/xiaotai/ui_contract.h)。[业务模块](../../../core/live/src/live_business.c) 再次校验动作权限及会话代次。[终端入口](../../../app/companion_ui/terminal/projector.c) 在打开屏幕的任务中读取输入并同步送显。720×720 屏幕的视频区域从第 82 行开始，高 512 像素，坐标从 0 计。
 - 使用通讯录版本和联系人序号拨号。设置、联系人和最近通话均按子视图版本读取。已失效的页面不能操作新一轮通话。
 - [来电仲裁](../../../skills/guide-call-arbitration/SKILL.md)由 [core/live](../../../core/live/src/live_session_call.c) 处理。收到来电时先提示，用户接听后再申请音视频资源。
 - 处理多人对讲时，按下和松开操作都绑定当前房间代次。松开遇到队列忙会重试。切换房间后，旧按键不能控制新房间的麦克风。

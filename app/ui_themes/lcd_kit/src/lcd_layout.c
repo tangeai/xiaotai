@@ -2,9 +2,24 @@
 #include "lcd_internal.h"
 #include "xiaotai/theme_lcd.h"
 
+/* Clip before multiplying. For negative edges the clipped floor is zero. */
+static int32_t edge(int64_t value, int32_t extent, int32_t side)
+{
+    if (value <= 0) return 0;
+    if (value >= extent) return side;
+    return (int32_t)(value * side / extent);
+}
+
 lcd_box_t lcd_scale(const lcd_layout_t *layout, lcd_box_t logical)
 {
     const int32_t w = layout->width, h = layout->height;
+    if (w == h && w > 480) {
+        const int32_t x = edge(logical.x, XIAOTAI_THEME_LCD_LOGICAL_WIDTH, w);
+        const int32_t y = edge(logical.y, XIAOTAI_THEME_LCD_LOGICAL_HEIGHT, h);
+        const int32_t right = edge((int64_t)logical.x + logical.width, XIAOTAI_THEME_LCD_LOGICAL_WIDTH, w);
+        const int32_t bottom = edge((int64_t)logical.y + logical.height, XIAOTAI_THEME_LCD_LOGICAL_HEIGHT, h);
+        return (lcd_box_t){x, y, right > x ? right - x : 0, bottom > y ? bottom - y : 0};
+    }
     return (lcd_box_t){logical.x * w / (int32_t)XIAOTAI_THEME_LCD_LOGICAL_WIDTH,
                        logical.y * h / (int32_t)XIAOTAI_THEME_LCD_LOGICAL_HEIGHT,
                        logical.width * w / (int32_t)XIAOTAI_THEME_LCD_LOGICAL_WIDTH,

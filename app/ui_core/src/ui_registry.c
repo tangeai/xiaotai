@@ -69,14 +69,23 @@ xiaotai_err_t xiaotai_ui_theme_register(const xiaotai_theme_t *theme)
     return XIAOTAI_OK;
 }
 
-size_t xiaotai_ui_theme_count(void) { return g_ui.themes ? g_ui.theme_count : 0U; }
+size_t xiaotai_ui_theme_count(void)
+{
+    if (!ui_access_begin()) return 0;
+    const size_t count = g_ui.theme_count;
+    ui_access_end();
+    return count;
+}
 
 const xiaotai_theme_t *xiaotai_ui_theme_at(size_t index)
 {
-    return g_ui.themes && index < g_ui.theme_count ? g_ui.themes[index] : NULL;
+    if (!ui_access_begin()) return NULL;
+    const xiaotai_theme_t *theme = index < g_ui.theme_count ? g_ui.themes[index] : NULL;
+    ui_access_end();
+    return theme;
 }
 
-const xiaotai_theme_t *xiaotai_ui_theme_select(const xiaotai_ui_surface_t *display)
+static const xiaotai_theme_t *select_theme(const xiaotai_ui_surface_t *display)
 {
     if (!display || !g_ui.themes) return NULL;
     const xiaotai_theme_t *best = NULL;
@@ -90,6 +99,16 @@ const xiaotai_theme_t *xiaotai_ui_theme_select(const xiaotai_ui_surface_t *displ
         }
     }
     return best;
+}
+
+const xiaotai_theme_t *xiaotai_ui_theme_select(const xiaotai_ui_surface_t *display)
+{
+    if (!ui_access_begin()) return NULL;
+    const bool entered = ui_external_enter();
+    const xiaotai_theme_t *result = select_theme(display);
+    if (entered) ui_external_leave();
+    ui_access_end();
+    return result;
 }
 
 /* ----------------------------------------------------------------- templates */
@@ -159,11 +178,19 @@ xiaotai_err_t xiaotai_ui_image_register(const xiaotai_ui_image_t *image)
     return XIAOTAI_OK;
 }
 
-const xiaotai_ui_image_t *xiaotai_ui_image_find(const char *name)
+static const xiaotai_ui_image_t *find_image(const char *name)
 {
     if (!name || !g_ui.images) return NULL;
     for (size_t i = 0; i < g_ui.image_count; ++i) {
         if (strcmp(g_ui.images[i]->name, name) == 0) return g_ui.images[i];
     }
     return NULL;
+}
+
+const xiaotai_ui_image_t *xiaotai_ui_image_find(const char *name)
+{
+    if (!ui_access_begin()) return NULL;
+    const xiaotai_ui_image_t *result = find_image(name);
+    ui_access_end();
+    return result;
 }

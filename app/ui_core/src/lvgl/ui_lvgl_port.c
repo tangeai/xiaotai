@@ -133,7 +133,11 @@ bool xiaotai_ui_host_preview(uint8_t display, uint16_t *width, uint16_t *height,
 {
     if (display >= HOST_PREVIEW_DISPLAYS || !width || !height) return false;
     if (atomic_load_explicit(&s_preview_lock_state, memory_order_acquire) != 2) return false;
-    if (!preview_lock()) return false;
+    if (!ui_access_begin()) return false;
+    if (!preview_lock()) {
+        ui_access_end();
+        return false;
+    }
     bool ok = false;
     if (s_preview[display].rgb && s_preview[display].width && s_preview[display].height) {
         const size_t need = (size_t)s_preview[display].width * s_preview[display].height * 3U;
@@ -147,6 +151,7 @@ bool xiaotai_ui_host_preview(uint8_t display, uint16_t *width, uint16_t *height,
         }
     }
     preview_unlock();
+    ui_access_end();
     return ok;
 }
 #else
@@ -196,6 +201,39 @@ static lv_color_format_t color_format(uint8_t pixel)
     }
 }
 
+int ui_lvgl_present_strip(const xiaotai_ui_surface_t *d, const xiaotai_ui_surface_rect_t *r,
+                          const xiaotai_ui_surface_buffer_t *src)
+{
+    if (!d || !d->ops.present || !r || !src || !src->pixels || !r->width || !r->height ||
+        src->reserved[0] || src->reserved[1] || src->reserved[2] ||
+        r->width != src->width || r->height != src->height || src->pixel_format != d->pixel_format ||
+        (d->strip_rows && r->height > d->strip_rows)) return XIAOTAI_UI_SURFACE_ERR_INVALID_ARG;
+    const bool sideways = (d->rotation & 1U) != 0;
+    if (r->x + r->width > (sideways ? d->height : d->width) ||
+        r->y + r->height > (sideways ? d->width : d->height)) return XIAOTAI_UI_SURFACE_ERR_INVALID_ARG;
+    const bool native = d->pixel_format == XIAOTAI_UI_SURFACE_PIXEL_XRGB8888;
+    if (native ? (d->flags & XIAOTAI_UI_SURFACE_SWAP_BYTES) != 0 :
+                 d->pixel_format != XIAOTAI_UI_SURFACE_PIXEL_RGB565) return XIAOTAI_UI_SURFACE_ERR_INVALID_ARG;
+    const unsigned bytes = native ? 4U : 2U;
+    const uint32_t packed = r->width * bytes;
+    const uint32_t stride = src->stride_bytes ? src->stride_bytes : packed;
+    if ((uintptr_t)src->pixels % bytes || stride % bytes || stride < packed || (!native && stride != packed) ||
+        (uint64_t)stride * r->height > src->size_bytes) return XIAOTAI_UI_SURFACE_ERR_INVALID_ARG;
+    if (stride == packed) return d->ops.present(d->ctx, r, src);
+
+    xiaotai_ui_surface_rect_t line = *r;
+    xiaotai_ui_surface_buffer_t row = *src;
+    line.height = row.height = 1;
+    row.stride_bytes = row.size_bytes = packed;
+    for (unsigned i = 0; i < r->height; ++i) {
+        line.y = r->y + i;
+        row.pixels = (uint8_t *)src->pixels + (size_t)i * stride;
+        const int status = d->ops.present(d->ctx, &line, &row);
+        if (status) return status;
+    }
+    return XIAOTAI_UI_SURFACE_OK;
+}
+
 /* LVGL sizes partial refreshes by bytes. A narrow dirty area (or a
  * rotated one) can span more native rows than the display accepts. */
 static xiaotai_err_t present_buffer(const xiaotai_ui_surface_t *desc, xiaotai_ui_surface_rect_t area,
@@ -207,7 +245,10 @@ static xiaotai_err_t present_buffer(const xiaotai_ui_surface_t *desc, xiaotai_ui
     while (remaining) {
         area.height = src.height = remaining > limit ? limit : remaining;
         src.size_bytes = src.stride_bytes * src.height;
-        const int status = desc->ops.present(desc->ctx, &area, &src);
+        const bool live = desc->mode == XIAOTAI_UI_SURFACE_PARTIAL && !desc->ops.flush &&
+                          desc->pixel_format != XIAOTAI_UI_SURFACE_PIXEL_RGB888;
+        const int status = live ? ui_lvgl_present_strip(desc, &area, &src)
+                                : desc->ops.present(desc->ctx, &area, &src);
         if (status != XIAOTAI_UI_SURFACE_OK) return ui_surface_status_to_err(status);
         remaining -= area.height;
         area.y += area.height;
@@ -276,7 +317,13 @@ static void flush_cb(lv_display_t *root, const lv_area_t *lv_area, uint8_t *data
     /* Keep preview, capture, swap and transport on the same packed rows
      * even with a larger LV_DRAW_BUF_STRIDE_ALIGN on the target. */
     const uint32_t row = (uint32_t)width * bpp;
-    const uint32_t stride = lv_display_get_buf_active(root)->header.stride;
+    const lv_draw_buf_t *active = lv_display_get_buf_active(root);
+    const uint32_t stride = active ? active->header.stride : 0;
+    if (!active || !data || !bpp || !width || !height || stride < row || (uint64_t)stride * height > active->data_size ||
+        (bpp != 3U && ((uintptr_t)data % bpp || stride % bpp))) {
+        lv_display_flush_ready(root);
+        return;
+    }
     if (stride > row) {
         for (uint16_t y = 1; y < height; ++y)
             memmove(data + (size_t)y * row, data + (size_t)y * stride, row);
@@ -390,10 +437,6 @@ xiaotai_err_t ui_lvgl_port_open(ui_display_t *display, lv_display_t **out)
     const xiaotai_ui_surface_t *desc = &display->surface;
     const lv_color_format_t cf = color_format(desc->pixel_format);
     if (desc->rotation > 3U || cf == LV_COLOR_FORMAT_UNKNOWN) return XIAOTAI_ERR_NOT_SUPPORTED;
-    const uint32_t bpp = lv_color_format_get_size(cf);
-    /* Dirty rectangles and rotation below require tightly packed source rows. */
-    if (cf == LV_COLOR_FORMAT_XRGB8888 && lv_draw_buf_width_to_stride(1, cf) != bpp)
-        return XIAOTAI_ERR_NOT_SUPPORTED;
     uint32_t rows = desc->height;
     const bool partial = desc->mode == XIAOTAI_UI_SURFACE_PARTIAL;
     if (partial) {
@@ -419,7 +462,7 @@ xiaotai_err_t ui_lvgl_port_open(ui_display_t *display, lv_display_t **out)
         return XIAOTAI_ERR_NO_MEM;
     }
 #if XIAOTAI_UI_PRESENT_TASK
-    if (partial && !desc->rotation && cf == LV_COLOR_FORMAT_RGB565) {
+    if (!display->driver.external && partial && !desc->rotation && cf == LV_COLOR_FORMAT_RGB565) {
         st->buf2 = ui_alloc_aligned(kind, alignment, (size_t)bytes);
         if (st->buf2) {
             const bool kick_ok = xiaotai_signal_init(&st->kick) == XIAOTAI_OK;

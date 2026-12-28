@@ -22,6 +22,7 @@ static bool stopping(ui_display_t *d)
 
 bool ui_driver_context(const ui_display_t *d)
 {
+    if (d->driver.external) return ui_external_bound();
     if (!d->driver.driven) return true;
     return d->driver.owner_timer ? xiaotai_on_owner() : xiaotai_task_is_current(&d->driver.task);
 }
@@ -32,6 +33,7 @@ xiaotai_err_t ui_driver_wait_guard(const ui_display_t *d)
     lock();
     const bool ready = d->state == UI_DISPLAY_READY && !d->driver.stop;
     unlock();
+    if (d->driver.external && xiaotai_on_owner()) return XIAOTAI_ERR_INVALID_STATE;
     return ready && !ui_driver_context(d) ? XIAOTAI_OK : XIAOTAI_ERR_INVALID_STATE;
 }
 
@@ -112,7 +114,7 @@ void ui_driver_step(ui_display_t *d, uint32_t now)
 #endif
     /* With a task for it the pointer is read beside this one. */
     const bool sampled = d->touch && d->touch->sampling;
-    const bool read_pointer = ui_surface_has_touch(&d->surface) && !sampled && reached(now, s->pointer_due);
+    const bool read_pointer = !s->external && ui_surface_has_touch(&d->surface) && !sampled && reached(now, s->pointer_due);
     if (read_pointer) {
         const uint32_t period = XIAOTAI_UI_POINTER_READ_MS;
         if (s->owner_timer && now - s->pointer_due > period) {
@@ -295,6 +297,7 @@ static void run_task(void *arg)
 
 xiaotai_err_t ui_driver_start(ui_display_t *d)
 {
+    if (d->driver.external) return ui_display_open(d);
     if (manual_mode || !xiaotai_on_owner()) return ui_display_open(d);
     ui_driver_t *s = &d->driver;
     s->driven = true;

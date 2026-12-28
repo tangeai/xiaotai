@@ -20,12 +20,23 @@ set(ui_core_sources
     src/ui_video.c
     src/ui_no_lvgl.c)
 
-if(ESP_PLATFORM)
-    set(ui_core_lvgl_sources
+set(ui_core_lvgl_sources
         src/lvgl/ui_lvgl.c
         src/lvgl/ui_lvgl_draw.c
         src/lvgl/ui_lvgl_input.c
         src/lvgl/ui_lvgl_port.c)
+
+if(XIAOTAI_TERMINAL)
+    target_compile_definitions(xt_lvgl PUBLIC LV_CONF_PATH="${CMAKE_CURRENT_SOURCE_DIR}/host/lv_conf.h")
+    set(terminal_sources ${ui_core_sources} ${ui_core_lvgl_sources})
+    list(TRANSFORM terminal_sources PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/")
+    xt_module(xt_ui_core ${terminal_sources})
+    target_include_directories(xt_ui_core PUBLIC include PRIVATE src)
+    target_link_libraries(xt_ui_core PUBLIC xt_ui_base)
+    return()
+endif()
+
+if(ESP_PLATFORM)
     if(CONFIG_XIAOTAI_UI_LVGL)
         list(APPEND ui_core_sources ${ui_core_lvgl_sources})
     endif()
@@ -58,11 +69,7 @@ if(_xt_lvgl9_root AND EXISTS "${_xt_lvgl9_root}/lvgl.h")
         add_subdirectory("${_xt_lvgl9_root}" "${CMAKE_CURRENT_BINARY_DIR}/lvgl9" EXCLUDE_FROM_ALL)
         target_compile_options(lvgl PRIVATE -Wno-error)
     endif()
-    list(APPEND ui_core_sources
-        src/lvgl/ui_lvgl.c
-        src/lvgl/ui_lvgl_draw.c
-        src/lvgl/ui_lvgl_input.c
-        src/lvgl/ui_lvgl_port.c)
+    list(APPEND ui_core_sources ${ui_core_lvgl_sources})
 endif()
 
 xiaotai_host_require(xiaotai_port xiaotai_framework xiaotai_eventlog xiaotai_at)
