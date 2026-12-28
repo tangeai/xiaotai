@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""Isolated BR28 GATT registration and archive check. No radio startup."""
+"""Isolated BR28 BLE discovery, operations and GATT registration. No radio startup."""
 import os
 from pathlib import Path
 import re
@@ -28,7 +28,7 @@ def inspect(asm):
         link.require("call " + callee in body, f"Missing {caller} -> {callee}")
 
 
-def check_calls(path):
+def check_calls(path, asm):
     # The pinned objdump labels unresolved calls 'Unknown'. Read ELF32 RELA
     # directly so calls pulled in by unrelated library code cannot qualify.
     data = path.read_bytes()
@@ -44,12 +44,41 @@ def check_calls(path):
     strings = sections[table[6]][4]
     symbols = list(records(table, "<IIIBBH"))
     names = [data[strings + s[0]:].split(b"\0", 1)[0] for s in symbols]
+    def symbol(name):
+        link.require(name in names, f"Missing BLE symbol {name!r}")
+        return symbols[names.index(name)][1:]
+
+    def refs(name):
+        start, size, _, _, index = symbol(name)
+        return [(pc - start, info & 255, names[info >> 8], add)
+                for rel in sections if rel[1] == 4 and rel[7] == index
+                for pc, info, add in records(rel, "<IIi") if start <= pc < start + size]
+
+    # Resolved calls within .text have no relocation. Use the exact callee
+    # address, including the SDK's predicated "call ... } <name : addr>".
+    for caller, target in ((b"xiaotai_chip_query", b"byle_ble_provision_cap"),
+                           (b"provision_open", b"byle_gatt_open"),
+                           (b"provision_receive", b"byle_ble_rx_take"),
+                           (b"provision_reply", b"byle_gatt_notify"),
+                           (b"provision_close", b"byle_gatt_close")):
+        body = asm.partition("\n" + caller.decode() + ":\n")[2].partition("\n\n")[0]
+        calls = re.findall(r"\bcall\s+-?\d+\s*\}?\s*<(\w+) : ([0-9a-f]+) >", body)
+        link.require(any(n == target.decode() and int(addr, 16) == symbol(target)[0] for n, addr in calls),
+                     f"Missing BLE call from {caller.decode()}")
+
+    # Check the concrete capability and all four ops slots, not just names.
+    cap, ops = b"byle_ble_provision_cap.cap", b"byle_ble_provision_cap.ops"
+    link.require(any(n == cap and add == 0 for _, _, n, add in refs(b"byle_ble_provision_cap")),
+                 "Missing BLE capability reference")
+    link.require(refs(cap) == [(32, 8, ops, 0)], "Wrong BLE ops address")
+    entries = (b"provision_open", b"provision_receive", b"provision_reply", b"provision_close")
+    link.require(sorted(refs(ops)) == [(i * 4, 11, n, 0) for i, n in enumerate(entries)],
+                 "Wrong BLE ops slots")
+
     for entry, expected in ((b"byle_gatt_open", [b"sys_timer_add", b"att_server_init", b"hci_event_callback_set"]),
                             (b"byle_gatt_notify", [b"att_server_notify"])):
-        _, start, size, _, _, index = symbols[names.index(entry)]
-        calls = [names[info >> 8] for rel in sections if rel[1] == 4 and rel[7] == index
-                 for pc, info, _ in records(rel, "<IIi") if start <= pc < start + size and (info & 255) == 4]
-        link.require([c for c in calls if c in expected] == expected, f"Wrong LTO calls in {entry!r}")
+        calls = [n for _, kind, n, _ in refs(entry) if kind == 4 and n in expected]
+        link.require(calls == expected, f"Wrong LTO calls in {entry!r}")
 
 
 def check(sdk, tc):
@@ -75,10 +104,22 @@ def check(sdk, tc):
         obj = unit + ".o"
         run("clang.exe", *args, "-std=gnu11", "-flto", "-c", port / f"byle/{unit}.c", "-o", obj)
         objects.append(obj)
-    run("pi32v2-lto-wrapper.exe", "-r", "--plugin-opt=mcpu=r3", "--plugin-opt=-pi32v2-large-program=true",
-        *objects, "--start-group", "cpu/br28/liba/btstack.a", lib / "libc.a", lib / "libm.a",
-        lib / "libcompiler-rt.a", "--end-group", "-o", "gatt.o")
-    check_calls(sdk / "gatt.o")
+    # Both images link all GATT objects. Only the enabled query may reach the ops.
+    for enabled in (False, True):
+        image = "gatt.o" if enabled else "unselected.o"
+        run("clang.exe", *args, "-std=gnu11", "-flto", "-c", port / "byle/gpio.c",
+            f"-DXIAOTAI_BYLE_BLE_PROVISION={int(enabled)}", "-o", "gpio.o")
+        run("pi32v2-lto-wrapper.exe", "-r", "--plugin-opt=mcpu=r3", "--plugin-opt=-pi32v2-large-program=true",
+            *objects, "gpio.o", "--start-group", "cpu/br28/liba/btstack.a", lib / "libc.a", lib / "libm.a",
+            lib / "libcompiler-rt.a", "--end-group", "-o", image)
+        try:
+            check_calls(sdk / image, run("llvm-objdump.exe", "-d", image))
+        except SystemExit as exc:
+            if enabled or str(exc) != "Missing BLE call from xiaotai_chip_query":
+                raise
+            print("Unselected BLE query rejected.")
+        else:
+            link.require(enabled, "Unselected BLE query passed")
     symbols = run("llvm-nm.exe", "gatt.o")
     for name in ("byle_gatt_open", "byle_gatt_take", "byle_gatt_notify", "byle_gatt_close",
                  "att_server_init", "hci_event_callback_set", "att_server_notify"):

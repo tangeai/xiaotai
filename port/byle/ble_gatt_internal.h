@@ -13,3 +13,7 @@ xiaotai_err_t byle_gatt_take(xiaotai_ble_request_t *out);
  * consumes the request. Caller owns both payloads and wipes the request. */
 xiaotai_err_t byle_gatt_notify(uint32_t id, uint8_t *frame, uint16_t bytes);
 xiaotai_err_t byle_gatt_close(void);
+
+/* Opt-in discovery only. Open/reply/close on the BTstack owner task.
+ * Serialize all ops. Only receive may wait on a separate worker. */
+const xiaotai_chip_cap_t *byle_ble_provision_cap(void);

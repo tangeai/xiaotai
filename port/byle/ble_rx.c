@@ -94,7 +94,7 @@ xiaotai_err_t byle_ble_rx_take(byle_ble_rx_t *rx, xiaotai_ble_request_t *out)
     const uint8_t *payload = rx->bytes + PREFIX;
     if (++rx->sequence == 0) ++rx->sequence;
     *out = (xiaotai_ble_request_t){
-        .struct_size = sizeof *out, .request_id = rx->sequence,
+        .struct_size = out->struct_size, .request_id = rx->sequence,
         .ssid_bytes = payload[0], .password_bytes = payload[1 + payload[0]],
     };
     memcpy(out->ssid, payload + 1, out->ssid_bytes);
