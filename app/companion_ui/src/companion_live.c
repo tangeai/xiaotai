@@ -265,8 +265,10 @@ static void tick(void *ctx)
     xiaotai_ui_ota_snapshot_t ota;
     const bool ota_changed = ui->active_page == XIAOTAI_COMPANION_PAGE_MENU && ui->menu == MENU_ABOUT &&
                              companion_ota_read(&ota) && ota.revision != ui->ota_revision;
-    const bool changed = ota_changed || (xiaotai_ui_snapshot(&s) == XIAOTAI_OK && s.revision != live.revision);
+    const bool valid = xiaotai_ui_snapshot(&s) == XIAOTAI_OK;
+    const bool changed = ota_changed || (valid && s.revision != live.revision);
     const bool synced = changed && xiaotai_companion_ui_sync() == XIAOTAI_OK;
+    if (valid && !changed) companion_retry_contacts();
     if (!live.display.poll) {
         if (!synced) companion_retry_listen();
         return;

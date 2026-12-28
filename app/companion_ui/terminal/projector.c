@@ -219,7 +219,10 @@ static void project(void)
     xiaotai_companion_ui_info_t info;
     bool valid = !xiaotai_ui_snapshot(&s) && s.revision;
     if (valid && panel.snapshot.revision != s.revision) valid = !xiaotai_companion_ui_sync();
-    else if (!polled) companion_retry_listen();
+    else {
+        if (valid) companion_retry_contacts();
+        if (!polled) companion_retry_listen();
+    }
     if (valid) valid = !xiaotai_companion_ui_inspect(&info) && info.last_snapshot_rev == s.revision;
     if (!valid) {
         unbind();
