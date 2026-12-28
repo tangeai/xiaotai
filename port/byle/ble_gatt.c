@@ -1,0 +1,199 @@
+// SPDX-License-Identifier: MIT
+/* Exclusive single-link ATT server. Run on the permanent BTstack task only. */
+#ifdef XIAOTAI_BYLE_GATT_SDK_HEADER
+#include XIAOTAI_BYLE_GATT_SDK_HEADER
+#else
+#include "os/os_api.h"
+#include "system/timer.h"
+#include "btstack/bluetooth.h"
+#include "btstack/bt_profile_config.h"
+/* apps/watch/log_config/lib_btstack_config.c, also checked by att_server_init. */
+extern const int config_le_gatt_server_num;
+#endif
+#include "ble_gatt_internal.h"
+#include "ble_rx_internal.h"
+#include "xiaotai/port/os.h"
+
+/* BR28 ATT records: little-endian length, flags, handle, UUID, value.
+ * Keep the Build 31 handles. No vendor audio or diagnostic characteristics. */
+enum { TX = 6, CCC = 7, RX = 9, DYNAMIC = 0x100, DEFAULT_PAYLOAD = 20 };
+#define LE16(x) ((x) & 255), ((x) >> 8)
+#define SERVICE(h, uuid) LE16(10), LE16(ATT_PROPERTY_READ), LE16(h), LE16(0x2800), LE16(uuid)
+#define CHARACTERISTIC(h, flags, uuid) \
+    LE16(13), LE16(ATT_PROPERTY_READ), LE16((h) - 1), LE16(0x2803), flags, LE16(h), LE16(uuid)
+#define VALUE(h, flags, uuid) LE16(8), LE16(flags), LE16(h), LE16(uuid)
+static const uint8_t profile[] = {
+    SERVICE(1, 0x1800),
+    CHARACTERISTIC(3, ATT_PROPERTY_READ, 0x2a00),
+    VALUE(3, ATT_PROPERTY_READ, 0x2a00),
+    SERVICE(4, 0xa039),
+    CHARACTERISTIC(TX, ATT_PROPERTY_NOTIFY, 0xa042),
+    VALUE(TX, ATT_PROPERTY_NOTIFY, 0xa042),
+    LE16(10), LE16(DYNAMIC | ATT_PROPERTY_READ | ATT_PROPERTY_WRITE), LE16(CCC), LE16(0x2902), LE16(0),
+    CHARACTERISTIC(RX, ATT_PROPERTY_WRITE, 0xa040),
+    VALUE(RX, DYNAMIC | ATT_PROPERTY_WRITE, 0xa040),
+    LE16(0)
+};
+
+static void *owner;
+static bool fault;
+struct transport {
+    byle_ble_rx_t rx;
+    uint32_t generation;
+    uint16_t conn, timer;
+    bool subscribed, installed, sending;
+};
+_Static_assert(sizeof(struct transport) == 132 && _Alignof(struct transport) == 4, "ATT state");
+static struct transport s;
+
+/* The SDK installs global callbacks with no unregister. Pin the task across
+ * sessions. Only claim and inspect ownership under the native CPU lock. */
+enum access { CLAIM, TASK, CALLBACK, DRAIN };
+static bool on_owner(enum access op)
+{
+    const bool irq = xiaotai_in_isr();
+    uCOS_ENTER_CRITICAL();
+    void *current = irq ? NULL : OSTCBCur[OS_CPU_ID];
+    if (op == CLAIM && !owner) owner = current;
+    const bool mine = current && owner == current;
+    if (op == CALLBACK && !mine) fault = true; /* never trust a missed disconnect */
+    const bool healthy = !fault;
+    uCOS_EXIT_CRITICAL();
+    if (mine && !healthy) byle_ble_rx_bind(&s.rx, 0);
+    return mine && (healthy || op == DRAIN);
+}
+
+static uint32_t now_ms(void) { return (uint32_t)(xiaotai_time_us() / 1000); }
+
+static void expire(void *arg)
+{
+    (void)arg;
+    if (on_owner(CALLBACK) && s.timer) byle_ble_rx_expire(&s.rx, now_ms());
+}
+
+static void unbind(void)
+{
+    byle_ble_rx_bind(&s.rx, 0);
+    s.conn = 0;
+    s.subscribed = false;
+}
+
+static void packet(uint8_t type, uint16_t channel, uint8_t *p, uint16_t n)
+{
+    (void)channel;
+    if (type != HCI_EVENT_PACKET || !on_owner(CALLBACK) || !s.timer) return;
+    if (!p || n < 2 || p[1] + 2 != n) {
+        unbind();
+        return;
+    }
+    if (p[0] == HCI_EVENT_DISCONNECTION_COMPLETE) {
+        if (n != 6 || (p[3] | (p[4] << 8)) == s.conn) unbind();
+        return;
+    }
+    if (p[0] != HCI_EVENT_LE_META || n < 3) return;
+    if (p[2] != HCI_SUBEVENT_LE_CONNECTION_COMPLETE &&
+        p[2] != HCI_SUBEVENT_LE_ENHANCED_CONNECTION_COMPLETE) return;
+    if (n != (p[2] == HCI_SUBEVENT_LE_CONNECTION_COMPLETE ? 21 : 33)) {
+        unbind();
+        return;
+    }
+    if (p[3] || p[6] != 1) return; /* successful peripheral links only */
+    unbind();
+    s.conn = (uint16_t)(p[4] | (p[5] << 8));
+    if (s.conn > 0x0eff) return;
+    if (++s.generation == 0) ++s.generation;
+    byle_ble_rx_bind(&s.rx, s.generation);
+}
+
+static uint16_t read_att(uint16_t conn, uint16_t handle, uint16_t offset, uint8_t *data, uint16_t size)
+{
+    if (!on_owner(CALLBACK) || !s.rx.peer || conn != s.conn || handle != CCC || offset >= 2)
+        return 0;
+    if (!data) return 2;
+    uint16_t count = 0;
+    while (offset < 2 && count < size) {
+        data[count++] = offset == 0 && s.subscribed;
+        ++offset;
+    }
+    return count;
+}
+
+/* ATT Write Response acknowledges only the individual write. */
+static int write_att(uint16_t conn, uint16_t handle, uint16_t mode, uint16_t offset,
+                     uint8_t *data, uint16_t size)
+{
+    enum { DENIED = 3, UNSUPPORTED = 6, BAD_OFFSET = 7, BAD_LENGTH = 13, BUSY = 17, BAD_VALUE = 19 };
+    if (!on_owner(CALLBACK) || !s.rx.peer || conn != s.conn) return DENIED;
+    if (mode != ATT_TRANSACTION_MODE_NONE || offset) {
+        if (handle == RX) byle_ble_rx_discard_partial(&s.rx);
+        return offset ? BAD_OFFSET : UNSUPPORTED;
+    }
+    if (handle == CCC) {
+        if (!data || size != 2) return BAD_LENGTH;
+        if (data[1] || data[0] > 1) return BAD_VALUE;
+        s.subscribed = data[0] != 0;
+        return 0;
+    }
+    if (handle != RX) return DENIED;
+    xiaotai_err_t rc = byle_ble_rx_feed(&s.rx, s.rx.peer, data, size, now_ms());
+    if (rc == XIAOTAI_ERR_BUSY) return BUSY;
+    if (rc == XIAOTAI_ERR_INVALID_SIZE) return BAD_LENGTH;
+    return rc == XIAOTAI_OK ? 0 : BAD_VALUE;
+}
+
+xiaotai_err_t byle_gatt_open(void)
+{
+    if (!STACK_MODULES_IS_SUPPORT(BT_BTSTACK_LE) || config_le_gatt_server_num <= 0)
+        return XIAOTAI_ERR_NOT_SUPPORTED;
+    if (!on_owner(CLAIM)) return XIAOTAI_ERR_INVALID_STATE;
+    if (s.timer) return XIAOTAI_ERR_BUSY;
+    /* sys_timer_add dispatches on the registering task, not in an IRQ. */
+    s.timer = sys_timer_add(NULL, expire, 100);
+    if (!s.timer) {
+        if (!s.installed) {
+            uCOS_ENTER_CRITICAL();
+            owner = NULL;
+            uCOS_EXIT_CRITICAL();
+        }
+        return XIAOTAI_ERR_NO_MEM;
+    }
+    if (!s.installed) {
+        att_server_init(profile, read_att, write_att);
+        hci_event_callback_set(packet);
+        s.installed = true;
+    }
+    return XIAOTAI_OK;
+}
+
+xiaotai_err_t byle_gatt_take(xiaotai_ble_request_t *out)
+{
+    if (!on_owner(TASK) || !s.timer) return XIAOTAI_ERR_INVALID_STATE;
+    return byle_ble_rx_take(&s.rx, out);
+}
+
+xiaotai_err_t byle_gatt_notify(uint32_t id, uint8_t *frame, uint16_t bytes)
+{
+    if (!on_owner(TASK) || !s.timer) return XIAOTAI_ERR_INVALID_STATE;
+    if (!frame || !bytes || bytes > DEFAULT_PAYLOAD) return XIAOTAI_ERR_INVALID_ARG;
+    if (s.sending) return XIAOTAI_ERR_BUSY;
+    const uint32_t peer = byle_ble_rx_route(&s.rx, id);
+    if (!peer) return XIAOTAI_ERR_NOT_FOUND;
+    if (!s.subscribed) return XIAOTAI_ERR_INVALID_STATE;
+    s.sending = true;
+    int rc = att_server_notify(s.conn, TX, frame, bytes);
+    s.sending = false;
+    if (!on_owner(TASK) || byle_ble_rx_route(&s.rx, id) != peer) return XIAOTAI_ERR_NOT_FOUND;
+    if (rc) return XIAOTAI_FAIL; /* keep the ID, caller may retry */
+    return byle_ble_rx_complete(&s.rx, peer, id);
+}
+
+xiaotai_err_t byle_gatt_close(void)
+{
+    if (!on_owner(DRAIN) || !s.timer) return XIAOTAI_ERR_INVALID_STATE;
+    if (s.sending) return XIAOTAI_ERR_BUSY;
+    unbind();
+    uint16_t timer = s.timer;
+    s.timer = 0;
+    sys_timer_del(timer);
+    return XIAOTAI_OK;
+}

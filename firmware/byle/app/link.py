@@ -36,7 +36,7 @@ def verify(path, digest):
                 f"SHA-256 mismatch: {path.name}")
 
 
-def prepare(repo, scratch):
+def prepare(repo, scratch, *, gatt=False):
     # Ignore local edits, untracked SDK outputs and host newline conversion.
     archive = scratch / "sdk.tar"
     git_env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
@@ -47,6 +47,8 @@ def prepare(repo, scratch):
     files = {"Makefile", "build/Makefile.mk", "build/include_dir.mk"}
     files.update(f"{name}.c" for name in (*SDK_UNITS, "cpu/br28/sdk_used_list", "cpu/br28/sdk_ld"))
     files.update(f"cpu/br28/liba/{name}.a" for name in SDK_LIBS)
+    if gatt:
+        files.add("cpu/br28/liba/btstack.a")
     with tarfile.open(archive, "r:") as tar:
         for member in tar:
             if member.name in files or member.name.endswith((".h", ".ld", ".inc")):
@@ -71,7 +73,7 @@ def toolchain():
     return Path(os.environ["BYLE_PI32_DIR"]).resolve(strict=True)
 
 
-def link(sdk, tc, out):
+def verify_toolchain(tc):
     tools = tc / "bin"
     lib = tc / "pi32v2-lib/r3-large"
     verify(tools / "clang.exe", "08499e083b797f6652122a1e76bac7195bc112e74073525c1cb0e12f68929ec6")
@@ -82,6 +84,11 @@ def link(sdk, tc, out):
     verify(lib / "libc.a", "9421760d0e9e8fdc283d8a2bbb9754aa3a846cafe98974b91d14b30f4d2a23a3")
     verify(lib / "libm.a", "96bc6239ab76d5f7186781bc5612534c05dc1b49a2bb4ec4b1c2a160447d3816")
     verify(lib / "libcompiler-rt.a", "d91de93147d28e47deb9537c7b7b8d9d01ce7d1640eee955e2ae344d7107a6b0")
+    return tools, lib
+
+
+def link(sdk, tc, out):
+    tools, lib = verify_toolchain(tc)
     env = dict(os.environ, PATH=str(tools) + os.pathsep + os.environ["PATH"])
     cc = tools / "clang.exe"
     vendor = flags(sdk / "Makefile", "export CFLAGS") + flags(sdk / "Makefile", "export DEFINES")

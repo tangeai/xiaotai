@@ -24,6 +24,18 @@ python -B firmware/byle/app/link.py --sdk $env:BYLE_SDK_DIR --out ../br28-boot
 python -B firmware/byle/app/check_link.py -v
 ```
 
+### 独立 BLE GATT 注册检查
+
+```powershell
+python -B firmware/byle/app/check_gatt.py
+```
+
+沿用上述工具链和 SDK 环境。脚本在临时目录编译独立的单连接 ATT 服务端，核对原生汇编传入的回调和 LTO 局部链接中的原厂调用。它不启动无线电。默认启动工程仍关闭 BLE，未发布配网能力。
+
+`byle_gatt_open` 要求常驻的 BTstack 任务独占 ATT 和 HCI 注册入口，在协议栈及任务定时器就绪后、广播前调用，不能同时安装原厂默认接收回调。注册跟随任务终身，关闭会话会删除定时器并清除路由，重开后需要新连接。所有回调和收发均须在同一任务串行执行，回调跨任务会禁用路由，仅允许原任务清理。
+
+服务 A039 接收 A040 普通写入。未完成帧在分片间隔达到 2 秒后失效，空闲时由 100 毫秒任务定时器检查。A042 只向订阅且持有对应请求的连接提交已编码的通知，单次最多 20 字节。调用方负责清除取走的请求副本。写响应和通知提交都不表示设备已联网。真实任务派发、手机互通和无线栈资源水位待实板验证。
+
 ## 预算与验证范围
 
 - 原厂定时器初始化后，`app_main` 先调用 `byle_time_init()` 注册每小时采样，延续 32 位 tick 回绕前后的计时。注册失败时仅打印 `BR28 boot: time sampler unavailable` 并返回，不启动日志任务。低功耗下允许延后采样，实际间隔需小于计数器半周期。
