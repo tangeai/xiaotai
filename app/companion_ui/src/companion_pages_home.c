@@ -292,7 +292,7 @@ void companion_project_home(companion_ui_state_t *st)
     const xiaotai_ui_snapshot_t *snap = &st->snap;
     static xiaotai_view_indicator_t inds[3];
     static xiaotai_view_item_t items[5];
-    static xiaotai_view_action_t actions[3];
+    static xiaotai_view_action_t actions[4];
     memset(inds, 0, sizeof inds);
     memset(items, 0, sizeof items);
     memset(actions, 0, sizeof actions);
@@ -351,22 +351,31 @@ void companion_project_home(companion_ui_state_t *st)
         .intent = COMP_INTENT_NAV_MENU,
     };
 
+    xiaotai_ui_info_t display;
+    const bool pager = st->cfg.has_touch && !xiaotai_ui_inspect(st->cfg.display, &display) &&
+                       display.width >= 480 && display.height >= 320 && display.width > display.height;
+    const bool clock = pager && st->home == HOME_CLOCK;
+    if (pager) actions[3] = (xiaotai_view_action_t){
+        .trigger = clock ? XIAOTAI_TRIGGER_SWIPE_RIGHT : XIAOTAI_TRIGGER_SWIPE_LEFT,
+        .intent = clock ? COMP_INTENT_NAV_HOME : COMP_INTENT_CLOCK,
+    };
+
     const char *emotion = snap->online ? companion_emotion_name(snap->home_emotion_index)
                                        : XIAOTAI_EMOTION_OFFLINE;
     const char *hint = snap->mic_muted ? "麦克风已关闭，请在设置中开启"
                                        : (snap->online ? "点击开始对话" : "网络离线");
 
     xiaotai_view_t view = {
-        .kind = XIAOTAI_VIEW_HOME,
-        .id = "home",
+        .kind = clock ? XIAOTAI_VIEW_CLOCK : XIAOTAI_VIEW_HOME,
+        .id = clock ? "clock" : "home",
         .title = "小钛",
         .status = snap->online ? "已在线" : "离线",
-        .text = hint,
-        .emotion = emotion,
-        .items = items,
-        .item_count = count,
-        .actions = actions,
-        .action_count = 3U,
+        .text = clock && snap->online ? NULL : hint,
+        .emotion = clock ? NULL : emotion,
+        .items = clock ? NULL : items,
+        .item_count = clock ? 0 : count,
+        .actions = actions + (clock ? 1 : 0),
+        .action_count = (pager ? 4U : 3U) - (clock ? 1U : 0U),
         .indicators = inds,
         .indicator_count = n_ind,
         .flags = XIAOTAI_VIEW_MAY_SLEEP | XIAOTAI_VIEW_TIME,

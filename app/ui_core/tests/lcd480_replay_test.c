@@ -124,7 +124,18 @@ static void replay(void)
 {
     const xiaotai_view_item_t person = {.label = "联系人", .intent = "test.select", .value = 42};
     const xiaotai_view_t list = {.id = "contacts", .kind = XIAOTAI_VIEW_LIST, .items = &person, .item_count = 1};
-    tap(show(&list, XIAOTAI_UI_ELEMENT_ITEM, 0), 42);
+    const xiaotai_ui_control_t first = show(&list, XIAOTAI_UI_ELEMENT_ITEM, 0);
+    tap(first, 42);
+    /* An out-of-range pressed sample is not a release over the last good point. */
+    const unsigned selected = hits;
+    sample(first, true, false);
+    step();
+    finger.x = width;
+    step();
+    finger.pressed = false;
+    step();
+    assert(hits == selected);
+    tap(first, 42);
 
     const xiaotai_view_indicator_t wifi = {.icon = XIAOTAI_ICON_WIFI, .level = 3, .intent = "test.select", .value = 8};
     const xiaotai_view_action_t face = {.role = XIAOTAI_ROLE_PRIMARY, .intent = "test.select", .value = 9};
@@ -189,6 +200,8 @@ int main(void)
     /* The framework keeps its storage and command registry across resets. */
     const int64_t outstanding = xiaotai_mem_host_outstanding();
     run(480, 320);
+    assert(xiaotai_mem_host_outstanding() == outstanding);
+    run(1024, 600);
     assert(xiaotai_mem_host_outstanding() == outstanding);
     run(800, 480);
     assert(xiaotai_mem_host_outstanding() == outstanding);

@@ -57,6 +57,7 @@ static inline int32_t companion_dial_value(uint32_t serial, uint32_t row)
 #define COMP_INTENT_FACES "companion.nav.faces"
 #define COMP_INTENT_PREVIEW "companion.face.preview"
 #define COMP_INTENT_APPLY "companion.face.apply"
+#define COMP_INTENT_CLOCK "companion.nav.clock"
 #define COMP_INTENT_NAV_HOME            "companion.nav.home"
 #define COMP_INTENT_NAV_MENU            "companion.nav.menu"
 #define COMP_INTENT_NAV_CONTACTS        "companion.nav.contacts"
@@ -161,6 +162,9 @@ typedef struct {
         bool ai, gone;
         xiaotai_ui_pointer_sample_t touch;
     } ended;
+    enum { HOME_FACE, HOME_CLOCK } home;
+    uint32_t room_ticket;
+    char projected_room_code[sizeof(((xiaotai_ui_snapshot_t *)0)->room_code)];
     uint16_t room_page_offset;
     uint64_t room_page_gen;
     companion_room_input_t room_input;

@@ -63,7 +63,10 @@ ui_sample_t ui_pointer_read(ui_display_t *d, int64_t at_us)
     ui_trace_poll(d, began, xiaotai_time_us());
     xiaotai_ui_touch_point_t point = {raw.x, raw.y};
     ui_sample_t sample = {.at_us = at_us, .failed = err != XIAOTAI_OK};
-    sample.down = !sample.failed && raw.pressed && logical_point(&d->surface, &point);
+    /* Losing the point mid-contact cancels the press. Only a real lift
+     * may commit a click at the last valid coordinate. */
+    if (!sample.failed && raw.pressed && !logical_point(&d->surface, &point)) sample.failed = true;
+    sample.down = !sample.failed && raw.pressed;
     sample.x = point.x;
     sample.y = point.y;
     return sample;

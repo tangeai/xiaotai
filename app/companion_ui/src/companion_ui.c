@@ -321,9 +321,45 @@ static const char *call_result(uint8_t reason)
     }
 }
 
+#if COMP_HAS_ROOM
+static bool same_room(const companion_ui_state_t *st, const xiaotai_ui_snapshot_t *s)
+{
+    return st->room_page_gen == s->room.generation && !strcmp(st->projected_room_code, s->room_code);
+}
+
+static bool can_leave_room(const xiaotai_ui_snapshot_t *s)
+{
+    return s->room.generation && companion_room_uncovered(s) &&
+           (s->room.state == XIAOTAI_UI_SESSION_ACTIVE || s->room.state == XIAOTAI_UI_SESSION_CONNECTING) &&
+           (s->actions & (UINT64_C(1) << XIAOTAI_UI_ROOM_LEAVE));
+}
+
+static void update_room_context(companion_ui_state_t *st)
+{
+    const xiaotai_ui_snapshot_t *s = &st->snap;
+    const bool changed = !same_room(st, s);
+    if (st->overlay == COMP_OVERLAY_ROOM_LEAVE && (changed || !can_leave_room(s)))
+        st->overlay = COMP_OVERLAY_NONE;
+    if (st->room_ticket && !changed) return;
+    if (changed && st->user_page == XIAOTAI_COMPANION_PAGE_ROOM_INVITE) {
+        clear_invite_buffers(st);
+        st->user_page = XIAOTAI_COMPANION_PAGE_ROOM_MENU;
+    }
+    st->room_ticket = next_ticket(st->room_ticket, INT32_MAX);
+    st->room_page_gen = s->room.generation;
+    companion_copy(st->projected_room_code, sizeof st->projected_room_code, s->room_code);
+    st->room_page_offset = 0;
+    st->member_cache_rev = 0;
+    st->member_cache_count = 0;
+}
+#endif
+
 static void project_current_state(companion_ui_state_t *st)
 {
     const xiaotai_ui_snapshot_t *snap = &st->snap;
+#if COMP_HAS_ROOM
+    update_room_context(st);
+#endif
     const bool room_active = COMP_HAS_ROOM && snap->room.state != XIAOTAI_UI_SESSION_IDLE;
     const bool view_active = COMP_HAS_LIVE_VIEW && snap->view.state != XIAOTAI_UI_SESSION_IDLE;
     if (snap->call.generation != st->projected_call_gen) {
@@ -579,7 +615,10 @@ static bool handle_navigation(companion_ui_state_t *st, const char *n)
     if (!strcmp(n, COMP_INTENT_ABOUT) || !strcmp(n, COMP_INTENT_FACES)) {
         if (st->active_page != XIAOTAI_COMPANION_PAGE_MENU) return true;
         st->menu = !strcmp(n, COMP_INTENT_ABOUT) ? MENU_ABOUT : MENU_FACES;
+    } else if (!strcmp(n, COMP_INTENT_CLOCK)) {
+        if (st->active_page == XIAOTAI_COMPANION_PAGE_HOME && !st->overlay_id[0]) st->home = HOME_CLOCK;
     } else if (strcmp(n, COMP_INTENT_NAV_HOME) == 0) {
+        st->home = HOME_FACE;
         st->overlay = COMP_OVERLAY_NONE;
         st->user_page = XIAOTAI_COMPANION_PAGE_HOME;
     } else if (strcmp(n, COMP_INTENT_NAV_MENU) == 0) {
@@ -648,7 +687,7 @@ static bool update_ptt(companion_ui_state_t *st)
     }
     /* A ringing overlay can remove a touch target before its release.
      * Physical holds receive HOLD_END from the gesture classifier. */
-    const bool preempted = s->call.state != XIAOTAI_UI_CALL_IDLE &&
+    const bool preempted = (!companion_room_uncovered(s) || strcmp(st->projected_room_code, s->room_code)) &&
                            !xiaotai_key_gesture_room_hold_active(&st->key_state);
     return (st->listen_pending || preempted) && release_ptt(st);
 }
@@ -770,6 +809,64 @@ static void room_key(companion_ui_state_t *st, int32_t value)
         digits[length + 1] = 0;
     }
 }
+
+static bool handle_room_intent(companion_ui_state_t *st, const char *n, const xiaotai_args_t *a)
+{
+    const xiaotai_ui_snapshot_t *snap = &st->snap;
+    if (!strcmp(n, COMP_INTENT_ROOM_JOIN_ASSIGNED)) {
+        /* A new assignment can arrive between painting and owner delivery. */
+        xiaotai_ui_snapshot_t fresh = {.version = XIAOTAI_UI_CONTRACT_VERSION, .size = sizeof(fresh)};
+        if (a->value > 0 && (uint32_t)a->value == st->room_ticket &&
+            st->active_page == XIAOTAI_COMPANION_PAGE_ROOM_MENU && !st->overlay_id[0] &&
+            !xiaotai_ui_snapshot(&fresh) && same_room(st, &fresh) && companion_room_can_connect(&fresh))
+            (void)dispatch_control(st, XIAOTAI_UI_ROOM_JOIN_ASSIGNED, 0);
+        return true;
+    }
+    if (!strcmp(n, COMP_INTENT_ROOM_PTT)) {
+        if (a->value && ((uint32_t)a->value != st->room_ticket || !same_room(st, &st->snap))) return true;
+        if (!strcmp(a->text, XIAOTAI_ARG_PRESS)) (void)dispatch_control(st, XIAOTAI_UI_ROOM_TALK, 0);
+        if (!strcmp(a->text, XIAOTAI_ARG_RELEASE)) (void)release_ptt(st);
+        return true;
+    }
+    if (strcmp(n, COMP_INTENT_ROOM_CREATE_OPEN) == 0) {
+        (void)companion_post_action(XIAOTAI_UI_ROOM_CREATE_OPEN, 0U, 0U, 0U, NULL);
+    } else if (strcmp(n, COMP_INTENT_ROOM_CREATE_PROT) == 0) {
+        clear_invite_buffers(st);
+        st->room_input = ROOM_NEW_SECRET;
+        st->user_page = XIAOTAI_COMPANION_PAGE_ROOM_INVITE;
+    } else if (strcmp(n, COMP_INTENT_ROOM_INVITE_CODE) == 0 && st->room_input == ROOM_NUMBER) {
+        companion_copy(st->invite_code, sizeof st->invite_code, a->text);
+    } else if (strcmp(n, COMP_INTENT_ROOM_INVITE_PASS) == 0 && st->room_input != ROOM_NUMBER) {
+        companion_copy(st->invite_password, sizeof st->invite_password, a->text);
+    } else if (strcmp(n, COMP_INTENT_ROOM_INVITE_SUBMIT) == 0) {
+        room_submit(st);
+    } else if (!strcmp(n, COMP_INTENT_ROOM_KEY)) {
+        room_key(st, a->value);
+    } else if (!strcmp(n, COMP_INTENT_ROOM_PREV)) {
+        if (st->room_page_offset >= COMPANION_ROOM_PAGE_SIZE) st->room_page_offset -= COMPANION_ROOM_PAGE_SIZE;
+    } else if (strcmp(n, COMP_INTENT_ROOM_PAGE_NEXT) == 0) {
+        if (st->room_page_offset + COMPANION_ROOM_PAGE_SIZE < st->member_cache_count)
+            st->room_page_offset += COMPANION_ROOM_PAGE_SIZE;
+    } else if (strcmp(n, COMP_INTENT_ROOM_DISCONNECT) == 0) {
+        if (!a->value || ((uint32_t)a->value == st->room_ticket && same_room(st, snap)))
+            (void)companion_post_action(XIAOTAI_UI_ROOM_DISCONNECT, snap->room.generation, 0U, 0U, NULL);
+    } else if (strcmp(n, COMP_INTENT_ROOM_LEAVE_ASK) == 0) {
+        if (a->value > 0 && (uint32_t)a->value == st->room_ticket && same_room(st, snap) &&
+            can_leave_room(snap)) st->overlay = COMP_OVERLAY_ROOM_LEAVE;
+    } else if (strcmp(n, COMP_INTENT_ROOM_LEAVE_CONFIRM) == 0) {
+        if (st->overlay == COMP_OVERLAY_ROOM_LEAVE && a->value > 0 &&
+            (uint32_t)a->value == st->room_ticket && same_room(st, snap)) {
+            st->overlay = COMP_OVERLAY_NONE;
+            companion_dismiss_overlay(st);
+            xiaotai_ui_snapshot_t fresh = {.version = XIAOTAI_UI_CONTRACT_VERSION, .size = sizeof(fresh)};
+            if (!xiaotai_ui_snapshot(&fresh) && same_room(st, &fresh) && can_leave_room(&fresh))
+                (void)dispatch_control(st, XIAOTAI_UI_ROOM_LEAVE, 0);
+        }
+    } else {
+        return false;
+    }
+    return true;
+}
 #endif
 
 static bool handle_touch_control(companion_ui_state_t *st, const char *intent, const xiaotai_args_t *args)
@@ -788,22 +885,18 @@ static bool handle_touch_control(companion_ui_state_t *st, const char *intent, c
         {COMP_INTENT_CALL_MIC_TOGGLE, XIAOTAI_UI_CALL_MIC_TOGGLE, true},
         {COMP_INTENT_CALL_CAM_TOGGLE, XIAOTAI_UI_CALL_CAMERA_TOGGLE, true},
         {COMP_INTENT_CALL_ROTATE, XIAOTAI_UI_CALL_VIDEO_ROTATE, true},
-#if COMP_HAS_ROOM
-        {COMP_INTENT_ROOM_JOIN_ASSIGNED, XIAOTAI_UI_ROOM_JOIN_ASSIGNED, false},
-#endif
     };
-#if COMP_HAS_ROOM
-    if (!strcmp(intent, COMP_INTENT_ROOM_PTT)) {
-        if (!strcmp(args->text, XIAOTAI_ARG_PRESS)) (void)dispatch_control(st, XIAOTAI_UI_ROOM_TALK, 0);
-        if (!strcmp(args->text, XIAOTAI_ARG_RELEASE)) (void)release_ptt(st);
-        return true;
-    }
-#endif
     for (size_t i = 0; i < sizeof routes / sizeof routes[0]; ++i) {
         if (strcmp(intent, routes[i].intent)) continue;
         /* Key polling can replace snap without projecting a new call view. */
         if (routes[i].call_ticket && (args->value <= 0 || (uint32_t)args->value != st->call_ticket ||
             !st->projected_call_gen || st->projected_call_gen != st->snap.call.generation)) return true;
+        if (routes[i].action == XIAOTAI_UI_ANSWER || routes[i].action == XIAOTAI_UI_REJECT) {
+            /* Withdrawal can precede both the next poll and the next paint. */
+            xiaotai_ui_snapshot_t fresh = {.version = XIAOTAI_UI_CONTRACT_VERSION, .size = sizeof(fresh)};
+            if (xiaotai_ui_snapshot(&fresh) || fresh.call.state != XIAOTAI_UI_CALL_RINGING ||
+                fresh.call.generation != st->projected_call_gen) return true;
+        }
         if (routes[i].action == XIAOTAI_UI_CALL_CAMERA_TOGGLE && !companion_camera_control(&st->snap)) return true;
         /* Injected taps can reach us without a physical pointer sample. */
         if (routes[i].action == XIAOTAI_UI_AI_START && !st->touch_origin.pressed) {
@@ -841,7 +934,11 @@ static void on_intent(const xiaotai_args_t *args, void *ctx)
         companion_dismiss_overlay(st);
         return;
     }
-    if (handle_navigation(st, n) || handle_touch_control(st, n, a)) {
+    bool handled = handle_navigation(st, n) || handle_touch_control(st, n, a);
+#if COMP_HAS_ROOM
+    if (!handled) handled = handle_room_intent(st, n, a);
+#endif
+    if (handled) {
         (void)xiaotai_companion_ui_sync();
         return;
     }
@@ -860,6 +957,7 @@ static void on_intent(const xiaotai_args_t *args, void *ctx)
             (st->settings_cache.supported_mask & (1U << XIAOTAI_UI_SETTING_HOME_EMOTION)) &&
             !companion_post_action(XIAOTAI_UI_SETTING_SET, 0, st->face, XIAOTAI_UI_SETTING_HOME_EMOTION, NULL)) {
             st->menu = MENU_ROOT;
+            st->home = HOME_FACE;
             st->user_page = XIAOTAI_COMPANION_PAGE_HOME;
         }
     } else if (strcmp(n, COMP_INTENT_CALL_WECHAT_GUIDE) == 0) {
@@ -888,35 +986,6 @@ static void on_intent(const xiaotai_args_t *args, void *ctx)
         invalidate_dial_inputs(st);
         (void)companion_post_action(XIAOTAI_UI_CONTACTS_REFRESH, 0U, 0U, 0U, NULL);
         xiaotai_view_toast("正在刷新联系人…", 0U);
-#if COMP_HAS_ROOM
-    } else if (strcmp(n, COMP_INTENT_ROOM_CREATE_OPEN) == 0) {
-        (void)companion_post_action(XIAOTAI_UI_ROOM_CREATE_OPEN, 0U, 0U, 0U, NULL);
-    } else if (strcmp(n, COMP_INTENT_ROOM_CREATE_PROT) == 0) {
-        clear_invite_buffers(st);
-        st->room_input = ROOM_NEW_SECRET;
-        st->user_page = XIAOTAI_COMPANION_PAGE_ROOM_INVITE;
-    } else if (strcmp(n, COMP_INTENT_ROOM_INVITE_CODE) == 0 && st->room_input == ROOM_NUMBER) {
-        companion_copy(st->invite_code, sizeof st->invite_code, a->text);
-    } else if (strcmp(n, COMP_INTENT_ROOM_INVITE_PASS) == 0 && st->room_input != ROOM_NUMBER) {
-        companion_copy(st->invite_password, sizeof st->invite_password, a->text);
-    } else if (strcmp(n, COMP_INTENT_ROOM_INVITE_SUBMIT) == 0) {
-        room_submit(st);
-    } else if (!strcmp(n, COMP_INTENT_ROOM_KEY)) {
-        room_key(st, a->value);
-    } else if (!strcmp(n, COMP_INTENT_ROOM_PREV)) {
-        if (st->room_page_offset >= COMPANION_ROOM_PAGE_SIZE) st->room_page_offset -= COMPANION_ROOM_PAGE_SIZE;
-    } else if (strcmp(n, COMP_INTENT_ROOM_PAGE_NEXT) == 0) {
-        if (st->room_page_offset + COMPANION_ROOM_PAGE_SIZE < st->member_cache_count)
-            st->room_page_offset += COMPANION_ROOM_PAGE_SIZE;
-    } else if (strcmp(n, COMP_INTENT_ROOM_DISCONNECT) == 0) {
-        (void)companion_post_action(XIAOTAI_UI_ROOM_DISCONNECT, snap->room.generation, 0U, 0U, NULL);
-    } else if (strcmp(n, COMP_INTENT_ROOM_LEAVE_ASK) == 0) {
-        st->overlay = COMP_OVERLAY_ROOM_LEAVE;
-    } else if (strcmp(n, COMP_INTENT_ROOM_LEAVE_CONFIRM) == 0) {
-        st->overlay = COMP_OVERLAY_NONE;
-        companion_dismiss_overlay(st);
-        (void)dispatch_control(st, XIAOTAI_UI_ROOM_LEAVE, 0);
-#endif
 #if COMP_HAS_LIVE_VIEW
     } else if (strcmp(n, COMP_INTENT_VIEW_TB_STOP) == 0) {
         (void)companion_post_action(XIAOTAI_UI_VIEW_TALKBACK_STOP, snap->view.generation, 0U, 0U, NULL);
@@ -990,7 +1059,7 @@ static void on_ui_state_event(const xiaotai_event_t *event, void *ctx)
 }
 
 static const char *const k_intents[] = {
-    COMP_INTENT_ABOUT, COMP_INTENT_UPGRADE, COMP_INTENT_FACES, COMP_INTENT_PREVIEW, COMP_INTENT_APPLY,
+    COMP_INTENT_CLOCK, COMP_INTENT_ABOUT, COMP_INTENT_UPGRADE, COMP_INTENT_FACES, COMP_INTENT_PREVIEW, COMP_INTENT_APPLY,
     COMP_INTENT_AI_START, COMP_INTENT_AI_INTERRUPT, COMP_INTENT_AI_STOP,
     COMP_INTENT_NAV_HOME, COMP_INTENT_NAV_MENU, COMP_INTENT_NAV_CONTACTS,
     COMP_INTENT_NAV_RECENT,
@@ -1285,6 +1354,7 @@ xiaotai_err_t xiaotai_companion_ui_navigate(xiaotai_companion_ui_page_t page)
         clear_invite_buffers(st);
     }
     st->overlay = COMP_OVERLAY_NONE;
+    if (page == XIAOTAI_COMPANION_PAGE_HOME) st->home = HOME_FACE;
     if (page == XIAOTAI_COMPANION_PAGE_MENU) st->menu = MENU_ROOT;
     st->user_page = page;
     if (COMP_HAS_ROOM && page == XIAOTAI_COMPANION_PAGE_ROOM_MENU) {

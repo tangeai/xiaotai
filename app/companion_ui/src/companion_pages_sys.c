@@ -354,6 +354,7 @@ void companion_project_confirm_overlay(companion_ui_state_t *st)
         actions[0] = (xiaotai_view_action_t){
             .label = "确认退出",
             .intent = COMP_INTENT_ROOM_LEAVE_CONFIRM,
+            .value = companion_ticket_value(st->room_ticket),
             .role = (uint8_t)XIAOTAI_ROLE_PRIMARY,
             .style = (uint8_t)XIAOTAI_STYLE_DESTRUCTIVE,
         };

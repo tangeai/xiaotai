@@ -119,11 +119,11 @@ target_compile_definitions(companion_interaction PRIVATE
 set(trimmed_sources ${companion_ui_sources})
 list(REMOVE_ITEM trimmed_sources src/companion_pages_room.c src/companion_pages_live_view.c)
 list(TRANSFORM trimmed_sources PREPEND "../")
-set(trimmed_links ${companion_e2e_links})
-list(REMOVE_ITEM trimmed_links xiaotai_companion_ui)
+set(direct_page_links ${companion_e2e_links})
+list(REMOVE_ITEM direct_page_links xiaotai_companion_ui)
 xiaotai_host_test(companion_trimmed
     SOURCES companion_trimmed_test.c ${trimmed_sources}
-    INCLUDE ../src ../include LINK ${trimmed_links})
+    INCLUDE ../src ../include LINK ${direct_page_links})
 target_compile_definitions(companion_trimmed PRIVATE
     COMP_HAS_ROOM=0 COMP_HAS_LIVE_VIEW=0 COMP_HAS_WECHAT=0 COMP_HAS_VIDEO_CALL=0
     xiaotai_ui_snapshot=fixture_snapshot xiaotai_ui_post=fixture_post
@@ -140,4 +140,18 @@ if(TARGET lvgl::lvgl)
         SOURCES theme_selection_test.c ../src/companion_start.c
         INCLUDE ../src "${XIAOTAI_ROOT}/firmware/esp-idf/common/xiaotai_esp_app/include"
         LINK ${companion_e2e_links})
+endif()
+
+if(TARGET lvgl::lvgl)
+    # The manual display lives with ui_core. Replace only the contract source
+    # and the periodic owner timer, keeping real pages, input and video.
+    set(replay_pages ${companion_ui_sources})
+    list(TRANSFORM replay_pages PREPEND "../")
+    xiaotai_host_test(lcd480_companion
+        SOURCES "${XIAOTAI_ROOT}/app/ui_core/tests/lcd480_companion_test.c" ${replay_pages}
+        INCLUDE ../include LINK ${direct_page_links})
+    target_compile_definitions(lcd480_companion PRIVATE
+        xiaotai_ui_snapshot=replay_snapshot xiaotai_ui_post=replay_post
+        xiaotai_timer_start=replay_timer xiaotai_ui_room_member=replay_member
+        xiaotai_ui_settings_view=replay_settings xiaotai_ui_wechat_contact=replay_peer)
 endif()
