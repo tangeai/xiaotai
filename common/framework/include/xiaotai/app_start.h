@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
+#include <stdbool.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -30,6 +31,25 @@ typedef enum {
  * offline, rejection or later unbinding cannot substitute for acceptance.
  * Pending, failed and unknown reads never count as absence: stay pending. */
 xiaotai_app_ota_health_t xiaotai_app_ota_health(void);
+
+/* Process builds only. The main thread lends the record, URL and context
+ * until return. The foreground loop may call tick synchronously on that
+ * thread only, and must stop all rendering before returning. */
+typedef struct {
+    const char *url;
+    bool offline, probe, portrait;
+    int (*foreground)(const void *context, void (*tick)(void));
+    const void *context;
+    void (*station_close)(void);
+} xiaotai_app_process_t;
+
+/* Once on the main thread. Probe skips foreground. Both probe and offline
+ * skip the interactive surface and start with a NULL discovery URL.
+ * Return 78 for NULL hooks, missing station_close or missing foreground
+ * outside probe mode, without invoking callbacks. Otherwise close the
+ * station once after framework and session teardown, including on failure.
+ * Return 75 on startup, snapshot or foreground failure, 0 on success. */
+int xiaotai_app_run_process(const xiaotai_app_process_t *hooks);
 
 /* Build facts a desktop start-up project hands over by value, all but heading
  * from its generated xiaotai_product_config.h. Every string is required,

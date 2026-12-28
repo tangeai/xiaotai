@@ -128,25 +128,6 @@ xiaotai_err_t xiaotai_net_live_module(const char *url, xiaotai_module_t *out);
  * out; errors leave *out untouched. */
 xiaotai_err_t xiaotai_live_ui_app(xiaotai_application_t *out);
 
-/* Optional startup selection, independent of xiaotai_live_providers_t.
- * [glue] Call the selected provider once after input/video binding and
- * before framework start, under the same output contract as live_ui_app.
- * Propagate errors without retrying another provider. The console stays
- * separate. No registration or a NULL ui_app selects xiaotai_live_ui_app. */
-#define XIAOTAI_LIVE_OPTIONS_VERSION 1U
-typedef xiaotai_err_t (*xiaotai_live_ui_app_fn)(xiaotai_application_t *out);
-
-typedef struct xiaotai_live_options {
-    uint16_t version; /* XIAOTAI_LIVE_OPTIONS_VERSION */
-    uint16_t size;    /* sizeof(xiaotai_live_options_t) */
-    xiaotai_live_ui_app_fn ui_app;
-    /* Append in array order after the built-in modules. Framework dependency
-     * ordering still applies. Each entry requires a nonempty name. The array
-     * is NULL iff count is zero. */
-    const xiaotai_module_t *const *modules;
-    size_t module_count;
-} xiaotai_live_options_t;
-
 /* [glue] Pure value check and default selection. NULL input requests defaults.
  * A supplied record (even if otherwise zero) requires both prefix fields.
  * Check the count before indexing. Only OK writes *out. No callbacks run. */
