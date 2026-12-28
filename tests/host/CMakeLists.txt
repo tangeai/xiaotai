@@ -120,15 +120,20 @@ message(STATUS "XiaoTai 3.0 host build: ${built}, ${header_count} public headers
 
 if(XIAOTAI_HOST_TESTS)
     configure_file(format_ops_contract.c format_ops_contract.cpp COPYONLY)
-    set(format_headers xiaotai_port xiaotai_framework xiaotai_hal xiaotai_net xiaotai_rtc xiaotai_media)
-    xiaotai_host_test(format_ops_c11 SOURCES format_ops_contract.c INCLUDE_ONLY ${format_headers})
-    xiaotai_host_test(format_ops_cpp17 SOURCES "${CMAKE_CURRENT_BINARY_DIR}/format_ops_contract.cpp"
-                      INCLUDE_ONLY ${format_headers})
-    xiaotai_host_test(format_ops_cpp20 SOURCES "${CMAKE_CURRENT_BINARY_DIR}/format_ops_contract.cpp"
-                      INCLUDE_ONLY ${format_headers})
-    set_target_properties(format_ops_c11 PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED YES C_EXTENSIONS OFF)
-    set_target_properties(format_ops_cpp17 PROPERTIES CXX_STANDARD 17 CXX_EXTENSIONS OFF)
-    set_target_properties(format_ops_cpp20 PROPERTIES CXX_STANDARD 20 CXX_EXTENSIONS OFF)
-    set_property(TARGET format_ops_c11 format_ops_cpp17 format_ops_cpp20 APPEND PROPERTY COMPILE_OPTIONS
-                 -Wall -Wextra -Werror -pedantic-errors)
+    set(format_headers xiaotai_port xiaotai_framework xiaotai_hal xiaotai_net xiaotai_rtc xiaotai_media
+                       xiaotai_ui_core xiaotai_desk)
+    # The packet audio build has two additional leading live media callbacks.
+    foreach(prefix format_ops format_ops_packet)
+        xiaotai_host_test(${prefix}_c11 SOURCES format_ops_contract.c INCLUDE_ONLY ${format_headers})
+        set_target_properties(${prefix}_c11 PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED YES C_EXTENSIONS OFF)
+        foreach(std 17 20)
+            xiaotai_host_test(${prefix}_cpp${std} SOURCES "${CMAKE_CURRENT_BINARY_DIR}/format_ops_contract.cpp"
+                              INCLUDE_ONLY ${format_headers})
+            set_target_properties(${prefix}_cpp${std} PROPERTIES CXX_STANDARD ${std} CXX_EXTENSIONS OFF)
+        endforeach()
+        set_property(TARGET ${prefix}_c11 ${prefix}_cpp17 ${prefix}_cpp20 APPEND PROPERTY COMPILE_OPTIONS
+                     -Wall -Wextra -Werror -pedantic-errors)
+    endforeach()
+    set_property(TARGET format_ops_packet_c11 format_ops_packet_cpp17 format_ops_packet_cpp20
+                 APPEND PROPERTY COMPILE_DEFINITIONS XIAOTAI_LIVE_LOCAL_UI=1 XIAOTAI_LIVE_PACKET_AUDIO=1)
 endif()

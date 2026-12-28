@@ -7,6 +7,7 @@
 
 #include "xiaotai/cloud_ota.h"
 #include "xiaotai/cloud_service.h"
+#include "xiaotai/codec.h"
 #include "xiaotai/media_control.h"
 #include "xiaotai/ota_writer.h"
 #include "xiaotai/ui_contract.h"
@@ -71,6 +72,7 @@ typedef struct {
         xiaotai_cloud_service_session *s, uint64_t generation, uint64_t revision,
         uint16_t index, xiaotai_cloud_service_room_member *out);
     xiaotai_err_t (*online_generation)(xiaotai_cloud_service_session *s, uint64_t *out_generation);
+    xiaotai_ops_version_t ops_version;
 } xiaotai_live_cloud_ops_t;
 
 /* Media control table (all types from frozen media_control.h). */
@@ -99,6 +101,7 @@ typedef struct {
     xiaotai_media_status_t (*get_video_capabilities)(
         xiaotai_media_video_capabilities_t *out);
     xiaotai_video_mode_t (*get_preferred_video_mode)(void);
+    xiaotai_ops_version_t ops_version;
 } xiaotai_live_media_ops_t;
 
 /* Bridge slot connecting local BIND_* actions (including BIND_REPLAY_CODE)

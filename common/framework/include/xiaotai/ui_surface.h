@@ -101,6 +101,10 @@ typedef struct xiaotai_ui_surface_ops {
     int (*acquire_buffer)(void *ctx, uint8_t *out_index, uint32_t timeout_ms);
     /* Optional. Set backlight brightness 0..100 (0 = off). NULL if fixed. */
     int (*set_backlight)(void *ctx, uint8_t percent);
+    /* Version follows the enclosing surface. Zero denotes a rebuilt legacy
+     * initializer, otherwise use sizeof(xiaotai_ui_surface_ops_t) in bytes.
+     * Rebuild both sides together: accel and ctx follow this embedded table. */
+    size_t struct_size;
 } xiaotai_ui_surface_ops_t;
 
 /* Optional hardware 2D acceleration callbacks (fill, copy/scale/rotate).
