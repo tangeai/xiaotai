@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "bus_internal.h"
 #if defined(BUS_CODEC_JPEG) || defined(BUS_CODEC_AEC)
-#include "codec_aec_internal.h"
+#include "codec_internal.h"
 #endif
 #ifdef BUS_COPROCESSOR
 #include "coprocessor_internal.h"

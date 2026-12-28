@@ -99,3 +99,7 @@ xiaotai_host_test(port_codec_combined_idf SOURCES codec_jpeg_idf_test.c ../../co
                   ../../common/codec_stream.c ../codec_jpeg.c ../codec_aec.c aec_stub.c
                   INCLUDE codec_jpeg_idf codec_aec_idf ../../common ../../tests LINK xiaotai_port)
 target_compile_definitions(port_codec_combined_idf PRIVATE BUS_CODEC_AEC=1 BUS_CODEC_JPEG=1)
+xiaotai_host_test(port_codec_no_psram_idf SOURCES codec_no_psram_test.c ../../common/codec_stream.c
+                  ../../host/codec_aec.c INCLUDE ../../common LINK xiaotai_port)
+target_compile_definitions(port_codec_no_psram_idf PRIVATE ESP_PLATFORM=1 BUS_CODEC_JPEG=1 BUS_CODEC_AEC=1
+                           xiaotai_mem_has_external=test_has_external)
