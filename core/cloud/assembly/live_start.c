@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 /* L2 live assembly. The framework owner publishes cached views and routes
  * events. The online worker serializes binding, login, profile and contacts.
- * Stop and join it before destroying the session. Keep startup separate from
+ * It rotates revoked sessions. Join it before teardown. Keep startup separate from
  * the bare-metal core/cloud/src probe and the desk business library. */
 #include "live_start.h"
 #include "../station/live_station.h"
@@ -403,10 +403,8 @@ static xiaotai_err_t live_setting_changed(xiaotai_ui_setting_key_t key, uint16_t
     return err;
 }
 
-static xiaotai_err_t live_module_init(void)
+static xiaotai_err_t create_session(void)
 {
-    ensure_sync();
-    resources = ATTACHED;
     if (s_url[0] != '\0') {
         xiaotai_cloud_service_session_options opts = {
             .http_ms = LIVE_START_HTTP_TIMEOUT_MS,
@@ -434,6 +432,40 @@ static xiaotai_err_t live_module_init(void)
         s_cloud_session = created;
         session_unlock();
     }
+
+    return XIAOTAI_OK;
+}
+
+/* online_stop preserves a login for reconnect. Only destruction erases
+ * the formal ticket, assignment and opaque contact routes. Never destroy
+ * while a worker or a deferred owner drain can still borrow the handle. */
+bool cloud_replace_session(xiaotai_cloud_service_session **session)
+{
+    if (*session) {
+        if (xiaotai_live_binding_wait_workers_idle(0) || xiaotai_live_wait_workers_idle(0)) return false;
+        xiaotai_live_set_cloud(NULL, NULL);
+        /* An owner job could borrow the old handle after the first poll.
+         * Keep it detached while that borrower finishes. */
+        if (xiaotai_live_wait_workers_idle(0)) return false;
+        session_lock();
+        const xiaotai_err_t err = xiaotai_cloud_service_session_destroy(&s_cloud_session);
+        *session = s_cloud_session;
+        session_unlock();
+        if (err) return false;
+    }
+    if (create_session()) return false;
+    *session = s_cloud_session;
+    const xiaotai_live_cloud_ops_t ops = xiaotai_live_cloud_ops_production();
+    xiaotai_live_set_cloud(*session, &ops);
+    return true;
+}
+
+static xiaotai_err_t live_module_init(void)
+{
+    ensure_sync();
+    resources = ATTACHED;
+    const xiaotai_err_t create = create_session();
+    if (create) return create;
 
     xiaotai_live_media_ops_t media_ops = xiaotai_live_media_ops_production();
     media_ops.set_inputs = xiaotai_media_set_inputs;
@@ -487,6 +519,8 @@ static xiaotai_err_t live_module_init(void)
         err = xiaotai_event_subscribe("net.live.reprovision.done", cloud_on_net_reprovision_done_event, NULL);
     }
     if (err == XIAOTAI_OK) err = xiaotai_event_subscribe("presence.changed", cloud_on_presence_changed_event, NULL);
+    if (!err) err = xiaotai_event_subscribe(XIAOTAI_EVENT_CLOUD_SERVICE_UNBIND, cloud_on_unbind, NULL);
+    if (!err) err = xiaotai_event_subscribe("live.login.revoked", cloud_on_revoked_login, NULL);
     if (!err) err = xiaotai_event_subscribe(XIAOTAI_EVENT_CLOUD_SERVICE_CONTACTS_UPDATED, cloud_on_contacts_updated, NULL);
     if (err == XIAOTAI_OK) err = xiaotai_event_subscribe("presence.heartbeat", cloud_on_presence_heartbeat_event, NULL);
     if (err == XIAOTAI_OK) {

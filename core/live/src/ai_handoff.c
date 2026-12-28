@@ -381,11 +381,11 @@ void live_sess_flush_pending_ai_handoff_target_owner(void)
                                     (live_snap_locked()->call.end_reason == XIAOTAI_UI_PEER_CANCEL ||
                                      live_snap_locked()->call.end_reason == XIAOTAI_UI_PEER_REJECT ||
                                      live_snap_locked()->call.end_reason == XIAOTAI_UI_PEER_HANGUP);
-            if (wechat && err == XIAOTAI_OK && !peer_ended && g_live.has_cloud_ops && cs && cops.voip_cancel) {
+            const bool compensate = g_live_variant.account != ACCOUNT_REVOKED && !err && g_live.has_cloud_ops && cs;
+            if (compensate && wechat && !peer_ended && cops.voip_cancel) {
                 g_sess.cancel_pending = (live_sess_voip_attempt_t){cs, cops.voip_cancel, biz_gen};
                 need_cancel_voip = true;
-            } else if (!wechat && err == XIAOTAI_OK && call_room[0] != '\0' &&
-                       g_live.has_cloud_ops && cs && cops.call_cancel) {
+            } else if (compensate && !wechat && call_room[0] && cops.call_cancel) {
                 need_cancel_device = true;
             }
         } else if (err == XIAOTAI_OK) {

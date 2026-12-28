@@ -38,6 +38,7 @@
 #include "xiaotai/net_link.h"
 #include "xiaotai_mem_host.h"
 #include "xiaotai/live_business.h"
+#include "xiaotai/live_provider.h"
 #include "xiaotai/needs.h"
 #include "xiaotai/port/clock.h"
 #include "xiaotai/port/mem.h"
@@ -109,6 +110,24 @@ static atomic_uint g_http_profiles;
 static atomic_uint g_ota_probes;
 static char g_last_profile_json[2048];
 static atomic_bool fail_profile_once;
+static atomic_int profile_status, contacts_status, business_status;
+static atomic_bool remote_code;
+static atomic_uint transitions;
+
+static bool service_fault(atomic_int *status, xiaotai_http_host_reply_t *r)
+{
+    int value = atomic_exchange(status, 0);
+    if (!value) return false;
+    if (value < 0) {
+        r->fail_stage = XIAOTAI_HTTP_STAGE_RECEIVE;
+        r->error = XIAOTAI_ERR_TIMEOUT;
+    } else {
+        r->status = value;
+        r->body = (const uint8_t *)"{\"code\":6006}";
+        r->body_size = strlen((const char *)r->body);
+    }
+    return true;
+}
 static atomic_bool reject_profile;
 static bool boot_saved;
 static xiaotai_err_t boot_store_error;
@@ -187,6 +206,7 @@ static void prod_http_responder(void *ctx, const xiaotai_http_host_request_t *q,
                            ? "{\"mqtt-srv\":\"mqtt://broker.test\"}"
                            : "{\"device-srv\":\"http://dev.test\",\"call-srv\":\"http://call.test\","
                              "\"mqtt-srv\":\"mqtt://broker.test\"}";
+    if (service_fault(&business_status, r)) return;
     if (strstr(q->url, "/report")) {
         bool old_id = false, signed_request = false;
         for (size_t i = 0; i < q->header_count; ++i) {
@@ -195,8 +215,17 @@ static void prod_http_responder(void *ctx, const xiaotai_http_host_request_t *q,
             if (!strcmp(h->name, "X-Signature")) signed_request = strlen(h->value) == 44U;
         }
         atomic_store(&g_signed_report, old_id && signed_request);
+        if (atomic_load(&remote_code)) {
+            xiaotai_ui_snapshot_t snap = {.version = XIAOTAI_UI_CONTRACT_VERSION, .size = sizeof snap};
+            while (xiaotai_ui_snapshot(&snap) == XIAOTAI_ERR_BUSY) xiaotai_delay_ms(1);
+            assert(snap.binding.state == XIAOTAI_UI_UNBOUND && !snap.binding.code[0] && !snap.bind_remaining_s);
+            assert(snap.bind_reason == XIAOTAI_UI_BIND_REASON_REMOTE_UNBIND);
+            atomic_fetch_add(&transitions, 1);
+        }
         atomic_fetch_add(&g_http_reports, 1U);
-        body = "{\"code\":200,\"data\":{\"code\":\"246810\",\"temp_client_id\":\"guest\",\"temp_token\":\"tok\"}}";
+        body = atomic_load(&remote_code)
+            ? "{\"code\":200,\"data\":{\"code\":\"012345\",\"expires_in\":90,\"temp_client_id\":\"guest\",\"temp_token\":\"tok\"}}"
+            : "{\"code\":200,\"data\":{\"code\":\"246810\",\"temp_client_id\":\"guest\",\"temp_token\":\"tok\"}}";
     } else if (strstr(q->url, "/token")) {
         atomic_fetch_add(&g_http_logins, 1U);
         int left = atomic_load(&g_login_http_override_left);
@@ -237,6 +266,7 @@ static void prod_http_responder(void *ctx, const xiaotai_http_host_request_t *q,
         if (atomic_load(&g_hold_business_profile)) {
             xiaotai_signal_give(&g_bus_entered);
             (void)xiaotai_signal_take(&g_bus_release, 10000U);
+            if (service_fault(&profile_status, r)) return;
             body = "{\"code\":200,\"data\":{}}";
         } else {
             char json[2048] = {0};
@@ -248,6 +278,7 @@ static void prod_http_responder(void *ctx, const xiaotai_http_host_request_t *q,
             assert(strstr(json, "\"call\":{\"up_audio_mt\":[\"alaw\"]"));
             assert(strstr(json, "\"voip\":{\"up_audio_mt\":\"alaw\""));
             atomic_fetch_add(&g_http_profiles, 1U);
+            if (service_fault(&profile_status, r)) return;
             if (atomic_exchange(&fail_profile_once, false) || atomic_load(&reject_profile)) {
                 r->body = (const uint8_t *)"{\"code\":500}";
                 r->body_size = strlen((const char *)r->body);
@@ -270,6 +301,7 @@ static void prod_http_responder(void *ctx, const xiaotai_http_host_request_t *q,
         }
     } else if (strstr(q->url, "/contacts")) {
         atomic_fetch_add(&g_http_contacts, 1U);
+        if (service_fault(&contacts_status, r)) return;
         int fail_left = atomic_load(&g_fail_contacts_left);
         while (fail_left > 0) {
             if (atomic_compare_exchange_weak(&g_fail_contacts_left, &fail_left, fail_left - 1)) {
@@ -493,6 +525,28 @@ static atomic_uintptr_t voice_buffer;
 static uint64_t voice_active, voice_last;
 static atomic_uint ring_asset;
 
+/* A borrower enters between the initial idle check and detachment. Keep
+ * destruction forbidden until a subsequent poll has observed it leave. */
+static _Atomic enum { BORROW_IDLE, BORROW_ON_DETACH, BORROW_ACTIVE, BORROW_RETRY } borrower;
+void __real_xiaotai_live_set_cloud(xiaotai_cloud_service_session *, const xiaotai_live_cloud_ops_t *);
+void __wrap_xiaotai_live_set_cloud(xiaotai_cloud_service_session *session, const xiaotai_live_cloud_ops_t *ops)
+{
+    if (!session && borrower == BORROW_ON_DETACH) borrower = BORROW_ACTIVE;
+    __real_xiaotai_live_set_cloud(session, ops);
+}
+
+xiaotai_err_t __real_xiaotai_live_wait_workers_idle(uint32_t timeout_ms);
+xiaotai_err_t __wrap_xiaotai_live_wait_workers_idle(uint32_t timeout_ms)
+{
+    if (borrower == BORROW_ACTIVE) {
+        borrower = BORROW_RETRY;
+        return XIAOTAI_ERR_BUSY;
+    }
+    const xiaotai_err_t err = __real_xiaotai_live_wait_workers_idle(timeout_ms);
+    if (!err && borrower == BORROW_RETRY) borrower = BORROW_IDLE;
+    return err;
+}
+
 void __real_xiaotai_live_set_media(const xiaotai_live_media_ops_t *ops);
 void __wrap_xiaotai_live_set_media(const xiaotai_live_media_ops_t *ops)
 {
@@ -509,7 +563,7 @@ static uint32_t voice_asset;
 xiaotai_err_t __wrap_xiaotai_cloud_service_bind_fetch_tts(xiaotai_cloud_service_session *session,
     const char *code, uint32_t timeout, xiaotai_cloud_service_bind_pcm *out)
 {
-    assert(session && !xiaotai_on_owner() && timeout && !strcmp(code, "246810"));
+    assert(session && !xiaotai_on_owner() && timeout && !strcmp(code, atomic_load(&remote_code) ? "012345" : "246810"));
     assert(out->capacity >= 4 && out->data);
     atomic_store(&voice_buffer, (uintptr_t)out->data);
     atomic_fetch_add(&voice_fetches, 1);
@@ -790,6 +844,9 @@ xiaotai_err_t __wrap_xiaotai_cloud_service_online_stop(xiaotai_cloud_service_ses
 xiaotai_err_t __real_xiaotai_cloud_service_session_destroy(xiaotai_cloud_service_session **s);
 xiaotai_err_t __wrap_xiaotai_cloud_service_session_destroy(xiaotai_cloud_service_session **s)
 {
+#ifdef LIVE_BIND_VOICE_TEST
+    assert(borrower == BORROW_IDLE);
+#endif
     const unsigned poll = atomic_fetch_add(&g_session_destroy_calls, 1U);
     if (poll < atomic_load(&g_destroy_busy_polls)) return XIAOTAI_ERR_BUSY;
     if (atomic_load(&g_hold_session_destroy_busy)) {
@@ -4941,6 +4998,159 @@ static void voice_wait(atomic_uint *value, unsigned expected)
     assert(atomic_load(value) == expected);
 }
 
+static bool remote_waiting(const xiaotai_ui_snapshot_t *s)
+{
+    return s->binding.state == XIAOTAI_UI_BIND_WAITING && !strcmp(s->binding.code, "012345");
+}
+
+static atomic_bool reject_unbound;
+
+xiaotai_err_t __real_xiaotai_cloud_service_reject_invitation(xiaotai_cloud_service_session *,
+                                                            const xiaotai_cloud_service_reject_request *);
+xiaotai_err_t __wrap_xiaotai_cloud_service_reject_invitation(xiaotai_cloud_service_session *session,
+                                                            const xiaotai_cloud_service_reject_request *request)
+{
+    if (atomic_exchange(&reject_unbound, false)) return XIAOTAI_CLOUD_SERVICE_ERR_UNBOUND;
+    return __real_xiaotai_cloud_service_reject_invitation(session, request);
+}
+
+static atomic_int snapshot_fault;
+static atomic_uint snapshot_checks;
+
+xiaotai_err_t __real_xiaotai_cloud_service_connection_snapshot(xiaotai_cloud_service_session *,
+                                                              xiaotai_cloud_service_connection *);
+xiaotai_err_t __wrap_xiaotai_cloud_service_connection_snapshot(xiaotai_cloud_service_session *session,
+                                                              xiaotai_cloud_service_connection *out)
+{
+    assert(!xiaotai_on_owner());
+    const int fault = atomic_exchange(&snapshot_fault, 0);
+    atomic_fetch_add(&snapshot_checks, 1);
+    if (!fault) return __real_xiaotai_cloud_service_connection_snapshot(session, out);
+    *out = (xiaotai_cloud_service_connection){0};
+    return fault;
+}
+
+static void notify_unbind(xiaotai_cloud_service_connection id)
+{
+    assert(!xiaotai_event_emit(XIAOTAI_EVENT_CLOUD_SERVICE_UNBIND, NULL, &id, sizeof id));
+}
+
+static void reconnect(void)
+{
+    const xiaotai_args_t down = {0}, up = {.value = 1};
+    assert(!xiaotai_event_emit("presence.changed", &down, NULL, 0));
+    assert(!xiaotai_event_emit("presence.changed", &up, NULL, 0));
+}
+
+static void test_remote_unbind(const char *mode)
+{
+    const uint8_t mac[6] = {2, 3, 4, 5, 6, 7};
+    const xiaotai_args_t up = {.value = 1};
+    xiaotai_ui_snapshot_t snap;
+    xiaotai_kv_host_clear();
+    reboot_with_saved_identity();
+    install_bound_identity();
+    xiaotai_live_start_reset();
+    reset_harness();
+    boot_saved = g_delegate_fw_start = true;
+    g_prepare_needs |= XIAOTAI_NEED_AUDIO_OUT;
+    if (!strcmp(mode, "event")) g_prepare_needs &= ~XIAOTAI_NEED_DISPLAY;
+    xiaotai_app_start("http://ep.example.test/services", fake_boot);
+    assert(!xiaotai_live_start_last_error());
+    xiaotai_http_host_set_responder(prod_http_responder, NULL, false);
+    atomic_store(&remote_code, true);
+    assert(!xiaotai_event_emit("net.live.mac", &up, mac, sizeof mac));
+    assert(!xiaotai_event_emit("net.up", &up, NULL, 0));
+    assert(wait_snap(snap_resident_with_contacts, &snap, 4000));
+    const uint32_t epoch = xiaotai_identity_generation();
+    xiaotai_cloud_service_connection id;
+    assert(!xiaotai_cloud_service_connection_snapshot(g_last_online_session, &id));
+    assert(id.online_generation && id.connection_generation);
+    if (!strcmp(mode, "event")) {
+        atomic_store(&snapshot_fault, XIAOTAI_ERR_INVALID_STATE);
+        notify_unbind(id);
+        voice_wait(&snapshot_checks, 2);
+        notify_unbind((xiaotai_cloud_service_connection){0});
+        notify_unbind((xiaotai_cloud_service_connection){id.online_generation + 1, id.connection_generation});
+        notify_unbind((xiaotai_cloud_service_connection){id.online_generation, id.connection_generation + 1});
+        xiaotai_delay_ms(150);
+        assert(!atomic_load(&g_http_reports) && xiaotai_identity_generation() == epoch);
+        atomic_store(&g_fail_online_stop_busy, 1);
+        atomic_store(&g_destroy_busy_polls, 1);
+        borrower = BORROW_ON_DETACH;
+        atomic_store(&g_fail_xiaotai_run_non_owner, 1);
+        atomic_store(&snapshot_fault, XIAOTAI_ERR_BUSY);
+        const unsigned checks = atomic_load(&snapshot_checks);
+        notify_unbind(id);
+        notify_unbind(id);
+        voice_wait(&snapshot_checks, checks + 2);
+    } else if (!strcmp(mode, "race")) {
+        atomic_store(&g_hold_business_profile, true);
+        reconnect();
+        assert(xiaotai_signal_take(&g_bus_entered, 3000U));
+        atomic_store(&g_hold_business_profile, false);
+        atomic_store(&profile_status, 410);
+        notify_unbind(id);
+        notify_unbind(id);
+        xiaotai_signal_give(&g_bus_release);
+    } else if (!strcmp(mode, "reject")) {
+        const xiaotai_cloud_service_voip_ref ref = {.opaque = {id.online_generation, 1}};
+        atomic_store(&reject_unbound, true);
+        assert(xiaotai_live_cloud_ops_production().voip_reject(g_last_online_session, ref,
+               XIAOTAI_CLOUD_SERVICE_VOIP_DECLINED) == XIAOTAI_CLOUD_SERVICE_ERR_UNBOUND);
+    } else if (!strcmp(mode, "room")) {
+        xiaotai_cloud_service_room room = {0};
+        atomic_store(&business_status, 410);
+        assert(xiaotai_live_cloud_ops_production().room_assignment(g_last_online_session, &room) ==
+               XIAOTAI_CLOUD_SERVICE_ERR_UNBOUND);
+    } else if (!strcmp(mode, "contacts")) {
+        atomic_store(&contacts_status, 410);
+        const xiaotai_cloud_service_contacts_updated update = {.online_generation = id.online_generation};
+        assert(!xiaotai_event_emit(XIAOTAI_EVENT_CLOUD_SERVICE_CONTACTS_UPDATED, NULL, &update, sizeof update));
+    } else {
+        const int faults[] = {401, 503, -1};
+        for (unsigned i = 0; i < 3; ++i) {
+            unsigned before = atomic_load(&g_http_contacts);
+            atomic_store(&profile_status, faults[i]);
+            reconnect();
+            voice_wait(&g_http_contacts, before + 1);
+            assert(wait_snap(snap_resident_with_contacts, &snap, 3000));
+            assert(!atomic_load(&g_http_reports) && xiaotai_identity_generation() == epoch);
+        }
+        assert(atomic_load(&g_http_logins) == 2);
+        if (!strcmp(mode, "refresh")) {
+            atomic_store(&g_login_http_status_override, 410);
+            g_login_http_body_override = "{\"code\":6006}";
+            atomic_store(&g_login_http_override_left, 1);
+            atomic_store(&profile_status, 401);
+        } else atomic_store(&profile_status, 410);
+        reconnect();
+    }
+    assert(wait_snap(remote_waiting, &snap, 4000));
+    notify_unbind(id);
+    voice_wait(&voice_starts, 1);
+    assert(!snap.online && !snap.resident && !snap.device_count && !snap.wechat_count);
+    assert(!snap.bind_reason && snap.bind_expiry_known && snap.bind_remaining_s && snap.bind_remaining_s <= 90);
+    assert(atomic_load(&transitions) == 1 && atomic_load(&g_signed_report));
+    assert(atomic_load(&g_session_destroy_calls) && atomic_load(&g_online_stop_ok));
+    assert(borrower == BORROW_IDLE);
+    assert(boot_saved && !atomic_load(&g_fallback_restart_calls) && !atomic_load(&g_net_reprovision_calls));
+    assert(xiaotai_identity_matches("prod-dev-01", "prod-secret-01"));
+    assert(xiaotai_identity_generation() == epoch + 1);
+    const char grant[] =
+        "{\"type\":\"auth_grant\",\"payload\":{\"device_id\":\"fixture-new\",\"device_key\":\"fixture-key\"}}";
+    size_t len = sizeof grant - 1;
+    assert(!xiaotai_mqtt_host_message(g_guest_mqtt, g_guest_topic, grant, len, 1, 5, false, false, &len, 1));
+    assert(wait_snap(snap_resident_with_contacts_confirmed, &snap, 5000));
+    assert(xiaotai_identity_matches("fixture-new", "fixture-key"));
+    notify_unbind(id);
+    xiaotai_delay_ms(100);
+    assert(atomic_load(&g_http_reports) == 1 && atomic_load(&voice_starts) == 1);
+    assert(xiaotai_live_cloud_online());
+    xiaotai_live_start_reset();
+    reset_harness();
+}
+
 static void test_bind_voice(void)
 {
     enum { ACK, CANCEL, REPROVISION, FACTORY, REFRESH, FAILURE, LATE_ACK, RESET };
@@ -5046,6 +5256,7 @@ int main(int argc, char **argv)
     }
 #endif
 #ifdef LIVE_BIND_VOICE_TEST
+    if (argc == 2 && !strncmp(argv[1], "unbind_", 7)) { test_remote_unbind(argv[1] + 7); return 0; }
     if (argc == 2 && !strcmp(argv[1], "bind_voice")) { test_bind_voice(); return 0; }
 #endif
 #ifdef LIVE_CONTACT_TEST

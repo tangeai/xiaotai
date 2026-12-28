@@ -32,7 +32,8 @@ void live_ring_start_owner(void)
     const uint64_t session = g_live.media_gen;
     const bool outgoing = state == XIAOTAI_UI_CALL_DIALING && !session &&
                           g_live.call.peer == CALL_PEER_WAITING && g_live.call.lease.granted;
-    const bool start = !g_live.ai.io_stopping && !g_live.call.ring.prompt &&
+    const bool start = g_live_variant.account != ACCOUNT_REVOKED &&
+                       !g_live.ai.io_stopping && !g_live.call.ring.prompt &&
                        (state == XIAOTAI_UI_CALL_RINGING || outgoing);
     if (!start) {
         live_lock_release();

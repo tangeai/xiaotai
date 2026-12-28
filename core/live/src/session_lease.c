@@ -165,6 +165,7 @@ live_sess_fg_cleanup_t live_sess_teardown_fg_activity_owner(void)
     cops = g_live.cloud_ops;
     has_cloud = g_live.has_cloud_ops && cs != NULL;
     stopping = g_live.ai.io_stopping;
+    const bool revoked = g_live_variant.account == ACCOUNT_REVOKED;
     rtc_gen = g_live.fg_rtc_gen;
     rtc_started = g_live.fg_rtc_started;
     const bool guarded = live_snap_locked()->room.state != XIAOTAI_UI_SESSION_IDLE;
@@ -212,7 +213,7 @@ live_sess_fg_cleanup_t live_sess_teardown_fg_activity_owner(void)
     }
     xiaotai_err_t left_err = XIAOTAI_OK;
     xiaotai_err_t leave_err = XIAOTAI_OK;
-    if (was_room && has_cloud && room_copy.id[0] != '\0') {
+    if (was_room && has_cloud && !revoked && room_copy.id[0] != '\0') {
         if (cops.room_presence && link_copy.session_id[0] != '\0')
             left_err = cops.room_presence(cs, &link_copy, XIAOTAI_CLOUD_SERVICE_LEFT);
         if (!preserve_assignment && cops.room_leave)

@@ -146,7 +146,7 @@ xiaotai_err_t live_local_validate(const xiaotai_ui_request_t *q)
 
 uint64_t live_local_actions_locked(bool foreground)
 {
-    uint64_t mask = live_observation_actions_locked(foreground);
+    uint64_t mask = g_live_variant.account == ACCOUNT_REVOKED ? 0 : live_observation_actions_locked(foreground);
     if (!foreground) {
         mask |= UINT64_C(1) << XIAOTAI_UI_NETWORK_RETRY;
         if (live_view_locked()->station.list_revision)

@@ -10889,6 +10889,8 @@ static void test_device_call_video_profiles(void)
     closed_event(g_cloud.last_rtc_gen);
 }
 
+#include "remote_unbind_test.inc"
+
 int main(int argc, char **argv)
 {
     assert(xiaotai_cloud_ai_submit(&ai_submit) == XIAOTAI_OK);
@@ -10901,6 +10903,9 @@ int main(int argc, char **argv)
 #endif
     if (only && !strcmp(only, "busy")) test_progress_init();
     assert(xiaotai_signal_init(&s_settled) == XIAOTAI_OK);
+    if (only && !strcmp(only, "remote_unbind")) test_remote_unbind();
+    if (only && !strcmp(only, "unbind_device")) test_unbind_during_dial(false);
+    if (only && !strcmp(only, "unbind_wechat")) test_unbind_during_dial(true);
     if (!only || !strcmp(only, "call_caps")) test_contact_video_directions();
     if (!only || !strcmp(only, "wx_receive")) test_wechat_receive_only();
     if (!only || !strcmp(only, "view_enqueue")) test_view_enqueue();

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "live_local_runtime.h"
+#include "live_ota.h"
 
 #include <string.h>
 
@@ -63,7 +64,14 @@ xiaotai_err_t xiaotai_live_wait_workers_idle(uint32_t timeout_ms)
     const int64_t deadline = xiaotai_time_us() + (int64_t)timeout_ms * 1000LL;
     for (;;) {
         live_lock_acquire();
-        const bool running = g_live.ai.io_reserving || g_live.ai.worker != AI_STOPPED || live_sess_call_notice_thread_locked();
+        const bool retiring = g_live_variant.account == ACCOUNT_REVOKED && !g_live.ai.io_stopping &&
+            (g_sess.view_depth || live_sess_session_open_locked() || live_sess_has_pending_view_io_locked() ||
+             g_live.ai.target != AI_EMPTY || ai_result_pending(g_live.ai.reply) || g_live.ai.failure != AI_FAIL_NONE ||
+             g_live.draining_rtc_gen || g_sess.cancel_pending.attempt || live_sess_has_voip_rejection_locked() ||
+             live_sess_has_pending_room_drain_locked() || g_live.call.notice_count || live_watch_owned_locked() ||
+             live_ota_borrowed_locked());
+        const bool running = retiring || g_live.ai.io_reserving || g_live.ai.worker != AI_STOPPED ||
+                             live_sess_call_notice_thread_locked();
         live_lock_release();
         if (!running && live_local_sound_idle()) return XIAOTAI_OK;
         if (!timeout_ms || xiaotai_time_us() >= deadline) return XIAOTAI_ERR_BUSY;

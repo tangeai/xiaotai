@@ -1,38 +1,145 @@
 // SPDX-License-Identifier: MIT
 /* Only full builds link the cloud service and media pipeline. Keep these
  * bindings outside src/ so offline samples and bare probes omit them. */
-#include "src/live_internal.h"
+#include "src/live_session_internal.h"
+
+/* Capture the issuing login before entering a blocking service call.
+ * The caller still receives the original result, including on renewal. */
+static uint64_t issuing_login(xiaotai_cloud_service_session *s)
+{
+    live_lock_acquire();
+    const uint64_t login = s == g_live.cloud_session ? g_live_variant.login : 0;
+    live_lock_release();
+    return login;
+}
+
+static xiaotai_err_t completed(uint64_t login, xiaotai_err_t result)
+{
+    if (result == XIAOTAI_CLOUD_SERVICE_ERR_UNBOUND) live_report_revocation(login);
+    return result;
+}
+
+static xiaotai_err_t live_ai_access(xiaotai_cloud_service_session *s, xiaotai_cloud_service_access *out)
+{
+    const uint64_t login = issuing_login(s);
+    return completed(login, xiaotai_cloud_service_ai_access(s, out));
+}
+
+static xiaotai_err_t live_room_join(xiaotai_cloud_service_session *s, const char *code, const char *password)
+{
+    const uint64_t login = issuing_login(s);
+    return completed(login, xiaotai_cloud_service_room_join(s, code, password));
+}
+
+static xiaotai_err_t live_room_assignment(xiaotai_cloud_service_session *s, xiaotai_cloud_service_room *out)
+{
+    const uint64_t login = issuing_login(s);
+    return completed(login, xiaotai_cloud_service_room_assignment(s, out));
+}
+
+static xiaotai_err_t live_room_create(xiaotai_cloud_service_session *s, const char *password)
+{
+    const uint64_t login = issuing_login(s);
+    return completed(login, xiaotai_cloud_service_room_create(s, password));
+}
+
+static xiaotai_err_t live_room_connect(xiaotai_cloud_service_session *s,
+    const xiaotai_cloud_service_link *link, xiaotai_cloud_service_access *out)
+{
+    const uint64_t login = issuing_login(s);
+    return completed(login, xiaotai_cloud_service_room_connect(s, link, out));
+}
+
+static xiaotai_err_t live_room_presence(xiaotai_cloud_service_session *s,
+    const xiaotai_cloud_service_link *link, xiaotai_cloud_service_state state)
+{
+    const uint64_t login = issuing_login(s);
+    return completed(login, xiaotai_cloud_service_room_presence(s, link, state));
+}
+
+static xiaotai_err_t live_room_leave(xiaotai_cloud_service_session *s, const xiaotai_cloud_service_room *room)
+{
+    const uint64_t login = issuing_login(s);
+    return completed(login, xiaotai_cloud_service_room_leave(s, room));
+}
+
+static xiaotai_err_t live_call_info(xiaotai_cloud_service_session *s,
+    const char *peer, const char *room, xiaotai_cloud_service_access *out)
+{
+    const uint64_t login = issuing_login(s);
+    return completed(login, xiaotai_cloud_service_call_info(s, peer, room, out));
+}
+
+static xiaotai_err_t live_call_request(xiaotai_cloud_service_session *s,
+    const char *peer, bool video, char *room, size_t cap)
+{
+    const uint64_t login = issuing_login(s);
+    return completed(login, xiaotai_cloud_service_call_request(s, peer, video, room, cap));
+}
+
+static xiaotai_err_t live_call_reject(xiaotai_cloud_service_session *s, const char *room)
+{
+    const uint64_t login = issuing_login(s);
+    return completed(login, xiaotai_cloud_service_call_reject(s, room));
+}
+
+static xiaotai_err_t live_call_cancel(xiaotai_cloud_service_session *s, const char *room)
+{
+    const uint64_t login = issuing_login(s);
+    return completed(login, xiaotai_cloud_service_call_cancel(s, room));
+}
+
+static xiaotai_err_t live_call_hangup(xiaotai_cloud_service_session *s, const char *room)
+{
+    const uint64_t login = issuing_login(s);
+    return completed(login, xiaotai_cloud_service_call_hangup(s, room));
+}
+
+static xiaotai_err_t live_voip_call(xiaotai_cloud_service_session *s,
+    const xiaotai_cloud_service_voip_contact *contact, uint8_t dir, uint64_t attempt)
+{
+    const uint64_t login = issuing_login(s);
+    return completed(login, xiaotai_cloud_service_voip_call(s, contact, dir, attempt));
+}
+
+static xiaotai_err_t live_voip_call_by_ref(xiaotai_cloud_service_session *s,
+    xiaotai_cloud_service_wechat_ref ref, uint8_t dir, uint64_t attempt)
+{
+    const uint64_t login = issuing_login(s);
+    return completed(login, xiaotai_cloud_service_voip_call_by_ref(s, ref, dir, attempt));
+}
 
 static xiaotai_err_t live_reject_invitation(xiaotai_cloud_service_session *s,
                                             xiaotai_cloud_service_voip_ref ref, uint8_t reason)
 {
     const xiaotai_cloud_service_reject_request request = {.invitation = ref, .reason = reason};
-    return xiaotai_cloud_service_reject_invitation(s, &request);
+    const uint64_t login = issuing_login(s);
+    return completed(login, xiaotai_cloud_service_reject_invitation(s, &request));
 }
 
 xiaotai_live_cloud_ops_t xiaotai_live_cloud_ops_production(void)
 {
     return (xiaotai_live_cloud_ops_t){
-        .ai_access = xiaotai_cloud_service_ai_access,
+        .ai_access = live_ai_access,
         .ai_role_id = xiaotai_cloud_service_ai_role_id,
-        .room_join = xiaotai_cloud_service_room_join,
-        .room_assignment = xiaotai_cloud_service_room_assignment,
-        .room_create = xiaotai_cloud_service_room_create,
-        .room_connect = xiaotai_cloud_service_room_connect,
-        .room_presence = xiaotai_cloud_service_room_presence,
-        .room_leave = xiaotai_cloud_service_room_leave,
-        .call_info = xiaotai_cloud_service_call_info,
-        .call_request = xiaotai_cloud_service_call_request,
-        .call_reject = xiaotai_cloud_service_call_reject,
-        .call_cancel = xiaotai_cloud_service_call_cancel,
-        .call_hangup = xiaotai_cloud_service_call_hangup,
+        .room_join = live_room_join,
+        .room_assignment = live_room_assignment,
+        .room_create = live_room_create,
+        .room_connect = live_room_connect,
+        .room_presence = live_room_presence,
+        .room_leave = live_room_leave,
+        .call_info = live_call_info,
+        .call_request = live_call_request,
+        .call_reject = live_call_reject,
+        .call_cancel = live_call_cancel,
+        .call_hangup = live_call_hangup,
         .rtc_start = xiaotai_cloud_service_rtc_start,
         .rtc_connect = xiaotai_cloud_service_rtc_connect,
         .rtc_subscribe_audio = xiaotai_cloud_service_rtc_subscribe_audio,
         .rtc_send_command = xiaotai_cloud_service_rtc_send_command,
-        .voip_call = xiaotai_cloud_service_voip_call,
+        .voip_call = live_voip_call,
         .wechat_contact_get = xiaotai_cloud_service_wechat_contact_get,
-        .voip_call_by_ref = xiaotai_cloud_service_voip_call_by_ref,
+        .voip_call_by_ref = live_voip_call_by_ref,
         .voip_access = xiaotai_cloud_service_voip_access,
         .voip_reject = live_reject_invitation,
         .voip_cancel = xiaotai_cloud_service_voip_cancel,

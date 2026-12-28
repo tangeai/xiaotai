@@ -163,6 +163,10 @@ void live_recompute_actions_locked(void)
         break;
     }
 
+    if (g_live_variant.account == ACCOUNT_REVOKED)
+        mask &= (UINT64_C(1) << XIAOTAI_UI_SET_OUTPUT) | (UINT64_C(1) << XIAOTAI_UI_SETTING_SET) |
+                (UINT64_C(1) << XIAOTAI_UI_REPROVISION) | (UINT64_C(1) << XIAOTAI_UI_FACTORY_RESET);
+
     switch (s_view.snap.binding.state) {
     case XIAOTAI_UI_UNBOUND:
         /* Generation zero is initial setup, not a cancelled attempt. */
@@ -326,6 +330,16 @@ xiaotai_err_t xiaotai_live_set_binding(const xiaotai_ui_binding_t *binding)
         return XIAOTAI_ERR_INVALID_ARG;
     live_lock_acquire();
     const uint32_t contact_epoch = live_contact_binding_locked(binding);
+    const bool revoke = binding->state == XIAOTAI_UI_UNBOUND &&
+                        s_view.snap.bind_reason == XIAOTAI_UI_BIND_REASON_REMOTE_UNBIND &&
+                        g_live_variant.account != ACCOUNT_REVOKED;
+    if (revoke) {
+        g_live_variant.account = ACCOUNT_REVOKED;
+        live_view_forget_account_locked();
+    }
+    if (binding->state == XIAOTAI_UI_BOUND) g_live_variant.account = ACCOUNT_OPEN;
+    if (binding->state != XIAOTAI_UI_UNBOUND && s_view.snap.bind_reason == XIAOTAI_UI_BIND_REASON_REMOTE_UNBIND)
+        s_view.snap.bind_reason = XIAOTAI_UI_BIND_REASON_NONE;
     s_view.snap.binding = *binding;
     if (binding->state != XIAOTAI_UI_BIND_WAITING) {
         xiaotai_live_wipe(s_view.snap.binding.code, sizeof(s_view.snap.binding.code));
@@ -345,13 +359,14 @@ xiaotai_err_t xiaotai_live_set_binding(const xiaotai_ui_binding_t *binding)
     live_publish_locked();
     live_lock_release();
     if (contact_epoch) live_contact_derive_salt(contact_epoch);
+    if (revoke) live_sess_revoke_owner();
     live_sess_schedule_passive_view_reconcile();
     return XIAOTAI_OK;
 }
 
 xiaotai_err_t xiaotai_live_set_binding_expiry(const xiaotai_cloud_service_expiry *expiry, uint8_t bind_reason)
 {
-    if (bind_reason > XIAOTAI_UI_BIND_REASON_NETWORK) return XIAOTAI_ERR_INVALID_ARG;
+    if (bind_reason > XIAOTAI_UI_BIND_REASON_REMOTE_UNBIND) return XIAOTAI_ERR_INVALID_ARG;
     live_lock_acquire();
     s_view.snap.bind_reason = bind_reason;
     if (expiry && expiry->known) {
@@ -677,6 +692,19 @@ void live_view_rebind_recent_locked(void)
     if (changed && !++s_view.snap.recent_calls_revision) ++s_view.snap.recent_calls_revision;
 }
 
+void live_view_forget_account_locked(void)
+{
+    live_view_clear_book_locked();
+    live_view_clear_caption_locked();
+    xiaotai_live_wipe(s_view.recent_calls, sizeof s_view.recent_calls);
+    s_view.snap.recent_calls_count = 0;
+    if (!++s_view.snap.recent_calls_revision) ++s_view.snap.recent_calls_revision;
+    xiaotai_live_wipe(s_view.snap.call.peer, sizeof s_view.snap.call.peer);
+    xiaotai_live_wipe(s_view.snap.room_code, sizeof s_view.snap.room_code);
+    xiaotai_live_wipe(s_view.snap.talker, sizeof s_view.snap.talker);
+    s_view.snap.room_error = 0;
+}
+
 void live_view_clear_book_locked(void)
 {
     g_live.contact_identity.book = LIVE_BOOK_UNAVAILABLE;
@@ -716,6 +744,7 @@ void live_view_setup_locked(uint8_t state, const char *ap_name, const char *addr
 
 void live_view_record_locked(const xiaotai_ui_recent_call_t *entry, const char *id)
 {
+    if (g_live_variant.account == ACCOUNT_REVOKED) return;
     const uint8_t prev_count = s_view.snap.recent_calls_count;
     const size_t keep = prev_count < LIVE_MAX_RECENT_CALLS ? (size_t)prev_count : (size_t)(LIVE_MAX_RECENT_CALLS - 1U);
     if (keep > 0U) {

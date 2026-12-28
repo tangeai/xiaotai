@@ -100,9 +100,39 @@ xiaotai_media_status_t live_sess_stop_media_for_gen(uint64_t generation)
 
 /* ------------------------------------------- drain retry & activity mgmt */
 
+/* An explicit denial belongs to the login that issued the request. Keep
+ * the terminal result until the owner queue accepts it, including on OOM. */
+static void flush_revocation(void)
+{
+    live_lock_acquire();
+    const uint64_t online = g_live_variant.revoked_login;
+    live_lock_release();
+    if (!online) return;
+    const xiaotai_err_t err = xiaotai_on_owner()
+        ? xiaotai_event_emit_owner_terminal("live.login.revoked", NULL, &online, sizeof online)
+        : xiaotai_event_emit("live.login.revoked", NULL, &online, sizeof online);
+    if (err) {
+        live_sess_request_drain_retry();
+        return;
+    }
+    live_lock_acquire();
+    if (g_live_variant.revoked_login == online) g_live_variant.revoked_login = 0;
+    live_lock_release();
+}
+
+void live_report_revocation(uint64_t online)
+{
+    live_lock_acquire();
+    if (online && online == g_live_variant.login && !g_live.ai.io_stopping)
+        g_live_variant.revoked_login = online;
+    live_lock_release();
+    flush_revocation();
+}
+
 static bool has_pending_drain_locked(void)
 {
-    return g_live.draining_rtc_gen != 0U || live_sess_has_waiting_locked() || live_sess_has_pending_room_drain_locked() || live_sess_has_busy_step_locked() ||
+    return g_live_variant.revoked_login ||
+           g_live.draining_rtc_gen != 0U || live_sess_has_waiting_locked() || live_sess_has_pending_room_drain_locked() || live_sess_has_busy_step_locked() ||
            live_sess_has_pending_view_io_locked() ||
            g_live.ai.failure != AI_FAIL_NONE || g_live.ai.transfer == AI_REPLY || ai_result_pending(g_live.ai.reply) ||
            g_live.ai.target != AI_EMPTY ||
@@ -413,6 +443,7 @@ static void on_rtc_drain_retry_timeout(void *ctx)
         live_sess_reconcile_passive_view_owner();
     }
     if (matched) {
+        flush_revocation();
         run_pending_drain_owner();
         live_sess_run_waiting_owner();
     }

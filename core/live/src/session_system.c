@@ -1,8 +1,86 @@
 // SPDX-License-Identifier: MIT
-#include "live_session_internal.h"
+#include "live_local_runtime.h"
 #include "live_ota.h"
 
 #include "xiaotai/port/log.h"
+
+/* Revocation never enters the reprovision/reset state machine. Preserve
+ * device settings, owner registration, monotonic IDs and deferred drains. */
+void live_sess_revoke_owner(void)
+{
+    if (!live_sess_enter_operation()) return;
+    live_lock_acquire();
+    const xiaotai_ui_call_t call = live_snap_locked()->call;
+    const uint64_t media = g_live.media_gen;
+    const bool foreground = live_sess_foreground_open_locked() || g_live.fg_lease.active;
+    live_sess_cancel_waiting_locked();
+    /* Retire routes locally. Neither a denial nor cancellation may be
+     * sent on behalf of an account that has just been revoked. */
+    g_sess.incoming = (live_sess_voip_rejection_t){0};
+    g_sess.outgoing = (live_sess_voip_attempt_t){0};
+    g_sess.cancel_pending = (live_sess_voip_attempt_t){0};
+    xiaotai_live_wipe(g_sess.reject_pending, sizeof g_sess.reject_pending);
+    xiaotai_live_wipe(g_sess.reject_deadline_us, sizeof g_sess.reject_deadline_us);
+    live_sess_cancel_passive_view_timer_locked();
+    live_sess_clear_ai_handoff_locked();
+    live_sess_clear_ai_handoff_target_locked();
+    g_live_variant.login = g_live_variant.revoked_login = 0;
+    g_live.room.online = 0;
+    g_live.room.assignment_version = 0;
+    g_live.room.drain = 0;
+    xiaotai_live_wipe(&g_live.room.drain_link, sizeof g_live.room.drain_link);
+    g_live.room.exit_policy = ROOM_RELEASE_ASSIGNMENT;
+    g_live.contacts_refresh = 0;
+    g_live.has_wechat = false;
+    g_live.wechat_entry_count = g_live.guide = 0;
+    xiaotai_live_wipe(&g_live.held_start, sizeof g_live.held_start);
+    xiaotai_live_wipe(g_live.devices, sizeof g_live.devices);
+    xiaotai_live_wipe(g_live.wechats, sizeof g_live.wechats);
+    xiaotai_live_wipe(&g_live.first_wechat, sizeof g_live.first_wechat);
+    xiaotai_live_wipe(&g_live.left_out_devices, sizeof g_live.left_out_devices);
+    xiaotai_live_wipe(&g_live.left_out_wechats, sizeof g_live.left_out_wechats);
+    xiaotai_live_wipe(g_live.busy, sizeof g_live.busy);
+    xiaotai_live_wipe(g_live.queue, sizeof g_live.queue);
+    g_live.q_head = g_live.q_count = 0;
+#if LIVE_LOCAL_WORKERS
+    g_live_variant.queued_mic = g_live_variant.queued_camera = 0;
+    g_live_variant.profile_pending = false;
+    xiaotai_live_wipe(&g_live_variant.station_profile, sizeof g_live_variant.station_profile);
+#endif
+    live_lock_release();
+
+    /* Stop local capture/playback before any asynchronous unsubscribe. */
+    live_ring_stop_owner();
+    if (media) {
+        (void)live_sess_stop_pump_if_running(media);
+        (void)live_sess_stop_media_for_gen(media);
+    }
+    live_sess_drop_call_notices();
+    live_local_sound_pause();
+    live_watch_relinquish_owner();
+    live_sess_cancel_pending_fg_owner(false);
+    live_sess_cancel_pending_dial_owner(false);
+    if (call.state != XIAOTAI_UI_CALL_IDLE)
+        live_sess_finish_call_owner(call.generation, XIAOTAI_UI_LOCAL_HANGUP, true);
+    if (foreground) (void)live_sess_teardown_fg_activity_owner();
+    live_lock_acquire();
+    xiaotai_live_wipe(&g_live.fg_access_ref, sizeof g_live.fg_access_ref);
+    xiaotai_live_wipe(&g_live.call.access_ref, sizeof g_live.call.access_ref);
+    xiaotai_live_wipe(&g_live.call.info_ref, sizeof g_live.call.info_ref);
+    xiaotai_live_wipe(g_live.call_room, sizeof g_live.call_room);
+    xiaotai_live_wipe(g_live.call.peer_id, sizeof g_live.call.peer_id);
+    xiaotai_live_wipe(&g_live.call.dial_target, sizeof g_live.call.dial_target);
+    xiaotai_live_wipe(&g_live.call.last_incoming, sizeof g_live.call.last_incoming);
+    live_view_set_call_locked(&(xiaotai_ui_call_t){0});
+    live_publish_locked();
+    live_lock_release();
+#if LIVE_LOCAL_WORKERS
+    /* The identity epoch has advanced. This tick revokes consent, drops
+     * recordings/results and schedules the hardware path's asynchronous stop. */
+    live_observation_tick_owner();
+#endif
+    live_sess_leave_operation();
+}
 
 void live_sess_cancel_sys_pending_timer_locked(void)
 {
