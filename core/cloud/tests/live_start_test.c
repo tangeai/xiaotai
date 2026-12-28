@@ -137,7 +137,16 @@ static atomic_bool g_link_down;
 static atomic_bool g_snapshot_busy, g_no_ipv4;
 static atomic_uint g_busy_reads, g_snapshot_reads;
 #ifdef LIVE_CONTACT_TEST
-enum { BOOK_NORMAL, BOOK_BEFORE, BOOK_AFTER, BOOK_REPLACED, BOOK_NETWORK, BOOK_COMPLETE, BOOK_REARM, BOOK_READ, BOOK_UPDATE };
+enum { BOOK_NORMAL, BOOK_BEFORE, BOOK_AFTER, BOOK_REPLACED, BOOK_NETWORK, BOOK_COMPLETE, BOOK_REARM, BOOK_READ, BOOK_UPDATE, BOOK_E2E };
+static xiaotai_mqtt_t *book_mqtt;
+static char book_topic[96];
+static atomic_uint commit_faults, commit_attempts, commit_successes, notices, lost_notices;
+static atomic_int commit_error = XIAOTAI_ERR_BUSY;
+static atomic_bool gate_commit;
+static uint64_t held_ticket;
+static xiaotai_cloud_service_wechat_ref held_ref;
+static atomic_uintptr_t held_devices, held_routes;
+static _Atomic(const char *) book_reply;
 static atomic_int book_case;
 #endif
 static atomic_int g_fail_contacts_left;
@@ -449,7 +458,22 @@ xiaotai_err_t __wrap_xiaotai_mqtt_create_with_options(const xiaotai_mqtt_config_
 xiaotai_err_t __real_xiaotai_mqtt_subscribe(xiaotai_mqtt_t *, const xiaotai_mqtt_topic_t *, size_t, int32_t *);
 xiaotai_err_t __wrap_xiaotai_mqtt_subscribe(xiaotai_mqtt_t *c, const xiaotai_mqtt_topic_t *t, size_t n, int32_t *id)
 {
+#ifdef LIVE_CONTACT_TEST
+    if (book_case == BOOK_E2E && n == 2) {
+        const uint8_t qos[] = {1, 1};
+        assert(!xiaotai_mqtt_host_suback(c, true, qos, 2));
+    }
+#endif
     xiaotai_err_t e = __real_xiaotai_mqtt_subscribe(c, t, n, id);
+#ifdef LIVE_CONTACT_TEST
+    if (!e && book_case == BOOK_E2E) {
+        for (size_t i = 0; i < n; ++i) {
+            if (!strstr(t[i].topic, "/notify")) continue;
+            book_mqtt = c;
+            snprintf(book_topic, sizeof book_topic, "%s", t[i].topic);
+        }
+    }
+#endif
     if (e == XIAOTAI_OK && n == 1U && t && strstr(t->topic, "guest")) {
         g_guest_mqtt = c;
         snprintf(g_guest_topic, sizeof(g_guest_topic), "%s", t->topic);
@@ -622,6 +646,16 @@ xiaotai_media_status_t __wrap_xiaotai_media_prompt_cancel(uint64_t gen)
 void __real_xiaotai_mem_free(void *ptr);
 void __wrap_xiaotai_mem_free(void *ptr)
 {
+#ifdef LIVE_CONTACT_TEST
+    if (ptr && (uintptr_t)ptr == held_devices) {
+        for (size_t i = 0; i < sizeof(xiaotai_cloud_service_contact); ++i) assert(!((uint8_t *)ptr)[i]);
+        held_devices = 0;
+    }
+    if (ptr && (uintptr_t)ptr == held_routes) {
+        for (size_t i = 0; i < sizeof(xiaotai_cloud_service_wechat_entry); ++i) assert(!((uint8_t *)ptr)[i]);
+        held_routes = 0;
+    }
+#endif
 #ifdef LIVE_BIND_VOICE_TEST
     if (ptr && (uintptr_t)ptr + 44 == atomic_load(&voice_buffer)) {
         for (unsigned i = 0; i < 44 + XIAOTAI_CLOUD_SERVICE_BIND_TTS_MAX_BYTES; ++i) assert(!((const uint8_t *)ptr)[i]);
@@ -751,7 +785,7 @@ xiaotai_err_t __wrap_xiaotai_cloud_service_online_start(xiaotai_cloud_service_se
 #ifdef LIVE_CONTACT_TEST
         /* Drain the initial presence update before arming the session, so
          * a second contacts request must come from the retry timer. */
-        if (book_case == BOOK_READ || book_case == BOOK_UPDATE || g_snapshot_busy) {
+        if (book_case == BOOK_READ || book_case == BOOK_UPDATE || book_case == BOOK_E2E || g_snapshot_busy) {
             assert(!xiaotai_run(owner_sync_barrier_cb, NULL));
             assert(xiaotai_signal_take(&g_sync_sig, 3000U));
         }
@@ -2725,6 +2759,24 @@ xiaotai_err_t __real_live_contacts_commit(uint64_t, const xiaotai_cloud_service_
 xiaotai_err_t __wrap_live_contacts_commit(uint64_t refresh, const xiaotai_cloud_service_contact *items, size_t count,
                                           const xiaotai_cloud_service_wechat_entry *entries, size_t wx_count)
 {
+    if (held_devices) {
+        assert(refresh == held_ticket);
+        assert((uintptr_t)items == held_devices && (uintptr_t)entries == held_routes);
+        if (wx_count) assert(!memcmp(&entries[0].ref, &held_ref, sizeof held_ref));
+    }
+    if (book_case == BOOK_E2E || commit_faults) {
+        ++commit_attempts;
+        if (commit_faults) {
+            --commit_faults;
+            held_ticket = refresh;
+            if (wx_count) held_ref = entries[0].ref;
+            held_devices = (uintptr_t)items;
+            held_routes = (uintptr_t)entries;
+            xiaotai_signal_give(&g_bus_done);
+            if (atomic_exchange(&gate_commit, false)) assert(xiaotai_signal_take(&g_bus_release, 5000));
+            return commit_error;
+        }
+    }
     if (book_case == BOOK_BEFORE || book_case == BOOK_REPLACED || book_case == BOOK_NETWORK ||
         book_case == BOOK_REARM) pause_book();
     if (book_case == BOOK_UPDATE && g_http_contacts == 2) pause_book();
@@ -2733,6 +2785,7 @@ xiaotai_err_t __wrap_live_contacts_commit(uint64_t refresh, const xiaotai_cloud_
         if (fault_index) assert(memcmp(&entries[0].ref, &old_first, sizeof old_first));
     }
     const xiaotai_err_t result = __real_live_contacts_commit(refresh, items, count, entries, wx_count);
+    if (book_case == BOOK_E2E && !result) ++commit_successes;
     /* The single commit must already contain both lists before disconnect. */
     if (book_case == BOOK_AFTER || (book_case == BOOK_UPDATE && g_http_contacts == 3)) pause_book();
     return result;
@@ -2743,7 +2796,7 @@ xiaotai_err_t __wrap_live_contacts_commit(uint64_t refresh, const xiaotai_cloud_
 xiaotai_err_t __real_xiaotai_live_set_resident(bool resident);
 xiaotai_err_t __wrap_xiaotai_live_set_resident(bool resident)
 {
-    if (resident && book_case) pause_book();
+    if (resident && book_case && (book_case != BOOK_E2E || g_http_contacts == 1)) pause_book();
     return __real_xiaotai_live_set_resident(resident);
 }
 
@@ -2751,6 +2804,12 @@ static void book_responder(void *ctx, const xiaotai_http_host_request_t *q, xiao
 {
     prod_http_responder(ctx, q, r);
     if (!strstr(q->url, "/contacts")) return;
+    if (book_case == BOOK_E2E) {
+        assert(q->method == XIAOTAI_HTTP_GET && strstr(q->url, "/v1/call/device/contacts"));
+        r->body = (const uint8_t *)atomic_load(&book_reply);
+        r->body_size = strlen((const char *)r->body);
+        return;
+    }
     if (book_case == BOOK_READ) {
         if (g_http_contacts == 2 && read_fault) {
             const int64_t backoff = read_fault == XIAOTAI_ERR_BUSY ? 50000 : 80000;
@@ -2851,6 +2910,8 @@ static void test_contacts_updated(void)
     reset_harness();
     book_case = BOOK_NORMAL;
 }
+
+#include "contacts_e2e.inc"
 
 static void test_book_read(unsigned size, unsigned index, xiaotai_err_t error)
 {
@@ -5103,6 +5164,16 @@ static void test_remote_unbind(const char *mode)
         atomic_store(&business_status, 410);
         assert(xiaotai_live_cloud_ops_production().room_assignment(g_last_online_session, &room) ==
                XIAOTAI_CLOUD_SERVICE_ERR_UNBOUND);
+#ifdef LIVE_CONTACT_TEST
+    } else if (!strcmp(mode, "commit")) {
+        xiaotai_http_host_set_responder(book_responder, NULL, false);
+        gate_failed_commit(XIAOTAI_ERR_BUSY);
+        contacts_notice(id.online_generation, sizeof(xiaotai_cloud_service_contacts_updated));
+        assert(xiaotai_signal_take(&g_bus_done, 3000));
+        assert(held_devices && held_routes);
+        notify_unbind(id);
+        release_commit_after_events();
+#endif
     } else if (!strcmp(mode, "contacts")) {
         atomic_store(&contacts_status, 410);
         const xiaotai_cloud_service_contacts_updated update = {.online_generation = id.online_generation};
@@ -5127,6 +5198,12 @@ static void test_remote_unbind(const char *mode)
         reconnect();
     }
     assert(wait_snap(remote_waiting, &snap, 4000));
+#ifdef LIVE_CONTACT_TEST
+    if (!strcmp(mode, "commit")) {
+        assert(!held_devices && !held_routes);
+        xiaotai_http_host_set_responder(prod_http_responder, NULL, false);
+    }
+#endif
     notify_unbind(id);
     voice_wait(&voice_starts, 1);
     assert(!snap.online && !snap.resident && !snap.device_count && !snap.wechat_count);
@@ -5143,6 +5220,9 @@ static void test_remote_unbind(const char *mode)
     assert(!xiaotai_mqtt_host_message(g_guest_mqtt, g_guest_topic, grant, len, 1, 5, false, false, &len, 1));
     assert(wait_snap(snap_resident_with_contacts_confirmed, &snap, 5000));
     assert(xiaotai_identity_matches("fixture-new", "fixture-key"));
+#ifdef LIVE_CONTACT_TEST
+    if (!strcmp(mode, "commit")) assert(!snap.wechat_count);
+#endif
     notify_unbind(id);
     xiaotai_delay_ms(100);
     assert(atomic_load(&g_http_reports) == 1 && atomic_load(&voice_starts) == 1);
@@ -5260,6 +5340,10 @@ int main(int argc, char **argv)
     if (argc == 2 && !strcmp(argv[1], "bind_voice")) { test_bind_voice(); return 0; }
 #endif
 #ifdef LIVE_CONTACT_TEST
+    if (argc == 2 && !strcmp(argv[1], "contacts_e2e")) { test_contacts_e2e(); return 0; }
+    if (argc == 2 && !strcmp(argv[1], "contacts_pending_update")) { test_pending_update(); return 0; }
+    if (argc == 2 && !strcmp(argv[1], "contacts_exhaust")) { test_commit_exhaust(); return 0; }
+    if (argc == 2 && !strcmp(argv[1], "contacts_reconnect")) { test_commit_reconnect(); return 0; }
     if (argc == 2 && !strcmp(argv[1], "contacts_before")) { test_contact_window(BOOK_BEFORE); return 0; }
     if (argc == 2 && !strcmp(argv[1], "contacts_after")) { test_contact_window(BOOK_AFTER); return 0; }
     if (argc == 2 && !strcmp(argv[1], "contacts_replaced")) { test_contact_window(BOOK_REPLACED); return 0; }

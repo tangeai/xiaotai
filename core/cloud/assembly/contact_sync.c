@@ -11,8 +11,37 @@ typedef struct {
 } cloud_contacts_t;
 static cloud_contacts_t cloud_contacts;
 
+/* Owned by the online worker, including session transitions (or after
+ * join). Never retain the legacy credentials from the provider stats. */
+typedef struct {
+    xiaotai_cloud_service_contact *items;
+    xiaotai_cloud_service_wechat_entry *routes;
+    size_t count, route_count, skipped, dropped;
+    uint64_t online, refresh;
+    int64_t commit_due_us;
+    uint32_t requested;
+    unsigned retries;
+} contact_book_t;
+static contact_book_t pending;
+enum { COMMIT_RETRY_LIMIT = 3 };
+
+static void release_book(void)
+{
+    if (pending.routes) {
+        cloud_business.wipe(pending.routes, LIVE_START_CONTACTS_CAP * sizeof *pending.routes);
+        xiaotai_mem_free(pending.routes);
+    }
+    if (pending.items) {
+        cloud_business.wipe(pending.items, LIVE_START_CONTACTS_CAP * sizeof *pending.items);
+        xiaotai_mem_free(pending.items);
+    }
+    pending = (contact_book_t){0};
+}
+
 void cloud_contacts_session_locked(bool connected)
 {
+    /* Even a reconnect reusing the same generation invalidates the ticket. */
+    release_book();
     if (connected) ++cloud_contacts.requested;
     else cloud_contacts.completed = cloud_contacts.requested;
     cloud_contacts.retry_count = 0U;
@@ -21,13 +50,13 @@ void cloud_contacts_session_locked(bool connected)
 
 bool cloud_contacts_due_locked(int64_t *next_us)
 {
-    *next_us = cloud_contacts.next_retry_us;
+    /* A newer hint marks another GET dirty without shortening commit backoff. */
+    *next_us = pending.commit_due_us ? pending.commit_due_us : cloud_contacts.next_retry_us;
     return cloud_contacts.requested != cloud_contacts.completed;
 }
 
-static uint32_t contacts_retry_delay_ms(xiaotai_err_t err, uint32_t attempt)
+static uint32_t contacts_retry_delay_ms(uint32_t attempt)
 {
-    if (err == XIAOTAI_ERR_BUSY) return LIVE_START_BUSY_RETRY_MS;
     cloud_coord_lock();
     const uint32_t base = cloud_contacts.retry_base_ms ? cloud_contacts.retry_base_ms : LIVE_START_CONTACTS_RETRY_BASE_MS;
     cloud_coord_unlock();
@@ -40,7 +69,52 @@ static uint32_t contacts_retry_delay_ms(xiaotai_err_t err, uint32_t attempt)
 static bool contacts_link_locked(void)
 {
     return cloud_link.net_up && cloud_link.net_gen == cloud_link.session_net_gen && cloud_link.active &&
-           !cloud_link.stop_pending && !cloud_worker.stop && !cloud_reset_pending_locked();
+           !cloud_link.stop_pending && !cloud_worker.stop && !cloud_reset_pending_locked() &&
+           !cloud_binding_snapshot_locked().rebinding && cloud_link.identity_gen == xiaotai_identity_generation();
+}
+
+static xiaotai_err_t fetch_book(xiaotai_cloud_service_session *session, uint64_t online, uint32_t requested)
+{
+    pending.online = online;
+    pending.requested = requested;
+    pending.refresh = cloud_business.begin_contacts(online);
+    if (!pending.refresh) return XIAOTAI_ERR_INVALID_STATE;
+    pending.items = xiaotai_mem_calloc(XIAOTAI_MEM_BULK, LIVE_START_CONTACTS_CAP, sizeof *pending.items);
+    if (!pending.items) return XIAOTAI_ERR_NO_MEM;
+
+    xiaotai_cloud_service_contact_stats stats = {0};
+    const xiaotai_err_t err =
+        xiaotai_cloud_service_contacts(session, pending.items, LIVE_START_CONTACTS_CAP, &stats);
+    cloud_business.wipe(&stats.first_wechat, sizeof stats.first_wechat);
+    pending.count = stats.count;
+    pending.skipped = stats.skipped;
+    pending.dropped = stats.dropped;
+    if (err || !stats.wechat) return err;
+
+    pending.routes = xiaotai_mem_calloc(XIAOTAI_MEM_BULK, LIVE_START_CONTACTS_CAP, sizeof *pending.routes);
+    if (!pending.routes) return XIAOTAI_ERR_NO_MEM;
+    while (pending.route_count < LIVE_START_CONTACTS_CAP) {
+        const size_t i = pending.route_count;
+        const xiaotai_err_t read =
+            xiaotai_cloud_service_wechat_contact_get(session, (uint16_t)i, &pending.routes[i]);
+        if (read == XIAOTAI_ERR_NOT_FOUND) break;
+        if (read) return read;
+        ++pending.route_count;
+    }
+    return XIAOTAI_OK;
+}
+
+/* The GET already rotated the route cache. Retry this exact pair on the
+ * worker's existing deadline, without sleeping or issuing another GET.
+ * The worker drains revocations and reconnects before servicing deadlines. */
+static bool defer_commit(xiaotai_err_t err)
+{
+    if (pending.retries >= COMMIT_RETRY_LIMIT ||
+        (err != XIAOTAI_ERR_BUSY && err != XIAOTAI_ERR_TIMEOUT && err != XIAOTAI_ERR_NO_MEM)) return false;
+    const uint32_t delay_ms = LIVE_START_BUSY_RETRY_MS << pending.retries;
+    ++pending.retries;
+    pending.commit_due_us = xiaotai_time_us() + (int64_t)delay_ms * 1000LL;
+    return true;
 }
 
 xiaotai_err_t cloud_sync_contacts(xiaotai_cloud_service_session *session)
@@ -50,83 +124,51 @@ xiaotai_err_t cloud_sync_contacts(xiaotai_cloud_service_session *session)
     const uint32_t requested = cloud_contacts.requested;
     const bool awaiting_snapshot = online && cloud_link.net_refresh_due_us;
     cloud_coord_unlock();
-    /* Keep the book dirty. The owner wakes us after applying the real link state. */
     if (awaiting_snapshot) return XIAOTAI_ERR_BUSY;
-    const uint64_t refresh = cloud_business.begin_contacts(online);
-    xiaotai_cloud_service_contact *items = NULL;
-    if (refresh) items = xiaotai_mem_calloc(XIAOTAI_MEM_BULK, LIVE_START_CONTACTS_CAP, sizeof(*items));
-    xiaotai_cloud_service_contact_stats stats = {0};
-    xiaotai_err_t cerr = items ? xiaotai_cloud_service_contacts(session, items, LIVE_START_CONTACTS_CAP, &stats)
-                               : (refresh ? XIAOTAI_ERR_NO_MEM : XIAOTAI_ERR_INVALID_STATE);
-    /* Wipe legacy wx_* credentials immediately before crossing into L2 and on every return/OOM path. */
-    cloud_business.wipe(&stats.first_wechat, sizeof stats.first_wechat);
-    stats.has_first_wechat = false;
 
-    xiaotai_cloud_service_wechat_entry *wx = NULL;
-    size_t wx_count = 0U;
-    if (cerr == XIAOTAI_OK && stats.wechat > 0U) {
-        wx = (xiaotai_cloud_service_wechat_entry *)xiaotai_mem_calloc(
-            XIAOTAI_MEM_BULK, LIVE_START_CONTACTS_CAP, sizeof(*wx));
-        if (!wx) {
-            cerr = XIAOTAI_ERR_NO_MEM;
-        } else {
-            while (wx_count < LIVE_START_CONTACTS_CAP) {
-                const xiaotai_err_t werr =
-                    xiaotai_cloud_service_wechat_contact_get(session, (uint16_t)wx_count, &wx[wx_count]);
-                if (werr == XIAOTAI_ERR_NOT_FOUND) break;
-                if (werr != XIAOTAI_OK) {
-                    /* The next refresh replaces the cache. Do not publish
-                     * or keep references from this partial read. */
-                    cerr = werr;
-                    break;
-                }
-                ++wx_count;
-            }
-        }
-    }
-    if (cerr == XIAOTAI_OK) {
-        /* Prefilter here; commit validates the ticket under the business lock. */
+    xiaotai_err_t cerr = pending.refresh ? XIAOTAI_OK : fetch_book(session, online, requested);
+    const bool provider_busy = cerr == XIAOTAI_ERR_BUSY;
+    if (!cerr) {
         cloud_coord_lock();
-        const bool current = contacts_link_locked() && cloud_link.gen == online;
+        const bool current = pending.online && contacts_link_locked() && cloud_link.gen == pending.online &&
+                             !cloud_link.revoked_login && !cloud_link.notice_count && !cloud_link.profile_dirty;
         cloud_coord_unlock();
-        cerr = current ? cloud_business.commit_contacts(refresh, items, stats.count, wx, wx_count)
+        /* The business lock validates the original ticket, including
+         * disconnect/rearm and independent book replacement during backoff. */
+        cerr = current ? cloud_business.commit_contacts(pending.refresh, pending.items, pending.count,
+                                                       pending.routes, pending.route_count)
                        : XIAOTAI_ERR_INVALID_STATE;
+        if (cerr && defer_commit(cerr)) return cerr;
     }
-    if (wx) {
-        cloud_business.wipe(wx, LIVE_START_CONTACTS_CAP * sizeof *wx);
-        xiaotai_mem_free(wx);
-    }
-    if (items) {
-        cloud_business.wipe(items, LIVE_START_CONTACTS_CAP * sizeof *items);
-        xiaotai_mem_free(items);
-    }
-    if (cerr == XIAOTAI_CLOUD_SERVICE_ERR_UNBOUND) {
-        cloud_revoke_login(online);
-        return cerr;
-    }
-    cloud_business.wipe(&stats.first_wechat, sizeof stats.first_wechat);
 
     if (cerr == XIAOTAI_OK) {
         xiaotai_ui_snapshot_t snap = {.version = XIAOTAI_UI_CONTRACT_VERSION, .size = sizeof(snap)};
         (void)xiaotai_ui_snapshot(&snap);
         cloud_coord_lock();
-        cloud_contacts.completed = requested;
+        cloud_contacts.completed = pending.requested;
         cloud_contacts.retry_count = 0U;
         cloud_contacts.next_retry_us = 0;
         cloud_coord_unlock();
         XIAOTAI_LOGI(TAG,
                      "cloud online stage=contacts ok gen=%llu devices=%u wechat=%u count=%u skipped=%u dropped=%u",
                      (unsigned long long)snap.contacts_generation, (unsigned)snap.device_count,
-                     (unsigned)snap.wechat_count, (unsigned)stats.count, (unsigned)stats.skipped,
-                     (unsigned)stats.dropped);
-        return XIAOTAI_OK;
+                     (unsigned)snap.wechat_count, (unsigned)pending.count,
+                     (unsigned)pending.skipped, (unsigned)pending.dropped);
+    }
+    release_book();
+    if (cerr == XIAOTAI_OK) return cerr;
+    if (cerr == XIAOTAI_CLOUD_SERVICE_ERR_UNBOUND) {
+        cloud_revoke_login(online);
+        return cerr;
     }
 
     cloud_coord_lock();
     const uint32_t attempt = cloud_contacts.retry_count;
     const uint32_t next_attempt = attempt < UINT32_MAX ? attempt + 1U : attempt;
     cloud_coord_unlock();
-    const uint32_t delay_ms = contacts_retry_delay_ms(cerr, attempt);
+    /* Exhausted commits fall back to dirty GET backoff. Only contention
+     * while reading the provider keeps the original short retry. */
+    const uint32_t delay_ms = provider_busy ? LIVE_START_BUSY_RETRY_MS : contacts_retry_delay_ms(attempt);
     const int64_t next_us = xiaotai_time_us() + (int64_t)delay_ms * 1000LL;
     cloud_coord_lock();
     cloud_contacts.retry_count = next_attempt;
