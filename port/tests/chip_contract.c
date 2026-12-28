@@ -6,6 +6,7 @@
 #include "xiaotai/port/gpio.h"
 #include "xiaotai/port/kv_ro.h"
 #include "xiaotai/port/hash.h"
+#include "xiaotai/port/mem.h"
 #include "xiaotai/port/pwm.h"
 #include "xiaotai/port/dsi.h"
 #include "xiaotai/port/pcm.h"
@@ -41,6 +42,12 @@ CHECK_LAYOUT(XIAOTAI_FORMAT_NV12 == 6U && XIAOTAI_CAMERA_API_VERSION_MAJOR == 1U
              XIAOTAI_CAMERA_API_VERSION_MINOR >= 1U, "optional NV12 capture");
 CHECK_LAYOUT(XIAOTAI_FORMAT_XRGB8888 == 7U && XIAOTAI_DISPLAY_API_VERSION_MAJOR == 1U &&
              XIAOTAI_DISPLAY_API_VERSION_MINOR >= 1U, "optional XRGB8888 display");
+TABLE(cache, 2);
+CHECK_LAYOUT(XIAOTAI_CHIP_API_VERSION_MINOR >= 7U && XIAOTAI_CHIP_CACHE == 9U &&
+             XIAOTAI_CACHE_API_VERSION_MAJOR == 1U && XIAOTAI_CACHE_BULK == 1U &&
+             XIAOTAI_CACHE_PARTIAL_CLEAN == 2U, "cache discovery v1");
+CHECK_LAYOUT(offsetof(xiaotai_cache_ops_t, clean) == 0 &&
+             offsetof(xiaotai_cache_ops_t, invalidate) == sizeof(void *), "cache v1 order");
 TABLE(i2c, 3);
 TABLE(spi, 3);
 TABLE(gpio, 8);
@@ -714,6 +721,44 @@ static xiaotai_err_t hash_finish(xiaotai_hash_t **owner, uint8_t out[XIAOTAI_SHA
     return XIAOTAI_ERR_NOT_SUPPORTED;
 }
 
+static xiaotai_err_t cache_clean(const void *data, uint32_t bytes)
+{
+    return data && bytes ? XIAOTAI_OK : XIAOTAI_ERR_INVALID_ARG;
+}
+
+static xiaotai_err_t cache_invalidate(void *data, uint32_t bytes)
+{
+    return data && bytes ? XIAOTAI_OK : XIAOTAI_ERR_INVALID_ARG;
+}
+
+static int test_cache_cap(void)
+{
+    xiaotai_cache_ops_t ops = {cache_clean, cache_invalidate};
+    xiaotai_chip_cap_t cap = {sizeof(cap), XIAOTAI_CHIP_CACHE, 1, 0, 0,
+                              XIAOTAI_CACHE_BULK, 64, sizeof(ops), &ops};
+    REQUIRE(query(cap.id) == NULL);
+    REQUIRE(chip_check_cap(&cap, cap.id, 0) == XIAOTAI_OK);
+    REQUIRE(chip_check_cap(&cap, cap.id, 1) == XIAOTAI_ERR_NOT_SUPPORTED);
+    cap.features = XIAOTAI_CACHE_PARTIAL_CLEAN;
+    REQUIRE(chip_check_cap(&cap, cap.id, 0) == XIAOTAI_ERR_NOT_SUPPORTED);
+    cap.features |= XIAOTAI_CACHE_BULK;
+    cap.limit = 0;
+    REQUIRE(chip_check_cap(&cap, cap.id, 0) == XIAOTAI_ERR_NOT_SUPPORTED);
+    cap.limit = 96;
+    REQUIRE(chip_check_cap(&cap, cap.id, 0) == XIAOTAI_ERR_NOT_SUPPORTED);
+    cap.limit = 128;
+    REQUIRE(chip_check_cap(&cap, cap.id, 0) == XIAOTAI_OK);
+    --cap.ops_size;
+    REQUIRE(chip_check_cap(&cap, cap.id, 0) == XIAOTAI_ERR_INVALID_SIZE);
+    ++cap.ops_size;
+    ops.clean = NULL;
+    REQUIRE(chip_check_cap(&cap, cap.id, 0) == XIAOTAI_ERR_NOT_SUPPORTED);
+    ops.clean = cache_clean;
+    ops.invalidate = NULL;
+    REQUIRE(chip_check_cap(&cap, cap.id, 0) == XIAOTAI_ERR_NOT_SUPPORTED);
+    return 0;
+}
+
 static int test_hash_cap(void)
 {
     const xiaotai_hash_ops_t full = {hash_handle, hash_update, hash_finish, hash_handle};
@@ -1028,6 +1073,7 @@ int main(void)
     REQUIRE(lookup(XIAOTAI_CHIP_SLEEP) == NULL);
     REQUIRE(lookup(XIAOTAI_CHIP_KV_RO) == NULL);
     REQUIRE(lookup(XIAOTAI_CHIP_HASH) == NULL);
+    REQUIRE(test_cache_cap() == 0);
     REQUIRE(test_hash_cap() == 0);
     REQUIRE(test_gpio_pull() == 0);
     REQUIRE(test_pwm_cap() == 0);
