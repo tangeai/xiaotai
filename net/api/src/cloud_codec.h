@@ -6,7 +6,9 @@
 #include "xiaotai/json.h"
 #include <stdio.h>
 
+#if XIAOTAI_FEATURE_AI_TALK
 xiaotai_err_t cloud_decode_ai(const char *body, size_t size, xiaotai_api_ai_t *out);
+#endif
 
 static size_t decimal_length(const char *text)
 {
@@ -113,11 +115,13 @@ static bool scene(xiaotai_json_writer_t *w, const char *name, xiaotai_cloud_serv
         xiaotai_json_put_int(w, "audio_rate", 8000);
         xiaotai_json_put_int(w, "audio_channels", 1);
     }
+#if XIAOTAI_FEATURE_LIVE_VIEW
     if (replace && !strcmp(name, "stream")) {
         xiaotai_json_put_int(w, "up_audio_streamid", 10);
         xiaotai_json_put_int(w, "down_audio_streamid", 14);
         if (value.up_video > CODEC(NONE)) xiaotai_json_put_int(w, "up_video_streamid", 11);
     }
+#endif
     if (replace && value.up_video > CODEC(NONE) && layout.has_video_layout && !video_layout(w, layout))
         return false;
     if (replace && value.down_video > CODEC(NONE) && layout.has_down_video_rotation) {
@@ -136,6 +140,7 @@ static bool scene(xiaotai_json_writer_t *w, const char *name, xiaotai_cloud_serv
                                     : "fit_screen";
         xiaotai_json_put_string(w, "video_res_mode", mode_text);
     }
+#if XIAOTAI_FEATURE_WECHAT
     if (replace && voip) {
         xiaotai_json_put_int(w, "calling_timeout_sec", 30);
         if (voip->screen_width && voip->screen_height) {
@@ -143,6 +148,7 @@ static bool scene(xiaotai_json_writer_t *w, const char *name, xiaotai_cloud_serv
             xiaotai_json_put_int(w, "screen_height", voip->screen_height);
         }
     }
+#endif
 #undef CODEC
     xiaotai_json_object_end(w);
     return true;
@@ -180,11 +186,12 @@ static xiaotai_err_t submit_profile(const xiaotai_api_t *api, const char *base, 
     xiaotai_json_put_string(&w, "firmware_version", core);
     if (f->build_number) build = f->build_number;
     if (build) xiaotai_json_put_int(&w, "build_number", build);
-    bool profiles = f->stream.op || f->call.op || f->voip.op;
+    bool profiles = (XIAOTAI_FEATURE_LIVE_VIEW && f->stream.op) ||
+                    (CLOUD_DEVICE_CALL && f->call.op) || (XIAOTAI_FEATURE_WECHAT && f->voip.op);
     if (profiles) xiaotai_json_object_begin(&w, "profiles");
-    if (!scene(&w, "stream", f->stream, f->stream_layout, NULL) ||
-        !scene(&w, "call", f->call, f->call_layout, NULL) ||
-        !scene(&w, "voip", f->voip, f->voip_layout, f))
+    if ((XIAOTAI_FEATURE_LIVE_VIEW && !scene(&w, "stream", f->stream, f->stream_layout, NULL)) ||
+        (CLOUD_DEVICE_CALL && !scene(&w, "call", f->call, f->call_layout, NULL)) ||
+        (XIAOTAI_FEATURE_WECHAT && !scene(&w, "voip", f->voip, f->voip_layout, f)))
         return XIAOTAI_ERR_INVALID_ARG;
     if (profiles) xiaotai_json_object_end(&w);
     xiaotai_json_object_end(&w);
@@ -209,6 +216,7 @@ static bool contact(const xiaotai_json_doc_t *doc, int item, Contact *c)
            cloud_contact_entry(view, c);
 }
 
+#if XIAOTAI_FEATURE_WECHAT
 static void fill_voip_contact(const xiaotai_json_doc_t *doc, int item, const Contact *c,
                               xiaotai_cloud_service_voip_contact *dst)
 {
@@ -225,10 +233,14 @@ static void fill_voip_contact(const xiaotai_json_doc_t *doc, int item, const Con
             memset(values[k], 0, 65);
     }
 }
+#endif
 
 static xiaotai_err_t read_contacts_full(const xiaotai_json_doc_t *doc, Contact *items, size_t cap,
                                         ContactStats *stats, uint16_t *wx_tokens)
 {
+#if !XIAOTAI_FEATURE_WECHAT
+    (void)wx_tokens;
+#endif
     int64_t code;
     int list = xiaotai_json_find(doc, 0, "data.contacts");
     if (xiaotai_json_int(doc, xiaotai_json_get(doc, 0, "code"), &code) || (code != 200 && code != 0) ||
@@ -249,6 +261,7 @@ static xiaotai_err_t read_contacts_full(const xiaotai_json_doc_t *doc, Contact *
         }
         if (c.source == XIAOTAI_CLOUD_SERVICE_CONTACT_DEVICE)
             ++stats->devices;
+#if XIAOTAI_FEATURE_WECHAT
         else {
             if (wx_tokens && stats->wechat < CLOUD_WECHAT_CACHE_CAP)
                 wx_tokens[stats->wechat] = (uint16_t)item;
@@ -257,6 +270,7 @@ static xiaotai_err_t read_contacts_full(const xiaotai_json_doc_t *doc, Contact *
                 fill_voip_contact(doc, item, &c, &stats->first_wechat);
             }
         }
+#endif
         if (stats->count < cap)
             items[stats->count++] = c;
         else

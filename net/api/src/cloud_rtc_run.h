@@ -4,7 +4,7 @@
 #include "cloud_internal.h"
 #include "xiaotai/port/log.h"
 #include "cloud_audio.h"
-#if defined(XIAOTAI_LIVE_PACKET_AUDIO) && XIAOTAI_LIVE_PACKET_AUDIO
+#if defined(XIAOTAI_LIVE_PACKET_AUDIO) && XIAOTAI_LIVE_PACKET_AUDIO && XIAOTAI_FEATURE_AI_TALK
 #include "cloud_turn.h"
 #endif
 #include "xiaotai/cloud_media_bridge.h"
@@ -94,10 +94,12 @@ typedef struct CloudRtc {
     /* Selected for the current live connection before the pump starts.
      * Explicit bridge_bind callers keep their own format choices. */
     xiaotai_media_audio_pair_t live_formats;
+#if XIAOTAI_FEATURE_AI_TALK
     CloudTurn *turn; /* owner only after PENDING */
     uintptr_t begin_ticket; /* protected by lock */
     bool begin_pending, begin_queued;
     int64_t begin_deadline;
+#endif
 #endif
     xiaotai_media_audio_pair_t formats;
     CloudAudioCaps audio_caps;

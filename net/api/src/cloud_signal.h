@@ -7,6 +7,7 @@
 
 typedef xiaotai_cloud_service_rtc_signal Signal;
 typedef xiaotai_cloud_service_rtc_request Action;
+#if XIAOTAI_FEATURE_ROOM
 typedef struct {
     uint32_t request, wire;
 } Correlation;
@@ -33,13 +34,17 @@ static xiaotai_err_t reserve_request(Requests *set, uint32_t id)
     set->items[set->count++] = (Correlation){id, ++set->sequence};
     return XIAOTAI_OK;
 }
+#endif
 
+#if XIAOTAI_FEATURE_ROOM || CLOUD_DEVICE_CALL
 static bool read_room(const xiaotai_json_doc_t *doc, int index, char room[64])
 {
     size_t n;
     return !xiaotai_json_string(doc, index, room, 64, &n) && n && n == strlen(room);
 }
+#endif
 
+#if XIAOTAI_FEATURE_ROOM
 static bool matches_room(const xiaotai_json_doc_t *doc, int object, const char *room)
 {
     int index = xiaotai_json_get(doc, object, "room_id");
@@ -95,3 +100,4 @@ static Signal room_response(Requests *set, const xiaotai_json_doc_t *doc, const 
     }
     return signal;
 }
+#endif

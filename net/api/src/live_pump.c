@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+#include "feature_defaults.h"
 #include "xiaotai/net_api_live.h"
 #include "xiaotai/cloud_media_bridge.h"
 #include "xiaotai/media_frame.h"
@@ -151,11 +152,16 @@ static void live_pump_worker(void *arg)
         if (atomic_load(&s_pump.worker_stop) || (atomic_load(&s_pump.up_pins) & ADMIT_CLOSED)) {
             break;
         }
+#if CLOUD_VIDEO
         const xiaotai_frame_result_t video_res =
             xiaotai_media_take(g, XIAOTAI_FRAME_VIDEO, live_pump_uplink);
         if (audio_res == XIAOTAI_FRAME_OK || video_res == XIAOTAI_FRAME_OK) {
             continue;
         }
+#else
+        if (audio_res == XIAOTAI_FRAME_OK)
+            continue;
+#endif
         xiaotai_signal_take(&s_pump.wake, 5U);
     }
 

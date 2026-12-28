@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #pragma once
+#include "feature_defaults.h"
 #include "xiaotai/cloud_service.h"
 #include "xiaotai/api.h"
 #include "../../discovery/include/xiaotai/discovery.h"
@@ -189,7 +190,6 @@ static inline const char *service(Session *s, const char *name)
     return xiaotai_discovery_find(&s->data->services, name);
 }
 xiaotai_err_t cloud_enter(Session *s, enum admission mode);
-xiaotai_err_t cloud_enter_renewal(Session *s, int64_t deadline);
 xiaotai_err_t cloud_leave(Session *s, enum admission mode, xiaotai_err_t result);
 static inline xiaotai_err_t revocation_result(xiaotai_err_t e, const xiaotai_api_result_t *r)
 {
@@ -228,9 +228,20 @@ static inline void signal_lock(Session *s)
 }
 static inline bool signal_try_lock(Session *s) { return xiaotai_mutex_lock(&s->signal_mutex, 0); }
 static inline void signal_unlock(Session *s) { xiaotai_mutex_unlock(&s->signal_mutex); }
+#if XIAOTAI_FEATURE_WECHAT
 xiaotai_err_t cloud_reject_invite(Session *s, const char *body, const char *token, uint8_t reason);
+#endif
+#if XIAOTAI_FEATURE_ROOM
+xiaotai_err_t cloud_enter_renewal(Session *s, int64_t deadline);
 bool cloud_collect_room(Session *s);
 void cloud_repeat_room(Session *s);
+#else
+static inline bool cloud_collect_room(Session *s)
+{
+    (void)s;
+    return true;
+}
+#endif
 bool cloud_rtc_drain(Session *s);
 void cloud_rtc_collect(Session *s);
 static inline uint64_t online_generation(const Session *s)

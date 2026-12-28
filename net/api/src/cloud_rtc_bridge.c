@@ -291,6 +291,7 @@ void cloud_rtc_live_set_notify(void (*notify)(void))
     xiaotai_critical_exit(&g_lock);
 }
 
+#if CLOUD_VIDEO
 static bool valid_video(const Frame *f)
 {
     if (f->format == XIAOTAI_FRAME_MJPEG)
@@ -342,11 +343,13 @@ static void video_result(bool *need_key, const Frame *f, Result result)
     else if (f->key)
         *need_key = false;
 }
+#endif
 
 static Result enqueue(Run *r, Lane *lane, const Frame *f)
 {
     bool audio = lane == &r->audio;
     if (!audio) {
+#if CLOUD_VIDEO
         if (!valid_video(f))
             return XIAOTAI_FRAME_INVALID;
         xiaotai_critical_enter(&r->lock);
@@ -355,6 +358,9 @@ static Result enqueue(Run *r, Lane *lane, const Frame *f)
         xiaotai_critical_exit(&r->lock);
         if (full || (need_key && !f->key))
             return XIAOTAI_FRAME_AGAIN;
+#else
+        return XIAOTAI_FRAME_INVALID;
+#endif
     } else if (lane_is_full(r, lane))
         return XIAOTAI_FRAME_AGAIN;
     uint8_t *copy = xiaotai_mem_alloc(XIAOTAI_MEM_BULK, f->size);
@@ -400,8 +406,10 @@ static Result uplink(uint64_t generation, const Frame *f)
             /* Publish the prediction state and payload together. The owner
              * can now rearm a dropped IDR without waiting for a producer. */
             xiaotai_critical_enter(&r->lock);
+#if CLOUD_VIDEO
             if (lane == &r->video)
                 video_result(&lane->need_key, f, result);
+#endif
             if (result == XIAOTAI_FRAME_OK) lane->full = true;
             lane->producing = false;
             xiaotai_critical_exit(&r->lock);
@@ -485,11 +493,13 @@ void cloud_rtc_on_subscription(void *ctx, xiaotai_rtc_conn_t conn, xiaotai_rtc_m
         }
         return;
     }
+#if CLOUD_VIDEO
     if (media == XIAOTAI_RTC_MEDIA_VIDEO) {
         XIAOTAI_LOGI("rtc", "video subscription stream_id=%u remote=%d on=%d", (unsigned)stream, remote, on);
         if (remote && on)
             cloud_rtc_notify(ctx, conn, true, stream, 0, NULL, 0);
     }
+#endif
 }
 
 void cloud_rtc_on_frame(void *ctx, xiaotai_rtc_conn_t conn, const xiaotai_rtc_frame_t *wire,
@@ -501,7 +511,7 @@ void cloud_rtc_on_frame(void *ctx, xiaotai_rtc_conn_t conn, const xiaotai_rtc_fr
     xiaotai_critical_enter(&r->lock);
     const bool bound = r->bridge_state == BRIDGE_BOUND;
     const bool ready = bound && r->phase == CONNECTED;
-#if defined(XIAOTAI_LIVE_PACKET_AUDIO) && XIAOTAI_LIVE_PACKET_AUDIO
+#if defined(XIAOTAI_LIVE_PACKET_AUDIO) && XIAOTAI_LIVE_PACKET_AUDIO && XIAOTAI_FEATURE_AI_TALK
     const bool can_stage = r->phase == DIALING || r->phase == CONNECTED;
     const xiaotai_audio_downlink_t down = bound ? r->formats.down : r->live_formats.down;
 #endif
@@ -510,7 +520,7 @@ void cloud_rtc_on_frame(void *ctx, xiaotai_rtc_conn_t conn, const xiaotai_rtc_fr
     const uint8_t exp_stream = audio_explicit ? (uint8_t)r->down_audio_stream
                                               : r->bridge.audio_stream;
     xiaotai_critical_exit(&r->lock);
-#if defined(XIAOTAI_LIVE_PACKET_AUDIO) && XIAOTAI_LIVE_PACKET_AUDIO
+#if defined(XIAOTAI_LIVE_PACKET_AUDIO) && XIAOTAI_LIVE_PACKET_AUDIO && XIAOTAI_FEATURE_AI_TALK
     if (wire->media == XIAOTAI_RTC_MEDIA_AUDIO && can_stage && r->turn) {
         CloudTurn *t = r->turn;
         if (t->closed || t->wait_begin || (audio_explicit && !audio_sub) ||
@@ -531,7 +541,7 @@ void cloud_rtc_on_frame(void *ctx, xiaotai_rtc_conn_t conn, const xiaotai_rtc_fr
          * locally subscribed stream_id, so any audio stream passes once subscribed.
          * In RTC_DIAL (WeChat VoIP / AI / room / device call), keep exact stream matching. */
         const bool audio_match = audio_explicit
-            ? (audio_sub && (r->mode == RTC(LISTEN) || wire->stream == exp_stream))
+            ? (audio_sub && ((XIAOTAI_FEATURE_LIVE_VIEW && r->mode == RTC(LISTEN)) || wire->stream == exp_stream))
             : (wire->stream == exp_stream);
         if (!audio_match || !cloud_audio_down(r->formats.down, wire->codec, &f)) {
             const uint32_t n = ++r->audio_rx_dropped;
@@ -549,6 +559,7 @@ void cloud_rtc_on_frame(void *ctx, xiaotai_rtc_conn_t conn, const xiaotai_rtc_fr
             XIAOTAI_LOGI("rtc", "first audio rx stream_id=%u bytes=%u", (unsigned)wire->stream, (unsigned)size);
         }
         r->bridge.downlink(r->generation, &f);
+#if CLOUD_VIDEO
     } else if (wire->media == XIAOTAI_RTC_MEDIA_VIDEO && wire->stream == r->bridge.video_stream) {
         if (!data || !size || (r->down_need_key && !wire->key) ||
             (wire->codec != XIAOTAI_RTC_VIDEO_H264 && wire->codec != XIAOTAI_RTC_VIDEO_MJPEG)) {
@@ -558,10 +569,11 @@ void cloud_rtc_on_frame(void *ctx, xiaotai_rtc_conn_t conn, const xiaotai_rtc_fr
         f.format = wire->codec == XIAOTAI_RTC_VIDEO_H264 ? XIAOTAI_FRAME_H264 : XIAOTAI_FRAME_MJPEG;
         Result result = valid_video(&f) ? r->bridge.downlink(r->generation, &f) : XIAOTAI_FRAME_INVALID;
         video_result(&r->down_need_key, &f, result);
+#endif
     }
 }
 
-#if defined(XIAOTAI_LIVE_PACKET_AUDIO) && XIAOTAI_LIVE_PACKET_AUDIO
+#if defined(XIAOTAI_LIVE_PACKET_AUDIO) && XIAOTAI_LIVE_PACKET_AUDIO && XIAOTAI_FEATURE_AI_TALK
 /* Command events and xiaotai_run use the same FIFO. This marker passes
  * only after the business owner has processed the matching interrupt
  * and BEGIN. A late job cannot touch a retired Run or open a newer turn. */
@@ -628,7 +640,7 @@ static void transmit(Run *r, xiaotai_rtc_backend_t b, Lane *lane)
 {
     if (!lane_is_full(r, lane) || !current(r, r->conn))
         return;
-#if defined(XIAOTAI_LIVE_PACKET_AUDIO) && XIAOTAI_LIVE_PACKET_AUDIO
+#if defined(XIAOTAI_LIVE_PACKET_AUDIO) && XIAOTAI_LIVE_PACKET_AUDIO && XIAOTAI_FEATURE_AI_TALK
     if (r->turn && r->turn->closed) {
         discard(r, lane);
         return;
@@ -641,6 +653,7 @@ static void transmit(Run *r, xiaotai_rtc_backend_t b, Lane *lane)
             XIAOTAI_LOGW("rtc", "remote audio subscription stream mismatch: remote=%u tx=%u",
                          (unsigned)r->remote_audio_stream, (unsigned)lane->frame.stream);
         }
+#if XIAOTAI_FEATURE_LIVE_VIEW
         /* In live_view (RTC_LISTEN), pause uplink audio if the peer explicitly
          * unsubscribed our uplink audio stream, and resume automatically on
          * re-subscribe; preserve immediate streaming until a remote sub arrives. */
@@ -650,6 +663,7 @@ static void transmit(Run *r, xiaotai_rtc_backend_t b, Lane *lane)
             cloud_rtc_live_notify();
             return;
         }
+#endif
     }
     int detail = 0;
     xiaotai_err_t err = b.ops->send ? b.ops->send(b.self, r->conn, &lane->frame, lane->data, lane->size, &detail)
@@ -676,19 +690,23 @@ static void transmit(Run *r, xiaotai_rtc_backend_t b, Lane *lane)
             r->tx_audio_err = 0;
         }
     }
+#if CLOUD_VIDEO
     if (lane == &r->video && !r->video_attempted) {
         r->video_attempted = true;
         XIAOTAI_LOGI("rtc", "first video tx rtc=%llu stream_id=%u bytes=%u sdk=%d err=%d",
                      (unsigned long long)r->generation, (unsigned)lane->frame.stream,
                      (unsigned)lane->size, detail, (int)err);
     }
+#endif
     /* Subscription may lag connection. Drop this frame without stalling the next one. */
     const bool transient = err == XIAOTAI_ERR_BUSY || err == XIAOTAI_ERR_TIMEOUT;
+#if CLOUD_VIDEO
     if (transient && lane->frame.codec == XIAOTAI_RTC_VIDEO_H264) {
         xiaotai_critical_enter(&r->lock);
         lane->need_key = true;
         xiaotai_critical_exit(&r->lock);
     }
+#endif
     int64_t *warning = lane == &r->video ? &r->next_video_warning : &r->next_send_warning;
     if (err && (!transient || !current(r, r->conn))) {
         XIAOTAI_LOGW("rtc", "send stopped stream_id=%u err=%d sdk=%d", (unsigned)lane->frame.stream, (int)err, detail);
@@ -703,16 +721,20 @@ static void transmit(Run *r, xiaotai_rtc_backend_t b, Lane *lane)
 
 void cloud_rtc_transmit(Run *r, xiaotai_rtc_backend_t b)
 {
-#if defined(XIAOTAI_LIVE_PACKET_AUDIO) && XIAOTAI_LIVE_PACKET_AUDIO
+#if defined(XIAOTAI_LIVE_PACKET_AUDIO) && XIAOTAI_LIVE_PACKET_AUDIO && XIAOTAI_FEATURE_AI_TALK
     if (r->turn && current(r, r->conn)) deliver_turn(r);
 #endif
     transmit(r, b, &r->audio);
+#if CLOUD_VIDEO
     transmit(r, b, &r->video);
+#endif
 }
 
 void cloud_rtc_frame_seal(Run *r)
 {
     frame_seal(r);
     discard(r, &r->audio);
+#if CLOUD_VIDEO
     discard(r, &r->video);
+#endif
 }
