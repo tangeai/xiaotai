@@ -102,6 +102,56 @@ class PlatformConfigTests(unittest.TestCase):
             plugin.render.assert_not_called()
 
 
+class PlatformProjectTests(unittest.TestCase):
+    def test_foreign_platform_cannot_prune_esp_wiring_or_write_an_idf_project(self):
+        physical, product = gen.validate(REPO, P4_BOARD, P4_PRODUCT)
+        for platform in ("beken", "linux", "unknown", None, [], {}):
+            with self.subTest(platform=platform), tempfile.TemporaryDirectory() as tmp:
+                board = dict(physical, platform=platform)
+                project = Path(tmp)
+                (project / "main").mkdir()
+                inputs = {"sdkconfig.defaults": b"CONFIG_SPIRAM=y\n", "main/idf_component.yml": b"dependencies:\n",
+                          "dependencies.lock": b"keep\n"}
+                for name, content in inputs.items():
+                    (project / name).write_bytes(content)
+                with self.assertRaisesRegex(gen.ConfigError, "工程"):
+                    gen.product_build.configure(project, board)
+                self.assertEqual({f.relative_to(project).as_posix(): f.read_bytes()
+                                  for f in project.rglob("*") if f.is_file()}, inputs)
+                with self.assertRaisesRegex(gen.ConfigError, "工程"):
+                    gen.product_build.select(board, product)
+
+    def test_missing_project_plugin_fails_before_staging(self):
+        with mock.patch.dict(platforms.PROJECT_PLUGINS, clear=True), tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "out"
+            with self.assertRaisesRegex(gen.ConfigError, "esp-idf"):
+                stage(P4_BOARD, REPO / "products/doorbell/product.json", out, None)
+            self.assertFalse(out.exists())
+            # The shared application does not use standalone device pruning.
+            self.assertIn("xiaotai_board_gen.c", gen.render(REPO, P4_BOARD, P4_PRODUCT))
+
+    def test_plugin_prunes_a_copy_before_project_configuration(self):
+        physical = gen.read_json(P4_BOARD)
+        board = dict(physical, platform="fixture", wiring={"routes": ["display", "audio"]})
+        product = dict(features=["call"], interaction=dict(profile="headless-key", voice_control=False))
+
+        def prune(wiring, disabled):
+            self.assertEqual(disabled, {"display", "touch", "camera"})
+            wiring["routes"].remove("display")
+
+        plugin = mock.Mock()
+        plugin.prune_wiring.side_effect = prune
+        with mock.patch.dict(platforms.PROJECT_PLUGINS, {"fixture": plugin}), tempfile.TemporaryDirectory() as tmp:
+            selected = gen.product_build.select(board, product)
+            self.assertEqual(board["wiring"]["routes"], ["display", "audio"])
+            self.assertIn("display", board["peripherals"])
+            self.assertEqual(selected["wiring"]["routes"], ["audio"])
+            self.assertNotIn("display", selected["peripherals"])
+            self.assertNotIn("display", selected["capabilities"])
+            gen.product_build.configure(Path(tmp), selected)
+            plugin.configure.assert_called_once_with(Path(tmp), selected)
+
+
 class PlatformBudgetTests(unittest.TestCase):
     def test_wiring_alone_does_not_select_an_esp_budget(self):
         board, product = gen.validate(REPO, C3_BOARD, P4_PRODUCT)

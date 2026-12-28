@@ -1,0 +1,158 @@
+# SPDX-License-Identifier: MIT
+"""ESP-IDF standalone wiring, project defaults and flash layouts."""
+import re
+import shutil
+
+from .. import board_codegen
+from .esp_idf_budget import FACTORY_OFFSET, partition_overhead
+
+MIB = 1 << 20
+
+
+def prune_wiring(wiring, disabled):
+    """Capture inactive expander levels while all physical routes are still present."""
+    devices = wiring["devices"]
+    if "gpio_expander" in devices:
+        devices["gpio_expander"]["levels"] = board_codegen.expander_off_levels(devices)
+    if "display" in disabled:
+        devices.pop("display", None)
+        wiring["buses"].pop("dsi", None)
+    if "touch" in disabled:
+        devices.pop("touch", None)
+        for key in list(devices.get("display", {})):
+            if key.startswith("touch_"):
+                del devices["display"][key]
+    if "camera" in disabled:
+        devices.pop("camera", None)
+    if "audio" in disabled:
+        devices.pop("audio", None)
+        devices.pop("adc", None)
+    for role, hook in (("display", "backlight"), ("camera", "camera_power"), ("audio", "amp")):
+        if role in disabled and hook in wiring.get("hooks", []):
+            wiring["hooks"].remove(hook)
+
+
+P4_PARTITIONS = {
+    "legacy-dual-ota": (
+        "# Name,     Type, SubType,  Offset,    Size,      Flags\n"
+        "nvs,        data, nvs,      0x9000,    0x4000,\n"
+        "otadata,    data, ota,      0xD000,    0x2000,\n"
+        "phy_init,   data, phy,      0xF000,    0x1000,\n"
+        "ota_0,      app,  ota_0,    0x10000,   0x730000,\n"
+        "ota_1,      app,  ota_1,    0x740000,  0x730000,\n"
+        "coredump,   data, coredump, 0xE70000,  0x10000,\n"
+        "storage,    data, spiffs,   0xE80000,  0x180000,\n"
+    ),
+    "factory-dual-ota": (
+        "# Name,     Type, SubType,  Offset,    Size,      Flags\n"
+        "nvs,        data, nvs,      0x9000,    0x4000,\n"
+        "otadata,    data, ota,      0xD000,    0x2000,\n"
+        "phy_init,   data, phy,      0xF000,    0x1000,\n"
+        "factory,    app,  factory,  0x10000,   0x1F0000,\n"
+        "ota_0,      app,  ota_0,    0x200000,  0x730000,\n"
+        "ota_1,      app,  ota_1,    0x930000,  0x730000,\n"
+        "coredump,   data, coredump, 0x1060000, 0x10000,\n"
+        "storage,    data, spiffs,   0x1070000, 0x180000,\n"
+    ),
+}
+
+
+S3_PARTITIONS = {
+    # The table 2.x (2.0.0 and later) installed. An app-only upgrade keeps the
+    # board's own table, so these rows must not drift from it.
+    "legacy-dual-ota": (
+        "# Name,     Type, SubType,  Offset,    Size,      Flags\n"
+        "nvs,        data, nvs,      0x9000,    0x6000,\n"
+        "phy_init,   data, phy,      0xF000,    0x1000,\n"
+        "otadata,    data, ota,      0x10000,   0x2000,\n"
+        "ota_0,      app,  ota_0,    0x20000,   0x700000,\n"
+        "ota_1,      app,  ota_1,    0x720000,  0x700000,\n"
+    ),
+}
+
+
+FACTORY_SLOT_BYTES = 0x1F0000
+
+
+def write_declared_partitions(project, board):
+    """Write the dual-slot table declared under wiring.p4 or wiring.s3, if any."""
+    for section, tables in (("p4", P4_PARTITIONS), ("s3", S3_PARTITIONS)):
+        layout = board.get("wiring", {}).get(section, {}).get("partition_layout")
+        if layout:
+            (project / "partitions.csv").write_text(tables[layout], encoding="ascii", newline="\n")
+            return True
+    return False
+
+
+def check_factory_updater(board, updater_path):
+    """Refuse an image the board cannot take. Check it before creating any output."""
+    layout = board.get("wiring", {}).get("p4", {}).get("partition_layout")
+    if layout != "factory-dual-ota":
+        raise ValueError("factory updater requires wiring.p4.partition_layout = factory-dual-ota")
+    if not updater_path.is_file():
+        raise ValueError(f"missing factory updater image: {updater_path}")
+    size = updater_path.stat().st_size
+    if size == 0 or size > FACTORY_SLOT_BYTES:
+        raise ValueError(
+            f"factory updater image {updater_path} ({size} bytes) must be 1..{FACTORY_SLOT_BYTES} bytes"
+        )
+
+
+def stage_factory_updater(project, board, updater_path):
+    """Copy a validated C6 factory updater image into project/factory/c6-updater.img."""
+    check_factory_updater(board, updater_path)
+    dest = project / "factory" / "c6-updater.img"
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(updater_path, dest)
+    return dest
+
+
+def flash_size(board):
+    """The FLASHSIZE name configure() can lay out, or None. Check it before creating any output."""
+    flash = board["resources"]["flash_bytes"]
+    return f"{flash // MIB}MB" if flash in {n * MIB for n in (4, 8, 16, 32, 64, 128)} else None
+
+
+def psram_defaults(text, resources):
+    """Apply board memory wiring without changing the chip profile's flash layout."""
+    if not resources["psram_bytes"]:
+        return re.sub(r"(?m)^CONFIG_SPIRAM.*\n", "", text) + "\n# CONFIG_SPIRAM is not set\n"
+    if resources.get("octal_memory") is False:
+        return text.replace("CONFIG_SPIRAM_MODE_OCT=y", "CONFIG_SPIRAM_MODE_QUAD=y")
+    return text
+
+
+def configure(project, board):
+    """Use a factory-only layout for new projects. Never replace registered layouts."""
+    resources = board["resources"]
+    flash = resources["flash_bytes"]
+    size = flash_size(board)
+    if not size:
+        raise ValueError("Unsupported flash capacity")
+    defaults = project / "sdkconfig.defaults"
+    text = defaults.read_text().replace("FLASHSIZE_16MB", "FLASHSIZE_" + size)
+    text = text.replace('FLASHSIZE="16MB"', f'FLASHSIZE="{size}"')
+    defaults.write_text(psram_defaults(text, resources))
+    if not write_declared_partitions(project, board):
+        # Keep any reserved tail outside the factory image, aligned to an erase sector.
+        reserved = resources.get("reserved_bytes", {}).get("flash_bytes", 0)
+        factory = flash - reserved - partition_overhead(reserved)
+        (project / "partitions.csv").write_text(
+            "# Name, Type, SubType, Offset, Size\n"
+            "nvs, data, nvs, 0x9000, 0x6000\n"
+            "phy_init, data, phy, 0xf000, 0x1000\n"
+            f"factory, app, factory, {FACTORY_OFFSET:#x}, {factory:#x}\n")
+    devices = board["wiring"]["devices"]
+    panel = devices.get("display", {}).get("driver")
+    # The standalone startup does not install the signalling engine.
+    optional = {"mqtt": "signalling", "esp32-camera": "camera", "esp_new_jpeg": "camera", "esp_video": "camera",
+                "esp_h264": "camera", "esp_lcd_st7796": "st7796", "esp_lcd_co5300": "co5300"}
+    # Profiles pin each registry dependency in a two-line name/version block.
+    manifest = project / "main/idf_component.yml"
+    text = manifest.read_text()
+    for dep, role in optional.items():
+        needed = panel == role if role in ("st7796", "co5300") else role in devices
+        if not needed:
+            text = re.sub(rf"(?m)^  espressif/{dep}:\n    version: .*\n", "", text)
+    manifest.write_text(text)
+    (project / "dependencies.lock").unlink(missing_ok=True)
