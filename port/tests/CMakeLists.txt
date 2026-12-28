@@ -192,3 +192,8 @@ xiaotai_host_test(port_conformance_idf_NONE
     SOURCES ${idf_stream_sources} ../esp-idf/pcm_idf.c
     INCLUDE idf_mock ../esp-idf/include LINK port_conformance_suite xiaotai_port)
 target_compile_definitions(port_conformance_idf_NONE PRIVATE BUS_I2S=1)
+
+xiaotai_host_test(port_cache SOURCES cache_test.c LINK xiaotai_port)
+xiaotai_host_test(port_cache_idf SOURCES cache_test.c ../common/chip.c ../esp-idf/cache.c
+    INCLUDE ../esp-idf/tests/ppa_idf idf_mock ../common LINK xiaotai_port)
+target_compile_definitions(port_cache_idf PRIVATE BUS_CACHE=1 TEST_CACHE_IDF=1)

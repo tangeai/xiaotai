@@ -244,6 +244,7 @@ def render(board, quote):
     probe = buses.get("i2c_probe")
     hooks = wiring.get("hooks", [])
     panel = devices.get("display", {}).get("driver", "")
+    camera_query = devices.get("camera", {}).get("driver") == "csi"
     outputs_needed = panel in ("st7789", "st7796", "ili9342c") or "init" in hooks
     network = devices.get("network", {}).get("driver", "")
     explicit_roles = _readable_key_roles(board)
@@ -275,7 +276,8 @@ def render(board, quote):
     lines = [
         *BOARD_PREAMBLE,
         "#include <stdio.h>",
-        *(['#include "bus_idf.h"'] if outputs_needed or panel == "st7701" or "audio" in devices else []),
+        *(['#include "bus_idf.h"'] if camera_query or outputs_needed or panel == "st7701" or "audio" in devices else []),
+        *(['#include "camera_query.h"'] if camera_query else []),
         *(['#include "output_query.h"'] if outputs_needed else []),
         *(['#include "streams_idf.h"', '#include "audio_pcm.h"'] if "audio" in devices else []),
         '#include "xiaotai/board_ops.h"',
@@ -284,6 +286,7 @@ def render(board, quote):
         *[f'#include "xiaotai/drivers/{name}.h"' for _, name, _ in active],
         "",
         *(["const xiaotai_chip_query_t xiaotai_output_query = xiaotai_chip_query;", ""] if outputs_needed else []),
+        *(["const xiaotai_chip_query_t xiaotai_camera_query = xiaotai_chip_query;", ""] if camera_query else []),
         "static xiaotai_i2c_bus_t *s_i2c;",
     ]
     if probe:

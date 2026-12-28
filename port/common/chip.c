@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: MIT
 #include "bus_internal.h"
+#ifdef BUS_CACHE
+#include "cache_internal.h"
+#endif
 #include "xiaotai/port/mqtt.h"
 #if defined(BUS_I2S) || defined(BUS_CAMERA_DVP) || defined(BUS_CAMERA_CSI)
 #include "streams_idf.h"
@@ -61,6 +64,9 @@ static const xiaotai_chip_cap_t caps[] = {
 };
 const xiaotai_chip_cap_t *xiaotai_chip_query(uint32_t id)
 {
+#ifdef BUS_CACHE
+    if (id == XIAOTAI_CHIP_CACHE) return bus_cache_query();
+#endif
     for (uint32_t i = 0; i < sizeof(caps) / sizeof(*caps); ++i)
         if (caps[i].id == id)
             return &caps[i];

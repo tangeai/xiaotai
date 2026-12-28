@@ -2685,6 +2685,7 @@ int main(void) {{
         self.assertNotIn("audio_es8311", code)
         self.assertIn("xiaotai_display_st7701_create", code)
         self.assertIn("xiaotai_camera_csi_create", code)
+        self.assertIn("const xiaotai_chip_query_t xiaotai_camera_query = xiaotai_chip_query;", code)
         src = self.work / "p4_live_only.c"
         src.write_bytes(files["xiaotai_board_gen.c"])
         board_smoke.compile_board(REPO, src, self.work)

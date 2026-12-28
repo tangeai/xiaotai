@@ -108,25 +108,7 @@
   {
     "rule": "CR-05",
     "path": "hal/drivers/camera/esp-idf/camera_csi.c",
-    "target": "esp_heap_caps.h",
-    "count": 1,
-    "issue": 174,
-    "reason": "⑥ 存量 ESP-IDF 专用驱动直接引用原厂 SDK 或 RTOS 头，待迁至 ⑦ 统一总线接口",
-    "remove_when": "完成 #174 跨芯片控制面驱动改写（依赖 #173）并删除原厂头引用后删除"
-  },
-  {
-    "rule": "CR-05",
-    "path": "hal/drivers/camera/esp-idf/camera_csi.c",
     "target": "esp_private/dw_gdma.h",
-    "count": 1,
-    "issue": 174,
-    "reason": "⑥ 存量 ESP-IDF 专用驱动直接引用原厂 SDK 或 RTOS 头，待迁至 ⑦ 统一总线接口",
-    "remove_when": "完成 #174 跨芯片控制面驱动改写（依赖 #173）并删除原厂头引用后删除"
-  },
-  {
-    "rule": "CR-05",
-    "path": "hal/drivers/camera/esp-idf/camera_csi.c",
-    "target": "esp_private/esp_cache_private.h",
     "count": 1,
     "issue": 174,
     "reason": "⑥ 存量 ESP-IDF 专用驱动直接引用原厂 SDK 或 RTOS 头，待迁至 ⑦ 统一总线接口",
@@ -172,15 +154,6 @@
     "rule": "CR-05",
     "path": "hal/drivers/camera/esp-idf/camera_dvp.c",
     "target": "esp_camera.h",
-    "count": 1,
-    "issue": 174,
-    "reason": "⑥ 存量 ESP-IDF 专用驱动直接引用原厂 SDK 或 RTOS 头，待迁至 ⑦ 统一总线接口",
-    "remove_when": "完成 #174 跨芯片控制面驱动改写（依赖 #173）并删除原厂头引用后删除"
-  },
-  {
-    "rule": "CR-05",
-    "path": "hal/drivers/camera/esp-idf/h264_hw.c",
-    "target": "esp_cache.h",
     "count": 1,
     "issue": 174,
     "reason": "⑥ 存量 ESP-IDF 专用驱动直接引用原厂 SDK 或 RTOS 头，待迁至 ⑦ 统一总线接口",

@@ -18,10 +18,8 @@
 #include <string.h>
 
 #include "driver/i2c_master.h"
-#include "esp_cache.h"
-#include "esp_heap_caps.h"
+#include "cache_mock.h"
 #include "esp_private/dw_gdma.h"
-#include "esp_private/esp_cache_private.h"
 #include "esp_video_device.h"
 #include "esp_video_init.h"
 #include "esp_video_ioctl.h"
@@ -160,6 +158,7 @@ void *xiaotai_mem_calloc(xiaotai_mem_kind_t kind, size_t count, size_t size)
 
 void *xiaotai_mem_aligned(xiaotai_mem_kind_t kind, size_t alignment, size_t size)
 {
+    if (kind == XIAOTAI_MEM_BULK) assert(alignment >= cache.limit);
     void *ptr = checked_aligned_alloc(alignment, size);
     assert(ptr != NULL);
     record_alloc(ptr, kind);
@@ -402,12 +401,8 @@ esp_err_t esp_video_init(const esp_video_init_config_t *config)
     return err;
 }
 
-esp_err_t esp_cache_get_alignment(uint32_t heap_caps, size_t *out_alignment)
-{
-    assert(heap_caps == MALLOC_CAP_SPIRAM && out_alignment);
-    *out_alignment = 64U;
-    return ESP_OK;
-}
+static bool external = true;
+bool xiaotai_mem_has_external(void) { return external; }
 
 int camera_csi_test_open(const char *path, int flags, ...)
 {
@@ -718,6 +713,13 @@ int main(void)
     /* 5) Core-1 caller: VIDIOC_STREAMON failure rolls back via park() with zero
      * leaked fd/signals/internal RAM, then retry succeeds on Core-0 worker. */
     s.current_core_affinity = 1;
+    external = false;
+    assert(cam->open(cam->self, &mode) == XIAOTAI_ERR_NOT_SUPPORTED);
+    external = true;
+    cache.features = 0;
+    assert(cam->open(cam->self, &mode) == XIAOTAI_ERR_NOT_SUPPORTED);
+    cache.features = XIAOTAI_CACHE_BULK;
+    cache.limit = 128;
     s.streamon_errno = EBUSY;
     assert(cam->open(cam->self, &mode) == XIAOTAI_ERR_INVALID_STATE);
     assert(s.streamon_calls == 1U && !pthread_equal(s.streamon_thread, pthread_self()));
