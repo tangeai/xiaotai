@@ -42,6 +42,8 @@ LABELS = [
 ]
 C_FILES = tuple(SOURCE_SUFFIXES)
 BUILD = ("CMakeLists.txt", ".cmake")
+FRICTION_BUDGETS = {"same_chip_boards": 4, "new_chips": 8}
+NON_CHIP_PORTS = {"common", "include", "tests", "host", "win32"}
 
 
 THRESHOLD_KEYS = {
@@ -585,13 +587,13 @@ def scan(files, *, unchanged=frozenset()):
     return result
 
 
-def history(sizes):
+def history(sizes, head):
     now = time.time()
     days = (7, 30)
     commits = {d: Counter() for d in days}
     churn = {d: Counter() for d in days}
     log = git("-c", "core.quotepath=false", "log", "--no-merges", "--no-renames", "--since=30 days ago",
-              "--format=@%ct %s", "--numstat").decode(errors="replace")
+              "--format=@%ct %s", "--numstat", head).decode(errors="replace") if head else ""
     windows = []
     for line in log.splitlines():
         if line.startswith("@"):
@@ -616,7 +618,77 @@ def history(sizes):
     return result
 
 
-def summarize(scan):
+def onboarding_changes(head, days, shallow):
+    """Yield added paths and pre-existing paths, counting a rename once at its source."""
+    if not head:
+        return
+    log = git("log", "--root", "--no-merges", "--find-renames", f"--since={days} days ago",
+              "--format=%x00%H %P", "--name-status", "-z", head)
+    # Extra NUL before each header. Git paths can contain tabs and newlines.
+    for record in log.decode(errors="replace").strip("\0").split("\0\0"):
+        header, _, changes = record.partition("\0")
+        commit, _, parent = header.partition(" ")
+        if not changes or (shallow and not parent):
+            # A shallow boundary looks like a root adding the entire snapshot.
+            continue
+        added, existing = [], []
+        fields = iter(changes.lstrip("\n").split("\0"))
+        for status in fields:
+            path = next(fields)
+            if status.startswith("R"):
+                next(fields)  # destination
+            (added if status == "A" else existing).append(path)
+        yield commit, parent, added, existing
+
+
+def new_ports(parent, added):
+    candidates = {path.split("/")[1] for path in added
+                  if path.startswith("port/") and path.count("/") >= 2} - NON_CHIP_PORTS
+    if parent and candidates:
+        # The port may predate the window or have been added on another branch.
+        directories = git("ls-tree", "-dz", "--name-only", parent, "--", "port/")
+        candidates -= {path.removeprefix("port/") for path in
+                       directories.decode(errors="replace").split("\0")}
+    return sorted(candidates)
+
+
+def board_platform(commit, path):
+    # Only mixed commits need manifest contents. Older manifests can lack a platform.
+    try:
+        board = json.loads(git("cat-file", "blob", f"{commit}:{path}"))
+    except (ValueError, RecursionError, subprocess.CalledProcessError):
+        return None
+    return board.get("platform") if isinstance(board, dict) else None
+
+
+def onboarding_friction(head, days, shallow):
+    boards, chips = [], []
+    for commit, parent, added, existing in onboarding_changes(head, days, shallow):
+        ports = new_ports(parent, added)
+        for chip in ports:
+            local = (f"port/{chip}/", f"firmware/{chip}/")
+            files = sum(not path.startswith(local) for path in existing)
+            chips.append(dict(commit=commit, path=f"port/{chip}", files=files,
+                              over_budget=files > FRICTION_BUDGETS["new_chips"]))
+        for path in added:
+            if not re.fullmatch(r"boards/[^/]+/[^/]+/board\.json", path):
+                continue
+            if ports and board_platform(commit, path) in ports:
+                continue  # The first board belongs to its new platform.
+            board = posixpath.dirname(path)
+            files = len(added) + len(existing)
+            outside = sum(not p.startswith(board + "/") for p in added + existing)
+            boards.append(dict(commit=commit, path=board, files=files, outside_board=outside,
+                               over_budget=files > FRICTION_BUDGETS["same_chip_boards"] or outside > 0))
+
+    def group(entries):
+        return dict(count=len(entries), over_budget=sum(e["over_budget"] for e in entries), entries=entries)
+
+    return dict(window_days=days, budgets=FRICTION_BUDGETS,
+                same_chip_boards=group(boards), new_chips=group(chips))
+
+
+def summarize(scan, head, friction_days):
     def totals(rule):
         counts = Counter()
         for (number, _, kind, _), n in scan.hits.items():
@@ -629,6 +701,7 @@ def summarize(scan):
     desk = sum(n for p, n in sizes.items() if p.startswith("core/desk/"))
     live = sum(n for p, n in sizes.items() if p.startswith("core/live/"))
     hub = sorted({layer(p) for p in scan.hub})
+    recent = history(sizes, head)
     return {
         "M1": dict(exceptions=scan.ledgers[EXCEPTIONS], exception_rows=scan.rows[EXCEPTIONS],
                    policy=scan.rows[POLICY]),
@@ -643,7 +716,8 @@ def summarize(scan):
         "M10": dict(layers=len(hub), names=hub, files=len(scan.hub)),
         "M11": dict(live=live, live_ratio=round(live / core, 4) if core else None,
                     desk=desk, ratio=round(desk / core, 4) if core else None, core=core),
-        "M12": sum(totals(7).values()), "history": history(sizes),
+        "M12": sum(totals(7).values()), "history": recent,
+        "onboarding_friction": onboarding_friction(head, friction_days, recent["shallow"]),
     }
 
 
@@ -746,6 +820,22 @@ def check_orphan_issues(files):
     return 0
 
 
+def markdown_friction(audit):
+    print(f"### 接入摩擦（近 {audit['window_days']} 天，仅供观察）\n")
+    print("| 类型 | 文件预算 | 接入数 | 超预算数 |\n|---|---:|---:|---:|")
+    groups = {"same_chip_boards": "同芯片新板", "new_chips": "新芯片"}
+    for key, label in groups.items():
+        group = audit[key]
+        print(f"| {label} | {audit['budgets'][key]} | {group['count']} | {group['over_budget']} |")
+    print("\n新板统计提交内全部文件，改动板目录外文件也算超预算。新芯片只统计改动的已有非本芯片文件。\n")
+    for key in groups:
+        for entry in audit[key]["entries"]:
+            outside = f"（板目录外 {entry['outside_board']}）" if entry.get("outside_board") else ""
+            status = "超预算" if entry["over_budget"] else "预算内"
+            print(f"- `{entry['commit'][:12]}` `{entry['path']}` · {entry['files']} 文件{outside} · {status}")
+    print()
+
+
 def markdown(report):
     print("| 指标 | 名称 | 值 |\n|---|---|---|")
     for i, label in enumerate(LABELS, 1):
@@ -763,6 +853,7 @@ def markdown(report):
             print(f"| {path} | {factor} |")
         print()
 
+    markdown_friction(report["onboarding_friction"])
     if "issues" in report:
         print("### 台账关联 Issue\n")
         for number, state in report["issues"].items():
@@ -779,12 +870,16 @@ def markdown(report):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--format", choices=("json", "md", "json,md"), default="json")
+    parser.add_argument("--friction-days", type=int, default=30,
+                        help="Onboarding history window in days (default 30)")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--diff", metavar="REF")
     mode.add_argument("--check-orphan-issues", action="store_true",
                       help="Require open GitHub issues (online, exit 2 on lookup failure)")
     mode.add_argument("--weekly-dir", type=Path, help="Write metrics.json and metrics.md with issue status")
     args = parser.parse_args()
+    if args.friction_days < 1:
+        parser.error("--friction-days must be positive")
     files = worktree()
     if args.check_orphan_issues:
         return check_orphan_issues(files)
@@ -805,10 +900,11 @@ def main():
         return compare(scan(old, unchanged=unchanged), scan(files, unchanged=unchanged),
                        dual_error=dual_error)
     dual_tracks(files)
-    report = summarize(scan(files))
+    head = git("rev-parse", "--revs-only", "HEAD").decode().strip()
+    report = summarize(scan(files), head, args.friction_days)
     if args.weekly_dir:
         report["issues"] = issue_states(files)
-        report["commit"] = git("rev-parse", "HEAD").decode().strip()
+        report["commit"] = head
         args.weekly_dir.mkdir(parents=True, exist_ok=True)
         (args.weekly_dir / "metrics.json").write_text(
             json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")

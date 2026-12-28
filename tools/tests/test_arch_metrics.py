@@ -7,6 +7,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 TOOL = Path(__file__).resolve().parents[1] / "arch_metrics.py"
@@ -66,6 +67,108 @@ class MetricsRepo(unittest.TestCase):
 
 
 class MetricsTest(MetricsRepo):
+    def test_board_friction_and_reports(self):
+        for name in ("board.json", "README.md", "board_hooks.c", "sdkconfig.defaults"):
+            self.write("boards/demo/panel/" + name, name)
+        self.commit("add panel")
+        self.git("mv", "boards/demo/panel", "boards/demo/renamed")
+        self.commit("rename panel")
+        self.write("boards/demo/renamed/board.json", "edit")
+        self.write("boards/demo/nested/other/board.json", "{}")
+        self.commit("edit existing board")
+        self.write("boards/demo/large/board.json", "{}")
+        for i in range(4):
+            self.write(f"boards/demo/large/file {i}", "x")
+        self.commit("five files")
+        self.write("boards/demo/shared/board.json", "{}")
+        self.write("tools/shared.py", "pass")
+        self.commit("outside board directory")
+
+        raw, md = self.cli("--format", "json,md").split("\n\n| 指标")
+        audit = json.loads(raw)["onboarding_friction"]
+        self.assertEqual(audit["window_days"], 30)
+        self.assertEqual(audit["budgets"], {"same_chip_boards": 4, "new_chips": 8})
+        group = audit["same_chip_boards"]
+        self.assertEqual((group["count"], group["over_budget"]), (3, 2))
+        self.assertEqual({e["path"]: (e["files"], e["outside_board"], e["over_budget"])
+                          for e in group["entries"]}, {
+            "boards/demo/panel": (4, 0, False),
+            "boards/demo/large": (5, 0, True),
+            "boards/demo/shared": (2, 1, True),
+        })
+        self.assertIn("同芯片新板 | 4 | 3 | 2", md)
+        self.assertIn("boards/demo/large", md)
+        self.assertIn("超预算", md)
+        self.assertEqual(self.cli("--diff", "HEAD~1"), "0 regression(s)\n")
+
+    def test_chip_friction_counts_existing_files_once(self):
+        for i in range(9):
+            self.write(f"shared/{i}", "base")
+        self.write("firmware/alpha/app/main.c", "old")
+        self.write("port/existing/old.c", "old")
+        self.commit("seed an existing port")
+        for folder in ("common", "include", "tests", "existing", "alpha"):
+            self.write(f"port/{folder}/new.c", "new")
+        self.write("port/alpha/nested/second.c", "second")
+        self.write("firmware/alpha/app/main.c", "updated")
+        self.write("boards/demo/first/board.json", '{"platform":"alpha"}')
+        for i in range(8):
+            self.write(f"shared/{i}", "updated")
+        self.commit("introduce alpha with first board")
+        self.write("port/beta/new.c", "new")
+        self.git("mv", "shared/8", "shared/renamed")
+        (self.root / "shared/7").unlink()
+        for i in range(7):
+            self.write(f"shared/{i}", "changed again")
+        self.commit("introduce beta")
+
+        audit = json.loads(self.cli())["onboarding_friction"]
+        self.assertEqual(audit["same_chip_boards"]["count"], 0)
+        group = audit["new_chips"]
+        self.assertEqual((group["count"], group["over_budget"]), (3, 1))
+        self.assertEqual({e["path"]: (e["files"], e["over_budget"]) for e in group["entries"]},
+                         {"port/existing": (0, False), "port/alpha": (8, False), "port/beta": (9, True)})
+        self.assertIn("新芯片 | 8 | 3 | 1", self.cli("--format", "md"))
+
+    def test_friction_window_and_parent_outside_window(self):
+        with patch.dict(os.environ, GIT_COMMITTER_DATE=f"{int(time.time()) - 10 * 86400} +0000"):
+            self.write("port/early/first.c", "old")
+            self.commit("older port")
+        self.write("port/early/second.c", "recent")
+        self.commit("extend an older port")
+        self.assertEqual(json.loads(self.cli())["onboarding_friction"]["new_chips"]["count"], 1)
+        report = json.loads(self.cli("--friction-days", "7"))
+        self.assertEqual(report["onboarding_friction"]["window_days"], 7)
+        self.assertEqual(report["onboarding_friction"]["new_chips"]["count"], 0)
+        self.assertIn("30d", report["history"])
+        self.cli("--friction-days", "0", expected=2)
+
+    def test_friction_mixed_platforms_and_shallow_history(self):
+        self.write("port/old/platform.c", "old")
+        self.commit("existing platform")
+        self.write("port/new/platform.c", "new")
+        self.write("boards/demo/first/board.json", '{"platform":"new"}')
+        self.write("boards/demo/second/board.json", '{"platform":"old"}')
+        self.commit("two boards on different platforms")
+        self.git("clone", "-q", "--depth=2", self.root.as_uri(), "shallow")
+        audit = json.loads(self.cli(subdir="shallow"))["onboarding_friction"]
+        self.assertEqual([e["path"] for e in audit["new_chips"]["entries"]], ["port/new"])
+        self.assertEqual([e["path"] for e in audit["same_chip_boards"]["entries"]], ["boards/demo/second"])
+
+    def test_friction_shallow_boundary_and_empty_history(self):
+        self.write("port/old/old.c", "old")
+        self.write("boards/demo/old/board.json", "{}")
+        self.commit("snapshot")
+        self.git("clone", "-q", "--depth=1", self.root.as_uri(), "shallow")
+        self.git("init", "-q", "empty")
+        for subdir in ("shallow", "empty"):
+            with self.subTest(subdir=subdir):
+                report = json.loads(self.cli(subdir=subdir))
+                self.assertEqual(report["history"]["shallow"], subdir == "shallow")
+                for group in ("same_chip_boards", "new_chips"):
+                    self.assertEqual(report["onboarding_friction"][group]["entries"], [])
+                self.assertIn("接入摩擦", self.cli("--format", "md", subdir=subdir))
+
     def test_assembly_metrics(self):
         path = "assembly/root.c"
         self.write(path, "int a;\n" * 1502)
@@ -198,8 +301,10 @@ class MetricsTest(MetricsRepo):
         with patch.dict(os.environ, PATH=str(self.root) + os.pathsep + os.environ["PATH"]):
             self.cli("--weekly-dir", "reports")
         report = json.loads((self.root / "reports/metrics.json").read_text())
+        self.assertEqual(report["onboarding_friction"]["window_days"], 30)
         self.assertEqual(report["issues"], {"1": "closed", "2": "open", "3": "unknown"})
         md = (self.root / "reports/metrics.md").read_text()
+        self.assertIn("接入摩擦", md)
         self.assertEqual(md.count("🔴 #1"), 1)
         self.assertNotIn("🔴 #2", md)
         self.assertIn("🟡 #3", md)
