@@ -103,7 +103,6 @@ add_subdirectory("${XT_ROOT}/app/ui_core" ui_core)
 add_subdirectory("${XT_ROOT}/app/ui_themes/lcd_kit" lcd_kit)
 # main and the foreground loop form the Linux launcher. Keep its hook
 # record private to the executable.
-set(UI "${XT_ROOT}/app/companion_ui/large")
 add_executable(${XT_LINUX_PROGRAM} "${XT_ROOT}/firmware/linux/app/main.c")
 add_subdirectory("${XT_ROOT}/app/companion_ui" companion_ui)
 xt_module(xt_ui app/ui_themes/lcd480/src/theme_lcd480.c app/ui_themes/lcd480/src/lcd480_background.c
@@ -230,7 +229,7 @@ target_link_libraries(xt_core PUBLIC xt_common xt_media PRIVATE xt_net)
 add_dependencies(${XT_LINUX_PROGRAM} xt_peripherals)
 target_compile_options(${XT_LINUX_PROGRAM} PRIVATE -Wall -Wextra -Werror)
 target_include_directories(${XT_LINUX_PROGRAM} PRIVATE "${XT_ROOT}/port/include" "${XT_ROOT}/port/linux"
-    "${XT_ROOT}/net/linux" "${UI}/src")
+    "${XT_ROOT}/net/linux")
 target_link_directories(${XT_LINUX_PROGRAM} PRIVATE "${DEPS}/lib" "${MEDIA}/lib")
 target_link_options(${XT_LINUX_PROGRAM} PRIVATE "LINKER:-u,xiaotai_media_prompt_start"
     "-Wl,-rpath-link,${DEPS}/lib" "-Wl,-rpath-link,${MEDIA}/lib")

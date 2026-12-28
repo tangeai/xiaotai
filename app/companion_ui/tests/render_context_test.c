@@ -1,37 +1,36 @@
 // SPDX-License-Identifier: MIT
 #include "render_context.h"
-#include "xiaotai/port/mem.h"
+#include "xiaotai_mem_host.h"
 #include <assert.h>
 #include <stdio.h>
-#include <string.h>
 
-static int fail;
-void *__real_xiaotai_mem_alloc(xiaotai_mem_kind_t kind, size_t size);
-void *__wrap_xiaotai_mem_alloc(xiaotai_mem_kind_t kind, size_t size)
-{
-    assert(kind == XIAOTAI_MEM_BULK);
-    return fail ? NULL : __real_xiaotai_mem_alloc(kind, size);
-}
 int main(void)
 {
     assert(xt_render_bind());
     assert(xt_render_is_current());
     uint64_t first = ui_platform_millis();
     assert(ui_platform_millis() >= first);
-    xt_ui_free(NULL);
-    assert(!xt_ui_alloc(SIZE_MAX));
-    unsigned char *p = xt_ui_resize(NULL, 13);
-    assert(p && (uintptr_t)p % _Alignof(max_align_t) == 0);
-    memset(p, 0xa5, 13);
-    assert(!xt_ui_resize(p, SIZE_MAX));
-    fail = 1;
-    assert(!xt_ui_resize(p, 71));
-    assert(p[0] == 0xa5 && p[12] == 0xa5);
-    fail = 0;
-    p = xt_ui_resize(p, 71);
-    assert(p && p[12] == 0xa5);
-    p = xt_ui_resize(p, 4);
-    assert(p && p[3] == 0xa5);
-    assert(!xt_ui_resize(p, 0));
-    puts("UI allocator: alignment, overflow, allocation failure, resize and release passed");
+
+    xiaotai_mem_host_clear();
+    xiaotai_mem_host_ledger_start();
+    xt_surface_free(NULL);
+    assert(!xt_surface_pixels(0, 4));
+    assert(!xt_surface_pixels(1, 0));
+    assert(!xt_surface_pixels(SIZE_MAX / 4 + 1, 4));
+    assert(!xiaotai_mem_host_allocations());
+    xiaotai_mem_host_fail_nth(1);
+    assert(!xt_surface_pixels(13, sizeof(uint32_t)));
+    assert(!xiaotai_mem_host_fail_pending());
+    assert(!xiaotai_mem_host_outstanding());
+
+    uint32_t *pixels = xt_surface_pixels(13, sizeof(*pixels));
+    assert(pixels && (uintptr_t)pixels % _Alignof(uint32_t) == 0);
+    xiaotai_mem_host_ledger_entry_t entry;
+    size_t count;
+    assert(xiaotai_mem_host_ledger_snapshot(&entry, 1, &count));
+    assert(count == 1 && entry.kind == XIAOTAI_MEM_BULK && entry.bytes == 13 * sizeof(*pixels));
+    for (unsigned i = 0; i < 13; ++i) assert(!pixels[i]);
+    xt_surface_free(pixels);
+    assert(!xiaotai_mem_host_outstanding());
+    puts("UI surface: ownership, overflow, allocation failure, zeroed pixels and release passed");
 }

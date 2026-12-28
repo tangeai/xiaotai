@@ -4,7 +4,7 @@
 #include "foreground.h"
 #include "companion_console.h"
 #include "xiaotai/ui_contract.h"
-#include "render_context.h"
+#include "../src/render_context.h"
 #include <errno.h>
 
 int xt_live_foreground(const void *context, void (*tick)(void))

@@ -19,9 +19,38 @@ xiaotai_err_t xiaotai_ui_post(const xiaotai_ui_request_t *req)
     return XIAOTAI_OK;
 }
 
-/* Other panel projections are not used by navigation. */
-int panel_network(const xiaotai_ui_snapshot_t *s, AppNetworkSnapshot *n) { (void)s; (void)n; return 0; }
+/* The local sensor services are independent of room and network snapshots. */
 int panel_sensors(const xiaotai_ui_snapshot_t *s, const AppUiRead *r) { (void)s; (void)r; return 0; }
+
+static xiaotai_err_t wifi_result;
+xiaotai_err_t xiaotai_ui_network_view(uint64_t revision, xiaotai_ui_network_view_t *net)
+{
+    assert(revision == 7);
+    *net = (xiaotai_ui_network_view_t){.has_ipv4 = 1, .ipv4 = "192.0.2.1"};
+    return XIAOTAI_OK;
+}
+xiaotai_err_t xiaotai_ui_wifi_view(uint64_t revision, xiaotai_ui_wifi_view_t *wifi)
+{
+    assert(revision == 7);
+    if (!wifi_result) *wifi = (xiaotai_ui_wifi_view_t){.connecting = 1, .count = 2, .list_revision = 8};
+    return wifi_result;
+}
+
+static void verify_console_network(void)
+{
+    AppNetworkSnapshot net = {.has_ip = 1};
+    const AppUiRead read = {.network = &net};
+    assert(!panel_companion_read(&read) && !net.has_ip && !net.connecting);
+    snap.network_revision = 7;
+    assert(!panel_companion_read(&read) && net.has_ip && net.connecting);
+    assert(!strcmp(net.ipv4, "192.0.2.1"));
+    wifi_result = XIAOTAI_ERR_BUSY;
+    assert(panel_companion_read(&read) == -EAGAIN && net.connecting);
+    wifi_result = XIAOTAI_ERR_NOT_SUPPORTED;
+    assert(!panel_companion_read(&read) && net.has_ip && !net.connecting);
+    assert(!posts);
+    snap.network_revision = 0;
+}
 
 xiaotai_err_t xiaotai_ui_ringing_call(uint64_t revision, uint16_t index, xiaotai_ui_call_t *out, uint8_t *wechat)
 {
@@ -81,6 +110,7 @@ int main(void)
     assert(!panel_expression_key(COMPANION_FACE_COUNT << 1));
     assert(!panel_expression_key(UINT32_MAX));
     assert(!strcmp(panel_expression_key(1), companion_faces[0].key));
+    verify_console_network();
     verify_room_input();
     verify_room_projection();
     snapshot_result = XIAOTAI_ERR_BUSY;
