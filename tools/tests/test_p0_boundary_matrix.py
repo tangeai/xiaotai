@@ -86,7 +86,7 @@ class Fixture(unittest.TestCase):
             path = f"{owner}/include/xiaotai/{name}.h"
             write(self.root, path)
 
-    def probe(self, path, code, allowed=False, *, line=2):
+    def probe(self, path, code, allowed=False, *, line=2, rule=None):
         # 每次只有一处待测语句。其他文件、其他行的诊断不能代替本例。
         with self.subTest(path=path, code=code, allowed=allowed):
             prefix = "" if code.startswith("/* Generated") else "\n"
@@ -95,6 +95,8 @@ class Fixture(unittest.TestCase):
                 hits = [f for f in boundaries.check_sources(self.root) if f.path == path]
                 if allowed:
                     self.assertEqual([], hits)
+                elif rule:
+                    self.assertIn((line, rule), [(f.line, f.rule) for f in hits])
                 else:
                     self.assertTrue(any(f.line == line and f.rule and f.message for f in hits), hits)
             finally:
@@ -108,6 +110,12 @@ class AssemblyBoundary(Fixture):
         subprocess.run(["cmake", "-S", REPO / "assembly", "-B", build], check=True)
         subprocess.run(["cmake", "--build", build, "--target", "assembly_providers_test"], check=True)
         subprocess.run(["ctest", "-R", "^assembly_providers$", "--output-on-failure"], cwd=build, check=True)
+
+    def test_cloud_wiring(self):
+        write(self.root, "core/cloud/include/xiaotai/cloud_live.h")
+        write(self.root, "core/cloud/src/private.h")
+        self.probe("assembly/root.c", '#include "xiaotai/cloud_live.h"', True)
+        self.probe("assembly/root.c", '#include "../core/cloud/src/private.h"', rule="CR-01")
 
     def test_public_wiring(self):
         for key, owner in {
@@ -455,6 +463,15 @@ class BoundaryMatrix(Fixture):
         self.probe(NET, '#include "xiaotai/media.h"')
         self.probe(CORE, '#include "xiaotai/api.h"\nxiaotai_api_result_t result;')
         self.probe(NET, '#include "xiaotai/media.h"\nunsigned frame = XIAOTAI_MEDIA_NET_FRAME;')
+
+    def test_linux_app_start(self):
+        include = '#include "xiaotai/app_start.h"'
+        self.probe("firmware/linux/app/main.c", include, True)
+        self.probe("firmware/linux/app/main.c", '#include "xiaotai/esp_app.h"', rule="CR-01")
+        for path in ("firmware/linux/app/other.c", "firmware/linux/tests/main.c",
+                     "firmware/linux/app/tests/main.c", "firmware/demo/app/main.c"):
+            self.probe(path, include, rule="CR-01")
+        self.assertIsNone(boundaries.MAIN_ENTRY_RE.match("core/cloud/assembly/live_start.c"))
 
     def test_cr01_app_start(self):
         self.probe(BOOT, '#include "xiaotai/app_start.h"', True)
