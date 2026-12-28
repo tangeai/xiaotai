@@ -22,6 +22,9 @@
 #include "xiaotai/port/touch.h"
 #include "xiaotai/port/tensor.h"
 #include <stddef.h>
+#ifndef __cplusplus
+#include <stdalign.h>
+#endif
 
 #ifdef __cplusplus
 #define CHECK_LAYOUT static_assert
@@ -148,6 +151,31 @@ CHECK_LAYOUT(XIAOTAI_CAMERA_API_VERSION_MINOR >= 3U && XIAOTAI_CAMERA_CAPTURE ==
              XIAOTAI_CAMERA_KEYFRAME == 2U && XIAOTAI_CAMERA_ENC_1280X720 == 4U &&
              XIAOTAI_CAMERA_ENC_960X720 == 8U && XIAOTAI_CAMERA_ENC_720X960 == 16U,
              "optional encoded geometry without changing stream operations");
+TABLE(camera_csi, 13);
+CHECK_LAYOUT(XIAOTAI_CAMERA_API_VERSION_MINOR >= 4U && XIAOTAI_CAMERA_CSI_QUEUE == 32U &&
+             offsetof(xiaotai_camera_csi_ops_t, base) == 0 &&
+             offsetof(xiaotai_camera_csi_ops_t, prepare_csi) == sizeof(xiaotai_camera_control_ops_t) &&
+             offsetof(xiaotai_camera_csi_ops_t, open_csi) == 10 * sizeof(void *) &&
+             offsetof(xiaotai_camera_csi_ops_t, start_csi) == 11 * sizeof(void *) &&
+             offsetof(xiaotai_camera_csi_ops_t, csi_info) == 12 * sizeof(void *),
+             "camera 1.4 keeps all nine existing slots");
+CHECK_LAYOUT(sizeof(xiaotai_camera_csi_options_t) == 24 &&
+             ALIGN(xiaotai_camera_csi_options_t) == ALIGN(uint32_t) &&
+             offsetof(xiaotai_camera_csi_options_t, struct_size) == 0 &&
+             offsetof(xiaotai_camera_csi_options_t, fps) == 4 &&
+             offsetof(xiaotai_camera_csi_options_t, buffers) == 8 &&
+             offsetof(xiaotai_camera_csi_options_t, exposure_us) == 12 &&
+             offsetof(xiaotai_camera_csi_options_t, flip) == 16 &&
+             offsetof(xiaotai_camera_csi_options_t, mirror) == 20 &&
+             XIAOTAI_CAMERA_KEEP == 0 && XIAOTAI_CAMERA_OFF == 1 && XIAOTAI_CAMERA_ON == 2 &&
+             XIAOTAI_CAMERA_EXPOSURE_AUTO == UINT32_MAX, "CSI mode and sensor controls");
+CHECK_LAYOUT(sizeof(xiaotai_camera_csi_info_t) == 20 &&
+             ALIGN(xiaotai_camera_csi_info_t) == ALIGN(uint32_t) &&
+             offsetof(xiaotai_camera_csi_info_t, struct_size) == 0 &&
+             offsetof(xiaotai_camera_csi_info_t, sequence) == 4 &&
+             offsetof(xiaotai_camera_csi_info_t, skipped) == 8 &&
+             offsetof(xiaotai_camera_csi_info_t, errors) == 12 &&
+             offsetof(xiaotai_camera_csi_info_t, buffers) == 16, "CSI loan metadata");
 TABLE(display, 7);
 TABLE(codec, 7);
 TABLE(codec_jpeg, 8);
@@ -776,6 +804,285 @@ static int test_controls(void)
     cap.ops = &v1;
     cap.ops_size = sizeof(v1);
     REQUIRE(chip_check_cap(&cap, cap.id, 0) == XIAOTAI_OK);
+    return 0;
+}
+
+/* A fixed 8x4 sensor mode. Three requested slots, two granted. */
+static xiaotai_stream_t csi_stream;
+static xiaotai_loan_t csi_loan = {&csi_stream};
+static enum { CSI_IDLE, CSI_READY, CSI_CONFIGURED, CSI_RUNNING, CSI_STOPPING } csi_state;
+static xiaotai_err_t csi_start_error, csi_return_error, csi_drain_error;
+static uint32_t csi_ready, csi_index;
+static int csi_controller_open[2] = {0, 1};
+static uint32_t csi_controller;
+static xiaotai_err_t csi_cleanup_error;
+static int csi_isolated;
+static unsigned csi_probes, csi_requested;
+
+static xiaotai_err_t prepare_csi(uint32_t endpoint, uint32_t controller, uint32_t hz)
+{
+    if (endpoint || controller >= sizeof(csi_controller_open) / sizeof(csi_controller_open[0]))
+        return XIAOTAI_ERR_NOT_FOUND;
+    if (!csi_controller_open[controller]) return XIAOTAI_ERR_INVALID_STATE;
+    if (hz && hz != 100000U) return XIAOTAI_ERR_NOT_SUPPORTED;
+    if (csi_state > CSI_READY || (csi_state == CSI_READY && controller != csi_controller))
+        return XIAOTAI_ERR_BUSY;
+    csi_controller = controller;
+    csi_state = CSI_READY;
+    return XIAOTAI_OK;
+}
+
+static xiaotai_err_t open_csi(const xiaotai_stream_config_t *c, const xiaotai_camera_csi_options_t *a,
+                              xiaotai_stream_t **out, uint32_t *alignment)
+{
+    if (!c || !a || !out || !alignment) return XIAOTAI_ERR_INVALID_ARG;
+    if (c->struct_size < sizeof(*c) || a->struct_size < sizeof(*a)) return XIAOTAI_ERR_INVALID_SIZE;
+    if (c->mode != XIAOTAI_CAMERA_CAPTURE || c->rate_hz || c->channels || !c->width || !c->height ||
+        ((c->width | c->height) & 1U) || !a->fps || a->fps > 1000000U || a->buffers > 4 ||
+        (a->exposure_us != XIAOTAI_CAMERA_EXPOSURE_AUTO && a->exposure_us > 1000000U / a->fps) ||
+        a->flip > XIAOTAI_CAMERA_ON || a->mirror > XIAOTAI_CAMERA_ON) return XIAOTAI_ERR_INVALID_ARG;
+    if (c->width / 2 > 64U / 3 / c->height) return XIAOTAI_ERR_INVALID_SIZE;
+    if (c->endpoint) return XIAOTAI_ERR_NOT_FOUND;
+    if (c->format != XIAOTAI_FORMAT_YUV420_PAIRED) return XIAOTAI_ERR_NOT_SUPPORTED;
+    if (csi_state == CSI_IDLE) return XIAOTAI_ERR_INVALID_STATE;
+    if (csi_state != CSI_READY) return XIAOTAI_ERR_BUSY;
+    if (csi_isolated) {
+        if (csi_cleanup_error) return csi_cleanup_error;
+        csi_isolated = 0;
+    }
+    ++csi_probes;
+    if (c->width != 8 || c->height != 4 || a->fps != 45 || a->buffers == 1 ||
+        a->mirror != XIAOTAI_CAMERA_KEEP) {
+        if (csi_cleanup_error) {
+            csi_isolated = 1;
+            return csi_cleanup_error;
+        }
+        return XIAOTAI_ERR_NOT_SUPPORTED;
+    }
+    csi_requested = a->buffers ? a->buffers : 3;
+    csi_state = CSI_CONFIGURED;
+    *out = &csi_stream;
+    *alignment = 64;
+    return XIAOTAI_OK;
+}
+
+static xiaotai_err_t start_csi(xiaotai_stream_t *s)
+{
+    if (!s) return XIAOTAI_ERR_INVALID_ARG;
+    if (s != &csi_stream || csi_state != CSI_CONFIGURED) return XIAOTAI_ERR_INVALID_STATE;
+    if (csi_start_error) {
+        csi_state = CSI_STOPPING;
+        return csi_start_error;
+    }
+    csi_state = CSI_RUNNING;
+    return XIAOTAI_OK;
+}
+
+static xiaotai_err_t acquire_csi(xiaotai_stream_t *s, xiaotai_loan_t **loan, const uint8_t **data,
+                                 xiaotai_buffer_t *info, uint32_t timeout)
+{
+    alignas(64) static const uint8_t pixels[64] = {1};
+    (void)timeout;
+    if (!s || !loan || !data || !info) return XIAOTAI_ERR_INVALID_ARG;
+    if (info->struct_size < sizeof(*info)) return XIAOTAI_ERR_INVALID_SIZE;
+    if (s != &csi_stream || csi_state != CSI_RUNNING) return XIAOTAI_ERR_INVALID_STATE;
+    if (s->held) return XIAOTAI_ERR_BUSY;
+    if (!csi_ready) return XIAOTAI_ERR_TIMEOUT;
+    if (csi_index >= 2) {
+        csi_state = CSI_STOPPING;
+        return XIAOTAI_ERR_INVALID_RESPONSE;
+    }
+    const xiaotai_buffer_t b = {info->struct_size, sizeof(pixels), 300, 48, 12, 0, 0, 8, 4};
+    *info = b;
+    *data = pixels;
+    *loan = &csi_loan;
+    s->held = 1;
+    return XIAOTAI_OK;
+}
+
+static xiaotai_err_t csi_info(xiaotai_loan_t *loan, xiaotai_camera_csi_info_t *out)
+{
+    if (!loan || !out) return XIAOTAI_ERR_INVALID_ARG;
+    if (out->struct_size < sizeof(*out)) return XIAOTAI_ERR_INVALID_SIZE;
+    if (loan != &csi_loan || !csi_stream.held) return XIAOTAI_ERR_INVALID_STATE;
+    const xiaotai_camera_csi_info_t frame = {out->struct_size, 3, csi_ready - 1, 1, 2};
+    *out = frame;
+    return XIAOTAI_OK;
+}
+
+static xiaotai_err_t release_csi(xiaotai_loan_t *loan)
+{
+    if (!loan) return XIAOTAI_ERR_INVALID_ARG;
+    if (loan != &csi_loan || !csi_stream.held) return XIAOTAI_ERR_INVALID_STATE;
+    if (csi_return_error) return csi_return_error;
+    csi_stream.held = csi_ready = 0;
+    return XIAOTAI_OK;
+}
+
+static xiaotai_err_t close_csi(xiaotai_stream_t *s, uint32_t timeout)
+{
+    if (!s) return XIAOTAI_ERR_INVALID_ARG;
+    if (s != &csi_stream || csi_state < CSI_CONFIGURED) return XIAOTAI_ERR_INVALID_STATE;
+    csi_state = CSI_STOPPING;
+    if (s->held) return XIAOTAI_ERR_BUSY;
+    if (!timeout) return XIAOTAI_ERR_TIMEOUT;
+    if (csi_drain_error) return csi_drain_error;
+    csi_ready = csi_index = 0;
+    csi_state = CSI_READY;
+    return XIAOTAI_OK;
+}
+
+static int test_camera_csi(void)
+{
+    const xiaotai_camera_ops_t v1 = {stream_open, acquire_csi, release_csi, NULL, NULL, NULL, close_csi};
+    xiaotai_camera_csi_ops_t ops = {{v1, NULL, NULL}, prepare_csi, open_csi, start_csi, csi_info};
+    xiaotai_chip_cap_t cap = {sizeof(cap), XIAOTAI_CHIP_CAMERA, 1, 4, 0,
+                              XIAOTAI_CAMERA_CAPTURE, 64, sizeof(v1), &v1};
+    REQUIRE(chip_check_cap(&cap, cap.id, 0) == XIAOTAI_OK);
+    cap.features |= XIAOTAI_CAMERA_CSI_QUEUE;
+    REQUIRE(chip_check_cap(&cap, cap.id, 0) == XIAOTAI_ERR_INVALID_SIZE);
+    cap.ops = &ops;
+    cap.ops_size = sizeof(ops) - 1;
+    REQUIRE(chip_check_cap(&cap, cap.id, 0) == XIAOTAI_ERR_INVALID_SIZE);
+    cap.ops_size++;
+    cap.minor = 3;
+    REQUIRE(chip_check_cap(&cap, cap.id, 0) == XIAOTAI_ERR_NOT_SUPPORTED);
+    cap.minor++;
+    cap.features = XIAOTAI_CAMERA_CSI_QUEUE;
+    REQUIRE(chip_check_cap(&cap, cap.id, 0) == XIAOTAI_ERR_NOT_SUPPORTED);
+    cap.features |= XIAOTAI_CAMERA_CAPTURE;
+    const xiaotai_camera_csi_ops_t complete = ops;
+    for (unsigned i = 0; i < 4; ++i) {
+        ops = complete;
+        if (i == 0) ops.prepare_csi = NULL;
+        if (i == 1) ops.open_csi = NULL;
+        if (i == 2) ops.start_csi = NULL;
+        if (i == 3) ops.csi_info = NULL;
+        REQUIRE(chip_check_cap(&cap, cap.id, 0) == XIAOTAI_ERR_NOT_SUPPORTED);
+    }
+    ops = complete;
+    REQUIRE(chip_check_cap(&cap, cap.id, 4) == XIAOTAI_OK);
+    const xiaotai_camera_control_ops_t nine = {v1, control, key_flag};
+    cap.features |= XIAOTAI_CAMERA_KEYFRAME;
+    cap.ops = &nine;
+    cap.ops_size = sizeof(nine);
+    REQUIRE(chip_check_cap(&cap, cap.id, 4) == XIAOTAI_ERR_INVALID_SIZE);
+    cap.ops = &ops;
+    cap.ops_size = sizeof(ops);
+    REQUIRE(chip_check_cap(&cap, cap.id, 4) == XIAOTAI_ERR_NOT_SUPPORTED);
+    ops.base = nine;
+    REQUIRE(chip_check_cap(&cap, cap.id, 4) == XIAOTAI_OK);
+    const xiaotai_camera_ops_t *io = &ops.base.stream;
+    xiaotai_stream_config_t c = {sizeof(c), 0, XIAOTAI_CAMERA_CAPTURE, XIAOTAI_FORMAT_YUV420_PAIRED, 8, 4, 0, 0};
+    xiaotai_camera_csi_options_t a = {sizeof(a), 45, 3, 22222, XIAOTAI_CAMERA_ON, XIAOTAI_CAMERA_KEEP};
+    xiaotai_stream_t *s = NULL;
+    uint32_t alignment = 7;
+    REQUIRE(ops.prepare_csi(1, 0, 0) == XIAOTAI_ERR_NOT_FOUND);
+    REQUIRE(ops.prepare_csi(0, 2, 0) == XIAOTAI_ERR_NOT_FOUND);
+    REQUIRE(ops.prepare_csi(0, 0, 0) == XIAOTAI_ERR_INVALID_STATE);
+    REQUIRE(ops.open_csi(&c, &a, &s, &alignment) == XIAOTAI_ERR_INVALID_STATE);
+    c.width = 6; /* Well formed but unsupported by the sensor. */
+    REQUIRE(ops.open_csi(&c, &a, &s, &alignment) == XIAOTAI_ERR_INVALID_STATE);
+    c.format = XIAOTAI_FORMAT_NV12;
+    REQUIRE(ops.open_csi(&c, &a, &s, &alignment) == XIAOTAI_ERR_NOT_SUPPORTED);
+    c.format = XIAOTAI_FORMAT_YUV420_PAIRED;
+    REQUIRE(!s && alignment == 7 && !csi_probes);
+    /* The caller keeps controller 0 open across stream closes until endpoint unbind. */
+    csi_controller_open[0] = 1;
+    REQUIRE(ops.prepare_csi(0, 0, 400000) == XIAOTAI_ERR_NOT_SUPPORTED);
+    REQUIRE(ops.prepare_csi(0, 0, 0) == XIAOTAI_OK && ops.prepare_csi(0, 0, 100000) == XIAOTAI_OK);
+    REQUIRE(ops.prepare_csi(0, 1, 0) == XIAOTAI_ERR_BUSY);
+    /* Failed rollback isolates the device. Retry cleanup before another probe. */
+    csi_cleanup_error = XIAOTAI_FAIL;
+    REQUIRE(ops.open_csi(&c, &a, &s, &alignment) == XIAOTAI_FAIL && csi_probes == 1);
+    csi_cleanup_error = XIAOTAI_ERR_TIMEOUT;
+    c.mode |= XIAOTAI_CAMERA_CSI_QUEUE;
+    REQUIRE(ops.open_csi(&c, &a, &s, &alignment) == XIAOTAI_ERR_INVALID_ARG);
+    c.mode = XIAOTAI_CAMERA_CAPTURE;
+    REQUIRE(ops.open_csi(&c, &a, &s, &alignment) == XIAOTAI_ERR_TIMEOUT && csi_probes == 1);
+    csi_cleanup_error = XIAOTAI_OK;
+    REQUIRE(ops.open_csi(&c, &a, &s, &alignment) == XIAOTAI_ERR_NOT_SUPPORTED && csi_probes == 2);
+    c.width = 8;
+    a.struct_size--;
+    a.fps = 0;
+    REQUIRE(ops.open_csi(&c, &a, &s, &alignment) == XIAOTAI_ERR_INVALID_SIZE);
+    a.struct_size++;
+    REQUIRE(ops.open_csi(&c, &a, &s, &alignment) == XIAOTAI_ERR_INVALID_ARG);
+    a.fps = 45;
+    a.exposure_us++;
+    REQUIRE(ops.open_csi(&c, &a, &s, &alignment) == XIAOTAI_ERR_INVALID_ARG);
+    a.exposure_us = XIAOTAI_CAMERA_EXPOSURE_AUTO;
+    a.flip = 3;
+    REQUIRE(ops.open_csi(&c, &a, &s, &alignment) == XIAOTAI_ERR_INVALID_ARG);
+    a.flip = XIAOTAI_CAMERA_OFF;
+    a.mirror = XIAOTAI_CAMERA_ON;
+    REQUIRE(ops.open_csi(&c, &a, &s, &alignment) == XIAOTAI_ERR_NOT_SUPPORTED);
+    a.mirror = XIAOTAI_CAMERA_KEEP;
+    a.fps = 30;
+    REQUIRE(ops.open_csi(&c, &a, &s, &alignment) == XIAOTAI_ERR_NOT_SUPPORTED);
+    a.fps = 45;
+    c.width = 7;
+    REQUIRE(ops.open_csi(&c, &a, &s, &alignment) == XIAOTAI_ERR_INVALID_ARG);
+    c.format = XIAOTAI_FORMAT_NV12;
+    c.width = UINT32_MAX - 1U;
+    REQUIRE(ops.open_csi(&c, &a, &s, &alignment) == XIAOTAI_ERR_INVALID_SIZE);
+    c.width = 8;
+    REQUIRE(ops.open_csi(&c, &a, &s, &alignment) == XIAOTAI_ERR_NOT_SUPPORTED);
+    c.format = XIAOTAI_FORMAT_YUV420_PAIRED;
+    a.buffers = 5;
+    REQUIRE(ops.open_csi(&c, &a, &s, &alignment) == XIAOTAI_ERR_INVALID_ARG);
+    REQUIRE(!s && alignment == 7);
+    a.buffers = 0;
+    REQUIRE(ops.open_csi(&c, &a, &s, &alignment) == XIAOTAI_OK && csi_requested == 3);
+    REQUIRE(io->close(s, 10) == XIAOTAI_OK);
+    REQUIRE(ops.prepare_csi(0, 1, 0) == XIAOTAI_ERR_BUSY);
+    REQUIRE(ops.prepare_csi(0, 0, 0) == XIAOTAI_OK);
+    a.buffers = 3;
+    REQUIRE(ops.open_csi(&c, &a, &s, &alignment) == XIAOTAI_OK && s && alignment == 64);
+    xiaotai_loan_t *loan = NULL;
+    const uint8_t *data = NULL;
+    xiaotai_buffer_t b = {sizeof(b), 0, 0, 7, 0, 0, 0, 0, 0};
+    REQUIRE(io->acquire(s, &loan, &data, &b, 0) == XIAOTAI_ERR_INVALID_STATE);
+    REQUIRE(ops.start_csi(s) == XIAOTAI_OK && ops.start_csi(s) == XIAOTAI_ERR_INVALID_STATE);
+    const unsigned probes = csi_probes;
+    c.width = 6;
+    REQUIRE(ops.open_csi(&c, &a, &s, &alignment) == XIAOTAI_ERR_BUSY && csi_probes == probes);
+    c.width = 8;
+    REQUIRE(io->acquire(s, &loan, &data, &b, 0) == XIAOTAI_ERR_TIMEOUT && !loan && !data && b.bytes == 7);
+    csi_ready = 2;
+    REQUIRE(io->acquire(s, &loan, &data, &b, 0) == XIAOTAI_OK && data && loan);
+    REQUIRE((uintptr_t)data % alignment == 0 && b.capacity == 64 && b.bytes == 48 && b.stride == 12);
+    REQUIRE(io->acquire(s, &loan, &data, &b, 0) == XIAOTAI_ERR_BUSY);
+    xiaotai_camera_csi_info_t info = {sizeof(info) - 1, 99, 0, 0, 0};
+    REQUIRE(ops.csi_info(loan, &info) == XIAOTAI_ERR_INVALID_SIZE && info.sequence == 99);
+    info.struct_size++;
+    REQUIRE(ops.csi_info(loan, &info) == XIAOTAI_OK && info.sequence == 3 &&
+            info.skipped == 1 && info.errors == 1 && info.buffers == 2);
+    info.skipped = info.errors = 0;
+    REQUIRE(ops.csi_info(loan, &info) == XIAOTAI_OK && info.skipped == 1 && info.errors == 1);
+    REQUIRE(io->close(s, 0) == XIAOTAI_ERR_BUSY);
+    csi_return_error = XIAOTAI_FAIL;
+    REQUIRE(io->release(loan) == XIAOTAI_FAIL && data[0] == 1 && io->close(s, 0) == XIAOTAI_ERR_BUSY);
+    csi_return_error = XIAOTAI_OK;
+    REQUIRE(io->release(loan) == XIAOTAI_OK && io->close(s, 0) == XIAOTAI_ERR_TIMEOUT);
+    info.sequence = 99;
+    REQUIRE(ops.csi_info(loan, &info) == XIAOTAI_ERR_INVALID_STATE && info.sequence == 99);
+    REQUIRE(io->acquire(s, &loan, &data, &b, 0) == XIAOTAI_ERR_INVALID_STATE);
+    csi_drain_error = XIAOTAI_FAIL;
+    REQUIRE(io->close(s, 10) == XIAOTAI_FAIL && ops.open_csi(&c, &a, &s, &alignment) == XIAOTAI_ERR_BUSY);
+    csi_drain_error = XIAOTAI_OK;
+    REQUIRE(io->close(s, 10) == XIAOTAI_OK);
+    REQUIRE(ops.open_csi(&c, &a, &s, &alignment) == XIAOTAI_OK);
+    csi_start_error = XIAOTAI_FAIL;
+    REQUIRE(ops.start_csi(s) == XIAOTAI_FAIL);
+    REQUIRE(ops.start_csi(s) == XIAOTAI_ERR_INVALID_STATE && io->close(s, 10) == XIAOTAI_OK);
+    csi_start_error = XIAOTAI_OK;
+    REQUIRE(ops.open_csi(&c, &a, &s, &alignment) == XIAOTAI_OK && ops.start_csi(s) == XIAOTAI_OK);
+    csi_ready = 1;
+    csi_index = 2; /* Within the request, outside the actual grant. */
+    REQUIRE(io->acquire(s, &loan, &data, &b, 0) == XIAOTAI_ERR_INVALID_RESPONSE);
+    REQUIRE(io->acquire(s, &loan, &data, &b, 0) == XIAOTAI_ERR_INVALID_STATE);
+    REQUIRE(io->close(s, UINT32_MAX) == XIAOTAI_OK);
     return 0;
 }
 
@@ -1864,6 +2171,7 @@ int main(void)
     REQUIRE(test_h264_config() == 0);
     REQUIRE(test_stream() == 0);
     REQUIRE(test_controls() == 0);
+    REQUIRE(test_camera_csi() == 0);
     REQUIRE(test_tensor() == 0);
     return 0;
 }
