@@ -2,6 +2,7 @@
 /* Device presence over the port's MQTT client: include/xiaotai/presence.h. */
 #include "../internal/presence_frame.h"
 #include "xiaotai/port/atomic.h"
+#include "xiaotai/port/os.h"
 #include <stdio.h>
 #include <string.h>
 #include "xiaotai/framework.h"
@@ -23,12 +24,14 @@ struct xiaotai_presence {
     char frame_topic[XIAOTAI_MQTT_TOPIC_MAX];
     char reply_topic[XIAOTAI_MQTT_TOPIC_MAX];
     atomic_bool online, retry, heartbeat;
+    atomic_uint_least32_t contacts_due_ms;
     atomic_uint revision, high, low;
     atomic_uint_least32_t counters[COUNTERS];
     /* Client task only. */
     uint64_t generation;
     presence_origin_t first;
     bool delivered;
+    uint32_t contacts_delay_ms;
     uint32_t heartbeat_seq, online_seq;
     int32_t subscribe_id;
     xiaotai_signal_scan_t scan;
@@ -66,6 +69,7 @@ static void publish_connection(xiaotai_presence_t *p, uint64_t generation)
     atomic_fetch_add(&p->revision, 1U);
     p->delivered = false;
     atomic_store(&p->retry, false);
+    atomic_store(&p->contacts_due_ms, 0);
 }
 
 xiaotai_err_t presence_connection(xiaotai_presence_t *p, uint64_t *out)
@@ -160,9 +164,49 @@ static void deliver_unbind(xiaotai_presence_t *p)
     atomic_store(&p->retry, !p->delivered);
 }
 
+enum { CONTACTS_RETRY_MS = 100, CONTACTS_RETRY_MAX_MS = 1600 };
+
+/* The MQTT task owns the backoff. Publish only a wrapping 32-bit deadline
+ * for the scheduler, with zero reserved for a clean connection. */
+static void schedule_contacts(xiaotai_presence_t *p, uint32_t delay_ms)
+{
+    p->contacts_delay_ms = delay_ms;
+    uint32_t due = (uint32_t)(xiaotai_time_us() / 1000) + delay_ms;
+    atomic_store(&p->contacts_due_ms, due ? due : 1U);
+}
+
+void presence_defer_contacts(xiaotai_presence_t *p)
+{
+    if (!atomic_load(&p->contacts_due_ms)) schedule_contacts(p, CONTACTS_RETRY_MS);
+}
+
+bool presence_coalesce_contacts(xiaotai_presence_t *p)
+{
+    if (atomic_load(&p->retry)) presence_defer_contacts(p);
+    return atomic_load(&p->contacts_due_ms) != 0;
+}
+
+static bool contacts_due(xiaotai_presence_t *p)
+{
+    uint32_t due = atomic_load(&p->contacts_due_ms);
+    return due && (uint32_t)((uint32_t)(xiaotai_time_us() / 1000) - due) <= INT32_MAX;
+}
+
+static void retry_contacts(xiaotai_presence_t *p)
+{
+    if (!contacts_due(p) || !atomic_load(&p->online)) return;
+    if (!p->receiver(p->receiver_ctx, PRESENCE_CONTACTS_RETRY, p->first, NULL, 0)) {
+        atomic_store(&p->contacts_due_ms, 0);
+        return;
+    }
+    count(p, DROPPED);
+    uint32_t delay = p->contacts_delay_ms * 2U;
+    schedule_contacts(p, delay < CONTACTS_RETRY_MAX_MS ? delay : CONTACTS_RETRY_MAX_MS);
+}
+
 void presence_retry(xiaotai_presence_t *p)
 {
-    if (atomic_load(&p->retry)) (void)xiaotai_mqtt_wake(p->client);
+    if (atomic_load(&p->retry) || contacts_due(p)) (void)xiaotai_mqtt_wake(p->client);
 }
 
 /* MQTT serializes messages. A new first fragment always replaces the
@@ -270,6 +314,7 @@ static void on_mqtt(void *ctx, const xiaotai_mqtt_event_t *event)
     case XIAOTAI_MQTT_DATA: on_data(p, event); break;
     case XIAOTAI_MQTT_WAKE:
         if (atomic_load(&p->retry)) deliver_unbind(p);
+        else retry_contacts(p);
         if (atomic_exchange(&p->heartbeat, false)) on_heartbeat(p);
         break;
     case XIAOTAI_MQTT_ERROR: count(p, ERRORS); break;
@@ -306,6 +351,7 @@ xiaotai_err_t presence_create_receiver(const xiaotai_presence_config_t *config, 
     atomic_init(&p->high, 0);
     atomic_init(&p->low, 0);
     atomic_init(&p->retry, false);
+    atomic_init(&p->contacts_due_ms, 0);
     atomic_init(&p->heartbeat, false);
     for (unsigned i = 0; i < COUNTERS; ++i) atomic_init(&p->counters[i], 0U);
     p->subscribe_id = -1;
