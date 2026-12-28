@@ -38,12 +38,13 @@
  * RAM, 0 without (the internal RAM ledger of the boards without it). */
 #define XIAOTAI_UI_TASK XIAOTAI_CONFIG_BOOL(CONFIG_XIAOTAI_UI_TASK, 0)
 
-/* Priority of each display's UI task. It draws and reads the pointer; it must
- * stay below the audio capture and playout tasks. */
+/* Drawing and asynchronous flush share this priority. The pointer reader
+ * runs one level higher. Keep both below audio capture and playout:
+ * by default, UI 3 < pointer 4 < audio 5. */
 #ifdef CONFIG_XIAOTAI_UI_TASK_PRIORITY
 #define XIAOTAI_UI_TASK_PRIORITY CONFIG_XIAOTAI_UI_TASK_PRIORITY
 #else
-#define XIAOTAI_UI_TASK_PRIORITY 6
+#define XIAOTAI_UI_TASK_PRIORITY 3
 #endif
 
 /* Core the UI task is pinned to; -1: any (xiaotai/port/os.h). Products with
