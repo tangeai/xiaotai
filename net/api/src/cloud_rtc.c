@@ -1948,7 +1948,8 @@ static xiaotai_err_t launch(Session *s, Mode mode, uint64_t generation)
     /* Snapshot under BUSINESS before publishing the run. A later profile
      * must not change the video storage borrowed by this owner. */
     const CloudNoVideo v = s->data->no_video;
-    if (!(v.stream && v.call && v.voip))
+    if (s->data->opts.rtc_video_rx_pool != XIAOTAI_CLOUD_SERVICE_RTC_VIDEO_RX_POOL_DISABLED &&
+        !(v.stream && v.call && v.voip))
         r->pool_frame_bytes = xiaotai_mem_has_external()
             ? CLOUD_RTC_VIDEO_POOL_FRAME_EXTERNAL
             : CLOUD_RTC_VIDEO_POOL_FRAME_INTERNAL;

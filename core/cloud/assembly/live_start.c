@@ -413,6 +413,11 @@ static xiaotai_err_t live_module_init(void)
             .bind_budget_ms = LIVE_START_BIND_BUDGET_MS,
             .cleanup_margin_ms = LIVE_START_CLEANUP_MARGIN_MS,
         };
+        /* Query local receive capability before profile serialization. An
+         * unavailable probe must leave the conservative default intact. */
+        xiaotai_media_video_capabilities_t caps;
+        if (cloud_live_video_capabilities(&caps) == XIAOTAI_MEDIA_OK && !caps.down_mask && !caps.duplex_mask)
+            opts.rtc_video_rx_pool = XIAOTAI_CLOUD_SERVICE_RTC_VIDEO_RX_POOL_DISABLED;
         const size_t url_len = strnlen(s_url, sizeof(opts.builtin_url));
         if (url_len >= sizeof(opts.builtin_url)) {
             XIAOTAI_LOGE(TAG, "discovery url exceeds cloud session capacity");

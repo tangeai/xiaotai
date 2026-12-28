@@ -7,6 +7,17 @@
 #include <stdio.h>
 #include <string.h>
 
+#ifdef FAKE_TIRTC_LISTEN_ONLY
+#include <stdlib.h>
+
+/* A listen-only startup must never request outbound video capacity. */
+size_t TiRtcGetSendBufferUsed(tirtc_conn_t conn)
+{
+    (void)conn;
+    abort();
+}
+#endif
+
 fake_tirtc_t fake_tirtc;
 
 static void log_call(const char *name)
@@ -100,6 +111,9 @@ int TiRtcStart(const char *deviceId, const TIRTCCALLBACKS *cbs)
     if (fake_tirtc.start_result) return fake_tirtc.start_result;
     snprintf(fake_tirtc.device, sizeof fake_tirtc.device, "%s", deviceId);
     fake_tirtc.cbs = cbs;
+#ifdef FAKE_TIRTC_LISTEN_ONLY
+    fake_tirtc.start_inline = 1;
+#endif
     if (fake_tirtc.start_inline && cbs->on_event) cbs->on_event(TIRTC_EVENT_SYS_STARTED, NULL, 0);
     return 0;
 }
@@ -109,6 +123,9 @@ int TiRtcStop(void)
     log_call("stop");
     if (fake_tirtc.stop_result) return fake_tirtc.stop_result;
     ++fake_tirtc.stops;
+#ifdef FAKE_TIRTC_LISTEN_ONLY
+    fake_tirtc.cbs->on_event(TIRTC_EVENT_SYS_STOPPED, NULL, 0);
+#endif
     return 0;
 }
 

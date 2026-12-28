@@ -39,6 +39,7 @@
 #include "xiaotai/live_business.h"
 #include "xiaotai/needs.h"
 #include "xiaotai/port/clock.h"
+#include "xiaotai/port/mem.h"
 #include "xiaotai/port/os.h"
 #include "xiaotai/port/sys.h"
 #include "xiaotai/preferences.h"
@@ -296,6 +297,34 @@ xiaotai_media_status_t __wrap_xiaotai_media_request_key(uint64_t generation)
     return __real_xiaotai_media_request_key(generation);
 }
 
+#ifdef LIVE_RX_POOL_TEST
+static atomic_uint pool_attempts;
+static atomic_bool fail_caps, profile_mqtt, rtc_ready;
+static bool send_only;
+
+xiaotai_err_t __real_xiaotai_live_feed_rtc_event(const xiaotai_cloud_service_rtc_event *event);
+xiaotai_err_t __wrap_xiaotai_live_feed_rtc_event(const xiaotai_cloud_service_rtc_event *event)
+{
+    if (event->state == XIAOTAI_CLOUD_SERVICE_RTC_READY) atomic_store(&rtc_ready, true);
+    return __real_xiaotai_live_feed_rtc_event(event);
+}
+
+void *__real_xiaotai_mem_alloc(xiaotai_mem_kind_t kind, size_t size);
+void *__wrap_xiaotai_mem_alloc(xiaotai_mem_kind_t kind, size_t size)
+{
+    if (kind == XIAOTAI_MEM_BULK && (size == 2U * 65536U || size == 2U * 131072U))
+        atomic_fetch_add(&pool_attempts, 1U);
+    return __real_xiaotai_mem_alloc(kind, size);
+}
+
+xiaotai_media_status_t __real_xiaotai_media_get_video_capabilities(xiaotai_media_video_capabilities_t *);
+xiaotai_media_status_t __wrap_xiaotai_media_get_video_capabilities(xiaotai_media_video_capabilities_t *out)
+{
+    if (atomic_load(&fail_caps)) return XIAOTAI_MEDIA_INVALID;
+    return __real_xiaotai_media_get_video_capabilities(out);
+}
+#endif
+
 static atomic_bool g_has_external_ram;
 static atomic_uint g_live_online_ext_creates;
 static atomic_uint g_live_online_noext_creates;
@@ -405,6 +434,14 @@ xiaotai_err_t __wrap_xiaotai_mqtt_publish(xiaotai_mqtt_t *c, const char *topic, 
                                           xiaotai_mqtt_send_t mode, int32_t *id)
 {
     atomic_fetch_add(&g_mqtt_publishes, 1U);
+#ifdef LIVE_RX_POOL_TEST
+    const char prefix[] = "{\"type\":\"device.profile\",";
+    if (n >= sizeof prefix && !memcmp(data, prefix, sizeof prefix - 1)) {
+        assert(n == sizeof prefix - 2 + strlen(g_last_profile_json));
+        assert(!memcmp((const char *)data + sizeof prefix - 1, g_last_profile_json + 1, n - sizeof prefix + 1));
+        atomic_store(&profile_mqtt, true);
+    }
+#endif
     if (topic && strstr(topic, "guest")) {
         const int injected = atomic_exchange(&g_fail_guest_publish_err, 0);
         if (injected != 0) return (xiaotai_err_t)injected;
@@ -3105,6 +3142,31 @@ static bool extract_json_object(const char *json, const char *key, char *out, si
     return true;
 }
 
+#ifdef LIVE_RX_POOL_TEST
+static void request_rtc(xiaotai_cloud_service_rtc_mode mode, unsigned gen, int64_t deadline)
+{
+    xiaotai_err_t err;
+    do {
+        err = xiaotai_cloud_service_rtc_start(g_last_online_session, mode, gen);
+        if (err == XIAOTAI_ERR_BUSY) xiaotai_delay_ms(1);
+    } while (err == XIAOTAI_ERR_BUSY && xiaotai_time_us() < deadline);
+    assert(err == XIAOTAI_OK);
+}
+
+static void check_receive_pool(int64_t deadline)
+{
+    while (!atomic_load(&profile_mqtt) && xiaotai_time_us() < deadline) xiaotai_delay_ms(1);
+    assert(atomic_load(&profile_mqtt) && g_last_online_session);
+    /* Camera products already start their own passive listener. Never race
+     * that owner with a second start. Each scenario has its own process. */
+    const bool automatic = atomic_load(&g_test_profile_board_mode) == TEST_PROFILE_BOARD_FULL;
+    if (!automatic) request_rtc(XIAOTAI_CLOUD_SERVICE_RTC_LISTEN, 1, deadline);
+    while (!atomic_load(&rtc_ready) && xiaotai_time_us() < deadline) xiaotai_delay_ms(1);
+    assert(atomic_load(&rtc_ready));
+    if (!automatic) request_rtc(XIAOTAI_CLOUD_SERVICE_RTC_IDLE, 1, deadline);
+}
+#endif
+
 static void run_profile_json_case(int board_mode, char *out_json, size_t cap)
 {
     reset_harness();
@@ -3112,6 +3174,10 @@ static void run_profile_json_case(int board_mode, char *out_json, size_t cap)
     xiaotai_http_host_set_responder(prod_http_responder, NULL, false);
     memset(g_last_profile_json, 0, sizeof g_last_profile_json);
     if (board_mode == TEST_PROFILE_BOARD_FULL) g_prepare_needs |= XIAOTAI_NEED_CAMERA;
+#ifdef LIVE_RX_POOL_TEST
+    if (send_only) g_prepare_needs &= ~XIAOTAI_NEED_DISPLAY;
+    atomic_store(&profile_mqtt, false);
+#endif
     atomic_store(&g_test_profile_board_mode, board_mode);
     assert(xiaotai_hal_init() == XIAOTAI_OK);
 
@@ -3130,6 +3196,9 @@ static void run_profile_json_case(int board_mode, char *out_json, size_t cap)
     assert(atomic_load(&g_http_profiles) >= 1U);
     assert(strlen(g_last_profile_json) < cap);
     strcpy(out_json, g_last_profile_json);
+#ifdef LIVE_RX_POOL_TEST
+    check_receive_pool(deadline);
+#endif
 
     xiaotai_live_start_reset();
     atomic_store(&g_test_profile_board_mode, TEST_PROFILE_BOARD_NONE);
@@ -4809,6 +4878,29 @@ static void test_bind_voice(void)
 
 int main(int argc, char **argv)
 {
+#ifdef LIVE_RX_POOL_TEST
+    {
+        const char *scenario = argc == 1 ? "audio" : argv[1];
+        send_only = !strcmp(scenario, "send");
+        const bool duplex = !strcmp(scenario, "duplex");
+        const bool receive = !strcmp(scenario, "receive");
+        const bool unknown = !strcmp(scenario, "unavailable");
+        atomic_store(&fail_caps, unknown);
+        const int mode = send_only || duplex ? TEST_PROFILE_BOARD_FULL :
+                         receive ? TEST_PROFILE_BOARD_RECVONLY : TEST_PROFILE_BOARD_NONE;
+        char json[2048];
+        run_profile_json_case(mode, json, sizeof json);
+        assert(atomic_load(&pool_attempts) == (duplex || receive || unknown ? 1U : 0U));
+        assert(!strstr(json, "rtc_video_rx_pool"));
+        if (send_only) {
+            assert(strstr(json, "\"up_video_mt\":[\"h264\"]") && !strstr(json, "\"down_video_mt\":["));
+        } else if (!strcmp(scenario, "audio")) {
+            assert(!strstr(json, "\"up_video_mt\":[") && !strstr(json, "\"down_video_mt\":["));
+            assert(strstr(json, "\"up_video_mt\":\"none\"") && strstr(json, "\"down_video_mt\":\"none\""));
+        }
+        return 0;
+    }
+#endif
 #ifdef LIVE_BIND_VOICE_TEST
     if (argc == 2 && !strcmp(argv[1], "bind_voice")) { test_bind_voice(); return 0; }
 #endif

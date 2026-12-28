@@ -61,6 +61,21 @@ target_link_options(cloud_live_start PRIVATE
     LINKER:--wrap=xiaotai_task_create LINKER:--wrap=xiaotai_mem_has_external
     LINKER:--wrap=xiaotai_kv_backend_commit LINKER:--wrap=xiaotai_media_request_key
     LINKER:--wrap=xiaotai_cloud_service_session_create)
+# Same application entry point, with the real cloud receive-pool path enabled.
+xiaotai_host_test(cloud_live_start_rx_pool SOURCES live_start_test.c
+    LINK xiaotai_live_start live_start_fixture cloud_rx_fixture INCLUDE_ONLY xiaotai_hal)
+target_include_directories(cloud_live_start_rx_pool PRIVATE ../src)
+target_compile_definitions(cloud_live_start_rx_pool PRIVATE LIVE_RX_POOL_TEST=1 LIVE_CONTACT_TEST=1 LIVE_BIND_VOICE_TEST=1)
+target_link_options(cloud_live_start_rx_pool PRIVATE "$<TARGET_PROPERTY:cloud_live_start,LINK_OPTIONS>"
+    LINKER:--wrap=xiaotai_mem_alloc LINKER:--wrap=xiaotai_media_get_video_capabilities
+    LINKER:--wrap=xiaotai_live_feed_rtc_event)
+if(TEST cloud_live_start_rx_pool)
+    foreach(mode send receive duplex unavailable)
+        add_test(NAME cloud_live_start_rx_pool_${mode} COMMAND cloud_live_start_rx_pool ${mode})
+        set_tests_properties(cloud_live_start_rx_pool_${mode} PROPERTIES LABELS cloud TIMEOUT 30)
+    endforeach()
+endif()
+
 if(TEST cloud_live_start)
     set_tests_properties(cloud_live_start PROPERTIES LABELS cloud TIMEOUT 30)
     add_test(NAME cloud_live_start_bind_voice COMMAND cloud_live_start bind_voice)
