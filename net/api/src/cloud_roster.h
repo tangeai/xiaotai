@@ -31,7 +31,7 @@ static void release_members(Members *m)
         erase(m->items, m->capacity * sizeof *m->items);
         xiaotai_mem_free(m->items);
     }
-    *m = (Members){0};
+    *m = (Members){.items = NULL};
 }
 
 /* Only resize an unpublished, unpinned slot. Reuse its storage for mic
@@ -68,7 +68,7 @@ static bool participant(const xiaotai_json_doc_t *doc, int obj, Members *m, bool
     if (left) {
         if (i == m->count) return false;
         memmove(&m->items[i], &m->items[i + 1], (m->count - i - 1) * sizeof(Participant));
-        m->items[--m->count] = (Participant){0};
+        m->items[--m->count] = (Participant){.id = ""};
         return true;
     }
     if (i == m->capacity || (mic && i == m->count)) return false;
@@ -82,7 +82,7 @@ static bool participant(const xiaotai_json_doc_t *doc, int obj, Members *m, bool
         if (label < 0) label = device;
         if (label >= 0 && xiaotai_json_string(doc, label, name, sizeof name, NULL)) return false;
         if (i == m->count) m->count++;
-        *p = (Participant){0};
+        *p = (Participant){.id = ""};
         strcpy(p->id, id);
         strcpy(p->name, *name ? name : id);
     }

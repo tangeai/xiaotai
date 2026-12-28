@@ -178,7 +178,7 @@ typedef struct CloudRtc {
     xiaotai_err_t result;
 } Run;
 
-static bool session_draining(const Session *s)
+static bool session_draining(Session *s)
 {
     return (atomic_load_explicit(&s->gate, memory_order_acquire) & DRAINING) != 0U;
 }
@@ -336,10 +336,10 @@ static xiaotai_rtc_backend_t backend(Run *r)
             .accept_inbound = r->mode == RTC(LISTEN),
             .video_pool = r->pool
                 ? (xiaotai_rtc_tirtc_video_pool_t){r->pool, CLOUD_RTC_VIDEO_POOL_SLOTS, r->pool_frame_bytes}
-                : (xiaotai_rtc_tirtc_video_pool_t){0}});
+                : (xiaotai_rtc_tirtc_video_pool_t){.storage = NULL}});
 #else
     (void)r;
-    return (xiaotai_rtc_backend_t){0};
+    return (xiaotai_rtc_backend_t){.ops = NULL};
 #endif
 }
 
@@ -719,7 +719,7 @@ xiaotai_err_t xiaotai_cloud_service_room_member_read(Session *s, uint64_t gen, u
                                                      xiaotai_cloud_service_room_member *out)
 {
     if (!out) return XIAOTAI_ERR_INVALID_ARG;
-    *out = (xiaotai_cloud_service_room_member){0};
+    *out = (xiaotai_cloud_service_room_member){.revision = 0};
     if (!gen) return XIAOTAI_ERR_INVALID_ARG;
     xiaotai_err_t e = cloud_enter(s, BUSINESS);
     if (e) return e;
@@ -846,7 +846,7 @@ static void release_early(Notification *n)
         erase(n->data, n->size);
         xiaotai_mem_free(n->data);
     }
-    *n = (Notification){0};
+    *n = (Notification){.data = NULL};
 }
 
 /* Only the owner holds these copies, between an inline upcall and CONNECTED.
@@ -1231,7 +1231,8 @@ static Result uplink(uint64_t generation, const Frame *f)
 xiaotai_err_t xiaotai_cloud_media_bridge_bind(Session *s, uint64_t gen, const Options *opt,
                                               xiaotai_frame_sink_t *out)
 {
-    return xiaotai_cloud_media_bridge_bind_audio_profile(s, gen, opt, (xiaotai_media_audio_pair_t){0}, out);
+    const xiaotai_media_audio_pair_t formats = {.up = XIAOTAI_AUDIO_UP_PCMA_8K, .down = XIAOTAI_AUDIO_DOWN_PCMA_8K};
+    return xiaotai_cloud_media_bridge_bind_audio_profile(s, gen, opt, formats, out);
 }
 
 xiaotai_err_t xiaotai_cloud_media_bridge_bind_audio_profile(
@@ -1241,7 +1242,7 @@ xiaotai_err_t xiaotai_cloud_media_bridge_bind_audio_profile(
     if (out)
         *out = NULL;
     if (!out || !opt || !gen ||
-        cloud_audio_check(formats, (CloudAudioCaps){0}, false) == XIAOTAI_ERR_INVALID_ARG)
+        cloud_audio_check(formats, (CloudAudioCaps){.fixed = false}, false) == XIAOTAI_ERR_INVALID_ARG)
         return XIAOTAI_ERR_INVALID_ARG;
     xiaotai_err_t e = cloud_enter(s, BUSINESS);
     if (e)
@@ -2077,7 +2078,7 @@ xiaotai_err_t xiaotai_cloud_service_rtc_connect(Session *s, uint64_t generation,
         /* Access distinguishes a dialled call, an invitation, a room and
          * an assistant. The latter two share stream 1. Never infer a codec
          * from that number or from the packet size. */
-        xiaotai_media_audio_pair_t formats = {0};
+        xiaotai_media_audio_pair_t formats = {.up = XIAOTAI_AUDIO_UP_PCMA_8K, .down = XIAOTAI_AUDIO_DOWN_PCMA_8K};
         if (!r->invitation) {
             if (r->device)
                 formats.down = XIAOTAI_AUDIO_DOWN_TAGGED_PCMA_OR_OPUS;

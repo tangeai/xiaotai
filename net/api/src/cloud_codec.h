@@ -238,7 +238,7 @@ static xiaotai_err_t read_contacts_full(const xiaotai_json_doc_t *doc, Contact *
         int item = xiaotai_json_at(doc, list, i);
         if (item < 0)
             break;
-        Contact c = {0};
+        Contact c = {.id = ""};
         bool valid = contact(doc, item, &c);
         for (size_t j = 0; valid && j < stats->count; j++)
             if (c.source == items[j].source && !strcmp(c.id, items[j].id))
