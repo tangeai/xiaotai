@@ -7,6 +7,7 @@
 #include <os/os.h>
 #include <FreeRTOS.h>
 #include <event_groups.h>
+#include <limits.h>
 #include <queue.h>
 #include <task.h>
 #include <string.h>
@@ -66,16 +67,34 @@ bool xiaotai_in_isr(void)
     return rtos_is_in_interrupt_context() != 0;
 }
 
+/* Keep application tasks above idle and below the timer task (1..8 on BK7258). */
+static unsigned clamp_task_priority(unsigned priority)
+{
+    const unsigned highest = configMAX_PRIORITIES - 2U;
+    /* A negative int passed through the unsigned port API wraps above INT_MAX. */
+    if (priority == 0U || priority > INT_MAX) return 1U;
+    return priority > highest ? highest : priority;
+}
+
+static uint8_t to_beken_priority(unsigned priority)
+{
+    /* Both Armino creators apply BK_PRIORITY_TO_NATIVE_PRIORITY (9 - p).
+     * Undo that inversion here. vTaskPrioritySet takes the native value. */
+    _Static_assert(configMAX_PRIORITIES >= 3 && configMAX_PRIORITIES - 1U <= UINT8_MAX,
+                   "Armino task priority range must fit uint8_t");
+    return (uint8_t)(configMAX_PRIORITIES - 1U - clamp_task_priority(priority));
+}
+
 xiaotai_err_t xiaotai_task_create(const xiaotai_task_config_t *config, xiaotai_task_t *task)
 {
-    if (!config || !config->entry || !config->name || config->stack_bytes == 0U || !task ||
-        config->priority >= configMAX_PRIORITIES) {
+    if (!config || !config->entry || !config->name || config->stack_bytes == 0U || !task) {
         return XIAOTAI_ERR_INVALID_ARG;
     }
+    const uint8_t priority = to_beken_priority(config->priority);
     BK_OBJ(task, task)->handle = NULL;
     bk_err_t rc;
     if (config->stack == XIAOTAI_MEM_BULK && xiaotai_mem_has_external()) {
-        rc = rtos_create_psram_thread(&BK_OBJ(task, task)->handle, (uint8_t)config->priority,
+        rc = rtos_create_psram_thread(&BK_OBJ(task, task)->handle, priority,
                                       config->name, (beken_thread_function_t)config->entry,
                                       config->stack_bytes, (beken_thread_arg_t)config->arg);
     } else {
@@ -86,7 +105,7 @@ xiaotai_err_t xiaotai_task_create(const xiaotai_task_config_t *config, xiaotai_t
          * bk_wrap_sram_malloc) so XIAOTAI_MEM_INTERNAL tasks keep stack and TCB
          * strictly in internal SRAM; FreeRTOS prvDeleteTCB() frees both via
          * vPortFree() after xiaotai_task_exit() -> rtos_delete_thread(NULL). */
-        rc = rtos_create_sram_thread(&BK_OBJ(task, task)->handle, (uint8_t)config->priority,
+        rc = rtos_create_sram_thread(&BK_OBJ(task, task)->handle, priority,
                                      config->name, (beken_thread_function_t)config->entry,
                                      config->stack_bytes, (beken_thread_arg_t)config->arg);
     }
@@ -121,10 +140,9 @@ xiaotai_err_t xiaotai_task_borrow_current(xiaotai_task_t *task)
 
 xiaotai_err_t xiaotai_task_set_current_priority(unsigned priority, unsigned *previous)
 {
-    if (priority >= configMAX_PRIORITIES) return XIAOTAI_ERR_INVALID_ARG;
     if (xiaotai_in_isr()) return XIAOTAI_ERR_INVALID_STATE;
     if (previous) *previous = (unsigned)uxTaskPriorityGet(NULL);
-    vTaskPrioritySet(NULL, (UBaseType_t)priority);
+    vTaskPrioritySet(NULL, (UBaseType_t)clamp_task_priority(priority));
     return XIAOTAI_OK;
 }
 

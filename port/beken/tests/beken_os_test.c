@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
-/* Host unit test for port/beken/os.c verifying mutex timeout dispatch and
- * non-1 kHz configTICK_RATE_HZ (500 Hz) ms -> tick conversion without overflow. */
+/* Host tests for task priorities, stack placement, mutex timeout dispatch
+ * and overflow-safe ms -> tick conversion at 500 Hz. */
 #include "xiaotai/port/os.h"
 
 #include <FreeRTOS.h>
@@ -31,6 +31,7 @@ static struct {
     int notify_calls;
     bk_err_t next_create_rc;
     uint8_t last_priority;
+    UBaseType_t current_priority;
     uint32_t last_stack_bytes;
     const char *last_name;
     void *last_arg;
@@ -143,8 +144,8 @@ void rtos_exit_critical(uint32_t f) { (void)f; }
 
 void taskYIELD(void) {}
 TaskHandle_t xTaskGetCurrentTaskHandle(void) { return (TaskHandle_t)&s_dummy_sram_task; }
-UBaseType_t uxTaskPriorityGet(TaskHandle_t t) { (void)t; return 1U; }
-void vTaskPrioritySet(TaskHandle_t t, UBaseType_t p) { (void)t; (void)p; }
+UBaseType_t uxTaskPriorityGet(TaskHandle_t t) { assert(t == NULL); return m.current_priority; }
+void vTaskPrioritySet(TaskHandle_t t, UBaseType_t p) { assert(t == NULL); m.current_priority = p; }
 UBaseType_t uxTaskGetStackHighWaterMark(TaskHandle_t t) { (void)t; return 64U; }
 BaseType_t xTaskNotifyGive(TaskHandle_t t) { (void)t; ++m.notify_calls; return pdTRUE; }
 uint32_t ulTaskNotifyTake(BaseType_t c, TickType_t t) { (void)c; (void)t; return 1U; }
@@ -178,9 +179,6 @@ static void test_task_stack_placement_and_rollback(void)
     xiaotai_task_config_t bad = base;
     bad.stack_bytes = 0U;
     assert(xiaotai_task_create(&bad, &task) == XIAOTAI_ERR_INVALID_ARG);
-    bad = base;
-    bad.priority = configMAX_PRIORITIES;
-    assert(xiaotai_task_create(&bad, &task) == XIAOTAI_ERR_INVALID_ARG);
     assert(m.sram_create_calls == 0 && m.psram_create_calls == 0 && m.default_create_calls == 0);
 
     /* With PSRAM present, XIAOTAI_MEM_INTERNAL MUST call rtos_create_sram_thread()
@@ -190,7 +188,8 @@ static void test_task_stack_placement_and_rollback(void)
     assert(xiaotai_task_create(&base, &task) == XIAOTAI_OK);
     assert(m.sram_create_calls == 1 && m.psram_create_calls == 0 && m.default_create_calls == 0);
     assert(strcmp(m.last_name, "xiaotai_kv") == 0 && m.last_stack_bytes == 4096U &&
-           m.last_priority == 4U && m.last_arg == &arg_cookie);
+           m.last_arg == &arg_cookie);
+    assert(m.last_priority == 5U);
     assert(xiaotai_task_is_current(&task));
 
     /* XIAOTAI_MEM_DMA also allocates its stack in internal SRAM. */
@@ -241,11 +240,44 @@ static void test_task_stack_placement_and_rollback(void)
     assert(xiaotai_require_internal_stack("easyflash_init") == XIAOTAI_OK);
 }
 
+static void test_task_priorities(void)
+{
+    static const struct {
+        unsigned requested;
+        unsigned effective;
+    } cases[] = {
+        {1U, 1U}, {4U, 4U}, {7U, 7U}, {8U, 8U},
+        {0U, 1U}, {(unsigned)-1, 1U}, {(unsigned)INT_MIN, 1U},
+        {9U, 8U}, {configMAX_PRIORITIES, 8U}, {INT_MAX, 8U},
+    };
+    xiaotai_task_t task;
+    xiaotai_task_config_t cfg = {
+        .name = "priority", .entry = dummy_entry, .stack_bytes = 4096U, .core = XIAOTAI_CORE_ANY,
+    };
+    m.has_external = true;
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        cfg.priority = cases[i].requested;
+        m.current_priority = 3U;
+        unsigned previous = 0U;
+        assert(xiaotai_task_set_current_priority(cfg.priority, &previous) == XIAOTAI_OK);
+        assert(previous == 3U && m.current_priority == cases[i].effective);
+
+        /* Armino converts each SDK priority back to FreeRTOS with 9 - p. */
+        cfg.stack = XIAOTAI_MEM_INTERNAL;
+        assert(xiaotai_task_create(&cfg, &task) == XIAOTAI_OK);
+        assert(m.last_priority == 9U - m.current_priority);
+        cfg.stack = XIAOTAI_MEM_BULK;
+        assert(xiaotai_task_create(&cfg, &task) == XIAOTAI_OK);
+        assert(m.last_priority == 9U - m.current_priority);
+    }
+}
+
 int main(void)
 {
     assert(configTICK_RATE_HZ == 500U);
 
     test_task_stack_placement_and_rollback();
+    test_task_priorities();
 
     xiaotai_mutex_t mtx;
     assert(xiaotai_mutex_init(&mtx) == XIAOTAI_OK);
