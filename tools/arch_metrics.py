@@ -55,7 +55,7 @@ THRESHOLD_KEYS = {
     },
     "yellow": {
         "size": {"new_file_lines", "function_lines"},
-        "contracts": {"header_growth", "new_unversioned_ops", "new_missing"},
+        "contracts": {"header_growth", "monthly_growth_percent", "new_unversioned_ops", "new_missing"},
         "fan_in": {"file_growth", "new_layers"},
     },
 }
@@ -139,14 +139,18 @@ def merge_base(ref):
         return commit.decode()
 
 
-def baseline(ref):
+def protected_header(path):
+    return path.endswith((".h", ".hpp")) and is_protected_path(path)
+
+
+def baseline(ref, include=relevant):
     """Batch-read blobs without checking out or executing code from ref."""
     tree = git("rev-parse", "--verify", "--end-of-options", ref + "^{tree}").strip()
     blobs = {}
     for row in git("ls-tree", "-rz", tree).split(b"\0"):
         if row.startswith(b"100"):
             meta, name = row.split(b"\t", 1)
-            if relevant(name.decode()):
+            if include(name.decode()):
                 blobs[name.decode()] = meta.split()[-1]
     stream = io.BytesIO(git("cat-file", "--batch", data=b"".join(v + b"\n" for v in blobs.values())))
     files = {}
@@ -328,6 +332,63 @@ def private_import(path, target):
     return module(path) != module(dest)
 
 
+PORT_HEADERS = "port/include/xiaotai/port/"
+OPS_SNAPSHOT = "tests/host/format_ops_contract.c"
+OPS_PREFIX = re.compile(r"\s*(?:uint16_t\s+major\s*(?:,|;\s*uint16_t)\s*minor\s*;\s*"
+                        r"uint32_t\s+size|xiaotai_ops_version_t\s+\w+)\s*;")
+
+
+def ops_guards(files):
+    """Read ABI snapshot invocations from the tree being measured, including --diff's base."""
+    abi = TOKEN.sub(" ", files.get(OPS_SNAPSHOT, ""))
+    guards = {("ops_version", f"xiaotai_{name}_t") for name in
+              re.findall(r"(?m)^\s*TAIL\(\s*(\w+_ops)\s*,[^;]+?\)\s*;", abi)}
+    guards.update(("struct_size", f"xiaotai_{name}_t") for name in
+                  re.findall(r"(?m)^\s*FIELD\(\s*(\w+_ops)\s*,\s*struct_size\s*,[^;]+?\)\s*;", abi))
+
+    chip = TOKEN.sub(" ", files.get(PORT_HEADERS + "chip.h", ""))
+    cap = re.search(r"typedef\s+struct(?:\s+\w+)?\s*\{([^{}]*)\}\s*xiaotai_chip_cap_t\s*;", chip)
+    if not cap or not all(re.search(pattern, cap[1]) for pattern in (
+            r"\buint32_t\s+struct_size\s*;", r"\buint32_t\s+id\s*;",
+            r"\buint32_t\s+major\s*,\s*minor\s*,\s*patch\s*;",
+            r"\buint32_t\s+ops_size\s*;", r"\bconst\s+void\s*\*\s*ops\s*;")):
+        return guards
+
+    ids = set(re.findall(r"(?m)^\s*#\s*define\s+XIAOTAI_CHIP_(\w+)\s+\d+[uU]?\s*$", chip))
+    snapshots = set(re.findall(r"(?m)^\s*CHIP_OPS\(\s*(\w+)\s*,\s*\w+\s*,\s*\w+\s*,\s*\d+\s*\);", abi))
+    families = {}
+    for path, text in files.items():
+        if not re.fullmatch(PORT_HEADERS + r"\w+\.h", path):
+            continue
+        family = "cache" if path.endswith("/mem.h") else Path(path).stem
+        code = TOKEN.sub(" ", text)
+        versions = re.findall(rf"(?m)^\s*#\s*define\s+XIAOTAI_{family.upper()}_API_VERSION_"
+                              r"(MAJOR|MINOR|PATCH)\s+\d+[uU]?\s*$", code)
+        if set(versions) == {"MAJOR", "MINOR", "PATCH"}:
+            families[family] = (path, code)
+
+    for family, (path, code) in families.items():
+        if family.upper() not in ids:
+            continue
+        for name in snapshots:
+            if name == family or name.startswith(family + "_"):
+                guards.add((path, f"xiaotai_{name}_ops_t"))
+        # STREAM has no discovery ID. Its users alias it as their base ops.
+        if ("stream" in snapshots and "stream" in families and
+                re.search(rf"\btypedef\s+xiaotai_stream_ops_t\s+xiaotai_{family}_ops_t\s*;", code)):
+            guards.add((families["stream"][0], "xiaotai_stream_ops_t"))
+    return guards
+
+
+def versioned_ops(path, name, body, guards):
+    if OPS_PREFIX.match(body) or (path, name) in guards:
+        return True
+    for kind, member in (("xiaotai_ops_version_t", "ops_version"), ("size_t", "struct_size")):
+        if (member, name) in guards and re.search(rf";\s*{kind}\s+{member}\s*;\s*$", body):
+            return True
+    return False
+
+
 @dataclass
 class Scan:
     ledgers: dict
@@ -336,6 +397,7 @@ class Scan:
     sizes: dict = field(default_factory=dict)
     protected: dict = field(default_factory=dict)
     ops: set = field(default_factory=set)
+    ops_guards: set = field(default_factory=set)
     functions: dict = field(default_factory=dict)
     hub: set = field(default_factory=set)
     hits: Counter = field(default_factory=Counter)
@@ -373,8 +435,7 @@ class Scan:
                 if name[1] == "live_state_t":
                     self.flags += sum(1 for _ in bool_fields(body))
                 if (path in self.protected and name[1].endswith("_ops_t")
-                        and not re.match(r"\s*uint16_t\s+major\s*(?:,|;\s*uint16_t)\s*"
-                                         r"minor\s*;\s*uint32_t\s+size\s*;", body)):
+                        and not versioned_ops(path, name[1], body, self.ops_guards)):
                     self.ops.add((path, name[1]))
             elif end - start > FUNCTION_LINES:
                 func = FUNCTION.search(prefix)
@@ -388,7 +449,7 @@ class Scan:
         group = layer(path)
         clean = re.sub(r'extern\s+"C"\s*\{', ' ', strip_comments(text))
         code = TOKEN.sub(lambda m: " " + "\n" * m[0].count("\n"), clean)
-        if is_protected_path(path) and path.endswith((".h", ".hpp")):
+        if protected_header(path):
             self.protected[path] = self.sizes[path]
         self.structures(path, code)
         if path.split("/")[0] not in ROOTS:
@@ -550,7 +611,7 @@ def scan(files, *, unchanged=frozenset()):
     rows = {p: ledger_count(v, lambda _: 1) for p, v in ledgers.items()}
     result = Scan(ledgers={p: rows[p] if p == POLICY else ledger_count(v) for p, v in ledgers.items()},
                   rows=rows,
-                  headers=header_errors(files))
+                  headers=header_errors(files), ops_guards=ops_guards(files))
     policy = ledgers[POLICY]
     weak = policy.get("weak_allowlist", []) if isinstance(policy, dict) else []
     if not isinstance(weak, list):
@@ -564,7 +625,9 @@ def scan(files, *, unchanged=frozenset()):
     for path, text in files.items():
         # Equal per-file counts cancel. Keep all paths for header_errors above and
         # all hub consumers for the set of layers, including unchanged ones.
-        if path in unchanged and "live_assembly.h" not in text and "live_state_t" not in text:
+        # Changing only chip.h or an ABI snapshot can invalidate unchanged ops.
+        if (path in unchanged and "live_assembly.h" not in text and "live_state_t" not in text
+                and not ("_ops_t" in text and protected_header(path))):
             continue
         parts = path.split("/")
         if path.endswith("_test.c") and "src" in parts:
@@ -688,6 +751,22 @@ def onboarding_friction(head, days, shallow):
                 same_chip_boards=group(boards), new_chips=group(chips))
 
 
+def monthly_growth(head, lines):
+    """Compare two M8 snapshots so renames, deletes, merges and local edits count once."""
+    threshold = YELLOW["contracts"]["monthly_growth_percent"]
+    ref = git("rev-list", "--first-parent", "-1", "--before=30 days ago", head).decode().strip() if head else ""
+    if not ref:
+        return dict(baseline=None, baseline_lines=None, delta_lines=None, growth_percent=None,
+                    threshold_percent=threshold, warning=None)
+    headers = baseline(ref, protected_header)
+    before = sum(len(text.splitlines()) for path, text in headers.items() if not nonproduction(path, text))
+    delta = lines - before
+    # A new surface from a zero baseline warrants review, but has no finite percentage.
+    return dict(baseline=ref, baseline_lines=before, delta_lines=delta,
+                growth_percent=round(100 * delta / before, 2) if before else None,
+                threshold_percent=threshold, warning=100 * delta > threshold * before)
+
+
 def summarize(scan, head, friction_days):
     def totals(rule):
         counts = Counter()
@@ -702,6 +781,7 @@ def summarize(scan, head, friction_days):
     live = sum(n for p, n in sizes.items() if p.startswith("core/live/"))
     hub = sorted({layer(p) for p in scan.hub})
     recent = history(sizes, head)
+    lines = sum(scan.protected.values())
     return {
         "M1": dict(exceptions=scan.ledgers[EXCEPTIONS], exception_rows=scan.rows[EXCEPTIONS],
                    policy=scan.rows[POLICY]),
@@ -710,8 +790,8 @@ def summarize(scan, head, friction_days):
                    max_lines=max(sizes.values(), default=0),
                    largest=max(sizes, key=sizes.get, default=None)),
         "M4": scan.flags, "M5": scan.guards, "M6": totals(6), "M7": totals(3),
-        "M8": dict(headers=len(scan.protected), lines=sum(scan.protected.values()),
-                   unversioned_ops=len(scan.ops)),
+        "M8": dict(headers=len(scan.protected), lines=lines, unversioned_ops=len(scan.ops),
+                   monthly_growth=monthly_growth(head, lines)),
         "M9": scan.ledgers[DUAL],
         "M10": dict(layers=len(hub), names=hub, files=len(scan.hub)),
         "M11": dict(live=live, live_ratio=round(live / core, 4) if core else None,
@@ -839,7 +919,21 @@ def markdown_friction(audit):
 def markdown(report):
     print("| 指标 | 名称 | 值 |\n|---|---|---|")
     for i, label in enumerate(LABELS, 1):
-        print(f"| M{i} | {label} | {json.dumps(report[f'M{i}'], ensure_ascii=False)} |")
+        value = report[f"M{i}"]
+        if i == 8:
+            value = {k: v for k, v in value.items() if k != "monthly_growth"}
+        print(f"| M{i} | {label} | {json.dumps(value, ensure_ascii=False)} |")
+    growth = report["M8"]["monthly_growth"]
+    print("\n### 近 30 天受保护头总行数净增\n")
+    if growth["baseline"] is None:
+        print("缺少 30 天前的基线，暂不判断增速。")
+    else:
+        rate = growth["growth_percent"]
+        label = "WARNING M8" if growth["warning"] else "M8"
+        percent = f"{rate:+.2f}%" if rate is not None else "基线为零，增速不可算"
+        print(f"{label} · 基线 `{growth['baseline'][:12]}` 共 {growth['baseline_lines']} 行，"
+              f"净增 {growth['delta_lines']:+d} 行（{percent}）。"
+              f"增速超过 {growth['threshold_percent']}% 或从零新增时预警。")
     print("\n### Git history\n")
     if report["history"]["shallow"]:
         print("浅克隆，仅统计本地可见的非合并提交。\n")
