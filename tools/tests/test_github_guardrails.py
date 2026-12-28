@@ -490,6 +490,40 @@ class RepositoryGateTests(unittest.TestCase):
         self.assertIn("needs-triage", triage)
         self.assertIn("layer:", triage)
 
+    def test_issue_triage_without_checkout(self):
+        workflow = (REPO / ".github/workflows/issue-triage.yml").read_text(encoding="utf-8")
+        self.assertIn("types: [opened, edited, labeled, unlabeled]", workflow)
+        self.assertIn(
+            "  needs-triage:\n"
+            "    if: github.event.issue.state == 'open' && (github.event.action != 'unlabeled' "
+            "|| startsWith(github.event.label.name, 'layer:'))\n",
+            workflow,
+        )
+        self.assertIn("GH_REPO: ${{ github.repository }}", workflow)
+        script = workflow.split("run: |\n", 1)[1]
+        with tempfile.TemporaryDirectory() as tmp:
+            gh = Path(tmp) / "gh"
+            gh.write_text("""#!/bin/bash
+set -eu
+test "$GH_REPO" = owner/repo
+case "$*" in
+  "issue view 42 "*) echo "$LABELS" ;;
+  "issue edit 42 --add-label needs-triage") echo added ;;
+  *) exit 1 ;;
+esac
+""", encoding="utf-8")
+            gh.chmod(0o755)
+            for labels, add in (("", True), ("bug", True), ("bug\nlayer:net", False),
+                                ("needs-triage", False), ("needs-triage-2", True),
+                                ("x-layer:net", True)):
+                with self.subTest(labels=labels):
+                    env = {"PATH": f"{tmp}:/usr/bin:/bin", "GH_REPO": "owner/repo",
+                           "ISSUE_NUMBER": "42", "LABELS": labels}
+                    result = subprocess.run(["bash", "-e", "-c", script], cwd=tmp,
+                                            env=env, capture_output=True, text=True)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.stdout.splitlines().count("added"), int(add))
+
 
 class CommandLineTests(unittest.TestCase):
     def test_protected_path_cli_lists_files_and_exits_zero(self):

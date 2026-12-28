@@ -2,24 +2,26 @@ name: Issue triage
 
 on:
   issues:
-    types: [opened]
+    types: [opened, edited, labeled, unlabeled]
 
 permissions:
   issues: write
 
 jobs:
   needs-triage:
+    if: github.event.issue.state == 'open' && (github.event.action != 'unlabeled' || startsWith(github.event.label.name, 'layer:'))
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - name: Add needs-triage when no layer label is present
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           ISSUE_NUMBER: ${{ github.event.issue.number }}
         run: |
           labels=$(gh issue view "$ISSUE_NUMBER" --json labels --jq '.labels[].name')
-          if printf '%s\n' "$labels" | grep -q '^layer:'; then
-            echo "Issue already has a layer label."
+          if printf '%s\n' "$labels" | grep -Eq '^(layer:|needs-triage$)'; then
+            echo "Issue already has a layer or triage label."
             exit 0
           fi
           gh issue edit "$ISSUE_NUMBER" --add-label needs-triage
