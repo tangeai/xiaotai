@@ -182,9 +182,15 @@ xiaotai_err_t __wrap_xiaotai_engine_theme_lcd480_init(void)
     return XIAOTAI_OK;
 }
 
-void __wrap_xiaotai_engine_ui_start(void)
+xiaotai_err_t __wrap_xiaotai_engine_theme_compact_init(void)
 {
     assert(engine_steps++ == 3);
+    return XIAOTAI_OK;
+}
+
+void __wrap_xiaotai_engine_ui_start(void)
+{
+    assert(engine_steps++ == 4);
 }
 
 static void test_binding(const xiaotai_live_video_source_t *src, const xiaotai_ui_surface_accel_t *ops,
@@ -220,7 +226,7 @@ static void test_binding(const xiaotai_live_video_source_t *src, const xiaotai_u
         assert(selection.modules[i]->init() == XIAOTAI_OK);
     for (size_t i = 0; i < selection.module_count; ++i)
         if (selection.modules[i]->start) selection.modules[i]->start();
-    assert(engine_steps == 4);
+    assert(engine_steps == 5);
     assert(selection.module_count == 2 && companion_live_installed());
     assert(strcmp(app.name, "companion_ui") == 0);
     assert(surface.width == PANEL_WIDTH && surface.height == PANEL_HEIGHT && pointer.read);

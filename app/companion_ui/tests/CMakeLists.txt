@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-# Layer-1 companion_ui contract and end-to-end 4-resolution pixel & concurrency tests.
+# Layer-1 companion_ui contract and end-to-end pixel & concurrency tests.
 if(XIAOTAI_HOST_SANITIZE)
     set(companion_contract_flags -pedantic-errors -Wall -Wextra -Werror -fsyntax-only -H
         "-I${XIAOTAI_ROOT}/app/companion_ui/include"
@@ -65,7 +65,8 @@ endif()
 
 set(companion_e2e_links
     ${replay_ui} xiaotai_desk xiaotai_ui_core
-    xiaotai_theme_mono128 xiaotai_status_panel xiaotai_framework xiaotai_port)
+    xiaotai_status_panel xiaotai_framework xiaotai_port)
+set(theme_fixtures "${XIAOTAI_ROOT}/app/ui_themes/tests")
 if(TARGET lvgl::lvgl)
     list(APPEND companion_e2e_links
          xiaotai_theme_lcd_kit xiaotai_theme_lcd320 xiaotai_theme_lcd480 xiaotai_theme_compact lvgl::lvgl m)
@@ -74,7 +75,7 @@ endif()
 xiaotai_host_test(companion_ui_e2e
     SOURCES companion_ui_e2e_test.c
     LINK ${companion_e2e_links}
-    INCLUDE ../src "${XIAOTAI_ROOT}/core/live/src")
+    INCLUDE ../src "${XIAOTAI_ROOT}/core/live/src" "${theme_fixtures}")
 
 function(configure_companion_live_test target)
     if(APPLE)
@@ -89,7 +90,8 @@ function(configure_companion_live_test target)
     target_compile_definitions(${target} PRIVATE COMPANION_WRAP_INPUT=1)
     if(TARGET lvgl::lvgl)
         target_compile_definitions(${target} PRIVATE TEST_COMPANION_START=1)
-        foreach(fn xiaotai_engine_ui_init xiaotai_engine_theme_lcd320_init xiaotai_engine_theme_lcd480_init xiaotai_engine_ui_start)
+        foreach(fn xiaotai_engine_ui_init xiaotai_engine_theme_lcd320_init xiaotai_engine_theme_lcd480_init
+                   xiaotai_engine_theme_compact_init xiaotai_engine_ui_start)
             target_link_options(${target} PRIVATE "LINKER:--wrap=${fn}")
         endforeach()
         target_sources(${target} PRIVATE ../src/companion_start.c)
@@ -144,12 +146,12 @@ if(TARGET lvgl::lvgl)
     target_compile_definitions(companion_room_page PRIVATE
         xiaotai_ui_snapshot=fixture_snapshot xiaotai_ui_post=fixture_post
         xiaotai_ui_network_view=fixture_network xiaotai_ui_wifi_view=fixture_wifi)
-
-    xiaotai_host_test(companion_theme_selection
-        SOURCES theme_selection_test.c ../src/companion_start.c
-        INCLUDE ../src
-        LINK ${companion_e2e_links})
 endif()
+
+xiaotai_host_test(companion_theme_selection
+    SOURCES theme_selection_test.c ../src/companion_start.c
+    INCLUDE ../src "${theme_fixtures}"
+    LINK ${companion_e2e_links})
 
 if(TARGET lvgl::lvgl)
     # The manual display lives with ui_core. Replace only the contract source
@@ -177,7 +179,7 @@ endif()
 xiaotai_host_test(companion_contacts
     SOURCES companion_contacts_test.c ../src/companion_ui.c ../src/companion_actions.c ../src/companion_contacts.c
             ../src/companion_pages_comms.c ../src/companion_live.c
-    INCLUDE ../src LINK ${companion_e2e_links})
+    INCLUDE ../src "${theme_fixtures}" LINK ${companion_e2e_links})
 target_compile_definitions(companion_contacts PRIVATE
     xiaotai_timer_start=fixture_timer
     xiaotai_ui_snapshot=fixture_snapshot xiaotai_ui_post=fixture_post

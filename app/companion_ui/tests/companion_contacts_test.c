@@ -7,7 +7,7 @@
 #include "xiaotai/ui_contract.h"
 #include "xiaotai/view.h"
 #include "xiaotai/ui.h"
-#include "xiaotai/theme_mono128.h"
+#include "frame_theme.h"
 #if CONFIG_XIAOTAI_UI_LVGL
 #include "xiaotai/theme_lcd320.h"
 #include "xiaotai/theme_lcd480.h"
@@ -962,7 +962,7 @@ static void navigate_display(bool touch, uint16_t width, uint16_t height)
     assert(!xiaotai_companion_ui_app(&app));
     const xiaotai_application_t *apps[] = {&app};
     const xiaotai_module_t engine = {.name = "ui", .init = xiaotai_engine_ui_init, .start = xiaotai_engine_ui_start};
-    xiaotai_module_t theme = {.name = "theme", .init = xiaotai_engine_theme_mono128_init};
+    xiaotai_module_t theme = {.name = "theme", .init = frame_theme_init};
 #if CONFIG_XIAOTAI_UI_LVGL
     if (color) theme.init = width == 320 ? xiaotai_engine_theme_lcd320_init : xiaotai_engine_theme_lcd480_init;
 #endif

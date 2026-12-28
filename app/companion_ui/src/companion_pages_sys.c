@@ -9,7 +9,7 @@
 #include <string.h>
 
 #if XIAOTAI_FEATURE_WECHAT
-/* mono128 has no QR encoder. Sample product/assets/qr/wx_xiaotai.png
+/* For monochrome displays, sample product/assets/qr/wx_xiaotai.png
  * at module centres, with four white modules on each side. Set bits
  * light up the monochrome display. */
 static const uint8_t wechat_mono_pixels[] = {

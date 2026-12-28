@@ -60,11 +60,17 @@ endif()
 if(ESP_PLATFORM)
     list(APPEND companion_ui_sources src/companion_start.c)
     list(TRANSFORM companion_ui_sources PREPEND "${CMAKE_CURRENT_LIST_DIR}/")
-    idf_component_register(SRCS ${companion_ui_sources}
+    # The firmware registers only the two landscape themes as separate
+    # components. Build the upright theme privately with this LVGL provider.
+    set(compact_dir "${CMAKE_CURRENT_LIST_DIR}/../ui_themes/compact")
+    if(CONFIG_XIAOTAI_UI_LVGL)
+        include("${compact_dir}/sources.cmake")
+    endif()
+    idf_component_register(SRCS ${companion_ui_sources} ${compact_sources}
                            INCLUDE_DIRS "${CMAKE_CURRENT_LIST_DIR}/include"
-                           PRIV_INCLUDE_DIRS "${CMAKE_CURRENT_LIST_DIR}/src"
+                           PRIV_INCLUDE_DIRS "${CMAKE_CURRENT_LIST_DIR}/src" "${compact_dir}/include"
                            REQUIRES xiaotai_framework xiaotai_port xiaotai_ui_core xiaotai_status_panel
-                           PRIV_REQUIRES xiaotai_theme_lcd320 xiaotai_theme_lcd480)
+                           PRIV_REQUIRES xiaotai_theme_lcd320 xiaotai_theme_lcd480 xiaotai_theme_lcd_kit lvgl)
     target_compile_definitions(${COMPONENT_LIB} PRIVATE ${ui_features})
     # Preserve the generated component metadata consumed by config checks.
     foreach(feature ROOM LIVE_VIEW WECHAT VIDEO_CALL)
@@ -81,6 +87,11 @@ target_include_directories(xiaotai_companion_ui PUBLIC include PRIVATE src)
 target_link_libraries(xiaotai_companion_ui
     PUBLIC xiaotai_framework xiaotai_port xiaotai_ui_core xiaotai_status_panel
     INTERFACE $<LINK_ONLY:xiaotai_desk>)
+if(TARGET lvgl::lvgl)
+    # Host provider replays compile companion_start.c in the executable.
+    xiaotai_host_require(xiaotai_theme_compact)
+    target_link_libraries(xiaotai_companion_ui INTERFACE xiaotai_theme_compact)
+endif()
 if(XIAOTAI_HOST_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/CMakeLists.txt")
     add_subdirectory(tests)
 endif()

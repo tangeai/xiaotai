@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: MIT
 #include "companion_ui_internal.h"
+#if XIAOTAI_UI_LVGL
+#include "xiaotai/theme_compact.h"
 #include "xiaotai/theme_lcd320.h"
 #include "xiaotai/theme_lcd480.h"
+#endif
 #include "xiaotai/ui.h"
 #include "xiaotai/ui_live.h"
 
@@ -26,8 +29,16 @@ static void cleanup(void)
 
 static xiaotai_err_t theme_init(void)
 {
-    const xiaotai_err_t err = xiaotai_engine_theme_lcd320_init();
-    return err == XIAOTAI_OK ? xiaotai_engine_theme_lcd480_init() : err;
+#if XIAOTAI_UI_LVGL
+    /* Keep the scaled landscape fallback. Compact scores 90 over its 60
+     * on overlapping upright surfaces, independent of registration order. */
+    xiaotai_err_t err = xiaotai_engine_theme_lcd320_init();
+    if (err == XIAOTAI_OK) err = xiaotai_engine_theme_lcd480_init();
+    if (err == XIAOTAI_OK) err = xiaotai_engine_theme_compact_init();
+    return err;
+#else
+    return XIAOTAI_OK;
+#endif
 }
 
 xiaotai_err_t xiaotai_live_ui_companion_bind(
