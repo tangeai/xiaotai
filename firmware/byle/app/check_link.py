@@ -40,6 +40,14 @@ class BootLink(unittest.TestCase):
     def test_sdk_weak_entry(self):
         self.check_rejected(self.source.replace("void app_main(", "void unused_entry("), "app_task_init")
 
+    def test_missing_ble_receiver(self):
+        self.check_rejected(self.source.replace("if (!byle_ble_rx_check())", "if (0)"), "app_main")
+
+    def test_ble_reference_without_call(self):
+        # Keep the receiver in the ELF, but never invoke it from the entry.
+        self.check_rejected(self.source.replace("if (!byle_ble_rx_check())",
+                            "bool (*volatile address)(void) = byle_ble_rx_check; if (!address)"), "app_main")
+
     def test_missing_and_late_sampling(self):
         start = self.source.index("    if (!byle_time_init())")
         logger = "    xiaotai_log_start();\n"
