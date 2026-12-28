@@ -569,7 +569,7 @@ class CommandLineTests(unittest.TestCase):
                 "core/desk/tests/ui_contract_test.c",
             ),
             (
-                "common/framework/include/xiaotai/live_assembly.h",
+                "common/framework/include/xiaotai/live_types.h",
                 "common/framework/include/xiaotai/ui_contract.h",
                 "common/framework/tests/live_assembly_contract_test.c",
             ),
@@ -596,7 +596,7 @@ class CommandLineTests(unittest.TestCase):
                 "tools/tests/test_p0_boundary_matrix.py",
             ),
             (
-                "common/framework/include/xiaotai/live_assembly.h",
+                "common/framework/include/xiaotai/live_types.h",
                 "common/framework/tests/live_assembly_contract_test.c",
                 "hal/include/xiaotai/hal_video_decoder.h",
                 "hal/tests/video_decoder_contract.c",
