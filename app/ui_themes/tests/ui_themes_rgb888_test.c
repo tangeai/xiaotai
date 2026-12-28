@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MIT
-/* Four-resolution offscreen RGB888 screenshot regression test for Layer-1
- * app/ui_core + five themes (lcd_kit, lcd320, lcd480, compact, mono128):
+/* Multi-resolution offscreen RGB888 screenshot regression test for Layer-1
+ * app/ui_core + lcd320, lcd480, compact and a FRAME fixture:
  *   - 320x240 RGB565 -> lcd320  (18 px body font)
  *   - 800x480 RGB565 -> lcd480  (26 px large body font)
- *   - 360x360 RGB565 -> compact (26 px / 18 px upright AMOLED)
- *   - 128x64  MONO1_VLSB -> mono128 (12 px CJK + 5x7 ASCII, expanded to RGB888)
+ *   - 360x360 and 368x448 RGB565 -> compact (26 px / 18 px upright AMOLED)
+ *   - 128x64  MONO1_VLSB -> test FRAME backend, expanded to RGB888
  *
  * Also verifies thread-safe xiaotai_ui_host_preview() copy-out under
  * concurrent reader + renderer + display teardown/reset cycles (ASan/UBSan/LSan).
@@ -14,10 +14,8 @@
 #include "xiaotai/port/clock.h"
 #include "xiaotai/port/mem.h"
 #include "xiaotai/port/os.h"
-#include "xiaotai/theme_compact.h"
-#include "xiaotai/theme_lcd320.h"
-#include "xiaotai/theme_lcd480.h"
-#include "xiaotai/theme_mono128.h"
+#include "theme_routes.h"
+#include "frame_theme.h"
 #include "xiaotai/ui.h"
 #include "xiaotai/ui_surface.h"
 #include "xiaotai/view.h"
@@ -335,8 +333,11 @@ static xiaotai_err_t register_all_themes(void)
 {
     assert(xiaotai_engine_theme_lcd320_init() == XIAOTAI_OK);
     assert(xiaotai_engine_theme_lcd480_init() == XIAOTAI_OK);
+    const xiaotai_ui_surface_t portrait = {.width = 368, .height = 448,
+                                           .pixel_format = XIAOTAI_UI_SURFACE_PIXEL_RGB565};
+    assert(xiaotai_ui_theme_select(&portrait) == &xiaotai_theme_lcd320);
     assert(xiaotai_engine_theme_compact_init() == XIAOTAI_OK);
-    assert(xiaotai_engine_theme_mono128_init() == XIAOTAI_OK);
+    assert(frame_theme_init() == XIAOTAI_OK);
     return XIAOTAI_OK;
 }
 
@@ -385,6 +386,7 @@ static void verify_resolution(uint16_t width, uint16_t height,
     assert(xiaotai_ui_inspect(0, &info) == XIAOTAI_OK);
     assert(info.ready && info.width == width && info.height == height);
     assert(!strcmp(info.theme, expected_theme));
+    check_theme_routes();
 
     static const xiaotai_view_indicator_t inds[] = {
         {.icon = XIAOTAI_ICON_WIFI, .level = 3},
@@ -786,7 +788,7 @@ int main(void)
     verify_resolution(800, 480, XIAOTAI_UI_SURFACE_PIXEL_RGB565, XIAOTAI_THEME_LCD480_NAME, true);
     verify_resolution(368, 448, XIAOTAI_UI_SURFACE_PIXEL_RGB565, XIAOTAI_THEME_COMPACT_NAME, true);
     verify_resolution(360, 360, XIAOTAI_UI_SURFACE_PIXEL_RGB565, XIAOTAI_THEME_COMPACT_NAME, true);
-    verify_resolution(128, 64, XIAOTAI_UI_SURFACE_PIXEL_MONO1_VLSB, XIAOTAI_THEME_MONO128_NAME, false);
+    verify_resolution(128, 64, XIAOTAI_UI_SURFACE_PIXEL_MONO1_VLSB, "test_frame", false);
     test_host_preview_concurrent_lifecycle();
     return 0;
 }

@@ -2,11 +2,11 @@
 /* End-to-end Layer-1 app/companion_ui regression suite:
  *   1. All 7 companion page groups driven by real xiaotai_desk v3 snapshots
  *      and revision-gated on-demand subviews (cache hit + revision bump).
- *   2. Deterministic RGB888 pixel rendering across all 4 target resolutions:
+ *   2. Deterministic RGB888 pixel rendering across all target resolutions:
  *        - 320x240 RGB565 (lcd320, 18 px body font)
  *        - 800x480 RGB565 (lcd480, 26 px body font)
- *        - 360x360 RGB565 (compact, 26/18 px AMOLED)
- *        - 128x64  MONO1_VLSB (mono128, 12 px CJK + 5x7 ASCII)
+ *        - 360x360 and 368x448 RGB565 (compact, 26/18 px AMOLED)
+ *        - 128x64  MONO1_VLSB (test FRAME backend)
  *   3. Product rules: binding server exp countdown & BIND_REPLAY_CODE,
  *      active call mic button wording ("麦克风已开"/"麦克风已关"),
  *      Settings coexistence of BOTH "重新配网" and "重置设备",
@@ -23,11 +23,9 @@
 #include "xiaotai/port/mem.h"
 #include "xiaotai/port/os.h"
 #if defined(CONFIG_XIAOTAI_UI_LVGL) && CONFIG_XIAOTAI_UI_LVGL
-#include "xiaotai/theme_compact.h"
-#include "xiaotai/theme_lcd320.h"
-#include "xiaotai/theme_lcd480.h"
+#include "theme_routes.h"
 #endif
-#include "xiaotai/theme_mono128.h"
+#include "frame_theme.h"
 #include "xiaotai/ui.h"
 #include "xiaotai/ui_contract.h"
 #include "xiaotai/ui_surface.h"
@@ -635,7 +633,7 @@ static xiaotai_err_t init_themes_mod(void)
     assert(xiaotai_engine_theme_lcd480_init() == XIAOTAI_OK);
     assert(xiaotai_engine_theme_compact_init() == XIAOTAI_OK);
 #endif
-    assert(xiaotai_engine_theme_mono128_init() == XIAOTAI_OK);
+    assert(frame_theme_init() == XIAOTAI_OK);
     return XIAOTAI_OK;
 }
 
@@ -1130,7 +1128,7 @@ static void test_ticket_limits(void)
     fprintf(stderr, "dial and call: last ticket, exhaustion and permanent rejection verified\n");
 }
 
-/* ------------------------------------------- 4-resolution 7-page-group E2E */
+/* ------------------------------------------- Multi-resolution 7-page-group E2E */
 
 static void wait_for_input(uint32_t posted)
 {
@@ -1246,6 +1244,13 @@ static void verify_7_page_groups_on_resolution(uint16_t width, uint16_t height,
     assert(xiaotai_ui_inspect(0U, &uinfo) == XIAOTAI_OK);
     assert(uinfo.ready && uinfo.width == width && uinfo.height == height);
     assert(strcmp(uinfo.theme, expected_theme) == 0);
+#if CONFIG_XIAOTAI_UI_LVGL
+    check_theme_routes();
+#else
+    const xiaotai_ui_surface_t portrait = {.width = 368, .height = 448,
+                                           .pixel_format = XIAOTAI_UI_SURFACE_PIXEL_RGB565};
+    assert(!xiaotai_ui_theme_select(&portrait));
+#endif
 
     const size_t total_px = (size_t)width * height;
     const size_t min_lit = total_px >= 200000U ? 1200U : total_px / 120U;
@@ -1705,7 +1710,7 @@ static void test_concurrent_render_stress(void)
                                            "lcd320", true, true);
 #else
         verify_7_page_groups_on_resolution(128U, 64U, XIAOTAI_UI_SURFACE_PIXEL_MONO1_VLSB,
-                                           "mono128", false, false);
+                                           "test_frame", false, false);
 #endif
     }
     stress_running = false;
@@ -1744,7 +1749,7 @@ int main(void)
     verify_7_page_groups_on_resolution(368U, 448U, XIAOTAI_UI_SURFACE_PIXEL_RGB565, "compact", true, false);
     verify_7_page_groups_on_resolution(360U, 360U, XIAOTAI_UI_SURFACE_PIXEL_RGB565, "compact", true, false);
 #endif
-    verify_7_page_groups_on_resolution(128U, 64U, XIAOTAI_UI_SURFACE_PIXEL_MONO1_VLSB, "mono128", false, false);
+    verify_7_page_groups_on_resolution(128U, 64U, XIAOTAI_UI_SURFACE_PIXEL_MONO1_VLSB, "test_frame", false, false);
     const int64_t mem_after_4res = xiaotai_mem_host_outstanding();
     test_concurrent_render_stress();
 

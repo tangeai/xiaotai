@@ -1,13 +1,8 @@
 # SPDX-License-Identifier: MIT
 # Layer-1 pure C11 compact square/round/portrait colour theme (xiaotai/theme_compact.h).
-set(compact_sources
-    src/compact_theme.c
-    src/compact_kit.c
-    src/compact_pages.c
-    src/compact_form.c)
+include("${CMAKE_CURRENT_LIST_DIR}/sources.cmake")
 
 if(ESP_PLATFORM)
-    list(TRANSFORM compact_sources PREPEND "${CMAKE_CURRENT_LIST_DIR}/")
     idf_component_register(SRCS ${compact_sources}
                            INCLUDE_DIRS "${CMAKE_CURRENT_LIST_DIR}/include"
                            PRIV_INCLUDE_DIRS "${CMAKE_CURRENT_LIST_DIR}/src"
