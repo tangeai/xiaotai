@@ -1,0 +1,636 @@
+{
+  "threads": [
+    {
+      "source": "app/ui_core/src/lvgl/ui_lvgl_port.c",
+      "layer": "1",
+      "api": "xiaotai_task_create",
+      "name": "xt_ui_flush",
+      "entry": "present_worker",
+      "stack_bytes": 4096,
+      "priority": 3,
+      "condition": "异步刷新显示缓冲区"
+    },
+    {
+      "source": "app/ui_core/src/ui_pointer.c",
+      "layer": "1",
+      "api": "xiaotai_task_create",
+      "name": "xt_touch",
+      "entry": "sample_task",
+      "stack_bytes": 3072,
+      "priority": 4,
+      "condition": "启用触摸采样"
+    },
+    {
+      "source": "app/ui_core/src/ui_task.c",
+      "layer": "1",
+      "api": "xiaotai_task_create",
+      "name": "xt_ui",
+      "entry": "run_task",
+      "stack_bytes": [
+        "d->theme->stack_bytes > 4096 ? d->theme->stack_bytes : 4096",
+        8192
+      ],
+      "priority": 3,
+      "condition": "独立界面任务，按主题选择栈，无外部内存时限制为 8192"
+    },
+    {
+      "source": "core/call/src/cloud_link.c",
+      "layer": "2",
+      "api": "xiaotai_scope_start",
+      "name": "cloud_link",
+      "entry": "worker",
+      "stack_bytes": 8192,
+      "priority": 4,
+      "condition": "启动云端呼叫连接"
+    },
+    {
+      "source": "core/cloud/assembly/live_start.c",
+      "layer": "2",
+      "api": "xiaotai_task_create",
+      "name": "live_online",
+      "entry": "cloud_online_worker",
+      "stack_bytes": "xiaotai_mem_has_external() ? 16384 : 8192",
+      "priority": 4,
+      "condition": "启动云端在线服务，按外部内存选择栈"
+    },
+    {
+      "source": "core/cloud/src/live_binding.c",
+      "layer": "2",
+      "api": "xiaotai_task_create",
+      "name": "bind_voice",
+      "entry": "fetch_voice",
+      "stack_bytes": "xiaotai_mem_has_external() ? 16384 : 8192",
+      "priority": 4,
+      "condition": "拉取绑定提示音"
+    },
+    {
+      "source": "core/cloud/src/live_binding.c",
+      "layer": "2",
+      "api": "xiaotai_task_create",
+      "name": "live_bind",
+      "entry": "bind_worker",
+      "stack_bytes": "xiaotai_mem_has_external() ? 16384 : 8192",
+      "priority": 4,
+      "condition": "执行设备绑定"
+    },
+    {
+      "source": "core/desk/companion/sound_worker.c",
+      "layer": "2",
+      "api": "xiaotai_task_create",
+      "name": "live_sound",
+      "entry": "run",
+      "stack_bytes": 65536,
+      "priority": 3,
+      "condition": "桌面端播放声音"
+    },
+    {
+      "source": "core/identity/src/identity_jobs.c",
+      "layer": "2",
+      "api": "xiaotai_task_create",
+      "name": "identity_reload",
+      "entry": "reload_task",
+      "stack_bytes": 3072,
+      "priority": 1,
+      "condition": "异步重载身份"
+    },
+    {
+      "source": "core/live/src/live_ota.c",
+      "layer": "2",
+      "api": "xiaotai_task_create",
+      "name": "cancel ? \"live_ota_cancel\" : \"live_ota\"",
+      "entry": "cancel ? cancel_worker : worker",
+      "stack_bytes": "cancel ? 4096 : 12288",
+      "priority": 3,
+      "condition": "启动或取消在线升级"
+    },
+    {
+      "source": "core/live/src/live_session_pending.c",
+      "layer": "2",
+      "api": "xiaotai_task_create",
+      "name": "live_notice",
+      "entry": "call_notice_thread",
+      "stack_bytes": "xiaotai_mem_has_external() ? 16384 : 8192",
+      "priority": 4,
+      "condition": "发送会话通知"
+    },
+    {
+      "source": "core/live/src/session_worker.c",
+      "layer": "2",
+      "api": "xiaotai_task_create",
+      "name": "live_ai_io",
+      "entry": "ai_io_worker",
+      "stack_bytes": "xiaotai_mem_has_external() ? 16384 : 8192",
+      "priority": 4,
+      "condition": "会话输入输出"
+    },
+    {
+      "source": "core/media/sense/listener.c",
+      "layer": "4b",
+      "api": "xiaotai_scope_start",
+      "name": "pcm_observer",
+      "entry": "process",
+      "stack_bytes": 524288,
+      "priority": 15,
+      "condition": "启用音频观察者"
+    },
+    {
+      "source": "core/media/src/pipeline.c",
+      "layer": "4b",
+      "api": "xiaotai_task_create",
+      "name": "name",
+      "entry": "fn",
+      "stack_bytes": [
+        262144,
+        "camera_bulk ? 9216 : 6144"
+      ],
+      "priority": 5,
+      "condition": "media_input、media_output、media_camera 共用入口，依次为流式和本地模式"
+    },
+    {
+      "source": "core/media/stream/canvas.c",
+      "layer": "4b",
+      "api": "xiaotai_scope_start",
+      "name": "video_canvas",
+      "entry": "worker",
+      "stack_bytes": 524288,
+      "priority": 5,
+      "condition": "启动视频画布"
+    },
+    {
+      "source": "core/media/stream/prompt.c",
+      "layer": "4b",
+      "api": "xiaotai_task_create",
+      "name": "media_prompt",
+      "entry": "worker",
+      "stack_bytes": 6144,
+      "priority": 5,
+      "condition": "异步播放提示音"
+    },
+    {
+      "source": "common/at/src/at_console.c",
+      "layer": "common",
+      "api": "xiaotai_task_create",
+      "name": "at",
+      "entry": "reader",
+      "stack_bytes": [
+        "s_config.task_stack_bytes (default 5120)",
+        4096
+      ],
+      "priority": "s_config.task_priority (default 2)",
+      "condition": "启用控制台读取，第二项为调用方模式下临时启动的读取任务"
+    },
+    {
+      "source": "common/at/src/at_guarded_restart.c",
+      "layer": "common",
+      "api": "xiaotai_task_create",
+      "name": "at-rescue",
+      "entry": "restart_worker",
+      "stack_bytes": 4096,
+      "priority": 2,
+      "condition": "控制台请求保护性重启"
+    },
+    {
+      "source": "common/eventlog/src/reader.c",
+      "layer": "common",
+      "api": "xiaotai_task_create",
+      "name": "eventlog",
+      "entry": "reader",
+      "stack_bytes": "config->reader_stack_bytes (default has_external ? 4096 : UINT32_MAX)",
+      "priority": "config->reader_priority (default 1)",
+      "condition": "启用日志读取，默认仅在有外部内存时创建"
+    },
+    {
+      "source": "common/framework/src/framework.c",
+      "layer": "common",
+      "api": "xiaotai_task_create",
+      "name": "xt_restart",
+      "entry": "restart_task",
+      "stack_bytes": 4096,
+      "priority": 5,
+      "condition": "框架请求重启"
+    },
+    {
+      "source": "common/framework/src/framework.c",
+      "layer": "common",
+      "api": "xiaotai_task_create",
+      "name": "xiaotai",
+      "entry": "owner",
+      "stack_bytes": "s_fw->config.owner_stack_bytes (default 6144)",
+      "priority": 5,
+      "condition": "启动框架调度"
+    },
+    {
+      "source": "common/framework/src/task_scope.c",
+      "layer": "common",
+      "api": "xiaotai_task_create",
+      "name": "config->name",
+      "entry": "run",
+      "stack_bytes": "config->stack_bytes",
+      "priority": "config->priority",
+      "condition": "转发作用域任务配置，预算见各 xiaotai_scope_start 调用点"
+    },
+    {
+      "source": "net/api/src/cloud_binding.c",
+      "layer": "4a",
+      "api": "xiaotai_task_create",
+      "name": "bind_guest",
+      "entry": "worker",
+      "stack_bytes": 12288,
+      "priority": 4,
+      "condition": "启动访客绑定"
+    },
+    {
+      "source": "net/api/src/cloud_requests.c",
+      "layer": "4a",
+      "api": "xiaotai_task_create",
+      "name": "room_renew",
+      "entry": "renew",
+      "stack_bytes": 12288,
+      "priority": 4,
+      "condition": "异步续签房间"
+    },
+    {
+      "source": "net/api/src/cloud_rtc.c",
+      "layer": "4a",
+      "api": "xiaotai_task_create",
+      "name": "cloud_rtc",
+      "entry": "owner",
+      "stack_bytes": 12288,
+      "priority": 4,
+      "condition": "云端实时通信会话"
+    },
+    {
+      "source": "net/api/src/cloud_service.c",
+      "layer": "4a",
+      "api": "xiaotai_task_create",
+      "name": "cloud_renew",
+      "entry": "scheduler",
+      "stack_bytes": "xiaotai_mem_has_external() ? 12288 : 6144",
+      "priority": 4,
+      "condition": "启动续签调度"
+    },
+    {
+      "source": "net/api/src/live_pump.c",
+      "layer": "4a",
+      "api": "xiaotai_task_create",
+      "name": "live_pump",
+      "entry": "live_pump_worker",
+      "stack_bytes": 6144,
+      "priority": 4,
+      "condition": "启动实时数据处理"
+    },
+    {
+      "source": "net/beken/portal_server.c",
+      "layer": "4a",
+      "api": "xiaotai_task_create",
+      "name": "net_portal",
+      "entry": "run",
+      "stack_bytes": "stack",
+      "priority": 8,
+      "condition": "启动配网页面，栈由调用方传入"
+    },
+    {
+      "source": "net/beken/probe.c",
+      "layer": "4a",
+      "api": "xiaotai_task_create",
+      "name": "xiaotai_probe",
+      "entry": "receive_probe",
+      "stack_bytes": 4096,
+      "priority": 8,
+      "condition": "启动第一版局域网探测"
+    },
+    {
+      "source": "net/beken/probe.c",
+      "layer": "4a",
+      "api": "xiaotai_task_create",
+      "name": "xiaotai_probe",
+      "entry": "receive_probe_v2",
+      "stack_bytes": 4096,
+      "priority": 8,
+      "condition": "启动第二版局域网探测"
+    },
+    {
+      "source": "net/esp-idf/probe.c",
+      "layer": "4a",
+      "api": "xiaotai_task_create",
+      "name": "xiaotai_probe",
+      "entry": "receive_probe",
+      "stack_bytes": 4096,
+      "priority": 8,
+      "condition": "启动第一版局域网探测"
+    },
+    {
+      "source": "net/esp-idf/probe.c",
+      "layer": "4a",
+      "api": "xiaotai_task_create",
+      "name": "xiaotai_probe",
+      "entry": "receive_probe_v2",
+      "stack_bytes": 4096,
+      "priority": 8,
+      "condition": "启动第二版局域网探测"
+    },
+    {
+      "source": "net/linux/probe.c",
+      "layer": "4a",
+      "api": "xiaotai_task_create",
+      "name": "xiaotai_probe",
+      "entry": "receive",
+      "stack_bytes": 8192,
+      "priority": 8,
+      "condition": "启动局域网探测"
+    },
+    {
+      "source": "net/linux/wifi.c",
+      "layer": "4a",
+      "api": "pthread_create",
+      "name": "run",
+      "entry": "run",
+      "stack_bytes": 262144,
+      "priority": "OS default",
+      "condition": "启动无线网络工作线程"
+    },
+    {
+      "source": "net/src/captive_dns.c",
+      "layer": "4a",
+      "api": "xiaotai_task_create",
+      "name": "xiaotai_dns",
+      "entry": "dns_task",
+      "stack_bytes": 4096,
+      "priority": 4,
+      "condition": "启用配网域名解析"
+    },
+    {
+      "source": "net/src/companion_at.c",
+      "layer": "4a",
+      "api": "xiaotai_task_create",
+      "name": "xiaotai_cp",
+      "entry": "download",
+      "stack_bytes": 8192,
+      "priority": 5,
+      "condition": "控制台触发下载"
+    },
+    {
+      "source": "net/src/net.c",
+      "layer": "4a",
+      "api": "xiaotai_task_create",
+      "name": "xiaotai_net",
+      "entry": "worker_main",
+      "stack_bytes": 4096,
+      "priority": 4,
+      "condition": "启动网络工作线程"
+    },
+    {
+      "source": "hal/src/live_display.c",
+      "layer": "5",
+      "api": "xiaotai_task_create",
+      "name": "live_touch",
+      "entry": "touch ? standalone_touch_sampler_task : legacy_touch_sampler_task",
+      "stack_bytes": 3072,
+      "priority": 3,
+      "condition": "启动独立或兼容模式触摸采样"
+    },
+    {
+      "source": "port/beken/clock.c",
+      "layer": "7",
+      "api": "xiaotai_task_create",
+      "name": "bk_ntp_svc",
+      "entry": "clock_service_worker",
+      "stack_bytes": 4096,
+      "priority": 3,
+      "condition": "启动时钟同步服务"
+    },
+    {
+      "source": "port/beken/mqtt.c",
+      "layer": "7",
+      "api": "xiaotai_task_create",
+      "name": "bk_mqtt",
+      "entry": "mqtt_owner_task",
+      "stack_bytes": "client->cfg.value.task_stack_bytes ? client->cfg.value.task_stack_bytes : 6144",
+      "priority": 4,
+      "condition": "启动消息客户端，未配置时使用默认栈"
+    },
+    {
+      "source": "port/beken/os.c",
+      "layer": "7",
+      "api": "rtos_create_psram_thread",
+      "name": "config->name",
+      "entry": "(beken_thread_function_t)config->entry",
+      "stack_bytes": "config->stack_bytes",
+      "priority": "to_beken_priority(config->priority)",
+      "condition": "转发允许外部栈的任务，转换优先级"
+    },
+    {
+      "source": "port/beken/os.c",
+      "layer": "7",
+      "api": "rtos_create_sram_thread",
+      "name": "config->name",
+      "entry": "(beken_thread_function_t)config->entry",
+      "stack_bytes": "config->stack_bytes",
+      "priority": "to_beken_priority(config->priority)",
+      "condition": "转发内部栈任务，转换优先级"
+    },
+    {
+      "source": "port/beken/pcm.c",
+      "layer": "7",
+      "api": "xiaotai_task_create",
+      "name": "bk_pcm_cap",
+      "entry": "pcm_capture_worker",
+      "stack_bytes": 3072,
+      "priority": 5,
+      "condition": "启动音频采集"
+    },
+    {
+      "source": "port/beken/pins_bk.c",
+      "layer": "7",
+      "api": "xiaotai_task_create",
+      "name": "bk_gpio_irq",
+      "entry": "gpio_dispatch_worker",
+      "stack_bytes": 3072,
+      "priority": 5,
+      "condition": "启动引脚中断分发"
+    },
+    {
+      "source": "port/common/kv_worker.c",
+      "layer": "7",
+      "api": "xiaotai_task_create",
+      "name": "xiaotai_kv",
+      "entry": "worker",
+      "stack_bytes": 4096,
+      "priority": 1,
+      "condition": "启动异步存储"
+    },
+    {
+      "source": "port/common/mqtt_stop.c",
+      "layer": "7",
+      "api": "xiaotai_task_create",
+      "name": "mqtt_cleanup",
+      "entry": "run",
+      "stack_bytes": 4096,
+      "priority": 4,
+      "condition": "异步清理消息连接"
+    },
+    {
+      "source": "port/common/panel.c",
+      "layer": "7",
+      "api": "xiaotai_task_create",
+      "name": "spi_panel",
+      "entry": "transfer_task",
+      "stack_bytes": 4096,
+      "priority": 5,
+      "condition": "启动串行屏幕传输"
+    },
+    {
+      "source": "port/esp-idf/camera_csi.c",
+      "layer": "7",
+      "api": "xiaotai_task_create",
+      "name": "name",
+      "entry": "csi_core0_worker",
+      "stack_bytes": 6144,
+      "priority": 5,
+      "condition": "csi_guard、csi_streamon、csi_close 需切换到核零时"
+    },
+    {
+      "source": "port/esp-idf/dsi_idf.c",
+      "layer": "7",
+      "api": "xiaotai_task_create",
+      "name": "dsi_dpi_open",
+      "entry": "dpi_open_core0_worker",
+      "stack_bytes": 4096,
+      "priority": 5,
+      "condition": "在核零打开显示"
+    },
+    {
+      "source": "port/esp-idf/kv_ro_idf.c",
+      "layer": "7",
+      "api": "xiaotai_task_create",
+      "name": "xiaotai_kvro",
+      "entry": "kv_ro_worker",
+      "stack_bytes": 3072,
+      "priority": 1,
+      "condition": "启动只读存储服务"
+    },
+    {
+      "source": "port/esp-idf/mqtt_stock.inc",
+      "layer": "7",
+      "api": "xiaotai_task_create",
+      "name": "xt_mqtt_events",
+      "entry": "stock_owner",
+      "stack_bytes": "event_stack ? event_stack : c->config.value.task_stack_bytes",
+      "priority": 5,
+      "condition": "消息事件分发，优先取事件栈配置"
+    },
+    {
+      "source": "port/esp-idf/os.c",
+      "layer": "7",
+      "api": "xTaskCreatePinnedToCoreWithCaps",
+      "name": "config->name",
+      "entry": "config->entry",
+      "stack_bytes": "config->stack_bytes",
+      "priority": "config->priority",
+      "condition": "转发允许外部栈的任务"
+    },
+    {
+      "source": "port/esp-idf/os.c",
+      "layer": "7",
+      "api": "xTaskCreatePinnedToCore",
+      "name": "config->name",
+      "entry": "config->entry",
+      "stack_bytes": "config->stack_bytes",
+      "priority": "config->priority",
+      "condition": "转发内部栈任务"
+    },
+    {
+      "source": "port/esp-idf/pins_idf.c",
+      "layer": "7",
+      "api": "xTaskCreate",
+      "name": "gpio_events",
+      "entry": "deliver",
+      "stack_bytes": 3072,
+      "priority": 5,
+      "condition": "启动引脚事件分发"
+    },
+    {
+      "source": "port/host/bus_host.c",
+      "layer": "7",
+      "api": "pthread_create",
+      "name": "dispatch",
+      "entry": "dispatch",
+      "stack_bytes": "OS default",
+      "priority": "OS default",
+      "condition": "主机总线事件分发"
+    },
+    {
+      "source": "port/host/mqtt.c",
+      "layer": "7",
+      "api": "pthread_create",
+      "name": "client_thread",
+      "entry": "client_thread",
+      "stack_bytes": [
+        "c->cfg.value.task_stack_bytes",
+        262144
+      ],
+      "priority": "OS default",
+      "condition": "主机消息客户端，第二项为栈下限"
+    },
+    {
+      "source": "port/host/os.c",
+      "layer": "7",
+      "api": "pthread_create",
+      "name": "task_main",
+      "entry": "task_main",
+      "stack_bytes": "OS default",
+      "priority": "OS default",
+      "condition": "主机任务转发，使用系统默认栈和调度"
+    },
+    {
+      "source": "port/linux/clock.c",
+      "layer": "7",
+      "api": "pthread_create",
+      "name": "observe",
+      "entry": "observe",
+      "stack_bytes": 131072,
+      "priority": "OS default",
+      "condition": "启动时钟观察"
+    },
+    {
+      "source": "port/linux/local.c",
+      "layer": "7",
+      "api": "xiaotai_task_create",
+      "name": "local_ipc",
+      "entry": "run",
+      "stack_bytes": 1048576,
+      "priority": 1,
+      "condition": "启动本地进程通信"
+    },
+    {
+      "source": "port/linux/mqtt.c",
+      "layer": "7",
+      "api": "pthread_create",
+      "name": "owner",
+      "entry": "owner",
+      "stack_bytes": "stack > 262144 ? stack : 262144",
+      "priority": "OS default",
+      "condition": "启动消息客户端，栈取配置和下限的较大值"
+    },
+    {
+      "source": "port/linux/os.c",
+      "layer": "7",
+      "api": "pthread_create",
+      "name": "task_main",
+      "entry": "task_main",
+      "stack_bytes": "config->stack_bytes < 196608 ? 196608 : config->stack_bytes",
+      "priority": "OS default",
+      "condition": "任务转发，栈下限为 192 KiB"
+    },
+    {
+      "source": "firmware/esp-idf/app/main/main.c",
+      "layer": "7",
+      "api": "xiaotai_task_create",
+      "name": "ota_confirm",
+      "entry": "ota_confirm_worker",
+      "stack_bytes": 4096,
+      "priority": 1,
+      "condition": "启动后确认在线升级"
+    }
+  ]
+}
