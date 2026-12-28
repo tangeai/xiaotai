@@ -49,6 +49,7 @@ target_link_options(cloud_live_start PRIVATE
     LINKER:--wrap=xiaotai_cloud_service_bind_fetch_tts LINKER:--wrap=xiaotai_media_load_prompt
     LINKER:--wrap=xiaotai_live_set_media
     LINKER:--wrap=xiaotai_media_prompt_start LINKER:--wrap=xiaotai_media_prompt_cancel
+    LINKER:--wrap=xiaotai_event_emit LINKER:--wrap=xiaotai_cloud_ai_tool_reply
     LINKER:--wrap=live_contacts_commit LINKER:--wrap=xiaotai_live_set_resident
     LINKER:--wrap=xiaotai_cloud_service_wechat_contact_get
     LINKER:--wrap=xiaotai_hal_live_prepare LINKER:--wrap=xiaotai_net_live_pump_get
@@ -94,6 +95,7 @@ if(TEST cloud_live_start)
     add_test(NAME assembly_cloud_lifecycle COMMAND cloud_live_start lifecycle)
     set_tests_properties(assembly_cloud_lifecycle PROPERTIES LABELS cloud TIMEOUT 30)
     foreach(case contacts_before contacts_after contacts_replaced contacts_network contacts_complete
+                 contacts_e2e contacts_pending_update contacts_exhaust contacts_reconnect unbind_commit
                  contacts_rearm contacts_first_busy contacts_mid_busy contacts_read_error contacts_empty contacts_full
                  bind_fetch_retry bind_cancel_now bind_expiry bind_cancel bind_reconnect bind_task_retry
                  unbind_event unbind_room unbind_reject unbind_race unbind_profile unbind_contacts unbind_refresh
