@@ -9,7 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "key_gesture.h"
+#include "xiaotai/key_gesture.h"
 #include "live_screen.h"
 #include "status_panel_font.h"
 #include "xiaotai/ui_live.h"
@@ -1240,6 +1240,9 @@ static void test_compact_key_display(void)
     bool painted, acted;
     assert(xiaotai_live_ui_step(&screen, &painted, &acted) == XIAOTAI_OK && painted && !acted);
     for (unsigned y = 0; y < 64U; ++y) assert(g_covered[y] == 1U);
+    for (unsigned y = 0; y < 64U; ++y)
+        for (unsigned x = 0; x < 128U; ++x)
+            assert(!g_screen[y][x] || g_screen[y][x] == UINT16_MAX);
     assert(!screen.missing_shown && !screen.cjk_shown);
     assert(strcmp(screen.shown.lines[1].text, "012345") == 0);
     /* All seven rows of each digit must survive strip boundaries, including the leading zero. */

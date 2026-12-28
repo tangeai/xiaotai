@@ -2,48 +2,39 @@
 xiaotai_host_test(status_panel SOURCES status_panel_test.c LINK xiaotai_status_panel)
 xiaotai_host_test(touch_ui SOURCES touch_ui_test.c LINK xiaotai_status_panel)
 xiaotai_host_test(key_gesture SOURCES key_gesture_test.c ../../ui_core/src/key_gesture.c
-                  INCLUDE_ONLY xiaotai_framework xiaotai_port INCLUDE ../src ../../ui_core/include)
+                  INCLUDE_ONLY xiaotai_framework xiaotai_port INCLUDE ../../ui_core/include)
 
-set(live_screen_sources live_screen_test.c ota_snapshot_stub.c ../../ui_core/src/key_gesture.c ../src/live_screen.c ../src/status_panel_font.c ../src/status_panel_cjk.c)
-if(XIAOTAI_STATUS_PANEL_CJK)
-    list(APPEND live_screen_sources ../src/status_panel_cjk16.c)
-    set(live_screen_cjk 1)
-else()
-    set(live_screen_cjk 0)
-endif()
-xiaotai_host_test(live_screen SOURCES ${live_screen_sources} INCLUDE_ONLY xiaotai_framework xiaotai_port INCLUDE ../include ../src ../../ui_core/include)
-target_compile_definitions(live_screen PRIVATE XIAOTAI_STATUS_PANEL_CJK=${live_screen_cjk})
+list(TRANSFORM panel_live_sources PREPEND "../" OUTPUT_VARIABLE live_screen_sources)
+list(APPEND live_screen_sources ota_snapshot_stub.c ../../ui_core/src/key_gesture.c)
+xiaotai_host_test(live_screen SOURCES live_screen_test.c ${live_screen_sources} INCLUDE_ONLY xiaotai_framework xiaotai_port INCLUDE ../include ../src ../../ui_core/include)
+target_compile_definitions(live_screen PRIVATE XIAOTAI_STATUS_PANEL_CJK=${panel_cjk})
 # The same behavior on an upright panel: 368x448, as on the ESP32-C6 AMOLED board.
-xiaotai_host_test(live_screen_portrait SOURCES ${live_screen_sources} INCLUDE_ONLY xiaotai_framework xiaotai_port INCLUDE ../include ../src ../../ui_core/include)
-target_compile_definitions(live_screen_portrait PRIVATE XIAOTAI_STATUS_PANEL_CJK=${live_screen_cjk} TEST_PORTRAIT=1)
+xiaotai_host_test(live_screen_portrait SOURCES live_screen_test.c ${live_screen_sources} INCLUDE_ONLY xiaotai_framework xiaotai_port INCLUDE ../include ../src ../../ui_core/include)
+target_compile_definitions(live_screen_portrait PRIVATE XIAOTAI_STATUS_PANEL_CJK=${panel_cjk} TEST_PORTRAIT=1)
 set(ota_ascii_sources ${live_screen_sources})
 list(REMOVE_ITEM ota_ascii_sources ../src/status_panel_cjk16.c)
-xiaotai_host_test(live_screen_ota_ascii SOURCES ${ota_ascii_sources} INCLUDE_ONLY xiaotai_framework xiaotai_port
+xiaotai_host_test(live_screen_ota_ascii SOURCES live_screen_test.c ${ota_ascii_sources} INCLUDE_ONLY xiaotai_framework xiaotai_port
                   INCLUDE ../include ../src ../../ui_core/include)
 target_compile_definitions(live_screen_ota_ascii PRIVATE XIAOTAI_STATUS_PANEL_CJK=0 TEST_OTA_ASCII=1)
-xiaotai_host_test(live_screen_ota_small SOURCES ${live_screen_sources} INCLUDE_ONLY xiaotai_framework xiaotai_port
+xiaotai_host_test(live_screen_ota_small SOURCES live_screen_test.c ${live_screen_sources} INCLUDE_ONLY xiaotai_framework xiaotai_port
                   INCLUDE ../include ../src ../../ui_core/include)
-target_compile_definitions(live_screen_ota_small PRIVATE XIAOTAI_STATUS_PANEL_CJK=${live_screen_cjk} TEST_OTA_SMALL=1)
+target_compile_definitions(live_screen_ota_small PRIVATE XIAOTAI_STATUS_PANEL_CJK=${panel_cjk} TEST_OTA_SMALL=1)
 
-list(TRANSFORM live_screen_sources REPLACE "^live_screen_test\\.c$" live_video_display_test.c
-     OUTPUT_VARIABLE live_video_display_sources)
-xiaotai_host_test(app_live_video_display SOURCES ${live_video_display_sources}
-                  INCLUDE_ONLY xiaotai_framework xiaotai_port INCLUDE ../include ../src ../../ui_core/include)
-target_compile_definitions(app_live_video_display PRIVATE XIAOTAI_STATUS_PANEL_CJK=${live_screen_cjk})
+# Exercise the production panel and framework lifecycle without another copy of the renderer.
+xiaotai_host_test(app_live_video_display SOURCES live_video_display_test.c LINK xiaotai_status_panel INCLUDE ../src)
 
-# The real button adapter, live_display.c and live_screen.c with a failing touch panel, once per touch entry.
-list(TRANSFORM live_screen_sources REPLACE "^live_screen_test\\.c$" live_key_under_touch_failure_test.c
-     OUTPUT_VARIABLE live_key_sources)
-foreach(entry "app_live_key_under_touch_failure:0" "app_live_key_under_touch_failure_standalone:1")
-    string(REPLACE ":" ";" pair "${entry}")
-    list(GET pair 0 target)
-    list(GET pair 1 standalone)
-    xiaotai_host_test(${target} SOURCES ${live_key_sources} ../../../hal/adapters/button_gpio.c
-                      LINK xiaotai_hal INCLUDE_ONLY xiaotai_framework
-                      INCLUDE ../include ../src ../../ui_core/include ../../../hal/drivers/include)
-    target_compile_definitions(${target} PRIVATE XIAOTAI_STATUS_PANEL_CJK=${live_screen_cjk}
-                               XIAOTAI_BUTTON_GPIO_TEST=1 STANDALONE_TOUCH=${standalone})
-endforeach()
+# Exercise both touch entries with the real button adapter and a failing panel.
+set(live_key_sources live_key_under_touch_failure_test.c ${live_screen_sources} ../../../hal/adapters/button_gpio.c)
+xiaotai_host_test(app_live_key_under_touch_failure SOURCES ${live_key_sources}
+                  LINK xiaotai_hal INCLUDE_ONLY xiaotai_framework
+                  INCLUDE ../include ../src ../../ui_core/include ../../../hal/drivers/include)
+xiaotai_host_test(app_live_key_under_touch_failure_standalone SOURCES ${live_key_sources}
+                  LINK xiaotai_hal INCLUDE_ONLY xiaotai_framework
+                  INCLUDE ../include ../src ../../ui_core/include ../../../hal/drivers/include)
+target_compile_definitions(app_live_key_under_touch_failure PRIVATE XIAOTAI_STATUS_PANEL_CJK=${panel_cjk}
+                           XIAOTAI_BUTTON_GPIO_TEST=1 STANDALONE_TOUCH=0)
+target_compile_definitions(app_live_key_under_touch_failure_standalone PRIVATE XIAOTAI_STATUS_PANEL_CJK=${panel_cjk}
+                           XIAOTAI_BUTTON_GPIO_TEST=1 STANDALONE_TOUCH=1)
 if(XIAOTAI_HOST_SANITIZE)
     # Check the full include tree so a forwarding header cannot restore the old assembly dependency.
     add_test(NAME app_key_gesture_headers_c11
@@ -94,8 +85,9 @@ xiaotai_host_test(app_live_call_hangup SOURCES live_call_hangup_test.c LINK xiao
 if(TEST app_live_call_hangup)
     set_tests_properties(app_live_call_hangup PROPERTIES TIMEOUT 60)
     # A hasty double press on 挂断, 拒接 or 结束: touch, keys and a talk with 小钛, each long enough for its own run.
-    foreach(part touch key ai)
-        add_test(NAME app_live_call_hangup_twice_${part} COMMAND app_live_call_hangup ${part})
-        set_tests_properties(app_live_call_hangup_twice_${part} PROPERTIES TIMEOUT 60)
-    endforeach()
+    add_test(NAME app_live_call_hangup_twice_touch COMMAND app_live_call_hangup touch)
+    add_test(NAME app_live_call_hangup_twice_key COMMAND app_live_call_hangup key)
+    add_test(NAME app_live_call_hangup_twice_ai COMMAND app_live_call_hangup ai)
+    set_tests_properties(app_live_call_hangup_twice_touch app_live_call_hangup_twice_key
+                         app_live_call_hangup_twice_ai PROPERTIES TIMEOUT 60)
 endif()

@@ -70,3 +70,20 @@ const uint8_t status_panel_font[STATUS_PANEL_GLYPHS][STATUS_PANEL_GLYPH_ROWS] = 
     {0x0e, 0x11, 0x01, 0x02, 0x04, 0x00, 0x04}, /* 0x5e, shown as '?' */
     {0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x1f}, /* '_' */
 };
+
+const uint8_t *status_panel_font_glyph(uint32_t code)
+{
+    if (code >= 'a' && code <= 'z') code -= 'a' - 'A';
+    if (code < STATUS_PANEL_FIRST_CHAR || code >= STATUS_PANEL_FIRST_CHAR + STATUS_PANEL_GLYPHS) code = '?';
+    return status_panel_font[code - STATUS_PANEL_FIRST_CHAR];
+}
+
+void status_panel_font_row(uint16_t *row, unsigned width, const char *text, unsigned y)
+{
+    if (y >= STATUS_PANEL_GLYPH_ROWS) return;
+    for (unsigned x = 0; *text && x < width; x += STATUS_PANEL_GLYPH_COLUMNS + 1U) {
+        const uint8_t bits = status_panel_font_glyph((unsigned char)*text++)[y];
+        for (unsigned i = 0; i < STATUS_PANEL_GLYPH_COLUMNS && x + i < width; ++i)
+            if (bits & (0x10U >> i)) row[x + i] = UINT16_MAX;
+    }
+}

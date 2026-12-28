@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-/* Unit tests for app/status_panel/src/key_gesture.c:
+/* Unit tests for app/ui_core/src/key_gesture.c:
  * debounce, short/double/long classification, room main >=250ms PTT & <250ms
  * double-click leave, single-key vs multi-key 3s/10s disambiguation, combo
  * suppression & 5s rescue, context-switch guard, uint32_t timestamp wrap,
@@ -7,7 +7,7 @@
 #include <assert.h>
 #include <stdio.h>
 
-#include "key_gesture.h"
+#include "xiaotai/key_gesture.h"
 
 static size_t step(xiaotai_key_gesture_state_t *st, uint32_t keys, uint32_t now_ms, xiaotai_key_ctx_t ctx,
                    xiaotai_key_gesture_event_t *ev)

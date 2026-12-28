@@ -1,20 +1,18 @@
 # SPDX-License-Identifier: MIT
-# Status panel (include/xiaotai/status_panel.h): the desk's live status as
-# text bands on an RGB565 screen, plain C with its own bitmap font; the touch
-# UI (include/xiaotai/touch_ui.h): pages, buttons, tabs and an overlay with
-# the same font and 16x16 Chinese glyphs for finger use. A product short of
-# flash sets XIAOTAI_STATUS_PANEL_CJK OFF (about 230 KB of glyphs left out;
-# Chinese text is then drawn as '?').
+# Monochrome status fallback and live display binding. Standalone home
+# pages still use touch_ui and share the live screen's bitmap fonts.
+# Disable the optional 16x16 glyphs on products short of flash.
 if(NOT DEFINED XIAOTAI_STATUS_PANEL_CJK)
     set(XIAOTAI_STATUS_PANEL_CJK ON)
 endif()
-set(panel_sources src/status_panel.c src/status_panel_font.c src/touch_ui.c src/status_panel_cjk.c src/live_screen.c)
+set(panel_live_sources src/live_screen.c src/status_panel_font.c src/status_panel_cjk.c)
 if(XIAOTAI_STATUS_PANEL_CJK)
-    list(APPEND panel_sources src/status_panel_cjk16.c)
+    list(APPEND panel_live_sources src/status_panel_cjk16.c)
     set(panel_cjk 1)
 else()
     set(panel_cjk 0)
 endif()
+set(panel_sources src/status_panel.c src/touch_ui.c ${panel_live_sources})
 if(ESP_PLATFORM)
     list(TRANSFORM panel_sources PREPEND "${CMAKE_CURRENT_LIST_DIR}/")
     set(panel_includes "${CMAKE_CURRENT_LIST_DIR}/include")
