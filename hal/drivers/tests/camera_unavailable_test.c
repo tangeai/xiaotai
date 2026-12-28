@@ -5,6 +5,14 @@
 #include "xiaotai/drivers/h264_encoder.h"
 #include "xiaotai/drivers/jpeg_encoder.h"
 
+#include "bus_host.h"
+
+const xiaotai_chip_cap_t *xiaotai_chip_query(uint32_t id)
+{
+    (void)id;
+    return NULL;
+}
+
 int main(void)
 {
     const xiaotai_camera_t *camera = NULL;

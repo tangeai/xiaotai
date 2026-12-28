@@ -85,3 +85,8 @@ xiaotai_host_test(port_coprocessor_idf SOURCES coprocessor_idf_test.c ../coproce
 target_compile_definitions(port_coprocessor_idf PRIVATE BUS_COPROCESSOR=1)
 xiaotai_host_test(port_coprocessor_idf_disabled SOURCES coprocessor_idf_test.c ../../common/chip.c
                   INCLUDE_ONLY xiaotai_port INCLUDE ../../common)
+
+xiaotai_host_test(port_codec_jpeg_idf SOURCES codec_jpeg_idf_test.c ../../common/chip.c
+                  ../../common/codec_jpeg_stream.c ../codec_jpeg.c
+                  INCLUDE codec_jpeg_idf ../../common ../../tests LINK xiaotai_port)
+target_compile_definitions(port_codec_jpeg_idf PRIVATE BUS_CODEC_JPEG=1)

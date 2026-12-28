@@ -13,14 +13,10 @@
 # the firmware project's dependencies.lock); elsewhere it reports "not
 # supported". The NAL count (src/h264_scan.c) is plain C.
 #
-# On the ESP32-S3 the same component holds the parallel (DVP) camera port
-# (xiaotai/drivers/camera_dvp.h, through espressif/esp32-camera) and a
-# software JPEG encoder for its frames (xiaotai/drivers/jpeg_encoder.h,
-# through espressif/esp_new_jpeg): MJPEG video. Both are pinned by the
-# firmware project; elsewhere they report "not supported".
+# On the ESP32-S3 this component only supplies the DVP camera.
 if(ESP_PLATFORM)
     set(dir "${CMAKE_CURRENT_LIST_DIR}")
-    set(srcs "${dir}/esp-idf/h264_hw.c" "${dir}/esp-idf/camera_dvp.c" "${dir}/esp-idf/jpeg_sw.c"
+    set(srcs "${dir}/esp-idf/h264_hw.c" "${dir}/esp-idf/camera_dvp.c"
              "${dir}/src/h264_scan.c")
     set(native)
     set(backends)
@@ -32,8 +28,8 @@ if(ESP_PLATFORM)
         if(CONFIG_CAMERA_PSRAM_DMA)
             message(FATAL_ERROR "The DVP camera requires internal DMA staging: disable CONFIG_CAMERA_PSRAM_DMA")
         endif()
-        set(backends XIAOTAI_CAMERA_DVP XIAOTAI_CAMERA_JPEG_SW)
-        set(native espressif__esp32-camera espressif__esp_new_jpeg)
+        set(backends XIAOTAI_CAMERA_DVP)
+        set(native espressif__esp32-camera)
     endif()
     idf_component_register(
         SRCS ${srcs}

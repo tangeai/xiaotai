@@ -8,11 +8,11 @@ xiaotai_host_test(hal_queries SOURCES hal_test.c audio_aec_contract.c audio_hand
 xiaotai_host_test(hal_init_failure SOURCES hal_test.c LINK xiaotai_hal)
 target_compile_definitions(hal_init_failure PRIVATE HAL_TEST_FAIL=1)
 
-xiaotai_host_test(hal_video_encoder SOURCES video_encoder_test.c
+xiaotai_host_test(hal_video_encoder SOURCES video_encoder_test.c ../adapters/jpeg_encoder.c
                   ../src/video_encoder.c LINK xiaotai_hal)
 xiaotai_enable_video_camera(hal_video_encoder)
 
-xiaotai_host_test(hal_video_encoder_jpeg_hw SOURCES video_encoder_test.c
+xiaotai_host_test(hal_video_encoder_jpeg_hw SOURCES video_encoder_test.c ../adapters/jpeg_encoder.c
                   ../src/video_encoder.c LINK xiaotai_hal)
 xiaotai_enable_video_camera(hal_video_encoder_jpeg_hw)
 target_compile_definitions(hal_video_encoder_jpeg_hw PRIVATE XIAOTAI_VIDEO_ENCODER_JPEG_HW=1)
