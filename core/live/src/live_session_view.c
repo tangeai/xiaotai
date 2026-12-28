@@ -966,7 +966,7 @@ done:
     live_lock_release();
 }
 
-static void promote_passive_inbound_locked(uint64_t rtc_gen)
+void live_promote_passive_inbound_locked(uint64_t rtc_gen)
 {
     if (g_live.ai.io_stopping || live_sess_system_busy_locked() ||
         !view_can_promote(g_live.view.close, g_live.view.role) || g_live.fg_rtc_gen != rtc_gen ||
@@ -1057,24 +1057,6 @@ static void promote_passive_inbound_locked(uint64_t rtc_gen)
     live_lock_release();
 }
 
-#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
-void live_watch_resume_owner(uint64_t passive, bool incoming)
-{
-    live_lock_acquire();
-    if (g_live_variant.local_stopping || !g_live.registered ||
-        (passive && (g_live.view.role != VIEW_STANDBY || g_live.fg_rtc_gen != passive))) {
-        live_lock_release();
-        return;
-    }
-    if (incoming) {
-        promote_passive_inbound_locked(passive);
-        return; /* promotion releases the lock */
-    }
-    live_lock_release();
-    live_sess_start_view_owner();
-}
-
-#endif
 bool live_sess_view_on_rtc_event_locked(const xiaotai_cloud_service_rtc_event *ev)
 {
     if (!((live_snap_locked()->view.state != XIAOTAI_UI_SESSION_IDLE || g_live.view.role == VIEW_STANDBY || g_live.view.close != VIEW_OPEN) &&
@@ -1087,7 +1069,7 @@ bool live_sess_view_on_rtc_event_locked(const xiaotai_cloud_service_rtc_event *e
             live_lock_release();
             XIAOTAI_LOGI(LIVE_TAG, "passive view listen ready: rtc_gen=%llu", (unsigned long long)ev->generation);
         } else if (ev->state == XIAOTAI_CLOUD_SERVICE_RTC_CONNECTED) {
-            promote_passive_inbound_locked(ev->generation);
+            live_promote_passive_inbound_locked(ev->generation);
         } else if (ev->state == XIAOTAI_CLOUD_SERVICE_RTC_ENDED ||
                    ev->state == XIAOTAI_CLOUD_SERVICE_RTC_CLOSED) {
             /* Ended while still passive (never reached ACTIVE): always arm bounded

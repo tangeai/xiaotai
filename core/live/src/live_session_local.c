@@ -3,12 +3,28 @@
  * objects cross the UI boundary. All side effects run on the framework owner. */
 #include "live_session_internal.h"
 
-#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
+#if LIVE_LOCAL_WORKERS
 #include "live_local_runtime.h"
 #include "sound_results.h"
 #include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
+
+void live_watch_resume_owner(uint64_t passive, bool incoming)
+{
+    live_lock_acquire();
+    if (g_live_variant.local_stopping || !g_live.registered ||
+        (passive && (g_live.view.role != VIEW_STANDBY || g_live.fg_rtc_gen != passive))) {
+        live_lock_release();
+        return;
+    }
+    if (incoming) {
+        live_promote_passive_inbound_locked(passive);
+        return; /* promotion releases the lock */
+    }
+    live_lock_release();
+    live_sess_start_view_owner();
+}
 
 void live_local_finish_ai_owner(void)
 {
@@ -299,4 +315,4 @@ void live_local_shutdown(void)
     }
     sound_worker_shutdown();
 }
-#endif /* XIAOTAI_LIVE_LOCAL_UI */
+#endif

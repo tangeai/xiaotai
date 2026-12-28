@@ -4,7 +4,7 @@
  * hardware fence. A delayed completion must never update another call. */
 #include "live_session_internal.h"
 
-#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
+#if LIVE_LOCAL_WORKERS
 
 static bool current_locked(uint64_t call, uint64_t rtc)
 {
@@ -120,4 +120,4 @@ void live_sess_inputs_worker(const live_ai_io_op_t *op)
     /* The regular owner tick also consumes a completion if its queue is full. */
     if (complete) (void)xiaotai_run(live_sess_inputs_done_owner, NULL);
 }
-#endif /* XIAOTAI_LIVE_LOCAL_UI */
+#endif

@@ -15,7 +15,7 @@ void live_call_info_worker(const live_ai_io_op_t *op);
 void live_call_connect_owner(uint64_t gen);
 void live_call_request_answer_lease_owner(uint64_t gen);
 
-#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
+#ifdef LIVE_WAITING_CALLS
 bool live_waiting_device_locked(const xiaotai_cloud_service_call_signal *sig);
 bool live_waiting_voip_locked(const xiaotai_cloud_service_voip_signal *sig);
 bool live_call_wait_for_answer_locked(const xiaotai_cloud_service_call_signal *device,

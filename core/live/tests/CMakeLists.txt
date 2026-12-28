@@ -137,3 +137,5 @@ set_source_files_properties(live_state_layout_test.c PROPERTIES
     COMPILE_DEFINITIONS "XIAOTAI_LIVE_LOCAL_UI=0;XIAOTAI_LIVE_PACKET_AUDIO=0")
 set_source_files_properties(live_state_layout_local.c PROPERTIES
     COMPILE_DEFINITIONS "XIAOTAI_LIVE_LOCAL_UI=1;XIAOTAI_LIVE_PACKET_AUDIO=1")
+
+xiaotai_host_test(live_headless_profile SOURCES live_headless_profile_test.c LINK xiaotai_desk xiaotai_hal)

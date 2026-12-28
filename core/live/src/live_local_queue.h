@@ -5,7 +5,7 @@
 
 /* Credentials travel separately from the shared queue. Headless builds
  * never reserve a station profile or an input generation. */
-#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
+#if LIVE_LOCAL_WORKERS
 #include "local.h"
 enum { HAS_LOCAL_UI = 1, LAST_SETTING = XIAOTAI_UI_SETTING_WAKE_SENSITIVITY };
 

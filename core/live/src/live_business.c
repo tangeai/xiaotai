@@ -552,13 +552,12 @@ static xiaotai_err_t post_impl(const xiaotai_ui_request_t *request, bool externa
 xiaotai_err_t xiaotai_ui_post(const xiaotai_ui_request_t *request) { return post_impl(request, false, NULL); }
 xiaotai_err_t xiaotai_ui_post_external(const xiaotai_ui_request_t *request) { return post_impl(request, true, NULL); }
 
-#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
 xiaotai_err_t xiaotai_ui_post_wifi_local(const xiaotai_ui_request_t *request,
                                           const xiaotai_ui_wifi_profile_t *profile)
 {
-    return profile ? post_impl(request, false, profile) : XIAOTAI_ERR_INVALID_ARG;
+    if (!request || !profile) return XIAOTAI_ERR_INVALID_ARG;
+    return HAS_LOCAL_UI ? post_impl(request, false, profile) : XIAOTAI_ERR_NOT_SUPPORTED;
 }
-#endif
 
 xiaotai_err_t xiaotai_live_register(const xiaotai_live_config_t *config)
 {

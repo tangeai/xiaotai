@@ -47,6 +47,11 @@ typedef struct {
 } live_sess_voip_rejection_t;
 
 #if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
+/* The board build selects the worker sources. Whole-tree compile probes
+ * also visit those translation units in the headless configuration. */
+#define LIVE_LOCAL_WORKERS 1
+void live_sess_inputs_worker(const live_ai_io_op_t *op);
+
 /* Leave room for three declines even when a previous burst is draining. */
 #define LIVE_CALL_NOTICE_CAP 7U
 
@@ -68,6 +73,7 @@ typedef struct {
     bool wechat;
 } live_waiting_call_t;
 #else
+#define LIVE_LOCAL_WORKERS 0
 #define LIVE_CALL_NOTICE_CAP 4U
 #endif
 
@@ -77,7 +83,7 @@ typedef struct {
     xiaotai_live_media_ops_t media_ops;
     xiaotai_live_system_hooks_t system_hooks;
     live_call_notice_t notices[LIVE_CALL_NOTICE_CAP]; /* oldest first */
-#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
+#if LIVE_LOCAL_WORKERS
     live_inputs_t inputs;
     uint64_t queued_mic, queued_camera;
     uint64_t local_media_next;
@@ -117,7 +123,7 @@ typedef struct {
     live_sess_voip_rejection_t incoming;
     live_sess_voip_rejection_t reject_pending[LIVE_REJECT_CAP];
     int64_t reject_deadline_us[LIVE_REJECT_CAP];
-#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
+#ifdef LIVE_WAITING_CALLS
     live_waiting_call_t waiting[LIVE_WAITING_CALLS];
     unsigned waiting_count;
 #endif
@@ -126,7 +132,7 @@ typedef struct {
 live_sess_rt_t *live_sess_rt(void);
 #define g_sess (*live_sess_rt())
 
-#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
+#ifdef LIVE_WAITING_CALLS
 static inline unsigned live_waiting_index_locked(uint64_t gen)
 {
     for (unsigned i = 0; i < g_sess.waiting_count; ++i)
@@ -134,7 +140,6 @@ static inline unsigned live_waiting_index_locked(uint64_t gen)
     return LIVE_WAITING_CALLS;
 }
 
-void live_sess_inputs_worker(const live_ai_io_op_t *op);
 void live_sess_cancel_waiting_locked(void);
 void live_sess_drop_online_rings_locked(void);
 
@@ -237,6 +242,8 @@ void live_sess_reconcile_passive_view_owner(void);
 void live_sess_complete_view_drain_owner(uint64_t rtc_gen, xiaotai_err_t drain_err);
 void live_sess_begin_view_teardown_owner(void);
 void live_sess_flush_pending_view_io_owner(void);
+/* Called with live_lock held and releases it on every path. */
+void live_promote_passive_inbound_locked(uint64_t rtc_gen);
 void live_sess_start_view_owner(void);
 void live_sess_view_talkback_stop_action_owner(uint64_t generation);
 void live_sess_view_exec_io_op(live_ai_io_op_t *op);
