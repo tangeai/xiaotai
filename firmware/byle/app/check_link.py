@@ -48,6 +48,13 @@ class BootLink(unittest.TestCase):
         self.check_rejected(self.source.replace("if (!byle_ble_rx_check())",
                             "bool (*volatile address)(void) = byle_ble_rx_check; if (!address)"), "app_main")
 
+    def test_missing_uart_queue(self):
+        self.check_rejected(self.source.replace("if (!byle_uart_tx_check())", "if (0)"), "app_main")
+
+    def test_uart_reference_without_call(self):
+        self.check_rejected(self.source.replace("if (!byle_uart_tx_check())",
+                            "bool (*volatile address)(void) = byle_uart_tx_check; if (!address)"), "app_main")
+
     def test_missing_and_late_sampling(self):
         start = self.source.index("    if (!byle_time_init())")
         logger = "    xiaotai_log_start();\n"

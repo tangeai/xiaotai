@@ -61,6 +61,10 @@ __attribute__((noinline)) void app_main(void)
         puts("BR28 boot: BLE frame self-test failed\n");
         return;
     }
+    if (!byle_uart_tx_check()) {
+        puts("BR28 boot: UART queue self-test failed\n");
+        return;
+    }
     xiaotai_mem_stats_t heap;
     xiaotai_mem_stats(XIAOTAI_MEM_INTERNAL, &heap);
     XIAOTAI_LOGI("boot", "BR28 minimal heap_free=%u heap_min=%u",
