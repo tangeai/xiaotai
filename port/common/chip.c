@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "bus_internal.h"
-#ifdef BUS_CODEC_JPEG
-#include "codec_jpeg_internal.h"
+#if defined(BUS_CODEC_JPEG) || defined(BUS_CODEC_AEC)
+#include "codec_internal.h"
 #endif
 #ifdef BUS_COPROCESSOR
 #include "coprocessor_internal.h"
@@ -70,8 +70,8 @@ static const xiaotai_chip_cap_t caps[] = {
 };
 const xiaotai_chip_cap_t *xiaotai_chip_query(uint32_t id)
 {
-#ifdef BUS_CODEC_JPEG
-    if (id == XIAOTAI_CHIP_CODEC) return codec_jpeg_query();
+#if defined(BUS_CODEC_JPEG) || defined(BUS_CODEC_AEC)
+    if (id == XIAOTAI_CHIP_CODEC) return codec_query();
 #endif
 #ifdef BUS_CACHE
     if (id == XIAOTAI_CHIP_CACHE) return bus_cache_query();

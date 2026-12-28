@@ -52,7 +52,20 @@ jpeg_error_t jpeg_enc_close(jpeg_enc_handle_t h)
 int main(void)
 {
     xiaotai_mem_host_clear();
+#ifdef BUS_CODEC_AEC
+    const xiaotai_chip_cap_t *cap = xiaotai_chip_query(XIAOTAI_CHIP_CODEC);
+    assert(cap && (cap->features & XIAOTAI_CODEC_AEC_CONFIG) && cap->ops_size >= sizeof(xiaotai_codec_aec_ops_t));
+    const xiaotai_codec_aec_ops_t *both = cap->ops;
+    xiaotai_stream_config_t cfg = {sizeof(cfg), 0, XIAOTAI_CODEC_AEC, XIAOTAI_FORMAT_S16LE, 0, 0, 16000, 1};
+    xiaotai_codec_aec_config_t a = {sizeof(a), 6, 1, 2};
+    xiaotai_stream_t *audio;
+    uint32_t alignment, samples;
+    assert(!both->open_aec(&cfg, &a, &audio, &alignment, &samples));
+#endif
     exercise();
+#ifdef BUS_CODEC_AEC
+    assert(!both->base.stream.close(audio, 0));
+#endif
     assert(!live && !allocated && quality == 85);
     fail_alloc = true;
     rejected(85, XIAOTAI_ERR_NO_MEM);

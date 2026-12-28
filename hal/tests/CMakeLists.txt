@@ -211,3 +211,8 @@ endif()
 xiaotai_host_test(hal_coprocessor_hosted SOURCES coprocessor_hosted_test.c
                   ../adapters/coprocessor_hosted.c LINK xiaotai_hal
                   INCLUDE ../drivers/hosted/include)
+
+xiaotai_host_test(hal_echo_canceller SOURCES echo_canceller_test.c ../adapters/echo_canceller.c
+                  INCLUDE ../drivers/include LINK xiaotai_port)
+xiaotai_host_test(hal_echo_canceller_contract SOURCES echo_canceller_contract.c ../adapters/echo_canceller.c
+                  INCLUDE ../drivers/include LINK xiaotai_port)
