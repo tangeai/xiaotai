@@ -216,3 +216,7 @@ xiaotai_host_test(hal_echo_canceller SOURCES echo_canceller_test.c ../adapters/e
                   INCLUDE ../drivers/include LINK xiaotai_port)
 xiaotai_host_test(hal_echo_canceller_contract SOURCES echo_canceller_contract.c ../adapters/echo_canceller.c
                   INCLUDE ../drivers/include LINK xiaotai_port)
+
+xiaotai_host_test(hal_h264_encoder SOURCES h264_encoder_test.c ../adapters/h264_encoder.c
+                  ../drivers/camera/src/h264_scan.c LINK xiaotai_hal)
+xiaotai_enable_video_camera(hal_h264_encoder)

@@ -103,3 +103,37 @@ xiaotai_host_test(port_codec_no_psram_idf SOURCES codec_no_psram_test.c ../../co
                   ../../host/codec_aec.c INCLUDE ../../common LINK xiaotai_port)
 target_compile_definitions(port_codec_no_psram_idf PRIVATE ESP_PLATFORM=1 BUS_CODEC_JPEG=1 BUS_CODEC_AEC=1
                            xiaotai_mem_has_external=test_has_external)
+
+foreach(target port_codec_h264_idf port_codec_h264_only_idf)
+    xiaotai_host_test(${target} SOURCES ../../tests/codec_h264_test.c ../../common/chip.c
+                      ../../common/codec_stream.c INCLUDE ../../common LINK xiaotai_port)
+    target_compile_definitions(${target} PRIVATE TEST_H264_IDF=1)
+endforeach()
+target_sources(port_codec_h264_idf PRIVATE ../../host/codec_aec.c)
+target_compile_definitions(port_codec_h264_idf PRIVATE BUS_CODEC_AEC=1)
+
+foreach(target port_codec_h264_combined_idf port_codec_h264_jpeg_idf)
+    xiaotai_host_test(${target} SOURCES codec_jpeg_idf_test.c ../../common/chip.c
+                      ../../common/codec_stream.c ../codec_jpeg.c
+                      INCLUDE codec_jpeg_idf ../../common ../../tests LINK xiaotai_port)
+    target_compile_definitions(${target} PRIVATE BUS_CODEC_JPEG=1)
+endforeach()
+target_sources(port_codec_h264_combined_idf PRIVATE ../../host/codec_aec.c)
+target_compile_definitions(port_codec_h264_combined_idf PRIVATE BUS_CODEC_AEC=1)
+foreach(target port_codec_h264_idf port_codec_h264_only_idf port_codec_h264_combined_idf port_codec_h264_jpeg_idf)
+    target_sources(${target} PRIVATE ../codec_h264.c h264_device_test.c)
+    target_include_directories(${target} PRIVATE ..)
+    target_compile_definitions(${target} PRIVATE BUS_CODEC_H264=1 xiaotai_mem_has_external=h264_external
+                               xiaotai_mem_is_external=h264_external_address)
+endforeach()
+
+# Simulate a component exporting -include on the production attachment edge.
+include(../h264.cmake)
+xiaotai_host_test(port_h264_isolation SOURCES hosted_isolation.c)
+xiaotai_attach_h264(port_h264_isolation hosted_consumer.c hosted_usage)
+
+# The SDK surface is private to this test of the native bridge and stream teardown.
+xiaotai_host_test(port_h264_native SOURCES h264_native_test.c ../h264_native.c ../codec_h264.c
+                  ../../common/codec_stream.c INCLUDE h264_idf ../../common LINK xiaotai_port)
+target_compile_definitions(port_h264_native PRIVATE BUS_CODEC_H264=1 xiaotai_mem_has_external=native_external
+                           xiaotai_mem_is_external=native_address)
