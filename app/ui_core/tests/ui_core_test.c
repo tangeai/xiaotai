@@ -6,6 +6,7 @@
 #include "xiaotai/key_gesture.h"
 #include "xiaotai/port/os.h"
 #include "xiaotai/ui.h"
+#include "xiaotai/ui_config.h"
 #include "xiaotai/ui_surface.h"
 #include "xiaotai/ui_theme.h"
 #include "xiaotai/view.h"
@@ -206,6 +207,55 @@ static void test_surface_validation(void)
     printf("PASS: surface validation\n");
 }
 
+static unsigned s_draw_priority;
+static unsigned s_pointer_priority;
+
+xiaotai_err_t __real_xiaotai_task_create(const xiaotai_task_config_t *, xiaotai_task_t *);
+xiaotai_err_t __wrap_xiaotai_task_create(const xiaotai_task_config_t *cfg, xiaotai_task_t *out)
+{
+    if (!strcmp(cfg->name, "xt_ui")) s_draw_priority = cfg->priority;
+    if (!strcmp(cfg->name, "xt_touch")) s_pointer_priority = cfg->priority;
+    return __real_xiaotai_task_create(cfg, out);
+}
+
+static xiaotai_err_t read_idle_pointer(void *ctx, xiaotai_ui_pointer_sample_t *out)
+{
+    (void)ctx;
+    *out = (xiaotai_ui_pointer_sample_t){0};
+    return XIAOTAI_OK;
+}
+
+static xiaotai_err_t register_threaded_theme(void)
+{
+    /* Exceed the owner-timer budget so the display gets its own task. */
+    static xiaotai_theme_t theme;
+    theme = s_dummy_theme;
+    theme.stack_bytes = XIAOTAI_UI_OWNER_THEME_STACK_BYTES + 1U;
+    return xiaotai_ui_theme_register(&theme);
+}
+
+static void test_default_task_priorities(void)
+{
+    fake_surface_t surf = {0};
+    xiaotai_ui_surface_t desc = make_mono_surface(&surf);
+    desc.flags |= XIAOTAI_UI_SURFACE_HAS_TOUCH;
+    const xiaotai_ui_pointer_ops_t pointer = {.read = read_idle_pointer};
+    assert(xiaotai_ui_surface_register(&desc, &pointer, NULL) == XIAOTAI_OK);
+    static const xiaotai_module_t ui = {.name = "ui", .init = xiaotai_engine_ui_init, .start = xiaotai_engine_ui_start};
+    static const xiaotai_module_t theme = {.name = "theme", .init = register_threaded_theme};
+    static const xiaotai_module_t *const mods[] = {&ui, &theme};
+    assert(xiaotai_framework_start(&(xiaotai_framework_config_t){.modules = mods, .module_count = 2}) == XIAOTAI_OK);
+    /* Join both tasks before inspecting the priorities recorded at creation. */
+    xiaotai_ui_reset();
+    xiaotai_framework_reset();
+
+    const unsigned audio_priority = 5U;
+    assert(XIAOTAI_UI_TASK_PRIORITY == 3U);
+    assert(s_draw_priority == XIAOTAI_UI_TASK_PRIORITY);
+    assert(s_pointer_priority == 4U);
+    assert(s_draw_priority < audio_priority && s_pointer_priority < audio_priority);
+}
+
 static xiaotai_err_t fixture_app_init(void)
 {
     assert(xiaotai_ui_theme_register(&s_dummy_theme) == XIAOTAI_OK);
@@ -341,6 +391,7 @@ static void test_engine_layers_nav_power_and_gesture(void)
 int main(void)
 {
     test_surface_validation();
+    test_default_task_priorities();
     test_engine_layers_nav_power_and_gesture();
     return 0;
 }

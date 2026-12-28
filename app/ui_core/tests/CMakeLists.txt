@@ -1,5 +1,10 @@
 # SPDX-License-Identifier: MIT
 xiaotai_host_test(ui_core SOURCES ui_core_test.c LINK xiaotai_ui_core)
+target_link_options(ui_core PRIVATE LINKER:--wrap=xiaotai_task_create)
+if(APPLE)
+    # The host link wrapper handles C executables, even when LVGL brings in C++.
+    set_target_properties(ui_core PROPERTIES LINKER_LANGUAGE C)
+endif()
 xiaotai_host_test(ui_pixels SOURCES ui_pixels_test.c LINK xiaotai_ui_core)
 target_include_directories(ui_pixels PRIVATE "../src")
 
