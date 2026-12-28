@@ -111,6 +111,10 @@ typedef struct {
     char digits[XIAOTAI_UI_ROOM_PASSWORD_DIGITS + 1U];
 } xiaotai_ui_room_password_t;
 
+/* Owner-only ANSWER value after verifying a trusted physical tap on the
+ * camera disclosure for this invitation. See xiaotai_ui_post below. */
+#define XIAOTAI_UI_ANSWER_WITH_CAMERA 1U
+
 /* DIAL/VIDEO_DIAL select a device index in contacts_generation. SET_OUTPUT
  * supplies percent (0..100) and muted. Device video actions use the same
  * index and generation as DIAL.
@@ -143,7 +147,7 @@ typedef struct {
 typedef struct {
     uint16_t version, size;
     uint8_t action, muted;
-    uint16_t value; /* device/wechat index, percent, or setting value */
+    uint16_t value; /* contact index, percent, setting value or ANSWER consent */
     uint64_t generation;
     xiaotai_ui_room_invite_t invite;
     uint8_t reserved[4]; /* must be zero, fixed 32-byte layout */
@@ -170,7 +174,8 @@ typedef enum {
     XIAOTAI_UI_HANDOVER_FAILED,
     XIAOTAI_UI_CLOUD_FAILED,
     XIAOTAI_UI_MEDIA_FAILED,
-    XIAOTAI_UI_BUSY_REJECT
+    XIAOTAI_UI_BUSY_REJECT,
+    XIAOTAI_UI_VIDEO_UNAVAILABLE
 } xiaotai_ui_call_reason_t;
 
 /* Local perspective. Only SENDONLY, SENDRECV and RECVONLY authorize a
@@ -843,7 +848,8 @@ xiaotai_err_t xiaotai_ui_sound_text(uint64_t revision, uint16_t index, uint8_t f
  * on contention. Clear the entire non-null output on failure. */
 xiaotai_err_t xiaotai_ui_room_password_local(uint64_t room_generation, xiaotai_ui_room_password_t *out);
 
-/* [any task] One nonblocking copy per user action. OK means queued only.
+/* [any task, except owner-only camera consent below] One nonblocking copy
+ * per user action. OK means queued only.
  * BUSY on contention/full queue, NOT_FOUND if unregistered (except known
  * OTA actions: NOT_SUPPORTED on missing capability), INVALID_STATE for
  * disabled or stale targets. Recheck on owner dispatch. Only the local
@@ -852,7 +858,21 @@ xiaotai_err_t xiaotai_ui_room_password_local(uint64_t room_generation, xiaotai_u
  * Open channels must use the
  * external entry, which returns NOT_ALLOWED for local-only actions (including
  * all binding and OTA actions, REPROVISION and FACTORY_RESET). Never infer origin from
- * payload. */
+ * payload.
+ *
+ * XIAOTAI_UI_ANSWER echoes the displayed call.generation. Set version and
+ * size as above. Zero all unused fields (muted, invite and reserved).
+ * Zero generation, nonzero unused fields or a value other than 0 or
+ * XIAOTAI_UI_ANSWER_WITH_CAMERA returns XIAOTAI_ERR_INVALID_ARG.
+ * A stale generation returns XIAOTAI_ERR_INVALID_STATE.
+ * Direction mismatch returns XIAOTAI_ERR_NOT_ALLOWED in both cases:
+ * a plain answer (value == 0) when local video uplink is required, or
+ * camera consent for an audio-only or receive-only call.
+ * [owner] Only the owner may submit XIAOTAI_UI_ANSWER_WITH_CAMERA via
+ * xiaotai_ui_post after rechecking the physical ticket, ringing state,
+ * direction and display generation. xiaotai_ui_post_external and non-owner
+ * posts of camera consent return XIAOTAI_ERR_NOT_ALLOWED. Never fall back
+ * to automatic acceptance on failure. */
 xiaotai_err_t xiaotai_ui_post(const xiaotai_ui_request_t *request);
 xiaotai_err_t xiaotai_ui_post_external(const xiaotai_ui_request_t *request);
 

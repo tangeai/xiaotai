@@ -29,6 +29,9 @@ OFFSET(Wechat, ref, 0);
 OFFSET(Wechat, name, 16);
 OFFSET(Wechat, video_capable, 81);
 OFFSET(Wechat, peer_video, 82);
+OFFSET(Wechat, bridge_up, 84);
+OFFSET(Wechat, bridge_down, 85);
+CHECK(sizeof(Wechat) == 88, "bridge pair and trailing padding");
 OFFSET(Call, online_generation, 0);
 OFFSET(Call, kind, 8);
 OFFSET(Call, room_id, 12);
@@ -44,6 +47,9 @@ OFFSET(Voip, video, 33);
 OFFSET(Voip, name, 34);
 OFFSET(Voip, peer_video, 99);
 OFFSET(Voip, video_dir, 101);
+OFFSET(Voip, bridge_up, 102);
+OFFSET(Voip, bridge_down, 103);
+CHECK(sizeof(Voip) == 104, "bridge pair ends the invitation");
 CHECK(XIAOTAI_CLOUD_SERVICE_CODEC_UNKNOWN == 0 && XIAOTAI_CLOUD_SERVICE_VOIP_AUDIO == 0,
       "missing or unknown WeChat room type is audio only");
 CHECK(XIAOTAI_CLOUD_SERVICE_VOIP_SENDONLY == 1 && XIAOTAI_CLOUD_SERVICE_VOIP_SENDRECV == 2 &&
@@ -55,6 +61,10 @@ CHECK(XIAOTAI_CLOUD_SERVICE_VOIP_SENDONLY == 1 && XIAOTAI_CLOUD_SERVICE_VOIP_SEN
 constexpr Voip undeclared = {};
 static_assert(!undeclared.video && undeclared.video_dir == XIAOTAI_CLOUD_SERVICE_VOIP_AUDIO);
 static_assert(!Call{}.video && Call{}.video_dir == XIAOTAI_CLOUD_SERVICE_VOIP_AUDIO);
+static_assert(Wechat{}.bridge_up == XIAOTAI_CLOUD_SERVICE_CODEC_UNKNOWN &&
+              Wechat{}.bridge_down == XIAOTAI_CLOUD_SERVICE_CODEC_UNKNOWN &&
+              undeclared.bridge_up == XIAOTAI_CLOUD_SERVICE_CODEC_UNKNOWN &&
+              undeclared.bridge_down == XIAOTAI_CLOUD_SERVICE_CODEC_UNKNOWN);
 static_assert(Contact{}.peer_video.up_video == XIAOTAI_CLOUD_SERVICE_CODEC_UNKNOWN &&
               Wechat{}.peer_video.down_video == XIAOTAI_CLOUD_SERVICE_CODEC_UNKNOWN);
 #endif

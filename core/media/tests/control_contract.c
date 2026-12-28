@@ -77,6 +77,8 @@ LOCAL_CHECK(image_model_run, (xiaotai_media_image_model_t *, const uint8_t *, si
                         unsigned, unsigned, uint8_t, const void **, unsigned, unsigned *));
 LOCAL_CHECK(image_model_close, (xiaotai_media_image_model_t **));
 
+LOCAL_CHECK(bind_camera_permit, (uint64_t, uint32_t *));
+LOCAL_CHECK(camera_stop_confirmed, (uint64_t));
 LOCAL_CHECK(set_inputs, (uint64_t, bool, xiaotai_media_camera_gate_t));
 LOCAL_CHECK(playback_progress, (uint64_t, bool, bool *, uint64_t *));
 LOCAL_CHECK(load_prompt, (uint32_t, const uint8_t *, size_t));

@@ -123,6 +123,10 @@ CHECK(sizeof(xiaotai_cloud_service_wechat_ref) == 16U, "opaque wechat ref matche
 CHECK(sizeof(((xiaotai_cloud_service_wechat_ref *)0)->opaque) == 16U, "opaque[2] uint64_t");
 CHECK_FIELD_TYPE(xiaotai_cloud_service_wechat_entry, ref, xiaotai_cloud_service_wechat_ref);
 CHECK_FIELD_TYPE(xiaotai_cloud_service_wechat_entry, video_capable, bool);
+CHECK_FIELD_TYPE(xiaotai_cloud_service_wechat_entry, bridge_up, uint8_t);
+CHECK_FIELD_TYPE(xiaotai_cloud_service_wechat_entry, bridge_down, uint8_t);
+CHECK_FIELD_TYPE(xiaotai_cloud_service_voip_signal, bridge_up, uint8_t);
+CHECK_FIELD_TYPE(xiaotai_cloud_service_voip_signal, bridge_down, uint8_t);
 CHECK(sizeof(((xiaotai_cloud_service_wechat_entry *)0)->name) == 65U, "display name + NUL");
 /* Compact ceiling ensures wx_app_id[65] / wx_model_id[65] / wx_user_openid[65] cannot leak here. */
 CHECK(sizeof(xiaotai_cloud_service_wechat_entry) <= 96U, "wechat entry carries no wx_* credentials");
@@ -137,6 +141,10 @@ typedef xiaotai_err_t (*xiaotai_expected_voip_call_by_ref_fn)(
 typedef xiaotai_err_t (*xiaotai_expected_bind_code_fn)(
     xiaotai_cloud_service_session *, char *, size_t, xiaotai_cloud_service_expiry *);
 
+typedef xiaotai_err_t (*commit_camera_fn)(
+    xiaotai_cloud_service_session *, xiaotai_cloud_service_voip_ref, uint64_t, uint32_t *);
+CHECK_EXPR_TYPE(&xiaotai_cloud_service_try_commit_voip_camera, commit_camera_fn);
+
 /* Conflicting signatures or missing C linkage must fail in a standalone unit. */
 xiaotai_err_t xiaotai_cloud_service_rebind_report(
     xiaotai_cloud_service_session *, const xiaotai_cloud_service_report_fields *, uint32_t, uint32_t);
@@ -147,6 +155,8 @@ xiaotai_err_t xiaotai_cloud_service_wechat_contact_get(
     xiaotai_cloud_service_session *, uint16_t, xiaotai_cloud_service_wechat_entry *);
 xiaotai_err_t xiaotai_cloud_service_voip_call_by_ref(
     xiaotai_cloud_service_session *, xiaotai_cloud_service_wechat_ref, uint8_t, uint64_t);
+xiaotai_err_t xiaotai_cloud_service_try_commit_voip_camera(
+    xiaotai_cloud_service_session *, xiaotai_cloud_service_voip_ref, uint64_t, uint32_t *);
 xiaotai_err_t xiaotai_cloud_service_bind_code(
     xiaotai_cloud_service_session *, char *, size_t, xiaotai_cloud_service_expiry *);
 #ifdef __cplusplus

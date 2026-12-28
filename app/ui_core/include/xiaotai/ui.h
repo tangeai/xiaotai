@@ -258,6 +258,27 @@ typedef enum {
 typedef xiaotai_err_t (*xiaotai_ui_local_hold_fn_t)(void *ctx, uint32_t ticket,
                                                    int32_t value, xiaotai_ui_hold_phase_t phase);
 
+/* [ui] Called synchronously on display 0's UI task after releasing the
+ * engine state mutex. Only forward the ticket to the owner. Do not block,
+ * wait for the owner, access owner-only state or reenter the renderer. */
+typedef void (*xiaotai_ui_physical_tap_fn_t)(int32_t value);
+
+/* [init] One slot per engine, display-0 only. Register after successful
+ * xiaotai_engine_ui_init() and before start. The intent string is borrowed,
+ * not copied. Keep both intent and fn valid until shutdown or reset has
+ * completed and all callbacks have drained. Register again after reinit.
+ * XIAOTAI_ERR_INVALID_ARG for NULL or empty intent or NULL fn.
+ * XIAOTAI_ERR_INVALID_STATE if uninitialized, already started or registered.
+ * XIAOTAI_ERR_NOT_SUPPORTED for a headless UI. XIAOTAI_OK binds the slot
+ * but does not guarantee a physical input source.
+ *
+ * Only a physical press and release on the same visible action with the
+ * same nonzero value (ticket) and display generation invoke fn once.
+ * Never dispatch the bound intent as an ordinary UI intent. For value == 0,
+ * injected input, key navigation, slide cancellation, read failure or a
+ * cross-generation release, neither invoke fn nor dispatch the intent. */
+xiaotai_err_t xiaotai_ui_physical_tap_register(const char *intent, xiaotai_ui_physical_tap_fn_t fn);
+
 /* [init] Optionally bind one display-0 HOLD intent after UI init, before start.
  * The intent name and ctx are borrowed through UI shutdown. The binding is
  * synchronous on the UI task, without the engine state mutex: the callback

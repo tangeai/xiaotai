@@ -125,10 +125,12 @@ typedef struct {
 } xiaotai_cloud_service_expiry;
 
 /* 会话操作由可阻塞工作线程按意图串行调用，禁止在回调或 ISR 调用。
- * 并行例外为稳定登录代的 call_reject 和绑定等待期的 bind_fetch_tts，见各自约定。
+ * 并行例外为稳定登录代的 call_reject、绑定等待期的 bind_fetch_tts 和业务
+ * owner 在锁外调用的非阻塞裁决 try_commit_voip_camera，见各自约定。
  * 调用方在外层协调指针借用与最终释放。
  * 字符串容量含 NUL，逐字段有界校验，超长 INVALID_SIZE，格式错误 INVALID_ARG，不截断。
- * 输入借用至返回，异步任务不得借用调用栈。输出归调用方，出错清空本次可写业务数据，
+ * 除明确借用的许可字外，输入借用至返回，异步任务不得借用调用栈。
+ * 输出归调用方，出错清空本次可写业务数据，
  * reason、delivery 按下文处理。创建复制配置，失败 *out = NULL。销毁时擦除私有令牌、
  * 授权及缓冲，临时副本及时擦除。身份用毕调用 identity_clear。
  *
@@ -465,7 +467,7 @@ xiaotai_err_t xiaotai_cloud_service_call_hangup(
     const char *room);
 
 /* 以下操作沿用会话准入和所有权规则。登录后由可阻塞工作线程串行调用，
- * 仅允许已有的独立拒接并行。输入借至返回，输出为调用方持有的值，失败清零
+ * 除下述一次性裁决外，仅允许已有的独立拒接并行。输入默认借至返回，输出为调用方持有的值，失败清零
  * 有效范围内的可写输出。空指针、非法枚举或零代次 INVALID_ARG，容量越界
  * INVALID_SIZE，未登录、阶段不符或引用失效 INVALID_STATE，冲突或排空中 BUSY，
  * 云端响应无效 INVALID_RESPONSE，超过会话请求时限 TIMEOUT，分配失败 NO_MEM，
@@ -500,6 +502,10 @@ typedef struct {
     char name[65];
     bool video_capable;
     xiaotai_cloud_service_peer_video peer_video; /* video_capable 不能单独授权视频 */
+    /* xiaotai_cloud_service_codec，本机上行和下行，零为 UNKNOWN。
+     * 只供当前在线代、通讯录路由和已发布桥接档案下发起视频邀请。
+     * 与 peer_video 互斥，不能代替本次接听信令。 */
+    uint8_t bridge_up, bridge_down;
 } xiaotai_cloud_service_wechat_entry;
 typedef struct {
     size_t count, skipped, dropped;
@@ -682,6 +688,11 @@ typedef struct {
     /* 微信仅显式视频类型可请求视频。语音、缺失或未知类型一律
      * video=false、video_dir=AUDIO，不因联系人具备视频能力而开启视频。 */
     uint8_t video_dir; /* xiaotai_cloud_service_voip_direction */
+    /* xiaotai_cloud_service_codec，本机上行和下行，零为 UNKNOWN。
+     * 本次网关桥接只在显式视频房间缺少整个对端
+     * 报价时有效。与 peer_video 互斥，仍受 video_dir 和本地能力限制。
+     * 同一在线代次撤回或更换档案后，旧邀请不可再申请接入。 */
+    uint8_t bridge_up, bridge_down;
 } xiaotai_cloud_service_voip_signal;
 
 /* 微信信令单独投递，不重复发设备来电。凭据仅存④a，不交给①②。
@@ -721,6 +732,23 @@ xiaotai_err_t xiaotai_cloud_service_voip_reject(
     xiaotai_cloud_service_session *s, xiaotai_cloud_service_voip_ref ref, uint8_t reason);
 xiaotai_err_t xiaotai_cloud_service_voip_cancel(
     xiaotai_cloud_service_session *s, uint64_t attempt);
+
+/* 微信视频上行的一次性启动裁决。仅此调用允许业务 owner 在业务锁外、
+ * 持有会话生命周期且已核对本次本机同意和期限时，于媒体 start 前尝试。
+ * 不等待、不自旋、不分配、不联网、不回调、不改访问槽，返回前解除保护。
+ * permit 指向本代独占的自然对齐 32 位许可字，已绑定媒体。空或错位 INVALID_ARG，
+ * 不支持有界原子操作 NOT_SUPPORTED。仅 OK 原子地从待定 0 置为开放 1 并借至
+ * 本代 RTC CLOSED 且在途访问排空。撤销原子置为终态 2，禁止新交付。
+ * 失败不借用、不改写，非待定 INVALID_STATE。全部访问须顺序一致原子化。
+ * 空会话、邀请任一分量为零或零 RTC 代返回 INVALID_ARG。以 RTC 连接固定的
+ * 会话、在线代、邀请和 RTC 代核对上行报价与档案。失效、未连接、排空、
+ * 无上行或已消费返回 INVALID_STATE。竞争立即 BUSY，未消费且不得启动。
+ * 与撤销在同一同步域决定先后，OK 仅一次，启动失败也不返还。先撤销则
+ * 不得成功；成功后撤销也须立即封闭该代送帧并可靠触发终止和清理。
+ * 不保证硬件已执行启动时仍有效。详见 docs/development/voip-camera-contract.md。 */
+xiaotai_err_t xiaotai_cloud_service_try_commit_voip_camera(
+    xiaotai_cloud_service_session *s,
+    xiaotai_cloud_service_voip_ref invitation, uint64_t rtc_generation, uint32_t *permit);
 
 /** 云端联系人变更范围。范围仅作提示，未知值按 ALL 处理。 */
 typedef enum {
