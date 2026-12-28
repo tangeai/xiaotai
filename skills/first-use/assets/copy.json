@@ -204,7 +204,7 @@
   },
   "live-touch": {
    "name": "3.0 触摸界面",
-   "about": "四个页签、初次设置和来电浮层，3.0 彩屏板都用它。",
+   "about": "伴侣彩屏的首页、菜单、通话等页面和浮层，具体功能取决于产品配置。",
    "look": "live"
   },
   "live-oled": {
@@ -231,7 +231,7 @@
   },
   "live-eyes": {
    "name": "3.0 双眼界面",
-   "about": "两块小圆屏显示眼睛，配网、绑定和来电时换成短文字。",
+   "about": "用双眼布局预览伴侣的首页、配网、绑定和通话状态。图中文字仅作示意。",
    "look": "eyes",
    "aka": [
     "双眼睛",
@@ -408,6 +408,179 @@
    "kind": "switch",
    "sketch": "fish"
   },
+  "live-touch/home": {
+   "name": "表情首页",
+   "about": "查看待机表情和设备状态。",
+   "kind": "system",
+   "sketch": "face"
+  },
+  "live-touch/clock": {
+   "name": "时钟首页",
+   "about": "首页切换到时钟样式。",
+   "kind": "system",
+   "sketch": "clock"
+  },
+  "live-touch/menu": {
+   "name": "功能菜单",
+   "about": "从首页进入各项功能。",
+   "kind": "system"
+  },
+  "live-touch/setup.progress": {
+   "name": "配网进度",
+   "about": "显示网络连接或保存进度。",
+   "kind": "system"
+  },
+  "live-touch/setup.notice": {
+   "name": "配网结果",
+   "about": "显示配网结果或重试提示。",
+   "kind": "system"
+  },
+  "live-touch/startup": {
+   "name": "启动提示",
+   "about": "显示设备启动和获取绑定码的进度。",
+   "kind": "system"
+  },
+  "live-touch/bind.confirm": {
+   "name": "绑定请求",
+   "about": "需要在设备上确认时显示。",
+   "kind": "system"
+  },
+  "live-touch/bind.saving": {
+   "name": "保存绑定",
+   "about": "显示设备身份保存进度。",
+   "kind": "system"
+  },
+  "live-touch/bind.failed": {
+   "name": "绑定失败",
+   "about": "查看失败提示并重试。",
+   "kind": "system"
+  },
+  "live-touch/bind.cancelled": {
+   "name": "取消绑定",
+   "about": "取消后可重新获取验证码。",
+   "kind": "system"
+  },
+  "live-touch/call.active": {
+   "name": "通话界面",
+   "about": "显示呼叫和通话状态，可挂断。",
+   "kind": "runtime",
+   "features": [
+    "wechat",
+    "call",
+    "video_call"
+   ]
+  },
+  "live-touch/contact.detail": {
+   "name": "联系人详情",
+   "about": "查看联系人和可用的通话方式。",
+   "kind": "runtime",
+   "features": [
+    "wechat",
+    "call",
+    "video_call"
+   ]
+  },
+  "live-touch/recent_calls": {
+   "name": "最近通话",
+   "about": "查看通话记录。",
+   "kind": "feature",
+   "features": [
+    "wechat",
+    "call",
+    "video_call"
+   ]
+  },
+  "live-touch/guide.wechat": {
+   "name": "微信通话授权",
+   "about": "扫码打开小程序授权联系人。",
+   "kind": "runtime",
+   "features": [
+    "wechat"
+   ]
+  },
+  "live-touch/room.code": {
+   "name": "输入房间号",
+   "about": "加入已有房间。",
+   "kind": "feature",
+   "features": [
+    "room"
+   ]
+  },
+  "live-touch/room.create": {
+   "name": "创建房间",
+   "about": "为新房间设置密码。",
+   "kind": "feature",
+   "features": [
+    "room"
+   ]
+  },
+  "live-touch/room.password": {
+   "name": "输入房间密码",
+   "about": "按房间要求输入密码。",
+   "kind": "feature",
+   "features": [
+    "room"
+   ]
+  },
+  "live-touch/room.active": {
+   "name": "房间内对讲",
+   "about": "查看成员、发言或结束发言。",
+   "kind": "feature",
+   "features": [
+    "room"
+   ]
+  },
+  "live-touch/confirm.room_leave": {
+   "name": "退出房间",
+   "about": "退出前核对房间变更。",
+   "kind": "runtime",
+   "features": [
+    "room"
+   ]
+  },
+  "live-touch/live.view": {
+   "name": "实时查看",
+   "about": "查看远端观看或通话状态，可关闭查看。",
+   "kind": "runtime",
+   "features": [
+    "live_view"
+   ]
+  },
+  "live-touch/network": {
+   "name": "网络信息",
+   "about": "查看网络和云端连接状态。",
+   "kind": "system"
+  },
+  "live-touch/diag": {
+   "name": "运行状态",
+   "about": "查看固件、内存和运行信息。",
+   "kind": "system"
+  },
+  "live-touch/confirm.reprovision": {
+   "name": "重新配网",
+   "about": "清除网络配置前提示确认。",
+   "kind": "runtime"
+  },
+  "live-touch/confirm.factory_reset": {
+   "name": "重置设备",
+   "about": "清除网络和绑定信息前提示确认。",
+   "kind": "runtime"
+  },
+  "live-touch/about": {
+   "name": "关于与固件升级",
+   "about": "查看版本和升级状态。",
+   "kind": "system"
+  },
+  "live-touch/faces": {
+   "name": "表情包",
+   "about": "选择要预览的表情。",
+   "kind": "system"
+  },
+  "live-touch/face.preview": {
+   "name": "表情预览",
+   "about": "预览表情并应用到首页。",
+   "kind": "system"
+  },
   "live-touch/build_setup_view": {
    "name": "初次设置（连网）",
    "about": "用手机连热点，填好家里的 Wi-Fi。",
@@ -415,43 +588,43 @@
   },
   "live-touch/build_binding_view": {
    "name": "初次设置（绑定）",
-   "about": "显示绑定码，在小程序里输入就完成绑定，设备自动保存并上线。",
+   "about": "显示绑定码或二维码，按提示绑定设备。",
    "kind": "system"
   },
   "live-touch/AI 对话": {
-   "name": "AI 对话页签（含微信通话按钮）",
-   "about": "开始对话、看回答，也能直接打微信。",
+   "name": "AI 对话",
+   "about": "查看对话状态和字幕。",
    "kind": "feature",
    "features": [
-    "ai_talk",
-    "wechat"
+    "ai_talk"
    ]
   },
   "live-touch/联系人": {
-   "name": "联系人页签",
-   "about": "列出其他设备，点一下就呼叫。",
+   "name": "联系人",
+   "about": "查看微信联系人和设备通讯录。",
    "kind": "feature",
    "features": [
+    "wechat",
     "call",
     "video_call"
    ]
   },
   "live-touch/对讲": {
-   "name": "对讲页签",
-   "about": "加入房间，点一下说话，再点一下停。",
+   "name": "多人对讲",
+   "about": "创建或加入房间。",
    "kind": "feature",
    "features": [
     "room"
    ]
   },
   "live-touch/设置": {
-   "name": "设置页签",
-   "about": "音量、静音和是否允许网页查看。",
+   "name": "系统设置",
+   "about": "调整设备选项、重新配网或重置设备。",
    "kind": "system"
   },
   "live-touch/overlay": {
    "name": "来电浮层",
-   "about": "在任何页面都会弹出，可接听或拒接。",
+   "about": "来电时可在当前页面接听或拒接。",
    "kind": "runtime",
    "features": [
     "wechat",
@@ -537,19 +710,22 @@
   },
   "live-eyes/provisioning": {
    "name": "配网提示",
-   "about": "左眼显示状态和热点名，右眼显示手机操作。",
+   "about": "提示用手机连接配网热点。",
+   "eyes": [["设备配网", "手机连接热点"]],
    "kind": "system",
    "sketch": "eyes-text"
   },
   "live-eyes/binding": {
    "name": "绑定提示",
-   "about": "左眼显示绑定码，右眼显示手机操作。",
+   "about": "提示按页面指引绑定设备。",
+   "eyes": [["设备绑定", "输入验证码"]],
    "kind": "system",
    "sketch": "eyes-text"
   },
   "live-eyes/call": {
    "name": "来电与通话",
-   "about": "显示来电人，提示按键接听或挂断。",
+   "about": "提示来电与通话操作。",
+   "eyes": [["语音来电", "接听或拒接"]],
    "kind": "runtime",
    "sketch": "eyes-text",
    "features": [

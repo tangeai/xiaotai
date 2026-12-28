@@ -370,7 +370,7 @@ def check(root: Path, catalog: dict[str, Any], plan: dict[str, Any], out: Path |
 
 def coverage(root: Path, catalog: dict[str, Any]) -> dict[str, Any]:
     """换一种读法重新清点仓库，再和目录求差集；与 catalog.py 的解析互相独立。"""
-    def text(name: str) -> str:
+    def text(name: str | Path) -> str:
         path = root / name
         return path.read_text(encoding="utf-8", errors="replace") if path.is_file() else ""
 
@@ -394,9 +394,15 @@ def coverage(root: Path, catalog: dict[str, Any]) -> dict[str, Any]:
     esp_names = set(re.findall(r"case (PAGE_\w+):", text(c.ESP_UI)))
     contract = text(c.CONTRACT)
 
-    def branches(function: str) -> set[str]:
-        body = re.search(rf"static void {function}\(.*?^\}}", text(c.LIVE), re.M | re.S)
-        return {str(1 + len(re.findall(r"^    (?:\} else )?if \(", body.group(0), re.M)) if body else 0)}
+    compact = re.search(r"static void build_compact_view\(.*?^\}", text(c.LIVE), re.M | re.S)
+    oled_count = 1 + len(re.findall(r"^    (?:\} else )?if \(", compact.group(), re.M)) if compact else 0
+    # 独立清点赋给 .id 的字面量，不依赖投影函数名、页面说明或旧方案的键。
+    view_ids = set()
+    for path in root.glob(c.COMPANION_PAGES):
+        for assignment in re.split(r"\.id\s*=(?!=)", text(path))[1:]:
+            view_ids.update(re.findall(r'"([\w.-]+)"', re.split(r"[,;}]", assignment, maxsplit=1)[0]))
+    touch = plans.find(catalog["schemes"], "live-touch")
+    projections = set(re.findall(r"\bcompanion_project_(provisioning|binding|call|home)\(", text(c.COMPANION)))
 
     tracked = c.repo_files(root)
     models = {model for name in tracked if re.search(r"^(boards/schema|hal/drivers/\w+)/devices\.json$", name)
@@ -413,10 +419,9 @@ def coverage(root: Path, catalog: dict[str, Any]) -> dict[str, Any]:
         "屏幕显示": (ids("contents"), set(re.findall(r'"(\w+)"', (re.search(r"^DISPLAY_CONTENT = \((.*?)\)", registry, re.M | re.S) or [""])[0]))),
         "组成模块": (ids("components"), set(re.findall(r'^    \("(xiaotai_\w+)", lambda', generator, re.M))),
         "ESP 触摸页面": (pages("esp-touch"), esp_names),
-        "3.0 单色屏状态数": ({str(len(pages("live-oled")))}, branches("build_compact_view")),
-        "3.0 双眼状态数": ({str(len(pages("live-eyes")))}, branches("build_eye_view")),
-        "3.0 触摸页签数": ({str(len([p for p in pages("live-touch") if not p.startswith("build_") and p != "overlay"]))},
-                       {str(len(set(re.findall(r"v->tabs\[(\d)\], sizeof", text(c.LIVE)))))}),
+        "3.0 单色屏状态数": ({str(len(pages("live-oled")))}, {str(oled_count)}),
+        "3.0 双眼状态": (pages("live-eyes"), {"idle" if p == "home" else p for p in projections}),
+        "3.0 伴侣页面与浮层": ({p["view_id"] for p in touch["pages"]} if touch else set(), view_ids),
         "界面动作": ({a["id"] for a in catalog["actions"]},
                  set(re.findall(r"^    (XIAOTAI_UI_\w+)", contract[contract.find("typedef enum"):contract.find("typedef struct")], re.M))),
         "脚本作品": (ids("apps"), {p.relative_to(root).as_posix() for d in root.glob("product/*") if d.name in ("apps", "templates") or d.name.endswith("_apps")

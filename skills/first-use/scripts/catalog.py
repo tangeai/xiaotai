@@ -26,6 +26,9 @@ MARKERS = ("tools/firmware/product_registry.py", "tools/generate_3_0_config.py",
 
 ESP_UI = "platforms/esp-idf/components/starter_product/src/starter_product.c"
 LIVE = "app/status_panel/src/live_screen.c"
+COMPANION = "app/companion_ui/src/companion_ui.c"
+COMPANION_PAGES = "app/companion_ui/src/companion_pages_*.c"
+UI_SCENE = "app/ui_core/src/ui_scene.c"
 UI_COPY = "product/include/xiaotai_ui_copy.h"
 SETTINGS = {"profile": "INTERACTION", "layout": "LAYOUT", "content": "DISPLAY_CONTENT", "home": "HOME",
             "ring": "RING_TIMEOUT_S", "plugins": "PLUGINS"}  # 界面里的设置 → 生成配置里的宏
@@ -467,11 +470,10 @@ def board_schemes(reader: Reader, entry: dict[str, Any], parts: dict[str, Any]) 
     if entry["path"] == "fixed":
         link = reader.text(f"{entry['project']}/components/starter_product/CMakeLists.txt", needed=False)
         return ["esp-touch"] if "platforms/esp-idf/components/starter_product" in link else []
-    if "xiaotai_status_panel" not in entry.get("components", []):
+    if entry["path"] == "broken" or "display" not in entry["capabilities"]:
         return []
     display = parts.get("display", {})
-    # live_screen.c 只在 320×160 的双屏画布上切到双眼画面；目前只有 BK7258 工程打开它。
-    eyes = entry["platform"] == "beken" and (display.get("count"), display.get("width"), display.get("height")) == (2, 320, 160)
+    eyes = display.get("count") == 2
     return ["live-eyes" if eyes else "live-oled" if display.get("kind") == "text-oled" else "live-touch"]
 
 
@@ -544,60 +546,76 @@ def esp_pages(reader: Reader, copy: dict[str, Any], macros: dict[str, str]) -> l
     return result
 
 
-def states(text: str, function: str, scheme: str, copy: dict[str, Any], **extra: Any) -> list[dict[str, Any]]:
+def oled_pages(text: str, copy: dict[str, Any]) -> list[dict[str, Any]]:
     """没有页面枚举的画面就是函数里一条 if / else if / else 链；链上每一支算一个状态。"""
-    body, _, first = body_of(text, function)
+    body, _, first = body_of(text, "build_compact_view")
     result: list[dict[str, Any]] = []
     for match in re.finditer(r"^    (?:\} else )?(?:if \(([^{;]*?)\) )?\{\n|^    \} else \{\n", body, re.M):
         condition = match.group(1)
         area = re.search(r"snap->(\w+)", condition or "")
         name = "idle" if not condition else "binding" if "binding" in condition else area.group(1) if area else condition[:20]
-        key = f"{scheme}/{name}"
+        key = f"live-oled/{name}"
         if any(entry["key"] == key for entry in result):
             continue
         following = re.search(r"^    \}", body[match.end():], re.M)
         section = body[match.end():match.end() + following.start() if following else len(body)]
         ascii_words = [unescape(v) for v in re.findall(STRING, section) if re.fullmatch(r"[A-Z][A-Z \-]{2,}", v)]
-        # 双眼画面左侧写状态、右侧写操作提示；switch 的 default 在最后，就是进入该状态时的文字。
-        left, right = (re.findall(rf"\b{side} = [^;\"]*{STRING}", section) for side in ("status", "guide"))
         result.append(page(key, LIVE, first + body.count("\n", 0, match.start()), copy, title="",
                            when=PROVISION if name == "provisioning" else [], draw=[],
-                           words=list(dict.fromkeys(ascii_words))[:8] or strings(section),
-                           **({"eyes": [[left[-1], right[0]]]} if left and right else {}), **extra))
+                           words=list(dict.fromkeys(ascii_words))[:8] or strings(section)))
     return result
 
 
-def live_pages(reader: Reader, copy: dict[str, Any]) -> list[dict[str, Any]]:
-    text = reader.text(LIVE)
-    touch = []
-    for name in ("build_setup_view", "build_binding_view"):
-        body, line, _ = body_of(text, name)
-        if line:
-            touch.append(page("live-touch/" + name, LIVE, line, copy, title="", when=PROVISION if name == "build_setup_view" else [],
-                              draw=[], words=strings(body)))
-    body, _, line = body_of(text, "build_view")
-    tabs = re.findall(rf"snprintf\(v->tabs\[(\d)\][^\"]*{STRING}", body)
-    for index, label in tabs:
-        start = body.find(f"v->tab == {index}U) {{")
-        if start < 0:
-            start = body.rfind("} else {", 0, body.find("if (snap->call.ringing"))
-        section = body[start:body.find("\n    } else", start + 10)]
-        touch.append(page("live-touch/" + label, LIVE, line + body.count("\n", 0, max(start, 0)), copy, title=label,
-                          when=[], draw=[], words=strings(section), tabs=[value for _, value in tabs]))
-    overlay = body.find("v->overlay = true")
-    if overlay >= 0:
-        touch.append(page("live-touch/overlay", LIVE, line + body.count("\n", 0, overlay), copy, title="", when=[],
-                          draw=[], words=strings(body[overlay:]), tabs=[value for _, value in tabs]))
-    return touch
+# 已保存的方案使用这些键。新页面直接用视图 ID，只有源码中实际投影的视图才入选。
+TOUCH_KEYS = {"setup.ap": "build_setup_view", "bind.code": "build_binding_view", "ai.talk": "AI 对话",
+              "contacts": "联系人", "room.menu": "对讲", "settings": "设置", "call.incoming": "overlay"}
+# 双眼预览是同一套伴侣视图的四种摘要，不是另一套页面实现。
+EYE_KEYS = {"setup.ap": "provisioning", "bind.code": "binding", "call.active": "call", "home": "idle"}
+
+
+def companion_pages(reader: Reader, copy: dict[str, Any]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    scene, _, _ = body_of(reader.text(UI_SCENE), "ui_scene_layer")
+    layers = set(re.findall(r"case\s+(XIAOTAI_LAYER_\w+)\s*:", scene))
+    dispatch, _, _ = body_of(reader.text(COMPANION), "project_current_state")
+    projections = set(re.findall(r"\bcompanion_project_(\w+)\(", dispatch))
+    touch, eyes = [], []
+    for source in reader.glob(COMPANION_PAGES):
+        text = reader.text(source)
+        # 只读投影到 UI 场景的视图。一个函数可能依状态写入多个 ID，包括三元表达式。
+        for function in re.finditer(r"^(?:static )?void \w+\([^;{}]*\)\s*\{.*?^\}", text, re.M | re.S):
+            body = function.group()
+            if "xiaotai_view_t" not in body:
+                continue
+            used = set(re.findall(r"\bXIAOTAI_LAYER_\w+", body))
+            if not used or not used <= layers:
+                reader.gap("视图层不匹配", source, f"第 {line_of(text, function.start())} 行的视图层无法与 {UI_SCENE} 对应")
+            for field in re.finditer(r"\.id\s*=(?!=)\s*([^,;}]+)", body):
+                line = line_of(text, function.start() + field.start())
+                section = body[field.end():].split("companion_show_", 1)[0]
+                words = strings(section) or strings(body)
+                for view_id in re.findall(STRING, field.group(1)):
+                    when = PROVISION if view_id.startswith("setup.") else []
+                    key = TOUCH_KEYS.get(view_id, view_id)
+                    touch.append(page("live-touch/" + key, source, line, copy, view_id=view_id,
+                                      title="", when=when, draw=[], words=words))
+                    state = EYE_KEYS.get(view_id)
+                    if state and ("home" if state == "idle" else state) in projections:
+                        key = "live-eyes/" + state
+                        eyes.append(page(key, source, line, copy, view_id=view_id, title="", when=when, draw=[],
+                                         words=words, eyes=copy["pages"].get(key, {}).get("eyes", [])))
+    # 保留原来用编号选页时的顺序，新页面追加在后面。
+    for pages, aliases in ((touch, TOUCH_KEYS), (eyes, EYE_KEYS)):
+        order = {view_id: index for index, view_id in enumerate(aliases)}
+        pages.sort(key=lambda item: order.get(item["view_id"], len(order)))
+    return touch, eyes
 
 
 def read_schemes(reader: Reader, copy: dict[str, Any], tracked: list[str]) -> list[dict[str, Any]]:
     macros = {name: unescape(value) for name, value in
               re.findall(rf"#define (XIAOTAI_UI_\w+) {STRING}", reader.text(UI_COPY))}
-    live = reader.text(LIVE)
-    found = [("esp-touch", ESP_UI, esp_pages(reader, copy, macros)), ("live-touch", LIVE, live_pages(reader, copy)),
-             ("live-oled", LIVE, states(live, "build_compact_view", "live-oled", copy)),
-             ("live-eyes", LIVE, states(live, "build_eye_view", "live-eyes", copy))]
+    touch, eyes = companion_pages(reader, copy)
+    found = [("esp-touch", ESP_UI, esp_pages(reader, copy, macros)), ("live-touch", COMPANION, touch),
+             ("live-oled", LIVE, oled_pages(reader.text(LIVE), copy)), ("live-eyes", COMPANION, eyes)]
     build = reader.text(STANDALONE)
     at = build.find("HOME_SOURCE")
     found.append(("standalone", STANDALONE, [page("standalone/home", STANDALONE, line_of(build, at), copy, title="", when=[],
