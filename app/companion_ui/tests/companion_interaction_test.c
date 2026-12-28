@@ -5,7 +5,7 @@
 #include "companion_ui_internal.h"
 #include "companion_faces.h"
 #include "xiaotai/framework.h"
-#include "xiaotai/live_assembly.h"
+#include "xiaotai/live_types.h"
 #include "xiaotai/port/os.h"
 #include "xiaotai/port/mem.h"
 #include "xiaotai/ui_contract.h"

@@ -19,8 +19,7 @@ typedef xiaotai_err_t (*xiaotai_live_net_snapshot_fn)(xiaotai_live_net_snapshot_
 typedef xiaotai_err_t (*xiaotai_live_pump_start_fn)(uint64_t generation, bool video, void *ctx);
 typedef xiaotai_err_t (*xiaotai_live_pump_stop_fn)(uint64_t generation, void *ctx);
 
-/* Clean callback slots for A0 (live_assembly.h): network snapshot and
- * per-generation frame pump start/stop. */
+/* Injected network snapshot and per-generation frame pump callbacks. */
 typedef struct {
     xiaotai_live_net_snapshot_fn net_snapshot;
     void *net_ctx;

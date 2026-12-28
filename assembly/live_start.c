@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 /* Composition root. Retain borrowed framework tables until framework reset. */
 #include <string.h>
+#include "live_options.h"
 #include "xiaotai/app_start.h"
 #include "xiaotai/business_live.h"
 #include "xiaotai/cloud_live.h"
@@ -67,22 +68,9 @@ static bool module_conflicts(const xiaotai_module_t *module,
 
 static xiaotai_err_t select_options(const xiaotai_live_options_t *options)
 {
-    xiaotai_live_options_t resolved = {
-        .version = XIAOTAI_LIVE_OPTIONS_VERSION, .size = sizeof(resolved),
-    };
-    if (options) {
-        if (options->version != XIAOTAI_LIVE_OPTIONS_VERSION) return XIAOTAI_ERR_NOT_SUPPORTED;
-        if (options->size != sizeof(resolved)) return XIAOTAI_ERR_INVALID_SIZE;
-        if (options->module_count > XIAOTAI_FRAMEWORK_MAX_MODULES) return XIAOTAI_ERR_INVALID_SIZE;
-        if ((!options->modules) != (!options->module_count)) return XIAOTAI_ERR_INVALID_ARG;
-        /* Resolve malformed descriptors before adding the built-in modules. */
-        for (size_t i = 0; i < options->module_count; ++i) {
-            const xiaotai_module_t *module = options->modules[i];
-            if (!module || !module->name || !*module->name) return XIAOTAI_ERR_INVALID_ARG;
-        }
-        resolved = *options;
-    }
-    if (!resolved.ui_app) resolved.ui_app = xiaotai_live_ui_app;
+    xiaotai_live_options_t resolved;
+    const xiaotai_err_t err = live_options_resolve(options, &resolved);
+    if (err) return err;
     if (resolved.module_count > XIAOTAI_FRAMEWORK_MAX_MODULES - LIVE_BUILTIN_COUNT) {
         return XIAOTAI_ERR_INVALID_SIZE;
     }

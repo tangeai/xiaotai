@@ -18,7 +18,7 @@ import tirtc_sources as sdk  # noqa: E402
 class TerminalContracts(unittest.TestCase):
     def test_cxx_caller_links_to_c_implementation(self):
         # Parsing the headers alone does not check C linkage.
-        headers = '#include "xiaotai/ui_contract.h"\n#include "xiaotai/live_assembly.h"\n#include "managed_station.h"\n'
+        headers = '#include "xiaotai/ui_contract.h"\n#include "xiaotai/media_live.h"\n#include "managed_station.h"\n'
         provider = headers + """
 xiaotai_err_t xiaotai_media_live_video_copy(uint64_t generation, const xiaotai_ui_surface_buffer_t *dst,
     uint8_t turns, bool cover, uint64_t *sequence, bool *visible)
@@ -74,7 +74,8 @@ int main(void) {
                 self.assertLessEqual(int(used), limit)
 
     def test_video_layout_belongs_to_the_renderer(self):
-        for path in ("common/framework/include/xiaotai/live_assembly.h",
+        for path in ("common/framework/include/xiaotai/live_types.h",
+                     "core/media/include/xiaotai/media_live.h",
                      "port/include/xiaotai/port/codec.h", "hal/include/xiaotai/hal_video_decoder.h"):
             self.assertNotRegex((ROOT / path).read_text("utf-8"),
                                 r"720|512|APP_VIDEO_(WIDTH|HEIGHT|STRIDE|BYTES)", path)

@@ -2,7 +2,8 @@
 #pragma once
 /* Owner-only offline fixture shared by the desk sample and host replays.
  * Control uses the cloud event payloads. Encoded media never enters the bus. */
-#include "cloud_link.h"
+#include "xiaotai/cloud_service.h"
+#include "xiaotai/framework.h"
 #include "xiaotai/call.h"
 #include "xiaotai/media.h"
 

@@ -12,6 +12,7 @@
 #include "kit.h"
 #include "lua.h"
 #include "lauxlib.h"
+#include "xiaotai/live_types.h"
 #include "xiaotai/ui_switch.h"
 #include "xiaotai_mem_host.h"
 
@@ -327,15 +328,8 @@ static void t_keys(void)
 }
 
 /* 板子声明了哪些键：没声明的一声不响，ui.keys 和 ui.full 照实说；没有声明表时也不配送 */
-#if defined __has_include
-#if __has_include("xiaotai/live_assembly.h")
-#include "xiaotai/live_assembly.h"
-#endif
-#endif
-#ifdef XIAOTAI_LIVE_KEY_CAP_AUX2
 _Static_assert(LUA_UI_KEYS_TOLD == XIAOTAI_LIVE_KEY_CAPS_EXPLICIT && LUA_UI_KEY_BIT(LUA_UI_KEY_MAIN) == XIAOTAI_LIVE_KEY_CAP_MAIN && LUA_UI_KEY_BIT(LUA_UI_KEY_VOL_UP) == XIAOTAI_LIVE_KEY_CAP_VOL_UP && LUA_UI_KEY_BIT(LUA_UI_KEY_VOL_DOWN) == XIAOTAI_LIVE_KEY_CAP_VOL_DOWN
     && LUA_UI_KEY_BIT(LUA_UI_KEY_PTT) == XIAOTAI_LIVE_KEY_CAP_PTT && LUA_UI_KEY_BIT(LUA_UI_KEY_CALL) == XIAOTAI_LIVE_KEY_CAP_CALL && LUA_UI_KEY_BIT(LUA_UI_KEY_AUX1) == XIAOTAI_LIVE_KEY_CAP_AUX1 && LUA_UI_KEY_BIT(LUA_UI_KEY_AUX2) == XIAOTAI_LIVE_KEY_CAP_AUX2, "the host passes declared_keys on unchanged");
-#endif
 #define HEAD2 "local T = {} " HEAD
 static lua_ui_err_t run_on(uint32_t keys, lua_ui_full_t full, bool touch, const char *body)
 {

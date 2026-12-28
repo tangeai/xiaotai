@@ -2,7 +2,7 @@
 #pragma once
 /* Internal L4a coordination between cloud_rtc.c and live_pump.c.
  * Keeps the active cloud service session locked inside L4a without exposing
- * raw session pointers across the live_assembly.h boundary. */
+ * raw session pointers through net_api_live.h. */
 #include <stdbool.h>
 #include <stdint.h>
 #include "xiaotai/cloud_media_bridge.h"

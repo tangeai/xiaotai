@@ -14,6 +14,8 @@ TABLE = "tools/3_0_header_layers.json"
 HOT = "core/desk/src/hot.c"
 STATE = "core/desk/src/live_state.h"
 HEADER = "hal/include/xiaotai/demo.h"
+# Synthetic consumers exercise M10 even after the old hub is removed.
+M10_HUB = "live_assembly"
 
 
 class MetricsRepo(unittest.TestCase):
@@ -35,6 +37,10 @@ class MetricsRepo(unittest.TestCase):
         self.git("add", ".")
         self.git("-c", "user.name=Test", "-c", "user.email=test@example.org",
                  "-c", "commit.gpgsign=false", "commit", "-qm", message)
+
+    def write_include(self, path, stem):
+        """Generate a source-only fixture. No header is opened or copied from the checkout."""
+        self.write(path, f'#include "{stem}.h"\n')
 
     def write(self, name, content):
         path = self.root / name
@@ -65,13 +71,13 @@ class MetricsTest(MetricsRepo):
         self.write(path, "int a;\n" * 1502)
         self.ledger(self.track(729))
         self.commit("refactor: stage assembly")
-        self.write("assembly/private.h", '#include "xiaotai/live_assembly.h"')
+        self.write_include("assembly/private.h", f"xiaotai/{M10_HUB}")
         report = json.loads(self.cli())
         self.assertEqual(report["M3"]["largest"], path)
         self.assertEqual(report["M10"], {"layers": 1, "names": ["assembly"], "files": 1})
         self.write(path, "int a;\n" * 1533 + "esp_restart();\nwhile (busy) xiaotai_delay_ms(1);\nlegacy_729();")
         self.write("assembly/CMakeLists.txt", "include_directories(../core/live/src)")
-        self.write("assembly/helper.h", '#include "../net/src/private.h"')
+        self.write_include("assembly/helper.h", "../net/src/private")
         output = self.cli("--diff", "HEAD", expected=1)
         for rule in (1, 3, 4, 7, 8):
             self.assertIn(f"ERROR R{rule} ", output)
@@ -155,13 +161,13 @@ class MetricsTest(MetricsRepo):
             self.assertEqual(result.returncode, code, result.stdout)
 
     def test_unchanged_hub_and_policy_change(self):
-        self.write("app/a.c", '#include "live_assembly.h"')
-        self.write("app/b.c", '#include "live_assembly.h"')
+        self.write_include("app/a.c", M10_HUB)
+        self.write_include("app/b.c", M10_HUB)
         self.write("hal/src/a.c", "__attribute__((weak)) void f(void) {}")
         self.write("tools/3_0_policy.json", '{"weak_allowlist":["hal/src/a.c"]}')
         self.commit("fix: consumers")
         (self.root / "app/b.c").unlink()
-        self.write("app/c.c", '#include "live_assembly.h"')
+        self.write_include("app/c.c", M10_HUB)
         self.assertNotIn("WARNING", self.cli("--diff", "HEAD"))
         self.write("tools/3_0_policy.json", "[]")
         self.assertIn("ERROR R3 hal/src/a.c weak", self.cli("--diff", "HEAD", expected=1))
@@ -364,7 +370,7 @@ class MetricsTest(MetricsRepo):
         self.assertNotIn("Traceback", result.stderr)
 
     def test_reductions_are_quiet(self):
-        self.write("app/a.c", '#include "xiaotai/live_assembly.h"')
+        self.write_include("app/a.c", f"xiaotai/{M10_HUB}")
         self.write("app/b.c", "void f(void) {\n" + "x++;\n" * 160 + "}\n")
         self.commit("fix: large function")
         self.write("app/a.c", "")
@@ -375,7 +381,7 @@ class MetricsTest(MetricsRepo):
         self.write("core/new.c", "int x;\n" * 850)
         self.write("net/src/a.c", "void f(void) {\n" + "x++;\n" * 150 + "}\n")
         self.write(HEADER, "typedef struct {\n void (*f)(void);\n} demo_ops_t;\n")
-        self.write("app/a.c", '#include "xiaotai/live_assembly.h"')
+        self.write_include("app/a.c", f"xiaotai/{M10_HUB}")
         output = self.cli("--diff", "HEAD")
         for warning in ("new-file", "function", "protected", "ops", "fan-in"):
             self.assertIn("WARNING " + warning, output)
@@ -385,7 +391,7 @@ class MetricsTest(MetricsRepo):
         self.write("app/a/src/new.c", '#include "../src/local.h"\n// ESP32\n'
                    '/* while (1) xiaotai_delay_ms(1); */\n')
         self.write("core/a.c", '/* wx_user */\nchar *p = "while(x) xiaotai_delay_ms(";\n')
-        self.write("core/media/m.c", '#include "json.h"')
+        self.write_include("core/media/m.c", "json")
         self.write("app/tests/test.c", "esp_restart();")
         self.write("common/a/src/a.c", "void f(void) { xiaotai_hal_get(); }")
         self.write("core/a/CMakeLists.txt", "# ../b/src\nset(SOURCES ../b/src/file.c)\n")
@@ -408,8 +414,8 @@ class MetricsTest(MetricsRepo):
 
     def test_metrics_counts(self):
         self.write("net/a.c", "#ifdef ESP_PLATFORM\n#endif\n")
-        self.write("core/desk/src/a.c", '#include "xiaotai/live_assembly.h"\n')
-        self.write("core/media/src/b.c", '#include "xiaotai/live_assembly.h"\n')
+        self.write_include("core/desk/src/a.c", f"xiaotai/{M10_HUB}")
+        self.write_include("core/media/src/b.c", f"xiaotai/{M10_HUB}")
         self.ledger(self.track(7), self.track(8))
         self.write("tools/3_0_boundary_exceptions.json", '[{"count":4}]')
         self.write("app/a.c", "while (busy()) xiaotai_delay_ms(10);")

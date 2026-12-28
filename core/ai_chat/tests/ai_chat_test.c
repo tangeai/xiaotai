@@ -16,7 +16,7 @@
 #include "xiaotai/framework.h"
 #include "xiaotai/needs.h"
 #include "xiaotai/port/os.h"
-#include "../../call/src/cloud_sim.h"
+#include "../../internal/cloud_sim.h"
 
 #define CHECK(condition)                                                                  \
     do {                                                                                  \

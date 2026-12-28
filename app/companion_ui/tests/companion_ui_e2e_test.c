@@ -17,7 +17,7 @@
  *      page switches, action posts, and display teardown/reset (ASan/UBSan/LSan). */
 #include "xiaotai/companion_ui.h"
 #include "xiaotai/framework.h"
-#include "xiaotai/live_assembly.h"
+#include "xiaotai/business_live.h"
 #include "xiaotai/live_business.h"
 #include "xiaotai/port/atomic.h"
 #include "xiaotai/port/mem.h"

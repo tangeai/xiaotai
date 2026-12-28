@@ -8,7 +8,8 @@
 #include "xiaotai/media.h"
 #include "xiaotai/mjpeg.h"
 #include "xiaotai/cloud_service.h"
-#include "cloud_sim.h"
+#include "../../internal/cloud_sim.h"
+#include "cloud_link.h"
 #define RTC(x) XIAOTAI_CLOUD_SERVICE_RTC_##x
 
 #define DEFAULT_RING_MS 45000U
