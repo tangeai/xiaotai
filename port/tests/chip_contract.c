@@ -132,6 +132,23 @@ TABLE(display, 7);
 TABLE(codec, 7);
 TABLE(codec_jpeg, 8);
 TABLE(codec_aec, 9);
+TABLE(codec_h264, 11);
+CHECK_LAYOUT(XIAOTAI_STREAM_API_VERSION_MINOR >= 2U && XIAOTAI_FORMAT_YUV420_PAIRED == 8U &&
+             XIAOTAI_CODEC_API_VERSION_MINOR >= 4U && XIAOTAI_CODEC_H264_CONFIG == 512U &&
+             XIAOTAI_CODEC_H264_ENCODE == 4U && offsetof(xiaotai_codec_h264_ops_t, base) == 0 &&
+             offsetof(xiaotai_codec_h264_ops_t, open_h264) == sizeof(xiaotai_codec_aec_ops_t) &&
+             offsetof(xiaotai_codec_h264_ops_t, submit_h264) == 10 * sizeof(void *),
+             "codec 1.4 preserves the complete 1.3 prefix");
+CHECK_LAYOUT(sizeof(xiaotai_codec_h264_config_t) == 32 &&
+             ALIGN(xiaotai_codec_h264_config_t) == ALIGN(uint32_t) &&
+             offsetof(xiaotai_codec_h264_config_t, struct_size) == 0 &&
+             offsetof(xiaotai_codec_h264_config_t, rows) == 4 &&
+             offsetof(xiaotai_codec_h264_config_t, fps) == 8 &&
+             offsetof(xiaotai_codec_h264_config_t, key_interval) == 12 &&
+             offsetof(xiaotai_codec_h264_config_t, bitrate_bps) == 16 &&
+             offsetof(xiaotai_codec_h264_config_t, min_qp) == 20 &&
+             offsetof(xiaotai_codec_h264_config_t, max_qp) == 24 &&
+             offsetof(xiaotai_codec_h264_config_t, full_range) == 28, "H.264 options v1");
 CHECK_LAYOUT(XIAOTAI_CODEC_API_VERSION_MINOR >= 3U && XIAOTAI_CODEC_AEC_CONFIG == 256U &&
              XIAOTAI_CODEC_AEC == 16U && offsetof(xiaotai_codec_aec_ops_t, base) == 0 &&
              offsetof(xiaotai_codec_aec_ops_t, open_aec) == sizeof(xiaotai_codec_jpeg_ops_t),
@@ -740,6 +757,305 @@ static int test_aec_config(void)
     return 0;
 }
 
+/* One endpoint, one job. Model ownership and completion, not compression. */
+enum { H264_LIMIT = 1024 };
+static struct {
+    xiaotai_stream_t *stream;
+    uint8_t *output;
+    uint32_t width, height, bytes, force_idr, capacity;
+    uint32_t key_interval, remaining;
+    int stopping;
+    xiaotai_err_t close_error;
+} h264;
+
+static xiaotai_err_t open_video(const xiaotai_stream_config_t *c, xiaotai_stream_t **out, uint32_t *alignment)
+{
+    if (h264.stream) return XIAOTAI_ERR_BUSY;
+    const xiaotai_err_t err = stream_open(c, out, alignment);
+    if (err != XIAOTAI_OK) return err;
+    h264.stream = *out;
+    h264.stopping = 0;
+    h264.key_interval = h264.remaining = 0;
+    return XIAOTAI_OK;
+}
+
+static xiaotai_err_t open_h264(const xiaotai_stream_config_t *c, const xiaotai_codec_h264_config_t *a,
+                               xiaotai_stream_t **out, uint32_t *input_alignment, uint32_t *output_alignment)
+{
+    if (!c || !a || !out || !input_alignment || !output_alignment) return XIAOTAI_ERR_INVALID_ARG;
+    if (c->struct_size < sizeof(*c) || a->struct_size < sizeof(*a)) return XIAOTAI_ERR_INVALID_SIZE;
+    if (c->mode != XIAOTAI_CODEC_H264_ENCODE || c->rate_hz || c->channels || !c->width || !c->height ||
+        c->width % 2 || c->height % 2 || a->rows < c->height || a->rows % 2 || !a->fps ||
+        !a->key_interval || !a->bitrate_bps || a->min_qp > a->max_qp || a->max_qp > 51 || a->full_range > 1)
+        return XIAOTAI_ERR_INVALID_ARG;
+    if (c->format != XIAOTAI_FORMAT_YUV420_PAIRED || a->full_range) return XIAOTAI_ERR_NOT_SUPPORTED;
+    if (c->width / 2 > H264_LIMIT / 3 / a->rows) return XIAOTAI_ERR_INVALID_SIZE;
+    const xiaotai_err_t err = open_video(c, out, input_alignment);
+    if (err != XIAOTAI_OK) return err;
+    h264.width = c->width;
+    h264.height = c->height;
+    h264.bytes = c->width / 2 * 3 * a->rows;
+    h264.key_interval = a->key_interval;
+    *input_alignment = *output_alignment = 2;
+    return XIAOTAI_OK;
+}
+
+static xiaotai_err_t submit_h264(xiaotai_stream_t *s, const uint8_t *input, const xiaotai_buffer_t *info,
+                                 uint32_t force_idr, uint8_t *output, uint32_t capacity, xiaotai_job_t **job)
+{
+    static xiaotai_job_t token;
+    if (!s || !input || !info || !output || !job || force_idr > 1) return XIAOTAI_ERR_INVALID_ARG;
+    if (s != h264.stream || !h264.key_interval || h264.stopping) return XIAOTAI_ERR_INVALID_STATE;
+    if (info->struct_size < sizeof(*info) || info->bytes != h264.bytes || info->capacity < info->bytes ||
+        info->capacity > H264_LIMIT || !capacity || capacity > H264_LIMIT || capacity % 2)
+        return XIAOTAI_ERR_INVALID_SIZE;
+    if (info->width != h264.width || info->height != h264.height || info->x || info->y ||
+        info->stride != h264.width / 2 * 3 || (uintptr_t)input % 2 || (uintptr_t)output % 2)
+        return XIAOTAI_ERR_INVALID_ARG;
+    if (s->held) return XIAOTAI_ERR_BUSY;
+    ready = 0;
+    h264.force_idr = force_idr;
+    h264.output = output;
+    h264.capacity = capacity;
+    s->held = 1;
+    token.owner = s;
+    *job = &token;
+    return XIAOTAI_OK;
+}
+
+static xiaotai_err_t submit_video(xiaotai_stream_t *s, const uint8_t *input, const xiaotai_buffer_t *info,
+                                  const uint8_t *reference, uint8_t *output, uint32_t capacity, xiaotai_job_t **job)
+{
+    if (reference) return XIAOTAI_ERR_INVALID_ARG;
+    return submit_h264(s, input, info, 0, output, capacity, job);
+}
+
+static xiaotai_err_t wait_h264(xiaotai_job_t *job, uint32_t timeout_ms,
+                               xiaotai_err_t *result, uint32_t *produced)
+{
+    /* Synthetic Annex B markers only. No frame data is encoded by this fixture. */
+    static const uint8_t key[] = {0, 0, 0, 1, 0x67, 1, 1, 0x80,
+                                  0, 0, 0, 1, 0x68, 1, 1, 0x80,
+                                  0, 0, 0, 1, 0x65, 1, 1, 0x80};
+    static const uint8_t delta[] = {0, 0, 0, 1, 0x41, 1, 1, 0x80};
+    const xiaotai_err_t err = wait_job(job, timeout_ms, result, produced);
+    if (err != XIAOTAI_OK) return err;
+    const int idr = h264.force_idr || !h264.remaining;
+    const uint8_t *unit = idr ? key : delta;
+    const uint32_t bytes = idr ? sizeof(key) : sizeof(delta);
+    if (*result == XIAOTAI_OK && bytes > h264.capacity) *result = XIAOTAI_ERR_INVALID_SIZE;
+    if (*result == XIAOTAI_OK) {
+        for (uint32_t i = 0; i < bytes; ++i) h264.output[i] = unit[i];
+        *produced = bytes;
+        h264.remaining = (idr ? h264.key_interval : h264.remaining) - 1;
+    } else {
+        h264.remaining = 0;
+        *produced = 0;
+    }
+    h264.output = NULL;
+    return XIAOTAI_OK;
+}
+
+static xiaotai_err_t cancel_h264(xiaotai_job_t *job, uint32_t timeout_ms)
+{
+    const xiaotai_err_t err = cancel_job(job, timeout_ms);
+    if (err == XIAOTAI_OK) {
+        h264.remaining = 0;
+        h264.output = NULL;
+    }
+    return err;
+}
+
+static xiaotai_err_t close_h264(xiaotai_stream_t *s, uint32_t timeout_ms)
+{
+    if (!s) return XIAOTAI_ERR_INVALID_ARG;
+    if (s != h264.stream) return XIAOTAI_ERR_INVALID_STATE;
+    h264.stopping = 1;
+    if (stream_close(s, timeout_ms) != XIAOTAI_OK) return XIAOTAI_ERR_BUSY;
+    if (h264.close_error) return h264.close_error;
+    h264.stream = NULL;
+    return XIAOTAI_OK;
+}
+
+/* Check start codes and NAL types in the fixture's fixed-size slots. */
+static int check_h264_unit(const uint8_t *data, uint32_t bytes, int idr)
+{
+    static const uint8_t key_types[] = {7, 8, 5}; /* SPS, PPS, IDR */
+    REQUIRE(bytes == (idr ? 24U : 8U));
+    for (uint32_t i = 0; i < bytes; i += 8) {
+        REQUIRE(!data[i] && !data[i + 1] && !data[i + 2] && data[i + 3] == 1);
+        const uint32_t type = data[i + 4] & 31U;
+        REQUIRE(type == (idr ? key_types[i / 8] : 1U));
+    }
+    return 0;
+}
+
+static int test_h264_cadence(const xiaotai_codec_h264_ops_t *ops, uint32_t interval)
+{
+    const xiaotai_stream_ops_t *io = &ops->base.base.stream;
+    xiaotai_stream_config_t c = {sizeof(c), 0, XIAOTAI_CODEC_H264_ENCODE, XIAOTAI_FORMAT_YUV420_PAIRED,
+                                  16, 14, 0, 0};
+    xiaotai_codec_h264_config_t a = {sizeof(a), 16, 15, interval, 400000, 0, 51, 0};
+    xiaotai_stream_t *s = NULL;
+    uint32_t in = 0, out = 0;
+    REQUIRE(ops->open_h264(&c, &a, &s, &in, &out) == XIAOTAI_OK);
+    a.key_interval = 0;
+    uint16_t raw[192] = {0};
+    const xiaotai_buffer_t info = {sizeof(info), sizeof(raw), 1000, sizeof(raw), 24, 0, 0, 16, 14};
+    /* Interval 3: periodic at 3, forced at 5, then 8 instead of 6. */
+    for (unsigned frame = 0; frame <= 8; ++frame) {
+        uint16_t storage[16] = {0};
+        uint8_t *coded = (uint8_t *)storage;
+        xiaotai_job_t *job = NULL;
+        REQUIRE(ops->submit_h264(s, (const uint8_t *)raw, &info, frame == 5, coded, sizeof(storage), &job)
+                == XIAOTAI_OK);
+        complete(NULL);
+        xiaotai_err_t result = XIAOTAI_FAIL;
+        uint32_t produced = 0;
+        REQUIRE(io->wait(job, 0, &result, &produced) == XIAOTAI_OK && result == XIAOTAI_OK);
+        const int idr = interval == 1 || frame == 0 || frame == 3 || frame == 5 || frame == 8;
+        REQUIRE(check_h264_unit(coded, produced, idr) == 0);
+    }
+    REQUIRE(io->close(s, 0) == XIAOTAI_OK);
+    return 0;
+}
+
+static int test_h264_config(void)
+{
+    xiaotai_codec_h264_ops_t ops = {
+        {{{open_video, NULL, NULL, submit_video, wait_h264, cancel_h264, close_h264}, NULL}, NULL},
+        open_h264, submit_h264
+    };
+    const xiaotai_stream_ops_t *io = &ops.base.base.stream;
+    const xiaotai_codec_ops_t seven = *io;
+    const xiaotai_codec_jpeg_ops_t eight = ops.base.base;
+    const xiaotai_codec_aec_ops_t nine = ops.base;
+    const uint32_t id = XIAOTAI_CHIP_CODEC;
+    xiaotai_chip_cap_t cap = {sizeof(cap), id, 1, 3, 0, XIAOTAI_CODEC_H264_ENCODE,
+                              H264_LIMIT, sizeof(seven), &seven};
+    REQUIRE(chip_check_cap(&cap, id, 0) == XIAOTAI_OK);
+    cap.features |= XIAOTAI_CODEC_H264_CONFIG;
+    REQUIRE(chip_check_cap(&cap, id, 0) == XIAOTAI_ERR_NOT_SUPPORTED);
+    cap.minor = 4;
+    REQUIRE(chip_check_cap(&cap, id, 4) == XIAOTAI_ERR_INVALID_SIZE);
+    cap.ops = &eight;
+    cap.ops_size = sizeof(eight);
+    REQUIRE(chip_check_cap(&cap, id, 4) == XIAOTAI_ERR_INVALID_SIZE);
+    cap.ops = &nine;
+    cap.ops_size = sizeof(nine);
+    REQUIRE(chip_check_cap(&cap, id, 4) == XIAOTAI_ERR_INVALID_SIZE);
+    cap.ops = &ops;
+    cap.ops_size = sizeof(ops) - 1;
+    REQUIRE(chip_check_cap(&cap, id, 4) == XIAOTAI_ERR_INVALID_SIZE);
+    cap.ops_size++;
+    cap.features = XIAOTAI_CODEC_H264_CONFIG | XIAOTAI_CODEC_H264_DECODE;
+    REQUIRE(chip_check_cap(&cap, id, 4) == XIAOTAI_ERR_NOT_SUPPORTED);
+    cap.features = XIAOTAI_CODEC_H264_CONFIG | XIAOTAI_CODEC_H264_ENCODE;
+    ops.open_h264 = NULL;
+    REQUIRE(chip_check_cap(&cap, id, 4) == XIAOTAI_ERR_NOT_SUPPORTED);
+    ops.open_h264 = open_h264;
+    ops.submit_h264 = NULL;
+    REQUIRE(chip_check_cap(&cap, id, 4) == XIAOTAI_ERR_NOT_SUPPORTED);
+    ops.submit_h264 = submit_h264;
+    REQUIRE(chip_check_cap(&cap, id, 4) == XIAOTAI_OK);
+    REQUIRE(test_h264_cadence(&ops, 3) == 0);
+    REQUIRE(test_h264_cadence(&ops, 1) == 0);
+
+    xiaotai_stream_config_t c = {sizeof(c), 0, XIAOTAI_CODEC_H264_ENCODE, XIAOTAI_FORMAT_YUV420_PAIRED,
+                                  16, 14, 0, 0};
+    xiaotai_codec_h264_config_t a = {sizeof(a) - 1, 16, 15, 30, 400000, 0, 51, 0};
+    xiaotai_stream_t *s = NULL;
+    uint32_t in = 7, out = 9;
+    REQUIRE(ops.open_h264(&c, NULL, &s, &in, &out) == XIAOTAI_ERR_INVALID_ARG);
+    REQUIRE(ops.open_h264(&c, &a, &s, &in, &out) == XIAOTAI_ERR_INVALID_SIZE);
+    a.struct_size++;
+    c.mode |= XIAOTAI_CODEC_H264_CONFIG;
+    REQUIRE(ops.open_h264(&c, &a, &s, &in, &out) == XIAOTAI_ERR_INVALID_ARG);
+    c.mode = XIAOTAI_CODEC_H264_ENCODE;
+    a.fps = 0;
+    REQUIRE(ops.open_h264(&c, &a, &s, &in, &out) == XIAOTAI_ERR_INVALID_ARG);
+    a.fps = 15;
+    a.rows = 12;
+    REQUIRE(ops.open_h264(&c, &a, &s, &in, &out) == XIAOTAI_ERR_INVALID_ARG);
+    a.rows = UINT32_MAX - 1;
+    REQUIRE(ops.open_h264(&c, &a, &s, &in, &out) == XIAOTAI_ERR_INVALID_SIZE);
+    a.rows = 16;
+    a.max_qp++;
+    REQUIRE(ops.open_h264(&c, &a, &s, &in, &out) == XIAOTAI_ERR_INVALID_ARG);
+    a.max_qp--;
+    a.full_range = 1;
+    REQUIRE(ops.open_h264(&c, &a, &s, &in, &out) == XIAOTAI_ERR_NOT_SUPPORTED);
+    REQUIRE(!s && in == 7 && out == 9);
+    a.full_range = 0;
+    REQUIRE(ops.open_h264(&c, &a, &s, &in, &out) == XIAOTAI_OK && s && in == 2 && out == 2);
+    xiaotai_stream_t *other = NULL;
+    REQUIRE(ops.open_h264(&c, &a, &other, &in, &out) == XIAOTAI_ERR_BUSY && !other);
+    a.rows = c.width = 0; /* Caller can discard configs immediately. */
+    uint16_t pixels[193] = {0};
+    const uint8_t *raw = (const uint8_t *)pixels;
+    uint16_t storage[16] = {0};
+    uint8_t *coded = (uint8_t *)storage;
+    xiaotai_buffer_t info = {sizeof(info), 384, 1000, 383, 24, 0, 0, 16, 14};
+    xiaotai_job_t *job = NULL;
+    REQUIRE(ops.submit_h264(s, raw, &info, 0, coded, 32, &job) == XIAOTAI_ERR_INVALID_SIZE);
+    info.bytes++;
+    REQUIRE(ops.submit_h264(s, raw + 1, &info, 0, coded, 32, &job) == XIAOTAI_ERR_INVALID_ARG);
+    REQUIRE(ops.submit_h264(s, raw, &info, 0, coded, 31, &job) == XIAOTAI_ERR_INVALID_SIZE);
+    REQUIRE(ops.submit_h264(s, raw, &info, 0, coded + 1, 30, &job) == XIAOTAI_ERR_INVALID_ARG);
+    REQUIRE(ops.submit_h264(s, raw, &info, 2, coded, 32, &job) == XIAOTAI_ERR_INVALID_ARG);
+    REQUIRE(!job && !s->held);
+    xiaotai_err_t result = XIAOTAI_OK;
+    uint32_t produced = 1;
+    REQUIRE(io->submit(s, raw, &info, NULL, coded, 32, &job) == XIAOTAI_OK);
+    complete(NULL);
+    REQUIRE(io->wait(job, 0, &result, &produced) == XIAOTAI_OK && result == XIAOTAI_OK);
+    REQUIRE(check_h264_unit(coded, produced, 1) == 0);
+    REQUIRE(ops.submit_h264(s, raw, &info, 1, coded, 16, &job) == XIAOTAI_OK);
+    complete(NULL);
+    REQUIRE(io->wait(job, 0, &result, &produced) == XIAOTAI_OK);
+    REQUIRE(result == XIAOTAI_ERR_INVALID_SIZE && !produced);
+    coded[4] = 0;
+    REQUIRE(io->submit(s, raw, &info, NULL, coded, 32, &job) == XIAOTAI_OK);
+    complete(NULL);
+    REQUIRE(io->wait(job, 0, &result, &produced) == XIAOTAI_OK && result == XIAOTAI_OK);
+    REQUIRE(check_h264_unit(coded, produced, 1) == 0);
+    REQUIRE(io->submit(s, raw, &info, NULL, coded, 32, &job) == XIAOTAI_OK);
+    complete(NULL);
+    REQUIRE(io->cancel(job, 0) == XIAOTAI_OK);
+    coded[4] = 0;
+    REQUIRE(io->submit(s, raw, &info, NULL, coded, 32, &job) == XIAOTAI_OK);
+    complete(NULL);
+    REQUIRE(io->wait(job, 0, &result, &produced) == XIAOTAI_OK && result == XIAOTAI_OK);
+    REQUIRE(check_h264_unit(coded, produced, 1) == 0);
+    REQUIRE(io->submit(s, raw, &info, NULL, coded, 32, &job) == XIAOTAI_OK);
+    complete(NULL);
+    REQUIRE(io->wait(job, 0, &result, &produced) == XIAOTAI_OK && result == XIAOTAI_OK);
+    REQUIRE(check_h264_unit(coded, produced, 0) == 0);
+    REQUIRE(ops.submit_h264(s, raw, &info, 1, coded, 32, &job) == XIAOTAI_OK);
+    xiaotai_job_t *other_job = NULL;
+    REQUIRE(ops.submit_h264(s, raw, &info, 0, coded, 32, &other_job) == XIAOTAI_ERR_BUSY && !other_job);
+    REQUIRE(io->close(s, 0) == XIAOTAI_ERR_BUSY);
+    REQUIRE(io->wait(job, 0, &result, &produced) == XIAOTAI_ERR_TIMEOUT);
+    REQUIRE(io->cancel(job, 0) == XIAOTAI_ERR_TIMEOUT && s->held && produced == 8);
+    complete(NULL);
+    REQUIRE(io->wait(job, 0, &result, &produced) == XIAOTAI_OK && result == XIAOTAI_OK && produced == 24);
+    h264.close_error = XIAOTAI_ERR_TIMEOUT;
+    REQUIRE(io->close(s, 0) == XIAOTAI_ERR_TIMEOUT && h264.stream == s);
+    h264.close_error = XIAOTAI_FAIL;
+    REQUIRE(io->close(s, 0) == XIAOTAI_FAIL && h264.stream == s);
+    REQUIRE(ops.submit_h264(s, raw, &info, 0, coded, 32, &job) == XIAOTAI_ERR_INVALID_STATE);
+    h264.close_error = XIAOTAI_OK;
+    REQUIRE(io->close(s, 0) == XIAOTAI_OK && !h264.stream);
+    c.width = 16;
+    c.format = XIAOTAI_FORMAT_YUYV;
+    REQUIRE(io->open(&c, &s, &in) == XIAOTAI_OK);
+    job = NULL;
+    REQUIRE(ops.submit_h264(s, raw, &info, 1, coded, 32, &job) == XIAOTAI_ERR_INVALID_STATE);
+    REQUIRE(!job && !s->held);
+    REQUIRE(io->close(s, 0) == XIAOTAI_OK);
+    return 0;
+}
+
 static int test_stream(void)
 {
     xiaotai_stream_ops_t ops = {stream_open, acquire, release, submit, wait_job, cancel_job, stream_close};
@@ -1317,6 +1633,7 @@ int main(void)
     REQUIRE(test_spi() == 0);
     REQUIRE(test_jpeg_quality() == 0);
     REQUIRE(test_aec_config() == 0);
+    REQUIRE(test_h264_config() == 0);
     REQUIRE(test_stream() == 0);
     REQUIRE(test_controls() == 0);
     REQUIRE(test_tensor() == 0);
