@@ -220,7 +220,7 @@ static void record_recent_call_locked(xiaotai_ui_call_reason_t reason)
     }
     live_copy_utf8(entry.peer, sizeof entry.peer, live_snap_locked()->call.peer);
 
-    live_view_record_locked(&entry);
+    live_view_record_locked(&entry, g_live.call.peer_id);
 }
 
 void live_sess_finish_call_owner(uint64_t gen, xiaotai_ui_call_reason_t reason, bool teardown_resources)
@@ -240,7 +240,7 @@ void live_sess_finish_call_owner(uint64_t gen, xiaotai_ui_call_reason_t reason, 
         active_match = true;
         record_recent_call_locked(reason);
         /* Readers count a running call themselves, a finished one keeps the length just recorded. */
-        live_view_set_call_talking_s_locked(live_view_locked()->recent_calls[0].duration_s);
+        live_view_set_call_talking_s_locked(live_view_locked()->recent_calls[0].row.duration_s);
         if (live_snap_locked()->call_is_wechat) {
             const bool local = reason != XIAOTAI_UI_PEER_CANCEL && reason != XIAOTAI_UI_PEER_REJECT &&
                                reason != XIAOTAI_UI_PEER_HANGUP;

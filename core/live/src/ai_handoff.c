@@ -6,6 +6,22 @@
 
 /* ------------------------------------------- AI voice intent handoff */
 
+/* Keep the identity across lease acquisition. Only devices may display a
+ * missing name as the ID. The WeChat route is read again after acquisition. */
+static void handoff_peer_locked(const live_ai_handoff_t *handoff, char id[65], char name[65])
+{
+    if (handoff->kind == LIVE_AI_HANDOFF_WECHAT_CALL) {
+        const live_wechat_entry_t *contact = &g_live.wechats[handoff->device_index];
+        memcpy(id, contact->id, sizeof contact->id);
+        live_copy_utf8(name, sizeof contact->display_name,
+                       handoff->wechat_name[0] ? handoff->wechat_name : handoff->wechat_contact.name);
+    } else {
+        const live_device_entry_t *contact = &g_live.devices[handoff->device_index];
+        memcpy(id, contact->id, sizeof contact->id);
+        memcpy(name, contact->name[0] ? contact->name : contact->id, sizeof contact->name);
+    }
+}
+
 void live_sess_execute_ai_handoff_target_owner(const live_ai_handoff_t *handoff)
 {
     if (!handoff || handoff->kind == LIVE_AI_HANDOFF_NONE) return;
@@ -35,24 +51,18 @@ void live_sess_execute_ai_handoff_target_owner(const live_ai_handoff_t *handoff)
             live_snap_locked()->call.state == XIAOTAI_UI_CALL_IDLE &&
             live_snap_locked()->contacts_generation != 0U && live_snap_locked()->contacts_generation == handoff->book_gen &&
             (!wechat ? (handoff->device_index < live_snap_locked()->device_count && g_live.cloud_ops.call_request != NULL)
-                     : (g_live.cloud_ops.voip_cancel != NULL &&
+                     : (handoff->device_index < g_live.wechat_entry_count && g_live.cloud_ops.voip_cancel != NULL &&
                         (handoff->has_opaque_ref ? g_live.cloud_ops.voip_call_by_ref != NULL
                                                  : g_live.cloud_ops.voip_call != NULL)))) {
             online = g_live.online_gen;
             if (handoff->video)
                 pair = live_dial_video_locked(wechat ? XIAOTAI_UI_WECHAT_VIDEO_DIAL : XIAOTAI_UI_VIDEO_DIAL,
                                               handoff->device_index);
-            if (wechat) {
-                live_copy_utf8(peer_name, sizeof peer_name,
-                               handoff->wechat_name[0] ? handoff->wechat_name : handoff->wechat_contact.name);
-            } else {
-                memcpy(peer_id, g_live.devices[handoff->device_index].id, sizeof peer_id);
-                memcpy(peer_name, g_live.devices[handoff->device_index].name, sizeof peer_name);
-            }
+            handoff_peer_locked(handoff, peer_id, peer_name);
             cs = g_live.cloud_session;
             cops = g_live.cloud_ops;
             gen = live_alloc_gen_locked();
-            live_sess_remember_dial_locked(gen, peer_name[0] ? peer_name : peer_id, handoff->video);
+            live_sess_remember_dial_locked(gen, peer_name, handoff->video);
             timeout = g_live.config.ring_timeout_ms;
             ready = true;
         }
@@ -115,10 +125,13 @@ void live_sess_execute_ai_handoff_target_owner(const live_ai_handoff_t *handoff)
         live_view_set_no_memory_locked(0U);
         live_view_dial_locked(gen, video, wechat);
         live_agree_video_locked(pair);
-        const bool index_valid = !wechat && handoff->book_gen == live_snap_locked()->contacts_generation;
+        const bool index_valid = handoff->book_gen == live_snap_locked()->contacts_generation;
+        /* A no-op refresh can rotate a route while the AI returns its lease. */
+        const xiaotai_cloud_service_wechat_ref route = index_valid && wechat && handoff->has_opaque_ref
+            ? g_live.wechats[handoff->device_index].opaque_ref : handoff->opaque_ref;
         g_live.call.contact_index_valid = index_valid;
         g_live.call.contact_index = index_valid ? handoff->device_index : 0U;
-        live_view_set_peer_locked(peer_name[0] ? peer_name : peer_id);
+        live_view_set_peer_locked(peer_name);
         memcpy(g_live.call.peer_id, peer_id, sizeof g_live.call.peer_id);
         g_live.call_room[0] = '\0';
         g_live.ai.target = AI_INFLIGHT;
@@ -138,7 +151,7 @@ void live_sess_execute_ai_handoff_target_owner(const live_ai_handoff_t *handoff)
         };
         if (wechat) {
             op.handoff.has_opaque_ref = handoff->has_opaque_ref;
-            op.handoff.opaque_ref = handoff->opaque_ref;
+            op.handoff.opaque_ref = route;
             op.handoff.wechat_contact = handoff->wechat_contact;
         } else {
             memcpy(op.handoff.peer_id, peer_id, sizeof op.handoff.peer_id);

@@ -1437,7 +1437,11 @@ static void test_device_lookup_external_gate_and_setup_states(void)
     snprintf(q.text, sizeof q.text, "Dev-Study");
     assert(xiaotai_ui_find_device(0U, &q, &idx) == XIAOTAI_ERR_INVALID_ARG && idx == 555U);
 
-    /* Replace contacts book -> old generation rejected with INVALID_STATE! */
+    /* Padding after a terminator is immaterial. A presence change retires the old generation. */
+    book[2].name[32] = 'X';
+    assert(!xiaotai_live_set_contacts(book, 3U));
+    assert(snap_now().contacts_generation == gen1);
+    book[1].online = false;
     assert(xiaotai_live_set_contacts(book, 3U) == XIAOTAI_OK);
     settle();
     const uint64_t gen2 = snap_now().contacts_generation;
@@ -2598,7 +2602,7 @@ static void test_wifi_loss_drops_contacts(void)
         assert((s.actions & dial) == dial);
         const uint64_t book = s.contacts_generation;
         live_lock_acquire(); /* one past call that can be dialled back */
-        live_view_record_locked(&(xiaotai_ui_recent_call_t){.contact_index_valid = 1U});
+        live_view_record_locked(&(xiaotai_ui_recent_call_t){.contact_index_valid = 1U}, peer.id);
         live_lock_release();
 
         g_asm.net.online = g_live_asm.net.up = false;
@@ -7309,23 +7313,7 @@ static void test_issue_313_ai_voice_control(void)
     puts("  [pass] issue_313_ai_voice_control");
 }
 
-/* Asks the AI to call `name`; `action` picks the kind of contact it may be. */
-static void ai161_say_call(uint64_t ai_rtc, const char *action, const char *name)
-{
-    char json[320];
-    snprintf(json, sizeof json,
-             "{\"jsonrpc\":\"2.0\",\"id\":\"book\",\"method\":\"device_action\","
-             "\"params\":{\"name\":\"%s\",\"arguments\":{\"contact_name\":\"%s\",\"call_type\":\"audio\"}}}",
-             action, name);
-    feed_ai(ai_rtc, json);
-    settle();
-}
-
-static bool ai161_refused_as_ambiguous(void)
-{
-    return snap_now().ai.state == XIAOTAI_UI_SESSION_ACTIVE && snap_now().call.state == XIAOTAI_UI_CALL_IDLE &&
-           strstr(g_cloud.last_cmd_payload, "\"status\":\"ambiguous_target\"") != NULL;
-}
+#include "contact_refresh_fixture.h"
 
 static void test_issue_161_wechat_routes(void)
 {
@@ -7345,6 +7333,10 @@ static void test_issue_161_wechat_routes(void)
     ai161_say_call(ai_rtc, "call_wechat", "book-1");
     assert(!g_ai313_wx_calls && strstr(g_cloud.last_cmd_payload, "route_unavailable"));
     assert(xiaotai_live_set_book(items, 2U, &stats) == XIAOTAI_OK);
+    /* The fallback display name is the same on both commits. */
+    const uint64_t legacy_book = snap_now().contacts_generation;
+    assert(!xiaotai_live_set_book(items, 2U, &stats));
+    assert(snap_now().contacts_generation == legacy_book);
     /* Routing rows must not keep another copy of the legacy credentials. */
     const unsigned char *rows = (const unsigned char *)&g_live.wechats;
     const size_t marker_len = sizeof "legacy-" - 1U;
@@ -7364,6 +7356,10 @@ static void test_issue_161_wechat_routes(void)
     assert(g_ai313_wx_calls == 1U && !strcmp(g_ai313_wx_contact.wx_user_openid, "legacy-user"));
     assert(!strcmp(g_ai313_wx_contact.name, "First") && !strcmp(snap_now().call.peer, "First"));
     assert(g_cloud.cmd_history_count >= 2U && !strstr(g_cloud.cmd_history[0], "legacy-"));
+    view_post(XIAOTAI_UI_HANGUP, snap_now().call.generation);
+    xiaotai_ui_recent_call_t recent;
+    assert(!xiaotai_ui_recent_call(snap_now().recent_calls_revision, 0, &recent));
+    assert(recent.is_wechat && recent.contact_index_valid && !recent.contact_index && !strcmp(recent.peer, "First"));
 
     /* Skipping an invalid first ID must not give its credentials to the second row. */
     ai313_setup(false);
@@ -9861,37 +9857,17 @@ static void test_issue_160_r2_p1_1_answer_busy_view_media_lease(void)
 
 /* ------------------------------------------- v3 contract actions & subviews */
 
-static unsigned s_v3_voip_by_ref_calls;
-static xiaotai_cloud_service_wechat_ref s_v3_last_wx_ref;
-static uint8_t s_v3_last_wx_dir;
 static unsigned s_v3_room_create_calls;
 static char s_v3_last_room_create_pw[8];
 static unsigned s_v3_room_join_calls;
 static char s_v3_last_room_join_pw[8];
 static unsigned s_v3_room_leave_calls;
 static unsigned s_v3_bind_replay_calls;
-static unsigned s_v3_contacts_refresh_calls;
 static unsigned s_v3_setting_cb_calls;
 static xiaotai_ui_setting_key_t s_v3_last_setting_key;
 static uint16_t s_v3_last_setting_val;
 static unsigned s_v3_set_capture_calls;
 static bool s_v3_last_capture_tx;
-
-static xiaotai_err_t v3_voip_call_by_ref(xiaotai_cloud_service_session *cs,
-                                         xiaotai_cloud_service_wechat_ref ref,
-                                         uint8_t dir, uint64_t attempt)
-{
-    assert(!xiaotai_on_owner());
-    (void)cs;
-    (void)attempt;
-    ++s_v3_voip_by_ref_calls;
-    s_v3_last_wx_ref = ref;
-    s_v3_last_wx_dir = dir;
-    attempt_owner = cs;
-    occupied_attempt = attempt;
-    wx_attempt = attempt;
-    return XIAOTAI_OK;
-}
 
 static xiaotai_err_t v3_room_create(xiaotai_cloud_service_session *cs, const char *password)
 {
@@ -9932,13 +9908,6 @@ static xiaotai_err_t v3_bind_action(uint8_t action, uint64_t generation, bool fr
     (void)generation;
     if (from_external) return XIAOTAI_ERR_NOT_ALLOWED;
     if (action == XIAOTAI_UI_BIND_REPLAY_CODE) ++s_v3_bind_replay_calls;
-    return XIAOTAI_OK;
-}
-
-static xiaotai_err_t v3_contacts_refresh(void *ctx)
-{
-    (void)ctx;
-    ++s_v3_contacts_refresh_calls;
     return XIAOTAI_OK;
 }
 
@@ -11094,6 +11063,9 @@ int main(int argc, char **argv)
     if (!only || !strcmp(only, "b2_2_c2_p0")) test_b2_2_c2_p0_worker_drain_keeps_fg_lease_and_gates_call_lease();
     if (!only || !strcmp(only, "b2_2_c2_p1_1")) test_b2_2_c2_p1_1_answer_reads_authoritative_returning_snapshot();
     if (!only || !strcmp(only, "b2_2_c2_p1_2")) test_b2_2_c2_p1_2_ai_stop_holds_lease_until_end_and_idle();
+    if (!only || !strcmp(only, "recent_same")) test_recent_contacts(false, false);
+    if (!only || !strcmp(only, "recent_move")) test_recent_contacts(true, false);
+    if (!only || !strcmp(only, "recent_remove")) test_recent_contacts(false, true);
     if (!only || !strcmp(only, "v3_contract")) test_v3_contract_actions_and_subviews();
     if (!only || !strcmp(only, "wx_0x1105")) test_wechat_video_pull_and_voip_profile();
     if (!only || !strcmp(only, "duplex_mjpeg")) test_device_call_video_profiles();
