@@ -46,7 +46,7 @@ static inline int32_t companion_dial_value(uint32_t serial, uint32_t row)
 #define COMPANION_MAX_ROOM_MEMBERS 32U
 #define COMPANION_ROOM_PAGE_SIZE 3U
 #define COMPANION_BIND_URL_DEFAULT "https://xiaotai.chat"
-#define COMPANION_WECHAT_QR_DEFAULT "https://xiaotai.chat/wechat-bind"
+#define COMPANION_WECHAT_QR_DEFAULT "https://mp.weixin.qq.com/a/~qe5WPpw0XeKHTgYHErGQtw~~"
 
 /* Intent namespace owned by companion_ui. */
 #define COMP_INTENT_AI_START            "companion.ai.start"
@@ -259,6 +259,7 @@ void companion_project_room_invite(companion_ui_state_t *st);
 void companion_project_room_active(companion_ui_state_t *st);
 void companion_project_live_view(companion_ui_state_t *st);
 
+xiaotai_err_t companion_register_wechat_code(const companion_ui_state_t *st);
 void companion_project_settings(companion_ui_state_t *st);
 void companion_project_network(companion_ui_state_t *st);
 void companion_project_diag(companion_ui_state_t *st);

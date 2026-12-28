@@ -1125,7 +1125,9 @@ static xiaotai_err_t companion_app_init(void)
         const xiaotai_err_t err = xiaotai_intent_handle(k_intents[i], on_intent, (void *)k_intents[i]);
         if (err != XIAOTAI_OK) return err;
     }
-    xiaotai_err_t serr = xiaotai_event_subscribe(XIAOTAI_EVENT_ACTIVITY, on_ui_state_event, NULL);
+    xiaotai_err_t serr = companion_register_wechat_code(st);
+    if (serr != XIAOTAI_OK) return serr;
+    serr = xiaotai_event_subscribe(XIAOTAI_EVENT_ACTIVITY, on_ui_state_event, NULL);
     if (serr == XIAOTAI_OK) {
         serr = xiaotai_event_subscribe(XIAOTAI_EVENT_STARTED, on_ui_state_event, NULL);
     }
