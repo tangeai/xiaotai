@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 /* T1 monochrome status, shared display/video bindings and physical keys. */
 #include "live_screen.h"
+#include "binding_qr.h"
 
 #include <inttypes.h>
 #include <stdatomic.h>
@@ -33,7 +34,14 @@ static bool call_answerable(const xiaotai_ui_call_t *call)
     return call->ringing != 0U && call->state <= XIAOTAI_UI_CALL_RINGING;
 }
 
-/* Generation 0 has not started binding yet. */
+static bool remote_unbind(const xiaotai_ui_snapshot_t *snap)
+{
+    return snap->bind_reason == XIAOTAI_UI_BIND_REASON_REMOTE_UNBIND &&
+           (snap->binding.state == XIAOTAI_UI_UNBOUND ||
+            (snap->binding.state == XIAOTAI_UI_BIND_WAITING && !snap->binding.code[0]));
+}
+
+/* For a local cancellation generation 0 has not started binding yet. */
 static bool binding_cancelled(const xiaotai_ui_binding_t *binding)
 {
     return binding->state == XIAOTAI_UI_UNBOUND && binding->generation != 0U;
@@ -83,7 +91,7 @@ static void build_compact_view(const xiaotai_live_screen_t *s, const xiaotai_ui_
 {
     const char *network = snap->no_memory ? "LOW MEM" : snap->online ? "ONLINE" : "OFFLINE";
     snprintf(v->title, sizeof v->title, "%s%s", text_columns(s->config.width) >= 20U ? "XIAOTAI 3.0  " : "", network);
-    if (snap->provisioning != XIAOTAI_UI_SETUP_OFF) {
+    if (snap->provisioning != XIAOTAI_UI_SETUP_OFF && !remote_unbind(snap)) {
         const char *status = "WI-FI SETUP";
         switch (snap->provisioning) {
         case XIAOTAI_UI_SETUP_CONNECTING: status = "WI-FI CONNECTING"; break;
@@ -98,7 +106,14 @@ static void build_compact_view(const xiaotai_live_screen_t *s, const xiaotai_ui_
         /* Keep the original address band when all three lines fit. */
         if (next < 3U && text_columns(s->config.width) >= 16U) next = 3U;
         if (compact_text(snap->setup_address)) wrap_lines(s, v, next, XIAOTAI_LIVE_SCREEN_LINES, snap->setup_address);
-    } else if (binding_is_foreground(&snap->binding)) {
+    } else if (binding_is_foreground(&snap->binding) || remote_unbind(snap)) {
+        if (remote_unbind(snap)) {
+            v->remote_unbind = true;
+            memcpy(v->lines[0].text, "设备已解绑，", sizeof "设备已解绑，");
+            memcpy(v->lines[1].text, "正在获取", sizeof "正在获取");
+            memcpy(v->lines[2].text, "绑定码", sizeof "绑定码");
+            return;
+        }
         const char *status = "BIND FAILED";
         switch (snap->binding.state) {
         case XIAOTAI_UI_UNBOUND: status = "BIND CANCELLED"; break;
@@ -109,8 +124,17 @@ static void build_compact_view(const xiaotai_live_screen_t *s, const xiaotai_ui_
         default: break;
         }
         unsigned next = wrap_lines(s, v, 0, 2, status);
-        if (snap->binding.state == XIAOTAI_UI_BIND_WAITING)
-            wrap_lines(s, v, next, 1, snap->binding.code[0] ? snap->binding.code : "------");
+        if (snap->binding.state == XIAOTAI_UI_BIND_WAITING) {
+            const char *code = snap->binding.code;
+            wrap_lines(s, v, next, 1, code[0] ? code : "------");
+            v->binding_code = strspn(code, "0123456789") == 6 && !code[6];
+            if (v->binding_code && snap->bind_expiry_known) {
+                if (snap->bind_remaining_s)
+                    snprintf(v->lines[2].text, sizeof v->lines[2].text, "%" PRIu32 " S", snap->bind_remaining_s);
+                else
+                    memcpy(v->lines[2].text, "REFRESHING", sizeof "REFRESHING");
+            }
+        }
     } else if (snap->call.ringing || snap->call.state != XIAOTAI_UI_CALL_IDLE) {
         v->call_visible = true;
         const char *status = call_answerable(&snap->call) ? "INCOMING CALL" :
@@ -132,11 +156,62 @@ static void build_compact_view(const xiaotai_live_screen_t *s, const xiaotai_ui_
     }
 }
 
-static void render_row(uint16_t width, const xiaotai_live_screen_view_t *v, unsigned y, uint16_t *row)
+/* Hand-drawn 11x12 cells for this fixed notice only. The fallback is also
+ * built without the optional CJK font. Leave the network header intact. */
+static const uint16_t notice_glyphs[][12] = {
+    {0x23c, 0x124, 0x024, 0x047, 0x700, 0x17e, 0x122, 0x124, 0x118, 0x198, 0x166, 0x081}, /* 设 */
+    {0x080, 0x1fc, 0x288, 0x470, 0x18c, 0x603, 0x1fc, 0x124, 0x1fc, 0x124, 0x1fc, 0x104}, /* 备 */
+    {0x000, 0x3fe, 0x002, 0x002, 0x202, 0x3fe, 0x202, 0x200, 0x200, 0x201, 0x201, 0x1fe}, /* 已 */
+    {0x21f, 0x389, 0x489, 0x3d3, 0x2ca, 0x3d2, 0x2df, 0x3c2, 0x2df, 0x2c2, 0x2c2, 0x4c2}, /* 解 */
+    {0x220, 0x277, 0x525, 0x725, 0x275, 0x226, 0x525, 0x775, 0x025, 0x126, 0x644, 0x084}, /* 绑 */
+    {0x000, 0x7ff, 0x020, 0x020, 0x020, 0x13e, 0x120, 0x120, 0x120, 0x120, 0x7ff, 0x000}, /* 正 */
+    {0x040, 0x040, 0x7ff, 0x080, 0x108, 0x108, 0x27f, 0x508, 0x108, 0x108, 0x17f, 0x100}, /* 在 */
+    {0x104, 0x7ff, 0x104, 0x08a, 0x509, 0x27f, 0x108, 0x208, 0x514, 0x114, 0x122, 0x641}, /* 获 */
+    {0x7e0, 0x25f, 0x251, 0x3d1, 0x251, 0x24a, 0x3ca, 0x244, 0x2e4, 0x74a, 0x051, 0x060}, /* 取 */
+    {0x020, 0x020, 0x3fe, 0x202, 0x000, 0x1fc, 0x020, 0x13c, 0x120, 0x1a0, 0x260, 0x41f}, /* 定 */
+    {0x000, 0x7de, 0x102, 0x112, 0x212, 0x3d2, 0x65f, 0x241, 0x25d, 0x3c1, 0x201, 0x006}, /* 码 */
+};
+
+static void notice_row(unsigned width, unsigned y, uint16_t *row)
+{
+    static const uint8_t lines[][5] = {{0, 1, 2, 3, 4}, {5, 6, 7, 8}, {4, 9, 10}};
+    if (y < 13 || y >= 61) return;
+    const unsigned line = (y - 13) / 16, scan = (y - 13) % 16;
+    if (scan >= 12) return;
+    const unsigned count = 5 - line;
+    const unsigned start = (width - (line ? count * 12 : 61)) / 2;
+    for (unsigned i = 0; i < count; ++i) {
+        const uint16_t bits = notice_glyphs[lines[line][i]][scan];
+        for (unsigned x = 0; x < 11; ++x)
+            if (bits & (1024U >> x)) row[start + i * 12 + x] = UINT16_MAX;
+    }
+    /* The comma occupies the last two columns on the narrowest screen. */
+    if (!line && scan >= 9) row[start + (scan == 11 ? 59 : 60)] = UINT16_MAX;
+}
+
+static void render_row(uint16_t width, const xiaotai_live_screen_view_t *v, const uint32_t *qr,
+                       unsigned y, uint16_t *row)
 {
     const unsigned margin = (width - text_columns(width) * CELL_COLUMNS) / 2U;
     memset(row, 0, width * sizeof *row);
-    if (y < TITLE_HEIGHT) {
+    if (v->remote_unbind && y >= TITLE_HEIGHT) {
+        notice_row(width, y, row);
+    } else if (v->binding_code && y >= 64 - BIND_QR_WIDTH) {
+        const unsigned scan = y - (64 - BIND_QR_WIDTH);
+        const unsigned left = (width - BIND_QR_WIDTH) / 2;
+        for (unsigned x = 0; x < BIND_QR_WIDTH; ++x) {
+            const unsigned i = x - BIND_QR_BORDER, j = scan - BIND_QR_BORDER;
+            if (i >= BIND_QR_SIDE || j >= BIND_QR_SIDE || !(qr[j] & (UINT32_C(1) << i)))
+                row[left + x] = UINT16_MAX;
+        }
+    } else if (v->binding_code && v->lines[2].text[0]) {
+        /* Three text bands above the QR quiet zone. */
+        if (y >= 30) return;
+        const char *text = v->lines[y / 10].text;
+        const unsigned span = (unsigned)strlen(text) * CELL_COLUMNS;
+        const unsigned left = span < width ? (width - span) / 2 : 0;
+        status_panel_font_row(row + left, width - left, text, y % 10);
+    } else if (y < TITLE_HEIGHT) {
         status_panel_font_row(row + margin, width - margin, v->title, y);
     } else {
         y -= TITLE_HEIGHT;
@@ -191,12 +266,14 @@ xiaotai_err_t xiaotai_live_screen_draw_snapshot(xiaotai_live_screen_t *screen, c
         screen->resume_y = 0U;
     }
     const xiaotai_live_screen_config_t *cfg = &screen->config;
+    uint32_t qr[BIND_QR_SIDE] = {0};
+    if (view.binding_code) binding_qr(view.lines[1].text, qr);
     uint16_t y = screen->resume_y;
     while (y < cfg->height) {
         uint16_t rows = cfg->strip_rows;
         if (y + rows > cfg->height) rows = (uint16_t)(cfg->height - y);
         for (uint16_t r = 0U; r < rows; ++r)
-            render_row(cfg->width, &view, y + r, cfg->strip + (size_t)r * cfg->width);
+            render_row(cfg->width, &view, qr, y + r, cfg->strip + (size_t)r * cfg->width);
 
         const xiaotai_live_screen_area_t area = {0U, y, cfg->width, rows};
         const xiaotai_err_t err = cfg->present(&area, cfg->strip, cfg->ctx);
@@ -310,6 +387,7 @@ xiaotai_err_t xiaotai_live_screen_key(xiaotai_live_screen_t *screen)
     xiaotai_ui_snapshot_t snap = {.version = XIAOTAI_UI_CONTRACT_VERSION, .size = sizeof snap};
     const xiaotai_err_t err = xiaotai_ui_snapshot(&snap);
     if (err != XIAOTAI_OK) return err;
+    if (remote_unbind(&snap) || snap.binding.state == XIAOTAI_UI_BIND_WAITING) return XIAOTAI_OK;
     if (!snap.resident) return XIAOTAI_ERR_NOT_SUPPORTED;
     if (snap.call.ringing || snap.call.state != XIAOTAI_UI_CALL_IDLE) {
         return post_action(call_answerable(&snap.call) ? XIAOTAI_UI_ANSWER : XIAOTAI_UI_HANGUP, snap.call.generation,
@@ -611,6 +689,7 @@ static xiaotai_err_t dispatch_main_key(const xiaotai_live_screen_t *screen, uint
         return perr;
     }
 
+    if (remote_unbind(&snap) || snap.binding.state == XIAOTAI_UI_BIND_WAITING) return XIAOTAI_OK;
     if (pressed && drop_second_key(&snap, XIAOTAI_LIVE_KEY_PRESSED) == 0U) return XIAOTAI_OK;
     if (snap.room.state == XIAOTAI_UI_SESSION_ACTIVE && pressed) {
         const xiaotai_err_t perr = post_action(XIAOTAI_UI_ROOM_TALK, snap.room.generation, 0U, 0U);
@@ -647,7 +726,7 @@ static bool binding_takes_keys(const xiaotai_ui_snapshot_t *snap)
 static xiaotai_key_ctx_t snapshot_key_ctx(const xiaotai_ui_snapshot_t *snap)
 {
     if (snap->provisioning != XIAOTAI_UI_SETUP_OFF) return XIAOTAI_KEY_CTX_PROVISIONING;
-    if (binding_takes_keys(snap)) return XIAOTAI_KEY_CTX_IDLE; /* the standby holds; see dispatch for clicks */
+    if (binding_takes_keys(snap) || remote_unbind(snap)) return XIAOTAI_KEY_CTX_IDLE; /* the standby holds; see dispatch for clicks */
     if (snap->binding.state == XIAOTAI_UI_BIND_PENDING_CONFIRM) return XIAOTAI_KEY_CTX_BIND_CONFIRM;
     if (binding_is_foreground(&snap->binding)) return XIAOTAI_KEY_CTX_PROVISIONING;
     if (call_answerable(&snap->call)) return XIAOTAI_KEY_CTX_RINGING;
@@ -715,6 +794,7 @@ static xiaotai_err_t dispatch_gesture_event(const xiaotai_ui_snapshot_t *snap, x
         return XIAOTAI_OK;
     }
 
+    if (remote_unbind(snap)) return XIAOTAI_OK;
     if (binding_takes_keys(snap)) {
         if (ev->key == XIAOTAI_KEY_ID_MAIN && ev->kind == XIAOTAI_KEY_GESTURE_SHORT &&
             snap->binding.state != XIAOTAI_UI_BIND_WAITING &&

@@ -2203,8 +2203,92 @@ static void test_compact_status_priority(void)
     assert(!strcmp(lines[1].text, "AI IDLE") && strstr(screen.shown.title, "ONLINE"));
 }
 
+static xiaotai_err_t capture_binding(const xiaotai_live_screen_area_t *area, const uint16_t *pixels, void *ctx)
+{
+    assert(!area->x && area->width == *(const uint16_t *)ctx && area->y + area->height <= H);
+    for (unsigned r = 0; r < area->height; ++r)
+        memcpy(g_screen[area->y + r], pixels + r * area->width, area->width * sizeof *pixels);
+    return XIAOTAI_OK;
+}
+
+static void test_remote_binding_screen(void)
+{
+    for (uint16_t w = 61; w <= W; ++w) {
+        xiaotai_live_screen_t screen;
+        const xiaotai_live_screen_config_t cfg = {
+            .width = w, .height = H, .strip_rows = 1, .strip = g_strip, .present = capture_binding, .ctx = &w,
+        };
+        assert(!xiaotai_live_screen_init(&screen, &cfg));
+        xiaotai_ui_snapshot_t state = {
+            .bind_reason = XIAOTAI_UI_BIND_REASON_REMOTE_UNBIND, .actions = UINT64_C(1) << XIAOTAI_UI_BIND_RETRY,
+            .call = {.state = XIAOTAI_UI_CALL_RINGING, .ringing = 1},
+        };
+        const xiaotai_live_screen_line_t *lines = screen.shown.lines;
+        g_strip[w] = 1234;
+        assert(!xiaotai_live_screen_draw_snapshot(&screen, &state, NULL));
+        assert(!screen.shown.call_visible && !strcmp(lines[0].text, "设备已解绑，"));
+        assert(!strcmp(lines[1].text, "正在获取") && !strcmp(lines[2].text, "绑定码"));
+        for (unsigned line = 0; line < 3; ++line) {
+            unsigned ink = 0;
+            for (unsigned y = 13 + line * 16; y < 25 + line * 16; ++y)
+                for (unsigned x = 0; x < w; ++x) ink += g_screen[y][x] != 0;
+            assert(ink > 80); /* Not a blank band or 5x7 replacement characters. */
+        }
+        state.binding.generation = 7;
+        state.bind_reason = XIAOTAI_UI_BIND_REASON_NONE;
+        assert(!xiaotai_live_screen_draw_snapshot(&screen, &state, NULL));
+        assert(!strncmp(lines[0].text, "BIND CANCE", 10));
+        state.binding = (xiaotai_ui_binding_t){.state = XIAOTAI_UI_BIND_WAITING, .code = "004219"};
+        state.actions = 0; /* no speech provider */
+        state.bind_expiry_known = 1;
+        state.bind_remaining_s = 190;
+        assert(!xiaotai_live_screen_draw_snapshot(&screen, &state, NULL));
+        assert(!strcmp(lines[1].text, "004219") && !strcmp(lines[2].text, "190 S"));
+        const unsigned left = (w - 36U) / 2U;
+        for (unsigned i = 0; i < 6; ++i) {
+            const uint8_t *digit = status_panel_font_glyph(state.binding.code[i]);
+            for (unsigned y = 0; y < 7; ++y)
+                for (unsigned x = 0; x < 5; ++x)
+                    assert(!!g_screen[10+y][left+i*6+x] == !!(digit[y] & (16U >> x)));
+        }
+        /* Reference QR v2-L, mask 0, byte URL https://xiaotai.chat/bind/004219 including quiet zone. */
+        uint32_t hash = 2166136261U;
+        for (unsigned y = 31; y < H; ++y)
+            for (unsigned x = 0; x < 33; ++x)
+                hash = (hash ^ !g_screen[y][(w-33)/2+x]) * 16777619U;
+        assert(hash == UINT32_C(0x5cd8c493));
+        --state.bind_remaining_s;
+        assert(!xiaotai_live_screen_draw_snapshot(&screen, &state, NULL));
+        assert(!strcmp(lines[2].text, "189 S") && g_strip[w] == 1234);
+    }
+}
+
+static void test_remote_binding_headless(void)
+{
+    for (unsigned explicit = 0; explicit < 2; ++explicit) {
+        xiaotai_live_ui_reset();
+        g_fw_active = false;
+        g_snap_err = g_poll_err = XIAOTAI_OK;
+        const xiaotai_live_display_t d = {.poll = asm_poll_cb,
+            .declared_keys = explicit ? XIAOTAI_LIVE_KEY_CAPS_EXPLICIT | XIAOTAI_LIVE_KEY_CAP_MAIN : 0};
+        assert(!xiaotai_live_ui_install(&d));
+        g_snap = (xiaotai_ui_snapshot_t){.resident = 1, .bind_reason = XIAOTAI_UI_BIND_REASON_REMOTE_UNBIND,
+                                        .actions = UINT64_C(1) << XIAOTAI_UI_BIND_RETRY};
+        assert(!call_click(XIAOTAI_LIVE_KEY_PRESSED, XIAOTAI_LIVE_KEY_RELEASED));
+        g_snap.binding.generation = 7;
+        assert(!call_click(XIAOTAI_LIVE_KEY_PRESSED, XIAOTAI_LIVE_KEY_RELEASED));
+        g_snap.binding = (xiaotai_ui_binding_t){.state = XIAOTAI_UI_BIND_WAITING, .code = "004219"};
+        g_snap.bind_reason = XIAOTAI_UI_BIND_REASON_NONE;
+        assert(!call_click(XIAOTAI_LIVE_KEY_PRESSED, XIAOTAI_LIVE_KEY_RELEASED));
+        assert(!g_allocated);
+    }
+    xiaotai_live_ui_reset();
+}
+
 int main(void)
 {
+    test_remote_binding_headless();
+    test_remote_binding_screen();
     test_fallback_bounds();
     test_compact_status_priority();
     test_live_ui_install_and_modes();

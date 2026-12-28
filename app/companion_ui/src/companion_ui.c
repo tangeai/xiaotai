@@ -302,6 +302,70 @@ static void clear_invite_buffers(companion_ui_state_t *st)
     companion_wipe(st->invite_password, sizeof st->invite_password);
 }
 
+/* Invalidate rather than rewind serials: a delayed tap can outlive a binding,
+ * even if the next account happens to publish the same book revisions. */
+static void reset_account_ui(companion_ui_state_t *st)
+{
+    st->user_page = XIAOTAI_COMPANION_PAGE_HOME;
+    st->menu = MENU_ROOT;
+    st->home = HOME_FACE;
+    st->overlay = COMP_OVERLAY_NONE;
+    st->bind_show_qr = false;
+    st->detail_row = 0;
+    st->detail_book = 0;
+    invalidate_dial_inputs(st);
+    st->quick_ticket = next_ticket(st->quick_ticket, INT32_MAX);
+    st->quick_book_gen = st->quick_revision = 0;
+    st->call_ticket = next_ticket(st->call_ticket, INT32_MAX);
+    st->projected_call_gen = st->notified_call_gen = 0;
+    st->room_ticket = next_ticket(st->room_ticket, INT32_MAX);
+    st->room_page_gen = st->room_page_offset = 0;
+    st->ptt_generation = 0;
+    st->listen_pending = false;
+    st->ota_ticket = next_ticket(st->ota_ticket, INT32_MAX);
+    st->ota_generation = st->ota_revision = 0;
+    clear_invite_buffers(st);
+    companion_wipe(st->projected_room_code, sizeof st->projected_room_code);
+    companion_wipe(&st->ended, sizeof st->ended);
+    companion_wipe(&st->touch_origin, sizeof st->touch_origin);
+    xiaotai_key_gesture_init(&st->key_state, st->cfg.declared_keys);
+
+    companion_wipe(&st->contacts, sizeof st->contacts);
+    companion_wipe(&s_contacts_stage, sizeof s_contacts_stage);
+    companion_wipe(st->recent_cache, sizeof st->recent_cache);
+    companion_wipe(s_recent_stage, sizeof s_recent_stage);
+    st->recent_calls_rev = st->recent_book_gen = st->recent_cache_count = 0;
+    companion_wipe(st->member_cache, sizeof st->member_cache);
+    companion_wipe(s_member_stage, sizeof s_member_stage);
+    st->member_cache_rev = st->member_cache_count = 0;
+    companion_wipe(&st->diag_cache, sizeof st->diag_cache);
+    st->diag_rev = 0;
+    companion_dismiss_overlay(st);
+    xiaotai_view_dismiss(XIAOTAI_LAYER_TOAST, NULL);
+}
+
+/* Key polling may observe a transition before the next owner paint. */
+static bool accept_snapshot(companion_ui_state_t *st, const xiaotai_ui_snapshot_t *s)
+{
+    const xiaotai_ui_snapshot_t *old = &st->snap;
+    const bool changed = !st->has_snap || s->binding.state != old->binding.state ||
+                         s->binding.generation != old->binding.generation || s->bind_reason != old->bind_reason;
+    const bool leaving_account = old->binding.state == XIAOTAI_UI_BOUND && s->binding.state != XIAOTAI_UI_BOUND;
+    const bool entering_binding = s->binding.state == XIAOTAI_UI_UNBOUND ||
+                                  s->binding.state == XIAOTAI_UI_BIND_WAITING;
+    const bool reset = leaving_account || (changed && entering_binding);
+    if (changed || old->provisioning != s->provisioning) {
+        st->bind_ticket = next_ticket(st->bind_ticket, INT32_MAX);
+        st->system_ticket = next_ticket(st->system_ticket, INT32_MAX);
+        st->bind_show_qr = false;
+        if (old->binding.state != XIAOTAI_UI_BOUND) st->overlay = COMP_OVERLAY_NONE;
+    }
+    st->snap = *s;
+    st->has_snap = true;
+    if (reset) reset_account_ui(st);
+    return reset;
+}
+
 static const char *call_result(uint8_t reason)
 {
     switch (reason) {
@@ -369,7 +433,7 @@ static void update_contact_overlays(companion_ui_state_t *st, bool room_active, 
     const xiaotai_ui_snapshot_t *snap = &st->snap;
     const bool session_active = snap->call.state != XIAOTAI_UI_CALL_IDLE ||
                                 snap->ai.state != XIAOTAI_UI_SESSION_IDLE || room_active || view_active ||
-                                snap->provisioning != XIAOTAI_UI_SETUP_OFF || snap->binding.state != XIAOTAI_UI_BOUND;
+                                snap->provisioning != XIAOTAI_UI_SETUP_OFF;
     if (wechat_guide(st) && session_active) {
         st->overlay = COMP_OVERLAY_NONE;
     } else if (st->overlay == COMP_OVERLAY_WECHAT_WAITING && snap->wechat_count &&
@@ -399,20 +463,24 @@ static void update_contact_overlays(companion_ui_state_t *st, bool room_active, 
 static void project_current_state(companion_ui_state_t *st)
 {
     const xiaotai_ui_snapshot_t *snap = &st->snap;
-#if COMP_HAS_ROOM
-    update_room_context(st);
-#endif
     const bool room_active = COMP_HAS_ROOM && snap->room.state != XIAOTAI_UI_SESSION_IDLE;
     const bool view_active = COMP_HAS_LIVE_VIEW && snap->view.state != XIAOTAI_UI_SESSION_IDLE;
-    if (snap->call.generation != st->projected_call_gen) {
-        st->call_ticket = next_ticket(st->call_ticket, (uint32_t)INT32_MAX);
-        st->projected_call_gen = snap->call.generation;
+    if (snap->binding.state == XIAOTAI_UI_BOUND) {
+#if COMP_HAS_ROOM
+        update_room_context(st);
+#endif
+        if (snap->call.generation != st->projected_call_gen) {
+            st->call_ticket = next_ticket(st->call_ticket, (uint32_t)INT32_MAX);
+            st->projected_call_gen = snap->call.generation;
+        }
+        update_contact_overlays(st, room_active, view_active);
+    } else {
+        st->user_page = XIAOTAI_COMPANION_PAGE_HOME;
     }
 
-    update_contact_overlays(st, room_active, view_active);
-
-    /* Priority 1: Provisioning. */
-    if (snap->provisioning != XIAOTAI_UI_SETUP_OFF) {
+    /* Remote revocation takes precedence over a lingering setup status. */
+    if (snap->provisioning != XIAOTAI_UI_SETUP_OFF &&
+        !(snap->binding.state == XIAOTAI_UI_UNBOUND && snap->bind_reason == XIAOTAI_UI_BIND_REASON_REMOTE_UNBIND)) {
         st->active_page = (uint8_t)XIAOTAI_COMPANION_PAGE_AUTO;
         companion_project_provisioning(st);
         companion_project_confirm_overlay(st);
@@ -932,6 +1000,24 @@ static bool handle_touch_control(companion_ui_state_t *st, const char *intent, c
     return false;
 }
 
+static void handle_system_intent(companion_ui_state_t *st, const char *intent, int32_t value)
+{
+    const bool reset = !strcmp(intent, COMP_INTENT_SYS_RESET_ASK) || !strcmp(intent, COMP_INTENT_SYS_RESET_GO);
+    const companion_overlay_kind_t expected = reset ? COMP_OVERLAY_FACTORY_RESET : COMP_OVERLAY_REPROVISION;
+    if (!strcmp(intent, COMP_INTENT_SYS_REPROVISION_ASK) || !strcmp(intent, COMP_INTENT_SYS_RESET_ASK)) {
+        st->system_ticket = next_ticket(st->system_ticket, INT32_MAX);
+        st->overlay = expected;
+        return;
+    }
+    /* The provisioning error page also offers a direct retry. */
+    if (strcmp(intent, COMP_INTENT_SYS_REPROVISION_GO) && strcmp(intent, COMP_INTENT_SYS_RESET_GO)) return;
+    if (value <= 0 || (uint32_t)value != st->system_ticket ||
+        (st->overlay != expected && (reset || strcmp(st->page_id, "setup.notice")))) return;
+    st->overlay = COMP_OVERLAY_NONE;
+    companion_dismiss_overlay(st);
+    (void)companion_post_action(reset ? XIAOTAI_UI_FACTORY_RESET : XIAOTAI_UI_REPROVISION, 0U, 0U, 0U, NULL);
+}
+
 static void on_intent(const xiaotai_args_t *args, void *ctx)
 {
     if (!ctx) return;
@@ -940,19 +1026,29 @@ static void on_intent(const xiaotai_args_t *args, void *ctx)
     const xiaotai_args_t empty_args = {0};
     const xiaotai_args_t *a = args ? args : &empty_args;
 
-    if (!st->has_snap) {
-        xiaotai_ui_snapshot_t snap = {.version = XIAOTAI_UI_CONTRACT_VERSION, .size = (uint16_t)sizeof(snap)};
-        if (xiaotai_ui_snapshot(&snap) == XIAOTAI_OK) {
-            st->snap = snap;
-            st->has_snap = true;
-        }
-    }
+    /* A new code or revocation can arrive between paint and dispatch. */
+    const bool binding = !strncmp(n, "companion.bind.", sizeof "companion.bind." - 1);
+    const bool system = !strncmp(n, "companion.sys.", sizeof "companion.sys." - 1);
+    if ((!st->has_snap || st->snap.binding.state != XIAOTAI_UI_BOUND || binding || system) &&
+        xiaotai_companion_ui_sync() != XIAOTAI_OK) return;
     const xiaotai_ui_snapshot_t *snap = &st->snap;
-
     if (strcmp(n, COMP_INTENT_OVERLAY_DISMISS) == 0) {
         st->overlay = COMP_OVERLAY_NONE;
         companion_dismiss_overlay(st);
         return;
+    }
+    if (snap->bind_reason == XIAOTAI_UI_BIND_REASON_REMOTE_UNBIND &&
+        (snap->binding.state == XIAOTAI_UI_UNBOUND || !snap->binding.code[0])) return;
+    if (snap->binding.state != XIAOTAI_UI_BOUND && !binding &&
+        strcmp(n, COMP_INTENT_SYS_REPROVISION_ASK) && strcmp(n, COMP_INTENT_SYS_REPROVISION_GO)) return;
+    if (system) {
+        handle_system_intent(st, n, a->value);
+        (void)xiaotai_companion_ui_sync();
+        return;
+    }
+    if (!strcmp(n, COMP_INTENT_BIND_CONFIRM) || !strcmp(n, COMP_INTENT_BIND_CANCEL) ||
+        !strcmp(n, COMP_INTENT_BIND_RETRY)) {
+        if (a->value <= 0 || (uint32_t)a->value != st->bind_ticket) return;
     }
     bool handled = handle_navigation(st, n) || handle_touch_control(st, n, a);
 #if COMP_HAS_ROOM
@@ -1029,7 +1125,9 @@ static void on_intent(const xiaotai_args_t *args, void *ctx)
         st->bind_show_qr = false;
         (void)companion_post_action(XIAOTAI_UI_BIND_CANCEL, snap->binding.generation, 0U, 0U, NULL);
     } else if (strcmp(n, COMP_INTENT_BIND_QR_TOGGLE) == 0) {
-        st->bind_show_qr = !st->bind_show_qr;
+        if ((!a->value || (uint32_t)a->value == st->bind_ticket) &&
+            snap->binding.state == XIAOTAI_UI_BIND_WAITING && snap->binding.code[0])
+            st->bind_show_qr = !st->bind_show_qr;
     } else if (strcmp(n, COMP_INTENT_SETTING_VOLUME) == 0) {
         const uint16_t v = (a->value < 0) ? 0U : (a->value > 100 ? 100U : (uint16_t)a->value);
         (void)companion_post_action(XIAOTAI_UI_SETTING_SET, 0U, v, (uint8_t)XIAOTAI_UI_SETTING_VOLUME, NULL);
@@ -1061,18 +1159,6 @@ static void on_intent(const xiaotai_args_t *args, void *ctx)
     } else if (strcmp(n, COMP_INTENT_SETTING_AI_VISION) == 0) {
         (void)companion_post_action(XIAOTAI_UI_SETTING_SET, 0U, a->value ? 1U : 0U,
                                     (uint8_t)XIAOTAI_UI_SETTING_AI_VISION, NULL);
-    } else if (strcmp(n, COMP_INTENT_SYS_REPROVISION_ASK) == 0) {
-        st->overlay = COMP_OVERLAY_REPROVISION;
-    } else if (strcmp(n, COMP_INTENT_SYS_REPROVISION_GO) == 0) {
-        st->overlay = COMP_OVERLAY_NONE;
-        companion_dismiss_overlay(st);
-        (void)companion_post_action(XIAOTAI_UI_REPROVISION, 0U, 0U, 0U, NULL);
-    } else if (strcmp(n, COMP_INTENT_SYS_RESET_ASK) == 0) {
-        st->overlay = COMP_OVERLAY_FACTORY_RESET;
-    } else if (strcmp(n, COMP_INTENT_SYS_RESET_GO) == 0) {
-        st->overlay = COMP_OVERLAY_NONE;
-        companion_dismiss_overlay(st);
-        (void)companion_post_action(XIAOTAI_UI_FACTORY_RESET, 0U, 0U, 0U, NULL);
     }
 
     (void)xiaotai_companion_ui_sync();
@@ -1259,7 +1345,8 @@ static bool dispatch_key_event(companion_ui_state_t *st, const xiaotai_key_gestu
         if (!main || !short_press) return false;
         if (snap->binding.state == XIAOTAI_UI_BIND_PENDING_CONFIRM)
             return companion_post_action(XIAOTAI_UI_BIND_CONFIRM, snap->binding.generation, 0U, 0U, NULL) == XIAOTAI_OK;
-        if (snap->actions & (UINT64_C(1) << XIAOTAI_UI_BIND_RETRY))
+        if (snap->bind_reason != XIAOTAI_UI_BIND_REASON_REMOTE_UNBIND &&
+            (snap->actions & (UINT64_C(1) << XIAOTAI_UI_BIND_RETRY)))
             return companion_post_action(XIAOTAI_UI_BIND_RETRY, snap->binding.generation, 0U, 0U, NULL) == XIAOTAI_OK;
         return false;
     }
@@ -1379,8 +1466,7 @@ xiaotai_err_t xiaotai_companion_ui_sync(void)
     if (err != XIAOTAI_OK) return err;
 
     companion_live_sync(&snap);
-    st->snap = snap;
-    st->has_snap = true;
+    (void)accept_snapshot(st, &snap);
     (void)update_ptt(st);
     update_end_guard(st, (uint32_t)(xiaotai_time_us() / 1000));
     project_current_state(st);
@@ -1429,8 +1515,10 @@ xiaotai_err_t xiaotai_companion_ui_poll_keys(uint32_t raw_keys, uint32_t now_ms,
     }
     if (serr != XIAOTAI_OK) return serr;
 
-    st->snap = snap;
-    st->has_snap = true;
+    if (accept_snapshot(st, &snap)) {
+        companion_live_sync(&snap);
+        project_current_state(st);
+    }
 
     const xiaotai_key_ctx_t ctx = key_ctx_from_snapshot(&snap);
     size_t dispatched = update_ptt(st);

@@ -419,6 +419,7 @@ void companion_project_confirm_overlay(companion_ui_state_t *st)
         actions[0] = (xiaotai_view_action_t){
             .label = "确认配网",
             .intent = COMP_INTENT_SYS_REPROVISION_GO,
+            .value = companion_ticket_value(st->system_ticket),
             .role = (uint8_t)XIAOTAI_ROLE_PRIMARY,
             .style = (uint8_t)XIAOTAI_STYLE_DESTRUCTIVE,
         };
@@ -440,6 +441,7 @@ void companion_project_confirm_overlay(companion_ui_state_t *st)
         actions[0] = (xiaotai_view_action_t){
             .label = "确认重置",
             .intent = COMP_INTENT_SYS_RESET_GO,
+            .value = companion_ticket_value(st->system_ticket),
             .role = (uint8_t)XIAOTAI_ROLE_PRIMARY,
             .style = (uint8_t)XIAOTAI_STYLE_DESTRUCTIVE,
         };

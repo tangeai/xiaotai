@@ -28,6 +28,10 @@ typedef struct {
 } row_t;
 static row_t rows[XIAOTAI_VIEW_ITEMS_MAX], audio, video;
 static size_t count;
+static char text[144], subtitle[96];
+static int32_t confirmation, leave_room, toggle;
+static bool qr, speech_failed;
+static unsigned recent_reads;
 
 #define CHECK(test) do { if (!(test)) { fprintf(stderr, "line %d: %s\n", __LINE__, #test); ++errors; } } while (0)
 
@@ -40,6 +44,10 @@ xiaotai_err_t fixture_snapshot(xiaotai_ui_snapshot_t *out)
 
 xiaotai_err_t fixture_post(const xiaotai_ui_request_t *request)
 {
+    if (request->action == XIAOTAI_UI_BIND_REPLAY_CODE) {
+        speech_failed = true;
+        return XIAOTAI_ERR_NOT_SUPPORTED;
+    }
     if (request->action != XIAOTAI_UI_CONTACTS_REFRESH) {
         ++calls;
         last = *request;
@@ -72,6 +80,7 @@ xiaotai_err_t fixture_device(uint64_t gen, uint16_t i, xiaotai_ui_contact_t *out
 
 xiaotai_err_t fixture_recent(uint64_t rev, uint16_t i, xiaotai_ui_recent_call_t *out)
 {
+    ++recent_reads;
     assert(rev == snap.recent_calls_revision && !i);
     *out = (xiaotai_ui_recent_call_t){.contact_index_valid = 1, .contact_index = 32, .peer = "D32"};
     return XIAOTAI_OK;
@@ -93,11 +102,18 @@ static void capture(const xiaotai_view_t *v, void *ctx)
     } else if (v->layer == XIAOTAI_LAYER_OVERLAY) {
         overlay[0] = 0;
         if (v->flags & XIAOTAI_VIEW_DISMISS) return;
+        confirmation = v->action_count ? v->actions[0].value : 0;
         snprintf(overlay, sizeof overlay, "%s", v->id);
         snprintf(title, sizeof title, "%s", v->title);
         audio = v->item_count ? copy_row(v->items) : (row_t){0};
         video = v->item_count > 1 ? copy_row(v->items + 1) : (row_t){0};
     } else if (v->id) {
+        snprintf(text, sizeof text, "%s", v->text ? v->text : "");
+        snprintf(subtitle, sizeof subtitle, "%s", v->subtitle ? v->subtitle : "");
+        qr = (v->flags & XIAOTAI_VIEW_QR) != 0;
+        if (!strcmp(v->id, "bind.confirm")) confirmation = v->actions[0].value;
+        if (!strcmp(v->id, "room.active")) leave_room = v->actions[0].value;
+        if (!strcmp(v->id, "bind.code")) toggle = v->actions[0].value;
         snprintf(page, sizeof page, "%s", v->id);
         snprintf(status, sizeof status, "%s", v->status ? v->status : "");
         count = v->item_count;
@@ -337,6 +353,159 @@ static void browse(unsigned wx, unsigned devices)
     CHECK(count == 2 && !strcmp(rows[0].label, "W0") && !strcmp(rows[1].label, "D0"));
 }
 
+static void poll_first(void *ctx)
+{
+    (void)ctx;
+    assert(!xiaotai_companion_ui_poll_keys(0, 900, NULL));
+    xiaotai_signal_give(&done);
+}
+
+static void remote_unbind(uint64_t generation)
+{
+    snap = (xiaotai_ui_snapshot_t){
+        .binding = {.state = XIAOTAI_UI_UNBOUND, .generation = generation},
+        .bind_reason = XIAOTAI_UI_BIND_REASON_REMOTE_UNBIND,
+        .actions = UINT64_C(1) << XIAOTAI_UI_BIND_RETRY,
+    };
+    if (!generation) {
+        assert(!xiaotai_run(poll_first, NULL));
+        assert(xiaotai_signal_take(&done, 5000));
+        CHECK(!overlay[0] && !strcmp(text, "设备已解绑，正在获取绑定码"));
+    }
+    send_intent(NULL, 0);
+    xiaotai_companion_ui_info_t info;
+    assert(!xiaotai_companion_ui_inspect(&info));
+    CHECK(!info.wechat_contacts_rev && !info.recent_calls_rev);
+    CHECK(!overlay[0] && !info.overlay_id[0]);
+    CHECK(!strcmp(text, "设备已解绑，正在获取绑定码"));
+}
+
+static void rebind(xiaotai_ui_snapshot_t account)
+{
+    snap = account;
+    send_intent(NULL, 0);
+    CHECK(!strcmp(page, "home") && !overlay[0]);
+}
+
+static void unbind_during_contacts(void)
+{
+    const xiaotai_ui_snapshot_t account = snap;
+    const unsigned prior_recent = recent_reads;
+    send_intent("companion.nav.contacts", 0);
+    assert(!strcmp(page, "contacts.6"));
+    choose(rows[1]);
+    assert(!strcmp(overlay, "contact.detail"));
+    const row_t stale = audio;
+    remote_unbind(0);
+    rebind(account); /* Reuse all revision numbers and counts. */
+    const unsigned prior_reads = reads;
+    send_intent("companion.nav.contacts", 0);
+    CHECK(reads > prior_reads && !strcmp(page, "contacts") && !strcmp(rows[0].label, "W0"));
+    choose(rows[1]);
+    const unsigned before = calls;
+    choose(stale);
+    CHECK(calls == before && !strcmp(overlay, "contact.detail"));
+    send_intent("companion.overlay.dismiss", 0);
+    send_intent("companion.nav.recent", 0);
+    CHECK(recent_reads > prior_recent);
+    replace(0, 0);
+    send_intent("companion.call.wx_guide", 0);
+    assert(!strcmp(overlay, "guide.wechat"));
+    const unsigned prior_success = successes;
+    remote_unbind(3);
+    rebind(account);
+    CHECK(prior_success == successes);
+}
+
+static void unbind_during_confirmation(void)
+{
+    const xiaotai_ui_snapshot_t account = snap;
+    send_intent("companion.nav.settings", 0);
+    send_intent("companion.sys.reset_ask", 0);
+    assert(!strcmp(overlay, "confirm.factory_reset"));
+    const int32_t old = confirmation;
+    remote_unbind(4);
+    const unsigned before = calls;
+    send_intent("companion.sys.reset_go", old);
+    CHECK(calls == before);
+    rebind(account);
+    send_intent("companion.sys.reset_ask", 0);
+    send_intent("companion.sys.reset_go", old);
+    CHECK(calls == before && !strcmp(overlay, "confirm.factory_reset"));
+    send_intent("companion.sys.reset_go", confirmation);
+    CHECK(calls == before + 1 && last.action == XIAOTAI_UI_FACTORY_RESET);
+    snap.call = (xiaotai_ui_call_t){.state = XIAOTAI_UI_CALL_RINGING, .generation = 7};
+    send_intent(NULL, 0);
+    assert(overlay[0]);
+    const int32_t answer = confirmation;
+    remote_unbind(0);
+    rebind(account);
+    snap.call = (xiaotai_ui_call_t){.state = XIAOTAI_UI_CALL_RINGING, .generation = 7};
+    send_intent(NULL, 0);
+    CHECK(confirmation > 0 && confirmation != answer);
+    send_intent("companion.call.answer", answer);
+    CHECK(calls == before + 1);
+    snap = account;
+    snap.room.state = XIAOTAI_UI_SESSION_ACTIVE;
+    snap.room.generation = 9;
+    snap.actions = UINT64_C(1) << XIAOTAI_UI_ROOM_LEAVE;
+    send_intent(NULL, 0);
+    send_intent("companion.room.leave_ask", leave_room);
+    assert(!strcmp(overlay, "confirm.room_leave"));
+    const int32_t leave = confirmation;
+    remote_unbind(0);
+    send_intent("companion.room.leave_confirm", leave);
+    CHECK(calls == before + 1);
+    rebind(account);
+}
+
+static void unbind_during_binding(void)
+{
+    const xiaotai_ui_snapshot_t account = snap;
+    snap.binding = (xiaotai_ui_binding_t){.state = XIAOTAI_UI_BIND_WAITING, .generation = 5, .code = "123456"};
+    snap.actions = UINT64_C(1) << XIAOTAI_UI_REPROVISION;
+    send_intent(NULL, 0);
+    const int32_t old_toggle = toggle;
+    send_intent("companion.bind.qr_toggle", old_toggle);
+    assert(qr);
+    send_intent("companion.sys.reprov_ask", 0);
+    assert(!strcmp(overlay, "confirm.reprovision"));
+    remote_unbind(5);
+    snap.actions = 0;
+    send_intent(NULL, 0);
+    CHECK(!strcmp(text, "设备已解绑，正在获取绑定码"));
+    snap.binding = (xiaotai_ui_binding_t){.state = XIAOTAI_UI_BIND_WAITING, .generation = 6, .code = "004219"};
+    snap.bind_reason = XIAOTAI_UI_BIND_REASON_NONE;
+    snap.bind_expiry_known = 1;
+    snap.bind_remaining_s = 91;
+    send_intent(NULL, 0);
+    CHECK(!qr && !strcmp(text, "004219") && strstr(subtitle, "91 秒"));
+    send_intent("companion.bind.qr_toggle", old_toggle);
+    CHECK(!qr && !strcmp(text, "004219"));
+    snap.actions = UINT64_C(1) << XIAOTAI_UI_BIND_REPLAY_CODE;
+    --snap.bind_remaining_s;
+    speech_failed = false;
+    send_intent("companion.bind.replay", 0);
+    CHECK(speech_failed && !strcmp(text, "004219") && strstr(subtitle, "90 秒"));
+    send_intent("companion.bind.qr_toggle", toggle);
+    CHECK(qr && !strcmp(text, "https://xiaotai.chat/bind/004219") && strstr(subtitle, "90 秒"));
+    snap.binding.state = XIAOTAI_UI_BIND_PENDING_CONFIRM;
+    send_intent(NULL, 0);
+    const int32_t stale = confirmation;
+    remote_unbind(6);
+    snap.bind_reason = XIAOTAI_UI_BIND_REASON_NONE;
+    send_intent(NULL, 0);
+    CHECK(!strcmp(page, "bind.cancelled") && strstr(text, "已取消绑定"));
+    snap.binding.state = XIAOTAI_UI_BIND_PENDING_CONFIRM;
+    send_intent(NULL, 0);
+    const unsigned before = calls;
+    send_intent("companion.bind.confirm", stale);
+    CHECK(calls == before);
+    send_intent("companion.bind.confirm", confirmation);
+    CHECK(calls == before + 1 && last.action == XIAOTAI_UI_BIND_CONFIRM);
+    rebind(account);
+}
+
 static void exercise(bool touch)
 {
     snap = (xiaotai_ui_snapshot_t){.binding.state = XIAOTAI_UI_BOUND,
@@ -379,6 +548,9 @@ static void exercise(bool touch)
     const unsigned before = calls;
     choose(rows[0]);
     CHECK(calls == before + 1 && last.action == XIAOTAI_UI_DIAL && last.value == 32);
+    unbind_during_contacts();
+    unbind_during_confirmation();
+    unbind_during_binding();
     xiaotai_framework_reset();
     xiaotai_companion_ui_reset();
 }
@@ -419,35 +591,8 @@ static xiaotai_ui_control_t wait_for(const char *label, unsigned focus)
     return (xiaotai_ui_control_t){0};
 }
 
-static void navigate_display(bool touch)
+static void turn_display_pages(bool touch)
 {
-    snap = (xiaotai_ui_snapshot_t){.binding.state = XIAOTAI_UI_BOUND, .contacts_generation = 1,
-        .wechat_contacts_revision = 1, .wechat_count = 7};
-    const xiaotai_ui_surface_t surface = {
-        .version = XIAOTAI_UI_SURFACE_VERSION, .size = sizeof surface, .ops.present = present,
-        .width = touch ? 800 : 128, .height = touch ? 480 : 64,
-        .pixel_format = touch ? XIAOTAI_UI_SURFACE_PIXEL_RGB565 : XIAOTAI_UI_SURFACE_PIXEL_MONO1_VLSB,
-        .mode = touch ? XIAOTAI_UI_SURFACE_PARTIAL : XIAOTAI_UI_SURFACE_FULL,
-        .strip_rows = touch ? 32 : 0, .flags = touch ? XIAOTAI_UI_SURFACE_HAS_TOUCH : 0,
-    };
-    const xiaotai_ui_pointer_ops_t pointer = {.read = pointer_read};
-    assert(!xiaotai_ui_surface_register(&surface, touch ? &pointer : NULL, NULL));
-    assert(!xiaotai_ui_configure(&(xiaotai_ui_config_t){.layer_bytes = 1536}));
-    assert(!xiaotai_companion_ui_configure(&(xiaotai_companion_ui_config_t){
-        .full_ui_capable = true, .has_touch = touch}));
-    xiaotai_application_t app;
-    assert(!xiaotai_companion_ui_app(&app));
-    const xiaotai_application_t *apps[] = {&app};
-    const xiaotai_module_t engine = {.name = "ui", .init = xiaotai_engine_ui_init, .start = xiaotai_engine_ui_start};
-    xiaotai_module_t theme = {.name = "theme", .init = xiaotai_engine_theme_mono128_init};
-#if CONFIG_XIAOTAI_UI_LVGL
-    if (touch) theme.init = xiaotai_engine_theme_lcd480_init;
-#endif
-    const xiaotai_module_t *modules[] = {&engine, &theme};
-    assert(!xiaotai_framework_start(&(xiaotai_framework_config_t){
-        .applications = apps, .application_count = 1, .modules = modules, .module_count = 2}));
-    send_intent("companion.nav.contacts", 0);
-    wait_for("W0", 1);
     if (touch) {
         /* Stop with the finger down so release carries no inertial scroll
          * into the tap. Three strokes reach the end even without momentum. */
@@ -477,6 +622,55 @@ static void navigate_display(bool touch)
         assert(!xiaotai_intent_post(XIAOTAI_INTENT_UI_CONFIRM, NULL));
     }
     wait_for("W0", 1);
+}
+
+static void navigate_display(bool touch, bool color)
+{
+    snap = (xiaotai_ui_snapshot_t){.binding.state = XIAOTAI_UI_BOUND, .contacts_generation = 1,
+        .wechat_contacts_revision = 1, .wechat_count = 7};
+    const xiaotai_ui_surface_t surface = {
+        .version = XIAOTAI_UI_SURFACE_VERSION, .size = sizeof surface, .ops.present = present,
+        .width = color ? 800 : 128, .height = color ? 480 : 64,
+        .pixel_format = color ? XIAOTAI_UI_SURFACE_PIXEL_RGB565 : XIAOTAI_UI_SURFACE_PIXEL_MONO1_VLSB,
+        .mode = color ? XIAOTAI_UI_SURFACE_PARTIAL : XIAOTAI_UI_SURFACE_FULL,
+        .strip_rows = color ? 32 : 0, .flags = touch ? XIAOTAI_UI_SURFACE_HAS_TOUCH : 0,
+    };
+    const xiaotai_ui_pointer_ops_t pointer = {.read = pointer_read};
+    assert(!xiaotai_ui_surface_register(&surface, touch ? &pointer : NULL, NULL));
+    assert(!xiaotai_ui_configure(&(xiaotai_ui_config_t){.layer_bytes = 1536}));
+    assert(!xiaotai_companion_ui_configure(&(xiaotai_companion_ui_config_t){
+        .full_ui_capable = true, .has_touch = touch}));
+    xiaotai_application_t app;
+    assert(!xiaotai_companion_ui_app(&app));
+    const xiaotai_application_t *apps[] = {&app};
+    const xiaotai_module_t engine = {.name = "ui", .init = xiaotai_engine_ui_init, .start = xiaotai_engine_ui_start};
+    xiaotai_module_t theme = {.name = "theme", .init = xiaotai_engine_theme_mono128_init};
+#if CONFIG_XIAOTAI_UI_LVGL
+    if (color) theme.init = xiaotai_engine_theme_lcd480_init;
+#endif
+    const xiaotai_module_t *modules[] = {&engine, &theme};
+    assert(!xiaotai_framework_start(&(xiaotai_framework_config_t){
+        .applications = apps, .application_count = 1, .modules = modules, .module_count = 2}));
+    send_intent("companion.nav.contacts", 0);
+    wait_for("W0", 1);
+    if (touch || !color) turn_display_pages(touch);
+    if (color) {
+        send_intent("companion.sys.reset_ask", 0);
+        wait_for("确认重置", 0);
+        snap = (xiaotai_ui_snapshot_t){.bind_reason = XIAOTAI_UI_BIND_REASON_REMOTE_UNBIND,
+                                      .actions = UINT64_C(1) << XIAOTAI_UI_BIND_RETRY};
+        send_intent(NULL, 0);
+        xiaotai_ui_control_t controls[4];
+        size_t n;
+        assert(!xiaotai_ui_controls(0, controls, 4, &n, 5000) && !n);
+        xiaotai_ui_info_t info;
+        assert(!xiaotai_ui_inspect(0, &info) && !info.truncated && !info.overlay[0]);
+        CHECK(!strcmp(info.page, "startup"));
+        snap = (xiaotai_ui_snapshot_t){.binding = {.state = XIAOTAI_UI_BIND_WAITING, .code = "004219"},
+                                      .bind_expiry_known = 1, .bind_remaining_s = 91};
+        send_intent(NULL, 0);
+        wait_for("显示二维码", 0);
+    }
     xiaotai_framework_reset();
     xiaotai_ui_reset();
     xiaotai_companion_ui_reset();
@@ -487,9 +681,10 @@ int main(void)
     assert(!xiaotai_signal_init(&done));
     exercise(true);
     exercise(false);
-    navigate_display(false);
+    navigate_display(false, false);
 #if CONFIG_XIAOTAI_UI_LVGL
-    navigate_display(true);
+    navigate_display(true, true);
+    navigate_display(false, true);
 #endif
     xiaotai_signal_deinit(&done);
     return errors != 0;
