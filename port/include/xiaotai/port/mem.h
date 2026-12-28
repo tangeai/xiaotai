@@ -40,6 +40,25 @@ typedef enum {
     XIAOTAI_MEM_DMA,
 } xiaotai_mem_kind_t;
 
+/* Optional XIAOTAI_CHIP_CACHE capability. Its limit is the power-of-two
+ * alignment in bytes for both address and length. BULK is required in v1.
+ * Cache maintenance alone does not make memory accessible to a device. */
+#define XIAOTAI_CACHE_API_VERSION_MAJOR 1U
+#define XIAOTAI_CACHE_API_VERSION_MINOR 0U
+#define XIAOTAI_CACHE_API_VERSION_PATCH 0U
+#define XIAOTAI_CACHE_BULK 1U
+#define XIAOTAI_CACHE_PARTIAL_CLEAN 2U
+
+/* Synchronous task calls. Own all affected lines exclusively, including
+ * padding. Clean before device access. Invalidate only after device writes
+ * have completed, before CPU reads. Never invalidate partial lines.
+ * PARTIAL_CLEAN permits unaligned clean without discarding adjacent data.
+ * See docs/framework/chip-interface.md for ownership and error rules. */
+typedef struct {
+    xiaotai_err_t (*clean)(const void *data, uint32_t bytes);
+    xiaotai_err_t (*invalidate)(void *data, uint32_t bytes);
+} xiaotai_cache_ops_t;
+
 typedef struct {
     size_t total;
     size_t free;
