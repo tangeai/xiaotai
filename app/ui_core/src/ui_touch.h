@@ -31,7 +31,7 @@ typedef struct {
 typedef struct {
     int64_t at_us;              /* of the sample it comes from */
     int32_t x, y;
-    bool down;
+    bool down, cancelled;       /* a failed read ended this contact */
     float vx, vy;               /* px/s, of a contact that ends */
 } ui_contact_t;
 

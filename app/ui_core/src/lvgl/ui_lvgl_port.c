@@ -42,10 +42,13 @@ typedef struct {
 static xiaotai_mutex_t s_preview_lock;
 static atomic_int s_preview_lock_state; /* 0: uninit, 1: initing, 2: ready */
 
-static struct {
+typedef struct {
     uint16_t width, height;
-    uint8_t *rgb;
-} s_preview[HOST_PREVIEW_DISPLAYS];
+    uint8_t *pending, *rgb;
+    bool dirty, interrupted;
+} preview_t;
+
+static preview_t s_preview[HOST_PREVIEW_DISPLAYS];
 
 static bool preview_lock(void)
 {
@@ -70,29 +73,28 @@ static bool preview_lock(void)
 
 static void preview_unlock(void) { xiaotai_mutex_unlock(&s_preview_lock); }
 
-static void preview_store(const ui_display_t *display, const lv_area_t *area, const uint8_t *data, uint8_t bpp)
+/* Only the LVGL owner writes pending. Keep accepted strips across BUSY:
+ * the next refresh may redraw just the missing tail. */
+static void preview_store(const ui_display_t *display, const lv_area_t *area, const uint8_t *data,
+                          uint8_t bpp, bool swapped, xiaotai_err_t result)
 {
     const uint8_t index = display->host.index;
     const xiaotai_ui_surface_t *desc = &display->surface;
-    if (index >= HOST_PREVIEW_DISPLAYS || !preview_lock()) return;
-    if (!s_preview[index].rgb || s_preview[index].width != desc->width || s_preview[index].height != desc->height) {
-        uint8_t *fresh = xiaotai_mem_calloc(XIAOTAI_MEM_BULK, (size_t)desc->width * desc->height, 3U);
-        if (!fresh) {
-            preview_unlock();
-            return;
-        }
-        xiaotai_mem_free(s_preview[index].rgb);
-        s_preview[index].rgb = fresh;
-        s_preview[index].width = desc->width;
-        s_preview[index].height = desc->height;
+    if (index >= HOST_PREVIEW_DISPLAYS) return;
+    preview_t *p = &s_preview[index];
+    if (result != XIAOTAI_OK) {
+        p->interrupted = true;
+        return;
     }
+    if (!p->pending) return;
+    p->dirty = true;
     const int32_t width = lv_area_get_width(area);
     for (int32_t y = area->y1; y <= area->y2; ++y) {
         const uint8_t *src = data + (size_t)(y - area->y1) * (size_t)width * bpp;
-        uint8_t *dst = s_preview[index].rgb + ((size_t)y * desc->width + (size_t)area->x1) * 3U;
+        uint8_t *dst = p->pending + ((size_t)y * desc->width + (size_t)area->x1) * 3U;
         for (int32_t x = 0; x < width; ++x, src += bpp, dst += 3) {
             if (bpp == 2U) {
-                const uint16_t px = (uint16_t)(src[0] | (src[1] << 8));
+                const uint16_t px = (uint16_t)(src[swapped] | (src[!swapped] << 8));
                 dst[0] = (uint8_t)(((px >> 11) & 0x1fU) * 255U / 31U);
                 dst[1] = (uint8_t)(((px >> 5) & 0x3fU) * 255U / 63U);
                 dst[2] = (uint8_t)((px & 0x1fU) * 255U / 31U);
@@ -103,6 +105,26 @@ static void preview_store(const ui_display_t *display, const lv_area_t *area, co
             }
         }
     }
+}
+
+static void preview_publish(const ui_display_t *display, bool settled)
+{
+    const uint8_t index = display->host.index;
+    if (index >= HOST_PREVIEW_DISPLAYS) return;
+    preview_t *p = &s_preview[index];
+    /* A missed strip needs a redraw. A pending fence alone can settle
+     * on a later step without drawing anything else. */
+    if (p->interrupted) {
+        p->dirty = p->interrupted = false;
+        return;
+    }
+    if (!settled || !p->dirty || !preview_lock()) return;
+    p->dirty = false;
+    p->width = display->surface.width;
+    p->height = display->surface.height;
+    const size_t bytes = (size_t)p->width * p->height * 3U;
+    p->rgb = p->pending + bytes;
+    memcpy(p->rgb, p->pending, bytes);
     preview_unlock();
 }
 
@@ -128,13 +150,18 @@ bool xiaotai_ui_host_preview(uint8_t display, uint16_t *width, uint16_t *height,
     return ok;
 }
 #else
-static void preview_store(const ui_display_t *display, const lv_area_t *area, const uint8_t *data, uint8_t bpp)
+static void preview_store(const ui_display_t *display, const lv_area_t *area, const uint8_t *data,
+                          uint8_t bpp, bool swapped, xiaotai_err_t result)
 {
     (void)display;
     (void)area;
     (void)data;
     (void)bpp;
+    (void)swapped;
+    (void)result;
 }
+
+static void preview_publish(const ui_display_t *display, bool settled) { (void)display; (void)settled; }
 
 bool xiaotai_ui_host_preview(uint8_t display, uint16_t *width, uint16_t *height,
                              uint8_t *out_rgb888, size_t capacity)
@@ -223,6 +250,8 @@ static void wait_inflight(lv_display_t *root, port_display_state_t *st)
     if (!st || !st->async_active || !st->in_flight) return;
     (void)xiaotai_signal_take(&st->done, XIAOTAI_WAIT_FOREVER);
     st->in_flight = false;
+    /* Async is unrotated RGB565. The worker has restored byte order. */
+    preview_store(st->job_display, &st->job_lv_area, st->job_src.pixels, 2U, false, st->job_err);
     if (st->job_err == XIAOTAI_ERR_BUSY) {
         (void)ui_lvgl_defer_if_busy(st->job_display, &st->job_lv_area, true);
     }
@@ -251,10 +280,6 @@ static void flush_cb(lv_display_t *root, const lv_area_t *lv_area, uint8_t *data
     if (stride > row) {
         for (uint16_t y = 1; y < height; ++y)
             memmove(data + (size_t)y * row, data + (size_t)y * stride, row);
-    }
-    if (lv_area->x1 >= 0 && lv_area->y1 >= 0 && lv_area->x2 < desc->width &&
-        lv_area->y2 < desc->height && width && height) {
-        preview_store(display, lv_area, data, bpp);
     }
     if (lv_area->x1 >= 0 && lv_area->y1 >= 0 && lv_area->x2 < desc->width &&
         lv_area->y2 < desc->height && width && height &&
@@ -308,6 +333,9 @@ static void flush_cb(lv_display_t *root, const lv_area_t *lv_area, uint8_t *data
         const xiaotai_err_t err = present_buffer(desc, area, src);
         const int64_t elapsed_us = xiaotai_time_us() - start_us;
         if (swap) lv_draw_sw_rgb565_swap(out, pixels);
+        preview_store(display, lv_area, data, bpp, false, err);
+        /* A standalone synchronous port has no driver step to settle it. */
+        if (!display->lvgl && !desc->ops.flush && lv_display_flush_is_last(root)) preview_publish(display, true);
         ui_count_flush(display, pixels, (size_t)pixels * bpp, elapsed_us > 0 ? (uint64_t)elapsed_us : 0U);
         if (err == XIAOTAI_ERR_BUSY) {
             (void)ui_lvgl_defer_if_busy(display, lv_area, true);
@@ -334,9 +362,6 @@ bool ui_lvgl_port_push(ui_display_t *display, const lv_area_t *area, uint8_t *pi
         .width = (uint16_t)lv_area_get_width(area), .height = (uint16_t)lv_area_get_height(area)};
     const uint32_t count = (uint32_t)rect.width * rect.height;
     const bool swap = (desc->flags & XIAOTAI_UI_SURFACE_SWAP_BYTES) != 0U;
-    if (swap) lv_draw_sw_rgb565_swap(pixels, count);
-    preview_store(display, area, pixels, 2U);
-    if (swap) lv_draw_sw_rgb565_swap(pixels, count);
     const xiaotai_ui_surface_buffer_t src = {
         .pixels = pixels,
         .stride_bytes = (uint32_t)rect.width * 2U,
@@ -346,6 +371,7 @@ bool ui_lvgl_port_push(ui_display_t *display, const lv_area_t *area, uint8_t *pi
         .pixel_format = desc->pixel_format,
     };
     const xiaotai_err_t err = present_buffer(desc, rect, src);
+    preview_store(display, area, pixels, 2U, swap, err);
     if (err == XIAOTAI_ERR_BUSY) (void)ui_lvgl_defer_if_busy(display, area, true);
     ui_count_flush(display, count, (size_t)count * 2U, 0U);
     return err == XIAOTAI_OK;
@@ -460,6 +486,14 @@ xiaotai_err_t ui_lvgl_port_open(ui_display_t *display, lv_display_t **out)
         ui_lvgl_port_close(display, root);
         return XIAOTAI_ERR_NO_MEM;
     }
+#if XIAOTAI_UI_HOST_PREVIEW
+    /* One allocation for the owner's canvas and the reader's snapshot. */
+    if (display->host.index < HOST_PREVIEW_DISPLAYS && preview_lock()) {
+        s_preview[display->host.index].pending =
+            xiaotai_mem_calloc(XIAOTAI_MEM_BULK, (size_t)desc->width * desc->height, 6U);
+        preview_unlock();
+    }
+#endif
     *out = root;
     return XIAOTAI_OK;
 }
@@ -491,10 +525,8 @@ void ui_lvgl_port_close(ui_display_t *display, lv_display_t *root)
     if (index < HOST_PREVIEW_DISPLAYS &&
         atomic_load_explicit(&s_preview_lock_state, memory_order_acquire) == 2 &&
         preview_lock()) {
-        uint8_t *old = s_preview[index].rgb;
-        s_preview[index].rgb = NULL;
-        s_preview[index].width = 0U;
-        s_preview[index].height = 0U;
+        uint8_t *old = s_preview[index].pending;
+        s_preview[index] = (preview_t){0};
         preview_unlock();
         xiaotai_mem_free(old);
     }
@@ -516,9 +548,10 @@ void ui_lvgl_port_settle(lv_display_t *root)
     wait_inflight(root, st);
 #endif
     ui_display_t *display = lv_display_get_user_data(root);
-    if (display && display->surface.ops.flush) {
-        (void)display->surface.ops.flush(display->surface.ctx, 1000U);
-    }
+    if (!display) return;
+    const bool settled = !display->surface.ops.flush ||
+                         display->surface.ops.flush(display->surface.ctx, 1000U) == XIAOTAI_UI_SURFACE_OK;
+    preview_publish(display, settled);
 }
 
 void ui_lvgl_port_reset(void) {}

@@ -2,6 +2,7 @@
 #include "ui_internal.h"
 #include "lvgl.h"
 #include "xiaotai/framework.h"
+#include "xiaotai_mem_host.h"
 
 #include <assert.h>
 #include <stdatomic.h>
@@ -20,6 +21,9 @@ static unsigned calls;
 static int32_t position;
 static bool threaded, partial;
 static unsigned busy, busy_after;
+static bool check_preview;
+static bool flush_busy;
+static uint8_t previous[64 * 64 * 3];
 static lv_obj_t *held;
 static atomic_bool armed, released, shown;
 
@@ -40,6 +44,12 @@ static int present(void *ctx, const xiaotai_ui_surface_rect_t *area, const xiaot
 {
     panel_t *p = ctx;
     assert(area->width == 64 && area->height == (partial ? 32 : 64));
+    if (check_preview) {
+        static uint8_t current[sizeof previous];
+        uint16_t width, height;
+        assert(xiaotai_ui_host_preview(0, &width, &height, current, sizeof current));
+        assert(width == 64 && height == 64 && !memcmp(current, previous, sizeof current));
+    }
     if (busy && p->frames >= busy_after) {
         --busy;
         return XIAOTAI_UI_SURFACE_ERR_BUSY;
@@ -55,6 +65,13 @@ static int present(void *ctx, const xiaotai_ui_surface_rect_t *area, const xiaot
 }
 
 static int match(const xiaotai_ui_surface_t *desc) { (void)desc; return 1; }
+
+static int flush(void *ctx, uint32_t timeout_ms)
+{
+    (void)ctx;
+    (void)timeout_ms;
+    return flush_busy ? XIAOTAI_UI_SURFACE_ERR_BUSY : XIAOTAI_UI_SURFACE_OK;
+}
 
 static void refresh(lv_event_t *event)
 {
@@ -157,7 +174,7 @@ static void register_panels(unsigned count_panels)
             .width = 64, .height = 64, .phys_width = 64, .phys_height = 64,
             .pixel_format = XIAOTAI_UI_SURFACE_PIXEL_RGB565, .strip_rows = partial ? 32 : 0,
             .mode = partial ? XIAOTAI_UI_SURFACE_PARTIAL : XIAOTAI_UI_SURFACE_FULL,
-            .ops.present = present, .ctx = &panels[i],
+            .ops.present = present, .ops.flush = flush, .ctx = &panels[i],
         };
         uint8_t index;
         assert(xiaotai_ui_surface_register(&desc, NULL, &index) == XIAOTAI_OK && index == i);
@@ -242,6 +259,47 @@ static void partial_replay(void)
     partial = false;
 }
 
+static void preview_replay(bool stall_fence)
+{
+    const int64_t outstanding = xiaotai_mem_host_outstanding();
+    partial = true;
+    register_panels(1);
+    assert(xiaotai_engine_ui_init() == XIAOTAI_OK);
+    assert(register_theme() == XIAOTAI_OK);
+    xiaotai_engine_ui_start();
+    color(panels, 0xff0000);
+    flush_busy = true;
+    ui_driver_step(ui_display_at(0), ui_now_ms());
+    uint16_t w, h;
+    assert(!xiaotai_ui_host_preview(0, &w, &h, NULL, 0));
+    flush_busy = false;
+    ui_driver_step(ui_display_at(0), ui_now_ms());
+    assert(xiaotai_ui_host_preview(0, &w, &h, previous, sizeof previous));
+    assert(previous[0] == 255 && !previous[1]);
+
+    /* Even a reader in present() must see the last complete refresh. */
+    check_preview = true;
+    color(panels, 0x00ff00);
+    busy_after = 3;
+    busy = 1;
+    flush_busy = stall_fence;
+    ui_driver_step(ui_display_at(0), ui_now_ms());
+    flush_busy = false;
+    assert(!busy && panels[0].frames == 3);
+    uint8_t current[sizeof previous];
+    assert(xiaotai_ui_host_preview(0, &w, &h, current, sizeof current));
+    assert(!memcmp(current, previous, sizeof current));
+    ui_driver_step(ui_display_at(0), ui_now_ms());
+    check_preview = false;
+    assert(panels[0].frames == 4 && xiaotai_ui_host_preview(0, &w, &h, current, sizeof current));
+    for (size_t i = 0; i < sizeof current; i += 3)
+        assert(current[i] == 0 && current[i + 1] == 255 && current[i + 2] == 0);
+    xiaotai_ui_reset();
+    assert(!xiaotai_ui_host_preview(0, &w, &h, NULL, 0));
+    assert(xiaotai_mem_host_outstanding() == outstanding);
+    partial = false;
+}
+
 static void arguments(void)
 {
     const xiaotai_ui_host_t *host = panels[0].host;
@@ -265,6 +323,8 @@ int main(void)
 {
     framework_replay();
     partial_replay();
+    preview_replay(false);
+    preview_replay(true);
     register_panels(2);
     assert(xiaotai_engine_ui_init() == XIAOTAI_OK);
     assert(xiaotai_ui_theme_register(&theme) == XIAOTAI_OK);

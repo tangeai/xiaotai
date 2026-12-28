@@ -486,9 +486,15 @@ void ui_lvgl_step(ui_display_t *display, uint32_t now)
 {
     ui_lvgl_t *backend = display->lvgl;
     if (!backend) return;
-    if (backend->pointer && display->touch)
-        for (size_t i = 0; i < display->touch->queued; ++i)
-            ui_lvgl_input_feed(&backend->input, &display->touch->queue[i], now);
+    if (backend->pointer && display->touch) {
+        for (size_t i = 0; i < display->touch->queued; ++i) {
+            const ui_contact_t *contact = &display->touch->queue[i];
+            /* A whole tap may have queued during one refresh. Cancel after
+             * its PRESS has reached the widget, before LVGL can click it. */
+            if (contact->cancelled) ui_input_cancel_press(display);
+            ui_lvgl_input_feed(&backend->input, contact, now);
+        }
+    }
     if (!display->power.awake) return;
     ui_coast_step(&backend->input, now);
     poll_video(display, now);

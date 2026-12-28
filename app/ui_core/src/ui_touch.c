@@ -112,6 +112,7 @@ static size_t lifted(ui_touch_t *t, const ui_sample_t *s, ui_contact_t out[2])
     t->suspect = false;
     if (!t->moved || s->failed) {
         out[0] = end(t, s->at_us);
+        out[0].cancelled = s->failed;
         return 1;
     }
     if (!t->lifting) {
