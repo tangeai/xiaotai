@@ -57,10 +57,6 @@ extern "C" {
  * XIAOTAI_UI_TASK, arms its owner-task timer). A display no theme
  * matches is left closed and counted; views for it are dropped. Views shown
  * between init and start are kept and drawn at start. */
-/* [glue, init] Pure-value display surface and optional pointer callbacks
- * injected by lower assembly layers or host test harnesses before
- * xiaotai_engine_ui_init(). Surfaces are copied by value and cleared on
- * xiaotai_ui_reset(). Zero HAL or vendor SDK handles cross this boundary. */
 typedef struct {
     uint16_t x;
     uint16_t y;
@@ -77,6 +73,26 @@ typedef struct {
     void *ctx;
 } xiaotai_ui_pointer_ops_t;
 
+/* [glue, init] Pure-value display surface and optional pointer callbacks
+ * injected by lower assembly layers or host test harnesses before
+ * xiaotai_engine_ui_init(). Surfaces are copied by value and cleared on
+ * xiaotai_ui_reset(). Zero HAL or vendor SDK handles cross this boundary.
+ * XIAOTAI_ERR_INVALID_ARG: NULL surface, wrong version/size, zero logical
+ * dimension, unknown format/mode, rotation > 3 or missing present.
+ * XIAOTAI_ERR_INVALID_STATE after init, XIAOTAI_ERR_NO_MEM if full.
+ * Only success writes the optional index. Registration does not imply a
+ * matching theme or validate any later strip.
+ *
+ * Synchronous live PARTIAL strips: src covers exactly rect, within the
+ * panel and strip_rows, and is borrowed until present returns. RGB565
+ * is little-endian (SWAP_BYTES sends the high byte first), 2-byte aligned
+ * and packed. XRGB8888 is B,G,R,X in memory, X ignored, no swap. Its base
+ * and row step are 4-byte aligned. stride_bytes zero means packed, otherwise
+ * exactly 2*width for the RGB565 strip adapter or at least 4*width for
+ * XRGB8888. Require nonzero extents and size_bytes >= effective stride
+ * times height in wide arithmetic. Skip padding. NULL rect/src/pixels,
+ * format mismatch, malformed geometry, alignment, stride or capacity:
+ * XIAOTAI_UI_SURFACE_ERR_INVALID_ARG before presenting any row. */
 xiaotai_err_t xiaotai_ui_surface_register(const xiaotai_ui_surface_t *surface,
                                           const xiaotai_ui_pointer_ops_t *pointer,
                                           uint8_t *out_index);
@@ -256,15 +272,17 @@ const xiaotai_ui_image_t *xiaotai_ui_image_find(const char *name);   /* [any] NU
 
 /* ------------------------------------------------------------------- video */
 
-/* A rectangle in display pixels: the display's logical frame, as the theme
- * draws (not the panel's native frame of xiaotai_ui_surface_rect_t). The one logical
- * display rectangle of xiaotai/hal.h, under the name the UI system has always
- * used; the video engine's xiaotai_video_area_t is the same type, so a video
- * source passes rectangles between the two without converting. */
-
-/* A drawing target inside the display's frame: `pixels` addresses the pixel
- * at (x, y) of the display; rows are `stride` bytes apart. Valid only during
- * the callback that receives it. */
+/* Clipped video destination in logical display pixels. pixels points
+ * to (x,y), not the frame origin. Borrow both target and pixels only
+ * during paint. Write only the intersection with the video area. stride
+ * is an explicit byte step (never zero), possibly larger than a clipped
+ * row. For RGB565 use 2 bytes per pixel and honour swap_bytes. For the
+ * square XRGB8888 extension use 4 bytes (B,G,R,X), swap_bytes false.
+ * Base and stride must be pixel aligned, stride >= width * bytes per
+ * pixel. The backend checks backing capacity through the last visible
+ * byte before lending a clip. Never access padding. Return false without
+ * writing on NULL, empty or malformed targets or unsupported format.
+ * Ordinary widget painters retain their RGB565-only contract. */
 typedef struct {
     uint8_t *pixels;
     uint16_t x, y, width, height;   /* the part of the display this call may write */
@@ -280,17 +298,39 @@ typedef struct {
  * One refresh is one pending() followed, when it returned true, by every
  * paint() of that refresh, all before the next pending(). A source may
  * therefore pin one frame in pending() and paint the strips of a partial
- * refresh from it without tearing. After xiaotai_ui_video_clear() returned,
+ * refresh from it without tearing. After a matching xiaotai_ui_video_clear(),
  * neither function is called again, so the owner of the source may then
- * release the frame it pinned. */
+ * release the frame it pinned.
+ *
+ * Live adapters select one source path. For borrowed RGB565, pair every
+ * successful acquire with exactly one release of the unchanged token,
+ * including rejected frames. Keep only an owned copy after release.
+ * For square XRGB8888 use the generation/copy pair from live_types.h,
+ * never a borrowed RGB565 source. Revalidate media generation against
+ * the displayed snapshot and copy at most once per refresh into an owned
+ * canvas sized to the video area, never into a strip. The provider applies
+ * rotation then centred cover. Paint clips from that canvas without
+ * rescaling. Reset sequence on generation, rotation, fit or area change.
+ * Only copy BUSY with unchanged generation and layout may reuse a picture.
+ * Hide on clear, failed generation lookup or other errors. Drain callbacks
+ * before freeing storage.
+ *
+ * Copy uses xiaotai_err_t, distinct from the negative present statuses.
+ * XIAOTAI_ERR_INVALID_ARG: NULL required pointer, zero generation or
+ * dimensions, rotation outside 0..3, nonzero reserved bytes, misaligned
+ * base, short or misaligned effective stride, or insufficient capacity
+ * (same XRGB8888 byte rules as above). XIAOTAI_ERR_NOT_SUPPORTED: other
+ * format or unsupported geometry. XIAOTAI_ERR_INVALID_STATE: inactive or
+ * stale generation. XIAOTAI_ERR_BUSY: contention, no change or pending
+ * layout. XIAOTAI_FAIL: provider failure. Errors leave all outputs and
+ * pixels unchanged. See xiaotai_live_video_copy_fn for sequence rules. */
 typedef struct {
     /* True when a frame newer than the last painted one waits. Polled every
      * XIAOTAI_UI_VIDEO_POLL_MS while such a view shows (the pointer is read
      * first, so video never delays touch). */
     bool (*pending)(void *ctx);
     /* Write the pinned frame into `target`, placed in `area` (the video
-     * region of the view, in display pixels; themes with a video region lay
-     * it out over the whole display). The source copies rows or repeats
+     * region in display pixels, possibly inset). The source copies rows or repeats
      * pixels by a whole factor, centred in the area; it never resamples, and
      * what the frame does not cover keeps the theme's background. May be
      * called several times per refresh with different targets (partial
@@ -317,8 +357,11 @@ typedef struct {
  * (0 is invalid): the generation of the session the picture belongs to (a
  * video call module passes its call's link generation). The structure is
  * copied. A source of an older generation than the installed one is refused
- * with XIAOTAI_ERR_INVALID_STATE and counted. XIAOTAI_ERR_NOT_SUPPORTED: the
- * display's theme has no video region. */
+ * with XIAOTAI_ERR_INVALID_STATE and counted. Calling from the driven
+ * display task also returns XIAOTAI_ERR_INVALID_STATE. XIAOTAI_ERR_INVALID_ARG:
+ * zero generation, NULL source or missing pending/paint. With LVGL,
+ * XIAOTAI_ERR_NOT_FOUND: unknown display. XIAOTAI_ERR_NOT_SUPPORTED:
+ * no active LVGL backend or no video region. */
 xiaotai_err_t xiaotai_ui_video_set(uint8_t display, const xiaotai_ui_video_source_t *source, uint32_t generation);
 /* [owner] Remove the source if `generation` still owns it; stale calls are
  * dropped and counted. Returns after the UI task stopped calling it. */
