@@ -64,6 +64,8 @@ ESP-Mosaico V3 不走上述验证包流程，只写 [`main_app` 应用槽](../do
 | 脚本 | 用途 |
 | --- | --- |
 | [check.sh](check.sh) | 运行仓库全量检查。提交前使用，也是主机 CI 入口。 |
+| [thread_inventory.py](diagnostics/thread_inventory.py) | 双向核对 3.0 线程创建点与[登记表](../common/threads.json)，检查栈预算和优先级。 |
+| [esp_idf_reconcile.py](firmware/platforms/esp_idf_reconcile.py) | 对比应用资源预算和 ESP-IDF 链接结果，逐项报告超过 15% 的偏差。 |
 | [check_pr_ready.py](check_pr_ready.py) | 统一一键本地 PR 自查入口（`--base`、`--quick`、`--full`、`--json`），在推送与提 PR 前串联冲突预检、历史卫生、DCO/Refs、受保护路径、公开文档红线、C 内存护栏、测试缩水检测、Schema 尾随换行检测、板卡命名与核心门禁。 |
 | [check_docs_redlines.py](check_docs_redlines.py) | 公开文档红线静态扫描：仅检查相对基线新增行，拦截内部跟踪清单、复查待办、排期/协作等待措辞、本机绝对路径与相对 Markdown 断链。 |
 | [check_commit_hygiene.py](check_commit_hygiene.py) | 扫描已跟踪文件中的私钥、常见访问令牌、凭证文件和未登记二进制；发现即失败。 |
@@ -84,6 +86,31 @@ ESP-Mosaico V3 不走上述验证包流程，只写 [`main_app` 应用槽](../do
 | [check_esp_idf_i2c_driver_family.sh](check_esp_idf_i2c_driver_family.sh) | 由 ESP 工程构建调用，检查最终镜像是否混用了两套 I²C 驱动。 |
 | [merge_esp_firmware.py](merge_esp_firmware.py) | 从已有的 ESP 验证 ZIP 重新生成完整烧录 BIN。常规打包自动执行合并。 |
 | [release_firmware.py](release_firmware.py) | 校验候选包及双语说明，或发布现有正式草稿并同步下载索引。参见[正式发布流程](../docs/development/release-policy.md#正式发布与索引同步)。 |
+
+### 线程与栈预算
+
+运行 `python3 tools/diagnostics/thread_inventory.py`。检查器按源文件、创建 API、入口函数定位，报错附当前行号。
+新增或删除创建点时同步维护 [common/threads.json](../common/threads.json) 的名称、层级、优先级、栈字节数和运行条件。
+同一调用可能启动多个实例，作用域包装和端口转发也各有登记，不能把所有行直接相加估算并发占用。
+
+- 扫描 `app/`、`core/`、`common/`、`net/`、`hal/`、`boards/`、`port/` 和 `firmware/*/{app,common}/` 的 C/C++ 源码、头文件与 `.inc`。排除测试、示例、生成物、第三方、遗留工程及独立开发中的 `port/byle/`、`firmware/byle/`、`app/lua_ui/`。
+- 识别 `xiaotai_task_create`、`xiaotai_scope_start`、`xTaskCreate*`、`rtos_create_*thread` 与 `pthread_create` 的直接调用。新增创建 API 或包装方式时需补解析和测试。POSIX 线程使用入口名，系统默认值记为 `OS default`。
+- 核对源码中的宏默认值、枚举和简单整数运算。动态配置保留表达式，按源码顺序列出多分支或覆盖值，选择条件见 `condition`。静态扫描不展开板级 sdkconfig、函数式宏或间接调用，也不测量栈高水位。
+
+### 对比 ESP-IDF 链接结果
+
+选择同一板卡、产品、功能和 TiRTC 配置的预测与产物。下列命令分别使用 GNU ld 输出段、组件报告和固件 CI 的 `size.json`。
+
+```bash
+python3 tools/firmware/platforms/esp_idf_reconcile.py generated/budget.json build/xiaotai_app.map
+python3 -m esp_idf_size --archives --format json2 build/xiaotai_app.map > components.json
+python3 tools/firmware/platforms/esp_idf_reconcile.py generated/budget.json components.json
+python3 tools/firmware/platforms/esp_idf_reconcile.py generated/budget.json size.json --iram-bytes 65536
+```
+
+- 从 `total` 扣除 `components.reserved` 和 `components.partitions`。原有 `ram_bytes` 只预测内部 RAM 合计，表中展示 IRAM、DRAM 实测分项并按合计判定。有独立规划时可用 `--iram-bytes` 指定其中的 IRAM 字节数（示例值为 64 KiB），余额归 DRAM。也可直接提供包含 `flash_bytes`、`iram_bytes`、`dram_bytes`、`psram_bytes` 的 `total`。
+- 兼容旧版 `idf.py size-components --format json` 的逐库段表和新版 `json2`。原始 map 和组件表按 Flash 段与可加载的 RAM 段估算镜像，排除 BSS、noinit 和占位段。CI 汇总优先使用 `bin_bytes`，其次为 `total_size`。共享内存中的指令段归 IRAM，数据段归 DRAM。没有链接外部 RAM 段时 PSRAM 计零。运行时分配的栈、帧缓冲和堆不会出现在链接段内，因此偏差需要结合运行时测量解释。
+- 差值为链接字节数减预测字节数。绝对差值超过预测的 15% 返回 1，恰好 15% 通过。零预算仅接受零占用。全部通过返回 0，输入错误返回 2。
 
 ## 生成资源
 
