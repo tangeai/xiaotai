@@ -11063,6 +11063,7 @@ int main(int argc, char **argv)
     if (!only || !strcmp(only, "b2_2_c2_p0")) test_b2_2_c2_p0_worker_drain_keeps_fg_lease_and_gates_call_lease();
     if (!only || !strcmp(only, "b2_2_c2_p1_1")) test_b2_2_c2_p1_1_answer_reads_authoritative_returning_snapshot();
     if (!only || !strcmp(only, "b2_2_c2_p1_2")) test_b2_2_c2_p1_2_ai_stop_holds_lease_until_end_and_idle();
+    if (!only || !strcmp(only, "contact_ids") || !strcmp(only, "book_capacity")) test_contact_ids();
     if (!only || !strcmp(only, "recent_same")) test_recent_contacts(false, false);
     if (!only || !strcmp(only, "recent_move")) test_recent_contacts(true, false);
     if (!only || !strcmp(only, "recent_remove")) test_recent_contacts(false, true);

@@ -101,7 +101,10 @@ void xiaotai_live_reset(void)
     xiaotai_mem_free(g_live.room.members);
     live_view_reset_locked();
     xiaotai_live_wipe(&g_live_variant, sizeof g_live_variant);
+    /* A pre-reset snapshot or refresh ticket must never select a new book. */
+    const uint64_t next_gen = g_live.next_gen;
     xiaotai_live_wipe(&g_live, sizeof g_live);
+    g_live.next_gen = next_gen;
     live_lock_release();
     live_diag_reset();
 }

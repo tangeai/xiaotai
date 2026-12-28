@@ -325,6 +325,7 @@ xiaotai_err_t xiaotai_live_set_binding(const xiaotai_ui_binding_t *binding)
     if (binding->state > XIAOTAI_UI_BIND_FAILED || binding->delivery > XIAOTAI_UI_DELIVERY_CONFIRMED)
         return XIAOTAI_ERR_INVALID_ARG;
     live_lock_acquire();
+    const uint32_t contact_epoch = live_contact_binding_locked(binding);
     s_view.snap.binding = *binding;
     if (binding->state != XIAOTAI_UI_BIND_WAITING) {
         xiaotai_live_wipe(s_view.snap.binding.code, sizeof(s_view.snap.binding.code));
@@ -343,6 +344,7 @@ xiaotai_err_t xiaotai_live_set_binding(const xiaotai_ui_binding_t *binding)
     }
     live_publish_locked();
     live_lock_release();
+    if (contact_epoch) live_contact_derive_salt(contact_epoch);
     live_sess_schedule_passive_view_reconcile();
     return XIAOTAI_OK;
 }
@@ -677,6 +679,7 @@ void live_view_rebind_recent_locked(void)
 
 void live_view_clear_book_locked(void)
 {
+    g_live.contact_identity.book = LIVE_BOOK_UNAVAILABLE;
     if (s_view.snap.room.state == XIAOTAI_UI_SESSION_IDLE) s_view.snap.room_code[0] = 0;
     s_view.snap.contacts_generation = 0;
     s_view.snap.wechat_contacts_revision = 0U;
