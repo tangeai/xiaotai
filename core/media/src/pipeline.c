@@ -145,31 +145,36 @@ xiaotai_media_status_t media_spawn(media_session_t *s, const char *name, xiaotai
      * on their stacks; on boards with external RAM place their stacks in BULK
      * to preserve internal SRAM, and keep INTERNAL on internal-only boards. */
     const bool has_ext = xiaotai_mem_has_external();
-#if !defined(XIAOTAI_MEDIA_STREAM_IO) || !XIAOTAI_MEDIA_STREAM_IO
-    const bool is_camera = (fn == media_camera_task);
-    const bool camera_bulk = is_camera && has_ext;
-    /* Keep compute-heavy capture/encode off core 0 on multi-core chips;
-     * single-core ports treat out-of-range core
-     * indices as XIAOTAI_CORE_ANY. */
-    const int worker_core = is_camera ? 1 : XIAOTAI_CORE_ANY;
-#else
-    const int worker_core = XIAOTAI_CORE_ANY;
-#endif
-    const xiaotai_task_config_t cfg = {.name = name,
-                                       .entry = fn,
-                                       .arg = s,
-#if defined(XIAOTAI_MEDIA_STREAM_IO) && XIAOTAI_MEDIA_STREAM_IO
-                                       .stack_bytes = 256U * 1024U,
-#else
-                                       .stack_bytes = camera_bulk ? 9216U : 6144U,
-#endif
-                                       .priority = 5U,
-                                       .stack = has_ext ? XIAOTAI_MEM_BULK : XIAOTAI_MEM_INTERNAL,
-                                       .core = worker_core};
+    /* S9: input/output must preempt even a continually ready RTC owner.
+     * Separate creation sites keep both priorities visible to the inventory. */
     media_lock();
     ++s->workers;
     media_unlock();
-    xiaotai_err_t err = xiaotai_task_create(&cfg, &task);
+    xiaotai_err_t err;
+    if (fn == media_camera_task) {
+        const xiaotai_task_config_t camera = {
+            .name = name, .entry = media_camera_task, .arg = s, .priority = 5U,
+#if defined(XIAOTAI_MEDIA_STREAM_IO) && XIAOTAI_MEDIA_STREAM_IO
+            .stack_bytes = 256U * 1024U, .core = XIAOTAI_CORE_ANY,
+#else
+            .stack_bytes = has_ext ? 9216U : 6144U, .core = 1,
+#endif
+            .stack = has_ext ? XIAOTAI_MEM_BULK : XIAOTAI_MEM_INTERNAL,
+        };
+        err = xiaotai_task_create(&camera, &task);
+    } else {
+        const xiaotai_task_config_t audio = {
+            .name = name, .entry = fn, .arg = s, .priority = 7U,
+#if defined(XIAOTAI_MEDIA_STREAM_IO) && XIAOTAI_MEDIA_STREAM_IO
+            .stack_bytes = 256U * 1024U,
+#else
+            .stack_bytes = 6144U,
+#endif
+            .stack = has_ext ? XIAOTAI_MEM_BULK : XIAOTAI_MEM_INTERNAL,
+            .core = XIAOTAI_CORE_ANY,
+        };
+        err = xiaotai_task_create(&audio, &task);
+    }
     if (err) {
         media_lock();
         --s->workers;

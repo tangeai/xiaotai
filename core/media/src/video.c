@@ -776,7 +776,11 @@ static void publish_video_locked(media_session_t *s, const xiaotai_media_frame_t
 
 enum {
     MEDIA_MJPEG_DUPLEX_INTERVAL_US = 125000, /* 8 fps: duplex video or paired YUV420 downscale */
-    MEDIA_MJPEG_LIVE_INTERVAL_US = 83333,    /* 12 fps: unidirectional uplink MJPEG with audio */
+#if defined(XIAOTAI_MJPEG_VIEW_FPS) && XIAOTAI_MJPEG_VIEW_FPS == 12
+    MEDIA_MJPEG_LIVE_INTERVAL_US = 83333,
+#else
+    MEDIA_MJPEG_LIVE_INTERVAL_US = MEDIA_MJPEG_DUPLEX_INTERVAL_US,
+#endif
     MEDIA_MJPEG_MIN_GAP_US = 8000,           /* 8 ms breathing gap after paced encode for idle/audio */
 };
 
@@ -785,7 +789,10 @@ static int64_t mjpeg_pace_us(const media_session_t *s)
     if (!s->ops || s->cfg.video != XIAOTAI_VIDEO_MJPEG) return 0;
     if (s->cfg.down_video != XIAOTAI_VIDEO_OFF || s->mode.format == XIAOTAI_CAMERA_YUV420_PAIRED)
         return MEDIA_MJPEG_DUPLEX_INTERVAL_US;
-    return s->cfg.decode_audio ? MEDIA_MJPEG_LIVE_INTERVAL_US : 0;
+    if (!s->cfg.decode_audio) return 0;
+    /* Calls keep continuous playout even when a missing decoder removes
+     * down_video. Only live view uses default playout with talkback. */
+    return s->policy == XIAOTAI_PLAYBACK_DEFAULT ? MEDIA_MJPEG_LIVE_INTERVAL_US : MEDIA_MJPEG_DUPLEX_INTERVAL_US;
 }
 
 static int64_t mjpeg_next_deadline_us(int64_t start_us, int64_t pace_us)

@@ -371,9 +371,14 @@ int main(void)
     assert(!poll_video(4, sink) && !poll_video(4, sink) && !poll_video(4, sink));
     assert(!xiaotai_media_stop(4, 0));
     use_camera_clock = false;
+#if defined(XIAOTAI_MJPEG_VIEW_FPS) && XIAOTAI_MJPEG_VIEW_FPS == 12
     /* A 12 fps deadline rounds up to 84 ms in the millisecond delay API. */
     assert(pictures == 3 && stamps[1] - stamps[0] == 84000);
     assert(stamps[2] - stamps[1] == 100000 + 8000);
+#else
+    assert(pictures == 3 && stamps[1] - stamps[0] == 125000);
+    assert(stamps[2] - stamps[1] == 125000);
+#endif
     assert(borrowed == returned && loans == releases);
 
     /* Issue #160 P1-1: chip-neutral timestamp-based H.264 frame-rate throttling. */

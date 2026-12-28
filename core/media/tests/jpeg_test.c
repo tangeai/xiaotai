@@ -462,7 +462,7 @@ static void test_yuv420_paired_mjpeg_reuse_and_duplex(void)
     assert(borrowed == returned && opened == closed && !powered);
 
     /* 6. YUV422 MJPEG regression with multi-bit caps.input_formats = YUV422 | YUV420_PAIRED,
-     *    plus pacing differentiation: unidirectional live view (12 fps) vs duplex video call (8 fps). */
+     *    plus pacing differentiation: live budget (8 or 12 fps) and duplex (8 fps). */
     reset_mock_hw();
     camera_desc = (xiaotai_camera_desc_t){
         .formats = XIAOTAI_CAMERA_YUV422,
@@ -479,7 +479,11 @@ static void test_yuv420_paired_mjpeg_reuse_and_duplex(void)
     assert(poll_video(10, accept_mjpeg_duplex) == XIAOTAI_FRAME_OK);
     assert(poll_video(10, accept_mjpeg_duplex) == XIAOTAI_FRAME_OK);
     assert(xiaotai_media_stop(10, 0) == XIAOTAI_MEDIA_OK);
+#if defined(XIAOTAI_MJPEG_VIEW_FPS) && XIAOTAI_MJPEG_VIEW_FPS == 12
     assert(g_enc_stamp_count >= 2U && g_enc_stamps[1] - g_enc_stamps[0] == 84000LL);
+#else
+    assert(g_enc_stamp_count >= 2U && g_enc_stamps[1] - g_enc_stamps[0] == 125000LL);
+#endif
     assert(g_enc_opens == 1U && g_enc_closes == 1U);
 
     reset_mock_hw();
@@ -494,6 +498,19 @@ static void test_yuv420_paired_mjpeg_reuse_and_duplex(void)
     use_camera_clock = false;
     assert(g_enc_stamp_count >= 2U && g_enc_stamps[1] - g_enc_stamps[0] == 125000LL);
     assert(g_enc_opens == 1U && g_enc_closes == 1U && g_dec_opens == 1U && g_dec_closes == 1U);
+
+    /* A call that falls back to transmit-only video keeps the call budget. */
+    reset_mock_hw();
+    g_mock_dec_avail = false;
+    xiaotai_media_config_t call = yuv422_duplex_cfg;
+    call.playback = true;
+    use_camera_clock = true;
+    assert(!xiaotai_media_prepare_profile(12, &call, XIAOTAI_PLAYBACK_CONTINUOUS, XIAOTAI_H264_LIVE));
+    assert(!xiaotai_media_start(12));
+    assert(!poll_video(12, accept_mjpeg_duplex) && !poll_video(12, accept_mjpeg_duplex));
+    assert(!xiaotai_media_stop(12, 0));
+    use_camera_clock = false;
+    assert(!g_dec_opens && g_enc_stamp_count >= 2U && g_enc_stamps[1] - g_enc_stamps[0] == 125000LL);
 
     camera_desc = (xiaotai_camera_desc_t){
         .formats = XIAOTAI_CAMERA_JPEG | XIAOTAI_CAMERA_YUV422,
@@ -556,10 +573,10 @@ int main(void)
 
     unsigned attempts = opened;
     terminal_open = true;
-    assert(!xiaotai_media_prepare(12, &cfg));
-    assert(xiaotai_media_start(12) == XIAOTAI_MEDIA_IO);
-    assert(xiaotai_media_start(12) == XIAOTAI_MEDIA_IO);
+    assert(!xiaotai_media_prepare(13, &cfg));
+    assert(xiaotai_media_start(13) == XIAOTAI_MEDIA_IO);
+    assert(xiaotai_media_start(13) == XIAOTAI_MEDIA_IO);
     assert(opened == attempts + 1 && opened == closed && !powered);
-    assert(!xiaotai_media_stop(12, 0));
-    assert(xiaotai_media_prepare(13, &cfg) == XIAOTAI_MEDIA_IO);
+    assert(!xiaotai_media_stop(13, 0));
+    assert(xiaotai_media_prepare(14, &cfg) == XIAOTAI_MEDIA_IO);
 }

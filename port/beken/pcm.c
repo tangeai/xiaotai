@@ -28,7 +28,7 @@
 #define BK_PCM_DEFAULT_FRAME_MS 20U
 #define BK_PCM_RING_SLOTS 3U
 #define BK_PCM_CAP_STACK 3072U
-#define BK_PCM_CAP_PRIO 5U
+#define BK_PCM_CAP_PRIO 7U
 #define BK_PCM_DEFAULT_ADC_GAIN 0x2d
 
 typedef struct {

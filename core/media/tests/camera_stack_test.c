@@ -38,11 +38,11 @@ xiaotai_err_t __wrap_xiaotai_task_create(const xiaotai_task_config_t *cfg, xiaot
                 atomic_fetch_add(&g_cam_int_spawns, 1U);
             }
         } else if (strcmp(cfg->name, "media_input") == 0) {
-            assert(cfg->core == XIAOTAI_CORE_ANY && cfg->priority == 5U);
+            assert(cfg->core == XIAOTAI_CORE_ANY && cfg->priority == 7U);
             assert(cfg->stack_bytes == 6144U && cfg->stack == expected_stack);
             atomic_fetch_add(has_ext ? &g_in_ext_spawns : &g_in_int_spawns, 1U);
         } else if (strcmp(cfg->name, "media_output") == 0) {
-            assert(cfg->core == XIAOTAI_CORE_ANY && cfg->priority == 5U);
+            assert(cfg->core == XIAOTAI_CORE_ANY && cfg->priority == 7U);
             assert(cfg->stack_bytes == 6144U && cfg->stack == expected_stack);
             atomic_fetch_add(has_ext ? &g_out_ext_spawns : &g_out_int_spawns, 1U);
         }

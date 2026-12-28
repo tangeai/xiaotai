@@ -119,9 +119,38 @@ static const xiaotai_camera_t *camera(void *p, size_t i)
     if (camera_desc.formats) c.desc = camera_desc;
     return i ? NULL : &c;
 }
+#ifdef CAMERA_TEST_PLAYOUT
+static xiaotai_err_t speaker_ok(void *p) { (void)p; return XIAOTAI_OK; }
+static xiaotai_err_t speaker_volume(void *p, uint8_t v) { (void)p; (void)v; return XIAOTAI_OK; }
+static xiaotai_err_t speaker_write(void *p, void *data, size_t n)
+{
+    (void)p;
+    (void)data;
+    (void)n;
+    xiaotai_delay_ms(5);
+    return XIAOTAI_OK;
+}
+
+static const xiaotai_audio_output_t *speaker(void *p, size_t i)
+{
+    (void)p;
+    static const xiaotai_audio_output_t out = {
+        .desc = {.rate_hz = 16000, .channels = 1, .encoding = XIAOTAI_AUDIO_PCM16},
+        .info = {.max_write_frames = 160, .flags = XIAOTAI_AUDIO_OUTPUT_PACED},
+        .open = speaker_ok, .close = speaker_ok, .write = speaker_write, .set_volume = speaker_volume,
+    };
+    return i ? NULL : &out;
+}
+#endif
+
 const xiaotai_board_ops_t *xiaotai_board_selected(void)
 {
-    static const xiaotai_board_ops_t board = {.camera = camera};
+    static const xiaotai_board_ops_t board = {
+        .camera = camera,
+#ifdef CAMERA_TEST_PLAYOUT
+        .audio_output = speaker,
+#endif
+    };
     return &board;
 }
 
