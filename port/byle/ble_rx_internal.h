@@ -17,6 +17,7 @@ typedef struct {
 } byle_ble_rx_t;
 
 void byle_ble_rx_bind(byle_ble_rx_t *rx, uint32_t peer);
+void byle_ble_rx_discard_partial(byle_ble_rx_t *rx);
 void byle_ble_rx_expire(byle_ble_rx_t *rx, uint32_t now_ms);
 /* One A040 write. OK accepts bytes, not credentials or a network connection.
  * The owner also calls expire on idle timeouts. No borrowed storage survives. */

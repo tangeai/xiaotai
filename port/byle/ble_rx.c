@@ -28,6 +28,11 @@ void byle_ble_rx_bind(byle_ble_rx_t *rx, uint32_t peer)
     rx->peer = peer;
 }
 
+void byle_ble_rx_discard_partial(byle_ble_rx_t *rx)
+{
+    if (!rx->ready) discard(rx);
+}
+
 void byle_ble_rx_expire(byle_ble_rx_t *rx, uint32_t now_ms)
 {
     if (rx->used && !rx->ready && now_ms - rx->last_ms >= FRAGMENT_MS) discard(rx);
@@ -73,7 +78,7 @@ xiaotai_err_t byle_ble_rx_feed(byle_ble_rx_t *rx, uint32_t peer, const uint8_t *
         return !data ? XIAOTAI_ERR_INVALID_ARG : XIAOTAI_ERR_INVALID_SIZE;
     }
     memcpy(rx->bytes + rx->used, data, size);
-    rx->used += size;
+    rx->used = (uint8_t)(rx->used + size);
     rx->last_ms = now_ms;
     const xiaotai_err_t result = validate(rx);
     if (result) discard(rx);

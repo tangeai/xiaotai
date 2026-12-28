@@ -10,6 +10,12 @@ xiaotai_host_test(port_byle_ble_rx
     INCLUDE_ONLY xiaotai_port
     INCLUDE .. ../include)
 
+xiaotai_host_test(port_byle_ble_gatt
+    SOURCES ble_gatt_test.c ../ble_gatt.c ../ble_rx.c
+    INCLUDE_ONLY xiaotai_port
+    INCLUDE . .. ../include)
+target_compile_definitions(port_byle_ble_gatt PRIVATE XIAOTAI_BYLE_GATT_SDK_HEADER="mock_gatt.h")
+
 xiaotai_host_test(port_byle_clock_dns
     SOURCES clock_dns_test.c ../clock_dns.c
     INCLUDE_ONLY xiaotai_port
