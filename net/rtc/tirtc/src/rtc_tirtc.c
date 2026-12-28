@@ -9,6 +9,13 @@
 #include "xiaotai/port/mem.h"
 #include "xiaotai/port/os.h"
 
+#ifndef XIAOTAI_DEVICE_PLAYOUT
+#define XIAOTAI_DEVICE_PLAYOUT 0
+#endif
+#if XIAOTAI_DEVICE_PLAYOUT == 1
+#include "xiaotai/media_frame.h"
+#endif
+
 extern size_t TiRtcGetSendBufferUsed(tirtc_conn_t conn);
 
 #ifndef XIAOTAI_RTC_EXTENDED_SDK
@@ -631,6 +638,28 @@ static bool enqueue_frame(tirtc_conn_t hconn, xiaotai_rtc_media_t media, uint8_t
     return enqueue(&e, fi->length);
 }
 
+#if XIAOTAI_DEVICE_PLAYOUT == 1
+_Static_assert(XIAOTAI_PCMA_DOWN_MAX == XIAOTAI_RTC_TIRTC_FRAME_MAX &&
+               XIAOTAI_PCMA_DOWN_PACKET_MAX == TIRTC_AUDIO_ALAW_MAX_PACKET, "PCMA receive bounds");
+
+typedef struct {
+    tirtc_conn_t conn;
+    TIRTCFRAMEINFO info;
+    unsigned accepted;
+} pcma_rx_t;
+
+static xiaotai_frame_result_t enqueue_pcma(void *context, const xiaotai_media_frame_t *slice)
+{
+    pcma_rx_t *rx = context;
+    rx->info.length = (uint32_t)slice->size;
+    rx->info.ts = slice->timestamp_ms;
+    if (!enqueue_frame(rx->conn, XIAOTAI_RTC_MEDIA_AUDIO, XIAOTAI_RTC_AUDIO_PCMA_8K, &rx->info, slice->data))
+        return XIAOTAI_FRAME_AGAIN;
+    ++rx->accepted;
+    return XIAOTAI_FRAME_OK;
+}
+#endif
+
 static void on_audio(tirtc_conn_t hconn, const TIRTCFRAMEINFO *fi, void *data)
 {
     if (!enter_callback(false)) return;
@@ -657,6 +686,16 @@ static void on_audio(tirtc_conn_t hconn, const TIRTCFRAMEINFO *fi, void *data)
     xiaotai_critical_enter(&s.lock);
     ++s.audio_received;
     xiaotai_critical_exit(&s.lock);
+#if XIAOTAI_DEVICE_PLAYOUT == 1
+    if (opus) {
+        leave_callback(enqueue_frame(hconn, XIAOTAI_RTC_MEDIA_AUDIO, codec, fi, data));
+        return;
+    }
+    pcma_rx_t rx = {.conn = hconn, .info = *fi};
+    /* enqueue_frame accounts for a full ring. Wake once even on partial delivery. */
+    (void)xiaotai_media_split_pcma_downlink(data, fi->length, fi->ts, enqueue_pcma, &rx);
+    leave_callback(rx.accepted != 0);
+#else
     /* Keep each Opus packet intact in the optional audio pool. Only PCMA
      * can be split at a sample boundary into the shared 40 ms slots. */
     const uint32_t max_chunk = XIAOTAI_RTC_TIRTC_FRAME_MAX;
@@ -682,6 +721,7 @@ static void on_audio(tirtc_conn_t hconn, const TIRTCFRAMEINFO *fi, void *data)
         offset += chunk;
     }
     leave_callback(any_queued);
+#endif
 }
 
 static void on_video(tirtc_conn_t hconn, const TIRTCFRAMEINFO *fi, void *data)
@@ -956,9 +996,6 @@ static const xiaotai_rtc_caps_t *op_caps(void *self)
     return &caps;
 }
 
-#ifndef XIAOTAI_DEVICE_PLAYOUT
-#define XIAOTAI_DEVICE_PLAYOUT 0
-#endif
 #if XIAOTAI_DEVICE_PLAYOUT == 1
 /* No OFF value in the public telemetry contract. Never report ON when disabled. */
 #define SDK_JITTER 0
