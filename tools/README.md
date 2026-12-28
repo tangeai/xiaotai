@@ -57,7 +57,7 @@ ESP-Mosaico V3 不走上述验证包流程，只写 [`main_app` 应用槽](../do
 | [setup_esp_idf.sh](setup_esp_idf.sh) | 首次配置 ESP-IDF 6.1.1 和编译工具链。 |
 | [activate_esp_idf.sh](activate_esp_idf.sh) | 在当前终端加载项目所需的 ESP-IDF 环境，用 `. tools/activate_esp_idf.sh` 执行。 |
 | [build.py](build.py) | 统一编译入口。可列出、校验和预览板卡构建命令，也可以实际编译。 |
-| [package_validation_firmware.py](package_validation_firmware.py) | 3.0 ESP-IDF 共享工程按收据导出应用验证 ZIP；完整烧录包流程另含完整 BIN 和校验值，2.0.0 起同时导出 OTA BIN。 |
+| [package_validation_firmware.py](package_validation_firmware.py) | 3.0 ESP-IDF 共享工程按收据导出应用验证 ZIP，并在同一目录生成校验文件 `SHA256SUMS`。完整烧录包流程另含完整 BIN 和校验值，2.0.0 起同时导出 OTA BIN。 |
 
 ## 检查与发布验证
 

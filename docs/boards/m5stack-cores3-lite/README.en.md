@@ -58,7 +58,7 @@ python3 tools/build.py --board m5stack-cores3-lite --out output/cores3
 
 The only 3.0 variant is `default`, with a fixed ILI9342C panel and the LVGL companion UI. The application and symbols are `output/cores3/build/xiaotai_app.bin` and `xiaotai_app.elf`.
 
-The `legacy-dual-ota` layout places `ota_0` at `0x20000` and `ota_1` at `0x720000`. Check the actual partition table, active slot and `output/cores3/build/flasher_args.json` before flashing.
+The `legacy-dual-ota` layout places `ota_0` at `0x20000` and `ota_1` at `0x720000`. Before flashing, check the actual partition table, active slot and `output/cores3/build/flasher_args.json` rather than reusing old flash addresses.
 
 **The commands and screenshot below apply only to matching 2.x sources. The per-board project was removed in 3.0.**
 
