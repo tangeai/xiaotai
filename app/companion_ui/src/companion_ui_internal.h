@@ -170,6 +170,7 @@ typedef struct {
     uint8_t face, ota_action;
     uint32_t ota_ticket;
     uint64_t ota_generation, ota_revision;
+    uint32_t bind_ticket, system_ticket;
     bool bind_show_qr;
     uint64_t ptt_generation;
     bool listen_pending;

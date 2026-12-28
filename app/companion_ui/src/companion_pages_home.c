@@ -101,6 +101,7 @@ void companion_project_provisioning(companion_ui_state_t *st)
     actions[0] = (xiaotai_view_action_t){
         .label = "重新配网",
         .intent = COMP_INTENT_SYS_REPROVISION_GO,
+        .value = companion_ticket_value(st->system_ticket),
         .icon = XIAOTAI_ICON_REFRESH,
         .role = (uint8_t)XIAOTAI_ROLE_PRIMARY,
     };
@@ -161,6 +162,7 @@ static void project_binding_code(companion_ui_state_t *st)
     actions[n_act++] = (xiaotai_view_action_t){
         .label = st->bind_show_qr ? "查看验证码" : "显示二维码",
         .intent = COMP_INTENT_BIND_QR_TOGGLE,
+        .value = companion_ticket_value(st->bind_ticket),
         .role = (uint8_t)XIAOTAI_ROLE_AUX,
     };
     if ((snap->actions & (UINT64_C(1) << XIAOTAI_UI_REPROVISION)) != 0U) {
@@ -175,6 +177,7 @@ static void project_binding_code(companion_ui_state_t *st)
         actions[n_act++] = (xiaotai_view_action_t){
             .label = "取消",
             .intent = COMP_INTENT_BIND_CANCEL,
+            .value = companion_ticket_value(st->bind_ticket),
             .role = (uint8_t)XIAOTAI_ROLE_BACK,
             .style = (uint8_t)XIAOTAI_STYLE_QUIET,
         };
@@ -190,8 +193,10 @@ void companion_project_binding(companion_ui_state_t *st)
     const xiaotai_ui_snapshot_t *snap = &st->snap;
     static xiaotai_view_action_t actions[2];
     xiaotai_view_t view = {.display = st->cfg.display, .layer = XIAOTAI_LAYER_PAGE};
+    const bool remote = snap->bind_reason == XIAOTAI_UI_BIND_REASON_REMOTE_UNBIND;
     switch (snap->binding.state) {
     case XIAOTAI_UI_BIND_WAITING:
+        if (remote && !snap->binding.code[0]) break;
         project_binding_code(st);
         return;
 
@@ -204,6 +209,7 @@ void companion_project_binding(companion_ui_state_t *st)
         actions[0] = (xiaotai_view_action_t){
             .label = "确认绑定",
             .intent = COMP_INTENT_BIND_CONFIRM,
+            .value = companion_ticket_value(st->bind_ticket),
             .icon = XIAOTAI_ICON_ACCEPT,
             .role = (uint8_t)XIAOTAI_ROLE_PRIMARY,
             .style = (uint8_t)XIAOTAI_STYLE_POSITIVE,
@@ -211,6 +217,7 @@ void companion_project_binding(companion_ui_state_t *st)
         actions[1] = (xiaotai_view_action_t){
             .label = "取消",
             .intent = COMP_INTENT_BIND_CANCEL,
+            .value = companion_ticket_value(st->bind_ticket),
             .icon = XIAOTAI_ICON_BACK,
             .role = (uint8_t)XIAOTAI_ROLE_BACK,
             .style = (uint8_t)XIAOTAI_STYLE_DESTRUCTIVE,
@@ -239,6 +246,7 @@ void companion_project_binding(companion_ui_state_t *st)
         actions[0] = (xiaotai_view_action_t){
             .label = "重试绑定",
             .intent = COMP_INTENT_BIND_RETRY,
+            .value = companion_ticket_value(st->bind_ticket),
             .icon = XIAOTAI_ICON_REFRESH,
             .role = (uint8_t)XIAOTAI_ROLE_PRIMARY,
             .style = (uint8_t)XIAOTAI_STYLE_POSITIVE,
@@ -255,6 +263,7 @@ void companion_project_binding(companion_ui_state_t *st)
         return;
 
     case XIAOTAI_UI_UNBOUND:
+        if (remote) break;
         if (snap->actions & (UINT64_C(1) << XIAOTAI_UI_BIND_RETRY)) {
             view.kind = XIAOTAI_VIEW_NOTICE;
             view.id = "bind.cancelled";
@@ -262,6 +271,7 @@ void companion_project_binding(companion_ui_state_t *st)
             view.text = "已取消绑定，可重新获取验证码。";
             actions[0] = (xiaotai_view_action_t){
                 .label = "重试绑定", .intent = COMP_INTENT_BIND_RETRY,
+                .value = companion_ticket_value(st->bind_ticket),
                 .role = XIAOTAI_ROLE_PRIMARY, .style = XIAOTAI_STYLE_POSITIVE,
             };
             view.actions = actions;
@@ -276,15 +286,16 @@ void companion_project_binding(companion_ui_state_t *st)
             companion_show_view(st, &view, XIAOTAI_COMPANION_GROUP_STARTUP_BIND);
             return;
         }
-        /* fall through */
+        break;
     default:
-        view.kind = XIAOTAI_VIEW_PROGRESS;
-        view.id = "startup";
-        view.title = "小钛";
-        view.text = snap->online ? "正在获取绑定码…" : "正在启动并连接网络…";
-        companion_show_view(st, &view, XIAOTAI_COMPANION_GROUP_STARTUP_BIND);
-        return;
+        break;
     }
+    view.kind = remote ? XIAOTAI_VIEW_NOTICE : XIAOTAI_VIEW_PROGRESS;
+    view.id = "startup";
+    view.title = remote ? "设备绑定" : "小钛";
+    view.text = remote ? "设备已解绑，正在获取绑定码" :
+                snap->online ? "正在获取绑定码…" : "正在启动并连接网络…";
+    companion_show_view(st, &view, XIAOTAI_COMPANION_GROUP_STARTUP_BIND);
 }
 
 void companion_project_home(companion_ui_state_t *st)

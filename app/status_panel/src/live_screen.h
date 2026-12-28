@@ -41,6 +41,7 @@ typedef struct {
     char title[XIAOTAI_LIVE_SCREEN_TEXT_MAX];
     xiaotai_live_screen_line_t lines[XIAOTAI_LIVE_SCREEN_LINES];
     bool call_visible, ai_visible;
+    bool remote_unbind, binding_code;
 } xiaotai_live_screen_view_t;
 
 typedef struct {
