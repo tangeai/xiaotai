@@ -669,9 +669,44 @@ static void inputs_stop_concurrency(void)
     puts("stream: concurrent set_inputs and stop serialized without UAF");
 }
 
-int main(void)
+#ifdef TEST_CAMERA_WAKE
+static xiaotai_signal_t waiting;
+static atomic_bool probe_black;
+bool __real_xiaotai_signal_take(xiaotai_signal_t *, uint32_t);
+bool __wrap_xiaotai_signal_take(xiaotai_signal_t *sig, uint32_t ms)
+{
+    if (sig != &waiting && ms && ms < 100 && atomic_exchange(&probe_black, false)) {
+        xiaotai_signal_give(&waiting);
+        assert(__real_xiaotai_signal_take(sig, 3000));
+        return true;
+    }
+    return __real_xiaotai_signal_take(sig, ms);
+}
+#endif
+
+int main(int argc, char **argv)
 {
     assert(!xiaotai_hal_init());
+#ifdef TEST_CAMERA_WAKE
+    if (argc == 2 && !strcmp(argv[1], "wake")) {
+        assert(!xiaotai_signal_init(&waiting));
+        const xiaotai_media_config_t only = {.video = XIAOTAI_VIDEO_H264};
+        for (uint64_t g = 1; g <= 8; ++g) {
+            assert(!reserve(g, &only));
+            assert(!xiaotai_media_set_inputs(g, false, XIAOTAI_MEDIA_CAMERA_BLACK));
+            atomic_store(&probe_black, true);
+            assert(!xiaotai_media_start(g));
+            assert(xiaotai_signal_take(&waiting, 1000));
+            if (g % 2) assert(!xiaotai_media_set_inputs(g, false, XIAOTAI_MEDIA_CAMERA_OFF));
+            assert(!xiaotai_media_stop(g, 0) && !cameras);
+        }
+        xiaotai_signal_deinit(&waiting);
+        return 0;
+    }
+#else
+    (void)argc;
+    (void)argv;
+#endif
     xiaotai_media_video_capabilities_t caps;
     assert(xiaotai_media_get_video_capabilities(NULL) == XIAOTAI_MEDIA_INVALID);
     assert(!xiaotai_media_get_video_capabilities(&caps) && caps.up_mask == (1u << XIAOTAI_VIDEO_H264));

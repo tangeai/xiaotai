@@ -401,12 +401,7 @@ static xiaotai_err_t submit_renewal(void *ctx, const xiaotai_api_request_t *requ
     Session *s = job->session;
     RENEW_PROBE("renew");
     int64_t deadline = after_ms(request->timeout_ms);
-    xiaotai_err_t e;
-    while ((e = cloud_enter(s, TICK)) == XIAOTAI_ERR_BUSY) {
-        if (!left_ms(deadline))
-            return XIAOTAI_ERR_TIMEOUT;
-        xiaotai_delay_ms(1);
-    }
+    xiaotai_err_t e = cloud_enter_renewal(s, deadline);
     if (e)
         return e;
     xiaotai_api_request_t send = *request;
@@ -1042,8 +1037,23 @@ static xiaotai_err_t voip_call_entered(Session *s, const xiaotai_cloud_service_v
             retire_outgoing(&s->data->signals, v);
             cloud_clear_invitation(v);
         }
+        /* A woken receiver can retire the outgoing slot before emit_wx
+         * returns. Keep its terminal event ordered after this answer
+         * without holding the signal mutex across either publication. */
+        WxEvent terminal = {0};
+        bool publishing = pending.event.attempt && pending.event.kind == CLOUD(VOIP_ANSWERED);
+        if (publishing) s->data->signals.after_answer = &terminal;
         signal_unlock(s);
         if (pending.event.attempt) e = emit_wx(s, &pending.event);
+        if (publishing) {
+            signal_lock(s);
+            s->data->signals.after_answer = NULL;
+            signal_unlock(s);
+            if (terminal.attempt) {
+                xiaotai_err_t ended = emit_wx(s, &terminal);
+                if (!e) e = ended;
+            }
+        }
         const bool answered = !e && pending.event.kind == CLOUD(VOIP_ANSWERED);
         for (unsigned i = 0; i < pending.count; ++i)
             log_ring(pending.rings[i], pending.rings[i].bound && answered ? "bound" : "drop");
@@ -1277,7 +1287,7 @@ static xiaotai_err_t room_notice(Session *s, const xiaotai_json_doc_t *doc, bool
         size_t size;
         if (xiaotai_json_writer_end(&w, &size) || xiaotai_presence_publish(s->online, ack, size)) return XIAOTAI_FAIL;
     }
-    if (atomic_exchange(&s->signal_busy, true)) return XIAOTAI_FAIL;
+    if (!signal_try_lock(s)) return XIAOTAI_FAIL;
     Signals *state = &s->data->signals;
     xiaotai_err_t e = XIAOTAI_OK;
     bool current = close ? *event.room_id && !strcmp(event.room_id, state->room.id) &&
@@ -1326,6 +1336,17 @@ static xiaotai_err_t emit_wx(Session *s, const WxEvent *event)
         signal_unlock(s);
     }
     return e;
+}
+
+/* Consume the signal lock, leaving the next publication to the replay
+ * owner if the matching answer has not finished posting yet. */
+static xiaotai_err_t publish_wx_locked(Session *s, const WxEvent *event, bool outgoing)
+{
+    WxEvent *slot = s->data->signals.after_answer;
+    bool defer = outgoing && event->kind >= CLOUD(VOIP_CANCELLED) && slot;
+    if (defer) *slot = *event;
+    signal_unlock(s);
+    return defer ? XIAOTAI_OK : emit_wx(s, event);
 }
 
 static xiaotai_err_t wx_notice(Session *s, const xiaotai_json_doc_t *doc, int obj, unsigned kind, const char *data,
@@ -1487,11 +1508,10 @@ done:
         if (binding) pending->rings[pending->count++] = ring;
         return e;
     }
-    signal_unlock(s);
     if (emit) {
-        e = emit_wx(s, &event);
+        e = publish_wx_locked(s, &event, outgoing);
         if (!e) outcome = outgoing ? "bound" : "incoming";
-    }
+    } else signal_unlock(s);
     if (bare_during_outgoing)
         XIAOTAI_LOGW("cloud", "len=%zu has_from=0 local_from=0 has_http_id=%d has_mqtt_id=0 "
                      "has_openid=0 openid_match=0 strict=%d outcome=%s",

@@ -148,6 +148,7 @@ static xiaotai_media_status_t change(media_session_t *s, uint64_t g, bool silenc
     if (audio) {
         io->audio_changing = true;
         atomic_store(&io->audio_gate, ((mic + REVISION) & ~PRIVATE) | (silence ? PRIVATE : 0));
+        media_wake(MEDIA_INPUT);
         s->lanes[XIAOTAI_FRAME_AUDIO].ready = false;
         if (io->loan && !s->lanes[XIAOTAI_FRAME_AUDIO].busy) {
             audio_release(&io->tx, io->loan);
@@ -176,6 +177,7 @@ static xiaotai_media_status_t change(media_session_t *s, uint64_t g, bool silenc
     if (s->io && audio && !silence) atomic_fetch_or(&io->audio_gate, PRIVATE);
     io->audio_changing = false;
     s->inputs_changing = false;
+    media_wake(MEDIA_SWITCH);
     return s->io ? XIAOTAI_MEDIA_IO : XIAOTAI_MEDIA_OK;
 }
 

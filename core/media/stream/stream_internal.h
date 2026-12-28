@@ -68,8 +68,12 @@ static inline void stream_fail(Stream *s, int rc)
 {
     (void)rc;
     media_fault(s->owner);
+    media_lock();
     atomic_store(&s->stopped, true);
+    if (s->camera_signal) xiaotai_signal_give(&s->camera_work);
+    media_wake(MEDIA_INPUT);
     xiaotai_signal_give(&s->rx_work);
+    media_unlock();
 }
 
 void xt_pcm_capture(void *ctx);

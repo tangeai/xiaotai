@@ -16,6 +16,22 @@ static unsigned opens, closes, writes, volume;
 static bool fail, hold, fail_close;
 static xiaotai_signal_t entered, resume;
 
+#ifdef TEST_WORKER_WAKE
+static bool probe_audio, probe_video, probe_capture;
+static _Thread_local bool after_device;
+bool __real_xiaotai_signal_take(xiaotai_signal_t *, uint32_t);
+bool __wrap_xiaotai_signal_take(xiaotai_signal_t *sig, uint32_t ms)
+{
+    if (!after_device || !ms || ms == XIAOTAI_WAIT_FOREVER)
+        return __real_xiaotai_signal_take(sig, ms);
+    after_device = false;
+    /* Stretch the pacing interval so only an explicit wake can pass. */
+    xiaotai_signal_give(&entered);
+    assert(__real_xiaotai_signal_take(sig, 3000));
+    return true;
+}
+#endif
+
 static unsigned mic_attempts, speaker_attempts;
 static bool mic_dead, speaker_dead, queued, reset_failed;
 static unsigned next_block;
@@ -52,6 +68,12 @@ static xiaotai_err_t close_part(void *p)
 static xiaotai_err_t record(void *p, void *data, size_t n, size_t *size)
 {
     (void)p;
+#ifdef TEST_WORKER_WAKE
+    if (probe_capture) {
+        after_device = true;
+        return XIAOTAI_ERR_TIMEOUT;
+    }
+#endif
     if (queued) {
         if (next_block >= 3 || (next_block == 2 && !flushed)) return XIAOTAI_ERR_TIMEOUT;
         unsigned block = next_block++;
@@ -76,6 +98,9 @@ static xiaotai_err_t play(void *p, void *data, size_t n)
 {
     (void)p;
     assert(n && n <= 160 * sizeof(int16_t));
+#ifdef TEST_WORKER_WAKE
+    after_device = probe_audio;
+#endif
     if (writes++ == 0 && hold) {
         xiaotai_signal_give(&entered);
         assert(xiaotai_signal_take(&resume, 3000));
@@ -143,6 +168,9 @@ static xiaotai_err_t cam_borrow(void *p, xiaotai_camera_frame_t *frame)
 {
     (void)p;
     (void)frame;
+#ifdef TEST_WORKER_WAKE
+    after_device = probe_video;
+#endif
     return XIAOTAI_ERR_TIMEOUT;
 }
 static xiaotai_err_t cam_release(void *p, xiaotai_camera_frame_t *frame)
@@ -348,6 +376,31 @@ int main(int argc, char **argv)
     unpaced = argc == 2 && !strcmp(argv[1], "unpaced");
     assert(!xiaotai_hal_init());
     assert(!xiaotai_signal_init(&entered) && !xiaotai_signal_init(&resume));
+#ifdef TEST_WORKER_WAKE
+    probe_audio = argc == 2 && !strcmp(argv[1], "audio_wake");
+    probe_video = argc == 2 && !strcmp(argv[1], "video_wake");
+    probe_capture = argc == 2 && !strcmp(argv[1], "capture_wake");
+    if (probe_audio || probe_video || probe_capture) {
+        unpaced = true;
+        memset(bytes, 0x80, sizeof bytes);
+        xiaotai_media_config_t c = {.capture = probe_capture, .transmit = probe_capture,
+                                    .decode_audio = probe_audio, .playback = probe_audio,
+                                    .video = probe_video ? XIAOTAI_VIDEO_MJPEG : XIAOTAI_VIDEO_OFF};
+        for (uint64_t g = 1; g <= 8; ++g) {
+            assert(!xiaotai_media_prepare(g, &c) && !xiaotai_media_start(g));
+            if (probe_audio) assert(!xiaotai_media_submit(g, &packet));
+            assert(xiaotai_signal_take(&entered, 1000));
+            if (g % 2 && probe_capture) {
+                assert(!xiaotai_media_set_capture(g, false));
+                assert(xiaotai_signal_take(&entered, 1000));
+            }
+            if (g % 2 && probe_video) assert(!xiaotai_media_set_inputs(g, false, XIAOTAI_MEDIA_CAMERA_OFF));
+            if (g % 2 && probe_audio) assert(!xiaotai_media_flush_playback(g));
+            assert(!xiaotai_media_stop(g, 0) && opens == closes && cam_opens == cam_closes);
+        }
+        goto done;
+    }
+#endif
     if (unpaced) {
         hold = true;
         drain_interleave((drain_t){1, 1, XIAOTAI_MEDIA_TIMEOUT});

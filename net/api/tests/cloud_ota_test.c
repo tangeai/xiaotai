@@ -303,9 +303,24 @@ static void failures(Session *s)
     assert(t.result == XIAOTAI_CLOUD_OTA_SINK_FAILED && t.calls == 1);
 }
 
+#ifdef TEST_CANCEL_WAIT
+static _Thread_local bool cancelling;
+void __real_xiaotai_delay_ms(uint32_t);
+void __wrap_xiaotai_delay_ms(uint32_t ms)
+{
+    /* Neither the chunk fence nor the second concurrent cancellation
+     * may poll while the callback is pinned. */
+    assert(!cancelling);
+    __real_xiaotai_delay_ms(ms);
+}
+#endif
+
 static void *cancel(void *arg)
 {
     Transfer *t = arg;
+#ifdef TEST_CANCEL_WAIT
+    cancelling = true;
+#endif
     atomic_store(&t->cancelling, true);
     assert(xiaotai_cloud_ota_cancel(t->s, t->c.generation) == XIAOTAI_CLOUD_OTA_OK);
     assert(atomic_load(&t->left));

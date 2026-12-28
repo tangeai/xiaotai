@@ -49,10 +49,11 @@ void xt_camera_ack(Stream *io, unsigned ticket)
     media_session_t *s = io->owner;
     media_lock();
     atomic_store(&io->camera_ack, ticket);
+    media_wake(MEDIA_CONTROL);
     if (s->video_starting) {
         s->video_status = XIAOTAI_MEDIA_OK;
         s->video_starting = false;
-        while (s->phase == STARTING) media_pause_locked();
+        while (s->phase == STARTING) media_wait_locked(MEDIA_CAMERA, XIAOTAI_WAIT_FOREVER);
     }
     media_unlock();
 }
@@ -69,7 +70,7 @@ static xiaotai_media_status_t capture(Stream *s, CameraLease *lease)
     int64_t floor = 0, last = 0, requested = 0, black_at = 0;
     const xiaotai_camera_mode_t mode = session->mode;
     xiaotai_media_status_t status = XIAOTAI_MEDIA_OK;
-    while (!atomic_load(&s->stopped)) {
+    while (!atomic_load(&s->stopped) && !atomic_load(&s->draining)) {
         unsigned gate = atomic_load(&s->video_gate);
         int64_t now = xiaotai_time_us();
         if (previous != gate) {
@@ -103,7 +104,8 @@ static xiaotai_media_status_t capture(Stream *s, CameraLease *lease)
                     publish(s, gate, black_1280x720, sizeof(black_1280x720), true, tick());
                 black_at = now + 66667;
             }
-            xiaotai_delay_ms(8);
+            int64_t left = black_at - xiaotai_time_us();
+            (void)xiaotai_signal_take(&s->camera_work, left > 0 ? (uint32_t)((left + 999) / 1000) : 8);
             continue;
         }
         if (!lease->close_needed) {
@@ -164,10 +166,13 @@ static xiaotai_media_status_t capture(Stream *s, CameraLease *lease)
              * on copy or return failure. Polling an empty source is benign. */
             if (!wait_key) requested = 0;
             wait_key = true;
-            xiaotai_delay_ms(10);
+            (void)xiaotai_signal_take(&s->camera_work, 10);
         }
         if (gate != atomic_load(&s->video_gate) || atomic_load(&s->stopped)) continue;
-        if (rc == XIAOTAI_ERR_NOT_FOUND) xiaotai_delay_ms(2);
+        if (rc == XIAOTAI_ERR_NOT_FOUND) {
+            (void)xiaotai_signal_take(&s->camera_work, 2);
+            if (gate != atomic_load(&s->video_gate) || atomic_load(&s->stopped)) continue;
+        }
         if (now - last > PUBLISH_TIMEOUT_US) {
             status = XIAOTAI_MEDIA_IO;
             break;
@@ -202,12 +207,13 @@ void media_camera_task(void *arg)
     if (initial) {
         s->video_status = rc ? rc : XIAOTAI_MEDIA_IO;
         s->video_starting = false;
+        media_wake(MEDIA_CONTROL);
     }
     media_unlock();
     if (!initial && rc) stream_fail(s->stream, -EIO);
     if (lease.powered || lease.analysis) {
         for (unsigned retry = 0; retry < 3 && !xt_camera_close(&lease); ++retry)
-            xiaotai_delay_ms(10u << retry);
+            (void)xiaotai_signal_take(&s->stream->camera_work, 10u << retry);
     }
     if (!lease.powered && !lease.analysis) {
         media_finished(s);
@@ -219,8 +225,10 @@ void media_camera_task(void *arg)
     atomic_store(&retiring, true);
     media_lock();
     --s->workers;
+    media_wake(MEDIA_CONTROL);
     media_unlock();
-    while (!xt_camera_close(&lease)) xiaotai_delay_ms(250);
+    /* No session object (including camera_work) survives this fence. */
+    while (!xt_camera_close(&lease)) (void)xiaotai_task_wait_notify(250);
     atomic_store(&retiring, false);
     xiaotai_task_exit();
 }

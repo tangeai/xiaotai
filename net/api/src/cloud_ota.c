@@ -5,23 +5,43 @@
 #if defined(XIAOTAI_CLOUD_OTA) && XIAOTAI_CLOUD_OTA
 #include "cloud_ota_internal.h"
 
-/* This lock never spans a callback, a port call or a wait. OTA_REQUEST
+/* The gate lock never spans a callback, HTTP operation or wait. OTA_REQUEST
  * pins the login, OTA_CONTROL serializes cancellation, and the regular
  * session gate still admits heartbeats during a transfer. */
 typedef struct CloudOta {
     uint64_t generation;
     bool active, cancelled, in_chunk;
     unsigned pins;
+    xiaotai_signal_t unpinned, chunk_done;
     xiaotai_http_t *http;
     OtaOffer *pending;
 } Control;
 
 static void lock(Session *s)
 {
-    while (atomic_exchange(&s->ota_lock, true)) xiaotai_delay_ms(1);
+    (void)xiaotai_mutex_lock(&s->gate_mutex, XIAOTAI_WAIT_FOREVER);
 }
 
-static void unlock(Session *s) { atomic_store(&s->ota_lock, false); }
+static void unlock(Session *s) { xiaotai_mutex_unlock(&s->gate_mutex); }
+
+static void free_control(Control *c)
+{
+    xiaotai_signal_deinit(&c->chunk_done);
+    xiaotai_signal_deinit(&c->unpinned);
+    xiaotai_mem_free(c);
+}
+
+static Control *create_control(void)
+{
+    Control *c = xiaotai_mem_calloc(XIAOTAI_MEM_INTERNAL, 1, sizeof *c);
+    if (!c) return NULL;
+    if (!xiaotai_signal_init(&c->unpinned)) {
+        if (!xiaotai_signal_init(&c->chunk_done)) return c;
+        xiaotai_signal_deinit(&c->unpinned);
+    }
+    xiaotai_mem_free(c);
+    return NULL;
+}
 
 static void discard(OtaOffer *offer)
 {
@@ -40,7 +60,7 @@ void cloud_ota_reset(Session *s, bool destroying)
     c->pending = NULL;
     c->cancelled = false;
     if (destroying) {
-        xiaotai_mem_free(c);
+        free_control(c);
         s->ota = NULL;
     }
 }
@@ -48,11 +68,12 @@ void cloud_ota_reset(Session *s, bool destroying)
 static OtaResult enter(Session *s, enum admission mode)
 {
     xiaotai_err_t err = cloud_enter(s, mode);
+    if (err == XIAOTAI_ERR_NO_MEM) return XIAOTAI_CLOUD_OTA_NO_MEM;
     if (err) return err == XIAOTAI_ERR_BUSY ? XIAOTAI_CLOUD_OTA_BUSY : XIAOTAI_CLOUD_OTA_INVALID_STATE;
     lock(s);
     if (s->ota) return XIAOTAI_CLOUD_OTA_OK;
     unlock(s);
-    Control *new_control = xiaotai_mem_calloc(XIAOTAI_MEM_BULK, 1, sizeof *new_control);
+    Control *new_control = create_control();
     if (!new_control) {
         cloud_leave(s, mode, XIAOTAI_ERR_NO_MEM);
         return XIAOTAI_CLOUD_OTA_NO_MEM;
@@ -61,7 +82,7 @@ static OtaResult enter(Session *s, enum admission mode)
     if (!s->ota) s->ota = new_control;
     else {
         unlock(s);
-        xiaotai_mem_free(new_control);
+        free_control(new_control);
         lock(s);
     }
     return XIAOTAI_CLOUD_OTA_OK;
@@ -96,7 +117,7 @@ void cloud_ota_detach(Session *s)
     s->ota->http = NULL;
     while (s->ota->pins) {
         unlock(s);
-        xiaotai_delay_ms(1);
+        (void)xiaotai_signal_take(&s->ota->unpinned, XIAOTAI_WAIT_FOREVER);
         lock(s);
     }
     unlock(s);
@@ -116,10 +137,10 @@ static void interrupt(Session *s, bool wait_chunk)
     discard(pending);
     if (http) xiaotai_http_cancel(http);
     lock(s);
-    if (http) --c->pins;
+    if (http && !--c->pins && !c->http) xiaotai_signal_give(&c->unpinned);
     while (wait_chunk && c->in_chunk) {
         unlock(s);
-        xiaotai_delay_ms(1);
+        (void)xiaotai_signal_take(&c->chunk_done, XIAOTAI_WAIT_FOREVER);
         lock(s);
     }
     unlock(s);
@@ -164,6 +185,7 @@ OtaResult cloud_ota_deliver(OtaTransfer *t, uint32_t offset, const uint8_t *data
     xiaotai_err_t err = t->chunk(t->ctx, offset, data, bytes);
     lock(s);
     s->ota->in_chunk = false;
+    if (s->ota->cancelled) xiaotai_signal_give(&s->ota->chunk_done);
     unlock(s);
     return err ? XIAOTAI_CLOUD_OTA_SINK_FAILED : XIAOTAI_CLOUD_OTA_OK;
 }

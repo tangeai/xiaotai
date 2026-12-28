@@ -144,7 +144,15 @@ typedef struct {
  * Free retired diagnostic copies before unlocking to enforce the byte cap. */
 void media_lock(void);
 void media_unlock(void);
+/* Separate binary signals prevent one worker from consuming another's stop.
+ * Locked waits always recheck the caller's predicate after reacquisition. */
+typedef enum { MEDIA_INPUT, MEDIA_OUTPUT, MEDIA_CAMERA, MEDIA_CONTROL, MEDIA_SWITCH, MEDIA_WAKES } media_wake_t;
+void media_wake(media_wake_t lane);
+void media_wait_locked(media_wake_t lane, uint32_t ms);
 void media_pause_locked(void);
+#if defined(XIAOTAI_MEDIA_STREAM_IO) && XIAOTAI_MEDIA_STREAM_IO
+void media_stream_quiesce_locked(media_session_t *s);
+#endif
 xiaotai_media_status_t media_error(xiaotai_err_t err);
 xiaotai_media_status_t media_spawn(media_session_t *s, const char *name, xiaotai_task_fn_t fn);
 void media_finished(media_session_t *s);

@@ -466,6 +466,7 @@ int main(void)
     int64_t before = xiaotai_mem_host_outstanding();
     xiaotai_http_host_set_responder(respond, NULL, true);
     http_status = 200;
+    assert(!xiaotai_mutex_init(&session.gate_mutex));
     assert(!xiaotai_mutex_init(&session.ticket.mutex));
     basics();
     cancelling();
@@ -475,6 +476,7 @@ int main(void)
     names_and_policy();
     responses();
     xiaotai_mutex_deinit(&session.ticket.mutex);
+    xiaotai_mutex_deinit(&session.gate_mutex);
     xiaotai_http_host_set_responder(NULL, NULL, false);
     assert(xiaotai_mem_host_outstanding() == before);
     puts("recognition ownership, cancellation and parsing OK");

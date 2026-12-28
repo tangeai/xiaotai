@@ -62,7 +62,7 @@ xiaotai_err_t __wrap_xiaotai_json_parse(const char *data, size_t size, xiaotai_j
         replay_seen = true;
         if (fail_replay_payload) xiaotai_mem_host_fail_nth(1);
         if (replay_concurrent) {
-            assert(atomic_load(&replay_session->signal_busy));
+            assert(!signal_try_lock(replay_session));
             assert(!pthread_create(&replay_thread, NULL, concurrent_worker, replay_concurrent));
             replay_thread_started = true;
             if (!replay_concurrent->hold_only)
@@ -270,6 +270,8 @@ int64_t __wrap_xiaotai_time_us(void)
 {
     return owner_thread ? now : __real_xiaotai_time_us();
 }
+static _Thread_local bool offline;
+static xiaotai_signal_t inspected;
 static _Thread_local bool expire_wait;
 static atomic_bool hold_command;
 static atomic_uint calls_to_backend;
@@ -278,6 +280,11 @@ static _Thread_local bool expire_executing;
 bool __real_xiaotai_signal_take(xiaotai_signal_t *signal, uint32_t ms);
 bool __wrap_xiaotai_signal_take(xiaotai_signal_t *signal, uint32_t ms)
 {
+    if (offline && ms && ms != XIAOTAI_WAIT_FOREVER) {
+        xiaotai_signal_give(&inspected);
+        assert(__real_xiaotai_signal_take(signal, 3000));
+        return true;
+    }
     /* Advancing the simulated clock does not wake the host semaphore. */
     if (expire_wait || expire_executing) {
         assert(ms && ms != XIAOTAI_WAIT_FOREVER);
@@ -421,8 +428,10 @@ xiaotai_err_t __wrap_xiaotai_event_emit(const char *name, const xiaotai_args_t *
         if (d->event.generation == 5) return XIAOTAI_ERR_NO_MEM;
     }
     if (!strcmp(name, XIAOTAI_EVENT_CLOUD_SERVICE_VOIP_SIGNAL)) {
-        if (voip_lock_check_session)
-            assert(!atomic_load(&voip_lock_check_session->signal_busy));
+        if (voip_lock_check_session) {
+            assert(signal_try_lock(voip_lock_check_session));
+            signal_unlock(voip_lock_check_session);
+        }
         ++wx_emitted;
     }
     if (!strcmp(name, XIAOTAI_EVENT_CLOUD_SERVICE_RTC) &&
@@ -1036,10 +1045,35 @@ static void finish(Session *s, uint64_t gen)
 /* Observe the scheduler seeing a new online generation before advancing the clock.
  * Snapshot calls run on the test thread and must not satisfy this barrier. */
 static pthread_t caller;
+static void *wait_online(void *ctx)
+{
+    offline = true;
+    assert(CS(online_start)(ctx, 5000) == XIAOTAI_ERR_INVALID_STATE);
+    return NULL;
+}
+
+void cloud_online_wake_test(Session *s)
+{
+    pthread_t thread;
+    assert(!xiaotai_signal_init(&inspected));
+    assert(!pthread_create(&thread, NULL, wait_online, s));
+    assert(xiaotai_signal_take(&inspected, 1000));
+    assert(CS(online_stop)(s) == XIAOTAI_ERR_BUSY);
+    assert(!pthread_join(thread, NULL));
+    assert(!CS(online_stop)(s));
+    assert(!pthread_create(&thread, NULL, wait_online, s));
+    assert(xiaotai_signal_take(&inspected, 1000));
+    assert(CS(session_destroy)(&s) == XIAOTAI_ERR_BUSY && s);
+    assert(!pthread_join(thread, NULL));
+    assert(!CS(session_destroy)(&s) && !s);
+    xiaotai_signal_deinit(&inspected);
+}
+
 void __real_xiaotai_presence_stats(const xiaotai_presence_t *, xiaotai_presence_stats_t *);
 void __wrap_xiaotai_presence_stats(const xiaotai_presence_t *p, xiaotai_presence_stats_t *st)
 {
     __real_xiaotai_presence_stats(p, st);
+    if (offline) st->connected = false;
     if (reconnected && st->online == 2 && !pthread_equal(caller, pthread_self()))
         xiaotai_signal_give(&tick);
 }
