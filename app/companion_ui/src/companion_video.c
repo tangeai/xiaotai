@@ -8,10 +8,10 @@ enum {
     COMPANION_VIDEO_STAT_INTERVAL_US = 2000000U,
 };
 
-static bool clear_canvas(companion_video_t *v, bool prefer_hw)
+static bool clear_canvas(companion_video_t *v)
 {
     const size_t bytes = (size_t)v->width * (size_t)v->height * 2U;
-    if (prefer_hw && v->accel.fill && v->pixels_capacity >= bytes) {
+    if (v->accel.fill && v->pixels_capacity >= bytes) {
         const xiaotai_ui_surface_buffer_t dst = {
             .pixels = v->pixels,
             .stride_bytes = (uint32_t)v->width * 2U,
@@ -170,7 +170,7 @@ static bool copy_frame(companion_video_t *v, const xiaotai_live_video_frame_t *f
     const bool need_clear = !v->borders_cleared ||
                             (has_borders && (geom_changed || (can_hw && v->last_used_sw)));
     if (need_clear) {
-        const bool cleared_hw = clear_canvas(v, can_hw);
+        const bool cleared_hw = clear_canvas(v);
         if (!cleared_hw) {
             v->last_used_sw = true;
         }

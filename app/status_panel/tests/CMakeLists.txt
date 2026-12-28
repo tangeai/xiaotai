@@ -75,6 +75,10 @@ endif()
 xiaotai_host_test(live_assembly_smoke SOURCES live_assembly_smoke_test.c
                   LINK xiaotai_live_start xiaotai_status_panel xiaotai_desk_console xiaotai_net xiaotai_at xiaotai_eventlog
                   INCLUDE ../src ../../desk_console/src ../../../core/live/src)
+if(APPLE)
+    # Keep the host C linker wrapper when optional graphics libraries use C++.
+    set_property(TARGET live_assembly_smoke PROPERTY LINKER_LANGUAGE C)
+endif()
 target_link_options(live_assembly_smoke PRIVATE
     LINKER:--wrap=xiaotai_hal_live_prepare
     LINKER:--wrap=xiaotai_hal_network_count

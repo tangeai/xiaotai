@@ -45,6 +45,13 @@ xiaotai_err_t xiaotai_live_ui_install(const xiaotai_live_display_t *display)
     return XIAOTAI_OK;
 }
 
+void xiaotai_live_ui_reset(void)
+{
+    /* Surface teardown has already stopped rendering and cleared view. */
+    input = (xiaotai_live_display_t){0};
+    input_installed = false;
+}
+
 xiaotai_err_t xiaotai_live_video_ui_install(const xiaotai_live_video_source_t *source)
 {
     if (xiaotai_framework_active()) return XIAOTAI_ERR_INVALID_STATE;

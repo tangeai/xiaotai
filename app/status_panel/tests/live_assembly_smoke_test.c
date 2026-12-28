@@ -166,7 +166,7 @@ static void reset_all(void)
     xiaotai_live_console_reset();
     xiaotai_live_start_reset();
     xiaotai_live_reset();
-    xiaotai_live_ui_reset();
+    assert(!xiaotai_live_ui_installed(NULL) && !xiaotai_live_video_ui_installed(NULL));
     xiaotai_preferences_reset();
     xiaotai_identity_reset();
     xiaotai_net_host_reset();

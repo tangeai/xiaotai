@@ -81,7 +81,8 @@ static int present(void *ctx, const xiaotai_ui_surface_rect_t *r, const xiaotai_
 }
 
 xiaotai_err_t companion_live_install(const xiaotai_live_display_t *d,
-                                     const xiaotai_live_video_source_t *video, bool touch)
+                                     const xiaotai_live_video_source_t *video, bool touch,
+                                     const xiaotai_ui_surface_accel_t *accel, void *accel_ctx)
 {
     if (live.display.present) return XIAOTAI_ERR_INVALID_STATE;
     if (!d || !d->present || !d->width || !d->height || !d->strip_rows || d->strip_rows > d->height ||
@@ -109,11 +110,10 @@ xiaotai_err_t companion_live_install(const xiaotai_live_display_t *d,
     companion_video_t canvas = {.width = d->width, .height = d->height};
     if (video && video->acquire) {
         enum { VIDEO_CANVAS_ALIGN = 128U };
-        const size_t raw_bytes = (size_t)d->width * (size_t)d->height * 2U;
-        const size_t aligned_bytes = (raw_bytes + VIDEO_CANVAS_ALIGN - 1U) & ~(size_t)(VIDEO_CANVAS_ALIGN - 1U);
-        if (aligned_bytes > UINT32_MAX || aligned_bytes > SIZE_MAX - VIDEO_CANVAS_ALIGN) {
-            return XIAOTAI_ERR_INVALID_SIZE;
-        }
+        const uint64_t raw_bytes = 2ULL * d->width * d->height;
+        const uint64_t aligned = (raw_bytes + VIDEO_CANVAS_ALIGN - 1U) & ~(uint64_t)(VIDEO_CANVAS_ALIGN - 1U);
+        if (aligned > UINT32_MAX || aligned > SIZE_MAX - VIDEO_CANVAS_ALIGN) return XIAOTAI_ERR_INVALID_SIZE;
+        const size_t aligned_bytes = (size_t)aligned;
         canvas.pixels_raw = xiaotai_mem_calloc(XIAOTAI_MEM_BULK, 1U, aligned_bytes + VIDEO_CANVAS_ALIGN);
         if (!canvas.pixels_raw) {
             XIAOTAI_LOGW(COMPANION_TAG, "video canvas unavailable (%zu bytes), keeping base UI",
@@ -125,7 +125,8 @@ xiaotai_err_t companion_live_install(const xiaotai_live_display_t *d,
                 ~(uintptr_t)(VIDEO_CANVAS_ALIGN - 1U);
             canvas.pixels = (uint16_t *)aligned_ptr;
             canvas.pixels_capacity = (uint32_t)aligned_bytes;
-            (void)xiaotai_live_accel_get(&canvas.accel, &canvas.accel_ctx);
+            if (accel) canvas.accel = *accel;
+            canvas.accel_ctx = accel_ctx;
             canvas.flush_strips = &s_flush_strips;
             canvas.flush_us_sum = &s_flush_us_sum;
         }

@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MIT
-/* Default L5 live boot provider (xiaotai/live_assembly.h): brings up board
+/* Default L5 live boot provider (xiaotai/hal_live.h): brings up board
  * hardware once, runs the boot key check, privately owns the aligned DMA
  * display strip buffer, samples touch on an internal background task so
  * poll() stays strictly nonblocking, and exports handle-less present/poll
  * callbacks by value. Plain C11; no vendor SDK or RTOS headers. */
-#include "xiaotai/live_assembly.h"
+#include "xiaotai/hal_live.h"
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -128,6 +128,8 @@ static bool s_ppa_ready;
 #endif
 static uint32_t s_available_needs;
 static xiaotai_live_display_t s_display_out;
+/* Only the serialized lifecycle task borrows or releases this record. */
+static xiaotai_hal_live_accel_t *s_accel_owner;
 
 /* Single-writer (touch_sampler_task) lock-free seqlock snapshot for poll().
  * Only 1-byte and 4-byte atomics are used to stay within the M33 port contract. */
@@ -255,7 +257,7 @@ static int map_ppa_surface_err(xiaotai_err_t err)
 static int live_ppa_fill(void *ctx, const xiaotai_ui_surface_buffer_t *dst,
                          const xiaotai_ui_surface_rect_t *dst_rect, uint32_t color)
 {
-    (void)ctx;
+    if (ctx || !s_ppa_ready || !s_accel_owner) return XIAOTAI_UI_SURFACE_ERR_INVALID_STATE;
     if (!dst || !dst->pixels || !dst_rect) return XIAOTAI_UI_SURFACE_ERR_INVALID_ARG;
     if (dst->pixel_format != XIAOTAI_UI_SURFACE_PIXEL_RGB565) return XIAOTAI_UI_SURFACE_ERR_NOT_SUPPORTED;
     if (dst->width == 0U || dst->height == 0U || dst_rect->width == 0U || dst_rect->height == 0U) {
@@ -285,7 +287,7 @@ static int live_ppa_blit(void *ctx, const xiaotai_ui_surface_buffer_t *src,
                          const xiaotai_ui_surface_rect_t *dst_rect,
                          uint8_t rotation_qturns)
 {
-    (void)ctx;
+    if (ctx || !s_ppa_ready || !s_accel_owner) return XIAOTAI_UI_SURFACE_ERR_INVALID_STATE;
     if (!src || !src->pixels || !src_rect || !dst || !dst->pixels || !dst_rect) {
         return XIAOTAI_UI_SURFACE_ERR_INVALID_ARG;
     }
@@ -726,6 +728,37 @@ static xiaotai_err_t prepare_keys(const xiaotai_input_t *const *keys, size_t cou
     return XIAOTAI_OK;
 }
 
+static bool accel_empty(const xiaotai_hal_live_accel_t *loan)
+{
+    return !loan->ops.fill && !loan->ops.blit && !loan->ctx;
+}
+
+xiaotai_err_t xiaotai_hal_live_accel_borrow(xiaotai_hal_live_accel_t *out)
+{
+    if (!out) return XIAOTAI_ERR_INVALID_ARG;
+    if (atomic_load_explicit(&s_state, memory_order_acquire) != LIVE_STATE_READY ||
+        xiaotai_framework_active() || s_accel_owner) return XIAOTAI_ERR_INVALID_STATE;
+    if (!accel_empty(out)) return XIAOTAI_ERR_INVALID_ARG;
+#ifdef XIAOTAI_VIDEO_PPA
+    if (s_display_out.present && s_ppa_ready) {
+        *out = (xiaotai_hal_live_accel_t){.ops = s_ppa_accel};
+        s_accel_owner = out;
+        return XIAOTAI_OK;
+    }
+#endif
+    return XIAOTAI_ERR_NOT_SUPPORTED;
+}
+
+xiaotai_err_t xiaotai_hal_live_accel_release(xiaotai_hal_live_accel_t *loan)
+{
+    if (!loan) return XIAOTAI_ERR_INVALID_ARG;
+    if (accel_empty(loan)) return XIAOTAI_OK;
+    if (xiaotai_framework_active() || loan != s_accel_owner) return XIAOTAI_ERR_INVALID_STATE;
+    *loan = (xiaotai_hal_live_accel_t){0};
+    s_accel_owner = NULL;
+    return XIAOTAI_OK;
+}
+
 xiaotai_err_t xiaotai_hal_live_prepare(uint32_t *available_needs, xiaotai_live_display_t *out)
 {
     if (!available_needs || !out) return XIAOTAI_ERR_INVALID_ARG;
@@ -770,7 +803,6 @@ xiaotai_err_t xiaotai_hal_live_prepare(uint32_t *available_needs, xiaotai_live_d
         const xiaotai_err_t ppa_err = xt_ppa_prewarm();
         if (ppa_err == XIAOTAI_OK) {
             ppa_ready = true;
-            (void)xiaotai_live_accel_register(&s_ppa_accel, NULL);
         } else {
             XIAOTAI_LOGW("live_display", "hardware PPA prewarm failed: err=%d (using SW)", (int)ppa_err);
         }
@@ -989,7 +1021,6 @@ fail:
     s_strip_rect = (xiaotai_rect_t){0};
 #ifdef XIAOTAI_VIDEO_PPA
     s_ppa_ready = false;
-    (void)xiaotai_live_accel_register(NULL, NULL);
 #endif
     s_available_needs = 0U;
     memset(&s_display_out, 0, sizeof(s_display_out));
@@ -1003,6 +1034,7 @@ fail:
 void xiaotai_hal_live_test_stop(void);
 void xiaotai_hal_live_test_stop(void)
 {
+    if (s_accel_owner) return;
     atomic_store_explicit(&s_touch_stop, true, memory_order_release);
     while (atomic_load_explicit(&s_touch_running, memory_order_acquire)) {
         xiaotai_task_notify(&s_touch_task);
@@ -1023,7 +1055,6 @@ void xiaotai_hal_live_test_stop(void)
     s_strip_rect = (xiaotai_rect_t){0};
 #ifdef XIAOTAI_VIDEO_PPA
     s_ppa_ready = false;
-    (void)xiaotai_live_accel_register(NULL, NULL);
 #endif
     s_available_needs = 0U;
     memset(&s_display_out, 0, sizeof(s_display_out));

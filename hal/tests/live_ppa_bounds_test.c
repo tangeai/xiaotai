@@ -8,7 +8,7 @@
  *           probe on unmodified s_strip returns XIAOTAI_OK. */
 #include "xiaotai/board_ops.h"
 #include "xiaotai/hal.h"
-#include "xiaotai/live_assembly.h"
+#include "xiaotai/hal_live.h"
 #include "ppa_internal.h"
 
 #undef NDEBUG
@@ -25,7 +25,10 @@ static xiaotai_err_t s_present_err = XIAOTAI_OK;
 static unsigned s_present_calls;
 static uint16_t s_present_first_px;
 
-xiaotai_err_t xt_ppa_prewarm(void) { return XIAOTAI_OK; }
+static bool active;
+static xiaotai_err_t warmup;
+bool __wrap_xiaotai_framework_active(void) { return active; }
+xiaotai_err_t xt_ppa_prewarm(void) { return warmup; }
 
 xiaotai_err_t xt_ppa_srm_rgb565(const xt_ppa_srm_rgb565_t *op)
 {
@@ -75,10 +78,12 @@ static const xiaotai_display_t s_disp = {
     .present = disp_present,
 };
 
+static const xiaotai_display_t *selected = &s_disp;
+
 static const xiaotai_display_t *board_display(void *ctx, size_t idx)
 {
     (void)ctx;
-    return idx == 0U ? &s_disp : NULL;
+    return idx == 0U ? selected : NULL;
 }
 
 const xiaotai_board_ops_t *xiaotai_board_selected(void)
@@ -93,9 +98,24 @@ int main(void)
     xiaotai_live_display_t out = {0};
     assert(xiaotai_hal_live_prepare(&needs, &out) == XIAOTAI_OK);
 
-    xiaotai_ui_surface_accel_t accel = {0};
-    void *ctx = NULL;
-    assert(xiaotai_live_accel_get(&accel, &ctx) && accel.blit && accel.fill);
+    xiaotai_hal_live_accel_t loan = {0}, empty = {0}, invalid = {.ctx = &needs};
+    assert(xiaotai_hal_live_accel_borrow(&invalid) == XIAOTAI_ERR_INVALID_ARG);
+    assert(invalid.ctx == &needs);
+    assert(xiaotai_hal_live_accel_borrow(&loan) == XIAOTAI_OK);
+    const xiaotai_ui_surface_accel_t accel = loan.ops;
+    void *ctx = loan.ctx;
+    assert(accel.blit && accel.fill);
+    xiaotai_hal_live_accel_t copy = loan;
+    assert(xiaotai_hal_live_accel_borrow(&loan) == XIAOTAI_ERR_INVALID_STATE);
+    assert(xiaotai_hal_live_accel_borrow(&invalid) == XIAOTAI_ERR_INVALID_STATE);
+    assert(xiaotai_hal_live_accel_borrow(&empty) == XIAOTAI_ERR_INVALID_STATE);
+    assert(xiaotai_hal_live_accel_release(&copy) == XIAOTAI_ERR_INVALID_STATE);
+    active = true;
+    assert(xiaotai_hal_live_accel_release(NULL) == XIAOTAI_ERR_INVALID_ARG);
+    assert(xiaotai_hal_live_accel_release(&empty) == XIAOTAI_OK);
+    assert(xiaotai_hal_live_accel_release(&loan) == XIAOTAI_ERR_INVALID_STATE);
+    assert(copy.ops.fill == loan.ops.fill && copy.ops.blit == loan.ops.blit && copy.ctx == loan.ctx);
+    active = false;
 
     static uint16_t src_buf[16U * 16U];
     static uint16_t dst_buf[32U * 32U];
@@ -110,6 +130,9 @@ int main(void)
     const xiaotai_ui_surface_rect_t good_sr = {0U, 0U, 16U, 16U};
     const xiaotai_ui_surface_rect_t good_dr = {0U, 0U, 32U, 32U};
 
+    assert(accel.fill(&needs, &good_dst, &good_dr, 0) == XIAOTAI_UI_SURFACE_ERR_INVALID_STATE);
+    assert(accel.blit(&needs, &good_src, &good_sr, &good_dst, &good_dr, 0) ==
+           XIAOTAI_UI_SURFACE_ERR_INVALID_STATE);
     /* P2-3: src->size_bytes too small. */
     xiaotai_ui_surface_buffer_t bad_src = good_src;
     bad_src.size_bytes = sizeof(src_buf) - 2U;
@@ -160,6 +183,31 @@ int main(void)
     assert(out.present(0U, 0U, 16U, 4U, strip_b) == XIAOTAI_OK);
     assert(s_ppa_srm_calls == 2U && s_present_first_px == 0xBBBBU);
 
+    assert(xiaotai_hal_live_accel_release(&loan) == XIAOTAI_OK);
+    assert(!loan.ops.fill && !loan.ops.blit && !loan.ctx);
+    assert(xiaotai_hal_live_accel_release(&copy) == XIAOTAI_ERR_INVALID_STATE);
+    active = true;
+    assert(xiaotai_hal_live_accel_borrow(&invalid) == XIAOTAI_ERR_INVALID_STATE);
+    active = false;
+    assert(xiaotai_hal_live_accel_borrow(&empty) == XIAOTAI_OK);
+    assert(xiaotai_hal_live_accel_release(&empty) == XIAOTAI_OK);
+    xiaotai_hal_live_test_stop();
+    assert(xiaotai_hal_live_accel_borrow(&invalid) == XIAOTAI_ERR_INVALID_STATE);
+    warmup = XIAOTAI_FAIL;
+    assert(xiaotai_hal_live_prepare(&needs, &out) == XIAOTAI_OK);
+    assert(xiaotai_hal_live_accel_borrow(&loan) == XIAOTAI_ERR_NOT_SUPPORTED);
+    assert(!loan.ops.fill && !loan.ops.blit && !loan.ctx);
+    assert(out.present(0, 0, 16, 4, strip_a) == XIAOTAI_OK);
+    assert(s_ppa_srm_calls == 2U && s_present_first_px == 0xAAAAU);
+    xiaotai_hal_live_test_stop();
+    /* A successful warmup alone cannot authorize a loan. */
+    warmup = XIAOTAI_OK;
+    selected = &(xiaotai_display_t){0};
+    assert(xiaotai_hal_live_prepare(&needs, &out) == XIAOTAI_ERR_NOT_SUPPORTED);
+    assert(xiaotai_hal_live_accel_borrow(&loan) == XIAOTAI_ERR_INVALID_STATE);
+    selected = NULL;
+    assert(xiaotai_hal_live_prepare(&needs, &out) == XIAOTAI_OK && !out.present);
+    assert(xiaotai_hal_live_accel_borrow(&loan) == XIAOTAI_ERR_NOT_SUPPORTED);
     xiaotai_hal_live_test_stop();
     puts("hal_live_ppa_bounds: ok");
     return 0;

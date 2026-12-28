@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "xiaotai/companion_ui.h"
-#include "xiaotai/live_assembly.h"
+#include "xiaotai/ui_live.h"
+#include <pthread.h>
 #include "../src/companion_video.h"
 #include <assert.h>
 #include <string.h>
@@ -9,6 +10,7 @@
 #include "../src/companion_ui_internal.h"
 static xiaotai_ui_surface_t surface;
 static xiaotai_ui_pointer_ops_t pointer;
+static xiaotai_ui_video_source_t renderer;
 static xiaotai_timer_fn_t tick;
 static xiaotai_key_gesture_state_t gesture;
 static unsigned reads, steps, now, long_keys, hold_ends, video_sets, video_clears;
@@ -29,6 +31,7 @@ xiaotai_err_t __wrap_xiaotai_ui_surface_register(const xiaotai_ui_surface_t *s,
 xiaotai_err_t __wrap_xiaotai_ui_video_set(uint8_t display, const xiaotai_ui_video_source_t *src, uint32_t gen)
 {
     assert(display == 1 && src && src->pending && src->paint && src->placement && gen);
+    renderer = *src;
     ++video_sets;
     return XIAOTAI_OK;
 }
@@ -153,11 +156,7 @@ static xiaotai_err_t present(uint16_t x, uint16_t y, uint16_t w, uint16_t h, con
 }
 
 #ifdef TEST_COMPANION_START
-#include "../../status_panel/src/live_screen.h"
-#include "xiaotai/esp_app.h"
-static xiaotai_live_options_t selection;
-static bool reject_options, headless;
-static unsigned starts, engine_steps;
+static unsigned engine_steps;
 
 xiaotai_err_t __wrap_xiaotai_engine_ui_init(void)
 {
@@ -188,33 +187,39 @@ void __wrap_xiaotai_engine_ui_start(void)
     assert(engine_steps++ == 3);
 }
 
-xiaotai_err_t xiaotai_live_options_install(const xiaotai_live_options_t *opts)
+static void test_binding(const xiaotai_live_video_source_t *src, const xiaotai_ui_surface_accel_t *ops,
+                         void *ctx)
 {
-    if (reject_options) return XIAOTAI_ERR_INVALID_SIZE;
-    return xiaotai_live_options_resolve(opts, &selection);
-}
-
-void xiaotai_app_start(const char *url, void (*boot)(void))
-{
-    assert(url && !boot);
-    ++starts;
-    if (reject_options) {
-        assert(!selection.ui_app);
-        assert(xiaotai_live_options_resolve(NULL, &selection) == XIAOTAI_OK);
-    }
+    const xiaotai_live_display_t panel = {
+        .width=PANEL_WIDTH, .height=PANEL_HEIGHT, .strip_rows=16, .present=present, .poll=input_poll,
+    };
+    xiaotai_live_ui_provider_t ui = {0};
+    assert(!xiaotai_live_ui_install(&(xiaotai_live_display_t){0}));
+    assert(xiaotai_live_ui_companion_bind(NULL, NULL, &ui) == XIAOTAI_ERR_NOT_SUPPORTED);
+    xiaotai_live_ui_reset();
+    assert(!xiaotai_live_ui_install(&panel));
+    assert(!xiaotai_live_video_ui_install(src));
+    reject_surface = true;
+    assert(xiaotai_live_ui_companion_bind(ops, ctx, &ui) == XIAOTAI_ERR_NO_MEM);
+    assert(!ui.cleanup && !companion_live_installed() && !engine_steps);
+    reject_surface = false;
+    xiaotai_ui_surface_accel_t copy = *ops;
+    assert(!xiaotai_live_ui_companion_bind(&copy, ctx, &ui));
+    copy = (xiaotai_ui_surface_accel_t){0};
+    const xiaotai_live_options_t selection = ui.options;
     assert(selection.ui_app(NULL) == XIAOTAI_ERR_INVALID_ARG);
-    assert(!companion_live_installed());
-    xiaotai_application_t app = {0};
+    xiaotai_application_t app = {.name = "unchanged"};
+    active = true;
+    ui.cleanup();
+    assert(companion_live_installed());
+    assert(selection.ui_app(&app) == XIAOTAI_ERR_INVALID_STATE && !strcmp(app.name, "unchanged"));
+    assert(xiaotai_live_ui_companion_bind(NULL, ctx, &ui) == XIAOTAI_ERR_INVALID_ARG);
+    active = false;
     assert(selection.ui_app(&app) == XIAOTAI_OK);
     for (size_t i = 0; i < selection.module_count; ++i)
         assert(selection.modules[i]->init() == XIAOTAI_OK);
     for (size_t i = 0; i < selection.module_count; ++i)
         if (selection.modules[i]->start) selection.modules[i]->start();
-    if (reject_options || reject_surface || headless) {
-        assert(strcmp(app.name, "live_ui") == 0 && !companion_live_installed());
-        assert(engine_steps == 0);
-        return;
-    }
     assert(engine_steps == 4);
     assert(selection.module_count == 2 && companion_live_installed());
     assert(strcmp(app.name, "companion_ui") == 0);
@@ -224,7 +229,21 @@ void xiaotai_app_start(const char *url, void (*boot)(void))
         .call = {.state = XIAOTAI_UI_CALL_TALKING, .generation = 9, .video = 1},
         .call_video_dir = XIAOTAI_UI_CALL_VIDEO_RECVONLY};
     companion_live_sync(&snap);
-    assert(video_sets == 1);
+    assert(video_sets == 1 && renderer.pending(renderer.ctx));
+    const companion_video_t *canvas = renderer.ctx;
+    assert(canvas->accel.fill == ops->fill && canvas->accel.blit == ops->blit && canvas->accel_ctx == ctx);
+    ui.cleanup();
+    ui.cleanup();
+    assert(!companion_live_installed() && !canvas->pixels && !canvas->accel_ctx && !canvas->accel.blit);
+    assert(selection.ui_app(&app) == XIAOTAI_ERR_INVALID_STATE);
+    assert(xiaotai_live_ui_installed(NULL) && xiaotai_live_video_ui_installed(NULL));
+    /* Rebind without a source. The base UI must not start video or keep the old canvas. */
+    assert(!xiaotai_live_video_ui_install(NULL));
+    assert(!xiaotai_live_ui_companion_bind(ops, ctx, &ui));
+    companion_live_sync(&snap);
+    assert(video_sets == 1 && !canvas->pixels && !canvas->accel_ctx);
+    ui.cleanup();
+    xiaotai_live_ui_reset();
     video_sets = 0;
 }
 #endif
@@ -239,7 +258,7 @@ static uint16_t s_hd_w = 360U, s_hd_h = 640U;
 static int mock_accel_fill(void *ctx, const xiaotai_ui_surface_buffer_t *dst,
                            const xiaotai_ui_surface_rect_t *dst_rect, uint32_t color)
 {
-    (void)ctx;
+    assert(!ctx || ctx == &mock_fill_calls);
     (void)color;
     ++mock_fill_calls;
     if (mock_fill_fail) return XIAOTAI_UI_SURFACE_ERR_FAIL;
@@ -254,7 +273,7 @@ static int mock_accel_blit(void *ctx, const xiaotai_ui_surface_buffer_t *src,
                            const xiaotai_ui_surface_rect_t *dst_rect,
                            uint8_t rotation_qturns)
 {
-    (void)ctx;
+    assert(!ctx || ctx == &mock_fill_calls);
     (void)src;
     (void)src_rect;
     ++mock_blit_calls;
@@ -299,14 +318,9 @@ static void test_video_accel_and_placement(void)
 {
     static uint16_t canvas_800x480[800U * 480U];
     const xiaotai_ui_surface_accel_t accel = {.fill = mock_accel_fill, .blit = mock_accel_blit};
-    assert(xiaotai_live_accel_register(&accel, NULL) == XIAOTAI_OK);
-    xiaotai_ui_surface_accel_t got = {0};
-    void *got_ctx = (void *)1;
-    assert(xiaotai_live_accel_get(&got, &got_ctx) && got.blit == mock_accel_blit && got_ctx == NULL);
-
     companion_video_t v = {
         .source = {.acquire = acquire_hd, .release = release_hd},
-        .accel = got,
+        .accel = accel,
         .pixels = canvas_800x480,
         .pixels_capacity = sizeof(canvas_800x480),
         .width = 800U,
@@ -347,7 +361,7 @@ static void test_video_accel_and_placement(void)
      * still invoke initial clear_canvas via accel.fill once (never rely on CPU calloc). */
     companion_video_t full_v = {
         .source = {.acquire = acquire_hd, .release = release_hd},
-        .accel = got,
+        .accel = accel,
         .pixels = canvas_800x480,
         .pixels_capacity = sizeof(canvas_800x480),
         .width = 800U,
@@ -382,36 +396,94 @@ static void test_video_accel_and_placement(void)
     mock_fill_fail = false;
     mock_blit_fail = false;
 
-    assert(xiaotai_live_accel_register(NULL, NULL) == XIAOTAI_OK);
-    assert(!xiaotai_live_accel_get(&got, &got_ctx));
+    /* Fill and blit are independent operations. */
+    full_v.accel.blit = NULL;
+    full_v.borders_cleared = false;
+    mock_fill_calls = mock_blit_calls = 0;
+    ++s_hd_seq;
+    assert(companion_video_pending(&full_v));
+    assert(mock_fill_calls == 1 && !mock_blit_calls && full_v.last_used_sw);
+    full_v.accel = (xiaotai_ui_surface_accel_t){.blit = mock_accel_blit};
+    full_v.borders_cleared = false;
+    ++s_hd_seq;
+    assert(companion_video_pending(&full_v));
+    assert(mock_fill_calls == 1 && mock_blit_calls == 1 && !full_v.last_used_sw);
+}
+
+/* Two renderers own separate canvases. Lifecycle calls stay serialized. */
+typedef struct {
+    uint16_t source, pixel;
+    unsigned frames, blits;
+    bool held;
+} replay_t;
+
+static bool next_frame(void *ctx, uint32_t last, xiaotai_live_video_frame_t *out)
+{
+    replay_t *r = ctx;
+    assert(!r->held && r->frames == last);
+    r->held = true;
+    *out = (xiaotai_live_video_frame_t){
+        .pixels = (const uint8_t *)&r->source, .size = 2, .stride_bytes = 2, .width = 1, .height = 1,
+        .sequence = last + 1, .token = r,
+    };
+    return true;
+}
+
+static void finish_frame(void *ctx, const xiaotai_live_video_frame_t *frame)
+{
+    replay_t *r = ctx;
+    assert(r->held && frame->token == r && r->pixel == r->source);
+    r->held = false;
+    ++r->frames;
+}
+
+static int isolated_blit(void *ctx, const xiaotai_ui_surface_buffer_t *src,
+                         const xiaotai_ui_surface_rect_t *sr, const xiaotai_ui_surface_buffer_t *dst,
+                         const xiaotai_ui_surface_rect_t *dr, uint8_t turns)
+{
+    replay_t *r = ctx;
+    assert(r->held && src->pixels == &r->source && dst->pixels == &r->pixel);
+    assert(sr->width == 1 && dr->width == 1 && !turns);
+    ++r->blits;
+    return XIAOTAI_UI_SURFACE_ERR_BUSY;
+}
+
+static void *render_frames(void *ctx)
+{
+    replay_t *r = ctx;
+    companion_video_t v = {
+        .source = {.acquire = next_frame, .release = finish_frame, .ctx = r},
+        .accel.blit = isolated_blit, .accel_ctx = r,
+        .pixels = &r->pixel, .pixels_capacity = 2, .width = 1, .height = 1,
+    };
+    for (unsigned i = 0; i < 1000; ++i) {
+        r->pixel = 0;
+        assert(companion_video_pending(&v) && v.last_used_sw && !r->held);
+        assert(r->blits == i + 1 && r->frames == i + 1);
+    }
+    return NULL;
+}
+
+static void test_independent_renderers(void)
+{
+    replay_t a = {.source = 0xaaaa}, b = {.source = 0xbbbb};
+    pthread_t other;
+    assert(!pthread_create(&other, NULL, render_frames, &a));
+    render_frames(&b);
+    assert(!pthread_join(other, NULL));
 }
 
 int main(void)
 {
+    test_independent_renderers();
     const xiaotai_live_display_t d = {.width=6, .height=4, .strip_rows=2, .present=present};
     const xiaotai_live_video_source_t src = {.ctx=pixels, .acquire=acquire, .release=release};
 #ifdef TEST_COMPANION_START
-    xiaotai_live_display_t panel = {.width=PANEL_WIDTH, .height=PANEL_HEIGHT, .strip_rows=16, .present=present, .poll=input_poll};
-    reject_options = true;
-    xiaotai_esp_app_start("test", NULL);
-    assert(starts == 1 && selection.ui_app == xiaotai_live_ui_app);
-    reject_options = false;
-    headless = true;
-    assert(xiaotai_live_ui_install(&(xiaotai_live_display_t){0}) == XIAOTAI_OK);
-    xiaotai_esp_app_start("test", NULL);
-    assert(starts == 2);
-    xiaotai_live_ui_reset();
-    headless = false;
-    assert(xiaotai_live_ui_install(&panel) == XIAOTAI_OK);
-    reject_surface = true;
-    xiaotai_esp_app_start("test", NULL);
-    assert(starts == 3);
-    reject_surface = false;
-    assert(xiaotai_live_video_ui_install(&src) == XIAOTAI_OK);
-    xiaotai_esp_app_start("test", NULL);
-    assert(starts == 4);
-    assert(selection.ui_app && xiaotai_companion_ui_install(&d, NULL) == XIAOTAI_OK);
-    xiaotai_companion_ui_uninstall();
+    const xiaotai_live_video_source_t hd = {.acquire = acquire_hd, .release = release_hd};
+    const xiaotai_ui_surface_accel_t accel = {.fill = mock_accel_fill, .blit = mock_accel_blit};
+    s_hd_seq = 1;
+    test_binding(&hd, &accel, &mock_fill_calls);
+    assert(mock_fill_calls == 1 && mock_blit_calls == 1);
 #endif
     xiaotai_live_ui_app_fn provider = xiaotai_companion_ui_app;
     xiaotai_live_display_t bad = d;

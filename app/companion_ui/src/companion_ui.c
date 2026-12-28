@@ -2,7 +2,7 @@
 /* Layer-1 pure C11 stateless companion UI projector core.
  *
  * Strictly consumes only frozen ui_contract.h, view.h, framework.h, ui.h,
- * key_gesture.h, live_assembly.h, and portable port/ headers. Holds zero
+ * key_gesture.h, ui_live.h, and portable port/ headers. Holds zero
  * authoritative business state, zero raw heap allocations, and zero sync
  * primitives in XIAOTAI_MEM_BULK. When full_ui_capable is false, delegates
  * cleanly to app/status_panel via xiaotai_live_ui_app(). */
@@ -12,6 +12,7 @@
 
 #include <string.h>
 
+#include "xiaotai/ui_live.h"
 #include "xiaotai/port/atomic.h"
 #include "xiaotai/port/log.h"
 #include "xiaotai/port/os.h"
@@ -1264,10 +1265,9 @@ bool xiaotai_companion_ui_should_use_status_panel(const xiaotai_companion_ui_con
     return !config->full_ui_capable;
 }
 
-xiaotai_err_t xiaotai_companion_ui_configure(const xiaotai_companion_ui_config_t *config)
+static void configure(const xiaotai_companion_ui_config_t *config)
 {
     companion_ui_state_t *st = &s_state;
-    if (st->started || companion_live_installed()) return XIAOTAI_ERR_INVALID_STATE;
     if (!config) {
         st->cfg = (xiaotai_companion_ui_config_t){
             .display = 0U,
@@ -1287,18 +1287,34 @@ xiaotai_err_t xiaotai_companion_ui_configure(const xiaotai_companion_ui_config_t
     st->using_status_panel = xiaotai_companion_ui_should_use_status_panel(&st->cfg);
     st->configured = true;
     publish_info(st);
+}
+
+xiaotai_err_t xiaotai_companion_ui_configure(const xiaotai_companion_ui_config_t *config)
+{
+    if (s_state.started || companion_live_installed()) return XIAOTAI_ERR_INVALID_STATE;
+    configure(config);
     return XIAOTAI_OK;
 }
 
 xiaotai_err_t xiaotai_companion_ui_install(const xiaotai_live_display_t *display,
                                           const xiaotai_live_video_source_t *video)
 {
-    if (xiaotai_framework_active() || s_state.started) return XIAOTAI_ERR_INVALID_STATE;
-    if (!s_state.configured) (void)xiaotai_companion_ui_configure(NULL);
+    return companion_ui_install(display, video, NULL, NULL);
+}
+
+xiaotai_err_t companion_ui_install(const xiaotai_live_display_t *display,
+                                   const xiaotai_live_video_source_t *video,
+                                   const xiaotai_ui_surface_accel_t *accel, void *accel_ctx)
+{
+    if (xiaotai_framework_active() || s_state.started || companion_live_installed())
+        return XIAOTAI_ERR_INVALID_STATE;
     if (s_state.using_status_panel || s_state.cfg.display) return XIAOTAI_ERR_NOT_SUPPORTED;
-    const xiaotai_err_t err = companion_live_install(display, video, s_state.cfg.has_touch);
-    if (err == XIAOTAI_OK && display->declared_keys) s_state.cfg.declared_keys = display->declared_keys;
-    return err;
+    const bool touch = !s_state.configured || s_state.cfg.has_touch;
+    const xiaotai_err_t err = companion_live_install(display, video, touch, accel, accel_ctx);
+    if (err) return err;
+    if (!s_state.configured) configure(NULL);
+    if (display->declared_keys) s_state.cfg.declared_keys = display->declared_keys;
+    return XIAOTAI_OK;
 }
 
 xiaotai_err_t xiaotai_companion_ui_app(xiaotai_application_t *out)

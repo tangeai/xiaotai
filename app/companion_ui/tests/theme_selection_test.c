@@ -1,22 +1,11 @@
 // SPDX-License-Identifier: MIT
-#include "xiaotai/app_start.h"
-#include "xiaotai/esp_app.h"
-#include "xiaotai/live_assembly.h"
+#include "xiaotai/ui_live.h"
 #include "xiaotai/theme_lcd320.h"
 #include "xiaotai/theme_lcd480.h"
 #include <assert.h>
 
-static xiaotai_live_options_t selection;
-
-xiaotai_err_t xiaotai_live_options_install(const xiaotai_live_options_t *options)
+static void check_themes(xiaotai_live_options_t selection)
 {
-    return xiaotai_live_options_resolve(options, &selection);
-}
-
-void xiaotai_app_start(const char *url, void (*boot)(void))
-{
-    (void)url;
-    (void)boot;
     xiaotai_application_t app = {0};
     assert(selection.ui_app && selection.ui_app(&app) == XIAOTAI_OK);
     for (size_t i = 0; i < selection.module_count; ++i)
@@ -40,6 +29,10 @@ int main(void)
 {
     const xiaotai_live_display_t panel = {.width=320, .height=240, .strip_rows=16, .present=present};
     assert(xiaotai_live_ui_install(&panel) == XIAOTAI_OK);
-    xiaotai_esp_app_start("test", NULL);
+    xiaotai_live_ui_provider_t ui;
+    assert(!xiaotai_live_ui_companion_bind(NULL, NULL, &ui));
+    check_themes(ui.options);
+    ui.cleanup();
+    xiaotai_live_ui_reset();
     return 0;
 }

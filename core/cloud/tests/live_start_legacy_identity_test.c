@@ -249,6 +249,8 @@ xiaotai_err_t xiaotai_live_video_ui_install(const xiaotai_live_video_source_t *s
     return XIAOTAI_OK;
 }
 
+void xiaotai_live_ui_reset(void) { assert(!xiaotai_framework_active()); }
+
 xiaotai_err_t xiaotai_live_ui_app(xiaotai_application_t *out)
 {
     *out = (xiaotai_application_t){.name = "live_ui", .init = app_init};
@@ -268,6 +270,7 @@ static void power_off(void)
 {
     xiaotai_live_start_reset();
     xiaotai_framework_reset();
+    xiaotai_live_start_reset();
     xiaotai_live_reset();
     xiaotai_preferences_reset();
     xiaotai_identity_reset();

@@ -45,7 +45,11 @@ _Static_assert(XIAOTAI_FRAMEWORK_MAX_MODULES >= LIVE_BUILTIN_COUNT, "live module
 static const xiaotai_module_t *s_modules[XIAOTAI_FRAMEWORK_MAX_MODULES];
 static xiaotai_live_options_t s_options;
 static bool s_start_called;
-static bool s_video_bound;
+static bool s_panel_bound;
+#if defined(XIAOTAI_LIVE_COMPANION) && XIAOTAI_LIVE_COMPANION
+static xiaotai_hal_live_accel_t s_accel;
+static void (*s_cleanup)(void);
+#endif
 static xiaotai_application_t s_ui_app;
 static xiaotai_application_t s_console_app;
 static const xiaotai_application_t *s_applications[2];
@@ -61,11 +65,8 @@ static bool module_conflicts(const xiaotai_module_t *module,
     return false;
 }
 
-xiaotai_err_t xiaotai_live_options_install(const xiaotai_live_options_t *options)
+static xiaotai_err_t select_options(const xiaotai_live_options_t *options)
 {
-    if (s_start_called || s_options.ui_app || xiaotai_framework_active()) {
-        return XIAOTAI_ERR_INVALID_STATE;
-    }
     xiaotai_live_options_t resolved = {
         .version = XIAOTAI_LIVE_OPTIONS_VERSION, .size = sizeof(resolved),
     };
@@ -96,10 +97,52 @@ xiaotai_err_t xiaotai_live_options_install(const xiaotai_live_options_t *options
     return XIAOTAI_OK;
 }
 
-/* Only after the framework has released its borrowed tables. Modules have
- * no stop callback. Drop the assembly references in reverse append order. */
-static void release_assembly(void)
+xiaotai_err_t xiaotai_live_options_install(const xiaotai_live_options_t *options)
 {
+    if (s_start_called || s_options.ui_app || xiaotai_framework_active()) return XIAOTAI_ERR_INVALID_STATE;
+    return select_options(options);
+}
+
+#if defined(XIAOTAI_LIVE_COMPANION) && XIAOTAI_LIVE_COMPANION
+static xiaotai_err_t release_accel(void)
+{
+    if (!s_accel.ops.fill && !s_accel.ops.blit) return XIAOTAI_OK;
+    return xiaotai_hal_live_accel_release(&s_accel);
+}
+
+static xiaotai_err_t select_companion(void)
+{
+    xiaotai_err_t err = xiaotai_hal_live_accel_borrow(&s_accel);
+    if (err && err != XIAOTAI_ERR_NOT_SUPPORTED) return err;
+
+    xiaotai_live_ui_provider_t provider = {0};
+    err = xiaotai_live_ui_companion_bind(&s_accel.ops, s_accel.ctx, &provider);
+    if (err == XIAOTAI_ERR_NOT_SUPPORTED || err == XIAOTAI_ERR_INVALID_SIZE || err == XIAOTAI_ERR_NO_MEM) {
+        err = release_accel();
+        return err ? err : select_options(NULL);
+    }
+    if (err) return err;
+    s_cleanup = provider.cleanup;
+    if (!s_cleanup || !provider.options.ui_app) return XIAOTAI_ERR_INVALID_ARG;
+    return select_options(&provider.options);
+}
+#endif
+
+/* Stop callbacks before invalidating any table or provider context. */
+static bool release_assembly(void)
+{
+    if (xiaotai_framework_active()) return false;
+#if defined(XIAOTAI_LIVE_COMPANION) && XIAOTAI_LIVE_COMPANION
+    if (s_cleanup) {
+        s_cleanup();
+        s_cleanup = NULL;
+    }
+    if (release_accel()) return false;
+#endif
+    if (s_panel_bound) {
+        xiaotai_live_ui_reset();
+        s_panel_bound = false;
+    }
     for (size_t i = 2; i > 0; --i) s_applications[i - 1] = NULL;
     s_console_app = (xiaotai_application_t){0};
     s_ui_app = (xiaotai_application_t){0};
@@ -110,17 +153,13 @@ static void release_assembly(void)
     s_net_mod = (xiaotai_module_t){0};
     s_identity_mod = (xiaotai_module_t){0};
     s_options = (xiaotai_live_options_t){0};
-    if (s_video_bound) {
-        (void)xiaotai_live_video_ui_install(NULL);
-        s_video_bound = false;
-    }
+    return true;
 }
 
 void xiaotai_live_start_reset(void)
 {
-    if (xiaotai_cloud_live_reset() == XIAOTAI_ERR_INVALID_STATE || xiaotai_framework_active()) return;
-    release_assembly();
-    s_start_called = false;
+    if (xiaotai_cloud_live_reset() == XIAOTAI_ERR_INVALID_STATE) return;
+    if (release_assembly()) s_start_called = false;
 }
 
 static xiaotai_err_t start_application(const char *url, void (*boot)(void))
@@ -142,6 +181,7 @@ static xiaotai_err_t start_application(const char *url, void (*boot)(void))
     /* Step 4: Install display/input value callbacks into L1 status_panel. */
     err = xiaotai_live_ui_install(&display);
     if (err) return err;
+    s_panel_bound = true;
 
     /* Step 4b: Wire borrowed live video frame source from L4b into L1 UI before framework start. */
     xiaotai_live_video_source_t video_source = {0};
@@ -150,7 +190,15 @@ static xiaotai_err_t start_application(const char *url, void (*boot)(void))
     if (err != XIAOTAI_ERR_NOT_SUPPORTED && err) return err;
     err = xiaotai_live_video_ui_install(has_video ? &video_source : NULL);
     if (err) return err;
-    s_video_bound = has_video;
+    /* Respect an explicit selection installed before startup. */
+    if (!s_options.ui_app) {
+#if defined(XIAOTAI_LIVE_COMPANION) && XIAOTAI_LIVE_COMPANION
+        err = select_companion();
+#else
+        err = select_options(NULL);
+#endif
+        if (err) return err;
+    }
 
 #if defined(XIAOTAI_LIVE_SURFACE_IO) && XIAOTAI_LIVE_SURFACE_IO
     const xiaotai_cloud_live_surface_t io = {
@@ -235,8 +283,16 @@ void xiaotai_app_start(const char *url, void (*boot)(void))
 #endif
     if (xiaotai_cloud_live_begin(defaults)) return;
     s_start_called = true;
-    if (!s_options.ui_app) s_options.ui_app = xiaotai_live_ui_app;
+    /* A previous run may still own a panel until its final reset. */
+    if (s_panel_bound) {
+        (void)xiaotai_cloud_live_finish(XIAOTAI_ERR_INVALID_STATE);
+        return;
+    }
     const xiaotai_err_t result = start_application(url, boot);
     (void)xiaotai_cloud_live_finish(result);
-    if (result && !xiaotai_framework_active()) release_assembly();
+#if !defined(XIAOTAI_LIVE_SURFACE_IO) || !XIAOTAI_LIVE_SURFACE_IO
+    /* Process builds defer rollback until foreground shutdown, surface
+     * uninstall and close, then framework reset and live_start_reset. */
+    if (result) (void)release_assembly();
+#endif
 }

@@ -1,17 +1,5 @@
 [
   {
-    "id": "live-accel",
-    "name": "装配头加速注册桥",
-    "layer": "framework",
-    "markers": {
-      "common/framework/src/live_accel.c": "xiaotai_live_accel_get"
-    },
-    "introduced_for": "装配端与界面共享可选加速绑定",
-    "owner_issue": 732,
-    "remove_when": "专用契约接管注册和读取且旧装配入口无调用方",
-    "status": "active"
-  },
-  {
     "id": "wifi-v1",
     "name": "旧 Wi-Fi 记录只读导入",
     "layer": "net",
