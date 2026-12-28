@@ -163,7 +163,7 @@ target_link_libraries(xt_net PRIVATE xt_rtc xt_common xt_hal)
 include("${XT_ROOT}/core/live/CMakeLists.txt")
 xt_module(xt_core
     core/cloud/assembly/live_process.c
-    core/cloud/assembly/live_start.c core/cloud/assembly/online.c core/cloud/assembly/online_worker.c
+    assembly/live_start.c core/cloud/assembly/live_start.c core/cloud/assembly/online.c core/cloud/assembly/online_worker.c
     core/cloud/assembly/binding.c core/cloud/assembly/contact_sync.c core/cloud/assembly/factory_reset.c
     core/cloud/src/cloud.c core/cloud/src/first_bind.c core/cloud/src/live_binding.c
     core/identity/src/identity.c core/identity/src/identity_jobs.c core/identity/src/identity_layout.c
@@ -175,7 +175,7 @@ xt_module(xt_core
     ${xiaotai_live_sources} ${xiaotai_live_local_sources}
     core/desk/companion/vision_alarm.c core/desk/companion/vision_rules.c core/desk/companion/scene_evidence.c
     core/desk/companion/sound_results.c core/desk/companion/sound_worker.c
-    core/cloud/assembly/live_station.c)
+    core/cloud/station/live_station.c)
 foreach(key XIAOTAI_LIVE_NTP_PRIMARY XIAOTAI_LIVE_NTP_SECONDARY)
     if(DEFINED ${key})
         string(LENGTH "${${key}}" _clock_length)
@@ -201,7 +201,10 @@ target_compile_definitions(xt_core PRIVATE XIAOTAI_CALL_CLOUD_LINK=1
     "XIAOTAI_BOARD_ID=\"${XIAOTAI_BOARD_ID}\"")
 target_include_directories(xt_core PRIVATE
     "${XT_ROOT}/core/desk/companion" "${XT_ROOT}/core/ai_chat/src"
-    "${XT_ROOT}/core/cloud/src" "${XT_ROOT}/core/cloud/assembly")
+    "${XT_ROOT}/core/cloud/src")
+set_property(SOURCE "${XT_ROOT}/assembly/live_start.c" APPEND PROPERTY INCLUDE_DIRECTORIES
+    "${XT_ROOT}/hal/include" "${XT_ROOT}/net/include"
+    "${XT_ROOT}/app/status_panel/include" "${XT_ROOT}/app/desk_console/include")
 # Only the local observation adapter reads the legacy choice record.
 set_property(SOURCE "${XT_ROOT}/core/live/src/live_session_observe.c" APPEND PROPERTY
     INCLUDE_DIRECTORIES "${XT_ROOT}/core/identity/src")
@@ -215,7 +218,7 @@ add_executable(${XT_LINUX_PROGRAM} "${XT_ROOT}/firmware/linux/app/main.c")
 add_dependencies(${XT_LINUX_PROGRAM} xt_peripherals)
 target_compile_options(${XT_LINUX_PROGRAM} PRIVATE -Wall -Wextra -Werror)
 target_include_directories(${XT_LINUX_PROGRAM} PRIVATE "${XT_ROOT}/port/include" "${XT_ROOT}/port/linux"
-    "${XT_ROOT}/core/cloud/assembly" "${XT_ROOT}/net/linux" "${UI}/src")
+    "${XT_ROOT}/net/linux" "${UI}/src")
 target_link_directories(${XT_LINUX_PROGRAM} PRIVATE "${DEPS}/lib" "${MEDIA}/lib")
 target_link_options(${XT_LINUX_PROGRAM} PRIVATE "LINKER:-u,xiaotai_media_prompt_start"
     "-Wl,-rpath-link,${DEPS}/lib" "-Wl,-rpath-link,${MEDIA}/lib")

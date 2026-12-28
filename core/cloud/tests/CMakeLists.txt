@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: MIT
+xiaotai_live_entry_headers()
 xiaotai_host_test(cloud SOURCES cloud_test.c LINK xiaotai_cloud)
 xiaotai_host_test(cloud_desk_ui SOURCES desk_ui_selftest_test.c LINK xiaotai_cloud TIMEOUT 30)
 # A blank board's binding end to end: code, grant, the identity stored and
@@ -66,6 +67,7 @@ if(TEST cloud_live_start)
     set_tests_properties(cloud_live_start_bind_voice PROPERTIES LABELS cloud TIMEOUT 40)
     add_test(NAME cloud_live_start_ota_health COMMAND cloud_live_start ota_health)
     set_tests_properties(cloud_live_start_ota_health PROPERTIES LABELS cloud TIMEOUT 30)
+    add_test(NAME assembly_cloud_lifecycle COMMAND cloud_live_start lifecycle)
     foreach(case contacts_before contacts_after contacts_replaced contacts_network contacts_complete
                  contacts_rearm contacts_first_busy contacts_mid_busy contacts_read_error contacts_empty contacts_full
                  bind_fetch_retry bind_cancel_now bind_expiry bind_cancel bind_reconnect bind_task_retry
@@ -157,8 +159,8 @@ add_test(NAME cloud_clock_bounds COMMAND "${CMAKE_COMMAND}"
     -P "${CMAKE_CURRENT_SOURCE_DIR}/clock_bounds.cmake")
 set_tests_properties(cloud_clock_bounds PROPERTIES LABELS cloud TIMEOUT 30)
 
-xiaotai_host_test(cloud_station_service SOURCES station_service_test.c ../assembly/live_station.c
-    INCLUDE ../assembly INCLUDE_ONLY xiaotai_live_start)
+xiaotai_host_test(cloud_station_service SOURCES station_service_test.c ../station/live_station.c
+    INCLUDE ../station INCLUDE_ONLY xiaotai_live_start)
 target_compile_definitions(cloud_station_service PRIVATE XIAOTAI_LIVE_LOCAL_UI=1 XIAOTAI_LIVE_PACKET_AUDIO=1)
 xiaotai_host_test(cloud_process_lifecycle SOURCES process_lifecycle_test.c ../assembly/live_process.c
     INCLUDE ../assembly ../../desk/companion INCLUDE_ONLY xiaotai_live_start)

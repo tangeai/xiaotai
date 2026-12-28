@@ -4,27 +4,33 @@
 #include "xiaotai/framework.h"
 
 static xiaotai_station_service_t station;
+static bool sealed;
 
 xiaotai_err_t xiaotai_live_station_bind(const xiaotai_station_service_t *service)
 {
-    if (!service || !service->profiles || !service->row || !service->submit || !service->retry)
+    if (!live_station_valid(service))
         return XIAOTAI_ERR_INVALID_ARG;
-    if (station.profiles || xiaotai_framework_active()) return XIAOTAI_ERR_INVALID_STATE;
+    if (sealed || station.profiles || xiaotai_framework_active()) return XIAOTAI_ERR_INVALID_STATE;
     station = *service;
     return XIAOTAI_OK;
 }
 
+bool live_station_bound(void) { return station.profiles != NULL; }
+
 /* Seal the choice before boot callbacks, even if startup later fails. */
 void live_station_start(const xiaotai_station_service_t *defaults)
 {
-    if (!station.profiles) station = *defaults;
+    if (!station.profiles && defaults) station = *defaults;
+    sealed = true;
 }
 
 void live_station_reset(void)
 {
+    sealed = false;
     station = (xiaotai_station_service_t){0};
 }
 
+#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
 static xiaotai_err_t submit(const xiaotai_ui_request_t *q, const xiaotai_ui_wifi_profile_t *p)
 {
     switch (q->action) {
@@ -73,3 +79,4 @@ xiaotai_err_t live_station_subscribe(void)
     if (!err) err = xiaotai_event_subscribe("net.signal", changed, NULL);
     return err;
 }
+#endif

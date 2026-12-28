@@ -113,6 +113,12 @@ void cloud_log_mqtt_stats(xiaotai_cloud_service_session *session, const char *re
     }
 }
 
+/* Serialized with profile acceptance under the coordinator lock. */
+static void retire_profile_locked(void)
+{
+    atomic_fetch_and(&cloud_boot_health, ~(unsigned)BOOT_PROFILE_ACCEPTED);
+}
+
 static bool publish_profile(xiaotai_cloud_service_session *session)
 {
     cloud_coord_lock();
@@ -149,7 +155,7 @@ static bool publish_profile(xiaotai_cloud_service_session *session)
     const bool current = !cloud_worker.stop && cloud_link.net_up && cloud_link.net_gen == cloud_link.session_net_gen;
     if (accepted && current && cloud_link.active && !cloud_link.stop_pending &&
         cloud_link.net_gen == network && cloud_link.gen == online && cloud_link.identity_gen == login_identity) {
-        atomic_fetch_or(&cloud_boot_health, BOOT_PROFILE_ACCEPTED);
+        cloud_accept_profile_locked(login_identity);
     }
     cloud_coord_unlock();
     return current;
@@ -159,6 +165,7 @@ xiaotai_err_t cloud_stop_session(xiaotai_cloud_service_session *session)
 {
     cloud_coord_lock();
     const bool was_active = cloud_link.active;
+    retire_profile_locked();
     cloud_link.gen = 0U;
     cloud_link.profile_dirty = false;
     cloud_contacts_session_locked(false);
@@ -420,6 +427,7 @@ void cloud_on_net_up_event(const xiaotai_event_t *event, void *ctx)
     }
     cloud_net_refresh_locked(err == XIAOTAI_ERR_BUSY);
     if (!was_up || cloud_link.net_gen != old_gen) {
+        retire_profile_locked();
         cloud_link.next_retry_us = 0;
         cloud_link.retry_net_gen = 0U;
         cloud_bind_retry_clear_locked();
@@ -440,6 +448,7 @@ void cloud_on_net_mac_event(const xiaotai_event_t *event, void *ctx)
     memcpy(cloud_link.mac, event->data, XIAOTAI_IDENTITY_MAC_BYTES);
     cloud_link.mac_valid = true;
     if (event->args.value > 0 && (uint32_t)event->args.value != cloud_link.net_gen) {
+        retire_profile_locked();
         cloud_link.net_gen = (uint32_t)event->args.value;
         cloud_net_refresh_locked(false);
     }
@@ -458,6 +467,7 @@ void cloud_on_net_down_event(const xiaotai_event_t *event, void *ctx)
     cloud_refresh_views(NULL);
     const xiaotai_err_t err = cloud_business.refresh_network();
     cloud_coord_lock();
+    retire_profile_locked();
     cloud_link.net_up = false;
     cloud_net_refresh_locked(err == XIAOTAI_ERR_BUSY);
     cloud_link.next_retry_us = 0;
@@ -613,6 +623,7 @@ void cloud_reconnect_profile(xiaotai_cloud_service_session *session)
     cloud_link.profile_dirty = false;
     cloud_link.stats_log_dirty = false;
     if (gerr == XIAOTAI_OK && online_gen != 0U) {
+        if (cloud_link.gen != online_gen) retire_profile_locked();
         cloud_link.gen = online_gen;
         cloud_contacts_session_locked(true);
     }

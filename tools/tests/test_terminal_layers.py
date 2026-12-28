@@ -31,8 +31,9 @@ class TerminalLayers(unittest.TestCase):
                      "common/framework/src/runtime.c"):
             self.assertFalse((ROOT / name).exists(), name)
         boot = (ROOT / "core/cloud/assembly/live_process.c").read_text("utf-8")
-        start = (ROOT / "core/cloud/assembly/live_start.c").read_text("utf-8")
+        start = (ROOT / "assembly/live_start.c").read_text("utf-8")
         project = (ROOT / "firmware/linux/app/CMakeLists.txt").read_text("utf-8")
+        self.assertEqual(project.split().count("assembly/live_start.c"), 1)
         for filename in ("live_start.c", "live_process.c"):
             self.assertEqual(project.count("core/cloud/assembly/" + filename), 1)
         fg = (ROOT / "app/companion_ui/large/src/foreground.c").read_text("utf-8")
@@ -165,7 +166,7 @@ class TerminalLayers(unittest.TestCase):
         state = "\n".join(body for path, body in self.sources("core/live/src")
                           if (path.name.startswith("live_session") or path.name == "session_lease.c")
                           and not path.name.endswith("_test.c"))
-        start = (ROOT / "core/cloud/assembly/live_start.c").read_text("utf-8")
+        start = (ROOT / "assembly/live_start.c").read_text("utf-8")
         stop = (ROOT / "core/cloud/assembly/live_process.c").read_text("utf-8")
         settings = (ROOT / "common/framework/src/settings.c").read_text("utf-8")
         self.assertIn(".flush = kv_flush", settings)
@@ -173,7 +174,8 @@ class TerminalLayers(unittest.TestCase):
         main = (ROOT / "firmware/linux/app/main.c").read_text("utf-8")
         self.assertIn("xt_station_open(o->fingerprint, o->station,", main)
         self.assertIn("xt_managed_station_configure(mac)", (ROOT / "net/linux/station.c").read_text("utf-8"))
-        self.assertLess(start.index("xiaotai_preferences_flush("), start.index("xiaotai_preferences_reset("))
+        cloud = (ROOT / "core/cloud/assembly/live_start.c").read_text("utf-8")
+        self.assertLess(cloud.index("xiaotai_preferences_flush("), cloud.index("xiaotai_preferences_reset("))
         self.assertIn(".uninstall = xiaotai_live_ui_surface_uninstall", start)
         self.assertIn(".close = xiaotai_live_surface_close", start)
         self.assertIn("uninstall_surface = io->uninstall", stop)
@@ -181,7 +183,7 @@ class TerminalLayers(unittest.TestCase):
         self.assertLess(stop.index("ui.shutdown()"), stop.index("uninstall_surface()"))
         self.assertLess(stop.index("uninstall_surface()"), stop.index("close_surface()"))
         self.assertLess(stop.index("xiaotai_framework_reset("), stop.index("xiaotai_live_start_reset("))
-        state += start
+        state += start + cloud
         for name in ("xiaotai_preferences_flush", "xiaotai_lease_request", "xiaotai_lease_snapshot",
                      "xiaotai_lease_cancel", "xiaotai_lease_confirm_return", "xiaotai_lease_confirm_recovery"):
             self.assertIn(name, state)
@@ -252,10 +254,10 @@ class TerminalLayers(unittest.TestCase):
         for path, body in self.sources("net/api/src"):
             self.assertNotRegex(body, r'\bxt_hal_wifi_|xiaotai/(?:hal|wifi_manager)\.h', str(path))
             self.assertNotIn("xiaotai/port/wifi", body, str(path))
-        runtime = (ROOT / "core/cloud/assembly/live_station.c").read_text(encoding="utf-8")
+        runtime = (ROOT / "core/cloud/station/live_station.c").read_text(encoding="utf-8")
         self.assertNotRegex(runtime, r'xiaotai/(?:port/|net\.h|hal\.h)|xiaotai_entry_options_t|xiaotai_product_config')
         adapter = (ROOT / "net/src/live_profiles.c").read_text(encoding="utf-8")
-        start = (ROOT / "core/cloud/assembly/live_start.c").read_text("utf-8")
+        start = (ROOT / "assembly/live_start.c").read_text("utf-8")
         self.assertNotRegex(runtime, r"xiaotai_net_live_|xiaotai/(?:live_assembly|net_live)\.h")
         self.assertIn("xiaotai_live_station_bind(", runtime)
         for entry in ("profiles", "profile_submit", "profile_row", "retry"):

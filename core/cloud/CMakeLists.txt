@@ -3,9 +3,22 @@
 option(XIAOTAI_BIND_REQUIRE_LOCAL_CONFIRM
        "Require local physical key/touch confirmation during first binding" OFF)
 set(cloud_sources src/cloud.c src/desk_ui_selftest.c src/first_bind.c src/live_binding.c)
-set(live_sources assembly/live_start.c assembly/online.c assembly/online_worker.c
+set(live_sources assembly/live_start.c station/live_station.c assembly/online.c assembly/online_worker.c
                  assembly/binding.c assembly/contact_sync.c assembly/factory_reset.c)
 list(TRANSFORM live_sources PREPEND "${CMAKE_CURRENT_LIST_DIR}/")
+
+get_filename_component(live_root "${CMAKE_CURRENT_LIST_DIR}/../.." ABSOLUTE)
+set(live_entry "${live_root}/assembly/live_start.c")
+list(APPEND live_sources "${live_entry}")
+# Only the composition root consumes provider declarations.
+function(xiaotai_live_entry_headers)
+    set_property(SOURCE "${live_entry}" APPEND PROPERTY INCLUDE_DIRECTORIES
+        "${live_root}/hal/include" "${live_root}/net/include"
+        "${live_root}/app/status_panel/include" "${live_root}/app/desk_console/include")
+endfunction()
+if(NOT CMAKE_BUILD_EARLY_EXPANSION)
+    xiaotai_live_entry_headers()
+endif()
 
 function(xiaotai_live_clock_config target)
     foreach(key XIAOTAI_LIVE_NTP_PRIMARY XIAOTAI_LIVE_NTP_SECONDARY)

@@ -49,7 +49,6 @@
 #define LIVE_START_WORKER_STACK_BYTES_EXTERNAL 16384U
 #define LIVE_START_WORKER_PRIORITY 4U
 #define LIVE_START_CONTACTS_CAP 64U
-#define LIVE_START_URL_MAX 256U
 #define LIVE_START_PENDING_SIG_CAP 8U
 #define LIVE_START_FACTORY_RESET_NET_TIMEOUT_MS 5000U
 #define LIVE_START_FACTORY_RESET_OWNER_RETRY_MS 20U
@@ -110,6 +109,7 @@ typedef struct {
 extern cloud_worker_t cloud_worker;
 
 extern atomic_uint cloud_boot_health;
+void cloud_accept_profile_locked(uint32_t identity);
 extern atomic_bool cloud_sync_ready;
 
 /* Cross-unit operations. All *_locked calls require the coordinator lock. */

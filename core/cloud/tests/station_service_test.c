@@ -91,6 +91,9 @@ int main(void)
     q.action = XIAOTAI_UI_NETWORK_RETRY;
     assert(hooks.station_submit(&q, NULL) == XIAOTAI_FAIL);
     live_station_reset();
+    live_station_start(NULL);
+    assert(xiaotai_live_station_bind(&service) == XIAOTAI_ERR_INVALID_STATE);
+    live_station_reset();
     assert(!xiaotai_live_station_bind(&service));
     return 0;
 }

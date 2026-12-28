@@ -41,17 +41,26 @@ static xiaotai_err_t install(const xiaotai_ui_surface_t *s, xiaotai_live_video_g
 }
 static void uninstall(void) { record('U'); }
 static void close_surface(void) { record('C'); }
+static bool window;
+bool cloud_surface_window(void) { return window; }
+bool xiaotai_framework_active(void) { return false; }
 void xiaotai_app_start(const char *url, void (*boot)(void))
 {
-    static const live_surface_io_t io = {
+    static const xiaotai_cloud_live_surface_t io = {
         .open = open_surface, .install = install, .uninstall = uninstall, .close = close_surface,
     };
     assert(!boot);
     assert(!url || !strcmp(url, "test"));
     record(url ? 'A' : 'a');
-    startup = xt_live_install_surface(&io);
-    if (url && mode != OPEN_FAIL)
-        assert(xt_live_install_surface(&io) == XIAOTAI_ERR_INVALID_STATE);
+    assert(xiaotai_cloud_live_surface(NULL) == XIAOTAI_ERR_INVALID_ARG);
+    assert(xiaotai_cloud_live_surface(&(xiaotai_cloud_live_surface_t){0}) == XIAOTAI_ERR_INVALID_ARG);
+    if (url) assert(xiaotai_cloud_live_surface(&io) == XIAOTAI_ERR_INVALID_STATE);
+    window = true;
+    startup = xiaotai_cloud_live_surface(&io);
+    assert(cloud_surface_held() == (url && mode != OPEN_FAIL));
+    if (url)
+        assert(xiaotai_cloud_live_surface(&io) == XIAOTAI_ERR_INVALID_STATE);
+    window = false;
     if (mode == START_FAIL) startup = XIAOTAI_FAIL;
 }
 xiaotai_err_t xiaotai_live_start_last_error(void) { return startup; }
@@ -85,6 +94,7 @@ static void check(xiaotai_app_process_t hooks, int rc, const char *expected)
     trace[0] = 0;
     assert(xiaotai_app_run_process(&hooks) == rc);
     assert(!strcmp(trace, expected));
+    assert(!cloud_surface_held());
 }
 int main(void)
 {
