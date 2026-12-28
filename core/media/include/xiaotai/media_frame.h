@@ -50,6 +50,30 @@ typedef enum {
     XIAOTAI_FRAME_FAILED     /* processing or delivery fault */
 } xiaotai_frame_result_t;
 
+/* Optional ④a -> ④b packet adapter for device playout. Only this input
+ * accepts an independent 8 kHz mono A-law packet larger than a frame.
+ * The take/submit limits and the legacy transport path remain unchanged. */
+#define XIAOTAI_PCMA_DOWN_PACKET_MAX 8192U
+typedef xiaotai_frame_result_t (*xiaotai_pcma_slice_sink_t)(void *context,
+                                                            const xiaotai_media_frame_t *slice);
+
+/* Run synchronously on the receiving task, once per packet. No allocation,
+ * blocking, session access or state shared across calls. Independent calls
+ * may overlap. Null data/sink or size outside 1..DOWN_PACKET_MAX returns
+ * FRAME_INVALID without callbacks. Pass the caller's context (possibly null)
+ * unchanged. Neither input nor context is retained.
+ *
+ * Emit consecutive FRAME_PCMA slices (key=false) of DOWN_MAX bytes except
+ * for a possibly shorter final slice, without padding or carrying a tail.
+ * Each timestamp is timestamp_ms + floor(byte_offset / 8) modulo 2^32.
+ * The sink must copy borrowed bytes before returning and must not block.
+ * Return FRAME_OK after all slices, or stop at the first rejection and
+ * propagate its result. Earlier accepted slices stand. The caller tracks
+ * acceptance in context for wakeup and must not retry the whole packet. */
+xiaotai_frame_result_t xiaotai_media_split_pcma_downlink(const uint8_t *data, size_t size,
+                                                         uint32_t timestamp_ms,
+                                                         xiaotai_pcma_slice_sink_t sink, void *context);
+
 /* Match the exact tag for this generation and direction. PCMA/PCMA uses
  * FRAME_PCMA both ways (160 bytes up, 1..320 down). ALAW/OPUS uses
  * FRAME_ALAW_16K up (exactly 320 bytes) and FRAME_OPUS_16K down (one
