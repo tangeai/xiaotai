@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "chip_suite.h"
+#include "xiaotai/port/coprocessor.h"
 #include "xiaotai/port/i2c.h"
 #include "xiaotai/port/spi.h"
 #include "xiaotai/port/gpio.h"
@@ -63,6 +64,11 @@ xiaotai_err_t chip_check_cap(const xiaotai_chip_cap_t *cap, uint32_t id, uint32_
     NEED(cap->ops);
     if (id != XIAOTAI_CHIP_GPIO && id != XIAOTAI_CHIP_SLEEP) NEED(cap->limit);
     switch (id) {
+    case XIAOTAI_CHIP_COPROCESSOR: {
+        LOAD(xiaotai_coprocessor_ops_t);
+        NEED((bits & XIAOTAI_COPROCESSOR_IDENTITY) && ops->wait_ready && ops->identify);
+        break;
+    }
     case XIAOTAI_CHIP_CACHE: {
         LOAD(xiaotai_cache_ops_t);
         NEED((bits & XIAOTAI_CACHE_BULK) && !(cap->limit & (cap->limit - 1U)));

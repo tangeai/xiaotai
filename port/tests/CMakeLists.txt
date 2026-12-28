@@ -120,6 +120,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING)
 endif()
 
 xiaotai_host_test(port_chip_contract SOURCES chip_contract.c chip_suite.c INCLUDE_ONLY xiaotai_port)
+xiaotai_host_test(port_coprocessor_contract SOURCES coprocessor_contract.c chip_suite.c LINK xiaotai_port)
 xiaotai_host_test(port_bus SOURCES bus_test.c chip_suite.c LINK xiaotai_port)
 target_link_options(port_bus PRIVATE "LINKER:--wrap=pthread_mutex_lock" "LINKER:--wrap=pthread_mutex_unlock")
 
