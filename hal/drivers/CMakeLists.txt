@@ -88,15 +88,15 @@ if(XIAOTAI_HOST_TESTS)
                       INCLUDE_ONLY xiaotai_hal xiaotai_port INCLUDE include camera/include)
     xiaotai_host_test(hal_camera_csi_idf SOURCES tests/camera_csi_idf_test.c camera/esp-idf/camera_csi.c
                       LINK pthread INCLUDE_ONLY xiaotai_hal xiaotai_port
-                      INCLUDE include esp-idf camera/include tests/camera_idf)
+                      INCLUDE include esp-idf camera/include assembly tests/camera_idf)
     xiaotai_host_test(hal_camera_csi_idf_unicore SOURCES tests/camera_csi_idf_test.c camera/esp-idf/camera_csi.c
                       LINK pthread INCLUDE_ONLY xiaotai_hal xiaotai_port
-                      INCLUDE include esp-idf camera/include tests/camera_idf)
+                      INCLUDE include esp-idf camera/include assembly tests/camera_idf)
     target_compile_definitions(hal_camera_csi_idf_unicore PRIVATE portNUM_PROCESSORS=1)
     xiaotai_host_test(hal_h264_hw_idf SOURCES tests/h264_hw_idf_test.c camera/esp-idf/h264_hw.c
                       camera/src/h264_scan.c
                       INCLUDE_ONLY xiaotai_hal xiaotai_port
-                      INCLUDE include camera/include camera/src tests/camera_idf)
+                      INCLUDE include camera/include camera/src assembly tests/camera_idf)
     target_compile_definitions(hal_h264_hw_idf PRIVATE XIAOTAI_CAMERA_H264_HW)
     xiaotai_host_test(hal_waveshare_c6_amoled_hooks SOURCES tests/waveshare_c6_amoled_hooks_test.c
                       ../../boards/waveshare/esp32-c6-touch-amoled-1-8-v2/board_hooks.c

@@ -17,9 +17,8 @@
 #include <sys/time.h>
 #include <unistd.h>
 
-#include "esp_heap_caps.h"
+#include "../src/camera_cache.h"
 #include "esp_private/dw_gdma.h"
-#include "esp_private/esp_cache_private.h"
 #include "esp_video_device.h"
 #include "esp_video_init.h"
 #include "esp_video_ioctl.h"
@@ -340,11 +339,7 @@ static xiaotai_err_t open_stream(csi_t *c)
         if (ioctl(c->fd, VIDIOC_QUERYBUF, &buf) != 0) return ioctl_error(c);
         if (buf.length > need) need = buf.length;
     }
-    if (!c->alignment) {
-        size_t alignment = 0;
-        if (esp_cache_get_alignment(MALLOC_CAP_SPIRAM, &alignment) != ESP_OK) return XIAOTAI_FAIL;
-        c->alignment = alignment < 64U ? 64U : alignment;
-    }
+    if (need > UINT32_MAX - (c->alignment - 1U)) return XIAOTAI_ERR_INVALID_SIZE;
     need = (need + c->alignment - 1U) / c->alignment * c->alignment;
     if (c->capacity && c->capacity < need) return XIAOTAI_ERR_INVALID_SIZE;
     if (!c->capacity) c->capacity = need;
@@ -367,6 +362,10 @@ static xiaotai_err_t csi_open(void *self, const xiaotai_camera_mode_t *mode)
     if (mode->width != c->config.width || mode->height != c->config.height ||
         mode->format != XIAOTAI_CAMERA_YUV420_PAIRED)
         return XIAOTAI_ERR_NOT_SUPPORTED;
+    const xiaotai_chip_cap_t *cache;
+    const xiaotai_err_t err = camera_cache(0, &cache);
+    if (err != XIAOTAI_OK) return err;
+    c->alignment = cache->limit < 64U ? 64U : cache->limit;
     ++c->opens;
     c->last_errno = 0;
     c->last_error = open_stream(c);

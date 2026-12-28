@@ -13,7 +13,7 @@
 #include <unistd.h>
 
 #include "encoder_internal.h"
-#include "esp_cache.h"
+#include "cache_mock.h"
 #include "esp_h264_enc_single_hw.h"
 #include "xiaotai/port/log.h"
 #include "xiaotai/port/mem.h"
@@ -144,13 +144,6 @@ void xiaotai_mem_free(void *ptr)
     free(ptr);
 }
 
-esp_err_t esp_cache_msync(void *addr, size_t size, int flags)
-{
-    (void)flags;
-    assert(addr != NULL && size > 0);
-    return ESP_OK;
-}
-
 esp_h264_err_t esp_h264_enc_hw_new(const esp_h264_enc_cfg_hw_t *cfg, esp_h264_enc_handle_t *out_enc)
 {
     assert(cfg && out_enc);
@@ -189,7 +182,7 @@ esp_h264_err_t esp_h264_enc_close(esp_h264_enc_handle_t enc)
     assert(enc == (esp_h264_enc_handle_t)&s_handle_token && s.opened_live > 0);
     ++s.close_calls;
     --s.opened_live;
-    return ESP_OK;
+    return ESP_H264_ERR_OK;
 }
 
 esp_h264_err_t esp_h264_enc_del(esp_h264_enc_handle_t enc)
@@ -298,6 +291,23 @@ static void test_multi_resolution_open_and_encode(void)
             .max_qp = 40U,
         };
         xiaotai_h264_encoder_t *enc = NULL;
+        discovery.minor = 6;
+        assert(!xiaotai_h264_available());
+        discovery.minor = 7;
+        cache.features = XIAOTAI_CACHE_BULK;
+        assert(!xiaotai_h264_available());
+        cache.features |= XIAOTAI_CACHE_PARTIAL_CLEAN;
+        cache.limit = 48;
+        assert(!xiaotai_h264_available());
+        cache.limit = 256;
+        assert(!xiaotai_h264_available());
+        cache.limit = 64;
+        cache.struct_size--;
+        assert(xiaotai_h264_open(&cfg, &enc) == XIAOTAI_ERR_INVALID_SIZE && !enc);
+        cache.struct_size++;
+        cache.ops_size--;
+        assert(xiaotai_h264_open(&cfg, &enc) == XIAOTAI_ERR_INVALID_SIZE && !enc);
+        cache.ops_size++;
         assert(xiaotai_h264_open(&cfg, &enc) == XIAOTAI_OK && enc != NULL);
         assert(s.last_cfg.pic_type == ESP_H264_RAW_FMT_O_UYY_E_VYY);
         assert(s.last_cfg.res.width == cases[i].width && s.last_cfg.res.height == cases[i].height);
@@ -333,6 +343,16 @@ static void test_multi_resolution_open_and_encode(void)
         xiaotai_h264_stats(enc, &stats);
         assert(stats.frames == 2U && stats.keys == 1U && stats.errors == 0U && stats.raw_bytes == 2ULL * raw_bytes);
 
+        assert(cleaned == raw && cleaned_bytes == raw_bytes);
+        assert(invalidated == pkt.data && invalidated_bytes == 128);
+        clean_result = XIAOTAI_FAIL;
+        assert(xiaotai_h264_encode(enc, &frame, false, &pkt) == XIAOTAI_FAIL);
+        assert(!pkt.data && s.process_calls == 2);
+        clean_result = XIAOTAI_OK;
+        invalidate_result = XIAOTAI_FAIL;
+        assert(xiaotai_h264_encode(enc, &frame, false, &pkt) == XIAOTAI_FAIL);
+        assert(!pkt.data && s.process_calls == 3);
+        invalidate_result = XIAOTAI_OK;
         free(raw);
         assert(xiaotai_h264_finish(enc) == XIAOTAI_OK);
         assert(s.handles_live == 0 && s.opened_live == 0 && s.internal_live == 0 && s.bulk_live == 0);

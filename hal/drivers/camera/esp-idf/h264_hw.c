@@ -11,7 +11,7 @@
 #include "xiaotai/port/os.h"
 
 #ifdef XIAOTAI_CAMERA_H264_HW
-#include "esp_cache.h"
+#include "../src/camera_cache.h"
 #include "esp_h264_enc_single_hw.h"
 
 #define H264_LOG_TAG "h264_hw"
@@ -25,6 +25,7 @@ struct xiaotai_h264_encoder {
     esp_h264_enc_handle_t handle;
     esp_h264_enc_param_hw_handle_t param;
     xiaotai_h264_config_t config;
+    const xiaotai_cache_ops_t *cache;
     uint8_t *output;
     bool opened;
     xiaotai_h264_stats_t stats;
@@ -61,9 +62,20 @@ static bool rates(const xiaotai_h264_config_t *c)
            c->max_qp <= XIAOTAI_H264_QP_MAX;
 }
 
+static xiaotai_err_t encoder_cache(const xiaotai_cache_ops_t **ops)
+{
+    const xiaotai_chip_cap_t *cap;
+    const xiaotai_err_t err = camera_cache(XIAOTAI_CACHE_PARTIAL_CLEAN, &cap);
+    if (err != XIAOTAI_OK) return err;
+    if (cap->limit > OUTPUT_ALIGNMENT) return XIAOTAI_ERR_NOT_SUPPORTED;
+    *ops = cap->ops;
+    return XIAOTAI_OK;
+}
+
 bool xiaotai_h264_available(void)
 {
-    return xiaotai_mem_has_external();
+    const xiaotai_cache_ops_t *ops;
+    return encoder_cache(&ops) == XIAOTAI_OK;
 }
 
 xiaotai_err_t xiaotai_h264_finish(xiaotai_h264_encoder_t *encoder)
@@ -96,7 +108,10 @@ xiaotai_err_t xiaotai_h264_open(const xiaotai_h264_config_t *config, xiaotai_h26
     *encoder = NULL;
     if (!config) return XIAOTAI_ERR_INVALID_ARG;
     /* The library's stream carries no colour description, so it cannot say "full range". */
-    if (!geometry(config) || config->full_range || !xiaotai_h264_available()) return XIAOTAI_ERR_NOT_SUPPORTED;
+    if (!geometry(config) || config->full_range) return XIAOTAI_ERR_NOT_SUPPORTED;
+    const xiaotai_cache_ops_t *cache;
+    const xiaotai_err_t cache_err = encoder_cache(&cache);
+    if (cache_err != XIAOTAI_OK) return cache_err;
     if (!rates(config)) return XIAOTAI_ERR_INVALID_ARG;
     xiaotai_h264_config_t c = *config;
     if (!c.output_capacity) c.output_capacity = rounded((size_t)c.width * c.rows / 4U, OUTPUT_ALIGNMENT);
@@ -104,6 +119,7 @@ xiaotai_err_t xiaotai_h264_open(const xiaotai_h264_config_t *config, xiaotai_h26
 
     xiaotai_h264_encoder_t *enc = xiaotai_mem_calloc(XIAOTAI_MEM_INTERNAL, 1, sizeof(*enc));
     if (!enc) return XIAOTAI_ERR_NO_MEM;
+    enc->cache = cache;
     enc->output = xiaotai_mem_aligned(XIAOTAI_MEM_BULK, OUTPUT_ALIGNMENT, c.output_capacity);
     if (!enc->output) {
         xiaotai_h264_close(enc);
@@ -158,10 +174,8 @@ static xiaotai_err_t encode(xiaotai_h264_encoder_t *enc, const xiaotai_camera_fr
         frame->height != c->height || frame->rows != c->rows || frame->size < bytes ||
         (uintptr_t)frame->data % INPUT_ALIGNMENT)
         return XIAOTAI_ERR_INVALID_SIZE;
-    xiaotai_err_t err = esp_cache_msync((void *)frame->data, bytes,
-                                        ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_TYPE_DATA |
-                                            ESP_CACHE_MSYNC_FLAG_UNALIGNED);
-    if (err != XIAOTAI_OK) return XIAOTAI_FAIL;
+    xiaotai_err_t err = enc->cache->clean(frame->data, (uint32_t)bytes);
+    if (err != XIAOTAI_OK) return err;
     if (force_key) {
         err = result(esp_h264_enc_force_idr(&enc->param->base));
         if (err != XIAOTAI_OK) return err;
@@ -175,9 +189,9 @@ static xiaotai_err_t encode(xiaotai_h264_encoder_t *enc, const xiaotai_camera_fr
     const uint32_t spent = (uint32_t)(xiaotai_time_us() - began);
     if (err != XIAOTAI_OK) return err;
     if (!output.length || output.length > c->output_capacity) return XIAOTAI_ERR_INVALID_SIZE;
-    if (esp_cache_msync(enc->output, rounded(output.length, OUTPUT_ALIGNMENT),
-                        ESP_CACHE_MSYNC_FLAG_DIR_M2C | ESP_CACHE_MSYNC_FLAG_TYPE_DATA) != XIAOTAI_OK)
-        return XIAOTAI_FAIL;
+    /* Capacity is a multiple of OUTPUT_ALIGNMENT, so rounding stays in bounds. */
+    err = enc->cache->invalidate(enc->output, (uint32_t)rounded(output.length, OUTPUT_ALIGNMENT));
+    if (err != XIAOTAI_OK) return err;
     xiaotai_h264_nals_t nals;
     xiaotai_h264_scan(enc->output, output.length, &nals);
     const bool key = nals.idr && nals.sps && nals.pps;
