@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: MIT
+xiaotai_host_test(media_stream_replay SOURCES stream_replay_test.c LINK xiaotai_media INCLUDE ../stream)
 xiaotai_host_test(core_media_playout SOURCES playout_test.c LINK xiaotai_media INCLUDE ../stream)
 xiaotai_host_test(core_media SOURCES media_test.c control_contract.c frame_contract.c LINK xiaotai_media)
 configure_file(prompt_contract.c prompt_contract.cpp COPYONLY)

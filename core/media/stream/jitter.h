@@ -3,7 +3,11 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-enum { XT_JITTER_SLOTS = 16 };
+/* Set consistently across translation units. Reserve eight delay slots
+ * plus three possible slices from one device input. */
+#ifndef XT_JITTER_SLOTS
+#define XT_JITTER_SLOTS 16
+#endif
 typedef struct {
     const uint8_t *data;
     unsigned size;
@@ -14,6 +18,11 @@ typedef struct {
 typedef struct {
     uint32_t received, played, late_drop, overflow_drop, reordered, underrun, duplicates, target_ms;
 } JitterStats;
+
+typedef struct {
+    uint32_t enqueued, popped, reordered, duplicate, late_drop, overflow_drop, plc_needed;
+    unsigned current_depth, target_depth;
+} JitterSnapshot;
 
 typedef struct {
     JitterStats stats;
@@ -31,6 +40,9 @@ typedef enum { XT_JITTER_WAIT, XT_JITTER_PLAY, XT_JITTER_MISSING } JitterResult;
  * on discontinuities exceeding half the corresponding counter range.
  * Accepted payloads stay borrowed until pop or reset. */
 void xt_jitter_init(Jitter *q, bool timestamps);
+/* Owner-only snapshot since init. Depth is measured in 20 ms frames,
+ * rounding the target up. Counters wrap modulo 2^32. */
+JitterSnapshot xt_jitter_snapshot(const Jitter *q);
 bool xt_jitter_push(Jitter *q, JitterFrame frame, uint32_t arrival_ms);
 /* Local monotonic ms, same clock as arrival. Poll until WAIT.
  * Shrinking delay may release two frames per tick. MISSING advances one frame for PLC. Only PLAY writes out. */
