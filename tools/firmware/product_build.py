@@ -6,6 +6,10 @@ import shutil
 
 from . import board_codegen, product_registry
 from .firmware_version import BK7258_BASELINES
+from .platforms import BUDGET_PLUGINS
+from .platforms._common import ConfigError
+# Keep the memory profile constants available to existing build tooling.
+from .platforms.esp_idf_budget import FACTORY_OFFSET, NO_EXTERNAL_RAM, TIRTC_INTERNAL_KIB, partition_overhead
 
 # Planning allowances in KiB (flash, internal RAM, external RAM). These are
 # estimates, not measured high-water marks. Dynamic buffers are added below.
@@ -16,13 +20,6 @@ ALLOWANCES = {
     "room": (48, 12, 0), "video_call": (96, 8, 0), "live_view": (64, 8, 0),
     "lua": (256, 8, 256), "tirtc": (1024, 48, 512),
 }
-# These chips have no external memory bus, whatever a manifest declares. There
-# the external share of "tirtc" shrinks to what the code asks for without it,
-# and comes out of internal RAM: the SDK's default send buffer cap (100), the
-# command ring (16) and the session task's stack (12). The two received-video
-# slots are left out: a session starts without them.
-NO_EXTERNAL_RAM = frozenset({"esp32c3", "esp32c6"})
-TIRTC_INTERNAL_KIB = 100 + 16 + 12
 KEYS = ("flash_bytes", "ram_bytes", "psram_bytes")
 MIB = 1 << 20
 
@@ -97,6 +94,11 @@ def components(product):
 
 
 def budget(board, product, tirtc=False):
+    platform = board.get("platform")
+    adjust_costs = BUDGET_PLUGINS.get(platform) if isinstance(platform, str) else None
+    if adjust_costs is None:
+        raise ConfigError(f"平台 {platform!r} 缺少资源预算插件")
+
     resources = board["resources"]
     devices = board["wiring"]["devices"]
     names = ["runtime", "wifi", *sorted(devices.keys() & {"audio", "camera", "display"})]
@@ -113,33 +115,8 @@ def budget(board, product, tirtc=False):
         peak = max(costs[name]["ram_bytes"] for name in ("ai_talk", "room"))
         costs["ai_talk"]["ram_bytes"] = costs["room"]["ram_bytes"] = 0
         costs["ai_or_room"] = {"ram_bytes": peak}
-    if "call" in costs and board["target"] in NO_EXTERNAL_RAM:
-        # A slow hangup and a second call rejection can overlap (two 8 KiB stacks).
-        costs["call"]["ram_bytes"] = max(costs["call"]["ram_bytes"], 2 * 8192)
-    if tirtc and board["target"] in NO_EXTERNAL_RAM:
-        costs["tirtc"]["ram_bytes"] += TIRTC_INTERNAL_KIB * 1024
-        costs["tirtc"]["psram_bytes"] = 0
     costs["reserved"] = resources.get("reserved_bytes", {})
-    padding = -costs["reserved"].get("flash_bytes", 0) % 4096
-    costs["partitions"] = {"flash_bytes": 65536 + padding}
-    if "display" in devices:
-        panel = devices["display"]
-        costs["display"]["ram_bytes"] += panel.get("transfer_pixels", 0) * 2
-        if panel.get("driver") == "co5300":
-            # The generated const table uses 12-byte descriptors on 32-bit
-            # targets (including pointer and padding), plus parameter arrays.
-            costs["display"]["flash_bytes"] += sum(
-                12 + len(data) for _, data, _ in panel.get("init_commands", ()))
-        if panel.get("driver") == "st7701":
-            disp = board["peripherals"]["display"]
-            costs["display"]["psram_bytes"] += disp["width"] * disp["height"] * 2 * panel["buffers"]
-    if "audio" in devices:
-        bus = board["wiring"]["buses"]["i2s"]
-        costs["audio"]["ram_bytes"] += bus.get("dma_descriptors", 4) * bus.get("dma_frames", 240) * 8
-    if "camera" in devices:
-        camera = board["peripherals"]["camera"]
-        costs["camera"]["psram_bytes"] = (camera["width"] * camera["height"] * 2
-                                          * devices["camera"].get("buffers", 2))
+    adjust_costs(board, costs)
     total = {k: sum(c.get(k, 0) for c in costs.values()) for k in KEYS}
     return {"components": costs, "total": total, "capacity": {k: resources.get(k) for k in KEYS}}
 
@@ -259,12 +236,13 @@ def configure(project, board):
     defaults.write_text(psram_defaults(text, resources))
     if not write_declared_partitions(project, board):
         # Keep any reserved tail outside the factory image, aligned to an erase sector.
-        factory = (flash - 65536 - resources.get("reserved_bytes", {}).get("flash_bytes", 0)) & ~4095
+        reserved = resources.get("reserved_bytes", {}).get("flash_bytes", 0)
+        factory = flash - reserved - partition_overhead(reserved)
         (project / "partitions.csv").write_text(
             "# Name, Type, SubType, Offset, Size\n"
             "nvs, data, nvs, 0x9000, 0x6000\n"
             "phy_init, data, phy, 0xf000, 0x1000\n"
-            f"factory, app, factory, 0x10000, {factory:#x}\n")
+            f"factory, app, factory, {FACTORY_OFFSET:#x}, {factory:#x}\n")
     devices = board["wiring"]["devices"]
     panel = devices.get("display", {}).get("driver")
     # The standalone startup does not install the signalling engine.

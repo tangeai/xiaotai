@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
-"""Built-in wiring plugins. Manifest values select a key, never a Python import."""
+"""Built-in platform plugins. Manifest values select a key, never a Python import."""
 
-from . import beken, esp_idf, linux
+from . import beken, esp_idf, esp_idf_budget, linux
 
 # Each plugin provides validate_drivers(board) and button_capacity(board).
 # This registry does not grant build or release support to a platform.
@@ -9,6 +9,12 @@ WIRING_PLUGINS = {
     "esp-idf": esp_idf,
     "beken": beken,
     "linux": linux,
+}
+
+# Only boards with discrete MCU wiring use the shared component budget.
+# SDK-managed and kernel-managed devices have no such estimates.
+BUDGET_PLUGINS = {
+    "esp-idf": esp_idf_budget.adjust_costs,
 }
 
 
