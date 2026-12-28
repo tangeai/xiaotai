@@ -9,7 +9,6 @@
 #include "live_surface_io.h"
 #include "xiaotai/port/os.h"
 #include "xiaotai/ui_contract.h"
-#include "live_process.h"
 #include "local.h"
 
 static void (*uninstall_surface)(void);
@@ -72,16 +71,4 @@ int xiaotai_app_run_process(const xiaotai_app_process_t *hooks)
     hooks->station_close();
     xiaotai_at_reset();
     return rc ? 75 : 0;
-}
-
-/* Compatibility for the existing terminal launcher until its entry path
- * can consume app_start.h directly. */
-int xt_live_process(const xt_process_t *hooks)
-{
-    if (!hooks) return 78;
-    return xiaotai_app_run_process(&(xiaotai_app_process_t){
-        .url = hooks->url, .offline = hooks->offline, .probe = hooks->probe,
-        .portrait = hooks->portrait, .foreground = hooks->foreground,
-        .context = hooks->context, .station_close = hooks->station_close,
-    });
 }

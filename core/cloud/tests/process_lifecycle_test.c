@@ -5,7 +5,6 @@
 #include "xiaotai/at.h"
 #include "xiaotai/port/os.h"
 #include "local.h"
-#include "live_process.h"
 #include "live_surface_io.h"
 #undef NDEBUG
 #include <assert.h>
@@ -48,6 +47,7 @@ void xiaotai_app_start(const char *url, void (*boot)(void))
         .open = open_surface, .install = install, .uninstall = uninstall, .close = close_surface,
     };
     assert(!boot);
+    assert(!url || !strcmp(url, "test"));
     record(url ? 'A' : 'a');
     startup = xt_live_install_surface(&io);
     if (url && mode != OPEN_FAIL)
@@ -75,6 +75,7 @@ void xiaotai_at_reset(void) { record('X'); }
 static int run(const void *context, void (*tick)(void))
 {
     assert(context == &count);
+    assert(tick == live_local_tick);
     tick();
     return mode == LOOP_FAIL;
 }
@@ -100,13 +101,10 @@ int main(void)
     check(hooks, 0, "LaSTQFRNX");
     hooks.offline = false;
     check(hooks, 0, "LAOISTQUCFRNX");
-    const xt_process_t launcher = {
-        .url = hooks.url, .portrait = hooks.portrait, .context = hooks.context,
-        .foreground = run, .station_close = station_close,
-    };
-    count = 0;
-    assert(!xt_live_process(&launcher));
-    assert(!strcmp(trace, "LAOISTQUCFRNX"));
+    /* A probe after an interactive run must not reuse the closed surface. */
+    check((xiaotai_app_process_t){
+        .url = hooks.url, .probe = true, .portrait = true, .station_close = station_close,
+    }, 0, "LaSQFRNX");
     mode = SOFTWARE;
     check(hooks, 0, "LAOISTQUCFRNX");
     mode = OPEN_FAIL;

@@ -17,6 +17,15 @@ class TerminalLayers(unittest.TestCase):
         self.assertTrue(files, prefix)
         return [(p.relative_to(ROOT), p.read_text(encoding="utf-8")) for p in files]
 
+    def test_linux_launcher_uses_public_process_entry(self):
+        main = (ROOT / "firmware/linux/app/main.c").read_text("utf-8")
+        boot = (ROOT / "core/cloud/assembly/live_process.c").read_text("utf-8")
+        self.assertIn('#include "xiaotai/app_start.h"', main)
+        self.assertIn("xiaotai_app_process_t hooks", main)
+        self.assertIn("return xiaotai_app_run_process(&hooks);", main)
+        self.assertNotRegex(main + boot, r"live_process\.h|xt_live_process|xt_process_t")
+        self.assertFalse((ROOT / "core/cloud/assembly/live_process.h").exists())
+
     def test_live_startup_has_no_parallel_module_registry(self):
         for name in ("common/framework/include/xiaotai/runtime.h",
                      "common/framework/src/runtime.c"):
@@ -29,8 +38,7 @@ class TerminalLayers(unittest.TestCase):
         fg = (ROOT / "app/companion_ui/large/src/foreground.c").read_text("utf-8")
         self.assertIn("hooks->listen(xt_console_request)", fg)
         self.assertIn("xt_live_present()", fg)
-        header = (ROOT / "core/cloud/assembly/live_process.h").read_text("utf-8")
-        self.assertNotRegex(boot + header, r"xt_console_request|xt_live_present|xt_live_ui_")
+        self.assertNotRegex(boot, r"xt_console_request|xt_live_present|xt_live_ui_")
         self.assertIn(".shutdown = live_local_shutdown", boot)
         self.assertIn("xiaotai_app_run_process(", boot)
         self.assertNotIn("xiaotai/live_assembly.h", boot)
@@ -182,7 +190,10 @@ class TerminalLayers(unittest.TestCase):
         for path, body in self.sources("firmware/linux"):
             if "xiaotai-linux-sample" in path.parts:
                 continue
-            self.assertNotRegex(body, r'#include\s*[<"]xiaotai/(?!port/)', str(path))
+            for header in re.findall(r'#\s*include\s*[<"](xiaotai/[^">]+)[">]', body):
+                if path == Path("firmware/linux/app/main.c") and header == "xiaotai/app_start.h":
+                    continue
+                self.assertTrue(header.startswith("xiaotai/port/"), (path, header))
             self.assertNotRegex(body, r'\b(?:xiaotai_hal_|xiaotai_net_|xt_hal_|xt_link_|app_ui_|xt_cloud_)', str(path))
         headers = ROOT / "common/framework/include/xiaotai"
         self.assertTrue((headers / "ui_contract.h").is_file())
