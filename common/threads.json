@@ -256,7 +256,7 @@
       "name": "cloud_rtc",
       "entry": "owner",
       "stack_bytes": 12288,
-      "priority": 4,
+      "priority": 6,
       "condition": "云端实时通信会话"
     },
     {
@@ -276,7 +276,7 @@
       "name": "live_pump",
       "entry": "live_pump_worker",
       "stack_bytes": 6144,
-      "priority": 4,
+      "priority": 6,
       "condition": "启动实时数据处理"
     },
     {

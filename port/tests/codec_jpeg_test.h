@@ -5,6 +5,10 @@
 #include <stddef.h>
 #include <assert.h>
 
+#ifndef CODEC_JPEG_EXPECTED_ALIGNMENT
+#define CODEC_JPEG_EXPECTED_ALIGNMENT 1U
+#endif
+
 static const xiaotai_codec_jpeg_ops_t *ops;
 static xiaotai_stream_config_t config = {sizeof(config), 0, XIAOTAI_CODEC_JPEG_ENCODE, XIAOTAI_FORMAT_YUYV, 16, 16, 0, 0};
 static xiaotai_stream_t *stream;
@@ -62,7 +66,7 @@ static void exercise(void)
     uint32_t alignment;
     assert(!ops->stream.open(&config, &stream, &alignment));
     assert(!ops->stream.close(stream, 0));
-    assert(!ops->open_jpeg(&config, 85, &stream, &alignment) && alignment == 1);
+    assert(!ops->open_jpeg(&config, 85, &stream, &alignment) && alignment == CODEC_JPEG_EXPECTED_ALIGNMENT);
     for (unsigned i = 0; i < 512; ++i) storage[1 + i + i / 32 * 2] = (uint8_t)i;
     xiaotai_job_t *job = NULL;
     info.struct_size--;

@@ -3,7 +3,7 @@
 
 #include "cloud_audio.h"
 #include "xiaotai/cloud_service.h"
-#include "xiaotai/json.h"
+#include "xiaotai/json_view.h"
 #include "xiaotai/media_frame.h"
 #include <string.h>
 
@@ -33,18 +33,17 @@ typedef struct {
 static inline TurnMethod turn_method(uint32_t word, const uint8_t *data, size_t size)
 {
     if (!data || !size || (((word >> 1) & 0x7fffU) != 0x2100U && (word & 0xfffeU) != 0x2100U)) return TURN_OTHER;
-    while (size && data[size - 1] <= 0x20U) --size;
-    xiaotai_json_token_t tokens[96];
-    xiaotai_json_doc_t doc;
+    /* Match cloud_ai_read on the exact wire length. Trimming arbitrary
+     * control bytes would retire a run the business decoder keeps open. */
+    xiaotai_json_view_t root, method;
     size_t count = 0;
-    if (!size || xiaotai_json_parse((const char *)data, size, tokens, 96, &count, &doc) || !count ||
-        tokens[0].type != XIAOTAI_JSON_OBJECT)
+    if (xiaotai_json_view_parse((const char *)data, size, &count, &root) || count > 96 ||
+        root.type != XIAOTAI_JSON_OBJECT || !xiaotai_json_view_get(&root, "method", &method) ||
+        method.type != XIAOTAI_JSON_STRING)
         return TURN_OTHER;
-    int method = xiaotai_json_get(&doc, 0, "method");
-    if (method < 0 || tokens[method].type != XIAOTAI_JSON_STRING) return TURN_OTHER;
-    if (xiaotai_json_equals(&doc, method, "interrupt")) return TURN_CUT;
-    if (xiaotai_json_equals(&doc, method, "round_start")) return TURN_BEGIN;
-    if (xiaotai_json_equals(&doc, method, "end_session")) return TURN_END;
+    if (xiaotai_json_view_equals(&method, "interrupt")) return TURN_CUT;
+    if (xiaotai_json_view_equals(&method, "round_start")) return TURN_BEGIN;
+    if (xiaotai_json_view_equals(&method, "end_session")) return TURN_END;
     return TURN_OTHER;
 }
 

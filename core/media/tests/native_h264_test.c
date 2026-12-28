@@ -59,7 +59,7 @@ static struct {
     bool isolated;
     int64_t failed_us;
 } replay;
-static atomic_uint audio_closes, writes, isolated_polls;
+static atomic_uint audio_closes, mic_closes, writes, isolated_polls;
 static atomic_bool feed_mic;
 
 static xiaotai_err_t isolate(void)
@@ -240,6 +240,12 @@ static xiaotai_err_t audio_close(void *self)
     return XIAOTAI_OK;
 }
 
+static xiaotai_err_t mic_close(void *self)
+{
+    ++mic_closes;
+    return audio_close(self);
+}
+
 static xiaotai_err_t record(void *self, void *data, size_t capacity, size_t *size)
 {
     (void)self;
@@ -269,7 +275,7 @@ static const xiaotai_audio_input_t *input(void *self, size_t index)
     static const xiaotai_audio_input_t mic = {
         .desc = {.rate_hz = 16000, .channels = 1, .encoding = XIAOTAI_AUDIO_PCM16, .roles = {XIAOTAI_CHANNEL_MIC}},
         .info = {.read_timeout_ms = 100, .group = 1},
-        .open = audio_open, .close = audio_close, .read = record};
+        .open = audio_open, .close = mic_close, .read = record};
     return index ? NULL : &mic;
 }
 
@@ -706,7 +712,7 @@ static void start_replay(uint64_t gen, scenario_t scenario, bool audio)
     reset_camera(XIAOTAI_CAMERA_H264, true);
     replay.scenario = scenario;
     feed_mic = false;
-    audio_closes = writes = 0;
+    mic_closes = audio_closes = writes = 0;
     isolated_polls = 0;
     static const frame_step_t frames[] = {
         {k_idr, sizeof k_idr, 0, true, 0, 5000000, false, 1U, true},
@@ -835,9 +841,11 @@ static void test_inputs(void)
     poll_one(21);
     assert(g_opened == opens + 1 && g_last_frame.key && g_last_frame.timestamp_ms == 5100);
     assert(!xiaotai_media_set_inputs(21, false, off));
-    assert(!audio_closes && !g_powered);
+    /* Only the unmute cycles RX. Neither the repeated request nor
+     * camera off may close another route, especially the speaker. */
+    assert(mic_closes == 1 && audio_closes == 1 && !g_powered);
     assert(!xiaotai_media_stop(21, 0));
-    assert(audio_closes == 2 && g_opened == g_closed && g_borrowed == g_returned);
+    assert(mic_closes == 2 && audio_closes == 3 && g_opened == g_closed && g_borrowed == g_returned);
 }
 
 static void test_video_only_shutdown(uint64_t gen, scenario_t scenario)

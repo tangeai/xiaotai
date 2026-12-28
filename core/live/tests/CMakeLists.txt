@@ -30,7 +30,9 @@ endif()
 set(live_business_sources live_business_test.c view_devices.c ../../media/tests/camera_fixture.c)
 set(live_business_wraps LINKER:--wrap=xiaotai_signal_init LINKER:--wrap=xiaotai_board_selected LINKER:--wrap=xiaotai_lease_request LINKER:--wrap=xiaotai_lease_confirm_return LINKER:--wrap=xiaotai_run LINKER:--wrap=xiaotai_task_create LINKER:--wrap=xiaotai_mem_has_external)
 # Exercise the real peer matcher and production invitation adapter alongside the fake media bridge.
-list(APPEND live_business_wraps LINKER:--wrap=xiaotai_cloud_service_reject_invitation
+list(APPEND live_business_wraps LINKER:--wrap=live_sess_revoke_owner
+    LINKER:--wrap=xiaotai_cloud_service_rtc_hold_audio LINKER:--wrap=xiaotai_cloud_service_rtc_resume_audio
+    LINKER:--wrap=xiaotai_cloud_service_reject_invitation
     LINKER:--wrap=cloud_rtc_live_is_owner_thread LINKER:--wrap=cloud_rtc_live_is_connected
     LINKER:--wrap=cloud_rtc_live_is_stopping LINKER:--wrap=cloud_rtc_live_set_notify LINKER:--wrap=cloud_rtc_live_bind)
 xiaotai_host_test(desk_live_business SOURCES ${live_business_sources} LINK xiaotai_desk xiaotai_hal INCLUDE ../src)
@@ -182,3 +184,10 @@ foreach(bits default 111111 001000 111100 100010 010000 000100 000001 000000)
     target_link_options(${target} PRIVATE LINKER:--wrap=xiaotai_run LINKER:--wrap=xiaotai_task_create
         LINKER:--wrap=xiaotai_timer_start LINKER:--wrap=xiaotai_lease_request)
 endforeach()
+
+xiaotai_host_test(desk_audio_control SOURCES audio_control_test.c LINK xiaotai_desk xiaotai_hal)
+if(TEST desk_audio_control)
+    target_link_options(desk_audio_control PRIVATE LINKER:--wrap=xiaotai_signal_take
+        LINKER:--wrap=xiaotai_cloud_service_rtc_hold_audio
+        LINKER:--wrap=xiaotai_cloud_service_rtc_resume_audio)
+endif()

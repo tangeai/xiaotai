@@ -22,6 +22,6 @@ int pcm_hw_control(uint32_t role, int value);
 void pcm_hw_counters(xiaotai_pcm_status_t *status);
 int pcm_hw_read(void *dst, size_t size, size_t *done);
 int pcm_hw_write(const void *src, size_t size, size_t *done);
-int pcm_hw_close(bool rx, bool duplex);
+int pcm_hw_close(bool rx, bool duplex, int64_t deadline_us);
 /* Bound a control-bus operation by the remaining serialized close budget. */
 uint32_t pcm_transfer_timeout(void);

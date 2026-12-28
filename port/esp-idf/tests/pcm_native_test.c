@@ -6,6 +6,7 @@
 #include "pcm_internal.h"
 #include "xiaotai_mem_host.h"
 #include <pthread.h>
+#include <stdio.h>
 #include <sched.h>
 #include <stdatomic.h>
 #include "bus_host.h"
@@ -22,12 +23,59 @@ static size_t offset;
 static const uint16_t samples[4] = {1, 3, 2, 4};
 static unsigned delays;
 
+/* Model a partly consumed buffer, a queued pointer, and an EOF ISR
+ * preempted on the other CPU just before queue insertion. */
+static bool partial, queued, pending_eof;
+static uint16_t generation;
+static atomic_llong now;
+#ifdef CONFIG_ESP_IPC_ENABLE
+#include "esp_private/esp_ipc.h"
+static int ipc_error;
+unsigned caller_cpu;
+static unsigned lag_ms, busy_ms, posts;
+static void (*late)(void *);
+static void *late_arg;
+static void complete_ipc(void)
+{
+    queued |= pending_eof;
+    pending_eof = false;
+    late(late_arg);
+    late = NULL;
+}
+int esp_ipc_call_nonblocking(uint32_t cpu, void (*callback)(void *), void *arg)
+{
+    assert(cpu == 1 - caller_cpu && !rx.info.is_enabled && tx.info.is_enabled && !late);
+    if (ipc_error) return ipc_error;
+    if (busy_ms) return ESP_FAIL;
+    ++posts;
+    late = callback;
+    late_arg = arg;
+    if (!lag_ms) complete_ipc();
+    return 0;
+}
+#endif
+
 static atomic_int restart;
-static int64_t now;
+static atomic_uint tx_jobs;
+static _Thread_local bool check_tx;
+static _Thread_local uint16_t next_word;
+
 int64_t xiaotai_time_us(void) { return now; }
 
 void xiaotai_delay_ms(uint32_t ms)
 {
+#ifdef CONFIG_ESP_IPC_ENABLE
+    if (ms == 1) {
+        if (lag_ms == 150 || busy_ms == 120) {
+            unsigned count = atomic_load(&tx_jobs);
+            while (atomic_load(&tx_jobs) == count) sched_yield();
+        }
+        now += 1000;
+        if (busy_ms) --busy_ms;
+        if (lag_ms && !--lag_ms) complete_ipc();
+        return;
+    }
+#endif
     assert(ms == 30 && tx.info.is_enabled && !rx.info.is_enabled);
     ++delays;
 }
@@ -37,6 +85,7 @@ int i2s_channel_enable(i2s_chan_handle_t ch)
     channel_t *p = (channel_t *)ch;
     assert(p->live && !ch->is_enabled);
     ++p->enables;
+    if (p == &rx) queued = false; /* IDF resets msg_queue on enable. */
     if (!p->enable_error) ch->is_enabled = true;
     return p->enable_error;
 }
@@ -46,6 +95,12 @@ int i2s_channel_disable(i2s_chan_handle_t ch)
     channel_t *p = (channel_t *)ch;
     assert(p->live && ch->is_enabled);
     ++p->disables;
+    if (p == &rx && generation) {
+        partial = false;
+#ifdef CONFIG_ESP_IPC_ENABLE
+        pending_eof = true;
+#endif
+    }
     if (p == &rx && atomic_load(&restart) == 1) {
         atomic_store(&restart, 2);
         while (atomic_load(&restart) == 2) sched_yield();
@@ -65,6 +120,15 @@ int i2s_channel_read(i2s_chan_handle_t ch, void *data, size_t size, size_t *done
 {
     assert(ch == &rx.info && ch->is_enabled && size >= 8 && !ms);
     if (read_error) return read_error;
+    if (generation) {
+        const size_t words = rx.config.dma_frame_num * (ch->mode == I2S_COMM_MODE_STD ? 2U : 4U);
+        assert(size >= words * 2);
+        uint16_t first = partial || queued || pending_eof ? 0xf000 : generation;
+        for (size_t i = 0; i < words; ++i) ((uint16_t *)data)[i] = first + i;
+        partial = queued = true;
+        *done = words * 2;
+        return ESP_ERR_TIMEOUT;
+    }
     memcpy(data, samples, 8);
     *done = 8;
     return ESP_ERR_TIMEOUT;
@@ -73,7 +137,12 @@ int i2s_channel_read(i2s_chan_handle_t ch, void *data, size_t size, size_t *done
 int i2s_channel_write(i2s_chan_handle_t ch, const void *data, size_t size, size_t *done, uint32_t ms)
 {
     assert(ch == &tx.info && ch->is_enabled && !ms);
-    assert(data == (const uint8_t *)samples + offset && size == 8 - offset);
+    assert(size == 8 - offset);
+    if (check_tx) {
+        const uint16_t *words = data;
+        assert(words[0] == next_word && words[1] == (uint16_t)(next_word + 1));
+        next_word += 2;
+    } else assert(data == (const uint8_t *)samples + offset);
     *done = write_error && offset ? 0 : 4;
     offset += *done;
     return write_error;
@@ -94,38 +163,95 @@ static void *writer(void *unused)
     /* Closing RX cannot shorten the TX control transfer budget. */
     assert(pcm_transfer_timeout() == 100);
     const xiaotai_buffer_t b = {.struct_size = sizeof(b), .bytes = 8, .capacity = 8};
+    check_tx = true;
+    uint16_t seq = 0;
     for (;;) {
+        uint16_t marker[4];
+        for (int i = 0; i < 4; ++i) marker[i] = seq++;
         xiaotai_job_t *job = NULL;
         offset = 0;
-        int err = io->submit(out, (const uint8_t *)samples, &b, NULL, NULL, 0, &job);
+        int err = io->submit(out, (const uint8_t *)marker, &b, NULL, NULL, 0, &job);
         if (err == XIAOTAI_ERR_INVALID_STATE) break;
         assert(!err);
         int result;
         uint32_t produced;
         assert(!io->wait(job, 1, &result, &produced) && !result && !produced);
+        atomic_fetch_add(&tx_jobs, 1);
         atomic_store(&restart, 3);
     }
     return NULL;
+}
+
+static void first_dma(void)
+{
+    xiaotai_buffer_t b = {.struct_size = sizeof(b)};
+    xiaotai_loan_t *loan = NULL;
+    const uint8_t *data = NULL;
+    generation += 32;
+    assert(!io->acquire(in, &loan, &data, &b, 1));
+    assert(b.bytes == 2U * c.rx_slots * c.dma_frames);
+    for (size_t i = 0; i < b.bytes / 2; ++i) assert(((const uint16_t *)data)[i] == generation + i);
+    assert(!io->release(loan));
 }
 
 static void restart_during_playback(void)
 {
     assert(!p->open_duplex(&c, &out, &align) && !p->open_capture(out, &in, &align));
     write_error = 0;
+    unsigned clocks = tx.enables;
+    first_dma();
     atomic_store(&restart, 1);
     pthread_t thread;
     assert(!pthread_create(&thread, NULL, writer, NULL));
     for (int n = 0; n < 64; ++n) {
+#ifdef CONFIG_ESP_IPC_ENABLE
+        caller_cpu = n % 2;
+#endif
         assert(!io->close(in, 1));
         assert(!p->open_capture(out, &in, &align));
+        first_dma();
+        assert(tx.enables == clocks && tx.info.is_enabled);
     }
+#ifdef CONFIG_ESP_IPC_ENABLE
+    /* Expiry must not release the handle or let an old callback acknowledge
+     * a later restart. Retry on the opposite CPU while TX is still active. */
+    const unsigned before = posts;
+    int64_t start = now;
+    lag_ms = 150;
+    assert(io->close(in, 100) == XIAOTAI_ERR_TIMEOUT);
+    fprintf(stderr, "slots=%u IPC elapsed_us=%lld\n", c.rx_slots, (long long)(now - start));
+    assert(now - start == 100000 && late && !rx.info.is_enabled);
+    assert(p->open_capture(out, &in, &align) == XIAOTAI_ERR_BUSY);
+    caller_cpu ^= 1;
+    assert(!io->close(in, 100) && !late && posts == before + 1 && now - start == 150000);
+    assert(!p->open_capture(out, &in, &align));
+    first_dma();
+    start = now;
+    busy_ms = 120;
+    assert(io->close(in, 100) == XIAOTAI_ERR_TIMEOUT && now - start == 100000);
+    assert(!late && posts == before + 1);
+    assert(!io->close(in, 100) && posts == before + 2 && now - start == 120000);
+    assert(!p->open_capture(out, &in, &align));
+    first_dma();
+    assert(tx.info.is_enabled && tx.enables == clocks);
+#endif
     assert(!io->close(in, 1));
     rx.enable_error = ESP_ERR_NO_MEM;
     assert(p->open_capture(out, &in, &align) == XIAOTAI_ERR_NO_MEM);
     assert(!pthread_join(thread, NULL));
     assert(tx.info.is_enabled && !rx.info.is_enabled);
     rx.enable_error = 0;
+    assert(p->open_capture(out, &in, &align) == XIAOTAI_ERR_INVALID_STATE);
     assert(!io->close(out, 1));
+    assert(!p->open_duplex(&c, &out, &align) && !p->open_capture(out, &in, &align));
+    first_dma();
+#ifdef CONFIG_ESP_IPC_ENABLE
+    ipc_error = ESP_ERR_INVALID_STATE;
+    assert(io->close(in, 1) == XIAOTAI_ERR_INVALID_STATE && !rx.info.is_enabled);
+    ipc_error = 0;
+#endif
+    assert(!io->close(in, 1) && !io->close(out, 1));
+    generation = 0;
 }
 
 static void invalid_before_allocation(void)
@@ -382,9 +508,12 @@ int main(void)
     restart_during_playback();
     invalid_before_allocation();
     c.rx_slots = 4;
-    c.rate_hz = 8000;
     c.rx_mask = 15;
     c.mic_mask = 5;
+#if SOC_I2S_SUPPORTS_TDM
+    restart_during_playback();
+#endif
+    c.rate_hz = 8000;
     c.settle_ms = 30;
 #ifndef CONFIG_CODEC_AW88298_SUPPORT
     assert(!(cap->features & (AMP | XIAOTAI_PCM_VOLUME)));

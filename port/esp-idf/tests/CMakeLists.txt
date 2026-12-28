@@ -186,7 +186,7 @@ set(pcm_devices SOC_I2S_SUPPORTS_TDM=1 CONFIG_CODEC_ES7210_SUPPORT=1 CONFIG_CODE
 add_library(pcm_native_usage INTERFACE)
 target_include_directories(pcm_native_usage INTERFACE "${CMAKE_CURRENT_SOURCE_DIR}/pcm_idf"
                            "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/idf_mock")
-target_compile_definitions(pcm_native_usage INTERFACE ${pcm_devices})
+target_compile_definitions(pcm_native_usage INTERFACE ${pcm_devices} CONFIG_ESP_IPC_ENABLE=1)
 add_library(pcm_idf_port STATIC ../../common/chip.c)
 add_library(xiaotai_pcm_backend STATIC ${pcm_sources})
 xiaotai_attach_pcm_stream(xiaotai_pcm_backend)

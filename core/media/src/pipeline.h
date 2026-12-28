@@ -108,9 +108,17 @@ typedef struct {
     const xiaotai_audio_output_t *speaker;
     struct media_aec *aec;
     unsigned slot, reference, epoch;
-    bool park_input, launching, capturing, sampling_overruns, park_output, writing;
+    uint8_t capture_limit;
+    unsigned settle_remaining; /* successful reads left on this device clock */
+    bool park_input, launching, resuming, capturing, sampling_overruns, park_output, writing;
     int16_t *input, *output;
-    uint8_t encoded[XIAOTAI_PCMA_UP_BYTES];
+    /* Head stays pinned until the synchronous sink returns. Initially duplex voice and
+     * one-way MJPEG can absorb two additional 20 ms capture blocks. */
+    struct {
+        uint8_t bytes[XIAOTAI_PCMA_UP_BYTES];
+        uint32_t stamp;
+    } capture_frames[3];
+    unsigned capture_head, capture_count;
     /* One end marker per sample preserves arbitrary packet boundaries. */
 #if XIAOTAI_DEVICE_PLAYOUT
     DevicePlayout playout;
@@ -139,6 +147,23 @@ typedef struct {
     xiaotai_media_status_t video_status;
 } media_session_t;
 
+/* With the media lock held, revoke all queued blocks but keep an admitted
+ * sink's bytes and descriptor intact until it returns. */
+static inline unsigned media_clear_capture_locked(media_session_t *s)
+{
+    media_lane_t *lane = &s->lanes[XIAOTAI_FRAME_AUDIO];
+    const unsigned pending = s->capture_count - (unsigned)lane->busy;
+    s->capture_count = (unsigned)lane->busy;
+    lane->ready = false;
+    return pending;
+}
+
+static inline void media_pop_capture_locked(media_session_t *s)
+{
+    s->capture_head = (s->capture_head + 1U) % (sizeof s->capture_frames / sizeof s->capture_frames[0]);
+    --s->capture_count;
+}
+
 /* One device lock guards phase, queues, worker counts and callback identities.
  * Never hold it over device operations, allocations, waits or callbacks.
  * Free retired diagnostic copies before unlocking to enforce the byte cap. */
@@ -146,7 +171,13 @@ void media_lock(void);
 void media_unlock(void);
 /* Separate binary signals prevent one worker from consuming another's stop.
  * Locked waits always recheck the caller's predicate after reacquisition. */
-typedef enum { MEDIA_INPUT, MEDIA_OUTPUT, MEDIA_CAMERA, MEDIA_CONTROL, MEDIA_SWITCH, MEDIA_WAKES } media_wake_t;
+typedef enum {
+    MEDIA_INPUT, MEDIA_OUTPUT, MEDIA_CAMERA, MEDIA_CONTROL, MEDIA_SWITCH,
+#if defined(XIAOTAI_MEDIA_STREAM_IO) && XIAOTAI_MEDIA_STREAM_IO
+    MEDIA_CAPTURE_DRAIN,
+#endif
+    MEDIA_WAKES
+} media_wake_t;
 void media_wake(media_wake_t lane);
 void media_wait_locked(media_wake_t lane, uint32_t ms);
 void media_pause_locked(void);

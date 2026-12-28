@@ -25,6 +25,11 @@ static xiaotai_err_t from_jpeg(jpeg_error_t err)
     }
 }
 
+uint32_t codec_jpeg_alignment(void)
+{
+    return INPUT_ALIGNMENT;
+}
+
 xiaotai_err_t codec_jpeg_destroy(jpeg_backend_t *e)
 {
     xiaotai_err_t err = e->handle ? from_jpeg(jpeg_enc_close(e->handle)) : XIAOTAI_OK;
@@ -41,7 +46,12 @@ xiaotai_err_t codec_jpeg_create(uint32_t width, uint32_t height, uint32_t qualit
     if (!e) return XIAOTAI_ERR_NO_MEM;
     e->row = width * 2;
     e->height = height;
-    e->staging = jpeg_calloc_align(e->row * height, INPUT_ALIGNMENT);
+    /* Reserve the fallback before accepting any caller-owned frame. */
+    e->staging = jpeg_calloc_align(e->row * e->height, INPUT_ALIGNMENT);
+    if (!e->staging) {
+        xiaotai_mem_free(e);
+        return XIAOTAI_ERR_NO_MEM;
+    }
     jpeg_enc_config_t native = DEFAULT_JPEG_ENC_CONFIG();
     native.width = (int)width;
     native.height = (int)height;
@@ -50,7 +60,7 @@ xiaotai_err_t codec_jpeg_create(uint32_t width, uint32_t height, uint32_t qualit
     native.quality = (uint8_t)quality;
     native.rotate = JPEG_ROTATE_0D;
     native.task_enable = false;
-    xiaotai_err_t err = e->staging ? from_jpeg(jpeg_enc_open(&native, &e->handle)) : XIAOTAI_ERR_NO_MEM;
+    xiaotai_err_t err = from_jpeg(jpeg_enc_open(&native, &e->handle));
     if (err || !e->handle) {
         if (codec_jpeg_destroy(e)) return XIAOTAI_ERR_INVALID_STATE;
         return err ? err : XIAOTAI_FAIL;

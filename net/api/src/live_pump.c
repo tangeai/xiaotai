@@ -23,7 +23,7 @@ enum {
 
 #define ADMIT_CLOSED (1u << 31)
 #define LIVE_PUMP_TASK_STACK_BYTES 6144U
-#define LIVE_PUMP_TASK_PRIORITY 4U
+#define LIVE_PUMP_TASK_PRIORITY 6U
 
 static struct {
     xiaotai_critical_t ctrl_lock;
@@ -162,7 +162,7 @@ static void live_pump_worker(void *arg)
         if (audio_res == XIAOTAI_FRAME_OK)
             continue;
 #endif
-        xiaotai_signal_take(&s_pump.wake, 5U);
+        xiaotai_signal_take(&s_pump.wake, 2U);
     }
 
     atomic_fetch_or(&s_pump.worker_id_pins, ADMIT_CLOSED);
@@ -334,6 +334,7 @@ static xiaotai_err_t live_pump_stop(uint64_t g)
     if (gate_err != XIAOTAI_OK)
         return gate_err;
 
+    cloud_rtc_live_retire_audio(g);
     live_pump_wake();
 
     /* Retry while BUSY until all in-flight borrows, callbacks and worker exit drain. */

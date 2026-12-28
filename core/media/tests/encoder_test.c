@@ -7,7 +7,7 @@
 static const uint8_t key[] = {0, 0, 0, 1, 0x67, 1, 0, 0, 1, 0x68, 1, 0, 0, 1, 0x65, 9};
 static const uint8_t delta[] = {0, 0, 1, 0x41, 7};
 static unsigned loans, releases, opens, closes, attempts;
-static int64_t stamps[2];
+static int64_t stamps[3];
 static unsigned pictures;
 static bool fail_init = true, stop_in_encode;
 static atomic_bool fail_enc_release;
@@ -120,7 +120,11 @@ static xiaotai_err_t encode(media_encoder_t *e, const xiaotai_camera_frame_t *ra
         return XIAOTAI_OK;
     }
     if (camera_desc.formats) {
-        if (pictures < 2) stamps[pictures++] = xiaotai_time_us();
+        if (pictures < (raw->format == XIAOTAI_CAMERA_YUV422 ? 3U : 2U)) {
+            stamps[pictures++] = xiaotai_time_us();
+            /* Overrun one 12 fps period on the controlled capture clock. */
+            if (pictures == 2 && raw->format == XIAOTAI_CAMERA_YUV422) xiaotai_delay_ms(100);
+        }
         ++loans;
         *f = (xiaotai_media_frame_t){XIAOTAI_FRAME_MJPEG, jpeg, sizeof jpeg, 42, true};
         return XIAOTAI_OK;
@@ -362,10 +366,14 @@ int main(void)
     assert(!powered && opened == closed && borrowed == returned && opens == closes && loans == releases);
     camera_desc = (xiaotai_camera_desc_t){.formats = XIAOTAI_CAMERA_YUV422, .max_width = 320, .max_height = 240};
     cfg = (xiaotai_media_config_t){.video = XIAOTAI_VIDEO_MJPEG, .decode_audio = true};
+    use_camera_clock = true;
     assert(!xiaotai_media_prepare(4, &cfg) && !xiaotai_media_start(4));
-    assert(!poll_video(4, sink) && !poll_video(4, sink));
+    assert(!poll_video(4, sink) && !poll_video(4, sink) && !poll_video(4, sink));
     assert(!xiaotai_media_stop(4, 0));
-    assert(pictures == 2 && stamps[1] - stamps[0] >= 125000);
+    use_camera_clock = false;
+    /* A 12 fps deadline rounds up to 84 ms in the millisecond delay API. */
+    assert(pictures == 3 && stamps[1] - stamps[0] == 84000);
+    assert(stamps[2] - stamps[1] == 100000 + 8000);
     assert(borrowed == returned && loans == releases);
 
     /* Issue #160 P1-1: chip-neutral timestamp-based H.264 frame-rate throttling. */
@@ -417,10 +425,12 @@ int main(void)
         .formats = XIAOTAI_CAMERA_YUV420_PAIRED, .max_width = 320, .max_height = 240, .row_align = 16,
     };
     cfg = (xiaotai_media_config_t){.video = XIAOTAI_VIDEO_MJPEG};
+    use_camera_clock = true;
     assert(!xiaotai_media_prepare(9, &cfg) && !xiaotai_media_start(9));
     assert(!poll_video(9, sink) && !poll_video(9, sink));
     assert(!xiaotai_media_stop(9, 0));
-    assert(pictures == 2U && stamps[1] - stamps[0] >= 125000LL);
+    use_camera_clock = false;
+    assert(pictures == 2U && stamps[1] - stamps[0] == 125000LL);
     assert(borrowed == returned && loans == releases && opens == closes);
 
     /* A paused encoder may retain its allocation, never a frame loan or

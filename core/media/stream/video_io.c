@@ -145,8 +145,9 @@ static xiaotai_media_status_t change(media_session_t *s, uint64_t g, bool silenc
     bool video = io->gate != target;
     unsigned mic = atomic_load(&io->audio_gate);
     bool audio = ((mic & PRIVATE) != 0) != silence;
+    /* Repeated mute is also a barrier for an already borrowed frame. */
+    io->audio_changing = audio || silence;
     if (audio) {
-        io->audio_changing = true;
         atomic_store(&io->audio_gate, ((mic + REVISION) & ~PRIVATE) | (silence ? PRIVATE : 0));
         media_wake(MEDIA_INPUT);
         s->lanes[XIAOTAI_FRAME_AUDIO].ready = false;
@@ -162,7 +163,7 @@ static xiaotai_media_status_t change(media_session_t *s, uint64_t g, bool silenc
         atomic_store(&io->video_gate, next | bits);
         if (s->phase == RUNNING) xiaotai_signal_give(&io->camera_work);
     }
-    while ((audio && s->lanes[XIAOTAI_FRAME_AUDIO].busy) || (video && s->lanes[XIAOTAI_FRAME_VIDEO].busy))
+    while ((io->audio_changing && s->lanes[XIAOTAI_FRAME_AUDIO].busy) || (video && s->lanes[XIAOTAI_FRAME_VIDEO].busy))
         media_pause_locked();
     if (video) {
         s->lanes[XIAOTAI_FRAME_VIDEO].ready = false;

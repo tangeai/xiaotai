@@ -53,7 +53,7 @@ typedef struct {
     size_t saved;
     xiaotai_job_t *pending;
     bool input_open, output_open;
-    bool rx_first_read;
+    bool rx_first_read, restart_rx;
     uint32_t rx_open_overruns;
     bool amp_known, amp_on;
     /* Retain the requested mute across reopen. The engine reapplies it
@@ -273,10 +273,14 @@ static xiaotai_err_t first_error(xiaotai_err_t first, xiaotai_err_t next)
     return first != XIAOTAI_OK ? first : next;
 }
 
-static int open_capture(audio_pair_t *a)
+static int open_capture(audio_pair_t *a, int64_t deadline)
 {
+    /* Neither synchronous port call takes a timeout. Do not start another
+     * step once the read budget has expired. A later read can retry. */
+    if (deadline && xiaotai_time_us() >= deadline) return XIAOTAI_ERR_TIMEOUT;
     int err = counters(a);
     if (err) return err;
+    if (deadline && xiaotai_time_us() >= deadline) return XIAOTAI_ERR_TIMEOUT;
     a->rx_open_overruns = a->rx_overruns;
     err = a->duplex->open_capture(a->playback, &a->record, &a->rx_alignment);
     if (!err && (a->rx_alignment < 2 || (a->rx_alignment & (a->rx_alignment - 1))))
@@ -295,11 +299,17 @@ static int release_samples(audio_pair_t *a)
     return 0;
 }
 
-static int close_capture(audio_pair_t *a)
+static int close_capture(audio_pair_t *a, int64_t deadline)
 {
     int release = release_samples(a);
     if (release || !a->record) return release;
-    int err = a->pcm->close(a->record, READ_TIMEOUT_MS);
+    uint32_t timeout = READ_TIMEOUT_MS;
+    if (deadline) {
+        int64_t left = deadline - xiaotai_time_us();
+        if (left < 1000) return XIAOTAI_ERR_TIMEOUT;
+        timeout = (uint32_t)(left / 1000);
+    }
+    int err = a->pcm->close(a->record, timeout);
     if (!err) a->record = NULL;
     return err;
 }
@@ -315,11 +325,12 @@ static int cancel_pending(audio_pair_t *a)
 static xiaotai_err_t teardown(audio_pair_t *a)
 {
     if (a->phase == PAIR_RUNNING) (void)counters(a);
+    a->restart_rx = false;
     a->phase = a->playback ? PAIR_CLEANUP : PAIR_STOPPED;
     a->rx_first_read = false;
     /* Keep both routes alive until TX close succeeds, even after a failed
      * device start. A failed close must resume at the first unfinished step. */
-    int err = close_capture(a);
+    int err = close_capture(a, 0);
     if (!err) err = cancel_pending(a);
     if (!err) err = es7210_close(&a->capture, UINT32_MAX);
     if (!err && !a->aw88298) err = es8311_close(&a->dac, UINT32_MAX);
@@ -372,7 +383,7 @@ static xiaotai_err_t start(audio_pair_t *a)
     if (!result) result = attach(a, &a->output_route, c->address ? c->address : 0x18);
     if (!result) result = start_output(a);
     if (!result && tdm) result = start_adc(a);
-    if (!result) result = open_capture(a);
+    if (!result) result = open_capture(a, 0);
     a->last_error = result;
     if (result != XIAOTAI_OK) return stop_if_idle(a, result);
     a->phase = PAIR_RUNNING;
@@ -386,7 +397,14 @@ static xiaotai_err_t input_open(void *self)
 {
     audio_pair_t *a = self;
     begin_management(a);
-    const xiaotai_err_t err = start(a);
+    xiaotai_err_t err = start(a);
+    /* RX kept filling while the shared output owned the clocks. A loan
+     * release cannot discard descriptors queued below it. Cycle RX only. */
+    if (!err && a->restart_rx) {
+        err = close_capture(a, 0);
+        if (!err) err = open_capture(a, 0);
+        if (!err) a->restart_rx = false;
+    }
     if (err == XIAOTAI_OK) {
         if (!a->input_open) a->rx_first_read = has_adc(&a->config);
         a->input_open = true;
@@ -408,14 +426,14 @@ static xiaotai_err_t input_read(void *self, void *data, size_t capacity, size_t 
         /* If RX DMA overflowed during PA power-up or camera startup before the
          * first read, cycle RX alone (keeping TX clocks continuous) so capture
          * begins on a clean descriptor ring synced to the settled TDM4 stream. */
-        int status = counters(a);
+        int status = a->record ? counters(a) : XIAOTAI_OK;
         if (status) {
             a->rx_first_read = true;
             return end_management(a, status);
         }
         if (!a->record || a->rx_overruns != a->rx_open_overruns) {
-            int err = close_capture(a);
-            if (!err) err = open_capture(a);
+            int err = close_capture(a, deadline);
+            if (!err) err = open_capture(a, deadline);
             if (err) {
                 a->rx_first_read = true;
                 ++a->rx_errors;
@@ -476,6 +494,7 @@ static xiaotai_err_t input_close(void *self)
     audio_pair_t *a = self;
     begin_management(a);
     a->saved = 0;
+    a->restart_rx = a->output_open;
     a->input_open = false;
     a->rx_first_read = false;
     a->rx_open_overruns = a->rx_overruns;

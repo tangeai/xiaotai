@@ -579,7 +579,9 @@ void __real_xiaotai_live_set_media(const xiaotai_live_media_ops_t *ops);
 void __wrap_xiaotai_live_set_media(const xiaotai_live_media_ops_t *ops)
 {
     if (ops) {
-        assert(ops->set_inputs == xiaotai_media_set_inputs);
+        const xiaotai_live_media_ops_t production = xiaotai_live_media_ops_production();
+        assert(ops->set_inputs == production.set_inputs && ops->set_capture == production.set_capture);
+        assert(ops->set_capture(0, false) == XIAOTAI_MEDIA_STATE);
         assert(ops->set_inputs(0, false, XIAOTAI_MEDIA_CAMERA_OFF) == XIAOTAI_MEDIA_INVALID);
         assert(ops->mix_start == xiaotai_media_mix_start);
         assert(ops->mix_cancel == xiaotai_media_mix_cancel);

@@ -8,6 +8,7 @@
 #undef NDEBUG
 #include <assert.h>
 #include <stdio.h>
+#include <stdatomic.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -21,7 +22,21 @@ static size_t block = 512;
 static unsigned queries;
 static bool speaker_open;
 static int16_t playback[320];
-static bool loop_reference;
+static bool loop_reference, privacy;
+static int16_t private_sample, delayed[512];
+static bool history, onset, fail_rx, fail_reader, dual;
+static bool ramp, mono, independent;
+static uint32_t received_stamp;
+static unsigned speaker_changes;
+static uint8_t encoded[160];
+
+xiaotai_err_t __real_xiaotai_task_create(const xiaotai_task_config_t *, xiaotai_task_t *);
+xiaotai_err_t __wrap_xiaotai_task_create(const xiaotai_task_config_t *cfg, xiaotai_task_t *task)
+{
+    if (fail_reader && !strcmp(cfg->name, "media_input")) return XIAOTAI_ERR_NO_MEM;
+    return __real_xiaotai_task_create(cfg, task);
+}
+static _Thread_local bool release_read;
 static int16_t expected_reference;
 static xiaotai_signal_t filtered;
 static xiaotai_signal_t played;
@@ -30,6 +45,38 @@ static int base;
 static xiaotai_signal_t waiting, permit;
 static xiaotai_media_bridge_t expected;
 static unsigned sent;
+
+/* Model an input backlog independently of scheduling the test producer.
+ * Only this fixture's first microphone task observes the synthetic clock. */
+static _Thread_local int64_t mic_time;
+static atomic_uint pauses;
+static xiaotai_signal_t paused, resumed;
+static atomic_bool probe_wait;
+int64_t __real_xiaotai_time_us(void);
+int64_t __wrap_xiaotai_time_us(void)
+{
+    return mic_time ? mic_time : __real_xiaotai_time_us();
+}
+
+bool __real_xiaotai_signal_take(xiaotai_signal_t *, uint32_t);
+bool __wrap_xiaotai_signal_take(xiaotai_signal_t *signal, uint32_t ms)
+{
+    if (mic_time && ms == 1) {
+        atomic_fetch_add(&pauses, 1);
+        if (atomic_exchange(&probe_wait, false)) {
+            /* Stretch the timeout so only a controller wake can succeed. */
+            xiaotai_signal_give(&paused);
+            assert(__real_xiaotai_signal_take(signal, 2000));
+            xiaotai_signal_give(&resumed);
+            return true;
+        }
+    }
+    if (release_read && ms == XIAOTAI_WAIT_FOREVER) {
+        release_read = false;
+        xiaotai_signal_give(&permit);
+    }
+    return __real_xiaotai_signal_take(signal, ms);
+}
 
 xiaotai_err_t xiaotai_hal_audio_aec_query(const xiaotai_hal_audio_aec_config_t *cfg,
                                          xiaotai_hal_audio_aec_caps_t *caps)
@@ -50,6 +97,7 @@ xiaotai_err_t xiaotai_hal_audio_aec_open(const xiaotai_hal_audio_aec_config_t *c
     *out = NULL;
     if (open_error) return open_error;
     live = true;
+    memset(delayed, 0, sizeof delayed);
     filter.samples = 0;
     *out = &filter;
     return XIAOTAI_OK;
@@ -58,6 +106,15 @@ xiaotai_err_t xiaotai_hal_audio_aec_open(const xiaotai_hal_audio_aec_config_t *c
 xiaotai_err_t xiaotai_hal_audio_aec_process(xiaotai_hal_audio_aec_t *handle, const int16_t *mic,
                                            const int16_t *ref, int16_t *clean, size_t count)
 {
+    if (privacy) {
+        assert(live && handle == &filter && count == block);
+        for (size_t i = 0; i < count; ++i) {
+            if (!history && !onset) assert(!mic[i] && !ref[i]);
+            clean[i] = history ? delayed[i] : mic[i];
+            delayed[i] = mic[i];
+        }
+        return XIAOTAI_OK;
+    }
     if (loop_reference) {
         assert(live && handle == &filter && count == 320);
         for (size_t i = 0; i < count; i++) {
@@ -86,6 +143,7 @@ xiaotai_err_t xiaotai_hal_audio_aec_close(xiaotai_hal_audio_aec_t *handle)
 static xiaotai_err_t start(void *p)
 {
     (void)p;
+    if (fail_rx) return XIAOTAI_FAIL;
     ++opens;
     offset = 0;
     base = opens * 2000;
@@ -105,11 +163,31 @@ static xiaotai_err_t finish(void *p)
 static xiaotai_err_t read_pcm(void *p, void *data, size_t bytes, size_t *got)
 {
     (void)p;
-    assert(bytes == 320 * 3 * sizeof(int16_t));
+    assert(bytes == 320 * (onset ? (mono ? 1 : dual ? 2 : 4) : 3) * sizeof(int16_t));
     xiaotai_signal_give(&waiting);
     if (!xiaotai_signal_take(&permit, 100)) return XIAOTAI_ERR_TIMEOUT;
+    if (!onset && opens <= 2 && !loop_reference && !bypass && !query_error) {
+        if (!mic_time) mic_time = __real_xiaotai_time_us() + 20000;
+        else mic_time += opens == 2 || offset == 8U * 320U ? 20000 : 100;
+    }
     int16_t *pcm = data;
     for (unsigned i = 0; i < 320; ++i) {
+        if (onset) {
+            *pcm++ = private_sample + (ramp ? (int)i : 0);
+            if (mono) continue;
+            *pcm++ = 0;
+            if (!dual) {
+                *pcm++ = -30000; /* Other mic and unused slot are not selected. */
+                *pcm++ = 30000;
+            }
+            continue;
+        }
+        if (privacy) {
+            *pcm++ = 0;
+            *pcm++ = -1;
+            *pcm++ = private_sample;
+            continue;
+        }
         if (loop_reference) {
             *pcm++ = playback[i];
             *pcm++ = -1;
@@ -132,13 +210,22 @@ static const xiaotai_audio_input_t *input(void *p, size_t i)
         .desc = {.rate_hz = 16000, .channels = 3, .encoding = XIAOTAI_AUDIO_PCM16,
                  .roles = {XIAOTAI_CHANNEL_REFERENCE, XIAOTAI_CHANNEL_MONITOR, XIAOTAI_CHANNEL_MIC}},
         .info = {.read_timeout_ms = 100}, .open = start, .close = finish, .read = read_pcm};
-    if (bypass) m.desc.roles[0] = XIAOTAI_CHANNEL_UNUSED;
+    if (onset) {
+        m.info.settle_ms = independent ? 20 : mono ? 0 : 100;
+        m.info.group = independent ? 0 : 1;
+        m.desc.channels = mono ? 1 : dual ? 2 : 4;
+        m.desc.roles[0] = XIAOTAI_CHANNEL_MIC;
+        m.desc.roles[1] = XIAOTAI_CHANNEL_REFERENCE;
+        m.desc.roles[2] = dual || mono ? XIAOTAI_CHANNEL_UNUSED : XIAOTAI_CHANNEL_MIC;
+    }
+    if (bypass) m.desc.roles[onset ? 1 : 0] = XIAOTAI_CHANNEL_UNUSED;
     return i ? NULL : &m;
 }
 
 static xiaotai_err_t speaker_toggle(void *p)
 {
     (void)p;
+    ++speaker_changes;
     speaker_open = !speaker_open;
     return XIAOTAI_OK;
 }
@@ -165,7 +252,7 @@ static const xiaotai_audio_output_t *output(void *p, size_t i)
     (void)p;
     static const xiaotai_audio_output_t speaker = {
         .desc = {.rate_hz = 16000, .channels = 1, .encoding = XIAOTAI_AUDIO_PCM16},
-        .info = {.max_write_frames = 320, .flags = XIAOTAI_AUDIO_OUTPUT_PACED},
+        .info = {.group = 1, .max_write_frames = 320, .flags = XIAOTAI_AUDIO_OUTPUT_PACED},
         .open = speaker_toggle, .close = speaker_toggle, .write = write_pcm, .set_volume = volume};
     return i ? NULL : &speaker;
 }
@@ -202,6 +289,30 @@ static void stream(uint64_t g, unsigned blocks)
     }
 }
 
+static void interrupt_backlog(xiaotai_media_config_t cfg, const char *mode)
+{
+    const bool park = !strcmp(mode, "park"), stop = !strcmp(mode, "stop");
+    assert(!xiaotai_signal_init(&paused) && !xiaotai_signal_init(&resumed));
+    assert(!xiaotai_media_prepare(1, &cfg));
+    privacy = park;
+    if (park) assert(!xiaotai_media_set_inputs(1, true, XIAOTAI_MEDIA_CAMERA_OFF));
+    atomic_store(&probe_wait, true);
+    assert(!xiaotai_media_start(1));
+    for (unsigned i = 0; i < 5; ++i) {
+        assert(xiaotai_signal_take(&waiting, 1000));
+        xiaotai_signal_give(&permit);
+    }
+    assert(xiaotai_signal_take(&paused, 1000));
+    if (stop) assert(!xiaotai_media_stop(1, 0));
+    else if (park) assert(!xiaotai_media_set_inputs(1, false, XIAOTAI_MEDIA_CAMERA_OFF));
+    else assert(!xiaotai_media_set_capture(1, false));
+    assert(xiaotai_signal_take(&resumed, 1000));
+    if (!stop) assert(!xiaotai_media_stop(1, 0));
+    assert(!live && opens == closes && opens == (park ? 2 : 1));
+    xiaotai_signal_deinit(&paused);
+    xiaotai_signal_deinit(&resumed);
+}
+
 static void exercise_filter(xiaotai_media_config_t cfg)
 {
     assert(!xiaotai_media_prepare(1, &cfg));
@@ -210,13 +321,17 @@ static void exercise_filter(xiaotai_media_config_t cfg)
     open_error = XIAOTAI_OK;
     assert(!xiaotai_media_start(1));
     stream(1, 19);
+    /* Two paced reads, with runs of seven and ten immediate reads. */
+    assert(atomic_load(&pauses) == 3);
     assert(!xiaotai_media_set_capture(1, false));
     assert(xiaotai_media_take(1, XIAOTAI_FRAME_AUDIO, check) == XIAOTAI_FRAME_INACTIVE);
     open_error = XIAOTAI_ERR_NO_MEM;
     assert(xiaotai_media_set_capture(1, true) == XIAOTAI_MEDIA_NO_MEMORY);
     open_error = XIAOTAI_OK;
     assert(!xiaotai_media_set_capture(1, true));
-    stream(1, 9);
+    const unsigned before = atomic_load(&pauses);
+    stream(1, 9); /* Paced input must never add a yield. */
+    assert(atomic_load(&pauses) == before);
     assert(!xiaotai_media_stop(1, 0));
     assert(!live && opens == closes);
     fail_process = true;
@@ -333,13 +448,276 @@ static void mixed_reference(xiaotai_media_config_t cfg)
     xiaotai_signal_deinit(&filtered);
 }
 
+static xiaotai_frame_result_t quiet(uint64_t g, const xiaotai_media_frame_t *f)
+{
+    assert(g == (history ? 9u : 8u) && f->size == 160);
+    for (unsigned i = 0; i < 160; ++i) assert(f->data[i] == 0xd5);
+    return XIAOTAI_FRAME_OK;
+}
+
+static void privacy_filter(xiaotai_media_config_t cfg)
+{
+    /* Five 320-sample reads leave 64 input samples and a pending output
+     * queue in the 512-sample AEC. Reopen with both queues empty. */
+    loop_reference = false;
+    const uint64_t g = history ? 9 : 8;
+    privacy = true;
+    private_sample = 24000;
+    block = 512;
+    (void)xiaotai_signal_take(&waiting, 0);
+    assert(!xiaotai_media_prepare(g, &cfg));
+    if (!history) assert(!xiaotai_media_set_inputs(g, true, XIAOTAI_MEDIA_CAMERA_OFF));
+    assert(!xiaotai_media_start(g) && xiaotai_signal_take(&waiting, 3000));
+    for (unsigned i = 0; i < 10; ++i) {
+        if (i == 5) {
+            if (history) assert(!xiaotai_media_set_inputs(g, true, XIAOTAI_MEDIA_CAMERA_OFF));
+            release_read = true;
+            assert(!xiaotai_media_set_inputs(g, false, XIAOTAI_MEDIA_CAMERA_OFF));
+            if (!release_read) {
+                assert(xiaotai_signal_take(&waiting, 3000));
+                assert(!xiaotai_media_take(g, XIAOTAI_FRAME_AUDIO, quiet));
+                continue;
+            }
+            release_read = false;
+        }
+        if (i == 6) private_sample = 0;
+        xiaotai_signal_give(&permit);
+        assert(xiaotai_signal_take(&waiting, 3000));
+        if (history && i < 5) continue;
+        assert(xiaotai_media_take(g, XIAOTAI_FRAME_AUDIO, quiet) ==
+               (i < 2 || i == 5 ? XIAOTAI_FRAME_AGAIN : XIAOTAI_FRAME_OK));
+    }
+    assert(!xiaotai_media_stop(g, 0));
+}
+
+static xiaotai_frame_result_t save_packet(uint64_t g, const xiaotai_media_frame_t *f)
+{
+    assert(g == 1 && f->size == sizeof encoded);
+    received_stamp = f->timestamp_ms;
+    memcpy(encoded, f->data, sizeof encoded);
+    return XIAOTAI_FRAME_OK;
+}
+
+static unsigned marker(unsigned i) { return 1024U * (i + 1U); }
+
+static void read_marker(int16_t value)
+{
+    private_sample = value;
+    xiaotai_signal_give(&permit);
+    assert(xiaotai_signal_take(&waiting, 3000));
+}
+
+/* Physical reads are paced here, not by a virtual clock. The 512-sample
+ * mock copies its input so that any extra onset delay belongs to the FIFO. */
+static void capture_toggle(void)
+{
+    /* Non-packet calls use set_capture, which restarts both shared devices.
+     * Five settling reads plus three 320-sample reads prime a 512-point AEC. */
+    const xiaotai_media_config_t cfg = {.capture = true, .transmit = true, .playback = true, .decode_audio = true};
+    assert(!xiaotai_media_prepare(1, &cfg));
+    assert(!xiaotai_media_start(1) && xiaotai_signal_take(&waiting, 3000));
+    for (unsigned i = 0; i < 9; ++i) read_marker(-24000);
+    assert(!xiaotai_media_set_capture(1, false));
+    assert(xiaotai_media_take(1, XIAOTAI_FRAME_AUDIO, save_packet) == XIAOTAI_FRAME_INACTIVE);
+    release_read = true;
+    assert(!xiaotai_media_set_capture(1, true));
+    assert(!release_read && xiaotai_signal_take(&waiting, 3000));
+    assert(opens == 2 && closes == 1 && speaker_changes == 3 && speaker_open);
+    for (unsigned i = 1; i <= 10; ++i) {
+        read_marker(marker(i));
+        int r = xiaotai_media_take(1, XIAOTAI_FRAME_AUDIO, save_packet);
+        if (i < 8) {
+            assert(r == XIAOTAI_FRAME_AGAIN);
+            continue;
+        }
+        assert(!r);
+        int16_t pcm[320];
+        uint8_t reference[160];
+        size_t n = 0;
+        for (unsigned j = 0; j < 320; ++j) pcm[j] = marker(i - 2);
+        assert(!xiaotai_media_bridge_uplink(&expected, pcm, 320, reference, sizeof reference, &n));
+        assert(n == sizeof encoded && !memcmp(reference, encoded, n));
+    }
+    assert(!xiaotai_media_stop(1, 0) && !speaker_open && opens == closes && !live);
+}
+
+static void resume_case(const char *mode)
+{
+    const bool cold = !strcmp(mode, "cold");
+    const bool short_press = !strcmp(mode, "short");
+    const bool early = !strcmp(mode, "early");
+    const xiaotai_media_config_t cfg = {.capture = true, .transmit = true, .playback = !cold, .decode_audio = !cold};
+    assert(!xiaotai_media_prepare(1, &cfg));
+    assert(!xiaotai_media_set_inputs(1, true, XIAOTAI_MEDIA_CAMERA_OFF));
+    assert(!xiaotai_media_start(1) && xiaotai_signal_take(&waiting, 3000));
+    for (unsigned i = 0; i < (early ? 1U : 9U); ++i) {
+        read_marker(-24000 + 512 * (int)i);
+        int r = xiaotai_media_take(1, XIAOTAI_FRAME_AUDIO, save_packet);
+        if (i < (bypass ? 5U : 7U)) assert(r == XIAOTAI_FRAME_AGAIN);
+        else {
+            assert(!r);
+            for (unsigned j = 0; j < sizeof encoded; ++j) assert(encoded[j] == 0xd5);
+        }
+    }
+    fail_rx = !strcmp(mode, "rx");
+    fail_reader = !strcmp(mode, "reader");
+    if (!strcmp(mode, "filter")) open_error = XIAOTAI_ERR_NO_MEM;
+    release_read = true;
+    int64_t request = __real_xiaotai_time_us();
+    int result = xiaotai_media_set_inputs(1, false, XIAOTAI_MEDIA_CAMERA_OFF);
+    int64_t returned = __real_xiaotai_time_us();
+    assert(!release_read && speaker_changes == (unsigned)!cold);
+    if (fail_rx || fail_reader || open_error) {
+        assert(result == XIAOTAI_MEDIA_IO && !live && opens == closes);
+        assert(xiaotai_media_set_inputs(1, false, XIAOTAI_MEDIA_CAMERA_OFF) == XIAOTAI_MEDIA_IO);
+        int r = xiaotai_media_take(1, XIAOTAI_FRAME_AUDIO, save_packet);
+        assert(r == XIAOTAI_FRAME_AGAIN || r == XIAOTAI_FRAME_OK);
+        if (!r) for (unsigned j = 0; j < sizeof encoded; ++j) assert(encoded[j] == 0xd5);
+        assert(xiaotai_media_stop(1, 0) == XIAOTAI_MEDIA_IO && !speaker_open);
+        return;
+    }
+    assert(!result && xiaotai_signal_take(&waiting, 3000));
+    assert(!xiaotai_media_take(1, XIAOTAI_FRAME_AUDIO, save_packet));
+    for (unsigned j = 0; j < sizeof encoded; ++j) assert(encoded[j] == 0xd5);
+    xiaotai_media_diagnostics_t before, after;
+    assert(!xiaotai_media_get_diagnostics(1, &before));
+    /* Early reopen has one completed read plus the read crossing the
+     * switch. Three of five cold blocks still need to be retired. */
+    const unsigned settle = cold ? 5U : early ? 3U : 0U;
+    const unsigned lag = bypass ? 0U : 448U;
+    const unsigned delay = settle + lag / 320;
+    unsigned first = 0, stale = 0, fills = 0;
+    const unsigned length = short_press ? 3U : 10U;
+    for (unsigned i = 1; i <= length; ++i) {
+        xiaotai_delay_ms(20);
+        read_marker(marker(i));
+        assert(!xiaotai_media_take(1, XIAOTAI_FRAME_AUDIO, save_packet));
+        assert(!xiaotai_media_get_diagnostics(1, &after));
+        bool silence = true;
+        for (size_t j = 0; j < sizeof encoded; ++j) silence &= encoded[j] == 0xd5;
+        if (silence) ++fills;
+        else {
+            if (!first) first = i;
+            int16_t pcm[320];
+            uint8_t reference[160];
+            size_t size = 0;
+            for (unsigned j = 0; j < 320; ++j) {
+                unsigned pos = (i - 1) * 320 + j;
+                pcm[j] = pos < settle * 320 + lag ? 0 : marker(1 + (pos - lag) / 320);
+            }
+            assert(!xiaotai_media_bridge_uplink(&expected, pcm, 320, reference, sizeof reference, &size));
+            if (i <= delay || size != sizeof encoded || memcmp(encoded, reference, sizeof encoded)) ++stale;
+        }
+        fprintf(stderr, "%s block=%u byte=%u fill=%u samples=%llu wall_us=%lld open_us=%lld\n", mode, i,
+                encoded[100], silence, (unsigned long long)(after.input_samples - before.input_samples),
+                (long long)(__real_xiaotai_time_us() - request), (long long)(returned - request));
+    }
+    if (short_press) assert(!xiaotai_media_set_inputs(1, true, XIAOTAI_MEDIA_CAMERA_OFF));
+    fprintf(stderr, "%s first=%u fills=%u wrong=%u\n", mode, first, fills, stale);
+    assert(first == delay + 1 && fills == delay && !stale);
+    assert(!before.input_samples);
+    assert(after.input_samples - before.input_samples == (length - settle) * 320U - lag && !after.audio_drops);
+    assert(!xiaotai_media_stop(1, 0) && !speaker_open && !live && opens == closes);
+}
+
+/* Capture the production bridge input before decimation and A-law quantization. */
+static int16_t observed[320];
+static bool bridged;
+xiaotai_err_t __real_xiaotai_media_bridge_uplink(xiaotai_media_bridge_t *, const int16_t *, size_t,
+                                                 uint8_t *, size_t, size_t *);
+xiaotai_err_t __wrap_xiaotai_media_bridge_uplink(xiaotai_media_bridge_t *b, const int16_t *pcm, size_t count,
+                                                 uint8_t *data, size_t cap, size_t *n)
+{
+    if (onset && b != &expected) {
+        assert(count == 320);
+        memcpy(observed, pcm, sizeof observed);
+        bridged = true;
+    }
+    return __real_xiaotai_media_bridge_uplink(b, pcm, count, data, cap, n);
+}
+
+/* Consecutive presses on one session. Each read spans 320 distinct samples.
+ * The last packet is either taken before mute or invalidated while queued. */
+static void sweep(void)
+{
+    const xiaotai_media_config_t cfg = {.capture = true, .transmit = true, .playback = true, .decode_audio = true};
+    assert(!xiaotai_media_prepare(1, &cfg));
+    assert(!xiaotai_media_set_inputs(1, true, XIAOTAI_MEDIA_CAMERA_OFF));
+    assert(!xiaotai_media_start(1) && xiaotai_signal_take(&waiting, 3000));
+    for (unsigned i = 0; i < 9; ++i) {
+        read_marker(-24000);
+        if (!xiaotai_media_take(1, XIAOTAI_FRAME_AUDIO, save_packet))
+            for (unsigned k = 0; k < 160; ++k) assert(encoded[k] == 0xd5);
+    }
+    const int lag = bypass || independent ? 0 : 448;
+    const int settle = independent ? 320 : 0;
+    const int delay = history ? 512 : 0;
+    for (int trial = 0; trial < 16; ++trial) {
+        int length = 1 + trial / 2, drop_last = trial % 2;
+        int origin = 1000 + trial * 1600;
+        private_sample = -20000;
+        release_read = true;
+        int64_t start_us = __real_xiaotai_time_us();
+        assert(!xiaotai_media_set_inputs(1, false, XIAOTAI_MEDIA_CAMERA_OFF));
+        assert(!release_read && xiaotai_signal_take(&waiting, 3000));
+        assert(!xiaotai_media_take(1, XIAOTAI_FRAME_AUDIO, save_packet));
+        for (unsigned k = 0; k < 160; ++k) assert(encoded[k] == 0xd5);
+        for (int i = 0; i < length; ++i) {
+            bridged = false;
+            xiaotai_delay_ms(20);
+            read_marker(origin + i * 320);
+            int16_t pcm[320] = {0};
+            int offset = i * 320 - lag - delay;
+            for (int k = 0; k < 320; ++k)
+                if (offset + k >= settle) pcm[k] = origin + offset + k;
+            assert(bridged == ((i + 1) * 320 > lag + settle));
+            if (bridged) assert(!memcmp(observed, pcm, sizeof pcm));
+            if (drop_last && i + 1 == length) break;
+            uint8_t reference[160];
+            size_t size = sizeof reference;
+            /* Synthetic ticks bypass the decimator, including its first-sample initialization. */
+            if (bridged) assert(!xiaotai_media_bridge_uplink(&expected, pcm, 320, reference, sizeof reference, &size));
+            else memset(reference, 0xd5, size);
+            assert(!xiaotai_media_take(1, XIAOTAI_FRAME_AUDIO, save_packet));
+            assert(size == 160 && !memcmp(encoded, reference, size));
+            fprintf(stderr, "length=%d drop_last=%d tick=%d first=%d last=%d stamp=%u recv_us=%lld\n",
+                    length, drop_last, i + 1, pcm[offset < 0 && offset > -320 ? -offset : 0], pcm[319],
+                    received_stamp, (long long)(__real_xiaotai_time_us() - start_us));
+        }
+        assert(!xiaotai_media_set_inputs(1, true, XIAOTAI_MEDIA_CAMERA_OFF));
+        assert(xiaotai_media_take(1, XIAOTAI_FRAME_AUDIO, save_packet) == XIAOTAI_FRAME_AGAIN);
+        read_marker(-18000);
+        assert(!xiaotai_media_take(1, XIAOTAI_FRAME_AUDIO, save_packet));
+        for (unsigned k = 0; k < 160; ++k) assert(encoded[k] == 0xd5);
+    }
+    xiaotai_media_diagnostics_t diag;
+    assert(!xiaotai_media_get_diagnostics(1, &diag) && !diag.audio_drops);
+    assert(!xiaotai_media_stop(1, 0) && opens == closes && !live && !speaker_open);
+}
+
 int main(int argc, char **argv)
 {
-    bypass = argc > 1 && !strcmp(argv[1], "bypass");
+    onset = privacy = argc == 3;
+    dual = onset && !strcmp(argv[2], "dual");
+    bypass = (onset && !strcmp(argv[2], "raw")) || (argc > 1 && !strcmp(argv[1], "bypass"));
     assert(!xiaotai_signal_init(&waiting) && !xiaotai_signal_init(&permit));
     assert(!xiaotai_hal_init());
     xiaotai_media_config_t cfg = {.capture = true, .transmit = true};
-    if (bypass) {
+    if (onset && !strcmp(argv[1], "sweep")) {
+        ramp = true;
+        mono = bypass = !strcmp(argv[2], "mono");
+        independent = !strcmp(argv[2], "independent");
+        if (independent) block = 320;
+        dual = independent || strstr(argv[2], "dual") != NULL;
+        history = strstr(argv[2], "delay") != NULL;
+        sweep();
+    } else if (onset && !strcmp(argv[1], "capture")) {
+        capture_toggle();
+    } else if (onset) {
+        resume_case(argv[1]);
+    } else if (argc == 2 && (!strcmp(argv[1], "park") || !strcmp(argv[1], "stop") || !strcmp(argv[1], "epoch"))) {
+        interrupt_backlog(cfg, argv[1]);
+    } else if (bypass) {
         prepare_passthrough(&cfg);
         assert(!xiaotai_media_start(1));
         stream(1, 6);
@@ -349,6 +727,9 @@ int main(int argc, char **argv)
     } else {
         exercise_filter(cfg);
         mixed_reference(cfg);
+        privacy_filter(cfg);
+        history = true;
+        privacy_filter(cfg);
     }
     xiaotai_signal_deinit(&waiting);
     xiaotai_signal_deinit(&permit);

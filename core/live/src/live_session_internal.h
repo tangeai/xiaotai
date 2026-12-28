@@ -194,6 +194,7 @@ static inline bool live_call_signal_enabled(const xiaotai_cloud_service_call_sig
 
 bool live_sess_enter_operation(void);
 void live_sess_leave_operation(void);
+void live_sess_hold_final_audio(uint64_t generation);
 xiaotai_err_t live_sess_stop_pump_if_running(uint64_t generation);
 xiaotai_err_t live_sess_start_pump_for_gen(uint64_t generation, uint8_t audio_stream, uint8_t video_stream);
 xiaotai_err_t live_sess_stop_cloud_rtc(uint64_t generation);

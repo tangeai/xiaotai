@@ -12,9 +12,41 @@ static xiaotai_camera_mode_t mode;
 xiaotai_camera_desc_t camera_desc;
 static _Alignas(16) uint8_t raw[320 * 240 * 2];
 static xiaotai_task_t owner;
+#ifdef CAMERA_TEST_CLOCK
+/* Advance only the capture worker's clock. Test deadlines still use real time. */
+bool use_camera_clock;
+static _Thread_local int64_t camera_us;
+int64_t __real_xiaotai_time_us(void);
+
+int64_t __wrap_xiaotai_time_us(void)
+{
+    return camera_us ? camera_us : __real_xiaotai_time_us();
+}
+
+void __real_xiaotai_delay_ms(uint32_t ms);
+void __wrap_xiaotai_delay_ms(uint32_t ms)
+{
+    if (camera_us) camera_us += (int64_t)ms * 1000;
+    else __real_xiaotai_delay_ms(ms);
+}
+
+bool __real_xiaotai_signal_take(xiaotai_signal_t *, uint32_t);
+bool __wrap_xiaotai_signal_take(xiaotai_signal_t *signal, uint32_t ms)
+{
+    if (!camera_us || !ms || ms == XIAOTAI_WAIT_FOREVER)
+        return __real_xiaotai_signal_take(signal, ms);
+    if (__real_xiaotai_signal_take(signal, 0)) return true;
+    camera_us += (int64_t)ms * 1000;
+    return false;
+}
+#endif
+
 static xiaotai_err_t power(void *p, bool on)
 {
     (void)p;
+#ifdef CAMERA_TEST_CLOCK
+    camera_us = on && use_camera_clock ? __real_xiaotai_time_us() : 0;
+#endif
     if (on) {
         assert(!powered);
         ++powered;

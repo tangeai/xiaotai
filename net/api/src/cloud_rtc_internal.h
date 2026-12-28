@@ -17,6 +17,7 @@ bool cloud_rtc_live_is_stopping(uint64_t generation);
 xiaotai_err_t cloud_rtc_live_bind(uint64_t generation,
                                   const xiaotai_cloud_media_bridge_options *options,
                                   xiaotai_frame_sink_t *out_uplink);
+void cloud_rtc_live_retire_audio(uint64_t generation);
 void cloud_rtc_live_set_notify(void (*notify)(void));
 
 #ifdef __cplusplus

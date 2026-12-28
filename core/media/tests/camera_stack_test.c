@@ -29,6 +29,7 @@ xiaotai_err_t __wrap_xiaotai_task_create(const xiaotai_task_config_t *cfg, xiaot
         const bool has_ext = atomic_load(&g_external_ram);
         const xiaotai_mem_kind_t expected_stack = has_ext ? XIAOTAI_MEM_BULK : XIAOTAI_MEM_INTERNAL;
         if (strcmp(cfg->name, "media_camera") == 0) {
+            assert(cfg->core == 1 && cfg->priority == 5U);
             if (has_ext) {
                 assert(cfg->stack_bytes == 9216U && cfg->stack == XIAOTAI_MEM_BULK);
                 atomic_fetch_add(&g_cam_ext_spawns, 1U);
@@ -37,9 +38,11 @@ xiaotai_err_t __wrap_xiaotai_task_create(const xiaotai_task_config_t *cfg, xiaot
                 atomic_fetch_add(&g_cam_int_spawns, 1U);
             }
         } else if (strcmp(cfg->name, "media_input") == 0) {
+            assert(cfg->core == XIAOTAI_CORE_ANY && cfg->priority == 5U);
             assert(cfg->stack_bytes == 6144U && cfg->stack == expected_stack);
             atomic_fetch_add(has_ext ? &g_in_ext_spawns : &g_in_int_spawns, 1U);
         } else if (strcmp(cfg->name, "media_output") == 0) {
+            assert(cfg->core == XIAOTAI_CORE_ANY && cfg->priority == 5U);
             assert(cfg->stack_bytes == 6144U && cfg->stack == expected_stack);
             atomic_fetch_add(has_ext ? &g_out_ext_spawns : &g_out_int_spawns, 1U);
         }

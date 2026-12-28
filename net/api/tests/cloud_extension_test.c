@@ -893,6 +893,7 @@ static void profile_send(const xiaotai_rtc_frame_t *f, const uint8_t *data, size
     assert(f->media == XIAOTAI_RTC_MEDIA_AUDIO && f->stream == 5 && !f->key);
     assert(f->codec == profile->wire_up && f->timestamp_ms == 123);
     assert(n == profile->up_size && data[0] == 42);
+    const unsigned before = atomic_load(&profile_received);
     uint8_t payload[400] = {42};
     xiaotai_rtc_frame_t packet = *f;
     size_t bytes = profile->down_size;
@@ -912,9 +913,9 @@ static void profile_send(const xiaotai_rtc_frame_t *f, const uint8_t *data, size
     packet.stream--;
     if (packet.codec == XIAOTAI_RTC_AUDIO_PCMA_8K)
         up.on_frame(up.ctx, 7, &packet, payload, 321);
-    assert(profile_received == 0);
+    assert(profile_received == before);
     up.on_frame(up.ctx, 7, &packet, payload, bytes);
-    assert(profile_received == 1);
+    assert(profile_received == before + 1U);
 }
 
 static xiaotai_err_t send_frame(void *self, xiaotai_rtc_conn_t c, const xiaotai_rtc_frame_t *f,
@@ -2218,7 +2219,29 @@ static void profile_cases(Session *s)
         assert(sink(gen - 1, &f) == XIAOTAI_FRAME_INACTIVE);
         assert(sink(gen, &f) == XIAOTAI_FRAME_OK);
         wait_count(&profile_received, 1);
-        finish(s, gen);
+        uint64_t ticket;
+        assert(!CS(rtc_hold_audio)(gen, &ticket));
+        assert(sink(gen, &f) == XIAOTAI_FRAME_AGAIN);
+        assert(!CS(rtc_resume_audio)(gen, ticket));
+        assert(sink(gen, &f) == XIAOTAI_FRAME_OK);
+        wait_count(&profile_received, 2);
+        assert(!CS(rtc_hold_audio)(gen, &ticket));
+        if (!i) {
+            natural = true;
+            cfg.wake(cfg.wake_ctx);
+            expect(gen, RTC(ENDED));
+            assert(xiaotai_signal_take(&stopped, 3000));
+        } else {
+            assert(CS(rtc_start)(s, RTC(IDLE), gen) == XIAOTAI_ERR_BUSY);
+        }
+        assert(CS(rtc_resume_audio)(gen, ticket) == XIAOTAI_ERR_INVALID_STATE);
+        assert(CS(rtc_hold_audio)(gen, &ticket) == XIAOTAI_ERR_INVALID_STATE);
+        if (!i) {
+            permit_stop = true;
+            expect(gen, RTC(CLOSED));
+            idle(s, gen);
+            permit_stop = false;
+        } else finish(s, gen);
         assert(sink(gen, &f) == XIAOTAI_FRAME_INACTIVE);
         profile = NULL;
     }
@@ -2543,6 +2566,8 @@ static void bridge_cases(Session *s)
     hold_send = fail_send = true;
     assert(sink(33, &a) == XIAOTAI_FRAME_OK);
     assert(xiaotai_signal_take(&dialing, 3000));
+    for (unsigned slot = 0; slot < 8U; ++slot)
+        assert(sink(33, &a) == XIAOTAI_FRAME_OK);
     assert(sink(33, &a) == XIAOTAI_FRAME_AGAIN);
     assert(sink(33, &v) == XIAOTAI_FRAME_OK);
     assert(sink(33, &v) == XIAOTAI_FRAME_AGAIN);

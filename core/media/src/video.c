@@ -774,12 +774,32 @@ static void publish_video_locked(media_session_t *s, const xiaotai_media_frame_t
     lane->ready = false;
 }
 
+enum {
+    MEDIA_MJPEG_DUPLEX_INTERVAL_US = 125000, /* 8 fps: duplex video or paired YUV420 downscale */
+    MEDIA_MJPEG_LIVE_INTERVAL_US = 83333,    /* 12 fps: unidirectional uplink MJPEG with audio */
+    MEDIA_MJPEG_MIN_GAP_US = 8000,           /* 8 ms breathing gap after paced encode for idle/audio */
+};
+
+static int64_t mjpeg_pace_us(const media_session_t *s)
+{
+    if (!s->ops || s->cfg.video != XIAOTAI_VIDEO_MJPEG) return 0;
+    if (s->cfg.down_video != XIAOTAI_VIDEO_OFF || s->mode.format == XIAOTAI_CAMERA_YUV420_PAIRED)
+        return MEDIA_MJPEG_DUPLEX_INTERVAL_US;
+    return s->cfg.decode_audio ? MEDIA_MJPEG_LIVE_INTERVAL_US : 0;
+}
+
+static int64_t mjpeg_next_deadline_us(int64_t start_us, int64_t pace_us)
+{
+    if (!pace_us) return 0;
+    const int64_t target = start_us + pace_us;
+    const int64_t floor_us = xiaotai_time_us() + MEDIA_MJPEG_MIN_GAP_US;
+    return floor_us > target ? floor_us : target;
+}
+
 static void stream(media_session_t *s, capture_run_t *run)
 {
     const xiaotai_camera_t *c = s->camera;
-    const bool pace = s->ops && s->cfg.video == XIAOTAI_VIDEO_MJPEG &&
-                      (s->cfg.decode_audio || s->cfg.down_video != XIAOTAI_VIDEO_OFF ||
-                       s->mode.format == XIAOTAI_CAMERA_YUV420_PAIRED);
+    const int64_t pace_us = mjpeg_pace_us(s);
     const bool h264_throttle = s->ops && s->cfg.video == XIAOTAI_VIDEO_H264;
     const bool native_h264 = !s->ops && s->cfg.video == XIAOTAI_VIDEO_H264;
     int64_t next_us = 0;
@@ -800,7 +820,7 @@ static void stream(media_session_t *s, capture_run_t *run)
             s->key = true;
         }
         /* Stop and input changes wake the worker without a camera loan. */
-        if (pace && next_us) {
+        if (pace_us && next_us) {
             int64_t left = next_us - xiaotai_time_us();
             if (left > 0) {
                 media_wait_locked(MEDIA_CAMERA, (uint32_t)((left + 999) / 1000));
@@ -885,9 +905,9 @@ static void stream(media_session_t *s, capture_run_t *run)
             err = XIAOTAI_ERR_INVALID_ARG;
         else if (s->ops) {
             start = xiaotai_time_us();
-            if (pace) next_us = start + 125000; /* 8 fps */
             err = s->ops->encode(s->encoder, &raw, force, &packet);
             duration = elapsed(start);
+            next_us = mjpeg_next_deadline_us(start, pace_us);
             loan = !err;
         } else {
             packet.timestamp_ms = (uint32_t)(stamp_us / 1000);

@@ -118,8 +118,13 @@ static void test_remote_unbind(void)
         }
         const unsigned stops = g_media.stop_calls;
         assert(!xiaotai_lease_idle());
+        atomic_store(&held_audio_gen, 0);
+        const uint64_t revoked = g_cloud.last_rtc_gen;
+        atomic_store(&check_revoked, revoked);
         assert(!xiaotai_run(remote_unbind_owner, NULL));
         settle();
+        assert(!atomic_load(&check_revoked));
+        assert(revoked && atomic_load(&held_audio_gen) == revoked);
         xiaotai_ui_snapshot_t s = snap_now();
         assert(s.binding.state == XIAOTAI_UI_UNBOUND && s.bind_reason == 6);
         assert(!s.online && !s.device_count && !s.wechat_count && !s.room_code[0] && !s.recent_calls_count);

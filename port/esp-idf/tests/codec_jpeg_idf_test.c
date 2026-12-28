@@ -5,7 +5,10 @@
 #include <string.h>
 
 static _Alignas(16) uint8_t staging[512];
+static _Alignas(16) uint8_t aligned_input[512];
 static bool allocated, fail_alloc, live;
+static unsigned alloc_count;
+static const uint8_t *last_process_input;
 static jpeg_error_t opening, processing, closing;
 static unsigned quality;
 void *jpeg_calloc_align(size_t n, int align)
@@ -13,6 +16,7 @@ void *jpeg_calloc_align(size_t n, int align)
     assert(!allocated && n == sizeof staging && align == 16);
     if (fail_alloc) return NULL;
     allocated = true;
+    ++alloc_count;
     return staging;
 }
 void jpeg_free_align(void *p)
@@ -22,7 +26,7 @@ void jpeg_free_align(void *p)
 }
 jpeg_error_t jpeg_enc_open(jpeg_enc_config_t *c, jpeg_enc_handle_t *out)
 {
-    assert(allocated && !live && c->width == 16 && c->height == 16);
+    assert(!live && c->width == 16 && c->height == 16);
     assert(c->src_type == JPEG_PIXEL_FORMAT_YCbYCr && c->subsampling == JPEG_SUBSAMPLE_420);
     assert(!c->task_enable && c->rotate == JPEG_ROTATE_0D);
     quality = c->quality;
@@ -33,6 +37,7 @@ jpeg_error_t jpeg_enc_open(jpeg_enc_config_t *c, jpeg_enc_handle_t *out)
 jpeg_error_t jpeg_enc_process(jpeg_enc_handle_t h, const uint8_t *in, int n, uint8_t *out, int cap, int *size)
 {
     assert(live && h == &live && n == 512 && !((uintptr_t)in % 16));
+    last_process_input = in;
     for (int i = 0; i < n; ++i) assert(in[i] == (uint8_t)i);
     if (processing) return processing;
     if (cap < 4) return JPEG_ERR_NO_MEM;
@@ -47,6 +52,7 @@ jpeg_error_t jpeg_enc_close(jpeg_enc_handle_t h)
     return closing;
 }
 
+#define CODEC_JPEG_EXPECTED_ALIGNMENT 16U
 #include "codec_jpeg_test.h"
 
 int main(void)
@@ -90,22 +96,56 @@ int main(void)
     assert(!both->base.stream.close(audio, 0));
 #endif
     assert(!live && !allocated && quality == 85);
+
+    /* Failed reservation must leave both outputs and all resources untouched. */
     fail_alloc = true;
-    rejected(85, XIAOTAI_ERR_NO_MEM);
+    rejected(80, XIAOTAI_ERR_NO_MEM);
+    assert(!live && !allocated && !xiaotai_mem_host_outstanding());
+    fail_alloc = false;
+    alloc_count = 0;
+    last_process_input = NULL;
+    uint32_t align = 0;
+    assert(ops->open_jpeg(&config, 80, &stream, &align) == XIAOTAI_OK && align == 16U && allocated);
+    for (unsigned i = 0; i < 512; ++i) aligned_input[i] = (uint8_t)i;
+    xiaotai_buffer_t packed = {.struct_size = sizeof(packed), .bytes = 512, .capacity = 512,
+                               .width = 16, .height = 16, .stride = 32};
+    xiaotai_job_t *job = NULL;
+    xiaotai_err_t res = XIAOTAI_FAIL;
+    uint32_t produced = 0;
+    assert(ops->stream.submit(stream, aligned_input, &packed, NULL, output, sizeof output, &job) == XIAOTAI_OK && job);
+    assert(ops->stream.wait(job, 0, &res, &produced) == XIAOTAI_OK && res == XIAOTAI_OK && produced == 4U);
+    assert(allocated && alloc_count == 1U && last_process_input == aligned_input);
+
+    /* An aligned base still needs packing when rows contain padding. */
+    static _Alignas(16) uint8_t padded[16 * 34];
+    memcpy(padded, storage + 1, sizeof padded);
+    fail_alloc = true;
+    job = NULL;
+    assert(!ops->stream.submit(stream, padded, &info, NULL, output, sizeof output, &job) && job);
+    assert(!ops->stream.wait(job, 0, &res, &produced) && res == XIAOTAI_OK && produced == 4U);
+    assert(allocated && alloc_count == 1U && last_process_input == staging);
+    encode(sizeof output, XIAOTAI_OK);
+    assert(allocated && alloc_count == 1U && last_process_input == staging);
+    /* Subsequent aligned packed input still uses zero-copy fast path without reallocating. */
+    job = NULL;
+    assert(ops->stream.submit(stream, aligned_input, &packed, NULL, output, sizeof output, &job) == XIAOTAI_OK && job);
+    assert(ops->stream.wait(job, 0, &res, &produced) == XIAOTAI_OK && res == XIAOTAI_OK && produced == 4U);
+    assert(alloc_count == 1U && last_process_input == aligned_input);
+    assert(ops->stream.close(stream, 0) == XIAOTAI_OK && !live && !allocated);
+
     fail_alloc = false;
     opening = JPEG_ERR_UNSUPPORT_FMT;
     rejected(85, XIAOTAI_ERR_NOT_SUPPORTED);
     assert(!live && !allocated);
     opening = JPEG_ERR_OK;
-    uint32_t align;
-    assert(ops->open_jpeg(&config, 100, &stream, &align) == XIAOTAI_OK && quality == 100);
+    assert(ops->open_jpeg(&config, 100, &stream, &align) == XIAOTAI_OK && quality == 100 && align == 16U && allocated);
     processing = JPEG_ERR_INVALID_PARAM;
     encode(sizeof output, XIAOTAI_ERR_INVALID_ARG);
     processing = JPEG_ERR_FAIL;
     encode(sizeof output, XIAOTAI_FAIL);
     closing = JPEG_ERR_FAIL;
     assert(ops->stream.close(stream, 0) == XIAOTAI_FAIL && live && allocated);
-    xiaotai_job_t *job = NULL;
+    job = NULL;
     assert(ops->stream.submit(stream, storage + 1, &info, NULL, output, sizeof output, &job)
            == XIAOTAI_ERR_INVALID_STATE && !job);
     closing = JPEG_ERR_OK;

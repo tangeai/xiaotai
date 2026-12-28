@@ -480,7 +480,6 @@ static xiaotai_err_t live_module_init(void)
     if (create) return create;
 
     xiaotai_live_media_ops_t media_ops = xiaotai_live_media_ops_production();
-    media_ops.set_inputs = xiaotai_media_set_inputs;
     media_ops.get_video_capabilities = cloud_live_video_capabilities;
     media_ops.prompt_start = xiaotai_media_prompt_start;
     media_ops.prompt_cancel = xiaotai_media_prompt_cancel;
